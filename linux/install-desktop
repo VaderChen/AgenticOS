@@ -1,0 +1,70 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+sha256sum -c SHA256SUMS >/dev/null
+case "$(uname -m)/$(cat architecture)" in aarch64/ARM64|x86_64/X64) ;; *) echo '套件與處理器架構不符' >&2; exit 2;; esac
+board=${1:-}
+case "$board" in
+    TB-X705F) grep -qx 'BOARD=TB-X705F' /etc/tablet-board
+        grep -qs ' /var/lib/agenticos-dev ' /proc/mounts
+        test -x /sbin/tablet-getty && test -x /sbin/tablet-storage;;
+    '') ;;
+    *) echo '無此板型' >&2; exit 2;;
+esac
+put() {
+    dest=$2
+    temp=$(mktemp "$dest.XXXXXX")
+    if cp "$1" "$temp" && chmod "$3" "$temp" && mv -f "$temp" "$dest"; then return 0; fi
+    rm -f "$temp"
+    return 1
+}
+mkdir -p /opt/agenticos/apps /opt/agenticos/licenses /usr/share/fonts/agenticos /etc/fonts/conf.d /usr/local/bin
+mkdir -p /opt/agenticos/graphics /opt/agenticos/sdk
+for f in graphics/vulkan-*; do put "$f" "/opt/agenticos/$f" 755; done
+mkdir -p /usr/local/libexec
+put graphics/webview-launch /usr/local/libexec/agenticos-webview-launch 755
+put install-webview /opt/agenticos/install-webview 755
+put install-toolchain /opt/agenticos/install-toolchain 755
+put agenticos-boot.gif /opt/agenticos/agenticos-boot.gif 644
+for f in sdk/*; do put "$f" "/opt/agenticos/$f" 644; done
+for f in agenticos agenticos-desktop agenticos-jail agenticos-wifi-profile; do put "$f" "/opt/agenticos/$f" 755; done
+for f in agenticos-wifi agenticos-dhcp; do put "$f" "/opt/agenticos/$f" 755; done
+for f in apps/*.aosapp licenses/*; do put "$f" "/opt/agenticos/$f" 644; done
+for f in fonts/*; do put "$f" "/usr/share/fonts/agenticos/${f##*/}" 644; done
+put 60-agenticos.conf /etc/fonts/conf.d/60-agenticos.conf 644
+./install-voice "AgenticOS-Voice-$(cat architecture).tar.gz"
+put agenticos-dev /usr/local/bin/agenticos-dev 755
+./install-utilities
+if [ -n "$board" ]; then
+    if [ -f "$board/tb-x705f-vulkan" ]; then
+        put "$board/tb-x705f-vulkan" /opt/agenticos/graphics/tb-x705f-vulkan 755
+        put "$board/tb-x705f-launch" /opt/agenticos/graphics/board-vulkan 755
+    fi
+    for f in "$board"/tablet-*; do put "$f" "/sbin/${f##*/}" 755; done
+    put "$board/tablet.inittab" /etc/inittab 644
+fi
+if [ -f "AgenticOS-Toolchain-$(cat architecture).tar.gz" ]; then
+    ./install-toolchain "AgenticOS-Toolchain-$(cat architecture).tar.gz"
+fi
+if [ -f "AgenticOS-WebView-VM-$(cat architecture).tar.gz" ]; then
+    ./install-webview "AgenticOS-WebView-VM-$(cat architecture).tar.gz"
+fi
+if [ -f "AgenticOS-WebKit-$(cat architecture).tar.gz" ]; then
+    web=$(mktemp -d)
+    trap 'rm -rf "$web"' EXIT
+    tar -xzf "AgenticOS-WebKit-$(cat architecture).tar.gz" -C "$web"
+    if [ -x /var/lib/agenticos-dev/webview-vm/start ]; then
+        "$web/install-webkit" --if-compatible
+    else
+        "$web/install-webkit"
+    fi
+fi
+if [ -f "AgenticOS-Chrome-$(cat architecture).tar.gz" ]; then ./install-chrome "AgenticOS-Chrome-$(cat architecture).tar.gz"; fi
+root=/var/lib/agenticos-dev/toolchains/current
+[ -d "$root" ] || root=/var/lib/agenticos-dev/sysroot
+if [ -d "$root/usr/include" ]; then
+    mkdir -p "$root/usr/share/agenticos"
+    put sdk/agenticos.h "$root/usr/include/agenticos.h" 644
+    put sdk/agenticos.rs "$root/usr/share/agenticos/agenticos.rs" 644
+fi
+sync

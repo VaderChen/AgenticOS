@@ -1,0 +1,261 @@
+#include "icons.h"
+#include "font.h"
+#include "coverage.h"
+#include <stdlib.h>
+#include <math.h>
+#include <stdbool.h>
+#include <string.h>
+enum { MASK_EDGE=44, CACHE_COUNT=96 };
+struct Mask { enum Icon id; int size, value; uint64_t samples[MASK_EDGE*MASK_EDGE]; };
+static struct Mask masks[CACHE_COUNT];
+static unsigned replace_mask;
+typedef struct {
+  int x, y, s;
+  uint32_t c;
+  uint64_t *samples;
+  int pitch;
+} Pen;
+static void stroke(Pen p, float ax, float ay, float bx, float by, float width) {
+  float k = p.s / 24.f;
+  ax *= k;
+  ay *= k;
+  bx *= k;
+  by *= k;
+  width = width * k / 2;
+  int x0 = (int)floorf(fminf(ax, bx) - width - 1),
+      x1 = (int)ceilf(fmaxf(ax, bx) + width + 1);
+  int y0 = (int)floorf(fminf(ay, by) - width - 1),
+      y1 = (int)ceilf(fmaxf(ay, by) + width + 1);
+  float dx = bx - ax, dy = by - ay, len = dx * dx + dy * dy;
+  for (int y = y0; y <= y1; y++)
+    for (int x = x0; x <= x1; x++) {
+      float px = x + .5f - ax, py = y + .5f - ay,
+            t = len ? (px * dx + py * dy) / len : 0;
+      t = fmaxf(0, fminf(1, t));
+      if(x < -2 || y < -2 || x>=p.s+2 || y>=p.s+2)continue;
+      float ex=px-t*dx,ey=py-t*dy;
+      float distance=sqrtf(ex*ex+ey*ey);
+      if(distance>=width+0.71f)continue;
+      uint64_t *mask=&p.samples[(y+2)*p.pitch+x+2];
+      if(*mask==UINT64_MAX)continue;
+      if(distance<=width-0.71f){*mask=UINT64_MAX;continue;}
+      for(int row=0;row<8;row++)for(int col=0;col<8;col++){
+        float sx=px+(col-3.5f)/8.f, sy=py+(row-3.5f)/8.f;
+        float along=len?fminf(1.f,fmaxf(0.f,(sx*dx+sy*dy)/len)):0.f;
+        float ex=sx-along*dx, ey=sy-along*dy;
+        if(ex*ex+ey*ey<=width*width)*mask|=UINT64_C(1)<<(8*row+col);
+      }
+    }
+}
+static void path(Pen p, const signed char *points, int n) {
+  for (int i = 2; i < n; i += 2)
+    stroke(p, points[i - 2], points[i - 1], points[i], points[i + 1], 1.8f);
+}
+#define PATH(...)                                                              \
+  do {                                                                         \
+    const signed char points[] = {__VA_ARGS__};                                \
+    path(p, points, sizeof points);                                            \
+  } while (0)
+static void arc(Pen p,float cx,float cy,float rx,float ry,float start,float end,float width) {
+  const float radians=0.01745329252f;
+  int steps=(int)ceilf(fabsf(end-start)/9.f);
+  float x=cx+rx*cosf(start*radians),y=cy+ry*sinf(start*radians);
+  for(int i=1;i<=steps;i++){
+    float a=(start+(end-start)*i/steps)*radians;
+    float nx=cx+rx*cosf(a),ny=cy+ry*sinf(a);
+    stroke(p,x,y,nx,ny,width); x=nx; y=ny;
+  }
+}
+static void oval(Pen p,float cx,float cy,float rx,float ry) {
+  arc(p,cx,cy,rx,ry,0,360,1.6f);
+}
+static void box(Pen p,int x,int y,int w,int h) {
+  float r=2,weight=1.6f;
+  stroke(p,x+r,y,x+w-r,y,weight); stroke(p,x+w,y+r,x+w,y+h-r,weight);
+  stroke(p,x+w-r,y+h,x+r,y+h,weight); stroke(p,x,y+h-r,x,y+r,weight);
+  arc(p,x+r,y+r,r,r,180,270,weight); arc(p,x+w-r,y+r,r,r,270,360,weight);
+  arc(p,x+w-r,y+h-r,r,r,0,90,weight); arc(p,x+r,y+h-r,r,r,90,180,weight);
+}
+static void raster(Pen p, enum Icon id, int val) {
+  switch (id) {
+  case IC_MONITOR:
+    box(p,2,4,20,15); PATH(4,12,8,12,10,7,13,16,15,11,20,11); PATH(8,22,16,22); break;
+  case IC_PLAN:
+    box(p,3,3,18,18); PATH(6,9,8,11,11,7); PATH(13,9,18,9); PATH(6,16,8,18,11,14); PATH(13,16,18,16); break;
+  case IC_PLAY: PATH(7,4,20,12,7,20,7,4);break;
+  case IC_PAUSE: PATH(8,5,8,19); PATH(16,5,16,19);break;
+  case IC_UP: PATH(5,15,12,8,19,15);break;
+  case IC_DOWN: PATH(5,9,12,16,19,9);break;
+  case IC_BACK: PATH(14,4,6,12,14,20);break;
+  case IC_RELOAD: PATH(20,10,18,6,13,4,8,5,4,9,4,15,8,20,15,20,19,17); PATH(20,4,20,10,14,10);break;
+  case IC_BROWSER: oval(p,12,12,9,9); PATH(16,7,14,14,8,17,10,10,16,7);break;
+  case IC_CHAT:
+    PATH(4, 4, 18, 4, 21, 7, 21, 15, 18, 18, 10, 18, 5, 22, 5, 18, 3, 16, 3, 7,
+         4, 4);
+    PATH(7, 9, 16, 9);
+    PATH(7, 13, 13, 13);
+    break;
+  case IC_APPS:
+    box(p, 2, 3, 8, 8);
+    box(p, 14, 3, 8, 8);
+    box(p, 2, 15, 8, 7);
+    box(p, 14, 15, 8, 7);
+    break;
+  case IC_CONSOLE:
+    box(p, 2, 4, 20, 16);
+    PATH(6, 9, 9, 12, 6, 15);
+    PATH(12, 15, 17, 15);
+    break;
+  case IC_NEW:
+    PATH(12, 4, 5, 4, 3, 6, 3, 19, 5, 21, 18, 21, 20, 19, 20, 13);
+    PATH(8, 16, 9, 12, 18, 3, 21, 6, 12, 15, 8, 16);
+    break;
+  case IC_KEYBOARD:
+    box(p, 2, 5, 20, 14);
+    for (int j = 0; j < 2; j++)
+      for (int i = 0; i < 4; i++)
+        stroke(p, 5 + i * 4, 9 + j * 3, 5.6f + i * 4, 9 + j * 3, 1.4f);
+    PATH(8, 16, 16, 16);
+    break;
+  case IC_VOICE:
+    PATH(3, 11, 3, 15);
+    PATH(7, 7, 7, 18);
+    PATH(11, 4, 11, 21);
+    PATH(15, 8, 15, 17);
+    PATH(19, 10, 19, 15);
+    break;
+  case IC_LANGUAGE:
+    oval(p, 12, 12, 9, 9);
+    oval(p, 12, 12, 4, 9);
+    PATH(3, 12, 21, 12);
+    break;
+  case IC_ACCOUNT:
+    oval(p, 12, 8, 4, 4);
+    PATH(4, 20, 5, 16, 8, 14, 16, 14, 19, 16, 20, 20);
+    break;
+  case IC_USAGE:
+    PATH(3, 4, 3, 20, 21, 20);
+    PATH(7, 16, 7, 13);
+    PATH(12, 16, 12, 9);
+    PATH(17, 16, 17, 5);
+    break;
+  case IC_WIFI:
+    if (val >= 3 || val <= 0) {
+      arc(p,12,19,15,15,228,312,1.8f);
+    }
+    if (val >= 2 || val <= 0) {
+      arc(p,12,19,10,10,227,313,1.8f);
+    }
+    arc(p,12,19,5,5,220,320,1.8f);
+    stroke(p, 12, 19, 12, 19, 3);
+    if (val < 0) {
+      PATH(3, 3, 21, 21);
+    }
+    break;
+  case IC_BATTERY:
+    box(p, 1, 7, 19, 10);
+    PATH(23, 10, 23, 14);
+    for (int j = 0; j < val * 13 / 100; j++)
+      stroke(p, 4 + j, 10, 4 + j, 14, 1.4f);
+    break;
+  case IC_CLOSE:
+    PATH(6, 6, 18, 18);
+    PATH(18, 6, 6, 18);
+    break;
+  case IC_MINIMIZE:
+    PATH(5, 13, 19, 13);
+    break;
+  case IC_MAXIMIZE:
+    box(p,5,6,14,12);
+    break;
+  case IC_RESTORE:
+    PATH(8,6,8,3,21,3,21,15,18,15);
+    box(p,4,8,13,12);
+    break;
+  case IC_OPEN:
+    PATH(6, 4, 20, 12, 6, 20, 6, 4);
+    break;
+  case IC_INSTALL:
+    PATH(12, 3, 12, 15);
+    PATH(7, 10, 12, 15, 17, 10);
+    PATH(3, 16, 3, 20, 21, 20, 21, 16);
+    break;
+  case IC_DELETE:
+    PATH(4, 6, 20, 6);
+    PATH(8, 6, 9, 3, 15, 3, 16, 6);
+    PATH(6, 7, 7, 21, 17, 21, 18, 7);
+    break;
+  case IC_MIC:
+    arc(p,12,6,3,3,180,360,1.7f); arc(p,12,11,3,3,0,180,1.7f);
+    stroke(p,9,6,9,11,1.7f); stroke(p,15,6,15,11,1.7f);
+    arc(p,12,11,7,7,0,180,1.8f);
+    PATH(12, 18, 12, 22);
+    break;
+  case IC_SEND:
+    PATH(3, 3, 21, 11, 3, 21, 7, 12, 3, 3);
+    PATH(7, 12, 18, 11);
+    break;
+  case IC_MARK:
+    PATH(2, 15, 7, 5, 13, 5, 8, 15, 2, 15);
+    PATH(12, 18, 17, 8, 22, 8, 17, 18, 12, 18);
+    break;
+  case IC_SETTINGS:
+    PATH(3, 7, 8, 7);
+    oval(p, 11, 7, 3, 3);
+    PATH(14, 7, 21, 7);
+    PATH(3, 17, 13, 17);
+    oval(p, 16, 17, 3, 3);
+    PATH(19, 17, 21, 17);
+    break;
+  case IC_INFO:
+    oval(p, 12, 12, 9, 9);
+    stroke(p, 12, 8, 12, 8, 2.1f);
+    PATH(11, 11, 12, 11, 12, 16);
+    break;
+  case IC_TIME:
+    oval(p, 12, 12, 9, 9);
+    PATH(12, 6, 12, 12, 16, 14);
+    break;
+  case IC_VOLUME:
+    PATH(2,9,6,9,11,5,11,19,6,15,2,15,2,9);
+    if(val<=0){PATH(15,9,21,15);PATH(21,9,15,15);}
+    if(val>0)arc(p,11,12,5,5,-52,52,1.8f);
+    if(val>33)arc(p,11,12,8,8,-50,50,1.8f);
+    if(val>66)arc(p,11,12,11,11,-48,48,1.8f);
+    break;
+  case IC_DISPLAY:
+    box(p,2,4,20,14);PATH(12,18,12,21);PATH(8,21,16,21);break;
+  case IC_CHECK:
+    PATH(4, 12, 9, 17, 20, 6);
+    break;
+  }
+}
+
+void linux_icon(enum Icon id,int x,int y,int size,uint32_t color,int value) {
+  if(size<=0 || size>4096)return;
+  int pitch=size+4;
+  uint64_t *samples=NULL;
+  bool cached=pitch<=MASK_EDGE;
+  if(cached){
+    struct Mask *mask=NULL;
+    for(unsigned i=0;i<CACHE_COUNT;i++){
+      if(masks[i].id==id&&masks[i].size==size&&masks[i].value==value){mask=&masks[i];break;}
+    }
+    if(!mask){
+      mask=&masks[replace_mask++%CACHE_COUNT];
+      memset(mask,0,sizeof *mask);
+      mask->id=id;mask->size=size;mask->value=value;
+      raster((Pen){x,y,size,color,mask->samples,MASK_EDGE},id,value);
+    }
+    samples=mask->samples;pitch=MASK_EDGE;
+  }else{
+    samples=calloc((size_t)pitch*pitch,sizeof *samples);
+    if(!samples)return;
+    raster((Pen){x,y,size,color,samples,pitch},id,value);
+  }
+  for(int row=0;row<size+4;row++)for(int col=0;col<size+4;col++){
+    uint64_t mask=samples[row*pitch+col];
+    if(mask)linux_coverage(x+col-2,y+row-2,color,mask);
+  }
+  if(!cached)free(samples);
+}

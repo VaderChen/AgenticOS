@@ -1,0 +1,20 @@
+#!/bin/sh
+set -eu
+base=$(CDPATH='' cd "$(dirname "$0")" && pwd)
+case "$(uname -m)" in
+    aarch64) arch=aarch64; machine=virt; cpu=cortex-a53; bus=device;;
+    x86_64) arch=x86_64; machine=q35; cpu=max; bus=pci;;
+    *) exit 2;;
+esac
+accel=tcg
+if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then accel=kvm; cpu=host; fi
+channel=stdio,id=page,signal=off
+if [ -S /proc/self/fd/0 ]; then channel=socket,id=page,fd=0; fi
+exec "$base/host/lib/ld-musl-$arch.so.1" --library-path "$base/host/usr/lib:$base/host/lib" \
+  "$base/host/usr/bin/qemu-system-$arch" -L "$base/host/usr/share/qemu" \
+  -nodefaults -no-user-config -machine "$machine" -accel "$accel" -cpu "$cpu" \
+  -smp 2 -m 768 -display none -monitor none -serial none -nic none -no-reboot \
+  -kernel "$base/kernel" -initrd "$base/initramfs" -append 'panic=1 quiet' \
+  -drive "if=none,id=root,format=raw,readonly=on,file=$base/web.ext4" -device "virtio-blk-$bus,drive=root" \
+  -device "virtio-serial-$bus" -chardev "$channel" -device virtserialport,chardev=page,name=agenticos.web \
+  -object rng-random,filename=/dev/urandom,id=rng -device "virtio-rng-$bus,rng=rng"

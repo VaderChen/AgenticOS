@@ -1,0 +1,273 @@
+use crate::store::{Desktop, null_default};
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+type Labels = BTreeMap<String, String>;
+pub fn localized<'a>(labels: &'a BTreeMap<String, String>, language: &str) -> &'a str {
+    labels
+        .get(language)
+        .or_else(|| labels.get("en"))
+        .map(String::as_str)
+        .unwrap_or_default()
+}
+impl Manifest {
+    pub fn extends_translations(&self, old: &Self) -> bool {
+        let mut comparable = self.clone();
+        comparable
+            .name
+            .retain(|code, _| old.name.contains_key(code));
+        for (new, previous) in comparable.fields.iter_mut().zip(&old.fields) {
+            new.label
+                .retain(|code, _| previous.label.contains_key(code));
+        }
+        for (new, previous) in comparable.actions.iter_mut().zip(&old.actions) {
+            new.label
+                .retain(|code, _| previous.label.contains_key(code));
+        }
+        comparable == *old
+    }
+}
+#[derive(PartialEq, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Field {
+    pub id: String,
+    pub kind: String,
+    pub label: Labels,
+}
+#[derive(PartialEq, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Action {
+    pub id: String,
+    pub label: Labels,
+    pub op: String,
+    pub target: String,
+    #[serde(default)]
+    pub value: String,
+}
+#[derive(PartialEq, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Manifest {
+    pub format: u32,
+    pub id: String,
+    pub name: Labels,
+    pub fields: Vec<Field>,
+    pub actions: Vec<Action>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<AppView>,
+}
+
+#[derive(PartialEq, Clone, Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
+pub enum AppView {
+    Web {
+        html: String,
+        #[serde(default)]
+        script: String,
+    },
+    Vulkan {
+        vertices: Vec<[f32; 6]>,
+    },
+}
+impl AppView {
+    pub fn validate(&self) -> Result<()> {
+        match self {
+            Self::Web { html, script } => ensure!(
+                !html.trim().is_empty()
+                    && [html, script]
+                        .iter()
+                        .all(|s| s.len() <= 12000 && !s.contains('\0')),
+                "invalid_webview"
+            ),
+            Self::Vulkan { vertices } => {
+                ensure!(
+                    (3..=384).contains(&vertices.len())
+                        && vertices.len().is_multiple_of(3)
+                        && vertices
+                            .iter()
+                            .all(|v| v[..2].iter().all(|n| (-1.0..=1.0).contains(n))
+                                && v[2..].iter().all(|n| (0.0..=1.0).contains(n))),
+                    "invalid_scene"
+                );
+            }
+        }
+        Ok(())
+    }
+}
+#[derive(Default, Clone, Deserialize, Serialize)]
+#[serde(default, rename_all = "PascalCase")]
+pub struct FieldValue {
+    pub text: String,
+    pub number: i64,
+    #[serde(deserialize_with = "null_default")]
+    pub list: Vec<String>,
+}
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct Package {
+    pub manifest: Manifest,
+    pub installed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rendered_view: Option<AppView>,
+    #[serde(default, deserialize_with = "null_default")]
+    pub values: BTreeMap<String, FieldValue>,
+}
+pub fn valid_id(id: &str) -> bool {
+    id.len() <= 48
+        && id.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_.-".contains(&b))
+}
+fn labels_valid(labels: &Labels) -> bool {
+    labels.contains_key("en")
+        && labels.contains_key("zh-TW")
+        && labels.values().all(|s| {
+            !s.trim().is_empty() && s.chars().count() <= 40 && !s.chars().any(char::is_control)
+        })
+}
+fn number(s: &str) -> Result<i64> {
+    let digits = s.strip_prefix('-').unwrap_or(s);
+    ensure!(
+        (1..=12).contains(&digits.len()) && digits.bytes().all(|x| x.is_ascii_digit()),
+        "invalid_number"
+    );
+    Ok(s.parse()?)
+}
+pub fn parse(raw: &str) -> Result<Manifest> {
+    ensure!(raw.len() <= 32768, "invalid_manifest");
+    let m: Manifest = serde_json::from_str(raw).context("invalid_manifest")?;
+    ensure!(
+        m.format == 1
+            && valid_id(&m.id)
+            && labels_valid(&m.name)
+            && m.fields.len() <= 12
+            && m.actions.len() <= 12
+            && (m.view.is_some() || (!m.fields.is_empty() && !m.actions.is_empty())),
+        "invalid_manifest"
+    );
+    if let Some(view) = &m.view {
+        view.validate()?;
+    }
+    let mut fields = BTreeMap::new();
+    for f in &m.fields {
+        ensure!(
+            valid_id(&f.id)
+                && labels_valid(&f.label)
+                && matches!(f.kind.as_str(), "number" | "text" | "list")
+                && fields.insert(&f.id, f.kind.as_str()).is_none(),
+            "invalid_manifest"
+        );
+    }
+    let mut actions = BTreeSet::new();
+    for a in &m.actions {
+        ensure!(
+            valid_id(&a.id)
+                && actions.insert(&a.id)
+                && labels_valid(&a.label)
+                && a.value.len() <= 256,
+            "invalid_manifest"
+        );
+        let kind = fields.get(&a.target).context("invalid_manifest")?;
+        let allowed = matches!(
+            (*kind, a.op.as_str()),
+            ("number", "add" | "set" | "clear")
+                | ("text", "set" | "clear")
+                | ("list", "append" | "pop" | "clear")
+        );
+        ensure!(allowed, "invalid_manifest");
+        if matches!(a.op.as_str(), "clear" | "pop") {
+            ensure!(a.value.is_empty(), "invalid_manifest");
+        } else if *kind == "number" && a.value != "$input" {
+            number(&a.value).context("invalid_manifest")?;
+        }
+    }
+    Ok(m)
+}
+impl Desktop {
+    pub fn design(&mut self, m: Manifest) -> Result<String> {
+        let id = m.id.clone();
+        if let Some(old) = self.apps.get(&id) {
+            ensure!(old.manifest == m, "package_id_in_use");
+        } else {
+            self.apps.insert(
+                id.clone(),
+                Package {
+                    manifest: m,
+                    installed: false,
+                    native: None,
+                    rendered_view: None,
+                    values: BTreeMap::new(),
+                },
+            );
+        }
+        Ok(id)
+    }
+    pub fn install(&mut self, id: &str, status: bool) -> Result<()> {
+        self.apps.get_mut(id).context("unknown_package")?.installed = status;
+        Ok(())
+    }
+}
+impl Package {
+    pub fn display(&self, f: &Field) -> String {
+        let default = FieldValue::default();
+        let v = self.values.get(&f.id).unwrap_or(&default);
+        match f.kind.as_str() {
+            "number" => v.number.to_string(),
+            "list" => v
+                .list
+                .iter()
+                .enumerate()
+                .map(|(i, s)| format!("{}. {}", i + 1, s))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            _ => v.text.clone(),
+        }
+    }
+    pub fn invoke(&mut self, id: &str, input: &str) -> Result<bool> {
+        ensure!(self.installed, "not_installed");
+        let a = self
+            .manifest
+            .actions
+            .iter()
+            .find(|a| a.id == id)
+            .context("unknown_action")?;
+        let kind = &self
+            .manifest
+            .fields
+            .iter()
+            .find(|f| f.id == a.target)
+            .context("unknown_field")?
+            .kind;
+        let uses_input = a.value == "$input";
+        let value = if uses_input { input } else { &a.value };
+        ensure!(value.len() <= 2048, "input_too_long");
+        let v = self.values.entry(a.target.clone()).or_default();
+        match (kind.as_str(), a.op.as_str()) {
+            (_, "clear") => *v = FieldValue::default(),
+            ("list", "pop") => {
+                v.list.pop();
+            }
+            ("list", "append") => {
+                ensure!(
+                    !value.trim().is_empty() && v.list.len() < 1000,
+                    "invalid_input"
+                );
+                v.list.push(value.into());
+            }
+            ("number", "add" | "set") => {
+                let mut n = number(value)?;
+                if a.op == "add" {
+                    n = n.checked_add(v.number).context("number_range")?;
+                }
+                ensure!((-999999999999..=999999999999).contains(&n), "number_range");
+                v.number = n;
+            }
+            ("text", "set") => v.text = value.into(),
+            _ => bail!("unknown_action"),
+        }
+        Ok(uses_input)
+    }
+}

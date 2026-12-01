@@ -1,0 +1,39 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /tmp
+mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /run
+[ -e /dev/fd ] || ln -s /proc/self/fd /dev/fd
+[ -e /dev/stdin ] || ln -s /proc/self/fd/0 /dev/stdin
+[ -e /dev/stdout ] || ln -s /proc/self/fd/1 /dev/stdout
+[ -e /dev/stderr ] || ln -s /proc/self/fd/2 /dev/stderr
+mkdir -p /dev/shm /tmp/browser /tmp/.X11-unix
+mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /dev/shm
+chmod 1777 /tmp/.X11-unix
+profile=''
+for disk in /sys/class/block/vd*; do
+    [ -r "$disk/serial" ] && [ "$(cat "$disk/serial")" = aos-chrome-user ] || continue
+    profile=/dev/${disk##*/}
+    break
+done
+if [ -n "$profile" ]; then
+    mount -t ext4 -o nosuid,nodev "$profile" /tmp/browser
+elif grep -qw agenticos.profile=required /proc/cmdline; then
+    echo '找不到瀏覽器設定磁碟' >&2
+    exit 1
+fi
+chown 65534:65534 /tmp/browser
+chmod 700 /tmp/browser
+ip link set lo up
+iface=$(ls /sys/class/net | sed '/^lo$/d' | head -1)
+ip link set "$iface" up
+busybox udhcpc -n -i "$iface" -s /usr/local/bin/chrome-dhcp
+for port in /sys/class/virtio-ports/*; do
+    [ "$(cat "$port/name")" = agenticos.browser ] || continue
+    exec 3<>"/dev/${port##*/}"
+    HOME=/tmp/browser setpriv --reuid=65534 --regid=65534 --clear-groups dbus-run-session -- /usr/local/bin/agenticos-chrome-session <&3 >&3 3>&- || :
+    sync
+    [ -z "$profile" ] || umount /tmp/browser || sync
+    break
+done
+/sbin/poweroff -f

@@ -1,0 +1,266 @@
+use agenticos::{
+    auth::Api,
+    plans::{Plan, Product, State, apply},
+    responses::{Model, Round},
+    session::Session,
+    store::Store,
+    voice::Voice,
+    wire::{Frame, Wire, read_frame, write_frame},
+};
+use anyhow::{Result, ensure};
+use serde_json::{Value, json};
+use std::{net::Shutdown, os::unix::net::UnixStream, path::Path, thread, time::Duration};
+
+#[derive(Clone)]
+struct Example;
+impl Model for Example {
+    fn background(&self) -> Option<Box<dyn Model>> {
+        Some(Box::new(self.clone()))
+    }
+    fn round(
+        &mut self,
+        h: &[Value],
+        _: &[Value],
+        _: &str,
+        _: &mut dyn FnMut(&str) -> Result<()>,
+    ) -> Result<Round> {
+        let context: Value = serde_json::from_str(h[1]["content"].as_str().unwrap())?;
+        let text = if context["goal"] == "讀回系統感測器" {
+            if context["steps"].as_array().unwrap().is_empty() {
+                json!({"steps":["讀取可用硬體指標"]})
+            } else if context["steps"][0]["readings"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+            {
+                json!({"inspect":{"command":"metrics","path":""}})
+            } else {
+                json!({"result":context["steps"][0]["readings"][0]["output"]})
+            }
+        } else if context["steps"].as_array().unwrap().is_empty() {
+            json!({"steps":["讀取架構","編寫驗收摘要"]})
+        } else {
+            thread::sleep(Duration::from_millis(300));
+            json!({"result":format!("實測架構 {}",context["device"]["kernel"]["arch"])})
+        };
+        Ok(Round {
+            text: text.to_string(),
+            items: vec![],
+        })
+    }
+}
+fn start(path: &Path, live: bool) -> Result<(UnixStream, thread::JoinHandle<Result<()>>)> {
+    let store = Store::open(path)?;
+    let api = Api::new()?;
+    let stop = api.stop.clone();
+    let (host, mut ui) = UnixStream::pair()?;
+    ui.set_read_timeout(Some(Duration::from_secs(if live { 180 } else { 4 })))?;
+    let mut session = Session::new(
+        store,
+        api,
+        Wire::new(host)?,
+        Box::new(Voice::new(path, stop)),
+    );
+    if live {
+        session.load_linux_provider()?;
+        ensure!(session.provider.is_some(), "裝置憑證尚未就緒");
+    } else {
+        session.provider = Some(("fixture".into(), Box::new(Example)));
+    }
+    let service = thread::spawn(move || session.serve());
+    write_frame(
+        &mut ui,
+        b'M',
+        &json!({"arch":agenticos::machine::Arch::native().name()}).to_string(),
+    )?;
+    Ok((ui, service))
+}
+fn wait(ui: &mut UnixStream, kind: u8, has: &str) -> Result<String> {
+    loop {
+        let Frame(k, s) = read_frame(ui)?;
+        if k == kind && s.contains(has) {
+            return Ok(s);
+        }
+        ensure!(k != b'S' || !s.ends_with("_error"), "服務錯誤 {s}");
+    }
+}
+fn stop(ui: UnixStream, s: thread::JoinHandle<Result<()>>) -> Result<()> {
+    if let Err(e) = ui.shutdown(Shutdown::Both)
+        && e.kind() != std::io::ErrorKind::NotConnected
+    {
+        return Err(e.into());
+    }
+    drop(ui);
+    s.join().unwrap()
+}
+#[test]
+fn background_step_records_device_reply_and_stalls_on_repeated_evidence() -> Result<()> {
+    use agenticos::plans::Reading;
+    let temp = tempfile::tempdir()?;
+    let (mut ui, service) = start(temp.path(), false)?;
+    write_frame(&mut ui, b't', "metrics\t\tRead local sensors.")?;
+    write_frame(&mut ui, b'Q', "/task 讀回系統感測器")?;
+    let request = wait(&mut ui, b'R', "\tmetrics\t")?;
+    let sequence = request.split('\t').next().unwrap();
+    write_frame(
+        &mut ui,
+        b'r',
+        &format!("{sequence}\tok\tCPU 31.2 %; GPU 4.0 %"),
+    )?;
+    wait(&mut ui, b']', "\tdone\t1\t1")?;
+    stop(ui, service)?;
+    let mut store = Store::open(temp.path())?;
+    let p = &mut store.desktop.plans[0];
+    assert_eq!(p.steps[0].readings.len(), 1);
+    assert_eq!(p.steps[0].result.as_deref(), Some("CPU 31.2 %; GPU 4.0 %"));
+    p.steps[0].result = None;
+    p.state = State::Running;
+    let id = p.id.clone();
+    for _ in 0..2 {
+        let p = &mut store.desktop.plans[0];
+        assert!(p.begin());
+        let generation = p.generation;
+        let read = Reading {
+            command: "metrics".into(),
+            path: String::new(),
+            output: "CPU 31.2 %; GPU 4.0 %".into(),
+        };
+        apply(
+            &mut store.desktop,
+            &id,
+            generation,
+            Ok(Product::Observed(read)),
+        )?;
+    }
+    let p = &store.desktop.plans[0];
+    assert_eq!(p.state, State::Paused);
+    assert_eq!(p.note, "no_progress");
+    Ok(())
+}
+#[test]
+fn background_task_survives_disconnect_and_resumes_at_checkpoint() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut ui, service) = start(temp.path(), false)?;
+    write_frame(&mut ui, b'Q', "/plan 驗證機型並撰寫簡短報告")?;
+    let id = wait(&mut ui, b']', "\tready\t")?
+        .split('\t')
+        .next()
+        .unwrap()
+        .to_owned();
+    write_frame(&mut ui, b'{', &format!("run\t{id}"))?;
+    wait(&mut ui, b']', "\trunning\t")?;
+    write_frame(&mut ui, b'g', "")?;
+    wait(&mut ui, b'g', "\t")?;
+    wait(&mut ui, b']', "\trunning\t1\t2")?;
+    stop(ui, service)?;
+    let (mut ui, service) = start(temp.path(), false)?;
+    wait(&mut ui, b']', "\tdone\t2\t2")?;
+    write_frame(&mut ui, b'{', &format!("result\t{id}\t1"))?;
+    assert!(wait(&mut ui, b'%', agenticos::machine::Arch::native().name())?.contains("實測架構"));
+    stop(ui, service)?;
+    let s = Store::open(temp.path())?;
+    assert_eq!(s.desktop.plans[0].completed(), 2);
+    Ok(())
+}
+#[test]
+fn paused_or_cancelled_work_cannot_commit_a_stale_result() -> Result<()> {
+    let mut d = agenticos::store::Desktop::default();
+    let p = Plan::new("測試暫停", "1", "zh-TW", true)?;
+    let id = p.id.clone();
+    d.plans.push(p);
+    d.plans[0].begin();
+    let initial = d.plans[0].generation;
+    apply(
+        &mut d,
+        &id,
+        initial,
+        Ok(Product::Outline(vec!["證據".into()])),
+    )?;
+    d.plans[0].begin();
+    let generation = d.plans[0].generation;
+    d.plans[0].command("pause")?;
+    apply(
+        &mut d,
+        &id,
+        generation,
+        Ok(Product::Step("晚到結果".into(), None)),
+    )?;
+    assert_eq!(d.plans[0].completed(), 0);
+    d.plans[0].command("run")?;
+    d.plans[0].command("cancel")?;
+    apply(
+        &mut d,
+        &id,
+        generation,
+        Ok(Product::Step("重播".into(), None)),
+    )?;
+    assert_eq!(d.plans[0].state, State::Cancelled);
+    assert_eq!(d.plans[0].completed(), 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "需於有 Wi-Fi 與 API 憑證的實機測試"]
+fn live_plan_on_device() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut ui, s) = start(temp.path(), true)?;
+    write_frame(
+        &mut ui,
+        b'Q',
+        "/task Write a two-step checklist about this desktop. Exactly two steps: identify its reported CPU architecture, then write a one-line operator note containing P10-PLAN-OK. No external changes.",
+    )?;
+    let id = wait(&mut ui, b']', "\tdone\t")?
+        .split('\t')
+        .next()
+        .unwrap()
+        .to_owned();
+    stop(ui, s)?;
+    let store = Store::open(temp.path())?;
+    let p = store.desktop.plans.iter().find(|p| p.id == id).unwrap();
+    ensure!(
+        p.completed() == 2
+            && p.steps
+                .iter()
+                .any(|s| s.result.as_deref().unwrap_or("").contains("P10-PLAN-OK"))
+    );
+    println!(
+        "實機背景計畫完成 {} 步，合計 {} 回合。",
+        p.completed(),
+        p.rounds
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "需在 Linux 裝置同一測試資料夾的重新開機前後各執行一次"]
+fn device_reboot_checkpoint() -> Result<()> {
+    use std::{env, fs};
+    let path = std::path::PathBuf::from(env::var("AGENTICOS_REBOOT_STORE")?);
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
+    fs::create_dir_all(&path)?;
+    let stage = path.join("previous-boot");
+    let restoring = stage.exists();
+    if restoring {
+        ensure!(fs::read_to_string(&stage)? != boot, "裝置尚未重新開機");
+    }
+    let (mut ui, service) = start(&path, false)?;
+    if restoring {
+        wait(&mut ui, b']', "\tdone\t2\t2")?;
+    } else {
+        write_frame(&mut ui, b'Q', "/task 驗證重新開機後接續未完成的步驟")?;
+        wait(&mut ui, b']', "\trunning\t1\t2")?;
+    }
+    stop(ui, service)?;
+    let store = Store::open(&path)?;
+    ensure!(store.desktop.plans.len() == 1);
+    let p = &store.desktop.plans[0];
+    if restoring {
+        ensure!(p.completed() == 2 && p.state == State::Done);
+        println!("重新開機後讀回檢查點，第二步已完成。");
+    } else {
+        ensure!(p.completed() == 1 && p.state == State::Running);
+        fs::write(stage, boot)?;
+        println!("第一步已落盤。");
+    }
+    Ok(())
+}

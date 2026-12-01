@@ -1,0 +1,48 @@
+#!/bin/sh
+# TB-X705F 的播放與收音路由分別開關。
+set -eu
+export ANDROID_ROOT=/system
+mix=/system/bin/tinymix
+capture_off() {
+    "$mix" 'MultiMedia1 Mixer TERT_MI2S_TX' 0
+    "$mix" 'IIR1 INP1 MUX' ZERO
+    "$mix" 'DEC1 MUX' ZERO
+}
+case "${1:-init}" in
+    capture-on)
+        "$mix" 'DEC1 MUX' ADC1
+        "$mix" 'ADC1 Volume' 6
+        "$mix" 'IIR1 INP1 MUX' DEC1
+        "$mix" 'MultiMedia1 Mixer TERT_MI2S_TX' 1
+        exit 0 ;;
+    capture-off) capture_off; exit 0 ;;
+    init) ;;
+    *) exit 2 ;;
+esac
+mkdir -p /run/agenticos-firmware /lib/firmware
+grep -qs ' /run/agenticos-firmware ' /proc/mounts || mount -t vfat -o ro /dev/disk/by-partlabel/modem /run/agenticos-firmware
+for file in /run/agenticos-firmware/image/adsp.*; do
+    test -f "$file"
+    ln -snf "$file" "/lib/firmware/${file##*/}"
+done
+echo /lib/firmware > /sys/module/firmware_class/parameters/path
+if [ ! -c /dev/snd/controlC0 ]; then echo 1 > /sys/kernel/boot_adsp/boot; fi
+i=0
+while [ ! -c /dev/snd/pcmC0D0c ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+test -c /dev/snd/pcmC0D0c
+capture_off
+ln -snf /sbin/tablet-audio /run/agenticos-audio-route
+# 原廠 speaker 與 deep-buffer-playback 路由，沿用裝置設定的數位音量。
+"$mix" 'MI2S_RX Channels' Two
+"$mix" 'RX1 MIX1 INP1' RX1
+"$mix" 'RX2 MIX1 INP1' RX2
+"$mix" 'RX HPH Mode' HD2
+"$mix" 'COMP0 RX1' 1
+"$mix" 'COMP0 RX2' 1
+"$mix" 'RDAC2 MUX' RX2
+"$mix" HPHL Switch
+"$mix" HPHR Switch
+"$mix" 'Ext Spk Switch' On
+"$mix" 'PRI_MI2S_RX Audio Mixer MultiMedia1' 1
+# 100% 對應原廠的數位音量 84，左右聲道同步。開關由音量控制器管理。
+printf '%s\n' 'volume8 84 RX1 Digital Volume' 'volume8 84 RX2 Digital Volume' 'switch 1 Ext Spk Switch' > /run/agenticos-playback-controls

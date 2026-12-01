@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+root=${1:?請指定映像的根目錄}
+# mkfs.ext4 -d 複製目錄時只保留整秒。先對齊時間再建立快取，
+# 讓唯讀客體中的 Fontconfig 可以直接使用封裝好的字型索引。
+for dir in "$root/usr/share/fonts" "$root/usr/local/share/fonts"; do
+    [ -d "$dir" ] || continue
+    find "$dir" -type d -exec sh -ec '
+        for entry do
+            seconds=$(stat -c %Y "$entry")
+            touch -d "@$seconds" "$entry"
+        done
+    ' sh {} +
+done
+chroot "$root" /usr/bin/fc-cache --system-only --force

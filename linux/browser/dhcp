@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+case "$1" in
+    bound|renew) ip addr replace "$ip/${mask:-24}" dev "$interface"
+        set -- $router; ip route replace default via "$1" dev "$interface"
+        extra=$(tr ' ' '\n' </proc/cmdline | sed -n 's/^agenticos\.dns_fallback=//p' | tr ',' ' ')
+        {
+            for server in $dns $extra; do printf 'nameserver %s\n' "$server"; done
+            [ -z "$extra" ] || echo 'options timeout:2 attempts:2'
+        } | awk '!seen[$0]++' > /run/resolv.conf.next
+        mv -f /run/resolv.conf.next /run/resolv.conf ;;
+esac

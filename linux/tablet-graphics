@@ -1,0 +1,12 @@
+#!/bin/sh
+# TB-X705F 的原廠 GPU 函式庫與簽署韌體由唯讀分割區提供。
+set -eu
+mkdir -p /vendor /system /lib/firmware
+for part in vendor system; do
+    grep -qs " /$part " /proc/mounts || mount -t ext4 -o ro,noload "/dev/disk/by-partlabel/$part" "/$part"
+done
+for file in /vendor/firmware/a[0-9]*; do
+    [ -f "$file" ] || continue
+    [ "$file" -ef "/lib/firmware/${file##*/}" ] && continue
+    ln -snf "$file" "/lib/firmware/${file##*/}"
+done

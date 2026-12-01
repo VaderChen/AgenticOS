@@ -1,0 +1,97 @@
+#!/bin/sh
+set -eu
+state=/run/agenticos-wifi
+mkdir -p "$state" /etc/agenticos
+chmod 700 "$state" /etc/agenticos
+umask 077
+last_status=
+publish_status() {
+    if [ "$1" != "$last_status" ]; then
+        printf '%s\n' "$1" > "$state/status.$$"
+        mv -f "$state/status.$$" "$state/status"
+        last_status=$1
+    fi
+}
+interface=${1:-}
+if [ -z "$interface" ]; then
+    for d in /sys/class/net/*; do
+        if [ -d "$d/wireless" ] || [ -e "$d/phy80211" ]; then interface=${d##*/}; break; fi
+    done
+fi
+case "$interface" in ''|*/*|.*) publish_status offline; exit 1;; esac
+[ -d "/sys/class/net/$interface" ]
+printf '%s\n' "$interface" > "$state/interface"
+publish_status scanning
+ip link set "$interface" up
+config=/etc/agenticos/wifi.conf
+[ -f "$config" ] || printf 'ctrl_interface=/run/wpa_supplicant\n' > "$config"
+wpa_supplicant -i "$interface" -D nl80211 -c "$config" >>"$state/wpa.log" 2>&1 &
+wpa_pid=$!
+trap 'kill "$wpa_pid" 2>/dev/null || :; if [ -n "${dhcp_pid:-}" ]; then kill "$dhcp_pid" 2>/dev/null || :; fi' EXIT
+trap 'exit 0' INT TERM HUP
+count=0
+attempt=-1
+lease_start=-1
+error=
+dhcp_pid=
+cli() { wpa_cli -p /run/wpa_supplicant -i "$interface" "$@"; }
+while :; do
+    kill -0 "$wpa_pid" 2>/dev/null || exit 1
+    if [ -f "$state/request" ]; then
+        mv "$state/request" "$state/applying"
+    fi
+    if [ -f "$state/applying" ]; then
+        temp=$(mktemp /etc/agenticos/wifi.XXXXXX)
+        if /opt/agenticos/agenticos-wifi-profile < "$state/applying" > "$temp"; then
+            mv "$temp" "$config"; sync
+            : > "$state/wpa.log"
+            if [ "$(cli reconfigure)" = OK ]; then
+                error=; attempt=$count; cli reassociate >/dev/null || :
+            else error=config_error; fi
+        else error=config_error; rm -f "$temp"; fi
+        rm -f "$state/applying"
+    fi
+    status=$(cli status 2>/dev/null | sed -n 's/^wpa_state=//p')
+    if [ "$status" = COMPLETED ]; then
+        if [ -z "$dhcp_pid" ] || ! kill -0 "$dhcp_pid" 2>/dev/null; then
+            lease_start=$count
+            udhcpc -f -i "$interface" -s /opt/agenticos/agenticos-dhcp -p "$state/dhcp.pid" -t 4 -T 3 >>"$state/dhcp.log" 2>&1 &
+            dhcp_pid=$!
+        fi
+        addr=$(ip -4 addr show "$interface" | awk '/inet /{print $2;exit}')
+        if [ -n "$addr" ] && ip route show default | awk -v nic="$interface" '
+            $1 == "default" { for (i = 1; i < NF; i++) if ($i == "dev" && $(i + 1) == nic) found = 1 }
+            END { exit !found }
+        '; then
+            error=; attempt=-1
+            cli signal_poll | sed -n 's/^RSSI=//p' > "$state/signal.new"
+            mv -f "$state/signal.new" "$state/signal"
+            touch /etc/agenticos/wifi-ready
+            joined=$(cli status | sed -n 's/^ssid=//p' | head -1)
+            publish_status "online $joined"
+        elif [ $((count-lease_start)) -gt 17 ]; then publish_status no_lease;
+        else publish_status dhcp; fi
+        if [ -n "$addr" ] && [ ! -f "$state/time-started" ]; then
+            ntpd -p time.cloudflare.com -p pool.ntp.org || :
+            touch "$state/time-started"
+        fi
+        if [ $((count % 60)) -eq 0 ] && [ "$(date +%s)" -ge 1735689600 ]; then date +%s > /var/lib/agenticos-dev/last-clock; fi
+    else
+        if [ -n "$dhcp_pid" ]; then kill "$dhcp_pid" 2>/dev/null || :; dhcp_pid=; ip -4 addr flush dev "$interface"; fi
+        case "$status" in
+            ASSOCIATING|ASSOCIATED|4WAY_HANDSHAKE|GROUP_HANDSHAKE) publish_status joining;;
+            *) if [ -n "$error" ]; then publish_status "$error";
+               elif tail -15 "$state/wpa.log" | grep -q 'reason=WRONG_KEY'; then publish_status wrong_key;
+               elif [ "$attempt" -ge 0 ] && [ $((count-attempt)) -gt 20 ]; then publish_status not_found;
+               elif [ "$attempt" -ge 0 ]; then publish_status joining;
+               elif [ "$status" = SCANNING ]; then publish_status scanning; else publish_status offline; fi;;
+        esac
+        if [ $((count % 8)) -eq 0 ]; then cli scan >/dev/null 2>&1 || :; fi
+    fi
+    if [ $((count % 2)) -eq 0 ]; then
+        cli scan_results 2>/dev/null | awk -F '\t' 'NF>=5 && $5!="" && !seen[$5]++{print $5}' > "$state/networks.new"
+        mv "$state/networks.new" "$state/networks"
+    fi
+    count=$((count+1))
+    sleep 2
+done

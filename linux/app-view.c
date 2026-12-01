@@ -1,0 +1,155 @@
+#include "app-view.h"
+#include "graphics/client.h"
+#include "strings.h"
+#include "surface.h"
+#include "webview/client.h"
+#include "windows.h"
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+static char title[180], next_title[180], script[12001];
+static struct Vertex vertices[384];
+static unsigned count, width, height;
+static uint32_t *scene;
+static bool is_web, shift;
+static unsigned turn;
+static uint64_t web_opened;
+const char *app_view_title(void) { return title; }
+void app_view_close(void) {
+  if (is_web)
+    webview_close();
+  free(scene);
+  scene = NULL;
+  count = width = height = turn = 0;
+  is_web = shift = false;
+}
+void app_view_message(char kind, const char *text) {
+  if (kind == 'o') {
+    snprintf(next_title, sizeof next_title, "%s", text);
+    script[0] = 0;
+    return;
+  }
+  if (kind == 'h') {
+    snprintf(script, sizeof script, "%s", text);
+    return;
+  }
+  app_view_close();
+  snprintf(title, sizeof title, "%s", next_title);
+  window_open(WIN_CONTENT);
+  const struct Window *win = window_get(WIN_CONTENT);
+  if (kind == 'b') {
+    static const char *locales[] = {"en", "zh-TW", "ja", "ko"};
+    is_web = true;
+    web_opened = hal.millis();
+    webview_open(text, script, locales[desktop_locale()], win->w - 4,
+                 win->h - 40);
+  } else
+    while (*text && count < 384) {
+      int x, y, z, n = 0;
+      unsigned rgb;
+      if (sscanf(text, "%d %d %d %x%n", &x, &y, &z, &rgb, &n) != 4 || n <= 0 ||
+          text[n] != '\n' || x < -32767 || x > 32767 || y < -32767 ||
+          y > 32767 || z < 0 || z > 32767 || rgb > 0xffffff) {
+        count = 0;
+        break;
+      }
+      vertices[count++] =
+          (struct Vertex){x / 32767.f,
+                          y / 32767.f,
+                          z / 32767.f,
+                          {rgb >> 16, (rgb >> 8) & 255, rgb & 255, 255}};
+      text += n + 1;
+    }
+  desktop_invalidate();
+}
+void app_view_draw(int w, int h) {
+  if (w <= 0 || h <= 0)
+    return;
+  if (is_web) {
+    webview_resize(w, h);
+    unsigned fw, fh;
+    const uint32_t *p = webview_pixels(&fw, &fh);
+    if (p) {
+      linux_image_blit(0, 0, w < (int)fw ? w : (int)fw,
+                       h < (int)fh ? h : (int)fh, p, fw, false);
+    } else if (webview_failed())
+      label(16, 20, tr(T_web_unavailable), DIM, 1, w - 10);
+    else
+      window_draw_loading(WIN_CONTENT, tr(webview_ready() ? T_wait_first_frame : T_web_loading),
+                          web_opened, w);
+    return;
+  }
+  if (count && (width != (unsigned)w || height != (unsigned)h)) {
+    free(scene);
+    scene = NULL;
+    width = w;
+    height = h;
+    struct Vertex transformed[384];
+    float theta = turn * 0.26179939f, c = cosf(theta), s = sinf(theta);
+    for (unsigned i = 0; i < count; i++) {
+      transformed[i] = vertices[i];
+      float z = vertices[i].z - 0.5f;
+      transformed[i].x = c * vertices[i].x + s * z;
+      transformed[i].z = 0.5f + 0.5f * (-s * vertices[i].x + c * z);
+    }
+    const uint32_t *p = graphics_scene(w, h, transformed, count);
+    if (p) {
+      size_t n = (size_t)w * h * 4;
+      scene = malloc(n);
+      if (scene)
+        memcpy(scene, p, n);
+    }
+  }
+  if (scene)
+    linux_image_blit(0, 0, w, h, scene, w, true);
+  else
+    label(16, 20, tr(T_graphics_unavailable), DIM, 1, w - 10);
+}
+void app_view_tap(int x, int y, int w, int h) {
+  if (x < 0 || y < 0 || x >= w || y >= h)
+    return;
+  if (is_web)
+    webview_tap(x, y);
+  else {
+    turn = (turn + (x < w / 2 ? 23 : 1)) % 24;
+    width = 0;
+    desktop_invalidate();
+  }
+}
+bool app_view_key(unsigned code, bool down) {
+  if (window_focus() != WIN_CONTENT)
+    return false;
+  if (!is_web) {
+    if (down && (code == KEY_LEFT || code == KEY_RIGHT)) {
+      turn = (turn + (code == KEY_LEFT ? 23 : 1)) % 24;
+      width = 0;
+      desktop_invalidate();
+    }
+    if (down && code == KEY_ESCAPE)
+      window_close(WIN_CONTENT);
+    return true;
+  }
+  if (code == KEY_LEFT_SHIFT || code == KEY_RIGHT_SHIFT) {
+    shift = down;
+    return true;
+  }
+  static const char plain[] = "\0\0331234567890-=\b\tqwertyuiop[]\n\0asdfghjkl;"
+                              "'\x60\0\\zxcvbnm,./\0*\0 ";
+  static const char upper[] = "\0\033!@#$%^&*()_+\b\tQWERTYUIOP{}\n\0ASDFGHJKL:"
+                              "\x22~\0|ZXCVBNM<>?\0*\0 ";
+  unsigned sym = code == KEY_ENTER       ? 0xff0d
+                 : code == KEY_TAB       ? 0xff09
+                 : code == KEY_ESCAPE    ? 0xff1b
+                 : code == KEY_BACKSPACE ? 0xff08
+                 : code == KEY_LEFT      ? 0xff51
+                 : code == KEY_UP        ? 0xff52
+                 : code == KEY_RIGHT     ? 0xff53
+                 : code == KEY_DOWN      ? 0xff54
+                 : code < sizeof plain - 1
+                     ? (unsigned char)(shift ? upper : plain)[code]
+                     : 0;
+  if (sym)
+    webview_key(code + 8, sym, down);
+  return true;
+}

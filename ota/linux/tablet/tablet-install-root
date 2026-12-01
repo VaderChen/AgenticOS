@@ -1,0 +1,29 @@
+#!/bin/sh
+set -eu
+set -o pipefail
+[ "$(cat /run/tablet-root)" = ram ] || { echo '已從 eMMC 執行 Linux'; exit 0; }
+/sbin/tablet-storage
+if grep -qs ' /cache ' /proc/mounts; then umount /cache; fi
+mount -t ext4 -o rw,nosuid,nodev /dev/disk/by-partlabel/cache /cache
+base=/cache/agenticos-linux
+[ ! -L "$base" ] || exit 1
+umask 077
+mkdir -p "$base"
+if [ -f "$base/rootfs/etc/tablet-installed" ] && [ ! -L "$base/rootfs" ]; then exit 0; fi
+[ ! -e "$base/rootfs" ] && [ ! -L "$base/rootfs" ] || { echo '既有目錄尚未識別，請先檢查'; exit 1; }
+free=$(df -Pk /cache | tail -1 | awk '{print $4}')
+[ "$free" -ge 53248 ] || { echo 'Linux 首次安裝至少需要 52 MiB 可用空間'; exit 1; }
+staging=$(mktemp -d "$base/.install.XXXXXXXX")
+trap 'rm -rf "$staging"' EXIT
+cd /
+tar -cf - agenticos bin etc home lib media mnt opt root sbin srv usr var | tar -xpf - -C "$staging"
+mkdir -p "$staging/dev/pts" "$staging/proc" "$staging/sys" "$staging/cache" "$staging/run" "$staging/tmp"
+chmod 0755 "$staging" "$staging/dev" "$staging/dev/pts" "$staging/proc" "$staging/sys" "$staging/cache" "$staging/run"
+chmod 1777 "$staging/tmp"
+[ -x "$staging/sbin/init" ] && [ -x "$staging/bin/ash" ]
+printf '%s\n' 'AgenticOS Alpine ARM64' > "$staging/etc/tablet-installed"
+sync
+mv -T "$staging" "$base/rootfs"
+sync
+trap - EXIT
+echo 'Alpine Linux 根檔案系統已寫入 eMMC。'

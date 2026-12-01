@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+ver=$(ls /lib/modules)
+mkdir -p /early/bin /early/dev /early/proc /early/sys /early/newroot /early/modules /out
+cp /bin/busybox.static /early/bin/busybox
+cp /src/init /early/init
+chmod 755 /early/init
+# 解析模組依賴順序，客體僅載入虛擬系統磁碟、主控台與亂數裝置。
+for m in virtio_mmio virtio_pci virtio_blk virtio_console virtio_rng ext4 ${EXTRA_MODULES:-}; do
+    modprobe --set-version "$ver" --show-depends "$m"
+done | awk '$1=="insmod" && !seen[$2]++ {print $2}' >/tmp/modules
+i=0
+while read -r path; do
+    dest=$(printf '/early/modules/%04d.ko' "$i")
+    case "$path" in *.zst) zstd -qdc "$path" > "$dest";; *.gz) gzip -dc "$path" > "$dest";; *.xz) xz -dc "$path" > "$dest";; *) cp "$path" "$dest";; esac
+    i=$((i+1))
+done </tmp/modules
+(cd /early && find . | cpio -o -H newc) | gzip -1 > /out/initramfs
+cp /boot/vmlinuz-virt /out/kernel

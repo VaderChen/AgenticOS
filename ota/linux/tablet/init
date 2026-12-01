@@ -1,0 +1,32 @@
+#!/bin/sh
+export PATH=/sbin:/bin:/usr/sbin:/usr/bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t tmpfs -o mode=0755 tmpfs /dev
+mkdir -p /dev/pts /run /cache
+mknod -m 600 /dev/console c 5 1
+mknod -m 666 /dev/null c 1 3
+mknod -m 600 /dev/kmsg c 1 11
+exec </dev/null >/dev/kmsg 2>&1
+mount -t devpts devpts /dev/pts
+mount -t tmpfs -o mode=0755 tmpfs /run
+echo /sbin/mdev > /proc/sys/kernel/hotplug
+mdev -s
+echo ram > /run/tablet-root
+# 首次開機若連不上主控台，回到不依賴主系統的原廠 Fastboot。
+(sleep 150; [ -f /run/tablet-accepted ] || [ "$(cat /run/tablet-root)" = emmc ] || /usr/sbin/tablet-control bootloader) &
+/sbin/tablet-usb &
+root=/cache/agenticos-linux/rootfs
+if /sbin/tablet-storage && mount -t ext4 -o ro,noload /dev/disk/by-partlabel/cache /cache; then
+    if [ -f "$root/etc/tablet-installed" ] && [ ! -L "$root" ] && [ -x "$root/sbin/init" ]; then
+        if umount /cache && mount -t ext4 -o rw,nosuid,nodev /dev/disk/by-partlabel/cache /cache; then
+            if mount -o bind /dev "$root/dev" && mount -o bind /dev/pts "$root/dev/pts" &&
+               mount -o bind /proc "$root/proc" && mount -o bind /sys "$root/sys" &&
+               mount -o bind /run "$root/run" && mount -o bind /cache "$root/cache"; then
+                echo emmc > /run/tablet-root
+                cd "$root" && exec /usr/sbin/chroot . /sbin/init
+            fi
+        fi
+    fi
+fi
+exec /sbin/init

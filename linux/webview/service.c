@@ -1,0 +1,386 @@
+#define _GNU_SOURCE
+#include "protocol.h"
+#include <epoxy/egl.h>
+#include <epoxy/gl.h>
+#include <errno.h>
+#include <glib-unix.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <wpe/headless/wpe-headless.h>
+#include <wpe/webkit.h>
+#include <wpe/wpe-platform.h>
+
+#define PAGE "agentic-app://app/index.html"
+#define WARM "agentic-app://app/warm"
+#define WARM_SCRIPT "agentic-app://app/warm.js"
+#define SCRIPT "agentic-app://app/app.js"
+static GMainLoop *loop;
+static WPEDisplay *display;
+static WPEView *view;
+static WPEToplevel *top;
+static WebKitWebView *web;
+static char *html, *script;
+static char language[16] = "en";
+static guint width = 320, height = 200;
+static gboolean waiting, announced;
+static gboolean allow_runs;
+static WPEBuffer *pending;
+static EGLDisplay egl_display = EGL_NO_DISPLAY;
+static EGLContext egl_context = EGL_NO_CONTEXT;
+static EGLSurface egl_surface = EGL_NO_SURFACE;
+static gboolean write_all(int fd, const void *data, size_t count) {
+  const guint8 *p = data;
+  while (count) {
+    ssize_t sent = write(fd, p, count);
+    if (sent < 0 && errno == EINTR)
+      continue;
+    if (sent <= 0)
+      return FALSE;
+    p += sent;
+    count -= sent;
+  }
+  return TRUE;
+}
+static gboolean read_all(int fd, void *data, size_t count) {
+  guint8 *p = data;
+  while (count) {
+    ssize_t got = read(fd, p, count);
+    if (got < 0 && errno == EINTR)
+      continue;
+    if (got <= 0)
+      return FALSE;
+    p += got;
+    count -= got;
+  }
+  return TRUE;
+}
+/* EGL 將 DMA-BUF 匯入紋理，以便在只有 framebuffer 的桌面讀回。 */
+static gboolean init_egl(void) {
+  if (egl_context != EGL_NO_CONTEXT)
+    return TRUE;
+  egl_display = wpe_display_get_egl_display(display, NULL);
+  if (egl_display == EGL_NO_DISPLAY || !eglBindAPI(EGL_OPENGL_ES_API))
+    return FALSE;
+  const EGLint config_attr[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+                                EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_NONE};
+  EGLConfig config;
+  EGLint n = 0;
+  if (!eglChooseConfig(egl_display, config_attr, &config, 1, &n) || n != 1)
+    return FALSE;
+  const EGLint ca[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE},
+               sa[] = {EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE};
+  egl_surface = eglCreatePbufferSurface(egl_display, config, sa);
+  egl_context = eglCreateContext(egl_display, config, EGL_NO_CONTEXT, ca);
+  return egl_context != EGL_NO_CONTEXT && egl_surface != EGL_NO_SURFACE &&
+         eglMakeCurrent(egl_display, egl_surface, egl_surface, egl_context);
+}
+static gboolean dma_pixels(WPEBuffer *b, guint32 *dst, guint w, guint h) {
+  int fence = wpe_buffer_get_rendering_fence(b);
+  if (fence >= 0) {
+    struct pollfd pf = {fence, POLLIN, 0};
+    if (poll(&pf, 1, 1500) <= 0)
+      return FALSE;
+  }
+  if (!init_egl() || !epoxy_has_gl_extension("GL_OES_EGL_image"))
+    return FALSE;
+  EGLImageKHR image = wpe_buffer_import_to_egl_image(b, NULL);
+  if (image == EGL_NO_IMAGE_KHR)
+    return FALSE;
+  GLuint texture = 0, fbo = 0;
+  glGenTextures(1, &texture);
+  glBindTexture(GL_TEXTURE_2D, texture);
+  glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, image);
+  glGenFramebuffers(1, &fbo);
+  glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                         texture, 0);
+  gboolean ok =
+      glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+  if (ok) {
+    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, dst);
+    ok = glGetError() == GL_NO_ERROR;
+  }
+  glDeleteFramebuffers(1, &fbo);
+  glDeleteTextures(1, &texture);
+  if (ok)
+    for (guint i = 0; i < w * h; i++) {
+      guint32 p = dst[i];
+      dst[i] = ((p & 255) << 16) | (p & 0xff00) | ((p >> 16) & 255);
+    }
+  return ok;
+}
+static void emit_frame(WPEBuffer *b) {
+  guint w = wpe_buffer_get_width(b), h = wpe_buffer_get_height(b);
+  if (!web_size(w, h))
+    return;
+  g_autofree guint32 *pixels = g_new(guint32, (size_t)w * h);
+  gboolean dma = WPE_IS_BUFFER_DMA_BUF(b), ok = FALSE;
+  if (WPE_IS_BUFFER_SHM(b)) {
+    WPEBufferSHM *s = WPE_BUFFER_SHM(b);
+    gsize n = 0;
+    const guint8 *data = g_bytes_get_data(wpe_buffer_shm_get_data(s), &n);
+    guint stride = wpe_buffer_shm_get_stride(s);
+    if (stride >= w * 4 && n >= (guint64)(h - 1) * stride + w * 4) {
+      for (guint y = 0; y < h; y++)
+        memcpy(pixels + (size_t)y * w, data + (size_t)y * stride, w * 4);
+      ok = TRUE;
+    }
+  } else if (dma)
+    ok = dma_pixels(b, pixels, w, h);
+  struct WebPacket p = {ok ? (dma ? WEB_FRAME_DMA : WEB_FRAME) : WEB_ERROR, w,
+                        h, ok ? w * h * 4 : 0};
+  g_autofree guint32 *runs = NULL;
+  const guint32 *data = pixels;
+  if (ok && allow_runs && w * h >= 4) {
+    runs = g_new(guint32, w * h / 2);
+    guint words = web_pack_runs(runs, pixels, w * h);
+    if (words) {
+      p.type |= WEB_RLE_FLAG;
+      p.bytes = words * 4;
+      data = runs;
+    }
+  }
+  if (!write_all(1, &p, sizeof p) || (ok && !write_all(1, data, p.bytes)))
+    g_main_loop_quit(loop);
+  waiting = ok;
+}
+static void rendered(WPEView *v, WPEBuffer *b, gpointer data) {
+  (void)v;
+  (void)data;
+  if (!html)
+    return;
+  if (waiting) {
+    g_set_object(&pending, b);
+    return;
+  }
+  emit_frame(b);
+}
+static void load_changed(WebKitWebView *wv, WebKitLoadEvent phase,
+                         gpointer user) {
+  (void)user;
+  if (phase != WEBKIT_LOAD_FINISHED || announced ||
+      g_strcmp0(webkit_web_view_get_uri(wv), WARM))
+    return;
+  const struct WebPacket ready = {.type = WEB_READY, .x = WEB_RLE_SUPPORT};
+  announced = TRUE;
+  if (!write_all(1, &ready, sizeof ready))
+    g_main_loop_quit(loop);
+}
+static void scheme(WebKitURISchemeRequest *req, gpointer data) {
+  (void)data;
+  const char *uri = webkit_uri_scheme_request_get_uri(req);
+  gboolean js = !strcmp(uri, SCRIPT) || !strcmp(uri, WARM_SCRIPT);
+  const char *body = NULL;
+  if (!strcmp(uri, WARM))
+    body = "<!doctype html><meta charset=utf-8><button></button><script "
+           "src='/warm.js'></script>";
+  else if (!strcmp(uri, WARM_SCRIPT))
+    body = "document.querySelector('button').textContent=' ';";
+  else if (!strcmp(uri, SCRIPT))
+    body = script;
+  else if (!strcmp(uri, PAGE))
+    body = html;
+  if (!body) {
+    GError *err = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
+                                      "Unknown resource");
+    webkit_uri_scheme_request_finish_error(req, err);
+    g_error_free(err);
+    return;
+  }
+  size_t n = strlen(body);
+  g_autoptr(GInputStream) stream =
+      g_memory_input_stream_new_from_data(g_memdup2(body, n), n, g_free);
+  g_autoptr(WebKitURISchemeResponse) response =
+      webkit_uri_scheme_response_new(stream, n);
+  const char *type = js ? "application/javascript" : "text/html";
+  SoupMessageHeaders *headers =
+      soup_message_headers_new(SOUP_MESSAGE_HEADERS_RESPONSE);
+  soup_message_headers_append(headers, "Cache-Control", "no-store");
+  soup_message_headers_append(headers, "Content-Type", type);
+  soup_message_headers_append(headers, "Content-Language", language);
+  soup_message_headers_append(
+      headers, "Content-Security-Policy",
+      "default-src 'none'; script-src agentic-app://app; style-src "
+      "'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; "
+      "frame-ancestors 'none'");
+  soup_message_headers_append(headers, "X-Content-Type-Options", "nosniff");
+  webkit_uri_scheme_response_set_http_headers(response, headers);
+  webkit_uri_scheme_response_set_content_type(response, type);
+  webkit_uri_scheme_request_finish_with_response(req, response);
+}
+static gboolean decide(WebKitWebView *wv, WebKitPolicyDecision *decision,
+                       WebKitPolicyDecisionType type, gpointer user) {
+  (void)wv;
+  (void)user;
+  if (type == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION ||
+      type == WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION) {
+    WebKitNavigationAction *a =
+        webkit_navigation_policy_decision_get_navigation_action(
+            WEBKIT_NAVIGATION_POLICY_DECISION(decision));
+    const char *uri =
+        webkit_uri_request_get_uri(webkit_navigation_action_get_request(a));
+    if (type == WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION ||
+        (strcmp(uri, PAGE) && strcmp(uri, WARM))) {
+      webkit_policy_decision_ignore(decision);
+      return TRUE;
+    }
+  }
+  return FALSE;
+}
+static gboolean deny(WebKitWebView *v, WebKitPermissionRequest *r,
+                     gpointer data) {
+  (void)v;
+  (void)data;
+  webkit_permission_request_deny(r);
+  return TRUE;
+}
+static void terminate_view(WebKitWebView *v,
+                           WebKitWebProcessTerminationReason reason,
+                           gpointer data) {
+  (void)v;
+  (void)reason;
+  (void)data;
+  g_main_loop_quit(loop);
+}
+static void event(WPEEvent *e) {
+  wpe_view_event(view, e);
+  wpe_event_unref(e);
+}
+static gboolean input(gint fd, GIOCondition c, gpointer ignored) {
+  (void)ignored;
+  struct WebPacket p;
+  g_autofree char *body = NULL;
+  if ((c & G_IO_NVAL) || !read_all(fd, &p, sizeof p) ||
+      p.bytes > WEB_MAX_DOCUMENT)
+    goto end;
+  if (p.bytes) {
+    body = g_malloc0(p.bytes + 1);
+    if (!read_all(fd, body, p.bytes) || strlen(body) != p.bytes ||
+        !g_utf8_validate(body, p.bytes, NULL))
+      goto end_body;
+  }
+  guint32 t = (guint32)(g_get_monotonic_time() / 1000);
+  switch (p.type) {
+  case WEB_FEATURES:
+    allow_runs = !!(p.x & WEB_RLE_SUPPORT);
+    break;
+  case WEB_SCRIPT:
+    g_free(script);
+    script = g_steal_pointer(&body);
+    break;
+  case WEB_LANG:
+    if (body && (!strcmp(body, "en") || !strcmp(body, "zh-TW") ||
+                 !strcmp(body, "ja") || !strcmp(body, "ko"))) {
+      g_strlcpy(language, body, sizeof language);
+      const char *langs[] = {language, NULL};
+      webkit_web_context_set_preferred_languages(
+          webkit_web_view_get_context(web), langs);
+    }
+    break;
+  case WEB_LOAD:
+    if (!body || !web_size(p.x, p.y))
+      goto end_body;
+    width = p.x;
+    height = p.y;
+    wpe_toplevel_resize(top, width, height);
+    g_free(html);
+    html = g_steal_pointer(&body);
+    webkit_web_view_load_uri(web, PAGE);
+    break;
+  case WEB_RESIZE:
+    if (web_size(p.x, p.y)) {
+      width = p.x;
+      height = p.y;
+      wpe_toplevel_resize(top, width, height);
+    }
+    break;
+  case WEB_TAP:
+    if (p.x >= width || p.y >= height)
+      break;
+    event(wpe_event_pointer_move_new(WPE_EVENT_POINTER_MOVE, view,
+                                     WPE_INPUT_SOURCE_MOUSE, t, 0, p.x, p.y, 0,
+                                     0));
+    event(wpe_event_pointer_button_new(
+        WPE_EVENT_POINTER_DOWN, view, WPE_INPUT_SOURCE_MOUSE, t,
+        WPE_MODIFIER_POINTER_BUTTON1, 1, p.x, p.y, 1));
+    event(wpe_event_pointer_button_new(WPE_EVENT_POINTER_UP, view,
+                                       WPE_INPUT_SOURCE_MOUSE, t + 1, 0, 1, p.x,
+                                       p.y, 0));
+    break;
+  case WEB_KEY_DOWN:
+  case WEB_KEY_UP:
+    event(wpe_event_keyboard_new(
+        p.type == WEB_KEY_DOWN ? WPE_EVENT_KEYBOARD_KEY_DOWN
+                               : WPE_EVENT_KEYBOARD_KEY_UP,
+        view, WPE_INPUT_SOURCE_KEYBOARD, t, 0, p.x, p.y));
+    break;
+  case WEB_ACK:
+    waiting = FALSE;
+    if (pending) {
+      WPEBuffer *b = g_steal_pointer(&pending);
+      emit_frame(b);
+      g_object_unref(b);
+    }
+    break;
+  default:
+    goto end_body;
+  }
+  return G_SOURCE_CONTINUE;
+end_body:
+  g_clear_pointer(&body, g_free);
+end:
+  g_main_loop_quit(loop);
+  return G_SOURCE_REMOVE;
+}
+int main(void) {
+  if (geteuid() == 0) {
+    fputs("WebView 需要獨立的非特權帳號\n", stderr);
+    return 2;
+  }
+  signal(SIGPIPE, SIG_IGN);
+  loop = g_main_loop_new(NULL, FALSE);
+  display = wpe_display_headless_new();
+  if (!wpe_display_connect(display, NULL))
+    return 2;
+  g_autoptr(WebKitNetworkSession) session =
+      webkit_network_session_new_ephemeral();
+  g_autoptr(WebKitWebContext) context = webkit_web_context_new();
+  webkit_web_context_register_uri_scheme(context, "agentic-app", scheme, NULL,
+                                         NULL);
+  WebKitSecurityManager *security =
+      webkit_web_context_get_security_manager(context);
+  webkit_security_manager_register_uri_scheme_as_secure(security,
+                                                        "agentic-app");
+  web = g_object_new(WEBKIT_TYPE_WEB_VIEW, "web-context", context,
+                     "network-session", session, "display", display, NULL);
+  WebKitSettings *settings = webkit_web_view_get_settings(web);
+  webkit_settings_set_enable_write_console_messages_to_stdout(settings, FALSE);
+  webkit_settings_set_enable_developer_extras(settings, FALSE);
+  webkit_settings_set_allow_file_access_from_file_urls(settings, FALSE);
+  webkit_settings_set_enable_media_stream(settings, FALSE);
+  view = webkit_web_view_get_wpe_view(web);
+  top = wpe_view_get_toplevel(view);
+  if (!top) {
+    WPEToplevel *created = wpe_display_create_toplevel(display, 1);
+    wpe_view_set_toplevel(view, created);
+    g_object_unref(created);
+    top = wpe_view_get_toplevel(view);
+  }
+  wpe_toplevel_resize(top, width, height);
+  wpe_view_map(view);
+  wpe_view_focus_in(view);
+  g_signal_connect(view, "buffer-rendered", G_CALLBACK(rendered), NULL);
+  g_signal_connect(web, "load-changed", G_CALLBACK(load_changed), NULL);
+  g_signal_connect(web, "decide-policy", G_CALLBACK(decide), NULL);
+  g_signal_connect(web, "permission-request", G_CALLBACK(deny), NULL);
+  g_signal_connect(web, "web-process-terminated", G_CALLBACK(terminate_view),
+                   NULL);
+  g_unix_fd_add(0, G_IO_IN | G_IO_HUP | G_IO_ERR, input, NULL);
+  webkit_web_view_load_uri(web, WARM);
+  g_main_loop_run(loop);
+  return 0;
+}

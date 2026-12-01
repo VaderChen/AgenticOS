@@ -1,0 +1,20 @@
+#!/bin/sh
+# 由記憶體管線送至同一個播放器，避免提示音和朗讀的音量來源不同。
+set -eu
+base=$(cd "$(dirname "$0")" && pwd -P)
+rate=${AGENTICOS_SPEECH_RATE:-100}
+case "$rate" in [5-9][0-9]|1[0-4][0-9]|150) ;; *) rate=100 ;; esac
+export AGENTICOS_SPEECH_RATE="$rate"
+case "${1:-en}" in
+        zh-TW)
+            LC_ALL=C awk -f "$base/mandarin.awk" |
+                "$base/loader" --library-path "$base/lib" "$base/voice-phones" "$base/mandarin" |
+                "$base/loader" --library-path "$base/lib" "$base/narrate" "$base" --stream
+            ;;
+        en|ja|ko)
+            voice=${1:-en}
+            [ "$voice" != en ] || voice=en-us
+            "$base/loader" --library-path "$base/lib" "$base/espeak-ng" --path="$base" -b 1 -v "$voice" -s "$((175 * rate / 100))" --stdin --stdout | "$base/play"
+            ;;
+        *) exit 2 ;;
+esac

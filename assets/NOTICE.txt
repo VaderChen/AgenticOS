@@ -1,0 +1,31 @@
+AgenticOS 第三方資料
+
+字型資料來自 GNU Unifont 16.0.04。作者包括 Roman Czyborra、Paul Hardy 及 GNU Unifont 貢獻者。此發行版採用 SIL Open Font License 1.1。原始字型檔保存在 assets/unifont.hex.gz。
+https://unifoundry.com/pub/unifont/unifont-16.0.04/font-builds/
+
+倉頡五代單字碼表來自 Rime 的 cangjie5.base.dict.yaml 1.0，碼表載明 GPL。原始資料與署名保存在 assets/cangjie5.base.dict.yaml。建置時取出基本多文種平面內可顯示的單字，依碼排序。
+https://github.com/rime/rime-cangjie/blob/master/cangjie5.base.dict.yaml
+
+VirtIO 事件結構取自 Linux v6.12 的 include/uapi/linux/virtio_input.h。保留上游 BSD 授權條款並將小端序型別改為相同寬度的標準 C 型別。
+https://github.com/torvalds/linux/blob/v6.12/include/uapi/linux/virtio_input.h
+
+主機語音可選用 Vosk 與官方中文、英文小型模型。模型與函式庫在主機下載，使用 Apache License 2.0。
+https://alphacephei.com/vosk/models
+
+Rust 主機服務以 reqwest 傳送 HTTPS 要求、jsonwebtoken 驗證帳號權杖、opencc-fmmseg 轉換繁體中文。套件版本記錄於 Cargo.lock，各套件的授權條款隨其原始碼提供。
+
+Linux 圖形介面的系統字型使用 Google Fonts 專案提供的 Noto Sans、Noto Sans TC、Noto Sans JP 與 Noto Sans KR。各字型的 SIL Open Font License 及固定版本校驗值置於 assets/fonts/noto。
+https://github.com/google/fonts/tree/5026800714d07231937d92eb4cceabf06e05d74e/ofl
+
+TB-X705F 的 Vulkan HAL 介面標頭取自 Android Open Source Project 的 android-9.0.0_r61，採 Apache License 2.0。hardware.h 移除兩個未使用的轉接標頭。原廠 GPU 函式庫與韌體來自平板本機。
+https://android.googlesource.com/platform/hardware/libhardware/+/android-9.0.0_r61/include/hardware/
+
+日文、韓文小型語音模型來自 Vosk 的 vosk-model-small-ja-0.22 與 vosk-model-small-ko-0.22，使用 Apache License 2.0。
+https://alphacephei.com/vosk/models
+
+Markdown 解析器採用 MD4C 0.5.3（MIT）。來源與授權保存在 kernel/third_party/md4c，UEFI 版使用 AgenticOS 的有界暫存區。
+https://github.com/mity/md4c
+
+Linux 的繁體中文播報使用 PrimeTTS v2.1 台灣華語模型（Apache License 2.0）。PrismVoice-TW 的注音詞典源自小麥注音（MIT），英文詞典採 CMUdict（BSD）。ONNX Runtime 的 MIT 授權及第三方聲明隨套件提供。
+https://huggingface.co/Luigi/PrimeTTS
+https://huggingface.co/PrismLive/PrismVoice-TW

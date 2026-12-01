@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+base=/usr/local/libexec/agenticos-network
+name=${0##*/}
+[ "$name" != agenticos-ipmi ] || name=ipmitool
+case "$name" in scp|sftp) set -- -S /usr/local/bin/ssh "$@";; esac
+export SSL_CERT_FILE="$base/ca-certificates.crt"
+for dir in usr/bin usr/sbin bin sbin; do
+    path="$base/$dir/$name"
+    [ -e "$path" ] || [ -L "$path" ] || continue
+    case "$(readlink "$path" || :)" in *busybox) exec "$base/lib/ld-musl-$(uname -m).so.1" --library-path "$base/lib:$base/usr/lib" "$base/bin/busybox" "$name" "$@";; esac
+    exec "$base/lib/ld-musl-$(uname -m).so.1" --library-path "$base/lib:$base/usr/lib" "$path" "$@"
+done
+exit 127

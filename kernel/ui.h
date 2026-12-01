@@ -1,0 +1,39 @@
+#pragma once
+#include "kernel.h"
+enum {
+    SIDE = 224,
+#ifdef AGENTICOS_LINUX
+    BG = 0xfbfbfc, NAV = 0xe8ebf0, INK = 0x232730, DIM = 0x555c68,
+    PAPER=0xffffff, LINE=0xcdd1d8, ACCENT=0x0965ce, TINT=0xd9e6f6
+#else
+    BG = 0xf8f9f6,
+    NAV = 0xe9ede7,
+    INK = 0x1d302b,
+    DIM = 0x52635d,
+    PAPER = 0xffffff,
+    LINE = 0xc9d3cb,
+    ACCENT = 0x155b48,
+    TINT = 0xd8e9de
+#endif
+};
+void rect(int x, int y, int w, int h, uint32_t color);
+void label(int x, int y, const char *s, uint32_t color, int scale, int right);
+int wrap(int x, int y, int right, const char *s, int lo, int hi, uint32_t color);
+void button(int x, int y, int w, const char *s, bool primary);
+const char *tr(unsigned id);
+const char *desktop_locale_name(unsigned index);
+void set_status(const char *id);
+bool desktop_simple(void);
+void desktop_set_mode(bool desktop_mode);
+bool desktop_mode_menu(void);
+void app_draw(int width, int height, const char *status, const char *candidates);
+bool app_click(int x, int y, int width, int height);
+bool app_key(unsigned key);
+void app_frame(char kind, const char *text);
+void app_catalog(void);
+void app_language_changed(void);
+bool app_opened(void);
+char *app_input(void);
+char *console_input(void);
+void console_submit(void), console_scroll(int delta);
+void console_draw(int width, int height, const char *candidates);

@@ -1,0 +1,58 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+# 桌面與瀏覽器各自有一般使用者家目錄，維護服務的憑證另存。
+base=/var/lib/agenticos-dev
+mkdir -p "$base/users"
+for name in agenticos agenticos-browser; do
+    home="$base/users/$name"
+    if ! id "$name" >/dev/null 2>&1; then
+        if command -v useradd >/dev/null; then useradd -U -d "$home" -s /bin/sh "$name"
+        else adduser -D -h "$home" -s /bin/sh "$name"; fi
+    fi
+    mkdir -p "$home"; chown "$name:$(id -gn "$name")" "$home"; chmod 700 "$home"
+done
+# 部分 Android 衍生 Linux 核心以 AID_INET 控制一般 IP socket。
+if [ -r /proc/config.gz ] && zcat /proc/config.gz | grep -qx 'CONFIG_ANDROID_PARANOID_NETWORK=y'; then
+    group=$(awk -F: '$3==3003{print $1; exit}' /etc/group)
+    if [ -z "$group" ]; then
+        group=android-inet
+        if command -v groupadd >/dev/null; then groupadd -g 3003 "$group"; else addgroup -g 3003 "$group"; fi
+    fi
+    for name in agenticos agenticos-browser; do
+        if ! id -Gn "$name" | tr ' ' '\n' | grep -qx "$group"; then
+            if command -v usermod >/dev/null; then usermod -a -G "$group" "$name"; else addgroup "$name" "$group"; fi
+        fi
+    done
+fi
+archive="AgenticOS-Network-$(cat architecture).tar.gz"
+mkdir -p "$base/network-tools" /opt/agenticos /usr/local/bin /usr/local/libexec
+version=$(sha256sum "$archive" | cut -d' ' -f1)
+release="$base/network-tools/$version"
+stage=$(mktemp -d "$base/network-tools/.install.XXXXXX")
+trap 'rm -rf "$stage" "$stage.link"' EXIT
+if [ ! -d "$release" ]; then tar --no-same-owner -xzf "$archive" -C "$stage"; chmod 755 "$stage"; mv -T "$stage" "$release"; fi
+if [ "$(stat -c %u "$release")" != 0 ]; then chown -Rh 0:0 "$release"; fi
+next=$(mktemp -d /usr/local/libexec/.utilities.XXXXXX); ln -s "$release" "$next/network"
+mv -Tf "$next/network" /usr/local/libexec/agenticos-network; rmdir "$next"
+install -m 755 network-tool /usr/local/libexec/agenticos-net
+ln -snf /usr/local/libexec/agenticos-net /usr/local/libexec/agenticos-ipmi
+install -m 755 agenticos-monitor /usr/local/bin/agenticos-monitor
+for name in curl ip ss ping ping6 traceroute dig nslookup host netstat wget ssh scp sftp ssh-keygen; do
+    ln -snf /usr/local/libexec/agenticos-net "/usr/local/bin/$name"
+done
+install -m 755 chrome-launch /usr/local/libexec/agenticos-chrome
+install -m 755 chrome-session /usr/local/libexec/agenticos-chrome-session
+install -m 755 install-chrome /opt/agenticos/install-chrome
+if [ -e /proc/sys/net/ipv4/ping_group_range ]; then
+    gid=$(id -g agenticos)
+    range=$(cat /proc/sys/net/ipv4/ping_group_range)
+    set -- $range
+    lo=${1:-1}; hi=${2:-0}
+    if [ "$lo" -gt "$hi" ]; then lo=$gid; hi=$gid; fi
+    [ "$gid" -ge "$lo" ] || lo=$gid
+    [ "$gid" -le "$hi" ] || hi=$gid
+    mkdir -p /etc/sysctl.d
+    echo "net.ipv4.ping_group_range = $lo $hi" > /etc/sysctl.d/70-agenticos-terminal.conf
+    echo "$lo $hi" > /proc/sys/net/ipv4/ping_group_range
+fi

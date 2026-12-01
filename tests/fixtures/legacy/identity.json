@@ -1,0 +1,1 @@
+{"Host":"urn:uuid:021aeef1-2d9c-45a8-87a2-d71a09da85ae","Pending":"","Client":"oaiapp_test","Subject":"test-subject","Email":"fixture@example.invalid","Tokens":{"access_token":"fixture-access","refresh_token":"fixture-refresh","id_token":"fixture-id","scope":"chatgpt.tokens.use.direct","expires_in":3600,"expires_at":"2030-07-08T02:01:00.123456789Z"}}

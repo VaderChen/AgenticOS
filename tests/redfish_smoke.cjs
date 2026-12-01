@@ -1,0 +1,158 @@
+// 以臨時 CA 與僅綁回送介面的管理端點驗證完整 CLI。測試結束即清除憑證。
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const https = require('node:https');
+const os = require('node:os');
+const path = require('node:path');
+const {execFileSync,spawn} = require('node:child_process');
+const binary = path.resolve(process.argv[2] || 'target/release/agenticos-monitor');
+const dir = fs.mkdtempSync(path.join(os.tmpdir(),'agenticos-redfish-'));
+function openssl(...args) {
+  execFileSync('openssl',args,{cwd:dir,stdio:'pipe'});
+}
+function command(args,input='') {
+  return new Promise((resolve,reject)=>{
+    const child=spawn(binary,args,{env:{...process.env,XDG_CONFIG_HOME:dir},stdio:[input?'pipe':'ignore','pipe','pipe']});
+    let out='',error='';
+    child.stdout.on('data',b=>out+=b);
+    child.stderr.on('data',b=>error+=b);
+    child.on('error',reject);
+    child.on('close',code=>resolve({code,out,error}));
+    if(child.stdin) {
+      child.stdin.on('error',err=>{if(err.code!=='EPIPE') reject(err);});
+      child.stdin.end(input);
+    }
+  });
+}
+const root='/redfish/v1/';
+const ref=leaf=>({'@odata.id':root+leaf});
+const collection=(...members)=>({Members:members});
+const entries={
+  '':{RedfishVersion:'1.20.0',Systems:ref('Systems'),Chassis:ref('Chassis'),Managers:ref('Managers')},
+  Managers:collection({...ref('Managers/1'),Name:'BMC'}),
+  'Managers/1':{Name:'BMC',FirmwareVersion:'3.26',ManagerType:'BMC'},
+  Systems:collection(ref('Systems/1')),
+  'Systems/1':{Name:'Rack 1',Model:'QA system',Status:{Health:'OK'},PowerState:'On',ProcessorSummary:{Count:2},MemorySummary:{TotalSystemMemoryGiB:64}},
+  Chassis:collection(ref('Chassis/1'),ref('Chassis/2')),
+  'Chassis/1':{Name:'Front',Model:'Rackmount',Sensors:ref('Sensors'),EnvironmentMetrics:ref('Env'),
+    ThermalSubsystem:ref('Cooling'),PowerSubsystem:ref('Supply')},
+  Sensors:{...collection({...ref('Sensors/1'),Name:'Inlet'}),'Members@odata.nextLink':'?page=2'},
+  'Sensors?page=2':collection(ref('Sensors/2'),ref('Sensors/1'),ref('Sensors/hidden'),ref('Sensors/removed'),
+    {...ref('Sensors/empty'),Name:'Spare',Reading:null,ReadingUnits:'V',Status:{State:'Absent'}}),
+  'Sensors/1':{Name:'Inlet',Reading:31.5,ReadingUnits:'Cel',Status:{Health:'Warning'},
+    Thresholds:{UpperCaution:{Reading:30},LowerCaution:{Reading:0},UpperCritical:{Reading:45}}},
+  'Sensors/2':{Name:'Fan',Reading:1700,ReadingUnits:'RPM'},
+  'Chassis/2':{Name:'Rear',Thermal:ref('Thermal'),Power:ref('Power')},
+  Env:{TemperatureCelsius:{Reading:31.5,DataSourceUri:root+'Sensors/1'},HumidityPercent:{Reading:48}},
+  Cooling:{Fans:ref('Fans'),ThermalMetrics:ref('Temps')},
+  Fans:collection({Name:'Fan A',SpeedPercent:{Reading:42,SpeedRPM:1890}}),
+  Temps:{TemperatureReadingsCelsius:[{DeviceName:'DIMM 1',Reading:40}]},
+  Supply:{PowerSupplies:ref('PowerSupplies')},
+  PowerSupplies:collection({Name:'PSU A',Metrics:ref('PSUmetrics')}),
+  PSUmetrics:{InputPowerWatts:{Reading:65},OutputPowerWatts:{Reading:59}},
+  Thermal:{Temperatures:[{Name:'Board',ReadingCelsius:32,UpperThresholdFatal:92}]},
+  Power:{PowerControl:[{Name:'PSU',PowerConsumedWatts:82}],Voltages:[{Name:'Rail',ReadingVolts:12.075}]}
+};
+(async()=>{
+  let server;
+  try {
+    openssl('req','-x509','-newkey','rsa:2048','-nodes','-subj','/CN=AgenticOS QA CA','-days','1','-keyout','ca.key','-out','ca.pem');
+    openssl('req','-newkey','rsa:2048','-nodes','-subj','/CN=localhost','-keyout','tls.key','-out','tls.csr');
+    fs.writeFileSync(path.join(dir,'extensions'),'basicConstraints=critical,CA:FALSE\nsubjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n');
+    openssl('x509','-req','-in','tls.csr','-CA','ca.pem','-CAkey','ca.key','-CAcreateserial','-days','1','-extfile','extensions','-out','tls.pem');
+    let mode='',authenticated=0,unexpected=0;
+    const requests=[];
+    server=https.createServer({key:fs.readFileSync(path.join(dir,'tls.key')),cert:fs.readFileSync(path.join(dir,'tls.pem'))},(req,res)=>{
+      if(req.headers.authorization!=='Basic '+Buffer.from('reader:fixture-pass').toString('base64')){res.writeHead(401);res.end();return;}
+      authenticated++;
+      const key=req.url.slice(root.length);
+      requests.push(key);
+      if(mode==='offline' && key===''){res.writeHead(503);res.end();return;}
+      if(key==='Sensors/hidden'||key==='Sensors/removed'){
+        res.writeHead(mode==='unauthorized'?401:key.endsWith('hidden')?403:404);res.end();return;
+      }
+      let item=entries[key];
+      if(mode==='large' && key==='Sensors') item=collection(...Array.from({length:175},(_,i)=>ref('bulk/'+i)));
+      if(mode==='large' && key.startsWith('bulk/')) item={Name:key,Reading:1,ReadingUnits:'W'};
+      if(req.method!=='GET'||!req.url.startsWith(root)||!item) {
+        unexpected++;res.writeHead(404);res.end();return;
+      }
+      res.setHeader('content-type','application/json');
+      if(mode==='foreign' && key==='Sensors?page=2') res.end(JSON.stringify(collection({'@odata.id':'https://localhost:1/redfish/v1/secret'})));
+      else if(mode==='cycle' && key==='Sensors?page=2') res.end(JSON.stringify({...item,'Members@odata.nextLink':'?page=2'}));
+      else res.end(JSON.stringify(item));
+    });
+    await new Promise((res,rej)=>{server.once('error',rej);server.listen(0,'127.0.0.1',res);});
+    const origin='https://127.0.0.1:'+server.address().port;
+    const add=(name,url,extra=[])=>command(['add','redfish',name,url,'reader',...extra],'fixture-pass\n');
+    assert.notEqual((await add('insecure',origin.replace('https:','http:'))).code,0);
+    assert.equal((await add('unknown-ca',origin)).code,0);
+    assert.notEqual((await command(['read','unknown-ca','--json'])).code,0);
+    assert.equal(authenticated,0);
+    const form=await command(['add','--form','--ca',path.join(dir,'ca.pem')],['redfish','lab',origin,'reader','fixture-pass',''].join('\n'));
+    assert.equal(form.code,0,form.error);
+    const config=path.join(dir,'agenticos','controllers','lab.json');
+    assert.equal(fs.statSync(config).mode&0o777,0o600);
+    const r=await command(['read','lab','--json']);assert.equal(r.code,0,r.error);
+    const rows=JSON.parse(r.out);
+    for(const [key,value] of [['Inlet','31.5'],['Fan','1700.0'],['Board','32.0'],['PSU','82.0'],['Rack 1 · RAM','64.0']]){
+      assert.equal(rows.find(row=>row.label===key)?.value,value,key);
+    }
+    assert.equal(rows.filter(r=>r.label==='Inlet').length,1);
+    assert.equal(requests.filter(k=>k==='Sensors/1').length,1);
+    const inlet=rows.find(r=>r.label==='Inlet');
+    assert.equal(inlet.health,'warning');assert.equal(inlet.available,true);
+    assert.deepEqual(inlet.thresholds,{lower_warning:0,upper_warning:30,upper_critical:45});
+    assert.equal(rows.find(r=>r.label==='Board').thresholds.upper_fatal,92);
+    assert.equal(rows.find(r=>r.label==='Spare').available,false);
+    assert.deepEqual(rows.filter(r=>r.key==='notice').map(r=>r.value),['HTTP 403','HTTP 404']);
+    for(const [name,value,unit] of [['Fan A','42.0','%'],['Fan A','1890.0','RPM'],['DIMM 1','40.0','°C'],
+      ['PSU A · Input','65.0','W'],['PSU A · Output','59.0','W'],['HumidityPercent','48.0','%'],['Rail','12.075','V']])
+      assert.ok(rows.some(r=>r.label===name&&r.value===value&&r.unit===unit),name);
+    requests.length=0;
+    const inv=await command(['inventory','lab','--json']);assert.equal(inv.code,0,inv.error);
+    assert.ok(JSON.parse(inv.out).some(r=>r.label==='BMC · Firmware'&&r.value==='3.26'));
+    assert.ok(!requests.includes('Sensors'));
+    const ui=await command(['read','--ui-v2','lab']);assert.equal(ui.code,0,ui.error);
+    const fields=ui.out.split('\n').find(s=>s.startsWith('M\tsensor\tInlet\t')).split('\t');
+    assert.deepEqual(fields.slice(5),['warning','','','0','30','45','']);
+    assert.equal(unexpected,0);
+    console.log('Redfish HTTPS 讀取通過，含設備、分頁感測器與舊版電源及散熱資源，共 '+rows.length+' 筆。');
+    mode='offline';
+    const watch=spawn(binary,['watch','lab','--ui-v2'],{env:{...process.env,XDG_CONFIG_HOME:dir},stdio:['ignore','pipe','ignore']});
+    try {
+      await new Promise((resolve,reject)=>{
+        let pending='',failed=false,sampled=false;
+        const timer=setTimeout(()=>reject(Error('持續取樣未在連線恢復後更新')),26000);
+        watch.once('error',reject);
+        watch.once('close',()=>{clearTimeout(timer);reject(Error('持續取樣提前結束'));});
+        watch.stdout.on('data',chunk=>{
+          pending+=chunk.toString();
+          const lines=pending.split('\n');pending=lines.pop();
+          for(const line of lines){
+            if(line.startsWith('ERR\t') && line.includes('503')){failed=true;mode='';}
+            if(failed && line.startsWith('M\tsensor\tInlet\t31.5\t')) sampled=true;
+            if(sampled && line==='END'){clearTimeout(timer);resolve();}
+          }
+        });
+      });
+    } finally {watch.kill();}
+    console.log('同一個持續取樣程序在控制器恢復後，自動取得下一筆讀值。');
+    mode='foreign';
+    const reject=await command(['read','lab','--json']);
+    assert.notEqual(reject.code,0);assert.match(reject.error,/離開已登錄/);
+    mode='cycle'; const cycle=await command(['read','lab']);assert.notEqual(cycle.code,0);assert.match(cycle.error,/循環/);
+    mode='unauthorized'; const auth=await command(['read','lab']);assert.notEqual(auth.code,0);assert.match(auth.error,/401/);
+    mode='large'; requests.length=0;
+    const bulk=await command(['read','lab','--json']);assert.equal(bulk.code,0,bulk.error);
+    const bounded=JSON.parse(bulk.out);
+    assert.ok(bounded.filter(r=>r.key==='sensor').length>100);
+    assert.equal(bounded.filter(r=>r.key==='notice').length,1);
+    assert.equal(requests.length,160);
+    assert.equal((await command(['remove','lab'])).code,0);assert.ok(!fs.existsSync(config));
+    console.log('已驗證新舊散熱與電源、門檻與缺值、韌體資訊、同源分頁、部分資源拒絕、循環分頁與登入失敗。');
+  } finally {
+    if(server)await new Promise(resolve=>server.close(resolve));
+    fs.rmSync(dir,{recursive:true,force:true});
+  }
+})().catch(e=>{console.error(e);process.exitCode=1;});

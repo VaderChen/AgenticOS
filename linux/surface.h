@@ -1,0 +1,50 @@
+#pragma once
+#include "../kernel/ui.h"
+void linux_surface_draw(int width, int height);
+bool linux_surface_tap(int x, int y, int width, int height);
+bool linux_surface_key(unsigned key, bool down);
+void linux_surface_frame(bool animation_only);
+bool linux_screen_awake(void);
+bool linux_has_power_key(void);
+bool linux_set_screen(bool awake);
+int linux_brightness(void);
+/* 背光接受最新的百分比要求，熄屏前會等待驅動完成。 */
+bool linux_set_brightness(int percent);
+void linux_volume_feedback(void);
+void linux_draw_volume_feedback(int width);
+unsigned desktop_animation_wait(uint64_t now, unsigned idle_ms);
+uint64_t linux_retention_ms(void);
+uint32_t linux_orb_seed(uint32_t fallback);
+bool linux_orb_available(void);
+struct OrbSpec;
+void linux_orb_frame(struct OrbSpec *out);
+void linux_blit_rgb(int x,int y,int w,int h,const uint32_t *pixels,unsigned sw,unsigned sh);
+const uint32_t *linux_layer_info(unsigned *pixels, unsigned *rgba);
+uint32_t linux_display_pixel(unsigned x,unsigned y);
+void desktop_release_pointer(void);
+void linux_pointer(int x, int y, bool down);
+void desktop_invalidate(void);
+char *desktop_editor(void);
+bool desktop_edit_hit(int x, int y);
+const char *linux_system_value(const char *command, char *output);
+
+enum { LINUX_STATUS_HEIGHT = 28 };
+void linux_status_draw(int width);
+void linux_status_poll(void);
+void linux_wifi_open(void);
+void linux_status_tap(int x, int width);
+int linux_edit_target(void);
+bool linux_window_motion(int x, int y, bool down, int width, int height);
+void linux_viewport(int offset_x, int offset_y, int clip_x, int clip_y,
+                    int clip_w, int clip_h);
+
+bool desktop_recording(void);
+bool desktop_cangjie(void);
+unsigned desktop_locale(void), desktop_voice_locale(void);
+bool desktop_voice_follows_system(void);
+void desktop_set_language(unsigned index), desktop_set_voice(unsigned index);
+const char *desktop_account_label(void);
+void linux_usage_frame(const char *text);
+void linux_model_frame(const char *text);
+void linux_speech_rate_frame(const char *text);
+void linux_relative_pointer(int dx, int dy, bool down);

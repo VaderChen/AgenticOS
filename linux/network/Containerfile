@@ -1,0 +1,10 @@
+FROM alpine:3.24.4 AS packages
+RUN apk add --no-cache curl iproute2 bind-tools ipmitool iputils ca-certificates traceroute openssh-client-default
+FROM scratch
+COPY --from=packages /lib /lib
+COPY --from=packages /usr/lib /usr/lib
+COPY --from=packages /usr/bin /usr/bin
+COPY --from=packages /usr/sbin /usr/sbin
+COPY --from=packages /bin /bin
+COPY --from=packages /sbin /sbin
+COPY --from=packages /etc/ssl/certs/ca-certificates.crt /ca-certificates.crt

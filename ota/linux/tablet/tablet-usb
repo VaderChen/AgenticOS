@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+g=/sys/class/android_usb/android0
+i=0
+while [ ! -e "$g/enable" ] && [ "$i" -lt 25 ]; do sleep 1; i=$((i+1)); done
+echo 0 > "$g/enable"
+echo 1d6b > "$g/idVendor"
+echo 0104 > "$g/idProduct"
+echo AgenticOS > "$g/iManufacturer"
+echo 'Alpine Linux USB console' > "$g/iProduct"
+echo AgenticOS-P10 > "$g/iSerial"
+if [ -e "$g/f_acm/acm_transports" ]; then echo tty > "$g/f_acm/acm_transports"; fi
+echo acm > "$g/functions"
+echo 1 > "$g/enable"
+mdev -s

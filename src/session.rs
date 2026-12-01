@@ -1,0 +1,1047 @@
+use crate::{
+    agent::{Agent, Tool, kernel_tools},
+    apps,
+    auth::{Api, granted, open_url},
+    fault, process,
+    responses::Model,
+    status_code,
+    store::{Message, Store},
+    valid_language,
+    voice::Microphone,
+    wire::{Frame, Wire},
+};
+use anyhow::{Context, Result, ensure};
+use serde_json::Value;
+use std::{
+    fs::File,
+    io::{self, Read},
+    path::PathBuf,
+    process::Command,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::Sender,
+    },
+    time::{Duration, Instant},
+};
+
+type PlanWorker = (
+    String,
+    u32,
+    std::sync::mpsc::Receiver<Result<crate::plans::Product>>,
+);
+const TEMP_LIFETIME: Duration = Duration::from_secs(30 * 60);
+struct TemporaryChat {
+    until: Instant,
+    elapsed_limit: Duration,
+    messages: std::sync::Arc<std::sync::Mutex<Vec<Message>>>,
+    _lifetime: std::sync::mpsc::Sender<()>,
+}
+// Linux 的開機計時包含平板休眠，系統校時也不會延長保留期限。
+fn retention_clock() -> Duration {
+    #[cfg(target_os = "linux")]
+    {
+        let mut ts = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut ts) } == 0 {
+            return Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32);
+        }
+    }
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+}
+impl TemporaryChat {
+    fn new(lifetime: Duration) -> Result<Self> {
+        let until = Instant::now() + lifetime;
+        let elapsed_limit = retention_clock() + lifetime;
+        let messages = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Message>::new()));
+        let held = messages.clone();
+        let (stop, shutdown) = std::sync::mpsc::channel();
+        // 即使桌面模式的對話正在等模型，臨時訊息仍會自行釋放。
+        std::thread::Builder::new()
+            .name("temporary-chat".into())
+            .spawn(move || {
+                loop {
+                    let left = until
+                        .saturating_duration_since(Instant::now())
+                        .min(elapsed_limit.saturating_sub(retention_clock()));
+                    if left.is_zero()
+                        || !matches!(
+                            shutdown.recv_timeout(left.min(Duration::from_secs(1))),
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                        )
+                    {
+                        break;
+                    }
+                }
+                held.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            })?;
+        Ok(Self {
+            until,
+            elapsed_limit,
+            messages,
+            _lifetime: stop,
+        })
+    }
+    fn remaining(&self, now: Instant) -> Duration {
+        self.until
+            .saturating_duration_since(now)
+            .min(self.elapsed_limit.saturating_sub(retention_clock()))
+    }
+}
+pub struct Session {
+    plan_worker: Option<PlanWorker>,
+    plan_selected: String,
+    plan_page: usize,
+    pub store: Store,
+    thread_page: usize,
+    thread_rows: usize,
+    pub api: Api,
+    wire: Wire,
+    mic: Box<dyn Microphone>,
+    pub provider: Option<(String, Box<dyn Model>)>,
+    provider_file: Option<PathBuf>,
+    provider_model: String,
+    pub observer: Option<Sender<Frame>>,
+    device: Value,
+    kernel: Vec<Tool>,
+    app: String,
+    page: usize,
+    record_until: Option<Instant>,
+    simple_recording: bool,
+    temporary: Option<TemporaryChat>,
+    meter_at: Instant,
+}
+impl Session {
+    pub fn new(store: Store, api: Api, wire: Wire, mic: Box<dyn Microphone>) -> Self {
+        Self {
+            plan_worker: None,
+            plan_selected: String::new(),
+            plan_page: 0,
+            store,
+            thread_page: 0,
+            thread_rows: 10,
+            api,
+            wire,
+            mic,
+            provider: None,
+            provider_file: None,
+            provider_model: String::new(),
+            observer: None,
+            device: Value::Null,
+            kernel: vec![],
+            app: String::new(),
+            page: 0,
+            record_until: None,
+            simple_recording: false,
+            temporary: None,
+            meter_at: Instant::now(),
+        }
+    }
+    pub fn load_linux_provider(&mut self) -> Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        #[derive(serde::Deserialize)]
+        struct Provider {
+            base: String,
+            model: String,
+            key: String,
+        }
+        let Some(path) = std::env::var_os("AGENTICOS_PROVIDER_FILE") else {
+            return Ok(());
+        };
+        let path = PathBuf::from(path);
+        let file = match File::open(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            file => file?,
+        };
+        let meta = file.metadata()?;
+        ensure!(
+            meta.is_file() && meta.mode() & 0o077 == 0 && meta.len() <= 32768,
+            "API 設定檔權限或大小不符"
+        );
+        let p: Provider = serde_json::from_reader(file)?;
+        let base = url::Url::parse(&p.base)?;
+        ensure!(
+            base.scheme() == "https"
+                && base.has_host()
+                && base.username().is_empty()
+                && base.password().is_none()
+                && base.query().is_none()
+                && base.fragment().is_none()
+                && !p.model.trim().is_empty()
+                && !p.key.trim().is_empty(),
+            "API 設定不完整"
+        );
+        self.provider_model.clone_from(&p.model);
+        self.provider_file = Some(path);
+        self.provider = Some((
+            base.host_str().unwrap_or("API").into(),
+            Box::new(crate::responses::Responses::new(
+                self.api.client.clone(),
+                p.base.as_str(),
+                p.key,
+                p.model,
+            )),
+        ));
+        Ok(())
+    }
+    fn threads(&mut self) -> Result<()> {
+        let pages = self.store.desktop.threads.len().div_ceil(self.thread_rows);
+        self.thread_page = self.thread_page.min(pages.saturating_sub(1));
+        self.wire.send(b'T', "")?;
+        self.wire.send(
+            b'<',
+            &format!(
+                "{}{}",
+                u8::from(self.thread_page > 0),
+                u8::from(self.thread_page + 1 < pages)
+            ),
+        )?;
+        for t in self
+            .store
+            .desktop
+            .threads
+            .iter()
+            .rev()
+            .skip(self.thread_page * self.thread_rows)
+            .take(self.thread_rows)
+        {
+            self.wire.send(b'I', &format!("{}\t{}", t.id, t.title))?;
+        }
+        Ok(())
+    }
+    fn open_thread(&mut self) -> Result<()> {
+        let t = self.store.desktop.active()?;
+        self.wire.send(b'C', &t.id)?;
+        for msg in t.messages.iter().skip(t.messages.len().saturating_sub(24)) {
+            self.wire.send_text(
+                if msg.role == "user" { b'u' } else { b'a' },
+                0x1e,
+                &msg.content,
+            )?;
+        }
+        Ok(())
+    }
+    fn refresh(&mut self) -> Result<()> {
+        let id = &self.store.identity;
+        let label = self
+            .provider
+            .as_ref()
+            .map(|p| p.0.as_str())
+            .unwrap_or_else(|| {
+                if id.tokens.access_token.is_empty() {
+                    ""
+                } else {
+                    &id.email
+                }
+            });
+        for (k, v) in [
+            (b'H', ""),
+            (b'G', &self.store.desktop.language),
+            (b'J', &self.store.desktop.voice),
+            (b'B', label),
+        ] {
+            self.wire.send(k, v)?;
+        }
+        self.wire.send(
+            b'>',
+            &self.store.desktop.speech_rate.clamp(50, 150).to_string(),
+        )?;
+        if self.provider_file.is_some() {
+            self.wire.send(b'm', &self.provider_model)?;
+        }
+        self.wire.send(
+            b'@',
+            if self.store.desktop.advanced_home {
+                "advanced"
+            } else {
+                "simple"
+            },
+        )?;
+        self.open_thread()?;
+        self.threads()
+    }
+    fn catalog(&mut self, page: usize) -> Result<()> {
+        self.app.clear();
+        let d = &self.store.desktop;
+        let pages = d.apps.len().div_ceil(5).max(1);
+        self.page = page.min(pages - 1);
+        self.wire
+            .send(b'f', &format!("{}/{}", self.page + 1, pages))?;
+        for (id, p) in d.apps.iter().skip(self.page * 5).take(5) {
+            let name = apps::localized(&p.manifest.name, &d.language);
+            self.wire
+                .send(b'i', &format!("{id}\t{}\t{name}", u8::from(p.installed)))?;
+        }
+        Ok(())
+    }
+    fn render(&mut self, id: &str) -> Result<()> {
+        let d = &self.store.desktop;
+        let p = d
+            .apps
+            .get(id)
+            .filter(|p| p.installed)
+            .ok_or_else(|| fault("app_error"))?;
+        self.app = id.into();
+        let label = |labels: &std::collections::BTreeMap<String, String>| {
+            apps::localized(labels, &d.language).to_owned()
+        };
+        self.wire.send(b'o', &label(&p.manifest.name))?;
+        if let Some(view) = p.rendered_view.as_ref().or(p.manifest.view.as_ref()) {
+            view.validate()?;
+            match view {
+                apps::AppView::Web { html, script } => {
+                    self.wire.send(b'h', script)?;
+                    self.wire.send(b'b', html)?;
+                }
+                apps::AppView::Vulkan { vertices } => {
+                    use std::fmt::Write;
+                    let mut text = String::new();
+                    for v in vertices {
+                        let coord = |i: usize| (v[i] * 32767.0).round() as i32;
+                        let channel = |i: usize| (v[i] * 255.0).round() as u32;
+                        writeln!(
+                            text,
+                            "{} {} {} {:02x}{:02x}{:02x}",
+                            coord(0),
+                            coord(1),
+                            coord(2),
+                            channel(3),
+                            channel(4),
+                            channel(5)
+                        )?;
+                    }
+                    self.wire.send(b'v', &text)?;
+                }
+            }
+        }
+        for f in &p.manifest.fields {
+            let value = p.display(f);
+            self.wire.send(
+                b'w',
+                &format!(
+                    "{}\t{}",
+                    label(&f.label),
+                    if value.is_empty() { "—" } else { &value }
+                ),
+            )?;
+        }
+        for a in &p.manifest.actions {
+            self.wire
+                .send(b'j', &format!("{}\t{}", a.id, label(&a.label)))?;
+        }
+        Ok(())
+    }
+    fn plan_view(&mut self) -> Result<()> {
+        let all = &self.store.desktop.plans;
+        let pages = all.len().div_ceil(6).max(1);
+        self.plan_page = self.plan_page.min(pages - 1);
+        self.wire.send(
+            b'[',
+            &format!(
+                "{}\t{}\t{}",
+                self.plan_page + 1,
+                pages,
+                u8::from(all.iter().any(|p| p.runnable()))
+            ),
+        )?;
+        for p in all.iter().rev().skip(self.plan_page * 6).take(6) {
+            self.wire.send(
+                b']',
+                &format!(
+                    "{}\t{}\t{}\t{}\t{}",
+                    p.id,
+                    p.key(),
+                    p.completed(),
+                    p.steps.len(),
+                    p.goal.replace(['\n', '\t', '\r'], " ")
+                ),
+            )?;
+        }
+        if let Some(p) = all.iter().find(|p| p.id == self.plan_selected) {
+            self.wire.send(
+                b'=',
+                &format!(
+                    "{}\t{}\t{}\t{}\t{}",
+                    p.id,
+                    p.key(),
+                    p.completed(),
+                    p.rounds,
+                    p.goal.replace(['\t', '\n', '\r'], " ")
+                ),
+            )?;
+            for step in &p.steps {
+                self.wire.send(
+                    b'+',
+                    &format!(
+                        "{}\t{}",
+                        u8::from(step.result.is_some()),
+                        step.title.replace(['\n', '\t', '\r'], " ")
+                    ),
+                )?;
+            }
+            self.wire.send(b'~', &p.note)?;
+        }
+        Ok(())
+    }
+    fn plan_create(&mut self, goal: &str, run: bool) -> Result<()> {
+        let d = &self.store.desktop;
+        let p = crate::plans::Plan::new(goal, &d.current, &d.language, run)?;
+        self.plan_selected = p.id.clone();
+        self.plan_page = 0;
+        self.store.update(|d| {
+            d.plans.push(p);
+            Ok(())
+        })?;
+        self.wire.send(b'{', "open")?;
+        self.plan_view()
+    }
+    fn plan_command(&mut self, value: &str) -> Result<()> {
+        let (op, arg) = value.split_once('\t').unwrap_or((value, ""));
+        match op {
+            "create" | "start" => return self.plan_create(arg, op == "start"),
+            "list" => {
+                self.plan_page = arg.parse().unwrap_or(0);
+                self.plan_selected.clear();
+            }
+            "select" => self.plan_selected = arg.into(),
+            "feedback" => {
+                let (id, text) = arg.split_once('\t').context("缺少補充指示")?;
+                ensure!(
+                    !text.trim().is_empty() && text.len() <= 4096,
+                    "invalid_feedback"
+                );
+                self.store.update(|d| {
+                    let p = d
+                        .plans
+                        .iter_mut()
+                        .find(|p| p.id == id)
+                        .context("找不到計畫")?;
+                    ensure!(
+                        matches!(
+                            p.state,
+                            crate::plans::State::Ready | crate::plans::State::Paused
+                        ),
+                        "invalid_transition"
+                    );
+                    p.feedback = text.trim().into();
+                    p.note.clear();
+                    Ok(())
+                })?;
+            }
+            "result" => {
+                let (id, index) = arg.split_once('\t').context("缺少步驟")?;
+                let step = self
+                    .store
+                    .desktop
+                    .plans
+                    .iter()
+                    .find(|p| p.id == id)
+                    .and_then(|p| p.steps.get(index.parse::<usize>().ok()?))
+                    .context("找不到步驟")?;
+                return self
+                    .wire
+                    .send(b'%', step.result.as_deref().unwrap_or(&step.title));
+            }
+            "pause" | "run" | "cancel" => self.store.update(|d| {
+                d.plans
+                    .iter_mut()
+                    .find(|p| p.id == arg)
+                    .context("找不到計畫")?
+                    .command(op)
+            })?,
+            _ => anyhow::bail!("未知的計畫指令"),
+        }
+        self.plan_view()
+    }
+    fn plan_tick(&mut self) -> Result<()> {
+        use std::sync::mpsc::{self, TryRecvError};
+        if let Some((id, generation, rx)) = &self.plan_worker {
+            let result = match rx.try_recv() {
+                Ok(r) => r,
+                Err(TryRecvError::Empty) => return Ok(()),
+                Err(TryRecvError::Disconnected) => Err(anyhow::anyhow!("背景工作中斷")),
+            };
+            let id = id.clone();
+            let generation = *generation;
+            self.plan_worker = None;
+            let result = match result {
+                Ok(crate::plans::Product::Inspect(command, path))
+                    if self
+                        .store
+                        .desktop
+                        .plans
+                        .iter()
+                        .any(|p| p.id == id && p.generation == generation && p.runnable()) =>
+                {
+                    if self.kernel.iter().any(|t| t.name() == command)
+                        && crate::plans::READ_TOOLS.contains(&command.as_str())
+                    {
+                        self.wire.kernel_call(&command, &path, "").map(|output| {
+                            crate::plans::Product::Observed(crate::plans::Reading {
+                                command,
+                                path,
+                                output,
+                            })
+                        })
+                    } else {
+                        Err(anyhow::anyhow!("unknown_read_tool"))
+                    }
+                }
+                other => other,
+            };
+            self.store
+                .update(|d| crate::plans::apply(d, &id, generation, result))?;
+            self.plan_view()?;
+        }
+        let Some(i) = self.store.desktop.plans.iter().position(|p| p.runnable()) else {
+            return Ok(());
+        };
+        if self.device.is_null() {
+            return Ok(());
+        }
+        let p = self.store.update(|d| {
+            let p = &mut d.plans[i];
+            Ok(p.begin().then(|| {
+                p.language.clone_from(&d.language);
+                p.clone()
+            }))
+        })?;
+        let Some(p) = p else { return self.plan_view() };
+        let model = if let Some((_, m)) = &self.provider {
+            m.background().context("模型未提供背景工作階段")
+        } else {
+            self.api
+                .model(&mut self.store)
+                .map(|m| Box::new(m) as Box<dyn Model>)
+        };
+        let facts = serde_json::json!({"kernel":self.device,"tools":self.kernel.iter().map(Tool::name).filter(|n|crate::plans::READ_TOOLS.contains(n)).collect::<Vec<_>>(),"apps":self.store.desktop.apps.iter().map(|(id,a)|(id,a.installed)).collect::<std::collections::BTreeMap<_,_>>(),"time":chrono::Local::now().to_rfc3339()});
+        let (tx, rx) = mpsc::channel();
+        self.plan_worker = Some((p.id.clone(), p.generation, rx));
+        std::thread::spawn(move || {
+            let r = model.and_then(|mut m| crate::plans::work(m.as_mut(), &p, facts));
+            let _ = tx.send(r);
+        });
+        self.plan_view()
+    }
+    fn query(&mut self, q: &str) -> Result<()> {
+        if q.trim().is_empty() {
+            return Ok(());
+        }
+        if self.provider.is_none() && self.store.identity.tokens.access_token.is_empty() {
+            return Err(fault("needs_login"));
+        }
+        for (prefix, run) in [("/plan ", false), ("/task ", true)] {
+            if let Some(goal) = q.strip_prefix(prefix) {
+                self.plan_create(goal, run)?;
+                return self.wire.send(b'K', "");
+            }
+        }
+        let t = self.store.desktop.active()?;
+        let thread = t.id.clone();
+        let question = Message {
+            role: "user".into(),
+            content: q.into(),
+        };
+        let mut h = t
+            .messages
+            .iter()
+            .map(serde_json::to_value)
+            .collect::<Result<Vec<_>, _>>()?;
+        h.push(serde_json::to_value(&question)?);
+        self.wire.send(b'S', "working")?;
+        self.wire.send(b'u', q)?;
+        let plans_before = self.store.desktop.plans.len();
+        let result = (|| -> Result<()> {
+            let mut account;
+            let model: &mut dyn Model = if let Some((_, model)) = &mut self.provider {
+                model.as_mut()
+            } else {
+                account = self.api.model(&mut self.store)?;
+                &mut account
+            };
+            let out = Agent::new(&mut self.store, &mut self.wire, &self.device, &self.kernel)
+                .answer(model, h)?;
+            self.store.update(|d| {
+                let t = d
+                    .threads
+                    .iter_mut()
+                    .find(|t| t.id == thread)
+                    .context("找不到對話")?;
+                if t.title.is_empty() {
+                    t.title = q.chars().take(28).collect();
+                }
+                t.messages.extend([
+                    question,
+                    Message {
+                        role: "assistant".into(),
+                        content: out,
+                    },
+                ]);
+                Ok(())
+            })
+        })();
+        self.wire.send(b'E', "")?;
+        self.open_thread()?;
+        result?;
+        if self.store.desktop.plans.len() > plans_before {
+            self.plan_selected = self.store.desktop.plans.last().unwrap().id.clone();
+            self.plan_page = 0;
+            self.wire.send(b'{', "open")?;
+            self.plan_view()?;
+        }
+        self.wire.send(b'K', "")?;
+        self.threads()
+    }
+    fn expire(&mut self, now: Instant) -> Result<()> {
+        if self
+            .temporary
+            .as_ref()
+            .is_some_and(|chat| chat.remaining(now).is_zero())
+        {
+            self.temporary = None;
+            self.mic.silence();
+            self.wire.send(b';', "")?;
+        }
+        Ok(())
+    }
+    fn temporary_query(&mut self, q: String) -> Result<()> {
+        if q.trim().is_empty() {
+            return Err(fault("no_speech"));
+        }
+        let now = Instant::now();
+        self.expire(now)?;
+        if self.temporary.is_none() {
+            self.temporary = Some(TemporaryChat::new(TEMP_LIFETIME)?);
+        }
+        let chat = self.temporary.as_ref().unwrap();
+        let until = now + chat.remaining(now);
+        let question = Message {
+            role: "user".into(),
+            content: q,
+        };
+        let history = chat
+            .messages
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .chain([&question])
+            .map(serde_json::to_value)
+            .collect::<Result<Vec<_>, _>>()?;
+        self.wire.send(
+            b';',
+            &until
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .to_string(),
+        )?;
+        self.wire.send(b'(', &question.content)?;
+        self.wire.send(b'S', "working")?;
+        let mut account;
+        let model: &mut dyn Model = if let Some((_, model)) = &mut self.provider {
+            model.as_mut()
+        } else {
+            account = self.api.model(&mut self.store)?;
+            &mut account
+        };
+        self.mic.prepare_speech(
+            &self.store.desktop.language,
+            self.store.desktop.speech_rate.clamp(50, 150),
+        );
+        model.set_deadline(Some(until));
+        let answer = Agent::new(&mut self.store, &mut self.wire, &self.device, &self.kernel)
+            .temporary(until)
+            .answer(model, history);
+        model.set_deadline(None);
+        if self.wire.clear_requested() {
+            self.mic.silence();
+            self.temporary = None;
+            return Ok(());
+        }
+        if answer.is_err() {
+            self.mic.silence();
+        }
+        self.expire(Instant::now())?;
+        if let Some(chat) = &mut self.temporary {
+            let reply = Message {
+                role: "assistant".into(),
+                content: answer?,
+            };
+            self.wire.send_text(b'_', b')', &reply.content)?;
+            let speech = self.mic.speak(
+                &reply.content,
+                &self.store.desktop.language,
+                self.store.desktop.speech_rate.clamp(50, 150),
+            );
+            chat.messages
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .extend([question, reply]);
+            speech?;
+        }
+        Ok(())
+    }
+    fn cancel_recording(&mut self) -> Result<()> {
+        self.mic.silence();
+        if self.record_until.take().is_some() {
+            self.mic.cancel();
+            self.wire.send(b'P', "0")?;
+            self.wire.send(b'S', "ready")?;
+        }
+        self.simple_recording = false;
+        Ok(())
+    }
+    fn voice(&mut self, language: &str, simple: bool) -> Result<()> {
+        if simple == self.store.desktop.advanced_home {
+            return Ok(());
+        }
+        if simple && (language == "stop") != self.record_until.is_some() {
+            return Ok(());
+        }
+        if self.record_until.take().is_some() {
+            let temporary = std::mem::take(&mut self.simple_recording);
+            self.wire.send(b'P', "1")?;
+            self.wire.send(b'S', "decoding")?;
+            let text = self.mic.stop().map_err(|e| {
+                if status_code(&e) == "no_speech" {
+                    e
+                } else {
+                    fault("voice_error")
+                }
+            })?;
+            if temporary {
+                self.temporary_query(text)
+            } else {
+                self.wire.send(b'V', &text)
+            }
+        } else {
+            if simple
+                && self.provider.is_none()
+                && self.store.identity.tokens.access_token.is_empty()
+            {
+                return Err(fault("needs_login"));
+            }
+            self.mic.silence();
+            self.mic.start(language).map_err(|e| {
+                if status_code(&e) == "mic_unavailable" {
+                    e
+                } else {
+                    fault("voice_error")
+                }
+            })?;
+            self.simple_recording = simple;
+            self.meter_at = Instant::now();
+            self.record_until = Some(Instant::now() + Duration::from_secs(60));
+            self.wire.send(b'S', "recording")?;
+            self.wire.send(b'P', "R")
+        }
+    }
+    fn handle(&mut self, Frame(k, v): &Frame) -> Result<()> {
+        match *k {
+            b'H' => {
+                self.cancel_recording()?;
+                self.refresh()?;
+            }
+            b'@' if matches!(v.as_str(), "simple" | "advanced") => {
+                self.cancel_recording()?;
+                let advanced = v == "advanced";
+                self.store.update(|d| {
+                    d.advanced_home = advanced;
+                    Ok(())
+                })?;
+                self.wire.send(b'@', v)?;
+            }
+            b'M' => self.device = serde_json::from_str(v)?,
+            b't' => self.kernel = kernel_tools(v)?,
+            b'G' | b'J' if valid_language(v) || (*k == b'J' && v == "system") => {
+                if *k == b'G' && self.store.desktop.language != *v {
+                    self.mic.silence();
+                }
+                self.store.update(|d| {
+                    if *k == b'G' {
+                        d.language = v.clone();
+                    } else {
+                        d.voice = v.clone();
+                    }
+                    Ok(())
+                })?
+            }
+            b'>' => {
+                if let Ok(rate @ 50..=150) = v.parse::<u16>() {
+                    if self.store.desktop.speech_rate != rate {
+                        self.store.update(|d| {
+                            d.speech_rate = rate;
+                            Ok(())
+                        })?;
+                    }
+                }
+                self.wire.send(
+                    b'>',
+                    &self.store.desktop.speech_rate.clamp(50, 150).to_string(),
+                )?;
+            }
+            b'<' => {
+                match v.as_str() {
+                    "next" => self.thread_page = self.thread_page.saturating_add(1),
+                    "prev" => self.thread_page = self.thread_page.saturating_sub(1),
+                    _ => {
+                        if let Ok(rows @ 1..=10) = v.parse() {
+                            self.thread_rows = rows;
+                        }
+                    }
+                }
+                self.threads()?;
+            }
+            b';' if v.is_empty() => {
+                self.wire.acknowledge_clear();
+                if !self.store.desktop.advanced_home {
+                    self.cancel_recording()?;
+                    self.temporary = None;
+                    self.wire.send(b'S', "ready")?;
+                }
+                self.wire.send(b';', "")?;
+            }
+            b'z' => {
+                let previous = self.store.desktop.current.clone();
+                self.store.update(|d| {
+                    d.delete_thread(v);
+                    Ok(())
+                })?;
+                if previous != self.store.desktop.current {
+                    self.open_thread()?;
+                    self.wire.send(b'K', "")?;
+                }
+                self.threads()?;
+            }
+            b'N' | b'O' => {
+                if *k == b'N' {
+                    self.thread_page = 0;
+                    self.store.update(|d| {
+                        d.new_thread();
+                        Ok(())
+                    })?;
+                } else {
+                    self.store.select_thread(v)?;
+                }
+                self.open_thread()?;
+                self.threads()?;
+                self.wire.send(b'K', "")?;
+            }
+            b'U' => open_url("https://chatgpt.com/settings/usage")?,
+            b'g' => {
+                let d = &self.store.desktop;
+                let replies = d
+                    .threads
+                    .iter()
+                    .flat_map(|t| &t.messages)
+                    .filter(|m| m.role == "assistant")
+                    .count();
+                self.wire.send(
+                    b'g',
+                    &format!("{}\t{}\t{}", d.threads.len(), replies, d.observations.len()),
+                )?;
+            }
+            b'A' => {
+                self.wire.send(b'S', "login")?;
+                self.api
+                    .login(&mut self.store, open_url)
+                    .map_err(|_| fault("auth_error"))?;
+                self.refresh()?;
+                if !granted(&self.store.identity.tokens.scope) {
+                    return Err(fault("plan_error"));
+                }
+            }
+            b'X' => {
+                self.cancel_recording()?;
+                self.temporary = None;
+                self.wire.send(b';', "")?;
+                if self.store.desktop.plans.iter().any(|p| p.runnable()) {
+                    self.store.update(|d| {
+                        for p in &mut d.plans {
+                            if p.runnable() {
+                                p.command("pause")?
+                            }
+                        }
+                        Ok(())
+                    })?;
+                    self.plan_view()?;
+                }
+                if let Some(path) = &self.provider_file {
+                    match std::fs::remove_file(path) {
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                        result => result.context("無法移除裝置的 API 憑證")?,
+                    }
+                    self.provider = None;
+                    self.provider_file = None;
+                    self.provider_model.clear();
+                    self.wire.send(b'm', "")?;
+                    return self.refresh();
+                }
+                let result = self.api.logout(&mut self.store);
+                self.refresh()?;
+                result?;
+            }
+            b'{' => self.plan_command(v)?,
+            b'Q' => self.query(v)?,
+            b'V' | b'?' => self.voice(v, *k == b'?')?,
+            b'F' => self.catalog(v.parse().unwrap_or_default())?,
+            b'I' | b'Z' => {
+                self.store
+                    .update(|d| d.install(v, *k == b'I'))
+                    .map_err(|_| fault("app_error"))?;
+                self.catalog(self.page)?;
+            }
+            b'L' => self.render(v)?,
+            b'W' => {
+                let (key, input) = v.split_once('\t').unwrap_or((v, ""));
+                let app = self.app.clone();
+                let clear = self
+                    .store
+                    .update(|d| {
+                        if d.apps.get(&app).is_some_and(|p| p.native.is_some()) {
+                            ensure!(key == "run", "unknown_action");
+                            crate::native_apps::run(d, &app, input)?;
+                            return Ok(false);
+                        }
+                        d.apps
+                            .get_mut(&app)
+                            .context("unknown_package")?
+                            .invoke(key, input)
+                    })
+                    .map_err(|_| fault("app_error"))?;
+                if clear {
+                    self.wire.send(b'k', "")?;
+                }
+                self.render(&app)?;
+            }
+            b'Y' => {
+                if let Some(path) = pick_app(&self.api.stop).map_err(|_| fault("app_error"))? {
+                    let mut raw = String::new();
+                    File::open(path)
+                        .and_then(|f| f.take(32769).read_to_string(&mut raw))
+                        .map_err(|_| fault("app_error"))?;
+                    self.store
+                        .update(|d| d.design(apps::parse(&raw)?))
+                        .map_err(|_| fault("app_error"))?;
+                }
+                self.catalog(self.page)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    pub fn serve(self) -> Result<()> {
+        match self.serve_loop() {
+            Err(e)
+                if e.downcast_ref::<io::Error>().is_some_and(|e| {
+                    matches!(
+                        e.kind(),
+                        io::ErrorKind::BrokenPipe
+                            | io::ErrorKind::ConnectionReset
+                            | io::ErrorKind::NotConnected
+                            | io::ErrorKind::UnexpectedEof
+                    )
+                }) =>
+            {
+                Ok(())
+            }
+            other => other,
+        }
+    }
+    fn serve_loop(mut self) -> Result<()> {
+        loop {
+            let now = Instant::now();
+            self.expire(now)?;
+            if self.mic.playback_status().is_err() {
+                self.wire.send(b'S', "playback_error")?;
+            }
+            self.plan_tick()?;
+            let active =
+                self.plan_worker.is_some() || self.store.desktop.plans.iter().any(|p| p.runnable());
+            let metering = self.simple_recording && self.record_until.is_some();
+            if metering && now >= self.meter_at {
+                self.wire.send(b',', &self.mic.level().to_string())?;
+                self.meter_at = now + Duration::from_millis(50);
+            }
+            let finish = self.record_until.is_some_and(|t| now >= t)
+                || (metering && self.mic.speech_ended());
+            let deadline = [
+                self.record_until,
+                self.temporary
+                    .as_ref()
+                    .map(|chat| now + chat.remaining(now).min(Duration::from_secs(1))),
+                active.then_some(now + Duration::from_millis(120)),
+                metering.then_some(self.meter_at),
+            ]
+            .into_iter()
+            .flatten()
+            .min();
+            let frame = if finish {
+                if self.simple_recording {
+                    Frame(b'?', "stop".into())
+                } else {
+                    Frame(b'V', String::new())
+                }
+            } else {
+                match self.wire.next_frame(deadline) {
+                    Ok(f) => f,
+                    Err(e) if e.kind() == io::ErrorKind::TimedOut => continue,
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset
+                        ) =>
+                    {
+                        return Ok(());
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+            };
+            if self.api.stop.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            let op = b"AQXV?".contains(&frame.0);
+            let result = self.handle(&frame);
+            if self.api.stop.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            if let Err(e) = result {
+                let status = status_code(&e);
+                self.wire.send(b'S', status)?;
+                if let Some(tx) = &self.observer {
+                    let _ = tx.send(Frame(b'!', status.into()));
+                }
+            } else if op && self.record_until.is_none() {
+                self.wire.send(b'S', "ready")?;
+            }
+            if op && self.record_until.is_none() {
+                self.wire.send(b'P', "0")?;
+            }
+            if let Some(tx) = &self.observer {
+                let _ = tx.send(frame);
+            }
+        }
+    }
+}
+fn pick_app(stop: &AtomicBool) -> Result<Option<PathBuf>> {
+    let mut command;
+    if cfg!(target_os = "macos") {
+        command = Command::new("osascript");
+        command.args(["-e", r#"POSIX path of (choose file with prompt "Import AgenticOS App / 匯入程式套件" of type {"aosapp", "public.json", "public.data"})"#]);
+    } else {
+        command = Command::new("zenity");
+        command.args(["--file-selection", "--file-filter=AgenticOS | *.aosapp"]);
+    }
+    let (status, stdout) = process::output(&mut command, b"", stop)?;
+    if status.code() == Some(1) {
+        return Ok(None);
+    }
+    ensure!(status.success(), "無法開啟套件選擇器");
+    let path = String::from_utf8(stdout)?;
+    Ok(Some(path.trim_end_matches(['\n', '\r']).into()))
+}
+
+#[cfg(test)]
+mod tests;

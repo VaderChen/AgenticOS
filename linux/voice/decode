@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+base=$(dirname "$0")
+exec "$base/loader" --library-path "$base/lib" "$base/dictate" "$@"

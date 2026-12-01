@@ -1,0 +1,5 @@
+::sysinit:/bin/hostname agentic-p10
+::respawn:/usr/sbin/tablet-control display
+::respawn:/sbin/tablet-getty
+::ctrlaltdel:/sbin/reboot
+::shutdown:/bin/sync

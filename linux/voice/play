@@ -1,0 +1,11 @@
+#!/bin/sh
+# 提示音和朗讀共用系統音量與輸出裝置。
+set -eu
+base=$(cd "$(dirname "$0")" && pwd -P)
+if [ -z "${AGENTICOS_ALSA_OUTPUT:-}" ] && command -v paplay >/dev/null && { [ -n "${PULSE_SERVER:-}" ] || [ -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/pulse/native" ]; }; then
+    if [ "${1:-}" = --pcm ]; then exec paplay --raw --format=s16le --rate=48000 --channels=2; fi
+    exec paplay --file-format=wav
+fi
+export ALSA_CONFIG_PATH="$base/alsa.conf"
+if [ "${1:-}" = --pcm ]; then set -- -t raw -f S16_LE -r 48000 -c 2; else set -- -t wav; fi
+exec "$base/loader" --library-path "$base/lib" "$base/aplay" -q -D "${AGENTICOS_ALSA_OUTPUT:-speaker}" "$@"

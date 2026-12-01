@@ -1,0 +1,261 @@
+#include "windows.h"
+#include "monitor-view.h"
+#include "app-view.h"
+#include "terminal.h"
+#include "browser/client.h"
+#include "icons.h"
+#include "coverage.h"
+#include "strings.h"
+#include "surface.h"
+#include <stdio.h>
+#include <stdlib.h>
+static struct Window windows[WIN_COUNT];
+static enum WinId order[WIN_COUNT], drag = WIN_NONE;
+static int sw, sh, dx, dy;
+static uint64_t next_loading_refresh;
+
+void window_draw_loading(enum WinId id, const char *stage, uint64_t started, int width) {
+  uint64_t now = hal.millis();
+  uint64_t elapsed = (now - started) / 1000;
+  char line[240];
+  snprintf(line, sizeof line, "%s  %llu:%02u", stage,
+           (unsigned long long)(elapsed / 60), (unsigned)(elapsed % 60));
+  linux_icon(IC_TIME, 18, 20, 20, DIM, 0);
+  label(48, 22, line, INK, 1, width - 14);
+  if (elapsed >= 30)
+    label(48, 51, tr(T_loading_minimize), DIM, 1, width - 14);
+  if (id == window_focus() && !next_loading_refresh)
+    next_loading_refresh = now + 5000;
+}
+
+void windows_refresh_loading(uint64_t now) {
+  if (next_loading_refresh && now >= next_loading_refresh) {
+    next_loading_refresh = 0;
+    desktop_invalidate();
+  }
+}
+static int bound(int x, int lo, int hi) {
+  return x < lo ? lo : x > hi ? hi : x;
+}
+const char *window_title(enum WinId id) {
+  if (id == WIN_SETTINGS)
+    return tr(T_sys_settings);
+  if (id == WIN_ABOUT)
+    return tr(T_about);
+  switch (id) {
+  case WIN_MONITOR: return tr(T_monitor);
+  case WIN_PLANS: return tr(T_plans);
+  case WIN_TERMINAL: return tr(T_terminal);
+  case WIN_BROWSER: return tr(T_browser);
+  case WIN_WIFI:
+    return "Wi-Fi";
+  case WIN_VOLUME: return tr(T_volume);
+  case WIN_DISPLAY: return tr(T_display_panel);
+  case WIN_POWER:
+    return tr(T_battery);
+  case WIN_TIME:
+    return tr(T_date_time);
+  case WIN_APPS:
+    return tr(T_apps);
+  case WIN_CONSOLE:
+    return tr(T_console);
+  case WIN_INPUT:
+    return tr(T_input_method);
+  case WIN_VOICE:
+    return tr(T_voice_settings);
+  case WIN_LANGUAGE:
+    return tr(T_sys_language);
+  case WIN_ACCOUNT:
+    return tr(T_account_title);
+  case WIN_USAGE:
+    return tr(T_usage_title);
+  case WIN_CONTENT:
+    return app_view_title();
+  default:
+    return "";
+  }
+}
+void rounded(int x, int y, int w, int h, int r, unsigned c) {
+  if (r < 1 || w < 2 * r || h < 2 * r) {
+    rect(x, y, w, h, c);
+    return;
+  }
+  rect(x, y + r, w, h - 2 * r, c);
+  const int radius=r*16, squared=radius*radius;
+  for(int row=0;row<r;row++){
+    int inset=r;
+    for(int col=0;col<r;col++){
+      int dx=16*(r-col),dy=16*(r-row);
+      if((dx-1)*(dx-1)+(dy-1)*(dy-1)<=squared){inset=col;break;}
+      if((dx-15)*(dx-15)+(dy-15)*(dy-15)>squared)continue;
+      uint64_t mask[4]={0};
+      for(int j=0;j<8;j++)for(int i=0;i<8;i++){
+        int a=dx-2*i-1,b=dy-2*j-1;
+        if(a*a+b*b>squared)continue;
+        mask[0]|=UINT64_C(1)<<(8*j+i); mask[1]|=UINT64_C(1)<<(8*j+7-i);
+        mask[2]|=UINT64_C(1)<<(8*(7-j)+i); mask[3]|=UINT64_C(1)<<(8*(7-j)+7-i);
+      }
+      linux_coverage(x+col,y+row,c,mask[0]); linux_coverage(x+w-1-col,y+row,c,mask[1]);
+      linux_coverage(x+col,y+h-1-row,c,mask[2]); linux_coverage(x+w-1-col,y+h-1-row,c,mask[3]);
+    }
+    rect(x+inset,y+row,w-2*inset,1,c);
+    rect(x+inset,y+h-1-row,w-2*inset,1,c);
+  }
+}
+void windows_size(int w, int h) {
+  static bool initialized;
+  if (!initialized) {
+    for (int i = 0; i < WIN_COUNT; i++)
+      order[i] = (enum WinId)i;
+    initialized = true;
+  }
+  sw = w;
+  sh = h;
+}
+const struct Window *window_get(enum WinId id) { return &windows[id]; }
+static void raise(enum WinId id) {
+  unsigned j = 0;
+  while (j < WIN_COUNT && order[j] != id)
+    j++;
+  while (j + 1 < WIN_COUNT) {
+    order[j] = order[j + 1];
+    j++;
+  }
+  order[WIN_COUNT - 1] = id;
+}
+enum WinId window_focus(void) {
+  for (int i = WIN_COUNT - 1; i >= 0; i--)
+    if (windows[order[i]].open && !windows[order[i]].minimized)
+      return order[i];
+  return WIN_NONE;
+}
+void window_open(enum WinId id) {
+  struct Window *p = &windows[id];
+  if (!p->open) {
+    bool large = id == WIN_WIFI || id == WIN_APPS || id == WIN_CONSOLE ||
+                 id == WIN_CONTENT || id == WIN_PLANS || id == WIN_TERMINAL || id == WIN_BROWSER || id == WIN_MONITOR;
+    p->w = large ? sw - 88 : id == WIN_SETTINGS ? 512 : 340;
+    p->h = large                                     ? sh - 68
+           : id == WIN_SETTINGS                      ? 330
+           : id == WIN_VOICE                         ? 365
+           : id == WIN_LANGUAGE                      ? 240
+                                                     : 195;
+    p->x = large ? 44
+                 : (id == WIN_SETTINGS || id == WIN_ABOUT ? 24
+                    : id == WIN_TIME                      ? sw - p->w - 12
+                                                          : sw - p->w - 72);
+    p->y = large ? 24 : 12;
+  }
+  p->open = true;
+  p->minimized = false;
+  raise(id);
+  desktop_invalidate();
+}
+void window_close(enum WinId id) {
+  windows[id].open = windows[id].minimized = windows[id].maximized = false;
+  if (id == WIN_MONITOR) monitor_close();
+  if (id == WIN_CONTENT) app_view_close();
+  if (id == WIN_TERMINAL) terminal_close();
+  if (id == WIN_BROWSER) browser_close();
+  desktop_invalidate();
+}
+static bool has(int x, int y, int a, int b, int w, int h) {
+  return x >= a && x < a + w && y >= b && y < b + h;
+}
+void windows_draw(void (*content)(enum WinId, int, int)) {
+  for (int i = 0; i < WIN_COUNT; i++) {
+    enum WinId id = order[i];
+    const struct Window *p = &windows[id];
+    if (!p->open || p->minimized)
+      continue;
+    rounded(p->x - 2, p->y + 5, p->w + 4, p->h + 1, 12, 0xa4afa9);
+    rounded(p->x - 1, p->y - 1, p->w + 2, p->h + 2, 11, 0xaeb8b4);
+    rounded(p->x, p->y, p->w, p->h, 10, 0xfcfcfb);
+    rounded(p->x, p->y, p->w, 35, 10,
+            id == window_focus() ? 0xe5e9e7 : 0xeef0ee);
+    rect(p->x, p->y + 23, p->w, 12, 0xe5e9e7);
+    rect(p->x, p->y + 34, p->w, 1, 0xc9cecb);
+    label(p->x + 14, p->y + 10, window_title(id), INK, 1, p->x + p->w - 120);
+    rounded(p->x + p->w - 113, p->y + 4, 32, 27, 7, 0xaacfb4);
+    linux_icon(p->maximized ? IC_RESTORE : IC_MAXIMIZE, p->x + p->w - 106,
+               p->y + 8, 18, 0x31553b, 0);
+    rounded(p->x + p->w - 76, p->y + 4, 32, 27, 7, 0xf1ce76);
+    linux_icon(IC_MINIMIZE, p->x + p->w - 69, p->y + 8, 18, 0x594b2a, 0);
+    rounded(p->x + p->w - 39, p->y + 4, 32, 27, 7, 0xef9d96);
+    linux_icon(IC_CLOSE, p->x + p->w - 32, p->y + 8, 18, 0x603532, 0);
+    linux_viewport(p->x + 2, p->y + 36, p->x + 2, p->y + 36, p->w - 4,
+                   p->h - 40);
+    content(id, p->w - 4, p->h - 40);
+    linux_viewport(0, 0, 0, 0, 0, 0);
+  }
+  int x = 14;
+  for (int i = 0; i < WIN_COUNT; i++)
+    if (windows[i].open && windows[i].minimized) {
+      rounded(x, sh - 36, 112, 32, 8, 0xd2d9d5);
+      label(x + 8, sh - 28, window_title(i), INK, 1, x + 108);
+      x += 116;
+    }
+}
+bool windows_press(int x, int y,
+                   void (*content)(enum WinId, int, int, int, int)) {
+  int dock = 14;
+  for (int i = 0; i < WIN_COUNT; i++)
+    if (windows[i].open && windows[i].minimized) {
+      if (has(x, y, dock, sh - 36, 112, 32)) {
+        window_open(i);
+        return true;
+      }
+      dock += 116;
+    }
+  for (int i = WIN_COUNT - 1; i >= 0; i--) {
+    enum WinId id = order[i];
+    struct Window *p = &windows[id];
+    if (!p->open || p->minimized || !has(x, y, p->x, p->y, p->w, p->h))
+      continue;
+    raise(id);
+    int xx = x - p->x, yy = y - p->y;
+    if (yy < 35) {
+      if (xx >= p->w - 42)
+        window_close(id);
+      else if (xx >= p->w - 80)
+        p->minimized = true;
+      else if (xx >= p->w - 117) {
+        if (!p->maximized) {
+          p->old_x = p->x;
+          p->old_y = p->y;
+          p->old_w = p->w;
+          p->old_h = p->h;
+          p->x = 3;
+          p->y = 2;
+          p->w = sw - 6;
+          p->h = sh - 6;
+        } else {
+          p->x = p->old_x;
+          p->y = p->old_y;
+          p->w = p->old_w;
+          p->h = p->old_h;
+        }
+        p->maximized = !p->maximized;
+      } else if (!p->maximized) {
+        drag = id;
+        dx = xx;
+        dy = yy;
+      }
+    } else
+      content(id, xx - 2, yy - 36, p->w - 4, p->h - 40);
+    return true;
+  }
+  return false;
+}
+bool windows_move(int x, int y, bool down) {
+  if (drag == WIN_NONE)
+    return false;
+  if (!down) {
+    drag = WIN_NONE;
+    return true;
+  }
+  struct Window *p = &windows[drag];
+  p->x = bound(x - dx, 0, sw - p->w);
+  p->y = bound(y - dy, 0, sh - 40);
+  return true;
+}

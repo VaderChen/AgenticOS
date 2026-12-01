@@ -1,0 +1,20 @@
+#!/bin/sh
+set -eu
+. /etc/tablet-board
+mkdir -p /dev/disk/by-partlabel
+found=0
+for entry in /sys/class/block/*; do
+    [ -f "$entry/partition" ] || continue
+    label=$(sed -n 's/^PARTNAME=//p' "$entry/uevent")
+    case "$label" in boot|cache|recovery) ;; *) continue;; esac
+    parent=$(dirname "$(readlink -f "$entry")")
+    [ -r "$parent/device/cid" ] || continue
+    cid=$(cat "$parent/device/cid")
+    hash=$(printf 'AgenticOS eMMC v1\0%s\0%s' "$BOARD" "$cid" | sha256sum | cut -d' ' -f1)
+    [ "$hash" = "$(cat /agenticos/storage.id)" ] || continue
+    name=${entry##*/}
+    [ -b "/dev/$name" ] || continue
+    ln -sfn "/dev/$name" "/dev/disk/by-partlabel/$label"
+    found=$((found+1))
+done
+[ "$found" -eq 3 ]

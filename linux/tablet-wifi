@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+mkdir -p /vendor /mnt/vendor/persist /run/agenticos-firmware /lib/firmware
+if [ ! -d /sys/class/net/wlan0 ]; then
+    grep -qs ' /vendor ' /proc/mounts || mount -t ext4 -o ro,noload /dev/disk/by-partlabel/vendor /vendor
+    grep -qs ' /mnt/vendor/persist ' /proc/mounts || mount -t ext4 -o ro,noload /dev/disk/by-partlabel/persist /mnt/vendor/persist
+    grep -qs ' /run/agenticos-firmware ' /proc/mounts || mount -t vfat -o ro /dev/disk/by-partlabel/modem /run/agenticos-firmware
+    for f in /run/agenticos-firmware/image/wcnss.*; do ln -snf "$f" "/lib/firmware/${f##*/}"; done
+    ln -snf /vendor/firmware/wlan /lib/firmware/wlan
+    echo /lib/firmware > /sys/module/firmware_class/parameters/path
+    (timeout 10 dd if=/dev/wcnss_wlan of=/dev/null bs=1 count=1 2>/dev/null || :) &
+    if ! grep -q '^wlan ' /proc/modules; then insmod /vendor/lib/modules/pronto/pronto_wlan.ko; fi
+fi
+exec /opt/agenticos/agenticos-wifi wlan0

@@ -1,0 +1,63 @@
+/* 使用正式桌面、字型、觸控事件與排版，於獨立畫布驗證長回覆。 */
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "../kernel/desktop.c"
+enum { W=960,H=572 };
+static uint32_t buffer[W*H];
+static Display panel={.pixels=buffer,.width=W,.height=H,.stride=W};
+static void snapshot(const char *path) {
+    FILE *out=fopen(path,"wb");
+    assert(out);
+    fprintf(out,"P6\n%d %d\n255\n",W,H);
+    for (int i=0;i<W*H;i++) {
+        unsigned v=buffer[i];
+        unsigned char rgb[]={v>>16,v>>8,v};
+        assert(fwrite(rgb,1,3,out)==3);
+    }
+    assert(fclose(out)==0);
+}
+int main(int argc,char **argv) {
+    assert(argc==4);
+    assert(linux_font_load(argv[1])>=2);
+    display=&panel; canvas=buffer; width=W; height=H; lang=1;
+    windows_size(width,height);
+    strcpy(status,"ready");
+    on_frame(';',"1800000");
+    on_frame('(',"請告訴我，這台平板如何在沒有網路時朗讀繁體中文？");
+    on_frame('_',"## 離線語音如何運作\n\n系統使用台灣華語朗讀。你可以在右上角的語音設定中調整語速。\n\n");
+    char paragraph[300];
+    size_t bytes=0;
+    for(int i=1;i<=240;i++){
+        snprintf(paragraph,sizeof paragraph,"%d. 觸控測試：在文字區向上滑可以繼續閱讀，往下滑能回到前文。\n",i);
+        on_frame(')',paragraph); bytes+=strlen(paragraph);
+    }
+    const char *ending="最後一行：台灣華語播報測試完成。";
+    on_frame(')',ending);
+    assert(bytes>16384 && response.last!=response.first && strstr(response.last->text,ending));
+    home_draw(); snapshot(argv[2]);
+    int lo=home_read_top()+12,hi=home_read_bottom()-12;
+    assert(hi-lo>320);
+    on_mouse(W/2-mx,hi-15-my,true);
+    on_mouse(0,-180,true);
+    on_mouse(0,0,false);
+    home_draw();
+    assert(response_scroll==180);
+    for(int i=0;i<100;i++) on_key(KEY_PAGEDOWN,true);
+    home_draw();
+    int old=response_scroll;
+    assert(old>1000);
+    on_key(KEY_PAGEDOWN,true); home_draw(); assert(response_scroll==old);
+    snapshot(argv[3]);
+    online=true;
+    on_mouse(home_clear_x()+20-mx,home_read_top()+22-my,true);
+    assert(!home_reading() && clearing_temporary);
+    on_frame(';',"1000"); on_frame('_',"已清除的舊回答");
+    assert(!home_reading());
+    on_frame(';',""); assert(!clearing_temporary);assert(!response.first && !response.last && !*heard);
+    puts("繁中回覆超過 16 KiB，可觸控捲動、翻頁到底、保留結尾與到期清除");
+    return 0;
+}

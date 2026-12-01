@@ -1,0 +1,14 @@
+# 本板在出廠配置中有獨立的 ext4 cache 分割區。更新交易記錄跨重啟保留。
+on fs
+    mkdir /cache 0770 system cache
+    mount ext4 /dev/block/bootdevice/by-name/cache /cache nosuid nodev noatime
+
+on boot
+    start agenticos_update
+
+service agenticos_update /agenticos/update auto
+    user root
+    group root inet
+    seclabel u:r:recovery:s0
+    disabled
+    oneshot

@@ -1,0 +1,11 @@
+FROM debian:bookworm-slim AS runtime
+RUN apt-get update && apt-get install -y --no-install-recommends alsa-utils espeak-ng libatomic1 libstdc++6 && rm -rf /var/lib/apt/lists/*
+COPY libvosk.so dictate /tmp/
+RUN set -eu; mkdir -p /out/lib /out/licenses; cp /usr/bin/arecord /usr/bin/aplay /usr/bin/espeak-ng /out/; \
+    data=$(dirname "$(dpkg -L espeak-ng-data | grep '/phontab$')"); cp -a "$data" /out/espeak-ng-data; \
+    ldd /usr/bin/arecord /usr/bin/aplay /usr/bin/espeak-ng /tmp/libvosk.so /tmp/dictate > /tmp/needs; ! grep -q 'not found' /tmp/needs; \
+    awk '/=> \// {print $3} /^\s*\/.*ld-linux/ {print $1}' /tmp/needs | sort -u | xargs -I{} cp -L {} /out/lib/; \
+    cp -L /lib/*/ld-linux-*.so.* /out/loader; cp -L /lib/*/librt.so.1 /out/lib/; \
+    for p in alsa-utils espeak-ng espeak-ng-data libespeak-ng1 libpcaudio0 libsonic0 libasound2 libc6 libgcc-s1 libstdc++6 libatomic1; do cp -L "/usr/share/doc/$p/copyright" "/out/licenses/$p"; done
+FROM scratch
+COPY --from=runtime /out/ /

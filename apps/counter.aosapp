@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "id": "studio.counter",
+  "name": {"en": "Counter", "zh-TW": "計數器", "ja": "カウンター", "ko": "카운터"},
+  "fields": [
+    {"id": "count", "kind": "number", "label": {"en": "Count", "zh-TW": "目前計數", "ja": "現在の値", "ko": "현재 값"}}
+  ],
+  "actions": [
+    {"id": "up", "label": {"en": "Add one", "zh-TW": "加一", "ja": "1 増やす", "ko": "1 더하기"}, "op": "add", "target": "count", "value": "1"},
+    {"id": "down", "label": {"en": "Subtract one", "zh-TW": "減一", "ja": "1 減らす", "ko": "1 빼기"}, "op": "add", "target": "count", "value": "-1"},
+    {"id": "reset", "label": {"en": "Reset", "zh-TW": "歸零", "ja": "リセット", "ko": "초기화"}, "op": "clear", "target": "count", "value": ""}
+  ]
+}

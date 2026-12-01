@@ -1,0 +1,10 @@
+{
+  "board": "TB-X705F",
+  "arch": "ARM64",
+  "android_device": "X705F",
+  "fastboot_product": "msm8953",
+  "boot_device": "/dev/block/bootdevice/by-name/boot",
+  "boot_bytes": 67108864,
+  "state_mount": "/cache",
+  "state_device": "/dev/block/bootdevice/by-name/cache"
+}

@@ -1,0 +1,8 @@
+[Unit]
+Description=AgenticOS TB-X705F 持久化救援區
+
+[Mount]
+What=/dev/disk/by-partlabel/cache
+Where=/cache
+Type=ext4
+Options=nosuid,nodev,noatime

@@ -1,0 +1,20 @@
+#!/bin/sh
+set -eu
+archive=${1:?請指定 WebView 客體套件}
+data=/var/lib/agenticos-dev
+mkdir -p "$data/webview-releases"
+stage=$(mktemp -d "$data/webview-releases/.new.XXXXXX")
+trap 'rm -rf "$stage"; rm -f "$stage.link"' EXIT
+digest=$(sha256sum "$archive" | cut -d' ' -f1)
+release="$data/webview-releases/$digest"
+if [ ! -d "$release" ]; then
+    tar -xzf "$archive" -C "$stage"
+    [ "$(cat "$stage/architecture")" = "$(uname -m)" ]
+    (cd "$stage" && sha256sum -c SHA256SUMS >/dev/null)
+    chown -Rh 0:0 "$stage"
+    chmod 755 "$stage"
+    mv -T "$stage" "$release" || [ -d "$release" ]
+fi
+ln -s "$release" "$stage.link"
+mv -Tf "$stage.link" "$data/webview-vm"
+sync

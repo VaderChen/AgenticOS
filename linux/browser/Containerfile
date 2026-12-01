@@ -1,0 +1,15 @@
+FROM debian:bookworm-slim AS runtime
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl gpg tigervnc-standalone-server xauth socat busybox iproute2 dbus-daemon openbox fonts-noto-cjk
+RUN curl -fsS https://dl.google.com/linux/linux_signing_key.pub -o /tmp/google.asc && \
+    gpg --batch --dearmor -o /tmp/google.gpg /tmp/google.asc && gpg --batch --no-default-keyring --keyring /tmp/google.gpg --export EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796 > /usr/share/keyrings/agenticos-google.gpg && \
+    test -s /usr/share/keyrings/agenticos-google.gpg && \
+    echo 'deb [signed-by=/usr/share/keyrings/agenticos-google.gpg] https://dl.google.com/linux/chrome/deb/ stable main' > /etc/apt/sources.list.d/google.list && \
+    apt-get update && apt-get install -y --no-install-recommends google-chrome-stable && \
+    google-chrome-stable --version && apt-get clean && rm -rf /var/lib/apt/lists/* /root/.gnupg /tmp/google.asc
+COPY session /usr/local/bin/agenticos-chrome-session
+COPY guest-init /sbin/agenticos-web-init
+COPY dhcp /usr/local/bin/chrome-dhcp
+RUN rm -f /etc/resolv.conf.agenticos && mkdir -p /tmp/.X11-unix && chmod 1777 /tmp/.X11-unix
+
+RUN apt-get update && apt-get install -y --no-install-recommends matchbox-window-manager && apt-get purge -y --auto-remove openbox python3-minimal && apt-get clean && rm -rf /var/lib/apt/lists/* && test ! -x /usr/bin/python3

@@ -1,0 +1,27 @@
+#!/bin/sh
+set -eu
+# initramfs 已核對開機 eMMC 指紋。在救援環境直接啟動本服務時，仍執行同一項驗證。
+if [ "$(cat /run/tablet-root 2>/dev/null)" != emmc ] || [ ! -b /dev/disk/by-partlabel/boot ]; then
+    /sbin/tablet-storage
+fi
+ip link set dev lo up
+for f in null zero; do [ ! -c "/dev/$f" ] || chmod a+rw "/dev/$f"; done
+for f in random urandom; do [ ! -c "/dev/$f" ] || chmod a+r "/dev/$f"; done
+boot=$(readlink -f /dev/disk/by-partlabel/boot)
+parent=$(dirname "$(readlink -f "/sys/class/block/${boot##*/}")")
+for part in "$parent"/*; do
+    [ -f "$part/partition" ] || continue
+    while IFS='=' read -r key label; do
+        [ "$key" = PARTNAME ] || continue
+        case "$label" in userdata|vendor|system|modem|persist) ln -snf "/dev/${part##*/}" "/dev/disk/by-partlabel/$label";; esac
+        break
+    done < "$part/uevent"
+done
+data=/var/lib/agenticos-dev
+mkdir -p "$data" /run/agenticos-wifi /etc/agenticos
+chmod 700 /run/agenticos-wifi /etc/agenticos
+if ! grep -qs " $data " /proc/mounts; then
+    blkid /dev/disk/by-partlabel/userdata | grep -q 'LABEL="AGENTICDEV"'
+    mount -t ext4 -o nosuid,nodev /dev/disk/by-partlabel/userdata "$data"
+fi
+if [ -s "$data/last-clock" ] && [ "$(date +%s)" -lt "$(cat "$data/last-clock")" ]; then date -u -s "@$(cat "$data/last-clock")" >/dev/null; fi

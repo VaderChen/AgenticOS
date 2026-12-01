@@ -1,0 +1,11 @@
+[Unit]
+Description=AgenticOS 獨立救援更新
+After=local-fs.target network.target
+RequiresMountsFor=/cache
+
+[Service]
+Type=simple
+ExecStart=/agenticos/update auto
+
+[Install]
+WantedBy=multi-user.target

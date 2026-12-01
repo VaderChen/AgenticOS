@@ -1,0 +1,37 @@
+#!/bin/bash
+# X11 與 RFB 僅使用本次工作階段的本機 Unix socket。
+set -eu
+umask 077
+runtime=$(mktemp -d)
+export XDG_RUNTIME_DIR="$runtime" XAUTHORITY="$runtime/Xauthority"
+display=$((100 + $$ % 20000))
+export DISPLAY=:$display
+profile=${AGENTICOS_BROWSER_PROFILE:-"$HOME/.config/agenticos-chrome"}
+mkdir -p "$profile"
+touch "$XAUTHORITY"
+xauth -q add "$DISPLAY" . "$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+server='' wm='' chrome='' relay=''
+cleanup() {
+    trap '' HUP INT TERM
+    # Chrome 寫入工作階段期間仍會使用 X11。等瀏覽器退出後再回收顯示服務。
+    if [ -n "$chrome" ]; then
+        kill -TERM "$chrome" 2>/dev/null || :
+        wait "$chrome" 2>/dev/null || :
+    fi
+    for pid in "$relay" "$wm" "$server"; do [ -z "$pid" ] || kill "$pid" 2>/dev/null || :; done
+    wait || :
+    rm -rf "$runtime"
+}
+trap cleanup EXIT
+trap 'exit 0' HUP INT TERM
+Xtigervnc "$DISPLAY" -geometry 960x520 -depth 24 -s 0 -nolisten tcp -auth "$XAUTHORITY" -rfbport -1 -rfbunixpath "$runtime/rfb" -rfbunixmode 0600 -SecurityTypes None >&2 &
+server=$!
+i=0
+until [ -S "$runtime/rfb" ]; do kill -0 "$server"; i=$((i+1)); [ "$i" -lt 200 ]; sleep 0.1; done
+matchbox-window-manager -use_titlebar no >&2 & wm=$!
+# 純虛擬顯示器沒有 DRM 裝置，直接使用軟體合成可省去 GPU 初始化與重試。
+set -- /dev/dri/renderD*
+if [ -c "$1" ]; then set --; else set -- --disable-gpu; fi
+google-chrome-stable "$@" --ozone-platform=x11 --disable-dev-shm-usage --no-first-run --no-default-browser-check --start-maximized --user-data-dir="$profile" about:blank >&2 & chrome=$!
+socat STDIO "UNIX-CONNECT:$runtime/rfb" <&0 >&1 & relay=$!
+wait -n "$chrome" "$relay"

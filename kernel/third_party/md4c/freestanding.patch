@@ -1,0 +1,14 @@
+--- md4c.c
++++ md4c.c
+@@ -27,9 +27,11 @@
+ 
+ #include <limits.h>
+ #include <stdint.h>
++#ifndef AGENTICOS_MD_FREESTANDING
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#endif
+ 
+ 
+ /*****************************

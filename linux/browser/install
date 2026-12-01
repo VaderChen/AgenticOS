@@ -1,0 +1,25 @@
+#!/bin/sh
+set -eu
+archive=${1:?請指定瀏覽器套件}
+base=/var/lib/agenticos-dev
+stage=$(mktemp -d "$base/.chrome-install.XXXXXX")
+trap 'rm -rf "$stage" "$stage.link"' EXIT
+tar --no-same-owner -xzf "$archive" -C "$stage"
+(cd "$stage" && sha256sum -c SHA256SUMS >/dev/null)
+[ "$(cat "$stage/architecture")" = "$(uname -m)" ]
+id=$(sha256sum "$stage/SHA256SUMS" | cut -d' ' -f1)
+release="$base/browser-releases/$id"
+mkdir -p "$base/browser-releases"
+chmod 755 "$stage"
+if [ ! -d "$release" ]; then mv -T "$stage" "$release"; fi
+ln -s "$release" "$stage.link"
+mv -Tf "$stage.link" "$base/browser"
+user=agenticos-browser
+home=$(getent passwd "$user" 2>/dev/null | cut -d: -f6)
+[ -n "$home" ] || home=$(awk -F: '$1=="agenticos-browser"{print $6}' /etc/passwd)
+[ -n "$home" ] && [ -d "$home" ]
+if [ ! -s "$home/profile.ext4" ]; then
+    tmp=$(mktemp "$home/.profile.XXXXXX")
+    truncate -s 256M "$tmp"; mkfs.ext4 -q -F -m 0 "$tmp"
+    chown "$user:$(id -gn "$user")" "$tmp"; chmod 600 "$tmp"; mv "$tmp" "$home/profile.ext4"
+fi

@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+case "${1:-}" in ARM64) platform=arm64;machine=aarch64;; X64) platform=amd64;machine=x86_64;; *) exit 2;; esac
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+image=agenticos-chrome:$platform
+docker build --platform "linux/$platform" -t "$image" -f linux/browser/Containerfile linux/browser
+mkdir "$stage/fs-context" "$stage/out"
+cp scripts/image-font-cache "$stage/fs-context/"
+docker build --platform "linux/$platform" --build-arg "ENGINE=$image" --output "type=local,dest=$stage/out" -f linux/browser/Image.Containerfile "$stage/fs-context"
+docker build --platform "linux/$platform" --build-arg 'EXTRA_MODULES=virtio_net af_packet' --output "type=local,dest=$stage/out" -f linux/webview/vm/Kernel.Containerfile linux/webview/vm
+echo "$machine" > "$stage/out/architecture"
+(cd "$stage/out" && shasum -a 256 architecture kernel initramfs chrome.ext4 > SHA256SUMS)
+COPYFILE_DISABLE=1 tar -cf - -C "$stage/out" . | gzip -1 > "dist/AgenticOS-Chrome-$1.tar.gz.new"
+mv "dist/AgenticOS-Chrome-$1.tar.gz.new" "dist/AgenticOS-Chrome-$1.tar.gz"

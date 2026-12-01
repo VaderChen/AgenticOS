@@ -1,0 +1,13 @@
+#pragma once
+#include "protocol.h"
+#include <stdbool.h>
+#include <stddef.h>
+struct Gpu;
+struct Gpu *gpu_open(bool allow_software);
+const char *gpu_name(struct Gpu *);
+bool gpu_compose(struct Gpu *, const struct FrameSpec *, const uint32_t *pixels,
+                 uint32_t *out);
+bool gpu_orb_raster(struct Gpu *, const struct FrameSpec *, uint32_t *out);
+bool gpu_scene(struct Gpu *, uint32_t w, uint32_t h, const struct Vertex *,
+               unsigned count, uint32_t *out);
+void gpu_close(struct Gpu *);

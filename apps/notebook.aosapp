@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "id": "studio.notebook",
+  "name": {"en": "Notebook", "zh-TW": "記事本", "ja": "ノート", "ko": "메모장"},
+  "fields": [
+    {"id": "entries", "kind": "list", "label": {"en": "Notes", "zh-TW": "記事", "ja": "メモ", "ko": "메모"}}
+  ],
+  "actions": [
+    {"id": "save", "label": {"en": "Save note", "zh-TW": "新增記事", "ja": "メモを保存", "ko": "메모 저장"}, "op": "append", "target": "entries", "value": "$input"},
+    {"id": "undo", "label": {"en": "Undo last", "zh-TW": "移除最後一筆", "ja": "最後のメモを取り消す", "ko": "마지막 메모 취소"}, "op": "pop", "target": "entries", "value": ""}
+  ]
+}

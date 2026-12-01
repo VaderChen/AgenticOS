@@ -1,0 +1,517 @@
+#include "richtext.h"
+#include "math-layout.h"
+#include "ui.h"
+#include "third_party/md4c/md4c.h"
+#ifdef AGENTICOS_LINUX
+#include "../linux/font.h"
+#endif
+extern const uint8_t font_width[], font_bitmap[];
+int rich_parse(const char *, unsigned, const MD_PARSER *, void *);
+static int max(int a, int b) {
+    return a > b ? a : b;
+}
+static int min(int a, int b) {
+    return a < b ? a : b;
+}
+int rich_advance(unsigned c, int size) {
+#ifdef AGENTICOS_LINUX
+    int w = linux_font_size(c, size);
+    if (w)
+        return w;
+#endif
+    unsigned cp = c < 65536 && font_width[c] ? c : 0xfffd;
+    return max(1, (font_width[cp] * size + 7) / 15);
+}
+void rich_glyph(int x, int baseline, unsigned c, int size, unsigned flags, uint32_t color) {
+#ifdef AGENTICOS_LINUX
+    if (!(flags & RT_CODE) && linux_font_paint(x, baseline, c, color, size, flags))
+        return;
+#endif
+    unsigned cp = c < 65536 && font_width[c] ? c : 0xfffd;
+    int w = max(1, (font_width[cp] * size + 7) / 15), h = max(1, (16 * size + 7) / 15);
+    for (int j = 0; j < h; j++) {
+        unsigned row = (unsigned)(j * 16 / h), address = cp * 32 + row * 2;
+        unsigned mask = (unsigned)font_bitmap[address] << 8 | font_bitmap[address + 1];
+        int shift = flags & RT_ITALIC ? (h - j) / 5 : 0;
+        for (int i = 0; i < w; i++)
+            if (mask & (0x8000u >> (i * font_width[cp] / w)))
+                rect(x + i + shift, baseline - size * 13 / 15 + j, 1 + !!(flags & RT_BOLD), 1,
+                     color);
+    }
+}
+
+enum { MAX_OPS = 24000, INPUT_MAX = 16384, LEVELS = 32, BODY = 15 };
+enum Shade { FOREGROUND, SECONDARY, LINK, CODE_BG, RULE };
+typedef struct {
+    int x, y, w, h;
+    unsigned cp;
+    uint8_t size, style, shade;
+} Op;
+typedef struct {
+    const char *source;
+    unsigned hash, language, age;
+    int width, height, count;
+    bool fallback;
+    Op ops[MAX_OPS];
+} Page;
+static Page pages[3];
+static unsigned age;
+static char normalized[INPUT_MAX + 1], formula[INPUT_MAX + 1];
+typedef struct {
+    Page *page;
+    int y, x, left, right, line_start, up, down, size, quote, depth, code, bold, italic, link,
+        strike, mono;
+    int cols, col, cell_left, cell_right, row_y, row_bottom;
+    unsigned number[LEVELS];
+    bool ordered[LEVELS], header, in_cell, plain_cell;
+    bool display_math, error, has_line;
+    size_t math_used;
+} Layout;
+static Op *op(Layout *l, int x, int y, int w, int h, unsigned cp, int size, unsigned style,
+              enum Shade shade) {
+    if (l->page->count >= MAX_OPS) {
+        l->error = true;
+        return NULL;
+    }
+    Op *o = &l->page->ops[l->page->count++];
+    *o = (Op){x, y, w, h, cp, (uint8_t)size, (uint8_t)style, (uint8_t)shade};
+    return o;
+}
+static void margins(Layout *l) {
+    int indent = min(l->page->width / 3, l->quote * 14 + l->depth * 20);
+    l->left = l->in_cell ? l->cell_left : indent + (l->code ? 6 : 0);
+    l->right = l->in_cell ? l->cell_right : l->page->width - (l->code ? 5 : 0);
+    l->x = l->left;
+}
+static void line(Layout *l, bool force) {
+    if (!l->has_line && !force) {
+        margins(l);
+        return;
+    }
+    int up = max(13, l->up), down = max(4, l->down), h = up + down + 3;
+    for (int i = l->line_start; i < l->page->count; i++)
+        l->page->ops[i].y += l->y + up;
+    if (l->quote)
+        op(l, 3, l->y, 2, h, 0, 0, 0, RULE);
+    l->y += h;
+    l->line_start = l->page->count;
+    l->up = l->down = 0;
+    l->has_line = false;
+    margins(l);
+}
+static unsigned style(const Layout *l) {
+    return (l->bold || l->header ? RT_BOLD : 0) | (l->italic ? RT_ITALIC : 0) |
+           (l->link ? RT_LINK : 0) | (l->strike ? RT_STRIKE : 0) |
+           ((l->code || l->mono) ? RT_CODE : 0);
+}
+static void next_char(Layout *l, unsigned c) {
+    int size = l->size;
+    unsigned flags = style(l);
+    int w = flags & RT_CODE ? ((c < 65536 && font_width[c] ? font_width[c] : 16) * size + 7) / 15
+                            : rich_advance(c, size);
+    w = max(1, w);
+    if (c == '\t')
+        w = 32 - (l->x - l->left) % 32;
+    if (l->x > l->left && l->x + w > l->right)
+        line(l, false);
+    if (c != '\t')
+        op(l, l->x, 0, w, 0, c, size, flags, l->link ? LINK : FOREGROUND);
+    l->x += w;
+    l->up = max(l->up, size * 13 / 15);
+    l->down = max(l->down, (size + 3) / 4);
+    l->has_line = true;
+}
+static void text_run(Layout *l, const char *s, size_t n) {
+    const char *end = s + n;
+    while (s < end && !l->error) {
+        unsigned c = next_unicode(&s);
+        if (c == '\n')
+            line(l, true);
+        else if (c != '\r')
+            next_char(l, c);
+    }
+}
+static void math_glyph(void *v, int x, int y, unsigned cp, int size, unsigned flags) {
+    Layout *l = v;
+    op(l, l->x + x, y, 0, 0, cp, size, flags, FOREGROUND);
+}
+static void math_rule(void *v, int x, int y, int w, int h) {
+    Layout *l = v;
+    op(l, l->x + x, y, w, h, 0, 0, 0, FOREGROUND);
+}
+static void equation(Layout *l) {
+    if (!l->math_used)
+        return;
+    MathBox b;
+    int size = l->display_math ? 19 : 16;
+    int width = max(1, l->right - l->left);
+    while (size >= 11 && math_layout(formula, l->math_used, l->display_math, size, &b, NULL) &&
+           b.width + 4 > width)
+        size -= 2;
+    if (size < 11 || !math_layout(formula, l->math_used, l->display_math, size, &b, NULL)) {
+        text_run(l, formula, l->math_used);
+        return;
+    }
+    if (l->display_math || l->x + b.width + 4 > l->right)
+        line(l, false);
+    if (l->display_math) {
+        l->y += 4;
+        l->x += max(0, (width - b.width) / 2);
+    } else
+        l->x += 2;
+    MathInk ink = {math_glyph, math_rule, l};
+    math_layout(formula, l->math_used, l->display_math, size, &b, &ink);
+    l->up = max(l->up, b.up);
+    l->down = max(l->down, b.down);
+    l->x += b.width + 2;
+    l->has_line = true;
+    if (l->display_math) {
+        line(l, false);
+        l->y += 4;
+    }
+}
+static int enter_block(MD_BLOCKTYPE type, void *d, void *ctx) {
+    Layout *l = ctx;
+    switch (type) {
+    case MD_BLOCK_H:
+        line(l, false);
+        l->size = max(16, 25 - (int)((MD_BLOCK_H_DETAIL *)d)->level * 2);
+        l->bold++;
+        break;
+    case MD_BLOCK_QUOTE:
+        line(l, false);
+        l->quote++;
+        margins(l);
+        break;
+    case MD_BLOCK_UL:
+    case MD_BLOCK_OL:
+        line(l, false);
+        if (l->depth >= LEVELS)
+            return 1;
+        l->ordered[l->depth] = type == MD_BLOCK_OL;
+        l->number[l->depth] = type == MD_BLOCK_OL ? ((MD_BLOCK_OL_DETAIL *)d)->start : 0;
+        l->depth++;
+        margins(l);
+        break;
+    case MD_BLOCK_LI: {
+        line(l, false);
+        int level = l->depth - 1;
+        if (level < 0)
+            return 1;
+        char mark[20] = "";
+        MD_BLOCK_LI_DETAIL *li = d;
+        if (li->is_task)
+            append_unicode(mark, sizeof mark, li->task_mark == ' ' ? 0x2610 : 0x2611);
+        else if (l->ordered[level]) {
+            append_number(mark, sizeof mark, l->number[level]++);
+            append(mark, sizeof mark, ".");
+        } else
+            append_unicode(mark, sizeof mark, 0x2022);
+        l->x = max(0, l->left - 18);
+        text_run(l, mark, length(mark));
+        l->x = max(l->left, l->x + 3);
+        break;
+    }
+    case MD_BLOCK_CODE:
+        line(l, false);
+        l->code++;
+        margins(l);
+        break;
+    case MD_BLOCK_HR:
+        line(l, false);
+        op(l, l->left, l->y + 5, l->right - l->left, 1, 0, 0, 0, RULE);
+        l->y += 12;
+        l->line_start = l->page->count;
+        break;
+    case MD_BLOCK_TABLE:
+        line(l, false);
+        l->cols = (int)((MD_BLOCK_TABLE_DETAIL *)d)->col_count;
+        break;
+    case MD_BLOCK_TR:
+        line(l, false);
+        l->row_y = l->row_bottom = l->y;
+        l->col = 0;
+        break;
+    case MD_BLOCK_TD:
+    case MD_BLOCK_TH: {
+        int left = l->left, span = l->right - left;
+        l->plain_cell = l->cols > max(1, span / 48);
+        l->cell_left = left + (l->plain_cell ? 0 : span * l->col / l->cols) + 3;
+        l->cell_right = left + (l->plain_cell ? span : span * (l->col + 1) / l->cols) - 3;
+        l->y = l->plain_cell ? l->row_bottom : l->row_y;
+        l->in_cell = true;
+        l->header = type == MD_BLOCK_TH;
+        margins(l);
+        break;
+    }
+    default:
+        break;
+    }
+    return l->error;
+}
+static int leave_block(MD_BLOCKTYPE type, void *d, void *ctx) {
+    (void)d;
+    Layout *l = ctx;
+    switch (type) {
+    case MD_BLOCK_H:
+        line(l, false);
+        l->size = BODY;
+        l->bold--;
+        l->y += 4;
+        break;
+    case MD_BLOCK_P:
+        line(l, false);
+        l->y += 3;
+        break;
+    case MD_BLOCK_LI:
+        line(l, false);
+        break;
+    case MD_BLOCK_UL:
+    case MD_BLOCK_OL:
+        line(l, false);
+        l->depth--;
+        margins(l);
+        break;
+    case MD_BLOCK_QUOTE:
+        line(l, false);
+        l->quote--;
+        margins(l);
+        break;
+    case MD_BLOCK_CODE:
+        line(l, false);
+        l->code--;
+        margins(l);
+        l->y += 3;
+        break;
+    case MD_BLOCK_TH:
+    case MD_BLOCK_TD:
+        line(l, false);
+        l->row_bottom = max(l->row_bottom, l->y);
+        l->col++;
+        l->in_cell = l->header = false;
+        margins(l);
+        break;
+    case MD_BLOCK_TR:
+        l->y = max(l->row_y + 20, l->row_bottom) + 2;
+        op(l, l->left, l->y, l->right - l->left, 1, 0, 0, 0, RULE);
+        l->line_start = l->page->count;
+        l->y += 3;
+        break;
+    default:
+        break;
+    }
+    return l->error;
+}
+static int enter_span(MD_SPANTYPE t, void *d, void *v) {
+    Layout *l = v;
+    (void)d;
+    switch (t) {
+    case MD_SPAN_STRONG:
+        l->bold++;
+        break;
+    case MD_SPAN_EM:
+        l->italic++;
+        break;
+    case MD_SPAN_A:
+        l->link++;
+        break;
+    case MD_SPAN_CODE:
+        l->mono++;
+        break;
+    case MD_SPAN_DEL:
+        l->strike++;
+        break;
+    case MD_SPAN_LATEXMATH:
+    case MD_SPAN_LATEXMATH_DISPLAY:
+        l->math_used = 0;
+        l->display_math = t == MD_SPAN_LATEXMATH_DISPLAY;
+        break;
+    default:
+        break;
+    }
+    return 0;
+}
+static int leave_span(MD_SPANTYPE t, void *d, void *v) {
+    Layout *l = v;
+    switch (t) {
+    case MD_SPAN_STRONG:
+        l->bold--;
+        break;
+    case MD_SPAN_EM:
+        l->italic--;
+        break;
+    case MD_SPAN_A: {
+        const MD_SPAN_A_DETAIL *a = d;
+        l->link--;
+        if (!a->is_autolink && a->href.size) {
+            next_char(l, ' ');
+            next_char(l, '(');
+            text_run(l, a->href.text, a->href.size);
+            next_char(l, ')');
+        }
+        break;
+    }
+    case MD_SPAN_CODE:
+        l->mono--;
+        break;
+    case MD_SPAN_DEL:
+        l->strike--;
+        break;
+    case MD_SPAN_LATEXMATH:
+    case MD_SPAN_LATEXMATH_DISPLAY:
+        equation(l);
+        break;
+    default:
+        break;
+    }
+    return l->error;
+}
+static int token(MD_TEXTTYPE t, const char *s, MD_SIZE n, void *v) {
+    Layout *l = v;
+    if (t == MD_TEXT_LATEXMATH) {
+        if (n > sizeof formula - 1 - l->math_used)
+            return 1;
+        for (unsigned i = 0; i < n; i++)
+            formula[l->math_used++] = s[i];
+        formula[l->math_used] = 0;
+    } else if (t == MD_TEXT_BR || t == MD_TEXT_SOFTBR)
+        line(l, true);
+    else if (t == MD_TEXT_NULLCHAR)
+        next_char(l, 0xfffd);
+    else if (t == MD_TEXT_ENTITY && n == 5 && s[1] == 'a' && s[2] == 'm' && s[3] == 'p')
+        next_char(l, '&');
+    else
+        text_run(l, s, n);
+    return l->error;
+}
+/* 保留程式碼中的反斜線，將數學稿件慣用的兩種 TeX 定界符交給 MD4C。 */
+static unsigned normalize(const char *s, unsigned n) {
+    unsigned i = 0, j = 0, inline_ticks = 0, fence = 0;
+    char fence_char = 0, math = 0;
+    bool bol = true, indent_code = false;
+    while (i < n) {
+        char c = s[i];
+        if (bol) {
+            unsigned k = i;
+            while (k < n && s[k] == ' ')
+                k++;
+            indent_code = k - i >= 4 || (k < n && s[k] == '\t');
+            if (!inline_ticks && !indent_code && k < n && (s[k] == '`' || s[k] == '~')) {
+                unsigned e = k;
+                while (e < n && s[e] == s[k])
+                    e++;
+                if (e - k >= 3 && (!fence || (s[k] == fence_char && e - k >= fence))) {
+                    if (fence)
+                        fence = 0;
+                    else {
+                        fence = e - k;
+                        fence_char = s[k];
+                    }
+                    while (i < n && s[i] != '\n')
+                        normalized[j++] = s[i++];
+                    continue;
+                }
+            }
+            bol = false;
+        }
+        if (!fence && !indent_code && c == '`' && !math) {
+            unsigned start = i;
+            while (i < n && s[i] == '`')
+                normalized[j++] = s[i++];
+            unsigned run = i - start;
+            if (!inline_ticks)
+                inline_ticks = run;
+            else if (inline_ticks == run)
+                inline_ticks = 0;
+            continue;
+        }
+        if (!fence && !indent_code && !inline_ticks && c == '\\' && i + 1 < n) {
+            char k = s[i + 1];
+            if (k == '\\') {
+                normalized[j++] = s[i++];
+                normalized[j++] = s[i++];
+                continue;
+            }
+            if ((!math && (k == '(' || k == '[')) || (math && k == math)) {
+                normalized[j++] = '$';
+                if (k == '[' || k == ']')
+                    normalized[j++] = '$';
+                math = math ? 0 : k == '(' ? ')' : ']';
+                i += 2;
+                continue;
+            }
+        }
+        normalized[j++] = s[i++];
+        if (c == '\n')
+            bol = true;
+    }
+    normalized[j] = 0;
+    return j;
+}
+static Page *layout(const char *s, int w, unsigned language) {
+    unsigned hash = 2166136261u, n = 0;
+    while (n < INPUT_MAX && s[n]) {
+        hash = (hash ^ (unsigned char)s[n]) * 16777619u;
+        n++;
+    }
+    Page *p = &pages[0];
+    for (unsigned i = 0; i < 3; i++) {
+        Page *q = &pages[i];
+        if (q->source == s && q->hash == hash && q->width == w && q->language == language) {
+            q->age = ++age;
+            return q;
+        }
+        if (q->age < p->age)
+            p = q;
+    }
+    p->source = s;
+    p->hash = hash;
+    p->width = w;
+    p->language = language;
+    p->age = ++age;
+    p->count = 0;
+    p->fallback = false;
+    Layout l = {.page = p, .right = w, .size = BODY};
+    unsigned len = normalize(s, n);
+    const MD_PARSER parser = {.flags = MD_DIALECT_GITHUB | MD_FLAG_NOHTML | MD_FLAG_LATEXMATHSPANS,
+                              .enter_block = enter_block,
+                              .leave_block = leave_block,
+                              .enter_span = enter_span,
+                              .leave_span = leave_span,
+                              .text = token};
+    if (rich_parse(normalized, len, &parser, &l) != 0) {
+        l = (Layout){.page = p, .right = w, .size = BODY};
+        p->count = 0;
+        p->fallback = true;
+        text_run(&l, s, n);
+    }
+    line(&l, false);
+    p->height = max(20, l.y);
+    return p;
+}
+int rich_height(const char *s, int w, unsigned lang) {
+    return layout(s, w, lang)->height;
+}
+void rich_draw(const char *s, int x, int y, int w, int top, int bottom, unsigned lang, bool dark) {
+    Page *p = layout(s, w, lang);
+    const uint32_t shades[] = {dark ? 0xe4ecf5 : INK, dark ? 0xa4b3c2 : DIM,
+                               dark ? 0x91caff : ACCENT, dark ? 0x213045 : 0xe9edf2,
+                               dark ? 0x607084 : LINE};
+    for (int i = 0; i < p->count; i++) {
+        Op *o = &p->ops[i];
+        int yy = y + o->y;
+        if (yy + max(o->h, o->size) < top || yy - o->size >= bottom)
+            continue;
+        if (!o->cp) {
+            rect(x + o->x, yy, o->w, o->h, shades[o->shade]);
+            continue;
+        }
+        if (o->style & RT_CODE)
+            rect(x + o->x, yy - o->size * 13 / 15, o->w, o->size + 3, shades[CODE_BG]);
+        rich_glyph(x + o->x, yy, o->cp, o->size, o->style, shades[o->shade]);
+        if (o->style & RT_LINK)
+            rect(x + o->x, yy + 2, o->w, 1, shades[LINK]);
+        if (o->style & RT_STRIKE)
+            rect(x + o->x, yy - o->size / 3, o->w, 1, shades[o->shade]);
+    }
+}

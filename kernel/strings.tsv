@@ -1,0 +1,186 @@
+key	en	zh-TW	ja	ko
+newchat	New conversation	新增對話	新しい会話	새 대화
+threads	Conversations	對話紀錄	会話履歴	대화 기록
+welcome	What are we working on?	今天想做什麼？	今日は何をしましょうか？	오늘은 무엇을 할까요?
+intro	Write a message or dictate a draft.	輸入訊息，或用語音建立草稿。	メッセージを入力するか、音声で下書きできます。	메시지를 입력하거나 음성으로 초안을 작성하세요.
+inspect	System information	查看系統資訊	システム情報	시스템 정보
+agent	Agent	助理	アシスタント	도우미
+you	You	你	あなた	나
+conversation	Conversation	對話	会話	대화
+account	Continue with ChatGPT	使用 ChatGPT 登入	ChatGPT でログイン	ChatGPT로 로그인
+signout	Sign out	登出帳號	ログアウト	로그아웃
+usage	Manage usage	管理用量	使用状況の管理	사용량 관리
+draft	Message the agent...	輸入訊息給助理…	アシスタントにメッセージを入力…	도우미에게 메시지 보내기…
+send	Send	送出	送信	보내기
+voice	Dictate	語音輸入	音声入力	음성 입력
+stop	Stop	停止錄音	録音を停止	녹음 중지
+voice_en	Voice: English	語音：英文	音声：英語	음성: 영어
+voice_zh	Voice: Chinese	語音：中文	音声：中国語	음성: 중국어
+ime_en	Input: ABC	字碼：英數	入力：英数字	입력: 영문
+ime_zh	Input: Cangjie	字碼：倉頡	入力：倉頡	입력: 창힐
+offline	Bridge offline	尚未連接主機服務	サービス未接続	서비스 연결 끊김
+ready	Ready	就緒	準備完了	준비됨
+needs_login	Connect your ChatGPT account to send.	請先綁定 ChatGPT 帳號再送出。	送信するにはアカウントを接続してください。	메시지를 보내려면 계정을 연결하세요.
+login	Finish sign-in in the host browser.	請在主機瀏覽器完成授權。	ブラウザーでログインを完了してください。	브라우저에서 로그인을 완료하세요.
+working	Waiting for the agent...	正在等待助理回覆…	アシスタントの応答を待っています…	도우미의 응답을 기다리는 중…
+recording	Listening. Press Stop when finished.	錄音中，完成時請按停止。	録音中。終わったら停止を押してください。	녹음 중입니다. 마치면 중지를 누르세요.
+decoding	Transcribing on this device...	正在本機轉寫語音…	この端末で文字起こし中…	이 기기에서 음성을 텍스트로 변환하는 중…
+no_speech	No speech detected. Try again.	未辨識到語音，請重試。	音声を検出できませんでした。もう一度お試しください。	음성이 감지되지 않았습니다. 다시 시도하세요.
+voice_error	Check the host microphone and voice models.	請檢查主機麥克風與語音模型。	マイクと音声モデルを確認してください。	마이크와 음성 모델을 확인하세요.
+auth_error	Sign-in failed or expired. Reconnect your account.	授權失敗或過期，請重新連結帳號。	ログインの期限切れ、または認証に失敗しました。	로그인이 만료되었거나 인증에 실패했습니다.
+plan_error	Allow ChatGPT plan usage in your account settings.	請在帳號設定中授權使用 ChatGPT 方案。	アカウント設定でプランの利用を許可してください。	계정 설정에서 요금제 사용을 허용하세요.
+api_error	Request failed. Your draft is kept for retry.	請求失敗，已保留草稿供重試。	リクエストに失敗しました。下書きは保存されています。	요청에 실패했습니다. 초안은 보관됩니다.
+limit	Usage limit reached. Open Manage usage for details.	已達用量上限，請查看「管理用量」。	利用上限に達しました。使用状況を確認してください。	사용 한도에 도달했습니다. 사용량을 확인하세요.
+interrupted	Response interrupted. You can retry the draft.	回覆中斷，可重試草稿。	応答が中断されました。下書きから再送できます。	응답이 중단되었습니다. 초안을 다시 보낼 수 있습니다.
+logout_warning	Signed out locally. Check access in ChatGPT settings.	已在本機登出，請至 ChatGPT 設定確認遠端授權。	端末からログアウトしました。アカウント設定を確認してください。	기기에서 로그아웃했습니다. 계정 설정을 확인하세요.
+busy	An operation is in progress.	目前有工作正在進行。	処理中です。	작업이 진행 중입니다.
+full	Message is full. Send or shorten it first.	輸入已滿，請先送出或縮短訊息。	入力上限に達しました。送信するか短くしてください。	메시지가 가득 찼습니다. 보내거나 길이를 줄이세요.
+system	Kernel: AgenticOS   |   Firmware: UEFI	核心：AgenticOS   |   韌體：UEFI	カーネル：AgenticOS ／ ファームウェア：UEFI	커널: AgenticOS / 펌웨어: UEFI
+back	Back	返回	戻る	뒤로
+turn_limit	Tool round limit reached. Review the latest operation.	已達工具回合上限，請確認最近一次操作。	ツール呼び出しの上限に達しました。	도구 호출 한도에 도달했습니다.
+apps	Apps	應用程式	アプリ	앱
+catalog	App library	應用程式庫	アプリライブラリ	앱 보관함
+install	Install	安裝	インストール	설치
+uninstall	Uninstall	卸載	アンインストール	제거
+open	Open	開啟	開く	열기
+import_app	Import package	匯入套件	パッケージを読み込む	패키지 가져오기
+app_error	App operation failed. Check the package or input.	App 操作失敗，請檢查套件或輸入值。	アプリの操作に失敗しました。内容を確認してください。	앱 작업에 실패했습니다. 패키지 또는 입력값을 확인하세요.
+app_draft	Enter a value...	輸入資料…	値を入力…	값 입력…
+previous	Previous	上一頁	前へ	이전
+next	Next	下一頁	次へ	다음
+library	Library	程式庫	ライブラリ	보관함
+app_hint	Ask the agent to design an app, or import a package.	請助理設計新 App，或從檔案匯入套件。	アシスタントにアプリの作成を頼むか、ファイルを読み込んでください。	도우미에게 앱 제작을 요청하거나 파일에서 가져오세요.
+connected	Connected	已連線	接続済み	연결됨
+disconnected	Disconnected	未連線	未接続	연결 끊김
+console	Console	主控台	コンソール	콘솔
+console_hint	Enter help for commands. Use Page Up / Page Down to scroll.	輸入 help 查看指令，可用 Page Up 與 Page Down 捲動結果。	help でコマンド一覧、Page Up / Page Down でスクロール。	help로 명령을 확인하고 Page Up / Page Down으로 스크롤하세요.
+execute	Run	執行	実行	실행
+language_name	English	繁體中文	日本語	한국어
+wifi_pick	Choose a network or enter its name.	請選擇網路或輸入網路名稱。	ネットワークを選択するか、名前を入力してください。	네트워크를 선택하거나 이름을 입력하세요.
+wifi_length	Use 8–63 characters or 64 hex digits.	密碼需為 8–63 個字元或 64 位十六進位金鑰。	8～63 文字または 64 桁の 16 進数を入力してください。	8~63자로 입력하거나 16진수 64자리를 입력하세요.
+wifi_save_failed	Could not save Wi-Fi settings.	無法儲存 Wi-Fi 設定。	Wi-Fi 設定を保存できませんでした。	Wi-Fi 설정을 저장하지 못했습니다.
+wifi_connecting_notice	Connecting...	正在連線…	接続中…	연결 중…
+cangjie	Cangjie	倉頡	倉頡	창힐
+show_keyboard	Show on-screen keyboard	顯示螢幕鍵盤	画面キーボードを表示	화면 키보드 표시
+ssid	Network name (SSID)	網路名稱（SSID）	ネットワーク名（SSID）	네트워크 이름(SSID)
+password	Password	密碼	パスワード	비밀번호
+connect	Connect	連線	接続	연결
+nearby	Nearby networks	附近的網路	近くのネットワーク	주변 네트워크
+signed_out	Signed out	已登出	ログアウト済み	로그아웃됨
+remove_credentials	Remove this device’s saved credentials?	要清除此裝置儲存的憑證嗎？	この端末の認証情報を削除しますか？	이 기기에 저장한 인증 정보를 삭제할까요?
+confirm_signout	Confirm sign out	確認登出	ログアウトを確定	로그아웃 확인
+local_signout	Sign out	登出	ログアウト	로그아웃
+signin	Sign in	登入	ログイン	로그인
+thread_total	Conversations	對話數	会話数	대화 수
+agent_total	Agent replies	Agent 回覆數	アシスタントの返信数	도우미 응답 수
+tool_total	Tool calls	工具呼叫數	ツール呼び出し数	도구 호출 수
+power_level	Battery level	剩餘電量	バッテリー残量	배터리 잔량
+power_state	Charging state	充電狀態	充電状態	충전 상태
+done	Done	完成	完了	완료
+next_step	Next	下一步	次へ	다음 단계
+space	Space	空白	スペース	공백
+backspace	Delete	退格	削除	지우기
+wifi_apply_failed	Could not apply network settings	無法套用網路設定	ネットワーク設定を適用できませんでした	네트워크 설정을 적용하지 못했습니다
+wifi_join_failed	Could not join this network	無法加入所選網路	ネットワークに接続できませんでした	이 네트워크에 연결하지 못했습니다
+wifi_no_lease	No address from router	路由器尚未配發位址	ルーターからアドレスが割り当てられていません	라우터가 주소를 할당하지 않았습니다
+wifi_bad_key	Password rejected	密碼錯誤	パスワードが違います	비밀번호가 올바르지 않습니다
+wifi_dhcp	Getting IP address	正在取得 IP	IP アドレス取得中	IP 주소를 받는 중
+wifi_joining	Connecting	正在連線	接続中	연결 중
+wifi_scanning	Scanning	正在搜尋	検索中	검색 중
+sys_settings	System Settings	系統設定	システム設定	시스템 설정
+about	About AgenticOS	關於 AgenticOS	AgenticOS について	AgenticOS 정보
+battery	Battery	電池	バッテリー	배터리
+date_time	Date & time	日期與時間	日付と時刻	날짜 및 시간
+input_method	Input method	輸入方式	入力方式	입력 방식
+voice_language	Voice language	語音辨識語言	音声認識の言語	음성 인식 언어
+follow_system	Use system language	跟隨系統語言	システム言語を使用	시스템 언어 사용
+sys_language	System language	系統語言	システム言語	시스템 언어
+account_title	Account	帳號	アカウント	계정
+usage_title	Usage	使用量	使用状況	사용량
+charging	Charging	充電中	充電中	충전 중
+discharging	On battery	使用電池	バッテリー使用中	배터리 사용 중
+battery_full	Fully charged	已充飽	満充電	충전 완료
+not_charging	Not charging	未充電	充電していません	충전 안 함
+unknown	Unknown	未知	不明	알 수 없음
+shift	Shift	換檔	シフト	시프트
+software_renderer	Software rendering	軟體繪圖	ソフトウェア描画	소프트웨어 렌더링
+graphics_unavailable	Graphics service unavailable	圖形服務無法使用	描画サービスを利用できません	그래픽 서비스를 사용할 수 없습니다
+web_loading	Opening web content…	正在開啟網頁內容…	Web コンテンツを開いています…	웹 콘텐츠를 여는 중…
+web_unavailable	WebView unavailable	無法啟動 WebView	WebView を起動できません	WebView를 시작할 수 없습니다
+plans	Plans	計畫	計画	계획
+terminal	Terminal	終端機	ターミナル	터미널
+browser	Google Chrome	Google Chrome	Google Chrome	Google Chrome
+terminal_ended	Shell closed · tap to reopen	Shell 已結束，點一下重新開啟	シェルが終了しました。タップして再開	셸 종료 · 탭하여 다시 열기
+plan_empty	No plans yet	目前沒有計畫	まだ計画がありません	아직 계획이 없습니다
+plan_add	New plan	新增計畫	新しい計画	새 계획
+plan_goal	What should the plan accomplish?	這個計畫要完成什麼？	この計画の目的は？	계획의 목표는 무엇인가요?
+plan_drafting	Planning	規劃中	計画作成中	계획 작성 중
+plan_ready	Ready to start	待執行	開始待ち	시작 대기
+plan_running	Running	執行中	実行中	실행 중
+plan_paused	Paused	已暫停	一時停止中	일시 중지
+plan_done	Completed	已完成	完了	완료
+plan_cancelled	Cancelled	已取消	キャンセル済み	취소됨
+plan_run	Start / resume	開始／繼續	開始／再開	시작 / 재개
+plan_pause	Pause	暫停	一時停止	일시 중지
+plan_cancel	Cancel plan	取消計畫	計画を取り消す	계획 취소
+plan_round	Round	回合	ラウンド	라운드
+plan_retry	The last round failed. Check the connection and provider.	上個回合執行失敗，請檢查網路與模型服務。	直前のラウンドに失敗しました。接続とモデルを確認してください。	이전 라운드 실패. 연결과 모델을 확인하세요.
+plan_limit	Round limit reached	已達回合上限	ラウンド上限に達しました	라운드 한도 도달
+browser_starting	Starting Google Chrome…	正在啟動 Google Chrome…	Google Chrome を起動中…	Google Chrome 시작 중…
+browser_unavailable	Google Chrome could not start	無法啟動 Google Chrome	Google Chrome を起動できません	Google Chrome 시작 실패
+wait_first_frame	Waiting for the first frame…	正在等候第一個畫面…	最初の画面を待っています…	첫 화면을 기다리는 중…
+loading_minimize	Loading continues if you minimize this window.	縮小視窗後仍會繼續載入。	最小化しても読み込みは続きます。	창을 최소화해도 계속 불러옵니다.
+plan_feedback	Add instructions	補充指示	指示を追加	지시 추가
+plan_stalled	No new evidence in two rounds	連續兩個回合未取得新證據	2 ラウンド続けて新しい根拠がありません	두 라운드 동안 새 근거가 없습니다
+monitor	Activity Monitor	活動監視器	アクティビティモニタ	활동 모니터
+monitor_local	This device	這台裝置	このデバイス	이 기기
+monitor_sources	Sources	資料來源	データソース	데이터 원본
+monitor_add	Add controller	加入控制器	コントローラを追加	컨트롤러 추가
+monitor_name	Name	名稱	名前	이름
+monitor_endpoint	Address	管理位址	アドレス	관리 주소
+monitor_user	User name	帳號	ユーザー名	사용자 이름
+monitor_password	Password	密碼	パスワード	암호
+monitor_save	Save	儲存	保存	저장
+monitor_loading	Reading…	正在讀取…	読み込み中…	읽는 중…
+monitor_unavailable	Could not read this source	無法讀取此來源	読み込みに失敗しました	원본을 읽을 수 없습니다
+monitor_ram_used	Memory in use	已用記憶體	使用中のメモリ	사용 중인 메모리
+monitor_ram_total	Total memory	總記憶體	メモリ合計	총 메모리
+monitor_ca	CA certificate file	CA 憑證檔案	CA 証明書ファイル	CA 인증서 파일
+monitor_system_ca	System trust store	使用系統信任的憑證	システムの信頼ストア	시스템 신뢰 저장소
+monitor_cipher	Encryption suite	加密套件	暗号スイート	암호화 방식
+monitor_sensors	Sensors	感測器	センサー	센서
+monitor_inventory	Equipment	設備資訊	機器情報	장비 정보
+monitor_updated	Last update	上次更新	最終更新	마지막 업데이트
+monitor_ok	Normal	正常	正常	정상
+monitor_warning	Warning	警告	警告	경고
+monitor_critical	Critical	嚴重	重大	심각
+monitor_no_reading	No reading	無讀值	測定値なし	측정값 없음
+monitor_health	Health	健康狀態	健全性	상태
+monitor_limits	Thresholds	告警門檻	しきい値	임계값
+monitor_lower	Lower	下限	下限	하한
+monitor_upper	Upper	上限	上限	상한
+monitor_fatal	Non-recoverable	不可恢復	回復不能	복구 불가
+monitor_value	Reading	讀值	測定値	측정값
+monitor_stale	Update failed. Showing the last reading.	更新失敗，顯示上次讀值	更新に失敗しました。前回の値を表示しています。	업데이트 실패. 이전 측정값을 표시합니다.
+home_mode	Home screen	主畫面	ホーム画面	홈 화면
+home_simple	Conversation mode	對話模式	会話モード	대화 모드
+home_advanced	Desktop mode	桌面模式	デスクトップモード	데스크톱 모드
+home_listening	Listening · Tap to finish	收音中 · 點麥克風可結束	録音中 · タップで終了	듣는 중 · 눌러서 종료
+mic_unavailable	Microphone unavailable	無法使用麥克風	マイクを使用できません	마이크를 사용할 수 없습니다
+playback_error	Could not play the reply.	無法播放語音回覆。	返答を読み上げられませんでした。	답변을 음성으로 재생할 수 없습니다.
+volume	Volume	音量	音量	음량
+display_panel	Display	螢幕	ディスプレイ	화면
+screen_off	Turn display off	關閉螢幕	画面を消す	화면 끄기
+wake_key	Press the power button to wake.	短按電源鍵即可喚醒。	電源ボタンで復帰します。	전원 버튼을 눌러 깨우세요.
+wake_input	Tap the screen or press a key to wake.	輕觸螢幕或按鍵即可喚醒。	画面をタップするかキーを押すと復帰します。	화면을 터치하거나 키를 눌러 깨우세요.
+volume_hint	Tap the speaker to mute or unmute.	點喇叭可切換靜音。	スピーカーをタップして消音を切り替えます。	스피커를 탭해 음소거를 전환하세요.
+audio_missing	Audio output is unavailable.	無法使用音訊輸出。	音声出力を利用できません。	오디오 출력을 사용할 수 없습니다.
+brightness	Brightness	亮度	明るさ	밝기
+brightness_unavailable	Brightness control unavailable	無法調整螢幕亮度	明るさを調整できません	밝기를 조절할 수 없습니다
+delete_thread	Delete this conversation?	刪除這段對話？	この会話を削除しますか？	이 대화를 삭제할까요?
+delete_permanent	Deleted messages cannot be recovered.	刪除後無法復原訊息。	削除したメッセージは復元できません。	삭제한 메시지는 복구할 수 없습니다.
+cancel_action	Cancel	取消	キャンセル	취소
+delete_action	Delete	刪除	削除	삭제
+speech_rate	Speaking rate	朗讀語速	読み上げ速度	읽기 속도
+voice_settings	Voice settings	語音設定	音声設定	음성 설정
+out_of_memory	Out of memory	記憶體不足	メモリ不足	메모리 부족

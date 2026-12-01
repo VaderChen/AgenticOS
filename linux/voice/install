@@ -1,0 +1,20 @@
+#!/bin/sh
+set -eu
+archive=${1:?請指定語音套件}
+root=/opt/agenticos
+if grep -qs ' /var/lib/agenticos-dev ' /proc/mounts; then root=/var/lib/agenticos-dev; fi
+mkdir -p "$root/voice-releases"
+stage=$(mktemp -d "$root/voice-releases/.install.XXXXXX")
+trap 'rm -rf "$stage"' EXIT
+tar -xzf "$archive" -C "$stage"
+test -x "$stage/speak" && test -x "$stage/espeak-ng" && test -x "$stage/aplay" && test -f "$stage/espeak-ng-data/phontab"
+test -x "$stage/play" && test -x "$stage/narrate" && test -x "$stage/voice-phones" && test -s "$stage/mandarin/prime.ort"
+test -x "$stage/decode" && test -x "$stage/capture" && test -x "$stage/loader"
+for lang in en zh-TW ja ko; do test -f "$stage/$lang/am/final.mdl"; done
+digest=$(sha256sum "$archive" | cut -d' ' -f1)
+release="$root/voice-releases/$digest"
+if [ ! -d "$release" ]; then mv -T "$stage" "$release"; fi
+mkdir -p /opt/agenticos
+link=/opt/agenticos/.voice-$(basename "$stage")
+ln -s "$release" "$link"
+mv -Tf "$link" /opt/agenticos/voice

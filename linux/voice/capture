@@ -1,0 +1,23 @@
+#!/bin/sh
+set -eu
+base=$(dirname "$0")
+# 有桌面音訊服務時沿用使用者選取的輸入。嵌入式裝置直接讀 ALSA。
+if [ -z "${AGENTICOS_ALSA_INPUT:-}" ] && command -v ffmpeg >/dev/null && { [ -n "${PULSE_SERVER:-}" ] || [ -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/pulse/native" ]; }; then
+    exec ffmpeg -nostdin -loglevel error -f pulse -i "${AGENTICOS_AUDIO_INPUT:-default}" -t 60 -ac 1 -ar 16000 -f s16le pipe:1
+fi
+export ALSA_CONFIG_PATH="$base/alsa.conf"
+set -- "$base/loader" --library-path "$base/lib" "$base/arecord" -q -D "${AGENTICOS_ALSA_INPUT:-mic}" -d 60 -t raw -f S16_LE -c 1 -r 16000
+route=/run/agenticos-audio-route
+if [ ! -x "$route" ] || [ "${AGENTICOS_ALSA_INPUT:-mic}" != mic ]; then exec "$@"; fi
+recorder=
+close_mic() {
+    if [ -n "$recorder" ]; then kill -TERM "$recorder" 2>/dev/null || true; wait "$recorder" 2>/dev/null || true; fi
+    "$route" capture-off >/dev/null
+}
+trap close_mic EXIT
+trap 'exit 0' INT TERM HUP
+"$route" capture-on >/dev/null
+"$@" &
+recorder=$!
+wait "$recorder"
+recorder=

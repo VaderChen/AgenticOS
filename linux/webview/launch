@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+vm=/var/lib/agenticos-dev/webview-vm
+engine=/usr/local/libexec/agenticos-webview
+[ -x "$engine" ] || engine=/usr/local/bin/agenticos-webview
+if [ -x "$vm/start" ]; then
+    if [ ! -x "$engine" ] || ! unshare -Ur true 2>/dev/null; then exec "$vm/start"; fi
+fi
+runtime=$(mktemp -d /tmp/agenticos-web.XXXXXX)
+trap 'rm -rf "$runtime"' EXIT
+export HOME="$runtime" XDG_RUNTIME_DIR="$runtime" GSETTINGS_BACKEND=memory
+"$engine"

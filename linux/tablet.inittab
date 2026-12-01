@@ -1,0 +1,9 @@
+::sysinit:/bin/hostname agentic-p10
+::sysinit:/sbin/tablet-data
+::sysinit:/sbin/tablet-graphics
+::sysinit:/sbin/tablet-audio
+::respawn:/sbin/tablet-session
+::respawn:/sbin/tablet-wifi
+::respawn:/sbin/tablet-getty
+::ctrlaltdel:/sbin/reboot
+::shutdown:/bin/sync

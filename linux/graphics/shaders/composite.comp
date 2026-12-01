@@ -1,0 +1,109 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x=8, local_size_y=8) in;
+layout(std430, binding=0) readonly buffer Source { uint input_pixels[]; };
+layout(std430, binding=1) buffer Target { uint output_pixels[]; };
+layout(push_constant) uniform Frame {
+    uint sw, sh, dw, dh;
+    uint rotation, red, green, blue;
+    uint alpha, bar_height, layer_pixels, layer_rgba;
+    uint x, y, w, h;
+    uint orb_cx, orb_cy, orb_span, orb_tick;
+    uint orb_level, orb_left, orb_middle, orb_right;
+    uvec4 grid, core;
+} f;
+uint channel(uint value, uint field) {
+    uint bits = field & 15u;
+    return bits == 0u ? 0u : (value >> (8u - bits)) << (field >> 4u);
+}
+uint surface(uvec2 q) {
+    uint p=input_pixels[q.y*f.sw+q.x], index=p&0xffffffu;
+    if((p>>24)==254u && index<f.layer_pixels) {
+        p=input_pixels[f.sw*f.sh+index];
+        if(f.layer_rgba!=0u)p=((p&255u)<<16u)|(p&0xff00u)|((p>>16u)&255u);
+    }
+    return p&0xffffffu;
+}
+uvec3 channels(uint p){return uvec3((p>>16u)&255u,(p>>8u)&255u,p&255u);}
+#include "voice-orb.glsl"
+vec3 uiPixel(uvec2 q) {
+    if(q.y>=f.bar_height)return vec3(channels(surface(q)));
+    uint y=min(f.sh-1u,f.bar_height+q.y/4u);
+    uint a=surface(uvec2(q.x>5u?q.x-5u:0u,y)), b=surface(uvec2(min(f.sw-1u,q.x+5u),y));
+    uint p=input_pixels[q.y*f.sw+q.x];
+    return vec3(min(uvec3(255),channels(p)+((channels(a)+channels(b))/2u*(255u-(p>>24u))+127u)/255u));
+}
+// 實體座標先依面板方向映回桌面。格點固定在面板上，局部更新也會取到相同的霧色。
+vec2 oriented(vec2 center) {
+    if(f.rotation==90u)return vec2(center.y,float(f.dw)-center.x);
+    if(f.rotation==180u)return vec2(f.dw,f.dh)-center;
+    if(f.rotation==270u)return vec2(float(f.dh)-center.y,center.x);
+    return center;
+}
+vec3 desktopPixel(vec2 logical,vec2 footprint,uvec2 q) {
+    if(all(greaterThanEqual(footprint,vec2(0.999))))return uiPixel(q);
+    vec2 pos=clamp(logical-0.5,vec2(0),vec2(f.sw-1u,f.sh-1u));
+    uvec2 a=uvec2(pos),b=min(a+uvec2(1),uvec2(f.sw-1u,f.sh-1u));
+    vec2 w=fract(pos);
+    return mix(mix(uiPixel(a),uiPixel(uvec2(b.x,a.y)),w.x),
+               mix(uiPixel(uvec2(a.x,b.y)),uiPixel(b),w.x),w.y);
+}
+uint packPanel(vec3 color) {
+    uvec3 v=uvec3(clamp(color+0.5,0.0,255.0));
+    return channel(v.r,f.red)|channel(v.g,f.green)|channel(v.b,f.blue)|channel(255u,f.alpha);
+}
+uvec2 sourcePixel(uvec2 p,uvec2 extent) {
+    uvec2 q=p;
+    if(f.rotation==90u)q=uvec2(p.y,f.dw-1u-p.x);
+    if(f.rotation==180u)q=extent-uvec2(1)-p;
+    if(f.rotation==270u)q=uvec2(f.dh-1u-p.y,p.x);
+    return q*uvec2(f.sw,f.sh)/extent;
+}
+vec3 animatedColor(vec2 panel,vec2 footprint) {
+    float scale=240.0/float(f.orb_span);
+    vec2 p=(oriented(panel+0.5)*footprint-vec2(f.orb_cx,f.orb_cy))*scale;
+    float loud=float(f.orb_level),time=float(f.orb_tick)*(6.28318530718/14080.0);
+    vec3 a=orbColor(f.orb_left),b=orbColor(f.orb_middle),c=orbColor(f.orb_right);
+    vec3 mist=orbMist(p,loud,time,a,b,c);
+    return 255.0*orbSurface(p,footprint*scale,mist,loud,time,a,b,c);
+}
+void main() {
+    uvec2 extent=uvec2(f.dw,f.dh);
+    if(f.rotation==90u||f.rotation==270u)extent=extent.yx;
+    vec2 footprint=vec2(f.sw,f.sh)/vec2(extent);
+    uvec2 tile=gl_GlobalInvocationID.xy;
+    if(f.grid.z!=0u) {
+        bool detail=f.core.z!=0u;
+        uvec4 region=detail?f.core:f.grid;
+        if(any(greaterThanEqual(tile,region.zw)))return;
+        uvec2 panel=region.xy+tile*(detail?1u:4u);
+        uint index=tile.y*region.z+tile.x+(detail?f.grid.z*f.grid.w:0u);
+        if(detail) {
+            float scale=240.0/float(f.orb_span),loud=float(f.orb_level);
+            vec2 p=(oriented(vec2(panel)+0.5)*footprint-vec2(f.orb_cx,f.orb_cy))*scale;
+            float radius=34.0+loud/12.0;
+            float ring=62.0+sin(float(f.orb_tick)*(6.28318530718/14080.0)+p.x/123.0)*2.56+loud/9.0;
+            float px=max(footprint.x,footprint.y)*scale;
+            if(abs(length(p)-radius)>5.0*px+1.0 &&
+               abs(length(vec2(p.x,(p.y-p.x/11.0)*3.0))-ring)>10.0*px+5.0) {
+                // 平滑色階沿用第一道取樣，輪廓與細亮線交由原生四點取樣。
+                uvec2 local=panel-f.grid.xy;
+                uint n=local.y/4u*f.grid.z+local.x/4u;
+                vec2 t=vec2(local%4u)*0.25;
+                vec4 above=mix(unpackUnorm4x8(output_pixels[n]),unpackUnorm4x8(output_pixels[n+1u]),t.x);
+                vec4 below=mix(unpackUnorm4x8(output_pixels[n+f.grid.z]),unpackUnorm4x8(output_pixels[n+f.grid.z+1u]),t.x);
+                output_pixels[index]=packUnorm4x8(mix(above,below,t.y));
+                return;
+            }
+        }
+        output_pixels[index]=packPanel(animatedColor(vec2(panel),footprint));
+        return;
+    }
+    if(any(greaterThanEqual(tile,uvec2(f.w,f.h))))return;
+    uvec2 p=tile+uvec2(f.x,f.y),q=sourcePixel(p,extent);
+    vec3 color;
+    if(f.orb_span!=0u&&input_pixels[q.y*f.sw+q.x]==0xfd070c19u)
+        color=animatedColor(vec2(p),footprint);
+    else color=desktopPixel(oriented(vec2(p)+0.5)*footprint,footprint,q);
+    output_pixels[tile.y*f.w+tile.x]=packPanel(color);
+}

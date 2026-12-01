@@ -1,0 +1,250 @@
+use crate::apps::Package;
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
+use std::{
+    collections::BTreeMap,
+    fs::{self, File},
+    io::{self, Write},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+};
+use tempfile::NamedTempFile;
+use uuid::Uuid;
+
+// 舊桌面以 null 表示尚無資料的陣列與對照表。
+pub(crate) fn null_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Message {
+    pub role: String,
+    pub content: String,
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "PascalCase")]
+pub struct Thread {
+    #[serde(rename = "ID")]
+    pub id: String,
+    pub title: String,
+    #[serde(deserialize_with = "null_default")]
+    pub messages: Vec<Message>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct Observation {
+    pub thread: String,
+    pub run: String,
+    pub call: String,
+    pub name: String,
+    pub arguments: String,
+    pub result: String,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "PascalCase")]
+pub struct Desktop {
+    pub advanced_home: bool,
+    pub language: String,
+    pub voice: String,
+    pub speech_rate: u16,
+    pub current: String,
+    #[serde(deserialize_with = "null_default")]
+    pub threads: Vec<Thread>,
+    #[serde(deserialize_with = "null_default")]
+    pub apps: BTreeMap<String, Package>,
+    #[serde(deserialize_with = "null_default")]
+    pub observations: Vec<Observation>,
+    #[serde(default)]
+    pub plans: Vec<crate::plans::Plan>,
+}
+impl Default for Desktop {
+    fn default() -> Self {
+        Self {
+            advanced_home: false,
+            language: "en".into(),
+            voice: "system".into(),
+            speech_rate: 100,
+            current: String::new(),
+            threads: vec![],
+            apps: BTreeMap::new(),
+            observations: vec![],
+            plans: vec![],
+        }
+    }
+}
+impl Desktop {
+    pub fn new_thread(&mut self) {
+        // 原生桌面的訊框保留 23 個字元。新 ID 與列表位置無關，刪除後也不會重用。
+        let id = Uuid::new_v4().simple().to_string()[..22].to_owned();
+        self.threads.push(Thread {
+            id: id.clone(),
+            ..Thread::default()
+        });
+        self.current = id;
+    }
+    pub fn active(&self) -> Result<&Thread> {
+        self.threads
+            .iter()
+            .find(|t| t.id == self.current)
+            .context("找不到目前的對話")
+    }
+    pub fn delete_thread(&mut self, id: &str) {
+        let Some(index) = self.threads.iter().position(|t| t.id == id) else {
+            return;
+        };
+        self.threads.remove(index);
+        self.observations.retain(|o| o.thread != id);
+        for plan in &mut self.plans {
+            if plan.thread == id {
+                plan.thread.clear();
+            }
+        }
+        if self.threads.is_empty() {
+            self.new_thread();
+        } else if self.current == id {
+            self.current
+                .clone_from(&self.threads[index.min(self.threads.len() - 1)].id);
+        }
+    }
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tokens {
+    pub access_token: String,
+    pub refresh_token: String,
+    pub id_token: String,
+    pub scope: String,
+    pub expires_in: i64,
+    #[serde(default = "zero_time")]
+    pub expires_at: String,
+}
+fn zero_time() -> String {
+    "0001-01-01T00:00:00Z".into()
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "PascalCase")]
+pub struct Identity {
+    pub host: String,
+    pub pending: String,
+    pub client: String,
+    pub subject: String,
+    pub email: String,
+    pub tokens: Tokens,
+}
+
+pub struct Store {
+    dir: PathBuf,
+    _lock: File,
+    pub desktop: Desktop,
+    pub identity: Identity,
+}
+fn load<T: Default + DeserializeOwned>(path: &Path) -> Result<T> {
+    match File::open(path) {
+        Ok(f) => {
+            Ok(serde_json::from_reader(f)
+                .with_context(|| format!("無法解析 {}", path.display()))?)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(T::default()),
+        Err(e) => Err(e.into()),
+    }
+}
+fn save<T: Serialize>(dir: &Path, name: &str, value: &T) -> Result<()> {
+    let mut tmp = NamedTempFile::new_in(dir)?;
+    serde_json::to_writer(&mut tmp, value)?;
+    tmp.flush()?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(dir.join(name))?;
+    File::open(dir)?.sync_all()?;
+    Ok(())
+}
+impl Store {
+    pub fn open(dir: &Path) -> Result<Self> {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+        let lock = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(dir.join("session.lock"))?;
+        lock.try_lock()
+            .context("桌面資料已由另一個工作階段使用，或無法取得鎖")?;
+        let mut store = Self {
+            dir: dir.into(),
+            _lock: lock,
+            desktop: load(&dir.join("desktop.json"))?,
+            identity: load(&dir.join("identity.json"))?,
+        };
+        if store.identity.host.is_empty() {
+            let mut id = store.identity.clone();
+            id.host = format!("urn:uuid:{}", Uuid::new_v4());
+            store.set_identity(id)?;
+        }
+        if store.desktop.threads.is_empty() {
+            store.update(|d| {
+                d.new_thread();
+                Ok(())
+            })?;
+        }
+        store.desktop.active()?;
+        Ok(store)
+    }
+    pub fn update<T>(&mut self, f: impl FnOnce(&mut Desktop) -> Result<T>) -> Result<T> {
+        let mut next = self.desktop.clone();
+        let value = f(&mut next)?;
+        save(&self.dir, "desktop.json", &next)?;
+        self.desktop = next;
+        Ok(value)
+    }
+    pub fn set_identity(&mut self, mut id: Identity) -> Result<()> {
+        if id.tokens.expires_at.is_empty() {
+            id.tokens.expires_at = zero_time();
+        }
+        save(&self.dir, "identity.json", &id)?;
+        self.identity = id;
+        Ok(())
+    }
+    pub fn seed(&mut self, root: &Path) -> Result<()> {
+        let mut manifests = Vec::new();
+        for entry in fs::read_dir(root.join("apps"))? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|x| x == "aosapp") {
+                manifests.push(crate::apps::parse(&fs::read_to_string(path)?)?);
+            }
+        }
+        if manifests.iter().all(|m| {
+            self.desktop
+                .apps
+                .get(&m.id)
+                .is_some_and(|p| p.manifest == *m)
+        }) {
+            return Ok(());
+        }
+        self.update(|d| {
+            for m in manifests {
+                if let Some(old) = d.apps.get_mut(&m.id)
+                    && m.extends_translations(&old.manifest)
+                {
+                    old.manifest = m;
+                } else {
+                    d.design(m)?;
+                }
+            }
+            Ok(())
+        })
+    }
+    pub fn select_thread(&mut self, id: &str) -> Result<()> {
+        self.update(|d| {
+            ensure!(d.threads.iter().any(|t| t.id == id), "找不到對話");
+            d.current = id.into();
+            Ok(())
+        })
+    }
+}

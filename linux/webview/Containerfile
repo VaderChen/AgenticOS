@@ -1,0 +1,15 @@
+ARG DEBIAN_VERSION=forky-slim
+FROM debian:${DEBIAN_VERSION} AS build
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev pkg-config libwpewebkit-2.0-dev libepoxy-dev && apt-get clean
+WORKDIR /src
+COPY service.c protocol.h ./
+RUN cc -std=c11 -O2 -Wall -Wextra -Werror service.c -o /usr/local/bin/agenticos-webview $(pkg-config --cflags --libs wpe-webkit-2.0 wpe-platform-headless-2.0 epoxy)
+FROM debian:${DEBIAN_VERSION} AS runtime
+RUN apt-get update && apt-get install -y --no-install-recommends libwpewebkit-2.0-1 libegl-mesa0 libgles2 libgl1-mesa-dri fontconfig fonts-dejavu-core && apt-get clean && rm -rf /var/lib/apt/lists/*
+COPY --from=build /usr/local/bin/agenticos-webview /usr/local/bin/
+COPY fonts/ /usr/share/fonts/agenticos/
+COPY 60-agenticos.conf /etc/fonts/conf.d/60-agenticos.conf
+RUN fc-cache -f && apt-get update && apt-get install -y --no-install-recommends gstreamer1.0-tools && \
+    mkdir -p /usr/share/agenticos && GST_REGISTRY=/usr/share/agenticos/gstreamer-registry.bin \
+    gst-inspect-1.0 > /dev/null && chmod 644 /usr/share/agenticos/gstreamer-registry.bin && \
+    apt-get clean && rm -rf /var/lib/apt/lists/*

@@ -1,0 +1,313 @@
+use super::*;
+use crate::responses::Round;
+use std::{cell::RefCell, fs, os::unix::net::UnixStream, time::Duration};
+
+type SpeechLog = std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>;
+struct Speech(SpeechLog);
+impl Microphone for Speech {
+    fn start(&mut self, language: &str) -> Result<()> {
+        self.0
+            .lock()
+            .unwrap()
+            .push(("capture".into(), language.into()));
+        Ok(())
+    }
+    fn speak(&mut self, text: &str, language: &str, rate: u16) -> Result<()> {
+        let mut events = self.0.lock().unwrap();
+        if rate != 100 {
+            events.push(("rate".into(), rate.to_string()));
+        }
+        events.push((language.into(), text.into()));
+        Ok(())
+    }
+    fn stop(&mut self) -> Result<String> {
+        Ok("語音測試".into())
+    }
+}
+struct Echo(RefCell<Vec<usize>>);
+impl Model for Echo {
+    fn round(
+        &mut self,
+        input: &[Value],
+        _: &[Value],
+        language: &str,
+        delta: &mut dyn FnMut(&str) -> Result<()>,
+    ) -> Result<Round> {
+        assert_eq!(language, "zh-TW");
+        assert_eq!(self.0.get_mut().remove(0), input.len());
+        delta("臨時答覆")?;
+        Ok(Round {
+            text: "臨時答覆".into(),
+            items: vec![],
+        })
+    }
+}
+#[test]
+fn temporary_voice_isolated_across_mode_switches_and_expiry() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    store.update(|d| {
+        d.language = "zh-TW".into();
+        d.voice = "en".into();
+        Ok(())
+    })?;
+    let original = fs::read(dir.path().join("desktop.json"))?;
+    let (sock, mut client) = UnixStream::pair()?;
+    let log = SpeechLog::default();
+    let mut session = Session::new(
+        store,
+        Api::new()?,
+        Wire::new(sock)?,
+        Box::new(Speech(log.clone())),
+    );
+    session.provider = Some(("測試".into(), Box::new(Echo(RefCell::new(vec![1, 3, 1, 1])))));
+    session.voice("en", true)?;
+    session.voice("stop", true)?;
+    session.voice("stop", true)?;
+    assert!(session.record_until.is_none());
+    assert_eq!(
+        log.lock().unwrap().as_slice(),
+        &[
+            ("capture".into(), "en".into()),
+            ("zh-TW".into(), "臨時答覆".into())
+        ]
+    );
+    assert_eq!(original, fs::read(dir.path().join("desktop.json"))?);
+    let deadline = session.temporary.as_ref().unwrap().until;
+    session.handle(&Frame(b'@', "advanced".into()))?;
+    session.handle(&Frame(b'@', "simple".into()))?;
+    session.temporary_query("下一句".into())?;
+    assert_eq!(deadline, session.temporary.as_ref().unwrap().until);
+    session.expire(deadline - Duration::from_millis(1))?;
+    assert!(session.temporary.is_some());
+    session.expire(deadline)?;
+    assert!(session.temporary.is_none());
+    session.temporary_query("全新對話".into())?;
+    session.handle(&Frame(b';', String::new()))?;
+    assert!(session.temporary.is_none());
+    session.temporary_query("清除後重新提問".into())?;
+    session.threads()?;
+    let saved = fs::read_to_string(dir.path().join("desktop.json"))?;
+    for secret in ["語音測試", "臨時答覆", "下一句", "全新對話"] {
+        assert!(!saved.contains(secret));
+    }
+    let mut resets = 0;
+    loop {
+        let Frame(k, v) = crate::wire::read_frame(&mut client)?;
+        if k == b';' && v.is_empty() {
+            resets += 1;
+        }
+        if k == b'I' {
+            assert!(!v.contains("語音測試"));
+            break;
+        }
+        assert!(!matches!(k, b'u' | b'a' | b'D' | b'V'));
+    }
+    assert_eq!(resets, 2);
+    drop(session);
+    let reopened = Store::open(dir.path())?;
+    assert_eq!(reopened.desktop.threads.len(), 1);
+    assert!(reopened.desktop.active()?.messages.is_empty());
+    Ok(())
+}
+#[test]
+fn timer_releases_messages_even_while_session_is_busy() -> Result<()> {
+    let chat = TemporaryChat::new(Duration::from_millis(40))?;
+    let messages = chat.messages.clone();
+    messages.lock().unwrap().push(Message {
+        role: "user".into(),
+        content: "測試".into(),
+    });
+    let wait = Instant::now() + Duration::from_secs(2);
+    while !messages.lock().unwrap().is_empty() && Instant::now() < wait {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(messages.lock().unwrap().is_empty());
+    Ok(())
+}
+
+#[test]
+fn desktop_handshake_keeps_microphone_closed() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (sock, _client) = UnixStream::pair()?;
+    let history = SpeechLog::default();
+    let mut session = Session::new(
+        Store::open(dir.path())?,
+        Api::new()?,
+        Wire::new(sock)?,
+        Box::new(Speech(history.clone())),
+    );
+    session.handle(&Frame(b'H', String::new()))?;
+    assert!(session.record_until.is_none() && history.lock().unwrap().is_empty());
+    Ok(())
+}
+
+#[test]
+fn spoken_replies_use_live_interface_language() -> Result<()> {
+    struct Reply;
+    impl Model for Reply {
+        fn round(
+            &mut self,
+            _: &[Value],
+            _: &[Value],
+            lang: &str,
+            _: &mut dyn FnMut(&str) -> Result<()>,
+        ) -> Result<Round> {
+            Ok(Round {
+                text: format!("reply {lang}"),
+                items: vec![],
+            })
+        }
+    }
+    let dir = tempfile::tempdir()?;
+    let (socket, _peer) = UnixStream::pair()?;
+    let log = SpeechLog::default();
+    let mut session = Session::new(
+        Store::open(dir.path())?,
+        Api::new()?,
+        Wire::new(socket)?,
+        Box::new(Speech(log.clone())),
+    );
+    session.provider = Some(("test".into(), Box::new(Reply)));
+    session.handle(&Frame(b'J', "ko".into()))?;
+    for lang in ["en", "zh-TW", "ja", "ko", "en"] {
+        session.handle(&Frame(b'G', lang.into()))?;
+        session.temporary_query("hello".into())?;
+        assert_eq!(
+            log.lock().unwrap().last().unwrap(),
+            &(lang.to_string(), format!("reply {lang}"))
+        );
+        assert_eq!(session.store.desktop.voice, "ko");
+    }
+    session.handle(&Frame(b'>', "125".into()))?;
+    session.temporary_query("hello".into())?;
+    let events = log.lock().unwrap();
+    assert_eq!(events[events.len() - 2], ("rate".into(), "125".into()));
+    Ok(())
+}
+
+#[test]
+fn deleting_conversations_survives_reopen_and_retries() -> Result<()> {
+    use crate::store::Observation;
+    let dir = tempfile::tempdir()?;
+    let (socket, _peer) = UnixStream::pair()?;
+    let mut session = Session::new(
+        Store::open(dir.path())?,
+        Api::new()?,
+        Wire::new(socket)?,
+        Box::new(Speech(Default::default())),
+    );
+    let first = session.store.desktop.current.clone();
+    session.handle(&Frame(b'N', String::new()))?;
+    let second = session.store.desktop.current.clone();
+    session.store.update(|d| {
+        d.threads[0].messages.push(Message {
+            role: "user".into(),
+            content: "刪除測試訊息".into(),
+        });
+        d.observations.push(Observation {
+            thread: first.clone(),
+            run: "r".into(),
+            call: "c".into(),
+            name: "cat".into(),
+            arguments: "刪除測試參數".into(),
+            result: "刪除測試結果".into(),
+        });
+        d.plans
+            .push(crate::plans::Plan::new("獨立計畫", &first, "zh-TW", false)?);
+        Ok(())
+    })?;
+    session.handle(&Frame(b'z', first.clone()))?;
+    assert_eq!(session.store.desktop.current, second);
+    assert_eq!(session.store.desktop.plans.len(), 1);
+    assert!(session.store.desktop.plans[0].thread.is_empty());
+    session.handle(&Frame(b'z', second.clone()))?;
+    let fresh = session.store.desktop.current.clone();
+    session.handle(&Frame(b'z', first.clone()))?;
+    session.handle(&Frame(b'z', second.clone()))?;
+    assert!(fresh != first && fresh != second && fresh.len() < 23);
+    drop(session);
+    let store = Store::open(dir.path())?;
+    assert_eq!(store.desktop.current, fresh);
+    assert_eq!(store.desktop.threads.len(), 1);
+    assert!(store.desktop.active()?.messages.is_empty());
+    assert!(!fs::read_to_string(dir.path().join("desktop.json"))?.contains("刪除測試"));
+    Ok(())
+}
+
+#[test]
+fn older_conversations_can_be_paged_and_deleted() -> Result<()> {
+    use crate::wire::read_frame;
+    let dir = tempfile::tempdir()?;
+    let (socket, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut store = Store::open(dir.path())?;
+    for _ in 0..11 {
+        store.desktop.new_thread();
+    }
+    let ids: Vec<_> = store
+        .desktop
+        .threads
+        .iter()
+        .rev()
+        .map(|t| t.id.clone())
+        .collect();
+    let mut session = Session::new(
+        store,
+        Api::new()?,
+        Wire::new(socket)?,
+        Box::new(Speech(Default::default())),
+    );
+    let mut expect_page = |flags: &str, visible: &[String]| -> Result<()> {
+        assert_eq!(read_frame(&mut peer)?.0, b'T');
+        let Frame(kind, value) = read_frame(&mut peer)?;
+        assert_eq!((kind, value.as_str()), (b'<', flags));
+        for id in visible {
+            let Frame(kind, row) = read_frame(&mut peer)?;
+            assert_eq!(kind, b'I');
+            assert_eq!(row.split_once('\t').unwrap().0, id);
+        }
+        Ok(())
+    };
+    session.handle(&Frame(b'<', "5".into()))?;
+    expect_page("01", &ids[..5])?;
+    session.handle(&Frame(b'<', "next".into()))?;
+    expect_page("11", &ids[5..10])?;
+    session.handle(&Frame(b'<', "next".into()))?;
+    expect_page("10", &ids[10..])?;
+    session.handle(&Frame(b'z', ids[10].clone()))?;
+    expect_page("10", &ids[11..])?;
+    session.handle(&Frame(b'z', ids[11].clone()))?;
+    expect_page("10", &ids[5..10])?;
+    session.handle(&Frame(b'<', "prev".into()))?;
+    expect_page("01", &ids[..5])?;
+    Ok(())
+}
+
+#[test]
+fn speech_rate_persists_and_legacy_profiles_use_normal_speed() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("desktop.json"), r#"{"Language":"zh-TW"}"#)?;
+    let (socket, _peer) = UnixStream::pair()?;
+    let mut session = Session::new(
+        Store::open(dir.path())?,
+        Api::new()?,
+        Wire::new(socket)?,
+        Box::new(Speech(Default::default())),
+    );
+    assert_eq!(session.store.desktop.speech_rate, 100);
+    for (value, expected) in [
+        ("50", 50),
+        ("150", 150),
+        ("151", 150),
+        ("0", 150),
+        ("invalid", 150),
+        ("115", 115),
+    ] {
+        session.handle(&Frame(b'>', value.to_owned()))?;
+        assert_eq!(session.store.desktop.speech_rate, expected);
+    }
+    drop(session);
+    assert_eq!(Store::open(dir.path())?.desktop.speech_rate, 115);
+    Ok(())
+}

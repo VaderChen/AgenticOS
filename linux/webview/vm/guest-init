@@ -1,0 +1,26 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+mount -t tmpfs -o nosuid,nodev,mode=1777,size=180m tmpfs /tmp
+mount -t tmpfs -o nosuid,nodev,mode=755,size=16m tmpfs /run
+mkdir -p /dev/shm
+mount -t tmpfs -o nosuid,nodev,mode=1777,size=128m tmpfs /dev/shm
+mkdir -m 700 /tmp/web
+chown 65534:65534 /tmp/web
+channel=''
+for i in $(seq 1 100); do
+    for port in /sys/class/virtio-ports/*; do
+        if [ -f "$port/name" ] && [ "$(cat "$port/name")" = agenticos.web ]; then channel=/dev/${port##*/}; break; fi
+    done
+    [ -z "$channel" ] || break
+    sleep 0.1
+done
+[ -c "$channel" ]
+export HOME=/tmp/web XDG_RUNTIME_DIR=/tmp/web GSETTINGS_BACKEND=memory
+if [ -r /usr/share/agenticos/gstreamer-registry.bin ]; then
+    export GST_REGISTRY=/usr/share/agenticos/gstreamer-registry.bin GST_REGISTRY_UPDATE=no
+fi
+# 客體只開放畫面與輸入埠。WebKit 的網頁程序仍使用其預設沙箱。
+exec 3<>"$channel"
+setpriv --reuid=65534 --regid=65534 --clear-groups --no-new-privs /usr/local/bin/agenticos-webview <&3 >&3 3>&- || :
+/usr/sbin/poweroff -f

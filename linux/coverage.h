@@ -1,0 +1,9 @@
+#pragma once
+#include <stdint.h>
+#include <stdbool.h>
+/* 每個位元代表邏輯畫素內 8 × 8 網格的一次覆蓋。 */
+void linux_coverage(int x,int y,unsigned color,uint64_t samples);
+struct EdgePixel { uint16_t x,y; uint32_t expected,quad[4]; };
+bool linux_edge_visible(unsigned index);
+const struct EdgePixel *linux_edges(unsigned *count);
+uint32_t linux_resolve_pixel(unsigned x,unsigned y,uint32_t raw);

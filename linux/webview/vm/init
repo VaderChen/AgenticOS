@@ -1,0 +1,23 @@
+#!/bin/busybox sh
+set -eu
+export PATH=/bin
+bb=/bin/busybox
+$bb mount -t devtmpfs devtmpfs /dev
+$bb mount -t proc proc /proc
+$bb mount -t sysfs sysfs /sys
+for mod in /modules/*.ko; do [ ! -f "$mod" ] || $bb insmod "$mod"; done
+# virtio-mmio 與 PCI 的探測順序可能不同。系統碟一律以唯讀模式附掛。
+i=0
+while :; do
+    for disk in /sys/class/block/vd*; do
+        [ -r "$disk/ro" ] && [ "$($bb cat "$disk/ro")" = 1 ] || continue
+        device=/dev/${disk##*/}
+        [ -b "$device" ] && $bb mount -t ext4 -o ro,noload "$device" /newroot || continue
+        [ ! -x /newroot/sbin/agenticos-web-init ] || break 2
+        $bb umount /newroot
+    done
+    i=$((i+1)); [ "$i" -lt 160 ] || exit 1
+    $bb sleep 0.1
+done
+for fs in dev proc sys; do $bb mount --move "/$fs" "/newroot/$fs"; done
+exec $bb switch_root /newroot /sbin/agenticos-web-init

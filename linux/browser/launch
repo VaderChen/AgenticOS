@@ -1,0 +1,40 @@
+#!/bin/sh
+set -eu
+if [ -e /proc/self/ns/pid ] && [ -e /proc/self/ns/net ] && command -v google-chrome-stable >/dev/null && command -v Xtigervnc >/dev/null && command -v socat >/dev/null && command -v matchbox-window-manager >/dev/null; then
+    exec /usr/local/libexec/agenticos-chrome-session
+fi
+base=/var/lib/agenticos-dev/browser
+vm=/var/lib/agenticos-dev/webview-vm
+case "$(uname -m)" in
+    aarch64) arch=aarch64;machine=virt;bus=device;;
+    x86_64) arch=x86_64;machine=q35;bus=pci;;
+    *) exit 2;;
+esac
+if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+    set -- -accel kvm -cpu host
+elif [ ! -e /proc/self/ns/pid ]; then
+    # 舊核心需完整模擬，依執行進度推進客體計時，讓 Chrome 子程序有時間啟動。
+    set -- -accel tcg,thread=single -icount shift=1,align=off,sleep=on -rtc base=utc,clock=host -cpu max
+else
+    set -- -accel tcg -cpu max
+fi
+boot='panic=1 quiet agenticos.profile=required'
+# 使用者網路的 DNS 轉送只採用主機第一個伺服器。把其他已設定的 IPv4
+# 伺服器傳給客體，主機回送位址則繼續由 QEMU 的 DHCP 轉送。
+fallback=$(awk '$1=="nameserver" && ++seen>1 {
+    if (split($2,a,".") != 4 || a[1]==0 || a[1]==127 || a[1]>=224) next
+    for (i=1;i<=4;i++) if (a[i] !~ /^[0-9]+$/ || a[i]>255) next
+    if (!known[$2]++) { printf "%s%s", n?",":"",$2; if (++n==2) exit }
+}' /etc/resolv.conf 2>/dev/null) || fallback=''
+[ -z "$fallback" ] || boot="$boot agenticos.dns_fallback=$fallback"
+profile="$HOME/profile.ext4"
+[ -s "$profile" ]
+exec "$vm/host/lib/ld-musl-$arch.so.1" --library-path "$vm/host/usr/lib:$vm/host/lib" \
+    "$vm/host/usr/bin/qemu-system-$arch" -L "$vm/host/usr/share/qemu" \
+    -nodefaults -no-user-config -machine "$machine" "$@" -smp 2 -m 1024 \
+    -display none -monitor none -serial none -no-reboot -kernel "$base/kernel" -initrd "$base/initramfs" -append "$boot" \
+    -drive "if=none,id=os,format=raw,readonly=on,file=$base/chrome.ext4" -device "virtio-blk-$bus,drive=os" \
+    -drive "if=none,id=profile,format=raw,file=$profile" -device "virtio-blk-$bus,drive=profile,serial=aos-chrome-user" \
+    -netdev user,id=internet,ipv6=off -device "virtio-net-$bus,netdev=internet" \
+    -device "virtio-serial-$bus" -chardev socket,id=ui,fd=0 -device virtserialport,chardev=ui,name=agenticos.browser \
+    -object rng-random,filename=/dev/urandom,id=rng -device "virtio-rng-$bus,rng=rng"

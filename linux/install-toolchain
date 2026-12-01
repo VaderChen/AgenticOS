@@ -1,0 +1,30 @@
+#!/bin/sh
+# 從建置好的每架構 sysroot 安裝。升級先離線驗證，再置換目錄連結。
+set -eu
+archive=${1:?請指定 AgenticOS 工具鏈壓縮檔}
+data=/var/lib/agenticos-dev
+case "$(uname -m)" in x86_64|aarch64) ;; *) exit 2;; esac
+base=$(CDPATH='' cd "$(dirname "$0")" && pwd)
+mkdir -p "$data/toolchains"
+version=$(sha256sum "$archive" | cut -d' ' -f1)
+release="$data/toolchains/$version"
+stage=$(mktemp -d "$data/toolchains/.install.XXXXXX")
+trap 'rm -rf "$stage"; rm -f "$stage.link"' EXIT
+if [ ! -d "$release" ]; then
+tar -xzf "$archive" -C "$stage"
+[ "$(cat "$stage/agenticos-architecture")" = "$(uname -m)" ]
+for c in gcc g++ rustc cargo; do chroot "$stage" "/usr/bin/$c" --version >/dev/null; done
+for f in null zero urandom; do [ -e "$stage/dev/$f" ] || touch "$stage/dev/$f"; done
+mkdir -p "$stage/work" "$stage/tmp"
+chmod 1777 "$stage/tmp"
+chmod 755 "$stage"
+mkdir -p "$stage/usr/include" "$stage/usr/share/agenticos"
+if [ -f "$base/sdk/agenticos.h" ]; then
+    cp "$base/sdk/agenticos.h" "$stage/usr/include/"
+    cp "$base/sdk/agenticos.rs" "$stage/usr/share/agenticos/"
+fi
+mv -T "$stage" "$release" || [ -d "$release" ]
+fi
+ln -s "$release" "$stage.link"
+mv -Tf "$stage.link" "$data/toolchains/current"
+sync

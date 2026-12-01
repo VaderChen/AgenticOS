@@ -1,0 +1,201 @@
+//! 本機與明確登錄的管理控制器皆回傳相同的唯讀感測資料。
+mod ipmi;
+pub mod local;
+mod redfish;
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    fs::{self, File, OpenOptions},
+    io::{Read, Write},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+};
+use tempfile::NamedTempFile;
+use url::Url;
+
+pub const LIMITS: [&str; 6] = [
+    "lower_fatal",
+    "lower_critical",
+    "lower_warning",
+    "upper_warning",
+    "upper_critical",
+    "upper_fatal",
+];
+
+#[derive(Clone, Serialize)]
+pub struct Metric {
+    pub key: String,
+    pub label: String,
+    pub value: String,
+    pub unit: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub health: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub available: Option<bool>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub thresholds: BTreeMap<&'static str, f64>,
+}
+impl Metric {
+    pub fn number(key: &str, label: &str, n: f64, unit: &str) -> Self {
+        Self::text(key, label, &format!("{n:.1}"), unit)
+    }
+    pub fn text(key: &str, label: &str, value: &str, unit: &str) -> Self {
+        Self {
+            key: key.into(),
+            label: label.into(),
+            value: value.into(),
+            unit: unit.into(),
+            health: None,
+            available: None,
+            thresholds: BTreeMap::new(),
+        }
+    }
+}
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Protocol {
+    Redfish,
+    Ipmi,
+}
+#[derive(Serialize, Deserialize)]
+pub struct Target {
+    pub protocol: Protocol,
+    pub endpoint: String,
+    pub username: String,
+    pub password: String,
+    #[serde(default)]
+    pub ca_pem: Option<String>,
+    #[serde(default = "default_cipher")]
+    pub cipher: u8,
+}
+pub fn default_cipher() -> u8 {
+    17
+}
+pub fn valid_name(s: &str) -> bool {
+    !s.is_empty()
+        && s != "local"
+        && s.len() <= 36
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+pub fn directory() -> Result<PathBuf> {
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute());
+    let base = match config {
+        Some(path) => path,
+        None => {
+            PathBuf::from(std::env::var_os("HOME").context("找不到使用者家目錄")?).join(".config")
+        }
+    };
+    Ok(base.join("agenticos/controllers"))
+}
+impl Target {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            !self.username.trim().is_empty()
+                && self.username.len() <= 128
+                && !self.username.contains(['\n', '\0', '\r'])
+                && self.password.len() <= 512
+                && !self.password.is_empty()
+                && !self.password.contains(['\n', '\0', '\r']),
+            "管理帳號不完整"
+        );
+        let url = self.url()?;
+        ensure!(
+            url.has_host()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none(),
+            "控制器位址無效"
+        );
+        match self.protocol {
+            Protocol::Redfish => ensure!(
+                url.scheme() == "https"
+                    && matches!(url.path(), "" | "/" | "/redfish/v1" | "/redfish/v1/"),
+                "Redfish 需要 HTTPS 來源網址"
+            ),
+            Protocol::Ipmi => ensure!(
+                (url.path().is_empty() || url.path() == "/") && matches!(self.cipher, 3 | 17),
+                "IPMI 需要主機名稱及選用的連接埠，加密套件可選 17 或 3"
+            ),
+        }
+        Ok(())
+    }
+    pub fn url(&self) -> Result<Url> {
+        Ok(match self.protocol {
+            Protocol::Redfish => Url::parse(&self.endpoint)?,
+            Protocol::Ipmi => Url::parse(&format!("ipmi://{}", self.endpoint))?,
+        })
+    }
+    pub fn read(&self) -> Result<Vec<Metric>> {
+        self.validate()?;
+        match self.protocol {
+            Protocol::Redfish => redfish::read(self, false),
+            Protocol::Ipmi => ipmi::read(self),
+        }
+    }
+    pub fn inventory(&self) -> Result<Vec<Metric>> {
+        self.validate()?;
+        match self.protocol {
+            Protocol::Redfish => redfish::read(self, true),
+            Protocol::Ipmi => ipmi::inventory(self),
+        }
+    }
+}
+pub fn targets(dir: &Path) -> Result<Vec<String>> {
+    let entries = match fs::read_dir(dir) {
+        Ok(v) => v,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(e.into()),
+    };
+    let mut names = vec![];
+    for e in entries {
+        let e = e?;
+        let path = e.path();
+        if e.file_type()?.is_file()
+            && path.extension().is_some_and(|v| v == "json")
+            && let Some(n) = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .filter(|s| valid_name(s))
+        {
+            names.push(n.into());
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+pub fn save(dir: &Path, name: &str, t: &Target) -> Result<()> {
+    ensure!(valid_name(name), "控制器名稱限英文、數字、底線與連字號");
+    t.validate()?;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    let mut temp = NamedTempFile::new_in(dir)?;
+    serde_json::to_writer(&mut temp, t)?;
+    temp.flush()?;
+    temp.as_file().sync_all()?;
+    temp.persist(dir.join(format!("{name}.json")))?;
+    File::open(dir)?.sync_all()?;
+    Ok(())
+}
+pub fn load(dir: &Path, name: &str) -> Result<Target> {
+    ensure!(valid_name(name), "無效的控制器名稱");
+    let f = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(dir.join(format!("{name}.json")))?;
+    let m = f.metadata()?;
+    ensure!(
+        m.is_file()
+            && m.mode() & 0o077 == 0
+            && m.uid() == unsafe { libc::geteuid() }
+            && m.len() <= 96000,
+        "控制器憑證檔案權限不符"
+    );
+    Ok(serde_json::from_reader(f.take(96000))?)
+}

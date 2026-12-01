@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+if [ ! -x /opt/agenticos/agenticos-desktop ]; then exec /usr/sbin/tablet-control display; fi
+if ! grep -qs ' /var/lib/agenticos-dev ' /proc/mounts; then exec /usr/sbin/tablet-control display; fi
+export HOME=/var/lib/agenticos-dev/home
+export TZ=${TZ:-CST-8}
+mkdir -p "$HOME"
+if [ -f /etc/agenticos/provider.json ]; then export AGENTICOS_PROVIDER_FILE=/etc/agenticos/provider.json; fi
+if [ -r /etc/sysctl.d/70-agenticos-terminal.conf ]; then sysctl -p /etc/sysctl.d/70-agenticos-terminal.conf >/dev/null; fi
+cd /opt/agenticos
+if [ -x /run/agenticos-audio-route ]; then /run/agenticos-audio-route capture-off || echo "無法重設收音路由" >&2; fi
+exec ./agenticos --linux-desktop >>/run/agenticos-session.log 2>&1

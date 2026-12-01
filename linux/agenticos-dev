@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+root=/var/lib/agenticos-dev/sysroot
+if [ -d /var/lib/agenticos-dev/toolchains/current ]; then root=/var/lib/agenticos-dev/toolchains/current; fi
+for compiler in gcc g++ rustc cargo; do test -x "$root/usr/bin/$compiler" || { echo '本機開發工具尚未安裝' >&2; exit 1; }; done
+if [ "$#" -eq 0 ]; then set -- /bin/sh; fi
+exec chroot "$root" "$@"

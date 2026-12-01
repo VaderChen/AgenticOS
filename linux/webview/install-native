@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+[ "$(cat architecture)" = "$(uname -m)" ]
+sha256sum -c SHA256SUMS >/dev/null
+if ! ldd ./agenticos-webview >/dev/null 2>&1 || ldd ./agenticos-webview | grep -q 'not found'; then
+    if [ "${1:-}" = --if-compatible ]; then echo '系統 WebView 將使用隔離客體'; exit 0; fi
+    echo '請先安裝本機 WPE WebKit 2.54、WPEPlatform、EGL、GLES 與 libepoxy' >&2; exit 1
+fi
+mkdir -p /usr/local/libexec
+tmp=$(mktemp /usr/local/libexec/agenticos-webview.XXXXXX)
+trap 'rm -f "$tmp"' EXIT
+install -m 755 agenticos-webview "$tmp"
+mv "$tmp" /usr/local/libexec/agenticos-webview
