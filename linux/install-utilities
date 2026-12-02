@@ -43,6 +43,14 @@ mv -Tf "$next/network" /usr/local/libexec/agenticos-network; rmdir "$next"
 install -m 755 network-tool /usr/local/libexec/agenticos-net
 ln -snf /usr/local/libexec/agenticos-net /usr/local/libexec/agenticos-ipmi
 install -m 755 agenticos-monitor /usr/local/bin/agenticos-monitor
+if [ -x "$release/usr/bin/sensors" ]; then
+    if [ -f "$release/etc/sensors3.conf" ] && [ ! -e /etc/sensors3.conf ] && [ ! -L /etc/sensors3.conf ]; then
+        install -m 644 "$release/etc/sensors3.conf" /etc/sensors3.conf
+    fi
+    ln -snf /usr/local/libexec/agenticos-net /usr/local/bin/sensors
+elif [ "$(readlink /usr/local/bin/sensors || true)" = /usr/local/libexec/agenticos-net ]; then
+    rm /usr/local/bin/sensors
+fi
 for name in curl ip ss ping ping6 traceroute dig nslookup host netstat wget ssh scp sftp ssh-keygen lsblk findmnt lscpu lspci jq vmstat iostat mpstat; do
     ln -snf /usr/local/libexec/agenticos-net "/usr/local/bin/$name"
 done

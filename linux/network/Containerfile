@@ -1,7 +1,7 @@
 FROM alpine:3.24.4 AS packages
 RUN apk add --no-cache curl iproute2 bind-tools ipmitool iputils ca-certificates traceroute openssh-client-default lsblk findmnt lscpu jq procps-ng
-FROM packages AS pci
-RUN apk add --no-cache pciutils
+FROM packages AS hardware
+RUN apk add --no-cache pciutils lm-sensors
 FROM scratch
 COPY --from=packages /lib /lib
 COPY --from=packages /usr/lib /usr/lib
@@ -10,6 +10,9 @@ COPY --from=packages /usr/sbin /usr/sbin
 COPY --from=packages /bin /bin
 COPY --from=packages /sbin /sbin
 COPY --from=packages /etc/ssl/certs/ca-certificates.crt /ca-certificates.crt
-COPY --from=pci /usr/bin/lspci /usr/bin/lspci
-COPY --from=pci /usr/lib/libpci.so.3* /usr/lib/
-COPY --from=pci /usr/share/hwdata/pci.ids /usr/share/hwdata/pci.ids
+COPY --from=hardware /usr/bin/lspci /usr/bin/lspci
+COPY --from=hardware /usr/lib/libpci.so.3* /usr/lib/
+COPY --from=hardware /usr/share/hwdata/pci.ids /usr/share/hwdata/pci.ids
+COPY --from=hardware /usr/bin/sensors /usr/bin/sensors
+COPY --from=hardware /usr/lib/libsensors.so.5* /usr/lib/
+COPY --from=hardware /etc/sensors3.conf /etc/sensors3.conf

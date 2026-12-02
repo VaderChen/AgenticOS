@@ -201,6 +201,25 @@ fn discover_process_status() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 #[test]
+#[ignore = "需在已安裝系統工具的 Linux 執行"]
+fn discover_device_sensors() -> Result<()> {
+    discover(
+        "檢查裝置溫度和 GPU 時脈",
+        "hardware_sensors",
+        json!({}),
+        "SENSOR",
+    )
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "需要具有可讀取 hwmon 晶片的 Linux"]
+fn discover_hwmon() -> Result<()> {
+    discover("檢查風扇轉速", "sensors", json!({}), "Adapter:")
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn discover_filesystem_inodes() -> Result<()> {
     let output = std::process::Command::new("df")
         .arg("-Pi")

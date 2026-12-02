@@ -380,6 +380,31 @@ fn power_supplies(root: &Path) -> Result<Vec<PowerSupply>> {
 fn main_result() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let op = args.first().map(String::as_str).unwrap_or("read");
+    if op == "sensors" {
+        ensure!(
+            args.len() == 1 || (args.len() == 2 && args[1] == "--json"),
+            "用法：agenticos-monitor sensors [--json]"
+        );
+        let rows = Sampler::default().sensors();
+        if args.len() == 2 {
+            println!("{}", serde_json::to_string(&rows)?);
+        } else {
+            println!("METRIC\tSENSOR\tVALUE\tUNIT");
+            if rows.is_empty() {
+                println!("目前沒有可讀取的裝置溫度、時脈或 GPU 使用率");
+            }
+            for row in rows {
+                println!(
+                    "{}\t{}\t{}\t{}",
+                    row.key,
+                    clean(&row.label),
+                    row.value,
+                    row.unit
+                );
+            }
+        }
+        return Ok(());
+    }
     if op == "process" {
         let json = args.get(2).is_some_and(|s| s == "--json");
         ensure!(
@@ -532,7 +557,7 @@ fn main_result() -> Result<()> {
         "read" | "watch" | "inventory" => {}
         "--help" | "-h" => {
             println!(
-                "agenticos-monitor net-counters [--json]\nagenticos-monitor pressure\nagenticos-monitor power [--json]\nagenticos-monitor process PID [--json]\nagenticos-monitor processes [--cpu] [--json]\nagenticos-monitor hardware [--json|--ui|--ui-events]\nagenticos-monitor read|watch [local|NAME] [--json|--ui-events]\nagenticos-monitor read|watch local --processes|--disks|--network --ui-events\nagenticos-monitor inventory NAME [--json|--ui-events]\nagenticos-monitor watch NAME --inventory [--json|--ui-events]\nagenticos-monitor list\nagenticos-monitor add redfish NAME HTTPS_ORIGIN USER [--ca PEM]\nagenticos-monitor add ipmi NAME HOST[:PORT] USER [--cipher 17|3]\nagenticos-monitor remove NAME"
+                "agenticos-monitor net-counters [--json]\nagenticos-monitor sensors [--json]\nagenticos-monitor pressure\nagenticos-monitor power [--json]\nagenticos-monitor process PID [--json]\nagenticos-monitor processes [--cpu] [--json]\nagenticos-monitor hardware [--json|--ui|--ui-events]\nagenticos-monitor read|watch [local|NAME] [--json|--ui-events]\nagenticos-monitor read|watch local --processes|--disks|--network --ui-events\nagenticos-monitor inventory NAME [--json|--ui-events]\nagenticos-monitor watch NAME --inventory [--json|--ui-events]\nagenticos-monitor list\nagenticos-monitor add redfish NAME HTTPS_ORIGIN USER [--ca PEM]\nagenticos-monitor add ipmi NAME HOST[:PORT] USER [--cipher 17|3]\nagenticos-monitor remove NAME"
             );
             return Ok(());
         }

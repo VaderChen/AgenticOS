@@ -14,6 +14,12 @@ fn aliases(name: &str) -> &'static str {
         "iostat" => "磁碟吞吐量 磁碟讀寫 磁碟效能 throughput iops",
         "mpstat" => "每核使用率 各核心負載 每核負載 utilization",
         "get_weather" => "天氣 天候 氣溫 下雨 降雨 預報 天気 날씨 forecast rain temperature",
+        "hardware_sensors" => {
+            "裝置溫度 硬體溫度 晶片溫度 平板溫度 處理器溫度 cpu時脈 gpu時脈 時脈 thermal thermals clocks"
+        }
+        "sensors" => {
+            "主機板感測器 風扇轉速 主機板電壓 硬體警報 hwmon lm-sensors fan rpm voltage voltages"
+        }
         "curl" => "wget http https api 網頁 網址 下載 網站 取得網頁 fetch download",
         "grep" => "搜尋文字 搜尋 比對 過濾 關鍵字 match filter",
         "cut" => "擷取欄位 取出欄位 欄位擷取 分隔文字 分隔欄位 分割欄位 tabular delimiter columns",

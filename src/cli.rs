@@ -40,6 +40,16 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
 ];
 const COMMANDS: &[(&str, &str, &[&str])] = &[
     (
+        "hardware_sensors",
+        "Read this Linux device's available thermal zones, CPU/GPU clocks and GPU utilization. A raw value has unknown units. A virtual machine may expose no sensors.",
+        &[],
+    ),
+    (
+        "sensors",
+        "Read Linux hwmon chip temperatures, fan RPM, voltages and alarms through lm-sensors. Chip support varies by host. For legacy thermal zones use hardware_sensors.",
+        &[],
+    ),
+    (
         "curl",
         "Fetch a public HTTPS URL with GET. Return the HTTP status and up to 32 KiB of text. Use this to read a public API or page.",
         &["url"],
@@ -192,7 +202,10 @@ fn program(name: &str) -> Option<&str> {
         return None;
     }
     if !cfg!(target_os = "linux")
-        && matches!(name, "vmstat" | "iostat" | "mpstat" | "filesystem_inodes")
+        && matches!(
+            name,
+            "vmstat" | "iostat" | "mpstat" | "filesystem_inodes" | "sensors"
+        )
     {
         return None;
     }
@@ -201,7 +214,8 @@ fn program(name: &str) -> Option<&str> {
         "list_block_devices" => "lsblk",
         "filesystem_usage" | "filesystem_inodes" => "df",
         "system_load" => "uptime",
-        "process_status"
+        "hardware_sensors"
+        | "process_status"
         | "top_memory_processes"
         | "top_cpu_processes"
         | "power_status"
@@ -502,10 +516,13 @@ pub(super) fn run(
         "power_status" => {
             cmd.arg("power");
         }
+        "hardware_sensors" => {
+            cmd.arg("sensors");
+        }
         "network_counters" => {
             cmd.arg("net-counters");
         }
-        "lscpu" | "lsmod" | "lsusb" | "nproc" | "system_load" => {}
+        "lscpu" | "lsmod" | "lsusb" | "nproc" | "system_load" | "sensors" => {}
         "lspci" => {
             cmd.args(["-A", "linux-sysfs", "-nnk"]);
         }
@@ -540,6 +557,12 @@ pub(super) fn run(
         32780,
         Some(until.map_or(deadline, |t| t.min(deadline))),
     )?;
+    if name == "sensors" && !status.success() {
+        anyhow::bail!(
+            "sensors 未能取得 hwmon 讀值（結束碼 {:?}）。可用 hardware_sensors 查詢核心熱區與時脈。",
+            status.code()
+        );
+    }
     ensure!(
         status.success() || (name == "grep" && status.code() == Some(1)),
         "{name} 執行失敗（結束碼 {:?}）",

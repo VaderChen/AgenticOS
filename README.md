@@ -231,6 +231,8 @@ Linux 繁體中文朗讀使用離線的 PrimeTTS 台灣華語女聲與小麥注�
 
 ## 主控台與系統工具庫
 
+可問 Agent「檢查裝置溫度與 GPU 時脈」，或執行 `agenticos-monitor sensors --json`，直接讀取活動監視器使用的熱區、CPU 0 時脈與 GPU 資料。P10 等舊核心的溫度刻度不明時會標為 `raw`。主機板或伺服器另可用標準 `sensors` 指令，或問 Agent「檢查風扇轉速」，取得 hwmon 驅動提供的轉速、電壓與溫度。虛擬機能看到的項目取決於宿主提供的裝置。[Linux thermal 介面](https://docs.kernel.org/driver-api/thermal/sysfs-api.html) · [Linux hwmon 介面](https://docs.kernel.org/hwmon/sysfs-interface.html)
+
 若已知道 PID，可問 Agent「查 PID 123 的父程序與執行緒數」，或在終端機執行 `agenticos-monitor process 123`。加上 `--json` 可取得常駐與虛擬記憶體（KiB）、累計 CPU 秒數、啟動時刻（開機後的時鐘滴答數）和其他程序欄位。每次只讀取指定 PID 的資料，沿用程序列表的欄位與單位。[Linux 核心 procfs 文件](https://docs.kernel.org/filesystems/proc.html)
 
 Linux 終端機內建 `lsblk`、`findmnt`、`lscpu` 與 `jq`。Agent 可搜尋「區塊裝置」、「掛載點」或「JSON 格式化」呼叫對應工具。`list_block_devices` 查詢 Linux 區塊裝置，系統工具 `lsblk` 顯示 AgenticFS 資料磁碟。
@@ -352,6 +354,8 @@ ARM64 與 x64 各提供一個標準 UEFI 安裝 ISO。安裝精靈會詢問是�
 桌面從發行站台取得簽章版本索引，比對目前架構、板型、核心與已安裝的套件。有更新時會顯示系統更新視窗，列出元件與下載量。選「稍後」可延後，確認後才開始下載並驗證簽章。視窗分別顯示下載與安裝進度，完成後由使用者決定重開機時間。[正式版本索引](https://backup.mars-cloud.com/apps/agenticos/versions.json) · [下載安裝 ISO](https://github.com/VaderChen/AgenticOS/releases/latest)
 
 標準桌面依賴獨立版本的 `agenticos-fonts`。這個跨架構套件包含 Noto 字型、授權檔及 Fontconfig 設定。從舊版首次升級時，OTA 會一併安裝字型套件。後續只更新桌面時可沿用已安裝的字型。
+
+早期透過 USB 手動部署的 P10，需要先由受信任的安裝媒體啟用桌面 OTA。桌面用 `/etc/agenticos/ota-public.der` 驗證版本索引，apk 用 `/etc/apk/keys/package.rsa.pub` 驗證系統套件。板級更新器使用平板既有的 `/agenticos/release.pub`。具備這些元件及支援 OTA 的桌面後，才能從系統選單確認更新。
 
 開始一次發行前執行 `node scripts/release-version.cjs --stamp`。共用的 `VERSION` 記錄台北時間的 `0.YY.MMDD build HHmm`，兩個架構使用同一分鐘的版號。僅更新已安裝的套件時，可以沿用標準 ISO。版本索引的 `installers[].media_version` 記錄開機媒體的建置版號，透過網路安裝時會取得目前發行的套件。下載目錄與 Git 標籤使用 `0.YY.MMDD-build.HHmm`，桌面 APK 使用 `0.YY.MMDD.HHmm-r0`，獨立元件保留自己的版本。
 

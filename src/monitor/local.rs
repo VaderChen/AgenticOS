@@ -1,10 +1,12 @@
 use super::Metric;
 use anyhow::{Context, Result};
 use std::{
+    collections::BTreeMap,
     fs,
-    io::{BufRead, BufReader},
-    path::Path,
-    time::Duration,
+    io::{BufRead, BufReader, Read},
+    os::unix::fs::DirEntryExt,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 fn read(path: impl AsRef<Path>) -> Option<String> {
@@ -35,12 +37,28 @@ fn pressure_at(root: &Path) -> Result<String> {
     Ok(report)
 }
 fn scalar(path: impl AsRef<Path>) -> Option<f64> {
-    read(path)?
-        .split_whitespace()
-        .next()?
-        .trim_end_matches('%')
-        .parse()
-        .ok()
+    fn parse(text: &str) -> Option<f64> {
+        text.split_whitespace()
+            .next()?
+            .trim_end_matches('%')
+            .parse()
+            .ok()
+    }
+    let mut file = fs::File::open(path).ok()?;
+    let mut bytes = [0; 128];
+    let n = loop {
+        match file.read(&mut bytes) {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            res => break res.ok()?,
+        }
+    };
+    if bytes[..n].contains(&b'\n') {
+        return parse(std::str::from_utf8(&bytes[..n]).ok()?);
+    }
+    // 遇到短讀或較長的屬性時，從目前位置繼續取得完整數值。
+    let mut all = Vec::from(&bytes[..n]);
+    file.read_to_end(&mut all).ok()?;
+    parse(std::str::from_utf8(&all).ok()?)
 }
 fn entries(path: impl AsRef<Path>) -> Vec<std::path::PathBuf> {
     let mut out: Vec<_> = fs::read_dir(path)
@@ -101,6 +119,59 @@ fn memory(raw: &str) -> Option<(u64, u64)> {
 #[derive(Default)]
 pub struct Sampler {
     last: Option<(u64, u64)>,
+    zones: ThermalZones,
+}
+
+#[derive(Default)]
+struct ThermalZones {
+    by_path: BTreeMap<PathBuf, Zone>,
+    refresh_at: Option<Instant>,
+}
+#[derive(Default)]
+struct Zone {
+    inode: u64,
+    name: Option<String>,
+    present: bool,
+}
+impl ThermalZones {
+    fn visit(&mut self, root: &Path, now: Instant, legacy: bool, rows: &mut super::MetricRows<'_>) {
+        let refresh = self.refresh_at.is_none_or(|at| now >= at);
+        if refresh {
+            self.refresh_at = Some(now + Duration::from_secs(30));
+        }
+        let Ok(entries) = fs::read_dir(root) else {
+            self.by_path.clear();
+            return;
+        };
+        for entry in entries.flatten() {
+            if !entry
+                .file_name()
+                .as_encoded_bytes()
+                .starts_with(b"thermal_zone")
+            {
+                continue;
+            }
+            let zone = self.by_path.entry(entry.path()).or_default();
+            if refresh || zone.inode != entry.ino() {
+                zone.name = None;
+                zone.inode = entry.ino();
+            }
+            zone.present = true;
+        }
+        self.by_path
+            .retain(|_, zone| std::mem::take(&mut zone.present));
+        for (path, zone) in &mut self.by_path {
+            if zone.name.is_none() {
+                zone.name = read(path.join("type"));
+            }
+            if let Some(name) = &zone.name
+                && let Some(v) = scalar(path.join("temp"))
+                && (-40000.0..=160000.0).contains(&v)
+            {
+                rows.push(thermal_metric(name, v, legacy));
+            }
+        }
+    }
 }
 impl Sampler {
     pub fn sample(&mut self) -> Result<Vec<Metric>> {
@@ -131,6 +202,16 @@ impl Sampler {
                 "MiB",
             ));
         }
+        self.visit_sensors(&mut rows);
+        Ok(rows.values)
+    }
+    pub fn sensors(&mut self) -> Vec<Metric> {
+        let mut ignore = |_: usize, _: &Metric| {};
+        let mut rows = super::MetricRows::new(&mut ignore);
+        self.visit_sensors(&mut rows);
+        rows.values
+    }
+    fn visit_sensors(&mut self, rows: &mut super::MetricRows<'_>) {
         if let Some(khz) = scalar("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq") {
             rows.push(Metric::number("cpu_freq", "CPU 0", khz / 1000.0, "MHz"));
         }
@@ -148,7 +229,7 @@ impl Sampler {
                 (total > 0.0).then_some(100.0 * busy / total)
             });
             push_gpu(
-                &mut rows,
+                rows,
                 i,
                 &name,
                 usage,
@@ -172,31 +253,19 @@ impl Sampler {
                 .unwrap_or_else(|| "DRM GPU".into());
             let mhz = scalar(path.join("gt_cur_freq_mhz"))
                 .or_else(|| scalar(path.join("gt/gt0/rps_cur_freq_mhz")));
-            push_gpu(
-                &mut rows,
-                i,
-                &name,
-                scalar(dev.join("gpu_busy_percent")),
-                mhz,
-            );
+            push_gpu(rows, i, &name, scalar(dev.join("gpu_busy_percent")), mhz);
         }
-        for dir in entries("/sys/class/thermal").into_iter().filter(|p| {
-            p.file_name()
-                .is_some_and(|n| n.to_string_lossy().starts_with("thermal_zone"))
-        }) {
-            if let (Some(name), Some(v)) = (read(dir.join("type")), scalar(dir.join("temp")))
-                && (-40000.0..=160000.0).contains(&v)
-            {
-                // 舊版板級驅動可能混用度、十分之一度與毫度，且未標示單位。
-                let legacy = std::sync::OnceLock::get_or_init(&LEGACY_THERMAL, || {
-                    read("/proc/sys/kernel/osrelease")
-                        .and_then(|s| s.split('.').next()?.parse::<u32>().ok())
-                        .is_some_and(|major| major < 4)
-                });
-                rows.push(thermal_metric(&name, v, *legacy));
-            }
-        }
-        Ok(rows.values)
+        let legacy = LEGACY_THERMAL.get_or_init(|| {
+            read("/proc/sys/kernel/osrelease")
+                .and_then(|s| s.split('.').next()?.parse::<u32>().ok())
+                .is_some_and(|major| major < 4)
+        });
+        self.zones.visit(
+            Path::new("/sys/class/thermal"),
+            Instant::now(),
+            *legacy,
+            rows,
+        );
     }
     fn cpu_sample(&mut self) -> Result<Option<Metric>> {
         let file = fs::File::open("/proc/stat").context("無法開啟 CPU 計數器")?;
@@ -265,6 +334,47 @@ fn push_gpu(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn live_thermal_topology_and_units() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("thermal_zone0");
+        fs::create_dir(&path)?;
+        fs::write(path.join("type"), "CPU\n")?;
+        fs::write(path.join("temp"), "40000\n")?;
+        let mut zones = ThermalZones::default();
+        let mut sample = |t, legacy| {
+            let mut ignore = |_: usize, _: &Metric| {};
+            let mut rows = super::super::MetricRows::new(&mut ignore);
+            zones.visit(root.path(), t, legacy, &mut rows);
+            rows.values
+                .into_iter()
+                .map(|m| (m.label, m.value, m.unit))
+                .collect::<Vec<_>>()
+        };
+        let t = Instant::now();
+        assert_eq!(
+            sample(t, false),
+            [("CPU".into(), "40.0".into(), "°C".into())]
+        );
+        fs::write(path.join("temp"), "42100")?;
+        assert_eq!(sample(t, false)[0].1, "42.1");
+        fs::rename(&path, root.path().join("detached"))?;
+        assert!(sample(t, false).is_empty());
+        fs::create_dir(&path)?;
+        fs::write(path.join("temp"), "-5\n")?;
+        assert!(sample(t, true).is_empty());
+        fs::write(path.join("type"), "battery\n")?;
+        assert_eq!(
+            sample(t, true),
+            [("battery".into(), "-5".into(), "raw".into())]
+        );
+        fs::rename(&path, root.path().join("old-battery"))?;
+        fs::rename(root.path().join("detached"), &path)?;
+        assert_eq!(sample(t, false)[0].0, "CPU");
+        fs::write(path.join("type"), "package")?;
+        assert_eq!(sample(t + Duration::from_secs(31), false)[0].0, "package");
+        Ok(())
+    }
     #[test]
     fn pressure_preserves_available_kernel_counters() -> Result<()> {
         let root = tempfile::tempdir()?;
