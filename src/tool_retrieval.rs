@@ -54,6 +54,9 @@ fn aliases(name: &str) -> &'static str {
         "power_status" => "電池電量 充電狀態 外部供電 電源 充電器 battery charger AC power supply",
         "df" | "lsblk" => "disk storage 磁碟 容量 空間 儲存",
         "ps" => "程序 行程 進程 process",
+        "process_status" => {
+            "程序詳情 程序狀態 指定程序 指定行程 指定PID 父程序 執行緒數 執行緒數量 pid ppid threads"
+        }
         "top_cpu_processes" => {
             "程序cpu 行程cpu 處理器用量排行 程序占用cpu 程序佔用cpu 程式吃cpu busiest processes top cpu usage"
         }

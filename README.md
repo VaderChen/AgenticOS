@@ -231,6 +231,8 @@ Linux 繁體中文朗讀使用離線的 PrimeTTS 台灣華語女聲與小麥注�
 
 ## 主控台與系統工具庫
 
+若已知道 PID，可問 Agent「查 PID 123 的父程序與執行緒數」，或在終端機執行 `agenticos-monitor process 123`。加上 `--json` 可取得常駐與虛擬記憶體（KiB）、累計 CPU 秒數、啟動時刻（開機後的時鐘滴答數）和其他程序欄位。每次只讀取指定 PID 的資料，沿用程序列表的欄位與單位。[Linux 核心 procfs 文件](https://docs.kernel.org/filesystems/proc.html)
+
 Linux 終端機內建 `lsblk`、`findmnt`、`lscpu` 與 `jq`。Agent 可搜尋「區塊裝置」、「掛載點」或「JSON 格式化」呼叫對應工具。`list_block_devices` 查詢 Linux 區塊裝置，系統工具 `lsblk` 顯示 AgenticFS 資料磁碟。
 
 在 Linux 終端機執行 `agenticos-monitor processes`，可列出常駐記憶體（RSS）最高的十個可見程序，包含 PID、名稱及 KiB 數值。加上 `--json` 可供程式取用。也可以問 Agent「哪些程序佔用記憶體最多？」。RSS 包含共用頁面。

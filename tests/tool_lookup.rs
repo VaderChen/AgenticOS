@@ -188,6 +188,19 @@ fn discover_network_counters() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 #[test]
+#[ignore = "需在已安裝系統工具的 Linux 執行"]
+fn discover_process_status() -> Result<()> {
+    let pid = std::process::id();
+    discover(
+        "指定程序的父程序與執行緒數",
+        "process_status",
+        json!({"pid":pid.to_string()}),
+        &format!("\n{pid}\t"),
+    )
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn discover_filesystem_inodes() -> Result<()> {
     let output = std::process::Command::new("df")
         .arg("-Pi")

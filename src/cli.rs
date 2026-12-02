@@ -91,6 +91,11 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &[],
     ),
     (
+        "process_status",
+        "Read one Linux PID's name, parent PID, state, thread count, nice value, resident and virtual memory in KiB, cumulative CPU seconds and start time in clock ticks since boot. Supply a positive decimal PID.",
+        &["pid"],
+    ),
+    (
         "top_cpu_processes",
         "Sample Linux processes for one second and list up to ten active processes by CPU usage. A fully busy logical CPU is 100%.",
         &[],
@@ -196,7 +201,11 @@ fn program(name: &str) -> Option<&str> {
         "list_block_devices" => "lsblk",
         "filesystem_usage" | "filesystem_inodes" => "df",
         "system_load" => "uptime",
-        "top_memory_processes" | "top_cpu_processes" | "power_status" | "network_counters" => {
+        "process_status"
+        | "top_memory_processes"
+        | "top_cpu_processes"
+        | "power_status"
+        | "network_counters" => {
             if !cfg!(target_os = "linux") {
                 return None;
             }
@@ -483,6 +492,9 @@ pub(super) fn run(
         }
         "top_memory_processes" => {
             cmd.arg("processes");
+        }
+        "process_status" => {
+            cmd.args(["process", &args["pid"]]);
         }
         "top_cpu_processes" => {
             cmd.args(["processes", "--cpu"]);

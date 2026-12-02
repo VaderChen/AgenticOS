@@ -40,6 +40,12 @@ int main(void) {
   assert(samples == 2 && view_count() == 1 && !strcmp(view_rows()[0].value, "8"));
   page = PROCESSES;
   deliver("BEGIN");
+  deliver("P\t4294967296\t1\t1\tS\t1\t0\t-1\t0\t0\t0\toverflow");
+  deliver("P\t1\t18446744073709551616\t1\tS\t1\t0\t-1\t0\t0\t0\toverflow");
+  deliver("P\t1\t1\t1\tS\t1\t-2147483649\t-1\t0\t0\t0\toverflow");
+  deliver("P\t1\t1\t1\tS\t1\t0\t-1\t0\t0\tbad");
+  deliver("U\t1garbage");
+  assert(snapshot()->count == 0);
   deliver("P\t3\t123\t1\tS\t2\t0\t120\t99\t250\t500\tworker (a)");
   assert(snapshot()->count == 1 && snapshot()->rows[0].cpu == 120);
   deliver("U\t1");

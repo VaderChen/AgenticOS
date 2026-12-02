@@ -5,17 +5,25 @@ mod system_io;
 use agenticos::monitor::{self, Metric, Protocol, Target, local::Sampler};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
+    borrow::Cow,
     env, fs,
     io::{self, BufRead, IsTerminal, Read, Write},
     os::fd::AsRawFd,
     path::Path,
     time::Duration,
 };
-fn clean(s: &str) -> String {
-    s.chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .take(500)
-        .collect()
+fn clean(s: &str) -> Cow<'_, str> {
+    let end = if s.len() > 500 {
+        s.char_indices().nth(500).map_or(s.len(), |(i, _)| i)
+    } else {
+        s.len()
+    };
+    let text = &s[..end];
+    if text.chars().any(char::is_control) {
+        Cow::Owned(text.replace(char::is_control, " "))
+    } else {
+        Cow::Borrowed(text)
+    }
 }
 fn prompt(label: &str, secret: bool) -> Result<String> {
     let stdin = io::stdin();
@@ -158,22 +166,37 @@ struct ProcessMemory {
     name: String,
 }
 
-fn visit_pids(procfs: &Path, mut visit: impl FnMut(u32, &Path)) -> Result<()> {
+fn visit_pids(procfs: &Path, mut visit: impl FnMut(u32, &fs::DirEntry)) -> Result<()> {
     for entry in fs::read_dir(procfs)?.flatten() {
         if let Some(pid) = entry.file_name().to_str().and_then(|s| s.parse().ok()) {
-            visit(pid, &entry.path());
+            visit(pid, &entry);
         }
     }
     Ok(())
+}
+
+// procfs 的檔案長度無法預告資料量，循序讀到 EOF 即可。
+fn read_proc_text<'a>(path: &Path, data: &'a mut Vec<u8>) -> io::Result<Cow<'a, str>> {
+    let mut file = fs::File::open(path)?;
+    let mut chunk = [0u8; 2048];
+    data.clear();
+    loop {
+        match file.read(&mut chunk) {
+            Ok(0) => return Ok(String::from_utf8_lossy(data)),
+            Ok(n) => data.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 fn memory_leaders(procfs: &Path) -> Result<Vec<ProcessMemory>> {
     let page_bytes = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
     let mut candidates = Vec::new();
     let mut buf = [0u8; 256];
-    visit_pids(procfs, |pid, dir| {
+    visit_pids(procfs, |pid, entry| {
         // statm 的第二欄與 VmRSS 使用相同的常駐頁計數。缺少提示時直接查 status。
-        let hint = fs::File::open(dir.join("statm"))
+        let hint = fs::File::open(entry.path().join("statm"))
             .ok()
             .and_then(|mut f| f.read(&mut buf).ok())
             .and_then(|n| std::str::from_utf8(&buf[..n]).ok())
@@ -197,14 +220,10 @@ fn memory_leaders(procfs: &Path) -> Result<Vec<ProcessMemory>> {
         {
             break;
         }
-        let Ok(mut status) = fs::File::open(procfs.join(pid.to_string()).join("status")) else {
+        let Ok(text) = read_proc_text(&procfs.join(pid.to_string()).join("status"), &mut data)
+        else {
             continue;
         };
-        data.clear();
-        if status.read_to_end(&mut data).is_err() {
-            continue;
-        }
-        let text = String::from_utf8_lossy(&data);
         let mut name = None;
         let mut rss = None;
         for line in text.lines() {
@@ -232,7 +251,7 @@ fn memory_leaders(procfs: &Path) -> Result<Vec<ProcessMemory>> {
                 ProcessMemory {
                     pid,
                     rss_kib,
-                    name: clean(name),
+                    name: clean(name).into_owned(),
                 },
             );
             top.truncate(10);
@@ -260,15 +279,10 @@ fn process_ticks(stat: &str) -> Option<(&str, u64, u64)> {
 
 fn visit_cpu_times(procfs: &Path, mut visit: impl FnMut(u32, &str, u64, u64)) -> Result<()> {
     let mut data = Vec::new();
-    visit_pids(procfs, |pid, dir| {
-        data.clear();
-        if fs::File::open(dir.join("stat"))
-            .and_then(|mut f| f.read_to_end(&mut data))
-            .is_err()
+    visit_pids(procfs, |pid, entry| {
+        if let Ok(text) = read_proc_text(&entry.path().join("stat"), &mut data)
+            && let Some((name, start, ticks)) = process_ticks(&text)
         {
-            return;
-        }
-        if let Some((name, start, ticks)) = process_ticks(&String::from_utf8_lossy(&data)) {
             visit(pid, name, start, ticks);
         }
     })
@@ -305,7 +319,7 @@ fn cpu_leaders(procfs: &Path, between_samples: impl FnOnce()) -> Result<Vec<Proc
                 ProcessCpu {
                     pid,
                     cpu_percent,
-                    name: clean(name),
+                    name: clean(name).into_owned(),
                 },
             );
             top.truncate(10);
@@ -338,7 +352,7 @@ fn power_supplies(root: &Path) -> Result<Vec<PowerSupply>> {
         let read = |name| {
             fs::read_to_string(entry.path().join(name))
                 .ok()
-                .map(|s| clean(s.trim()))
+                .map(|s| clean(s.trim()).into_owned())
                 .filter(|s| !s.is_empty())
         };
         let flag = |name| match read(name).as_deref() {
@@ -348,7 +362,7 @@ fn power_supplies(root: &Path) -> Result<Vec<PowerSupply>> {
         };
         let Some(kind) = read("type") else { continue };
         supplies.push(PowerSupply {
-            name: clean(&entry.file_name().to_string_lossy()),
+            name: clean(&entry.file_name().to_string_lossy()).into_owned(),
             kind,
             capacity_percent: read("capacity")
                 .and_then(|s| s.parse().ok())
@@ -366,6 +380,14 @@ fn power_supplies(root: &Path) -> Result<Vec<PowerSupply>> {
 fn main_result() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let op = args.first().map(String::as_str).unwrap_or("read");
+    if op == "process" {
+        let json = args.get(2).is_some_and(|s| s == "--json");
+        ensure!(
+            args.len() == 2 + usize::from(json),
+            "用法：agenticos-monitor process PID [--json]"
+        );
+        return activity::print_process(&args[1], json);
+    }
     if op == "net-counters" {
         let json = args.get(1).is_some_and(|s| s == "--json");
         ensure!(
@@ -510,7 +532,7 @@ fn main_result() -> Result<()> {
         "read" | "watch" | "inventory" => {}
         "--help" | "-h" => {
             println!(
-                "agenticos-monitor net-counters [--json]\nagenticos-monitor pressure\nagenticos-monitor power [--json]\nagenticos-monitor processes [--cpu] [--json]\nagenticos-monitor hardware [--json|--ui|--ui-events]\nagenticos-monitor read|watch [local|NAME] [--json|--ui-events]\nagenticos-monitor read|watch local --processes|--disks|--network --ui-events\nagenticos-monitor inventory NAME [--json|--ui-events]\nagenticos-monitor watch NAME --inventory [--json|--ui-events]\nagenticos-monitor list\nagenticos-monitor add redfish NAME HTTPS_ORIGIN USER [--ca PEM]\nagenticos-monitor add ipmi NAME HOST[:PORT] USER [--cipher 17|3]\nagenticos-monitor remove NAME"
+                "agenticos-monitor net-counters [--json]\nagenticos-monitor pressure\nagenticos-monitor power [--json]\nagenticos-monitor process PID [--json]\nagenticos-monitor processes [--cpu] [--json]\nagenticos-monitor hardware [--json|--ui|--ui-events]\nagenticos-monitor read|watch [local|NAME] [--json|--ui-events]\nagenticos-monitor read|watch local --processes|--disks|--network --ui-events\nagenticos-monitor inventory NAME [--json|--ui-events]\nagenticos-monitor watch NAME --inventory [--json|--ui-events]\nagenticos-monitor list\nagenticos-monitor add redfish NAME HTTPS_ORIGIN USER [--ca PEM]\nagenticos-monitor add ipmi NAME HOST[:PORT] USER [--cipher 17|3]\nagenticos-monitor remove NAME"
             );
             return Ok(());
         }
@@ -610,6 +632,27 @@ fn main() {
 #[cfg(test)]
 mod process_tests {
     use super::*;
+    #[test]
+    fn proc_text_reads_to_eof_and_reuses_buffer() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("status");
+        let mut source = vec![b'x'; 5000];
+        source.extend_from_slice(b"\xff\n");
+        fs::write(&path, &source)?;
+        let mut buf = Vec::new();
+        assert_eq!(
+            read_proc_text(&path, &mut buf)?,
+            String::from_utf8_lossy(&source)
+        );
+        fs::write(&path, b"ok")?;
+        assert_eq!(read_proc_text(&path, &mut buf)?, "ok");
+        assert!(matches!(clean("短名稱"), Cow::Borrowed(_)));
+        assert_eq!(
+            clean(&format!("{}\t尾", "名".repeat(499))),
+            format!("{} ", "名".repeat(499))
+        );
+        Ok(())
+    }
     #[test]
     fn cpu_fields_follow_entire_command_name() {
         let stat = "102 (a ) worker\n(1)) R 1 2 3 4 5 6 7 8 9 10 17 23 80 90 0 0 0 0 431 8192 2\n";

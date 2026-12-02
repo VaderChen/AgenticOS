@@ -36,18 +36,55 @@ void process_view_begin(void) {
   incoming.count = 0;
   incomplete = false;
 }
+
+static bool decimal(const char **cursor, char delimiter, uint64_t limit, uint64_t *out) {
+  const char *s = *cursor;
+  if (*s < '0' || *s > '9') return false;
+  uint64_t value = 0;
+  do {
+    unsigned digit = (unsigned)(*s++ - '0');
+    if (value > limit / 10 || (value == limit / 10 && digit > limit % 10)) return false;
+    value = value * 10 + digit;
+  } while (*s >= '0' && *s <= '9');
+  if (*s != delimiter) return false;
+  *out = value;
+  *cursor = s + (delimiter != '\0');
+  return true;
+}
+
+static bool unsigned_field(const char **s, char delimiter, unsigned *out) {
+  uint64_t value;
+  if (!decimal(s, delimiter, UINT_MAX, &value)) return false;
+  *out = (unsigned)value;
+  return true;
+}
+
+static bool signed_field(const char **s, int *out) {
+  bool negative = **s == '-';
+  if (negative || **s == '+') ++*s;
+  uint64_t value;
+  if (!decimal(s, '\t', (uint64_t)INT_MAX + negative, &value)) return false;
+  *out = negative ? (int)-(int64_t)value : (int)value;
+  return true;
+}
+
 bool process_view_append(char *record) {
   struct Process p = {.cpu = -1};
-  int pos = 0;
+  if ((record[0] != 'P' && record[0] != 'U') || record[1] != '\t') return true;
+  const char *s = record + 2;
   if (record[0] == 'U') {
-    if (sscanf(record, "U\t%u%n", &p.pid, &pos) != 1 || record[pos]) return true;
+    if (!unsigned_field(&s, '\0', &p.pid)) return true;
   } else {
-    int fields = sscanf(record,
-      "P\t%u\t%" SCNu64 "\t%u\t%c\t%u\t%d\t%d\t%" SCNu64 "\t%" SCNu64 "\t%" SCNu64 "%n",
-      &p.pid, &p.start, &p.parent, &p.state, &p.threads, &p.nice, &p.cpu,
-      &p.rss, &p.virt, &p.seconds, &pos);
-    if (fields != 10 || record[pos] != '\t') return true;
-    snprintf(p.name, sizeof p.name, "%s", record + pos + 1);
+    if (!unsigned_field(&s, '\t', &p.pid) || !decimal(&s, '\t', UINT64_MAX, &p.start) ||
+        !unsigned_field(&s, '\t', &p.parent) || !*s || s[1] != '\t') return true;
+    p.state = *s;
+    s += 2;
+    if (!unsigned_field(&s, '\t', &p.threads) || !signed_field(&s, &p.nice) ||
+        !signed_field(&s, &p.cpu) || !decimal(&s, '\t', UINT64_MAX, &p.rss) ||
+        !decimal(&s, '\t', UINT64_MAX, &p.virt) || !decimal(&s, '\t', UINT64_MAX, &p.seconds)) return true;
+    size_t length = strlen(s);
+    if (length >= sizeof p.name) length = sizeof p.name - 1;
+    memcpy(p.name, s, length);
   }
   if (incomplete) return false;
   if (incoming.count == incoming.capacity) {
