@@ -255,7 +255,9 @@ TB-X705F 實機的一次查詢列出 621 個核心裝置節點，其中 345 個�
 
 Agent 根據目前與近期提問選出相關工具。需要其他能力時，可以呼叫 `find_tools` 搜尋完整目錄，取得名稱與參數，搜尋結果會保留到該次任務結束。例如「列出網路介面」、「找出這段文字含錯誤的行」或「請問新竹天氣如何」都能直接透過對話操作。
 
-工具庫依裝置上實際存在的執行檔提供 `curl`、`ip`、`ss`、`grep`、`head`、`tail`、`wc`、`sort`、`uniq` 與 `sha256sum`。Agent 的 `curl` 使用 HTTPS GET 讀取公開端點，每次最多 32 KiB。文字工具讀取傳入的文字，可接續處理前一個工具的輸出。Agent 內建的 `cut` 能以定位字元分隔資料，傳入欄位 `2,4-` 即可取出第二欄與第四欄以後的資料。各列長度不同時只輸出該列實際存在的欄位，並保留選中的空欄位。Linux 有提供核心模組資訊時，可查詢「已載入的核心模組」，由 `lsmod` 列出模組名稱、大小和使用次數。`get_weather` 透過 Open-Meteo 查找城市並取得當地時間的氣溫、風速、濕度和七日預報。[Open-Meteo 預報資料說明](https://open-meteo.com/en/docs)
+要確認 Wi-Fi 或有線網路使用哪個閘道，可問 Agent「IPv4 的預設閘道是什麼？」。`ip_route` 可從所有路由表篩出預設閘道，也可列出其他目的地。`ip_rule` 可查路由規則的優先順序，`ip_neigh` 可查核心已記錄的 IPv4 ARP 或 IPv6 鄰居。三項工具均可選 IPv4 或 IPv6。
+
+Agent 在服務內直接執行 `head`、`tail` 與 `sha256sum`，保留原始換行和 UTF-8 位元組。工具庫另依裝置上的執行檔提供 `curl`、`ip`、`ss`、`grep`、`wc`、`sort` 和 `uniq`。Agent 的 `curl` 使用 HTTPS GET 讀取公開端點，每次最多 32 KiB。文字工具讀取傳入的文字，可接續處理前一個工具的輸出。Agent 內建的 `cut` 能以定位字元分隔資料，傳入欄位 `2,4-` 即可取出第二欄與第四欄以後的資料。各列長度不同時只輸出該列實際存在的欄位，並保留選中的空欄位。Linux 有提供核心模組資訊時，可查詢「已載入的核心模組」，由 `lsmod` 列出模組名稱、大小和使用次數。`get_weather` 透過 Open-Meteo 查找城市並取得當地時間的氣溫、風速、濕度和七日預報。[Open-Meteo 預報資料說明](https://open-meteo.com/en/docs)
 
 按 **F9**，輸入 `help` 可查看目前開機核心提供的指令。主控台在客體內直接執行；使用 Agent 時，同一份工具表會註冊成 Responses 的 `system` 命名空間。每次工具呼叫都有獨立序號，核心回傳實際輸出或錯誤，再交給模型。Agent 可這樣使用：「請查看 CPU 和可用記憶體，把結果寫到 /report，再打開給我看。」
 
@@ -341,7 +343,7 @@ ARM64 與 x64 各提供一個標準 UEFI 安裝 ISO。安裝精靈會詢問是�
 
 桌面從發行站台取得簽章版本索引，比對目前架構、板型、核心與已安裝的套件。有更新時會顯示系統更新視窗，列出元件與下載量。選「稍後」可延後，確認後才開始下載並驗證簽章。視窗分別顯示下載與安裝進度，完成後由使用者決定重開機時間。[正式版本索引](https://backup.mars-cloud.com/apps/agenticos/versions.json) · [下載安裝 ISO](https://github.com/VaderChen/AgenticOS/releases/latest)
 
-開始一次發行前執行 `node scripts/release-version.cjs --stamp`。共用的 `VERSION` 記錄台北時間的 `0.YY.MMDD build HHmm`，兩個架構使用同一分鐘的版號。下載目錄與 Git 標籤使用 `0.YY.MMDD-build.HHmm`，桌面 APK 使用 `0.YY.MMDD.HHmm-r0`，獨立元件保留自己的版本。
+開始一次發行前執行 `node scripts/release-version.cjs --stamp`。共用的 `VERSION` 記錄台北時間的 `0.YY.MMDD build HHmm`，兩個架構使用同一分鐘的版號。僅更新已安裝的套件時，可以沿用標準 ISO。版本索引的 `installers[].media_version` 記錄開機媒體的建置版號，透過網路安裝時會取得目前發行的套件。下載目錄與 Git 標籤使用 `0.YY.MMDD-build.HHmm`，桌面 APK 使用 `0.YY.MMDD.HHmm-r0`，獨立元件保留自己的版本。
 
 維護者先準備兩個架構的桌面與元件成品，將 RSA 簽章私鑰以 `package.rsa` 存在 `AGENTICOS_PACKAGE_KEYS` 指定的目錄。發行修改過的元件前，需提高該元件的版本或 `-rN` 修訂號。封裝器會拒絕覆寫內容不同的既有版號。[套件版本表](linux/installer/versions.tsv)
 

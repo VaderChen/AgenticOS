@@ -1,6 +1,7 @@
 use super::Tool;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     net::{IpAddr, ToSocketAddrs},
@@ -10,12 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const COMMANDS: &[(&str, &str, &[&str])] = &[
-    (
-        "curl",
-        "Fetch a public HTTPS URL with GET. Return the HTTP status and up to 32 KiB of text. Use this to read a public API or page.",
-        &["url"],
-    ),
+const BUILTINS: &[(&str, &str, &[&str])] = &[
     (
         "head",
         "Return the first 1 to 200 lines of input text.",
@@ -27,14 +23,26 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &["text", "lines"],
     ),
     (
-        "grep",
-        "Return input lines containing a literal pattern.",
-        &["text", "pattern"],
-    ),
-    (
         "cut",
         "Extract fields from delimited text. Pass one ASCII delimiter (e.g. a tab) and a 1-based field list such as 2,4-6. The largest field number is 32769. Delimiters are literal, including inside quotes.",
         &["text", "delimiter", "fields"],
+    ),
+    (
+        "sha256sum",
+        "Calculate the SHA-256 checksum of the exact UTF-8 input.",
+        &["text"],
+    ),
+];
+const COMMANDS: &[(&str, &str, &[&str])] = &[
+    (
+        "curl",
+        "Fetch a public HTTPS URL with GET. Return the HTTP status and up to 32 KiB of text. Use this to read a public API or page.",
+        &["url"],
+    ),
+    (
+        "grep",
+        "Return input lines containing a literal pattern.",
+        &["text", "pattern"],
     ),
     (
         "wc",
@@ -129,14 +137,24 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &["text"],
     ),
     (
-        "sha256sum",
-        "Calculate the SHA-256 checksum of the exact UTF-8 input.",
-        &["text"],
-    ),
-    (
         "ip",
         "Show this Linux host's local network interface addresses (ip -brief address).",
         &[],
+    ),
+    (
+        "ip_route",
+        "Read this Linux host's routing tables for one address family. Use scope default to list only default gateways and their interfaces, or all to include other destinations.",
+        &["family", "scope"],
+    ),
+    (
+        "ip_rule",
+        "List this Linux host's policy routing rules in priority order for one address family.",
+        &["family"],
+    ),
+    (
+        "ip_neigh",
+        "Read this Linux host's existing IPv4 ARP or IPv6 neighbor cache, including link-layer addresses and reachability states. The cache can be empty.",
+        &["family"],
     ),
     (
         "ss",
@@ -144,7 +162,7 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &[],
     ),
 ];
-fn executable(name: &str) -> Option<PathBuf> {
+fn program(name: &str) -> Option<&str> {
     if name == "lspci" && !std::path::Path::new("/sys/bus/pci/devices").is_dir() {
         return None;
     }
@@ -156,7 +174,8 @@ fn executable(name: &str) -> Option<PathBuf> {
     if !cfg!(target_os = "linux") && matches!(name, "vmstat" | "iostat" | "mpstat") {
         return None;
     }
-    let name = match name {
+    Some(match name {
+        "ip_route" | "ip_rule" | "ip_neigh" => return cfg!(target_os = "linux").then_some("ip"),
         "list_block_devices" => "lsblk",
         "filesystem_usage" => "df",
         "system_load" => "uptime",
@@ -167,7 +186,9 @@ fn executable(name: &str) -> Option<PathBuf> {
             "agenticos-monitor"
         }
         name => name,
-    };
+    })
+}
+fn executable(name: &str) -> Option<PathBuf> {
     ["/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
         .iter()
         .map(|dir| PathBuf::from(dir).join(name))
@@ -177,10 +198,26 @@ fn executable(name: &str) -> Option<PathBuf> {
         })
 }
 pub(super) fn tools() -> Vec<Tool> {
-    COMMANDS
+    let mut available = BTreeMap::new();
+    BUILTINS
         .iter()
-        .filter(|(n, _, _)| *n == "cut" || executable(n).is_some())
-        .map(|(n, d, p)| Tool::new("cli", n, d, p))
+        .chain(COMMANDS.iter().filter(|(n, _, _)| {
+            program(n).is_some_and(|p| {
+                *available
+                    .entry(p)
+                    .or_insert_with(|| executable(p).is_some())
+            })
+        }))
+        .map(|(n, d, p)| {
+            let mut tool = Tool::new("cli", n, d, p);
+            if let Some(family) = tool.params.get_mut("family") {
+                *family = vec!["ipv4".into(), "ipv6".into()];
+            }
+            if let Some(scope) = tool.params.get_mut("scope") {
+                *scope = vec!["default".into(), "all".into()];
+            }
+            tool
+        })
         .collect()
 }
 fn public(ip: IpAddr) -> bool {
@@ -330,27 +367,77 @@ pub(super) fn run(
 ) -> Result<Value> {
     let input = args.get("text").map_or("", String::as_str);
     ensure!(input.len() <= MAX_TEXT_BYTES, "輸入文字超過 32 KiB");
-    if name == "cut" {
-        ensure!(until.is_none_or(|t| Instant::now() < t), "工具執行逾時");
-        let out = cut_text(input, &args["delimiter"], &args["fields"])?;
-        return Ok(json!({"stdout":out,"exit_code":0}));
+    ensure!(until.is_none_or(|t| Instant::now() < t), "工具執行逾時");
+    match name {
+        "head" | "tail" => {
+            let lines = args["lines"].parse::<usize>()?;
+            ensure!((1..=200).contains(&lines), "行數須介於 1 到 200");
+            let out = if name == "head" {
+                let end = input
+                    .match_indices('\n')
+                    .nth(lines - 1)
+                    .map_or(input.len(), |(i, _)| i + 1);
+                &input[..end]
+            } else {
+                let records = input.strip_suffix('\n').unwrap_or(input);
+                let start = records
+                    .rmatch_indices('\n')
+                    .nth(lines - 1)
+                    .map_or(0, |(i, _)| i + 1);
+                &input[start..]
+            };
+            return Ok(json!({"stdout":out,"exit_code":0}));
+        }
+        "sha256sum" => {
+            let out = format!("{:x}  -\n", Sha256::digest(input.as_bytes()));
+            return Ok(json!({"stdout":out,"exit_code":0}));
+        }
+        "cut" => {
+            let out = cut_text(input, &args["delimiter"], &args["fields"])?;
+            return Ok(json!({"stdout":out,"exit_code":0}));
+        }
+        _ => {}
     }
-    let mut cmd = Command::new(executable(name).context("裝置上找不到指令")?);
+    let mut cmd = Command::new(
+        program(name)
+            .and_then(executable)
+            .context("裝置上找不到指令")?,
+    );
     cmd.env_clear()
         .env("PATH", "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
         .env("LC_ALL", "C");
     match name {
         "curl" => configure_curl(&mut cmd, &args["url"])?,
-        "head" | "tail" => {
-            let count = args["lines"].parse::<u16>()?;
-            ensure!((1..=200).contains(&count), "行數須介於 1 到 200");
-            cmd.args(["-n", &count.to_string()]);
-        }
         "grep" => {
             cmd.args(["-F", "-e", &args["pattern"]]);
         }
         "ip" => {
             cmd.args(["-brief", "address"]);
+        }
+        "ip_route" | "ip_rule" | "ip_neigh" => {
+            cmd.arg(match args["family"].as_str() {
+                "ipv4" => "-4",
+                "ipv6" => "-6",
+                _ => anyhow::bail!("請指定 ipv4 或 ipv6"),
+            });
+            match name {
+                "ip_route" => {
+                    cmd.args(["route", "show", "table", "all"]);
+                    match args["scope"].as_str() {
+                        "default" => {
+                            cmd.arg("default");
+                        }
+                        "all" => {}
+                        _ => anyhow::bail!("請指定 default 或 all"),
+                    }
+                }
+                "ip_rule" => {
+                    cmd.args(["rule", "show"]);
+                }
+                _ => {
+                    cmd.args(["neigh", "show"]);
+                }
+            }
         }
         "ss" => {
             cmd.arg("-s");
@@ -400,7 +487,7 @@ pub(super) fn run(
         "mpstat" => {
             cmd.args(["-P", "ALL", "1", "1"]);
         }
-        "wc" | "sort" | "uniq" | "sha256sum" => {}
+        "wc" | "sort" | "uniq" => {}
         _ => anyhow::bail!("未知的 CLI 工具"),
     }
     let deadline = Instant::now() + Duration::from_secs(12);
@@ -427,6 +514,46 @@ pub(super) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn line_selection_preserves_bytes_and_record_boundaries() -> Result<()> {
+        for (text, lines, head, tail) in [
+            ("", "1", "", ""),
+            ("\n\n", "1", "\n", "\n"),
+            ("a\r\n\n", "1", "a\r\n", "\n"),
+            ("甲\r\n\0乙\n丙", "2", "甲\r\n\0乙\n", "\0乙\n丙"),
+            ("甲\r", "200", "甲\r", "甲\r"),
+        ] {
+            let args =
+                BTreeMap::from([("lines".into(), lines.into()), ("text".into(), text.into())]);
+            for (name, expected) in [("head", head), ("tail", tail)] {
+                assert_eq!(
+                    run(name, &args, None)?,
+                    json!({"stdout":expected,"exit_code":0})
+                );
+            }
+        }
+        for name in ["head", "tail", "sha256sum"] {
+            let mut args = BTreeMap::from([
+                ("text".into(), "a".repeat(MAX_TEXT_BYTES)),
+                ("lines".into(), "1".into()),
+            ]);
+            assert!(run(name, &args, None).is_ok());
+            assert!(run(name, &args, Some(Instant::now())).is_err());
+            args.get_mut("text").unwrap().push('b');
+            assert!(run(name, &args, None).is_err());
+        }
+        for n in ["0", "201", "-1", "x"] {
+            let args = BTreeMap::from([("lines".into(), n.into()), ("text".into(), "".into())]);
+            assert!(run("head", &args, None).is_err());
+            assert!(run("tail", &args, None).is_err());
+        }
+        let args = BTreeMap::from([("text".into(), "abc".into())]);
+        assert_eq!(
+            run("sha256sum", &args, None)?["stdout"],
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  -\n"
+        );
+        Ok(())
+    }
     #[test]
     fn field_ranges_are_portable_and_bounded() {
         for valid in ["1", "32769", "1,3-5", "-2", "4-", "3,1", "2,2"] {

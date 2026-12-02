@@ -57,7 +57,12 @@ impl Model for Discovery<'_> {
             _ => {
                 let output: Value =
                     serde_json::from_str(h.last().unwrap()["output"].as_str().unwrap())?;
-                assert!(output["stdout"].as_str().unwrap().contains(self.expected));
+                let stdout = output["stdout"].as_str().unwrap();
+                if self.expected.is_empty() {
+                    assert!(stdout.is_empty());
+                } else {
+                    assert!(stdout.contains(self.expected));
+                }
                 return Ok(Round {
                     text: "完成".into(),
                     items: vec![],
@@ -161,6 +166,70 @@ fn discover_delimited_fields() -> Result<()> {
 #[ignore = "需要提供模組清單的 Linux 核心及 lsmod"]
 fn discover_kernel_modules() -> Result<()> {
     discover("列出已載入的核心模組", "lsmod", json!({}), "Module")
+}
+
+#[test]
+fn discover_log_slices_and_checksum() -> Result<()> {
+    discover(
+        "前幾行",
+        "head",
+        json!({"text":"中\r\n後","lines":"1"}),
+        "中\r\n",
+    )?;
+    discover(
+        "最後幾行",
+        "tail",
+        json!({"text":"前\n尾","lines":"1"}),
+        "尾",
+    )?;
+    discover(
+        "校驗碼",
+        "sha256sum",
+        json!({"text":""}),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  -\n",
+    )
+}
+
+#[test]
+#[ignore = "需要 Linux 與已安裝的 iproute2"]
+fn discover_routing_and_neighbor_tables() -> Result<()> {
+    for (query, name, args, scope) in [
+        (
+            "預設閘道",
+            "ip_route",
+            &["route", "show", "table", "all", "default"][..],
+            Some("default"),
+        ),
+        (
+            "路由表",
+            "ip_route",
+            &["route", "show", "table", "all"][..],
+            Some("all"),
+        ),
+        ("路由規則", "ip_rule", &["rule", "show"][..], None),
+        ("鄰居快取", "ip_neigh", &["neigh", "show"][..], None),
+    ] {
+        for (flag, family) in [("-4", "ipv4"), ("-6", "ipv6")] {
+            let reference = std::process::Command::new("ip")
+                .arg(flag)
+                .args(args)
+                .output()?;
+            ensure!(reference.status.success(), "無法讀取路由資料");
+            let result = String::from_utf8(reference.stdout)?;
+            let mut params = json!({"family":family});
+            if let Some(scope) = scope {
+                params["scope"] = json!(scope);
+            }
+            // 路由有效期限與鄰居狀態可在兩次查詢間改變，比對第一筆的目的地或規則優先序。
+            discover(
+                query,
+                name,
+                params,
+                result.split_whitespace().next().unwrap_or(""),
+            )?;
+        }
+    }
+    Ok(())
 }
 
 #[test]

@@ -79,7 +79,14 @@ async function run() {
                 'alpine:3.24.4','sh','-ec','cd /repo; apk verify *.apk >/dev/null; apk mkndx --sign-key /sign/package.rsa -o Packages.adb *.apk; apk verify Packages.adb'],{stdio:'inherit'});
             release.repositories[arch]=await add(path.join(work,dir,'Packages.adb'),dir);
             const iso='AgenticOS-'+flavor+'-standard.iso';
-            release.installers.push({arch,edition:'standard',...await add(path.join('dist',iso),'installer/'+flavor+'/standard')});
+            const artifact=await add(path.join('dist',iso),'installer/'+flavor+'/standard');
+            // 套件更新可以沿用已驗章的開機媒體。以內容而非檔名判斷，連續沿用時保留原始建置版號。
+            let media_version=version;
+            for(const prior of previousCatalog.releases){
+                const same=prior.installers.find(i=>i.arch===arch && i.edition==='standard' && i.size===artifact.size && i.sha256===artifact.sha256);
+                if(same){media_version=same.media_version??prior.version;break;}
+            }
+            release.installers.push({arch,edition:'standard',media_version,...artifact});
         }
         const catalog={schema_version:1,latest:version,releases:[...previousCatalog.releases,release]};
         const json=path.join(work,'versions.json'),sig=json+'.sig';
