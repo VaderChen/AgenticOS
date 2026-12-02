@@ -1,10 +1,27 @@
 #define _POSIX_C_SOURCE 200809L
 #define AGENTICOS_LINUX
+#define CATALOG_DATA
 #include "../linux/installer/provider-view.c"
 #undef NDEBUG
 #include <assert.h>
 
 static unsigned closed;
+static unsigned locale;
+static int title_x, title_y, title_width, rule_end, rules;
+const char *tr(unsigned id) { return catalog[locale][id]; }
+int text_width(const char *s) { return (int)strlen(s) * 8; }
+void label(int x, int y, const char *s, uint32_t color, int scale, int right) {
+  assert(color == DIM && scale == 1 && right > x);
+  title_x = x;
+  title_y = y;
+  title_width = text_width(s);
+}
+void rect(int x, int y, int w, int h, uint32_t color) {
+  assert(x == title_x + title_width + 10 && y == title_y + 8);
+  assert(h == 1 && w > 0 && color == LINE);
+  rule_end = x + w;
+  ++rules;
+}
 void desktop_invalidate(void) {}
 void window_close(enum WinId id) {
   assert(id == WIN_PROVIDER);
@@ -18,6 +35,17 @@ void send_frame(char type, const char *s) {
 }
 int main(void) {
   const int w = 556, h = 360;
+  for (locale = 0; locale < UI_LANGUAGE_COUNT; ++locale) {
+    rules = 0;
+    group_title(OPENAI, w, T_provider_online);
+    assert(rules == 1 && rule_end == w - 22);
+    int gap = choice_y(OPENAI) - title_y;
+    group_title(LOCAL_LLM, w, T_provider_local);
+    assert(rules == 2 && rule_end == w - 22 && choice_y(LOCAL_LLM) - title_y == gap);
+    assert(!strcmp(kind_label(LOCAL_LLM), tr(T_provider_local_llm)));
+    assert(*kind_label(LOCAL_LLM));
+  }
+  locale = 0;
   for (int install = 0; install < 2; ++install) {
     provider_close();
     live = install;

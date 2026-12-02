@@ -17,7 +17,7 @@ enum Page { CHOOSE, CREDENTIALS, MODEL, UNAVAILABLE };
 enum ProviderKind { OPENAI, CLAUDE, CUSTOM, LOCAL_LLM, KIND_COUNT };
 enum Field { NO_FIELD, BASE, SECRET, MANUAL };
 enum Operation { IDLE, STATUS, LIST, SAVE };
-enum { ROWS = 4, TOP = 68, PITCH = 38 };
+enum { ROWS = 4, TOP = 68, PITCH = 38, GROUP_TITLE_HEIGHT = 21 };
 static enum Page page;
 static enum Field field;
 static enum Operation op;
@@ -248,24 +248,25 @@ static const char *kind_label(int i) {
   case CUSTOM:
     return tr(T_provider_custom);
   case LOCAL_LLM:
-    return "Local LLM";
+    return tr(T_provider_local_llm);
   default:
     return "";
   }
 }
 static int choice_y(int i) {
-  return TOP + 21 + i * PITCH + (i >= LOCAL_LLM ? 27 : 0);
+  return TOP + GROUP_TITLE_HEIGHT + i * PITCH + (i >= LOCAL_LLM ? 27 : 0);
 }
 static void choose(int i) {
   kind = choice_focus = i;
   page = kinds[i] ? CREDENTIALS : UNAVAILABLE;
   error = 0;
 }
-static void group_title(int y, int w, unsigned title, bool divider) {
+static void group_title(int first_choice, int w, unsigned title) {
+  int y = choice_y(first_choice) - GROUP_TITLE_HEIGHT;
   const char *text = tr(title);
   label(22, y, text, DIM, 1, w - 22);
   int x = 32 + text_width(text);
-  if (divider && x < w - 22)
+  if (x < w - 22)
     rect(x, y + 8, w - 22 - x, 1, LINE);
 }
 static void entry(int x, int y, int w, const char *title, const char *value,
@@ -310,8 +311,8 @@ void provider_draw(int w, int h) {
   if (page == CHOOSE) {
     label(22, 20, tr(T_provider_choose), INK, 1, w - 25);
     label(22, 42, *current ? current : tr(T_provider_unset), DIM, 1, w - 30);
-    group_title(TOP, w, T_provider_online, false);
-    group_title(choice_y(LOCAL_LLM) - 23, w, T_provider_local, true);
+    group_title(OPENAI, w, T_provider_online);
+    group_title(LOCAL_LLM, w, T_provider_local);
     for (int i = 0; i < KIND_COUNT; i++) {
       int y = choice_y(i);
       control_row(20, y, w - 40, PITCH - 3, i == choice_focus);

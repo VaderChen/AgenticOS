@@ -339,7 +339,7 @@ ARM64 與 x64 各提供一個標準 UEFI 安裝 ISO。安裝精靈會詢問是�
 
 自製套件庫位於 `dist/InstallerSource/repository/{aarch64,x86_64}`。QEMU 可將 `dist/InstallerSource` 以唯讀 9p 分享，掛載標籤為 `agenticos-packages`。VirtualBox 可掛載另一片卷標為 `AOSPACKAGES` 的資料光碟，其根目錄須含 `repository/`。安裝 ISO 內建驗證公鑰。
 
-安裝精靈只在 AI 供應商選擇頁顯示「稍後設定」。進入供應商後，可按「上一步」返回。桌面的「系統設定 → 連線 → AI 供應商」可選 OpenAI、Claude 或自訂 HTTPS Responses API，輸入金鑰後再選預設模型。「本地」分類中的 Local LLM 目前顯示「尚未支援」。自訂服務未提供模型清單時可手動輸入模型識別碼。按「儲存」才會套用，右上角的人像圖示與設定中的「系統帳號」均顯示「尚未支援」。
+安裝精靈只在 AI 供應商選擇頁顯示「稍後設定」。進入供應商後，可按「上一步」返回。桌面的「系統設定 → 連線 → AI 供應商」可選 OpenAI、Claude 或自訂 HTTPS Responses API，輸入金鑰後再選預設模型。「線上」與「本地」分類共用標題分隔線。本地大型語言模型（LLM）目前顯示「尚未支援」。自訂服務未提供模型清單時可手動輸入模型識別碼。按「儲存」才會套用，右上角的人像圖示與設定中的「系統帳號」均顯示「尚未支援」。
 
 桌面從發行站台取得簽章版本索引，比對目前架構、板型、核心與已安裝的套件。有更新時會顯示系統更新視窗，列出元件與下載量。選「稍後」可延後，確認後才開始下載並驗證簽章。視窗分別顯示下載與安裝進度，完成後由使用者決定重開機時間。[正式版本索引](https://backup.mars-cloud.com/apps/agenticos/versions.json) · [下載安裝 ISO](https://github.com/VaderChen/AgenticOS/releases/latest)
 

@@ -368,3 +368,4 @@ ota_interrupted	The previous update stopped. Check for updates again.	上次更�
 not_supported_yet	Not yet supported	尚未支援	未対応	아직 지원되지 않음
 provider_online	Online	線上	オンライン	온라인
 provider_local	Local	本地	ローカル	로컬
+provider_local_llm	Local LLM	本地大型語言模型（LLM）	ローカル大規模言語モデル（LLM）	로컬 대규모 언어 모델(LLM)
