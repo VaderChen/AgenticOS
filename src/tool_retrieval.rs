@@ -41,6 +41,9 @@ fn aliases(name: &str) -> &'static str {
         "free" => "ram memory 記憶體 可用記憶體",
         "list_block_devices" => "lsblk block devices 分割區 區塊裝置 實體磁碟",
         "filesystem_usage" => "掛載容量 剩餘磁碟空間 檔案系統用量 disk usage capacity",
+        "filesystem_inodes" => {
+            "inode inodes 索引節點 可用索引節點 索引節點用量 檔案節點 磁碟有空間卻無法建立檔案"
+        }
         "system_load" => "平均負載 系統負載 load averages uptime",
         "power_status" => "電池電量 充電狀態 外部供電 電源 充電器 battery charger AC power supply",
         "df" | "lsblk" => "disk storage 磁碟 容量 空間 儲存",

@@ -1,4 +1,5 @@
 # 套件名稱、上游版本與發行修訂
+fonts	0.1.0-r1
 desktop	@build
 network	0.1.0-r2
 voice	0.1.0-r1

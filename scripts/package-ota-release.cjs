@@ -56,7 +56,7 @@ async function run() {
             for(const [component,pinned] of versions){
                 const v=pinned==='@build'?apk:pinned;
                 const name='agenticos-'+component;
-                const kind=component==='desktop'?'ui':component==='network'?'tools':'optional';
+                const kind=['desktop','fonts'].includes(component)?'ui':component==='network'?'tools':'optional';
                 const input=path.join('dist/InstallerSource',dir,name+'-'+v+'.apk');
                 pkgs.push({kind,name,version:v,...await add(input,dir)});
             }

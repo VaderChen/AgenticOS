@@ -162,6 +162,23 @@ fn discover_delimited_fields() -> Result<()> {
     )
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn discover_filesystem_inodes() -> Result<()> {
+    let output = std::process::Command::new("df")
+        .arg("-Pi")
+        .env("LC_ALL", "C")
+        .output()?;
+    ensure!(output.status.success(), "無法讀取 inode 用量");
+    let report = String::from_utf8(output.stdout)?;
+    let header = report.lines().next().unwrap();
+    ensure!(
+        header.contains("Inodes") && report.lines().nth(1).is_some(),
+        "缺少掛載點的 inode 統計"
+    );
+    discover("檢查可用索引節點", "filesystem_inodes", json!({}), header)
+}
+
 #[test]
 #[ignore = "需要提供模組清單的 Linux 核心及 lsmod"]
 fn discover_kernel_modules() -> Result<()> {

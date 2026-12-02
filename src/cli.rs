@@ -96,6 +96,11 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &[],
     ),
     (
+        "filesystem_inodes",
+        "Report total, used and available inodes for mounted Linux filesystems (df -Pi). Use to diagnose file creation failures when disk space remains.",
+        &[],
+    ),
+    (
         "system_load",
         "Read host uptime and the 1, 5, and 15 minute load averages.",
         &[],
@@ -171,13 +176,15 @@ fn program(name: &str) -> Option<&str> {
     {
         return None;
     }
-    if !cfg!(target_os = "linux") && matches!(name, "vmstat" | "iostat" | "mpstat") {
+    if !cfg!(target_os = "linux")
+        && matches!(name, "vmstat" | "iostat" | "mpstat" | "filesystem_inodes")
+    {
         return None;
     }
     Some(match name {
         "ip_route" | "ip_rule" | "ip_neigh" => return cfg!(target_os = "linux").then_some("ip"),
         "list_block_devices" => "lsblk",
-        "filesystem_usage" => "df",
+        "filesystem_usage" | "filesystem_inodes" => "df",
         "system_load" => "uptime",
         "top_memory_processes" | "top_cpu_processes" | "power_status" => {
             if !cfg!(target_os = "linux") {
@@ -453,6 +460,9 @@ pub(super) fn run(
         }
         "filesystem_usage" => {
             cmd.arg("-Pk");
+        }
+        "filesystem_inodes" => {
+            cmd.arg("-Pi");
         }
         "top_memory_processes" => {
             cmd.arg("processes");

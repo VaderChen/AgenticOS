@@ -5,6 +5,7 @@ mkdir -p "$state" /etc/agenticos
 chmod 700 "$state" /etc/agenticos
 umask 077
 last_status=
+last_signal=unset
 publish_status() {
     if [ "$1" != "$last_status" ]; then
         printf '%s\n' "$1" > "$state/status.$$"
@@ -51,7 +52,17 @@ while :; do
         else error=config_error; rm -f "$temp"; fi
         rm -f "$state/applying"
     fi
-    status=$(cli status 2>/dev/null | sed -n 's/^wpa_state=//p')
+    # 從同一份快照取連線狀態與 SSID，換基地台時兩個欄位也會屬於同一次查詢。
+    snapshot=$(cli status 2>/dev/null) || snapshot=
+    status= joined=
+    while IFS= read -r field; do
+        case "$field" in
+            wpa_state=*) status=${field#wpa_state=};;
+            ssid=*) joined=${field#ssid=};;
+        esac
+    done <<EOF
+$snapshot
+EOF
     if [ "$status" = COMPLETED ]; then
         if [ -z "$dhcp_pid" ] || ! kill -0 "$dhcp_pid" 2>/dev/null; then
             lease_start=$count
@@ -64,10 +75,13 @@ while :; do
             END { exit !found }
         '; then
             error=; attempt=-1
-            cli signal_poll | sed -n 's/^RSSI=//p' > "$state/signal.new"
-            mv -f "$state/signal.new" "$state/signal"
-            touch /etc/agenticos/wifi-ready
-            joined=$(cli status | sed -n 's/^ssid=//p' | head -1)
+            signal=$(cli signal_poll | sed -n 's/^RSSI=//p')
+            if [ "$signal" != "$last_signal" ] || [ ! -f "$state/signal" ]; then
+                if [ -n "$signal" ]; then printf '%s\n' "$signal"; fi > "$state/signal.new"
+                mv -f "$state/signal.new" "$state/signal"
+                last_signal=$signal
+            fi
+            [ -f /etc/agenticos/wifi-ready ] || : > /etc/agenticos/wifi-ready
             publish_status "online $joined"
         elif [ $((count-lease_start)) -gt 17 ]; then publish_status no_lease;
         else publish_status dhcp; fi

@@ -13,15 +13,21 @@ unpack() { mkdir -p "$root/$2"; tar -xzf "dist/AgenticOS-$1-$flavor.tar.gz" -C "
 while read -r component version; do
   case "$component" in ''|'#'*) continue;; esac
   if [ "$version" = @build ]; then version=$build_version; fi
-  name=agenticos-$component; deps=''; post=''
+  name=agenticos-$component; deps=''; post=''; replaces=''; pkgarch=$arch
   case " $only " in "  "|*" $component "*) ;; *)
     test -f "$repo/$name-$version.apk" || { echo "缺少 $name-$version.apk，請完整建置套件庫" >&2; exit 1; }
     continue ;;
   esac
   rm -rf "$root"; mkdir -p "$root"
   case "$component" in
+    fonts)
+      pkgarch=noarch
+      # 舊桌面 APK 擁有這些路徑，讓 apk 在同一筆升級交易中移交檔案。
+      replaces='agenticos-desktop<0.26.1202.1958-r0'
+      for f in "$a"/fonts/*; do put "$f" "usr/share/fonts/agenticos/${f##*/}" 644; done
+      put linux/60-agenticos.conf etc/fonts/conf.d/60-agenticos.conf 644 ;;
     desktop)
-      deps="busybox-binsh busybox alpine-baselayout"
+      deps="busybox-binsh busybox alpine-baselayout agenticos-fonts"
       for n in agenticos agenticos-desktop agenticos-jail agenticos-wifi-profile sparse-image; do put "$a/$n" "opt/agenticos/$n" 755; done
       for n in agenticos-dhcp agenticos-wifi compact-system-images; do put "linux/$n" "opt/agenticos/$n" 755; done
       put linux/agenticos-dev usr/local/bin/agenticos-dev 755
@@ -34,8 +40,6 @@ while read -r component version; do
       for f in "$a"/graphics/vulkan-*; do put "$f" "opt/agenticos/graphics/${f##*/}" 755; done
       for f in linux/sdk/*; do put "$f" "opt/agenticos/sdk/${f##*/}" 644; done
       for f in apps/*.aosapp; do put "$f" "opt/agenticos/$f" 644; done
-      for f in "$a"/fonts/*; do put "$f" "usr/share/fonts/agenticos/${f##*/}" 644; done
-      put linux/60-agenticos.conf etc/fonts/conf.d/60-agenticos.conf 644
       put assets/boot/agenticos.gif opt/agenticos/agenticos-boot.gif 644
       for f in assets/NOTICE.txt assets/GPL-2.0.txt assets/OFL.txt assets/Apache-2.0.txt linux/third_party/STB-LICENSE kernel/third_party/md4c/LICENSE.md; do put "$f" "usr/share/licenses/agenticos/${f##*/}" 644; done
       put linux/installer/agenticos.openrc etc/init.d/agenticos 755
@@ -74,8 +78,9 @@ while read -r component version; do
     *) exit 2;;
   esac
   output="$repo/$name-$version.apk"
-  set -- --info "name:$name" --info "version:$version" --info "arch:$arch" --info "description:AgenticOS $component" --info 'license:LicenseRef-AgenticOS'
+  set -- --info "name:$name" --info "version:$version" --info "arch:$pkgarch" --info "description:AgenticOS $component" --info 'license:LicenseRef-AgenticOS'
   [ -z "$deps" ] || set -- "$@" --info "depends:$deps"
+  [ -z "$replaces" ] || set -- "$@" --info "replaces:$replaces"
   [ -z "$post" ] || set -- "$@" --script "post-install:$post" --script "post-upgrade:$post"
   # 內容相同的版本保持同一份不可變檔案。版號碰撞時要求提高修訂號。
   find "$root" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
