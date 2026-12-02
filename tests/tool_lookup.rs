@@ -176,6 +176,18 @@ fn discover_system_pressure() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 #[test]
+#[ignore = "需要安裝 Linux 系統工具 agenticos-monitor"]
+fn discover_network_counters() -> Result<()> {
+    discover(
+        "檢查網卡錯誤和封包丟棄",
+        "network_counters",
+        json!({}),
+        "RX_DROPPED",
+    )
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn discover_filesystem_inodes() -> Result<()> {
     let output = std::process::Command::new("df")
         .arg("-Pi")

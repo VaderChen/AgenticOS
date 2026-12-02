@@ -81,6 +81,11 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &["variable"],
     ),
     (
+        "network_counters",
+        "List cumulative RX and TX bytes, packets, errors and drops by Linux interface, including loopback. Counters are since interface initialization.",
+        &[],
+    ),
+    (
         "power_status",
         "Read the Linux power supply list, including battery percentage, charging state and external power when reported.",
         &[],
@@ -191,7 +196,7 @@ fn program(name: &str) -> Option<&str> {
         "list_block_devices" => "lsblk",
         "filesystem_usage" | "filesystem_inodes" => "df",
         "system_load" => "uptime",
-        "top_memory_processes" | "top_cpu_processes" | "power_status" => {
+        "top_memory_processes" | "top_cpu_processes" | "power_status" | "network_counters" => {
             if !cfg!(target_os = "linux") {
                 return None;
             }
@@ -484,6 +489,9 @@ pub(super) fn run(
         }
         "power_status" => {
             cmd.arg("power");
+        }
+        "network_counters" => {
+            cmd.arg("net-counters");
         }
         "lscpu" | "lsmod" | "lsusb" | "nproc" | "system_load" => {}
         "lspci" => {

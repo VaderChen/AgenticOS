@@ -6,6 +6,7 @@ use std::{
     fs,
     io::{self, Write},
     net::{Ipv4Addr, Ipv6Addr},
+    os::fd::{AsRawFd, OwnedFd},
     path::Path,
     time::{Duration, Instant},
 };
@@ -98,13 +99,13 @@ fn disk_counts() -> Counts {
         .unwrap_or_default()
         .lines()
     {
-        let cols: Vec<_> = line.split_ascii_whitespace().collect();
-        if cols.len() < 10 {
+        let mut cols = line.split_ascii_whitespace();
+        let (Some(major), Some(minor)) = (cols.next(), cols.next()) else {
             continue;
-        }
-        let sectors = |s: &str| s.parse::<u64>().ok().and_then(|v| v.checked_mul(512));
-        if let (Some(r), Some(w)) = (sectors(cols[5]), sectors(cols[9])) {
-            counts.insert(format!("{}:{}", cols[0], cols[1]), (r, w));
+        };
+        let sectors = |s: &str| s.parse::<u64>().ok()?.checked_mul(512);
+        if let (Some(r), Some(w)) = (cols.nth(3).and_then(sectors), cols.nth(3).and_then(sectors)) {
+            counts.insert(format!("{major}:{minor}"), (r, w));
         }
     }
     counts
@@ -114,19 +115,23 @@ fn disks(out: &mut impl Write, prev: &Counts, elapsed: f64) -> Result<Counts> {
     let mounts = fs::read("/proc/self/mountinfo")?;
     let mut entries = Vec::new();
     for line in mounts.split(|b| *b == b'\n') {
-        let parts: Vec<_> = line.split(|b| *b == b' ').collect();
-        let Some(i) = parts.iter().position(|s| *s == b"-") else {
+        let mut parts = line.split(|b| *b == b' ');
+        let (Some(id), Some(dev), Some(path), Some(options)) =
+            (parts.next(), parts.nth(1), parts.nth(1), parts.next())
+        else {
             continue;
         };
-        if i < 6 || i + 2 >= parts.len() {
+        if !parts.any(|s| s == b"-") {
             continue;
         }
-        let device = String::from_utf8_lossy(parts[2]);
-        let kind = String::from_utf8_lossy(parts[i + 1]);
-        let path = unescape(parts[4]);
+        let (Some(kind), Some(src)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let device = String::from_utf8_lossy(dev);
+        let kind = String::from_utf8_lossy(kind);
         if path != b"/"
             && device.starts_with("0:")
-            && !parts[i + 2].starts_with(b"/dev/")
+            && !src.starts_with(b"/dev/")
             && !matches!(
                 &*kind,
                 "overlay" | "nfs" | "nfs4" | "cifs" | "smb3" | "zfs" | "9p" | "virtiofs"
@@ -135,7 +140,7 @@ fn disks(out: &mut impl Write, prev: &Counts, elapsed: f64) -> Result<Counts> {
         {
             continue;
         }
-        entries.push((path, device, kind, parts[0], parts[i + 2], parts[5]));
+        entries.push((unescape(path), device, kind, id, src, options));
     }
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     for (mount, dev, kind, id, src, options) in entries {
@@ -171,11 +176,11 @@ fn disks(out: &mut impl Write, prev: &Counts, elapsed: f64) -> Result<Counts> {
     }
     Ok(next)
 }
-fn addresses() -> BTreeMap<String, Vec<String>> {
+fn addresses() -> Option<BTreeMap<String, Vec<String>>> {
     let mut result = BTreeMap::<String, Vec<String>>::new();
     let mut head = std::ptr::null_mut();
     if unsafe { libc::getifaddrs(&mut head) } != 0 {
-        return result;
+        return None;
     }
     let mut ptr = head;
     while !ptr.is_null() {
@@ -205,64 +210,214 @@ fn addresses() -> BTreeMap<String, Vec<String>> {
         result.entry(name).or_default().push(ip);
     }
     unsafe { libc::freeifaddrs(head) };
-    result
+    Some(result)
 }
-fn network(out: &mut impl Write, prev: &Counts, elapsed: f64) -> Result<Counts> {
-    let mut next = Counts::new();
-    let addresses = addresses();
-    let counters = fs::read_to_string("/proc/net/dev")?;
-    let mut interfaces: Vec<_> = counters
+#[derive(serde::Serialize, Debug, PartialEq)]
+struct NetCounters<'a> {
+    interface: &'a str,
+    rx_bytes: u64,
+    rx_packets: u64,
+    rx_errors: u64,
+    rx_dropped: u64,
+    tx_bytes: u64,
+    tx_packets: u64,
+    tx_errors: u64,
+    tx_dropped: u64,
+}
+
+fn net_counters(input: &str) -> Vec<NetCounters<'_>> {
+    input
         .lines()
-        .filter_map(|s| s.trim().rsplit_once(':'))
-        .collect();
-    interfaces.sort_by_cached_key(|(n, _)| {
-        let dir = Path::new("/sys/class/net").join(n);
-        let physical = dir.join("device").exists() || dir.join("wireless").exists();
-        (*n == "lo", !physical, *n)
-    });
-    for (name, line) in interfaces {
-        let cols: Vec<_> = line.split_ascii_whitespace().collect();
-        if cols.len() < 16 {
-            continue;
+        .filter_map(|line| {
+            let (name, values) = line.trim().rsplit_once(':')?;
+            let mut fields = values.split_ascii_whitespace();
+            let mut number = || fields.next()?.parse::<u64>().ok();
+            let (rx_bytes, rx_packets, rx_errors, rx_dropped) =
+                (number()?, number()?, number()?, number()?);
+            let tx_bytes = fields.nth(4)?.parse().ok()?;
+            let row = NetCounters {
+                interface: name,
+                rx_bytes,
+                rx_packets,
+                rx_errors,
+                rx_dropped,
+                tx_bytes,
+                tx_packets: fields.next()?.parse().ok()?,
+                tx_errors: fields.next()?.parse().ok()?,
+                tx_dropped: fields.next()?.parse().ok()?,
+            };
+            fields.nth(3)?;
+            Some(row)
+        })
+        .collect()
+}
+
+pub(super) fn print_net_counters(json: bool) -> Result<()> {
+    let text = fs::read_to_string("/proc/net/dev")?;
+    let rows = net_counters(&text);
+    if json {
+        println!("{}", serde_json::to_string(&rows)?);
+    } else {
+        println!(
+            "IFACE\tRX_BYTES\tRX_PACKETS\tRX_ERRORS\tRX_DROPPED\tTX_BYTES\tTX_PACKETS\tTX_ERRORS\tTX_DROPPED"
+        );
+        for r in rows {
+            println!(
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                r.interface,
+                r.rx_bytes,
+                r.rx_packets,
+                r.rx_errors,
+                r.rx_dropped,
+                r.tx_bytes,
+                r.tx_packets,
+                r.tx_errors,
+                r.tx_dropped
+            );
         }
-        let (Ok(rx), Ok(tx)) = (cols[0].parse(), cols[8].parse()) else {
-            continue;
-        };
-        let dir = Path::new("/sys/class/net").join(name);
-        let attr = |key: &str| {
-            fs::read_to_string(dir.join(key))
-                .ok()
-                .map(|v| v.trim().to_owned())
-        };
-        let id = attr("ifindex").unwrap_or_else(|| name.to_owned());
-        let (r, t) = rates(prev.get(&id), Some(&(rx, tx)), elapsed);
-        group(out, &id, name, &format!("↓ {r}   ↑ {t}"))?;
-        field(
-            out,
-            "link",
-            attr("operstate").as_deref().unwrap_or("unknown"),
-        )?;
-        if let Some(list) = addresses.get(name) {
-            for ip in list {
-                field(out, if ip.contains(':') { "ipv6" } else { "ipv4" }, ip)?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn link_events() -> Option<OwnedFd> {
+    use std::os::fd::FromRawFd;
+    let raw = unsafe {
+        libc::socket(
+            libc::AF_NETLINK,
+            libc::SOCK_RAW | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
+            libc::NETLINK_ROUTE,
+        )
+    };
+    if raw < 0 {
+        return None;
+    }
+    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    let mut addr: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
+    addr.nl_family = libc::AF_NETLINK as _;
+    addr.nl_groups = (libc::RTMGRP_LINK | libc::RTMGRP_IPV4_IFADDR | libc::RTMGRP_IPV6_IFADDR) as _;
+    let ret = unsafe {
+        libc::bind(
+            raw,
+            (&raw const addr).cast(),
+            std::mem::size_of_val(&addr) as _,
+        )
+    };
+    (ret == 0).then_some(fd)
+}
+
+#[derive(Default)]
+struct Network {
+    events: Option<OwnedFd>,
+    links: HashMap<String, Link>,
+    refresh_at: Option<Instant>,
+}
+struct Link {
+    physical: bool,
+    id: String,
+    state: String,
+    mac: Option<String>,
+    addresses: Vec<String>,
+}
+impl Network {
+    fn changed(&self) -> bool {
+        let Some(fd) = &self.events else { return true };
+        // 通知僅用來標記資料失效。丟失通知或連續事件都會重新取得完整快照。
+        let mut byte = 0u8;
+        for i in 0..64 {
+            let n = unsafe {
+                libc::recv(
+                    fd.as_raw_fd(),
+                    (&raw mut byte).cast(),
+                    1,
+                    libc::MSG_DONTWAIT,
+                )
+            };
+            if n < 0 {
+                return i != 0 || io::Error::last_os_error().kind() != io::ErrorKind::WouldBlock;
             }
         }
-        if let Some(mac) = attr("address") {
-            field(out, "mac", &mac)?;
-        }
-        field(out, "rxrate", &r)?;
-        field(out, "txrate", &t)?;
-        field(out, "rx", &size(rx))?;
-        field(out, "tx", &size(tx))?;
-        field(out, "rxerr", cols[2])?;
-        field(out, "txerr", cols[10])?;
-        next.insert(id, (rx, tx));
+        true
     }
-    Ok(next)
+
+    fn read(&mut self, out: &mut impl Write, prev: &Counts, elapsed: f64) -> Result<Counts> {
+        let text = fs::read_to_string("/proc/net/dev")?;
+        let mut rows = net_counters(&text);
+        let now = Instant::now();
+        if self.changed()
+            || self.refresh_at.is_none_or(|deadline| now >= deadline)
+            || rows.len() != self.links.len()
+            || rows.iter().any(|r| !self.links.contains_key(r.interface))
+        {
+            let ips = addresses();
+            let mut complete = ips.is_some();
+            let mut ips = ips.unwrap_or_default();
+            self.links.clear();
+            for r in &rows {
+                let name = r.interface;
+                let dir = Path::new("/sys/class/net").join(name);
+                let attr = |key| {
+                    fs::read_to_string(dir.join(key))
+                        .ok()
+                        .map(|v| v.trim().to_owned())
+                };
+                let id = attr("ifindex");
+                let state = attr("operstate");
+                let mac = attr("address");
+                complete &= id.is_some() && state.is_some() && mac.is_some();
+                self.links.insert(
+                    name.to_owned(),
+                    Link {
+                        physical: dir.join("device").exists() || dir.join("wireless").exists(),
+                        id: id.unwrap_or_else(|| name.to_owned()),
+                        state: state.unwrap_or_else(|| "unknown".into()),
+                        mac,
+                        addresses: ips.remove(name).unwrap_or_default(),
+                    },
+                );
+            }
+            self.refresh_at = complete.then_some(now + Duration::from_secs(30));
+        }
+        rows.sort_unstable_by_key(|r| {
+            (
+                r.interface == "lo",
+                !self.links[r.interface].physical,
+                r.interface,
+            )
+        });
+        let mut next = Counts::with_capacity(rows.len());
+        for row in rows {
+            let link = &self.links[row.interface];
+            let bytes = (row.rx_bytes, row.tx_bytes);
+            let (r, t) = rates(prev.get(&link.id), Some(&bytes), elapsed);
+            group(out, &link.id, row.interface, &format!("↓ {r}   ↑ {t}"))?;
+            field(out, "link", &link.state)?;
+            for ip in &link.addresses {
+                field(out, if ip.contains(':') { "ipv6" } else { "ipv4" }, ip)?;
+            }
+            if let Some(mac) = &link.mac {
+                field(out, "mac", mac)?;
+            }
+            field(out, "rxrate", &r)?;
+            field(out, "txrate", &t)?;
+            field(out, "rx", &size(row.rx_bytes))?;
+            field(out, "tx", &size(row.tx_bytes))?;
+            field(out, "rxerr", &row.rx_errors.to_string())?;
+            field(out, "txerr", &row.tx_errors.to_string())?;
+            next.insert(link.id.clone(), bytes);
+        }
+        Ok(next)
+    }
 }
+
 pub(super) fn run(disk: bool, watch: bool) -> Result<()> {
     let mut out = io::BufWriter::new(io::stdout().lock());
     let mut prev = Counts::new();
+    let mut network = Network::default();
+    #[cfg(target_os = "linux")]
+    if watch && !disk {
+        network.events = link_events();
+    }
     let mut when = Instant::now();
     loop {
         writeln!(out, "BEGIN")?;
@@ -272,7 +427,7 @@ pub(super) fn run(disk: bool, watch: bool) -> Result<()> {
         prev = if disk {
             disks(&mut out, &prev, dt)?
         } else {
-            network(&mut out, &prev, dt)?
+            network.read(&mut out, &prev, dt)?
         };
         writeln!(out, "END")?;
         out.flush()?;
@@ -287,6 +442,42 @@ pub(super) fn run(disk: bool, watch: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn network_columns_preserve_counters_and_names() {
+        let raw = "face |bytes packets errs drop\n\
+            eth2:7: 4294967298 12 3 4 50 60 70 80 8589934593 21 6 8 15 16 17 18\n\
+            short: 1 2 3 4 5 6 7 8 9 10 11 12\n";
+        let rows = net_counters(raw);
+        assert_eq!(
+            rows,
+            [NetCounters {
+                interface: "eth2:7",
+                rx_bytes: 4294967298,
+                rx_packets: 12,
+                rx_errors: 3,
+                rx_dropped: 4,
+                tx_bytes: 8589934593,
+                tx_packets: 21,
+                tx_errors: 6,
+                tx_dropped: 8
+            }]
+        );
+    }
+    #[test]
+    fn link_events_invalidate_and_drain() -> Result<()> {
+        use std::os::unix::net::UnixDatagram;
+        let (rx, tx) = UnixDatagram::pair()?;
+        rx.set_nonblocking(true)?;
+        let mut network = Network::default();
+        assert!(network.changed());
+        network.events = Some(rx.into());
+        assert!(!network.changed());
+        tx.send(b"one")?;
+        tx.send(b"two")?;
+        assert!(network.changed());
+        assert!(!network.changed());
+        Ok(())
+    }
     #[test]
     fn mount_paths_and_counter_discontinuities() {
         assert_eq!(unescape(br"/vol/a\040b\134c"), br"/vol/a b\c");

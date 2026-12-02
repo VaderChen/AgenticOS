@@ -32,6 +32,9 @@ fn aliases(name: &str) -> &'static str {
         "sha256sum" => "雜湊 校驗 校驗碼 雜湊值 checksum sha256 hash",
         "crc32" => "檔案完整性 檔案校驗 循環冗餘檢查 crc32 file integrity",
         "ip" | "netinfo" => "網路 網卡 介面 位址 ip address",
+        "network_counters" => {
+            "網卡計數 網路計數 網卡錯誤 收發封包 封包丟棄 丟包 累計流量 rx tx drops packets"
+        }
         "ip_route" => "預設閘道 預設路由 路由表 路由列表 網路閘道 gateway routes",
         "ip_rule" => "策略路由 規則優先序 路由規則 政策路由 routing policy rules",
         "ip_neigh" => {
