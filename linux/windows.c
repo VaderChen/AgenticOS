@@ -47,6 +47,7 @@ const char *window_title(enum WinId id) {
     return tr(T_about);
   switch (id) {
   case WIN_MONITOR: return tr(T_monitor);
+  case WIN_DEVELOPMENT: return tr(T_dev_tools);
   case WIN_PROVIDER: return tr(T_provider_title);
   case WIN_OTA: return tr(T_ota_title);
   case WIN_INSTALL: return tr(T_setup_title);
@@ -144,18 +145,18 @@ void window_open(enum WinId id) {
                  id == WIN_CONTENT || id == WIN_PLANS || id == WIN_TERMINAL || id == WIN_BROWSER || id == WIN_MONITOR || id == WIN_HARDWARE;
     p->w = large ? sw - 88 : id == WIN_SETTINGS ? 512 : 340;
     p->h = large                                     ? sh - 68
-           : id == WIN_SETTINGS                      ? 380
+           : id == WIN_SETTINGS                      ? 420
            : id == WIN_VOICE                         ? 365
            : id == WIN_LANGUAGE                      ? 240
                                                      : 195;
-    if (id == WIN_OTA) { p->w = sw > 600 ? 540 : sw - 24; p->h = sh > 380 ? 345 : sh - 22; }
+    if (id == WIN_DEVELOPMENT || id == WIN_OTA) { p->w = sw > 600 ? 540 : sw - 24; p->h = sh > 380 ? 345 : sh - 22; }
     if (id == WIN_PROVIDER) { p->w = sw > 600 ? 560 : sw - 16; p->h = sh > 414 ? 400 : sh - 14; }
     p->x = large ? 44
                  : (id == WIN_SETTINGS || id == WIN_ABOUT ? 24
                     : id == WIN_TIME                      ? sw - p->w - 12
                                                           : sw - p->w - 72);
     p->y = large ? 24 : 12;
-    if (id == WIN_OTA || id == WIN_PROVIDER) { p->x = (sw-p->w)/2; p->y = (sh-p->h)/2; }
+    if (id == WIN_OTA || id == WIN_DEVELOPMENT || id == WIN_PROVIDER) { p->x = (sw-p->w)/2; p->y = (sh-p->h)/2; }
   }
   p->open = true;
   p->minimized = false;

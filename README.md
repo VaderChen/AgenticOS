@@ -138,10 +138,9 @@ agenticos-monitor remove rack
 ./scripts/package-linux-network.sh ARM64
 ./scripts/package-linux-browser.sh ARM64
 ./scripts/package-linux-desktop.sh ARM64
-./scripts/package-linux-desktop.sh ARM64 --development
 ```
 
-將參數換成 `X64` 即可建置相同功能的 X64 版本。完整開發套件位於 `dist/AgenticOS-Development-<架構>.tar.gz`。解壓縮後，以系統權限執行 `./install-desktop`，在已安裝本專案 Linux 的 P10 則執行 `./install-desktop TB-X705F`。具備 WPE WebKit 2.54、EGL、GLES、libepoxy 和使用者命名空間的系統優先使用原生引擎。相容客體隨完整套件提供，可離線啟動。程式、字型與 SDK 安裝於系統目錄，大型工具鏈及虛擬客體放在 `/var/lib/agenticos-dev`。啟動入口為 `/opt/agenticos/agenticos --linux-desktop`，工作目錄為 `/opt/agenticos`。
+將參數換成 `X64` 即可建置相同功能的 X64 版本。標準桌面封裝於 `dist/AgenticOS-Linux-<架構>.tar.gz`，開發工具獨立封裝。解壓縮後，以系統權限執行 `./install-desktop`，在已安裝本專案 Linux 的 P10 則執行 `./install-desktop TB-X705F`。具備 WPE WebKit 2.54、EGL、GLES、libepoxy 和使用者命名空間的系統優先使用原生引擎。相容客體隨完整套件提供，可離線啟動。程式、字型與 SDK 安裝於系統目錄，大型工具鏈及虛擬客體放在 `/var/lib/agenticos-dev`。啟動入口為 `/opt/agenticos/agenticos --linux-desktop`，工作目錄為 `/opt/agenticos`。
 
 安裝時，Chrome 與 WebView 的唯讀系統映像以稀疏檔案保存。各版本可共用內容與屬性相同的系統映像、客體核心、initramfs 與語音模型。要整理先前安裝的正式版本，可以系統權限執行以下指令。映像整理會核對原始套件的 SHA-256，保留每一版的回復路徑。若映像已稀疏化，可在第一個指令加上 `--share-only`，只檢查可共用的檔案。
 
@@ -327,12 +326,14 @@ Flatpak 與 AppImage 列入後續階段。這裡的 APK 使用 Alpine 套件格�
 
 ### Linux 安裝媒體與套件來源
 
-UEFI 安裝 ISO 分為 ARM64、x64，各有標準版和開發版。開發版另含 GCC、G++、Rust 與 Cargo 的工具鏈。開機顯示圖形精靈，選取至少 12 GiB 的空白磁碟，確認後才開始寫入。精靈透過網路取得 Alpine 基底套件。自製套件優先從本機媒體讀取，也可從發行站台的 stable 套件庫下載。P10 使用板型專用的開機與救援流程。
+ARM64 與 x64 各提供一個標準 UEFI 安裝 ISO。安裝精靈會詢問是否安裝 GCC、G++、Rust 與 Cargo，預設略過。開機顯示圖形精靈，選取至少 12 GiB 的空白磁碟，確認後才開始寫入。精靈透過網路取得 Alpine 基底套件。自製套件優先從本機媒體讀取，也可從發行站台的 stable 套件庫下載。P10 使用板型專用的開機與救援流程。
 
-| 架構 | 標準版 | 開發版 |
-| --- | --- | --- |
-| ARM64 | [ISO，380.6 MiB](https://backup.mars-cloud.com/apps/agenticos/stable/installer/ARM64/standard/AgenticOS-ARM64-standard.iso) | [ISO，380.6 MiB](https://backup.mars-cloud.com/apps/agenticos/stable/installer/ARM64/development/AgenticOS-ARM64-development.iso) |
-| X64 | [ISO，358.3 MiB](https://backup.mars-cloud.com/apps/agenticos/stable/installer/X64/standard/AgenticOS-X64-standard.iso) | [ISO，358.3 MiB](https://backup.mars-cloud.com/apps/agenticos/stable/installer/X64/development/AgenticOS-X64-development.iso) |
+| 架構 | 安裝映像 |
+| --- | --- |
+| ARM64 | [標準 ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/ARM64/standard/AgenticOS-ARM64-standard.iso) |
+| x64 | [標準 ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/X64/standard/AgenticOS-X64-standard.iso) |
+
+略過開發工具後，開啟「系統設定 → 系統 → 開發工具」，按「安裝」即可補裝。系統管理員也可執行 `agenticos-dev --install`。兩種方式都會從套件媒體或正式站台取得同一份簽章套件。安裝完成後，可以直接請 Agent 用 C、C++ 或 Rust 建立 App。管理員執行 `agenticos-dev` 可進入開發環境，或用 `agenticos-dev rustc --version` 查詢編譯器版本。
 
 自製套件庫位於 `dist/InstallerSource/repository/{aarch64,x86_64}`。QEMU 可將 `dist/InstallerSource` 以唯讀 9p 分享，掛載標籤為 `agenticos-packages`。VirtualBox 可掛載另一片卷標為 `AOSPACKAGES` 的資料光碟，其根目錄須含 `repository/`。安裝 ISO 內建驗證公鑰。
 
@@ -340,18 +341,18 @@ UEFI 安裝 ISO 分為 ARM64、x64，各有標準版和開發版。開發版另�
 
 桌面從發行站台取得簽章版本索引，比對目前架構、板型、核心與已安裝的套件。有更新時會顯示系統更新視窗，列出元件與下載量。選「稍後」可延後，確認後才開始下載並驗證簽章。視窗分別顯示下載與安裝進度，完成後由使用者決定重開機時間。[正式版本索引](https://backup.mars-cloud.com/apps/agenticos/versions.json) · [下載安裝 ISO](https://github.com/VaderChen/AgenticOS/releases/latest)
 
+開始一次發行前執行 `node scripts/release-version.cjs --stamp`。共用的 `VERSION` 記錄台北時間的 `0.YY.MMDD build HHmm`，兩個架構使用同一分鐘的版號。下載目錄與 Git 標籤使用 `0.YY.MMDD-build.HHmm`，桌面 APK 使用 `0.YY.MMDD.HHmm-r0`，獨立元件保留自己的版本。
+
 維護者先準備兩個架構的桌面與元件成品，將 RSA 簽章私鑰以 `package.rsa` 存在 `AGENTICOS_PACKAGE_KEYS` 指定的目錄。發行修改過的元件前，需提高該元件的版本或 `-rN` 修訂號。封裝器會拒絕覆寫內容不同的既有版號。[套件版本表](linux/installer/versions.tsv)
 
 ```sh
 ./scripts/package-installer-repo.sh ARM64
 ./scripts/package-installer-repo.sh X64
-./scripts/package-installer-iso.sh ARM64 standard
-./scripts/package-installer-iso.sh ARM64 development
-./scripts/package-installer-iso.sh X64 standard
-./scripts/package-installer-iso.sh X64 development
+./scripts/package-installer-iso.sh ARM64
+./scripts/package-installer-iso.sh X64
 ```
 
-發行目錄可用 `node scripts/package-ota-release.cjs <版本> <遞增序號> <核心套件目錄> <板級套件目錄> <輸出目錄> [前版 versions.json]` 產生。前版索引與同目錄的簽章會先通過驗證。站台根目錄的 `stable` 指向校驗完成的版本，`versions.json` 與 `versions.json.sig` 分別指向該版本的索引與簽章。
+發行目錄可用 `node scripts/package-ota-release.cjs <核心套件目錄> <板級套件目錄> <輸出目錄> [前版 versions.json]` 產生。前版索引與同目錄的簽章會先通過驗證。站台根目錄的 `stable` 指向校驗完成的版本，`versions.json` 與 `versions.json.sig` 分別指向該版本的索引與簽章。
 
 VirtualBox 用的獨立套件光碟可執行 `./scripts/package-installer-media.sh ARM64` 或 `./scripts/package-installer-media.sh X64` 產生。這片資料光碟只放對應架構的目前發行版本。安裝時將它與開機 ISO 同時掛載為兩部光碟機。
 

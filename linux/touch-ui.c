@@ -13,6 +13,7 @@
 #include "bluetooth-view.h"
 #include "wifi-query.h"
 #include "installer/view.h"
+#include "installer/development.h"
 #include "installer/provider-view.h"
 #include "installer/ota-view.h"
 #include "network-status.h"
@@ -253,6 +254,7 @@ void linux_open_panel(enum WinId id) {
   if (id==WIN_MONITOR) monitor_open();
   if (id == WIN_HARDWARE) hardware_open();
   if (id == WIN_PROVIDER && !window_get(id)->open) provider_open(install_view_active());
+  if (id == WIN_DEVELOPMENT) development_open();
   if (id == WIN_OTA) ota_view_open();
   if (id == WIN_BLUETOOTH) bluetooth_open();
   if (id==WIN_TERMINAL) terminal_open();
@@ -436,6 +438,7 @@ static void network_column(const struct NetLink *link, bool wireless, int x, int
 }
 static void window_content(enum WinId id, int w, int h) {
   if (id == WIN_PROVIDER) { provider_draw(w,h); return; }
+  if (id == WIN_DEVELOPMENT) { development_draw(w,h); return; }
   if (id == WIN_OTA) { ota_view_draw(w,h); return; }
   if (id == WIN_INSTALL) { install_view_draw(w,h); return; }
   if (id == WIN_BLUETOOTH) { bluetooth_draw(w, h); return; }
@@ -562,6 +565,7 @@ static void window_content(enum WinId id, int w, int h) {
 }
 static void window_hit(enum WinId id, int x, int y, int w, int h) {
   if (id == WIN_PROVIDER) { if(provider_tap(x,y,w,h))mode=TYPING; return; }
+  if (id == WIN_DEVELOPMENT) { development_tap(x,y,w,h); return; }
   if (id == WIN_OTA) { ota_view_tap(x,y,w,h); return; }
   if (id == WIN_INSTALL) { install_view_tap(x,y,w,h); return; }
   if (id == WIN_BLUETOOTH) { if (bluetooth_tap(x, y)) mode = TYPING; return; }
@@ -809,6 +813,7 @@ bool linux_surface_key(unsigned key, bool down) {
   }
   bool provider_input = window_focus()==WIN_PROVIDER;
   if(provider_input && provider_key(key,down))return true;
+  if (window_focus() == WIN_DEVELOPMENT) return development_key(key,down);
   if (window_focus() == WIN_OTA) return ota_view_key(key,down);
   if (window_focus() == WIN_INSTALL) return install_view_key(key,down);
   if (window_focus() == WIN_VOICE && (key == KEY_LEFT || key == KEY_RIGHT)) {
@@ -926,6 +931,7 @@ void linux_status_poll(void) {
   webview_poll();
   static uint64_t next;
   uint64_t t = hal.millis();
+  development_poll();
   ota_view_poll(t);
   const struct Window *panel = window_get(WIN_WIFI);
   bool visible = panel->open && !panel->minimized;

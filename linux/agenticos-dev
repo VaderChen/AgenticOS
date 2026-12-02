@@ -2,6 +2,22 @@
 set -eu
 root=/var/lib/agenticos-dev/sysroot
 if [ -d /var/lib/agenticos-dev/toolchains/current ]; then root=/var/lib/agenticos-dev/toolchains/current; fi
-for compiler in gcc g++ rustc cargo; do test -x "$root/usr/bin/$compiler" || { echo '本機開發工具尚未安裝' >&2; exit 1; }; done
+ready() {
+    for compiler in gcc g++ rustc cargo; do
+        [ -x "$root/usr/bin/$compiler" ] || return 1
+    done
+}
+case "${1:-}" in
+    --status) ready && { echo '已安裝開發工具'; exit 0; }; echo '尚未安裝開發工具'; exit 1 ;;
+    --install)
+        shift
+        case "$#:$*" in 0:|'2:--progress-fd 3') ;; *) exit 2 ;; esac
+        if ready; then echo '已安裝開發工具'; exit 0; fi
+        [ "$(id -u)" = 0 ] || { echo '請從系統設定安裝，或以系統管理員身分執行。' >&2; exit 1; }
+        index=$(/usr/local/sbin/agenticos-source --index)
+        apk --repository "$index" "$@" add agenticos-toolchain
+        exec "$0" --status ;;
+esac
+ready || { echo '請開啟「系統設定 → 系統 → 開發工具」，或以系統管理員身分執行 agenticos-dev --install。' >&2; exit 1; }
 if [ "$#" -eq 0 ]; then set -- /bin/sh; fi
 exec chroot "$root" "$@"

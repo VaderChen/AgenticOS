@@ -105,6 +105,10 @@ fn resources() -> Result<()> {
         out.push_str(&format!("{{{}}},\n", column(j)?));
     }
     out.push_str("};\n#endif\n");
+    out.push_str(&format!(
+        "#define AGENTICOS_RELEASE {}\n",
+        serde_json::to_string(include_str!("../../../VERSION").trim())?
+    ));
     fs::write("build/strings.h", out)?;
     splash::build()
 }

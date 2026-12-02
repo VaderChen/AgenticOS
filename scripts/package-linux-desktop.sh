@@ -4,6 +4,7 @@ cd "$(dirname "$0")/.."
 . ./scripts/build-env.sh
 arch=${1:?請指定 ARM64 或 X64}
 case "$arch" in ARM64|X64) ;; *) exit 2;; esac
+[ "$#" -eq 1 ] || { echo '僅提供標準套件，請使用獨立的開發工具鏈。' >&2; exit 2; }
 src="dist/linux-$arch"
 stage=$(mktemp -d "${TMPDIR:-/tmp}/agenticos-package.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
@@ -44,6 +45,8 @@ fi
 cp "dist/AgenticOS-Network-$arch.tar.gz" "$stage/"
 cp linux/install-utilities linux/share-network-tools "$stage/"
 cp linux/installer/update "$stage/agenticos-package-update"
+cp linux/installer/source "$stage/agenticos-source"
+cp linux/installer/release-url "$stage/"
 cp build/host/installer/trust/package.rsa.pub "$stage/"
 openssl rsa -pubin -in "$stage/package.rsa.pub" -RSAPublicKey_out -outform DER -out "$stage/ota-public.der"
 if [ "$arch" = ARM64 ]; then cp dist/recovery-update-ARM64 "$stage/board-update"; fi
@@ -62,13 +65,6 @@ cp linux/browser/launch "$stage/chrome-launch"
 cp linux/browser/session "$stage/chrome-session"
 cp linux/browser/install "$stage/install-chrome"
 archive="dist/AgenticOS-Linux-$arch.tar.gz"
-case "${2:-}" in
-    '') ;;
-    --development)
-        cp "dist/AgenticOS-Toolchain-$arch.tar.gz" "$stage/"
-        archive="dist/AgenticOS-Development-$arch.tar.gz" ;;
-    *) echo '未知的套件選項' >&2; exit 2 ;;
-esac
 for component in WebView-VM WebKit Chrome; do
     cp "dist/AgenticOS-$component-$arch.tar.gz" "$stage/"
 done

@@ -42,6 +42,8 @@ mkdir -p /usr/local/sbin
 put agenticos-kernel /usr/local/sbin/agenticos-kernel 755
 put agenticos-package-update /usr/local/sbin/agenticos-package-update 755
 mkdir -p /etc/agenticos /etc/apk/keys
+put agenticos-source /usr/local/sbin/agenticos-source 755
+put release-url /etc/agenticos/release-url 644
 put ota-public.der /etc/agenticos/ota-public.der 644
 put package.rsa.pub /etc/apk/keys/package.rsa.pub 644
 if [ -x board-update ]; then put board-update /opt/agenticos/board-update 755; fi

@@ -30,13 +30,13 @@ static const struct Panel system_items[] = {{WIN_ABOUT, IC_INFO},
                                             {WIN_TERMINAL, IC_CONSOLE}, {WIN_MONITOR, IC_MONITOR}, {WIN_HARDWARE, IC_INFO}, {WIN_CONSOLE, IC_CONSOLE}, {WIN_OTA, IC_RELOAD}};
 static const struct {
   unsigned title;
-  struct Panel rows[3];
+  struct Panel rows[4];
   int count;
 } settings[] = {
   {T_settings_connectivity, {{WIN_WIFI, IC_WIFI}, {WIN_BLUETOOTH, IC_BLUETOOTH}, {WIN_PROVIDER, IC_CHAT}}, 3},
   {T_settings_interaction, {{WIN_LANGUAGE, IC_LANGUAGE}, {WIN_INPUT, IC_KEYBOARD}, {WIN_VOICE, IC_VOICE}}, 3},
   {T_settings_device, {{WIN_DISPLAY, IC_DISPLAY}, {WIN_VOLUME, IC_VOLUME}, {WIN_POWER, IC_BATTERY}}, 3},
-  {T_settings_system, {{WIN_ACCOUNT, IC_ACCOUNT}, {WIN_USAGE, IC_USAGE}, {WIN_TIME, IC_TIME}}, 3}
+  {T_settings_system, {{WIN_ACCOUNT, IC_ACCOUNT}, {WIN_USAGE, IC_USAGE}, {WIN_TIME, IC_TIME}, {WIN_DEVELOPMENT, IC_CONSOLE}}, 4}
 };
 #define LENGTH(list) ((int)(sizeof(list) / sizeof((list)[0])))
 enum {
@@ -175,13 +175,14 @@ enum { GRID_GAP = 8, GRID_LEFT = 8, GRID_TOP = 6, GROUP_HEIGHT = 159, GROUP_HEAD
 static struct ControlRect settings_group(int w, int i) {
   int cell = (w - 2 * GRID_LEFT - GRID_GAP) / 2;
   return (struct ControlRect){GRID_LEFT + i % 2 * (cell + GRID_GAP),
-    GRID_TOP + i / 2 * (GROUP_HEIGHT + GRID_GAP), cell, GROUP_HEIGHT};
+    GRID_TOP + i / 2 * (GROUP_HEIGHT + GRID_GAP), cell, GROUP_HEADER + settings[i].count * GROUP_ROW + 6};
 }
 void shell_settings_draw(enum WinId id, int w) {
   if (id == WIN_ABOUT) {
     struct utsname info;
     linux_icon(IC_MARK, 16, 13, 36, ACCENT, 0);
     label(64, 15, "AgenticOS", INK, 2, w - 12);
+    label(64,44,AGENTICOS_RELEASE,DIM,1,w-12);
     char line[120];
     if (!uname(&info)) {
       snprintf(line, sizeof line, "%.28s %.40s", info.sysname, info.release);

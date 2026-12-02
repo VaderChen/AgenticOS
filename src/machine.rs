@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+mod console;
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     env, fs,
@@ -131,19 +133,30 @@ fn qemu_path(p: &Path) -> Result<String> {
 }
 pub struct Guest {
     pub child: Child,
+    #[cfg(target_os = "linux")]
+    _console: Option<console::Console>,
 }
 impl Guest {
     pub fn linux_desktop(root: &Path, state: &Path) -> Result<(Self, UnixStream)> {
         let (host, display) = UnixStream::pair()?;
         let input: std::os::fd::OwnedFd = display.try_clone()?.into();
         let output: std::os::fd::OwnedFd = display.into();
+        #[cfg(target_os = "linux")]
+        let console = console::Console::acquire().context("無法接管圖形桌面的虛擬終端")?;
         let child = Command::new(root.join("agenticos-desktop"))
             .arg(data_volume(state)?)
             .stdin(Stdio::from(input))
             .stdout(Stdio::from(output))
             .spawn()
             .context("無法啟動 Linux 原生桌面")?;
-        Ok((Self { child }, host))
+        Ok((
+            Self {
+                child,
+                #[cfg(target_os = "linux")]
+                _console: console,
+            },
+            host,
+        ))
     }
 
     pub fn start(
@@ -241,6 +254,8 @@ impl Guest {
         Ok((
             Self {
                 child: cmd.spawn().context("啟動 QEMU 失敗")?,
+                #[cfg(target_os = "linux")]
+                _console: None,
             },
             host,
         ))

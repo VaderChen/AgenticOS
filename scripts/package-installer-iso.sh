@@ -4,14 +4,14 @@ set -eu
 cd "$(dirname "$0")/.."
 . ./scripts/build-env.sh
 case "${1:-}" in ARM64) cpu=aarch64;; X64) cpu=x86_64;; *) exit 2;; esac
-case "${2:-}" in standard|development) edition=$2;; *) exit 2;; esac
+if [ "$#" -gt 2 ] || [ "${2:-standard}" != standard ]; then echo '每種架構只提供標準 ISO，開發工具由安裝精靈選取。' >&2; exit 2; fi
 base="$PWD/build/host/installer/alpine-standard-3.24.4-$cpu.iso"
 case "$cpu" in
 aarch64) digest=c0e2e9a8cb2f4848c5dc56ba26f58fbe4fdabdd35780b25a6c36f217ef67359f;;
 x86_64) digest=92e3e4e4c6b8e265a889278de2a633c0f1456ca52820952666ecb395c3d23582;;
 esac
 stage=$(mktemp -d "$TMPDIR/installer.XXXXXX")
-out="$PWD/dist/AgenticOS-$1-$edition.iso"
+out="$PWD/dist/AgenticOS-$1-standard.iso"
 trap 'rm -rf "$stage"' EXIT
 if [ ! -s "$base" ]; then
     curl -fL "https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/$cpu/${base##*/}" -o "$stage/base"
@@ -22,9 +22,9 @@ echo "$digest  $base" | shasum -a 256 -c -
 live="$stage/root"; mkdir -p "$live/etc/apk/keys" "$live/etc/init.d" "$live/etc/runlevels/default" "$live/opt/agenticos/apps" "$live/usr/local/libexec" "$live/usr/local/sbin"
 touch "$live/etc/.default_boot_services"
 printf 'alpine-base\nalpine-conf\n' > "$live/etc/apk/world"
-echo "$edition" > "$live/etc/agenticos-install-edition"
 install -m644 build/host/installer/trust/package.rsa.pub "$live/etc/apk/keys/"
 mkdir -p "$live/etc/agenticos"
+install -m644 VERSION "$live/etc/agenticos/version"
 install -m644 linux/installer/release-url "$live/etc/agenticos/"
 install -m755 linux/installer/live "$live/usr/local/libexec/agenticos-installer"
 install -m755 linux/installer/source "$live/usr/local/sbin/agenticos-source"

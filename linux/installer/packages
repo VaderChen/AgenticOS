@@ -2,7 +2,7 @@
 # 在 Alpine 容器內簽發 APK，私鑰僅透過唯讀掛載供簽章使用。
 set -eu
 cd /src
-flavor=$1; arch=$2; only=${3:-}; repo=/out/repository/$arch
+flavor=$1; arch=$2; only=${3:-}; build_version=${4:?缺少本次建置版號}; repo=/out/repository/$arch
 mkdir -p "$repo"
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 root="$work/root"; a="dist/linux-$flavor"
@@ -12,6 +12,7 @@ link() { mkdir -p "$root/$(dirname "$2")"; ln -s "$1" "$root/$2"; }
 unpack() { mkdir -p "$root/$2"; tar -xzf "dist/AgenticOS-$1-$flavor.tar.gz" -C "$root/$2"; }
 while read -r component version; do
   case "$component" in ''|'#'*) continue;; esac
+  if [ "$version" = @build ]; then version=$build_version; fi
   name=agenticos-$component; deps=''; post=''
   case " $only " in "  "|*" $component "*) ;; *)
     test -f "$repo/$name-$version.apk" || { echo "缺少 $name-$version.apk，請完整建置套件庫" >&2; exit 1; }
@@ -38,6 +39,7 @@ while read -r component version; do
       put assets/boot/agenticos.gif opt/agenticos/agenticos-boot.gif 644
       for f in assets/NOTICE.txt assets/GPL-2.0.txt assets/OFL.txt assets/Apache-2.0.txt linux/third_party/STB-LICENSE kernel/third_party/md4c/LICENSE.md; do put "$f" "usr/share/licenses/agenticos/${f##*/}" 644; done
       put linux/installer/agenticos.openrc etc/init.d/agenticos 755
+      put VERSION etc/agenticos/version 644
       put linux/installer/release-url etc/agenticos/release-url 644
       put linux/installer/source usr/local/sbin/agenticos-source 755
       put linux/installer/update usr/local/sbin/agenticos-package-update 755
@@ -84,5 +86,12 @@ done < linux/installer/versions.tsv
 if [ -n "$only" ]; then
   for one in $only; do awk -v component="$one" '$1 == component {found=1} END {exit !found}' linux/installer/versions.tsv; done
 fi
-apk --keys-dir /trust mkndx --sign-key /sign/package.rsa -o "$repo/Packages.adb.next" "$repo"/*.apk
+# 保留舊 APK 供回復，索引只公告此版選定的元件。
+set --
+while read -r component version; do
+  case "$component" in ''|'#'*) continue;; esac
+  [ "$version" != @build ] || version=$build_version
+  set -- "$@" "$repo/agenticos-$component-$version.apk"
+done < linux/installer/versions.tsv
+apk --keys-dir /trust mkndx --sign-key /sign/package.rsa -o "$repo/Packages.adb.next" "$@"
 mv "$repo/Packages.adb.next" "$repo/Packages.adb"

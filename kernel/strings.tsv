@@ -245,6 +245,17 @@ settings_system	System	系統	システム	시스템
 setup_title	Install AgenticOS	安裝 AgenticOS	AgenticOS をインストール	AgenticOS 설치
 setup_source	Package source	套件來源	パッケージの場所	패키지 위치
 setup_source_wait	Connect to the network or attach a package volume, then refresh.	請連上網路或接上套件磁碟，再按重新整理。	パッケージメディアを接続して更新してください。	로컬 패키지 디스크를 연결한 후 새로 고치세요.
+dev_tools	Developer tools	開發工具	開発ツール	개발 도구
+dev_choice	Install developer tools?	要安裝開發工具嗎？	開発ツールをインストールしますか？	개발 도구를 설치할까요?
+dev_compilers	GCC, G++, Rust and Cargo	GCC、G++、Rust 與 Cargo	GCC、G++、Rust、Cargo	GCC, G++, Rust 및 Cargo
+dev_later	You can install these later in System Settings → System → Developer tools.	可稍後在「系統設定 → 系統 → 開發工具」安裝。	後から「システム設定 → システム → 開発ツール」で追加できます。	나중에 시스템 설정 → 시스템 → 개발 도구에서 설치할 수 있습니다.
+dev_skipped	Developer tools: skipped	開發工具：略過	開発ツール：スキップ	개발 도구: 건너뜀
+dev_selected	Developer tools: included	開發工具：將會安裝	開発ツール：インストール	개발 도구: 설치
+dev_installed	Installed	已安裝	インストール済み	설치됨
+dev_missing	Not installed	尚未安裝	未インストール	설치되지 않음
+dev_busy	Installing developer tools…	正在安裝開發工具…	開発ツールをインストール中…	개발 도구 설치 중…
+dev_ready	Ask the Agent to build a C, C++ or Rust app.	可以請 Agent 用 C、C++ 或 Rust 開發 App。	Agent に C、C++、Rust アプリの作成を依頼できます。	Agent에게 C, C++, Rust 앱 개발을 요청하세요.
+dev_failed	Installation failed. Check the package source and try again.	安裝失敗，請檢查套件來源後重試。	インストール失敗。パッケージの取得先を確認して再試行してください。	설치 실패. 패키지 소스를 확인하고 다시 시도하세요.
 setup_target	Installation disk	安裝目標磁碟	インストール先	설치 디스크
 setup_empty	Attach an empty disk of at least 12 GiB.	請接上至少 12 GiB 的空白磁碟。	12 GiB 以上の空のディスクを接続してください。	12 GiB 이상의 빈 디스크를 연결하세요.
 setup_confirm	Format the selected disk and install?	要格式化所選磁碟並安裝嗎？	選んだディスクを初期化してインストールしますか？	선택한 디스크를 포맷하고 설치할까요?

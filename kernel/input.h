@@ -8,6 +8,7 @@ enum {
     KEY_ENTER = 28,
     KEY_LEFT_SHIFT = 42,
     KEY_RIGHT_SHIFT = 54,
+    KEY_SPACE = 57,
     KEY_CAPSLOCK = 58,
     KEY_F1 = 59,
     KEY_F2,

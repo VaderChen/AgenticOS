@@ -23,6 +23,7 @@ dependencies = [
  "jsonwebtoken",
  "libc",
  "libloading",
+ "linux-raw-sys",
  "opencc-fmmseg",
  "png",
  "rand 0.8.8",

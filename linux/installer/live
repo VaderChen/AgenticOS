@@ -4,9 +4,7 @@ set -eu
 state=/run/agenticos-installer
 mkdir -p -m 700 "$state"
 cd "$state"
-edition=$(cat /etc/agenticos-install-edition)
-case "$edition" in standard|development) ;; *) exit 1;; esac
-printf 'AgenticOS %s · %s\n' "$edition" "$(apk --print-arch)" > edition
+printf 'AgenticOS %s · %s\n' "$(cat /etc/agenticos/version)" "$(apk --print-arch)" > edition
 set_status() { echo "$1" > status.next; mv status.next status; }
 candidates() {
     for sys in /sys/block/*; do
@@ -32,6 +30,8 @@ refresh() {
 install_system() (
     set -eu
     selection=$1
+    set -- agenticos-standard
+    case "$tools" in yes) set -- "$@" agenticos-toolchain ;; no) ;; *) exit 2 ;; esac
     candidates > fresh
     grep -Fxq "$selection" fresh
     dev=${selection%% *}
@@ -42,11 +42,11 @@ install_system() (
     done
     # 在分割磁碟前確認可取得本版核心、開機載入器及所有桌面套件。
     apk update
-    apk add --simulate linux-lts grub-efi "agenticos-$edition"
+    apk add --simulate linux-lts grub-efi "$@"
     root=$(mktemp -d)
     trap 'rm -rf "$root"' EXIT
     mkdir -p "$root/etc/apk" "$root/etc/runlevels/default" "$root/etc/network"
-    printf 'alpine-base\nagenticos-%s\n' "$edition" > "$root/etc/apk/world"
+    printf '%s\n' alpine-base "$@" > "$root/etc/apk/world"
     echo "$mirror" > "$root/etc/apk/repositories"
     mkdir -p "$root/etc/apk/keys" "$root/etc/agenticos"; chmod 700 "$root/etc/agenticos"
     cp /etc/apk/keys/package.rsa.pub "$root/etc/apk/keys/"
@@ -66,7 +66,7 @@ while :; do
     if [ -f net-ready ]; then rm -f net-ready; [ "$(cat status)" != source ] || refresh; fi
     if [ -f request ]; then
         mv request processing
-        { IFS= read -r action && IFS= read -r selection; } < processing
+        { IFS= read -r action && IFS= read -r selection && IFS= read -r tools; } < processing || { rm -f processing; continue; }
         case "$action" in
             refresh) refresh ;;
             install)

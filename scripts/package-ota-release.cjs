@@ -5,8 +5,9 @@ const {createHash} = require('node:crypto');
 const {execFileSync} = require('node:child_process');
 const path = require('node:path');
 
-const [version, rev, kernels, boards, target, previous] = process.argv.slice(2);
-const sequence = Number(rev);
+const {current} = require('./release-version.cjs');
+const [kernels, boards, target, previous] = process.argv.slice(2);
+const {display: version, id, apk, sequence} = current();
 const safe = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/;
 const keys = path.resolve(process.env.AGENTICOS_PACKAGE_KEYS || 'build/host/installer/sign');
 async function digest(file) {
@@ -15,13 +16,13 @@ async function digest(file) {
     return h.digest('hex');
 }
 async function run() {
-    if (!target || !safe.test(version) || !Number.isSafeInteger(sequence) || sequence < 1)
-        throw Error('用法：node scripts/package-ota-release.cjs 版本 序號 核心目錄 板級套件目錄 輸出目錄 [前一版 versions.json]');
+    if (!target || process.argv.length > 6)
+        throw Error('用法：node scripts/package-ota-release.cjs 核心目錄 板級套件目錄 輸出目錄 [前一版 versions.json]');
     const origin = (await fs.readFile('linux/installer/release-url','utf8')).trim();
     if (new URL(origin).protocol !== 'https:' || !origin.endsWith('/')) throw Error('發行站台必須為 HTTPS 目錄');
     const root = path.resolve(target), releases = path.join(root, 'releases');
     await fs.mkdir(releases, {recursive:true});
-    const final = path.join(releases, version);
+    const final = path.join(releases, id);
     const work = await fs.mkdtemp(path.join(releases, '.staging-'));
     if(previous)execFileSync('openssl',['dgst','-sha256','-verify','build/host/installer/trust/package.rsa.pub','-signature',previous+'.sig',previous],{stdio:'inherit'});
     const previousCatalog = previous ? JSON.parse(await fs.readFile(previous,'utf8')) : {schema_version:1, releases:[]};
@@ -34,7 +35,7 @@ async function run() {
             entry.url=origin+entry.path;
         }
     }
-    const release = {version, sequence, installers:[], packages:{}, repositories:{}};
+    const release = {version, id, sequence, installers:[], packages:{}, repositories:{}};
     async function add(input, dir) {
         const name = path.basename(input);
         if (!safe.test(name)) throw Error('資源檔名無效');
@@ -44,7 +45,7 @@ async function run() {
         if(path.resolve(input)!==dst){
             try{await fs.link(input,dst);} catch(e){if(e.code!=='EXDEV')throw e;await fs.copyFile(input,dst,1);}
         }
-        const relative='releases/'+version+'/'+dir+'/'+name;
+        const relative='releases/'+id+'/'+dir+'/'+name;
         return {path:relative,url:origin+relative,size:(await fs.stat(dst)).size,sha256:await digest(dst)};
     }
     try {
@@ -52,7 +53,8 @@ async function run() {
         for(const [arch,flavor] of [['aarch64','ARM64'],['x86_64','X64']]){
             const dir='repository/'+arch;
             const pkgs=release.packages[arch]=[];
-            for(const [component,v] of versions){
+            for(const [component,pinned] of versions){
+                const v=pinned==='@build'?apk:pinned;
                 const name='agenticos-'+component;
                 const kind=component==='desktop'?'ui':component==='network'?'tools':'optional';
                 const input=path.join('dist/InstallerSource',dir,name+'-'+v+'.apk');
@@ -76,10 +78,8 @@ async function run() {
                 '-v',path.join(work,dir)+':/repo','-v',keys+':/sign:ro','-v',path.resolve('build/host/installer/trust/package.rsa.pub')+':/etc/apk/keys/package.rsa.pub:ro',
                 'alpine:3.24.4','sh','-ec','cd /repo; apk verify *.apk >/dev/null; apk mkndx --sign-key /sign/package.rsa -o Packages.adb *.apk; apk verify Packages.adb'],{stdio:'inherit'});
             release.repositories[arch]=await add(path.join(work,dir,'Packages.adb'),dir);
-            for(const edition of ['standard','development']){
-                const iso='AgenticOS-'+flavor+'-'+edition+'.iso';
-                release.installers.push({arch,edition,...await add(path.join('dist',iso),'installer/'+flavor+'/'+edition)});
-            }
+            const iso='AgenticOS-'+flavor+'-standard.iso';
+            release.installers.push({arch,edition:'standard',...await add(path.join('dist',iso),'installer/'+flavor+'/standard')});
         }
         const catalog={schema_version:1,latest:version,releases:[...previousCatalog.releases,release]};
         const json=path.join(work,'versions.json'),sig=json+'.sig';

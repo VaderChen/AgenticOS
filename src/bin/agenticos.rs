@@ -21,7 +21,7 @@ fn launch() -> Result<()> {
             "--provider-setup" => return agenticos::provider::setup(args.collect()),
             "--ota" => return ota::run(args.collect()),
             "--version" => {
-                println!("AgenticOS {}", env!("CARGO_PKG_VERSION"));
+                println!("AgenticOS {}", include_str!("../../VERSION").trim());
                 return Ok(());
             }
             "-h" | "-help" | "--help" => {

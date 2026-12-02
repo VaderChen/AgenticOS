@@ -11,7 +11,7 @@
 #define STATE "/run/agenticos-installer/"
 static char status[32], edition[80], location[256], disks[24][120];
 static int count, chosen, page;
-static bool confirm;
+static bool confirm, disk_page, tools;
 enum { PER_PAGE=4, TOP=154, ROW=40 };
 bool install_view_active(void) { return !access(STATE "edition", R_OK); }
 static void read_line(const char *path, char *out, size_t cap) {
@@ -46,11 +46,12 @@ void install_view_poll(void) {
 static void command(const char *action,const char *disk) {
   FILE *f=fopen(STATE "request.tmp","w");
   if (!f) return;
-  int ok=fprintf(f,"%s\n%s\n",action,disk)>0;
+  int ok=fprintf(f,"%s\n%s\n%s\n",action,disk,tools?"yes":"no")>0;
   if (!fclose(f) && ok) rename(STATE "request.tmp",STATE "request");
 }
 static void action(void) {
   if (!strcmp(status,"done")) { command("restart",""); return; }
+  if (!disk_page) { disk_page=true; return; }
   if (strcmp(status,"ready") || !count) return;
   if (confirm) { command("install",disks[chosen]); confirm=false; }
   else confirm=true;
@@ -67,6 +68,17 @@ void install_view_draw(int w,int h) {
     label(53,124,tr(T_setup_busy),INK,1,w-20);
     return;
   }
+  if (!disk_page && strcmp(status,"done") && strcmp(status,"failed")) {
+    control_card(8,106,w-16,158);
+    label(24,121,tr(T_dev_choice),INK,1,w-24);
+    control_row(20,154,w-40,42,tools);
+    control_field(30,165,20,20,tools);
+    if (tools) linux_icon(IC_CHECK,31,166,18,ACCENT,0);
+    row_label(60,154,w-86,42,tr(T_dev_compilers),INK,1,false);
+    wrap(24,207,w-24,tr(T_dev_later),200,259,DIM);
+    control_action(w-206,h-54,192,IC_OPEN,tr(T_next_step),true);
+    return;
+  }
   if (!strcmp(status,"done") || !strcmp(status,"failed")) {
     label(22,124,tr(!strcmp(status,"done")?T_setup_ok:T_setup_failed),INK,1,w-20);
   } else {
@@ -78,8 +90,11 @@ void install_view_draw(int w,int h) {
       control_row(18,y,w-36,ROW-4,n==chosen);
       label(30,y+9,disks[n],INK,1,w-30);
     }
+    label(22,TOP+PER_PAGE*ROW+20,tr(tools?T_dev_selected:T_dev_skipped),DIM,1,w-22);
   }
   control_action(12,h-54,136,IC_RELOAD,tr(T_hardware_refresh),false);
+  if (!confirm && strcmp(status,"done"))
+    control_action(12,h-100,180,IC_BACK,tr(T_dev_tools),false);
   if (count>PER_PAGE && !confirm) {
     control_action(154,h-54,110,IC_BACK,tr(T_previous),false);
     control_action(270,h-54,110,IC_OPEN,tr(T_next),false);
@@ -92,6 +107,14 @@ void install_view_tap(int x,int y,int w,int h) {
   if (x>=w-304 && x<w-158 && y>=18 && y<54 && strcmp(status,"running") && strcmp(status,"done")) {linux_open_panel(WIN_PROVIDER);return;}
   if (x>=w-148 && y>=18 && y<54) { desktop_set_language(desktop_locale()==1?0:1); return; }
   if (!strcmp(status,"running") || !strcmp(status,"working")) return;
+  if (!disk_page && strcmp(status,"done") && strcmp(status,"failed")) {
+    if (x>=20 && x<w-20 && y>=154 && y<196) tools=!tools;
+    if (x>=w-206 && x<w-14 && y>=h-54 && y<h-18) disk_page=true;
+    desktop_invalidate(); return;
+  }
+  if (!confirm && strcmp(status,"done") && x>=12 && x<192 && y>=h-100 && y<h-64) {
+    disk_page=false; desktop_invalidate(); return;
+  }
   if (y>=h-54 && y<h-18) {
     if (x>=w-206 && x<w-14) action();
     else if (x>=12 && x<148) { confirm=false; command("refresh",""); }
@@ -106,7 +129,13 @@ void install_view_tap(int x,int y,int w,int h) {
 }
 bool install_view_key(unsigned key,bool down) {
   if (!down) return true;
-  if (key==KEY_ESCAPE) confirm=false;
+  if (!strcmp(status,"running") || !strcmp(status,"working")) return true;
+  if (!disk_page && strcmp(status,"done") && strcmp(status,"failed")) {
+    if (key==KEY_SPACE) tools=!tools;
+    if (key==KEY_ENTER || key==KEY_KP_ENTER) disk_page=true;
+    desktop_invalidate(); return true;
+  }
+  if (key==KEY_ESCAPE) { if(confirm) confirm=false; else if(strcmp(status,"done"))disk_page=false; }
   if (key==KEY_F5) command("refresh","");
   if (key==KEY_DOWN && chosen+1<count) { ++chosen; confirm=false; }
   if (key==KEY_UP && chosen>0) { --chosen; confirm=false; }
