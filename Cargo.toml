@@ -36,6 +36,9 @@ url = "2"
 uuid = { version = "1", features = ["v4"] }
 zip = { version = "4", default-features = false, features = ["deflate"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+dbus = { version = "0.9", features = ["vendored"] }
+
 [dev-dependencies]
 rsa = "0.9"
 tiny_http = "0.12"

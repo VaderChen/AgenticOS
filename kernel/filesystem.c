@@ -25,12 +25,19 @@ static bool equal(const char *a, const char *b) {
     return *a == *b;
 }
 static uint32_t crc(const void *bytes, size_t n) {
+    /* 每次處理四個位元。新舊磁碟皆使用相同的 IEEE CRC-32。 */
+    static const uint32_t nibble[16] = {
+        0x00000000, 0x1db71064, 0x3b6e20c8, 0x26d930ac,
+        0x76dc4190, 0x6b6b51f4, 0x4db26158, 0x5005713c,
+        0xedb88320, 0xf00f9344, 0xd6d6a3e8, 0xcb61b38c,
+        0x9b64c2b0, 0x86d3d2d4, 0xa00ae278, 0xbdbdf21c
+    };
     const uint8_t *p = bytes;
     uint32_t c = ~0u;
     while (n--) {
         c ^= *p++;
-        for (unsigned i = 0; i < 8; i++)
-            c = (c >> 1) ^ (0xedb88320u & (0u - (c & 1u)));
+        c = (c >> 4) ^ nibble[c & 15];
+        c = (c >> 4) ^ nibble[c & 15];
     }
     return ~c;
 }
@@ -231,14 +238,25 @@ const char *fs_command(const char *cmd, const char *path, const char *content, c
         append_number(out, RESULT_BYTES, i < 0 ? 0 : nodes[i].record.size);
         return 0;
     }
-    if (equal(cmd, "cat")) {
+    bool checksum = equal(cmd, "crc32");
+    if (checksum || equal(cmd, "cat")) {
         if (kind != FILE_NODE)
             return "not_file";
         Node *n = &nodes[i];
         if (n->record.size &&
-            (!dev->transfer(false, sector(i, n->bank) + 1, (n->record.size + 511) / 512, data) ||
-             crc(data, n->record.size) != n->record.payload_crc))
+            !dev->transfer(false, sector(i, n->bank) + 1, (n->record.size + 511) / 512, data))
             return "disk_io_error";
+        uint32_t value = crc(data, n->record.size);
+        if (value != n->record.payload_crc)
+            return "disk_io_error";
+        if (checksum) {
+            for (unsigned digit = 0; digit < 8; digit++) {
+                out[digit] = "0123456789abcdef"[value >> 28];
+                value <<= 4;
+            }
+            out[8] = 0;
+            return 0;
+        }
         memcpy(out, data, n->record.size);
         out[n->record.size] = 0;
         return 0;

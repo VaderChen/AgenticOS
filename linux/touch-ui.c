@@ -1,3 +1,4 @@
+#include "controls.h"
 #include "strings.h"
 #define _POSIX_C_SOURCE 200809L
 #include "app-view.h"
@@ -8,6 +9,13 @@
 #include "shell-menu.h"
 #include "terminal.h"
 #include "monitor-view.h"
+#include "hardware-view.h"
+#include "bluetooth-view.h"
+#include "wifi-query.h"
+#include "installer/view.h"
+#include "installer/provider-view.h"
+#include "installer/ota-view.h"
+#include "network-status.h"
 #include "plan-view.h"
 #include "browser/client.h"
 #include "surface.h"
@@ -15,7 +23,6 @@
 #include "windows.h"
 #include <arpa/inet.h>
 #include <ctype.h>
-#include <ifaddrs.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,17 +34,30 @@ static enum View mode;
 static char ssid[33], pass[65], notice[100];
 static bool password_field, shifted, symbols, hw_shift;
 static char wifi_state[96], battery[24], clock_value[32];
+static char battery_status[40];
+static int display_volume = -1;
 static bool wifi_ready, wifi_joining;
-static unsigned signal_bars = 3;
+static int signal_db, signal_bars;
+static struct NetworkStatus network;
+static bool wifi_setup;
+enum NetworkPage { NET_OVERVIEW, NET_WIFI, NET_CABLE };
+static enum NetworkPage net_page;
+static int network_focus = -1;
+static bool refresh_network(bool details) {
+  struct NetworkStatus sample;
+  if (!network_sample(&sample, details) || !memcmp(&network, &sample, sizeof sample)) return false;
+  network = sample;
+  return true;
+}
 static char networks[64][33];
+static char drawn_networks[6][33];
 static int netpage;
 static bool first_wifi;
 static int nnet;
-static bool confirm_logout;
 static int display_brightness = -1, brightness_offset = -1, pending_brightness = -1;
 static int speech_rate = 100, speech_offset = -1;
 static unsigned long usage[3];
-static char model_name[96];
+
 /* wpa_cli 以跳脫序列傳回非 ASCII 的 SSID，連線時使用原始位元組。 */
 static bool wifi_name(const char *s, char out[33]) {
   size_t n = 0;
@@ -62,16 +82,32 @@ static bool wifi_name(const char *s, char out[33]) {
   return n != 0;
 }
 static bool has_usage;
+static bool wifi_query_scanning, wifi_service_scanning;
+static void wifi_event(enum WifiQueryEvent event,const char *entry) {
+  if (event==WIFI_LIST) { nnet=0; desktop_invalidate(); return; }
+  if (event!=WIFI_NETWORK) {
+    bool scanning=event==WIFI_SCAN_STARTED;
+    if (scanning!=wifi_query_scanning) { wifi_query_scanning=scanning; desktop_invalidate(); }
+    return;
+  }
+  char name[33];
+  if (nnet >= 64 || !wifi_name(entry,name)) return;
+  for (int i=0; i<nnet; ++i) if (!strcmp(networks[i],name)) return;
+  snprintf(networks[nnet++], sizeof networks[0], "%s",name);
+  desktop_invalidate();
+}
 static uint64_t submitted_at;
 void linux_usage_frame(const char *text) {
   has_usage =
       sscanf(text, "%lu\t%lu\t%lu", &usage[0], &usage[1], &usage[2]) == 3;
   desktop_invalidate();
 }
-void linux_model_frame(const char *text) {
-  snprintf(model_name, sizeof model_name, "%s", text);
-}
+
 void linux_wifi_open(void) {
+  net_page = NET_OVERVIEW;
+  network_focus = -1;
+  wifi_setup = first_wifi;
+  refresh_network(!wifi_setup);
   mode = CLOSED;
   notice[0] = 0;
   password_field = false;
@@ -122,6 +158,8 @@ static bool config_save(void) {
   return true;
 }
 static void character(char c) {
+  if (window_focus()==WIN_PROVIDER) { provider_character(c); return; }
+  if (window_focus() == WIN_BLUETOOTH) { bluetooth_character(c); return; }
   if(window_focus()==WIN_MONITOR && monitor_editing()){monitor_character(c);return;}
   if (mode == WIFI) {
     char *s = password_field ? pass : ssid;
@@ -171,7 +209,12 @@ static void join_wifi(void) {
   done();
 }
 static void keyboard_accept(void) {
+  if(window_focus()==WIN_PROVIDER) { provider_end_edit(); done(); return; }
   if (mode != WIFI) {
+    if (window_focus() == WIN_BLUETOOTH) {
+      if (!bluetooth_editing() || bluetooth_submit()) done();
+      return;
+    }
     if(window_focus()==WIN_MONITOR && monitor_editing() && monitor_next())return;
     if(window_focus()==WIN_TERMINAL) terminal_bytes("\r");
     else if(window_focus()==WIN_BROWSER) browser_enter();
@@ -186,13 +229,11 @@ static void keyboard_accept(void) {
   }
 }
 static void boxed(int x, int y, int w, int h, const char *s, bool active) {
-  rounded(x, y + 1, w, h, 7, 0xcbd0d6);
-  rounded(x, y, w, h - 1, 7, active ? ACCENT : 0xf2f3f5);
+  control_face(x, y, w, h, active);
   label(x + 6, y + (h - 16) / 2, s, active ? PAPER : INK, 1, x + w - 2);
 }
 static void field(int x, int y, int w, int h, const char *txt, bool focus) {
-  rounded(x - 1, y - 1, w + 2, h + 2, 8, focus ? ACCENT : 0xc4c9d1);
-  rounded(x + 1, y + 1, w - 2, h - 2, 7, PAPER);
+  control_field(x - 1, y - 1, w + 2, h + 2, focus);
   label(x + 8, y + (h - 16) / 2, txt, INK, 1, x + w - 6);
 }
 static void status_line(char *s, size_t cap) {
@@ -203,21 +244,6 @@ static void status_line(char *s, size_t cap) {
     fclose(f);
   }
 }
-static void ipv4(char *out, size_t size) {
-  char interface[64];
-  linux_wireless_interface(interface, sizeof interface);
-  struct ifaddrs *all = NULL;
-  if (getifaddrs(&all))
-    return;
-  for (struct ifaddrs *p = all; p; p = p->ifa_next)
-    if (p->ifa_addr && p->ifa_addr->sa_family == AF_INET &&
-        !strcmp(p->ifa_name, interface)) {
-      inet_ntop(AF_INET, &((struct sockaddr_in *)p->ifa_addr)->sin_addr, out,
-                size);
-      break;
-    }
-  freeifaddrs(all);
-}
 void linux_open_panel(enum WinId id) {
   done();
   if (id == WIN_WIFI) {
@@ -225,6 +251,10 @@ void linux_open_panel(enum WinId id) {
     return;
   }
   if (id==WIN_MONITOR) monitor_open();
+  if (id == WIN_HARDWARE) hardware_open();
+  if (id == WIN_PROVIDER && !window_get(id)->open) provider_open(install_view_active());
+  if (id == WIN_OTA) ota_view_open();
+  if (id == WIN_BLUETOOTH) bluetooth_open();
   if (id==WIN_TERMINAL) terminal_open();
   if (id==WIN_BROWSER) browser_open();
   if (id==WIN_PLANS) plan_view_open();
@@ -234,8 +264,6 @@ void linux_open_panel(enum WinId id) {
     has_usage = false;
     send_frame('g', "");
   }
-  if (id == WIN_ACCOUNT)
-    confirm_logout = false;
   if (id == WIN_DISPLAY)
     display_brightness = linux_brightness();
   window_open(id);
@@ -278,6 +306,8 @@ static void option_content(enum WinId id, int w) {
   const char *inputs[] = {"ABC", tr(T_cangjie), tr(T_show_keyboard)};
   int top = id == WIN_VOICE ? VOICE_OPTION_TOP : OPTION_TOP;
   if (id == WIN_VOICE) {
+    control_card(4, 3, w - 8, 62);
+    control_card(4, 70, w - 8, VOICE_OPTION_TOP - 70 + (int)option_count(id) * OPTION_ROW + 3);
     char value[16];
     snprintf(value, sizeof value, "%d.%02d×", speech_rate / 100, speech_rate % 100);
     label(16, 12, tr(T_speech_rate), INK, 1, w - 80);
@@ -286,13 +316,14 @@ static void option_content(enum WinId id, int w) {
     draw_track(w, RATE_Y, fill);
     label(16, 75, tr(T_voice_language), DIM, 1, w - 12);
   }
+  unsigned chosen = selected_option(id);
   for (unsigned i = 0; i < option_count(id); ++i) {
     int y = top + (int)i * OPTION_ROW;
-    rounded(10, y, w - 20, OPTION_ROW - 4, 8, 0xeff1f4);
+    control_row(10, y, w - 20, OPTION_ROW - 4, i == chosen);
     const char *name = id == WIN_INPUT ? inputs[i] : id == WIN_VOICE && i == 0
                        ? tr(T_follow_system) : desktop_locale_name(i - (id == WIN_VOICE));
     label(22, y + 11, name, INK, 1, w - 50);
-    if (i == selected_option(id))
+    if (i == chosen)
       linux_icon(IC_CHECK, w - 41, y + 11, 19, ACCENT, 0);
   }
 }
@@ -360,7 +391,55 @@ static void apply_pending_brightness(void) {
   }
   pending_brightness = -1;
 }
+static struct ControlRect network_card(int w, bool wireless) {
+  int half = w / 2;
+  return (struct ControlRect){wireless ? 8 : half + 4, 46, half - 12, 154};
+}
+static const char *link_state(const struct NetLink *link, bool wireless) {
+  if (!*link->name) return tr(T_net_no_adapter);
+  if (wireless && *wifi_state) return wifi_state;
+  return tr(link->carrier ? T_connected : T_disconnected);
+}
+static void network_summary(const struct NetLink *link, bool wireless, int w) {
+  struct ControlRect r = network_card(w, wireless);
+  int x = r.x + 12, right = r.x + r.w - 12;
+  control_card(r.x, r.y, r.w, r.h);
+  linux_icon(wireless ? IC_WIFI : IC_CABLE, x, r.y + 12, 24, link->carrier ? ACCENT : DIM,
+             link->carrier ? (wireless ? signal_bars : 1) : -1);
+  label(x + 32, r.y + 15, wireless ? "Wi-Fi" : tr(T_net_cable), INK, 1, right);
+  label(x, r.y + 51, link_state(link, wireless), INK, 1, right);
+  if (*link->name) {
+    label(x, r.y + 78, *link->ipv4 ? link->ipv4 : link->ipv6, DIM, 1, right);
+    if (network_focus == (wireless ? 0 : 1)) {
+      struct ControlRect focus = card_details_rect(r);
+      rounded(focus.x-2, focus.y-2, focus.w+4, focus.h+4, CONTROL_RADIUS, ACCENT);
+    }
+    control_details(r, tr(T_card_details));
+  }
+}
+static void network_column(const struct NetLink *link, bool wireless, int x, int right) {
+  enum Icon icon = wireless ? IC_WIFI : IC_CABLE;
+  linux_icon(icon, x, 58, 24, link->carrier ? ACCENT : DIM, link->carrier ? 3 : -1);
+  label(x + 33, 60, wireless ? "Wi-Fi" : tr(T_net_cable), INK, 1, right);
+  label(x, 94, link_state(link, wireless), INK, 1, right);
+  if (!*link->name) return;
+  char signal[24] = "";
+  if (wireless && link->carrier && signal_db) snprintf(signal, sizeof signal, "%d dBm", signal_db);
+  const char *keys[] = {tr(T_net_interface), "IPv4", "IPv6", NULL, NULL, tr(T_net_signal)};
+  const char *values[] = {link->name, link->ipv4, link->ipv6, link->gateway4, link->gateway6, signal};
+  for (int i = 0; i < (wireless ? 6 : 5); ++i) {
+    char key[80];
+    if (!keys[i]) snprintf(key, sizeof key, "%s IPv%d", tr(T_net_gateway), i == 3 ? 4 : 6);
+    label(x, 130 + i*45, keys[i] ? keys[i] : key, DIM, 1, right);
+    label(x, 149 + i*45, *values[i] ? values[i] : "—", INK, 1, right);
+  }
+}
 static void window_content(enum WinId id, int w, int h) {
+  if (id == WIN_PROVIDER) { provider_draw(w,h); return; }
+  if (id == WIN_OTA) { ota_view_draw(w,h); return; }
+  if (id == WIN_INSTALL) { install_view_draw(w,h); return; }
+  if (id == WIN_BLUETOOTH) { bluetooth_draw(w, h); return; }
+  if (id == WIN_HARDWARE) { hardware_draw(w, h); return; }
   if(id==WIN_MONITOR){monitor_draw(w,h);return;}
   if(id==WIN_TERMINAL){terminal_draw(w,h);return;}
   if(id==WIN_BROWSER){browser_draw(w,h);return;}
@@ -371,11 +450,27 @@ static void window_content(enum WinId id, int w, int h) {
   }
   if (id == WIN_WIFI) {
     int half = w / 2;
-    label(15, 12, wifi_state, INK, 1, w - 15);
-    char address[48] = "";
-    ipv4(address, sizeof address);
-    if (address[0])
-      label(w - 160, 12, address, DIM, 1, w - 6);
+    if (!wifi_setup && net_page != NET_OVERVIEW) {
+      bool wireless = net_page == NET_WIFI;
+      boxed(8, 4, 114, 34, tr(T_back), false);
+      control_card(8, 44, w - 16, wireless ? 360 : 320);
+      network_column(wireless ? &network.wifi : &network.cable, wireless, 24, w - 24);
+      return;
+    }
+    if (!wifi_setup && network_focus == 2) rounded(w-186, 2, 172, 36, CONTROL_RADIUS, ACCENT);
+    boxed(w - 184, 4, 168, 32, tr(wifi_setup ? T_net_status : T_net_wifi_setup), false);
+    if (!wifi_setup) {
+      label(16, 12, tr(T_net_status), INK, 1, w - 192);
+      network_summary(&network.wifi, true, w);
+      network_summary(&network.cable, false, w);
+      control_card(8, 210, w - 16, 95);
+      label(20, 224, "DNS", DIM, 1, w - 20);
+      wrap(20, 250, w - 20, *network.dns ? network.dns : "—", 250, 302, INK);
+      return;
+    }
+    control_card(5, 39, half - 9, 247);
+    control_card(half + 3, 39, half - 8, nnet > 6 ? 282 : 242);
+    label(15, 12, wifi_state, INK, 1, w - 192);
     label(16, 49, tr(T_ssid), DIM, 1, half - 6);
     field(16, 71, half - 28, 35, ssid, !password_field);
     label(16, 122, tr(T_password), DIM, 1, half - 6);
@@ -386,10 +481,16 @@ static void window_content(enum WinId id, int w, int h) {
     field(16, 145, half - 28, 35, mask, password_field);
     boxed(16, 205, 128, 36, tr(T_connect), true);
     label(16, 258, notice, INK, 1, half);
-    label(half + 12, 48, tr(T_nearby), DIM, 1, w - 12);
+    bool scanning = wifi_query_scanning || wifi_service_scanning;
+    bool network_busy = scanning || wifi_joining || submitted_at;
+    if (network_busy) linux_activity(half + 12, 45, ACCENT);
+    label(half + 12 + (network_busy ? 27 : 0), 48, tr(scanning ? T_wifi_scanning : T_nearby), DIM, 1, w - 12);
     int base = netpage * 6;
-    for (int i = 0; i < 6 && base + i < nnet; i++)
-      boxed(half + 12, 71 + i * 34, half - 30, 30, networks[base + i], false);
+    memset(drawn_networks,0,sizeof drawn_networks);
+    for (int i = 0; i < 6 && base + i < nnet; i++) {
+      snprintf(drawn_networks[i],sizeof drawn_networks[i],"%s",networks[base+i]);
+      boxed(half + 12, 71 + i * 34, half - 30, 30, drawn_networks[i], false);
+    }
     if (nnet > 6) {
       boxed(half + 12, 282, 65, 28, "<", false);
       boxed(half + 84, 282, 65, 28, ">", false);
@@ -399,16 +500,11 @@ static void window_content(enum WinId id, int w, int h) {
   } else if (option_panel(id)) {
     option_content(id, w);
   } else if (id == WIN_ACCOUNT) {
-    const char *account = desktop_account_label();
-    label(16, 12, *account ? account : tr(T_signed_out), INK, 1, w - 12);
-    label(16, 42, confirm_logout ? tr(T_remove_credentials) : model_name, DIM,
-          1, w - 12);
-    boxed(16, 90, w - 32, 42,
-          *account
-              ? (confirm_logout ? tr(T_confirm_signout) : tr(T_local_signout))
-              : tr(T_signin),
-          confirm_logout);
+    control_card(10,10,w-20,70);
+    linux_icon(IC_INFO,24,33,22,DIM,0);
+    row_label(56,12,w-78,66,tr(T_not_supported_yet),INK,1,false);
   } else if (id == WIN_USAGE) {
+    if (desktop_waiting("gU")) linux_activity(w - 108, 9, ACCENT);
     const char *labels[] = {tr(T_thread_total), tr(T_agent_total),
                             tr(T_tool_total)};
     for (int i = 0; i < 3; i++) {
@@ -426,7 +522,7 @@ static void window_content(enum WinId id, int w, int h) {
     else
       console_draw(w + SIDE, h + 65, "");
   } else if(id==WIN_VOLUME){
-    int volume=linux_volume();
+    int volume=display_volume;
     if(volume<0){label(16,25,tr(T_audio_missing),DIM,1,w-12);return;}
     char percent[12];snprintf(percent,sizeof percent,"%d%%",volume);
     label(w-72,13,percent,INK,1,w-12);
@@ -443,8 +539,7 @@ static void window_content(enum WinId id, int w, int h) {
   } else if (id == WIN_POWER) {
     label(16, 18, tr(T_power_level), DIM, 1, w - 12);
     label(178, 18, battery, INK, 2, w - 8);
-    char a[72] = "";
-    linux_battery_value("status", a, sizeof a);
+    const char *a = battery_status;
     label(16, 68, tr(T_power_state), DIM, 1, w - 12);
     label(178, 68,
           tr(!strcmp(a, "Charging")       ? T_charging
@@ -466,6 +561,11 @@ static void window_content(enum WinId id, int w, int h) {
   }
 }
 static void window_hit(enum WinId id, int x, int y, int w, int h) {
+  if (id == WIN_PROVIDER) { if(provider_tap(x,y,w,h))mode=TYPING; return; }
+  if (id == WIN_OTA) { ota_view_tap(x,y,w,h); return; }
+  if (id == WIN_INSTALL) { install_view_tap(x,y,w,h); return; }
+  if (id == WIN_BLUETOOTH) { if (bluetooth_tap(x, y)) mode = TYPING; return; }
+  if (id == WIN_HARDWARE) { hardware_tap(x, y, w, h); return; }
   if(id==WIN_MONITOR){if(monitor_tap(x,y,w,h))mode=TYPING;return;}
   if(id==WIN_PLANS){if(plan_view_tap(x,y,w,h))mode=TYPING;return;}
   if(id==WIN_BROWSER){if(browser_tap(x,y,w,h))mode=TYPING;return;}
@@ -482,6 +582,26 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
   }
   int half = w / 2;
   if (id == WIN_WIFI) {
+    network_focus = -1;
+    if (!wifi_setup && net_page != NET_OVERVIEW) {
+      if (inside(x, y, 8, 4, 114, 34)) net_page = NET_OVERVIEW;
+      return;
+    }
+    if (inside(x, y, w - 184, 4, 168, 32)) {
+      wifi_setup = !wifi_setup;
+      done();
+      refresh_network(!wifi_setup);
+      desktop_invalidate();
+      return;
+    }
+    if (!wifi_setup) {
+      bool wireless = x < w / 2;
+      const struct NetLink *link = wireless ? &network.wifi : &network.cable;
+      struct ControlRect r = card_details_rect(network_card(w, wireless));
+      if (*link->name && inside(x, y, r.x, r.y, r.w, r.h))
+        net_page = wireless ? NET_WIFI : NET_CABLE;
+      return;
+    }
     if (inside(x, y, 16, 71, half - 28, 35)) {
       password_field = false;
       mode = WIFI;
@@ -491,11 +611,11 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
     } else if (inside(x, y, 16, 205, 128, 36))
       join_wifi();
     else if (x >= half + 12 && x < w - 16 && y >= 71 && y < 275) {
-      int i = netpage * 6 + (y - 71) / 34;
-      if (i < nnet && (y - 71) % 34 < 30) {
-        if (strcmp(ssid, networks[i]))
+      int i = (y - 71) / 34;
+      if (*drawn_networks[i] && (y - 71) % 34 < 30) {
+        if (strcmp(ssid, drawn_networks[i]))
           memset(pass, 0, sizeof pass);
-        snprintf(ssid, sizeof ssid, "%s", networks[i]);
+        snprintf(ssid, sizeof ssid, "%s", drawn_networks[i]);
         password_field = true;
         mode = WIFI;
         notice[0] = 0;
@@ -505,10 +625,12 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
     else if (inside(x, y, half + 84, 282, 65, 28) && (netpage + 1) * 6 < nnet)
       netpage++;
   } else if(id==WIN_VOLUME){
-    if(inside(x,y,12,40,44,44))linux_volume_mute();
+    if(inside(x,y,12,40,44,44)) {
+      if (linux_volume_mute()) display_volume = linux_volume();
+    }
     else if(inside(x,y,62,40,w-78,44)){
       int value=(x-70)*100/(w-96);
-      linux_volume_set(value);
+      if (linux_volume_set(value)) display_volume = linux_volume();
     }
     desktop_invalidate();
   } else if(id==WIN_DISPLAY){
@@ -522,13 +644,6 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
     shell_settings_tap(id, x, y, w);
   } else if (option_panel(id)) {
     option_hit(id, x, y, w);
-  } else if (id == WIN_ACCOUNT && inside(x, y, 16, 90, w - 32, 42)) {
-    if (!*desktop_account_label() || confirm_logout) {
-      confirm_logout = false;
-      on_key(KEY_F4, true);
-      on_key(KEY_F4, false);
-    } else
-      confirm_logout = true;
   } else if (id == WIN_APPS) {
     int ah = h + 65;
     if (app_opened() && y + 65 >= ah - 150 && y + 65 < ah - 80)
@@ -584,8 +699,8 @@ void linux_surface_draw(int w, int h) {
     first = false;
     first_wifi = access("/etc/agenticos/wifi-onboarded", F_OK) != 0 &&
                  access("/etc/agenticos/wifi-ready", F_OK) != 0;
-    if (first_wifi)
-      linux_wifi_open();
+    if (install_view_active()) { first_wifi=false; install_view_poll(); window_open(WIN_INSTALL); linux_open_panel(WIN_PROVIDER); }
+    else if (first_wifi) linux_wifi_open();
   }
   if (!desktop_simple()) shell_draw_dock(h);
   windows_draw(window_content);
@@ -597,7 +712,9 @@ void linux_surface_draw(int w, int h) {
   if (mode == TYPING) {
     rect(0, top - 32, w, 32, PAPER);
     enum WinId focus=window_focus();
-    if(focus==WIN_MONITOR)label(12,top-24,monitor_caption(),INK,1,w-16);
+    if(focus==WIN_PROVIDER)label(12,top-24,provider_caption(),INK,1,w-16);
+    else if(focus==WIN_BLUETOOTH)label(12,top-24,bluetooth_caption(),INK,1,w-16);
+    else if(focus==WIN_MONITOR)label(12,top-24,monitor_caption(),INK,1,w-16);
     else if(focus==WIN_TERMINAL || focus==WIN_BROWSER)label(12,top-24,window_title(focus),INK,1,w-16);
     else label(12, top - 24, desktop_editor(), INK, 1, w - 16);
   }
@@ -685,6 +802,15 @@ bool linux_surface_tap(int x, int y, int w, int h) {
   return false;
 }
 bool linux_surface_key(unsigned key, bool down) {
+  if (key==KEY_F4) { if(down)linux_open_panel(WIN_ACCOUNT); return true; }
+  if (window_focus()==WIN_ACCOUNT) {
+    if(down && key==KEY_ESCAPE)window_close(WIN_ACCOUNT);
+    return true;
+  }
+  bool provider_input = window_focus()==WIN_PROVIDER;
+  if(provider_input && provider_key(key,down))return true;
+  if (window_focus() == WIN_OTA) return ota_view_key(key,down);
+  if (window_focus() == WIN_INSTALL) return install_view_key(key,down);
   if (window_focus() == WIN_VOICE && (key == KEY_LEFT || key == KEY_RIGHT)) {
     if (down) {
       speech_rate = bound(speech_rate + (key == KEY_RIGHT ? 5 : -5), 50, 150);
@@ -703,6 +829,30 @@ bool linux_surface_key(unsigned key, bool down) {
     window_open(WIN_CONSOLE);
     return true;
   }
+  if (window_focus() == WIN_WIFI && !wifi_setup) {
+    if (!down) return true;
+    if (key == KEY_ESCAPE) {
+      if (net_page == NET_OVERVIEW) window_close(WIN_WIFI);
+      net_page = NET_OVERVIEW;
+    } else if (net_page != NET_OVERVIEW) {
+      if (key == KEY_ENTER || key == KEY_KP_ENTER) net_page = NET_OVERVIEW;
+    } else if (key == KEY_TAB || key == KEY_RIGHT || key == KEY_LEFT) {
+      do {
+        network_focus = (network_focus + (key == KEY_LEFT ? 2 : 1) + 3) % 3;
+      } while ((network_focus == 0 && !*network.wifi.name) ||
+               (network_focus == 1 && !*network.cable.name));
+    } else if (key == KEY_ENTER || key == KEY_KP_ENTER) {
+      if (network_focus == 0 && *network.wifi.name) net_page = NET_WIFI;
+      if (network_focus == 1 && *network.cable.name) net_page = NET_CABLE;
+      if (network_focus == 2) wifi_setup = true;
+    }
+    desktop_invalidate();
+    return true;
+  }
+  if (window_focus() == WIN_HARDWARE) return hardware_key(key, down);
+  bool bluetooth_input = window_focus() == WIN_BLUETOOTH && bluetooth_editing();
+  if (window_focus() == WIN_BLUETOOTH && (!bluetooth_input || key == KEY_ESCAPE))
+    return bluetooth_key(key, down);
   if(window_focus()==WIN_TERMINAL)return terminal_key(key,down);
   if(window_focus()==WIN_BROWSER)return browser_key(key,down);
   if(window_focus()==WIN_PLANS && plan_editor() && down && (key==KEY_ENTER || key==KEY_KP_ENTER)){plan_submit();done();return true;}
@@ -710,7 +860,7 @@ bool linux_surface_key(unsigned key, bool down) {
     return true;
   bool monitor_input=window_focus()==WIN_MONITOR && monitor_editing();
   if(window_focus()==WIN_MONITOR && !monitor_input)return true;
-  if (mode != WIFI && !monitor_input)
+  if (mode != WIFI && !monitor_input && !bluetooth_input && !provider_input)
     return false;
   if (key == KEY_LEFT_SHIFT || key == KEY_RIGHT_SHIFT) {
     hw_shift = down;
@@ -724,7 +874,7 @@ bool linux_surface_key(unsigned key, bool down) {
     return true;
   }
   if (key == KEY_TAB) {
-    if(monitor_input){if(!monitor_next())done();}else password_field = !password_field;
+    if(provider_input){provider_end_edit();done();}else if(monitor_input){if(!monitor_next())done();}else password_field = !password_field;
     return true;
   }
   if (key == KEY_ENTER || key == KEY_KP_ENTER) {
@@ -749,6 +899,7 @@ static uint64_t volume_feedback_until;
 static int feedback_level;
 void linux_volume_feedback(void) {
   feedback_level=linux_volume();
+  display_volume=feedback_level;
   volume_feedback_until=hal.millis()+1500;
   desktop_invalidate();
 }
@@ -767,28 +918,57 @@ void linux_draw_volume_feedback(int width) {
 }
 void linux_status_poll(void) {
   apply_pending_brightness();
-  terminal_poll(); browser_poll(); monitor_poll();
+  bluetooth_poll();
+  provider_poll();
+  if(mode==TYPING && window_focus()==WIN_PROVIDER && !provider_editing())done();
+  if (mode == TYPING && window_focus() == WIN_BLUETOOTH && !bluetooth_editing()) done();
+  terminal_poll(); browser_poll(); monitor_poll(); hardware_poll();
   webview_poll();
   static uint64_t next;
   uint64_t t = hal.millis();
+  ota_view_poll(t);
+  const struct Window *panel = window_get(WIN_WIFI);
+  bool visible = panel->open && !panel->minimized;
+  bool scan = visible && wifi_setup;
+  bool wifi_live = wifi_query_poll(scan,t,wifi_event);
+  if (netpage*6>=nnet) netpage=nnet?(nnet-1)/6:0;
   if(volume_feedback_until && t>=volume_feedback_until){
     volume_feedback_until=0;desktop_invalidate();
   }
-  if (t < next)
+  const struct Window *power = window_get(WIN_POWER);
+  bool power_open = power->open && !power->minimized;
+  static bool power_was_open;
+  bool opened_power = power_open && !power_was_open;
+  power_was_open = power_open;
+  if (t < next && !opened_power)
     return;
   next = t + 1000;
+  if (window_get(WIN_INSTALL)->open) install_view_poll();
   windows_refresh_loading(t);
   char raw[160] = "", data[96] = "", timebuf[32] = "", batbuf[24] = "";
+  static uint64_t sample_at;
+  bool details = visible && !wifi_setup;
+  bool change = false;
+  static bool had_details;
+  bool needs_details = details && !had_details;
+  had_details = details;
+  if (network_changed() || needs_details || t >= sample_at) {
+    change = refresh_network(details);
+    sample_at = t + (details ? 2000 : 15000);
+  }
   status_line(raw, sizeof raw);
-  wifi_ready = !strncmp(raw, "online ", 7);
+  wifi_service_scanning = !wifi_live && !strcmp(raw, "scanning");
+  wifi_ready = network.wifi.carrier && !strncmp(raw, "online ", 7);
   wifi_joining = !strcmp(raw, "joining") || !strcmp(raw, "dhcp");
-  FILE *signal_file = fopen("/run/agenticos-wifi/signal", "r");
   int db = 0;
+  FILE *signal_file = wifi_ready ? fopen("/run/agenticos-wifi/signal", "r") : NULL;
   if (signal_file) {
-    if (fscanf(signal_file, "%d", &db) == 1)
-      signal_bars = db >= -60 ? 3 : db >= -75 ? 2 : 1;
+    if (fscanf(signal_file, "%d", &db) != 1 || db >= 0 || db < -127) db = 0;
     fclose(signal_file);
   }
+  change |= db != signal_db;
+  signal_db = db;
+  signal_bars = !db ? 0 : db >= -60 ? 3 : db >= -75 ? 2 : 1;
   if (wifi_ready) {
     char name[33] = "";
     wifi_name(raw + 7, name);
@@ -808,21 +988,21 @@ void linux_status_poll(void) {
   else if (!strcmp(raw, "scanning"))
     snprintf(data, sizeof data, "%s", tr(T_wifi_scanning));
   else
-    snprintf(data, sizeof data, "%s", tr(T_disconnected));
+    snprintf(data, sizeof data, "%s", tr(network.wifi.carrier ? T_connected : T_disconnected));
   time_t epoch = time(NULL);
   struct tm tm;
   if (localtime_r(&epoch, &tm))
     strftime(timebuf, sizeof timebuf, "%H:%M", &tm);
-  char level[16];
-  linux_battery_value("capacity", level, sizeof level);
+  char level[16], state[sizeof battery_status];
+  linux_battery_sample(level, sizeof level, power_open ? state : NULL, sizeof state);
+  if (power_open) change |= update_text(battery_status, sizeof battery_status, state);
   int value;
   if (sscanf(level, "%d", &value) == 1 && value >= 0 && value <= 100)
     snprintf(batbuf, sizeof batbuf, "%d%%", value);
-  static int last_volume=-2;
   int volume=linux_volume();
-  bool volume_changed=volume!=last_volume;last_volume=volume;
-  bool change = update_text(wifi_state, sizeof wifi_state, data);
-  change |= volume_changed;
+  change |= volume != display_volume;
+  display_volume = volume;
+  change |= update_text(wifi_state, sizeof wifi_state, data);
   const struct Window *display = window_get(WIN_DISPLAY);
   if (display->open && !display->minimized && brightness_offset < 0) {
     int level = linux_brightness();
@@ -831,7 +1011,7 @@ void linux_status_poll(void) {
   }
   change |= update_text(clock_value, sizeof clock_value, timebuf);
   change |= update_text(battery, sizeof battery, batbuf);
-  if (window_get(WIN_WIFI)->open) {
+  if (scan && !wifi_live) {
     char nearby[64][33] = {{0}};
     int n = 0;
     FILE *f = fopen("/run/agenticos-wifi/networks", "r");
@@ -867,9 +1047,7 @@ void linux_status_poll(void) {
     desktop_invalidate();
 }
 void linux_status_draw(int w) {
-  shell_draw_bar(w, clock_value,
-                 wifi_ready     ? (int)signal_bars
-                 : wifi_joining ? 0
-                                : -1,
-                 battery[0] ? atoi(battery) : -1,linux_volume());
+  shell_draw_bar(w, clock_value, network.wifi.carrier,
+                 network.wifi.carrier ? signal_bars : network.cable.carrier ? 1 : -1,
+                 battery[0] ? atoi(battery) : -1,display_volume);
 }

@@ -3,6 +3,7 @@
 #include "strings.h"
 #include "surface.h"
 #include "webview/client.h"
+#include "webview/protocol.h"
 #include "windows.h"
 #include <math.h>
 #include <stdio.h>
@@ -15,6 +16,13 @@ static uint32_t *scene;
 static bool is_web, shift;
 static unsigned turn;
 static uint64_t web_opened;
+/* 保留既有 WebView 記憶體上限，讓網頁畫格與點擊共用同一組座標。 */
+static void web_extent(unsigned w, unsigned h, unsigned *fw, unsigned *fh) {
+  double scale = fmin(1., fmin((double)WEB_MAX_EDGE / w, (double)WEB_MAX_EDGE / h));
+  scale = fmin(scale, sqrt((double)WEB_MAX_PIXELS / ((double)w * h)));
+  *fw = (unsigned)fmax(1., w * scale);
+  *fh = (unsigned)fmax(1., h * scale);
+}
 const char *app_view_title(void) { return title; }
 void app_view_close(void) {
   if (is_web)
@@ -42,8 +50,9 @@ void app_view_message(char kind, const char *text) {
     static const char *locales[] = {"en", "zh-TW", "ja", "ko"};
     is_web = true;
     web_opened = hal.millis();
-    webview_open(text, script, locales[desktop_locale()], win->w - 4,
-                 win->h - 40);
+    unsigned fw, fh;
+    web_extent(win->w - 4, win->h - 40, &fw, &fh);
+    webview_open(text, script, locales[desktop_locale()], fw, fh);
   } else
     while (*text && count < 384) {
       int x, y, z, n = 0;
@@ -67,12 +76,15 @@ void app_view_draw(int w, int h) {
   if (w <= 0 || h <= 0)
     return;
   if (is_web) {
-    webview_resize(w, h);
     unsigned fw, fh;
+    web_extent(w, h, &fw, &fh);
+    webview_resize(fw, fh);
     const uint32_t *p = webview_pixels(&fw, &fh);
     if (p) {
-      linux_image_blit(0, 0, w < (int)fw ? w : (int)fw,
-                       h < (int)fh ? h : (int)fh, p, fw, false);
+      if ((unsigned)w == fw && (unsigned)h == fh)
+        linux_image_blit(0, 0, w, h, p, fw, false);
+      else
+        linux_blit_rgb(0, 0, w, h, p, fw, fh);
     } else if (webview_failed())
       label(16, 20, tr(T_web_unavailable), DIM, 1, w - 10);
     else
@@ -109,9 +121,11 @@ void app_view_draw(int w, int h) {
 void app_view_tap(int x, int y, int w, int h) {
   if (x < 0 || y < 0 || x >= w || y >= h)
     return;
-  if (is_web)
-    webview_tap(x, y);
-  else {
+  if (is_web) {
+    unsigned fw, fh;
+    if (webview_pixels(&fw, &fh))
+      webview_tap((unsigned)x * fw / w, (unsigned)y * fh / h);
+  } else {
     turn = (turn + (x < w / 2 ? 23 : 1)) % 24;
     width = 0;
     desktop_invalidate();

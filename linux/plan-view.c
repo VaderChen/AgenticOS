@@ -1,3 +1,4 @@
+#include "controls.h"
 #include "plan-view.h"
 #include "icons.h"
 #include "strings.h"
@@ -92,37 +93,35 @@ void plan_view_frame(char type, const char *s) {
     snprintf(result, sizeof result, "%s", s);
   }
 }
-static void action_button(int x, int y, int w, enum Icon icon,
-                          const char *title, bool primary) {
-  rounded(x, y, w, 36, 9, primary ? ACCENT : 0xe6ebf1);
-  unsigned color = primary ? PAPER : INK;
-  linux_icon(icon, x + 9, y + 8, 20, color, 0);
-  label(x + 36, y + 9, title, color, 1, x + w - 5);
-}
 static void pager(int w, int h) {
   linux_icon(IC_UP, w - 96, h - 38, 24, ACCENT, 0);
   linux_icon(IC_DOWN, w - 48, h - 38, 24, ACCENT, 0);
 }
 void plan_view_draw(int w, int h) {
   int bottom = h - 48;
+  bool waiting = desktop_waiting("{");
+  if (waiting || (view == LIST && activity) || (view == DETAIL && running(current.state)))
+    linux_activity(w - 40, 16, ACCENT);
   if (view == LIST) {
-    action_button(14, 12, 156, IC_NEW, tr(T_plan_add), true);
+    control_action(14, 12, 156, IC_NEW, tr(T_plan_add), true);
     if (!count)
       label(18, 80, tr(T_plan_empty), DIM, 1, w - 20);
     for (int i = 0; i < count; i++) {
       int y = 61 + i * 48;
       struct Row *r = &rows[i];
+      struct ControlRect card = {8, y, w - 16, 45};
+      control_card(card.x, card.y, card.w, card.h);
+      control_details(card, tr(T_card_details));
       linux_icon(!strcmp(r->state, "done") ? IC_CHECK : IC_PLAN, 19, y + 9, 22,
                  ACCENT, 0);
-      label(56, y + 4, r->goal, INK, 1, w - 140);
-      label(56, y + 23, tr(status(r->state)), DIM, 1, w - 140);
+      label(56, y + 4, r->goal, INK, 1, w - 254);
+      label(56, y + 23, tr(status(r->state)), DIM, 1, w - 254);
       if (r->total) {
-        rounded(w - 122, y + 18, 90, 6, 3, LINE);
+        rounded(w - 245, y + 18, 90, 6, 3, LINE);
         int n = r->done * 90 / r->total;
         if (n)
-          rounded(w - 122, y + 18, n, 6, 3, ACCENT);
+          rounded(w - 245, y + 18, n, 6, 3, ACCENT);
       }
-      rect(56, y + 43, w - 74, 1, LINE);
     }
     if (pages > 1) {
       char buf[32];
@@ -136,9 +135,9 @@ void plan_view_draw(int w, int h) {
   if (view == EDIT) {
     label(51, 16, tr(editing_feedback ? T_plan_feedback : T_plan_goal), INK, 1,
           w - 12);
-    rounded(15, 62, w - 30, 75, 8, 0xeaf0f6);
+    control_field(15, 62, w - 30, 75, true);
     wrap(24, 76, w - 32, goal, 65, 135, INK);
-    action_button(16, 151, 174, IC_PLAN,
+    control_action(16, 151, 174, IC_PLAN,
                   tr(editing_feedback ? T_plan_feedback : T_plan_add), true);
     return;
   }
@@ -151,7 +150,7 @@ void plan_view_draw(int w, int h) {
     pager(w, h);
     return;
   }
-  label(52, 14, current.goal, INK, 1, w - 14);
+  label(52, 14, current.goal, INK, 1, w - (waiting || running(current.state) ? 47 : 14));
   char caption[160];
   snprintf(caption, sizeof caption, "%s   %d / %d     %s %d",
            tr(status(current.state)), current.done, steps, tr(T_plan_round),
@@ -178,13 +177,13 @@ void plan_view_draw(int w, int h) {
     label(18, bottom - 28, s, DIM, 1, w - 18);
   }
   if (running(current.state))
-    action_button(15, bottom, 133, IC_PAUSE, tr(T_plan_pause), false);
+    control_action(15, bottom, 133, IC_PAUSE, tr(T_plan_pause), false);
   else if (!strcmp(current.state, "ready") || !strcmp(current.state, "paused"))
-    action_button(15, bottom, 155, IC_PLAY, tr(T_plan_run), true);
+    control_action(15, bottom, 155, IC_PLAY, tr(T_plan_run), true);
   if (strcmp(current.state, "done") && strcmp(current.state, "cancelled"))
-    action_button(181, bottom, 150, IC_CLOSE, tr(T_plan_cancel), false);
+    control_action(181, bottom, 150, IC_CLOSE, tr(T_plan_cancel), false);
   if (!strcmp(current.state, "ready") || !strcmp(current.state, "paused"))
-    action_button(350, bottom, 172, IC_NEW, tr(T_plan_feedback), false);
+    control_action(350, bottom, 172, IC_NEW, tr(T_plan_feedback), false);
   if (steps > shown)
     pager(w, h);
 }

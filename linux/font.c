@@ -82,6 +82,12 @@ static Glyph *lookup(unsigned cp, unsigned zoom) {
 }
 int linux_font_size(unsigned cp, int pixels) { return lookup(cp, (unsigned)pixels)->advance; }
 int linux_font_advance(unsigned cp) { return linux_font_size(cp, 15); }
+int linux_font_ink(unsigned cp, int scale, int *x, int *y, int *w, int *h) {
+  Glyph *g = lookup(cp, (unsigned)(15 * scale));
+  if (!g->advance) return 0;
+  *x = g->x; *y = 13 * scale + g->y; *w = g->w; *h = g->h;
+  return 1;
+}
 int linux_font_draw(int x, int y, unsigned cp, unsigned rgb, int scale) {
   return linux_font_paint(x, y+13*scale, cp, rgb, 15*scale, 0);
 }

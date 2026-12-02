@@ -5,13 +5,20 @@ base=/var/lib/agenticos-dev
 stage=$(mktemp -d "$base/.chrome-install.XXXXXX")
 trap 'rm -rf "$stage" "$stage.link"' EXIT
 tar --no-same-owner -xzf "$archive" -C "$stage"
+if [ -x /opt/agenticos/sparse-image ]; then /opt/agenticos/sparse-image "$stage/chrome.ext4"; fi
 (cd "$stage" && sha256sum -c SHA256SUMS >/dev/null)
 [ "$(cat "$stage/architecture")" = "$(uname -m)" ]
 id=$(sha256sum "$stage/SHA256SUMS" | cut -d' ' -f1)
 release="$base/browser-releases/$id"
 mkdir -p "$base/browser-releases"
 chmod 755 "$stage"
-if [ ! -d "$release" ]; then mv -T "$stage" "$release"; fi
+if [ ! -d "$release" ]; then
+    mv -T "$stage" "$release" || [ -d "$release" ]
+    if [ -x /opt/agenticos/compact-system-images ] && [ -x /opt/agenticos/sparse-image ]; then
+        /opt/agenticos/compact-system-images --share-only browser "$id" || echo '稍後可重試共用客體檔案。' >&2
+    fi
+fi
+[ -d "$release" ] && [ "$(readlink -f "$release")" = "$release" ] || exit 1
 ln -s "$release" "$stage.link"
 mv -Tf "$stage.link" "$base/browser"
 user=agenticos-browser

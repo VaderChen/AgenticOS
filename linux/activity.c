@@ -1,0 +1,107 @@
+#include "activity.h"
+#include "windows.h"
+#include <math.h>
+#include <stddef.h>
+
+/* 每個可見視窗及桌面最多各一個等待圖示。紀錄背景，動畫只更新圓環佔用的像素。 */
+enum { AREA = ACTIVITY_SIZE * ACTIVITY_SIZE, FIRST_TAG = 0xd0 };
+_Static_assert(FIRST_TAG + WIN_COUNT < 0xfd, "保留圖層與光球的像素代碼");
+struct Indicator {
+  int x, y;
+  uint32_t tint, background[AREA];
+};
+static struct Indicator tiles[WIN_COUNT + 1];
+static struct { uint8_t angle, coverage; } ring[AREA];
+static unsigned count, phase;
+static uint64_t frame_time, deadline;
+static bool initialized;
+
+static void prepare_ring(void) {
+  for (int i = 0; i < AREA; ++i) {
+    float x = i % ACTIVITY_SIZE + .5f - ACTIVITY_SIZE / 2;
+    float y = i / ACTIVITY_SIZE + .5f - ACTIVITY_SIZE / 2;
+    float cover = 1.7f - fabsf(sqrtf(x*x + y*y) - 7.7f);
+    ring[i].coverage = (uint8_t)(255 * fmaxf(0, fminf(1, cover)) + .5f);
+    ring[i].angle = (uint8_t)(int)(atan2f(x, -y) * 40.7436654f + 256.5f);
+  }
+  initialized = true;
+}
+
+static unsigned angle_at(uint64_t now) { return (unsigned)(now % ACTIVITY_PERIOD) * 256 / ACTIVITY_PERIOD; }
+static uint64_t next_frame(uint64_t now) { return ((now * 30 / 1000 + 1) * 1000 + 29) / 30; }
+static uint32_t sample(const struct Indicator *tile, int i) {
+  unsigned trail = (phase - ring[i].angle) & 255;
+  unsigned strength = 34 + (trail < 208 ? (208 - trail) * 221 / 208 : 0);
+  unsigned alpha = (strength * ring[i].coverage + 127) / 255;
+  unsigned bg = tile->background[i], rgb = 0;
+  for (unsigned shift = 0; shift < 24; shift += 8) {
+    unsigned a = (bg >> shift) & 255, b = (tile->tint >> shift) & 255;
+    rgb |= ((a * (255-alpha) + b * alpha + 127) / 255) << shift;
+  }
+  return rgb;
+}
+
+void activity_begin(uint64_t now) {
+  count = 0;
+  frame_time = now;
+  phase = angle_at(now);
+  deadline = 0;
+}
+void activity_place(uint32_t *pixels, int stride, int x, int y, int left, int top,
+                    int right, int bottom, uint32_t tint) {
+  if (count >= sizeof tiles / sizeof tiles[0] || x >= right || y >= bottom ||
+      x + ACTIVITY_SIZE <= left || y + ACTIVITY_SIZE <= top) return;
+  if (!initialized) prepare_ring();
+  struct Indicator *tile = &tiles[count];
+  uint32_t tag = (uint32_t)(FIRST_TAG + count++) << 24;
+  tile->x = x; tile->y = y; tile->tint = tint;
+  for (int i = 0; i < AREA; ++i) {
+    int px = x + i % ACTIVITY_SIZE, py = y + i / ACTIVITY_SIZE;
+    tile->background[i] = UINT32_MAX;
+    if (!ring[i].coverage || px < left || px >= right || py < top || py >= bottom) continue;
+    uint32_t *p = pixels + (size_t)py * stride + px;
+    tile->background[i] = *p & 0xffffff;
+    *p = tag | sample(tile, i);
+  }
+}
+void activity_finish(uint32_t *pixels, int stride) {
+  for (unsigned n = 0; n < count; ++n) {
+    struct Indicator *tile = &tiles[n];
+    for (int i = 0; i < AREA; ++i) {
+      if (tile->background[i] == UINT32_MAX) continue;
+      int px = tile->x + i % ACTIVITY_SIZE;
+      uint32_t *p = pixels + (size_t)(tile->y + i / ACTIVITY_SIZE) * stride + px;
+      if ((*p >> 24) == FIRST_TAG + n) {
+        *p &= 0xffffff;
+        deadline = next_frame(frame_time);
+      } else tile->background[i] = UINT32_MAX;  /* 後畫的視窗、選單或鍵盤已覆蓋此處。 */
+    }
+  }
+}
+bool activity_animate(uint32_t *pixels, int stride, uint64_t now) {
+  if (!deadline || now < deadline) return false;
+  phase = angle_at(now);
+  for (unsigned n = 0; n < count; ++n) {
+    struct Indicator *tile = &tiles[n];
+    for (int i = 0; i < AREA; ++i) {
+      if (tile->background[i] == UINT32_MAX) continue;
+      pixels[(size_t)(tile->y + i / ACTIVITY_SIZE) * stride + tile->x + i % ACTIVITY_SIZE] = sample(tile, i);
+    }
+  }
+  deadline = next_frame(now);
+  return true;
+}
+unsigned activity_wait(uint64_t now, unsigned maximum) {
+  if (!deadline) return maximum;
+  if (now >= deadline) return 0;
+  uint64_t remaining = deadline - now;
+  return remaining < maximum ? (unsigned)remaining : maximum;
+}
+void activity_visit_pixels(void (*visit)(unsigned, unsigned, void *), void *data) {
+  for (unsigned n = 0; n < count; ++n) {
+    const struct Indicator *tile = &tiles[n];
+    for (int i = 0; i < AREA; ++i)
+      if (tile->background[i] != UINT32_MAX)
+        visit(tile->x + i % ACTIVITY_SIZE, tile->y + i / ACTIVITY_SIZE, data);
+  }
+}

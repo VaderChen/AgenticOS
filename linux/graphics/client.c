@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "client.h"
+#include "damage.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -18,6 +19,7 @@ static pid_t child = -1;
 static uint8_t *shared;
 static size_t capacity;
 static char name[256];
+static bool supports_tiles;
 static bool receive(void *dest, size_t size, int ms) {
   struct pollfd p = {connection, POLLIN, 0};
   int ready;
@@ -77,7 +79,8 @@ static bool attach(const char *path, int memory) {
   connection = sockets[0];
   struct GraphicsReply reply = {0};
   if (child > 0 && receive(&reply, sizeof reply, 5000) &&
-      reply.abi == GRAPHICS_ABI && !reply.status && reply.device[0]) {
+      (reply.abi == GRAPHICS_ABI || reply.abi == 6) && !reply.status && reply.device[0]) {
+    supports_tiles = reply.abi == GRAPHICS_ABI;
     snprintf(name, sizeof name, "%.*s", (int)sizeof name - 1, reply.device);
     return true;
   }
@@ -94,11 +97,13 @@ static bool attach(const char *path, int memory) {
 bool graphics_start(unsigned sw, unsigned sh, unsigned dw, unsigned dh) {
   if (!graphics_extent(sw, sh) || !graphics_extent(dw, dh))
     return false;
-  char file[] = "/run/agenticos-frame.XXXXXX";
-  int fd = mkostemp(file, O_CLOEXEC);
-  if (fd < 0)
-    return false;
-  unlink(file);
+  int fd = memfd_create("agenticos-frame", MFD_CLOEXEC);
+  if (fd < 0) {
+    char file[] = "/run/agenticos-frame.XXXXXX";
+    fd = mkostemp(file, O_CLOEXEC);
+    if (fd < 0) return false;
+    unlink(file);
+  }
   size_t source = (size_t)sw * sh * 4;
   if (source < GFX_MAX_VERTICES * sizeof(struct Vertex))
     source = GFX_MAX_VERTICES * sizeof(struct Vertex);
@@ -127,14 +132,34 @@ bool graphics_start(unsigned sw, unsigned sh, unsigned dw, unsigned dh) {
   return true;
 }
 static const uint32_t *submit(struct GraphicsRequest r, const void *data,
-                              size_t size, const uint32_t *layer) {
+                              size_t size, const uint32_t *layer, const struct Region *tile) {
   size_t extra = (size_t)r.frame.layer_pixels * 4;
   if ((extra && !layer) || connection < 0 ||
       !graphics_extent(r.frame.dw, r.frame.dh) ||
       size + extra + (size_t)r.frame.dw * r.frame.dh * 4 > capacity)
     return NULL;
   if(r.op!=GFX_ORB_RASTER) {
-    memcpy(shared, data, size);
+    if (tile) {
+      const uint32_t *row = (const uint32_t *)data + (size_t)tile->y * r.frame.sw + tile->x;
+      uint32_t *dest = (uint32_t *)shared;
+      bool uses_layer = false;
+      for (unsigned y = 0; y < tile->h; y++) {
+        memcpy(dest, row, tile->w * sizeof *dest);
+        if (extra && !uses_layer) {
+          for (unsigned x = 0; x < tile->w; x++)
+            if ((dest[x] >> 24) == 254 && (dest[x] & 0xffffff) < r.frame.layer_pixels) {
+              uses_layer = true;
+              break;
+            }
+        }
+        dest += tile->w;
+        if (y + 1 < tile->h) row += r.frame.sw;
+      }
+      if (!uses_layer) {
+        r.frame.layer_pixels = 0;
+        extra = 0;
+      }
+    } else memcpy(shared, data, size);
     if (extra) memcpy(shared + size, layer, extra);
   }
   uint32_t status = 1;
@@ -146,39 +171,6 @@ static const uint32_t *submit(struct GraphicsRequest r, const void *data,
   }
   return (const uint32_t *)(shared + size + extra);
 }
-/* 原生元件局部更新只上傳涉及的列，兩側各保留一列供雙線性取樣。 */
-static const uint32_t *crop_ui_rows(struct FrameSpec *f, const uint32_t *src) {
-  bool quarter = f->rotation == 90 || f->rotation == 270;
-  bool reverse = f->rotation == 90 || f->rotation == 180;
-  unsigned extent = quarter ? f->dw : f->dh;
-  if (!graphics_region(f) || extent < f->sh || extent % f->sh)
-    return src;
-  unsigned scale = extent / f->sh;
-  /* 取樣間距需能用二進位精確表示，平移後才能保留原來的顏色捨入。 */
-  if (scale & (scale - 1))
-    return src;
-  unsigned at = quarter ? f->x : f->y, length = quarter ? f->w : f->h;
-  unsigned first = reverse ? extent - at - length : at;
-  unsigned top = first / scale, bottom = (first + length + scale - 1) / scale;
-  if (top) top--;
-  if (bottom < f->sh) bottom++;
-  if (top < f->bar_height || bottom - top > f->sh / 2)
-    return src;
-  const uint32_t *rows = src + (size_t)top * f->sw;
-  if (f->orb.span || f->layer_pixels) {
-    size_t count = (size_t)(bottom - top) * f->sw;
-    for (size_t i = 0; i < count; i++)
-      if ((f->orb.span && rows[i] == GFX_ORB_PIXEL) ||
-          (f->layer_pixels && (rows[i] >> 24) == 254))
-        return src;
-  }
-  unsigned origin = (reverse ? f->sh - bottom : top) * scale;
-  f->sh = bottom - top;
-  if (quarter) { f->x -= origin; f->dw = f->sh * scale; }
-  else { f->y -= origin; f->dh = f->sh * scale; }
-  f->bar_height = f->layer_pixels = f->layer_rgba = f->orb.span = 0;
-  return rows;
-}
 const uint32_t *graphics_frame(const struct FrameSpec *f, const uint32_t *src,
                                const uint32_t *layer, bool compact_orb) {
   if (!graphics_extent(f->sw, f->sh) || !graphics_extent(f->dw, f->dh) ||
@@ -186,8 +178,16 @@ const uint32_t *graphics_frame(const struct FrameSpec *f, const uint32_t *src,
       (!compact_orb && !src))
     return NULL;
   struct GraphicsRequest r = {.op = compact_orb ? GFX_ORB_RASTER : GFX_COMPOSE, .frame = *f};
-  if (!compact_orb) src = crop_ui_rows(&r.frame, src);
-  return submit(r, src, (size_t)r.frame.sw * r.frame.sh * 4, layer);
+  if (!graphics_region(f) || f->bar_height >= f->sh) return NULL;
+  if (!compact_orb && supports_tiles && (f->w < f->dw || f->h < f->dh)) {
+    struct Region tile = graphics_source_tile(f);
+    size_t count = (size_t)tile.w * tile.h;
+    if (count <= (size_t)f->sw * f->sh / 2) {
+      r.op = GFX_UI_TILE;
+      return submit(r, src, count * sizeof *src, layer, &tile);
+    }
+  }
+  return submit(r, src, (size_t)r.frame.sw * r.frame.sh * 4, layer, NULL);
 }
 const uint32_t *graphics_scene(unsigned w, unsigned h, const struct Vertex *v,
                                unsigned n) {
@@ -195,5 +195,5 @@ const uint32_t *graphics_scene(unsigned w, unsigned h, const struct Vertex *v,
     return NULL;
   struct GraphicsRequest r = {
       .op = GFX_SCENE, .count = n, .frame = {.dw = w, .dh = h}};
-  return submit(r, v, n * sizeof *v, NULL);
+  return submit(r, v, n * sizeof *v, NULL, NULL);
 }

@@ -1,5 +1,8 @@
 #ifdef AGENTICOS_LINUX
+#include "../linux/controls.h"
+#include "../linux/display-size.h"
 #include "../linux/surface.h"
+#include "../linux/activity.h"
 #include "../linux/font.h"
 #include "../linux/coverage.h"
 #include <stdlib.h>
@@ -21,7 +24,12 @@ typedef struct {
     uint32_t key, code;
 } Entry;
 extern const Entry cj_table[], cj_end[];
-enum { MAX_W = 1024, MAX_H = 768, DRAFT = 2049, HISTORY = 24, ROWS = 10 };
+#ifdef AGENTICOS_LINUX
+enum { MAX_W = DESKTOP_MAX_WIDTH, MAX_H = DESKTOP_MAX_HEIGHT };
+#else
+enum { MAX_W = 1024, MAX_H = 768 };
+#endif
+enum { DRAFT = 2049, HISTORY = 24, ROWS = 10 };
 static Display *display;
 static uint32_t *canvas, *desktop_pixels;
 static int width, height, mx, my, scroll;
@@ -46,6 +54,7 @@ bool desktop_voice_follows_system(void) { return voice_lang == UI_LANGUAGE_COUNT
 unsigned desktop_voice_locale(void) { return desktop_voice_follows_system() ? lang : voice_lang; }
 static const char *voice_tag(void) { return locale_tags[desktop_voice_locale()]; }
 static bool apps, console;
+static bool provider_ready;
 static bool dirty = true, moved = true, held, online, bound, busy, recording, ime, details, caps,
             stream;
 static unsigned shifts;
@@ -177,6 +186,17 @@ static uint32_t color(uint32_t rgb) {
 }
 #ifdef AGENTICOS_LINUX
 static bool drawing_bar;
+static char host_operation;
+bool desktop_waiting(const char *operations) {
+    while (*operations) if (*operations++ == host_operation) return true;
+    return false;
+}
+void linux_activity(int x, int y, unsigned tint) {
+    int l = cw > 0 && cx > 0 ? cx : 0, t = ch > 0 && cy > 0 ? cy : 0;
+    int r = cw > 0 && cx + cw < width ? cx + cw : width;
+    int b = ch > 0 && cy + ch < height ? cy + ch : height;
+    activity_place(canvas, width, x + tx, y + ty, l, t, r, b, color(tint));
+}
 static struct OrbSpec gpu_orb;
 bool desktop_recording(void){return recording;}
 void linux_orb_frame(struct OrbSpec *out) { *out=gpu_orb; }
@@ -207,33 +227,89 @@ uint32_t linux_display_pixel(unsigned x,unsigned y){
 }
 static struct EdgePixel *edges;
 static unsigned edge_count,edge_capacity;
-static uint32_t edge_index[MAX_W*MAX_H];
+/* 僅有部分取樣覆蓋的像素需要保留四象限色彩。以小方塊重用每幀的索引。 */
+enum { EDGE_TILE = 8, EDGE_COLUMNS = (MAX_W+EDGE_TILE-1)/EDGE_TILE,
+       EDGE_ROWS = (MAX_H+EDGE_TILE-1)/EDGE_TILE };
+typedef struct { uint32_t slot[EDGE_TILE*EDGE_TILE]; } EdgeTile;
+static uint16_t *tile_index;
+static unsigned tile_columns, tile_slots;
+static EdgeTile *edge_tiles;
+static unsigned tile_count, tile_capacity;
+_Static_assert(EDGE_ROWS*EDGE_COLUMNS <= UINT16_MAX, "tile index range");
+static uint32_t *edge_slot(unsigned x, unsigned y, bool create) {
+    if (!tile_index) return NULL;
+    uint16_t *id = &tile_index[(y/EDGE_TILE)*tile_columns + x/EDGE_TILE];
+    if (!*id) {
+        if (!create) return NULL;
+        if (tile_count == tile_capacity) {
+            unsigned next = tile_capacity ? tile_capacity*2 : 16;
+            if (next > tile_slots) next = tile_slots;
+            EdgeTile *larger = realloc(edge_tiles, (size_t)next * sizeof *larger);
+            if (!larger) return NULL;
+            edge_tiles = larger;
+            tile_capacity = next;
+        }
+        memset(&edge_tiles[tile_count], 0, sizeof *edge_tiles);
+        *id = (uint16_t)++tile_count;
+    }
+    return &edge_tiles[*id-1].slot[(y%EDGE_TILE)*EDGE_TILE + x%EDGE_TILE];
+}
 const struct EdgePixel *linux_edges(unsigned *count){ *count=edge_count;return edges; }
 static unsigned edge_row(int y){return (unsigned)y+(drawing_bar?0:LINUX_STATUS_HEIGHT);}
 static void forget_edges(int x,int y,int right,int bottom){
     x=clamp(x,0,width);right=clamp(right,0,width);
     y=clamp(y,0,height);bottom=clamp(bottom,0,height);
     if(!edge_count || right<=x)return;
-    for(int row=y;row<bottom;row++)
-        memset(edge_index+(size_t)edge_row(row)*width+x,0,(size_t)(right-x)*sizeof *edge_index);
+    int first = (int)edge_row(y), end = (int)edge_row(bottom);
+    for (int top=first; top<end;) {
+        int rows = clamp(EDGE_TILE-top%EDGE_TILE, 1, end-top);
+        for (int left=x; left<right;) {
+            int cols = clamp(EDGE_TILE-left%EDGE_TILE, 1, right-left);
+            uint32_t *slot = edge_slot(left, top, false);
+            if (slot) {
+                if (cols == EDGE_TILE)
+                    memset(slot, 0, (size_t)rows*cols*sizeof *slot);
+                else
+                    for (int row=0; row<rows; row++)
+                        memset(slot + row*EDGE_TILE, 0, (size_t)cols*sizeof *slot);
+            }
+            left += cols;
+        }
+        top += rows;
+    }
 }
 static void begin_edges(void){
-    for(unsigned i=0;i<edge_count;i++)
-        edge_index[(size_t)edges[i].y*width+edges[i].x]=0;
-    edge_count=0;
+    if (tile_count) memset(tile_index, 0, tile_slots * sizeof *tile_index);
+    tile_count = edge_count = 0;
 }
 bool linux_edge_visible(unsigned i){
     struct EdgePixel *e=&edges[i];
-    return edge_index[(size_t)e->y*width+e->x]==i+1 &&
+    uint32_t *slot=edge_slot(e->x,e->y,false);
+    return slot && *slot==i+1 &&
            display->pixels[(size_t)e->y*display->stride+e->x]==e->expected;
 }
 void linux_blit_rgb(int x,int y,int w,int h,const uint32_t *src,unsigned sw,unsigned sh) {
     if(w<=0 || h<=0 || !sw || !sh)return;
     x+=tx; y+=ty;
-    forget_edges(clamp(x,cx,cx+cw),clamp(y,cy,cy+ch),clamp(x+w,cx,cx+cw),clamp(y+h,cy,cy+ch));
-    for(int yy=clamp(y,cy,cy+ch); yy<clamp(y+h,cy,cy+ch);yy++)
-        for(int xx=clamp(x,cx,cx+cw); xx<clamp(x+w,cx,cx+cw);xx++)
-            canvas[(size_t)yy*width+xx]=src[(size_t)(yy-y)*sh/h*sw+(unsigned)(xx-x)*sw/w]&0xffffff;
+    int left=clamp(clamp(x,cx,cx+cw),0,width), right=clamp(clamp(x+w,cx,cx+cw),0,width);
+    int top=clamp(clamp(y,cy,cy+ch),0,height), bottom=clamp(clamp(y+h,cy,cy+ch),0,height);
+    if (left>=right || top>=bottom) return;
+    forget_edges(left,top,right,bottom);
+    /* 每列共用相同的水平取樣位置，同寬時直接連續讀取。 */
+    unsigned column[MAX_W];
+    if ((unsigned)w!=sw)
+        for(int xx=left;xx<right;xx++)
+            column[xx-left]=(unsigned)(xx-x)*sw/(unsigned)w;
+    for(int yy=top;yy<bottom;yy++) {
+        const uint32_t *row=src+(size_t)(yy-y)*sh/(unsigned)h*sw;
+        uint32_t *out=canvas+(size_t)yy*width+left;
+        if ((unsigned)w==sw) {
+            row+=left-x;
+            for(int i=0;i<right-left;i++) out[i]=row[i]&0xffffff;
+        } else {
+            for(int i=0;i<right-left;i++) out[i]=row[column[i]]&0xffffff;
+        }
+    }
 }
 void linux_image_blit(int x,int y,int w,int h,const unsigned *pixels,unsigned stride,bool rgba) {
     layer=pixels;layer_count=(unsigned)h*stride;layer_rgba=rgba;
@@ -263,7 +339,8 @@ void linux_blend(int x,int y,unsigned rgb,uint8_t alpha){
     x+=tx; y+=ty;
     if(!inside_canvas(x,y))return;
     uint32_t *pixel=&canvas[(size_t)y*width+x];
-    edge_index[(size_t)edge_row(y)*width+x]=0;
+    uint32_t *slot=edge_slot(x,edge_row(y),false);
+    if(slot)*slot=0;
     *pixel=blend_color(drawing_bar?*pixel:surface_color(*pixel),color(rgb),alpha);
 }
 void linux_coverage(int x,int y,unsigned rgb,uint64_t samples){
@@ -273,8 +350,9 @@ void linux_coverage(int x,int y,unsigned rgb,uint64_t samples){
     unsigned row=edge_row(y);
     uint32_t *pixel=&canvas[(size_t)y*width+x], original=*pixel;
     uint32_t fg=color(rgb),bg=drawing_bar?original:surface_color(original);
-    uint32_t *slot=&edge_index[(size_t)row*width+x];
     *pixel=blend_color(bg,fg,(__builtin_popcountll(samples)*255+32)/64);
+    uint32_t *slot=edge_slot(x,row,true);
+    if(!slot)return;
     struct EdgePixel *edge;
     if(*slot && edges[*slot-1].expected==original)edge=&edges[*slot-1];
     else{
@@ -340,7 +418,10 @@ static int advance(unsigned c) {
 #endif
     return c < 65536 && font_width[c] ? font_width[c] : 16;
 }
-static int text_width(const char *s) {
+#ifndef AGENTICOS_LINUX
+static
+#endif
+int text_width(const char *s) {
     int pixels = 0;
     while (*s)
         pixels += advance(next_unicode(&s));
@@ -358,6 +439,31 @@ void label(int x, int y, const char *s, uint32_t rgb, int scale, int right) {
 static void right_label(int left, int y, int right, const char *s, uint32_t rgb) {
     label(clamp(right - text_width(s), left, right), y, s, rgb, 1, right);
 }
+#ifdef AGENTICOS_LINUX
+void row_label(int x, int y, int w, int h, const char *s, uint32_t rgb, int scale, bool centered) {
+    int pen = 0, left = w, right = 0, top = h, bottom = 0;
+    const char *p = s;
+    while (*p) {
+        unsigned cp = next_unicode(&p);
+        int step = advance(cp) * scale;
+        if (pen + step > w) break;
+        int gx, gy, gw, gh;
+        if (!linux_font_ink(cp, scale, &gx, &gy, &gw, &gh)) {
+            gx = gy = 0; gw = step; gh = 16 * scale;
+        }
+        if (gw > 0 && gh > 0) {
+            if (pen + gx < left) left = pen + gx;
+            if (pen + gx + gw > right) right = pen + gx + gw;
+            if (gy < top) top = gy;
+            if (gy + gh > bottom) bottom = gy + gh;
+        }
+        pen += step;
+    }
+    if (bottom <= top) return;
+    int inset = centered ? clamp((w - right - left) / 2, 0, w - pen) : 0;
+    label(x + inset, y + (h - bottom - top) / 2, s, rgb, scale, x + w);
+}
+#endif
 struct TextExtent { int width, height; };
 static struct TextExtent wrapped_text(int x, int y, int limit, const char *s,
                                       int lo, int hi, uint32_t rgb) {
@@ -385,8 +491,7 @@ int wrap(int x, int y, int right, const char *s, int lo, int hi, uint32_t rgb) {
 }
 void button(int x, int y, int w, const char *s, bool primary) {
 #ifdef AGENTICOS_LINUX
-    rounded(x, y + 1, w, 32, 8, 0xc7cbd0);
-    rounded(x, y, w, 31, 8, primary ? ACCENT : 0xffffff);
+    control_face(x, y, w, 32, primary);
     int measure = text_width(s);
     int icon = -1;
     if (s == tr(T_conversation))
@@ -533,7 +638,14 @@ static bool orb_visible(void) {
 }
 #ifdef AGENTICOS_LINUX
 unsigned desktop_animation_wait(uint64_t now, unsigned idle_ms) {
-    if (!linux_screen_awake() || !orb_at || !orb_visible()) return idle_ms;
+    if (!linux_screen_awake()) {
+        if (!temp_until) return idle_ms;
+        uint64_t current = retention_ms();
+        if (current >= temp_until) return 0;
+        return temp_until - current < idle_ms ? (unsigned)(temp_until - current) : idle_ms;
+    }
+    idle_ms = activity_wait(now, idle_ms);
+    if (!orb_at || !orb_visible()) return idle_ms;
     if (now>=orb_at) return 0;
     return orb_at-now<idle_ms ? (unsigned)(orb_at-now) : idle_ms;
 }
@@ -578,8 +690,16 @@ static void home_draw(void) {
             rounded_box(right-4,bar_top+pos,5,thumb,2,0x8499ab);
         }
     }
-    if (recording || !same(status,"ready")) {
-        label(left,height-44,recording ? tr(T_home_listening) : status_text(),0xb7d5dc,1,home_button_x(true)-15);
+    if (busy || recording || !same(status,"ready")) {
+        int pos = left;
+#ifdef AGENTICOS_LINUX
+        if (busy && !recording) {
+            linux_activity(pos, height-47, ON_DARK_ACCENT);
+            pos += ACTIVITY_SIZE + ACTIVITY_GAP;
+        }
+#endif
+        label(pos,height-44,recording ? tr(T_home_listening) :
+              busy && same(status,"ready") ? tr(T_working) : status_text(),0xb7d5dc,1,home_button_x(true)-15);
     }
     home_icon(true);
 }
@@ -650,6 +770,7 @@ static void draw_history(int left, int top, int right, int bottom) {
 }
 static void draw(void) {
 #ifdef AGENTICOS_LINUX
+    activity_begin(hal.millis());
     begin_edges();
     layer=NULL;layer_count=layer_rgba=0;
     gpu_orb=(struct OrbSpec){0};
@@ -725,7 +846,14 @@ static void draw(void) {
     } else {
         draw_history(x, 70, end, bottom);
     }
-    label(x, bottom + 4, status_text(), DIM, 1, end);
+    int status_x = x;
+#ifdef AGENTICOS_LINUX
+    if ((busy && !recording) || desktop_waiting("NO<z")) {
+        linux_activity(x, bottom + 1, ACCENT);
+        status_x += ACTIVITY_SIZE + ACTIVITY_GAP;
+    }
+#endif
+    label(status_x, bottom + 4, busy && same(status,"ready") ? tr(T_working) : status_text(), DIM, 1, end);
 #ifdef AGENTICOS_LINUX
     rounded(x, bottom + 31, end - x, 99, 12, LINE);
     rounded(x + 1, bottom + 32, end - x - 2, 97, 11, PAPER);
@@ -767,9 +895,14 @@ present:
         button(px+42,py+102,120,tr(T_cancel_action),!delete_selected);
         button(px+182,py+102,120,tr(T_delete_action),delete_selected);
     }
-    for (int yy = 0; yy < height; yy++)
-        for (int xx = 0; xx < width; xx++)
-            desktop_pixels[yy * display->stride + xx] = canvas[yy * width + xx];
+#ifdef AGENTICOS_LINUX
+    activity_finish(canvas, width);
+#endif
+    if (canvas != desktop_pixels) {
+        for (int yy = 0; yy < height; yy++)
+            for (int xx = 0; xx < width; xx++)
+                desktop_pixels[yy * display->stride + xx] = canvas[yy * width + xx];
+    }
 #ifdef AGENTICOS_LINUX
     uint32_t *saved_canvas = canvas;
     for(int y=0;y<LINUX_STATUS_HEIGHT;y++)
@@ -841,7 +974,7 @@ static void action(char type, const char *s) {
         set_status("busy");
         return;
     }
-    if ((type == 'Q' || type == '?') && !bound) {
+    if ((type == 'Q' || type == '?') && !bound && !provider_ready) {
         set_status("needs_login");
         return;
     }
@@ -940,10 +1073,11 @@ void desktop_release_pointer(void){
     held=false;
     linux_window_motion(pointer_x,pointer_y-LINUX_STATUS_HEIGHT,false,width,height);
 }
-void linux_pointer(int x, int y, bool down) {
-    if (pointer_visible)
+void linux_pointer(int x, int y, bool down, bool show_cursor) {
+    if (pointer_visible != show_cursor ||
+        (show_cursor && (x != pointer_x || y != pointer_y)))
         dirty = true;
-    pointer_visible = false;
+    pointer_visible = show_cursor;
     pointer_event(x, y, down);
 }
 void linux_relative_pointer(int dx, int dy, bool down) {
@@ -1286,6 +1420,7 @@ void on_frame(char type, const char *text) {
         system_request(text);
         break;
 #ifdef AGENTICOS_LINUX
+    case '&': host_operation = *text; break;
     case '>': linux_speech_rate_frame(text); break;
     case 'o':
         app_frame(type,text);
@@ -1299,7 +1434,8 @@ void on_frame(char type, const char *text) {
         linux_usage_frame(text);
         break;
     case 'm':
-        linux_model_frame(text);
+        provider_ready = *text != 0;
+
         break;
 #endif
     case 'H':
@@ -1410,14 +1546,20 @@ static void present_screen(void) {
             dirty=true;
     }
 #ifdef AGENTICOS_LINUX
-    bool changed = dirty || moved || animation_only;
+    bool activity_changed = !dirty && activity_animate(desktop_pixels, display->stride, now);
+    bool activity_only = activity_changed && !moved && !animation_only;
+    if (activity_changed) {
+        animation_only = false;
+        if (pointer_visible) moved = true;
+    }
+    bool changed = dirty || moved || animation_only || activity_changed;
 #endif
     if (dirty)
         draw();
     if (moved)
         cursor();
 #ifdef AGENTICOS_LINUX
-    if (changed)
+    if (changed && !(activity_only && linux_surface_activity_frame()))
         linux_surface_frame(animation_only);
 #endif
     if (!announced) {
@@ -1444,11 +1586,18 @@ void desktop(Display *screen) {
     height = clamp(screen->height, 600, MAX_H);
     desktop_pixels = screen->pixels;
 #ifdef AGENTICOS_LINUX
+    tile_columns = (width + EDGE_TILE - 1) / EDGE_TILE;
+    tile_slots = tile_columns * ((height + EDGE_TILE - 1) / EDGE_TILE);
+    tile_index = calloc(tile_slots, sizeof *tile_index);
     height -= LINUX_STATUS_HEIGHT;
     desktop_pixels += LINUX_STATUS_HEIGHT * screen->stride;
     windows_size(width, height);
+    /* Linux 先合成邏輯畫面，再由顯示後端送出；每次滑鼠移動也會完整重繪。 */
+    if (screen->stride == (unsigned)width)
+        canvas = desktop_pixels;
+    else
 #endif
-    canvas = allocate_pages(((size_t)width * height * 4 + 4095) / 4096);
+        canvas = allocate_pages(((size_t)width * height * 4 + 4095) / 4096);
     if (!canvas) {
         debug("kernel:out-of-pages");
         for (;;)

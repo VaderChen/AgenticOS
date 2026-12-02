@@ -1,0 +1,87 @@
+/* 使用低權重的系統預設，App 可為自己的內容宣告樣式。 */
+:where(:root) {
+  color-scheme: light;
+  color: var(--aos-text);
+  background-color: var(--aos-canvas);
+  accent-color: var(--aos-accent);
+  font-family: system-ui, sans-serif;
+}
+:where(button, input, select, textarea) { font: inherit; }
+:where(button, select, textarea, input:not([type]), input:is([type=text], [type=search], [type=password], [type=email], [type=number])) {
+  color: var(--aos-text);
+  background-color: var(--aos-surface);
+  border: 1px solid var(--aos-border);
+  border-radius: var(--aos-radius);
+}
+:where(button) { padding: .35em .7em; box-shadow: 0 1px var(--aos-shadow); }
+:where(button.aos-primary) { background-color: var(--aos-accent); color: var(--aos-surface); }
+:where(button:active:enabled) { background-color: var(--aos-selection); color: var(--aos-text); }
+:where(button:disabled) { color: var(--aos-secondary); box-shadow: none; }
+:where(:focus-visible) { outline: 2px solid var(--aos-accent); outline-offset: 2px; }
+::selection { background-color: var(--aos-selection); color: var(--aos-text); }
+
+/* 無 value 的 progress 表示正在等待。具備數值的進度條沿用瀏覽器的百分比語意。 */
+:where(progress:indeterminate) {
+  appearance: none;
+  display: inline-block;
+  box-sizing: border-box;
+  width: var(--aos-spinner-size);
+  height: var(--aos-spinner-size);
+  vertical-align: middle;
+  color: var(--aos-accent);
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  background: transparent;
+  animation: aos-wait var(--aos-spinner-period) linear infinite;
+}
+progress:indeterminate::-webkit-progress-bar { display: none; }
+@supports (mask-image: radial-gradient(black, transparent)) {
+  :where(progress:indeterminate) {
+    border: 0;
+    background: conic-gradient(from 30deg, transparent, currentColor);
+    mask-image: radial-gradient(farthest-side, transparent 64%, black 77%, black 86%, transparent 96%);
+  }
+}
+@keyframes aos-wait { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) {
+  :where(progress:indeterminate) { animation-duration: 6s; }
+}
+@media (forced-colors: active) {
+  :where(progress:indeterminate) {
+    forced-color-adjust: none;
+    color: CanvasText;
+    background: transparent;
+    mask-image: none;
+    border: 2px solid currentColor;
+    border-right-color: transparent;
+  }
+}
+
+/* 卡片依內容分組。原生揭露控制可用鍵盤或觸控展開。 */
+:where(.aos-card) {
+  box-sizing: border-box;
+  min-inline-size: 0;
+  padding: 12px;
+  overflow-wrap: anywhere;
+  background: var(--aos-surface);
+  border: 1px solid var(--aos-border);
+  border-radius: var(--aos-radius);
+}
+:where(.aos-card > footer) {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-block-start: 8px;
+}
+:where(.aos-card > details > summary) {
+  box-sizing: border-box;
+  inline-size: fit-content;
+  margin-inline-start: auto;
+  padding: 8px 12px;
+  color: var(--aos-accent);
+  border: 1px solid var(--aos-border);
+  border-radius: var(--aos-radius);
+  cursor: pointer;
+}

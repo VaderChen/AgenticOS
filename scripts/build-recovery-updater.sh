@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
+. ./scripts/build-env.sh
 case "${1:-ARM64}" in
     ARM64) arch=ARM64; target=aarch64-unknown-linux-musl ;;
     X64) arch=X64; target=x86_64-unknown-linux-musl ;;

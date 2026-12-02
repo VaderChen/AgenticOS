@@ -61,11 +61,16 @@ const entries={
     fs.writeFileSync(path.join(dir,'extensions'),'basicConstraints=critical,CA:FALSE\nsubjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n');
     openssl('x509','-req','-in','tls.csr','-CA','ca.pem','-CAkey','ca.key','-CAcreateserial','-days','1','-extfile','extensions','-out','tls.pem');
     let mode='',authenticated=0,unexpected=0;
+    let nextPage;
     const requests=[];
     server=https.createServer({key:fs.readFileSync(path.join(dir,'tls.key')),cert:fs.readFileSync(path.join(dir,'tls.pem'))},(req,res)=>{
       if(req.headers.authorization!=='Basic '+Buffer.from('reader:fixture-pass').toString('base64')){res.writeHead(401);res.end();return;}
       authenticated++;
       const key=req.url.slice(root.length);
+      if(mode==='waitForFirst' && key==='Sensors?page=2'){
+        nextPage.then(()=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify(entries[key]));});
+        return;
+      }
       requests.push(key);
       if(mode==='offline' && key===''){res.writeHead(503);res.end();return;}
       if(key==='Sensors/hidden'||key==='Sensors/removed'){
@@ -138,6 +143,21 @@ const entries={
       });
     } finally {watch.kill();}
     console.log('同一個持續取樣程序在控制器恢復後，自動取得下一筆讀值。');
+    mode='waitForFirst';
+    let release;
+    nextPage=new Promise(resolve=>{release=resolve;});
+    const live=spawn(binary,['read','lab','--ui-events'],{env:{...process.env,XDG_CONFIG_HOME:dir},stdio:['ignore','pipe','pipe']});
+    let output='',first=false;
+    const timeout=setTimeout(()=>{release();live.kill();},6000);
+    try {
+      live.stdout.on('data',chunk=>{
+        output+=chunk;
+        if(!first && /R\t\d+\tsensor\tInlet\t31.5\t/.test(output)){first=true;release();}
+      });
+      const code=await new Promise((resolve,reject)=>{live.once('close',resolve);live.once('error',reject);});
+      assert.equal(code,0);assert.ok(first);assert.match(output,/R\t\d+\tsensor\tFan\t/);assert.ok(output.endsWith('END\n'));
+    } finally {clearTimeout(timeout);release();live.kill();}
+    console.log('Redfish 已在第二頁回覆前交付第一筆感測值。');
     mode='foreign';
     const reject=await command(['read','lab','--json']);
     assert.notEqual(reject.code,0);assert.match(reject.error,/離開已登錄/);

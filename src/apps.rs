@@ -1,6 +1,7 @@
 use crate::store::{Desktop, null_default};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 type Labels = BTreeMap<String, String>;
@@ -12,6 +13,25 @@ pub fn localized<'a>(labels: &'a BTreeMap<String, String>, language: &str) -> &'
         .unwrap_or_default()
 }
 impl Manifest {
+    pub(crate) fn updates_bundled_view(&self, old: &Self) -> Result<bool> {
+        let (Some(previous), Some(next)) = (&old.view, &self.view) else {
+            return Ok(false);
+        };
+        let digest = |view: &AppView| -> Result<String> {
+            Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(view)?)))
+        };
+        let revision = format!("{}\t{}\t{}", self.id, digest(previous)?, digest(next)?);
+        if !include_str!("../apps/bundled-view-updates.tsv")
+            .lines()
+            .any(|line| line == revision)
+        {
+            return Ok(false);
+        }
+        let mut comparable = self.clone();
+        comparable.view.clone_from(&old.view);
+        Ok(comparable.extends_translations(old))
+    }
+
     pub fn extends_translations(&self, old: &Self) -> bool {
         let mut comparable = self.clone();
         comparable
@@ -49,12 +69,18 @@ pub struct Action {
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub format: u32,
+    #[serde(default = "first_revision")]
+    pub revision: u32,
     pub id: String,
     pub name: Labels,
     pub fields: Vec<Field>,
     pub actions: Vec<Action>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view: Option<AppView>,
+}
+
+fn first_revision() -> u32 {
+    1
 }
 
 #[derive(PartialEq, Clone, Deserialize, Serialize)]
@@ -141,6 +167,7 @@ pub fn parse(raw: &str) -> Result<Manifest> {
     let m: Manifest = serde_json::from_str(raw).context("invalid_manifest")?;
     ensure!(
         m.format == 1
+            && m.revision > 0
             && valid_id(&m.id)
             && labels_valid(&m.name)
             && m.fields.len() <= 12
@@ -189,8 +216,25 @@ pub fn parse(raw: &str) -> Result<Manifest> {
 impl Desktop {
     pub fn design(&mut self, m: Manifest) -> Result<String> {
         let id = m.id.clone();
-        if let Some(old) = self.apps.get(&id) {
-            ensure!(old.manifest == m, "package_id_in_use");
+        if let Some(old) = self.apps.get_mut(&id) {
+            if old.manifest == m {
+                return Ok(id);
+            }
+            ensure!(
+                old.native.is_none() && m.revision > old.manifest.revision,
+                "package_id_in_use"
+            );
+            // 欄位值依 ID 保存。含資料的欄位須沿用原型別，直到有明確的資料移轉。
+            ensure!(
+                old.manifest
+                    .fields
+                    .iter()
+                    .filter(|f| old.values.contains_key(&f.id))
+                    .all(|f| m.fields.iter().any(|n| n.id == f.id && n.kind == f.kind)),
+                "incompatible_app_fields"
+            );
+            old.manifest = m;
+            old.rendered_view = None;
         } else {
             self.apps.insert(
                 id.clone(),

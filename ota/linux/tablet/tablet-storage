@@ -2,6 +2,27 @@
 set -eu
 . /etc/tablet-board
 mkdir -p /dev/disk/by-partlabel
+pair=/agenticos/storage.id
+# 公開 OTA 映像由已安裝系統取得原先配對值。開機前先唯讀檢查，不建立新的配對。
+if [ -f /etc/tablet-ota ] && [ ! -s "$pair" ]; then
+    probe=$(mktemp -d /run/tablet-pair.XXXXXX)
+    for entry in /sys/class/block/*; do
+        grep -qx 'PARTNAME=cache' "$entry/uevent" || continue
+        parent=$(dirname "$(readlink -f "$entry")")
+        [ "$(cat "$parent/device/type" 2>/dev/null)" = MMC ] || continue
+        mount -t ext4 -o ro,noload,nosuid,nodev,noexec "/dev/${entry##*/}" "$probe" || continue
+        root="$probe/agenticos-linux/rootfs"
+        if [ -f "$root/etc/tablet-installed" ] && [ "$(cat "$root/etc/tablet-board" 2>/dev/null)" = "BOARD=$BOARD" ] &&
+           [ "$(readlink -f "$root/agenticos/storage.id")" = "$root/agenticos/storage.id" ]; then
+            head -c 65 "$root/agenticos/storage.id" > /run/tablet-storage.id
+        fi
+        umount "$probe"
+        [ ! -s /run/tablet-storage.id ] || break
+    done
+    rmdir "$probe"
+    pair=/run/tablet-storage.id
+fi
+[ -s "$pair" ] || exit 1
 found=0
 for entry in /sys/class/block/*; do
     [ -f "$entry/partition" ] || continue
@@ -11,7 +32,7 @@ for entry in /sys/class/block/*; do
     [ -r "$parent/device/cid" ] || continue
     cid=$(cat "$parent/device/cid")
     hash=$(printf 'AgenticOS eMMC v1\0%s\0%s' "$BOARD" "$cid" | sha256sum | cut -d' ' -f1)
-    [ "$hash" = "$(cat /agenticos/storage.id)" ] || continue
+    [ "$hash" = "$(cat "$pair")" ] || continue
     name=${entry##*/}
     [ -b "/dev/$name" ] || continue
     ln -sfn "/dev/$name" "/dev/disk/by-partlabel/$label"

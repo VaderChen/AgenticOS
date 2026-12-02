@@ -1,0 +1,41 @@
+#!/bin/sh
+# 僅處理封裝暫存區的映像。每次使用同一份 WebKit、Mesa、虛擬 CPU 與唯讀系統碟。
+set -eu
+vm=$(CDPATH='' cd "$(dirname "$0")/.." && pwd)
+if [ "$#" = 0 ]; then
+    mode=all; arch=$(uname -m); payload=/payload
+elif [ "$#" = 4 ]; then
+    mode=$1; arch=$2; payload=$3; output=$4
+    case "$mode" in capture|verify|inject) ;; *) exit 2;; esac
+else
+    exit 2
+fi
+cpu=$(sh "$vm/start" --tcg-cpu "$arch")
+if [ "$mode" = verify ]; then
+    exec webview-smoke "$vm/cache/launch" "$arch" "$cpu" "$payload" "$payload/initramfs" verify
+elif [ "$mode" = inject ]; then
+    exec "$vm/cache/inject" "$payload/web.ext4" "$cpu" "$output"
+fi
+work=$(mktemp -d "${TMPDIR:-/tmp}/agenticos-web-train.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+output=${output:-$work/export}
+mkdir "$work/early"; mkdir -p "$output"
+cp "$vm/cache/export" "$work/early/collector"
+# 只在訓練的 early userspace 啟動匯出程序。正式 initramfs 不含該程序或控制埠。
+awk '/^for fs in / {
+       print "$bb mount -t tmpfs tmpfs /newroot/mnt";
+       print "$bb cp /collector /newroot/mnt/collector"
+     }
+     /^exec .*switch_root/ {
+       print "$bb chroot /newroot /bin/sh -c \"/bin/sh /mnt/collector </dev/null >/dev/null 2>&1 &\""
+       injected=1
+     }
+     {print} END {if(!injected) exit 1}' "$vm/init" > "$work/early/init"
+chmod 755 "$work/early/init"
+(cd "$work/early"; printf 'init\ncollector\n' | cpio -o -H newc | gzip -1) > "$work/collector.cpio.gz"
+cat "$payload/initramfs" "$work/collector.cpio.gz" > "$work/training-initramfs"
+webview-smoke --train-cache "$output" "$vm/cache/launch" "$arch" "$cpu" "$payload" "$work/training-initramfs" train
+if [ "$mode" = capture ]; then exit 0; fi
+"$vm/cache/inject" "$payload/web.ext4" "$cpu" "$output"
+# 使用不同的 HTML／JavaScript 測試頁重新開機，驗證畫面、點擊輸入和最終像素。
+webview-smoke "$vm/cache/launch" "$arch" "$cpu" "$payload" "$payload/initramfs" verify

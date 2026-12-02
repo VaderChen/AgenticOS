@@ -10,11 +10,18 @@ case "$(uname -m)" in
     x86_64) arch=x86_64;machine=q35;bus=pci;;
     *) exit 2;;
 esac
+cores=2
 if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
     set -- -accel kvm -cpu host
 elif [ ! -e /proc/self/ns/pid ]; then
     # 舊核心需完整模擬，依執行進度推進客體計時，讓 Chrome 子程序有時間啟動。
-    set -- -accel tcg,thread=single -icount shift=1,align=off,sleep=on -rtc base=utc,clock=host -cpu max
+    cpu=max
+    if [ "$arch" = aarch64 ] && grep -qsx 'BOARD=TB-X705F' /etc/tablet-board; then
+        # 指令計時只用一條模擬執行緒，避免在其中輪流排程兩個客體核心。
+        cpu=cortex-a55
+        cores=1
+    fi
+    set -- -accel tcg,thread=single -icount shift=1,align=off,sleep=on -rtc base=utc,clock=host -cpu "$cpu"
 else
     set -- -accel tcg -cpu max
 fi
@@ -31,7 +38,7 @@ profile="$HOME/profile.ext4"
 [ -s "$profile" ]
 exec "$vm/host/lib/ld-musl-$arch.so.1" --library-path "$vm/host/usr/lib:$vm/host/lib" \
     "$vm/host/usr/bin/qemu-system-$arch" -L "$vm/host/usr/share/qemu" \
-    -nodefaults -no-user-config -machine "$machine" "$@" -smp 2 -m 1024 \
+    -nodefaults -no-user-config -machine "$machine" "$@" -smp "$cores" -m 1024 \
     -display none -monitor none -serial none -no-reboot -kernel "$base/kernel" -initrd "$base/initramfs" -append "$boot" \
     -drive "if=none,id=os,format=raw,readonly=on,file=$base/chrome.ext4" -device "virtio-blk-$bus,drive=os" \
     -drive "if=none,id=profile,format=raw,file=$profile" -device "virtio-blk-$bus,drive=profile,serial=aos-chrome-user" \

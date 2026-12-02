@@ -1,0 +1,69 @@
+#!/bin/sh
+set -eu
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+[ -c /dev/null ] || mount -t devtmpfs devtmpfs /dev
+mount -a
+
+# 由 virtio 宣告的名稱識別通道，裝置編號可隨列舉順序改變。
+cmd= acl= ui= input= i=0
+while :; do
+    for p in /sys/class/virtio-ports/*; do
+        [ -r "$p/name" ] || continue
+        name=
+        IFS= read -r name <"$p/name" || :
+        dev=/dev/${p##*/}
+        [ -c "$dev" ] || continue
+        case "$name" in
+            aos.cmd) cmd=$dev;; aos.acl) acl=$dev;;
+            aos.ui) ui=$dev;; aos.input) input=$dev;;
+        esac
+    done
+    [ -n "$cmd" ] && [ -n "$acl" ] && [ -n "$ui" ] && [ -n "$input" ] && break
+    sleep 0.1; i=$((i+1)); [ "$i" -lt 100 ]
+done
+/usr/bin/smd-vhci "$cmd" "$acl" &
+bridge=$!
+/usr/bin/bt-events "$input" &
+
+bonds= i=0
+while [ -z "$bonds" ]; do
+    for disk in /sys/block/vd*; do
+        [ -r "$disk/serial" ] || continue
+        serial=
+        IFS= read -r serial <"$disk/serial" || :
+        if [ "$serial" = AOSBT-BONDS ]; then
+            bonds=/dev/${disk##*/}
+            break
+        fi
+    done
+    [ -z "$bonds" ] || break
+    sleep 0.1; i=$((i+1)); [ "$i" -lt 100 ]
+done
+mount -t ext4 -o nodev,nosuid,noexec "$bonds" /var/lib/bluetooth
+mkdir -p /run/dbus
+dbus-uuidgen --ensure=/var/lib/bluetooth/.machine-id
+dbus-daemon --system --fork --nopidfile
+conf=/etc/bluetooth/main.conf
+set --
+if [ -e /var/lib/bluetooth/.agenticos-off ]; then
+    conf=/etc/bluetooth/powered-off.conf
+    set -- --power-off
+fi
+/usr/lib/bluetooth/bluetoothd --nodetach --configfile "$conf" &
+daemon=$!
+/usr/sbin/agent-session "$ui" &
+agent=$!
+shutdown_guest() {
+    trap "" USR1
+    kill "$agent" 2>/dev/null || :
+    kill "$daemon" 2>/dev/null || :
+    wait "$daemon" 2>/dev/null || :
+    sync
+    umount /var/lib/bluetooth
+    poweroff -f
+}
+trap shutdown_guest USR1
+/usr/bin/agenticos-bluetooth --wait-controller "$@" || shutdown_guest
+: > /run/bt-ready
+wait "$bridge" || :
+shutdown_guest

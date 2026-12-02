@@ -1,0 +1,36 @@
+#!/bin/sh
+# 封裝專用客體程序。確認按鈕確實換色後，才透過獨立 virtio 埠回傳快取。
+set -eu
+channel=""
+for i in $(seq 1 100); do
+    for port in /sys/class/virtio-ports/*; do
+        [ -r "$port/name" ] && [ "$(cat "$port/name")" = agenticos.training-complete ] || continue
+        channel=/dev/${port##*/}
+        [ -c "$channel" ] && break 2
+    done
+    sleep 0.1
+done
+[ -c "$channel" ]
+exec 4<>"$channel"
+[ "$(dd bs=1 count=1 2>/dev/null <&4)" = B ]
+for comm in /proc/[0-9]*/comm; do
+    read -r name < "$comm" || continue
+    [ "$name" = WPEWebProcess ] || continue
+    base=${comm%/*}/root/tmp/agenticos-mesa/mesa_shader_cache_sf
+    db=$(find "$base" -type f -name foz_cache.foz)
+    [ -f "$db" ]
+    index=${db%.foz}_idx.foz
+    previous=''; stable=0
+    for i in $(seq 1 30); do
+        size=$(wc -c < "$db"); index_size=$(wc -c < "$index")
+        current=$size:$index_size
+        if [ "$previous" = "$current" ]; then stable=$((stable+1)); else stable=0; fi
+        [ "$stable" -lt 3 ] || break
+        previous=$current; sleep 0.3
+    done
+    [ "$stable" -ge 3 ] && [ "$size" -gt 16 ] && [ "$index_size" -gt 16 ]
+    printf '%08x%08x' "$size" "$index_size" >&4
+    cat "$db" "$index" >&4
+    exit 0
+done
+exit 1

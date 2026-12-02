@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
+. ./scripts/build-env.sh
 arch=${1:?請指定 ARM64 或 X64}
 case "$arch" in ARM64|X64) ;; *) exit 2;; esac
 src="dist/linux-$arch"
@@ -13,23 +14,40 @@ cp "$src"/graphics/vulkan-* "$stage/graphics/"
 cp linux/webview/launch "$stage/graphics/webview-launch"
 cp linux/sdk/* "$stage/sdk/"
 cp "$src"/agenticos "$src"/agenticos-desktop "$src"/agenticos-monitor "$src"/agenticos-jail "$src"/agenticos-wifi-profile "$stage/"
+cp "$src/agenticos-bluetooth" "$stage/"
 cp "$src"/apps/*.aosapp "$stage/apps/"
 cp assets/boot/agenticos.gif "$stage/agenticos-boot.gif"
 cp "$src"/fonts/* "$stage/fonts/"
 cp kernel/third_party/md4c/LICENSE.md "$stage/licenses/MD4C-LICENSE.md"
 cp assets/NOTICE.txt assets/GPL-2.0.txt assets/OFL.txt assets/Apache-2.0.txt linux/third_party/STB-LICENSE "$stage/licenses/"
 cp linux/install-desktop linux/install-toolchain linux/install-webview linux/agenticos-dev linux/60-agenticos.conf "$stage/"
-cp linux/agenticos-wifi linux/agenticos-dhcp "$stage/"
+cp linux/agenticos-wifi linux/agenticos-dhcp linux/agenticos-kernel "$stage/"
 if [ "$arch" = ARM64 ]; then
     mkdir -p "$stage/TB-X705F"
     cp linux/tablet-* linux/tablet.inittab "$stage/TB-X705F/"
+    radio=dist/AgenticOS-Bluetooth-TB-X705F.tar.gz
+    for input in "$src/agenticos-bluetooth" scripts/package-p10-bluetooth.sh linux/bluetooth/guest/*; do
+        if [ ! -s "$radio" ] || [ "$input" -nt "$radio" ]; then
+            ./scripts/package-p10-bluetooth.sh "$src/agenticos-bluetooth" "$radio"
+            break
+        fi
+    done
+    cp "$radio" linux/bluetooth/install-p10 "$src/agenticos-bluetooth-gateway" "$stage/TB-X705F/"
     if [ -x "$src/graphics/tb-x705f-vulkan" ]; then
         cp "$src"/graphics/tb-x705f-* "$stage/TB-X705F/"
     fi
 fi
-test -f "dist/AgenticOS-Network-$arch.tar.gz" || ./scripts/package-linux-network.sh "$arch"
+network="dist/AgenticOS-Network-$arch.tar.gz"
+if [ ! -s "$network" ] || [ linux/network/Containerfile -nt "$network" ] || [ scripts/package-linux-network.sh -nt "$network" ]; then
+    ./scripts/package-linux-network.sh "$arch"
+fi
 cp "dist/AgenticOS-Network-$arch.tar.gz" "$stage/"
-cp linux/install-utilities "$stage/"
+cp linux/install-utilities linux/share-network-tools "$stage/"
+cp linux/installer/update "$stage/agenticos-package-update"
+cp build/host/installer/trust/package.rsa.pub "$stage/"
+openssl rsa -pubin -in "$stage/package.rsa.pub" -RSAPublicKey_out -outform DER -out "$stage/ota-public.der"
+if [ "$arch" = ARM64 ]; then cp dist/recovery-update-ARM64 "$stage/board-update"; fi
+cp "$src/sparse-image" linux/compact-system-images "$stage/"
 voice="dist/AgenticOS-Voice-$arch.tar.gz"
 for input in scripts/package-linux-voice.sh scripts/package-linux-narrator.sh src/bin/voice-phones.rs linux/voice/play linux/voice/narrate.c linux/voice/Containerfile linux/voice/alsa.conf linux/voice/capture linux/voice/speak linux/voice/mandarin.awk linux/voice/decode src/bin/dictate.rs src/voice.rs; do
     if [ ! -f "$voice" ] || [ "$input" -nt "$voice" ]; then

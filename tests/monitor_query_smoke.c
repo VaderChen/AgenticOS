@@ -1,0 +1,89 @@
+#ifndef AGENTICOS_LINUX
+#define AGENTICOS_LINUX
+#endif
+#include "../linux/monitor-view.c"
+#include "../linux/process-view.c"
+#undef NDEBUG
+#include <assert.h>
+
+static unsigned redraws;
+
+void desktop_invalidate(void) { ++redraws; }
+
+static void deliver(const char *record) {
+  char line[160];
+  assert(strlen(record) < sizeof line);
+  strcpy(line, record);
+  receive_line(line);
+}
+
+int main(void) {
+  deliver("BEGIN");
+  deliver("R\t0\tmemory\tRAM\t21\t%\tok");
+  assert(receiving && querying && samples == 0 && redraws > 0);
+  assert(view_count() == 1 && !strcmp(view_rows()[0].value, "21"));
+
+  deliver("R\t0\tmemory\tRAM\t22\t%\tok");
+  assert(view_total() == 1 && !strcmp(view_rows()[0].value, "22"));
+  deliver("R\t1\tcpu\tCPU\t15\t%\tok");
+  assert(receiving && view_count() == 2 && !strcmp(view_rows()[1].key, "cpu"));
+  deliver("END");
+  assert(!receiving && !querying && samples == 1 && charts[0][HISTORY - 1] == 15);
+
+  deliver("BEGIN");
+  assert(view_count() == 2);
+  deliver("ERR\t連線中斷");
+  assert(!querying && !strcmp(error, "連線中斷") && view_count() == 2 && samples == 1);
+  deliver("BEGIN");
+  deliver("M\tcpu\tCPU\t8\t%");
+  deliver("END");
+  assert(samples == 2 && view_count() == 1 && !strcmp(view_rows()[0].value, "8"));
+  page = PROCESSES;
+  deliver("BEGIN");
+  deliver("P\t3\t123\t1\tS\t2\t0\t120\t99\t250\t500\tworker (a)");
+  assert(snapshot()->count == 1 && snapshot()->rows[0].cpu == 120);
+  deliver("U\t1");
+  deliver("END");
+  assert(current.count == 2 && current.rows[0].pid == 1);
+  process_view_tap(250, LIST_Y + STEP + 1, 186, 880, 620);
+  assert(detail_pid == 3 && detail_start == 123);
+  deliver("BEGIN");
+  for (int i = 1; i <= 5000; ++i) {
+    char line[150];
+    snprintf(line, sizeof line, "P\t%d\t444\t1\tS\t1\t0\t%d\t512\t1024\t1\ttest", i, i);
+    deliver(line);
+  }
+  assert(snapshot()->count == 2);
+  deliver("END");
+  assert(current.count == 5000 && current.rows[2].start != detail_start);
+  process_view_tap(190, 19, 186, 880, 620);
+  struct Columns c = columns(186, 880);
+  process_view_tap(c.cpu, HEAD_Y + 10, 186, 880, 620);
+  assert(!detail_pid && current.rows[0].pid == 5000);
+  process_view_tap(850, 600, 186, 880, 620);
+  assert(first == visible(620));
+  deliver("BEGIN");
+  deliver("U\t42");
+  deliver("END");
+  clamp_first(current.count, 620);
+  assert(!first && current.rows[0].pid == 42 && !current.rows[0].state);
+  page = DISKS;
+  count = 0;
+  deliver("BEGIN");
+  deliver("M\titem\t/\t2 GiB / 8 GiB\t32");
+  deliver("M\tavail\t\t6 GiB\t");
+  assert(io_layout(600).count == 1);
+  deliver("END");
+  tap_io(350, 105, 900, 600);
+  assert(!strcmp(io_detail, "32") && io_layout(600).count == 1);
+  deliver("BEGIN");
+  deliver("M\titem\t/mnt\t8 GiB / 16 GiB\t44");
+  assert(io_layout(600).group);
+  deliver("END");
+  assert(!io_layout(600).group);
+  tap_io(189, 21, 900, 600);
+  assert(!*io_detail);
+  monitor_close();
+  assert(!current.rows && !incoming.rows);
+  puts("活動監視器已逐筆顯示數值、合併更新，並完成錯誤與快照相容性測試。");
+}

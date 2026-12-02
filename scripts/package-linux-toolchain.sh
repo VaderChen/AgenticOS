@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
+. ./scripts/build-env.sh
 case "${1:-}" in ARM64) platform=arm64;; X64) platform=amd64;; *) echo '請指定 ARM64 或 X64' >&2; exit 2;; esac
 mkdir -p dist
 out="dist/AgenticOS-Toolchain-$1.tar.gz"

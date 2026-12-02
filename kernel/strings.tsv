@@ -20,7 +20,7 @@ ime_en	Input: ABC	字碼：英數	入力：英数字	입력: 영문
 ime_zh	Input: Cangjie	字碼：倉頡	入力：倉頡	입력: 창힐
 offline	Bridge offline	尚未連接主機服務	サービス未接続	서비스 연결 끊김
 ready	Ready	就緒	準備完了	준비됨
-needs_login	Connect your ChatGPT account to send.	請先綁定 ChatGPT 帳號再送出。	送信するにはアカウントを接続してください。	메시지를 보내려면 계정을 연결하세요.
+needs_login	AI access is not configured.	尚未設定 AI 服務。	AI 接続が未設定です。	AI 연결이 설정되지 않았습니다.
 login	Finish sign-in in the host browser.	請在主機瀏覽器完成授權。	ブラウザーでログインを完了してください。	브라우저에서 로그인을 완료하세요.
 working	Waiting for the agent...	正在等待助理回覆…	アシスタントの応答を待っています…	도우미의 응답을 기다리는 중…
 recording	Listening. Press Stop when finished.	錄音中，完成時請按停止。	録音中。終わったら停止を押してください。	녹음 중입니다. 마치면 중지를 누르세요.
@@ -67,7 +67,7 @@ password	Password	密碼	パスワード	비밀번호
 connect	Connect	連線	接続	연결
 nearby	Nearby networks	附近的網路	近くのネットワーク	주변 네트워크
 signed_out	Signed out	已登出	ログアウト済み	로그아웃됨
-remove_credentials	Remove this device’s saved credentials?	要清除此裝置儲存的憑證嗎？	この端末の認証情報を削除しますか？	이 기기에 저장한 인증 정보를 삭제할까요?
+remove_credentials	Sign out of this account?	要登出此帳號嗎？	ログアウトしますか？	로그아웃할까요?
 confirm_signout	Confirm sign out	確認登出	ログアウトを確定	로그아웃 확인
 local_signout	Sign out	登出	ログアウト	로그아웃
 signin	Sign in	登入	ログイン	로그인
@@ -95,7 +95,7 @@ input_method	Input method	輸入方式	入力方式	입력 방식
 voice_language	Voice language	語音辨識語言	音声認識の言語	음성 인식 언어
 follow_system	Use system language	跟隨系統語言	システム言語を使用	시스템 언어 사용
 sys_language	System language	系統語言	システム言語	시스템 언어
-account_title	Account	帳號	アカウント	계정
+account_title	System account	系統帳號	システムアカウント	시스템 계정
 usage_title	Usage	使用量	使用状況	사용량
 charging	Charging	充電中	充電中	충전 중
 discharging	On battery	使用電池	バッテリー使用中	배터리 사용 중
@@ -184,3 +184,176 @@ delete_action	Delete	刪除	削除	삭제
 speech_rate	Speaking rate	朗讀語速	読み上げ速度	읽기 속도
 voice_settings	Voice settings	語音設定	音声設定	음성 설정
 out_of_memory	Out of memory	記憶體不足	メモリ不足	메모리 부족
+hardware_info	Hardware information	硬體資訊	ハードウェア情報	하드웨어 정보
+hardware_bus	Bus	匯流排	バス	버스
+hardware_id	Device ID	裝置識別碼	デバイス ID	장치 ID
+hardware_revision	Hardware revision	硬體版本	ハードウェアリビジョン	하드웨어 버전
+hardware_firmware	Firmware version	韌體版本	ファームウェアのバージョン	펌웨어 버전
+hardware_driver	Driver	驅動程式	ドライバー	드라이버
+hardware_driver_version	Driver version	驅動程式版本	ドライバーのバージョン	드라이버 버전
+hardware_empty	No devices found	未找到裝置	デバイスが見つかりません	장치를 찾을 수 없습니다
+hardware_unreported	Not reported	未提供	情報なし	정보 없음
+hardware_refresh	Refresh	重新整理	更新	새로 고침
+hardware_devices	Devices	裝置	デバイス	장치
+hardware_all	All	全部	すべて	전체
+bt_title	Bluetooth	藍牙	Bluetooth	블루투스
+bt_turn_on	Turn on	開啟藍牙	オンにする	켜기
+bt_turn_off	Turn off	關閉藍牙	オフにする	끄기
+bt_off	Bluetooth is off	藍牙已關閉	Bluetoothはオフです	블루투스가 꺼져 있습니다
+bt_no_adapter	No Bluetooth adapter	找不到藍牙介面卡	Bluetoothアダプターがありません	블루투스 어댑터가 없습니다
+bt_unavailable	Bluetooth service is unavailable	無法使用藍牙服務	Bluetoothサービスを利用できません	블루투스 서비스를 사용할 수 없습니다
+bt_scan	Find devices	搜尋裝置	機器を検索	기기 찾기
+bt_starting	Starting Bluetooth…	正在啟動藍牙…	Bluetoothを起動しています…	블루투스를 시작하는 중…
+bt_scan_queued	Search will start when Bluetooth is ready.	藍牙就緒後會自動搜尋。	Bluetoothの準備ができ次第、検索します。	블루투스가 준비되면 검색을 시작합니다.
+bt_stop_scan	Stop search	停止搜尋	検索を停止	검색 중지
+bt_empty	Put your device in pairing mode, then select Find devices.	請將裝置切換到配對模式，再按「搜尋裝置」。	機器をペアリングモードにして「機器を検索」を押してください。	기기를 페어링 모드로 전환한 후 기기 찾기를 누르세요.
+bt_paired	Paired	已配對	ペアリング済み	페어링됨
+bt_nearby	Nearby	附近	付近	주변
+bt_pair	Pair	配對	ペアリング	페어링
+bt_disconnect	Disconnect	中斷連線	接続を解除	연결 끊기
+bt_forget	Forget device	移除配對	登録を解除	기기 삭제
+bt_forget_confirm	Remove the saved pairing with this device?	要移除此裝置的配對紀錄嗎？	この機器のペアリング情報を削除しますか？	저장된 기기 페어링을 삭제할까요?
+bt_compare	Does this code match the code on your device?	兩台裝置顯示的配對碼相同嗎？	機器に表示されたコードと一致しますか？	양쪽 기기에 표시된 코드가 일치하나요?
+bt_authorize	Allow this device to connect?	允許此裝置連線嗎？	この機器の接続を許可しますか？	이 기기의 연결을 허용할까요?
+bt_display	Enter this code on the other device.	請在另一台裝置輸入此配對碼。	相手の機器にこのコードを入力してください。	상대 기기에 이 코드를 입력하세요.
+bt_pin	Enter the device PIN.	請輸入裝置的 PIN 碼。	機器のPINを入力してください。	기기의 PIN을 입력하세요.
+bt_passkey	Enter the six-digit passkey.	請輸入六位數配對碼。	6桁のパスキーを入力してください。	여섯 자리 패스키를 입력하세요.
+bt_accept	Allow	允許	許可	허용
+bt_reject	Decline	拒絕	拒否	거절
+bt_searching	Searching for devices…	正在搜尋附近裝置…	機器を検索中…	주변 기기를 찾는 중…
+bt_pairing	Pairing…	正在配對…	ペアリング中…	페어링 중…
+bt_disconnecting	Disconnecting…	正在中斷連線…	接続を解除中…	연결을 끊는 중…
+bt_not_found	The device is no longer available.	無法找到該裝置。	機器が見つかりません。	기기를 찾을 수 없습니다.
+bt_not_supported	The device does not support this operation.	裝置不支援這個操作。	機器はこの操作に対応していません。	기기가 이 기능을 지원하지 않습니다.
+bt_auth_failed	Pairing failed. Check the code and try again.	配對失敗，請核對配對碼後再試。	コードを確認してもう一度ペアリングしてください。	페어링에 실패했습니다. 코드를 확인하고 다시 시도하세요.
+bt_timeout	No response from the device.	裝置未回應。	機器から応答がありません。	기기에서 응답이 없습니다.
+bt_denied	The request was declined.	要求已被拒絕。	要求が拒否されました。	요청이 거절되었습니다.
+bt_failed	Bluetooth operation failed.	未能完成藍牙操作。	Bluetoothの操作に失敗しました。	블루투스 작업이 실패했습니다.
+net_title	Network	網路	ネットワーク	네트워크
+net_status	Network status	網路狀態	ネットワークの状態	네트워크 상태
+net_wifi_setup	Wi-Fi settings	Wi-Fi 設定	Wi-Fi 設定	Wi-Fi 설정
+net_cable	Ethernet	有線網路	有線 LAN	유선 네트워크
+net_no_adapter	No adapter detected	未偵測到介面	アダプター未検出	어댑터 없음
+net_interface	Interface	介面	インターフェース	인터페이스
+net_gateway	Gateway	閘道	ゲートウェイ	게이트웨이
+net_signal	Signal	訊號	信号	신호
+card_details	Details	詳細內容	詳細	자세히
+settings_connectivity	Connections	連線	接続	연결
+settings_interaction	Language and input	語言與輸入	言語と入力	언어 및 입력
+settings_device	Device	裝置	デバイス	기기
+settings_system	System	系統	システム	시스템
+setup_title	Install AgenticOS	安裝 AgenticOS	AgenticOS をインストール	AgenticOS 설치
+setup_source	Package source	套件來源	パッケージの場所	패키지 위치
+setup_source_wait	Connect to the network or attach a package volume, then refresh.	請連上網路或接上套件磁碟，再按重新整理。	パッケージメディアを接続して更新してください。	로컬 패키지 디스크를 연결한 후 새로 고치세요.
+setup_target	Installation disk	安裝目標磁碟	インストール先	설치 디스크
+setup_empty	Attach an empty disk of at least 12 GiB.	請接上至少 12 GiB 的空白磁碟。	12 GiB 以上の空のディスクを接続してください。	12 GiB 이상의 빈 디스크를 연결하세요.
+setup_confirm	Format the selected disk and install?	要格式化所選磁碟並安裝嗎？	選んだディスクを初期化してインストールしますか？	선택한 디스크를 포맷하고 설치할까요?
+setup_write	Format and install	格式化並安裝	初期化してインストール	포맷 후 설치
+setup_busy	Installing the system and packages…	正在安裝系統與套件…	システムとパッケージをインストール中…	시스템 및 패키지 설치 중…
+setup_ok	Installation complete. Remove the ISO and restart.	安裝完成，請退出安裝 ISO 後重新開機。	インストール完了。ISO を取り出して再起動してください。	설치가 완료되었습니다. ISO를 제거하고 재시작하세요.
+setup_failed	Installation failed. See /var/log/agenticos-install.log.	安裝失敗，請查看 /var/log/agenticos-install.log。	インストール失敗。ログを確認してください。	설치 실패. 설치 로그를 확인하세요.
+setup_restart	Restart	重新開機	再起動	재시작
+monitor_processes	Processes	程序列表	プロセス一覧	프로세스 목록
+proc_parent	Parent PID	父程序 PID	親 PID	부모 PID
+proc_state	State	狀態	状態	상태
+proc_threads	Threads	執行緒	スレッド	스레드
+proc_rss	Resident memory	常駐記憶體	常駐メモリ	상주 메모리
+proc_virtual	Virtual memory	虛擬記憶體	仮想メモリ	가상 메모리
+proc_time	CPU time	累計 CPU 時間	累積 CPU 時間	누적 CPU 시간
+proc_running	Running	執行中	実行中	실행 중
+proc_sleep	Sleeping	睡眠中	スリープ	대기 중
+proc_wait	Uninterruptible wait	不可中斷等待	割り込み不能待機	중단 불가 대기
+proc_stopped	Stopped	已停止	停止	정지됨
+proc_zombie	Zombie	殭屍程序	ゾンビ	좀비
+proc_idle	Idle	閒置	アイドル	유휴
+proc_gone	Process is no longer listed	此程序已離開列表	このプロセスは一覧にありません	목록에서 사라진 프로세스
+proc_private	Details unavailable	無法取得詳細資料	詳細を取得できません	세부 정보를 볼 수 없음
+monitor_disks	Disk status	磁碟狀態	ディスクの状態	디스크 상태
+io_mount	Mount point	掛載位置	マウント先	마운트 위치
+io_device	Device	裝置	デバイス	장치
+io_fs	File system	檔案系統	ファイルシステム	파일 시스템
+io_access	Access	存取模式	アクセス	접근 모드
+io_ro	Read only	唯讀	読み取り専用	읽기 전용
+io_rw	Read / write	可讀寫	読み書き	읽기 및 쓰기
+io_size	Capacity	總容量	容量	용량
+io_used	Used	已使用	使用済み	사용 중
+io_avail	Available	可用空間	空き容量	사용 가능
+io_read	Read rate	讀取速率	読み取り速度	읽기 속도
+io_write	Write rate	寫入速率	書き込み速度	쓰기 속도
+io_rxrate	Receive rate	接收速率	受信速度	수신 속도
+io_txrate	Transmit rate	傳送速率	送信速度	송신 속도
+io_rx	Received	累計接收	累積受信量	누적 수신
+io_tx	Transmitted	累計傳送	累積送信量	누적 송신
+io_rxerr	Receive errors	接收錯誤數	受信エラー数	수신 오류 수
+io_txerr	Transmit errors	傳送錯誤數	送信エラー数	송신 오류 수
+io_link	Link state	鏈路狀態	リンク状態	링크 상태
+io_gone	Item no longer present	此項目已離開列表	この項目は一覧にありません	항목이 목록에서 사라졌습니다
+io_mounts	Mounted file systems	已掛載的檔案系統	マウント済みのファイルシステム	마운트된 파일 시스템
+io_interfaces	Network interfaces	網路介面	ネットワークインターフェース	네트워크 인터페이스
+hw_categories	Categories	硬體分類	ハードウェア分類	하드웨어 분류
+hw_board	System board	主機板	システムボード	시스템 보드
+hw_processors	Processors	處理器	プロセッサ	프로세서
+hw_memory	Memory	記憶體	メモリ	메모리
+hw_storage	Block storage	區塊儲存裝置	ブロックストレージ	블록 저장 장치
+hw_input	Input devices	輸入裝置	入力デバイス	입력 장치
+hw_audio	Audio devices	音訊裝置	オーディオ機器	오디오 장치
+hw_graphics	Graphics	圖形裝置	グラフィックス	그래픽 장치
+hw_power	Power supplies	供電裝置	電源装置	전원 공급 장치
+hw_platform	Platform devices	平台裝置	プラットフォーム機器	플랫폼 장치
+hw_acpi	System firmware · ACPI	系統韌體 · ACPI	システムファームウェア · ACPI	시스템 펌웨어 · ACPI
+hw_usb	USB devices	USB 裝置	USB 機器	USB 장치
+hw_pci	PCI devices	PCI 裝置	PCI 機器	PCI 장치
+hw_scsi	SCSI storage	SCSI 儲存裝置	SCSI ストレージ	SCSI 저장 장치
+hw_clockevents	Clock events	計時事件裝置	クロックイベント	클록 이벤트
+hw_clocksource	Clock sources	系統時鐘來源	クロックソース	클록 소스
+hw_events	Performance counters	效能計數器	性能カウンター	성능 카운터
+hw_pnp	Plug and Play	隨插即用裝置	プラグアンドプレイ	플러그 앤 플레이
+hw_serial	Serial controllers	序列控制器	シリアルコントローラー	직렬 컨트롤러
+hw_soc	System on chip	系統單晶片	システムオンチップ	시스템 온 칩
+hw_video	Video devices	影像裝置	映像デバイス	영상 장치
+hw_wireless	Radio controls	無線電控制	無線制御	무선 제어
+hw_hid	Human interface · HID	人機介面 · HID	ヒューマンインターフェース · HID	휴먼 인터페이스 · HID
+hw_mmc	Memory cards · MMC	記憶卡與 eMMC	メモリーカード・eMMC	메모리 카드 및 eMMC
+hw_nvme	NVMe storage	NVMe 儲存裝置	NVMe ストレージ	NVMe 저장 장치
+hw_display	Display controllers	顯示控制器	ディスプレイコントローラー	디스플레이 컨트롤러
+hw_media	Media controllers	多媒體控制器	メディアコントローラー	미디어 컨트롤러
+hw_numa	NUMA nodes	NUMA 記憶體節點	NUMA ノード	NUMA 노드
+hw_devfreq	Device frequency	裝置頻率控制	デバイス周波数制御	장치 주파수 제어
+hw_edac	Error detection	錯誤偵測與校正	エラー検出・訂正	오류 감지 및 정정
+hw_coresight	CoreSight trace	CoreSight 追蹤	CoreSight トレース	CoreSight 추적
+hw_gpio	General-purpose I/O	通用輸出入 · GPIO	汎用入出力 · GPIO	범용 입출력 · GPIO
+hw_i2c	I²C peripherals	I²C 周邊裝置	I²C 周辺機器	I²C 주변 장치
+hw_spmi	Power bus · SPMI	電源匯流排 · SPMI	電源バス · SPMI	전원 버스 · SPMI
+hw_amba	AMBA peripherals	AMBA 周邊裝置	AMBA 周辺機器	AMBA 주변 장치
+hw_virtio	VirtIO devices	VirtIO 虛擬裝置	VirtIO 仮想デバイス	VirtIO 가상 장치
+hw_interconnect	SoC interconnects	晶片互連裝置	SoC インターコネクト	SoC 인터커넥트
+hw_subsystems	SoC subsystems	晶片子系統	SoC サブシステム	SoC 하위 시스템
+ota_title	Software Update	軟體更新	ソフトウェア更新	소프트웨어 업데이트
+ota_available	Update available	有可用的系統更新	システム更新があります	시스템 업데이트 사용 가능
+ota_current	Your system is up to date	系統已是最新版本	システムは最新です	최신 버전입니다
+ota_error	Update could not finish	無法完成更新	更新できませんでした	업데이트를 완료하지 못했습니다
+ota_done	Update installed	更新已安裝	更新をインストールしました	업데이트가 설치되었습니다
+ota_check	Checking for updates	正在檢查更新	更新を確認中	업데이트 확인 중
+ota_download	Downloading	下載進度	ダウンロード	다운로드
+ota_install	Installing	安裝進度	インストール	설치
+ota_later	Later	稍後再說	あとで	나중에
+ota_accept	Download and install	確認下載並安裝	ダウンロードしてインストール	다운로드 및 설치
+ota_retry	Check again	重新檢查	もう一度確認	다시 확인
+ota_restart_note	Restart when ready to use the updated components.	方便時請重新開機，以載入更新後的元件。	準備ができたら再起動してください。	업데이트한 구성 요소를 사용하려면 다시 시작하세요.
+provider_title	AI provider	AI 供應商	AI プロバイダー	AI 공급자
+provider_choose	Choose an AI provider	選擇 AI 供應商	AI プロバイダーを選択	AI 공급자 선택
+provider_unset	No AI provider configured	尚未設定 AI 供應商	未設定	설정된 AI 공급자 없음
+provider_custom	Custom Responses API	自訂 Responses API	カスタム Responses API	사용자 지정 Responses API
+provider_key	API key	API 金鑰	API キー	API 키
+provider_base	HTTPS API base URL	HTTPS API 基底網址	HTTPS API ベース URL	HTTPS API 기본 URL
+provider_model	Default model	預設模型	既定のモデル	기본 모델
+provider_model_id	Model ID	模型識別碼	モデル ID	모델 ID
+provider_loading	Loading available models…	正在取得可用模型…	利用可能なモデルを取得中…	사용 가능한 모델 불러오는 중…
+provider_failed	Check the settings and connection, then try again.	請檢查設定與網路連線，再試一次。	設定と接続を確認して再試行してください。	설정과 연결을 확인한 뒤 다시 시도하세요.
+provider_auth	The provider rejected this key.	供應商拒絕此金鑰，請檢查金鑰與權限。	キーと権限を確認してください。	키와 권한을 확인하세요.
+provider_later	Set up later	稍後設定	あとで設定	나중에 설정
+provider_back	Back	上一步	戻る	뒤로
+ota_interrupted	The previous update stopped. Check for updates again.	上次更新已中斷，請重新檢查更新。	更新が中断されました。もう一度確認してください。	업데이트가 중단되었습니다. 다시 확인하세요.
+not_supported_yet	Not yet supported	尚未支援	未対応	아직 지원되지 않음
+provider_online	Online	線上	オンライン	온라인
+provider_local	Local	本地	ローカル	로컬

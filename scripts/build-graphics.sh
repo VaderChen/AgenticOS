@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
+. ./scripts/build-env.sh
 case "${1:-}" in ARM64) triple=aarch64;; X64) triple=x86_64;; *) exit 2;; esac
 out=dist/linux-$1/graphics
 gen=build/graphics-$1

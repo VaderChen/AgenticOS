@@ -26,7 +26,7 @@ enum Icon {
   IC_INFO,
   IC_TIME,
   IC_PLAN, IC_PLAY, IC_PAUSE, IC_UP, IC_DOWN, IC_BACK, IC_RELOAD, IC_BROWSER, IC_MONITOR,
-  IC_VOLUME, IC_DISPLAY, IC_CHECK
+  IC_VOLUME, IC_DISPLAY, IC_CHECK, IC_BLUETOOTH, IC_CABLE, IC_DISK
 };
 void linux_icon(enum Icon id, int x, int y, int size, uint32_t color,
                 int value);

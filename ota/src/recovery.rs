@@ -369,7 +369,7 @@ impl Recovery {
         );
         Ok(())
     }
-    pub fn apply(&mut self, pkg: Package) -> Result<()> {
+    pub fn apply(&mut self, pkg: Package, mut progress: impl FnMut(u64, u64)) -> Result<()> {
         ensure!(
             self.state
                 .pending
@@ -423,10 +423,23 @@ impl Recovery {
         self.record()?;
         let result = (|| -> Result<()> {
             self.target.rewind()?;
-            self.target.write_all(&pkg.image)?;
-            io::copy(&mut io::repeat(0).take(missing), &mut self.target)?;
+            let mut written = 0u64;
+            let total = self.profile.boot_bytes;
+            let mut image = pkg.image.as_slice().chain(io::repeat(0).take(missing));
+            let mut buffer = [0u8; 65536];
+            while written < total {
+                let n = ((total - written) as usize).min(buffer.len());
+                image.read_exact(&mut buffer[..n])?;
+                self.target.write_all(&buffer[..n])?;
+                written += n as u64;
+                if written.is_multiple_of(1024 * 1024) {
+                    progress(written, total + 1);
+                }
+            }
             self.target.sync_all()?;
-            self.check_target(&digest)
+            self.check_target(&digest)?;
+            progress(total + 1, total + 1);
+            Ok::<(), anyhow::Error>(())
         })();
         if let Err(failure) = result {
             self.rollback()
@@ -518,9 +531,6 @@ impl Recovery {
             self.rollback()?;
         }
         Ok(())
-    }
-    pub fn eligible(&self, version: u64) -> bool {
-        version > self.state.highest_seen
     }
     pub fn export(&mut self, path: &Path) -> Result<()> {
         ensure!(self.state.pending.is_none(), "更新進行中");

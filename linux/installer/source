@@ -1,0 +1,39 @@
+#!/bin/sh
+# 安裝與更新共用固定掛載點。來源磁碟一律以唯讀模式掛載。
+set -eu
+if [ "${1:-}" = --index ]; then
+    arch=$(apk --print-arch)
+    if "$0" >/dev/null 2>&1; then
+        printf '/media/agenticos-packages/repository/%s/Packages.adb\n' "$arch"
+    else
+        IFS= read -r origin < /etc/agenticos/release-url
+        printf '%sstable/repository/%s/Packages.adb\n' "$origin" "$arch"
+    fi
+    exit 0
+fi
+dir=/media/agenticos-packages
+arch=$(apk --print-arch)
+valid() { [ -r "$1/repository/$arch/Packages.adb" ]; }
+mkdir -p "$dir"
+if valid "$dir"; then exit 0; fi
+if mountpoint -q "$dir"; then exit 1; fi
+for candidate in /media/* /mnt /mnt/*; do
+    [ "$candidate" != "$dir" ] || continue
+    if valid "$candidate"; then mount -o bind "$candidate" "$dir"; mount -o remount,bind,ro "$dir"; exit 0; fi
+done
+if [ -r /etc/agenticos/package-directory ]; then
+    IFS= read -r candidate < /etc/agenticos/package-directory
+    case "$candidate" in /*) if valid "$candidate"; then mount -o bind "$candidate" "$dir"; mount -o remount,bind,ro "$dir"; exit 0; fi;; esac
+fi
+for d in $(blkid -t LABEL=AOSPACKAGES -o device 2>/dev/null) /dev/sr*; do
+    [ -b "$d" ] || continue
+    if mount -o ro,nosuid,nodev,noexec "$d" "$dir"; then
+        if valid "$dir"; then exit 0; fi
+        umount "$dir"
+    fi
+done
+if mount -t 9p -o trans=virtio,version=9p2000.L,ro,nosuid,nodev agenticos-packages "$dir" 2>/dev/null; then
+    if valid "$dir"; then exit 0; fi
+    umount "$dir"
+fi
+exit 1

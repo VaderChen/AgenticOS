@@ -2,6 +2,24 @@
 set -eu
 archive=${1:?請指定 WebView 客體套件}
 data=/var/lib/agenticos-dev
+board=/etc/tablet-board
+
+# 舊平板映像可能以 0600 建立公開的板型檔。內容比對及 chmod 都使用同一個檔案描述符。
+publish_board_model() (
+    [ -f "$board" ] && [ ! -L "$board" ] || exit 0
+    exec 3<"$board"
+    fd=/proc/self/fd/3
+    [ "$(stat -c '%d:%i' "$board")" = "$(stat -Lc '%d:%i' "$fd")" ] || exit 0
+    [ "$(stat -Lc '%u:%h:%a' "$fd")" = '0:1:600' ] || exit 0
+    [ "$(stat -Lc %s "$fd")" -le 262 ] || exit 0
+    IFS= read -r line <&3 || exit 0
+    case "$line" in BOARD=*) model=${line#BOARD=};; *) exit 0;; esac
+    export LC_ALL=C
+    case "$model" in ''|.*|*[!A-Za-z0-9_.-]*) exit 0;; esac
+    # cmp 也會檢出 shell 變數無法保留的 NUL、額外資料及換行。
+    printf 'BOARD=%s\n' "$model" | cmp -s - "$fd" || exit 0
+    chmod 644 "$fd"
+)
 mkdir -p "$data/webview-releases"
 stage=$(mktemp -d "$data/webview-releases/.new.XXXXXX")
 trap 'rm -rf "$stage"; rm -f "$stage.link"' EXIT
@@ -9,11 +27,33 @@ digest=$(sha256sum "$archive" | cut -d' ' -f1)
 release="$data/webview-releases/$digest"
 if [ ! -d "$release" ]; then
     tar -xzf "$archive" -C "$stage"
+    chown -Rh 0:0 "$stage"
+    if [ -f "$stage/BASE_SHA256SUMS" ] && [ ! -f "$stage/web.ext4" ]; then
+        base=$(readlink -f "$data/webview-vm")
+        [ "$(dirname "$base")" = "$data/webview-releases" ] && [ -d "$base" ] || exit 1
+        (cd "$base" && sha256sum -c "$stage/BASE_SHA256SUMS" >/dev/null) || {
+            echo '已安裝的 WebView 與增量套件的基底版本不符。' >&2
+            exit 1
+        }
+        # 新版本只擁有自己的啟動與校驗檔；大型唯讀資源沿用既有的 inode。
+        for entry in architecture kernel web.ext4 host; do
+            [ ! -e "$stage/$entry" ] && [ ! -L "$stage/$entry" ] || exit 1
+            cp -al "$base/$entry" "$stage/$entry"
+        done
+    elif [ -x /opt/agenticos/sparse-image ]; then
+        /opt/agenticos/sparse-image "$stage/web.ext4"
+    fi
     [ "$(cat "$stage/architecture")" = "$(uname -m)" ]
     (cd "$stage" && sha256sum -c SHA256SUMS >/dev/null)
-    chown -Rh 0:0 "$stage"
     chmod 755 "$stage"
     mv -T "$stage" "$release" || [ -d "$release" ]
+    if [ -x /opt/agenticos/compact-system-images ] && [ -x /opt/agenticos/sparse-image ]; then
+        /opt/agenticos/compact-system-images --share-only webview "$digest" || echo '稍後可重試共用客體檔案。' >&2
+    fi
+fi
+[ -d "$release" ] && [ "$(readlink -f "$release")" = "$release" ] || exit 1
+if [ -f "$release/p10-tcg/kernel" ] && [ -f "$release/p10-tcg/initramfs" ] && [ "$(uname -m)" = aarch64 ]; then
+    publish_board_model
 fi
 ln -s "$release" "$stage.link"
 mv -Tf "$stage.link" "$data/webview-vm"

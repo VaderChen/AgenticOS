@@ -15,7 +15,7 @@ mod cli;
 #[path = "tool_retrieval.rs"]
 mod retrieval;
 
-pub(crate) const DESIGN: &str = "Design a declarative AgenticOS app. Pass manifest as a JSON string. It has format=1, a lowercase ASCII id, name={en,zh-TW,ja,ko}, fields and actions (up to 12 each; use empty lists for graphical apps). A view can be {type:web,html,script} or {type:vulkan,vertices}. Link the local script with <script src=/app.js></script>. Each vertex is [x,y,z,r,g,b], XY from -1 to 1, depth/RGB from 0 to 1, in groups of three. Fields have id, kind (number/text/list), label={en,zh-TW,ja,ko}. Actions have id, label={en,zh-TW,ja,ko}, target (field id), op, and a string value. Number supports add/set/clear, text set/clear, list append/pop/clear. Use $input or a literal, and an empty string for clear/pop. Design adds the package to the library. Install it if requested.";
+pub(crate) const DESIGN: &str = "Design a declarative AgenticOS app. Pass manifest as a JSON string. It has format=1, a positive integer revision (default 1, increase it when updating an app), a lowercase ASCII id, name={en,zh-TW,ja,ko}, fields and actions (up to 12 each; use empty lists for graphical apps). A view can be {type:web,html,script} or {type:vulkan,vertices}. Link the local script with <script src=/app.js></script>. Web views inherit AgenticOS controls. Group related settings or content in an article with class aos-card and a localized heading. For additional information, place details as the last child with a localized summary (Details or 詳細內容) as its first child. For navigation, use a descriptive link in the card footer. Use the aos-primary class for the main button and a labelled progress element without a value while searching or loading. Use the system --aos-accent and --aos-selection colors for custom states. Each vertex is [x,y,z,r,g,b], XY from -1 to 1, depth/RGB from 0 to 1, in groups of three. Fields have id, kind (number/text/list), label={en,zh-TW,ja,ko}. Actions have id, label={en,zh-TW,ja,ko}, target (field id), op, and a string value. Number supports add/set/clear, text set/clear, list append/pop/clear. Use $input or a literal, and an empty string for clear/pop. Design adds the package to the library. Install it if requested.";
 #[derive(Clone)]
 pub struct Tool {
     name: String,
@@ -150,7 +150,7 @@ fn desktop_action(
             json!({"language": d.language})
         }
         "list_apps" => Value::Array(d.apps.iter().map(|(id, app)| {
-            json!({"id": id, "name": apps::localized(&app.manifest.name, &d.language), "installed": app.installed})
+            json!({"id": id, "name": apps::localized(&app.manifest.name, &d.language), "revision": app.manifest.revision, "installed": app.installed})
         }).collect()),
         "build_native_app" => crate::native_apps::build(d,&args["id"],&args["language"],&args["name_en"],&args["name_zh"],&args["source"])? ,
         "design_app" => {
@@ -194,6 +194,15 @@ impl<'a> Agent<'a> {
         kernel: &[Tool],
     ) -> Self {
         let mut tools = BTreeMap::new();
+        if cfg!(target_os = "linux") && device["kernel"].as_str() == Some("Linux") {
+            let hardware = Tool::new(
+                "desktop",
+                "list_hardware",
+                "List devices visible to this Linux system, including bus, hardware and firmware revisions, bound driver and its version when available. filter is a case-insensitive substring (empty for all). Page 1 refreshes the list. Follow next_page with the same filter to browse that snapshot.",
+                &["filter", "page"],
+            );
+            tools.insert(hardware.name.clone(), hardware);
+        }
         if crate::native_apps::available() {
             let build = Tool::new(
                 "desktop",
@@ -250,7 +259,7 @@ impl<'a> Agent<'a> {
             json!({"type": "namespace", "name": name, "description": description, "tools": tools})
         }).collect()
     }
-    fn execute(&mut self, call: &Call) -> Result<Value> {
+    fn execute(&mut self, call: &Call, hardware: &mut crate::hardware::Pages) -> Result<Value> {
         if call.call_id.is_empty() {
             return Err(fault("interrupted"));
         }
@@ -300,6 +309,8 @@ impl<'a> Agent<'a> {
                         }
                     }
                     Some(t) if t.namespace == "cli" => cli::run(&t.name, &args, self.temporary),
+                    Some(t) if t.namespace == "desktop" && t.name == "list_hardware" =>
+                        hardware.query(&args["filter"], &args["page"], crate::hardware::collect),
                     Some(_) => desktop_action(&call.name, &args, d, self.device),
                 };
                 let result = answer
@@ -342,6 +353,7 @@ impl<'a> Agent<'a> {
                     .map(|t| t.name.clone()),
             );
         }
+        let mut hardware = crate::hardware::Pages::default();
         for _ in 0..6 {
             let schemas = self.schemas();
             let until = self.temporary;
@@ -381,7 +393,7 @@ impl<'a> Agent<'a> {
             }
             for call in calls {
                 check()?;
-                history.push(self.execute(&call)?);
+                history.push(self.execute(&call, &mut hardware)?);
             }
         }
         Err(fault("turn_limit"))

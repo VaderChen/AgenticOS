@@ -1,5 +1,6 @@
 /* 記憶體區塊裝置可在任一寫入／flush 注入失敗，再以持久化副本冷掛載。 */
 #include "../kernel/system.h"
+#undef NDEBUG
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -54,6 +55,7 @@ int main(void) {
     }
     /* 損壞最新資料後，選回同一項目的前一份有效索引與內容。 */
     bytes[20][0] ^= 1;
+    assert(!strcmp(run("crc32", "/工作/筆記", ""), "disk_io_error"));
     fs_mount(&disk);
     assert(!run("cat", "/工作/筆記", "") && !strcmp(out, "第一版"));
     char path[64];
@@ -64,5 +66,10 @@ int main(void) {
     assert(!strcmp(run("write", "/overflow", "x"), "no_free_entries"));
     assert(!run("rm", "/file2", ""));
     assert(!run("write", "/reused", "x"));
+    assert(!run("write", "/reused", "123456789"));
+    assert(!run("crc32", "/reused", "") && !strcmp(out, "cbf43926"));
+    assert(!run("write", "/reused", ""));
+    assert(!run("crc32", "/reused", "") && !strcmp(out, "00000000"));
+    assert(!strcmp(run("crc32", "/", ""), "not_file"));
     puts("通過雙份索引、故障注入、中文路徑、目錄保護與滿碟回收。");
 }

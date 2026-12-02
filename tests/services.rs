@@ -30,6 +30,74 @@ use tiny_http::{Response, Server};
 use url::{Url, form_urlencoded};
 
 #[test]
+fn aosapp_revision_lifecycle() -> Result<()> {
+    let dir = tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    store.seed(Path::new("."))?;
+    let id = "studio.counter";
+    let previous = store.desktop.apps[id].manifest.clone();
+    assert_eq!(previous.revision, 1);
+    let mut next = previous.clone();
+    next.revision = 2;
+    store.update(|d| {
+        d.install(id, true)?;
+        d.apps.get_mut(id).unwrap().invoke("up", "")?;
+        d.design(next.clone())?;
+        d.design(next.clone())?;
+        Ok(())
+    })?;
+    store.seed(Path::new("."))?;
+    assert!(store.update(|d| d.design(previous)).is_err());
+    let mut conflict = next.clone();
+    conflict.name.insert("en".into(), "Other".into());
+    assert!(store.update(|d| d.design(conflict)).is_err());
+    let mut incompatible = next;
+    incompatible.revision = 3;
+    incompatible.fields[0].kind = "list".into();
+    assert!(store.update(|d| d.design(incompatible)).is_err());
+    store.update(|d| d.install(id, false))?;
+    drop(store);
+    let mut store = Store::open(dir.path())?;
+    assert!(!store.desktop.apps[id].installed);
+    store.update(|d| d.install(id, true))?;
+    assert_eq!(store.desktop.apps[id].values["count"].number, 1);
+    assert_eq!(store.desktop.apps[id].manifest.revision, 2);
+    Ok(())
+}
+
+#[test]
+fn bundled_web_style_upgrade_preserves_installed_apps() -> Result<()> {
+    let tmp = tempdir()?;
+    let mut store = Store::open(tmp.path())?;
+    let mut old = apps::parse(include_str!("../apps/calculator.aosapp"))?;
+    let Some(apps::AppView::Web { html, .. }) = old.view.as_mut() else {
+        unreachable!()
+    };
+    let start = html.find("<style>").unwrap() + "<style>".len();
+    let end = html.find("</style>").unwrap();
+    html.replace_range(start..end, r##"
+*{box-sizing:border-box}body{margin:0;background:#f7f8fa;color:#172330;font:600 18px system-ui,sans-serif}main{max-width:510px;margin:0 auto;padding:12px}output{display:block;padding:8px 12px;text-align:right;font-size:38px;font-variant-numeric:tabular-nums;overflow:hidden}section{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}button{font:inherit;min-height:44px;border:1px solid #d4d9e0;background:white;color:inherit;border-radius:9px}button:focus-visible{outline:3px solid #1566b7}button:active{background:#c8dbf3}button:last-child{background:#1659ad;color:white}button[data-key="0"]{grid-column:span 2}"##);
+    let id = old.id.clone();
+    store.update(|d| {
+        d.design(old)?;
+        d.install(&id, true)
+    })?;
+    store.seed(Path::new("."))?;
+    let package = &store.desktop.apps[&id];
+    assert!(package.installed);
+    assert!(package.manifest == apps::parse(include_str!("../apps/calculator.aosapp"))?);
+    store.update(|d| {
+        let package = d.apps.get_mut(&id).unwrap();
+        if let Some(apps::AppView::Web { script, .. }) = &mut package.manifest.view {
+            script.push_str("/* 自訂 */");
+        }
+        Ok(())
+    })?;
+    assert!(store.seed(Path::new(".")).is_err());
+    Ok(())
+}
+
+#[test]
 fn previous_workspace_round_trip() -> Result<()> {
     let tmp = tempdir()?;
     let dir = tmp.path();
@@ -113,11 +181,24 @@ fn boot_previous_data_volume() -> Result<()> {
         let (_guest, socket) = Guest::start(&root, arch, dir.path(), true)?;
         let mut wire = Wire::new(socket)?;
         let deadline = Instant::now() + Duration::from_secs(40);
-        while wire.next_frame(Some(deadline))?.0 != b't' {}
+        loop {
+            let frame = wire.next_frame(Some(deadline))?;
+            if frame.0 == b't' {
+                agenticos::agent::kernel_tools(&frame.1)?;
+                assert!(
+                    frame
+                        .1
+                        .lines()
+                        .any(|line| line.starts_with("crc32\tpath\t"))
+                );
+                break;
+            }
+        }
         assert_eq!(
             wire.kernel_call("cat", "/prior/note", "")?,
             "移轉前的磁碟內容"
         );
+        assert_eq!(wire.kernel_call("crc32", "/prior/note", "")?, "523fad73");
     }
     Ok(())
 }

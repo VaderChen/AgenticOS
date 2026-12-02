@@ -116,6 +116,20 @@ static void invoke(int i) {
     append(cmd, sizeof cmd, input);
     send_frame('W', cmd);
 }
+#ifdef AGENTICOS_LINUX
+#include "../linux/surface.h"
+#include "../linux/controls.h"
+#endif
+static void app_status(int x, int y, int right, const char *status) {
+#ifdef AGENTICOS_LINUX
+    if (desktop_waiting("FILWZY")) {
+        linux_activity(x, y - 3, ACCENT);
+        x += 27;
+        status = tr(T_monitor_loading);
+    }
+#endif
+    label(x, y, status, DIM, 1, right);
+}
 void app_draw(int w, int h, const char *status, const char *candidates) {
     int x = SIDE + 26, end = w - 24;
     if (!running) {
@@ -124,7 +138,12 @@ void app_draw(int w, int h, const char *status, const char *candidates) {
         label(x, 132, tr(T_app_hint), DIM, 1, end);
         for (int i = 0; i < n_packages; i++) {
             int y = 173 + i * 60;
+#ifdef AGENTICOS_LINUX
+            if (i == selected) control_row(x, y, end - x, 50, true);
+            else control_card(x, y, end - x, 50);
+#else
             rect(x, y, end - x, 50, i == selected ? TINT : PAPER);
+#endif
             label(x + 12, y + 5, packages[i].title, INK, 1, end - 200);
             label(x + 12, y + 26, packages[i].id, DIM, 1, end - 200);
             if (packages[i].installed)
@@ -138,7 +157,7 @@ void app_draw(int w, int h, const char *status, const char *candidates) {
         append(index, sizeof index, " / ");
         append_number(index, sizeof index, pages);
         label(x + 199, h - 49, index, DIM, 1, end);
-        label(x, h - 83, status, DIM, 1, end);
+        app_status(x, h - 83, end, status);
         return;
     }
     label(x, 82, title, INK, 2, end - 125);
@@ -149,13 +168,16 @@ void app_draw(int w, int h, const char *status, const char *candidates) {
     max_offset = total > (bottom - top) ? total - (bottom - top) : 0;
     if (offset > max_offset)
         offset = max_offset;
+#ifdef AGENTICOS_LINUX
+    if (n_fields && bottom > top) control_card(x - 8, top - 7, end - x + 16, bottom - top + 12);
+#endif
     int y = top - offset;
     for (int i = 0; i < n_fields; i++) {
         if (y >= top && y + 16 < bottom)
             label(x, y, fields[i].label, ACCENT, 1, end);
         y = wrap(x, y + 22, end, fields[i].value, top, bottom, INK) + 12;
     }
-    label(x, bottom + 9, status, DIM, 1, end);
+    app_status(x, bottom + 9, end, status);
     rect(x, h - 150, end - x, 70, LINE);
     rect(x + 1, h - 149, end - x - 2, 68, PAPER);
     if (input[0]) {

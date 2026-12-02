@@ -2,8 +2,11 @@
 #include "../kernel/boot-splash.h"
 #include "../kernel/system.h"
 #include "font.h"
+#include "display-size.h"
 #include "coverage.h"
 #include "audio-control.h"
+#include "activity.h"
+#include "browser/client.h"
 #include <glob.h>
 #include "graphics/client.h"
 #include "graphics/damage.h"
@@ -12,6 +15,7 @@
 #include "webview/client.h"
 #include "terminal.h"
 #include <errno.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <ifaddrs.h>
 #include <arpa/inet.h>
@@ -26,7 +30,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/inotify.h>
 #include <sys/mman.h>
+#include <sys/random.h>
+#include <sys/stat.h>
 #include <sys/stat.h>
 #include <sys/sysinfo.h>
 #include <sys/utsname.h>
@@ -39,12 +46,21 @@ static uint8_t *panel;
 static Display screen;
 static int fb, angle, volume;
 static unsigned panel_w, panel_h, *map_x, *map_y;
-static struct {
+struct DesktopInput {
   int fd, slot, x, y, dx, dy;
+  char path[64];
+  dev_t device;
+  ino_t inode;
   struct input_absinfo ax, ay;
-  bool down, absolute, multitouch, updated, valid_x, valid_y;
-} inputs[32];
+  bool down, absolute, multitouch, show_cursor, updated, valid_x, valid_y, power_key;
+  bool readable, keys[128];
+};
+static struct DesktopInput inputs[32];
 static unsigned input_count;
+static int input_watch = -1;
+static bool watch_readable, wire_readable = true;
+static uint64_t retry_inputs;
+static void update_inputs(void);
 static bool screen_awake=true,force_present,has_power_key,power_held;
 static uint8_t received[16384], outgoing[20000];
 static size_t available, pos, pending;
@@ -69,14 +85,11 @@ uint64_t linux_retention_ms(void) {
 }
 uint32_t linux_orb_seed(uint32_t fallback) {
   uint32_t seed;
-  int fd=open("/dev/urandom",O_RDONLY|O_NONBLOCK|O_CLOEXEC);
-  if(fd<0)return fallback;
-  ssize_t n=read(fd,&seed,sizeof seed);
-  close(fd);
-  return n==(ssize_t)sizeof seed?seed:fallback;
+  /* 僅供光球配色。冷開機時亂數池仍在初始化，也要能立即顯示桌面。 */
+  return getrandom(&seed, sizeof seed, GRND_NONBLOCK) == (ssize_t)sizeof seed ? seed : fallback;
 }
 bool linux_orb_available(void) {
-  return var.bits_per_pixel==32 && graphics_device()!=NULL;
+  return graphics_device()!=NULL;
 }
 static void trace(const char *s) {
   if (!strncmp(s, "input:", 6))
@@ -108,10 +121,12 @@ static void put(uint8_t b) {
 }
 static int get(void) {
   if (pos == available) {
+    if (!wire_readable) return -1;
     ssize_t n = read(STDIN_FILENO, received, sizeof received);
     if (!n)
       exit(0);
     if (n < 0) {
+      if (errno == EAGAIN) wire_readable = false;
       if (errno == EAGAIN || errno == EINTR)
         return -1;
       die("agent socket");
@@ -123,11 +138,25 @@ static int get(void) {
 }
 static void idle(void) {
   sync_wire();
-  struct pollfd waiters[35] = {{STDIN_FILENO, POLLIN, 0}, {webview_descriptor(), POLLIN, 0}, {terminal_fd(), POLLIN, 0}};
+  /* 傳輸工作每輪有讀取上限。已進入使用者空間的後續資料不會再次觸發 POLLIN。 */
+  struct pollfd waiters[5 + sizeof inputs / sizeof inputs[0]] = {
+      {STDIN_FILENO, POLLIN, 0}, {screen_awake ? webview_descriptor() : -1, POLLIN, 0},
+      {screen_awake ? terminal_fd() : -1, POLLIN, 0}, {input_watch, POLLIN, 0},
+      {screen_awake ? browser_update_fd() : -1, POLLIN, 0}};
   for (unsigned i = 0; i < input_count; i++)
-    waiters[i + 3] = (struct pollfd){inputs[i].fd, POLLIN, 0};
+    waiters[i + 5] = (struct pollfd){inputs[i].fd, POLLIN, 0};
   uint64_t current=now();
-  poll(waiters, input_count + 3, (int)boot_splash_wait(current, desktop_animation_wait(current, 80)));
+  /* 熄屏時只等會被處理的事件，保留輸入裝置重新偵測與臨時對話到期的時限。 */
+  unsigned wait_ms = screen_awake ? 80 : 30000;
+  if (input_watch < 0 && retry_inputs <= current + wait_ms)
+    wait_ms = retry_inputs > current ? (unsigned)(retry_inputs - current) : 0;
+  int timeout = pos < available ? 0 : (int)boot_splash_wait(current, desktop_animation_wait(current, wait_ms));
+  int ready = poll(waiters, input_count + 5, timeout);
+  /* 只讀核心回報有事件的描述符。中斷時保守重查，並讓排程器處理到期工作。 */
+  wire_readable = ready < 0 || waiters[0].revents;
+  watch_readable = ready < 0 || waiters[3].revents;
+  for (unsigned i = 0; i < input_count; i++)
+    inputs[i].readable = ready < 0 || waiters[i+5].revents;
 }
 static unsigned axis(int v, struct input_absinfo a, unsigned size) {
   if (v <= a.minimum)
@@ -159,11 +188,15 @@ static void touch(unsigned i) {
     sy = y;
   }
   linux_pointer((int)((uint64_t)sx * screen.width / panel_w),
-                (int)((uint64_t)sy * screen.height / panel_h), inputs[i].down);
+                (int)((uint64_t)sy * screen.height / panel_h), inputs[i].down,
+                inputs[i].show_cursor);
 }
 static void poll_inputs(void) {
+  update_inputs();
   struct input_event batch[32];
   for (unsigned i = 0; i < input_count; i++) {
+    if (!inputs[i].readable) continue;
+    inputs[i].readable = false;
     ssize_t bytes;
     while ((bytes = read(inputs[i].fd, batch, sizeof batch)) > 0)
       for (unsigned j = 0; j < (size_t)bytes / sizeof *batch; j++) {
@@ -209,8 +242,10 @@ static void poll_inputs(void) {
           if (e.code == BTN_TOUCH || e.code == BTN_LEFT) {
             inputs[i].down = e.value != 0;
             inputs[i].updated = true;
-          } else if (e.code < 128)
+          } else if (e.code < 128) {
+            inputs[i].keys[e.code] = e.value != 0;
             on_key(e.code, e.value != 0);
+          }
         } else if (e.type == EV_REL) {
           if (e.code == REL_X)
             inputs[i].dx += e.value;
@@ -230,32 +265,109 @@ static void poll_inputs(void) {
       }
   }
 }
+static bool input_bit(const unsigned long *bits, unsigned code) {
+  unsigned width = sizeof(*bits) * 8;
+  return (bits[code / width] & (1ul << (code % width))) != 0;
+}
 static void enumerate_inputs(void) {
-  for (unsigned n = 0; n < 32; n++) {
+  /* 即使新裝置沿用剛拔除的 event 編號，也要重新開啟它。 */
+  for (unsigned i = 0; i < input_count;) {
+    struct stat st;
+    if (!stat(inputs[i].path, &st) && inputs[i].inode == st.st_ino && inputs[i].device == st.st_rdev) {
+      ++i;
+      continue;
+    }
+    for (unsigned key = 0; key < 128; ++key) {
+      if (!inputs[i].keys[key]) continue;
+      bool held = false;
+      for (unsigned j = 0; j < input_count; ++j)
+        if (i != j && inputs[j].keys[key]) held = true;
+      if (!held) on_key(key, false);
+    }
+    if (inputs[i].down) desktop_release_pointer();
+    if (inputs[i].power_key) power_held = false;
+    close(inputs[i].fd);
+    inputs[i] = inputs[--input_count];
+  }
+  DIR *dir = opendir("/dev/input");
+  if (!dir) return;
+  struct dirent *entry;
+  while (input_count < sizeof inputs / sizeof inputs[0] && (entry = readdir(dir))) {
     char path[64], name[96] = {0};
-    snprintf(path, sizeof path, "/dev/input/event%u", n);
+    if (strncmp(entry->d_name, "event", 5) || !entry->d_name[5] ||
+        strspn(entry->d_name + 5, "0123456789") != strlen(entry->d_name + 5)) continue;
+    if (snprintf(path, sizeof path, "/dev/input/%s", entry->d_name) >= (int)sizeof path) continue;
+    bool known = false;
+    for (unsigned i = 0; i < input_count; ++i)
+      if (!strcmp(inputs[i].path, path)) known = true;
+    if (known) continue;
     int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0)
       continue;
+    struct stat st;
+    int version;
+    if (fstat(fd, &st) || ioctl(fd, EVIOCGVERSION, &version) < 0) { close(fd); continue; }
     unsigned long keys[(KEY_MAX+8*sizeof(long))/(8*sizeof(long))]={0};
-    if(ioctl(fd,EVIOCGBIT(EV_KEY,sizeof keys),keys)>=0 &&
-       (keys[KEY_POWER/(8*sizeof(long))]&(1ul<<(KEY_POWER%(8*sizeof(long))))))has_power_key=true;
     unsigned i = input_count++;
-    inputs[i].fd = fd;
-    bool mt = ioctl(fd, EVIOCGABS(ABS_MT_POSITION_X), &inputs[i].ax) == 0 &&
-              ioctl(fd, EVIOCGABS(ABS_MT_POSITION_Y), &inputs[i].ay) == 0;
+    inputs[i] = (struct DesktopInput){.fd=fd,.device=st.st_rdev,.inode=st.st_ino,.readable=true};
+    strcpy(inputs[i].path, path);
+    ioctl(fd, EVIOCGBIT(EV_KEY,sizeof keys), keys);
+    inputs[i].power_key = input_bit(keys, KEY_POWER);
+    unsigned long axes[(ABS_MAX+8*sizeof(long))/(8*sizeof(long))]={0};
+    ioctl(fd, EVIOCGBIT(EV_ABS,sizeof axes), axes);
+    bool mt = input_bit(axes, ABS_MT_POSITION_X) && input_bit(axes, ABS_MT_POSITION_Y);
     inputs[i].multitouch = mt;
-    inputs[i].absolute =
-        mt || (ioctl(fd, EVIOCGABS(ABS_X), &inputs[i].ax) == 0 &&
-               ioctl(fd, EVIOCGABS(ABS_Y), &inputs[i].ay) == 0);
+    unsigned ax = mt ? ABS_MT_POSITION_X : ABS_X, ay = mt ? ABS_MT_POSITION_Y : ABS_Y;
+    inputs[i].absolute = input_bit(axes, ax) && input_bit(axes, ay) &&
+        ioctl(fd, EVIOCGABS(ax), &inputs[i].ax) == 0 && ioctl(fd, EVIOCGABS(ay), &inputs[i].ay) == 0;
     if (inputs[i].absolute && inputs[i].ax.maximum > inputs[i].ax.minimum &&
         inputs[i].ay.maximum > inputs[i].ay.minimum) {
+      inputs[i].show_cursor = !mt && input_bit(keys, BTN_LEFT) && !input_bit(keys, BTN_TOUCH);
+      if (!mt) {
+        inputs[i].x = inputs[i].ax.value;
+        inputs[i].y = inputs[i].ay.value;
+        inputs[i].valid_x = inputs[i].valid_y = true;
+      }
       ioctl(fd, EVIOCGNAME(sizeof name), name);
       fprintf(stderr, "指標 %s %d..%d × %d..%d\n", name, inputs[i].ax.minimum,
               inputs[i].ax.maximum, inputs[i].ay.minimum, inputs[i].ay.maximum);
     } else
       inputs[i].absolute = false;
   }
+  closedir(dir);
+  has_power_key = false;
+  for (unsigned i = 0; i < input_count; ++i)
+    if (inputs[i].power_key) has_power_key = true;
+}
+static void update_inputs(void) {
+  if (input_watch < 0) {
+    uint64_t current = now();
+    if (current < retry_inputs) return;
+    retry_inputs = current + 2000;
+    input_watch = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (input_watch >= 0 && inotify_add_watch(input_watch, "/dev/input", IN_CREATE | IN_DELETE |
+        IN_MOVED_FROM | IN_MOVED_TO | IN_ATTRIB | IN_DELETE_SELF | IN_MOVE_SELF) < 0) {
+      close(input_watch);
+      input_watch = -1;
+    }
+    enumerate_inputs();
+    return;
+  }
+  if (!watch_readable) return;
+  watch_readable = false;
+  _Alignas(struct inotify_event) char events[4096];
+  bool changed = false, lost = false;
+  ssize_t len;
+  while ((len = read(input_watch, events, sizeof events)) > 0) {
+    changed = true;
+    for (size_t pos = 0; pos < (size_t)len;) {
+      const struct inotify_event *event = (const void *)(events + pos);
+      lost |= (event->mask & (IN_IGNORED | IN_MOVE_SELF | IN_DELETE_SELF)) != 0;
+      pos += sizeof *event + event->len;
+    }
+  }
+  if (lost) { close(input_watch); input_watch = -1; retry_inputs = 0; }
+  if (changed) enumerate_inputs();
 }
 static void cpu(char *out, unsigned cap) {
   struct utsname u;
@@ -536,6 +648,15 @@ bool linux_set_screen(bool awake) {
   for(unsigned i=0;i<input_count;i++){
     inputs[i].down=inputs[i].updated=inputs[i].valid_x=inputs[i].valid_y=false;
     inputs[i].dx=inputs[i].dy=0;
+    if (awake && inputs[i].show_cursor) {
+      struct input_absinfo x, y;
+      if (!ioctl(inputs[i].fd, EVIOCGABS(ABS_X), &x) &&
+          !ioctl(inputs[i].fd, EVIOCGABS(ABS_Y), &y)) {
+        inputs[i].x = x.value;
+        inputs[i].y = y.value;
+        inputs[i].valid_x = inputs[i].valid_y = true;
+      }
+    }
   }
   return true;
 }
@@ -568,9 +689,38 @@ static void *animate_during_setup(void *unused) {
     poll(NULL, 0, (int)boot_splash_wait(now(), 50));
   return NULL;
 }
+static struct DamageHistory previous;
+struct ActivityScale { unsigned x, y, bytes; };
+static void present_activity_pixel(unsigned x, unsigned y, void *data) {
+  const struct ActivityScale *scale = data;
+  y += LINUX_STATUS_HEIGHT;
+  size_t offset = (size_t)y * screen.stride + x;
+  uint32_t rgb = linux_display_pixel(x, y);
+  uint32_t native = channel(rgb >> 16, var.red) | channel((rgb >> 8) & 255, var.green)
+                    | channel(rgb & 255, var.blue) | channel(255, var.transp);
+  previous.screen[(size_t)y * screen.width + x] = screen.pixels[offset];
+  for (unsigned j = 0; j < scale->y; ++j) for (unsigned i = 0; i < scale->x; ++i) {
+    unsigned u = x*scale->x+i, v = y*scale->y+j, px=u, py=v;
+    if (angle == 90) { px=var.xres-1-v; py=u; }
+    else if (angle == 180) { px=var.xres-1-u; py=var.yres-1-v; }
+    else if (angle == 270) { px=v; py=var.yres-1-u; }
+    uint8_t *dest = panel + (size_t)(var.yoffset+py)*fix.line_length + (var.xoffset+px)*scale->bytes;
+    memcpy(dest, &native, scale->bytes);
+  }
+}
+bool linux_surface_activity_frame(void) {
+  unsigned bytes = var.bits_per_pixel / 8;
+  if (force_present || !previous.screen || previous.width != screen.width ||
+      previous.height != screen.height || panel_w % screen.width || panel_h % screen.height ||
+      !bytes || bytes > 4) return false;
+  struct ActivityScale scale = {panel_w/screen.width, panel_h/screen.height, bytes};
+  wait_for_panel();
+  activity_visit_pixels(present_activity_pixel, &scale);
+  commit_panel(true);
+  return true;
+}
 void linux_surface_frame(bool animation_only) {
   static bool first = true;
-  static struct DamageHistory previous;
   static struct OrbMask mask;
   static bool mask_ready;
   uint64_t started = now();
@@ -603,8 +753,8 @@ void linux_surface_frame(bool animation_only) {
   if(compact && !mask_ready)mask_ready=graphics_orb_mask(&mask,&frame,screen.pixels,map_x,map_y);
   compact=compact && mask_ready;
   uint64_t submit_ms = profile_frames ? now() : 0;
-  const uint32_t *pixels =
-      size == 4 ? graphics_frame(&frame, screen.pixels, layer,compact) : NULL;
+  const uint32_t *pixels = graphics_device()
+      ? graphics_frame(&frame, screen.pixels, layer, compact) : NULL;
   uint64_t blit_ms = profile_frames ? now() : 0;
   if(!pixels && frame.orb.span)desktop_invalidate();
   wait_for_panel();
@@ -615,7 +765,11 @@ void linux_surface_frame(bool animation_only) {
     uint8_t *line = panel + (size_t)(var.yoffset + y) * fix.line_length +
                     var.xoffset * size;
     if (pixels) {
-      memcpy(line + area.x*size, pixels + (size_t)(y-area.y)*area.w, area.w*sizeof *pixels);
+      uint8_t *dest = line + area.x*size;
+      const uint32_t *row = pixels + (size_t)(y-area.y)*area.w;
+      if (size == 4) memcpy(dest, row, area.w * sizeof *row);
+      else for (unsigned x = 0; x < area.w; x++)
+        memcpy(dest + x*size, row+x, size);
       continue;
     }
     for (unsigned x = area.x; x < area.x+area.w; x++) {
@@ -681,13 +835,8 @@ int main(int argc, char **argv) {
     angle = 0;
   panel_w = angle % 180 ? var.yres : var.xres;
   panel_h = angle % 180 ? var.xres : var.yres;
-  unsigned scale = panel_w >= 1600 && panel_h >= 1200 ? 2 : 1;
-  screen.width = panel_w / scale;
-  screen.height = panel_h / scale;
-  if (screen.width > 1024)
-    screen.width = 1024;
-  if (screen.height > 768)
-    screen.height = 768;
+  desktop_extent(panel_w, panel_h, access("/etc/tablet-board", F_OK) == 0,
+                 &screen.width, &screen.height);
   if (screen.width < 800 || screen.height < 600)
     return 1;
   screen.stride = screen.width;
@@ -716,10 +865,13 @@ int main(int argc, char **argv) {
   pthread_t player;
   atomic_store(&preparing, true);
   bool started_player = pthread_create(&player, NULL, animate_during_setup, NULL) == 0;
-  graphics_start(screen.width, screen.height, var.xres, var.yres);
+  if ((var.bits_per_pixel == 16 || var.bits_per_pixel == 24 || var.bits_per_pixel == 32) &&
+      var.red.length <= 8 && var.green.length <= 8 && var.blue.length <= 8 && var.transp.length <= 8 &&
+      !var.red.msb_right && !var.green.msb_right && !var.blue.msb_right && !var.transp.msb_right)
+    graphics_start(screen.width, screen.height, var.xres, var.yres);
   fprintf(stderr, "系統 TrueType 字型 %d 套\n",
           linux_font_load("/usr/share/fonts/agenticos"));
-  enumerate_inputs();
+  update_inputs();
   if (fcntl(STDIN_FILENO, F_SETFL, fcntl(STDIN_FILENO, F_GETFL) | O_NONBLOCK) <
       0)
     die("socket");

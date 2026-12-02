@@ -78,6 +78,10 @@ static void box(Pen p,int x,int y,int w,int h) {
 }
 static void raster(Pen p, enum Icon id, int val) {
   switch (id) {
+  case IC_BLUETOOTH:
+    PATH(6,6,17,17,11,22,11,2,17,7,6,18);
+    if (val < 0) PATH(2,3,22,22);
+    break;
   case IC_MONITOR:
     box(p,2,4,20,15); PATH(4,12,8,12,10,7,13,16,15,11,20,11); PATH(8,22,16,22); break;
   case IC_PLAN:
@@ -138,6 +142,16 @@ static void raster(Pen p, enum Icon id, int val) {
     PATH(7, 16, 7, 13);
     PATH(12, 16, 12, 9);
     PATH(17, 16, 17, 5);
+    break;
+  case IC_DISK:
+    PATH(3,14,6,5,18,5,21,14,21,19,3,19,3,14,21,14);
+    PATH(15,17,18,17);
+    break;
+  case IC_CABLE:
+    PATH(6,3,18,3,18,13,15,16,9,16,6,13,6,3);
+    PATH(9,4,9,8); PATH(12,4,12,8); PATH(15,4,15,8);
+    PATH(12,16,12,21,16,21);
+    if (val < 0) PATH(2,3,21,22);
     break;
   case IC_WIFI:
     if (val >= 3 || val <= 0) {

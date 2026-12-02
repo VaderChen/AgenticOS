@@ -1,0 +1,40 @@
+# 附加至增量發行的 early init。原系統碟與現有的資源檔始終唯讀。
+bind_file() {
+    $bb mount -o bind "$1" "$2"
+    $bb mount -o remount,bind,ro "$1" "$2"
+}
+bind_file /payload/engine /newroot/usr/local/bin/agenticos-webview
+bind_file /payload/guest-init /newroot/sbin/agenticos-web-init
+if [ -s /payload/stock.foz ]; then
+    profile=$($bb cat /payload/profile)
+    stage=/newroot/mnt
+    origin=/newroot/usr/share/agenticos
+    $bb mount -t tmpfs -o nosuid,nodev,noexec,mode=755 tmpfs "$stage"
+    # 複製目錄索引，原始內容以同一個唯讀 inode 對應。亦保留其他 CPU 的資源。
+    mirror_entries() {
+        for entry in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+            name=${entry##*/}
+            [ "$name" != "$3" ] || continue
+            if [ -L "$entry" ]; then
+                $bb cp -P "$entry" "$2/$name"
+            elif [ -d "$entry" ]; then
+                $bb mkdir "$2/$name"
+                $bb mount -o bind "$entry" "$2/$name"
+            elif [ -f "$entry" ]; then
+                $bb touch "$2/$name"
+                bind_file "$entry" "$2/$name"
+            fi
+        done
+    }
+    mirror_entries "$origin" "$stage" webview-shaders
+    $bb mkdir "$stage/webview-shaders"
+    mirror_entries "$origin/webview-shaders" "$stage/webview-shaders" "$profile"
+    dest=$stage/webview-shaders/$profile
+    $bb mkdir "$dest"
+    for name in stock.foz stock_idx.foz; do
+        $bb touch "$dest/$name"
+        bind_file "/payload/$name" "$dest/$name"
+    done
+    $bb mount -o remount,ro "$stage"
+    $bb mount --move "$stage" "$origin"
+fi

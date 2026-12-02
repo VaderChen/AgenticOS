@@ -1,8 +1,9 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
+. ./scripts/build-env.sh
 case "${1:-}" in ARM64) platform=arm64;; X64) platform=amd64;; *) exit 2;; esac
-stage=$(mktemp -d)
+stage=$(mktemp -d "${TMPDIR:-/tmp}/agenticos-network.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 docker build --platform "linux/$platform" --output "type=local,dest=$stage" -f linux/network/Containerfile linux/network
 mkdir -p dist

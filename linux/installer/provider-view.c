@@ -1,0 +1,463 @@
+#define _POSIX_C_SOURCE 200809L
+#include "provider-view.h"
+#include "../controls.h"
+#include "../surface.h"
+#include "strings.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+enum Page { CHOOSE, CREDENTIALS, MODEL, UNAVAILABLE };
+enum ProviderKind { OPENAI, CLAUDE, CUSTOM, LOCAL_LLM, KIND_COUNT };
+enum Field { NO_FIELD, BASE, SECRET, MANUAL };
+enum Operation { IDLE, STATUS, LIST, SAVE };
+enum { ROWS = 4, TOP = 68, PITCH = 38 };
+static enum Page page;
+static enum Field field;
+static enum Operation op;
+static const char *const kinds[KIND_COUNT] = {"openai", "claude", "custom",
+                                              NULL};
+static int choice_focus = -1;
+static char base[2048], key[4097], model[256], current[512], line[768];
+static size_t used, count, capacity, offset;
+static char **models;
+static pid_t worker;
+static int channel = -1, kind = -1;
+static bool live, manual, invalid_line;
+static unsigned error;
+static void wipe(void *ptr, size_t n) {
+  volatile unsigned char *p = ptr;
+  while (n--)
+    *p++ = 0;
+}
+static void clear_models(void) {
+  for (size_t i = 0; i < count; i++)
+    free(models[i]);
+  free(models);
+  models = NULL;
+  count = capacity = offset = 0;
+  model[0] = 0;
+  manual = false;
+}
+static void stop_worker(void) {
+  if (channel >= 0) {
+    close(channel);
+    channel = -1;
+  }
+  if (worker > 0) {
+    kill(worker, SIGKILL);
+    while (waitpid(worker, NULL, 0) < 0 && errno == EINTR) {
+    }
+    worker = 0;
+  }
+  op = IDLE;
+  used = 0;
+  invalid_line = false;
+}
+void provider_close(void) {
+  stop_worker();
+  wipe(key, sizeof key);
+  clear_models();
+  base[0] = current[0] = 0;
+  kind = choice_focus = -1;
+  field = NO_FIELD;
+  page = CHOOSE;
+  error = 0;
+}
+static bool transmit(int fd, const char *s) {
+  size_t n = strlen(s);
+  while (n) {
+    ssize_t wrote = send(fd, s, n, MSG_NOSIGNAL);
+    if (wrote < 0 && errno == EINTR)
+      continue;
+    if (wrote <= 0)
+      return false;
+    s += wrote;
+    n -= (size_t)wrote;
+  }
+  return send(fd, "\n", 1, MSG_NOSIGNAL) == 1;
+}
+static void start(enum Operation task) {
+  stop_worker();
+  field = NO_FIELD;
+  error = 0;
+  if (task != STATUS && (kind < 0 || kind >= KIND_COUNT || !kinds[kind]))
+    return;
+  int pair[2];
+  if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) < 0) {
+    error = T_provider_failed;
+    return;
+  }
+  pid_t pid = fork();
+  if (pid == 0) {
+    close(pair[0]);
+    if (dup2(pair[1], STDIN_FILENO) < 0 || dup2(pair[1], STDOUT_FILENO) < 0)
+      _exit(127);
+    close(pair[1]);
+    const char *action = task == LIST   ? "models"
+                         : task == SAVE ? "save"
+                                        : "status";
+    execl("/opt/agenticos/agenticos", "agenticos", "--provider-setup", action,
+          live ? "live" : "installed", (char *)NULL);
+    _exit(127);
+  }
+  close(pair[1]);
+  if (pid < 0) {
+    close(pair[0]);
+    error = T_provider_failed;
+    return;
+  }
+  worker = pid;
+  channel = pair[0];
+  op = task;
+  if (task != STATUS &&
+      (!transmit(channel, kinds[kind]) || !transmit(channel, base) ||
+       !transmit(channel, key) || !transmit(channel, model))) {
+    stop_worker();
+    error = T_provider_failed;
+    return;
+  }
+  shutdown(channel, SHUT_WR);
+  fcntl(channel, F_SETFL, O_NONBLOCK);
+}
+void provider_open(bool installer) {
+  provider_close();
+  live = installer;
+  start(STATUS);
+}
+static void result_line(void) {
+  line[used] = 0;
+  if (op == STATUS)
+    snprintf(current, sizeof current, "%.*s", (int)sizeof current - 1, line);
+  if (op != LIST)
+    return;
+  if (!strcmp(line, "!auth")) {
+    error = T_provider_auth;
+    return;
+  }
+  if (!strcmp(line, "!manual")) {
+    manual = true;
+    return;
+  }
+  if (line[0] != '+' || used < 2 || used > 256) {
+    error = T_provider_failed;
+    return;
+  }
+  if (count == capacity) {
+    size_t n = capacity ? capacity * 2 : 32;
+    if (n > 8192) {
+      error = T_provider_failed;
+      return;
+    }
+    char **p = realloc(models, n * sizeof *models);
+    if (!p) {
+      error = T_provider_failed;
+      return;
+    }
+    models = p;
+    capacity = n;
+  }
+  char *id = strdup(line + 1);
+  if (!id) {
+    error = T_provider_failed;
+    return;
+  }
+  models[count++] = id;
+}
+void provider_poll(void) {
+  if (worker <= 0)
+    return;
+  char data[4096];
+  ssize_t n;
+  while ((n = read(channel, data, sizeof data)) > 0) {
+    for (ssize_t i = 0; i < n; i++) {
+      if (data[i] == '\n') {
+        if (!invalid_line)
+          result_line();
+        else
+          error = T_provider_failed;
+        used = 0;
+        invalid_line = false;
+      } else if (used + 1 < sizeof line)
+        line[used++] = data[i];
+      else
+        invalid_line = true;
+    }
+  }
+  if (n < 0 && (errno == EAGAIN || errno == EINTR))
+    return;
+  int status = 0;
+  pid_t child = waitpid(worker, &status, WNOHANG);
+  if (!child || (child < 0 && errno == EINTR))
+    return;
+  enum Operation task = op;
+  worker = 0;
+  stop_worker();
+  if (child < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
+    error = T_provider_failed;
+  if (task == LIST && !error && (count || manual))
+    page = MODEL;
+  if (task == SAVE && !error) {
+    if (!live)
+      send_frame('H', "provider-reload");
+    window_close(WIN_PROVIDER);
+  }
+  desktop_invalidate();
+}
+bool provider_editing(void) { return field != NO_FIELD; }
+void provider_end_edit(void) {
+  field = NO_FIELD;
+  desktop_invalidate();
+}
+const char *provider_caption(void) {
+  return tr(field == SECRET   ? T_provider_key
+            : field == MANUAL ? T_provider_model
+                              : T_provider_base);
+}
+void provider_character(char c) {
+  if (field == NO_FIELD || op != IDLE)
+    return;
+  char *s = field == SECRET ? key : field == BASE ? base : model;
+  size_t cap = field == SECRET ? sizeof key
+               : field == BASE ? sizeof base
+                               : sizeof model;
+  size_t n = strlen(s);
+  if (c == '\b' && n)
+    s[n - 1] = 0;
+  else if (c > 32 && c < 127 && n + 1 < cap) {
+    s[n] = c;
+    s[n + 1] = 0;
+  }
+  if (field != MANUAL)
+    clear_models();
+  error = 0;
+  desktop_invalidate();
+}
+static const char *kind_label(int i) {
+  switch (i) {
+  case OPENAI:
+    return "OpenAI";
+  case CLAUDE:
+    return "Claude";
+  case CUSTOM:
+    return tr(T_provider_custom);
+  case LOCAL_LLM:
+    return "Local LLM";
+  default:
+    return "";
+  }
+}
+static int choice_y(int i) {
+  return TOP + 21 + i * PITCH + (i >= LOCAL_LLM ? 27 : 0);
+}
+static void choose(int i) {
+  kind = choice_focus = i;
+  page = kinds[i] ? CREDENTIALS : UNAVAILABLE;
+  error = 0;
+}
+static void group_title(int y, int w, unsigned title, bool divider) {
+  const char *text = tr(title);
+  label(22, y, text, DIM, 1, w - 22);
+  int x = 32 + text_width(text);
+  if (divider && x < w - 22)
+    rect(x, y + 8, w - 22 - x, 1, LINE);
+}
+static void entry(int x, int y, int w, const char *title, const char *value,
+                  enum Field f) {
+  label(x, y, title, DIM, 1, x + w);
+  control_field(x, y + 22, w, 35, field == f);
+  label(x + 10, y + 31, value, INK, 1, x + w - 8);
+}
+static bool primary(void) {
+  return op == IDLE &&
+         ((page == CREDENTIALS && key[0] && (kind != CUSTOM || base[0])) ||
+          (page == MODEL && model[0]));
+}
+static unsigned navigation_label(void) {
+  if (page != CHOOSE)
+    return T_provider_back;
+  return live ? T_provider_later : T_cancel_action;
+}
+static void navigate_back(void) {
+  if (op == SAVE)
+    return;
+  if (page == CHOOSE) {
+    window_close(WIN_PROVIDER);
+    return;
+  }
+  stop_worker();
+  clear_models();
+  field = NO_FIELD;
+  error = 0;
+  if (page == MODEL) {
+    page = CREDENTIALS;
+  } else {
+    wipe(key, sizeof key);
+    base[0] = 0;
+    page = CHOOSE;
+  }
+  desktop_invalidate();
+}
+void provider_draw(int w, int h) {
+  int footer = h - 46;
+  control_card(8, 8, w - 16, footer - 16);
+  if (page == CHOOSE) {
+    label(22, 20, tr(T_provider_choose), INK, 1, w - 25);
+    label(22, 42, *current ? current : tr(T_provider_unset), DIM, 1, w - 30);
+    group_title(TOP, w, T_provider_online, false);
+    group_title(choice_y(LOCAL_LLM) - 23, w, T_provider_local, true);
+    for (int i = 0; i < KIND_COUNT; i++) {
+      int y = choice_y(i);
+      control_row(20, y, w - 40, PITCH - 3, i == choice_focus);
+      label(32, y + 9, kind_label(i), INK, 1, w - 55);
+      linux_icon(IC_OPEN, w - 50, y + 9, 18, ACCENT, 0);
+    }
+  } else if (page == UNAVAILABLE) {
+    label(22, 20, kind_label(kind), INK, 1, w - 24);
+    linux_icon(IC_INFO, 22, 62, 22, DIM, 0);
+    row_label(54, 52, w - 76, 42, tr(T_not_supported_yet), INK, 1, false);
+  } else if (page == CREDENTIALS) {
+    label(22, 20, kind_label(kind), INK, 1, w - 25);
+    if (kind == CUSTOM)
+      entry(22, 55, w - 44, tr(T_provider_base), base, BASE);
+    char mask[32] = {0};
+    size_t len = strlen(key);
+    memset(mask, '*', len < sizeof mask ? len : sizeof mask - 1);
+    entry(22, kind == CUSTOM ? 125 : 65, w - 44, tr(T_provider_key), mask,
+          SECRET);
+    if (op == LIST) {
+      linux_activity(22, 198, ACCENT);
+      label(52, 200, tr(T_provider_loading), DIM, 1, w - 24);
+    }
+  } else {
+    label(22, 20, tr(T_provider_model), INK, 1, w - 25);
+    if (manual)
+      entry(22, 60, w - 44, tr(T_provider_model_id), model, MANUAL);
+    else {
+      label(22, 42, kind_label(kind), DIM, 1, w - 20);
+      for (size_t i = 0; i < ROWS && offset + i < count; i++) {
+        int y = TOP + (int)i * PITCH;
+        bool sel = !strcmp(model, models[offset + i]);
+        control_row(20, y, w - 40, PITCH - 3, sel);
+        label(31, y + 9, models[offset + i], INK, 1, w - 51);
+        if (sel)
+          linux_icon(IC_CHECK, w - 50, y + 8, 20, ACCENT, 0);
+      }
+      if (offset)
+        control_action(20, TOP + ROWS * PITCH, 120, IC_BACK, tr(T_previous),
+                       false);
+      if (offset + ROWS < count)
+        control_action(w - 140, TOP + ROWS * PITCH, 120, IC_OPEN, tr(T_next),
+                       false);
+    }
+  }
+  if (error)
+    label(22, footer - 34, tr(error), INK, 1, w - 24);
+  if (op == SAVE || op == STATUS)
+    linux_activity(w - 55, 20, ACCENT);
+  if (op != SAVE)
+    control_action(12, footer, 140, page == CHOOSE ? IC_CLOSE : IC_BACK,
+                   tr(navigation_label()), false);
+  if (primary())
+    control_action(w - 156, footer, 144, page == MODEL ? IC_CHECK : IC_OPEN,
+                   tr(page == MODEL ? T_monitor_save : T_next_step), true);
+}
+bool provider_tap(int x, int y, int w, int h) {
+  field = NO_FIELD;
+  if (y >= h - 46 && y < h - 10) {
+    if (x >= 12 && x < 152)
+      navigate_back();
+    else if (primary() && x >= w - 156 && x < w - 12) {
+      if (page == CREDENTIALS)
+        clear_models();
+      start(page == MODEL ? SAVE : LIST);
+    }
+  } else if (op == IDLE && x >= 20 && x < w - 20) {
+    if (page == CHOOSE) {
+      for (int i = 0; i < KIND_COUNT; i++) {
+        int row = choice_y(i);
+        if (y >= row && y < row + PITCH - 3) {
+          choose(i);
+          break;
+        }
+      }
+    } else if (page == CREDENTIALS) {
+      if (kind == CUSTOM && y >= 77 && y < 112)
+        field = BASE;
+      int top = kind == CUSTOM ? 147 : 87;
+      if (y >= top && y < top + 35)
+        field = SECRET;
+    } else if (page == MODEL) {
+      if (manual) {
+        if (y >= 82 && y < 117)
+          field = MANUAL;
+      } else if (y >= TOP && y < TOP + ROWS * PITCH) {
+        size_t i = offset + (y - TOP) / PITCH;
+        if (i < count)
+          snprintf(model, sizeof model, "%s", models[i]);
+      } else if (y >= TOP + ROWS * PITCH && y < TOP + ROWS * PITCH + 36) {
+        if (x < 140 && offset)
+          offset -= ROWS;
+        if (x >= w - 140 && offset + ROWS < count)
+          offset += ROWS;
+      }
+    }
+  }
+  desktop_invalidate();
+  return provider_editing();
+}
+bool provider_key(unsigned keycode, bool down) {
+  if (keycode == KEY_ESCAPE) {
+    if (down) {
+      if (provider_editing())
+        provider_end_edit();
+      else
+        navigate_back();
+    }
+    return true;
+  }
+  if (provider_editing())
+    return false;
+  if (!down || op != IDLE)
+    return true;
+  if (page == CHOOSE) {
+    if (keycode >= 2 && keycode < 2 + KIND_COUNT)
+      choose((int)keycode - 2);
+    else if (keycode == KEY_DOWN || keycode == KEY_TAB)
+      choice_focus = (choice_focus + 1) % KIND_COUNT;
+    else if (keycode == KEY_UP)
+      choice_focus = choice_focus <= 0 ? KIND_COUNT - 1 : choice_focus - 1;
+    else if ((keycode == KEY_ENTER || keycode == KEY_KP_ENTER) &&
+             choice_focus >= 0)
+      choose(choice_focus);
+  } else if (page == CREDENTIALS && keycode == KEY_TAB) {
+    field = kind == CUSTOM && !base[0] ? BASE : SECRET;
+  } else if (page == MODEL && manual && keycode == KEY_TAB)
+    field = MANUAL;
+  else if (page == MODEL && !manual && count &&
+           (keycode == KEY_DOWN || keycode == KEY_UP)) {
+    size_t i = 0;
+    while (i < count && strcmp(model, models[i]))
+      ++i;
+    if (i == count)
+      i = 0;
+    else if (keycode == KEY_DOWN && i + 1 < count)
+      ++i;
+    else if (keycode == KEY_UP && i)
+      --i;
+    snprintf(model, sizeof model, "%s", models[i]);
+    offset = i / ROWS * ROWS;
+  } else if ((keycode == KEY_ENTER || keycode == KEY_KP_ENTER) && primary()) {
+    if (page == CREDENTIALS)
+      clear_models();
+    start(page == MODEL ? SAVE : LIST);
+  }
+  desktop_invalidate();
+  return true;
+}

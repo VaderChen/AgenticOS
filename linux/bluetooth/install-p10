@@ -1,0 +1,38 @@
+#!/bin/sh
+# 安裝唯讀控制器客體，既有的配對金鑰保存在獨立資料碟。
+set -eu
+[ "$#" = 1 ] || exit 2
+grep -qx BOARD=TB-X705F /etc/tablet-board
+grep -qs ' /var/lib/agenticos-dev ' /proc/mounts
+base=/var/lib/agenticos-dev/bluetooth
+mkdir -p "$base/releases"
+if ! id agenticos-bt >/dev/null 2>&1; then
+    if ! grep -q '^agenticos-bt:' /etc/group; then addgroup -S agenticos-bt; fi
+    adduser -S -D -H -h /nonexistent -s /sbin/nologin -G agenticos-bt agenticos-bt
+fi
+digest=$(sha256sum "$1" | cut -d' ' -f1)
+stage=$(mktemp -d "$base/.install.XXXXXX")
+trap 'rm -rf "$stage"' EXIT
+release=$base/releases/$digest
+if [ ! -d "$release" ]; then
+    mkdir "$stage/release"
+    tar --no-same-owner -xzf "$1" -C "$stage/release"
+    (cd "$stage/release" && sha256sum -c SHA256SUMS >/dev/null && test -s kernel && test -x start &&
+        { test -s system.img || test -s initramfs.gz; })
+    chown -Rh 0:0 "$stage/release"
+    chmod 755 "$stage/release" "$stage/release/start"
+    chmod 644 "$stage/release/kernel"
+    for image in system.img initramfs.gz; do
+        if [ -f "$stage/release/$image" ]; then chmod 644 "$stage/release/$image"; fi
+    done
+    mv -T "$stage/release" "$release" || [ -d "$release" ]
+fi
+if [ ! -e "$base/bonds.ext4" ]; then
+    truncate -s 16M "$stage/bonds.ext4"
+    mke2fs -q -t ext4 -F -m 0 -L AOSBT "$stage/bonds.ext4"
+    chown agenticos-bt:agenticos-bt "$stage/bonds.ext4"
+    chmod 600 "$stage/bonds.ext4"
+    ln "$stage/bonds.ext4" "$base/bonds.ext4" || [ -f "$base/bonds.ext4" ]
+fi
+ln -s "$release" "$stage/current"
+mv -Tf "$stage/current" "$base/current"

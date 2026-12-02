@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")"
+. ./scripts/build-env.sh
 if [ "${1:-}" = "--linux" ]; then
     shift
     exec ./scripts/build-linux-desktop.sh "$@"

@@ -1,0 +1,25 @@
+#!/bin/sh
+set -eu
+arch=$1; cpu=$2; payload=$3; initrd=$4; mode=$5
+case "$arch" in
+    aarch64) machine=virt; bus=device;;
+    x86_64) machine=q35; bus=pci;;
+    *) exit 2;;
+esac
+cmdline="panic=1 quiet AGENTICOS_WEB_CPU=$cpu"
+serial=none
+if [ -n "${WEBVIEW_CACHE_LOG:-}" ]; then
+    serial="file:$WEBVIEW_CACHE_LOG"
+    case "$arch" in aarch64) console=ttyAMA0;; x86_64) console=ttyS0;; esac
+    cmdline="$cmdline console=$console"
+fi
+set -- "qemu-system-$arch" -nodefaults -no-user-config -machine "$machine" -accel tcg -cpu "$cpu" \
+    -smp 2 -m 768 -display none -monitor none -serial "$serial" -nic none -no-reboot \
+    -drive "if=none,id=root,format=raw,readonly=on,file=$payload/web.ext4" -device "virtio-blk-$bus,drive=root" \
+    -device "virtio-serial-$bus" -chardev socket,id=page,fd=0 -device virtserialport,chardev=page,name=agenticos.web \
+    -object rng-random,filename=/dev/urandom,id=rng -device "virtio-rng-$bus,rng=rng"
+if [ "$mode" = train ]; then
+    cmdline="$cmdline MESA_SHADER_CACHE_DIR=/tmp/agenticos-mesa MESA_DISK_CACHE_SINGLE_FILE=1"
+    set -- "$@" -chardev socket,id=training,fd=8 -device virtserialport,chardev=training,name=agenticos.training-complete
+fi
+exec "$@" -kernel "$payload/kernel" -initrd "$initrd" -append "$cmdline"

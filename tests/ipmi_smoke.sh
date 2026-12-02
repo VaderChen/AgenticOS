@@ -75,6 +75,8 @@ while [ "$i" -lt 8 ];do
         "$monitor" inventory fixture --json >"$dir/inventory"
         grep -Fq '"label":"Firmware Revision"' "$dir/inventory"
         grep -Fq '"label":"IPMI Version"' "$dir/inventory"
+        "$monitor" read fixture --ui-events >"$dir/events"
+        awk -F '\t' '$1=="BEGIN"{open=1} $1=="R" && open && $3=="sensor" && $5+0==30 {seen=1} $1=="END"{done=1;open=0} END{exit !(seen && done)}' "$dir/events"
         cat "$dir/readings" "$dir/inventory"
         echo 'IPMI RMCP+ 讀回 30 °C、告警門檻及韌體資訊'
         exit 0

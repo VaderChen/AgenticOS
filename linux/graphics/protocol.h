@@ -1,11 +1,12 @@
 #pragma once
 #include <stdint.h>
 enum {
-  GRAPHICS_ABI = 6,
+  GRAPHICS_ABI = 7,
   GFX_COMPOSE = 1,
   GFX_SCENE,
   GFX_CLOSE,
   GFX_ORB_RASTER,
+  GFX_UI_TILE,
   GFX_MAX_EDGE = 4096,
   GFX_MAX_PIXELS = 4096 * 2160,
   GFX_MAX_VERTICES = 1536

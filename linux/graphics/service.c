@@ -1,6 +1,8 @@
 #define _POSIX_C_SOURCE 200809L
 #include "gpu.h"
+#include "damage.h"
 #include <errno.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,6 +41,11 @@ static int smoke(struct Gpu *g) {
     return 3;
   f.x=1; f.y=1; f.w=f.h=1;
   if (!gpu_compose(g,&f,source,pixel) || pixel[0]!=expected[3]) return 7;
+  struct FrameSpec packed = f;
+  packed.format = (struct PixelFormat){(11<<4)|5, (5<<4)|6, 5, 0};
+  if (!gpu_compose(g,&packed,source,pixel) || pixel[0]!=0xae7d) return 12;
+  packed.format = (struct PixelFormat){8, (8<<4)|8, (16<<4)|8, 0};
+  if (!gpu_compose(g,&packed,source,pixel) || pixel[0]!=0xefcdabu) return 13;
   const uint32_t layers[] = {0x800a141e, 0xfe000000, 0x00285078};
   struct FrameSpec layered = {1, 2, 1, 2, 0, f.format, 1, 1, 0, 0, 0, 1, 2,{0}};
   if (!gpu_compose(g, &layered, layers, pixel) || pixel[0] != 0xff1e3c5a ||
@@ -74,7 +81,20 @@ static int serve(struct Gpu *g, int sock, int memfd) {
   snprintf(reply.device, sizeof reply.device, "%s", gpu_name(g));
   if (send(sock, &reply, sizeof reply, MSG_NOSIGNAL) != sizeof reply)
     return 2;
+  bool rendered = false;
   for (;;) {
+    if (rendered) {
+      struct pollfd input = {sock, POLLIN, 0};
+      int ready = poll(&input, 1, 2000);
+      if (ready < 0 && errno == EINTR)
+        continue;
+      if (ready < 0)
+        return 2;
+      if (!ready) {
+        gpu_idle(g);
+        rendered = false;
+      }
+    }
     struct GraphicsRequest r;
     ssize_t bytes = recv(sock, &r, sizeof r, 0);
     if (bytes < 0 && errno == EINTR)
@@ -88,9 +108,16 @@ static int serve(struct Gpu *g, int sock, int memfd) {
       return 2;
     size_t in;
     bool raster=r.op==GFX_ORB_RASTER;
-    if ((r.op == GFX_COMPOSE || raster) && graphics_extent(f->sw, f->sh) &&
-        graphics_region(f) && f->layer_pixels <= f->sw * f->sh && f->bar_height < f->sh)
-      in = ((size_t)f->sw * f->sh + f->layer_pixels) * 4;
+    struct Region tile = {0};
+    if ((r.op == GFX_COMPOSE || r.op == GFX_UI_TILE || raster) && graphics_extent(f->sw, f->sh) &&
+        graphics_region(f) && f->layer_pixels <= f->sw * f->sh && f->bar_height < f->sh) {
+      size_t source = (size_t)f->sw * f->sh;
+      if (r.op == GFX_UI_TILE) {
+        tile = graphics_source_tile(f);
+        source = (size_t)tile.w * tile.h;
+      }
+      in = (source + f->layer_pixels) * 4;
+    }
     else if (r.op == GFX_SCENE && r.count && r.count <= GFX_MAX_VERTICES)
       in = r.count * sizeof(struct Vertex);
     else
@@ -98,14 +125,16 @@ static int serve(struct Gpu *g, int sock, int memfd) {
     if (in + (size_t)f->dw * f->dh * 4 > size)
       return 2;
     uint32_t *out = (uint32_t *)(shared + in);
-    bool ok =
-        r.op != GFX_SCENE
-            ? (raster ? gpu_orb_raster(g,f,out) : gpu_compose(g,f,(uint32_t *)shared,out))
-            : gpu_scene(g, f->dw, f->dh, (struct Vertex *)shared, r.count, out);
+    bool ok;
+    if (raster) ok = gpu_orb_raster(g,f,out);
+    else if (r.op == GFX_SCENE) ok = gpu_scene(g,f->dw,f->dh,(struct Vertex *)shared,r.count,out);
+    else if (r.op == GFX_UI_TILE) ok = gpu_compose_tile(g,f,&tile,(uint32_t *)shared,out);
+    else ok = gpu_compose(g,f,(uint32_t *)shared,out);
     uint32_t status = ok ? 0 : 1;
     if (send(sock, &status, sizeof status, MSG_NOSIGNAL) != sizeof status ||
         !ok)
       return 1;
+    rendered = true;
   }
   munmap(shared, size);
   return 0;

@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+base=/var/lib/agenticos-dev
+mkdir -p "$base/home" "$base/users" /etc/agenticos
+for user in agenticos agenticos-browser; do
+    home="$base/users/$user"
+    id "$user" >/dev/null 2>&1 || adduser -D -h "$home" -s /bin/sh "$user"
+    mkdir -p "$home"; chown "$user:$(id -gn "$user")" "$home"; chmod 700 "$home"
+done
+mkdir -p /etc/runlevels/default
+ln -snf /etc/init.d/agenticos /etc/runlevels/default/agenticos
+ln -snf /etc/init.d/crond /etc/runlevels/default/crond

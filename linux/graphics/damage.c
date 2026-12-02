@@ -5,6 +5,29 @@
 static unsigned ceiling(unsigned value, unsigned extent, unsigned logical) {
   return (value * extent + logical - 1) / logical;
 }
+struct Region graphics_source_tile(const struct FrameSpec *f) {
+  bool quarter = f->rotation == 90 || f->rotation == 270;
+  unsigned pw = quarter ? f->dh : f->dw, ph = quarter ? f->dw : f->dh;
+  unsigned w = quarter ? f->h : f->w, h = quarter ? f->w : f->h;
+  unsigned x = quarter ? f->y : f->x, y = quarter ? f->x : f->y;
+  if (f->rotation == 180 || f->rotation == 270) x = pw - x - w;
+  if (f->rotation == 90 || f->rotation == 180) y = ph - y - h;
+  unsigned l = x * f->sw / pw, t = y * f->sh / ph;
+  unsigned r = ceiling(x+w, f->sw, pw), b = ceiling(y+h, f->sh, ph);
+  /* 雙線性取樣跨越邊界，狀態列的半透明背景還會左右各取五個像素。 */
+  if (l) l--;
+  if (t) t--;
+  if (r < f->sw) r++;
+  if (b < f->sh) b++;
+  if (t < f->bar_height) {
+    unsigned bar_end = b < f->bar_height ? b : f->bar_height;
+    unsigned under = f->bar_height + (bar_end - 1) / 4 + 1;
+    if (b < under) b = under < f->sh ? under : f->sh;
+    l = l > 5 ? l - 5 : 0;
+    r = r + 5 < f->sw ? r + 5 : f->sw;
+  }
+  return (struct Region){l,t,r-l,b-t};
+}
 /* 以合成器使用的反向取樣公式還原實體邊界，也適用於非整數縮放。 */
 struct Region graphics_project(const struct FrameSpec *f, unsigned x, unsigned y,
                              unsigned right, unsigned bottom) {

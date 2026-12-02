@@ -1,19 +1,78 @@
 #!/bin/sh
+# 語音版本以封裝檔的 SHA-256 命名。安裝或回復一律切換整個版本。
 set -eu
-archive=${1:?請指定語音套件}
 root=/opt/agenticos
 if grep -qs ' /var/lib/agenticos-dev ' /proc/mounts; then root=/var/lib/agenticos-dev; fi
 mkdir -p "$root/voice-releases"
-stage=$(mktemp -d "$root/voice-releases/.install.XXXXXX")
+releases=$(readlink -f "$root/voice-releases")
+stage=$(mktemp -d "$releases/.install.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
-tar -xzf "$archive" -C "$stage"
-test -x "$stage/speak" && test -x "$stage/espeak-ng" && test -x "$stage/aplay" && test -f "$stage/espeak-ng-data/phontab"
-test -x "$stage/play" && test -x "$stage/narrate" && test -x "$stage/voice-phones" && test -s "$stage/mandarin/prime.ort"
-test -x "$stage/decode" && test -x "$stage/capture" && test -x "$stage/loader"
-for lang in en zh-TW ja ko; do test -f "$stage/$lang/am/final.mdl"; done
+
+official_release() {
+    name=${1##*/}
+    [ "${#name}" -eq 64 ] && [ -d "$1" ] && [ ! -L "$1" ] || return 1
+    case "$name" in *[!0-9a-f]*) return 1 ;; esac
+}
+
+# 模型是套件管理的靜態資料。分享前比對路徑、型態、檔案權限與每一個位元組。
+# 舊版的自訂設定、執行檔、函式庫及符號連結均保留獨立。
+share_models() {
+    [ -x /opt/agenticos/sparse-image ] || return 0
+    target=$1
+    shift
+    for file in "$target"/*/am/*.mdl "$target"/*/graph/*.fst "$target"/*/ivector/final.* \
+                "$target/mandarin/prime.ort" "$target/mandarin/lexicon.json" "$target/mandarin/cmudict.dict"; do
+        relative=${file#"$target/"}
+        case "$relative" in en/*|zh-TW/*|ja/*|ko/*|mandarin/prime.ort|mandarin/lexicon.json|mandarin/cmudict.dict) ;; *) continue ;; esac
+        [ -f "$file" ] && [ ! -x "$file" ] && [ "$(readlink -f "$file")" = "$file" ] || continue
+        for source in "$@"; do
+            official_release "$source" || continue
+            # 整理舊版時只從排序在前面的版本取資料，避免相互覆蓋。
+            [ "$source" != "$target" ] || break
+            candidate="$source/$relative"
+            [ -f "$candidate" ] && [ "$(readlink -f "$candidate")" = "$candidate" ] || continue
+            [ ! "$file" -ef "$candidate" ] || break
+            /opt/agenticos/sparse-image --same-model "$file" "$candidate" || continue
+            # link 與 rename 位於同一檔案系統，既有讀取者可繼續讀取原 inode。
+            if ln "$candidate" "$stage/.model-link"; then
+                if ! mv -f "$stage/.model-link" "$file"; then
+                    [ "$file" -ef "$stage/.model-link" ] || return 1
+                fi
+                # 同時整理時，rename 兩個已是相同 inode 的路徑也可能成功但保留來源。
+                rm -f "$stage/.model-link"
+            fi
+            break
+        done
+    done
+}
+
+if [ "${1:-}" = --compact ]; then
+    for release in "$releases"/*; do
+        if official_release "$release"; then share_models "$release" "$releases"/*; fi
+    done
+    exit 0
+fi
+archive=${1:?請指定語音套件或 --compact}
 digest=$(sha256sum "$archive" | cut -d' ' -f1)
-release="$root/voice-releases/$digest"
-if [ ! -d "$release" ]; then mv -T "$stage" "$release"; fi
+release="$releases/$digest"
+if [ ! -d "$release" ]; then
+    # 先完整解包、驗證，再與現有版本共用模型。
+    mkdir "$stage/tree"
+    tar -xzf "$archive" -C "$stage/tree"
+    tree="$stage/tree"
+else
+    official_release "$release" || exit 1
+    tree="$release"
+fi
+for program in speak espeak-ng aplay play narrate voice-phones decode capture loader; do test -x "$tree/$program"; done
+test -f "$tree/espeak-ng-data/phontab"
+test -s "$tree/mandarin/prime.ort"
+for lang in en zh-TW ja ko; do test -f "$tree/$lang/am/final.mdl"; done
+if [ "$tree" != "$release" ]; then
+    share_models "$tree" "$releases"/*
+    # 同時安裝相同版本時，另一個安裝程序可能已經完成。
+    mv -T "$tree" "$release" || official_release "$release"
+fi
 mkdir -p /opt/agenticos
 link=/opt/agenticos/.voice-$(basename "$stage")
 ln -s "$release" "$link"

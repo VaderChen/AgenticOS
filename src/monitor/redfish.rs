@@ -1,4 +1,4 @@
-use super::{LIMITS, Metric, Target};
+use super::{LIMITS, Metric, MetricRows, Target};
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::{Certificate, blocking::Client, redirect::Policy};
 use serde_json::Value;
@@ -97,13 +97,17 @@ impl Service<'_> {
         };
         self.get(self.resolve(&parent.url, link)?, true)
     }
-    fn collection(&mut self, parent: &Resource, name: &str) -> Result<Vec<Resource>> {
+    fn visit_collection(
+        &mut self,
+        parent: &Resource,
+        name: &str,
+        mut visit: impl FnMut(&mut Self, Resource) -> Result<()>,
+    ) -> Result<()> {
         let Some(mut page) = self.child(parent, name)? else {
-            return Ok(vec![]);
+            return Ok(());
         };
         let mut pages = HashSet::new();
         let mut ids = HashSet::new();
-        let mut result = vec![];
         loop {
             ensure!(pages.insert(page.url.clone()), "Redfish 集合分頁形成循環");
             for m in page.data["Members"]
@@ -125,15 +129,18 @@ impl Service<'_> {
                     })
                 });
                 if expanded || id.is_none() {
-                    result.push(Resource {
-                        addressed: id.is_some(),
-                        url: id.unwrap_or_else(|| page.url.clone()),
-                        data: m.clone(),
-                    });
+                    visit(
+                        self,
+                        Resource {
+                            addressed: id.is_some(),
+                            url: id.unwrap_or_else(|| page.url.clone()),
+                            data: m.clone(),
+                        },
+                    )?;
                 } else if let Some(url) = id
                     && let Some(item) = self.get(url, true)?
                 {
-                    result.push(item);
+                    visit(self, item)?;
                 }
             }
             let Some(link) = page.data["Members@odata.nextLink"].as_str() else {
@@ -146,13 +153,12 @@ impl Service<'_> {
             };
             page = next_page;
         }
-        Ok(result)
+        Ok(())
     }
 }
 
-#[derive(Default)]
-struct Snapshot {
-    rows: Vec<Metric>,
+struct Snapshot<'a> {
+    rows: MetricRows<'a>,
     sources: HashMap<(String, String), usize>,
 }
 fn health(status: &Value) -> Option<&'static str> {
@@ -172,7 +178,7 @@ fn name<'a>(v: &'a Value, fallback: &'a str) -> &'a str {
         .or_else(|| v["Name"].as_str())
         .unwrap_or(fallback)
 }
-impl Snapshot {
+impl Snapshot<'_> {
     fn sensor(
         &mut self,
         source: &Url,
@@ -221,7 +227,7 @@ impl Snapshot {
             };
             let key = (id.to_string(), unit_key.to_owned());
             if let Some(&index) = self.sources.get(&key) {
-                let prior = &mut self.rows[index];
+                let prior = &mut self.rows.values[index];
                 if prior.available == Some(false) && row.available == Some(true) {
                     prior.value = row.value;
                     prior.available = row.available;
@@ -232,9 +238,10 @@ impl Snapshot {
                 for (k, v) in row.thresholds {
                     prior.thresholds.entry(k).or_insert(v);
                 }
+                self.rows.updated(index);
                 return;
             }
-            self.sources.insert(key, self.rows.len());
+            self.sources.insert(key, self.rows.values.len());
         }
         self.rows.push(row);
     }
@@ -268,8 +275,8 @@ impl Snapshot {
     }
 }
 
-fn chassis_sensors(s: &mut Service<'_>, c: &Resource, out: &mut Snapshot) -> Result<()> {
-    for sensor in s.collection(c, "Sensors")? {
+fn chassis_sensors(s: &mut Service<'_>, c: &Resource, out: &mut Snapshot<'_>) -> Result<()> {
+    s.visit_collection(c, "Sensors", |_, sensor| {
         let m = &sensor.data;
         out.sensor(
             &sensor.url,
@@ -279,7 +286,8 @@ fn chassis_sensors(s: &mut Service<'_>, c: &Resource, out: &mut Snapshot) -> Res
             m["ReadingUnits"].as_str().unwrap_or(""),
             sensor.addressed.then(|| sensor.url.as_str()),
         );
-    }
+        Ok(())
+    })?;
     if let Some(env) = s.child(c, "EnvironmentMetrics")? {
         for (key, unit) in [
             ("TemperatureCelsius", "°C"),
@@ -298,7 +306,7 @@ fn chassis_sensors(s: &mut Service<'_>, c: &Resource, out: &mut Snapshot) -> Res
         }
     }
     if let Some(thermal) = s.child(c, "ThermalSubsystem")? {
-        for fan in s.collection(&thermal, "Fans")? {
+        s.visit_collection(&thermal, "Fans", |_, fan| {
             let m = &fan.data["SpeedPercent"];
             let title = name(&fan.data, "Fan");
             out.excerpt(&fan, m, title, "%");
@@ -310,7 +318,8 @@ fn chassis_sensors(s: &mut Service<'_>, c: &Resource, out: &mut Snapshot) -> Res
                 "RPM",
                 m["DataSourceUri"].as_str(),
             );
-        }
+            Ok(())
+        })?;
         if let Some(t) = s.child(&thermal, "ThermalMetrics")? {
             for m in t.data["TemperatureReadingsCelsius"]
                 .as_array()
@@ -322,7 +331,7 @@ fn chassis_sensors(s: &mut Service<'_>, c: &Resource, out: &mut Snapshot) -> Res
         }
     }
     if let Some(power) = s.child(c, "PowerSubsystem")? {
-        for psu in s.collection(&power, "PowerSupplies")? {
+        s.visit_collection(&power, "PowerSupplies", |s, psu| {
             if let Some(metrics) = s.child(&psu, "Metrics")? {
                 for (key, caption) in [("InputPowerWatts", "Input"), ("OutputPowerWatts", "Output")]
                 {
@@ -334,7 +343,8 @@ fn chassis_sensors(s: &mut Service<'_>, c: &Resource, out: &mut Snapshot) -> Res
                     );
                 }
             }
-        }
+            Ok(())
+        })?;
     }
     for (group, arrays) in [
         (
@@ -370,7 +380,11 @@ fn chassis_sensors(s: &mut Service<'_>, c: &Resource, out: &mut Snapshot) -> Res
     Ok(())
 }
 
-pub(super) fn read(t: &Target, inventory_only: bool) -> Result<Vec<Metric>> {
+pub(super) fn read(
+    t: &Target,
+    inventory_only: bool,
+    on_row: &mut dyn FnMut(usize, &Metric),
+) -> Result<Vec<Metric>> {
     let mut builder = Client::builder()
         .redirect(Policy::none())
         .no_proxy()
@@ -394,11 +408,14 @@ pub(super) fn read(t: &Target, inventory_only: bool) -> Result<Vec<Metric>> {
     let root = s
         .get(s.base.clone(), false)?
         .context("Redfish 服務根目錄無法讀取")?;
-    let mut out = Snapshot::default();
+    let mut out = Snapshot {
+        rows: MetricRows::new(on_row),
+        sources: HashMap::new(),
+    };
     if let Some(v) = root.data["RedfishVersion"].as_str() {
         out.rows.push(Metric::text("protocol", "Redfish", v, ""));
     }
-    for system in s.collection(&root, "Systems")? {
+    s.visit_collection(&root, "Systems", |_, system| {
         out.inventory(
             &system,
             "System",
@@ -422,8 +439,9 @@ pub(super) fn read(t: &Target, inventory_only: bool) -> Result<Vec<Metric>> {
                 "GiB",
             ));
         }
-    }
-    for c in s.collection(&root, "Chassis")? {
+        Ok(())
+    })?;
+    s.visit_collection(&root, "Chassis", |s, c| {
         if inventory_only {
             out.inventory(
                 &c,
@@ -436,11 +454,12 @@ pub(super) fn read(t: &Target, inventory_only: bool) -> Result<Vec<Metric>> {
                 ],
             );
         } else {
-            chassis_sensors(&mut s, &c, &mut out)?;
+            chassis_sensors(s, &c, &mut out)?;
         }
-    }
+        Ok(())
+    })?;
     if inventory_only {
-        for m in s.collection(&root, "Managers")? {
+        s.visit_collection(&root, "Managers", |_, m| {
             out.inventory(
                 &m,
                 "BMC",
@@ -450,9 +469,15 @@ pub(super) fn read(t: &Target, inventory_only: bool) -> Result<Vec<Metric>> {
                     ("FirmwareVersion", "Firmware"),
                 ],
             );
-        }
+            Ok(())
+        })?;
     }
-    out.rows.extend(s.notices);
-    ensure!(!out.rows.is_empty(), "此控制器沒有回傳可讀取的設備或感測器");
-    Ok(out.rows)
+    for notice in s.notices {
+        out.rows.push(notice);
+    }
+    ensure!(
+        !out.rows.values.is_empty(),
+        "此控制器沒有回傳可讀取的設備或感測器"
+    );
+    Ok(out.rows.values)
 }

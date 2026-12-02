@@ -2,7 +2,7 @@ ARG DEBIAN_VERSION=forky-slim
 FROM debian:${DEBIAN_VERSION} AS build
 RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev pkg-config libwpewebkit-2.0-dev libepoxy-dev && apt-get clean
 WORKDIR /src
-COPY service.c protocol.h ./
+COPY service.c protocol.h style.h ./
 RUN cc -std=c11 -O2 -Wall -Wextra -Werror service.c -o /usr/local/bin/agenticos-webview $(pkg-config --cflags --libs wpe-webkit-2.0 wpe-platform-headless-2.0 epoxy)
 FROM debian:${DEBIAN_VERSION} AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends libwpewebkit-2.0-1 libegl-mesa0 libgles2 libgl1-mesa-dri fontconfig fonts-dejavu-core && apt-get clean && rm -rf /var/lib/apt/lists/*

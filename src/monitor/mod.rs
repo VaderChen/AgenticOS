@@ -130,19 +130,23 @@ impl Target {
             Protocol::Ipmi => Url::parse(&format!("ipmi://{}", self.endpoint))?,
         })
     }
-    pub fn read(&self) -> Result<Vec<Metric>> {
+    pub fn visit(
+        &self,
+        inventory: bool,
+        on_row: &mut dyn FnMut(usize, &Metric),
+    ) -> Result<Vec<Metric>> {
         self.validate()?;
         match self.protocol {
-            Protocol::Redfish => redfish::read(self, false),
-            Protocol::Ipmi => ipmi::read(self),
+            Protocol::Redfish => redfish::read(self, inventory, on_row),
+            Protocol::Ipmi if inventory => ipmi::inventory(self, on_row),
+            Protocol::Ipmi => ipmi::read(self, on_row),
         }
     }
+    pub fn read(&self) -> Result<Vec<Metric>> {
+        self.visit(false, &mut |_, _| {})
+    }
     pub fn inventory(&self) -> Result<Vec<Metric>> {
-        self.validate()?;
-        match self.protocol {
-            Protocol::Redfish => redfish::read(self, true),
-            Protocol::Ipmi => ipmi::inventory(self),
-        }
+        self.visit(true, &mut |_, _| {})
     }
 }
 pub fn targets(dir: &Path) -> Result<Vec<String>> {
@@ -198,4 +202,25 @@ pub fn load(dir: &Path, name: &str) -> Result<Target> {
         "控制器憑證檔案權限不符"
     );
     Ok(serde_json::from_reader(f.take(96000))?)
+}
+
+// 同一輪查詢中的位置固定，補齊同一個感測器時通知訂閱者更新該列。
+struct MetricRows<'a> {
+    values: Vec<Metric>,
+    on_row: &'a mut dyn FnMut(usize, &Metric),
+}
+impl<'a> MetricRows<'a> {
+    fn new(on_row: &'a mut dyn FnMut(usize, &Metric)) -> Self {
+        Self {
+            values: Vec::new(),
+            on_row,
+        }
+    }
+    fn push(&mut self, row: Metric) {
+        (self.on_row)(self.values.len(), &row);
+        self.values.push(row);
+    }
+    fn updated(&mut self, index: usize) {
+        (self.on_row)(index, &self.values[index]);
+    }
 }

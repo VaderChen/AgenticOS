@@ -1,0 +1,12 @@
+#!/sbin/openrc-run
+description="AgenticOS 桌面"
+directory=/opt/agenticos
+command=/opt/agenticos/agenticos
+command_args=--linux-desktop
+supervisor=supervise-daemon
+respawn_delay=3
+export HOME=/var/lib/agenticos-dev/home
+output_log=/var/log/agenticos.log
+error_log=/var/log/agenticos.log
+depend() { need localmount; after modules; }
+start_pre() { mkdir -p "$HOME"; }

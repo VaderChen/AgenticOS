@@ -1,11 +1,10 @@
 #pragma once
 #include "kernel.h"
-enum {
-    SIDE = 224,
+enum { SIDE = 224 };
 #ifdef AGENTICOS_LINUX
-    BG = 0xfbfbfc, NAV = 0xe8ebf0, INK = 0x232730, DIM = 0x555c68,
-    PAPER=0xffffff, LINE=0xcdd1d8, ACCENT=0x0965ce, TINT=0xd9e6f6
+#include "../linux/theme.h"
 #else
+enum {
     BG = 0xf8f9f6,
     NAV = 0xe9ede7,
     INK = 0x1d302b,
@@ -14,10 +13,14 @@ enum {
     LINE = 0xc9d3cb,
     ACCENT = 0x155b48,
     TINT = 0xd8e9de
-#endif
 };
+#endif
 void rect(int x, int y, int w, int h, uint32_t color);
 void label(int x, int y, const char *s, uint32_t color, int scale, int right);
+#ifdef AGENTICOS_LINUX
+int text_width(const char *s);
+void row_label(int x, int y, int w, int h, const char *s, uint32_t color, int scale, bool centered);
+#endif
 int wrap(int x, int y, int right, const char *s, int lo, int hi, uint32_t color);
 void button(int x, int y, int w, const char *s, bool primary);
 const char *tr(unsigned id);

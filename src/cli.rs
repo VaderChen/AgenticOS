@@ -32,11 +32,97 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &["text", "pattern"],
     ),
     (
+        "cut",
+        "Extract fields from delimited text. Pass one ASCII delimiter (e.g. a tab) and a 1-based field list such as 2,4-6. The largest field number is 32769. Delimiters are literal, including inside quotes.",
+        &["text", "delimiter", "fields"],
+    ),
+    (
         "wc",
         "Count lines, words and bytes in input text, in that order.",
         &["text"],
     ),
     ("sort", "Sort input lines using the C locale.", &["text"]),
+    (
+        "lsmod",
+        "List currently loaded Linux kernel modules, their sizes in bytes, and use counts.",
+        &[],
+    ),
+    (
+        "lsusb",
+        "List attached USB host devices with their bus, device number, vendor ID and product ID. The list can be empty.",
+        &[],
+    ),
+    (
+        "lspci",
+        "List PCI devices from Linux sysfs, including numeric vendor and device IDs and the kernel driver when bound.",
+        &[],
+    ),
+    (
+        "nproc",
+        "Report the number of processing units available to this process.",
+        &[],
+    ),
+    (
+        "getconf",
+        "Read a system configuration value. Use PAGESIZE (bytes), CLK_TCK (ticks per second), OPEN_MAX (file descriptor limit), ARG_MAX (argument bytes), or LONG_BIT (bits per C long).",
+        &["variable"],
+    ),
+    (
+        "power_status",
+        "Read the Linux power supply list, including battery percentage, charging state and external power when reported.",
+        &[],
+    ),
+    (
+        "top_cpu_processes",
+        "Sample Linux processes for one second and list up to ten active processes by CPU usage. A fully busy logical CPU is 100%.",
+        &[],
+    ),
+    (
+        "top_memory_processes",
+        "List up to ten visible Linux processes by resident memory (RSS in KiB), with PID and executable name.",
+        &[],
+    ),
+    (
+        "filesystem_usage",
+        "Report mounted filesystem capacity, available space and usage percentage from df in 1024-byte blocks.",
+        &[],
+    ),
+    (
+        "system_load",
+        "Read host uptime and the 1, 5, and 15 minute load averages.",
+        &[],
+    ),
+    (
+        "findmnt",
+        "List mounted storage filesystems with their sources, mount points, and types.",
+        &[],
+    ),
+    (
+        "lscpu",
+        "Show CPU architecture, topology, caches and virtualization capabilities.",
+        &[],
+    ),
+    (
+        "list_block_devices",
+        "List block devices, sizes, types and mount points.",
+        &[],
+    ),
+    ("jq", "Validate and pretty-print JSON input.", &["text"]),
+    (
+        "vmstat",
+        "Read Linux run queues, memory, swap, disk I/O and CPU counters. The final row covers a one-second interval.",
+        &[],
+    ),
+    (
+        "iostat",
+        "Read Linux per-device disk I/O rates in KiB/s. The second report covers a one-second interval.",
+        &[],
+    ),
+    (
+        "mpstat",
+        "Sample utilization of each online Linux CPU over one second.",
+        &[],
+    ),
     (
         "uniq",
         "Remove adjacent duplicate lines in input text.",
@@ -59,6 +145,29 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
     ),
 ];
 fn executable(name: &str) -> Option<PathBuf> {
+    if name == "lspci" && !std::path::Path::new("/sys/bus/pci/devices").is_dir() {
+        return None;
+    }
+    if name == "lsmod"
+        && !(cfg!(target_os = "linux") && std::path::Path::new("/proc/modules").exists())
+    {
+        return None;
+    }
+    if !cfg!(target_os = "linux") && matches!(name, "vmstat" | "iostat" | "mpstat") {
+        return None;
+    }
+    let name = match name {
+        "list_block_devices" => "lsblk",
+        "filesystem_usage" => "df",
+        "system_load" => "uptime",
+        "top_memory_processes" | "top_cpu_processes" | "power_status" => {
+            if !cfg!(target_os = "linux") {
+                return None;
+            }
+            "agenticos-monitor"
+        }
+        name => name,
+    };
     ["/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
         .iter()
         .map(|dir| PathBuf::from(dir).join(name))
@@ -70,7 +179,7 @@ fn executable(name: &str) -> Option<PathBuf> {
 pub(super) fn tools() -> Vec<Tool> {
     COMMANDS
         .iter()
-        .filter(|(n, _, _)| executable(n).is_some())
+        .filter(|(n, _, _)| *n == "cut" || executable(n).is_some())
         .map(|(n, d, p)| Tool::new("cli", n, d, p))
         .collect()
 }
@@ -146,13 +255,86 @@ fn configure_curl(cmd: &mut Command, raw: &str) -> Result<()> {
     cmd.args(["--write-out", "\n%{http_code}", "--url", url.as_str()]);
     Ok(())
 }
+const MAX_TEXT_BYTES: usize = 32768;
+
+fn cut_fields(fields: &str) -> Option<Vec<(usize, usize)>> {
+    // 32 KiB 的輸入最多容納 32769 個空欄位。依欄位順序走訪範圍，可保留空欄位並略過超出各列長度的欄位。
+    const LAST: usize = MAX_TEXT_BYTES + 1;
+    fn index(part: &str) -> Option<usize> {
+        if !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        part.parse().ok().filter(|n| (1..=LAST).contains(n))
+    }
+    if fields.len() > 1024 {
+        return None;
+    }
+    let mut ranges = Vec::new();
+    for item in fields.split(',') {
+        let bounds = match item.split_once('-') {
+            None => {
+                let n = index(item)?;
+                (n, n)
+            }
+            Some(("", end)) => (1, index(end)?),
+            Some((start, "")) => (index(start)?, LAST),
+            Some((start, end)) => (index(start)?, index(end)?),
+        };
+        if bounds.0 > bounds.1 {
+            return None;
+        }
+        ranges.push(bounds);
+    }
+    ranges.sort_unstable();
+    Some(ranges)
+}
+
+fn cut_text(input: &str, delimiter: &str, fields: &str) -> Result<String> {
+    ensure!(
+        delimiter.len() == 1 && delimiter.is_ascii() && !delimiter.contains(['\0', '\r', '\n']),
+        "分隔符須為單一 ASCII 字元"
+    );
+    let ranges =
+        cut_fields(fields).context("欄位編號須介於 1 到 32769，範圍須由小到大，例如 1,3-5")?;
+    let mut out = String::with_capacity(input.len());
+    for line in input.split_terminator('\n') {
+        if !line.contains(delimiter) {
+            out.push_str(line);
+        } else {
+            let mut range = ranges.iter().peekable();
+            let mut emitted = false;
+            for (i, field) in line.split(delimiter).enumerate() {
+                let column = i + 1;
+                while range.next_if(|r| r.1 < column).is_some() {}
+                let Some(&(start, _)) = range.peek() else {
+                    break;
+                };
+                if column >= *start {
+                    if emitted {
+                        out.push_str(delimiter);
+                    }
+                    out.push_str(field);
+                    emitted = true;
+                }
+            }
+        }
+        out.push('\n');
+    }
+    Ok(out)
+}
+
 pub(super) fn run(
     name: &str,
     args: &BTreeMap<String, String>,
     until: Option<Instant>,
 ) -> Result<Value> {
     let input = args.get("text").map_or("", String::as_str);
-    ensure!(input.len() <= 32768, "輸入文字超過 32 KiB");
+    ensure!(input.len() <= MAX_TEXT_BYTES, "輸入文字超過 32 KiB");
+    if name == "cut" {
+        ensure!(until.is_none_or(|t| Instant::now() < t), "工具執行逾時");
+        let out = cut_text(input, &args["delimiter"], &args["fields"])?;
+        return Ok(json!({"stdout":out,"exit_code":0}));
+    }
     let mut cmd = Command::new(executable(name).context("裝置上找不到指令")?);
     cmd.env_clear()
         .env("PATH", "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
@@ -173,6 +355,51 @@ pub(super) fn run(
         "ss" => {
             cmd.arg("-s");
         }
+        "findmnt" => {
+            cmd.args(["--real", "--output", "SOURCE,TARGET,FSTYPE"]);
+        }
+        "list_block_devices" => {
+            cmd.args(["--output", "NAME,SIZE,TYPE,MOUNTPOINT"]);
+        }
+        "jq" => {
+            cmd.args(["--monochrome-output", "."]);
+        }
+        "filesystem_usage" => {
+            cmd.arg("-Pk");
+        }
+        "top_memory_processes" => {
+            cmd.arg("processes");
+        }
+        "top_cpu_processes" => {
+            cmd.args(["processes", "--cpu"]);
+        }
+        "power_status" => {
+            cmd.arg("power");
+        }
+        "lscpu" | "lsmod" | "lsusb" | "nproc" | "system_load" => {}
+        "lspci" => {
+            cmd.args(["-A", "linux-sysfs", "-nnk"]);
+        }
+        "getconf" => {
+            let key = args["variable"].as_str();
+            ensure!(
+                matches!(
+                    key,
+                    "PAGESIZE" | "CLK_TCK" | "OPEN_MAX" | "ARG_MAX" | "LONG_BIT"
+                ),
+                "請指定 PAGESIZE、CLK_TCK、OPEN_MAX、ARG_MAX 或 LONG_BIT"
+            );
+            cmd.arg(key);
+        }
+        "vmstat" => {
+            cmd.args(["1", "2"]);
+        }
+        "iostat" => {
+            cmd.args(["-d", "-k", "1", "2"]);
+        }
+        "mpstat" => {
+            cmd.args(["-P", "ALL", "1", "1"]);
+        }
         "wc" | "sort" | "uniq" | "sha256sum" => {}
         _ => anyhow::bail!("未知的 CLI 工具"),
     }
@@ -180,7 +407,7 @@ pub(super) fn run(
     let (status, out) = crate::process::bounded_output(
         &mut cmd,
         input.as_bytes(),
-        &Default::default(),
+        None,
         32780,
         Some(until.map_or(deadline, |t| t.min(deadline))),
     )?;
@@ -195,4 +422,38 @@ pub(super) fn run(
         return Ok(json!({"http_status":code.parse::<u16>()?,"body":body}));
     }
     Ok(json!({"stdout":text,"exit_code":status.code()}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn field_ranges_are_portable_and_bounded() {
+        for valid in ["1", "32769", "1,3-5", "-2", "4-", "3,1", "2,2"] {
+            assert!(cut_fields(valid).is_some(), "{valid}");
+        }
+        assert_eq!(cut_text("a|b|c|d\n", "|", "03,1-").unwrap(), "a|b|c|d\n");
+        assert_eq!(
+            cut_text("a|b\na||c|\nheader", "|", "2,4-").unwrap(),
+            "b\n|\nheader\n"
+        );
+        assert_eq!(cut_text("", "|", "1").unwrap(), "");
+        assert_eq!(cut_text("x|y|\n\n", "|", "3").unwrap(), "\n\n");
+        for invalid in [
+            "",
+            "-",
+            "0",
+            "1,0",
+            "3-2",
+            "1,,2",
+            "+9",
+            "1--2",
+            "88,",
+            "32770",
+            "9999999999999999",
+            "3-4294967295",
+        ] {
+            assert!(cut_fields(invalid).is_none(), "{invalid}");
+        }
+    }
 }

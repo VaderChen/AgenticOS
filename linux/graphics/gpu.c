@@ -48,6 +48,7 @@ struct Buffer {
   VkDeviceMemory memory;
   void *mapped;
   size_t capacity;
+  unsigned small_requests;
   bool coherent;
 };
 struct Image {
@@ -225,25 +226,46 @@ static void free_buffer(struct Gpu *g, struct Buffer *b) {
     g->FreeMemory(g->device, b->memory, NULL);
   memset(b, 0, sizeof *b);
 }
-static bool buffer(struct Gpu *g, struct Buffer *b, size_t bytes,
-                   VkBufferUsageFlags usage) {
-  if (b->capacity >= bytes)
-    return true;
-  free_buffer(g, b);
+static bool create_buffer(struct Gpu *g, struct Buffer *b, size_t bytes,
+                          VkBufferUsageFlags usage, VkMemoryPropertyFlags prefer) {
   VkBufferCreateInfo ci = {INFO(BUFFER_CREATE_INFO), .size = bytes,
                            .usage = usage,
                            .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
   CHECK(g->CreateBuffer(g->device, &ci, NULL, &b->handle));
   VkMemoryRequirements req;
   g->GetBufferMemoryRequirements(g->device, b->handle, &req);
-  /* 合成結果每幀都由 CPU 讀回，優先使用主機端可快取的記憶體。 */
-  VkMemoryPropertyFlags prefer=b==&g->dst ? VK_MEMORY_PROPERTY_HOST_CACHED_BIT
-                                          : VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
   if (!allocate(g, req, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, prefer, &b->memory, &b->coherent))
     return false;
   CHECK(g->BindBufferMemory(g->device, b->handle, b->memory, 0));
   CHECK(g->MapMemory(g->device, b->memory, 0, VK_WHOLE_SIZE, 0, &b->mapped));
   b->capacity = bytes;
+  return true;
+}
+enum { STAGING_RESERVE = 1024 * 1024 };
+static bool buffer(struct Gpu *g, struct Buffer *b, size_t bytes,
+                   VkBufferUsageFlags usage) {
+  /* 合成結果每幀都由 CPU 讀回，優先使用主機端可快取的記憶體。 */
+  VkMemoryPropertyFlags prefer = b == &g->dst ? VK_MEMORY_PROPERTY_HOST_CACHED_BIT
+                                              : VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+  if (bytes > b->capacity) {
+    free_buffer(g, b);
+    return create_buffer(g, b, bytes, usage, prefer);
+  }
+  if (b->capacity - bytes < STAGING_RESERVE || bytes > b->capacity / 4) {
+    b->small_requests = 0;
+    return true;
+  }
+  /* 連續小範圍更新才縮小，短暫開關選單仍沿用原緩衝。 */
+  if (++b->small_requests >= 60) {
+    b->small_requests = 0;
+    struct Buffer next = {0};
+    if (create_buffer(g, &next, bytes, usage, prefer)) {
+      free_buffer(g, b);
+      *b = next;
+    } else {
+      free_buffer(g, &next);
+    }
+  }
   return true;
 }
 static bool sync_memory(struct Gpu *g, struct Buffer *b, bool upload) {
@@ -329,12 +351,14 @@ static bool compute_setup(struct Gpu *g) {
   return true;
 }
 static bool compose(struct Gpu *g, const struct FrameSpec *f, const struct OrbRaster *raster,
-                    const uint32_t *input, uint32_t *out) {
+                    const struct Region *tile, const uint32_t *input, uint32_t *out) {
   if (!graphics_extent(f->sw, f->sh) || !graphics_extent(f->dw, f->dh))
     return false;
   if (!graphics_region(f) || f->layer_pixels > f->sw * f->sh || f->bar_height >= f->sh)
     return false;
-  size_t in = ((size_t)f->sw * f->sh + f->layer_pixels) * 4,
+  /* 光球專用的 shader 分支只讀 push constants 與霧帶取樣結果。 */
+  size_t source_pixels = tile ? (size_t)tile->w * tile->h : (size_t)f->sw * f->sh;
+  size_t in = raster ? sizeof(uint32_t) : (source_pixels + f->layer_pixels) * 4,
          bytes = (raster ? graphics_orb_samples(raster) : (size_t)f->w * f->h) * 4;
   if (!input && !raster && g->src.capacity < in)
     return false;
@@ -372,6 +396,7 @@ static bool compose(struct Gpu *g, const struct FrameSpec *f, const struct OrbRa
                       VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof *f, f);
   struct OrbRaster pass = {0};
   if(raster)pass.grid=raster->grid;
+  if(tile)pass.core=*tile;
   g->CmdPushConstants(g->commands,g->compute_layout,VK_SHADER_STAGE_COMPUTE_BIT,
                       sizeof *f,sizeof pass,&pass);
   unsigned width=raster?pass.grid.w:f->w, height=raster?pass.grid.h:f->h;
@@ -389,11 +414,15 @@ static bool compose(struct Gpu *g, const struct FrameSpec *f, const struct OrbRa
                 VK_ACCESS_SHADER_WRITE_BIT, out, bytes);
 }
 bool gpu_compose(struct Gpu *g,const struct FrameSpec *f,const uint32_t *input,uint32_t *out) {
-  return compose(g,f,NULL,input,out);
+  return compose(g,f,NULL,NULL,input,out);
+}
+bool gpu_compose_tile(struct Gpu *g,const struct FrameSpec *f,const struct Region *tile,
+                      const uint32_t *input,uint32_t *out) {
+  return compose(g,f,NULL,tile,input,out);
 }
 bool gpu_orb_raster(struct Gpu *g,const struct FrameSpec *f,uint32_t *out) {
   struct OrbRaster raster;
-  return graphics_orb_layout(f,&raster) && compose(g,f,&raster,NULL,out);
+  return graphics_orb_layout(f,&raster) && compose(g,f,&raster,NULL,NULL,out);
 }
 static bool scene_setup(struct Gpu *g) {
   VkAttachmentDescription attachments[2] = {
@@ -552,6 +581,14 @@ static void targets_free(struct Gpu *g) {
     memset(im, 0, sizeof *im);
   }
   g->target_width = g->target_height = 0;
+}
+void gpu_idle(struct Gpu *g) {
+  /* 前一幀已完成 fence 回讀。視窗和面板都持有自己的結果。 */
+  if (g->src.capacity > STAGING_RESERVE)
+    free_buffer(g, &g->src);
+  if (g->dst.capacity > STAGING_RESERVE)
+    free_buffer(g, &g->dst);
+  targets_free(g);
 }
 static bool target(struct Gpu *g, unsigned w, unsigned h) {
   if (g->target_width == w && g->target_height == h)

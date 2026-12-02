@@ -3,6 +3,10 @@ set -eu
 vm=/var/lib/agenticos-dev/webview-vm
 engine=/usr/local/libexec/agenticos-webview
 [ -x "$engine" ] || engine=/usr/local/bin/agenticos-webview
+packaged=/opt/agenticos/webkit/agenticos-webview
+if [ ! -x "$engine" ] && [ -x "$packaged" ] && ldd "$packaged" >/dev/null 2>&1; then
+    engine=$packaged
+fi
 if [ -x "$vm/start" ]; then
     if [ ! -x "$engine" ] || ! unshare -Ur true 2>/dev/null; then exec "$vm/start"; fi
 fi

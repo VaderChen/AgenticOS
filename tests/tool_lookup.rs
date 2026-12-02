@@ -11,8 +11,15 @@ use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use std::{net::Shutdown, os::unix::net::UnixStream, thread, time::Duration};
 
-struct Discovery(u8);
-impl Model for Discovery {
+struct Discovery<'a> {
+    round: u8,
+    namespace: &'a str,
+    query: &'a str,
+    name: &'a str,
+    args: Value,
+    expected: &'a str,
+}
+impl Model for Discovery<'_> {
     fn round(
         &mut self,
         h: &[Value],
@@ -31,43 +38,42 @@ impl Model for Discovery {
             })
         };
         assert!(has("desktop", "find_tools"));
-        let (ns, name, args) = match self.0 {
+        let (ns, name, args) = match self.round {
             0 => {
-                assert!(!has("cli", "grep"));
-                ("desktop", "find_tools", json!({"query":"grep"}))
+                assert!(!has(self.namespace, self.name));
+                ("desktop", "find_tools", json!({"query":self.query}))
             }
             1 => {
-                assert!(has("cli", "grep"));
+                assert!(has(self.namespace, self.name));
                 let output: Value =
                     serde_json::from_str(h.last().unwrap()["output"].as_str().unwrap())?;
-                assert_eq!(output["matches"][0]["tool"]["name"], "grep");
-                (
-                    "cli",
-                    "grep",
-                    json!({"text":"平板正常\n桌面正常\n","pattern":"平板"}),
-                )
+                let matches = output["matches"].as_array().unwrap();
+                if self.namespace == "cli" {
+                    assert_eq!(matches[0]["tool"]["name"], self.name);
+                }
+                assert!(matches.iter().any(|m| m["namespace"] == self.namespace && m["tool"]["name"] == self.name));
+                (self.namespace, self.name, self.args.clone())
             }
             _ => {
                 let output: Value =
                     serde_json::from_str(h.last().unwrap()["output"].as_str().unwrap())?;
-                assert_eq!(output["stdout"], "平板正常\n");
+                assert!(output["stdout"].as_str().unwrap().contains(self.expected));
                 return Ok(Round {
                     text: "完成".into(),
                     items: vec![],
                 });
             }
         };
-        self.0 += 1;
+        self.round += 1;
         Ok(Round {
             text: String::new(),
             items: vec![
-                json!({"type":"function_call","call_id":self.0.to_string(),"namespace":ns,"name":name,"arguments":args.to_string()}),
+                json!({"type":"function_call","call_id":self.round.to_string(),"namespace":ns,"name":name,"arguments":args.to_string()}),
             ],
         })
     }
 }
-#[test]
-fn deferred_cli_can_be_found_and_executed() -> Result<()> {
+fn discover(query: &str, name: &str, args: Value, expected: &str) -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut store = Store::open(dir.path())?;
     let (sock, _client) = UnixStream::pair()?;
@@ -75,12 +81,143 @@ fn deferred_cli_can_be_found_and_executed() -> Result<()> {
     let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[]);
     assert_eq!(
         agent.answer(
-            &mut Discovery(0),
+            &mut Discovery {
+                round: 0,
+                namespace: "cli",
+                query,
+                name,
+                args,
+                expected
+            },
             vec![json!({"role":"user","content":"幫我一下"})]
         )?,
         "完成"
     );
     Ok(())
+}
+
+#[test]
+#[ignore = "需先建置兩種映像並安裝 QEMU 與對應韌體"]
+fn discover_guest_file_checksum() -> Result<()> {
+    use agenticos::{
+        agent::kernel_tools,
+        machine::{Arch, Guest},
+    };
+    let root = std::env::current_dir()?;
+    for arch in Arch::BOTH {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let (_guest, socket) = Guest::start(&root, arch, dir.path(), true)?;
+        let mut wire = Wire::new(socket)?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(40);
+        let catalog = loop {
+            let frame = wire.next_frame(Some(deadline))?;
+            if frame.0 == b't' {
+                break kernel_tools(&frame.1)?;
+            }
+        };
+        wire.kernel_call("write", "/sample", "123456789")?;
+        let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &catalog);
+        let mut model = Discovery {
+            round: 0,
+            namespace: "system",
+            query: "檔案完整性",
+            name: "crc32",
+            args: json!({"path":"/sample"}),
+            expected: "cbf43926",
+        };
+        assert_eq!(
+            agent.answer(
+                &mut model,
+                vec![json!({"role":"user","content":"幫我一下"})]
+            )?,
+            "完成"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn deferred_cli_can_be_found_and_executed() -> Result<()> {
+    discover(
+        "grep",
+        "grep",
+        json!({"text":"平板正常\n桌面正常\n","pattern":"平板"}),
+        "平板正常\n",
+    )
+}
+
+#[test]
+fn discover_delimited_fields() -> Result<()> {
+    discover(
+        "請根據分隔文字擷取欄位",
+        "cut",
+        json!({"text":"node\t平板\t32\t正常\nshort\t測試\nvm\t桌面\t64\t啟動\n","delimiter":"\t","fields":"2,4-"}),
+        "平板\t正常\n測試\n桌面\t啟動\n",
+    )
+}
+
+#[test]
+#[ignore = "需要提供模組清單的 Linux 核心及 lsmod"]
+fn discover_kernel_modules() -> Result<()> {
+    discover("列出已載入的核心模組", "lsmod", json!({}), "Module")
+}
+
+#[test]
+fn discover_system_configuration() -> Result<()> {
+    let value = std::process::Command::new("getconf")
+        .arg("PAGESIZE")
+        .output()?;
+    let expected = String::from_utf8(value.stdout)?;
+    ensure!(
+        value.status.success() && expected.trim().parse::<usize>()? > 0,
+        "無效的分頁大小"
+    );
+    discover(
+        "記憶體分頁大小",
+        "getconf",
+        json!({"variable":"PAGESIZE"}),
+        &expected,
+    )
+}
+
+#[test]
+#[ignore = "需要已安裝系統工具的 Linux"]
+fn discover_host_processors_and_usb() -> Result<()> {
+    for (query, tool) in [("可用處理器數", "nproc"), ("USB 周邊", "lsusb")] {
+        let reference = std::process::Command::new(tool).output()?;
+        ensure!(reference.status.success(), "命令執行失敗");
+        discover(
+            query,
+            tool,
+            json!({}),
+            &String::from_utf8(reference.stdout)?,
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "需要有 PCI 裝置並已安裝 pciutils 的 Linux"]
+fn discover_pci_devices() -> Result<()> {
+    discover("PCIe 裝置", "lspci", json!({}), "[")
+}
+
+#[test]
+#[ignore = "需在已安裝系統工具的 AgenticOS Linux 上執行"]
+fn installed_system_utilities() -> Result<()> {
+    discover("處理器用量排行", "top_cpu_processes", json!({}), "CPU_%")?;
+    discover("程序記憶體", "top_memory_processes", json!({}), "RSS_KiB")?;
+    discover("電池電量", "power_status", json!({}), "CAPACITY")?;
+    discover("剩餘磁碟空間", "filesystem_usage", json!({}), "Filesystem")?;
+    discover("平均負載", "system_load", json!({}), "load average")?;
+    discover("虛擬記憶體", "vmstat", json!({}), "swpd")?;
+    discover("磁碟吞吐量", "iostat", json!({}), "Device")?;
+    discover("每核使用率", "mpstat", json!({}), "CPU")?;
+    discover("掛載點", "findmnt", json!({}), "TARGET")?;
+    discover("lscpu", "lscpu", json!({}), "Architecture")?;
+    discover("區塊裝置", "list_block_devices", json!({}), "MOUNTPOINT")?;
+    discover("json 格式化", "jq", json!({"text":"{\"a\":1}"}), "\"a\": 1")
 }
 
 struct Silent;

@@ -1,0 +1,48 @@
+#!/bin/sh
+# 保留每個已安裝版本，只共用內容與屬性均相同的一般檔案。
+set -eu
+export LC_ALL=C
+base=/var/lib/agenticos-dev/network-tools
+tool=/opt/agenticos/sparse-image
+[ -d "$base" ] || exit 0
+[ "$(readlink -f "$base")" = "$base" ] || exit 1
+[ -z "$(find "$base" -maxdepth 0 \( ! -user root -o -perm -020 -o -perm -002 \) -print)" ] || exit 1
+[ -x "$tool" ] || exit 1
+work=$(mktemp -d "$base/.share.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+set --
+for dir in "$base"/*; do
+    id=${dir##*/}
+    case "$id" in *[!0-9a-f]*) continue ;; esac
+    [ "${#id}" -eq 64 ] && [ -d "$dir" ] && [ ! -L "$dir" ] || continue
+    unsafe=$(find "$dir" -type d \( ! -user root -o -perm -020 -o -perm -002 \) -print)
+    [ -z "$unsafe" ] || continue
+    set -- "$@" "$dir"
+done
+# 一律使用排序較前的版本作為來源，即使重複執行也維持同一方向。
+while [ "$#" -gt 1 ]; do
+    source=$1
+    shift
+    for target do
+        find "$target" -type f -user root ! -perm -020 ! -perm -002 -size +0c -exec sh -ec '
+            source=$1 target=$2 work=$3 tool=$4
+            shift 4
+            for file do
+                old="$source/${file#"$target"/}"
+                [ -f "$old" ] && [ ! "$file" -ef "$old" ] || continue
+                [ "$(readlink -f "$old")" = "$old" ] || continue
+                # 原本已有其他名稱的檔案須保留其硬連結關係。
+                [ "$(stat -c %h "$file")" = 1 ] || continue
+                ln "$old" "$work/source" || continue
+                if ln "$file" "$work/target"; then
+                    if "$tool" --same-model "$work/source" "$work/target" &&
+                        [ "$old" -ef "$work/source" ] && [ "$file" -ef "$work/target" ]; then
+                        mv -Tf "$work/source" "$file"
+                    fi
+                    rm -f "$work/target"
+                fi
+                rm -f "$work/source"
+            done
+        ' sh "$source" "$target" "$work" "$tool" {} +
+    done
+done

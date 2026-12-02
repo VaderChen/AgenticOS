@@ -25,8 +25,10 @@ static unsigned frame_width, frame_height, desired_width, desired_height;
 static bool failed;
 static bool ready, attached;
 static uint64_t next_warm;
-static bool desktop_ready, defer_prewarm;
-void webview_desktop_ready(void){desktop_ready=true;}
+static bool prewarm_enabled, defer_prewarm;
+void webview_desktop_ready(void) {
+  prewarm_enabled = access("/etc/agenticos/webview-prewarm", F_OK) == 0;
+}
 static char document[WEB_MAX_DOCUMENT + 1], javascript[WEB_MAX_DOCUMENT + 1],
     language[16];
 static uint64_t opened;
@@ -182,8 +184,10 @@ const uint32_t *webview_pixels(unsigned *w, unsigned *h) {
 }
 void webview_poll(void) {
   if (channel < 0) {
+    if (!prewarm_enabled || defer_prewarm || attached)
+      return;
     uint64_t t = hal.millis();
-    if (!desktop_ready || defer_prewarm || attached || t < next_warm)
+    if (t < next_warm)
       return;
     next_warm = t + 60000;
     if (access("/var/lib/agenticos-dev/webview-vm/start", X_OK) ||
@@ -217,8 +221,9 @@ void webview_poll(void) {
         offset = 0;
         ready = true;
         opened = hal.millis();
-        if ((header.x & WEB_RLE_SUPPORT) &&
-            !command(WEB_FEATURES, WEB_RLE_SUPPORT, 0, NULL))
+        unsigned features = header.x & (WEB_RLE_SUPPORT | WEB_DIRECT_LOAD);
+        if (features && !command(WEB_FEATURES, features,
+                                 (features & WEB_DIRECT_LOAD) && !attached, NULL))
           return;
         if (attached && !load_page())
           return;

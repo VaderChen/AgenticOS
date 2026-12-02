@@ -1,3 +1,5 @@
+#[path = "agenticos/ota.rs"]
+mod ota;
 use agenticos::{
     auth::Api,
     machine::{Arch, Guest},
@@ -16,6 +18,8 @@ fn launch() -> Result<()> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--linux-desktop" => linux = true,
+            "--provider-setup" => return agenticos::provider::setup(args.collect()),
+            "--ota" => return ota::run(args.collect()),
             "--version" => {
                 println!("AgenticOS {}", env!("CARGO_PKG_VERSION"));
                 return Ok(());

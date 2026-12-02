@@ -1,0 +1,115 @@
+#define _POSIX_C_SOURCE 200809L
+#include "view.h"
+#include "../controls.h"
+#include "../surface.h"
+#include "../shell-menu.h"
+#include "strings.h"
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+#define STATE "/run/agenticos-installer/"
+static char status[32], edition[80], location[256], disks[24][120];
+static int count, chosen, page;
+static bool confirm;
+enum { PER_PAGE=4, TOP=154, ROW=40 };
+bool install_view_active(void) { return !access(STATE "edition", R_OK); }
+static void read_line(const char *path, char *out, size_t cap) {
+  out[0]=0;
+  FILE *f=fopen(path,"r");
+  if (!f) return;
+  if (fgets(out,(int)cap,f)) out[strcspn(out,"\r\n")]=0;
+  fclose(f);
+}
+void install_view_poll(void) {
+  char state[32], list[24][120]={{0}};
+  read_line(STATE "status",state,sizeof state);
+  read_line(STATE "edition",edition,sizeof edition);
+  read_line(STATE "source-location",location,sizeof location);
+  int found=0;
+  FILE *f=fopen(STATE "disks","r");
+  if (f) {
+    while (found<24 && fgets(list[found],sizeof list[0],f)) {
+      list[found][strcspn(list[found],"\r\n")]=0;
+      if (*list[found]) ++found;
+    }
+    fclose(f);
+  }
+  if (found!=count || memcmp(disks,list,sizeof disks)) {
+    confirm=false; chosen=page=0; count=found; memcpy(disks,list,sizeof disks);
+    desktop_invalidate();
+  }
+  if (strcmp(state,status)) {
+    snprintf(status,sizeof status,"%s",state); confirm=false; desktop_invalidate();
+  }
+}
+static void command(const char *action,const char *disk) {
+  FILE *f=fopen(STATE "request.tmp","w");
+  if (!f) return;
+  int ok=fprintf(f,"%s\n%s\n",action,disk)>0;
+  if (!fclose(f) && ok) rename(STATE "request.tmp",STATE "request");
+}
+static void action(void) {
+  if (!strcmp(status,"done")) { command("restart",""); return; }
+  if (strcmp(status,"ready") || !count) return;
+  if (confirm) { command("install",disks[chosen]); confirm=false; }
+  else confirm=true;
+}
+void install_view_draw(int w,int h) {
+  control_card(8,8,w-16,88);
+  label(22,21,edition,INK,1,w-168);
+  if(strcmp(status,"running") && strcmp(status,"done"))control_action(w-304,18,146,IC_CHAT,tr(T_provider_title),false);
+  label(22,54,tr(T_setup_source),DIM,1,160);
+  label(155,54,!strcmp(status,"source")?tr(T_setup_source_wait):location,INK,1,w-16);
+  control_action(w-148,18,126,IC_LANGUAGE,desktop_locale()==1?"English":"繁體中文",false);
+  if (!strcmp(status,"running") || !strcmp(status,"working")) {
+    linux_activity(22,122,ACCENT);
+    label(53,124,tr(T_setup_busy),INK,1,w-20);
+    return;
+  }
+  if (!strcmp(status,"done") || !strcmp(status,"failed")) {
+    label(22,124,tr(!strcmp(status,"done")?T_setup_ok:T_setup_failed),INK,1,w-20);
+  } else {
+    control_card(8,106,w-16,TOP-106+PER_PAGE*ROW+10);
+    label(22,119,tr(confirm?T_setup_confirm:T_setup_target),INK,1,w-24);
+    if (!count) label(22,TOP,tr(T_setup_empty),DIM,1,w-22);
+    for (int i=0;i<PER_PAGE && page*PER_PAGE+i<count;++i) {
+      int n=page*PER_PAGE+i, y=TOP+i*ROW;
+      control_row(18,y,w-36,ROW-4,n==chosen);
+      label(30,y+9,disks[n],INK,1,w-30);
+    }
+  }
+  control_action(12,h-54,136,IC_RELOAD,tr(T_hardware_refresh),false);
+  if (count>PER_PAGE && !confirm) {
+    control_action(154,h-54,110,IC_BACK,tr(T_previous),false);
+    control_action(270,h-54,110,IC_OPEN,tr(T_next),false);
+  }
+  if (confirm) control_action(155,h-54,126,IC_BACK,tr(T_cancel_action),false);
+  if (!strcmp(status,"done") || (!strcmp(status,"ready") && count))
+    control_action(w-206,h-54,192,IC_CHECK,tr(!strcmp(status,"done")?T_setup_restart:confirm?T_setup_write:T_install),true);
+}
+void install_view_tap(int x,int y,int w,int h) {
+  if (x>=w-304 && x<w-158 && y>=18 && y<54 && strcmp(status,"running") && strcmp(status,"done")) {linux_open_panel(WIN_PROVIDER);return;}
+  if (x>=w-148 && y>=18 && y<54) { desktop_set_language(desktop_locale()==1?0:1); return; }
+  if (!strcmp(status,"running") || !strcmp(status,"working")) return;
+  if (y>=h-54 && y<h-18) {
+    if (x>=w-206 && x<w-14) action();
+    else if (x>=12 && x<148) { confirm=false; command("refresh",""); }
+    else if (confirm && x>=155 && x<281) confirm=false;
+    else if (count>PER_PAGE && x>=154 && x<264 && page>0) --page;
+    else if (count>PER_PAGE && x>=270 && x<380 && (page+1)*PER_PAGE<count) ++page;
+  } else if (x>=18 && x<w-18 && y>=TOP && y<TOP+PER_PAGE*ROW) {
+    int n=page*PER_PAGE+(y-TOP)/ROW;
+    if (n<count && chosen!=n) { chosen=n; confirm=false; }
+  }
+  desktop_invalidate();
+}
+bool install_view_key(unsigned key,bool down) {
+  if (!down) return true;
+  if (key==KEY_ESCAPE) confirm=false;
+  if (key==KEY_F5) command("refresh","");
+  if (key==KEY_DOWN && chosen+1<count) { ++chosen; confirm=false; }
+  if (key==KEY_UP && chosen>0) { --chosen; confirm=false; }
+  if (key==KEY_ENTER || key==KEY_KP_ENTER) action();
+  page=chosen/PER_PAGE; desktop_invalidate(); return true;
+}

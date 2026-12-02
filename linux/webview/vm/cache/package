@@ -1,0 +1,45 @@
+#!/bin/sh
+# 跨架構容器的 TCG 若失敗，主機 QEMU 可在相同目標核心、唯讀系統碟與 CPU 下驗證。
+set -eu
+stage=$1; platform=$2; arch=$3
+vm=$(CDPATH='' cd "$(dirname "$0")/.." && pwd)
+cache="$stage/shaders"
+mkdir -p "$cache/container" "$cache/host"
+run_container() {
+    access=ro
+    if [ "$1" = inject ]; then access=rw; fi
+    docker run --rm --platform "linux/$platform" --network none --read-only --cap-drop ALL \
+        --security-opt no-new-privileges --tmpfs /tmp --user "$(id -u):$(id -g)" \
+        -v "$stage/out:/payload:$access" -v "$cache:/shaders" "agenticos-web-trainer:$platform" \
+        "$1" "$arch" /payload "/shaders/$2"
+}
+run_host() {
+    case "$(uname -m):$arch" in
+        arm64:x86_64|aarch64:x86_64|x86_64:aarch64|amd64:aarch64) ;;
+        *) echo 'WebView 客體驗證失敗' >&2; return 1;;
+    esac
+    command -v "qemu-system-$arch" >/dev/null || {
+        echo "跨架構訓練需要主機的 qemu-system-$arch" >&2; return 1;
+    }
+    if [ ! -x "$stage/bin/webview-smoke" ]; then
+        mkdir -p "$stage/bin"
+        cc -O2 -std=c11 -Wall -Wextra -Werror "$vm/../../../tests/webview_smoke.c" -o "$stage/bin/webview-smoke" || return 1
+    fi
+    echo "以主機 qemu-system-$arch 執行 WebView $1" >&2
+    PATH="$stage/bin:$PATH" sh "$vm/cache/build" "$1" "$arch" "$stage/out" "$cache/host"
+}
+if [ "${4:-}" = verify ]; then
+    run_container verify container || run_host verify
+    exit
+fi
+source=container
+if ! run_container capture "$source"; then
+    source=host
+    run_host capture
+fi
+run_container inject "$source"
+if [ "$source" = host ]; then
+    run_host verify
+elif ! run_container verify "$source"; then
+    run_host verify
+fi

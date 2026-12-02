@@ -1,0 +1,30 @@
+#!/bin/sh
+# 依本機開機映像的套件歸屬選擇更新管道。
+set -eu
+mode=${1:-status}
+case "$mode" in status|check|upgrade) ;; *) echo '用法：agenticos-kernel [status|check|upgrade]' >&2; exit 2;; esac
+release=$(uname -r)
+printf '執行中的 Linux 核心 %s（%s）\n' "$release" "$(uname -m)"
+flavor=${release##*-}
+image=/boot/vmlinuz-$flavor
+owner=$(apk info -Wq "$image" 2>/dev/null) || owner=''
+if [ "$owner" != "linux-$flavor" ]; then
+    echo '此核心由平台開機映像管理。'
+    [ "$mode" = status ] && exit 0
+    exit 2
+fi
+apk list --installed "$owner"
+case "$mode" in
+    check) apk --no-cache policy "$owner" ;;
+    upgrade)
+        # 若開機分割區未掛載，不能將新版寫進底下的根檔案系統。
+        if awk '$2=="/boot" {found=1} END {exit !found}' /etc/fstab && ! mountpoint -q /boot; then
+            echo '請先掛載 /boot 再更新核心。' >&2; exit 1
+        fi
+        [ -s "$image" ] || { echo '找不到目前的核心映像。' >&2; exit 1; }
+        apk --no-cache --wait 60 upgrade "$owner"
+        ;;
+esac
+if ! apk info -L "$owner" | grep -Fxq "boot/config-$release"; then
+    echo '已安裝的核心與執行中版本不同，下次開機會載入開機選單所選的映像。'
+fi

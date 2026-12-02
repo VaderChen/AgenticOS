@@ -22,6 +22,7 @@ static uint32_t cells[ROWS][COLS];
 static int master = -1, cols = 80, rows = 20, col, line, first, scrollback,
            anchor, save_col, save_line;
 static pid_t child;
+static bool starting;
 static bool shifted, control, alt, ended;
 static unsigned escape, par[8], param, unicode, left;
 static void blank(int row) { memset(cells[row % ROWS], 0, sizeof cells[0]); }
@@ -230,6 +231,7 @@ void terminal_open(void) {
   fcntl(master, F_SETFD, FD_CLOEXEC);
   fcntl(master, F_SETFL, O_NONBLOCK);
   ended = false;
+  starting = true;
 }
 void terminal_close(void) {
   if (master >= 0) {
@@ -256,6 +258,7 @@ void terminal_poll(void) {
       n++;
       break;
     }
+    starting = false;
     for (ssize_t j = 0; j < got; j++)
       feed((unsigned char)buf[j]);
     n++;
@@ -356,6 +359,7 @@ void terminal_draw(int w, int h) {
   if (!scrollback && !ended)
     rect(12 + col * CELL_W, 22 + (line - anchor) * CELL_H, 8, 2, 0x8cdeb5);
   rect(0, h - 39, w, 39, 0x323a43);
+  if (starting && !ended && master >= 0) linux_activity(12, h - 31, ON_DARK_ACCENT);
   if (ended)
     label(12, h - 28, tr(T_terminal_ended), PAPER, 1, w - 206);
   linux_icon(IC_KEYBOARD, w - 187, h - 33, 25, PAPER, 0);

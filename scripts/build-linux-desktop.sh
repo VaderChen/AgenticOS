@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
+. ./scripts/build-env.sh
 arch=${1:-ARM64}
 case "$arch" in ARM64) triple=aarch64;; X64) triple=x86_64;; *) echo "支援的架構為 ARM64 與 X64" >&2; exit 2;; esac
 cargo run --quiet --release --locked --bin image-build -- --resources
@@ -16,9 +17,14 @@ for name in NotoSans NotoSansTC NotoSansJP NotoSansKR; do
 done
 cp assets/fonts/noto/*-OFL.txt "dist/linux-$arch/fonts/"
 ./scripts/build-graphics.sh "$arch"
-zig cc -target "$triple-linux-musl" -std=c11 -DAGENTICOS_LINUX -static -O2 -fno-builtin -Wall -Wextra -Werror -iquote build linux/font.c linux/icons.c linux/platform.c linux/hardware-status.c linux/audio-control.c linux/graphics/damage.c linux/graphics/orb-raster.c linux/graphics/client.c linux/webview/client.c linux/browser/client.c linux/browser/tiles.c linux/plan-view.c linux/monitor-view.c linux/terminal.c linux/app-view.c linux/touch-ui.c linux/windows.c linux/shell-menu.c linux/assets.S kernel/boot-splash.c kernel/voice-orb.c kernel/desktop.c kernel/richtext.c kernel/math-layout.c kernel/md-parser.c kernel/apps.c kernel/console.c kernel/runtime.c kernel/filesystem.c kernel/scheduler.c kernel/system.c kernel/drivers/serial.c -lm -o "dist/linux-$arch/agenticos-desktop"
-zig cc -target "$triple-linux-musl" -std=c11 -static -O2 -Wall -Wextra -Werror linux/app-jail.c -o "dist/linux-$arch/agenticos-jail"
-cargo zigbuild --release --locked -p agenticos --bin agenticos --bin agenticos-monitor --bin agenticos-wifi-profile --target "$triple-unknown-linux-musl"
-for file in agenticos agenticos-monitor agenticos-wifi-profile; do
+zig cc -target "$triple-linux-musl" -std=c11 -DAGENTICOS_LINUX -static -Wl,--strip-debug -O2 -fno-builtin -Wall -Wextra -Werror -iquote build linux/font.c linux/icons.c linux/activity.c linux/platform.c linux/hardware-status.c linux/network-status.c linux/installer/view.c linux/installer/ota-view.c linux/installer/provider-view.c linux/audio-control.c linux/graphics/damage.c linux/graphics/orb-raster.c linux/graphics/client.c linux/webview/client.c linux/browser/client.c linux/browser/tiles.c linux/plan-view.c linux/monitor-view.c linux/process-view.c linux/hardware-view.c linux/bluetooth-view.c linux/wifi-query.c linux/terminal.c linux/app-view.c linux/touch-ui.c linux/windows.c linux/shell-menu.c linux/assets.S kernel/boot-splash.c kernel/voice-orb.c kernel/desktop.c kernel/richtext.c kernel/math-layout.c kernel/md-parser.c kernel/apps.c kernel/console.c kernel/runtime.c kernel/filesystem.c kernel/scheduler.c kernel/system.c kernel/drivers/serial.c -lm -o "dist/linux-$arch/agenticos-desktop"
+zig cc -target "$triple-linux-musl" -std=c11 -static -Wl,--strip-debug -O2 -Wall -Wextra -Werror linux/app-jail.c -o "dist/linux-$arch/agenticos-jail"
+zig cc -target "$triple-linux-musl" -std=c11 -static -Os -s -Wall -Wextra -Werror linux/sparse-image.c -o "dist/linux-$arch/sparse-image"
+cargo zigbuild --release --locked -p agenticos --bin agenticos --bin agenticos-monitor --bin agenticos-wifi-profile --bin agenticos-bluetooth --target "$triple-unknown-linux-musl"
+for file in agenticos agenticos-monitor agenticos-wifi-profile agenticos-bluetooth; do
     install -m 755 "${CARGO_TARGET_DIR:-target}/$triple-unknown-linux-musl/release/$file" "dist/linux-$arch/$file"
 done
+if [ "$arch" = ARM64 ]; then
+    cargo zigbuild --release --locked -p agenticos --bin agenticos-bluetooth-gateway --target "$triple-unknown-linux-musl"
+    install -m 755 "${CARGO_TARGET_DIR:-target}/$triple-unknown-linux-musl/release/agenticos-bluetooth-gateway" "dist/linux-$arch/"
+fi

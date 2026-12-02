@@ -2,6 +2,9 @@
 pub mod agent;
 pub mod apps;
 pub mod auth;
+mod claude;
+pub mod provider;
+pub mod hardware;
 pub mod http;
 pub mod machine;
 pub mod native_apps;

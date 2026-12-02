@@ -102,7 +102,7 @@ pub struct Session {
     wire: Wire,
     mic: Box<dyn Microphone>,
     pub provider: Option<(String, Box<dyn Model>)>,
-    provider_file: Option<PathBuf>,
+    native_provider: bool,
     provider_model: String,
     pub observer: Option<Sender<Frame>>,
     device: Value,
@@ -127,7 +127,7 @@ impl Session {
             wire,
             mic,
             provider: None,
-            provider_file: None,
+            native_provider: false,
             provider_model: String::new(),
             observer: None,
             device: Value::Null,
@@ -141,50 +141,19 @@ impl Session {
         }
     }
     pub fn load_linux_provider(&mut self) -> Result<()> {
-        use std::os::unix::fs::MetadataExt;
-        #[derive(serde::Deserialize)]
-        struct Provider {
-            base: String,
-            model: String,
-            key: String,
+        self.native_provider = true;
+        let path = crate::provider::path();
+        if let Some(p) = crate::provider::Provider::load(&path)? {
+            let base = url::Url::parse(&p.base)?;
+            self.provider_model = p.model.clone();
+            self.provider = Some((
+                base.host_str().unwrap_or("API").into(),
+                p.into_model(self.api.client.clone()),
+            ));
+        } else {
+            self.provider = None;
+            self.provider_model.clear();
         }
-        let Some(path) = std::env::var_os("AGENTICOS_PROVIDER_FILE") else {
-            return Ok(());
-        };
-        let path = PathBuf::from(path);
-        let file = match File::open(&path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-            file => file?,
-        };
-        let meta = file.metadata()?;
-        ensure!(
-            meta.is_file() && meta.mode() & 0o077 == 0 && meta.len() <= 32768,
-            "API 設定檔權限或大小不符"
-        );
-        let p: Provider = serde_json::from_reader(file)?;
-        let base = url::Url::parse(&p.base)?;
-        ensure!(
-            base.scheme() == "https"
-                && base.has_host()
-                && base.username().is_empty()
-                && base.password().is_none()
-                && base.query().is_none()
-                && base.fragment().is_none()
-                && !p.model.trim().is_empty()
-                && !p.key.trim().is_empty(),
-            "API 設定不完整"
-        );
-        self.provider_model.clone_from(&p.model);
-        self.provider_file = Some(path);
-        self.provider = Some((
-            base.host_str().unwrap_or("API").into(),
-            Box::new(crate::responses::Responses::new(
-                self.api.client.clone(),
-                p.base.as_str(),
-                p.key,
-                p.model,
-            )),
-        ));
         Ok(())
     }
     fn threads(&mut self) -> Result<()> {
@@ -226,17 +195,13 @@ impl Session {
     }
     fn refresh(&mut self) -> Result<()> {
         let id = &self.store.identity;
-        let label = self
-            .provider
-            .as_ref()
-            .map(|p| p.0.as_str())
-            .unwrap_or_else(|| {
-                if id.tokens.access_token.is_empty() {
-                    ""
-                } else {
-                    &id.email
-                }
-            });
+        let label = if id.tokens.access_token.is_empty() {
+            ""
+        } else if id.email.is_empty() {
+            &id.subject
+        } else {
+            &id.email
+        };
         for (k, v) in [
             (b'H', ""),
             (b'G', &self.store.desktop.language),
@@ -249,9 +214,7 @@ impl Session {
             b'>',
             &self.store.desktop.speech_rate.clamp(50, 150).to_string(),
         )?;
-        if self.provider_file.is_some() {
-            self.wire.send(b'm', &self.provider_model)?;
-        }
+        self.wire.send(b'm', &self.provider_model)?;
         self.wire.send(
             b'@',
             if self.store.desktop.advanced_home {
@@ -740,6 +703,10 @@ impl Session {
     }
     fn handle(&mut self, Frame(k, v): &Frame) -> Result<()> {
         match *k {
+            b'H' if self.native_provider && v == "provider-reload" => {
+                self.load_linux_provider()?;
+                self.wire.send(b'm', &self.provider_model)?;
+            }
             b'H' => {
                 self.cancel_recording()?;
                 self.refresh()?;
@@ -868,17 +835,6 @@ impl Session {
                     })?;
                     self.plan_view()?;
                 }
-                if let Some(path) = &self.provider_file {
-                    match std::fs::remove_file(path) {
-                        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                        result => result.context("無法移除裝置的 API 憑證")?,
-                    }
-                    self.provider = None;
-                    self.provider_file = None;
-                    self.provider_model.clear();
-                    self.wire.send(b'm', "")?;
-                    return self.refresh();
-                }
                 let result = self.api.logout(&mut self.store);
                 self.refresh()?;
                 result?;
@@ -1003,6 +959,11 @@ impl Session {
                 return Ok(());
             }
             let op = b"AQXV?".contains(&frame.0);
+            // 主機循序處理桌面要求。用同一組開始與結束通知涵蓋所有相關視窗。
+            let activity = b"FILWZY{gANO<XQUV?zGJ".contains(&frame.0);
+            if activity {
+                self.wire.send(b'&', &char::from(frame.0).to_string())?;
+            }
             let result = self.handle(&frame);
             if self.api.stop.load(Ordering::Acquire) {
                 return Ok(());
@@ -1018,6 +979,9 @@ impl Session {
             }
             if op && self.record_until.is_none() {
                 self.wire.send(b'P', "0")?;
+            }
+            if activity {
+                self.wire.send(b'&', "")?;
             }
             if let Some(tx) = &self.observer {
                 let _ = tx.send(frame);

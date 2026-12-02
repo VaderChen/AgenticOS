@@ -22,8 +22,12 @@ mkdir -p /opt/agenticos/apps /opt/agenticos/licenses /usr/share/fonts/agenticos 
 mkdir -p /opt/agenticos/graphics /opt/agenticos/sdk
 for f in graphics/vulkan-*; do put "$f" "/opt/agenticos/$f" 755; done
 mkdir -p /usr/local/libexec
+put agenticos-bluetooth /usr/local/libexec/agenticos-bluetooth 755
 put graphics/webview-launch /usr/local/libexec/agenticos-webview-launch 755
 put install-webview /opt/agenticos/install-webview 755
+put install-voice /opt/agenticos/install-voice 755
+put sparse-image /opt/agenticos/sparse-image 755
+put compact-system-images /opt/agenticos/compact-system-images 755
 put install-toolchain /opt/agenticos/install-toolchain 755
 put agenticos-boot.gif /opt/agenticos/agenticos-boot.gif 644
 for f in sdk/*; do put "$f" "/opt/agenticos/$f" 644; done
@@ -34,8 +38,18 @@ for f in fonts/*; do put "$f" "/usr/share/fonts/agenticos/${f##*/}" 644; done
 put 60-agenticos.conf /etc/fonts/conf.d/60-agenticos.conf 644
 ./install-voice "AgenticOS-Voice-$(cat architecture).tar.gz"
 put agenticos-dev /usr/local/bin/agenticos-dev 755
+mkdir -p /usr/local/sbin
+put agenticos-kernel /usr/local/sbin/agenticos-kernel 755
+put agenticos-package-update /usr/local/sbin/agenticos-package-update 755
+mkdir -p /etc/agenticos /etc/apk/keys
+put ota-public.der /etc/agenticos/ota-public.der 644
+put package.rsa.pub /etc/apk/keys/package.rsa.pub 644
+if [ -x board-update ]; then put board-update /opt/agenticos/board-update 755; fi
 ./install-utilities
 if [ -n "$board" ]; then
+    put "$board/agenticos-bluetooth-gateway" /usr/local/libexec/agenticos-bluetooth-gateway 755
+    put "$board/install-p10" /opt/agenticos/install-bluetooth-p10 755
+    /opt/agenticos/install-bluetooth-p10 "$board/AgenticOS-Bluetooth-TB-X705F.tar.gz"
     if [ -f "$board/tb-x705f-vulkan" ]; then
         put "$board/tb-x705f-vulkan" /opt/agenticos/graphics/tb-x705f-vulkan 755
         put "$board/tb-x705f-launch" /opt/agenticos/graphics/board-vulkan 755

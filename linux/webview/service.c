@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "protocol.h"
+#include "style.h"
 #include <epoxy/egl.h>
 #include <epoxy/gl.h>
 #include <errno.h>
@@ -28,6 +29,7 @@ static char language[16] = "en";
 static guint width = 320, height = 200;
 static gboolean waiting, announced;
 static gboolean allow_runs;
+static guint warm_timer;
 static WPEBuffer *pending;
 static EGLDisplay egl_display = EGL_NO_DISPLAY;
 static EGLContext egl_context = EGL_NO_CONTEXT;
@@ -159,15 +161,31 @@ static void rendered(WPEView *v, WPEBuffer *b, gpointer data) {
   }
   emit_frame(b);
 }
+static gboolean announce(unsigned features) {
+  const struct WebPacket ready = {.type = WEB_READY, .x = features};
+  announced = write_all(1, &ready, sizeof ready);
+  return announced;
+}
+static gboolean warm_if_unused(gpointer unused) {
+  (void)unused;
+  warm_timer = 0;
+  if (!html)
+    webkit_web_view_load_uri(web, WARM);
+  return G_SOURCE_REMOVE;
+}
+static void cancel_warm_timer(void) {
+  if (warm_timer) {
+    g_source_remove(warm_timer);
+    warm_timer = 0;
+  }
+}
 static void load_changed(WebKitWebView *wv, WebKitLoadEvent phase,
                          gpointer user) {
   (void)user;
   if (phase != WEBKIT_LOAD_FINISHED || announced ||
       g_strcmp0(webkit_web_view_get_uri(wv), WARM))
     return;
-  const struct WebPacket ready = {.type = WEB_READY, .x = WEB_RLE_SUPPORT};
-  announced = TRUE;
-  if (!write_all(1, &ready, sizeof ready))
+  if (!announce(WEB_RLE_SUPPORT))
     g_main_loop_quit(loop);
 }
 static void scheme(WebKitURISchemeRequest *req, gpointer data) {
@@ -267,6 +285,11 @@ static gboolean input(gint fd, GIOCondition c, gpointer ignored) {
   switch (p.type) {
   case WEB_FEATURES:
     allow_runs = !!(p.x & WEB_RLE_SUPPORT);
+    if (p.x & WEB_DIRECT_LOAD) {
+      cancel_warm_timer();
+      if (p.y && !html)
+        webkit_web_view_load_uri(web, WARM);
+    }
     break;
   case WEB_SCRIPT:
     g_free(script);
@@ -284,6 +307,7 @@ static gboolean input(gint fd, GIOCondition c, gpointer ignored) {
   case WEB_LOAD:
     if (!body || !web_size(p.x, p.y))
       goto end_body;
+    cancel_warm_timer();
     width = p.x;
     height = p.y;
     wpe_toplevel_resize(top, width, height);
@@ -357,6 +381,11 @@ int main(void) {
                                                         "agentic-app");
   web = g_object_new(WEBKIT_TYPE_WEB_VIEW, "web-context", context,
                      "network-session", session, "display", display, NULL);
+  const char *pages[] = {PAGE, NULL};
+  WebKitUserStyleSheet *style = webkit_user_style_sheet_new(
+      system_style, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME, WEBKIT_USER_STYLE_LEVEL_AUTHOR, pages, NULL);
+  webkit_user_content_manager_add_style_sheet(webkit_web_view_get_user_content_manager(web), style);
+  webkit_user_style_sheet_unref(style);
   WebKitSettings *settings = webkit_web_view_get_settings(web);
   webkit_settings_set_enable_write_console_messages_to_stdout(settings, FALSE);
   webkit_settings_set_enable_developer_extras(settings, FALSE);
@@ -380,7 +409,14 @@ int main(void) {
   g_signal_connect(web, "web-process-terminated", G_CALLBACK(terminate_view),
                    NULL);
   g_unix_fd_add(0, G_IO_IN | G_IO_HUP | G_IO_ERR, input, NULL);
-  webkit_web_view_load_uri(web, WARM);
+  if (g_strcmp0(g_getenv("AGENTICOS_WEBVIEW_LEGACY_WARM"), "1") == 0) {
+    webkit_web_view_load_uri(web, WARM);
+  } else {
+    if (!announce(WEB_RLE_SUPPORT | WEB_DIRECT_LOAD))
+      return 1;
+    /* 舊桌面在預熱時只等候 READY，不傳送文件。保留其背景預熱行為。 */
+    warm_timer = g_timeout_add_seconds(3, warm_if_unused, NULL);
+  }
   g_main_loop_run(loop);
   return 0;
 }

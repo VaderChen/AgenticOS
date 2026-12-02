@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+mkdir -p /run/agenticos-bluetooth
+chmod 755 /run/agenticos-bluetooth
+umask 077
+exec /usr/local/libexec/agenticos-bluetooth-gateway >>/run/agenticos-bluetooth/service.log 2>&1

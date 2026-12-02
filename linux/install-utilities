@@ -31,14 +31,19 @@ version=$(sha256sum "$archive" | cut -d' ' -f1)
 release="$base/network-tools/$version"
 stage=$(mktemp -d "$base/network-tools/.install.XXXXXX")
 trap 'rm -rf "$stage" "$stage.link"' EXIT
-if [ ! -d "$release" ]; then tar --no-same-owner -xzf "$archive" -C "$stage"; chmod 755 "$stage"; mv -T "$stage" "$release"; fi
+install -m 755 share-network-tools /opt/agenticos/share-network-tools
+if [ ! -d "$release" ]; then
+    tar --no-same-owner -xzf "$archive" -C "$stage"
+    chmod 755 "$stage"
+    mv -T "$stage" "$release" || [ -d "$release" ]
+fi
 if [ "$(stat -c %u "$release")" != 0 ]; then chown -Rh 0:0 "$release"; fi
 next=$(mktemp -d /usr/local/libexec/.utilities.XXXXXX); ln -s "$release" "$next/network"
 mv -Tf "$next/network" /usr/local/libexec/agenticos-network; rmdir "$next"
 install -m 755 network-tool /usr/local/libexec/agenticos-net
 ln -snf /usr/local/libexec/agenticos-net /usr/local/libexec/agenticos-ipmi
 install -m 755 agenticos-monitor /usr/local/bin/agenticos-monitor
-for name in curl ip ss ping ping6 traceroute dig nslookup host netstat wget ssh scp sftp ssh-keygen; do
+for name in curl ip ss ping ping6 traceroute dig nslookup host netstat wget ssh scp sftp ssh-keygen lsblk findmnt lscpu lspci jq vmstat iostat mpstat; do
     ln -snf /usr/local/libexec/agenticos-net "/usr/local/bin/$name"
 done
 install -m 755 chrome-launch /usr/local/libexec/agenticos-chrome
@@ -55,4 +60,7 @@ if [ -e /proc/sys/net/ipv4/ping_group_range ]; then
     mkdir -p /etc/sysctl.d
     echo "net.ipv4.ping_group_range = $lo $hi" > /etc/sysctl.d/70-agenticos-terminal.conf
     echo "$lo $hi" > /proc/sys/net/ipv4/ping_group_range
+fi
+if [ -x /opt/agenticos/sparse-image ]; then
+    /opt/agenticos/share-network-tools || echo '工具已安裝，可稍後執行 share-network-tools 共用檔案。' >&2
 fi

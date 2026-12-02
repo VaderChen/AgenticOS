@@ -2,6 +2,7 @@
 # 打包可在 musl 系統執行的獨立 ALSA 錄放音、離線語音合成與 Vosk 辨識環境。
 set -eu
 cd "$(dirname "$0")/.."
+. ./scripts/build-env.sh
 arch=${1:?請指定 ARM64 或 X64}
 case "$arch" in
     ARM64) cpu=aarch64; platform=arm64; sha=45e95d37755deb07568e79497d7feba8c03aee5a9e071df29961aa023fd94541;;

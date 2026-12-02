@@ -1,7 +1,11 @@
 use super::Metric;
 use anyhow::{Context, Result};
-use std::collections::BTreeMap;
-use std::{fs, path::Path, time::Duration};
+use std::{
+    fs,
+    io::{BufRead, BufReader},
+    path::Path,
+    time::Duration,
+};
 
 fn read(path: impl AsRef<Path>) -> Option<String> {
     fs::read_to_string(path).ok().map(|s| s.trim().into())
@@ -28,35 +32,46 @@ fn cpu(raw: &str) -> Option<(u64, u64)> {
     if fields.next()? != "cpu" {
         return None;
     }
-    let values: Vec<u64> = fields
-        .take(8)
-        .map(str::parse)
-        .collect::<Result<_, _>>()
-        .ok()?;
-    Some((
-        values.iter().sum(),
-        values.get(3)? + values.get(4).copied().unwrap_or(0),
-    ))
+    let mut total: u64 = 0;
+    let mut idle = None;
+    for (i, field) in fields.take(8).enumerate() {
+        let value: u64 = field.parse().ok()?;
+        total = total.checked_add(value)?;
+        match i {
+            3 => idle = Some(value),
+            4 => idle = Some(idle?.checked_add(value)?),
+            _ => {}
+        }
+    }
+    Some((total, idle?))
 }
 fn memory(raw: &str) -> Option<(u64, u64)> {
-    let fields: BTreeMap<_, u64> = raw
-        .lines()
-        .filter_map(|s| {
-            let (k, v) = s.split_once(':')?;
-            Some((k, v.split_whitespace().next()?.parse().ok()?))
-        })
-        .collect();
-    let total = *fields.get("MemTotal")?;
+    let (mut total, mut available) = (0u64, None);
+    let (mut reclaimable, mut shared) = (0u64, 0u64);
+    for line in raw.lines() {
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        let number = || value.split_whitespace().next()?.parse::<u64>().ok();
+        match key {
+            "MemTotal" => total = number()?,
+            "MemAvailable" => available = number(),
+            "MemFree" | "Buffers" | "Cached" | "SReclaimable" => {
+                reclaimable = reclaimable.saturating_add(number().unwrap_or(0));
+            }
+            "Shmem" => shared = number().unwrap_or(0),
+            _ => {}
+        }
+        if total > 0
+            && let Some(available) = available
+        {
+            return Some((total, total.saturating_sub(available)));
+        }
+    }
     if total == 0 {
         return None;
     }
-    let available = fields.get("MemAvailable").copied().unwrap_or_else(|| {
-        ["MemFree", "Buffers", "Cached", "SReclaimable"]
-            .iter()
-            .filter_map(|k| fields.get(k))
-            .sum::<u64>()
-            .saturating_sub(*fields.get("Shmem").unwrap_or(&0))
-    });
+    let available = reclaimable.saturating_sub(shared);
     Some((total, total.saturating_sub(available)))
 }
 #[derive(Default)]
@@ -65,21 +80,13 @@ pub struct Sampler {
 }
 impl Sampler {
     pub fn sample(&mut self) -> Result<Vec<Metric>> {
-        let raw = fs::read_to_string("/proc/stat").context("無法讀取 CPU 計數器")?;
-        let current = cpu(&raw).context("CPU 計數器無效")?;
-        let mut rows = vec![];
-        if let Some((total, idle)) = self.last {
-            let dt = current.0.saturating_sub(total);
-            if dt > 0 {
-                rows.push(Metric::number(
-                    "cpu",
-                    "CPU",
-                    100.0 * dt.saturating_sub(current.1.saturating_sub(idle)) as f64 / dt as f64,
-                    "%",
-                ));
-            }
+        self.visit(&mut |_, _| {})
+    }
+    pub fn visit(&mut self, on_row: &mut dyn FnMut(usize, &Metric)) -> Result<Vec<Metric>> {
+        let mut rows = super::MetricRows::new(on_row);
+        if let Some(metric) = self.cpu_sample()? {
+            rows.push(metric);
         }
-        self.last = Some(current);
         if let Some((total, used)) = read("/proc/meminfo").and_then(|s| memory(&s)) {
             rows.push(Metric::number(
                 "memory",
@@ -165,10 +172,41 @@ impl Sampler {
                 rows.push(thermal_metric(&name, v, *legacy));
             }
         }
+        Ok(rows.values)
+    }
+    fn cpu_sample(&mut self) -> Result<Option<Metric>> {
+        let file = fs::File::open("/proc/stat").context("無法開啟 CPU 計數器")?;
+        let mut input = String::new();
+        BufReader::with_capacity(512, file)
+            .read_line(&mut input)
+            .context("無法讀取 CPU 計數器")?;
+        let current = cpu(&input).context("CPU 計數器無效")?;
+        let Some((total, idle)) = self.last.replace(current) else {
+            return Ok(None);
+        };
+        let dt = current.0.saturating_sub(total);
+        Ok((dt > 0).then(|| {
+            Metric::number(
+                "cpu",
+                "CPU",
+                100.0 * dt.saturating_sub(current.1.saturating_sub(idle)) as f64 / dt as f64,
+                "%",
+            )
+        }))
+    }
+    pub fn initial_visit(&mut self, on_row: &mut dyn FnMut(usize, &Metric)) -> Result<Vec<Metric>> {
+        let start = std::time::Instant::now();
+        let mut rows = self.visit(on_row)?;
+        std::thread::sleep(Duration::from_millis(200).saturating_sub(start.elapsed()));
+        if let Some(metric) = self.cpu_sample()? {
+            on_row(rows.len(), &metric);
+            rows.push(metric);
+        }
         Ok(rows)
     }
     pub fn initial(&mut self) -> Result<Vec<Metric>> {
-        self.sample()?;
+        // 先取得 CPU 差值的起點，其他感測器只需在輸出結果時讀一次。
+        self.cpu_sample()?;
         std::thread::sleep(Duration::from_millis(200));
         self.sample()
     }
@@ -181,11 +219,17 @@ fn thermal_metric(name: &str, value: f64, legacy: bool) -> Metric {
         Metric::number("temperature", name, value / 1000.0, "°C")
     }
 }
-fn push_gpu(rows: &mut Vec<Metric>, i: usize, name: &str, percent: Option<f64>, mhz: Option<f64>) {
-    let key = if !rows.iter().any(|r| r.key == "gpu") {
+fn push_gpu(
+    rows: &mut super::MetricRows<'_>,
+    i: usize,
+    name: &str,
+    percent: Option<f64>,
+    mhz: Option<f64>,
+) {
+    let key = if !rows.values.iter().any(|r| r.key == "gpu") {
         "gpu".into()
     } else {
-        format!("gpu_{i}_{}", rows.len())
+        format!("gpu_{i}_{}", rows.values.len())
     };
     if let Some(v) = percent.filter(|n| (0.0..=100.0).contains(n)) {
         rows.push(Metric::number(&key, name, v, "%"));
@@ -203,6 +247,13 @@ mod tests {
         assert_eq!(thermal_metric("on-board", 27500.0, true).value, "27.5");
         assert_eq!(thermal_metric("on-board", 300.0, false).value, "0.3");
         assert_eq!(cpu("cpu  17 2 10 80 4 3 2 1 7 1"), Some((119, 84)));
+        assert_eq!(cpu("cpu 1 2 3 4\ncpu0 200 2 3 4"), Some((10, 4)));
+        assert_eq!(cpu("cpu 1 2 3"), None);
+        assert_eq!(cpu("cpu 18446744073709551615 1 0 0"), None);
+        assert_eq!(
+            memory("MemAvailable: 0 kB\nMemFree: 50 kB\nMemTotal: 100 kB"),
+            Some((100, 100))
+        );
         assert_eq!(
             memory("MemTotal: 1000 kB\nMemFree: 12 kB\nMemAvailable: 300 kB"),
             Some((1000, 700))

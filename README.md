@@ -18,9 +18,31 @@ P10 從 eMMC 重新開機實測，Linux 核心啟動後第 1.95 秒顯示動畫�
 
 ## 桌面與應用程式
 
+Linux 桌面依 framebuffer 尺寸設定畫布。1280 × 720、1280 × 800 與 1920 × 1080 可使用原生像素。超過 1920 × 1200 畫布範圍時會等比例縮放。P10 的 1920 × 1200 面板沿用 960 × 600 觸控介面。VirtualBox 的 USB Tablet 使用絕對座標，支援滑鼠移動、點擊與拖曳。
+
 P10 可用實體音量鍵調整喇叭音量。按鍵時會短暫顯示音量條與百分比，點右上喇叭圖示可調整音量或靜音。點右上螢幕圖示，可點選或拖曳亮度條，在 1% 至 100% 之間即時調整背光。點「關閉螢幕」或短按電源鍵即可熄屏，再按電源鍵會恢復熄屏前的亮度。螢幕關閉期間暫停桌面動畫，背景服務繼續運作。
 
 左上系統選單可開啟設定、終端機、計畫與活動監視器。左下 Dock 可用觸控開啟 Apps、Google Chrome、終端機及計畫。右側半透明狀態列以圖示呈現網路、電量、帳號、用量與輸入狀態，時鐘顯示時、分。點圖示可查詢詳細資料。在視窗右上角可最大化、縮小或關閉，縮小的視窗可從畫面底部還原。Apps 頁支援安裝、開啟和卸載套件。
+
+點右上角藍牙圖示，或從「系統設定」開啟「藍牙」。先讓鍵盤或滑鼠進入配對模式，點「搜尋裝置」，選取名稱後點「配對」。若鍵盤要求輸入畫面上的數字，請在該鍵盤輸入後按 Enter。裝置詳細資料可用來連線、中斷連線或移除配對。
+
+X64 與 ARM64 桌面共用相同的藍牙介面與 Rust 服務協定。一般 Linux 需啟用系統 D-Bus 及 BlueZ 的 `bluetoothd`。P10 的板級服務將 Qualcomm 控制器連到隔離的 BlueZ 客體，再把鍵鼠事件送入桌面的 Linux 輸入層。配對金鑰保存在獨立資料碟，更新客體時會保留。已配對周邊且藍牙開啟時，服務會保持可連線。沒有配對或連線時，關閉視窗後會釋放客體記憶體。
+
+桌面的裝置與監控查詢採用逐筆回呼。藍牙視窗可在控制器啟動時先點搜尋或取消。BlueZ 發現裝置時，桌面依裝置 ID 新增一列。名稱、連線或配對狀態變動時更新原列，服務移除裝置時也會同步移除該列。搜尋期間即可點選裝置，重新整理時也能接收其他裝置的事件。
+
+點狀態列的網路圖示可查看 Wi-Fi、有線網路與系統 DNS。Wi-Fi 已連線時優先顯示訊號圖示，其餘時間顯示網路線，離線時加上斜線。介面卡片的「詳細內容」可查看位址、閘道與無線訊號。
+
+系統介面依使用者的任務將相關控制或讀值放在同一張卡片，以圓角、細邊框與留白區隔分類。有下一層資料時，摘要卡片在右下角提供「詳細內容」，詳細頁可返回。WebView App 可使用 `article.aos-card`，以原生 `details` 與第一個子元素 `summary` 展開細節。導向其他頁面時，使用卡片頁尾內的連結，並在無障礙名稱中帶入分類名稱。
+
+Wi-Fi 設定頁開啟時訂閱 `wpa_supplicant` 的基地台新增、移除與掃描完成事件，並讀取基地台快取。相同 SSID 的多個基地台合併顯示。開啟硬體資訊時，每找到一台裝置便可檢視，後續讀到的驅動與韌體版本會補到原列。活動監視器逐筆接收本機讀值、IPMI 感測器以及 Redfish 各頁資源。關窗會釋放該視窗的訂閱或查詢程序。
+
+桌面以同一款 20 像素反鋸齒圓環表示等待。搜尋藍牙和 Wi-Fi、讀取硬體與監控資料、開啟 Apps、等待 Agent 回覆或瀏覽器首個畫面時，圓環會出現在對應操作旁。搜尋期間仍可操作已出現的結果。完成、取消或出錯時移除圓環。縮小視窗、完全遮住圓環或熄屏時，系統暫停該動畫的畫格排程。可見時以每秒 30 格為目標，只更新變動區域。
+
+原生桌面與 WebView 共用按鈕強調色、選取底色、焦點框、圓角和圓環尺寸。系統的色彩與尺寸定義在 `linux/theme.def`，內建計算機也使用這些設定。Web App 使用一般 HTML 控制項即可取得預設樣式。主要按鈕可加上 `aos-primary`。時間未知的作業可放置 `<progress aria-label="正在載入"></progress>`，有進度數值時則指定 `value` 和 `max`。等待說明應跟隨 App 語言。WebKit 在本機 App 的頂層文件套用樣式，App 可覆寫內容區的外觀。[WebKit 樣式表介面](https://webkitgtk.org/reference/webkit2gtk/2.36.6/webkit2gtk-4.0-WebKitUserContent.html)
+
+應用程式可使用 `agenticos-monitor hardware --ui-events` 接收硬體紀錄，以匯流排及裝置 ID 辨識同一台設備。`agenticos-monitor watch <名稱> --ui-events` 逐行送出 `BEGIN`、帶索引的 `R` 紀錄及 `END`，失敗時送出 `ERR`。同一輪查詢內，相同索引代表同一筆讀值。`--json` 可取得完整結果。
+
+P10 實機冷啟動藍牙時，點右上角圖示後可先按搜尋。三輪實際畫面的中位數為 0.27 秒可按搜尋、9.49 秒顯示第一台附近裝置，前版分別是 10.19 秒與 12.03 秒。控制器就緒的中位數是 8.43 秒。沒有配對或連線時，五輪均在關窗後 8.62–9.69 秒回收藍牙客體，待機只留下約 0.33 MiB RSS 的藍牙閘道。
 
 Chrome 與 WebView App 開啟時會顯示經過的分、秒。連上繪圖服務後，視窗會顯示「正在等候第一個畫面」。可以先縮小視窗繼續對話，載入作業會在背景接續。
 
@@ -34,17 +56,34 @@ Chrome 與 WebView App 開啟時會顯示經過的分、秒。連上繪圖服務
 | 系統 WebView | WPE WebKit 執行 HTML、CSS 和 JavaScript。系統傳入文件與觸控、鍵盤事件，接收共享記憶體或 DMA-BUF 畫格。具備 DRM 與 EGL 的平台可匯入 GPU 紋理，P10 的隔離客體提供像素畫格，由板上的 Adreno 完成桌面合成。 |
 | Vulkan 3D | App 透過系統提交有深度與頂點色彩的三角形。GPU 使用圖形管線、深度緩衝區與離屏渲染目標。開啟「3D 檢視器」後可點畫面左右兩側旋轉模型。 |
 
+原生 2D 的局部重繪只上傳著色器會取樣的小區塊，涵蓋雙線性插值與狀態列背景混色所需的相鄰像素。著色器沿用整個面板的座標，支援分數倍率與四個旋轉方向。相容的 16、24、32 位元 framebuffer 均可使用 Vulkan 合成。桌面優先以 Linux 的 `memfd_create` 建立繪圖程序的共享緩衝區，舊核心也可使用 `/run` 暫存檔。
+
 共用程式透過標準 Vulkan loader 選取裝置。P10 的板級轉接程式從唯讀原廠分割區取得 Adreno 驅動與韌體。平板的 Linux 3.18 缺少 WebKit 程序沙箱使用的命名空間，因此 WebView 可在本機執行無網路介面的唯讀 Linux 客體。一般 Linux 平台可直接使用原生 WPE。Web App 可載入套件自身的文件和程式，瀏覽器程序使用獨立身分與暫存工作階段。[WPE 平台架構](https://wpewebkit.org/about/architecture.html)
 
-在 TB-X705F 的最新 eMMC 開機驗收中，從 Apps 點開 WebView 計算機到可操作用了 375 秒，四次觸控輸入 `7 + 8 =` 到面板顯示 `15` 共 41 秒。前兩次相同驗收的啟動時間為 371、384 秒，觸控計算分別為 45、46 秒。這台平板由 CPU 執行相容客體內的網頁繪製，Adreno 506 負責桌面合成與原生 Vulkan 3D。計算機 870 × 466 畫格的傳輸量從 1,621,680 降到 51,296 位元組，解碼後與原畫格逐像素相同。
+Android WebView 提供非同步初始化，並把網頁交給獨立的渲染程序。Android 的 EGL 層也會將驅動產生的繪圖快取存到磁碟。AgenticOS 桌面在開啟 Web App 時才啟動引擎，背景載入期間仍可操作其他視窗。相容客體在封裝時用內建頁面編譯常用著色器，執行時依虛擬 CPU 設定選用唯讀快取。P10 的 WebView 繪圖與主機的 Adreno 桌面合成分開執行。[Android WebView 啟動指南](https://developer.android.com/develop/ui/views/layout/webapps/optimize-webview-startup) · [Chromium Android WebView 架構](https://chromium.googlesource.com/chromium/src/+/main/android_webview/docs/architecture.md) · [AOSP EGL 快取](https://android.googlesource.com/platform/frameworks/native/+/master/opengl/libs/EGL/egl_cache.cpp)
 
-桌面合成器在首幀之後比對像素與圖層，只提交受影響的面板區域，含半透明圖層的模糊邊界。Rust 服務初始化期間即可開啟桌面，WebView 在首幀顯示後預熱。P10 開關時鐘視窗，修改前後各取 24 次畫面提交，中位數由 147 降為 40.5 毫秒。從 Linux 核心啟動到桌面首幀，原版量到 3.120 秒，新版五次 eMMC 重開機為 2.920 至 3.154 秒，中位數 2.953 秒。加入視窗載入狀態後最近一次量到 2.970 秒。
+2026-12-01 在同一台 TB-X705F 以 eMMC 開機，關閉預熱，依序從 Apps 點開內建計算機。每輪先釋放客體映像的檔案快取，用面板的數字判定載入和計算是否完成。計算機沒有參與著色器快取訓練。
+
+| 實機觸控操作 | 原版 | 新版 |
+| --- | ---: | ---: |
+| 點開計算機到顯示 `0` | 361 秒 | 90 秒 |
+| 四次觸控輸入 `7 + 8 =` 到顯示 `15` | 40 秒 | 5 秒 |
+
+另一個 320 × 200 的測試頁等 JavaScript 綁定點擊事件後才顯示綠色。原版從啟動到綠色首幀為 547.54 秒，新版為 96.06 秒。三次單擊各等待畫面變色後才送下一次，原版用時 17.98、23.75、2.95 秒，新版用時 44.20、0.68、0.53 秒。新版的第一次單擊仍可能有明顯停頓。關閉後 0.24 秒即回收客體，回到桌面時 WebView 模擬器程序數為零。
+
+P10 的主要耗時來自 QEMU 軟體模擬與客體內的網頁繪製。新版直接載入 App 文件，使用預先建好的唯讀著色器快取，並在 P10 軟體模擬時將客體 Linux 的週期計時器從 1,000 Hz 改為 100 Hz。Adreno 506 負責桌面合成與原生 Vulkan 3D。計算機 870 × 466 畫格使用既有的無損編碼，傳輸量可從 1,621,680 降到 51,296 位元組。
+
+桌面合成器在首幀之後比對像素與圖層，只提交受影響的面板區域，含半透明圖層的模糊邊界。Rust 服務初始化期間即可開啟桌面，WebView 預設在開啟 HTML App 時啟動，縮小視窗會保留頁面，關閉後會釋放記憶體。管理員可建立 `/etc/agenticos/webview-prewarm` 空檔並重啟桌面，讓 WebView 在可用 RAM 達 1 GiB 時預熱，以縮短首次開啟的等待。開啟 Chrome 會暫停背景預熱。移除標記檔並重啟桌面即可恢復按需啟動。P10 開關時鐘視窗，修改前後各取 24 次畫面提交，中位數由 147 降為 40.5 毫秒。從 Linux 核心啟動到桌面首幀，原版量到 3.120 秒，新版五次 eMMC 重開機為 2.920 至 3.154 秒，中位數 2.953 秒。加入視窗載入狀態後最近一次量到 2.970 秒。
 
 Google Chrome 來自 Google 簽章套件。具備所需桌面元件及程序命名空間的 Linux 主機可直接執行，P10 使用獨立的本機 Linux 客體。瀏覽器以獨立帳號保存設定，工具列提供返回、重新整理、網址列與觸控鍵盤。客體在專屬 D-Bus 工作階段啟動 Chrome，純虛擬顯示器使用軟體繪製。畫面透過私有通道傳送 Hextile 分塊或原始像素。一次 ARM64 發行映像的驗收，從連上顯示服務、開啟版本頁到讀取測試網頁，共收到 1,096 個 Hextile 矩形。整段的像素資料為 1,395,934 位元組，對應 15,921,092 位元組的原始像素。[Google Chrome 軟體庫金鑰](https://www.google.com/linuxrepositories/) · [RFB 畫面編碼規格](https://www.rfc-editor.org/rfc/rfc6143#section-7.7.4)
 
 在缺少 KVM 和 PID 命名空間的舊 Linux 主機上，Chrome 客體使用單執行緒 TCG，依已執行的指令數推進客體計時。這讓瀏覽器的子程序能在預設期限內啟動。具備 KVM 的主機優先使用硬體虛擬化。客體透過 DHCP 使用 QEMU 的 DNS 轉送，也會取得主機網路設定中的備援 IPv4 DNS。[QEMU 指令計時](https://www.qemu.org/docs/master/devel/tcg-icount.html)
 
 按 Chrome 視窗右上角的關閉鈕後，桌面可繼續操作。顯示服務會等 Chrome 保存設定並退出，再由客體同步設定磁碟。可在 Chrome 的 Linux 建置環境執行 `sh tests/browser_session_smoke.sh`，驗證顯示連線中斷時的關閉順序。
+
+2026-12-02 在 P10 關閉預熱、每次重啟客體測量。Chrome 各用全新的測試設定碟，從啟動到收到工具列畫格，原版為 260.84 秒，調整後為 199.73 秒。這台平板的單執行緒指令模擬改用一個 Cortex-A55 虛擬 CPU。桌面收到 Chrome 畫格時會立即喚醒，縮放畫面時各列共用水平取樣位置。將 960 × 520 畫面縮放到 871 × 451，三輪實測的每幀中位數由 2.39 降為 1.74 毫秒。[QEMU 指令計時與虛擬 CPU 排程](https://www.qemu.org/docs/master/devel/multi-thread-tcg.html)
+
+同機的 WebView 保留兩個虛擬 CPU，在 P10 軟體繪圖客體中縮短 LLVMpipe 編譯著色器的時間。320 × 200 的測試頁以 JavaScript 綁定完成的畫格判定可操作，兩輪原版為 92.35、94.19 秒，調整後為 91.83、90.16 秒。第一次點擊到變色原為 42.84、41.36 秒，調整後為 13.73、13.35 秒。連續點擊的那一輪，後三次的中位數從 0.86 秒增加到 1.26 秒。計時包含新客體啟動，主機檔案快取由 Linux 管理。[Mesa LLVMpipe](https://docs.mesa3d.org/drivers/llvmpipe.html)
 
 P10 實測先還原前一輪的測試分頁，再點關閉。客體約 33 秒後退出，從平板設定磁碟唯讀查得 Chrome 寫入的結束狀態為 `Normal`。X64、ARM64 發行映像各自以全新設定檔測得相同結果。另在 ARM64 開啟兩個 Chrome 視窗並中斷顯示通道，瀏覽器寫入 `SessionEnded`。
 
@@ -53,6 +92,12 @@ TB-X705F 在第一個 DNS 無回應的 Wi-Fi 上完成了觸控測試。正式�
 終端機提供互動式 PTY、捲動、實體與觸控鍵盤，使用一般 Linux 帳號。可用 `ip`、`ss`、`ping`、`traceroute`、`dig`、`host`、`nslookup` 診斷網路，使用 `curl`、`wget` 存取網站，或以 OpenSSH 的 `ssh`、`scp`、`sftp` 連接自己的主機與傳送檔案。`ssh-keygen` 可建立登入金鑰。主控台及 Agent 可用 `metrics` 取得本機感測資料，用 `netinfo` 取得介面位址。
 
 ### 活動監視器
+
+左欄「這台裝置」下方依序提供「程序列表」、「磁碟狀態」與「網路狀態」。這三頁每兩秒更新一次，縮小視窗會暫停取樣。速率需要連續兩筆讀值，首筆以破折號表示。
+
+- 程序列表顯示目前可見的 PID，可點 PID、CPU 或 MEM 欄名排序。MEM 是該程序的常駐記憶體。點選一列可查看父程序、執行狀態、執行緒數、虛擬記憶體、累計 CPU 時間和 nice 值。
+- 磁碟狀態按掛載位置列出檔案系統。卡片顯示已使用容量與總容量，詳細內容包含裝置、存取模式、可用空間，以及核心提供的區塊裝置讀寫速率。
+- 網路狀態包含實體、虛擬與回送介面。卡片顯示接收及傳送速率，詳細內容可查看鏈路狀態、IPv4、IPv6、MAC、累計流量及錯誤數。
 
 點狀態列心電圖圖示可查看 CPU、GPU 與記憶體用量趨勢。裝置每秒取樣，CPU 使用率來自兩次核心累計值的差，記憶體依 Linux 可用容量計算。GPU 資料由 KGSL 或 DRM 驅動提供。缺少使用率時顯示破折號，仍可列出可讀取的時脈。舊版驅動的溫度刻度無法判定時，介面以 `raw` 標示原始讀值。
 
@@ -98,7 +143,22 @@ agenticos-monitor remove rack
 
 將參數換成 `X64` 即可建置相同功能的 X64 版本。完整開發套件位於 `dist/AgenticOS-Development-<架構>.tar.gz`。解壓縮後，以系統權限執行 `./install-desktop`，在已安裝本專案 Linux 的 P10 則執行 `./install-desktop TB-X705F`。具備 WPE WebKit 2.54、EGL、GLES、libepoxy 和使用者命名空間的系統優先使用原生引擎。相容客體隨完整套件提供，可離線啟動。程式、字型與 SDK 安裝於系統目錄，大型工具鏈及虛擬客體放在 `/var/lib/agenticos-dev`。啟動入口為 `/opt/agenticos/agenticos --linux-desktop`，工作目錄為 `/opt/agenticos`。
 
+安裝時，Chrome 與 WebView 的唯讀系統映像以稀疏檔案保存。各版本可共用內容與屬性相同的系統映像、客體核心、initramfs 與語音模型。要整理先前安裝的正式版本，可以系統權限執行以下指令。映像整理會核對原始套件的 SHA-256，保留每一版的回復路徑。若映像已稀疏化，可在第一個指令加上 `--share-only`，只檢查可共用的檔案。
+
+```sh
+/opt/agenticos/compact-system-images
+/opt/agenticos/install-voice --compact
+```
+
 含 Google Chrome、WebView 及網路 CLI 的標準安裝包為 `dist/AgenticOS-Linux-<架構>.tar.gz`。既有系統也可分別執行 `/opt/agenticos/install-toolchain` 或 `/opt/agenticos/install-webview` 並附上套件路徑。一般 Linux 可在已配置 wpa_supplicant、wpa_cli 與 udhcpc 的專用無線介面執行 `/opt/agenticos/agenticos-wifi <介面名稱>`。P10 在開機時自動啟動此服務。
+
+在已安裝相容版 WebView 的 P10，可用新版安裝器套用增量更新。將套件放到平板上，在套件所在目錄執行以下指令，關閉並重新開啟 Web App 即會使用新版。
+
+```sh
+/opt/agenticos/install-webview ./AgenticOS-WebView-P10-TCG-Update.tar.gz
+```
+
+安裝器先比對基底，與先前版本共用原有的唯讀系統碟及模擬器，校驗完成才切換。P10 在軟體模擬時選用套件內的 100 Hz 客體核心與配對模組，平板本身繼續使用原來的開機核心。重新交給安裝器先前的完整套件即可切回原版。`scripts/package-webview-overlay.sh` 可從已解壓的基底、同架構的 WebKit 服務和新的輸出目錄建置引擎與繪圖快取更新。`scripts/package-p10-webview-update.sh` 可將配對的核心與上述更新封成 P10 增量包。
 
 ## 讓 Agent 設計 App
 
@@ -138,7 +198,7 @@ cc -std=c11 -O2 tests/webview_smoke.c -o /tmp/agenticos-webview-smoke
 ## 第一次使用
 
 1. **選擇主畫面。** 首次進入會看到簡易畫面。中央的圓球與霧帶使用兩至三個隨機色調，約每九秒平滑過渡至下一組。待機與收音時，彩霧的目標更新率都是每秒 30 幀。P10 的 Vulkan 合成器以面板原生解析度繪製球體與光環，在曲線邊緣取四個子像素樣本。右下角的設定圖示可切換「簡易畫面」和「桌面模式」，系統會記住選擇。Linux 桌面的左上系統選單可以開啟 Apps。
-2. **連結帳號。** Linux 桌面可從狀態列的帳號圖示登入。在 UEFI 桌面按 F4，或切到桌面模式後選擇登入。已設定裝置 API 的安裝版本會沿用現有的模型。使用 ChatGPT 登入時，依照主機瀏覽器指示授權。 [官方登入與適用範圍](https://developers.openai.com/siwc/quickstart) · [官方 Responses 合約](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
+2. **連結帳號。** Linux 桌面的系統帳號目前顯示「尚未支援」。要啟用 Agent，請至「系統設定 → 連線 → AI 供應商」。在 UEFI 桌面按 F4，或切到桌面模式後選擇登入。已設定裝置 API 的安裝版本會沿用現有的模型。使用 ChatGPT 登入時，依照主機瀏覽器指示授權。 [官方登入與適用範圍](https://developers.openai.com/siwc/quickstart) · [官方 Responses 合約](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
 3. **使用語音。** 開機時麥克風關閉。點簡易畫面右下的麥克風或按鍵盤 F3 才開始收音，結束時即關閉收音路由。音量越大，球體與霧帶起伏越明顯。說完停頓約 1.3 秒，或再點一次麥克風，即會結束收音。每次最多 60 秒。Vosk 在裝置端辨識，OpenCC 將中文轉成繁體，文字會直接交給 Agent。完整答覆會顯示在畫面上，平板依系統語言在本機合成並播放。開始下一次收音或切換桌面模式會停止朗讀。Linux 左上角系統選單常駐「對話模式」與「桌面模式」，目前模式旁會顯示勾號。對話模式也可用右下角的設定按鈕切換，桌面保留該區給訊息輸入與送出。可在同一段臨時對話繼續追問。點對話框右上角的垃圾桶會停止朗讀、清除這段對話，下一次提問從空白上下文開始。臨時對話只存在記憶體，桌面模式的對話紀錄不會列出。從建立起滿 30 分鐘便清除，重新啟動服務也會清除。桌面模式保有原有紀錄、鍵盤輸入，以及先確認語音草稿再送出的操作。
 4. **管理 App。** 「應用程式」頁可安裝、開啟和卸載套件，也可匯入 `.aosapp`。內建程式庫提供計數器與記事本。卸載會移除執行資格，重新安裝後可沿用原有資料。
 5. **請 Agent 設計 App。** 例如「幫我設計並安裝喝水計數器，每次加 250 毫升，也要能歸零」。Agent 透過 `design_app` 產生套件、驗證結構並保存，再依要求呼叫 `install_app`。App 會出現在同一個應用程式庫中。
@@ -162,7 +222,7 @@ Linux 繁體中文朗讀使用離線的 PrimeTTS 台灣華語女聲與小麥注�
 | F1 | 在英文與繁體中文介面之間切換 |
 | F2 | 切換英數及倉頡五代。輸入字碼後，空白選第一字，1–5 選字，Tab 翻候選頁 |
 | F3 / F6 | 開始或停止錄音／切換辨識語言 |
-| F4 / F5 / F7 / F8 | 帳號登入或登出／新增對話／系統資訊／切換 Apps 頁 |
+| F4 / F5 / F7 / F8 | 開啟系統帳號（UEFI 桌面為登入或登出）／新增對話／系統資訊／切換 Apps 頁 |
 | F9 | 切換主控台，Enter 執行指令，Page Up、Page Down 捲動輸出 |
 | Page Up / Page Down | 捲動對話、App 欄位，或在程式庫中翻頁 |
 | 程式庫中的 ↑、↓、Enter、Delete | 選取、安裝或開啟、卸載 |
@@ -172,9 +232,31 @@ Linux 繁體中文朗讀使用離線的 PrimeTTS 台灣華語女聲與小麥注�
 
 ## 主控台與系統工具庫
 
+Linux 終端機內建 `lsblk`、`findmnt`、`lscpu` 與 `jq`。Agent 可搜尋「區塊裝置」、「掛載點」或「JSON 格式化」呼叫對應工具。`list_block_devices` 查詢 Linux 區塊裝置，系統工具 `lsblk` 顯示 AgenticFS 資料磁碟。
+
+在 Linux 終端機執行 `agenticos-monitor processes`，可列出常駐記憶體（RSS）最高的十個可見程序，包含 PID、名稱及 KiB 數值。加上 `--json` 可供程式取用。也可以問 Agent「哪些程序佔用記憶體最多？」。RSS 包含共用頁面。
+
+查詢「哪個程序占用 CPU」或執行 `agenticos-monitor processes --cpu`，可列出取樣期間耗用 CPU 時間最多的十個程序。工具間隔一秒讀取程序的使用者與核心 CPU 計數，以 PID 和啟動時間比對兩次取樣。百分比以單一邏輯核心為 100%，多執行緒程序可以超過 100%。加上 `--json` 可取得 PID、名稱及百分比。靜置時只列出有使用 CPU 的程序。
+
+`agenticos-monitor power` 列出 Linux 核心偵測到的供電裝置、電量及充電狀態。加上 `--json` 可取得結構化資料，缺少的屬性以 `null` 表示。也可問 Agent「電池電量還有多少？」。
+
+在系統主控台使用 `crc32 /路徑` 可重新讀取 AgenticFS 檔案，比對寫入時保存的校驗值。成功時會傳回八位十六進位 CRC-32。Agent 也可搜尋「檔案完整性」使用同一工具。
+
+詢問「剩餘磁碟空間」可列出 Linux 各掛載點的可用容量。詢問「平均負載」可查看主機運作時間及最近 1、5、15 分鐘的平均負載。升級工具包時，安裝程式會在歷史版本之間共用內容、權限及修改時間相同的檔案。維護時也可執行 `/opt/agenticos/share-network-tools`。
+
+在 Agent 詢問「虛擬記憶體」、「磁碟吞吐量」或「每核使用率」，可分別查詢 `vmstat`、`iostat`、`mpstat`。前兩項會列出開機以來的平均值及接下來一秒的取樣，`mpstat` 會逐核列出一秒內的使用率。終端機可直接使用指令自訂取樣間隔。
+
+從桌面左上系統選單開啟「硬體資訊」，左欄依核心回報的硬體類別列出名稱與裝置數量，右欄顯示所選類別的裝置。首次開啟時優先顯示主機板或處理器。點選裝置的「詳細內容」可查看匯流排、識別名稱、硬體版本、韌體版本、驅動程式及驅動版本。左欄底部的「全部」可跨類別瀏覽。熱插拔後按「重新整理」即可更新，原先選取的裝置仍存在時會維持選取。版本欄位顯示「未提供」代表核心或裝置沒有公開該值。
+
+終端機執行 `agenticos-monitor hardware` 可列出整份清單，加上 `--json` 可取得結構化資料。Agent 的 `list_hardware` 支援篩選和分頁，例如可問「列出 USB 裝置和它們的驅動」。掃描會依各裝置實際公開的 sysfs 屬性讀值，CPU 欄位可由逐核的 `/proc/cpuinfo` 補足，網卡另透過唯讀的 ethtool 介面查詢驅動與韌體版號。Agent 在同一次回答中以相同條件翻頁時共用該次清單，重查第一頁或變更條件時會重新掃描。回答結束即釋放清單。
+
+在 Linux 終端機可用 `lsusb` 查看 USB 主機列舉的周邊，用 `lspci -nnk` 查看 PCI 裝置、廠商和裝置代碼及綁定驅動。`nproc` 顯示程序可用的處理單元數，`getconf PAGESIZE` 以位元組顯示記憶體分頁大小。Agent 可用「USB 周邊」、「PCIe 裝置」、「可用處理器數」及「記憶體分頁大小」搜尋這些工具。有 PCI 匯流排的環境會提供 Agent 的 PCI 查詢。
+
+TB-X705F 實機的一次查詢列出 621 個核心裝置節點，其中 345 個有綁定驅動。同一顆實體晶片可以公開多個節點。這台平板回報的 SoC 是 SDA450，硬體修訂版為 1.1，八個 CPU 核心的修訂版都是 r0p4。Adreno 506 的驅動是 `kgsl-3d`，內建 eMMC 的驅動是 `mmcblk`。這次查詢中沒有裝置公開獨立的驅動版本號。
+
 Agent 根據目前與近期提問選出相關工具。需要其他能力時，可以呼叫 `find_tools` 搜尋完整目錄，取得名稱與參數，搜尋結果會保留到該次任務結束。例如「列出網路介面」、「找出這段文字含錯誤的行」或「請問新竹天氣如何」都能直接透過對話操作。
 
-工具庫依裝置上實際存在的執行檔提供 `curl`、`ip`、`ss`、`grep`、`head`、`tail`、`wc`、`sort`、`uniq` 與 `sha256sum`。Agent 的 `curl` 使用 HTTPS GET 讀取公開端點，每次最多 32 KiB。文字工具讀取傳入的文字，可接續處理前一個工具的輸出。`get_weather` 透過 Open-Meteo 查找城市並取得當地時間的氣溫、風速、濕度和七日預報。[Open-Meteo 預報資料說明](https://open-meteo.com/en/docs)
+工具庫依裝置上實際存在的執行檔提供 `curl`、`ip`、`ss`、`grep`、`head`、`tail`、`wc`、`sort`、`uniq` 與 `sha256sum`。Agent 的 `curl` 使用 HTTPS GET 讀取公開端點，每次最多 32 KiB。文字工具讀取傳入的文字，可接續處理前一個工具的輸出。Agent 內建的 `cut` 能以定位字元分隔資料，傳入欄位 `2,4-` 即可取出第二欄與第四欄以後的資料。各列長度不同時只輸出該列實際存在的欄位，並保留選中的空欄位。Linux 有提供核心模組資訊時，可查詢「已載入的核心模組」，由 `lsmod` 列出模組名稱、大小和使用次數。`get_weather` 透過 Open-Meteo 查找城市並取得當地時間的氣溫、風速、濕度和七日預報。[Open-Meteo 預報資料說明](https://open-meteo.com/en/docs)
 
 按 **F9**，輸入 `help` 可查看目前開機核心提供的指令。主控台在客體內直接執行；使用 Agent 時，同一份工具表會註冊成 Responses 的 `system` 命名空間。每次工具呼叫都有獨立序號，核心回傳實際輸出或錯誤，再交給模型。Agent 可這樣使用：「請查看 CPU 和可用記憶體，把結果寫到 /report，再打開給我看。」
 
@@ -222,9 +304,18 @@ flowchart TB
 - **授權與傳輸。** 對照 LoadBalanceProvider 的帳號授權、權杖輪替與 Responses 路由。AgenticOS 使用自己的動態註冊身分，透過 PKCE 和 loopback 回呼完成授權，驗證 state、OIDC 簽章、issuer、audience 及 nonce，依已授與的 scope 使用方案。單一服務循序輪替權杖。Responses 請求使用 `store:false`、`stream:true`，工具結果接續後，收到 `response.completed` 才保存成功回合。[官方註冊流程](https://developers.openai.com/siwc/token-sharing-open-source/sign-in)
 - **主機資料。** `~/.local/share/agenticos/desktop.json` 保存對話、設定、App、工具觀察與資料。`identity.json` 保存該裝置的授權。服務以使用者專屬檔案權限和原子置換寫入，並以鎖避免兩個實例同時修改。VM 與服務之間透過專用 socketpair 連接。升級時沿用原有目錄、JSON 欄位與資料卷，直接執行 `./build.sh` 再以 `./run.sh` 開機即可。
 
-## App 格式 v1
+## App 與系統套件
 
-`.aosapp` 是 UTF-8 JSON。每個套件含固定 ID、版本、雙語名稱、欄位與動作。範例見 [計數器](apps/counter.aosapp) 與 [記事本](apps/notebook.aosapp)。
+| 格式 | 用途 | 安裝與更新 |
+| --- | --- | --- |
+| `.aosapp` | 共用於 ARM64 與 x64 的宣告式 App，支援欄位、動作、WebView 與 Vulkan 視圖 | 在 Apps 匯入，或由 Agent 設計與安裝。同一個 ID 可匯入較高的 `revision` |
+| Alpine `.apk` | 桌面、服務、語音、網路工具、Chrome、WebView 與編譯器 | 由 Alpine 的 `apk` 驗證簽章、解析相依與架構，在本機套件庫安裝、升級與移除 |
+
+Flatpak 與 AppImage 列入後續階段。這裡的 APK 使用 Alpine 套件格式。Android App 需要另外的執行環境。
+
+### 宣告式 App
+
+`.aosapp` 是 UTF-8 JSON。`format: 1` 指檔案結構，正整數 `revision` 則是同一個 App 的發行版號。既有檔案省略版號時視為第 1 版。更新保留安裝狀態與已儲存的欄位資料，有資料的欄位必須沿用原 ID 與型別。卸載後重新安裝也可沿用原資料。範例見 [計數器](apps/counter.aosapp) 與 [記事本](apps/notebook.aosapp)。
 
 | 欄位 | 可用動作 |
 | --- | --- |
@@ -232,7 +323,48 @@ flowchart TB
 | `text` | `set`、`clear` |
 | `list` | `append`、`pop`、`clear` |
 
-動作以 `target` 引用欄位。值可以是常數，或以 `$input` 取得使用者輸入。C 桌面負責繪圖與編輯，Rust 執行器驗證套件、套用動作並保存結果。操作以安裝狀態為前提。每個套件可定義最多 12 個欄位與 12 個動作，程式庫可翻頁。不同內容使用相同 ID 時會顯示錯誤，避免覆寫既有 App。
+動作以 `target` 引用欄位。值可以是常數，或以 `$input` 取得使用者輸入。C 桌面負責繪圖與編輯，Rust 執行器驗證套件、套用動作並保存結果。操作以安裝狀態為前提。每個套件可定義最多 12 個欄位與 12 個動作，程式庫可翻頁。同一 ID 與版號重複匯入相同內容會沿用原有項目。內容衝突或降版時會拒絕變更。
+
+### Linux 安裝媒體與套件來源
+
+UEFI 安裝 ISO 分為 ARM64、x64，各有標準版和開發版。開發版另含 GCC、G++、Rust 與 Cargo 的工具鏈。開機顯示圖形精靈，選取至少 12 GiB 的空白磁碟，確認後才開始寫入。精靈透過網路取得 Alpine 基底套件。自製套件優先從本機媒體讀取，也可從發行站台的 stable 套件庫下載。P10 使用板型專用的開機與救援流程。
+
+| 架構 | 標準版 | 開發版 |
+| --- | --- | --- |
+| ARM64 | [ISO，380.6 MiB](https://backup.mars-cloud.com/apps/agenticos/stable/installer/ARM64/standard/AgenticOS-ARM64-standard.iso) | [ISO，380.6 MiB](https://backup.mars-cloud.com/apps/agenticos/stable/installer/ARM64/development/AgenticOS-ARM64-development.iso) |
+| X64 | [ISO，358.3 MiB](https://backup.mars-cloud.com/apps/agenticos/stable/installer/X64/standard/AgenticOS-X64-standard.iso) | [ISO，358.3 MiB](https://backup.mars-cloud.com/apps/agenticos/stable/installer/X64/development/AgenticOS-X64-development.iso) |
+
+自製套件庫位於 `dist/InstallerSource/repository/{aarch64,x86_64}`。QEMU 可將 `dist/InstallerSource` 以唯讀 9p 分享，掛載標籤為 `agenticos-packages`。VirtualBox 可掛載另一片卷標為 `AOSPACKAGES` 的資料光碟，其根目錄須含 `repository/`。安裝 ISO 內建驗證公鑰。
+
+安裝精靈只在 AI 供應商選擇頁顯示「稍後設定」。進入供應商後，可按「上一步」返回。桌面的「系統設定 → 連線 → AI 供應商」可選 OpenAI、Claude 或自訂 HTTPS Responses API，輸入金鑰後再選預設模型。「本地」分類中的 Local LLM 目前顯示「尚未支援」。自訂服務未提供模型清單時可手動輸入模型識別碼。按「儲存」才會套用，右上角的人像圖示與設定中的「系統帳號」均顯示「尚未支援」。
+
+桌面從發行站台取得簽章版本索引，比對目前架構、板型、核心與已安裝的套件。有更新時會顯示系統更新視窗，列出元件與下載量。選「稍後」可延後，確認後才開始下載並驗證簽章。視窗分別顯示下載與安裝進度，完成後由使用者決定重開機時間。[正式版本索引](https://backup.mars-cloud.com/apps/agenticos/versions.json) · [下載安裝 ISO](https://github.com/VaderChen/AgenticOS/releases/latest)
+
+維護者先準備兩個架構的桌面與元件成品，將 RSA 簽章私鑰以 `package.rsa` 存在 `AGENTICOS_PACKAGE_KEYS` 指定的目錄。發行修改過的元件前，需提高該元件的版本或 `-rN` 修訂號。封裝器會拒絕覆寫內容不同的既有版號。[套件版本表](linux/installer/versions.tsv)
+
+```sh
+./scripts/package-installer-repo.sh ARM64
+./scripts/package-installer-repo.sh X64
+./scripts/package-installer-iso.sh ARM64 standard
+./scripts/package-installer-iso.sh ARM64 development
+./scripts/package-installer-iso.sh X64 standard
+./scripts/package-installer-iso.sh X64 development
+```
+
+發行目錄可用 `node scripts/package-ota-release.cjs <版本> <遞增序號> <核心套件目錄> <板級套件目錄> <輸出目錄> [前版 versions.json]` 產生。前版索引與同目錄的簽章會先通過驗證。站台根目錄的 `stable` 指向校驗完成的版本，`versions.json` 與 `versions.json.sig` 分別指向該版本的索引與簽章。
+
+VirtualBox 用的獨立套件光碟可執行 `./scripts/package-installer-media.sh ARM64` 或 `./scripts/package-installer-media.sh X64` 產生。這片資料光碟只放對應架構的目前發行版本。安裝時將它與開機 ISO 同時掛載為兩部光碟機。
+
+核心版本可用 `agenticos-kernel status` 離線查詢。在由 Alpine 管理開機映像的機器上，系統管理員可執行 `agenticos-kernel check` 核對已設定套件庫的版本，再以 `agenticos-kernel upgrade` 升級目前使用的核心套件。開機選單於下次重新啟動時載入新映像。P10 使用板級開機映像，工具會顯示實際執行的版本及更新方式。
+
+系統管理員可使用 `agenticos-package-update check` 檢查新版。桌面會以確認視窗列出本次更新，確認後以 `agenticos-package-update apply <確認碼>` 對應的流程安裝。每日排程只檢查版本。管理本機媒體的個別套件時，可指定對應的 APK 索引。
+
+```sh
+agenticos-source
+index="/media/agenticos-packages/repository/$(apk --print-arch)/Packages.adb"
+apk -X "$index" add agenticos-toolchain
+apk -X "$index" del agenticos-toolchain
+```
 
 ## 從原始碼建置
 
@@ -245,6 +377,8 @@ cargo run --locked --release --bin voice-assets
 ```
 
 `./build.sh X64` 或 `./build.sh ARM64` 可個別建置。產物及雜湊寫入 `dist/`。字型、碼表與驅動資料的來源列於 [第三方資料](assets/NOTICE.txt)。本專案建置、測試與執行使用 C、組合語言、Rust 與 shell。
+
+主機建置和封裝預設使用專案內的 `build/host/` 存放 Cargo 套件、Zig 快取與大型暫存。將專案放在外接 SSD 時，這些檔案也會寫入 SSD。可用 `AGENTICOS_BUILD_STORAGE` 指定其他位置。明確自訂的 `CARGO_HOME`、Zig 快取路徑及暫存目錄會優先採用。直接執行 Cargo 或 Zig 前，可先在專案根目錄執行 `. ./scripts/build-env.sh` 使用同一套設定。
 
 啟動器會尋找本機 QEMU 韌體。如系統使用其他安裝位置，可設定 `AGENTICOS_X64_UEFI` 與 `AGENTICOS_X64_VARS`，或 `AGENTICOS_ARM64_UEFI` 與 `AGENTICOS_ARM64_VARS`。錄音使用系統預設輸入，需要指定裝置時可設定 `AGENTICOS_AUDIO_INPUT`。
 

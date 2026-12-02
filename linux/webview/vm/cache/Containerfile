@@ -1,0 +1,8 @@
+ARG BASE
+FROM ${BASE}
+RUN apk add --no-cache build-base cpio e2fsprogs e2fsprogs-extra
+WORKDIR /src
+COPY . .
+RUN cc -O2 -std=c11 -Wall -Wextra -Werror tests/webview_smoke.c -o /usr/local/bin/webview-smoke && \
+    cc -O2 -std=c11 -Wall -Wextra -Werror linux/webview/vm/cache/check.c -o /usr/local/bin/webview-cache-check
+ENTRYPOINT ["/bin/sh", "/src/linux/webview/vm/cache/build"]

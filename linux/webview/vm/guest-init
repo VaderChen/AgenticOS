@@ -16,6 +16,15 @@ for i in $(seq 1 100); do
     sleep 0.1
 done
 [ -c "$channel" ]
+# 僅啟用這個唯讀發行映像針對目前 TCG CPU 產生的快取。KVM 及未建置的型號沿用 Mesa 預設。
+profile=${AGENTICOS_WEB_CPU:-}
+case "$profile" in ""|host|*[!a-zA-Z0-9_-]*) ;; *)
+    stock=/usr/share/agenticos/webview-shaders/$profile/stock
+    if [ -s "$stock.foz" ] && [ -s "${stock}_idx.foz" ]; then
+        export MESA_SHADER_CACHE_DIR=/tmp/agenticos-mesa MESA_DISK_CACHE_SINGLE_FILE=1
+        export MESA_DISK_CACHE_READ_ONLY_FOZ_DBS=../../../../../usr/share/agenticos/webview-shaders/$profile/stock
+    fi;;
+esac
 export HOME=/tmp/web XDG_RUNTIME_DIR=/tmp/web GSETTINGS_BACKEND=memory
 if [ -r /usr/share/agenticos/gstreamer-registry.bin ]; then
     export GST_REGISTRY=/usr/share/agenticos/gstreamer-registry.bin GST_REGISTRY_UPDATE=no

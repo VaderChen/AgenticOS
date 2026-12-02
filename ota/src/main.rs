@@ -25,7 +25,7 @@ const HELP: &str = "AgenticOS 更新工具
   [--sandbox <目錄>] status | recover | rollback | confirm <版本>
   [--sandbox <目錄>] apply <套件或 -> | adopt <已開機驗證的套件或 -> | pull <HTTPS 網址>
   [--sandbox <目錄>] export <新的備份檔>
-  auto     在獨立 recovery 啟動時回復中斷的交易，並從預設 HTTPS 網址取得更新";
+  auto     在獨立 recovery 啟動時回復中斷的交易，。新版本須經使用者確認";
 
 fn config(sandbox: Option<&Path>) -> &Path {
     sandbox.unwrap_or(Path::new(CONFIG))
@@ -64,7 +64,7 @@ fn https(endpoint: &str, config: &Path) -> Result<reqwest::blocking::Response> {
     );
     Ok(response)
 }
-fn apply(sandbox: Option<&Path>, source: &str, network: bool, auto: bool) -> Result<()> {
+fn apply(sandbox: Option<&Path>, source: &str, network: bool, progress: bool) -> Result<()> {
     let dir = config(sandbox);
     let profile = Profile::trusted(&dir.join("board.json"))?;
     let key = regular(&dir.join("release.pub"), 32)?;
@@ -87,37 +87,22 @@ fn apply(sandbox: Option<&Path>, source: &str, network: bool, auto: bool) -> Res
         "接收期間裝置設定已變更"
     );
     device.recover()?;
-    if auto && !device.eligible(package.manifest.version) {
-        return Ok(());
-    }
     let version = package.manifest.version;
-    device.apply(package)?;
+    device.apply(package, |done, total| {
+        if progress {
+            println!("{done}/{total} install");
+        }
+    })?;
     println!("版本 {version} 已寫入並讀回核對，等待實際開機確認。");
     Ok(())
 }
 fn auto() -> Result<()> {
-    let mut repaired = false;
     loop {
-        if !repaired {
-            match Recovery::open(None).and_then(|mut r| r.recover()) {
-                Ok(()) => repaired = true,
-                Err(e) => {
-                    eprintln!("等候 recovery 掛載備份區或回復交易：{e:#}");
-                    thread::sleep(Duration::from_secs(10));
-                    continue;
-                }
-            }
-        }
-        let channel = Path::new(CONFIG).join("channel");
-        if !channel.try_exists()? {
-            return Ok(());
-        }
-        let source = String::from_utf8(regular(&channel, 2048)?)?;
-        match apply(None, source.trim(), true, true) {
+        match Recovery::open(None).and_then(|mut r| r.recover()) {
             Ok(()) => return Ok(()),
             Err(e) => {
-                eprintln!("網路更新未完成，將重試：{e:#}");
-                thread::sleep(Duration::from_secs(30));
+                eprintln!("等候 recovery 掛載備份區或回復交易：{e:#}");
+                thread::sleep(Duration::from_secs(10));
             }
         }
     }
@@ -181,6 +166,7 @@ fn main() -> Result<()> {
         }
         ["auto"] if sandbox.is_none() => auto()?,
         ["apply", source] => apply(sandbox, source, false, false)?,
+        ["apply-progress", source] => apply(sandbox, source, false, true)?,
         ["pull", url] => apply(sandbox, url, true, false)?,
         ["adopt", source] => {
             let mut device = Recovery::open(sandbox)?;

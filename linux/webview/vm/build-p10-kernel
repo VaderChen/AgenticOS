@@ -1,0 +1,60 @@
+#!/bin/sh
+# ARM64 軟體模擬客體。以套件庫的組態與修補檔建置，只變更週期計時器。
+set -eu
+export LC_ALL=C
+[ "$(uname -m)" = aarch64 ]
+release=6.18.65
+series=6.18
+aports=https://raw.githubusercontent.com/alpinelinux/aports/2559e452e8d4712c964e6f35c3fd7605dc4b28e4/main/linux-lts
+kernel=https://cdn.kernel.org/pub/linux/kernel/v6.x
+mkdir -p /work/download /out
+cd /work/download
+curl -fsS --retry 2 "$aports/APKBUILD" -o APKBUILD
+echo 'a9256d1351bbbb6706ecbff2b83481515888b9b046070c7cf0a2ee2edba05981  APKBUILD' | sha256sum -c -
+patches=$(sed -n '/^source="/,/^"/{s/^[[:blank:]]*//; /^[a-zA-Z0-9_-]*\.patch$/p;}' APKBUILD)
+[ -n "$patches" ]
+for file in $patches virt.aarch64.config; do curl -fsS --retry 2 "$aports/$file" -o "$file"; done
+curl -fsS --retry 2 "$kernel/linux-$series.tar.xz" -o "linux-$series.tar.xz"
+curl -fsS --retry 2 "$kernel/patch-$release.xz" -o "patch-$release.patch.xz"
+for file in $patches virt.aarch64.config "linux-$series.tar.xz" "patch-$release.patch.xz"; do
+    awk -v filename="$file" '$2==filename && length($1)==128 {print;n++} END {if(n!=1) exit 1}' APKBUILD > expected.sha512
+    sha512sum -c expected.sha512
+done
+tar -xJf "linux-$series.tar.xz" -C /work
+cd "/work/linux-$series"
+xz -dc "/work/download/patch-$release.patch.xz" > /work/stable.patch
+patch -p1 --quiet < /work/stable.patch
+for file in $patches; do patch -p1 --quiet < "/work/download/$file"; done
+cp /work/download/virt.aarch64.config .config
+printf '%s\n' '-0-virt' > localversion-alpine
+make -s ARCH=arm64 olddefconfig
+cp .config /work/stock.config
+scripts/config --disable HZ_1000 --enable HZ_100
+make -s ARCH=arm64 olddefconfig
+# 若上游改變其他設定，要求維護者先重新核對。
+grep -qx 'CONFIG_HZ=100' .config
+grep -qx 'CONFIG_HZ=1000' /work/stock.config
+grep -Ev '^(# )?CONFIG_HZ(_1000|_100)?( |=)' /work/stock.config > /work/stock.other
+grep -Ev '^(# )?CONFIG_HZ(_1000|_100)?( |=)' .config > /work/tcg.other
+cmp /work/stock.other /work/tcg.other
+jobs=$(nproc)
+[ "$jobs" -le 8 ] || jobs=8
+make -s -j"$jobs" ARCH=arm64 Image.gz
+# 其餘 Virtio 主控台與 PCI 核心支援在 Alpine 的此版組態已內建。
+modules='drivers/virtio/virtio_mmio.ko drivers/block/virtio_blk.ko drivers/char/hw_random/rng-core.ko drivers/char/hw_random/virtio-rng.ko fs/jbd2/jbd2.ko fs/mbcache.ko lib/crc/crc16.ko fs/ext4/ext4.ko'
+make -s -j"$jobs" ARCH=arm64 $modules
+mkdir -p /early/bin /early/dev /early/proc /early/sys /early/newroot /early/modules
+cp /bin/busybox.static /early/bin/busybox
+cp /src/init /early/init
+chmod 755 /early/init
+i=0
+for file in $modules; do
+    dest=$(printf '/early/modules/%04d.ko' "$i")
+    cp "$file" "$dest"
+    strip --strip-debug "$dest"
+    scripts/sign-file sha256 certs/signing_key.pem certs/signing_key.x509 "$dest"
+    i=$((i+1))
+done
+(cd /early && find . -print | sort | cpio -o -H newc > /work/initramfs.cpio)
+gzip -1nc /work/initramfs.cpio > /out/initramfs
+cp arch/arm64/boot/Image.gz /out/kernel

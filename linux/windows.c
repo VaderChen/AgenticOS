@@ -1,5 +1,8 @@
 #include "windows.h"
+#include "installer/provider-view.h"
 #include "monitor-view.h"
+#include "hardware-view.h"
+#include "bluetooth-view.h"
 #include "app-view.h"
 #include "terminal.h"
 #include "browser/client.h"
@@ -20,7 +23,7 @@ void window_draw_loading(enum WinId id, const char *stage, uint64_t started, int
   char line[240];
   snprintf(line, sizeof line, "%s  %llu:%02u", stage,
            (unsigned long long)(elapsed / 60), (unsigned)(elapsed % 60));
-  linux_icon(IC_TIME, 18, 20, 20, DIM, 0);
+  linux_activity(18, 20, ACCENT);
   label(48, 22, line, INK, 1, width - 14);
   if (elapsed >= 30)
     label(48, 51, tr(T_loading_minimize), DIM, 1, width - 14);
@@ -44,11 +47,16 @@ const char *window_title(enum WinId id) {
     return tr(T_about);
   switch (id) {
   case WIN_MONITOR: return tr(T_monitor);
+  case WIN_PROVIDER: return tr(T_provider_title);
+  case WIN_OTA: return tr(T_ota_title);
+  case WIN_INSTALL: return tr(T_setup_title);
+  case WIN_HARDWARE: return tr(T_hardware_info);
+  case WIN_BLUETOOTH: return tr(T_bt_title);
   case WIN_PLANS: return tr(T_plans);
   case WIN_TERMINAL: return tr(T_terminal);
   case WIN_BROWSER: return tr(T_browser);
   case WIN_WIFI:
-    return "Wi-Fi";
+    return tr(T_net_title);
   case WIN_VOLUME: return tr(T_volume);
   case WIN_DISPLAY: return tr(T_display_panel);
   case WIN_POWER:
@@ -132,19 +140,22 @@ enum WinId window_focus(void) {
 void window_open(enum WinId id) {
   struct Window *p = &windows[id];
   if (!p->open) {
-    bool large = id == WIN_WIFI || id == WIN_APPS || id == WIN_CONSOLE ||
-                 id == WIN_CONTENT || id == WIN_PLANS || id == WIN_TERMINAL || id == WIN_BROWSER || id == WIN_MONITOR;
+    bool large = id == WIN_INSTALL || id == WIN_WIFI || id == WIN_BLUETOOTH || id == WIN_APPS || id == WIN_CONSOLE ||
+                 id == WIN_CONTENT || id == WIN_PLANS || id == WIN_TERMINAL || id == WIN_BROWSER || id == WIN_MONITOR || id == WIN_HARDWARE;
     p->w = large ? sw - 88 : id == WIN_SETTINGS ? 512 : 340;
     p->h = large                                     ? sh - 68
-           : id == WIN_SETTINGS                      ? 330
+           : id == WIN_SETTINGS                      ? 380
            : id == WIN_VOICE                         ? 365
            : id == WIN_LANGUAGE                      ? 240
                                                      : 195;
+    if (id == WIN_OTA) { p->w = sw > 600 ? 540 : sw - 24; p->h = sh > 380 ? 345 : sh - 22; }
+    if (id == WIN_PROVIDER) { p->w = sw > 600 ? 560 : sw - 16; p->h = sh > 414 ? 400 : sh - 14; }
     p->x = large ? 44
                  : (id == WIN_SETTINGS || id == WIN_ABOUT ? 24
                     : id == WIN_TIME                      ? sw - p->w - 12
                                                           : sw - p->w - 72);
     p->y = large ? 24 : 12;
+    if (id == WIN_OTA || id == WIN_PROVIDER) { p->x = (sw-p->w)/2; p->y = (sh-p->h)/2; }
   }
   p->open = true;
   p->minimized = false;
@@ -153,7 +164,10 @@ void window_open(enum WinId id) {
 }
 void window_close(enum WinId id) {
   windows[id].open = windows[id].minimized = windows[id].maximized = false;
+  if (id == WIN_PROVIDER) provider_close();
   if (id == WIN_MONITOR) monitor_close();
+  if (id == WIN_HARDWARE) hardware_close();
+  if (id == WIN_BLUETOOTH) bluetooth_close();
   if (id == WIN_CONTENT) app_view_close();
   if (id == WIN_TERMINAL) terminal_close();
   if (id == WIN_BROWSER) browser_close();
@@ -168,13 +182,13 @@ void windows_draw(void (*content)(enum WinId, int, int)) {
     const struct Window *p = &windows[id];
     if (!p->open || p->minimized)
       continue;
-    rounded(p->x - 2, p->y + 5, p->w + 4, p->h + 1, 12, 0xa4afa9);
-    rounded(p->x - 1, p->y - 1, p->w + 2, p->h + 2, 11, 0xaeb8b4);
-    rounded(p->x, p->y, p->w, p->h, 10, 0xfcfcfb);
-    rounded(p->x, p->y, p->w, 35, 10,
-            id == window_focus() ? 0xe5e9e7 : 0xeef0ee);
-    rect(p->x, p->y + 23, p->w, 12, 0xe5e9e7);
-    rect(p->x, p->y + 34, p->w, 1, 0xc9cecb);
+    unsigned title_fill = id == window_focus() ? NAV : ROW_SURFACE;
+    rounded(p->x - 2, p->y + 5, p->w + 4, p->h + 1, 12, CONTROL_EDGE);
+    rounded(p->x - 1, p->y - 1, p->w + 2, p->h + 2, 11, LINE);
+    rounded(p->x, p->y, p->w, p->h, 10, BG);
+    rounded(p->x, p->y, p->w, 35, 10, title_fill);
+    rect(p->x, p->y + 23, p->w, 12, title_fill);
+    rect(p->x, p->y + 34, p->w, 1, LINE);
     label(p->x + 14, p->y + 10, window_title(id), INK, 1, p->x + p->w - 120);
     rounded(p->x + p->w - 113, p->y + 4, 32, 27, 7, 0xaacfb4);
     linux_icon(p->maximized ? IC_RESTORE : IC_MAXIMIZE, p->x + p->w - 106,

@@ -1,20 +1,32 @@
 #!/bin/sh
 set -eu
 base=$(CDPATH='' cd "$(dirname "$0")" && pwd)
-case "$(uname -m)" in
-    aarch64) arch=aarch64; machine=virt; cpu=cortex-a53; bus=device;;
+machine_arch=$(uname -m)
+if [ "${1:-}" = --tcg-cpu ]; then machine_arch=${2:-$machine_arch}; fi
+case "$machine_arch" in
+    aarch64) arch=aarch64; machine=virt; cpu=cortex-a55; bus=device;;
     x86_64) arch=x86_64; machine=q35; cpu=max; bus=pci;;
     *) exit 2;;
 esac
+if [ "${1:-}" = --tcg-cpu ]; then echo "$cpu"; exit 0; fi
 accel=tcg
 if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then accel=kvm; cpu=host; fi
+boot=$base
+cmdline="panic=1 quiet AGENTICOS_WEB_CPU=$cpu"
+if [ "$arch" = aarch64 ] && [ "$accel" = tcg ] &&
+   [ -r "$base/p10-tcg/kernel" ] && [ -r "$base/p10-tcg/initramfs" ] &&
+   [ -r /etc/tablet-board ] && grep -qx 'BOARD=TB-X705F' /etc/tablet-board; then
+    boot=$base/p10-tcg
+    # 此客體沒有虛擬 GPU。縮短 LLVMpipe 編譯新著色器的時間，保留原有繪圖功能。
+    cmdline="$cmdline GALLIVM_PERF=nopt"
+fi
 channel=stdio,id=page,signal=off
 if [ -S /proc/self/fd/0 ]; then channel=socket,id=page,fd=0; fi
 exec "$base/host/lib/ld-musl-$arch.so.1" --library-path "$base/host/usr/lib:$base/host/lib" \
   "$base/host/usr/bin/qemu-system-$arch" -L "$base/host/usr/share/qemu" \
   -nodefaults -no-user-config -machine "$machine" -accel "$accel" -cpu "$cpu" \
   -smp 2 -m 768 -display none -monitor none -serial none -nic none -no-reboot \
-  -kernel "$base/kernel" -initrd "$base/initramfs" -append 'panic=1 quiet' \
+  -kernel "$boot/kernel" -initrd "$boot/initramfs" -append "$cmdline" \
   -drive "if=none,id=root,format=raw,readonly=on,file=$base/web.ext4" -device "virtio-blk-$bus,drive=root" \
   -device "virtio-serial-$bus" -chardev "$channel" -device virtserialport,chardev=page,name=agenticos.web \
   -object rng-random,filename=/dev/urandom,id=rng -device "virtio-rng-$bus,rng=rng"

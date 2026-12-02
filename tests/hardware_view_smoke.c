@@ -1,0 +1,161 @@
+#define _POSIX_C_SOURCE 200809L
+#ifndef AGENTICOS_LINUX
+#define AGENTICOS_LINUX
+#endif
+#include "../linux/hardware-view.c"
+#undef NDEBUG
+#include <assert.h>
+#include <time.h>
+
+static size_t devices = 731;
+static int started, closed;
+static bool bad;
+static bool many_groups;
+static int gate[2];
+static const int width = 720, height = 310;
+
+pid_t monitor_start_cli(char *const args[], int *out) {
+  assert(!strcmp(args[1], "hardware") && !strcmp(args[2], "--ui-events") && !args[3]);
+  int pair[2];
+  assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
+  pid_t pid = fork();
+  assert(pid >= 0);
+  if (pid == 0) {
+    close(pair[0]);
+    FILE *stream = fdopen(pair[1], "w");
+    if (!stream) _exit(2);
+    fputs("bus\tid\tname\thardware_version\tfirmware_version\tdriver\tdriver_version\n", stream);
+    for (size_t i = 0; i < devices; ++i) {
+      char bus[40];
+      if (many_groups) snprintf(bus, sizeof bus, "test-bus-%02zu", i);
+      else snprintf(bus, sizeof bus, "%s", i < 512 ? "pci" : "usb");
+      fprintf(stream, "%s\tdevice-%zu\t裝置 %zu\tv1\t\tgraphics\tv2\n", bus, i, i);
+      if (!started && !i) { char ack; fflush(stream); if(read(gate[0],&ack,1)!=1) _exit(3); }
+    }
+    if (bad) fputs("bad row\n", stream);
+    _exit(fclose(stream) ? 1 : 0);
+  }
+  close(pair[1]);
+  *out = pair[0];
+  ++started;
+  return pid;
+}
+const char *tr(unsigned id) {
+  if (id == T_hw_pci) return "PCI";
+  if (id == T_hw_usb) return "USB";
+  return "標籤";
+}
+static unsigned lower, upper, rows_drawn;
+static bool check_rows;
+void label(int x,int y,const char *s,uint32_t c,int scale,int right) {
+  (void)x;(void)y;(void)c;(void)scale;(void)right; assert(s);
+}
+void button(int x,int y,int w,const char *s,bool p) { (void)x;(void)y;(void)w;(void)p; assert(s); }
+void row_label(int x,int y,int w,int h,const char *s,uint32_t color,int scale,bool centered) {
+  (void)centered; assert(w>0 && h>0); label(x,y,s,color,scale,x+w);
+  unsigned id;
+  if (check_rows && sscanf(s,"裝置 %u",&id)==1) {
+    assert(x > sidebar_width(width) && id >= lower && id < upper);
+    ++rows_drawn;
+  }
+}
+void rect(int x,int y,int w,int h,uint32_t c) { assert(w>0 && h>0); (void)x;(void)y;(void)c; }
+void linux_icon(enum Icon icon,int x,int y,int size,uint32_t color,int value) {
+  (void)icon;(void)x;(void)y;(void)size;(void)color;(void)value;
+}
+int text_width(const char *s) { return (int)strlen(s)*8; }
+void rounded(int x,int y,int w,int h,int r,unsigned c) { (void)x;(void)y;(void)w;(void)h;(void)r;(void)c; }
+void desktop_invalidate(void) {}
+static unsigned animations;
+void linux_activity(int x,int y,unsigned tint) { (void)x; (void)y; assert(tint == ACCENT); ++animations; }
+int wrap(int x,int y,int r,const char *s,int lo,int hi,uint32_t c) {
+  (void)x;(void)r;(void)lo;(void)hi;(void)c; assert(s); return y+20;
+}
+void window_close(enum WinId id) { assert(id == WIN_HARDWARE); ++closed; hardware_close(); }
+
+static void finish(void) {
+  for (int n = 0; n < 2000 && child > 0; ++n) {
+    hardware_poll();
+    nanosleep(&(struct timespec){0, 1000000}, NULL);
+  }
+  assert(child == 0 && channel == -1);
+}
+
+static size_t category(const char *bus) {
+  for (size_t i=0; i<shown.group_count; ++i)
+    if (!strcmp(shown.rows[shown.groups[i].first].field[BUS],bus)) return i;
+  assert(0 && "找不到測試所需的分類");
+  return 0;
+}
+static void tap_category(size_t index) {
+  assert(index>=nav_top && index-nav_top<nav_visible(height));
+  hardware_tap(30,NAV_TOP+(int)(index-nav_top)*NAV_ROW+8,width,height);
+}
+static void check_list(unsigned start,unsigned end) {
+  lower=start; upper=end; rows_drawn=0; check_rows=true;
+  hardware_draw(width,height);
+  check_rows=false;
+  assert(rows_drawn>0);
+}
+int main(void) {
+  assert(!pipe(gate)); hardware_open(); hardware_open();
+  for(int n=0;n<2000&&!shown.count;++n){hardware_poll(); nanosleep(&(struct timespec){0,1000000},NULL);}
+  assert(shown.count==1 && child>0); hardware_draw(width,height); assert(animations == 1);
+  assert(active_bus && !strcmp(bus_name(active_bus),"PCI"));
+  tap_category(category("pci"));
+  assert(write(gate[1],"1",1)==1); close(gate[1]); close(gate[0]); finish();
+  assert(started == 1 && !failed && shown.count == devices);
+  assert(shown.group_count==2 && nav_index()==category("pci") && list_count()==512);
+  check_list(0,512);
+  tap_category(category("usb"));
+  assert(list_count()==devices-512 && selected==first_device());
+  check_list(512,731);
+  hardware_key(KEY_DOWN,true); hardware_key(KEY_ENTER,true);
+  assert(detail && !strcmp(shown.rows[selected].field[IDENTIFIER],"device-513"));
+  hardware_key(KEY_F5,true); finish();
+  assert(detail && nav_index()==category("usb") && !strcmp(shown.rows[selected].field[IDENTIFIER],"device-513"));
+  hardware_tap(sidebar_width(width)+25,22,width,height);
+  assert(!detail && list_position()==1);
+  tap_category(shown.group_count);
+  assert(!active_bus && list_count()==devices && selected==0);
+  tap_category(category("usb"));
+  hardware_tap(width-24,height-18,width,height);
+  assert(list_position() == (size_t)per_page(height));
+  while (list_position() / per_page(height) != (list_count() - 1) / per_page(height))
+    hardware_key(KEY_PAGEDOWN, true);
+  hardware_tap(width-65,TOP+(int)((list_count()-1)%per_page(height))*ROW+5,width,height);
+  assert(detail && list_position() == list_count() - 1);
+  assert(!strcmp(shown.rows[selected].field[IDENTIFIER],"device-730"));
+  assert(!strcmp(shown.rows[selected].field[DRIVER],"graphics"));
+  assert(!strcmp(field_value(&shown.rows[selected],FIRMWARE),tr(T_hardware_unreported)));
+  hardware_draw(width,height); hardware_key(KEY_RIGHT,true); assert(detail_offset>0);
+  hardware_key(KEY_LEFT,true); assert(detail_offset==0);
+  hardware_key(KEY_ESCAPE,true); assert(!detail);
+  hardware_key(KEY_ENTER,true); assert(detail);
+  bad=true; hardware_key(KEY_F5,true); finish(); assert(failed && shown.count==devices);
+  bad=false; devices=12; hardware_tap(width-40,25,width,height); finish();
+  assert(!failed && !detail && nav_index()==category("pci") && list_count()==12 && selected==0);
+  hardware_key(KEY_F5,true); hardware_close();
+  assert(!shown.rows && !partial);
+  hardware_open(); finish(); assert(shown.count==12);
+  hardware_close(); hardware_open(); finish();
+  assert(shown.count==12 && !detail);
+  many_groups=true; devices=19; hardware_key(KEY_F5,true); finish();
+  assert(shown.group_count==19 && active_bus==1 && list_count()==1);
+  hardware_draw(width,height);
+  hardware_tap(sidebar_width(width)-20,height-18,width,height);
+  assert(nav_top>0 && nav_index()==0);
+  tap_category(nav_top+1);
+  assert(!strcmp(bus_name(active_bus),shown.rows[selected].field[BUS]));
+  hardware_key(KEY_TAB,true); assert(sidebar_focus);
+  hardware_key(KEY_PAGEDOWN,true); assert(nav_index()>=nav_top);
+  hardware_key(KEY_DOWN,true); hardware_key(KEY_UP,true);
+  hardware_key(KEY_PAGEUP,true); hardware_key(KEY_ENTER,true);
+  assert(!sidebar_focus && list_count()==1);
+  hardware_key(KEY_ENTER,true); assert(detail);
+  tap_category(nav_top); assert(!detail);
+  devices=0; hardware_key(KEY_F5,true); finish(); hardware_draw(width,height);
+  assert(!failed && shown.count==0);
+  hardware_key(KEY_ESCAPE,true); assert(closed && !visible);
+  puts("硬體資訊通過 731 筆裝置分類、分頁與詳細內容，以及 19 個新類別、觸控、鍵盤、串流更新和拔除測試。");
+}

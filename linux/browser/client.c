@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/eventfd.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -25,6 +26,7 @@
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t reader;
 static int linkfd = -1;
+static int update_fd = -1;
 static pid_t child;
 static uint64_t close_time, opened;
 static bool closing, reopen;
@@ -35,6 +37,14 @@ static uint32_t *pixels;
 static uint8_t incoming[16384];
 static size_t input_start, input_end;
 static void key_event(unsigned key, bool down);
+int browser_update_fd(void) { return update_fd; }
+/* 呼叫端持有 lock。同一批尚未顯示的更新只需喚醒桌面一次。 */
+static void notify_display(void) {
+  if (!changed && update_fd >= 0) {
+    while (eventfd_write(update_fd, 1) < 0 && errno == EINTR) {}
+  }
+  changed = true;
+}
 static bool readall(void *ptr, size_t n) {
   char *s = ptr;
   while (n) {
@@ -125,7 +135,7 @@ static bool session(void) {
   pixels = display;
   width = w;
   height = h;
-  changed = true;
+  notify_display();
   pthread_mutex_unlock(&lock);
   while (readall(b, 1)) {
     if (b[0] == 2)
@@ -164,7 +174,7 @@ static bool session(void) {
             break;
           }
     }
-    changed = true;
+    notify_display();
     pthread_mutex_unlock(&lock);
     update[1] = 1;
     if (!sendall(update, sizeof update))
@@ -178,7 +188,8 @@ static void *receive(void *unused) {
   (void)unused;
   session();
   pthread_mutex_lock(&lock);
-  failed = changed = true;
+  failed = true;
+  notify_display();
   pthread_mutex_unlock(&lock);
   return NULL;
 }
@@ -188,6 +199,10 @@ static void disconnect_display(void) {
   if (!joined) {
     pthread_join(reader, NULL);
     joined = true;
+  }
+  if (update_fd >= 0) {
+    close(update_fd);
+    update_fd = -1;
   }
   if (linkfd >= 0) {
     close(linkfd);
@@ -270,6 +285,7 @@ void browser_open(void) {
   close(s[1]);
   linkfd = s[0];
   failed = false;
+  update_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
   struct timeval timeout = {.tv_sec = 1};
   setsockopt(linkfd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof timeout);
   if (child < 0 || pthread_create(&reader, NULL, receive, NULL)) {
@@ -302,6 +318,10 @@ void browser_poll(void) {
   }
   pthread_mutex_lock(&lock);
   bool repaint = changed;
+  if (repaint && update_fd >= 0) {
+    eventfd_t count;
+    while (eventfd_read(update_fd, &count) < 0 && errno == EINTR) {}
+  }
   changed = false;
   pthread_mutex_unlock(&lock);
   if (repaint)

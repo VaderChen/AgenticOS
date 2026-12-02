@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
+. ./scripts/build-env.sh
 if [ "$#" != 2 ]; then echo '用法：ota-tablet-smoke.sh <Mac 區網 IPv4> <TB-X705F 的 Wi-Fi IPv4>' >&2; exit 2; fi
 mac_ip=$1
 tablet_ip=$2
@@ -12,7 +13,7 @@ artifacts=${CARGO_TARGET_DIR:-target}
 [ "$("$adb_bin" -d shell getprop ro.product.device | tr -d '\r\n')" = X705F ] || { echo 'USB 未連到 X705F' >&2; exit 1; }
 "$adb_bin" -d shell ip -4 addr show wlan0 | awk -v want="$tablet_ip" '$1=="inet" {split($2,a,"/"); if(a[1]==want) good=1} END {exit !good}'
 umask 077
-work=$(mktemp -d)
+work=$(mktemp -d "${TMPDIR:-/tmp}/agenticos-ota.XXXXXX")
 remote=
 server=
 cleanup() {

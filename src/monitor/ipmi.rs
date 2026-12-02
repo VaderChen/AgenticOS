@@ -1,9 +1,12 @@
-use super::{LIMITS, Metric, Target};
+use super::{LIMITS, Metric, MetricRows, Target};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
-    io::Read,
+    fs::File,
+    io::{BufRead, BufReader, Read},
+    os::fd::{AsRawFd, FromRawFd},
     path::Path,
     process::{Command, Stdio},
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
@@ -54,7 +57,36 @@ fn output(reader: impl Read, limit: u64) -> std::io::Result<Vec<u8>> {
     Ok(data)
 }
 
-fn command(t: &Target, args: &[&str], deadline: Instant) -> Result<String> {
+// IPMItool 在終端機上逐行送出，保留獨立的 stderr 與非互動式 stdin。
+fn output_terminal() -> Option<(File, File)> {
+    let (mut master, mut slave) = (-1, -1);
+    if unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    } != 0
+    {
+        return None;
+    }
+    let pair = unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) };
+    for fd in [&pair.0, &pair.1] {
+        if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+            return None;
+        }
+    }
+    Some(pair)
+}
+
+fn command(
+    t: &Target,
+    args: &[&str],
+    deadline: Instant,
+    mut on_line: impl FnMut(&str),
+) -> Result<()> {
     ensure!(Instant::now() < deadline, "IPMI 讀取逾時");
     let u = t.url()?;
     let host = u
@@ -65,6 +97,10 @@ fn command(t: &Target, args: &[&str], deadline: Instant) -> Result<String> {
         "/usr/local/libexec/agenticos-ipmi"
     } else {
         "ipmitool"
+    };
+    let (master, child_out) = match output_terminal() {
+        Some((master, slave)) => (Some(master), Stdio::from(slave)),
+        None => (None, Stdio::piped()),
     };
     let mut child = Command::new(path)
         .args([
@@ -90,26 +126,62 @@ fn command(t: &Target, args: &[&str], deadline: Instant) -> Result<String> {
         .env("IPMI_PASSWORD", &t.password)
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
+        .stdout(child_out)
         .stderr(Stdio::piped())
         .spawn()
         .context("無法啟動 IPMItool")?;
-    let stdout = child.stdout.take().context("無法開啟 IPMI 輸出")?;
+    let terminal = master.is_some();
+    let stdout: Box<dyn Read + Send> = match master {
+        Some(master) => Box::new(master),
+        None => Box::new(child.stdout.take().context("無法開啟 IPMI 輸出")?),
+    };
     let stderr = child.stderr.take().context("無法開啟 IPMI 診斷")?;
-    let reader = thread::spawn(move || output(stdout, 1024 * 1024));
+    let (send, receive) = mpsc::sync_channel(32);
+    let reader = thread::spawn(move || -> Result<()> {
+        let mut input = BufReader::new(stdout.take(1024 * 1024 + 1));
+        let mut total = 0;
+        let mut bytes = Vec::new();
+        loop {
+            bytes.clear();
+            let n = match input.read_until(b'\n', &mut bytes) {
+                Err(e) if terminal && e.raw_os_error() == Some(libc::EIO) => bytes.len(),
+                other => other?,
+            };
+            if n == 0 {
+                break;
+            }
+            total += n;
+            ensure!(total <= 1024 * 1024, "IPMI 回應超過限制");
+            if send
+                .send(String::from_utf8_lossy(&bytes).into_owned())
+                .is_err()
+            {
+                break;
+            }
+        }
+        Ok(())
+    });
     let errors = thread::spawn(move || output(stderr, 32768));
     let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break Some(status);
-        }
-        if Instant::now() >= deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
             let _ = child.kill();
             let _ = child.wait();
             break None;
         }
-        thread::sleep(Duration::from_millis(40));
+        match receive.recv_timeout(remaining) {
+            Ok(line) => on_line(line.trim_end_matches(['\r', '\n'])),
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Some(status) = child.try_wait()? {
+                    break Some(status);
+                }
+                thread::sleep(remaining.min(Duration::from_millis(20)));
+            }
+        }
     };
-    let raw = reader
+    drop(receive);
+    reader
         .join()
         .map_err(|_| anyhow::anyhow!("IPMI 讀取中斷"))??;
     let errors = errors
@@ -126,23 +198,28 @@ fn command(t: &Target, args: &[&str], deadline: Instant) -> Result<String> {
         }
         bail!("IPMI RMCP+ 讀取失敗，請核對控制器及加密套件 {}", t.cipher);
     }
-    ensure!(raw.len() <= 1024 * 1024, "IPMI 回應超過限制");
-    Ok(String::from_utf8_lossy(&raw).into_owned())
+    Ok(())
 }
 
-pub(super) fn read(t: &Target) -> Result<Vec<Metric>> {
-    let result = parse(&command(
+pub(super) fn read(t: &Target, on_row: &mut dyn FnMut(usize, &Metric)) -> Result<Vec<Metric>> {
+    let mut rows = MetricRows::new(on_row);
+    command(
         t,
         &["sensor", "list"],
         Instant::now() + Duration::from_secs(35),
-    )?);
-    ensure!(!result.is_empty(), "控制器沒有回傳感測器");
-    Ok(result)
+        |line| {
+            for row in parse(line) {
+                rows.push(row);
+            }
+        },
+    )?;
+    ensure!(!rows.values.is_empty(), "控制器沒有回傳感測器");
+    Ok(rows.values)
 }
 
-pub(super) fn inventory(t: &Target) -> Result<Vec<Metric>> {
+pub(super) fn inventory(t: &Target, on_row: &mut dyn FnMut(usize, &Metric)) -> Result<Vec<Metric>> {
     let deadline = Instant::now() + Duration::from_secs(35);
-    let mut rows = vec![];
+    let mut rows = MetricRows::new(on_row);
     let mut notices = vec![];
     for (name, args, fields) in [
         (
@@ -175,27 +252,29 @@ pub(super) fn inventory(t: &Target) -> Result<Vec<Metric>> {
             ][..],
         ),
     ] {
-        match command(t, &args, deadline) {
-            Ok(raw) => {
-                for (key, value) in raw.lines().filter_map(|line| line.split_once(':')) {
-                    let (key, value) = (key.trim(), value.trim());
-                    if fields.contains(&key) && !value.is_empty() {
-                        rows.push(Metric::text("inventory", key, value, ""));
-                    }
+        let result = command(t, &args, deadline, |line| {
+            if let Some((key, value)) = line.split_once(':') {
+                let (key, value) = (key.trim(), value.trim());
+                if fields.contains(&key) && !value.is_empty() {
+                    rows.push(Metric::text("inventory", key, value, ""));
                 }
             }
-            Err(e) => notices.push(Metric::text("notice", name, &e.to_string(), "")),
+        });
+        if let Err(e) = result {
+            notices.push(Metric::text("notice", name, &e.to_string(), ""));
         }
     }
     ensure!(
-        !rows.is_empty(),
+        !rows.values.is_empty(),
         "{}",
         notices
             .first()
             .map_or("控制器沒有回傳設備資訊", |r| &r.value)
     );
-    rows.extend(notices);
-    Ok(rows)
+    for notice in notices {
+        rows.push(notice);
+    }
+    Ok(rows.values)
 }
 
 #[cfg(test)]

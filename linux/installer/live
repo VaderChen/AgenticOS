@@ -1,0 +1,87 @@
+#!/bin/sh
+# 安裝環境只接受尚無分割區與已知檔案系統的整顆磁碟。
+set -eu
+state=/run/agenticos-installer
+mkdir -p -m 700 "$state"
+cd "$state"
+edition=$(cat /etc/agenticos-install-edition)
+case "$edition" in standard|development) ;; *) exit 1;; esac
+printf 'AgenticOS %s · %s\n' "$edition" "$(apk --print-arch)" > edition
+set_status() { echo "$1" > status.next; mv status.next status; }
+candidates() {
+    for sys in /sys/block/*; do
+        case "$(readlink -f "$sys")" in /sys/devices/virtual/*) continue;; esac
+        dev="/dev/${sys##*/}"
+        [ -b "$dev" ] && [ "$(cat "$sys/ro")" = 0 ] || continue
+        size=$(cat "$sys/size")
+        [ "$size" -ge 25165824 ] || continue
+        set -- "$sys"/*/partition "$sys"/holders/*
+        [ ! -e "$1" ] && [ ! -e "$2" ] || continue
+        if blkid "$dev" | grep -q .; then continue; fi
+        [ -r "$sys/diskseq" ] || continue
+        printf '%s  %s GiB  #%s\n' "$dev" "$((size / 2097152))" "$(cat "$sys/diskseq")"
+    done
+}
+refresh() {
+    candidates > disks.next; mv disks.next disks
+    index=$(/usr/local/sbin/agenticos-source --index)
+    echo "$index" > source-location.next; mv source-location.next source-location
+    case "$index" in https:*) if wget -q -T 8 -O /dev/null "$index"; then set_status ready; else set_status source; fi ;;
+        *) set_status ready ;; esac
+}
+install_system() (
+    set -eu
+    selection=$1
+    candidates > fresh
+    grep -Fxq "$selection" fresh
+    dev=${selection%% *}
+    index=$(/usr/local/sbin/agenticos-source --index)
+    mirror=https://dl-cdn.alpinelinux.org/alpine/v3.24/main
+    for repo in "$index" "$mirror"; do
+        grep -Fxq "$repo" /etc/apk/repositories || echo "$repo" >> /etc/apk/repositories
+    done
+    # 在分割磁碟前確認可取得本版核心、開機載入器及所有桌面套件。
+    apk update
+    apk add --simulate linux-lts grub-efi "agenticos-$edition"
+    root=$(mktemp -d)
+    trap 'rm -rf "$root"' EXIT
+    mkdir -p "$root/etc/apk" "$root/etc/runlevels/default" "$root/etc/network"
+    printf 'alpine-base\nagenticos-%s\n' "$edition" > "$root/etc/apk/world"
+    echo "$mirror" > "$root/etc/apk/repositories"
+    mkdir -p "$root/etc/apk/keys" "$root/etc/agenticos"; chmod 700 "$root/etc/agenticos"
+    cp /etc/apk/keys/package.rsa.pub "$root/etc/apk/keys/"
+    if [ -s "$state/provider.json" ]; then install -m600 "$state/provider.json" "$root/etc/agenticos/provider.json"; fi
+    echo agenticos > "$root/etc/hostname"
+    for level in sysinit boot shutdown; do cp -a "/etc/runlevels/$level" "$root/etc/runlevels/"; done
+    printf 'auto lo\niface lo inet loopback\n\nauto eth0\niface eth0 inet dhcp\n' > "$root/etc/network/interfaces"
+    ln -s /etc/init.d/networking "$root/etc/runlevels/default/networking"
+    tar -czf "$state/target.tar.gz" -C "$root" etc
+    candidates > fresh; grep -Fxq "$selection" fresh
+    ERASE_DISKS="$dev" USE_EFI=1 BOOTLOADER=grub DEFAULT_DISK=none setup-disk -m sys -s 0 -o "$state/target.tar.gz" "$dev" < /dev/null
+)
+# 網路設好後可由安裝程式取得 Alpine 基底套件。介面尚未就緒時由 Wi-Fi 視窗處理。
+if [ -e /sys/class/net/eth0 ]; then (ip link set eth0 up && udhcpc -i eth0 -q -t 4 && touch net-ready) >/dev/null 2>&1 & fi
+refresh
+while :; do
+    if [ -f net-ready ]; then rm -f net-ready; [ "$(cat status)" != source ] || refresh; fi
+    if [ -f request ]; then
+        mv request processing
+        { IFS= read -r action && IFS= read -r selection; } < processing
+        case "$action" in
+            refresh) refresh ;;
+            install)
+                if [ "$(cat status)" = ready ]; then
+                    set_status running
+                    # 直接執行子程序，由其退出狀態決定結果。維持子程序的 errexit 語意。
+                    set +e
+                    ( set -e; install_system "$selection" ) >> /var/log/agenticos-install.log 2>&1
+                    result=$?
+                    set -e
+                    if [ "$result" -eq 0 ]; then set_status done; else set_status failed; fi
+                fi ;;
+            restart) [ "$(cat status)" != done ] || reboot ;;
+        esac
+        rm -f processing
+    fi
+    sleep 0.25
+done

@@ -1,6 +1,10 @@
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
+#include <sys/types.h>
+
+pid_t monitor_start_cli(char *const args[], int *output);
+pid_t desktop_start_helper(const char *path, char *const args[], int *output, bool merge_errors);
 
 void monitor_open(void);
 void monitor_close(void);

@@ -1,6 +1,9 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
+. ./scripts/build-env.sh
+public_ota=false
+if [ "${1:-}" = --public-ota ]; then public_ota=true; shift; fi
 if [ "$#" -ne 8 ]; then
     echo '用法：build-tablet-linux.sh <板型> <原廠 boot.img> <原廠 recovery.img> <實機 recovery ID> <Alpine ARM64 tar.gz> <官方 SHA256> <本機救援目錄> <新映像>' >&2
     exit 2
@@ -11,9 +14,10 @@ profile="ota/boards/$board.json"
 [ "$(jq -r .arch "$profile")" = ARM64 ]
 [ "$(shasum -a 256 "$alpine" | awk '{print $1}')" = "$expected" ] || { echo 'Alpine 根檔案系統校驗失敗' >&2; exit 1; }
 test -x dist/agenticos-update && test -x dist/recovery-update-ARM64
-test -f "$kit/release-keys/release.pub" && test -s "$kit/access/console-password" && test -f "dist/$board-storage.id"
+test -f "$kit/release-keys/release.pub"
+if ! "$public_ota"; then test -s "$kit/access/console-password" && test -f "dist/$board-storage.id"; fi
 test -f build/font.bin && test ! -e "$out"
-work=$(mktemp -d)
+work=$(mktemp -d "${TMPDIR:-/tmp}/agenticos-tablet.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 root="$work/root"
 mkdir -p "$root"
@@ -24,7 +28,7 @@ install -m 644 build/font.bin "$root/usr/share/tablet/font.bin"
 install -m 755 dist/recovery-update-ARM64 "$root/agenticos/update"
 install -m 644 "$profile" "$root/agenticos/board.json"
 install -m 644 "$kit/release-keys/release.pub" "$root/agenticos/release.pub"
-install -m 644 "dist/$board-storage.id" "$root/agenticos/storage.id"
+if "$public_ota"; then touch "$root/etc/tablet-ota"; else install -m 644 "dist/$board-storage.id" "$root/agenticos/storage.id"; fi
 install -m 755 ota/linux/tablet/init "$root/init"
 for name in tablet-storage tablet-usb tablet-getty; do install -m 755 "ota/linux/tablet/$name" "$root/sbin/$name"; done
 install -m 755 ota/linux/tablet/tablet-install-root "$root/usr/sbin/tablet-install-root"
@@ -32,11 +36,12 @@ install -m 644 ota/linux/tablet/inittab "$root/etc/inittab"
 if [ -f "ota/boards/$board.rotation" ]; then
     install -m 644 "ota/boards/$board.rotation" "$root/etc/tablet-rotation"
 fi
-printf 'BOARD=%s\n' "$board" > "$root/etc/tablet-board"
+printf 'BOARD=%s\n' "$board" > "$work/tablet-board"
+install -m 644 "$work/tablet-board" "$root/etc/tablet-board"
 printf '\nttyGS0\n' >> "$root/etc/securetty"
 printf 'Alpine Linux %s  |  %s  |  USB console\n' "$(cat "$root/etc/alpine-release")" "$board" > "$root/etc/issue"
 ssl=${OPENSSL:-openssl}
-"$ssl" passwd -6 -stdin < "$kit/access/console-password" > "$work/hash"
+if "$public_ota"; then printf '!\n' > "$work/hash"; else "$ssl" passwd -6 -stdin < "$kit/access/console-password" > "$work/hash"; fi
 awk -F: -v OFS=: 'NR==FNR{hash=$0;next} $1=="root"{$2=hash} {print}' "$work/hash" "$root/etc/shadow" > "$work/shadow"
 install -m 600 "$work/shadow" "$root/etc/shadow"
 zig cc -target aarch64-linux-musl -O2 -static -s -std=c11 -Wall -Wextra -Werror ota/linux/tablet/tablet-control.c -o "$root/usr/sbin/tablet-control"

@@ -1,0 +1,42 @@
+#!/bin/sh
+# 在封裝暫存的離線 raw ext4 中寫入本次驗證的兩個檔案，隨即逐位讀回比對。
+set -eu
+image=$1; profile=$2; source=$3
+case "$profile" in ""|host|*[!a-zA-Z0-9_-]*) exit 2;; esac
+work=$(mktemp -d "${TMPDIR:-/tmp}/agenticos-web-inject.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+cp "$source/stock.foz" "$source/stock_idx.foz" "$work/"
+webview-cache-check "$work/stock.foz" "$work/stock_idx.foz"
+target=/usr/share/agenticos/webview-shaders/$profile
+check_for_resize() {
+    status=0
+    e2fsck -fp "$image" || status=$?
+    [ "$status" -le 1 ]
+}
+check_for_resize
+info=$(LC_ALL=C tune2fs -l "$image")
+free_blocks=$(printf '%s\n' "$info" | awk '/^Free blocks:/ { print $3 }')
+block_size=$(printf '%s\n' "$info" | awk '/^Block size:/ { print $3 }')
+cache_bytes=$(( $(wc -c < "$work/stock.foz") + $(wc -c < "$work/stock_idx.foz") ))
+required=$((cache_bytes + 16 * block_size))
+if [ "$((free_blocks * block_size))" -lt "$required" ]; then
+    bytes=$(stat -c %s "$image")
+    truncate -s "$((bytes + required + 1024 * 1024))" "$image"
+    resize2fs "$image"
+fi
+exists() { debugfs -R "stat $1" "$image" 2>/dev/null | grep -q '^Inode:'; }
+{
+    for directory in /usr/share/agenticos/webview-shaders "$target"; do
+        if ! exists "$directory"; then echo "mkdir $directory"; fi
+    done
+    for name in stock.foz stock_idx.foz; do
+        if exists "$target/$name"; then echo "rm $target/$name"; fi
+        echo "write $work/$name $target/$name"
+        echo "dump $target/$name $work/check-$name"
+    done
+} > "$work/debugfs-cmd"
+debugfs -w -f "$work/debugfs-cmd" "$image"
+for name in stock.foz stock_idx.foz; do cmp "$work/$name" "$work/check-$name"; done
+check_for_resize
+resize2fs -M "$image"
+e2fsck -fn "$image"

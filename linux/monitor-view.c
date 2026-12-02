@@ -1,10 +1,13 @@
 #define _GNU_SOURCE
+#include "controls.h"
 #include "monitor-view.h"
+#include "process-view.h"
 #include "icons.h"
 #include "strings.h"
 #include "surface.h"
 #include "windows.h"
 #include <errno.h>
+#include <limits.h>
 #include <fcntl.h>
 #include <grp.h>
 #include <pwd.h>
@@ -21,12 +24,22 @@
 
 enum { MAX_ROWS = 4096, SOURCES = 64, HISTORY = 48, SIDE_W = 170, ROW_H = 34 };
 struct Row {
+  unsigned source_id;
   char key[40], label[120], value[120], unit[32];
   char state[16], limits[6][32];
 };
 static struct Row *rows, *batch, detail;
 static int rows_capacity, batch_capacity, batch_total, total;
+static bool receiving, querying;
 static bool inventory, sampled_inventory, showing_detail;
+enum LocalPage { DEVICE, PROCESSES, DISKS, NETWORK, LOCAL_PAGES };
+static enum LocalPage page, sampled_page;
+static bool page_paused;
+static char io_detail[32];
+static int io_top;
+static bool io_page(void) { return page == DISKS || page == NETWORK; }
+static const unsigned page_labels[] = {T_monitor_local, T_monitor_processes, T_monitor_disks, T_net_status};
+static const enum Icon page_icons[] = {IC_MONITOR, IC_USAGE, IC_DISK, IC_CABLE};
 static char sampled_source[40], last_sample[16], detail_time[16];
 static char sources[SOURCES][40], selected[40] = "local";
 static char fields[5][514], linebuf[4096], error[256];
@@ -43,6 +56,7 @@ static const unsigned captions[] = {T_monitor_name, T_monitor_endpoint,
                                     T_monitor_ca};
 
 static void stop_reader(void) {
+  querying = false;
   if (stream >= 0) {
     close(stream);
     stream = -1;
@@ -64,8 +78,11 @@ static void forget_form(void) {
 }
 void monitor_close(void) {
   stop_reader();
+  process_view_reset();
+  page_paused = false;
   forget_form();
   saving = false;
+  receiving=false;
   free(rows);
   free(batch);
   rows = batch = NULL;
@@ -73,7 +90,8 @@ void monitor_close(void) {
   sampled_source[0] = 0;
   showing_detail = false;
 }
-static pid_t launch_cli(char *const args[], int *output) {
+pid_t desktop_start_helper(const char *path, char *const args[], int *output,
+                           bool merge_errors) {
   int fds[2];
   if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds))
     return -1;
@@ -81,7 +99,7 @@ static pid_t launch_cli(char *const args[], int *output) {
   if (child == 0) {
     close(fds[0]);
     if (setsid() < 0 || dup2(fds[1], 0) < 0 || dup2(fds[1], 1) < 0 ||
-        dup2(fds[1], 2) < 0)
+        (merge_errors && dup2(fds[1], 2) < 0))
       _exit(126);
     if (fds[1] > 2)
       close(fds[1]);
@@ -98,7 +116,7 @@ static pid_t launch_cli(char *const args[], int *output) {
     snprintf(home, sizeof home, "HOME=%s", u->pw_dir);
     char *env[] = {home, "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8",
                    NULL};
-    execve("/usr/local/bin/agenticos-monitor", args, env);
+    execve(path, args, env);
     _exit(127);
   }
   close(fds[1]);
@@ -109,10 +127,13 @@ static pid_t launch_cli(char *const args[], int *output) {
   *output = fds[0];
   return child;
 }
+pid_t monitor_start_cli(char *const args[], int *output) {
+  return desktop_start_helper("/usr/local/bin/agenticos-monitor", args, output, true);
+}
 bool monitor_local_snapshot(char *out, size_t cap) {
   char *args[] = {"agenticos-monitor", "read", "local", NULL};
   int fd = -1;
-  pid_t child = launch_cli(args, &fd);
+  pid_t child = monitor_start_cli(args, &fd);
   if (child < 0)
     return false;
   shutdown(fd, SHUT_WR);
@@ -144,8 +165,8 @@ static bool start_reader(bool add) {
   char *watch[] = {"agenticos-monitor",
                    "watch",
                    selected,
-                   "--ui-v2",
-                   inventory ? "--inventory" : NULL,
+                   "--ui-events",
+                   page == PROCESSES ? "--processes" : page == DISKS ? "--disks" : page == NETWORK ? "--network" : inventory ? "--inventory" : NULL,
                    NULL};
   char *create[] = {"agenticos-monitor", "add", "--form", NULL, NULL, NULL};
   if (ipmi && cipher3) {
@@ -155,9 +176,10 @@ static bool start_reader(bool add) {
     create[3] = "--ca";
     create[4] = fields[4];
   }
-  pid = launch_cli(add ? create : watch, &stream);
+  pid = monitor_start_cli(add ? create : watch, &stream);
   if (pid < 0)
     return false;
+  querying = true;
   saving = add;
   if (add) {
     error[0] = 0;
@@ -174,8 +196,12 @@ static bool start_reader(bool add) {
       return false;
     }
   } else {
+    receiving=false; pending=batch_total=0;
     nsrc = 0;
-    if (strcmp(sampled_source, selected) || sampled_inventory != inventory) {
+    if (strcmp(sampled_source, selected) || sampled_inventory != inventory || sampled_page != page) {
+      process_view_reset();
+      sampled_page = page;
+      io_detail[0] = 0; io_top = 0;
       snprintf(sampled_source, sizeof sampled_source, "%s", selected);
       sampled_inventory = inventory;
       count = total = offset = samples = 0;
@@ -233,22 +259,47 @@ static void receive_line(char *s) {
   if (saving) {
     if (!strcmp(s, "OK")) {
       snprintf(selected, sizeof selected, "%.36s", fields[0]);
+      inventory = false;
+      page = DEVICE;
       forget_form();
     } else
       snprintf(error, sizeof error, "%.240s", s);
     return;
   }
   if (!strncmp(s, "S\t", 2)) {
-    if (nsrc < SOURCES)
+    if (strcmp(s + 2, "local") && nsrc < SOURCES)
       snprintf(sources[nsrc++], sizeof sources[0], "%.36s", s + 2);
     return;
   }
   if (!strcmp(s, "BEGIN")) {
+    receiving=true;
+    querying = true;
     pending = batch_total = 0;
+    if (page == PROCESSES) process_view_begin();
+    desktop_invalidate();
     return;
   }
-  if (!strncmp(s, "M\t", 2)) {
-    char *rest = s + 2;
+  if (page == PROCESSES && receiving && (s[0] == 'P' || s[0] == 'U') && s[1] == '\t') {
+    process_view_append(s);
+    desktop_invalidate();
+    return;
+  }
+  if (page == PROCESSES && !strcmp(s, "END")) {
+    process_view_end();
+    receiving = querying = false;
+    error[0] = 0;
+    desktop_invalidate();
+    return;
+  }
+  if (!strncmp(s,"M\t",2) || !strncmp(s,"R\t",2)) {
+    char *rest=s+2;
+    unsigned source=(unsigned)batch_total;
+    if (*s=='R') {
+      char *number=strsep(&rest,"\t"), *end=NULL;
+      unsigned long value=strtoul(number,&end,10);
+      if (!rest || !*number || *end || value>UINT_MAX) return;
+      source=(unsigned)value;
+    }
     char *key = strsep(&rest, "\t"), *name = strsep(&rest, "\t"),
          *value = strsep(&rest, "\t");
     if (!key || !name || !value || !rest)
@@ -256,10 +307,12 @@ static void receive_line(char *s) {
     if (strcmp(selected, "local") && !inventory && strcmp(key, "sensor") &&
         strcmp(key, "notice"))
       return;
-    batch_total++;
-    if (pending >= MAX_ROWS)
+    int slot=pending;
+    if (*s=='R') for (int i=0; i<pending; ++i) if (batch[i].source_id==source) { slot=i; break; }
+    if (slot==pending) ++batch_total;
+    if (slot >= MAX_ROWS)
       return;
-    if (pending == batch_capacity) {
+    if (slot == batch_capacity) {
       int capacity = batch_capacity ? batch_capacity * 2 : 32;
       struct Row *grown = realloc(batch, (size_t)capacity * sizeof *batch);
       if (!grown)
@@ -267,8 +320,9 @@ static void receive_line(char *s) {
       batch = grown;
       batch_capacity = capacity;
     }
-    struct Row *r = &batch[pending++];
-    *r = (struct Row){0};
+    if (slot==pending) ++pending;
+    struct Row *r=&batch[slot];
+    *r=(struct Row){.source_id=source};
     snprintf(r->key, sizeof r->key, "%s", key);
     snprintf(r->label, sizeof r->label, "%s", name);
     snprintf(r->value, sizeof r->value, "%s", value);
@@ -277,9 +331,12 @@ static void receive_line(char *s) {
       snprintf(r->state, sizeof r->state, "%s", strsep(&rest, "\t"));
     for (int i = 0; i < 6 && rest; ++i)
       snprintf(r->limits[i], sizeof r->limits[i], "%s", strsep(&rest, "\t"));
+    desktop_invalidate();
     return;
   }
   if (!strcmp(s, "END")) {
+    receiving=false;
+    querying = false;
     struct Row *previous = rows;
     rows = batch;
     batch = previous;
@@ -305,12 +362,21 @@ static void receive_line(char *s) {
     }
     if (samples < HISTORY)
       samples++;
-  } else if (*s)
+  } else if (*s) {
+    querying = false;
     snprintf(error, sizeof error, "%.240s",
              !strncmp(s, "ERR\t", 4) ? s + 4 : s);
+  }
   desktop_invalidate();
 }
 void monitor_poll(void) {
+  if (page != DEVICE && !form && window_get(WIN_MONITOR)->open) {
+    if (window_get(WIN_MONITOR)->minimized) {
+      if (!page_paused) { stop_reader(); process_view_reset(); page_paused = true; }
+      return;
+    }
+    if (page_paused) { page_paused = false; start(false); }
+  }
   if (stream < 0)
     return;
   char b[2048];
@@ -344,24 +410,17 @@ void monitor_poll(void) {
     }
   }
 }
-static void push_button(int x, int y, int w, enum Icon icon, const char *text,
-                        bool active) {
-  rounded(x, y, w, 36, 8, active ? ACCENT : 0xeaf0f3);
-  linux_icon(icon, x + 9, y + 8, 20, active ? PAPER : INK, 0);
-  label(x + 36, y + 9, text, active ? PAPER : INK, 1, x + w - 5);
-}
 static void draw_form(int w) {
   linux_icon(IC_BACK, 14, 13, 24, ACCENT, 0);
   label(55, 17, tr(T_monitor_add), INK, 1, w - 10);
   int left = 18, middle = w / 2;
-  push_button(left, 54, 145, IC_MONITOR, "Redfish", !ipmi);
-  push_button(172, 54, 130, IC_MONITOR, "IPMI", ipmi);
+  control_action(left, 54, 145, IC_MONITOR, "Redfish", !ipmi);
+  control_action(172, 54, 130, IC_MONITOR, "IPMI", ipmi);
   for (int i = 0; i < (ipmi ? 4 : 5); i++) {
     int x = left + (i % 2) * (middle - 4), y = 108 + (i / 2) * 62,
         cell = middle - 32;
     label(x, y, tr(captions[i]), DIM, 1, x + cell);
-    rounded(x, y + 22, cell, 34, 7, i == field ? ACCENT : LINE);
-    rounded(x + 1, y + 23, cell - 2, 32, 6, PAPER);
+    control_field(x, y + 22, cell, 34, i == field);
     const char *value = fields[i];
     char mask[40];
     if (i == 3) {
@@ -380,16 +439,16 @@ static void draw_form(int w) {
   }
   if (ipmi) {
     label(left, 232, tr(T_monitor_cipher), DIM, 1, w - 20);
-    push_button(left, 254, 148, IC_CHECK, "17 · SHA256", !cipher3);
-    push_button(left + 157, 254, 138, IC_CHECK, "3 · SHA1", cipher3);
+    control_action(left, 254, 148, IC_CHECK, "17 · SHA256", !cipher3);
+    control_action(left + 157, 254, 138, IC_CHECK, "3 · SHA1", cipher3);
   }
-  push_button(left, 308, 155, IC_CHECK, tr(T_monitor_save), true);
+  control_action(left, 308, 155, IC_CHECK, tr(T_monitor_save), true);
   if (*error)
     wrap(18, 354, w - 15, error, 354, 430, 0xb14a43);
 }
 static void chart(int x, int y, int w, int k) {
   static const char *names[] = {"CPU", "GPU", "RAM"};
-  rounded(x, y, w, 105, 9, 0xeef2f5);
+  control_card(x, y, w, 105);
   label(x + 12, y + 9, names[k], DIM, 1, x + w - 6);
   float v = samples ? charts[k][HISTORY - 1] : -1;
   char txt[24];
@@ -410,12 +469,16 @@ static void chart(int x, int y, int w, int k) {
          chart_ink[k]);
   }
 }
+static int view_count(void) { return receiving && pending ? pending : count; }
+static int view_total(void) { return receiving && pending ? batch_total : total; }
+static const struct Row *view_rows(void) { return receiving && pending ? batch : rows; }
 static int visible_sources(int h) {
   int n = (h - 123) / 35;
   return n > 0 ? n : 1;
 }
+static int monitor_row_height(void) { return strcmp(selected, "local") && !inventory ? 46 : ROW_H; }
 static int list_y(bool local) {
-  return (local ? 173 : 101) + (*error && count ? 43 : 0);
+  return (local ? 173 : 101) + (*error && view_count() ? 43 : 0);
 }
 
 static unsigned state_label(const char *state) {
@@ -456,8 +519,7 @@ static const char *display_unit(const char *unit) {
   return unit;
 }
 static void draw_detail(int x, int right, int h) {
-  linux_icon(IC_BACK, x, 15, 24, ACCENT, 0);
-  label(x + 35, 14, detail.label, INK, 2, right);
+  control_detail_title(x, right, detail.label, true);
   label(x, 67, tr(T_monitor_value), DIM, 1, right);
   char text[170];
   snprintf(text, sizeof text, "%s %s", detail.value, display_unit(detail.unit));
@@ -489,77 +551,204 @@ static void draw_detail(int x, int right, int h) {
   }
   updated_at(x, h - 29, right, detail_time);
 }
+static int io_visible(int h, int height) {
+  int n = (h - 42 - 82) / height;
+  return n > 0 ? n : 1;
+}
+static int io_records(const struct Row **out) {
+  // 首次查詢逐筆顯示。後續更新保留上一份完整清單，避免點擊時項目位移。
+  if (count || !receiving) { *out = rows; return count; }
+  *out = batch;
+  return pending;
+}
+static const char *io_label(const char *key) {
+  static const struct { const char *key; unsigned label; } labels[] = {
+    {"mount", T_io_mount}, {"device", T_io_device}, {"fs", T_io_fs}, {"access", T_io_access},
+    {"size", T_io_size}, {"used", T_io_used}, {"avail", T_io_avail}, {"read", T_io_read},
+    {"write", T_io_write}, {"link", T_io_link}, {"rxrate", T_io_rxrate}, {"txrate", T_io_txrate},
+    {"rx", T_io_rx}, {"tx", T_io_tx}, {"rxerr", T_io_rxerr}, {"txerr", T_io_txerr}
+  };
+  for (size_t i = 0; i < sizeof labels / sizeof *labels; i++)
+    if (!strcmp(key, labels[i].key)) return tr(labels[i].label);
+  if (!strcmp(key, "ipv4")) return "IPv4";
+  if (!strcmp(key, "ipv6")) return "IPv6";
+  if (!strcmp(key, "mac")) return "MAC";
+  return key;
+}
+static const char *io_value(const struct Row *r) {
+  if (!strcmp(r->key, "access")) return tr(!strcmp(r->value, "ro") ? T_io_ro : T_io_rw);
+  if (!strcmp(r->key, "link")) {
+    if (!strcmp(r->value, "up")) return tr(T_connected);
+    if (!strcmp(r->value, "down") || !strcmp(r->value, "lowerlayerdown")) return tr(T_disconnected);
+    if (!strcmp(r->value, "unknown")) return tr(T_unknown);
+  }
+  return r->value;
+}
+struct IoPageLayout { const struct Row *records, *group; int begin, end, count, height, visible; };
+static struct IoPageLayout io_layout(int h) {
+  struct IoPageLayout v = {0};
+  int length = io_records(&v.records);
+  v.height = *io_detail ? 33 : 66;
+  v.visible = io_visible(h, v.height);
+  v.end = length;
+  for (int i = 0; i < length; i++) {
+    const struct Row *r = &v.records[i];
+    if (strcmp(r->key, "item")) continue;
+    if (!*io_detail) { v.count++; continue; }
+    if (v.group) { v.end = i; break; }
+    if (!strcmp(io_detail, r->unit)) { v.group = r; v.begin = i + 1; }
+  }
+  if (*io_detail && v.group) v.count = v.end - v.begin;
+  if (io_top >= v.count) io_top = v.count ? (v.count - 1) / v.visible * v.visible : 0;
+  return v;
+}
+static void draw_io(int x, int right, int h) {
+  struct IoPageLayout v = io_layout(h);
+  control_detail_title(x, right - 38, v.group ? v.group->label : tr(page_labels[page]), *io_detail != 0);
+  label(x, 54, tr(*io_detail ? T_card_details : page == DISKS ? T_io_mounts : T_io_interfaces), DIM, 1, right);
+  if (querying) linux_activity(right - 26, 17, ACCENT);
+  else linux_icon(IC_RELOAD, right - 26, 17, 21, ACCENT, 0);
+  if (!v.count) {
+    unsigned msg = *error ? T_monitor_unavailable : querying ? T_monitor_loading :
+                   *io_detail && !v.group ? T_io_gone : T_monitor_no_reading;
+    label(x, 88, tr(msg), DIM, 1, right);
+    return;
+  }
+  int displayed = 0, index = 0;
+  for (int i = v.begin; i < v.end && displayed < v.visible; i++) {
+    const struct Row *r = &v.records[i];
+    if (!*io_detail && strcmp(r->key, "item")) continue;
+    if (index++ < io_top) continue;
+    int y = 80 + displayed++ * v.height;
+    if (*io_detail) {
+      int middle = x + (right - x) / 3;
+      label(x, y + 6, io_label(r->key), DIM, 1, middle - 4);
+      label(middle, y + 6, io_value(r), INK, 1, right);
+      rect(x, y + v.height - 2, right - x, 1, LINE);
+    } else {
+      struct ControlRect card = {x, y, right - x, v.height - 4};
+      control_card(card.x, card.y, card.w, card.h);
+      label(x + 12, y + 7, r->label, INK, 1, right - 10);
+      label(x + 12, y + 34, r->value, DIM, 1, card_details_rect(card).x - 8);
+      control_details(card, tr(T_card_details));
+    }
+  }
+  char range[64];
+  snprintf(range, sizeof range, "%d–%d / %d", io_top + 1, io_top + displayed, v.count);
+  label(x, h - 30, range, DIM, 1, right - 94);
+  if (*error) label(x + 150, h - 30, tr(T_monitor_stale), DIM, 1, right - 90);
+  if (io_top) linux_icon(IC_UP, right - 86, h - 34, 22, ACCENT, 0);
+  if (io_top + displayed < v.count) linux_icon(IC_DOWN, right - 36, h - 34, 22, ACCENT, 0);
+}
+static void tap_io(int x, int y, int right, int h) {
+  struct IoPageLayout v = io_layout(h);
+  if (*io_detail && y < 48 && x < SIDE_W + 64) { io_detail[0] = 0; io_top = offset; return; }
+  if (y >= h - 42 && x >= right - 104) {
+    if (x < right - 54 && io_top > 0) io_top = io_top > v.visible ? io_top - v.visible : 0;
+    else if (x >= right - 54 && io_top + v.visible < v.count) io_top += v.visible;
+    return;
+  }
+  if (*io_detail || x < SIDE_W + 16 || x >= right || y < 80 || y >= 80 + v.visible * v.height) return;
+  int n = io_top + (y - 80) / v.height;
+  for (int i = 0; i < v.end; i++) {
+    const struct Row *r = &v.records[i];
+    if (!strcmp(r->key, "item") && n-- == 0) {
+      snprintf(io_detail, sizeof io_detail, "%s", r->unit);
+      offset = io_top; io_top = 0; return;
+    }
+  }
+}
+
 void monitor_draw(int w, int h) {
   if (form) {
     draw_form(w);
+    if (saving) linux_activity(w - 42, 15, ACCENT);
     return;
   }
   rect(0, 0, SIDE_W, h, 0xf0f3f5);
   rect(SIDE_W - 1, 0, 1, h, LINE);
   label(14, 16, tr(T_monitor_sources), DIM, 1, SIDE_W - 8);
   int visible = visible_sources(h);
-  for (int i = top_source; i < nsrc && i < top_source + visible; i++) {
+  int source_count = nsrc + LOCAL_PAGES;
+  if (top_source >= source_count) top_source = 0;
+  for (int i = top_source; i < source_count && i < top_source + visible; i++) {
     int y = 47 + (i - top_source) * 35;
-    bool active = !strcmp(selected, sources[i]);
+    const char *source = i < LOCAL_PAGES ? "local" : sources[i - LOCAL_PAGES];
+    bool active = !strcmp(selected, source) && (i >= LOCAL_PAGES || (int)page == i);
     if (active)
-      rounded(7, y, SIDE_W - 15, 32, 7, 0xd8e6ed);
-    linux_icon(IC_MONITOR, 14, y + 6, 19, active ? ACCENT : DIM, 0);
+      control_row(7, y, SIDE_W - 15, 32, true);
+    linux_icon(i < LOCAL_PAGES ? page_icons[i] : IC_MONITOR, 14, y + 6, 19, active ? ACCENT : DIM, 0);
     label(42, y + 7,
-          !strcmp(sources[i], "local") ? tr(T_monitor_local) : sources[i], INK,
+          i < LOCAL_PAGES ? tr(page_labels[i]) : source, INK,
           1, SIDE_W - 11);
   }
-  if (nsrc > visible) {
+  if (source_count > visible) {
     linux_icon(IC_UP, 48, h - 70, 20, ACCENT, 0);
     linux_icon(IC_DOWN, 101, h - 70, 20, ACCENT, 0);
   }
-  push_button(7, h - 43, SIDE_W - 15, IC_NEW, tr(T_monitor_add), false);
+  control_action(7, h - 43, SIDE_W - 15, IC_NEW, tr(T_monitor_add), false);
   int x = SIDE_W + 16, right = w - 15;
+  if (page == PROCESSES) {
+    process_view_draw(x, right, h, querying, error);
+    return;
+  }
+  if (io_page()) { draw_io(x, right, h); return; }
   if (showing_detail) {
     draw_detail(x, right, h);
+    if (querying) linux_activity(w - 42, 16, ACCENT);
     return;
   }
   bool local = !strcmp(selected, "local");
   int item_y = list_y(local);
   label(x, 14, local ? tr(T_monitor_local) : selected, INK, 2, right - 45);
-  linux_icon(IC_RELOAD, right - 26, 17, 21, ACCENT, 0);
+  if (querying) linux_activity(right - 26, 17, ACCENT);
+  else linux_icon(IC_RELOAD, right - 26, 17, 21, ACCENT, 0);
   if (local) {
     int cell = (right - x - 16) / 3;
     for (int k = 0; k < 3; k++)
       chart(x + k * (cell + 8), 54, cell, k);
   } else {
-    push_button(x, 51, 128, IC_MONITOR, tr(T_monitor_sensors), !inventory);
-    push_button(x + 138, 51, 144, IC_INFO, tr(T_monitor_inventory), inventory);
+    control_action(x, 51, 128, IC_MONITOR, tr(T_monitor_sensors), !inventory);
+    control_action(x + 138, 51, 144, IC_INFO, tr(T_monitor_inventory), inventory);
   }
   if (*error) {
     int y = local ? 173 : 101;
-    label(x, y, tr(count ? T_monitor_stale : T_monitor_unavailable), 0xb14a43,
+    label(x, y, tr(view_count() ? T_monitor_stale : T_monitor_unavailable), 0xb14a43,
           1, right);
     if (strcmp(error, tr(T_monitor_unavailable)))
-      wrap(x, y + 20, right, error, y + 20, count ? item_y - 1 : h - 12, DIM);
-    if (!count)
+      wrap(x, y + 20, right, error, y + 20, view_count() ? item_y - 1 : h - 12, DIM);
+    if (!view_count())
       return;
   }
-  if (!count) {
+  if (!view_count()) {
     label(x, item_y,
           tr(*last_sample ? T_monitor_no_reading : T_monitor_loading), DIM, 1,
           right);
     return;
   }
-  int visible_rows = (h - 38 - item_y) / ROW_H;
+  int visible_rows = (h - 38 - item_y) / monitor_row_height();
   if (visible_rows < 1)
     visible_rows = 1;
-  if (offset > count - visible_rows)
-    offset = count - visible_rows;
+  if (offset > view_count() - visible_rows)
+    offset = view_count() - visible_rows;
   if (offset < 0)
     offset = 0;
-  for (int i = offset; i < count && i < offset + visible_rows; i++) {
-    const struct Row *r = &rows[i];
-    int y = item_y + (i - offset) * ROW_H;
+  for (int i = offset; i < view_count() && i < offset + visible_rows; i++) {
+    const struct Row *r = &view_rows()[i];
+    int y = item_y + (i - offset) * monitor_row_height();
     const char *name = r->label;
     if (!strcmp(r->key, "memory_used"))
       name = tr(T_monitor_ram_used);
     if (!strcmp(r->key, "memory_total"))
       name = tr(T_monitor_ram_total);
+    bool more = !local && !inventory && !strcmp(r->key, "sensor");
+    int value_right = more ? right - 136 : right;
+    int split = x + (value_right - x) * 3 / 5;
+    if (more) {
+      struct ControlRect card = {x - 6, y, right - x + 10, monitor_row_height() - 3};
+      control_card(card.x, card.y, card.w, card.h);
+      control_details(card, tr(T_card_details));
+    }
     int name_x = x;
     if (!local && (*r->state || !strcmp(r->key, "notice"))) {
       const char *state = !strcmp(r->key, "notice") ? "warning" : r->state;
@@ -573,19 +762,19 @@ void monitor_draw(int w, int h) {
       linux_icon(icon, x, y + 5, 18, state_color(state), 0);
       name_x += 24;
     }
-    label(name_x, y + 6, name, DIM, 1, x + (right - x) * 3 / 5 - 4);
+    label(name_x, y + 6, name, DIM, 1, split - 4);
     char value[166];
     snprintf(value, sizeof value, "%s %s", r->value, display_unit(r->unit));
-    label(x + (right - x) * 3 / 5, y + 6, value, INK, 1, right);
-    rect(x, y + ROW_H - 1, right - x, 1, 0xe0e5e8);
+    label(split, y + 6, value, INK, 1, value_right);
+    if (!more) rect(x, y + monitor_row_height() - 1, right - x, 1, LINE);
   }
   updated_at(x, h - 28, right - 100, last_sample);
-  if (total > count) {
+  if (view_total() > view_count()) {
     char shown[36];
-    snprintf(shown, sizeof shown, "%d / %d", count, total);
+    snprintf(shown, sizeof shown, "%d / %d", view_count(), view_total());
     label(right - 205, h - 28, shown, DIM, 1, right - 92);
   }
-  if (count > visible_rows) {
+  if (view_count() > visible_rows) {
     linux_icon(IC_UP, right - 86, h - 32, 22, ACCENT, 0);
     linux_icon(IC_DOWN, right - 36, h - 32, 22, ACCENT, 0);
   }
@@ -634,19 +823,26 @@ bool monitor_tap(int x, int y, int w, int h) {
       ipmi = false;
       cipher3 = false;
       error[0] = 0;
-    } else if (y >= h - 77 && nsrc > visible_sources(h)) {
+    } else if (y >= h - 77 && nsrc + LOCAL_PAGES > visible_sources(h)) {
       if (x < SIDE_W / 2 && top_source > 0)
         top_source--;
-      else if (x >= SIDE_W / 2 && top_source + visible_sources(h) < nsrc)
+      else if (x >= SIDE_W / 2 && top_source + visible_sources(h) < nsrc + LOCAL_PAGES)
         top_source++;
     } else if (y >= 47) {
       int n = top_source + (y - 47) / 35;
-      if (n < nsrc && (y - 47) / 35 < visible_sources(h)) {
-        snprintf(selected, sizeof selected, "%s", sources[n]);
+      if (n < nsrc + LOCAL_PAGES && (y - 47) / 35 < visible_sources(h)) {
+        page = n < LOCAL_PAGES ? (enum LocalPage)n : DEVICE;
+        snprintf(selected, sizeof selected, "%s", n < LOCAL_PAGES ? "local" : sources[n - LOCAL_PAGES]);
         inventory = showing_detail = false;
         start(false);
       }
     }
+  } else if (page == PROCESSES) {
+    if (y < 46 && x > w - 65) start(false);
+    else process_view_tap(x, y, SIDE_W + 16, w - 15, h);
+  } else if (io_page()) {
+    if (y < 46 && x > w - 65) start(false);
+    else tap_io(x, y, w - 15, h);
   } else if (showing_detail) {
     if (y < 47 && x < SIDE_W + 62)
       showing_detail = false;
@@ -665,11 +861,11 @@ bool monitor_tap(int x, int y, int w, int h) {
     offset += x < w - 64 ? -5 : 5;
   } else if (strcmp(selected, "local") && !inventory && y >= list_y(false) &&
              y < h - 38) {
-    int position = (y - list_y(false)) / ROW_H;
+    int position = (y - list_y(false)) / monitor_row_height();
     int index = offset + position;
-    if (position < (h - 38 - list_y(false)) / ROW_H && index >= 0 &&
-        index < count && !strcmp(rows[index].key, "sensor")) {
-      detail = rows[index];
+    if (position < (h - 38 - list_y(false)) / monitor_row_height() && index >= 0 &&
+        index < view_count() && !strcmp(view_rows()[index].key, "sensor")) {
+      detail = view_rows()[index];
       snprintf(detail_time, sizeof detail_time, "%s", last_sample);
       showing_detail = true;
     }

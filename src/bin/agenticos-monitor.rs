@@ -1,8 +1,12 @@
+#[path = "agenticos-monitor/activity.rs"]
+mod activity;
+#[path = "agenticos-monitor/system_io.rs"]
+mod system_io;
 use agenticos::monitor::{self, Metric, Protocol, Target, local::Sampler};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     env, fs,
-    io::{self, BufRead, IsTerminal, Write},
+    io::{self, BufRead, IsTerminal, Read, Write},
     os::fd::AsRawFd,
     path::Path,
     time::Duration,
@@ -96,37 +100,45 @@ fn add(args: &[String], dir: &Path) -> Result<()> {
     println!("OK");
     Ok(())
 }
+fn ui_metric(m: &Metric, detailed: bool, index: Option<usize>) {
+    if let Some(i) = index {
+        print!("R\t{i}\t");
+    } else {
+        print!("M\t");
+    }
+    print!(
+        "{}\t{}\t{}\t{}",
+        clean(&m.key),
+        clean(&m.label),
+        clean(&m.value),
+        clean(&m.unit)
+    );
+    if detailed {
+        let state = if m.available == Some(false)
+            && m.health != Some("critical")
+            && m.health != Some("warning")
+        {
+            "unavailable"
+        } else {
+            m.health.unwrap_or("")
+        };
+        print!("\t{state}");
+        for key in monitor::LIMITS {
+            print!("\t");
+            if let Some(value) = m.thresholds.get(key) {
+                print!("{value}");
+            }
+        }
+    }
+    println!();
+}
 fn display(rows: &[Metric], format: &str) -> Result<()> {
     match format {
         "--json" => println!("{}", serde_json::to_string(rows)?),
         "--ui" | "--ui-v2" => {
             println!("BEGIN");
             for m in rows {
-                print!(
-                    "M\t{}\t{}\t{}\t{}",
-                    clean(&m.key),
-                    clean(&m.label),
-                    clean(&m.value),
-                    clean(&m.unit)
-                );
-                if format == "--ui-v2" {
-                    let state = if m.available == Some(false)
-                        && m.health != Some("critical")
-                        && m.health != Some("warning")
-                    {
-                        "unavailable"
-                    } else {
-                        m.health.unwrap_or("")
-                    };
-                    print!("\t{state}");
-                    for key in monitor::LIMITS {
-                        print!("\t");
-                        if let Some(value) = m.thresholds.get(key) {
-                            print!("{value}");
-                        }
-                    }
-                }
-                println!();
+                ui_metric(m, format == "--ui-v2", None);
             }
             println!("END");
         }
@@ -139,9 +151,333 @@ fn display(rows: &[Metric], format: &str) -> Result<()> {
     io::stdout().flush()?;
     Ok(())
 }
+#[derive(serde::Serialize)]
+struct ProcessMemory {
+    pid: u32,
+    rss_kib: u64,
+    name: String,
+}
+
+fn visit_pids(procfs: &Path, mut visit: impl FnMut(u32, &Path)) -> Result<()> {
+    for entry in fs::read_dir(procfs)?.flatten() {
+        if let Some(pid) = entry.file_name().to_str().and_then(|s| s.parse().ok()) {
+            visit(pid, &entry.path());
+        }
+    }
+    Ok(())
+}
+
+fn memory_leaders(procfs: &Path) -> Result<Vec<ProcessMemory>> {
+    let page_bytes = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    let mut candidates = Vec::new();
+    let mut buf = [0u8; 256];
+    visit_pids(procfs, |pid, dir| {
+        // statm 的第二欄與 VmRSS 使用相同的常駐頁計數。缺少提示時直接查 status。
+        let hint = fs::File::open(dir.join("statm"))
+            .ok()
+            .and_then(|mut f| f.read(&mut buf).ok())
+            .and_then(|n| std::str::from_utf8(&buf[..n]).ok())
+            .and_then(|s| {
+                s.rsplit_once(char::is_whitespace)?
+                    .0
+                    .split_ascii_whitespace()
+                    .nth(1)
+            })
+            .and_then(|s| s.parse::<u64>().ok())
+            .and_then(|pages| pages.checked_mul(u64::try_from(page_bytes).ok()?))
+            .map(|bytes| bytes / 1024);
+        candidates.push((std::cmp::Reverse(hint.unwrap_or(u64::MAX)), pid));
+    })?;
+    candidates.sort_unstable();
+    let mut top: Vec<ProcessMemory> = Vec::with_capacity(11);
+    let mut data = Vec::new();
+    for (std::cmp::Reverse(hint), pid) in candidates {
+        if top.len() == 10
+            && (hint < top[9].rss_kib || (hint == top[9].rss_kib && pid >= top[9].pid))
+        {
+            break;
+        }
+        let Ok(mut status) = fs::File::open(procfs.join(pid.to_string()).join("status")) else {
+            continue;
+        };
+        data.clear();
+        if status.read_to_end(&mut data).is_err() {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&data);
+        let mut name = None;
+        let mut rss = None;
+        for line in text.lines() {
+            if let Some(s) = line.strip_prefix("Name:") {
+                name = Some(s.trim());
+            }
+            if let Some(kb) = line
+                .strip_prefix("VmRSS:")
+                .and_then(|v| v.trim().strip_suffix(" kB"))
+            {
+                rss = kb.trim().parse::<u64>().ok();
+            }
+            if name.is_some() && rss.is_some() {
+                break;
+            }
+        }
+        let (Some(name), Some(rss_kib)) = (name, rss) else {
+            continue;
+        };
+        let position =
+            top.partition_point(|r| r.rss_kib > rss_kib || (r.rss_kib == rss_kib && r.pid < pid));
+        if position < 10 {
+            top.insert(
+                position,
+                ProcessMemory {
+                    pid,
+                    rss_kib,
+                    name: clean(name),
+                },
+            );
+            top.truncate(10);
+        }
+    }
+    Ok(top)
+}
+
+#[derive(serde::Serialize)]
+struct ProcessCpu {
+    pid: u32,
+    cpu_percent: f64,
+    name: String,
+}
+
+fn process_ticks(stat: &str) -> Option<(&str, u64, u64)> {
+    // comm 可能包含空白、括號與換行。數字欄從最後一個右括號之後開始。
+    let (name, rest) = activity::split_stat(stat)?;
+    let mut fields = rest.split_ascii_whitespace();
+    let user = fields.nth(11)?.parse::<u64>().ok()?; // 第 14 欄 utime
+    let system = fields.next()?.parse::<u64>().ok()?;
+    let start = fields.nth(6)?.parse::<u64>().ok()?; // 第 22 欄 starttime
+    Some((name, start, user.checked_add(system)?))
+}
+
+fn visit_cpu_times(procfs: &Path, mut visit: impl FnMut(u32, &str, u64, u64)) -> Result<()> {
+    let mut data = Vec::new();
+    visit_pids(procfs, |pid, dir| {
+        data.clear();
+        if fs::File::open(dir.join("stat"))
+            .and_then(|mut f| f.read_to_end(&mut data))
+            .is_err()
+        {
+            return;
+        }
+        if let Some((name, start, ticks)) = process_ticks(&String::from_utf8_lossy(&data)) {
+            visit(pid, name, start, ticks);
+        }
+    })
+}
+
+fn cpu_leaders(procfs: &Path, between_samples: impl FnOnce()) -> Result<Vec<ProcessCpu>> {
+    use std::time::Instant;
+    let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    ensure!(hz > 0, "無法取得 CPU 計時頻率");
+    let mut baseline = std::collections::HashMap::new();
+    visit_cpu_times(procfs, |pid, _, start, ticks| {
+        baseline.insert((pid, start), (ticks, Instant::now()));
+    })?;
+    between_samples();
+    let mut top: Vec<ProcessCpu> = Vec::with_capacity(11);
+    visit_cpu_times(procfs, |pid, name, start, ticks| {
+        let Some(&(first, at)) = baseline.get(&(pid, start)) else {
+            return;
+        };
+        let elapsed = at.elapsed().as_secs_f64();
+        let Some(delta) = ticks.checked_sub(first).filter(|&n| n > 0) else {
+            return;
+        };
+        if elapsed == 0.0 {
+            return;
+        }
+        let cpu_percent = 100.0 * delta as f64 / (hz as f64 * elapsed);
+        let pos = top.partition_point(|r| {
+            r.cpu_percent > cpu_percent || (r.cpu_percent == cpu_percent && r.pid < pid)
+        });
+        if pos < 10 {
+            top.insert(
+                pos,
+                ProcessCpu {
+                    pid,
+                    cpu_percent,
+                    name: clean(name),
+                },
+            );
+            top.truncate(10);
+        }
+    })?;
+    Ok(top)
+}
+
+#[derive(serde::Serialize)]
+struct PowerSupply {
+    name: String,
+    #[serde(rename = "type")]
+    kind: String,
+    scope: Option<String>,
+    status: Option<String>,
+    capacity_percent: Option<u8>,
+    online: Option<bool>,
+    present: Option<bool>,
+}
+
+fn power_supplies(root: &Path) -> Result<Vec<PowerSupply>> {
+    let mut supplies = Vec::new();
+    let entries = match fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(supplies),
+        Err(e) => return Err(e.into()),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let read = |name| {
+            fs::read_to_string(entry.path().join(name))
+                .ok()
+                .map(|s| clean(s.trim()))
+                .filter(|s| !s.is_empty())
+        };
+        let flag = |name| match read(name).as_deref() {
+            Some("1") => Some(true),
+            Some("0") => Some(false),
+            _ => None,
+        };
+        let Some(kind) = read("type") else { continue };
+        supplies.push(PowerSupply {
+            name: clean(&entry.file_name().to_string_lossy()),
+            kind,
+            capacity_percent: read("capacity")
+                .and_then(|s| s.parse().ok())
+                .filter(|&n| n <= 100),
+            online: flag("online"),
+            present: flag("present"),
+            scope: read("scope"),
+            status: read("status"),
+        });
+    }
+    supplies.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(supplies)
+}
+
 fn main_result() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let op = args.first().map(String::as_str).unwrap_or("read");
+    if op == "power" {
+        ensure!(cfg!(target_os = "linux"), "供電查詢需要 Linux sysfs");
+        ensure!(
+            args.len() == 1 || (args.len() == 2 && args[1] == "--json"),
+            "用法：agenticos-monitor power [--json]"
+        );
+        let rows = power_supplies(Path::new("/sys/class/power_supply"))?;
+        if args.len() == 2 {
+            println!("{}", serde_json::to_string(&rows)?);
+        } else {
+            println!("NAME\tTYPE\tSCOPE\tCAPACITY\tSTATUS\tONLINE\tPRESENT");
+            let flag = |b| match b {
+                Some(true) => "yes",
+                Some(false) => "no",
+                None => "-",
+            };
+            for r in rows {
+                println!(
+                    "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                    r.name,
+                    r.kind,
+                    r.scope.as_deref().unwrap_or("-"),
+                    r.capacity_percent
+                        .map_or_else(|| "-".into(), |n| format!("{n}%")),
+                    r.status.as_deref().unwrap_or("-"),
+                    flag(r.online),
+                    flag(r.present)
+                );
+            }
+        }
+        return Ok(());
+    }
+    if op == "processes" {
+        let options = &args[1..];
+        let cpu = options.iter().any(|s| s == "--cpu");
+        let json = options.iter().any(|s| s == "--json");
+        ensure!(
+            options.len() == usize::from(cpu) + usize::from(json),
+            "用法：agenticos-monitor processes [--cpu] [--json]"
+        );
+        if cpu {
+            let top = cpu_leaders(Path::new("/proc"), || {
+                std::thread::sleep(Duration::from_secs(1))
+            })
+            .context("無法讀取 Linux 程序資料")?;
+            if json {
+                println!("{}", serde_json::to_string(&top)?);
+            } else {
+                println!("PID\tCPU_%\tCOMMAND");
+                for row in top {
+                    println!("{}\t{:.1}\t{}", row.pid, row.cpu_percent, row.name);
+                }
+            }
+            return Ok(());
+        }
+        let top = memory_leaders(Path::new("/proc")).context("無法讀取 Linux 程序資料")?;
+        if json {
+            println!("{}", serde_json::to_string(&top)?);
+        } else {
+            println!("PID\tRSS_KiB\tCOMMAND");
+            for row in top {
+                println!("{}\t{}\t{}", row.pid, row.rss_kib, row.name);
+            }
+        }
+        return Ok(());
+    }
+    if op == "hardware" {
+        let format = args.get(1).map(String::as_str).unwrap_or("");
+        ensure!(
+            args.len() <= 2 && matches!(format, "" | "--json" | "--ui" | "--ui-events"),
+            "用法：agenticos-monitor hardware [--json|--ui|--ui-events]"
+        );
+        let mut out = io::BufWriter::new(io::stdout().lock());
+        let write_device = |out: &mut dyn Write, d: &agenticos::hardware::Device| {
+            writeln!(
+                out,
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                d.bus,
+                d.id,
+                d.name,
+                d.hardware_version,
+                d.firmware_version,
+                d.driver,
+                d.driver_version
+            )
+        };
+        if format == "--ui-events" {
+            agenticos::hardware::visit(|d| {
+                write_device(&mut out, d)?;
+                out.flush()?;
+                Ok(())
+            })?;
+            return Ok(());
+        }
+        let rows = agenticos::hardware::collect()?;
+        if format == "--json" {
+            serde_json::to_writer(&mut out, &rows)?;
+            writeln!(out)?;
+        } else {
+            if format.is_empty() {
+                writeln!(
+                    out,
+                    "匯流排\t位置\t裝置名稱\t硬體版本\t韌體版本\t驅動程式\t驅動版本"
+                )?;
+            }
+            for d in rows {
+                write_device(&mut out, &d)?;
+            }
+        }
+        out.flush()?;
+        return Ok(());
+    }
     let dir = monitor::directory()?;
     match op {
         "add" => return add(&args[1..], &dir),
@@ -161,7 +497,7 @@ fn main_result() -> Result<()> {
         "read" | "watch" | "inventory" => {}
         "--help" | "-h" => {
             println!(
-                "agenticos-monitor read|watch [local|NAME] [--json]\nagenticos-monitor inventory NAME [--json]\nagenticos-monitor watch NAME --inventory [--json]\nagenticos-monitor list\nagenticos-monitor add redfish NAME HTTPS_ORIGIN USER [--ca PEM]\nagenticos-monitor add ipmi NAME HOST[:PORT] USER [--cipher 17|3]\nagenticos-monitor remove NAME"
+                "agenticos-monitor power [--json]\nagenticos-monitor processes [--cpu] [--json]\nagenticos-monitor hardware [--json|--ui|--ui-events]\nagenticos-monitor read|watch [local|NAME] [--json|--ui-events]\nagenticos-monitor read|watch local --processes|--disks|--network --ui-events\nagenticos-monitor inventory NAME [--json|--ui-events]\nagenticos-monitor watch NAME --inventory [--json|--ui-events]\nagenticos-monitor list\nagenticos-monitor add redfish NAME HTTPS_ORIGIN USER [--ca PEM]\nagenticos-monitor add ipmi NAME HOST[:PORT] USER [--cipher 17|3]\nagenticos-monitor remove NAME"
             );
             return Ok(());
         }
@@ -175,20 +511,36 @@ fn main_result() -> Result<()> {
         .unwrap_or("local");
     let format = args
         .iter()
-        .find(|s| matches!(s.as_str(), "--json" | "--ui" | "--ui-v2"))
+        .find(|s| matches!(s.as_str(), "--json" | "--ui" | "--ui-v2" | "--ui-events"))
         .map(String::as_str)
         .unwrap_or("");
     let inventory = op == "inventory" || args.iter().any(|v| v == "--inventory");
+    let pages: Vec<_> = args
+        .iter()
+        .filter(|s| matches!(s.as_str(), "--processes" | "--disks" | "--network"))
+        .collect();
+    let page = pages.first().map(|s| s.as_str());
+    ensure!(
+        pages.len() <= 1
+            && (page.is_none() || (name == "local" && !inventory && format == "--ui-events")),
+        "用法：agenticos-monitor read|watch local --processes|--disks|--network --ui-events"
+    );
     ensure!(
         !inventory || name != "local",
         "設備資訊需要已登錄的管理控制器名稱"
     );
-    if matches!(format, "--ui" | "--ui-v2") {
+    if matches!(format, "--ui" | "--ui-v2" | "--ui-events") {
         println!("S\tlocal");
         for n in monitor::targets(&dir)? {
             println!("S\t{n}");
         }
         io::stdout().flush()?;
+    }
+    if page == Some("--processes") {
+        return activity::run(op == "watch");
+    }
+    if let Some(view) = page {
+        return system_io::run(view == "--disks", op == "watch");
     }
     let t = if name == "local" {
         None
@@ -198,7 +550,18 @@ fn main_result() -> Result<()> {
     let mut sampler = Sampler::default();
     let mut first = true;
     loop {
-        let rows = if let Some(t) = &t {
+        let streaming = format == "--ui-events";
+        let rows = if streaming {
+            println!("BEGIN");
+            let mut callback = |index, row: &Metric| ui_metric(row, true, Some(index));
+            if let Some(t) = &t {
+                t.visit(inventory, &mut callback)
+            } else if first {
+                sampler.initial_visit(&mut callback)
+            } else {
+                sampler.visit(&mut callback)
+            }
+        } else if let Some(t) = &t {
             if inventory { t.inventory() } else { t.read() }
         } else if first {
             sampler.initial()
@@ -206,8 +569,12 @@ fn main_result() -> Result<()> {
             sampler.sample()
         };
         match rows {
+            Ok(_) if streaming => {
+                println!("END");
+                io::stdout().flush()?;
+            }
             Ok(rows) => display(&rows, format)?,
-            Err(e) if op == "watch" && matches!(format, "--ui" | "--ui-v2") => {
+            Err(e) if op == "watch" && matches!(format, "--ui" | "--ui-v2" | "--ui-events") => {
                 println!("ERR\t{}", clean(&e.to_string()));
                 io::stdout().flush()?
             }
@@ -224,5 +591,104 @@ fn main() {
     if let Err(e) = main_result() {
         eprintln!("{e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod process_tests {
+    use super::*;
+    #[test]
+    fn cpu_fields_follow_entire_command_name() {
+        let stat = "102 (a ) worker\n(1)) R 1 2 3 4 5 6 7 8 9 10 17 23 80 90 0 0 0 0 431 8192 2\n";
+        assert_eq!(process_ticks(stat), Some(("a ) worker\n(1)", 431, 40)));
+        assert!(process_ticks("12 (kernel) S 1 2").is_none());
+    }
+    #[test]
+    fn cpu_sample_ignores_reused_and_new_pids() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let write_stat = |pid, start, ticks| -> Result<()> {
+            let path = dir.path().join(format!("{pid}"));
+            fs::create_dir_all(&path)?;
+            fs::write(
+                path.join("stat"),
+                format!(
+                    "{pid} (worker) R 1 2 3 4 5 6 7 8 9 10 {ticks} 0 0 0 0 0 0 0 {start} 8192 2\n"
+                ),
+            )?;
+            Ok(())
+        };
+        write_stat(10, 400, 1)?;
+        write_stat(20, 100, 1)?;
+        // 在實際完成第一輪讀取後才換 PID，避免依賴執行緒排程速度。
+        let rows = cpu_leaders(dir.path(), || {
+            write_stat(10, 400, 101).unwrap();
+            write_stat(20, 800, 900).unwrap();
+            write_stat(30, 900, 800).unwrap();
+        })?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].pid, 10);
+        assert!(rows[0].cpu_percent > 0.0);
+        Ok(())
+    }
+    #[test]
+    fn power_supply_attributes_are_optional() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        assert!(power_supplies(&dir.path().join("missing"))?.is_empty());
+        let usb = dir.path().join("USB");
+        fs::create_dir(&usb)?;
+        fs::write(usb.join("type"), "USB\n")?;
+        fs::write(usb.join("online"), "0\n")?;
+        let bat = dir.path().join("BAT");
+        fs::create_dir(&bat)?;
+        fs::write(bat.join("type"), "Battery\n")?;
+        fs::write(bat.join("capacity"), "0\n")?;
+        let rows = power_supplies(dir.path())?;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].capacity_percent, Some(0));
+        assert_eq!(rows[0].online, None);
+        assert_eq!(rows[1].online, Some(false));
+        fs::write(bat.join("capacity"), "101")?;
+        assert_eq!(power_supplies(dir.path())?[0].capacity_percent, None);
+        Ok(())
+    }
+    #[test]
+    fn rank_living_processes_by_rss_and_pid() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        for pid in 1..=16 {
+            let p = dir.path().join(pid.to_string());
+            fs::create_dir(&p)?;
+            let text = match pid {
+                16 => continue,
+                15 => "Name: kernel-thread".into(),
+                _ => format!("Name:\tworker{pid}\nVmRSS:\t{} kB\n", pid / 2),
+            };
+            fs::write(p.join("status"), text)?;
+        }
+        let rows = memory_leaders(dir.path())?;
+        assert_eq!(
+            rows.iter().map(|r| r.pid).collect::<Vec<_>>(),
+            [14, 12, 13, 10, 11, 8, 9, 6, 7, 4]
+        );
+        assert_eq!((rows[0].rss_kib, rows[0].name.as_str()), (7, "worker14"));
+        let page_kib = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64 / 1024;
+        for pid in 1..=16 {
+            let path = dir.path().join(pid.to_string());
+            // 排名最高的一筆消失、另一筆無法讀取 statm，其餘包含同分程序。
+            if pid != 14 {
+                fs::write(path.join("statm"), format!("2048 {} 0 0 0 0 0\n", pid / 2))?;
+            }
+            if pid < 15 {
+                fs::write(
+                    path.join("status"),
+                    format!("Name:\tworker{pid}\nVmRSS:\t{} kB\n", pid / 2 * page_kib),
+                )?;
+            }
+        }
+        let ranked = memory_leaders(dir.path())?;
+        assert_eq!(
+            ranked.iter().map(|r| r.pid).collect::<Vec<_>>(),
+            rows.iter().map(|r| r.pid).collect::<Vec<_>>()
+        );
+        Ok(())
     }
 }

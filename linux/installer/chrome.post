@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+profile=/var/lib/agenticos-dev/users/agenticos-browser/profile.ext4
+[ ! -s "$profile" ] || exit 0
+tmp=$(mktemp "$profile.XXXXXX"); trap 'rm -f "$tmp"' EXIT
+truncate -s 256M "$tmp"
+mkfs.ext4 -q -F -m 0 "$tmp"
+chown agenticos-browser:$(id -gn agenticos-browser) "$tmp"; chmod 600 "$tmp"
+mv "$tmp" "$profile"

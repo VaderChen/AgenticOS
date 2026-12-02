@@ -223,14 +223,21 @@ impl Store {
             self.desktop
                 .apps
                 .get(&m.id)
-                .is_some_and(|p| p.manifest == *m)
+                .is_some_and(|p| p.manifest == *m || p.manifest.revision > m.revision)
         }) {
             return Ok(());
         }
         self.update(|d| {
             for m in manifests {
+                if d.apps
+                    .get(&m.id)
+                    .is_some_and(|p| p.manifest.revision > m.revision)
+                {
+                    continue;
+                }
                 if let Some(old) = d.apps.get_mut(&m.id)
-                    && m.extends_translations(&old.manifest)
+                    && (m.extends_translations(&old.manifest)
+                        || (old.native.is_none() && m.updates_bundled_view(&old.manifest)?))
                 {
                     old.manifest = m;
                 } else {

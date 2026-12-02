@@ -1,8 +1,10 @@
+#include "controls.h"
 #include "strings.h"
 #include "shell-menu.h"
 #include "../kernel/system.h"
 #include "font.h"
 #include "plan-view.h"
+#include "bluetooth-view.h"
 #include "graphics/client.h"
 #include "icons.h"
 #include "surface.h"
@@ -16,7 +18,7 @@ struct Panel {
 static const struct Panel indicators[] = {
     {WIN_MONITOR, IC_MONITOR}, {WIN_PLANS, IC_PLAN}, {WIN_LANGUAGE, IC_LANGUAGE}, {WIN_INPUT, IC_KEYBOARD},
     {WIN_VOICE, IC_VOICE},       {WIN_ACCOUNT, IC_ACCOUNT},
-    {WIN_USAGE, IC_USAGE},       {WIN_WIFI, IC_WIFI},
+    {WIN_USAGE, IC_USAGE},       {WIN_BLUETOOTH, IC_BLUETOOTH}, {WIN_WIFI, IC_WIFI},
     {WIN_VOLUME, IC_VOLUME}, {WIN_DISPLAY, IC_DISPLAY}, {WIN_POWER, IC_BATTERY}};
 enum { MENU_CONVERSATION=2, MENU_DESKTOP };
 static const struct Panel system_items[] = {{WIN_ABOUT, IC_INFO},
@@ -25,12 +27,17 @@ static const struct Panel system_items[] = {{WIN_ABOUT, IC_INFO},
                                             [MENU_DESKTOP] = {WIN_NONE, IC_DISPLAY},
                                             {WIN_APPS, IC_APPS},
                                             {WIN_PLANS, IC_PLAN}, {WIN_BROWSER, IC_BROWSER},
-                                            {WIN_TERMINAL, IC_CONSOLE}, {WIN_MONITOR, IC_MONITOR}, {WIN_CONSOLE, IC_CONSOLE}};
-static const struct Panel settings[] = {
-    {WIN_WIFI, IC_WIFI},       {WIN_LANGUAGE, IC_LANGUAGE},
-    {WIN_INPUT, IC_KEYBOARD},  {WIN_VOICE, IC_VOICE},
-    {WIN_ACCOUNT, IC_ACCOUNT}, {WIN_USAGE, IC_USAGE},
-    {WIN_POWER, IC_BATTERY},   {WIN_TIME, IC_TIME}, {WIN_VOLUME, IC_VOLUME}, {WIN_DISPLAY, IC_DISPLAY}};
+                                            {WIN_TERMINAL, IC_CONSOLE}, {WIN_MONITOR, IC_MONITOR}, {WIN_HARDWARE, IC_INFO}, {WIN_CONSOLE, IC_CONSOLE}, {WIN_OTA, IC_RELOAD}};
+static const struct {
+  unsigned title;
+  struct Panel rows[3];
+  int count;
+} settings[] = {
+  {T_settings_connectivity, {{WIN_WIFI, IC_WIFI}, {WIN_BLUETOOTH, IC_BLUETOOTH}, {WIN_PROVIDER, IC_CHAT}}, 3},
+  {T_settings_interaction, {{WIN_LANGUAGE, IC_LANGUAGE}, {WIN_INPUT, IC_KEYBOARD}, {WIN_VOICE, IC_VOICE}}, 3},
+  {T_settings_device, {{WIN_DISPLAY, IC_DISPLAY}, {WIN_VOLUME, IC_VOLUME}, {WIN_POWER, IC_BATTERY}}, 3},
+  {T_settings_system, {{WIN_ACCOUNT, IC_ACCOUNT}, {WIN_USAGE, IC_USAGE}, {WIN_TIME, IC_TIME}}, 3}
+};
 #define LENGTH(list) ((int)(sizeof(list) / sizeof((list)[0])))
 enum {
   SYSTEM_BUTTON = 48,
@@ -53,7 +60,7 @@ static void toggle_menu(void) {
   keyboard_item = -1;
   desktop_invalidate();
 }
-void shell_draw_bar(int w, const char *clock, int wifi, int charge, int volume) {
+void shell_draw_bar(int w, const char *clock, bool wireless, int network, int charge, int volume) {
   for (int y = 0; y < LINUX_STATUS_HEIGHT; ++y)
     for (int x = 0; x < w; ++x)
       linux_blend(x, y, 0x17202b, 168);
@@ -66,15 +73,21 @@ void shell_draw_bar(int w, const char *clock, int wifi, int charge, int volume) 
     if (window_focus() == p.id)
       rounded(left + 3, 2, ITEM_PITCH - 6, LINUX_STATUS_HEIGHT - 4, 8,
               0x55616c);
-    int value = p.id == WIN_WIFI ? wifi : p.id == WIN_POWER ? charge : p.id == WIN_VOLUME ? volume : 0;
+    int value = p.id == WIN_WIFI ? network : p.id == WIN_POWER ? charge : p.id == WIN_VOLUME ? volume : 0;
     unsigned color = 0xf6f7fa;
+    if (p.id == WIN_BLUETOOTH) {
+      enum BluetoothIndicator bt = bluetooth_indicator();
+      value = bt == BT_OFF ? -1 : 0;
+      color = bt == BT_CONNECTED ? 0xb5f2cf : bt == BT_SEARCHING ? 0xffda89
+            : bt == BT_OFF || bt == BT_UNKNOWN ? 0xc0c8d0 : color;
+    }
     if (p.id == WIN_WIFI)
-      color = wifi > 0 ? 0xb5f2cf : wifi == 0 ? 0xffda89 : 0xd9dee4;
+      color = network >= 0 ? 0xb5f2cf : 0xd9dee4;
     if (p.id == WIN_VOLUME && volume<=0)color=0xb6bec9;
     if (p.id == WIN_VOICE && desktop_recording())color=0x74efe1;
     if (p.id == WIN_POWER && charge >= 0 && charge < 16)
       color = 0xffc489;
-    linux_icon(p.icon, left + (ITEM_PITCH - 22) / 2, 3, 22, color, value);
+    linux_icon(p.id == WIN_WIFI && !wireless ? IC_CABLE : p.icon, left + (ITEM_PITCH - 22) / 2, 3, 22, color, value);
     if ((p.id == WIN_PLANS && plan_active()) || (p.id == WIN_INPUT && desktop_cangjie()) ||
         (p.id == WIN_VOICE && desktop_voice_locale() != 0))
       rounded(left + ITEM_PITCH - 8, 19, 4, 4, 2, 0xb5f2cf);
@@ -114,7 +127,7 @@ void shell_draw_menu(void) {
         linux_icon(IC_CHECK,MENU_X+MENU_WIDTH-30,y+12,16,color,0);
     } else title=window_title(system_items[i].id);
     label(MENU_X+46,y+12,title,color,1,MENU_X+MENU_WIDTH-30);
-    if (i == 1)
+    if (i == 1 || i == MENU_DESKTOP)
       rect(MENU_X + 13, y + MENU_ROW - 1, MENU_WIDTH - 26, 1, LINE);
   }
 }
@@ -158,7 +171,12 @@ bool shell_menu_key(unsigned key, bool down) {
   desktop_invalidate();
   return true;
 }
-enum { GRID_GAP = 10, GRID_LEFT = 14, GRID_TOP = 13, GRID_PITCH = 54 };
+enum { GRID_GAP = 8, GRID_LEFT = 8, GRID_TOP = 6, GROUP_HEIGHT = 159, GROUP_HEADER = 30, GROUP_ROW = 41 };
+static struct ControlRect settings_group(int w, int i) {
+  int cell = (w - 2 * GRID_LEFT - GRID_GAP) / 2;
+  return (struct ControlRect){GRID_LEFT + i % 2 * (cell + GRID_GAP),
+    GRID_TOP + i / 2 * (GROUP_HEIGHT + GRID_GAP), cell, GROUP_HEIGHT};
+}
 void shell_settings_draw(enum WinId id, int w) {
   if (id == WIN_ABOUT) {
     struct utsname info;
@@ -177,27 +195,38 @@ void shell_settings_draw(enum WinId id, int w) {
     label(18, 128, line, DIM, 1, w - 12);
     return;
   }
-  int cell = (w - 2 * GRID_LEFT - GRID_GAP) / 2;
   for (int i = 0; i < LENGTH(settings); ++i) {
-    int x = GRID_LEFT + (i % 2) * (cell + GRID_GAP),
-        y = GRID_TOP + (i / 2) * GRID_PITCH;
-    rounded(x, y, cell, 44, 8, 0xebeff4);
-    linux_icon(settings[i].icon, x + 12, y + 11, 22, ACCENT,
-               settings[i].id == WIN_WIFI ? 3 : 0);
-    label(x + 44, y + 13, window_title(settings[i].id), INK, 1, x + cell - 6);
+    struct ControlRect r = settings_group(w, i);
+    control_card(r.x, r.y, r.w, r.h);
+    label(r.x + 12, r.y + 8, tr(settings[i].title), DIM, 1, r.x + r.w - 8);
+    for (int j = 0; j < settings[i].count; ++j) {
+      struct Panel p = settings[i].rows[j];
+      int y = r.y + GROUP_HEADER + j * GROUP_ROW;
+      if (j) rect(r.x + 42, y, r.w - 54, 1, LINE);
+      linux_icon(p.icon, r.x + 12, y + 9, 21, ACCENT, p.id == WIN_WIFI ? 3 : 0);
+      int end = r.x + r.w - 10;
+      if (p.id == WIN_ACCOUNT) {
+        const char *state = tr(T_not_supported_yet);
+        int left = end - text_width(state);
+        if (left > r.x + 50 + text_width(window_title(p.id))) {
+          label(left,y+11,state,DIM,1,end);
+          end=left-8;
+        }
+      }
+      label(r.x + 42, y + 11, window_title(p.id), INK, 1, end);
+    }
   }
 }
 void shell_settings_tap(enum WinId id, int x, int y, int w) {
-  if (id != WIN_SETTINGS || x < GRID_LEFT || y < GRID_TOP)
-    return;
-  int cell = (w - 2 * GRID_LEFT - GRID_GAP) / 2;
-  int col = (x - GRID_LEFT) / (cell + GRID_GAP),
-      row = (y - GRID_TOP) / GRID_PITCH;
-  int index = row * 2 + col;
-  if (col < 2 && index < LENGTH(settings) &&
-      (x - GRID_LEFT) % (cell + GRID_GAP) < cell &&
-      (y - GRID_TOP) % GRID_PITCH < 44)
-    linux_open_panel(settings[index].id);
+  if (id != WIN_SETTINGS) return;
+  for (int i = 0; i < LENGTH(settings); ++i) {
+    struct ControlRect r = settings_group(w, i);
+    int offset = y - r.y - GROUP_HEADER;
+    if (x >= r.x && x < r.x + r.w && offset >= 0 && offset < settings[i].count * GROUP_ROW) {
+      linux_open_panel(settings[i].rows[offset / GROUP_ROW].id);
+      return;
+    }
+  }
 }
 
 static const struct Panel dock[]={{WIN_APPS,IC_APPS},{WIN_BROWSER,IC_BROWSER},{WIN_TERMINAL,IC_CONSOLE},{WIN_PLANS,IC_PLAN}};

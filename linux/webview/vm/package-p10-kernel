@@ -1,0 +1,15 @@
+#!/bin/sh
+# 相容客體採相同 Linux 版本。原生 ARM64 與 KVM 使用原有的核心和開機環境。
+set -eu
+vm=$(CDPATH='' cd "$(dirname "$0")" && pwd)
+payload=$(CDPATH='' cd "$1" && pwd)
+work=$(mktemp -d "$(dirname "$payload")/.agenticos-tcg.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+if command -v sha256sum >/dev/null; then hash=sha256sum; else hash='shasum -a 256'; fi
+(cd "$payload" && $hash -c "$vm/p10-kernel-base.sha256")
+docker build --platform linux/arm64 --output "type=local,dest=$work/out" -f "$vm/P10Kernel.Containerfile" "$vm"
+# 與原客體使用相同的系統碟、CPU 和測試頁，沿用跨架構主機的 QEMU 回退路徑。
+ln "$payload/web.ext4" "$work/out/web.ext4"
+sh "$vm/cache/package" "$work" arm64 aarch64 verify
+mkdir -p "$payload/p10-tcg"
+cp "$work/out/kernel" "$work/out/initramfs" "$payload/p10-tcg/"

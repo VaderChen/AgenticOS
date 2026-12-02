@@ -1,0 +1,104 @@
+#!/bin/sh
+# 掃描正式版本的唯讀客體檔。可單獨共用相同內容，或先回收映像零區塊。
+set -eu
+export LC_ALL=C
+base=/var/lib/agenticos-dev
+tool=/opt/agenticos/sparse-image
+mode=compact
+selected=
+if [ "${1:-}" = --share-only ]; then mode=share; shift; fi
+case $# in
+    0) ;;
+    2) case "$mode:$1" in share:browser|share:webview) ;; *) exit 2 ;; esac
+       case "$2" in *[!0-9a-f]*) exit 2 ;; esac
+       [ "${#2}" -eq 64 ] || exit 2
+       selected="$base/$1-releases/$2" ;;
+    *) echo '用法：compact-system-images [--share-only [browser|webview 版本識別碼]]' >&2; exit 2 ;;
+esac
+[ -d "$base" ] || exit 0
+[ "$(readlink -f "$base")" = "$base" ] || exit 1
+work=$(mktemp -d "$base/.image-sharing.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+: > "$work/files"
+
+regular() { [ -f "$1" ] && [ "$(readlink -f "$1")" = "$1" ]; }
+verify() { printf '%s  %s\n' "$1" "$2" | sha256sum -c - >/dev/null; }
+for component in browser webview; do
+    case "$component" in browser) image=chrome.ext4 ;; webview) image=web.ext4 ;; esac
+    for release in "$base/$component-releases"/*; do
+        id=${release##*/}
+        case "$id" in *[!0-9a-f]*) continue ;; esac
+        [ "${#id}" -eq 64 ] && [ -d "$release" ] && [ "$(readlink -f "$release")" = "$release" ] || continue
+        regular "$release/SHA256SUMS" || continue
+        # 相同名稱僅接受一筆有效的摘要，排除指向其他位置的路徑。
+        awk -v img="$image" '
+        NF == 2 {
+            name=$2; sub(/^\.\//, "", name)
+            if (name == img || name == "kernel" || name == "initramfs") {
+                count[name]++; hashes[name]=$1
+            }
+        }
+        END {
+            for (name in hashes)
+                if (count[name] == 1 && length(hashes[name]) == 64 && hashes[name] !~ /[^0-9a-f]/)
+                    print hashes[name],name
+        }' "$release/SHA256SUMS" > "$work/manifest"
+        seen_image=no
+        while read -r digest name; do
+            file="$release/$name"
+            regular "$file" || continue
+            if [ "$name" = "$image" ]; then
+                seen_image=yes
+                if [ "$mode" = compact ]; then
+                    verify "$digest" "$file"
+                    before=$(stat -c %b "$file")
+                    "$tool" "$file"
+                    verify "$digest" "$file"
+                    after=$(stat -c %b "$file")
+                    printf '%s/%s %s KiB\n' "$component" "$id" "$(( (before - after) / 2 ))"
+                fi
+            fi
+            # 單一新版本排在最後，優先採用既有版本中實際占用較小的副本。
+            priority=0
+            if [ "$release" = "$selected" ]; then priority=1; fi
+            printf '%s %s %s %s %s\n' "$priority" "$(stat -c %b "$file")" "$digest" "$name" "$file" >> "$work/files"
+        done < "$work/manifest"
+        if [ "$mode" = compact ] && [ "$seen_image" = no ]; then
+            echo "缺少可驗證的映像：$release/$image" >&2; exit 1
+        fi
+    done
+done
+
+# 每個檔名與摘要各用一份候選列表，沒有相同摘要的映像不需要再讀取。
+sort -k1,1n -k2,2n -k5,5 "$work/files" > "$work/sorted"
+while read -r priority blocks digest name file; do
+    pool="$work/$name.$digest"
+    matched=no
+    if [ -f "$pool" ] && { [ -z "$selected" ] || [ "$priority" -eq 1 ]; }; then
+        while read -r candidate_blocks candidate; do
+            [ "$candidate_blocks" -le "$blocks" ] || continue
+            regular "$candidate" && regular "$file" || continue
+            if [ "$candidate" -ef "$file" ]; then matched=yes; break; fi
+            # 先固定來源 inode，再比對屬性及所有位元組。舊版開啟的描述符仍可讀取。
+            ln "$candidate" "$work/link" || continue
+            if ! ln "$file" "$work/original"; then rm -f "$work/link"; continue; fi
+            if "$tool" --same-model "$work/link" "$work/original"; then
+                inode=$(stat -c %i "$work/link")
+                if [ ! -f "$work/verified.$inode.$digest" ]; then
+                    if ! verify "$digest" "$work/link"; then rm -f "$work/link" "$work/original"; continue; fi
+                    : > "$work/verified.$inode.$digest"
+                fi
+                if [ "$candidate" -ef "$work/link" ] && regular "$file" && [ "$file" -ef "$work/original" ]; then
+                    if [ ! "$work/link" -ef "$file" ]; then
+                        mv -Tf "$work/link" "$file" || [ "$work/link" -ef "$file" ]
+                    fi
+                    printf '共用 %s 與 %s\n' "$file" "$candidate"
+                    matched=yes
+                fi
+            fi
+            rm -f "$work/link" "$work/original"
+            [ "$matched" = no ] || break
+        done < "$pool"
+    fi
+    if [ "$matched" = no ]; then printf '%s %s\n' "$blocks" "$file" >> "$pool"; fi
+done < "$work/sorted"

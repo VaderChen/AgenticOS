@@ -24,6 +24,7 @@ static const Tool registry[] = {
     {"ls", "path", "List children of an absolute guest directory, starting at /."},
     {"stat", "path", "Read the type and size of an absolute guest file or directory."},
     {"cat", "path", "Read a UTF-8 file from the guest filesystem."},
+    {"crc32", "path", "Verify a guest file against its stored checksum and return its IEEE CRC-32 in hexadecimal."},
     {"mkdir", "path", "Create a directory inside the guest filesystem when requested."},
     {"write", "path content",
      "Create or replace a UTF-8 guest file with the supplied content when requested."},

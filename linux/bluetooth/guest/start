@@ -1,0 +1,21 @@
+#!/bin/sh
+# 藍牙控制器為兩條實體 Pronto SMD 通道；只將 UI 通訊及輸入事件交回桌面。
+set -eu
+[ "$#" = 3 ] || exit 2
+base=$(CDPATH='' cd "$(dirname "$0")" && pwd -P)
+vm=/var/lib/agenticos-dev/webview-vm
+qemu=$vm/host/usr/bin/qemu-system-aarch64
+[ -x "$qemu" ] && [ -r "$base/kernel" ] && [ -r "$base/system.img" ]
+[ -c /dev/smd3 ] && [ -c /dev/smd2 ] && [ -w "$3" ]
+exec "$vm/host/lib/ld-musl-aarch64.so.1" --library-path "$vm/host/usr/lib:$vm/host/lib" "$qemu" \
+    -L "$vm/host/usr/share/qemu" -machine virt -cpu cortex-a55 -accel tcg,tb-size=48 -m 128 -smp 2 \
+    -no-user-config -nodefaults -display none -nic none -monitor none -no-reboot -serial stdio \
+    -kernel "$base/kernel" -append "root=PARTUUID=a65b7001-01 rootfstype=squashfs rootwait ro init=/init panic=1 quiet console=ttyAMA0" \
+    -drive "if=none,id=system,format=raw,readonly=on,file=$base/system.img" -device virtio-blk-device,drive=system,serial=AOSBT-SYSTEM \
+    -drive "if=none,id=bonds,format=raw,file=$3" -device virtio-blk-device,drive=bonds,serial=AOSBT-BONDS \
+    -object rng-random,filename=/dev/urandom,id=rng -device virtio-rng-device,rng=rng \
+    -device virtio-serial-device \
+    -chardev serial,id=cmd,path=/dev/smd3 -device virtserialport,chardev=cmd,name=aos.cmd \
+    -chardev serial,id=acl,path=/dev/smd2 -device virtserialport,chardev=acl,name=aos.acl \
+    -chardev "socket,id=ui,path=$1,server=on,wait=off" -device virtserialport,chardev=ui,name=aos.ui \
+    -chardev "socket,id=input,path=$2,server=on,wait=off" -device virtserialport,chardev=input,name=aos.input

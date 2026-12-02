@@ -1,8 +1,9 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
+. ./scripts/build-env.sh
 case "${1:-}" in ARM64) platform=arm64;machine=aarch64;; X64) platform=amd64;machine=x86_64;; *) exit 2;; esac
-stage=$(mktemp -d)
+stage=$(mktemp -d "${TMPDIR:-/tmp}/agenticos-browser.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 image=agenticos-chrome:$platform
 docker build --platform "linux/$platform" -t "$image" -f linux/browser/Containerfile linux/browser

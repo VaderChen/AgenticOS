@@ -16,10 +16,16 @@ uint channel(uint value, uint field) {
     uint bits = field & 15u;
     return bits == 0u ? 0u : (value >> (8u - bits)) << (field >> 4u);
 }
+uint sourceAt(uvec2 q) {
+    if(f.core.z==0u)return input_pixels[q.y*f.sw+q.x];
+    uvec2 local=q-f.core.xy;
+    return input_pixels[local.y*f.core.z+local.x];
+}
 uint surface(uvec2 q) {
-    uint p=input_pixels[q.y*f.sw+q.x], index=p&0xffffffu;
+    uint p=sourceAt(q), index=p&0xffffffu;
     if((p>>24)==254u && index<f.layer_pixels) {
-        p=input_pixels[f.sw*f.sh+index];
+        uint base=f.core.z==0u?f.sw*f.sh:f.core.z*f.core.w;
+        p=input_pixels[base+index];
         if(f.layer_rgba!=0u)p=((p&255u)<<16u)|(p&0xff00u)|((p>>16u)&255u);
     }
     return p&0xffffffu;
@@ -30,7 +36,7 @@ vec3 uiPixel(uvec2 q) {
     if(q.y>=f.bar_height)return vec3(channels(surface(q)));
     uint y=min(f.sh-1u,f.bar_height+q.y/4u);
     uint a=surface(uvec2(q.x>5u?q.x-5u:0u,y)), b=surface(uvec2(min(f.sw-1u,q.x+5u),y));
-    uint p=input_pixels[q.y*f.sw+q.x];
+    uint p=sourceAt(q);
     return vec3(min(uvec3(255),channels(p)+((channels(a)+channels(b))/2u*(255u-(p>>24u))+127u)/255u));
 }
 // 實體座標先依面板方向映回桌面。格點固定在面板上，局部更新也會取到相同的霧色。
@@ -102,7 +108,7 @@ void main() {
     if(any(greaterThanEqual(tile,uvec2(f.w,f.h))))return;
     uvec2 p=tile+uvec2(f.x,f.y),q=sourcePixel(p,extent);
     vec3 color;
-    if(f.orb_span!=0u&&input_pixels[q.y*f.sw+q.x]==0xfd070c19u)
+    if(f.orb_span!=0u&&sourceAt(q)==0xfd070c19u)
         color=animatedColor(vec2(p),footprint);
     else color=desktopPixel(oriented(vec2(p)+0.5)*footprint,footprint,q);
     output_pixels[tile.y*f.w+tile.x]=packPanel(color);
