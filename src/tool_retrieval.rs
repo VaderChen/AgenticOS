@@ -45,6 +45,9 @@ fn aliases(name: &str) -> &'static str {
             "inode inodes 索引節點 可用索引節點 索引節點用量 檔案節點 磁碟有空間卻無法建立檔案"
         }
         "system_load" => "平均負載 系統負載 load averages uptime",
+        "system_pressure" => {
+            "psi stall stalls pressure 資源壓力 核心資源壓力 記憶體壓力 處理器壓力 磁碟壓力 資源等待"
+        }
         "power_status" => "電池電量 充電狀態 外部供電 電源 充電器 battery charger AC power supply",
         "df" | "lsblk" => "disk storage 磁碟 容量 空間 儲存",
         "ps" => "程序 行程 進程 process",

@@ -164,6 +164,18 @@ fn discover_delimited_fields() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 #[test]
+#[ignore = "需要提供 PSI 的 Linux 核心"]
+fn discover_system_pressure() -> Result<()> {
+    discover(
+        "檢查核心資源壓力",
+        "system_pressure",
+        json!({}),
+        "cpu some avg10=",
+    )
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn discover_filesystem_inodes() -> Result<()> {
     let output = std::process::Command::new("df")
         .arg("-Pi")

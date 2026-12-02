@@ -13,6 +13,11 @@ use std::{
 
 const BUILTINS: &[(&str, &str, &[&str])] = &[
     (
+        "system_pressure",
+        "Read system-wide Linux PSI for CPU, memory and I/O. avg10, avg60 and avg300 are stall percentages; total is in microseconds. System CPU full is undefined.",
+        &[],
+    ),
+    (
         "head",
         "Return the first 1 to 200 lines of input text.",
         &["text", "lines"],
@@ -208,6 +213,10 @@ pub(super) fn tools() -> Vec<Tool> {
     let mut available = BTreeMap::new();
     BUILTINS
         .iter()
+        .filter(|(name, _, _)| {
+            *name != "system_pressure"
+                || (cfg!(target_os = "linux") && std::path::Path::new("/proc/pressure").is_dir())
+        })
         .chain(COMMANDS.iter().filter(|(n, _, _)| {
             program(n).is_some_and(|p| {
                 *available
@@ -394,6 +403,9 @@ pub(super) fn run(
                 &input[start..]
             };
             return Ok(json!({"stdout":out,"exit_code":0}));
+        }
+        "system_pressure" => {
+            return Ok(json!({"stdout":crate::monitor::local::system_pressure()?,"exit_code":0}));
         }
         "sha256sum" => {
             let out = format!("{:x}  -\n", Sha256::digest(input.as_bytes()));

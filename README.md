@@ -255,6 +255,8 @@ TB-X705F 實機的一次查詢列出 621 個核心裝置節點，其中 345 個�
 
 Agent 根據目前與近期提問選出相關工具。需要其他能力時，可以呼叫 `find_tools` 搜尋完整目錄，取得名稱與參數，搜尋結果會保留到該次任務結束。例如「列出網路介面」、「找出這段文字含錯誤的行」或「請問新竹天氣如何」都能直接透過對話操作。
 
+在啟用 PSI 的 Linux 核心上，可問 Agent「檢查資源壓力」，或執行 `agenticos-monitor pressure`。輸出分列 CPU、記憶體及 I/O，`avg10`、`avg60` 和 `avg300` 是對應秒數的等待時間百分比，`total` 是累計微秒。系統層級的 CPU `full` 沒有定義。標準版 Linux LTS 核心可透過開機參數 `psi=1` 啟用計量。P10 的板級核心可使用 `vmstat` 與 `iostat` 診斷。[Linux 核心 PSI 文件](https://docs.kernel.org/accounting/psi.html)
+
 磁碟還有容量卻無法建立檔案時，可問 Agent「檢查可用索引節點」。工具 `filesystem_inodes` 對應 Linux 終端機的 `df -Pi`，它會列出各掛載點的 inode 總數、已用和可用數量。
 
 要確認 Wi-Fi 或有線網路使用哪個閘道，可問 Agent「IPv4 的預設閘道是什麼？」。`ip_route` 可從所有路由表篩出預設閘道，也可列出其他目的地。`ip_rule` 可查路由規則的優先順序，`ip_neigh` 可查核心已記錄的 IPv4 ARP 或 IPv6 鄰居。三項工具均可選 IPv4 或 IPv6。

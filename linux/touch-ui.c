@@ -1000,12 +1000,12 @@ void linux_status_poll(void) {
   if (localtime_r(&epoch, &tm))
     strftime(timebuf, sizeof timebuf, "%H:%M", &tm);
   char level[16], state[sizeof battery_status];
-  linux_battery_sample(level, sizeof level, power_open ? state : NULL, sizeof state);
+  linux_battery_sample(t, level, sizeof level, power_open ? state : NULL, sizeof state);
   if (power_open) change |= update_text(battery_status, sizeof battery_status, state);
   int value;
   if (sscanf(level, "%d", &value) == 1 && value >= 0 && value <= 100)
     snprintf(batbuf, sizeof batbuf, "%d%%", value);
-  int volume=linux_volume();
+  int volume=linux_volume_sample(t);
   change |= volume != display_volume;
   display_volume = volume;
   change |= update_text(wifi_state, sizeof wifi_state, data);

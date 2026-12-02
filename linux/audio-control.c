@@ -1,7 +1,9 @@
 #define _GNU_SOURCE
 #include "audio-control.h"
+#include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <poll.h>
 #include <sound/asound.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,6 +18,9 @@ static unsigned count;
 static int mixer=-1,remembered=50;
 static char preference[PATH_MAX];
 static bool have_volume;
+static bool subscribed;
+static int sampled_volume = -1;
+static uint64_t sample_deadline;
 static bool add_control(const char *name,long limit,bool mute_switch,unsigned register_mask){
   if(count==MAX_CONTROLS)return false;
   struct Control c={.mute_switch=mute_switch,.register_mask=register_mask};
@@ -52,6 +57,7 @@ static long read_value(const struct Control *c,const struct snd_ctl_elem_value *
   return c->info.type==SNDRV_CTL_ELEM_TYPE_ENUMERATED?(long)v->value.enumerated.item[0]:v->value.integer.value[0];
 }
 static bool apply(int percent){
+  sample_deadline = 0;
   struct snd_ctl_elem_value before[MAX_CONTROLS],after[MAX_CONTROLS];
   for(unsigned i=0;i<count;i++){
     const struct Control *c=&controls[i];
@@ -77,10 +83,11 @@ static bool apply(int percent){
 }
 static bool connect_mixer(void){
   if(mixer>=0)return true;
+  if(access("/dev/snd", F_OK)<0)return false;
   static const char *const stems[]={"Master","Speaker","PCM","Headphone"};
   for(int card=0;card<8;card++){
     char path[64];snprintf(path,sizeof path,"/dev/snd/controlC%d",card);
-    mixer=open(path,O_RDWR|O_CLOEXEC);if(mixer<0)continue;
+    mixer=open(path,O_RDWR|O_CLOEXEC|O_NONBLOCK);if(mixer<0)continue;
     count=0;have_volume=false;
     if(!profile()){
       count=0;
@@ -94,6 +101,9 @@ static bool connect_mixer(void){
     close(mixer);mixer=-1;
   }
   if(mixer<0)return false;
+  int enable = 1;
+  subscribed = ioctl(mixer, SNDRV_CTL_IOCTL_SUBSCRIBE_EVENTS, &enable) == 0;
+  sample_deadline = 0;
   const char *home=getenv("HOME");
   if(home && snprintf(preference,sizeof preference,"%s/.local/share/agenticos/volume",home)<(int)sizeof preference){
     FILE *f=fopen(preference,"r");int level,prior;
@@ -119,6 +129,28 @@ int linux_volume(void){
     }
   }
   return level;
+}
+int linux_volume_sample(uint64_t now) {
+  if (!connect_mixer()) return -1;
+  if (subscribed) {
+    struct pollfd p = {.fd=mixer, .events=POLLIN};
+    int ready = poll(&p, 1, 0);
+    if (ready == 0 && now < sample_deadline) return sampled_volume;
+    if (ready > 0 && (p.revents & (POLLHUP | POLLERR | POLLNVAL))) {
+      close(mixer);
+      mixer = -1;
+      return -1;
+    }
+    if (p.revents & POLLIN) {
+      struct snd_ctl_event events[16];
+      if (read(mixer, events, sizeof events) < 0 && errno != EAGAIN && errno != EINTR)
+        subscribed = false;
+    }
+  }
+  sampled_volume = linux_volume();
+  // 部分驅動會靜默更新混音器。即使有訂閱，仍定期核對實際值。
+  sample_deadline = now + 5000;
+  return sampled_volume;
 }
 static void save_volume(int level){
   char tmp[PATH_MAX];

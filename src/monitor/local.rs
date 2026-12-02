@@ -10,6 +10,30 @@ use std::{
 fn read(path: impl AsRef<Path>) -> Option<String> {
     fs::read_to_string(path).ok().map(|s| s.trim().into())
 }
+pub fn system_pressure() -> Result<String> {
+    pressure_at(Path::new("/proc/pressure"))
+}
+fn pressure_at(root: &Path) -> Result<String> {
+    use std::fmt::Write;
+    let mut report = String::new();
+    for resource in ["cpu", "memory", "io"] {
+        let data = match fs::read_to_string(root.join(resource)) {
+            Ok(data) => data,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    || e.raw_os_error() == Some(libc::EOPNOTSUPP) =>
+            {
+                continue;
+            }
+            Err(e) => return Err(e).with_context(|| format!("無法讀取 {resource} 資源壓力")),
+        };
+        for line in data.lines().filter(|s| !s.is_empty()) {
+            writeln!(report, "{resource} {line}")?;
+        }
+    }
+    anyhow::ensure!(!report.is_empty(), "目前核心未提供資源壓力資訊（PSI）");
+    Ok(report)
+}
 fn scalar(path: impl AsRef<Path>) -> Option<f64> {
     read(path)?
         .split_whitespace()
@@ -241,6 +265,20 @@ fn push_gpu(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pressure_preserves_available_kernel_counters() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        assert!(pressure_at(root.path()).is_err());
+        let some = "some avg10=0.01 avg60=0.02 avg300=0.03 total=4294967297";
+        let full = "full avg10=0.00 avg60=0.00 avg300=0.00 total=0";
+        fs::write(root.path().join("cpu"), format!("{some}\n"))?;
+        fs::write(root.path().join("io"), format!("{some}\n{full}\n"))?;
+        assert_eq!(
+            pressure_at(root.path())?,
+            format!("cpu {some}\nio {some}\nio {full}\n")
+        );
+        Ok(())
+    }
     #[test]
     fn linux_counters() {
         assert_eq!(thermal_metric("on-board", 322.0, true).unit, "raw");

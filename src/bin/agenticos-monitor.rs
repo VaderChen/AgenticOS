@@ -366,6 +366,11 @@ fn power_supplies(root: &Path) -> Result<Vec<PowerSupply>> {
 fn main_result() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let op = args.first().map(String::as_str).unwrap_or("read");
+    if op == "pressure" {
+        ensure!(args.len() == 1, "用法：agenticos-monitor pressure");
+        print!("{}", monitor::local::system_pressure()?);
+        return Ok(());
+    }
     if op == "power" {
         ensure!(cfg!(target_os = "linux"), "供電查詢需要 Linux sysfs");
         ensure!(
@@ -497,7 +502,7 @@ fn main_result() -> Result<()> {
         "read" | "watch" | "inventory" => {}
         "--help" | "-h" => {
             println!(
-                "agenticos-monitor power [--json]\nagenticos-monitor processes [--cpu] [--json]\nagenticos-monitor hardware [--json|--ui|--ui-events]\nagenticos-monitor read|watch [local|NAME] [--json|--ui-events]\nagenticos-monitor read|watch local --processes|--disks|--network --ui-events\nagenticos-monitor inventory NAME [--json|--ui-events]\nagenticos-monitor watch NAME --inventory [--json|--ui-events]\nagenticos-monitor list\nagenticos-monitor add redfish NAME HTTPS_ORIGIN USER [--ca PEM]\nagenticos-monitor add ipmi NAME HOST[:PORT] USER [--cipher 17|3]\nagenticos-monitor remove NAME"
+                "agenticos-monitor pressure\nagenticos-monitor power [--json]\nagenticos-monitor processes [--cpu] [--json]\nagenticos-monitor hardware [--json|--ui|--ui-events]\nagenticos-monitor read|watch [local|NAME] [--json|--ui-events]\nagenticos-monitor read|watch local --processes|--disks|--network --ui-events\nagenticos-monitor inventory NAME [--json|--ui-events]\nagenticos-monitor watch NAME --inventory [--json|--ui-events]\nagenticos-monitor list\nagenticos-monitor add redfish NAME HTTPS_ORIGIN USER [--ca PEM]\nagenticos-monitor add ipmi NAME HOST[:PORT] USER [--cipher 17|3]\nagenticos-monitor remove NAME"
             );
             return Ok(());
         }
