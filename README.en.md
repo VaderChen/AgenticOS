@@ -20,7 +20,7 @@ The standard ISOs are **0.26.1203 build 1507**. Both ISOs have been boot-tested 
 
 ## Online updates
 
-Open Software update from the top-left system menu to check for **0.26.1204 build 0205**. Agent background plans can use read-only system diagnostics. Chrome can use a compatible GPU through Xvnc's DRI3 and falls back to software rendering when needed. WebView sends only changed runs of color where possible and processes input during frame transfers. [Signed version index](https://backup.mars-cloud.com/apps/agenticos/versions.json)
+Open Software update from the top-left system menu to check for **0.26.1204 build 0307**. The agent can rank a folder's contents by disk usage with a read-only tool. Background plans save pending system queries so they can resume after a service interruption, and the desktop remains responsive while queries run. WebView validates and applies changed runs of color directly, reducing CPU time spent processing frames. [Signed version index](https://backup.mars-cloud.com/apps/agenticos/versions.json)
 
 The desktop and Rust services show agent tool progress, restore context in long conversations, offer local AI setup on first boot, and show a waiting dialog during shutdown or restart.
 

@@ -20,7 +20,7 @@ AgenticOS 是以 AI 助理為主畫面的 Linux 作業系統。你可以按下�
 
 ## 線上更新
 
-從左上系統選單開啟「軟體更新」可查看 **0.26.1204 build 0205**。Agent 的背景計畫可使用唯讀系統診斷工具。Chrome 可透過 Xvnc 的 DRI3 使用相容的 GPU，並在無法使用時回到軟體繪圖。WebView 傳送色段增量以減少重複資料，並可在傳送畫格期間處理輸入。[簽章版本索引](https://backup.mars-cloud.com/apps/agenticos/versions.json)
+從左上系統選單開啟「軟體更新」可查看 **0.26.1204 build 0307**。Agent 可用唯讀工具列出資料夾下的磁碟用量排行。背景計畫會保存待處理的系統查詢，服務中斷後可接續執行，等待查詢期間也可以操作桌面。WebView 可直接驗證並套用變動色段，減少處理畫格所需的 CPU 時間。[簽章版本索引](https://backup.mars-cloud.com/apps/agenticos/versions.json)
 
 桌面與 Rust 服務可顯示 Agent 的工具執行進度、接續長對話、在首次開機設定本地 AI，並在關機或重新啟動時顯示等待視窗。
 
