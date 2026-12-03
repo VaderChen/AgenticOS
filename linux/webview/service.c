@@ -1,9 +1,10 @@
 #define _GNU_SOURCE
 #include "protocol.h"
 #include "style.h"
+#include "transport.h"
 #include <epoxy/egl.h>
 #include <epoxy/gl.h>
-#include <errno.h>
+#include <fcntl.h>
 #include <glib-unix.h>
 #include <poll.h>
 #include <signal.h>
@@ -34,36 +35,16 @@ static gboolean waiting, announced;
 static gboolean allow_runs;
 static guint warm_timer;
 static WPEBuffer *pending;
+static struct WebOutput output;
+static gpointer output_storage;
+static guint output_source;
+static struct WebPacket input_packet;
+static size_t input_header_used, input_body_used;
+static char *input_body;
 static EGLDisplay egl_display = EGL_NO_DISPLAY;
 static EGLContext egl_context = EGL_NO_CONTEXT;
 static EGLSurface egl_surface = EGL_NO_SURFACE;
 static GLuint readback_fbo;
-static gboolean write_all(int fd, const void *data, size_t count) {
-  const guint8 *p = data;
-  while (count) {
-    ssize_t sent = write(fd, p, count);
-    if (sent < 0 && errno == EINTR)
-      continue;
-    if (sent <= 0)
-      return FALSE;
-    p += sent;
-    count -= sent;
-  }
-  return TRUE;
-}
-static gboolean read_all(int fd, void *data, size_t count) {
-  guint8 *p = data;
-  while (count) {
-    ssize_t got = read(fd, p, count);
-    if (got < 0 && errno == EINTR)
-      continue;
-    if (got <= 0)
-      return FALSE;
-    p += got;
-    count -= got;
-  }
-  return TRUE;
-}
 /* EGL 將 DMA-BUF 匯入紋理，以便在只有 framebuffer 的桌面讀回。 */
 static void clear_egl(void) {
   if (egl_context != EGL_NO_CONTEXT) {
@@ -191,6 +172,52 @@ static gboolean dma_pixels(WPEBuffer *b, guint32 *dst, guint w, guint h) {
     frame_rgb(dst, w * h, format);
   return ok;
 }
+static void emit_frame(WPEBuffer *b);
+
+static void emit_pending(void) {
+  if (!waiting && !output_source && pending) {
+    WPEBuffer *b = g_steal_pointer(&pending);
+    emit_frame(b);
+    g_object_unref(b);
+  }
+}
+
+static gboolean output_ready(gint fd, GIOCondition condition, gpointer unused) {
+  (void)unused;
+  enum WebIo result = condition & (G_IO_HUP | G_IO_ERR | G_IO_NVAL)
+                          ? WEB_IO_ERROR
+                          : web_write_part(fd, &output);
+  if (result == WEB_IO_WAIT)
+    return G_SOURCE_CONTINUE;
+  output_source = 0;
+  g_clear_pointer(&output_storage, g_free);
+  if (result == WEB_IO_ERROR)
+    g_main_loop_quit(loop);
+  else
+    emit_pending();
+  return G_SOURCE_REMOVE;
+}
+
+static gboolean send_packet(struct WebPacket packet, const void *bytes,
+                            guint32 **owned) {
+  if (output_source)
+    return FALSE;
+  output = (struct WebOutput){.packet = packet, .body = bytes,
+                              .remaining = packet.bytes};
+  enum WebIo result = web_write_part(1, &output);
+  if (result != WEB_IO_WAIT)
+    return result == WEB_IO_DONE;
+  if (owned && *owned) {
+    output_storage = g_steal_pointer(owned);
+  } else if (output.remaining) {
+    /* WPE 借出的畫素只在本次回呼讀取。通道滿載時僅複製尚未送出的部分。 */
+    output_storage = g_memdup2(output.body, output.remaining);
+    output.body = output_storage;
+  }
+  output_source = g_unix_fd_add(1, G_IO_OUT | G_IO_ERR | G_IO_HUP, output_ready, NULL);
+  return TRUE;
+}
+
 static void emit_frame(WPEBuffer *b) {
   guint w = wpe_buffer_get_width(b), h = wpe_buffer_get_height(b);
   if (!web_size(w, h))
@@ -233,16 +260,16 @@ static void emit_frame(WPEBuffer *b) {
       data = runs;
     }
   }
-  if (!write_all(1, &p, sizeof p) || (ok && !write_all(1, data, p.bytes)))
+  waiting = TRUE;
+  if (!send_packet(p, data, data == runs ? &runs : &storage))
     g_main_loop_quit(loop);
-  waiting = ok;
 }
 static void rendered(WPEView *v, WPEBuffer *b, gpointer data) {
   (void)v;
   (void)data;
   if (!html)
     return;
-  if (waiting) {
+  if (waiting || output_source) {
     g_set_object(&pending, b);
     return;
   }
@@ -250,7 +277,7 @@ static void rendered(WPEView *v, WPEBuffer *b, gpointer data) {
 }
 static gboolean announce(unsigned features) {
   const struct WebPacket ready = {.type = WEB_READY, .x = features};
-  announced = write_all(1, &ready, sizeof ready);
+  announced = send_packet(ready, NULL, NULL);
   return announced;
 }
 static gboolean warm_if_unused(gpointer unused) {
@@ -355,19 +382,8 @@ static void event(WPEEvent *e) {
   wpe_view_event(view, e);
   wpe_event_unref(e);
 }
-static gboolean input(gint fd, GIOCondition c, gpointer ignored) {
-  (void)ignored;
-  struct WebPacket p;
-  g_autofree char *body = NULL;
-  if ((c & G_IO_NVAL) || !read_all(fd, &p, sizeof p) ||
-      p.bytes > WEB_MAX_DOCUMENT)
-    goto end;
-  if (p.bytes) {
-    body = g_malloc0(p.bytes + 1);
-    if (!read_all(fd, body, p.bytes) || strlen(body) != p.bytes ||
-        !g_utf8_validate(body, p.bytes, NULL))
-      goto end_body;
-  }
+static gboolean handle_input(struct WebPacket p, char *received) {
+  g_autofree char *body = received;
   guint32 t = (guint32)(g_get_monotonic_time() / 1000);
   switch (p.type) {
   case WEB_FEATURES:
@@ -393,7 +409,7 @@ static gboolean input(gint fd, GIOCondition c, gpointer ignored) {
     break;
   case WEB_LOAD:
     if (!body || !web_size(p.x, p.y))
-      goto end_body;
+      return FALSE;
     cancel_warm_timer();
     width = p.x;
     height = p.y;
@@ -430,29 +446,62 @@ static gboolean input(gint fd, GIOCondition c, gpointer ignored) {
         view, WPE_INPUT_SOURCE_KEYBOARD, t, 0, p.x, p.y));
     break;
   case WEB_ACK:
-    waiting = FALSE;
-    if (pending) {
-      WPEBuffer *b = g_steal_pointer(&pending);
-      emit_frame(b);
-      g_object_unref(b);
+    if (!output_source) {
+      waiting = FALSE;
+      emit_pending();
     }
     break;
   default:
-    goto end_body;
+    return FALSE;
+  }
+  return TRUE;
+}
+
+static gboolean input(gint fd, GIOCondition condition, gpointer unused) {
+  (void)unused;
+  if (condition & G_IO_NVAL)
+    goto end;
+  for (unsigned i = 0; i < 16; i++) {
+    if (input_header_used < sizeof input_packet) {
+      enum WebIo result = web_read_part(fd, &input_packet, sizeof input_packet, &input_header_used);
+      if (result == WEB_IO_WAIT)
+        return G_SOURCE_CONTINUE;
+      if (result == WEB_IO_ERROR || input_packet.bytes > WEB_MAX_DOCUMENT)
+        goto end;
+      if (input_packet.bytes)
+        input_body = g_malloc0(input_packet.bytes + 1);
+    }
+    if (input_packet.bytes) {
+      enum WebIo result = web_read_part(fd, input_body, input_packet.bytes, &input_body_used);
+      if (result == WEB_IO_WAIT)
+        return G_SOURCE_CONTINUE;
+      if (result == WEB_IO_ERROR || !g_utf8_validate(input_body, input_packet.bytes, NULL))
+        goto end;
+    }
+    input_header_used = input_body_used = 0;
+    if (!handle_input(input_packet, g_steal_pointer(&input_body)))
+      goto end;
   }
   return G_SOURCE_CONTINUE;
-end_body:
-  g_clear_pointer(&body, g_free);
 end:
   g_main_loop_quit(loop);
   return G_SOURCE_REMOVE;
 }
+
 int main(void) {
   if (geteuid() == 0) {
     fputs("WebView 需要獨立的非特權帳號\n", stderr);
     return 2;
   }
   signal(SIGPIPE, SIG_IGN);
+  /* 原生 socket 和 virtio-serial 都可能讓 stdin 與 stdout 共用同一個開啟狀態。 */
+  for (int fd = 0; fd <= 1; fd++) {
+    int flags = fcntl(fd, F_GETFL);
+    if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
+      perror("設定 WebView 通道");
+      return 2;
+    }
+  }
   loop = g_main_loop_new(NULL, FALSE);
   display = wpe_display_headless_new();
   if (!wpe_display_connect(display, NULL))
@@ -505,6 +554,11 @@ int main(void) {
     warm_timer = g_timeout_add_seconds(3, warm_if_unused, NULL);
   }
   g_main_loop_run(loop);
+  if (output_source)
+    g_source_remove(output_source);
+  g_clear_pointer(&output_storage, g_free);
+  g_clear_pointer(&input_body, g_free);
+  g_clear_object(&pending);
   clear_egl();
   return 0;
 }

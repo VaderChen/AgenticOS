@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <epoxy/egl.h>
 #include <epoxy/gl.h>
+#include <sys/socket.h>
 
 /* 只有選定的 EGL 或 GLES 呼叫會失敗，其餘照常在 WPE 顯示器上執行。 */
 enum fault { NONE, SURFACE, CONTEXT, MAKE_CURRENT };
@@ -98,6 +99,68 @@ static EGLBoolean destroy_context(EGLDisplay d, EGLContext ctx) {
 #define main service_main
 #include "../linux/webview/service.c"
 #undef main
+
+static void check_transport(void) {
+  int sockets[2], capacity = 4096;
+  assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, sockets));
+  assert(!setsockopt(sockets[0], SOL_SOCKET, SO_SNDBUF, &capacity, sizeof capacity));
+  int stdout_fd = dup(1);
+  assert(stdout_fd >= 0 && dup2(sockets[0], 1) >= 0);
+  loop = g_main_loop_new(NULL, FALSE);
+  struct WebPacket frame = {WEB_FRAME, 960, 520, 960 * 520 * 4};
+  g_autofree uint8_t *pixels = g_malloc(frame.bytes);
+  memset(pixels, 0x51, frame.bytes);
+  assert(send_packet(frame, pixels, NULL));
+  assert(output_source && output_storage && output.remaining > 0 &&
+         output.remaining < frame.bytes);
+
+  /* 借用的 WPE 畫面回收後，尚未送出的內容須保持原來的像素。 */
+  memset(pixels, 0xa9, frame.bytes);
+  const struct WebPacket features = {.type = WEB_FEATURES, .x = WEB_RLE_SUPPORT};
+  const uint8_t *packet_bytes = (const uint8_t *)&features;
+  assert(write(sockets[1], packet_bytes, 3) == 3);
+  assert(input(sockets[0], G_IO_IN, NULL));
+  assert(!allow_runs && input_header_used == 3);
+  assert(write(sockets[1], packet_bytes + 3, sizeof features - 3) == sizeof features - 3);
+  gint64 started = g_get_monotonic_time();
+  assert(input(sockets[0], G_IO_IN, NULL));
+  gint64 elapsed = g_get_monotonic_time() - started;
+  assert(allow_runs && output_source && !input_header_used);
+
+  const char source[] = "const label = '畫面';";
+  const struct WebPacket command = {.type = WEB_SCRIPT, .bytes = sizeof source - 1};
+  assert(write(sockets[1], &command, sizeof command) == sizeof command);
+  assert(write(sockets[1], source, 3) == 3);
+  assert(input(sockets[0], G_IO_IN, NULL));
+  assert(!script && input_body_used == 3);
+  assert(write(sockets[1], source + 3, sizeof source - 4) == sizeof source - 4);
+  assert(input(sockets[0], G_IO_IN, NULL));
+  assert(script && !strcmp(script, source) && output_source);
+
+  size_t size = sizeof frame + frame.bytes, pos = 0;
+  g_autofree uint8_t *received = g_malloc(size);
+  for (unsigned attempt = 0; pos < size && attempt < 4096; attempt++) {
+    ssize_t n = read(sockets[1], received + pos, size - pos);
+    if (n > 0)
+      pos += (size_t)n;
+    else
+      assert(n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK));
+    g_main_context_iteration(NULL, FALSE);
+  }
+  assert(pos == size && !output_source && !output_storage);
+  assert(!memcmp(&frame, received, sizeof frame));
+  for (size_t i = sizeof frame; i < size; i++)
+    assert(received[i] == 0x51);
+
+  assert(dup2(stdout_fd, 1) >= 0);
+  close(stdout_fd);
+  close(sockets[0]);
+  close(sockets[1]);
+  g_clear_pointer(&script, g_free);
+  g_clear_pointer(&loop, g_main_loop_unref);
+  allow_runs = FALSE;
+  printf("畫格通道仍滿載時，完成輸入指令需 %" G_GINT64_FORMAT " 微秒；分段輸入及畫素交接通過。\n", elapsed);
+}
 
 static void check_empty(void) {
   assert(egl_context == EGL_NO_CONTEXT && egl_surface == EGL_NO_SURFACE);
@@ -236,6 +299,7 @@ static void check_readback(void) {
 }
 
 int main(void) {
+  check_transport();
   display = wpe_display_headless_new();
   assert(wpe_display_connect(display, NULL));
   for (enum fault step = SURFACE; step <= MAKE_CURRENT; step++) {
