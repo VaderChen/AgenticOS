@@ -20,6 +20,11 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
         &[],
     ),
     (
+        "sysctl",
+        "Read the current value of a single Linux kernel parameter such as vm.swappiness, kernel.pid_max, or fs.inotify.max_user_watches. Use a dot-style key or a path relative to /proc/sys, for example net/ipv4/conf/vlan.10/forwarding.",
+        &["key"],
+    ),
+    (
         "mount_policy",
         "Diagnose read-only filesystems (EROFS) and mount propagation for an existing absolute Linux path in this mount namespace. Returns mount and superblock read-only flags, effective_read_only, and propagation groups. For a mount hidden from mountinfo under chroot, mountinfo_visible is false and only mount_id and the FD's effective_read_only are known; other fields are null. Follows symlinks. Read-write flags alone do not establish permission to write.",
         &["path"],
@@ -401,6 +406,7 @@ fn platform_program(name: &str) -> Option<&str> {
         | "process_deleted_files"
         | "system_pressure"
         | "system_file_handles"
+        | "sysctl"
         | "nstat"
         | "lslocks"
         | "lsmod"
@@ -459,6 +465,7 @@ fn program(name: &str) -> Option<&str> {
         "process_namespaces" => Path::new("/proc/self/ns").is_dir(),
         "process_limits" => Path::new("/proc/self/limits").is_file(),
         "system_file_handles" => Path::new("/proc/sys/fs/file-nr").is_file(),
+        "sysctl" => Path::new("/proc/sys").is_dir(),
         "process_open_files" | "process_deleted_files" => Path::new("/proc/self/fd").is_dir(),
         "system_pressure" => {
             Path::new("/proc/loadavg").is_file()
@@ -803,6 +810,49 @@ fn host_file_sha256(path: &str, until: Option<Instant>) -> Result<String> {
     Ok(format!("{:x}\n", hasher.finalize()))
 }
 
+#[cfg(target_os = "linux")]
+fn sysctl_value(name: &str) -> Result<String> {
+    use std::borrow::Cow;
+    ensure!(
+        !name.is_empty()
+            && name.len() < 4096
+            && !name.starts_with('-')
+            && !name.contains('=')
+            && !name.chars().any(|c| c.is_whitespace() || c.is_control()),
+        "請提供一個核心參數名稱，例如 kernel.pid_max"
+    );
+    // 用斜線格式保留介面名稱中的句點。點號格式則交換兩種分隔符。
+    let path = match name.chars().find(|&c| matches!(c, '.' | '/')) {
+        Some('.') => Cow::Owned(
+            name.chars()
+                .map(|c| match c {
+                    '.' => '/',
+                    '/' => '.',
+                    other => other,
+                })
+                .collect::<String>(),
+        ),
+        Some('/') => Cow::Borrowed(name),
+        _ => anyhow::bail!("請提供完整的核心參數名稱，例如 kernel.pid_max"),
+    };
+    ensure!(
+        path.split('/').all(|part| !matches!(part, "" | "." | "..")),
+        "核心參數路徑無效"
+    );
+    let path = Path::new("/proc/sys").join(path.as_ref());
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
+        .with_context(|| format!("無法讀取核心參數 {name}"))?;
+    ensure!(file.metadata()?.is_file(), "請指定單一核心參數");
+    let mut value = String::new();
+    file.take(MAX_TEXT_BYTES as u64 + 1)
+        .read_to_string(&mut value)?;
+    ensure!(value.len() <= MAX_TEXT_BYTES, "參數值超過 32 KiB");
+    Ok(value)
+}
+
 pub(super) fn run(
     name: &str,
     args: &BTreeMap<String, String>,
@@ -871,6 +921,10 @@ pub(super) fn run(
         }
         "system_pressure" => {
             return Ok(json!({"stdout":crate::monitor::local::system_pressure()?,"exit_code":0}));
+        }
+        #[cfg(target_os = "linux")]
+        "sysctl" => {
+            return Ok(json!({"stdout":sysctl_value(&args["key"])?,"exit_code":0}));
         }
         #[cfg(target_os = "linux")]
         "system_file_handles" => {
@@ -1451,6 +1505,27 @@ mod tests {
                     "{name} 輸入 {text:?}，樣式 {pattern:?}",
                 );
             }
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sysctl_reads_one_parameter_without_path_traversal() -> Result<()> {
+        let expected = std::fs::read_to_string("/proc/sys/kernel/pid_max")?;
+        assert_eq!(sysctl_value("kernel.pid_max")?, expected);
+        assert_eq!(sysctl_value("kernel/pid_max")?, expected);
+        for key in [
+            "kernel.pid_max=1",
+            "-w",
+            "/proc/sys/kernel/pid_max",
+            "kernel/../../version",
+            "kernel//pid_max",
+            "kernel/.",
+            "kernel.pid_max\nkernel.hostname",
+            "kernel",
+        ] {
+            assert!(sysctl_value(key).is_err(), "接受了無效參數 {key:?}");
         }
         Ok(())
     }

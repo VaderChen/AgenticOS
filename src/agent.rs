@@ -110,6 +110,11 @@ fn desktop_tools() -> Vec<Tool> {
             "Read running guest kernel and framebuffer information.",
             &[],
         ),
+        make(
+            "read_tool_result",
+            "Read another slice of a large tool result from the current answer. Use the supplied call ID and a decimal byte offset (start at 0 or continue at next_offset). The chunk contains part of the original JSON text. Follow next_offset until it is null if you need the rest.",
+            &["call_id", "offset"],
+        ),
         make("local_time", "Read the local date and UTC offset.", &[]),
         make(
             "get_weather",
@@ -206,8 +211,28 @@ impl Call {
         }
     }
 
-    fn output(&self, result: &str) -> Value {
-        json!({"type":"function_call_output","call_id":self.call_id,"output":result})
+    fn output(&self, result: &str) -> (Value, bool) {
+        let needs_pager = result.len() > TOOL_RESULT_INLINE_BYTES
+            && !(self.namespace == "desktop" && self.name == "read_tool_result");
+        let output = if needs_pager {
+            let end = utf8_prefix_len(result, TOOL_RESULT_PREVIEW_BYTES);
+            std::borrow::Cow::Owned(
+                json!({
+                    "truncated": true,
+                    "call_id": self.call_id,
+                    "preview": &result[..end],
+                    "total_bytes": result.len(),
+                    "next_offset": end.to_string()
+                })
+                .to_string(),
+            )
+        } else {
+            std::borrow::Cow::Borrowed(result)
+        };
+        (
+            json!({"type":"function_call_output","call_id":self.call_id,"output":output}),
+            needs_pager,
+        )
     }
 }
 
@@ -221,6 +246,17 @@ fn call_arguments<'de, D: serde::Deserializer<'de>>(
 const MAX_TOOL_ROUNDS: usize = 6;
 const MAX_CALLS_PER_ROUND: usize = 8;
 const MAX_PROTOCOL_REPAIRS: usize = 2;
+const TOOL_RESULT_INLINE_BYTES: usize = 12 * 1024;
+const TOOL_RESULT_PREVIEW_BYTES: usize = 4 * 1024;
+const TOOL_RESULT_PAGE_BYTES: usize = 8 * 1024;
+
+fn utf8_prefix_len(text: &str, limit: usize) -> usize {
+    let mut end = text.len().min(limit);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    end
+}
 
 fn tool_batch(items: Vec<Value>) -> std::result::Result<(Vec<Value>, Vec<Call>), &'static str> {
     let mut items_for_history = Vec::with_capacity(items.len());
@@ -343,14 +379,54 @@ impl<'a> Agent<'a> {
             json!({"type": "namespace", "name": name, "description": description, "tools": tools})
         }).collect()
     }
-    fn prior_observation(&self, call: &Call) -> Option<&Observation> {
+    fn prior_observation(&self, call_id: &str) -> Option<&Observation> {
         let log = if self.temporary.is_some() {
             &self.private_calls
         } else {
             &self.store.desktop.observations
         };
-        log.iter()
-            .find(|o| o.run == self.run && o.call == call.call_id)
+        log.iter().find(|o| o.run == self.run && o.call == call_id)
+    }
+
+    fn result_page(&self, call_id: &str, offset: &str) -> Result<Value> {
+        let observation = self
+            .prior_observation(call_id)
+            .ok_or_else(|| anyhow::anyhow!("這次回答找不到指定的工具結果"))?;
+        let result = &observation.result;
+        let offset = offset.parse::<usize>()?;
+        ensure!(
+            result.is_char_boundary(offset),
+            "請使用工具提供的 UTF-8 位元組位置"
+        );
+        let end = utf8_prefix_len(result, offset.saturating_add(TOOL_RESULT_PAGE_BYTES));
+        Ok(json!({
+            "call_id": call_id,
+            "chunk": &result[offset..end],
+            "total_bytes": result.len(),
+            "next_offset": (end < result.len()).then(|| end.to_string()),
+        }))
+    }
+
+    fn reveal_result_pager(&mut self, (output, needs_pager): (Value, bool)) -> Value {
+        if needs_pager {
+            self.revealed.insert("read_tool_result".into());
+        }
+        output
+    }
+
+    fn restore_tool_outputs(&self, history: &mut [Value]) {
+        for item in history
+            .iter_mut()
+            .filter(|item| item["type"] == "function_call_output")
+        {
+            if let (Some(call_id), Some(output)) =
+                (item["call_id"].as_str(), item["output"].as_str())
+                && let Some(original) = self.prior_observation(call_id)
+                && output.len() < original.result.len()
+            {
+                item["output"] = Value::String(original.result.clone());
+            }
+        }
     }
 
     fn tool_available(&mut self, call: &Call) -> bool {
@@ -364,7 +440,7 @@ impl<'a> Agent<'a> {
     fn can_sample_in_parallel(&mut self, call: &Call) -> bool {
         call.namespace == "cli"
             && cli::samples_read_only(&call.name)
-            && self.prior_observation(call).is_none()
+            && self.prior_observation(&call.call_id).is_none()
             && self.tool_available(call)
     }
 
@@ -399,7 +475,7 @@ impl<'a> Agent<'a> {
                 Ok(())
             })?;
         }
-        Ok(output)
+        Ok(output.map(|item| self.reveal_result_pager(item)))
     }
 
     fn execute(&mut self, call: &Call, hardware: &mut crate::hardware::Pages) -> Result<Value> {
@@ -408,11 +484,11 @@ impl<'a> Agent<'a> {
         }
         let args = &call.arguments;
         let signature = call.signature()?;
-        let result = if let Some(old) = self.prior_observation(call) {
+        let output = if let Some(old) = self.prior_observation(&call.call_id) {
             if old.name != call.name || old.arguments != signature {
                 return Err(fault("interrupted"));
             }
-            old.result.clone()
+            call.output(&old.result)
         } else {
             let tool = self
                 .tool_available(call)
@@ -430,6 +506,9 @@ impl<'a> Agent<'a> {
                 }
                 Some(("cli", name)) => Some(cli::run(name, args, self.temporary)),
                 Some(("desktop", "system_info")) => Some(Ok(self.device.clone())),
+                Some(("desktop", "read_tool_result")) => {
+                    Some(self.result_page(&args["call_id"], &args["offset"]))
+                }
                 Some(("desktop", "local_time")) => Some(Ok(json!(
                     Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
                 ))),
@@ -466,9 +545,9 @@ impl<'a> Agent<'a> {
             };
             let record = |answer: Result<Value>, log: &mut Vec<Observation>| {
                 let observation = call.observation(&self.thread, &self.run, signature, answer);
-                let result = observation.result.clone();
+                let output = call.output(&observation.result);
                 log.push(observation);
-                result
+                output
             };
             if self.temporary.is_some() {
                 let answer = match read_result {
@@ -488,7 +567,7 @@ impl<'a> Agent<'a> {
         if call.namespace == "desktop" && call.name == "set_language" {
             self.wire.send(b'G', &self.store.desktop.language)?;
         }
-        Ok(call.output(&result))
+        Ok(self.reveal_result_pager(output))
     }
     pub fn answer(&mut self, model: &mut dyn Model, mut history: Vec<Value>) -> Result<String> {
         // 近期提問保留「再查一次」等追問的上下文，當前提問的命中優先。
@@ -509,6 +588,10 @@ impl<'a> Agent<'a> {
         loop {
             let final_only = tool_rounds == MAX_TOOL_ROUNDS;
             let directive = if final_only {
+                if self.revealed.contains("read_tool_result") {
+                    // 最後一輪無法再呼叫續讀工具，先補回曾經簡化的結果。
+                    self.restore_tool_outputs(&mut history);
+                }
                 Some("The tool budget for this turn is exhausted. Give the user a final answer based on the available results. Clearly state anything that remains incomplete.".to_owned())
             } else {
                 repair.take().map(|reason| format!(
@@ -693,16 +776,29 @@ mod tests {
         let mut store = Store::open(dir.path())?;
         let (socket, _peer) = UnixStream::pair()?;
         let mut wire = Wire::new(socket)?;
-        let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[]);
+        let device = json!({"test":"資料".repeat(3000)});
+        let full_result = device.to_string();
+        let mut agent = Agent::new(&mut store, &mut wire, &device, &[]);
         let mut turn = 0;
         let mut model = Script(|history: &[Value], tools: &[Value], _: &str| {
             turn += 1;
             if turn <= MAX_TOOL_ROUNDS {
                 assert!(!tools.is_empty());
+                if turn == 2 {
+                    let output: Value =
+                        serde_json::from_str(history.last().unwrap()["output"].as_str().unwrap())
+                            .unwrap();
+                    assert_eq!(output["truncated"], true);
+                }
+                let name = if turn == 1 {
+                    "system_info"
+                } else {
+                    "local_time"
+                };
                 return Round {
                     text: String::new(),
                     items: vec![
-                        json!({"type":"function_call", "namespace":"desktop", "name":"local_time",
+                        json!({"type":"function_call", "namespace":"desktop", "name":name,
                                        "call_id":turn.to_string(), "arguments":"{}"}),
                     ],
                 };
@@ -710,6 +806,7 @@ mod tests {
             assert_eq!(turn, MAX_TOOL_ROUNDS + 1);
             assert!(tools.is_empty());
             assert_eq!(history.last().unwrap()["role"], "developer");
+            assert_eq!(history[1]["output"], full_result);
             assert_eq!(
                 history[history.len() - 2]["call_id"],
                 MAX_TOOL_ROUNDS.to_string()
@@ -721,6 +818,73 @@ mod tests {
         });
         assert_eq!(agent.answer(&mut model, Vec::new())?, "已整理結果");
         assert_eq!(store.desktop.observations.len(), MAX_TOOL_ROUNDS);
+        Ok(())
+    }
+
+    #[test]
+    fn large_tool_results_can_be_recovered_without_leaving_the_current_answer() -> Result<()> {
+        let device = json!({"details":"臺灣🌊".repeat(4000)});
+        let original = device.to_string();
+        let call = |id: &str, name: &str, arguments| Call {
+            call_id: id.into(),
+            namespace: "desktop".into(),
+            name: name.into(),
+            arguments,
+        };
+        for temporary in [false, true] {
+            let dir = tempfile::tempdir()?;
+            let mut store = Store::open(dir.path())?;
+            let (socket, _peer) = UnixStream::pair()?;
+            let mut wire = Wire::new(socket)?;
+            let mut agent = Agent::new(&mut store, &mut wire, &device, &[]);
+            if temporary {
+                agent = agent.temporary(Instant::now() + Duration::from_secs(30));
+            }
+            assert!(!agent.revealed.contains("read_tool_result"));
+            let mut hardware = crate::hardware::Pages::default();
+            let lookup = call("large", "system_info", BTreeMap::new());
+            let item = agent.execute(&lookup, &mut hardware)?;
+            let preview: Value = serde_json::from_str(item["output"].as_str().unwrap())?;
+            assert_eq!(preview["truncated"], true);
+            assert_eq!(preview["total_bytes"], original.len());
+            assert_eq!(preview["call_id"], "large");
+            assert!(agent.revealed.contains("read_tool_result"));
+            assert_eq!(agent.execute(&lookup, &mut hardware)?, item);
+            assert!(
+                agent
+                    .result_page("large", &(original.find('臺').unwrap() + 1).to_string())
+                    .is_err()
+            );
+            let full = json!({"type":"function_call_output","call_id":"large","output":original});
+            let full_bytes = full.to_string().len();
+            let preview_bytes = item.to_string().len();
+            assert!(preview_bytes < full_bytes / 4);
+            println!("大型工具結果 {full_bytes} → {preview_bytes} 位元組");
+            let mut reconstructed = preview["preview"].as_str().unwrap().to_owned();
+            let mut cursor = preview["next_offset"].clone();
+            let mut page = 0;
+            while let Some(offset) = cursor.as_str() {
+                assert_eq!(offset.parse::<usize>()?, reconstructed.len());
+                page += 1;
+                let read = call(
+                    &format!("page-{page}"),
+                    "read_tool_result",
+                    BTreeMap::from([
+                        ("call_id".into(), "large".into()),
+                        ("offset".into(), offset.into()),
+                    ]),
+                );
+                let output = agent.execute(&read, &mut hardware)?;
+                let payload: Value = serde_json::from_str(output["output"].as_str().unwrap())?;
+                reconstructed.push_str(payload["chunk"].as_str().unwrap());
+                cursor = payload["next_offset"].clone();
+            }
+            assert_eq!(reconstructed, original);
+            assert_eq!(agent.prior_observation("large").unwrap().result, original);
+            assert_eq!(agent.store.desktop.observations.is_empty(), temporary);
+            let next = Agent::new(&mut store, &mut wire, &device, &[]);
+            assert!(next.result_page("large", "0").is_err());
+        }
         Ok(())
     }
 

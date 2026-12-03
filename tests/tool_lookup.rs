@@ -312,6 +312,19 @@ fn discover_delimited_fields() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn discover_kernel_parameter() -> Result<()> {
+    let max_pid = std::fs::read_to_string("/proc/sys/kernel/pid_max")?;
+    for (query, key) in [
+        ("查程序編號上限", "kernel.pid_max"),
+        ("sysctl", "kernel/pid_max"),
+    ] {
+        discover(query, "sysctl", json!({"key":key}), max_pid.trim_end())?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn discover_system_pressure() -> Result<()> {
     for query in [
         "檢查核心資源壓力",

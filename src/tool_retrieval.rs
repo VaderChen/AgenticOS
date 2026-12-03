@@ -54,6 +54,9 @@ fn aliases(name: &str) -> &'static str {
         "getconf" => {
             "記憶體分頁大小 每秒時脈刻度 檔案描述元上限 參數長度上限 POSIX系統參數 pagesize clk_tck open_max arg_max long_bit"
         }
+        "sysctl" => {
+            "核心參數 核心設定 Linux核心參數 核心可調參數 記憶體交換傾向 最大pid 程序編號上限 監聽佇列上限 inotify監看上限 sysctl proc/sys swappiness vm.swappiness kernel.pid_max net.core.somaxconn fs.inotify.max_user_watches"
+        }
         "wc" => "統計 行數 字數 位元組 計數 count",
         "head" => "開頭 前幾行 首行 first",
         "tail" => "結尾 最後幾行 末行 last",
