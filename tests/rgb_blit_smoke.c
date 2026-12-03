@@ -66,6 +66,40 @@ static void check(unsigned sw, unsigned sh, int w, int h, int x, int y, bool fro
     assert(!munmap(memory,length));
 }
 
+static void check_sparse_edge_row(void) {
+    Display screen = {.width = W, .height = H + LINUX_STATUS_HEIGHT, .stride = W, .pixels = panel + GUARD};
+    width = W;
+    height = H;
+    display = &screen;
+    canvas = screen.pixels + W * LINUX_STATUS_HEIGHT;
+    canvas_viewport(0, 0, 0, 0, W, H);
+    begin_edges();
+    memset(canvas, 0, sizeof expected);
+    const unsigned positions[] = {117, 4, 61, 62};
+    const uint64_t samples = UINT64_C(0x1111222233334444);
+    for (unsigned i = 0; i < sizeof positions / sizeof *positions; ++i)
+        linux_coverage(positions[i], 5, 0xbda179, samples);
+    linux_coverage(61, 6, 0xbda179, samples);
+    assert(edge_count == 5);
+
+    // 以相同顏色覆蓋單一像素，必須移除舊反鋸齒資料並保留同圖塊的鄰點。
+    rect(61, 5, 1, 1, canvas[5 * W + 61]);
+    assert(!linux_edge_visible(2));
+    assert(linux_edge_visible(0) && linux_edge_visible(1));
+    assert(linux_edge_visible(3) && linux_edge_visible(4));
+    rect(6, 5, 105, 2, 0);
+    assert(linux_edge_visible(0) && linux_edge_visible(1));
+    assert(!linux_edge_visible(3) && !linux_edge_visible(4));
+
+    begin_edges();
+    unsigned row = edge_row(5);
+    assert(!linux_edge_at(117, row) && !linux_edge_at(4, row));
+    linux_coverage(89, 5, 0xbda179, samples);
+    assert(edge_count == 1 && linux_edge_visible(0));
+    rect(80, 5, 16, 1, canvas[5 * W + 89]);
+    assert(!linux_edge_visible(0));
+}
+
 int main(void) {
     tile_columns=(W+EDGE_TILE-1)/EDGE_TILE;
     tile_slots=tile_columns*((H+LINUX_STATUS_HEIGHT+EDGE_TILE-1)/EDGE_TILE);
@@ -82,6 +116,7 @@ int main(void) {
         unsigned sw=i%6==0?(unsigned)w:1+pick(195);
         check(sw,1+pick(105),w,h,(int)pick(48)-16,(int)pick(19)-6,i%2==1);
     }
+    check_sparse_edge_row();
     free(tile_index); free(edge_tiles); free(edges);
-    puts("1262 組 RGB 視窗、任意裁切、來源保護頁與反鋸齒保留檢查均通過。");
+    puts("1262 組 RGB 視窗、裁切與來源保護頁測試均通過，另核對稀疏圖塊的反鋸齒保留。");
 }

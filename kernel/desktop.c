@@ -261,14 +261,17 @@ static unsigned edge_count,edge_capacity;
 enum { EDGE_TILE = 8, EDGE_COLUMNS = (MAX_W+EDGE_TILE-1)/EDGE_TILE,
        EDGE_ROWS = (MAX_H+EDGE_TILE-1)/EDGE_TILE };
 typedef struct { uint32_t slot[EDGE_TILE*EDGE_TILE]; } EdgeTile;
+struct EdgeTileSpan { uint16_t first, end; };
 static uint16_t *tile_index;
 static unsigned tile_columns, tile_slots;
+static struct EdgeTileSpan edge_tile_spans[EDGE_ROWS];
 static EdgeTile *edge_tiles;
 static unsigned tile_count, tile_capacity;
 _Static_assert(EDGE_ROWS*EDGE_COLUMNS <= UINT16_MAX, "tile index range");
 static uint32_t *edge_slot(unsigned x, unsigned y, bool create) {
     if (!tile_index) return NULL;
-    uint16_t *id = &tile_index[(y/EDGE_TILE)*tile_columns + x/EDGE_TILE];
+    unsigned col = x / EDGE_TILE, row = y / EDGE_TILE;
+    uint16_t *id = &tile_index[row * tile_columns + col];
     if (!*id) {
         if (!create) return NULL;
         if (tile_count == tile_capacity) {
@@ -281,35 +284,47 @@ static uint32_t *edge_slot(unsigned x, unsigned y, bool create) {
         }
         memset(&edge_tiles[tile_count], 0, sizeof *edge_tiles);
         *id = (uint16_t)++tile_count;
+        struct EdgeTileSpan *span = &edge_tile_spans[row];
+        if (!span->end || col < span->first) span->first = col;
+        if (col >= span->end) span->end = col + 1;
     }
     return &edge_tiles[*id-1].slot[(y%EDGE_TILE)*EDGE_TILE + x%EDGE_TILE];
 }
 const struct EdgePixel *linux_edges(unsigned *count){ *count=edge_count;return edges; }
 static unsigned edge_row(int y){return (unsigned)y+(drawing_bar?0:LINUX_STATUS_HEIGHT);}
-static void forget_edges(int x,int y,int right,int bottom){
-    x=clamp(x,0,width);right=clamp(right,0,width);
-    y=clamp(y,0,height);bottom=clamp(bottom,0,height);
-    if(!edge_count || right<=x)return;
-    int first = (int)edge_row(y), end = (int)edge_row(bottom);
-    for (int top=first; top<end;) {
-        int rows = clamp(EDGE_TILE-top%EDGE_TILE, 1, end-top);
-        for (int left=x; left<right;) {
-            int cols = clamp(EDGE_TILE-left%EDGE_TILE, 1, right-left);
-            uint32_t *slot = edge_slot(left, top, false);
-            if (slot) {
-                if (cols == EDGE_TILE)
-                    memset(slot, 0, (size_t)rows*cols*sizeof *slot);
-                else
-                    for (int row=0; row<rows; row++)
-                        memset(slot + row*EDGE_TILE, 0, (size_t)cols*sizeof *slot);
-            }
-            left += cols;
+static void forget_edges(int x, int y, int right, int bottom) {
+    if (!edge_count || right <= x || bottom <= y) return;
+    int top = (int)edge_row(y), end = (int)edge_row(bottom);
+    int first_col = x / EDGE_TILE, end_col = (right + EDGE_TILE - 1) / EDGE_TILE;
+    /* 大部分畫格只在窗框和圖示留下反鋸齒資料，略過這些區域之外的圖塊。 */
+    while (top < end) {
+        int tile_row = top / EDGE_TILE, y_offset = top % EDGE_TILE;
+        int rows = clamp(EDGE_TILE - y_offset, 1, end - top);
+        struct EdgeTileSpan span = edge_tile_spans[tile_row];
+        int left_col = first_col > span.first ? first_col : span.first;
+        int stop_col = end_col < span.end ? end_col : span.end;
+        const uint16_t *index = tile_index + tile_row * tile_columns;
+        for (int col = left_col; col < stop_col; ++col) {
+            unsigned id = index[col];
+            if (!id) continue;
+            int left = col * EDGE_TILE;
+            int x_offset = left < x ? x - left : 0;
+            int cols = clamp(right - left, 0, EDGE_TILE) - x_offset;
+            uint32_t *slot = edge_tiles[id - 1].slot + y_offset * EDGE_TILE + x_offset;
+            if (cols == EDGE_TILE)
+                memset(slot, 0, (size_t)rows * EDGE_TILE * sizeof *slot);
+            else
+                for (int row = 0; row < rows; ++row)
+                    memset(slot + row * EDGE_TILE, 0, (size_t)cols * sizeof *slot);
         }
         top += rows;
     }
 }
 static void begin_edges(void){
-    if (tile_count) memset(tile_index, 0, tile_slots * sizeof *tile_index);
+    if (tile_count) {
+        memset(tile_index, 0, tile_slots * sizeof *tile_index);
+        memset(edge_tile_spans, 0, sizeof edge_tile_spans);
+    }
     tile_count = edge_count = 0;
 }
 bool linux_edge_visible(unsigned i){
