@@ -303,6 +303,11 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &["path"],
     ),
     (
+        "getfacl",
+        "Read the POSIX access control list of one absolute Linux host path. Reports numeric IDs, access permissions, effective ACL masks and the default ACL of a directory if present. Follows the supplied path without walking its contents.",
+        &["path"],
+    ),
+    (
         "lscpu",
         "Show CPU architecture, topology, caches and virtualization capabilities.",
         &[],
@@ -369,6 +374,21 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &["port"],
     ),
 ];
+
+pub(super) fn samples_read_only(name: &str) -> bool {
+    matches!(
+        name,
+        "vmstat"
+            | "iostat"
+            | "mpstat"
+            | "pidstat"
+            | "memory_reclaim"
+            | "disk_latency"
+            | "top_cpu_processes"
+            | "top_io_processes"
+    )
+}
+
 fn platform_program(name: &str) -> Option<&str> {
     let linux = cfg!(target_os = "linux");
     match name {
@@ -390,6 +410,7 @@ fn platform_program(name: &str) -> Option<&str> {
         | "pidstat"
         | "pgrep"
         | "namei"
+        | "getfacl"
         | "sensors" => linux.then_some(name),
         "filesystem_inodes" => linux.then_some("df"),
         "ext4_copy_help" => linux.then_some("agenticos-ext4-copy"),
@@ -1014,10 +1035,11 @@ pub(super) fn run(
             }
             cmd.arg(path);
         }
-        "namei" => {
+        "namei" | "getfacl" => {
             let path = &args["path"];
             ensure!(Path::new(path).is_absolute(), "請提供主機上的絕對路徑");
-            cmd.args(["-l", "--", path]);
+            let flags = if name == "namei" { "-l" } else { "-pn" };
+            cmd.args([flags, "--", path]);
         }
         "lslocks" => {
             cmd.args(["--raw", "--output", "COMMAND,PID,TYPE,MODE,BLOCKER,PATH"]);

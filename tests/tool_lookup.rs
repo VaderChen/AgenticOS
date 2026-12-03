@@ -281,6 +281,25 @@ fn discover_path_components() -> Result<()> {
     )
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "需要支援 POSIX ACL 的暫存目錄及 getfacl、setfacl"]
+fn discover_file_acls() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let status = std::process::Command::new("setfacl")
+        .args(["-m", "u:12345:rwx,m::r-x,d:u:12345:r-x", "--"])
+        .arg(dir.path())
+        .status()?;
+    ensure!(status.success(), "無法設定測試用目錄的 ACL");
+    for (query, expected) in [
+        ("檔案存取控制清單", "#effective:r-x"),
+        ("default ACL", "default:user:12345:r-x"),
+    ] {
+        discover(query, "getfacl", json!({"path":dir.path()}), expected)?;
+    }
+    Ok(())
+}
+
 #[test]
 fn discover_delimited_fields() -> Result<()> {
     discover(

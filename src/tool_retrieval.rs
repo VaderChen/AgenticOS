@@ -169,6 +169,9 @@ fn aliases(name: &str) -> &'static str {
         "namei" => {
             "路徑逐層權限 路徑每層權限 路徑哪一層不存在 路徑元件 路徑解構 父目錄權限 斷掉的符號連結 path components parent directory permissions broken symlink"
         }
+        "getfacl" => {
+            "檔案存取控制清單 存取控制清單 檔案acl 預設acl acl遮罩 acl權限 acl facl access control list effective permissions default"
+        }
         "lslocks" => {
             "檔案鎖定 檔案鎖 檔案鎖持有者 檔案鎖等待者 鎖住檔案 鎖住檔案的程序 flock locks blockers"
         }

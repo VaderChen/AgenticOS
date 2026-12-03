@@ -178,6 +178,39 @@ struct Call {
     arguments: BTreeMap<String, String>,
 }
 
+impl Call {
+    fn signature(&self) -> Result<String> {
+        Ok(format!(
+            "{} {}",
+            self.namespace,
+            serde_json::to_string(&self.arguments)?
+        ))
+    }
+
+    fn observation(
+        &self,
+        thread: &str,
+        run: &str,
+        signature: String,
+        answer: Result<Value>,
+    ) -> Observation {
+        Observation {
+            thread: thread.into(),
+            run: run.into(),
+            call: self.call_id.clone(),
+            name: self.name.clone(),
+            arguments: signature,
+            result: answer
+                .unwrap_or_else(|e| json!({"error":e.to_string()}))
+                .to_string(),
+        }
+    }
+
+    fn output(&self, result: &str) -> Value {
+        json!({"type":"function_call_output","call_id":self.call_id,"output":result})
+    }
+}
+
 fn call_arguments<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> std::result::Result<BTreeMap<String, String>, D::Error> {
@@ -310,31 +343,82 @@ impl<'a> Agent<'a> {
             json!({"type": "namespace", "name": name, "description": description, "tools": tools})
         }).collect()
     }
-    fn execute(&mut self, call: &Call, hardware: &mut crate::hardware::Pages) -> Result<Value> {
-        if call.call_id.is_empty() {
-            return Err(fault("interrupted"));
-        }
-        let args = &call.arguments;
-        let signature = format!("{} {}", call.namespace, serde_json::to_string(args)?);
+    fn prior_observation(&self, call: &Call) -> Option<&Observation> {
         let log = if self.temporary.is_some() {
             &self.private_calls
         } else {
             &self.store.desktop.observations
         };
-        let previous = log
-            .iter()
-            .find(|o| o.run == self.run && o.call == call.call_id);
-        let result = if let Some(old) = previous {
+        log.iter()
+            .find(|o| o.run == self.run && o.call == call.call_id)
+    }
+
+    fn tool_available(&mut self, call: &Call) -> bool {
+        self.tools.get(&call.name).is_some_and(|tool| {
+            tool.namespace == call.namespace
+                && tool.accepts(&call.arguments)
+                && self.available.includes(tool)
+        })
+    }
+
+    fn can_sample_in_parallel(&mut self, call: &Call) -> bool {
+        call.namespace == "cli"
+            && cli::samples_read_only(&call.name)
+            && self.prior_observation(call).is_none()
+            && self.tool_available(call)
+    }
+
+    fn sample_pair(&mut self, first: &Call, second: &Call) -> Result<[Value; 2]> {
+        let [first_key, second_key] = [first.signature()?, second.signature()?];
+        let until = self.temporary;
+        let sample = |call: &Call| cli::run(&call.name, &call.arguments, until);
+        let (first_result, second_result) = std::thread::scope(|scope| {
+            let worker = std::thread::Builder::new().spawn_scoped(scope, || sample(second));
+            let first_result = sample(first);
+            let second_result = match worker {
+                Ok(worker) => worker
+                    .join()
+                    .unwrap_or_else(|_| Err(anyhow::anyhow!("取樣執行緒異常結束"))),
+                Err(_) => sample(second),
+            };
+            (first_result, second_result)
+        });
+        let observations = [
+            first.observation(&self.thread, &self.run, first_key, first_result),
+            second.observation(&self.thread, &self.run, second_key, second_result),
+        ];
+        let output = [
+            first.output(&observations[0].result),
+            second.output(&observations[1].result),
+        ];
+        if self.temporary.is_some() {
+            self.private_calls.extend(observations);
+        } else {
+            self.store.update(|desktop| {
+                desktop.observations.extend(observations);
+                Ok(())
+            })?;
+        }
+        Ok(output)
+    }
+
+    fn execute(&mut self, call: &Call, hardware: &mut crate::hardware::Pages) -> Result<Value> {
+        if call.call_id.is_empty() {
+            return Err(fault("interrupted"));
+        }
+        let args = &call.arguments;
+        let signature = call.signature()?;
+        let result = if let Some(old) = self.prior_observation(call) {
             if old.name != call.name || old.arguments != signature {
                 return Err(fault("interrupted"));
             }
             old.result.clone()
         } else {
-            let tool = self.tools.get(&call.name).filter(|t| {
-                t.namespace == call.namespace && t.accepts(args) && self.available.includes(t)
-            });
+            let tool = self
+                .tool_available(call)
+                .then_some((call.namespace.as_str(), call.name.as_str()));
             // 只有會修改桌面的操作才需要在 Store 的交易副本上執行。
-            let read_result = match tool.map(|t| (t.namespace, t.name.as_str())) {
+            let read_result = match tool {
                 None => Some(Err(anyhow::anyhow!("unsupported_tool_or_arguments"))),
                 Some(("system", _)) => {
                     let arg = |k: &str| args.get(k).map(String::as_str).unwrap_or("");
@@ -381,17 +465,9 @@ impl<'a> Agent<'a> {
                 Some(_) => None,
             };
             let record = |answer: Result<Value>, log: &mut Vec<Observation>| {
-                let result = answer
-                    .unwrap_or_else(|e| json!({"error":e.to_string()}))
-                    .to_string();
-                log.push(Observation {
-                    thread: self.thread.clone(),
-                    run: self.run.clone(),
-                    call: call.call_id.clone(),
-                    name: call.name.clone(),
-                    arguments: signature,
-                    result: result.clone(),
-                });
+                let observation = call.observation(&self.thread, &self.run, signature, answer);
+                let result = observation.result.clone();
+                log.push(observation);
                 result
             };
             if self.temporary.is_some() {
@@ -412,7 +488,7 @@ impl<'a> Agent<'a> {
         if call.namespace == "desktop" && call.name == "set_language" {
             self.wire.send(b'G', &self.store.desktop.language)?;
         }
-        Ok(json!({"type":"function_call_output","call_id":call.call_id,"output":result}))
+        Ok(call.output(&result))
     }
     pub fn answer(&mut self, model: &mut dyn Model, mut history: Vec<Value>) -> Result<String> {
         // 近期提問保留「再查一次」等追問的上下文，當前提問的命中優先。
@@ -493,9 +569,20 @@ impl<'a> Agent<'a> {
             };
             history.extend(items);
             tool_rounds += 1;
-            for call in calls {
+            let mut pending = calls.as_slice();
+            while let [first, remaining @ ..] = pending {
                 check()?;
-                history.push(self.execute(&call, &mut hardware)?);
+                // 僅配對連續的唯讀取樣，讓其他操作仍按模型原本的順序執行。
+                if let [second, rest @ ..] = remaining
+                    && self.can_sample_in_parallel(first)
+                    && self.can_sample_in_parallel(second)
+                {
+                    history.extend(self.sample_pair(first, second)?);
+                    pending = rest;
+                } else {
+                    history.push(self.execute(first, &mut hardware)?);
+                    pending = remaining;
+                }
             }
         }
     }
@@ -634,6 +721,73 @@ mod tests {
         });
         assert_eq!(agent.answer(&mut model, Vec::new())?, "已整理結果");
         assert_eq!(store.desktop.observations.len(), MAX_TOOL_ROUNDS);
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "需要已安裝 agenticos-monitor 且可讀取 Linux 程序、磁碟與記憶體統計"]
+    fn sampled_batches_keep_errors_order_and_private_history() -> Result<()> {
+        for temporary in [false, true] {
+            let dir = tempfile::tempdir()?;
+            let mut store = Store::open(dir.path())?;
+            let (socket, _peer) = UnixStream::pair()?;
+            let mut wire = Wire::new(socket)?;
+            let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[]);
+            if temporary {
+                agent = agent.temporary(Instant::now() + Duration::from_secs(15));
+            }
+            let sampled = |id: &str, name: &str, arguments: &str| {
+                json!({"type":"function_call","namespace":"cli","call_id":id,
+                    "name":name,"arguments":arguments})
+            };
+            let mut turn = 0;
+            let ids = ["disk", "mem", "language", "cpu"];
+            let mut model = Script(|history: &[Value], _: &[Value], language: &str| {
+                turn += 1;
+                if turn == 1 {
+                    return Round {
+                        text: String::new(),
+                        items: vec![
+                            sampled("disk", "disk_latency", r#"{"device":"-invalid"}"#),
+                            sampled("mem", "memory_reclaim", "{}"),
+                            language_call("language", r#"{"language":"zh-TW"}"#),
+                            sampled("cpu", "top_cpu_processes", "{}"),
+                        ],
+                    };
+                }
+                assert_eq!(language, "zh-TW");
+                let results = &history[history.len() - ids.len()..];
+                for (item, id) in results.iter().zip(ids) {
+                    assert_eq!(item["call_id"], id);
+                    let result: Value =
+                        serde_json::from_str(item["output"].as_str().unwrap()).unwrap();
+                    match id {
+                        "disk" => assert!(result["error"].is_string()),
+                        "language" => assert_eq!(result["language"], "zh-TW"),
+                        _ => assert_eq!(result["exit_code"], 0, "{result}"),
+                    }
+                }
+                Round {
+                    text: "完成".into(),
+                    items: vec![],
+                }
+            });
+            assert_eq!(agent.answer(&mut model, vec![])?, "完成");
+            let observations = if temporary {
+                assert!(agent.store.desktop.observations.is_empty());
+                &agent.private_calls
+            } else {
+                &agent.store.desktop.observations
+            };
+            assert_eq!(
+                observations
+                    .iter()
+                    .map(|o| o.call.as_str())
+                    .collect::<Vec<_>>(),
+                ids
+            );
+        }
         Ok(())
     }
 

@@ -457,6 +457,8 @@ Agent 先依提問排序，再確認候選 CLI 在這台裝置是否可用。同
 
 Harness 在派送前會驗證整批呼叫的格式。參數 JSON 不完整、欄位型別不符，或同一批的不同操作共用呼叫 ID 時，整批退回模型修正，每次回答最多重試兩次。同一批中 ID 與參數都相同的重送只處理一次，已完成的工具結果會保留給後續回合。每批最多八個呼叫，每次回答最多執行六批，達上限後仍會送出一次只整理現有結果的回合。
 
+同一批中連續的唯讀效能取樣會兩項並行，例如程序 CPU 用量和記憶體回收。結果依原呼叫順序回傳，其中一項失敗仍會回傳另一項的結果。桌面操作、核心通訊與工具搜尋依序執行。一般對話把每組取樣結果寫入同一筆桌面資料交易，臨時對話將紀錄留在記憶體。
+
 可問 Agent「用系統解析器查詢 localhost 的 IP 位址」。`cli.resolve_host` 在 Linux 呼叫 `getent ahosts`，在 macOS 呼叫 `dscacheutil`。它支援國際化網域名稱，依系統回傳的順序列出 IPv4 與 IPv6 位址，並去除重複結果。
 
 可問 Agent「檢查資源壓力」，或執行 `agenticos-monitor pressure`。P10 與標準版 Linux 都可從 `loadavg` 查看近 1、5、15 分鐘的平均負載，從 `procs_running` 查看可執行工作數，從 `procs_blocked` 查看等待 I/O 完成的工作數。這些數值分別取樣，工作數可能在兩次讀取間改變。核心有開啟 PSI 時，還會分列 CPU、記憶體及 I/O 的等待時間百分比（10、60、300 秒平均）及累計等待微秒數。系統層級的 CPU `full` 未定義。標準版 Linux LTS 核心可透過開機參數 `psi=1` 啟用計量。[Linux 核心 procfs 文件](https://docs.kernel.org/filesystems/proc.html) · [Linux 核心 PSI 文件](https://docs.kernel.org/accounting/psi.html)
@@ -476,6 +478,8 @@ Harness 在派送前會驗證整批呼叫的格式。參數 JSON 不完整、欄
 Agent 在服務內直接執行 `head`、`tail` 與 `sha256sum`，保留原始換行和 UTF-8 位元組。一般文字的 `grep`、`sort` 與 `uniq` 也在服務內處理。含 NUL 的資料、多行比對樣式，以及 `uniq` 最後一行缺少換行時，由系統指令沿用當地實作的行為。工具庫另依裝置上的執行檔提供 `curl`、`ip`、`ss` 和 `wc`。Agent 的 `curl` 使用 HTTPS GET 讀取公開端點，每次最多 32 KiB。文字工具讀取傳入的文字，可接續處理前一個工具的輸出。Agent 內建的 `cut` 能以定位字元分隔資料，傳入欄位 `2,4-` 即可取出第二欄與第四欄以後的資料。各列長度不同時只輸出該列實際存在的欄位，並保留選中的空欄位。Linux 有提供核心模組資訊時，可查詢「已載入的核心模組」，由 `lsmod` 列出模組名稱、大小和使用次數。`get_weather` 透過 Open-Meteo 查找城市並取得當地時間的氣溫、風速、濕度和七日預報。[Open-Meteo 預報資料說明](https://open-meteo.com/en/docs)
 
 要查絕對路徑在哪一層中斷，可用 `namei -l -- /路徑`，或問 Agent「查這個路徑的逐層權限」。輸出會列出沿途目錄和檔案的權限位元、擁有者與群組，並展開符號連結。遇到無法解析的元件時，Agent 會保留已查出的路徑和程式結束碼。[util-linux namei 手冊](https://github.com/util-linux/util-linux/blob/master/misc-utils/namei.1.adoc)
+
+要核對某個使用者或群組的檔案存取權，可執行 `getfacl -pn -- /路徑`，或問 Agent「查這個目錄的檔案存取控制清單」。結果保留數字 UID、GID、ACL 遮罩與實際生效權限。目錄若設定預設 ACL，也會列出新建子項目繼承的權限規則。[getfacl 手冊](https://man7.org/linux/man-pages/man1/getfacl.1.html)
 
 按 **F9**，輸入 `help` 可查看目前開機核心提供的指令。主控台在客體內直接執行；使用 Agent 時，同一份工具表會註冊成 Responses 的 `system` 命名空間。每次工具呼叫都有獨立序號，核心回傳實際輸出或錯誤，再交給模型。Agent 可這樣使用：「請查看 CPU 和可用記憶體，把結果寫到 /report，再打開給我看。」
 
