@@ -12,6 +12,107 @@ use std::{
 fn read(path: impl AsRef<Path>) -> Option<String> {
     fs::read_to_string(path).ok().map(|s| s.trim().into())
 }
+
+#[cfg(any(target_os = "linux", test))]
+#[derive(serde::Serialize)]
+pub struct RadioBlock {
+    pub id: u32,
+    pub name: Option<String>,
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+    pub soft_blocked: Option<bool>,
+    pub hard_blocked: Option<bool>,
+}
+
+#[cfg(target_os = "linux")]
+pub fn radio_blocks() -> Result<Vec<RadioBlock>> {
+    radio_blocks_at(Path::new("/sys/class/rfkill"))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn radio_blocks_at(root: &Path) -> Result<Vec<RadioBlock>> {
+    let entries = fs::read_dir(root).context("無法讀取 Linux 無線電封鎖狀態")?;
+    let mut radios = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let id = entry
+            .file_name()
+            .to_str()
+            .and_then(|s| s.strip_prefix("rfkill"))
+            .and_then(|s| s.parse::<u32>().ok());
+        let Some(id) = id else { continue };
+        let device = entry.path();
+        let name = read(device.join("name"));
+        let kind = read(device.join("type"));
+        if name.is_none() && kind.is_none() && !device.exists() {
+            continue; // USB 裝置可能在掃描期間移除。
+        }
+        let flag = |name| match read(device.join(name)).as_deref() {
+            Some("0") => Some(false),
+            Some("1") => Some(true),
+            _ => None,
+        };
+        let (mut soft_blocked, mut hard_blocked) = (flag("soft"), flag("hard"));
+        if soft_blocked.is_none() || hard_blocked.is_none() {
+            // 舊 state 無法表示硬體與軟體同時封鎖，所以 state=2 的 soft 保持未知。
+            match read(device.join("state")).as_deref() {
+                Some("0") => {
+                    soft_blocked = soft_blocked.or(Some(true));
+                    hard_blocked = hard_blocked.or(Some(false));
+                }
+                Some("1") => {
+                    soft_blocked = soft_blocked.or(Some(false));
+                    hard_blocked = hard_blocked.or(Some(false));
+                }
+                Some("2") => hard_blocked = hard_blocked.or(Some(true)),
+                _ => {}
+            }
+        }
+        radios.push(RadioBlock {
+            id,
+            name,
+            kind,
+            soft_blocked,
+            hard_blocked,
+        });
+    }
+    radios.sort_unstable_by_key(|radio| radio.id);
+    Ok(radios)
+}
+
+#[cfg(test)]
+#[test]
+fn radio_blocks_keep_both_flags_and_preserve_unknown_legacy_soft_state() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    for (id, fields) in [
+        (
+            10,
+            [("type", "bluetooth"), ("state", "2"), ("name", "hci0")],
+        ),
+        (2, [("type", "wlan"), ("hard", "1"), ("soft", "1")]),
+        (3, [("type", "wlan"), ("hard", "0"), ("soft", "bad")]),
+    ] {
+        let device = root.path().join(format!("rfkill{id}"));
+        fs::create_dir(&device)?;
+        for (key, value) in fields {
+            fs::write(device.join(key), format!("{value}\n"))?;
+        }
+    }
+    fs::write(root.path().join("unrelated"), "")?;
+    let radios = radio_blocks_at(root.path())?;
+    assert_eq!(
+        radios.iter().map(|radio| radio.id).collect::<Vec<_>>(),
+        [2, 3, 10]
+    );
+    assert_eq!(radios[0].soft_blocked, Some(true));
+    assert_eq!(radios[0].hard_blocked, Some(true));
+    assert_eq!(radios[1].soft_blocked, None);
+    assert_eq!(radios[1].hard_blocked, Some(false));
+    assert_eq!(radios[2].soft_blocked, None);
+    assert_eq!(radios[2].hard_blocked, Some(true));
+    Ok(())
+}
+
 #[cfg(any(target_os = "linux", test))]
 #[derive(serde::Serialize)]
 pub struct FileHandles {

@@ -763,6 +763,7 @@ bool keyboard_tap(int x,int y,int w,int h,void (*input)(char),void (*accept)(voi
 void keyboard_reset(void) { done(); }
 void linux_surface_draw(int w, int h) {
   static bool first = true;
+  static bool offer_local_ai;
   windows_size(w, h);
   if (first) {
     first = false;
@@ -770,7 +771,20 @@ void linux_surface_draw(int w, int h) {
                  access("/etc/agenticos/wifi-ready", F_OK) != 0;
     if (ota_view_from_media()) { first_wifi=false; linux_open_panel(WIN_OTA); }
     else if (install_view_active()) { first_wifi=false; install_view_poll(); window_open(WIN_INSTALL); }
-    else if (first_wifi) linux_wifi_open();
+    else {
+      offer_local_ai = access("/etc/agenticos/local-ai-offer", F_OK) == 0;
+      if (first_wifi) linux_wifi_open();
+    }
+  }
+  // 首次網路設定需要先能操作。關閉後才消耗一次性的本地 AI 提示。
+  if (offer_local_ai && !window_get(WIN_WIFI)->open && !screen_guard_active()) {
+    offer_local_ai = false;
+    if (unlink("/etc/agenticos/local-ai-offer") == 0 &&
+        access("/etc/agenticos/provider.json", R_OK) != 0 &&
+        !window_get(WIN_PROVIDER)->open) {
+      provider_offer_local();
+      window_open(WIN_PROVIDER);
+    }
   }
   if (!desktop_simple()) shell_draw_dock(h);
   windows_draw(window_content);
@@ -944,14 +958,6 @@ void linux_draw_volume_feedback(int width) {
   label(x+150,y+12,value,0xeef5ff,1,x+200);
 }
 void linux_status_poll(void) {
-  static bool provider_offer_checked;
-  if (!provider_offer_checked) {
-    provider_offer_checked = true;
-    if (!install_view_active() && unlink("/etc/agenticos/local-ai-offer") == 0) {
-      provider_offer_local();
-      window_open(WIN_PROVIDER);
-    }
-  }
   power_poll();
   apply_pending_brightness();
   bluetooth_poll();

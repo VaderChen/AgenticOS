@@ -1,6 +1,6 @@
 use crate::{
     apps, fault,
-    responses::{Model, OutputTruncated},
+    responses::{ContextExceeded, Model, OutputTruncated},
     store::{Desktop, Observation, Store},
     wire::Wire,
 };
@@ -120,6 +120,11 @@ fn desktop_tools() -> Vec<Tool> {
             "List previous tool results in the current saved conversation, newest first. Supply the exact tool name or an empty string for all tools. Start with cursor 0 and use next_cursor for more rows. Use result_ref with read_tool_result to retrieve the original data. Temporary conversations have no saved results.",
             &["tool", "cursor"],
         ),
+        make(
+            "read_conversation",
+            "Read older user and assistant messages in the current conversation, newest first. Use cursor 0 to begin or the returned next_cursor to continue. Set query to a literal text fragment or leave it empty. Each page contains one message or a slice of it. Temporary conversations expose only earlier messages set aside in this answer.",
+            &["query", "cursor"],
+        ),
         make("local_time", "Read the local date and UTC offset.", &[]),
         make(
             "get_weather",
@@ -220,17 +225,7 @@ impl Call {
         let needs_pager = result.len() > TOOL_RESULT_INLINE_BYTES
             && !(self.namespace == "desktop" && self.name == "read_tool_result");
         let output = if needs_pager {
-            let end = utf8_prefix_len(result, TOOL_RESULT_PREVIEW_BYTES);
-            std::borrow::Cow::Owned(
-                json!({
-                    "truncated": true,
-                    "call_id": self.call_id,
-                    "preview": &result[..end],
-                    "total_bytes": result.len(),
-                    "next_offset": end.to_string()
-                })
-                .to_string(),
-            )
+            std::borrow::Cow::Owned(result_preview(&self.call_id, result))
         } else {
             std::borrow::Cow::Borrowed(result)
         };
@@ -264,6 +259,15 @@ fn utf8_prefix_len(text: &str, limit: usize) -> usize {
     end
 }
 
+fn result_preview(call_id: &str, result: &str) -> String {
+    let end = utf8_prefix_len(result, TOOL_RESULT_PREVIEW_BYTES);
+    json!({
+        "truncated": true, "call_id": call_id, "preview": &result[..end],
+        "total_bytes": result.len(), "next_offset": end.to_string()
+    })
+    .to_string()
+}
+
 pub struct Agent<'a> {
     store: &'a mut Store,
     wire: &'a mut Wire,
@@ -275,6 +279,7 @@ pub struct Agent<'a> {
     thread: String,
     temporary: Option<std::time::Instant>,
     private_calls: Vec<Observation>,
+    older_messages: Vec<Value>,
 }
 impl<'a> Agent<'a> {
     pub fn new(
@@ -321,6 +326,7 @@ impl<'a> Agent<'a> {
             thread,
             temporary: None,
             private_calls: Vec::new(),
+            older_messages: Vec::new(),
         }
     }
     pub fn temporary(mut self, until: std::time::Instant) -> Self {
@@ -358,13 +364,15 @@ impl<'a> Agent<'a> {
         }).collect()
     }
     fn prior_observation(&self, call_id: &str) -> Option<&Observation> {
-        let log = if self.temporary.is_some() {
-            &self.private_calls
-        } else {
-            &self.store.desktop.observations
-        };
+        let private = self.private_calls.iter().rev().find(|o| o.call == call_id);
+        if private.is_some() || self.temporary.is_some() {
+            return private;
+        }
         // Store 由目前回答獨佔，這次回答的紀錄只會依序附加在尾端。
-        log.iter()
+        self.store
+            .desktop
+            .observations
+            .iter()
             .rev()
             .take_while(|o| o.run == self.run)
             .find(|o| o.call == call_id)
@@ -486,6 +494,45 @@ impl<'a> Agent<'a> {
         }))
     }
 
+    fn conversation_page(&self, query: &str, cursor: &str) -> Result<Value> {
+        let (skip, offset): (usize, usize) = match cursor.split_once(':') {
+            Some((index, offset)) => (index.parse()?, offset.parse()?),
+            None => (cursor.parse()?, 0),
+        };
+        let saved = if self.temporary.is_none() {
+            self.store.desktop.active()?.messages.as_slice()
+        } else {
+            &[]
+        };
+        let rows = saved
+            .iter()
+            .map(|row| (row.role.as_str(), row.content.as_str()))
+            .chain(
+                self.older_messages
+                    .iter()
+                    .filter_map(|row| Some((row["role"].as_str()?, row["content"].as_str()?))),
+            );
+        let total = saved.len() + self.older_messages.len();
+        for (index, (role, text)) in rows.rev().enumerate().skip(skip) {
+            if !text.contains(query) {
+                continue;
+            }
+            let start = if index == skip { offset } else { 0 };
+            ensure!(
+                text.is_char_boundary(start),
+                "請使用工具提供的 UTF-8 位元組位置"
+            );
+            let end = utf8_prefix_len(text, start.saturating_add(TOOL_RESULT_PREVIEW_BYTES));
+            let next = if end < text.len() {
+                Some(format!("{index}:{end}"))
+            } else {
+                (index + 1 < total).then(|| (index + 1).to_string())
+            };
+            return Ok(json!({"role":role,"content":&text[start..end],"next_cursor":next}));
+        }
+        Ok(json!({"role":null,"content":null,"next_cursor":null}))
+    }
+
     fn reveal_result_pager(&mut self, (output, needs_pager): (Value, bool)) -> Value {
         if needs_pager {
             self.revealed.insert("read_tool_result".into());
@@ -511,6 +558,66 @@ impl<'a> Agent<'a> {
                 item["output"] = Value::String(original.result.clone());
             }
         }
+    }
+
+    fn trim_context(&mut self, history: &mut Vec<Value>, initial: usize, final_only: bool) -> bool {
+        let older = |item: &Value| {
+            matches!(item["role"].as_str(), Some("user" | "assistant"))
+                && (item["type"].is_null() || item["type"] == "message")
+                && item["content"].is_string()
+        };
+        let cutoff = history[..initial]
+            .iter()
+            .rposition(|item| item["role"] == "user")
+            .map(|current| {
+                if let Some(previous) = current.checked_sub(2)
+                    && let [question, answer] = &history[previous..current]
+                    && question["role"] == "user"
+                    && answer["role"] == "assistant"
+                    && let (Some(q), Some(a)) =
+                        (question["content"].as_str(), answer["content"].as_str())
+                    && q.len().saturating_add(a.len()) <= TOOL_RESULT_PREVIEW_BYTES
+                    && history[..previous].iter().any(older)
+                {
+                    previous
+                } else {
+                    current
+                }
+            });
+        let mut reduced = false;
+        if let Some(cutoff) = cutoff
+            && history[..cutoff].iter().any(older)
+        {
+            let mut fixed = Vec::new();
+            for item in history.drain(..cutoff) {
+                if !older(&item) {
+                    fixed.push(item);
+                } else if self.temporary.is_some() {
+                    self.older_messages.push(item);
+                }
+            }
+            history.splice(..0, fixed);
+            self.revealed.insert("read_conversation".into());
+            reduced = true;
+        }
+        if final_only {
+            for item in history
+                .iter_mut()
+                .filter(|item| item["type"] == "function_call_output")
+            {
+                if let (Some(call_id), Some(output)) =
+                    (item["call_id"].as_str(), item["output"].as_str())
+                    && let Some(original) = self.prior_observation(call_id)
+                    && original.name != "read_tool_result"
+                    && output.len() > TOOL_RESULT_INLINE_BYTES
+                    && output == original.result
+                {
+                    item["output"] = Value::String(result_preview(call_id, output));
+                    reduced = true;
+                }
+            }
+        }
+        reduced
     }
 
     fn tool_available(&mut self, call: &Call) -> bool {
@@ -594,6 +701,9 @@ impl<'a> Agent<'a> {
                     self.revealed.insert("read_tool_result".into());
                     Some(self.tool_history(&args["tool"], &args["cursor"]))
                 }
+                Some(("desktop", "read_conversation")) => {
+                    Some(self.conversation_page(&args["query"], &args["cursor"]))
+                }
                 Some(("desktop", "local_time")) => Some(Ok(json!(
                     Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
                 ))),
@@ -633,19 +743,21 @@ impl<'a> Agent<'a> {
                 let output = call.output(&observation.result);
                 (observation, output)
             };
-            if self.temporary.is_some() {
-                let answer = match read_result {
-                    Some(answer) => answer,
-                    None => self
-                        .store
-                        .update(|d| Ok(change_desktop(&call.name, args, d)))?,
-                };
+            if let Some(answer) = read_result {
+                let (observation, output) = record(answer);
+                if self.temporary.is_some() || call.name == "read_conversation" {
+                    // 較早的文字已在對話紀錄中，這次的頁面只需要留在當前回答。
+                    self.private_calls.push(observation);
+                } else {
+                    self.store.append_observations([observation])?;
+                }
+                output
+            } else if self.temporary.is_some() {
+                let answer = self
+                    .store
+                    .update(|d| Ok(change_desktop(&call.name, args, d)))?;
                 let (observation, output) = record(answer);
                 self.private_calls.push(observation);
-                output
-            } else if let Some(answer) = read_result {
-                let (observation, output) = record(answer);
-                self.store.append_observations([observation])?;
                 output
             } else {
                 self.store.update(|d| {
@@ -672,17 +784,19 @@ impl<'a> Agent<'a> {
         {
             self.reveal(query, if i == 0 { 8 } else { 2 });
         }
+        let initial_history = history.len();
         let mut hardware = crate::hardware::Pages::default();
         let mut tool_rounds = 0;
         let mut repairs = 0;
         let mut repair = None;
         let mut retried_length = false;
+        let mut compacted = false;
         let mut cached_tool_count = None;
         let mut cached_schemas = Vec::new();
         loop {
             let final_only = tool_rounds == MAX_TOOL_ROUNDS;
             let mut directive = if final_only {
-                if self.revealed.contains("read_tool_result") {
+                if !compacted && self.revealed.contains("read_tool_result") {
                     // 最後一輪無法再呼叫續讀工具，先補回曾經簡化的結果。
                     self.restore_tool_outputs(&mut history);
                 }
@@ -690,6 +804,11 @@ impl<'a> Agent<'a> {
             } else {
                 None
             };
+            if compacted {
+                directive.get_or_insert_with(String::new).push_str(
+                    " The model context was shortened. Earlier messages may be available via read_conversation. Continue with the existing tool results and clearly state any missing evidence.",
+                );
+            }
             if let Some(reason) = repair.take() {
                 if let Some(text) = &mut directive {
                     text.push(' ');
@@ -737,6 +856,17 @@ impl<'a> Agent<'a> {
                 history.pop();
             }
             let round = match outcome {
+                Err(error) if error.is::<ContextExceeded>() && !compacted => {
+                    self.discard_provisional_reply()?;
+                    if repairs == MAX_PROTOCOL_REPAIRS
+                        || !self.trim_context(&mut history, initial_history, final_only)
+                    {
+                        return Err(error);
+                    }
+                    compacted = true;
+                    repairs += 1;
+                    continue;
+                }
                 Err(error) if error.is::<OutputTruncated>() => {
                     self.discard_provisional_reply()?;
                     if retried_length || repairs == MAX_PROTOCOL_REPAIRS {
@@ -824,6 +954,172 @@ mod tests {
     fn language_call(id: &str, arguments: &str) -> Value {
         json!({"type":"function_call", "namespace":"desktop", "name":"set_language",
                "call_id":id, "arguments":arguments})
+    }
+
+    #[test]
+    fn confirmed_context_limit_keeps_tool_pairs_and_pages_older_messages() -> Result<()> {
+        use crate::store::Message;
+
+        let long = format!("早期標記 {}", "臺灣🌊".repeat(14_000));
+        for temporary in [false, true] {
+            let dir = tempfile::tempdir()?;
+            let mut store = Store::open(dir.path())?;
+            if !temporary {
+                let current = store.desktop.current.clone();
+                store.append_exchange(
+                    &current,
+                    Message {
+                        role: "user".into(),
+                        content: "早期問題".into(),
+                    },
+                    long.clone(),
+                )?;
+            }
+            let (socket, _peer) = UnixStream::pair()?;
+            let mut wire = Wire::new(socket)?;
+            let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[]);
+            if temporary {
+                agent = agent.temporary(Instant::now() + Duration::from_secs(15));
+            }
+            let initial = [
+                json!({"role":"system","content":"Keep current safety instructions"}),
+                json!({"role":"user","content":"早期問題"}),
+                json!({"role":"assistant","content":long}),
+                json!({"role":"user","content":"較近問題"}),
+                json!({"role":"assistant","content":"較近答案"}),
+                json!({"role":"user","content":"目前問題"}),
+            ];
+            let mut rounds = 0;
+            struct ContextFixture<F>(F);
+            impl<F> Model for ContextFixture<F>
+            where
+                F: FnMut(&[Value], &[Value]) -> Result<Round> + Send,
+            {
+                fn round(
+                    &mut self,
+                    history: &[Value],
+                    tools: &[Value],
+                    _: &str,
+                    _: &mut dyn FnMut(&str) -> Result<()>,
+                ) -> Result<Round> {
+                    (self.0)(history, tools)
+                }
+            }
+            let mut model = ContextFixture(|history: &[Value], tools: &[Value]| {
+                rounds += 1;
+                let calls = match rounds {
+                    1 => vec![
+                        json!({"type":"function_call","namespace":"desktop","name":"local_time","arguments":"{}","call_id":"clock"}),
+                    ],
+                    2 => {
+                        assert!(serde_json::to_vec(history)?.len() > 100_000);
+                        return Err(crate::responses::context_exceeded());
+                    }
+                    3 => {
+                        assert!(serde_json::to_vec(history)?.len() < 1600);
+                        assert_eq!(history[0]["role"], "system");
+                        assert_eq!(history[1]["content"], "較近問題");
+                        assert_eq!(history[3]["content"], "目前問題");
+                        assert_eq!(
+                            history
+                                .iter()
+                                .filter(|item| item["call_id"] == "clock")
+                                .count(),
+                            2
+                        );
+                        assert!(tools.iter().any(|group| {
+                            group["tools"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .any(|tool| tool["name"] == "read_conversation")
+                        }));
+                        vec![
+                            json!({"type":"function_call","namespace":"desktop","name":"read_conversation","arguments":r#"{"query":"早期標記","cursor":"0"}"#,"call_id":"earlier"}),
+                        ]
+                    }
+                    4 => {
+                        let output = history
+                            .iter()
+                            .find(|item| {
+                                item["type"] == "function_call_output"
+                                    && item["call_id"] == "earlier"
+                            })
+                            .unwrap()["output"]
+                            .as_str()
+                            .unwrap();
+                        let page: Value = serde_json::from_str(output)?;
+                        assert_eq!(page["role"], "assistant");
+                        assert!(page["content"].as_str().unwrap().starts_with("早期標記"));
+                        assert!(
+                            page["content"].as_str().unwrap().len() <= TOOL_RESULT_PREVIEW_BYTES
+                        );
+                        assert!(page["next_cursor"].as_str().unwrap().contains(':'));
+                        return Ok(Round {
+                            text: "已找到舊資料".into(),
+                            items: vec![],
+                        });
+                    }
+                    _ => panic!("多出未預期的回合"),
+                };
+                Ok(Round {
+                    text: String::new(),
+                    items: calls,
+                })
+            });
+            assert_eq!(agent.answer(&mut model, initial.into())?, "已找到舊資料");
+            let page = agent.conversation_page("早期標記", "0")?;
+            let next = page["next_cursor"].as_str().unwrap();
+            let following = agent.conversation_page("早期標記", next)?;
+            let first_part = page["content"].as_str().unwrap();
+            assert!(long[first_part.len()..].starts_with(following["content"].as_str().unwrap()));
+            assert!(agent.conversation_page("早期標記", "0:1").is_err());
+            let records = if temporary {
+                &agent.private_calls
+            } else {
+                &agent.store.desktop.observations
+            };
+            assert_eq!(
+                records
+                    .iter()
+                    .filter(|record| record.call == "clock")
+                    .count(),
+                1
+            );
+            if !temporary {
+                assert_eq!(agent.store.desktop.active()?.messages[1].content, long);
+                assert!(!records.iter().any(|record| record.call == "earlier"));
+                assert!(agent.prior_observation("earlier").is_some());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn final_context_retry_uses_preview_and_retains_original_tool_result() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let (socket, _peer) = UnixStream::pair()?;
+        let mut wire = Wire::new(socket)?;
+        let payload = json!({"device":"🌊".repeat(20_000)});
+        let expected = payload.to_string();
+        let mut agent = Agent::new(&mut store, &mut wire, &payload, &[]);
+        let call = Call {
+            call_id: "current".into(),
+            name: "system_info".into(),
+            namespace: "desktop".into(),
+            arguments: BTreeMap::new(),
+        };
+        let result = agent.execute(&call, &mut crate::hardware::Pages::default())?;
+        let mut history = vec![json!({"role":"user","content":"查系統"}), result];
+        agent.restore_tool_outputs(&mut history);
+        assert_eq!(history[1]["output"], expected);
+        assert!(agent.trim_context(&mut history, 1, true));
+        let preview: Value = serde_json::from_str(history[1]["output"].as_str().unwrap())?;
+        assert_eq!(preview["total_bytes"], expected.len());
+        assert_eq!(agent.prior_observation("current").unwrap().result, expected);
+        assert!(!agent.trim_context(&mut history, 1, true));
+        Ok(())
     }
 
     #[test]

@@ -439,6 +439,8 @@ Linux 終端機內建 `lsblk`、`findmnt`、`lscpu` 與 `jq`。Agent 可搜尋�
 
 要診斷儲存裝置是否讓應用程式等太久，可問 Agent「mmcblk0 的磁碟延遲與佇列深度」，或執行 `agenticos-monitor disk-latency mmcblk0 --json`。也可使用核心的主次編號，例如 `179:0`。工具取樣一秒，列出每秒讀寫量、請求次數、平均讀寫等待時間、平均佇列深度、忙碌百分比和取樣結束時的在途請求數。區間內沒有完成讀取或寫入時，對應的平均等待時間為 `null`。舊核心只提供四欄分割區統計時，仍可查吞吐量與請求次數。
 
+`kernel_memory`、`swap_devices` 和 `process_limits` 直接讀取對應的 procfs 檔案，保留核心輸出的欄位與單位。
+
 要知道某個目錄還能存多少資料或建立多少檔案，可問 Agent「這個路徑的可用空間和 inode」，或執行 `agenticos-monitor filesystem-capacity /var/lib/agenticos-dev --json`。輸出會分列位元組與 inode 的總量、已用、全部剩餘，以及一般使用者可用量，並列出是否唯讀。核心未提供計量時，該項顯示為 `null`。
 
 可問 Agent「哪個程序正在監聽本機 443 埠？」或「列出本機所有監聽埠」。工具會列出 TCP 監聽埠、未連線的 UDP 通訊端及本機位址，並依目前帳號權限顯示程序名稱與 PID。需要通訊端總數時仍可查詢 `ss -s`。
@@ -455,7 +457,9 @@ Agent 根據目前與近期提問選出相關工具。需要其他能力時，�
 
 Agent 先依提問排序，再確認候選 CLI 在這台裝置是否可用。同一次回答內，共用執行檔的工具會重用探測結果。以 P10 的本機測試模型量測，一般問候的工具準備時間從 0.76 降至 0.34 毫秒，明確要求列出完整備援目錄時從 0.99 降至 0.91 毫秒。
 
-Harness 在派送前會驗證整批呼叫的格式。參數 JSON 不完整、欄位型別不符，或不同操作共用呼叫 ID 時，整批退回模型修正，每次回答最多重試兩次。供應商明確回報長度上限時，Harness 會清除未完成的畫面文字，並在同一重試預算內要求一次更短的回覆。重送已完成的 ID 與相同參數時，會沿用先前的呼叫與結果配對。每批最多八個呼叫，每次回答最多執行六批，達上限後仍會送出一次只整理現有結果的回合。工具 JSON 清單由同一回答內的各回合重用，新增可見工具時才重新產生。
+Harness 在派送前會驗證整批呼叫的格式。參數 JSON 不完整、欄位型別不符，或不同操作共用呼叫 ID 時，整批退回模型修正，每次回答最多重試兩次。供應商明確回報輸出長度上限時，Harness 會清除未完成的畫面文字，並在同一重試預算內要求一次更短的回覆。重送已完成的 ID 與相同參數時，會沿用先前的呼叫與結果配對。每批最多八個呼叫，每次回答最多執行六批，達上限後仍會送出一次只整理現有結果的回合。工具 JSON 清單由同一回答內的各回合重用，新增可見工具時才重新產生。
+
+若供應商明確回報輸入超過上下文上限，Harness 最多以較短的上下文重試一次，並保留目前的問題、系統指示和已完成的工具配對。已儲存的對話文字可用 `read_conversation` 在當前對話搜尋及分頁讀取。臨時對話在該次回答內可讀取被移出上下文的臨時訊息。頁面只留在當前回答的記憶體。[OpenAI 錯誤代碼](https://developers.openai.com/api/docs/guides/agents-api/errors)
 
 同一批中連續的唯讀效能取樣會兩項並行，例如程序 CPU 用量和記憶體回收。結果依原呼叫順序回傳，其中一項失敗仍會回傳另一項的結果。桌面操作、核心通訊與工具搜尋依序執行。一般對話把每組取樣結果寫入同一筆桌面資料交易，臨時對話將紀錄留在記憶體。
 
@@ -478,6 +482,8 @@ Harness 在派送前會驗證整批呼叫的格式。參數 JSON 不完整、欄
 磁碟還有容量卻無法建立檔案時，可問 Agent「檢查可用索引節點」。工具 `filesystem_inodes` 對應 Linux 終端機的 `df -Pi`，它會列出各掛載點的 inode 總數、已用和可用數量。
 
 要確認 Wi-Fi 或有線網路使用哪個閘道，可問 Agent「IPv4 的預設閘道是什麼？」。`ip_route` 可從所有路由表篩出預設閘道，也可列出其他目的地。`ip_rule` 可查路由規則的優先順序，`ip_neigh` 可查核心已記錄的 IPv4 ARP 或 IPv6 鄰居。三項工具均可選 IPv4 或 IPv6。
+
+要查飛航模式或實體開關對 Wi-Fi 與藍牙的影響，可問 Agent「查無線電硬體封鎖」，或執行 `agenticos-monitor rfkill --json`。結果分列硬體和軟體封鎖。核心沒有提供的欄位顯示為 `null`，清單為空表示目前核心沒有登錄任何 rfkill 裝置。[Linux rfkill sysfs ABI](https://docs.kernel.org/admin-guide/abi-stable.html#file-sysfs-class-rfkill)
 
 要在多張網卡之間確認指定 IP 的實際出口，可問 Agent「到 192.0.2.10 會走哪張網卡」，或在終端機執行 `ip -4 route get 192.0.2.10`。查詢只向核心取得路由決策，列出選用的介面、來源位址及閘道，過程不會向該位址送出封包。
 
@@ -575,7 +581,7 @@ ARM64 與 x64 各提供一個標準 UEFI 安裝 ISO。安裝精靈會詢問是�
 
 安裝精靈只在 AI 供應商選擇頁顯示「稍後設定」。進入供應商後可按「上一步」返回。OpenAI、Claude 或自訂 HTTPS Responses API 都會先驗證金鑰再選預設模型。自訂服務未提供模型清單時可手動輸入模型識別碼。桌面的「系統設定 → 連線 → AI 供應商」可再次變更，右上角的人像圖示顯示本機管理員帳號。
 
-若安裝時略過 AI 設定，從目標磁碟首次開機會顯示「本地 AI」。確認後才下載 llama.cpp 和約 429 MB 的 Qwen3-0.6B 模型。畫面顯示套件與模型的進度、模型驗證及服務設定。偵測到 NVIDIA 顯示卡時，安裝官方 Alpine 的 NVIDIA 韌體及 Mesa NVK。服務會驗證可用的 Vulkan 裝置並選用 NVIDIA GPU，無法使用時走 CPU。模型經 SHA-256 驗證才啟用，推論服務只監聽本機並要求產生的驗證金鑰，閒置三分鐘後會卸載模型。安裝中斷時可在 AI 供應商設定重試。[Mesa NVK](https://docs.mesa3d.org/drivers/nvk.html) · [llama.cpp Responses API](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md) · [模型來源](https://huggingface.co/ggml-org/Qwen3-0.6B-GGUF)
+若安裝時略過 AI 設定，從目標磁碟首次開機會顯示「本地 AI」。首次網路設定視窗若有開啟，本地 AI 會在關閉網路設定後顯示。確認後才下載 llama.cpp 和約 429 MB 的 Qwen3-0.6B 模型。畫面顯示套件與模型的進度、模型驗證及服務設定。偵測到 NVIDIA 顯示卡時，安裝官方 Alpine 的 NVIDIA 韌體及 Mesa NVK。服務會驗證可用的 Vulkan 裝置並選用 NVIDIA GPU，無法使用時走 CPU。模型經 SHA-256 驗證才啟用，推論服務只監聽本機並要求產生的驗證金鑰，閒置三分鐘後會卸載模型。安裝中斷時可在 AI 供應商設定重試。[Mesa NVK](https://docs.mesa3d.org/drivers/nvk.html) · [llama.cpp Responses API](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md) · [模型來源](https://huggingface.co/ggml-org/Qwen3-0.6B-GGUF)
 
 桌面從發行站台取得簽章版本索引，比對目前架構、板型、核心與已安裝的套件。有更新時會顯示系統更新視窗，列出元件與下載量。選「稍後」可延後，確認後才開始下載並驗證簽章。視窗分別顯示下載與安裝進度，完成後由使用者決定重開機時間。[正式版本索引](https://backup.mars-cloud.com/apps/agenticos/versions.json) · [下載安裝 ISO](https://github.com/VaderChen/AgenticOS/releases/latest)
 

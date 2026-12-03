@@ -25,10 +25,81 @@ pub(crate) fn truncated_output() -> anyhow::Error {
     fault("interrupted").context(OutputTruncated)
 }
 
+#[derive(Debug)]
+pub(crate) struct ContextExceeded;
+
+impl std::fmt::Display for ContextExceeded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("請求超出模型的上下文上限")
+    }
+}
+
+pub(crate) fn context_exceeded() -> anyhow::Error {
+    fault("context_full").context(ContextExceeded)
+}
+
+fn is_context_limit(error: &Value) -> bool {
+    error["code"] == "context_length_exceeded" || error["type"] == "exceed_context_size_error"
+}
+
+pub(crate) fn bad_model_request(response: Response) -> anyhow::Error {
+    // 只依結構化欄位辨識超限。其他 400 可能是模型名稱或工具格式錯誤。
+    let value: Value = serde_json::from_reader(response.take(64 * 1024)).unwrap_or_default();
+    if is_context_limit(&value["error"]) {
+        context_exceeded()
+    } else {
+        fault("api_error").context("HTTP 400")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_structured_input_limit_errors_trigger_context_recovery() -> Result<()> {
+        let endpoint =
+            tiny_http::Server::http("127.0.0.1:0").map_err(|e| anyhow::anyhow!("{e}"))?;
+        let base = format!("http://{}/v1", endpoint.server_addr());
+        let worker = std::thread::spawn(move || {
+            for outcome in [
+                json!({"error":{"code":"context_length_exceeded"}}),
+                json!({"error":{"type":"exceed_context_size_error","n_ctx":8192,"n_prompt_tokens":9000}}),
+                json!({"error":{"code":"model_not_found","message":"context_length_exceeded"}}),
+            ] {
+                let request = endpoint
+                    .recv_timeout(std::time::Duration::from_secs(3))
+                    .unwrap()
+                    .unwrap();
+                request
+                    .respond(
+                        tiny_http::Response::from_string(outcome.to_string()).with_status_code(400),
+                    )
+                    .unwrap();
+            }
+        });
+        let client = Http::new(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+            false,
+        )))?;
+        let mut model = Responses::new(client, &base, "test".into(), "fixture".into());
+        for expected in [true, true, false] {
+            let error = model
+                .round(&[], &[], "zh-TW", &mut |_| Ok(()))
+                .err()
+                .unwrap();
+            assert_eq!(error.is::<ContextExceeded>(), expected);
+        }
+        worker.join().unwrap();
+        let event = "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"context_length_exceeded\"}}}\n\n";
+        assert!(
+            read_stream(event.as_bytes(), &mut |_| Ok(()))
+                .err()
+                .unwrap()
+                .is::<ContextExceeded>()
+        );
+        Ok(())
+    }
 
     #[test]
     fn local_responses_round_trips_flat_tools_and_repair_instructions() -> Result<()> {
@@ -254,6 +325,9 @@ impl Model for Responses {
                 .header("Accept", "text/event-stream")
                 .json(&body)
         })?;
+        if res.status().as_u16() == 400 {
+            return Err(bad_model_request(res));
+        }
         check_status(&res)?;
         let mut round = read_stream(res, delta)?;
         if self.local {
@@ -345,6 +419,13 @@ pub fn read_stream(body: impl Read, delta: &mut dyn FnMut(&str) -> Result<()>) -
                 return Err(truncated_output());
             }
             Some("error" | "response.failed" | "response.incomplete" | "response.completed") => {
+                if is_context_limit(&e)
+                    || is_context_limit(&e["error"])
+                    || is_context_limit(&e["response"]["error"])
+                    || e["response"]["incomplete_details"]["reason"] == "context_length_exceeded"
+                {
+                    return Err(context_exceeded());
+                }
                 let code = e["response"]["error"]["code"]
                     .as_str()
                     .or(e["error"]["code"].as_str())

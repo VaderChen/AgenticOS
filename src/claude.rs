@@ -3,7 +3,7 @@ use crate::{
     auth::json_body,
     fault,
     http::Http,
-    responses::{Model, Round, instructions, truncated_output},
+    responses::{Model, Round, bad_model_request, instructions, truncated_output},
 };
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
@@ -115,6 +115,7 @@ impl Model for Claude {
         })?;
         match r.status().as_u16() {
             200 => {}
+            400 => return Err(bad_model_request(r)),
             401 | 403 => return Err(fault("auth_error")),
             429 => return Err(fault("limit")),
             _ => return Err(fault("api_error")),

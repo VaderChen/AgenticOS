@@ -82,6 +82,7 @@ fn aliases(name: &str) -> &'static str {
         "network_counters" => {
             "網卡計數 網路計數 網卡錯誤 收發封包 封包丟棄 丟包 累計流量 rx tx drops packets"
         }
+        "wireless_blocks" => "無線電封鎖 飛航模式 硬體封鎖 軟體封鎖 無線關閉 藍牙封鎖 rfkill airplane mode wireless soft blocked hard blocked",
         "ip_route" => "預設閘道 預設路由 路由表 路由列表 網路閘道 gateway routes",
         "ip_route_get" => "目的位址路由 目的地路由 出口介面 走哪張網卡 指定IP路由 來源位址 route get route lookup outgoing interface",
         "ip_rule" => "策略路由 規則優先序 路由規則 政策路由 routing policy rules",
@@ -192,6 +193,7 @@ fn aliases(name: &str) -> &'static str {
         "uptime" => "開機時間 運作時間",
         "local_time" => "date time 日期 時間 時鐘",
         "list_tool_results" => "工具紀錄 歷史工具結果 前次工具結果 先前查詢紀錄 工具執行紀錄 previous tool results history",
+        "read_conversation" => "先前對話 舊訊息 歷史對話 較早訊息 找回之前說過的內容 earlier messages previous conversation history",
         "design_app" | "build_native_app" => "設計 開發 編譯 應用程式 build app",
         "install_app" => "安裝",
         "uninstall_app" => "卸載 移除",

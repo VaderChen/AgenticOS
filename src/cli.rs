@@ -15,6 +15,26 @@ use std::{
 
 const BUILTINS: &[(&str, &str, &[&str])] = &[
     (
+        "kernel_memory",
+        "Read the system-wide Linux /proc/meminfo breakdown, including reclaimable and unreclaimable slab, page tables, kernel stacks, dirty and writeback pages, and committed virtual memory when available. Retains the kernel's field names and units. Categories can overlap. Values reflect the current procfs view.",
+        &[],
+    ),
+    (
+        "swap_devices",
+        "List active Linux swap devices and files with their size, used space in KiB and priority. A header alone means no active swap.",
+        &[],
+    ),
+    (
+        "process_limits",
+        "Read a Linux process's current soft and hard resource limits from procfs, including open files, processes, stack and address space. Supply a positive decimal PID. Units and unlimited values are reported by the kernel.",
+        &["pid"],
+    ),
+    (
+        "wireless_blocks",
+        "Read the Linux rfkill list for Wi-Fi, Bluetooth and other radios in this host. Reports separate software and physical/firmware block states. Null means unavailable; an empty list means the kernel has registered no radios.",
+        &[],
+    ),
+    (
         "system_file_handles",
         "Read the Linux kernel's system-wide open file table counts from fs.file-nr. Returns allocated, unused (allocated but idle), in_use and maximum (fs.file-max), in handles. Multiple process descriptors may share one handle.",
         &[],
@@ -118,11 +138,6 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &[],
     ),
     (
-        "kernel_memory",
-        "Read the system-wide Linux /proc/meminfo breakdown, including reclaimable and unreclaimable slab, page tables, kernel stacks, dirty and writeback pages, and committed virtual memory when available. Retains the kernel's field names and units. Categories can overlap. Values reflect the current procfs view.",
-        &[],
-    ),
-    (
         "memory_reclaim",
         "Sample system-wide Linux page reclaim for one second in the visible /proc/vmstat. Reports pages scanned and reclaimed per second separately for background kswapd and direct reclaim, plus allocation stalls in events per second. Deltas use actual elapsed time. A null metric means missing or incomparable counters. These are host counters even in a container with a standard procfs.",
         &[],
@@ -130,11 +145,6 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
     (
         "memory_cgroup",
         "Read Linux cgroup v1/v2 memory usage, configured limits (bytes), swap accounting and OOM counters for the group running Agent tools. On v2 visible_v2_limit reports the lowest memory.max up to the visible mount root. Hidden ancestors may impose lower limits. On v1 memory.stat includes available hierarchy limits, memsw is memory plus swap, and failcnt counts limit hits.",
-        &[],
-    ),
-    (
-        "swap_devices",
-        "List active Linux swap devices and files with their size, used space in KiB and priority. A header alone means no active swap.",
         &[],
     ),
     (
@@ -220,11 +230,6 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
     (
         "task_scheduling",
         "Read the CPU affinity, last CPU, scheduler policy, nice and real-time priority of one Linux thread. Supply a positive decimal PID for the leader or a TID for a specific thread. The allowed CPU list or hex mask describes its current affinity, not a CPU time quota.",
-        &["pid"],
-    ),
-    (
-        "process_limits",
-        "Read a Linux process's current soft and hard resource limits from procfs, including open files, processes, stack and address space. Supply a positive decimal PID. Units and unlimited values are reported by the kernel.",
         &["pid"],
     ),
     (
@@ -421,6 +426,10 @@ fn platform_program(name: &str) -> Option<&str> {
         | "process_deleted_files"
         | "system_pressure"
         | "system_file_handles"
+        | "wireless_blocks"
+        | "kernel_memory"
+        | "swap_devices"
+        | "process_limits"
         | "sysctl"
         | "nstat"
         | "lslocks"
@@ -438,7 +447,6 @@ fn platform_program(name: &str) -> Option<&str> {
         "host_memory" => linux.then_some("free"),
         "mount_for_path" => linux.then_some("findmnt"),
         "host_file_stat" => linux.then_some("stat"),
-        "kernel_memory" | "swap_devices" | "process_limits" => linux.then_some("cat"),
         "ip_link" | "ip_route" | "ip_route_get" | "ip_rule" | "ip_neigh" => linux.then_some("ip"),
         "listening_ports" => linux.then_some("ss"),
         "list_block_devices" => Some("lsblk"),
@@ -490,6 +498,7 @@ fn program(name: &str) -> Option<&str> {
         "process_namespaces" => Path::new("/proc/self/ns").is_dir(),
         "process_limits" => Path::new("/proc/self/limits").is_file(),
         "system_file_handles" => Path::new("/proc/sys/fs/file-nr").is_file(),
+        "wireless_blocks" => Path::new("/sys/class/rfkill").is_dir(),
         "sysctl" => Path::new("/proc/sys").is_dir(),
         "process_open_files" | "process_deleted_files" => Path::new("/proc/self/fd").is_dir(),
         "system_pressure" => {
@@ -731,6 +740,21 @@ fn positive_pid(value: &str) -> Result<&str> {
         "PID 必須是正整數"
     );
     Ok(value)
+}
+
+#[cfg(target_os = "linux")]
+fn proc_text(path: &Path) -> Result<Value> {
+    const PROC_OUTPUT_LIMIT: usize = 32780;
+    let mut output = String::new();
+    std::fs::File::open(path)
+        .with_context(|| format!("無法讀取 {}", path.display()))?
+        .take(PROC_OUTPUT_LIMIT as u64 + 1)
+        .read_to_string(&mut output)?;
+    ensure!(
+        output.len() <= PROC_OUTPUT_LIMIT,
+        "核心輸出超過可回傳的大小"
+    );
+    Ok(json!({"stdout":output,"exit_code":0}))
 }
 
 fn cut_fields(fields: &str) -> Option<Vec<(usize, usize)>> {
@@ -1067,6 +1091,20 @@ pub(super) fn run(
             return Ok(json!({"stdout":serde_json::to_string(&handles)?,"exit_code":0}));
         }
         #[cfg(target_os = "linux")]
+        "wireless_blocks" => {
+            let radios = crate::monitor::local::radio_blocks()?;
+            return Ok(json!({"stdout":serde_json::to_string(&radios)?,"exit_code":0}));
+        }
+        #[cfg(target_os = "linux")]
+        "kernel_memory" => return proc_text(Path::new("/proc/meminfo")),
+        #[cfg(target_os = "linux")]
+        "swap_devices" => return proc_text(Path::new("/proc/swaps")),
+        #[cfg(target_os = "linux")]
+        "process_limits" => {
+            let pid = positive_pid(&args["pid"])?;
+            return proc_text(Path::new(&format!("/proc/{pid}/limits")));
+        }
+        #[cfg(target_os = "linux")]
         "process_threads" => {
             let page = crate::monitor::threads::read_page(&args["pid"], &args["cursor"])?;
             return Ok(json!({"stdout":serde_json::to_string(&page)?,"exit_code":0}));
@@ -1142,12 +1180,6 @@ pub(super) fn run(
         }
         "host_memory" => {
             cmd.arg("-k");
-        }
-        "kernel_memory" => {
-            cmd.arg("/proc/meminfo");
-        }
-        "swap_devices" => {
-            cmd.arg("/proc/swaps");
         }
         "grep" => {
             cmd.args(["-F", "-e", &args["pattern"]]);
@@ -1306,10 +1338,6 @@ pub(super) fn run(
                 "--json",
             ]);
         }
-        "process_limits" => {
-            let pid = positive_pid(&args["pid"])?;
-            cmd.arg(format!("/proc/{pid}/limits"));
-        }
         "process_status" => {
             cmd.args(["process", positive_pid(&args["pid"])?]);
         }
@@ -1423,9 +1451,6 @@ pub(super) fn run(
     }
     if name == "resolve_host" && !status.success() {
         anyhow::bail!("系統名稱解析器查詢失敗（結束碼 {:?}）", status.code());
-    }
-    if name == "kernel_memory" && !status.success() {
-        anyhow::bail!("無法讀取 /proc/meminfo，請確認目前程序可讀取核心記憶體統計");
     }
     if name == "listening_ports" && !status.success() {
         anyhow::bail!(

@@ -626,6 +626,36 @@ fn main_result() -> Result<()> {
         return system_io::print_net_counters(json);
     }
     #[cfg(target_os = "linux")]
+    if op == "rfkill" {
+        let json = args.get(1).is_some_and(|s| s == "--json");
+        ensure!(
+            args.len() == 1 + usize::from(json),
+            "用法：agenticos-monitor rfkill [--json]"
+        );
+        let radios = monitor::local::radio_blocks()?;
+        if json {
+            println!("{}", serde_json::to_string(&radios)?);
+        } else {
+            println!("ID\tTYPE\tNAME\tSOFT_BLOCKED\tHARD_BLOCKED");
+            let flag = |blocked| match blocked {
+                Some(true) => "yes",
+                Some(false) => "no",
+                None => "unknown",
+            };
+            for radio in radios {
+                println!(
+                    "{}\t{}\t{}\t{}\t{}",
+                    radio.id,
+                    clean(radio.kind.as_deref().unwrap_or("unknown")),
+                    clean(radio.name.as_deref().unwrap_or("unknown")),
+                    flag(radio.soft_blocked),
+                    flag(radio.hard_blocked)
+                );
+            }
+        }
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
     if op == "file-handles" {
         let json = args.get(1).is_some_and(|s| s == "--json");
         ensure!(
@@ -778,6 +808,8 @@ fn main_result() -> Result<()> {
         }
         "read" | "watch" | "inventory" => {}
         "--help" | "-h" => {
+            #[cfg(target_os = "linux")]
+            println!("agenticos-monitor rfkill [--json]");
             #[cfg(target_os = "linux")]
             println!(
                 "agenticos-monitor file-handles [--json]\nagenticos-monitor mount-policy PATH [--json]\nagenticos-monitor filesystem-capacity PATH [--json]\nagenticos-monitor disk-latency DEVICE [--json]\nagenticos-monitor kvm [--json]\nagenticos-monitor memory-cgroup [--json]\nagenticos-monitor memory-reclaim [--json]\nagenticos-monitor top-io [--json]\nagenticos-monitor open-files PID [CURSOR] [--json]\nagenticos-monitor deleted-files PID [CURSOR] [--json]\nagenticos-monitor threads PID [CURSOR] [--json]\nagenticos-monitor namespaces PID [--json]\nagenticos-monitor scheduling PID或TID [--json]\nagenticos-monitor process-memory PID [--json]\nagenticos-monitor process-tree PID ancestors|descendants [CURSOR] [--json]"

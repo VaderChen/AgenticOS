@@ -32,6 +32,7 @@ plan_error	Allow ChatGPT plan usage in your account settings.	請在帳號設定
 api_error	Request failed. Your draft is kept for retry.	請求失敗，已保留草稿供重試。	リクエストに失敗しました。下書きは保存されています。	요청에 실패했습니다. 초안은 보관됩니다.
 limit	Usage limit reached. Open Manage usage for details.	已達用量上限，請查看「管理用量」。	利用上限に達しました。使用状況を確認してください。	사용 한도에 도달했습니다. 사용량을 확인하세요.
 interrupted	Response interrupted. You can retry the draft.	回覆中斷，可重試草稿。	応答が中断されました。下書きから再送できます。	응답이 중단되었습니다. 초안을 다시 보낼 수 있습니다.
+context_full	This request exceeds the model’s context limit. Shorten the message or ask for a smaller part.	這次請求超出模型的上下文上限。請縮短訊息，或分成幾個問題。	モデルのコンテキスト上限を超えました。メッセージを短くするか、質問を分けてください。	모델의 컨텍스트 한도를 초과했습니다. 메시지를 줄이거나 질문을 나눠 주세요.
 logout_warning	Signed out locally. Check access in ChatGPT settings.	已在本機登出，請至 ChatGPT 設定確認遠端授權。	端末からログアウトしました。アカウント設定を確認してください。	기기에서 로그아웃했습니다. 계정 설정을 확인하세요.
 busy	An operation is in progress.	目前有工作正在進行。	処理中です。	작업이 진행 중입니다.
 full	Message is full. Send or shorten it first.	輸入已滿，請先送出或縮短訊息。	入力上限に達しました。送信するか短くしてください。	메시지가 가득 찼습니다. 보내거나 길이를 줄이세요.
@@ -371,7 +372,7 @@ provider_local	Local	本地	ローカル	로컬
 provider_local_llm	Local AI	本地 AI	ローカル AI	로컬 AI
 local_ai_intro	Run Qwen3-0.6B on this device. No API key is required.	在這台裝置執行 Qwen3-0.6B，無須 API 金鑰。	この端末で Qwen3-0.6B を実行します。API キーは不要です。	이 기기에서 Qwen3-0.6B를 실행합니다. API 키가 필요 없습니다.
 local_ai_after_restart	Local AI setup is available after the first restart.	從目標磁碟第一次開機後即可設定本地 AI。	インストール先からの初回起動後にローカル AI を設定できます。	설치 디스크에서 처음 부팅한 뒤 로컬 AI를 설정할 수 있습니다.
-local_ai_install_hint	Setup downloads the 429 MB model and llama.cpp. Supported NVIDIA GPUs use Vulkan acceleration.	安裝時會下載 429 MB 的模型與 llama.cpp。支援的 NVIDIA 顯示卡會使用 Vulkan 加速。	セットアップ時に 429 MB のモデルと llama.cpp をダウンロードします。対応する NVIDIA GPU は Vulkan で動作します。	설치 시 429 MB 모델과 llama.cpp를 다운로드합니다. 지원되는 NVIDIA GPU는 Vulkan으로 가속합니다.
+local_ai_install_hint	Downloads llama.cpp and a 429 MB model. Vulkan uses supported NVIDIA GPUs.	安裝時會下載 429 MB 的模型與 llama.cpp。支援的 NVIDIA 顯示卡會使用 Vulkan 加速。	セットアップ時に 429 MB のモデルと llama.cpp をダウンロードします。対応する NVIDIA GPU は Vulkan で動作します。	설치 시 429 MB 모델과 llama.cpp를 다운로드합니다. 지원되는 NVIDIA GPU는 Vulkan으로 가속합니다.
 local_ai_prepare	Checking the local AI setup…	正在檢查本地 AI 安裝設定…	ローカル AI の設定を確認中…	로컬 AI 설치 설정을 확인하는 중…
 local_ai_packages	Downloading and installing llama.cpp…	正在下載並安裝 llama.cpp…	llama.cpp をダウンロードしてインストール中…	llama.cpp를 다운로드하고 설치하는 중…
 local_ai_nvidia	Downloading and installing llama.cpp and the NVIDIA Vulkan driver…	正在下載並安裝 llama.cpp 和 NVIDIA Vulkan 驅動程式…	llama.cpp と NVIDIA Vulkan ドライバーをダウンロードしてインストール中…	llama.cpp와 NVIDIA Vulkan 드라이버를 다운로드하고 설치하는 중…
