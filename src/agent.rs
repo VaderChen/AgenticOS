@@ -200,13 +200,26 @@ struct Call {
     arguments: BTreeMap<String, String>,
 }
 
+#[derive(PartialEq, Eq)]
+enum GuestState {
+    Matches,
+    Changed,
+    Unknown,
+}
+
 impl Call {
     fn signature(&self) -> Result<String> {
-        Ok(format!(
-            "{} {}",
-            self.namespace,
-            serde_json::to_string(&self.arguments)?
-        ))
+        let args = match (
+            self.namespace.as_str(),
+            self.name.as_str(),
+            self.arguments.get("goal"),
+        ) {
+            ("desktop", "create_plan", Some(goal)) if self.arguments.len() == 1 => {
+                json!({"goal":goal.trim()}).to_string()
+            }
+            _ => serde_json::to_string(&self.arguments)?,
+        };
+        Ok(format!("{} {args}", self.namespace))
     }
 
     fn observation(
@@ -791,27 +804,82 @@ impl<'a> Agent<'a> {
         Ok(output.map(|item| self.reveal_result_pager(item)))
     }
 
-    fn verify_guest_state(&mut self, name: &str, path: &str, content: &str) -> bool {
+    fn guest_state(&mut self, name: &str, path: &str, content: &str) -> GuestState {
         let query = match name {
             "write" => "cat",
             "mkdir" | "rm" => "stat",
-            _ => return false,
+            _ => return GuestState::Unknown,
         };
         if !self
             .tools
             .get(query)
             .is_some_and(|tool| tool.namespace == "system")
         {
-            return false;
+            return GuestState::Unknown;
         }
         match (name, self.wire.kernel_call(query, path, "")) {
-            ("write", Ok(actual)) => actual == content,
-            ("mkdir", Ok(actual)) => actual == format!("directory {path} bytes=0"),
-            ("rm", Err(error)) => error
-                .downcast_ref::<KernelRejected>()
-                .is_some_and(|reply| reply.0 == "not_found"),
-            _ => false,
+            ("write", Ok(actual)) if actual == content => GuestState::Matches,
+            ("write", Ok(_)) => GuestState::Changed,
+            ("mkdir", Ok(actual)) if actual == format!("directory {path} bytes=0") => {
+                GuestState::Matches
+            }
+            ("mkdir" | "rm", Ok(actual)) => {
+                let stat = actual
+                    .strip_prefix("file ")
+                    .or_else(|| actual.strip_prefix("directory "));
+                if stat
+                    .and_then(|text| text.strip_prefix(path))
+                    .and_then(|text| text.strip_prefix(" bytes="))
+                    .is_some_and(|bytes| bytes.parse::<u32>().is_ok())
+                {
+                    GuestState::Changed
+                } else {
+                    GuestState::Unknown
+                }
+            }
+            (name, Err(error)) => match (
+                name,
+                error.downcast_ref::<KernelRejected>().map(|r| r.0.as_str()),
+            ) {
+                ("rm", Some("not_found")) => GuestState::Matches,
+                ("mkdir", Some("not_found")) | ("write", Some("not_file")) => GuestState::Changed,
+                _ => GuestState::Unknown,
+            },
+            _ => GuestState::Unknown,
         }
+    }
+
+    fn reused_mutation(&mut self, call: &Call, signature: String, result: Value) -> (Value, bool) {
+        // 保留這次的回覆配對；持久紀錄仍指向真正執行的那一筆。
+        let record = call.observation(&self.thread, &self.run, signature, Ok(result));
+        let output = call.output(&record.result);
+        self.private_calls.push(record);
+        output
+    }
+
+    fn previous_plan(&self, signature: &str) -> Option<Value> {
+        let records = if self.temporary.is_some() {
+            &self.private_calls
+        } else {
+            &self.store.desktop.observations
+        };
+        records
+            .iter()
+            .rev()
+            .take_while(|old| old.run == self.run)
+            .find_map(|old| {
+                if old.name != "create_plan" || old.arguments != signature {
+                    return None;
+                }
+                let mut result: Value = serde_json::from_str(&old.result).ok()?;
+                if result["plan"].as_str().is_none() || !result["execution_state"].is_null() {
+                    return None;
+                }
+                result["execution_state"] = json!("already_applied");
+                result["dispatched"] = json!(false);
+                result["previous_call_id"] = json!(old.call);
+                Some(result)
+            })
     }
 
     fn guest_change(&mut self, call: &Call, signature: String) -> Result<(Value, bool)> {
@@ -833,10 +901,24 @@ impl<'a> Agent<'a> {
         } else {
             &self.store.desktop.observations
         };
-        let prior = records.iter().rev().find(|old| {
-            old.thread == self.thread && old.name == call.name && old.arguments == signature
-        });
-        if let Some(old) = prior.filter(|old| {
+        let prior = records
+            .iter()
+            .rev()
+            .filter(|old| {
+                old.thread == self.thread && old.name == call.name && old.arguments == signature
+            })
+            .find_map(|old| {
+                if old.run != self.run || old.guest_outcome.is_some() {
+                    return Some((old, Value::Null));
+                }
+                let result: Value = serde_json::from_str(&old.result).unwrap_or(Value::Null);
+                // 只以實際派送的結果及既有的未知結果紀錄判定是否重送。
+                match result["execution_state"].as_str() {
+                    Some("already_applied" | "verification_unavailable") => None,
+                    _ => Some((old, result)),
+                }
+            });
+        if let Some((old, _)) = prior.as_ref().filter(|(old, _)| {
             old.guest_outcome == Some(GuestOutcome::Unconfirmed)
                 || (old.guest_outcome == Some(GuestOutcome::Verified) && old.run == self.run)
         }) {
@@ -845,7 +927,7 @@ impl<'a> Agent<'a> {
                 .temporary
                 .is_none()
                 .then(|| format!("history:{}:{}", old.run, old.call));
-            let verified = self.verify_guest_state(&call.name, path, content);
+            let verified = self.guest_state(&call.name, path, content) == GuestState::Matches;
             let result = if verified {
                 json!({"execution_state":"state_verified", "path":path, "dispatched":false, "previous_result_ref":previous})
             } else {
@@ -866,6 +948,27 @@ impl<'a> Agent<'a> {
                 self.private_calls.push(record);
             }
             return Ok(output);
+        }
+        if let Some((old, mut result)) = prior.filter(|(old, result)| {
+            old.run == self.run
+                && matches!(call.name.as_str(), "write" | "mkdir" | "rm")
+                && result["command"] == call.name
+        }) {
+            let previous = old.call.clone();
+            let state = self.guest_state(&call.name, path, content);
+            if state != GuestState::Changed {
+                if state == GuestState::Unknown {
+                    result = json!({"error":"guest_state_unavailable","path":path});
+                }
+                result["execution_state"] = json!(if state == GuestState::Matches {
+                    "already_applied"
+                } else {
+                    "verification_unavailable"
+                });
+                result["dispatched"] = json!(false);
+                result["previous_call_id"] = json!(previous);
+                return Ok(self.reused_mutation(call, signature, result));
+            }
         }
 
         let temporary = self.temporary.is_some();
@@ -932,6 +1035,12 @@ impl<'a> Agent<'a> {
             ));
             if guest_effect {
                 let output = self.guest_change(call, signature)?;
+                return Ok(self.reveal_result_pager(output));
+            }
+            if tool == Some(("desktop", "create_plan"))
+                && let Some(result) = self.previous_plan(&signature)
+            {
+                let output = self.reused_mutation(call, signature, result);
                 return Ok(self.reveal_result_pager(output));
             }
             let read_result = match tool {
@@ -1494,6 +1603,76 @@ mod tests {
                     .collect::<Vec<_>>(),
                 ["previous", "new"]
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_plan_goals_share_one_plan_until_the_next_answer() -> Result<()> {
+        for temporary in [false, true] {
+            let dir = tempfile::tempdir()?;
+            let mut store = Store::open(dir.path())?;
+            let (socket, _peer) = UnixStream::pair()?;
+            let mut wire = Wire::new(socket)?;
+            let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[]);
+            if temporary {
+                agent = agent.temporary(Instant::now() + Duration::from_secs(10));
+            }
+            let plan_call = |id: &str, goal: &str| {
+                json!({"type":"function_call", "namespace":"desktop", "name":"create_plan",
+                    "call_id":id, "arguments":json!({"goal":goal}).to_string()})
+            };
+            let mut turn = 0;
+            let mut model = Script(|history: &[Value], _: &[Value], _: &str| {
+                turn += 1;
+                let output = |id: &str| -> Value {
+                    let entry = history.iter().find(|item| {
+                        item["type"] == "function_call_output" && item["call_id"] == id
+                    });
+                    serde_json::from_str(entry.unwrap()["output"].as_str().unwrap()).unwrap()
+                };
+                match turn {
+                    1 => Round {
+                        text: String::new(),
+                        items: vec![
+                            plan_call("first", "盤點磁碟"),
+                            plan_call("duplicate", " 盤點磁碟\n"),
+                            plan_call("different", "盤點網路"),
+                        ],
+                    },
+                    2 => {
+                        assert_eq!(output("first")["plan"], output("duplicate")["plan"]);
+                        assert_eq!(output("duplicate")["dispatched"], false);
+                        assert_eq!(output("duplicate")["previous_call_id"], "first");
+                        assert_ne!(output("first")["plan"], output("different")["plan"]);
+                        Round {
+                            text: String::new(),
+                            items: vec![plan_call("later", "盤點磁碟")],
+                        }
+                    }
+                    3 => {
+                        assert_eq!(output("first")["plan"], output("later")["plan"]);
+                        assert_eq!(output("later")["previous_call_id"], "first");
+                        Round {
+                            text: "完成".into(),
+                            items: vec![],
+                        }
+                    }
+                    _ => panic!("多出未預期的模型回合"),
+                }
+            });
+            assert_eq!(agent.answer(&mut model, Vec::new())?, "完成");
+            assert_eq!(agent.store.desktop.plans.len(), 2);
+            drop(agent);
+            assert_eq!(
+                store.desktop.observations.len(),
+                if temporary { 0 } else { 2 }
+            );
+
+            let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[]);
+            let next = Call::deserialize(&plan_call("new-answer", "盤點磁碟"))?;
+            agent.execute(&next, &mut crate::hardware::Pages::default())?;
+            assert_eq!(agent.store.desktop.plans.len(), 3);
         }
         Ok(())
     }
@@ -2159,6 +2338,101 @@ mod tests {
             assert_eq!(store.desktop.observations.len(), 2);
             assert!(store.desktop.observations[0].guest_outcome == Some(GuestOutcome::Unconfirmed));
             assert!(store.desktop.observations[1].guest_outcome == Some(GuestOutcome::Verified));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn confirmed_guest_changes_are_only_reissued_for_a_different_current_state() -> Result<()> {
+        let tools = kernel_tools(concat!(
+            "write\tpath content\tWrite a guest file.\n",
+            "mkdir\tpath\tCreate a guest directory.\n",
+            "rm\tpath\tRemove a guest file.\n",
+            "cat\tpath\tRead a guest file.\n",
+            "stat\tpath\tRead a guest path."
+        ))?;
+        for (name, query, matched, changed) in [
+            ("write", "cat", "ok\t新內容", "ok\t其他內容"),
+            (
+                "mkdir",
+                "stat",
+                "ok\tdirectory /測試 bytes=0",
+                "error\tnot_found",
+            ),
+            ("rm", "stat", "error\tnot_found", "ok\tfile /測試 bytes=12"),
+        ] {
+            for temporary in [false, true] {
+                let dir = tempfile::tempdir()?;
+                let mut store = Store::open(dir.path())?;
+                let (socket, mut guest) = UnixStream::pair()?;
+                guest.set_read_timeout(Some(Duration::from_secs(2)))?;
+                let path = "/測試";
+                let content = if name == "write" { "新內容" } else { "" };
+                let peer = std::thread::spawn(move || -> Result<()> {
+                    for (index, (verb, payload, reply)) in [
+                        (name, content, "ok\t"),
+                        (query, "", matched),
+                        (query, "", "error\tdisk_io_error"),
+                        (query, "", changed),
+                        (name, content, "ok\t"),
+                        (query, "", matched),
+                        (name, content, "ok\t"),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let id = index + 1;
+                        let request = crate::wire::read_frame(&mut guest)?;
+                        assert_eq!(request.0, b'R');
+                        assert_eq!(request.1, format!("{id}\t{verb}\t{path}\t{payload}"));
+                        crate::wire::write_frame(&mut guest, b'r', &format!("{id}\t{reply}"))?;
+                    }
+                    Ok(())
+                });
+                let mut wire = Wire::new(socket)?;
+                let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &tools);
+                if temporary {
+                    agent = agent.temporary(Instant::now() + Duration::from_secs(10));
+                }
+                let call = |id: &str| {
+                    let mut arguments = BTreeMap::from([("path".into(), path.into())]);
+                    if name == "write" {
+                        arguments.insert("content".into(), content.into());
+                    }
+                    Call {
+                        name: name.into(),
+                        namespace: "system".into(),
+                        call_id: id.into(),
+                        arguments,
+                    }
+                };
+                let mut hardware = crate::hardware::Pages::default();
+                let mut run = |agent: &mut Agent<'_>, id: &str| -> Result<Value> {
+                    let output = agent.execute(&call(id), &mut hardware)?;
+                    Ok(serde_json::from_str(output["output"].as_str().unwrap())?)
+                };
+                assert_eq!(run(&mut agent, "original")?["command"], name);
+                let repeated = run(&mut agent, "repeated")?;
+                assert_eq!(repeated["execution_state"], "already_applied");
+                assert_eq!(repeated["dispatched"], false);
+                assert_eq!(repeated["previous_call_id"], "original");
+                assert_eq!(run(&mut agent, "repeated")?, repeated);
+                let unavailable = run(&mut agent, "unavailable")?;
+                assert_eq!(unavailable["execution_state"], "verification_unavailable");
+                assert_eq!(unavailable["dispatched"], false);
+                assert_eq!(run(&mut agent, "reapply")?["command"], name);
+                let repeated = run(&mut agent, "follow")?;
+                assert_eq!(repeated["execution_state"], "already_applied");
+                assert_eq!(repeated["previous_call_id"], "reapply");
+                drop(agent);
+                assert_eq!(
+                    store.desktop.observations.len(),
+                    if temporary { 0 } else { 2 }
+                );
+                let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &tools);
+                assert_eq!(run(&mut agent, "new-answer")?["command"], name);
+                peer.join().unwrap()?;
+            }
         }
         Ok(())
     }
