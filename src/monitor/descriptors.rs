@@ -30,6 +30,7 @@ pub fn read_page(pid: &str, cursor: &str) -> Result<Page> {
         mut dir,
         identity,
         mut offset,
+        ..
     } = ProcessDirectory::open(pid, "fd", cursor)?;
     let self_dir = (pid == std::process::id()).then_some(dir.fd()?.as_raw_fd() as u32);
     let mut page = Page {

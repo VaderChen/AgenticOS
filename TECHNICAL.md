@@ -417,6 +417,8 @@ Linux 繁體中文朗讀使用離線的 PrimeTTS 台灣華語女聲與小麥注�
 
 若要了解執行緒能使用哪些核心，可問 Agent「TID 123 能使用哪些 CPU？排程策略是什麼？」或執行 `agenticos-monitor scheduling 123 --json`。結果含核心允許清單、最近執行的 CPU、排程策略、即時優先序及 nice 值。傳入 PID 可查看該程序的主執行緒。
 
+若要判斷兩個程序是否共用網路、掛載點或其他 Linux 命名空間，可問 Agent「查 PID 123 的命名空間編號」，或執行 `agenticos-monitor namespaces 123 --json`。在同一個運作中的 Linux 核心內，比較兩個 PID 的同類命名空間編號即可。查詢保留核心提供的欄位，權限不足的項目會顯示 `null` 及原因。結果附帶 `start_ticks`，可和程序詳情核對 PID 是否已被重新分配。[Linux 命名空間手冊](https://man7.org/linux/man-pages/man7/namespaces.7.html)
+
 Linux 終端機內建 `lsblk`、`findmnt`、`lscpu` 與 `jq`。Agent 可搜尋「區塊裝置」、「掛載點」或「JSON 格式化」呼叫對應工具。`list_block_devices` 查詢 Linux 區塊裝置，系統工具 `lsblk` 顯示 AgenticFS 資料磁碟。
 
 在 Linux 終端機執行 `agenticos-monitor processes`，可列出常駐記憶體（RSS）最高的十個可見程序，包含 PID、名稱及 KiB 數值。加上 `--json` 可供程式取用。也可以問 Agent「哪些程序佔用記憶體最多？」。RSS 包含共用頁面。

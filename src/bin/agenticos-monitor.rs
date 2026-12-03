@@ -30,7 +30,8 @@ use agenticos::monitor::{self, Metric, Protocol, Target, local::Sampler};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     borrow::Cow,
-    env, fs,
+    env,
+    fs::{self, File},
     io::{self, BufRead, IsTerminal, Read, Write},
     os::fd::AsRawFd,
     path::Path,
@@ -190,18 +191,8 @@ struct ProcessMemory {
     name: String,
 }
 
-fn visit_pids(procfs: &Path, mut visit: impl FnMut(u32, &fs::DirEntry)) -> Result<()> {
-    for entry in fs::read_dir(procfs)?.flatten() {
-        if let Some(pid) = entry.file_name().to_str().and_then(|s| s.parse().ok()) {
-            visit(pid, &entry);
-        }
-    }
-    Ok(())
-}
-
 // procfs 的檔案長度無法預告資料量，循序讀到 EOF 即可。
-fn read_proc_text<'a>(path: &Path, data: &'a mut Vec<u8>) -> io::Result<Cow<'a, str>> {
-    let mut file = fs::File::open(path)?;
+fn read_proc_text(mut file: File, data: &mut Vec<u8>) -> io::Result<Cow<'_, str>> {
     let mut chunk = [0u8; 2048];
     data.clear();
     loop {
@@ -216,11 +207,13 @@ fn read_proc_text<'a>(path: &Path, data: &'a mut Vec<u8>) -> io::Result<Cow<'a, 
 
 fn memory_leaders(procfs: &Path) -> Result<Vec<ProcessMemory>> {
     let page_bytes = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    let directory = File::open(procfs)?;
+    let mut path = String::with_capacity(20);
     let mut candidates = Vec::new();
     let mut buf = [0u8; 256];
-    visit_pids(procfs, |pid, entry| {
+    activity::visit_pids(&directory, |pid| {
         // statm 的第二欄與 VmRSS 使用相同的常駐頁計數。缺少提示時直接查 status。
-        let hint = fs::File::open(entry.path().join("statm"))
+        let hint = activity::open_pid_field(&directory, &mut path, pid, "statm")
             .ok()
             .and_then(|mut f| f.read(&mut buf).ok())
             .and_then(|n| std::str::from_utf8(&buf[..n]).ok())
@@ -244,7 +237,8 @@ fn memory_leaders(procfs: &Path) -> Result<Vec<ProcessMemory>> {
         {
             break;
         }
-        let Ok(text) = read_proc_text(&procfs.join(pid.to_string()).join("status"), &mut data)
+        let Ok(text) = activity::open_pid_field(&directory, &mut path, pid, "status")
+            .and_then(|file| read_proc_text(file, &mut data))
         else {
             continue;
         };
@@ -302,9 +296,12 @@ fn process_ticks(stat: &str) -> Option<(&str, u64, u64)> {
 }
 
 fn visit_cpu_times(procfs: &Path, mut visit: impl FnMut(u32, &str, u64, u64)) -> Result<()> {
+    let directory = File::open(procfs)?;
+    let mut path = String::with_capacity(20);
     let mut data = [0; 1024];
-    visit_pids(procfs, |pid, entry| {
-        if let Ok(text) = activity::read_stat(&entry.path().join("stat"), &mut data)
+    activity::visit_pids(&directory, |pid| {
+        if let Ok(text) = activity::open_pid_field(&directory, &mut path, pid, "stat")
+            .and_then(|file| activity::read_stat_file(file, &mut data))
             && let Some((name, start, ticks)) = process_ticks(&text)
         {
             visit(pid, name, start, ticks);
@@ -560,6 +557,32 @@ fn main_result() -> Result<()> {
         };
     }
     #[cfg(target_os = "linux")]
+    if op == "namespaces" {
+        let json = args.last().is_some_and(|s| s == "--json");
+        ensure!(
+            args.len() == 2 + usize::from(json),
+            "用法：agenticos-monitor namespaces PID [--json]"
+        );
+        let report = monitor::namespaces::read(&args[1])?;
+        if json {
+            println!("{}", serde_json::to_string(&report)?);
+        } else {
+            println!("PID {}，啟動計數 {}", report.pid, report.start_ticks);
+            println!("命名空間\t編號");
+            for ns in report.namespaces {
+                let id = ns.inode.map_or_else(
+                    || match ns.unavailable {
+                        Some("permission_denied") => "權限不足".into(),
+                        _ => "系統未提供".into(),
+                    },
+                    |n| n.to_string(),
+                );
+                println!("{}\t{id}", ns.name.escape_debug());
+            }
+        }
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
     if op == "scheduling" {
         let json = args.get(2).is_some_and(|s| s == "--json");
         ensure!(
@@ -757,7 +780,7 @@ fn main_result() -> Result<()> {
         "--help" | "-h" => {
             #[cfg(target_os = "linux")]
             println!(
-                "agenticos-monitor file-handles [--json]\nagenticos-monitor mount-policy PATH [--json]\nagenticos-monitor filesystem-capacity PATH [--json]\nagenticos-monitor disk-latency DEVICE [--json]\nagenticos-monitor kvm [--json]\nagenticos-monitor memory-cgroup [--json]\nagenticos-monitor memory-reclaim [--json]\nagenticos-monitor top-io [--json]\nagenticos-monitor open-files PID [CURSOR] [--json]\nagenticos-monitor deleted-files PID [CURSOR] [--json]\nagenticos-monitor threads PID [CURSOR] [--json]\nagenticos-monitor scheduling PID或TID [--json]\nagenticos-monitor process-memory PID [--json]\nagenticos-monitor process-tree PID ancestors|descendants [CURSOR] [--json]"
+                "agenticos-monitor file-handles [--json]\nagenticos-monitor mount-policy PATH [--json]\nagenticos-monitor filesystem-capacity PATH [--json]\nagenticos-monitor disk-latency DEVICE [--json]\nagenticos-monitor kvm [--json]\nagenticos-monitor memory-cgroup [--json]\nagenticos-monitor memory-reclaim [--json]\nagenticos-monitor top-io [--json]\nagenticos-monitor open-files PID [CURSOR] [--json]\nagenticos-monitor deleted-files PID [CURSOR] [--json]\nagenticos-monitor threads PID [CURSOR] [--json]\nagenticos-monitor namespaces PID [--json]\nagenticos-monitor scheduling PID或TID [--json]\nagenticos-monitor process-memory PID [--json]\nagenticos-monitor process-tree PID ancestors|descendants [CURSOR] [--json]"
             );
             println!(
                 "agenticos-monitor net-counters [--json]\nagenticos-monitor sensors [--json]\nagenticos-monitor pressure\nagenticos-monitor power [--json]\nagenticos-monitor process PID [--json]\nagenticos-monitor processes [--cpu] [--json]\nagenticos-monitor hardware [--json|--ui|--ui-events]\nagenticos-monitor read|watch [local|NAME] [--json|--ui-events]\nagenticos-monitor read|watch local --processes|--disks|--network --ui-events\nagenticos-monitor inventory NAME [--json|--ui-events]\nagenticos-monitor watch NAME --inventory [--json|--ui-events]\nagenticos-monitor list\nagenticos-monitor add redfish NAME HTTPS_ORIGIN USER [--ca PEM]\nagenticos-monitor add ipmi NAME HOST[:PORT] USER [--cipher 17|3]\nagenticos-monitor remove NAME"
@@ -869,11 +892,11 @@ mod process_tests {
         fs::write(&path, &source)?;
         let mut buf = Vec::new();
         assert_eq!(
-            read_proc_text(&path, &mut buf)?,
+            read_proc_text(File::open(&path)?, &mut buf)?,
             String::from_utf8_lossy(&source)
         );
         fs::write(&path, b"ok")?;
-        assert_eq!(read_proc_text(&path, &mut buf)?, "ok");
+        assert_eq!(read_proc_text(File::open(&path)?, &mut buf)?, "ok");
         assert!(matches!(clean("短名稱"), Cow::Borrowed(_)));
         assert_eq!(
             clean(&format!("{}\t尾", "名".repeat(499))),

@@ -120,6 +120,9 @@ fn aliases(name: &str) -> &'static str {
         "process_threads" => {
             "執行緒列表 執行緒清單 列出執行緒 各執行緒 每個執行緒 等待位置 等待通道 執行緒狀態 執行緒名稱 threads pid tid lwp wchan"
         }
+        "process_namespaces" => {
+            "程序命名空間 程序名稱空間 容器命名空間 網路命名空間 掛載命名空間 命名空間編號 lsns namespaces pidns netns mountns"
+        }
         "pidstat" => {
             "程序切換率 執行緒切換 自願切換 非自願切換 上下文切換 排程切換 每秒切換 每秒缺頁 缺頁率 程序取樣 thread context switches voluntary involuntary per-process io i/o fault faults rate rates"
         }

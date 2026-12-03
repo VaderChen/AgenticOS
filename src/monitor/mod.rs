@@ -4,6 +4,8 @@ pub mod descriptors;
 mod ipmi;
 pub mod local;
 #[cfg(target_os = "linux")]
+pub mod namespaces;
+#[cfg(target_os = "linux")]
 mod proc_entries;
 #[cfg(target_os = "linux")]
 pub mod process_memory;

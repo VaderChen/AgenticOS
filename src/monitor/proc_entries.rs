@@ -7,6 +7,7 @@ use std::{
 
 pub(super) struct ProcessDirectory {
     pub pid: u32,
+    pub start_ticks: u64,
     pub dir: Dir,
     pub identity: String,
     pub offset: i64,
@@ -65,6 +66,7 @@ impl ProcessDirectory {
         }
         Ok(Self {
             pid,
+            start_ticks: start,
             dir,
             identity,
             offset,

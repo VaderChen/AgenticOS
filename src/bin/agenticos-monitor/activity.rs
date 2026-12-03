@@ -15,7 +15,8 @@ pub(super) fn split_stat(stat: &str) -> Option<(&str, &str)> {
     stat.split_once('(')?.1.rsplit_once(')')
 }
 
-pub(super) fn read_stat<'a>(path: &Path, buf: &'a mut [u8; 1024]) -> io::Result<Cow<'a, str>> {
+#[cfg(test)]
+fn read_stat<'a>(path: &Path, buf: &'a mut [u8; 1024]) -> io::Result<Cow<'a, str>> {
     read_stat_file(File::open(path)?, buf)
 }
 
@@ -94,7 +95,7 @@ struct Sample {
 type Samples = Vec<Sample>;
 
 #[cfg(target_os = "linux")]
-pub(super) fn collect_pids(directory: &File, pids: &mut Vec<u32>) -> Result<()> {
+pub(super) fn visit_pids(directory: &File, mut visit: impl FnMut(u32)) -> Result<()> {
     // getdents 一批可含數百個 PID；名稱只在目前這批有效，直接解析後便釋放。
     let mut storage = [std::mem::MaybeUninit::uninit(); 16384];
     let mut entries = rustix::fs::RawDir::new(directory, &mut storage);
@@ -109,10 +110,48 @@ pub(super) fn collect_pids(directory: &File, pids: &mut Vec<u32>) -> Result<()> 
             .ok()
             .and_then(|name| name.parse().ok())
         {
-            pids.push(pid);
+            visit(pid);
         }
     }
     Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(super) fn visit_pids(directory: &File, mut visit: impl FnMut(u32)) -> Result<()> {
+    for entry in rustix::fs::Dir::read_from(directory)? {
+        if let Some(pid) = entry?
+            .file_name()
+            .to_str()
+            .ok()
+            .and_then(|n| n.parse().ok())
+        {
+            visit(pid);
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn collect_pids(directory: &File, pids: &mut Vec<u32>) -> Result<()> {
+    visit_pids(directory, |pid| pids.push(pid))
+}
+
+pub(super) fn open_pid_field(
+    directory: &File,
+    path: &mut String,
+    pid: u32,
+    field: &str,
+) -> io::Result<File> {
+    path.clear();
+    // 寫入 String 不會發生 fmt 錯誤，重用同一個短路徑緩衝區。
+    write!(path, "{pid}/{field}").expect("String 可接受格式化寫入");
+    openat(
+        directory,
+        path.as_str(),
+        OFlags::RDONLY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map(File::from)
+    .map_err(io::Error::from)
 }
 
 fn sample(
@@ -125,10 +164,7 @@ fn sample(
     let mut next = Samples::with_capacity(last.len());
     let mut pids = Vec::with_capacity(last.len());
     let directory = File::open(procfs)?;
-    #[cfg(target_os = "linux")]
     collect_pids(&directory, &mut pids)?;
-    #[cfg(not(target_os = "linux"))]
-    super::visit_pids(procfs, |pid, _| pids.push(pid))?;
     pids.sort_unstable();
     let mut prior = last.iter().peekable();
     let mut stat_path = String::with_capacity(16);
@@ -136,17 +172,8 @@ fn sample(
     writeln!(out, "BEGIN")?;
     out.flush()?;
     for (index, pid) in pids.into_iter().enumerate() {
-        stat_path.clear();
-        write!(stat_path, "{pid}/stat")?;
-        let stat = openat(
-            &directory,
-            stat_path.as_str(),
-            OFlags::RDONLY | OFlags::CLOEXEC,
-            Mode::empty(),
-        );
-        let text = match stat
-            .map_err(io::Error::from)
-            .and_then(|fd| read_stat_file(File::from(fd), &mut bytes))
+        let text = match open_pid_field(&directory, &mut stat_path, pid, "stat")
+            .and_then(|file| read_stat_file(file, &mut bytes))
         {
             Err(e)
                 if matches!(e.kind(), io::ErrorKind::NotFound)

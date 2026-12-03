@@ -30,6 +30,11 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
         &["pid", "cursor"],
     ),
     (
+        "process_namespaces",
+        "List the Linux namespace IDs of one process. Supply a positive decimal PID. Compare IDs of the same namespace kind under the same running kernel to check whether processes share mounts, networking, or other resources. The report includes process start ticks; unreadable IDs are null.",
+        &["pid"],
+    ),
+    (
         "process_open_files",
         "List open file descriptors of one visible Linux process, including file paths, pipes and socket identifiers. Supply a positive decimal PID and cursor 0 for the first page. Repeat with next_cursor while it is non-null. Pages reflect live changes; targets are link names, not file contents.",
         &["pid", "cursor"],
@@ -366,6 +371,7 @@ fn platform_program(name: &str) -> Option<&str> {
         "resolve_host" if linux => Some("getent"),
         "resolve_host" => cfg!(target_os = "macos").then_some("dscacheutil"),
         "process_threads"
+        | "process_namespaces"
         | "process_open_files"
         | "process_deleted_files"
         | "system_pressure"
@@ -423,6 +429,7 @@ fn program(name: &str) -> Option<&str> {
                 || Path::new("/proc/self/smaps").is_file()
         }
         "process_threads" => Path::new("/proc/self/task").is_dir(),
+        "process_namespaces" => Path::new("/proc/self/ns").is_dir(),
         "process_limits" => Path::new("/proc/self/limits").is_file(),
         "system_file_handles" => Path::new("/proc/sys/fs/file-nr").is_file(),
         "process_open_files" | "process_deleted_files" => Path::new("/proc/self/fd").is_dir(),
@@ -809,6 +816,11 @@ pub(super) fn run(
         "process_threads" => {
             let page = crate::monitor::threads::read_page(&args["pid"], &args["cursor"])?;
             return Ok(json!({"stdout":serde_json::to_string(&page)?,"exit_code":0}));
+        }
+        #[cfg(target_os = "linux")]
+        "process_namespaces" => {
+            let report = crate::monitor::namespaces::read(&args["pid"])?;
+            return Ok(json!({"stdout":serde_json::to_string(&report)?,"exit_code":0}));
         }
         #[cfg(target_os = "linux")]
         "process_open_files" => {

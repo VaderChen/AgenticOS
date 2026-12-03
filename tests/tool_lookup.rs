@@ -306,6 +306,33 @@ fn discover_kvm_status() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn discover_process_namespaces() -> Result<()> {
+    let pid = std::process::id().to_string();
+    for (entry, kind) in [("mnt", "mnt"), ("net", "net"), ("pid_for_children", "pid")] {
+        let path = format!("/proc/{pid}/ns/{entry}");
+        let target = match std::fs::read_link(path) {
+            Ok(target) => target,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && entry != "mnt" => continue,
+            Err(e) => return Err(e.into()),
+        };
+        let expected = target
+            .to_str()
+            .and_then(|s| s.strip_prefix(&format!("{kind}:[")))
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap()
+            .parse::<u64>()?;
+        discover(
+            "查程序的命名空間編號",
+            "process_namespaces",
+            json!({"pid":pid}),
+            &format!("\"name\":\"{entry}\",\"inode\":{expected}"),
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 #[ignore = "需要安裝 Linux 系統工具 agenticos-monitor"]
 fn discover_task_scheduling() -> Result<()> {
     let pid = std::process::id().to_string();

@@ -84,6 +84,7 @@ pub fn read_page(pid: &str, cursor: &str) -> Result<Page> {
         mut dir,
         identity,
         mut offset,
+        ..
     } = ProcessDirectory::open(pid, "task", cursor)?;
     let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
     ensure!(hz > 0, "無法取得核心計時頻率");
