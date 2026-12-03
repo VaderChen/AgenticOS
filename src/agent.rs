@@ -79,7 +79,11 @@ pub fn kernel_tools(manifest: &str) -> Result<Vec<Tool>> {
         );
         let params: Vec<_> = parts[1].split_whitespace().collect();
         ensure!(
-            params.iter().all(|p| matches!(*p, "path" | "content")),
+            if parts[0] == "file_search" {
+                params == ["path", "query"]
+            } else {
+                params.iter().all(|p| matches!(*p, "path" | "content"))
+            },
             "invalid_kernel_parameter"
         );
         tools.push(Tool::new("system", parts[0], parts[2], &params));
@@ -736,7 +740,7 @@ impl<'a> Agent<'a> {
             let guest_effect = matches!(tool, Some(("system", name)) if !matches!(
                 name,
                 "netinfo" | "metrics" | "help" | "uname" | "cpuinfo" | "uptime" | "ps"
-                | "free" | "lsblk" | "df" | "ls" | "stat" | "cat" | "crc32"
+                | "free" | "lsblk" | "df" | "ls" | "stat" | "cat" | "crc32" | "file_search"
             ));
             if guest_effect {
                 self.flush_observations()?;
@@ -745,9 +749,14 @@ impl<'a> Agent<'a> {
                 None => Some(Err(anyhow::anyhow!("unsupported_tool_or_arguments"))),
                 Some(("system", _)) => {
                     let arg = |k: &str| args.get(k).map(String::as_str).unwrap_or("");
+                    let payload = if call.name == "file_search" {
+                        arg("query")
+                    } else {
+                        arg("content")
+                    };
                     Some(
                         self.wire
-                            .kernel_call(&call.name, arg("path"), arg("content"))
+                            .kernel_call(&call.name, arg("path"), payload)
                             .map(|out| json!({"command":call.name,"stdout":out})),
                     )
                 }

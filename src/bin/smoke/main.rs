@@ -170,6 +170,9 @@ impl Probe {
         } else {
             ("Smoke".into(), Box::new(Fixture(arch)))
         };
+        // UEFI 桌面以帳號事件開放對話。在測試行程中標示已注入的模型。
+        store.identity.subject = "Smoke".into();
+        store.identity.tokens.access_token = "smoke-provider".into();
         let (mut guest, socket) = Guest::start(root, arch, dir, true)?;
         let q = Qmp::attach(&mut guest.child)?;
         let transport = socket.try_clone()?;
@@ -274,6 +277,7 @@ impl Probe {
             ("mkdir /logs", "OK"),
             ("write /logs/test hello guest", "OK"),
             ("cat /logs/test", "hello guest"),
+            ("file_search /logs hello guest", "/logs/test\t1\t1"),
             ("stat /logs/test", "bytes=11"),
             ("ls /logs", "test"),
             ("rm /logs", "directory_not_empty"),

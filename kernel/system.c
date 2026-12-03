@@ -24,6 +24,7 @@ static const Tool registry[] = {
     {"ls", "path", "List children of an absolute guest directory, starting at /."},
     {"stat", "path", "Read the type and size of an absolute guest file or directory."},
     {"cat", "path", "Read a UTF-8 file from the guest filesystem."},
+    {"file_search", "path query", "Search AgenticFS file contents for literal case-sensitive text. Give an absolute file or recursively searched directory such as /. Returns tab-separated path, first matching line (1-based), and matching line count per file."},
     {"crc32", "path", "Verify a guest file against its stored checksum and return its IEEE CRC-32 in hexadecimal."},
     {"mkdir", "path", "Create a directory inside the guest filesystem when requested."},
     {"write", "path content",
@@ -62,7 +63,7 @@ const char *system_run(const char *cmd, const char *path, const char *content, c
         }
     if (!t)
         return "unknown_command";
-    if ((!*t->args && *path) || (*content && !eq(t->args, "path content")))
+    if ((!*t->args && *path) || (*content && !eq(t->args, "path content") && !eq(t->args, "path query")))
         return "invalid_arguments";
 #ifdef AGENTICOS_LINUX
     if (eq(cmd,"metrics")) return monitor_local_snapshot(out,RESULT_BYTES) ? 0 : "sensor_read_failed";

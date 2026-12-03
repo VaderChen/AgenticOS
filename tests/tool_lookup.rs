@@ -294,6 +294,48 @@ fn discover_guest_file_checksum() -> Result<()> {
 }
 
 #[test]
+#[ignore = "需先建置兩種映像並安裝 QEMU 與對應韌體"]
+fn discover_guest_file_search() -> Result<()> {
+    use agenticos::{
+        agent::kernel_tools,
+        machine::{Arch, Guest},
+    };
+    let root = std::env::current_dir()?;
+    for arch in Arch::BOTH {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let (_guest, socket) = Guest::start(&root, arch, dir.path(), true)?;
+        let mut wire = Wire::new(socket)?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(40);
+        let catalog = loop {
+            let frame = wire.next_frame(Some(deadline))?;
+            if frame.0 == b't' {
+                break kernel_tools(&frame.1)?;
+            }
+        };
+        wire.kernel_call("mkdir", "/工作", "")?;
+        wire.kernel_call("write", "/工作/紀錄", "標題\n正常\t完成\n正常\t完成")?;
+        let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &catalog);
+        let mut model = Discovery {
+            round: 0,
+            namespace: "system",
+            query: "搜尋工作區檔案內容",
+            name: "file_search",
+            args: json!({"path":"/工作","query":"正常\t完成"}),
+            expected: "/工作/紀錄\t2\t2",
+        };
+        assert_eq!(
+            agent.answer(
+                &mut model,
+                vec![json!({"role":"user","content":"幫我核對一下"})]
+            )?,
+            "完成"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn deferred_cli_can_be_found_and_executed() -> Result<()> {
     discover(
         "grep",

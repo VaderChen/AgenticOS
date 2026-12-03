@@ -66,6 +66,7 @@ impl Qmp {
                 ' ' => "spc".into(),
                 '/' => "slash".into(),
                 '.' => "dot".into(),
+                '_' => "shift-minus".into(),
                 _ => c.to_string(),
             })?;
         }

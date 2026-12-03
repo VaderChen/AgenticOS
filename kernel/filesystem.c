@@ -170,6 +170,72 @@ uncertain:
     mounted = false;
     return "disk_io_error";
 }
+static bool read_payload(unsigned slot) {
+    const Node *n = &nodes[slot];
+    unsigned size = n->record.size;
+    return (!size || dev->transfer(false, sector(slot, n->bank) + 1, (size + 511) / 512, data)) &&
+           crc(data, size) == n->record.payload_crc;
+}
+
+static const char *file_search(const char *path, int file, const char *query, char *out) {
+    size_t n = length(query);
+    if (!n || n > FILE_BYTES)
+        return "invalid_search_query";
+    for (size_t i = 0; i < n; i++)
+        if (query[i] == '\n' || query[i] == '\r')
+            return "invalid_search_query";
+
+    /* 同一份前綴表供整個搜尋使用，重複字元也只掃描一次檔案內容。 */
+    uint16_t prefix[FILE_BYTES];
+    prefix[0] = 0;
+    for (size_t i = 1, matched = 0; i < n; i++) {
+        while (matched && query[matched] != query[i])
+            matched = prefix[matched - 1];
+        if (query[matched] == query[i])
+            matched++;
+        prefix[i] = (uint16_t)matched;
+    }
+
+    append(out, RESULT_BYTES, "path\tfirst_line\tmatched_lines");
+    for (unsigned slot = 0; slot < FS_SLOTS; slot++) {
+        const Record *r = &nodes[slot].record;
+        if (r->kind != FILE_NODE || r->size < n ||
+            (file >= 0 ? slot != (unsigned)file : !child(path, r->path)))
+            continue;
+        if (!read_payload(slot))
+            return "disk_io_error";
+        unsigned line = 1, first = 0, hits = 0;
+        size_t matched = 0;
+        for (unsigned pos = 0; pos < r->size; pos++) {
+            uint8_t byte = data[pos];
+            if (byte == '\n') {
+                line++;
+                matched = 0;
+            } else if (matched < n) {
+                while (matched && (uint8_t)query[matched] != byte)
+                    matched = prefix[matched - 1];
+                if ((uint8_t)query[matched] == byte) {
+                    matched++;
+                    if (matched == n) {
+                        if (!hits)
+                            first = line;
+                        hits++;
+                    }
+                }
+            }
+        }
+        if (hits) {
+            append(out, RESULT_BYTES, "\n");
+            append(out, RESULT_BYTES, r->path);
+            append(out, RESULT_BYTES, "\t");
+            append_number(out, RESULT_BYTES, first);
+            append(out, RESULT_BYTES, "\t");
+            append_number(out, RESULT_BYTES, hits);
+        }
+    }
+    return 0;
+}
+
 const char *fs_command(const char *cmd, const char *path, const char *content, char *out) {
     if (equal(cmd, "lsblk")) {
         if (!dev)
@@ -207,6 +273,8 @@ const char *fs_command(const char *cmd, const char *path, const char *content, c
     bool root = equal(path, "/");
     int i = lookup(path);
     unsigned kind = root ? DIRECTORY : (i < 0 ? UNUSED : nodes[i].record.kind);
+    if (equal(cmd, "file_search"))
+        return kind ? file_search(path, kind == FILE_NODE ? i : -1, content, out) : "not_found";
     if (equal(cmd, "ls")) {
         if (kind != DIRECTORY)
             return "not_directory";
@@ -242,14 +310,11 @@ const char *fs_command(const char *cmd, const char *path, const char *content, c
     if (checksum || equal(cmd, "cat")) {
         if (kind != FILE_NODE)
             return "not_file";
-        Node *n = &nodes[i];
-        if (n->record.size &&
-            !dev->transfer(false, sector(i, n->bank) + 1, (n->record.size + 511) / 512, data))
-            return "disk_io_error";
-        uint32_t value = crc(data, n->record.size);
-        if (value != n->record.payload_crc)
+        const Record *r = &nodes[i].record;
+        if (!read_payload(i))
             return "disk_io_error";
         if (checksum) {
+            uint32_t value = r->payload_crc;
             for (unsigned digit = 0; digit < 8; digit++) {
                 out[digit] = "0123456789abcdef"[value >> 28];
                 value <<= 4;
@@ -257,8 +322,8 @@ const char *fs_command(const char *cmd, const char *path, const char *content, c
             out[8] = 0;
             return 0;
         }
-        memcpy(out, data, n->record.size);
-        out[n->record.size] = 0;
+        memcpy(out, data, r->size);
+        out[r->size] = 0;
         return 0;
     }
     if (root)
