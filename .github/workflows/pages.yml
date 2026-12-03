@@ -1,0 +1,43 @@
+name: 專案首頁
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'README*.md'
+      - 'site/**'
+      - 'assets/agenticos-mark.svg'
+      - '.github/workflows/pages.yml'
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --prefix site --ignore-scripts
+      - run: npm run build --prefix site
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: build/pages
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: 發布首頁
+        id: deployment
+        uses: actions/deploy-pages@v5

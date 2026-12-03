@@ -1,6 +1,8 @@
 ![AgenticOS 雙斜框標誌](assets/agenticos-mark.svg)
 
-# AgenticOS
+# AgenticOS &nbsp; [![Open Web Version](assets/open-web-version.svg)](https://vaderchen.github.io/AgenticOS/)
+
+[繁體中文](README.md) · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md)
 
 AgenticOS 是以 AI 助理為主畫面的 Linux 作業系統。你可以按下麥克風說出問題，也可以切到桌面，用鍵盤和滑鼠處理對話、查詢系統或開發 App。x64 與 ARM64 共用一套原生桌面和 Rust 服務。
 
@@ -12,7 +14,7 @@ AgenticOS 是以 AI 助理為主畫面的 Linux 作業系統。你可以按下�
 | --- | --- | ---: |
 | Intel 或 AMD 的 x64 UEFI 電腦、x64 虛擬機 | [x64 標準 ISO](https://backup.mars-cloud.com/apps/agenticos/releases/0.26.1203-build.1507/installer/X64/standard/AgenticOS-X64-standard.iso) | 358.3 MiB |
 | ARM64 UEFI 虛擬機 | [ARM64 標準 ISO](https://backup.mars-cloud.com/apps/agenticos/releases/0.26.1203-build.1507/installer/ARM64/standard/AgenticOS-ARM64-standard.iso) | 381.4 MiB |
-| Lenovo Tab P10（TB-X705F） | [平板專用安裝、USB 救援與 OTA](ota/README.md) | 依板級套件而定 |
+| Lenovo Tab P10（需 root、參考用） | [平板專用安裝、USB 救援與 OTA](ota/README.md) | 依板級套件而定 |
 
 本版為 **0.26.1203 build 1507**。兩份 ISO 均已在對應架構的 UEFI 虛擬機開機，驗證到安裝精靈的開發工具選擇頁。P10 使用專用核心與開機映像，從內部 eMMC 啟動。[本版 Release](https://github.com/VaderChen/AgenticOS/releases/tag/v0.26.1203-build.1507)
 
