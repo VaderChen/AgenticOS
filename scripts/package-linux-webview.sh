@@ -39,7 +39,7 @@ else
     id=$(docker create --platform "linux/$platform" "$host")
     docker export "$id" > "$stage/host.tar"
     mkdir "$stage/out/host"
-    tar -xf "$stage/host.tar" -C "$stage/out/host" lib usr/lib "usr/bin/qemu-system-$triple" usr/share/qemu
+    tar -xf "$stage/host.tar" -C "$stage/out/host" lib usr/lib "usr/bin/qemu-system-$triple" usr/bin/slirp4netns usr/share/qemu
     trainer="$stage/trainer"
     mkdir -p "$trainer/linux/webview/vm" "$trainer/tests"
     cp -R linux/webview/vm/cache "$trainer/linux/webview/vm/"

@@ -29,3 +29,7 @@ https://github.com/mity/md4c
 Linux 的繁體中文播報使用 PrimeTTS v2.1 台灣華語模型（Apache License 2.0）。PrismVoice-TW 的注音詞典源自小麥注音（MIT），英文詞典採 CMUdict（BSD）。ONNX Runtime 的 MIT 授權及第三方聲明隨套件提供。
 https://huggingface.co/Luigi/PrimeTTS
 https://huggingface.co/PrismLive/PrismVoice-TW
+
+Linux 原生瀏覽器使用 Alpine Linux 封存的 slirp4netns（GPL-2.0-or-later）及 libslirp（BSD-3-Clause）提供隔離網路。
+https://github.com/rootless-containers/slirp4netns
+https://gitlab.freedesktop.org/slirp/libslirp

@@ -6,7 +6,7 @@ work=$(mktemp -d)
 trap 'rm -r "$work"' EXIT
 mkdir "$work/bin" "$work/vm" "$work/ns"
 sed -e "s|/var/lib/agenticos-dev/webview-vm|$work/vm|g" \
-    -e "s|/usr/local/libexec/agenticos-webview-native|$work/native|g" \
+    -e "s|/usr/local/libexec/agenticos-browser-sandbox|$work/native|g" \
     -e "s|/usr/local/libexec/agenticos-webview |$work/engine |g" \
     -e "s|/proc/self/ns|$work/ns|g" "$repo/linux/webview/launch" > "$work/launch"
 cat > "$work/bin/unshare" <<'EOF'

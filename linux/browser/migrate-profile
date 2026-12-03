@@ -1,0 +1,31 @@
+#!/bin/sh
+# 由瀏覽器啟動器持有同一帳號的設定檔鎖，完成複製後才切換至共用目錄。
+set -eu
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C
+umask 077
+old=$1
+profile=$2
+[ ! -e "$profile" ] && [ ! -L "$profile" ] || exit 1
+[ -s "$old" ] && [ ! -L "$old" ] || exit 1
+before=$(stat -c '%i:%s:%y' "$old")
+
+work=$(mktemp -d "${profile}.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+mkdir "$work/profile"
+# 客體若曾意外中斷，由原本的 ext4 啟動流程重播日誌後再試。
+if ! tune2fs -l "$old" > "$work/metadata" ||
+        ! grep -Eq '^Filesystem state:[[:space:]]+clean[[:space:]]*$' "$work/metadata" ||
+        grep -Eq '^Filesystem features:.*[[:space:]]needs_recovery([[:space:]]|$)' "$work/metadata" ||
+        ! e2fsck -fn "$old" > "$work/check.log" 2>&1; then
+    echo 'Chrome 設定磁碟需由客體完成復原。' >&2
+    exit 1
+fi
+# rdump 會嘗試套用客體 UID。複本由現在的瀏覽器帳號擁有，其他讀取錯誤仍會取消移轉。
+if ! (cd "$work/profile" && debugfs -R 'rdump / .' "$old") 2> "$work/read.log" ||
+        grep -Eqv '^debugfs [0-9]|^(rdump|dump_file): Operation not permitted while changing ownership of ' "$work/read.log"; then
+    cat "$work/read.log" >&2
+    exit 1
+fi
+[ "$(stat -c '%i:%s:%y' "$old")" = "$before" ] || exit 1
+chmod 700 "$work/profile"
+mv -T "$work/profile" "$profile"

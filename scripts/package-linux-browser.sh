@@ -13,11 +13,12 @@ docker build --platform "linux/$platform" --no-cache-filter chrome -t "$image" -
 mkdir "$stage/fs-context" "$stage/out"
 cp scripts/image-font-cache "$stage/fs-context/"
 docker build --platform "linux/$platform" --build-arg "ENGINE=$image" --output "type=local,dest=$stage/out" -f linux/browser/Image.Containerfile "$stage/fs-context"
-docker build --platform "linux/$platform" --no-cache-filter build --build-arg 'EXTRA_MODULES=virtio_net af_packet' --output "type=local,dest=$stage/out" -f linux/webview/vm/Kernel.Containerfile linux/webview/vm
+docker build --platform "linux/$platform" --no-cache-filter build --build-arg 'EXTRA_MODULES=virtio_net af_packet 9pnet_virtio 9p' --output "type=local,dest=$stage/out" -f linux/webview/vm/Kernel.Containerfile linux/webview/vm
 if ! sh linux/browser/font-cache/package "$machine" "$stage/out"; then
     echo '保留原始 Chrome 系統碟，首次開啟會由瀏覽器建立字型索引。' >&2
 fi
 echo "$machine" > "$stage/out/architecture"
-(cd "$stage/out" && shasum -a 256 architecture kernel initramfs chrome.ext4 > SHA256SUMS)
+printf '%s\n' 9p2000.L > "$stage/out/profile-9p"
+(cd "$stage/out" && shasum -a 256 architecture kernel initramfs chrome.ext4 profile-9p > SHA256SUMS)
 COPYFILE_DISABLE=1 tar -cf - -C "$stage/out" . | gzip -1 > "$output/AgenticOS-Chrome-$1.tar.gz.new"
 mv "$output/AgenticOS-Chrome-$1.tar.gz.new" "$output/AgenticOS-Chrome-$1.tar.gz"

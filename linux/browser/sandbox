@@ -1,0 +1,152 @@
+#!/bin/sh
+set -eu
+
+if [ "${1:-}" = --mounted ]; then
+    read -r inner_uid host_uid ids < /proc/self/uid_map
+    [ "$inner_uid" = 0 ] && [ "$host_uid" -ne 0 ] && [ "$ids" = 1 ] || exit 125
+    mode=$2 image=$3 runtime=$4
+    profile=${5:-}
+    root=$runtime/root
+    fuse2fs -f -o ro,norecovery,cache_size=8M "$image" "$root" </dev/null > "$runtime/fuse.log" 2>&1 &
+    fs=$!
+    cleanup_mount() {
+        kill "$fs" 2>/dev/null || :
+        wait "$fs" 2>/dev/null || :
+        umount "$root" 2>/dev/null || :
+    }
+    trap cleanup_mount EXIT
+    trap 'exit 125' HUP INT TERM
+    engine=/usr/local/bin/agenticos-webview
+    if [ "$mode" = chrome ]; then
+        engine=/usr/local/bin/agenticos-chrome-session
+        : > "$runtime/netns"
+    fi
+    attempts=0
+    until [ -x "$root$engine" ]; do
+        attempts=$((attempts + 1))
+        if [ "$attempts" -gt 40 ] || ! kill -0 "$fs" 2>/dev/null; then
+            cat "$runtime/fuse.log" >&2
+            exit 125
+        fi
+        sleep 0.05
+    done
+
+    if [ "$mode" = chrome ]; then
+        attempts=0
+        until [ -s "$runtime/network" ]; do
+            attempts=$((attempts + 1))
+            if [ "$attempts" -gt 60 ]; then
+                if [ -f "$runtime/slirp.log" ]; then cat "$runtime/slirp.log" >&2; fi
+                exit 125
+            fi
+            sleep 0.05
+        done
+        set -- --bind "$profile" /tmp/browser \
+            --ro-bind "$runtime/resolv.conf" /run/resolv.conf \
+            --setenv HOME /tmp/browser -- /usr/bin/dbus-run-session -- "$engine"
+    else
+        set -- --unshare-net --perms 0700 --dir /tmp/webprofile \
+            --setenv HOME /tmp/webprofile --setenv XDG_RUNTIME_DIR /tmp/webprofile \
+            --setenv GSETTINGS_BACKEND memory -- "$engine"
+        registry=/usr/share/agenticos/gstreamer-registry.bin
+        if [ -r "$root$registry" ]; then
+            set -- --setenv GST_REGISTRY_UPDATE no --setenv GST_REGISTRY "$registry" "$@"
+        fi
+    fi
+    for device in /dev/dri/renderD*; do
+        if [ -c "$device" ] && [ -r "$device" ] && [ -w "$device" ]; then
+            set -- --dev-bind "$device" "$device" "$@"
+        fi
+    done
+    bwrap --die-with-parent --new-session --clearenv --cap-drop ALL \
+        --unshare-user --uid 65534 --gid 65534 --unshare-pid --unshare-ipc --unshare-uts \
+        --setenv PATH /usr/local/bin:/usr/bin:/bin --setenv LC_ALL C.UTF-8 \
+        --ro-bind "$root" / --proc /proc --dev /dev --tmpfs /sys \
+        --size 188743680 --tmpfs /tmp --size 16777216 --tmpfs /run --size 134217728 --tmpfs /dev/shm \
+        --ro-bind /sys/block /sys/block --ro-bind /sys/bus /sys/bus \
+        --ro-bind /sys/class /sys/class --ro-bind /sys/dev /sys/dev --ro-bind /sys/devices /sys/devices \
+        --info-fd 3 "$@" 3> "$runtime/started"
+    exit
+fi
+
+probe=''
+if [ "${1:-}" = --probe ]; then probe=yes; shift; fi
+mode=web
+if [ "${1:-}" = --chrome ]; then mode=chrome; shift; fi
+image=${1:-}
+[ "$(id -u)" -ne 0 ] && [ -f "$image" ] && [ ! -L "$image" ] && [ -r "$image" ] && [ ! -w "$image" ] || exit 125
+[ "$(stat -c %u "$image")" = 0 ] || exit 125
+[ -c /dev/fuse ] && [ -r /dev/fuse ] && [ -w /dev/fuse ] || exit 125
+for ns in user pid mnt net ipc uts; do [ -e "/proc/self/ns/$ns" ] || exit 125; done
+for dep in unshare setpriv bwrap fuse2fs; do command -v "$dep" >/dev/null || exit 125; done
+# 需要 util-linux 的 --kill-child 來一起回收隔離內的 FUSE 和引擎。
+unshare --version 2>/dev/null | grep -q '^unshare from util-linux ' || exit 125
+if [ "$mode" = chrome ]; then
+    [ -c /dev/net/tun ] && [ -r /dev/net/tun ] && [ -w /dev/net/tun ] || exit 125
+    host=${2:-}
+    arch=$(uname -m)
+    loader="$host/lib/ld-musl-$arch.so.1"
+    if ! command -v slirp4netns >/dev/null; then
+        [ -x "$host/usr/bin/slirp4netns" ] && [ -x "$loader" ] || exit 125
+    fi
+    if [ -n "$probe" ]; then
+        setpriv --no-new-privs unshare --map-root-user --mount-proc --pid --fork --net --ipc --uts true 2>/dev/null || exit 125
+    fi
+fi
+[ -z "$probe" ] || exit 0
+
+umask 077
+runtime=$(mktemp -d /tmp/agenticos-native-browser.XXXXXX) || exit 125
+network=''
+cleanup() {
+    if [ -n "$network" ]; then
+        kill "$network" 2>/dev/null || :
+        wait "$network" 2>/dev/null || :
+    fi
+    rm -f "$runtime/started" "$runtime/fuse.log" "$runtime/netns" \
+        "$runtime/network" "$runtime/slirp.log" "$runtime/resolv.conf"
+    rmdir "$runtime/root" "$runtime" 2>/dev/null || :
+}
+trap cleanup EXIT
+mkdir "$runtime/root" || exit 125
+if [ "$mode" = chrome ]; then
+    [ -d "${3:-}" ] && [ ! -L "$3" ] && [ -w "$3" ] || exit 125
+    profile=$3
+    printf '%s\n' 'nameserver 10.0.2.3' > "$runtime/resolv.conf"
+    set -- --net
+else
+    profile=''
+    set --
+fi
+exec 4<&0
+setpriv --no-new-privs unshare --map-root-user --mount-proc --pid --fork --kill-child "$@" \
+    "$0" --mounted "$mode" "$image" "$runtime" "$profile" <&4 4<&- &
+child=$!
+trap 'kill "$child" 2>/dev/null || :; wait "$child" 2>/dev/null || :; exit 1' HUP INT TERM
+if [ "$mode" = chrome ]; then
+    attempts=0
+    until [ -f "$runtime/netns" ]; do
+        if ! kill -0 "$child" 2>/dev/null || [ "$attempts" -ge 60 ]; then
+            kill "$child" 2>/dev/null || :
+            wait "$child" 2>/dev/null || :
+            exit 125
+        fi
+        attempts=$((attempts + 1))
+        sleep 0.05
+    done
+    if command -v slirp4netns >/dev/null; then
+        set -- slirp4netns
+    else
+        set -- "$loader" --library-path "$host/usr/lib:$host/lib" "$host/usr/bin/slirp4netns"
+    fi
+    # 保留客體原有的 10.0.2.2 與 DNS 閘道配置，瀏覽器只接觸本次的網路命名空間。
+    "$@" --configure --mtu=1500 --enable-sandbox --enable-seccomp --ready-fd=3 "$child" tap0 \
+        3> "$runtime/network" </dev/null > "$runtime/slirp.log" 2>&1 4<&- &
+    network=$!
+fi
+exit_code=0
+wait "$child" || exit_code=$?
+# 只有 Bubblewrap 尚未建立沙箱時才回到客體，以免同一通道出現兩段協定。
+[ -s "$runtime/started" ] || exit 125
+[ "$exit_code" -ne 125 ] || exit_code=1
+exit "$exit_code"

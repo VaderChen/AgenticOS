@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
-if [ -e /proc/self/ns/pid ] && [ -e /proc/self/ns/net ] && command -v google-chrome-stable >/dev/null && command -v Xtigervnc >/dev/null && command -v socat >/dev/null && command -v matchbox-window-manager >/dev/null; then
+directory="$HOME/browser-profile"
+if [ ! -d "$directory" ] && [ -e /proc/self/ns/pid ] && [ -e /proc/self/ns/net ] && command -v google-chrome-stable >/dev/null && command -v Xtigervnc >/dev/null && command -v socat >/dev/null && command -v matchbox-window-manager >/dev/null; then
     exec /usr/local/libexec/agenticos-chrome-session
 fi
 # 安裝器以連結切換版本。整個工作階段使用啟動時解析出的套件目錄。
@@ -18,13 +19,52 @@ case "$(uname -m)" in
     x86_64) arch=x86_64;machine=q35;bus=pci;;
     *) exit 2;;
 esac
+native=/usr/local/libexec/agenticos-browser-sandbox
+migrate=/usr/local/libexec/agenticos-browser-migrate-profile
+profile="$HOME/profile.ext4"
+shared=''
+clear_singleton() {
+    config="$directory/.config"
+    [ ! -L "$config" ] && [ ! -L "$config/agenticos-chrome" ] || return 1
+    # 兩種環境的主機名稱與 PID 可不同。持有共用設定檔鎖時即可回收前次暫留的連結。
+    for name in SingletonLock SingletonCookie SingletonSocket; do
+        entry="$config/agenticos-chrome/$name"
+        if [ -L "$entry" ]; then rm -f "$entry"; fi
+    done
+}
+if grep -qx '9p2000.L' "$base/profile-9p" 2>/dev/null; then
+    # 原生與客體共用前，確保移轉及兩種工作階段只能依序使用設定檔。
+    umask 077
+    [ ! -L "$HOME/.profile-lock" ] || exit 1
+    exec 9>>"$HOME/.profile-lock"
+    if ! flock -n 9; then
+        echo 'Chrome 設定檔正在使用。' >&2
+        exit 1
+    fi
+    [ ! -L "$directory" ] || { echo 'Chrome 共用設定檔路徑無效。' >&2; exit 1; }
+    if [ -x "$native" ] && "$native" --probe --chrome "$base/chrome.ext4" "$vm/host"; then
+        if [ -d "$directory" ] || "$migrate" "$profile" "$directory"; then
+            clear_singleton
+            result=0
+            "$native" --chrome "$base/chrome.ext4" "$vm/host" "$directory" || result=$?
+            [ "$result" -eq 125 ] || exit "$result"
+        fi
+    fi
+    if [ -d "$directory" ]; then
+        clear_singleton
+        shared=$directory
+    fi
+elif [ -d "$directory" ]; then
+    echo '這個 Chrome 套件版本無法使用已移轉的設定檔。' >&2
+    exit 1
+fi
 cores=2
 if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
     set -- -accel kvm -cpu host
 elif [ ! -e /proc/self/ns/pid ]; then
     # 舊核心需完整模擬，依執行進度推進客體計時，讓 Chrome 子程序有時間啟動。
     cpu=max
-    if [ "$arch" = aarch64 ] && grep -qsx 'BOARD=TB-X705F' /etc/tablet-board; then
+    if [ -z "$shared" ] && [ "$arch" = aarch64 ] && grep -qsx 'BOARD=TB-X705F' /etc/tablet-board; then
         # 指令計時只用一條模擬執行緒，避免在其中輪流排程兩個客體核心。
         cpu=cortex-a55
         cores=1
@@ -42,7 +82,16 @@ elif [ ! -e /proc/self/ns/pid ]; then
 else
     set -- -accel tcg -cpu max
 fi
-boot='panic=1 quiet agenticos.profile=required'
+if [ -n "$shared" ]; then
+    boot='panic=1 quiet agenticos.profile=shared'
+    set -- "$@" -fsdev "local,id=profile,path=$shared,security_model=none,writeout=immediate" \
+        -device "virtio-9p-$bus,fsdev=profile,mount_tag=aos-chrome-profile"
+else
+    [ -s "$profile" ]
+    boot='panic=1 quiet agenticos.profile=required'
+    set -- "$@" -drive "if=none,id=profile,format=raw,discard=unmap,file=$profile" \
+        -device "virtio-blk-$bus,drive=profile,serial=aos-chrome-user"
+fi
 # 使用者網路的 DNS 轉送只採用主機第一個伺服器。把其他已設定的 IPv4
 # 伺服器傳給客體，主機回送位址則繼續由 QEMU 的 DHCP 轉送。
 fallback=$(awk '$1=="nameserver" && ++seen>1 {
@@ -51,14 +100,18 @@ fallback=$(awk '$1=="nameserver" && ++seen>1 {
     if (!known[$2]++) { printf "%s%s", n?",":"",$2; if (++n==2) exit }
 }' /etc/resolv.conf 2>/dev/null) || fallback=''
 [ -z "$fallback" ] || boot="$boot agenticos.dns_fallback=$fallback"
-profile="$HOME/profile.ext4"
-[ -s "$profile" ]
-exec "$vm/host/lib/ld-musl-$arch.so.1" --library-path "$vm/host/usr/lib:$vm/host/lib" \
+set -- "$vm/host/lib/ld-musl-$arch.so.1" --library-path "$vm/host/usr/lib:$vm/host/lib" \
     "$vm/host/usr/bin/qemu-system-$arch" -L "$vm/host/usr/share/qemu" \
     -nodefaults -no-user-config -machine "$machine" "$@" -smp "$cores" -m 1024 \
     -display none -monitor none -serial none -no-reboot -kernel "$kernel" -initrd "$initramfs" -append "$boot" \
     -drive "if=none,id=os,format=raw,readonly=on,file=$base/chrome.ext4" -device "virtio-blk-$bus,drive=os" \
-    -drive "if=none,id=profile,format=raw,discard=unmap,file=$profile" -device "virtio-blk-$bus,drive=profile,serial=aos-chrome-user" \
     -netdev user,id=internet,ipv6=off -device "virtio-net-$bus,netdev=internet" \
     -device "virtio-serial-$bus" -chardev socket,id=ui,fd=0 -device virtserialport,chardev=ui,name=agenticos.browser \
     -object rng-random,filename=/dev/urandom,id=rng -device "virtio-rng-$bus,rng=rng"
+if [ -z "$shared" ]; then exec "$@"; fi
+# 即使 QEMU 關閉額外的檔案描述符，啟動器也保留共用設定檔鎖直到客體退出。
+exec 4<&0
+"$@" <&4 4<&- &
+guest=$!
+trap 'kill "$guest" 2>/dev/null || :; wait "$guest" 2>/dev/null || :; exit 1' HUP INT TERM
+wait "$guest"

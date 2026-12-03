@@ -11,18 +11,31 @@ mkdir -p /dev/shm /tmp/browser /tmp/.X11-unix
 mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /dev/shm
 chmod 1777 /tmp/.X11-unix
 profile=''
+uid=65534 gid=65534
 for disk in /sys/class/block/vd*; do
     [ -r "$disk/serial" ] && [ "$(cat "$disk/serial")" = aos-chrome-user ] || continue
     profile=/dev/${disk##*/}
     break
 done
-if [ -n "$profile" ]; then
+if grep -qw agenticos.profile=shared /proc/cmdline; then
+    mount -t 9p -o trans=virtio,version=9p2000.L,cache=mmap,msize=131072,nosuid,nodev,noexec \
+        aos-chrome-profile /tmp/browser
+    uid=$(stat -c %u /tmp/browser)
+    gid=$(stat -c %g /tmp/browser)
+    [ "$uid" -gt 0 ] && [ "$gid" -gt 0 ] || exit 1
+    # 與主機使用同一個檔案擁有者，讓 SQLite、LevelDB 與 Chrome 子程序共用權限。
+    if ! getent passwd "$uid" >/dev/null; then
+        cat /etc/passwd > /run/chrome-passwd
+        printf 'agenticos-browser:x:%s:%s:Chrome:/tmp/browser:/bin/sh\n' "$uid" "$gid" >> /run/chrome-passwd
+        mount --bind /run/chrome-passwd /etc/passwd
+    fi
+elif [ -n "$profile" ]; then
     mount -t ext4 -o nosuid,nodev "$profile" /tmp/browser
 elif grep -qw agenticos.profile=required /proc/cmdline; then
     echo '找不到瀏覽器設定磁碟' >&2
     exit 1
 fi
-chown 65534:65534 /tmp/browser
+chown "$uid:$gid" /tmp/browser
 chmod 700 /tmp/browser
 ip link set lo up
 iface=$(ls /sys/class/net | sed '/^lo$/d' | head -1)
@@ -35,7 +48,7 @@ fi
 for port in /sys/class/virtio-ports/*; do
     [ "$(cat "$port/name")" = agenticos.browser ] || continue
     exec 3<>"/dev/${port##*/}"
-    HOME=/tmp/browser setpriv --reuid=65534 --regid=65534 --clear-groups dbus-run-session -- /usr/local/bin/agenticos-chrome-session <&3 >&3 3>&- || :
+    HOME=/tmp/browser setpriv --reuid="$uid" --regid="$gid" --clear-groups dbus-run-session -- /usr/local/bin/agenticos-chrome-session <&3 >&3 3>&- || :
     sync
     if [ -n "$profile" ]; then
         # Chrome 寫完後才歸還大段閒置空間，避免在瀏覽時同步處理每次刪除。
@@ -43,8 +56,8 @@ for port in /sys/class/virtio-ports/*; do
            [ "$discard" != 0 ] && command -v fstrim >/dev/null; then
             fstrim --quiet-unsupported --minimum 1M /tmp/browser || :
         fi
-        umount /tmp/browser || sync
     fi
+    if mountpoint -q /tmp/browser; then umount /tmp/browser || sync; fi
     break
 done
 if [ -n "$lease" ]; then kill "$lease" 2>/dev/null || :; wait "$lease" || :; fi

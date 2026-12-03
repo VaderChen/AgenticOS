@@ -14,4 +14,7 @@ start_pre() {
     if [ -e /proc/self/ns/user ] && command -v fuse2fs >/dev/null && [ ! -c /dev/fuse ]; then
         modprobe fuse 2>/dev/null || :
     fi
+    if [ -e /proc/self/ns/user ] && [ ! -c /dev/net/tun ]; then
+        modprobe tun 2>/dev/null || :
+    fi
 }

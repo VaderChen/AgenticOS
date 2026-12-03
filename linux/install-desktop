@@ -24,7 +24,8 @@ for f in graphics/vulkan-*; do put "$f" "/opt/agenticos/$f" 755; done
 mkdir -p /usr/local/libexec
 put agenticos-bluetooth /usr/local/libexec/agenticos-bluetooth 755
 put graphics/webview-launch /usr/local/libexec/agenticos-webview-launch 755
-put graphics/webview-native /usr/local/libexec/agenticos-webview-native 755
+put sandbox /usr/local/libexec/agenticos-browser-sandbox 755
+put migrate-profile /usr/local/libexec/agenticos-browser-migrate-profile 755
 put install-webview /opt/agenticos/install-webview 755
 put install-voice /opt/agenticos/install-voice 755
 put sparse-image /opt/agenticos/sparse-image 755

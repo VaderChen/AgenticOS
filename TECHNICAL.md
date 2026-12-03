@@ -38,7 +38,9 @@ x64 為三次執行的中位數，使用同一批套件內的 WPE WebKit `2.54.3
 
 標準套件的 WebView 啟動器可用 FUSE 唯讀掛載既有的 `web.ext4`，在 Bubblewrap 與 WebKit 內容沙箱內執行。桌面啟動時會嘗試載入 FUSE 核心模組。具備使用權限時，沙箱可存取 DRM render 節點。原生沙箱建立失敗時會切回 KVM 或 TCG，維持舊核心的相容性。x64 和 ARM64 的 6.18.66 測試映像均已通過正式啟動器的開頁、點擊及結束後回收。ARM64 HVF 兩輪的可操作首幀為 3.20 至 3.46 秒，點擊至更新為 66 至 76 毫秒。x64 以 TCG 虛擬機檢查功能，實體主機的效能與 GPU 路徑仍待驗證。
 
-Chrome 的客體與原生引擎都已通過本機頁面測試。ARM64 6.18.66 以 virtio-9p 共用測試資料庫，主機建立 SQLite WAL 資料庫，客體用一般使用者讀取並提交交易。卸載後，主機讀回雙方資料並通過 `integrity_check`。正式原生啟動仍待驗證 Chrome 能否在兩種模式間交替使用同一份設定檔，並保留書籤與網站資料。[QEMU 共用檔案系統](https://www.qemu.org/docs/master/system/invocation.html) · [SQLite WAL](https://www.sqlite.org/wal.html)
+Chrome 原生啟動沿用唯讀應用程式映像，保留 Chromium 的內容沙箱，並以 slirp4netns 提供獨立的網路命名空間。首次原生啟動時，會將狀態正常的舊 `profile.ext4` 複製到私有設定目錄，保留舊映像。之後原生 Chrome 直接使用目錄，QEMU 客體則透過 virtio-9p 使用同一份資料。啟動器持有排他鎖到工作階段結束，並在換模式前清除前次暫留的 Chromium 工作階段連結。缺少原生能力且尚未移轉的 P10 仍沿用 ext4 設定磁碟。[QEMU 共用檔案系統](https://www.qemu.org/docs/master/system/invocation.html) · [slirp4netns](https://github.com/rootless-containers/slirp4netns)
+
+ARM64 用實際 Chrome 在原生與 6.18.66 客體間交替開啟同一份測試設定檔，兩邊所寫的 Cookie 與網站本機儲存都保留下來。以正式客體啟動腳本新增的書籤，切回原生後也能讀到，Cookie 資料庫通過 SQLite `integrity_check`。x64 與 ARM64 的 6.18.66 測試映像已使用正式原生啟動器連到本機 HTTP 服務、繪製頁面與回應點擊。x64 使用 TCG 模擬 CPU，實機效能與 GPU 加速仍待驗證。[SQLite WAL](https://www.sqlite.org/wal.html)
 
 Linux 7.3.7 保留在內部測試。Alpine Edge 的 `7.3.7-1-virt` 已在 x64 與 ARM64 QEMU 客體驗證 WebView 點擊與 Chrome 網頁繪製。兩種架構的 `7.3.7-1-lts` 標準 ISO 均在 QEMU 驗證 UEFI、圖形安裝精靈、模組映像驗章與掛載、NVMe 和 DHCP。實體主機的原生驅動相容性仍待驗證。[Linux 發行狀態](https://www.kernel.org/) · [Alpine Edge 核心套件](https://pkgs.alpinelinux.org/package/edge/main/aarch64/linux-lts)
 
@@ -662,6 +664,8 @@ ARM64 與 x64 各提供一個標準 UEFI 安裝 ISO。安裝精靈會詢問是�
 日常修改完成後執行語法檢查與 Smoke 測試。收到明確的發行指示後，才更新正式版號、發布 OTA 與建立 GitHub Release。開始發行時執行 `node scripts/release-version.cjs --stamp`。共用的 `VERSION` 記錄台北時間的 `0.YY.MMDD build HHmm`，兩個架構使用同一分鐘的版號。僅更新已安裝的套件時，可以沿用標準 ISO。版本索引的 `installers[].media_version` 記錄開機媒體的建置版號，透過網路安裝時會取得目前發行的套件。下載目錄與 Git 標籤使用 `0.YY.MMDD-build.HHmm`，桌面 APK 使用 `0.YY.MMDD.HHmm-r0`，獨立元件保留自己的版本。
 
 維護者先準備兩個架構的桌面與元件成品，將 RSA 簽章私鑰以 `package.rsa` 存在 `AGENTICOS_PACKAGE_KEYS` 指定的目錄。發行修改過的元件前，需提高該元件的版本或 `-rN` 修訂號。封裝器會拒絕覆寫內容不同的既有版號。[套件版本表](linux/installer/versions.tsv)
+
+含 Chrome 原生啟動的版本需要以同一份來源重新建置 Chrome 與 WebView 客體套件。Chrome 客體包含 virtio-9p 模組與設定檔格式標記，WebView 客體套件提供共用的 slirp4netns 程序。
 
 ```sh
 ./scripts/package-installer-repo.sh ARM64

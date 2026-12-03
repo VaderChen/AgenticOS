@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 vm=/var/lib/agenticos-dev/webview-vm
-native=/usr/local/libexec/agenticos-webview-native
+native=/usr/local/libexec/agenticos-browser-sandbox
 engine_status=missing
 for engine in /usr/local/libexec/agenticos-webview /usr/local/bin/agenticos-webview /opt/agenticos/webkit/agenticos-webview; do
     [ -x "$engine" ] || continue
