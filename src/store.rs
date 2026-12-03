@@ -138,10 +138,18 @@ pub struct Identity {
 
 pub struct Store {
     dir: PathBuf,
-    _lock: File,
+    lock: File,
     pub desktop: Desktop,
     pub identity: Identity,
 }
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        // 子程序可能在 exec 前暫時繼承描述元。結束工作階段時直接解除鎖。
+        let _ = self.lock.unlock();
+    }
+}
+
 fn load<T: Default + DeserializeOwned>(path: &Path) -> Result<T> {
     match File::open(path) {
         Ok(f) => Ok(serde_json::from_reader(BufReader::new(f))
@@ -179,7 +187,7 @@ impl Store {
             .context("桌面資料已由另一個工作階段使用，或無法取得鎖")?;
         let mut store = Self {
             dir: dir.into(),
-            _lock: lock,
+            lock,
             desktop: load(&dir.join("desktop.json"))?,
             identity: load(&dir.join("identity.json"))?,
         };
@@ -254,5 +262,25 @@ impl Store {
             d.current = id.into();
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_lock_is_released_when_store_closes() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let store = Store::open(temp.path())?;
+        let inherited = store.lock.try_clone()?;
+        assert!(Store::open(temp.path()).is_err());
+        drop(store);
+        // 模擬短暫繼承同一個檔案描述元、尚未完成 exec 的子程序。
+        let reopened = Store::open(temp.path())?;
+        drop(inherited);
+        assert!(Store::open(temp.path()).is_err());
+        drop(reopened);
+        Ok(())
     }
 }
