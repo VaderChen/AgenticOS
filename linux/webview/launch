@@ -1,18 +1,49 @@
 #!/bin/sh
 set -eu
 vm=/var/lib/agenticos-dev/webview-vm
-engine=/usr/local/libexec/agenticos-webview
-[ -x "$engine" ] || engine=/usr/local/bin/agenticos-webview
-packaged=/opt/agenticos/webkit/agenticos-webview
-if [ ! -x "$engine" ] && [ -x "$packaged" ] && ldd "$packaged" >/dev/null 2>&1; then
-    engine=$packaged
-fi
-if [ -x "$vm/start" ]; then
-    if [ ! -x "$engine" ] || ! unshare -Ur true 2>/dev/null; then
-        vm=$(CDPATH='' cd -P "$vm" && pwd -P)
-        exec "$vm/start"
+engine_status=missing
+for engine in /usr/local/libexec/agenticos-webview /usr/local/bin/agenticos-webview /opt/agenticos/webkit/agenticos-webview; do
+    [ -x "$engine" ] || continue
+    engine_status=incompatible
+    if dependencies=$(ldd "$engine" 2>&1) && ! printf '%s\n' "$dependencies" | grep -q 'not found'; then
+        engine_status=available
+        break
     fi
+done
+
+check_sandbox() {
+    for ns in user pid mnt net ipc uts; do
+        if [ ! -e "/proc/self/ns/$ns" ]; then
+            printf 'missing_namespace_%s\n' "$ns"
+            return
+        fi
+    done
+    if ! command -v bwrap >/dev/null 2>&1; then
+        echo missing_bubblewrap
+    elif unshare -Urpinmu -f true >/dev/null 2>&1; then
+        echo available
+    else
+        echo unshare_failed
+    fi
+}
+
+sandbox=unchecked
+if [ "$engine_status" = available ] || [ "${1:-}" = --probe ]; then sandbox=$(check_sandbox); fi
+mode=unavailable
+if [ "$engine_status" = available ] && [ "$sandbox" = available ]; then
+    mode=native
+elif [ -x "$vm/start" ]; then
+    mode=tcg
+    if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then mode=kvm; fi
 fi
+if [ "${1:-}" = --probe ]; then
+    printf 'architecture=%s\nmode=%s\nnative_engine=%s\nsandbox=%s\n' "$(uname -m)" "$mode" "$engine_status" "$sandbox"
+    exit 0
+fi
+case "$mode" in
+    kvm|tcg) vm=$(CDPATH='' cd -P "$vm" && pwd -P); exec "$vm/start";;
+    unavailable) printf 'WebView 無可用的執行環境（引擎 %s，沙箱 %s）\n' "$engine_status" "$sandbox" >&2; exit 1;;
+esac
 runtime=$(mktemp -d /tmp/agenticos-web.XXXXXX)
 trap 'rm -rf "$runtime"' EXIT
 export HOME="$runtime" XDG_RUNTIME_DIR="$runtime" GSETTINGS_BACKEND=memory

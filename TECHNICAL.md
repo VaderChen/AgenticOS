@@ -132,6 +132,8 @@ GPU 工作程序就緒後，首張兩倍縮放畫面可先使用通用管線。�
 
 共用程式透過標準 Vulkan loader 選取裝置。P10 的板級轉接程式從唯讀原廠分割區取得 Adreno 驅動與韌體。平板的 Linux 3.18 缺少 WebKit 程序沙箱使用的命名空間，因此 WebView 可在本機執行無網路介面的唯讀 Linux 客體。一般 Linux 平台可直接使用原生 WPE。Web App 可載入套件自身的文件和程式，瀏覽器程序使用獨立身分與暫存工作階段。[WPE 平台架構](https://wpewebkit.org/about/architecture.html)
 
+WebKit 原生引擎和 WebView 客體套件均提供 x64 與 ARM64。啟動器優先選用相依函式庫可載入、且目前執行身分能建立沙箱命名空間的原生引擎。相容路徑依 `/dev/kvm` 權限選用 KVM 或 TCG。以桌面的執行身分執行 `/usr/local/libexec/agenticos-webview-launch --probe`，可查看目前的架構、啟動模式、原生引擎相容性與第一個沙箱阻礙。TB-X705F 實機核心停用了使用者、PID 與 UTS 命名空間，也缺少 IPC 命名空間。原生移植需驗證這些核心能力，並提供可在 Alpine 執行的 WPE 及 Bubblewrap 相依套件。[WebKit 沙箱實作](https://github.com/WebKit/WebKit/blob/main/Source/WebKit/UIProcess/Launcher/glib/BubblewrapLauncher.cpp)
+
 P10 的桌面繪圖服務會開啟 `/dev/kgsl-3d0`，透過 `vulkan.msm8953.so` 使用實體 GPU。目前隨系統提供的 QEMU 沒有虛擬 3D GPU 裝置，Chrome 與 WebView 客體內的網頁內容使用軟體繪製。透過 VirtIO GPU 讓客體提交硬體繪圖指令，需要主機渲染後端、QEMU 虛擬 GPU 及客體核心驅動共同支援。[QEMU VirtIO GPU 架構](https://www.qemu.org/docs/master/system/devices/virtio/virtio-gpu.html)
 
 已在同一台 P10 驗證主機的 OpenGL ES 離屏繪圖。在桌面既有的驅動環境直接載入 Qualcomm EGL 與 GLES 函式庫，取得 EGL 1.5、OpenGL ES 3.2 的 Adreno 506，並核對紅、藍兩色圖案的全部 256 個像素。此路徑可供後續實作虛擬 GPU 主機端時驗證驅動。
