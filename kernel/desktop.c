@@ -326,15 +326,51 @@ const struct EdgePixel *linux_edge_at(unsigned x, unsigned y) {
     const struct EdgePixel *edge = &edges[*slot - 1];
     return display->pixels[(size_t)y * display->stride + x] == edge->expected ? edge : NULL;
 }
-void linux_blit_rgb(int x, int y, int w, int h, const uint32_t *src, unsigned sw, unsigned sh) {
-    if (w <= 0 || h <= 0 || !sw || !sh) return;
-    x += tx;
-    y += ty;
-    int left = clamp(clamp(x, cx, cx + cw), 0, width);
-    int right = clamp(clamp(x + w, cx, cx + cw), 0, width);
-    int top = clamp(clamp(y, cy, cy + ch), 0, height);
-    int bottom = clamp(clamp(y + h, cy, cy + ch), 0, height);
-    if (left >= right || top >= bottom) return;
+struct ImageClip { int left, top, right, bottom; };
+static struct ImageClip image_occlusion;
+void linux_image_occlusion(int left, int top, int right, int bottom) {
+    image_occlusion = (struct ImageClip){left, top, right, bottom};
+}
+static unsigned visible_image_clips(struct ImageClip bounds, struct ImageClip visible[4]) {
+    if (bounds.left >= bounds.right || bounds.top >= bounds.bottom) return 0;
+    struct ImageClip cover = {
+        clamp(image_occlusion.left, bounds.left, bounds.right),
+        clamp(image_occlusion.top, bounds.top, bounds.bottom),
+        clamp(image_occlusion.right, bounds.left, bounds.right),
+        clamp(image_occlusion.bottom, bounds.top, bounds.bottom),
+    };
+    if (cover.left >= cover.right || cover.top >= cover.bottom) {
+        visible[0] = bounds;
+        return 1;
+    }
+    unsigned count = 0;
+    if (bounds.top < cover.top)
+        visible[count++] = (struct ImageClip){bounds.left, bounds.top, bounds.right, cover.top};
+    if (bounds.left < cover.left)
+        visible[count++] = (struct ImageClip){bounds.left, cover.top, cover.left, cover.bottom};
+    if (cover.right < bounds.right)
+        visible[count++] = (struct ImageClip){cover.right, cover.top, bounds.right, cover.bottom};
+    if (cover.bottom < bounds.bottom)
+        visible[count++] = (struct ImageClip){bounds.left, cover.bottom, bounds.right, bounds.bottom};
+    return count;
+}
+struct ImageSamples { unsigned index, remainder, step, fraction, extent; };
+static struct ImageSamples image_samples(unsigned offset, unsigned source, unsigned extent) {
+    uint64_t first = (uint64_t)offset * source;
+    return (struct ImageSamples){first / extent, first % extent, source / extent,
+                                  source % extent, extent};
+}
+static unsigned next_image_sample(struct ImageSamples *samples) {
+    unsigned index = samples->index;
+    unsigned remainder = samples->remainder + samples->fraction;
+    bool carry = remainder >= samples->extent;
+    samples->index += samples->step + carry;
+    samples->remainder = carry ? remainder - samples->extent : remainder;
+    return index;
+}
+static void blit_rgb_clip(int x, int y, int w, int h, const uint32_t *src, unsigned sw,
+                          unsigned sh, struct ImageClip clip) {
+    int left = clip.left, top = clip.top, right = clip.right, bottom = clip.bottom;
     forget_edges(left, top, right, bottom);
 
     typedef uint32_t FourPixels __attribute__((vector_size(16)));
@@ -346,20 +382,22 @@ void linux_blit_rgb(int x, int y, int w, int h, const uint32_t *src, unsigned sw
     unsigned n = (unsigned)(right - left);
     unsigned group_start = 0, group_end = 0;
     int step = sw > (unsigned)w ? 1 : -1;
+    /* 各片仍按原本的視窗位置取樣。首點之後以整數餘數推進，避免逐點除法。 */
+    struct ImageSamples rows = image_samples(top - y, sh, (unsigned)h);
+    if (sw != (unsigned)w) {
+        struct ImageSamples samples = image_samples(left - x, sw, (unsigned)w);
+        for (unsigned i = 0; i < n; ++i) columns[i] = next_image_sample(&samples);
+    }
     /* 大幅縮小時直接依索引取樣，讓純量迴圈保有獨立且連續的排程。 */
     if ((uint64_t)sw * 3 > (uint64_t)(unsigned)w * 4 && sh >= (unsigned)h) {
-        for (int xx = left; xx < right; ++xx)
-            columns[xx - left] = (uint64_t)(xx - x) * sw / (unsigned)w;
         for (int yy = top; yy < bottom; ++yy) {
-            const uint32_t *row = src + (size_t)(yy - y) * sh / (unsigned)h * sw;
+            const uint32_t *row = src + (size_t)next_image_sample(&rows) * sw;
             uint32_t *out = canvas + (size_t)yy * width + left;
             for (int i = 0; i < right - left; ++i) out[i] = row[columns[i]] & 0xffffff;
         }
         return;
     }
     if (sw != (unsigned)w) {
-        for (unsigned i = 0; i < n; ++i)
-            columns[i] = (uint64_t)((unsigned)(left - x) + i) * sw / (unsigned)w;
         /* 寬比為 2/3 至 4/3 時，每四個取樣中至多一次跳過或重複。
            兩側各保留至少四個可見像素，讓未對齊的四像素讀取位於同一來源列。 */
         if (n >= 12 && (uint64_t)sw * 3 >= (uint64_t)(unsigned)w * 2 &&
@@ -375,7 +413,7 @@ void linux_blit_rgb(int x, int y, int w, int h, const uint32_t *src, unsigned sw
     }
     unsigned previous = ~0u;
     for (int yy = top; yy < bottom; ++yy) {
-        unsigned sy = (uint64_t)(yy - y) * sh / (unsigned)h;
+        unsigned sy = next_image_sample(&rows);
         uint32_t *out = canvas + (size_t)yy * width + left;
         if (sy == previous) {
             memcpy(out, out - width, n * sizeof *out);
@@ -406,17 +444,38 @@ void linux_blit_rgb(int x, int y, int w, int h, const uint32_t *src, unsigned sw
         for (; i < n; ++i) out[i] = row[columns[i]] & 0xffffffu;
     }
 }
+void linux_blit_rgb(int x, int y, int w, int h, const uint32_t *src, unsigned sw, unsigned sh) {
+    if (w <= 0 || h <= 0 || !sw || !sh) return;
+    x += tx;
+    y += ty;
+    struct ImageClip bounds = {clamp(clamp(x, cx, cx + cw), 0, width),
+                               clamp(clamp(y, cy, cy + ch), 0, height),
+                               clamp(clamp(x + w, cx, cx + cw), 0, width),
+                               clamp(clamp(y + h, cy, cy + ch), 0, height)};
+    struct ImageClip visible[4];
+    unsigned count = visible_image_clips(bounds, visible);
+    for (unsigned i = 0; i < count; ++i)
+        blit_rgb_clip(x, y, w, h, src, sw, sh, visible[i]);
+}
 void linux_image_blit(int x,int y,int w,int h,const unsigned *pixels,unsigned stride,bool rgba) {
     layer=pixels;layer_count=(unsigned)h*stride;layer_rgba=rgba;
     x+=tx; y+=ty;
     int left=clamp(x,cw?cx:0,cw?cx+cw:width), top=clamp(y,ch?cy:0,ch?cy+ch:height);
     int right=clamp(x+w,left,cw?cx+cw:width), bottom=clamp(y+h,top,ch?cy+ch:height);
-    right=clamp(right,0,width); bottom=clamp(bottom,0,height);
-    forget_edges(clamp(left,0,width),clamp(top,0,height),clamp(right,0,width),clamp(bottom,0,height));
-    for(int yy=clamp(top,0,height);yy<bottom;yy++)
-        for(int xx=clamp(left,0,width);xx<right;xx++){
-            canvas[(size_t)yy*width+xx]=0xfe000000u | ((unsigned)(yy-y)*stride+(unsigned)(xx-x));
+    struct ImageClip bounds = {clamp(left, 0, width), clamp(top, 0, height),
+                               clamp(right, 0, width), clamp(bottom, 0, height)};
+    struct ImageClip visible[4];
+    unsigned count = visible_image_clips(bounds, visible);
+    for (unsigned i = 0; i < count; ++i) {
+        struct ImageClip clip = visible[i];
+        forget_edges(clip.left, clip.top, clip.right, clip.bottom);
+        for (int yy = clip.top; yy < clip.bottom; ++yy) {
+            uint32_t index = 0xfe000000u | ((unsigned)(yy - y) * stride + (unsigned)(clip.left - x));
+            uint32_t *out = canvas + (size_t)yy * width + clip.left;
+            for (int xx = clip.left; xx < clip.right; ++xx)
+                *out++ = index++;
         }
+    }
 }
 static uint32_t blend_color(uint32_t old,uint32_t fg,unsigned alpha){
     unsigned inv=255-alpha;

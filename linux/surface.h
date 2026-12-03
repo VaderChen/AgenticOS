@@ -46,6 +46,7 @@ int linux_edit_target(void);
 bool linux_window_motion(int x, int y, bool down, int width, int height);
 void linux_viewport(int offset_x, int offset_y, int clip_x, int clip_y,
                     int clip_w, int clip_h);
+void linux_image_occlusion(int left, int top, int right, int bottom);
 
 bool desktop_recording(void);
 bool desktop_cangjie(void);

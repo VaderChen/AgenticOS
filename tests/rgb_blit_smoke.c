@@ -44,11 +44,15 @@ static void check(unsigned sw, unsigned sh, int w, int h, int x, int y, bool fro
     if (pick(3)==0) { clip_x=clip_y=0; clip_w=W; clip_h=H; }
     if (sh==1) { ox=oy=clip_x=clip_y=0; clip_w=W; clip_h=H; }
     canvas_viewport(ox,oy,clip_x,clip_y,clip_w,clip_h);
+    const struct ImageClip cover = front_guard ? (struct ImageClip){25, 10, 100, 64}
+                                                 : (struct ImageClip){0};
+    linux_image_occlusion(cover.left, cover.top, cover.right, cover.bottom);
     bool erased[4]={0};
     for(int ey=0;ey<H;++ey) for(int ex=0;ex<W;++ex) {
         int px=ex-x-ox, py=ey-y-oy;
         if(ex<clip_x || ex>=clip_x+clip_w || ey<clip_y || ey>=clip_y+clip_h ||
            px<0 || px>=w || py<0 || py>=h)continue;
+        if(ex>=cover.left && ex<cover.right && ey>=cover.top && ey<cover.bottom)continue;
         size_t i=(uint64_t)py*sh/(unsigned)h*sw+(uint64_t)px*sw/(unsigned)w;
         expected[ey*W+ex]=pixels[i]&0xffffff;
         for(unsigned j=0;j<4;++j)

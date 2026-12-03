@@ -70,7 +70,7 @@ static void draw_content(enum WinId id, int w, int h) {
   if (id == WIN_BROWSER) browser_draw(w, h);
   else if (id == WIN_CONTENT) app_view_draw(w, h);
   else {
-    assert(id == WIN_MONITOR);
+    assert(id == WIN_MONITOR || id == WIN_SETTINGS);
     rect(4, 6, w - 8, 19, ACCENT);
   }
 }
@@ -105,11 +105,11 @@ static void title_press(enum WinId id, int from_right) {
   const struct Window *p = window_get(id);
   assert(windows_press(p->x + p->w - from_right, p->y + 15, NULL));
 }
-static void move_by(enum WinId id, int delta) {
+static void move_by(enum WinId id, int dx, int dy) {
   const struct Window *p = window_get(id);
   int x = p->x + 24, y = p->y + 16;
   assert(windows_press(x, y, NULL));
-  assert(windows_move(x + delta, y, true) && windows_move(x + delta, y, false));
+  assert(windows_move(x + dx, y + dy, true) && windows_move(x + dx, y + dy, false));
 }
 
 int main(int argc, char **argv) {
@@ -136,11 +136,15 @@ int main(int argc, char **argv) {
   scene("Chrome closing", WIN_BROWSER, true, 1);
   closing = false;
   scene("Chrome exposed", WIN_BROWSER, true, 1);
+  window_open(WIN_SETTINGS);
+  move_by(WIN_SETTINGS, 142, 65);
+  scene("Chrome four visible regions", WIN_BROWSER, true, 1);
+  window_close(WIN_SETTINGS);
   window_open(WIN_MONITOR);
   scene("Chrome covered", WIN_BROWSER, false, FRAMES);
-  move_by(WIN_MONITOR, 2);
+  move_by(WIN_MONITOR, 2, 0);
   scene("Chrome near rounded corner", WIN_BROWSER, true, 1);
-  move_by(WIN_MONITOR, 30);
+  move_by(WIN_MONITOR, 30, 0);
   scene("Chrome partially covered", WIN_BROWSER, true, 1);
   for (unsigned i = 0; i < W * H; ++i) chrome_frame[i] ^= 0x55ff33;
   title_press(WIN_MONITOR, 60);
@@ -155,8 +159,16 @@ int main(int argc, char **argv) {
   scene("WebView failure", WIN_CONTENT, true, 1);
   web_broken = web_waiting = false;
   scene("WebView exposed", WIN_CONTENT, true, 1);
+  window_open(WIN_SETTINGS);
+  move_by(WIN_SETTINGS, 142, 65);
+  scene("WebView four visible regions", WIN_CONTENT, true, 1);
+  window_close(WIN_SETTINGS);
+  window_open(WIN_BROWSER);
+  move_by(WIN_BROWSER, 120, 0);
+  scene("Chrome over WebView", WIN_CONTENT, true, 1);
+  title_press(WIN_BROWSER, 60);
   window_open(WIN_MONITOR);
-  move_by(WIN_MONITOR, -32);
+  move_by(WIN_MONITOR, -32, 0);
   scene("WebView covered", WIN_CONTENT, false, FRAMES);
   title_press(WIN_MONITOR, 100);
   window_open(WIN_CONTENT);
@@ -181,6 +193,9 @@ int main(int argc, char **argv) {
   web_w /= 2;
   web_h /= 2;
   scene("WebView scaled frame", WIN_CONTENT, true, 1);
+  window_open(WIN_SETTINGS);
+  scene("WebView scaled frame under window", WIN_CONTENT, true, 1);
+  window_close(WIN_SETTINGS);
 
   app_view_message('o', "3D");
   app_view_message('v', "0 0 0 ffffff\n1 0 0 ff0000\n0 1 1 00ff00\n");

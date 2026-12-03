@@ -240,6 +240,28 @@ bool window_content_visible(enum WinId id) {
       return !content_covered(i);
   return false;
 }
+static void cover_window_image(int index, int x, int y, int w, int h) {
+  struct RectBounds largest = {0};
+  int largest_area = 0;
+  for (int i = index + 1; i < WIN_COUNT; ++i) {
+    const struct Window *front = &windows[order[i]];
+    if (!front->open || front->minimized)
+      continue;
+    /* 窗框上下緣可能會混入下層色彩。只取實心視窗底色的中央帶。 */
+    struct RectBounds cover = {bound(front->x, x, x + w),
+      bound(front->y + WINDOW_RADIUS, y, y + h),
+      bound(front->x + front->w, x, x + w),
+      bound(front->y + front->h - WINDOW_RADIUS, y, y + h)};
+    if (cover.left >= cover.right || cover.top >= cover.bottom)
+      continue;
+    int area = (cover.right - cover.left) * (cover.bottom - cover.top);
+    if (area > largest_area) {
+      largest = cover;
+      largest_area = area;
+    }
+  }
+  linux_image_occlusion(largest.left, largest.top, largest.right, largest.bottom);
+}
 static void draw_frame(enum WinId id, const struct Window *p, unsigned title_fill, bool controls) {
   struct RectBounds body = {p->x, p->y + WINDOW_RADIUS, p->x + p->w,
                             p->y + p->h - WINDOW_RADIUS};
@@ -281,13 +303,18 @@ void windows_draw(void (*content)(enum WinId, int, int)) {
       continue;
     draw_frame(id, p, id == focus ? NAV : ROW_SURFACE, true);
     int x = p->x + 2, y = p->y + 36, w = p->w - 4, h = p->h - 40;
-    if ((id == WIN_BROWSER || id == WIN_CONTENT) && content_covered(i)) {
+    bool draws_image = id == WIN_BROWSER || id == WIN_CONTENT;
+    if (draws_image && content_covered(i)) {
       /* 客體仍接收新尺寸與畫格。3D 場景則保留原本的渲染回呼。 */
       if (id == WIN_BROWSER || app_view_prepare_web(w, h))
         continue;
     }
     linux_viewport(x, y, x, y, w, h);
+    if (draws_image && i < WIN_COUNT - 1)
+      cover_window_image(i, x, y, w, h);
     content(id, w, h);
+    if (draws_image && i < WIN_COUNT - 1)
+      linux_image_occlusion(0, 0, 0, 0);
     linux_viewport(0, 0, 0, 0, 0, 0);
   }
   int x = 14;
