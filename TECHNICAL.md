@@ -21,7 +21,24 @@ x64 與 ARM64 優先採用可通過相容性測試的新版核心。兩種架構
 
 ARM64 與 x64 的 `6.18.66-0-lts` 測試 ISO 已在 QEMU 從 UEFI 開到圖形安裝精靈。ARM64 使用 HVF 與虛擬光碟，x64 從虛擬 USB 儲存裝置開機。兩版的模組映像均通過驗章並掛載，VirtIO 網卡取得 DHCP 租約，精靈辨識出空白 NVMe 磁碟。ARM64 映像比原版增加 64 KiB，x64 增加 1 MiB。
 
-Alpine Edge 的 `7.3.7-1-virt` 已在 x64 與 ARM64 QEMU 客體驗證 WebView 點擊與 Chrome 網頁繪製。`7.3.7-1-lts` 也已用 ARM64 標準 ISO 跑過 UEFI、圖形安裝精靈、模組映像掛載、NVMe 與 DHCP 測試。x64 的 7.3.7 標準 ISO 與實體主機的原生驅動相容性仍待驗證。[Linux 發行狀態](https://www.kernel.org/) · [Alpine Edge 核心套件](https://pkgs.alpinelinux.org/package/edge/main/aarch64/linux-lts)
+### WebView 與 Chrome 三平台實測
+
+測試用本機頁面核對首次可操作畫格，送出點擊後核對畫面變色。原生測試將套件內的 Debian 根檔案系統放進 Bubblewrap 沙箱，保留瀏覽器的內容沙箱。x64 使用 Local_NVidia 實機的 `6.18.66-0-lts`，ARM64 使用 HVF 虛擬機內的同版核心，兩者都直接啟動原生瀏覽器程序。P10 使用 eMMC 上的 3.18.120 板級核心及目前部署的 TCG 相容模式。
+
+| 環境 | WebView 可操作首幀／點擊更新 | Chrome 開頁完成／點擊更新 |
+| --- | ---: | ---: |
+| x64 實機，原生沙箱 | 273 毫秒／26 毫秒 | 654 毫秒／16 毫秒 |
+| x64 實機，正式啟動器使用 KVM | 1,014 毫秒／23 毫秒 | 1,506 毫秒／16 毫秒 |
+| ARM64 HVF，原生沙箱 | 1,890 毫秒／62 毫秒 | 3,246 毫秒／48 毫秒 |
+| P10 實機，TCG 相容模式 | 111.815 秒／6.536 秒 | 256.164 秒／1.403 秒 |
+
+x64 為三次執行的中位數，使用同一批套件內的 WPE WebKit `2.54.3` 與 Chrome `158.0.8127.88` 比較原生和 KVM。在同一台 x64 實機，另用 Google 簽章套件庫的 Chrome `158.0.8127.107` 驗證原生啟動，開頁與點擊更新中位數分別為 657 和 17 毫秒。ARM64 為 `158.0.8127.107` 候選包的一次測量。P10 為目前安裝版本的一次測量。
+
+這些數字涵蓋本機頁面與畫面更新，原生沙箱未掛入 GPU。正式啟動器的原生依賴、硬體加速、連網與持久設定仍待整合驗證。P10 實機缺少 user、PID、IPC 與 UTS 命名空間，新版核心需先完成板級移植。6.18.66 仍是發行候選。[P10 板級驗證](ota/README.md#原生-webview-核心組態)
+
+Linux 7.3.7 保留在內部測試。Alpine Edge 的 `7.3.7-1-virt` 已在 x64 與 ARM64 QEMU 客體驗證 WebView 點擊與 Chrome 網頁繪製。兩種架構的 `7.3.7-1-lts` 標準 ISO 均在 QEMU 驗證 UEFI、圖形安裝精靈、模組映像驗章與掛載、NVMe 和 DHCP。實體主機的原生驅動相容性仍待驗證。[Linux 發行狀態](https://www.kernel.org/) · [Alpine Edge 核心套件](https://pkgs.alpinelinux.org/package/edge/main/aarch64/linux-lts)
+
+可設定 `AGENTICOS_INSTALLER_APK_MIRROR`，以本機套件鏡像重建核心。目錄保留 Alpine 套件庫的 `main/<架構>` 及 `community/<架構>` 結構，含官方簽章的 `APKINDEX.tar.gz` 與所需 APK。建置工具使用目標架構的 Alpine 公鑰，並在關閉網路的容器內安裝核心套件。交叉建置仍可用主機原生工具執行壓縮。
 
 ## 從原始碼開始
 

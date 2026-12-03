@@ -18,7 +18,13 @@ output=$(CDPATH='' cd "$(dirname "$4")" && pwd -P)/$(basename "$4")
 repo=$(CDPATH='' cd "$(dirname "$0")/.." && pwd -P)
 work=$(mktemp -d "$(dirname "$output")/.installer-kernel.XXXXXX")
 prepared=''
-trap 'rm -r "$work"; if [ -n "$prepared" ]; then rm -r "$prepared"; fi' EXIT
+key_container=''
+cleanup() {
+    if [ -n "$key_container" ]; then docker rm "$key_container" >/dev/null || :; fi
+    if [ -n "$prepared" ]; then rm -r "$prepared"; fi
+    rm -r "$work"
+}
+trap cleanup EXIT
 bsdtar -tf "$base" > "$work/entries"
 grep -q "^apks/$cpu/" "$work/entries" || { echo '安裝 ISO 與指定的架構不符。' >&2; exit 1; }
 old_config=$(awk '/^boot\/config-[0-9][0-9.]*-[0-9]+-lts$/ {print; count++} END {exit count!=1}' "$work/entries") ||
@@ -32,19 +38,43 @@ if [ ! -d "$boot_set" ]; then
         } END {exit !(NR==1 && valid==1)}') || { echo '無法辨識 ISO 的 Alpine 穩定版號。' >&2; exit 1; }
     prepared=$(mktemp -d "$(dirname "$bundle")/.kernel-boot.XXXXXX")
     boot_set=$prepared
-    docker run --rm --platform "linux/$platform" --tmpfs /tmp:rw,exec -v "$boot_set:/out" \
-        "alpine:$alpine" sh -ec '
-        apk add --no-cache alpine-conf openssl mkinitfs squashfs-tools kmod
+    image=alpine:$alpine
+    set -- --platform "linux/$platform"
+    if [ -n "${AGENTICOS_INSTALLER_APK_MIRROR:-}" ]; then
+        mirror=$(realpath "$AGENTICOS_INSTALLER_APK_MIRROR")
+        [ -s "$mirror/main/$cpu/APKINDEX.tar.gz" ] || { echo '找不到指定架構的 APK 套件索引。' >&2; exit 1; }
+        key_container=$(docker create --platform "linux/$platform" "$image" true)
+        mkdir "$work/keys"
+        docker cp -L "$key_container:/etc/apk/keys/." "$work/keys/"
+        docker rm "$key_container" >/dev/null
+        key_container=''
+        image=agenticos-local-boot-tools:$alpine
+        docker build --build-arg "ALPINE_VERSION=$alpine" -t "$image" \
+            -f "$repo/linux/installer/Boot.Containerfile" "$repo/linux/installer"
+        set -- --network none -v "$mirror:/mirror:ro" -v "$work/keys:/target-keys:ro"
+    fi
+    docker run --rm "$@" --tmpfs /tmp:rw,exec -v "$boot_set:/out" "$image" sh -ec '
+        arch=$1; extra=$2; workers=4
+        if [ -d /target-keys ]; then
+            printf "%s\n" /mirror/main > /tmp/kernel-repos
+            if [ -s "/mirror/community/$arch/APKINDEX.tar.gz" ]; then echo /mirror/community >> /tmp/kernel-repos; fi
+            set -- --keys-dir /target-keys --repositories-file /tmp/kernel-repos
+            workers=$(nproc)
+            [ "$workers" -le 6 ] || workers=6
+        else
+            apk add --no-cache alpine-conf openssl mkinitfs squashfs-tools kmod
+            set -- --hostkeys
+        fi
         umask 077
         export PACKAGER_PRIVKEY=/tmp/modloop.rsa PACKAGER_PUBKEY=/tmp/agenticos-modloop.rsa.pub
-        export MKSQUASHFS_OPTS="-processors 4"
+        export MKSQUASHFS_OPTS="-processors $workers"
         openssl genpkey -quiet -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$PACKAGER_PRIVKEY"
         openssl pkey -in "$PACKAGER_PRIVKEY" -pubout -out "$PACKAGER_PUBKEY"
-        update-kernel --verbose --hostkeys --modloopsign --apk-pubkey "$PACKAGER_PUBKEY" --media --flavor lts \
+        update-kernel --verbose --modloopsign --apk-pubkey "$PACKAGER_PUBKEY" --media --flavor lts --arch "$arch" "$@" \
             --package "xtables-addons-lts wireless-regdb" \
-            --feature "ata base bootchart cdrom dhcp ext4 mmc nvme raid scsi squashfs usb virtio $1" /out
+            --feature "ata base bootchart cdrom dhcp ext4 mmc nvme raid scsi squashfs usb virtio $extra" /out
         chmod -R a+rX /out/boot
-    ' -- "$extra"
+    ' -- "$cpu" "$extra"
 fi
 
 set -- "$boot_set"/boot/config-*-lts
