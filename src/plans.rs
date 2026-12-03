@@ -32,6 +32,37 @@ pub const READ_TOOLS: &[&str] = &[
     "uname", "cpuinfo", "uptime", "ps", "free", "lsblk", "df", "ls", "cat", "netinfo", "metrics",
 ];
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(tag = "target", rename_all = "snake_case")]
+pub enum Inspection {
+    Guest { command: String, path: String },
+    Host(agent::HostInspection),
+}
+impl Inspection {
+    pub(crate) fn validate_guest(command: &str, path: &str) -> Result<()> {
+        ensure!(
+            READ_TOOLS.contains(&command)
+                && path.len() < 96
+                && !path.contains(['\0', '\n', '\r', '\t'])
+                && (if matches!(command, "ls" | "cat") {
+                    path.starts_with('/')
+                } else {
+                    path.is_empty()
+                }),
+            "invalid_inspection"
+        );
+        Ok(())
+    }
+
+    fn matches(&self, read: &Reading) -> bool {
+        match self {
+            Self::Guest { command, path } => {
+                read.command == *command && read.path == *path && read.arguments.is_empty()
+            }
+            Self::Host(host) => host.matches(read),
+        }
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Step {
     pub title: String,
     #[serde(default)]
@@ -54,6 +85,8 @@ pub struct Plan {
     #[serde(default)]
     pub feedback: String,
     pub autorun: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) inspection: Option<Inspection>,
 }
 impl Plan {
     pub fn new(goal: &str, thread: &str, language: &str, autorun: bool) -> Result<Self> {
@@ -72,6 +105,7 @@ impl Plan {
             note: String::new(),
             feedback: String::new(),
             autorun,
+            inspection: None,
         })
     }
     pub fn completed(&self) -> usize {
@@ -99,6 +133,7 @@ impl Plan {
             _ => bail!("invalid_transition"),
         };
         self.generation += 1;
+        self.inspection = None;
         self.note.clear();
         Ok(())
     }
@@ -113,7 +148,7 @@ impl Plan {
         }
     }
     pub fn begin(&mut self) -> bool {
-        if !self.runnable() {
+        if !self.runnable() || self.inspection.is_some() {
             return false;
         }
         if self.rounds >= ROUND_LIMIT {
@@ -130,8 +165,7 @@ pub enum Product {
     Outline(Vec<String>),
     Step(String, Option<(apps::Manifest, bool)>),
     Wait(String),
-    Inspect(String, String),
-    InspectHost(agent::HostInspection),
+    Inspect(Inspection),
     Observed(Reading),
 }
 
@@ -203,10 +237,9 @@ pub fn work(model: &mut dyn Model, p: &Plan, facts: Value) -> Result<Product> {
             !drafting && calls.next().is_none(),
             "invalid_plan_tool_batch"
         );
-        return Ok(Product::InspectHost(agent::HostInspection::checked(
-            item,
-            &diagnostics,
-        )?));
+        return Ok(Product::Inspect(Inspection::Host(
+            agent::HostInspection::checked(item, &diagnostics)?,
+        )));
     }
     let raw = round.text.trim();
     let raw = raw
@@ -228,18 +261,11 @@ pub fn work(model: &mut dyn Model, p: &Plan, facts: Value) -> Result<Product> {
     if let Some(read) = obj["inspect"].as_object() {
         let cmd = read.get("command").and_then(Value::as_str).unwrap_or("");
         let path = read.get("path").and_then(Value::as_str).unwrap_or("");
-        ensure!(
-            READ_TOOLS.contains(&cmd)
-                && path.len() < 96
-                && !path.contains(['\0', '\n', '\r', '\t'])
-                && (if matches!(cmd, "ls" | "cat") {
-                    path.starts_with('/')
-                } else {
-                    path.is_empty()
-                }),
-            "invalid_inspection"
-        );
-        return Ok(Product::Inspect(cmd.into(), path.into()));
+        Inspection::validate_guest(cmd, path)?;
+        return Ok(Product::Inspect(Inspection::Guest {
+            command: cmd.into(),
+            path: path.into(),
+        }));
     }
     if let Some(note) = obj["wait"].as_str() {
         ensure!(!note.trim().is_empty(), "empty_checkpoint");
@@ -268,6 +294,16 @@ pub fn apply(d: &mut Desktop, id: &str, generation: u32, result: Result<Product>
     else {
         return Ok(());
     };
+    if let Some(inspection) = &d.plans[i].inspection {
+        ensure!(
+            match &result {
+                Ok(Product::Observed(read)) => inspection.matches(read),
+                Err(_) => true,
+                _ => false,
+            },
+            "invalid_inspection_result"
+        );
+    }
     let result = result.and_then(|product| {
         if let Product::Step(_, Some((manifest, install))) = &product {
             let id = d.design(manifest.clone())?;
@@ -328,13 +364,21 @@ pub fn apply(d: &mut Desktop, id: &str, generation: u32, result: Result<Product>
                 step.readings.push(read);
                 p.idle = 0;
             }
+            p.inspection = None;
         }
-        Ok(Product::Inspect(_, _) | Product::InspectHost(_)) => bail!("missing_observation"),
+        Ok(Product::Inspect(inspection)) => {
+            ensure!(
+                p.state == State::Running && p.completed() < p.steps.len(),
+                "invalid_checkpoint"
+            );
+            p.inspection = Some(inspection);
+        }
         Ok(Product::Wait(note)) => {
             p.state = State::Paused;
             p.note = note;
         }
         Err(_) => {
+            p.inspection = None;
             p.idle += 1;
             p.note = "round_failed".into();
             if p.idle >= 2 {

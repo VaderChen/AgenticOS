@@ -6,7 +6,7 @@ use crate::{
 };
 use anyhow::{Result, bail, ensure};
 use chrono::Local;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
@@ -254,6 +254,7 @@ pub(crate) fn plan_diagnostics() -> Vec<Tool> {
         .collect()
 }
 
+#[derive(Clone, Deserialize, Serialize)]
 pub struct HostInspection {
     name: String,
     arguments: BTreeMap<String, String>,
@@ -263,29 +264,45 @@ impl HostInspection {
     pub(crate) fn checked(item: &Value, offered: &[Tool]) -> Result<Self> {
         let call = Call::deserialize(item)?;
         ensure!(
-            call.namespace == "cli"
-                && !call.call_id.trim().is_empty()
-                && offered
-                    .iter()
-                    .any(|tool| { tool.name() == call.name && tool.accepts(&call.arguments) })
-                && call.arguments.values().all(|arg| arg.len() <= 1024),
+            call.namespace == "cli" && !call.call_id.trim().is_empty(),
             "invalid_host_inspection"
         );
-        Ok(Self {
+        let inspection = Self {
             name: call.name,
             arguments: call.arguments,
-        })
+        };
+        inspection.validate(offered)?;
+        Ok(inspection)
     }
 
-    pub(crate) fn read(self) -> crate::plans::Reading {
+    fn validate(&self, offered: &[Tool]) -> Result<()> {
+        ensure!(
+            self.arguments.values().all(|arg| arg.len() <= 1024)
+                && offered
+                    .iter()
+                    .any(|tool| { tool.name() == self.name && tool.accepts(&self.arguments) }),
+            "invalid_host_inspection"
+        );
+        Ok(())
+    }
+
+    pub(crate) fn matches(&self, reading: &crate::plans::Reading) -> bool {
+        reading.command.strip_prefix("cli.") == Some(self.name.as_str())
+            && reading.path.is_empty()
+            && reading.arguments == self.arguments
+    }
+
+    pub(crate) fn read(self) -> Result<crate::plans::Reading> {
+        // 服務重啟後以當前工具規格重新核對檢查點。
+        self.validate(&plan_diagnostics())?;
         let output = cli::run(&self.name, &self.arguments, None)
             .unwrap_or_else(|err| json!({"error":err.to_string()}));
-        crate::plans::Reading {
+        Ok(crate::plans::Reading {
             command: format!("cli.{}", self.name),
             path: String::new(),
             arguments: self.arguments,
             output: output.to_string(),
-        }
+        })
     }
 }
 
@@ -1060,6 +1077,21 @@ impl<'a> Agent<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restored_host_inspections_must_match_current_diagnostics() -> Result<()> {
+        for request in [
+            json!({"name":"nproc","arguments":{}}),
+            json!({"name":"current_identity","arguments":{"unexpected":"value"}}),
+        ] {
+            let saved: HostInspection = serde_json::from_value(request)?;
+            assert_eq!(
+                saved.read().err().unwrap().to_string(),
+                "invalid_host_inspection"
+            );
+        }
+        Ok(())
+    }
     use crate::responses::Round;
     use std::{
         fs,

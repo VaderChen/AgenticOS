@@ -29,6 +29,13 @@ type PlanWorker = (
     u32,
     std::sync::mpsc::Receiver<Result<crate::plans::Product>>,
 );
+struct PlanGuestRead {
+    id: String,
+    generation: u32,
+    command: String,
+    path: String,
+    until: Instant,
+}
 const TEMP_LIFETIME: Duration = Duration::from_secs(30 * 60);
 struct TemporaryChat {
     until: Instant,
@@ -93,6 +100,7 @@ impl TemporaryChat {
 }
 pub struct Session {
     plan_worker: Option<PlanWorker>,
+    plan_guest_read: Option<PlanGuestRead>,
     plan_selected: String,
     plan_page: usize,
     pub store: Store,
@@ -107,6 +115,7 @@ pub struct Session {
     pub observer: Option<Sender<Frame>>,
     device: Value,
     kernel: Vec<Tool>,
+    kernel_catalog_received: bool,
     app: String,
     page: usize,
     record_until: Option<Instant>,
@@ -118,6 +127,7 @@ impl Session {
     pub fn new(store: Store, api: Api, wire: Wire, mic: Box<dyn Microphone>) -> Self {
         Self {
             plan_worker: None,
+            plan_guest_read: None,
             plan_selected: String::new(),
             plan_page: 0,
             store,
@@ -132,6 +142,7 @@ impl Session {
             observer: None,
             device: Value::Null,
             kernel: vec![],
+            kernel_catalog_received: false,
             app: String::new(),
             page: 0,
             record_until: None,
@@ -420,8 +431,37 @@ impl Session {
         self.plan_view()
     }
     fn plan_tick(&mut self) -> Result<()> {
-        use crate::plans::Product;
+        use crate::plans::{Inspection, Product, Reading};
         use std::sync::mpsc::TryRecvError;
+        if let Some(read) = &self.plan_guest_read {
+            let result = if self.active_plan(&read.id, read.generation) {
+                match self.wire.background_result().or_else(|| {
+                    (Instant::now() >= read.until && !self.wire.background_reply_queued())
+                        .then(|| Err(anyhow::anyhow!("kernel_reply_unavailable")))
+                }) {
+                    Some(result) => Some(result),
+                    None => return Ok(()),
+                }
+            } else {
+                None
+            };
+            let read = self.plan_guest_read.take().expect("背景客體讀取仍在等候");
+            self.wire.clear_background_read();
+            if let Some(result) = result {
+                self.finish_plan(
+                    &read.id,
+                    read.generation,
+                    result.map(|output| {
+                        Product::Observed(Reading {
+                            command: read.command,
+                            path: read.path,
+                            arguments: Default::default(),
+                            output,
+                        })
+                    }),
+                )?;
+            }
+        }
         if let Some((id, generation, rx)) = &self.plan_worker {
             let result = match rx.try_recv() {
                 Ok(r) => r,
@@ -431,40 +471,8 @@ impl Session {
             let id = id.clone();
             let generation = *generation;
             self.plan_worker = None;
-            if self
-                .store
-                .desktop
-                .plans
-                .iter()
-                .any(|p| p.id == id && p.generation == generation && p.runnable())
-            {
-                let result = match result {
-                    Ok(Product::InspectHost(inspection)) => {
-                        return self.start_plan_worker(id, generation, move || {
-                            Ok(Product::Observed(inspection.read()))
-                        });
-                    }
-                    Ok(Product::Inspect(command, path)) => {
-                        if self.kernel.iter().any(|t| t.name() == command)
-                            && crate::plans::READ_TOOLS.contains(&command.as_str())
-                        {
-                            self.wire.kernel_call(&command, &path, "").map(|output| {
-                                Product::Observed(crate::plans::Reading {
-                                    command,
-                                    path,
-                                    arguments: Default::default(),
-                                    output,
-                                })
-                            })
-                        } else {
-                            Err(anyhow::anyhow!("unknown_read_tool"))
-                        }
-                    }
-                    other => other,
-                };
-                self.store
-                    .update(|d| crate::plans::apply(d, &id, generation, result))?;
-                self.plan_view()?;
+            if self.active_plan(&id, generation) {
+                self.finish_plan(&id, generation, result)?;
             }
         }
         let Some(i) = self.store.desktop.plans.iter().position(|p| p.runnable()) else {
@@ -472,6 +480,40 @@ impl Session {
         };
         if self.device.is_null() {
             return Ok(());
+        }
+        let p = &self.store.desktop.plans[i];
+        if let Some(inspection) = p.inspection.clone() {
+            let id = p.id.clone();
+            let generation = p.generation;
+            return match inspection {
+                Inspection::Host(host) => self
+                    .start_plan_worker(id, generation, move || host.read().map(Product::Observed)),
+                Inspection::Guest { command, path } => {
+                    // 客體會先通報裝置資訊，工具清單可能在下一個封包才抵達。
+                    if !self.kernel_catalog_received {
+                        return Ok(());
+                    }
+                    let allowed = Inspection::validate_guest(&command, &path).and_then(|()| {
+                        ensure!(
+                            self.kernel.iter().any(|t| t.name() == command),
+                            "unknown_read_tool"
+                        );
+                        Ok(())
+                    });
+                    if let Err(error) = allowed {
+                        return self.finish_plan(&id, generation, Err(error));
+                    }
+                    self.wire.start_background_read(&command, &path)?;
+                    self.plan_guest_read = Some(PlanGuestRead {
+                        id,
+                        generation,
+                        command,
+                        path,
+                        until: Instant::now() + crate::wire::KERNEL_REPLY_LIMIT,
+                    });
+                    Ok(())
+                }
+            };
         }
         let p = self.store.update(|d| {
             let p = &mut d.plans[i];
@@ -492,6 +534,23 @@ impl Session {
         self.start_plan_worker(p.id.clone(), p.generation, move || {
             model.and_then(|mut m| crate::plans::work(m.as_mut(), &p, facts))
         })?;
+        self.plan_view()
+    }
+    fn active_plan(&self, id: &str, generation: u32) -> bool {
+        self.store
+            .desktop
+            .plans
+            .iter()
+            .any(|p| p.id == id && p.generation == generation && p.runnable())
+    }
+    fn finish_plan(
+        &mut self,
+        id: &str,
+        generation: u32,
+        result: Result<crate::plans::Product>,
+    ) -> Result<()> {
+        self.store
+            .update(|d| crate::plans::apply(d, id, generation, result))?;
         self.plan_view()
     }
     fn start_plan_worker(
@@ -724,7 +783,10 @@ impl Session {
                 self.wire.send(b'@', v)?;
             }
             b'M' => self.device = serde_json::from_str(v)?,
-            b't' => self.kernel = kernel_tools(v)?,
+            b't' => {
+                self.kernel = kernel_tools(v)?;
+                self.kernel_catalog_received = true;
+            }
             b'G' | b'J' if valid_language(v) || (*k == b'J' && v == "system") => {
                 if *k == b'G' && self.store.desktop.language != *v {
                     self.mic.silence();

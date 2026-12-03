@@ -187,6 +187,83 @@ fn background_step_records_device_reply_and_stalls_on_repeated_evidence() -> Res
     assert_eq!(p.note, "no_progress");
     Ok(())
 }
+
+#[test]
+fn pending_guest_read_survives_disconnect_without_another_model_round() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut ui, service) = start(temp.path(), false)?;
+    write_frame(&mut ui, b't', "metrics\t\tRead local sensors.")?;
+    write_frame(&mut ui, b'Q', "/task 讀回系統感測器")?;
+    wait(&mut ui, b'R', "\tmetrics\t")?;
+    let snapshot: Value =
+        serde_json::from_slice(&std::fs::read(temp.path().join("desktop.json"))?)?;
+    let pending = &snapshot["Plans"][0];
+    assert_eq!(pending["rounds"], 2);
+    assert_eq!(
+        pending["inspection"],
+        json!({"target":"guest","command":"metrics","path":""})
+    );
+    stop(ui, service)?;
+
+    let (mut ui, service) = start(temp.path(), false)?;
+    // 恢復時即使先處理其他桌面封包，也要等客體公告工具規格後才派送。
+    write_frame(&mut ui, b'g', "")?;
+    wait(&mut ui, b'g', "\t")?;
+    write_frame(&mut ui, b't', "metrics\t\tRead local sensors.")?;
+    let request = wait(&mut ui, b'R', "\tmetrics\t")?;
+    let sequence = request.split('\t').next().unwrap();
+    write_frame(&mut ui, b'r', &format!("{sequence}\tok\t恢復後的實測值"))?;
+    wait(&mut ui, b']', "\tdone\t1\t1")?;
+    stop(ui, service)?;
+
+    let store = Store::open(temp.path())?;
+    let plan = &store.desktop.plans[0];
+    assert_eq!(plan.rounds, 3, "草擬、決定查詢與整理讀值各用一回合");
+    assert_eq!(plan.steps[0].readings.len(), 1);
+    assert_eq!(plan.steps[0].result.as_deref(), Some("恢復後的實測值"));
+    let snapshot: Value =
+        serde_json::from_slice(&std::fs::read(temp.path().join("desktop.json"))?)?;
+    assert!(snapshot["Plans"][0].get("inspection").is_none());
+    Ok(())
+}
+
+#[test]
+fn waiting_for_guest_read_keeps_desktop_responsive_and_discards_paused_reply() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut ui, service) = start(temp.path(), false)?;
+    write_frame(&mut ui, b't', "metrics\t\tRead local sensors.")?;
+    write_frame(&mut ui, b'Q', "/task 讀回系統感測器")?;
+    let id = wait(&mut ui, b']', "\trunning\t0\t1")?
+        .split('\t')
+        .next()
+        .unwrap()
+        .to_owned();
+    let request = wait(&mut ui, b'R', "\tmetrics\t")?;
+    let previous = request.split('\t').next().unwrap();
+    write_frame(&mut ui, b'g', "")?;
+    wait(&mut ui, b'g', "\t")?;
+    write_frame(&mut ui, b'{', &format!("pause\t{id}"))?;
+    wait(&mut ui, b']', "\tpaused\t0\t1")?;
+    write_frame(
+        &mut ui,
+        b'r',
+        &format!("{previous}\tok\t暫停後才抵達的讀值"),
+    )?;
+    write_frame(&mut ui, b'{', &format!("run\t{id}"))?;
+    let request = wait(&mut ui, b'R', "\tmetrics\t")?;
+    let current = request.split('\t').next().unwrap();
+    assert_ne!(previous, current);
+    write_frame(&mut ui, b'r', &format!("{current}\tok\t繼續後的實測值"))?;
+    wait(&mut ui, b']', "\tdone\t1\t1")?;
+    stop(ui, service)?;
+
+    let store = Store::open(temp.path())?;
+    let step = &store.desktop.plans[0].steps[0];
+    assert_eq!(step.readings.len(), 1);
+    assert_eq!(step.readings[0].output, "繼續後的實測值");
+    Ok(())
+}
+
 #[test]
 fn background_diagnostics_persist_real_results_and_resume() -> Result<()> {
     let temp = tempfile::tempdir()?;
@@ -216,6 +293,47 @@ fn background_diagnostics_persist_real_results_and_resume() -> Result<()> {
         assert!(host.output.contains("load average"));
     }
     assert_eq!(plan.steps[1].result.as_deref(), Some(host.output.as_str()));
+    Ok(())
+}
+
+#[test]
+fn pending_host_read_executes_after_reopen() -> Result<()> {
+    use agenticos::plans::Inspection;
+    let temp = tempfile::tempdir()?;
+    {
+        let mut store = Store::open(temp.path())?;
+        store.update(|desktop| {
+            let mut plan = Plan::new("驗證背景主機診斷", &desktop.current, "zh-TW", true)?;
+            let id = plan.id.clone();
+            assert!(plan.begin());
+            let generation = plan.generation;
+            desktop.plans.push(plan);
+            apply(
+                desktop,
+                &id,
+                generation,
+                Ok(Product::Outline(vec![
+                    "讀取主機身分".into(),
+                    "讀取主機診斷".into(),
+                ])),
+            )?;
+            assert!(desktop.plans[0].begin());
+            let generation = desktop.plans[0].generation;
+            let request: Inspection = serde_json::from_value(
+                json!({"target":"host","name":"current_identity","arguments":{}}),
+            )?;
+            apply(desktop, &id, generation, Ok(Product::Inspect(request)))
+        })?;
+    }
+    let (mut ui, service) = start(temp.path(), false)?;
+    wait(&mut ui, b']', "\tdone\t2\t2")?;
+    stop(ui, service)?;
+    let store = Store::open(temp.path())?;
+    let plan = &store.desktop.plans[0];
+    assert_eq!(plan.rounds, 5);
+    assert_eq!(plan.steps[0].readings.len(), 1);
+    assert_eq!(plan.steps[0].readings[0].command, "cli.current_identity");
+    assert!(plan.steps[0].readings[0].output.contains("uid="));
     Ok(())
 }
 

@@ -10,6 +10,7 @@ use std::{
 };
 
 const LIMIT: usize = 16384;
+pub(crate) const KERNEL_REPLY_LIMIT: Duration = Duration::from_secs(8);
 #[derive(Clone, Debug)]
 pub struct Frame(pub u8, pub String);
 pub fn read_frame(r: &mut impl Read) -> io::Result<Frame> {
@@ -47,11 +48,17 @@ pub fn write_frame(w: &mut impl Write, kind: u8, text: &str) -> io::Result<()> {
     data.extend_from_slice(&text.as_bytes()[..end]);
     w.write_all(&data)
 }
+struct BackgroundReply {
+    id: String,
+    result: Option<Result<String>>,
+}
+
 pub struct Wire {
     writer: UnixStream,
     frames: Receiver<io::Result<Frame>>,
     pending: VecDeque<Frame>,
     sequence: u64,
+    background: Option<BackgroundReply>,
     clear_pending: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 impl Wire {
@@ -79,6 +86,7 @@ impl Wire {
             frames,
             pending: VecDeque::new(),
             sequence: 0,
+            background: None,
             clear_pending,
         })
     }
@@ -122,12 +130,15 @@ impl Wire {
         }
     }
     pub fn next_frame(&mut self, deadline: Option<Instant>) -> io::Result<Frame> {
-        if let Some(f) = self.pending.pop_front() {
-            return Ok(f);
-        }
-        self.receive(deadline)
+        let frame = match self.pending.pop_front() {
+            Some(frame) => frame,
+            None => self.receive(deadline)?,
+        };
+        self.observe_background(&frame);
+        Ok(frame)
     }
-    pub fn kernel_call(&mut self, name: &str, path: &str, content: &str) -> Result<String> {
+
+    fn send_kernel_call(&mut self, name: &str, path: &str, content: &str) -> Result<String> {
         ensure!(
             path.len() < 96
                 && content.len() <= 4096
@@ -138,31 +149,118 @@ impl Wire {
         self.sequence += 1;
         let id = self.sequence.to_string();
         self.send(b'R', &format!("{id}\t{name}\t{path}\t{content}"))?;
-        let until = Instant::now() + Duration::from_secs(8);
-        loop {
-            let f = self
-                .receive(Some(until))
-                .context("kernel_reply_unavailable")?;
-            if f.0 != b'r' {
-                ensure!(self.pending.len() < 64, "kernel_queue_full");
-                self.pending.push_back(f);
-                continue;
-            }
-            let mut parts = f.1.splitn(3, '\t');
-            if parts.next() != Some(&id) {
-                continue;
-            }
+        Ok(id)
+    }
+
+    pub(crate) fn start_background_read(&mut self, name: &str, path: &str) -> Result<()> {
+        ensure!(self.background.is_none(), "background_read_pending");
+        let id = self.send_kernel_call(name, path, "")?;
+        self.background = Some(BackgroundReply { id, result: None });
+        Ok(())
+    }
+
+    pub(crate) fn background_result(&mut self) -> Option<Result<String>> {
+        self.background.as_mut()?.result.take()
+    }
+
+    pub(crate) fn clear_background_read(&mut self) {
+        self.background = None;
+    }
+
+    fn is_background_reply(&self, frame: &Frame) -> bool {
+        frame.0 == b'r'
+            && self.background.as_ref().is_some_and(|background| {
+                frame.1.split('\t').next() == Some(background.id.as_str())
+            })
+    }
+
+    pub(crate) fn background_reply_queued(&self) -> bool {
+        self.pending
+            .iter()
+            .any(|frame| self.is_background_reply(frame))
+    }
+
+    fn kernel_reply(frame: &Frame, id: &str) -> Option<Result<String>> {
+        if frame.0 != b'r' {
+            return None;
+        }
+        let mut parts = frame.1.splitn(3, '\t');
+        if parts.next()? != id {
+            return None;
+        }
+        Some((|| {
             let status = parts.next();
             let value = parts.next().context("invalid_kernel_reply")?;
             if status != Some("ok") {
                 bail!("kernel: {value}")
             }
-            return Ok(value.into());
+            Ok(value.into())
+        })())
+    }
+
+    fn observe_background(&mut self, frame: &Frame) {
+        if let Some(background) = &mut self.background
+            && background.result.is_none()
+            && let Some(result) = Self::kernel_reply(frame, &background.id)
+        {
+            background.result = Some(result);
+        }
+    }
+
+    pub fn kernel_call(&mut self, name: &str, path: &str, content: &str) -> Result<String> {
+        let id = self.send_kernel_call(name, path, content)?;
+        let until = Instant::now() + KERNEL_REPLY_LIMIT;
+        loop {
+            let f = self
+                .receive(Some(until))
+                .context("kernel_reply_unavailable")?;
+            if let Some(result) = Self::kernel_reply(&f, &id) {
+                return result;
+            }
+            if f.0 != b'r' || self.is_background_reply(&f) {
+                // 保留暫停等桌面操作與背景回覆在同一條連線上的順序。
+                ensure!(self.pending.len() < 64, "kernel_queue_full");
+                self.pending.push_back(f);
+            }
         }
     }
 }
 impl Drop for Wire {
     fn drop(&mut self) {
         let _ = self.writer.shutdown(Shutdown::Both);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn foreground_call_preserves_a_background_reply() -> Result<()> {
+        let (host, mut guest) = UnixStream::pair()?;
+        let mut wire = Wire::new(host)?;
+        wire.start_background_read("metrics", "")?;
+        let worker = thread::spawn(move || -> io::Result<()> {
+            let Frame(kind, read) = read_frame(&mut guest)?;
+            assert_eq!(kind, b'R');
+            let (background, command) = read.split_once('\t').unwrap();
+            assert_eq!(command, "metrics\t\t");
+            let Frame(kind, read) = read_frame(&mut guest)?;
+            assert_eq!(kind, b'R');
+            let (foreground, command) = read.split_once('\t').unwrap();
+            assert_eq!(command, "uname\t\t");
+            write_frame(&mut guest, b'{', "pause\tplan")?;
+            write_frame(&mut guest, b'r', &format!("{background}\tok\tGPU 4 %"))?;
+            write_frame(&mut guest, b'r', &format!("{foreground}\tok\tARM64"))?;
+            Ok(())
+        });
+        assert_eq!(wire.kernel_call("uname", "", "")?, "ARM64");
+        assert!(wire.background_reply_queued());
+        assert!(matches!(wire.next_frame(None)?, Frame(b'{', _)));
+        assert!(wire.background_result().is_none());
+        assert!(matches!(wire.next_frame(None)?, Frame(b'r', _)));
+        assert_eq!(wire.background_result().unwrap()?, "GPU 4 %");
+        worker.join().unwrap()?;
+        Ok(())
     }
 }
