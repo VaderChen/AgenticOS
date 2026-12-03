@@ -176,6 +176,9 @@ fn aliases(name: &str) -> &'static str {
         "process_memory" => {
             "程序記憶體分類 行程記憶體分類 記憶體分類 記憶體分攤 私有髒頁 共享髒頁 私有頁 共享頁 匿名記憶體 分攤記憶體 pss smaps rollup dirty breakdown"
         }
+        "process_gpu" => {
+            "程序GPU 行程GPU 程序顯示卡 程序顯卡 GPU用量 顯示卡使用率 顯卡使用率 顯示記憶體 顯存 每程序GPU 程序顯存 硬體加速 繪圖引擎 Vulkan GPU engine process gpu per-process vram drm fdinfo kgsl hardware acceleration graphics engine"
+        }
         "process_tree" => {
             "程序樹 行程樹 祖先程序 祖先行程 子孫程序 子孫行程 子程序樹 子行程樹 所有子程序 所有子行程 子程序 子行程 父程序鏈 父行程鏈 子孫 祖先 descendants descendant ancestors ancestor children grandchildren ancestry lineage pstree tree"
         }

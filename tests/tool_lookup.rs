@@ -595,6 +595,26 @@ fn discover_process_status() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 #[test]
+#[ignore = "需要 Linux procfs 與已安裝的 agenticos-monitor"]
+fn discover_process_gpu() -> Result<()> {
+    let pid = std::process::id().to_string();
+    for query in [
+        "查指定程序的 GPU 使用率與顯示記憶體",
+        "GPU engine and VRAM for a Linux process",
+        "DRM fdinfo GPU per-process usage",
+    ] {
+        discover(
+            query,
+            "process_gpu",
+            json!({"pid":pid,"mode":"snapshot","cursor":"0"}),
+            "\"clients\":",
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn discover_process_open_files() -> Result<()> {
     use agenticos::monitor::descriptors::read_page;
     use std::{collections::BTreeSet, fs::File, os::fd::AsRawFd};

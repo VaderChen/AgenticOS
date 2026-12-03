@@ -243,6 +243,11 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &["pid"],
     ),
     (
+        "process_gpu",
+        "Inspect DRM or KGSL GPU device handles for one Linux PID. Reports per-client GPU memory and engine counters supplied by the driver. A device handle alone does not prove rendering activity. Use mode snapshot or sample for a one-second engine comparison when supported. Start with cursor 0 and follow next_cursor for more clients. Shared memory can appear in more than one client.",
+        &["pid", "mode", "cursor"],
+    ),
+    (
         "process_tree",
         "Follow one visible Linux process's parent chain (direction ancestors) or recursively list its children (direction descendants). Returns PID, PPID, depth and short name, including visible kernel tasks. The selected PID is depth 0. Start with cursor 0 and follow next_cursor for more live rows. Unreadable, vanished or changed records are reported separately.",
         &["pid", "direction", "cursor"],
@@ -439,6 +444,7 @@ pub(super) fn samples_read_only(name: &str) -> bool {
             | "pidstat"
             | "memory_reclaim"
             | "network_receive"
+            | "process_gpu"
             | "disk_latency"
             | "top_cpu_processes"
             | "top_io_processes"
@@ -542,6 +548,7 @@ fn platform_program(name: &str) -> Option<&str> {
         | "kvm_status"
         | "task_scheduling"
         | "process_memory"
+        | "process_gpu"
         | "process_tree"
         | "process_status"
         | "top_memory_processes"
@@ -562,6 +569,7 @@ fn program(name: &str) -> Option<&str> {
         "disk_latency" => Path::new("/proc/diskstats").is_file(),
         "memory_reclaim" => Path::new("/proc/vmstat").is_file(),
         "network_receive" => Path::new("/proc/net/softnet_stat").is_file(),
+        "process_gpu" => Path::new("/proc/self/fd").is_dir() && Path::new("/proc/self/fdinfo").is_dir(),
         "process_tree" => Path::new("/proc/self/stat").is_file(),
         "process_memory" => {
             Path::new("/proc/self/smaps_rollup").is_file()
@@ -1418,6 +1426,21 @@ pub(super) fn run_with_stop(
         }
         "process_memory" => {
             cmd.args(["process-memory", positive_pid(&args["pid"])?, "--json"]);
+        }
+        "process_gpu" => {
+            let cursor = args["cursor"].as_str();
+            ensure!(
+                cursor.len() <= 96
+                    && cursor.bytes().all(|c| c.is_ascii_alphanumeric() || c == b':'),
+                "GPU 分頁位置無效"
+            );
+            cmd.args(["process-gpu", positive_pid(&args["pid"])?, cursor]);
+            match args["mode"].as_str() {
+                "sample" => { cmd.arg("--sample"); }
+                "snapshot" => {}
+                _ => anyhow::bail!("模式應為 snapshot 或 sample"),
+            }
+            cmd.arg("--json");
         }
         "process_tree" => {
             let direction = args["direction"].as_str();

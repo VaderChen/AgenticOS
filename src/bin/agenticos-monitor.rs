@@ -561,6 +561,28 @@ fn main_result() -> Result<()> {
         return process_tree::print(&args[1..]);
     }
     #[cfg(target_os = "linux")]
+    if op == "process-gpu" {
+        let json = args.last().is_some_and(|arg| arg == "--json");
+        let fields = &args[1..args.len() - usize::from(json)];
+        let sample = fields.last().is_some_and(|arg| arg == "--sample");
+        let (pid, cursor) = match &fields[..fields.len() - usize::from(sample)] {
+            [pid] => (pid.as_str(), "0"),
+            [pid, cursor] => (pid.as_str(), cursor.as_str()),
+            _ => bail!("用法：agenticos-monitor process-gpu PID [CURSOR] [--sample] [--json]"),
+        };
+        let report = monitor::process_gpu::read(pid, cursor, sample)?;
+        if json {
+            println!("{}", serde_json::to_string(&report)?);
+        } else {
+            monitor::process_gpu::print_table(&report);
+            if let Some(cursor) = report.next_cursor {
+                let flag = if sample { " --sample" } else { "" };
+                println!("下一頁  agenticos-monitor process-gpu {pid} {cursor}{flag}");
+            }
+        }
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
     if op == "io-cgroup" {
         return io_cgroup::print(&args[1..]);
     }
@@ -929,7 +951,7 @@ fn main_result() -> Result<()> {
         "--help" | "-h" => {
             #[cfg(target_os = "linux")]
             println!(
-                "agenticos-monitor rfkill [--json]\nagenticos-monitor disk-usage PATH [LIMIT] [--json]\nagenticos-monitor net-rx [CURSOR] [--sample] [--json]"
+                "agenticos-monitor rfkill [--json]\nagenticos-monitor disk-usage PATH [LIMIT] [--json]\nagenticos-monitor net-rx [CURSOR] [--sample] [--json]\nagenticos-monitor process-gpu PID [CURSOR] [--sample] [--json]"
             );
             #[cfg(target_os = "linux")]
             println!(

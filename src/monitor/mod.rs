@@ -10,6 +10,8 @@ pub mod namespaces;
 #[cfg(target_os = "linux")]
 mod proc_entries;
 #[cfg(target_os = "linux")]
+pub mod process_gpu;
+#[cfg(target_os = "linux")]
 pub mod process_identity;
 #[cfg(target_os = "linux")]
 pub mod process_memory;
