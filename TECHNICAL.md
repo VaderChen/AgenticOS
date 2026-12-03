@@ -12,6 +12,15 @@ x64 與 ARM64 優先採用可通過相容性測試的新版核心。兩種架構
 
 目前兩種架構的標準 ISO 均由 Alpine 3.24.4 的 `6.18.60-0-lts` 開機，OTA 核心套件為 `6.18.66-r0`。Chrome 與 WebView 封裝會重新向 Alpine 穩定套件庫取得客體核心及配對模組。P10 實體開機使用板級映像，升級需另驗證面板、觸控、Wi-Fi、eMMC 與 USB 救援。[Linux 維護版本](https://www.kernel.org/category/releases.html) · [Alpine 安裝媒體](https://www.alpinelinux.org/downloads/) · [P10 板級驗證](ota/README.md#原生-webview-核心組態)
 
+標準 ISO 可用 `scripts/refresh-installer-kernel.sh` 取得 Alpine 穩定套件庫的新版核心。工具以 Alpine `update-kernel` 一起重建 initramfs、簽章模組映像及 ARM64 裝置樹，再搭配原 ISO 的圖形安裝精靈、開機選單和離線套件庫封裝。指定新的核心套件目錄時會向套件庫解析版本，已建置的目錄可供同架構後續封裝重用。[Alpine 開機媒體配方](https://github.com/alpinelinux/aports/blob/3.24-stable/scripts/mkimg.base.sh)
+
+```sh
+./scripts/refresh-installer-kernel.sh ARM64 dist/AgenticOS-ARM64-standard.iso \
+  build/host/installer/arm64-boot dist/AgenticOS-ARM64-standard-kernel-refresh.iso
+```
+
+ARM64 與 x64 的 `6.18.66-0-lts` 測試 ISO 已在 QEMU 從 UEFI 開到圖形安裝精靈。ARM64 使用 HVF 與虛擬光碟，x64 從虛擬 USB 儲存裝置開機。兩版的模組映像均通過驗章並掛載，VirtIO 網卡取得 DHCP 租約，精靈辨識出空白 NVMe 磁碟。ARM64 映像比原版增加 64 KiB，x64 增加 1 MiB。
+
 Alpine Edge 的 `7.3.7-1-virt` 已在 x64 與 ARM64 QEMU 客體跑過既有 WebView 和 Chrome 系統碟。WebView 載入測試頁後可點擊更新畫面，Chrome 取得 DHCP 位址後繪出本機測試頁。這輪量測涵蓋虛擬裝置，升級實體主機前仍需核對安裝媒體及原生驅動。[Linux 發行狀態](https://www.kernel.org/) · [Alpine Edge 核心套件](https://pkgs.alpinelinux.org/package/edge/main/x86_64/linux-virt)
 
 ## 從原始碼開始
