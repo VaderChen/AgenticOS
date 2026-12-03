@@ -21,7 +21,7 @@ x64 與 ARM64 優先採用可通過相容性測試的新版核心。兩種架構
 
 ARM64 與 x64 的 `6.18.66-0-lts` 測試 ISO 已在 QEMU 從 UEFI 開到圖形安裝精靈。ARM64 使用 HVF 與虛擬光碟，x64 從虛擬 USB 儲存裝置開機。兩版的模組映像均通過驗章並掛載，VirtIO 網卡取得 DHCP 租約，精靈辨識出空白 NVMe 磁碟。ARM64 映像比原版增加 64 KiB，x64 增加 1 MiB。
 
-Alpine Edge 的 `7.3.7-1-virt` 已在 x64 與 ARM64 QEMU 客體跑過既有 WebView 和 Chrome 系統碟。WebView 載入測試頁後可點擊更新畫面，Chrome 取得 DHCP 位址後繪出本機測試頁。這輪量測涵蓋虛擬裝置，升級實體主機前仍需核對安裝媒體及原生驅動。[Linux 發行狀態](https://www.kernel.org/) · [Alpine Edge 核心套件](https://pkgs.alpinelinux.org/package/edge/main/x86_64/linux-virt)
+Alpine Edge 的 `7.3.7-1-virt` 已在 x64 與 ARM64 QEMU 客體驗證 WebView 點擊與 Chrome 網頁繪製。`7.3.7-1-lts` 也已用 ARM64 標準 ISO 跑過 UEFI、圖形安裝精靈、模組映像掛載、NVMe 與 DHCP 測試。x64 的 7.3.7 標準 ISO 與實體主機的原生驅動相容性仍待驗證。[Linux 發行狀態](https://www.kernel.org/) · [Alpine Edge 核心套件](https://pkgs.alpinelinux.org/package/edge/main/aarch64/linux-lts)
 
 ## 從原始碼開始
 
