@@ -23,6 +23,7 @@ ready	Ready	就緒	準備完了	준비됨
 needs_login	AI access is not configured.	尚未設定 AI 服務。	AI 接続が未設定です。	AI 연결이 설정되지 않았습니다.
 login	Finish sign-in in the host browser.	請在主機瀏覽器完成授權。	ブラウザーでログインを完了してください。	브라우저에서 로그인을 완료하세요.
 working	Waiting for the agent...	正在等待助理回覆…	アシスタントの応答を待っています…	도우미의 응답을 기다리는 중…
+tools_running	Running tools	正在執行工具	ツールを実行中	도구 실행 중
 recording	Listening. Press Stop when finished.	錄音中，完成時請按停止。	録音中。終わったら停止を押してください。	녹음 중입니다. 마치면 중지를 누르세요.
 decoding	Transcribing on this device...	正在本機轉寫語音…	この端末で文字起こし中…	이 기기에서 음성을 텍스트로 변환하는 중…
 no_speech	No speech detected. Try again.	未辨識到語音，請重試。	音声を検出できませんでした。もう一度お試しください。	음성이 감지되지 않았습니다. 다시 시도하세요.

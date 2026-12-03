@@ -66,7 +66,8 @@ static bool provider_ready;
 static bool dirty = true, moved = true, held, online, bound, busy, recording, ime, details, caps,
             stream;
 static unsigned shifts;
-static char status[40] = "offline", account[96], draft[DRAFT], composing[6];
+static unsigned status_id = T_offline;
+static char tool_activity[128], account[96], draft[DRAFT], composing[6];
 static unsigned choices[64], choice_count, choice_page;
 /* 每塊皆可單獨排 Markdown，避免封包或單次排版上限截掉長回覆。 */
 enum { RICH_BLOCK_BYTES = 16384 };
@@ -185,7 +186,13 @@ static void copy(char *dest, size_t n, const char *s) {
     append(dest, n, s);
 }
 void set_status(const char *s) {
-    copy(status, sizeof status, s);
+    status_id = T_api_error;
+    for (unsigned i = 0; i < T_COUNT; i++) {
+        if (same(keys[i], s)) {
+            status_id = i;
+            break;
+        }
+    }
     dirty = true;
 }
 static int clamp(int x, int lo, int hi) { return x < lo ? lo : (x > hi ? hi : x); }
@@ -661,11 +668,14 @@ static void add(char role, const char *text) {
     details = false;
     dirty = true;
 }
-static const char *status_text(void) {
-    for (int i = 0; i < T_COUNT; i++)
-        if (same(keys[i], status))
-            return tr(i);
-    return tr(T_api_error);
+static const char *work_status(char *line, size_t size) {
+    if (*tool_activity) {
+        copy(line, size, tr(T_tools_running));
+        append(line, size, " · ");
+        append(line, size, tool_activity);
+        return line;
+    }
+    return tr(busy && status_id == T_ready ? T_working : status_id);
 }
 static void candidate_label(char *buf, size_t cap) {
     if (!ime || !composing[0])
@@ -811,16 +821,17 @@ static void home_draw(void) {
             rounded_box(right-4,bar_top+pos,5,thumb,2,0x8499ab);
         }
     }
-    if (busy || recording || !same(status,"ready")) {
+    if (busy || recording || status_id != T_ready || *tool_activity) {
         int pos = left;
 #ifdef AGENTICOS_LINUX
-        if (busy && !recording) {
+        if ((busy || *tool_activity) && !recording) {
             linux_activity(pos, height-47, ON_DARK_ACCENT);
             pos += ACTIVITY_SIZE + ACTIVITY_GAP;
         }
 #endif
+        char progress[192];
         label(pos,height-44,recording ? tr(T_home_listening) :
-              busy && same(status,"ready") ? tr(T_working) : status_text(),0xb7d5dc,1,home_button_x(true)-15);
+              work_status(progress, sizeof progress),0xb7d5dc,1,home_button_x(true)-15);
     }
     home_icon(true);
 }
@@ -974,7 +985,7 @@ static void draw(void) {
         if (console)
             console_draw(width, height, candidates_line);
         else
-            app_draw(width, height, status_text(), candidates_line);
+            app_draw(width, height, tr(status_id), candidates_line);
         goto present;
     }
     int bottom = height - 180;
@@ -993,12 +1004,13 @@ static void draw(void) {
     }
     int status_x = x;
 #ifdef AGENTICOS_LINUX
-    if ((busy && !recording) || desktop_waiting("NO<z")) {
+    if (((busy || *tool_activity) && !recording) || desktop_waiting("NO<z")) {
         linux_activity(x, bottom + 1, ACCENT);
         status_x += ACTIVITY_SIZE + ACTIVITY_GAP;
     }
 #endif
-    label(status_x, bottom + 4, busy && same(status,"ready") ? tr(T_working) : status_text(), DIM, 1, end);
+    char progress[192];
+    label(status_x, bottom + 4, work_status(progress, sizeof progress), DIM, 1, end);
 #ifdef AGENTICOS_LINUX
     rounded(x, bottom + 31, end - x, 99, 12, LINE);
     rounded(x + 1, bottom + 32, end - x - 2, 97, 11, PAPER);
@@ -1688,6 +1700,7 @@ void on_frame(char type, const char *text) {
 #endif
     case 'H':
         online = true;
+        tool_activity[0] = 0;
         set_status("ready");
         break;
     case 'B':
@@ -1707,8 +1720,10 @@ void on_frame(char type, const char *text) {
         recording = *text == 'R';
         if(!recording)mic_level=0;
         busy = *text == '1' || recording;
-        if (!busy)
+        if (!busy) {
+            tool_activity[0] = 0;
             send_frame('p', "idle");
+        }
         debug(recording ? "operation:recording" : (busy ? "operation:busy" : "operation:idle"));
         break;
     case 'T':
@@ -1759,6 +1774,9 @@ void on_frame(char type, const char *text) {
             rich_clear(&history[count - 1].reply);
             history[count - 1].measured_width = 0;
         }
+        break;
+    case 0x1c:
+        copy(tool_activity, sizeof tool_activity, text);
         break;
     case 'E':
         stream = false;

@@ -246,6 +246,7 @@ fn call_arguments<'de, D: serde::Deserializer<'de>>(
 const MAX_TOOL_ROUNDS: usize = 6;
 const MAX_CALLS_PER_ROUND: usize = 8;
 const MAX_PROTOCOL_REPAIRS: usize = 2;
+const TOOL_ACTIVITY_FRAME: u8 = 0x1c;
 const TOOL_RESULT_INLINE_BYTES: usize = 12 * 1024;
 const TOOL_RESULT_PREVIEW_BYTES: usize = 4 * 1024;
 const TOOL_RESULT_PAGE_BYTES: usize = 8 * 1024;
@@ -647,20 +648,57 @@ impl<'a> Agent<'a> {
             .append_observations(self.pending_observations.drain(..))
     }
 
+    fn show_tools(&mut self, calls: &[&Call]) -> Result<()> {
+        let names: Vec<_> = calls.iter().map(|call| call.name.as_str()).collect();
+        self.wire.send(TOOL_ACTIVITY_FRAME, &names.join(" · "))
+    }
+
+    fn with_tool_feedback<T>(
+        &mut self,
+        calls: &[&Call],
+        operation: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        self.show_tools(calls)?;
+        let result = operation(self);
+        let finished = self.show_tools(&[]);
+        result.and_then(|value| finished.map(|()| value))
+    }
+
     fn sample_pair(&mut self, first: &Call, second: &Call) -> Result<[Value; 2]> {
         let [first_key, second_key] = [first.signature()?, second.signature()?];
         let until = self.temporary;
-        let sample = |call: &Call| cli::run(&call.name, &call.arguments, until);
-        let (first_result, second_result) = std::thread::scope(|scope| {
-            let worker = std::thread::Builder::new().spawn_scoped(scope, || sample(second));
-            let first_result = sample(first);
-            let second_result = match worker {
-                Ok(worker) => worker
-                    .join()
-                    .unwrap_or_else(|_| Err(anyhow::anyhow!("取樣執行緒異常結束"))),
-                Err(_) => sample(second),
-            };
-            (first_result, second_result)
+        let sample = |call: &Call| {
+            std::panic::catch_unwind(|| cli::run(&call.name, &call.arguments, until))
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("取樣執行緒異常結束")))
+        };
+        let ([first_result, second_result], progress) = std::thread::scope(|scope| {
+            let calls = [first, second];
+            let (completed, results) = std::sync::mpsc::sync_channel(calls.len());
+            for (index, call) in calls.into_iter().enumerate() {
+                let tx = completed.clone();
+                if std::thread::Builder::new()
+                    .spawn_scoped(scope, move || {
+                        let _ = tx.send((index, sample(call)));
+                    })
+                    .is_err()
+                {
+                    let _ = completed.send((index, sample(call)));
+                }
+            }
+            drop(completed);
+            let mut ordered = [None, None];
+            let mut progress = Ok(());
+            for (index, result) in results {
+                ordered[index] = Some(result);
+                let remaining = 1 - index;
+                if ordered[remaining].is_none() {
+                    progress = self.show_tools(&[calls[remaining]]);
+                }
+            }
+            (
+                ordered.map(|result| result.unwrap_or_else(|| Err(anyhow::anyhow!("取樣中斷")))),
+                progress,
+            )
         });
         let observations = [
             first.observation(&self.thread, &self.run, first_key, first_result),
@@ -675,6 +713,7 @@ impl<'a> Agent<'a> {
         } else {
             self.pending_observations.extend(observations);
         }
+        progress?;
         Ok(output.map(|item| self.reveal_result_pager(item)))
     }
 
@@ -941,10 +980,21 @@ impl<'a> Agent<'a> {
                         && self.can_sample_in_parallel(first)
                         && self.can_sample_in_parallel(second)
                     {
-                        history.extend(self.sample_pair(first, second)?);
+                        history.extend(self.with_tool_feedback(&[first, second], |agent| {
+                            agent.sample_pair(first, second)
+                        })?);
                         pending = rest;
                     } else {
-                        history.push(self.execute(first, &mut hardware)?);
+                        let output = if self.prior_observation(&first.call_id).is_none()
+                            && self.tool_available(first)
+                        {
+                            self.with_tool_feedback(&[first], |agent| {
+                                agent.execute(first, &mut hardware)
+                            })?
+                        } else {
+                            self.execute(first, &mut hardware)?
+                        };
+                        history.push(output);
                         pending = remaining;
                     }
                 }
@@ -1284,7 +1334,9 @@ mod tests {
         assert_eq!(store.desktop.observations.len(), 1);
         assert_eq!(store.desktop.observations[0].call, "done");
         for (kind, text) in [
+            (TOOL_ACTIVITY_FRAME, "set_language"),
             (b'G', "zh-TW"),
+            (TOOL_ACTIVITY_FRAME, ""),
             (b'D', "未完成的文字"),
             (0x1d, ""),
             (b'D', "已更新"),
@@ -1572,7 +1624,8 @@ mod tests {
         for temporary in [false, true] {
             let dir = tempfile::tempdir()?;
             let mut store = Store::open(dir.path())?;
-            let (socket, _peer) = UnixStream::pair()?;
+            let (socket, mut peer) = UnixStream::pair()?;
+            peer.set_read_timeout(Some(Duration::from_secs(2)))?;
             let mut wire = Wire::new(socket)?;
             let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[]);
             if temporary {
@@ -1615,6 +1668,25 @@ mod tests {
                 }
             });
             assert_eq!(agent.answer(&mut model, vec![])?, "完成");
+            let mut progress = Vec::new();
+            while progress.len() < 7 {
+                let frame = crate::wire::read_frame(&mut peer)?;
+                if frame.0 == TOOL_ACTIVITY_FRAME {
+                    progress.push(frame.1);
+                }
+            }
+            assert_eq!(
+                progress,
+                [
+                    "disk_latency · memory_reclaim",
+                    "memory_reclaim",
+                    "",
+                    "set_language",
+                    "",
+                    "top_cpu_processes",
+                    "",
+                ]
+            );
             let observations = if temporary {
                 assert!(agent.store.desktop.observations.is_empty());
                 &agent.private_calls
@@ -1710,11 +1782,23 @@ mod tests {
         let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &tools);
         let finished = std::thread::scope(|scope| -> Result<String> {
             let guest = scope.spawn(|| -> Result<()> {
+                let mut check_activity = |name: &str| -> Result<()> {
+                    let frame = crate::wire::read_frame(&mut peer)?;
+                    assert_eq!((frame.0, frame.1.as_str()), (TOOL_ACTIVITY_FRAME, name));
+                    Ok(())
+                };
+                for name in ["system_info", "", "read_tool_result", "", "write"] {
+                    check_activity(name)?;
+                }
                 let request = crate::wire::read_frame(&mut peer)?;
                 assert_eq!(request.0, b'R');
                 assert_eq!(request.1, "1\twrite\t/smoke\tdata");
                 assert_eq!(ids(&path)?, ["first", "page"]);
                 crate::wire::write_frame(&mut peer, b'r', "1\tok\twritten")?;
+                for name in ["", "local_time", ""] {
+                    let frame = crate::wire::read_frame(&mut peer)?;
+                    assert_eq!((frame.0, frame.1.as_str()), (TOOL_ACTIVITY_FRAME, name));
+                }
                 Ok(())
             });
             let mut sent = false;

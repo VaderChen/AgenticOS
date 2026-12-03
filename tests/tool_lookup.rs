@@ -102,6 +102,24 @@ fn discover_current_identity() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn discover_process_identity() -> Result<()> {
+    let pid = std::process::id().to_string();
+    for question in [
+        "查這個 PID 的執行身分、NoNewPrivs 和 Seccomp 沙箱狀態",
+        "Inspect PID seccomp mode, capabilities and effective UID",
+    ] {
+        discover(
+            question,
+            "process_identity",
+            json!({"pid":pid}),
+            &format!("\"effective\":{}", unsafe { libc::geteuid() }),
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn discover_system_file_handles() -> Result<()> {
     let maximum = std::fs::read_to_string("/proc/sys/fs/file-max")?
         .trim()

@@ -431,6 +431,8 @@ Linux 繁體中文朗讀使用離線的 PrimeTTS 台灣華語女聲與小麥注�
 
 若要判斷兩個程序是否共用網路、掛載點或其他 Linux 命名空間，可問 Agent「查 PID 123 的命名空間編號」，或執行 `agenticos-monitor namespaces 123 --json`。在同一個運作中的 Linux 核心內，比較兩個 PID 的同類命名空間編號即可。查詢保留核心提供的欄位，權限不足的項目會顯示 `null` 及原因。結果附帶 `start_ticks`，可和程序詳情核對 PID 是否已被重新分配。[Linux 命名空間手冊](https://man7.org/linux/man-pages/man7/namespaces.7.html)
 
+可問 Agent「查 PID 123 的有效使用者和 Seccomp 沙箱狀態」，或執行 `agenticos-monitor process-identity 123 --json`。結果包含實際、有效、保存及檔案系統 UID／GID、補充群組、Linux 能力遮罩、NoNewPrivs 和 Seccomp 模式。較新的核心也會回報過濾器數；核心未提供的欄位顯示為 `null`。查詢使用同一個程序目錄讀取身分資料與 `start_ticks`，可配合命名空間工具核對套用沙箱的程序。[Linux 核心 procfs 文件](https://docs.kernel.org/filesystems/proc.html)
+
 Linux 終端機內建 `lsblk`、`findmnt`、`lscpu` 與 `jq`。Agent 可搜尋「區塊裝置」、「掛載點」或「JSON 格式化」呼叫對應工具。`list_block_devices` 查詢 Linux 區塊裝置，系統工具 `lsblk` 顯示 AgenticFS 資料磁碟。
 
 在 Linux 終端機執行 `agenticos-monitor processes`，可列出常駐記憶體（RSS）最高的十個可見程序，包含 PID、名稱及 KiB 數值。加上 `--json` 可供程式取用。也可以問 Agent「哪些程序佔用記憶體最多？」。RSS 包含共用頁面。
@@ -476,6 +478,8 @@ Harness 在派送前會驗證整批呼叫的格式。參數 JSON 不完整、欄
 若供應商明確回報輸入超過上下文上限，Harness 最多以較短的上下文重試一次，並保留目前的問題、系統指示和已完成的工具配對。已儲存的對話文字可用 `read_conversation` 在當前對話搜尋及分頁讀取。臨時對話在該次回答內可讀取被移出上下文的臨時訊息。頁面只留在當前回答的記憶體。[OpenAI 錯誤代碼](https://developers.openai.com/api/docs/guides/agents-api/errors)
 
 同一批中連續的唯讀效能取樣會兩項並行，例如程序 CPU 用量和記憶體回收。結果依原呼叫順序回傳，其中一項失敗仍會回傳另一項的結果。桌面操作、核心通訊與工具搜尋依序執行。一般對話會合併保存連續的查詢結果，在修改桌面、執行可能改變客體狀態的操作，或進入下一個模型回合前寫入磁碟。同批後續工具仍能續讀已取得的資料。臨時對話將紀錄留在記憶體。
+
+對話模式和桌面模式在工具開始時顯示名稱與等待動畫。並行查詢完成其中一項後，狀態文字會立即更新為還在執行的工具，兩項都完成後回到等待助理回覆。畫面收到的是工具名稱，詳細參數與結果仍由原有工具紀錄處理。
 
 在約 12.7 MiB 的對話測試資料上，八筆連續查詢結果從八次磁碟交易減為一次。外接 SSD 上以測試建置交錯執行三輪，存檔中位數由 4.16 降至 0.57 秒。計時涵蓋序列化、檔案替換與同步。
 

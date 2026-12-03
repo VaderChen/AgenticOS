@@ -617,6 +617,70 @@ fn main_result() -> Result<()> {
         return scheduling::print(&args[1], json);
     }
     #[cfg(target_os = "linux")]
+    if op == "process-identity" {
+        let json = args.last().is_some_and(|s| s == "--json");
+        ensure!(
+            args.len() == 2 + usize::from(json),
+            "用法：agenticos-monitor process-identity PID [--json]"
+        );
+        let report = monitor::process_identity::read(&args[1])?;
+        if json {
+            println!("{}", serde_json::to_string(&report)?);
+        } else {
+            println!("PID {}，啟動計數 {}", report.pid, report.start_ticks);
+            println!("身分類別\t實際\t有效\t保存\t檔案系統");
+            for (name, ids) in [("UID", report.uid), ("GID", report.gid)] {
+                if let Some(ids) = ids {
+                    println!(
+                        "{name}\t{}\t{}\t{}\t{}",
+                        ids.real, ids.effective, ids.saved, ids.filesystem
+                    );
+                }
+            }
+            let groups = match report.supplementary_groups {
+                Some(groups) if groups.is_empty() => "無".into(),
+                Some(groups) => groups
+                    .iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                None => "系統未提供".into(),
+            };
+            println!("補充群組\t{groups}");
+            let caps = report.capabilities;
+            for (name, mask) in [
+                ("可繼承能力", caps.inheritable),
+                ("許可能力", caps.permitted),
+                ("有效能力", caps.effective),
+                ("能力上限", caps.bounding),
+                ("環境能力", caps.ambient),
+            ] {
+                println!("{name}\t{}", mask.as_deref().unwrap_or("系統未提供"));
+            }
+            let restrictions = match report.no_new_privs {
+                Some(true) => "開啟",
+                Some(false) => "關閉",
+                None => "系統未提供",
+            };
+            println!("禁止取得新權限（NoNewPrivs）\t{restrictions}");
+            let seccomp = match report.seccomp_mode {
+                Some(0) => "停用（0）".into(),
+                Some(1) => "嚴格（1）".into(),
+                Some(2) => "過濾器（2）".into(),
+                Some(n) => n.to_string(),
+                None => "系統未提供".into(),
+            };
+            println!("Seccomp 模式\t{seccomp}");
+            println!(
+                "Seccomp 過濾器數\t{}",
+                report
+                    .seccomp_filters
+                    .map_or_else(|| "系統未提供".into(), |n| n.to_string())
+            );
+        }
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
     if op == "process-memory" {
         let json = args.get(2).is_some_and(|s| s == "--json");
         ensure!(

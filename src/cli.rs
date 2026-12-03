@@ -30,6 +30,11 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
         &["pid"],
     ),
     (
+        "process_identity",
+        "Read a visible Linux PID's real, effective, saved and filesystem UID/GID, supplementary groups, kernel capability masks, NoNewPrivs, and seccomp mode and filter count when reported. Supply a positive decimal PID. Includes process start ticks to distinguish reused PIDs. Null means Linux did not expose the field.",
+        &["pid"],
+    ),
+    (
         "wireless_blocks",
         "Read the Linux rfkill list for Wi-Fi, Bluetooth and other radios in this host. Reports separate software and physical/firmware block states. Null means unavailable; an empty list means the kernel has registered no radios.",
         &[],
@@ -427,6 +432,7 @@ fn platform_program(name: &str) -> Option<&str> {
         "resolve_host" => cfg!(target_os = "macos").then_some("dscacheutil"),
         "process_threads"
         | "process_namespaces"
+        | "process_identity"
         | "process_cgroups"
         | "process_open_files"
         | "process_deleted_files"
@@ -502,6 +508,7 @@ fn program(name: &str) -> Option<&str> {
         }
         "process_threads" => Path::new("/proc/self/task").is_dir(),
         "process_namespaces" => Path::new("/proc/self/ns").is_dir(),
+        "process_identity" => Path::new("/proc/self/status").is_file(),
         "process_cgroups" => Path::new("/proc/self/cgroup").is_file(),
         "process_limits" => Path::new("/proc/self/limits").is_file(),
         "system_file_handles" => Path::new("/proc/sys/fs/file-nr").is_file(),
@@ -1110,6 +1117,11 @@ pub(super) fn run(
         "process_limits" => {
             let pid = positive_pid(&args["pid"])?;
             return proc_text(Path::new(&format!("/proc/{pid}/limits")));
+        }
+        #[cfg(target_os = "linux")]
+        "process_identity" => {
+            let report = crate::monitor::process_identity::read(&args["pid"])?;
+            return Ok(json!({"stdout":serde_json::to_string(&report)?,"exit_code":0}));
         }
         #[cfg(target_os = "linux")]
         "process_threads" => {

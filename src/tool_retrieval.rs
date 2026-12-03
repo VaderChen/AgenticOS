@@ -134,6 +134,9 @@ fn aliases(name: &str) -> &'static str {
         "process_namespaces" => {
             "程序命名空間 程序名稱空間 容器命名空間 網路命名空間 掛載命名空間 命名空間編號 lsns namespaces pidns netns mountns"
         }
+        "process_identity" => {
+            "程序執行身分 程序有效UID 程序有效使用者 程序權限 行程權限 程序沙箱 沙箱狀態 程序補充群組 程序能力遮罩 有效能力 process credentials effective UID GID supplementary groups capability getpcaps capeff nonewprivs seccomp seccomp_filters"
+        }
         "process_cgroups" => {
             "程序所屬控制群組 行程所屬控制群組 程序控制群組 程序cgroup 程序資源群組 程序cgroup階層 cgroup membership control group hierarchy proc pid cgroup"
         }
