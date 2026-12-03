@@ -19,11 +19,16 @@ use std::{
 use tempfile::NamedTempFile;
 use url::Url;
 
+const LOCAL_MODEL: &str = "Qwen3-0.6B";
+const LOCAL_BASE: &str = "http://127.0.0.1:17865/v1";
+const LOCAL_PENDING: &str = "local-ai.pending.json";
+
 #[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Openai,
     Claude,
+    Local,
     #[default]
     Custom,
 }
@@ -47,6 +52,16 @@ fn valid_model(s: &str) -> bool {
 impl Provider {
     fn validate(&self, need_model: bool) -> Result<Url> {
         let url = Url::parse(&self.base).context("API 網址無效")?;
+        if self.provider == Kind::Local {
+            ensure!(
+                self.base == LOCAL_BASE
+                    && self.model == LOCAL_MODEL
+                    && self.key.len() == 64
+                    && self.key.bytes().all(|b| b.is_ascii_hexdigit()),
+                "本機 AI 設定格式不符"
+            );
+            return Ok(url);
+        }
         ensure!(
             self.base.len() < 2048
                 && url.scheme() == "https"
@@ -60,7 +75,7 @@ impl Provider {
         let canonical = match self.provider {
             Kind::Openai => Some("https://api.openai.com/v1"),
             Kind::Claude => Some("https://api.anthropic.com/v1"),
-            Kind::Custom => None,
+            Kind::Custom | Kind::Local => None,
         };
         ensure!(
             canonical.is_none_or(|base| base == self.base.trim_end_matches('/')),
@@ -90,12 +105,17 @@ impl Provider {
         provider.validate(true)?;
         Ok(Some(provider))
     }
-    pub fn into_model(self, client: Http) -> Box<dyn Model> {
-        if self.provider == Kind::Claude {
-            Box::new(Claude::new(client, self.base, self.key, self.model))
-        } else {
-            Box::new(Responses::new(client, &self.base, self.key, self.model))
-        }
+    pub fn into_model(self, client: Http) -> Result<Box<dyn Model>> {
+        Ok(match self.provider {
+            Kind::Claude => Box::new(Claude::new(client, self.base, self.key, self.model)),
+            Kind::Local => Box::new(Responses::local(
+                client.loopback()?,
+                &self.base,
+                self.key,
+                self.model,
+            )),
+            _ => Box::new(Responses::new(client, &self.base, self.key, self.model)),
+        })
     }
     fn save(&self, path: &Path) -> Result<()> {
         self.validate(true)?;
@@ -168,7 +188,27 @@ impl Provider {
         bail!("模型清單超出限制")
     }
 }
-/// 以匿名管線傳遞欄位，程序參數、日誌與 UI 回傳值都不包含金鑰。
+fn new_local() -> Provider {
+    use std::fmt::Write as _;
+    let mut key = String::with_capacity(64);
+    for byte in rand::random::<[u8; 32]>() {
+        let _ = write!(key, "{byte:02x}");
+    }
+    Provider {
+        provider: Kind::Local,
+        base: LOCAL_BASE.into(),
+        model: LOCAL_MODEL.into(),
+        key,
+    }
+}
+
+fn local_pending(path: &Path) -> Result<Provider> {
+    Provider::load(&path.with_file_name(LOCAL_PENDING))?
+        .filter(|p| p.provider == Kind::Local)
+        .context("找不到要安裝的本地 AI 設定")
+}
+
+/// 以匿名管線傳遞 UI 欄位，不把金鑰放在程序參數或日誌。
 pub fn setup(args: Vec<String>) -> Result<()> {
     let [action, scope] = args.as_slice() else {
         bail!("缺少供應商操作")
@@ -183,11 +223,33 @@ pub fn setup(args: Vec<String>) -> Result<()> {
             let label = match p.provider {
                 Kind::Openai => "OpenAI".into(),
                 Kind::Claude => "Claude".into(),
+                Kind::Local => "Local AI".into(),
                 Kind::Custom => p.validate(true)?.host_str().unwrap_or("API").to_owned(),
             };
             println!("{label} · {}", p.model);
         }
         return Ok(());
+    }
+    match (action.as_str(), scope.as_str()) {
+        ("prepare-local", "installed") => {
+            let pending = path.with_file_name(LOCAL_PENDING);
+            if local_pending(&path).is_err() {
+                Provider::load(&path)?
+                    .filter(|p| p.provider == Kind::Local)
+                    .unwrap_or_else(new_local)
+                    .save(&pending)?;
+            }
+            return Ok(());
+        }
+        ("write-local-key", "installed") => {
+            // 只供安裝助手透過權限受控的檔案重導向使用。
+            writeln!(io::stdout().lock(), "{}", local_pending(&path)?.key)?;
+            return Ok(());
+        }
+        ("activate-local", "installed") => {
+            return local_pending(&path)?.save(&path);
+        }
+        _ => {}
     }
     let mut data = String::new();
     io::stdin().take(8193).read_to_string(&mut data)?;
@@ -215,5 +277,33 @@ pub fn setup(args: Vec<String>) -> Result<()> {
             io::stdout().lock(),
         ),
         _ => bail!("未知供應商操作"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_provider_requires_the_exact_loopback_service() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("provider.json");
+        let mut local = new_local();
+        local.save(&path)?;
+        let loaded = Provider::load(&path)?.unwrap();
+        assert!(loaded.provider == Kind::Local);
+        assert_eq!(loaded.model, LOCAL_MODEL);
+        for bad in [
+            "http://[::1]:17865/v1",
+            "http://192.0.2.1:17865/v1",
+            "http://127.0.0.1:17865/v1?x=1",
+        ] {
+            local.base = bad.into();
+            assert!(local.validate(true).is_err());
+        }
+        local.base = LOCAL_BASE.into();
+        local.provider = Kind::Custom;
+        assert!(local.validate(true).is_err());
+        Ok(())
     }
 }

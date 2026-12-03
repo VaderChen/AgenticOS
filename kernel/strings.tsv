@@ -368,7 +368,18 @@ ota_interrupted	The previous update stopped. Check for updates again.	上次更�
 not_supported_yet	Not yet supported	尚未支援	未対応	아직 지원되지 않음
 provider_online	Online	線上	オンライン	온라인
 provider_local	Local	本地	ローカル	로컬
-provider_local_llm	Local LLM	本地大型語言模型（LLM）	ローカル大規模言語モデル（LLM）	로컬 대규모 언어 모델(LLM)
+provider_local_llm	Local AI	本地 AI	ローカル AI	로컬 AI
+local_ai_intro	Run Qwen3-0.6B on this device. No API key is required.	在這台裝置執行 Qwen3-0.6B，無須 API 金鑰。	この端末で Qwen3-0.6B を実行します。API キーは不要です。	이 기기에서 Qwen3-0.6B를 실행합니다. API 키가 필요 없습니다.
+local_ai_after_restart	Local AI setup is available after the first restart.	從目標磁碟第一次開機後即可設定本地 AI。	インストール先からの初回起動後にローカル AI を設定できます。	설치 디스크에서 처음 부팅한 뒤 로컬 AI를 설정할 수 있습니다.
+local_ai_install_hint	Setup downloads the 429 MB model and llama.cpp. Supported NVIDIA GPUs use Vulkan acceleration.	安裝時會下載 429 MB 的模型與 llama.cpp。支援的 NVIDIA 顯示卡會使用 Vulkan 加速。	セットアップ時に 429 MB のモデルと llama.cpp をダウンロードします。対応する NVIDIA GPU は Vulkan で動作します。	설치 시 429 MB 모델과 llama.cpp를 다운로드합니다. 지원되는 NVIDIA GPU는 Vulkan으로 가속합니다.
+local_ai_prepare	Checking the local AI setup…	正在檢查本地 AI 安裝設定…	ローカル AI の設定を確認中…	로컬 AI 설치 설정을 확인하는 중…
+local_ai_packages	Downloading and installing llama.cpp…	正在下載並安裝 llama.cpp…	llama.cpp をダウンロードしてインストール中…	llama.cpp를 다운로드하고 설치하는 중…
+local_ai_nvidia	Downloading and installing llama.cpp and the NVIDIA Vulkan driver…	正在下載並安裝 llama.cpp 和 NVIDIA Vulkan 驅動程式…	llama.cpp と NVIDIA Vulkan ドライバーをダウンロードしてインストール中…	llama.cpp와 NVIDIA Vulkan 드라이버를 다운로드하고 설치하는 중…
+local_ai_model	Downloading Qwen3-0.6B…	正在下載 Qwen3-0.6B 模型…	Qwen3-0.6B をダウンロード中…	Qwen3-0.6B 모델을 다운로드하는 중…
+local_ai_verify	Verifying the downloaded model…	正在驗證下載的模型…	ダウンロードしたモデルを検証中…	다운로드한 모델을 검증하는 중…
+local_ai_service	Configuring the local inference service…	正在設定本地推論服務…	ローカル推論サービスを設定中…	로컬 추론 서비스를 설정하는 중…
+local_ai_ready	Local AI is installed.	本地 AI 已安裝。	ローカル AI をインストールしました。	로컬 AI가 설치되었습니다.
+local_ai_failed	Local AI installation failed. Check the network, then retry in AI provider settings.	本地 AI 安裝失敗。請檢查網路，再到 AI 供應商設定重試。	ローカル AI のインストールに失敗しました。通信を確認して AI プロバイダー設定から再試行してください。	로컬 AI 설치에 실패했습니다. 네트워크를 확인한 뒤 AI 공급자 설정에서 다시 시도하세요.
 power_actions	Power	電源	電源	전원
 power_shutdown	Shut down now	立即關機	今すぐシステム終了	지금 종료
 power_restart	Restart	重新啟動	再起動	다시 시작

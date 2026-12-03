@@ -52,7 +52,11 @@ install_system() (
     echo "$mirror" > "$root/etc/apk/repositories"
     mkdir -p "$root/etc/apk/keys" "$root/etc/agenticos"; chmod 700 "$root/etc/agenticos"
     cp /etc/apk/keys/package.rsa.pub "$root/etc/apk/keys/"
-    if [ -s "$state/provider.json" ]; then install -m600 "$state/provider.json" "$root/etc/agenticos/provider.json"; fi
+    if [ -s "$state/provider.json" ]; then
+        install -m600 "$state/provider.json" "$root/etc/agenticos/provider.json"
+    else
+        touch "$root/etc/agenticos/local-ai-offer"
+    fi
     echo agenticos > "$root/etc/hostname"
     for level in sysinit boot shutdown; do cp -a "/etc/runlevels/$level" "$root/etc/runlevels/"; done
     printf 'auto lo\niface lo inet loopback\n\nauto eth0\niface eth0 inet dhcp\n' > "$root/etc/network/interfaces"

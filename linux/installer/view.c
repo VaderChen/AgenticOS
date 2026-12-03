@@ -154,6 +154,8 @@ void install_view_draw(int w,int h) {
   }
   if (!strcmp(status,"done") || !strcmp(status,"failed")) {
     label(22,124,tr(!strcmp(status,"done")?T_setup_ok:T_setup_failed),INK,1,w-20);
+    if (!strcmp(status,"done") && access(STATE "provider.json",R_OK))
+      wrap(22,158,w-22,tr(T_local_ai_after_restart),158,h-60,DIM);
   } else {
     control_card(8,106,w-16,TOP-106+PER_PAGE*ROW+10);
     label(22,119,tr(confirm?T_setup_confirm:T_setup_target),INK,1,w-24);

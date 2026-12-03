@@ -32,6 +32,15 @@ impl Http {
             stop,
         })
     }
+    pub(crate) fn loopback(&self) -> Result<Self> {
+        let mut local = self.clone();
+        local.client = Client::builder()
+            .timeout(Duration::from_secs(120))
+            .no_proxy()
+            .redirect(Policy::none())
+            .build()?;
+        Ok(local)
+    }
     // 每次等待回應標頭或內文時都可取消，丟棄 future 與回應即會中止該要求。
     fn wait<T>(&self, operation: impl Future<Output = reqwest::Result<T>>) -> io::Result<T> {
         self.runtime.block_on(async {

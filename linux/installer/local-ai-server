@@ -1,0 +1,28 @@
+#!/bin/sh
+set -eu
+data=/var/lib/agenticos-local-ai
+memory=$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo)
+context=8192
+if [ "${memory:-0}" -ge 4194304 ]; then context=16384; fi
+set -- --model "$data/Qwen3-0.6B-Q4_0.gguf" --alias Qwen3-0.6B \
+    --host 127.0.0.1 --port 17865 --api-key-file "$data/api-key" \
+    --ctx-size "$context" --parallel 1 --jinja --no-ui --cache-ram 128 \
+    --sleep-idle-seconds 180
+for card in /sys/class/drm/renderD*; do
+    [ -r "$card/device/vendor" ] && [ "$(cat "$card/device/vendor")" = 0x10de ] || continue
+    driver=$(readlink "$card/device/driver" || :)
+    [ "${driver##*/}" = nouveau ] || continue
+    node=/dev/dri/${card##*/}
+    [ -r "$node" ] && [ -w "$node" ] || continue
+    for icd in /usr/share/vulkan/icd.d/nouveau_icd*.json; do
+        [ -r "$icd" ] || continue
+        export VK_DRIVER_FILES="$icd"
+        device=$(/usr/bin/llama-server --list-devices 2>&1 |
+            awk '/^[[:space:]]+Vulkan[0-9]+:.*NVIDIA/ {sub(/:$/, "", $1); print $1; exit}')
+        if [ -n "$device" ]; then
+            exec /usr/bin/llama-server "$@" --device "$device" --n-gpu-layers 99
+        fi
+        unset VK_DRIVER_FILES
+    done
+done
+exec /usr/bin/llama-server "$@" --device none --n-gpu-layers 0

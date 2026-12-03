@@ -148,7 +148,7 @@ impl Session {
             self.provider_model = p.model.clone();
             self.provider = Some((
                 base.host_str().unwrap_or("API").into(),
-                p.into_model(self.api.client.clone()),
+                p.into_model(self.api.client.clone())?,
             ));
         } else {
             self.provider = None;

@@ -8,13 +8,39 @@
 static unsigned closed;
 static unsigned locale;
 static int title_x, title_y, title_width, rule_end, rules;
+static bool checking_progress;
+static int bar_width, bar_fill, spinner;
+static const char *phase_text;
 const char *tr(unsigned id) { return catalog[locale][id]; }
 int text_width(const char *s) { return (int)strlen(s) * 8; }
 void label(int x, int y, const char *s, uint32_t color, int scale, int right) {
   assert(color == DIM && scale == 1 && right > x);
+  if (checking_progress) {
+    assert(!strcmp(s, "61%"));
+    return;
+  }
   title_x = x;
   title_y = y;
   title_width = text_width(s);
+}
+int wrap(int x, int y, int right, const char *text, int lo, int hi,
+         uint32_t color) {
+  assert(checking_progress && right > x && y >= lo && hi > y && color == INK);
+  phase_text = text;
+  return y + 20;
+}
+void rounded(int x, int y, int w, int h, int radius, unsigned color) {
+  assert(checking_progress && x >= 0 && y >= 0 && h == 8 && radius == 4);
+  if (color == LINE)
+    bar_width = w;
+  else {
+    assert(color == ACCENT);
+    bar_fill = w;
+  }
+}
+void linux_activity(int x, int y, unsigned tint) {
+  assert(checking_progress && x >= 0 && y >= 0 && tint == ACCENT);
+  ++spinner;
 }
 void rect(int x, int y, int w, int h, uint32_t color) {
   assert(x == title_x + title_width + 10 && y == title_y + 8);
@@ -55,14 +81,43 @@ int main(void) {
     provider_tap(60, choice_y(LOCAL_LLM) - 6, w, h);
     assert(page == CHOOSE);
     provider_tap(60, choice_y(LOCAL_LLM) + 12, w, h);
+    if (install) {
+      assert(page == CHOOSE && choice_count() == 3);
+      provider_key(5, true);
+      assert(page == CHOOSE);
+      provider_tap(60, h - 30, w, h);
+      continue;
+    }
     assert(navigation_label() == T_provider_back);
-    assert(page == UNAVAILABLE && !primary() && !provider_editing() && !worker);
-    provider_key(KEY_ENTER, true);
-    assert(!worker && !key[0]);
+    assert(page == LOCAL_AI && primary() && !provider_editing() && !worker);
+    assert(!key[0]);
+    op = INSTALL_LOCAL;
+    strcpy(line, "packages-nvidia 24");
+    used = strlen(line);
+    result_line();
+    assert(phase == T_local_ai_nvidia && percent == 24 && !primary());
+    strcpy(line, "model 61");
+    used = strlen(line);
+    result_line();
+    assert(phase == T_local_ai_model && percent == 61);
+    checking_progress = true;
+    local_ai_progress_draw(22, 188, 200, phase, percent);
+    assert(!strcmp(phase_text, tr(T_local_ai_model)) && bar_width == 200 &&
+           bar_fill == 122 && !spinner);
+    local_ai_progress_draw(22, 188, 200, T_local_ai_verify, -1);
+    assert(!strcmp(phase_text, tr(T_local_ai_verify)) && spinner == 1);
+    checking_progress = false;
+    strcpy(line, "model 161");
+    used = strlen(line);
+    result_line();
+    assert(percent == 61);
+    provider_close();
+    assert(page == LOCAL_AI && op == INSTALL_LOCAL);
+    op = IDLE;
     provider_tap(60, h - 30, w, h);
     assert(page == CHOOSE);
     provider_key(5, true);
-    assert(page == UNAVAILABLE);
+    assert(page == LOCAL_AI);
     provider_key(KEY_ESCAPE, true);
     assert(page == CHOOSE);
     provider_tap(60, choice_y(CUSTOM) + 8, w, h);
@@ -77,5 +132,12 @@ int main(void) {
     provider_tap(60, h - 30, w, h);
   }
   assert(closed == 2);
-  puts("線上與本地分類、Local LLM 提示、返回與略過測試通過");
+  provider_offer_local();
+  assert(page == LOCAL_AI && !live && first_boot);
+  provider_key(KEY_ESCAPE, true);
+  assert(page == CHOOSE && choice_count() == 4 &&
+         navigation_label() == T_provider_later);
+  provider_tap(60, h - 30, w, h);
+  assert(closed == 3 && !first_boot);
+  puts("線上與本地分類、Local AI 選擇、下載進度、返回與略過測試通過");
 }

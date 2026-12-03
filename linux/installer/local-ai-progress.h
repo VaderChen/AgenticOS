@@ -1,0 +1,50 @@
+#pragma once
+#include "../controls.h"
+#include "../surface.h"
+#include "strings.h"
+#include <stdio.h>
+#include <string.h>
+
+static inline bool local_ai_progress_parse(const char *value, unsigned *phase,
+                                           int *percent) {
+  static const struct {
+    const char *code;
+    unsigned label;
+  } stages[] = {
+      {"prepare", T_local_ai_prepare}, {"packages-cpu", T_local_ai_packages},
+      {"packages-nvidia", T_local_ai_nvidia}, {"model", T_local_ai_model},
+      {"verify", T_local_ai_verify}, {"service", T_local_ai_service},
+      {"ready", T_local_ai_ready}, {"failed", T_local_ai_failed},
+  };
+  char code[24], extra;
+  int n;
+  if (sscanf(value, "%23s %3d %c", code, &n, &extra) != 2 || n < -1 || n > 100)
+    return false;
+  for (size_t i = 0; i < sizeof stages / sizeof stages[0]; ++i) {
+    if (strcmp(code, stages[i].code))
+      continue;
+    *phase = stages[i].label;
+    *percent = n;
+    return true;
+  }
+  return false;
+}
+
+static inline void local_ai_progress_draw(int x, int y, int width,
+                                          unsigned phase, int percent) {
+  if (!phase || width < 40)
+    return;
+  wrap(x, y, x + width, tr(phase), 0, y + 58, INK);
+  rounded(x, y + 62, width, 8, 4, LINE);
+  if (percent < 0) {
+    if (phase != T_local_ai_failed)
+      linux_activity(x, y + 78, ACCENT);
+    return;
+  }
+  int fill = width * percent / 100;
+  if (fill)
+    rounded(x, y + 62, fill, 8, fill < 8 ? fill / 2 : 4, ACCENT);
+  char number[8];
+  snprintf(number, sizeof number, "%d%%", percent);
+  label(x, y + 78, number, DIM, 1, x + width);
+}

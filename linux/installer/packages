@@ -46,6 +46,9 @@ while read -r component version; do
       put assets/boot/agenticos.gif opt/agenticos/agenticos-boot.gif 644
       for f in assets/NOTICE.txt assets/GPL-2.0.txt assets/OFL.txt assets/Apache-2.0.txt linux/third_party/STB-LICENSE kernel/third_party/md4c/LICENSE.md; do put "$f" "usr/share/licenses/agenticos/${f##*/}" 644; done
       put linux/installer/agenticos.openrc etc/init.d/agenticos 755
+      put linux/installer/local-ai usr/local/libexec/agenticos-local-ai 755
+      put linux/installer/local-ai-server usr/local/libexec/agenticos-local-ai-server 755
+      put linux/installer/local-ai.openrc etc/init.d/agenticos-local-ai 755
       put VERSION etc/agenticos/version 644
       put linux/installer/release-url etc/agenticos/release-url 644
       put linux/installer/source usr/local/sbin/agenticos-source 755

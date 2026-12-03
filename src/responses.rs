@@ -4,7 +4,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read};
 
 pub struct Round {
@@ -29,6 +29,59 @@ pub(crate) fn truncated_output() -> anyhow::Error {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn local_responses_round_trips_flat_tools_and_repair_instructions() -> Result<()> {
+        let endpoint =
+            tiny_http::Server::http("127.0.0.1:0").map_err(|e| anyhow::anyhow!("{e}"))?;
+        let base = format!("http://{}/v1", endpoint.server_addr());
+        let worker = std::thread::spawn(move || {
+            let mut request = endpoint
+                .recv_timeout(std::time::Duration::from_secs(3))
+                .unwrap()
+                .unwrap();
+            assert_eq!(request.url(), "/v1/responses");
+            let request_body: Value = serde_json::from_reader(request.as_reader()).unwrap();
+            assert_eq!(request_body["tools"][0]["name"], "desktop__local_time");
+            assert_eq!(request_body["input"][0]["type"], "message");
+            assert_eq!(request_body["input"][1]["name"], "desktop__local_time");
+            assert_eq!(request_body["input"][2]["call_id"], "previous");
+            assert_eq!(request_body["input"].as_array().unwrap().len(), 3);
+            assert!(
+                request_body["instructions"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Retry without a replay")
+            );
+            assert!(request_body.get("include").is_none());
+            let reply = json!({"type":"response.completed","response":{"status":"completed","output":[
+                {"type":"function_call","name":"desktop__local_time","call_id":"new","arguments":"{}"}
+            ]}});
+            request
+                .respond(tiny_http::Response::from_string(format!(
+                    "data: {reply}\n\n"
+                )))
+                .unwrap();
+        });
+        let client = Http::new(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+            false,
+        )))?;
+        let mut model = Responses::local(client.loopback()?, &base, "key".into(), "fixture".into());
+        let tools = [
+            json!({"type":"namespace","name":"desktop","tools":[{"type":"function","name":"local_time","parameters":{"type":"object","properties":{}}}]}),
+        ];
+        let history = [
+            json!({"role":"assistant","content":"上一則回答"}),
+            json!({"type":"function_call","namespace":"desktop","name":"local_time","call_id":"previous","arguments":"{}"}),
+            json!({"type":"function_call_output","call_id":"previous","output":"{}"}),
+            json!({"role":"developer","content":"Retry without a replay"}),
+        ];
+        let reply = model.round(&history, &tools, "zh-TW", &mut |_| Ok(()))?;
+        worker.join().unwrap();
+        assert_eq!(reply.items[0]["namespace"], "desktop");
+        assert_eq!(reply.items[0]["name"], "local_time");
+        Ok(())
+    }
 
     #[test]
     fn only_output_length_is_retriable() {
@@ -68,6 +121,7 @@ pub struct Responses {
     base: String,
     token: String,
     model: String,
+    local: bool,
 }
 
 #[derive(Serialize)]
@@ -77,7 +131,10 @@ struct ResponsesRequest<'a> {
     tools: &'a [Value],
     stream: bool,
     store: bool,
-    include: [&'static str; 1],
+    #[serde(skip_serializing_if = "<[&str]>::is_empty")]
+    include: &'static [&'static str],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chat_template_kwargs: Option<Value>,
     instructions: String,
 }
 impl Responses {
@@ -87,8 +144,58 @@ impl Responses {
             base: resource.trim_end_matches('/').into(),
             token,
             model,
+            local: false,
         }
     }
+
+    pub(crate) fn local(client: Http, resource: &str, token: String, model: String) -> Self {
+        Self {
+            local: true,
+            ..Self::new(client, resource, token, model)
+        }
+    }
+}
+
+// llama.cpp 的 Responses 相容層只接受直列 function，送出前攤平工具名稱。
+fn local_tools(groups: &[Value]) -> Result<Vec<Value>> {
+    let mut tools = Vec::new();
+    for group in groups {
+        let namespace = group["name"].as_str().context("工具分類不符")?;
+        for tool in group["tools"].as_array().context("工具清單不符")? {
+            let name = tool["name"].as_str().context("工具名稱不符")?;
+            let mut function = tool.clone();
+            function["name"] = json!(format!("{namespace}__{name}"));
+            tools.push(function);
+        }
+    }
+    Ok(tools)
+}
+
+fn local_history(history: &[Value], instructions: &mut String) -> Result<Vec<Value>> {
+    let mut out = Vec::with_capacity(history.len());
+    for item in history {
+        if matches!(item["role"].as_str(), Some("developer" | "system")) {
+            if let Some(text) = item["content"].as_str() {
+                instructions.push('\n');
+                instructions.push_str(text);
+            }
+            continue;
+        }
+        if item["type"] == "reasoning" {
+            continue;
+        }
+        let mut item = item.clone();
+        if item["type"] == "function_call" {
+            let namespace = item["namespace"].as_str().context("工具分類不符")?;
+            let name = item["name"].as_str().context("工具名稱不符")?;
+            item["name"] = json!(format!("{namespace}__{name}"));
+            item.as_object_mut().unwrap().remove("namespace");
+        } else if item["role"] == "assistant" && item["type"].is_null() {
+            item["type"] = json!("message");
+        }
+        out.push(item);
+    }
+    Ok(out)
 }
 pub(crate) fn check_status(res: &Response) -> Result<()> {
     match res.status().as_u16() {
@@ -118,14 +225,28 @@ impl Model for Responses {
         language: &str,
         delta: &mut dyn FnMut(&str) -> Result<()>,
     ) -> Result<Round> {
+        let mut instructions = instructions(language);
+        let (local_input, local_definitions);
+        let (input, tools) = if self.local {
+            local_input = local_history(history, &mut instructions)?;
+            local_definitions = local_tools(tools)?;
+            (local_input.as_slice(), local_definitions.as_slice())
+        } else {
+            (history, tools)
+        };
         let body = ResponsesRequest {
             model: &self.model,
-            input: history,
+            input,
             tools,
             stream: true,
             store: false,
-            include: ["reasoning.encrypted_content"],
-            instructions: instructions(language),
+            include: if self.local {
+                &[]
+            } else {
+                &["reasoning.encrypted_content"]
+            },
+            chat_template_kwargs: self.local.then(|| json!({"enable_thinking":false})),
+            instructions,
         };
         let res = self.client.send(|c| {
             c.post(format!("{}/responses", self.base))
@@ -134,7 +255,20 @@ impl Model for Responses {
                 .json(&body)
         })?;
         check_status(&res)?;
-        read_stream(res, delta)
+        let mut round = read_stream(res, delta)?;
+        if self.local {
+            for item in &mut round.items {
+                if item["type"] == "function_call"
+                    && let Some((namespace, name)) =
+                        item["name"].as_str().and_then(|name| name.split_once("__"))
+                {
+                    let namespace = json!(namespace);
+                    item["name"] = json!(name);
+                    item["namespace"] = namespace;
+                }
+            }
+        }
+        Ok(round)
     }
 }
 pub fn read_stream(body: impl Read, delta: &mut dyn FnMut(&str) -> Result<()>) -> Result<Round> {

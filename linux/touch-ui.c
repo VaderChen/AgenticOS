@@ -944,6 +944,14 @@ void linux_draw_volume_feedback(int width) {
   label(x+150,y+12,value,0xeef5ff,1,x+200);
 }
 void linux_status_poll(void) {
+  static bool provider_offer_checked;
+  if (!provider_offer_checked) {
+    provider_offer_checked = true;
+    if (!install_view_active() && unlink("/etc/agenticos/local-ai-offer") == 0) {
+      provider_offer_local();
+      window_open(WIN_PROVIDER);
+    }
+  }
   power_poll();
   apply_pending_brightness();
   bluetooth_poll();

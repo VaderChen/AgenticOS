@@ -1,0 +1,15 @@
+#!/sbin/openrc-run
+description="AgenticOS 本地 AI"
+command=/usr/local/libexec/agenticos-local-ai-server
+command_user=llama-server:llama-server
+directory=/var/lib/agenticos-local-ai
+no_new_privs=yes
+supervisor=supervise-daemon
+respawn_delay=5
+respawn_max=3
+output_log=/var/log/agenticos-local-ai-server.log
+error_log=/var/log/agenticos-local-ai-server.log
+depend() { need localmount; after modules; }
+start_pre() {
+    checkpath --file --mode 0640 --owner llama-server:llama-server "$output_log"
+}

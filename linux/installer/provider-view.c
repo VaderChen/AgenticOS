@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "provider-view.h"
+#include "local-ai-progress.h"
 #include "../controls.h"
 #include "../surface.h"
 #include "strings.h"
@@ -13,16 +14,16 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-enum Page { CHOOSE, CREDENTIALS, MODEL, UNAVAILABLE };
+enum Page { CHOOSE, CREDENTIALS, MODEL, LOCAL_AI };
 enum ProviderKind { OPENAI, CLAUDE, CUSTOM, LOCAL_LLM, KIND_COUNT };
 enum Field { NO_FIELD, BASE, SECRET, MANUAL };
-enum Operation { IDLE, STATUS, LIST, SAVE };
+enum Operation { IDLE, STATUS, LIST, SAVE, INSTALL_LOCAL };
 enum { ROWS = 4, TOP = 68, PITCH = 38, GROUP_TITLE_HEIGHT = 21 };
 static enum Page page;
 static enum Field field;
 static enum Operation op;
 static const char *const kinds[KIND_COUNT] = {"openai", "claude", "custom",
-                                              NULL};
+                                              "local"};
 static int choice_focus = -1;
 static char base[2048], key[4097], model[256], current[512], line[768];
 static size_t used, count, capacity, offset;
@@ -30,7 +31,10 @@ static char **models;
 static pid_t worker;
 static int channel = -1, kind = -1;
 static bool live, manual, invalid_line;
+static bool first_boot;
 static unsigned error;
+static unsigned phase;
+static int percent;
 static void wipe(void *ptr, size_t n) {
   volatile unsigned char *p = ptr;
   while (n--)
@@ -61,6 +65,8 @@ static void stop_worker(void) {
   invalid_line = false;
 }
 void provider_close(void) {
+  if (op == INSTALL_LOCAL)
+    return;
   stop_worker();
   wipe(key, sizeof key);
   clear_models();
@@ -69,6 +75,9 @@ void provider_close(void) {
   field = NO_FIELD;
   page = CHOOSE;
   error = 0;
+  first_boot = false;
+  phase = 0;
+  percent = -1;
 }
 static bool transmit(int fd, const char *s) {
   size_t n = strlen(s);
@@ -87,7 +96,7 @@ static void start(enum Operation task) {
   stop_worker();
   field = NO_FIELD;
   error = 0;
-  if (task != STATUS && (kind < 0 || kind >= KIND_COUNT || !kinds[kind]))
+  if (task != STATUS && (kind < 0 || kind >= KIND_COUNT))
     return;
   int pair[2];
   if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) < 0) {
@@ -100,6 +109,11 @@ static void start(enum Operation task) {
     if (dup2(pair[1], STDIN_FILENO) < 0 || dup2(pair[1], STDOUT_FILENO) < 0)
       _exit(127);
     close(pair[1]);
+    if (task == INSTALL_LOCAL) {
+      execl("/usr/local/libexec/agenticos-local-ai", "agenticos-local-ai",
+            "installed", (char *)NULL);
+      _exit(127);
+    }
     const char *action = task == LIST   ? "models"
                          : task == SAVE ? "save"
                                         : "status";
@@ -116,7 +130,7 @@ static void start(enum Operation task) {
   worker = pid;
   channel = pair[0];
   op = task;
-  if (task != STATUS &&
+  if (task != STATUS && task != INSTALL_LOCAL &&
       (!transmit(channel, kinds[kind]) || !transmit(channel, base) ||
        !transmit(channel, key) || !transmit(channel, model))) {
     stop_worker();
@@ -127,12 +141,18 @@ static void start(enum Operation task) {
   fcntl(channel, F_SETFL, O_NONBLOCK);
 }
 void provider_open(bool installer) {
+  if (op == INSTALL_LOCAL)
+    return;
   provider_close();
   live = installer;
   start(STATUS);
 }
 static void result_line(void) {
   line[used] = 0;
+  if (op == INSTALL_LOCAL) {
+    local_ai_progress_parse(line, &phase, &percent);
+    return;
+  }
   if (op == STATUS)
     snprintf(current, sizeof current, "%.*s", (int)sizeof current - 1, line);
   if (op != LIST)
@@ -175,6 +195,8 @@ void provider_poll(void) {
     return;
   char data[4096];
   ssize_t n;
+  unsigned before = phase;
+  int previous = percent;
   while ((n = read(channel, data, sizeof data)) > 0) {
     for (ssize_t i = 0; i < n; i++) {
       if (data[i] == '\n') {
@@ -190,8 +212,11 @@ void provider_poll(void) {
         invalid_line = true;
     }
   }
-  if (n < 0 && (errno == EAGAIN || errno == EINTR))
+  if (n < 0 && (errno == EAGAIN || errno == EINTR)) {
+    if (phase != before || percent != previous)
+      desktop_invalidate();
     return;
+  }
   int status = 0;
   pid_t child = waitpid(worker, &status, WNOHANG);
   if (!child || (child < 0 && errno == EINTR))
@@ -203,7 +228,11 @@ void provider_poll(void) {
     error = T_provider_failed;
   if (task == LIST && !error && (count || manual))
     page = MODEL;
-  if (task == SAVE && !error) {
+  if (task == INSTALL_LOCAL && error) {
+    phase = T_local_ai_failed;
+    percent = -1;
+    error = 0;
+  } else if ((task == SAVE || task == INSTALL_LOCAL) && !error) {
     if (!live)
       send_frame('H', "provider-reload");
     window_close(WIN_PROVIDER);
@@ -258,9 +287,18 @@ static int choice_y(int i) {
 }
 static void choose(int i) {
   kind = choice_focus = i;
-  page = kinds[i] ? CREDENTIALS : UNAVAILABLE;
+  page = i == LOCAL_LLM ? LOCAL_AI : CREDENTIALS;
   error = 0;
+  phase = 0;
+  percent = -1;
 }
+void provider_offer_local(void) {
+  provider_close();
+  live = false;
+  first_boot = true;
+  choose(LOCAL_LLM);
+}
+static int choice_count(void) { return live ? LOCAL_LLM : KIND_COUNT; }
 static void group_title(int first_choice, int w, unsigned title) {
   int y = choice_y(first_choice) - GROUP_TITLE_HEIGHT;
   const char *text = tr(title);
@@ -277,16 +315,28 @@ static void entry(int x, int y, int w, const char *title, const char *value,
 }
 static bool primary(void) {
   return op == IDLE &&
-         ((page == CREDENTIALS && key[0] && (kind != CUSTOM || base[0])) ||
+         (page == LOCAL_AI ||
+          (page == CREDENTIALS && key[0] && (kind != CUSTOM || base[0])) ||
           (page == MODEL && model[0]));
+}
+static void primary_action(void) {
+  if (page == LOCAL_AI) {
+    phase = T_local_ai_prepare;
+    percent = -1;
+    start(INSTALL_LOCAL);
+  } else {
+    if (page == CREDENTIALS)
+      clear_models();
+    start(page == MODEL ? SAVE : LIST);
+  }
 }
 static unsigned navigation_label(void) {
   if (page != CHOOSE)
     return T_provider_back;
-  return live ? T_provider_later : T_cancel_action;
+  return live || first_boot ? T_provider_later : T_cancel_action;
 }
 static void navigate_back(void) {
-  if (op == SAVE)
+  if (op == SAVE || op == INSTALL_LOCAL)
     return;
   if (page == CHOOSE) {
     window_close(WIN_PROVIDER);
@@ -312,17 +362,20 @@ void provider_draw(int w, int h) {
     label(22, 20, tr(T_provider_choose), INK, 1, w - 25);
     label(22, 42, *current ? current : tr(T_provider_unset), DIM, 1, w - 30);
     group_title(OPENAI, w, T_provider_online);
-    group_title(LOCAL_LLM, w, T_provider_local);
-    for (int i = 0; i < KIND_COUNT; i++) {
+    if (!live)
+      group_title(LOCAL_LLM, w, T_provider_local);
+    for (int i = 0; i < choice_count(); i++) {
       int y = choice_y(i);
       control_row(20, y, w - 40, PITCH - 3, i == choice_focus);
       label(32, y + 9, kind_label(i), INK, 1, w - 55);
       linux_icon(IC_OPEN, w - 50, y + 9, 18, ACCENT, 0);
     }
-  } else if (page == UNAVAILABLE) {
+  } else if (page == LOCAL_AI) {
     label(22, 20, kind_label(kind), INK, 1, w - 24);
-    linux_icon(IC_INFO, 22, 62, 22, DIM, 0);
-    row_label(54, 52, w - 76, 42, tr(T_not_supported_yet), INK, 1, false);
+    wrap(22, 55, w - 22, tr(T_local_ai_intro), 55, 115, INK);
+    wrap(22, 115, w - 22, tr(T_local_ai_install_hint), 115, 182, DIM);
+    if (phase)
+      local_ai_progress_draw(22, 188, w - 44, phase, percent);
   } else if (page == CREDENTIALS) {
     label(22, 20, kind_label(kind), INK, 1, w - 25);
     if (kind == CUSTOM)
@@ -362,26 +415,24 @@ void provider_draw(int w, int h) {
     label(22, footer - 34, tr(error), INK, 1, w - 24);
   if (op == SAVE || op == STATUS)
     linux_activity(w - 55, 20, ACCENT);
-  if (op != SAVE)
+  if (op != SAVE && op != INSTALL_LOCAL)
     control_action(12, footer, 140, page == CHOOSE ? IC_CLOSE : IC_BACK,
                    tr(navigation_label()), false);
   if (primary())
     control_action(w - 156, footer, 144, page == MODEL ? IC_CHECK : IC_OPEN,
-                   tr(page == MODEL ? T_monitor_save : T_next_step), true);
+                   tr(page == MODEL ? T_monitor_save
+                                    : page == LOCAL_AI ? T_install : T_next_step), true);
 }
 bool provider_tap(int x, int y, int w, int h) {
   field = NO_FIELD;
   if (y >= h - 46 && y < h - 10) {
     if (x >= 12 && x < 152)
       navigate_back();
-    else if (primary() && x >= w - 156 && x < w - 12) {
-      if (page == CREDENTIALS)
-        clear_models();
-      start(page == MODEL ? SAVE : LIST);
-    }
+    else if (primary() && x >= w - 156 && x < w - 12)
+      primary_action();
   } else if (op == IDLE && x >= 20 && x < w - 20) {
     if (page == CHOOSE) {
-      for (int i = 0; i < KIND_COUNT; i++) {
+      for (int i = 0; i < choice_count(); i++) {
         int row = choice_y(i);
         if (y >= row && y < row + PITCH - 3) {
           choose(i);
@@ -428,12 +479,12 @@ bool provider_key(unsigned keycode, bool down) {
   if (!down || op != IDLE)
     return true;
   if (page == CHOOSE) {
-    if (keycode >= 2 && keycode < 2 + KIND_COUNT)
+    if (keycode >= 2 && keycode < 2 + (unsigned)choice_count())
       choose((int)keycode - 2);
     else if (keycode == KEY_DOWN || keycode == KEY_TAB)
-      choice_focus = (choice_focus + 1) % KIND_COUNT;
+      choice_focus = (choice_focus + 1) % choice_count();
     else if (keycode == KEY_UP)
-      choice_focus = choice_focus <= 0 ? KIND_COUNT - 1 : choice_focus - 1;
+      choice_focus = choice_focus <= 0 ? choice_count() - 1 : choice_focus - 1;
     else if ((keycode == KEY_ENTER || keycode == KEY_KP_ENTER) &&
              choice_focus >= 0)
       choose(choice_focus);
@@ -454,11 +505,8 @@ bool provider_key(unsigned keycode, bool down) {
       --i;
     snprintf(model, sizeof model, "%s", models[i]);
     offset = i / ROWS * ROWS;
-  } else if ((keycode == KEY_ENTER || keycode == KEY_KP_ENTER) && primary()) {
-    if (page == CREDENTIALS)
-      clear_models();
-    start(page == MODEL ? SAVE : LIST);
-  }
+  } else if ((keycode == KEY_ENTER || keycode == KEY_KP_ENTER) && primary())
+    primary_action();
   desktop_invalidate();
   return true;
 }

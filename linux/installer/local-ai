@@ -1,0 +1,112 @@
+#!/bin/sh
+# 本地 AI 是選用元件。所有大型檔案都寫到已安裝系統的磁碟。
+set -eu
+set -o pipefail
+umask 077
+case "$#:${1:-}" in
+    1:detect)
+        for device in /sys/bus/pci/devices/*; do
+            [ -r "$device/vendor" ] && [ "$(cat "$device/vendor")" = 0x10de ] || continue
+            case "$(cat "$device/class")" in 0x03*) echo nvidia; exit 0;; esac
+        done
+        echo cpu
+        exit 0;;
+    1:installed) backend=$("$0" detect) ;;
+    *) exit 2;;
+esac
+case "$backend" in cpu|nvidia) ;; *) exit 2;; esac
+[ "$(id -u)" = 0 ]
+agent=/opt/agenticos/agenticos
+repo=https://dl-cdn.alpinelinux.org/alpine/v3.24/community
+data=/var/lib/agenticos-local-ai
+model="$data/Qwen3-0.6B-Q4_0.gguf"
+url=https://huggingface.co/ggml-org/Qwen3-0.6B-GGUF/resolve/afe8ad3577aa22500b3cd1c880f153b3b0e1cae8/Qwen3-0.6B-Q4_0.gguf
+digest=da2572f16c06133561ce56accaa822216f2391ef4d37fba427801cd6736417d4
+expected=428970080
+log=/var/log/agenticos-local-ai.log
+install -d -m 0755 "$data"
+exec 9>"$data/install.lock"
+flock -n 9
+: > "$log"
+partial=
+keyfile=
+download_pid=
+cleanup() {
+    if [ -n "$download_pid" ]; then
+        kill "$download_pid" 2>/dev/null || :
+        wait "$download_pid" 2>/dev/null || :
+    fi
+    [ -z "$partial" ] || rm -f "$partial"
+    [ -z "$keyfile" ] || rm -f "$keyfile"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+printf 'prepare -1\n'
+"$agent" --provider-setup prepare-local installed
+set -- llama.cpp llama-server curl ca-certificates
+if [ "$backend" = nvidia ]; then
+    set -- "$@" linux-firmware-nvidia mesa-vulkan-nouveau llama.cpp-vulkan
+fi
+stage="packages-$backend"
+printf '%s -1\n' "$stage"
+apk --no-cache --progress-fd 3 --repository "$repo" add "$@" \
+    3>&1 >> "$log" 2>&1 | awk -F '[ /]+' -v stage="$stage" '
+    /^[0-9]+\/[0-9]+( [a-z]+)?$/ && $2>0 && $1<=$2 {
+        n=int(100*$1/$2); if (n!=previous) {printf "%s %d\n",stage,n; fflush(); previous=n}
+    }'
+if ! grep -Fxq "$repo" /etc/apk/repositories; then
+    printf '%s\n' "$repo" >> /etc/apk/repositories
+fi
+verified() {
+    [ "$(stat -c %s "$1")" = "$expected" ] &&
+        printf '%s  %s\n' "$digest" "$1" | sha256sum -c - >> "$log" 2>&1
+}
+if [ ! -f "$model" ] || ! verified "$model"; then
+    partial=$(mktemp "$data/model.XXXXXX")
+    printf 'model 0\n'
+    /usr/bin/curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+        --connect-timeout 15 --speed-limit 1024 --speed-time 60 --max-time 3600 \
+        --max-filesize "$expected" --output "$partial" "$url" >> "$log" 2>&1 &
+    download_pid=$!
+    while kill -0 "$download_pid" 2>/dev/null; do
+        size=$(stat -c %s "$partial")
+        printf 'model %s\n' "$((100 * size / expected))"
+        sleep 1
+    done
+    wait "$download_pid"
+    download_pid=
+    printf 'model 100\n'
+    printf 'verify -1\n'
+    verified "$partial"
+    chmod 0644 "$partial"
+    mv -f "$partial" "$model"
+    partial=
+else
+    printf 'verify -1\n'
+fi
+keyfile=$(mktemp "$data/key.XXXXXX")
+"$agent" --provider-setup write-local-key installed > "$keyfile"
+chown root:llama-server "$keyfile"
+chmod 0640 "$keyfile"
+mv -f "$keyfile" "$data/api-key"
+keyfile=
+if [ "$backend" = nvidia ]; then
+    for group in video render; do
+        if grep -q "^${group}:" /etc/group &&
+           ! id -Gn llama-server | tr ' ' '\n' | grep -Fxq "$group"; then
+            addgroup llama-server "$group"
+        fi
+    done
+fi
+printf 'service -1\n'
+rc-service agenticos-local-ai restart 9>&- >> "$log" 2>&1
+attempt=0
+until wget -q -T 2 -O /dev/null http://127.0.0.1:17865/health 2>> "$log"; do
+    attempt=$((attempt+1))
+    [ "$attempt" -lt 90 ]
+    sleep 1
+done
+rc-update add agenticos-local-ai default >> "$log" 2>&1
+"$agent" --provider-setup activate-local installed
+rm -f /etc/agenticos/local-ai.pending.json
+printf 'ready 100\n'
