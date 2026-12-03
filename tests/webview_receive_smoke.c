@@ -229,6 +229,44 @@ static void check_delta_updates(void) {
   webview_close();
 }
 
+static void check_delta_splice(void) {
+  int peer = connect_peer();
+  allow_delta = true;
+  const uint32_t full[] = {32, 1, 32, 2, 32, 3, 32, 4};
+  struct WebPacket packet = {WEB_FRAME | WEB_RLE_FLAG, 16, 8, sizeof full};
+  deliver(peer, &packet, sizeof packet);
+  deliver(peer, full, sizeof full);
+  ack(peer);
+  unsigned before = changes;
+
+  const uint32_t split[] = {2, 4, 5, 2, 27, 2};
+  const uint32_t right[] = {8, 0, 32, 7};
+  const uint32_t merge[] = {2, 4, 32, 9};
+  const uint32_t left[] = {0, 6, 32, 6};
+  const uint32_t same[] = {2, 6};
+  const uint32_t *patches[] = {split, right, merge, left, same};
+  const unsigned sizes[] = {sizeof split, sizeof right, sizeof merge, sizeof left, sizeof same};
+  const unsigned repaints[] = {0, 1, 2, 3, 3};
+  const unsigned expected[][4] = {{1, 2, 3, 4}, {1, 2, 3, 7}, {1, 9, 3, 7},
+                                  {6, 9, 3, 7}, {6, 9, 3, 7}};
+  packet.type |= WEB_RLE_DELTA_FLAG;
+  for (unsigned i = 0; i < sizeof patches / sizeof *patches; ++i) {
+    packet.bytes = sizes[i];
+    deliver(peer, &packet, sizeof packet);
+    deliver(peer, patches[i], packet.bytes);
+    ack(peer);
+    assert(!failed && changes == before + repaints[i]);
+    assert(last_run_words == (i < 2 ? 10 : 8));
+    uint32_t decoded[128];
+    assert(web_unpack_runs(decoded, 128, last_runs, last_run_words));
+    assert(!memcmp(decoded, front, sizeof decoded));
+    for (unsigned j = 0; j < 128; ++j)
+      assert(front[j] == expected[i][j / 32]);
+  }
+  close(peer);
+  webview_close();
+}
+
 static void reject_delta_without_base(bool negotiate_delta) {
   int peer = connect_peer();
   allow_delta = negotiate_delta;
@@ -273,6 +311,7 @@ int main(void) {
   check_repeated();
   check_compact_updates();
   check_delta_updates();
+  check_delta_splice();
   check_legacy_ready();
   assert(!web_delta_words((struct WebRunDelta){6, 4}, 8, 2, 16));
   reject_delta_without_base(false);

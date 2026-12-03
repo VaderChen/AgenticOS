@@ -27,7 +27,7 @@ static uint8_t *output;
 static size_t output_start, output_end;
 static uint32_t *front, *back;
 static uint32_t *last_runs;
-static unsigned last_run_words;
+static unsigned last_run_words, last_run_capacity;
 static struct WebPacket header;
 static size_t offset;
 static uint8_t partial_run[2 * sizeof(uint32_t)];
@@ -77,7 +77,7 @@ static void disconnect(void) {
   back = NULL;
   free(last_runs);
   last_runs = NULL;
-  last_run_words = 0;
+  last_run_words = last_run_capacity = 0;
   free(output);
   output = NULL;
   output_start = output_end = 0;
@@ -302,6 +302,30 @@ static bool same_frame(void) {
 static bool compact_frame(void) {
   return (header.type & WEB_RLE_FLAG) && header.bytes <= header.x * header.y;
 }
+static bool valid_runs(const uint32_t *runs, unsigned words, unsigned pixels) {
+  for (unsigned i = 0; i < words; i += 2) {
+    if (!runs[i] || runs[i] > pixels)
+      return false;
+    pixels -= runs[i];
+  }
+  return !pixels;
+}
+static void paint_runs(const uint32_t *runs, unsigned words, unsigned start, bool *changed) {
+  for (unsigned i = 0; i < words; i += 2) {
+    unsigned n = runs[i];
+    uint32_t color = runs[i + 1];
+    if (!*changed) {
+      uint32_t different = 0;
+      for (unsigned j = 0; j < n; j++)
+        different |= front[start + j] ^ color;
+      *changed = different != 0;
+    }
+    if (*changed)
+      for (unsigned j = 0; j < n; j++)
+        front[start + j] = color;
+    start += n;
+  }
+}
 /* 收齊的封包先驗證，再修改可見畫布。相同的首尾色段已由前一幀驗過。 */
 static bool apply_compact_frame(unsigned words, bool *changed) {
   unsigned count = header.x * header.y;
@@ -324,13 +348,7 @@ static bool apply_compact_frame(unsigned words, bool *changed) {
       old_end -= 2;
     }
   }
-  unsigned remaining = right - left;
-  for (unsigned i = begin; i < end; i += 2) {
-    if (!back[i] || back[i] > remaining)
-      return false;
-    remaining -= back[i];
-  }
-  if (remaining)
+  if (!valid_runs(back + begin, end - begin, right - left))
     return false;
   if (!same_size) {
     uint32_t *next = realloc(front, count * sizeof *front);
@@ -338,25 +356,19 @@ static bool apply_compact_frame(unsigned words, bool *changed) {
       return false;
     front = next;
   }
-  for (unsigned i = begin; i < end; i += 2) {
-    unsigned n = back[i];
-    uint32_t color = back[i + 1];
-    if (!*changed) {
-      uint32_t different = 0;
-      for (unsigned j = 0; j < n; j++)
-        different |= front[left + j] ^ color;
-      *changed = different != 0;
-    }
-    if (*changed)
-      for (unsigned j = 0; j < n; j++)
-        front[left + j] = color;
-    left += n;
-  }
+  paint_runs(back + begin, end - begin, left, changed);
   uint32_t *old = last_runs;
   last_runs = back;
-  last_run_words = words;
+  last_run_words = last_run_capacity = words;
   back = old;
   return true;
+}
+
+static unsigned run_pixels(const uint32_t *runs, unsigned words) {
+  unsigned pixels = 0;
+  for (unsigned i = 0; i < words; i += 2)
+    pixels += runs[i];
+  return pixels;
 }
 
 static bool apply_delta_frame(bool *changed) {
@@ -369,16 +381,43 @@ static bool apply_delta_frame(bool *changed) {
   if (!words)
     return false;
   /* 保留整張前一幀的封包連畫素都無需修改，照常回覆 ACK。 */
-  if (part.prefix == last_run_words && !replacement) {
-    *changed = false;
+  *changed = false;
+  if (part.prefix + part.suffix == last_run_words && !replacement)
     return true;
+
+  /* 前一幀的色段已驗證。只累計最短的兩段，第三段可由總像素推算。 */
+  unsigned total = frame_width * frame_height;
+  unsigned old_end = last_run_words - part.suffix;
+  unsigned removed = old_end - part.prefix;
+  unsigned left, length;
+  if (part.prefix <= part.suffix) {
+    left = run_pixels(last_runs, part.prefix);
+    length = removed < part.suffix
+                 ? run_pixels(last_runs + part.prefix, removed)
+                 : total - left - run_pixels(last_runs + old_end, part.suffix);
+  } else {
+    unsigned right = total - run_pixels(last_runs + old_end, part.suffix);
+    left = part.prefix < removed ? run_pixels(last_runs, part.prefix)
+                                 : right - run_pixels(last_runs + part.prefix, removed);
+    length = right - left;
   }
-  uint32_t *next = realloc(back, words * sizeof *back);
-  if (!next)
+  const uint32_t *runs = back + WEB_RLE_DELTA_HEADER;
+  if (!valid_runs(runs, replacement, length))
     return false;
-  back = next;
-  web_restore_delta(back, last_runs, last_run_words, part, replacement);
-  return apply_compact_frame(words, changed);
+  if (words > last_run_capacity) {
+    uint32_t *next = realloc(last_runs, words * sizeof *last_runs);
+    if (!next)
+      return false;
+    last_runs = next;
+    last_run_capacity = words;
+  }
+  if (part.suffix && part.prefix + replacement != old_end)
+    memmove(last_runs + part.prefix + replacement, last_runs + old_end,
+            part.suffix * sizeof *last_runs);
+  memcpy(last_runs + part.prefix, runs, replacement * sizeof *last_runs);
+  last_run_words = words;
+  paint_runs(runs, replacement, left, changed);
+  return true;
 }
 
 bool webview_poll_frame(void) {
@@ -444,7 +483,7 @@ bool webview_poll_frame(void) {
       if (!compact || header.x != frame_width || header.y != frame_height) {
         free(last_runs);
         last_runs = NULL;
-        last_run_words = 0;
+        last_run_words = last_run_capacity = 0;
       }
       uint32_t *next = realloc(back, size);
       if (!next) {
