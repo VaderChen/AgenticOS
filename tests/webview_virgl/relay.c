@@ -3,6 +3,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -48,36 +49,85 @@ static int handshake(int client, int port, int *negotiated) {
              : 0;
 }
 
-static void forward(int client, int port) {
+static bool negotiate(int client, int port) {
   struct pollfd fds[] = {{client, POLLIN, 0}, {port, POLLIN, 0}};
   unsigned char block[8192];
-  size_t bytes[2] = {0, 0};
   int negotiated = 0;
-  for (;;) {
-    int ready = poll(fds, 2, 60000);
+  while (!negotiated) {
+    int ready = poll(fds, 2, -1);
     if (ready < 0 && errno == EINTR)
       continue;
-    if (ready <= 0)
-      break;
-    for (size_t i = 0; i < 2; ++i) {
-      if (!fds[i].revents)
-        continue;
-      if (i == 0 && !negotiated) {
-        if (handshake(client, port, &negotiated))
-          return;
-        continue;
-      }
-      ssize_t n = read(fds[i].fd, block, sizeof block);
-      if (n < 0 && errno == EINTR)
-        continue;
-      if (n <= 0 || transfer(fds[1 - i].fd, block, (size_t)n, 1))
-        return;
-      if (bytes[i] < 4096 && bytes[i] + (size_t)n >= 4096)
-        printf("VTEST_TRAFFIC direction=%s bytes>=%d\n",
-               i ? "host-to-guest" : "guest-to-host", 4096);
-      bytes[i] += (size_t)n;
+    if (ready < 0 || (fds[0].revents && handshake(client, port, &negotiated)))
+      return false;
+    if (fds[1].revents) {
+      ssize_t n = read(port, block, sizeof block);
+      if (n < 0 && errno == EINTR) continue;
+      if (n <= 0 || transfer(client, block, (size_t)n, 1)) return false;
     }
   }
+  return true;
+}
+
+static bool nonblocking(int fd) {
+  int flags = fcntl(fd, F_GETFL);
+  return flags >= 0 && !fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+}
+
+static bool would_retry(void) {
+  return errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK;
+}
+
+/* 各方向獨立緩衝。宿主正在回傳畫素時，客體仍可繼續交付命令，反之亦然。 */
+static void relay_streams(int client, int port) {
+  struct Pipe {
+    uint8_t block[8192];
+    size_t used, sent, total;
+  } stream[2] = {0};
+  struct pollfd fds[] = {{.fd = client}, {.fd = port}};
+  if (!nonblocking(client) || !nonblocking(port)) return;
+  for (;;) {
+    for (unsigned i = 0; i < 2; i++) {
+      fds[i].events = (stream[i].used ? 0 : POLLIN) |
+                      (stream[1 - i].used ? POLLOUT : 0);
+    }
+    if (poll(fds, 2, -1) < 0) {
+      if (errno == EINTR) continue;
+      return;
+    }
+    for (unsigned i = 0; i < 2; i++) {
+      if (fds[i].revents & (POLLERR | POLLNVAL)) return;
+      struct Pipe *out = &stream[1 - i];
+      if ((fds[i].revents & POLLOUT) && out->used) {
+        ssize_t n = write(fds[i].fd, out->block + out->sent, out->used - out->sent);
+        if (n <= 0) {
+          if (n == 0 || !would_retry()) return;
+        } else if ((out->sent += (size_t)n) == out->used) {
+          out->used = out->sent = 0;
+        }
+      }
+      struct Pipe *in = &stream[i];
+      if ((fds[i].revents & (POLLIN | POLLHUP)) && !in->used) {
+        ssize_t n = read(fds[i].fd, in->block, sizeof in->block);
+        if (n <= 0) {
+          if (n == 0 || !would_retry()) return;
+        } else {
+          in->used = (size_t)n;
+          if (in->total < 4096) {
+            in->total += in->used;
+            if (in->total >= 4096)
+              printf("VTEST_TRAFFIC direction=%s bytes>=4096\n",
+                     i ? "host-to-guest" : "guest-to-host");
+          }
+        }
+      } else if ((fds[i].revents & POLLHUP) && out->used) {
+        return;
+      }
+    }
+  }
+}
+
+static void forward(int client, int port) {
+  if (negotiate(client, port)) relay_streams(client, port);
 }
 
 int main(int argc, char **argv) {

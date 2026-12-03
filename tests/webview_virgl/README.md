@@ -4,6 +4,8 @@
 
 客體的 `relay.c` 以 Linux Unix domain socket 接收 Mesa 的請求。每個測試連線獨占一條 virtio-serial 通道。vtest v0 會在通道內傳輸內容，適用於客體與宿主分屬兩個 Linux 核心的情境。WebKit 以唯讀方式將單一 socket 掛入內容程序的掛載命名空間。客體的網路介面維持關閉。
 
+橋接在協商後以兩個 8 KiB 的緩衝區各自排程命令和回覆。當其中一端暫時讀不動，另一方向仍可傳送。已連線的工作階段可保持閒置，測試程序的執行期限由主控程式管理。可在 Linux 以 `cc -O2 -pthread tests/webview_virgl/relay_smoke.c -o /tmp/virgl-relay-smoke` 建置測程，再執行 `/tmp/virgl-relay-smoke`。它會逐方向塞滿傳輸，再核對回覆及整份 512 KiB 資料。
+
 WebKit 要求在建立網頁程序前準備好要掛入的路徑。測試會先確認 socket 存在，再建立 WebKit 上下文與網頁。[WebKit 沙箱掛載 API](https://webkitgtk.org/reference/webkit2gtk/stable/method.WebContext.add_path_to_sandbox.html)
 
 P10 的宿主轉接程式在私有掛載命名空間準備 KGSL、ION 與 gralloc，再以 UID 65532 執行 VirGL 工作程序。QEMU 與 WebKit 使用 UID 65534。兩者均禁止取得新權限。宿主轉接程式位於 `p10-renderer.c`；在其他機型實測時，需提供該機型的宿主後端。P10 使用 GLES，WebView 的顯示輸出仍經共享記憶體畫格回到 AgenticOS。
@@ -31,3 +33,5 @@ sh /tmp/run-p10 /tmp/webview-virgl.tgz graphics:soft graphics:gpu
 這是供開發者執行固定測頁的實驗。正式啟用前，宿主仍需以系統服務監督資源上限與連線重建，並驗證 GPU 中斷時 WebView 可自動恢復。已安裝 Chrome 使用獨立引擎，效能須另外量測。
 
 2026 年 12 月 3 日的 P10 三輪繪圖測頁均取得完整的八項能力。兩輪完成點擊，另一輪在更新畫面時，VirGL 的資源讀回範圍檢查拒絕請求並中斷連線。計算機以軟體／GPU 各冷啟動兩次皆可操作，首幀中位數為 102.25／71.47 秒，點擊到第一個結果為 6.29／2.60 秒。GPU 與軟體畫格中約 0.56% 的像素有差異。正式版本仍使用原有後端。
+
+雙向緩衝版在同一台 P10 三輪都取得完整的八項繪圖能力，GPU 首幀分別為 77.42、78.87、73.86 秒。第一輪點擊至畫面更新為 1.65 秒，另外兩輪分別在資源讀回與命令解析中斷。相同測試頁的單輪軟體對照為 118.70 秒可操作，點擊至畫面更新為 7.07 秒。這組測試可確認 GPU 執行與傳輸功能，正式啟用仍需排除點擊後的中斷。

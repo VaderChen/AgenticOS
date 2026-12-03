@@ -19,6 +19,8 @@
 #include <unistd.h>
 static int channel = -1;
 static pid_t child = -1;
+static pid_t retiring = -1;
+static uint64_t retire_after;
 static uint32_t *front, *back;
 static uint32_t *last_runs;
 static unsigned last_run_words;
@@ -37,18 +39,35 @@ void webview_desktop_ready(void) {
 static char document[WEB_MAX_DOCUMENT + 1], javascript[WEB_MAX_DOCUMENT + 1],
     language[16];
 static uint64_t opened;
+static void reap_retiring(bool force) {
+  if (retiring <= 0)
+    return;
+  pid_t reaped = waitpid(retiring, NULL, WNOHANG);
+  if (!reaped || (reaped < 0 && errno == EINTR)) {
+    if (!force && hal.millis() < retire_after)
+      return;
+    kill(-retiring, SIGKILL);
+    kill(retiring, SIGKILL);
+    if (!force) {
+      retire_after = UINT64_MAX;
+      return;
+    }
+    while (waitpid(retiring, NULL, 0) < 0 && errno == EINTR) {}
+  }
+  retiring = -1;
+}
 static void disconnect(void) {
   if (channel >= 0) {
     close(channel);
     channel = -1;
   }
   if (child > 0) {
-    if (waitpid(child, NULL, WNOHANG) == 0) {
-      kill(child, SIGKILL);
-      while (waitpid(child, NULL, 0) < 0 && errno == EINTR) {
-      }
-    }
+    // 通道關閉會通知引擎結束，讓啟動器先回收原生 WebView 的暫存目錄。
+    reap_retiring(true);
+    retiring = child;
+    retire_after = hal.millis() + 750;
     child = -1;
+    reap_retiring(false);
   }
   free(back);
   back = NULL;
@@ -105,7 +124,7 @@ static bool command(unsigned kind, unsigned x, unsigned y, const char *data) {
   return write_bytes(&p, sizeof p) && (!bytes || write_bytes(data, bytes));
 }
 static void run(int socket) {
-  if (prctl(PR_SET_PDEATHSIG, SIGTERM) || getppid() == 1 ||
+  if (prctl(PR_SET_PDEATHSIG, SIGTERM) || getppid() == 1 || setsid() < 0 ||
       dup2(socket, 0) < 0 || dup2(socket, 1) < 0)
     _exit(126);
   if (socket > 2)
@@ -286,6 +305,7 @@ static bool apply_compact_frame(bool *changed) {
   return true;
 }
 bool webview_poll_frame(void) {
+  reap_retiring(false);
   if (channel < 0) {
     if (!prewarm_enabled || defer_prewarm || attached)
       return false;

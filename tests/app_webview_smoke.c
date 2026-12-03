@@ -3,13 +3,15 @@
 #include "../linux/webview/client.c"
 #include "../linux/app-view.c"
 #include <assert.h>
+#include <poll.h>
 
 static struct Window content;
 static unsigned images, errors, waiting_indicators, closed, invalidations;
 static bool visible = true;
 static const char unavailable[] = "web_unavailable";
 static const uint32_t *shown;
-static uint64_t now(void) { return 1000; }
+static uint64_t timestamp = 1000;
+static uint64_t now(void) { return timestamp; }
 const Hardware hal = {.millis = now};
 uint64_t memory_pages(bool available) { (void)available; return 0; }
 void desktop_invalidate(void) { invalidations++; }
@@ -139,6 +141,57 @@ static void check_prewarmed_preview(void) {
   close(pair[1]);
 }
 
+static void wait_for_reap(void) {
+  for (unsigned i = 0; i < 100 && retiring > 0; i++) {
+    usleep(10000);
+    webview_poll_frame();
+  }
+  assert(retiring < 0);
+}
+
+static void check_worker_cleanup(void) {
+  for (unsigned unresponsive = 0; unresponsive < 2; unresponsive++) {
+    int pair[2], events[2];
+    assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, pair) && !pipe(events));
+    pid_t worker = fork();
+    assert(worker >= 0);
+    if (!worker) {
+      close(pair[0]);
+      close(events[0]);
+      assert(setsid() >= 0);
+      assert(write(events[1], "r", 1) == 1);
+      if (unresponsive) for (;;) pause();
+      char byte;
+      assert(read(pair[1], &byte, 1) == 0);
+      // 模擬收到 EOF 後還需清空繪圖資源與移除暫存目錄的啟動器。
+      usleep(25000);
+      assert(write(events[1], "c", 1) == 1);
+      _exit(0);
+    }
+    close(pair[1]);
+    close(events[1]);
+    struct pollfd notice = {events[0], POLLIN, 0};
+    char event;
+    assert(poll(&notice, 1, 3000) > 0 && read(events[0], &event, 1) == 1 && event == 'r');
+    channel = pair[0];
+    child = worker;
+    webview_close();
+    assert(child < 0 && channel < 0 && retiring == worker);
+    if (unresponsive) {
+      timestamp += 749;
+      webview_poll_frame();
+      assert(retiring == worker && !kill(worker, 0));
+      timestamp++;
+      webview_poll_frame();
+    } else {
+      assert(poll(&notice, 1, 3000) > 0 && read(events[0], &event, 1) == 1 && event == 'c');
+    }
+    wait_for_reap();
+    assert(read(events[0], &event, 1) == 0);
+    close(events[0]);
+  }
+}
+
 int main(void) {
   int peer = open_app();
   app_view_draw(4, 4);
@@ -197,6 +250,7 @@ int main(void) {
   close(peer);
   check_hidden();
   check_prewarmed_preview();
-  puts("WebView 點擊、鍵盤、背景逐幀 ACK、還原、隱藏時斷線、重開與預熱後預覽通過。");
+  check_worker_cleanup();
+  puts("WebView 輸入、背景畫格、重開、預熱與引擎回收測試通過。");
   return 0;
 }
