@@ -58,6 +58,29 @@ static uint64_t monotonic_ms(void) {
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
+enum { RFB_RETAIN_PIXELS = 64 * 1024 / sizeof(uint32_t), RFB_SCRATCH_IDLE_MS = 2000 };
+
+/* 只在兩個伺服器封包之間回收。已開始接收的矩形可以任意分段。 */
+static void trim_scratch(uint32_t **rectangle, size_t *capacity, uint64_t deadline) {
+  if (*capacity <= RFB_RETAIN_PIXELS)
+    return;
+  uint64_t now = monotonic_ms();
+  while (now < deadline) {
+    if (input_start < input_end)
+      return;
+    struct pollfd fd = {.fd = linkfd, .events = POLLIN};
+    int result = poll(&fd, 1, (int)(deadline - now));
+    if (result >= 0 || errno != EINTR) {
+      if (result)
+        return;
+      break;
+    }
+    now = monotonic_ms();
+  }
+  free(*rectangle);
+  *rectangle = NULL;
+  *capacity = 0;
+}
 static ssize_t receive_pixels(void *dst, size_t size) {
   if (preview_pending) {
     ssize_t ready = recv(linkfd, dst, size, MSG_DONTWAIT);
@@ -302,13 +325,17 @@ static bool session(void) {
     return false;
   uint32_t *rectangle = NULL;
   size_t capacity = 0;
+  uint64_t scratch_deadline = 0;
   pthread_mutex_lock(&lock);
   pixels = display;
   width = w;
   height = h;
   notify_display();
   pthread_mutex_unlock(&lock);
-  while (readall(b, 1)) {
+  for (;;) {
+    trim_scratch(&rectangle, &capacity, scratch_deadline);
+    if (!readall(b, 1))
+      break;
     if (b[0] == 2)
       continue;
     if (b[0] == 3) {
@@ -321,6 +348,7 @@ static bool session(void) {
     unsigned rects = be16(b + 1);
     if (rects > 8192)
       break;
+    bool used_large_scratch = false;
     for (unsigned i = 0; i < rects; i++) {
       if (!readall(b, 12))
         goto stop;
@@ -374,6 +402,7 @@ static bool session(void) {
       }
       if (!decode_rectangle(encoding, rectangle, rw, rh, rw))
         goto stop;
+      used_large_scratch |= count > RFB_RETAIN_PIXELS;
       pthread_mutex_lock(&lock);
       uint32_t *dest = display + (size_t)y * w + x;
       if (preview_pending || rectangle_differs(dest, w, rectangle, rw, rw, rh)) {
@@ -392,6 +421,8 @@ static bool session(void) {
       }
       pthread_mutex_unlock(&lock);
     }
+    if (used_large_scratch)
+      scratch_deadline = monotonic_ms() + RFB_SCRATCH_IDLE_MS;
     bool repaint = preview_pending;
     preview_pending = false;
     if (rects) {

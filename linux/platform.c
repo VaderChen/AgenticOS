@@ -165,6 +165,7 @@ static void idle(void) {
   graphics_idle(current);
   /* 熄屏時只等會被處理的事件，保留輸入裝置重新偵測與臨時對話到期的時限。 */
   unsigned wait_ms = screen_awake ? 80 : 30000;
+  wait_ms = webview_idle_wait(current, wait_ms);
   if (input_watch < 0 && retry_inputs <= current + wait_ms)
     wait_ms = retry_inputs > current ? (unsigned)(retry_inputs - current) : 0;
   int timeout = pos < available ? 0 : (int)boot_splash_wait(current, desktop_animation_wait(current, wait_ms));

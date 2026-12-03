@@ -22,10 +22,12 @@ static int channel = -1;
 static pid_t child = -1;
 static pid_t retiring = -1;
 static uint64_t retire_after;
-enum { OUTPUT_LIMIT = 32 * 1024 };
+enum { OUTPUT_LIMIT = 32 * 1024, WEB_RETAIN_BYTES = 64 * 1024, WEB_SCRATCH_IDLE_MS = 2000 };
 static uint8_t *output;
 static size_t output_start, output_end;
 static uint32_t *front, *back;
+static size_t back_bytes;
+static uint64_t back_deadline;
 static uint32_t *last_runs;
 static unsigned last_run_words, last_run_capacity;
 static struct WebPacket header;
@@ -43,6 +45,24 @@ void webview_desktop_ready(void) {
 static char document[WEB_MAX_DOCUMENT + 1], javascript[WEB_MAX_DOCUMENT + 1],
     language[16];
 static uint64_t opened;
+
+static void release_back(void) {
+  free(back);
+  back = NULL;
+  back_bytes = 0;
+}
+
+unsigned webview_idle_wait(uint64_t now, unsigned wait_ms) {
+  /* 完整表頭之後，暫存正在接收或解碼該畫格。 */
+  if (back_bytes <= WEB_RETAIN_BYTES || offset >= sizeof header)
+    return wait_ms;
+  if (now >= back_deadline) {
+    release_back();
+    return wait_ms;
+  }
+  uint64_t remaining = back_deadline - now;
+  return remaining < wait_ms ? (unsigned)remaining : wait_ms;
+}
 static void reap_retiring(bool force) {
   if (retiring <= 0)
     return;
@@ -73,8 +93,7 @@ static void disconnect(void) {
     child = -1;
     reap_retiring(false);
   }
-  free(back);
-  back = NULL;
+  release_back();
   free(last_runs);
   last_runs = NULL;
   last_run_words = last_run_capacity = 0;
@@ -358,6 +377,7 @@ static bool apply_compact_frame(unsigned words, bool *changed) {
   }
   paint_runs(back + begin, end - begin, left, changed);
   uint32_t *old = last_runs;
+  back_bytes = last_run_capacity * sizeof *last_runs;
   last_runs = back;
   last_run_words = last_run_capacity = words;
   back = old;
@@ -485,12 +505,15 @@ bool webview_poll_frame(void) {
         last_runs = NULL;
         last_run_words = last_run_capacity = 0;
       }
-      uint32_t *next = realloc(back, size);
-      if (!next) {
-        failure();
-        return false;
+      if (size != back_bytes) {
+        uint32_t *next = realloc(back, size);
+        if (!next) {
+          failure();
+          return false;
+        }
+        back = next;
+        back_bytes = size;
       }
-      back = next;
       decoded_pixels = 0;
     } else if (!reading_header && offset == sizeof header + header.bytes) {
       bool changed;
@@ -512,6 +535,7 @@ bool webview_poll_frame(void) {
           uint32_t *old = front;
           front = back;
           back = old;
+          back_bytes = (size_t)frame_width * frame_height * sizeof *back;
         }
       }
       if (changed) {
@@ -519,6 +543,8 @@ bool webview_poll_frame(void) {
         frame_height = header.y;
       }
       offset = 0;
+      if (back_bytes > WEB_RETAIN_BYTES)
+        back_deadline = hal.millis() + WEB_SCRATCH_IDLE_MS;
       if (!command(WEB_ACK, 0, 0, NULL))
         return false;
       return changed;

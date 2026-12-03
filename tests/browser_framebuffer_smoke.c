@@ -1,11 +1,25 @@
 /* Linux socketpair 驗證 RFB 接收執行緒與桌面共用畫面的時序。連結時使用 --gc-sections。 */
+#define _GNU_SOURCE
 #undef NDEBUG
+#include <stdatomic.h>
+#include <stdlib.h>
+static void track_free(void *ptr);
+#define free track_free
 #include "../linux/browser/client.c"
+#undef free
 #include <assert.h>
 
-enum { W = 128, H = 96 };
+enum { W = 192, H = 96 };
 static int peer;
 static uint32_t expected[H][W], source_pixels[H][W];
+static atomic_uint released;
+
+static void track_free(void *ptr) {
+  if (ptr) {
+    free(ptr);
+    atomic_fetch_add(&released, 1);
+  }
+}
 const Hardware hal = {0};
 void webview_defer_prewarm(bool defer) { (void)defer; }
 static bool visible = true;
@@ -192,6 +206,37 @@ static void check_fragmented_hextile(void) {
   check_frame();
 }
 
+static void check_idle_scratch(void) {
+  _Static_assert(W * H > RFB_RETAIN_PIXELS, "完整畫格必須達到回收門檻");
+  memset(source_pixels, 0x34, sizeof source_pixels);
+  update(0, 0, W, H, 0);
+  put(source_pixels, sizeof source_pixels / 2);
+  unsigned before = atomic_load(&released);
+  uint64_t limit = monotonic_ms() + RFB_SCRATCH_IDLE_MS + 50;
+  while (monotonic_ms() < limit)
+    poll(NULL, 0, 25);
+  assert(atomic_load(&released) == before);
+  check_frame();
+
+  put(source_pixels[H / 2], sizeof source_pixels / 2);
+  take(10);
+  memcpy(expected, source_pixels, sizeof expected);
+  check_frame();
+  limit = monotonic_ms() + RFB_SCRATCH_IDLE_MS + 1000;
+  while (atomic_load(&released) == before && monotonic_ms() < limit)
+    poll(NULL, 0, 25);
+  assert(atomic_load(&released) == before + 1);
+  check_frame();
+
+  /* 回收後的第一次更新會重新配置暫存。 */
+  const uint32_t color = 0x42a511;
+  update(3, 2, 1, 1, 0);
+  put(&color, sizeof color);
+  take(10);
+  expected[2][3] = color;
+  check_frame();
+}
+
 static size_t saturate_connection(void) {
   int size = 2048;
   assert(setsockopt(linkfd, SOL_SOCKET, SO_SNDBUF, &size, sizeof size) == 0);
@@ -243,7 +288,7 @@ static void check_close_under_backpressure(void) {
 
 int main(void) {
   signal(SIGALRM, timed_out);
-  alarm(10);
+  alarm(15);
   int pair[2];
   assert(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
   linkfd = pair[0];
@@ -364,6 +409,7 @@ int main(void) {
   check_frame();
 
   check_fragmented_hextile();
+  check_idle_scratch();
 
   /* 超過預讀緩衝區後中斷，已直接收進暫存區的半張新畫面也不能提前公布。 */
   update(0, 0, W, H, 0);

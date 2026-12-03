@@ -3,7 +3,8 @@
 #include "../linux/webview/client.c"
 #include <assert.h>
 
-static uint64_t now(void) { return 1000; }
+static uint64_t test_now = 1000;
+static uint64_t now(void) { return test_now; }
 const Hardware hal = {.millis = now};
 uint64_t memory_pages(bool available) { (void)available; return 0; }
 static unsigned changes;
@@ -298,6 +299,65 @@ static void check_legacy_ready(void) {
   webview_close();
 }
 
+static void check_idle_scratch(void) {
+  int peer = connect_peer();
+  allow_delta = true;
+  enum { W = 512, H = 384, RUNS = 10000 };
+  static uint32_t runs[RUNS * 2];
+  for (unsigned i = 0; i < RUNS; i++) {
+    runs[2 * i] = 1;
+    runs[2 * i + 1] = i;
+  }
+  runs[RUNS * 2 - 2] = W * H - RUNS + 1;
+  struct WebPacket packet = {WEB_FRAME | WEB_RLE_FLAG, W, H, sizeof runs};
+  for (unsigned i = 0; i < 2; i++) {
+    runs[RUNS * 2 - 1] = 500 + i;
+    deliver(peer, &packet, sizeof packet);
+    for (size_t j = 0; j < sizeof runs; j += 16000)
+      deliver(peer, (const uint8_t *)runs + j, 16000);
+    ack(peer);
+  }
+  assert(back_bytes == sizeof runs && back);
+  const uint32_t *visible = front;
+  const uint32_t *baseline = last_runs;
+  test_now += WEB_SCRATCH_IDLE_MS - 1;
+  assert(webview_idle_wait(test_now, 30000) == 1 && back);
+  assert(webview_idle_wait(++test_now, 30000) == 30000 && !back && !back_bytes);
+  assert(visible == front && baseline == last_runs && front[W * H - 1] == 501);
+
+  const uint32_t delta[] = {RUNS * 2 - 2, 0, W * H - RUNS + 1, 0xabc123};
+  packet.type |= WEB_RLE_DELTA_FLAG;
+  packet.bytes = sizeof delta;
+  deliver(peer, &packet, sizeof packet);
+  deliver(peer, delta, sizeof delta);
+  ack(peer);
+  assert(front == visible && front[RUNS - 2] == RUNS - 2 && front[W * H - 1] == 0xabc123);
+
+  /* 收到一半的縮放畫格經過閒置期限，仍須保留解碼進度。 */
+  enum { NEW_W = 256, NEW_H = 128 };
+  static uint32_t raw[NEW_W * NEW_H];
+  for (unsigned i = 0; i < NEW_W * NEW_H; i++)
+    raw[i] = 0x320000 + i;
+  packet = (struct WebPacket){WEB_FRAME_DMA, NEW_W, NEW_H, sizeof raw};
+  deliver(peer, &packet, sizeof packet);
+  for (size_t j = 0; j < sizeof raw; j += 16384) {
+    deliver(peer, (const uint8_t *)raw + j, 16384);
+    if (j == 16384) {
+      test_now += WEB_SCRATCH_IDLE_MS;
+      assert(webview_idle_wait(test_now, 80) == 80 && back_bytes == sizeof raw);
+      assert(front == visible && frame_width == W && frame_height == H);
+    }
+  }
+  ack(peer);
+  assert(frame_width == NEW_W && frame_height == NEW_H && !memcmp(raw, front, sizeof raw));
+  test_now += WEB_SCRATCH_IDLE_MS;
+  webview_idle_wait(test_now, 80);
+  assert(!back && !back_bytes && !memcmp(raw, front, sizeof raw));
+  close(peer);
+  webview_close();
+  assert(!front && !back && !last_runs);
+}
+
 int main(void) {
   for (unsigned split = 1; split <= 24; ++split) {
     check_fragment(split, WEB_FRAME);
@@ -313,8 +373,9 @@ int main(void) {
   check_delta_updates();
   check_delta_splice();
   check_legacy_ready();
+  check_idle_scratch();
   assert(!web_delta_words((struct WebRunDelta){6, 4}, 8, 2, 16));
   reject_delta_without_base(false);
   reject_delta_without_base(true);
-  puts("WebView 48 組分段、最大畫格、重複幀、增量協商與異常封包通過");
+  puts("WebView 48 組分段、最大畫格、重複幀、增量協商、閒置回收與異常封包通過");
 }
