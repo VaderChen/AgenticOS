@@ -92,6 +92,7 @@ void app_view_draw(int w, int h) {
     return;
   if (app_view_prepare_web(w, h)) {
     if (webview_failed()) {
+      rect(0, 0, w, h, BG);
       label(16, 20, tr(T_web_unavailable), DIM, 1, w - 10);
       return;
     }
@@ -102,9 +103,11 @@ void app_view_draw(int w, int h) {
         linux_image_blit(0, 0, w, h, p, fw, false);
       else
         linux_blit_rgb(0, 0, w, h, p, fw, fh);
-    } else
+    } else {
+      rect(0, 0, w, h, BG);
       window_draw_loading(WIN_CONTENT, tr(webview_ready() ? T_wait_first_frame : T_web_loading),
                           web_opened, w);
+    }
     return;
   }
   if (count && (width != (unsigned)w || height != (unsigned)h)) {
@@ -130,8 +133,10 @@ void app_view_draw(int w, int h) {
   }
   if (scene)
     linux_image_blit(0, 0, w, h, scene, w, true);
-  else
+  else {
+    rect(0, 0, w, h, BG);
     label(16, 20, tr(T_graphics_unavailable), DIM, 1, w - 10);
+  }
 }
 void app_view_tap(int x, int y, int w, int h) {
   if (x < 0 || y < 0 || x >= w || y >= h)

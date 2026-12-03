@@ -1,25 +1,35 @@
-/* --before 輸出各場景的完整畫面，--compare 從 stdin 逐像素對照。空參數只驗回呼。 */
+/* --dump 輸出各場景，--compare 從 stdin 對照，--measure 計算重複繪製的 CPU 時間。
+   --before 保留與尚無遮擋判定的舊版比對的選項。 */
 #undef NDEBUG
 #include "../linux/browser/client.c"
 #include "../linux/app-view.h"
 #include "../linux/graphics/client.h"
+#include "../linux/webview/protocol.h"
 #include <assert.h>
 #include <time.h>
 
-enum { W = 960, H = 600, FRAMES = 40 };
+#ifndef WINDOW_TEST_WIDTH
+#define WINDOW_TEST_WIDTH 960
+#endif
+#ifndef WINDOW_TEST_HEIGHT
+#define WINDOW_TEST_HEIGHT 600
+#endif
+enum { W = WINDOW_TEST_WIDTH, H = WINDOW_TEST_HEIGHT, FRAMES = 40 };
 static uint32_t panel[W * H], resolved[W * H], reference[W * H];
 static uint32_t chrome_frame[W * H], web_frame[W * H];
 static unsigned web_w, web_h, requested_w, requested_h, resize_count, scene_count;
 static unsigned calls[WIN_COUNT];
-static bool before, compare;
+static bool before, dump, compare, measure;
+static bool web_waiting, web_broken;
 static uint64_t milliseconds(void) { return 10000; }
 const Hardware hal = {.millis = milliseconds};
 void occlusion_begin(uint32_t *panel, int w, int h);
 void occlusion_finish(uint32_t *out);
+uint64_t occlusion_edges_hash(void);
 
 static uint64_t nanos(void) {
   struct timespec t;
-  assert(clock_gettime(CLOCK_MONOTONIC, &t) == 0);
+  assert(clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t) == 0);
   return (uint64_t)t.tv_sec * 1000000000 + t.tv_nsec;
 }
 
@@ -37,10 +47,10 @@ void webview_resize(unsigned w, unsigned h) {
 }
 const uint32_t *webview_pixels(unsigned *w, unsigned *h) {
   *w = web_w; *h = web_h;
-  return web_frame;
+  return web_waiting ? NULL : web_frame;
 }
 bool webview_ready(void) { return true; }
-bool webview_failed(void) { return false; }
+bool webview_failed(void) { return web_broken; }
 void webview_close(void) {}
 void webview_defer_prewarm(bool defer) { (void)defer; }
 const uint32_t *graphics_scene(unsigned w, unsigned h, const struct Vertex *v, unsigned n) {
@@ -67,6 +77,7 @@ static void draw_content(enum WinId id, int w, int h) {
 
 static void scene(const char *name, enum WinId subject, bool visible, unsigned frames) {
   uint64_t total = 0;
+  if (measure) frames = 200;
   memset(calls, 0, sizeof calls);
   for (unsigned i = 0; i < frames; ++i) {
     occlusion_begin(panel, W, H);
@@ -76,7 +87,7 @@ static void scene(const char *name, enum WinId subject, bool visible, unsigned f
   }
   assert(calls[subject] == ((visible || before) ? frames : 0));
   occlusion_finish(resolved);
-  if (before) {
+  if (dump) {
     assert(fwrite(resolved, sizeof resolved, 1, stdout) == 1);
   } else if (compare) {
     assert(fread(reference, sizeof reference, 1, stdin) == 1);
@@ -86,8 +97,9 @@ static void scene(const char *name, enum WinId subject, bool visible, unsigned f
       assert(resolved[i] == reference[i]);
     }
   }
-  fprintf(stderr, "%s: %u/%u callbacks, %.3f ms/frame\n", name, calls[subject], frames,
-          total / (double)frames / 1000000.);
+  fprintf(stderr, "%s: %u/%u callbacks, %.3f ms/frame edges=%016llx\n",
+          name, calls[subject], frames, total / (double)frames / 1000000.,
+          (unsigned long long)occlusion_edges_hash());
 }
 static void title_press(enum WinId id, int from_right) {
   const struct Window *p = window_get(id);
@@ -102,8 +114,10 @@ static void move_by(enum WinId id, int delta) {
 
 int main(int argc, char **argv) {
   before = argc == 2 && !strcmp(argv[1], "--before");
+  dump = before || (argc == 2 && !strcmp(argv[1], "--dump"));
   compare = argc == 2 && !strcmp(argv[1], "--compare");
-  assert(argc == 1 || before || compare);
+  measure = argc == 2 && !strcmp(argv[1], "--measure");
+  assert(argc == 1 || dump || compare || measure);
   windows_size(W, H - LINUX_STATUS_HEIGHT);
   for (unsigned i = 0; i < W * H; ++i) {
     chrome_frame[i] = i * 87 + 0x123456;
@@ -112,6 +126,15 @@ int main(int argc, char **argv) {
   pixels = chrome_frame;
   width = W; height = H; first_content = true;
   window_open(WIN_BROWSER);
+  first_content = false;
+  scene("Chrome loading", WIN_BROWSER, true, 1);
+  failed = true;
+  scene("Chrome failure", WIN_BROWSER, true, 1);
+  failed = false;
+  first_content = true;
+  closing = true;
+  scene("Chrome closing", WIN_BROWSER, true, 1);
+  closing = false;
   scene("Chrome exposed", WIN_BROWSER, true, 1);
   window_open(WIN_MONITOR);
   scene("Chrome covered", WIN_BROWSER, false, FRAMES);
@@ -126,6 +149,11 @@ int main(int argc, char **argv) {
 
   app_view_message('o', "WebView");
   app_view_message('b', "test");
+  web_waiting = true;
+  scene("WebView loading", WIN_CONTENT, true, 1);
+  web_broken = true;
+  scene("WebView failure", WIN_CONTENT, true, 1);
+  web_broken = web_waiting = false;
   scene("WebView exposed", WIN_CONTENT, true, 1);
   window_open(WIN_MONITOR);
   move_by(WIN_MONITOR, -32);
@@ -136,13 +164,23 @@ int main(int argc, char **argv) {
   window_open(WIN_MONITOR);
   scene("WebView resized under cover", WIN_CONTENT, false, 1);
   const struct Window *app = window_get(WIN_CONTENT);
-  assert(resize_count == 1 && requested_w == (unsigned)(app->w - 4) &&
-         requested_h == (unsigned)(app->h - 40));
+  unsigned view_w = app->w - 4, view_h = app->h - 40;
+  assert(resize_count == 1 && web_size(requested_w, requested_h));
+  if (web_size(view_w, view_h)) {
+    assert(requested_w == view_w && requested_h == view_h);
+  } else {
+    assert(requested_w <= view_w && requested_h <= view_h);
+    assert(llabs((long long)requested_w * view_h - (long long)requested_h * view_w) <=
+           (long long)view_w + view_h);
+  }
   for (unsigned i = 0; i < W * H; ++i) web_frame[i] ^= 0xaa4422;
   web_w = requested_w; web_h = requested_h;
   scene("WebView new buffer under cover", WIN_CONTENT, false, 1);
   title_press(WIN_MONITOR, 60);
   scene("WebView latest frame after uncover", WIN_CONTENT, true, 1);
+  web_w /= 2;
+  web_h /= 2;
+  scene("WebView scaled frame", WIN_CONTENT, true, 1);
 
   app_view_message('o', "3D");
   app_view_message('v', "0 0 0 ffffff\n1 0 0 ff0000\n0 1 1 00ff00\n");

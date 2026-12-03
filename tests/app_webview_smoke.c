@@ -22,6 +22,9 @@ const struct Window *window_get(enum WinId id) { assert(id == WIN_CONTENT); retu
 bool window_content_visible(enum WinId id) { assert(id == WIN_CONTENT); return visible; }
 void window_close(enum WinId id) { assert(id == WIN_CONTENT); closed++; app_view_close(); }
 const char *tr(unsigned id) { return id == T_web_unavailable ? unavailable : ""; }
+void rect(int x, int y, int w, int h, uint32_t color) {
+  assert(x == 0 && y == 0 && w > 0 && h > 0 && color == BG);
+}
 void label(int x, int y, const char *s, uint32_t color, int scale, int right) {
   (void)x; (void)y; (void)color; (void)scale; (void)right;
   assert(s == unavailable);

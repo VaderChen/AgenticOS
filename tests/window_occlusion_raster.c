@@ -30,3 +30,17 @@ void occlusion_finish(uint32_t *out) {
     for (unsigned x = 0; x < display->width; ++x)
       out[(size_t)y * width + x] = linux_display_pixel(x, y);
 }
+
+uint64_t occlusion_edges_hash(void) {
+  uint64_t hash = UINT64_C(14695981039346656037);
+  for (unsigned i = 0; i < edge_count; ++i) {
+    if (!linux_edge_visible(i)) continue;
+    const struct EdgePixel *edge = &edges[i];
+    uint32_t quad[4];
+    linux_edge_colors(edge, quad);
+    hash = (hash ^ ((uint32_t)edge->x << 16 | edge->y)) * UINT64_C(1099511628211);
+    for (unsigned q = 0; q < 4; ++q)
+      hash = (hash ^ quad[q]) * UINT64_C(1099511628211);
+  }
+  return hash;
+}

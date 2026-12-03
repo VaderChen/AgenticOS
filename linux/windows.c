@@ -18,6 +18,7 @@ static enum WinId order[WIN_COUNT], drag = WIN_NONE;
 static int sw, sh, dx, dy;
 static uint64_t next_loading_refresh;
 enum { WINDOW_RADIUS = 10 };
+struct RectBounds { int left, top, right, bottom; };
 
 void window_draw_loading(enum WinId id, const char *stage, uint64_t started, int width) {
   uint64_t now = hal.millis();
@@ -88,22 +89,22 @@ const char *window_title(enum WinId id) {
   }
 }
 static void draw_rounded(int x, int y, int w, int h, int r, unsigned c,
-                         const struct Window *cover) {
+                         const struct RectBounds *cover) {
   if (r < 1 || r > w / 2 || r > h / 2) {
     rect(x, y, w, h, c);
     return;
   }
   int top = y + r, bottom = y + h - r;
-  if (cover && cover->w > 0 && cover->h > 2 * WINDOW_RADIUS) {
-    /* 只略過視窗本體下一步會用不透明底色完整覆蓋的區域。四角仍按原順序混色。 */
-    int left = bound(cover->x, x, x + w);
-    int right = bound(cover->x + cover->w, x, x + w);
-    int first = bound(cover->y + WINDOW_RADIUS, top, bottom);
-    int last = bound(cover->y + cover->h - WINDOW_RADIUS, top, bottom);
-    rect(x, top, w, first - top, c);
-    rect(x, first, left - x, last - first, c);
-    rect(right, first, x + w - right, last - first, c);
-    rect(x, last, w, bottom - last, c);
+  if (cover && cover->right > cover->left && cover->bottom > cover->top) {
+    /* 只略過稍後會被不透明像素覆蓋的矩形，四角依原順序混色。 */
+    int left = bound(cover->left, x, x + w);
+    int right = bound(cover->right, x, x + w);
+    int first = bound(cover->top, top, bottom);
+    int last = bound(cover->bottom, top, bottom);
+    if (top < first) rect(x, top, w, first - top, c);
+    if (x < left && first < last) rect(x, first, left - x, last - first, c);
+    if (right < x + w && first < last) rect(right, first, x + w - right, last - first, c);
+    if (last < bottom) rect(x, last, w, bottom - last, c);
   } else {
     rect(x, top, w, bottom - top, c);
   }
@@ -240,9 +241,15 @@ bool window_content_visible(enum WinId id) {
   return false;
 }
 static void draw_frame(enum WinId id, const struct Window *p, unsigned title_fill, bool controls) {
-  draw_rounded(p->x - 2, p->y + 5, p->w + 4, p->h + 1, 12, CONTROL_EDGE, p);
-  draw_rounded(p->x - 1, p->y - 1, p->w + 2, p->h + 2, 11, LINE, p);
-  rounded(p->x, p->y, p->w, p->h, WINDOW_RADIUS, BG);
+  struct RectBounds body = {p->x, p->y + WINDOW_RADIUS, p->x + p->w,
+                            p->y + p->h - WINDOW_RADIUS};
+  struct RectBounds content = {p->x + 2, p->y + 36, p->x + p->w - 2,
+                               p->y + p->h - 4};
+  /* Chrome 與 App 自行填滿內容區，包含載入中或失敗時的底色。 */
+  bool fills_content = id == WIN_BROWSER || id == WIN_CONTENT;
+  draw_rounded(p->x - 2, p->y + 5, p->w + 4, p->h + 1, 12, CONTROL_EDGE, &body);
+  draw_rounded(p->x - 1, p->y - 1, p->w + 2, p->h + 2, 11, LINE, &body);
+  draw_rounded(p->x, p->y, p->w, p->h, WINDOW_RADIUS, BG, fills_content ? &content : NULL);
   rounded(p->x, p->y, p->w, 35, 10, title_fill);
   rect(p->x, p->y + 23, p->w, 12, title_fill);
   rect(p->x, p->y + 34, p->w, 1, LINE);

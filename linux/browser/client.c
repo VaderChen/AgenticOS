@@ -620,15 +620,17 @@ void browser_poll(void) {
 }
 void browser_draw(int w, int h) {
   pthread_mutex_lock(&lock);
-  if (closing)
-    window_draw_loading(WIN_BROWSER, tr(T_browser_starting), opened, w);
-  else if (pixels && first_content && !failed)
+  if (pixels && first_content && !closing && !failed) {
     linux_blit_rgb(0, 0, w, h - 38, pixels, width, height);
-  else if (failed)
-    label(20, 30, tr(T_browser_unavailable), DIM, 1, w - 15);
-  else
-    window_draw_loading(WIN_BROWSER, tr(width ? T_wait_first_frame : T_browser_starting),
-                        opened, w);
+  } else {
+    rect(0, 0, w, h - 38, BG);
+    if (!closing && failed)
+      label(20, 30, tr(T_browser_unavailable), DIM, 1, w - 15);
+    else
+      window_draw_loading(WIN_BROWSER,
+                          tr(width && !closing ? T_wait_first_frame : T_browser_starting),
+                          opened, w);
+  }
   pthread_mutex_unlock(&lock);
   rect(0, h - 38, w, 38, 0xe9edf2);
   linux_icon(IC_BACK, 12, h - 30, 22, INK, 0);
