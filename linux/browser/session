@@ -24,14 +24,40 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 0' HUP INT TERM
-Xtigervnc "$DISPLAY" -geometry 960x520 -depth 24 -s 0 -nolisten tcp -auth "$XAUTHORITY" -rfbport -1 -rfbunixpath "$runtime/rfb" -rfbunixmode 0600 -SecurityTypes None >&2 &
-server=$!
-i=0
-until [ -S "$runtime/rfb" ]; do kill -0 "$server"; i=$((i+1)); [ "$i" -lt 200 ]; sleep 0.1; done
+start_display() {
+    Xtigervnc "$DISPLAY" -geometry 960x520 -depth 24 -s 0 -nolisten tcp -auth "$XAUTHORITY" -rfbport -1 -rfbunixpath "$runtime/rfb" -rfbunixmode 0600 -SecurityTypes None "$@" >&2 &
+    server=$!
+    local i=0
+    until [ -S "$runtime/rfb" ]; do
+        kill -0 "$server" 2>/dev/null || return 1
+        i=$((i+1))
+        [ "$i" -lt 200 ] || return 1
+        sleep 0.1
+    done
+}
+
+gpu=(--disable-gpu)
+if command -v agenticos-x11-dri3 >/dev/null; then
+    for device in /dev/dri/renderD*; do
+        [ -c "$device" ] && [ -r "$device" ] && [ -w "$device" ] || continue
+        if start_display -rendernode "$device" && agenticos-x11-dri3 "$device"; then
+            gpu=()
+            break
+        fi
+        kill "$server" 2>/dev/null || :
+        wait "$server" 2>/dev/null || :
+        server=''
+        rm -f "$runtime/rfb"
+    done
+    # 客體無 GPU 時直接啟動軟體模式，省去 DRM 初始化及重試。
+    if [ -z "$server" ]; then start_display -rendernode ''; fi
+else
+    # 直接啟動發行版自備的 Xvnc 時，沿用該版本的選項與 GPU 判定。
+    set -- /dev/dri/renderD*
+    if [ -c "$1" ]; then gpu=(); fi
+    start_display
+fi
 matchbox-window-manager -use_titlebar no >&2 & wm=$!
-# 純虛擬顯示器沒有 DRM 裝置，直接使用軟體合成可省去 GPU 初始化與重試。
-set -- /dev/dri/renderD*
-if [ -c "$1" ]; then set --; else set -- --disable-gpu; fi
-google-chrome-stable "$@" --ozone-platform=x11 --disable-dev-shm-usage --no-first-run --no-default-browser-check --start-maximized --user-data-dir="$profile" about:blank >&2 & chrome=$!
+google-chrome-stable "${gpu[@]}" --ozone-platform=x11 --disable-dev-shm-usage --no-first-run --no-default-browser-check --start-maximized --user-data-dir="$profile" about:blank >&2 & chrome=$!
 socat STDIO "UNIX-CONNECT:$runtime/rfb" <&0 >&1 & relay=$!
 wait -n "$chrome" "$relay"
