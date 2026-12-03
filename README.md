@@ -20,9 +20,11 @@ AgenticOS 是以 AI 助理為主畫面的 Linux 作業系統。你可以按下�
 
 ## 線上更新
 
-從左上系統選單開啟「軟體更新」可查看目前可用的 OTA。新版桌面與 Rust 服務可顯示 Agent 的工具執行進度、接續長對話、在首次開機設定本地 AI，並在關機或重新啟動時顯示等待視窗。[簽章版本索引](https://backup.mars-cloud.com/apps/agenticos/versions.json)
+從左上系統選單開啟「軟體更新」可查看 **0.26.1204 build 0053**。這版讓 Agent 搜尋工作區的檔案內容，列出命中路徑與行號。Chrome 略過重複畫面的桌面重繪，WebView 分段傳送畫格，讓輸入指令能在傳輸期間繼續處理。[簽章版本索引](https://backup.mars-cloud.com/apps/agenticos/versions.json)
 
-x64 與 ARM64 的新版 Chrome 和 WebView 在系統具備沙箱條件時可原生執行。P10 目前使用板級核心及相容模式。[三平台瀏覽器驗證與效能數據](TECHNICAL.md#webview-與-chrome-三平台實測)
+桌面與 Rust 服務可顯示 Agent 的工具執行進度、接續長對話、在首次開機設定本地 AI，並在關機或重新啟動時顯示等待視窗。
+
+x64 與 ARM64 的 OTA 核心維持 Linux **6.18.66 LTS**。Chrome 和 WebView 在系統具備沙箱條件時可原生執行。P10 目前使用板級核心及相容模式。[三平台瀏覽器驗證與效能數據](TECHNICAL.md#webview-與-chrome-三平台實測)
 
 ## 快速安裝
 
