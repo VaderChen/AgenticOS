@@ -69,6 +69,16 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
         "Return the lowercase SHA-256 digest of a local regular file's actual bytes. Supply an absolute path. A symbolic link is followed to its target.",
         &["path"],
     ),
+    (
+        "readlink",
+        "Read a symbolic link on the host. Supply an absolute path to the link. Returns the target as stored, including relative or missing targets.",
+        &["path"],
+    ),
+    (
+        "realpath",
+        "Resolve an existing absolute host path to its canonical absolute path, following symbolic links.",
+        &["path"],
+    ),
 ];
 const COMMANDS: &[(&str, &str, &[&str])] = &[
     (
@@ -450,11 +460,15 @@ impl Availability {
         }
         let name = tool.name.as_str();
         let Some(p) = program(name) else { return false };
-        BUILTINS.iter().any(|&(builtin, _, _)| builtin == name)
-            || *self
-                .executables
-                .entry(p.to_owned())
-                .or_insert_with(|| executable(p).is_some())
+        if let Some(&present) = self.executables.get(p) {
+            return present || BUILTINS.iter().any(|&(builtin, _, _)| builtin == name);
+        }
+        if BUILTINS.iter().any(|&(builtin, _, _)| builtin == name) {
+            return true;
+        }
+        let present = executable(p).is_some();
+        self.executables.insert(p.to_owned(), present);
+        present
     }
 }
 pub(super) fn tools() -> impl Iterator<Item = Tool> {
@@ -813,6 +827,17 @@ pub(super) fn run(
         "host_file_sha256" => {
             let out = host_file_sha256(&args["path"], until)?;
             return Ok(json!({"stdout":out,"exit_code":0}));
+        }
+        "readlink" | "realpath" => {
+            let path = Path::new(&args["path"]);
+            ensure!(path.is_absolute(), "請提供主機上的絕對路徑");
+            let result = if name == "readlink" {
+                std::fs::read_link(path).context("無法讀取符號連結")?
+            } else {
+                path.canonicalize().context("無法解析實際路徑")?
+            };
+            let target = result.to_str().context("路徑無法表示成 UTF-8 文字")?;
+            return Ok(json!({"stdout":format!("{target}\n"), "exit_code":0}));
         }
         "cut" => {
             let out = cut_text(input, &args["delimiter"], &args["fields"])?;

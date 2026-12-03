@@ -161,6 +161,8 @@ fn aliases(name: &str) -> &'static str {
         "host_file_stat" => {
             "檔案屬性 檔案權限 檔案大小 檔案擁有者 檔案所有者 檔案修改時間 最後修改時間 檔案中繼資料 符號連結屬性 metadata permissions ownership mtime lstat stat"
         }
+        "readlink" => "讀取符號連結 符號連結目標 讀取連結目標 symlink target",
+        "realpath" => "解析實際路徑 標準絕對路徑 真實路徑 canonical path",
         "lslocks" => {
             "檔案鎖定 檔案鎖 檔案鎖持有者 檔案鎖等待者 鎖住檔案 鎖住檔案的程序 flock locks blockers"
         }

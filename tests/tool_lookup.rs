@@ -858,6 +858,23 @@ fn discover_log_slices_and_checksum() -> Result<()> {
 }
 
 #[test]
+fn discover_symbolic_link_paths() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("資料");
+    let link = dir.path().join("連結");
+    std::os::unix::fs::symlink("資料", &link)?;
+    discover("讀取符號連結", "readlink", json!({"path":link}), "資料\n")?;
+    std::fs::write(&file, [])?;
+    let resolved = file.canonicalize()?;
+    discover(
+        "解析實際路徑",
+        "realpath",
+        json!({"path":link}),
+        resolved.to_str().unwrap(),
+    )
+}
+
+#[test]
 fn discover_host_file_sha256() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("-安裝 映像.bin");
