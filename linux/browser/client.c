@@ -35,6 +35,7 @@ static uint64_t close_time, opened;
 static bool closing, reopen;
 static bool joined = true, writer_running, failed, changed, shift;
 static bool first_content;
+static bool refresh_visible, refresh_inflight, refresh_incremental;
 static unsigned width, height;
 static uint32_t *pixels;
 static uint8_t incoming[16384];
@@ -206,6 +207,17 @@ static bool send_message(const void *buf, size_t n) {
   shutdown(linkfd, SHUT_RDWR);
   return false;
 }
+/* 呼叫端持有 lock。隱藏可讓已送出的請求收尾，還原時才續取。 */
+static bool request_frame(void) {
+  if (!refresh_visible || refresh_inflight || !width || failed)
+    return true;
+  const unsigned char update[] = {3, refresh_incremental, 0, 0, 0, 0,
+                                   width >> 8, width, height >> 8, height};
+  if (!send_message(update, sizeof update))
+    return false;
+  refresh_inflight = refresh_incremental = true;
+  return true;
+}
 static void *transmit(void *unused) {
   (void)unused;
   unsigned char message[RFB_MESSAGE_MAX];
@@ -316,9 +328,7 @@ static bool session(void) {
   /* TigerVNC 可用 RRE 表示純色區域，複雜圖樣仍優先使用 Hextile。 */
   unsigned char enc[] = {2, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0, 5,
                          0, 0, 0, 2, 0, 0, 0, 0};
-  unsigned char update[] = {3, 0, 0, 0, 0, 0, w >> 8, w, h >> 8, h};
-  if (!send_message(format, sizeof format) || !send_message(enc, sizeof enc) ||
-      !send_message(update, sizeof update))
+  if (!send_message(format, sizeof format) || !send_message(enc, sizeof enc))
     return false;
   uint32_t *display = calloc((size_t)w * h, sizeof *display);
   if (!display)
@@ -331,7 +341,10 @@ static bool session(void) {
   width = w;
   height = h;
   notify_display();
+  bool requested = request_frame();
   pthread_mutex_unlock(&lock);
+  if (!requested)
+    return false;
   for (;;) {
     trim_scratch(&rectangle, &capacity, scratch_deadline);
     if (!readall(b, 1))
@@ -425,8 +438,8 @@ static bool session(void) {
       scratch_deadline = monotonic_ms() + RFB_SCRATCH_IDLE_MS;
     bool repaint = preview_pending;
     preview_pending = false;
+    pthread_mutex_lock(&lock);
     if (rects) {
-      pthread_mutex_lock(&lock);
       if (!first_content) {
         uint32_t background = display[0] & 0xffffff;
         unsigned different = 0;
@@ -442,10 +455,11 @@ static bool session(void) {
       /* 載入動畫由桌面計時器更新。就緒前收到的空白畫面只需繼續要求下一批。 */
       if (repaint)
         notify_display();
-      pthread_mutex_unlock(&lock);
     }
-    update[1] = 1;
-    if (!send_message(update, sizeof update))
+    refresh_inflight = false;
+    requested = request_frame();
+    pthread_mutex_unlock(&lock);
+    if (!requested)
       break;
   }
 stop:
@@ -503,6 +517,7 @@ static void disconnect_display(void) {
   pixels = NULL;
   width = height = 0;
   first_content = false;
+  refresh_visible = refresh_inflight = refresh_incremental = false;
   shift = false;
   failed = changed = false;
 }
@@ -518,6 +533,7 @@ void browser_close(void) {
   closing = true;
   close_time = hal.millis();
   pthread_mutex_lock(&lock);
+  refresh_visible = false;
   bool ready = first_content && !failed;
   pthread_mutex_unlock(&lock);
   if (!ready) {
@@ -577,11 +593,19 @@ void browser_open(void) {
   linkfd = s[0];
   failed = false;
   update_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  refresh_visible = linux_screen_awake() && window_content_visible(WIN_BROWSER);
   if (child < 0 || !start_transport()) {
     browser_close();
     failed = true;
     return;
   }
+}
+void browser_screen_changed(bool awake) {
+  bool visible = awake && window_content_visible(WIN_BROWSER);
+  pthread_mutex_lock(&lock);
+  refresh_visible = visible && !closing;
+  request_frame();
+  pthread_mutex_unlock(&lock);
 }
 void browser_poll(void) {
   if (closing) {
@@ -604,9 +628,12 @@ void browser_poll(void) {
       }
     }
   }
+  bool visible = linux_screen_awake() && window_content_visible(WIN_BROWSER);
   pthread_mutex_lock(&lock);
+  refresh_visible = visible && !closing;
+  request_frame();
   /* 隱藏時保留一個通知。重新顯示時，即使客體沒有再送資料也能取得最新畫面。 */
-  bool repaint = changed && window_content_visible(WIN_BROWSER);
+  bool repaint = changed && visible;
   if (repaint) {
     if (update_fd >= 0) {
       eventfd_t count;

@@ -23,8 +23,10 @@ static void track_free(void *ptr) {
 const Hardware hal = {0};
 void webview_defer_prewarm(bool defer) { (void)defer; }
 static bool visible = true;
+static bool screen_awake = true;
 static unsigned redraws;
 bool window_content_visible(enum WinId id) { assert(id == WIN_BROWSER); return visible; }
+bool linux_screen_awake(void) { return screen_awake; }
 void desktop_invalidate(void) { redraws++; }
 
 static void timed_out(int sig) { _exit(128 + sig); }
@@ -142,22 +144,44 @@ static void check_duplicate_updates(void) {
 
 static void check_hidden_updates(void) {
   const uint32_t color = 0x123456;
+  struct pollfd requests = {.fd = peer, .events = POLLIN};
+  struct pollfd event = {.fd = update_fd, .events = POLLIN};
   visible = false;
+  browser_poll();
   assert(browser_update_fd() == -1);
-  for (unsigned x = 0; x < 8; x++) {
-    update(x, 0, 1, 1, 0);
-    put(&color, sizeof color);
-    take(10);
-    expected[0][x] = color;
-    browser_poll();
-    assert(!redraws);
-  }
+  /* 已請求的畫面可完整接收，隱藏期間不會送下一次請求。 */
+  update(0, 0, 1, 1, 0);
+  put(&color, sizeof color);
+  expected[0][0] = color;
+  assert(poll(&event, 1, 1000) == 1);
+  assert(poll(&requests, 1, 120) == 0);
+  browser_poll();
+  assert(!redraws);
   check_frame();
   visible = true;
-  struct pollfd event = {.fd = browser_update_fd(), .events = POLLIN};
-  assert(event.fd == update_fd && poll(&event, 1, 0) == 1);
+  assert(browser_update_fd() == update_fd);
   browser_poll();
   assert(redraws == 1 && poll(&event, 1, 0) == 0);
+  const uint8_t incremental[] = {3, 1, 0, 0, 0, 0, 0, W, 0, H};
+  uint8_t request[sizeof incremental];
+  assert(recv(peer, request, sizeof request, MSG_WAITALL) == sizeof request);
+  assert(memcmp(request, incremental, sizeof request) == 0);
+
+  /* 熄屏、喚醒再熄屏時，未完成的請求不會重送。空批次也能在熄屏時收尾。 */
+  const uint8_t empty[4] = {0};
+  screen_awake = false;
+  browser_screen_changed(false);
+  screen_awake = true;
+  browser_screen_changed(true);
+  assert(poll(&requests, 1, 50) == 0);
+  screen_awake = false;
+  browser_screen_changed(false);
+  put(empty, sizeof empty);
+  assert(poll(&requests, 1, 120) == 0);
+  screen_awake = true;
+  browser_screen_changed(true);
+  assert(recv(peer, request, sizeof request, MSG_WAITALL) == sizeof request);
+  assert(memcmp(request, incremental, sizeof request) == 0);
   browser_poll();
   assert(redraws == 1);
   check_frame();
@@ -310,7 +334,13 @@ int main(void) {
   const uint8_t expected_enc[] = {2, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0, 2, 0, 0, 0, 0};
   assert(recv(peer, enc, sizeof enc, MSG_WAITALL) == sizeof enc);
   assert(memcmp(enc, expected_enc, sizeof enc) == 0);
-  take(10);
+  struct pollfd requests = {.fd = peer, .events = POLLIN};
+  assert(poll(&requests, 1, 50) == 0);
+  browser_screen_changed(true);
+  uint8_t request[10];
+  const uint8_t full[] = {3, 0, 0, 0, 0, 0, 0, W, 0, H};
+  assert(recv(peer, request, sizeof request, MSG_WAITALL) == sizeof request);
+  assert(memcmp(request, full, sizeof request) == 0);
 
   for (unsigned y = 0; y < H; ++y)
     for (unsigned x = 0; x < W; ++x)
@@ -446,6 +476,6 @@ int main(void) {
   assert(!copy_rectangle(&expected[0][0], W, H, 0, 0, 2, 2));
   close(linkfd); close(peer);
   check_close_under_backpressure();
-  puts("Chrome 輸入回壓、空批次續取、首幀、重複畫面、隱藏更新、子程序收尾及像素回歸通過。");
+  puts("Chrome 輸入回壓、空批次、首幀、重複畫面、隱藏與熄屏暫停、子程序收尾及像素回歸通過。");
   return 0;
 }

@@ -89,17 +89,22 @@ static void check_hidden(void) {
   visible = false;
   const struct WebPacket packet = {WEB_FRAME_DMA | WEB_RLE_FLAG, 4, 4, 8};
   unsigned before = invalidations;
-  for (uint32_t n = 1; n <= 8; n++) {
-    uint32_t run[] = {16, n};
-    deliver(peer, &packet, sizeof packet);
-    deliver(peer, run, sizeof run);
-    expect(peer, WEB_ACK);
-    assert(invalidations == before && webview_descriptor() >= 0);
-  }
+  const uint32_t run[] = {16, 8};
+  deliver(peer, &packet, sizeof packet);
+  deliver(peer, run, sizeof run);
+  expect_quiet(peer);
+  assert(invalidations == before && webview_descriptor() >= 0);
   visible = true;
   app_view_draw(4, 4); /* 客體不送新畫格，視窗還原就繪出最後一幀。 */
   assert(shown[15] == 8);
+  app_view_poll();
+  expect(peer, WEB_ACK);
+  app_view_poll();
+  expect_quiet(peer);
   visible = false;
+  deliver(peer, &packet, sizeof packet);
+  deliver(peer, run, sizeof run);
+  expect_quiet(peer);
   assert(shutdown(peer, SHUT_WR) == 0);
   app_view_poll();
   assert(webview_failed() && webview_descriptor() < 0 && invalidations == before + 1);

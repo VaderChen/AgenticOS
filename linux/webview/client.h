@@ -5,8 +5,9 @@ bool webview_open(const char *html, const char *script, const char *locale,
                   unsigned w, unsigned h);
 void webview_close(void);
 void webview_poll(void);
-/* 消費協定資料。完整、有變更且已排定 ACK 的畫格傳回 true。 */
+/* 消費協定資料。完整且有變更的畫格傳回 true，隱藏時延後 ACK。 */
 bool webview_poll_frame(void);
+void webview_set_visible(bool visible);
 /* 回收閒置的解碼暫存，並讓桌面在到期時喚醒。 */
 unsigned webview_idle_wait(uint64_t now, unsigned wait_ms);
 void webview_desktop_ready(void);

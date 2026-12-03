@@ -735,6 +735,7 @@ bool linux_set_screen(bool awake) {
   if (!awake) hardware_blanked = blanked || lit;
   if (awake && hardware_blanked && !blanked && !lit) return false;
   screen_awake=awake;
+  browser_screen_changed(awake);
   if (!awake) {
     linux_font_release_bitmaps();
     graphics_release_transfer();

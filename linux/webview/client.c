@@ -37,6 +37,7 @@ static uint32_t decoded_pixels;
 static unsigned frame_width, frame_height, desired_width, desired_height;
 static bool failed;
 static bool ready, attached, allow_delta;
+static bool frames_visible = true, frame_ack_pending;
 static uint64_t next_warm;
 static bool prewarm_enabled, defer_prewarm;
 void webview_desktop_ready(void) {
@@ -103,6 +104,7 @@ static void disconnect(void) {
   offset = 0;
   ready = false;
   allow_delta = false;
+  frame_ack_pending = false;
 }
 void webview_close(void) {
   disconnect();
@@ -119,6 +121,7 @@ void webview_defer_prewarm(bool defer) {
 }
 bool webview_failed(void) { return failed; }
 bool webview_ready(void) { return ready; }
+void webview_set_visible(bool visible) { frames_visible = visible; }
 int webview_descriptor(void) { return channel; }
 short webview_events(void) {
   return POLLIN | (output_start < output_end ? POLLOUT : 0);
@@ -459,6 +462,11 @@ bool webview_poll_frame(void) {
   }
   if (!flush_output())
     return false;
+  if (frames_visible && frame_ack_pending) {
+    if (!command(WEB_ACK, 0, 0, NULL))
+      return false;
+    frame_ack_pending = false;
+  }
   for (unsigned i = 0; i < 24; i++) {
     bool reading_header = offset < sizeof header;
     size_t have = reading_header ? offset : offset - sizeof header;
@@ -545,7 +553,10 @@ bool webview_poll_frame(void) {
       offset = 0;
       if (back_bytes > WEB_RETAIN_BYTES)
         back_deadline = hal.millis() + WEB_SCRATCH_IDLE_MS;
-      if (!command(WEB_ACK, 0, 0, NULL))
+      /* 隱藏時留住已完成的畫布。引擎等 ACK 期間只保留最新待送畫格。 */
+      if (!frames_visible)
+        frame_ack_pending = true;
+      else if (!command(WEB_ACK, 0, 0, NULL))
         return false;
       return changed;
     }

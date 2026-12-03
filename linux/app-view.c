@@ -25,8 +25,9 @@ static void web_extent(unsigned w, unsigned h, unsigned *fw, unsigned *fh) {
 }
 const char *app_view_title(void) { return title; }
 void app_view_poll(void) {
-  /* 背景客體也必須持續收包及回 ACK。還原或移開上層視窗會重畫最新的 front。 */
-  if (webview_poll_frame() && is_web && window_content_visible(WIN_CONTENT))
+  bool visible = is_web && window_content_visible(WIN_CONTENT);
+  webview_set_visible(!is_web || visible);
+  if (webview_poll_frame() && visible)
     desktop_invalidate();
 }
 void app_view_close(void) {
