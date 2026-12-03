@@ -62,6 +62,12 @@ struct ComputeSet {
   VkDescriptorSet handle;
   VkDescriptorBufferInfo buffers[2];
 };
+struct ComposeConstants {
+  struct FrameSpec frame;
+  struct OrbRaster raster;
+};
+_Static_assert(offsetof(struct ComposeConstants, raster) == 96 &&
+               sizeof(struct ComposeConstants) == 128, "Vulkan push constants ABI");
 struct ReadbackBand {
   VkCommandPool pool;
   VkCommandBuffer commands;
@@ -545,7 +551,7 @@ static bool compute_setup(struct Gpu *g) {
   CHECK(g->CreateDescriptorSetLayout(g->device, &di, NULL, &g->descriptors));
   if (!create_descriptor_sets(g, &g->descriptor_pool, &g->compose_set.handle, 1)) return false;
   VkPushConstantRange constants = {VK_SHADER_STAGE_COMPUTE_BIT, 0,
-                                   sizeof(struct FrameSpec)+sizeof(struct OrbRaster)};
+                                   sizeof(struct ComposeConstants)};
   VkPipelineLayoutCreateInfo li = {
       INFO(PIPELINE_LAYOUT_CREATE_INFO), .setLayoutCount = 1,
       .pSetLayouts = &g->descriptors, .pushConstantRangeCount = 1,
@@ -620,23 +626,24 @@ static void update_compose_buffers(struct Gpu *g, struct ComputeSet *set,
   }
   if (count) g->UpdateDescriptorSets(g->device, count, writes, 0, NULL);
 }
+static void bind_compose_pipeline(struct Gpu *g, VkCommandBuffer commands, bool double_scale) {
+  g->CmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE,
+                     double_scale ? g->active_double->handle : g->compute_pipeline);
+}
 static void record_compose(struct Gpu *g, VkCommandBuffer commands, struct ComputeSet *set,
                            const struct FrameSpec *f, const struct OrbRaster *raster, const struct Region *tile,
                            bool double_scale, const VkDescriptorBufferInfo infos[2]) {
   update_compose_buffers(g, set, infos);
-  g->CmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE,
-                     double_scale ? g->active_double->handle : g->compute_pipeline);
   g->CmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE,
                            g->compute_layout, 0, 1, &set->handle, 0,
                            NULL);
+  struct ComposeConstants constants = {.frame = *f};
+  if (raster) constants.raster.grid = raster->grid;
+  if (tile) constants.raster.core = *tile;
   g->CmdPushConstants(commands, g->compute_layout,
-                      VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof *f, f);
-  struct OrbRaster pass = {0};
-  if(raster)pass.grid=raster->grid;
-  if(tile)pass.core=*tile;
-  g->CmdPushConstants(commands,g->compute_layout,VK_SHADER_STAGE_COMPUTE_BIT,
-                      sizeof *f,sizeof pass,&pass);
-  unsigned width=raster?pass.grid.w:f->w, height=raster?pass.grid.h:f->h;
+                      VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof constants, &constants);
+  unsigned width = raster ? raster->grid.w : f->w;
+  unsigned height = raster ? raster->grid.h : f->h;
   if (double_scale) {
     /* 成對像素由面板座標的奇數位置開始，偶數起點還要處理左／上邊界。 */
     width = (f->w + 2u - (f->x & 1u)) / 2u;
@@ -650,8 +657,8 @@ static void record_compose(struct Gpu *g, VkCommandBuffer commands, struct Compu
                            .dstAccessMask=VK_ACCESS_SHADER_READ_BIT};
     g->CmdPipelineBarrier(commands,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&ready,0,NULL,0,NULL);
-    g->CmdPushConstants(commands,g->compute_layout,VK_SHADER_STAGE_COMPUTE_BIT,
-                        sizeof *f,sizeof *raster,raster);
+    g->CmdPushConstants(commands, g->compute_layout, VK_SHADER_STAGE_COMPUTE_BIT,
+                        offsetof(struct ComposeConstants, raster), sizeof *raster, raster);
     g->CmdDispatch(commands,(raster->core.w+7)/8,(raster->core.h+7)/8,1);
   }
 }
@@ -701,6 +708,7 @@ static bool compose(struct Gpu *g, const struct FrameSpec *f, const struct OrbRa
   bool double_scale = prepare_double(g, f, raster != NULL);
   VkDescriptorBufferInfo infos[2] = {{g->src.handle, 0, in}, {dst->handle, 0, bytes}};
   unsigned rows = double_scale ? readback_rows(g, f, dst) : 0;
+  bind_compose_pipeline(g, g->commands, double_scale);
   if (rows) {
     struct FrameSpec upper = *f, lower = *f;
     upper.h = rows;
@@ -708,6 +716,7 @@ static bool compose(struct Gpu *g, const struct FrameSpec *f, const struct OrbRa
     lower.h -= rows;
     size_t split = (size_t)rows * f->w * sizeof(uint32_t);
     if (!begin(g, g->band.commands)) return false;
+    bind_compose_pipeline(g, g->band.commands, true);
     infos[1].range = split;
     record_compose(g, g->commands, &g->compose_set, &upper, NULL, tile, true, infos);
     infos[1] = (VkDescriptorBufferInfo){dst->handle, split, bytes - split};
@@ -746,6 +755,8 @@ uint32_t gpu_compose_batch(struct Gpu *g, const struct FrameSpec *base, const st
   if (!sync_memory(g, &g->src, layout->input_bytes, true) || !begin(g, g->commands))
     return GFX_ERROR;
   bool double_scale = prepare_double(g, base, false);
+  /* 同一命令緩衝區內，各區塊只換描述元與推送常數。 */
+  bind_compose_pipeline(g, g->commands, double_scale);
   for (unsigned i = 0; i < count; ++i) {
     struct Region area = areas[i];
     const struct BatchTile *tile = &layout->tiles[i];
