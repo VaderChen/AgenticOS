@@ -264,34 +264,6 @@ fn utf8_prefix_len(text: &str, limit: usize) -> usize {
     end
 }
 
-fn tool_batch(items: Vec<Value>) -> std::result::Result<(Vec<Value>, Vec<Call>), &'static str> {
-    let mut items_for_history = Vec::with_capacity(items.len());
-    let mut calls: Vec<Call> = Vec::new();
-    let mut received_calls = 0;
-    for item in items {
-        if item["type"] == "function_call" {
-            received_calls += 1;
-            if received_calls > MAX_CALLS_PER_ROUND {
-                return Err("A batch may contain at most eight tool calls.");
-            }
-            let call = Call::deserialize(&item)
-                .map_err(|_| "A tool call had invalid fields or arguments. Supply a JSON object with string values matching the tool schema.")?;
-            if call.call_id.trim().is_empty() {
-                return Err("Each tool call needs a nonempty call ID.");
-            }
-            if let Some(previous) = calls.iter().find(|prev| prev.call_id == call.call_id) {
-                if previous != &call {
-                    return Err("Each different tool invocation needs a distinct call ID.");
-                }
-                continue;
-            }
-            calls.push(call);
-        }
-        items_for_history.push(item);
-    }
-    Ok((items_for_history, calls))
-}
-
 pub struct Agent<'a> {
     store: &'a mut Store,
     wire: &'a mut Wire,
@@ -396,6 +368,53 @@ impl<'a> Agent<'a> {
             .rev()
             .take_while(|o| o.run == self.run)
             .find(|o| o.call == call_id)
+    }
+
+    fn tool_batch(
+        &self,
+        items: Vec<Value>,
+    ) -> std::result::Result<(Vec<Value>, Vec<Call>), &'static str> {
+        let mut items_for_history = Vec::with_capacity(items.len());
+        let mut calls: Vec<Call> = Vec::new();
+        let mut received_calls = 0;
+        for item in items {
+            if item["type"] == "function_call" {
+                received_calls += 1;
+                if received_calls > MAX_CALLS_PER_ROUND {
+                    return Err("A batch may contain at most eight tool calls.");
+                }
+                let call = Call::deserialize(&item)
+                    .map_err(|_| "A tool call had invalid fields or arguments. Supply a JSON object with string values matching the tool schema.")?;
+                if call.call_id.trim().is_empty() {
+                    return Err("Each tool call needs a nonempty call ID.");
+                }
+                if let Some(previous) = self.prior_observation(&call.call_id) {
+                    if previous.name != call.name
+                        || call.signature().ok().as_deref() != Some(&previous.arguments)
+                    {
+                        return Err(
+                            "A tool call reused a completed call ID with different parameters. Use a new ID for a new invocation.",
+                        );
+                    }
+                    // 原來的呼叫與結果都已在模型歷史中，保留原有配對即可。
+                    continue;
+                }
+                if let Some(previous) = calls.iter().find(|prev| prev.call_id == call.call_id) {
+                    if previous != &call {
+                        return Err("Each different tool invocation needs a distinct call ID.");
+                    }
+                    continue;
+                }
+                calls.push(call);
+            }
+            items_for_history.push(item);
+        }
+        if calls.is_empty() {
+            return Err(
+                "All these tool calls were already completed. Use the existing results or submit a new call with a distinct ID.",
+            );
+        }
+        Ok((items_for_history, calls))
     }
 
     fn saved_observation(&self, result_ref: &str) -> Option<&Observation> {
@@ -658,6 +677,8 @@ impl<'a> Agent<'a> {
         let mut repairs = 0;
         let mut repair = None;
         let mut retried_length = false;
+        let mut cached_tool_count = None;
+        let mut cached_schemas = Vec::new();
         loop {
             let final_only = tool_rounds == MAX_TOOL_ROUNDS;
             let mut directive = if final_only {
@@ -682,10 +703,16 @@ impl<'a> Agent<'a> {
             if let Some(text) = &directive {
                 history.push(json!({"role":"developer","content":text}));
             }
-            let schemas = if final_only {
-                Vec::new()
+            let schemas: &[Value] = if final_only {
+                &[]
             } else {
-                self.schemas()
+                // 可見工具在一次回答中只會增加。工具有新增才重新建立 JSON。
+                let revealed = self.revealed.len();
+                if cached_tool_count != Some(revealed) {
+                    cached_schemas = self.schemas();
+                    cached_tool_count = Some(revealed);
+                }
+                &cached_schemas
             };
             let until = self.temporary;
             let check = || {
@@ -698,7 +725,7 @@ impl<'a> Agent<'a> {
             check()?;
             let outcome = model.round(
                 &history,
-                &schemas,
+                schemas,
                 &self.store.desktop.language,
                 &mut |chunk| {
                     check()?;
@@ -737,7 +764,7 @@ impl<'a> Agent<'a> {
             if final_only {
                 return Err(fault("turn_limit"));
             }
-            let (items, calls) = match tool_batch(round.items) {
+            let (items, calls) = match self.tool_batch(round.items) {
                 Ok(batch) => batch,
                 Err(reason) if repairs < MAX_PROTOCOL_REPAIRS => {
                     self.discard_provisional_reply()?;
@@ -797,6 +824,87 @@ mod tests {
     fn language_call(id: &str, arguments: &str) -> Value {
         json!({"type":"function_call", "namespace":"desktop", "name":"set_language",
                "call_id":id, "arguments":arguments})
+    }
+
+    #[test]
+    fn completed_call_ids_keep_one_pair_and_reject_conflicting_batches() -> Result<()> {
+        for temporary in [false, true] {
+            let dir = tempfile::tempdir()?;
+            let mut store = Store::open(dir.path())?;
+            let (socket, _peer) = UnixStream::pair()?;
+            let mut wire = Wire::new(socket)?;
+            let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[]);
+            if temporary {
+                agent = agent.temporary(Instant::now() + Duration::from_secs(10));
+            }
+            let mut turn = 0;
+            let mut model = Script(|history: &[Value], _: &[Value], language: &str| {
+                turn += 1;
+                let completed =
+                    |id: &str| history.iter().filter(|item| item["call_id"] == id).count();
+                let calls = match turn {
+                    1 => vec![language_call("previous", r#"{"language":"ja"}"#)],
+                    2 => {
+                        assert_eq!(completed("previous"), 2);
+                        vec![
+                            language_call("rejected", r#"{"language":"en"}"#),
+                            language_call("previous", r#"{"language":"ko"}"#),
+                        ]
+                    }
+                    3 => {
+                        assert_eq!(language, "ja");
+                        assert_eq!(completed("rejected"), 0);
+                        assert!(
+                            history.last().unwrap()["content"]
+                                .as_str()
+                                .unwrap()
+                                .contains("reused")
+                        );
+                        vec![
+                            language_call("previous", r#"{ "language": "ja" }"#),
+                            language_call("new", r#"{"language":"zh-TW"}"#),
+                        ]
+                    }
+                    4 => {
+                        assert_eq!(completed("previous"), 2);
+                        assert_eq!(completed("new"), 2);
+                        vec![language_call("new", r#"{"language":"zh-TW"}"#)]
+                    }
+                    5 => {
+                        assert_eq!(language, "zh-TW");
+                        assert_eq!(completed("new"), 2);
+                        assert!(
+                            history.last().unwrap()["content"]
+                                .as_str()
+                                .unwrap()
+                                .contains("already completed")
+                        );
+                        return Round {
+                            text: "完成".into(),
+                            items: Vec::new(),
+                        };
+                    }
+                    _ => panic!("多出未預期的模型回合"),
+                };
+                Round {
+                    text: String::new(),
+                    items: calls,
+                }
+            });
+            assert_eq!(agent.answer(&mut model, Vec::new())?, "完成");
+            let log = if temporary {
+                &agent.private_calls
+            } else {
+                &agent.store.desktop.observations
+            };
+            assert_eq!(
+                log.iter()
+                    .map(|entry| entry.call.as_str())
+                    .collect::<Vec<_>>(),
+                ["previous", "new"]
+            );
+        }
+        Ok(())
     }
 
     #[test]

@@ -369,6 +369,11 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &["family", "scope"],
     ),
     (
+        "ip_route_get",
+        "Look up which route Linux selects for one numeric IPv4 or IPv6 destination without sending packets. Reports the outgoing interface, preferred source address and gateway when applicable. Supply a plain IP address.",
+        &["destination"],
+    ),
+    (
         "ip_rule",
         "List this Linux host's policy routing rules in priority order for one address family.",
         &["family"],
@@ -434,7 +439,7 @@ fn platform_program(name: &str) -> Option<&str> {
         "mount_for_path" => linux.then_some("findmnt"),
         "host_file_stat" => linux.then_some("stat"),
         "kernel_memory" | "swap_devices" | "process_limits" => linux.then_some("cat"),
-        "ip_link" | "ip_route" | "ip_rule" | "ip_neigh" => linux.then_some("ip"),
+        "ip_link" | "ip_route" | "ip_route_get" | "ip_rule" | "ip_neigh" => linux.then_some("ip"),
         "listening_ports" => linux.then_some("ss"),
         "list_block_devices" => Some("lsblk"),
         "filesystem_usage" => Some("df"),
@@ -1161,6 +1166,14 @@ pub(super) fn run(
             if !interface.is_empty() {
                 cmd.args(["dev", interface]);
             }
+        }
+        "ip_route_get" => {
+            let destination: IpAddr = args["destination"]
+                .parse()
+                .context("請提供單一 IPv4 或 IPv6 位址")?;
+            let flag = if destination.is_ipv4() { "-4" } else { "-6" };
+            cmd.args([flag, "route", "get"])
+                .arg(destination.to_string());
         }
         "ip_route" | "ip_rule" | "ip_neigh" => {
             cmd.arg(match args["family"].as_str() {

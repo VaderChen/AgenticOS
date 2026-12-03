@@ -1037,6 +1037,26 @@ fn discover_routing_and_neighbor_tables() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 #[test]
+#[ignore = "需要 Linux 與已安裝的 iproute2"]
+fn discover_selected_route_for_a_destination() -> Result<()> {
+    for (flag, address) in [("-4", "127.0.0.1"), ("-6", "::1")] {
+        let reference = std::process::Command::new("ip")
+            .args([flag, "route", "get", address])
+            .output()?;
+        ensure!(reference.status.success(), "無法查本機回送路由");
+        let expected = std::str::from_utf8(&reference.stdout)?;
+        discover(
+            "查目的位址路由和出口介面",
+            "ip_route_get",
+            json!({"destination":address}),
+            expected.lines().next().unwrap(),
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 #[ignore = "需要有 iproute2 與回送介面的 Linux"]
 fn discover_link_details() -> Result<()> {
     let mtu = std::fs::read_to_string("/sys/class/net/lo/mtu")?;

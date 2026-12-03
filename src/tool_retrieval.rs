@@ -83,6 +83,7 @@ fn aliases(name: &str) -> &'static str {
             "網卡計數 網路計數 網卡錯誤 收發封包 封包丟棄 丟包 累計流量 rx tx drops packets"
         }
         "ip_route" => "預設閘道 預設路由 路由表 路由列表 網路閘道 gateway routes",
+        "ip_route_get" => "目的位址路由 目的地路由 出口介面 走哪張網卡 指定IP路由 來源位址 route get route lookup outgoing interface",
         "ip_rule" => "策略路由 規則優先序 路由規則 政策路由 routing policy rules",
         "ip_neigh" => {
             "鄰居快取 鄰居表 鄰居狀態 芳鄰快取 ARP快取 IPv6鄰居 arp ndp neighbors neighbours"
