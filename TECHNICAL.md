@@ -134,6 +134,8 @@ GPU 工作程序就緒後，首張兩倍縮放畫面可先使用通用管線。�
 
 WebKit 原生引擎和 WebView 客體套件均提供 x64 與 ARM64。啟動器優先選用相依函式庫可載入、且目前執行身分能建立沙箱命名空間的原生引擎。相容路徑依 `/dev/kvm` 權限選用 KVM 或 TCG。以桌面的執行身分執行 `/usr/local/libexec/agenticos-webview-launch --probe`，可查看目前的架構、啟動模式、原生引擎相容性與第一個沙箱阻礙。TB-X705F 實機核心停用了使用者、PID 與 UTS 命名空間，也缺少 IPC 命名空間。原生移植需驗證這些核心能力，並提供可在 Alpine 執行的 WPE 及 Bubblewrap 相依套件。[WebKit 沙箱實作](https://github.com/WebKit/WebKit/blob/main/Source/WebKit/UIProcess/Launcher/glib/BubblewrapLauncher.cpp)
 
+在 OrbStack 的 ARM64 Linux 以一般使用者執行 `tests/webview_native_root_smoke.sh`，可直接測試從 `agenticos-webkit:arm64` 匯出的根目錄。WebKit 以唯讀方式載入套件內的函式庫，測頁使用獨立的網路及程序命名空間。320 × 200 測頁的兩次量測為 0.59、0.74 秒可操作，點擊後 48、79 毫秒變色。另檢查網頁程序的 `NSpid`、`NoNewPrivs=1` 及 `Seccomp=2`，確認 WebKit 的內容沙箱仍在執行。這項測試驗證了原生 ARM64 使用者空間，P10 的板級核心與驅動相容性需在平板另行驗證。
+
 P10 的桌面繪圖服務會開啟 `/dev/kgsl-3d0`，透過 `vulkan.msm8953.so` 使用實體 GPU。目前隨系統提供的 QEMU 沒有虛擬 3D GPU 裝置，Chrome 與 WebView 客體內的網頁內容使用軟體繪製。透過 VirtIO GPU 讓客體提交硬體繪圖指令，需要主機渲染後端、QEMU 虛擬 GPU 及客體核心驅動共同支援。[QEMU VirtIO GPU 架構](https://www.qemu.org/docs/master/system/devices/virtio/virtio-gpu.html)
 
 已在同一台 P10 驗證主機的 OpenGL ES 離屏繪圖。在桌面既有的驅動環境直接載入 Qualcomm EGL 與 GLES 函式庫，取得 EGL 1.5、OpenGL ES 3.2 的 Adreno 506，並核對紅、藍兩色圖案的全部 256 個像素。此路徑可供後續實作虛擬 GPU 主機端時驗證驅動。
