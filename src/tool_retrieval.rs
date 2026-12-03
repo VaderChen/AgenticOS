@@ -91,6 +91,9 @@ fn aliases(name: &str) -> &'static str {
         "network_counters" => {
             "網卡計數 網路計數 網卡錯誤 收發封包 封包丟棄 丟包 累計流量 rx tx drops packets"
         }
+        "network_receive" => {
+            "網路接收壓力 網路接收佇列 網路接收積壓 核心網路接收 網路軟中斷 接收預算 核心網路丟包 每核網路接收 softnet softnet_stat softirq net_rx netdev_budget netdev_max_backlog time_squeeze softnet drops receive backlog budget"
+        }
         "wireless_blocks" => "無線電封鎖 飛航模式 硬體封鎖 軟體封鎖 無線關閉 藍牙封鎖 rfkill airplane mode wireless soft blocked hard blocked",
         "ip_route" => "預設閘道 預設路由 路由表 路由列表 網路閘道 gateway routes",
         "ip_route_get" => "目的位址路由 目的地路由 出口介面 走哪張網卡 指定IP路由 來源位址 route get route lookup outgoing interface",
@@ -267,6 +270,8 @@ pub(super) fn search<'a>(
         })
         .collect();
     let mut scores = Vec::new();
+    let mut spans = Vec::new();
+    let mut matched_ascii = Vec::new();
     for t in tools.values() {
         let mut score = 0;
         let mut longest_alias = 0;
@@ -276,10 +281,15 @@ pub(super) fn search<'a>(
         if names.contains(t.name.as_str()) {
             score += 50;
         }
-        let mut spans = Vec::new();
+        spans.clear();
+        matched_ascii.clear();
         for alias in aliases(&t.name).split_whitespace() {
             if alias.is_ascii() {
-                if words.contains(alias) || names.contains(alias) {
+                // 重複列出的英文別名只計一次，避免一般術語蓋過具體用途。
+                if (words.contains(alias) || names.contains(alias))
+                    && !matched_ascii.contains(&alias)
+                {
+                    matched_ascii.push(alias);
                     score += 10;
                     longest_alias = longest_alias.max(alias.len());
                 }
@@ -392,6 +402,20 @@ mod tests {
                 "{query}"
             );
         }
+    }
+
+    #[test]
+    fn repeated_aliases_do_not_outweigh_specific_receive_diagnostics() {
+        let catalog = ["task_scheduling", "network_receive"]
+            .into_iter()
+            .map(|name| (name.to_owned(), Tool::new("cli", name, "", &[])))
+            .collect();
+        let query = "查各 CPU 的網路接收壓力和軟中斷";
+        assert_eq!(search(&catalog, query, 1, |_| true)[0].name, "network_receive");
+        assert_eq!(
+            search(&catalog, "CPU affinity policy", 1, |_| true)[0].name,
+            "task_scheduling"
+        );
     }
 
     #[cfg(target_os = "linux")]

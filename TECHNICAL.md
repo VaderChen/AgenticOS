@@ -641,6 +641,10 @@ Harness 在派送前會驗證整批呼叫的格式。參數 JSON 不完整、欄
 
 想知道哪個網路介面出現錯誤或丟棄封包，可問 Agent「檢查網卡錯誤和封包丟棄」，或執行 `agenticos-monitor net-counters`。加上 `--json` 可取得每個介面的累計收發位元組、封包、錯誤與丟棄數量，計數來源是 `/proc/net/dev`。[Linux 介面統計說明](https://docs.kernel.org/networking/statistics.html)
 
+要查核心網路接收壓力，可問 Agent「各 CPU 的網路接收佇列有沒有積壓」，或執行 `agenticos-monitor net-rx --sample --json`。工具讀取 `/proc/net/softnet_stat`，列出各 CPU 累計處理和丟棄的封包，以及接收軟中斷達到工作量或時間上限的次數。支援的核心另提供目前佇列長度。帶 `--sample` 時會比較間隔約一秒的兩份資料。計數下降時，該欄增量會標為 `null`。每頁至多 16 個 CPU，可在 `--sample` 前傳入 `next_cursor` 查下一頁。計數涵蓋整個執行中的核心，包括其他網路命名空間使用的同一組接收佇列。[Linux 6.18.66 接收統計原始碼](https://github.com/gregkh/linux/blob/v6.18.66/net/core/net-procfs.c#L115) · [接收軟中斷的取樣限制](https://github.com/gregkh/linux/blob/v6.18.66/net/core/dev.c#L7428)
+
+舊核心省略 CPU 編號時，工具會核對讀取前後的上線 CPU 清單和列數。無法核對時保留原始列並將 CPU 編號標為 `null`。ARM64、x64 的 Linux 6.18.66 客體都在 CPU 1 離線時，從 CPU 2 發送並接收 256 個同機測試封包。工具回報 CPU 2 增加 256，其他 CPU 增量為零，且與核心欄位和另一個網路命名空間的讀值一致。在隔離客體內降低接收預算後，再送同樣的流量，兩種架構都回報 CPU 2 達到預算上限的次數增加 256。Local_NVidia 的原生 Linux 也完成 16 個 CPU 的取樣。[Linux 3.18 欄位定義](https://github.com/torvalds/linux/blob/v3.18/net/core/net-procfs.c#L137)
+
 要查 Linux 網路協定的累計數，可問 Agent「查詢 TCP 重傳次數」，或在終端機執行 `nstat -a -s -z -j 'Tcp*'`。`cli.nstat` 可依 TCP、UDP、IP 或 ICMP 篩選，會保留數值為零的欄位。每次查詢獨立讀取核心提供的計數。
 
 要查單一介面的鏈路設定，可問 Agent「查 wlan0 的網卡 MTU」，或執行 `ip -details link show dev wlan0`。結果包含介面編號、狀態旗標、最大傳輸單元（MTU）、佇列規則與硬體位址。執行 `ip -details link show` 可列出全部介面。[ip link 使用手冊](https://man7.org/linux/man-pages/man8/ip-link.8.html)

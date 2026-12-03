@@ -533,6 +533,31 @@ fn discover_network_counters() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 #[test]
+#[ignore = "需要 Linux softnet_stat 與已安裝的 agenticos-monitor"]
+fn discover_network_receive() -> Result<()> {
+    for query in [
+        "查各 CPU 的網路接收壓力和軟中斷",
+        "核心網路丟包和網路接收佇列",
+        "NET_RX receive backlog and softnet drops",
+        "softnet_stat time_squeeze",
+    ] {
+        discover(
+            query,
+            "network_receive",
+            json!({"mode":"snapshot","cursor":"0"}),
+            "\"scope\":\"kernel\"",
+        )?;
+    }
+    discover(
+        "每核網路接收預算的變化",
+        "network_receive",
+        json!({"mode":"sample","cursor":"0"}),
+        "\"compared_cpus\":",
+    )
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 #[ignore = "需在已安裝系統工具的 Linux 執行"]
 fn discover_process_status() -> Result<()> {
     let pid = std::process::id();

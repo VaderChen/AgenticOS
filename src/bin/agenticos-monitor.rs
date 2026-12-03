@@ -36,6 +36,9 @@ mod process_tree;
 #[cfg(target_os = "linux")]
 #[path = "agenticos-monitor/scheduling.rs"]
 mod scheduling;
+#[cfg(target_os = "linux")]
+#[path = "agenticos-monitor/softnet.rs"]
+mod softnet;
 #[path = "agenticos-monitor/system_io.rs"]
 mod system_io;
 use agenticos::monitor::{self, Metric, Protocol, Target, local::Sampler};
@@ -738,6 +741,10 @@ fn main_result() -> Result<()> {
         return system_io::print_net_counters(json);
     }
     #[cfg(target_os = "linux")]
+    if op == "net-rx" {
+        return softnet::print(&args[1..]);
+    }
+    #[cfg(target_os = "linux")]
     if op == "rfkill" {
         let json = args.get(1).is_some_and(|s| s == "--json");
         ensure!(
@@ -922,7 +929,7 @@ fn main_result() -> Result<()> {
         "--help" | "-h" => {
             #[cfg(target_os = "linux")]
             println!(
-                "agenticos-monitor rfkill [--json]\nagenticos-monitor disk-usage PATH [LIMIT] [--json]"
+                "agenticos-monitor rfkill [--json]\nagenticos-monitor disk-usage PATH [LIMIT] [--json]\nagenticos-monitor net-rx [CURSOR] [--sample] [--json]"
             );
             #[cfg(target_os = "linux")]
             println!(

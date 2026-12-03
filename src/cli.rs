@@ -223,6 +223,11 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &[],
     ),
     (
+        "network_receive",
+        "Diagnose Linux kernel receive processing across all online CPUs, including softnet drops, NET_RX processing budget or time limit events and available backlog lengths. Use mode snapshot for totals or sample for one-second changes. This covers the whole running kernel. Start with cursor 0 and follow next_cursor for more CPUs.",
+        &["mode", "cursor"],
+    ),
+    (
         "power_status",
         "Read the Linux power supply list, including battery percentage, charging state and external power when reported.",
         &[],
@@ -433,6 +438,7 @@ pub(super) fn samples_read_only(name: &str) -> bool {
             | "mpstat"
             | "pidstat"
             | "memory_reclaim"
+            | "network_receive"
             | "disk_latency"
             | "top_cpu_processes"
             | "top_io_processes"
@@ -542,7 +548,8 @@ fn platform_program(name: &str) -> Option<&str> {
         | "top_io_processes"
         | "top_cpu_processes"
         | "power_status"
-        | "network_counters" => linux.then_some("agenticos-monitor"),
+        | "network_counters"
+        | "network_receive" => linux.then_some("agenticos-monitor"),
         name => Some(name),
     }
 }
@@ -554,6 +561,7 @@ fn program(name: &str) -> Option<&str> {
         }
         "disk_latency" => Path::new("/proc/diskstats").is_file(),
         "memory_reclaim" => Path::new("/proc/vmstat").is_file(),
+        "network_receive" => Path::new("/proc/net/softnet_stat").is_file(),
         "process_tree" => Path::new("/proc/self/stat").is_file(),
         "process_memory" => {
             Path::new("/proc/self/smaps_rollup").is_file()
@@ -1488,6 +1496,20 @@ pub(super) fn run_with_stop(
         }
         "network_counters" => {
             cmd.arg("net-counters");
+        }
+        "network_receive" => {
+            let cursor = args["cursor"]
+                .parse::<u32>()
+                .context("網路接收統計分頁位置無效")?;
+            cmd.args(["net-rx", &cursor.to_string()]);
+            match args["mode"].as_str() {
+                "snapshot" => {}
+                "sample" => {
+                    cmd.arg("--sample");
+                }
+                _ => anyhow::bail!("請指定 snapshot 或 sample"),
+            }
+            cmd.arg("--json");
         }
         "service_status" if command == "rc-status" => {
             cmd.args(["--all", "--nocolor"]);
