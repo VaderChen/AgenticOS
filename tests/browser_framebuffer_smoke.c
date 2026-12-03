@@ -1,0 +1,302 @@
+/* Linux socketpair 驗證 RFB 接收執行緒與桌面共用畫面的時序。連結時使用 --gc-sections。 */
+#undef NDEBUG
+#include "../linux/browser/client.c"
+#include <assert.h>
+
+enum { W = 128, H = 96 };
+static int peer;
+static uint32_t expected[H][W], source_pixels[H][W];
+const Hardware hal = {0};
+void webview_defer_prewarm(bool defer) { (void)defer; }
+static bool visible = true;
+static unsigned redraws;
+bool window_content_visible(enum WinId id) { assert(id == WIN_BROWSER); return visible; }
+void desktop_invalidate(void) { redraws++; }
+
+static void timed_out(int sig) { _exit(128 + sig); }
+
+static void put(const void *ptr, size_t size) {
+  const char *data = ptr;
+  while (size) {
+    ssize_t n = write(peer, data, size);
+    assert(n > 0);
+    data += n;
+    size -= (size_t)n;
+  }
+}
+
+static void take(size_t bytes) {
+  uint8_t data[64];
+  while (bytes) {
+    ssize_t n = read(peer, data, bytes < sizeof data ? bytes : sizeof data);
+    assert(n > 0);
+    bytes -= (size_t)n;
+  }
+}
+
+static void update(unsigned x, unsigned y, unsigned w, unsigned h,
+                   unsigned encoding) {
+  uint8_t header[] = {0, 0, 0, 1, 0, x, 0, y, 0, w, 0, h, 0, 0, 0, encoding};
+  put(header, sizeof header);
+}
+
+static void check_frame(void) {
+  pthread_mutex_lock(&lock);
+  assert(first_content && pixels && width == W && height == H);
+  assert(memcmp(expected, pixels, sizeof expected) == 0);
+  pthread_mutex_unlock(&lock);
+}
+
+static void acknowledge(void) {
+  eventfd_t n;
+  pthread_mutex_lock(&lock);
+  assert(changed && eventfd_read(update_fd, &n) == 0 && n == 1);
+  changed = false;
+  pthread_mutex_unlock(&lock);
+}
+
+static void check_empty_updates(bool ready) {
+  const uint8_t empty[4] = {0};
+  const uint8_t incremental[] = {3, 1, 0, 0, 0, 0, 0, W, 0, H};
+  struct pollfd event = {.fd = update_fd, .events = POLLIN};
+  for (unsigned i = 0; i < 8; i++) {
+    uint8_t request[sizeof incremental];
+    put(empty, sizeof empty);
+    assert(recv(peer, request, sizeof request, MSG_WAITALL) == sizeof request);
+    assert(memcmp(request, incremental, sizeof request) == 0);
+    assert(poll(&event, 1, 0) == 0);
+    pthread_mutex_lock(&lock);
+    assert(!changed && first_content == ready);
+    assert(memcmp(expected, pixels, sizeof expected) == 0);
+    pthread_mutex_unlock(&lock);
+  }
+}
+
+static void check_slow_batch(void) {
+  struct pollfd event = {.fd = update_fd, .events = POLLIN};
+  uint8_t header[] = {0,0,0,3};
+  uint8_t tile[] = {0,0,0,0,0,1,0,1,0,0,0,0,0x35,0x43,0x87,0};
+  uint64_t started = monotonic_ms();
+  put(header, sizeof header);
+  put(tile, sizeof tile);
+  tile[1] = 1;
+  put(tile, 14); /* 第二個矩形只收到半個畫素。 */
+  assert(poll(&event, 1, 1500) == 1);
+  expected[0][0] = 0x874335;
+  check_frame();
+  acknowledge();
+  put(tile+14, 2);
+  tile[1] = 2;
+  put(tile, 14);
+  if (monotonic_ms() - started < 175)
+    assert(poll(&event, 1, 70) == 0);  /* 不為每個矩形立即重畫。 */
+  assert(poll(&event, 1, 1500) == 1);
+  expected[0][1] = 0x874335;
+  check_frame();
+  acknowledge();
+  put(tile+14, 2);
+  take(10);
+  expected[0][2] = 0x874335;
+  check_frame();
+  acknowledge();
+}
+
+static void check_hidden_updates(void) {
+  const uint32_t color = 0x123456;
+  visible = false;
+  assert(browser_update_fd() == -1);
+  for (unsigned x = 0; x < 8; x++) {
+    update(x, 0, 1, 1, 0);
+    put(&color, sizeof color);
+    take(10);
+    expected[0][x] = color;
+    browser_poll();
+    assert(!redraws);
+  }
+  check_frame();
+  visible = true;
+  struct pollfd event = {.fd = browser_update_fd(), .events = POLLIN};
+  assert(event.fd == update_fd && poll(&event, 1, 0) == 1);
+  browser_poll();
+  assert(redraws == 1 && poll(&event, 1, 0) == 0);
+  browser_poll();
+  assert(redraws == 1);
+  check_frame();
+}
+
+static void copy_update(unsigned x, unsigned y, unsigned w, unsigned h,
+                        unsigned sx, unsigned sy) {
+  uint32_t before[H][W];
+  memcpy(before, expected, sizeof before);
+  update(x, y, w, h, 1);
+  uint8_t source[] = {0, sx, 0, sy};
+  put(source, sizeof source);
+  for (unsigned row = 0; row < h; row++)
+    memcpy(&expected[y + row][x], &before[sy + row][sx], w * sizeof(uint32_t));
+  take(10);
+  check_frame();
+}
+
+int main(void) {
+  signal(SIGALRM, timed_out);
+  alarm(10);
+  int pair[2];
+  assert(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+  linkfd = pair[0];
+  peer = pair[1];
+  update_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  assert(update_fd >= 0);
+  /* 半張畫面的資料大於傳送緩衝區，返回時接收端已讀取部分畫素。 */
+  int queue_bytes = 2048;
+  assert(setsockopt(peer, SOL_SOCKET, SO_SNDBUF, &queue_bytes, sizeof queue_bytes) == 0);
+  assert(pthread_create(&reader, NULL, receive, NULL) == 0);
+  joined = false;
+
+  put("RFB 003.008\n", 12);
+  const uint8_t security[] = {1, 1, 0, 0, 0, 0};
+  put(security, sizeof security);
+  const uint8_t init[24] = {0, W, 0, H};
+  put(init, sizeof init);
+  take(12 + 1 + 1 + 20);
+  uint8_t enc[20];
+  const uint8_t expected_enc[] = {2, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0, 2, 0, 0, 0, 0};
+  assert(recv(peer, enc, sizeof enc, MSG_WAITALL) == sizeof enc);
+  assert(memcmp(enc, expected_enc, sizeof enc) == 0);
+  take(10);
+
+  for (unsigned y = 0; y < H; ++y)
+    for (unsigned x = 0; x < W; ++x)
+      source_pixels[y][x] = (y + 1) * 256 + x;
+  struct pollfd event = {.fd = update_fd, .events = POLLIN};
+  assert(poll(&event, 1, 1500) == 1);
+  acknowledge(); /* 連線已告知尺寸，但第一張內容尚未公布。 */
+  check_empty_updates(false);
+  /* 首幀前的窄幅矩形跨兩列。桌面仍顯示既有的載入動畫，接收端照常續取。 */
+  update(17, 3, 4, 2, 0);
+  const uint32_t small[2][4] = {{1, 2, 3, 4}, {5, 6, 7, 8}};
+  put(small, sizeof small);
+  take(10);
+  assert(poll(&event, 1, 0) == 0);
+  memcpy(&expected[3][17], small[0], sizeof small[0]);
+  memcpy(&expected[4][17], small[1], sizeof small[1]);
+  pthread_mutex_lock(&lock);
+  assert(!first_content && !changed && memcmp(pixels, expected, sizeof expected) == 0);
+  pthread_mutex_unlock(&lock);
+  const uint8_t startup[] = {0,0,0,2, 0,0,0,8,0,W,0,64,0,0,0,0};
+  put(startup, sizeof startup);
+  put(source_pixels, 64 * sizeof source_pixels[0]);
+  memcpy(expected[8], source_pixels, 64 * sizeof source_pixels[0]);
+  assert(poll(&event, 1, 90) == 0);
+  pthread_mutex_lock(&lock);
+  assert(!first_content);
+  pthread_mutex_unlock(&lock);
+  const uint8_t last[] = {0,0,0,0,0,1,0,1,0,0,0,0,0,0,0,0};
+  put(last, sizeof last);
+  take(10);
+  check_frame();
+  acknowledge();
+  check_slow_batch();
+  check_empty_updates(true);
+  check_hidden_updates();
+  assert(!browser_tap(20, 30, W * 2, H * 2 + 38));
+  uint8_t click[12];
+  const uint8_t expected_click[] = {5, 1, 0, 10, 0, 15, 5, 0, 0, 10, 0, 15};
+  assert(recv(peer, click, sizeof click, MSG_WAITALL) == sizeof click);
+  assert(memcmp(click, expected_click, sizeof click) == 0);
+
+  /* 零個子矩形的 RRE 更新只改動指定的區域。 */
+  update(3, 7, 5, 2, 2);
+  const uint8_t rre[] = {0, 0, 0, 0, 0xfe, 0xdc, 0xba, 0};
+  put(rre, 3);
+  assert(poll(&event, 1, 30) == 0);
+  put(rre + 3, 3);
+  assert(poll(&event, 1, 30) == 0);
+  check_frame();
+  put(rre + 6, 2);
+  for (unsigned y = 7; y < 9; ++y)
+    for (unsigned x = 3; x < 8; ++x)
+      expected[y][x] = 0xbadcfe;
+  take(10);
+  check_frame();
+  acknowledge();
+  /* 有子矩形時須等完整資料，預讀的背景色不應提前覆寫桌面。 */
+  update(1, 2, 3, 2, 2);
+  const uint8_t indexed[] = {0,0,0,1, 0x78,0x56,0x34,0, 0x44,0x55,0x66,0,
+                             0,1,0,0,0,1,0,2};
+  put(indexed, 5);
+  assert(poll(&event, 1, 30) == 0);
+  put(indexed + 5, 13);
+  assert(poll(&event, 1, 30) == 0);
+  check_frame();
+  put(indexed + 18, 2);
+  take(10);
+  for (unsigned y = 2; y < 4; y++)
+    for (unsigned x = 1; x < 4; x++)
+      expected[y][x] = x == 2 ? 0x665544 : 0x345678;
+  check_frame();
+  /* 傳一半時桌面仍能持鎖讀取上一張完整內容。 */
+  update(0, 0, W, H, 0);
+  put(source_pixels, sizeof source_pixels / 2);
+  check_frame();
+  put(source_pixels[H / 2], sizeof source_pixels / 2);
+  memcpy(expected, source_pixels, sizeof expected);
+  take(10);
+  check_frame();
+  copy_update(8, 7, 98, 75, 11, 3);
+  copy_update(11, 3, 98, 75, 8, 7);
+  copy_update(12, 9, 96, 50, 5, 9);
+  copy_update(0, 0, W, H - 5, 0, 5);
+  copy_update(0, 5, W, H - 5, 0, 0);
+
+  /* 非滿寬、非整格的 Hextile 與後續的整列更新也要保留矩形外畫素。 */
+  update(9, 6, 18, 17, 5);
+  const uint8_t tiles[] = {2, 0xaa, 0xbb, 0xcc, 0, 0, 0, 0};
+  put(tiles, sizeof tiles);
+  for (unsigned y = 6; y < 23; ++y)
+    for (unsigned x = 9; x < 27; ++x)
+      expected[y][x] = 0xccbbaa;
+  take(10);
+  check_frame();
+  update(0, 88, W, 8, 0);
+  put(source_pixels, 8 * sizeof source_pixels[0]);
+  memcpy(expected[88], source_pixels, 8 * sizeof source_pixels[0]);
+  take(10);
+  check_frame();
+
+  /* 超過預讀緩衝區後中斷，已直接收進暫存區的半張新畫面也不能提前公布。 */
+  update(0, 0, W, H, 0);
+  _Static_assert(sizeof source_pixels / 2 > sizeof incoming, "測試必須跨越預讀邊界");
+  memset(source_pixels, 0x27, sizeof source_pixels / 2);
+  put(source_pixels, sizeof source_pixels / 2);
+  check_frame();
+  assert(shutdown(peer, SHUT_WR) == 0);
+  assert(pthread_join(reader, NULL) == 0);
+  joined = true;
+  assert(failed);
+  check_frame();
+  disconnect_display();
+  close(peer);
+
+  /* 隱藏的視窗仍要收尾已退出的 Chrome 子程序。 */
+  visible = false;
+  child = fork();
+  assert(child >= 0);
+  if (!child) _exit(0);
+  siginfo_t info;
+  assert(!waitid(P_PID, (id_t)child, &info, WEXITED | WNOWAIT));
+  closing = true;
+  browser_poll();
+  assert(!closing && child == 0);
+
+  assert(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+  linkfd = pair[0]; peer = pair[1]; input_start = input_end = 0;
+  unsigned char outside[] = {0, W - 1, 0, H - 1};
+  put(outside, sizeof outside);
+  assert(!copy_rectangle(&expected[0][0], W, H, 0, 0, 2, 2));
+  put(outside, 2);
+  assert(shutdown(peer, SHUT_WR) == 0);
+  assert(!copy_rectangle(&expected[0][0], W, H, 0, 0, 2, 2));
+  close(linkfd); close(peer);
+  puts("Chrome 空批次續取、首幀、隱藏更新與恢復、子程序收尾、逐矩形通知及像素回歸通過。");
+  return 0;
+}

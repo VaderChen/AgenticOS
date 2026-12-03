@@ -135,24 +135,26 @@ fn desktop_tools() -> Vec<Tool> {
         ),
     ]
 }
-fn desktop_action(
-    name: &str,
-    args: &BTreeMap<String, String>,
-    d: &mut Desktop,
-    device: &Value,
-) -> Result<Value> {
+fn change_desktop(name: &str, args: &BTreeMap<String, String>, d: &mut Desktop) -> Result<Value> {
     let result = match name {
-        "create_plan" => {let p=crate::plans::Plan::new(&args["goal"], &d.current, &d.language,false)?;let result=json!({"plan":p.id,"state":"drafting"});d.plans.push(p);result}
-        "system_info" => device.clone(),
-        "local_time" => json!(Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false)),
+        "create_plan" => {
+            let p = crate::plans::Plan::new(&args["goal"], &d.current, &d.language, false)?;
+            let result = json!({"plan":p.id,"state":"drafting"});
+            d.plans.push(p);
+            result
+        }
         "set_language" => {
             d.language = args["language"].clone();
             json!({"language": d.language})
         }
-        "list_apps" => Value::Array(d.apps.iter().map(|(id, app)| {
-            json!({"id": id, "name": apps::localized(&app.manifest.name, &d.language), "revision": app.manifest.revision, "installed": app.installed})
-        }).collect()),
-        "build_native_app" => crate::native_apps::build(d,&args["id"],&args["language"],&args["name_en"],&args["name_zh"],&args["source"])? ,
+        "build_native_app" => crate::native_apps::build(
+            d,
+            &args["id"],
+            &args["language"],
+            &args["name_en"],
+            &args["name_zh"],
+            &args["source"],
+        )?,
         "design_app" => {
             let manifest = apps::parse(&args["manifest"])?;
             json!({"package": d.design(manifest)?})
@@ -180,6 +182,7 @@ pub struct Agent<'a> {
     wire: &'a mut Wire,
     device: &'a Value,
     tools: BTreeMap<String, Tool>,
+    available: cli::Availability,
     revealed: BTreeSet<String>,
     run: String,
     thread: String,
@@ -225,6 +228,7 @@ impl<'a> Agent<'a> {
             wire,
             device,
             tools,
+            available: cli::Availability::default(),
             revealed: BTreeSet::new(),
             run: Uuid::new_v4().to_string(),
             thread,
@@ -235,6 +239,13 @@ impl<'a> Agent<'a> {
     pub fn temporary(mut self, until: std::time::Instant) -> Self {
         self.temporary = Some(until);
         self
+    }
+    fn reveal(&mut self, query: &str, limit: usize) -> Vec<&Tool> {
+        let found = retrieval::search(&self.tools, query, limit, |tool| {
+            self.available.includes(tool)
+        });
+        self.revealed.extend(found.iter().map(|t| t.name.clone()));
+        found
     }
     fn schemas(&self) -> Vec<Value> {
         let mut groups = BTreeMap::<_, Vec<_>>::new();
@@ -280,47 +291,60 @@ impl<'a> Agent<'a> {
             }
             old.result.clone()
         } else {
-            let tool = self
-                .tools
-                .get(&call.name)
-                .filter(|t| t.namespace == call.namespace && t.accepts(&args));
-            self.store.update(|d| {
-                let answer = match tool {
-                    None => Err(anyhow::anyhow!("unsupported_tool_or_arguments")),
-                    Some(t) if t.namespace == "system" => {
-                        let arg = |k: &str| args.get(k).map(String::as_str).unwrap_or("");
+            let tool = self.tools.get(&call.name).filter(|t| {
+                t.namespace == call.namespace && t.accepts(&args) && self.available.includes(t)
+            });
+            // 只有會修改桌面的操作才需要在 Store 的交易副本上執行。
+            let read_result = match tool.map(|t| (t.namespace, t.name.as_str())) {
+                None => Some(Err(anyhow::anyhow!("unsupported_tool_or_arguments"))),
+                Some(("system", _)) => {
+                    let arg = |k: &str| args.get(k).map(String::as_str).unwrap_or("");
+                    Some(
                         self.wire
                             .kernel_call(&call.name, arg("path"), arg("content"))
-                            .map(|out| json!({"command":call.name,"stdout":out}))
-                    }
-                    Some(t) if t.name == "get_weather" => crate::weather::lookup(
-                        &args["location"],
-                        &args["country_code"],
-                        &d.language,
-                        self.temporary,
-                    ),
-                    Some(t) if t.name == "find_tools" => {
-                        let found = retrieval::search(&self.tools, &args["query"], 6);
-                        self.revealed.extend(found.iter().map(|t| t.name.clone()));
-                        if found.is_empty() {
-                            Ok(json!({"matches": [], "available_names": self.tools.keys().collect::<Vec<_>>() }))
-                        } else {
-                            Ok(json!({"matches": found.iter().map(|t| json!({"namespace":t.namespace, "tool":t.schema()})).collect::<Vec<_>>() }))
-                        }
-                    }
-                    Some(t) if t.namespace == "cli" => cli::run(&t.name, &args, self.temporary),
-                    Some(t) if t.namespace == "desktop" && t.name == "list_hardware" =>
-                        hardware.query(&args["filter"], &args["page"], crate::hardware::collect),
-                    Some(_) => desktop_action(&call.name, &args, d, self.device),
-                };
+                            .map(|out| json!({"command":call.name,"stdout":out})),
+                    )
+                }
+                Some(("cli", name)) => Some(cli::run(name, &args, self.temporary)),
+                Some(("desktop", "system_info")) => Some(Ok(self.device.clone())),
+                Some(("desktop", "local_time")) => Some(Ok(json!(
+                    Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
+                ))),
+                Some(("desktop", "list_apps")) => {
+                    let d = &self.store.desktop;
+                    Some(Ok(Value::Array(d.apps.iter().map(|(id, app)| {
+                        json!({"id": id, "name": apps::localized(&app.manifest.name, &d.language), "revision": app.manifest.revision, "installed": app.installed})
+                    }).collect())))
+                }
+                Some(("desktop", "get_weather")) => Some(crate::weather::lookup(
+                    &args["location"],
+                    &args["country_code"],
+                    &self.store.desktop.language,
+                    self.temporary,
+                )),
+                Some(("desktop", "list_hardware")) => {
+                    Some(hardware.query(&args["filter"], &args["page"], crate::hardware::collect))
+                }
+                Some(("desktop", "find_tools")) => {
+                    let found = self.reveal(&args["query"], 6);
+                    Some(Ok(if found.is_empty() {
+                        let names: Vec<_> = self
+                            .tools
+                            .values()
+                            .filter(|t| self.available.includes(t))
+                            .map(|t| t.name.as_str())
+                            .collect();
+                        json!({"matches": [], "available_names": names })
+                    } else {
+                        json!({"matches": found.iter().map(|t| json!({"namespace":t.namespace, "tool":t.schema()})).collect::<Vec<_>>() })
+                    }))
+                }
+                Some(_) => None,
+            };
+            let record = |answer: Result<Value>, log: &mut Vec<Observation>| {
                 let result = answer
                     .unwrap_or_else(|e| json!({"error":e.to_string()}))
                     .to_string();
-                let log = if self.temporary.is_some() {
-                    &mut self.private_calls
-                } else {
-                    &mut d.observations
-                };
                 log.push(Observation {
                     thread: self.thread.clone(),
                     run: self.run.clone(),
@@ -329,8 +353,23 @@ impl<'a> Agent<'a> {
                     arguments: signature,
                     result: result.clone(),
                 });
-                Ok(result)
-            })?
+                result
+            };
+            if self.temporary.is_some() {
+                let answer = match read_result {
+                    Some(answer) => answer,
+                    None => self
+                        .store
+                        .update(|d| Ok(change_desktop(&call.name, &args, d)))?,
+                };
+                record(answer, &mut self.private_calls)
+            } else {
+                self.store.update(|d| {
+                    let answer =
+                        read_result.unwrap_or_else(|| change_desktop(&call.name, &args, d));
+                    Ok(record(answer, &mut d.observations))
+                })?
+            }
         };
         if call.namespace == "desktop" && call.name == "set_language" {
             self.wire.send(b'G', &self.store.desktop.language)?;
@@ -347,11 +386,7 @@ impl<'a> Agent<'a> {
             .take(3)
             .enumerate()
         {
-            self.revealed.extend(
-                retrieval::search(&self.tools, query, if i == 0 { 8 } else { 2 })
-                    .into_iter()
-                    .map(|t| t.name.clone()),
-            );
+            self.reveal(query, if i == 0 { 8 } else { 2 });
         }
         let mut hardware = crate::hardware::Pages::default();
         for _ in 0..6 {
@@ -397,5 +432,69 @@ impl<'a> Agent<'a> {
             }
         }
         Err(fault("turn_limit"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        fs,
+        os::unix::{fs::MetadataExt, net::UnixStream},
+        time::{Duration, Instant},
+    };
+
+    #[test]
+    fn tool_calls_only_write_the_desktop_when_needed() -> Result<()> {
+        for temporary in [false, true] {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("desktop.json");
+            let mut store = Store::open(dir.path())?;
+            // 保持原檔開啟，讓核心無法將其 inode 編號配給後續交易。
+            let original = fs::File::open(&path)?;
+            let original_inode = original.metadata()?.ino();
+            let (socket, _peer) = UnixStream::pair()?;
+            let mut wire = Wire::new(socket)?;
+            let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[]);
+            if temporary {
+                agent = agent.temporary(Instant::now() + Duration::from_secs(30));
+            }
+            let mut hardware = crate::hardware::Pages::default();
+            let call = |id: &str, ns: &str, name: &str, args: Value| Call {
+                call_id: id.into(),
+                namespace: ns.into(),
+                name: name.into(),
+                arguments: args.to_string(),
+            };
+            let find = call("1", "desktop", "find_tools", json!({"query":"校驗碼"}));
+            let found = agent.execute(&find, &mut hardware)?;
+            assert!(found["output"].as_str().unwrap().contains("sha256sum"));
+            let sum = call("2", "cli", "sha256sum", json!({"text":"abc"}));
+            let result = agent.execute(&sum, &mut hardware)?;
+            assert!(result["output"].as_str().unwrap().contains("ba7816bf"));
+            assert_eq!(agent.execute(&sum, &mut hardware)?, result);
+            assert!(
+                agent
+                    .execute(
+                        &call("2", "desktop", "local_time", json!({})),
+                        &mut hardware
+                    )
+                    .is_err()
+            );
+            assert_eq!(fs::metadata(&path)?.ino() == original_inode, temporary);
+
+            let language = call("3", "desktop", "set_language", json!({"language":"zh-TW"}));
+            agent.execute(&language, &mut hardware)?;
+            assert_ne!(fs::metadata(&path)?.ino(), original_inode);
+            drop(agent);
+            drop(store);
+            let loaded = Store::open(dir.path())?;
+            assert_eq!(loaded.desktop.language, "zh-TW");
+            assert_eq!(
+                loaded.desktop.observations.len(),
+                if temporary { 0 } else { 3 }
+            );
+        }
+        Ok(())
     }
 }

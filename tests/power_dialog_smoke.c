@@ -1,0 +1,93 @@
+/* 使用獨立目錄與程序替身，測試不會關閉執行測試的主機。 */
+#undef NDEBUG
+#define SCREEN_ACCOUNT_DIR "."
+#define posix_spawn smoke_spawn
+#include "../linux/power.c"
+#undef posix_spawn
+#include <assert.h>
+
+static uint64_t clock_ms;
+static char command[32];
+static int command_exit;
+static bool closed, blank_ok;
+static uint64_t test_millis(void) { return clock_ms; }
+const Hardware hal = {.millis=test_millis};
+void desktop_invalidate(void) {}
+void window_close(enum WinId id) { assert(id == WIN_POWER_ACTIONS); closed = true; }
+void window_open(enum WinId id) { assert(id == WIN_POWER_ACTIONS); closed = false; }
+bool linux_set_screen(bool awake) { assert(!awake); return blank_ok; }
+int smoke_spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *io,
+                const posix_spawnattr_t *attr, char *const args[], char *const env[]) {
+    assert(io && !attr && !strcmp(path,args[0]) && !args[1] && env);
+    snprintf(command,sizeof command,"%s",path);
+    *pid = fork();
+    assert(*pid >= 0);
+    if (!*pid) _exit(command_exit);
+    return 0;
+}
+static void wait_command(void) {
+    for (int i=0; i<500 && power_child; ++i) { usleep(2000); power_poll(); }
+    assert(!power_child);
+}
+void keyboard_reset(void) {}
+static void enter(const char *word) {
+    while (*word) password_char(*word++);
+    screen_guard_key(KEY_ENTER,true);
+}
+int main(int argc,char **argv) {
+    assert(argc==2);
+    char pass[128]; assert(fgets(pass,sizeof pass,stdin)); pass[strcspn(pass,"\r\n")]=0;
+    char dir[]="/tmp/agenticos-power.XXXXXX";
+    assert(mkdtemp(dir) && !chdir(dir));
+    screen_guard_restore();
+    assert(!screen_guard_active());
+    power_panel_open();
+    power_panel_key(KEY_ENTER,true);
+    power_panel_tap(20,ROW_Y+ROW_H-1,340);
+    assert(!*command);
+    power_panel_key(KEY_DOWN,true);
+    power_panel_key(KEY_ENTER,true);
+    wait_command();
+    assert(!strcmp(command,"/sbin/poweroff") && closed && !failed);
+    command_exit=1;
+    power_panel_open();
+    power_panel_tap(20,ROW_Y+ROW_H,340);
+    wait_command();
+    assert(!strcmp(command,"/sbin/reboot") && failed);
+    power_panel_tap(20,ROW_Y+3*ROW_H,340);
+    assert(failed);
+    blank_ok=true;
+    power_panel_tap(20,ROW_Y+3*ROW_H,340);
+    assert(!failed && closed);
+
+
+    FILE *f=fopen(OWNER_FILE,"w"); assert(f); fprintf(f,"%s\n",argv[1]); assert(!fclose(f));
+    power_panel_tap(20,ROW_Y+2*ROW_H,340);
+    assert(screen_guard_active() && !strcmp(owner,argv[1]));
+    struct stat st;
+    assert(!stat(LOCK_MARK,&st) && (st.st_mode&0777)==0600);
+    locked=false;
+    screen_guard_restore();
+    screen_guard_key(KEY_ESCAPE,true);
+    assert(screen_guard_active());
+    enter("incorrect");
+    assert(screen_guard_active() && !*secret && hint==T_lock_retry);
+    enter(pass);
+    assert(screen_guard_active());
+    clock_ms=retry_at;
+    enter(pass);
+    assert(!screen_guard_active() && access(LOCK_MARK,F_OK));
+    /* 舊版已鎖定時，舊 PIN 失效，必須輸入目前帳號密碼。 */
+    f=fopen(LEGACY_PIN,"w"); assert(f); fputs("$6$legacy",f); assert(!fclose(f));
+    assert(!link(LEGACY_PIN,LOCK_MARK));
+    screen_guard_restore();
+    enter("123456"); assert(screen_guard_active());
+    clock_ms=retry_at; enter(pass);
+    assert(!screen_guard_active() && access(LEGACY_PIN,F_OK));
+    assert(!unlink(OWNER_FILE));
+    /* 既有裝置只有一個可登入使用者。 */
+    start_lock(); assert(screen_guard_active() && !strcmp(owner,argv[1]));
+    enter(pass); assert(!screen_guard_active());
+    assert(!chdir("/") && !rmdir(dir));
+    puts("電源、系統密碼解鎖、錯誤重試、舊 PIN 遷移及舊帳號辨認通過");
+}

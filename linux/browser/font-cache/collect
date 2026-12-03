@@ -1,0 +1,31 @@
+#!/bin/sh
+# 僅在隔離的建置客體內，用即將出貨的 Chrome 與實際唯讀字型建立索引。
+set -eu
+trap 'poweroff -f' EXIT
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /tmp
+mount -t tmpfs -o mode=755,nosuid,nodev tmpfs /run
+mkdir -p /dev/shm /tmp/home /tmp/export
+mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /dev/shm
+chown 65534:65534 /tmp/home
+chmod 700 /tmp/home
+ip link set lo up
+export HOME=/tmp/home
+setpriv --reuid=65534 --regid=65534 --clear-groups dbus-run-session -- google-chrome-stable \
+    --headless --disable-gpu --no-first-run --no-default-browser-check --user-data-dir="$HOME/profile" \
+    --window-size=640,320 --screenshot="$HOME/result.png" 'data:text/plain,AgenticOS%20ABC%20%E4%B8%AD%E6%96%87%20%CE%A9'
+[ "$(od -An -N8 -tx1 "$HOME/result.png" | tr -d ' \n')" = 89504e470d0a1a0a ]
+for file in "$HOME"/.cache/fontconfig/*-le64.cache-*; do
+    [ -f "$file" ] && [ ! -L "$file" ] || continue
+    name=${file##*/}
+    printf '%s\n' "$name" | grep -Eq '^[0-9a-f]{32}-le64\.cache-[0-9]+$' || exit 1
+    install -m 644 "$file" "/tmp/export/$name"
+done
+touch /tmp/export/complete
+for port in /sys/class/virtio-ports/*; do
+    [ "$(cat "$port/name")" = agenticos.font-cache ] || continue
+    cd /tmp/export
+    tar -cf "/dev/${port##*/}" *
+    exit 0
+done
+exit 1

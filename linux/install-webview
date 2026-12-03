@@ -44,7 +44,18 @@ if [ ! -d "$release" ]; then
         /opt/agenticos/sparse-image "$stage/web.ext4"
     fi
     [ "$(cat "$stage/architecture")" = "$(uname -m)" ]
-    (cd "$stage" && sha256sum -c SHA256SUMS >/dev/null)
+    # 新舊包均需列出實際啟動的檔案；只有一部分校驗碼的清單也能通過 sha256sum -c。
+    (cd "$stage"
+     required='architecture kernel web.ext4 start initramfs'
+     for file in BASE_SHA256SUMS p10-tcg/kernel p10-tcg/initramfs p10-tcg/chrome-initramfs; do
+         if [ -f "$file" ]; then required="$required $file"; fi
+     done
+     awk -v required="$required" '
+         BEGIN { split(required, files); for (i in files) needed[files[i]]=1 }
+         NF == 2 { name=$2; sub(/^\.\//,"",name); if (name in needed) seen[name]++ }
+         END { for (name in needed) if (seen[name]!=1) exit 1 }
+     ' SHA256SUMS || { echo 'WebView 校驗清單未完整列出啟動檔案。' >&2; exit 1; }
+     sha256sum -c SHA256SUMS >/dev/null)
     chmod 755 "$stage"
     mv -T "$stage" "$release" || [ -d "$release" ]
     if [ -x /opt/agenticos/compact-system-images ] && [ -x /opt/agenticos/sparse-image ]; then

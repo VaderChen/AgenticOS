@@ -12,7 +12,7 @@ else
 fi
 cpu=$(sh "$vm/start" --tcg-cpu "$arch")
 if [ "$mode" = verify ]; then
-    exec webview-smoke "$vm/cache/launch" "$arch" "$cpu" "$payload" "$payload/initramfs" verify
+    exec sh "$vm/cache/run" webview-smoke "$arch" "$cpu" "$payload" "$payload/initramfs"
 elif [ "$mode" = inject ]; then
     exec "$vm/cache/inject" "$payload/web.ext4" "$cpu" "$output"
 fi
@@ -34,8 +34,8 @@ awk '/^for fs in / {
 chmod 755 "$work/early/init"
 (cd "$work/early"; printf 'init\ncollector\n' | cpio -o -H newc | gzip -1) > "$work/collector.cpio.gz"
 cat "$payload/initramfs" "$work/collector.cpio.gz" > "$work/training-initramfs"
-webview-smoke --train-cache "$output" "$vm/cache/launch" "$arch" "$cpu" "$payload" "$work/training-initramfs" train
+sh "$vm/cache/run" webview-smoke "$arch" "$cpu" "$payload" "$work/training-initramfs" "$output"
 if [ "$mode" = capture ]; then exit 0; fi
 "$vm/cache/inject" "$payload/web.ext4" "$cpu" "$output"
 # 使用不同的 HTML／JavaScript 測試頁重新開機，驗證畫面、點擊輸入和最終像素。
-webview-smoke "$vm/cache/launch" "$arch" "$cpu" "$payload" "$payload/initramfs" verify
+sh "$vm/cache/run" webview-smoke "$arch" "$cpu" "$payload" "$payload/initramfs"

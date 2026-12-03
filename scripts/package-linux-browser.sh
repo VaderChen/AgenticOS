@@ -11,6 +11,9 @@ mkdir "$stage/fs-context" "$stage/out"
 cp scripts/image-font-cache "$stage/fs-context/"
 docker build --platform "linux/$platform" --build-arg "ENGINE=$image" --output "type=local,dest=$stage/out" -f linux/browser/Image.Containerfile "$stage/fs-context"
 docker build --platform "linux/$platform" --build-arg 'EXTRA_MODULES=virtio_net af_packet' --output "type=local,dest=$stage/out" -f linux/webview/vm/Kernel.Containerfile linux/webview/vm
+if ! sh linux/browser/font-cache/package "$machine" "$stage/out"; then
+    echo '保留原始 Chrome 系統碟，首次開啟會由瀏覽器建立字型索引。' >&2
+fi
 echo "$machine" > "$stage/out/architecture"
 (cd "$stage/out" && shasum -a 256 architecture kernel initramfs chrome.ext4 > SHA256SUMS)
 COPYFILE_DISABLE=1 tar -cf - -C "$stage/out" . | gzip -1 > "dist/AgenticOS-Chrome-$1.tar.gz.new"

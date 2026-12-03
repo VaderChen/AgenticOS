@@ -18,6 +18,11 @@ int main(void) {
   for (int y = 0; y < HEIGHT; ++y)
     for (int x = 12; x < WIDTH; ++x) screen[y * WIDTH + x] = bg;
   activity_finish(screen, WIDTH);
+  struct DamageRegions regions = activity_regions();
+  assert(regions.count == 1);
+  struct Region visible = regions.areas[0];
+  assert(visible.w && visible.h && visible.x >= 2 && visible.x + visible.w <= 12);
+  assert(visible.y >= 3 && visible.y + visible.h <= 23);
   assert(activity_wait(0, 80) == 34 && !activity_animate(screen, WIDTH, 33));
   int changes = 0;
   for (unsigned t = 34; t <= 1000; ++t) {
@@ -38,12 +43,17 @@ int main(void) {
   fill(bg);
   activity_finish(screen, WIDTH);
   assert(activity_wait(5000, 80) == 80 && !activity_animate(screen, WIDTH, 5000));
+  assert(!activity_regions().count);
   activity_begin(6000);
   activity_place(screen, WIDTH, 2, 2, 0, 0, WIDTH, HEIGHT, accent);
   activity_place(screen, WIDTH, 25, 2, 24, 0, WIDTH, HEIGHT, accent);
   activity_finish(screen, WIDTH);
   memcpy(frame, screen, sizeof screen);
   assert(activity_animate(screen, WIDTH, 6100));
+  regions = activity_regions();
+  assert(regions.count == 1);
+  visible = regions.areas[0];
+  assert(visible.x < 12 && visible.x + visible.w > 25);
   assert(memcmp(frame + 4 * WIDTH, screen + 4 * WIDTH, 22 * sizeof *screen));
   assert(memcmp(frame + 4 * WIDTH + 24, screen + 4 * WIDTH + 24, 23 * sizeof *screen));
   activity_begin(7000);

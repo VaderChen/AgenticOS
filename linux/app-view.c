@@ -24,6 +24,11 @@ static void web_extent(unsigned w, unsigned h, unsigned *fw, unsigned *fh) {
   *fh = (unsigned)fmax(1., h * scale);
 }
 const char *app_view_title(void) { return title; }
+void app_view_poll(void) {
+  /* 背景客體也必須持續收包及回 ACK。還原或移開上層視窗會重畫最新的 front。 */
+  if (webview_poll_frame() && is_web && window_content_visible(WIN_CONTENT))
+    desktop_invalidate();
+}
 void app_view_close(void) {
   if (is_web)
     webview_close();
@@ -72,22 +77,32 @@ void app_view_message(char kind, const char *text) {
     }
   desktop_invalidate();
 }
-void app_view_draw(int w, int h) {
-  if (w <= 0 || h <= 0)
-    return;
-  if (is_web) {
+bool app_view_prepare_web(int w, int h) {
+  if (!is_web)
+    return false;
+  if (w > 0 && h > 0) {
     unsigned fw, fh;
     web_extent(w, h, &fw, &fh);
     webview_resize(fw, fh);
+  }
+  return true;
+}
+void app_view_draw(int w, int h) {
+  if (w <= 0 || h <= 0)
+    return;
+  if (app_view_prepare_web(w, h)) {
+    if (webview_failed()) {
+      label(16, 20, tr(T_web_unavailable), DIM, 1, w - 10);
+      return;
+    }
+    unsigned fw, fh;
     const uint32_t *p = webview_pixels(&fw, &fh);
     if (p) {
       if ((unsigned)w == fw && (unsigned)h == fh)
         linux_image_blit(0, 0, w, h, p, fw, false);
       else
         linux_blit_rgb(0, 0, w, h, p, fw, fh);
-    } else if (webview_failed())
-      label(16, 20, tr(T_web_unavailable), DIM, 1, w - 10);
-    else
+    } else
       window_draw_loading(WIN_CONTENT, tr(webview_ready() ? T_wait_first_frame : T_web_loading),
                           web_opened, w);
     return;
@@ -123,8 +138,12 @@ void app_view_tap(int x, int y, int w, int h) {
     return;
   if (is_web) {
     unsigned fw, fh;
-    if (webview_pixels(&fw, &fh))
-      webview_tap((unsigned)x * fw / w, (unsigned)y * fh / h);
+    if (webview_failed() || !webview_pixels(&fw, &fh))
+      return;
+    /* 即使仍顯示上一幀，也先讓客體套用目前視窗的尺寸，再送對應座標。 */
+    web_extent(w, h, &fw, &fh);
+    webview_resize(fw, fh);
+    webview_tap((unsigned)x * fw / w, (unsigned)y * fh / h);
   } else {
     turn = (turn + (x < w / 2 ? 23 : 1)) % 24;
     width = 0;
@@ -134,8 +153,8 @@ void app_view_tap(int x, int y, int w, int h) {
 bool app_view_key(unsigned code, bool down) {
   if (window_focus() != WIN_CONTENT)
     return false;
-  if (!is_web) {
-    if (down && (code == KEY_LEFT || code == KEY_RIGHT)) {
+  if (!is_web || webview_failed()) {
+    if (!is_web && down && (code == KEY_LEFT || code == KEY_RIGHT)) {
       turn = (turn + (code == KEY_LEFT ? 23 : 1)) % 24;
       width = 0;
       desktop_invalidate();

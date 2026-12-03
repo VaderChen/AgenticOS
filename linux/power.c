@@ -1,0 +1,236 @@
+#define _GNU_SOURCE
+#include "power.h"
+#include "controls.h"
+#include "surface.h"
+#include "strings.h"
+#include "input-text.h"
+#include "keyboard.h"
+#include <crypt.h>
+#include <pwd.h>
+#include <shadow.h>
+#include <time.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <spawn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/random.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+enum Action { SHUT_DOWN, RESTART, LOCK, DISPLAY_OFF, ACTION_COUNT };
+static const struct { enum Icon icon; unsigned label; } actions[ACTION_COUNT] = {
+    {IC_POWER, T_power_shutdown}, {IC_RELOAD, T_power_restart},
+    {IC_LOCK, T_power_lock}, {IC_DISPLAY, T_screen_off}
+};
+enum { ROW_Y = 8, ROW_H = 48 };
+static int selection = -1;
+static bool failed, locked, left_shift, right_shift, caps;
+static pid_t power_child;
+static char owner[33], secret[256];
+static unsigned hint, failures;
+static uint64_t retry_at;
+
+#ifndef SCREEN_ACCOUNT_DIR
+#define SCREEN_ACCOUNT_DIR "/etc/agenticos"
+#endif
+#define OWNER_FILE SCREEN_ACCOUNT_DIR "/local-admin"
+#define LOCK_MARK SCREEN_ACCOUNT_DIR "/screen-locked"
+#define LEGACY_PIN SCREEN_ACCOUNT_DIR "/screen-pin"
+
+static bool human(const struct passwd *pw) {
+    return pw && pw->pw_uid>=1000 && pw->pw_uid<65534 && *pw->pw_name &&
+        strlen(pw->pw_name)<sizeof owner && strcmp(pw->pw_name,"agenticos") &&
+        strncmp(pw->pw_name,"agenticos-",10) && pw->pw_shell && *pw->pw_shell &&
+        !strstr(pw->pw_shell,"nologin") && strcmp(pw->pw_shell,"/bin/false");
+}
+static const char *account_verifier(const char *user) {
+    if (!human(getpwnam(user))) return NULL;
+    const struct spwd *sp=getspnam(user);
+    long today=(long)(time(NULL)/86400);
+    if (!sp || !sp->sp_pwdp || !*sp->sp_pwdp || sp->sp_pwdp[0]=='!' || sp->sp_pwdp[0]=='*' ||
+        (sp->sp_expire>=0 && today>=sp->sp_expire) || sp->sp_lstchg==0 ||
+        (sp->sp_max>=0 && sp->sp_lstchg>0 && today-sp->sp_lstchg>sp->sp_max)) return NULL;
+    return sp->sp_pwdp;
+}
+/* 先使用安裝時選定的帳號。舊系統只有一個可登入的一般帳號時可直接沿用。 */
+static bool resolve_owner(void) {
+    owner[0]=0;
+    FILE *f=fopen(OWNER_FILE,"r");
+    if (f) {
+        bool ok=fgets(owner,sizeof owner,f)!=NULL;
+        fclose(f); owner[strcspn(owner,"\r\n")]=0;
+        return ok && account_verifier(owner);
+    }
+    if (errno!=ENOENT) return false;
+    setpwent();
+    struct passwd *pw;
+    while ((pw=getpwent())) {
+        if (!human(pw)) continue;
+        char name[sizeof owner]; snprintf(name,sizeof name,"%s",pw->pw_name);
+        const struct spwd *sp=getspnam(name);
+        if (!sp || !sp->sp_pwdp || !*sp->sp_pwdp || sp->sp_pwdp[0]=='!' || sp->sp_pwdp[0]=='*') continue;
+        if (*owner) { owner[0]=0; break; }
+        snprintf(owner,sizeof owner,"%s",name);
+    }
+    endpwent();
+    return *owner && account_verifier(owner);
+}
+static void clear_input(void) {
+    explicit_bzero(secret,sizeof secret);
+    left_shift=right_shift=caps=false;
+    keyboard_reset();
+}
+void screen_guard_restore(void) {
+    struct stat st;
+    locked=lstat(LOCK_MARK,&st)==0 || errno!=ENOENT;
+    if (!locked) return;
+    owner[0]=0;
+    FILE *f=fopen(LOCK_MARK,"r");
+    char line[64];
+    if (f) {
+        if (fgets(line,sizeof line,f)) {
+            line[strcspn(line,"\r\n")]=0;
+            if (!strncmp(line,"user=",5) && strlen(line+5)<sizeof owner) strcpy(owner,line+5);
+            else if (!strncmp(line,"$6$",3)) resolve_owner();
+        }
+        fclose(f);
+    }
+    clear_input();
+}
+bool screen_guard_active(void) { return locked; }
+static void start_lock(void) {
+    failed=false; hint=0;
+    if (!resolve_owner()) { failed=true; hint=T_lock_need_account; return; }
+    char tmp[]=SCREEN_ACCOUNT_DIR "/.lock.XXXXXX";
+    int fd=mkstemp(tmp);
+    if (fd<0) { failed=true; return; }
+    bool ok=dprintf(fd,"user=%s\n",owner)>0 && fsync(fd)==0;
+    if (close(fd)) ok=false;
+    if (ok) ok=link(tmp,LOCK_MARK)==0 || errno==EEXIST;
+    unlink(tmp);
+    if (!ok) { failed=true; return; }
+    int dir=open(SCREEN_ACCOUNT_DIR,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+    if (dir>=0) { fsync(dir); close(dir); }
+    screen_guard_restore();
+    if (locked) window_close(WIN_POWER_ACTIONS);
+}
+static void unlock(void) {
+    if (!locked || hal.millis()<retry_at) return;
+    const char *stored=account_verifier(owner);
+    const char *digest=stored && *secret ? crypt(secret,stored) : NULL;
+    bool ok=digest && digest[0]!='*' && strlen(digest)==strlen(stored);
+    if (ok) {
+        unsigned diff=0;
+        for (size_t i=0;stored[i];++i) diff|=(unsigned char)(digest[i]^stored[i]);
+        ok=diff==0;
+    }
+    explicit_bzero(secret,sizeof secret);
+    if (ok && unlink(LOCK_MARK)==0) {
+        unlink(LEGACY_PIN);
+        locked=false; hint=failures=0; retry_at=0;
+        clear_input();
+    } else {
+        if (failures<5) failures++;
+        retry_at=hal.millis()+(1000u<<failures);
+        hint=T_lock_retry;
+    }
+    desktop_invalidate();
+}
+static void password_char(char c) {
+    if (hal.millis()<retry_at) return;
+    size_t n=strlen(secret);
+    if (c=='\b' && n) secret[n-1]=0;
+    else if (c>=32 && c<127 && n+1<sizeof secret) { secret[n]=c; secret[n+1]=0; }
+    hint=0; desktop_invalidate();
+}
+void screen_guard_key(unsigned key,bool down) {
+    if (key==KEY_LEFT_SHIFT) { left_shift=down; return; }
+    if (key==KEY_RIGHT_SHIFT) { right_shift=down; return; }
+    if (!down) return;
+    if (key==KEY_CAPSLOCK) { caps=!caps; return; }
+    if (key==KEY_ENTER || key==KEY_KP_ENTER) { unlock(); return; }
+    char c=text_key(key,left_shift || right_shift);
+    if (caps && ((c>='a' && c<='z') || (c>='A' && c<='Z'))) c^=32;
+    if (key>=71 && key<=83) c="789-456+1230."[key-71];
+    if (c) password_char(c);
+}
+void screen_guard_draw(int w,int h) {
+    int y=(h-228-150)/2, x=(w-368)/2;
+    rect(0,0,w,h,NAV);
+    control_card(x,y,368,150);
+    row_label(x+12,y+8,344,32,tr(T_unlock_password),INK,1,true);
+    row_label(x+12,y+40,344,27,owner,DIM,1,true);
+    control_field(x+28,y+70,312,36,true);
+    char mask[30]; size_t len=strlen(secret); if(len>=sizeof mask)len=sizeof mask-1;
+    memset(mask,'*',len); mask[len]=0;
+    row_label(x+34,y+70,300,36,mask,INK,1,true);
+    if (hint) row_label(x+8,y+110,352,32,tr(hint),DIM,1,true);
+    keyboard_draw(w,h,tr(T_unlock));
+}
+void screen_guard_tap(int x,int y,int w,int h) {
+    keyboard_tap(x,y,w,h,password_char,unlock);
+    desktop_invalidate();
+}
+
+void power_panel_open(void) { selection = -1; failed = false; hint=0; }
+void power_panel_draw(int width) {
+    for (int i=0; i<ACTION_COUNT; ++i) {
+        int y = ROW_Y+i*ROW_H;
+        control_row(12,y,width-24,ROW_H-4,selection==i);
+        linux_icon(actions[i].icon,24,y+10,24,ACCENT,0);
+        row_label(60,y,width-78,ROW_H-4,tr(actions[i].label),INK,1,false);
+    }
+    if (failed) row_label(12,ROW_Y+ROW_H*ACTION_COUNT,width-24,32,tr(hint ? hint : T_power_failed),DIM,1,true);
+}
+static void activate(enum Action action) {
+    if (power_child > 0) return;
+    failed = false; hint=0;
+    if (action == LOCK) start_lock();
+    else if (action == DISPLAY_OFF) {
+        if (linux_set_screen(false)) window_close(WIN_POWER_ACTIONS);
+        else failed = true;
+    } else {
+        /* 交由系統 init 正常停止服務及卸載磁碟。子程序不繼承桌面的通訊管道。 */
+        char *path = action == RESTART ? "/sbin/reboot" : "/sbin/poweroff";
+        char *args[] = {path,NULL};
+        posix_spawn_file_actions_t io;
+        int err = posix_spawn_file_actions_init(&io);
+        if (!err) {
+            err = posix_spawn_file_actions_addopen(&io,0,"/dev/null",O_RDONLY,0);
+            if (!err) err = posix_spawn_file_actions_adddup2(&io,2,1);
+            pid_t child;
+            if (!err) err = posix_spawn(&child,path,&io,NULL,args,environ);
+            if (!err) power_child = child;
+            posix_spawn_file_actions_destroy(&io);
+        }
+        failed = err != 0;
+    }
+    desktop_invalidate();
+}
+void power_poll(void) {
+    if (power_child <= 0) return;
+    int status;
+    pid_t result = waitpid(power_child,&status,WNOHANG);
+    if (result == 0 || (result < 0 && errno == EINTR)) return;
+    power_child = 0;
+    failed = result < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0;
+    if (!failed) window_close(WIN_POWER_ACTIONS);
+    desktop_invalidate();
+}
+void power_panel_tap(int x, int y, int w) {
+    int pos = y-ROW_Y;
+    if (x<12 || x>=w-12 || pos<0 || pos>=ACTION_COUNT*ROW_H || pos%ROW_H>=ROW_H-4) return;
+    selection = pos/ROW_H;
+    activate(selection);
+}
+void power_panel_key(unsigned key, bool down) {
+    if (!down) return;
+    if (key == KEY_ESCAPE) window_close(WIN_POWER_ACTIONS);
+    else if (key == KEY_DOWN || key == KEY_TAB) selection = (selection+1)%ACTION_COUNT;
+    else if (key == KEY_UP) selection = selection<=0 ? ACTION_COUNT-1 : selection-1;
+    else if ((key == KEY_ENTER || key == KEY_KP_ENTER) && selection >= 0) activate(selection);
+    desktop_invalidate();
+}

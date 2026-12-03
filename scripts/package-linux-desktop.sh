@@ -34,12 +34,10 @@ if [ "$arch" = ARM64 ]; then
         fi
     done
     cp "$radio" linux/bluetooth/install-p10 "$src/agenticos-bluetooth-gateway" "$stage/TB-X705F/"
-    if [ -x "$src/graphics/tb-x705f-vulkan" ]; then
-        cp "$src"/graphics/tb-x705f-* "$stage/TB-X705F/"
-    fi
+    sh linux/graphics/tb-x705f/payload stage "$src/graphics" "$stage/TB-X705F"
 fi
 network="dist/AgenticOS-Network-$arch.tar.gz"
-if [ ! -s "$network" ] || [ linux/network/Containerfile -nt "$network" ] || [ scripts/package-linux-network.sh -nt "$network" ]; then
+if [ ! -s "$network" ] || [ linux/network/Containerfile -nt "$network" ] || [ linux/network/ext4-copy.c -nt "$network" ] || [ scripts/package-linux-network.sh -nt "$network" ]; then
     ./scripts/package-linux-network.sh "$arch"
 fi
 cp "dist/AgenticOS-Network-$arch.tar.gz" "$stage/"
@@ -48,6 +46,8 @@ cp linux/installer/update "$stage/agenticos-package-update"
 cp linux/installer/source "$stage/agenticos-source"
 cp linux/installer/release-url "$stage/"
 cp build/host/installer/trust/package.rsa.pub "$stage/"
+./scripts/package-admin-tools.sh "$arch"
+tar -xzf "dist/AgenticOS-AdminTools-$arch.tar.gz" -C "$stage"
 openssl rsa -pubin -in "$stage/package.rsa.pub" -RSAPublicKey_out -outform DER -out "$stage/ota-public.der"
 if [ "$arch" = ARM64 ]; then cp dist/recovery-update-ARM64 "$stage/board-update"; fi
 cp "$src/sparse-image" linux/compact-system-images "$stage/"

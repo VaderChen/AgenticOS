@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+/usr/local/sbin/agenticos-source
+installer=/usr/local/libexec/agenticos-offline-installer
+"$installer" --preflight
+exec "$installer"

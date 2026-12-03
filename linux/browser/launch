@@ -3,8 +3,16 @@ set -eu
 if [ -e /proc/self/ns/pid ] && [ -e /proc/self/ns/net ] && command -v google-chrome-stable >/dev/null && command -v Xtigervnc >/dev/null && command -v socat >/dev/null && command -v matchbox-window-manager >/dev/null; then
     exec /usr/local/libexec/agenticos-chrome-session
 fi
-base=/var/lib/agenticos-dev/browser
-vm=/var/lib/agenticos-dev/webview-vm
+# 安裝器以連結切換版本。整個工作階段使用啟動時解析出的套件目錄。
+base=$(CDPATH= cd -P /var/lib/agenticos-dev/browser && pwd -P)
+vm=$(CDPATH= cd -P /var/lib/agenticos-dev/webview-vm && pwd -P)
+kernel=$base/kernel
+initramfs=$base/initramfs
+base_kernel_hash() {
+    awk '$2 == "kernel" || $2 == "./kernel" { n++; hash=(NF == 2 ? $1 : "") }
+         END { if (n != 1 || length(hash) != 64 || hash ~ /[^[:xdigit:]]/) exit 1
+               print tolower(hash) }' "$1/SHA256SUMS" 2>/dev/null
+}
 case "$(uname -m)" in
     aarch64) arch=aarch64;machine=virt;bus=device;;
     x86_64) arch=x86_64;machine=q35;bus=pci;;
@@ -20,6 +28,15 @@ elif [ ! -e /proc/self/ns/pid ]; then
         # 指令計時只用一條模擬執行緒，避免在其中輪流排程兩個客體核心。
         cpu=cortex-a55
         cores=1
+        # 網路模組與客體根磁碟須匹配，只共用以相同基底核心製作的完整檔案組。
+        p10=$vm/p10-tcg
+        if [ -f "$p10/kernel" ] && [ -s "$p10/kernel" ] && [ -r "$p10/kernel" ] &&
+           [ -f "$p10/chrome-initramfs" ] && [ -s "$p10/chrome-initramfs" ] && [ -r "$p10/chrome-initramfs" ] &&
+           browser_hash=$(base_kernel_hash "$base") && vm_hash=$(base_kernel_hash "$vm") &&
+           [ "$browser_hash" = "$vm_hash" ]; then
+            kernel=$p10/kernel
+            initramfs=$p10/chrome-initramfs
+        fi
     fi
     set -- -accel tcg,thread=single -icount shift=1,align=off,sleep=on -rtc base=utc,clock=host -cpu "$cpu"
 else
@@ -39,9 +56,9 @@ profile="$HOME/profile.ext4"
 exec "$vm/host/lib/ld-musl-$arch.so.1" --library-path "$vm/host/usr/lib:$vm/host/lib" \
     "$vm/host/usr/bin/qemu-system-$arch" -L "$vm/host/usr/share/qemu" \
     -nodefaults -no-user-config -machine "$machine" "$@" -smp "$cores" -m 1024 \
-    -display none -monitor none -serial none -no-reboot -kernel "$base/kernel" -initrd "$base/initramfs" -append "$boot" \
+    -display none -monitor none -serial none -no-reboot -kernel "$kernel" -initrd "$initramfs" -append "$boot" \
     -drive "if=none,id=os,format=raw,readonly=on,file=$base/chrome.ext4" -device "virtio-blk-$bus,drive=os" \
-    -drive "if=none,id=profile,format=raw,file=$profile" -device "virtio-blk-$bus,drive=profile,serial=aos-chrome-user" \
+    -drive "if=none,id=profile,format=raw,discard=unmap,file=$profile" -device "virtio-blk-$bus,drive=profile,serial=aos-chrome-user" \
     -netdev user,id=internet,ipv6=off -device "virtio-net-$bus,netdev=internet" \
     -device "virtio-serial-$bus" -chardev socket,id=ui,fd=0 -device virtserialport,chardev=ui,name=agenticos.browser \
     -object rng-random,filename=/dev/urandom,id=rng -device "virtio-rng-$bus,rng=rng"

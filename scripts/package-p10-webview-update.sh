@@ -29,6 +29,9 @@ awk '$2=="./initramfs" {print; n++} END {if(n!=1) exit 1}' "$base/SHA256SUMS" > 
 (cd "$base" && hash -c "$work/check" >/dev/null)
 cp "$tick/kernel" "$update/p10-tcg/kernel"
 cp "$tick/initramfs" "$update/p10-tcg/initramfs"
+if [ -f "$tick/chrome-initramfs" ]; then
+    cp "$tick/chrome-initramfs" "$update/p10-tcg/chrome-initramfs"
+fi
 if [ "$overlay" = - ]; then
     cp "$base/initramfs" "$update/initramfs"
 else
@@ -41,11 +44,15 @@ else
     tail -c "+$((base_bytes+1))" "$overlay/initramfs" >> "$update/p10-tcg/initramfs"
     cp "$overlay/initramfs" "$update/initramfs"
 fi
+if ! sh "$root/linux/webview/vm/loader/package" "$base/web.ext4" "$update/p10-tcg/initramfs"; then
+    echo 'P10 WebView 將使用 Debian 隨附的動態載入器。' >&2
+fi
 cp "$root/linux/webview/vm/start" "$update/start"
 (cd "$update" && {
     awk '$2!="./start" && $2!="./initramfs" && $2!="./BASE_SHA256SUMS" && $2!~/^\.\/p10-tcg\//' "$base/SHA256SUMS"
-    hash ./start ./initramfs ./BASE_SHA256SUMS ./p10-tcg/kernel ./p10-tcg/initramfs
-} | LC_ALL=C sort > SHA256SUMS)
+    hash ./start ./initramfs ./BASE_SHA256SUMS ./p10-tcg/*
+} > "$work/unsorted")
+LC_ALL=C sort "$work/unsorted" > "$update/SHA256SUMS"
 COPYFILE_DISABLE=1 tar -czf "$work/output" -C "$update" .
 mv "$work/output" "$output"
 hash "$output"

@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
-base=$(CDPATH='' cd "$(dirname "$0")" && pwd)
+# OTA 會切換目前版本的連結，本次啟動的模擬器、核心與系統碟使用同一個目錄。
+base=$(CDPATH='' cd -P "$(dirname "$0")" && pwd -P)
 machine_arch=$(uname -m)
 if [ "${1:-}" = --tcg-cpu ]; then machine_arch=${2:-$machine_arch}; fi
 case "$machine_arch" in
@@ -17,8 +18,9 @@ if [ "$arch" = aarch64 ] && [ "$accel" = tcg ] &&
    [ -r "$base/p10-tcg/kernel" ] && [ -r "$base/p10-tcg/initramfs" ] &&
    [ -r /etc/tablet-board ] && grep -qx 'BOARD=TB-X705F' /etc/tablet-board; then
     boot=$base/p10-tcg
-    # 此客體沒有虛擬 GPU。縮短 LLVMpipe 編譯新著色器的時間，保留原有繪圖功能。
-    cmdline="$cmdline GALLIVM_PERF=nopt"
+    # 此客體只傳送線性 ARGB8888 的共享記憶體畫格。告知 WPE 格式可略過 UI 的 EGL 探測。
+    # 網頁程序仍以 LLVMpipe 繪圖，並使用相符的著色器快取。
+    cmdline="$cmdline GALLIVM_PERF=nopt WPE_BUFFER_FORMAT=AR24:0:mapping AGENTICOS_WEBVIEW_PROFILE=p10-tcg"
 fi
 channel=stdio,id=page,signal=off
 if [ -S /proc/self/fd/0 ]; then channel=socket,id=page,fd=0; fi

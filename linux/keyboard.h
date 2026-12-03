@@ -1,0 +1,5 @@
+#pragma once
+#include <stdbool.h>
+void keyboard_draw(int width,int height,const char *accept);
+bool keyboard_tap(int x,int y,int width,int height,void (*input)(char),void (*accept)(void));
+void keyboard_reset(void);

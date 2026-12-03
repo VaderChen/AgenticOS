@@ -1,0 +1,71 @@
+#!/bin/sh
+set -eu
+if [ "$(id -u)" != 0 ] || ! grep -qx 'BOARD=TB-X705F' /etc/tablet-board; then
+    echo '此測件需由 TB-X705F 上的管理主控台啟動。' >&2
+    exit 2
+fi
+: "${1:?請指定已校驗來源的測件 .tgz 檔}"
+archive=$(readlink -f "$1")
+[ -f "$archive" ]
+shift
+d=$(mktemp -d /var/lib/agenticos-dev/qa-virgl.XXXXXX)
+vpid=''
+stop_servers(){
+    for pid in $vpid; do kill "$pid" 2>/dev/null || :; wait "$pid" 2>/dev/null || :; done
+    vpid=''
+}
+clean(){ stop_servers; cd /; rm -rf "$d"; }
+trap clean EXIT
+trap 'exit 130' INT
+trap 'exit 143' HUP TERM
+cd "$d"
+chmod 755 .
+tar -xzf "$archive"
+mkdir vendor socket nodes
+ln -s /vendor/lib64/egl/libEGL_adreno.so vendor/libEGL.so
+ln -s /vendor/lib64/egl/libGLESv1_CM_adreno.so vendor/libGLESv1_CM.so
+ln -s /vendor/lib64/egl/libGLESv2_adreno.so vendor/libGLESv2.so
+chown 65532:65532 socket
+chmod 751 socket
+base=$(readlink -f /var/lib/agenticos-dev/webview-vm)
+export QA_ROOT_DISK="$base/web.ext4"
+cat "$base/p10-tcg/initramfs" extra.gz > guest.init
+chmod 444 guest.init
+touch serial.log
+chown 65534:65534 serial.log
+ulimit -c 0
+echo "VM_DISK $(stat -c '%d:%i %s' "$base/web.ext4")"
+if [ "$#" = 0 ]; then set -- graphics:soft graphics:gpu; fi
+for trial in "$@"; do
+    case "$trial" in graphics:gpu|graphics:soft) ;; calc:gpu|calc:soft) test -x ./probe;; *) exit 2;; esac
+    AOS_RENDERER=${trial#*:}
+    export AOS_RENDERER
+    echo "RUN=$trial"
+    grep '^MemAvailable:' /proc/meminfo
+    if [ "$AOS_RENDERER" = gpu ]; then
+        for slot in 1 2 3 4; do
+            sock="$d/socket/g$slot"
+            rm -f "$sock"
+            timeout -k 2 200 ./isolate ./virgl_test_server_android --no-loop-or-fork --use-gles --socket-path "$sock" > server.$slot.log 2>&1 &
+            vp=$!
+            vpid="$vpid $vp"
+            for n in $(seq 1 50); do [ -S "$sock" ] && break; kill -0 "$vp" 2>/dev/null || break; sleep .1; done
+            [ -S "$sock" ] || { cat server.$slot.log; exit 1; }
+            chown 65532:65534 "$sock"
+            chmod 660 "$sock"
+        done
+    fi
+    rc=0
+    case "$trial" in
+        graphics:*) timeout -k 4 180 ./strict --graphics controls.html controls.js ./qemu || rc=$?;;
+        calc:*) QA_DUMP="$AOS_RENDERER" QA_W=868 QA_H=492 timeout -k 4 180 ./probe ./qemu || rc=$?;;
+    esac
+    awk '!seen[$0]++' serial.log
+    if [ "$AOS_RENDERER" = gpu ]; then
+        awk '!seen[$0]++' server.*.log
+        stop_servers
+    fi
+    echo "RESULT=$trial:$rc"
+    [ "$rc" = 0 ] || exit "$rc"
+done
+echo WPE_COMPARE_COMPLETED

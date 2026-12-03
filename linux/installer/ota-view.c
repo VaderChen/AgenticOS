@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -19,6 +20,19 @@ static char offered[65];
 static pid_t worker;
 static uint64_t next_read, next_check;
 static bool initialized;
+static bool media_window_opened;
+static bool have_status;
+static struct stat previous_status;
+bool ota_view_from_media(void) {
+    static int from_media = -1;
+    if (from_media < 0) {
+        static const char path[] = "/run/agenticos-enroll/agenticos-desktop";
+        char exe[sizeof path];
+        ssize_t n = readlink("/proc/self/exe", exe, sizeof exe);
+        from_media = n == (ssize_t)(sizeof path - 1) && !memcmp(exe, path, sizeof path - 1);
+    }
+    return from_media != 0;
+}
 static bool phase(const char *s) { return !strcmp(update.phase,s); }
 static bool busy(void) { return worker>0 || phase("downloading") || phase("installing") || phase("checking"); }
 static bool line(FILE *f, char *s, size_t cap) {
@@ -27,33 +41,47 @@ static bool line(FILE *f, char *s, size_t cap) {
     s[n]=0; return true;
 }
 static void start(bool apply) {
-    if (worker>0 || access("/etc/agenticos/ota-public.der",R_OK)) return;
+    bool media = ota_view_from_media();
+    const char *key = media ? "/run/agenticos-enroll/ota-public.der" : "/etc/agenticos/ota-public.der";
+    const char *client = media ? "/run/agenticos-enroll/agenticos" : "/opt/agenticos/agenticos";
+    if (worker>0 || access(key,R_OK)) return;
     if (apply && (!phase("available") || strlen(update.token)!=64)) return;
     pid_t pid=fork();
     if (pid==0) {
-        if(apply) execl("/opt/agenticos/agenticos","agenticos","--ota","apply",update.token,(char*)NULL);
-        else execl("/opt/agenticos/agenticos","agenticos","--ota","check",(char*)NULL);
+        if(apply) execl(client,"agenticos","--ota","apply",update.token,(char*)NULL);
+        else execl(client,"agenticos","--ota","check",(char*)NULL);
         _exit(127);
     }
     if (pid>0) {worker=pid;next_read=0;desktop_invalidate();}
 }
 void ota_view_open(void) {
+    if (ota_view_from_media()) media_window_opened=true;
     if (!busy() && !phase("available") && !phase("done")) start(false);
 }
 void ota_view_poll(uint64_t now) {
-    if (!initialized) { initialized=true; next_check=now+20000; }
+    if (!initialized) { initialized=true; next_check=now+(ota_view_from_media()?86400000:20000); }
     if (now<next_read) return;
     if (worker>0) { int status;pid_t result=waitpid(worker,&status,WNOHANG);if(result==worker || (result<0 && errno==ECHILD))worker=0; }
     bool visible=window_get(WIN_OTA)->open;
+    // 從首次更新視窗返回時，讓桌面監督程序恢復原工作階段。
+    if(media_window_opened && !visible && !worker) exit(0);
     next_read=now+(visible || worker>0 ? 200 : 3000);
     if (now>=next_check) {
         next_check=now+24ULL*60*60*1000;
         if (!install_view_active() && !busy()) start(false);
     }
-    FILE *f=fopen("/run/agenticos-ota/status","r");if(!f)return;
+    const char *path="/run/agenticos-ota/status";
+    struct stat st;
+    if(stat(path,&st)){have_status=false;return;}
+    // 狀態以 rename 整份替換。進行中的交易仍須檢查鎖，以便察覺異常中止。
+    if(have_status && !busy() && st.st_dev==previous_status.st_dev && st.st_ino==previous_status.st_ino
+        && st.st_size==previous_status.st_size && st.st_mtim.tv_sec==previous_status.st_mtim.tv_sec
+        && st.st_mtim.tv_nsec==previous_status.st_mtim.tv_nsec)return;
+    FILE *f=fopen(path,"r");if(!f)return;
     struct Update u={0};char n[32],bytes[40];
     bool ok=line(f,u.phase,sizeof u.phase)&&line(f,n,sizeof n)&&line(f,u.version,sizeof u.version)
         &&line(f,u.token,sizeof u.token)&&line(f,bytes,sizeof bytes)&&line(f,u.items,sizeof u.items)&&line(f,u.error,sizeof u.error);
+    bool identified=fstat(fileno(f),&st)==0;
     fclose(f);if(!ok)return;
     u.percent=atoi(n);if(u.percent<0 || u.percent>100)return;
     u.bytes=strtoull(bytes,NULL,10);
@@ -65,6 +93,7 @@ void ota_view_poll(uint64_t now) {
         }
     }
     if(memcmp(&u,&update,sizeof u)) {update=u;if(visible)desktop_invalidate();}
+    if(identified){previous_status=st;have_status=true;}
     if(phase("available") && strlen(u.token)==64 && strcmp(offered,u.token)){
         memcpy(offered,u.token,sizeof offered);window_open(WIN_OTA);
     }

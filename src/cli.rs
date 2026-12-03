@@ -3,18 +3,45 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
+    fs::OpenOptions,
+    io::{ErrorKind, Read},
     net::{IpAddr, ToSocketAddrs},
-    os::unix::fs::PermissionsExt,
-    path::PathBuf,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    path::{Path, PathBuf},
     process::Command,
     time::{Duration, Instant},
 };
 
 const BUILTINS: &[(&str, &str, &[&str])] = &[
     (
+        "system_file_handles",
+        "Read the Linux kernel's system-wide open file table counts from fs.file-nr. Returns allocated, unused (allocated but idle), in_use and maximum (fs.file-max), in handles. Multiple process descriptors may share one handle.",
+        &[],
+    ),
+    (
+        "mount_policy",
+        "Diagnose read-only filesystems (EROFS) and mount propagation for an existing absolute Linux path in this mount namespace. Returns mount and superblock read-only flags, effective_read_only, and propagation groups. For a mount hidden from mountinfo under chroot, mountinfo_visible is false and only mount_id and the FD's effective_read_only are known; other fields are null. Follows symlinks. Read-write flags alone do not establish permission to write.",
+        &["path"],
+    ),
+    (
+        "process_threads",
+        "List threads of one visible Linux process with TID, short name, state, cumulative user and system CPU seconds, start ticks since boot, last CPU number and kernel wait channel when available. Supply a decimal PID and cursor 0 for the first page. Follow next_cursor for more live results.",
+        &["pid", "cursor"],
+    ),
+    (
+        "process_open_files",
+        "List open file descriptors of one visible Linux process, including file paths, pipes and socket identifiers. Supply a positive decimal PID and cursor 0 for the first page. Repeat with next_cursor while it is non-null. Pages reflect live changes; targets are link names, not file contents.",
+        &["pid", "cursor"],
+    ),
+    (
+        "process_deleted_files",
+        "Find open but unlinked regular files held by one Linux process after deletion (lsof +L1). Includes FD, device, inode, apparent size and allocated bytes. Multiple FDs may share one device/inode; count that allocation once. Includes anonymous temporary files on disk or tmpfs. Follow next_cursor even after an empty page. Supply a positive PID and cursor 0 to begin.",
+        &["pid", "cursor"],
+    ),
+    (
         "system_pressure",
-        "Read system-wide Linux PSI for CPU, memory and I/O. avg10, avg60 and avg300 are stall percentages; total is in microseconds. System CPU full is undefined.",
+        "Read Linux resource pressure and scheduler load. Includes 1/5/15-minute load averages and runnable/total tasks from loadavg, plus runnable and I/O-blocked tasks from proc/stat, where available. On PSI-enabled kernels CPU, memory and I/O avg10/60/300 are stall percentages and total is cumulative microseconds. System CPU full is undefined.",
         &[],
     ),
     (
@@ -34,11 +61,51 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "sha256sum",
-        "Calculate the SHA-256 checksum of the exact UTF-8 input.",
+        "Calculate the SHA-256 hash (checksum) of the exact UTF-8 input text.",
         &["text"],
+    ),
+    (
+        "host_file_sha256",
+        "Return the lowercase SHA-256 digest of a local regular file's actual bytes. Supply an absolute path. A symbolic link is followed to its target.",
+        &["path"],
     ),
 ];
 const COMMANDS: &[(&str, &str, &[&str])] = &[
+    (
+        "current_identity",
+        "Show the user ID (UID), primary group ID (GID) and group memberships of the process executing Agent tools on this host. Runs id with no arguments and includes names or separate effective IDs when reported by the OS.",
+        &[],
+    ),
+    (
+        "resolve_host",
+        "Resolve a single hostname to distinct IPv4 and IPv6 addresses returned by this device's system resolver, including local hosts entries. Supply a hostname such as localhost or an internationalized domain name. Returns one address per line in resolver order.",
+        &["hostname"],
+    ),
+    (
+        "host_memory",
+        "Read the Linux host's RAM and swap totals, used and free space in KiB (free -k). Includes available RAM and buffer/cache when reported.",
+        &[],
+    ),
+    (
+        "kernel_memory",
+        "Read the system-wide Linux /proc/meminfo breakdown, including reclaimable and unreclaimable slab, page tables, kernel stacks, dirty and writeback pages, and committed virtual memory when available. Retains the kernel's field names and units. Categories can overlap. Values reflect the current procfs view.",
+        &[],
+    ),
+    (
+        "memory_reclaim",
+        "Sample system-wide Linux page reclaim for one second in the visible /proc/vmstat. Reports pages scanned and reclaimed per second separately for background kswapd and direct reclaim, plus allocation stalls in events per second. Deltas use actual elapsed time. A null metric means missing or incomparable counters. These are host counters even in a container with a standard procfs.",
+        &[],
+    ),
+    (
+        "memory_cgroup",
+        "Read Linux cgroup v1/v2 memory usage, configured limits (bytes), swap accounting and OOM counters for the group running Agent tools. On v2 visible_v2_limit reports the lowest memory.max up to the visible mount root. Hidden ancestors may impose lower limits. On v1 memory.stat includes available hierarchy limits, memsw is memory plus swap, and failcnt counts limit hits.",
+        &[],
+    ),
+    (
+        "swap_devices",
+        "List active Linux swap devices and files with their size, used space in KiB and priority. A header alone means no active swap.",
+        &[],
+    ),
     (
         "hardware_sensors",
         "Read this Linux device's available thermal zones, CPU/GPU clocks and GPU utilization. A raw value has unknown units. A virtual machine may expose no sensors.",
@@ -91,6 +158,11 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &["variable"],
     ),
     (
+        "nstat",
+        "Read absolute Linux network protocol counters in the current network namespace, including zero values. Choose protocol tcp (including retransmissions), udp, ip or icmp. Uses nstat without reading or updating counter history.",
+        &["protocol"],
+    ),
+    (
         "network_counters",
         "List cumulative RX and TX bytes, packets, errors and drops by Linux interface, including loopback. Counters are since interface initialization.",
         &[],
@@ -101,9 +173,49 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &[],
     ),
     (
-        "process_status",
-        "Read one Linux PID's name, parent PID, state, thread count, nice value, resident and virtual memory in KiB, cumulative CPU seconds and start time in clock ticks since boot. Supply a positive decimal PID.",
+        "pgrep",
+        "Find visible Linux processes by short process name (comm) using a POSIX extended regular expression. Return matching PIDs and names. Use ^name$ for a whole-name match. Exit code 1 with empty output means no matches.",
+        &["pattern"],
+    ),
+    (
+        "process_memory",
+        "Read the memory breakdown for one Linux process in KiB using smaps_rollup or the sum of smaps mappings. Reports resident memory (mem), proportional set size (PSS), private/shared clean and dirty pages, anonymous memory and swap when available. Fields can overlap. Supply a positive decimal PID.",
         &["pid"],
+    ),
+    (
+        "process_tree",
+        "Follow one visible Linux process's parent chain (direction ancestors) or recursively list its children (direction descendants). Returns PID, PPID, depth and short name, including visible kernel tasks. The selected PID is depth 0. Start with cursor 0 and follow next_cursor for more live rows. Unreadable, vanished or changed records are reported separately.",
+        &["pid", "direction", "cursor"],
+    ),
+    (
+        "kvm_status",
+        "Check Linux KVM API access for the current effective UID. Opens /dev/kvm with the read/write access QEMU requires and queries the API version. Reports a missing node, denied permission, a different device, ioctl errors or the returned version. VM and vCPU creation are untested.",
+        &[],
+    ),
+    (
+        "task_scheduling",
+        "Read the CPU affinity, last CPU, scheduler policy, nice and real-time priority of one Linux thread. Supply a positive decimal PID for the leader or a TID for a specific thread. The allowed CPU list or hex mask describes its current affinity, not a CPU time quota.",
+        &["pid"],
+    ),
+    (
+        "process_limits",
+        "Read a Linux process's current soft and hard resource limits from procfs, including open files, processes, stack and address space. Supply a positive decimal PID. Units and unlimited values are reported by the kernel.",
+        &["pid"],
+    ),
+    (
+        "process_status",
+        "Read one Linux PID's name, parent PID, state, threads, nice, resident and virtual KiB, cumulative CPU seconds and start ticks since boot. Reports cumulative minor/major page faults for the process (minflt/majflt) and separately for waited-for children (cminflt/cmajflt). Major faults required I/O. Accessible cumulative I/O counters are rchar/wchar (syscall bytes), syscr/syscw (calls), read_bytes/write_bytes (storage accounting) and cancelled_write_bytes, including waited-for children. Supply a positive decimal PID.",
+        &["pid"],
+    ),
+    (
+        "pidstat",
+        "Sample a Linux process and its threads for one second. Supply a positive decimal PID and a metric: switches (voluntary and involuntary context switches per second), cpu, memory (includes page fault rates per second) or io.",
+        &["pid", "metric"],
+    ),
+    (
+        "top_io_processes",
+        "Sample visible Linux processes for one second and rank up to ten by combined storage read and write bytes per second. Includes PID, name, each rate, byte deltas and coverage. Counters include waited-for children. Writes are accounted when pages are dirtied. Only comparable processes with nonzero storage activity are listed.",
+        &[],
     ),
     (
         "top_cpu_processes",
@@ -121,8 +233,23 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &[],
     ),
     (
+        "du",
+        "Measure the allocated disk usage of one absolute file or directory path in KiB. Descends into directories on the same filesystem, counts hard-linked data once and leaves symbolic links unexpanded.",
+        &["path"],
+    ),
+    (
         "filesystem_inodes",
         "Report total, used and available inodes for mounted Linux filesystems (df -Pi). Use to diagnose file creation failures when disk space remains.",
+        &[],
+    ),
+    (
+        "filesystem_capacity_for_path",
+        "Inspect the filesystem containing one absolute Linux host path, following symlinks. Report byte and inode totals, used, all free and available to unprivileged users, plus the read-only mount flag. Unmetered capacity is null. Filesystem-wide counters do not account for personal quotas.",
+        &["path"],
+    ),
+    (
+        "ext4_copy_help",
+        "Show how the user can validate a closed ext4 filesystem image and create a new sparse copy with agenticos-ext4-copy. Returns command usage without opening images or creating files.",
         &[],
     ),
     (
@@ -131,9 +258,24 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &[],
     ),
     (
+        "lslocks",
+        "List Linux file locks visible to this process. Supply all or a positive decimal PID. Report process, PID, type, mode, blocker PID and path when available. A mode ending in * indicates a waiter.",
+        &["pid"],
+    ),
+    (
         "findmnt",
         "List mounted storage filesystems with their sources, mount points, and types.",
         &[],
+    ),
+    (
+        "mount_for_path",
+        "Find the Linux mount containing an absolute host file or directory path. Report the mount point, source, filesystem type, major:minor device number and VFS mount options.",
+        &["path"],
+    ),
+    (
+        "host_file_stat",
+        "Read metadata for one absolute Linux host path, including type, size in bytes, octal permissions, numeric UID and GID, inode, hard-link count and modification time in Unix seconds. For a symbolic link, report the link itself.",
+        &["path"],
     ),
     (
         "lscpu",
@@ -150,6 +292,11 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         "vmstat",
         "Read Linux run queues, memory, swap, disk I/O and CPU counters. The final row covers a one-second interval.",
         &[],
+    ),
+    (
+        "disk_latency",
+        "Sample a Linux block device for one second. Reports read/write average request wait (milliseconds), IOPS, bytes/s, average queue depth, busy time percent and current in-flight requests. Supply the kernel device name or major:minor from list_block_devices. Missing timings and waits with no completions are null. identity_check reports whether sysfs device identity or disk sequence was also verified.",
+        &["device"],
     ),
     (
         "iostat",
@@ -172,6 +319,11 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &[],
     ),
     (
+        "ip_link",
+        "Read Linux network link details, including interface index, flags, MTU, queue discipline, link type and hardware address. Supply an interface name, or an empty string to list all links.",
+        &["interface"],
+    ),
+    (
         "ip_route",
         "Read this Linux host's routing tables for one address family. Use scope default to list only default gateways and their interfaces, or all to include other destinations.",
         &["family", "scope"],
@@ -191,42 +343,92 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         "Show this Linux host's socket statistics (ss -s).",
         &[],
     ),
+    (
+        "listening_ports",
+        "List local TCP listeners and unconnected UDP sockets with numeric addresses in the current Linux network namespace. Process names and PIDs appear where permissions allow. Supply all or a local port from 1 to 65535 to narrow the output.",
+        &["port"],
+    ),
 ];
-fn program(name: &str) -> Option<&str> {
-    if name == "lspci" && !std::path::Path::new("/sys/bus/pci/devices").is_dir() {
-        return None;
-    }
-    if name == "lsmod"
-        && !(cfg!(target_os = "linux") && std::path::Path::new("/proc/modules").exists())
-    {
-        return None;
-    }
-    if !cfg!(target_os = "linux")
-        && matches!(
-            name,
-            "vmstat" | "iostat" | "mpstat" | "filesystem_inodes" | "sensors"
-        )
-    {
-        return None;
-    }
-    Some(match name {
-        "ip_route" | "ip_rule" | "ip_neigh" => return cfg!(target_os = "linux").then_some("ip"),
-        "list_block_devices" => "lsblk",
-        "filesystem_usage" | "filesystem_inodes" => "df",
-        "system_load" => "uptime",
+fn platform_program(name: &str) -> Option<&str> {
+    let linux = cfg!(target_os = "linux");
+    match name {
+        "current_identity" => cfg!(any(target_os = "linux", target_os = "macos")).then_some("id"),
+        "resolve_host" if linux => Some("getent"),
+        "resolve_host" => cfg!(target_os = "macos").then_some("dscacheutil"),
+        "process_threads"
+        | "process_open_files"
+        | "process_deleted_files"
+        | "system_pressure"
+        | "system_file_handles"
+        | "nstat"
+        | "lslocks"
+        | "lsmod"
+        | "vmstat"
+        | "iostat"
+        | "mpstat"
+        | "pidstat"
+        | "pgrep"
+        | "sensors" => linux.then_some(name),
+        "filesystem_inodes" => linux.then_some("df"),
+        "ext4_copy_help" => linux.then_some("agenticos-ext4-copy"),
+        "host_memory" => linux.then_some("free"),
+        "mount_for_path" => linux.then_some("findmnt"),
+        "host_file_stat" => linux.then_some("stat"),
+        "kernel_memory" | "swap_devices" | "process_limits" => linux.then_some("cat"),
+        "ip_link" | "ip_route" | "ip_rule" | "ip_neigh" => linux.then_some("ip"),
+        "listening_ports" => linux.then_some("ss"),
+        "list_block_devices" => Some("lsblk"),
+        "filesystem_usage" => Some("df"),
+        "system_load" => Some("uptime"),
         "hardware_sensors"
+        | "mount_policy"
+        | "memory_cgroup"
+        | "memory_reclaim"
+        | "filesystem_capacity_for_path"
+        | "disk_latency"
+        | "kvm_status"
+        | "task_scheduling"
+        | "process_memory"
+        | "process_tree"
         | "process_status"
         | "top_memory_processes"
+        | "top_io_processes"
         | "top_cpu_processes"
         | "power_status"
-        | "network_counters" => {
-            if !cfg!(target_os = "linux") {
-                return None;
-            }
-            "agenticos-monitor"
+        | "network_counters" => linux.then_some("agenticos-monitor"),
+        name => Some(name),
+    }
+}
+fn program(name: &str) -> Option<&str> {
+    let program = platform_program(name)?;
+    let supported = match name {
+        "mount_policy" => {
+            Path::new("/proc/self/mountinfo").is_file() && Path::new("/proc/self/fdinfo").is_dir()
         }
-        name => name,
-    })
+        "disk_latency" => Path::new("/proc/diskstats").is_file(),
+        "memory_reclaim" => Path::new("/proc/vmstat").is_file(),
+        "process_tree" => Path::new("/proc/self/stat").is_file(),
+        "process_memory" => {
+            Path::new("/proc/self/smaps_rollup").is_file()
+                || Path::new("/proc/self/smaps").is_file()
+        }
+        "process_threads" => Path::new("/proc/self/task").is_dir(),
+        "process_limits" => Path::new("/proc/self/limits").is_file(),
+        "system_file_handles" => Path::new("/proc/sys/fs/file-nr").is_file(),
+        "process_open_files" | "process_deleted_files" => Path::new("/proc/self/fd").is_dir(),
+        "system_pressure" => {
+            Path::new("/proc/loadavg").is_file()
+                || Path::new("/proc/stat").is_file()
+                || Path::new("/proc/pressure").is_dir()
+        }
+        "lspci" => Path::new("/sys/bus/pci/devices").is_dir(),
+        "lslocks" => Path::new("/proc/locks").is_file(),
+        "lsmod" => Path::new("/proc/modules").exists(),
+        "kernel_memory" => Path::new("/proc/meminfo").is_file(),
+        "swap_devices" => Path::new("/proc/swaps").is_file(),
+        _ => true,
+    };
+    supported.then_some(program)
 }
 fn executable(name: &str) -> Option<PathBuf> {
     ["/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
@@ -237,21 +439,29 @@ fn executable(name: &str) -> Option<PathBuf> {
                 .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
         })
 }
-pub(super) fn tools() -> Vec<Tool> {
-    let mut available = BTreeMap::new();
+#[derive(Default)]
+pub(super) struct Availability {
+    executables: BTreeMap<String, bool>,
+}
+impl Availability {
+    pub(super) fn includes(&mut self, tool: &Tool) -> bool {
+        if tool.namespace != "cli" {
+            return true;
+        }
+        let name = tool.name.as_str();
+        let Some(p) = program(name) else { return false };
+        BUILTINS.iter().any(|&(builtin, _, _)| builtin == name)
+            || *self
+                .executables
+                .entry(p.to_owned())
+                .or_insert_with(|| executable(p).is_some())
+    }
+}
+pub(super) fn tools() -> impl Iterator<Item = Tool> {
     BUILTINS
         .iter()
-        .filter(|(name, _, _)| {
-            *name != "system_pressure"
-                || (cfg!(target_os = "linux") && std::path::Path::new("/proc/pressure").is_dir())
-        })
-        .chain(COMMANDS.iter().filter(|(n, _, _)| {
-            program(n).is_some_and(|p| {
-                *available
-                    .entry(p)
-                    .or_insert_with(|| executable(p).is_some())
-            })
-        }))
+        .chain(COMMANDS)
+        .filter(|(n, _, _)| platform_program(n).is_some())
         .map(|(n, d, p)| {
             let mut tool = Tool::new("cli", n, d, p);
             if let Some(family) = tool.params.get_mut("family") {
@@ -260,9 +470,20 @@ pub(super) fn tools() -> Vec<Tool> {
             if let Some(scope) = tool.params.get_mut("scope") {
                 *scope = vec!["default".into(), "all".into()];
             }
+            if *n == "nstat" {
+                tool.params.insert(
+                    "protocol".into(),
+                    ["tcp", "udp", "ip", "icmp"].map(String::from).into(),
+                );
+            }
+            if *n == "pidstat" {
+                tool.params.insert(
+                    "metric".into(),
+                    ["switches", "cpu", "memory", "io"].map(String::from).into(),
+                );
+            }
             tool
         })
-        .collect()
 }
 fn public(ip: IpAddr) -> bool {
     match ip {
@@ -287,6 +508,21 @@ fn public(ip: IpAddr) -> bool {
         }
     }
 }
+fn configure_listeners(cmd: &mut Command, port: &str) -> Result<()> {
+    cmd.arg("-lntup");
+    if port != "all" {
+        let port = port
+            .parse::<u16>()
+            .ok()
+            .filter(|&value| {
+                value != 0 && port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit())
+            })
+            .context("請指定 all 或 1 到 65535 的本機連接埠")?;
+        cmd.args(["sport", "="]).arg(format!(":{port}"));
+    }
+    Ok(())
+}
+
 fn configure_curl(cmd: &mut Command, raw: &str) -> Result<()> {
     ensure!(raw.len() <= 4096, "網址過長");
     let url = url::Url::parse(raw)?;
@@ -337,6 +573,82 @@ fn configure_curl(cmd: &mut Command, raw: &str) -> Result<()> {
     Ok(())
 }
 const MAX_TEXT_BYTES: usize = 32768;
+
+fn resolver_hostname(raw: &str) -> Result<String> {
+    if let Ok(ip) = raw.parse::<IpAddr>() {
+        return Ok(ip.to_string());
+    }
+    ensure!(
+        !raw.is_empty()
+            && raw.len() <= 1024
+            && raw.chars().all(|c| {
+                if c.is_ascii() {
+                    c.is_ascii_alphanumeric() || matches!(c, '.' | '-')
+                } else {
+                    !c.is_control() && !c.is_whitespace()
+                }
+            }),
+        "請提供單一主機名稱或 IP 位址"
+    );
+    let url::Host::Domain(host) = url::Host::parse(raw).context("無效的主機名稱")? else {
+        anyhow::bail!("請提供完整的主機名稱或 IP 位址")
+    };
+    let name = host.strip_suffix('.').unwrap_or(&host);
+    ensure!(
+        name.len() <= 253
+            && name.split('.').all(|label| {
+                (1..=63).contains(&label.len())
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            }),
+        "無效的主機名稱"
+    );
+    Ok(host)
+}
+
+fn resolver_addresses(text: &str) -> Result<String> {
+    let mut seen = BTreeSet::new();
+    let mut output = String::new();
+    for line in text.lines().map(str::trim) {
+        let (first, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+        // macOS 每個欄位可含多個值，getent 的位址只出現在第一欄。
+        let values = if matches!(first, "ip_address:" | "ipv6_address:") {
+            rest
+        } else {
+            first
+        };
+        for value in values.split_ascii_whitespace() {
+            let (ip, zone) = value
+                .split_once('%')
+                .map_or((value, None), |(ip, z)| (ip, Some(z)));
+            let Ok(ip) = ip.parse::<IpAddr>() else {
+                continue;
+            };
+            if zone
+                .is_some_and(|z| !ip.is_ipv6() || z.is_empty() || z.chars().any(char::is_control))
+            {
+                continue;
+            }
+            if seen.insert((ip, zone)) {
+                output.push_str(value);
+                output.push('\n');
+            }
+        }
+    }
+    ensure!(!output.is_empty(), "系統名稱解析器未回傳位址");
+    Ok(output)
+}
+
+fn positive_pid(value: &str) -> Result<&str> {
+    ensure!(
+        value.bytes().all(|b| b.is_ascii_digit()) && value.parse::<i32>().is_ok_and(|n| n > 0),
+        "PID 必須是正整數"
+    );
+    Ok(value)
+}
 
 fn cut_fields(fields: &str) -> Option<Vec<(usize, usize)>> {
     // 32 KiB 的輸入最多容納 32769 個空欄位。依欄位順序走訪範圍，可保留空欄位並略過超出各列長度的欄位。
@@ -404,6 +716,45 @@ fn cut_text(input: &str, delimiter: &str, fields: &str) -> Result<String> {
     Ok(out)
 }
 
+fn host_file_sha256(path: &str, until: Option<Instant>) -> Result<String> {
+    ensure!(Path::new(path).is_absolute(), "請提供主機檔案的絕對路徑");
+    // 在檢查已開啟的檔案之前，若路徑指向具名管線，不能等候另一端開啟。
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
+        .context("無法開啟待校驗檔案")?;
+    let before = file.metadata()?;
+    ensure!(before.is_file(), "請指定一般檔案");
+    let mut hasher = Sha256::new();
+    let mut buffer = [0; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        ensure!(until.is_none_or(|t| Instant::now() < t), "工具執行逾時");
+        let n = match file.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e).context("讀取待校驗檔案失敗"),
+        };
+        total += n as u64;
+        if total > before.len() {
+            // procfs 的一般檔案可能回報零長度；仍須讀到 EOF。持續增長的實體檔案則及早回報。
+            ensure!(
+                file.metadata()?.len() == before.len(),
+                "校驗期間檔案已變更，請重試"
+            );
+        }
+        hasher.update(&buffer[..n]);
+    }
+    let after = file.metadata()?;
+    ensure!(
+        before.len() == after.len() && before.modified()? == after.modified()?,
+        "校驗期間檔案已變更，請重試"
+    );
+    Ok(format!("{:x}\n", hasher.finalize()))
+}
+
 pub(super) fn run(
     name: &str,
     args: &BTreeMap<String, String>,
@@ -435,8 +786,32 @@ pub(super) fn run(
         "system_pressure" => {
             return Ok(json!({"stdout":crate::monitor::local::system_pressure()?,"exit_code":0}));
         }
+        #[cfg(target_os = "linux")]
+        "system_file_handles" => {
+            let handles = crate::monitor::local::system_file_handles()?;
+            return Ok(json!({"stdout":serde_json::to_string(&handles)?,"exit_code":0}));
+        }
+        #[cfg(target_os = "linux")]
+        "process_threads" => {
+            let page = crate::monitor::threads::read_page(&args["pid"], &args["cursor"])?;
+            return Ok(json!({"stdout":serde_json::to_string(&page)?,"exit_code":0}));
+        }
+        #[cfg(target_os = "linux")]
+        "process_open_files" => {
+            let page = crate::monitor::descriptors::read_page(&args["pid"], &args["cursor"])?;
+            return Ok(json!({"stdout":serde_json::to_string(&page)?,"exit_code":0}));
+        }
+        #[cfg(target_os = "linux")]
+        "process_deleted_files" => {
+            let page = crate::monitor::unlinked_files::read_page(&args["pid"], &args["cursor"])?;
+            return Ok(json!({"stdout":serde_json::to_string(&page)?,"exit_code":0}));
+        }
         "sha256sum" => {
             let out = format!("{:x}  -\n", Sha256::digest(input.as_bytes()));
+            return Ok(json!({"stdout":out,"exit_code":0}));
+        }
+        "host_file_sha256" => {
+            let out = host_file_sha256(&args["path"], until)?;
             return Ok(json!({"stdout":out,"exit_code":0}));
         }
         "cut" => {
@@ -454,12 +829,45 @@ pub(super) fn run(
         .env("PATH", "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
         .env("LC_ALL", "C");
     match name {
+        "resolve_host" => {
+            let host = resolver_hostname(&args["hostname"])?;
+            if cfg!(target_os = "macos") {
+                cmd.args(["-q", "host", "-a", "name"]);
+            } else {
+                cmd.arg("ahosts");
+            }
+            cmd.arg(host);
+        }
         "curl" => configure_curl(&mut cmd, &args["url"])?,
+        "ext4_copy_help" => {
+            cmd.arg("--help");
+        }
+        "host_memory" => {
+            cmd.arg("-k");
+        }
+        "kernel_memory" => {
+            cmd.arg("/proc/meminfo");
+        }
+        "swap_devices" => {
+            cmd.arg("/proc/swaps");
+        }
         "grep" => {
             cmd.args(["-F", "-e", &args["pattern"]]);
         }
+        "pgrep" => {
+            let pattern = &args["pattern"];
+            ensure!(!pattern.is_empty(), "請提供程序名稱或比對式");
+            cmd.args(["-l", "--", pattern]);
+        }
         "ip" => {
             cmd.args(["-brief", "address"]);
+        }
+        "ip_link" => {
+            cmd.args(["-details", "link", "show"]);
+            let interface = &args["interface"];
+            if !interface.is_empty() {
+                cmd.args(["dev", interface]);
+            }
         }
         "ip_route" | "ip_rule" | "ip_neigh" => {
             cmd.arg(match args["family"].as_str() {
@@ -489,8 +897,47 @@ pub(super) fn run(
         "ss" => {
             cmd.arg("-s");
         }
+        "nstat" => {
+            let pattern = match args["protocol"].as_str() {
+                "tcp" => "Tcp*",
+                "udp" => "Udp*",
+                "ip" => "Ip*",
+                "icmp" => "Icmp*",
+                _ => anyhow::bail!("請指定 tcp、udp、ip 或 icmp"),
+            };
+            cmd.args(["-a", "-s", "-z", "-j", pattern]);
+        }
+        "listening_ports" => configure_listeners(&mut cmd, &args["port"])?,
         "findmnt" => {
             cmd.args(["--real", "--output", "SOURCE,TARGET,FSTYPE"]);
+        }
+        "mount_for_path" | "host_file_stat" => {
+            let path = &args["path"];
+            ensure!(
+                std::path::Path::new(path).is_absolute(),
+                "請提供 Linux 主機的絕對路徑"
+            );
+            if name == "host_file_stat" {
+                cmd.args([
+                    "-c",
+                    "type=%F\nsize_bytes=%s\nmode=%a\nuid=%u\ngid=%g\ninode=%i\nlinks=%h\nmtime_unix=%Y",
+                    "--",
+                ]);
+            } else {
+                cmd.args([
+                    "--list",
+                    "--output",
+                    "TARGET,SOURCE,FSTYPE,MAJ:MIN,VFS-OPTIONS",
+                    "--target",
+                ]);
+            }
+            cmd.arg(path);
+        }
+        "lslocks" => {
+            cmd.args(["--raw", "--output", "COMMAND,PID,TYPE,MODE,BLOCKER,PATH"]);
+            if args["pid"] != "all" {
+                cmd.args(["--pid", positive_pid(&args["pid"])?]);
+            }
         }
         "list_block_devices" => {
             cmd.args(["--output", "NAME,SIZE,TYPE,MOUNTPOINT"]);
@@ -501,17 +948,87 @@ pub(super) fn run(
         "filesystem_usage" => {
             cmd.arg("-Pk");
         }
+        "du" => {
+            let path = &args["path"];
+            ensure!(Path::new(path).is_absolute(), "請提供主機上的絕對路徑");
+            cmd.args(["-skx", path]);
+        }
         "filesystem_inodes" => {
             cmd.arg("-Pi");
+        }
+        "filesystem_capacity_for_path" | "mount_policy" => {
+            let path = &args["path"];
+            ensure!(Path::new(path).is_absolute(), "請提供主機上的絕對路徑");
+            let op = if name == "mount_policy" {
+                "mount-policy"
+            } else {
+                "filesystem-capacity"
+            };
+            cmd.args([op, path, "--json"]);
         }
         "top_memory_processes" => {
             cmd.arg("processes");
         }
+        "process_memory" => {
+            cmd.args(["process-memory", positive_pid(&args["pid"])?, "--json"]);
+        }
+        "process_tree" => {
+            let direction = args["direction"].as_str();
+            ensure!(
+                matches!(direction, "ancestors" | "descendants"),
+                "方向應為 ancestors 或 descendants"
+            );
+            let cursor = args["cursor"].as_str();
+            ensure!(
+                cursor.len() <= 96
+                    && cursor
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || c == b':'),
+                "程序樹分頁位置無效"
+            );
+            cmd.args([
+                "process-tree",
+                positive_pid(&args["pid"])?,
+                direction,
+                cursor,
+                "--json",
+            ]);
+        }
+        "process_limits" => {
+            let pid = positive_pid(&args["pid"])?;
+            cmd.arg(format!("/proc/{pid}/limits"));
+        }
         "process_status" => {
-            cmd.args(["process", &args["pid"]]);
+            cmd.args(["process", positive_pid(&args["pid"])?]);
+        }
+        "task_scheduling" => {
+            cmd.args(["scheduling", positive_pid(&args["pid"])?, "--json"]);
+        }
+        "memory_cgroup" => {
+            cmd.args(["memory-cgroup", "--json"]);
+        }
+        "memory_reclaim" => {
+            cmd.args(["memory-reclaim", "--json"]);
+        }
+        "kvm_status" => {
+            cmd.args(["kvm", "--json"]);
+        }
+        "pidstat" => {
+            let pid = positive_pid(&args["pid"])?;
+            let option = match args["metric"].as_str() {
+                "switches" => "-w",
+                "cpu" => "-u",
+                "memory" => "-r",
+                "io" => "-d",
+                _ => anyhow::bail!("請指定 switches、cpu、memory 或 io"),
+            };
+            cmd.args(["-h", "-t", option, "-p", pid, "1", "1"]);
         }
         "top_cpu_processes" => {
             cmd.args(["processes", "--cpu"]);
+        }
+        "top_io_processes" => {
+            cmd.args(["top-io", "--json"]);
         }
         "power_status" => {
             cmd.arg("power");
@@ -543,13 +1060,18 @@ pub(super) fn run(
         "iostat" => {
             cmd.args(["-d", "-k", "1", "2"]);
         }
+        "disk_latency" => {
+            cmd.args(["disk-latency", &args["device"], "--json"]);
+        }
         "mpstat" => {
             cmd.args(["-P", "ALL", "1", "1"]);
         }
-        "wc" | "sort" | "uniq" => {}
+        "current_identity" | "wc" | "sort" | "uniq" => {}
         _ => anyhow::bail!("未知的 CLI 工具"),
     }
-    let deadline = Instant::now() + Duration::from_secs(12);
+    // du 需要走訪整棵目錄樹，仍須遵守目前對話的截止時間。
+    let command_seconds = if name == "du" { 120 } else { 12 };
+    let deadline = Instant::now() + Duration::from_secs(command_seconds);
     let (status, out) = crate::process::bounded_output(
         &mut cmd,
         input.as_bytes(),
@@ -563,12 +1085,35 @@ pub(super) fn run(
             status.code()
         );
     }
+    if name == "resolve_host" && !status.success() {
+        anyhow::bail!("系統名稱解析器查詢失敗（結束碼 {:?}）", status.code());
+    }
+    if name == "kernel_memory" && !status.success() {
+        anyhow::bail!("無法讀取 /proc/meminfo，請確認目前程序可讀取核心記憶體統計");
+    }
+    if name == "listening_ports" && !status.success() {
+        anyhow::bail!(
+            "無法讀取目前網路命名空間的監聽埠，ss 結束碼 {:?}",
+            status.code()
+        );
+    }
+    if name == "process_tree" && !status.success() {
+        anyhow::bail!(
+            "無法讀取指定 PID 的程序樹。請確認程序仍在執行且有讀取權限；續頁時可用游標 0 重新查詢。"
+        );
+    }
+    if name == "process_status" && !status.success() {
+        anyhow::bail!("無法讀取指定 PID 的基本程序狀態，請確認程序仍在執行且有讀取權限。");
+    }
     ensure!(
-        status.success() || (name == "grep" && status.code() == Some(1)),
+        status.success() || (matches!(name, "grep" | "pgrep") && status.code() == Some(1)),
         "{name} 執行失敗（結束碼 {:?}）",
         status.code()
     );
     let text = String::from_utf8(out).context("指令回傳非 UTF-8 資料")?;
+    if name == "resolve_host" {
+        return Ok(json!({"stdout":resolver_addresses(&text)?,"exit_code":0}));
+    }
     if name == "curl" {
         let (body, code) = text.rsplit_once('\n').context("缺少 HTTP 狀態碼")?;
         return Ok(json!({"http_status":code.parse::<u16>()?,"body":body}));
@@ -579,6 +1124,146 @@ pub(super) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn kernel_memory_preserves_fields_and_units() -> Result<()> {
+        fn layout(report: &str) -> Vec<(&str, Option<&str>)> {
+            report
+                .lines()
+                .map(|line| {
+                    let (name, value) = line.split_once(':').unwrap();
+                    let mut value = value.split_whitespace();
+                    assert!(value.next().unwrap().parse::<u64>().is_ok());
+                    (name, value.next())
+                })
+                .collect()
+        }
+        let report = run("kernel_memory", &BTreeMap::new(), None);
+        match std::fs::read_to_string("/proc/meminfo") {
+            Ok(native) => assert_eq!(layout(report?["stdout"].as_str().unwrap()), layout(&native)),
+            Err(error) => assert!(report.is_err(), "核心記憶體統計讀取失敗：{error}"),
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn listeners_accept_only_all_or_a_numeric_local_port() -> Result<()> {
+        for value in ["all", "1", "00080", "65535"] {
+            let mut cmd = Command::new("ss");
+            configure_listeners(&mut cmd, value)?;
+            let mut args = cmd.get_args();
+            assert_eq!(args.next().unwrap(), "-lntup");
+            if value != "all" {
+                assert_eq!(args.next().unwrap(), "sport");
+                assert_eq!(args.next().unwrap(), "=");
+                assert_eq!(
+                    args.next().unwrap().to_str().unwrap(),
+                    format!(":{}", value.parse::<u16>()?)
+                );
+            }
+            assert!(args.next().is_none());
+        }
+        for value in [
+            "",
+            "0",
+            "65536",
+            "-K",
+            "all ",
+            "+80",
+            ":443",
+            "80 or sport = :22",
+            "000001",
+            "１２",
+        ] {
+            assert!(
+                configure_listeners(&mut Command::new("ss"), value).is_err(),
+                "{value:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn lookup_accepts_hostnames_and_preserves_resolver_order() -> Result<()> {
+        assert_eq!(resolver_hostname("LocalHost.")?, "localhost.");
+        assert_eq!(resolver_hostname("::1")?, "::1");
+        assert_eq!(resolver_hostname("測試.example")?, "xn--g6w251d.example");
+        for bad in [
+            "",
+            "-h",
+            "a..b",
+            "x-.test",
+            "host\nname",
+            "host:443",
+            "https://host",
+            "%2e",
+        ] {
+            assert!(resolver_hostname(bad).is_err(), "{bad:?}");
+        }
+        assert!(resolver_hostname(&"a".repeat(64)).is_err());
+        assert!(resolver_hostname(&vec!["x".repeat(63); 4].join(".")).is_err());
+        assert_eq!(
+            resolver_addresses(
+                "::1 STREAM localhost\n0:0:0:0:0:0:0:1 DGRAM localhost\n127.0.0.1 STREAM localhost"
+            )?,
+            "::1\n127.0.0.1\n"
+        );
+        assert_eq!(
+            resolver_addresses(
+                "name: localhost\nip_address: 127.0.0.2 127.0.0.1\nipv6_address: fe80::1%en0"
+            )?,
+            "127.0.0.2\n127.0.0.1\nfe80::1%en0\n"
+        );
+        assert!(resolver_addresses("name: missing\n").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn descriptor_catalog_tracks_local_procfs() {
+        let available = tools()
+            .find(|tool| tool.name == "process_open_files")
+            .is_some_and(|tool| Availability::default().includes(&tool));
+        assert_eq!(
+            available,
+            cfg!(target_os = "linux") && Path::new("/proc/self/fd").is_dir()
+        );
+        let system = tools()
+            .find(|tool| tool.name == "system_file_handles")
+            .is_some_and(|tool| Availability::default().includes(&tool));
+        assert_eq!(
+            system,
+            cfg!(target_os = "linux") && Path::new("/proc/sys/fs/file-nr").is_file()
+        );
+    }
+
+    #[test]
+    fn file_checksum_rejects_streams_and_expired_requests() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let fifo = dir.path().join("管線");
+        let status = Command::new("mkfifo").arg(&fifo).status()?;
+        assert!(status.success());
+        for path in [dir.path(), &fifo, Path::new("/dev/null")] {
+            assert_eq!(
+                host_file_sha256(path.to_str().unwrap(), None)
+                    .unwrap_err()
+                    .to_string(),
+                "請指定一般檔案"
+            );
+        }
+        assert!(host_file_sha256("relative", None).is_err());
+        let empty = dir.path().join("空檔案");
+        assert!(host_file_sha256(empty.to_str().unwrap(), None).is_err());
+        std::fs::write(&empty, [])?;
+        assert_eq!(
+            host_file_sha256(empty.to_str().unwrap(), Some(Instant::now()))
+                .unwrap_err()
+                .to_string(),
+            "工具執行逾時"
+        );
+        Ok(())
+    }
+
     #[test]
     fn line_selection_preserves_bytes_and_record_boundaries() -> Result<()> {
         for (text, lines, head, tail) in [

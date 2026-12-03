@@ -25,6 +25,9 @@ run_host() {
         mkdir -p "$stage/bin"
         cc -O2 -std=c11 -Wall -Wextra -Werror "$vm/../../../tests/webview_smoke.c" -o "$stage/bin/webview-smoke" || return 1
     fi
+    if [ ! -x "$stage/bin/webview-cache-check" ]; then
+        cc -O2 -std=c11 -Wall -Wextra -Werror "$vm/cache/check.c" -o "$stage/bin/webview-cache-check" || return 1
+    fi
     echo "以主機 qemu-system-$arch 執行 WebView $1" >&2
     PATH="$stage/bin:$PATH" sh "$vm/cache/build" "$1" "$arch" "$stage/out" "$cache/host"
 }

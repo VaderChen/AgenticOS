@@ -1,0 +1,8 @@
+#!/bin/sh
+# 使用目標系統已信任的公鑰與完全離線的套件來源。
+set -eu
+[ "$(id -u)" = 0 ] || { echo '請從系統管理主控台執行。' >&2; exit 1; }
+repo=$(CDPATH='' cd "$(dirname "$0")" && pwd -P)
+[ "$(apk --print-arch)" = "$(cat "$repo/architecture")" ] || { echo '套件架構不符。' >&2; exit 1; }
+apk --no-network --repositories-file /dev/null verify "$repo/Packages.adb" "$repo"/*.apk >/dev/null
+apk --no-network --repositories-file /dev/null --repository "$repo/Packages.adb" --wait 30 add agenticos-admin-tools

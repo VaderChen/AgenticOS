@@ -39,6 +39,15 @@ static int smoke(struct Gpu *g) {
   if (!gpu_compose(g, &f, source, pixel) ||
       memcmp(pixel, expected, sizeof expected))
     return 3;
+  /* 倍率 2×、90 度旋轉後，中間的四個取樣都有不同權重。 */
+  struct FrameSpec enlarged = f;
+  enlarged.dw=enlarged.dh=4; enlarged.x=enlarged.y=1;
+  const uint32_t shades[] = {0, 0x101010, 0x808080, 0xfefefe};
+  const uint32_t blended[] = {0xff797979, 0xff2b2b2b, 0xffaaaaaa, 0xff414141};
+  if (!gpu_compose(g,&enlarged,shades,pixel) || memcmp(pixel,blended,sizeof blended)) return 14;
+  enlarged.x=enlarged.y=2;
+  if (!gpu_compose(g,&enlarged,shades,pixel) || pixel[0]!=blended[3] || pixel[3]!=0xff101010)
+    return 15;
   f.x=1; f.y=1; f.w=f.h=1;
   if (!gpu_compose(g,&f,source,pixel) || pixel[0]!=expected[3]) return 7;
   struct FrameSpec packed = f;
@@ -91,8 +100,8 @@ static int serve(struct Gpu *g, int sock, int memfd) {
       if (ready < 0)
         return 2;
       if (!ready) {
-        gpu_idle(g);
-        rendered = false;
+        rendered = gpu_idle(g);
+        if (rendered) continue;
       }
     }
     struct GraphicsRequest r;

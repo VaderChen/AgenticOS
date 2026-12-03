@@ -1,8 +1,10 @@
 #define _GNU_SOURCE
 #include "client.h"
 #include "damage.h"
+#include "orb-raster.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/magic.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
@@ -12,14 +14,98 @@
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/vfs.h>
 #include <sys/wait.h>
 #include <unistd.h>
 static int connection = -1;
 static pid_t child = -1;
 static uint8_t *shared;
 static size_t capacity;
+static bool transfer_used, transfer_released;
+static int tmpfs_transfer = -1;
+static uint64_t transfer_deadline;
 static char name[256];
 static bool supports_tiles;
+struct ByteRange { size_t start, end; };
+static struct ByteRange retained, recent, keep;
+static unsigned recent_requests;
+enum { TRANSFER_WINDOW = 60 };
+
+static void include_range(struct ByteRange *total, struct ByteRange range) {
+  if (!total->end || range.start < total->start) total->start = range.start;
+  if (range.end > total->end) total->end = range.end;
+}
+
+/* 單次提交只會使用一段連續範圍。光球的輸入來自 GPU 常數，只有輸出會碰到共享頁。 */
+static void record_transfer(const struct GraphicsRequest *r, size_t input) {
+  if (tmpfs_transfer < 0) return;
+  const struct FrameSpec *f = &r->frame;
+  size_t pixels = r->op == GFX_SCENE ? (size_t)f->dw * f->dh : (size_t)f->w * f->h;
+  size_t start = 0;
+  if (r->op == GFX_ORB_RASTER) {
+    struct OrbRaster raster;
+    pixels = graphics_orb_layout(f, &raster) ? graphics_orb_samples(&raster) : (size_t)f->dw * f->dh;
+    start = input;
+  }
+  struct ByteRange used = {start, input + pixels * sizeof(uint32_t)};
+  include_range(&retained, used);
+  include_range(&recent, used);
+  if (keep.end) include_range(&keep, used);
+  if (recent_requests < TRANSFER_WINDOW) recent_requests++;
+}
+
+static void trim_transfer_window(void) {
+  const size_t batch = 1024 * 1024;
+  if (recent_requests == TRANSFER_WINDOW) {
+    size_t total = retained.end - retained.start, used = recent.end - recent.start;
+    if (!keep.end && used <= total / 2 && total - used >= batch) keep = recent;
+    recent = (struct ByteRange){0};
+    recent_requests = 0;
+  }
+  if (!keep.end) return;
+  /* 每次主迴圈最多回收 1 MiB，保留這段期間新提交的區域。 */
+  size_t page = (size_t)getpagesize();
+  size_t end = (retained.end + page - 1) / page * page;
+  size_t start = (keep.end + page - 1) / page * page;
+  if (start < end) {
+    if (end - start > batch) start = end - batch;
+    if (!madvise(shared + start, end - start, MADV_REMOVE)) {
+      retained.end = start;
+      transfer_released = true;
+      return;
+    }
+  } else {
+    start = retained.start / page * page;
+    end = keep.start / page * page;
+    if (end > start) {
+      if (end - start > batch) end = start + batch;
+      if (!madvise(shared + start, end - start, MADV_REMOVE)) {
+        retained.start = end;
+        return;
+      }
+    }
+  }
+  keep = (struct ByteRange){0};
+}
+
+/* 呼叫端已複製最後一次提交的結果。下一次提交會完整寫入它需要的資料。 */
+void graphics_release_transfer(void) {
+  if (!transfer_used) return;
+  if (madvise(shared, capacity, MADV_REMOVE) == 0)
+    transfer_released = tmpfs_transfer >= 0;
+  else
+    madvise(shared, capacity, MADV_DONTNEED);
+  transfer_used = false;
+  transfer_deadline = 0;
+  retained = recent = keep = (struct ByteRange){0};
+  recent_requests = 0;
+}
+void graphics_idle(uint64_t now_ms) {
+  if (!transfer_used) return;
+  if (!transfer_deadline) transfer_deadline = now_ms + 2000;
+  else if (now_ms >= transfer_deadline) graphics_release_transfer();
+  if (recent_requests == TRANSFER_WINDOW || keep.end) trim_transfer_window();
+}
 static bool receive(void *dest, size_t size, int ms) {
   struct pollfd p = {connection, POLLIN, 0};
   int ready;
@@ -43,9 +129,17 @@ void graphics_stop(void) {
     munmap(shared, capacity);
     shared = NULL;
   }
+  if (tmpfs_transfer >= 0) close(tmpfs_transfer);
+  tmpfs_transfer = -1;
+  transfer_released = false;
   name[0] = 0;
+  transfer_used = false;
+  transfer_deadline = 0;
+  retained = recent = keep = (struct ByteRange){0};
+  recent_requests = 0;
 }
 const char *graphics_device(void) { return name[0] ? name : NULL; }
+bool graphics_supports_tiles(void) { return connection >= 0 && supports_tiles; }
 static void launch(const char *path, int socket, int memory) {
   if (prctl(PR_SET_PDEATHSIG, SIGTERM) || getppid() == 1)
     _exit(2);
@@ -122,7 +216,11 @@ bool graphics_start(unsigned sw, unsigned sh, unsigned dw, unsigned dh) {
   bool ok = attach("/opt/agenticos/graphics/board-vulkan", fd) ||
             attach("/opt/agenticos/graphics/vulkan-gnu", fd) ||
             attach("/opt/agenticos/graphics/vulkan-musl", fd);
-  close(fd);
+  struct statfs fs;
+  if (ok && fstatfs(fd, &fs) == 0 && fs.f_type == TMPFS_MAGIC)
+    tmpfs_transfer = fd;
+  else
+    close(fd);
   if (!ok) {
     graphics_stop();
     return false;
@@ -131,15 +229,88 @@ bool graphics_start(unsigned sw, unsigned sh, unsigned dw, unsigned dh) {
   atexit(graphics_stop);
   return true;
 }
+/* 視窗中的相鄰畫素通常連續引用圖層。核對整列才可順序讀取及轉色。 */
+static bool copy_layer_row(const struct FrameSpec *f, const uint32_t *row, unsigned width,
+                           const uint32_t *layer, uint32_t *dest) {
+  if (width < 16)
+    return false;
+  unsigned left = 0, right = width;
+  while (left < right && (row[left] >> 24) != 254) left++;
+  if (left == right) {
+    memcpy(dest, row, width * sizeof *dest);
+    return true;
+  }
+  while ((row[right - 1] >> 24) != 254) right--;
+  uint32_t first = row[left], index = first & 0xffffffu;
+  unsigned span = right - left;
+  if (span < 16 || index >= f->layer_pixels || span > f->layer_pixels - index)
+    return false;
+  uint32_t difference = 0;
+  for (unsigned x = 1; x < span; ++x) difference |= row[left + x] ^ (first + x);
+  if (difference) return false;
+  if (left) memcpy(dest, row, left * sizeof *dest);
+  if (right < width) memcpy(dest + right, row + right, (width - right) * sizeof *dest);
+  const uint32_t *colors = layer + index;
+  if (f->layer_rgba) {
+    for (unsigned x = 0; x < span; ++x) dest[left + x] = __builtin_bswap32(colors[x]) >> 8;
+  } else {
+    for (unsigned x = 0; x < span; ++x) dest[left + x] = colors[x] & 0xffffffu;
+  }
+  return true;
+}
+/* 狀態列保留帶透明度的原始值。其他列只解析有效圖層引用，並保留原生光球標記。 */
+static void copy_layer_tile(const struct FrameSpec *f, const struct Region *tile,
+                            const uint32_t *source, const uint32_t *layer, uint32_t *dest) {
+  for (unsigned y = tile->y; y < tile->y + tile->h; ++y) {
+    const uint32_t *row = source + (size_t)y * f->sw + tile->x;
+    if (y < f->bar_height) {
+      memcpy(dest, row, tile->w * sizeof *dest);
+    } else if (!copy_layer_row(f, row, tile->w, layer, dest)) {
+      for (unsigned x = 0; x < tile->w; ++x) {
+        uint32_t pixel = row[x], index = pixel & 0xffffffu;
+        if ((pixel >> 24) == 254 && index < f->layer_pixels) {
+          uint32_t color = layer[index];
+          pixel = f->layer_rgba ? __builtin_bswap32(color) >> 8 : color & 0xffffffu;
+        }
+        dest[x] = pixel;
+      }
+    }
+    dest += tile->w;
+  }
+}
+/* 大型更新只在圖層佔大部分區域且適合順序讀取時才於主機轉色。
+   中間列用來估計成本，每列實際複製前仍完整驗證索引。 */
+static bool prefer_large_layer_tile(const struct FrameSpec *f, const struct Region *tile,
+                                    const uint32_t *source) {
+  if (!f->layer_pixels || tile->w < 2) return false;
+  /* 兩次座標換算在一般放大畫面的每側各保留一個取樣像素。 */
+  unsigned w = tile->w > 4 ? tile->w - 4 : tile->w;
+  unsigned h = tile->h > 4 ? tile->h - 4 : tile->h;
+  if ((size_t)w * h > f->layer_pixels) return false;
+  const uint32_t *row = source + (size_t)(tile->y + tile->h / 2) * f->sw + tile->x;
+  unsigned pairs = 0;
+  for (unsigned x = 1; x < tile->w; ++x) {
+    uint32_t p = row[x - 1];
+    if ((p >> 24) == 254 && (p & 0xffffffu) + 1 < f->layer_pixels && row[x] == p + 1)
+      pairs++;
+  }
+  return pairs >= tile->w / 2;
+}
 static const uint32_t *submit(struct GraphicsRequest r, const void *data,
-                              size_t size, const uint32_t *layer, const struct Region *tile) {
+                              size_t size, const uint32_t *layer, const struct Region *tile,
+                              bool resolve_layer) {
   size_t extra = (size_t)r.frame.layer_pixels * 4;
   if ((extra && !layer) || connection < 0 ||
       !graphics_extent(r.frame.dw, r.frame.dh) ||
       size + extra + (size_t)r.frame.dw * r.frame.dh * 4 > capacity)
     return NULL;
   if(r.op!=GFX_ORB_RASTER) {
-    if (tile) {
+    if (resolve_layer) {
+      /* 以 RGB 取代區塊內的引用，GPU 可直接取樣這份來源。 */
+      copy_layer_tile(&r.frame, tile, data, layer, (uint32_t *)shared);
+      r.frame.layer_pixels = 0;
+      extra = 0;
+    } else if (tile) {
       const uint32_t *row = (const uint32_t *)data + (size_t)tile->y * r.frame.sw + tile->x;
       uint32_t *dest = (uint32_t *)shared;
       bool uses_layer = false;
@@ -159,16 +330,31 @@ static const uint32_t *submit(struct GraphicsRequest r, const void *data,
         r.frame.layer_pixels = 0;
         extra = 0;
       }
-    } else memcpy(shared, data, size);
-    if (extra) memcpy(shared + size, layer, extra);
+      if (extra) memcpy(shared + size, layer, extra);
+    } else {
+      memcpy(shared, data, size);
+      if (extra) memcpy(shared + size, layer, extra);
+    }
   }
   uint32_t status = 1;
-  if (send(connection, &r, sizeof r, MSG_NOSIGNAL) != sizeof r ||
-      !receive(&status, sizeof status, 4000) || status) {
+  bool sent = send(connection, &r, sizeof r, MSG_NOSIGNAL) == sizeof r;
+  if (sent && transfer_released) {
+    size_t output = (size_t)r.frame.w * r.frame.h * sizeof(uint32_t);
+    if ((r.op == GFX_COMPOSE || r.op == GFX_UI_TILE) && output >= 4 * 1024 * 1024) {
+      /* 大型視窗與全幅合成都會完整寫回提交範圍。在 GPU 工作時先配置已回收的輸出頁。 */
+      if (size + extra + output > retained.end)
+        (void)fallocate(tmpfs_transfer, 0, (off_t)(size + extra), (off_t)output);
+      transfer_released = false;
+    }
+  }
+  if (!sent || !receive(&status, sizeof status, 4000) || status) {
     fprintf(stderr, "Vulkan 合成器失去回應，已切換至軟體畫面\n");
     graphics_stop();
     return NULL;
   }
+  transfer_used = true;
+  transfer_deadline = 0;
+  record_transfer(&r, size + extra);
   return (const uint32_t *)(shared + size + extra);
 }
 const uint32_t *graphics_frame(const struct FrameSpec *f, const uint32_t *src,
@@ -182,12 +368,14 @@ const uint32_t *graphics_frame(const struct FrameSpec *f, const uint32_t *src,
   if (!compact_orb && supports_tiles && (f->w < f->dw || f->h < f->dh)) {
     struct Region tile = graphics_source_tile(f);
     size_t count = (size_t)tile.w * tile.h;
-    if (count <= (size_t)f->sw * f->sh / 2) {
+    bool small = count <= (size_t)f->sw * f->sh / 2;
+    bool resolve = small ? count <= f->layer_pixels : prefer_large_layer_tile(f, &tile, src);
+    if (small || resolve) {
       r.op = GFX_UI_TILE;
-      return submit(r, src, count * sizeof *src, layer, &tile);
+      return submit(r, src, count * sizeof *src, layer, &tile, resolve);
     }
   }
-  return submit(r, src, (size_t)r.frame.sw * r.frame.sh * 4, layer, NULL);
+  return submit(r, src, (size_t)r.frame.sw * r.frame.sh * 4, layer, NULL, false);
 }
 const uint32_t *graphics_scene(unsigned w, unsigned h, const struct Vertex *v,
                                unsigned n) {
@@ -195,5 +383,5 @@ const uint32_t *graphics_scene(unsigned w, unsigned h, const struct Vertex *v,
     return NULL;
   struct GraphicsRequest r = {
       .op = GFX_SCENE, .count = n, .frame = {.dw = w, .dh = h}};
-  return submit(r, v, n * sizeof *v, NULL, NULL);
+  return submit(r, v, n * sizeof *v, NULL, NULL, false);
 }

@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box }
+  body, button { margin: 0; padding: 0; border: 0; width: 100vw; height: 100vh }
+  button { background: #666 }
+  #blend, #ext1, #ext2 { position: absolute; top: 0; width: 16px; height: 16px }
+  #blend { left: 0; isolation: isolate; background: red }
+  #blend i { display: block; width: 100%; height: 100%; background: blue; mix-blend-mode: screen }
+  #ext1 { left: 20px }
+  #ext2 { left: 40px }
+</style>
+<button type="button" aria-label="Test"></button>
+<div id="blend"><i></i></div><div id="ext1"></div><div id="ext2"></div>
+<script src="/app.js"></script>
+</html>

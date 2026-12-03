@@ -38,6 +38,9 @@ while read -r component version; do
       put linux/browser/launch usr/local/libexec/agenticos-chrome 755
       put linux/browser/session usr/local/libexec/agenticos-chrome-session 755
       for f in "$a"/graphics/vulkan-*; do put "$f" "opt/agenticos/graphics/${f##*/}" 755; done
+      if [ "$arch" = aarch64 ]; then
+        sh linux/graphics/tb-x705f/payload stage "$a/graphics" "$root/opt/agenticos/graphics/boards/TB-X705F"
+      fi
       for f in linux/sdk/*; do put "$f" "opt/agenticos/sdk/${f##*/}" 644; done
       for f in apps/*.aosapp; do put "$f" "opt/agenticos/$f" 644; done
       put assets/boot/agenticos.gif opt/agenticos/agenticos-boot.gif 644
@@ -55,11 +58,22 @@ while read -r component version; do
       chmod 755 "$root/etc/periodic/daily/agenticos-packages"
       post=linux/installer/desktop.post ;;
     network)
-      unpack Network usr/local/libexec/agenticos-network
-      mkdir -p "$root/etc"; mv "$root/usr/local/libexec/agenticos-network/etc/sensors3.conf" "$root/etc/"
-      put linux/network/tool usr/local/libexec/agenticos-net 755
+      # 手動安裝的入口指向以雜湊命名的舊版目錄。APK 使用自己的資料目錄，
+      # 讓兩種安裝方式共存，也讓小型裝置能把工具放在資料分割區。
+      runtime=var/lib/agenticos-dev/apk/network
+      unpack Network "$runtime"
+      for n in pidstat lslocks pgrep; do
+        test -x "$root/$runtime/usr/bin/$n" || { echo "請重新建置含 $n 的網路與系統工具包" >&2; exit 1; }
+      done
+      for n in usr/bin/agenticos-ext4-copy sbin/e2fsck usr/sbin/e2image sbin/nstat; do
+        test -x "$root/$runtime/$n" || { echo "請重新建置含 $n 的系統工具包" >&2; exit 1; }
+        link /usr/local/libexec/agenticos-net "usr/local/bin/${n##*/}"
+      done
+      mkdir -p "$root/etc"; mv "$root/$runtime/etc/sensors3.conf" "$root/etc/"
+      sed "s|^base=.*|base=/$runtime|" linux/network/tool > "$work/network-tool"
+      put "$work/network-tool" usr/local/libexec/agenticos-net 755
       link /usr/local/libexec/agenticos-net usr/local/libexec/agenticos-ipmi
-      for n in curl ip ss ping ping6 traceroute dig nslookup host netstat wget ssh scp sftp ssh-keygen lsblk findmnt lscpu lspci jq vmstat iostat mpstat sensors; do link /usr/local/libexec/agenticos-net "usr/local/bin/$n"; done ;;
+      for n in curl ip ss ping ping6 traceroute dig nslookup host netstat wget ssh scp sftp ssh-keygen lsblk findmnt lscpu lspci jq free vmstat iostat mpstat pidstat lslocks pgrep sensors; do link /usr/local/libexec/agenticos-net "usr/local/bin/$n"; done ;;
     voice) unpack Voice opt/agenticos/voice ;;
     webview) unpack WebView-VM var/lib/agenticos-dev/webview-vm
       mkdir "$work/native"; tar -xzf "dist/AgenticOS-WebKit-$flavor.tar.gz" -C "$work/native"
@@ -74,7 +88,7 @@ while read -r component version; do
       done
       put linux/sdk/agenticos.h var/lib/agenticos-dev/toolchains/current/usr/include/agenticos.h 644
       put linux/sdk/agenticos.rs var/lib/agenticos-dev/toolchains/current/usr/share/agenticos/agenticos.rs 644 ;;
-    standard) deps='agenticos-desktop agenticos-network agenticos-voice agenticos-webview agenticos-chrome' ;;
+    standard) deps='agenticos-admin-tools agenticos-desktop agenticos-network agenticos-voice agenticos-webview agenticos-chrome' ;;
     development) deps='agenticos-standard agenticos-toolchain' ;;
     *) exit 2;;
   esac
@@ -99,5 +113,15 @@ while read -r component version; do
   [ "$version" != @build ] || version=$build_version
   set -- "$@" "$repo/agenticos-$component-$version.apk"
 done < linux/installer/versions.tsv
-apk --keys-dir /trust mkndx --sign-key /sign/package.rsa -o "$repo/Packages.adb.next" "$@"
+# 官方維護的提權程式與本機權限設定共用同一個簽章索引。
+tar -xzf "dist/AgenticOS-AdminTools-$flavor.tar.gz" -C "$work"
+mkdir "$work/keys"
+cp /usr/share/apk/keys/"$arch"/*.pub /trust/package.rsa.pub "$work/keys/"
+for path in "$work"/admin-tools/*.apk; do
+  file=$(basename "$path")
+  apk --keys-dir "$work/keys" verify "$path"
+  if [ -e "$repo/$file" ]; then cmp "$repo/$file" "$path"; else cp "$path" "$repo/$file.next"; mv "$repo/$file.next" "$repo/$file"; fi
+  set -- "$@" "$repo/$file"
+done
+apk --keys-dir "$work/keys" mkndx --sign-key /sign/package.rsa -o "$repo/Packages.adb.next" "$@"
 mv "$repo/Packages.adb.next" "$repo/Packages.adb"

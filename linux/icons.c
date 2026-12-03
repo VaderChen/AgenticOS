@@ -6,8 +6,15 @@
 #include <stdbool.h>
 #include <string.h>
 enum { MASK_EDGE=44, CACHE_COUNT=96 };
-struct Mask { enum Icon id; int size, value; uint64_t samples[MASK_EDGE*MASK_EDGE]; };
+struct Offset { uint8_t x, y; };
+struct Mask {
+  enum Icon id;
+  int size, level;
+  unsigned count;
+  uint64_t *samples;
+};
 static struct Mask masks[CACHE_COUNT];
+static uint64_t scratch[MASK_EDGE * MASK_EDGE];
 static unsigned replace_mask;
 typedef struct {
   int x, y, s;
@@ -76,11 +83,35 @@ static void box(Pen p,int x,int y,int w,int h) {
   arc(p,x+r,y+r,r,r,180,270,weight); arc(p,x+w-r,y+r,r,r,270,360,weight);
   arc(p,x+w-r,y+h-r,r,r,0,90,weight); arc(p,x+r,y+h-r,r,r,90,180,weight);
 }
+/* 快取使用筆畫形狀作為鍵，著色及畫面位置在輸出時決定。 */
+static int icon_level(enum Icon id, int value) {
+  switch (id) {
+  case IC_VOLUME: return (value > 0) + (value > 33) + (value > 66);
+  case IC_BATTERY: {
+    /* 即使圖示只有 1 px，超過 72 筆也已經在右方 2 px 的取樣邊界以外。 */
+    int64_t bars = (int64_t)value * 13 / 100;
+    return bars <= 0 ? 0 : bars >= 72 ? 72 : (int)bars;
+  }
+  case IC_WIFI: return value < 0 ? -1 : value == 1 ? 1 : value == 2 ? 2 : 3;
+  case IC_BLUETOOTH: case IC_CABLE: return value < 0 ? -1 : 0;
+  default: return 0;
+  }
+}
+
 static void raster(Pen p, enum Icon id, int val) {
   switch (id) {
   case IC_BLUETOOTH:
     PATH(6,6,17,17,11,22,11,2,17,7,6,18);
     if (val < 0) PATH(2,3,22,22);
+    break;
+  case IC_POWER:
+    arc(p,12,13,8,8,-52,232,1.8f);
+    PATH(12,2,12,12);
+    break;
+  case IC_LOCK:
+    arc(p,12,10,5,6,180,360,1.8f);
+    box(p,4,10,16,11);
+    PATH(12,14,12,17);
     break;
   case IC_MONITOR:
     box(p,2,4,20,15); PATH(4,12,8,12,10,7,13,16,15,11,20,11); PATH(8,22,16,22); break;
@@ -169,7 +200,7 @@ static void raster(Pen p, enum Icon id, int val) {
   case IC_BATTERY:
     box(p, 1, 7, 19, 10);
     PATH(23, 10, 23, 14);
-    for (int j = 0; j < val * 13 / 100; j++)
+    for (int j = 0; j < val; j++)
       stroke(p, 4 + j, 10, 4 + j, 14, 1.4f);
     break;
   case IC_CLOSE:
@@ -234,8 +265,8 @@ static void raster(Pen p, enum Icon id, int val) {
     PATH(2,9,6,9,11,5,11,19,6,15,2,15,2,9);
     if(val<=0){PATH(15,9,21,15);PATH(21,9,15,15);}
     if(val>0)arc(p,11,12,5,5,-52,52,1.8f);
-    if(val>33)arc(p,11,12,8,8,-50,50,1.8f);
-    if(val>66)arc(p,11,12,11,11,-48,48,1.8f);
+    if(val>1)arc(p,11,12,8,8,-50,50,1.8f);
+    if(val>2)arc(p,11,12,11,11,-48,48,1.8f);
     break;
   case IC_DISPLAY:
     box(p,2,4,20,14);PATH(12,18,12,21);PATH(8,21,16,21);break;
@@ -245,31 +276,62 @@ static void raster(Pen p, enum Icon id, int val) {
   }
 }
 
-void linux_icon(enum Icon id,int x,int y,int size,uint32_t color,int value) {
-  if(size<=0 || size>4096)return;
-  int pitch=size+4;
-  uint64_t *samples=NULL;
-  bool cached=pitch<=MASK_EDGE;
-  if(cached){
-    struct Mask *mask=NULL;
-    for(unsigned i=0;i<CACHE_COUNT;i++){
-      if(masks[i].id==id&&masks[i].size==size&&masks[i].value==value){mask=&masks[i];break;}
-    }
-    if(!mask){
-      mask=&masks[replace_mask++%CACHE_COUNT];
-      memset(mask,0,sizeof *mask);
-      mask->id=id;mask->size=size;mask->value=value;
-      raster((Pen){x,y,size,color,mask->samples,MASK_EDGE},id,value);
-    }
-    samples=mask->samples;pitch=MASK_EDGE;
-  }else{
-    samples=calloc((size_t)pitch*pitch,sizeof *samples);
-    if(!samples)return;
-    raster((Pen){x,y,size,color,samples,pitch},id,value);
+static void draw_dense(const uint64_t *samples, int pitch, int x, int y, uint32_t color) {
+  for (int row = 0; row < pitch; row++) for (int col = 0; col < pitch; col++) {
+    uint64_t sample = samples[row * pitch + col];
+    if (sample) linux_coverage(x + col - 2, y + row - 2, color, sample);
   }
-  for(int row=0;row<size+4;row++)for(int col=0;col<size+4;col++){
-    uint64_t mask=samples[row*pitch+col];
-    if(mask)linux_coverage(x+col-2,y+row-2,color,mask);
+}
+
+static void draw_cached(const struct Mask *mask, int x, int y, uint32_t color) {
+  if (!mask->count) return;
+  const struct Offset *offsets = (const struct Offset *)(mask->samples + mask->count);
+  for (unsigned i = 0; i < mask->count; i++)
+    linux_coverage(x + offsets[i].x - 2, y + offsets[i].y - 2, color, mask->samples[i]);
+}
+
+static void save_mask(enum Icon id, int size, int level, int pitch) {
+  unsigned count = 0;
+  for (int i = 0; i < pitch * pitch; i++) count += scratch[i] != 0;
+  uint64_t *samples = NULL;
+  if (count) {
+    /* 同一配置前段保存完整的 8×8 遮罩，後段保存對應的兩個座標。 */
+    samples = malloc(count * (sizeof *samples + sizeof(struct Offset)));
+    if (!samples) return;
+    struct Offset *offsets = (struct Offset *)(samples + count);
+    unsigned n = 0;
+    for (int row = 0; row < pitch; row++) for (int col = 0; col < pitch; col++) {
+      uint64_t sample = scratch[row * pitch + col];
+      if (sample) {
+        samples[n] = sample;
+        offsets[n++] = (struct Offset){col, row};
+      }
+    }
   }
-  if(!cached)free(samples);
+  struct Mask *mask = &masks[replace_mask++ % CACHE_COUNT];
+  free(mask->samples);
+  *mask = (struct Mask){id, size, level, count, samples};
+}
+
+void linux_icon(enum Icon id, int x, int y, int size, uint32_t color, int value) {
+  if (size <= 0 || size > 4096) return;
+  int pitch = size + 4, level = icon_level(id, value);
+  if (pitch > MASK_EDGE) {
+    uint64_t *samples = calloc((size_t)pitch * pitch, sizeof *samples);
+    if (!samples) return;
+    raster((Pen){x,y,size,color,samples,pitch}, id, level);
+    draw_dense(samples, pitch, x, y, color);
+    free(samples);
+    return;
+  }
+  for (unsigned i = 0; i < CACHE_COUNT; i++) {
+    if (masks[i].id == id && masks[i].size == size && masks[i].level == level) {
+      draw_cached(&masks[i], x, y, color);
+      return;
+    }
+  }
+  memset(scratch, 0, (size_t)pitch * pitch * sizeof *scratch);
+  raster((Pen){x,y,size,color,scratch,pitch}, id, level);
+  save_mask(id, size, level, pitch);
+  draw_dense(scratch, pitch, x, y, color);
 }

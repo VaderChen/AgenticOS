@@ -4,6 +4,10 @@ void linux_surface_draw(int width, int height);
 bool linux_surface_tap(int x, int y, int width, int height);
 bool linux_surface_key(unsigned key, bool down);
 void linux_surface_frame(bool animation_only);
+struct DamageRegions;
+const uint32_t *linux_surface_edge_baseline(void);
+void linux_surface_edge_damage(const struct DamageRegions *logical);
+void linux_surface_changed(const struct DamageRegions *source);
 bool linux_surface_activity_frame(void);
 bool linux_screen_awake(void);
 bool linux_has_power_key(void);
@@ -33,6 +37,7 @@ const char *linux_system_value(const char *command, char *output);
 
 enum { LINUX_STATUS_HEIGHT = 28 };
 void linux_status_draw(int width);
+void linux_status_background(unsigned rgb, uint8_t alpha);
 void linux_status_poll(void);
 void linux_wifi_open(void);
 void linux_status_tap(int x, int width);

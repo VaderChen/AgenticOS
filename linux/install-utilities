@@ -43,15 +43,17 @@ mv -Tf "$next/network" /usr/local/libexec/agenticos-network; rmdir "$next"
 install -m 755 network-tool /usr/local/libexec/agenticos-net
 ln -snf /usr/local/libexec/agenticos-net /usr/local/libexec/agenticos-ipmi
 install -m 755 agenticos-monitor /usr/local/bin/agenticos-monitor
-if [ -x "$release/usr/bin/sensors" ]; then
-    if [ -f "$release/etc/sensors3.conf" ] && [ ! -e /etc/sensors3.conf ] && [ ! -L /etc/sensors3.conf ]; then
-        install -m 644 "$release/etc/sensors3.conf" /etc/sensors3.conf
-    fi
-    ln -snf /usr/local/libexec/agenticos-net /usr/local/bin/sensors
-elif [ "$(readlink /usr/local/bin/sensors || true)" = /usr/local/libexec/agenticos-net ]; then
-    rm /usr/local/bin/sensors
+if [ -x "$release/usr/bin/sensors" ] && [ -f "$release/etc/sensors3.conf" ] && [ ! -e /etc/sensors3.conf ] && [ ! -L /etc/sensors3.conf ]; then
+    install -m 644 "$release/etc/sensors3.conf" /etc/sensors3.conf
 fi
-for name in curl ip ss ping ping6 traceroute dig nslookup host netstat wget ssh scp sftp ssh-keygen lsblk findmnt lscpu lspci jq vmstat iostat mpstat; do
+for path in usr/bin/sensors usr/bin/pidstat usr/bin/lslocks usr/bin/pgrep sbin/nstat usr/bin/agenticos-ext4-copy sbin/e2fsck usr/sbin/e2image; do
+    if [ -x "$release/$path" ]; then
+        ln -snf /usr/local/libexec/agenticos-net "/usr/local/bin/${path##*/}"
+    elif [ "$(readlink "/usr/local/bin/${path##*/}" || true)" = /usr/local/libexec/agenticos-net ]; then
+        rm "/usr/local/bin/${path##*/}"
+    fi
+done
+for name in curl ip ss ping ping6 traceroute dig nslookup host netstat wget ssh scp sftp ssh-keygen lsblk findmnt lscpu lspci jq free vmstat iostat mpstat; do
     ln -snf /usr/local/libexec/agenticos-net "/usr/local/bin/$name"
 done
 install -m 755 chrome-launch /usr/local/libexec/agenticos-chrome
@@ -67,7 +69,9 @@ if [ -e /proc/sys/net/ipv4/ping_group_range ]; then
     [ "$gid" -le "$hi" ] || hi=$gid
     mkdir -p /etc/sysctl.d
     echo "net.ipv4.ping_group_range = $lo $hi" > /etc/sysctl.d/70-agenticos-terminal.conf
-    echo "$lo $hi" > /proc/sys/net/ipv4/ping_group_range
+    if [ "$lo" != "${1:-}" ] || [ "$hi" != "${2:-}" ]; then
+        echo "$lo $hi" > /proc/sys/net/ipv4/ping_group_range
+    fi
 fi
 if [ -x /opt/agenticos/sparse-image ]; then
     /opt/agenticos/share-network-tools || echo '工具已安裝，可稍後執行 share-network-tools 共用檔案。' >&2

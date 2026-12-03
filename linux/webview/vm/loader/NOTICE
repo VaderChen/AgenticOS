@@ -1,0 +1,19 @@
+P10 軟體模擬 WebView 的符號查找加速
+
+受測來源為 Debian glibc 2.43-7（ARM64）。GNU C Library 原始著作權
+屬 Free Software Foundation, Inc. 等上游作者。此載入器及修改採用
+GNU Lesser General Public License 2.1 或後續版本，完整條款見 COPYING.LIB。
+Debian 的作者及個別檔案授權記錄位於客體的 /usr/share/doc/libc6/copyright。
+修改將 GNU hash 的 Bloom 篩選提前到符號表讀取前。版本與符號比對仍使用 glibc。
+
+原始 Debian 發行來源 https://deb.debian.org/debian/pool/main/g/glibc/
+歷史來源 https://snapshot.debian.org/package/glibc/2.43-7/
+source.sha256 列出完整對應套件的三個檔名與 SHA-256。配套的 recipe.tar.gz
+含所有修改、組態、建置腳本與校驗檔。librtld.mk 使用此版本 Debian 載入器
+的模組名單，其餘由 glibc 本身的建置規則產生。
+
+在配方目錄內執行下列指令可重建 ld.so 與授權檔。
+docker build --platform linux/arm64 -f Containerfile --output type=local,dest=out .
+可將 AGENTICOS_WEB_LOADER_BUILD 設為產出目錄的絕對路徑，以重用已核驗的檔案。
+完整包及增量包都會檢查目標系統碟的 libc6。換版時繼續使用 Debian
+隨附載入器，直到新版本的符號語意、架構硬化、WebKit 與實機效能重新通過驗證。

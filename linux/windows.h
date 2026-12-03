@@ -17,7 +17,7 @@ enum WinId {
   WIN_CONTENT,
   WIN_PLANS, WIN_TERMINAL, WIN_BROWSER, WIN_MONITOR,
   WIN_VOLUME, WIN_DISPLAY, WIN_HARDWARE, WIN_BLUETOOTH,
-  WIN_INSTALL, WIN_OTA, WIN_PROVIDER, WIN_DEVELOPMENT, WIN_COUNT,
+  WIN_INSTALL, WIN_OTA, WIN_PROVIDER, WIN_DEVELOPMENT, WIN_POWER_ACTIONS, WIN_COUNT,
   WIN_NONE
 };
 struct Window {
@@ -30,6 +30,7 @@ void window_open(enum WinId id);
 void window_close(enum WinId id);
 enum WinId window_focus(void);
 const struct Window *window_get(enum WinId id);
+bool window_content_visible(enum WinId id);
 const char *window_title(enum WinId id);
 void window_draw_loading(enum WinId id, const char *stage, uint64_t started, int width);
 void windows_refresh_loading(uint64_t now);

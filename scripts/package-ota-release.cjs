@@ -50,6 +50,7 @@ async function run() {
     }
     try {
         const versions=(await fs.readFile('linux/installer/versions.tsv','utf8')).split('\n').filter(s=>s && !s.startsWith('#')).map(s=>s.split(/\s+/));
+        const admin=(await fs.readFile('linux/installer/admin/versions.tsv','utf8')).split('\n').filter(s=>s && !s.startsWith('#')).map(s=>s.split(/\s+/));
         for(const [arch,flavor] of [['aarch64','ARM64'],['x86_64','X64']]){
             const dir='repository/'+arch;
             const pkgs=release.packages[arch]=[];
@@ -59,6 +60,10 @@ async function run() {
                 const kind=['desktop','fonts'].includes(component)?'ui':component==='network'?'tools':'optional';
                 const input=path.join('dist/InstallerSource',dir,name+'-'+v+'.apk');
                 pkgs.push({kind,name,version:v,...await add(input,dir)});
+            }
+            for(const [name,version] of admin){
+                const input=path.join('dist/InstallerSource',dir,name+'-'+version+'.apk');
+                pkgs.push({kind:'tools',name,version,...await add(input,dir)});
             }
             const files=await fs.readdir(path.join(kernels,arch));
             for(const name of ['linux-lts','linux-virt']){

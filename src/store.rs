@@ -4,7 +4,7 @@ use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use std::{
     collections::BTreeMap,
     fs::{self, File},
-    io::{self, Write},
+    io::{self, BufReader, BufWriter, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
@@ -144,18 +144,19 @@ pub struct Store {
 }
 fn load<T: Default + DeserializeOwned>(path: &Path) -> Result<T> {
     match File::open(path) {
-        Ok(f) => {
-            Ok(serde_json::from_reader(f)
-                .with_context(|| format!("無法解析 {}", path.display()))?)
-        }
+        Ok(f) => Ok(serde_json::from_reader(BufReader::new(f))
+            .with_context(|| format!("無法解析 {}", path.display()))?),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(T::default()),
         Err(e) => Err(e.into()),
     }
 }
 fn save<T: Serialize>(dir: &Path, name: &str, value: &T) -> Result<()> {
     let mut tmp = NamedTempFile::new_in(dir)?;
-    serde_json::to_writer(&mut tmp, value)?;
-    tmp.flush()?;
+    {
+        let mut writer = BufWriter::new(tmp.as_file_mut());
+        serde_json::to_writer(&mut writer, value)?;
+        writer.flush()?;
+    }
     tmp.as_file().sync_all()?;
     tmp.persist(dir.join(name))?;
     File::open(dir)?.sync_all()?;

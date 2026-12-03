@@ -63,6 +63,10 @@ int main(void) {
   deliver("END");
   assert(current.count == 5000 && current.rows[2].start != detail_start);
   process_view_tap(190, 19, 186, 880, 620);
+  process_view_tap(190, HEAD_Y + 10, 186, 880, 620);
+  for (int j = 0; j < 5000; ++j) assert(current.rows[j].pid == (unsigned)(5000 - j));
+  process_view_tap(190, HEAD_Y + 10, 186, 880, 620);
+  for (int j = 0; j < 5000; ++j) assert(current.rows[j].pid == (unsigned)(j + 1));
   struct Columns c = columns(186, 880);
   process_view_tap(c.cpu, HEAD_Y + 10, 186, 880, 620);
   assert(!detail_pid && current.rows[0].pid == 5000);
@@ -73,6 +77,15 @@ int main(void) {
   deliver("END");
   clamp_first(current.count, 620);
   assert(!first && current.rows[0].pid == 42 && !current.rows[0].state);
+  process_view_tap(190, HEAD_Y + 10, 186, 880, 620);
+  deliver("BEGIN");
+  deliver("U\t20");
+  deliver("U\t90");
+  deliver("U\t10");
+  deliver("U\t60");
+  deliver("END");
+  assert(current.count == 4 && current.rows[0].pid == 10 && current.rows[1].pid == 20 &&
+         current.rows[2].pid == 60 && current.rows[3].pid == 90);
   page = DISKS;
   count = 0;
   deliver("BEGIN");

@@ -20,6 +20,8 @@ if [ ! -s "$base" ]; then
 fi
 echo "$digest  $base" | shasum -a 256 -c -
 live="$stage/root"; mkdir -p "$live/etc/apk/keys" "$live/etc/init.d" "$live/etc/runlevels/default" "$live/opt/agenticos/apps" "$live/usr/local/libexec" "$live/usr/local/sbin"
+./scripts/package-admin-tools.sh "$1"
+linux/installer/admin/stage "$live" "$PWD/dist/AgenticOS-AdminTools-$1.tar.gz"
 touch "$live/etc/.default_boot_services"
 printf 'alpine-base\nalpine-conf\n' > "$live/etc/apk/world"
 install -m644 build/host/installer/trust/package.rsa.pub "$live/etc/apk/keys/"
@@ -34,7 +36,7 @@ for svc in agenticos agenticos-installer; do ln -s "/etc/init.d/$svc" "$live/etc
 install -m755 "dist/linux-$1/agenticos" "$live/opt/agenticos/"
 install -m755 "${AGENTICOS_INSTALLER_GUI:-dist/linux-$1/agenticos-desktop}" "$live/opt/agenticos/agenticos-desktop"
 # 確認桌面識別安裝狀態目錄，避免沿用缺少精靈的舊二進位檔。
-LC_ALL=C grep -aqF '/run/agenticos-installer/' "$live/opt/agenticos/agenticos-desktop"
+LC_ALL=C grep -aqF '/run/agenticos-installer/account' "$live/opt/agenticos/agenticos-desktop"
 if ! docker image inspect agenticos-local-iso-tools >/dev/null 2>&1; then
     docker build -t agenticos-local-iso-tools -f linux/installer/Containerfile linux/installer
 fi

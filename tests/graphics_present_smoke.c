@@ -1,0 +1,303 @@
+/* 在記憶體面板執行桌面的提交入口，以測試替身隔離設備。 */
+#undef NDEBUG
+#define _GNU_SOURCE
+#include <pthread.h>
+#include <sched.h>
+#include <stdio.h>
+#include <sys/ioctl.h>
+#include <time.h>
+static int test_ioctl(int fd, unsigned long request, ...);
+static FILE *test_fopen(const char *path, const char *mode);
+static int test_clock(clockid_t id, struct timespec *time);
+static int test_cond_wait(pthread_cond_t *cond, pthread_mutex_t *lock);
+static int test_cond_signal(pthread_cond_t *cond);
+static int test_affinity(pid_t pid, size_t size, cpu_set_t *set);
+#define ioctl test_ioctl
+#define fopen test_fopen
+#define clock_gettime test_clock
+#define pthread_cond_wait test_cond_wait
+#define pthread_cond_signal test_cond_signal
+#define sched_getaffinity test_affinity
+#define main linux_desktop_main
+#include "../linux/platform.c"
+#undef main
+#undef fopen
+#undef ioctl
+#undef clock_gettime
+#undef pthread_cond_wait
+#undef pthread_cond_signal
+#undef sched_getaffinity
+#include <assert.h>
+
+enum { W = 960, H = 600 };
+static uint32_t source[W * H], result[W * H];
+static bool gpu_online = true, tile_service = true;
+static unsigned calls, fail_on_call, desktop_ready;
+static atomic_uint pans;
+static unsigned clock_reads;
+static bool allow_blank;
+static unsigned transfer_releases;
+static _Thread_local bool simulate_panel_wait;
+static _Thread_local unsigned simulated_seconds;
+static int available_cpus = 2;
+static unsigned copies_submitted;
+
+static int test_affinity(pid_t pid, size_t size, cpu_set_t *set) {
+  assert(pid == 0 && size == sizeof *set);
+  if (available_cpus < 0) return -1;
+  CPU_ZERO(set);
+  for (int i = 0; i < available_cpus; i++) CPU_SET(i, set);
+  return 0;
+}
+static int test_cond_signal(pthread_cond_t *cond) {
+  if (cond == &present_signal && pending_rows.source) copies_submitted++;
+  return pthread_cond_signal(cond);
+}
+
+static int test_clock(clockid_t id, struct timespec *time) {
+  ++clock_reads;
+  int result = clock_gettime(id, time);
+  if (!result && id == CLOCK_MONOTONIC) time->tv_sec += simulated_seconds;
+  return result;
+}
+static int test_cond_wait(pthread_cond_t *cond, pthread_mutex_t *lock) {
+  if (!simulate_panel_wait) return pthread_cond_wait(cond, lock);
+  assert(cond == &present_signal && lock == &present_lock && present_pending);
+  ++simulated_seconds;
+  simulate_panel_wait = false;
+  present_pending = false;
+  return 0;
+}
+
+static int test_ioctl(int fd, unsigned long request, ...) {
+  (void)fd;
+  if (request == FBIOBLANK) return allow_blank ? 0 : -1;
+  assert(request == FBIOPAN_DISPLAY);
+  atomic_fetch_add(&pans, 1);
+  return 0;
+}
+static FILE *test_fopen(const char *path, const char *mode) {
+  assert(!strcmp(path, "/sys/class/graphics/fb0/blank") && !strcmp(mode, "w"));
+  return NULL;
+}
+void webview_desktop_ready(void) { desktop_ready++; }
+void desktop_invalidate(void) {}
+void desktop_release_pointer(void) {}
+void graphics_release_transfer(void) { transfer_releases++; }
+void linux_font_release_bitmaps(void) {}
+void linux_orb_frame(struct OrbSpec *orb) { *orb = (struct OrbSpec){0}; }
+const uint32_t *linux_layer_info(unsigned *count, unsigned *rgba) {
+  *count = *rgba = 0;
+  return NULL;
+}
+const struct EdgePixel *linux_edges(unsigned *count) { *count = 0; return NULL; }
+const struct EdgePixel *linux_edge_at(unsigned x, unsigned y) { (void)x; (void)y; return NULL; }
+bool linux_edge_visible(unsigned index) { (void)index; return false; }
+void linux_edge_colors(const struct EdgePixel *edge, uint32_t rgb[4]) { (void)edge; (void)rgb; assert(false); }
+uint32_t linux_resolve_pixel(unsigned x, unsigned y, uint32_t color) {
+  (void)x; (void)y; return color;
+}
+uint32_t linux_display_pixel(unsigned x, unsigned y) { return source[y * W + x]; }
+const char *graphics_device(void) { return gpu_online ? "測試繪圖服務" : NULL; }
+bool graphics_supports_tiles(void) { return tile_service; }
+
+static uint32_t expected(unsigned x, unsigned y, bool gpu) {
+  unsigned sx = angle == 90 ? y : x, sy = angle == 90 ? H - 1 - x : y;
+  uint32_t c = source[sy * W + sx];
+  /* 以最低位區別繪圖服務與軟體輸出，以便查出部分更新中途失敗時的混用。 */
+  return (channel(c >> 16, var.red) | channel((c >> 8) & 255, var.green) |
+          channel(c & 255, var.blue) | channel(255, var.transp)) ^ (unsigned)gpu;
+}
+const uint32_t *graphics_frame(const struct FrameSpec *f, const uint32_t *src,
+                               const uint32_t *layer, bool compact) {
+  assert(gpu_online && !compact && src == source && layer == NULL);
+  if (++calls == fail_on_call) {
+    gpu_online = false;
+    return NULL;
+  }
+  for (unsigned y = 0; y < f->h; y++)
+    for (unsigned x = 0; x < f->w; x++)
+      result[y * f->w + x] = expected(f->x + x, f->y + y, true);
+  return result;
+}
+
+static void check_profile(FILE *log, const char *renderer, unsigned async_pan, bool waited) {
+  char line[512], actual_renderer[48];
+  unsigned reports = 0;
+  rewind(log);
+  while (fgets(line, sizeof line, log)) {
+    fputs(line, stderr);
+    if (strncmp(line, "present_ms=", 11)) continue;
+    unsigned long long duration, at;
+    unsigned damage, gpu, blit, pan, wait, work, submit, async;
+    assert(renderer);
+    assert(sscanf(line, "present_ms=%llu at_ms=%llu damage_ms=%u gpu_ms=%u blit_ms=%u pan_ms=%u"
+                  " renderer=%47s panel_wait_ms=%u blit_work_ms=%u pan_submit_ms=%u async_pan=%u",
+                  &duration, &at, &damage, &gpu, &blit, &pan, actual_renderer, &wait, &work,
+                  &submit, &async) == 11);
+    assert(!strcmp(actual_renderer, renderer) && async == async_pan);
+    assert(at >= duration && duration == (unsigned long long)damage + gpu + blit + pan);
+    assert(wait + work <= blit && submit <= pan);
+    if (waited) assert(wait >= 1000);
+    if (!strcmp(renderer, "software")) assert(gpu == 0);
+    ++reports;
+  }
+  assert(reports == (renderer != NULL));
+}
+static void show(unsigned expected_pans, const char *renderer, unsigned async_pan) {
+  unsigned before = atomic_load(&pans);
+  calls = 0;
+  bool waited = simulate_panel_wait;
+  FILE *log = tmpfile();
+  int saved_error = dup(STDERR_FILENO);
+  assert(log && saved_error >= 0);
+  fflush(stderr);
+  assert(dup2(fileno(log), STDERR_FILENO) == STDERR_FILENO);
+  clock_reads = 0;
+  linux_surface_frame(false);
+  if (!profile_frames) assert(clock_reads == 0);
+  fflush(stderr);
+  assert(dup2(saved_error, STDERR_FILENO) == STDERR_FILENO);
+  close(saved_error);
+  assert(!simulate_panel_wait);
+  check_profile(log, renderer, async_pan, waited);
+  fclose(log);
+  wait_for_panel();
+  assert(atomic_load(&pans) == before + expected_pans);
+  unsigned bytes = var.bits_per_pixel / 8;
+  for (unsigned y = 0; y < var.yres; y++) {
+    const uint8_t *row = panel + (size_t)(y + var.yoffset) * fix.line_length;
+    assert(row[0] == 0xa5 && row[fix.line_length - 1] == 0xa5);
+    for (unsigned x = 0; x < var.xres; x++) {
+      uint32_t value = expected(x, y, gpu_online);
+      assert(!memcmp(row + (var.xoffset + x) * bytes, &value, bytes));
+    }
+  }
+}
+static void change_apart(unsigned color) {
+  source[6 * W + 32] = color;
+  source[(H - 12) * W + W - 28] = color;
+}
+static void large_panel(void) {
+  const struct FrameSpec region = {.sw=1107, .sh=1093, .dw=1107, .dh=1093,
+                                   .x=5, .y=9, .w=1089, .h=1007};
+  size_t count = (size_t)region.w * region.h;
+  uint32_t *pixels = malloc(count * sizeof *pixels);
+  var.xoffset = 2;
+  var.yoffset = 1;
+  angle = 0;
+  fix.line_length = (region.dw + 4) * 4;
+  size_t bytes = (region.dh + var.yoffset) * fix.line_length;
+  panel = malloc(bytes);
+  uint8_t *expected_panel = malloc(bytes);
+  assert(pixels && panel && expected_panel && present_worker);
+  unsigned before_pan = atomic_load(&pans);
+  const int cpus[] = {2, 1, -1, 2};
+  for (unsigned k = 0; k < sizeof cpus / sizeof cpus[0]; k++) {
+    available_cpus = cpus[k];
+    memset(panel, 0xa5, bytes);
+    memset(expected_panel, 0xa5, bytes);
+    for (size_t i = 0; i < count; i++) pixels[i] = i * 661u + k;
+    for (unsigned y = 0; y < region.h; y++)
+      memcpy(expected_panel + (size_t)(var.yoffset + region.y + y) * fix.line_length +
+             (var.xoffset + region.x) * 4, pixels + (size_t)y * region.w, region.w * 4);
+    unsigned before = copies_submitted;
+    blit_region(&region, pixels, 4);
+    memset(pixels, 0, count * sizeof *pixels);
+    assert(!memcmp(panel, expected_panel, bytes));
+    assert(copies_submitted - before == (unsigned)(available_cpus > 1));
+    assert(!present_pending && !pending_rows.source);
+  }
+  assert(atomic_load(&pans) == before_pan);
+  free(expected_panel); free(panel); free(pixels);
+}
+int main(int argc, char **argv) {
+  assert(argc == 3);
+  var.bits_per_pixel = (unsigned)atoi(argv[1]);
+  angle = atoi(argv[2]);
+  assert((angle == 0 || angle == 90) &&
+         (var.bits_per_pixel == 16 || var.bits_per_pixel == 24 || var.bits_per_pixel == 32));
+  var.xres = angle ? H : W; var.yres = angle ? W : H;
+  var.xoffset = 2; var.yoffset = 1;
+  var.red = (struct fb_bitfield){16, 8, 0};
+  var.green = (struct fb_bitfield){8, 8, 0};
+  var.blue = (struct fb_bitfield){0, 8, 0};
+  if (var.bits_per_pixel == 16) {
+    var.red = (struct fb_bitfield){11, 5, 0}; var.green = (struct fb_bitfield){5, 6, 0};
+    var.blue.length = 5;
+  } else if (var.bits_per_pixel == 32) var.transp = (struct fb_bitfield){24, 8, 0};
+  fix.line_length = (var.xres + 4) * (var.bits_per_pixel / 8);
+  size_t bytes = (var.yres + 1) * fix.line_length;
+  panel = malloc(bytes); map_x = malloc(var.xres * sizeof *map_x); map_y = malloc(var.yres * sizeof *map_y);
+  assert(panel && map_x && map_y);
+  memset(panel, 0xa5, bytes);
+  screen.width = screen.stride = W; screen.height = H; screen.pixels = source;
+  for (unsigned x = 0; x < var.xres; x++) map_x[x] = angle ? H - 1 - x : x;
+  for (unsigned y = 0; y < var.yres; y++) map_y[y] = y;
+  profile_frames = true;
+  show(1, "vulkan", 0); assert(calls == 1);
+  show(0, NULL, 0); assert(calls == 0);
+  /* 在第一個真正的面板工作執行緒啟動前，以可控制的時計模擬前幀延遲。 */
+  assert(!present_worker && !present_pending);
+  present_worker = present_pending = simulate_panel_wait = true;
+  fputs("下一幀模擬前次面板提交等待 1000 ms，以驗證計時區間。\n", stderr);
+  change_apart(0x3ab6cc); show(1, "vulkan", 1); assert(calls > 1);
+  tile_service = false;
+  change_apart(0xf46285); show(1, "vulkan", 1); assert(calls == 1);
+  tile_service = true;
+  fail_on_call = 2;
+  change_apart(0xa8c382); show(1, "vulkan_then_software", 0); assert(calls == 2 && !gpu_online);
+  change_apart(0x387e11); show(1, "software", 0); assert(calls == 0);
+  memset(panel + var.yoffset * fix.line_length + var.xoffset * (var.bits_per_pixel / 8),
+         0xff, var.bits_per_pixel / 8);
+  force_present = true;
+  show(1, "software", 0); assert(!force_present && desktop_ready == 1);
+  gpu_online = true;
+  change_apart(0x8ab03e); show(1, "vulkan", 1); assert(calls == 1);
+  fail_on_call = 0;
+  change_apart(0x5a47c1); show(1, "vulkan", 1); assert(calls > 1);
+  fail_on_call = 1;
+  change_apart(0xe539af); show(1, "software_after_vulkan_error", 0); assert(calls == 1 && !gpu_online);
+  profile_frames = false;
+  change_apart(0xd93716); show(1, NULL, 0); assert(calls == 0);
+  fail_on_call = 0;
+  gpu_online = true;
+  change_apart(0x742b8d); show(1, NULL, 0); assert(calls == 1);
+  show(0, NULL, 0); assert(calls == 0);
+  uint32_t *content = source + LINUX_STATUS_HEIGHT * W;
+  activity_begin(0);
+  activity_place(content, W, 30, 40, 0, 0, W, H - LINUX_STATUS_HEIGHT, 0x176ae0);
+  activity_finish(content, W);
+  show(1, NULL, 0);
+  assert(activity_animate(content, W, 35));
+  calls = 0;
+  assert(linux_surface_activity_frame());
+  wait_for_panel();
+  assert(calls == 1);
+  /* 一般刷新再次檢查整張畫面時，應已完整包含 GPU 畫出的動畫。 */
+  show(0, NULL, 0);
+  previous.layer = malloc(sizeof *previous.layer);
+  previous.count = 1;
+  assert(previous.screen && previous.layer && !linux_set_screen(false));
+  assert(previous.screen && previous.layer && !transfer_releases);
+  allow_blank = true;
+  assert(linux_set_screen(false) && !previous.screen && !previous.layer && transfer_releases == 1);
+  assert(linux_set_screen(false) && transfer_releases == 1);
+  assert(linux_set_screen(true) && force_present);
+  show(1, NULL, 0);
+  assert(calls == 1 && previous.screen);
+  show(0, NULL, 0);
+  gpu_online = false;
+  assert(linux_set_screen(false) && !previous.screen);
+  assert(linux_set_screen(true));
+  show(1, NULL, 0);
+  assert(!calls && previous.screen);
+  free(previous.screen); free(map_x); free(map_y); free(panel);
+  printf("面板 %u 位元、旋轉 %d 度，局部繪圖、相容服務、失敗回復與喚醒通過。\n",
+         var.bits_per_pixel, angle);
+  if (var.bits_per_pixel == 32) {
+    large_panel();
+    puts("大型面板並行寫入、單核心與無法查詢核心數的回退、來源畫格生命週期通過。");
+  }
+  return 0;
+}

@@ -117,7 +117,27 @@ static int compare(const void *a, const void *b) {
   return descending ? -by : by;
 }
 static void sort_snapshot(void) {
-  if (current.count > 1) qsort(current.rows, (size_t)current.count, sizeof *current.rows, compare);
+  int n = current.count;
+  if (n < 2) return;
+  struct Process *rows = current.rows;
+  if (order == BY_PID) {
+    /* 本機採樣器依 PID 遞增送達。也接受反向與未排序的資料來源。 */
+    bool reverse = rows[0].pid > rows[n - 1].pid;
+    int i = 1;
+    for (; i < n; ++i)
+      if (reverse ? rows[i - 1].pid < rows[i].pid : rows[i - 1].pid > rows[i].pid) break;
+    if (i == n) {
+      if (reverse != descending) {
+        for (int left = 0, right = n - 1; left < right; ++left, --right) {
+          struct Process tmp = rows[left];
+          rows[left] = rows[right];
+          rows[right] = tmp;
+        }
+      }
+      return;
+    }
+  }
+  qsort(rows, (size_t)n, sizeof *rows, compare);
 }
 void process_view_end(void) {
   if (incomplete) return;

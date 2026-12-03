@@ -46,6 +46,7 @@ put agenticos-source /usr/local/sbin/agenticos-source 755
 put release-url /etc/agenticos/release-url 644
 put ota-public.der /etc/agenticos/ota-public.der 644
 put package.rsa.pub /etc/apk/keys/package.rsa.pub 644
+if command -v apk >/dev/null && [ -x admin-tools/install ]; then ./admin-tools/install; fi
 if [ -x board-update ]; then put board-update /opt/agenticos/board-update 755; fi
 ./install-utilities
 if [ -n "$board" ]; then

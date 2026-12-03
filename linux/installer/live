@@ -6,7 +6,8 @@ mkdir -p -m 700 "$state"
 cd "$state"
 printf 'AgenticOS %s · %s\n' "$(cat /etc/agenticos/version)" "$(apk --print-arch)" > edition
 set_status() { echo "$1" > status.next; mv status.next status; }
-candidates() {
+# 列舉時隔離區域狀態，避免最後一顆裝置覆蓋使用者選定的安裝目標。
+candidates() (
     for sys in /sys/block/*; do
         case "$(readlink -f "$sys")" in /sys/devices/virtual/*) continue;; esac
         dev="/dev/${sys##*/}"
@@ -19,7 +20,7 @@ candidates() {
         [ -r "$sys/diskseq" ] || continue
         printf '%s  %s GiB  #%s\n' "$dev" "$((size / 2097152))" "$(cat "$sys/diskseq")"
     done
-}
+)
 refresh() {
     candidates > disks.next; mv disks.next disks
     index=$(/usr/local/sbin/agenticos-source --index)
@@ -30,7 +31,8 @@ refresh() {
 install_system() (
     set -eu
     selection=$1
-    set -- agenticos-standard
+    /usr/local/libexec/agenticos-account check < "$state/account"
+    set -- agenticos-standard openssh openssh-server-common-openrc
     case "$tools" in yes) set -- "$@" agenticos-toolchain ;; no) ;; *) exit 2 ;; esac
     candidates > fresh
     grep -Fxq "$selection" fresh
@@ -58,6 +60,7 @@ install_system() (
     tar -czf "$state/target.tar.gz" -C "$root" etc
     candidates > fresh; grep -Fxq "$selection" fresh
     ERASE_DISKS="$dev" USE_EFI=1 BOOTLOADER=grub DEFAULT_DISK=none setup-disk -m sys -s 0 -o "$state/target.tar.gz" "$dev" < /dev/null
+    /usr/local/libexec/agenticos-admin-target first-install "$dev"
 )
 # 網路設好後可由安裝程式取得 Alpine 基底套件。介面尚未就緒時由 Wi-Fi 視窗處理。
 if [ -e /sys/class/net/eth0 ]; then (ip link set eth0 up && udhcpc -i eth0 -q -t 4 && touch net-ready) >/dev/null 2>&1 & fi

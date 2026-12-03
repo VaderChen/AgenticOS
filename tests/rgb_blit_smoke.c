@@ -1,0 +1,83 @@
+/* 逐點參照瀏覽器 RGB 縮放。來源緊鄰保護頁，覆蓋裁切與兩側的向量讀取邊界。 */
+#define _GNU_SOURCE
+#undef NDEBUG
+#include "../kernel/desktop.c"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+enum { W = 127, H = 79, GUARD = 19 };
+static uint32_t panel[(H + LINUX_STATUS_HEIGHT) * W + 2 * GUARD], expected[H * W];
+static unsigned random_state = 1440137;
+static unsigned pick(unsigned n) {
+    random_state = random_state * 1664525u + 1013904223u;
+    return (random_state >> 9) % n;
+}
+
+static void check(unsigned sw, unsigned sh, int w, int h, int x, int y, bool front_guard) {
+    size_t page = (size_t)sysconf(_SC_PAGESIZE), bytes = (size_t)sw * sh * sizeof(uint32_t);
+    size_t usable = (bytes + page - 1) / page * page, length = usable + 2 * page;
+    unsigned char *memory = mmap(NULL, length, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    assert(memory != MAP_FAILED);
+    assert(mprotect(memory + page, usable, PROT_READ | PROT_WRITE) == 0);
+    uint32_t *pixels = (uint32_t *)(memory + page + (front_guard ? 0 : usable - bytes));
+    for (unsigned i = 0; i < sw * sh; ++i)
+        pixels[i] = ((i & 1 ? 0xfeu : 0xffu) << 24) | ((i * 1664525u + 1013904223u) & 0xffffff);
+    assert(mprotect(memory + page, usable, PROT_READ) == 0);
+
+    Display screen = {.width=W, .height=H + LINUX_STATUS_HEIGHT, .stride=W, .pixels=panel + GUARD, .rgb=front_guard};
+    width=W; height=H; display=&screen; canvas=display->pixels + W * LINUX_STATUS_HEIGHT;
+    memset(panel, 0xa7, sizeof panel);
+    begin_edges();
+    canvas_viewport(0,0,0,0,W,H);
+    const unsigned positions[][2]={{4,3},{15,17},{63,31},{111,70}};
+    for (size_t i=0; i<sizeof positions/sizeof *positions; ++i)
+        linux_coverage(positions[i][0],positions[i][1],0xbda179,UINT64_C(0x1111222233334444));
+    assert(edge_count == sizeof positions/sizeof *positions);
+    memcpy(expected,canvas,sizeof expected);
+
+    int ox=(int)pick(11)-5, oy=(int)pick(9)-4;
+    int clip_x=(int)pick(22)-8, clip_y=(int)pick(12)-5;
+    int clip_w=(int)pick(W+6)+1, clip_h=(int)pick(H+5)+1;
+    if (pick(3)==0) { clip_x=clip_y=0; clip_w=W; clip_h=H; }
+    if (sh==1) { ox=oy=clip_x=clip_y=0; clip_w=W; clip_h=H; }
+    canvas_viewport(ox,oy,clip_x,clip_y,clip_w,clip_h);
+    bool erased[4]={0};
+    for(int ey=0;ey<H;++ey) for(int ex=0;ex<W;++ex) {
+        int px=ex-x-ox, py=ey-y-oy;
+        if(ex<clip_x || ex>=clip_x+clip_w || ey<clip_y || ey>=clip_y+clip_h ||
+           px<0 || px>=w || py<0 || py>=h)continue;
+        size_t i=(uint64_t)py*sh/(unsigned)h*sw+(uint64_t)px*sw/(unsigned)w;
+        expected[ey*W+ex]=pixels[i]&0xffffff;
+        for(unsigned j=0;j<4;++j)
+            if(positions[j][0]==(unsigned)ex && positions[j][1]==(unsigned)ey)erased[j]=true;
+    }
+    linux_blit_rgb(x,y,w,h,pixels,sw,sh);
+    assert(!memcmp(expected,canvas,sizeof expected));
+    for(unsigned j=0;j<4;++j)assert(linux_edge_visible(j)!=erased[j]);
+    for(unsigned i=0;i<GUARD;++i)
+        assert(panel[i]==0xa7a7a7a7 && panel[GUARD+W*(H+LINUX_STATUS_HEIGHT)+i]==0xa7a7a7a7);
+    assert(!munmap(memory,length));
+}
+
+int main(void) {
+    tile_columns=(W+EDGE_TILE-1)/EDGE_TILE;
+    tile_slots=tile_columns*((H+LINUX_STATUS_HEIGHT+EDGE_TILE-1)/EDGE_TILE);
+    tile_index=calloc(tile_slots,sizeof *tile_index);
+    assert(tile_index);
+    for(int w=1;w<=77;++w) for(int d=-1;d<=1;++d) {
+        unsigned small=(unsigned)(2*w/3+d > 0 ? 2*w/3+d : 1);
+        unsigned large=(unsigned)(4*w/3+d > 0 ? 4*w/3+d : 1);
+        check(small,1,w,1,0,5,false);
+        check(large,1,w,1,0,5,true);
+    }
+    for(unsigned i=0;i<800;++i) {
+        int w=1+(int)pick(138), h=1+(int)pick(86);
+        unsigned sw=i%6==0?(unsigned)w:1+pick(195);
+        check(sw,1+pick(105),w,h,(int)pick(48)-16,(int)pick(19)-6,i%2==1);
+    }
+    free(tile_index); free(edge_tiles); free(edges);
+    puts("1262 組 RGB 視窗、任意裁切、來源保護頁與反鋸齒保留檢查均通過。");
+}

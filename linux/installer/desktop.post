@@ -10,3 +10,18 @@ done
 mkdir -p /etc/runlevels/default
 ln -snf /etc/init.d/agenticos /etc/runlevels/default/agenticos
 ln -snf /etc/init.d/crond /etc/runlevels/default/crond
+
+graphics=/opt/agenticos/graphics
+board="$graphics/boards/TB-X705F"
+if [ "$(uname -m)" = aarch64 ] && grep -qsx 'BOARD=TB-X705F' /etc/tablet-board &&
+        [ -x "$board/tb-x705f-launch" ] && [ -x "$board/tb-x705f-vulkan" ]; then
+    # 通用 APK 若沒有新版板級程序，舊入口仍須可執行。硬連結同時避免第二份磁碟空間。
+    staged=$(mktemp -d "$graphics/.board.XXXXXX")
+    trap 'rm -rf "$staged"' EXIT
+    for name in tb-x705f-vulkan tb-x705f-launch; do
+        ln "$board/$name" "$staged/$name" || cp -p "$board/$name" "$staged/$name"
+    done
+    # 兩代啟動器都會從這個固定路徑啟動工作程序。
+    mv -f "$staged/tb-x705f-vulkan" "$graphics/tb-x705f-vulkan"
+    mv -f "$staged/tb-x705f-launch" "$graphics/board-vulkan"
+fi

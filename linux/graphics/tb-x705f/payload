@@ -1,0 +1,40 @@
+#!/bin/sh
+# 從專案根目錄執行。以內容核對產生可執行檔的程式、標頭與著色器。
+set -eu
+if command -v sha256sum >/dev/null 2>&1; then
+    digest() { sha256sum "$@"; }
+else
+    digest() { shasum -a 256 "$@"; }
+fi
+inputs() {
+    digest scripts/build-graphics.sh linux/graphics/tb-x705f/payload \
+        linux/graphics/gpu.c linux/graphics/service.c linux/graphics/damage.c linux/graphics/orb-raster.c \
+        linux/graphics/gpu.h linux/graphics/driver.h linux/graphics/protocol.h linux/graphics/damage.h \
+        linux/graphics/orb-raster.h linux/graphics/pixels.h linux/graphics/shaders/* \
+        linux/graphics/tb-x705f/*.c linux/graphics/tb-x705f/include/hardware/*.h \
+        build/graphics-ARM64/composite_comp.h build/graphics-ARM64/scene_vert.h build/graphics-ARM64/scene_frag.h
+}
+case "$1" in
+    inputs) inputs ;;
+    record)
+        inputs
+        (cd "$2" && digest tb-x705f-launch tb-x705f-vulkan)
+        ;;
+    stage)
+        built=$2; dest=$3
+        # 一般 ARM64 環境可只建置通用工作程序。未核對的舊輸出留在建置目錄。
+        if [ -r "$built/tb-x705f.sha256" ] && [ -x "$built/tb-x705f-launch" ] && [ -x "$built/tb-x705f-vulkan" ]; then
+            tmp=$(mktemp -d)
+            trap 'rm -rf "$tmp"' EXIT
+            cp "$built/tb-x705f-launch" "$built/tb-x705f-vulkan" "$tmp/"
+            # 驗證實際將封裝的副本，建置端可在另一個程序更新原始檔。
+            if sh "$0" record "$tmp" > "$tmp/check" && cmp -s "$built/tb-x705f.sha256" "$tmp/check"; then
+                mkdir -p "$dest"
+                cp "$tmp/tb-x705f-launch" "$tmp/tb-x705f-vulkan" "$dest/"
+                exit 0
+            fi
+        fi
+        echo '本次 ARM64 套件僅含通用 Vulkan；已安裝的 P10 專用程序會保留。' >&2
+        ;;
+    *) exit 2 ;;
+esac

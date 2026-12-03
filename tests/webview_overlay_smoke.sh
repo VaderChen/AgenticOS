@@ -2,6 +2,7 @@
 # 在獨立目錄驗證完整包、增量包、錯誤基底與回復。需 Linux 的 cp 與 mv。
 set -eu
 source=${1:?請指定 install-webview}
+repo=$(CDPATH='' cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 work=$(readlink -f "$work")
@@ -35,6 +36,15 @@ new=$(readlink -f data/webview-vm)
 (cd "$new" && sha256sum -c SHA256SUMS >/dev/null)
 sh install patch.tgz
 [ "$(readlink -f data/webview-vm)" = "$new" ]
+# 不完整清單即使列出的 SHA 仍正確，也不能取代目前可啟動的版本。
+cp patch/SHA256SUMS original-manifest
+awk '$2!="./start"' original-manifest > patch/SHA256SUMS
+tar -czf partial.tgz -C patch .
+sh install full.tgz
+if sh install partial.tgz; then exit 1; fi
+[ "$(readlink -f data/webview-vm)" = "$old" ]
+cp original-manifest patch/SHA256SUMS
+sh install patch.tgz
 printf '錯誤版本\n' > patch/start
 tar -czf invalid.tgz -C patch .
 if sh install invalid.tgz; then exit 1; fi
@@ -44,16 +54,50 @@ if sh install invalid.tgz; then exit 1; fi
 [ "$(readlink -f data/webview-vm)" = "$old" ]
 echo 'WebView 增量安裝、共用檔案、重試、錯誤基底、內容校驗與回復通過。'
 
+# 小型基底使用自己的校驗碼，執行原封裝程式及安裝器。新版與舊版應可互相切換。
+mkdir -p fixture/scripts fixture/linux/webview/vm tick
+cp "$repo/scripts/package-p10-webview-update.sh" fixture/scripts/
+cp "$repo/linux/webview/vm/start" fixture/linux/webview/vm/
+(cd full && sha256sum kernel) > fixture/linux/webview/vm/p10-kernel-base.sha256
+printf '相容核心\n' > tick/kernel
+printf '無網卡的開機環境\n' > tick/initramfs
+cp full/initramfs patch/initramfs
+printf '繪圖更新\n' > suffix
+cat suffix >> patch/initramfs
+(cd patch && sha256sum ./initramfs) > patch/SHA256SUMS
+cat tick/initramfs suffix > expected-webview
+for version in old new; do
+    if [ "$version" = new ]; then printf '含網卡的開機環境\n' > tick/chrome-initramfs; fi
+    for graphics in - patch; do
+        archive="$version-$graphics.tgz"
+        sh fixture/scripts/package-p10-webview-update.sh full "$graphics" tick "$archive"
+        sh install "$archive"
+        installed=$(readlink -f data/webview-vm)
+        (cd "$installed" && sha256sum -c SHA256SUMS >/dev/null)
+        cmp tick/kernel "$installed/p10-tcg/kernel"
+        expected=tick/initramfs
+        if [ "$graphics" = patch ]; then expected=expected-webview; fi
+        cmp "$expected" "$installed/p10-tcg/initramfs"
+        if [ "$version" = new ]; then
+            cmp tick/chrome-initramfs "$installed/p10-tcg/chrome-initramfs"
+            grep -Fq '  ./p10-tcg/chrome-initramfs' "$installed/SHA256SUMS"
+        else
+            [ ! -e "$installed/p10-tcg/chrome-initramfs" ]
+        fi
+    done
+done
+sh install old-patch.tgz
+[ ! -e data/webview-vm/p10-tcg/chrome-initramfs ]
+echo 'P10 新舊核心增量的封裝、內容校驗、繪圖更新隔離與回復通過。'
+
 if [ "$(id -u)" = 0 ]; then
     # 在一般 Linux CI 也能驗證 ARM64 遷移及 X64 的分流。只修改隔離目錄裡的模擬板型。
-    mkdir -p mock-bin full/p10-tcg
-    cat >mock-bin/uname <<'EOF'
-#!/bin/sh
-cat "$TEST_ARCH_FILE"
-EOF
-    chmod 755 mock-bin/uname
+    mkdir -p full/p10-tcg
+    # Alpine 的 ash 可能直接執行內建 uname，因此在測試用安裝器注入架構資料來源。
+    sed 's/uname -m/cat "$TEST_ARCH_FILE"/g' install > install-arch
+    mv install-arch install
     TEST_ARCH_FILE=$work/arch
-    export TEST_ARCH_FILE PATH="$work/mock-bin:$PATH"
+    export TEST_ARCH_FILE
     echo aarch64 >arch
     cp arch full/architecture
     cp full/kernel full/p10-tcg/kernel

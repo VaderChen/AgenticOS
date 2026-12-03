@@ -1,6 +1,29 @@
 #include "../linux/graphics/orb-raster.h"
+#undef NDEBUG
 #include <assert.h>
 #include <stdlib.h>
+
+/* 用四個獨立的色頻算下整平均，核對橫向及縱向插值的捨入順序。 */
+static uint32_t interpolate(uint32_t a, uint32_t b, unsigned phase) {
+    uint32_t result = 0;
+    for (unsigned shift = 0; shift < 32; shift += 8) {
+        unsigned left = (a >> shift) & 255u, right = (b >> shift) & 255u;
+        unsigned middle = (left + right) / 2;
+        unsigned v = phase == 0 ? left : phase == 1 ? (left + middle) / 2 :
+                     phase == 2 ? middle : (middle + right) / 2;
+        result |= v << shift;
+    }
+    return result;
+}
+static uint32_t sample_at(const struct OrbRaster *r, const uint32_t *samples, unsigned x, unsigned y) {
+    struct Region b = r->core, g = r->grid;
+    if (x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h)
+        return samples[(size_t)g.w*g.h + (size_t)(y-b.y)*b.w + x-b.x];
+    unsigned col = (x - g.x) / ORB_GRID_STEP, row = (y - g.y) / ORB_GRID_STEP;
+    unsigned px = (x - g.x) % ORB_GRID_STEP, py = (y - g.y) % ORB_GRID_STEP;
+    const uint32_t *s = samples + (size_t)row*g.w + col;
+    return interpolate(interpolate(s[0],s[g.w],py), interpolate(s[1],s[g.w+1],py), px);
+}
 
 /* 各種面板方向的中央細節、霧色、局部更新和遮住光球的視窗必須分別保留。 */
 int main(void) {
@@ -22,16 +45,13 @@ int main(void) {
         assert(graphics_orb_mask(&mask,&f,scene,mx,my));
         size_t samples=graphics_orb_samples(&layout);
         uint32_t *color=malloc(samples*4);assert(color);
-        size_t dots=(size_t)layout.grid.w*layout.grid.h;
-        for(size_t i=0;i<samples;i++)color[i]=i<dots?0xff567899:0xff3680ad;
+        for(size_t i=0;i<samples;i++)color[i]=((uint32_t)i*0x9e3779b9u)^0x80dd55c3u;
         graphics_orb_blit(&mask,&f,&layout,color,(uint8_t *)panel,f.dw*4);
         for(unsigned y=0;y<f.dh;y++)for(unsigned x=0;x<f.dw;x++){
             unsigned sx=r%180?my[y]:mx[x],sy=r%180?mx[x]:my[y];
-            const struct Region b=layout.core;
             bool inside=x>=f.x&&x<f.x+f.w&&y>=f.y&&y<f.y+f.h;
-            bool detail=x>=b.x&&x<b.x+b.w&&y>=b.y&&y<b.y+b.h;
             assert(panel[y*f.dw+x]==(inside&&scene[sy*W+sx]==GFX_ORB_PIXEL ?
-                (detail?0xff3680ad:0xff567899):0x123456));
+                sample_at(&layout,color,x,y):0x123456));
         }
         free(color);free(mask.rows);free(mask.runs);
     }

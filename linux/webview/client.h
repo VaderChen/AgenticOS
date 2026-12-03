@@ -5,6 +5,8 @@ bool webview_open(const char *html, const char *script, const char *locale,
                   unsigned w, unsigned h);
 void webview_close(void);
 void webview_poll(void);
+/* 消費協定資料。完整、已回 ACK 且有變更的畫格傳回 true。 */
+bool webview_poll_frame(void);
 void webview_desktop_ready(void);
 void webview_defer_prewarm(bool defer);
 int webview_descriptor(void);

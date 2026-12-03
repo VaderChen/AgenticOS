@@ -1,15 +1,42 @@
-use super::{clean, read_proc_text, visit_pids};
+use super::clean;
 use anyhow::{Context, Result, ensure};
+use rustix::fs::{Mode, OFlags, openat};
 use std::{
     borrow::Cow,
-    collections::HashMap,
-    io::{self, Write},
+    collections::BTreeMap,
+    fmt::Write as _,
+    fs::File,
+    io::{self, Read, Write},
     path::Path,
     time::{Duration, Instant},
 };
 
 pub(super) fn split_stat(stat: &str) -> Option<(&str, &str)> {
     stat.split_once('(')?.1.rsplit_once(')')
+}
+
+pub(super) fn read_stat<'a>(path: &Path, buf: &'a mut [u8; 1024]) -> io::Result<Cow<'a, str>> {
+    read_stat_file(File::open(path)?, buf)
+}
+
+pub(super) fn read_stat_file(mut file: File, buf: &mut [u8; 1024]) -> io::Result<Cow<'_, str>> {
+    let n = loop {
+        match file.read(buf) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            result => break result?,
+        }
+    };
+    // procfs 的 stat 一次產生一筆記錄，comm 本身也可能含換行。
+    // 只有短於緩衝區且讀到記錄末尾時才借用原資料，填滿時繼續讀到 EOF。
+    if n == 0 || (n < buf.len() && buf[n - 1] == b'\n') {
+        return Ok(String::from_utf8_lossy(&buf[..n]));
+    }
+    let mut full = buf[..n].to_vec();
+    file.read_to_end(&mut full)?;
+    Ok(Cow::Owned(match String::from_utf8(full) {
+        Ok(text) => text,
+        Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+    }))
 }
 
 #[derive(serde::Serialize)]
@@ -28,8 +55,12 @@ struct Activity<'a> {
     mem_kib: u64,
 }
 
-fn parse(pid: u32, stat: &str, hz: u64, page_kib: u64) -> Option<Activity<'_>> {
-    let (name, rest) = split_stat(stat)?;
+fn parse<'a>(
+    pid: u32,
+    (name, rest): (&'a str, &'a str),
+    hz: u64,
+    page_kib: u64,
+) -> Option<Activity<'a>> {
     let mut f = rest.split_ascii_whitespace();
     let state = f.next()?;
     let parent = f.next()?.parse().ok()?;
@@ -54,24 +85,69 @@ fn parse(pid: u32, stat: &str, hz: u64, page_kib: u64) -> Option<Activity<'_>> {
     })
 }
 
-type Samples = HashMap<(u32, u64), (u64, Instant)>;
+struct Sample {
+    pid: u32,
+    start: u64,
+    ticks: u64,
+    at: Instant,
+}
+type Samples = Vec<Sample>;
+
+#[cfg(target_os = "linux")]
+pub(super) fn collect_pids(directory: &File, pids: &mut Vec<u32>) -> Result<()> {
+    // getdents 一批可含數百個 PID；名稱只在目前這批有效，直接解析後便釋放。
+    let mut storage = [std::mem::MaybeUninit::uninit(); 16384];
+    let mut entries = rustix::fs::RawDir::new(directory, &mut storage);
+    while let Some(entry) = entries.next() {
+        let entry = match entry {
+            Err(rustix::io::Errno::INTR) => continue,
+            other => other?,
+        };
+        if let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .ok()
+            .and_then(|name| name.parse().ok())
+        {
+            pids.push(pid);
+        }
+    }
+    Ok(())
+}
 
 fn sample(
     procfs: &Path,
     hz: u64,
     page_kib: u64,
-    last: &Samples,
+    last: &[Sample],
     out: &mut impl Write,
 ) -> Result<Samples> {
     let mut next = Samples::with_capacity(last.len());
     let mut pids = Vec::with_capacity(last.len());
-    visit_pids(procfs, |pid, _| pids.push(pid))?;
+    let directory = File::open(procfs)?;
+    #[cfg(target_os = "linux")]
+    collect_pids(&directory, &mut pids)?;
+    #[cfg(not(target_os = "linux"))]
+    super::visit_pids(procfs, |pid, _| pids.push(pid))?;
     pids.sort_unstable();
-    let mut bytes = Vec::new();
+    let mut prior = last.iter().peekable();
+    let mut stat_path = String::with_capacity(16);
+    let mut bytes = [0; 1024];
     writeln!(out, "BEGIN")?;
     out.flush()?;
     for (index, pid) in pids.into_iter().enumerate() {
-        let text = match read_proc_text(&procfs.join(pid.to_string()).join("stat"), &mut bytes) {
+        stat_path.clear();
+        write!(stat_path, "{pid}/stat")?;
+        let stat = openat(
+            &directory,
+            stat_path.as_str(),
+            OFlags::RDONLY | OFlags::CLOEXEC,
+            Mode::empty(),
+        );
+        let text = match stat
+            .map_err(io::Error::from)
+            .and_then(|fd| read_stat_file(File::from(fd), &mut bytes))
+        {
             Err(e)
                 if matches!(e.kind(), io::ErrorKind::NotFound)
                     || e.raw_os_error() == Some(libc::ESRCH) =>
@@ -84,22 +160,31 @@ fn sample(
             }
             Ok(text) => text,
         };
-        let Some(p) = parse(pid, &text, hz, page_kib) else {
+        let Some(p) = split_stat(&text).and_then(|stat| parse(pid, stat, hz, page_kib)) else {
             writeln!(out, "U\t{pid}")?;
             continue;
         };
-        let id = (pid, p.start_ticks);
         let at = Instant::now();
-        let usage = last
-            .get(&id)
-            .and_then(|&(ticks, when)| {
-                let delta = p.ticks.checked_sub(ticks)?;
-                let elapsed = at.duration_since(when).as_secs_f64();
+        // 每輪皆依 PID 遞增輸出，與上一輪同步往前即可。啟動時間區分重用的 PID。
+        while prior.peek().is_some_and(|s| s.pid < pid) {
+            prior.next();
+        }
+        let usage = prior
+            .next_if(|s| s.pid == pid)
+            .filter(|s| s.start == p.start_ticks)
+            .and_then(|s| {
+                let delta = p.ticks.checked_sub(s.ticks)?;
+                let elapsed = at.duration_since(s.at).as_secs_f64();
                 (elapsed > 0.)
                     .then(|| (1000. * delta as f64 / (hz as f64 * elapsed)).round() as i64)
             })
             .unwrap_or(-1);
-        next.insert(id, (p.ticks, at));
+        next.push(Sample {
+            pid,
+            start: p.start_ticks,
+            ticks: p.ticks,
+            at,
+        });
         writeln!(
             out,
             "P\t{pid}\t{}\t{}\t{}\t{}\t{}\t{usage}\t{}\t{}\t{}\t{}",
@@ -132,27 +217,168 @@ fn units() -> Result<(u64, u64)> {
     Ok((hz as u64, page as u64 / 1024))
 }
 
-pub(super) fn print_process(raw: &str, json: bool) -> Result<()> {
-    let pid = raw
-        .parse::<u32>()
+pub(super) fn positive_pid(raw: &str) -> Result<u32> {
+    raw.parse::<u32>()
         .ok()
         .filter(|p| (1..=i32::MAX as u32).contains(p) && raw.bytes().all(|c| c.is_ascii_digit()))
-        .context("PID 必須是正整數")?;
+        .context("PID 必須是正整數")
+}
+
+pub(super) fn print_process(raw: &str, json: bool) -> Result<()> {
+    let pid = positive_pid(raw)?;
     let (hz, page_kib) = units()?;
-    let mut buf = Vec::new();
-    let text = read_proc_text(
-        &Path::new("/proc").join(pid.to_string()).join("stat"),
-        &mut buf,
+    print_detail(
+        &Path::new("/proc").join(pid.to_string()),
+        pid,
+        hz,
+        page_kib,
+        json,
+        io::stdout().lock(),
+    )
+}
+
+const IO_FIELDS: [&str; 7] = [
+    "rchar",
+    "wchar",
+    "syscr",
+    "syscw",
+    "read_bytes",
+    "write_bytes",
+    "cancelled_write_bytes",
+];
+
+#[derive(serde::Serialize)]
+struct ProcessIo {
+    status: &'static str,
+    #[serde(flatten)]
+    counters: BTreeMap<&'static str, u64>,
+}
+
+pub(super) fn read_io(directory: &File, data: &mut String) -> io::Result<()> {
+    data.clear();
+    let fd = openat(
+        directory,
+        "io",
+        OFlags::RDONLY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(io::Error::from)?;
+    File::from(fd).read_to_string(data)?;
+    Ok(())
+}
+
+pub(super) fn io_counters(data: &str) -> impl Iterator<Item = (&str, u64)> {
+    data.lines().filter_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        Some((key, value.trim().parse().ok()?))
+    })
+}
+
+fn process_io(directory: &File) -> ProcessIo {
+    let mut counters = BTreeMap::new();
+    let mut data = String::with_capacity(256);
+    let status = match read_io(directory, &mut data) {
+        Ok(_) => {
+            for (key, value) in io_counters(&data) {
+                if let Some(&field) = IO_FIELDS.iter().find(|&&f| f == key) {
+                    counters.insert(field, value);
+                }
+            }
+            if counters.is_empty() {
+                "unavailable"
+            } else {
+                "available"
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => "permission_denied",
+        Err(e) if e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ESRCH) => {
+            "unavailable"
+        }
+        Err(_) => "read_error",
+    };
+    ProcessIo { status, counters }
+}
+
+#[derive(serde::Serialize)]
+struct PageFaults {
+    minor: Option<u64>,
+    children_minor: Option<u64>,
+    major: Option<u64>,
+    children_major: Option<u64>,
+}
+
+fn page_faults(stat_after_name: &str) -> PageFaults {
+    // 第 3 欄起算；第 10 至 13 欄依序為 minflt、cminflt、majflt、cmajflt。
+    let mut fields = stat_after_name.split_ascii_whitespace().skip(7);
+    let mut next = || fields.next().and_then(|value| value.parse().ok());
+    PageFaults {
+        minor: next(),
+        children_minor: next(),
+        major: next(),
+        children_major: next(),
+    }
+}
+
+#[derive(serde::Serialize)]
+struct ProcessDetail<'a> {
+    #[serde(flatten)]
+    activity: Activity<'a>,
+    io: ProcessIo,
+    page_faults: PageFaults,
+}
+
+fn print_detail(
+    path: &Path,
+    pid: u32,
+    hz: u64,
+    page_kib: u64,
+    json: bool,
+    mut out: impl Write,
+) -> Result<()> {
+    // 固定同一個 procfs 程序目錄。程序離開之後，第二次開檔不會跟到重用 PID 的新程序。
+    #[cfg(target_os = "linux")]
+    let access = OFlags::PATH;
+    #[cfg(not(target_os = "linux"))]
+    let access = OFlags::RDONLY;
+    let directory = File::from(
+        rustix::fs::open(
+            path,
+            access | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .with_context(|| format!("無法讀取 PID {pid}"))?,
+    );
+    let fd = openat(
+        &directory,
+        "stat",
+        OFlags::RDONLY | OFlags::CLOEXEC,
+        Mode::empty(),
     )
     .with_context(|| format!("無法讀取 PID {pid}"))?;
-    let p = parse(pid, &text, hz, page_kib).context("無法解析程序狀態")?;
+    let mut buf = [0; 1024];
+    let text =
+        read_stat_file(File::from(fd), &mut buf).with_context(|| format!("無法讀取 PID {pid}"))?;
+    let stat = split_stat(&text).context("無法解析程序名稱")?;
+    let p = parse(pid, stat, hz, page_kib).context("無法解析程序狀態")?;
+    let page_faults = page_faults(stat.1);
+    let io = process_io(&directory);
     if json {
-        println!("{}", serde_json::to_string(&p)?);
+        serde_json::to_writer(
+            &mut out,
+            &ProcessDetail {
+                activity: p,
+                io,
+                page_faults,
+            },
+        )?;
+        writeln!(out)?;
     } else {
-        println!(
+        writeln!(
+            out,
             "PID\tPPID\tSTATE\tTHREADS\tNICE\tMEM_KiB\tVIRT_KiB\tCPU_SECONDS\tSTART_TICKS\tNAME"
-        );
-        println!(
+        )?;
+        writeln!(
+            out,
             "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             p.pid,
             p.ppid,
@@ -164,7 +390,25 @@ pub(super) fn print_process(raw: &str, json: bool) -> Result<()> {
             p.cpu_seconds,
             p.start_ticks,
             p.name
-        );
+        )?;
+        writeln!(out, "I/O\t{}", io.status)?;
+        for field in IO_FIELDS {
+            if let Some(count) = io.counters.get(field) {
+                writeln!(out, "{field}:\t{count}")?;
+            }
+        }
+        writeln!(out, "累積缺頁次數（程序本身及已回收子程序）")?;
+        for (key, count) in [
+            ("minflt", page_faults.minor),
+            ("majflt", page_faults.major),
+            ("cminflt", page_faults.children_minor),
+            ("cmajflt", page_faults.children_major),
+        ] {
+            match count {
+                Some(n) => writeln!(out, "{key}:\t{n}")?,
+                None => writeln!(out, "{key}:\t—")?,
+            }
+        }
     }
     Ok(())
 }
@@ -187,6 +431,93 @@ mod tests {
     use super::*;
     use std::fs;
     #[test]
+    fn detail_preserves_process_fields_with_partial_missing_or_denied_io() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path();
+        fs::write(
+            path.join("stat"),
+            "431 (worker) S 2 1 1 0 0 0 0 4294967297 7 18446744073709551615 200 100 0 0 20 -2 3 0 56 8192 0\n",
+        )?;
+        let read = || -> Result<serde_json::Value> {
+            let mut bytes = Vec::new();
+            print_detail(path, 431, 100, 4, true, &mut bytes)?;
+            Ok(serde_json::from_slice(&bytes)?)
+        };
+        let mut expected = serde_json::json!({"pid":431,"ppid":2,"state":"S","threads":3,"nice":-2,"mem_kib":0,"virtual_kib":8,"cpu_seconds":3,"start_ticks":56,"name":"worker","io":{"status":"unavailable"}});
+        expected["page_faults"] = serde_json::json!({"minor":0,"children_minor":4294967297u64,"major":7,"children_major":u64::MAX});
+        assert_eq!(read()?, expected);
+        let io_path = path.join("io");
+        fs::write(
+            &io_path,
+            "wchar: 0\nsyscw: 4294967297\nread_bytes: 18446744073709551615\nrchar: malformed\nunknown: 124\n",
+        )?;
+        expected["io"] = serde_json::json!({"status":"available","wchar":0,"syscw":4294967297u64,"read_bytes":u64::MAX});
+        assert_eq!(read()?, expected);
+        let mut plain = Vec::new();
+        print_detail(path, 431, 100, 4, false, &mut plain)?;
+        let plain = std::str::from_utf8(&plain)?;
+        assert!(plain.starts_with("PID\tPPID\tSTATE\tTHREADS\tNICE\tMEM_KiB\tVIRT_KiB\tCPU_SECONDS\tSTART_TICKS\tNAME\n431\t2\tS\t3\t-2\t0\t8\t3\t56\tworker\n"));
+        assert!(plain.contains("syscw:\t4294967297\n"));
+        assert!(plain.contains(
+            "minflt:\t0\nmajflt:\t7\ncminflt:\t4294967297\ncmajflt:\t18446744073709551615\n"
+        ));
+        if unsafe { libc::geteuid() } != 0 {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&io_path, fs::Permissions::from_mode(0))?;
+            expected["io"] = serde_json::json!({"status":"permission_denied"});
+            assert_eq!(read()?, expected);
+        }
+        fs::remove_file(path.join("stat"))?;
+        assert!(read().is_err());
+        Ok(())
+    }
+    #[test]
+    fn page_faults_preserve_partial_counters_and_complex_names() {
+        let (_, fields) = split_stat("42 (a )\nb) R 1 2 3 4 5 6 123 unknown -1 9").unwrap();
+        let faults = page_faults(fields);
+        assert_eq!(
+            (
+                faults.minor,
+                faults.children_minor,
+                faults.major,
+                faults.children_major
+            ),
+            (Some(123), None, None, Some(9))
+        );
+    }
+    #[test]
+    fn io_uses_the_original_process_directory() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("431");
+        fs::create_dir(&path)?;
+        fs::write(path.join("io"), "rchar: 12\n")?;
+        let original = File::open(&path)?;
+        fs::rename(&path, temp.path().join("departed"))?;
+        fs::create_dir(&path)?;
+        fs::write(path.join("io"), "rchar: 999\n")?;
+        assert_eq!(process_io(&original).counters["rchar"], 12);
+        assert_eq!(process_io(&File::open(path)?).counters["rchar"], 999);
+        Ok(())
+    }
+    #[test]
+    fn reads_stat_across_buffer_boundaries_and_embedded_newlines() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("stat");
+        let mut buf = [0; 1024];
+        let short = b"41 (worker)\nname) S 1 2\n";
+        for value in [
+            short.to_vec(),
+            Vec::new(),
+            [b"41 (".as_slice(), &vec![b'x'; 1019], b"\n) S 1 2\n"].concat(),
+            [b"41 (".as_slice(), &vec![b'x'; 2500], b"\xff) S 1 2"].concat(),
+        ] {
+            fs::write(&path, &value)?;
+            assert_eq!(read_stat(&path, &mut buf)?, String::from_utf8_lossy(&value));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn includes_idle_kernel_tasks_and_separates_pid_reuse() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let task = dir.path().join("431");
@@ -199,7 +530,12 @@ mod tests {
         };
         update(56)?;
         let mut last = Samples::new();
-        last.insert((431, 55), (200, Instant::now() - Duration::from_secs(2)));
+        last.push(Sample {
+            pid: 431,
+            start: 55,
+            ticks: 200,
+            at: Instant::now() - Duration::from_secs(2),
+        });
         let mut buf = Vec::new();
         let last = sample(dir.path(), 100, 4, &last, &mut buf)?;
         assert_eq!(
@@ -209,6 +545,57 @@ mod tests {
         let mut buf = Vec::new();
         sample(dir.path(), 100, 4, &last, &mut buf)?;
         assert!(String::from_utf8(buf)?.contains("\t-2\t0\t0\t8\t3\t"));
+        Ok(())
+    }
+
+    #[test]
+    fn matches_sorted_samples_after_tasks_exit_or_restart() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        for pid in [80, 60, 52, 50, 40, 30, 20] {
+            let path = root.join(pid.to_string());
+            fs::create_dir(&path)?;
+            match pid {
+                50 => continue,                           // 取得 PID 之後程序已退出。
+                52 => fs::create_dir(path.join("stat"))?, // 存在但無法讀取。
+                _ => fs::write(
+                    path.join("stat"),
+                    format!("{pid} (task) S 1 1 1 0 0 0 0 0 0 0 200 0 0 0 20 0 1 0 {pid} 8192 4\n"),
+                )?,
+            }
+        }
+        let at = Instant::now() - Duration::from_secs(1);
+        let prior = [
+            (10, 10, 2),
+            (20, 20, 200),
+            (40, 39, 100),
+            (60, 60, 300),
+            (80, 80, 150),
+        ]
+        .map(|(pid, start, ticks)| Sample {
+            pid,
+            start,
+            ticks,
+            at,
+        });
+        let mut out = Vec::new();
+        let next = sample(root, 100, 4, &prior, &mut out)?;
+        assert_eq!(
+            next.iter().map(|s| s.pid).collect::<Vec<_>>(),
+            [20, 30, 40, 60, 80]
+        );
+        let output = std::str::from_utf8(&out)?;
+        assert!(output.contains("\nU\t52\n"));
+        let rows: Vec<_> = output
+            .lines()
+            .filter_map(|line| {
+                let fields: Vec<_> = line.split('\t').collect();
+                (fields[0] == "P").then(|| (fields[1], fields[7].parse::<i64>().unwrap()))
+            })
+            .collect();
+        assert_eq!(&rows[..4], &[("20", 0), ("30", -1), ("40", -1), ("60", -1)]);
+        assert_eq!(rows[4].0, "80");
+        assert!(rows[4].1 > 0);
         Ok(())
     }
 }

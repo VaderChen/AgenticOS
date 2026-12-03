@@ -45,6 +45,7 @@ else
     cp linux/webview/vm/init linux/webview/vm/start "$trainer/linux/webview/vm/"
     cp linux/webview/protocol.h "$trainer/linux/webview/"
     cp tests/webview_smoke.c tests/webview_shader_*.h "$trainer/tests/"
+    cp -R tests/webview_graphics "$trainer/tests/"
     docker build --platform "linux/$platform" --build-arg "BASE=$host" -t "agenticos-web-trainer:$platform" \
         -f "$trainer/linux/webview/vm/cache/Containerfile" "$trainer"
     sh linux/webview/vm/cache/package "$stage" "$platform" "$triple"

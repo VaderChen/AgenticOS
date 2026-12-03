@@ -14,6 +14,9 @@
 #include <wpe/headless/wpe-headless.h>
 #include <wpe/webkit.h>
 #include <wpe/wpe-platform.h>
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 #define PAGE "agentic-app://app/index.html"
 #define WARM "agentic-app://app/warm"
@@ -34,6 +37,7 @@ static WPEBuffer *pending;
 static EGLDisplay egl_display = EGL_NO_DISPLAY;
 static EGLContext egl_context = EGL_NO_CONTEXT;
 static EGLSurface egl_surface = EGL_NO_SURFACE;
+static GLuint readback_fbo;
 static gboolean write_all(int fd, const void *data, size_t count) {
   const guint8 *p = data;
   while (count) {
@@ -61,25 +65,78 @@ static gboolean read_all(int fd, void *data, size_t count) {
   return TRUE;
 }
 /* EGL 將 DMA-BUF 匯入紋理，以便在只有 framebuffer 的桌面讀回。 */
-static gboolean init_egl(void) {
-  if (egl_context != EGL_NO_CONTEXT)
-    return TRUE;
-  egl_display = wpe_display_get_egl_display(display, NULL);
-  if (egl_display == EGL_NO_DISPLAY || !eglBindAPI(EGL_OPENGL_ES_API))
-    return FALSE;
-  const EGLint config_attr[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
-                                EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_NONE};
-  EGLConfig config;
-  EGLint n = 0;
-  if (!eglChooseConfig(egl_display, config_attr, &config, 1, &n) || n != 1)
-    return FALSE;
-  const EGLint ca[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE},
-               sa[] = {EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE};
-  egl_surface = eglCreatePbufferSurface(egl_display, config, sa);
-  egl_context = eglCreateContext(egl_display, config, EGL_NO_CONTEXT, ca);
-  return egl_context != EGL_NO_CONTEXT && egl_surface != EGL_NO_SURFACE &&
-         eglMakeCurrent(egl_display, egl_surface, egl_surface, egl_context);
+static void clear_egl(void) {
+  if (egl_context != EGL_NO_CONTEXT) {
+    if (eglGetCurrentContext() == egl_context)
+      eglMakeCurrent(egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    eglDestroyContext(egl_display, egl_context);
+  }
+  if (egl_surface != EGL_NO_SURFACE)
+    eglDestroySurface(egl_display, egl_surface);
+  egl_context = EGL_NO_CONTEXT;
+  egl_surface = EGL_NO_SURFACE;
+  egl_display = EGL_NO_DISPLAY;
+  /* FBO 隨自己的 context 銷毀，不能在 WPE 的其他 context 刪除同名物件。 */
+  readback_fbo = 0;
 }
+static gboolean init_egl(void) {
+  if (egl_context != EGL_NO_CONTEXT && eglGetCurrentContext() == egl_context &&
+      eglGetCurrentDisplay() == egl_display &&
+      eglGetCurrentSurface(EGL_DRAW) == egl_surface &&
+      eglGetCurrentSurface(EGL_READ) == egl_surface)
+    return TRUE;
+  if (!eglBindAPI(EGL_OPENGL_ES_API))
+    return FALSE;
+  if (egl_context == EGL_NO_CONTEXT) {
+    EGLDisplay dpy = wpe_display_get_egl_display(display, NULL);
+    if (dpy == EGL_NO_DISPLAY)
+      return FALSE;
+    const EGLint config_attr[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+                                  EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_NONE};
+    EGLConfig config;
+    EGLint n = 0;
+    if (!eglChooseConfig(dpy, config_attr, &config, 1, &n) || n != 1)
+      return FALSE;
+    const EGLint ca[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE},
+                 sa[] = {EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE};
+    egl_surface = eglCreatePbufferSurface(dpy, config, sa);
+    if (egl_surface == EGL_NO_SURFACE)
+      return FALSE;
+    egl_display = dpy;
+    egl_context = eglCreateContext(dpy, config, EGL_NO_CONTEXT, ca);
+  }
+  /* WPE 與服務共用主執行緒，讀回前重新綁定自己的內容與表面。 */
+  if (egl_context != EGL_NO_CONTEXT &&
+      eglMakeCurrent(egl_display, egl_surface, egl_surface, egl_context))
+    return TRUE;
+  clear_egl();
+  return FALSE;
+}
+/* 桌面協定的像素為 0x00RRGGBB。以四個像素為組，尾端可為任意寬度。 */
+static void frame_rgb(guint32 *dst, guint count, GLenum format) {
+  guint i = 0;
+  const guint aligned = count & ~3u;
+  if (format == GL_BGRA_EXT) {
+    for (; i < aligned; i += 4)
+      for (guint j = 0; j < 4; j++)
+        dst[i + j] &= 0xffffff;
+    for (; i < count; i++)
+      dst[i] &= 0xffffff;
+    return;
+  }
+#if defined(__ARM_NEON)
+  for (; i < aligned; i += 4) {
+    uint8x16_t rgba = vreinterpretq_u8_u32(vld1q_u32(dst + i));
+    uint32x4_t rgb = vshrq_n_u32(vreinterpretq_u32_u8(vrev32q_u8(rgba)), 8);
+    vst1q_u32(dst + i, rgb);
+  }
+#endif
+  for (; i < count; i++) {
+    guint32 p = dst[i];
+    dst[i] = ((p & 255) << 16) | (p & 0xff00) | ((p >> 16) & 255);
+  }
+}
+
 static gboolean dma_pixels(WPEBuffer *b, guint32 *dst, guint w, guint h) {
   int fence = wpe_buffer_get_rendering_fence(b);
   if (fence >= 0) {
@@ -87,56 +144,86 @@ static gboolean dma_pixels(WPEBuffer *b, guint32 *dst, guint w, guint h) {
     if (poll(&pf, 1, 1500) <= 0)
       return FALSE;
   }
-  if (!init_egl() || !epoxy_has_gl_extension("GL_OES_EGL_image"))
+  if (!init_egl() || (!readback_fbo && !epoxy_has_gl_extension("GL_OES_EGL_image")))
     return FALSE;
   EGLImageKHR image = wpe_buffer_import_to_egl_image(b, NULL);
   if (image == EGL_NO_IMAGE_KHR)
     return FALSE;
-  GLuint texture = 0, fbo = 0;
+  GLuint texture = 0;
+  if (!readback_fbo)
+    glGenFramebuffers(1, &readback_fbo);
   glGenTextures(1, &texture);
+  if (!readback_fbo || !texture) {
+    clear_egl();
+    return FALSE;
+  }
   glBindTexture(GL_TEXTURE_2D, texture);
   glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, image);
-  glGenFramebuffers(1, &fbo);
-  glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
-                         texture, 0);
-  gboolean ok =
-      glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
-  if (ok) {
-    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, dst);
-    ok = glGetError() == GL_NO_ERROR;
-  }
-  glDeleteFramebuffers(1, &fbo);
-  glDeleteTextures(1, &texture);
-  if (ok)
-    for (guint i = 0; i < w * h; i++) {
-      guint32 p = dst[i];
-      dst[i] = ((p & 255) << 16) | (p & 0xff00) | ((p >> 16) & 255);
+  glBindFramebuffer(GL_FRAMEBUFFER, readback_fbo);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+  gboolean ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+  GLenum format = GL_RGBA;
+  GLenum error = glGetError();
+  if (ok && error == GL_NO_ERROR) {
+    /* GLES 的偏好組合由目前附著的影像決定，前後兩個 WPEBuffer 的格式可不同。 */
+    GLint preferred = 0, type = 0;
+    glGetIntegerv(GL_IMPLEMENTATION_COLOR_READ_FORMAT, &preferred);
+    if (preferred == GL_BGRA_EXT) {
+      glGetIntegerv(GL_IMPLEMENTATION_COLOR_READ_TYPE, &type);
+      if (type == GL_UNSIGNED_BYTE)
+        format = GL_BGRA_EXT;
     }
+    glReadPixels(0, 0, w, h, format, GL_UNSIGNED_BYTE, dst);
+    error = glGetError();
+    if (format == GL_BGRA_EXT && (error == GL_INVALID_OPERATION || error == GL_INVALID_ENUM)) {
+      format = GL_RGBA;
+      glReadPixels(0, 0, w, h, format, GL_UNSIGNED_BYTE, dst);
+      error = glGetError();
+    }
+  }
+  /* 在 FBO 仍綁定時刪除紋理，一併解除附著，當幀借用的 EGLImage 即可交回 WPE。 */
+  glDeleteTextures(1, &texture);
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  if (error == GL_CONTEXT_LOST)
+    clear_egl();
+  ok = ok && error == GL_NO_ERROR;
+  if (ok)
+    frame_rgb(dst, w * h, format);
   return ok;
 }
 static void emit_frame(WPEBuffer *b) {
   guint w = wpe_buffer_get_width(b), h = wpe_buffer_get_height(b);
   if (!web_size(w, h))
     return;
-  g_autofree guint32 *pixels = g_new(guint32, (size_t)w * h);
-  gboolean dma = WPE_IS_BUFFER_DMA_BUF(b), ok = FALSE;
+  g_autofree guint32 *storage = NULL;
+  const void *pixels = NULL;
+  gboolean dma = WPE_IS_BUFFER_DMA_BUF(b);
   if (WPE_IS_BUFFER_SHM(b)) {
     WPEBufferSHM *s = WPE_BUFFER_SHM(b);
     gsize n = 0;
     const guint8 *data = g_bytes_get_data(wpe_buffer_shm_get_data(s), &n);
     guint stride = wpe_buffer_shm_get_stride(s);
     if (stride >= w * 4 && n >= (guint64)(h - 1) * stride + w * 4) {
-      for (guint y = 0; y < h; y++)
-        memcpy(pixels + (size_t)y * w, data + (size_t)y * stride, w * 4);
-      ok = TRUE;
+      if (stride == w * 4) {
+        // WPE 在本次回呼期間持有畫格，可直接編碼或傳送連續的像素。
+        pixels = data;
+      } else {
+        storage = g_new(guint32, (size_t)w * h);
+        for (guint y = 0; y < h; y++)
+          memcpy(storage + (size_t)y * w, data + (size_t)y * stride, w * 4);
+        pixels = storage;
+      }
     }
-  } else if (dma)
-    ok = dma_pixels(b, pixels, w, h);
+  } else if (dma) {
+    storage = g_new(guint32, (size_t)w * h);
+    if (dma_pixels(b, storage, w, h))
+      pixels = storage;
+  }
+  gboolean ok = pixels != NULL;
   struct WebPacket p = {ok ? (dma ? WEB_FRAME_DMA : WEB_FRAME) : WEB_ERROR, w,
                         h, ok ? w * h * 4 : 0};
   g_autofree guint32 *runs = NULL;
-  const guint32 *data = pixels;
+  const void *data = pixels;
   if (ok && allow_runs && w * h >= 4) {
     runs = g_new(guint32, w * h / 2);
     guint words = web_pack_runs(runs, pixels, w * h);
@@ -418,5 +505,6 @@ int main(void) {
     warm_timer = g_timeout_add_seconds(3, warm_if_unused, NULL);
   }
   g_main_loop_run(loop);
+  clear_egl();
   return 0;
 }

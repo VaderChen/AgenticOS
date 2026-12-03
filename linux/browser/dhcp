@@ -2,10 +2,16 @@
 set -eu
 case "$1" in
     bound|renew) ip addr replace "$ip/${mask:-24}" dev "$interface"
-        set -- $router; ip route replace default via "$1" dev "$interface"
+        set -- ${router:-}
+        if [ "$#" -gt 0 ]; then
+            ip route replace default via "$1" dev "$interface"
+        else
+            # 僅供區域網路使用的租約可以省略閘道，續租也可能收回原閘道。
+            ip route del default dev "$interface" 2>/dev/null || :
+        fi
         extra=$(tr ' ' '\n' </proc/cmdline | sed -n 's/^agenticos\.dns_fallback=//p' | tr ',' ' ')
         {
-            for server in $dns $extra; do printf 'nameserver %s\n' "$server"; done
+            for server in ${dns:-} $extra; do printf 'nameserver %s\n' "$server"; done
             [ -z "$extra" ] || echo 'options timeout:2 attempts:2'
         } | awk '!seen[$0]++' > /run/resolv.conf.next
         mv -f /run/resolv.conf.next /run/resolv.conf ;;

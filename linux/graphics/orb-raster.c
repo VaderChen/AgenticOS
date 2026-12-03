@@ -1,4 +1,7 @@
 #include "orb-raster.h"
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 
@@ -79,16 +82,36 @@ static inline uint32_t quarter_color(uint32_t a,uint32_t b,unsigned phase) {
   uint32_t half=half_color(a,b);
   return phase==2?half:half_color(phase==1?a:b,half);
 }
-static void stretch(uint32_t *dst,const uint32_t *row,unsigned origin,unsigned x,unsigned end) {
+static void stretch(uint32_t *restrict dst,const uint32_t *restrict row,unsigned origin,unsigned x,unsigned end) {
   while(x<end && (x-origin)%ORB_GRID_STEP){
     unsigned n=(x-origin)/ORB_GRID_STEP;
     dst[x]=quarter_color(row[n],row[n+1],(x-origin)%ORB_GRID_STEP); x++;
   }
-  for(;x+ORB_GRID_STEP<=end;x+=ORB_GRID_STEP){
-    unsigned n=(x-origin)/ORB_GRID_STEP;
-    uint32_t a=row[n],b=row[n+1],half=half_color(a,b);
-    dst[x]=a; dst[x+1]=half_color(a,half); dst[x+2]=half; dst[x+3]=half_color(half,b);
+#if defined(__aarch64__)
+  // 四個相鄰格點各產生四個面板畫素。逐位元組取下整平均，保留原有色階。
+  for (; end - x >= 4 * ORB_GRID_STEP; x += 4 * ORB_GRID_STEP) {
+    const uint32_t *source = row + (x - origin) / ORB_GRID_STEP;
+    uint8x16_t a = vreinterpretq_u8_u32(vld1q_u32(source));
+    uint8x16_t b = vreinterpretq_u8_u32(vld1q_u32(source + 1));
+    uint8x16_t mid = vhaddq_u8(a, b);
+    uint32x4x4_t samples = {{vreinterpretq_u32_u8(a),
+                              vreinterpretq_u32_u8(vhaddq_u8(a, mid)),
+                              vreinterpretq_u32_u8(mid),
+                              vreinterpretq_u32_u8(vhaddq_u8(mid, b))}};
+    vst4q_u32(dst + x, samples);
   }
+#endif
+  unsigned cells = (end - x) / ORB_GRID_STEP;
+  const uint32_t *coarse = row + (x - origin) / ORB_GRID_STEP;
+  uint32_t *out = dst + x;
+  for (unsigned i = 0; i < cells; i++) {
+    uint32_t a = coarse[i], b = coarse[i+1], half = half_color(a,b);
+    out[4*i] = a;
+    out[4*i+1] = half_color(a,half);
+    out[4*i+2] = half;
+    out[4*i+3] = half_color(half,b);
+  }
+  x += cells * ORB_GRID_STEP;
   for(;x<end;x++){
     unsigned n=(x-origin)/ORB_GRID_STEP;
     dst[x]=quarter_color(row[n],row[n+1],(x-origin)%ORB_GRID_STEP);

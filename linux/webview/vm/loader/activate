@@ -1,0 +1,25 @@
+#!/bin/busybox sh
+# 在 switch_root 之前由靜態 BusyBox 執行。檢核或準備掛載失敗時由原 init 繼續開機。
+set -eu
+bb=/bin/busybox
+assets=/agenticos-web-loader
+[ "${AGENTICOS_WEBVIEW_PROFILE:-}" = p10-tcg ] && [ "$($bb uname -m)" = aarch64 ] || exit 0
+cd /newroot
+target=/newroot/usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1
+for file in "$target" usr/lib/aarch64-linux-gnu/libc.so.6 var/lib/dpkg/status "$assets/ld.so"; do
+    [ -f "$file" ] && [ ! -L "$file" ] || exit 1
+done
+[ "$($bb stat -c '%a:%u:%g' "$assets/ld.so")" = 555:0:0 ]
+$bb awk -f "$assets/version.awk" var/lib/dpkg/status
+$bb sha256sum -cs "$assets/debian.sha256"
+cd "$assets"
+$bb sha256sum -cs candidate.sha256
+# 先將檔案在 initramfs 內唯讀掛載，再以單次 MS_MOVE 替換客體的唯讀檔案。
+# 即使無法設定掛載屬性，原 loader 仍在原位。
+$bb mount -o bind ld.so staging
+if $bb mount -o remount,bind,ro ld.so staging && $bb mount --move staging "$target"; then
+    echo '<6>agenticos-webview: p10-tcg loader active' > /dev/kmsg
+else
+    $bb umount staging
+    exit 1
+fi

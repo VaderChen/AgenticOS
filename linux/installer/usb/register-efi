@@ -1,0 +1,49 @@
+#!/bin/sh
+# 從已核對的 EFI 系統分割區建立持久項目，保留其他磁碟的開機順序。
+set -eu
+disk=${1:?}; esp=${2:?}; directory=${3:?}
+fail() { echo "$*" >&2; exit 1; }
+[ -d /sys/firmware/efi ] || fail '請以 UEFI 模式啟動。'
+[ "$(findmnt -nr -o SOURCE --mountpoint "$directory")" = "$esp" ] || fail 'EFI 掛載來源不同。'
+[ "$(lsblk -ndo PKNAME "$esp")" = "${disk##*/}" ] || fail 'EFI 分割區不屬於目標磁碟。'
+type=$(blkid -s PART_ENTRY_TYPE -p -o value "$esp" | tr A-F a-f)
+[ "$type" = c12a7328-f81f-11d2-ba4b-00a0c93ec93b ] || fail '目標不是 GPT EFI 系統分割區。'
+guid=$(blkid -s PARTUUID -o value "$esp")
+part=$(cat "/sys/class/block/${esp##*/}/partition")
+[ -n "$guid" ] || fail '無法辨識 EFI 分割區。'
+case "$(uname -m)" in x86_64) suffix=x64;; aarch64) suffix=aa64;; *) exit 2;; esac
+source="$directory/EFI/BOOT/BOOT$(echo "$suffix" | tr a-z A-Z).EFI"
+vendor="$directory/EFI/AgenticOS"
+name="grub$suffix.efi"
+[ -s "$source" ] && [ "$(head -c2 "$source")" = MZ ] || fail 'EFI/BOOT 缺少有效的開機檔。'
+var=/sys/firmware/efi/efivars
+mountpoint -q "$var" || mount -t efivarfs efivarfs "$var"
+efibootmgr >/dev/null || fail '無法讀取韌體變數。'
+mkdir -p "$vendor"
+if [ -e "$vendor/$name" ]; then
+    cmp -s "$source" "$vendor/$name" || fail '既有廠商載入器與目前開機檔相異，已保留原檔。'
+else
+    temp=$(mktemp "$vendor/.loader.XXXXXX"); trap 'rm -f "$temp"' EXIT
+    cp "$source" "$temp" && cmp -s "$source" "$temp" && mv "$temp" "$vendor/$name"
+fi
+sync
+loader="\\EFI\\AgenticOS\\$name"
+entry() {
+    efibootmgr -v | AOS_EFI_LOADER="$loader" awk -v id="$guid" '
+        /^Boot[[:xdigit:]][[:xdigit:]][[:xdigit:]][[:xdigit:]]\*/ &&
+        index(tolower($0),tolower(id)) && index(tolower($0),tolower(ENVIRON["AOS_EFI_LOADER"])) { print substr($1,5,4); exit }'
+}
+boot=$(entry)
+if [ -z "$boot" ]; then
+    efibootmgr --create-only --full-dev-path -d "$disk" -p "$part" -L AgenticOS -l "$loader" ||
+        efibootmgr --create-only -d "$disk" -p "$part" -L AgenticOS -l "$loader"
+    boot=$(entry)
+fi
+[ -n "$boot" ] || fail '韌體未回傳這顆磁碟的開機項目。'
+order=$(efibootmgr | awk '/^BootOrder:/{print $2}')
+case "$order" in "$boot"|"$boot",*) ;; *)
+    rest=$(printf '%s\n' "$order" | tr ',' '\n' | awk -v boot="$boot" 'NF && $0 != boot {printf ",%s",$0}')
+    efibootmgr --bootorder "$boot$rest"
+esac
+efibootmgr | awk -v boot="$boot" '/^BootOrder:/ {split($2,a,","); ok=(a[1]==boot)} END{exit !ok}' || fail '韌體未保留開機順位。'
+echo "EFI Boot$boot: $esp $loader"

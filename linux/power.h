@@ -1,0 +1,14 @@
+#pragma once
+#include <stdbool.h>
+
+void power_panel_open(void);
+void power_panel_draw(int width);
+void power_panel_tap(int x, int y, int width);
+void power_panel_key(unsigned key, bool down);
+void power_poll(void);
+
+void screen_guard_restore(void);
+bool screen_guard_active(void);
+void screen_guard_draw(int width, int height);
+void screen_guard_tap(int x, int y, int width, int height);
+void screen_guard_key(unsigned key, bool down);

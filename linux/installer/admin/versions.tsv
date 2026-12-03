@@ -1,0 +1,4 @@
+# 名稱、固定版本、Alpine 來源或本機配方
+doas	6.8.2-r8	main
+sudo	1.9.17_p2-r2	community
+agenticos-admin-tools	0.1.0-r0	local

@@ -9,7 +9,19 @@ use agenticos::{
     wire::Wire,
 };
 use anyhow::{Context, Result, bail, ensure};
-use std::{env, net::Shutdown, path::PathBuf, sync::atomic::Ordering, thread, time::Duration};
+use signal_hook::{
+    consts::{SIGCHLD, SIGHUP, SIGINT, SIGTERM},
+    iterator::{Handle, Signals},
+};
+use std::{env, net::Shutdown, path::PathBuf, sync::atomic::Ordering, thread};
+
+struct NotifyOnExit(Handle);
+
+impl Drop for NotifyOnExit {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
 
 fn launch() -> Result<()> {
     let mut arch = Arch::native();
@@ -45,6 +57,8 @@ fn launch() -> Result<()> {
     let dir = PathBuf::from(env::var_os("HOME").context("找不到本機使用者目錄")?)
         .join(".local/share/agenticos");
     let mut store = Store::open(&dir)?;
+    // 在啟動桌面前訂閱，讓立即退出的子程序也能喚醒監督迴圈。
+    let mut signals = Signals::new([SIGCHLD, SIGINT, SIGTERM, SIGHUP])?;
     let (mut guest, socket) = if linux {
         Guest::linux_desktop(&root, &dir)?
     } else {
@@ -53,8 +67,6 @@ fn launch() -> Result<()> {
     store.seed(&root)?;
     let api = Api::new()?;
     let stop = api.stop.clone();
-    let signal = stop.clone();
-    ctrlc::set_handler(move || signal.store(true, Ordering::Release))?;
     let shutdown = socket.try_clone()?;
     let mut session = Session::new(
         store,
@@ -65,17 +77,23 @@ fn launch() -> Result<()> {
     if linux {
         session.load_linux_provider()?;
     }
-    let worker = thread::spawn(move || session.serve());
-    let exit = loop {
-        if let Some(s) = guest.child.try_wait()? {
-            break Some(s);
+    let notify = NotifyOnExit(signals.handle());
+    let worker = thread::spawn(move || {
+        let _notify = notify;
+        session.serve()
+    });
+    let mut interrupted = false;
+    for signal in signals.forever() {
+        if signal != SIGCHLD {
+            interrupted = true;
+            break;
         }
-        if stop.load(Ordering::Acquire) || worker.is_finished() {
-            break None;
+        if guest.child.try_wait()?.is_some() {
+            break;
         }
-        thread::sleep(Duration::from_millis(50));
-    };
-    let interrupted = stop.swap(true, Ordering::AcqRel);
+    }
+    let exit = guest.child.try_wait()?;
+    stop.store(true, Ordering::Release);
     drop(guest);
     let _ = shutdown.shutdown(Shutdown::Both);
     let outcome = worker

@@ -1,0 +1,52 @@
+#!/bin/sh
+# 只修改建置暫存內的客體。驗證完成後才替換原始的 Chrome 系統碟。
+set -eu
+arch=$1
+payload=$(CDPATH='' cd "$2" && pwd)
+recipe=$(CDPATH='' cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d "$(dirname "$payload")/.chrome-fonts.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+mkdir "$work/src"
+cp "$recipe/Containerfile" "$recipe/collect" "$recipe/capture" "$recipe/inject" "$work/src/"
+cp "$recipe/../../webview/vm/init" "$work/src/"
+# 建置主機使用自己的架構執行 QEMU，兩種目標皆在其原生的 Linux 客體執行 Chrome。
+docker build --build-arg "EMULATOR=qemu-system-$arch" --iidfile "$work/tools-id" \
+    -t "agenticos-chrome-font-tools:$arch" -f "$work/src/Containerfile" "$work/src"
+tools=$(cat "$work/tools-id")
+container() {
+    docker run --rm --pull=never --network none --read-only --cap-drop ALL \
+        --security-opt no-new-privileges --tmpfs /tmp --user "$(id -u):$(id -g)" \
+        -v "$payload:/payload:ro" -v "$work:/work:rw" --entrypoint /bin/sh "$tools" "$@"
+}
+capture() {
+    pass=$1; guest=$2; host_guest=$3
+    captured=$pass/container
+    mkdir -p "$work/$captured"
+    if container /src/capture "$arch" "$guest" /src "/work/$captured"; then return 0; fi
+    # 某些跨架構容器不能執行 TCG，主機 QEMU 可啟動同一份唯讀客體。
+    command -v "qemu-system-$arch" >/dev/null || return 1
+    captured=$pass/host
+    mkdir "$work/$captured"
+    sh "$work/src/capture" "$arch" "$host_guest" "$work/src" "$work/$captured"
+}
+capture first /payload "$payload"
+set -- "$work/$captured/seed"/*-le64.cache-*
+if [ ! -f "$1" ]; then echo "$arch Chrome 已直接使用系統字型索引。"; exit 0; fi
+
+mkdir "$work/optimized"
+disk=$work/optimized/chrome.ext4
+case "$(uname -s)" in
+    Darwin) cp -c "$payload/chrome.ext4" "$disk" 2>/dev/null || cp -p "$payload/chrome.ext4" "$disk";;
+    *) cp --reflink=auto --sparse=always "$payload/chrome.ext4" "$disk" 2>/dev/null || cp -p "$payload/chrome.ext4" "$disk";;
+esac
+for file in kernel initramfs; do
+    ln "$payload/$file" "$work/optimized/$file" 2>/dev/null || cp -p "$payload/$file" "$work/optimized/$file"
+done
+container /src/inject /work/optimized/chrome.ext4 "/work/$captured/seed"
+
+# 以另一個全新家目錄渲染文字，驗證 Chrome 實際使用唯讀系統索引。
+capture verify /work/optimized "$work/optimized"
+set -- "$work/$captured/seed"/*-le64.cache-*
+if [ -f "$1" ]; then echo 'Chrome 再次建立了已封裝的字型索引。' >&2; exit 1; fi
+mv "$disk" "$payload/chrome.ext4"
+echo "$arch Chrome 已用全新設定完成文字渲染，系統字型索引命中。"

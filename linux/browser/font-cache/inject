@@ -1,0 +1,56 @@
+#!/bin/sh
+# 目標是建置暫存中的離線 ext4。只增加本次客體從系統字型產生的索引。
+set -eu
+image=$1; seeds=$2
+temp=$(mktemp -d)
+trap 'rm -rf "$temp"' EXIT
+case "$seeds" in /*) ;; *) exit 2;; esac
+target=/var/cache/fontconfig
+bytes=0; count=0
+for file in "$seeds"/*-le64.cache-*; do
+    [ -f "$file" ] && [ ! -L "$file" ] || continue
+    name=${file##*/}
+    printf '%s\n' "$name" | grep -Eq '^[0-9a-f]{32}-le64\.cache-[0-9]+$' || exit 3
+    # Fontconfig 的 64 位元快取以 magic、版本、檔案長度和根目錄偏移起始。
+    # 驗證封裝只含系統路徑，讓家目錄的字型保持可更新。
+    set -- $(od -An -N8 -tu4 "$file") $(od -An -j8 -N16 -tu8 "$file")
+    size=$(wc -c < "$file")
+    [ "$#" -eq 4 ] && [ "$1" = "$((0xfc02fc04))" ] && [ "$2" = "${name##*.cache-}" ] &&
+        [ "$3" -eq "$size" ] && [ "$4" -ge 24 ] && [ "$4" -lt "$size" ] || exit 3
+    dir=$(dd if="$file" bs=1 skip="$4" count=4096 2>/dev/null | tr '\000' '\n' | sed -n '1p')
+    case "$dir" in /usr/share/fonts|/usr/share/fonts/*|/usr/local/share/fonts|/usr/local/share/fonts/*) ;; *) exit 3;; esac
+    sum=$(printf %s "$dir" | md5sum)
+    [ "${sum%% *}" = "${name%%-*}" ] || exit 3
+    bytes=$((bytes+size)); count=$((count+1))
+done
+[ -f "$seeds/complete" ] || exit 3
+if [ "$count" -eq 0 ]; then echo 'Chrome 已命中映像內的字型索引。'; exit 0; fi
+check_fs() {
+    rc=0
+    e2fsck -fp "$image" || rc=$?
+    [ "$rc" -le 1 ]
+}
+check_fs
+tune2fs -l "$image" > "$temp/fs"
+blocks=$(awk '/^Free blocks:/{print $3}' "$temp/fs")
+block_size=$(awk '/^Block size:/{print $3}' "$temp/fs")
+required=$((bytes + (2*count+16)*block_size))
+if [ "$((blocks*block_size))" -lt "$required" ]; then
+    truncate -s "$(( $(stat -c %s "$image") + required + 1024*1024 ))" "$image"
+    resize2fs "$image"
+fi
+for file in "$seeds"/*-le64.cache-*; do
+    name=${file##*/}
+    if debugfs -R "stat $target/$name" "$image" 2>/dev/null | grep -q '^Inode:'; then echo "rm $target/$name"; fi
+    echo "write $file $target/$name"
+    echo "set_inode_field $target/$name mode 0100644"
+    echo "set_inode_field $target/$name uid 0"
+    echo "set_inode_field $target/$name gid 0"
+    echo "dump $target/$name $temp/$name"
+done > "$temp/script"
+debugfs -w -f "$temp/script" "$image" >/dev/null
+for file in "$seeds"/*-le64.cache-*; do cmp "$file" "$temp/${file##*/}"; done
+check_fs
+resize2fs -M "$image"
+e2fsck -fn "$image"
+echo "Chrome 系統字型索引已逐位核對，共 $count 檔、$bytes 位元組。"

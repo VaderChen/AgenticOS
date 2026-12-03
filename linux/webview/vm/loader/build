@@ -1,0 +1,44 @@
+#!/bin/sh
+# 僅於隔離的 ARM64 建置容器執行。軟體來源與產出的 ELF 都須符合受測指紋。
+set -eu
+[ "$(dpkg --print-architecture)" = arm64 ]
+cd /
+awk -f /recipe/version.awk /var/lib/dpkg/status
+sha256sum -c /recipe/debian.sha256
+mkdir -p /work/build/elf /work/download /out
+cd /work/download
+while read -r digest file; do
+    curl -fsSL --connect-timeout 10 --max-time 180 --retry 2 "https://snapshot.debian.org/archive/debian/20261202T120000Z/pool/main/g/glibc/$file" -o "$file"
+done < /recipe/source.sha256
+sha256sum -c /recipe/source.sha256
+dpkg-source --no-check -x glibc_2.43-7.dsc /work/src
+cd /work/src
+echo '6ca755ea3b59e1939eebbaf7797a953b365b5c326b5ed032e287fb3413751f6b  elf/dl-lookup.c' | sha256sum -c -
+patch -p1 < /recipe/gnu-lookup.patch
+multi=aarch64-linux-gnu
+[ -e /usr/include/asm ] || ln -s "$multi/asm" /usr/include/asm
+mkdir -p /usr/include/sys
+for header in /usr/include/"$multi"/sys/sdt*.h; do
+    name=${header##*/}
+    [ -e "/usr/include/sys/$name" ] || ln -s "$header" "/usr/include/sys/$name"
+done
+cd /work/build
+printf 'slibdir = /lib/%s\nrtlddir = /lib\nlibdir = /usr/lib/%s\n' "$multi" "$multi" > configparms
+export CC="gcc-15 -U_FILE_OFFSET_BITS -U_TIME_BITS" CXX="g++-15 -U_FILE_OFFSET_BITS -U_TIME_BITS"
+flags=''
+for word in $(dpkg-buildflags --get CFLAGS); do
+    case "$word" in -Wformat|-Werror=format-security|-fstack-protector*|-fcf-protection) ;; *) flags="$flags $word";; esac
+done
+export CFLAGS="$flags" ASFLAGS="$flags" MAKEINFO=: AUTOCONF=false SOURCE_DATE_EPOCH=1794000000
+../src/configure --prefix=/usr --libdir="/usr/lib/$multi" --enable-bind-now --enable-fortify-source \
+    --enable-stackguard-randomization --enable-stack-protector=strong --enable-multi-arch --enable-memory-tagging \
+    --enable-systemtap --with-selinux --with-headers=/usr/include --enable-kernel=3.2 --disable-werror \
+    --with-pkgversion='Debian GLIBC 2.43-7' --with-bugurl='http://www.debian.org/Bugs/'
+make -j6 csu/subdir_lib
+cp /recipe/librtld.mk elf/librtld.mk
+make -C /work/src/elf -j6 -o /work/build/elf/librtld.mk objdir=/work/build subdir=elf ..=../ /work/build/elf/ld.so
+objcopy --strip-debug elf/ld.so /out/ld.so
+cd /out
+sha256sum -c /recipe/candidate.sha256
+./ld.so /bin/true
+cp /work/src/COPYING.LIB .

@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "client.h"
 #include "../../kernel/system.h"
+#include "../graphics/pixels.h"
 #include "../surface.h"
 #include "protocol.h"
 #include <errno.h>
@@ -18,9 +19,13 @@
 #include <unistd.h>
 static int channel = -1;
 static pid_t child = -1;
-static uint32_t *front, *back, *packed;
+static uint32_t *front, *back;
+static uint32_t *last_runs;
+static unsigned last_run_words;
 static struct WebPacket header;
 static size_t offset;
+static uint8_t partial_run[2 * sizeof(uint32_t)];
+static uint32_t decoded_pixels;
 static unsigned frame_width, frame_height, desired_width, desired_height;
 static bool failed;
 static bool ready, attached;
@@ -47,8 +52,9 @@ static void disconnect(void) {
   }
   free(back);
   back = NULL;
-  free(packed);
-  packed = NULL;
+  free(last_runs);
+  last_runs = NULL;
+  last_run_words = 0;
   offset = 0;
   ready = false;
 }
@@ -182,38 +188,136 @@ const uint32_t *webview_pixels(unsigned *w, unsigned *h) {
   *h = frame_height;
   return front;
 }
-void webview_poll(void) {
+/* 封包可在任意位元組斷開。已完整收到的色段直接寫入尚未顯示的畫格。 */
+static ssize_t receive_runs(size_t have) {
+  uint32_t runs[4096];
+  uint8_t *bytes = (uint8_t *)runs;
+  size_t partial = have % sizeof partial_run;
+  memcpy(bytes, partial_run, partial);
+  size_t limit = sizeof runs - partial;
+  size_t need = header.bytes - have;
+  ssize_t got = recv(channel, bytes + partial, need < limit ? need : limit, MSG_DONTWAIT);
+  if (got <= 0)
+    return got;
+  size_t total = partial + (size_t)got;
+  size_t trailing = total % sizeof partial_run;
+  size_t complete = total - trailing;
+  if (!web_append_runs(back, header.x * header.y, &decoded_pixels, runs,
+                       (uint32_t)(complete / sizeof *runs)))
+    return 0;
+  memcpy(partial_run, bytes + complete, trailing);
+  return got;
+}
+static bool same_frame(void) {
+  /* 文字游標、按鈕和動畫通常連續更新同一區，先核對上次變色的位置。 */
+  static unsigned last_difference;
+  if (!front || header.x != frame_width || header.y != frame_height)
+    return false;
+  unsigned count = frame_width * frame_height, first = 0;
+  if (last_difference < count && front[last_difference] != back[last_difference])
+    return false;
+  while (count - first >= 64 && same_pixels(front + first, back + first, 64))
+    first += 64;
+  while (first < count && front[first] == back[first])
+    first++;
+  if (first == count)
+    return true;
+  last_difference = first;
+  return false;
+}
+/* 兩份編碼合計最多半張像素畫布。高密度色段仍以 16 KiB 分段展開。 */
+static bool compact_frame(void) {
+  return (header.type & WEB_RLE_FLAG) && header.bytes <= header.x * header.y;
+}
+/* 收齊的封包先驗證，再修改可見畫布。相同的首尾色段已由前一幀驗過。 */
+static bool apply_compact_frame(bool *changed) {
+  unsigned count = header.x * header.y, words = header.bytes / sizeof *back;
+  unsigned begin = 0, end = words, left = 0, right = count;
+  bool same_size = front && header.x == frame_width && header.y == frame_height;
+  *changed = !same_size;
+  if (same_size && last_runs) {
+    if (words == last_run_words && same_pixels(back, last_runs, words))
+      return true;
+    unsigned old_end = last_run_words;
+    while (begin < end && begin < old_end && back[begin] == last_runs[begin] &&
+           back[begin + 1] == last_runs[begin + 1]) {
+      left += back[begin];
+      begin += 2;
+    }
+    while (end > begin && old_end > begin && back[end - 2] == last_runs[old_end - 2] &&
+           back[end - 1] == last_runs[old_end - 1]) {
+      right -= back[end - 2];
+      end -= 2;
+      old_end -= 2;
+    }
+  }
+  unsigned remaining = right - left;
+  for (unsigned i = begin; i < end; i += 2) {
+    if (!back[i] || back[i] > remaining)
+      return false;
+    remaining -= back[i];
+  }
+  if (remaining)
+    return false;
+  if (!same_size) {
+    uint32_t *next = realloc(front, count * sizeof *front);
+    if (!next)
+      return false;
+    front = next;
+  }
+  for (unsigned i = begin; i < end; i += 2) {
+    unsigned n = back[i];
+    uint32_t color = back[i + 1];
+    if (!*changed) {
+      uint32_t different = 0;
+      for (unsigned j = 0; j < n; j++)
+        different |= front[left + j] ^ color;
+      *changed = different != 0;
+    }
+    if (*changed)
+      for (unsigned j = 0; j < n; j++)
+        front[left + j] = color;
+    left += n;
+  }
+  uint32_t *old = last_runs;
+  last_runs = back;
+  last_run_words = words;
+  back = old;
+  return true;
+}
+bool webview_poll_frame(void) {
   if (channel < 0) {
     if (!prewarm_enabled || defer_prewarm || attached)
-      return;
+      return false;
     uint64_t t = hal.millis();
     if (t < next_warm)
-      return;
+      return false;
     next_warm = t + 60000;
     if (access("/var/lib/agenticos-dev/webview-vm/start", X_OK) ||
         memory_pages(true) < (1024u * 1024u / 4u) || !launch())
-      return;
+      return false;
   }
   if ((!ready || (attached && !front)) && hal.millis() - opened > 600000) {
     failure();
-    return;
+    return false;
   }
   for (unsigned i = 0; i < 24; i++) {
     bool reading_header = offset < sizeof header;
     size_t have = reading_header ? offset : offset - sizeof header;
-    uint8_t *dest =
-        reading_header
-            ? (uint8_t *)&header
-            : (uint8_t *)((header.type & WEB_RLE_FLAG) ? packed : back);
-    size_t need = reading_header ? sizeof header : header.bytes;
-    ssize_t n = recv(channel, dest + have, need - have, MSG_DONTWAIT);
+    ssize_t n;
+    if (reading_header)
+      n = recv(channel, (uint8_t *)&header + have, sizeof header - have, MSG_DONTWAIT);
+    else if ((header.type & WEB_RLE_FLAG) && !compact_frame())
+      n = receive_runs(have);
+    else
+      n = recv(channel, (uint8_t *)back + have, header.bytes - have, MSG_DONTWAIT);
     if (n < 0 && errno == EINTR)
       continue;
     if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
-      return;
+      return false;
     if (n <= 0) {
       failure();
-      return;
+      return false;
     }
     offset += (size_t)n;
     if (reading_header && offset == sizeof header) {
@@ -224,46 +328,61 @@ void webview_poll(void) {
         unsigned features = header.x & (WEB_RLE_SUPPORT | WEB_DIRECT_LOAD);
         if (features && !command(WEB_FEATURES, features,
                                  (features & WEB_DIRECT_LOAD) && !attached, NULL))
-          return;
+          return false;
         if (attached && !load_page())
-          return;
+          return false;
         continue;
       }
       if (!web_valid_frame(&header)) {
         failure();
-        return;
+        return false;
       }
-      uint32_t *next = realloc(back, header.x * header.y * 4);
+      bool compact = compact_frame();
+      size_t size = compact ? header.bytes : header.x * header.y * sizeof *back;
+      if (!compact || header.x != frame_width || header.y != frame_height) {
+        free(last_runs);
+        last_runs = NULL;
+        last_run_words = 0;
+      }
+      uint32_t *next = realloc(back, size);
       if (!next) {
         failure();
-        return;
+        return false;
       }
       back = next;
-      if (header.type & WEB_RLE_FLAG) {
-        next = realloc(packed, header.bytes);
-        if (!next) {
-          failure();
-          return;
-        }
-        packed = next;
-      }
+      decoded_pixels = 0;
     } else if (!reading_header && offset == sizeof header + header.bytes) {
-      if ((header.type & WEB_RLE_FLAG) &&
-          !web_unpack_runs(back, header.x * header.y, packed,
-                           header.bytes / 4)) {
-        failure();
-        return;
+      bool changed;
+      if (compact_frame()) {
+        if (!apply_compact_frame(&changed)) {
+          failure();
+          return false;
+        }
+      } else {
+        if ((header.type & WEB_RLE_FLAG) && decoded_pixels != header.x * header.y) {
+          failure();
+          return false;
+        }
+        changed = !same_frame();
+        if (changed) {
+          uint32_t *old = front;
+          front = back;
+          back = old;
+        }
       }
-      uint32_t *old = front;
-      front = back;
-      back = old;
-      frame_width = header.x;
-      frame_height = header.y;
+      if (changed) {
+        frame_width = header.x;
+        frame_height = header.y;
+      }
       offset = 0;
       if (!command(WEB_ACK, 0, 0, NULL))
-        return;
-      desktop_invalidate();
-      return;
+        return false;
+      return changed;
     }
   }
+  return false;
+}
+void webview_poll(void) {
+  if (webview_poll_frame())
+    desktop_invalidate();
 }

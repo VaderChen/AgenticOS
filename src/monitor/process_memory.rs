@@ -1,0 +1,167 @@
+use super::proc_entries::parse_pid;
+use anyhow::{Context, Result, ensure};
+use rustix::fs::{Mode, OFlags, openat};
+use serde::Serialize;
+use std::{
+    collections::BTreeMap,
+    fs::File,
+    io::{BufRead, BufReader, Read},
+};
+
+// 共用核心欄位、JSON 名稱與終端顯示順序。PSS 的細項只有支援的核心才會回報。
+const FIELDS: &[(&str, &str, &str)] = &[
+    ("Rss", "mem", "常駐記憶體（MEM）"),
+    ("Pss", "pss", "按比例分攤的常駐記憶體（PSS）"),
+    ("Private_Clean", "private_clean", "私有乾淨頁"),
+    ("Private_Dirty", "private_dirty", "私有髒頁"),
+    ("Shared_Clean", "shared_clean", "共享乾淨頁"),
+    ("Shared_Dirty", "shared_dirty", "共享髒頁"),
+    ("Anonymous", "anonymous", "匿名記憶體"),
+    ("Pss_Anon", "pss_anon", "匿名 PSS"),
+    ("Pss_File", "pss_file", "檔案 PSS"),
+    ("Pss_Shmem", "pss_shmem", "共享記憶體 PSS"),
+    ("Swap", "swap", "已交換"),
+    ("SwapPss", "swap_pss", "按比例分攤的交換空間"),
+    ("Private_Hugetlb", "private_hugetlb", "私有 HugeTLB 頁"),
+    ("Shared_Hugetlb", "shared_hugetlb", "共享 HugeTLB 頁"),
+];
+
+#[derive(Serialize)]
+pub struct Breakdown {
+    pub pid: u32,
+    pub source: &'static str,
+    pub kib: BTreeMap<&'static str, u64>,
+}
+
+impl Breakdown {
+    pub fn rows(&self) -> impl Iterator<Item = (&'static str, u64)> + '_ {
+        FIELDS
+            .iter()
+            .filter_map(|&(_, key, label)| self.kib.get(key).map(|&n| (label, n)))
+    }
+}
+
+fn totals(mut reader: impl BufRead) -> Result<BTreeMap<&'static str, u64>> {
+    let mut values = BTreeMap::new();
+    // 只保留辨識計量所需的行首；路徑可帶任意位元組且長度不受統計欄位限制。
+    let mut line = Vec::with_capacity(96);
+    loop {
+        line.clear();
+        if reader.by_ref().take(96).read_until(b'\n', &mut line)? == 0 {
+            break;
+        }
+        if line.len() == 96 && line.last() != Some(&b'\n') {
+            reader.skip_until(b'\n')?;
+            continue;
+        }
+        let Some((field, value)) = std::str::from_utf8(&line)
+            .ok()
+            .and_then(|s| s.split_once(':'))
+        else {
+            continue;
+        };
+        let Some(&(_, key, _)) = FIELDS.iter().find(|&&(name, _, _)| name == field) else {
+            continue;
+        };
+        let mut parts = value.split_ascii_whitespace();
+        let n: u64 = parts.next().context("記憶體計數缺少數值")?.parse()?;
+        ensure!(
+            parts.next() == Some("kB") && parts.next().is_none(),
+            "核心記憶體計數 {field} 的單位無法辨識"
+        );
+        let total = values.entry(key).or_insert(0u64);
+        *total = total.checked_add(n).context("記憶體計數超出範圍")?;
+    }
+    ensure!(
+        values.contains_key("mem"),
+        "程序沒有可讀取的使用者空間記憶體映射"
+    );
+    Ok(values)
+}
+
+fn read_directory(pid: u32, dir: &File) -> Result<Breakdown> {
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC;
+    let (source, file) = match openat(dir, c"smaps_rollup", flags, Mode::empty()) {
+        Ok(file) => ("smaps_rollup", file),
+        Err(rustix::io::Errno::NOENT) => ("smaps", openat(dir, c"smaps", flags, Mode::empty())?),
+        Err(e) => return Err(e.into()),
+    };
+    Ok(Breakdown {
+        pid,
+        source,
+        kib: totals(BufReader::new(File::from(file)))?,
+    })
+}
+
+pub fn read(raw: &str) -> Result<Breakdown> {
+    let pid = parse_pid(raw)?;
+    let dir = File::open(format!("/proc/{pid}"))
+        .with_context(|| format!("無法開啟 PID {pid} 的程序目錄"))?;
+    read_directory(pid, &dir).with_context(|| format!("無法讀取 PID {pid} 的記憶體分類"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn rollup_or_streamed_mapping_totals() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = File::open(temp.path())?;
+        let mut maps = b"1000-2000 rw-p 0 00:00 0 ".to_vec();
+        maps.extend(std::iter::repeat_n(0xff, 20000));
+        maps.extend_from_slice(
+            b"\nRss: 9 kB\nPss: 7 kB\nPrivate_Clean: 2 kB\nPrivate_Dirty: 3 kB\nSwap: 0 kB\n",
+        );
+        maps.extend_from_slice(b"2000-3000 rw-p 0 00:00 0\nRss: 14 kB\nPss: 10 kB\nPrivate_Clean: 3 kB\nPrivate_Dirty: 6 kB\nSwap: 3 kB\n");
+        fs::write(temp.path().join("smaps"), maps)?;
+        let older = read_directory(91, &dir)?;
+        assert_eq!(older.source, "smaps");
+        assert_eq!(older.kib["mem"], 23);
+        assert_eq!(older.kib["pss"], 17);
+        assert_eq!(older.kib["private_clean"], 5);
+        assert_eq!(older.kib["private_dirty"], 9);
+        assert_eq!(older.kib["swap"], 3);
+        assert!(!older.kib.contains_key("pss_anon"));
+        fs::write(
+            temp.path().join("smaps_rollup"),
+            b"Rss: 11 kB\nPss: 8 kB\nPss_Shmen: 5 kB\nPss_Shmem: 0 kB\n",
+        )?;
+        let modern = read_directory(91, &dir)?;
+        assert_eq!(modern.source, "smaps_rollup");
+        assert_eq!(modern.kib.len(), 3);
+        assert_eq!(modern.kib["pss_shmem"], 0);
+        assert_eq!(modern.kib["mem"], 11);
+        fs::write(temp.path().join("smaps_rollup"), b"Rss: 6 pages\n")?;
+        assert!(read_directory(91, &dir).is_err());
+        fs::remove_file(temp.path().join("smaps_rollup"))?;
+        fs::write(temp.path().join("smaps"), b"")?;
+        assert!(read_directory(91, &dir).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn live_process_includes_touched_private_pages() -> Result<()> {
+        let mut pages = vec![0u8; 4 * 1024 * 1024];
+        for at in (0..pages.len()).step_by(4096) {
+            pages[at] = 1;
+        }
+        let mem = read(&std::process::id().to_string())?;
+        assert!(mem.kib["mem"] >= 4096 && mem.kib["private_dirty"] >= 4096);
+        assert!(mem.kib["pss"] > 0 && mem.kib["pss"] <= mem.kib["mem"]);
+        assert_eq!(
+            mem.source,
+            if std::path::Path::new("/proc/self/smaps_rollup").is_file() {
+                "smaps_rollup"
+            } else {
+                "smaps"
+            }
+        );
+        std::hint::black_box(pages);
+        for pid in ["0", "../1", "-1", "+1", "2147483648"] {
+            assert!(read(pid).is_err());
+        }
+        Ok(())
+    }
+}

@@ -1,0 +1,13 @@
+# 從 USB 的文字救援登入後，第一次開啟本機主控台時提供操作導引。
+if [ "$(id -u)" = 0 ] && [ "$(tty)" = /dev/tty1 ] && [ ! -e /run/agenticos-rescue-shown ]; then
+    case " $(cat /proc/cmdline) " in
+        *' agenticos.usb=admin-tools '*) aos_action=admin-tools;;
+        *' agenticos.usb=desktop-update '*) aos_action=desktop-update;;
+        *' agenticos.usb=rescue '*) aos_action=repair;;
+        *' agenticos.usb=reinstall '*) aos_action=reinstall;;
+        *) return 0;;
+    esac
+    touch /run/agenticos-rescue-shown
+    /usr/local/sbin/agenticos-rescue "$aos_action"
+    unset aos_action
+fi

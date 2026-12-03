@@ -18,11 +18,17 @@ while read -r name revision; do
     file="agenticos-$name-$revision.apk"
     ln "$source_dir/repository/$cpu/$file" "$repo/$file" 2>/dev/null || cp "$source_dir/repository/$cpu/$file" "$repo/$file"
 done < linux/installer/versions.tsv
+while read -r name revision origin; do
+    case "$name" in ''|'#'*) continue;; esac
+    file="$name-$revision.apk"
+    ln "$source_dir/repository/$cpu/$file" "$repo/$file" 2>/dev/null || cp "$source_dir/repository/$cpu/$file" "$repo/$file"
+done < linux/installer/admin/versions.tsv
 if ! docker image inspect agenticos-local-iso-tools >/dev/null 2>&1; then
     docker build -t agenticos-local-iso-tools -f linux/installer/Containerfile linux/installer
 fi
 docker run --rm -v "$stage:/work" -v "$keys:/keys:ro" -v "$trust:/trust:ro" agenticos-local-iso-tools sh -ec '
     cd "/work/disc/repository/$1"
-    apk --keys-dir /trust mkndx --sign-key /keys/package.rsa -o Packages.adb ./*.apk
+    mkdir /tmp/trust; cp /usr/share/apk/keys/"$1"/*.pub /trust/package.rsa.pub /tmp/trust/
+    apk --keys-dir /tmp/trust mkndx --sign-key /keys/package.rsa -o Packages.adb ./*.apk
     xorriso -as mkisofs -quiet -r -J -V AOSPACKAGES -o /work/source.iso /work/disc' sh "$cpu"
 mv -f "$stage/source.iso" "$out"

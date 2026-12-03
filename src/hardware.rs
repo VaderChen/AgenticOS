@@ -1,14 +1,14 @@
 //! 按需列出核心已探測到的硬體，並以 procfs 和 ethtool 補充 sysfs 的裝置資料。
 mod cpu;
 mod pages;
-pub(crate) use pages::Pages;
 use anyhow::{Context, Result};
+pub(crate) use pages::Pages;
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, HashSet},
     ffi::{OsStr, OsString},
     fs::{self, File},
-    io::Read,
+    io::{self, Read},
     path::{Path, PathBuf},
 };
 
@@ -357,7 +357,33 @@ fn identifier(kind: &str, name: String, index: usize) -> String {
 }
 
 fn visit_at(root: &Path, on_device: &mut dyn FnMut(&Device) -> Result<()>) -> Result<Vec<Device>> {
-    let root = fs::canonicalize(root).context("無法存取 Linux sysfs")?;
+    #[cfg(target_os = "linux")]
+    let fd_paths = Path::new("/proc/self/fd").is_dir();
+    let resolve = |path: &Path| -> io::Result<PathBuf> {
+        #[cfg(target_os = "linux")]
+        if fd_paths {
+            use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
+            // O_PATH 讓核心一次跟隨匯流排與類別的多層連結，一般使用者也能查詢。
+            match File::options()
+                .read(true)
+                .custom_flags(libc::O_PATH)
+                .open(path)
+            {
+                Ok(file) => {
+                    if let Ok(real) = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
+                        && real.is_absolute()
+                        && !real.as_os_str().as_encoded_bytes().ends_with(b" (deleted)")
+                    {
+                        return Ok(real);
+                    }
+                }
+                Err(err) if err.kind() == io::ErrorKind::NotFound => return Err(err),
+                _ => {}
+            }
+        }
+        fs::canonicalize(path)
+    };
+    let root = resolve(root).context("無法存取 Linux sysfs")?;
     let bus_dir = root.join("bus");
     fs::read_dir(&bus_dir).context("無法讀取 Linux 硬體匯流排")?;
     let physical = root.join("devices");
@@ -370,7 +396,7 @@ fn visit_at(root: &Path, on_device: &mut dyn FnMut(&Device) -> Result<()>) -> Re
     for bus_path in entries(&bus_dir) {
         let bus = basename(&bus_path);
         for (i, path) in entries(&bus_path.join("devices")).into_iter().enumerate() {
-            let Ok(real) = fs::canonicalize(&path) else {
+            let Ok(real) = resolve(&path) else {
                 continue;
             };
             if !real.starts_with(&physical) || real.starts_with(&virtual_root) {
@@ -390,7 +416,7 @@ fn visit_at(root: &Path, on_device: &mut dyn FnMut(&Device) -> Result<()>) -> Re
         for path in entries(&physical.join(directory)) {
             let id = basename(&path);
             if numbered(&id, kind)
-                && let Ok(real) = fs::canonicalize(&path)
+                && let Ok(real) = resolve(&path)
                 && real.starts_with(&physical)
                 && !real.starts_with(&virtual_root)
             {
@@ -413,21 +439,19 @@ fn visit_at(root: &Path, on_device: &mut dyn FnMut(&Device) -> Result<()>) -> Re
             {
                 continue;
             }
-            let Ok(real) = fs::canonicalize(&path) else {
+            let Ok(real) = resolve(&path) else {
                 continue;
             };
             if !real.starts_with(&physical) || nodes.contains_key(&real) {
                 continue;
             }
-            let mut backing = fs::canonicalize(path.join("device")).ok().filter(|p| {
+            let mut backing = resolve(&path.join("device")).ok().filter(|p| {
                 p.is_dir() && p.starts_with(&physical) && !p.starts_with(&virtual_root)
             });
             if *class == "net" && backing.is_none() {
-                backing = fs::canonicalize(path.join("phy80211/device"))
-                    .ok()
-                    .filter(|p| {
-                        p.is_dir() && p.starts_with(&physical) && !p.starts_with(&virtual_root)
-                    });
+                backing = resolve(&path.join("phy80211/device")).ok().filter(|p| {
+                    p.is_dir() && p.starts_with(&physical) && !p.starts_with(&virtual_root)
+                });
             }
             // Android 部分實體電源與 SoC 沒有 device 連結，僅在 class 發佈。
             if real.starts_with(&virtual_root)
@@ -541,6 +565,36 @@ mod tests {
     fn link(target: &Path, p: &Path) {
         directory(p.parent().unwrap());
         symlink(target, p).unwrap();
+    }
+
+    #[test]
+    fn chained_aliases_resolve_once_and_stay_under_devices() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("sys");
+        let devices = root.join("bus/test/devices");
+        // 檔名本身可以含有 procfs 用來標記已刪除節點的後綴。
+        let device = root.join("devices/card (deleted)");
+        directory(&device);
+        fs::write(device.join("model"), "測試卡").unwrap();
+        link(
+            Path::new("../devices/card (deleted)"),
+            &root.join("aliases/card"),
+        );
+        link(Path::new("../../../aliases/card"), &devices.join("card0"));
+        link(Path::new("card0"), &devices.join("card1"));
+        directory(&tmp.path().join("outside"));
+        link(&tmp.path().join("outside"), &devices.join("outside"));
+        link(Path::new("unplugged"), &devices.join("missing"));
+
+        let mut emitted = Vec::new();
+        let rows = visit_at(&root, &mut |d| {
+            emitted.push(d.id.clone());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(emitted, ["card0"]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "測試卡");
     }
 
     #[cfg(target_os = "linux")]

@@ -12,4 +12,7 @@ docker build --platform linux/arm64 --output "type=local,dest=$work/out" -f "$vm
 ln "$payload/web.ext4" "$work/out/web.ext4"
 sh "$vm/cache/package" "$work" arm64 aarch64 verify
 mkdir -p "$payload/p10-tcg"
-cp "$work/out/kernel" "$work/out/initramfs" "$payload/p10-tcg/"
+cp "$work/out/kernel" "$work/out/initramfs" "$work/out/chrome-initramfs" "$payload/p10-tcg/"
+if ! sh "$vm/loader/package" "$payload/web.ext4" "$payload/p10-tcg/initramfs"; then
+    echo 'P10 WebView 將使用 Debian 隨附的動態載入器。' >&2
+fi

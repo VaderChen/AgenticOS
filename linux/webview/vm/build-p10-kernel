@@ -42,19 +42,29 @@ jobs=$(nproc)
 make -s -j"$jobs" ARCH=arm64 Image.gz
 # 其餘 Virtio 主控台與 PCI 核心支援在 Alpine 的此版組態已內建。
 modules='drivers/virtio/virtio_mmio.ko drivers/block/virtio_blk.ko drivers/char/hw_random/rng-core.ko drivers/char/hw_random/virtio-rng.ko fs/jbd2/jbd2.ko fs/mbcache.ko lib/crc/crc16.ko fs/ext4/ext4.ko'
-make -s -j"$jobs" ARCH=arm64 $modules
+network='net/core/failover.ko drivers/net/net_failover.ko drivers/net/virtio_net.ko net/packet/af_packet.ko'
+make -s -j"$jobs" ARCH=arm64 $modules $network
 mkdir -p /early/bin /early/dev /early/proc /early/sys /early/newroot /early/modules
 cp /bin/busybox.static /early/bin/busybox
 cp /src/init /early/init
 chmod 755 /early/init
 i=0
-for file in $modules; do
-    dest=$(printf '/early/modules/%04d.ko' "$i")
-    cp "$file" "$dest"
-    strip --strip-debug "$dest"
-    scripts/sign-file sha256 certs/signing_key.pem certs/signing_key.x509 "$dest"
-    i=$((i+1))
-done
-(cd /early && find . -print | sort | cpio -o -H newc > /work/initramfs.cpio)
-gzip -1nc /work/initramfs.cpio > /out/initramfs
+add_modules() {
+    for file do
+        dest=$(printf '/early/modules/%04d.ko' "$i")
+        cp "$file" "$dest"
+        strip --strip-debug "$dest"
+        scripts/sign-file sha256 certs/signing_key.pem certs/signing_key.x509 "$dest"
+        i=$((i+1))
+    done
+}
+pack_initramfs() {
+    (cd /early && find . -print | sort | cpio -o -H newc > /work/initramfs.cpio)
+    gzip -1nc /work/initramfs.cpio > "/out/$1"
+}
+add_modules $modules
+pack_initramfs initramfs
+# Chrome 與 WebView 共用同一個核心及簽章金鑰，僅 Chrome 的開機環境載入網路模組。
+add_modules $network
+pack_initramfs chrome-initramfs
 cp arch/arm64/boot/Image.gz /out/kernel

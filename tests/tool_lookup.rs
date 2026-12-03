@@ -49,7 +49,7 @@ impl Model for Discovery<'_> {
                     serde_json::from_str(h.last().unwrap()["output"].as_str().unwrap())?;
                 let matches = output["matches"].as_array().unwrap();
                 if self.namespace == "cli" {
-                    assert_eq!(matches[0]["tool"]["name"], self.name);
+                    assert_eq!(matches[0]["tool"]["name"], self.name, "{}", self.query);
                 }
                 assert!(matches.iter().any(|m| m["namespace"] == self.namespace && m["tool"]["name"] == self.name));
                 (self.namespace, self.name, self.args.clone())
@@ -78,6 +78,117 @@ impl Model for Discovery<'_> {
         })
     }
 }
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn discover_current_identity() -> Result<()> {
+    let result = std::process::Command::new("id")
+        .env("LC_ALL", "C")
+        .output()?;
+    ensure!(result.status.success());
+    let current = std::str::from_utf8(&result.stdout)?.trim_end();
+    assert!(current.starts_with(&format!("uid={}", unsafe { libc::getuid() })));
+    assert!(current.contains(&format!(" gid={}", unsafe { libc::getgid() })));
+    for query in [
+        "Agent 工具目前的執行身分與所屬群組是什麼",
+        "which user and groups do Agent tools run as",
+        "show this process UID and GID",
+        "whoami",
+        "id",
+    ] {
+        discover(query, "current_identity", json!({}), current)?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn discover_system_file_handles() -> Result<()> {
+    let maximum = std::fs::read_to_string("/proc/sys/fs/file-max")?
+        .trim()
+        .parse::<u64>()?;
+    for query in [
+        "查整台主機的核心檔案表與系統開檔上限",
+        "how many system-wide file handles are allocated",
+        "ENFILE file table exhaustion",
+        "ENFILE",
+        "fs.file-nr",
+        "Please check fs.file-nr.",
+        "/proc/sys/fs/file-max",
+    ] {
+        discover(
+            query,
+            "system_file_handles",
+            json!({}),
+            &format!("\"maximum\":{maximum}"),
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+#[ignore = "需要系統解析器 getent 或 dscacheutil 及本機 localhost 紀錄"]
+fn discover_host_resolution() -> Result<()> {
+    for query in [
+        "查詢主機名稱解析",
+        "resolve a hostname with the system DNS resolver",
+    ] {
+        discover(
+            query,
+            "resolve_host",
+            json!({"hostname":"localhost"}),
+            "127.0.0.1",
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "需要 Linux iproute2 nstat 與核心網路協定計數"]
+fn discover_nstat() -> Result<()> {
+    for (query, protocol, key) in [
+        ("查詢 TCP 重傳次數", "tcp", "TcpRetransSegs"),
+        ("UDP receive buffer errors", "udp", "UdpRcvbufErrors"),
+        ("IP丟棄", "ip", "IpInDiscards"),
+        ("ICMP錯誤", "icmp", "IcmpInErrors"),
+    ] {
+        discover(query, "nstat", json!({"protocol":protocol}), key)?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "需要 Linux iproute2 ss 與本機回送介面"]
+fn discover_listening_ports() -> Result<()> {
+    use std::net::{TcpListener, UdpSocket};
+
+    let tcp = TcpListener::bind(("127.0.0.1", 0))?;
+    let udp = UdpSocket::bind(("127.0.0.1", 0))?;
+    for (query, address) in [
+        ("哪個程序占用這個連接埠？", tcp.local_addr()?),
+        (
+            "which process is listening on a local UDP port",
+            udp.local_addr()?,
+        ),
+    ] {
+        discover(
+            query,
+            "listening_ports",
+            json!({"port": address.port().to_string()}),
+            &address.to_string(),
+        )?;
+    }
+    discover(
+        "list local listening ports",
+        "listening_ports",
+        json!({"port":"all"}),
+        "LISTEN",
+    )?;
+    discover("cli.ss", "ss", json!({}), "Total:")
+}
+
 fn discover(query: &str, name: &str, args: Value, expected: &str) -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut store = Store::open(dir.path())?;
@@ -164,14 +275,65 @@ fn discover_delimited_fields() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 #[test]
-#[ignore = "需要提供 PSI 的 Linux 核心"]
 fn discover_system_pressure() -> Result<()> {
-    discover(
+    for query in [
         "檢查核心資源壓力",
-        "system_pressure",
-        json!({}),
-        "cpu some avg10=",
-    )
+        "查詢可執行工作與阻塞工作",
+        "show scheduler load and tasks blocked on I/O",
+    ] {
+        discover(query, "system_pressure", json!({}), "procs_running ")?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "需要安裝 Linux 系統工具 agenticos-monitor"]
+fn discover_kvm_status() -> Result<()> {
+    for query in [
+        "查詢硬體虛擬化能力與 KVM 權限",
+        "check Linux KVM API access for hardware virtualization",
+    ] {
+        discover(
+            query,
+            "kvm_status",
+            json!({}),
+            "\"vm_creation_tested\":false",
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "需要安裝 Linux 系統工具 agenticos-monitor"]
+fn discover_task_scheduling() -> Result<()> {
+    let pid = std::process::id().to_string();
+    for query in [
+        "查這個執行緒的 CPU 親和性與排程策略",
+        "show CPU affinity and scheduling policy for this thread",
+    ] {
+        discover(query, "task_scheduling", json!({"pid":pid}), "allowed_cpus")?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "需要安裝 Linux 系統工具 agenticos-ext4-copy"]
+fn discover_ext4_copy_help() -> Result<()> {
+    for query in [
+        "如何建立 ext4 稀疏副本",
+        "how to compact an offline ext4 image",
+    ] {
+        discover(
+            query,
+            "ext4_copy_help",
+            json!({}),
+            "agenticos-ext4-copy SOURCE.ext4 NEW.ext4",
+        )?;
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
@@ -196,6 +358,374 @@ fn discover_process_status() -> Result<()> {
         "process_status",
         json!({"pid":pid.to_string()}),
         &format!("\n{pid}\t"),
+    )?;
+    for query in [
+        "查這個 PID 的累積讀寫與讀寫呼叫數",
+        "show cumulative read_bytes and write_bytes for this PID",
+        "how many bytes has this PID read and written since it started",
+    ] {
+        discover(
+            query,
+            "process_status",
+            json!({"pid":pid.to_string()}),
+            "I/O\t",
+        )?;
+    }
+    for query in [
+        "查這個程序累積缺頁次數與已回收子程序的缺頁",
+        "show cumulative minor and major page faults including waited-for children",
+    ] {
+        discover(
+            query,
+            "process_status",
+            json!({"pid":pid.to_string()}),
+            "\ncmajflt:\t",
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn discover_process_open_files() -> Result<()> {
+    use agenticos::monitor::descriptors::read_page;
+    use std::{collections::BTreeSet, fs::File, os::fd::AsRawFd};
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join(format!("開啟檔案-{}", "\n".repeat(230)));
+    let file = File::create(&path)?;
+    let pid = std::process::id().to_string();
+    let (socket, _) = UnixStream::pair()?;
+    let (pipe, _writer) = std::io::pipe()?;
+    let handles: Vec<_> = (0..70)
+        .map(|_| file.try_clone())
+        .collect::<std::io::Result<_>>()?;
+    let wanted: BTreeSet<_> = handles.iter().map(|f| f.as_raw_fd() as u32).collect();
+    let mut seen = BTreeSet::new();
+    let mut cursor = "0".to_owned();
+    let mut pages = 0;
+    let mut saw_socket = false;
+    let mut saw_pipe = false;
+    loop {
+        let page = read_page(&pid, &cursor)?;
+        pages += 1;
+        assert!(page.entries.len() <= 32 && serde_json::to_vec(&page)?.len() <= 32768);
+        for entry in page.entries {
+            if entry.fd == socket.as_raw_fd() as u32 {
+                saw_socket = entry.target.starts_with("socket:[");
+            }
+            if entry.fd == pipe.as_raw_fd() as u32 {
+                saw_pipe = entry.target.starts_with("pipe:[");
+            }
+            if wanted.contains(&entry.fd) {
+                assert!(seen.insert(entry.fd));
+                assert_eq!(std::path::Path::new(&entry.target), path);
+            }
+        }
+        let Some(next) = page.next_cursor else { break };
+        assert!(cursor != next && pages < 256);
+        assert!(read_page(&pid, &format!("1:{next}")).is_err());
+        cursor = next;
+    }
+    assert_eq!(seen, wanted);
+    assert!(pages > 3 && saw_socket && saw_pipe);
+    for invalid in ["0", "-1", "+1", "../1", "4294967295"] {
+        assert!(read_page(invalid, "0").is_err());
+    }
+    assert!(read_page("2147483647", "0").is_err());
+    for query in [
+        "列出程序開啟的檔案",
+        "list open file descriptors for a process",
+    ] {
+        discover(
+            query,
+            "process_open_files",
+            json!({"pid":pid, "cursor":"0"}),
+            "\"entries\"",
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn open_files_console_and_json_pages() -> Result<()> {
+    use std::{
+        fs::File,
+        os::{fd::AsRawFd, unix::process::CommandExt},
+        process::{Command, Stdio},
+    };
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("繁體中文\n換行\t\u{1b}[31m\\尾");
+    let file = File::create(&path)?;
+    let handles: Vec<_> = (0..40)
+        .map(|_| file.try_clone())
+        .collect::<std::io::Result<_>>()?;
+    let fds: Vec<_> = handles.iter().map(AsRawFd::as_raw_fd).collect();
+    let mut fixture = Command::new("cat");
+    fixture.stdin(Stdio::piped()).stdout(Stdio::null());
+    // 只讓測試用子程序繼承這些開檔，避免平行測試改變查詢中的頁面。
+    unsafe {
+        fixture.pre_exec(move || {
+            for &fd in &fds {
+                if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
+    let mut child = fixture.spawn()?;
+    let pid = child.id().to_string();
+    let monitor = env!("CARGO_BIN_EXE_agenticos-monitor");
+    let invoke = |cursor: Option<&str>, json: bool| -> Result<String> {
+        let mut cmd = Command::new(monitor);
+        cmd.args(["open-files", &pid]).args(cursor);
+        if json {
+            cmd.arg("--json");
+        }
+        let out = cmd.output()?;
+        ensure!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Ok(String::from_utf8(out.stdout)?)
+    };
+    let mut cursor = None;
+    let mut files = 0;
+    let mut pages = 0;
+    loop {
+        let raw: Value = serde_json::from_str(&invoke(cursor.as_deref(), true)?)?;
+        let text = invoke(cursor.as_deref(), false)?;
+        assert_eq!(raw["pid"], child.id());
+        assert!(text.starts_with("FD\t目標\n") && !text.contains('\u{1b}'));
+        for row in raw["entries"].as_array().unwrap() {
+            if row["target"].as_str() == path.to_str() {
+                files += 1;
+                let entry = format!("{}\t{}", row["fd"], path.to_str().unwrap().escape_debug());
+                assert!(entry.contains("繁體中文") && text.lines().any(|line| line == entry));
+            }
+        }
+        pages += 1;
+        if let Some(next) = raw["next_cursor"].as_str() {
+            assert!(text.ends_with(&format!(
+                "下一頁  agenticos-monitor open-files {pid} {next}\n"
+            )));
+            assert!(pages < 64);
+            cursor = Some(next.to_owned());
+        } else {
+            assert!(text.ends_with("最後一頁\n"));
+            break;
+        }
+    }
+    drop(child.stdin.take());
+    assert!(child.wait()?.success());
+    assert_eq!(files, 40);
+    assert!(pages >= 2);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "需要 Linux 與已安裝的 agenticos-monitor"]
+fn discover_memory_cgroup() -> Result<()> {
+    for query in [
+        "這個容器記憶體限額是多少",
+        "控制群組記憶體不足的 OOM 次數",
+        "which cgroup memory limit applies to this container",
+        "memory.events oom_kill",
+        "memory-cgroup",
+    ] {
+        discover(query, "memory_cgroup", json!({}), "\"status\":")?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "需要 Linux procfs 與已安裝的 agenticos-monitor"]
+fn discover_mount_policy() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let link = dir.path().join("核心資訊 連結");
+    std::os::unix::fs::symlink("/proc/version", &link)?;
+    for query in [
+        "查這個路徑是唯讀掛載還是底層唯讀",
+        "查掛載傳播與共享掛載",
+        "is the read-only flag on the mount or the superblock?",
+        "show mount propagation peer group",
+        "EROFS",
+        "mount-policy",
+    ] {
+        discover(
+            query,
+            "mount_policy",
+            json!({"path":link}),
+            "\"filesystem_type\":\"proc\"",
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "需要有 findmnt 與 procfs 的 Linux"]
+fn discover_mount_for_a_path() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("-測試 掛載點");
+    std::os::unix::fs::symlink("/proc/self/status", &path)?;
+    for (query, path) in [
+        ("查檔案所在掛載點", path.as_path()),
+        (
+            "find the containing mountpoint for this path",
+            std::path::Path::new("/proc/self/status"),
+        ),
+    ] {
+        discover(query, "mount_for_path", json!({"path":path}), "/proc")?;
+    }
+    Ok(())
+}
+
+#[test]
+fn discover_allocated_disk_usage() -> Result<()> {
+    use std::os::unix::fs::{MetadataExt, symlink};
+    let dir = tempfile::tempdir()?;
+    let tree = dir.path().join("磁碟 空間");
+    std::fs::create_dir(&tree)?;
+    let data = tree.join("-資料");
+    std::fs::write(&data, [0x5a; 32768])?;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&data)?
+        .set_len(1024 * 1024)?;
+    std::fs::hard_link(&data, tree.join("重複連結"))?;
+    let outside = dir.path().join("外部檔案");
+    std::fs::write(&outside, [0x61; 16384])?;
+    let link = tree.join("符號連結");
+    symlink(&outside, &link)?;
+    let mut blocks = 0;
+    for path in [&tree, &data, &link] {
+        blocks += path.symlink_metadata()?.blocks();
+    }
+    let expected = format!("{}\t", blocks.div_ceil(2));
+    for query in [
+        "查資料夾佔用空間與目錄大小",
+        "這個資料夾實際佔了多少磁碟空間",
+        "allocated disk space for a directory",
+    ] {
+        discover(query, "du", json!({"path":tree}), &expected)?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn discover_process_resource_limits() -> Result<()> {
+    let pid = std::process::id().to_string();
+    let raw = std::fs::read_to_string(format!("/proc/{pid}/limits"))?;
+    let open_files = raw
+        .lines()
+        .find(|line| line.starts_with("Max open files"))
+        .unwrap();
+    for query in [
+        "查程序資源上限與開檔上限",
+        "PID 123 的軟限制和硬限制是多少",
+        "soft and hard resource limits for a PID",
+    ] {
+        discover(query, "process_limits", json!({"pid":pid}), open_files)?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "需要有 stat 的 Linux"]
+fn discover_host_file_stat() -> Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("-測試 檔案");
+    std::fs::write(&file, "測試\n")?;
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640))?;
+    std::fs::hard_link(&file, dir.path().join("同一檔案"))?;
+    let link = dir.path().join("失效的連結");
+    symlink("不存在的目標", &link)?;
+    for (query, path, kind) in [
+        ("查檔案權限與檔案修改時間", &file, "regular file"),
+        (
+            "inspect file metadata and ownership",
+            &link,
+            "symbolic link",
+        ),
+    ] {
+        let meta = path.symlink_metadata()?;
+        let expected = format!(
+            "type={kind}\nsize_bytes={}\nmode={:o}\nuid={}\ngid={}\ninode={}\nlinks={}\nmtime_unix={}",
+            meta.size(),
+            meta.mode() & 0o7777,
+            meta.uid(),
+            meta.gid(),
+            meta.ino(),
+            meta.nlink(),
+            meta.mtime()
+        );
+        discover(query, "host_file_stat", json!({"path":path}), &expected)?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "需要已安裝 pgrep 的 Linux"]
+fn discover_process_by_name() -> Result<()> {
+    let comm = std::fs::read_to_string("/proc/self/comm")?;
+    let mut pattern = String::from("^");
+    for c in comm.trim_end_matches('\n').chars() {
+        if ".^$*+?()[]{}|\\".contains(c) {
+            pattern.push('\\');
+        }
+        pattern.push(c);
+    }
+    pattern.push('$');
+    discover(
+        "依程序名稱查找 PID",
+        "pgrep",
+        json!({"pattern":pattern}),
+        &format!("{} {}", std::process::id(), comm.trim_end_matches('\n')),
+    )?;
+    // 以選項字首開頭的比對式也只能作為名稱參數傳給 pgrep。
+    discover("查找行程", "pgrep", json!({"pattern":"--help"}), "")
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "需在有 /proc/locks 且已安裝 lslocks 的 Linux 執行"]
+fn discover_file_locks() -> Result<()> {
+    // discover 開啟 Store 後會持有 session.lock，足以驗證真正的鎖與路徑。
+    for pid in ["all".to_owned(), std::process::id().to_string()] {
+        discover(
+            "列出檔案鎖持有者",
+            "lslocks",
+            json!({"pid":pid}),
+            "session.lock",
+        )?;
+    }
+    discover(
+        "查指定 PID 的檔案鎖",
+        "lslocks",
+        json!({"pid":"2147483647"}),
+        "",
+    )
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "需要已安裝 pidstat 的 Linux"]
+fn discover_thread_switches() -> Result<()> {
+    discover(
+        "查指定程序與執行緒的自願切換率",
+        "pidstat",
+        json!({"pid":std::process::id().to_string(),"metric":"switches"}),
+        "nvcswch/s",
     )
 }
 
@@ -209,6 +739,52 @@ fn discover_device_sensors() -> Result<()> {
         json!({}),
         "SENSOR",
     )
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "需要 Linux 的 free 與 /proc/swaps"]
+fn discover_host_memory_and_swap() -> Result<()> {
+    discover("主機可用記憶體", "host_memory", json!({}), "Mem:")?;
+    discover(
+        "列出已啟用的交換裝置",
+        "swap_devices",
+        json!({}),
+        "Priority",
+    )
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn discover_kernel_memory() -> Result<()> {
+    let meminfo = std::fs::read_to_string("/proc/meminfo")?;
+    discover(
+        "核心記憶體裡有多少不可回收快取和髒頁",
+        "kernel_memory",
+        json!({}),
+        if meminfo.contains("SUnreclaim:") {
+            "SUnreclaim:"
+        } else {
+            "MemTotal:"
+        },
+    )?;
+    discover(
+        "check slab and writeback in meminfo",
+        "kernel_memory",
+        json!({}),
+        if meminfo.contains("Writeback:") {
+            "Writeback:"
+        } else {
+            "MemFree:"
+        },
+    )?;
+    discover(
+        "show the kernel memory breakdown",
+        "kernel_memory",
+        json!({}),
+        "MemTotal:",
+    )?;
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
@@ -233,6 +809,24 @@ fn discover_filesystem_inodes() -> Result<()> {
         "缺少掛載點的 inode 統計"
     );
     discover("檢查可用索引節點", "filesystem_inodes", json!({}), header)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "需要已安裝 agenticos-monitor 的 Linux"]
+fn discover_filesystem_capacity_for_path() -> Result<()> {
+    for query in [
+        "查這個路徑剩餘空間和一般使用者可用空間",
+        "check reserved blocks and available inodes for a path",
+    ] {
+        discover(
+            query,
+            "filesystem_capacity_for_path",
+            json!({"path":"/proc/self"}),
+            "\"inodes\":null",
+        )?;
+    }
+    Ok(())
 }
 
 #[test]
@@ -260,6 +854,36 @@ fn discover_log_slices_and_checksum() -> Result<()> {
         "sha256sum",
         json!({"text":""}),
         "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  -\n",
+    )
+}
+
+#[test]
+fn discover_host_file_sha256() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("-安裝 映像.bin");
+    let bytes: Vec<_> = (0u8..=255).cycle().take(131_073).collect();
+    std::fs::write(&file, bytes)?;
+    let link = dir.path().join("目前版本");
+    std::os::unix::fs::symlink(&file, &link)?;
+    let digest = "59143c73fbc669c18bdeb36c7cfa13888c03a2d935b18d939c628692360c16ff\n";
+    discover(
+        "查詢檔案的 SHA-256",
+        "host_file_sha256",
+        json!({"path":file}),
+        digest,
+    )?;
+    discover(
+        "hash a binary file",
+        "host_file_sha256",
+        json!({"path":link}),
+        digest,
+    )?;
+    std::fs::write(&file, [])?;
+    discover(
+        "file checksum",
+        "host_file_sha256",
+        json!({"path":file}),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n",
     )
 }
 
@@ -303,6 +927,25 @@ fn discover_routing_and_neighbor_tables() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "需要有 iproute2 與回送介面的 Linux"]
+fn discover_link_details() -> Result<()> {
+    let mtu = std::fs::read_to_string("/sys/class/net/lo/mtu")?;
+    discover(
+        "查 lo 的網卡 MTU",
+        "ip_link",
+        json!({"interface":"lo"}),
+        &format!("mtu {} ", mtu.trim()),
+    )?;
+    discover(
+        "list network link qdisc and flags",
+        "ip_link",
+        json!({"interface":""}),
+        "lo: <",
+    )
 }
 
 #[test]
@@ -435,5 +1078,345 @@ fn p10_weather_and_cli() -> Result<()> {
         rows("curl").iter().any(|v| v["http_status"] == 200),
         "未取得 HTTP 200"
     );
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn discover_process_threads() -> Result<()> {
+    use agenticos::monitor::threads::read_page;
+    use std::{collections::BTreeMap, sync::mpsc};
+    let pid = std::process::id().to_string();
+    let (ready, started) = mpsc::channel();
+    let mut workers = Vec::new();
+    for i in 0..36 {
+        let name = format!("aos)\n工{i:02}");
+        let (stop, stopped) = mpsc::channel::<()>();
+        let ready = ready.clone();
+        let worker = thread::Builder::new().name(name.clone()).spawn(move || {
+            ready
+                .send((unsafe { libc::gettid() } as u32, name))
+                .unwrap();
+            let _ = stopped.recv();
+        })?;
+        workers.push((stop, worker));
+    }
+    drop(ready);
+    let mut wanted: BTreeMap<_, _> = (0..workers.len())
+        .map(|_| started.recv().unwrap())
+        .collect();
+    let mut cursor = "0".to_owned();
+    let mut pages = 0;
+    loop {
+        let page = read_page(&pid, &cursor)?;
+        assert!(page.entries.len() <= 32 && serde_json::to_vec(&page)?.len() <= 32768);
+        for task in page.entries {
+            if task.name.starts_with("aos)") {
+                assert_eq!(
+                    wanted.remove(&task.tid).as_deref(),
+                    Some(task.name.as_str())
+                );
+                assert!(!task.state.is_empty() && task.last_cpu.is_some());
+                assert!(task.user_seconds >= 0.0 && task.system_seconds >= 0.0);
+            }
+        }
+        pages += 1;
+        let Some(next) = page.next_cursor else { break };
+        assert_ne!(cursor, next);
+        assert!(pages < 64);
+        cursor = next;
+    }
+    assert!(wanted.is_empty() && pages >= 2);
+    for (stop, worker) in workers {
+        drop(stop);
+        worker.join().unwrap();
+    }
+    for invalid in ["0", "../1", "-1", "2147483648"] {
+        assert!(read_page(invalid, "0").is_err());
+    }
+    assert!(read_page(&pid, "task:0:0:2").is_err());
+    for query in [
+        "列出這個程序的執行緒清單與等待位置",
+        "list threads and last CPU for a PID",
+    ] {
+        discover(
+            query,
+            "process_threads",
+            json!({"pid":pid,"cursor":"0"}),
+            "\"last_cpu\"",
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "需要本版 agenticos-monitor 與可讀的 Linux procfs 記憶體統計"]
+fn discover_process_memory() -> Result<()> {
+    for query in [
+        "查詢程序記憶體分類：私有髒頁與 PSS",
+        "memory breakdown including PSS and private dirty pages",
+    ] {
+        discover(
+            query,
+            "process_memory",
+            json!({"pid":std::process::id().to_string()}),
+            "\"pss\"",
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "需要本版 agenticos-monitor 與可讀的 Linux procfs 程序紀錄"]
+fn discover_process_tree() -> Result<()> {
+    for (query, direction) in [
+        ("查這個 PID 的所有子行程", "descendants"),
+        ("列出這個程序的子孫行程與父 PID", "descendants"),
+        (
+            "show the process tree of descendants, including children and grandchildren",
+            "descendants",
+        ),
+        ("沿著父程序鏈追查這個 PID 的祖先", "ancestors"),
+        (
+            "trace the ancestors of this PID and its parent chain",
+            "ancestors",
+        ),
+    ] {
+        discover(
+            query,
+            "process_tree",
+            json!({"pid":std::process::id().to_string(),"direction":direction,"cursor":"0"}),
+            &format!("\"direction\":\"{direction}\""),
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn discover_process_deleted_files() -> Result<()> {
+    let pid = std::process::id().to_string();
+    for query in [
+        "查詢程序已刪除但仍開啟的檔案",
+        "find deleted unlinked files still held by this PID",
+    ] {
+        discover(
+            query,
+            "process_deleted_files",
+            json!({"pid":pid,"cursor":"0"}),
+            "\"scanned_fds\"",
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn deleted_files_reports_allocation_after_last_unlink() -> Result<()> {
+    use agenticos::monitor::{descriptors, unlinked_files::read_page};
+    use std::{
+        collections::BTreeSet,
+        fs::{self, File},
+        io::Write,
+        os::{fd::AsRawFd, unix::fs::MetadataExt},
+    };
+
+    let tmp = tempfile::tempdir()?;
+    let misleading = tmp.path().join("ordinary (deleted)");
+    let linked = File::create(&misleading)?;
+    let hardlink = tmp.path().join("remaining");
+    fs::hard_link(&misleading, &hardlink)?;
+    fs::remove_file(&misleading)?;
+    let named = File::create(&misleading)?;
+    let (pipe, _writer) = std::io::pipe()?;
+    let (socket, _peer) = UnixStream::pair()?;
+    let _padding: Vec<_> = (0..140)
+        .map(|_| named.try_clone())
+        .collect::<std::io::Result<_>>()?;
+    let dir = tmp.path().join("a".repeat(180));
+    fs::create_dir(&dir)?;
+    let path = dir.join("b".repeat(120));
+    let mut removed = File::create(&path)?;
+    removed.write_all(b"held")?;
+    removed.set_len(32 << 20)?;
+    removed.sync_all()?;
+    fs::remove_file(&path)?;
+    let copies: Vec<_> = (0..35)
+        .map(|_| removed.try_clone())
+        .collect::<std::io::Result<_>>()?;
+    let expected: BTreeSet<_> = copies
+        .iter()
+        .chain([&removed])
+        .map(|f| f.as_raw_fd() as u32)
+        .collect();
+    let exclude = [
+        linked.as_raw_fd(),
+        named.as_raw_fd(),
+        pipe.as_raw_fd(),
+        socket.as_raw_fd(),
+    ];
+    let meta = removed.metadata()?;
+    assert!(meta.blocks() * 512 < meta.size() && meta.nlink() == 0);
+    let pid = std::process::id().to_string();
+    let mut seen = BTreeSet::new();
+    let mut cursor = String::from("0");
+    let mut pages = 0;
+    loop {
+        let page = read_page(&pid, &cursor)?;
+        pages += 1;
+        assert!(
+            page.scanned_fds <= 128
+                && page.entries.len() <= 16
+                && serde_json::to_vec(&page)?.len() < 32768
+        );
+        for row in page.entries {
+            assert!(!exclude.contains(&(row.fd as i32)));
+            if expected.contains(&row.fd) {
+                assert!(seen.insert(row.fd));
+                assert_eq!(row.inode, meta.ino().to_string());
+                assert_eq!(row.size_bytes, meta.size());
+                assert_eq!(row.allocated_bytes, Some(meta.blocks() * 512));
+                assert_eq!(
+                    row.device,
+                    format!(
+                        "{}:{}",
+                        rustix::fs::major(meta.dev()),
+                        rustix::fs::minor(meta.dev())
+                    )
+                );
+                assert!(
+                    row.truncated
+                        && row
+                            .target
+                            .as_deref()
+                            .is_some_and(|s| s.contains(&"a".repeat(160)))
+                );
+            }
+        }
+        let Some(next) = page.next_cursor else { break };
+        assert!(pages < 128 && next != cursor);
+        assert!(descriptors::read_page(&pid, &next).is_err());
+        assert!(read_page(&pid, next.strip_prefix("unlinked:").unwrap()).is_err());
+        cursor = next;
+    }
+    assert_eq!(seen, expected);
+    assert!(pages >= 4);
+    assert!(read_page("../", "0").is_err());
+    assert!(read_page("2147483647", "0").is_err());
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "需要 Linux 的 /proc/diskstats 與 agenticos-monitor"]
+fn discover_disk_latency() -> Result<()> {
+    let table = std::fs::read_to_string("/proc/diskstats")?;
+    let device = table
+        .lines()
+        .find_map(|row| row.split_ascii_whitespace().nth(2))
+        .expect("需有可見的 Linux 區塊裝置");
+    for query in [
+        "查這個裝置的磁碟延遲、忙碌率與平均佇列深度",
+        "check read and write await and queue depth of a block device",
+    ] {
+        discover(
+            query,
+            "disk_latency",
+            json!({"device":device}),
+            "\"read_await_ms\"",
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "需要 Linux 與已安裝的 agenticos-monitor"]
+fn discover_top_io_processes() -> Result<()> {
+    for query in [
+        "哪個程序正在讀寫磁碟？",
+        "磁碟讀寫排行",
+        "busiest storage readers and writers",
+        "which process is using the most disk I/O right now",
+        "iotop",
+        "top-io",
+    ] {
+        discover(
+            query,
+            "top_io_processes",
+            json!({}),
+            "\"compared_processes\":",
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "需要區塊檔案系統的測試目錄與已建置的 monitor"]
+fn rank_live_storage_io() -> Result<()> {
+    use std::{
+        io::{Read, Seek, Write},
+        process::{Command, Stdio},
+        time::Instant,
+    };
+    let mut scratch = tempfile::tempfile_in(std::env::var("AGENTICOS_TEST_IO_DIR")?)?;
+    let mut monitor = Command::new(env!("CARGO_BIN_EXE_agenticos-monitor"))
+        .args(["top-io", "--json"])
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let until = Instant::now() + Duration::from_secs(12);
+    let mut bytes = vec![0x33; 1024 * 1024];
+    while monitor.try_wait()?.is_none() {
+        if Instant::now() >= until {
+            monitor.kill()?;
+            monitor.wait()?;
+            anyhow::bail!("程序 I/O 取樣逾時");
+        }
+        scratch.rewind()?;
+        scratch.write_all(&bytes)?;
+        scratch.sync_data()?;
+        rustix::fs::fadvise(&scratch, 0, None, rustix::fs::Advice::DontNeed)?;
+        scratch.rewind()?;
+        scratch.read_exact(&mut bytes)?;
+        thread::sleep(Duration::from_millis(80));
+    }
+    let output = monitor.wait_with_output()?;
+    ensure!(output.status.success());
+    let report: Value = serde_json::from_slice(&output.stdout)?;
+    let me = std::process::id();
+    let rows = report["processes"].as_array().unwrap();
+    let row = rows
+        .iter()
+        .find(|r| r["pid"] == me)
+        .expect("排行應包含執行儲存讀寫的測試程序");
+    let elapsed = row["elapsed_seconds"].as_f64().unwrap();
+    for (delta, rate) in [
+        ("read_bytes", "read_bytes_per_sec"),
+        ("write_bytes", "write_bytes_per_sec"),
+    ] {
+        let n = row[delta].as_u64().unwrap();
+        assert!(n >= 1024 * 1024, "{row}");
+        assert!((row[rate].as_f64().unwrap() * elapsed - n as f64).abs() < 0.01);
+    }
+    println!("{row}");
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "需要 Linux 的 vmstat 核心計數與 agenticos-monitor"]
+fn discover_memory_reclaim() -> Result<()> {
+    for q in [
+        "配置停滯和直接回收的速率",
+        "背景回收與直接掃描頁數",
+        "compare kswapd and direct page reclaim",
+        "pgscan_direct and allocstall",
+        "memory-reclaim",
+    ] {
+        discover(q, "memory_reclaim", json!({}), "\"pgsteal_direct\"")?;
+    }
     Ok(())
 }

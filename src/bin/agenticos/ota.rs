@@ -19,6 +19,66 @@ const SOURCE: &str = include_str!("../../../linux/installer/release-url");
 const STATE: &str = "/run/agenticos-ota";
 const DATA: &str = "/var/lib/agenticos-dev/ota";
 const TRUST: &str = "/etc/agenticos/ota-public.der";
+const MEDIA_DIR: &str = "/run/agenticos-enroll";
+
+struct UpdateTools {
+    catalog_key: Vec<u8>,
+    board: &'static str,
+    from_media: bool,
+}
+
+impl UpdateTools {
+    fn open() -> Result<Self> {
+        if std::env::current_exe()? != Path::new(MEDIA_DIR).join("agenticos") {
+            return Ok(Self {
+                catalog_key: fs::read(TRUST)?,
+                board: "/opt/agenticos/board-update",
+                from_media: false,
+            });
+        }
+        use std::os::unix::fs::MetadataExt;
+        let dir = fs::symlink_metadata(MEDIA_DIR)?;
+        ensure!(
+            dir.is_dir() && dir.uid() == 0 && dir.mode() & 0o077 == 0,
+            "首次更新目錄必須由 root 專用"
+        );
+        let catalog_key = fs::read(Path::new(MEDIA_DIR).join("ota-public.der"))?;
+        match fs::read(TRUST) {
+            Ok(key) => ensure!(key == catalog_key, "首次更新媒體與系統的簽章金鑰不符"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
+        }
+        Ok(Self {
+            catalog_key,
+            board: "/run/agenticos-enroll/board-update",
+            from_media: true,
+        })
+    }
+
+    fn apk_keyring(&self, work: &Path) -> Result<Option<std::path::PathBuf>> {
+        if !self.from_media {
+            return Ok(None);
+        }
+        let dir = work.join("keys");
+        fs::create_dir(&dir)?;
+        let media_key = fs::read(Path::new(MEDIA_DIR).join("keys/package.rsa.pub"))?;
+        for key in fs::read_dir("/etc/apk/keys")? {
+            let key = key?;
+            let path = key.path();
+            if path.extension().is_none_or(|e| e != "pub") || !path.is_file() {
+                continue;
+            }
+            let bytes = fs::read(path)?;
+            if key.file_name() == "package.rsa.pub" {
+                ensure!(media_key == bytes, "首次更新媒體與系統的 APK 金鑰不符");
+            } else {
+                fs::write(dir.join(key.file_name()), bytes)?;
+            }
+        }
+        fs::write(dir.join("package.rsa.pub"), media_key)?;
+        Ok(Some(dir))
+    }
+}
 
 #[derive(Deserialize)]
 struct Catalog {
@@ -139,7 +199,7 @@ fn installed() -> Result<BTreeMap<String, String>> {
     }
     Ok(pkgs)
 }
-fn plan(release: Release) -> Result<Plan> {
+fn plan(release: Release, tools: &UpdateTools) -> Result<Plan> {
     let arch = output("apk", &["--print-arch"])?;
     let pkgs = installed()?;
     let board = match fs::read_to_string("/etc/tablet-board") {
@@ -164,7 +224,7 @@ fn plan(release: Release) -> Result<Plan> {
                 if board.as_deref() == Some("BOARD=TB-X705F") && item.name == "tb-x705f-boot" =>
             {
                 let state: serde_json::Value =
-                    serde_json::from_str(&output("/opt/agenticos/board-update", &["status"])?)?;
+                    serde_json::from_str(&output(tools.board, &["status"])?)?;
                 state["highest_seen"].as_u64().context("缺少板級核心版本")?
                     < item.version.parse::<u64>()?
             }
@@ -181,6 +241,16 @@ fn plan(release: Release) -> Result<Plan> {
         };
         if !should_update {
             continue;
+        }
+        // 舊的網路 APK 會沿手動安裝的符號連結寫入封存版本。
+        if tools.from_media
+            && item.name == "agenticos-network"
+            && Path::new("/usr/local/libexec/agenticos-network").is_symlink()
+        {
+            ensure!(
+                output("apk", &["version", "-t", &item.version, "0.1.0-r4"])? != "<",
+                "目前發行的工具套件尚未支援從手動安裝版本升級"
+            );
         }
         address(&item.path)?;
         ensure!(
@@ -208,9 +278,8 @@ fn plan(release: Release) -> Result<Plan> {
         bytes,
     })
 }
-fn checked_catalog(fresh: bool) -> Result<Release> {
+fn checked_catalog(fresh: bool, tools: &UpdateTools) -> Result<Release> {
     let dir = Path::new(STATE);
-    let key = fs::read(TRUST)?;
     let (bytes, sig) = if fresh {
         let net = client()?;
         (
@@ -223,7 +292,7 @@ fn checked_catalog(fresh: bool) -> Result<Release> {
             fs::read(dir.join("versions.json.sig"))?,
         )
     };
-    let release = metadata(&bytes, &sig, &key)?;
+    let release = metadata(&bytes, &sig, &tools.catalog_key)?;
     let floor = match fs::read_to_string(Path::new(DATA).join("sequence")) {
         Ok(s) => s.trim().parse::<u64>()?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
@@ -263,7 +332,7 @@ fn install_progress(cmd: &mut Command, p: &Plan, offset: u64, span: u64) -> Resu
     ensure!(child.wait()?.success(), "安裝失敗，請檢查更新紀錄");
     Ok(())
 }
-fn apply(p: &Plan) -> Result<()> {
+fn apply(p: &Plan, tools: &UpdateTools) -> Result<()> {
     ensure!(!p.items.is_empty(), "目前沒有可安裝的更新");
     let base = Path::new(DATA);
     fs::create_dir_all(base)?;
@@ -330,7 +399,15 @@ fn apply(p: &Plan) -> Result<()> {
             "開機分割區尚未掛載"
         );
     }
-    let mut cmd = Command::new("apk");
+    let keys = tools.apk_keyring(work.path())?;
+    let apk = || {
+        let mut cmd = Command::new("apk");
+        if let Some(path) = &keys {
+            cmd.arg("--keys-dir").arg(path);
+        }
+        cmd
+    };
+    let mut cmd = apk();
     cmd.args([
         "--no-network",
         "--repositories-file",
@@ -344,7 +421,7 @@ fn apply(p: &Plan) -> Result<()> {
     ])
     .args(&packages);
     if !packages.is_empty() {
-        let check = Command::new("apk")
+        let check = apk()
             .args([
                 "--no-network",
                 "--repositories-file",
@@ -355,12 +432,12 @@ fn apply(p: &Plan) -> Result<()> {
             .args(&packages)
             .status()?;
         ensure!(check.success(), "套件相依性檢查失敗");
-        let verify = Command::new("apk").arg("verify").args(&packages).status()?;
+        let verify = apk().arg("verify").args(&packages).status()?;
         ensure!(verify.success(), "APK 簽章無效");
     }
     if let Some(file) = &board {
         ensure!(
-            Command::new("/opt/agenticos/board-update")
+            Command::new(tools.board)
                 .args(["verify", "/agenticos/release.pub", "TB-X705F"])
                 .arg(file)
                 .status()?
@@ -379,9 +456,7 @@ fn apply(p: &Plan) -> Result<()> {
     }
     if let Some(file) = board {
         install_progress(
-            Command::new("/opt/agenticos/board-update")
-                .arg("apply-progress")
-                .arg(file),
+            Command::new(tools.board).arg("apply-progress").arg(file),
             p,
             span,
             100 - span,
@@ -402,6 +477,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
         "另一個更新作業進行中"
     );
     let result = (|| -> Result<()> {
+        let tools = UpdateTools::open()?;
         match args
             .iter()
             .map(String::as_str)
@@ -410,7 +486,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
         {
             ["check"] => {
                 status("checking", 0, None, "")?;
-                let p = plan(checked_catalog(true)?)?;
+                let p = plan(checked_catalog(true, &tools)?, &tools)?;
                 status(
                     if p.items.is_empty() {
                         "current"
@@ -424,9 +500,9 @@ pub fn run(args: Vec<String>) -> Result<()> {
                 println!("{} · {} 個更新元件", p.version, p.items.len());
             }
             ["apply", token] => {
-                let p = plan(checked_catalog(false)?)?;
+                let p = plan(checked_catalog(false, &tools)?, &tools)?;
                 ensure!(p.token == *token, "待更新內容已改變，請重新檢查並確認");
-                apply(&p)?;
+                apply(&p, &tools)?;
             }
             _ => bail!("用法：--ota check 或 --ota apply <已確認的計畫識別碼>"),
         }

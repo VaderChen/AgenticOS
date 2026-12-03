@@ -1,0 +1,18 @@
+#!/bin/sh
+# 沿用既有更新入口的配對磁碟，並以原更新的目標雜湊作為這次的起始版本。
+set -eu
+mkdir /tmp/desktop
+tar xzf /desktop-old.tgz -C /tmp/desktop
+base=/tmp/desktop/usr/local/share/agenticos-desktop-update
+read -r uuid original previous < "$base/target"
+cd "$base"
+printf '%s  %s\n' "$previous" agenticos-desktop | sha256sum -c - > /dev/null
+install -m755 /latest agenticos-desktop
+next=$(sha256sum agenticos-desktop); next=${next%% *}
+printf '%s %s %s\n' "$uuid" "$previous" "$next" > target
+tool=/tmp/desktop/usr/local/sbin/agenticos-apply-desktop
+[ -n "$tool" ] && grep -qF '.before-power.bak' "$tool"
+sed -i "s/\.before-power\.bak/.before-$next.bak/g" "$tool"
+cd /tmp/desktop
+chown -Rh 0:0 .
+tar czf /output/agenticos-desktop-update.apkovl.tar.gz .

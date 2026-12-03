@@ -17,4 +17,5 @@ der=$(mktemp "$trust/.ota.XXXXXX")
 openssl rsa -pubin -in "$key" -RSAPublicKey_out -outform DER -out "$der"
 chmod 644 "$der"; mv "$der" "$trust/ota-public.der"
 mv "$key" "$trust/package.rsa.pub"
+./scripts/package-admin-tools.sh "$1"
 docker run --rm -v "$PWD:/src:ro" -v "$out:/out" -v "$sign:/sign:ro" -v "$trust:/trust:ro" alpine:3.24.4 sh /src/linux/installer/packages "$1" "$arch" "${2:-}" "$(node scripts/release-version.cjs apk)"

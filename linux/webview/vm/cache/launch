@@ -6,7 +6,20 @@ case "$arch" in
     x86_64) machine=q35; bus=pci;;
     *) exit 2;;
 esac
-cmdline="panic=1 quiet AGENTICOS_WEB_CPU=$cpu"
+cmdline="panic=1 quiet"
+# 訓練時從空白快取開始，避免已內建快取的基底把命中的程式從匯出結果略去。
+if [ "$mode" != train ]; then cmdline="$cmdline AGENTICOS_WEB_CPU=$cpu"; fi
+case "${6:-}" in
+    '') ;;
+    nopt|nopt-tiled)
+        cmdline="$cmdline GALLIVM_PERF=nopt WPE_BUFFER_FORMAT=AR24:0:mapping"
+        if [ "$6" = nopt-tiled ]; then
+            [ "$arch:$mode" = aarch64:train ] || exit 2
+            cmdline="$cmdline WEBKIT_LAYERS_TILE_SIZE=320x96"
+        fi
+        if [ "$arch" = aarch64 ] && [ "$mode" != train ]; then cmdline="$cmdline AGENTICOS_WEBVIEW_PROFILE=p10-tcg"; fi;;
+    *) exit 2;;
+esac
 serial=none
 if [ -n "${WEBVIEW_CACHE_LOG:-}" ]; then
     serial="file:$WEBVIEW_CACHE_LOG"

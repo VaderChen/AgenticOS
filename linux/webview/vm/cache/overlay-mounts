@@ -5,7 +5,10 @@ bind_file() {
 }
 bind_file /payload/engine /newroot/usr/local/bin/agenticos-webview
 bind_file /payload/guest-init /newroot/sbin/agenticos-web-init
-if [ -s /payload/stock.foz ]; then
+complete_cache() {
+    [ -s "$1/$2.foz" ] && [ -s "$1/${2}_idx.foz" ]
+}
+if complete_cache /payload stock || complete_cache /payload nopt; then
     profile=$($bb cat /payload/profile)
     stage=/newroot/mnt
     origin=/newroot/usr/share/agenticos
@@ -31,9 +34,20 @@ if [ -s /payload/stock.foz ]; then
     mirror_entries "$origin/webview-shaders" "$stage/webview-shaders" "$profile"
     dest=$stage/webview-shaders/$profile
     $bb mkdir "$dest"
-    for name in stock.foz stock_idx.foz; do
-        $bb touch "$dest/$name"
-        bind_file "/payload/$name" "$dest/$name"
+    for db in stock nopt; do
+        source=/payload
+        if ! complete_cache "$source" "$db"; then
+            source=$origin/webview-shaders/$profile
+            complete_cache "$source" "$db" || continue
+        fi
+        if [ "$db" = nopt ] && [ -f "$source/nopt-tile-size" ]; then
+            $bb touch "$dest/nopt-tile-size"
+            bind_file "$source/nopt-tile-size" "$dest/nopt-tile-size"
+        fi
+        for name in "$db.foz" "${db}_idx.foz"; do
+            $bb touch "$dest/$name"
+            bind_file "$source/$name" "$dest/$name"
+        done
     done
     $bb mount -o remount,ro "$stage"
     $bb mount --move "$stage" "$origin"

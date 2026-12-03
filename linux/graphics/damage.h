@@ -10,9 +10,27 @@ struct DamageHistory {
 struct Region {
   unsigned x, y, w, h;
 };
+enum { GFX_DAMAGE_MAX_REGIONS = 4 };
+struct DamageRegions {
+  unsigned count;
+  struct Region areas[GFX_DAMAGE_MAX_REGIONS];
+};
+struct Region graphics_bounds(struct Region a, struct Region b);
+/* 以同一座標系合併區域，保留至多四個互不重疊的矩形。 */
+void graphics_add_region(struct DamageRegions *, struct Region);
 struct Region graphics_project(const struct FrameSpec *, unsigned x, unsigned y, unsigned right, unsigned bottom);
+/* 與面板矩形相交的邏輯像素，包含邊緣的部分像素。 */
+struct Region graphics_source_bounds(const struct FrameSpec *);
 /* 已檢查的實體更新區域，在邏輯桌面上需要讀取的所有像素。 */
 struct Region graphics_source_tile(const struct FrameSpec *);
 struct Region graphics_damage(struct DamageHistory *, const struct FrameSpec *,
                               const uint32_t *pixels, const uint32_t *layer);
+/* 回傳原有的整體更新邊界，regions 收集經旋轉與縮放後互不重疊的面板矩形。 */
+struct Region graphics_damage_regions(struct DamageHistory *, const struct FrameSpec *,
+                                      const uint32_t *pixels, const uint32_t *layer,
+                                      struct DamageRegions *regions);
+/* source 限制本幀可能改寫的邏輯桌面像素。外部圖層和光球仍獨立比對。 */
+struct Region graphics_damage_from(struct DamageHistory *, const struct FrameSpec *,
+                                   const uint32_t *pixels, const uint32_t *layer,
+                                   struct DamageRegions *regions, const struct DamageRegions *source);
 struct Region graphics_orb_damage(struct DamageHistory *, const struct FrameSpec *);

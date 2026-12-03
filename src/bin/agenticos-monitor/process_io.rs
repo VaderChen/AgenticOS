@@ -1,0 +1,271 @@
+//! 比較同一個程序兩次讀取的核心儲存帳務，依實際取樣間隔排列活躍程序。
+use super::{activity, clean, process_ticks};
+use anyhow::Result;
+use rustix::fs::{Mode, OFlags, openat};
+use serde::Serialize;
+use std::{
+    collections::HashMap,
+    fmt::Write as _,
+    fs::File,
+    io,
+    path::Path,
+    time::{Duration, Instant},
+};
+
+struct Sample {
+    start: u64,
+    at: Instant,
+    read: u64,
+    written: u64,
+}
+
+#[derive(Default, Serialize)]
+struct Coverage {
+    visible: usize,
+    readable: usize,
+    permission_denied: usize,
+    unavailable_or_exited: usize,
+}
+
+fn scan(root: &Path, mut found: impl FnMut(u32, &str, Sample)) -> Result<Coverage> {
+    let procfs = File::open(root)?;
+    let mut pids = Vec::new();
+    activity::collect_pids(&procfs, &mut pids)?;
+    let mut coverage = Coverage {
+        visible: pids.len(),
+        ..Default::default()
+    };
+    let mut number = String::with_capacity(12);
+    let mut io_text = String::with_capacity(256);
+    let mut stat = [0; 1024];
+    for pid in pids {
+        number.clear();
+        write!(number, "{pid}")?;
+        let mut read = || -> io::Result<()> {
+            // 每個樣本中由同一個目錄讀 stat 和 io，避免取到被重用 PID 的另一個程序。
+            let directory = File::from(openat(
+                &procfs,
+                number.as_str(),
+                OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                Mode::empty(),
+            )?);
+            activity::read_io(&directory, &mut io_text)?;
+            let at = Instant::now();
+            let (mut read, mut written) = (None, None);
+            for (key, n) in activity::io_counters(&io_text) {
+                match key {
+                    "read_bytes" => read = Some(n),
+                    "write_bytes" => written = Some(n),
+                    _ => (),
+                }
+            }
+            let (read, written) = read.zip(written).ok_or(io::ErrorKind::InvalidData)?;
+            let fd = openat(
+                &directory,
+                "stat",
+                OFlags::RDONLY | OFlags::CLOEXEC,
+                Mode::empty(),
+            )?;
+            let text = activity::read_stat_file(fd.into(), &mut stat)?;
+            let (name, start, _) = process_ticks(&text).ok_or(io::ErrorKind::InvalidData)?;
+            found(
+                pid,
+                name,
+                Sample {
+                    start,
+                    at,
+                    read,
+                    written,
+                },
+            );
+            Ok(())
+        };
+        match read() {
+            Ok(()) => coverage.readable += 1,
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                coverage.permission_denied += 1
+            }
+            Err(_) => coverage.unavailable_or_exited += 1,
+        }
+    }
+    Ok(coverage)
+}
+
+#[derive(Serialize)]
+struct Row {
+    pid: u32,
+    name: String,
+    start_ticks: u64,
+    elapsed_seconds: f64,
+    read_bytes: u64,
+    write_bytes: u64,
+    read_bytes_per_sec: f64,
+    write_bytes_per_sec: f64,
+    total_bytes_per_sec: f64,
+}
+
+#[derive(Serialize)]
+struct Report {
+    first_scan: Coverage,
+    second_scan: Coverage,
+    compared_processes: usize,
+    active_processes: usize,
+    processes: Vec<Row>,
+}
+
+fn sample(root: &Path, between_samples: impl FnOnce()) -> Result<Report> {
+    let mut first = HashMap::new();
+    let first_scan = scan(root, |pid, _, s| {
+        first.insert(pid, s);
+    })?;
+    between_samples();
+    let mut compared_processes = 0;
+    let mut active_processes = 0;
+    let mut processes: Vec<Row> = Vec::with_capacity(11);
+    let second_scan = scan(root, |pid, name, now| {
+        let Some(old) = first.get(&pid).filter(|old| old.start == now.start) else {
+            return;
+        };
+        let elapsed_seconds = now.at.duration_since(old.at).as_secs_f64();
+        let Some((read_bytes, write_bytes)) = now
+            .read
+            .checked_sub(old.read)
+            .zip(now.written.checked_sub(old.written))
+        else {
+            return;
+        };
+        if elapsed_seconds <= 0. {
+            return;
+        }
+        compared_processes += 1;
+        if read_bytes == 0 && write_bytes == 0 {
+            return;
+        }
+        active_processes += 1;
+        let read_bytes_per_sec = read_bytes as f64 / elapsed_seconds;
+        let write_bytes_per_sec = write_bytes as f64 / elapsed_seconds;
+        let total_bytes_per_sec = read_bytes_per_sec + write_bytes_per_sec;
+        let pos = processes.partition_point(|r| {
+            r.total_bytes_per_sec > total_bytes_per_sec
+                || (r.total_bytes_per_sec == total_bytes_per_sec && r.pid < pid)
+        });
+        if pos < 10 {
+            processes.insert(
+                pos,
+                Row {
+                    pid,
+                    name: clean(name).into_owned(),
+                    start_ticks: now.start,
+                    elapsed_seconds,
+                    read_bytes,
+                    write_bytes,
+                    read_bytes_per_sec,
+                    write_bytes_per_sec,
+                    total_bytes_per_sec,
+                },
+            );
+            processes.truncate(10);
+        }
+    })?;
+    Ok(Report {
+        first_scan,
+        second_scan,
+        compared_processes,
+        active_processes,
+        processes,
+    })
+}
+
+pub(super) fn print(json: bool) -> Result<()> {
+    let report = sample(Path::new("/proc"), || {
+        std::thread::sleep(Duration::from_secs(1))
+    })?;
+    if json {
+        println!("{}", serde_json::to_string(&report)?);
+    } else {
+        println!(
+            "比較 {} 個程序，{} 個有儲存讀寫。第二次掃描可見 {} 個，權限不足 {} 個，無法讀取或已結束 {} 個。",
+            report.compared_processes,
+            report.active_processes,
+            report.second_scan.visible,
+            report.second_scan.permission_denied,
+            report.second_scan.unavailable_or_exited
+        );
+        println!("PID\t讀取 B/s\t寫入 B/s\t合計 B/s\t程序");
+        for row in report.processes {
+            println!(
+                "{}\t{:.0}\t{:.0}\t{:.0}\t{}",
+                row.pid,
+                row.read_bytes_per_sec,
+                row.write_bytes_per_sec,
+                row.total_bytes_per_sec,
+                row.name
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn ranks_only_changed_storage_counters_of_matching_processes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let put = |pid, start, io: &str| -> io::Result<()> {
+            let p = dir.path().join(format!("{pid}"));
+            fs::create_dir_all(&p)?;
+            fs::write(
+                p.join("stat"),
+                format!(
+                    "{pid} (a ) worker\n(1)) R 1 2 3 4 5 6 7 8 9 10 0 0 0 0 0 0 0 0 {start} 8192 2\n"
+                ),
+            )?;
+            fs::write(p.join("io"), io)
+        };
+        for pid in 1..=18 {
+            put(pid, 8, "read_bytes: 100\nwrite_bytes: 0\n")?;
+        }
+        let rows = sample(dir.path(), || {
+            for pid in 1..=12 {
+                let written = 1u64 << pid;
+                put(
+                    pid,
+                    8,
+                    &format!("write_bytes: {written}\nread_bytes: 101\n"),
+                )
+                .unwrap();
+            }
+            put(13, 9, "read_bytes: 9000\nwrite_bytes: 22222\n").unwrap(); // PID 重用
+            put(14, 8, "read_bytes: 5\nwrite_bytes: 11111\n").unwrap(); // 計數器倒退
+            put(15, 8, "read_bytes: 100\nwrite_bytes: 0\nwchar: 999999\n").unwrap(); // 僅有系統呼叫流量
+            put(16, 8, "read_bytes: 100\n").unwrap();
+            fs::remove_dir_all(dir.path().join("17")).unwrap();
+            put(19, 8, "read_bytes: 9999\nwrite_bytes: 9999\n").unwrap(); // 新程序
+            std::thread::sleep(Duration::from_millis(25));
+        })?;
+        assert_eq!(rows.first_scan.readable, 18);
+        assert_eq!(rows.second_scan.visible, 18);
+        assert_eq!(rows.second_scan.unavailable_or_exited, 1);
+        assert_eq!((rows.compared_processes, rows.active_processes), (14, 12));
+        assert_eq!(rows.processes.len(), 10);
+        assert!(
+            rows.processes
+                .windows(2)
+                .all(|w| w[0].total_bytes_per_sec >= w[1].total_bytes_per_sec)
+        );
+        for row in rows.processes {
+            assert!((1..=12).contains(&row.pid));
+            assert_eq!(row.name, "a ) worker (1)");
+            assert_eq!(row.read_bytes, 1);
+            assert_eq!(row.write_bytes, 1u64 << row.pid);
+            assert_eq!(
+                row.write_bytes_per_sec,
+                row.write_bytes as f64 / row.elapsed_seconds
+            );
+        }
+        Ok(())
+    }
+}

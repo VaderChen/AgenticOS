@@ -20,6 +20,7 @@
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 /* 私有 RFB 3.8 連線，僅接受已啟動之本機程序在 socketpair 傳回的原色矩形。 */
@@ -36,8 +37,13 @@ static unsigned width, height;
 static uint32_t *pixels;
 static uint8_t incoming[16384];
 static size_t input_start, input_end;
+/* 只由 RFB 接收執行緒持有。 */
+static bool preview_pending;
+static uint64_t preview_after;
 static void key_event(unsigned key, bool down);
-int browser_update_fd(void) { return update_fd; }
+int browser_update_fd(void) {
+  return update_fd >= 0 && window_content_visible(WIN_BROWSER) ? update_fd : -1;
+}
 /* 呼叫端持有 lock。同一批尚未顯示的更新只需喚醒桌面一次。 */
 static void notify_display(void) {
   if (!changed && update_fd >= 0) {
@@ -45,23 +51,83 @@ static void notify_display(void) {
   }
   changed = true;
 }
+static uint64_t monotonic_ms(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+static ssize_t receive_pixels(void *dst, size_t size) {
+  if (preview_pending) {
+    ssize_t ready = recv(linkfd, dst, size, MSG_DONTWAIT);
+    if (ready >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) return ready;
+    /* 後續資料若在 48 ms 內到達，直接合併。慢批次每秒最多四次中途提示。 */
+    uint64_t now = monotonic_ms();
+    int wait_ms = preview_after > now + 48 ? (int)(preview_after - now) : 48;
+    struct pollfd fd = {.fd = linkfd, .events = POLLIN};
+    int result = poll(&fd, 1, wait_ms);
+    if (result < 0) return -1;
+    if (!result) {
+      pthread_mutex_lock(&lock);
+      notify_display();
+      pthread_mutex_unlock(&lock);
+      preview_after = monotonic_ms() + 250;
+      preview_pending = false;
+    }
+  }
+  return recv(linkfd, dst, size, 0);
+}
+/* 保留尚未消耗的片段，補齊目前要檢查的短標頭。 */
+static bool refill_input(size_t minimum) {
+  size_t left = input_end - input_start;
+  if (left)
+    memmove(incoming, incoming + input_start, left);
+  input_start = 0;
+  input_end = left;
+  while (input_end < minimum) {
+    ssize_t n = receive_pixels(incoming + input_end, sizeof incoming - input_end);
+    if (n < 0 && errno == EINTR)
+      continue;
+    if (n <= 0)
+      return false;
+    input_end += (size_t)n;
+  }
+  return true;
+}
 static bool readall(void *ptr, size_t n) {
+  /* Hextile 的格旗標和數量各佔一個位元組，大多已由 socket 預讀。 */
+  if (n == 1 && input_start < input_end) {
+    *(uint8_t *)ptr = incoming[input_start++];
+    return true;
+  }
   char *s = ptr;
   while (n) {
-    if (input_start == input_end) {
-      ssize_t r = recv(linkfd, incoming, sizeof incoming, 0);
-      if (r < 0 && errno == EINTR)
-        continue;
-      if (r <= 0)
-        return false;
-      input_start = 0;
-      input_end = (size_t)r;
-    }
+    if (input_start == input_end && !refill_input(1))
+      return false;
     size_t take = input_end - input_start < n ? input_end - input_start : n;
     memcpy(s, incoming + input_start, take);
     s += take;
     n -= take;
     input_start += take;
+  }
+  return true;
+}
+/* 原始矩形可直接收進目標。先消耗讀取封包標頭時已經預讀的畫素。 */
+static bool read_raw_pixels(void *ptr, size_t n) {
+  if (n < sizeof incoming)
+    return readall(ptr, n);
+  size_t buffered = input_end - input_start;
+  memcpy(ptr, incoming + input_start, buffered);
+  input_start = input_end;
+  char *next = (char *)ptr + buffered;
+  n -= buffered;
+  while (n) {
+    ssize_t got = receive_pixels(next, n);
+    if (got < 0 && errno == EINTR)
+      continue;
+    if (got <= 0)
+      return false;
+    next += got;
+    n -= (size_t)got;
   }
   return true;
 }
@@ -96,8 +162,33 @@ static bool skip(unsigned n) {
   }
   return true;
 }
+/* 捲動或搬移視窗時，伺服器可引用桌面已有的像素。重疊的列依搬移方向複製。 */
+static bool copy_rectangle(uint32_t *display, unsigned w, unsigned h,
+                           unsigned x, unsigned y, unsigned rw, unsigned rh) {
+  unsigned char source[4];
+  if (!readall(source, sizeof source))
+    return false;
+  unsigned sx = be16(source), sy = be16(source + 2);
+  if (sx + rw > w || sy + rh > h)
+    return false;
+  pthread_mutex_lock(&lock);
+  if (rw == w) {
+    memmove(display + (size_t)y * w, display + (size_t)sy * w,
+            (size_t)rh * w * sizeof *display);
+  } else {
+    for (unsigned j = 0; j < rh; j++) {
+      unsigned row = y > sy ? rh - 1 - j : j;
+      memmove(display + (size_t)(y + row) * w + x,
+              display + (size_t)(sy + row) * w + sx, rw * sizeof *display);
+    }
+  }
+  pthread_mutex_unlock(&lock);
+  return true;
+}
 static bool session(void) {
   input_start = input_end = 0;
+  preview_pending = false;
+  preview_after = 0;
   unsigned char b[32];
   if (!readall(b, 12) || memcmp(b, "RFB 003.008\n", 12) || !sendall(b, 12) ||
       !readall(b, 1))
@@ -119,18 +210,18 @@ static bool session(void) {
     return false;
   unsigned char format[20] = {0, 0,   0, 0,   32, 24, 0, 1, 0, 255,
                               0, 255, 0, 255, 16, 8,  0, 0, 0, 0};
-  unsigned char enc[12] = {2, 0, 0, 2, 0, 0, 0, 5, 0, 0, 0, 0},
-                update[10] = {3, 0, 0, 0, 0, 0, w >> 8, w, h >> 8, h};
+  /* TigerVNC 可用 RRE 表示純色區域，複雜圖樣仍優先使用 Hextile。 */
+  unsigned char enc[] = {2, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0, 5,
+                         0, 0, 0, 2, 0, 0, 0, 0};
+  unsigned char update[] = {3, 0, 0, 0, 0, 0, w >> 8, w, h >> 8, h};
   if (!sendall(format, sizeof format) || !sendall(enc, sizeof enc) ||
       !sendall(update, sizeof update))
     return false;
-  uint32_t *display = calloc((size_t)w * h, 4),
-           *rectangle = malloc((size_t)w * h * 4);
-  if (!rectangle || !display) {
-    free(rectangle);
-    free(display);
+  uint32_t *display = calloc((size_t)w * h, sizeof *display);
+  if (!display)
     return false;
-  }
+  uint32_t *rectangle = NULL;
+  size_t capacity = 0;
   pthread_mutex_lock(&lock);
   pixels = display;
   width = w;
@@ -151,31 +242,87 @@ static bool session(void) {
     if (rects > 8192)
       break;
     for (unsigned i = 0; i < rects; i++) {
+      /* 第一張完整桌面仍在批次結束時公布。後續只允許提示已整塊提交的矩形。 */
+      preview_pending = i > 0 && first_content;
       if (!readall(b, 12))
         goto stop;
       unsigned x = be16(b), y = be16(b + 2), rw = be16(b + 4), rh = be16(b + 6);
-      if (x + rw > w || y + rh > h ||
-          !rfb_rectangle(be32(b + 8), rectangle, rw, rh, readall))
+      if (!rw || !rh || x + rw > w || y + rh > h)
+        goto stop;
+      uint32_t encoding = be32(b + 8);
+      if (encoding == 1) {
+        if (!copy_rectangle(display, w, h, x, y, rw, rh))
+          goto stop;
+        continue;
+      }
+      RfbRead read_pixels = encoding == 0 ? read_raw_pixels : readall;
+      /* 首張內容公布前只有接收執行緒使用畫布，可依實際列距直接解碼各區塊。 */
+      if (!first_content) {
+        if (!rfb_rectangle_into(encoding, display + (size_t)y * w + x, rw, rh, w, read_pixels))
+          goto stop;
+        continue;
+      }
+      if (encoding == 2) {
+        if (input_end - input_start < 8 && !refill_input(8))
+          goto stop;
+        /* 零個子矩形的 RRE 只含背景色。收齊後可在鎖內直接上色。 */
+        if (!be32(incoming + input_start)) {
+          uint32_t color;
+          memcpy(&color, incoming + input_start + 4, sizeof color);
+          input_start += 8;
+          pthread_mutex_lock(&lock);
+          for (unsigned row = 0; row < rh; row++) {
+            uint32_t *dst = display + (size_t)(y + row) * w + x;
+            for (unsigned col = 0; col < rw; col++)
+              dst[col] = color;
+          }
+          pthread_mutex_unlock(&lock);
+          continue;
+        }
+      }
+      size_t count = (size_t)rw * rh;
+      if (count > capacity) {
+        uint32_t *larger = realloc(rectangle, count * sizeof *rectangle);
+        if (!larger)
+          goto stop;
+        rectangle = larger;
+        capacity = count;
+      }
+      if (!rfb_rectangle(encoding, rectangle, rw, rh, read_pixels))
         goto stop;
       pthread_mutex_lock(&lock);
-      for (unsigned j = 0; j < rh; j++)
-        memcpy(display + (y + j) * w + x, rectangle + (size_t)j * rw, rw * 4);
+      if (rw == w && rh == h) {
+        pixels = rectangle;
+        rectangle = display;
+        display = pixels;
+      } else if (rw == w) {
+        memcpy(display + (size_t)y * w, rectangle, count * sizeof *rectangle);
+      } else {
+        for (unsigned j = 0; j < rh; j++)
+          memcpy(display + (size_t)(y + j) * w + x, rectangle + (size_t)j * rw,
+                 rw * sizeof *rectangle);
+      }
       pthread_mutex_unlock(&lock);
     }
-    pthread_mutex_lock(&lock);
-    if (!first_content) {
-      uint32_t background = display[0] & 0xffffff;
-      unsigned different = 0;
-      for (unsigned y = 0; y < h && !first_content; y += 5)
-        for (unsigned x = 0; x < w; x += 5)
-          if ((display[(size_t)y * w + x] & 0xffffff) != background &&
-              ++different >= 64) {
-            first_content = true;
-            break;
-          }
+    preview_pending = false;
+    if (rects) {
+      pthread_mutex_lock(&lock);
+      if (!first_content) {
+        uint32_t background = display[0] & 0xffffff;
+        unsigned different = 0;
+        for (unsigned y = 0; y < h && !first_content; y += 5)
+          for (unsigned x = 0; x < w; x += 5)
+            if ((display[(size_t)y * w + x] & 0xffffff) != background &&
+                ++different >= 64) {
+              first_content = true;
+              break;
+            }
+      }
+      /* 載入動畫由桌面計時器更新。就緒前收到的空白畫面只需繼續要求下一批。 */
+      if (first_content)
+        notify_display();
+      pthread_mutex_unlock(&lock);
     }
-    notify_display();
-    pthread_mutex_unlock(&lock);
     update[1] = 1;
     if (!sendall(update, sizeof update))
       break;
@@ -317,12 +464,15 @@ void browser_poll(void) {
     }
   }
   pthread_mutex_lock(&lock);
-  bool repaint = changed;
-  if (repaint && update_fd >= 0) {
-    eventfd_t count;
-    while (eventfd_read(update_fd, &count) < 0 && errno == EINTR) {}
+  /* 隱藏時保留一個通知。重新顯示時，即使客體沒有再送資料也能取得最新畫面。 */
+  bool repaint = changed && window_content_visible(WIN_BROWSER);
+  if (repaint) {
+    if (update_fd >= 0) {
+      eventfd_t count;
+      while (eventfd_read(update_fd, &count) < 0 && errno == EINTR) {}
+    }
+    changed = false;
   }
-  changed = false;
   pthread_mutex_unlock(&lock);
   if (repaint)
     desktop_invalidate();
@@ -391,10 +541,9 @@ bool browser_tap(int x, int y, int w, int h) {
   }
   if (fw && fh && x >= 0 && y >= 0 && h > 38 && w > 0) {
     unsigned px = (unsigned)x * fw / w, py = (unsigned)y * fh / (h - 38);
-    unsigned char b[6] = {5, 1, px >> 8, px, py >> 8, py};
-    sendall(b, 6);
-    b[1] = 0;
-    sendall(b, 6);
+    unsigned char tap[12] = {5, 1, px >> 8, px, py >> 8, py,
+                             5, 0, px >> 8, px, py >> 8, py};
+    sendall(tap, sizeof tap);
   }
   return false;
 }

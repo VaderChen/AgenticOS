@@ -1,0 +1,28 @@
+#!/bin/sh
+# 只有本機管理者能變更群組。每個帳號繼續使用自己的登入密碼。
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+[ "$#" = 2 ] || { echo '用法：agenticos-admin grant|revoke|status|owner 帳號' >&2; exit 2; }
+action=$1; user=$2; group=agenticos-admin
+case "$user" in ''|[!a-z]*|*[!a-z0-9_-]*|root|agenticos|agenticos-browser|nobody) exit 2;; esac
+uid=$(id -u "$user") && [ "$uid" -ge 1000 ] && [ "$uid" -lt 65534 ] || exit 2
+member() { id -Gn "$user" | tr ' ' '\n' | grep -qx "$group"; }
+case "$action" in
+    status) if member; then echo "$user: $group"; else echo "$user: 一般帳號"; exit 1; fi;;
+    grant|owner)
+        [ "$(id -u)" = 0 ]
+        awk -F: -v u="$user" '$1==u && $2!~/^[!*]/ && length($2)>0 {ok=1} END{exit !ok}' /etc/shadow || { echo '請先為帳號設定登入密碼。' >&2; exit 1; }
+        if [ "$action" = owner ]; then
+            mkdir -p /etc/agenticos
+            file=$(mktemp /etc/agenticos/.local-admin.XXXXXX)
+            printf '%s\n' "$user" > "$file"
+            mv -f "$file" /etc/agenticos/local-admin
+            exit 0
+        fi
+        /usr/sbin/visudo -c >/dev/null
+        /usr/bin/doas -C /etc/doas.conf
+        grep -q "^$group:" /etc/group || addgroup -S "$group"
+        member || addgroup "$user" "$group";;
+    revoke) [ "$(id -u)" = 0 ]; if member; then delgroup "$user" "$group"; fi;;
+    *) exit 2;;
+esac

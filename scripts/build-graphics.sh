@@ -21,11 +21,22 @@ test -r "$inc/vulkan/vulkan.h"
 mkdir -p "$gen/include"
 ln -snf "$inc/vulkan" "$gen/include/vulkan"
 ln -snf "$inc/vk_video" "$gen/include/vk_video"
+# 圖形服務只連結實際使用的函式與資料，桌面端的區域搜尋不會進入驅動程式執行檔。
+service_sections="-ffunction-sections -fdata-sections -Wl,--gc-sections"
 for abi in musl gnu.2.17; do
-    zig cc -target "$triple-linux-$abi" -dynamic -s -O2 -Wall -Wextra -Werror -I"$gen" -I"$gen/include" linux/graphics/gpu.c linux/graphics/damage.c linux/graphics/orb-raster.c linux/graphics/service.c linux/graphics/loader.c -ldl -o "$out/vulkan-${abi%%.*}"
+    zig cc -target "$triple-linux-$abi" -dynamic -pthread -s -O2 $service_sections -Wall -Wextra -Werror -I"$gen" -I"$gen/include" linux/graphics/gpu.c linux/graphics/damage.c linux/graphics/orb-raster.c linux/graphics/service.c linux/graphics/loader.c -ldl -o "$out/vulkan-${abi%%.*}"
 done
 if [ "$1" = ARM64 ] && [ -n "${ANDROID_NDK_HOME:-}" ]; then
     host=$(uname -s | tr '[:upper:]' '[:lower:]')-x86_64
-    "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/$host/bin/aarch64-linux-android28-clang" -O2 -Wall -Wextra -Werror -I"$gen" -Ilinux/graphics/tb-x705f/include linux/graphics/gpu.c linux/graphics/damage.c linux/graphics/orb-raster.c linux/graphics/service.c linux/graphics/tb-x705f/loader.c -ldl -o "$out/tb-x705f-vulkan"
-    zig cc -target aarch64-linux-musl -static -O2 -Wall -Wextra -Werror linux/graphics/tb-x705f/launch.c -o "$out/tb-x705f-launch"
+    tmp=$(mktemp -d "$out/.tb-x705f.XXXXXX")
+    trap 'rm -rf "$tmp"' EXIT
+    payload=linux/graphics/tb-x705f/payload
+    sh "$payload" inputs > "$tmp/before"
+    "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/$host/bin/aarch64-linux-android28-clang" -O2 $service_sections -pthread -Wall -Wextra -Werror -I"$gen" -Ilinux/graphics/tb-x705f/include linux/graphics/gpu.c linux/graphics/damage.c linux/graphics/orb-raster.c linux/graphics/service.c linux/graphics/tb-x705f/loader.c -ldl -o "$tmp/tb-x705f-vulkan"
+    zig cc -target aarch64-linux-musl -static -Os -s -Wall -Wextra -Werror linux/graphics/tb-x705f/launch.c -o "$tmp/tb-x705f-launch"
+    sh "$payload" record "$tmp" > "$tmp/tb-x705f.sha256"
+    sh "$payload" inputs > "$tmp/after"
+    cmp "$tmp/before" "$tmp/after"
+    mv "$tmp/tb-x705f-vulkan" "$tmp/tb-x705f-launch" "$out/"
+    mv "$tmp/tb-x705f.sha256" "$out/"
 fi

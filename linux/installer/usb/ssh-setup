@@ -1,0 +1,21 @@
+#!/bin/sh
+# 在裝置鍵盤設定登入用戶，憑證只寫入已安裝系統。
+set -eu
+[ "$(id -u)" = 0 ] && [ -t 0 ] || { echo '請從本機管理主控台執行。' >&2; exit 1; }
+user=${1:-}
+if [ -z "$user" ]; then printf "Local login account: "; IFS= read -r user; fi
+case "$user" in ''|*[!a-z0-9_-]*|[!a-z]*|root|agenticos|agenticos-browser) echo '請指定一般登入帳號。' >&2; exit 2;; esac
+[ -x /etc/init.d/sshd ] && [ -x /usr/sbin/sshd ] || { echo '此系統尚未安裝 OpenSSH 伺服器。' >&2; exit 1; }
+if id "$user" >/dev/null 2>&1; then
+    [ "$(id -u "$user")" -ge 1000 ] && [ "$(id -u "$user")" -lt 65534 ] || exit 2
+    passwd "$user"
+else
+    adduser "$user"
+fi
+# chroot 執行時只設定目標的開機服務，不在 Live 啟動目標守護程序。
+ssh-keygen -A
+/usr/sbin/sshd -t
+rc-update add sshd default
+[ -L /etc/runlevels/default/sshd ]
+ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+echo "SSH user: $user"

@@ -10,8 +10,29 @@ pub(super) fn core(name: &str) -> bool {
 
 fn aliases(name: &str) -> &'static str {
     match name {
+        "current_identity" => {
+            "執行身分 執行身份 使用者身分 使用者身份 目前使用者 目前帳號 有效使用者 所屬群組 主要群組 補充群組 群組成員 身分識別 id uid gid euid egid groups whoami identity"
+        }
+        "host_memory" => {
+            "主機記憶體 主機RAM Linux記憶體 主機可用記憶體 主機交換空間 實體記憶體 可用RAM buff/cache available RAM host memory free -k"
+        }
+        "kernel_memory" => {
+            "核心記憶體 核心堆疊 核心快取 可回收快取 不可回收快取 分頁表 頁表 髒頁 寫回中 回寫中 記憶體承諾量 已承諾記憶體 kernel breakdown meminfo slab sreclaimable sunreclaim pagetables kernelstack dirty writeback commitlimit committed_as"
+        }
+        "swap_devices" => {
+            "交換裝置 交換檔 交換分割區 交換優先順序 啟用的交換區 zram active swap devices swapfiles priority"
+        }
+        "memory_cgroup" => {
+            "控制群組記憶體 群組記憶體上限 容器記憶體限額 容器記憶體限制 容器記憶體上限 容器記憶體不足事件 容器記憶體用量 cgroup cgroups memcg container memory limit quota oom oom_kill memory.current memory.max memory.events memory.failcnt memory-cgroup"
+        }
         "vmstat" => "虛擬記憶體 交換空間 排程佇列 swap paging performance",
+        "memory_reclaim" => {
+            "記憶體回收 記憶體頁面回收 頁面回收 背景回收 直接回收 掃描頁面 配置停滯 記憶體配置停頓 回收速率 kswapd reclaim reclamation pgscan_direct pgscan_kswapd pgsteal_direct pgsteal_kswapd allocstall memory-reclaim"
+        }
         "iostat" => "磁碟吞吐量 磁碟讀寫 磁碟效能 throughput iops",
+        "disk_latency" => {
+            "磁碟延遲 磁碟等待時間 讀寫延遲 平均等待 平均佇列 磁碟佇列 佇列深度 磁碟忙碌率 裝置使用率 磁碟忙碌時間 區塊裝置 I/O延遲 iostat-x await r_await w_await latency aqu-sz avgqu-sz queue depth in-flight"
+        }
         "mpstat" => "每核使用率 各核心負載 每核負載 utilization",
         "get_weather" => "天氣 天候 氣溫 下雨 降雨 預報 天気 날씨 forecast rain temperature",
         "hardware_sensors" => {
@@ -21,6 +42,9 @@ fn aliases(name: &str) -> &'static str {
             "主機板感測器 風扇轉速 主機板電壓 硬體警報 hwmon lm-sensors fan rpm voltage voltages"
         }
         "curl" => "wget http https api 網頁 網址 下載 網站 取得網頁 fetch download",
+        "resolve_host" => {
+            "主機名稱解析 名稱解析 網域解析 網域名稱查詢 解析主機名稱 查詢網域IP DNS解析 DNS查詢 dns hostname resolver getent ahosts dscacheutil"
+        }
         "grep" => "搜尋文字 搜尋 比對 過濾 關鍵字 match filter",
         "cut" => "擷取欄位 取出欄位 欄位擷取 分隔文字 分隔欄位 分割欄位 tabular delimiter columns",
         "lsmod" => "核心模組 已載入模組 核心模組清單 核心模組列表 模組使用次數 loaded modules",
@@ -35,9 +59,17 @@ fn aliases(name: &str) -> &'static str {
         "tail" => "結尾 最後幾行 末行 last",
         "sort" => "排序",
         "uniq" => "去重 重複",
-        "sha256sum" => "雜湊 校驗 校驗碼 雜湊值 checksum sha256 hash",
+        "sha256sum" => {
+            "雜湊 校驗 校驗碼 雜湊值 文字雜湊 文字校驗碼 checksum sha256 sha 256 hash text string"
+        }
+        "host_file_sha256" => {
+            "檔案雜湊 檔案的雜湊 檔案校驗 檔案校驗碼 檔案摘要 檔案指紋 檔案的sha256 檔案的sha-256 檔案sha256 檔案sha-256 二進位檔案 file binary checksum sha256 sha 256 hash digest"
+        }
         "crc32" => "檔案完整性 檔案校驗 循環冗餘檢查 crc32 file integrity",
         "ip" | "netinfo" => "網路 網卡 介面 位址 ip address",
+        "ip_link" => {
+            "鏈路詳情 網卡鏈路 介面旗標 網卡旗標 網卡mtu 介面mtu 網卡佇列 網卡硬體位址 mtu qdisc txqueuelen"
+        }
         "network_counters" => {
             "網卡計數 網路計數 網卡錯誤 收發封包 封包丟棄 丟包 累計流量 rx tx drops packets"
         }
@@ -47,21 +79,58 @@ fn aliases(name: &str) -> &'static str {
             "鄰居快取 鄰居表 鄰居狀態 芳鄰快取 ARP快取 IPv6鄰居 arp ndp neighbors neighbours"
         }
         "ss" => "socket 連線 通訊端",
+        "nstat" => "網路協定計數 tcp重傳 tcp重送 tcp重傳次數 tcp重送次數 udp收包錯誤 udp緩衝區錯誤 ip丟棄 icmp錯誤 protocol counters tcp retransmissions retransmitted segments udp receive buffer errors tcpretranssegs udpinerrors udprcvbuferrors ipindiscards",
+        "listening_ports" => {
+            "監聽埠 監聽連接埠 監聽位址 監聽 本機開放埠 通訊埠 連接埠 哪個程序占用 哪個程序佔用 連接埠被占用 連接埠被佔用 本機服務埠 listening listeners bound ports port owner tcp udp unconn"
+        }
         "free" => "ram memory 記憶體 可用記憶體",
         "list_block_devices" => "lsblk block devices 分割區 區塊裝置 實體磁碟",
         "filesystem_usage" => "掛載容量 剩餘磁碟空間 檔案系統用量 disk usage capacity",
+        "du" => {
+            "資料夾 目錄占用空間 目錄佔用空間 目錄用量 資料夾大小 目錄大小 檔案實際用量 磁碟佔用量 佔了多少 占了多少 用了多少空間 allocated disk space directory size usage"
+        }
         "filesystem_inodes" => {
             "inode inodes 索引節點 可用索引節點 索引節點用量 檔案節點 磁碟有空間卻無法建立檔案"
         }
+        "filesystem_capacity_for_path" => {
+            "路徑剩餘空間 路徑可用空間 指定路徑容量 路徑索引節點 一般使用者可用空間 保留區塊 可用檔案節點 statvfs unprivileged reserved blocks available inodes for path"
+        }
         "system_load" => "平均負載 系統負載 load averages uptime",
+        "system_file_handles" => {
+            "核心檔案表 全系統開檔數 系統開檔總數 系統開檔上限 系統檔案控制代碼 檔案句柄 系統檔案表耗盡 已配置檔案物件 systemwide allocated handles table exhaustion enfile fs.file-nr file-nr fs.file-max file-max"
+        }
         "system_pressure" => {
-            "psi stall stalls pressure 資源壓力 核心資源壓力 記憶體壓力 處理器壓力 磁碟壓力 資源等待"
+            "psi stall stalls pressure runnable blocked scheduler runqueue procs_running procs_blocked 資源壓力 核心資源壓力 記憶體壓力 處理器壓力 磁碟壓力 資源等待 可執行工作 等待io的工作 阻塞工作 排程負載"
         }
         "power_status" => "電池電量 充電狀態 外部供電 電源 充電器 battery charger AC power supply",
         "df" | "lsblk" => "disk storage 磁碟 容量 空間 儲存",
         "ps" => "程序 行程 進程 process",
+        "pgrep" => {
+            "程序名稱 行程名稱 程序名稱查詢 查找程序 尋找程序 搜尋程序 查找行程 尋找行程 名稱找pid process lookup pgrep"
+        }
         "process_status" => {
-            "程序詳情 程序狀態 指定程序 指定行程 指定PID 父程序 執行緒數 執行緒數量 pid ppid threads"
+            "程序詳情 程序狀態 指定程序 指定行程 指定PID 父程序 執行緒數 執行緒數量 累積讀寫 累計讀寫 累積io 累計io 讀寫呼叫數 磁碟讀寫總量 累積缺頁 累計缺頁 缺頁次數 缺頁總數 已回收子程序的缺頁 累積分頁錯誤 pid ppid threads rchar wchar syscr syscw read_bytes write_bytes cancelled_write_bytes minflt majflt cminflt cmajflt cumulative lifetime faults"
+        }
+        "process_open_files" => {
+            "程序開啟的檔案 程序開啟的文件 行程開啟的檔案 開啟哪些檔案 開啟的檔案描述元 程序描述元 lsof lsfd descriptors handles"
+        }
+        "process_deleted_files" => {
+            "已刪除仍占空間 已刪除仍佔空間 已刪除但仍開啟 刪除後空間沒回來 刪除後未釋放空間 未連結檔案 已刪除檔案 解除連結 deleted unlinked lsof+L1"
+        }
+        "process_threads" => {
+            "執行緒列表 執行緒清單 列出執行緒 各執行緒 每個執行緒 等待位置 等待通道 執行緒狀態 執行緒名稱 threads pid tid lwp wchan"
+        }
+        "pidstat" => {
+            "程序切換率 執行緒切換 自願切換 非自願切換 上下文切換 排程切換 每秒切換 每秒缺頁 缺頁率 程序取樣 thread context switches voluntary involuntary per-process io i/o fault faults rate rates"
+        }
+        "kvm_status" => {
+            "KVM 虛擬化能力 硬體虛擬化 硬體輔助虛擬化 虛擬機加速 虛擬化加速 虛擬機權限 KVM權限 軟體模擬 kvm virtualization acceleration hypervisor acceleration tcg virtual machine accelerator /dev/kvm"
+        }
+        "task_scheduling" => {
+            "CPU親和性 親和性 核心限制 綁核 核心綁定 允許的核心 允許在哪些核心 允許的CPU 排程策略 排程政策 即時優先序 排程優先序 cpu affinity allowed cores cpu pinning scheduler policy realtime priority taskset chrt"
+        }
+        "top_io_processes" => {
+            "程序磁碟讀寫 行程磁碟讀寫 程序io排行 行程io排行 磁碟讀寫排行 磁碟讀寫最多 磁碟讀寫速率排行 哪個程序正在讀寫磁碟 哪個程序在讀寫磁碟 哪個行程在讀寫磁碟 哪個行程正在讀寫磁碟 哪個程序正在用磁碟 哪個程序最吃磁碟 磁碟吞吐量排行 目前誰在寫磁碟 iotop top-io busiest writers readers disk io i/o"
         }
         "top_cpu_processes" => {
             "程序cpu 行程cpu 處理器用量排行 程序占用cpu 程序佔用cpu 程式吃cpu busiest processes top cpu usage"
@@ -69,8 +138,32 @@ fn aliases(name: &str) -> &'static str {
         "top_memory_processes" => {
             "程序記憶體 記憶體最多 記憶體排行 行程記憶體 memory rss processes"
         }
+        "process_memory" => {
+            "程序記憶體分類 行程記憶體分類 記憶體分類 記憶體分攤 私有髒頁 共享髒頁 私有頁 共享頁 匿名記憶體 分攤記憶體 pss smaps rollup dirty breakdown"
+        }
+        "process_tree" => {
+            "程序樹 行程樹 祖先程序 祖先行程 子孫程序 子孫行程 子程序樹 子行程樹 所有子程序 所有子行程 子程序 子行程 父程序鏈 父行程鏈 子孫 祖先 descendants descendant ancestors ancestor children grandchildren ancestry lineage pstree tree"
+        }
+        "process_limits" => {
+            "程序資源限制 程序資源上限 軟限制 硬限制 檔案描述元上限 開檔上限 堆疊上限 soft hard resource limits prlimit ulimit nofile"
+        }
         "cpuinfo" | "lscpu" => "cpu 處理器 核心數",
         "findmnt" => "掛載 掛載點 根檔案系統 mount mounts filesystem",
+        "mount_policy" => {
+            "唯讀掛載 唯讀檔案系統 檔案系統唯讀 掛載唯讀 掛載傳播 掛載傳遞 共享掛載 私有掛載 綁定掛載 超級區塊 底層唯讀 erofs read-only readonly superblock propagation unbindable rshared rslave rprivate mount-policy"
+        }
+        "ext4_copy_help" => {
+            "離線映像 稀疏副本 映像精簡 複製映像 ext4 稀疏映像 建立稀疏副本 精簡設定碟 sparse image copy compact clone offline ext4 agenticos-ext4-copy"
+        }
+        "mount_for_path" => {
+            "路徑的掛載點 路徑所在掛載點 路徑所在分割區 所在檔案系統 路徑屬於哪個磁碟 檔案所在磁碟 所在掛載點 containing mountpoint path"
+        }
+        "host_file_stat" => {
+            "檔案屬性 檔案權限 檔案大小 檔案擁有者 檔案所有者 檔案修改時間 最後修改時間 檔案中繼資料 符號連結屬性 metadata permissions ownership mtime lstat stat"
+        }
+        "lslocks" => {
+            "檔案鎖定 檔案鎖 檔案鎖持有者 檔案鎖等待者 鎖住檔案 鎖住檔案的程序 flock locks blockers"
+        }
         "jq" => "json 格式化 排版 結構化資料",
         "list_hardware" => {
             "硬體 設備 裝置 驅動 韌體 型號 版本 匯流排 hardware devices drivers firmware peripherals chipset pci usb ハードウェア デバイス ドライバ 하드웨어 장치 드라이버"
@@ -91,9 +184,15 @@ pub(super) fn search<'a>(
     tools: &'a BTreeMap<String, Tool>,
     query: &str,
     limit: usize,
+    mut available: impl FnMut(&Tool) -> bool,
 ) -> Vec<&'a Tool> {
     let q: String = query.chars().take(4096).collect::<String>().to_lowercase();
-    let compact: String = q.chars().filter(|c| !c.is_whitespace()).collect();
+    // 工具識別碼必須以英文字母起首，所有搜尋詞也都含有字母或數字。
+    if limit == 0 || !q.chars().any(char::is_alphanumeric) {
+        return Vec::new();
+    }
+    let compact =
+        (!q.is_ascii()).then(|| q.chars().filter(|c| !c.is_whitespace()).collect::<String>());
     let words: BTreeSet<_> = q
         .split(|c: char| !c.is_alphanumeric() || !c.is_ascii())
         .filter(|s| !s.is_empty())
@@ -101,6 +200,17 @@ pub(super) fn search<'a>(
     let names: BTreeSet<_> = q
         .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
         .filter(|s| !s.is_empty())
+        // 保留 sysctl 名稱與檔名中的標點，讓別名能精確比對完整的識別碼。
+        .chain(
+            q.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
+                .map(|s| s.trim_matches('.'))
+                .filter(|s| s.contains(['-', '.'])),
+        )
+        // 同時保留 I/O 等含斜線的術語，以及路徑內本來就可查找的檔名。
+        .chain(
+            q.split(|c: char| !(c.is_ascii_alphanumeric() || c == '/'))
+                .filter(|s| s.contains('/')),
+        )
         .collect();
     let qualified = q.contains('.');
     let keywords: BTreeSet<_> = words
@@ -124,37 +234,103 @@ pub(super) fn search<'a>(
         if names.contains(t.name.as_str()) {
             score += 50;
         }
+        let mut spans = Vec::new();
         for alias in aliases(&t.name).split_whitespace() {
-            if (alias.is_ascii() && words.contains(alias))
-                || (!alias.is_ascii() && compact.contains(alias))
+            if alias.is_ascii() {
+                if words.contains(alias) || names.contains(alias) {
+                    score += 10;
+                    longest_alias = longest_alias.max(alias.len());
+                }
+            } else if let Some(compact) = &compact
+                && let Some(start) = compact.find(alias)
             {
-                score += 10;
-                longest_alias = longest_alias.max(alias.chars().count());
+                // 完整用途（例如「IP丟棄」）優先於其中單獨出現的工具名稱（ip）。
+                if compact == alias {
+                    score += 50;
+                }
+                // 同一次提及的「掛載點」與「掛載」只算一次，保留涵蓋範圍較大的詞。
+                let end = start + alias.len();
+                if !spans.iter().any(|&(a, b)| a <= start && b >= end) {
+                    spans.retain(|&(a, b)| !(start <= a && end >= b));
+                    spans.push((start, end));
+                    longest_alias = longest_alias.max(alias.chars().count());
+                }
             }
         }
-        if !keywords.is_empty() {
+        score += 10 * spans.len();
+        let description_matches = if keywords.is_empty() {
+            0
+        } else {
             let desc = t.description.to_ascii_lowercase();
             let matched: BTreeSet<_> = desc
                 .split(|c: char| !c.is_alphanumeric())
                 .filter(|token| keywords.contains(token))
                 .collect();
-            score += matched.len();
-        }
-        if score > 0 {
+            matched.len()
+        };
+        if score > 0 || description_matches > 0 {
             scores.push((
-                std::cmp::Reverse((score, longest_alias)),
+                // 名稱及別名命中相同時，較具體的別名優先，描述中的通用字詞最後比較。
+                std::cmp::Reverse((score, longest_alias, description_matches)),
                 t.name.as_str(),
                 t,
             ));
         }
     }
     scores.sort_by_key(|(score, name, _)| (*score, *name));
-    scores.into_iter().take(limit).map(|(_, _, t)| t).collect()
+    // 先對用途排序，再查主機是否提供該工具。缺少的工具不占搜尋名額。
+    scores
+        .into_iter()
+        .map(|(_, _, t)| t)
+        .filter(|t| available(t))
+        .take(limit)
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn punctuation_and_mixed_language_queries_preserve_name_and_alias_matches() {
+        let catalog = [
+            Tool::new("system", "device.info-v2", "", &[]),
+            Tool::new("cli", "host_file_sha256", "", &["path"]),
+        ]
+        .into_iter()
+        .map(|t| (t.name.clone(), t))
+        .collect();
+        for query in ["", "  ~~ . --", "！？…"] {
+            assert!(search(&catalog, query, 6, |_| panic!("無搜尋詞不應探測工具")).is_empty());
+        }
+        for (query, expected) in [
+            ("device.info-v2", "device.info-v2"),
+            ("請執行 system.device.info-v2。", "device.info-v2"),
+            ("BINARY file", "host_file_sha256"),
+            ("檔案的 SHA-256", "host_file_sha256"),
+        ] {
+            assert_eq!(
+                search(&catalog, query, 1, |_| true)[0].name,
+                expected,
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn skips_unavailable_matches_before_applying_the_limit() {
+        let catalog = ["pgrep", "process_status", "unused"]
+            .map(|name| (name.to_owned(), Tool::new("cli", name, "pgrep", &[])))
+            .into_iter()
+            .collect();
+        let mut checked = Vec::new();
+        let found = search(&catalog, "pgrep", 1, |tool| {
+            checked.push(tool.name.clone());
+            tool.name != "pgrep"
+        });
+        assert_eq!(found[0].name, "process_status");
+        assert_eq!(checked, ["pgrep", "process_status"]);
+    }
 
     #[test]
     fn process_queries_resolve_to_the_requested_metric() {
@@ -168,7 +344,88 @@ mod tests {
             ("程序記憶體", "top_memory_processes"),
             ("處理器核心數", "lscpu"),
         ] {
-            assert_eq!(search(&catalog, query, 1)[0].name, expected, "{query}");
+            assert_eq!(
+                search(&catalog, query, 1, |_| true)[0].name,
+                expected,
+                "{query}"
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn distinguishes_threads_from_the_process_and_its_thread_count() {
+        let catalog = super::super::cli::tools()
+            .map(|t| (t.name.clone(), t))
+            .collect();
+        for (query, expected) in [
+            ("list threads and last CPU for a PID", "process_threads"),
+            ("列出這個程序的執行緒清單與等待位置", "process_threads"),
+            ("查指定 PID 的執行緒數量", "process_status"),
+            ("read_bytes and write_bytes", "process_status"),
+            ("累積缺頁次數以及已回收子程序的缺頁", "process_status"),
+            (
+                "total minor and major page faults since startup",
+                "process_status",
+            ),
+            ("這個 PID 的每秒缺頁率", "pidstat"),
+            ("sample the page fault rate for this PID", "pidstat"),
+            ("disk latency by major:minor device number", "disk_latency"),
+            (
+                "which process is using the most disk I/O right now",
+                "top_io_processes",
+            ),
+            ("哪個程序正在用磁碟", "top_io_processes"),
+            ("/proc/sys/fs/file-max", "system_file_handles"),
+            ("per device disk throughput", "iostat"),
+            ("sample per-process I/O rates for this PID", "pidstat"),
+            ("查指定程序與執行緒的自願切換率", "pidstat"),
+        ] {
+            assert_eq!(
+                search(&catalog, query, 1, |_| true)[0].name,
+                expected,
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_specific_alias_precedes_incidental_description_words() {
+        let catalog = [
+            Tool::new("cli", "pgrep", "Find matching processes", &["pattern"]),
+            Tool::new(
+                "cli",
+                "process_status",
+                "Read a PID and its parent PID",
+                &["pid"],
+            ),
+        ]
+        .into_iter()
+        .map(|t| (t.name.clone(), t))
+        .collect();
+        assert_eq!(
+            search(&catalog, "依程序名稱查找 PID", 1, |_| true)[0].name,
+            "pgrep"
+        );
+        assert_eq!(
+            search(&catalog, "查 PID 的父程序", 1, |_| true)[0].name,
+            "process_status"
+        );
+    }
+
+    #[test]
+    fn nested_aliases_do_not_outweigh_a_specific_mount_query() {
+        let catalog = ["findmnt", "mount_for_path", "mount_policy"]
+            .into_iter()
+            .map(|name| (name.into(), Tool::new("cli", name, "", &[])))
+            .collect();
+        for (query, expected) in [
+            ("列出所有掛載點", "findmnt"),
+            ("這個掛載點的掛載傳播設定", "mount_policy"),
+            ("mount superblock read-only", "mount_policy"),
+            ("查 /var/lib/agenticos-dev 所在掛載點", "mount_for_path"),
+        ] {
+            assert_eq!(search(&catalog, query, 1, |_| true)[0].name, expected);
         }
     }
 }

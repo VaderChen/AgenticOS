@@ -8,7 +8,10 @@ if [ ! -x "$engine" ] && [ -x "$packaged" ] && ldd "$packaged" >/dev/null 2>&1; 
     engine=$packaged
 fi
 if [ -x "$vm/start" ]; then
-    if [ ! -x "$engine" ] || ! unshare -Ur true 2>/dev/null; then exec "$vm/start"; fi
+    if [ ! -x "$engine" ] || ! unshare -Ur true 2>/dev/null; then
+        vm=$(CDPATH='' cd -P "$vm" && pwd -P)
+        exec "$vm/start"
+    fi
 fi
 runtime=$(mktemp -d /tmp/agenticos-web.XXXXXX)
 trap 'rm -rf "$runtime"' EXIT

@@ -19,10 +19,19 @@ done
 # 僅啟用這個唯讀發行映像針對目前 TCG CPU 產生的快取。KVM 及未建置的型號沿用 Mesa 預設。
 profile=${AGENTICOS_WEB_CPU:-}
 case "$profile" in ""|host|*[!a-zA-Z0-9_-]*) ;; *)
-    stock=/usr/share/agenticos/webview-shaders/$profile/stock
-    if [ -s "$stock.foz" ] && [ -s "${stock}_idx.foz" ]; then
+    cache_dir=/usr/share/agenticos/webview-shaders/$profile
+    name=stock
+    if [ "${GALLIVM_PERF:-}" = nopt ] && [ -s "$cache_dir/nopt.foz" ] && [ -s "$cache_dir/nopt_idx.foz" ]; then
+        name=nopt
+        # 舊包沿用 WebKit 自動分塊。只在平板的軟體轉譯客體讀取同套快取附帶的尺寸。
+        if [ "${AGENTICOS_WEBVIEW_PROFILE:-}" = p10-tcg ] && [ -r "$cache_dir/nopt-tile-size" ] &&
+           IFS= read -r tile_size < "$cache_dir/nopt-tile-size" && [ "$tile_size" = 320x96 ]; then
+            export WEBKIT_LAYERS_TILE_SIZE="$tile_size"
+        fi
+    fi
+    if [ -s "$cache_dir/$name.foz" ] && [ -s "$cache_dir/${name}_idx.foz" ]; then
         export MESA_SHADER_CACHE_DIR=/tmp/agenticos-mesa MESA_DISK_CACHE_SINGLE_FILE=1
-        export MESA_DISK_CACHE_READ_ONLY_FOZ_DBS=../../../../../usr/share/agenticos/webview-shaders/$profile/stock
+        export MESA_DISK_CACHE_READ_ONLY_FOZ_DBS=../../../../..$cache_dir/$name
     fi;;
 esac
 export HOME=/tmp/web XDG_RUNTIME_DIR=/tmp/web GSETTINGS_BACKEND=memory

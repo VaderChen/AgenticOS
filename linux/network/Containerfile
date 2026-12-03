@@ -2,6 +2,16 @@ FROM alpine:3.24.4 AS packages
 RUN apk add --no-cache curl iproute2 bind-tools ipmitool iputils ca-certificates traceroute openssh-client-default lsblk findmnt lscpu jq procps-ng
 FROM packages AS hardware
 RUN apk add --no-cache pciutils lm-sensors
+FROM packages AS process_tools
+RUN apk add --no-cache sysstat util-linux-misc
+FROM packages AS ext_tools
+RUN apk add --no-cache build-base e2fsprogs e2fsprogs-extra
+COPY ext4-copy.c /tmp/ext4-copy.c
+RUN cc -std=c11 -Os -s -Wall -Wextra -Werror /tmp/ext4-copy.c -o /tmp/agenticos-ext4-copy
+# 僅攜帶基底尚缺的執行期 SONAME，避免連結及版本全名被各複製成一份實體檔。
+RUN --mount=from=packages,source=/usr/lib,target=/base-libs \
+    mkdir /ext-libs && for lib in libext2fs.so.2 libe2p.so.2 libcom_err.so.2 libuuid.so.1 libblkid.so.1 libeconf.so.0; do \
+        [ -e "/base-libs/$lib" ] || cp -L "/usr/lib/$lib" "/ext-libs/$lib" || exit 1; done
 FROM scratch
 COPY --from=packages /lib /lib
 COPY --from=packages /usr/lib /usr/lib
@@ -16,3 +26,9 @@ COPY --from=hardware /usr/share/hwdata/pci.ids /usr/share/hwdata/pci.ids
 COPY --from=hardware /usr/bin/sensors /usr/bin/sensors
 COPY --from=hardware /usr/lib/libsensors.so.5* /usr/lib/
 COPY --from=hardware /etc/sensors3.conf /etc/sensors3.conf
+COPY --from=process_tools /usr/bin/pidstat /usr/bin/pidstat
+COPY --from=process_tools /usr/bin/lslocks /usr/bin/lslocks
+COPY --from=ext_tools /tmp/agenticos-ext4-copy /usr/bin/agenticos-ext4-copy
+COPY --from=ext_tools /sbin/e2fsck /sbin/e2fsck
+COPY --from=ext_tools /usr/sbin/e2image /usr/sbin/e2image
+COPY --from=ext_tools /ext-libs/ /usr/lib/

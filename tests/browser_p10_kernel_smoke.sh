@@ -1,0 +1,120 @@
+#!/bin/sh
+# 將板型、命名空間及套件目錄指向測試環境，記錄 Chrome 啟動器傳給 QEMU 的參數。
+set -eu
+root=$(CDPATH= cd "$(dirname "$0")/.." && pwd -P)
+work=$(mktemp -d "${TMPDIR:-/tmp}/browser-kernel.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+work=$(pwd -P)
+export HOME="$work/home" RESULT="$work/result" DATA="$work/data" HOST_ARCH=aarch64
+REAL_AWK=$(command -v awk)
+export REAL_AWK
+browser=$DATA/browser-releases/first
+runtime=$DATA/webview-releases/first
+p10=$runtime/p10-tcg
+mkdir -p bin "$HOME" ns "$browser" "$runtime/host/lib" "$p10"
+ln -s "$browser" "$DATA/browser"
+ln -s "$runtime" "$DATA/webview-vm"
+printf '磁碟' > "$HOME/profile.ext4"
+printf 'BOARD=TB-X705F\n' > board
+sed -e "s|/var/lib/agenticos-dev|$DATA|g" -e "s|/proc/self/ns|$work/ns|g" \
+    -e "s|/etc/tablet-board|$work/board|g" -e "s|/dev/kvm|$work/kvm|g" \
+    -e "s|/etc/resolv.conf|$work/resolv.conf|g" \
+    -e "s|/usr/local/libexec/agenticos-chrome-session|$work/native|g" "$root/linux/browser/launch" > launch
+cat > bin/uname <<'SH'
+#!/bin/sh
+echo "$HOST_ARCH"
+SH
+cat > "$runtime/host/lib/ld-musl-aarch64.so.1" <<'SH'
+#!/bin/sh
+printf '%s\n' "$0" "$@" > "$RESULT"
+SH
+chmod +x bin/uname "$runtime/host/lib/ld-musl-aarch64.so.1"
+ln -s ld-musl-aarch64.so.1 "$runtime/host/lib/ld-musl-x86_64.so.1"
+export PATH="$work/bin:$PATH"
+arg() { "$REAL_AWK" -v key="$1" '$0 == key { getline; print; exit }' "$RESULT"; }
+check() {
+    sh launch
+    for flag in kernel initrd accel cpu smp; do
+        value=$(arg "-$flag")
+        if [ "$value" != "$1" ]; then
+            printf '%s 預期 %s，收到 %s\n' "$flag" "$1" "$value" >&2
+            exit 1
+        fi
+        shift
+    done
+    grep -Fqx "$runtime/host/usr/bin/qemu-system-$HOST_ARCH" "$RESULT"
+    grep -Fqx "if=none,id=os,format=raw,readonly=on,file=$browser/chrome.ext4" "$RESULT"
+    grep -Fqx "if=none,id=profile,format=raw,discard=unmap,file=$HOME/profile.ext4" "$RESULT"
+}
+legacy() { check "$browser/kernel" "$browser/initramfs" tcg,thread=single cortex-a55 1; }
+shared() { check "$p10/kernel" "$p10/chrome-initramfs" tcg,thread=single cortex-a55 1; }
+digest=$(printf '%064d' 1)
+printf '%s  kernel\n' "$digest" > "$browser/SHA256SUMS"
+printf '%s  ./kernel\n' "$digest" > "$runtime/SHA256SUMS"
+legacy
+printf '網路' > "$p10/chrome-initramfs"
+legacy
+printf '核心' > "$p10/kernel"
+: > "$p10/chrome-initramfs"
+legacy
+rm "$p10/chrome-initramfs"
+printf 'WebView' > "$p10/initramfs"
+legacy
+printf '網路' > "$p10/chrome-initramfs"
+shared
+printf '%s  ./kernel\n' "$digest" > "$browser/SHA256SUMS"
+shared
+rm "$browser/SHA256SUMS"
+legacy
+printf '%064d  kernel\n' 2 > "$browser/SHA256SUMS"
+legacy
+printf 'x  kernel\n' > "$runtime/SHA256SUMS"
+cp "$runtime/SHA256SUMS" "$browser/SHA256SUMS"
+legacy
+printf '%s  kernel\n' "$digest" > "$browser/SHA256SUMS"
+printf '%s  ./kernel\n' "$digest" "$digest" > "$runtime/SHA256SUMS"
+legacy
+printf '%s  ./kernel\n' "$digest" > "$runtime/SHA256SUMS"
+touch kvm
+check "$browser/kernel" "$browser/initramfs" kvm host 2
+rm kvm
+(export HOST_ARCH=x86_64; check "$browser/kernel" "$browser/initramfs" tcg,thread=single max 2)
+printf 'BOARD=other\n' > board
+check "$browser/kernel" "$browser/initramfs" tcg,thread=single max 2
+printf 'BOARD=TB-X705F\n' > board
+touch ns/pid
+check "$browser/kernel" "$browser/initramfs" tcg max 2
+rm ns/pid
+
+# 在讀取第一份核對清單時切換兩個套件連結。該次啟動仍須沿用原先兩個版本。
+mkdir "$DATA/webview-releases/next" "$DATA/browser-releases/next"
+cat > bin/awk <<'SH'
+#!/bin/sh
+for last do :; done
+case "$last" in
+    */browser-releases/first/SHA256SUMS)
+        rm "$DATA/webview-vm" "$DATA/browser"
+        ln -s "$DATA/webview-releases/next" "$DATA/webview-vm"
+        ln -s "$DATA/browser-releases/next" "$DATA/browser"
+        ;;
+esac
+exec "$REAL_AWK" "$@"
+SH
+chmod +x bin/awk
+shared
+test "$(readlink "$DATA/webview-vm")" = "$DATA/webview-releases/next"
+test "$(readlink "$DATA/browser")" = "$DATA/browser-releases/next"
+
+# 原生 Chrome 直接建立桌面工作階段，無須安裝虛擬機套件。
+rm "$DATA/browser" "$DATA/webview-vm"
+touch ns/pid ns/net
+for program in google-chrome-stable Xtigervnc socat matchbox-window-manager; do
+    touch "bin/$program"
+    chmod +x "bin/$program"
+done
+printf '#!/bin/sh\necho native > "$RESULT"\n' > native
+chmod +x native
+sh launch
+test "$(cat "$RESULT")" = native
+echo 'Chrome 核心選擇、新舊及不完整套件、OTA 切換與原生工作階段均通過。'

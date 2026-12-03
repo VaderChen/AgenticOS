@@ -1,0 +1,35 @@
+#!/bin/sh
+# 在同一張唯讀系統碟上捕捉或驗證發行版實際使用的 llvmpipe 設定。
+set -eu
+dir=$(CDPATH='' cd "$(dirname "$0")" && pwd)
+smoke=$1; arch=$2; cpu=$3; payload=$4; initrd=$5
+if [ "$#" = 5 ]; then
+    "$smoke" "$dir/launch" "$arch" "$cpu" "$payload" "$initrd" verify
+    set --
+    if [ "$arch" = aarch64 ]; then
+        # 用訓練以外的系統樣式及完整桌面尺寸，從成品冷啟並核對實際點擊。
+        "$smoke" --theme-wide "$dir/launch" "$arch" "$cpu" "$payload" "$initrd" verify nopt
+        set -- nopt
+    fi
+    # 封裝時從客體讀回 WebGL 與混色像素，避免繪圖後端降級仍能通過普通按鈕測試。
+    fixtures=$dir/../../../../tests/webview_graphics
+    "$smoke" --graphics "$fixtures/controls.html" "$fixtures/controls.js" \
+        "$dir/launch" "$arch" "$cpu" "$payload" "$initrd" verify "$@"
+    exit 0
+fi
+[ "$#" = 6 ]
+output=$6
+"$smoke" --train-cache "$output" "$dir/launch" "$arch" "$cpu" "$payload" "$initrd" train
+if [ "$arch" = aarch64 ]; then
+    extra=$(mktemp -d "$output/.nopt.XXXXXX")
+    trap 'rm -rf "$extra"' EXIT
+    mkdir "$extra/automatic" "$extra/tiled"
+    "$smoke" --train-cache-wide "$extra/automatic" "$dir/launch" "$arch" "$cpu" "$payload" "$initrd" train nopt
+    "$smoke" --train-cache-wide "$extra/tiled" "$dir/launch" "$arch" "$cpu" "$payload" "$initrd" train nopt-tiled
+    # 自動分塊和實機分塊會產生不同著色器；在同一引擎、客體磁碟及 CPU 下擷取後去重。
+    "${WEBVIEW_CACHE_CHECK:-webview-cache-check}" --merge "$extra/automatic/stock.foz" "$extra/automatic/stock_idx.foz" \
+        "$extra/tiled/stock.foz" "$extra/tiled/stock_idx.foz" "$extra/nopt.foz" "$extra/nopt_idx.foz"
+    mv "$extra/nopt.foz" "$extra/nopt_idx.foz" "$output/"
+    # 小視窗與桌面尺寸都驗過畫面、點擊後，P10 才能啟用快取配對的分塊尺寸。
+    printf '320x96\n' > "$output/nopt-tile-size"
+fi

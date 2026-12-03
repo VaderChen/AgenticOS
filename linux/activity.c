@@ -13,6 +13,7 @@ struct Indicator {
 static struct Indicator tiles[WIN_COUNT + 1];
 static struct { uint8_t angle, coverage; } ring[AREA];
 static unsigned count, phase;
+static struct DamageRegions visible;
 static uint64_t frame_time, deadline;
 static bool initialized;
 
@@ -43,6 +44,7 @@ static uint32_t sample(const struct Indicator *tile, int i) {
 
 void activity_begin(uint64_t now) {
   count = 0;
+  visible.count = 0;
   frame_time = now;
   phase = angle_at(now);
   deadline = 0;
@@ -65,19 +67,28 @@ void activity_place(uint32_t *pixels, int stride, int x, int y, int left, int to
   }
 }
 void activity_finish(uint32_t *pixels, int stride) {
+  visible.count = 0;
   for (unsigned n = 0; n < count; ++n) {
     struct Indicator *tile = &tiles[n];
+    unsigned left = UINT32_MAX, top = UINT32_MAX, right = 0, bottom = 0;
     for (int i = 0; i < AREA; ++i) {
       if (tile->background[i] == UINT32_MAX) continue;
-      int px = tile->x + i % ACTIVITY_SIZE;
-      uint32_t *p = pixels + (size_t)(tile->y + i / ACTIVITY_SIZE) * stride + px;
+      unsigned x = (unsigned)(tile->x + i % ACTIVITY_SIZE);
+      unsigned y = (unsigned)(tile->y + i / ACTIVITY_SIZE);
+      uint32_t *p = pixels + (size_t)y * stride + x;
       if ((*p >> 24) == FIRST_TAG + n) {
         *p &= 0xffffff;
+        if (x < left) left = x;
+        if (y < top) top = y;
+        if (x >= right) right = x + 1;
+        if (y >= bottom) bottom = y + 1;
         deadline = next_frame(frame_time);
       } else tile->background[i] = UINT32_MAX;  /* 後畫的視窗、選單或鍵盤已覆蓋此處。 */
     }
+    if (right) graphics_add_region(&visible, (struct Region){left, top, right-left, bottom-top});
   }
 }
+struct DamageRegions activity_regions(void) { return visible; }
 bool activity_animate(uint32_t *pixels, int stride, uint64_t now) {
   if (!deadline || now < deadline) return false;
   phase = angle_at(now);

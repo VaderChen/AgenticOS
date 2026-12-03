@@ -1,0 +1,11 @@
+#!/bin/sh
+# 將同版安裝精靈與離線管理工具放到 Live 環境。
+set -eu
+out=$1; archive=$2
+mkdir -p "$out/usr/local/share/agenticos-admin" "$out/usr/local/libexec"
+tar -xzf "$archive" --strip-components=1 -C "$out/usr/local/share/agenticos-admin"
+install -m755 linux/installer/admin/account "$out/usr/local/share/agenticos-admin/account"
+install -m755 linux/installer/admin/account "$out/usr/local/libexec/agenticos-account"
+install -m755 linux/installer/admin/target "$out/usr/local/libexec/agenticos-admin-target"
+install -m755 linux/installer/admin/desktop "$out/usr/local/libexec/agenticos-install-desktop"
+install -m644 VERSION "$out/usr/local/share/agenticos-admin/desktop-version"

@@ -1,5 +1,29 @@
 #[path = "agenticos-monitor/activity.rs"]
 mod activity;
+#[cfg(target_os = "linux")]
+#[path = "agenticos-monitor/disk_latency.rs"]
+mod disk_latency;
+#[cfg(target_os = "linux")]
+#[path = "agenticos-monitor/kvm.rs"]
+mod kvm;
+#[cfg(target_os = "linux")]
+#[path = "agenticos-monitor/memory_cgroup.rs"]
+mod memory_cgroup;
+#[cfg(target_os = "linux")]
+#[path = "agenticos-monitor/memory_reclaim.rs"]
+mod memory_reclaim;
+#[cfg(target_os = "linux")]
+#[path = "agenticos-monitor/mount_policy.rs"]
+mod mount_policy;
+#[cfg(target_os = "linux")]
+#[path = "agenticos-monitor/process_io.rs"]
+mod process_io;
+#[cfg(target_os = "linux")]
+#[path = "agenticos-monitor/process_tree.rs"]
+mod process_tree;
+#[cfg(target_os = "linux")]
+#[path = "agenticos-monitor/scheduling.rs"]
+mod scheduling;
 #[path = "agenticos-monitor/system_io.rs"]
 mod system_io;
 use agenticos::monitor::{self, Metric, Protocol, Target, local::Sampler};
@@ -278,9 +302,9 @@ fn process_ticks(stat: &str) -> Option<(&str, u64, u64)> {
 }
 
 fn visit_cpu_times(procfs: &Path, mut visit: impl FnMut(u32, &str, u64, u64)) -> Result<()> {
-    let mut data = Vec::new();
+    let mut data = [0; 1024];
     visit_pids(procfs, |pid, entry| {
-        if let Ok(text) = read_proc_text(&entry.path().join("stat"), &mut data)
+        if let Ok(text) = activity::read_stat(&entry.path().join("stat"), &mut data)
             && let Some((name, start, ticks)) = process_ticks(&text)
         {
             visit(pid, name, start, ticks);
@@ -378,8 +402,43 @@ fn power_supplies(root: &Path) -> Result<Vec<PowerSupply>> {
 }
 
 fn main_result() -> Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut args = env::args_os().skip(1);
+        let op = args.next();
+        let command = op.as_deref().and_then(std::ffi::OsStr::to_str);
+        if let Some(name @ ("filesystem-capacity" | "mount-policy")) = command {
+            let usage = if name == "mount-policy" {
+                "用法：agenticos-monitor mount-policy 絕對路徑 [--json]"
+            } else {
+                "用法：agenticos-monitor filesystem-capacity 絕對路徑 [--json]"
+            };
+            let path = args.next().context(usage)?;
+            let flag = args.next();
+            let json = flag.as_deref() == Some(std::ffi::OsStr::new("--json"));
+            let path = Path::new(&path);
+            ensure!(
+                path.is_absolute() && (flag.is_none() || json) && args.next().is_none(),
+                usage
+            );
+            return if name == "mount-policy" {
+                mount_policy::print(path, json)
+            } else {
+                system_io::print_filesystem_capacity(path, json)
+            };
+        }
+    }
     let args: Vec<_> = env::args().skip(1).collect();
     let op = args.first().map(String::as_str).unwrap_or("read");
+    #[cfg(target_os = "linux")]
+    if op == "disk-latency" {
+        let json = args.get(2).is_some_and(|s| s == "--json");
+        ensure!(
+            args.len() == 2 + usize::from(json),
+            "用法：agenticos-monitor disk-latency 裝置名稱或主:次編號 [--json]"
+        );
+        return disk_latency::print(&args[1], json);
+    }
     if op == "sensors" {
         ensure!(
             args.len() == 1 || (args.len() == 2 && args[1] == "--json"),
@@ -405,6 +464,128 @@ fn main_result() -> Result<()> {
         }
         return Ok(());
     }
+    #[cfg(target_os = "linux")]
+    if matches!(op, "open-files" | "deleted-files" | "threads") {
+        let json = args.last().is_some_and(|s| s == "--json");
+        let fields = &args[1..args.len() - usize::from(json)];
+        ensure!(
+            (1..=2).contains(&fields.len()) && fields.iter().all(|s| !s.starts_with('-')),
+            "用法：agenticos-monitor {op} PID [CURSOR] [--json]"
+        );
+        let cursor = fields.get(1).map_or("0", String::as_str);
+        let (pid, next_cursor) = if op == "threads" {
+            let page = monitor::threads::read_page(&fields[0], cursor)?;
+            if json {
+                println!("{}", serde_json::to_string(&page)?);
+            } else {
+                println!("TID\t狀態\t使用者CPU秒\t核心CPU秒\t最後CPU\t等待位置\t名稱");
+                for entry in page.entries {
+                    let cpu = entry.last_cpu.map_or_else(|| "—".into(), |n| n.to_string());
+                    let wait = entry.wait_channel.as_deref().unwrap_or("—").escape_debug();
+                    println!(
+                        "{}\t{}\t{:.3}\t{:.3}\t{cpu}\t{wait}\t{}",
+                        entry.tid,
+                        entry.state,
+                        entry.user_seconds,
+                        entry.system_seconds,
+                        entry.name.escape_debug()
+                    );
+                }
+            }
+            (page.pid, page.next_cursor)
+        } else if op == "deleted-files" {
+            let page = monitor::unlinked_files::read_page(&fields[0], cursor)?;
+            if json {
+                println!("{}", serde_json::to_string(&page)?);
+            } else {
+                println!("FD\t裝置\tINODE\t檔案大小（B）\t配置空間（B）\t目標");
+                for row in page.entries {
+                    let allocated = row
+                        .allocated_bytes
+                        .map_or_else(|| "—".into(), |n| n.to_string());
+                    let target = row.target.as_deref().unwrap_or("—").escape_debug();
+                    let end = if row.truncated { "…" } else { "" };
+                    println!(
+                        "{}\t{}\t{}\t{}\t{allocated}\t{target}{end}",
+                        row.fd, row.device, row.inode, row.size_bytes
+                    );
+                }
+                println!(
+                    "已檢查 {} 個描述元，已消失 {}，權限不足 {}",
+                    page.scanned_fds, page.vanished_fds, page.denied_fds
+                );
+            }
+            (page.pid, page.next_cursor)
+        } else {
+            let page = monitor::descriptors::read_page(&fields[0], cursor)?;
+            if json {
+                println!("{}", serde_json::to_string(&page)?);
+            } else {
+                println!("FD\t目標");
+                for entry in page.entries {
+                    let omitted = if entry.truncated {
+                        "（目標已截短）"
+                    } else {
+                        ""
+                    };
+                    println!("{}\t{}{omitted}", entry.fd, entry.target.escape_debug());
+                }
+            }
+            (page.pid, page.next_cursor)
+        };
+        if !json {
+            match next_cursor {
+                Some(cursor) => println!("下一頁  agenticos-monitor {op} {pid} {cursor}"),
+                None => println!("最後一頁"),
+            }
+        }
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    if op == "process-tree" {
+        return process_tree::print(&args[1..]);
+    }
+    #[cfg(target_os = "linux")]
+    if matches!(op, "kvm" | "memory-cgroup" | "memory-reclaim" | "top-io") {
+        let json = args.get(1).is_some_and(|s| s == "--json");
+        ensure!(
+            args.len() == 1 + usize::from(json),
+            "用法：agenticos-monitor {op} [--json]"
+        );
+        return match op {
+            "memory-cgroup" => memory_cgroup::print(json),
+            "memory-reclaim" => memory_reclaim::print(json),
+            "top-io" => process_io::print(json),
+            _ => kvm::print(json),
+        };
+    }
+    #[cfg(target_os = "linux")]
+    if op == "scheduling" {
+        let json = args.get(2).is_some_and(|s| s == "--json");
+        ensure!(
+            args.len() == 2 + usize::from(json),
+            "用法：agenticos-monitor scheduling PID或TID [--json]"
+        );
+        return scheduling::print(&args[1], json);
+    }
+    #[cfg(target_os = "linux")]
+    if op == "process-memory" {
+        let json = args.get(2).is_some_and(|s| s == "--json");
+        ensure!(
+            args.len() == 2 + usize::from(json),
+            "用法：agenticos-monitor process-memory PID [--json]"
+        );
+        let memory = monitor::process_memory::read(&args[1])?;
+        if json {
+            println!("{}", serde_json::to_string(&memory)?);
+        } else {
+            println!("PID {}（{}）\n記憶體分類\tKiB", memory.pid, memory.source);
+            for (label, n) in memory.rows() {
+                println!("{label}\t{n}");
+            }
+        }
+        return Ok(());
+    }
     if op == "process" {
         let json = args.get(2).is_some_and(|s| s == "--json");
         ensure!(
@@ -420,6 +601,24 @@ fn main_result() -> Result<()> {
             "用法：agenticos-monitor net-counters [--json]"
         );
         return system_io::print_net_counters(json);
+    }
+    #[cfg(target_os = "linux")]
+    if op == "file-handles" {
+        let json = args.get(1).is_some_and(|s| s == "--json");
+        ensure!(
+            args.len() == 1 + usize::from(json),
+            "用法：agenticos-monitor file-handles [--json]"
+        );
+        let handles = monitor::local::system_file_handles()?;
+        if json {
+            println!("{}", serde_json::to_string(&handles)?);
+        } else {
+            println!(
+                "ALLOCATED\tUNUSED\tIN_USE\tMAXIMUM\n{}\t{}\t{}\t{}",
+                handles.allocated, handles.unused, handles.in_use, handles.maximum
+            );
+        }
+        return Ok(());
     }
     if op == "pressure" {
         ensure!(args.len() == 1, "用法：agenticos-monitor pressure");
@@ -556,6 +755,10 @@ fn main_result() -> Result<()> {
         }
         "read" | "watch" | "inventory" => {}
         "--help" | "-h" => {
+            #[cfg(target_os = "linux")]
+            println!(
+                "agenticos-monitor file-handles [--json]\nagenticos-monitor mount-policy PATH [--json]\nagenticos-monitor filesystem-capacity PATH [--json]\nagenticos-monitor disk-latency DEVICE [--json]\nagenticos-monitor kvm [--json]\nagenticos-monitor memory-cgroup [--json]\nagenticos-monitor memory-reclaim [--json]\nagenticos-monitor top-io [--json]\nagenticos-monitor open-files PID [CURSOR] [--json]\nagenticos-monitor deleted-files PID [CURSOR] [--json]\nagenticos-monitor threads PID [CURSOR] [--json]\nagenticos-monitor scheduling PID或TID [--json]\nagenticos-monitor process-memory PID [--json]\nagenticos-monitor process-tree PID ancestors|descendants [CURSOR] [--json]"
+            );
             println!(
                 "agenticos-monitor net-counters [--json]\nagenticos-monitor sensors [--json]\nagenticos-monitor pressure\nagenticos-monitor power [--json]\nagenticos-monitor process PID [--json]\nagenticos-monitor processes [--cpu] [--json]\nagenticos-monitor hardware [--json|--ui|--ui-events]\nagenticos-monitor read|watch [local|NAME] [--json|--ui-events]\nagenticos-monitor read|watch local --processes|--disks|--network --ui-events\nagenticos-monitor inventory NAME [--json|--ui-events]\nagenticos-monitor watch NAME --inventory [--json|--ui-events]\nagenticos-monitor list\nagenticos-monitor add redfish NAME HTTPS_ORIGIN USER [--ca PEM]\nagenticos-monitor add ipmi NAME HOST[:PORT] USER [--cipher 17|3]\nagenticos-monitor remove NAME"
             );

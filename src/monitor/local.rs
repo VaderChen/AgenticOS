@@ -12,28 +12,114 @@ use std::{
 fn read(path: impl AsRef<Path>) -> Option<String> {
     fs::read_to_string(path).ok().map(|s| s.trim().into())
 }
+#[cfg(any(target_os = "linux", test))]
+#[derive(serde::Serialize)]
+pub struct FileHandles {
+    pub allocated: u64,
+    pub unused: u64,
+    pub in_use: u64,
+    pub maximum: u64,
+}
+#[cfg(target_os = "linux")]
+pub fn system_file_handles() -> Result<FileHandles> {
+    file_handles_at(Path::new("/proc/sys/fs/file-nr"))
+}
+#[cfg(any(target_os = "linux", test))]
+fn file_handles_at(path: &Path) -> Result<FileHandles> {
+    let data = fs::read_to_string(path).with_context(|| format!("無法讀取 {}", path.display()))?;
+    let mut fields = data.split_ascii_whitespace();
+    let mut count = || {
+        fields
+            .next()
+            .context("file-nr 缺少核心檔案表欄位")?
+            .parse::<u64>()
+            .context("file-nr 計數無效")
+    };
+    let allocated = count()?;
+    let unused = count()?;
+    let maximum = count()?;
+    let in_use = allocated
+        .checked_sub(unused)
+        .context("file-nr 未用數超過已配置數")?;
+    Ok(FileHandles {
+        allocated,
+        unused,
+        in_use,
+        maximum,
+    })
+}
 pub fn system_pressure() -> Result<String> {
-    pressure_at(Path::new("/proc/pressure"))
+    pressure_at(Path::new("/proc"))
 }
 fn pressure_at(root: &Path) -> Result<String> {
     use std::fmt::Write;
     let mut report = String::new();
     for resource in ["cpu", "memory", "io"] {
-        let data = match fs::read_to_string(root.join(resource)) {
-            Ok(data) => data,
-            Err(e)
-                if e.kind() == std::io::ErrorKind::NotFound
-                    || e.raw_os_error() == Some(libc::EOPNOTSUPP) =>
-            {
-                continue;
-            }
-            Err(e) => return Err(e).with_context(|| format!("無法讀取 {resource} 資源壓力")),
+        let Ok(data) = fs::read_to_string(root.join("pressure").join(resource)) else {
+            continue;
         };
         for line in data.lines().filter(|s| !s.is_empty()) {
             writeln!(report, "{resource} {line}")?;
         }
     }
-    anyhow::ensure!(!report.is_empty(), "目前核心未提供資源壓力資訊（PSI）");
+    let has_psi = !report.is_empty();
+    if let Some(data) = read(root.join("loadavg")) {
+        let mut fields = data.split_ascii_whitespace();
+        if let (Some(one), Some(five), Some(fifteen)) =
+            (fields.next(), fields.next(), fields.next())
+            && [one, five, fifteen]
+                .iter()
+                .all(|s| s.parse::<f64>().is_ok_and(|v| v.is_finite() && v >= 0.0))
+        {
+            writeln!(report, "loadavg 1m={one} 5m={five} 15m={fifteen}")?;
+        }
+        if let Some((running, total)) = fields.next().and_then(|f| f.split_once('/'))
+            && let (Ok(running), Ok(total)) = (running.parse::<u64>(), total.parse::<u64>())
+        {
+            writeln!(report, "loadavg_tasks runnable={running} total={total}")?;
+        }
+    }
+    if let Ok(file) = fs::File::open(root.join("stat")) {
+        let mut input = BufReader::new(file);
+        let mut line = Vec::with_capacity(96);
+        let (mut running, mut blocked) = (None, None);
+        // 大型主機的 intr 行可包含數千個 IRQ，略過長行時不配置整行的記憶體。
+        loop {
+            line.clear();
+            match (&mut input).take(96).read_until(b'\n', &mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(96) if line.last() != Some(&b'\n') => {
+                    if input.skip_until(b'\n').is_err() {
+                        break;
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            let Ok(text) = std::str::from_utf8(&line) else {
+                continue;
+            };
+            let mut fields = text.split_ascii_whitespace();
+            let value = match fields.next() {
+                Some("procs_running") => &mut running,
+                Some("procs_blocked") => &mut blocked,
+                _ => continue,
+            };
+            *value = fields.next().and_then(|n| n.parse::<u64>().ok());
+            if running.is_some() && blocked.is_some() {
+                break;
+            }
+        }
+        for (key, count) in [("procs_running", running), ("procs_blocked", blocked)] {
+            if let Some(count) = count {
+                writeln!(report, "{key} {count}")?;
+            }
+        }
+    }
+    anyhow::ensure!(!report.is_empty(), "目前無法讀取 PSI 或核心排程負載資料");
+    if !has_psi {
+        report.push_str("PSI unavailable\n");
+    }
     Ok(report)
 }
 fn scalar(path: impl AsRef<Path>) -> Option<f64> {
@@ -46,12 +132,7 @@ fn scalar(path: impl AsRef<Path>) -> Option<f64> {
     }
     let mut file = fs::File::open(path).ok()?;
     let mut bytes = [0; 128];
-    let n = loop {
-        match file.read(&mut bytes) {
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            res => break res.ok()?,
-        }
-    };
+    let n = read_prefix(&mut file, &mut bytes)?;
     if bytes[..n].contains(&b'\n') {
         return parse(std::str::from_utf8(&bytes[..n]).ok()?);
     }
@@ -87,7 +168,15 @@ fn cpu(raw: &str) -> Option<(u64, u64)> {
     }
     Some((total, idle?))
 }
-fn memory(raw: &str) -> Option<(u64, u64)> {
+fn read_prefix(input: &mut impl Read, dst: &mut [u8]) -> Option<usize> {
+    loop {
+        match input.read(dst) {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            res => return res.ok(),
+        }
+    }
+}
+fn memory_fields(raw: &str, complete: bool) -> Option<(u64, u64)> {
     let (mut total, mut available) = (0u64, None);
     let (mut reclaimable, mut shared) = (0u64, 0u64);
     for line in raw.lines() {
@@ -110,7 +199,7 @@ fn memory(raw: &str) -> Option<(u64, u64)> {
             return Some((total, total.saturating_sub(available)));
         }
     }
-    if total == 0 {
+    if total == 0 || !complete {
         return None;
     }
     let available = reclaimable.saturating_sub(shared);
@@ -120,6 +209,7 @@ fn memory(raw: &str) -> Option<(u64, u64)> {
 pub struct Sampler {
     last: Option<(u64, u64)>,
     zones: ThermalZones,
+    full_meminfo: Option<Vec<u8>>,
 }
 
 #[derive(Default)]
@@ -174,6 +264,28 @@ impl ThermalZones {
     }
 }
 impl Sampler {
+    fn memory(&mut self, mut input: impl Read) -> Option<(u64, u64)> {
+        let full = if let Some(full) = &mut self.full_meminfo {
+            full.clear();
+            full
+        } else {
+            let mut buf = [0; 128];
+            let n = read_prefix(&mut input, &mut buf)?;
+            let prefix = &buf[..n];
+            // 只解析完整列，避免把跨越邊界的數字當成可用容量。
+            if let Some(end) = prefix.iter().rposition(|&b| b == b'\n')
+                && let Some(value) = memory_fields(std::str::from_utf8(&prefix[..end]).ok()?, false)
+            {
+                return Some(value);
+            }
+            // 舊核心或欄位較晚出現時，保留完整讀取的緩衝區供後續取樣。
+            let full = self.full_meminfo.insert(Vec::with_capacity(4096));
+            full.extend_from_slice(prefix);
+            full
+        };
+        input.read_to_end(full).ok()?;
+        memory_fields(std::str::from_utf8(full).ok()?, true)
+    }
     pub fn sample(&mut self) -> Result<Vec<Metric>> {
         self.visit(&mut |_, _| {})
     }
@@ -182,7 +294,10 @@ impl Sampler {
         if let Some(metric) = self.cpu_sample()? {
             rows.push(metric);
         }
-        if let Some((total, used)) = read("/proc/meminfo").and_then(|s| memory(&s)) {
+        if let Some((total, used)) = fs::File::open("/proc/meminfo")
+            .ok()
+            .and_then(|f| self.memory(f))
+        {
             rows.push(Metric::number(
                 "memory",
                 "RAM",
@@ -335,6 +450,70 @@ fn push_gpu(
 mod tests {
     use super::*;
     #[test]
+    fn file_handle_counts_follow_the_kernel_fields() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("file-nr");
+        assert!(file_handles_at(&path).is_err());
+        for (raw, expected) in [
+            (
+                "1234\t0\t9223372036854775807\n",
+                (1234, 0, 1234, i64::MAX as u64),
+            ),
+            ("8 3 6\n", (8, 3, 5, 6)),
+        ] {
+            fs::write(&path, raw)?;
+            let h = file_handles_at(&path)?;
+            assert_eq!((h.allocated, h.unused, h.in_use, h.maximum), expected);
+        }
+        for raw in [
+            "",
+            "12 0",
+            "bad 0 10",
+            "0 -1 10",
+            "9 10 99",
+            "1 0 18446744073709551616",
+        ] {
+            fs::write(&path, raw)?;
+            assert!(file_handles_at(&path).is_err());
+        }
+        fs::write(&path, "123 0 4000")?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000))?;
+        if unsafe { libc::geteuid() } != 0 {
+            let error = file_handles_at(&path).err().context("應回報讀取權限不足")?;
+            assert_eq!(
+                error.downcast_ref::<std::io::Error>().unwrap().kind(),
+                std::io::ErrorKind::PermissionDenied
+            );
+        }
+        Ok(())
+    }
+    #[test]
+    fn memory_reads_until_available_or_eof() {
+        let mut sampler = Sampler::default();
+        let data = format!(
+            "MemFree: 30 kB\nMemAvailable: 550 kB\nMemTotal: 1000 kB\n{}",
+            "Extra: 0 kB\n".repeat(90)
+        );
+        let mut input = std::io::Cursor::new(data.as_bytes());
+        assert_eq!(sampler.memory(&mut input), Some((1000, 450)));
+        assert!(input.position() < data.len() as u64);
+
+        let mut split = String::from("MemTotal: 20000 kB\nUnused: ");
+        let key = "\nMemAvailable: ";
+        split.extend(std::iter::repeat_n('0', 127 - split.len() - key.len()));
+        split.push_str(key);
+        split.push_str("12345 kB\n");
+        assert_eq!(sampler.memory(split.as_bytes()), Some((20000, 7655)));
+
+        let legacy = b"MemTotal: 512 kB\nMemFree: 32 kB\nBuffers: 8 kB\nCached: 48 kB\nSReclaimable: 16 kB\nShmem: 4 kB";
+        assert_eq!(sampler.memory(legacy.as_slice()), Some((512, 412)));
+        assert_eq!(
+            Sampler::default().memory((&legacy[..7]).chain(&legacy[7..])),
+            Some((512, 412))
+        );
+    }
+    #[test]
     fn live_thermal_topology_and_units() -> Result<()> {
         let root = tempfile::tempdir()?;
         let path = root.path().join("thermal_zone0");
@@ -381,8 +560,10 @@ mod tests {
         assert!(pressure_at(root.path()).is_err());
         let some = "some avg10=0.01 avg60=0.02 avg300=0.03 total=4294967297";
         let full = "full avg10=0.00 avg60=0.00 avg300=0.00 total=0";
-        fs::write(root.path().join("cpu"), format!("{some}\n"))?;
-        fs::write(root.path().join("io"), format!("{some}\n{full}\n"))?;
+        let psi = root.path().join("pressure");
+        fs::create_dir(&psi)?;
+        fs::write(psi.join("cpu"), format!("{some}\n"))?;
+        fs::write(psi.join("io"), format!("{some}\n{full}\n"))?;
         assert_eq!(
             pressure_at(root.path())?,
             format!("cpu {some}\nio {some}\nio {full}\n")
@@ -390,7 +571,44 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn pressure_uses_readable_scheduler_data_without_psi() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        fs::write(root.join("loadavg"), "0.00 1.25 2.72 3/249 65535\n")?;
+        fs::write(
+            root.join("stat"),
+            format!(
+                "intr {}\nprocs_blocked 0\nprocs_running 4\n",
+                "1 ".repeat(100_000)
+            ),
+        )?;
+        let scheduler = "loadavg 1m=0.00 5m=1.25 15m=2.72\nloadavg_tasks runnable=3 total=249\nprocs_running 4\nprocs_blocked 0\n";
+        assert_eq!(pressure_at(root)?, format!("{scheduler}PSI unavailable\n"));
+        fs::create_dir(root.join("pressure"))?;
+        fs::write(
+            root.join("pressure/cpu"),
+            "some avg10=0.00 avg60=0.00 avg300=0.00 total=100\n",
+        )?;
+        assert_eq!(
+            pressure_at(root)?,
+            format!("cpu some avg10=0.00 avg60=0.00 avg300=0.00 total=100\n{scheduler}")
+        );
+        if unsafe { libc::geteuid() } != 0 {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(root.join("pressure/cpu"), fs::Permissions::from_mode(0))?;
+            assert_eq!(pressure_at(root)?, format!("{scheduler}PSI unavailable\n"));
+        }
+        fs::remove_dir_all(root.join("pressure"))?;
+        fs::write(root.join("stat"), "procs_blocked 3\nprocs_running bad\n")?;
+        fs::write(root.join("loadavg"), "NaN 0 0 malformed\n")?;
+        assert_eq!(pressure_at(root)?, "procs_blocked 3\nPSI unavailable\n");
+        fs::remove_file(root.join("stat"))?;
+        assert!(pressure_at(root).is_err());
+        Ok(())
+    }
+    #[test]
     fn linux_counters() {
+        let mut sampler = Sampler::default();
         assert_eq!(thermal_metric("on-board", 322.0, true).unit, "raw");
         assert_eq!(thermal_metric("on-board", 27500.0, true).value, "27.5");
         assert_eq!(thermal_metric("on-board", 300.0, false).value, "0.3");
@@ -399,16 +617,17 @@ mod tests {
         assert_eq!(cpu("cpu 1 2 3"), None);
         assert_eq!(cpu("cpu 18446744073709551615 1 0 0"), None);
         assert_eq!(
-            memory("MemAvailable: 0 kB\nMemFree: 50 kB\nMemTotal: 100 kB"),
+            sampler.memory("MemAvailable: 0 kB\nMemFree: 50 kB\nMemTotal: 100 kB".as_bytes()),
             Some((100, 100))
         );
         assert_eq!(
-            memory("MemTotal: 1000 kB\nMemFree: 12 kB\nMemAvailable: 300 kB"),
+            sampler.memory("MemTotal: 1000 kB\nMemFree: 12 kB\nMemAvailable: 300 kB".as_bytes()),
             Some((1000, 700))
         );
         assert_eq!(
-            memory(
+            sampler.memory(
                 "MemTotal: 1000 kB\nMemFree: 40 kB\nBuffers: 10 kB\nCached: 80 kB\nShmem: 10 kB"
+                    .as_bytes()
             ),
             Some((1000, 880))
         );

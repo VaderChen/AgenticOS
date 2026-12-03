@@ -1,10 +1,12 @@
+#undef NDEBUG
 #include "../linux/browser/tiles.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
 static const uint8_t *cursor;
-static size_t left;
+static size_t left, pulls;
 static bool pull(void *out, size_t n) {
+  pulls++;
   if (n > left)
     return false;
   memcpy(out, cursor, n);
@@ -12,7 +14,67 @@ static bool pull(void *out, size_t n) {
   left -= n;
   return true;
 }
+static void rre_smoke(void) {
+  static uint32_t picture[300 * 260];
+  uint8_t encoded[] = {
+      0, 0, 0, 2, 0x33, 0x22, 0x11, 0,
+      0x66, 0x55, 0x44, 0, 1, 0, 1, 1, 0, 4, 0, 2,
+      0x99, 0x88, 0x77, 0, 1, 1, 1, 2, 0, 2, 0, 1};
+  cursor = encoded; left = sizeof encoded;
+  assert(rfb_rectangle(2, picture, 300, 260, pull) && left == 0);
+  for (unsigned y = 0; y < 260; ++y)
+    for (unsigned x = 0; x < 300; ++x) {
+      uint32_t want = 0x112233;
+      if (x >= 256 && x < 260 && y >= 257 && y < 259) want = 0x445566;
+      if (x >= 257 && x < 259 && y == 258) want = 0x778899;
+      assert(picture[y * 300 + x] == want);
+    }
+  for (size_t size = 0; size < sizeof encoded; size++) {
+    cursor = encoded; left = size;
+    assert(!rfb_rectangle(2, picture, 300, 260, pull));
+  }
+  encoded[17] = 0; /* 第一個矩形寬度為零。 */
+  cursor = encoded; left = sizeof encoded;
+  assert(!rfb_rectangle(2, picture, 300, 260, pull));
+  encoded[17] = 45; /* x=256，右界超過 300。 */
+  cursor = encoded; left = sizeof encoded;
+  assert(!rfb_rectangle(2, picture, 300, 260, pull));
+  encoded[0] = 255;
+  cursor = encoded; left = sizeof encoded;
+  assert(!rfb_rectangle(2, picture, 300, 260, pull));
+  uint8_t overlapping[8 + 5 * 12] = {0, 0, 0, 5};
+  for (unsigned i = 0; i < 5; ++i) {
+    overlapping[8 + 12 * i + 9] = 3;
+    overlapping[8 + 12 * i + 11] = 3;
+  }
+  cursor = overlapping; left = sizeof overlapping;
+  assert(!rfb_rectangle(2, picture, 3, 3, pull));
+  const uint8_t solid[] = {0, 0, 0, 0, 5, 6, 7, 0};
+  cursor = solid; left = sizeof solid;
+  assert(rfb_rectangle(2, picture, 300, 260, pull) && !left);
+  assert(picture[0] == 0x070605 && picture[300 * 260 - 1] == 0x070605);
+}
+
+static void strided(unsigned encoding, const void *data, size_t bytes, unsigned w, unsigned h) {
+  enum { STRIDE = 23, ROWS = 20 };
+  uint32_t canvas[ROWS * STRIDE], packed[ROWS * STRIDE];
+  assert(w + 3 < STRIDE && h + 1 < ROWS);
+  memset(canvas, 0xa5, sizeof canvas);
+  cursor = data; left = bytes;
+  assert(!rfb_rectangle_into(encoding, canvas + STRIDE + 3, w, h, w - 1, pull) && left == bytes);
+  assert(rfb_rectangle(encoding, packed, w, h, pull) && left == 0);
+  cursor = data; left = bytes;
+  assert(rfb_rectangle_into(encoding, canvas + STRIDE + 3, w, h, STRIDE, pull) && left == 0);
+  for (unsigned y = 0; y < ROWS; ++y)
+    for (unsigned x = 0; x < STRIDE; ++x) {
+      uint32_t expected = (y >= 1 && y < 1 + h && x >= 3 && x < 3 + w)
+                        ? packed[(y - 1) * w + x - 3] : 0xa5a5a5a5;
+      assert(canvas[y * STRIDE + x] == expected);
+    }
+}
+
 int main(void) {
+  rre_smoke();
   /* 四個邊緣格涵蓋背景沿用、雙色、獨立色彩與原始像素。 */
   const uint8_t data[] = {14, 3, 2,  1, 0, 12, 11, 10, 0, 1, 0x12, 0x12, 0,
                           24, 1, 99, 0, 0, 0,  0,  0,  1, 8, 0,    0,    0};
@@ -23,10 +85,46 @@ int main(void) {
   assert(frame[0] == 0x010203 && frame[16] == 0x010203 &&
          frame[2 * 17 + 1] == 0x0a0b0c && frame[4 * 17 + 2] == 0x0a0b0c);
   assert(frame[16 * 17] == 99 && frame[16 * 17 + 16] == 8);
+  strided(5, data, sizeof data, 17, 17);
+  strided(0, frame, sizeof frame, 17, 17);
+  const uint8_t rre[] = {0,0,0,1, 0x66,0x77,0,0, 0xaa,0xbb,0xcc,0,
+                         0,1,0,2,0,3,0,4};
+  strided(2, rre, sizeof rre, 17, 17);
   const uint8_t damaged[] = {26, 0, 0, 0, 0, 1, 1, 2, 3, 0, 0xff, 0xff};
   cursor = damaged;
   left = sizeof damaged;
   assert(!rfb_rectangle(5, frame, 16, 16, pull));
+  /* 最長的獨立色彩清單含 255 筆，重疊區應保留最後一筆的顏色。 */
+  uint8_t colored[6 + 255 * 6] = {26, 0, 0, 0, 0, 255};
+  for (unsigned i = 0; i < 255; ++i) {
+    colored[6 + i * 6] = (uint8_t)i;
+    colored[6 + i * 6 + 2] = 0x12;
+    colored[6 + i * 6 + 4] = 0xff;
+  }
+  cursor = colored;
+  left = sizeof colored;
+  pulls = 0;
+  assert(rfb_rectangle(5, frame, 16, 16, pull) && !left);
+  assert(pulls <= 4 && frame[255] == 0x1200fe && frame[254] == 0);
+  cursor = colored;
+  left = sizeof colored - 1;
+  assert(!rfb_rectangle(5, frame, 16, 16, pull));
+  colored[sizeof colored - 1] = 1;
+  cursor = colored;
+  left = sizeof colored;
+  assert(!rfb_rectangle(5, frame, 16, 16, pull));
+  /* 同色橫列必須在背景改色、子矩形、列尾及最右側的不完整格正確收束。 */
+  const uint8_t solids[] = {2, 1, 0, 0, 0, 0, 0, 2, 2, 0, 0, 0,
+                            0, 0, 14, 1, 0, 0, 0, 3, 0, 0, 0, 1, 0, 0, 0};
+  uint32_t bands[17 * 49];
+  cursor = solids;
+  left = sizeof solids;
+  assert(rfb_rectangle(5, bands, 49, 17, pull) && !left);
+  for (unsigned y = 0; y < 17; ++y)
+    for (unsigned x = 0; x < 49; ++x) {
+      unsigned expected = y < 16 ? (x < 48 ? 1 : 2) : (x < 32 ? 2 : x == 32 ? 3 : 1);
+      assert(bands[y * 49 + x] == expected);
+    }
   uint8_t blank[(960 / 16) * ((520 + 15) / 16) + 4] = {2};
   cursor = blank;
   left = sizeof blank;

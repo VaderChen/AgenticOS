@@ -27,7 +27,8 @@ static const struct Panel system_items[] = {{WIN_ABOUT, IC_INFO},
                                             [MENU_DESKTOP] = {WIN_NONE, IC_DISPLAY},
                                             {WIN_APPS, IC_APPS},
                                             {WIN_PLANS, IC_PLAN}, {WIN_BROWSER, IC_BROWSER},
-                                            {WIN_TERMINAL, IC_CONSOLE}, {WIN_MONITOR, IC_MONITOR}, {WIN_HARDWARE, IC_INFO}, {WIN_CONSOLE, IC_CONSOLE}, {WIN_OTA, IC_RELOAD}};
+                                            {WIN_TERMINAL, IC_CONSOLE}, {WIN_MONITOR, IC_MONITOR}, {WIN_HARDWARE, IC_INFO}, {WIN_CONSOLE, IC_CONSOLE}, {WIN_OTA, IC_RELOAD},
+                                            {WIN_POWER_ACTIONS, IC_POWER}};
 static const struct {
   unsigned title;
   struct Panel rows[4];
@@ -35,7 +36,7 @@ static const struct {
 } settings[] = {
   {T_settings_connectivity, {{WIN_WIFI, IC_WIFI}, {WIN_BLUETOOTH, IC_BLUETOOTH}, {WIN_PROVIDER, IC_CHAT}}, 3},
   {T_settings_interaction, {{WIN_LANGUAGE, IC_LANGUAGE}, {WIN_INPUT, IC_KEYBOARD}, {WIN_VOICE, IC_VOICE}}, 3},
-  {T_settings_device, {{WIN_DISPLAY, IC_DISPLAY}, {WIN_VOLUME, IC_VOLUME}, {WIN_POWER, IC_BATTERY}}, 3},
+  {T_settings_device, {{WIN_DISPLAY, IC_DISPLAY}, {WIN_VOLUME, IC_VOLUME}, {WIN_POWER, IC_BATTERY}, {WIN_POWER_ACTIONS, IC_POWER}}, 4},
   {T_settings_system, {{WIN_ACCOUNT, IC_ACCOUNT}, {WIN_USAGE, IC_USAGE}, {WIN_TIME, IC_TIME}, {WIN_DEVELOPMENT, IC_CONSOLE}}, 4}
 };
 #define LENGTH(list) ((int)(sizeof(list) / sizeof((list)[0])))
@@ -61,9 +62,7 @@ static void toggle_menu(void) {
   desktop_invalidate();
 }
 void shell_draw_bar(int w, const char *clock, bool wireless, int network, int charge, int volume) {
-  for (int y = 0; y < LINUX_STATUS_HEIGHT; ++y)
-    for (int x = 0; x < w; ++x)
-      linux_blend(x, y, 0x17202b, 168);
+  linux_status_background(0x17202b, 168);
   if (menu_open)
     rounded(6, 2, 36, LINUX_STATUS_HEIGHT - 4, 8, 0x586571);
   linux_icon(IC_MARK, 13, 2, 24, PAPER, 0);

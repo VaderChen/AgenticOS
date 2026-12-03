@@ -1,4 +1,8 @@
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
+#include "../password-hash.h"
+#include <pwd.h>
+#include <grp.h>
+#include <stdlib.h>
 #include "view.h"
 #include "../controls.h"
 #include "../surface.h"
@@ -11,7 +15,74 @@
 #define STATE "/run/agenticos-installer/"
 static char status[32], edition[80], location[256], disks[24][120];
 static int count, chosen, page;
-static bool confirm, disk_page, tools;
+static bool confirm, tools;
+static enum { ACCOUNT, TOOLS, DISK } step;
+static enum { NO_FIELD, LOGIN, PASSWORD, REPEAT } field;
+static char login[33], password[128], repeat[128];
+static unsigned account_error;
+static const unsigned titles[]={0,T_monitor_user,T_password,T_setup_repeat};
+bool install_view_editing(void) { return step==ACCOUNT && field!=NO_FIELD; }
+const char *install_view_caption(void) { return tr(titles[field]); }
+void install_view_character(char c) {
+  if (!install_view_editing()) return;
+  char *value=field==LOGIN ? login : field==PASSWORD ? password : repeat;
+  size_t cap=field==LOGIN ? sizeof login : sizeof password, n=strlen(value);
+  if (c=='\b' && n) value[n-1]=0;
+  else if (c>=32 && c<127 && n+1<cap) { value[n]=c; value[n+1]=0; }
+  account_error=0; desktop_invalidate();
+}
+void install_view_accept(void) {
+  if (field==NO_FIELD || field==REPEAT) field=NO_FIELD;
+  else field++;
+  desktop_invalidate();
+}
+static bool save_account(void) {
+  if (login[0]<'a' || login[0]>'z' || login[strspn(login,"abcdefghijklmnopqrstuvwxyz0123456789_-")] ||
+      !strcmp(login,"agenticos") || !strncmp(login,"agenticos-",10) || !strcmp(login,"sshd") ||
+      getpwnam(login) || getgrnam(login)) {
+    account_error=T_setup_name_invalid; field=LOGIN; return false;
+  }
+  if (!*password || strcmp(password,repeat)) {
+    account_error=T_setup_pass_invalid; field=*password ? REPEAT : PASSWORD; return false;
+  }
+  account_error=T_setup_account_error;
+  const char *hash=password_hash(password);
+  if (!hash) return false;
+  char path[]=STATE ".account.XXXXXX";
+  int fd=mkstemp(path);
+  if (fd<0) return false;
+  bool ok=dprintf(fd,"%s\n%s\n",login,hash)>0 && fsync(fd)==0;
+  if (close(fd)!=0) ok=false;
+  if (ok) ok=rename(path,STATE "account")==0;
+  if (!ok) { unlink(path); return false; }
+  explicit_bzero(password,sizeof password);
+  explicit_bzero(repeat,sizeof repeat);
+  account_error=0; field=NO_FIELD; return true;
+}
+static void advance_from_account(void) {
+  if (!save_account()) return;
+  step=TOOLS;
+  linux_open_panel(WIN_PROVIDER);
+}
+static bool show_provider_action(void) {
+  return step!=ACCOUNT && strcmp(status,"working") && strcmp(status,"running") && strcmp(status,"done");
+}
+static void account_draw(int w,int h) {
+  control_card(8,106,w-16,220);
+  label(24,118,tr(T_setup_local_admin),INK,1,w-24);
+  label(24,144,tr(T_setup_local_hint),DIM,1,w-24);
+  for (int i=LOGIN;i<=REPEAT;++i) {
+    int y=169+(i-LOGIN)*42;
+    row_label(24,y,144,36,tr(titles[i]),INK,1,false);
+    control_field(170,y,w-200,36,(int)field==i);
+    char mask[sizeof password];
+    size_t n=strlen(i==PASSWORD ? password : repeat);
+    memset(mask,'*',n); mask[n]=0;
+    row_label(181,y,w-223,36,i==LOGIN ? login : mask,INK,1,false);
+  }
+  if (account_error) wrap(24,302,w-22,tr(account_error),200,h-58,INK);
+  control_action(w-206,h-54,192,IC_OPEN,tr(T_next_step),true);
+}
 enum { PER_PAGE=4, TOP=154, ROW=40 };
 bool install_view_active(void) { return !access(STATE "edition", R_OK); }
 static void read_line(const char *path, char *out, size_t cap) {
@@ -51,7 +122,7 @@ static void command(const char *action,const char *disk) {
 }
 static void action(void) {
   if (!strcmp(status,"done")) { command("restart",""); return; }
-  if (!disk_page) { disk_page=true; return; }
+  if (step==TOOLS) { step=DISK; return; }
   if (strcmp(status,"ready") || !count) return;
   if (confirm) { command("install",disks[chosen]); confirm=false; }
   else confirm=true;
@@ -59,7 +130,7 @@ static void action(void) {
 void install_view_draw(int w,int h) {
   control_card(8,8,w-16,88);
   label(22,21,edition,INK,1,w-168);
-  if(strcmp(status,"running") && strcmp(status,"done"))control_action(w-304,18,146,IC_CHAT,tr(T_provider_title),false);
+  if (show_provider_action()) control_action(w-304,18,146,IC_CHAT,tr(T_provider_title),false);
   label(22,54,tr(T_setup_source),DIM,1,160);
   label(155,54,!strcmp(status,"source")?tr(T_setup_source_wait):location,INK,1,w-16);
   control_action(w-148,18,126,IC_LANGUAGE,desktop_locale()==1?"English":"繁體中文",false);
@@ -68,7 +139,8 @@ void install_view_draw(int w,int h) {
     label(53,124,tr(T_setup_busy),INK,1,w-20);
     return;
   }
-  if (!disk_page && strcmp(status,"done") && strcmp(status,"failed")) {
+  if (step==ACCOUNT && strcmp(status,"done") && strcmp(status,"failed")) { account_draw(w,h); return; }
+  if (step==TOOLS && strcmp(status,"done") && strcmp(status,"failed")) {
     control_card(8,106,w-16,158);
     label(24,121,tr(T_dev_choice),INK,1,w-24);
     control_row(20,154,w-40,42,tools);
@@ -76,6 +148,7 @@ void install_view_draw(int w,int h) {
     if (tools) linux_icon(IC_CHECK,31,166,18,ACCENT,0);
     row_label(60,154,w-86,42,tr(T_dev_compilers),INK,1,false);
     wrap(24,207,w-24,tr(T_dev_later),200,259,DIM);
+    control_action(12,h-54,136,IC_BACK,tr(T_back),false);
     control_action(w-206,h-54,192,IC_OPEN,tr(T_next_step),true);
     return;
   }
@@ -104,16 +177,23 @@ void install_view_draw(int w,int h) {
     control_action(w-206,h-54,192,IC_CHECK,tr(!strcmp(status,"done")?T_setup_restart:confirm?T_setup_write:T_install),true);
 }
 void install_view_tap(int x,int y,int w,int h) {
-  if (x>=w-304 && x<w-158 && y>=18 && y<54 && strcmp(status,"running") && strcmp(status,"done")) {linux_open_panel(WIN_PROVIDER);return;}
+  if (x>=w-304 && x<w-158 && y>=18 && y<54 && show_provider_action()) {linux_open_panel(WIN_PROVIDER);return;}
   if (x>=w-148 && y>=18 && y<54) { desktop_set_language(desktop_locale()==1?0:1); return; }
   if (!strcmp(status,"running") || !strcmp(status,"working")) return;
-  if (!disk_page && strcmp(status,"done") && strcmp(status,"failed")) {
+  if (step==ACCOUNT && strcmp(status,"done") && strcmp(status,"failed")) {
+    field=NO_FIELD;
+    if (x>=170 && x<w-30 && y>=169 && y<169+3*42 && (y-169)%42<36) field=LOGIN+(y-169)/42;
+    if (x>=w-206 && x<w-14 && y>=h-54 && y<h-18) advance_from_account();
+    desktop_invalidate(); return;
+  }
+  if (step==TOOLS && strcmp(status,"done") && strcmp(status,"failed")) {
+    if (x>=12 && x<148 && y>=h-54 && y<h-18) step=ACCOUNT;
     if (x>=20 && x<w-20 && y>=154 && y<196) tools=!tools;
-    if (x>=w-206 && x<w-14 && y>=h-54 && y<h-18) disk_page=true;
+    if (x>=w-206 && x<w-14 && y>=h-54 && y<h-18) step=DISK;
     desktop_invalidate(); return;
   }
   if (!confirm && strcmp(status,"done") && x>=12 && x<192 && y>=h-100 && y<h-64) {
-    disk_page=false; desktop_invalidate(); return;
+    step=TOOLS; desktop_invalidate(); return;
   }
   if (y>=h-54 && y<h-18) {
     if (x>=w-206 && x<w-14) action();
@@ -128,14 +208,29 @@ void install_view_tap(int x,int y,int w,int h) {
   desktop_invalidate();
 }
 bool install_view_key(unsigned key,bool down) {
-  if (!down) return true;
   if (!strcmp(status,"running") || !strcmp(status,"working")) return true;
-  if (!disk_page && strcmp(status,"done") && strcmp(status,"failed")) {
+  if (step==ACCOUNT && strcmp(status,"done") && strcmp(status,"failed")) {
+    if (key==KEY_TAB || key==KEY_ENTER || key==KEY_KP_ENTER || key==KEY_ESCAPE) {
+      if (down) {
+        if (key==KEY_ESCAPE) field=NO_FIELD;
+        else if (key==KEY_TAB) field=field==REPEAT ? LOGIN : field+1;
+        else if (field==LOGIN || field==PASSWORD) install_view_accept();
+        else advance_from_account();
+        desktop_invalidate();
+      }
+      return true;
+    }
+    if (down && field==NO_FIELD) field=LOGIN;
+    return false;
+  }
+  if (!down) return true;
+  if (step==TOOLS && strcmp(status,"done") && strcmp(status,"failed")) {
+    if (key==KEY_ESCAPE) step=ACCOUNT;
     if (key==KEY_SPACE) tools=!tools;
-    if (key==KEY_ENTER || key==KEY_KP_ENTER) disk_page=true;
+    if (key==KEY_ENTER || key==KEY_KP_ENTER) step=DISK;
     desktop_invalidate(); return true;
   }
-  if (key==KEY_ESCAPE) { if(confirm) confirm=false; else if(strcmp(status,"done"))disk_page=false; }
+  if (key==KEY_ESCAPE) { if(confirm) confirm=false; else if(strcmp(status,"done"))step=TOOLS; }
   if (key==KEY_F5) command("refresh","");
   if (key==KEY_DOWN && chosen+1<count) { ++chosen; confirm=false; }
   if (key==KEY_UP && chosen>0) { --chosen; confirm=false; }

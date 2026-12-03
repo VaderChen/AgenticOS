@@ -106,7 +106,7 @@ shift	Shift	換檔	シフト	시프트
 software_renderer	Software rendering	軟體繪圖	ソフトウェア描画	소프트웨어 렌더링
 graphics_unavailable	Graphics service unavailable	圖形服務無法使用	描画サービスを利用できません	그래픽 서비스를 사용할 수 없습니다
 web_loading	Opening web content…	正在開啟網頁內容…	Web コンテンツを開いています…	웹 콘텐츠를 여는 중…
-web_unavailable	WebView unavailable	無法啟動 WebView	WebView を起動できません	WebView를 시작할 수 없습니다
+web_unavailable	WebView is unavailable. Reopen the app.	WebView 無法使用，請重新開啟應用程式。	WebView を利用できません。アプリを開き直してください。	WebView를 사용할 수 없습니다. 앱을 다시 여세요.
 plans	Plans	計畫	計画	계획
 terminal	Terminal	終端機	ターミナル	터미널
 browser	Google Chrome	Google Chrome	Google Chrome	Google Chrome
@@ -369,3 +369,18 @@ not_supported_yet	Not yet supported	尚未支援	未対応	아직 지원되지 �
 provider_online	Online	線上	オンライン	온라인
 provider_local	Local	本地	ローカル	로컬
 provider_local_llm	Local LLM	本地大型語言模型（LLM）	ローカル大規模言語モデル（LLM）	로컬 대규모 언어 모델(LLM)
+power_actions	Power	電源	電源	전원
+power_shutdown	Shut down now	立即關機	今すぐシステム終了	지금 종료
+power_restart	Restart	重新啟動	再起動	다시 시작
+power_lock	Lock screen	鎖定螢幕	画面をロック	화면 잠금
+power_failed	Couldn’t complete the action.	無法完成此操作。	操作できませんでした。	작업을 완료하지 못했습니다.
+lock_retry	Incorrect password. Try again shortly.	密碼錯誤，請稍後再試。	パスワードが違います。少し待って再試行してください。	비밀번호가 틀렸습니다. 잠시 후 다시 시도하세요.
+setup_local_admin	Local administrator	本機管理員	ローカル管理者	로컬 관리자
+setup_local_hint	Choose a login for this device and SSH.	請為這台裝置與 SSH 設定登入帳號。	端末と SSH のログインを設定します。	기기 및 SSH 로그인 계정을 설정하세요.
+setup_repeat	Confirm password	確認密碼	パスワードの確認	비밀번호 확인
+setup_name_invalid	Choose an unused name (1–32 lowercase letters, digits, - or _), starting with a letter.	請輸入未使用的帳號，以小寫英文字母開頭，可含數字、減號與底線，最長 32 字元。	未使用の英小文字で始まる名前を入力してください（最大32文字、数字と - _ 可）。	영문 소문자로 시작하는 미사용 이름을 입력하세요 (최대 32자, 숫자와 - _ 허용).
+setup_pass_invalid	Enter a password and repeat it exactly.	請輸入密碼，並再次輸入相同的密碼。	同じパスワードを2回入力してください。	동일한 비밀번호를 두 번 입력하세요.
+setup_account_error	Could not save the account. Try again.	無法儲存帳號，請重試。	アカウントを保存できませんでした。	계정을 저장할 수 없습니다. 다시 시도하세요.
+unlock_password	Unlock with your account password	使用帳號密碼解鎖	アカウントのパスワードでロック解除	계정 비밀번호로 잠금 해제
+unlock	Unlock	解鎖	ロック解除	잠금 해제
+lock_need_account	Configure a local login account first.	請先設定可登入的本機帳號。	先にローカルアカウントを設定してください。	먼저 로컬 계정을 설정하세요.

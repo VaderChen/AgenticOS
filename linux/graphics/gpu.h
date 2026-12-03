@@ -14,4 +14,5 @@ bool gpu_orb_raster(struct Gpu *, const struct FrameSpec *, uint32_t *out);
 bool gpu_scene(struct Gpu *, uint32_t w, uint32_t h, const struct Vertex *,
                unsigned count, uint32_t *out);
 void gpu_close(struct Gpu *);
-void gpu_idle(struct Gpu *);
+/* 回傳 true 時，背景編譯仍在進行，稍後再次回收。 */
+bool gpu_idle(struct Gpu *);

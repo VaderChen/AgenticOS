@@ -1,0 +1,21 @@
+#!/bin/sh
+# 只接受安裝精靈的本機帳號名稱與加鹽 SHA-512 密碼雜湊。
+set -eu
+export PATH=/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
+mode=$1
+IFS= read -r user && IFS= read -r hash || exit 2
+case "$user" in ''|[!a-z]*|*[!a-z0-9_-]*|agenticos|agenticos-*|root|sshd|nobody) exit 2;; esac
+[ "${#user}" -le 32 ]
+printf '%s\n' "$hash" | grep -Eq '^\$6\$rounds=50000\$[./a-zA-Z0-9]{16}\$[./a-zA-Z0-9]{86}$'
+if id "$user" >/dev/null 2>&1 || grep -q "^$user:" /etc/group; then echo '帳號或群組名稱已使用。' >&2; exit 2; fi
+case "$mode" in
+    check) exit 0;;
+    create)
+        [ "$(id -u)" = 0 ]
+        adduser -D -s /bin/sh "$user"
+        printf '%s:%s\n' "$user" "$hash" | chpasswd -e
+        agenticos-admin grant "$user"
+        rc-update add sshd default
+        agenticos-admin owner "$user";;
+    *) exit 2;;
+esac

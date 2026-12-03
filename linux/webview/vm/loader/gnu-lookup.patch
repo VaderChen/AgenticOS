@@ -1,0 +1,80 @@
+--- a/elf/dl-lookup.c
++++ b/elf/dl-lookup.c
+@@ -393,15 +393,6 @@
+       if (map->l_nbuckets == 0)
+ 	continue;
+ 
+-      Elf_Symndx symidx;
+-      int num_versions = 0;
+-      const ElfW(Sym) *versioned_sym = NULL;
+-
+-      /* The tables for this map.  */
+-      const ElfW(Sym) *symtab = (const void *) D_PTR (map, l_info[DT_SYMTAB]);
+-      const char *strtab = (const void *) D_PTR (map, l_info[DT_STRTAB]);
+-
+-      const ElfW(Sym) *sym;
+       const ElfW(Addr) *bitmask = map->l_gnu_bitmask;
+       if (__glibc_likely (bitmask != NULL))
+ 	{
+@@ -413,28 +404,40 @@
+ 	  unsigned int hashbit2 = ((new_hash >> map->l_gnu_shift)
+ 				   & (__ELF_NATIVE_CLASS - 1));
+ 
+-	  if (__glibc_unlikely ((bitmask_word >> hashbit1)
+-				& (bitmask_word >> hashbit2) & 1))
+-	    {
+-	      Elf32_Word bucket = map->l_gnu_buckets[new_hash
+-						     % map->l_nbuckets];
+-	      if (bucket != 0)
+-		{
+-		  const Elf32_Word *hasharr = &map->l_gnu_chain_zero[bucket];
++	  if (__glibc_likely (!((bitmask_word >> hashbit1)
++			       & (bitmask_word >> hashbit2) & 1)))
++	    continue;
++	}
+ 
+-		  do
+-		    if (((*hasharr ^ new_hash) >> 1) == 0)
+-		      {
+-			symidx = ELF_MACHINE_HASH_SYMIDX (map, hasharr);
+-			sym = check_match (undef_name, ref, version, flags,
+-					   type_class, &symtab[symidx], symidx,
+-					   strtab, map, &versioned_sym,
+-					   &num_versions);
+-			if (sym != NULL)
+-			  goto found_it;
+-		      }
+-		  while ((*hasharr++ & 1u) == 0);
+-		}
++      Elf_Symndx symidx;
++      int num_versions = 0;
++      const ElfW(Sym) *versioned_sym = NULL;
++
++      /* The tables for this map.  */
++      const ElfW(Sym) *symtab = (const void *) D_PTR (map, l_info[DT_SYMTAB]);
++      const char *strtab = (const void *) D_PTR (map, l_info[DT_STRTAB]);
++
++      const ElfW(Sym) *sym;
++      if (__glibc_likely (bitmask != NULL))
++	{
++	  Elf32_Word bucket = map->l_gnu_buckets[new_hash
++						 % map->l_nbuckets];
++	  if (bucket != 0)
++	    {
++	      const Elf32_Word *hasharr = &map->l_gnu_chain_zero[bucket];
++
++	      do
++		if (((*hasharr ^ new_hash) >> 1) == 0)
++		  {
++		    symidx = ELF_MACHINE_HASH_SYMIDX (map, hasharr);
++		    sym = check_match (undef_name, ref, version, flags,
++				       type_class, &symtab[symidx], symidx,
++				       strtab, map, &versioned_sym,
++				       &num_versions);
++		    if (sym != NULL)
++		      goto found_it;
++		  }
++	      while ((*hasharr++ & 1u) == 0);
+ 	    }
+ 	  /* No symbol found.  */
+ 	  symidx = SHN_UNDEF;

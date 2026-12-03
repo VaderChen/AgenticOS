@@ -23,6 +23,12 @@ hash() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a
 awk '$2=="./kernel" || $2=="./initramfs" || $2=="./web.ext4" {print; count++}
      END {if(count!=3) exit 1}' "$base/SHA256SUMS" > "$publish/BASE_SHA256SUMS"
 (cd "$base" && hash -c "$publish/BASE_SHA256SUMS")
+awk '$2 ~ /^\.\/p10-tcg\//' "$base/SHA256SUMS" | LC_ALL=C sort > "$work/expected-tcg"
+if [ -s "$work/expected-tcg" ] || [ -d "$base/p10-tcg" ]; then
+    (cd "$base" && hash ./p10-tcg/*) > "$work/unsorted"
+    LC_ALL=C sort "$work/unsorted" > "$work/current-tcg"
+    cmp "$work/expected-tcg" "$work/current-tcg"
+fi
 cc -std=c11 -O2 -Wall -Wextra -Werror "$root/tests/webview_smoke.c" -o "$work/smoke"
 cc -std=c11 -O2 -Wall -Wextra -Werror "$vm/cache/check.c" -o "$work/check"
 cp "$engine" "$work/early/payload/engine"
@@ -41,6 +47,8 @@ make_initrd() {
         inserted=1
      }
      /^exec .*switch_root/ && mode=="train" {
+        # 從已帶著色器快取的完整基底訓練時，讓 Mesa 將整套新快取寫入暫存區。
+        print "unset AGENTICOS_WEB_CPU MESA_DISK_CACHE_READ_ONLY_FOZ_DBS"
         print "$bb chroot /newroot /bin/sh -c \"/bin/sh /mnt/collector </dev/null >/dev/null 2>&1 &\""
      }
      {print} END {if(!inserted) exit 1}' "$vm/init" > "$work/early/init"
@@ -50,15 +58,25 @@ make_initrd() {
 }
 cp "$vm/cache/export" "$work/early/collector"
 make_initrd train "$work/trainer"
-"$work/smoke" --train-cache "$work/seed" "$vm/cache/launch" "$arch" "$cpu" "$base" "$work/trainer" train
+WEBVIEW_CACHE_CHECK="$work/check" sh "$vm/cache/run" "$work/smoke" "$arch" "$cpu" "$base" "$work/trainer" "$work/seed"
 "$work/check" "$work/seed/stock.foz" "$work/seed/stock_idx.foz"
+if [ "$arch" = aarch64 ]; then "$work/check" "$work/seed/nopt.foz" "$work/seed/nopt_idx.foz"; fi
 rm "$work/early/collector"
 cp "$work/seed/"*.foz "$work/early/payload/"
+if [ "$arch" = aarch64 ]; then cp "$work/seed/nopt-tile-size" "$work/early/payload/"; fi
 make_initrd run "$publish/initramfs"
 cp "$vm/start" "$publish/start"
-"$work/smoke" "$vm/cache/launch" "$arch" "$cpu" "$base" "$publish/initramfs" verify
+sh "$vm/cache/run" "$work/smoke" "$arch" "$cpu" "$base" "$publish/initramfs"
 (cd "$publish" && {
-    awk '$2!="./initramfs" && $2!="./start" {print}' "$base/SHA256SUMS"
+    awk '$2!="./initramfs" && $2!="./start" && $2!="./BASE_SHA256SUMS" {print}' "$base/SHA256SUMS"
     hash ./initramfs ./start ./BASE_SHA256SUMS
-} | LC_ALL=C sort > SHA256SUMS)
+} > "$work/unsorted")
+LC_ALL=C sort "$work/unsorted" > "$publish/SHA256SUMS"
+if [ -s "$work/expected-tcg" ]; then
+    # 安裝器沿用主機與系統碟；板型專用的核心及開機環境須隨增量包一起提供。
+    sh "$root/scripts/package-p10-webview-update.sh" "$base" "$publish" "$base/p10-tcg" "$work/p10.tar.gz"
+    mkdir "$work/combined"
+    tar -xzf "$work/p10.tar.gz" -C "$work/combined"
+    publish=$work/combined
+fi
 mv "$publish" "$dest"

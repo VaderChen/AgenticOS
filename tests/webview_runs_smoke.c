@@ -1,0 +1,67 @@
+#include "../linux/webview/protocol.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+static uint32_t run_color(uint32_t index) {
+  return index % 2 ? 0xff123456 : 0x007a29ed;
+}
+
+static void check_runs(const uint32_t *lengths, uint32_t runs) {
+  uint32_t count = 0;
+  for (uint32_t i = 0; i < runs; i++)
+    count += lengths[i];
+  size_t bytes = (size_t)count * sizeof(uint32_t);
+  for (size_t offset = 0; offset < sizeof(uint32_t); offset++) {
+    // 像素剛好結束在配置邊界，讓 sanitizer 能發現分組比較讀過尾端。
+    uint8_t *allocation = malloc(offset + bytes);
+    uint32_t *encoded = malloc((count / 2 + 1) * sizeof *encoded);
+    uint32_t *decoded = malloc(bytes);
+    assert(allocation && encoded && decoded);
+    uint8_t *pixels = allocation + offset;
+    uint32_t pos = 0;
+    for (uint32_t i = 0; i < runs; i++) {
+      uint32_t color = run_color(i);
+      for (uint32_t j = 0; j < lengths[i]; j++, pos++)
+        memcpy(pixels + (size_t)pos * sizeof color, &color, sizeof color);
+    }
+    encoded[count / 2] = 0xabcddcba;
+    uint32_t words = web_pack_runs(encoded, pixels, count);
+    assert(encoded[count / 2] == 0xabcddcba);
+    assert(words == (runs * 4 <= count ? runs * 2 : 0));
+    struct WebPacket packet = {WEB_FRAME, count, 1, (uint32_t)bytes};
+    if (words) {
+      packet.type |= WEB_RLE_FLAG;
+      packet.bytes = words * sizeof *encoded;
+      for (uint32_t i = 0; i < runs; i++) {
+        assert(encoded[2 * i] == lengths[i]);
+        assert(encoded[2 * i + 1] == run_color(i));
+      }
+      assert(web_unpack_runs(decoded, count, encoded, words));
+      assert(memcmp(decoded, pixels, bytes) == 0);
+    }
+    assert(web_valid_frame(&packet));
+    free(decoded);
+    free(encoded);
+    free(allocation);
+  }
+}
+
+int main(void) {
+  assert(web_pack_runs(NULL, NULL, 0) == 0);
+  for (uint32_t n = 1; n <= 34; n++) {
+    check_runs(&n, 1);
+    // 讓每一組八像素的中間或尾端都有機會遇到下一個顏色。
+    const uint32_t mixed[] = {n, 1, 2, 7, 8, 9, 16, 17, n};
+    check_runs(mixed, sizeof mixed / sizeof *mixed);
+  }
+  // 兩段打包成四個字。原始七像素應回退，八像素剛好減半，九像素可壓縮。
+  for (uint32_t n = 4; n <= 6; n++) {
+    const uint32_t boundary[] = {3, n};
+    check_runs(boundary, 2);
+  }
+  const uint32_t noisy[] = {1, 2, 1, 1, 2, 1, 1, 2};
+  check_runs(noisy, sizeof noisy / sizeof *noisy);
+  puts("WebView 色段、封包邊界與未對齊像素驗證通過");
+  return 0;
+}

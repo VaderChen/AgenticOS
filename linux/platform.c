@@ -12,6 +12,7 @@
 #include "graphics/damage.h"
 #include "graphics/orb-raster.h"
 #include "surface.h"
+#include "power.h"
 #include "webview/client.h"
 #include "terminal.h"
 #include <errno.h>
@@ -25,6 +26,7 @@
 #undef on_key
 #include <poll.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -44,6 +46,9 @@ static struct fb_var_screeninfo var, splash_mode;
 static struct fb_fix_screeninfo fix;
 static uint8_t *panel;
 static Display screen;
+static struct DamageHistory previous;
+static struct DamageRegions pending_edges;
+
 static int fb, angle, volume;
 static unsigned panel_w, panel_h, *map_x, *map_y;
 struct DesktopInput {
@@ -69,6 +74,16 @@ static BlockDevice disk;
 static bool profile_frames;
 static unsigned splash_frames;
 static atomic_bool preparing;
+const uint32_t *linux_surface_edge_baseline(void) {
+  unsigned w=angle%180?var.yres:var.xres, h=angle%180?var.xres:var.yres;
+  if (force_present || !previous.screen || previous.width!=screen.width ||
+      previous.height!=screen.height || !screen.width || !screen.height || !w || !h ||
+      w%(2*screen.width) || h%(2*screen.height)) return NULL;
+  return previous.screen;
+}
+void linux_surface_edge_damage(const struct DamageRegions *logical) {
+  for (unsigned i=0;i<logical->count;i++) graphics_add_region(&pending_edges,logical->areas[i]);
+}
 static void die(const char *msg) {
   perror(msg);
   exit(1);
@@ -146,6 +161,7 @@ static void idle(void) {
   for (unsigned i = 0; i < input_count; i++)
     waiters[i + 5] = (struct pollfd){inputs[i].fd, POLLIN, 0};
   uint64_t current=now();
+  graphics_idle(current);
   /* 熄屏時只等會被處理的事件，保留輸入裝置重新偵測與臨時對話到期的時限。 */
   unsigned wait_ms = screen_awake ? 80 : 30000;
   if (input_watch < 0 && retry_inputs <= current + wait_ms)
@@ -219,7 +235,8 @@ static void poll_inputs(void) {
           }
         }
         if(!screen_awake){
-          if(!has_power_key && e.type==EV_KEY && e.value==1)linux_set_screen(true);
+          /* 實體鍵盤也可能宣告 KEY_POWER。一般按鍵與滑鼠按下仍可喚醒桌面。 */
+          if(e.type==EV_KEY && e.value==1)linux_set_screen(true);
           continue;
         }
         if (e.type == EV_ABS) {
@@ -244,7 +261,7 @@ static void poll_inputs(void) {
             inputs[i].updated = true;
           } else if (e.code < 128) {
             inputs[i].keys[e.code] = e.value != 0;
-            on_key(e.code, e.value != 0);
+            if (e.value != 2 || !screen_guard_active()) on_key(e.code, e.value != 0);
           }
         } else if (e.type == EV_REL) {
           if (e.code == REL_X)
@@ -452,31 +469,78 @@ const char *linux_system_value(const char *cmd, char *out) {
 static unsigned channel(unsigned value, struct fb_bitfield c) {
   return c.length && c.length <= 8 ? (value >> (8 - c.length)) << c.offset : 0;
 }
-/* 將向量輪廓的子畫素覆蓋率對到高密度面板，沿用合成器的裁切與旋轉。 */
-static void present_edges(const struct FrameSpec *f) {
+/* 面板的列起點可能未對齊。固定長度的複製可直接產生儲存指令。 */
+static inline void write_panel_pixel(uint8_t *dest, uint32_t value, unsigned bytes) {
+  switch (bytes) {
+    case 4: __builtin_memcpy(dest, &value, 4); break;
+    case 3: __builtin_memcpy(dest, &value, 3); break;
+    case 2: __builtin_memcpy(dest, &value, 2); break;
+    case 1: __builtin_memcpy(dest, &value, 1); break;
+  }
+}
+static void present_edge(const struct FrameSpec *f, const struct EdgePixel *e,
+                         unsigned sx, unsigned sy, unsigned bytes) {
+  /* 面板的左上、右上、左下、右下分別取自哪個邏輯象限。 */
+  static const uint8_t order[4][4] = {{0, 1, 2, 3}, {2, 0, 3, 1}, {3, 2, 1, 0}, {1, 3, 0, 2}};
+  unsigned u = e->x * sx, v = e->y * sy;
+  unsigned left = u, top = v, w = sx, h = sy;
+  if (angle == 90 || angle == 270) {
+    left = angle == 90 ? f->dw - v - sy : v;
+    top = angle == 90 ? u : f->dh - u - sx;
+    w = sy;
+    h = sx;
+  } else if (angle == 180) {
+    left = f->dw - u - sx;
+    top = f->dh - v - sy;
+  }
+  unsigned right = f->x + f->w, bottom = f->y + f->h;
+  if (left >= right || top >= bottom || left + w <= f->x || top + h <= f->y) return;
+  uint32_t rgb[4], value[4], alpha = channel(255, var.transp);
+  linux_edge_colors(e, rgb);
+  const uint8_t *quadrants = order[angle / 90];
+  for (unsigned i = 0; i < 4; i++) {
+    uint32_t c = rgb[quadrants[i]];
+    value[i] = channel(c >> 16, var.red) | channel((c >> 8) & 255, var.green) |
+               channel(c & 255, var.blue) | alpha;
+  }
+  uint8_t *first = panel + (size_t)(var.yoffset + top) * fix.line_length + (var.xoffset + left) * bytes;
+  if (bytes == 4 && w == 2 && h == 2 && left >= f->x && top >= f->y && left + 2 <= right && top + 2 <= bottom) {
+    __builtin_memcpy(first, value, 2 * sizeof *value);
+    __builtin_memcpy(first + fix.line_length, value + 2, 2 * sizeof *value);
+    return;
+  }
+  for (unsigned y = top < f->y ? f->y : top; y < top + h && y < bottom; ++y) {
+    uint8_t *row = first + (size_t)(y - top) * fix.line_length;
+    unsigned quadrant = y - top >= h / 2 ? 2 : 0;
+    for (unsigned x = left < f->x ? f->x : left; x < left + w && x < right; ++x) {
+      write_panel_pixel(row + (x - left) * bytes, value[quadrant + (x - left >= w / 2)], bytes);
+    }
+  }
+}
+/* 將向量輪廓的四象限取樣對到面板，沿用合成器的裁切與旋轉。 */
+static void present_edges(const struct FrameSpec *f, unsigned bytes) {
   unsigned w=angle%180?f->dh:f->dw,h=angle%180?f->dw:f->dh;
   if(w%f->sw || h%f->sh)return;
   unsigned sx=w/f->sw,sy=h/f->sh;
   if(!sx || !sy || (sx&1) || (sy&1))return;
   unsigned count;
   const struct EdgePixel *edges=linux_edges(&count);
-  for(unsigned i=0;i<count;i++){
-    if(!linux_edge_visible(i))continue;
-    const struct EdgePixel *e=&edges[i];
-    for(unsigned q=0;q<4;q++){
-      uint32_t rgb=linux_resolve_pixel(e->x,e->y,e->quad[q]);
-      uint32_t value=channel(rgb>>16,var.red)|channel((rgb>>8)&255,var.green)|
-                     channel(rgb&255,var.blue)|channel(255,var.transp);
-      for(unsigned j=0;j<sy/2;j++)for(unsigned k=0;k<sx/2;k++){
-        unsigned u=sx*e->x+(q&1)*sx/2+k,v=sy*e->y+(q>>1)*sy/2+j;
-        unsigned x=u,y=v;
-        if(angle==90){x=f->dw-1-v;y=u;}
-        else if(angle==180){x=f->dw-1-u;y=f->dh-1-v;}
-        else if(angle==270){x=v;y=f->dh-1-u;}
-        if(x<f->x||x>=f->x+f->w||y<f->y||y>=f->y+f->h)continue;
-        uint8_t *dest=panel+(size_t)(var.yoffset+y)*fix.line_length+(var.xoffset+x)*4;
-        memcpy(dest,&value,sizeof value);
+  if(!count)return;
+  bool partial=f->w<f->dw || f->h<f->dh;
+  struct Region tile = partial ? graphics_source_bounds(f) : (struct Region){0, 0, f->sw, f->sh};
+  /* 小區域直接查桌面的輪廓索引。整頁或輪廓稀疏時，走現有清單。 */
+  if (partial && (size_t)tile.w * tile.h < count) {
+    for (unsigned y = tile.y; y < tile.y + tile.h; ++y) {
+      for (unsigned x = tile.x; x < tile.x + tile.w; ++x) {
+        const struct EdgePixel *edge = linux_edge_at(x, y);
+        if (edge) present_edge(f, edge, sx, sy, bytes);
       }
+    }
+  } else {
+    for (unsigned i = 0; i < count; ++i) {
+      const struct EdgePixel *edge = &edges[i];
+      if (partial && ((unsigned)edge->x-tile.x >= tile.w || (unsigned)edge->y-tile.y >= tile.h)) continue;
+      if (linux_edge_visible(i)) present_edge(f, edge, sx, sy, bytes);
     }
   }
 }
@@ -609,15 +673,29 @@ static int pan_panel(struct fb_var_screeninfo *mode) {
 static pthread_mutex_t present_lock=PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t present_signal=PTHREAD_COND_INITIALIZER;
 static bool present_worker, present_pending;
+struct PanelRows {
+  uint8_t *dest;
+  const uint32_t *source;
+  unsigned width, height;
+};
+static struct PanelRows pending_rows;
+static void copy_panel_rows(struct PanelRows rows) {
+  for (unsigned y = 0; y < rows.height; y++)
+    memcpy(rows.dest + (size_t)y * fix.line_length,
+           rows.source + (size_t)y * rows.width, rows.width * sizeof *rows.source);
+}
 static void *commit_frames(void *unused) {
   (void)unused;
   struct fb_var_screeninfo mode=var;
   pthread_mutex_lock(&present_lock);
   for(;;){
     while(!present_pending)pthread_cond_wait(&present_signal,&present_lock);
+    struct PanelRows rows = pending_rows;
     pthread_mutex_unlock(&present_lock);
-    if(pan_panel(&mode)<0 && errno!=ENOTTY && errno!=EINVAL)die("FBIOPAN_DISPLAY");
+    if (rows.source) copy_panel_rows(rows);
+    else if(pan_panel(&mode)<0 && errno!=ENOTTY && errno!=EINVAL)die("FBIOPAN_DISPLAY");
     pthread_mutex_lock(&present_lock);
+    pending_rows = (struct PanelRows){0};
     present_pending=false;
     pthread_cond_broadcast(&present_signal);
   }
@@ -630,10 +708,19 @@ static void wait_for_panel(void) {
   pthread_mutex_unlock(&present_lock);
 }
 bool linux_set_screen(bool awake) {
+  static bool hardware_blanked;
   if(awake==screen_awake)return true;
   wait_for_panel();
   int mode=awake?FB_BLANK_UNBLANK:FB_BLANK_POWERDOWN;
-  if (!awake) desktop_release_pointer();
+  if (!awake) {
+    desktop_release_pointer();
+    /* 有些 EFI 或虛擬顯示器接受 blank 卻持續掃描最後一幀。先清除可見範圍。 */
+    size_t bytes = var.bits_per_pixel / 8;
+    uint8_t *row = panel + (size_t)var.yoffset * fix.line_length + var.xoffset * bytes;
+    for (unsigned y = 0; y < var.yres; ++y)
+      memset(row + (size_t)y * fix.line_length, 0, var.xres * bytes);
+    pan_panel(&var);
+  }
   if (!awake && max_brightness) {
     wait_for_backlight();
     int prior = read_number(backlight);
@@ -642,8 +729,17 @@ bool linux_set_screen(bool awake) {
   bool blanked=ioctl(fb,FBIOBLANK,mode)==0;
   if(awake || !blanked)blanked=write_number("/sys/class/graphics/fb0/blank",mode)||blanked;
   bool lit=*backlight && write_number(backlight,awake?saved_brightness:0);
-  if(!blanked && !lit)return false;
+  if (!awake) hardware_blanked = blanked || lit;
+  if (awake && hardware_blanked && !blanked && !lit) return false;
   screen_awake=awake;
+  if (!awake) {
+    linux_font_release_bitmaps();
+    graphics_release_transfer();
+    free(previous.screen);
+    free(previous.layer);
+    previous = (struct DamageHistory){0};
+    pending_edges.count = 0;
+  }
   if(awake){force_present=true;desktop_release_pointer();desktop_invalidate();}
   for(unsigned i=0;i<input_count;i++){
     inputs[i].down=inputs[i].updated=inputs[i].valid_x=inputs[i].valid_y=false;
@@ -660,7 +756,7 @@ bool linux_set_screen(bool awake) {
   }
   return true;
 }
-static void commit_panel(bool overlap) {
+static bool commit_panel(bool overlap) {
   static bool attempted;
   if(overlap && !attempted){
     pthread_t worker;
@@ -673,7 +769,10 @@ static void commit_panel(bool overlap) {
     present_pending=true;
     pthread_cond_signal(&present_signal);
     pthread_mutex_unlock(&present_lock);
-  }else if(pan_panel(&var)<0 && errno!=ENOTTY && errno!=EINVAL)die("FBIOPAN_DISPLAY");
+    return true;
+  }
+  if(pan_panel(&var)<0 && errno!=ENOTTY && errno!=EINVAL)die("FBIOPAN_DISPLAY");
+  return false;
 }
 static void present_splash(void) {
   /* 有些線性 framebuffer 在寫入後立即顯示，沒有平移 ioctl。 */
@@ -689,7 +788,6 @@ static void *animate_during_setup(void *unused) {
     poll(NULL, 0, (int)boot_splash_wait(now(), 50));
   return NULL;
 }
-static struct DamageHistory previous;
 struct ActivityScale { unsigned x, y, bytes; };
 static void present_activity_pixel(unsigned x, unsigned y, void *data) {
   const struct ActivityScale *scale = data;
@@ -705,10 +803,17 @@ static void present_activity_pixel(unsigned x, unsigned y, void *data) {
     else if (angle == 180) { px=var.xres-1-u; py=var.yres-1-v; }
     else if (angle == 270) { px=v; py=var.yres-1-u; }
     uint8_t *dest = panel + (size_t)(var.yoffset+py)*fix.line_length + (var.xoffset+px)*scale->bytes;
-    memcpy(dest, &native, scale->bytes);
+    write_panel_pixel(dest, native, scale->bytes);
   }
 }
 bool linux_surface_activity_frame(void) {
+  if (graphics_device()) {
+    struct DamageRegions source = activity_regions();
+    if (!source.count) return false;
+    for (unsigned i = 0; i < source.count; i++) source.areas[i].y += LINUX_STATUS_HEIGHT;
+    linux_surface_changed(&source);
+    return true;
+  }
   unsigned bytes = var.bits_per_pixel / 8;
   if (force_present || !previous.screen || previous.width != screen.width ||
       previous.height != screen.height || panel_w % screen.width || panel_h % screen.height ||
@@ -719,11 +824,61 @@ bool linux_surface_activity_frame(void) {
   commit_panel(true);
   return true;
 }
-void linux_surface_frame(bool animation_only) {
-  static bool first = true;
+
+static void blit_region(const struct FrameSpec *frame, const uint32_t *pixels, unsigned size) {
+  if (pixels && size == 4) {
+    uint8_t *dest = panel + (size_t)(var.yoffset + frame->y) * fix.line_length +
+                    (size_t)(var.xoffset + frame->x) * size;
+    struct PanelRows rows = {dest, pixels, frame->w, frame->h};
+    cpu_set_t allowed;
+    if (present_worker && rows.height >= 2 && (size_t)rows.width * rows.height >= 1024 * 1024 &&
+        sched_getaffinity(0, sizeof allowed, &allowed) == 0 && CPU_COUNT(&allowed) > 1) {
+      /* 前次 pan 已結束。背景複製下半部，兩段完成後才能覆畫輪廓及使用下一份共享畫格。 */
+      unsigned top = rows.height / 2;
+      pthread_mutex_lock(&present_lock);
+      pending_rows = (struct PanelRows){dest + (size_t)top * fix.line_length,
+                                        pixels + (size_t)top * rows.width, rows.width, rows.height - top};
+      present_pending = true;
+      pthread_cond_signal(&present_signal);
+      pthread_mutex_unlock(&present_lock);
+      rows.height = top;
+      copy_panel_rows(rows);
+      wait_for_panel();
+    } else {
+      copy_panel_rows(rows);
+    }
+    present_edges(frame, size);
+    return;
+  }
+  for (unsigned y = frame->y; y < frame->y + frame->h; y++) {
+    uint8_t *dest = panel + (size_t)(var.yoffset + y) * fix.line_length +
+                    (var.xoffset + frame->x) * size;
+    if (pixels) {
+      const uint32_t *row = pixels + (size_t)(y - frame->y) * frame->w;
+      if (size == 2) {
+        for (unsigned x = 0; x < frame->w; x++) write_panel_pixel(dest + x * 2, row[x], 2);
+      } else {
+        for (unsigned x = 0; x < frame->w; x++) write_panel_pixel(dest + x * 3, row[x], 3);
+      }
+      continue;
+    }
+    for (unsigned x = frame->x; x < frame->x + frame->w; x++) {
+      unsigned sx = angle % 180 ? map_y[y] : map_x[x];
+      unsigned sy = angle % 180 ? map_x[x] : map_y[y];
+      uint32_t c = linux_display_pixel(sx, sy);
+      uint32_t v = channel(c >> 16, var.red) | channel((c >> 8) & 255, var.green) |
+                   channel(c & 255, var.blue) | channel(255, var.transp);
+      write_panel_pixel(dest + (x - frame->x) * size, v, size);
+    }
+  }
+  present_edges(frame, size);
+}
+
+static void surface_frame(bool animation_only, const struct DamageRegions *source) {
+  static bool first = true, restore_gpu_frame;
   static struct OrbMask mask;
   static bool mask_ready;
-  uint64_t started = now();
+  uint64_t started = profile_frames ? now() : 0;
   const unsigned size = var.bits_per_pixel / 8;
   struct FrameSpec frame = {screen.width,
                             screen.height,
@@ -740,51 +895,86 @@ void linux_surface_frame(bool animation_only) {
   linux_orb_frame(&frame.orb);
   const uint32_t *layer =
       linux_layer_info(&frame.layer_pixels, &frame.layer_rgba);
-  bool waking=force_present;
-  if(force_present)animation_only=false;
-  struct Region area=animation_only ? graphics_orb_damage(&previous,&frame)
-                                    : graphics_damage(&previous,&frame,screen.pixels,layer);
-  if(force_present){area=(struct Region){0,0,frame.dw,frame.dh};force_present=false;}
-  if (!animation_only) mask_ready=false;
-  if (!area.w || !area.h) return;
-  frame.x=area.x; frame.y=area.y; frame.w=area.w; frame.h=area.h;
-  struct OrbRaster raster;
-  bool compact=animation_only && size==4 && graphics_orb_layout(&frame,&raster);
-  if(compact && !mask_ready)mask_ready=graphics_orb_mask(&mask,&frame,screen.pixels,map_x,map_y);
-  compact=compact && mask_ready;
-  uint64_t submit_ms = profile_frames ? now() : 0;
-  const uint32_t *pixels = graphics_device()
-      ? graphics_frame(&frame, screen.pixels, layer, compact) : NULL;
-  uint64_t blit_ms = profile_frames ? now() : 0;
-  if(!pixels && frame.orb.span)desktop_invalidate();
-  wait_for_panel();
-  if(compact && pixels) {
-    graphics_orb_blit(&mask,&frame,&raster,pixels,
-                      panel+(size_t)var.yoffset*fix.line_length+var.xoffset*size,fix.line_length);
-  } else for (unsigned y = area.y; y < area.y+area.h; y++) {
-    uint8_t *line = panel + (size_t)(var.yoffset + y) * fix.line_length +
-                    var.xoffset * size;
-    if (pixels) {
-      uint8_t *dest = line + area.x*size;
-      const uint32_t *row = pixels + (size_t)(y-area.y)*area.w;
-      if (size == 4) memcpy(dest, row, area.w * sizeof *row);
-      else for (unsigned x = 0; x < area.w; x++)
-        memcpy(dest + x*size, row+x, size);
-      continue;
+  bool waking = force_present;
+  bool gpu = graphics_device() != NULL;
+  bool refresh = waking || (gpu && restore_gpu_frame);
+  if (refresh || pending_edges.count) animation_only = false;
+  struct DamageRegions updates = {0};
+  if (animation_only) {
+    updates.areas[0] = graphics_orb_damage(&previous, &frame);
+    updates.count = 1;
+  } else if (refresh || (gpu && !graphics_supports_tiles())) {
+    /* 喚醒或恢復硬體合成時重畫面板。舊服務每次接收整張來源畫面，只提交一次。 */
+    updates.areas[0] = graphics_damage_from(&previous, &frame, screen.pixels, layer,
+                                            NULL, refresh ? NULL : source);
+    updates.count = 1;
+    if (refresh) {
+      updates.areas[0] = (struct Region){0, 0, frame.dw, frame.dh};
+      force_present = false;
     }
-    for (unsigned x = area.x; x < area.x+area.w; x++) {
-      unsigned sx = angle % 180 ? map_y[y] : map_x[x],
-               sy = angle % 180 ? map_x[x] : map_y[y];
-      uint32_t c = linux_display_pixel(sx, sy);
-      uint32_t v = channel(c >> 16, var.red) |
-                   channel((c >> 8) & 255, var.green) |
-                   channel(c & 255, var.blue) | channel(255, var.transp);
-      memcpy(line + x * size, &v, size);
+  } else {
+    graphics_damage_from(&previous, &frame, screen.pixels, layer, &updates, source);
+  }
+  if (pending_edges.count) {
+    if (updates.count && !updates.areas[0].w) updates.count=0;
+    for (unsigned i=0;i<pending_edges.count;i++) {
+      struct Region p=pending_edges.areas[i];
+      graphics_add_region(&updates,graphics_project(&frame,p.x,p.y,p.x+p.w,p.y+p.h));
+    }
+    pending_edges.count=0;
+    if (gpu && !graphics_supports_tiles() && updates.count>1) {
+      for (unsigned i=1;i<updates.count;i++)
+        updates.areas[0]=graphics_bounds(updates.areas[0],updates.areas[i]);
+      updates.count=1;
     }
   }
-  if(!compact && size==4)present_edges(&frame);
+  if (!animation_only) mask_ready=false;
+  if (!updates.count || !updates.areas[0].w || !updates.areas[0].h) return;
+  uint64_t submit_ms = profile_frames ? now() : 0, gpu_ms = 0;
+  uint64_t panel_wait_ms = 0, blit_work_ms = 0;
+  const char *renderer = gpu ? "vulkan" : "software";
+  for (unsigned i = 0; i < updates.count; i++) {
+    struct Region area = updates.areas[i];
+    frame.x=area.x; frame.y=area.y; frame.w=area.w; frame.h=area.h;
+    struct OrbRaster raster;
+    bool compact = animation_only && gpu && size == 4 && graphics_orb_layout(&frame, &raster);
+    if (compact && !mask_ready)
+      mask_ready = graphics_orb_mask(&mask, &frame, screen.pixels, map_x, map_y);
+    compact = compact && mask_ready;
+    const uint32_t *pixels = NULL;
+    if (gpu) {
+      /* gpu_ms 是工作程序往返時間，包含畫素複製、IPC 與 Vulkan 完成等待。 */
+      uint64_t before_gpu = profile_frames ? now() : 0;
+      pixels = graphics_frame(&frame, screen.pixels, layer, compact);
+      if (profile_frames) gpu_ms += now() - before_gpu;
+    }
+    if (i == 0) {
+      uint64_t before_wait = profile_frames ? now() : 0;
+      wait_for_panel();
+      if (profile_frames) panel_wait_ms = now() - before_wait;
+    }
+    if (gpu && !pixels) {
+      /* 即使先前的區域已成功，也用同一個軟體取樣方式補畫整張畫面。 */
+      gpu = false;
+      renderer = i ? "vulkan_then_software" : "software_after_vulkan_error";
+      restore_gpu_frame = true;
+      updates.count = i + 1;
+      frame.x=0; frame.y=0; frame.w=frame.dw; frame.h=frame.dh;
+    }
+    if (!pixels && frame.orb.span) desktop_invalidate();
+    uint64_t before_blit = profile_frames ? now() : 0;
+    if (compact && pixels) {
+      graphics_orb_blit(&mask, &frame, &raster, pixels,
+                        panel+(size_t)var.yoffset*fix.line_length+var.xoffset*size,fix.line_length);
+    } else {
+      blit_region(&frame, pixels, size);
+    }
+    if (profile_frames) blit_work_ms += now() - before_blit;
+  }
+  if (gpu) restore_gpu_frame = false;
   uint64_t pan_ms = profile_frames ? now() : 0;
-  commit_panel(pixels && !first && !waking);
+  bool async_pan = commit_panel(gpu && !first && !waking);
+  uint64_t pan_submit_ms = profile_frames ? now() - pan_ms : 0;
   if(first || waking)light_panel();
   if (first) {
     fprintf(stderr, "boot_splash_frames=%u\n", splash_frames);
@@ -794,12 +984,19 @@ void linux_surface_frame(bool animation_only) {
   }
   if (profile_frames) {
     uint64_t presented = now();
-    fprintf(stderr, "present_ms=%llu at_ms=%llu damage_ms=%u gpu_ms=%u blit_ms=%u pan_ms=%u\n",
+    /* 保留舊欄位的區間。blit_ms 包含準備與面板等待，pan_ms 包含喚醒工作。
+       非同步的 pan_submit_ms 計到排入佇列，同步時則計入面板 ioctl 的耗時。 */
+    fprintf(stderr, "present_ms=%llu at_ms=%llu damage_ms=%u gpu_ms=%u blit_ms=%u pan_ms=%u"
+            " renderer=%s panel_wait_ms=%u blit_work_ms=%u pan_submit_ms=%u async_pan=%u\n",
             (unsigned long long)(presented-started), (unsigned long long)presented,
-            (unsigned)(submit_ms-started), (unsigned)(blit_ms-submit_ms),
-            (unsigned)(pan_ms-blit_ms), (unsigned)(presented-pan_ms));
+            (unsigned)(submit_ms-started), (unsigned)gpu_ms,
+            (unsigned)(pan_ms-submit_ms-gpu_ms), (unsigned)(presented-pan_ms), renderer,
+            (unsigned)panel_wait_ms, (unsigned)blit_work_ms, (unsigned)pan_submit_ms, (unsigned)async_pan);
   }
 }
+void linux_surface_frame(bool animation_only) { surface_frame(animation_only, NULL); }
+void linux_surface_changed(const struct DamageRegions *source) { surface_frame(false, source); }
+
 int main(int argc, char **argv) {
   if (argc != 2)
     return 2;
@@ -880,5 +1077,6 @@ int main(int argc, char **argv) {
   atomic_store(&preparing, false);
   if (started_player)
     pthread_join(player, NULL);
+  screen_guard_restore();
   desktop(&screen);
 }

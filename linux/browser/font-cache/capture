@@ -1,0 +1,35 @@
+#!/bin/sh
+set -eu
+arch=$1
+payload=$2
+recipes=$3
+work=$4
+case "$arch" in
+    aarch64) machine=virt; bus=device; cpu=cortex-a55; console=ttyAMA0;;
+    x86_64) machine=q35; bus=pci; cpu=max; console=ttyS0;;
+    *) exit 2;;
+esac
+mkdir -p "$work/early" "$work/seed"
+cp "$recipes/collect" "$work/early/font-cache-collect"
+awk '
+    /^for fs in / {attached++; print "$bb mount -t tmpfs tmpfs /newroot/mnt"; print "$bb cp /font-cache-collect /newroot/mnt/collect"}
+    /^exec .*switch_root/ {print "exec $bb switch_root /newroot /mnt/collect"; done=1; next}
+    {print} END{if(attached!=1 || !done)exit 1}' "$recipes/init" > "$work/early/init"
+chmod 755 "$work/early/init" "$work/early/font-cache-collect"
+(cd "$work/early" && find . | cpio -o -H newc > "$work/extra.cpio")
+gzip -1nc "$work/extra.cpio" > "$work/extra.gz"
+cat "$payload/initramfs" "$work/extra.gz" > "$work/initramfs"
+if command -v timeout >/dev/null; then set -- timeout 240
+elif command -v gtimeout >/dev/null; then set -- gtimeout 240
+else set -- perl -e 'alarm 240; exec @ARGV or die $!'; fi
+"$@" "qemu-system-$arch" -nodefaults -no-user-config -machine "$machine" -accel tcg -cpu "$cpu" \
+    -smp 2 -m 1024 -display none -monitor none -serial "file:$work/serial" -nic none -no-reboot \
+    -kernel "$payload/kernel" -initrd "$work/initramfs" -append "panic=1 console=$console" \
+    -drive "if=none,id=root,format=raw,readonly=on,file=$payload/chrome.ext4" -device "virtio-blk-$bus,drive=root" \
+    -device "virtio-serial-$bus" -chardev "file,id=fonts,path=$work/cache.tar" -device virtserialport,chardev=fonts,name=agenticos.font-cache \
+    -object rng-random,filename=/dev/urandom,id=rng -device "virtio-rng-$bus,rng=rng"
+tar -tf "$work/cache.tar" > "$work/files"
+grep -qx complete "$work/files"
+if grep -Ev '^(complete|[0-9a-f]{32}-le64\.cache-[0-9]+)$' "$work/files"; then exit 1; fi
+tar -tvf "$work/cache.tar" | awk 'substr($0,1,1)!="-" {bad=1} END{exit bad?1:0}'
+tar -xf "$work/cache.tar" -C "$work/seed"

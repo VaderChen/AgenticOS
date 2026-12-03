@@ -1,0 +1,104 @@
+/* 連同 edge_damage_scene.c 建置。檢查實際提交與 framebuffer，包括軟體回退。 */
+#undef NDEBUG
+#include <assert.h>
+#include <stdarg.h>
+#include <sys/ioctl.h>
+static int test_ioctl(int fd,unsigned long request,...);
+#define ioctl test_ioctl
+#define main qa_platform_main
+#include "../linux/platform.c"
+#undef main
+#undef ioctl
+enum { W=44,H=50 };
+void edge_scene_init(Display *);
+void edge_scene_frame(int,bool,bool,int,bool);
+
+static bool gpu=true, fail_gpu, tiles=true;
+static unsigned calls, last_area;
+static atomic_uint pans;
+static uint32_t output[4*W*H];
+static int test_ioctl(int fd,unsigned long request,...) {
+    (void)fd;
+    if(request==FBIOPAN_DISPLAY)atomic_fetch_add(&pans,1);
+    return 0;
+}
+void webview_desktop_ready(void){}
+void linux_font_release_bitmaps(void){}
+bool linux_window_motion(int x,int y,bool down,int w,int h){
+    (void)x;(void)y;(void)down;(void)w;(void)h;return false;
+}
+void graphics_release_transfer(void){}
+const char *graphics_device(void){return gpu?"test":NULL;}
+bool graphics_supports_tiles(void){return tiles;}
+const uint32_t *graphics_frame(const struct FrameSpec *f,const uint32_t *src,const uint32_t *layer,bool compact) {
+    (void)src;(void)layer;assert(!compact);
+    calls++;last_area=f->w*f->h;
+    if(fail_gpu){fail_gpu=false;gpu=false;return NULL;}
+    for(unsigned y=0;y<f->h;y++)for(unsigned x=0;x<f->w;x++)
+        output[y*f->w+x]=0xff000000u|linux_display_pixel((x+f->x)/(f->dw/W),(y+f->y)/(f->dh/H));
+    return output;
+}
+static unsigned scale;
+static bool reverse_edges;
+static void frame(int shape,bool redraw,bool cursor,int fail,unsigned expected_pans,unsigned expected_area) {
+    unsigned before=atomic_load(&pans);
+    last_area=calls=0;
+    edge_scene_frame(shape,redraw,cursor,fail,reverse_edges);
+    wait_for_panel();
+    assert(atomic_load(&pans)-before==expected_pans);
+    if(expected_area)assert(calls==1 && last_area==expected_area);
+    for (unsigned y=0;y<scale;y++) for (unsigned x=0;x<scale;x++) {
+        uint32_t rgb=INK;
+        if(scale==2 && shape && !cursor) {
+            if(shape<3)rgb+=((shape==1)==(y==0))?0x010101u:(uint32_t)-0x010101;
+            else if(shape==4+(int)(2*y+x))rgb++;
+        }
+        uint32_t actual;
+        memcpy(&actual,panel+(size_t)(scale*34+y)*fix.line_length+(scale*9+x)*4,4);
+        assert(actual==(0xff000000u|rgb));
+    }
+}
+int main(int argc,char **argv){
+    assert(argc==2);scale=(unsigned)atoi(argv[1]);assert(scale==1 || scale==2);
+    unsigned full=W*H*scale*scale;
+    var.bits_per_pixel=32;var.xres=W*scale;var.yres=H*scale;
+    var.red=(struct fb_bitfield){16,8,0};var.green=(struct fb_bitfield){8,8,0};
+    var.blue=(struct fb_bitfield){0,8,0};var.transp=(struct fb_bitfield){24,8,0};
+    fix.line_length=(var.xres+3)*4;
+    panel=calloc(var.yres,fix.line_length);
+    screen=(Display){.width=W,.stride=W,.height=H,.pixels=calloc(W*H,4)};
+    map_x=calloc(var.xres,sizeof *map_x);map_y=calloc(var.yres,sizeof *map_y);
+    for(unsigned x=0;x<var.xres;x++)map_x[x]=x/scale;
+    for(unsigned y=0;y<var.yres;y++)map_y[y]=y/scale;
+    edge_scene_init(&screen);
+    unsigned changed=scale==2;
+    frame(1,true,false,0,1,full);
+    frame(1,true,false,0,0,0);
+    frame(2,true,false,0,changed,4*changed);
+    frame(0,true,false,0,changed,4*changed);
+    tiles=false;frame(1,true,false,0,changed,4*changed);tiles=true;
+    frame(1,false,true,0,changed,4*changed);
+    frame(2,true,true,0,0,0);
+    frame(2,false,false,0,changed,4*changed);
+    frame(2,true,false,0,0,0);
+    if(changed){
+        fail_gpu=true;frame(1,true,false,0,1,4);
+        gpu=true;frame(1,true,false,0,1,full);
+        frame(1,true,false,0,0,0);
+        frame(2,true,false,1,1,full);
+        frame(1,true,false,2,1,full);
+        frame(1,true,false,0,0,0);
+        assert(linux_set_screen(false) && !linux_surface_edge_baseline() && !pending_edges.count);
+        assert(linux_set_screen(true));
+        frame(2,true,false,0,1,full);
+    }
+    frame(3,true,false,0,changed,4*changed);
+    for(int q=0;q<4;q++) {
+        frame(4+q,true,false,0,changed,4*changed);
+        reverse_edges=true;
+        frame(3,true,false,0,changed,4*changed);
+        reverse_edges=false;
+        frame(3,true,false,0,0,0);
+    }
+    printf("EDGE_DAMAGE_PASS scale=%u\n",scale);
+}

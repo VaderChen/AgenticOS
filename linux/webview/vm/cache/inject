@@ -5,8 +5,22 @@ image=$1; profile=$2; source=$3
 case "$profile" in ""|host|*[!a-zA-Z0-9_-]*) exit 2;; esac
 work=$(mktemp -d "${TMPDIR:-/tmp}/agenticos-web-inject.XXXXXX")
 trap 'rm -rf "$work"' EXIT
-cp "$source/stock.foz" "$source/stock_idx.foz" "$work/"
-webview-cache-check "$work/stock.foz" "$work/stock_idx.foz"
+databases=stock
+if [ -e "$source/nopt.foz" ] || [ -e "$source/nopt_idx.foz" ]; then databases="$databases nopt"; fi
+files=''
+cache_bytes=0
+for db in $databases; do
+    cp "$source/$db.foz" "$source/${db}_idx.foz" "$work/"
+    webview-cache-check "$work/$db.foz" "$work/${db}_idx.foz"
+    files="$files $db.foz ${db}_idx.foz"
+    cache_bytes=$((cache_bytes + $(wc -c < "$work/$db.foz") + $(wc -c < "$work/${db}_idx.foz")))
+done
+if [ -f "$source/nopt-tile-size" ]; then
+    [ -f "$work/nopt.foz" ]
+    [ "$(cat "$source/nopt-tile-size")" = 320x96 ]
+    cp "$source/nopt-tile-size" "$work/"
+    files="$files nopt-tile-size"
+fi
 target=/usr/share/agenticos/webview-shaders/$profile
 check_for_resize() {
     status=0
@@ -17,7 +31,6 @@ check_for_resize
 info=$(LC_ALL=C tune2fs -l "$image")
 free_blocks=$(printf '%s\n' "$info" | awk '/^Free blocks:/ { print $3 }')
 block_size=$(printf '%s\n' "$info" | awk '/^Block size:/ { print $3 }')
-cache_bytes=$(( $(wc -c < "$work/stock.foz") + $(wc -c < "$work/stock_idx.foz") ))
 required=$((cache_bytes + 16 * block_size))
 if [ "$((free_blocks * block_size))" -lt "$required" ]; then
     bytes=$(stat -c %s "$image")
@@ -29,14 +42,18 @@ exists() { debugfs -R "stat $1" "$image" 2>/dev/null | grep -q '^Inode:'; }
     for directory in /usr/share/agenticos/webview-shaders "$target"; do
         if ! exists "$directory"; then echo "mkdir $directory"; fi
     done
-    for name in stock.foz stock_idx.foz; do
+    # 若重新注入只有資料檔的舊版 nopt，清掉上一版的繪圖區塊設定。
+    if [ -f "$work/nopt.foz" ] && [ ! -f "$work/nopt-tile-size" ] && exists "$target/nopt-tile-size"; then
+        echo "rm $target/nopt-tile-size"
+    fi
+    for name in $files; do
         if exists "$target/$name"; then echo "rm $target/$name"; fi
         echo "write $work/$name $target/$name"
         echo "dump $target/$name $work/check-$name"
     done
 } > "$work/debugfs-cmd"
 debugfs -w -f "$work/debugfs-cmd" "$image"
-for name in stock.foz stock_idx.foz; do cmp "$work/$name" "$work/check-$name"; done
+for name in $files; do cmp "$work/$name" "$work/check-$name"; done
 check_for_resize
 resize2fs -M "$image"
 e2fsck -fn "$image"

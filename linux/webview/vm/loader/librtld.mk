@@ -1,0 +1,17 @@
+rtld-csu = check_fds.os errno.os
+rtld-dirent = closedir.os fdopendir.os readdir64.os rewinddir.os getdents64.os
+rtld-elf = dl-addr-obj.os
+rtld-gmon = prof-freq.os profil.os
+rtld-io = access.os fstat64.os fstatat64.os lseek64.os lstat64.os openat64.os stat64.os close_nocancel.os close_nocancel_nostatus.os fcntl_nocancel.os open64_nocancel.os pread64_nocancel.os read_nocancel.os write_nocancel.os
+rtld-malloc = scratch_buffer_set_array_size.os
+rtld-misc = fd_to_filename.os mmap64.os mprotect.os munmap.os prctl.os setvmaname.os getauxval.os
+rtld-nptl = lowlevellock.os
+rtld-posix = _exit.os getpid.os uname.os environ.os
+rtld-setjmp = setjmp.os __longjmp.os
+rtld-signal = libc_sigaction.os
+rtld-stdio-common = _fitoa_word.os itoa-udigits.os errname.os
+rtld-stdlib = getenv.os
+rtld-string = memcmp.os strcpy.os strchr.os strcmp.os strspn.os strdup.os strerrorname_np.os strncmp.os strnlen.os memchr.os memcpy.os memset.os strlen.os strchrnul.os
+rtld-time = setitimer.os
+rtld-subdirs = csu dirent elf gmon io malloc misc nptl posix setjmp signal stdio-common stdlib string time
+rtld-string += memchr_generic.os memcpy_generic.os memset_generic.os strlen_generic.os stpcpy.os strcspn.os

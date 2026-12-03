@@ -1,0 +1,30 @@
+#!/bin/sh
+set -eu
+cd /opt/src
+cp -a /input/. /tmp/overlay
+o=/tmp/overlay
+install -m644 VERSION "$o/etc/agenticos/version"
+linux/installer/admin/stage "$o" dist/AgenticOS-AdminTools-X64.tar.gz
+install -m755 dist/linux-X64/agenticos-desktop "$o/opt/agenticos/agenticos-desktop"
+grep -aqF /run/agenticos-installer/account "$o/opt/agenticos/agenticos-desktop"
+for pair in rescue:rescue register-efi:register-efi ssh-setup:ssh-setup; do
+    install -Dm755 "linux/installer/usb/${pair%:*}" "$o/usr/local/sbin/agenticos-${pair#*:}"
+done
+install -Dm644 linux/installer/usb/profile "$o/etc/profile.d/agenticos-rescue.sh"
+printf 'AgenticOS USB  |  Console login: root  |  Recovery: agenticos-rescue\n' > "$o/etc/issue"
+install -m755 linux/installer/usb/start-installer "$o/usr/local/libexec/agenticos-installer"
+awk '
+    /^    selection=\$1$/ {print; print "    /usr/local/libexec/agenticos-account check < \"$state/account\""; checks++; next}
+    /^    verify_installed "\$dev"$/ {
+        print; print "    /usr/local/sbin/agenticos-rescue --installed \"$dev\""; print "    /usr/local/libexec/agenticos-admin-target first-install \"$dev\""; seen++; next;
+    }
+    /tar -czf "\$state\/target.tar.gz"/ {
+        print "    install -Dm755 /usr/local/sbin/agenticos-ssh-setup \"$root/usr/local/sbin/agenticos-ssh-setup\""
+    }
+    {print}
+    END {if (seen!=1 || checks!=1) exit 2}
+' /live/agenticos-installer > "$o/usr/local/libexec/agenticos-offline-installer"
+chmod 755 "$o/usr/local/libexec/agenticos-offline-installer"
+sh -n "$o/usr/local/libexec/agenticos-offline-installer"
+chown -Rh 0:0 "$o"
+tar -czf /output/agenticos-usb.apkovl.tar.gz -C "$o" .

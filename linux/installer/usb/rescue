@@ -1,0 +1,114 @@
+#!/bin/sh
+# 從獨立 Live 啟動，只挑選有 AgenticOS 身分與相符 fstab 的系統磁碟。
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+fail() { echo "$*" >&2; exit 1; }
+[ "$(id -u)" = 0 ] && [ -d /sys/firmware/efi ] || fail 'UEFI Live and local root required.'
+mode=${1:-repair}
+case "$mode" in repair|reinstall|admin-tools|desktop-update|--check) [ "$#" -le 2 ];; --installed) [ "$#" = 2 ];; *) exit 2;; esac
+target=${2:-}
+if [ -n "$target" ]; then [ -b "$target" ] && [ -d "/sys/block/${target##*/}" ] || fail 'Select a whole disk.'; fi
+/usr/local/sbin/agenticos-source || fail 'Cannot find USB packages.'
+repo=/media/agenticos-packages/alpine/main
+apk --no-network --repository "$repo" add util-linux efibootmgr >/dev/null || fail 'USB tools unavailable.'
+temp=$(mktemp -d); root=$temp/root; efi=$temp/efi
+mkdir "$root" "$efi"
+cleanup() {
+    for d in "$root/proc" "$root/dev" "$efi" "$root"; do
+        mountpoint -q "$d" && umount "$d" || :
+    done
+    rmdir "$root" "$efi" "$temp" 2>/dev/null || :
+}
+trap cleanup EXIT
+count=0
+for node in /sys/block/*; do
+    [ -z "$target" ] || [ "/dev/${node##*/}" = "$target" ] || continue
+    case "$(readlink -f "$node")" in /sys/devices/virtual/*) continue;; esac
+    disk=/dev/${node##*/}
+    for p in "$node"/*/partition; do
+        [ -f "$p" ] || continue
+        part=${p%/partition}; dev=/dev/${part##*/}
+        [ "$(blkid -s TYPE -o value "$dev" || :)" = ext4 ] || continue
+        mount -t ext4 -o ro,noload,nosuid,nodev,noexec "$dev" "$root" || continue
+        if [ -x "$root/opt/agenticos/agenticos" ] && [ -s "$root/etc/agenticos/version" ] &&
+            [ -f "$root/etc/fstab" ]; then
+            uuid=$(blkid -s UUID -o value "$dev")
+            esp_id=$(awk -v root="UUID=$uuid" '
+                $1==root && $2=="/" && $3=="ext4" {r++}
+                $1~/^UUID=/ && ($2=="/boot/efi" || $2=="/boot") && $3=="vfat" {id=substr($1,6); e++}
+                END {if (r==1 && e==1) print id}' "$root/etc/fstab")
+            for s in "$node"/*/partition; do
+                e=${s%/partition}; esp=/dev/${e##*/}
+                [ -n "$esp_id" ] && [ "$(blkid -s UUID -o value "$esp" || :)" = "$esp_id" ] || continue
+                count=$((count+1)); chosen=$disk; sysdev=$dev; bootdev=$esp
+                echo "AgenticOS $(cat "$root/etc/agenticos/version")  $disk  $dev  $esp"
+                lsblk -dn -o MODEL,SERIAL,SIZE "$disk"
+            done
+        fi
+        umount "$root"
+    done
+done
+[ "$count" = 1 ] || fail 'Expected one matching system. For multiple systems: agenticos-rescue repair /dev/DISK'
+if [ "$mode" = admin-tools ]; then
+    printf 'Install administration tools on %s (%s)? [y/N] ' "$chosen" "$sysdev"
+    IFS= read -r yes
+    case "$yes" in y|Y) /usr/local/libexec/agenticos-admin-target tools "$sysdev";; esac
+    exit 0
+fi
+if [ "$mode" = desktop-update ]; then
+    printf 'Update the installed desktop on %s (%s)? [y/N] ' "$chosen" "$sysdev"
+    IFS= read -r yes
+    case "$yes" in y|Y) /usr/local/libexec/agenticos-admin-target desktop "$sysdev";; esac
+    exit 0
+fi
+mount -t vfat -o ro,nosuid,nodev,noexec "$bootdev" "$efi"
+case "$(uname -m)" in x86_64) arch=X64;; aarch64) arch=AA64;; *) exit 2;; esac
+[ "$(head -c2 "$efi/EFI/BOOT/BOOT$arch.EFI")" = MZ ] || fail 'EFI boot file missing or unreadable.'
+echo "EFI/BOOT/BOOT$arch.EFI OK"
+[ "$mode" != --check ] || exit 0
+if [ "$mode" = reinstall ]; then
+    installer=/usr/local/libexec/agenticos-offline-installer
+    "$installer" --preflight
+    umount "$efi"
+    identity=$(lsblk -dn -o SERIAL "$chosen" | sed 's/^ *//;s/ *$//')
+    [ -n "$identity" ] || fail 'Reinstallation requires a readable drive serial number.'
+    seq=$(cat "/sys/class/block/${chosen##*/}/diskseq")
+    echo "This erases ALL data on $chosen ($identity)."
+    printf 'To erase this drive type exactly: ERASE %s\n> ' "$identity"
+    IFS= read -r answer
+    [ "$answer" = "ERASE $identity" ] || fail 'Cancelled. Disk retained.'
+    [ "$(cat "/sys/class/block/${chosen##*/}/diskseq")" = "$seq" ] &&
+        [ "$(lsblk -dn -o SERIAL "$chosen" | sed 's/^ *//;s/ *$//')" = "$identity" ] || fail 'Drive changed.'
+    for p in "/sys/class/block/${chosen##*/}"/*/partition; do
+        part=${p%/partition}; dev=/dev/${part##*/}
+        case "$dev" in "$sysdev"|"$bootdev") ;; *) fail 'Extra partitions detected. Disk retained.';; esac
+    done
+    for dev in "$chosen" "$sysdev" "$bootdev"; do
+        id=$(cat "/sys/class/block/${dev##*/}/dev")
+        awk -v id="$id" '$3==id {used=1} END{exit used?1:0}' /proc/self/mountinfo || fail 'Drive is mounted.'
+        [ -z "$(ls -A "/sys/class/block/${dev##*/}/holders")" ] || fail 'Drive has active holders.'
+        awk -v dev="$dev" '$1==dev {used=1} END{exit used?1:0}' /proc/swaps || fail 'Drive used by swap.'
+    done
+    wipefs --all --lock=yes "$chosen"
+    blockdev --rereadpt "$chosen"
+    rc-service agenticos-installer start
+    rc-service agenticos start
+    exit 0
+fi
+if [ "$mode" = repair ]; then
+    printf 'Repair EFI boot on %s? [y/N] ' "$chosen"; read -r yes
+    case "$yes" in y|Y) ;; *) exit 0;; esac
+fi
+mount -o remount,rw "$efi"
+/usr/local/sbin/agenticos-register-efi "$chosen" "$bootdev" "$efi"
+if [ "$mode" = repair ]; then
+    printf 'Configure an SSH login account on this system? [y/N] '; read -r yes
+    case "$yes" in y|Y)
+        mount -t ext4 "$sysdev" "$root"
+        mount -o bind /dev "$root/dev"; mount -t proc proc "$root/proc"
+        install -Dm755 /usr/local/sbin/agenticos-ssh-setup "$root/usr/local/sbin/agenticos-ssh-setup"
+        chroot "$root" /usr/local/sbin/agenticos-ssh-setup
+        ;; esac
+fi
+sync
+echo 'EFI verified. Shut down with poweroff, remove the USB, then start the computer.'

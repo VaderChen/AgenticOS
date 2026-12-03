@@ -4,24 +4,69 @@
 #include "../kernel/richtext.h"
 #include <fcntl.h>
 #include <math.h>
+#include <setjmp.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+#ifndef FONT_MALLOC
+#define FONT_MALLOC malloc
+#define FONT_FREE free
+#endif
+
+/* STB 的部分點陣化步驟無法回報配置失敗。中止這個字形的繪製，
+   由呼叫端回收仍存活的暫存配置，下一次重畫可重新嘗試。 */
+typedef union FontBlock FontBlock;
+union FontBlock {
+  struct { FontBlock *prev, *next; } list;
+  max_align_t alignment;
+};
+typedef struct {
+  jmp_buf failed;
+  FontBlock *first;
+} FontScratch;
+
+static void *scratch_alloc(size_t bytes, FontScratch *s) {
+  if (!s) return FONT_MALLOC(bytes);
+  FontBlock *b = bytes <= SIZE_MAX - sizeof(*b) ? FONT_MALLOC(sizeof(*b) + bytes) : NULL;
+  if (!b) longjmp(s->failed, 1);
+  b->list.prev = NULL;
+  b->list.next = s->first;
+  if (s->first) s->first->list.prev = b;
+  s->first = b;
+  return b + 1;
+}
+static void scratch_free(void *ptr, FontScratch *s) {
+  if (!ptr) return;
+  if (!s) { FONT_FREE(ptr); return; }
+  FontBlock *b = (FontBlock *)ptr - 1;
+  if (b->list.prev) b->list.prev->list.next = b->list.next;
+  else s->first = b->list.next;
+  if (b->list.next) b->list.next->list.prev = b->list.prev;
+  FONT_FREE(b);
+}
+#define STBTT_malloc(n,u) scratch_alloc((n),(u))
+#define STBTT_free(p,u) scratch_free((p),(u))
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "third_party/stb_truetype.h"
 
 static stbtt_fontinfo faces[4];
 static bool loaded[4];
 static unsigned nface;
+enum GlyphState { EMPTY, MEASURED, BOUNDED, RASTERIZED };
 typedef struct {
-  unsigned cp, scale, language;
-  int x, y, w, h, advance;
+  unsigned cp, scale;
+  uint8_t language, face, state;
+  int x, y, w, h, advance, index;
+  float em;
   unsigned char *alpha;
-  int ready;
 } Glyph;
-static Glyph glyphs[1024];
+enum { GLYPH_SETS = 256, GLYPH_WAYS = 4 };
+static Glyph glyphs[GLYPH_SETS][GLYPH_WAYS];
+static uint8_t next_slot[GLYPH_SETS];
 int linux_font_load(const char *dir) {
   const char *names[] = {"NotoSans-Regular.ttf", "NotoSansTC-Regular.ttf",
                          "NotoSansJP-Regular.ttf", "NotoSansKR-Regular.ttf"};
@@ -52,12 +97,17 @@ int linux_font_load(const char *dir) {
   return (int)nface;
 }
 static Glyph *lookup(unsigned cp, unsigned zoom) {
-  Glyph *g = &glyphs[((cp * 2654435761u) ^ (zoom * 127u)) % 1024];
   unsigned language = desktop_locale();
-  if (g->ready && g->cp == cp && g->scale == zoom && g->language == language)
-    return g;
-  free(g->alpha);
-  *g = (Glyph){.cp = cp, .scale = zoom, .language = language, .ready = 1};
+  unsigned set = (((cp * 2654435761u) >> 24) ^ (zoom * 127u)) % GLYPH_SETS;
+  for (unsigned i = 0; i < GLYPH_WAYS; i++) {
+    Glyph *g = &glyphs[set][i];
+    if (g->state && g->cp == cp && g->scale == zoom && g->language == language)
+      return g;
+  }
+  Glyph *g = &glyphs[set][next_slot[set]];
+  next_slot[set] = (next_slot[set] + 1u) % GLYPH_WAYS;
+  FONT_FREE(g->alpha);
+  *g = (Glyph){.cp = cp, .scale = zoom, .language = language, .state = MEASURED};
   static const unsigned order[][4] = {
       {0, 1, 2, 3}, {0, 1, 2, 3}, {0, 2, 1, 3}, {0, 3, 1, 2}};
   for (unsigned i = 0; i < 4; i++) {
@@ -70,40 +120,94 @@ static Glyph *lookup(unsigned cp, unsigned zoom) {
       continue;
     int advance, lsb;
     stbtt_GetGlyphHMetrics(face, index, &advance, &lsb);
-    float em = stbtt_ScaleForMappingEmToPixels(face, (float)zoom);
-    g->advance = (int)lroundf(advance * em);
+    g->face = face_index;
+    g->index = index;
+    g->em = stbtt_ScaleForMappingEmToPixels(face, (float)zoom);
+    g->advance = (int)lroundf(advance * g->em);
     if (g->advance < 1)
       g->advance = 1;
-    g->alpha =
-        stbtt_GetGlyphBitmap(face, em, em, index, &g->w, &g->h, &g->x, &g->y);
     break;
   }
   return g;
 }
+void linux_font_release_bitmaps(void) {
+  for (unsigned s = 0; s < GLYPH_SETS; s++) {
+    for (unsigned i = 0; i < GLYPH_WAYS; i++) {
+      Glyph *g = &glyphs[s][i];
+      if (!g->alpha) continue;
+      FONT_FREE(g->alpha);
+      g->alpha = NULL;
+      g->state = BOUNDED;
+    }
+  }
+}
 int linux_font_size(unsigned cp, int pixels) { return lookup(cp, (unsigned)pixels)->advance; }
 int linux_font_advance(unsigned cp) { return linux_font_size(cp, 15); }
+static void measure_ink(Glyph *g) {
+  if (g->state == MEASURED) {
+    int right, bottom;
+    stbtt_GetGlyphBitmapBox(&faces[g->face], g->index, g->em, g->em,
+                            &g->x, &g->y, &right, &bottom);
+    g->w = right - g->x;
+    g->h = bottom - g->y;
+    g->state = BOUNDED;
+  }
+}
 int linux_font_ink(unsigned cp, int scale, int *x, int *y, int *w, int *h) {
   Glyph *g = lookup(cp, (unsigned)(15 * scale));
   if (!g->advance) return 0;
+  measure_ink(g);
   *x = g->x; *y = 13 * scale + g->y; *w = g->w; *h = g->h;
   return 1;
 }
 int linux_font_draw(int x, int y, unsigned cp, unsigned rgb, int scale) {
   return linux_font_paint(x, y+13*scale, cp, rgb, 15*scale, 0);
 }
+
+static bool make_bitmap(Glyph *g, FontScratch *s) {
+  /* s 屬於呼叫端，在 longjmp 後仍可安全走訪配置清單。 */
+  if (setjmp(s->failed)) return false;
+  stbtt_fontinfo face = faces[g->face];
+  face.userdata = s;
+  stbtt_MakeGlyphBitmap(&face, g->alpha, g->w, g->h, g->w, g->em, g->em, g->index);
+  return true;
+}
+static bool rasterize(Glyph *g) {
+  measure_ink(g);
+  if (g->w && g->h) {
+    g->alpha = FONT_MALLOC((size_t)g->w * g->h);
+    if (!g->alpha) return false;
+    FontScratch scratch;
+    scratch.first = NULL;
+    if (!make_bitmap(g, &scratch)) {
+      while (scratch.first) scratch_free(scratch.first + 1, &scratch);
+      FONT_FREE(g->alpha);
+      g->alpha = NULL;
+      return false;
+    }
+  }
+  g->state = RASTERIZED;
+  return true;
+}
 int linux_font_paint(int x, int baseline, unsigned cp, unsigned rgb, int pixels, unsigned style) {
   Glyph *g = lookup(cp, (unsigned)pixels);
   if (!g->advance)
     return 0;
+  /* 捲動範圍外的段落只需要字寬，置中標籤也可以先量外框。 */
+  if (g->state != RASTERIZED && !rasterize(g)) return 0;
   int left = x + g->x, top = baseline + g->y;
-  for (int row = 0; row < g->h; row++)
-    for (int col = 0; col < g->w; col++) {
-      unsigned char alpha = g->alpha[row * g->w + col];
-      if (alpha) {
-        int shift = style & RT_ITALIC ? -(g->y + row)/5 : 0;
-        linux_blend(left + col + shift, top + row, rgb, alpha);
-        if (style & RT_BOLD) linux_blend(left + col + shift + 1, top + row, rgb, alpha);
-      }
+  if (!g->w) return 1;
+  for (int row = 0; row < g->h; row++) {
+    const uint8_t *alpha = g->alpha + row * g->w;
+    int start = left - (style & RT_ITALIC ? (g->y + row)/5 : 0);
+    if (!(style & RT_BOLD)) {
+      linux_blend_row(start, top + row, rgb, alpha, g->w);
+      continue;
     }
+    for (int col = 0; col < g->w; col++) if (alpha[col]) {
+      linux_blend(start + col, top + row, rgb, alpha[col]);
+      linux_blend(start + col + 1, top + row, rgb, alpha[col]);
+    }
+  }
   return 1;
 }

@@ -1,4 +1,7 @@
+#include "keyboard.h"
 #include "controls.h"
+#include "power.h"
+#include "input-text.h"
 #include "strings.h"
 #define _POSIX_C_SOURCE 200809L
 #include "app-view.h"
@@ -20,7 +23,6 @@
 #include "plan-view.h"
 #include "browser/client.h"
 #include "surface.h"
-#include "webview/client.h"
 #include "windows.h"
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -32,6 +34,7 @@
 #include <unistd.h>
 enum View { CLOSED, TYPING, WIFI };
 static enum View mode;
+static char local_admin[33];
 static char ssid[33], pass[65], notice[100];
 static bool password_field, shifted, symbols, hw_shift;
 static char wifi_state[96], battery[24], clock_value[32];
@@ -159,6 +162,7 @@ static bool config_save(void) {
   return true;
 }
 static void character(char c) {
+  if (window_focus()==WIN_INSTALL) { install_view_character(c); return; }
   if (window_focus()==WIN_PROVIDER) { provider_character(c); return; }
   if (window_focus() == WIN_BLUETOOTH) { bluetooth_character(c); return; }
   if(window_focus()==WIN_MONITOR && monitor_editing()){monitor_character(c);return;}
@@ -210,6 +214,7 @@ static void join_wifi(void) {
   done();
 }
 static void keyboard_accept(void) {
+  if (window_focus()==WIN_INSTALL) { install_view_accept(); if (!install_view_editing()) done(); return; }
   if(window_focus()==WIN_PROVIDER) { provider_end_edit(); done(); return; }
   if (mode != WIFI) {
     if (window_focus() == WIN_BLUETOOTH) {
@@ -247,10 +252,16 @@ static void status_line(char *s, size_t cap) {
 }
 void linux_open_panel(enum WinId id) {
   done();
+  if (id == WIN_ACCOUNT) {
+    local_admin[0]=0;
+    FILE *info=fopen("/etc/agenticos/local-admin","r");
+    if (info) { if (fgets(local_admin,sizeof local_admin,info)) local_admin[strcspn(local_admin,"\r\n")]=0; fclose(info); }
+  }
   if (id == WIN_WIFI) {
     linux_wifi_open();
     return;
   }
+  if (id == WIN_POWER_ACTIONS) power_panel_open();
   if (id==WIN_MONITOR) monitor_open();
   if (id == WIN_HARDWARE) hardware_open();
   if (id == WIN_PROVIDER && !window_get(id)->open) provider_open(install_view_active());
@@ -437,6 +448,7 @@ static void network_column(const struct NetLink *link, bool wireless, int x, int
   }
 }
 static void window_content(enum WinId id, int w, int h) {
+  if (id == WIN_POWER_ACTIONS) { power_panel_draw(w); return; }
   if (id == WIN_PROVIDER) { provider_draw(w,h); return; }
   if (id == WIN_DEVELOPMENT) { development_draw(w,h); return; }
   if (id == WIN_OTA) { ota_view_draw(w,h); return; }
@@ -504,8 +516,11 @@ static void window_content(enum WinId id, int w, int h) {
     option_content(id, w);
   } else if (id == WIN_ACCOUNT) {
     control_card(10,10,w-20,70);
-    linux_icon(IC_INFO,24,33,22,DIM,0);
-    row_label(56,12,w-78,66,tr(T_not_supported_yet),INK,1,false);
+    linux_icon(IC_ACCOUNT,24,33,22,DIM,0);
+    if (*local_admin) {
+      label(56,18,tr(T_setup_local_admin),DIM,1,w-18);
+      label(56,47,local_admin,INK,1,w-18);
+    } else row_label(56,12,w-78,66,tr(T_not_supported_yet),INK,1,false);
   } else if (id == WIN_USAGE) {
     if (desktop_waiting("gU")) linux_activity(w - 108, 9, ACCENT);
     const char *labels[] = {tr(T_thread_total), tr(T_agent_total),
@@ -564,10 +579,11 @@ static void window_content(enum WinId id, int w, int h) {
   }
 }
 static void window_hit(enum WinId id, int x, int y, int w, int h) {
+  if (id == WIN_POWER_ACTIONS) { power_panel_tap(x,y,w); return; }
   if (id == WIN_PROVIDER) { if(provider_tap(x,y,w,h))mode=TYPING; return; }
   if (id == WIN_DEVELOPMENT) { development_tap(x,y,w,h); return; }
   if (id == WIN_OTA) { ota_view_tap(x,y,w,h); return; }
-  if (id == WIN_INSTALL) { install_view_tap(x,y,w,h); return; }
+  if (id == WIN_INSTALL) { install_view_tap(x,y,w,h); if(install_view_editing()) mode=TYPING; return; }
   if (id == WIN_BLUETOOTH) { if (bluetooth_tap(x, y)) mode = TYPING; return; }
   if (id == WIN_HARDWARE) { hardware_tap(x, y, w, h); return; }
   if(id==WIN_MONITOR){if(monitor_tap(x,y,w,h))mode=TYPING;return;}
@@ -696,36 +712,8 @@ bool linux_window_motion(int x, int y, bool down, int w, int h) {
   return windows_move(x, y, down);
 }
 void linux_status_tap(int x, int w) { shell_bar_tap(x, w); }
-void linux_surface_draw(int w, int h) {
-  static bool first = true;
-  windows_size(w, h);
-  if (first) {
-    first = false;
-    first_wifi = access("/etc/agenticos/wifi-onboarded", F_OK) != 0 &&
-                 access("/etc/agenticos/wifi-ready", F_OK) != 0;
-    if (install_view_active()) { first_wifi=false; install_view_poll(); window_open(WIN_INSTALL); linux_open_panel(WIN_PROVIDER); }
-    else if (first_wifi) linux_wifi_open();
-  }
-  if (!desktop_simple()) shell_draw_dock(h);
-  windows_draw(window_content);
-  if (mode == CLOSED) {
-    shell_draw_menu();
-    return;
-  }
-  int top = h - 228, kw = (w - 20) / 10;
-  if (mode == TYPING) {
-    rect(0, top - 32, w, 32, PAPER);
-    enum WinId focus=window_focus();
-    if(focus==WIN_PROVIDER)label(12,top-24,provider_caption(),INK,1,w-16);
-    else if(focus==WIN_BLUETOOTH)label(12,top-24,bluetooth_caption(),INK,1,w-16);
-    else if(focus==WIN_MONITOR)label(12,top-24,monitor_caption(),INK,1,w-16);
-    else if(focus==WIN_TERMINAL || focus==WIN_BROWSER)label(12,top-24,window_title(focus),INK,1,w-16);
-    else label(12, top - 24, desktop_editor(), INK, 1, w - 16);
-  }
-  if (mode == WIFI && *notice) {
-    rect(0, top - 31, w, 31, PAPER);
-    label(16, top - 24, notice, INK, 1, w - 12);
-  }
+void keyboard_draw(int w,int h,const char *accept) {
+  int top=h-228, kw=(w-20)/10;
   rect(0, top, w, h - top, NAV);
   for (int i = 0; i < 4; i++)
     for (int j = 0; row(i)[j]; j++) {
@@ -735,22 +723,15 @@ void linux_surface_draw(int w, int h) {
       char txt[2] = {c, 0};
       boxed(10 + j * kw, top + 4 + i * 42, kw - 4, 37, txt, false);
     }
-  const char *accept = mode != WIFI     ? tr(T_done)
-                       : password_field ? tr(T_connect)
-                                        : tr(T_next_step);
   const char *keys[] = {tr(T_shift), symbols ? "ABC" : "#+=", tr(T_space),
                         tr(T_backspace), accept};
   for (int j = 0; j < 5; j++)
     boxed(10 + j * (w - 20) / 5, top + 172, (w - 20) / 5 - 4, 45, keys[j],
           j == 4);
-  shell_draw_menu();
 }
-bool linux_surface_tap(int x, int y, int w, int h) {
-  windows_size(w, h);
-  int top = h - 228, kw = (w - 20) / 10;
-  if (shell_menu_tap(x, y))
-    return true;
-  if (mode != CLOSED && y >= top) {
+bool keyboard_tap(int x,int y,int w,int h,void (*input)(char),void (*accept)(void)) {
+  int top=h-228, kw=(w-20)/10;
+  if (y >= top) {
     if (x < 10 || x >= w - 10)
       return true;
     if (y >= top + 172) {
@@ -760,11 +741,11 @@ bool linux_surface_tap(int x, int y, int w, int h) {
       else if (k == 1)
         symbols = !symbols;
       else if (k == 2)
-        character(' ');
+        input(' ');
       else if (k == 3)
-        character('\b');
+        input('\b');
       else
-        keyboard_accept();
+        accept();
       return true;
     }
     int r = (y - top - 4) / 42, col = (x - 10) / kw;
@@ -773,10 +754,53 @@ bool linux_surface_tap(int x, int y, int w, int h) {
       char c = row(r)[col];
       if (shifted && c >= 'a' && c <= 'z')
         c -= 32;
-      character(c);
+      input(c);
     }
     return true;
   }
+  return false;
+}
+void keyboard_reset(void) { done(); }
+void linux_surface_draw(int w, int h) {
+  static bool first = true;
+  windows_size(w, h);
+  if (first) {
+    first = false;
+    first_wifi = access("/etc/agenticos/wifi-onboarded", F_OK) != 0 &&
+                 access("/etc/agenticos/wifi-ready", F_OK) != 0;
+    if (ota_view_from_media()) { first_wifi=false; linux_open_panel(WIN_OTA); }
+    else if (install_view_active()) { first_wifi=false; install_view_poll(); window_open(WIN_INSTALL); }
+    else if (first_wifi) linux_wifi_open();
+  }
+  if (!desktop_simple()) shell_draw_dock(h);
+  windows_draw(window_content);
+  if (mode == CLOSED) {
+    shell_draw_menu();
+    return;
+  }
+  int top = h - 228;
+  if (mode == TYPING) {
+    rect(0, top - 32, w, 32, PAPER);
+    enum WinId focus=window_focus();
+    if(focus==WIN_INSTALL)label(12,top-24,install_view_caption(),INK,1,w-16);
+    else if(focus==WIN_PROVIDER)label(12,top-24,provider_caption(),INK,1,w-16);
+    else if(focus==WIN_BLUETOOTH)label(12,top-24,bluetooth_caption(),INK,1,w-16);
+    else if(focus==WIN_MONITOR)label(12,top-24,monitor_caption(),INK,1,w-16);
+    else if(focus==WIN_TERMINAL || focus==WIN_BROWSER)label(12,top-24,window_title(focus),INK,1,w-16);
+    else label(12, top - 24, desktop_editor(), INK, 1, w - 16);
+  }
+  if (mode == WIFI && *notice) {
+    rect(0, top - 31, w, 31, PAPER);
+    label(16, top - 24, notice, INK, 1, w - 12);
+  }
+  keyboard_draw(w,h,mode!=WIFI ? tr(T_done) : password_field ? tr(T_connect) : tr(T_next_step));
+  shell_draw_menu();
+}
+bool linux_surface_tap(int x, int y, int w, int h) {
+  windows_size(w, h);
+  if (shell_menu_tap(x, y))
+    return true;
+  if (mode!=CLOSED && keyboard_tap(x,y,w,h,character,keyboard_accept)) return true;
   if (mode != CLOSED)
     mode = CLOSED;
   bool wifi_was_open = window_get(WIN_WIFI)->open;
@@ -815,7 +839,8 @@ bool linux_surface_key(unsigned key, bool down) {
   if(provider_input && provider_key(key,down))return true;
   if (window_focus() == WIN_DEVELOPMENT) return development_key(key,down);
   if (window_focus() == WIN_OTA) return ota_view_key(key,down);
-  if (window_focus() == WIN_INSTALL) return install_view_key(key,down);
+  bool install_input=window_focus()==WIN_INSTALL;
+  if (install_input && install_view_key(key,down)) return true;
   if (window_focus() == WIN_VOICE && (key == KEY_LEFT || key == KEY_RIGHT)) {
     if (down) {
       speech_rate = bound(speech_rate + (key == KEY_RIGHT ? 5 : -5), 50, 150);
@@ -825,6 +850,7 @@ bool linux_surface_key(unsigned key, bool down) {
   }
   if (shell_menu_key(key, down))
     return true;
+  if (window_focus() == WIN_POWER_ACTIONS) { power_panel_key(key,down); return true; }
   if (key == KEY_F8 && down) {
     window_open(WIN_APPS);
     app_catalog();
@@ -865,7 +891,7 @@ bool linux_surface_key(unsigned key, bool down) {
     return true;
   bool monitor_input=window_focus()==WIN_MONITOR && monitor_editing();
   if(window_focus()==WIN_MONITOR && !monitor_input)return true;
-  if (mode != WIFI && !monitor_input && !bluetooth_input && !provider_input)
+  if (mode != WIFI && !monitor_input && !bluetooth_input && !provider_input && !install_input)
     return false;
   if (key == KEY_LEFT_SHIFT || key == KEY_RIGHT_SHIFT) {
     hw_shift = down;
@@ -886,12 +912,8 @@ bool linux_surface_key(unsigned key, bool down) {
     keyboard_accept();
     return true;
   }
-  static const char plain[] = "\0\0331234567890-=\b\tqwertyuiop[]\n\0asdfghjkl;"
-                              "'\x60\0\\zxcvbnm,./\0*\0 ";
-  static const char upper[] =
-      "\0\033!@#$%^&*()_+\b\tQWERTYUIOP{}\n\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 ";
-  if (key < sizeof plain - 1)
-    character((hw_shift ? upper : plain)[key]);
+  char c=text_key(key,hw_shift);
+  if (c) character(c);
   return true;
 }
 static bool update_text(char *dest, size_t cap, const char *value) {
@@ -922,13 +944,15 @@ void linux_draw_volume_feedback(int width) {
   label(x+150,y+12,value,0xeef5ff,1,x+200);
 }
 void linux_status_poll(void) {
+  power_poll();
   apply_pending_brightness();
   bluetooth_poll();
   provider_poll();
+  if(mode==TYPING && window_focus()==WIN_INSTALL && !install_view_editing())done();
   if(mode==TYPING && window_focus()==WIN_PROVIDER && !provider_editing())done();
   if (mode == TYPING && window_focus() == WIN_BLUETOOTH && !bluetooth_editing()) done();
   terminal_poll(); browser_poll(); monitor_poll(); hardware_poll();
-  webview_poll();
+  app_view_poll();
   static uint64_t next;
   uint64_t t = hal.millis();
   development_poll();
@@ -1053,6 +1077,7 @@ void linux_status_poll(void) {
     desktop_invalidate();
 }
 void linux_status_draw(int w) {
+  if (screen_guard_active()) { linux_status_background(NAV,255); return; }
   shell_draw_bar(w, clock_value, network.wifi.carrier,
                  network.wifi.carrier ? signal_bars : network.cable.carrier ? 1 : -1,
                  battery[0] ? atoi(battery) : -1,display_volume);

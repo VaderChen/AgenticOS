@@ -48,19 +48,47 @@ static int send_packet(int fd, unsigned type, unsigned x, unsigned y,
          (!p.bytes || transfer(fd, (void *)body, p.bytes, 1));
 }
 
-static int verify(int fd, int train, int theme) {
-  const uint64_t start = monotonic_ms();
-  uint64_t tap_at = 0;
+static int negotiate(int fd, uint64_t start) {
   struct WebPacket p;
-  int clicked = 0;
   if (!transfer(fd, &p, sizeof p, 0) || p.type != WEB_READY || p.bytes)
     return 0;
   printf("WebKit 已就緒，耗時 %llu ms\n", (unsigned long long)(monotonic_ms() - start));
   unsigned features = p.x & (WEB_RLE_SUPPORT | WEB_DIRECT_LOAD);
-  if (features && !send_packet(fd, WEB_FEATURES, features, 0, NULL))
+  return !features || send_packet(fd, WEB_FEATURES, features, 0, NULL);
+}
+
+enum Scene { SIMPLE, SYSTEM_THEME, GRAPHICS, TRAIN_CARD, TRAIN_CONTROLS, TRAIN_SURFACE, TRAIN_CHOICES };
+/* --graphics tests/webview_graphics/controls.html tests/webview_graphics/controls.js 啟動器 [參數...] */
+static char graphics_page[WEB_MAX_DOCUMENT + 1], graphics_script[WEB_MAX_DOCUMENT + 1];
+
+static int read_document(const char *path, char *document) {
+  FILE *file = fopen(path, "rb");
+  if (!file) {
+    perror(path);
     return 0;
-  const unsigned width = train ? 480 : 320, height = train ? 280 : 200;
-  const unsigned sample_x = train ? 72 : width / 2, sample_y = train ? 184 : height / 2;
+  }
+  size_t bytes = fread(document, 1, WEB_MAX_DOCUMENT, file);
+  int ok = bytes && !memchr(document, 0, bytes) && fgetc(file) == EOF && !ferror(file);
+  document[bytes] = 0;
+  fclose(file);
+  if (!ok)
+    fprintf(stderr, "無法讀取測試文件 %s，須提供 1 至 %u 位元組的文字。\n", path, (unsigned)WEB_MAX_DOCUMENT);
+  return ok;
+}
+
+static int verify(int fd, enum Scene scene, uint64_t start, int wide) {
+  struct WebPacket p;
+  uint64_t tap_at = 0;
+  int clicked = 0;
+  int train = scene == TRAIN_CARD || scene == TRAIN_CONTROLS;
+  int theme = scene == SYSTEM_THEME;
+  unsigned width = train ? 480 : 320, height = train ? 280 : 200;
+  if (wide) {
+    width = 800;
+    height = 480;
+  }
+  unsigned sample_x = train ? 72 : width / 2, sample_y = train ? 184 : height / 2;
+  unsigned tap_x = sample_x, tap_y = sample_y;
   const char *tap_script = "const b=document.querySelector('button');"
       "b.onclick=()=>{b.style.background='#174ca2'};b.style.background='#339966'";
   const char *theme_script =
@@ -80,14 +108,45 @@ static int verify(int fd, int train, int theme) {
       "</style><progress aria-label='載入中'></progress><button class=aos-primary></button>"
       "<article class=aos-card><h2>網路</h2><details><summary>詳細內容</summary>IPv6</details></article>"
       "<script src='/app.js'></script>";
+  const char *page = theme ? theme_page :
+      "<!doctype html><meta charset=utf-8><style>html,body,button{width:100%;height:"
+      "100%;padding:0;margin:0;border:0}button{background:#676767}"
+      "</style><button></button><script src='/app.js'></script>";
+  const char *script = theme ? theme_script : tap_script;
+  unsigned ready_color = 0x339966, clicked_color = 0x174ca2;
+  char training_page[sizeof shader_style + sizeof shader_controls + sizeof shader_card];
+  char training_script[sizeof shader_paint + sizeof shader_script];
+  if (scene == GRAPHICS) {
+    page = graphics_page;
+    script = graphics_script;
+    ready_color = 0xae00ff;
+  } else if (train) {
+    int controls = scene == TRAIN_CONTROLS;
+    snprintf(training_page, sizeof training_page, "%s%s%s", shader_style,
+             controls ? shader_controls : "", shader_card);
+    snprintf(training_script, sizeof training_script, "%s%s", controls ? shader_paint : "", shader_script);
+    page = training_page;
+    script = training_script;
+    ready_color = controls ? 0x657e3a : 0x21736a;
+    clicked_color = controls ? 0x895d3b : 0x6536c1;
+  } else if (scene == TRAIN_CHOICES) {
+    sample_x = 1;
+    sample_y = 1;
+    tap_x = 40;
+    tap_y = 70;
+    page = shader_choices;
+    script = shader_choices_script;
+    ready_color = 0x598462;
+    clicked_color = 0x95643e;
+  } else if (scene == TRAIN_SURFACE) {
+    page = shader_surface;
+    script = shader_surface_script;
+    ready_color = 0x339966;
+    clicked_color = 0x174ca2;
+  }
   if (!send_packet(fd, WEB_LANG, 0, 0, "zh-TW") ||
-      !send_packet(fd, WEB_SCRIPT, 0, 0,
-                   train ? shader_script : theme ? theme_script : tap_script) ||
-      !send_packet(fd, WEB_LOAD, width, height, train ? shader_scene : theme ? theme_page :
-                   "<!doctype html><meta "
-                   "charset=utf-8><style>html,body,button{width:100%;height:"
-                   "100%;padding:0;margin:0;border:0}button{background:#676767}"
-                   "</style><button></button><script src='/app.js'></script>"))
+      !send_packet(fd, WEB_SCRIPT, 0, 0, script) ||
+      !send_packet(fd, WEB_LOAD, width, height, page))
     return 0;
   while (transfer(fd, &p, sizeof p, 0)) {
     if (!web_valid_frame(&p))
@@ -103,10 +162,28 @@ static int verify(int fd, int train, int theme) {
       free(runs);
     } else
       ok = transfer(fd, pixels, p.bytes, 0);
-    unsigned color = ok && sample_x < p.x && sample_y < p.y ? pixels[sample_y * p.x + sample_x] & 0xffffff : 0;
+    int expected_size = p.x == width && p.y == height;
+    unsigned color = ok && expected_size ? pixels[sample_y * width + sample_x] & 0xffffff : 0;
+    if (scene == GRAPHICS && (color & 0xffff00) == 0xae0000) {
+      unsigned blend = pixels[4 * width + 4] & 0xffffff;
+      printf("繪圖能力=%02x CSS混色=%06x WebGL1指紋=%06x WebGL2指紋=%06x\n",
+             color & 255, blend, pixels[4 * width + 24] & 0xffffff,
+             pixels[4 * width + 44] & 0xffffff);
+      if (color != ready_color) {
+        fprintf(stderr, "繪圖功能不完整，缺少的能力位元=%02x。\n", (color ^ ready_color) & 255);
+        ok = 0;
+      }
+      if (blend != 0xff00ff) {
+        fprintf(stderr, "CSS 實際混色應為 ff00ff，收到 %06x。\n", blend);
+        ok = 0;
+      }
+    }
     free(pixels);
     if (!ok || !send_packet(fd, WEB_ACK, 0, 0, NULL))
       return 0;
+    /* 調整視窗後可能還有上一個尺寸的在途畫格。回覆 ACK，再等目標尺寸。 */
+    if (!expected_size)
+      continue;
     if (theme && color == 0xff0000) {
       fprintf(stderr, "WebView 系統樣式未套用到控制項或等待動畫。\n");
       return 0;
@@ -115,13 +192,13 @@ static int verify(int fd, int train, int theme) {
     printf("%s 取樣像素 #%06x，畫格 %u 位元組，耗時 %llu ms\n",
            (p.type & ~WEB_RLE_FLAG) == WEB_FRAME_DMA ? "DMA-BUF" : "SHM", color,
            p.bytes, (unsigned long long)(frame_at - start));
-    if (!clicked && color == (train ? 0x21736a : 0x339966)) {
+    if (!clicked && color == ready_color) {
       clicked = 1;
       tap_at = monotonic_ms();
       printf("可操作首幀 %llu ms\n", (unsigned long long)(frame_at - start));
-      if (!send_packet(fd, WEB_TAP, sample_x, sample_y, NULL))
+      if (!send_packet(fd, WEB_TAP, tap_x, tap_y, NULL))
         return 0;
-    } else if (clicked && color == (train ? 0x6536c1 : 0x174ca2)) {
+    } else if (clicked && color == clicked_color) {
       printf("單次點擊到畫面更新 %llu ms\n", (unsigned long long)(frame_at - tap_at));
       return 1;
     }
@@ -132,9 +209,18 @@ static int verify(int fd, int train, int theme) {
 int main(int argc, char **argv) {
   int sockets[2];
   const char *output = NULL;
-  int theme = argc > 2 && !strcmp(argv[1], "--theme");
+  int graphics = argc > 1 && !strcmp(argv[1], "--graphics");
+  if (graphics) {
+    if (argc < 5 || !read_document(argv[2], graphics_page) || !read_document(argv[3], graphics_script))
+      return 2;
+    argc -= 3;
+    argv += 3;
+  }
+  int desktop_theme = argc > 2 && !strcmp(argv[1], "--theme-wide");
+  int theme = desktop_theme || (argc > 2 && !strcmp(argv[1], "--theme"));
   if (theme) { argc--; argv++; }
-  if (argc > 3 && !strcmp(argv[1],"--train-cache")) {
+  int wide = argc > 3 && !strcmp(argv[1], "--train-cache-wide");
+  if (argc > 3 && (wide || !strcmp(argv[1], "--train-cache"))) {
     output = argv[2]; argc -= 2; argv += 2;
     if (socketpair(AF_UNIX,SOCK_STREAM,0,cache_channel)) return 2;
   }
@@ -161,8 +247,19 @@ int main(int argc, char **argv) {
   }
   close(sockets[1]);
   if (output) close(cache_channel[1]);
-  int ok = verify(sockets[0], output != NULL, theme);
+  uint64_t start = monotonic_ms();
+  enum Scene first = output ? TRAIN_CARD : graphics ? GRAPHICS : theme ? SYSTEM_THEME : SIMPLE;
+  int ok = negotiate(sockets[0], start) && verify(sockets[0], first, start, desktop_theme);
   if (output) {
+    /* 同一個 Mesa 寫入快取依序累積各場景；已存在的卡片著色器會直接命中。 */
+    if (ok) ok = verify(sockets[0], TRAIN_CONTROLS, monotonic_ms(), 0);
+    if (ok) ok = verify(sockets[0], TRAIN_SURFACE, monotonic_ms(), 0);
+    if (ok) ok = verify(sockets[0], TRAIN_CHOICES, monotonic_ms(), 0);
+    /* 跨到桌面寬度後，文字、控制項與圖層可能產生不同的軟體光柵程式。 */
+    if (wide && ok) {
+      ok = verify(sockets[0], TRAIN_CONTROLS, monotonic_ms(), 1) &&
+           verify(sockets[0], TRAIN_CHOICES, monotonic_ms(), 1);
+    }
     if (ok) ok = capture_cache(cache_channel[0], output);
     close(cache_channel[0]);
   }

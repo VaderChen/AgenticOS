@@ -1,12 +1,13 @@
 use super::clean;
 use anyhow::Result;
 use std::{
-    collections::{BTreeMap, HashMap},
-    ffi::{CStr, CString},
+    collections::HashMap,
+    ffi::{CStr, OsStr},
     fs,
-    io::{self, Write},
+    io::{self, BufRead, Read, Write},
     net::{Ipv4Addr, Ipv6Addr},
     os::fd::{AsRawFd, OwnedFd},
+    os::unix::ffi::OsStrExt,
     path::Path,
     time::{Duration, Instant},
 };
@@ -61,7 +62,7 @@ fn group(out: &mut impl Write, id: &str, label: &str, summary: &str) -> io::Resu
 }
 
 // mountinfo 以八進位表示路徑中的空白、反斜線與控制字元。
-fn unescape(raw: &[u8]) -> Vec<u8> {
+pub(super) fn unescape(raw: &[u8]) -> Vec<u8> {
     let mut result = Vec::with_capacity(raw.len());
     let mut i = 0;
     while i < raw.len() {
@@ -79,40 +80,174 @@ fn unescape(raw: &[u8]) -> Vec<u8> {
     }
     result
 }
+#[cfg(target_os = "linux")]
+pub(super) fn fd_mount_id(fd: &impl AsRawFd) -> Result<Option<u64>> {
+    use anyhow::Context;
+    let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", fd.as_raw_fd()))
+        .context("無法讀取核心 fdinfo")?;
+    info.lines()
+        .find_map(|line| line.strip_prefix("mnt_id:"))
+        .map(|value| value.trim().parse())
+        .transpose()
+        .context("核心 fdinfo 掛載 ID 無效")
+}
+fn filesystem_stats(path: &OsStr) -> io::Result<rustix::fs::StatVfs> {
+    Ok(rustix::fs::statvfs(path)?)
+}
 fn capacity(path: &[u8]) -> Option<(u64, u64, u64)> {
-    let name = CString::new(path).ok()?;
-    let mut raw = std::mem::MaybeUninit::uninit();
-    if unsafe { libc::statvfs(name.as_ptr(), raw.as_mut_ptr()) } != 0 {
-        return None;
-    }
-    let s = unsafe { raw.assume_init() };
-    let bytes = |blocks: u64| blocks.saturating_mul(s.f_frsize as u64);
+    let s = filesystem_stats(OsStr::from_bytes(path)).ok()?;
+    let bytes = |blocks: u64| blocks.saturating_mul(s.f_frsize);
     Some((
-        bytes(s.f_blocks as u64),
-        bytes((s.f_blocks - s.f_bfree.min(s.f_blocks)) as u64),
-        bytes(s.f_bavail as u64),
+        bytes(s.f_blocks),
+        bytes(s.f_blocks.saturating_sub(s.f_bfree)),
+        bytes(s.f_bavail),
     ))
 }
-fn disk_counts() -> Counts {
-    let mut counts = HashMap::new();
-    for line in fs::read_to_string("/proc/diskstats")
-        .unwrap_or_default()
-        .lines()
-    {
-        let mut cols = line.split_ascii_whitespace();
-        let (Some(major), Some(minor)) = (cols.next(), cols.next()) else {
-            continue;
-        };
-        let sectors = |s: &str| s.parse::<u64>().ok()?.checked_mul(512);
-        if let (Some(r), Some(w)) = (cols.nth(3).and_then(sectors), cols.nth(3).and_then(sectors)) {
-            counts.insert(format!("{major}:{minor}"), (r, w));
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, PartialEq, serde::Serialize)]
+struct CapacityCounts {
+    total: Option<u64>,
+    used: Option<u64>,
+    free: Option<u64>,
+    available: Option<u64>,
+}
+
+#[cfg(target_os = "linux")]
+impl CapacityCounts {
+    fn from_units(total: u64, free: u64, available: u64, unit: u64) -> Option<Self> {
+        if total == 0 || total == u64::MAX || unit == 0 {
+            return None;
+        }
+        // 未提供的欄位可能是全一位元；負的可用量也不能視為極大的正數。
+        let free = (free <= total).then_some(free);
+        let available = (available <= free.unwrap_or(total)).then_some(available);
+        Some(Self {
+            total: total.checked_mul(unit),
+            used: free.and_then(|n| (total - n).checked_mul(unit)),
+            free: free.and_then(|n| n.checked_mul(unit)),
+            available: available.and_then(|n| n.checked_mul(unit)),
+        })
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn print_filesystem_capacity(path: &Path, json: bool) -> Result<()> {
+    let s = filesystem_stats(path.as_os_str())?;
+    let bytes = CapacityCounts::from_units(s.f_blocks, s.f_bfree, s.f_bavail, s.f_frsize);
+    let inodes = CapacityCounts::from_units(s.f_files, s.f_ffree, s.f_favail, 1);
+    let read_only = s.f_flag.contains(rustix::fs::StatVfsMountFlags::RDONLY);
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({ "bytes": bytes, "inodes": inodes, "read_only": read_only })
+        );
+    } else {
+        println!("掛載模式\t{}", if read_only { "唯讀" } else { "讀寫" });
+        println!("單位\t總量\t已用\t全部剩餘\t一般使用者可用");
+        for (label, counts) in [("B", bytes), ("inode", inodes)] {
+            if let Some(n) = counts {
+                let show = |v: Option<u64>| v.map_or_else(|| "—".into(), |v| v.to_string());
+                println!(
+                    "{label}\t{}\t{}\t{}\t{}",
+                    show(n.total),
+                    show(n.used),
+                    show(n.free),
+                    show(n.available)
+                );
+            } else {
+                println!("{label}\t未提供計量");
+            }
         }
     }
-    counts
+    Ok(())
 }
-fn disks(out: &mut impl Write, prev: &Counts, elapsed: f64) -> Result<Counts> {
-    let next = disk_counts();
-    let mounts = fs::read("/proc/self/mountinfo")?;
+pub(super) fn io_sectors<'a>(mut fields: impl Iterator<Item = &'a str>) -> Option<(u64, u64)> {
+    let second = fields.nth(1)?;
+    let third = fields.next()?;
+    let fourth = fields.next()?;
+    if fields.next().is_none() {
+        // 舊核心只為分割區提供讀取次數、讀取扇區、寫入次數、寫入扇區。
+        Some((second.parse().ok()?, fourth.parse().ok()?))
+    } else {
+        Some((third.parse().ok()?, fields.nth(1)?.parse().ok()?))
+    }
+}
+fn io_bytes<'a>(fields: impl Iterator<Item = &'a str>) -> Option<(u64, u64)> {
+    let (r, w) = io_sectors(fields)?;
+    Some((r.checked_mul(512)?, w.checked_mul(512)?))
+}
+
+fn proc_table(path: &Path) -> io::Result<Vec<u8>> {
+    // procfs 不提供表格長度，先留 4 KiB 以免從幾十個位元組逐次擴充。
+    let mut bytes = Vec::with_capacity(4096);
+    fs::File::open(path)?.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+#[derive(Default)]
+struct DiskCounters {
+    direct_limit: usize,
+    retry_after: Option<Instant>,
+}
+
+impl DiskCounters {
+    fn sample(
+        &mut self,
+        devices: &HashMap<(&str, &str), &str>,
+        sys_block: &Path,
+        diskstats: &Path,
+    ) -> Counts {
+        let mut counts = Counts::with_capacity(devices.len());
+        if devices.is_empty() {
+            return counts;
+        }
+        if devices.len() <= self.direct_limit
+            && self.retry_after.is_none_or(|t| Instant::now() >= t)
+        {
+            let mut line = String::new();
+            for &dev in devices.values() {
+                line.clear();
+                if fs::File::open(sys_block.join(dev).join("stat"))
+                    .and_then(|file| io::BufReader::with_capacity(512, file).read_line(&mut line))
+                    .is_ok()
+                    && let Some(bytes) = io_bytes(line.split_ascii_whitespace())
+                {
+                    counts.insert(dev.to_owned(), bytes);
+                }
+            }
+            if counts.len() == devices.len() {
+                return counts;
+            }
+            // 部分容器只提供 diskstats。當輪即回退，之後再嘗試 sysfs。
+            self.retry_after = Some(Instant::now() + Duration::from_secs(30));
+        }
+        if let Ok(table) = proc_table(diskstats) {
+            let mut rows = 0;
+            for line in String::from_utf8_lossy(&table).lines() {
+                rows += 1;
+                let mut fields = line.split_ascii_whitespace();
+                if let (Some(major), Some(minor), Some(_name)) =
+                    (fields.next(), fields.next(), fields.next())
+                    && let Some(&dev) = devices.get(&(major, minor))
+                    && let Some(bytes) = io_bytes(fields)
+                {
+                    counts.insert(dev.to_owned(), bytes);
+                }
+            }
+            // 只在掛載裝置占整表的小部分時逐檔讀取，並限制每次開檔數。
+            self.direct_limit = (rows / 4).min(8);
+        }
+        counts
+    }
+}
+fn disks(
+    out: &mut impl Write,
+    prev: &Counts,
+    elapsed: f64,
+    counters: Option<&mut DiskCounters>,
+) -> Result<Counts> {
+    let mounts = proc_table(Path::new("/proc/self/mountinfo"))?;
     let mut entries = Vec::new();
     for line in mounts.split(|b| *b == b'\n') {
         let mut parts = line.split(|b| *b == b' ');
@@ -143,6 +278,20 @@ fn disks(out: &mut impl Write, prev: &Counts, elapsed: f64) -> Result<Counts> {
         entries.push((unescape(path), device, kind, id, src, options));
     }
     entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let next = counters.map_or_else(Counts::new, |counters| {
+        let devices = entries
+            .iter()
+            .filter_map(|(_, dev, ..)| {
+                let id = dev.split_once(':')?;
+                (id.0 != "0").then_some((id, dev.as_ref()))
+            })
+            .collect();
+        counters.sample(
+            &devices,
+            Path::new("/sys/dev/block"),
+            Path::new("/proc/diskstats"),
+        )
+    });
     for (mount, dev, kind, id, src, options) in entries {
         let data = capacity(&mount);
         let label = String::from_utf8_lossy(&mount);
@@ -176,8 +325,15 @@ fn disks(out: &mut impl Write, prev: &Counts, elapsed: f64) -> Result<Counts> {
     }
     Ok(next)
 }
-fn addresses() -> Option<BTreeMap<String, Vec<String>>> {
-    let mut result = BTreeMap::<String, Vec<String>>::new();
+#[derive(Default)]
+struct InterfaceAddresses {
+    index: Option<i32>,
+    hardware: Option<String>,
+    ips: Vec<String>,
+}
+
+fn addresses() -> Option<HashMap<String, InterfaceAddresses>> {
+    let mut result = HashMap::<String, InterfaceAddresses>::new();
     let mut head = std::ptr::null_mut();
     if unsafe { libc::getifaddrs(&mut head) } != 0 {
         return None;
@@ -190,7 +346,28 @@ fn addresses() -> Option<BTreeMap<String, Vec<String>>> {
             continue;
         }
         let family = unsafe { (*a.ifa_addr).sa_family } as i32;
+        let name = unsafe { CStr::from_ptr(a.ifa_name) }.to_string_lossy();
+        let entry = result.entry(name.into_owned()).or_default();
         let ip = match family {
+            #[cfg(target_os = "linux")]
+            libc::AF_PACKET => {
+                use std::fmt::Write as _;
+                let link = unsafe { &*a.ifa_addr.cast::<libc::sockaddr_ll>() };
+                entry.index = (link.sll_ifindex > 0).then_some(link.sll_ifindex);
+                // 長於 sockaddr_ll 固定欄位的位址由 sysfs 完整提供。
+                if let Some((first, rest)) = link
+                    .sll_addr
+                    .get(..usize::from(link.sll_halen))
+                    .and_then(|bytes| bytes.split_first())
+                {
+                    let mut address = format!("{first:02x}");
+                    for byte in rest {
+                        write!(address, ":{byte:02x}").unwrap();
+                    }
+                    entry.hardware = Some(address);
+                }
+                continue;
+            }
             libc::AF_INET => Ipv4Addr::from(
                 unsafe { (*(a.ifa_addr as *const libc::sockaddr_in)).sin_addr.s_addr }
                     .to_ne_bytes(),
@@ -204,10 +381,7 @@ fn addresses() -> Option<BTreeMap<String, Vec<String>>> {
             .to_string(),
             _ => continue,
         };
-        let name = unsafe { CStr::from_ptr(a.ifa_name) }
-            .to_string_lossy()
-            .into_owned();
-        result.entry(name).or_default().push(ip);
+        entry.ips.push(ip);
     }
     unsafe { libc::freeifaddrs(head) };
     Some(result)
@@ -253,8 +427,8 @@ fn net_counters(input: &str) -> Vec<NetCounters<'_>> {
 }
 
 pub(super) fn print_net_counters(json: bool) -> Result<()> {
-    let text = fs::read_to_string("/proc/net/dev")?;
-    let rows = net_counters(&text);
+    let table = proc_table(Path::new("/proc/net/dev"))?;
+    let rows = net_counters(std::str::from_utf8(&table)?);
     if json {
         println!("{}", serde_json::to_string(&rows)?);
     } else {
@@ -341,17 +515,17 @@ impl Network {
     }
 
     fn read(&mut self, out: &mut impl Write, prev: &Counts, elapsed: f64) -> Result<Counts> {
-        let text = fs::read_to_string("/proc/net/dev")?;
-        let mut rows = net_counters(&text);
+        let table = proc_table(Path::new("/proc/net/dev"))?;
+        let mut rows = net_counters(std::str::from_utf8(&table)?);
         let now = Instant::now();
         if self.changed()
             || self.refresh_at.is_none_or(|deadline| now >= deadline)
             || rows.len() != self.links.len()
             || rows.iter().any(|r| !self.links.contains_key(r.interface))
         {
-            let ips = addresses();
-            let mut complete = ips.is_some();
-            let mut ips = ips.unwrap_or_default();
+            let interfaces = addresses();
+            let mut complete = interfaces.is_some();
+            let mut interfaces = interfaces.unwrap_or_default();
             self.links.clear();
             for r in &rows {
                 let name = r.interface;
@@ -361,9 +535,13 @@ impl Network {
                         .ok()
                         .map(|v| v.trim().to_owned())
                 };
-                let id = attr("ifindex");
+                let interface = interfaces.remove(name).unwrap_or_default();
+                let id = interface
+                    .index
+                    .map(|v| v.to_string())
+                    .or_else(|| attr("ifindex"));
                 let state = attr("operstate");
-                let mac = attr("address");
+                let mac = interface.hardware.or_else(|| attr("address"));
                 complete &= id.is_some() && state.is_some() && mac.is_some();
                 self.links.insert(
                     name.to_owned(),
@@ -372,7 +550,7 @@ impl Network {
                         id: id.unwrap_or_else(|| name.to_owned()),
                         state: state.unwrap_or_else(|| "unknown".into()),
                         mac,
-                        addresses: ips.remove(name).unwrap_or_default(),
+                        addresses: interface.ips,
                     },
                 );
             }
@@ -413,6 +591,7 @@ impl Network {
 pub(super) fn run(disk: bool, watch: bool) -> Result<()> {
     let mut out = io::BufWriter::new(io::stdout().lock());
     let mut prev = Counts::new();
+    let mut disk_counters = DiskCounters::default();
     let mut network = Network::default();
     #[cfg(target_os = "linux")]
     if watch && !disk {
@@ -425,7 +604,7 @@ pub(super) fn run(disk: bool, watch: bool) -> Result<()> {
         let now = Instant::now();
         let dt = now.duration_since(when).as_secs_f64();
         prev = if disk {
-            disks(&mut out, &prev, dt)?
+            disks(&mut out, &prev, dt, watch.then_some(&mut disk_counters))?
         } else {
             network.read(&mut out, &prev, dt)?
         };
@@ -442,6 +621,36 @@ pub(super) fn run(disk: bool, watch: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn capacity_counts_preserve_reservations_and_missing_counters() {
+        let counts =
+            |total, free, available, unit| CapacityCounts::from_units(total, free, available, unit);
+        assert_eq!(
+            counts(50, 32, 12, 4),
+            Some(CapacityCounts {
+                total: Some(200),
+                used: Some(72),
+                free: Some(128),
+                available: Some(48)
+            }),
+        );
+        assert_eq!(counts(100, 0, 0, 1).unwrap().available, Some(0));
+        assert_eq!(counts(0, 0, 0, 1), None);
+        assert_eq!(counts(u64::MAX, u64::MAX, 0, 1), None);
+        assert_eq!(counts(5, 2, 1, 0), None);
+        let unknown = counts(100, u64::MAX, 20, 1).unwrap();
+        assert_eq!(
+            (unknown.used, unknown.free, unknown.available),
+            (None, None, Some(20))
+        );
+        assert_eq!(counts(100, 50, u64::MAX - 3, 1).unwrap().available, None);
+        let overflow = counts(u64::MAX - 1, 2, 1, 4096).unwrap();
+        assert_eq!(
+            (overflow.total, overflow.used, overflow.free),
+            (None, None, Some(8192))
+        );
+    }
     #[test]
     fn network_columns_preserve_counters_and_names() {
         let raw = "face |bytes packets errs drop\n\
@@ -485,5 +694,46 @@ mod tests {
             rates(Some(&(100, 50)), Some(&(90, 2098)), 2.),
             ("—".into(), "1.0 KiB/s".into())
         );
+    }
+
+    #[test]
+    fn sparse_disk_samples_match_the_table_and_recover_from_missing_sysfs() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let sys = dir.path().join("sys");
+        let table = dir.path().join("diskstats");
+        let device = sys.join("8:3");
+        fs::create_dir_all(&device)?;
+        let fields = |sectors| format!("10 11 {sectors} 20 21 22 41 30 0 0 0\n");
+        let mut all = String::new();
+        for i in 0..12 {
+            all.push_str(&format!("8 {i} disk{i} {}", fields(17)));
+        }
+        fs::write(&table, all)?;
+        fs::write(device.join("stat"), fields(19))?;
+        let mut sampler = DiskCounters::default();
+        let wanted = HashMap::from([(("8", "3"), "8:3")]);
+        let sample = |sampler: &mut DiskCounters| sampler.sample(&wanted, &sys, &table);
+        let first = sample(&mut sampler);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first["8:3"], (17 * 512, 41 * 512));
+        assert_eq!(sample(&mut sampler)["8:3"].0, 19 * 512);
+        fs::remove_file(device.join("stat"))?;
+        assert_eq!(sample(&mut sampler), first);
+        fs::write(device.join("stat"), fields(23))?;
+        assert_eq!(sample(&mut sampler), first);
+        sampler.retry_after = Some(Instant::now());
+        assert_eq!(sample(&mut sampler)["8:3"].0, 23 * 512);
+
+        let many = HashMap::from([
+            (("8", "3"), "8:3"),
+            (("8", "4"), "8:4"),
+            (("8", "5"), "8:5"),
+            (("8", "6"), "8:6"),
+        ]);
+        let bulk = sampler.sample(&many, &sys, &table);
+        assert_eq!(bulk.len(), 4);
+        assert_eq!(bulk["8:3"], first["8:3"]);
+        assert!(io_bytes("1 2 18446744073709551615 4 5 6 7".split_whitespace()).is_none());
+        Ok(())
     }
 }

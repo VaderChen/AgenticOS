@@ -1,0 +1,64 @@
+#!/bin/sh
+# 在精靈剛安裝的磁碟上建立帳號，或由 USB 對已辨認的根分割區安裝套件。
+set -eu
+export PATH=/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
+mode=$1; device=$2
+case "$mode" in
+    first-install)
+        seed=/run/agenticos-installer/account
+        /usr/local/libexec/agenticos-account check < "$seed"
+        part=
+        for path in "/sys/class/block/${device##*/}"/*/partition; do
+            [ -f "$path" ] || continue
+            node=${path%/partition}; dev=/dev/${node##*/}
+            [ "$(blkid -s TYPE -o value "$dev")" = ext4 ] || continue
+            [ -z "$part" ] || exit 1; part=$dev
+        done
+        device=${part:?找不到安裝目標};;
+    tools|desktop) ;;
+    *) exit 2;;
+esac
+[ "$(id -u)" = 0 ] && [ -b "$device" ]
+devno=$(cat "/sys/class/block/${device##*/}/dev")
+awk -v d="$devno" '$3==d {seen=1} END{exit seen?1:0}' /proc/self/mountinfo
+root=$(mktemp -d); payload=
+cleanup() {
+    if [ -n "$payload" ]; then rmdir "$payload" 2>/dev/null || :; fi
+    if mountpoint -q "$root/dev"; then umount "$root/dev"; fi
+    if mountpoint -q "$root"; then umount "$root"; fi
+    rmdir "$root"
+}
+# 卸載唯讀套件來源後，再卸載目標系統。
+finish() { if [ -n "$payload" ] && mountpoint -q "$payload"; then umount "$payload"; fi; cleanup; }
+trap finish EXIT
+mount -t ext4 "$device" "$root"
+uuid=$(blkid -s UUID -o value "$device")
+awk -v uuid="UUID=$uuid" '$1==uuid && $2=="/" && $3=="ext4" {ok=1} END{exit !ok}' "$root/etc/fstab"
+[ -x "$root/opt/agenticos/agenticos" ] && [ -s "$root/etc/agenticos/version" ]
+payload=$(mktemp -d "$root/tmp/agenticos-admin.XXXXXX")
+source=/usr/local/share/agenticos-admin
+if [ "$mode" = desktop ]; then source="/media/agenticos-packages/repository/$(apk --print-arch)"; fi
+mount -o bind "$source" "$payload"
+mount -o remount,bind,ro "$payload"
+mount -o bind /dev "$root/dev"
+inside=${payload#"$root"}
+if [ "$mode" = desktop ]; then
+    chroot "$root" /sbin/apk --no-network --repositories-file /dev/null --repository "$inside/Packages.adb" add --upgrade agenticos-desktop
+    sync; exit 0
+fi
+chroot "$root" /bin/sh "$inside/install"
+if [ "$mode" = first-install ]; then
+    /usr/local/libexec/agenticos-install-desktop "$root"
+    chroot "$root" /bin/sh "$inside/account" create < "$seed"
+    rm -f "$seed"
+else
+    printf 'Administrator account (Enter to skip): '
+    IFS= read -r user
+    if [ -n "$user" ]; then
+        chroot "$root" /usr/local/sbin/agenticos-admin grant "$user"
+        printf 'Use this account to unlock the desktop? [y/N] '
+        IFS= read -r confirm
+        case "$confirm" in y|Y) chroot "$root" /usr/local/sbin/agenticos-admin owner "$user";; esac
+    fi
+fi
+sync

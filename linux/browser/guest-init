@@ -26,14 +26,26 @@ chown 65534:65534 /tmp/browser
 chmod 700 /tmp/browser
 ip link set lo up
 iface=$(ls /sys/class/net | sed '/^lo$/d' | head -1)
-ip link set "$iface" up
-busybox udhcpc -n -i "$iface" -s /usr/local/bin/chrome-dhcp
+lease=''
+if [ -n "$iface" ]; then
+    # 本機頁面及工具列可在取得租約前啟動；前景 DHCP 程序會持續重試並續租。
+    (ip link set "$iface" up && exec busybox udhcpc -f -i "$iface" -s /usr/local/bin/chrome-dhcp) >&2 &
+    lease=$!
+fi
 for port in /sys/class/virtio-ports/*; do
     [ "$(cat "$port/name")" = agenticos.browser ] || continue
     exec 3<>"/dev/${port##*/}"
     HOME=/tmp/browser setpriv --reuid=65534 --regid=65534 --clear-groups dbus-run-session -- /usr/local/bin/agenticos-chrome-session <&3 >&3 3>&- || :
     sync
-    [ -z "$profile" ] || umount /tmp/browser || sync
+    if [ -n "$profile" ]; then
+        # Chrome 寫完後才歸還大段閒置空間，避免在瀏覽時同步處理每次刪除。
+        if read -r discard < "/sys/class/block/${profile##*/}/queue/discard_max_bytes" &&
+           [ "$discard" != 0 ] && command -v fstrim >/dev/null; then
+            fstrim --quiet-unsupported --minimum 1M /tmp/browser || :
+        fi
+        umount /tmp/browser || sync
+    fi
     break
 done
+if [ -n "$lease" ]; then kill "$lease" 2>/dev/null || :; wait "$lease" || :; fi
 /sbin/poweroff -f

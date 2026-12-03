@@ -16,6 +16,7 @@ static struct Window windows[WIN_COUNT];
 static enum WinId order[WIN_COUNT], drag = WIN_NONE;
 static int sw, sh, dx, dy;
 static uint64_t next_loading_refresh;
+enum { WINDOW_RADIUS = 10 };
 
 void window_draw_loading(enum WinId id, const char *stage, uint64_t started, int width) {
   uint64_t now = hal.millis();
@@ -60,6 +61,7 @@ const char *window_title(enum WinId id) {
     return tr(T_net_title);
   case WIN_VOLUME: return tr(T_volume);
   case WIN_DISPLAY: return tr(T_display_panel);
+  case WIN_POWER_ACTIONS: return tr(T_power_actions);
   case WIN_POWER:
     return tr(T_battery);
   case WIN_TIME:
@@ -84,32 +86,61 @@ const char *window_title(enum WinId id) {
     return "";
   }
 }
-void rounded(int x, int y, int w, int h, int r, unsigned c) {
-  if (r < 1 || w < 2 * r || h < 2 * r) {
+static void draw_rounded(int x, int y, int w, int h, int r, unsigned c,
+                         const struct Window *cover) {
+  if (r < 1 || r > w / 2 || r > h / 2) {
     rect(x, y, w, h, c);
     return;
   }
-  rect(x, y + r, w, h - 2 * r, c);
-  const int radius=r*16, squared=radius*radius;
-  for(int row=0;row<r;row++){
-    int inset=r;
-    for(int col=0;col<r;col++){
-      int dx=16*(r-col),dy=16*(r-row);
-      if((dx-1)*(dx-1)+(dy-1)*(dy-1)<=squared){inset=col;break;}
-      if((dx-15)*(dx-15)+(dy-15)*(dy-15)>squared)continue;
-      uint64_t mask[4]={0};
-      for(int j=0;j<8;j++)for(int i=0;i<8;i++){
-        int a=dx-2*i-1,b=dy-2*j-1;
-        if(a*a+b*b>squared)continue;
-        mask[0]|=UINT64_C(1)<<(8*j+i); mask[1]|=UINT64_C(1)<<(8*j+7-i);
-        mask[2]|=UINT64_C(1)<<(8*(7-j)+i); mask[3]|=UINT64_C(1)<<(8*(7-j)+7-i);
-      }
-      linux_coverage(x+col,y+row,c,mask[0]); linux_coverage(x+w-1-col,y+row,c,mask[1]);
-      linux_coverage(x+col,y+h-1-row,c,mask[2]); linux_coverage(x+w-1-col,y+h-1-row,c,mask[3]);
-    }
-    rect(x+inset,y+row,w-2*inset,1,c);
-    rect(x+inset,y+h-1-row,w-2*inset,1,c);
+  int top = y + r, bottom = y + h - r;
+  if (cover && cover->w > 0 && cover->h > 2 * WINDOW_RADIUS) {
+    /* 只略過視窗本體下一步會用不透明底色完整覆蓋的區域。四角仍按原順序混色。 */
+    int left = bound(cover->x, x, x + w);
+    int right = bound(cover->x + cover->w, x, x + w);
+    int first = bound(cover->y + WINDOW_RADIUS, top, bottom);
+    int last = bound(cover->y + cover->h - WINDOW_RADIUS, top, bottom);
+    rect(x, top, w, first - top, c);
+    rect(x, first, left - x, last - first, c);
+    rect(right, first, x + w - right, last - first, c);
+    rect(x, last, w, bottom - last, c);
+  } else {
+    rect(x, top, w, bottom - top, c);
   }
+  /* 每個像素維持 8 × 8 取樣。沿四分之一圓的邊界走，只求每條取樣列第一個落在圓內的位置。 */
+  int64_t edge = (int64_t)r * 8, dx = 1, dy = 2 * edge - 1;
+  /* 子像素中心以 1/16 像素為單位，餘量為 (16r)² − dx² − dy²。取樣中心每次移動 2。 */
+  int64_t remaining = 2 * dy;
+  for (int row = 0; row < r; ++row) {
+    int64_t first[8];
+    for (int j = 0; j < 8; ++j) {
+      while (edge > 0 && remaining >= 0) {
+        --edge;
+        remaining -= 4 * (dx + 1);
+        dx += 2;
+      }
+      first[j] = edge;
+      remaining += 4 * (dy - 1);
+      dy -= 2;
+    }
+    int solid = (int)((first[0] + 7) / 8);
+    for (int col = (int)(first[7] / 8); col < solid; ++col) {
+      uint64_t left = 0, right = 0;
+      for (int j = 0; j < 8; ++j) {
+        int skip = bound((int)(first[j] - (int64_t)col * 8), 0, 8);
+        left |= (uint64_t)(uint8_t)(0xffu << skip) << (8 * j);
+        right |= (uint64_t)(0xffu >> skip) << (8 * j);
+      }
+      linux_coverage(x + col, y + row, c, left);
+      linux_coverage(x + w - 1 - col, y + row, c, right);
+      linux_coverage(x + col, y + h - 1 - row, c, __builtin_bswap64(left));
+      linux_coverage(x + w - 1 - col, y + h - 1 - row, c, __builtin_bswap64(right));
+    }
+    rect(x + solid, y + row, w - 2 * solid, 1, c);
+    rect(x + solid, y + h - 1 - row, w - 2 * solid, 1, c);
+  }
+}
+void rounded(int x, int y, int w, int h, int r, unsigned c) {
+  draw_rounded(x, y, w, h, r, c, NULL);
 }
 void windows_size(int w, int h) {
   static bool initialized;
@@ -146,6 +177,7 @@ void window_open(enum WinId id) {
     p->w = large ? sw - 88 : id == WIN_SETTINGS ? 512 : 340;
     p->h = large                                     ? sh - 68
            : id == WIN_SETTINGS                      ? 420
+           : id == WIN_POWER_ACTIONS                 ? 280
            : id == WIN_VOICE                         ? 365
            : id == WIN_LANGUAGE                      ? 240
                                                      : 195;
@@ -156,7 +188,7 @@ void window_open(enum WinId id) {
                     : id == WIN_TIME                      ? sw - p->w - 12
                                                           : sw - p->w - 72);
     p->y = large ? 24 : 12;
-    if (id == WIN_OTA || id == WIN_DEVELOPMENT || id == WIN_PROVIDER) { p->x = (sw-p->w)/2; p->y = (sh-p->h)/2; }
+    if (id == WIN_OTA || id == WIN_DEVELOPMENT || id == WIN_PROVIDER || id == WIN_POWER_ACTIONS) { p->x = (sw-p->w)/2; p->y = (sh-p->h)/2; }
   }
   p->open = true;
   p->minimized = false;
@@ -177,6 +209,35 @@ void window_close(enum WinId id) {
 static bool has(int x, int y, int a, int b, int w, int h) {
   return x >= a && x < a + w && y >= b && y < b + h;
 }
+/* 內容矩形的四角都須落在同一個上層視窗完全不透明的視窗底色內。 */
+static bool content_covered(int index) {
+  const struct Window *p = &windows[order[index]];
+  int x = p->x + 2, y = p->y + 36, w = p->w - 4, h = p->h - 40;
+  if (w <= 0 || h <= 0)
+    return false;
+  for (int i = index + 1; i < WIN_COUNT; ++i) {
+    const struct Window *front = &windows[order[i]];
+    if (!front->open || front->minimized)
+      continue;
+    int left = x - front->x, right = front->x + front->w - (x + w);
+    int top = y - front->y, bottom = front->y + front->h - (y + h);
+    if (left < 0 || right < 0 || top < 0 || bottom < 0)
+      continue;
+    int dx = bound(WINDOW_RADIUS - (left < right ? left : right), 0, WINDOW_RADIUS);
+    int dy = bound(WINDOW_RADIUS - (top < bottom ? top : bottom), 0, WINDOW_RADIUS);
+    if (dx * dx + dy * dy <= WINDOW_RADIUS * WINDOW_RADIUS)
+      return true;
+  }
+  return false;
+}
+bool window_content_visible(enum WinId id) {
+  if ((unsigned)id >= WIN_COUNT || !windows[id].open || windows[id].minimized)
+    return false;
+  for (int i = WIN_COUNT - 1; i >= 0; i--)
+    if (order[i] == id)
+      return !content_covered(i);
+  return false;
+}
 void windows_draw(void (*content)(enum WinId, int, int)) {
   for (int i = 0; i < WIN_COUNT; i++) {
     enum WinId id = order[i];
@@ -184,9 +245,9 @@ void windows_draw(void (*content)(enum WinId, int, int)) {
     if (!p->open || p->minimized)
       continue;
     unsigned title_fill = id == window_focus() ? NAV : ROW_SURFACE;
-    rounded(p->x - 2, p->y + 5, p->w + 4, p->h + 1, 12, CONTROL_EDGE);
-    rounded(p->x - 1, p->y - 1, p->w + 2, p->h + 2, 11, LINE);
-    rounded(p->x, p->y, p->w, p->h, 10, BG);
+    draw_rounded(p->x - 2, p->y + 5, p->w + 4, p->h + 1, 12, CONTROL_EDGE, p);
+    draw_rounded(p->x - 1, p->y - 1, p->w + 2, p->h + 2, 11, LINE, p);
+    rounded(p->x, p->y, p->w, p->h, WINDOW_RADIUS, BG);
     rounded(p->x, p->y, p->w, 35, 10, title_fill);
     rect(p->x, p->y + 23, p->w, 12, title_fill);
     rect(p->x, p->y + 34, p->w, 1, LINE);
@@ -198,9 +259,14 @@ void windows_draw(void (*content)(enum WinId, int, int)) {
     linux_icon(IC_MINIMIZE, p->x + p->w - 69, p->y + 8, 18, 0x594b2a, 0);
     rounded(p->x + p->w - 39, p->y + 4, 32, 27, 7, 0xef9d96);
     linux_icon(IC_CLOSE, p->x + p->w - 32, p->y + 8, 18, 0x603532, 0);
-    linux_viewport(p->x + 2, p->y + 36, p->x + 2, p->y + 36, p->w - 4,
-                   p->h - 40);
-    content(id, p->w - 4, p->h - 40);
+    int x = p->x + 2, y = p->y + 36, w = p->w - 4, h = p->h - 40;
+    if ((id == WIN_BROWSER || id == WIN_CONTENT) && content_covered(i)) {
+      /* 客體仍接收新尺寸與畫格。3D 場景則保留原本的渲染回呼。 */
+      if (id == WIN_BROWSER || app_view_prepare_web(w, h))
+        continue;
+    }
+    linux_viewport(x, y, x, y, w, h);
+    content(id, w, h);
     linux_viewport(0, 0, 0, 0, 0, 0);
   }
   int x = 14;

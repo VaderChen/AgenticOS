@@ -1,0 +1,72 @@
+#!/bin/sh
+# 兩個參數均為暫存包內的檔案。最後一步才替換 initramfs，所有前置失敗均可沿用原檔。
+set -eu
+disk=$1
+initrd=$2
+[ -f "$disk" ] && [ -f "$initrd" ] || exit 1
+recipe=$(CDPATH='' cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d "$(dirname "$initrd")/.web-loader.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+hash() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
+# 唯讀檢查套件實體磁碟，舊增量的磁碟與目前的 Docker 引擎映像可能不同。
+docker run --rm --pull=never --platform linux/arm64 --network none --read-only --cap-drop ALL \
+    --security-opt no-new-privileges --tmpfs /tmp --entrypoint /bin/sh \
+    -v "$disk:/disk:ro" -v "$recipe:/recipe:ro" agenticos-web-trainer:arm64 -ec '
+        cd /tmp
+        debugfs -R "dump /var/lib/dpkg/status status" /disk 2>/dev/null
+        awk -f /recipe/version.awk status
+        while read -r sum path; do
+            mkdir -p "$(dirname "$path")"
+            debugfs -R "dump /$path $path" /disk 2>/dev/null
+        done < /recipe/debian.sha256
+        sha256sum -c /recipe/debian.sha256'
+# 來源、套件或工具鏈有變化時不會採用未驗證的 ELF。
+gzip -dc "$initrd" > "$work/original.cpio"
+perl "$recipe/read-init.pl" "$work/original-init" "$work/installed" "$work/revision" < "$work/original.cpio"
+mkdir -p "$work/early/agenticos-web-loader"
+assets=$work/early/agenticos-web-loader
+# 保留舊發行包內最後生效的 init，包含它的引擎、著色器掛載與未來其他開機步驟。
+hook='if [ "${AGENTICOS_WEBVIEW_PROFILE:-}" = p10-tcg ]; then $bb sh /agenticos-web-loader/activate || echo "<6>agenticos-webview: using distribution loader" > /dev/kmsg || :; fi'
+awk -v hook="$hook" '
+    $0==hook {next}
+    index($0,"/agenticos-web-loader/activate") {unknown=1}
+    /^for fs in dev proc sys; do / {
+        print hook
+        inserted++
+    }
+    /^exec \$bb switch_root \/newroot \/sbin\/agenticos-web-init$/ {switches++}
+    {print} END {if(unknown || inserted!=1 || switches!=1) exit 1}' "$work/original-init" > "$work/early/init"
+chmod 755 "$work/early/init"
+set -- Containerfile build librtld.mk gnu-lookup.patch activate version.awk candidate.sha256 debian.sha256 source.sha256 NOTICE
+(cd "$recipe" && hash "$@") > "$work/files.sha256"
+hash "$work/files.sha256" | cut -d' ' -f1 > "$assets/revision"
+candidate=$(cut -d' ' -f1 "$recipe/candidate.sha256")
+installed=$(cat "$work/installed" 2>/dev/null || :)
+if [ "$candidate" = "$installed" ] && cmp -s "$assets/revision" "$work/revision"; then
+    # 上一版已附加相同資源。若更新只換了 init，僅重接掛載步驟。
+    if cmp -s "$work/early/init" "$work/original-init"; then exit 0; fi
+    set -- init
+else
+    build=${AGENTICOS_WEB_LOADER_BUILD:-}
+    if [ -z "$build" ]; then
+        build=$work/out
+        docker build --platform linux/arm64 -f "$recipe/Containerfile" --output "type=local,dest=$build" "$recipe"
+    fi
+    (cd "$build" && {
+        hash -c "$recipe/candidate.sha256"
+        echo '20e50fe7aae3e56378ebf0417d9de904f55a0e61e4df315333e632a4d3555d95  COPYING.LIB' | hash -c -
+    })
+    if [ "$installed" != "$candidate" ]; then
+        cp "$build/ld.so" "$assets/"
+        chmod 555 "$assets/ld.so"
+    fi
+    cp "$build/COPYING.LIB" "$recipe"/activate "$recipe"/version.awk "$recipe/"*.sha256 "$recipe/NOTICE" "$assets/"
+    COPYFILE_DISABLE=1 tar -czf "$assets/recipe.tar.gz" -C "$recipe" "$@"
+    touch "$assets/staging"
+    set -- init agenticos-web-loader
+fi
+# 固定為 root 擁有，避免封裝使用者 UID 帶進客體。
+(cd "$work/early" && COPYFILE_DISABLE=1 bsdtar --uid 0 --gid 0 --no-xattrs --format=newc -cf "$work/extra.cpio" "$@")
+gzip -1nc "$work/extra.cpio" > "$work/extra.cpio.gz"
+cat "$initrd" "$work/extra.cpio.gz" > "$work/result"
+mv "$work/result" "$initrd"
