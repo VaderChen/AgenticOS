@@ -451,6 +451,8 @@ Linux 繁體中文朗讀使用離線的 PrimeTTS 台灣華語女聲與小麥注�
 
 可問 Agent「這個資料夾實際佔了多少磁碟空間」，並提供絕對路徑。終端機的對應指令為 `du -skx /路徑`，會加總同一檔案系統內已配置的區塊並以 KiB 顯示。硬連結只計一次，遇到符號連結時只計入連結本身。
 
+要找出空間由哪些項目占用，可問 Agent「列出 `/var/lib/agenticos-dev` 下的磁碟占用排行」，或執行 `agenticos-monitor disk-usage /var/lib/agenticos-dev 10 --json`。工具依已配置的位元組排序直屬檔案和子目錄，包含隱藏項目，並遞迴加總各子目錄。總量也包含根目錄本身及排行以外的項目。起始路徑須是目錄，走訪中的符號連結只計自身。稀疏檔案依已配置區塊計算，跨子目錄的硬連結歸入先掃到的項目。現代核心依掛載 ID 略過其他掛載點，舊核心使用裝置編號並避開目錄循環。讀取失敗會列入 `read_errors`，此時結果只代表成功讀取的部分。省略 `--json` 可在終端機以可讀單位查看排行。[Linux statx 手冊](https://man7.org/linux/man-pages/man2/statx.2.html)
+
 要查 Linux 程序的開檔或堆疊上限，可問「PID 123 的軟限制和硬限制是多少？」或執行 `cat /proc/123/limits`。結果逐項列出目前的限制、上限，以及核心提供的單位。
 
 要查整台裝置已使用多少檔案控制代碼，可問 Agent「系統檔案表用了多少？」或執行 `agenticos-monitor file-handles --json`。工具讀取 Linux 的 `/proc/sys/fs/file-nr`，顯示核心已配置數量、其中未使用的數量、使用中數量與系統上限。省略 `--json` 即以文字顯示。

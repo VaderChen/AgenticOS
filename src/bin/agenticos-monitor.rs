@@ -4,6 +4,9 @@ mod activity;
 #[path = "agenticos-monitor/disk_latency.rs"]
 mod disk_latency;
 #[cfg(target_os = "linux")]
+#[path = "agenticos-monitor/disk_usage.rs"]
+mod disk_usage;
+#[cfg(target_os = "linux")]
 #[path = "agenticos-monitor/kvm.rs"]
 mod kvm;
 #[cfg(target_os = "linux")]
@@ -404,6 +407,9 @@ fn main_result() -> Result<()> {
         let mut args = env::args_os().skip(1);
         let op = args.next();
         let command = op.as_deref().and_then(std::ffi::OsStr::to_str);
+        if command == Some("disk-usage") {
+            return disk_usage::run(args);
+        }
         if let Some(name @ ("filesystem-capacity" | "mount-policy")) = command {
             let usage = if name == "mount-policy" {
                 "用法：agenticos-monitor mount-policy 絕對路徑 [--json]"
@@ -898,7 +904,9 @@ fn main_result() -> Result<()> {
         "read" | "watch" | "inventory" => {}
         "--help" | "-h" => {
             #[cfg(target_os = "linux")]
-            println!("agenticos-monitor rfkill [--json]");
+            println!(
+                "agenticos-monitor rfkill [--json]\nagenticos-monitor disk-usage PATH [LIMIT] [--json]"
+            );
             #[cfg(target_os = "linux")]
             println!(
                 "agenticos-monitor file-handles [--json]\nagenticos-monitor mount-policy PATH [--json]\nagenticos-monitor filesystem-capacity PATH [--json]\nagenticos-monitor disk-latency DEVICE [--json]\nagenticos-monitor kvm [--json]\nagenticos-monitor memory-cgroup [--json]\nagenticos-monitor memory-reclaim [--json]\nagenticos-monitor top-io [--json]\nagenticos-monitor open-files PID [CURSOR] [--json]\nagenticos-monitor deleted-files PID [CURSOR] [--json]\nagenticos-monitor threads PID [CURSOR] [--json]\nagenticos-monitor namespaces PID [--json]\nagenticos-monitor cgroups PID [--json]\nagenticos-monitor scheduling PID或TID [--json]\nagenticos-monitor process-memory PID [--json]\nagenticos-monitor process-tree PID ancestors|descendants [CURSOR] [--json]"

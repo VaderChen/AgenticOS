@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn size(bytes: u64) -> String {
+pub(super) fn size(bytes: u64) -> String {
     let mut n = bytes as f64;
     let mut unit = "B";
     for suffix in ["KiB", "MiB", "GiB", "TiB", "PiB"] {

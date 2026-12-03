@@ -790,6 +790,112 @@ fn discover_allocated_disk_usage() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 #[test]
+#[ignore = "需安裝新版 agenticos-monitor 至系統工具路徑"]
+fn discover_directory_disk_usage() -> Result<()> {
+    let tree = tempfile::tempdir()?;
+    let largest = tree.path().join("主要目錄");
+    std::fs::create_dir(&largest)?;
+    std::fs::write(largest.join("資料"), [0x5a; 65536])?;
+    std::fs::write(tree.path().join("小檔案"), b"one")?;
+    for query in [
+        "列出磁碟占用排行",
+        "rank disk usage by largest subdirectories",
+    ] {
+        discover(
+            query,
+            "directory_disk_usage",
+            json!({"path":tree.path(),"limit":"1"}),
+            "\"largest\":[{\"name\":\"主要目錄\"",
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn directory_disk_usage_counts_allocated_blocks() -> Result<()> {
+    use std::{
+        fs::{self, File},
+        io::Write,
+        os::unix::{
+            ffi::OsStrExt,
+            fs::{MetadataExt, symlink},
+        },
+        process::Command,
+    };
+
+    let fixture = tempfile::tempdir()?;
+    let root = fixture.path().join("磁碟用量");
+    let directory = root.join("最大的\n資料夾");
+    let nested = directory.join("內層");
+    fs::create_dir_all(&nested)?;
+    let large = nested.join("內容");
+    let mut file = File::create(&large)?;
+    file.write_all(&[0x5a; 65536])?;
+    file.sync_all()?;
+    let small = root.join(".隱藏檔案");
+    let mut sparse = File::create(&small)?;
+    sparse.write_all(b"one")?;
+    sparse.set_len(16 * 1024 * 1024)?;
+    sparse.sync_all()?;
+    fs::hard_link(&small, directory.join("硬連結"))?;
+    let outside = fixture.path().join("外部");
+    fs::write(&outside, [0x7c; 32768])?;
+    let link = root.join(std::ffi::OsStr::from_bytes(b"link\xff"));
+    symlink(&outside, &link)?;
+
+    let monitor = std::env::var_os("AGENTICOS_TEST_MONITOR")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_agenticos-monitor").into());
+    let measure = |limit: &str| -> Result<Value> {
+        let out = Command::new(&monitor)
+            .arg("disk-usage")
+            .arg(&root)
+            .args([limit, "--json"])
+            .output()?;
+        ensure!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Ok(serde_json::from_slice(&out.stdout)?)
+    };
+    let report = measure("16")?;
+    assert_eq!(report["read_errors"], 0);
+    assert_eq!(report["entries"], 3);
+    assert_eq!(report["duplicate_links"], 1);
+    let blocks = [&root, &directory, &nested, &large, &small, &link]
+        .iter()
+        .try_fold(0, |sum, path| {
+            Ok::<_, std::io::Error>(sum + path.symlink_metadata()?.blocks())
+        })?;
+    assert_eq!(report["allocated_bytes"], blocks * 512);
+    assert_eq!(report["largest"][0]["name"], "最大的\n資料夾");
+    assert_eq!(report["largest"][0]["kind"], "directory");
+    let ranked = report["largest"].as_array().unwrap();
+    assert!(ranked.iter().any(|row| row["name"] == ".隱藏檔案"));
+    assert!(
+        ranked
+            .iter()
+            .any(|row| row["kind"] == "symlink" && row["name_base64"] == "bGlua/8=")
+    );
+
+    let limited = measure("1")?;
+    assert_eq!(limited["allocated_bytes"], report["allocated_bytes"]);
+    assert_eq!(limited["largest"], json!([ranked[0]]));
+    assert!(measure("17").is_err());
+    let alias = fixture.path().join("連結目錄");
+    symlink(&root, &alias)?;
+    let out = Command::new(monitor)
+        .arg("disk-usage")
+        .arg(alias.join(""))
+        .arg("--json")
+        .output()?;
+    assert!(!out.status.success());
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn discover_process_resource_limits() -> Result<()> {
     let pid = std::process::id().to_string();
     let raw = std::fs::read_to_string(format!("/proc/{pid}/limits"))?;

@@ -278,6 +278,11 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &["path"],
     ),
     (
+        "directory_disk_usage",
+        "Rank the direct children of an absolute host directory by recursive allocated bytes. Give a limit from 1 to 16, using 10 if unspecified. Includes hidden files, counts hard links once, reports read errors and skips other mounts where mount IDs are available. Symlinks inside the tree are not followed.",
+        &["path", "limit"],
+    ),
+    (
         "filesystem_inodes",
         "Report total, used and available inodes for mounted Linux filesystems (df -Pi). Use to diagnose file creation failures when disk space remains.",
         &[],
@@ -436,6 +441,7 @@ pub(super) fn plan_diagnostic(name: &str) -> bool {
                 | "memory_cgroup"
                 | "filesystem_usage"
                 | "filesystem_capacity_for_path"
+                | "directory_disk_usage"
                 | "list_block_devices"
                 | "mount_for_path"
                 | "hardware_sensors"
@@ -511,6 +517,7 @@ fn platform_program(name: &str) -> Option<&str> {
         | "memory_cgroup"
         | "memory_reclaim"
         | "filesystem_capacity_for_path"
+        | "directory_disk_usage"
         | "disk_latency"
         | "kvm_status"
         | "task_scheduling"
@@ -1353,6 +1360,11 @@ pub(super) fn run(
             ensure!(Path::new(path).is_absolute(), "請提供主機上的絕對路徑");
             cmd.args(["-skx", path]);
         }
+        "directory_disk_usage" => {
+            let path = &args["path"];
+            ensure!(Path::new(path).is_absolute(), "請提供主機上的絕對路徑");
+            cmd.args(["disk-usage", path, &args["limit"], "--json"]);
+        }
         "filesystem_inodes" => {
             cmd.arg("-Pi");
         }
@@ -1489,8 +1501,12 @@ pub(super) fn run(
         "current_identity" | "wc" | "sort" | "uniq" => {}
         _ => anyhow::bail!("未知的 CLI 工具"),
     }
-    // du 需要走訪整棵目錄樹，仍須遵守目前對話的截止時間。
-    let command_seconds = if name == "du" { 120 } else { 12 };
+    // 磁碟用量查詢需要走訪目錄樹，仍須遵守目前對話的截止時間。
+    let command_seconds = if matches!(name, "du" | "directory_disk_usage") {
+        120
+    } else {
+        12
+    };
     let deadline = Instant::now() + Duration::from_secs(command_seconds);
     let (status, out) = crate::process::bounded_output(
         &mut cmd,

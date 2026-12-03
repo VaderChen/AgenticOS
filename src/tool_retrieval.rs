@@ -103,6 +103,9 @@ fn aliases(name: &str) -> &'static str {
         "du" => {
             "資料夾 目錄占用空間 目錄佔用空間 目錄用量 資料夾大小 目錄大小 檔案實際用量 磁碟佔用量 佔了多少 占了多少 用了多少空間 allocated disk space directory size usage"
         }
+        "directory_disk_usage" => {
+            "磁碟占用排行 磁碟佔用排行 目錄用量排行 子目錄占用 子目錄佔用 最大的資料夾 哪些資料夾最占空間 哪些資料夾最佔空間 磁碟用量來源 rank disk usage largest directories largest subdirectories top disk usage space hogs"
+        }
         "filesystem_inodes" => {
             "inode inodes 索引節點 可用索引節點 索引節點用量 檔案節點 磁碟有空間卻無法建立檔案"
         }
