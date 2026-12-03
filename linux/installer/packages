@@ -71,7 +71,8 @@ while read -r component version; do
       for n in pidstat lslocks namei getfacl pgrep; do
         test -x "$root/$runtime/usr/bin/$n" || { echo "請重新建置含 $n 的網路與系統工具包" >&2; exit 1; }
       done
-      for n in usr/bin/agenticos-ext4-copy sbin/e2fsck usr/sbin/e2image sbin/nstat; do
+      for n in usr/bin/agenticos-ext4-copy sbin/e2fsck usr/sbin/e2image sbin/nstat \
+               usr/bin/taskset usr/bin/chrt usr/bin/ionice usr/bin/renice; do
         test -x "$root/$runtime/$n" || { echo "請重新建置含 $n 的系統工具包" >&2; exit 1; }
         link /usr/local/libexec/agenticos-net "usr/local/bin/${n##*/}"
       done

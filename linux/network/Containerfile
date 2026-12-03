@@ -31,6 +31,8 @@ COPY --from=process_tools /usr/bin/lslocks /usr/bin/lslocks
 COPY --from=process_tools /usr/bin/namei /usr/bin/namei
 COPY --from=process_tools /usr/bin/getfacl /usr/bin/getfacl
 COPY --from=process_tools /usr/lib/libacl.so.1 /usr/lib/libacl.so.1
+# 用獨立層覆蓋 BusyBox 的同名連結，保留 util-linux 的完整工具。
+COPY --link --from=process_tools /usr/bin/taskset /usr/bin/chrt /bin/ionice /usr/bin/renice /usr/bin/
 COPY --from=ext_tools /tmp/agenticos-ext4-copy /usr/bin/agenticos-ext4-copy
 COPY --from=ext_tools /sbin/e2fsck /sbin/e2fsck
 COPY --from=ext_tools /usr/sbin/e2image /usr/sbin/e2image

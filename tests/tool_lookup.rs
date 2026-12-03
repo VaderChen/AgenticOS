@@ -44,7 +44,11 @@ impl Model for Discovery<'_> {
                 ("desktop", "find_tools", json!({"query":self.query}))
             }
             1 => {
-                assert!(has(self.namespace, self.name));
+                assert!(
+                    has(self.namespace, self.name),
+                    "查詢 `{}` 未提供 {}.{}：{}",
+                    self.query, self.namespace, self.name, h.last().unwrap()["output"]
+                );
                 let output: Value =
                     serde_json::from_str(h.last().unwrap()["output"].as_str().unwrap())?;
                 let matches = output["matches"].as_array().unwrap();
@@ -480,11 +484,19 @@ fn discover_process_namespaces() -> Result<()> {
 #[ignore = "需要安裝 Linux 系統工具 agenticos-monitor"]
 fn discover_task_scheduling() -> Result<()> {
     let pid = std::process::id().to_string();
-    for query in [
-        "查這個執行緒的 CPU 親和性與排程策略",
-        "show CPU affinity and scheduling policy for this thread",
+    for (query, field) in [
+        ("查這個執行緒的 CPU 親和性與排程策略", "allowed_cpus"),
+        (
+            "show CPU affinity and scheduling policy for this thread",
+            "allowed_cpus",
+        ),
+        ("查這個執行緒的磁碟 I/O 優先序", "io_priority"),
+        (
+            "show this thread's configured I/O scheduling priority",
+            "io_priority",
+        ),
     ] {
-        discover(query, "task_scheduling", json!({"pid":pid}), "allowed_cpus")?;
+        discover(query, "task_scheduling", json!({"pid":pid}), field)?;
     }
     Ok(())
 }

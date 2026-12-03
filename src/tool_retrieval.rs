@@ -153,7 +153,7 @@ fn aliases(name: &str) -> &'static str {
             "KVM 虛擬化能力 硬體虛擬化 硬體輔助虛擬化 虛擬機加速 虛擬化加速 虛擬機權限 KVM權限 軟體模擬 kvm virtualization acceleration hypervisor acceleration tcg virtual machine accelerator /dev/kvm"
         }
         "task_scheduling" => {
-            "CPU親和性 親和性 核心限制 綁核 核心綁定 允許的核心 允許在哪些核心 允許的CPU 排程策略 排程政策 即時優先序 排程優先序 cpu affinity allowed cores cpu pinning scheduler policy realtime priority taskset chrt"
+            "CPU親和性 親和性 核心限制 綁核 核心綁定 允許的核心 允許在哪些核心 允許的cpu cpu綁定 排程策略 排程政策 即時優先序 排程優先序 磁碟i/o優先序 i/o優先序 磁碟優先序 磁碟優先權 儲存排程類別 cpu affinity allowed cores cpu pinning scheduler scheduling policy realtime priority io i/o ioprio taskset chrt ionice renice"
         }
         "top_io_processes" => {
             "程序磁碟讀寫 行程磁碟讀寫 程序io排行 行程io排行 磁碟讀寫排行 磁碟讀寫最多 磁碟讀寫速率排行 哪個程序正在讀寫磁碟 哪個程序在讀寫磁碟 哪個行程在讀寫磁碟 哪個行程正在讀寫磁碟 哪個程序正在用磁碟 哪個程序最吃磁碟 磁碟吞吐量排行 目前誰在寫磁碟 iotop top-io busiest writers readers disk io i/o"
@@ -416,6 +416,11 @@ mod tests {
             ("per device disk throughput", "iostat"),
             ("sample per-process I/O rates for this PID", "pidstat"),
             ("查指定程序與執行緒的自願切換率", "pidstat"),
+            ("查這個執行緒的磁碟 I/O 優先序", "task_scheduling"),
+            (
+                "show this thread's configured I/O scheduling priority",
+                "task_scheduling",
+            ),
         ] {
             assert_eq!(
                 search(&catalog, query, 1, |_| true)[0].name,

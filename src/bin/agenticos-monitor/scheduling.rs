@@ -61,6 +61,44 @@ fn policy(id: u32) -> &'static str {
 }
 
 #[derive(Serialize)]
+struct IoPriority {
+    class_id: u16,
+    class: &'static str,
+    level: Option<u16>,
+}
+
+fn decode_io_priority(raw: u16) -> IoPriority {
+    // Linux UAPI 把類別放在高三位元，RT 與 BE 的級別在低三位元。
+    let class_id = raw >> 13;
+    IoPriority {
+        class_id,
+        class: match class_id {
+            0 => "none",
+            1 => "realtime",
+            2 => "best-effort",
+            3 => "idle",
+            _ => "unknown",
+        },
+        level: matches!(class_id, 1 | 2).then_some(raw & 7),
+    }
+}
+
+fn read_io_priority(tid: u32) -> io::Result<IoPriority> {
+    const IOPRIO_WHO_PROCESS: libc::c_long = 1;
+    let raw = unsafe {
+        libc::syscall(
+            libc::SYS_ioprio_get,
+            IOPRIO_WHO_PROCESS,
+            libc::c_long::from(tid),
+        )
+    };
+    if raw < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(decode_io_priority(raw as u16))
+}
+
+#[derive(Serialize)]
 struct Scheduling<'a> {
     pid: u32,
     tid: u32,
@@ -73,6 +111,8 @@ struct Scheduling<'a> {
     rt_priority: Option<u32>,
     allowed_cpus: Option<String>,
     allowed_mask_hex: Option<String>,
+    io_priority: Option<IoPriority>,
+    io_priority_error: Option<&'static str>,
 }
 
 fn parse<'a>(tid: u32, stat: &'a str, affinity: Affinity) -> Result<Scheduling<'a>> {
@@ -95,21 +135,36 @@ fn parse<'a>(tid: u32, stat: &'a str, affinity: Affinity) -> Result<Scheduling<'
         rt_priority,
         allowed_cpus: affinity.list,
         allowed_mask_hex: affinity.mask,
+        io_priority: None,
+        io_priority_error: None,
     })
 }
 
 pub(super) fn print(raw: &str, json: bool) -> Result<()> {
     let tid = activity::positive_pid(raw)?;
-    // 從同一個 procfs 目錄開啟兩份檔案，避免執行緒消失後混入重用 TID 的新資料。
+    // 讀完數字 TID 的 I/O 優先序，再從原 procfs 目錄讀 stat 核對執行緒仍存在。
     let dir = File::open(format!("/proc/{tid}")).with_context(|| format!("無法開啟 TID {tid}"))?;
     let read = |name| {
         openat(&dir, name, OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty())
             .map(File::from)
             .with_context(|| format!("無法讀取 TID {tid} 的 {name}"))
     };
+    let affinity = affinity(BufReader::new(read("status")?))?;
+    let io_priority = read_io_priority(tid);
     let mut buf = [0; 1024];
     let stat = activity::read_stat_file(read("stat")?, &mut buf)?;
-    let row = parse(tid, &stat, affinity(BufReader::new(read("status")?))?)?;
+    let mut row = parse(tid, &stat, affinity)?;
+    match io_priority {
+        Ok(value) => row.io_priority = Some(value),
+        Err(error) => {
+            row.io_priority_error = Some(match error.raw_os_error() {
+                Some(libc::EPERM | libc::EACCES) => "permission_denied",
+                Some(libc::ENOSYS | libc::EOPNOTSUPP) => "unsupported",
+                Some(libc::ESRCH) => "not_found",
+                _ => "unavailable",
+            });
+        }
+    }
     let mut out = BufWriter::new(io::stdout().lock());
     if json {
         writeln!(out, "{}", serde_json::to_string(&row)?)?;
@@ -138,6 +193,25 @@ pub(super) fn print(raw: &str, json: bool) -> Result<()> {
         if let Some(rt) = row.rt_priority {
             writeln!(out, "即時優先序\t{rt}")?;
         }
+        if let Some(priority) = &row.io_priority {
+            write!(
+                out,
+                "I/O 排程類別\t{} ({})",
+                priority.class, priority.class_id
+            )?;
+            if let Some(level) = priority.level {
+                write!(out, "，級別 {level}")?;
+            }
+            writeln!(out)?;
+        } else if let Some(reason) = row.io_priority_error {
+            let reason = match reason {
+                "permission_denied" => "權限不足",
+                "unsupported" => "核心不支援",
+                "not_found" => "找不到執行緒",
+                _ => "無法讀取",
+            };
+            writeln!(out, "I/O 排程類別\t{reason}")?;
+        }
     }
     if let Err(e) = out.flush()
         && e.kind() != io::ErrorKind::BrokenPipe
@@ -150,6 +224,20 @@ pub(super) fn print(raw: &str, json: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn io_priority_decodes_levels_independently_of_device_hints() {
+        let best_effort = decode_io_priority((2 << 13) | (6 << 3) | 5);
+        assert_eq!(
+            (best_effort.class_id, best_effort.class, best_effort.level),
+            (2, "best-effort", Some(5))
+        );
+        let realtime = decode_io_priority(1 << 13);
+        assert_eq!((realtime.class, realtime.level), ("realtime", Some(0)));
+        assert_eq!(decode_io_priority(0).class, "none");
+        assert_eq!(decode_io_priority(3 << 13).level, None);
+        assert_eq!(decode_io_priority(7 << 13).class, "unknown");
+    }
 
     #[test]
     fn affinity_and_schedule_keep_tid_scope_and_optional_fields() {

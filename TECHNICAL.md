@@ -528,7 +528,9 @@ Linux 繁體中文朗讀使用離線的 PrimeTTS 台灣華語女聲與小麥注�
 
 要查看同一程序裡哪條執行緒在運作，可問「列出 PID 123 的執行緒」，或執行 `agenticos-monitor threads 123`。每頁最多列出 32 條執行緒，包含 TID、名稱、狀態、累計的使用者與核心 CPU 秒數、最近使用的 CPU 核心，以及系統允許讀取的睡眠等待位置。加上 `--json` 可取得結構化資料。比較兩次查詢中同一 TID 與啟動時間的 CPU 秒數，可找出量測期間正在耗用 CPU 的執行緒。
 
-若要了解執行緒能使用哪些核心，可問 Agent「TID 123 能使用哪些 CPU？排程策略是什麼？」或執行 `agenticos-monitor scheduling 123 --json`。結果含核心允許清單、最近執行的 CPU、排程策略、即時優先序及 nice 值。傳入 PID 可查看該程序的主執行緒。
+要查執行緒可用的 CPU 與 I/O 優先序，可問 Agent「TID 123 的 CPU 綁定與磁碟優先序是什麼？」或執行 `agenticos-monitor scheduling 123 --json`。傳入 PID 可查看程序的主執行緒。結果包含可用 CPU、最近執行的 CPU、CPU 排程策略、即時優先序、nice 值，以及核心回報的 I/O 類別與級別。`none` 表示未明確設定 I/O 類別，實際效果取決於儲存裝置的排程器。核心拒絕或無法提供 I/O 優先序時，其餘排程資料仍可查閱。[Linux I/O 優先序](https://docs.kernel.org/block/ioprio.html)
+
+系統工具包也提供 util-linux 的 `taskset`、`chrt`、`ionice` 與 `renice`。終端機可用 `taskset -pc 123` 查 CPU 綁定、`chrt -p 123` 查 CPU 排程策略、`ionice -p 123` 查 I/O 優先序，或用 `renice` 調整有權限管理的程序。Agent 可透過 `task_scheduling` 查閱排程資料。[Alpine util-linux-misc 套件](https://pkgs.alpinelinux.org/package/v3.24/main/x86_64/util-linux-misc)
 
 若要判斷兩個程序是否共用網路、掛載點或其他 Linux 命名空間，可問 Agent「查 PID 123 的命名空間編號」，或執行 `agenticos-monitor namespaces 123 --json`。在同一個運作中的 Linux 核心內，比較兩個 PID 的同類命名空間編號即可。查詢保留核心提供的欄位，權限不足的項目會顯示 `null` 及原因。結果附帶 `start_ticks`，可和程序詳情核對 PID 是否已被重新分配。[Linux 命名空間手冊](https://man7.org/linux/man-pages/man7/namespaces.7.html)
 

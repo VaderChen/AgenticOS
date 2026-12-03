@@ -1,7 +1,7 @@
 # 套件名稱、上游版本與發行修訂
 fonts	0.1.0-r1
 desktop	@build
-network	0.1.0-r4
+network	0.1.0-r5
 voice	0.1.0-r1
 webview	0.1.0-r5
 chrome	0.1.0-r4

@@ -239,7 +239,7 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "task_scheduling",
-        "Read the CPU affinity, last CPU, scheduler policy, nice and real-time priority of one Linux thread. Supply a positive decimal PID for the leader or a TID for a specific thread. The allowed CPU list or hex mask describes its current affinity, not a CPU time quota.",
+        "Read CPU affinity, last CPU, scheduler policy, nice, real-time priority and configured storage I/O priority of one Linux thread. Supply a positive decimal PID for the leader or a TID for a specific thread. An I/O class of none indicates no explicit class. The allowed CPU list or hex mask describes its current affinity, not a CPU time quota.",
         &["pid"],
     ),
     (
