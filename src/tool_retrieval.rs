@@ -140,6 +140,9 @@ fn aliases(name: &str) -> &'static str {
         "process_open_files" => {
             "程序開啟的檔案 程序開啟的文件 行程開啟的檔案 開啟哪些檔案 開啟的檔案描述元 程序描述元 lsof lsfd descriptors handles"
         }
+        "process_sockets" => {
+            "程序通訊端 程序網路連線 行程網路連線 pid通訊端 pid的tcp連線 pid的udp連線 pid的連線 pid目前連到 程序連到哪裡 程序socket 程序連線目的地 通訊端端點 本機端點 遠端端點 通訊端佇列 tcp通訊端 udp通訊端 unix通訊端 通訊端路徑 process sockets per-process tcp udp connections endpoints"
+        }
         "process_deleted_files" => {
             "已刪除仍占空間 已刪除仍佔空間 已刪除但仍開啟 刪除後空間沒回來 刪除後未釋放空間 未連結檔案 已刪除檔案 解除連結 deleted unlinked lsof+L1"
         }
@@ -345,6 +348,24 @@ pub(super) fn search<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distinguishes_socket_summary_from_process_endpoints() {
+        let catalog = [
+            Tool::new("cli", "ss", "Show socket statistics", &[]),
+            Tool::new("cli", "process_sockets", "List TCP or UDP socket endpoints for a PID", &[]),
+            Tool::new("cli", "listening_ports", "List TCP listeners and unconnected UDP sockets", &[]),
+        ];
+        let catalog = catalog.into_iter().map(|t| (t.name.clone(), t)).collect();
+        for (query, expected) in [
+            ("socket", "ss"),
+            ("查這個 PID 的通訊端與遠端端點", "process_sockets"),
+            ("show TCP socket endpoints for this process", "process_sockets"),
+            ("哪個程序佔用連接埠", "listening_ports"),
+        ] {
+            assert_eq!(search(&catalog, query, 1, |_| true)[0].name, expected, "{query}");
+        }
+    }
 
     #[test]
     fn punctuation_and_mixed_language_queries_preserve_name_and_alias_matches() {

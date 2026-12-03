@@ -106,6 +106,26 @@ fn discover_current_identity() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn discover_process_socket_endpoints() -> Result<()> {
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
+    let endpoint = listener.local_addr()?.to_string();
+    for question in [
+        "列出這個 PID 的 TCP 通訊端與本機端點",
+        "查這個 PID 目前連到哪裡",
+        "show TCP and UDP socket endpoints for a specific PID",
+    ] {
+        discover(
+            question,
+            "process_sockets",
+            json!({"pid": std::process::id().to_string(), "cursor": "0"}),
+            &endpoint,
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn discover_process_identity() -> Result<()> {
     let pid = std::process::id().to_string();
     for question in [

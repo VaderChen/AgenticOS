@@ -17,6 +17,8 @@ pub mod process_identity;
 pub mod process_memory;
 mod redfish;
 #[cfg(target_os = "linux")]
+pub mod sockets;
+#[cfg(target_os = "linux")]
 pub mod threads;
 #[cfg(target_os = "linux")]
 pub mod unlinked_files;

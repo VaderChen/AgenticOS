@@ -573,6 +573,8 @@ Local_NVidia 的 Linux 6.18.66 實測同一 AMD 客戶端複製成兩個描述�
 
 要查程序開啟的檔案，可問「列出 PID 123 開啟的檔案」，或執行 `agenticos-monitor open-files 123`。結果列出 Linux 檔案描述元編號與目標，可辨識路徑、管線及 socket。每頁最多查詢 32 個描述元，還有資料時會顯示下一頁指令。加上 `--json` 可取得結構化結果，將 `next_cursor` 放在 PID 之後可繼續查詢。工具沿用執行帳號的 procfs 權限，每次翻頁都會核對程序啟動時間。
 
+要查某個程序正在監聽或連線的端點，可問 Agent「列出 PID 123 的 TCP 與 UDP 通訊端」，或執行 `agenticos-monitor process-sockets 123 --json`。工具以 FD 的 inode 比對該程序網路命名空間的唯讀核心表格，列出 IPv4／IPv6 端點、狀態、核心佇列原始值，以及 Unix socket 的類型與路徑（若核心有回報）。佇列值的意義依協定與狀態而異。不同 FD 可能共用同一 inode。核心表格無法讀取、達到掃描上限，或 socket 屬於其他命名空間時，未解析的項目仍保留 FD 與 inode。每頁檢查最多 128 個 FD、列出最多 12 筆。只要有 `next_cursor`，即使當頁沒有項目也能續查。Agent 透過 `find_tools` 取得同一項查詢的參數，沿用 NR-Intern 的按需提供工具定義方式。[Linux procfs 網路命名空間](https://man7.org/linux/man-pages/man5/proc_pid_net.5.html) · [Linux TCP 核心表格](https://docs.kernel.org/networking/proc_net_tcp.html)
+
 檔案刪除後空間仍未釋放時，可問 Agent「PID 123 還開著哪些已刪除的檔案？」或執行 `agenticos-monitor deleted-files 123 --json`。結果列出連結數為零、仍由該程序持有的普通檔案，含 FD、裝置、inode、檔案長度與實際配置的位元組。相同裝置與 inode 的多個 FD 共用同一份空間。裝置欄位可用來區分磁碟與記憶體檔案系統。
 
 要追查哪個程式啟動了某個 PID，可問 Agent「查 PID 123 的父程序」，或執行 `agenticos-monitor process-tree 123 ancestors`。把方向改為 `descendants` 可列出子孫程序。每頁最多 32 筆，顯示 PID、父 PID、名稱與深度。加上 `--json` 可取得下一頁游標。每次翻頁都會重新讀取目前可見的程序。

@@ -75,6 +75,11 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
         &["pid", "cursor"],
     ),
     (
+        "process_sockets",
+        "List one local Linux process's socket file descriptors with TCP or UDP endpoints, states, kernel queue values, or Unix socket paths when visible in its network namespace. Supply a positive decimal PID and cursor 0 to start. Follow next_cursor even on an empty page. Null details mean the socket could not be resolved in the available tables.",
+        &["pid", "cursor"],
+    ),
+    (
         "process_deleted_files",
         "Find open but unlinked regular files held by one Linux process after deletion (lsof +L1). Includes FD, device, inode, apparent size and allocated bytes. Multiple FDs may share one device/inode; count that allocation once. Includes anonymous temporary files on disk or tmpfs. Follow next_cursor even after an empty page. Supply a positive PID and cursor 0 to begin.",
         &["pid", "cursor"],
@@ -480,6 +485,7 @@ pub(super) fn plan_diagnostic(name: &str) -> bool {
                 | "process_memory"
                 | "process_tree"
                 | "process_threads"
+                | "process_sockets"
                 | "task_scheduling"
                 | "service_status"
                 | "network_counters"
@@ -497,6 +503,7 @@ fn platform_program(name: &str) -> Option<&str> {
         | "process_identity"
         | "process_cgroups"
         | "process_open_files"
+        | "process_sockets"
         | "process_deleted_files"
         | "system_pressure"
         | "system_file_handles"
@@ -584,6 +591,9 @@ fn program(name: &str) -> Option<&str> {
         "wireless_blocks" => Path::new("/sys/class/rfkill").is_dir(),
         "sysctl" => Path::new("/proc/sys").is_dir(),
         "process_open_files" | "process_deleted_files" => Path::new("/proc/self/fd").is_dir(),
+        "process_sockets" => {
+            Path::new("/proc/self/fd").is_dir() && Path::new("/proc/self/net").is_dir()
+        }
         "system_pressure" => {
             Path::new("/proc/loadavg").is_file()
                 || Path::new("/proc/stat").is_file()
@@ -1223,6 +1233,18 @@ pub(super) fn run_with_stop(
         #[cfg(target_os = "linux")]
         "process_open_files" => {
             let page = crate::monitor::descriptors::read_page(&args["pid"], &args["cursor"])?;
+            return Ok(json!({"stdout":serde_json::to_string(&page)?,"exit_code":0}));
+        }
+        #[cfg(target_os = "linux")]
+        "process_sockets" => {
+            let page = crate::monitor::sockets::read_page(&args["pid"], &args["cursor"], &|| {
+                ensure!(
+                    !stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire)),
+                    crate::fault("interrupted")
+                );
+                ensure!(until.is_none_or(|t| Instant::now() < t), "工具執行逾時");
+                Ok(())
+            })?;
             return Ok(json!({"stdout":serde_json::to_string(&page)?,"exit_code":0}));
         }
         #[cfg(target_os = "linux")]

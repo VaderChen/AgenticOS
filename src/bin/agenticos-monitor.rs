@@ -480,6 +480,69 @@ fn main_result() -> Result<()> {
         return Ok(());
     }
     #[cfg(target_os = "linux")]
+    if op == "process-sockets" {
+        let json = args.last().is_some_and(|s| s == "--json");
+        let fields = &args[1..args.len() - usize::from(json)];
+        ensure!(
+            (1..=2).contains(&fields.len()) && fields.iter().all(|s| !s.starts_with('-')),
+            "用法：agenticos-monitor process-sockets PID [CURSOR] [--json]"
+        );
+        let cursor = fields.get(1).map_or("0", String::as_str);
+        let page = monitor::sockets::read_page(&fields[0], cursor, &|| Ok(()))?;
+        if json {
+            println!("{}", serde_json::to_string(&page)?);
+        } else {
+            println!("PID {}，啟動計數 {}", page.pid, page.start_ticks);
+            println!("FD\tINODE\t協定\t狀態\t本機端點／路徑\t遠端端點\t接收佇列\t傳送佇列");
+            for entry in page.entries {
+                let Some(details) = entry.details else {
+                    println!("{}\t{}\t未解析", entry.fd, entry.inode);
+                    continue;
+                };
+                let state = match details.socket_type {
+                    Some(kind) => format!("{kind} {}", details.state),
+                    None => details.state.into(),
+                };
+                let local = details
+                    .local
+                    .map(|a| a.to_string())
+                    .or(details.path)
+                    .unwrap_or_else(|| "—".into());
+                let remote = details.remote.map_or_else(|| "—".into(), |a| a.to_string());
+                let rx = details
+                    .rx_queue
+                    .map_or_else(|| "—".into(), |n| n.to_string());
+                let tx = details
+                    .tx_queue
+                    .map_or_else(|| "—".into(), |n| n.to_string());
+                println!(
+                    "{}\t{}\t{}\t{state}\t{}\t{remote}\t{rx}\t{tx}",
+                    entry.fd,
+                    entry.inode,
+                    details.protocol,
+                    local.escape_debug()
+                );
+            }
+            println!(
+                "已檢查 {} 個描述元，已變更 {}，權限不足 {}",
+                page.scanned_fds, page.changed_fds, page.denied_fds
+            );
+            if !page.unavailable_tables.is_empty() {
+                println!("無法讀取的核心表格  {}", page.unavailable_tables.join(", "));
+            }
+            if !page.limited_tables.is_empty() {
+                println!("已達查詢上限的核心表格  {}", page.limited_tables.join(", "));
+            }
+            if let Some(cursor) = page.next_cursor {
+                println!(
+                    "下一頁  agenticos-monitor process-sockets {} {cursor}",
+                    page.pid
+                );
+            }
+        }
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
     if matches!(op, "open-files" | "deleted-files" | "threads") {
         let json = args.last().is_some_and(|s| s == "--json");
         let fields = &args[1..args.len() - usize::from(json)];
@@ -955,7 +1018,7 @@ fn main_result() -> Result<()> {
             );
             #[cfg(target_os = "linux")]
             println!(
-                "agenticos-monitor file-handles [--json]\nagenticos-monitor mount-policy PATH [--json]\nagenticos-monitor filesystem-capacity PATH [--json]\nagenticos-monitor disk-latency DEVICE [--json]\nagenticos-monitor kvm [--json]\nagenticos-monitor cpu-cgroup [--json]\nagenticos-monitor io-cgroup [PID|self] [CURSOR] [--json]\nagenticos-monitor memory-cgroup [--json]\nagenticos-monitor memory-reclaim [--json]\nagenticos-monitor top-io [--json]\nagenticos-monitor open-files PID [CURSOR] [--json]\nagenticos-monitor deleted-files PID [CURSOR] [--json]\nagenticos-monitor threads PID [CURSOR] [--json]\nagenticos-monitor namespaces PID [--json]\nagenticos-monitor cgroups PID [--json]\nagenticos-monitor scheduling PID或TID [--json]\nagenticos-monitor process-memory PID [--json]\nagenticos-monitor process-tree PID ancestors|descendants [CURSOR] [--json]"
+                "agenticos-monitor file-handles [--json]\nagenticos-monitor mount-policy PATH [--json]\nagenticos-monitor filesystem-capacity PATH [--json]\nagenticos-monitor disk-latency DEVICE [--json]\nagenticos-monitor kvm [--json]\nagenticos-monitor cpu-cgroup [--json]\nagenticos-monitor io-cgroup [PID|self] [CURSOR] [--json]\nagenticos-monitor memory-cgroup [--json]\nagenticos-monitor memory-reclaim [--json]\nagenticos-monitor top-io [--json]\nagenticos-monitor open-files PID [CURSOR] [--json]\nagenticos-monitor deleted-files PID [CURSOR] [--json]\nagenticos-monitor process-sockets PID [CURSOR] [--json]\nagenticos-monitor threads PID [CURSOR] [--json]\nagenticos-monitor namespaces PID [--json]\nagenticos-monitor cgroups PID [--json]\nagenticos-monitor scheduling PID或TID [--json]\nagenticos-monitor process-memory PID [--json]\nagenticos-monitor process-tree PID ancestors|descendants [CURSOR] [--json]"
             );
             println!(
                 "agenticos-monitor net-counters [--json]\nagenticos-monitor sensors [--json]\nagenticos-monitor pressure\nagenticos-monitor power [--json]\nagenticos-monitor process PID [--json]\nagenticos-monitor processes [--cpu] [--json]\nagenticos-monitor hardware [--json|--ui|--ui-events]\nagenticos-monitor read|watch [local|NAME] [--json|--ui-events]\nagenticos-monitor read|watch local --processes|--disks|--network --ui-events\nagenticos-monitor inventory NAME [--json|--ui-events]\nagenticos-monitor watch NAME --inventory [--json|--ui-events]\nagenticos-monitor list\nagenticos-monitor add redfish NAME HTTPS_ORIGIN USER [--ca PEM]\nagenticos-monitor add ipmi NAME HOST[:PORT] USER [--cipher 17|3]\nagenticos-monitor remove NAME"
