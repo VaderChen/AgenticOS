@@ -772,18 +772,19 @@ void linux_surface_draw(int w, int h) {
     if (ota_view_from_media()) { first_wifi=false; linux_open_panel(WIN_OTA); }
     else if (install_view_active()) { first_wifi=false; install_view_poll(); window_open(WIN_INSTALL); }
     else {
-      offer_local_ai = access("/etc/agenticos/local-ai-offer", F_OK) == 0;
+      offer_local_ai = access(LOCAL_AI_OFFER, F_OK) == 0;
       if (first_wifi) linux_wifi_open();
     }
   }
-  // 首次網路設定需要先能操作。關閉後才消耗一次性的本地 AI 提示。
-  if (offer_local_ai && !window_get(WIN_WIFI)->open && !screen_guard_active()) {
+  // 先讓使用者完成網路設定，等首次設定視窗關閉後再清除磁碟上的提示。
+  if (offer_local_ai && !power_waiting() && !window_get(WIN_WIFI)->open &&
+      !window_get(WIN_PROVIDER)->open && !screen_guard_active()) {
     offer_local_ai = false;
-    if (unlink("/etc/agenticos/local-ai-offer") == 0 &&
-        access("/etc/agenticos/provider.json", R_OK) != 0 &&
-        !window_get(WIN_PROVIDER)->open) {
+    if (access("/etc/agenticos/provider.json", R_OK) != 0) {
       provider_offer_local();
       window_open(WIN_PROVIDER);
+    } else {
+      unlink(LOCAL_AI_OFFER);
     }
   }
   if (!desktop_simple()) shell_draw_dock(h);

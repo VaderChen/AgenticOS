@@ -1,8 +1,9 @@
 #pragma once
 #include <stdbool.h>
+#define LOCAL_AI_OFFER "/etc/agenticos/local-ai-offer"
 void provider_open(bool installer);
 void provider_offer_local(void);
-void provider_close(void);
+bool provider_close(void);
 void provider_draw(int w, int h);
 bool provider_tap(int x, int y, int w, int h);
 void provider_poll(void);

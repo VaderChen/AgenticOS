@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include "view.h"
 #include "../controls.h"
+#include "../power.h"
 #include "../surface.h"
 #include "../shell-menu.h"
 #include "strings.h"
@@ -121,7 +122,7 @@ static void command(const char *action,const char *disk) {
   if (!fclose(f) && ok) rename(STATE "request.tmp",STATE "request");
 }
 static void action(void) {
-  if (!strcmp(status,"done")) { command("restart",""); return; }
+  if (!strcmp(status,"done")) { power_restart(); return; }
   if (step==TOOLS) { step=DISK; return; }
   if (strcmp(status,"ready") || !count) return;
   if (confirm) { command("install",disks[chosen]); confirm=false; }

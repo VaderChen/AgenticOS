@@ -24,6 +24,8 @@ Linux 桌面依 framebuffer 尺寸設定畫布。1280 × 720、1280 × 800 與 1
 
 P10 可用實體音量鍵調整喇叭音量。按鍵時會短暫顯示音量條與百分比，點右上喇叭圖示可調整音量或靜音。點右上螢幕圖示，可點選或拖曳亮度條，在 1% 至 100% 之間即時調整背光。點「關閉螢幕」或短按電源鍵即可熄屏，再按電源鍵會恢復熄屏前的亮度。螢幕關閉期間暫停桌面動畫，背景服務繼續運作。
 
+在電源視窗選擇「立即關機」或「重新啟動」後，桌面先顯示等待動畫和動作說明，再交由系統關閉服務與卸載磁碟。等待畫面保留到系統接手，若命令失敗會回到電源選項並顯示錯誤。安裝精靈完成後的重開機使用同一流程。
+
 左上系統選單可開啟設定、終端機、計畫與活動監視器。左下 Dock 可用觸控開啟 Apps、Google Chrome、終端機及計畫。右側半透明狀態列以圖示呈現網路、電量、帳號、用量與輸入狀態，時鐘顯示時、分。點圖示可查詢詳細資料。在視窗右上角可最大化、縮小或關閉，縮小的視窗可從畫面底部還原。Apps 頁支援安裝、開啟和卸載套件。
 
 點右上角藍牙圖示，或從「系統設定」開啟「藍牙」。先讓鍵盤或滑鼠進入配對模式，點「搜尋裝置」，選取名稱後點「配對」。若鍵盤要求輸入畫面上的數字，請在該鍵盤輸入後按 Enter。裝置詳細資料可用來連線、中斷連線或移除配對。
@@ -581,7 +583,7 @@ ARM64 與 x64 各提供一個標準 UEFI 安裝 ISO。安裝精靈會詢問是�
 
 安裝精靈只在 AI 供應商選擇頁顯示「稍後設定」。進入供應商後可按「上一步」返回。OpenAI、Claude 或自訂 HTTPS Responses API 都會先驗證金鑰再選預設模型。自訂服務未提供模型清單時可手動輸入模型識別碼。桌面的「系統設定 → 連線 → AI 供應商」可再次變更，右上角的人像圖示顯示本機管理員帳號。
 
-若安裝時略過 AI 設定，從目標磁碟首次開機會顯示「本地 AI」。首次網路設定視窗若有開啟，本地 AI 會在關閉網路設定後顯示。確認後才下載 llama.cpp 和約 429 MB 的 Qwen3-0.6B 模型。畫面顯示套件與模型的進度、模型驗證及服務設定。偵測到 NVIDIA 顯示卡時，安裝官方 Alpine 的 NVIDIA 韌體及 Mesa NVK。服務會驗證可用的 Vulkan 裝置並選用 NVIDIA GPU，無法使用時走 CPU。模型經 SHA-256 驗證才啟用，推論服務只監聽本機並要求產生的驗證金鑰，閒置三分鐘後會卸載模型。安裝中斷時可在 AI 供應商設定重試。[Mesa NVK](https://docs.mesa3d.org/drivers/nvk.html) · [llama.cpp Responses API](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md) · [模型來源](https://huggingface.co/ggml-org/Qwen3-0.6B-GGUF)
+若安裝時略過 AI 設定，從目標磁碟首次開機會顯示「本地 AI」。首次網路設定視窗若有開啟，本地 AI 會在關閉網路設定後顯示。確認後才下載 llama.cpp 和約 429 MB 的 Qwen3-0.6B 模型。畫面顯示套件與模型的進度、模型驗證及服務設定，安裝成功後保留完成畫面。偵測到 NVIDIA 顯示卡時，安裝官方 Alpine 的 NVIDIA 韌體及 Mesa NVK。服務會驗證可用的 Vulkan 裝置並選用 NVIDIA GPU，無法使用時走 CPU。模型經 SHA-256 驗證才啟用，推論服務只監聽本機並要求產生的驗證金鑰，閒置三分鐘後會卸載模型。若尚未完成或略過設定就重新開機，下次開機會再次提示。略過後可在 AI 供應商設定重新開啟。[Mesa NVK](https://docs.mesa3d.org/drivers/nvk.html) · [llama.cpp Responses API](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md) · [模型來源](https://huggingface.co/ggml-org/Qwen3-0.6B-GGUF)
 
 桌面從發行站台取得簽章版本索引，比對目前架構、板型、核心與已安裝的套件。有更新時會顯示系統更新視窗，列出元件與下載量。選「稍後」可延後，確認後才開始下載並驗證簽章。視窗分別顯示下載與安裝進度，完成後由使用者決定重開機時間。[正式版本索引](https://backup.mars-cloud.com/apps/agenticos/versions.json) · [下載安裝 ISO](https://github.com/VaderChen/AgenticOS/releases/latest)
 

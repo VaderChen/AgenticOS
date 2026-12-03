@@ -64,9 +64,7 @@ static void stop_worker(void) {
   used = 0;
   invalid_line = false;
 }
-void provider_close(void) {
-  if (op == INSTALL_LOCAL)
-    return;
+static void reset(void) {
   stop_worker();
   wipe(key, sizeof key);
   clear_models();
@@ -78,6 +76,14 @@ void provider_close(void) {
   first_boot = false;
   phase = 0;
   percent = -1;
+}
+bool provider_close(void) {
+  if (op == INSTALL_LOCAL)
+    return false;
+  if (first_boot)
+    unlink(LOCAL_AI_OFFER);
+  reset();
+  return true;
 }
 static bool transmit(int fd, const char *s) {
   size_t n = strlen(s);
@@ -143,7 +149,7 @@ static void start(enum Operation task) {
 void provider_open(bool installer) {
   if (op == INSTALL_LOCAL)
     return;
-  provider_close();
+  reset();
   live = installer;
   start(STATUS);
 }
@@ -228,11 +234,13 @@ void provider_poll(void) {
     error = T_provider_failed;
   if (task == LIST && !error && (count || manual))
     page = MODEL;
-  if (task == INSTALL_LOCAL && error) {
-    phase = T_local_ai_failed;
-    percent = -1;
+  if (task == INSTALL_LOCAL) {
+    phase = error ? T_local_ai_failed : T_local_ai_ready;
+    percent = error ? -1 : 100;
+    if (!error)
+      send_frame('H', "provider-reload");
     error = 0;
-  } else if ((task == SAVE || task == INSTALL_LOCAL) && !error) {
+  } else if (task == SAVE && !error) {
     if (!live)
       send_frame('H', "provider-reload");
     window_close(WIN_PROVIDER);
@@ -293,7 +301,7 @@ static void choose(int i) {
   percent = -1;
 }
 void provider_offer_local(void) {
-  provider_close();
+  reset();
   live = false;
   first_boot = true;
   choose(LOCAL_LLM);
@@ -321,9 +329,17 @@ static bool primary(void) {
 }
 static void primary_action(void) {
   if (page == LOCAL_AI) {
+    if (phase == T_local_ai_ready) {
+      window_close(WIN_PROVIDER);
+      return;
+    }
     phase = T_local_ai_prepare;
     percent = -1;
     start(INSTALL_LOCAL);
+    if (op != INSTALL_LOCAL) {
+      phase = T_local_ai_failed;
+      error = 0;
+    }
   } else {
     if (page == CREDENTIALS)
       clear_models();
@@ -338,7 +354,7 @@ static unsigned navigation_label(void) {
 static void navigate_back(void) {
   if (op == SAVE || op == INSTALL_LOCAL)
     return;
-  if (page == CHOOSE) {
+  if (page == CHOOSE || (page == LOCAL_AI && phase == T_local_ai_ready)) {
     window_close(WIN_PROVIDER);
     return;
   }
@@ -415,18 +431,19 @@ void provider_draw(int w, int h) {
     label(22, footer - 34, tr(error), INK, 1, w - 24);
   if (op == SAVE || op == STATUS)
     linux_activity(w - 55, 20, ACCENT);
-  if (op != SAVE && op != INSTALL_LOCAL)
+  bool installed = page == LOCAL_AI && phase == T_local_ai_ready;
+  if (op != SAVE && op != INSTALL_LOCAL && !installed)
     control_action(12, footer, 140, page == CHOOSE ? IC_CLOSE : IC_BACK,
                    tr(navigation_label()), false);
   if (primary())
-    control_action(w - 156, footer, 144, page == MODEL ? IC_CHECK : IC_OPEN,
-                   tr(page == MODEL ? T_monitor_save
-                                    : page == LOCAL_AI ? T_install : T_next_step), true);
+    control_action(w - 156, footer, 144, page == MODEL || installed ? IC_CHECK : IC_OPEN,
+                   tr(installed ? T_done : page == MODEL ? T_monitor_save
+                                     : page == LOCAL_AI ? T_install : T_next_step), true);
 }
 bool provider_tap(int x, int y, int w, int h) {
   field = NO_FIELD;
   if (y >= h - 46 && y < h - 10) {
-    if (x >= 12 && x < 152)
+    if (x >= 12 && x < 152 && !(page == LOCAL_AI && phase == T_local_ai_ready))
       navigate_back();
     else if (primary() && x >= w - 156 && x < w - 12)
       primary_action();

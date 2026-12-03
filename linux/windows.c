@@ -7,6 +7,7 @@
 #include "terminal.h"
 #include "browser/client.h"
 #include "icons.h"
+#include "power.h"
 #include "coverage.h"
 #include "strings.h"
 #include "surface.h"
@@ -196,8 +197,8 @@ void window_open(enum WinId id) {
   desktop_invalidate();
 }
 void window_close(enum WinId id) {
+  if (id == WIN_PROVIDER && !provider_close()) return;
   windows[id].open = windows[id].minimized = windows[id].maximized = false;
-  if (id == WIN_PROVIDER) provider_close();
   if (id == WIN_MONITOR) monitor_close();
   if (id == WIN_HARDWARE) hardware_close();
   if (id == WIN_BLUETOOTH) bluetooth_close();
@@ -252,13 +253,15 @@ void windows_draw(void (*content)(enum WinId, int, int)) {
     rect(p->x, p->y + 23, p->w, 12, title_fill);
     rect(p->x, p->y + 34, p->w, 1, LINE);
     label(p->x + 14, p->y + 10, window_title(id), INK, 1, p->x + p->w - 120);
-    rounded(p->x + p->w - 113, p->y + 4, 32, 27, 7, 0xaacfb4);
-    linux_icon(p->maximized ? IC_RESTORE : IC_MAXIMIZE, p->x + p->w - 106,
-               p->y + 8, 18, 0x31553b, 0);
-    rounded(p->x + p->w - 76, p->y + 4, 32, 27, 7, 0xf1ce76);
-    linux_icon(IC_MINIMIZE, p->x + p->w - 69, p->y + 8, 18, 0x594b2a, 0);
-    rounded(p->x + p->w - 39, p->y + 4, 32, 27, 7, 0xef9d96);
-    linux_icon(IC_CLOSE, p->x + p->w - 32, p->y + 8, 18, 0x603532, 0);
+    if (id != WIN_POWER_ACTIONS || !power_waiting()) {
+      rounded(p->x + p->w - 113, p->y + 4, 32, 27, 7, 0xaacfb4);
+      linux_icon(p->maximized ? IC_RESTORE : IC_MAXIMIZE, p->x + p->w - 106,
+                 p->y + 8, 18, 0x31553b, 0);
+      rounded(p->x + p->w - 76, p->y + 4, 32, 27, 7, 0xf1ce76);
+      linux_icon(IC_MINIMIZE, p->x + p->w - 69, p->y + 8, 18, 0x594b2a, 0);
+      rounded(p->x + p->w - 39, p->y + 4, 32, 27, 7, 0xef9d96);
+      linux_icon(IC_CLOSE, p->x + p->w - 32, p->y + 8, 18, 0x603532, 0);
+    }
     int x = p->x + 2, y = p->y + 36, w = p->w - 4, h = p->h - 40;
     if ((id == WIN_BROWSER || id == WIN_CONTENT) && content_covered(i)) {
       /* 客體仍接收新尺寸與畫格。3D 場景則保留原本的渲染回呼。 */

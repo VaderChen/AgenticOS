@@ -1,11 +1,14 @@
 #define _POSIX_C_SOURCE 200809L
 #define AGENTICOS_LINUX
 #define CATALOG_DATA
+#define unlink mock_unlink
 #include "../linux/installer/provider-view.c"
+#undef unlink
 #undef NDEBUG
 #include <assert.h>
 
 static unsigned closed;
+static unsigned dismissed, reloaded;
 static unsigned locale;
 static int title_x, title_y, title_width, rule_end, rules;
 static bool checking_progress;
@@ -51,13 +54,17 @@ void rect(int x, int y, int w, int h, uint32_t color) {
 void desktop_invalidate(void) {}
 void window_close(enum WinId id) {
   assert(id == WIN_PROVIDER);
-  closed++;
-  provider_close();
+  if (provider_close())
+    closed++;
 }
 void send_frame(char type, const char *s) {
-  (void)type;
-  (void)s;
-  assert(0);
+  assert(type == 'H' && !strcmp(s, "provider-reload"));
+  ++reloaded;
+}
+int mock_unlink(const char *name) {
+  assert(!strcmp(name, LOCAL_AI_OFFER));
+  ++dismissed;
+  return 0;
 }
 int main(void) {
   const int w = 556, h = 360;
@@ -73,7 +80,7 @@ int main(void) {
   }
   locale = 0;
   for (int install = 0; install < 2; ++install) {
-    provider_close();
+    assert(provider_close());
     live = install;
     assert(navigation_label() ==
            (install ? T_provider_later : T_cancel_action));
@@ -111,7 +118,7 @@ int main(void) {
     used = strlen(line);
     result_line();
     assert(percent == 61);
-    provider_close();
+    assert(!provider_close());
     assert(page == LOCAL_AI && op == INSTALL_LOCAL);
     op = IDLE;
     provider_tap(60, h - 30, w, h);
@@ -133,11 +140,34 @@ int main(void) {
   }
   assert(closed == 2);
   provider_offer_local();
-  assert(page == LOCAL_AI && !live && first_boot);
+  assert(page == LOCAL_AI && !live && first_boot && !dismissed);
   provider_key(KEY_ESCAPE, true);
   assert(page == CHOOSE && choice_count() == 4 &&
          navigation_label() == T_provider_later);
   provider_tap(60, h - 30, w, h);
-  assert(closed == 3 && !first_boot);
-  puts("線上與本地分類、Local AI 選擇、下載進度、返回與略過測試通過");
+  assert(closed == 3 && !first_boot && dismissed == 1);
+
+  provider_offer_local();
+  int pipe_fd[2];
+  assert(pipe(pipe_fd) == 0);
+  worker = fork();
+  assert(worker >= 0);
+  if (worker == 0) {
+    const char progress[] = "service -1\nready 100\n";
+    close(pipe_fd[0]);
+    _exit(write(pipe_fd[1], progress, sizeof progress - 1) < 0);
+  }
+  close(pipe_fd[1]);
+  siginfo_t child;
+  assert(waitid(P_PID, (id_t)worker, &child, WEXITED | WNOWAIT) == 0);
+  channel = pipe_fd[0];
+  op = INSTALL_LOCAL;
+  window_close(WIN_PROVIDER);
+  assert(closed == 3 && dismissed == 1);
+  provider_poll();
+  assert(page == LOCAL_AI && phase == T_local_ai_ready && percent == 100);
+  assert(reloaded == 1 && closed == 3 && dismissed == 1);
+  provider_tap(w - 100, h - 30, w, h);
+  assert(closed == 4 && dismissed == 2);
+  puts("線上與本地分類、Local AI 進度、完成確認與略過測試通過");
 }

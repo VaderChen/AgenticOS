@@ -28,6 +28,8 @@ static const struct { enum Icon icon; unsigned label; } actions[ACTION_COUNT] = 
 enum { ROW_Y = 8, ROW_H = 48 };
 static int selection = -1;
 static bool failed, locked, left_shift, right_shift, caps;
+static enum { POWER_IDLE, POWER_WAIT_FRAME, POWER_DISPATCH, POWER_REQUESTED } power_state;
+static enum Action power_request;
 static pid_t power_child;
 static char owner[33], secret[256];
 static unsigned hint, failures;
@@ -175,8 +177,16 @@ void screen_guard_tap(int x,int y,int w,int h) {
     desktop_invalidate();
 }
 
+bool power_waiting(void) { return power_state != POWER_IDLE; }
 void power_panel_open(void) { selection = -1; failed = false; hint=0; }
 void power_panel_draw(int width) {
+    if (power_waiting()) {
+        control_card(12,12,width-24,134);
+        linux_activity(30,36,ACCENT);
+        label(62,38,tr(power_request == RESTART ? T_power_restarting : T_power_shutting_down),INK,1,width-30);
+        wrap(30,80,width-30,tr(T_power_wait),80,136,DIM);
+        return;
+    }
     for (int i=0; i<ACTION_COUNT; ++i) {
         int y = ROW_Y+i*ROW_H;
         control_row(12,y,width-24,ROW_H-4,selection==i);
@@ -185,49 +195,68 @@ void power_panel_draw(int width) {
     }
     if (failed) row_label(12,ROW_Y+ROW_H*ACTION_COUNT,width-24,32,tr(hint ? hint : T_power_failed),DIM,1,true);
 }
+static void request_power(enum Action action) {
+    power_request = action;
+    power_state = POWER_WAIT_FRAME;
+    window_open(WIN_POWER_ACTIONS);
+}
+void power_restart(void) {
+    if (power_waiting()) return;
+    power_panel_open();
+    request_power(RESTART);
+}
 static void activate(enum Action action) {
-    if (power_child > 0) return;
+    if (power_waiting()) return;
     failed = false; hint=0;
     if (action == LOCK) start_lock();
     else if (action == DISPLAY_OFF) {
         if (linux_set_screen(false)) window_close(WIN_POWER_ACTIONS);
         else failed = true;
-    } else {
-        /* 交由系統 init 正常停止服務及卸載磁碟。子程序不繼承桌面的通訊管道。 */
-        char *path = action == RESTART ? "/sbin/reboot" : "/sbin/poweroff";
-        char *args[] = {path,NULL};
-        posix_spawn_file_actions_t io;
-        int err = posix_spawn_file_actions_init(&io);
-        if (!err) {
-            err = posix_spawn_file_actions_addopen(&io,0,"/dev/null",O_RDONLY,0);
-            if (!err) err = posix_spawn_file_actions_adddup2(&io,2,1);
-            pid_t child;
-            if (!err) err = posix_spawn(&child,path,&io,NULL,args,environ);
-            if (!err) power_child = child;
-            posix_spawn_file_actions_destroy(&io);
-        }
-        failed = err != 0;
-    }
+    } else request_power(action);
     desktop_invalidate();
 }
+void power_frame_presented(void) {
+    if (power_state == POWER_WAIT_FRAME) power_state = POWER_DISPATCH;
+}
+static void dispatch_power(void) {
+    /* 等待畫面提交後，才交由 init 正常停止服務及卸載磁碟。 */
+    char *path = power_request == RESTART ? "/sbin/reboot" : "/sbin/poweroff";
+    char *args[] = {path,NULL};
+    posix_spawn_file_actions_t io;
+    int err = posix_spawn_file_actions_init(&io);
+    if (!err) {
+        err = posix_spawn_file_actions_addopen(&io,0,"/dev/null",O_RDONLY,0);
+        if (!err) err = posix_spawn_file_actions_adddup2(&io,2,1);
+        pid_t child;
+        if (!err) err = posix_spawn(&child,path,&io,NULL,args,environ);
+        if (!err) power_child = child;
+        posix_spawn_file_actions_destroy(&io);
+    }
+    power_state = err ? POWER_IDLE : POWER_REQUESTED;
+    if (err) { failed = true; desktop_invalidate(); }
+}
 void power_poll(void) {
+    if (power_state == POWER_DISPATCH) dispatch_power();
     if (power_child <= 0) return;
     int status;
     pid_t result = waitpid(power_child,&status,WNOHANG);
     if (result == 0 || (result < 0 && errno == EINTR)) return;
     power_child = 0;
     failed = result < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0;
-    if (!failed) window_close(WIN_POWER_ACTIONS);
-    desktop_invalidate();
+    if (failed) {
+        power_state = POWER_IDLE;
+        desktop_invalidate();
+    }
 }
 void power_panel_tap(int x, int y, int w) {
+    if (power_waiting()) return;
     int pos = y-ROW_Y;
     if (x<12 || x>=w-12 || pos<0 || pos>=ACTION_COUNT*ROW_H || pos%ROW_H>=ROW_H-4) return;
     selection = pos/ROW_H;
     activate(selection);
 }
 void power_panel_key(unsigned key, bool down) {
-    if (!down) return;
+    if (!down || power_waiting()) return;
     if (key == KEY_ESCAPE) window_close(WIN_POWER_ACTIONS);
     else if (key == KEY_DOWN || key == KEY_TAB) selection = (selection+1)%ACTION_COUNT;
     else if (key == KEY_UP) selection = selection<=0 ? ACTION_COUNT-1 : selection-1;

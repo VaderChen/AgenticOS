@@ -51,7 +51,8 @@ const uint32_t *graphics_scene(unsigned w, unsigned h, const struct Vertex *v, u
 void bluetooth_close(void) {}
 void monitor_close(void) {}
 void hardware_close(void) {}
-void provider_close(void) {}
+bool provider_close(void) { return true; }
+bool power_waiting(void) { return false; }
 void terminal_close(void) {}
 
 static void draw_content(enum WinId id, int w, int h) {

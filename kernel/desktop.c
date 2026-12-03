@@ -1288,7 +1288,7 @@ static void pointer_event(int x, int y, bool pressed) {
     pointer_x = clamp(x, 0, width - 1);
     pointer_y = clamp(y, 0, height + LINUX_STATUS_HEIGHT - 1);
     if (y < LINUX_STATUS_HEIGHT) {
-        if (screen_guard_active()) { held = pressed; return; }
+        if (power_waiting() || screen_guard_active()) { held = pressed; return; }
         if (pressed && !held) {
             linux_status_tap(x, width);
             dirty = true;
@@ -1324,6 +1324,7 @@ void on_mouse(int dx, int dy, bool pressed) {
 #endif
     bool click = pressed && !held;
 #ifdef AGENTICOS_LINUX
+    if (power_waiting()) { held = pressed; return; }
     if (screen_guard_active()) {
         held = pressed;
         if (click) screen_guard_tap(mx, my, width, height);
@@ -1459,6 +1460,7 @@ void on_mouse(int dx, int dy, bool pressed) {
 }
 void on_key(unsigned scan, bool down) {
 #ifdef AGENTICOS_LINUX
+    if (power_waiting()) return;
     if (screen_guard_active()) { screen_guard_key(scan,down); return; }
 #endif
     if (*deleting_id) {
@@ -1823,6 +1825,7 @@ static void present_screen(void) {
         if (pointer_visible) cursor_overlay(saved, true);
         last_pointer = pointer;
         moved = false;
+        if (drawing) power_frame_presented();
     }
 #else
     if (moved) cursor();

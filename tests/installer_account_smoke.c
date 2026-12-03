@@ -4,9 +4,11 @@
 #include <assert.h>
 #include <sys/stat.h>
 static unsigned provider_opens;
+static bool restart_requested;
 void desktop_invalidate(void) {}
 unsigned desktop_locale(void) { return 0; }
 void desktop_set_language(unsigned index) { (void)index; assert(0); }
+void power_restart(void) { restart_requested = true; }
 void linux_open_panel(enum WinId id) {
     assert(id==WIN_PROVIDER && step==TOOLS && !access(STATE "account",R_OK));
     ++provider_opens;
@@ -42,5 +44,9 @@ int main(int argc,char **argv) {
     assert(step==TOOLS && provider_opens==2);
     install_view_tap(w-100,h-40,w,h);
     assert(step==DISK && provider_opens==2);
-    puts("帳密驗證或寫入失敗時留在原頁。鍵盤和觸控送出成功後均開啟 AI 供應商。");
+    assert(!restart_requested);
+    strcpy(status,"done");
+    install_view_tap(w-100,h-40,w,h);
+    assert(restart_requested && access(STATE "request",F_OK));
+    puts("帳密驗證、AI 供應商順序及安裝完成後的重開機流程通過。");
 }

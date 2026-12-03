@@ -384,6 +384,9 @@ local_ai_failed	Local AI installation failed. Check the network, then retry in A
 power_actions	Power	電源	電源	전원
 power_shutdown	Shut down now	立即關機	今すぐシステム終了	지금 종료
 power_restart	Restart	重新啟動	再起動	다시 시작
+power_shutting_down	Shutting down…	正在關機…	シャットダウン中…	시스템 종료 중…
+power_restarting	Restarting…	正在重新啟動…	再起動中…	다시 시작하는 중…
+power_wait	Saving data. Please wait.	正在儲存資料，請稍候。	データを保存しています。	데이터를 저장하는 중입니다.
 power_lock	Lock screen	鎖定螢幕	画面をロック	화면 잠금
 power_failed	Couldn’t complete the action.	無法完成此操作。	操作できませんでした。	작업을 완료하지 못했습니다.
 lock_retry	Incorrect password. Try again shortly.	密碼錯誤，請稍後再試。	パスワードが違います。少し待って再試行してください。	비밀번호가 틀렸습니다. 잠시 후 다시 시도하세요.
