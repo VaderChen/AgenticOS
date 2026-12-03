@@ -7,6 +7,7 @@ trap 'rm -rf "$work"' EXIT
 cd "$work"
 work=$(pwd -P)
 export HOME="$work/home" RESULT="$work/result" DATA="$work/data" HOST_ARCH=aarch64
+export SANDBOX_TRACE="$work/sandbox-trace"
 REAL_AWK=$(command -v awk)
 export REAL_AWK
 browser=$DATA/browser-releases/first
@@ -92,7 +93,11 @@ rm ns/pid
 # 能以原生啟動的主機會先移轉，沙箱未建立時改由客體讀取同一份資料。
 cat > sandbox <<'SH'
 #!/bin/sh
-[ "$1" != --probe ] || exit "${SANDBOX_PROBE_RESULT:-0}"
+if [ "$1" = --probe ]; then
+    printf '%s\n' probe >> "$SANDBOX_TRACE"
+    exit "${SANDBOX_PROBE_RESULT:-0}"
+fi
+printf '%s\n' image >> "$SANDBOX_TRACE"
 printf 'native-image %s\n' "$4" > "$RESULT"
 exit "${SANDBOX_RESULT:-125}"
 SH
@@ -105,10 +110,13 @@ printf '#!/bin/sh\nexit "${LOCK_RESULT:-0}"\n' > bin/flock
 chmod +x sandbox migrate bin/flock
 printf '%s\n' 9p2000.L > "$browser/profile-9p"
 SANDBOX_PROBE_RESULT=125 sh launch
+printf '%s\n' probe | cmp - "$SANDBOX_TRACE"
 grep -Fqx "if=none,id=profile,format=raw,discard=unmap,file=$HOME/profile.ext4" "$RESULT"
 test "$(arg -initrd)" = "$p10/chrome-initramfs"
 test ! -e "$HOME/browser-profile"
+: > "$SANDBOX_TRACE"
 sh launch
+printf '%s\n' probe image | cmp - "$SANDBOX_TRACE"
 cmp "$HOME/profile.ext4" "$HOME/browser-profile/migrated"
 grep -Fqx "local,id=profile,path=$HOME/browser-profile,security_model=none,writeout=immediate" "$RESULT"
 grep -Fqx 'virtio-9p-device,fsdev=profile,mount_tag=aos-chrome-profile' "$RESULT"
@@ -121,11 +129,20 @@ ln -s /tmp/old-guest/SingletonSocket "$chrome_dir/SingletonSocket"
 printf '%s\n' keep > "$chrome_dir/SingletonCookie"
 if LOCK_RESULT=1 sh launch 2>/dev/null; then exit 1; fi
 test -L "$chrome_dir/SingletonLock"
-SANDBOX_RESULT=0 sh launch
+: > "$SANDBOX_TRACE"
+SANDBOX_PROBE_RESULT=125 SANDBOX_RESULT=0 sh launch
+printf '%s\n' image | cmp - "$SANDBOX_TRACE"
 grep -Fqx "native-image $HOME/browser-profile" "$RESULT"
 test ! -L "$chrome_dir/SingletonLock"
 test ! -L "$chrome_dir/SingletonSocket"
 grep -Fxq keep "$chrome_dir/SingletonCookie"
+status=0
+SANDBOX_RESULT=7 sh launch || status=$?
+test "$status" -eq 7
+grep -Fqx "native-image $HOME/browser-profile" "$RESULT"
+SANDBOX_RESULT=125 sh launch
+grep -Fqx "local,id=profile,path=$HOME/browser-profile,security_model=none,writeout=immediate" "$RESULT"
+cmp "$HOME/profile.ext4" "$HOME/browser-profile/migrated"
 rm "$browser/profile-9p"
 if sh launch 2>/dev/null; then exit 1; fi
 rm -r "$HOME/browser-profile"

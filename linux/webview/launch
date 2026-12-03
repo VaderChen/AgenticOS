@@ -28,8 +28,10 @@ check_sandbox() {
     fi
 }
 
+probe=''
+if [ "${1:-}" = --probe ]; then probe=yes; fi
 sandbox=unchecked
-if [ "$engine_status" = available ] || [ -x "$native" ] || [ "${1:-}" = --probe ]; then sandbox=$(check_sandbox); fi
+if [ "$engine_status" = available ] || [ -n "$probe" ]; then sandbox=$(check_sandbox); fi
 fallback=unavailable
 if [ -x "$vm/start" ]; then
     fallback=tcg
@@ -38,13 +40,15 @@ fi
 mode=$fallback
 if [ "$engine_status" = available ] && [ "$sandbox" = available ]; then
     mode=native
-elif [ "$sandbox" = available ] && [ -x "$native" ]; then
-    if runtime=$(CDPATH='' cd -P "$vm" && pwd -P) && "$native" --probe "$runtime/web.ext4"; then
+elif [ "$sandbox" = unchecked ] || [ "$sandbox" = available ]; then
+    # 映像啟動器會檢查執行條件，只有診斷才額外探測。
+    if [ -x "$native" ] && runtime=$(CDPATH='' cd -P "$vm" && pwd -P) &&
+       { [ -z "$probe" ] || "$native" --probe "$runtime/web.ext4"; }; then
         mode=native-image
-        engine_status=available
     fi
 fi
-if [ "${1:-}" = --probe ]; then
+if [ -n "$probe" ]; then
+    if [ "$mode" = native-image ]; then engine_status=available; fi
     printf 'architecture=%s\nmode=%s\nnative_engine=%s\nsandbox=%s\n' "$(uname -m)" "$mode" "$engine_status" "$sandbox"
     exit 0
 fi

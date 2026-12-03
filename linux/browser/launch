@@ -42,13 +42,13 @@ if grep -qx '9p2000.L' "$base/profile-9p" 2>/dev/null; then
         exit 1
     fi
     [ ! -L "$directory" ] || { echo 'Chrome 共用設定檔路徑無效。' >&2; exit 1; }
-    if [ -x "$native" ] && "$native" --probe --chrome "$base/chrome.ext4" "$vm/host"; then
-        if [ -d "$directory" ] || "$migrate" "$profile" "$directory"; then
-            clear_singleton
-            result=0
-            "$native" --chrome "$base/chrome.ext4" "$vm/host" "$directory" || result=$?
-            [ "$result" -eq 125 ] || exit "$result"
-        fi
+    # 只有首次移轉需要在寫入設定檔前探測原生沙箱。
+    if [ -x "$native" ] && { [ -d "$directory" ] ||
+       { "$native" --probe --chrome "$base/chrome.ext4" "$vm/host" && "$migrate" "$profile" "$directory"; }; }; then
+        clear_singleton
+        result=0
+        "$native" --chrome "$base/chrome.ext4" "$vm/host" "$directory" || result=$?
+        [ "$result" -eq 125 ] || exit "$result"
     fi
     if [ -d "$directory" ]; then
         clear_singleton

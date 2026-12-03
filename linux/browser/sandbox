@@ -1,6 +1,25 @@
 #!/bin/sh
 set -eu
 
+wait_ready() {
+    remaining=$1
+    watched=$2
+    shift 2
+    # 在第一個 50 毫秒內優先確認；慢速裝置沿用原先的輪詢間隔與等待上限。
+    for delay in 0.01 0.015 0.025; do
+        "$@" && return 0
+        kill -0 "$watched" 2>/dev/null || return 1
+        sleep "$delay"
+    done
+    while [ "$remaining" -gt 1 ]; do
+        "$@" && return 0
+        kill -0 "$watched" 2>/dev/null || return 1
+        sleep 0.05
+        remaining=$((remaining - 1))
+    done
+    "$@"
+}
+
 if [ "${1:-}" = --mounted ]; then
     read -r inner_uid host_uid ids < /proc/self/uid_map
     [ "$inner_uid" = 0 ] && [ "$host_uid" -ne 0 ] && [ "$ids" = 1 ] || exit 125
@@ -21,26 +40,16 @@ if [ "${1:-}" = --mounted ]; then
         engine=/usr/local/bin/agenticos-chrome-session
         : > "$runtime/netns"
     fi
-    attempts=0
-    until [ -x "$root$engine" ]; do
-        attempts=$((attempts + 1))
-        if [ "$attempts" -gt 40 ] || ! kill -0 "$fs" 2>/dev/null; then
-            cat "$runtime/fuse.log" >&2
-            exit 125
-        fi
-        sleep 0.05
-    done
+    if ! wait_ready 40 "$fs" test -x "$root$engine"; then
+        cat "$runtime/fuse.log" >&2
+        exit 125
+    fi
 
     if [ "$mode" = chrome ]; then
-        attempts=0
-        until [ -s "$runtime/network" ]; do
-            attempts=$((attempts + 1))
-            if [ "$attempts" -gt 60 ]; then
-                if [ -f "$runtime/slirp.log" ]; then cat "$runtime/slirp.log" >&2; fi
-                exit 125
-            fi
-            sleep 0.05
-        done
+        if ! wait_ready 60 "$fs" test -s "$runtime/network"; then
+            if [ -f "$runtime/slirp.log" ]; then cat "$runtime/slirp.log" >&2; fi
+            exit 125
+        fi
         set -- --bind "$profile" /tmp/browser \
             --ro-bind "$runtime/resolv.conf" /run/resolv.conf \
             --setenv HOME /tmp/browser -- /usr/bin/dbus-run-session -- "$engine"
@@ -124,16 +133,11 @@ setpriv --no-new-privs unshare --map-root-user --mount-proc --pid --fork --kill-
 child=$!
 trap 'kill "$child" 2>/dev/null || :; wait "$child" 2>/dev/null || :; exit 1' HUP INT TERM
 if [ "$mode" = chrome ]; then
-    attempts=0
-    until [ -f "$runtime/netns" ]; do
-        if ! kill -0 "$child" 2>/dev/null || [ "$attempts" -ge 60 ]; then
-            kill "$child" 2>/dev/null || :
-            wait "$child" 2>/dev/null || :
-            exit 125
-        fi
-        attempts=$((attempts + 1))
-        sleep 0.05
-    done
+    if ! wait_ready 60 "$child" test -f "$runtime/netns"; then
+        kill "$child" 2>/dev/null || :
+        wait "$child" 2>/dev/null || :
+        exit 125
+    fi
     if command -v slirp4netns >/dev/null; then
         set -- slirp4netns
     else
