@@ -13,7 +13,7 @@ docker build --platform "linux/$platform" --no-cache-filter chrome -t "$image" -
 mkdir "$stage/fs-context" "$stage/out"
 cp scripts/image-font-cache "$stage/fs-context/"
 docker build --platform "linux/$platform" --build-arg "ENGINE=$image" --output "type=local,dest=$stage/out" -f linux/browser/Image.Containerfile "$stage/fs-context"
-docker build --platform "linux/$platform" --build-arg 'EXTRA_MODULES=virtio_net af_packet' --output "type=local,dest=$stage/out" -f linux/webview/vm/Kernel.Containerfile linux/webview/vm
+docker build --platform "linux/$platform" --no-cache-filter build --build-arg 'EXTRA_MODULES=virtio_net af_packet' --output "type=local,dest=$stage/out" -f linux/webview/vm/Kernel.Containerfile linux/webview/vm
 if ! sh linux/browser/font-cache/package "$machine" "$stage/out"; then
     echo '保留原始 Chrome 系統碟，首次開啟會由瀏覽器建立字型索引。' >&2
 fi

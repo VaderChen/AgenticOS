@@ -21,7 +21,7 @@ hash() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a
 # 建置配方採用此版 Alpine 核心。發行新版上游核心時重新核對來源及組態。
 expected=$(cut -d" " -f1 "$root/linux/webview/vm/p10-kernel-base.sha256")
 [ "$(awk '$2=="./kernel"{print $1}' "$base/SHA256SUMS")" = "$expected" ] || {
-    echo "請使用與 100 Hz 配方相同的 Alpine 6.18.65 ARM64 基底核心。" >&2; exit 1
+    echo '請使用與 100 Hz 配方配對的 Alpine ARM64 基底核心。' >&2; exit 1
 }
 awk '$2=="./kernel" || $2=="./web.ext4" {print; n++} END {if(n!=2) exit 1}' "$base/SHA256SUMS" > "$update/BASE_SHA256SUMS"
 (cd "$base" && hash -c "$update/BASE_SHA256SUMS" >/dev/null)

@@ -3,14 +3,14 @@
 set -eu
 export LC_ALL=C
 [ "$(uname -m)" = aarch64 ]
-release=6.18.65
+release=6.18.66
 series=6.18
-aports=https://raw.githubusercontent.com/alpinelinux/aports/2559e452e8d4712c964e6f35c3fd7605dc4b28e4/main/linux-lts
+aports=https://raw.githubusercontent.com/alpinelinux/aports/cfa92ed927ba48d42ec1ce699f131ac98046e4ad/main/linux-lts
 kernel=https://cdn.kernel.org/pub/linux/kernel/v6.x
 mkdir -p /work/download /out
 cd /work/download
 curl -fsS --retry 2 "$aports/APKBUILD" -o APKBUILD
-echo 'a9256d1351bbbb6706ecbff2b83481515888b9b046070c7cf0a2ee2edba05981  APKBUILD' | sha256sum -c -
+echo '3032f4d02264a183c4828ac95c5395186e9f89b1cf921d2d371e35473961aefe  APKBUILD' | sha256sum -c -
 patches=$(sed -n '/^source="/,/^"/{s/^[[:blank:]]*//; /^[a-zA-Z0-9_-]*\.patch$/p;}' APKBUILD)
 [ -n "$patches" ]
 for file in $patches virt.aarch64.config; do curl -fsS --retry 2 "$aports/$file" -o "$file"; done

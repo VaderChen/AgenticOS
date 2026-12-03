@@ -29,7 +29,8 @@ if [ "${2:-native}" = native ]; then
     cp linux/webview/install-native "$stage/out/install-webkit"
     archive="dist/AgenticOS-WebKit-$1.tar.gz"
 else
-    docker build --platform "linux/$platform" -f linux/webview/vm/Kernel.Containerfile --output "type=local,dest=$stage/out" linux/webview/vm
+    # 向穩定套件庫解析客體核心，避免沿用容器快取的舊修補版本。
+    docker build --platform "linux/$platform" --no-cache-filter build -f linux/webview/vm/Kernel.Containerfile --output "type=local,dest=$stage/out" linux/webview/vm
     mkdir "$stage/fs-context"
     cp scripts/image-font-cache linux/webview/vm/guest-init "$stage/fs-context/"
     docker build --platform "linux/$platform" -f linux/webview/vm/Image.Containerfile --build-arg "ENGINE=$image" --output "type=local,dest=$stage/out" "$stage/fs-context"

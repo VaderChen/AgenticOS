@@ -34,7 +34,9 @@ Lenovo 公開的 `S000018_20180913_ROW` 封包已核對 SHA-256，內含 3.18.71
 
 上游 SDM450 可參考 TB-X605F 的裝置樹。P10 實機裝置樹的觸控同樣使用 I²C `0x38`、GPIO 65 中斷和 GPIO 64 重設。TB-X605F 的上游板檔採 `boe,tv101wum-ll2`，P10 的原廠開機參數選用 `boe_ft8201_1080p_video` 面板序列。移植顯示時須核對面板初始化、時序與供電。[Linux 上游 TB-X605F 裝置樹](https://linux.googlesource.com/linux/kernel/git/torvalds/linux/+/refs/heads/master/arch/arm64/boot/dts/qcom/sdm450-lenovo-tbx605f.dts)
 
-社群 3.18.120 參考來源已用 Lenovo 封包內的 GCC 4.9 編出 ARM64 `Image.gz`。離線檢查已核對 ARM64 表頭、內嵌組態和強制模組簽章。相機子目錄的 GCC 版本探測仍呼叫封包裡的舊 Python 包裝器，建置的實際編譯工作則直接使用 GCC。這份映像供離線比對。可在平板開機的候選版需要同次建置並簽署配對的 WLAN 模組，再驗證板級驅動。
+已核對 Linux `6.18.66` 與 `7.3.7` 的 Qualcomm 裝置樹建置清單。兩版都有 MSM8953 系列板型，P10 的 TB-X705F 板檔仍需移植。平板核心更新以面板、觸控、WLAN、eMMC 與 USB 救援通過實機驗證為準。[Linux 6.18.66 板檔清單](https://github.com/gregkh/linux/blob/v6.18.66/arch/arm64/boot/dts/qcom/Makefile) · [Linux 7.3.7 板檔清單](https://github.com/gregkh/linux/blob/v7.3.7/arch/arm64/boot/dts/qcom/Makefile)
+
+社群 3.18.120 參考來源已用 Lenovo 封包內的 GCC 4.9 編出 ARM64 `Image.gz`，並核對 ARM64 表頭、內嵌組態和強制模組簽章。另一次建置直接呼叫 GCC，並同時加入 Pronto WLAN 模組。該模組在 `wlan_hdd_assoc.c` 使用目前組態未提供的管理訊框保護欄位，建置未產生可簽署的 WLAN 模組。這份核心映像用於離線比對。
 
 ## 登入這台已安裝的平板
 

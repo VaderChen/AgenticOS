@@ -6,6 +6,14 @@ AgenticOS 在 X64 與 ARM64 Linux 上啟動單一工作區的 Agent 桌面。Rus
 
 P10 實機驗收時，Mac 已偵測到平板的 USB 資料裝置移除。平板在這段期間以 `wlan0` 為預設路由，透過 llmproxy 收到 `P10-WIFI-OK`。之後平板自動重新開啟 USB，Mac 也重新登入了維護主控台。
 
+## Linux 核心版本
+
+x64 與 ARM64 優先採用可通過相容性測試的新版核心。兩種架構共用發行策略。安裝與 OTA 從已驗章的套件庫取得核心，ISO 開機使用媒體內配對的核心、initramfs 與模組。更新核心前須驗證 UEFI 開機、儲存、網路、圖形輸出及用到的外部驅動。ISO、已安裝系統與隔離客體的版本可分別查看。
+
+目前兩種架構的標準 ISO 均由 Alpine 3.24.4 的 `6.18.60-0-lts` 開機，OTA 核心套件為 `6.18.66-r0`。Chrome 與 WebView 封裝會重新向 Alpine 穩定套件庫取得客體核心及配對模組。P10 實體開機使用板級映像，升級需另驗證面板、觸控、Wi-Fi、eMMC 與 USB 救援。[Linux 維護版本](https://www.kernel.org/category/releases.html) · [Alpine 安裝媒體](https://www.alpinelinux.org/downloads/) · [P10 板級驗證](ota/README.md#原生-webview-核心組態)
+
+Alpine Edge 的 `7.3.7-1-virt` 已在 x64 與 ARM64 QEMU 客體跑過既有 WebView 和 Chrome 系統碟。WebView 載入測試頁後可點擊更新畫面，Chrome 取得 DHCP 位址後繪出本機測試頁。這輪量測涵蓋虛擬裝置，升級實體主機前仍需核對安裝媒體及原生驅動。[Linux 發行狀態](https://www.kernel.org/) · [Alpine Edge 核心套件](https://pkgs.alpinelinux.org/package/edge/main/x86_64/linux-virt)
+
 ## 從原始碼開始
 
 首次簽出後，先執行 `./scripts/prepare-source-assets.sh`，再依下方步驟建置。準備資源需要 Node.js、C 編譯器、pkg-config、Cairo、FreeType、FFmpeg、curl、shasum 與 patch。腳本會依固定版本和 SHA-256 下載字型、碼表與第三方依賴，並產生提示音、開機動畫和測試映像。
@@ -208,6 +216,8 @@ Chrome 收到大型原始像素矩形時，會直接將剩餘資料讀進目的�
 Chrome 的慢速畫面更新會分批通知桌面。第一張畫面完成後，已完整收到的矩形可以先顯示，快速收齊的同一批資料只通知一次，空批次也會繼續要求後續更新。將六次 Chrome 點擊的收包時序在 P10 實機重播，從收到更新標頭到第一塊可呈現的色帶，中位數由 570 降至 49 毫秒。既有驗色位置的中位數仍為 570 毫秒，最後的畫面逐像素相同。
 
 P10 的 Chrome 可與 WebView 共用 100 Hz 客體核心。共用執行環境另附一份含網路模組的 Chrome 開機檔，本次建置占 1.41 MiB。啟動器會檢查兩個套件的基底核心雜湊，並固定本次使用的版本目錄。舊套件或缺少配對檔案時會載入 Chrome 隨附的核心。
+
+100 Hz 客體核心已更新至 `6.18.66-0-virt`。建置以同版 Alpine 的修補檔與組態為基礎，核對除了週期計時器以外的設定一致，並重新產生兩份配對的 initramfs。
 
 2026-12-03 在 P10 以相同唯讀 Chrome 系統碟、全新設定磁碟與隔離區網測試。1,000 Hz 對照組開啟工具列用了 200.50 秒，100 Hz 兩輪分別為 186.89 與 185.27 秒。測試頁第一次點擊至變色由 10.07 秒降至 6.48 與 3.64 秒。關窗至客體退出由 25 秒變為 26 秒，三輪均正常退出。從顯示連線就緒到出現工具列，QEMU 約用滿一個 CPU 核心，這段時間每輪實際讀取儲存裝置共 0 至 4 KiB。主機檔案快取由 Linux 管理。
 
