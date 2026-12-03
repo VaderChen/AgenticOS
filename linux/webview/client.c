@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,13 +15,16 @@
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
-#include <sys/time.h>
+#include <sys/uio.h>
 #include <sys/wait.h>
 #include <unistd.h>
 static int channel = -1;
 static pid_t child = -1;
 static pid_t retiring = -1;
 static uint64_t retire_after;
+enum { OUTPUT_LIMIT = 32 * 1024 };
+static uint8_t *output;
+static size_t output_start, output_end;
 static uint32_t *front, *back;
 static uint32_t *last_runs;
 static unsigned last_run_words;
@@ -74,6 +78,9 @@ static void disconnect(void) {
   free(last_runs);
   last_runs = NULL;
   last_run_words = 0;
+  free(output);
+  output = NULL;
+  output_start = output_end = 0;
   offset = 0;
   ready = false;
 }
@@ -93,25 +100,33 @@ void webview_defer_prewarm(bool defer) {
 bool webview_failed(void) { return failed; }
 bool webview_ready(void) { return ready; }
 int webview_descriptor(void) { return channel; }
+short webview_events(void) {
+  return POLLIN | (output_start < output_end ? POLLOUT : 0);
+}
 static void failure(void) {
   disconnect();
   failed = true;
   next_warm = hal.millis() + 60000;
   desktop_invalidate();
 }
-static bool write_bytes(const void *data, size_t size) {
-  const uint8_t *p = data;
-  while (size) {
-    ssize_t n = send(channel, p, size, MSG_NOSIGNAL);
-    if (n < 0 && errno == EINTR)
-      continue;
-    if (n <= 0) {
-      failure();
-      return false;
-    }
-    p += n;
-    size -= n;
+/* 客體忙碌時保留尚未送出的資料，繼續處理桌面事件。 */
+static bool flush_output(void) {
+  if (output_start == output_end)
+    return true;
+  ssize_t sent;
+  do {
+    sent = send(channel, output + output_start, output_end - output_start,
+                MSG_DONTWAIT | MSG_NOSIGNAL);
+  } while (sent < 0 && errno == EINTR);
+  if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+    return true;
+  if (sent <= 0) {
+    failure();
+    return false;
   }
+  output_start += (size_t)sent;
+  if (output_start == output_end)
+    output_start = output_end = 0;
   return true;
 }
 static bool command(unsigned kind, unsigned x, unsigned y, const char *data) {
@@ -120,8 +135,48 @@ static bool command(unsigned kind, unsigned x, unsigned y, const char *data) {
   size_t bytes = data ? strlen(data) : 0;
   if (bytes > WEB_MAX_DOCUMENT)
     return false;
-  struct WebPacket p = {kind, x, y, (unsigned)bytes};
-  return write_bytes(&p, sizeof p) && (!bytes || write_bytes(data, bytes));
+  struct WebPacket packet = {kind, x, y, (unsigned)bytes};
+  size_t total = sizeof packet + bytes, sent = 0;
+  if (output_start == output_end) {
+    struct iovec parts[] = {{&packet, sizeof packet}, {(void *)data, bytes}};
+    struct msghdr msg = {.msg_iov = parts, .msg_iovlen = bytes ? 2 : 1};
+    ssize_t n;
+    do {
+      n = sendmsg(channel, &msg, MSG_DONTWAIT | MSG_NOSIGNAL);
+    } while (n < 0 && errno == EINTR);
+    if (n == (ssize_t)total)
+      return true;
+    if (n > 0)
+      sent = (size_t)n;
+    else if (!n || (errno != EAGAIN && errno != EWOULDBLOCK)) {
+      failure();
+      return false;
+    }
+  }
+  size_t remaining = total - sent, queued = output_end - output_start;
+  if (remaining > OUTPUT_LIMIT - queued ||
+      (!output && !(output = malloc(OUTPUT_LIMIT)))) {
+    /* 不能丟棄半個封包，也不能只遺失按下或放開其中一筆。 */
+    failure();
+    return false;
+  }
+  if (remaining > OUTPUT_LIMIT - output_end) {
+    memmove(output, output + output_start, queued);
+    output_start = 0;
+    output_end = queued;
+  }
+  if (sent < sizeof packet) {
+    size_t header_bytes = sizeof packet - sent;
+    memcpy(output + output_end, (const uint8_t *)&packet + sent, header_bytes);
+    output_end += header_bytes;
+    sent = sizeof packet;
+  }
+  size_t skip = sent - sizeof packet;
+  if (bytes > skip) {
+    memcpy(output + output_end, data + skip, bytes - skip);
+    output_end += bytes - skip;
+  }
+  return true;
 }
 static void run(int socket) {
   if (prctl(PR_SET_PDEATHSIG, SIGTERM) || getppid() == 1 || setsid() < 0 ||
@@ -158,8 +213,6 @@ static bool launch(void) {
   }
   close(s[1]);
   channel = s[0];
-  struct timeval timeout = {.tv_usec = 300000};
-  setsockopt(channel, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof timeout);
   if (child < 0) {
     failure();
     return false;
@@ -321,6 +374,8 @@ bool webview_poll_frame(void) {
     failure();
     return false;
   }
+  if (!flush_output())
+    return false;
   for (unsigned i = 0; i < 24; i++) {
     bool reading_header = offset < sizeof header;
     size_t have = reading_header ? offset : offset - sizeof header;

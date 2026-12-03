@@ -154,8 +154,9 @@ static int get(void) {
 static void idle(void) {
   sync_wire();
   /* 傳輸工作每輪有讀取上限。已進入使用者空間的後續資料不會再次觸發 POLLIN。 */
+  int webview_fd = screen_awake && !power_waiting() ? webview_descriptor() : -1;
   struct pollfd waiters[5 + sizeof inputs / sizeof inputs[0]] = {
-      {STDIN_FILENO, POLLIN, 0}, {screen_awake ? webview_descriptor() : -1, POLLIN, 0},
+      {STDIN_FILENO, POLLIN, 0}, {webview_fd, webview_events(), 0},
       {screen_awake ? terminal_fd() : -1, POLLIN, 0}, {input_watch, POLLIN, 0},
       {screen_awake ? browser_update_fd() : -1, POLLIN, 0}};
   for (unsigned i = 0; i < input_count; i++)

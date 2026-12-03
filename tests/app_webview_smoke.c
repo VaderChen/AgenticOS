@@ -141,6 +141,70 @@ static void check_prewarmed_preview(void) {
   close(pair[1]);
 }
 
+static uint8_t *append_packet(uint8_t *out, struct WebPacket packet, const void *data) {
+  memcpy(out, &packet, sizeof packet);
+  if (packet.bytes)
+    memcpy(out + sizeof packet, data, packet.bytes);
+  return out + sizeof packet + packet.bytes;
+}
+
+static void check_stalled_guest(void) {
+  int pair[2], small = 4096;
+  assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
+  assert(!setsockopt(pair[0], SOL_SOCKET, SO_SNDBUF, &small, sizeof small));
+  channel = pair[0];
+  char markup[WEB_MAX_DOCUMENT + 1], code[WEB_MAX_DOCUMENT + 1];
+  memset(markup, 'm', WEB_MAX_DOCUMENT);
+  memset(code, 's', WEB_MAX_DOCUMENT);
+  markup[WEB_MAX_DOCUMENT] = code[WEB_MAX_DOCUMENT] = 0;
+  assert(webview_open(markup, code, "zh-TW", 4, 4));
+  assert(webview_events() == POLLIN);
+  const struct WebPacket hello = {WEB_READY, WEB_DIRECT_LOAD | WEB_RLE_SUPPORT, 0, 0};
+  deliver(pair[1], &hello, sizeof hello);
+  assert(webview_events() == (POLLIN | POLLOUT) && !webview_failed());
+  webview_resize(8, 4);
+  webview_tap(7, 1);
+  webview_key(36, 0xff0d, true);
+  webview_key(36, 0xff0d, false);
+
+  /* 客體停讀桌面指令時，畫格仍可抵達並顯示，ACK 依原序留在佇列。 */
+  const struct WebPacket frame = {WEB_FRAME | WEB_RLE_FLAG, 8, 4, 8};
+  const uint32_t run[] = {32, 0x123456};
+  deliver(pair[1], &frame, sizeof frame);
+  deliver(pair[1], run, sizeof run);
+  unsigned w, h;
+  const uint32_t *pixels = webview_pixels(&w, &h);
+  assert(pixels && w == 8 && h == 4 && pixels[31] == run[1]);
+
+  uint8_t expected[2 * WEB_MAX_DOCUMENT + 256], actual[sizeof expected];
+  uint8_t *end = append_packet(expected, (struct WebPacket){WEB_FEATURES, hello.x, 0, 0}, NULL);
+  end = append_packet(end, (struct WebPacket){WEB_LANG, 0, 0, 5}, "zh-TW");
+  end = append_packet(end, (struct WebPacket){WEB_SCRIPT, 0, 0, WEB_MAX_DOCUMENT}, code);
+  end = append_packet(end, (struct WebPacket){WEB_LOAD, 4, 4, WEB_MAX_DOCUMENT}, markup);
+  end = append_packet(end, (struct WebPacket){WEB_RESIZE, 8, 4, 0}, NULL);
+  end = append_packet(end, (struct WebPacket){WEB_TAP, 7, 1, 0}, NULL);
+  end = append_packet(end, (struct WebPacket){WEB_KEY_DOWN, 36, 0xff0d, 0}, NULL);
+  end = append_packet(end, (struct WebPacket){WEB_KEY_UP, 36, 0xff0d, 0}, NULL);
+  end = append_packet(end, (struct WebPacket){WEB_ACK, 0, 0, 0}, NULL);
+  size_t received = 0, size = end - expected;
+  for (unsigned i = 0; i < 100 && received < size; i++) {
+    ssize_t n = recv(pair[1], actual + received, sizeof actual - received, MSG_DONTWAIT);
+    assert(n > 0 || (n < 0 && errno == EAGAIN));
+    if (n > 0)
+      received += (size_t)n;
+    app_view_poll();
+  }
+  assert(received == size && !memcmp(expected, actual, size));
+  assert(webview_events() == POLLIN && !webview_failed());
+
+  /* 佇列上限在客體持續停讀時終止連線，並釋放所有待送資料。 */
+  for (unsigned i = 0; i < 4096 && !webview_failed(); i++)
+    webview_key(36, 0xff0d, i % 2 == 0);
+  assert(webview_failed() && webview_descriptor() < 0 && !output);
+  webview_close();
+  close(pair[1]);
+}
+
 static void wait_for_reap(void) {
   for (unsigned i = 0; i < 100 && retiring > 0; i++) {
     usleep(10000);
@@ -250,7 +314,8 @@ int main(void) {
   close(peer);
   check_hidden();
   check_prewarmed_preview();
+  check_stalled_guest();
   check_worker_cleanup();
-  puts("WebView 輸入、背景畫格、重開、預熱與引擎回收測試通過。");
+  puts("WebView 輸入、背景畫格、重開、預熱、傳送阻塞與引擎回收測試通過。");
   return 0;
 }
