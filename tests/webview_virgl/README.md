@@ -28,6 +28,12 @@ tests/webview_virgl/build.sh
 sh /tmp/run-p10 /tmp/webview-virgl.tgz graphics:soft graphics:gpu
 ```
 
+`graphics:gpu-serial` 和 `calc:gpu-serial` 關閉 Mesa 的 Gallium 與 OpenGL 背景提交執行緒，保留硬體繪圖。可與預設 GPU 設定交錯量測，`MESA_THREADS` 會記錄客體取得的設定。各輪都會輸出 `RESULT`，整組結束後會回傳第一個失敗碼。
+
+```sh
+sh /tmp/run-p10 /tmp/webview-virgl.tgz graphics:gpu graphics:gpu-serial graphics:gpu-serial graphics:gpu
+```
+
 讀取各輪的「可操作首幀」、「單次點擊到畫面更新」、繪圖能力位元與 WebGL 指紋。完整功能的標記為 `ff`，CSS 混色應為 `ff00ff`。指紋依 Mesa 與 GPU 能力而異；需同時核對宿主建立上下文、客體的轉接流量以及測頁顏色。測試結束或正常中止時會回收工作程序與該次測試目錄。
 
 這是供開發者執行固定測頁的實驗。正式啟用前，宿主仍需以系統服務監督資源上限與連線重建，並驗證 GPU 中斷時 WebView 可自動恢復。已安裝 Chrome 使用獨立引擎，效能須另外量測。
@@ -35,3 +41,5 @@ sh /tmp/run-p10 /tmp/webview-virgl.tgz graphics:soft graphics:gpu
 2026 年 12 月 3 日的 P10 三輪繪圖測頁均取得完整的八項能力。兩輪完成點擊，另一輪在更新畫面時，VirGL 的資源讀回範圍檢查拒絕請求並中斷連線。計算機以軟體／GPU 各冷啟動兩次皆可操作，首幀中位數為 102.25／71.47 秒，點擊到第一個結果為 6.29／2.60 秒。GPU 與軟體畫格中約 0.56% 的像素有差異。正式版本仍使用原有後端。
 
 雙向緩衝版在同一台 P10 三輪都取得完整的八項繪圖能力，GPU 首幀分別為 77.42、78.87、73.86 秒。第一輪點擊至畫面更新為 1.65 秒，另外兩輪分別在資源讀回與命令解析中斷。相同測試頁的單輪軟體對照為 118.70 秒可操作，點擊至畫面更新為 7.07 秒。這組測試可確認 GPU 執行與傳輸功能，正式啟用仍需排除點擊後的中斷。
+
+追加的 P10 對照中，預設 GPU 設定有兩輪取得完整繪圖能力，但兩輪都在點擊後中斷。關閉 Mesa 背景提交的三輪有一輪完成點擊，耗時 1.32 秒。再加上 `VIRGL_DEBUG=sync,xfer` 的單輪測試在可操作畫格出現前中斷。比對其中兩次失敗的客體送出資料與 QEMU 寫入資料，兩輪開頭的 64 KiB 與 72 KiB 校驗值分別一致。這些結果保留了可重現的測試方式，正式版目前使用軟體繪圖。[Mesa VirGL 設定](https://chromium.googlesource.com/external/gitlab.freedesktop.org/mesa/mesa/%2B/c1ca2c890eb8a6a3a2ea61011b635f62bf2d2e98/src/gallium/drivers/virgl/virgl_screen.c)

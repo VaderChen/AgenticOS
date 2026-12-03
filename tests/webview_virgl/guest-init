@@ -38,6 +38,7 @@ case "${AOS_RENDERER:-}" in
         chown 65534:65534 $ports
         chmod 600 $ports
         export EGL_PLATFORM=surfaceless GALLIUM_DRIVER=virpipe VTEST_SOCKET_NAME=/tmp/web/gpu LIBGL_ALWAYS_SOFTWARE=1
+        printf 'MESA_THREADS GALLIUM_THREAD=%s mesa_glthread=%s\n' "${GALLIUM_THREAD:-default}" "${mesa_glthread:-default}"
         setpriv --reuid=65534 --regid=65534 --clear-groups --no-new-privs /mnt/relay "$VTEST_SOCKET_NAME" $ports > /tmp/relay.log 2>&1 &
         for n in $(seq 1 80); do [ -S "$VTEST_SOCKET_NAME" ] && break; sleep .1; done
         [ -S "$VTEST_SOCKET_NAME" ]

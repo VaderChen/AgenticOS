@@ -36,10 +36,17 @@ chown 65534:65534 serial.log
 ulimit -c 0
 echo "VM_DISK $(stat -c '%d:%i %s' "$base/web.ext4")"
 if [ "$#" = 0 ]; then set -- graphics:soft graphics:gpu; fi
+result=0
 for trial in "$@"; do
-    case "$trial" in graphics:gpu|graphics:soft) ;; calc:gpu|calc:soft) test -x ./probe;; *) exit 2;; esac
+    case "${trial%%:*}" in graphics) ;; calc) test -x ./probe;; *) exit 2;; esac
     AOS_RENDERER=${trial#*:}
-    export AOS_RENDERER
+    AOS_VIRGL_SERIAL=0
+    case "$AOS_RENDERER" in
+        gpu|soft) ;;
+        gpu-serial) AOS_RENDERER=gpu; AOS_VIRGL_SERIAL=1;;
+        *) exit 2;;
+    esac
+    export AOS_RENDERER AOS_VIRGL_SERIAL
     echo "RUN=$trial"
     grep '^MemAvailable:' /proc/meminfo
     if [ "$AOS_RENDERER" = gpu ]; then
@@ -66,6 +73,7 @@ for trial in "$@"; do
         stop_servers
     fi
     echo "RESULT=$trial:$rc"
-    [ "$rc" = 0 ] || exit "$rc"
+    if [ "$result" = 0 ]; then result=$rc; fi
 done
+[ "$result" = 0 ] || exit "$result"
 echo WPE_COMPARE_COMPLETED

@@ -3,6 +3,10 @@ set -eu
 base=$(readlink -f /var/lib/agenticos-dev/webview-vm)
 d=$PWD
 hr=$base/host
+virgl_options=''
+if [ "$AOS_RENDERER" = gpu ] && [ "${AOS_VIRGL_SERIAL:-0}" = 1 ]; then
+    virgl_options=' GALLIUM_THREAD=0 mesa_glthread=false'
+fi
 set --
 for n in 1 2 3 4; do
     case "$AOS_RENDERER" in
@@ -12,4 +16,4 @@ for n in 1 2 3 4; do
     esac
     set -- "$@" -chardev "$backend" -device "virtserialport,chardev=r$n,name=agenticos.virgl$n"
 done
-exec ./drop "$hr/lib/ld-musl-aarch64.so.1" --library-path "$hr/usr/lib:$hr/lib" "$hr/usr/bin/qemu-system-aarch64" -L "$hr/usr/share/qemu" -nodefaults -no-user-config -machine virt -accel tcg -cpu cortex-a55 -smp 2 -m 768 -display none -monitor none -serial "file:$d/serial.log" -nic none -no-reboot -kernel "$base/p10-tcg/kernel" -initrd "$d/guest.init" -append "panic=1 quiet console=ttyAMA0 AOS_RENDERER=$AOS_RENDERER" -drive "if=none,id=root,format=raw,readonly=on,file=$base/web.ext4" -device virtio-blk-device,drive=root -device virtio-serial-device "$@" -chardev socket,id=page,fd=0 -device virtserialport,chardev=page,name=agenticos.web -object rng-random,filename=/dev/urandom,id=rng -device virtio-rng-device,rng=rng
+exec ./drop "$hr/lib/ld-musl-aarch64.so.1" --library-path "$hr/usr/lib:$hr/lib" "$hr/usr/bin/qemu-system-aarch64" -L "$hr/usr/share/qemu" -nodefaults -no-user-config -machine virt -accel tcg -cpu cortex-a55 -smp 2 -m 768 -display none -monitor none -serial "file:$d/serial.log" -nic none -no-reboot -kernel "$base/p10-tcg/kernel" -initrd "$d/guest.init" -append "panic=1 quiet console=ttyAMA0 AOS_RENDERER=$AOS_RENDERER$virgl_options" -drive "if=none,id=root,format=raw,readonly=on,file=$base/web.ext4" -device virtio-blk-device,drive=root -device virtio-serial-device "$@" -chardev socket,id=page,fd=0 -device virtserialport,chardev=page,name=agenticos.web -object rng-random,filename=/dev/urandom,id=rng -device virtio-rng-device,rng=rng
