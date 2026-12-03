@@ -6,7 +6,10 @@ case "${1:-}" in ARM64) platform=arm64;machine=aarch64;; X64) platform=amd64;mac
 stage=$(mktemp -d "${TMPDIR:-/tmp}/agenticos-browser.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 image=agenticos-chrome:$platform
-docker build --platform "linux/$platform" -t "$image" -f linux/browser/Containerfile linux/browser
+output=${AGENTICOS_CHROME_OUTPUT_DIR:-dist}
+mkdir -p "$output"
+# 保留系統相依套件的建置快取，每次封裝仍向簽章套件庫確認 Chrome Stable。
+docker build --platform "linux/$platform" --no-cache-filter chrome -t "$image" -f linux/browser/Containerfile linux/browser
 mkdir "$stage/fs-context" "$stage/out"
 cp scripts/image-font-cache "$stage/fs-context/"
 docker build --platform "linux/$platform" --build-arg "ENGINE=$image" --output "type=local,dest=$stage/out" -f linux/browser/Image.Containerfile "$stage/fs-context"
@@ -16,5 +19,5 @@ if ! sh linux/browser/font-cache/package "$machine" "$stage/out"; then
 fi
 echo "$machine" > "$stage/out/architecture"
 (cd "$stage/out" && shasum -a 256 architecture kernel initramfs chrome.ext4 > SHA256SUMS)
-COPYFILE_DISABLE=1 tar -cf - -C "$stage/out" . | gzip -1 > "dist/AgenticOS-Chrome-$1.tar.gz.new"
-mv "dist/AgenticOS-Chrome-$1.tar.gz.new" "dist/AgenticOS-Chrome-$1.tar.gz"
+COPYFILE_DISABLE=1 tar -cf - -C "$stage/out" . | gzip -1 > "$output/AgenticOS-Chrome-$1.tar.gz.new"
+mv "$output/AgenticOS-Chrome-$1.tar.gz.new" "$output/AgenticOS-Chrome-$1.tar.gz"

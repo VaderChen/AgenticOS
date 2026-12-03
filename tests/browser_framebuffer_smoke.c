@@ -137,6 +137,55 @@ static void copy_update(unsigned x, unsigned y, unsigned w, unsigned h,
   check_frame();
 }
 
+static size_t saturate_connection(void) {
+  int size = 2048;
+  assert(setsockopt(linkfd, SOL_SOCKET, SO_SNDBUF, &size, sizeof size) == 0);
+  const uint8_t padding[512] = {0};
+  size_t queued = 0;
+  for (;;) {
+    ssize_t sent = send(linkfd, padding, sizeof padding, MSG_DONTWAIT);
+    if (sent < 0) {
+      assert(errno == EAGAIN || errno == EWOULDBLOCK);
+      break;
+    }
+    assert(sent > 0);
+    queued += (size_t)sent;
+  }
+  assert(queued > 0);
+  return queued;
+}
+
+static void check_input_under_backpressure(void) {
+  size_t queued = saturate_connection();
+  /* 先操作桌面，再讓客體接收資料。若輸入直接寫入 RFB 連線，這裡會停住。 */
+  assert(!browser_tap(20, 30, W * 2, H * 2 + 38));
+  assert(browser_key(30, true) && browser_key(30, false));
+  const uint8_t empty_update[] = {0, 0, 0, 0};
+  put(empty_update, sizeof empty_update);
+  take(queued);
+
+  const uint8_t expected_messages[] = {
+      5, 1, 0, 10, 0, 15, 5, 0, 0, 10, 0, 15,
+      4, 1, 0, 0, 0, 0, 0, 'a', 4, 0, 0, 0, 0, 0, 0, 'a',
+      3, 1, 0, 0, 0, 0, 0, W, 0, H};
+  uint8_t messages[sizeof expected_messages];
+  assert(recv(peer, messages, sizeof messages, MSG_WAITALL) == sizeof messages);
+  assert(memcmp(messages, expected_messages, sizeof messages) == 0);
+}
+
+static void check_close_under_backpressure(void) {
+  int pair[2];
+  assert(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+  linkfd = pair[0];
+  saturate_connection();
+  assert(start_transport());
+  assert(send_message("queued", 6));
+  /* 對端從未讀取，收尾仍要能喚醒傳送執行緒。 */
+  disconnect_display();
+  assert(joined && !writer_running && linkfd < 0);
+  close(pair[1]);
+}
+
 int main(void) {
   signal(SIGALRM, timed_out);
   alarm(10);
@@ -149,8 +198,7 @@ int main(void) {
   /* 半張畫面的資料大於傳送緩衝區，返回時接收端已讀取部分畫素。 */
   int queue_bytes = 2048;
   assert(setsockopt(peer, SOL_SOCKET, SO_SNDBUF, &queue_bytes, sizeof queue_bytes) == 0);
-  assert(pthread_create(&reader, NULL, receive, NULL) == 0);
-  joined = false;
+  assert(start_transport());
 
   put("RFB 003.008\n", 12);
   const uint8_t security[] = {1, 1, 0, 0, 0, 0};
@@ -198,11 +246,7 @@ int main(void) {
   check_slow_batch();
   check_empty_updates(true);
   check_hidden_updates();
-  assert(!browser_tap(20, 30, W * 2, H * 2 + 38));
-  uint8_t click[12];
-  const uint8_t expected_click[] = {5, 1, 0, 10, 0, 15, 5, 0, 0, 10, 0, 15};
-  assert(recv(peer, click, sizeof click, MSG_WAITALL) == sizeof click);
-  assert(memcmp(click, expected_click, sizeof click) == 0);
+  check_input_under_backpressure();
 
   /* 零個子矩形的 RRE 更新只改動指定的區域。 */
   update(3, 7, 5, 2, 2);
@@ -297,6 +341,7 @@ int main(void) {
   assert(shutdown(peer, SHUT_WR) == 0);
   assert(!copy_rectangle(&expected[0][0], W, H, 0, 0, 2, 2));
   close(linkfd); close(peer);
-  puts("Chrome 空批次續取、首幀、隱藏更新與恢復、子程序收尾、逐矩形通知及像素回歸通過。");
+  check_close_under_backpressure();
+  puts("Chrome 輸入回壓、空批次續取、首幀、隱藏更新、子程序收尾及像素回歸通過。");
   return 0;
 }

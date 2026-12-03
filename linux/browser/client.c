@@ -25,13 +25,14 @@
 
 /* 私有 RFB 3.8 連線，僅接受已啟動之本機程序在 socketpair 傳回的原色矩形。 */
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_t reader;
+static pthread_t reader, writer;
 static int linkfd = -1;
 static int update_fd = -1;
+static int outgoing[2] = {-1, -1};
 static pid_t child;
 static uint64_t close_time, opened;
 static bool closing, reopen;
-static bool joined = true, failed, changed, shift;
+static bool joined = true, writer_running, failed, changed, shift;
 static bool first_content;
 static unsigned width, height;
 static uint32_t *pixels;
@@ -131,7 +132,7 @@ static bool read_raw_pixels(void *ptr, size_t n) {
   }
   return true;
 }
-static bool sendall(const void *buf, size_t n) {
+static bool send_to_guest(const void *buf, size_t n) {
   const char *p = buf;
   while (n) {
     ssize_t r = send(linkfd, p, n, MSG_NOSIGNAL);
@@ -143,6 +144,34 @@ static bool sendall(const void *buf, size_t n) {
     n -= r;
   }
   return true;
+}
+enum { RFB_MESSAGE_MAX = 64 };
+/* 由同一個工作執行緒送出畫面請求和輸入。客體暫停讀取時，桌面也能立刻處理其他操作。 */
+static bool send_message(const void *buf, size_t n) {
+  if (outgoing[0] < 0 || !n || n > RFB_MESSAGE_MAX)
+    return false;
+  ssize_t sent;
+  do {
+    sent = send(outgoing[0], buf, n, MSG_DONTWAIT | MSG_NOSIGNAL);
+  } while (sent < 0 && errno == EINTR);
+  if (sent == (ssize_t)n)
+    return true;
+  /* 滿載時結束連線，避免只遺失按下或放開其中一筆。 */
+  shutdown(linkfd, SHUT_RDWR);
+  return false;
+}
+static void *transmit(void *unused) {
+  (void)unused;
+  unsigned char message[RFB_MESSAGE_MAX];
+  for (;;) {
+    ssize_t size = recv(outgoing[1], message, sizeof message, 0);
+    if (size < 0 && errno == EINTR)
+      continue;
+    if (size <= 0 || !send_to_guest(message, (size_t)size))
+      break;
+  }
+  shutdown(linkfd, SHUT_RDWR);
+  return NULL;
 }
 static unsigned be16(const unsigned char *p) {
   return ((unsigned)p[0] << 8) | p[1];
@@ -190,7 +219,7 @@ static bool session(void) {
   preview_pending = false;
   preview_after = 0;
   unsigned char b[32];
-  if (!readall(b, 12) || memcmp(b, "RFB 003.008\n", 12) || !sendall(b, 12) ||
+  if (!readall(b, 12) || memcmp(b, "RFB 003.008\n", 12) || !send_message(b, 12) ||
       !readall(b, 1))
     return false;
   unsigned count = b[0];
@@ -202,8 +231,8 @@ static bool session(void) {
       none = true;
   }
   unsigned char one = 1;
-  if (!none || !sendall(&one, 1) || !readall(b, 4) || be32(b) ||
-      !sendall(&one, 1) || !readall(b, 24))
+  if (!none || !send_message(&one, 1) || !readall(b, 4) || be32(b) ||
+      !send_message(&one, 1) || !readall(b, 24))
     return false;
   unsigned w = be16(b), h = be16(b + 2);
   if (!w || !h || w > 1920 || h > 1200 || !skip(be32(b + 20)))
@@ -214,8 +243,8 @@ static bool session(void) {
   unsigned char enc[] = {2, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0, 5,
                          0, 0, 0, 2, 0, 0, 0, 0};
   unsigned char update[] = {3, 0, 0, 0, 0, 0, w >> 8, w, h >> 8, h};
-  if (!sendall(format, sizeof format) || !sendall(enc, sizeof enc) ||
-      !sendall(update, sizeof update))
+  if (!send_message(format, sizeof format) || !send_message(enc, sizeof enc) ||
+      !send_message(update, sizeof update))
     return false;
   uint32_t *display = calloc((size_t)w * h, sizeof *display);
   if (!display)
@@ -324,7 +353,7 @@ static bool session(void) {
       pthread_mutex_unlock(&lock);
     }
     update[1] = 1;
-    if (!sendall(update, sizeof update))
+    if (!send_message(update, sizeof update))
       break;
   }
 stop:
@@ -334,18 +363,41 @@ stop:
 static void *receive(void *unused) {
   (void)unused;
   session();
+  shutdown(outgoing[0], SHUT_RDWR);
+  shutdown(linkfd, SHUT_RDWR);
   pthread_mutex_lock(&lock);
   failed = true;
   notify_display();
   pthread_mutex_unlock(&lock);
   return NULL;
 }
+static bool start_transport(void) {
+  if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, outgoing) ||
+      pthread_create(&writer, NULL, transmit, NULL))
+    return false;
+  writer_running = true;
+  if (pthread_create(&reader, NULL, receive, NULL))
+    return false;
+  joined = false;
+  return true;
+}
 static void disconnect_display(void) {
   if (linkfd >= 0)
     shutdown(linkfd, SHUT_RDWR);
+  if (outgoing[0] >= 0)
+    shutdown(outgoing[0], SHUT_RDWR);
   if (!joined) {
     pthread_join(reader, NULL);
     joined = true;
+  }
+  if (writer_running) {
+    pthread_join(writer, NULL);
+    writer_running = false;
+  }
+  for (unsigned i = 0; i < sizeof outgoing / sizeof *outgoing; i++) {
+    if (outgoing[i] >= 0)
+      close(outgoing[i]);
+    outgoing[i] = -1;
   }
   if (update_fd >= 0) {
     close(update_fd);
@@ -433,14 +485,11 @@ void browser_open(void) {
   linkfd = s[0];
   failed = false;
   update_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-  struct timeval timeout = {.tv_sec = 1};
-  setsockopt(linkfd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof timeout);
-  if (child < 0 || pthread_create(&reader, NULL, receive, NULL)) {
+  if (child < 0 || !start_transport()) {
     browser_close();
     failed = true;
     return;
   }
-  joined = false;
 }
 void browser_poll(void) {
   if (closing) {
@@ -502,7 +551,7 @@ static void key_event(unsigned key, bool down) {
   if (linkfd < 0 || !ready)
     return;
   unsigned char b[8] = {4, down, 0, 0, key >> 24, key >> 16, key >> 8, key};
-  sendall(b, sizeof b);
+  send_message(b, sizeof b);
 }
 void browser_enter(void) {
   key_event(0xff0d, true);
@@ -543,7 +592,7 @@ bool browser_tap(int x, int y, int w, int h) {
     unsigned px = (unsigned)x * fw / w, py = (unsigned)y * fh / (h - 38);
     unsigned char tap[12] = {5, 1, px >> 8, px, py >> 8, py,
                              5, 0, px >> 8, px, py >> 8, py};
-    sendall(tap, sizeof tap);
+    send_message(tap, sizeof tap);
   }
   return false;
 }

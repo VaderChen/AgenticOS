@@ -171,6 +171,12 @@ P10 的軟體模擬客體可在啟動 WebView 時加快共享函式庫的符號�
 
 Google Chrome 來自 Google 簽章套件。具備所需桌面元件及程序命名空間的 Linux 主機可直接執行，P10 使用獨立的本機 Linux 客體。瀏覽器以獨立帳號保存設定，工具列提供返回、重新整理、網址列與觸控鍵盤。客體在專屬 D-Bus 工作階段啟動 Chrome，純虛擬顯示器使用軟體繪製。畫面透過私有通道傳送 Hextile 分塊或原始像素。一次 ARM64 發行映像的驗收，從連上顯示服務、開啟版本頁到讀取測試網頁，共收到 1,096 個 Hextile 矩形。整段的像素資料為 1,395,934 位元組，對應 15,921,092 位元組的原始像素。[Google Chrome 軟體庫金鑰](https://www.google.com/linuxrepositories/) · [RFB 畫面編碼規格](https://www.rfc-editor.org/rfc/rfc6143#section-7.7.4)
 
+每次封裝都會重新向已驗簽的套件庫取得穩定版，Debian 的相依套件可重用建置快取。設定 `AGENTICOS_CHROME_OUTPUT_DIR` 可把驗證包輸出到另一個目錄，方便和現行套件比對。
+
+桌面把點擊、鍵盤，以及接收端要求的畫格排入同一個傳送佇列。工作執行緒維持原順序。客體暫停接收時，桌面仍能操作其他視窗。佇列滿載時會關閉該連線，避免瀏覽器只收到按鍵或指標的半組事件。
+
+2026-12-03 比較 Chrome 158.0.8127.88 與 158.0.8127.107。P10 使用同一份 100 Hz 客體核心、單一虛擬 CPU 與相同測試頁，各用一份全新設定碟冷啟動一次。啟動到工具列由 183.94 秒降至 168.55 秒，啟動到測試頁可操作由 243.81 秒降至 228.00 秒，第一次點擊到變色由 2.27 秒降至 1.33 秒。Local_NVidia 使用 x64 套件與 KVM，Chrome 158.0.8127.107 從啟動到同一測試頁可操作為 1.37 秒，點擊到變色為 16 毫秒。ARM64 和 x64 候選套件分別為 457.53 與 471.35 MiB，比前版少 11.98 與 12.18 MiB。[Google Chrome 穩定版公告](https://chromereleases.googleblog.com/2026/12/stable-channel-update-for-desktop.html)
+
 在缺少 KVM 和 PID 命名空間的舊 Linux 主機上，Chrome 客體使用單執行緒 TCG，依已執行的指令數推進客體計時。這讓瀏覽器的子程序能在預設期限內啟動。具備 KVM 的主機優先使用硬體虛擬化。客體透過 DHCP 使用 QEMU 的 DNS 轉送，也會取得主機網路設定中的備援 IPv4 DNS。[QEMU 指令計時](https://www.qemu.org/docs/master/devel/tcg-icount.html)
 
 要查目前執行身分能否連到 KVM，可執行 `agenticos-monitor kvm --json`，或問 Agent「這台機器能查到 KVM API 版本嗎？」結果包含有效 UID、裝置開啟或版本查詢的狀態，以及核心回報的 API 版本。P10 隨附的 Linux 3.18.120 核心在建置時關閉了虛擬化支援。
