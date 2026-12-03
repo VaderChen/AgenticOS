@@ -22,6 +22,16 @@
 
 GCC、G++、rustc 與 Cargo 位於開發資料卷。第一版使用 sysroot 目錄，新的工具鏈安裝器透過 toolchains/current 選取版本。系統 shell 可用 `agenticos-dev g++ --version` 或 `agenticos-dev cargo --version` 查詢版本。Agent 透過 `build_native_app` 建置 C、C++ 或 Rust App，使用者可在「應用程式」安裝、執行與卸載。桌面服務、WebKit 客體與編譯器皆可從 eMMC 啟動。
 
+### 原生 WebView 核心組態
+
+平板現在以 Lenovo 的 3.18.120 核心開機。從實機 `/proc/config.gz` 解壓得到板級原始組態後，可在 Linux 建置主機產生候選組態。指令用所選 Linux 原始碼的 Kconfig 檢查 WebKit 沙箱所需的命名空間與 seccomp，核對模組版本及簽章設定，並列出候選來源停用或缺少的原設定。
+
+```sh
+scripts/prepare-tablet-webview-kernel.sh /path/to/linux p10-current.config p10-native-webview.config
+```
+
+Lenovo 公開的 `S000018_20180913_ROW` 封包已核對 SHA-256，內含 3.18.71 原始碼。已用該份原始碼及社群 3.18.120 參考版本各解析一次實機組態，兩者均可啟用所需的沙箱功能並保留 `MODVERSIONS`、強制模組簽章與 SHA-512 設定。兩份來源均少了實機啟用的 `CONFIG_INPUT_T316` 與 `CONFIG_CAMERA_TAB5_P10`。平板正在使用的 Qualcomm Wi-Fi 模組另帶現行核心的 `vermagic` 和模組簽章。候選核心仍須配對 WLAN 模組與驗證觸控、顯示、eMMC 和 USB 後，才能作為 P10 開機版本。[Lenovo 原始碼下載](https://support.lenovo.com/bs/en/downloads/ds506312-open-source-code-tab-p10-smart-tab-10-tablet-tb-x705f) · [社群 3.18.120 參考版本](https://github.com/greipfrut/android_kernel_lenovo_X705F/tree/d159af961ea4863fa971edbd0f00ea4117b9c0ea)
+
 ## 登入這台已安裝的平板
 
 在 Mac 連接 USB 後執行下列命令，以 `root` 登入。密碼保存在本機的 `dist/TB-X705F-Linux/access/console-password`。平板直接顯示 AgenticOS 觸控桌面，USB 另提供互動式 shell。離開時先執行 `exit`，再按 Control-A、反斜線，確認離開 `screen`。
