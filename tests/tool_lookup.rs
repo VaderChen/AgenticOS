@@ -263,6 +263,24 @@ fn deferred_cli_can_be_found_and_executed() -> Result<()> {
     )
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "需要已安裝 util-linux 的 namei"]
+fn discover_path_components() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("測試 檔案");
+    std::fs::write(&file, [])?;
+    discover("查路徑逐層權限", "namei", json!({"path":file}), "測試 檔案")?;
+    let link = dir.path().join("dangling");
+    std::os::unix::fs::symlink("missing file", &link)?;
+    discover(
+        "broken symlink",
+        "namei",
+        json!({"path":link}),
+        "missing file - No such file or directory",
+    )
+}
+
 #[test]
 fn discover_delimited_fields() -> Result<()> {
     discover(

@@ -28,6 +28,7 @@ COPY --from=hardware /usr/lib/libsensors.so.5* /usr/lib/
 COPY --from=hardware /etc/sensors3.conf /etc/sensors3.conf
 COPY --from=process_tools /usr/bin/pidstat /usr/bin/pidstat
 COPY --from=process_tools /usr/bin/lslocks /usr/bin/lslocks
+COPY --from=process_tools /usr/bin/namei /usr/bin/namei
 COPY --from=ext_tools /tmp/agenticos-ext4-copy /usr/bin/agenticos-ext4-copy
 COPY --from=ext_tools /sbin/e2fsck /sbin/e2fsck
 COPY --from=ext_tools /usr/sbin/e2image /usr/sbin/e2image

@@ -84,6 +84,17 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
         "Resolve an existing absolute host path to its canonical absolute path, following symbolic links.",
         &["path"],
     ),
+    (
+        "grep",
+        "Return input lines containing a literal pattern.",
+        &["text", "pattern"],
+    ),
+    ("sort", "Sort input lines using the C locale.", &["text"]),
+    (
+        "uniq",
+        "Remove adjacent duplicate lines in input text.",
+        &["text"],
+    ),
 ];
 const COMMANDS: &[(&str, &str, &[&str])] = &[
     (
@@ -137,16 +148,10 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &["url"],
     ),
     (
-        "grep",
-        "Return input lines containing a literal pattern.",
-        &["text", "pattern"],
-    ),
-    (
         "wc",
         "Count lines, words and bytes in input text, in that order.",
         &["text"],
     ),
-    ("sort", "Sort input lines using the C locale.", &["text"]),
     (
         "lsmod",
         "List currently loaded Linux kernel modules, their sizes in bytes, and use counts.",
@@ -293,6 +298,11 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &["path"],
     ),
     (
+        "namei",
+        "Follow an absolute Linux host path component by component and show its type, permission bits, owner, group and symbolic-link targets. Use it to locate a missing component, a broken symlink, or restrictive parent directory permissions. A nonzero exit code may accompany a partial trace.",
+        &["path"],
+    ),
+    (
         "lscpu",
         "Show CPU architecture, topology, caches and virtualization capabilities.",
         &[],
@@ -322,11 +332,6 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         "mpstat",
         "Sample utilization of each online Linux CPU over one second.",
         &[],
-    ),
-    (
-        "uniq",
-        "Remove adjacent duplicate lines in input text.",
-        &["text"],
     ),
     (
         "ip",
@@ -384,6 +389,7 @@ fn platform_program(name: &str) -> Option<&str> {
         | "mpstat"
         | "pidstat"
         | "pgrep"
+        | "namei"
         | "sensors" => linux.then_some(name),
         "filesystem_inodes" => linux.then_some("df"),
         "ext4_copy_help" => linux.then_some("agenticos-ext4-copy"),
@@ -804,6 +810,44 @@ pub(super) fn run(
             };
             return Ok(json!({"stdout":out,"exit_code":0}));
         }
+        // 保留各系統對二進位輸入、多個樣式及 uniq 最後一行缺換行的處理。
+        "grep"
+            if args["pattern"].len() <= MAX_TEXT_BYTES
+                && !args["pattern"].contains(['\0', '\n'])
+                && !input.contains('\0') =>
+        {
+            let mut out = String::new();
+            for line in input
+                .split_terminator('\n')
+                .filter(|line| line.contains(&args["pattern"]))
+            {
+                out.push_str(line);
+                out.push('\n');
+            }
+            return Ok(json!({"stdout":out,"exit_code":u8::from(out.is_empty())}));
+        }
+        "sort" if !input.contains('\0') => {
+            let mut ordered: Vec<_> = input.split_terminator('\n').collect();
+            ordered.sort_unstable();
+            let mut out = String::with_capacity(input.len() + 1);
+            for line in ordered {
+                out.push_str(line);
+                out.push('\n');
+            }
+            return Ok(json!({"stdout":out,"exit_code":0}));
+        }
+        "uniq" if (input.is_empty() || input.ends_with('\n')) && !input.contains('\0') => {
+            let mut out = String::new();
+            let mut last = None;
+            for line in input.split_terminator('\n') {
+                if last != Some(line) {
+                    out.push_str(line);
+                    out.push('\n');
+                    last = Some(line);
+                }
+            }
+            return Ok(json!({"stdout":out,"exit_code":0}));
+        }
         "system_pressure" => {
             return Ok(json!({"stdout":crate::monitor::local::system_pressure()?,"exit_code":0}));
         }
@@ -969,6 +1013,11 @@ pub(super) fn run(
                 ]);
             }
             cmd.arg(path);
+        }
+        "namei" => {
+            let path = &args["path"];
+            ensure!(Path::new(path).is_absolute(), "請提供主機上的絕對路徑");
+            cmd.args(["-l", "--", path]);
         }
         "lslocks" => {
             cmd.args(["--raw", "--output", "COMMAND,PID,TYPE,MODE,BLOCKER,PATH"]);
@@ -1143,7 +1192,9 @@ pub(super) fn run(
         anyhow::bail!("無法讀取指定 PID 的基本程序狀態，請確認程序仍在執行且有讀取權限。");
     }
     ensure!(
-        status.success() || (matches!(name, "grep" | "pgrep") && status.code() == Some(1)),
+        status.success()
+            || (status.code() == Some(1)
+                && (matches!(name, "grep" | "pgrep") || (name == "namei" && !out.is_empty()))),
         "{name} 執行失敗（結束碼 {:?}）",
         status.code()
     );
@@ -1339,6 +1390,46 @@ mod tests {
             run("sha256sum", &args, None)?["stdout"],
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  -\n"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn text_tools_match_platform_commands() -> Result<()> {
+        for name in ["grep", "sort", "uniq"] {
+            let external = executable(name).context("缺少測試比對用的系統文字工具")?;
+            for (text, pattern) in [
+                ("", ""),
+                ("\n\n", ""),
+                ("-旗標\r\n魚\n魚\n\n中\n", "-旗"),
+                ("乙\n甲\n甲\n平板\r\n乙\n", "平"),
+                ("b\na\nword12\nword12\nZ", "Z"),
+                ("a\nb\n\nabc\n", "a\nb"),
+                ("a\0b\nb\n", "b"),
+                ("a\nb\n", "unmatched"),
+            ] {
+                let mut command = Command::new(&external);
+                command.env_clear().env("LC_ALL", "C");
+                if name == "grep" {
+                    command.args(["-F", "-e", pattern]);
+                }
+                let (status, stdout) = crate::process::bounded_output(
+                    &mut command,
+                    text.as_bytes(),
+                    None,
+                    32780,
+                    Some(Instant::now() + Duration::from_secs(2)),
+                )?;
+                let args = BTreeMap::from([
+                    ("text".into(), text.into()),
+                    ("pattern".into(), pattern.into()),
+                ]);
+                assert_eq!(
+                    run(name, &args, None)?,
+                    json!({"stdout":String::from_utf8(stdout)?,"exit_code": status.code()}),
+                    "{name} 輸入 {text:?}，樣式 {pattern:?}",
+                );
+            }
+        }
         Ok(())
     }
     #[test]

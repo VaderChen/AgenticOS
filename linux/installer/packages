@@ -62,7 +62,7 @@ while read -r component version; do
       # 讓兩種安裝方式共存，也讓小型裝置能把工具放在資料分割區。
       runtime=var/lib/agenticos-dev/apk/network
       unpack Network "$runtime"
-      for n in pidstat lslocks pgrep; do
+      for n in pidstat lslocks namei pgrep; do
         test -x "$root/$runtime/usr/bin/$n" || { echo "請重新建置含 $n 的網路與系統工具包" >&2; exit 1; }
       done
       for n in usr/bin/agenticos-ext4-copy sbin/e2fsck usr/sbin/e2image sbin/nstat; do
@@ -73,7 +73,7 @@ while read -r component version; do
       sed "s|^base=.*|base=/$runtime|" linux/network/tool > "$work/network-tool"
       put "$work/network-tool" usr/local/libexec/agenticos-net 755
       link /usr/local/libexec/agenticos-net usr/local/libexec/agenticos-ipmi
-      for n in curl ip ss ping ping6 traceroute dig nslookup host netstat wget ssh scp sftp ssh-keygen lsblk findmnt lscpu lspci jq free vmstat iostat mpstat pidstat lslocks pgrep sensors; do link /usr/local/libexec/agenticos-net "usr/local/bin/$n"; done ;;
+      for n in curl ip ss ping ping6 traceroute dig nslookup host netstat wget ssh scp sftp ssh-keygen lsblk findmnt lscpu lspci jq free vmstat iostat mpstat pidstat lslocks namei pgrep sensors; do link /usr/local/libexec/agenticos-net "usr/local/bin/$n"; done ;;
     voice) unpack Voice opt/agenticos/voice ;;
     webview) unpack WebView-VM var/lib/agenticos-dev/webview-vm
       mkdir "$work/native"; tar -xzf "dist/AgenticOS-WebKit-$flavor.tar.gz" -C "$work/native"

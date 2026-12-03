@@ -166,6 +166,9 @@ fn aliases(name: &str) -> &'static str {
         }
         "readlink" => "讀取符號連結 符號連結目標 讀取連結目標 symlink target",
         "realpath" => "解析實際路徑 標準絕對路徑 真實路徑 canonical path",
+        "namei" => {
+            "路徑逐層權限 路徑每層權限 路徑哪一層不存在 路徑元件 路徑解構 父目錄權限 斷掉的符號連結 path components parent directory permissions broken symlink"
+        }
         "lslocks" => {
             "檔案鎖定 檔案鎖 檔案鎖持有者 檔案鎖等待者 鎖住檔案 鎖住檔案的程序 flock locks blockers"
         }

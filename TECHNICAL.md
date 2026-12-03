@@ -471,7 +471,9 @@ Agent 先依提問排序，再確認候選 CLI 在這台裝置是否可用。同
 
 要確認 Wi-Fi 或有線網路使用哪個閘道，可問 Agent「IPv4 的預設閘道是什麼？」。`ip_route` 可從所有路由表篩出預設閘道，也可列出其他目的地。`ip_rule` 可查路由規則的優先順序，`ip_neigh` 可查核心已記錄的 IPv4 ARP 或 IPv6 鄰居。三項工具均可選 IPv4 或 IPv6。
 
-Agent 在服務內直接執行 `head`、`tail` 與 `sha256sum`，保留原始換行和 UTF-8 位元組。工具庫另依裝置上的執行檔提供 `curl`、`ip`、`ss`、`grep`、`wc`、`sort` 和 `uniq`。Agent 的 `curl` 使用 HTTPS GET 讀取公開端點，每次最多 32 KiB。文字工具讀取傳入的文字，可接續處理前一個工具的輸出。Agent 內建的 `cut` 能以定位字元分隔資料，傳入欄位 `2,4-` 即可取出第二欄與第四欄以後的資料。各列長度不同時只輸出該列實際存在的欄位，並保留選中的空欄位。Linux 有提供核心模組資訊時，可查詢「已載入的核心模組」，由 `lsmod` 列出模組名稱、大小和使用次數。`get_weather` 透過 Open-Meteo 查找城市並取得當地時間的氣溫、風速、濕度和七日預報。[Open-Meteo 預報資料說明](https://open-meteo.com/en/docs)
+Agent 在服務內直接執行 `head`、`tail` 與 `sha256sum`，保留原始換行和 UTF-8 位元組。一般文字的 `grep`、`sort` 與 `uniq` 也在服務內處理。含 NUL 的資料、多行比對樣式，以及 `uniq` 最後一行缺少換行時，由系統指令沿用當地實作的行為。工具庫另依裝置上的執行檔提供 `curl`、`ip`、`ss` 和 `wc`。Agent 的 `curl` 使用 HTTPS GET 讀取公開端點，每次最多 32 KiB。文字工具讀取傳入的文字，可接續處理前一個工具的輸出。Agent 內建的 `cut` 能以定位字元分隔資料，傳入欄位 `2,4-` 即可取出第二欄與第四欄以後的資料。各列長度不同時只輸出該列實際存在的欄位，並保留選中的空欄位。Linux 有提供核心模組資訊時，可查詢「已載入的核心模組」，由 `lsmod` 列出模組名稱、大小和使用次數。`get_weather` 透過 Open-Meteo 查找城市並取得當地時間的氣溫、風速、濕度和七日預報。[Open-Meteo 預報資料說明](https://open-meteo.com/en/docs)
+
+要查絕對路徑在哪一層中斷，可用 `namei -l -- /路徑`，或問 Agent「查這個路徑的逐層權限」。輸出會列出沿途目錄和檔案的權限位元、擁有者與群組，並展開符號連結。遇到無法解析的元件時，Agent 會保留已查出的路徑和程式結束碼。[util-linux namei 手冊](https://github.com/util-linux/util-linux/blob/master/misc-utils/namei.1.adoc)
 
 按 **F9**，輸入 `help` 可查看目前開機核心提供的指令。主控台在客體內直接執行；使用 Agent 時，同一份工具表會註冊成 Responses 的 `system` 命名空間。每次工具呼叫都有獨立序號，核心回傳實際輸出或錯誤，再交給模型。Agent 可這樣使用：「請查看 CPU 和可用記憶體，把結果寫到 /report，再打開給我看。」
 
