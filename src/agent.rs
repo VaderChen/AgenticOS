@@ -8,7 +8,10 @@ use anyhow::{Result, bail, ensure};
 use chrono::Local;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::atomic::AtomicBool,
+};
 use uuid::Uuid;
 #[path = "cli.rs"]
 mod cli;
@@ -292,10 +295,10 @@ impl HostInspection {
             && reading.arguments == self.arguments
     }
 
-    pub(crate) fn read(self) -> Result<crate::plans::Reading> {
+    pub(crate) fn read(self, stop: &AtomicBool) -> Result<crate::plans::Reading> {
         // 服務重啟後以當前工具規格重新核對檢查點。
         self.validate(&plan_diagnostics())?;
-        let output = cli::run(&self.name, &self.arguments, None)
+        let output = cli::run_with_stop(&self.name, &self.arguments, None, Some(stop))
             .unwrap_or_else(|err| json!({"error":err.to_string()}));
         Ok(crate::plans::Reading {
             command: format!("cli.{}", self.name),
@@ -1086,7 +1089,11 @@ mod tests {
         ] {
             let saved: HostInspection = serde_json::from_value(request)?;
             assert_eq!(
-                saved.read().err().unwrap().to_string(),
+                saved
+                    .read(&AtomicBool::new(false))
+                    .err()
+                    .unwrap()
+                    .to_string(),
                 "invalid_host_inspection"
             );
         }

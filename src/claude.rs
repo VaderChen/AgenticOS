@@ -76,6 +76,9 @@ impl Model for Claude {
     fn set_deadline(&mut self, d: Option<Instant>) {
         self.client.deadline = d;
     }
+    fn set_cancel(&mut self, stop: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        self.client.operation_stop = Some(stop);
+    }
     fn background(&self) -> Option<Box<dyn Model>> {
         Some(Box::new(self.clone()))
     }

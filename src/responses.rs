@@ -175,6 +175,7 @@ mod tests {
 
 pub trait Model: Send {
     fn set_deadline(&mut self, _: Option<std::time::Instant>) {}
+    fn set_cancel(&mut self, _: std::sync::Arc<std::sync::atomic::AtomicBool>) {}
     fn background(&self) -> Option<Box<dyn Model>> {
         None
     }
@@ -285,6 +286,9 @@ pub(crate) fn instructions(language: &str) -> String {
 impl Model for Responses {
     fn set_deadline(&mut self, deadline: Option<std::time::Instant>) {
         self.client.deadline = deadline;
+    }
+    fn set_cancel(&mut self, stop: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        self.client.operation_stop = Some(stop);
     }
     fn background(&self) -> Option<Box<dyn Model>> {
         Some(Box::new(self.clone()))

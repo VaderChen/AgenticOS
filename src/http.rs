@@ -16,6 +16,7 @@ use tokio::runtime::{Builder, Runtime};
 #[derive(Clone)]
 pub struct Http {
     pub(crate) deadline: Option<Instant>,
+    pub(crate) operation_stop: Option<Arc<AtomicBool>>,
     client: Client,
     runtime: Arc<Runtime>,
     stop: Arc<AtomicBool>,
@@ -24,6 +25,7 @@ impl Http {
     pub(crate) fn new(stop: Arc<AtomicBool>) -> Result<Self> {
         Ok(Self {
             deadline: None,
+            operation_stop: None,
             client: Client::builder()
                 .timeout(Duration::from_secs(120))
                 .redirect(Policy::none())
@@ -41,6 +43,15 @@ impl Http {
             .build()?;
         Ok(local)
     }
+    fn operation_stopped(&self) -> bool {
+        self.operation_stop
+            .as_ref()
+            .is_some_and(|stop| stop.load(Ordering::Acquire))
+    }
+    fn flush_cancellation(&self) {
+        // current-thread runtime 要再推進一次，才會處理取消後排入的連線收尾。
+        self.runtime.block_on(tokio::task::yield_now());
+    }
     // 每次等待回應標頭或內文時都可取消，丟棄 future 與回應即會中止該要求。
     fn wait<T>(&self, operation: impl Future<Output = reqwest::Result<T>>) -> io::Result<T> {
         self.runtime.block_on(async {
@@ -55,6 +66,12 @@ impl Http {
                         "工作階段已結束",
                     ));
                 }
+                if self.operation_stopped() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::ConnectionAborted,
+                        "作業已停止",
+                    ));
+                }
                 if let Ok(result) =
                     tokio::time::timeout(Duration::from_millis(50), pending.as_mut()).await
                 {
@@ -64,22 +81,36 @@ impl Http {
         })
     }
     pub(crate) fn send(&self, request: impl FnOnce(&Client) -> RequestBuilder) -> Result<Response> {
-        let raw = self.wait(async { request(&self.client).send().await })?;
+        let result = self.wait(async { request(&self.client).send().await });
+        if result.is_err() && self.operation_stopped() {
+            self.flush_cancellation();
+        }
+        let raw = result?;
         Ok(Response {
-            raw,
+            status: raw.status(),
+            raw: Some(raw),
             http: self.clone(),
             buffer: Bytes::new(),
         })
     }
 }
 pub(crate) struct Response {
-    raw: reqwest::Response,
+    status: StatusCode,
+    raw: Option<reqwest::Response>,
     http: Http,
     buffer: Bytes,
 }
 impl Response {
     pub(crate) fn status(&self) -> StatusCode {
-        self.raw.status()
+        self.status
+    }
+}
+impl Drop for Response {
+    fn drop(&mut self) {
+        if self.http.operation_stopped() {
+            drop(self.raw.take());
+            self.http.flush_cancellation();
+        }
     }
 }
 impl Read for Response {
@@ -88,7 +119,10 @@ impl Read for Response {
             return Ok(0);
         }
         while self.buffer.is_empty() {
-            let Some(chunk) = self.http.wait(self.raw.chunk())? else {
+            let Some(raw) = &mut self.raw else {
+                return Ok(0);
+            };
+            let Some(chunk) = self.http.wait(raw.chunk())? else {
                 return Ok(0);
             };
             self.buffer = chunk;

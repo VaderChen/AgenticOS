@@ -18,17 +18,24 @@ use std::{
     path::PathBuf,
     process::Command,
     sync::{
+        Arc,
         atomic::{AtomicBool, Ordering},
         mpsc::Sender,
     },
     time::{Duration, Instant},
 };
 
-type PlanWorker = (
-    String,
-    u32,
-    std::sync::mpsc::Receiver<Result<crate::plans::Product>>,
-);
+struct PlanWorker {
+    id: String,
+    generation: u32,
+    stop: Arc<AtomicBool>,
+    result: std::sync::mpsc::Receiver<Result<crate::plans::Product>>,
+}
+impl Drop for PlanWorker {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+    }
+}
 struct PlanGuestRead {
     id: String,
     generation: u32,
@@ -425,13 +432,22 @@ impl Session {
                 }
                 return self.wire.send(b'%', &step.title);
             }
-            "pause" | "run" | "cancel" => self.store.update(|d| {
-                d.plans
-                    .iter_mut()
-                    .find(|p| p.id == arg)
-                    .context("找不到計畫")?
-                    .command(op)
-            })?,
+            "pause" | "run" | "cancel" => {
+                self.store.update(|d| {
+                    d.plans
+                        .iter_mut()
+                        .find(|p| p.id == arg)
+                        .context("找不到計畫")?
+                        .command(op)
+                })?;
+                if matches!(op, "pause" | "cancel")
+                    && let Some(worker) = &self.plan_worker
+                    && worker.id == arg
+                {
+                    // 等程序收尾後再讓下一個計畫使用同一個工作槽。
+                    worker.stop.store(true, Ordering::Release);
+                }
+            }
             _ => anyhow::bail!("未知的計畫指令"),
         }
         self.plan_view()
@@ -468,17 +484,15 @@ impl Session {
                 )?;
             }
         }
-        if let Some((id, generation, rx)) = &self.plan_worker {
-            let result = match rx.try_recv() {
+        if let Some(worker) = &self.plan_worker {
+            let result = match worker.result.try_recv() {
                 Ok(r) => r,
                 Err(TryRecvError::Empty) => return Ok(()),
                 Err(TryRecvError::Disconnected) => Err(anyhow::anyhow!("背景工作中斷")),
             };
-            let id = id.clone();
-            let generation = *generation;
-            self.plan_worker = None;
-            if self.active_plan(&id, generation) {
-                self.finish_plan(&id, generation, result)?;
+            let worker = self.plan_worker.take().expect("背景工作已回傳結果");
+            if self.active_plan(&worker.id, worker.generation) {
+                self.finish_plan(&worker.id, worker.generation, result)?;
             }
         }
         let Some(i) = self.store.desktop.plans.iter().position(|p| p.runnable()) else {
@@ -492,8 +506,9 @@ impl Session {
             let id = p.id.clone();
             let generation = p.generation;
             return match inspection {
-                Inspection::Host(host) => self
-                    .start_plan_worker(id, generation, move || host.read().map(Product::Observed)),
+                Inspection::Host(host) => self.start_plan_worker(id, generation, move |stop| {
+                    host.read(&stop).map(Product::Observed)
+                }),
                 Inspection::Guest { command, path } => {
                     // 客體會先通報裝置資訊，工具清單可能在下一個封包才抵達。
                     if !self.kernel_catalog_received {
@@ -537,8 +552,10 @@ impl Session {
                 .map(|m| Box::new(m) as Box<dyn Model>)
         };
         let facts = serde_json::json!({"kernel":self.device,"tools":self.kernel.iter().map(Tool::name).filter(|n|crate::plans::READ_TOOLS.contains(n)).collect::<Vec<_>>(),"apps":self.store.desktop.apps.iter().map(|(id,a)|(id,a.installed)).collect::<std::collections::BTreeMap<_,_>>(),"time":chrono::Local::now().to_rfc3339()});
-        self.start_plan_worker(p.id.clone(), p.generation, move || {
-            model.and_then(|mut m| crate::plans::work(m.as_mut(), &p, facts))
+        self.start_plan_worker(p.id.clone(), p.generation, move |stop| {
+            let mut model = model?;
+            model.set_cancel(stop);
+            crate::plans::work(model.as_mut(), &p, facts)
         })?;
         self.plan_view()
     }
@@ -563,15 +580,22 @@ impl Session {
         &mut self,
         id: String,
         generation: u32,
-        job: impl FnOnce() -> Result<crate::plans::Product> + Send + 'static,
+        job: impl FnOnce(Arc<AtomicBool>) -> Result<crate::plans::Product> + Send + 'static,
     ) -> Result<()> {
         let (tx, rx) = std::sync::mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let job_stop = stop.clone();
         std::thread::Builder::new()
             .name("plan-worker".into())
             .spawn(move || {
-                let _ = tx.send(job());
+                let _ = tx.send(job(job_stop));
             })?;
-        self.plan_worker = Some((id, generation, rx));
+        self.plan_worker = Some(PlanWorker {
+            id,
+            generation,
+            stop,
+            result: rx,
+        });
         Ok(())
     }
     fn query(&mut self, q: &str) -> Result<()> {

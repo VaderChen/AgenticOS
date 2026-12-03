@@ -1,15 +1,23 @@
 use agenticos::{
     auth::Api,
     plans::{Checkpoint, Plan, Product, State, apply},
-    responses::{Model, Round},
+    responses::{Model, Responses, Round},
     session::Session,
     store::Store,
     voice::Voice,
     wire::{Frame, Wire, read_frame, write_frame},
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use std::{net::Shutdown, os::unix::net::UnixStream, path::Path, thread, time::Duration};
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    net::{Shutdown, TcpListener, TcpStream},
+    os::unix::net::UnixStream,
+    path::Path,
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
 
 #[derive(Clone)]
 struct Example;
@@ -130,9 +138,18 @@ impl Model for Example {
     }
 }
 fn start(path: &Path, live: bool) -> Result<(UnixStream, thread::JoinHandle<Result<()>>)> {
+    start_with_provider(path, live, |_| Box::new(Example))
+}
+
+fn start_with_provider(
+    path: &Path,
+    live: bool,
+    provider: impl FnOnce(&Api) -> Box<dyn Model>,
+) -> Result<(UnixStream, thread::JoinHandle<Result<()>>)> {
     let store = Store::open(path)?;
     let api = Api::new()?;
     let stop = api.stop.clone();
+    let model = (!live).then(|| provider(&api));
     let (host, mut ui) = UnixStream::pair()?;
     ui.set_read_timeout(Some(Duration::from_secs(if live { 180 } else { 4 })))?;
     let mut session = Session::new(
@@ -144,8 +161,8 @@ fn start(path: &Path, live: bool) -> Result<(UnixStream, thread::JoinHandle<Resu
     if live {
         session.load_linux_provider()?;
         ensure!(session.provider.is_some(), "裝置憑證尚未就緒");
-    } else {
-        session.provider = Some(("fixture".into(), Box::new(Example)));
+    } else if let Some(model) = model {
+        session.provider = Some(("fixture".into(), model));
     }
     let service = thread::spawn(move || session.serve());
     write_frame(
@@ -624,6 +641,135 @@ fn paused_or_cancelled_work_cannot_commit_a_stale_result() -> Result<()> {
     )?;
     assert_eq!(d.plans[0].state, State::Cancelled);
     assert_eq!(d.plans[0].completed(), 0);
+    Ok(())
+}
+
+fn fixture_model_request(listener: &TcpListener) -> Result<TcpStream> {
+    let until = Instant::now() + Duration::from_secs(4);
+    let mut stream = loop {
+        match listener.accept() {
+            Ok((stream, _)) => break stream,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < until => {
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    };
+    stream.set_nonblocking(false)?;
+    stream.set_read_timeout(Some(Duration::from_secs(4)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(4)))?;
+    let mut read = BufReader::new(&mut stream);
+    let mut line = String::new();
+    read.read_line(&mut line)?;
+    assert!(line.starts_with("POST /v1/responses "));
+    let mut bytes = None;
+    loop {
+        line.clear();
+        ensure!(read.read_line(&mut line)? > 0, "模型請求缺少 HTTP 標頭結尾");
+        if line == "\r\n" {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':')
+            && name.eq_ignore_ascii_case("content-length")
+        {
+            bytes = Some(value.trim().parse::<usize>()?);
+        }
+    }
+    let mut body = vec![0; bytes.expect("Responses 請求需帶完整 JSON")];
+    read.read_exact(&mut body)?;
+    assert_eq!(serde_json::from_slice::<Value>(&body)?["model"], "fixture");
+    Ok(stream)
+}
+
+#[test]
+fn stopping_a_plan_closes_its_model_request_and_releases_the_next_round() -> Result<()> {
+    for (command, state, send_headers) in
+        [("pause", "paused", false), ("cancel", "cancelled", true)]
+    {
+        let root = tempfile::tempdir()?;
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        listener.set_nonblocking(true)?;
+        let endpoint = format!("http://{}/v1", listener.local_addr()?);
+        let (waiting, ready) = mpsc::channel();
+        let (closed, disconnected) = mpsc::channel();
+        let server = thread::spawn(move || -> Result<()> {
+            let mut pending = fixture_model_request(&listener)?;
+            if send_headers {
+                pending.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 8192\r\n\r\n: still processing\r\n\r\n",
+                )?;
+            }
+            waiting.send(())?;
+            let mut byte = [0];
+            ensure!(pending.read(&mut byte)? == 0, "停止後模型連線仍開著");
+            closed.send(())?;
+
+            for reply in [
+                json!({"steps":["產出驗收結果"]}),
+                json!({"result":"新回合已完成"}),
+            ] {
+                let mut stream = fixture_model_request(&listener)?;
+                let item = json!({
+                    "type":"response.output_text.delta",
+                    "delta":reply.to_string(),
+                });
+                let body = format!(
+                    "data: {item}\n\ndata: {{\"type\":\"response.completed\",\"response\":{{\"output\":[]}}}}\n\n"
+                );
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )?;
+            }
+            Ok(())
+        });
+        let (mut ui, service) = start_with_provider(root.path(), false, move |api| {
+            Box::new(Responses::new(
+                api.client.clone(),
+                &endpoint,
+                "local-test-key".into(),
+                "fixture".into(),
+            ))
+        })?;
+        write_frame(&mut ui, b'Q', "/task 取消測試")?;
+        let row = wait(&mut ui, b']', "\tdrafting\t")?;
+        let id = row.split('\t').next().unwrap();
+        ready
+            .recv_timeout(Duration::from_secs(2))
+            .with_context(|| format!("{command} 的模型請求未啟動"))?;
+        let requested = Instant::now();
+        write_frame(&mut ui, b'{', &format!("{command}\t{id}"))?;
+        wait(&mut ui, b']', &format!("{id}\t{state}\t0\t0"))?;
+        disconnected
+            .recv_timeout(Duration::from_secs(2))
+            .with_context(|| format!("{command} 後模型連線未關閉"))?;
+        println!(
+            "{command} 後模型連線於 {} ms 關閉",
+            requested.elapsed().as_millis()
+        );
+        if command == "pause" {
+            write_frame(&mut ui, b'{', &format!("run\t{id}"))?;
+        } else {
+            write_frame(&mut ui, b'Q', "/task 接續測試")?;
+        }
+        wait(&mut ui, b']', "\tdone\t1\t1")?;
+        stop(ui, service)?;
+        server.join().unwrap()?;
+        let store = Store::open(root.path())?;
+        let d = &store.desktop;
+        assert_eq!(
+            d.plans.last().unwrap().steps[0].result.as_deref(),
+            Some("新回合已完成")
+        );
+        if command == "cancel" {
+            assert_eq!(d.plans[0].state, State::Cancelled);
+            assert!(d.plans[0].steps.is_empty());
+        } else {
+            assert_eq!(d.plans[0].state, State::Done);
+            assert_eq!(d.plans[0].rounds, 3);
+        }
+    }
     Ok(())
 }
 

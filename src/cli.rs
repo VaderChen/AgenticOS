@@ -1070,8 +1070,21 @@ pub(super) fn run(
     args: &BTreeMap<String, String>,
     until: Option<Instant>,
 ) -> Result<Value> {
+    run_with_stop(name, args, until, None)
+}
+
+pub(super) fn run_with_stop(
+    name: &str,
+    args: &BTreeMap<String, String>,
+    until: Option<Instant>,
+    stop: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<Value> {
     let input = args.get("text").map_or("", String::as_str);
     ensure!(input.len() <= MAX_TEXT_BYTES, "輸入文字超過 32 KiB");
+    ensure!(
+        !stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire)),
+        crate::fault("interrupted")
+    );
     ensure!(until.is_none_or(|t| Instant::now() < t), "工具執行逾時");
     match name {
         "head" | "tail" => {
@@ -1511,7 +1524,7 @@ pub(super) fn run(
     let (status, out) = crate::process::bounded_output(
         &mut cmd,
         input.as_bytes(),
-        None,
+        stop,
         32780,
         Some(until.map_or(deadline, |t| t.min(deadline))),
     )?;
