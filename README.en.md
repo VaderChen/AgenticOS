@@ -20,7 +20,7 @@ The standard ISOs are **0.26.1203 build 1507**. Both ISOs have been boot-tested 
 
 ## Online updates
 
-Open Software update from the top-left system menu to check for **0.26.1204 build 0444**. The Vulkan compositor can submit multiple small regions together, and Chrome and native app windows skip background painting wherever content already covers it. Chrome decodes scrolling frames faster, and both Chrome and WebView release their decoding buffers when idle. Background plans save intermediate results and can cancel active model requests and host queries. Use `agenticos-monitor cpu-cgroup --json` to inspect CPU quotas and throttling. System tools include `taskset`, `chrt`, `ionice`, and `renice`. [Signed version index](https://backup.mars-cloud.com/apps/agenticos/versions.json)
+Open Software update from the top-left system menu to check for **0.26.1204 build 0525**. When another window partly covers Chrome or WebView, the desktop draws only the visible regions and preserves rounded corners and shadows. The Agent records guest tool operations pending confirmation. If a reply is interrupted and the same operation is requested again, it checks the current state with read-only queries to avoid duplicate execution. Run `agenticos-monitor io-cgroup PID --json` or ask the Agent to inspect the process's cgroup disk usage, limits, and I/O pressure where the kernel provides it. [Signed version index](https://backup.mars-cloud.com/apps/agenticos/versions.json)
 
 The desktop and Rust services show agent tool progress, restore context in long conversations, offer local AI setup on first boot, and show a waiting dialog during shutdown or restart.
 
