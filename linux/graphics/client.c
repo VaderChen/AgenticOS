@@ -307,37 +307,76 @@ static void transfer_failed(void) {
   fprintf(stderr, "Vulkan 合成器失去回應，已切換至軟體畫面\n");
   graphics_stop();
 }
-bool graphics_frame_batch(const struct FrameSpec *base, const struct DamageRegions *regions,
-                          const uint32_t *src, const uint32_t *layer, const uint32_t *pixels[]) {
+static void select_areas(const struct Region *areas, unsigned count, unsigned bits,
+                         struct Region selected[]) {
+  unsigned used = 0;
+  for (unsigned i = 0; i < count; ++i)
+    if (bits & (1u << i)) selected[used++] = areas[i];
+}
+
+/* 整批過大時，只合併旁邊的小區域，避免較大的批次增加讀回時間。 */
+static unsigned select_batch(const struct FrameSpec *base, const struct Region *areas, unsigned count,
+                             struct Region selected[], struct BatchLayout *layout) {
+  enum { PARTIAL_BATCH_MAX_BYTES = 128 * 1024 };
+  const unsigned all = (1u << count) - 1;
+  if (graphics_batch_layout(base, areas, count, layout)) return all;
+  if (count == 2) return 0;
+  for (unsigned i = 0; i < count; ++i) {
+    struct FrameSpec region = *base;
+    region.x = areas[i].x; region.y = areas[i].y;
+    region.w = areas[i].w; region.h = areas[i].h;
+    if (!graphics_region(&region)) return 0;
+  }
+  for (unsigned size = count - 1; size >= 2; --size) {
+    for (unsigned bits = 1; bits < all; ++bits) {
+      if ((unsigned)__builtin_popcount(bits) != size) continue;
+      select_areas(areas, count, bits, selected);
+      if (graphics_batch_layout(base, selected, size, layout) &&
+          layout->input_bytes + layout->output_bytes <= PARTIAL_BATCH_MAX_BYTES)
+        return bits;
+    }
+  }
+  return 0;
+}
+
+unsigned graphics_frame_batch(const struct FrameSpec *base, struct Region *areas, unsigned count,
+                              const uint32_t *src, const uint32_t *layer, const uint32_t *pixels[]) {
   struct BatchLayout layout;
-  if (connection < 0 || !supports_batch || !src ||
-      !graphics_batch_layout(base, regions->areas, regions->count, &layout) ||
-      base->layer_pixels > base->sw * base->sh || (base->layer_pixels && !layer) ||
-      layout.input_bytes + layout.output_bytes > capacity)
-    return false;
-  memcpy(shared, regions->areas, regions->count * sizeof *regions->areas);
-  for (unsigned i = 0; i < regions->count; ++i) {
+  struct Region selected[GFX_DAMAGE_MAX_REGIONS];
+  if (connection < 0 || !supports_batch || !src || count < 2 || count > GFX_DAMAGE_MAX_REGIONS ||
+      !graphics_extent(base->sw, base->sh) ||
+      base->layer_pixels > base->sw * base->sh || (base->layer_pixels && !layer))
+    return 0;
+  unsigned bits = select_batch(base, areas, count, selected, &layout);
+  if (!bits || layout.input_bytes + layout.output_bytes > capacity) return 0;
+  unsigned batched = (unsigned)__builtin_popcount(bits);
+  memcpy(shared, batched == count ? areas : selected, batched * sizeof *areas);
+  for (unsigned i = 0; i < batched; ++i) {
     const struct BatchTile *tile = &layout.tiles[i];
     copy_layer_tile(base, &tile->source, src, layer, (uint32_t *)(shared + tile->input_offset));
   }
-  struct GraphicsRequest request = {.op = GFX_UI_BATCH, .count = regions->count, .frame = *base};
+  struct GraphicsRequest request = {.op = GFX_UI_BATCH, .count = batched, .frame = *base};
   request.frame.layer_pixels = 0;  /* 圖層索引已在來源小區塊解析。 */
   uint32_t status;
   if (send(connection, &request, sizeof request, MSG_NOSIGNAL) != sizeof request ||
       !receive(&status, sizeof status, 4000) ||
       (status != GFX_OK && status != GFX_RETRY_TILES)) {
     transfer_failed();
-    return false;
+    return 0;
   }
   if (status == GFX_RETRY_TILES) {
     supports_batch = false;
     mark_transfer((struct ByteRange){0, layout.input_bytes});
-    return false;
+    return 0;
   }
   mark_transfer((struct ByteRange){0, layout.input_bytes + layout.output_bytes});
-  for (unsigned i = 0; i < regions->count; ++i)
+  for (unsigned i = 0; i < batched; ++i)
     pixels[i] = (const uint32_t *)(shared + layout.input_bytes + layout.tiles[i].output_offset);
-  return true;
+  if (batched < count) {
+    select_areas(areas, count, ((1u << count) - 1) ^ bits, selected + batched);
+    memcpy(areas, selected, count * sizeof *areas);
+  }
+  return batched;
 }
 static const uint32_t *submit(struct GraphicsRequest r, const void *data,
                               size_t size, const uint32_t *layer, const struct Region *tile,

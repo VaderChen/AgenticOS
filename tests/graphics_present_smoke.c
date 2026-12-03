@@ -112,24 +112,31 @@ static uint32_t expected(unsigned x, unsigned y, bool gpu) {
   return (channel(c >> 16, var.red) | channel((c >> 8) & 255, var.green) |
           channel(c & 255, var.blue) | channel(255, var.transp)) ^ (unsigned)gpu;
 }
-bool graphics_frame_batch(const struct FrameSpec *f, const struct DamageRegions *regions,
-                          const uint32_t *src, const uint32_t *layer, const uint32_t *pixels[]) {
-  if (!batch_service) return false;
-  assert(gpu_online && src == source && !layer && f->dw == var.xres && regions->count == 2);
+unsigned graphics_frame_batch(const struct FrameSpec *f, struct Region *areas, unsigned count,
+                              const uint32_t *src, const uint32_t *layer, const uint32_t *pixels[]) {
+  if (!batch_service) return 0;
+  assert(gpu_online && src == source && !layer && f->dw == var.xres && count >= 2 && count <= 3);
   ++batch_calls;
-  for (unsigned i = 0; i < regions->count; ++i) {
-    const struct Region *area = &regions->areas[i];
+  if (count == 3) {
+    assert(areas[1].w * areas[1].h > sizeof batch_result[0] / sizeof *batch_result[0]);
+    struct Region large = areas[1];
+    areas[1] = areas[2];
+    areas[2] = large;
+  }
+  for (unsigned i = 0; i < 2; ++i) {
+    const struct Region *area = &areas[i];
     assert(area->w * area->h <= sizeof batch_result[i] / sizeof *batch_result[i]);
     for (unsigned y = 0; y < area->h; ++y)
       for (unsigned x = 0; x < area->w; ++x)
         batch_result[i][y * area->w + x] = expected(area->x + x, area->y + y, true);
     pixels[i] = batch_result[i];
   }
-  return true;
+  return 2;
 }
 const uint32_t *graphics_frame(const struct FrameSpec *f, const uint32_t *src,
                                const uint32_t *layer, bool compact) {
   assert(gpu_online && !compact && src == source && layer == NULL);
+  memset(batch_result, 0xa5, sizeof batch_result);
   if (++calls == fail_on_call) {
     gpu_online = false;
     return NULL;
@@ -197,6 +204,12 @@ static void change_apart(unsigned color) {
   source[6 * W + 32] = color;
   source[(H - 12) * W + W - 28] = color;
 }
+static void change_mixed(unsigned color) {
+  change_apart(color);
+  for (unsigned y = H / 2; y < H / 2 + 96; ++y)
+    for (unsigned x = W / 2; x < W / 2 + 128; ++x)
+      source[y * W + x] = color;
+}
 static void large_panel(void) {
   const struct FrameSpec region = {.sw=1107, .sh=1093, .dw=1107, .dh=1093,
                                    .x=5, .y=9, .w=1089, .h=1007};
@@ -263,7 +276,14 @@ int main(int argc, char **argv) {
   change_apart(0x3ab6cc); show(1, "vulkan", 1); assert(calls > 1);
   batch_service = true;
   change_apart(0x3bc6dc); show(1, "vulkan", 1); assert(batch_calls == 1 && calls == 0);
+  change_mixed(0x97b8cb); show(1, "vulkan", 1); assert(batch_calls == 2 && calls == 1);
+  fail_on_call = 1;
+  change_mixed(0x14a8cd);
+  show(1, "vulkan_then_software", 0); assert(batch_calls == 3 && calls == 1 && !gpu_online);
   batch_service = false;
+  gpu_online = true;
+  fail_on_call = 0;
+  show(1, "vulkan", 1); assert(calls == 1);
   tile_service = false;
   change_apart(0xf46285); show(1, "vulkan", 1); assert(calls == 1);
   tile_service = true;

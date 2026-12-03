@@ -50,23 +50,38 @@ static void fill(void) {
   }
 }
 
-static void compare(const struct FrameSpec *frame, const struct DamageRegions *r, bool batch) {
+static unsigned draw(struct FrameSpec frame, struct DamageRegions regions, bool batch,
+                     const uint32_t *reference, unsigned sample, unsigned *checksum) {
+  const uint32_t *result[GFX_DAMAGE_MAX_REGIONS];
+  unsigned batched = batch ? graphics_frame_batch(&frame, regions.areas, regions.count,
+                                                  source, layer, result) : 0;
+  unsigned requests = batched != 0;
+  for (unsigned i = 0; i < regions.count; ++i) {
+    struct Region area = regions.areas[i];
+    frame.x = area.x; frame.y = area.y; frame.w = area.w; frame.h = area.h;
+    const uint32_t *pixels;
+    if (i < batched) pixels = result[i];
+    else {
+      pixels = graphics_frame(&frame, source, layer, false);
+      ++requests;
+    }
+    assert(pixels);
+    if (reference)
+      for (unsigned y = 0; y < area.h; ++y)
+        assert(!memcmp(pixels + y * area.w, reference + (area.y + y) * frame.dw + area.x,
+                       area.w * sizeof *pixels));
+    *checksum ^= pixels[sample % (area.w * area.h)];
+  }
+  return requests;
+}
+
+static void compare(const struct FrameSpec *frame, const struct DamageRegions *r, unsigned expected) {
   const uint32_t *ref = graphics_frame(frame, source, layer, false);
   assert(ref);
   memcpy(full, ref, (size_t)frame->dw * frame->dh * sizeof *ref);
   graphics_release_transfer();
-  const uint32_t *result[GFX_DAMAGE_MAX_REGIONS];
-  assert(graphics_frame_batch(frame, r, source, layer, result) == batch);
-  struct FrameSpec tile = *frame;
-  for (unsigned i = 0; i < r->count; ++i) {
-    struct Region area = r->areas[i];
-    tile.x = area.x; tile.y = area.y; tile.w = area.w; tile.h = area.h;
-    const uint32_t *pixels = batch ? result[i] : graphics_frame(&tile, source, layer, false);
-    assert(pixels);
-    for (unsigned y = 0; y < area.h; ++y)
-      assert(!memcmp(pixels + y * area.w, full + (area.y + y) * frame->dw + area.x,
-                     area.w * sizeof *pixels));
-  }
+  unsigned checksum = 0;
+  assert(draw(*frame, *r, true, full, 0, &checksum) == expected);
 }
 
 static uint64_t ns(void) {
@@ -75,22 +90,41 @@ static uint64_t ns(void) {
   return (uint64_t)time.tv_sec * 1000000000 + time.tv_nsec;
 }
 
-static void benchmark(struct FrameSpec frame, const struct DamageRegions *r, bool batch) {
+static void benchmark(struct FrameSpec frame, const struct DamageRegions *r, bool batch,
+                      unsigned expected, const char *label) {
   uint64_t start = ns();
   unsigned checksum = 0;
-  for (unsigned n = 0; n < FRAMES; ++n) {
-    const uint32_t *result[GFX_DAMAGE_MAX_REGIONS];
-    if (batch) assert(graphics_frame_batch(&frame, r, source, layer, result));
-    for (unsigned i = 0; i < r->count; ++i) {
-      struct Region area = r->areas[i];
-      frame.x = area.x; frame.y = area.y; frame.w = area.w; frame.h = area.h;
-      const uint32_t *pixels = batch ? result[i] : graphics_frame(&frame, source, layer, false);
-      assert(pixels);
-      checksum ^= pixels[n % (area.w * area.h)];
-    }
-  }
+  for (unsigned n = 0; n < FRAMES; ++n)
+    assert(draw(frame, *r, batch, NULL, n, &checksum) == (batch ? expected : r->count));
+  double elapsed = (ns() - start) / (1000.0 * FRAMES);
+  if (label) printf("%s ", label);
   printf("%u 區塊 %s %.3f 微秒/幀，校驗碼 %x\n", r->count,
-         batch ? "batch" : "single", (ns() - start) / (1000.0 * FRAMES), checksum);
+         batch ? "batch" : "single", elapsed, checksum);
+}
+
+static void mixed(const struct FrameSpec *frame, const struct Region logical[], const char *label,
+                  unsigned expected) {
+  struct DamageRegions update = {.count = 4};
+  for (unsigned i = 0; i < update.count; ++i) {
+    struct Region a = logical[i];
+    update.areas[i] = graphics_project(frame, a.x, a.y, a.x + a.w, a.y + a.h);
+  }
+  struct BatchLayout layout;
+  assert(!graphics_batch_layout(frame, update.areas, update.count, &layout));
+  compare(frame, &update, expected ? update.count - expected + 1 : update.count);
+  struct DamageRegions first = update;
+  const uint32_t *pixels[GFX_DAMAGE_MAX_REGIONS];
+  assert(graphics_frame_batch(frame, first.areas, first.count, source, layer, pixels) == expected);
+  if (!expected) {
+    assert(!memcmp(first.areas, update.areas, sizeof update.areas));
+    return;
+  }
+  assert(graphics_batch_layout(frame, first.areas, expected, &layout));
+  assert(first.areas[expected].w == update.areas[1].w && first.areas[expected].h == update.areas[1].h);
+  for (unsigned r = 0; r < 7; ++r) {
+    benchmark(*frame, &update, r % 2 == 1, 2, label);
+    benchmark(*frame, &update, r % 2 == 0, 2, label);
+  }
 }
 
 int main(int argc, char **argv) {
@@ -109,7 +143,7 @@ int main(int argc, char **argv) {
                                      .tick = 170, .left = 0x20bedd, .middle = 0x9933ad, .right = 0x50ae68};
         if (frame.orb.span) source[300 * W + 480] = GFX_ORB_PIXEL;
         struct DamageRegions update = regions(&frame, variant + 2);
-        compare(&frame, &update, batch);
+        compare(&frame, &update, batch ? 1 : update.count);
         if (frame.orb.span) fill();
         ++cases;
       }
@@ -126,18 +160,30 @@ int main(int argc, char **argv) {
              !(layout.tiles[i].output_offset % GFX_BATCH_ALIGNMENT));
     update.areas[0].x = frame.dw;
     const uint32_t *invalid[GFX_DAMAGE_MAX_REGIONS];
-    assert(!graphics_frame_batch(&frame, &update, source, layer, invalid));
-    update.areas[0] = (struct Region){0, 0, frame.dw, frame.dh};
-    assert(!graphics_frame_batch(&frame, &update, source, layer, invalid));
+    struct DamageRegions original = update;
+    assert(!graphics_frame_batch(&frame, update.areas, update.count, source, layer, invalid));
+    assert(!memcmp(update.areas, original.areas, sizeof original.areas));
     update = regions(&frame, 4);
-    compare(&frame, &update, true);
+    compare(&frame, &update, 1);
     for (unsigned count = 2; count <= 4; count += 2) {
       update = regions(&frame, count);
       for (unsigned r = 0; r < 6; r++) {
-        benchmark(frame, &update, r % 2 == 1);
-        benchmark(frame, &update, r % 2 == 0);
+        benchmark(frame, &update, r % 2 == 1, 1, NULL);
+        benchmark(frame, &update, r % 2 == 0, 1, NULL);
       }
     }
+    const struct Region oversized[] = {{8, 4, 37, 13}, {210, 100, 214, 84},
+                                       {W - 71, H - 41, 43, 25}, {2, H - 38, 29, 33}};
+    mixed(&frame, oversized, "大型區域加小區域（旋轉及圖層）", 3);
+    const struct Region medium[] = {{20, 72, 64, 52}, {180, 86, 84, 64},
+                                    {430, 275, 84, 64}, {660, 380, 128, 64}};
+    mixed(&frame, medium, NULL, 0);
+    struct FrameSpec landscape = spec(0, false, 0);
+    landscape.w = landscape.dw = W;
+    landscape.h = landscape.dh = H;
+    const struct Region landscape_mixed[] = {{8, 4, 37, 13}, {210, 100, 250, 140},
+                                             {W - 71, H - 41, 43, 25}, {2, H - 38, 29, 33}};
+    mixed(&landscape, landscape_mixed, "大型區域加小區域（原尺寸）", 3);
   }
   graphics_stop();
 }

@@ -31,10 +31,10 @@ bool linux_window_motion(int x,int y,bool down,int w,int h){
 void graphics_release_transfer(void){}
 const char *graphics_device(void){return gpu?"test":NULL;}
 bool graphics_supports_tiles(void){return tiles;}
-bool graphics_frame_batch(const struct FrameSpec *f, const struct DamageRegions *regions,
-                          const uint32_t *src, const uint32_t *layer, const uint32_t *pixels[]) {
-    (void)f;(void)regions;(void)src;(void)layer;(void)pixels;
-    return false;
+unsigned graphics_frame_batch(const struct FrameSpec *f, struct Region *areas, unsigned count,
+                              const uint32_t *src, const uint32_t *layer, const uint32_t *pixels[]) {
+    (void)f;(void)areas;(void)count;(void)src;(void)layer;(void)pixels;
+    return 0;
 }
 const uint32_t *graphics_frame(const struct FrameSpec *f,const uint32_t *src,const uint32_t *layer,bool compact) {
     (void)src;(void)layer;assert(!compact);
