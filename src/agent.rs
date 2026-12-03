@@ -655,6 +655,67 @@ impl<'a> Agent<'a> {
         }
     }
 
+    fn reference_final_tool_pages(&self, history: &mut [Value]) -> Vec<(usize, Value)> {
+        let mut full_results = BTreeMap::new();
+        let mut replaced = Vec::new();
+        for (index, item) in history.iter_mut().enumerate() {
+            if item["type"] != "function_call_output" {
+                continue;
+            }
+            let Some((original, output)) = item["call_id"]
+                .as_str()
+                .and_then(|id| self.prior_observation(id))
+                .zip(item["output"].as_str())
+            else {
+                continue;
+            };
+            if original.name != "read_tool_result" {
+                if output == original.result {
+                    full_results.insert(original.call.as_str(), original.result.as_str());
+                }
+                continue;
+            }
+            let Ok(page) = serde_json::from_str::<Value>(output) else {
+                continue;
+            };
+            let Some((source, chunk)) = page["call_id"].as_str().zip(page["chunk"].as_str()) else {
+                continue;
+            };
+            let Some(&full) = full_results.get(source) else {
+                continue;
+            };
+            let total = full.len();
+            let end = match &page["next_offset"] {
+                Value::Null => total,
+                Value::String(next) => match next.parse::<usize>() {
+                    Ok(end) if end < total => end,
+                    _ => continue,
+                },
+                _ => continue,
+            };
+            let Some(offset) = end.checked_sub(chunk.len()) else {
+                continue;
+            };
+            if full.get(offset..end) != Some(chunk) {
+                continue;
+            }
+            let reference = json!({
+                "call_id": source,
+                "source_output_included": true,
+                "offset": offset.to_string(),
+                "chunk_bytes": chunk.len(),
+                "total_bytes": total,
+                "next_offset": page["next_offset"],
+            })
+            .to_string();
+            if reference.len() < output.len() {
+                let page = std::mem::replace(&mut item["output"], Value::String(reference));
+                replaced.push((index, page));
+            }
+        }
+        replaced
+    }
+
     fn trim_context(&mut self, history: &mut Vec<Value>, initial: usize, final_only: bool) -> bool {
         let older = |item: &Value| {
             matches!(item["role"].as_str(), Some("user" | "assistant"))
@@ -1114,8 +1175,13 @@ impl<'a> Agent<'a> {
             };
             if let Some(answer) = read_result {
                 let (observation, output) = record(answer);
-                if self.temporary.is_some() || call.name == "read_conversation" {
-                    // 較早的文字已在對話紀錄中，這次的頁面只需要留在當前回答。
+                if self.temporary.is_some()
+                    || matches!(
+                        tool,
+                        Some(("desktop", "read_conversation" | "read_tool_result"))
+                    )
+                {
+                    // 原文已有紀錄，續讀分頁留在當前回答即可。
                     self.private_calls.push(observation);
                 } else {
                     self.pending_observations.push(observation);
@@ -1164,12 +1230,18 @@ impl<'a> Agent<'a> {
         let mut cached_schemas = Vec::new();
         loop {
             let final_only = tool_rounds == MAX_TOOL_ROUNDS;
+            let mut referenced_pages = Vec::new();
             let mut directive = if final_only {
+                let mut text = "The tool budget for this turn is exhausted. Give the user a final answer based on the available results. Clearly state anything that remains incomplete.".to_owned();
                 if !compacted && self.revealed.contains("read_tool_result") {
                     // 最後一輪無法再呼叫續讀工具，先補回曾經簡化的結果。
                     self.restore_tool_outputs(&mut history);
+                    referenced_pages = self.reference_final_tool_pages(&mut history);
+                    if !referenced_pages.is_empty() {
+                        text.push_str(" A tool page with source_output_included refers to the complete function_call_output with its call_id in this request.");
+                    }
                 }
-                Some("The tool budget for this turn is exhausted. Give the user a final answer based on the available results. Clearly state anything that remains incomplete.".to_owned())
+                Some(text)
             } else {
                 None
             };
@@ -1223,6 +1295,9 @@ impl<'a> Agent<'a> {
             );
             if directive.is_some() {
                 history.pop();
+            }
+            for (index, page) in referenced_pages {
+                history[index]["output"] = page;
             }
             let round = match outcome {
                 Err(error) if error.is::<ContextExceeded>() && !compacted => {
@@ -1355,6 +1430,22 @@ mod tests {
         }
     }
 
+    struct ContextFixture<F>(F);
+    impl<F> Model for ContextFixture<F>
+    where
+        F: FnMut(&[Value], &[Value]) -> Result<Round> + Send,
+    {
+        fn round(
+            &mut self,
+            history: &[Value],
+            tools: &[Value],
+            _: &str,
+            _: &mut dyn FnMut(&str) -> Result<()>,
+        ) -> Result<Round> {
+            (self.0)(history, tools)
+        }
+    }
+
     fn language_call(id: &str, arguments: &str) -> Value {
         json!({"type":"function_call", "namespace":"desktop", "name":"set_language",
                "call_id":id, "arguments":arguments})
@@ -1394,21 +1485,6 @@ mod tests {
                 json!({"role":"user","content":"目前問題"}),
             ];
             let mut rounds = 0;
-            struct ContextFixture<F>(F);
-            impl<F> Model for ContextFixture<F>
-            where
-                F: FnMut(&[Value], &[Value]) -> Result<Round> + Send,
-            {
-                fn round(
-                    &mut self,
-                    history: &[Value],
-                    tools: &[Value],
-                    _: &str,
-                    _: &mut dyn FnMut(&str) -> Result<()>,
-                ) -> Result<Round> {
-                    (self.0)(history, tools)
-                }
-            }
             let mut model = ContextFixture(|history: &[Value], tools: &[Value]| {
                 rounds += 1;
                 let calls = match rounds {
@@ -1860,6 +1936,124 @@ mod tests {
     }
 
     #[test]
+    fn final_tool_pages_reference_full_results_and_return_on_context_retry() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let (socket, _peer) = UnixStream::pair()?;
+        let mut wire = Wire::new(socket)?;
+        let device = json!({"details":"臺灣🌊".repeat(4000)});
+        let full = device.to_string();
+        let first_offset = utf8_prefix_len(&full, TOOL_RESULT_PREVIEW_BYTES);
+        let last_offset = utf8_prefix_len(&full, full.len() - 1000);
+        let pages = [
+            ("first-page", first_offset),
+            ("repeat", first_offset),
+            ("tail", last_offset),
+        ];
+        let mut agent = Agent::new(&mut store, &mut wire, &device, &[]);
+        let call = |id: &str, name: &str, arguments: Value| {
+            json!({"type":"function_call","namespace":"desktop","name":name,
+                "call_id":id,"arguments":arguments.to_string()})
+        };
+        let mut round = 0;
+        let mut raw_pages = BTreeMap::new();
+        let mut model = ContextFixture(|history: &[Value], tools: &[Value]| {
+            round += 1;
+            let output = |id| {
+                history
+                    .iter()
+                    .find(|item| item["type"] == "function_call_output" && item["call_id"] == id)
+                    .unwrap()["output"]
+                    .as_str()
+                    .unwrap()
+            };
+            let items = match round {
+                1 => vec![call("source", "system_info", json!({}))],
+                2 => pages
+                    .iter()
+                    .map(|(id, offset)| {
+                        call(
+                            id,
+                            "read_tool_result",
+                            json!({"call_id":"source","offset":offset.to_string()}),
+                        )
+                    })
+                    .collect(),
+                3..=MAX_TOOL_ROUNDS => {
+                    assert!(!tools.is_empty());
+                    for (id, offset) in pages {
+                        let end = utf8_prefix_len(&full, offset + TOOL_RESULT_PAGE_BYTES);
+                        let page: Value = serde_json::from_str(output(id))?;
+                        assert_eq!(page["chunk"], &full[offset..end]);
+                        raw_pages.insert(id, output(id).to_owned());
+                    }
+                    vec![call(&format!("clock-{round}"), "local_time", json!({}))]
+                }
+                final_round if final_round == MAX_TOOL_ROUNDS + 1 => {
+                    assert!(tools.is_empty());
+                    assert_eq!(output("source"), full);
+                    let mut baseline = history.to_vec();
+                    for (id, offset) in pages {
+                        let page: Value = serde_json::from_str(output(id))?;
+                        let previous: Value = serde_json::from_str(&raw_pages[id])?;
+                        assert_eq!(page["source_output_included"], true);
+                        assert!(page.get("chunk").is_none());
+                        assert_eq!(page["call_id"], "source");
+                        assert_eq!(page["offset"], offset.to_string());
+                        assert_eq!(
+                            page["chunk_bytes"],
+                            previous["chunk"].as_str().unwrap().len()
+                        );
+                        assert_eq!(page["next_offset"], previous["next_offset"]);
+                        let item = baseline
+                            .iter_mut()
+                            .find(|item| {
+                                item["type"] == "function_call_output" && item["call_id"] == id
+                            })
+                            .unwrap();
+                        item["output"] = json!(raw_pages[id]);
+                    }
+                    let before = serde_json::to_vec(&baseline)?.len();
+                    let after = serde_json::to_vec(history)?.len();
+                    assert!(before - after > 16_000);
+                    println!("最後整理回合的 JSON {before} → {after} 位元組");
+                    return Err(crate::responses::context_exceeded());
+                }
+                retry if retry == MAX_TOOL_ROUNDS + 2 => {
+                    assert!(tools.is_empty());
+                    let preview: Value = serde_json::from_str(output("source"))?;
+                    assert_eq!(preview["truncated"], true);
+                    for (id, _) in pages {
+                        assert_eq!(output(id), raw_pages[id]);
+                        assert!(history.iter().any(|item| {
+                            item["type"] == "function_call" && item["call_id"] == id
+                        }));
+                    }
+                    return Ok(Round {
+                        text: "已整理結果".into(),
+                        items: vec![],
+                    });
+                }
+                _ => panic!("多出未預期的模型回合"),
+            };
+            Ok(Round {
+                text: String::new(),
+                items,
+            })
+        });
+        assert_eq!(agent.answer(&mut model, vec![])?, "已整理結果");
+        let stored = &agent.store.desktop.observations;
+        assert_eq!(stored.len(), MAX_TOOL_ROUNDS - 1);
+        assert_eq!(stored[0].result, full);
+        assert!(
+            stored
+                .iter()
+                .all(|record| record.name != "read_tool_result")
+        );
+        Ok(())
+    }
+
+    #[test]
     fn large_tool_results_can_be_recovered_without_leaving_the_current_answer() -> Result<()> {
         let device = json!({"details":"臺灣🌊".repeat(4000)});
         let original = device.to_string();
@@ -1920,7 +2114,11 @@ mod tests {
             assert_eq!(reconstructed, original);
             assert_eq!(agent.prior_observation("large").unwrap().result, original);
             agent.flush_observations()?;
-            assert_eq!(agent.store.desktop.observations.is_empty(), temporary);
+            assert_eq!(
+                agent.store.desktop.observations.len(),
+                usize::from(!temporary)
+            );
+            assert!(agent.prior_observation("page-1").is_some());
             let next = Agent::new(&mut store, &mut wire, &device, &[]);
             assert!(next.result_page("large", "0").is_err());
         }
@@ -1996,6 +2194,7 @@ mod tests {
         let page: Value = serde_json::from_str(output["output"].as_str().unwrap())?;
         let contents: Value = serde_json::from_str(page["chunk"].as_str().unwrap())?;
         assert_eq!(contents["stdout"], "核心參數 13");
+        assert!(agent.reference_final_tool_pages(&mut [output]).is_empty());
         let second_page =
             agent.tool_history("sysctl", first_page["next_cursor"].as_str().unwrap())?;
         assert_eq!(
@@ -2189,7 +2388,7 @@ mod tests {
                 assert_eq!(request.0, b'R');
                 assert_eq!(request.1, "1\twrite\t/smoke\tdata");
                 let desktop: Desktop = serde_json::from_reader(fs::File::open(&path)?)?;
-                assert_eq!(ids(&path)?, ["first", "page", "change"]);
+                assert_eq!(ids(&path)?, ["first", "change"]);
                 assert!(
                     desktop.observations.last().unwrap().guest_outcome
                         == Some(GuestOutcome::Unconfirmed)
@@ -2216,10 +2415,10 @@ mod tests {
                     };
                 }
                 let expected = ["first", "page", "change", "last"];
-                assert_eq!(ids(&path).unwrap(), expected);
+                assert_eq!(ids(&path).unwrap(), ["first", "change", "last"]);
                 let desktop: Desktop =
                     serde_json::from_reader(fs::File::open(&path).unwrap()).unwrap();
-                assert!(desktop.observations[2].guest_outcome.is_none());
+                assert!(desktop.observations[1].guest_outcome.is_none());
                 let output = &history[history.len() - expected.len()..];
                 for (item, id) in output.iter().zip(expected) {
                     assert_eq!(item["call_id"], id);
