@@ -158,6 +158,11 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &[],
     ),
     (
+        "cpu_cgroup",
+        "Read the Linux cgroup CPU quota and cumulative throttling for the group running Agent tools. Quota and period are in microseconds. The ratio of the tightest visible quota to its period is the equivalent CPU count for fair scheduling, subject to hidden ancestors, CPU affinity and shared capacity. cpu_stat contains kernel counters including nr_throttled when available. throttled_usec is normalized across cgroup versions, and v2 local_throttled_usec can include throttling inherited from ancestors.",
+        &[],
+    ),
+    (
         "hardware_sensors",
         "Read this Linux device's available thermal zones, CPU/GPU clocks and GPU utilization. A raw value has unknown units. A virtual machine may expose no sensors.",
         &[],
@@ -439,6 +444,7 @@ pub(super) fn plan_diagnostic(name: &str) -> bool {
                 | "lscpu"
                 | "host_memory"
                 | "memory_cgroup"
+                | "cpu_cgroup"
                 | "filesystem_usage"
                 | "filesystem_capacity_for_path"
                 | "directory_disk_usage"
@@ -515,6 +521,7 @@ fn platform_program(name: &str) -> Option<&str> {
         "hardware_sensors"
         | "mount_policy"
         | "memory_cgroup"
+        | "cpu_cgroup"
         | "memory_reclaim"
         | "filesystem_capacity_for_path"
         | "directory_disk_usage"
@@ -548,7 +555,7 @@ fn program(name: &str) -> Option<&str> {
         "process_threads" => Path::new("/proc/self/task").is_dir(),
         "process_namespaces" => Path::new("/proc/self/ns").is_dir(),
         "process_identity" => Path::new("/proc/self/status").is_file(),
-        "process_cgroups" => Path::new("/proc/self/cgroup").is_file(),
+        "process_cgroups" | "cpu_cgroup" => Path::new("/proc/self/cgroup").is_file(),
         "process_limits" => Path::new("/proc/self/limits").is_file(),
         "system_file_handles" => Path::new("/proc/sys/fs/file-nr").is_file(),
         "wireless_blocks" => Path::new("/sys/class/rfkill").is_dir(),
@@ -1427,6 +1434,9 @@ pub(super) fn run_with_stop(
         }
         "memory_cgroup" => {
             cmd.args(["memory-cgroup", "--json"]);
+        }
+        "cpu_cgroup" => {
+            cmd.args(["cpu-cgroup", "--json"]);
         }
         "memory_reclaim" => {
             cmd.args(["memory-reclaim", "--json"]);

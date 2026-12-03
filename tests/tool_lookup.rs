@@ -726,6 +726,23 @@ fn discover_memory_cgroup() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 #[test]
+#[ignore = "需要 Linux 與已安裝的 agenticos-monitor"]
+fn discover_cpu_cgroup() -> Result<()> {
+    for query in [
+        "目前容器 CPU 限額和節流次數",
+        "目前容器的 CPU 額度與節流次數",
+        "which cgroup CPU quota applies to this container",
+        "show CPU bandwidth throttling for this cgroup",
+        "cpu.stat nr_throttled",
+        "cpu-cgroup",
+    ] {
+        discover(query, "cpu_cgroup", json!({}), "\"visible_bandwidth\":")?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 #[ignore = "需要 Linux procfs 與已安裝的 agenticos-monitor"]
 fn discover_mount_policy() -> Result<()> {
     let dir = tempfile::tempdir()?;

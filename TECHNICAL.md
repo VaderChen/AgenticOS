@@ -519,6 +519,8 @@ Linux 繁體中文朗讀使用離線的 PrimeTTS 台灣華語女聲與小麥注�
 
 可問 Agent「這個容器的記憶體限額是多少？」或執行 `agenticos-monitor memory-cgroup --json`。結果列出執行工具所在 Linux 控制群組的記憶體用量、限額，以及核心提供的交換空間和記憶體不足事件。巢狀群組會另列可見上層的限制。在 cgroup v1，碰到限額的次數（`memory.failcnt`）和因記憶體不足而終止程序的次數（`oom_kill`）是兩個不同的讀值。
 
+可問 Agent「目前容器的 CPU 額度與節流次數」，或執行 `agenticos-monitor cpu-cgroup --json`。工具讀取執行工具所在群組的 CPU 額度、累計節流計數，以及可見階層中最小的額度與週期比。同一群組的上層也可能限制 CPU 時間。cgroup v1 的節流時間會從奈秒換算成微秒，cgroup v2 有 `cpu.stat.local` 時會另外列出該群組執行佇列實際遭遇的節流時間。隱藏的上層和 CPU 親和性仍可能影響可用運算時間。[Linux cgroup v2 CPU 介面](https://docs.kernel.org/admin-guide/cgroup-v2.html#cpu-interface-files) · [Linux cgroup v1 CPU 頻寬文件](https://docs.kernel.org/scheduler/sched-bwc.html)
+
 可問 Agent「檢查裝置溫度與 GPU 時脈」，或執行 `agenticos-monitor sensors --json`，直接讀取活動監視器使用的熱區、CPU 0 時脈與 GPU 資料。P10 等舊核心的溫度刻度不明時會標為 `raw`。主機板或伺服器另可用標準 `sensors` 指令，或問 Agent「檢查風扇轉速」，取得 hwmon 驅動提供的轉速、電壓與溫度。虛擬機能看到的項目取決於宿主提供的裝置。[Linux thermal 介面](https://docs.kernel.org/driver-api/thermal/sysfs-api.html) · [Linux hwmon 介面](https://docs.kernel.org/hwmon/sysfs-interface.html)
 
 可問 Agent「目前執行工具的使用者和群組是誰？」。`cli.current_identity` 在 Linux 與 macOS 執行系統的 `id`，顯示該次工具執行的 UID、GID 與附加群組；可用來核對應用程式存取裝置時的權限。

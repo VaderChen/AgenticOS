@@ -1,15 +1,12 @@
 //! 讀取執行工具所在群組的記憶體帳務，保留核心欄名與計數器單位。
+use super::cgroup_scope::{self, Group, Location};
 use anyhow::{Context, Result, ensure};
-use rustix::fs::{Mode, OFlags, open, openat};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use std::{
-    ffi::OsStr,
     fs,
     io::{self, BufRead, BufReader},
-    os::fd::{AsRawFd, OwnedFd},
-    os::unix::ffi::OsStrExt,
-    path::{Component, Path, PathBuf},
+    path::Path,
 };
 
 #[derive(Debug, Default, Serialize)]
@@ -26,61 +23,6 @@ struct Report {
 struct VisibleLimit {
     minimum_max_bytes: Option<u64>,
     reached_mount_root: bool,
-}
-
-fn memory_group(membership: &[u8]) -> Option<(u8, &Path)> {
-    let mut unified = None;
-    for line in membership.split(|b| *b == b'\n') {
-        let mut parts = line.splitn(3, |b| *b == b':');
-        let (Some(id), Some(controllers), Some(raw)) = (parts.next(), parts.next(), parts.next())
-        else {
-            continue;
-        };
-        let path = Path::new(OsStr::from_bytes(raw));
-        if !path.is_absolute() {
-            continue;
-        }
-        if controllers.split(|b| *b == b',').any(|c| c == b"memory") {
-            return Some((1, path));
-        }
-        if id == b"0" && controllers.is_empty() {
-            unified = Some((2, path));
-        }
-    }
-    unified
-}
-
-fn group_directory(line: &[u8], version: u8, member: &Path) -> Option<(u64, PathBuf, usize)> {
-    let sep = line.windows(3).position(|s| s == b" - ")?;
-    let mut fs = line[sep + 3..].split(|b| *b == b' ');
-    let kind = fs.next()?;
-    let options = fs.nth(1)?;
-    let matches = if version == 2 {
-        kind == b"cgroup2"
-    } else {
-        kind == b"cgroup" && options.split(|b| *b == b',').any(|c| c == b"memory")
-    };
-    if !matches {
-        return None;
-    }
-    let mut fields = line[..sep].split(|b| *b == b' ');
-    let id = std::str::from_utf8(fields.next()?).ok()?.parse().ok()?;
-    let root = super::system_io::unescape(fields.nth(2)?);
-    let mount = super::system_io::unescape(fields.next()?);
-    let root = Path::new(OsStr::from_bytes(&root));
-    let mount = Path::new(OsStr::from_bytes(&mount));
-    // 不從命名空間之外的上層掛載猜測群組的相對位置。
-    if !root.is_absolute()
-        || !mount.is_absolute()
-        || member
-            .components()
-            .chain(root.components())
-            .any(|c| c == Component::ParentDir)
-    {
-        return None;
-    }
-    let relative = member.strip_prefix(root).ok()?;
-    Some((id, mount.join(relative), relative.components().count()))
 }
 
 #[derive(Clone, Copy)]
@@ -159,51 +101,32 @@ fn metrics(directory: &Path, version: u8) -> Result<Map<String, Value>> {
     Ok(result)
 }
 
-fn visible_limit(
-    mut fd: OwnedFd,
-    depth: usize,
-    id: u64,
-    own: Option<&Value>,
-) -> Result<VisibleLimit> {
-    let mut limit = VisibleLimit {
-        minimum_max_bytes: own.and_then(Value::as_u64),
-        reached_mount_root: false,
-    };
-    for _ in 0..depth {
-        fd = match openat(
-            &fd,
-            "..",
-            OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        ) {
-            Ok(parent) => parent,
-            Err(rustix::io::Errno::ACCESS | rustix::io::Errno::NOENT) => return Ok(limit),
-            Err(e) => return Err(e).context("無法讀取上層控制群組"),
-        };
-        if super::system_io::fd_mount_id(&fd)? != Some(id) {
-            return Ok(limit);
-        }
-        let path = format!("/proc/self/fd/{}/memory.max", fd.as_raw_fd());
-        match fs::read_to_string(path) {
+fn visible_limit(location: Location, own: Option<&Value>) -> Result<VisibleLimit> {
+    let mut minimum_max_bytes = own.and_then(Value::as_u64);
+    let reached_mount_root = location.walk_ancestors(|path, _| {
+        match fs::read_to_string(path.join("memory.max")) {
             Ok(text) if text.trim() != "max" => {
                 let n = text
                     .trim()
                     .parse::<u64>()
                     .context("上層 memory.max 的數值無效")?;
-                limit.minimum_max_bytes = Some(limit.minimum_max_bytes.map_or(n, |old| old.min(n)));
+                minimum_max_bytes = Some(minimum_max_bytes.map_or(n, |old| old.min(n)));
             }
             Ok(_) => (),
             Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Ok(limit),
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Ok(false),
             Err(e) => return Err(e).context("無法讀取上層 memory.max"),
         }
-    }
-    limit.reached_mount_root = true;
-    Ok(limit)
+        Ok(true)
+    })?;
+    Ok(VisibleLimit {
+        minimum_max_bytes,
+        reached_mount_root,
+    })
 }
 
-fn snapshot(membership: &[u8], mut mounts: impl BufRead) -> Result<Report> {
-    let Some((version, member)) = memory_group(membership) else {
+fn snapshot(membership: &[u8], mounts: impl BufRead) -> Result<Report> {
+    let Some(group) = Group::current(membership, b"memory") else {
         return Ok(Report {
             status: "no_controller",
             ..Report::default()
@@ -211,89 +134,39 @@ fn snapshot(membership: &[u8], mut mounts: impl BufRead) -> Result<Report> {
     };
     let mut report = Report {
         status: "group_not_visible",
-        version: Some(version),
-        group: Some(member.to_string_lossy().into_owned()),
+        version: Some(group.version),
+        group: Some(group.member.to_string_lossy().into_owned()),
         ..Report::default()
     };
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        if mounts.read_until(b'\n', &mut line)? == 0 {
-            break;
+    group.scan(mounts, |location| {
+        report.files = metrics(&location.path(), group.version)?;
+        if group.version == 2 {
+            report.visible_v2_limit =
+                Some(visible_limit(location, report.files.get("memory.max"))?);
         }
-        let Some((id, path, depth)) =
-            group_directory(line.strip_suffix(b"\n").unwrap_or(&line), version, member)
-        else {
-            continue;
-        };
-        let fd = match open(
-            &path,
-            OFlags::DIRECTORY | OFlags::PATH | OFlags::CLOEXEC,
-            Mode::empty(),
-        ) {
-            Ok(fd) => fd,
-            Err(rustix::io::Errno::NOENT | rustix::io::Errno::NOTDIR) => continue,
-            Err(e) => return Err(e).context("無法讀取記憶體控制群組目錄"),
-        };
-        let directory = PathBuf::from(format!("/proc/self/fd/{}", fd.as_raw_fd()));
-        // 此位置可能被另外的掛載蓋住。讀取時持有目錄描述元，避免路徑重新指向其他群組。
-        if let Some(actual) = super::system_io::fd_mount_id(&fd)? {
-            if actual != id {
-                continue;
-            }
+        let available = !report.files.is_empty();
+        report.status = if available {
+            "available"
         } else {
-            // Linux 3.15 之前 fdinfo 沒有掛載 ID，直接核對本程序是否在該群組。
-            let procs = fs::File::open(directory.join("cgroup.procs"))?;
-            let pid = std::process::id().to_string();
-            let mut found = false;
-            for line in BufReader::new(procs).lines() {
-                if line? == pid {
-                    found = true;
-                    break;
-                }
-            }
-            if !found {
-                continue;
-            }
-        }
-        report.files = metrics(&directory, version)?;
-        if version == 2 {
-            report.visible_v2_limit = Some(visible_limit(
-                fd,
-                depth,
-                id,
-                report.files.get("memory.max"),
-            )?);
-        }
-        if !report.files.is_empty() {
-            report.status = "available";
-            break;
-        }
-        report.status = "no_memory_files";
-    }
+            "no_memory_files"
+        };
+        Ok(available)
+    })?;
     Ok(report)
 }
 
 fn read() -> Result<Report> {
-    let proc_group = "/proc/self/cgroup";
-    let membership = match fs::read(proc_group) {
-        Ok(value) => value,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return Ok(Report {
-                status: "proc_cgroup_unavailable",
-                ..Report::default()
-            });
-        }
-        Err(e) => return Err(e).context("無法讀取 /proc/self/cgroup"),
+    let Some(membership) = cgroup_scope::read_membership()? else {
+        return Ok(Report {
+            status: "proc_cgroup_unavailable",
+            ..Report::default()
+        });
     };
     let report = snapshot(
         &membership,
         BufReader::new(fs::File::open("/proc/self/mountinfo")?),
     )?;
-    ensure!(
-        membership == fs::read(proc_group)?,
-        "讀取期間控制群組已變更，請重試"
-    );
+    cgroup_scope::verify_membership(&membership)?;
     Ok(report)
 }
 
