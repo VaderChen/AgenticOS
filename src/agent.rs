@@ -279,6 +279,7 @@ pub struct Agent<'a> {
     thread: String,
     temporary: Option<std::time::Instant>,
     private_calls: Vec<Observation>,
+    pending_observations: Vec<Observation>,
     older_messages: Vec<Value>,
 }
 impl<'a> Agent<'a> {
@@ -326,6 +327,7 @@ impl<'a> Agent<'a> {
             thread,
             temporary: None,
             private_calls: Vec::new(),
+            pending_observations: Vec::new(),
             older_messages: Vec::new(),
         }
     }
@@ -369,12 +371,17 @@ impl<'a> Agent<'a> {
             return private;
         }
         // Store 由目前回答獨佔，這次回答的紀錄只會依序附加在尾端。
-        self.store
-            .desktop
-            .observations
+        self.pending_observations
             .iter()
             .rev()
-            .take_while(|o| o.run == self.run)
+            .chain(
+                self.store
+                    .desktop
+                    .observations
+                    .iter()
+                    .rev()
+                    .take_while(|o| o.run == self.run),
+            )
             .find(|o| o.call == call_id)
     }
 
@@ -635,6 +642,11 @@ impl<'a> Agent<'a> {
             && self.tool_available(call)
     }
 
+    fn flush_observations(&mut self) -> Result<()> {
+        self.store
+            .append_observations(self.pending_observations.drain(..))
+    }
+
     fn sample_pair(&mut self, first: &Call, second: &Call) -> Result<[Value; 2]> {
         let [first_key, second_key] = [first.signature()?, second.signature()?];
         let until = self.temporary;
@@ -661,7 +673,7 @@ impl<'a> Agent<'a> {
         if self.temporary.is_some() {
             self.private_calls.extend(observations);
         } else {
-            self.store.append_observations(observations)?;
+            self.pending_observations.extend(observations);
         }
         Ok(output.map(|item| self.reveal_result_pager(item)))
     }
@@ -681,7 +693,15 @@ impl<'a> Agent<'a> {
             let tool = self
                 .tool_available(call)
                 .then_some((call.namespace.as_str(), call.name.as_str()));
-            // 只有會修改桌面的操作才需要在 Store 的交易副本上執行。
+            // 客體工具依核心公告載入。只有確認過的唯讀操作可延後保存結果。
+            let guest_effect = matches!(tool, Some(("system", name)) if !matches!(
+                name,
+                "netinfo" | "metrics" | "help" | "uname" | "cpuinfo" | "uptime" | "ps"
+                | "free" | "lsblk" | "df" | "ls" | "stat" | "cat" | "crc32"
+            ));
+            if guest_effect {
+                self.flush_observations()?;
+            }
             let read_result = match tool {
                 None => Some(Err(anyhow::anyhow!("unsupported_tool_or_arguments"))),
                 Some(("system", _)) => {
@@ -738,6 +758,9 @@ impl<'a> Agent<'a> {
                 }
                 Some(_) => None,
             };
+            if read_result.is_none() {
+                self.flush_observations()?;
+            }
             let record = |answer: Result<Value>| {
                 let observation = call.observation(&self.thread, &self.run, signature, answer);
                 let output = call.output(&observation.result);
@@ -749,7 +772,10 @@ impl<'a> Agent<'a> {
                     // 較早的文字已在對話紀錄中，這次的頁面只需要留在當前回答。
                     self.private_calls.push(observation);
                 } else {
-                    self.store.append_observations([observation])?;
+                    self.pending_observations.push(observation);
+                    if guest_effect {
+                        self.flush_observations()?;
+                    }
                 }
                 output
             } else if self.temporary.is_some() {
@@ -906,21 +932,26 @@ impl<'a> Agent<'a> {
             };
             history.extend(items);
             tool_rounds += 1;
-            let mut pending = calls.as_slice();
-            while let [first, remaining @ ..] = pending {
-                check()?;
-                // 僅配對連續的唯讀取樣，讓其他操作仍按模型原本的順序執行。
-                if let [second, rest @ ..] = remaining
-                    && self.can_sample_in_parallel(first)
-                    && self.can_sample_in_parallel(second)
-                {
-                    history.extend(self.sample_pair(first, second)?);
-                    pending = rest;
-                } else {
-                    history.push(self.execute(first, &mut hardware)?);
-                    pending = remaining;
+            let dispatched: Result<()> = (|| {
+                let mut pending = calls.as_slice();
+                while let [first, remaining @ ..] = pending {
+                    check()?;
+                    // 僅配對連續的唯讀取樣，讓其他操作仍按模型原本的順序執行。
+                    if let [second, rest @ ..] = remaining
+                        && self.can_sample_in_parallel(first)
+                        && self.can_sample_in_parallel(second)
+                    {
+                        history.extend(self.sample_pair(first, second)?);
+                        pending = rest;
+                    } else {
+                        history.push(self.execute(first, &mut hardware)?);
+                        pending = remaining;
+                    }
                 }
-            }
+                Ok(())
+            })();
+            // 即使後續呼叫失敗，也保存已完成的查詢。下一輪才會把結果送給模型。
+            dispatched.and(self.flush_observations())?;
         }
     }
 }
@@ -1443,6 +1474,7 @@ mod tests {
             }
             assert_eq!(reconstructed, original);
             assert_eq!(agent.prior_observation("large").unwrap().result, original);
+            agent.flush_observations()?;
             assert_eq!(agent.store.desktop.observations.is_empty(), temporary);
             let next = Agent::new(&mut store, &mut wire, &device, &[]);
             assert!(next.result_page("large", "0").is_err());
@@ -1637,6 +1669,14 @@ mod tests {
                     )
                     .is_err()
             );
+            assert!(
+                agent.result_page("2", "0")?["chunk"]
+                    .as_str()
+                    .unwrap()
+                    .contains("ba7816bf")
+            );
+            assert_eq!(fs::metadata(&path)?.ino(), original_inode);
+            agent.flush_observations()?;
             assert_eq!(fs::metadata(&path)?.ino() == original_inode, temporary);
 
             let language = call("3", "desktop", "set_language", json!({"language":"zh-TW"}));
@@ -1651,6 +1691,66 @@ mod tests {
                 if temporary { 0 } else { 3 }
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn observations_are_saved_before_guest_changes_and_the_next_model_round() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let path = dir.path().join("desktop.json");
+        let ids = |path: &std::path::Path| -> Result<Vec<String>> {
+            let desktop: Desktop = serde_json::from_reader(fs::File::open(path)?)?;
+            Ok(desktop.observations.into_iter().map(|o| o.call).collect())
+        };
+        let (socket, mut peer) = UnixStream::pair()?;
+        peer.set_read_timeout(Some(Duration::from_secs(3)))?;
+        let mut wire = Wire::new(socket)?;
+        let tools = kernel_tools("write\tpath content\tWrite a guest file.")?;
+        let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &tools);
+        let finished = std::thread::scope(|scope| -> Result<String> {
+            let guest = scope.spawn(|| -> Result<()> {
+                let request = crate::wire::read_frame(&mut peer)?;
+                assert_eq!(request.0, b'R');
+                assert_eq!(request.1, "1\twrite\t/smoke\tdata");
+                assert_eq!(ids(&path)?, ["first", "page"]);
+                crate::wire::write_frame(&mut peer, b'r', "1\tok\twritten")?;
+                Ok(())
+            });
+            let mut sent = false;
+            let mut model = Script(|history: &[Value], _: &[Value], _: &str| {
+                if !sent {
+                    sent = true;
+                    return Round {
+                        text: String::new(),
+                        items: vec![
+                            json!({"type":"function_call","namespace":"desktop","name":"system_info","call_id":"first","arguments":"{}"}),
+                            json!({"type":"function_call","namespace":"desktop","name":"read_tool_result","call_id":"page","arguments":r#"{"call_id":"first","offset":"0"}"#}),
+                            json!({"type":"function_call","namespace":"system","name":"write","call_id":"change","arguments":r#"{"path":"/smoke","content":"data"}"#}),
+                            json!({"type":"function_call","namespace":"desktop","name":"local_time","call_id":"last","arguments":"{}"}),
+                        ],
+                    };
+                }
+                let expected = ["first", "page", "change", "last"];
+                assert_eq!(ids(&path).unwrap(), expected);
+                let output = &history[history.len() - expected.len()..];
+                for (item, id) in output.iter().zip(expected) {
+                    assert_eq!(item["call_id"], id);
+                }
+                let page: Value =
+                    serde_json::from_str(output[1]["output"].as_str().unwrap()).unwrap();
+                assert_eq!(page["chunk"], "null");
+                Round {
+                    text: "完成".into(),
+                    items: vec![],
+                }
+            });
+            let answer = agent.answer(&mut model, vec![]);
+            guest.join().expect("客體測試執行緒異常結束")?;
+            answer
+        })?;
+        assert_eq!(finished, "完成");
+        assert!(agent.pending_observations.is_empty());
         Ok(())
     }
 }

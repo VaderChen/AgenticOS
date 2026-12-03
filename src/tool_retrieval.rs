@@ -134,6 +134,9 @@ fn aliases(name: &str) -> &'static str {
         "process_namespaces" => {
             "程序命名空間 程序名稱空間 容器命名空間 網路命名空間 掛載命名空間 命名空間編號 lsns namespaces pidns netns mountns"
         }
+        "process_cgroups" => {
+            "程序所屬控制群組 行程所屬控制群組 程序控制群組 程序cgroup 程序資源群組 程序cgroup階層 cgroup membership control group hierarchy proc pid cgroup"
+        }
         "pidstat" => {
             "程序切換率 執行緒切換 自願切換 非自願切換 上下文切換 排程切換 每秒切換 每秒缺頁 缺頁率 程序取樣 thread context switches voluntary involuntary per-process io i/o fault faults rate rates"
         }

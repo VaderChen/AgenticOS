@@ -145,6 +145,28 @@ fn discover_host_resolution() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn discover_process_control_groups() -> Result<()> {
+    let pid = std::process::id();
+    if !std::path::Path::new("/proc/self/cgroup").is_file() {
+        return Ok(());
+    }
+    for query in [
+        "查詢程序所屬控制群組",
+        "show process cgroup membership",
+        "/proc/PID/cgroup",
+    ] {
+        discover(
+            query,
+            "process_cgroups",
+            json!({"pid":pid.to_string()}),
+            &format!("\"pid\":{pid}"),
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 #[ignore = "需要 Linux iproute2 nstat 與核心網路協定計數"]
 fn discover_nstat() -> Result<()> {
     for (query, protocol, key) in [

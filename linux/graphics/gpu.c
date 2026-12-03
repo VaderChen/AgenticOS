@@ -58,12 +58,16 @@ struct Image {
   VkDeviceMemory memory;
   VkImageView view;
 };
+struct ComputeSet {
+  VkDescriptorSet handle;
+  VkDescriptorBufferInfo buffers[2];
+};
 struct ReadbackBand {
   VkCommandPool pool;
   VkCommandBuffer commands;
   VkFence fence;
   VkDescriptorPool descriptors;
-  VkDescriptorSet set;
+  struct ComputeSet set;
 };
 struct Panel {
   uint32_t rotation;
@@ -96,7 +100,7 @@ struct Gpu {
   struct ReadbackBand band;
   VkDescriptorSetLayout descriptors;
   VkDescriptorPool descriptor_pool;
-  VkDescriptorSet descriptor_set;
+  struct ComputeSet compose_set;
   VkPipelineLayout compute_layout, scene_layout;
   VkPipeline compute_pipeline, scene_pipeline;
   struct DoublePipeline double_cache[DOUBLE_SLOTS], pending_double;
@@ -270,8 +274,16 @@ static bool allocate(struct Gpu *g, VkMemoryRequirements req,
 static void free_buffer(struct Gpu *g, struct Buffer *b) {
   if (b->mapped)
     g->UnmapMemory(g->device, b->memory);
-  if (b->handle)
+  if (b->handle) {
+    // Vulkan 可以重用 handle。釋放後即使取得相同數值，也必須重新登錄該緩衝區。
+    for (unsigned i = 0; i < 2; i++) {
+      if (g->compose_set.buffers[i].buffer == b->handle)
+        g->compose_set.buffers[i].buffer = VK_NULL_HANDLE;
+      if (g->band.set.buffers[i].buffer == b->handle)
+        g->band.set.buffers[i].buffer = VK_NULL_HANDLE;
+    }
     g->DestroyBuffer(g->device, b->handle, NULL);
+  }
   if (b->memory)
     g->FreeMemory(g->device, b->memory, NULL);
   memset(b, 0, sizeof *b);
@@ -520,7 +532,7 @@ static bool compute_setup(struct Gpu *g) {
   VkDescriptorSetLayoutCreateInfo di = {INFO(DESCRIPTOR_SET_LAYOUT_CREATE_INFO),
                                         .bindingCount = 2, .pBindings = binds};
   CHECK(g->CreateDescriptorSetLayout(g->device, &di, NULL, &g->descriptors));
-  if (!create_descriptor_set(g, &g->descriptor_pool, &g->descriptor_set)) return false;
+  if (!create_descriptor_set(g, &g->descriptor_pool, &g->compose_set.handle)) return false;
   VkPushConstantRange constants = {VK_SHADER_STAGE_COMPUTE_BIT, 0,
                                    sizeof(struct FrameSpec)+sizeof(struct OrbRaster)};
   VkPipelineLayoutCreateInfo li = {
@@ -547,7 +559,7 @@ static void free_band(struct Gpu *g) {
 static bool create_band(struct Gpu *g) {
   struct ReadbackBand *b = &g->band;
   return create_commands(g, &b->pool, &b->commands, &b->fence) &&
-         create_descriptor_set(g, &b->descriptors, &b->set);
+         create_descriptor_set(g, &b->descriptors, &b->set.handle);
 }
 static unsigned readback_rows(struct Gpu *g, const struct FrameSpec *f, const struct Buffer *dst) {
   size_t stride = (size_t)f->w * sizeof(uint32_t);
@@ -565,25 +577,32 @@ static unsigned readback_rows(struct Gpu *g, const struct FrameSpec *f, const st
   }
   return rows;
 }
-static void record_compose(struct Gpu *g, VkCommandBuffer commands, VkDescriptorSet set,
+static void update_compose_buffers(struct Gpu *g, struct ComputeSet *set,
+                                   const VkDescriptorBufferInfo infos[2]) {
+  VkWriteDescriptorSet writes[2];
+  unsigned count = 0;
+  for (unsigned i = 0; i < 2; i++) {
+    VkDescriptorBufferInfo previous = set->buffers[i];
+    if (previous.buffer == infos[i].buffer && previous.offset == infos[i].offset &&
+        previous.range == infos[i].range)
+      continue;
+    writes[count++] = (VkWriteDescriptorSet){INFO(WRITE_DESCRIPTOR_SET),
+        .dstSet = set->handle, .dstBinding = i, .descriptorCount = 1,
+        .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &infos[i]};
+    set->buffers[i] = infos[i];
+  }
+  if (count) g->UpdateDescriptorSets(g->device, count, writes, 0, NULL);
+}
+static void record_compose(struct Gpu *g, VkCommandBuffer commands, struct ComputeSet *set,
                            const struct FrameSpec *f, const struct OrbRaster *raster, const struct Region *tile,
                            bool double_scale, struct Buffer *dst, size_t in, size_t offset, size_t bytes) {
-  VkDescriptorBufferInfo infos[2] = {{g->src.handle, 0, in},
-                                     {dst->handle, offset, bytes}};
-  VkWriteDescriptorSet writes[2];
-  for (unsigned i = 0; i < 2; i++)
-    writes[i] = (VkWriteDescriptorSet){INFO(WRITE_DESCRIPTOR_SET),
-                                       .dstSet = set,
-                                       .dstBinding = i,
-                                       .descriptorCount = 1,
-                                       .descriptorType =
-                                           VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                                       .pBufferInfo = &infos[i]};
-  g->UpdateDescriptorSets(g->device, 2, writes, 0, NULL);
+  const VkDescriptorBufferInfo infos[2] = {{g->src.handle, 0, in},
+                                           {dst->handle, offset, bytes}};
+  update_compose_buffers(g, set, infos);
   g->CmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE,
                      double_scale ? g->active_double->handle : g->compute_pipeline);
   g->CmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE,
-                           g->compute_layout, 0, 1, &set, 0,
+                           g->compute_layout, 0, 1, &set->handle, 0,
                            NULL);
   g->CmdPushConstants(commands, g->compute_layout,
                       VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof *f, f);
@@ -661,15 +680,15 @@ static bool compose(struct Gpu *g, const struct FrameSpec *f, const struct OrbRa
     lower.h -= rows;
     size_t split = (size_t)rows * f->w * sizeof(uint32_t);
     if (!begin(g, g->band.commands)) return false;
-    record_compose(g, g->commands, g->descriptor_set, &upper, NULL, tile, true, dst, in, 0, split);
-    record_compose(g, g->band.commands, g->band.set, &lower, NULL, tile, true, dst, in, split, bytes-split);
+    record_compose(g, g->commands, &g->compose_set, &upper, NULL, tile, true, dst, in, 0, split);
+    record_compose(g, g->band.commands, &g->band.set, &lower, NULL, tile, true, dst, in, split, bytes-split);
     /* 兩塊先依序提交；主機讀取上方的同時，裝置可繼續合成下方。 */
     if (!submit(g, g->commands, g->fence, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT) ||
         !submit(g, g->band.commands, g->band.fence, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT) ||
         !readback(g, g->fence, dst, out, 0, split) ||
         !readback(g, g->band.fence, dst, out, split, bytes-split)) return false;
   } else {
-    record_compose(g, g->commands, g->descriptor_set, f, raster, tile, double_scale, dst, in, 0, bytes);
+    record_compose(g, g->commands, &g->compose_set, f, raster, tile, double_scale, dst, in, 0, bytes);
     if (!finish(g, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, dst, out, bytes))
       return false;
   }

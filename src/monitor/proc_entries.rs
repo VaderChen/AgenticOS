@@ -1,8 +1,10 @@
 use anyhow::{Context, Result, ensure};
 use rustix::fs::{Dir, Mode, OFlags, openat};
 use std::{
+    ffi::CStr,
     fs::File,
     io::{ErrorKind, Read},
+    os::fd::AsFd,
 };
 
 pub(super) struct ProcessDirectory {
@@ -22,6 +24,22 @@ pub(super) fn parse_pid(pid: &str) -> Result<u32> {
         .context("PID 必須是正整數")? as u32)
 }
 
+pub(super) fn start_ticks(dir: impl AsFd, stat_path: &CStr) -> Result<u64> {
+    let stat = openat(
+        dir,
+        stat_path,
+        OFlags::RDONLY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    let mut raw = Vec::new();
+    File::from(stat).take(4096).read_to_end(&mut raw)?;
+    String::from_utf8_lossy(&raw)
+        .rsplit_once(')')
+        .and_then(|(_, rest)| rest.split_ascii_whitespace().nth(19))
+        .and_then(|s| s.parse::<u64>().ok())
+        .context("無法辨識程序啟動時間")
+}
+
 impl ProcessDirectory {
     pub fn open(pid: &str, subdir: &str, cursor: &str) -> Result<Self> {
         let pid = parse_pid(pid)?;
@@ -35,20 +53,7 @@ impl ProcessDirectory {
         })?;
         let mut dir = Dir::new(file)?;
         // 從已開啟的目錄讀身分與項目，查詢期間即使 PID 回收也不會讀到新程序。
-        let stat = openat(
-            dir.fd()?,
-            c"../stat",
-            OFlags::RDONLY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )?;
-        let mut raw = Vec::new();
-        File::from(stat).take(4096).read_to_end(&mut raw)?;
-        let text = String::from_utf8_lossy(&raw);
-        let start = text
-            .rsplit_once(')')
-            .and_then(|(_, rest)| rest.split_ascii_whitespace().nth(19))
-            .and_then(|s| s.parse::<u64>().ok())
-            .context("無法辨識程序啟動時間")?;
+        let start = start_ticks(dir.fd()?, c"../stat")?;
         // 描述元保留既有游標格式。其他目錄只接受自己發出的游標。
         let identity = if subdir == "fd" {
             format!("{pid}:{start}:")

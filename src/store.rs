@@ -213,13 +213,16 @@ impl Store {
         directory.sync_all()?;
         Ok(value)
     }
-    pub(crate) fn append_observations<const N: usize>(
+    pub(crate) fn append_observations(
         &mut self,
-        observations: [Observation; N],
+        observations: impl IntoIterator<Item = Observation>,
     ) -> Result<()> {
         // 唯讀工具只新增紀錄，可以用長度回復這筆變更，省去複製整份桌面。
         let previous_len = self.desktop.observations.len();
         self.desktop.observations.extend(observations);
+        if self.desktop.observations.len() == previous_len {
+            return Ok(());
+        }
         let directory = match replace_snapshot(&self.dir, "desktop.json", &self.desktop) {
             Ok(directory) => directory,
             Err(error) => {

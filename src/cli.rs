@@ -60,6 +60,11 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
         &["pid"],
     ),
     (
+        "process_cgroups",
+        "Identify the Linux control groups a visible process belongs to. Supply a positive decimal PID. Reports process start ticks and each v1 or v2 hierarchy's ID, v1 controllers, and cgroup path as seen from the reader's cgroup namespace. Paths can be relative to a different namespace root and contain /../. Limits are queried separately.",
+        &["pid"],
+    ),
+    (
         "process_open_files",
         "List open file descriptors of one visible Linux process, including file paths, pipes and socket identifiers. Supply a positive decimal PID and cursor 0 for the first page. Repeat with next_cursor while it is non-null. Pages reflect live changes; targets are link names, not file contents.",
         &["pid", "cursor"],
@@ -422,6 +427,7 @@ fn platform_program(name: &str) -> Option<&str> {
         "resolve_host" => cfg!(target_os = "macos").then_some("dscacheutil"),
         "process_threads"
         | "process_namespaces"
+        | "process_cgroups"
         | "process_open_files"
         | "process_deleted_files"
         | "system_pressure"
@@ -496,6 +502,7 @@ fn program(name: &str) -> Option<&str> {
         }
         "process_threads" => Path::new("/proc/self/task").is_dir(),
         "process_namespaces" => Path::new("/proc/self/ns").is_dir(),
+        "process_cgroups" => Path::new("/proc/self/cgroup").is_file(),
         "process_limits" => Path::new("/proc/self/limits").is_file(),
         "system_file_handles" => Path::new("/proc/sys/fs/file-nr").is_file(),
         "wireless_blocks" => Path::new("/sys/class/rfkill").is_dir(),
@@ -1112,6 +1119,11 @@ pub(super) fn run(
         #[cfg(target_os = "linux")]
         "process_namespaces" => {
             let report = crate::monitor::namespaces::read(&args["pid"])?;
+            return Ok(json!({"stdout":serde_json::to_string(&report)?,"exit_code":0}));
+        }
+        #[cfg(target_os = "linux")]
+        "process_cgroups" => {
+            let report = crate::monitor::cgroups::read(&args["pid"])?;
             return Ok(json!({"stdout":serde_json::to_string(&report)?,"exit_code":0}));
         }
         #[cfg(target_os = "linux")]
