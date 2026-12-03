@@ -23,6 +23,7 @@ static int test_ioctl(int fd,unsigned long request,...) {
     return 0;
 }
 void webview_desktop_ready(void){}
+bool power_waiting(void){return false;}
 void linux_font_release_bitmaps(void){}
 bool linux_window_motion(int x,int y,bool down,int w,int h){
     (void)x;(void)y;(void)down;(void)w;(void)h;return false;
@@ -30,6 +31,11 @@ bool linux_window_motion(int x,int y,bool down,int w,int h){
 void graphics_release_transfer(void){}
 const char *graphics_device(void){return gpu?"test":NULL;}
 bool graphics_supports_tiles(void){return tiles;}
+bool graphics_frame_batch(const struct FrameSpec *f, const struct DamageRegions *regions,
+                          const uint32_t *src, const uint32_t *layer, const uint32_t *pixels[]) {
+    (void)f;(void)regions;(void)src;(void)layer;(void)pixels;
+    return false;
+}
 const uint32_t *graphics_frame(const struct FrameSpec *f,const uint32_t *src,const uint32_t *layer,bool compact) {
     (void)src;(void)layer;assert(!compact);
     calls++;last_area=f->w*f->h;

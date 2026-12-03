@@ -1,6 +1,7 @@
 #pragma once
 #include "protocol.h"
 #include <stdbool.h>
+#include <stddef.h>
 struct DamageHistory {
   uint32_t *screen, *layer;
   unsigned width, height, count, rgba, dw, dh, rotation, bar;
@@ -15,6 +16,18 @@ struct DamageRegions {
   unsigned count;
   struct Region areas[GFX_DAMAGE_MAX_REGIONS];
 };
+/* 批次共享資料以面板矩形清單開始，後接各區塊的來源及輸出。 */
+enum { GFX_BATCH_ALIGNMENT = 256, GFX_BATCH_MAX_BYTES = 256 * 1024 };
+struct BatchTile {
+  struct Region source;
+  size_t input_offset, output_offset;
+};
+struct BatchLayout {
+  struct BatchTile tiles[GFX_DAMAGE_MAX_REGIONS];
+  size_t input_bytes, output_bytes;
+};
+bool graphics_batch_layout(const struct FrameSpec *, const struct Region *, unsigned count,
+                           struct BatchLayout *);
 struct Region graphics_bounds(struct Region a, struct Region b);
 /* 以同一座標系合併區域，保留至多四個互不重疊的矩形。 */
 void graphics_add_region(struct DamageRegions *, struct Region);

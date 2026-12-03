@@ -20,7 +20,7 @@ AgenticOS 是以 AI 助理為主畫面的 Linux 作業系統。你可以按下�
 
 ## 線上更新
 
-從左上系統選單開啟「軟體更新」可查看 **0.26.1204 build 0356**。Chrome 加快捲動畫格的解碼，Chrome 與 WebView 在閒置後會釋放解碼暫存。背景計畫可保存執行中步驟的部分成果，服務重啟或收到使用者補充後可接續。系統工具新增 `taskset`、`chrt`、`ionice` 與 `renice`，Agent 可唯讀查詢執行緒的 CPU 綁定、排程及 I/O 優先序。[簽章版本索引](https://backup.mars-cloud.com/apps/agenticos/versions.json)
+從左上系統選單開啟「軟體更新」可查看 **0.26.1204 build 0444**。Vulkan 合成器可一次提交多個小區域，Chrome 與原生 App 視窗也會略過已被內容覆蓋的背景繪製。Chrome 加快捲動畫格的解碼，Chrome 與 WebView 會在閒置後釋放解碼暫存。背景計畫保存中間成果，並支援中止執行中的模型請求與主機查詢。Agent 可透過 `agenticos-monitor cpu-cgroup --json` 查詢 CPU 額度與節流，系統也提供 `taskset`、`chrt`、`ionice` 與 `renice`。 [簽章版本索引](https://backup.mars-cloud.com/apps/agenticos/versions.json)
 
 桌面與 Rust 服務可顯示 Agent 的工具執行進度、接續長對話、在首次開機設定本地 AI，並在關機或重新啟動時顯示等待視窗。
 

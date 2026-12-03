@@ -25,7 +25,7 @@ static bool transfer_used, transfer_released;
 static int tmpfs_transfer = -1;
 static uint64_t transfer_deadline;
 static char name[256];
-static bool supports_tiles;
+static bool supports_tiles, supports_batch;
 struct ByteRange { size_t start, end; };
 static struct ByteRange retained, recent, keep;
 static unsigned recent_requests;
@@ -36,9 +36,18 @@ static void include_range(struct ByteRange *total, struct ByteRange range) {
   if (range.end > total->end) total->end = range.end;
 }
 
+static void mark_transfer(struct ByteRange used) {
+  transfer_used = true;
+  transfer_deadline = 0;
+  if (tmpfs_transfer < 0) return;
+  include_range(&retained, used);
+  include_range(&recent, used);
+  if (keep.end) include_range(&keep, used);
+  if (recent_requests < TRANSFER_WINDOW) recent_requests++;
+}
+
 /* 單次提交只會使用一段連續範圍。光球的輸入來自 GPU 常數，只有輸出會碰到共享頁。 */
 static void record_transfer(const struct GraphicsRequest *r, size_t input) {
-  if (tmpfs_transfer < 0) return;
   const struct FrameSpec *f = &r->frame;
   size_t pixels = r->op == GFX_SCENE ? (size_t)f->dw * f->dh : (size_t)f->w * f->h;
   size_t start = 0;
@@ -47,11 +56,7 @@ static void record_transfer(const struct GraphicsRequest *r, size_t input) {
     pixels = graphics_orb_layout(f, &raster) ? graphics_orb_samples(&raster) : (size_t)f->dw * f->dh;
     start = input;
   }
-  struct ByteRange used = {start, input + pixels * sizeof(uint32_t)};
-  include_range(&retained, used);
-  include_range(&recent, used);
-  if (keep.end) include_range(&keep, used);
-  if (recent_requests < TRANSFER_WINDOW) recent_requests++;
+  mark_transfer((struct ByteRange){start, input + pixels * sizeof(uint32_t)});
 }
 
 static void trim_transfer_window(void) {
@@ -133,6 +138,7 @@ void graphics_stop(void) {
   tmpfs_transfer = -1;
   transfer_released = false;
   name[0] = 0;
+  supports_tiles = supports_batch = false;
   transfer_used = false;
   transfer_deadline = 0;
   retained = recent = keep = (struct ByteRange){0};
@@ -175,6 +181,7 @@ static bool attach(const char *path, int memory) {
   if (child > 0 && receive(&reply, sizeof reply, 5000) &&
       (reply.abi == GRAPHICS_ABI || reply.abi == 6) && !reply.status && reply.device[0]) {
     supports_tiles = reply.abi == GRAPHICS_ABI;
+    supports_batch = supports_tiles && (reply.device[GFX_CAPABILITIES_BYTE] & GFX_CAP_UI_BATCH);
     snprintf(name, sizeof name, "%.*s", (int)sizeof name - 1, reply.device);
     return true;
   }
@@ -263,7 +270,7 @@ static void copy_layer_tile(const struct FrameSpec *f, const struct Region *tile
                             const uint32_t *source, const uint32_t *layer, uint32_t *dest) {
   for (unsigned y = tile->y; y < tile->y + tile->h; ++y) {
     const uint32_t *row = source + (size_t)y * f->sw + tile->x;
-    if (y < f->bar_height) {
+    if (!f->layer_pixels || y < f->bar_height) {
       memcpy(dest, row, tile->w * sizeof *dest);
     } else if (!copy_layer_row(f, row, tile->w, layer, dest)) {
       for (unsigned x = 0; x < tile->w; ++x) {
@@ -295,6 +302,42 @@ static bool prefer_large_layer_tile(const struct FrameSpec *f, const struct Regi
       pairs++;
   }
   return pairs >= tile->w / 2;
+}
+static void transfer_failed(void) {
+  fprintf(stderr, "Vulkan 合成器失去回應，已切換至軟體畫面\n");
+  graphics_stop();
+}
+bool graphics_frame_batch(const struct FrameSpec *base, const struct DamageRegions *regions,
+                          const uint32_t *src, const uint32_t *layer, const uint32_t *pixels[]) {
+  struct BatchLayout layout;
+  if (connection < 0 || !supports_batch || !src ||
+      !graphics_batch_layout(base, regions->areas, regions->count, &layout) ||
+      base->layer_pixels > base->sw * base->sh || (base->layer_pixels && !layer) ||
+      layout.input_bytes + layout.output_bytes > capacity)
+    return false;
+  memcpy(shared, regions->areas, regions->count * sizeof *regions->areas);
+  for (unsigned i = 0; i < regions->count; ++i) {
+    const struct BatchTile *tile = &layout.tiles[i];
+    copy_layer_tile(base, &tile->source, src, layer, (uint32_t *)(shared + tile->input_offset));
+  }
+  struct GraphicsRequest request = {.op = GFX_UI_BATCH, .count = regions->count, .frame = *base};
+  request.frame.layer_pixels = 0;  /* 圖層索引已在來源小區塊解析。 */
+  uint32_t status;
+  if (send(connection, &request, sizeof request, MSG_NOSIGNAL) != sizeof request ||
+      !receive(&status, sizeof status, 4000) ||
+      (status != GFX_OK && status != GFX_RETRY_TILES)) {
+    transfer_failed();
+    return false;
+  }
+  if (status == GFX_RETRY_TILES) {
+    supports_batch = false;
+    mark_transfer((struct ByteRange){0, layout.input_bytes});
+    return false;
+  }
+  mark_transfer((struct ByteRange){0, layout.input_bytes + layout.output_bytes});
+  for (unsigned i = 0; i < regions->count; ++i)
+    pixels[i] = (const uint32_t *)(shared + layout.input_bytes + layout.tiles[i].output_offset);
+  return true;
 }
 static const uint32_t *submit(struct GraphicsRequest r, const void *data,
                               size_t size, const uint32_t *layer, const struct Region *tile,
@@ -348,12 +391,9 @@ static const uint32_t *submit(struct GraphicsRequest r, const void *data,
     }
   }
   if (!sent || !receive(&status, sizeof status, 4000) || status) {
-    fprintf(stderr, "Vulkan 合成器失去回應，已切換至軟體畫面\n");
-    graphics_stop();
+    transfer_failed();
     return NULL;
   }
-  transfer_used = true;
-  transfer_deadline = 0;
   record_transfer(&r, size + extra);
   return (const uint32_t *)(shared + size + extra);
 }

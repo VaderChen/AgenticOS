@@ -7,6 +7,7 @@ enum {
   GFX_CLOSE,
   GFX_ORB_RASTER,
   GFX_UI_TILE,
+  GFX_UI_BATCH,
   GFX_MAX_EDGE = 4096,
   GFX_MAX_PIXELS = 4096 * 2160,
   GFX_MAX_VERTICES = 1536
@@ -39,6 +40,9 @@ struct GraphicsReply {
   uint32_t abi, status;
   char device[256];
 };
+/* 舊服務以 NUL 結尾，舊桌面至多讀取前 255 位元組。新版保留最後一位元組公告功能。 */
+enum { GFX_CAPABILITIES_BYTE = 255, GFX_CAP_UI_BATCH = 1 };
+enum { GFX_OK = 0, GFX_ERROR = 1, GFX_RETRY_TILES = 2 };
 static inline int graphics_extent(uint32_t w, uint32_t h) {
   return w && h && w <= GFX_MAX_EDGE && h <= GFX_MAX_EDGE &&
          w * h <= GFX_MAX_PIXELS;

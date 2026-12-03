@@ -87,7 +87,8 @@ static int serve(struct Gpu *g, int sock, int memfd) {
     return 2;
   close(memfd);
   struct GraphicsReply reply = {.abi = GRAPHICS_ABI};
-  snprintf(reply.device, sizeof reply.device, "%s", gpu_name(g));
+  snprintf(reply.device, GFX_CAPABILITIES_BYTE, "%s", gpu_name(g));
+  reply.device[GFX_CAPABILITIES_BYTE] = GFX_CAP_UI_BATCH;
   if (send(sock, &reply, sizeof reply, MSG_NOSIGNAL) != sizeof reply)
     return 2;
   bool rendered = false;
@@ -115,6 +116,23 @@ static int serve(struct Gpu *g, int sock, int memfd) {
     const struct FrameSpec *f = &r.frame;
     if (!graphics_extent(f->dw, f->dh))
       return 2;
+    if (r.op == GFX_UI_BATCH) {
+      struct Region areas[GFX_DAMAGE_MAX_REGIONS];
+      struct BatchLayout layout;
+      if (r.count < 2 || r.count > GFX_DAMAGE_MAX_REGIONS || f->layer_pixels ||
+          r.count * sizeof *areas > size)
+        return 2;
+      memcpy(areas, shared, r.count * sizeof *areas);
+      if (!graphics_batch_layout(f, areas, r.count, &layout) ||
+          layout.input_bytes + layout.output_bytes > size)
+        return 2;
+      uint32_t status = gpu_compose_batch(g, f, areas, r.count, &layout, shared,
+                                          shared + layout.input_bytes);
+      if (send(sock, &status, sizeof status, MSG_NOSIGNAL) != sizeof status || status == GFX_ERROR)
+        return 1;
+      rendered = true;
+      continue;
+    }
     size_t in;
     bool raster=r.op==GFX_ORB_RASTER;
     struct Region tile = {0};
@@ -139,7 +157,7 @@ static int serve(struct Gpu *g, int sock, int memfd) {
     else if (r.op == GFX_SCENE) ok = gpu_scene(g,f->dw,f->dh,(struct Vertex *)shared,r.count,out);
     else if (r.op == GFX_UI_TILE) ok = gpu_compose_tile(g,f,&tile,(uint32_t *)shared,out);
     else ok = gpu_compose(g,f,(uint32_t *)shared,out);
-    uint32_t status = ok ? 0 : 1;
+    uint32_t status = ok ? GFX_OK : GFX_ERROR;
     if (send(sock, &status, sizeof status, MSG_NOSIGNAL) != sizeof status ||
         !ok)
       return 1;

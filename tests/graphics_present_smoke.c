@@ -32,6 +32,9 @@ static int test_affinity(pid_t pid, size_t size, cpu_set_t *set);
 enum { W = 960, H = 600 };
 static uint32_t source[W * H], result[W * H];
 static bool gpu_online = true, tile_service = true;
+static bool batch_service;
+static unsigned batch_calls;
+static uint32_t batch_result[GFX_DAMAGE_MAX_REGIONS][128];
 static unsigned calls, fail_on_call, desktop_ready;
 static atomic_uint pans;
 static unsigned clock_reads;
@@ -83,6 +86,7 @@ static FILE *test_fopen(const char *path, const char *mode) {
 void webview_desktop_ready(void) { desktop_ready++; }
 void desktop_invalidate(void) {}
 void desktop_release_pointer(void) {}
+bool power_waiting(void) { return false; }
 void graphics_release_transfer(void) { transfer_releases++; }
 void linux_font_release_bitmaps(void) {}
 void linux_orb_frame(struct OrbSpec *orb) { *orb = (struct OrbSpec){0}; }
@@ -107,6 +111,21 @@ static uint32_t expected(unsigned x, unsigned y, bool gpu) {
   /* 以最低位區別繪圖服務與軟體輸出，以便查出部分更新中途失敗時的混用。 */
   return (channel(c >> 16, var.red) | channel((c >> 8) & 255, var.green) |
           channel(c & 255, var.blue) | channel(255, var.transp)) ^ (unsigned)gpu;
+}
+bool graphics_frame_batch(const struct FrameSpec *f, const struct DamageRegions *regions,
+                          const uint32_t *src, const uint32_t *layer, const uint32_t *pixels[]) {
+  if (!batch_service) return false;
+  assert(gpu_online && src == source && !layer && f->dw == var.xres && regions->count == 2);
+  ++batch_calls;
+  for (unsigned i = 0; i < regions->count; ++i) {
+    const struct Region *area = &regions->areas[i];
+    assert(area->w * area->h <= sizeof batch_result[i] / sizeof *batch_result[i]);
+    for (unsigned y = 0; y < area->h; ++y)
+      for (unsigned x = 0; x < area->w; ++x)
+        batch_result[i][y * area->w + x] = expected(area->x + x, area->y + y, true);
+    pixels[i] = batch_result[i];
+  }
+  return true;
 }
 const uint32_t *graphics_frame(const struct FrameSpec *f, const uint32_t *src,
                                const uint32_t *layer, bool compact) {
@@ -242,6 +261,9 @@ int main(int argc, char **argv) {
   present_worker = present_pending = simulate_panel_wait = true;
   fputs("下一幀模擬前次面板提交等待 1000 ms，以驗證計時區間。\n", stderr);
   change_apart(0x3ab6cc); show(1, "vulkan", 1); assert(calls > 1);
+  batch_service = true;
+  change_apart(0x3bc6dc); show(1, "vulkan", 1); assert(batch_calls == 1 && calls == 0);
+  batch_service = false;
   tile_service = false;
   change_apart(0xf46285); show(1, "vulkan", 1); assert(calls == 1);
   tile_service = true;
@@ -278,11 +300,17 @@ int main(int argc, char **argv) {
   show(0, NULL, 0);
   previous.layer = malloc(sizeof *previous.layer);
   previous.count = 1;
-  assert(previous.screen && previous.layer && !linux_set_screen(false));
-  assert(previous.screen && previous.layer && !transfer_releases);
+  assert(previous.screen && previous.layer && linux_set_screen(false));
+  assert(!previous.screen && !previous.layer && transfer_releases == 1);
+  assert(linux_set_screen(true) && force_present);
+  show(1, NULL, 0);
+  assert(calls == 1 && previous.screen);
   allow_blank = true;
-  assert(linux_set_screen(false) && !previous.screen && !previous.layer && transfer_releases == 1);
-  assert(linux_set_screen(false) && transfer_releases == 1);
+  assert(linux_set_screen(false) && !previous.screen && !previous.layer && transfer_releases == 2);
+  assert(linux_set_screen(false) && transfer_releases == 2);
+  allow_blank = false;
+  assert(!linux_set_screen(true));
+  allow_blank = true;
   assert(linux_set_screen(true) && force_present);
   show(1, NULL, 0);
   assert(calls == 1 && previous.screen);

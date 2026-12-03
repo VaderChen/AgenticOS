@@ -20,7 +20,7 @@ AgenticOS는 홈 화면에서 AI 비서와 대화할 수 있는 Linux 운영 체
 
 ## 온라인 업데이트
 
-왼쪽 위 시스템 메뉴에서 소프트웨어 업데이트를 열면 **0.26.1204 build 0356**을 확인할 수 있습니다. Chrome의 스크롤 프레임 디코딩이 빨라졌으며 Chrome과 WebView는 유휴 상태에서 디코딩 버퍼를 해제합니다. 백그라운드 계획은 진행 중인 단계의 중간 결과를 저장해 서비스가 다시 시작되거나 사용자가 추가 정보를 제공한 뒤 이어서 실행할 수 있습니다. 시스템 도구에 `taskset`, `chrt`, `ionice`, `renice`가 추가됐습니다. 에이전트는 스레드의 CPU 친화도, 스케줄링 정책, I/O 우선순위를 조회할 수 있습니다. [서명된 버전 목록](https://backup.mars-cloud.com/apps/agenticos/versions.json)
+왼쪽 위 시스템 메뉴에서 소프트웨어 업데이트를 열면 **0.26.1204 build 0444**을 확인할 수 있습니다. Vulkan 합성기는 여러 개의 작은 영역을 한 번에 제출할 수 있으며, Chrome과 네이티브 앱 창은 콘텐츠로 가려진 배경을 그리지 않습니다. Chrome의 스크롤 프레임 디코딩이 빨라졌으며 Chrome과 WebView는 유휴 상태에서 디코딩 버퍼를 해제합니다. 백그라운드 계획은 중간 결과를 저장하고 실행 중인 모델 요청과 호스트 조회를 취소할 수 있습니다. `agenticos-monitor cpu-cgroup --json`으로 CPU 할당량과 스로틀링을 확인할 수 있습니다. `taskset`, `chrt`, `ionice`, `renice`도 사용할 수 있습니다. [서명된 버전 목록](https://backup.mars-cloud.com/apps/agenticos/versions.json)
 
 데스크톱과 Rust 서비스는 에이전트 도구의 진행률 표시, 긴 대화 이어가기, 첫 부팅 시 로컬 AI 설정을 지원합니다. 종료하거나 다시 시작하는 동안에는 대기 창이 표시됩니다.
 

@@ -4,12 +4,16 @@
 #include <stddef.h>
 struct Gpu;
 struct Region;
+struct BatchLayout;
 struct Gpu *gpu_open(bool allow_software);
 const char *gpu_name(struct Gpu *);
 bool gpu_compose(struct Gpu *, const struct FrameSpec *, const uint32_t *pixels,
                  uint32_t *out);
 bool gpu_compose_tile(struct Gpu *, const struct FrameSpec *, const struct Region *,
                       const uint32_t *pixels, uint32_t *out);
+uint32_t gpu_compose_batch(struct Gpu *, const struct FrameSpec *, const struct Region *,
+                           unsigned count, const struct BatchLayout *,
+                           const uint8_t *input, uint8_t *output);
 bool gpu_orb_raster(struct Gpu *, const struct FrameSpec *, uint32_t *out);
 bool gpu_scene(struct Gpu *, uint32_t w, uint32_t h, const struct Vertex *,
                unsigned count, uint32_t *out);

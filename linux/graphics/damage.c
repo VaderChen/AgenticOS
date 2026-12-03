@@ -34,6 +34,31 @@ struct Region graphics_source_tile(const struct FrameSpec *f) {
   }
   return (struct Region){l,t,r-l,b-t};
 }
+static size_t batch_aligned(size_t bytes) {
+  return (bytes + GFX_BATCH_ALIGNMENT - 1) & ~(size_t)(GFX_BATCH_ALIGNMENT - 1);
+}
+bool graphics_batch_layout(const struct FrameSpec *base, const struct Region *areas,
+                           unsigned count, struct BatchLayout *out) {
+  if (count < 2 || count > GFX_DAMAGE_MAX_REGIONS ||
+      !graphics_extent(base->sw, base->sh) || !graphics_extent(base->dw, base->dh) ||
+      base->bar_height >= base->sh)
+    return false;
+  size_t input = batch_aligned(count * sizeof *areas), output = 0;
+  for (unsigned i = 0; i < count; ++i) {
+    struct Region area = areas[i];
+    struct FrameSpec frame = *base;
+    frame.x = area.x; frame.y = area.y; frame.w = area.w; frame.h = area.h;
+    if (!graphics_region(&frame)) return false;
+    struct Region tile = graphics_source_tile(&frame);
+    out->tiles[i] = (struct BatchTile){tile, input, output};
+    input += batch_aligned((size_t)tile.w * tile.h * sizeof(uint32_t));
+    output += batch_aligned((size_t)area.w * area.h * sizeof(uint32_t));
+    if (input + output > GFX_BATCH_MAX_BYTES) return false;
+  }
+  out->input_bytes = input;
+  out->output_bytes = output;
+  return true;
+}
 /* 以合成器使用的反向取樣公式還原實體邊界，也適用於非整數縮放。 */
 struct Region graphics_project(const struct FrameSpec *f, unsigned x, unsigned y,
                              unsigned right, unsigned bottom) {
