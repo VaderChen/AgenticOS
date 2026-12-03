@@ -101,6 +101,31 @@ static void check_slow_batch(void) {
   acknowledge();
 }
 
+static void check_duplicate_updates(void) {
+  struct pollfd event = {.fd = update_fd, .events = POLLIN};
+  update(0, 0, W, H, 0);
+  put(expected, sizeof expected);
+  take(10);
+  assert(poll(&event, 1, 0) == 0);
+
+  update(0, 0, 3, 1, 1);
+  const uint8_t source[] = {0, 0, 0, 0};
+  put(source, sizeof source);
+  take(10);
+  assert(poll(&event, 1, 0) == 0);
+
+  /* 兩個相同色塊，中間讓接收執行緒等資料，仍沒有中途重繪。 */
+  const uint8_t batch[] = {0,0,0,2, 0,0,0,0,0,3,0,1,0,0,0,2,
+                            0,0,0,0,0x35,0x43,0x87,0};
+  put(batch, sizeof batch);
+  assert(poll(&event, 1, 120) == 0);
+  const uint8_t tile[] = {0,0,0,0,0,3,0,1,0,0,0,5, 2,0x35,0x43,0x87,0};
+  put(tile, sizeof tile);
+  take(10);
+  assert(poll(&event, 1, 0) == 0);
+  check_frame();
+}
+
 static void check_hidden_updates(void) {
   const uint32_t color = 0x123456;
   visible = false;
@@ -245,6 +270,7 @@ int main(void) {
   acknowledge();
   check_slow_batch();
   check_empty_updates(true);
+  check_duplicate_updates();
   check_hidden_updates();
   check_input_under_backpressure();
 
@@ -342,6 +368,6 @@ int main(void) {
   assert(!copy_rectangle(&expected[0][0], W, H, 0, 0, 2, 2));
   close(linkfd); close(peer);
   check_close_under_backpressure();
-  puts("Chrome 輸入回壓、空批次續取、首幀、隱藏更新、子程序收尾及像素回歸通過。");
+  puts("Chrome 輸入回壓、空批次續取、首幀、重複畫面、隱藏更新、子程序收尾及像素回歸通過。");
   return 0;
 }

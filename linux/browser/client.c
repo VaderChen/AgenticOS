@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "client.h"
+#include "../graphics/pixels.h"
 #include "../icons.h"
 #include "../surface.h"
 #include "../webview/client.h"
@@ -38,7 +39,7 @@ static unsigned width, height;
 static uint32_t *pixels;
 static uint8_t incoming[16384];
 static size_t input_start, input_end;
-/* 只由 RFB 接收執行緒持有。 */
+/* 只由 RFB 接收執行緒持有，記錄已整塊提交、尚未通知桌面的變更。 */
 static bool preview_pending;
 static uint64_t preview_after;
 static void key_event(unsigned key, bool down);
@@ -191,6 +192,30 @@ static bool skip(unsigned n) {
   }
   return true;
 }
+static bool span_differs(const uint32_t *a, const uint32_t *b, unsigned count) {
+  if (a[0] != b[0] || a[count - 1] != b[count - 1])
+    return true;
+  while (count >= 256) {
+    if (!same_pixels(a, b, 256))
+      return true;
+    a += 256;
+    b += 256;
+    count -= 256;
+  }
+  return !same_pixels(a, b, count);
+}
+static bool rectangle_differs(const uint32_t *a, unsigned a_stride,
+                              const uint32_t *b, unsigned b_stride,
+                              unsigned w, unsigned h) {
+  if (a == b && a_stride == b_stride)
+    return false;
+  if (w == a_stride && w == b_stride)
+    return span_differs(a, b, w * h);
+  for (unsigned row = 0; row < h; row++)
+    if (span_differs(a + (size_t)row * a_stride, b + (size_t)row * b_stride, w))
+      return true;
+  return false;
+}
 /* 捲動或搬移視窗時，伺服器可引用桌面已有的像素。重疊的列依搬移方向複製。 */
 static bool copy_rectangle(uint32_t *display, unsigned w, unsigned h,
                            unsigned x, unsigned y, unsigned rw, unsigned rh) {
@@ -201,15 +226,19 @@ static bool copy_rectangle(uint32_t *display, unsigned w, unsigned h,
   if (sx + rw > w || sy + rh > h)
     return false;
   pthread_mutex_lock(&lock);
-  if (rw == w) {
-    memmove(display + (size_t)y * w, display + (size_t)sy * w,
-            (size_t)rh * w * sizeof *display);
-  } else {
-    for (unsigned j = 0; j < rh; j++) {
-      unsigned row = y > sy ? rh - 1 - j : j;
-      memmove(display + (size_t)(y + row) * w + x,
-              display + (size_t)(sy + row) * w + sx, rw * sizeof *display);
+  uint32_t *dest = display + (size_t)y * w + x;
+  const uint32_t *src = display + (size_t)sy * w + sx;
+  if (!first_content || preview_pending || rectangle_differs(dest, w, src, w, rw, rh)) {
+    if (rw == w) {
+      memmove(dest, src, (size_t)rh * w * sizeof *display);
+    } else {
+      for (unsigned j = 0; j < rh; j++) {
+        unsigned row = y > sy ? rh - 1 - j : j;
+        memmove(dest + (size_t)row * w, src + (size_t)row * w,
+                rw * sizeof *display);
+      }
     }
+    preview_pending = first_content;
   }
   pthread_mutex_unlock(&lock);
   return true;
@@ -271,8 +300,6 @@ static bool session(void) {
     if (rects > 8192)
       break;
     for (unsigned i = 0; i < rects; i++) {
-      /* 第一張完整桌面仍在批次結束時公布。後續只允許提示已整塊提交的矩形。 */
-      preview_pending = i > 0 && first_content;
       if (!readall(b, 12))
         goto stop;
       unsigned x = be16(b), y = be16(b + 2), rw = be16(b + 4), rh = be16(b + 6);
@@ -302,8 +329,15 @@ static bool session(void) {
           pthread_mutex_lock(&lock);
           for (unsigned row = 0; row < rh; row++) {
             uint32_t *dst = display + (size_t)(y + row) * w + x;
-            for (unsigned col = 0; col < rw; col++)
-              dst[col] = color;
+            if (!preview_pending) {
+              uint32_t different = 0;
+              for (unsigned col = 0; col < rw; col++)
+                different |= dst[col] ^ color;
+              preview_pending = different != 0;
+            }
+            if (preview_pending)
+              for (unsigned col = 0; col < rw; col++)
+                dst[col] = color;
           }
           pthread_mutex_unlock(&lock);
           continue;
@@ -320,19 +354,24 @@ static bool session(void) {
       if (!rfb_rectangle(encoding, rectangle, rw, rh, read_pixels))
         goto stop;
       pthread_mutex_lock(&lock);
-      if (rw == w && rh == h) {
-        pixels = rectangle;
-        rectangle = display;
-        display = pixels;
-      } else if (rw == w) {
-        memcpy(display + (size_t)y * w, rectangle, count * sizeof *rectangle);
-      } else {
-        for (unsigned j = 0; j < rh; j++)
-          memcpy(display + (size_t)(y + j) * w + x, rectangle + (size_t)j * rw,
-                 rw * sizeof *rectangle);
+      uint32_t *dest = display + (size_t)y * w + x;
+      if (preview_pending || rectangle_differs(dest, w, rectangle, rw, rw, rh)) {
+        if (rw == w && rh == h) {
+          pixels = rectangle;
+          rectangle = display;
+          display = pixels;
+        } else if (rw == w) {
+          memcpy(dest, rectangle, count * sizeof *rectangle);
+        } else {
+          for (unsigned j = 0; j < rh; j++)
+            memcpy(dest + (size_t)j * w, rectangle + (size_t)j * rw,
+                   rw * sizeof *rectangle);
+        }
+        preview_pending = true;
       }
       pthread_mutex_unlock(&lock);
     }
+    bool repaint = preview_pending;
     preview_pending = false;
     if (rects) {
       pthread_mutex_lock(&lock);
@@ -346,9 +385,10 @@ static bool session(void) {
               first_content = true;
               break;
             }
+        repaint = first_content;
       }
       /* 載入動畫由桌面計時器更新。就緒前收到的空白畫面只需繼續要求下一批。 */
-      if (first_content)
+      if (repaint)
         notify_display();
       pthread_mutex_unlock(&lock);
     }

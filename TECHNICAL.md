@@ -42,6 +42,8 @@ Chrome 原生啟動沿用唯讀應用程式映像，保留 Chromium 的內容沙
 
 ARM64 用實際 Chrome 在原生與 6.18.66 客體間交替開啟同一份測試設定檔，兩邊所寫的 Cookie 與網站本機儲存都保留下來。以正式客體啟動腳本新增的書籤，切回原生後也能讀到，Cookie 資料庫通過 SQLite `integrity_check`。x64 與 ARM64 的 6.18.66 測試映像已使用正式原生啟動器連到本機 HTTP 服務、繪製頁面與回應點擊。x64 使用 TCG 模擬 CPU，實機效能與 GPU 加速仍待驗證。[SQLite WAL](https://www.sqlite.org/wal.html)
 
+Chrome 接收端只在已收齊的 RFB 區塊改變畫素時通知桌面，並持續要求下一批更新。在 ARM64 與 x64 的 Linux socketpair 測試中，連續送出 120 張相同的 960 × 520 畫格，重繪通知由 120 次降至零。接收這批重複畫格的中位數由 21 毫秒增至約 30 毫秒，平均每張增加約 0.08 毫秒。逐張變更畫素的測試維持每張一次通知。分段測試也核對了 RRE、Hextile 和 CopyRect 的重複區塊，以及資料通道等待期間的重繪行為。
+
 Linux 7.3.7 保留在內部測試。Alpine Edge 的 `7.3.7-1-virt` 已在 x64 與 ARM64 QEMU 客體驗證 WebView 點擊與 Chrome 網頁繪製。兩種架構的 `7.3.7-1-lts` 標準 ISO 均在 QEMU 驗證 UEFI、圖形安裝精靈、模組映像驗章與掛載、NVMe 和 DHCP。實體主機的原生驅動相容性仍待驗證。[Linux 發行狀態](https://www.kernel.org/) · [Alpine Edge 核心套件](https://pkgs.alpinelinux.org/package/edge/main/aarch64/linux-lts)
 
 可設定 `AGENTICOS_INSTALLER_APK_MIRROR`，以本機套件鏡像重建核心。目錄保留 Alpine 套件庫的 `main/<架構>` 及 `community/<架構>` 結構，含官方簽章的 `APKINDEX.tar.gz` 與所需 APK。建置工具使用目標架構的 Alpine 公鑰，並在關閉網路的容器內安裝核心套件。交叉建置仍可用主機原生工具執行壓縮。
