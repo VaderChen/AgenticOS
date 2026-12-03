@@ -57,6 +57,9 @@ fn aliases(name: &str) -> &'static str {
         "sysctl" => {
             "核心參數 核心設定 Linux核心參數 核心可調參數 記憶體交換傾向 最大pid 程序編號上限 監聽佇列上限 inotify監看上限 sysctl proc/sys swappiness vm.swappiness kernel.pid_max net.core.somaxconn fs.inotify.max_user_watches"
         }
+        "service_status" => {
+            "服務運作狀態 系統服務清單 系統服務狀態 服務是否啟動 開機服務狀態 rc-status systemctl systemd openrc runlevel service status units"
+        }
         "wc" => "統計 行數 字數 位元組 計數 count",
         "head" => "開頭 前幾行 首行 first",
         "tail" => "結尾 最後幾行 末行 last",
@@ -184,6 +187,7 @@ fn aliases(name: &str) -> &'static str {
         }
         "uptime" => "開機時間 運作時間",
         "local_time" => "date time 日期 時間 時鐘",
+        "list_tool_results" => "工具紀錄 歷史工具結果 前次工具結果 先前查詢紀錄 工具執行紀錄 previous tool results history",
         "design_app" | "build_native_app" => "設計 開發 編譯 應用程式 build app",
         "install_app" => "安裝",
         "uninstall_app" => "卸載 移除",

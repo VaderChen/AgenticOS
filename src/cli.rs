@@ -283,6 +283,11 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &[],
     ),
     (
+        "service_status",
+        "List the status of system services on a Linux host running OpenRC or systemd. Reports the runlevels and service states in OpenRC or loaded service units and their active/sub states in systemd. Use it to check whether a service such as sshd is active.",
+        &[],
+    ),
+    (
         "lslocks",
         "List Linux file locks visible to this process. Supply all or a positive decimal PID. Report process, PID, type, mode, blocker PID and path when available. A mode ending in * indicates a waiter.",
         &["pid"],
@@ -429,6 +434,10 @@ fn platform_program(name: &str) -> Option<&str> {
         "list_block_devices" => Some("lsblk"),
         "filesystem_usage" => Some("df"),
         "system_load" => Some("uptime"),
+        "service_status" if linux && Path::new("/run/openrc").is_dir() => Some("rc-status"),
+        "service_status" => {
+            (linux && Path::new("/run/systemd/system").is_dir()).then_some("systemctl")
+        }
         "hardware_sensors"
         | "mount_policy"
         | "memory_cgroup"
@@ -976,11 +985,8 @@ pub(super) fn run(
         }
         _ => {}
     }
-    let mut cmd = Command::new(
-        program(name)
-            .and_then(executable)
-            .context("裝置上找不到指令")?,
-    );
+    let command = program(name).context("裝置上找不到指令")?;
+    let mut cmd = Command::new(executable(command).context("裝置上找不到指令")?);
     cmd.env_clear()
         .env("PATH", "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
         .env("LC_ALL", "C");
@@ -1201,6 +1207,19 @@ pub(super) fn run(
         "network_counters" => {
             cmd.arg("net-counters");
         }
+        "service_status" if command == "rc-status" => {
+            cmd.args(["--all", "--nocolor"]);
+        }
+        "service_status" => {
+            cmd.args([
+                "--no-pager",
+                "--no-legend",
+                "--plain",
+                "--type=service",
+                "--all",
+                "list-units",
+            ]);
+        }
         "lscpu" | "lsmod" | "lsusb" | "nproc" | "system_load" | "sensors" => {}
         "lspci" => {
             cmd.args(["-A", "linux-sysfs", "-nnk"]);
@@ -1277,6 +1296,9 @@ pub(super) fn run(
     let text = String::from_utf8(out).context("指令回傳非 UTF-8 資料")?;
     if name == "resolve_host" {
         return Ok(json!({"stdout":resolver_addresses(&text)?,"exit_code":0}));
+    }
+    if name == "service_status" {
+        return Ok(json!({"stdout":text,"manager":command,"exit_code":0}));
     }
     if name == "curl" {
         let (body, code) = text.rsplit_once('\n').context("缺少 HTTP 狀態碼")?;

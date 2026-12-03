@@ -325,6 +325,18 @@ fn discover_kernel_parameter() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 #[test]
+#[ignore = "需要運作中的 OpenRC 或 systemd"]
+fn discover_system_service_status() -> Result<()> {
+    let expected = if std::path::Path::new("/run/openrc").is_dir() {
+        "Runlevel:"
+    } else {
+        ".service"
+    };
+    discover("查服務運作狀態", "service_status", json!({}), expected)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn discover_system_pressure() -> Result<()> {
     for query in [
         "檢查核心資源壓力",
@@ -670,10 +682,10 @@ fn discover_allocated_disk_usage() -> Result<()> {
     std::fs::create_dir(&tree)?;
     let data = tree.join("-資料");
     std::fs::write(&data, [0x5a; 32768])?;
-    std::fs::OpenOptions::new()
-        .write(true)
-        .open(&data)?
-        .set_len(1024 * 1024)?;
+    let file = std::fs::OpenOptions::new().write(true).open(&data)?;
+    file.set_len(1024 * 1024)?;
+    // 等延遲配置完成，再以磁區計數和外部 du 比較。
+    file.sync_all()?;
     std::fs::hard_link(&data, tree.join("重複連結"))?;
     let outside = dir.path().join("外部檔案");
     std::fs::write(&outside, [0x61; 16384])?;

@@ -158,7 +158,8 @@ fn load<T: Default + DeserializeOwned>(path: &Path) -> Result<T> {
         Err(e) => Err(e.into()),
     }
 }
-fn save<T: Serialize>(dir: &Path, name: &str, value: &T) -> Result<()> {
+fn replace_snapshot<T: Serialize>(dir: &Path, name: &str, value: &T) -> Result<File> {
+    let directory = File::open(dir)?;
     let mut tmp = NamedTempFile::new_in(dir)?;
     {
         let mut writer = BufWriter::new(tmp.as_file_mut());
@@ -167,8 +168,7 @@ fn save<T: Serialize>(dir: &Path, name: &str, value: &T) -> Result<()> {
     }
     tmp.as_file().sync_all()?;
     tmp.persist(dir.join(name))?;
-    File::open(dir)?.sync_all()?;
-    Ok(())
+    Ok(directory)
 }
 impl Store {
     pub fn open(dir: &Path) -> Result<Self> {
@@ -208,16 +208,36 @@ impl Store {
     pub fn update<T>(&mut self, f: impl FnOnce(&mut Desktop) -> Result<T>) -> Result<T> {
         let mut next = self.desktop.clone();
         let value = f(&mut next)?;
-        save(&self.dir, "desktop.json", &next)?;
+        let directory = replace_snapshot(&self.dir, "desktop.json", &next)?;
         self.desktop = next;
+        directory.sync_all()?;
         Ok(value)
+    }
+    pub(crate) fn append_observations<const N: usize>(
+        &mut self,
+        observations: [Observation; N],
+    ) -> Result<()> {
+        // 唯讀工具只新增紀錄，可以用長度回復這筆變更，省去複製整份桌面。
+        let previous_len = self.desktop.observations.len();
+        self.desktop.observations.extend(observations);
+        let directory = match replace_snapshot(&self.dir, "desktop.json", &self.desktop) {
+            Ok(directory) => directory,
+            Err(error) => {
+                self.desktop.observations.truncate(previous_len);
+                return Err(error);
+            }
+        };
+        // 檔案已完成替換，即使目錄同步失敗，記憶體仍須反映目前可讀的檔案。
+        directory.sync_all()?;
+        Ok(())
     }
     pub fn set_identity(&mut self, mut id: Identity) -> Result<()> {
         if id.tokens.expires_at.is_empty() {
             id.tokens.expires_at = zero_time();
         }
-        save(&self.dir, "identity.json", &id)?;
+        let directory = replace_snapshot(&self.dir, "identity.json", &id)?;
         self.identity = id;
+        directory.sync_all()?;
         Ok(())
     }
     pub fn seed(&mut self, root: &Path) -> Result<()> {
@@ -281,6 +301,33 @@ mod tests {
         drop(inherited);
         assert!(Store::open(temp.path()).is_err());
         drop(reopened);
+        Ok(())
+    }
+
+    #[test]
+    fn read_only_observations_are_durable_and_append_rolls_back_on_write_failure() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut store = Store::open(temp.path())?;
+        let make = |call: &str| Observation {
+            thread: store.desktop.current.clone(),
+            run: "fixture".into(),
+            call: call.into(),
+            name: "system_info".into(),
+            arguments: "{}".into(),
+            result: call.into(),
+        };
+        let first = make("first");
+        let second = make("second");
+        let rejected = make("rejected");
+        store.append_observations([first, second])?;
+        let path = temp.path().join("desktop.json");
+        let persisted: Desktop = load(&path)?;
+        assert_eq!(persisted.observations[1].result, "second");
+        fs::rename(&path, temp.path().join("preserved.json"))?;
+        fs::create_dir(&path)?;
+        assert!(store.append_observations([rejected]).is_err());
+        assert_eq!(store.desktop.observations.len(), 2);
+        assert_eq!(store.desktop.observations[1].call, "second");
         Ok(())
     }
 }

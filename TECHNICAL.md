@@ -461,6 +461,8 @@ Harness 在派送前會驗證整批呼叫的格式。參數 JSON 不完整、欄
 
 超過 12 KiB 的工具結果，先傳給模型最多 4 KiB 預覽及續讀位置。模型可以呼叫 `read_tool_result`，在同一次回答中每次續讀最多 8 KiB，直到讀完原始 JSON。切頁保留完整的 UTF-8 字元。達到工具回合上限時，最後整理回合會還原預覽所對應的完整結果。一般對話仍保留完整的工具紀錄，臨時對話的原始結果及續讀紀錄只存在於記憶體。
 
+在一般對話可問「列出前次工具結果」，由 `list_tool_results` 每頁列出最多 12 筆歷史結果，並用 `result_ref` 呼叫 `read_tool_result` 取得當時留下的原始資料。列表支援依工具名稱篩選，範圍限於目前這個一般對話。只新增工具紀錄的操作會沿用現有桌面狀態並以原子方式儲存。檔案替換前失敗時會撤回記憶體中的新增項目。
+
 可問 Agent「用系統解析器查詢 localhost 的 IP 位址」。`cli.resolve_host` 在 Linux 呼叫 `getent ahosts`，在 macOS 呼叫 `dscacheutil`。它支援國際化網域名稱，依系統回傳的順序列出 IPv4 與 IPv6 位址，並去除重複結果。
 
 可問 Agent「檢查資源壓力」，或執行 `agenticos-monitor pressure`。P10 與標準版 Linux 都可從 `loadavg` 查看近 1、5、15 分鐘的平均負載，從 `procs_running` 查看可執行工作數，從 `procs_blocked` 查看等待 I/O 完成的工作數。這些數值分別取樣，工作數可能在兩次讀取間改變。核心有開啟 PSI 時，還會分列 CPU、記憶體及 I/O 的等待時間百分比（10、60、300 秒平均）及累計等待微秒數。系統層級的 CPU `full` 未定義。標準版 Linux LTS 核心可透過開機參數 `psi=1` 啟用計量。[Linux 核心 procfs 文件](https://docs.kernel.org/filesystems/proc.html) · [Linux 核心 PSI 文件](https://docs.kernel.org/accounting/psi.html)
@@ -484,6 +486,8 @@ Agent 在服務內直接執行 `head`、`tail` 與 `sha256sum`，保留原始換
 要核對某個使用者或群組的檔案存取權，可執行 `getfacl -pn -- /路徑`，或問 Agent「查這個目錄的檔案存取控制清單」。結果保留數字 UID、GID、ACL 遮罩與實際生效權限。目錄若設定預設 ACL，也會列出新建子項目繼承的權限規則。[getfacl 手冊](https://man7.org/linux/man-pages/man1/getfacl.1.html)
 
 要核對 Linux 正在使用的核心參數，可執行 `sysctl -n vm.swappiness`，或問 Agent「查程序編號上限 `kernel.pid_max`」。Agent 逐次從 `/proc/sys` 唯讀取得一個值，也接受 `kernel/pid_max` 這類斜線格式。網路介面名稱含句點時，可用 `net/ipv4/conf/vlan.10/forwarding` 保留名稱。[Linux 核心 sysctl 文件](https://docs.kernel.org/admin-guide/sysctl/index.html)
+
+要核對 SSH 或其他系統服務的狀態，可問 Agent「查系統服務運作狀態」。`service_status` 會依開機的服務管理器執行 OpenRC 的 `rc-status --all` 或 systemd 的 `systemctl --type=service --all list-units`。前者列出執行層級與服務狀態，後者列出已載入的服務單元及其狀態。[systemctl 手冊](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html)
 
 按 **F9**，輸入 `help` 可查看目前開機核心提供的指令。主控台在客體內直接執行；使用 Agent 時，同一份工具表會註冊成 Responses 的 `system` 命名空間。每次工具呼叫都有獨立序號，核心回傳實際輸出或錯誤，再交給模型。Agent 可這樣使用：「請查看 CPU 和可用記憶體，把結果寫到 /report，再打開給我看。」
 

@@ -112,8 +112,13 @@ fn desktop_tools() -> Vec<Tool> {
         ),
         make(
             "read_tool_result",
-            "Read another slice of a large tool result from the current answer. Use the supplied call ID and a decimal byte offset (start at 0 or continue at next_offset). The chunk contains part of the original JSON text. Follow next_offset until it is null if you need the rest.",
+            "Read a slice of a tool result. Pass the call ID from the current answer or the result_ref returned by list_tool_results in this conversation. Start at byte offset 0 or continue with next_offset. The chunk is part of the original JSON text.",
             &["call_id", "offset"],
+        ),
+        make(
+            "list_tool_results",
+            "List previous tool results in the current saved conversation, newest first. Supply the exact tool name or an empty string for all tools. Start with cursor 0 and use next_cursor for more rows. Use result_ref with read_tool_result to retrieve the original data. Temporary conversations have no saved results.",
+            &["tool", "cursor"],
         ),
         make("local_time", "Read the local date and UTC offset.", &[]),
         make(
@@ -249,6 +254,7 @@ const MAX_PROTOCOL_REPAIRS: usize = 2;
 const TOOL_RESULT_INLINE_BYTES: usize = 12 * 1024;
 const TOOL_RESULT_PREVIEW_BYTES: usize = 4 * 1024;
 const TOOL_RESULT_PAGE_BYTES: usize = 8 * 1024;
+const TOOL_HISTORY_PAGE_ROWS: usize = 12;
 
 fn utf8_prefix_len(text: &str, limit: usize) -> usize {
     let mut end = text.len().min(limit);
@@ -385,13 +391,67 @@ impl<'a> Agent<'a> {
         } else {
             &self.store.desktop.observations
         };
-        log.iter().find(|o| o.run == self.run && o.call == call_id)
+        // Store 由目前回答獨佔，這次回答的紀錄只會依序附加在尾端。
+        log.iter()
+            .rev()
+            .take_while(|o| o.run == self.run)
+            .find(|o| o.call == call_id)
+    }
+
+    fn saved_observation(&self, result_ref: &str) -> Option<&Observation> {
+        if self.temporary.is_some() {
+            return None;
+        }
+        let (run, call) = result_ref.strip_prefix("history:")?.split_once(':')?;
+        self.store
+            .desktop
+            .observations
+            .iter()
+            .rev()
+            .find(|entry| entry.thread == self.thread && entry.run == run && entry.call == call)
+    }
+
+    fn tool_history(&self, tool: &str, cursor: &str) -> Result<Value> {
+        let skip = cursor.parse::<usize>()?;
+        if self.temporary.is_some() {
+            return Ok(json!({"entries": [], "next_cursor": null}));
+        }
+        let mut records = self
+            .store
+            .desktop
+            .observations
+            .iter()
+            .rev()
+            .filter(|entry| {
+                entry.thread == self.thread
+                    && entry.run != self.run
+                    && !matches!(
+                        entry.name.as_str(),
+                        "list_tool_results" | "read_tool_result"
+                    )
+                    && (tool.is_empty() || entry.name.eq_ignore_ascii_case(tool))
+            })
+            .skip(skip);
+        let entries: Vec<_> = records
+            .by_ref()
+            .take(TOOL_HISTORY_PAGE_ROWS)
+            .map(|entry| {
+                json!({
+                    "tool": entry.name,
+                    "result_ref": format!("history:{}:{}", entry.run, entry.call),
+                    "total_bytes": entry.result.len(),
+                })
+            })
+            .collect();
+        let next = records.next().map(|_| (skip + entries.len()).to_string());
+        Ok(json!({"entries": entries, "next_cursor": next}))
     }
 
     fn result_page(&self, call_id: &str, offset: &str) -> Result<Value> {
         let observation = self
             .prior_observation(call_id)
-            .ok_or_else(|| anyhow::anyhow!("這次回答找不到指定的工具結果"))?;
+            .or_else(|| self.saved_observation(call_id))
+            .ok_or_else(|| anyhow::anyhow!("目前對話找不到指定的工具結果"))?;
         let result = &observation.result;
         let offset = offset.parse::<usize>()?;
         ensure!(
@@ -470,10 +530,7 @@ impl<'a> Agent<'a> {
         if self.temporary.is_some() {
             self.private_calls.extend(observations);
         } else {
-            self.store.update(|desktop| {
-                desktop.observations.extend(observations);
-                Ok(())
-            })?;
+            self.store.append_observations(observations)?;
         }
         Ok(output.map(|item| self.reveal_result_pager(item)))
     }
@@ -509,6 +566,10 @@ impl<'a> Agent<'a> {
                 Some(("desktop", "read_tool_result")) => {
                     Some(self.result_page(&args["call_id"], &args["offset"]))
                 }
+                Some(("desktop", "list_tool_results")) => {
+                    self.revealed.insert("read_tool_result".into());
+                    Some(self.tool_history(&args["tool"], &args["cursor"]))
+                }
                 Some(("desktop", "local_time")) => Some(Ok(json!(
                     Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
                 ))),
@@ -543,11 +604,10 @@ impl<'a> Agent<'a> {
                 }
                 Some(_) => None,
             };
-            let record = |answer: Result<Value>, log: &mut Vec<Observation>| {
+            let record = |answer: Result<Value>| {
                 let observation = call.observation(&self.thread, &self.run, signature, answer);
                 let output = call.output(&observation.result);
-                log.push(observation);
-                output
+                (observation, output)
             };
             if self.temporary.is_some() {
                 let answer = match read_result {
@@ -556,11 +616,18 @@ impl<'a> Agent<'a> {
                         .store
                         .update(|d| Ok(change_desktop(&call.name, args, d)))?,
                 };
-                record(answer, &mut self.private_calls)
+                let (observation, output) = record(answer);
+                self.private_calls.push(observation);
+                output
+            } else if let Some(answer) = read_result {
+                let (observation, output) = record(answer);
+                self.store.append_observations([observation])?;
+                output
             } else {
                 self.store.update(|d| {
-                    let answer = read_result.unwrap_or_else(|| change_desktop(&call.name, args, d));
-                    Ok(record(answer, &mut d.observations))
+                    let (observation, output) = record(change_desktop(&call.name, args, d));
+                    d.observations.push(observation);
+                    Ok(output)
                 })?
             }
         };
@@ -885,6 +952,89 @@ mod tests {
             let next = Agent::new(&mut store, &mut wire, &device, &[]);
             assert!(next.result_page("large", "0").is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn saved_tool_results_can_be_paged_only_in_their_own_conversation() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let original = store.desktop.current.clone();
+        store.update(|desktop| {
+            desktop.new_thread();
+            for i in 0..14 {
+                desktop.observations.push(Observation {
+                    thread: original.clone(),
+                    run: "past".into(),
+                    call: format!("call-{i}"),
+                    name: "sysctl".into(),
+                    arguments: "{}".into(),
+                    result: json!({"stdout": format!("核心參數 {i}")}).to_string(),
+                });
+            }
+            desktop.observations.push(Observation {
+                thread: desktop.current.clone(),
+                run: "other".into(),
+                call: "call-13".into(),
+                name: "sysctl".into(),
+                arguments: "{}".into(),
+                result: json!({"stdout": "另一個對話"}).to_string(),
+            });
+            desktop.current.clone_from(&original);
+            Ok(())
+        })?;
+        drop(store);
+        let mut store = Store::open(dir.path())?;
+        let (socket, _peer) = UnixStream::pair()?;
+        let mut wire = Wire::new(socket)?;
+        let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[]);
+        assert_eq!(
+            agent.reveal("工具執行紀錄", 1)[0].name(),
+            "list_tool_results"
+        );
+        let mut hardware = crate::hardware::Pages::default();
+        let list = Call {
+            call_id: "list".into(),
+            namespace: "desktop".into(),
+            name: "list_tool_results".into(),
+            arguments: BTreeMap::from([
+                ("tool".into(), "SYSCTL".into()),
+                ("cursor".into(), "0".into()),
+            ]),
+        };
+        let output = agent.execute(&list, &mut hardware)?;
+        let first_page: Value = serde_json::from_str(output["output"].as_str().unwrap())?;
+        let entries = first_page["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 12);
+        assert!(agent.revealed.contains("read_tool_result"));
+        let result_ref = entries[0]["result_ref"].as_str().unwrap();
+        assert_eq!(result_ref, "history:past:call-13");
+        let read = Call {
+            call_id: "read".into(),
+            namespace: "desktop".into(),
+            name: "read_tool_result".into(),
+            arguments: BTreeMap::from([
+                ("call_id".into(), result_ref.into()),
+                ("offset".into(), "0".into()),
+            ]),
+        };
+        let output = agent.execute(&read, &mut hardware)?;
+        let page: Value = serde_json::from_str(output["output"].as_str().unwrap())?;
+        let contents: Value = serde_json::from_str(page["chunk"].as_str().unwrap())?;
+        assert_eq!(contents["stdout"], "核心參數 13");
+        let second_page =
+            agent.tool_history("sysctl", first_page["next_cursor"].as_str().unwrap())?;
+        assert_eq!(
+            second_page["entries"][1]["result_ref"],
+            "history:past:call-0"
+        );
+        assert!(second_page["next_cursor"].is_null());
+        assert!(agent.result_page("history:other:call-13", "0").is_err());
+        assert!(agent.result_page("call-13", "0").is_err());
+        let temporary = Agent::new(&mut store, &mut wire, &Value::Null, &[])
+            .temporary(Instant::now() + Duration::from_secs(30));
+        assert_eq!(temporary.tool_history("", "0")?["entries"], json!([]));
+        assert!(temporary.result_page(result_ref, "0").is_err());
         Ok(())
     }
 
