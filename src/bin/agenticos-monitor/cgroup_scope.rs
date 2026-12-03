@@ -102,7 +102,28 @@ impl<'a> Group<'a> {
 
     pub fn scan(
         &self,
+        mounts: impl BufRead,
+        inspect: impl FnMut(Location) -> Result<bool>,
+    ) -> Result<()> {
+        self.scan_for_pid(mounts, std::process::id(), inspect)
+    }
+
+    pub fn widest(&self, mounts: impl BufRead, pid: u32) -> Result<Option<Location>> {
+        let mut best: Option<Location> = None;
+        self.scan_for_pid(mounts, pid, |location| {
+            // 同一群組可出現在多個綁定掛載，選擇看得到最多上層的掛載。
+            if best.as_ref().is_none_or(|old| old.depth < location.depth) {
+                best = Some(location);
+            }
+            Ok(false)
+        })?;
+        Ok(best)
+    }
+
+    fn scan_for_pid(
+        &self,
         mut mounts: impl BufRead,
+        pid: u32,
         mut inspect: impl FnMut(Location) -> Result<bool>,
     ) -> Result<()> {
         let mut line = Vec::new();
@@ -130,9 +151,9 @@ impl<'a> Group<'a> {
                     continue;
                 }
             } else {
-                // Linux 3.15 之前 fdinfo 沒有掛載 ID，核對本程序是否在該群組。
+                // Linux 3.15 之前 fdinfo 沒有掛載 ID，核對指定程序是否在該群組。
                 let procs = fs::File::open(fd_path(&fd).join("cgroup.procs"))?;
-                let pid = std::process::id().to_string();
+                let pid = pid.to_string();
                 let mut found = false;
                 for line in BufReader::new(procs).lines() {
                     if line? == pid {
@@ -165,10 +186,6 @@ fn fd_path(fd: &OwnedFd) -> PathBuf {
 impl Location {
     pub fn path(&self) -> PathBuf {
         fd_path(&self.fd)
-    }
-
-    pub fn visible_ancestors(&self) -> usize {
-        self.depth
     }
 
     pub fn walk_ancestors(

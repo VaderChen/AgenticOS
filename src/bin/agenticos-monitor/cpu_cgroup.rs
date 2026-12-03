@@ -158,18 +158,7 @@ fn snapshot(membership: &[u8], mounts: impl BufRead) -> Result<Report> {
         group: Some(group.member.to_string_lossy().into_owned()),
         ..Report::default()
     };
-    let mut best: Option<Location> = None;
-    group.scan(mounts, |location| {
-        // 同一群組可出現在多個綁定掛載。優先採用能檢查較多上層的掛載。
-        if best
-            .as_ref()
-            .is_none_or(|old| old.visible_ancestors() < location.visible_ancestors())
-        {
-            best = Some(location);
-        }
-        Ok(false)
-    })?;
-    let Some(location) = best else {
+    let Some(location) = group.widest(mounts, std::process::id())? else {
         return Ok(report);
     };
     let path = location.path();

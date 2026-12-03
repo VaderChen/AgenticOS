@@ -13,6 +13,9 @@ mod disk_latency;
 #[path = "agenticos-monitor/disk_usage.rs"]
 mod disk_usage;
 #[cfg(target_os = "linux")]
+#[path = "agenticos-monitor/io_cgroup.rs"]
+mod io_cgroup;
+#[cfg(target_os = "linux")]
 #[path = "agenticos-monitor/kvm.rs"]
 mod kvm;
 #[cfg(target_os = "linux")]
@@ -555,6 +558,10 @@ fn main_result() -> Result<()> {
         return process_tree::print(&args[1..]);
     }
     #[cfg(target_os = "linux")]
+    if op == "io-cgroup" {
+        return io_cgroup::print(&args[1..]);
+    }
+    #[cfg(target_os = "linux")]
     if matches!(
         op,
         "kvm" | "cpu-cgroup" | "memory-cgroup" | "memory-reclaim" | "top-io"
@@ -919,7 +926,7 @@ fn main_result() -> Result<()> {
             );
             #[cfg(target_os = "linux")]
             println!(
-                "agenticos-monitor file-handles [--json]\nagenticos-monitor mount-policy PATH [--json]\nagenticos-monitor filesystem-capacity PATH [--json]\nagenticos-monitor disk-latency DEVICE [--json]\nagenticos-monitor kvm [--json]\nagenticos-monitor cpu-cgroup [--json]\nagenticos-monitor memory-cgroup [--json]\nagenticos-monitor memory-reclaim [--json]\nagenticos-monitor top-io [--json]\nagenticos-monitor open-files PID [CURSOR] [--json]\nagenticos-monitor deleted-files PID [CURSOR] [--json]\nagenticos-monitor threads PID [CURSOR] [--json]\nagenticos-monitor namespaces PID [--json]\nagenticos-monitor cgroups PID [--json]\nagenticos-monitor scheduling PID或TID [--json]\nagenticos-monitor process-memory PID [--json]\nagenticos-monitor process-tree PID ancestors|descendants [CURSOR] [--json]"
+                "agenticos-monitor file-handles [--json]\nagenticos-monitor mount-policy PATH [--json]\nagenticos-monitor filesystem-capacity PATH [--json]\nagenticos-monitor disk-latency DEVICE [--json]\nagenticos-monitor kvm [--json]\nagenticos-monitor cpu-cgroup [--json]\nagenticos-monitor io-cgroup [PID|self] [CURSOR] [--json]\nagenticos-monitor memory-cgroup [--json]\nagenticos-monitor memory-reclaim [--json]\nagenticos-monitor top-io [--json]\nagenticos-monitor open-files PID [CURSOR] [--json]\nagenticos-monitor deleted-files PID [CURSOR] [--json]\nagenticos-monitor threads PID [CURSOR] [--json]\nagenticos-monitor namespaces PID [--json]\nagenticos-monitor cgroups PID [--json]\nagenticos-monitor scheduling PID或TID [--json]\nagenticos-monitor process-memory PID [--json]\nagenticos-monitor process-tree PID ancestors|descendants [CURSOR] [--json]"
             );
             println!(
                 "agenticos-monitor net-counters [--json]\nagenticos-monitor sensors [--json]\nagenticos-monitor pressure\nagenticos-monitor power [--json]\nagenticos-monitor process PID [--json]\nagenticos-monitor processes [--cpu] [--json]\nagenticos-monitor hardware [--json|--ui|--ui-events]\nagenticos-monitor read|watch [local|NAME] [--json|--ui-events]\nagenticos-monitor read|watch local --processes|--disks|--network --ui-events\nagenticos-monitor inventory NAME [--json|--ui-events]\nagenticos-monitor watch NAME --inventory [--json|--ui-events]\nagenticos-monitor list\nagenticos-monitor add redfish NAME HTTPS_ORIGIN USER [--ca PEM]\nagenticos-monitor add ipmi NAME HOST[:PORT] USER [--cipher 17|3]\nagenticos-monitor remove NAME"

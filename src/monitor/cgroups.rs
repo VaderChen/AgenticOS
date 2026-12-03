@@ -43,14 +43,9 @@ fn parse(raw: &str) -> Result<Vec<Membership>> {
         .collect()
 }
 
-pub fn read(raw_pid: &str) -> Result<Report> {
-    let pid = parse_pid(raw_pid)?;
-    // 使用同一個 procfs 目錄讀取身分和 cgroup，避免 PID 回收時混用新舊程序資料。
-    let dir = File::open(format!("/proc/{pid}"))
-        .with_context(|| format!("無法開啟 PID {pid} 的程序目錄"))?;
-    let start_ticks = start_ticks(&dir, c"stat")?;
+fn read_membership(dir: &File, pid: u32) -> Result<Vec<u8>> {
     let file = openat(
-        &dir,
+        dir,
         c"cgroup",
         OFlags::RDONLY | OFlags::CLOEXEC,
         Mode::empty(),
@@ -60,10 +55,48 @@ pub fn read(raw_pid: &str) -> Result<Report> {
     let mut raw = Vec::new();
     File::from(file).take(MAX_BYTES + 1).read_to_end(&mut raw)?;
     ensure!(raw.len() as u64 <= MAX_BYTES, "cgroup 紀錄超過讀取上限");
-    let memberships = parse(&String::from_utf8_lossy(&raw))?;
+    Ok(raw)
+}
+
+pub struct ProcessMembership {
+    dir: File,
+    pub pid: u32,
+    pub start_ticks: u64,
+    pub raw: Vec<u8>,
+}
+
+impl ProcessMembership {
+    pub fn open(raw_pid: &str) -> Result<Self> {
+        let pid = parse_pid(raw_pid)?;
+        // 使用同一個 procfs 目錄讀取身分和 cgroup，避免 PID 回收時混用新舊程序資料。
+        let dir = File::open(format!("/proc/{pid}"))
+            .with_context(|| format!("無法開啟 PID {pid} 的程序目錄"))?;
+        let start_ticks = start_ticks(&dir, c"stat")?;
+        let raw = read_membership(&dir, pid)?;
+        Ok(Self {
+            dir,
+            pid,
+            start_ticks,
+            raw,
+        })
+    }
+
+    pub fn verify(&self) -> Result<()> {
+        ensure!(
+            self.raw == read_membership(&self.dir, self.pid)?,
+            "讀取期間 PID {} 的控制群組已變更，請重試",
+            self.pid
+        );
+        Ok(())
+    }
+}
+
+pub fn read(raw_pid: &str) -> Result<Report> {
+    let process = ProcessMembership::open(raw_pid)?;
+    let memberships = parse(&String::from_utf8_lossy(&process.raw))?;
     Ok(Report {
-        pid,
-        start_ticks,
+        pid: process.pid,
+        start_ticks: process.start_ticks,
         memberships,
     })
 }

@@ -163,6 +163,11 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &[],
     ),
     (
+        "io_cgroup",
+        "Read per-device block I/O counters, byte/s and IOPS limits, and cgroup I/O pressure where supported (io.stat, io.max, io.pressure, legacy blkio). Supply PID or self for the Agent tools group, and cursor 0 for the first page. Continue with next_cursor while keeping the same PID. v2 visible_v2_limits are the tightest readable ancestor or group limits per direction and device. Hidden ancestors and shared capacity can further constrain throughput. v1 reports the local limits.",
+        &["pid", "cursor"],
+    ),
+    (
         "hardware_sensors",
         "Read this Linux device's available thermal zones, CPU/GPU clocks and GPU utilization. A raw value has unknown units. A virtual machine may expose no sensors.",
         &[],
@@ -445,6 +450,7 @@ pub(super) fn plan_diagnostic(name: &str) -> bool {
                 | "host_memory"
                 | "memory_cgroup"
                 | "cpu_cgroup"
+                | "io_cgroup"
                 | "filesystem_usage"
                 | "filesystem_capacity_for_path"
                 | "directory_disk_usage"
@@ -522,6 +528,7 @@ fn platform_program(name: &str) -> Option<&str> {
         | "mount_policy"
         | "memory_cgroup"
         | "cpu_cgroup"
+        | "io_cgroup"
         | "memory_reclaim"
         | "filesystem_capacity_for_path"
         | "directory_disk_usage"
@@ -555,7 +562,7 @@ fn program(name: &str) -> Option<&str> {
         "process_threads" => Path::new("/proc/self/task").is_dir(),
         "process_namespaces" => Path::new("/proc/self/ns").is_dir(),
         "process_identity" => Path::new("/proc/self/status").is_file(),
-        "process_cgroups" | "cpu_cgroup" => Path::new("/proc/self/cgroup").is_file(),
+        "process_cgroups" | "cpu_cgroup" | "io_cgroup" => Path::new("/proc/self/cgroup").is_file(),
         "process_limits" => Path::new("/proc/self/limits").is_file(),
         "system_file_handles" => Path::new("/proc/sys/fs/file-nr").is_file(),
         "wireless_blocks" => Path::new("/sys/class/rfkill").is_dir(),
@@ -1437,6 +1444,18 @@ pub(super) fn run_with_stop(
         }
         "cpu_cgroup" => {
             cmd.args(["cpu-cgroup", "--json"]);
+        }
+        "io_cgroup" => {
+            let pid = &args["pid"];
+            let cursor = &args["cursor"];
+            if pid != "self" {
+                positive_pid(pid)?;
+            }
+            ensure!(
+                cursor.len() <= 21 && cursor.bytes().all(|b| b.is_ascii_digit() || b == b':'),
+                "群組 I/O 分頁位置無效"
+            );
+            cmd.args(["io-cgroup", pid, cursor, "--json"]);
         }
         "memory_reclaim" => {
             cmd.args(["memory-reclaim", "--json"]);

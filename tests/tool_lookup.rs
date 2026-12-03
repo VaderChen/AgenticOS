@@ -743,6 +743,32 @@ fn discover_cpu_cgroup() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 #[test]
+#[ignore = "需要 Linux 與已安裝的 agenticos-monitor"]
+fn discover_io_cgroup() -> Result<()> {
+    for query in [
+        "目前容器磁碟限速和寫入用量",
+        "查指定 PID 的控制群組磁碟限速",
+        "which cgroup block I/O limit applies to this container",
+        "io.stat io.max io.pressure",
+        "io-cgroup",
+    ] {
+        discover(
+            query,
+            "io_cgroup",
+            json!({"pid":"self","cursor":"0"}),
+            "\"reached_visible_mount_root\":",
+        )?;
+    }
+    discover(
+        "查指定 PID 的控制群組磁碟限速",
+        "io_cgroup",
+        json!({"pid":std::process::id().to_string(),"cursor":"0"}),
+        &format!("\"pid\":{}", std::process::id()),
+    )
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 #[ignore = "需要 Linux procfs 與已安裝的 agenticos-monitor"]
 fn discover_mount_policy() -> Result<()> {
     let dir = tempfile::tempdir()?;

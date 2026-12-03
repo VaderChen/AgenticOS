@@ -28,6 +28,9 @@ fn aliases(name: &str) -> &'static str {
         "cpu_cgroup" => {
             "控制群組cpu上限 容器cpu額度 容器cpu限額 容器cpu上限 容器cpu節流 cpu配額 cpu額度 cpu限額 cpu節流 cpu限速 cpu頻寬 節流次數 受限週期 cgroup container cpu quota throttled throttling bandwidth nr_throttled throttled_usec cpu.max cpu.stat cpu.cfs_quota_us cpu-cgroup"
         }
+        "io_cgroup" => {
+            "控制群組磁碟I/O 群組磁碟限速 容器磁碟頻寬 容器磁碟限額 容器磁碟限速 容器磁碟壓力 程序群組磁碟限速 容器IO限速 cgroup block io pressure container disk throttle quota blkio io.max io.stat io.pressure rbps wbps riops wiops io-cgroup"
+        }
         "vmstat" => "虛擬記憶體 交換空間 排程佇列 swap paging performance",
         "memory_reclaim" => {
             "記憶體回收 記憶體頁面回收 頁面回收 背景回收 直接回收 掃描頁面 配置停滯 記憶體配置停頓 回收速率 kswapd reclaim reclamation pgscan_direct pgscan_kswapd pgsteal_direct pgsteal_kswapd allocstall memory-reclaim"
