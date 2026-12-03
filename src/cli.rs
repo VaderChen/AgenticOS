@@ -424,6 +424,38 @@ pub(super) fn samples_read_only(name: &str) -> bool {
     )
 }
 
+pub(super) fn plan_diagnostic(name: &str) -> bool {
+    samples_read_only(name)
+        || matches!(
+            name,
+            "current_identity"
+                | "system_load"
+                | "system_pressure"
+                | "lscpu"
+                | "host_memory"
+                | "memory_cgroup"
+                | "filesystem_usage"
+                | "filesystem_capacity_for_path"
+                | "list_block_devices"
+                | "mount_for_path"
+                | "hardware_sensors"
+                | "power_status"
+                | "lsmod"
+                | "lsusb"
+                | "lspci"
+                | "kvm_status"
+                | "top_memory_processes"
+                | "process_status"
+                | "process_identity"
+                | "process_memory"
+                | "process_tree"
+                | "process_threads"
+                | "task_scheduling"
+                | "service_status"
+                | "network_counters"
+        )
+}
+
 fn platform_program(name: &str) -> Option<&str> {
     let linux = cfg!(target_os = "linux");
     match name {

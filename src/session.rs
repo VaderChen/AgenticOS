@@ -420,7 +420,8 @@ impl Session {
         self.plan_view()
     }
     fn plan_tick(&mut self) -> Result<()> {
-        use std::sync::mpsc::{self, TryRecvError};
+        use crate::plans::Product;
+        use std::sync::mpsc::TryRecvError;
         if let Some((id, generation, rx)) = &self.plan_worker {
             let result = match rx.try_recv() {
                 Ok(r) => r,
@@ -430,34 +431,41 @@ impl Session {
             let id = id.clone();
             let generation = *generation;
             self.plan_worker = None;
-            let result = match result {
-                Ok(crate::plans::Product::Inspect(command, path))
-                    if self
-                        .store
-                        .desktop
-                        .plans
-                        .iter()
-                        .any(|p| p.id == id && p.generation == generation && p.runnable()) =>
-                {
-                    if self.kernel.iter().any(|t| t.name() == command)
-                        && crate::plans::READ_TOOLS.contains(&command.as_str())
-                    {
-                        self.wire.kernel_call(&command, &path, "").map(|output| {
-                            crate::plans::Product::Observed(crate::plans::Reading {
-                                command,
-                                path,
-                                output,
-                            })
-                        })
-                    } else {
-                        Err(anyhow::anyhow!("unknown_read_tool"))
+            if self
+                .store
+                .desktop
+                .plans
+                .iter()
+                .any(|p| p.id == id && p.generation == generation && p.runnable())
+            {
+                let result = match result {
+                    Ok(Product::InspectHost(inspection)) => {
+                        return self.start_plan_worker(id, generation, move || {
+                            Ok(Product::Observed(inspection.read()))
+                        });
                     }
-                }
-                other => other,
-            };
-            self.store
-                .update(|d| crate::plans::apply(d, &id, generation, result))?;
-            self.plan_view()?;
+                    Ok(Product::Inspect(command, path)) => {
+                        if self.kernel.iter().any(|t| t.name() == command)
+                            && crate::plans::READ_TOOLS.contains(&command.as_str())
+                        {
+                            self.wire.kernel_call(&command, &path, "").map(|output| {
+                                Product::Observed(crate::plans::Reading {
+                                    command,
+                                    path,
+                                    arguments: Default::default(),
+                                    output,
+                                })
+                            })
+                        } else {
+                            Err(anyhow::anyhow!("unknown_read_tool"))
+                        }
+                    }
+                    other => other,
+                };
+                self.store
+                    .update(|d| crate::plans::apply(d, &id, generation, result))?;
+                self.plan_view()?;
+            }
         }
         let Some(i) = self.store.desktop.plans.iter().position(|p| p.runnable()) else {
             return Ok(());
@@ -481,13 +489,25 @@ impl Session {
                 .map(|m| Box::new(m) as Box<dyn Model>)
         };
         let facts = serde_json::json!({"kernel":self.device,"tools":self.kernel.iter().map(Tool::name).filter(|n|crate::plans::READ_TOOLS.contains(n)).collect::<Vec<_>>(),"apps":self.store.desktop.apps.iter().map(|(id,a)|(id,a.installed)).collect::<std::collections::BTreeMap<_,_>>(),"time":chrono::Local::now().to_rfc3339()});
-        let (tx, rx) = mpsc::channel();
-        self.plan_worker = Some((p.id.clone(), p.generation, rx));
-        std::thread::spawn(move || {
-            let r = model.and_then(|mut m| crate::plans::work(m.as_mut(), &p, facts));
-            let _ = tx.send(r);
-        });
+        self.start_plan_worker(p.id.clone(), p.generation, move || {
+            model.and_then(|mut m| crate::plans::work(m.as_mut(), &p, facts))
+        })?;
         self.plan_view()
+    }
+    fn start_plan_worker(
+        &mut self,
+        id: String,
+        generation: u32,
+        job: impl FnOnce() -> Result<crate::plans::Product> + Send + 'static,
+    ) -> Result<()> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("plan-worker".into())
+            .spawn(move || {
+                let _ = tx.send(job());
+            })?;
+        self.plan_worker = Some((id, generation, rx));
+        Ok(())
     }
     fn query(&mut self, q: &str) -> Result<()> {
         if q.trim().is_empty() {

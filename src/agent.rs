@@ -35,7 +35,7 @@ impl Tool {
             params: keys.iter().map(|k| (k.to_string(), vec![])).collect(),
         }
     }
-    fn schema(&self) -> Value {
+    pub(crate) fn schema(&self) -> Value {
         let properties: BTreeMap<_, _> = self
             .params
             .iter()
@@ -247,6 +247,48 @@ fn call_arguments<'de, D: serde::Deserializer<'de>>(
     serde_json::from_str(text).map_err(serde::de::Error::custom)
 }
 
+pub(crate) fn plan_diagnostics() -> Vec<Tool> {
+    let mut available = cli::Availability::default();
+    cli::tools()
+        .filter(|tool| cli::plan_diagnostic(tool.name()) && available.includes(tool))
+        .collect()
+}
+
+pub struct HostInspection {
+    name: String,
+    arguments: BTreeMap<String, String>,
+}
+
+impl HostInspection {
+    pub(crate) fn checked(item: &Value, offered: &[Tool]) -> Result<Self> {
+        let call = Call::deserialize(item)?;
+        ensure!(
+            call.namespace == "cli"
+                && !call.call_id.trim().is_empty()
+                && offered
+                    .iter()
+                    .any(|tool| { tool.name() == call.name && tool.accepts(&call.arguments) })
+                && call.arguments.values().all(|arg| arg.len() <= 1024),
+            "invalid_host_inspection"
+        );
+        Ok(Self {
+            name: call.name,
+            arguments: call.arguments,
+        })
+    }
+
+    pub(crate) fn read(self) -> crate::plans::Reading {
+        let output = cli::run(&self.name, &self.arguments, None)
+            .unwrap_or_else(|err| json!({"error":err.to_string()}));
+        crate::plans::Reading {
+            command: format!("cli.{}", self.name),
+            path: String::new(),
+            arguments: self.arguments,
+            output: output.to_string(),
+        }
+    }
+}
+
 const MAX_TOOL_ROUNDS: usize = 6;
 const MAX_CALLS_PER_ROUND: usize = 8;
 const MAX_PROTOCOL_REPAIRS: usize = 2;
@@ -256,7 +298,7 @@ const TOOL_RESULT_PREVIEW_BYTES: usize = 4 * 1024;
 const TOOL_RESULT_PAGE_BYTES: usize = 8 * 1024;
 const TOOL_HISTORY_PAGE_ROWS: usize = 12;
 
-fn utf8_prefix_len(text: &str, limit: usize) -> usize {
+pub(crate) fn utf8_prefix_len(text: &str, limit: usize) -> usize {
     let mut end = text.len().min(limit);
     while !text.is_char_boundary(end) {
         end -= 1;

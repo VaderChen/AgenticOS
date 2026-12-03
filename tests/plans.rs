@@ -20,11 +20,60 @@ impl Model for Example {
     fn round(
         &mut self,
         h: &[Value],
-        _: &[Value],
+        tools: &[Value],
         _: &str,
         _: &mut dyn FnMut(&str) -> Result<()>,
     ) -> Result<Round> {
         let context: Value = serde_json::from_str(h[1]["content"].as_str().unwrap())?;
+        if context["goal"] == "驗證背景主機診斷" || context["goal"] == "拒絕錯誤診斷"
+        {
+            let steps = context["steps"].as_array().unwrap();
+            if steps.is_empty() {
+                assert!(tools.is_empty(), "草擬階段不能執行工具");
+                return Ok(Round {
+                    text: json!({"steps":["讀取主機身分","讀取主機診斷"]}).to_string(),
+                    items: vec![],
+                });
+            }
+            let index = context["step"].as_u64().unwrap() as usize - 1;
+            if let Some(reading) = steps[index]["readings"].as_array().unwrap().first() {
+                if index == 1 {
+                    assert_eq!(steps[0]["readings"][0]["command"], "cli.current_identity");
+                }
+                return Ok(Round {
+                    text: json!({"result":reading["output"]}).to_string(),
+                    items: vec![],
+                });
+            }
+            assert_eq!(tools[0]["name"], "cli");
+            let offered = tools[0]["tools"].as_array().unwrap();
+            assert!(
+                !offered
+                    .iter()
+                    .any(|tool| matches!(tool["name"].as_str(), Some("curl" | "du")))
+            );
+            let (name, arguments) = if context["goal"] == "拒絕錯誤診斷" {
+                ("current_identity", json!({"unexpected":"root"}))
+            } else if index == 0 {
+                ("current_identity", json!({}))
+            } else if cfg!(target_os = "linux") {
+                (
+                    "process_identity",
+                    json!({"pid":std::process::id().to_string()}),
+                )
+            } else {
+                ("system_load", json!({}))
+            };
+            let schema = offered.iter().find(|tool| tool["name"] == name).unwrap();
+            assert_eq!(schema["strict"], true);
+            return Ok(Round {
+                text: String::new(),
+                items: vec![
+                    json!({"type":"function_call", "namespace":"cli", "name":name,
+                    "call_id":format!("inspection-{index}"), "arguments":arguments.to_string()}),
+                ],
+            });
+        }
         let text = if context["goal"] == "讀回系統感測器" {
             if context["steps"].as_array().unwrap().is_empty() {
                 json!({"steps":["讀取可用硬體指標"]})
@@ -123,6 +172,7 @@ fn background_step_records_device_reply_and_stalls_on_repeated_evidence() -> Res
         let read = Reading {
             command: "metrics".into(),
             path: String::new(),
+            arguments: Default::default(),
             output: "CPU 31.2 %; GPU 4.0 %".into(),
         };
         apply(
@@ -137,6 +187,54 @@ fn background_step_records_device_reply_and_stalls_on_repeated_evidence() -> Res
     assert_eq!(p.note, "no_progress");
     Ok(())
 }
+#[test]
+fn background_diagnostics_persist_real_results_and_resume() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut ui, service) = start(temp.path(), false)?;
+    write_frame(&mut ui, b'Q', "/task 驗證背景主機診斷")?;
+    wait(&mut ui, b']', "\trunning\t1\t2")?;
+    stop(ui, service)?;
+    let (mut ui, service) = start(temp.path(), false)?;
+    wait(&mut ui, b']', "\tdone\t2\t2")?;
+    stop(ui, service)?;
+
+    let store = Store::open(temp.path())?;
+    let plan = &store.desktop.plans[0];
+    let identity = &plan.steps[0].readings[0];
+    let host = &plan.steps[1].readings[0];
+    assert_eq!(identity.command, "cli.current_identity");
+    let identity: Value = serde_json::from_str(&identity.output)?;
+    assert!(identity["stdout"].as_str().unwrap().contains("uid="));
+    if cfg!(target_os = "linux") {
+        assert_eq!(host.command, "cli.process_identity");
+        assert_eq!(host.arguments["pid"], std::process::id().to_string());
+        let output: Value = serde_json::from_str(&host.output)?;
+        let report: Value = serde_json::from_str(output["stdout"].as_str().unwrap())?;
+        assert_eq!(report["pid"], std::process::id());
+    } else {
+        assert_eq!(host.command, "cli.system_load");
+        assert!(host.output.contains("load average"));
+    }
+    assert_eq!(plan.steps[1].result.as_deref(), Some(host.output.as_str()));
+    Ok(())
+}
+
+#[test]
+fn background_diagnostic_with_extra_arguments_never_runs() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut ui, service) = start(temp.path(), false)?;
+    write_frame(&mut ui, b'Q', "/task 拒絕錯誤診斷")?;
+    wait(&mut ui, b']', "\tpaused\t0\t2")?;
+    stop(ui, service)?;
+
+    let store = Store::open(temp.path())?;
+    let plan = &store.desktop.plans[0];
+    assert_eq!(plan.note, "round_failed");
+    assert!(plan.steps[0].readings.is_empty());
+    assert!(plan.steps[0].result.is_none());
+    Ok(())
+}
+
 #[test]
 fn background_task_survives_disconnect_and_resumes_at_checkpoint() -> Result<()> {
     let temp = tempfile::tempdir()?;
