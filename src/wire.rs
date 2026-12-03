@@ -11,6 +11,16 @@ use std::{
 
 const LIMIT: usize = 16384;
 pub(crate) const KERNEL_REPLY_LIMIT: Duration = Duration::from_secs(8);
+#[derive(Debug)]
+pub(crate) struct KernelRejected(pub String);
+
+impl std::fmt::Display for KernelRejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "kernel: {}", self.0)
+    }
+}
+impl std::error::Error for KernelRejected {}
+
 #[derive(Clone, Debug)]
 pub struct Frame(pub u8, pub String);
 pub fn read_frame(r: &mut impl Read) -> io::Result<Frame> {
@@ -138,7 +148,7 @@ impl Wire {
         Ok(frame)
     }
 
-    fn send_kernel_call(&mut self, name: &str, path: &str, content: &str) -> Result<String> {
+    pub(crate) fn validate_kernel_call(path: &str, content: &str) -> Result<()> {
         ensure!(
             path.len() < 96
                 && content.len() <= 4096
@@ -146,6 +156,11 @@ impl Wire {
                 && !content.contains('\0'),
             "invalid_kernel_arguments"
         );
+        Ok(())
+    }
+
+    fn send_kernel_call(&mut self, name: &str, path: &str, content: &str) -> Result<String> {
+        Self::validate_kernel_call(path, content)?;
         self.sequence += 1;
         let id = self.sequence.to_string();
         self.send(b'R', &format!("{id}\t{name}\t{path}\t{content}"))?;
@@ -191,10 +206,11 @@ impl Wire {
         Some((|| {
             let status = parts.next();
             let value = parts.next().context("invalid_kernel_reply")?;
-            if status != Some("ok") {
-                bail!("kernel: {value}")
+            match status {
+                Some("ok") => Ok(value.into()),
+                Some("error") if !value.is_empty() => Err(KernelRejected(value.into()).into()),
+                _ => bail!("invalid_kernel_reply"),
             }
-            Ok(value.into())
         })())
     }
 

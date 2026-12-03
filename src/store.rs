@@ -43,6 +43,14 @@ pub struct Observation {
     pub name: String,
     pub arguments: String,
     pub result: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) guest_outcome: Option<GuestOutcome>,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum GuestOutcome {
+    Unconfirmed,
+    Verified,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "PascalCase")]
@@ -234,6 +242,30 @@ impl Store {
         directory.sync_all()?;
         Ok(())
     }
+    pub(crate) fn confirm_last_observation(&mut self, result: String) -> Result<()> {
+        let last = self
+            .desktop
+            .observations
+            .last_mut()
+            .context("缺少待確認的工具紀錄")?;
+        ensure!(
+            last.guest_outcome == Some(GuestOutcome::Unconfirmed),
+            "最後一筆工具紀錄已確認"
+        );
+        let previous = std::mem::replace(&mut last.result, result);
+        last.guest_outcome = None;
+        let directory = match replace_snapshot(&self.dir, "desktop.json", &self.desktop) {
+            Ok(directory) => directory,
+            Err(error) => {
+                let last = self.desktop.observations.last_mut().unwrap();
+                last.result = previous;
+                last.guest_outcome = Some(GuestOutcome::Unconfirmed);
+                return Err(error);
+            }
+        };
+        directory.sync_all()?;
+        Ok(())
+    }
     pub(crate) fn append_exchange(
         &mut self,
         thread_id: &str,
@@ -390,6 +422,7 @@ mod tests {
             name: "system_info".into(),
             arguments: "{}".into(),
             result: call.into(),
+            guest_outcome: None,
         };
         let first = make("first");
         let second = make("second");
@@ -403,6 +436,35 @@ mod tests {
         assert!(store.append_observations([rejected]).is_err());
         assert_eq!(store.desktop.observations.len(), 2);
         assert_eq!(store.desktop.observations[1].call, "second");
+        Ok(())
+    }
+
+    #[test]
+    fn failed_confirmation_leaves_the_durable_guest_outcome_unconfirmed() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut store = Store::open(temp.path())?;
+        let path = temp.path().join("desktop.json");
+        let preserved = temp.path().join("pending.json");
+        store.append_observations([Observation {
+            thread: store.desktop.current.clone(),
+            run: "fixture".into(),
+            call: "write".into(),
+            name: "write".into(),
+            arguments: "system {}".into(),
+            result: "結果未知".into(),
+            guest_outcome: Some(GuestOutcome::Unconfirmed),
+        }])?;
+        fs::rename(&path, &preserved)?;
+        fs::create_dir(&path)?;
+        assert!(store.confirm_last_observation("客體已回覆".into()).is_err());
+        assert_eq!(store.desktop.observations[0].result, "結果未知");
+        assert!(store.desktop.observations[0].guest_outcome == Some(GuestOutcome::Unconfirmed));
+        fs::remove_dir(&path)?;
+        fs::rename(preserved, &path)?;
+        drop(store);
+        let reopened = Store::open(temp.path())?;
+        assert_eq!(reopened.desktop.observations[0].result, "結果未知");
+        assert!(reopened.desktop.observations[0].guest_outcome == Some(GuestOutcome::Unconfirmed));
         Ok(())
     }
 }

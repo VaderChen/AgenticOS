@@ -212,6 +212,7 @@ fn deleting_conversations_survives_reopen_and_retries() -> Result<()> {
             name: "cat".into(),
             arguments: "刪除測試參數".into(),
             result: "刪除測試結果".into(),
+            guest_outcome: None,
         });
         d.plans
             .push(crate::plans::Plan::new("獨立計畫", &first, "zh-TW", false)?);

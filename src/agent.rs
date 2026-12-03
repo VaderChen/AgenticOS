@@ -1,8 +1,8 @@
 use crate::{
     apps, fault,
     responses::{ContextExceeded, Model, OutputTruncated},
-    store::{Desktop, Observation, Store},
-    wire::Wire,
+    store::{Desktop, GuestOutcome, Observation, Store},
+    wire::{KernelRejected, Wire},
 };
 use anyhow::{Result, bail, ensure};
 use chrono::Local;
@@ -225,6 +225,7 @@ impl Call {
             result: answer
                 .unwrap_or_else(|e| json!({"error":e.to_string()}))
                 .to_string(),
+            guest_outcome: None,
         }
     }
 
@@ -425,7 +426,7 @@ impl<'a> Agent<'a> {
         }
         groups.into_iter().map(|(name, tools)| {
             let description = match name {
-                "system" => "Tools executed by the running guest kernel. Guest paths are absolute and start at /.",
+                "system" => "Tools executed by the running guest kernel. Guest paths are absolute and start at /. An outcome_unknown result means the change may have happened. Inspect the current state with read-only tools and explain any uncertainty. A state_verified result confirms the current state only.",
                 "cli" => "System utilities. Text filters read the supplied text on standard input.",
                 _ => "AgenticOS desktop and app operations",
             };
@@ -537,11 +538,18 @@ impl<'a> Agent<'a> {
             .by_ref()
             .take(TOOL_HISTORY_PAGE_ROWS)
             .map(|entry| {
-                json!({
+                let mut row = json!({
                     "tool": entry.name,
                     "result_ref": format!("history:{}:{}", entry.run, entry.call),
                     "total_bytes": entry.result.len(),
-                })
+                });
+                if let Some(state) = entry.guest_outcome {
+                    row["execution_state"] = json!(match state {
+                        GuestOutcome::Unconfirmed => "outcome_unknown",
+                        GuestOutcome::Verified => "state_verified",
+                    });
+                }
+                row
             })
             .collect();
         let next = records.next().map(|_| (skip + entries.len()).to_string());
@@ -783,6 +791,124 @@ impl<'a> Agent<'a> {
         Ok(output.map(|item| self.reveal_result_pager(item)))
     }
 
+    fn verify_guest_state(&mut self, name: &str, path: &str, content: &str) -> bool {
+        let query = match name {
+            "write" => "cat",
+            "mkdir" | "rm" => "stat",
+            _ => return false,
+        };
+        if !self
+            .tools
+            .get(query)
+            .is_some_and(|tool| tool.namespace == "system")
+        {
+            return false;
+        }
+        match (name, self.wire.kernel_call(query, path, "")) {
+            ("write", Ok(actual)) => actual == content,
+            ("mkdir", Ok(actual)) => actual == format!("directory {path} bytes=0"),
+            ("rm", Err(error)) => error
+                .downcast_ref::<KernelRejected>()
+                .is_some_and(|reply| reply.0 == "not_found"),
+            _ => false,
+        }
+    }
+
+    fn guest_change(&mut self, call: &Call, signature: String) -> Result<(Value, bool)> {
+        let path = call.arguments.get("path").map_or("", String::as_str);
+        let content = call.arguments.get("content").map_or("", String::as_str);
+        if let Err(error) = Wire::validate_kernel_call(path, content) {
+            let record = call.observation(&self.thread, &self.run, signature, Err(error));
+            let output = call.output(&record.result);
+            if self.temporary.is_some() {
+                self.private_calls.push(record);
+            } else {
+                self.pending_observations.push(record);
+            }
+            return Ok(output);
+        }
+
+        let records = if self.temporary.is_some() {
+            &self.private_calls
+        } else {
+            &self.store.desktop.observations
+        };
+        let prior = records.iter().rev().find(|old| {
+            old.thread == self.thread && old.name == call.name && old.arguments == signature
+        });
+        if let Some(old) = prior.filter(|old| {
+            old.guest_outcome == Some(GuestOutcome::Unconfirmed)
+                || (old.guest_outcome == Some(GuestOutcome::Verified) && old.run == self.run)
+        }) {
+            let unresolved = old.guest_outcome == Some(GuestOutcome::Unconfirmed);
+            let previous = self
+                .temporary
+                .is_none()
+                .then(|| format!("history:{}:{}", old.run, old.call));
+            let verified = self.verify_guest_state(&call.name, path, content);
+            let result = if verified {
+                json!({"execution_state":"state_verified", "path":path, "dispatched":false, "previous_result_ref":previous})
+            } else {
+                json!({"error":"guest_outcome_unknown", "execution_state":"outcome_unknown", "path":path, "dispatched":false, "previous_result_ref":previous})
+            };
+            let mut record = call.observation(&self.thread, &self.run, signature, Ok(result));
+            let output = call.output(&record.result);
+            record.guest_outcome = Some(if verified {
+                GuestOutcome::Verified
+            } else {
+                GuestOutcome::Unconfirmed
+            });
+            if verified && unresolved && self.temporary.is_none() {
+                self.pending_observations.push(record);
+                self.flush_observations()?;
+            } else {
+                // 未取得證據時，由原始紀錄繼續標示結果未知。
+                self.private_calls.push(record);
+            }
+            return Ok(output);
+        }
+
+        let temporary = self.temporary.is_some();
+        let mut record = call.observation(
+            &self.thread,
+            &self.run,
+            signature,
+            Ok(json!({
+                "error":"guest_outcome_unknown", "execution_state":"outcome_unknown", "path":path
+            })),
+        );
+        record.guest_outcome = Some(GuestOutcome::Unconfirmed);
+        let uncertain = call.output(&record.result);
+        if temporary {
+            self.private_calls.push(record);
+        } else {
+            // 連同本批已完成的查詢落盤，再把這次變更送進客體。
+            self.pending_observations.push(record);
+            self.flush_observations()?;
+        }
+        let result = match self.wire.kernel_call(&call.name, path, content) {
+            Ok(out) => json!({"command":call.name,"stdout":out}),
+            Err(error)
+                if error
+                    .downcast_ref::<KernelRejected>()
+                    .is_some_and(|reply| reply.0 != "disk_io_error") =>
+            {
+                json!({"error":error.to_string()})
+            }
+            Err(_) => return Ok(uncertain),
+        }
+        .to_string();
+        let output = call.output(&result);
+        if temporary {
+            let record = self.private_calls.last_mut().unwrap();
+            record.result = result;
+            record.guest_outcome = None;
+        } else {
+            self.store.confirm_last_observation(result)?;
+        }
+        Ok(output)
+    }
+
     fn execute(&mut self, call: &Call, hardware: &mut crate::hardware::Pages) -> Result<Value> {
         if call.call_id.is_empty() {
             return Err(fault("interrupted"));
@@ -805,7 +931,8 @@ impl<'a> Agent<'a> {
                 | "free" | "lsblk" | "df" | "ls" | "stat" | "cat" | "crc32" | "file_search"
             ));
             if guest_effect {
-                self.flush_observations()?;
+                let output = self.guest_change(call, signature)?;
+                return Ok(self.reveal_result_pager(output));
             }
             let read_result = match tool {
                 None => Some(Err(anyhow::anyhow!("unsupported_tool_or_arguments"))),
@@ -883,9 +1010,6 @@ impl<'a> Agent<'a> {
                     self.private_calls.push(observation);
                 } else {
                     self.pending_observations.push(observation);
-                    if guest_effect {
-                        self.flush_observations()?;
-                    }
                 }
                 output
             } else if self.temporary.is_some() {
@@ -1639,6 +1763,7 @@ mod tests {
                     name: "sysctl".into(),
                     arguments: "{}".into(),
                     result: json!({"stdout": format!("核心參數 {i}")}).to_string(),
+                    guest_outcome: None,
                 });
             }
             desktop.observations.push(Observation {
@@ -1648,6 +1773,7 @@ mod tests {
                 name: "sysctl".into(),
                 arguments: "{}".into(),
                 result: json!({"stdout": "另一個對話"}).to_string(),
+                guest_outcome: None,
             });
             desktop.current.clone_from(&original);
             Ok(())
@@ -1883,7 +2009,12 @@ mod tests {
                 let request = crate::wire::read_frame(&mut peer)?;
                 assert_eq!(request.0, b'R');
                 assert_eq!(request.1, "1\twrite\t/smoke\tdata");
-                assert_eq!(ids(&path)?, ["first", "page"]);
+                let desktop: Desktop = serde_json::from_reader(fs::File::open(&path)?)?;
+                assert_eq!(ids(&path)?, ["first", "page", "change"]);
+                assert!(
+                    desktop.observations.last().unwrap().guest_outcome
+                        == Some(GuestOutcome::Unconfirmed)
+                );
                 crate::wire::write_frame(&mut peer, b'r', "1\tok\twritten")?;
                 for name in ["", "local_time", ""] {
                     let frame = crate::wire::read_frame(&mut peer)?;
@@ -1907,6 +2038,9 @@ mod tests {
                 }
                 let expected = ["first", "page", "change", "last"];
                 assert_eq!(ids(&path).unwrap(), expected);
+                let desktop: Desktop =
+                    serde_json::from_reader(fs::File::open(&path).unwrap()).unwrap();
+                assert!(desktop.observations[2].guest_outcome.is_none());
                 let output = &history[history.len() - expected.len()..];
                 for (item, id) in output.iter().zip(expected) {
                     assert_eq!(item["call_id"], id);
@@ -1925,6 +2059,176 @@ mod tests {
         })?;
         assert_eq!(finished, "完成");
         assert!(agent.pending_observations.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn unconfirmed_guest_changes_are_verified_without_issuing_the_change_again() -> Result<()> {
+        let tools = kernel_tools(concat!(
+            "write\tpath content\tWrite a guest file.\n",
+            "mkdir\tpath\tCreate a guest directory.\n",
+            "rm\tpath\tRemove a guest file.\n",
+            "cat\tpath\tRead a guest file.\n",
+            "stat\tpath\tRead a guest path."
+        ))?;
+        let file = "/測試";
+        for (name, initial_reply, query, incomplete, verified) in [
+            ("write", None, "cat", "ok\told", "ok\t新內容"),
+            (
+                "mkdir",
+                Some("error\tdisk_io_error"),
+                "stat",
+                "ok\tfile /測試 bytes=4",
+                "ok\tdirectory /測試 bytes=0",
+            ),
+            (
+                "rm",
+                Some("invalid\tnot_found"),
+                "stat",
+                "error\tfilesystem_unavailable",
+                "error\tnot_found",
+            ),
+        ] {
+            let dir = tempfile::tempdir()?;
+            let mut args = BTreeMap::from([("path".into(), file.into())]);
+            if name == "write" {
+                args.insert("content".into(), "新內容".into());
+            }
+            let call = |id: &str| Call {
+                call_id: id.into(),
+                namespace: "system".into(),
+                name: name.into(),
+                arguments: args.clone(),
+            };
+            let decode = |frame: Value| -> Result<Value> {
+                Ok(serde_json::from_str(frame["output"].as_str().unwrap())?)
+            };
+            let mut hardware = crate::hardware::Pages::default();
+            let (socket, mut guest) = UnixStream::pair()?;
+            guest.set_read_timeout(Some(Duration::from_secs(2)))?;
+            let first = std::thread::spawn(move || -> Result<()> {
+                let request = crate::wire::read_frame(&mut guest)?;
+                assert_eq!(request.0, b'R');
+                let content = if name == "write" { "新內容" } else { "" };
+                assert_eq!(request.1, format!("1\t{name}\t{file}\t{content}"));
+                if let Some(reply) = initial_reply {
+                    crate::wire::write_frame(&mut guest, b'r', &format!("1\t{reply}"))?;
+                }
+                Ok(())
+            });
+            let mut store = Store::open(dir.path())?;
+            let mut wire = Wire::new(socket)?;
+            let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &tools);
+            let result = decode(agent.execute(&call("original"), &mut hardware)?)?;
+            assert_eq!(result["execution_state"], "outcome_unknown");
+            first.join().unwrap()?;
+            drop(agent);
+            drop(store);
+
+            let (socket, mut guest) = UnixStream::pair()?;
+            guest.set_read_timeout(Some(Duration::from_secs(2)))?;
+            let second = std::thread::spawn(move || -> Result<()> {
+                for (id, reply) in [("1", incomplete), ("2", verified), ("3", incomplete)] {
+                    let request = crate::wire::read_frame(&mut guest)?;
+                    assert_eq!(request.0, b'R');
+                    assert_eq!(request.1, format!("{id}\t{query}\t{file}\t"));
+                    crate::wire::write_frame(&mut guest, b'r', &format!("{id}\t{reply}"))?;
+                }
+                assert_eq!(crate::wire::read_frame(&mut guest)?.0, b'Z');
+                Ok(())
+            });
+            let mut store = Store::open(dir.path())?;
+            assert!(store.desktop.observations[0].guest_outcome == Some(GuestOutcome::Unconfirmed));
+            let mut wire = Wire::new(socket)?;
+            let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &tools);
+            let history = agent.tool_history(name, "0")?;
+            let prior = &history["entries"][0];
+            assert_eq!(prior["execution_state"], "outcome_unknown");
+            let pending = decode(agent.execute(&call("unproven"), &mut hardware)?)?;
+            assert_eq!(pending["previous_result_ref"], prior["result_ref"]);
+            assert_eq!(pending["dispatched"], false);
+            assert_eq!(pending["execution_state"], "outcome_unknown");
+            let result = decode(agent.execute(&call("checked"), &mut hardware)?)?;
+            assert_eq!(result["execution_state"], "state_verified");
+            assert_eq!(result["dispatched"], false);
+            let rechecked = decode(agent.execute(&call("again"), &mut hardware)?)?;
+            assert_eq!(rechecked["execution_state"], "outcome_unknown");
+            assert_eq!(rechecked["dispatched"], false);
+            agent.wire.send(b'Z', "")?;
+            second.join().unwrap()?;
+            assert_eq!(store.desktop.observations.len(), 2);
+            assert!(store.desktop.observations[0].guest_outcome == Some(GuestOutcome::Unconfirmed));
+            assert!(store.desktop.observations[1].guest_outcome == Some(GuestOutcome::Verified));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn guest_dispatch_respects_durable_storage_and_temporary_privacy() -> Result<()> {
+        let tools = kernel_tools("mkdir\tpath\tCreate a guest directory.")?;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("desktop.json");
+        let preserved = dir.path().join("baseline.json");
+        let mut store = Store::open(dir.path())?;
+        let (socket, mut guest) = UnixStream::pair()?;
+        guest.set_read_timeout(Some(Duration::from_secs(2)))?;
+        let mut wire = Wire::new(socket)?;
+        let call = |id: &str, path: &str| Call {
+            call_id: id.into(),
+            namespace: "system".into(),
+            name: "mkdir".into(),
+            arguments: BTreeMap::from([("path".into(), path.into())]),
+        };
+        let mut hardware = crate::hardware::Pages::default();
+        fs::rename(&path, &preserved)?;
+        fs::create_dir(&path)?;
+        let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &tools);
+        assert!(
+            agent
+                .execute(&call("failed-save", "/blocked"), &mut hardware)
+                .is_err()
+        );
+        assert!(agent.store.desktop.observations.is_empty());
+        agent.wire.send(b'Z', "")?;
+        assert_eq!(crate::wire::read_frame(&mut guest)?.0, b'Z');
+        drop(agent);
+        fs::remove_dir(&path)?;
+        fs::rename(&preserved, &path)?;
+        let contents = fs::read(&path)?;
+
+        let peer = std::thread::spawn(move || -> Result<()> {
+            let request = crate::wire::read_frame(&mut guest)?;
+            assert_eq!(request.1, "1\tmkdir\t/明確拒絕\t");
+            crate::wire::write_frame(&mut guest, b'r', "1\terror\talready_exists")?;
+            let request = crate::wire::read_frame(&mut guest)?;
+            assert_eq!(request.1, "2\tmkdir\t/臨時資料\t");
+            crate::wire::write_frame(&mut guest, b'r', "2\terror\tdisk_io_error")?;
+            assert_eq!(crate::wire::read_frame(&mut guest)?.0, b'Z');
+            Ok(())
+        });
+        let mut temp = Agent::new(&mut store, &mut wire, &Value::Null, &tools)
+            .temporary(Instant::now() + Duration::from_secs(5));
+        let result = temp.execute(&call("rejected", "/明確拒絕"), &mut hardware)?;
+        assert!(
+            result["output"]
+                .as_str()
+                .unwrap()
+                .contains("already_exists")
+        );
+        assert!(temp.private_calls[0].guest_outcome.is_none());
+        for id in ["uncertain", "repeat", "repeat-again"] {
+            let result = temp.execute(&call(id, "/臨時資料"), &mut hardware)?;
+            assert!(
+                result["output"]
+                    .as_str()
+                    .unwrap()
+                    .contains("outcome_unknown")
+            );
+        }
+        temp.wire.send(b'Z', "")?;
+        peer.join().unwrap()?;
+        assert_eq!(fs::read(&path)?, contents);
+        assert!(store.desktop.observations.is_empty());
         Ok(())
     }
 }
