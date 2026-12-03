@@ -20,7 +20,7 @@ The standard ISOs are **0.26.1203 build 1507**. Both ISOs have been boot-tested 
 
 ## Online updates
 
-Open Software update from the top-left system menu to check for **0.26.1204 build 0609**. The desktop reduces antialiasing work when redrawing parts of Chrome and WebView windows and batches small Vulkan drawing regions alongside large updates. Ask the Agent to inspect the kernel's network receive queues, or run `agenticos-monitor net-rx --sample --json` to see per-CPU processed and dropped packets and receive budget exhaustion counts over roughly one second. [Signed version index](https://backup.mars-cloud.com/apps/agenticos/versions.json)
+Open Software update from the top-left system menu to check for **0.26.1204 build 0702**. The native Chrome and WebView launchers skip redundant checks and check sooner for required services. The Agent recognizes repeated plans and confirmed changes in a guest to avoid dispatching them twice. Ask the Agent about a process’s GPU activity or run `agenticos-monitor process-gpu 123 --sample --json` with its PID to see GPU memory and engine utilization reported by the driver. [Signed version index](https://backup.mars-cloud.com/apps/agenticos/versions.json)
 
 The desktop and Rust services show agent tool progress, restore context in long conversations, offer local AI setup on first boot, and show a waiting dialog during shutdown or restart.
 

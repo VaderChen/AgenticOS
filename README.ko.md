@@ -20,7 +20,7 @@ AgenticOS는 홈 화면에서 AI 비서와 대화할 수 있는 Linux 운영 체
 
 ## 온라인 업데이트
 
-왼쪽 위 시스템 메뉴에서 소프트웨어 업데이트를 열면 **0.26.1204 build 0609** 버전을 확인할 수 있습니다. Chrome 및 WebView 창을 부분적으로 다시 그릴 때 안티앨리어싱 작업을 줄이고, 큰 업데이트와 함께 발생하는 작은 Vulkan 그리기 영역을 묶어 처리합니다. Agent에 커널 네트워크 수신 대기열 확인을 요청하거나 `agenticos-monitor net-rx --sample --json`을 실행하면 약 1초 동안 CPU별로 처리되거나 버려진 패킷 수와 수신 처리 한도에 도달한 횟수를 볼 수 있습니다. [서명된 버전 목록](https://backup.mars-cloud.com/apps/agenticos/versions.json)
+왼쪽 위 시스템 메뉴에서 소프트웨어 업데이트를 열면 **0.26.1204 build 0702** 버전을 확인할 수 있습니다. Chrome과 WebView의 네이티브 실행 시 중복 검사를 줄이고, 시작에 필요한 서비스가 준비되었는지 더 빨리 확인합니다. Agent는 반복된 계획과 확인된 게스트 작업을 식별해 중복 실행을 방지합니다. 프로세스의 GPU 활동은 Agent에 물어보거나 `agenticos-monitor process-gpu 123 --sample --json`의 `123`을 해당 PID로 바꿔 확인할 수 있습니다. GPU 메모리와 엔진 사용률은 드라이버가 제공하는 정보를 표시합니다. [서명된 버전 목록](https://backup.mars-cloud.com/apps/agenticos/versions.json)
 
 데스크톱과 Rust 서비스는 에이전트 도구의 진행률 표시, 긴 대화 이어가기, 첫 부팅 시 로컬 AI 설정을 지원합니다. 종료하거나 다시 시작하는 동안에는 대기 창이 표시됩니다.
 
