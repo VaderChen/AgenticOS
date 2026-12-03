@@ -6,7 +6,7 @@
 
 AgenticOS 是以 AI 助理為主畫面的 Linux 作業系統。你可以按下麥克風說出問題，也可以切到桌面，用鍵盤和滑鼠處理對話、查詢系統或開發 App。x64 與 ARM64 共用一套原生桌面和 Rust 服務。
 
-**[下載最新版](https://github.com/VaderChen/AgenticOS/releases/latest)** · [快速安裝](#快速安裝) · [桌面與應用程式](#桌面與應用程式) · [技術手冊](TECHNICAL.md)
+**[下載安裝 ISO](https://github.com/VaderChen/AgenticOS/releases/latest)** · [快速安裝](#快速安裝) · [線上更新](#線上更新) · [桌面與應用程式](#桌面與應用程式) · [技術手冊](TECHNICAL.md)
 
 ## 選擇安裝媒體
 
@@ -16,7 +16,13 @@ AgenticOS 是以 AI 助理為主畫面的 Linux 作業系統。你可以按下�
 | ARM64 UEFI 虛擬機 | [ARM64 標準 ISO](https://backup.mars-cloud.com/apps/agenticos/releases/0.26.1203-build.1507/installer/ARM64/standard/AgenticOS-ARM64-standard.iso) | 381.4 MiB |
 | Lenovo Tab P10（需 root、參考用） | [平板專用安裝、USB 救援與 OTA](ota/README.md) | 依板級套件而定 |
 
-本版為 **0.26.1203 build 1507**。兩份 ISO 均已在對應架構的 UEFI 虛擬機開機，驗證到安裝精靈的開發工具選擇頁。P10 使用專用核心與開機映像，從內部 eMMC 啟動。[本版 Release](https://github.com/VaderChen/AgenticOS/releases/tag/v0.26.1203-build.1507)
+標準 ISO 為 **0.26.1203 build 1507**。兩份 ISO 均已在對應架構的 UEFI 虛擬機開機，驗證到安裝精靈的開發工具選擇頁。P10 使用專用核心與開機映像，從內部 eMMC 啟動。[安裝媒體 Release](https://github.com/VaderChen/AgenticOS/releases/tag/v0.26.1203-build.1507)
+
+## 線上更新
+
+從左上系統選單開啟「軟體更新」可查看目前可用的 OTA。新版桌面與 Rust 服務可顯示 Agent 的工具執行進度、接續長對話、在首次開機設定本地 AI，並在關機或重新啟動時顯示等待視窗。[簽章版本索引](https://backup.mars-cloud.com/apps/agenticos/versions.json)
+
+x64 與 ARM64 的新版 Chrome 和 WebView 在系統具備沙箱條件時可原生執行。P10 目前使用板級核心及相容模式。[三平台瀏覽器驗證與效能數據](TECHNICAL.md#webview-與-chrome-三平台實測)
 
 ## 快速安裝
 

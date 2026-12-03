@@ -6,7 +6,7 @@
 
 AgenticOS is a Linux operating system with an AI assistant on its home screen. Tap the microphone to ask a question, or switch to the desktop to continue a conversation, inspect the system or build an app with a keyboard and mouse. The x64 and ARM64 editions share a native desktop and Rust services.
 
-**[Download the latest release](https://github.com/VaderChen/AgenticOS/releases/latest)** · [Quick installation](#quick-installation) · [Desktop and apps](#desktop-and-apps) · [Technical manual (繁體中文)](TECHNICAL.md)
+**[Download the installation ISOs](https://github.com/VaderChen/AgenticOS/releases/latest)** · [Quick installation](#quick-installation) · [Online updates](#online-updates) · [Desktop and apps](#desktop-and-apps) · [Technical manual (繁體中文)](TECHNICAL.md)
 
 ## Choose installation media
 
@@ -16,7 +16,13 @@ AgenticOS is a Linux operating system with an AI assistant on its home screen. T
 | ARM64 UEFI virtual machine | [ARM64 standard ISO](https://backup.mars-cloud.com/apps/agenticos/releases/0.26.1203-build.1507/installer/ARM64/standard/AgenticOS-ARM64-standard.iso) | 381.4 MiB |
 | Lenovo Tab P10 (root required, for reference only) | [Tablet installation, USB recovery and OTA](ota/README.md) | Varies by board package |
 
-Version **0.26.1203 build 1507**. Both ISOs have been boot-tested in UEFI virtual machines of the corresponding architecture through the developer tools step in the installer. The P10 boots from internal eMMC with a board-specific kernel and boot image. [Release notes](https://github.com/VaderChen/AgenticOS/releases/tag/v0.26.1203-build.1507)
+The standard ISOs are **0.26.1203 build 1507**. Both ISOs have been boot-tested in UEFI virtual machines of the corresponding architecture through the developer tools step in the installer. The P10 boots from internal eMMC with a board-specific kernel and boot image. [Installation media release](https://github.com/VaderChen/AgenticOS/releases/tag/v0.26.1203-build.1507)
+
+## Online updates
+
+Open Software update from the top-left system menu to check for available OTA updates. The updated desktop and Rust services show agent tool progress, restore context in long conversations, offer local AI setup on first boot, and show a waiting dialog during shutdown or restart. [Signed version index](https://backup.mars-cloud.com/apps/agenticos/versions.json)
+
+The new Chrome and WebView builds can run natively on x64 and ARM64 systems that meet the sandbox requirements. The P10 currently uses its board-specific kernel and compatibility mode. [Browser tests and performance across all three platforms](TECHNICAL.md#webview-與-chrome-三平台實測)
 
 ## Quick installation
 

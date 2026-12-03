@@ -2,6 +2,7 @@
 # 在 Alpine 容器內簽發 APK，私鑰僅透過唯讀掛載供簽章使用。
 set -eu
 cd /src
+. linux/installer/browser-apk-dependencies
 flavor=$1; arch=$2; only=${3:-}; build_version=${4:?缺少本次建置版號}; repo=/out/repository/$arch
 mkdir -p "$repo"
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
@@ -81,7 +82,7 @@ while read -r component version; do
       for n in curl ip ss ping ping6 traceroute dig nslookup host netstat wget ssh scp sftp ssh-keygen lsblk findmnt lscpu lspci jq free vmstat iostat mpstat pidstat lslocks namei getfacl pgrep sensors; do link /usr/local/libexec/agenticos-net "usr/local/bin/$n"; done ;;
     voice) unpack Voice opt/agenticos/voice ;;
     webview) unpack WebView-VM var/lib/agenticos-dev/webview-vm
-      deps='bubblewrap fuse2fs util-linux-misc'
+      deps="$webview_apk_dependencies"
       test -x "$root/var/lib/agenticos-dev/webview-vm/host/usr/bin/slirp4netns" || {
         echo 'WebView 客體套件缺少原生瀏覽器網路程式。' >&2; exit 1;
       }
@@ -95,7 +96,7 @@ while read -r component version; do
       }
       image="$root/var/lib/agenticos-dev/browser/chrome.ext4"
       chown 0:0 "$image"; chmod 644 "$image"
-      deps='agenticos-desktop agenticos-webview e2fsprogs e2fsprogs-extra'; post=linux/installer/chrome.post ;;
+      deps="agenticos-desktop agenticos-webview $chrome_apk_dependencies"; post=linux/installer/chrome.post ;;
     toolchain) unpack Toolchain var/lib/agenticos-dev/toolchains/current
       sysroot="$root/var/lib/agenticos-dev/toolchains/current"
       mkdir -p "$sysroot/dev" "$sysroot/work" "$sysroot/tmp"

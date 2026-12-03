@@ -53,6 +53,7 @@ async function run() {
         const admin=(await fs.readFile('linux/installer/admin/versions.tsv','utf8')).split('\n').filter(s=>s && !s.startsWith('#')).map(s=>s.split(/\s+/));
         for(const [arch,flavor] of [['aarch64','ARM64'],['x86_64','X64']]){
             const dir='repository/'+arch;
+            const platform=arch==='aarch64'?'linux/arm64':'linux/amd64';
             const pkgs=release.packages[arch]=[];
             for(const [component,pinned] of versions){
                 const v=pinned==='@build'?apk:pinned;
@@ -64,6 +65,26 @@ async function run() {
             for(const [name,version] of admin){
                 const input=path.join('dist/InstallerSource',dir,name+'-'+version+'.apk');
                 pkgs.push({kind:'tools',name,version,...await add(input,dir)});
+            }
+            // 舊版 OTA 會在停用網路的單筆交易安裝套件，因此索引要列出瀏覽器的 Alpine 相依項。
+            const dependencies=await fs.mkdtemp(path.join(work,'.dependencies-'));
+            try {
+                execFileSync('docker',['run','--rm','--platform',platform,
+                    '-v',dependencies+':/deps',
+                    '-v',path.resolve('linux/installer/browser-apk-dependencies')+':/browser-apk-dependencies:ro',
+                    'alpine:3.24.4','sh','-ec',
+                    '. /browser-apk-dependencies; apk update; apk fetch -R -o /deps $webview_apk_dependencies $chrome_apk_dependencies'],
+                    {stdio:'inherit'});
+                for(const file of (await fs.readdir(dependencies)).sort()){
+                    const match=/^(.+)-([0-9a-zA-Z._]+-r[0-9]+)\.apk$/.exec(file);
+                    if(!match)throw Error('相依套件檔名無效 '+file);
+                    const [,name,version]=match;
+                    // 這三個基底套件已由安裝媒體提供，瀏覽器更新沿用已安裝的版本。
+                    if(['busybox','busybox-binsh','musl'].includes(name))continue;
+                    pkgs.push({kind:'tools',name,version,...await add(path.join(dependencies,file),dir)});
+                }
+            } finally {
+                await fs.rm(dependencies,{recursive:true,force:true});
             }
             const files=await fs.readdir(path.join(kernels,arch));
             for(const name of ['linux-lts','linux-virt']){
@@ -79,7 +100,7 @@ async function run() {
                 pkgs.push({kind:'board-kernel',name:'tb-x705f-boot',board:'TB-X705F',version:v,...await add(path.join(boards,f),'boards/TB-X705F')});
             }
             // 僅收錄本次發布的 APK，套件檔案與索引皆交由 apk 驗章。
-            execFileSync('docker',['run','--rm','--platform',arch==='aarch64'?'linux/arm64':'linux/amd64',
+            execFileSync('docker',['run','--rm','--network','none','--platform',platform,
                 '-v',path.join(work,dir)+':/repo','-v',keys+':/sign:ro','-v',path.resolve('build/host/installer/trust/package.rsa.pub')+':/etc/apk/keys/package.rsa.pub:ro',
                 'alpine:3.24.4','sh','-ec','cd /repo; apk verify *.apk >/dev/null; apk mkndx --sign-key /sign/package.rsa -o Packages.adb *.apk; apk verify Packages.adb'],{stdio:'inherit'});
             release.repositories[arch]=await add(path.join(work,dir,'Packages.adb'),dir);

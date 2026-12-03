@@ -6,7 +6,7 @@
 
 AgenticOS は、ホーム画面から AI アシスタントに話しかけられる Linux OS です。マイクをタップして質問したり、デスクトップに切り替えてキーボードとマウスで会話を続けたり、システムの状態確認やアプリ開発ができます。x64 版と ARM64 版は共通のネイティブデスクトップと Rust サービスを使用します。
 
-**[最新版をダウンロード](https://github.com/VaderChen/AgenticOS/releases/latest)** · [インストール手順](#インストール手順) · [デスクトップとアプリ](#デスクトップとアプリ) · [技術マニュアル（繁体字中国語）](TECHNICAL.md)
+**[インストール ISO をダウンロード](https://github.com/VaderChen/AgenticOS/releases/latest)** · [インストール手順](#インストール手順) · [オンライン更新](#オンライン更新) · [デスクトップとアプリ](#デスクトップとアプリ) · [技術マニュアル（繁体字中国語）](TECHNICAL.md)
 
 ## インストールメディアを選ぶ
 
@@ -16,7 +16,13 @@ AgenticOS は、ホーム画面から AI アシスタントに話しかけられ
 | ARM64 UEFI 仮想マシン | [ARM64 標準 ISO](https://backup.mars-cloud.com/apps/agenticos/releases/0.26.1203-build.1507/installer/ARM64/standard/AgenticOS-ARM64-standard.iso) | 381.4 MiB |
 | Lenovo Tab P10（root 権限が必要、参考用） | [タブレットへのインストール、USB 復旧、OTA 更新](ota/README.md) | ボード用パッケージによる |
 
-バージョンは **0.26.1203 build 1507** です。両 ISO とも対応するアーキテクチャの UEFI 仮想マシンで起動し、開発ツールの選択画面まで確認しています。P10 は専用カーネルと起動イメージを使い、内蔵 eMMC から起動します。[リリース情報](https://github.com/VaderChen/AgenticOS/releases/tag/v0.26.1203-build.1507)
+標準 ISO のバージョンは **0.26.1203 build 1507** です。両 ISO とも対応するアーキテクチャの UEFI 仮想マシンで起動し、開発ツールの選択画面まで確認しています。P10 は専用カーネルと起動イメージを使い、内蔵 eMMC から起動します。[インストールメディアのリリース情報](https://github.com/VaderChen/AgenticOS/releases/tag/v0.26.1203-build.1507)
+
+## オンライン更新
+
+左上のシステムメニューから「ソフトウェア更新」を開くと、利用可能な OTA 更新を確認できます。更新後のデスクトップと Rust サービスでは、エージェントのツール実行状況の表示、長い会話の再開、初回起動時のローカル AI の設定ができます。シャットダウンや再起動時には待機画面が表示されます。[署名付きバージョン一覧](https://backup.mars-cloud.com/apps/agenticos/versions.json)
+
+更新後の Chrome と WebView は、サンドボックスの要件を満たす x64 および ARM64 システムでネイティブ実行できます。P10 は現在、ボード専用カーネルと互換モードを使用します。[3 つの環境でのブラウザー検証と性能](TECHNICAL.md#webview-與-chrome-三平台實測)
 
 ## インストール手順
 

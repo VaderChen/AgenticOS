@@ -1,0 +1,2 @@
+webview_apk_dependencies='bubblewrap fuse2fs util-linux-misc'
+chrome_apk_dependencies='e2fsprogs e2fsprogs-extra'

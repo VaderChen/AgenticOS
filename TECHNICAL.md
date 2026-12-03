@@ -676,6 +676,8 @@ ARM64 與 x64 各提供一個標準 UEFI 安裝 ISO。安裝精靈會詢問是�
 
 發行目錄可用 `node scripts/package-ota-release.cjs <核心套件目錄> <板級套件目錄> <輸出目錄> [前版 versions.json]` 產生。前版索引與同目錄的簽章會先通過驗證。MarsCloud_BACKUP 的下載目錄是 `/backup/OTA/website/apps/agenticos`。開機時，`backup.mount` 在 iSCSI 登入後掛載外部磁碟，`mars-ota.service` 等候掛載成功並核對 UUID，才以 `/backup/OTA` 為工作目錄啟動。站台根目錄的 `stable` 指向校驗完成的版本，`versions.json` 與 `versions.json.sig` 分別指向該版本的索引與簽章。
 
+封裝 OTA 時，會將 Chrome 和 WebView 所需的 Alpine 執行工具與函式庫納入同一份簽章索引。裝置確認更新後會先下載並核對套件，安裝階段以單筆離線 APK 交易處理相依項。
+
 VirtualBox 用的獨立套件光碟可執行 `./scripts/package-installer-media.sh ARM64` 或 `./scripts/package-installer-media.sh X64` 產生。這片資料光碟只放對應架構的目前發行版本。安裝時將它與開機 ISO 同時掛載為兩部光碟機。
 
 核心版本可用 `agenticos-kernel status` 離線查詢。在由 Alpine 管理開機映像的機器上，系統管理員可執行 `agenticos-kernel check` 核對已設定套件庫的版本，再以 `agenticos-kernel upgrade` 升級目前使用的核心套件。開機選單於下次重新啟動時載入新映像。P10 使用板級開機映像，工具會顯示實際執行的版本及更新方式。
