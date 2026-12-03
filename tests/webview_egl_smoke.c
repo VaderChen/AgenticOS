@@ -162,6 +162,55 @@ static void check_transport(void) {
   printf("畫格通道仍滿載時，完成輸入指令需 %" G_GINT64_FORMAT " 微秒；分段輸入及畫素交接通過。\n", elapsed);
 }
 
+static void expect_runs(int peer, const uint32_t *runs, unsigned words,
+                        gboolean is_delta) {
+  struct WebPacket packet;
+  uint32_t received[8];
+  assert(read(peer, &packet, sizeof packet) == sizeof packet);
+  assert(packet.type == (WEB_FRAME | WEB_RLE_FLAG | (is_delta ? WEB_RLE_DELTA_FLAG : 0)));
+  assert(packet.bytes == words * sizeof *received && packet.x == 8 && packet.y == 4);
+  assert(read(peer, received, packet.bytes) == packet.bytes);
+  assert(!memcmp(received, runs, packet.bytes));
+}
+
+static void check_delta_transport(void) {
+  int sockets[2];
+  assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, sockets));
+  int stdout_fd = dup(1);
+  assert(stdout_fd >= 0 && dup2(sockets[0], 1) >= 0);
+  const struct WebPacket packet = {WEB_FRAME | WEB_RLE_FLAG, 8, 4, 8 * sizeof(uint32_t)};
+  const uint32_t first[] = {8, 1, 8, 2, 8, 3, 8, 4};
+  const uint32_t change[] = {8, 1, 8, 9, 8, 3, 8, 4};
+  const uint32_t expected[] = {2, 4, 8, 9}, same[] = {8, 0};
+  const struct WebPacket legacy = {.type = WEB_FEATURES, .x = WEB_RLE_SUPPORT};
+  assert(handle_input(legacy, NULL));
+  g_autofree uint32_t *source = g_memdup2(first, sizeof first);
+  assert(send_frame(packet, source, &source));
+  expect_runs(sockets[1], first, 8, FALSE);
+  assert(!last_runs);
+
+  struct WebPacket features = legacy;
+  features.x |= WEB_RLE_DELTA_SUPPORT;
+  assert(handle_input(features, NULL));
+  assert(send_frame(packet, source, &source));
+  expect_runs(sockets[1], first, 8, FALSE);
+  assert(!source && last_runs);
+
+  source = g_memdup2(change, sizeof change);
+  assert(send_frame(packet, source, &source));
+  expect_runs(sockets[1], expected, 4, TRUE);
+  source = g_memdup2(change, sizeof change);
+  assert(send_frame(packet, source, &source));
+  expect_runs(sockets[1], same, 2, TRUE);
+
+  assert(handle_input(legacy, NULL) && !last_runs);
+  assert(dup2(stdout_fd, 1) >= 0);
+  close(stdout_fd);
+  close(sockets[0]);
+  close(sockets[1]);
+  puts("WebView 增量傳輸、重複畫格與舊協定相容性驗證通過。");
+}
+
 static void check_empty(void) {
   assert(egl_context == EGL_NO_CONTEXT && egl_surface == EGL_NO_SURFACE);
   assert(!live_contexts && !live_surfaces && !readback_fbo);
@@ -300,6 +349,7 @@ static void check_readback(void) {
 
 int main(void) {
   check_transport();
+  check_delta_transport();
   display = wpe_display_headless_new();
   assert(wpe_display_connect(display, NULL));
   for (enum fault step = SURFACE; step <= MAKE_CURRENT; step++) {

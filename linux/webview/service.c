@@ -32,7 +32,9 @@ static char *html, *script;
 static char language[16] = "en";
 static guint width = 320, height = 200;
 static gboolean waiting, announced;
-static gboolean allow_runs;
+static gboolean allow_runs, allow_delta;
+static guint32 *last_runs;
+static guint last_run_words, last_width, last_height;
 static guint warm_timer;
 static WPEBuffer *pending;
 static struct WebOutput output;
@@ -218,6 +220,40 @@ static gboolean send_packet(struct WebPacket packet, const void *bytes,
   return TRUE;
 }
 
+static gboolean send_frame(struct WebPacket packet, const void *data,
+                           guint32 **owned) {
+  if (!allow_delta || !(packet.type & WEB_RLE_FLAG) ||
+      packet.bytes > web_delta_limit(packet.x, packet.y)) {
+    g_clear_pointer(&last_runs, g_free);
+    return send_packet(packet, data, owned);
+  }
+
+  g_autofree guint32 *delta = NULL;
+  guint words = packet.bytes / sizeof *last_runs;
+  if (last_runs && last_width == packet.x && last_height == packet.y) {
+    struct WebRunDelta part = web_match_runs(last_runs, last_run_words, data, words);
+    guint retained = part.prefix + part.suffix;
+    if (retained > WEB_RLE_DELTA_HEADER) {
+      guint replacement = words - retained;
+      delta = g_new(guint32, WEB_RLE_DELTA_HEADER + replacement);
+      delta[0] = part.prefix;
+      delta[1] = part.suffix;
+      memcpy(delta + WEB_RLE_DELTA_HEADER, (const guint32 *)data + part.prefix,
+             replacement * sizeof *delta);
+      packet.type |= WEB_RLE_DELTA_FLAG;
+      packet.bytes = (WEB_RLE_DELTA_HEADER + replacement) * sizeof *delta;
+    }
+  }
+  g_free(last_runs);
+  last_runs = g_realloc_n(g_steal_pointer(owned), words, sizeof *last_runs);
+  last_run_words = words;
+  last_width = packet.x;
+  last_height = packet.y;
+  /* 與桌面維持同一份完整色段。通道塞滿時，send_packet 只複製未送出的借用資料。 */
+  return delta ? send_packet(packet, delta, &delta)
+               : send_packet(packet, last_runs, NULL);
+}
+
 static void emit_frame(WPEBuffer *b) {
   guint w = wpe_buffer_get_width(b), h = wpe_buffer_get_height(b);
   if (!web_size(w, h))
@@ -261,7 +297,7 @@ static void emit_frame(WPEBuffer *b) {
     }
   }
   waiting = TRUE;
-  if (!send_packet(p, data, data == runs ? &runs : &storage))
+  if (!send_frame(p, data, data == runs ? &runs : &storage))
     g_main_loop_quit(loop);
 }
 static void rendered(WPEView *v, WPEBuffer *b, gpointer data) {
@@ -299,7 +335,7 @@ static void load_changed(WebKitWebView *wv, WebKitLoadEvent phase,
   if (phase != WEBKIT_LOAD_FINISHED || announced ||
       g_strcmp0(webkit_web_view_get_uri(wv), WARM))
     return;
-  if (!announce(WEB_RLE_SUPPORT))
+  if (!announce(WEB_RLE_SUPPORT | WEB_RLE_DELTA_SUPPORT))
     g_main_loop_quit(loop);
 }
 static void scheme(WebKitURISchemeRequest *req, gpointer data) {
@@ -388,6 +424,8 @@ static gboolean handle_input(struct WebPacket p, char *received) {
   switch (p.type) {
   case WEB_FEATURES:
     allow_runs = !!(p.x & WEB_RLE_SUPPORT);
+    allow_delta = allow_runs && (p.x & WEB_RLE_DELTA_SUPPORT);
+    g_clear_pointer(&last_runs, g_free);
     if (p.x & WEB_DIRECT_LOAD) {
       cancel_warm_timer();
       if (p.y && !html)
@@ -548,7 +586,7 @@ int main(void) {
   if (g_strcmp0(g_getenv("AGENTICOS_WEBVIEW_LEGACY_WARM"), "1") == 0) {
     webkit_web_view_load_uri(web, WARM);
   } else {
-    if (!announce(WEB_RLE_SUPPORT | WEB_DIRECT_LOAD))
+    if (!announce(WEB_RLE_SUPPORT | WEB_DIRECT_LOAD | WEB_RLE_DELTA_SUPPORT))
       return 1;
     /* 舊桌面在預熱時只等候 READY，不傳送文件。保留其背景預熱行為。 */
     warm_timer = g_timeout_add_seconds(3, warm_if_unused, NULL);
@@ -558,6 +596,7 @@ int main(void) {
     g_source_remove(output_source);
   g_clear_pointer(&output_storage, g_free);
   g_clear_pointer(&input_body, g_free);
+  g_clear_pointer(&last_runs, g_free);
   g_clear_object(&pending);
   clear_egl();
   return 0;

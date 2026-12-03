@@ -180,6 +180,86 @@ static void check_compact_updates(void) {
   close(peer);
   webview_close();
 }
+
+static void check_delta_updates(void) {
+  int peer = connect_peer();
+  ready = attached = false;
+  const struct WebPacket hello = {.type = WEB_READY, .x = WEB_RLE_SUPPORT | WEB_RLE_DELTA_SUPPORT};
+  deliver(peer, &hello, sizeof hello);
+  struct WebPacket response;
+  assert(recv(peer, &response, sizeof response, MSG_DONTWAIT) == sizeof response);
+  assert(response.type == WEB_FEATURES && response.x == hello.x);
+
+  const uint32_t full[] = {8, 1, 8, 2, 8, 3, 8, 4};
+  struct WebPacket packet = {WEB_FRAME | WEB_RLE_FLAG, 8, 4, sizeof full};
+  deliver(peer, &packet, sizeof packet);
+  deliver(peer, full, sizeof full);
+  ack(peer);
+  unsigned before = changes;
+  assert(front[8] == 2);
+
+  const uint32_t update[] = {2, 4, 8, 9};
+  packet.type |= WEB_RLE_DELTA_FLAG;
+  packet.bytes = sizeof update;
+  deliver(peer, &packet, sizeof packet);
+  for (unsigned i = 0; i < sizeof update; i++) {
+    deliver(peer, (const uint8_t *)update + i, 1);
+    if (i + 1 < sizeof update)
+      assert(front[8] == 2 && changes == before);
+  }
+  ack(peer);
+  for (unsigned i = 0; i < 32; i++)
+    assert(front[i] == (i / 8 == 1 ? 9u : full[i / 8 * 2 + 1]));
+  assert(changes == before + 1);
+
+  const uint32_t same[] = {8, 0};
+  packet.bytes = sizeof same;
+  deliver(peer, &packet, sizeof packet);
+  deliver(peer, same, sizeof same);
+  ack(peer);
+  assert(changes == before + 1 && front[8] == 9);
+
+  // 即使新封包的長度整齊，像素總數不符也不得寫入已顯示的畫布。
+  const uint32_t invalid[] = {2, 4, 7, 6};
+  packet.bytes = sizeof invalid;
+  deliver(peer, &packet, sizeof packet);
+  deliver(peer, invalid, sizeof invalid);
+  assert(failed && front[8] == 9 && front[31] == 4);
+  close(peer);
+  webview_close();
+}
+
+static void reject_delta_without_base(bool negotiate_delta) {
+  int peer = connect_peer();
+  allow_delta = negotiate_delta;
+  const struct WebPacket packet = {WEB_FRAME | WEB_RLE_FLAG | WEB_RLE_DELTA_FLAG, 8, 4, 8};
+  const uint32_t same[] = {8, 0};
+  deliver(peer, &packet, sizeof packet);
+  if (negotiate_delta)
+    deliver(peer, same, sizeof same);
+  assert(failed && !front);
+  close(peer);
+  webview_close();
+}
+
+static void check_legacy_ready(void) {
+  int peer = connect_peer();
+  ready = attached = false;
+  const struct WebPacket hello = {.type = WEB_READY, .x = WEB_RLE_SUPPORT | WEB_DIRECT_LOAD};
+  deliver(peer, &hello, sizeof hello);
+  struct WebPacket response;
+  assert(recv(peer, &response, sizeof response, MSG_DONTWAIT) == sizeof response);
+  assert(response.type == WEB_FEATURES && response.x == hello.x && !allow_delta);
+  const struct WebPacket first = {WEB_FRAME | WEB_RLE_FLAG, 8, 4, 8};
+  const uint32_t full[] = {32, 0x00123456};
+  deliver(peer, &first, sizeof first);
+  deliver(peer, full, sizeof full);
+  ack(peer);
+  assert(front && front[31] == full[1]);
+  close(peer);
+  webview_close();
+}
+
 int main(void) {
   for (unsigned split = 1; split <= 24; ++split) {
     check_fragment(split, WEB_FRAME);
@@ -192,5 +272,10 @@ int main(void) {
   check_large();
   check_repeated();
   check_compact_updates();
-  puts("WebView 48 組分段、最大畫格、跨格式重複幀、尺寸變更及異常封包通過");
+  check_delta_updates();
+  check_legacy_ready();
+  assert(!web_delta_words((struct WebRunDelta){6, 4}, 8, 2, 16));
+  reject_delta_without_base(false);
+  reject_delta_without_base(true);
+  puts("WebView 48 組分段、最大畫格、重複幀、增量協商與異常封包通過");
 }

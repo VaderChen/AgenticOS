@@ -34,7 +34,7 @@ static uint8_t partial_run[2 * sizeof(uint32_t)];
 static uint32_t decoded_pixels;
 static unsigned frame_width, frame_height, desired_width, desired_height;
 static bool failed;
-static bool ready, attached;
+static bool ready, attached, allow_delta;
 static uint64_t next_warm;
 static bool prewarm_enabled, defer_prewarm;
 void webview_desktop_ready(void) {
@@ -83,6 +83,7 @@ static void disconnect(void) {
   output_start = output_end = 0;
   offset = 0;
   ready = false;
+  allow_delta = false;
 }
 void webview_close(void) {
   disconnect();
@@ -302,8 +303,8 @@ static bool compact_frame(void) {
   return (header.type & WEB_RLE_FLAG) && header.bytes <= header.x * header.y;
 }
 /* 收齊的封包先驗證，再修改可見畫布。相同的首尾色段已由前一幀驗過。 */
-static bool apply_compact_frame(bool *changed) {
-  unsigned count = header.x * header.y, words = header.bytes / sizeof *back;
+static bool apply_compact_frame(unsigned words, bool *changed) {
+  unsigned count = header.x * header.y;
   unsigned begin = 0, end = words, left = 0, right = count;
   bool same_size = front && header.x == frame_width && header.y == frame_height;
   *changed = !same_size;
@@ -357,6 +358,29 @@ static bool apply_compact_frame(bool *changed) {
   back = old;
   return true;
 }
+
+static bool apply_delta_frame(bool *changed) {
+  if (!last_runs || header.x != frame_width || header.y != frame_height)
+    return false;
+  struct WebRunDelta part = {back[0], back[1]};
+  unsigned replacement = header.bytes / sizeof *back - WEB_RLE_DELTA_HEADER;
+  unsigned words = web_delta_words(part, last_run_words, replacement,
+                                   web_delta_limit(header.x, header.y) / sizeof *back);
+  if (!words)
+    return false;
+  /* 保留整張前一幀的封包連畫素都無需修改，照常回覆 ACK。 */
+  if (part.prefix == last_run_words && !replacement) {
+    *changed = false;
+    return true;
+  }
+  uint32_t *next = realloc(back, words * sizeof *back);
+  if (!next)
+    return false;
+  back = next;
+  web_restore_delta(back, last_runs, last_run_words, part, replacement);
+  return apply_compact_frame(words, changed);
+}
+
 bool webview_poll_frame(void) {
   reap_retiring(false);
   if (channel < 0) {
@@ -401,6 +425,9 @@ bool webview_poll_frame(void) {
         ready = true;
         opened = hal.millis();
         unsigned features = header.x & (WEB_RLE_SUPPORT | WEB_DIRECT_LOAD);
+        allow_delta = (features & WEB_RLE_SUPPORT) && (header.x & WEB_RLE_DELTA_SUPPORT);
+        if (allow_delta)
+          features |= WEB_RLE_DELTA_SUPPORT;
         if (features && !command(WEB_FEATURES, features,
                                  (features & WEB_DIRECT_LOAD) && !attached, NULL))
           return false;
@@ -408,7 +435,7 @@ bool webview_poll_frame(void) {
           return false;
         continue;
       }
-      if (!web_valid_frame(&header)) {
+      if (!web_valid_frame(&header) || ((header.type & WEB_RLE_DELTA_FLAG) && !allow_delta)) {
         failure();
         return false;
       }
@@ -429,7 +456,10 @@ bool webview_poll_frame(void) {
     } else if (!reading_header && offset == sizeof header + header.bytes) {
       bool changed;
       if (compact_frame()) {
-        if (!apply_compact_frame(&changed)) {
+        bool applied = header.type & WEB_RLE_DELTA_FLAG
+                           ? apply_delta_frame(&changed)
+                           : apply_compact_frame(header.bytes / sizeof *back, &changed);
+        if (!applied) {
           failure();
           return false;
         }

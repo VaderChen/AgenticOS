@@ -17,9 +17,13 @@ enum {
   WEB_READY,
   WEB_FEATURES,
   WEB_RLE_FLAG = 256,
+  WEB_RLE_DELTA_FLAG = 512,
   WEB_RLE_SUPPORT = 1,
   /* READY 與 FEATURES 的能力位元。FEATURES.y 為 1 表示目前只需預熱。 */
   WEB_DIRECT_LOAD = 2,
+  WEB_RLE_DELTA_SUPPORT = 4,
+  WEB_RLE_DELTA_MAX = 128 * 1024,
+  WEB_RLE_DELTA_HEADER = 2,
   WEB_MAX_EDGE = 2048,
   WEB_MAX_DOCUMENT = 12000,
   WEB_MAX_PIXELS = 1024 * 768
@@ -81,10 +85,63 @@ static inline int web_unpack_runs(uint32_t *out, uint32_t count,
   uint32_t used = 0;
   return web_append_runs(out, count, &used, runs, words) && used == count;
 }
+/* 增量前兩個字記錄保留的首尾字數，後續沿用完整色段的格式。 */
+struct WebRunDelta { uint32_t prefix, suffix; };
+
+static inline uint32_t web_delta_limit(uint32_t w, uint32_t h) {
+  uint32_t pixels = w * h;
+  return pixels < WEB_RLE_DELTA_MAX ? pixels : WEB_RLE_DELTA_MAX;
+}
+
+static inline struct WebRunDelta web_match_runs(const uint32_t *previous,
+                                                uint32_t old_words,
+                                                const uint32_t *next,
+                                                uint32_t words) {
+  if (words == old_words && !memcmp(previous, next, words * sizeof *next))
+    return (struct WebRunDelta){words, 0};
+  struct WebRunDelta part = {0, 0};
+  uint32_t shared = old_words < words ? old_words : words;
+  while (part.prefix < shared &&
+         !memcmp(previous + part.prefix, next + part.prefix, 2 * sizeof *next))
+    part.prefix += 2;
+  while (part.suffix < shared - part.prefix &&
+         !memcmp(previous + old_words - part.suffix - 2,
+                 next + words - part.suffix - 2, 2 * sizeof *next))
+    part.suffix += 2;
+  return part;
+}
+
+/* 驗證參照範圍與重建後大小。只接受比重建畫格小的增量。 */
+static inline uint32_t web_delta_words(struct WebRunDelta part, uint32_t old_words,
+                                       uint32_t replacement, uint32_t limit) {
+  if ((part.prefix | part.suffix | replacement) & 1 || part.prefix > old_words ||
+      part.suffix > old_words - part.prefix)
+    return 0;
+  uint32_t retained = part.prefix + part.suffix;
+  if (retained <= WEB_RLE_DELTA_HEADER || retained > limit ||
+      replacement > limit - retained)
+    return 0;
+  return retained + replacement;
+}
+
+/* 呼叫端須先驗證大小，並將 target 擴充至可容納完整色段。 */
+static inline void web_restore_delta(uint32_t *target, const uint32_t *previous,
+                                     uint32_t old_words, struct WebRunDelta part,
+                                     uint32_t replacement) {
+  memmove(target + part.prefix, target + WEB_RLE_DELTA_HEADER,
+          replacement * sizeof *target);
+  memcpy(target, previous, part.prefix * sizeof *target);
+  memcpy(target + part.prefix + replacement, previous + old_words - part.suffix,
+         part.suffix * sizeof *target);
+}
+
 static inline int web_valid_frame(const struct WebPacket *p) {
-  uint32_t type = p->type & ~WEB_RLE_FLAG;
+  uint32_t type = p->type & ~(WEB_RLE_FLAG | WEB_RLE_DELTA_FLAG);
   if ((type != WEB_FRAME && type != WEB_FRAME_DMA) || !web_size(p->x, p->y))
     return 0;
+  if (p->type & WEB_RLE_DELTA_FLAG)
+    return (p->type & WEB_RLE_FLAG) && p->bytes >= WEB_RLE_DELTA_HEADER * 4 &&
+           p->bytes % 8 == 0 && p->bytes <= web_delta_limit(p->x, p->y);
   uint32_t size = p->x * p->y * 4;
   if (p->type & WEB_RLE_FLAG)
     return p->bytes >= 8 && p->bytes % 8 == 0 && p->bytes <= size / 2;
