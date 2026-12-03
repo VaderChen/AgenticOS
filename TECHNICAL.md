@@ -34,7 +34,11 @@ ARM64 與 x64 的 `6.18.66-0-lts` 測試 ISO 已在 QEMU 從 UEFI 開到圖形�
 
 x64 為三次執行的中位數，使用同一批套件內的 WPE WebKit `2.54.3` 與 Chrome `158.0.8127.88` 比較原生和 KVM。在同一台 x64 實機，另用 Google 簽章套件庫的 Chrome `158.0.8127.107` 驗證原生啟動，開頁與點擊更新中位數分別為 657 和 17 毫秒。ARM64 為 `158.0.8127.107` 候選包的一次測量。P10 為目前安裝版本的一次測量。
 
-這些數字涵蓋本機頁面與畫面更新，原生沙箱未掛入 GPU。正式啟動器的原生依賴、硬體加速、連網與持久設定仍待整合驗證。P10 實機缺少 user、PID、IPC 與 UTS 命名空間，新版核心需先完成板級移植。6.18.66 仍是發行候選。[P10 板級驗證](ota/README.md#原生-webview-核心組態)
+這組數字涵蓋本機頁面與畫面更新，測試沙箱未掛入 GPU。P10 實機缺少 user、PID、IPC 與 UTS 命名空間，新版核心需先完成板級移植。6.18.66 仍是發行候選。[P10 板級驗證](ota/README.md#原生-webview-核心組態)
+
+標準套件的 WebView 啟動器可用 FUSE 唯讀掛載既有的 `web.ext4`，在 Bubblewrap 與 WebKit 內容沙箱內執行。桌面啟動時會嘗試載入 FUSE 核心模組。具備使用權限時，沙箱可存取 DRM render 節點。原生沙箱建立失敗時會切回 KVM 或 TCG，維持舊核心的相容性。x64 和 ARM64 的 6.18.66 測試映像均已通過正式啟動器的開頁、點擊及結束後回收。ARM64 HVF 兩輪的可操作首幀為 3.20 至 3.46 秒，點擊至更新為 66 至 76 毫秒。x64 以 TCG 虛擬機檢查功能，實體主機的效能與 GPU 路徑仍待驗證。
+
+Chrome 的客體與原生引擎都已通過本機頁面測試。ARM64 6.18.66 以 virtio-9p 共用測試資料庫，主機建立 SQLite WAL 資料庫，客體用一般使用者讀取並提交交易。卸載後，主機讀回雙方資料並通過 `integrity_check`。正式原生啟動仍待驗證 Chrome 能否在兩種模式間交替使用同一份設定檔，並保留書籤與網站資料。[QEMU 共用檔案系統](https://www.qemu.org/docs/master/system/invocation.html) · [SQLite WAL](https://www.sqlite.org/wal.html)
 
 Linux 7.3.7 保留在內部測試。Alpine Edge 的 `7.3.7-1-virt` 已在 x64 與 ARM64 QEMU 客體驗證 WebView 點擊與 Chrome 網頁繪製。兩種架構的 `7.3.7-1-lts` 標準 ISO 均在 QEMU 驗證 UEFI、圖形安裝精靈、模組映像驗章與掛載、NVMe 和 DHCP。實體主機的原生驅動相容性仍待驗證。[Linux 發行狀態](https://www.kernel.org/) · [Alpine Edge 核心套件](https://pkgs.alpinelinux.org/package/edge/main/aarch64/linux-lts)
 

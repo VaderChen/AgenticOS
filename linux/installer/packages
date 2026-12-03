@@ -35,6 +35,7 @@ while read -r component version; do
       put "$a/agenticos-monitor" usr/local/bin/agenticos-monitor 755
       put "$a/agenticos-bluetooth" usr/local/libexec/agenticos-bluetooth 755
       put linux/webview/launch usr/local/libexec/agenticos-webview-launch 755
+      put linux/webview/native usr/local/libexec/agenticos-webview-native 755
       put linux/browser/launch usr/local/libexec/agenticos-chrome 755
       put linux/browser/session usr/local/libexec/agenticos-chrome-session 755
       for f in "$a"/graphics/vulkan-*; do put "$f" "opt/agenticos/graphics/${f##*/}" 755; done
@@ -79,6 +80,9 @@ while read -r component version; do
       for n in curl ip ss ping ping6 traceroute dig nslookup host netstat wget ssh scp sftp ssh-keygen lsblk findmnt lscpu lspci jq free vmstat iostat mpstat pidstat lslocks namei getfacl pgrep sensors; do link /usr/local/libexec/agenticos-net "usr/local/bin/$n"; done ;;
     voice) unpack Voice opt/agenticos/voice ;;
     webview) unpack WebView-VM var/lib/agenticos-dev/webview-vm
+      deps='bubblewrap fuse2fs util-linux-misc'
+      image="$root/var/lib/agenticos-dev/webview-vm/web.ext4"
+      chown 0:0 "$image"; chmod 644 "$image"
       mkdir "$work/native"; tar -xzf "dist/AgenticOS-WebKit-$flavor.tar.gz" -C "$work/native"
       put "$work/native/agenticos-webview" opt/agenticos/webkit/agenticos-webview 755 ;;
     chrome) unpack Chrome var/lib/agenticos-dev/browser; deps='agenticos-desktop agenticos-webview e2fsprogs'; post=linux/installer/chrome.post ;;

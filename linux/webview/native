@@ -1,0 +1,78 @@
+#!/bin/sh
+set -eu
+
+if [ "${1:-}" = --mounted ]; then
+    read -r inner_uid host_uid ids < /proc/self/uid_map
+    [ "$inner_uid" = 0 ] && [ "$host_uid" -ne 0 ] && [ "$ids" = 1 ] || exit 125
+    image=$2
+    runtime=$3
+    root=$runtime/root
+    fuse2fs -f -o ro,norecovery,cache_size=8M "$image" "$root" </dev/null > "$runtime/fuse.log" 2>&1 &
+    fs=$!
+    cleanup_mount() {
+        kill "$fs" 2>/dev/null || :
+        wait "$fs" 2>/dev/null || :
+        umount "$root" 2>/dev/null || :
+    }
+    trap cleanup_mount EXIT
+    trap 'exit 125' HUP INT TERM
+    engine=/usr/local/bin/agenticos-webview
+    attempts=0
+    until [ -x "$root$engine" ]; do
+        attempts=$((attempts + 1))
+        if [ "$attempts" -gt 40 ] || ! kill -0 "$fs" 2>/dev/null; then
+            cat "$runtime/fuse.log" >&2
+            exit 125
+        fi
+        sleep 0.05
+    done
+
+    set -- --perms 0700 --dir /tmp/webprofile \
+        --setenv PATH /usr/local/bin:/usr/bin:/bin --setenv LC_ALL C.UTF-8 \
+        --setenv HOME /tmp/webprofile --setenv XDG_RUNTIME_DIR /tmp/webprofile \
+        --setenv GSETTINGS_BACKEND memory -- "$engine"
+    registry=/usr/share/agenticos/gstreamer-registry.bin
+    if [ -r "$root$registry" ]; then
+        set -- --setenv GST_REGISTRY_UPDATE no --setenv GST_REGISTRY "$registry" "$@"
+    fi
+    for device in /dev/dri/renderD*; do
+        if [ -c "$device" ] && [ -r "$device" ] && [ -w "$device" ]; then
+            set -- --dev-bind "$device" "$device" "$@"
+        fi
+    done
+    bwrap --die-with-parent --new-session --clearenv --cap-drop ALL \
+        --unshare-user --uid 65534 --gid 65534 --unshare-pid --unshare-net --unshare-ipc --unshare-uts \
+        --ro-bind "$root" / --proc /proc --dev /dev --tmpfs /sys \
+        --size 188743680 --tmpfs /tmp --size 16777216 --tmpfs /run --size 134217728 --tmpfs /dev/shm \
+        --ro-bind /sys/block /sys/block --ro-bind /sys/bus /sys/bus \
+        --ro-bind /sys/class /sys/class --ro-bind /sys/dev /sys/dev --ro-bind /sys/devices /sys/devices \
+        --info-fd 3 "$@" 3> "$runtime/started"
+    exit
+fi
+
+probe=''
+if [ "${1:-}" = --probe ]; then probe=yes; shift; fi
+image=${1:-}
+[ "$(id -u)" -ne 0 ] && [ -f "$image" ] && [ ! -L "$image" ] && [ -r "$image" ] && [ ! -w "$image" ] || exit 125
+[ "$(stat -c %u "$image")" = 0 ] || exit 125
+[ -c /dev/fuse ] && [ -r /dev/fuse ] && [ -w /dev/fuse ] || exit 125
+for dep in unshare setpriv bwrap fuse2fs; do command -v "$dep" >/dev/null || exit 125; done
+# 需要 util-linux 的 --kill-child 來一起回收隔離內的 FUSE 和引擎。
+unshare --version 2>/dev/null | grep -q '^unshare from util-linux ' || exit 125
+[ -z "$probe" ] || exit 0
+
+umask 077
+runtime=$(mktemp -d /tmp/agenticos-native-web.XXXXXX) || exit 125
+trap 'rm -f "$runtime/started" "$runtime/fuse.log"; rmdir "$runtime/root" "$runtime" 2>/dev/null || :' EXIT
+mkdir "$runtime/root" || exit 125
+exec 4<&0
+setpriv --no-new-privs unshare --map-root-user --mount-proc --pid --fork --kill-child \
+    "$0" --mounted "$image" "$runtime" <&4 4<&- &
+child=$!
+trap 'kill "$child" 2>/dev/null || :; wait "$child" 2>/dev/null || :; exit 1' HUP INT TERM
+exit_code=0
+wait "$child" || exit_code=$?
+# 只有 Bubblewrap 尚未建立沙箱時才回到客體，以免同一通道出現兩段協定。
+[ -s "$runtime/started" ] || exit 125
+[ "$exit_code" -ne 125 ] || exit_code=1
+exit "$exit_code"

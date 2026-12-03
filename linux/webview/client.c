@@ -187,7 +187,7 @@ static void run(int socket) {
   if (!geteuid()) {
     struct group *render = getgrnam("render");
     gid_t group = render ? render->gr_gid : 65534;
-    if (setgroups(1, &group) || setgid(65534) || setuid(65534))
+    if (setgroups(1, &group) || setgid(group) || setuid(65534))
       _exit(126);
   }
   if (prctl(PR_SET_PDEATHSIG, SIGTERM) || getppid() == 1 ||

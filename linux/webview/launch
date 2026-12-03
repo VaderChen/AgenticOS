@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 vm=/var/lib/agenticos-dev/webview-vm
+native=/usr/local/libexec/agenticos-webview-native
 engine_status=missing
 for engine in /usr/local/libexec/agenticos-webview /usr/local/bin/agenticos-webview /opt/agenticos/webkit/agenticos-webview; do
     [ -x "$engine" ] || continue
@@ -28,17 +29,31 @@ check_sandbox() {
 }
 
 sandbox=unchecked
-if [ "$engine_status" = available ] || [ "${1:-}" = --probe ]; then sandbox=$(check_sandbox); fi
-mode=unavailable
+if [ "$engine_status" = available ] || [ -x "$native" ] || [ "${1:-}" = --probe ]; then sandbox=$(check_sandbox); fi
+fallback=unavailable
+if [ -x "$vm/start" ]; then
+    fallback=tcg
+    if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then fallback=kvm; fi
+fi
+mode=$fallback
 if [ "$engine_status" = available ] && [ "$sandbox" = available ]; then
     mode=native
-elif [ -x "$vm/start" ]; then
-    mode=tcg
-    if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then mode=kvm; fi
+elif [ "$sandbox" = available ] && [ -x "$native" ]; then
+    if runtime=$(CDPATH='' cd -P "$vm" && pwd -P) && "$native" --probe "$runtime/web.ext4"; then
+        mode=native-image
+        engine_status=available
+    fi
 fi
 if [ "${1:-}" = --probe ]; then
     printf 'architecture=%s\nmode=%s\nnative_engine=%s\nsandbox=%s\n' "$(uname -m)" "$mode" "$engine_status" "$sandbox"
     exit 0
+fi
+if [ "$mode" = native-image ]; then
+    exit_code=0
+    "$native" "$runtime/web.ext4" || exit_code=$?
+    [ "$exit_code" -eq 125 ] || exit "$exit_code"
+    mode=$fallback
+    vm=$runtime
 fi
 case "$mode" in
     kvm|tcg) vm=$(CDPATH='' cd -P "$vm" && pwd -P); exec "$vm/start";;

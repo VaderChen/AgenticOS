@@ -9,4 +9,9 @@ export HOME=/var/lib/agenticos-dev/home
 output_log=/var/log/agenticos.log
 error_log=/var/log/agenticos.log
 depend() { need localmount; after modules; }
-start_pre() { mkdir -p "$HOME"; }
+start_pre() {
+    mkdir -p "$HOME"
+    if [ -e /proc/self/ns/user ] && command -v fuse2fs >/dev/null && [ ! -c /dev/fuse ]; then
+        modprobe fuse 2>/dev/null || :
+    fi
+}
