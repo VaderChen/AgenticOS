@@ -1,6 +1,6 @@
 use agenticos::{
     auth::Api,
-    plans::{Plan, Product, State, apply},
+    plans::{Checkpoint, Plan, Product, State, apply},
     responses::{Model, Round},
     session::Session,
     store::Store,
@@ -25,6 +25,37 @@ impl Model for Example {
         _: &mut dyn FnMut(&str) -> Result<()>,
     ) -> Result<Round> {
         let context: Value = serde_json::from_str(h[1]["content"].as_str().unwrap())?;
+        if context["goal"] == "分段整理驗收報告" {
+            let steps = context["steps"].as_array().unwrap();
+            let text = if steps.is_empty() {
+                json!({"steps":["完成驗收報告"]})
+            } else {
+                assert_eq!(context["step"], 1);
+                assert!(steps[0]["result"].is_null());
+                match steps[0]["checkpoint"]["progress"].as_str() {
+                    None => json!({"checkpoint":{
+                        "progress":"已核對兩項設備清單。", "next":"整理驗收條件。"
+                    }}),
+                    Some("已核對兩項設備清單。") => json!({
+                        "checkpoint":{
+                            "progress":"設備清單及驗收條件已整理。", "next":"等候使用者提供報告標題。"
+                        },
+                        "wait":"需要報告標題。"
+                    }),
+                    Some("設備清單及驗收條件已整理。") => {
+                        assert_eq!(context["wait_reason"], "需要報告標題。");
+                        assert_eq!(context["user_clarification"], "硬體驗收");
+                        assert_eq!(steps[0]["checkpoint"]["next"], "等候使用者提供報告標題。");
+                        json!({"result":"硬體驗收\n設備清單及驗收條件已整理。"})
+                    }
+                    _ => unreachable!("未知的步驟檢查點"),
+                }
+            };
+            return Ok(Round {
+                text: text.to_string(),
+                items: vec![],
+            });
+        }
         if context["goal"] == "驗證背景主機診斷" || context["goal"] == "拒絕錯誤診斷"
         {
             let steps = context["steps"].as_array().unwrap();
@@ -378,6 +409,183 @@ fn background_task_survives_disconnect_and_resumes_at_checkpoint() -> Result<()>
     assert_eq!(s.desktop.plans[0].completed(), 2);
     Ok(())
 }
+
+#[test]
+fn partial_work_is_visible_and_resumes_after_reopening_the_service() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut ui, service) = start(temp.path(), false)?;
+    write_frame(&mut ui, b'Q', "/task 分段整理驗收報告")?;
+    let id = wait(&mut ui, b']', "\tpaused\t0\t1")?
+        .split('\t')
+        .next()
+        .unwrap()
+        .to_owned();
+    wait(&mut ui, b'~', "需要報告標題。")?;
+    stop(ui, service)?;
+
+    let snapshot: Value =
+        serde_json::from_slice(&std::fs::read(temp.path().join("desktop.json"))?)?;
+    let paused = &snapshot["Plans"][0];
+    assert_eq!(paused["rounds"], 3);
+    assert_eq!(paused["wait_reason"], "需要報告標題。");
+    assert_eq!(
+        paused["steps"][0]["checkpoint"]["progress"],
+        "設備清單及驗收條件已整理。"
+    );
+    assert!(paused["steps"][0]["result"].is_null());
+
+    let (mut ui, service) = start(temp.path(), false)?;
+    write_frame(&mut ui, b'{', &format!("result\t{id}\t0"))?;
+    let preview = wait(&mut ui, b'%', "設備清單及驗收條件已整理。")?;
+    assert!(preview.contains("等候使用者提供報告標題。"));
+    write_frame(&mut ui, b'{', &format!("feedback\t{id}\t硬體驗收"))?;
+    write_frame(&mut ui, b'{', &format!("run\t{id}"))?;
+    wait(&mut ui, b']', "\tdone\t1\t1")?;
+    write_frame(&mut ui, b'{', &format!("result\t{id}\t0"))?;
+    assert_eq!(
+        wait(&mut ui, b'%', "硬體驗收")?,
+        "硬體驗收\n設備清單及驗收條件已整理。"
+    );
+    stop(ui, service)?;
+    let store = Store::open(temp.path())?;
+    let plan = &store.desktop.plans[0];
+    assert_eq!(plan.rounds, 4);
+    assert!(plan.steps[0].checkpoint.is_none());
+    assert!(serde_json::to_value(plan)?.get("wait_reason").is_none());
+    Ok(())
+}
+
+#[test]
+fn running_partial_step_continues_automatically_after_reopening() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    {
+        let mut store = Store::open(temp.path())?;
+        store.update(|desktop| {
+            let mut plan = Plan::new("分段整理驗收報告", &desktop.current, "zh-TW", true)?;
+            let id = plan.id.clone();
+            assert!(plan.begin());
+            let generation = plan.generation;
+            desktop.plans.push(plan);
+            apply(
+                desktop,
+                &id,
+                generation,
+                Ok(Product::Outline(vec!["完成驗收報告".into()])),
+            )?;
+            assert!(desktop.plans[0].begin());
+            let generation = desktop.plans[0].generation;
+            apply(
+                desktop,
+                &id,
+                generation,
+                Ok(Product::Checkpoint {
+                    checkpoint: Checkpoint::new("已核對兩項設備清單。", "整理驗收條件。")?,
+                    wait: None,
+                }),
+            )
+        })?;
+    }
+
+    let (mut ui, service) = start(temp.path(), false)?;
+    wait(&mut ui, b']', "\tpaused\t0\t1")?;
+    stop(ui, service)?;
+    let store = Store::open(temp.path())?;
+    let plan = &store.desktop.plans[0];
+    assert_eq!(plan.rounds, 3);
+    assert_eq!(plan.completed(), 0);
+    assert_eq!(plan.note, "需要報告標題。");
+    Ok(())
+}
+
+#[test]
+fn repeating_a_checkpoint_only_with_a_new_intention_does_not_advance_the_step() -> Result<()> {
+    let mut desktop = agenticos::store::Desktop::default();
+    let plan = Plan::new("測試空轉", "1", "zh-TW", true)?;
+    let id = plan.id.clone();
+    desktop.plans.push(plan);
+    assert!(desktop.plans[0].begin());
+    let generation = desktop.plans[0].generation;
+    apply(
+        &mut desktop,
+        &id,
+        generation,
+        Ok(Product::Outline(vec!["整理報告".into()])),
+    )?;
+
+    for (progress, next) in [
+        ("已完成 第一部分", "整理第二部分"),
+        ("已完成\n 第一部分", "先看第三部分"),
+        ("已完成   第一部分", "再次調整順序"),
+    ] {
+        assert!(desktop.plans[0].begin());
+        let generation = desktop.plans[0].generation;
+        apply(
+            &mut desktop,
+            &id,
+            generation,
+            Ok(Product::Checkpoint {
+                checkpoint: Checkpoint::new(progress, next)?,
+                wait: None,
+            }),
+        )?;
+    }
+    let plan = &desktop.plans[0];
+    assert_eq!(plan.state, State::Paused);
+    assert_eq!(plan.note, "no_progress");
+    assert_eq!(plan.completed(), 0);
+    assert_eq!(
+        serde_json::to_value(&plan.steps[0])?["checkpoint"]["next"],
+        "整理第二部分"
+    );
+    assert!(Checkpoint::new("", "下一步").is_err());
+    assert!(Checkpoint::new("已有進度", &"重".repeat(350)).is_err());
+    Ok(())
+}
+
+#[test]
+fn model_checkpoint_cannot_double_as_an_action_or_final_result() -> Result<()> {
+    struct Reply(Value);
+    impl Model for Reply {
+        fn round(
+            &mut self,
+            _: &[Value],
+            _: &[Value],
+            _: &str,
+            _: &mut dyn FnMut(&str) -> Result<()>,
+        ) -> Result<Round> {
+            Ok(Round {
+                text: self.0.to_string(),
+                items: vec![],
+            })
+        }
+    }
+
+    let mut desktop = agenticos::store::Desktop::default();
+    let plan = Plan::new("驗證檢查點格式", "1", "zh-TW", true)?;
+    let id = plan.id.clone();
+    desktop.plans.push(plan);
+    assert!(desktop.plans[0].begin());
+    let generation = desktop.plans[0].generation;
+    apply(
+        &mut desktop,
+        &id,
+        generation,
+        Ok(Product::Outline(vec!["整理階段成果".into()])),
+    )?;
+
+    let checkpoint = json!({"progress":"已整理初稿", "next":"核對資料"});
+    for reply in [
+        json!({"checkpoint":checkpoint,"result":"已完成"}),
+        json!({"checkpoint":checkpoint,"inspect":{"command":"metrics"}}),
+        json!({"checkpoint":checkpoint,"app":{"id":"fixture"},"install":true}),
+        json!({"checkpoint":checkpoint,"wait":false}),
+        json!({"checkpoint":{"progress":4,"next":"核對資料"}}),
+    ] {
+        assert!(agenticos::plans::work(&mut Reply(reply), &desktop.plans[0], json!({})).is_err());
+    }
+    Ok(())
+}
+
 #[test]
 fn paused_or_cancelled_work_cannot_commit_a_stale_result() -> Result<()> {
     let mut d = agenticos::store::Desktop::default();
@@ -399,9 +607,13 @@ fn paused_or_cancelled_work_cannot_commit_a_stale_result() -> Result<()> {
         &mut d,
         &id,
         generation,
-        Ok(Product::Step("晚到結果".into(), None)),
+        Ok(Product::Checkpoint {
+            checkpoint: Checkpoint::new("晚到的部分成果", "接續整理")?,
+            wait: None,
+        }),
     )?;
     assert_eq!(d.plans[0].completed(), 0);
+    assert!(d.plans[0].steps[0].checkpoint.is_none());
     d.plans[0].command("run")?;
     d.plans[0].command("cancel")?;
     apply(

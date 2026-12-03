@@ -415,9 +415,15 @@ impl Session {
                     .find(|p| p.id == id)
                     .and_then(|p| p.steps.get(index.parse::<usize>().ok()?))
                     .context("找不到步驟")?;
-                return self
-                    .wire
-                    .send(b'%', step.result.as_deref().unwrap_or(&step.title));
+                if let Some(result) = &step.result {
+                    return self.wire.send(b'%', result);
+                }
+                if let Some(checkpoint) = &step.checkpoint {
+                    return self
+                        .wire
+                        .send(b'%', &checkpoint.display(&self.store.desktop.language));
+                }
+                return self.wire.send(b'%', &step.title);
             }
             "pause" | "run" | "cancel" => self.store.update(|d| {
                 d.plans
