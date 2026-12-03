@@ -709,6 +709,7 @@ static void wait_for_panel(void) {
 }
 bool linux_set_screen(bool awake) {
   static bool hardware_blanked;
+  if (!awake && power_waiting()) return false;
   if(awake==screen_awake)return true;
   wait_for_panel();
   int mode=awake?FB_BLANK_UNBLANK:FB_BLANK_POWERDOWN;
@@ -995,6 +996,7 @@ static void surface_frame(bool animation_only, const struct DamageRegions *sourc
   }
 }
 void linux_surface_frame(bool animation_only) { surface_frame(animation_only, NULL); }
+void linux_surface_sync(void) { wait_for_panel(); }
 void linux_surface_changed(const struct DamageRegions *source) { surface_frame(false, source); }
 
 int main(int argc, char **argv) {

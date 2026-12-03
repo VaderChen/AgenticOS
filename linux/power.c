@@ -178,15 +178,15 @@ void screen_guard_tap(int x,int y,int w,int h) {
 }
 
 bool power_waiting(void) { return power_state != POWER_IDLE; }
+bool power_needs_frame(void) { return power_state == POWER_WAIT_FRAME; }
 void power_panel_open(void) { selection = -1; failed = false; hint=0; }
+void power_wait_draw(int width) {
+    control_card(12,12,width-24,104);
+    linux_activity(30,33,ACCENT);
+    label(62,35,tr(power_request == RESTART ? T_power_restarting : T_power_shutting_down),INK,1,width-30);
+    wrap(30,70,width-60,tr(T_power_wait),68,108,DIM);
+}
 void power_panel_draw(int width) {
-    if (power_waiting()) {
-        control_card(12,12,width-24,134);
-        linux_activity(30,36,ACCENT);
-        label(62,38,tr(power_request == RESTART ? T_power_restarting : T_power_shutting_down),INK,1,width-30);
-        wrap(30,80,width-30,tr(T_power_wait),80,136,DIM);
-        return;
-    }
     for (int i=0; i<ACTION_COUNT; ++i) {
         int y = ROW_Y+i*ROW_H;
         control_row(12,y,width-24,ROW_H-4,selection==i);

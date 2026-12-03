@@ -959,7 +959,6 @@ void linux_draw_volume_feedback(int width) {
   label(x+150,y+12,value,0xeef5ff,1,x+200);
 }
 void linux_status_poll(void) {
-  power_poll();
   apply_pending_brightness();
   bluetooth_poll();
   provider_poll();

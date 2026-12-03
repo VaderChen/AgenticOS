@@ -913,6 +913,11 @@ static void draw(void) {
     begin_edges();
     layer=NULL;layer_count=layer_rgba=0;
     gpu_orb=(struct OrbSpec){0};
+    if (power_waiting()) {
+        rect(0,0,width,height,ORB_SKY);
+        windows_draw_power_wait(width,height);
+        goto finish_linux;
+    }
     if (screen_guard_active()) { screen_guard_draw(width, height); goto finish_linux; }
 #endif
     if (!advanced && !apps && !console) { home_draw(); goto present; }
@@ -1778,7 +1783,8 @@ static void present_screen(void) {
     }
 #ifdef AGENTICOS_LINUX
     if(!linux_screen_awake())return;
-    linux_status_poll();
+    if (power_waiting()) power_poll();
+    else linux_status_poll();
     bool animation_only=false;
 #endif
     if(orb_visible() && now>=orb_at) {
@@ -1825,7 +1831,10 @@ static void present_screen(void) {
         if (pointer_visible) cursor_overlay(saved, true);
         last_pointer = pointer;
         moved = false;
-        if (drawing) power_frame_presented();
+        if (drawing && power_needs_frame()) {
+            linux_surface_sync();
+            power_frame_presented();
+        }
     }
 #else
     if (moved) cursor();

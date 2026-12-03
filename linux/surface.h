@@ -4,6 +4,7 @@ void linux_surface_draw(int width, int height);
 bool linux_surface_tap(int x, int y, int width, int height);
 bool linux_surface_key(unsigned key, bool down);
 void linux_surface_frame(bool animation_only);
+void linux_surface_sync(void);
 struct DamageRegions;
 const uint32_t *linux_surface_edge_baseline(void);
 void linux_surface_edge_damage(const struct DamageRegions *logical);

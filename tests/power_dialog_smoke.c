@@ -48,11 +48,12 @@ int main(int argc,char **argv) {
     power_panel_key(KEY_DOWN,true);
     power_panel_key(KEY_ENTER,true);
     power_poll();
-    assert(power_waiting() && power_request==SHUT_DOWN && !*command);
+    assert(power_waiting() && power_needs_frame() && power_request==SHUT_DOWN && !*command);
     power_panel_key(KEY_ESCAPE,true);
     power_panel_tap(20,ROW_Y+ROW_H,340);
     assert(!closed && power_request==SHUT_DOWN);
     power_frame_presented();
+    assert(power_waiting() && !power_needs_frame() && !*command);
     power_poll();
     wait_command();
     assert(!strcmp(command,"/sbin/poweroff") && !closed && !failed && power_waiting());
@@ -62,7 +63,7 @@ int main(int argc,char **argv) {
     command_exit=1;
     power_panel_open();
     power_panel_tap(20,ROW_Y+ROW_H,340);
-    assert(power_waiting() && power_request==RESTART);
+    assert(power_waiting() && power_needs_frame() && power_request==RESTART);
     power_frame_presented();
     power_poll();
     wait_command();

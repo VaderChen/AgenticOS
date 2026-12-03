@@ -35,6 +35,7 @@ const char *window_title(enum WinId id);
 void window_draw_loading(enum WinId id, const char *stage, uint64_t started, int width);
 void windows_refresh_loading(uint64_t now);
 void windows_draw(void (*content)(enum WinId, int, int));
+void windows_draw_power_wait(int width, int height);
 bool windows_press(int x, int y,
                    void (*content)(enum WinId, int, int, int, int));
 bool windows_move(int x, int y, bool down);

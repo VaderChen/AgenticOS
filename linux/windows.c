@@ -239,29 +239,40 @@ bool window_content_visible(enum WinId id) {
       return !content_covered(i);
   return false;
 }
+static void draw_frame(enum WinId id, const struct Window *p, unsigned title_fill, bool controls) {
+  draw_rounded(p->x - 2, p->y + 5, p->w + 4, p->h + 1, 12, CONTROL_EDGE, p);
+  draw_rounded(p->x - 1, p->y - 1, p->w + 2, p->h + 2, 11, LINE, p);
+  rounded(p->x, p->y, p->w, p->h, WINDOW_RADIUS, BG);
+  rounded(p->x, p->y, p->w, 35, 10, title_fill);
+  rect(p->x, p->y + 23, p->w, 12, title_fill);
+  rect(p->x, p->y + 34, p->w, 1, LINE);
+  label(p->x + 14, p->y + 10, window_title(id), INK, 1, p->x + p->w - (controls ? 120 : 14));
+  if (!controls) return;
+  rounded(p->x + p->w - 113, p->y + 4, 32, 27, 7, 0xaacfb4);
+  linux_icon(p->maximized ? IC_RESTORE : IC_MAXIMIZE, p->x + p->w - 106,
+             p->y + 8, 18, 0x31553b, 0);
+  rounded(p->x + p->w - 76, p->y + 4, 32, 27, 7, 0xf1ce76);
+  linux_icon(IC_MINIMIZE, p->x + p->w - 69, p->y + 8, 18, 0x594b2a, 0);
+  rounded(p->x + p->w - 39, p->y + 4, 32, 27, 7, 0xef9d96);
+  linux_icon(IC_CLOSE, p->x + p->w - 32, p->y + 8, 18, 0x603532, 0);
+}
+void windows_draw_power_wait(int width, int height) {
+  struct Window p = {.w = 340, .h = 168};
+  p.x = (width - p.w) / 2;
+  p.y = (height - p.h) / 2;
+  draw_frame(WIN_POWER_ACTIONS, &p, NAV, false);
+  linux_viewport(p.x + 2, p.y + 36, p.x + 2, p.y + 36, p.w - 4, p.h - 40);
+  power_wait_draw(p.w - 4);
+  linux_viewport(0, 0, 0, 0, 0, 0);
+}
 void windows_draw(void (*content)(enum WinId, int, int)) {
+  enum WinId focus = window_focus();
   for (int i = 0; i < WIN_COUNT; i++) {
     enum WinId id = order[i];
     const struct Window *p = &windows[id];
     if (!p->open || p->minimized)
       continue;
-    unsigned title_fill = id == window_focus() ? NAV : ROW_SURFACE;
-    draw_rounded(p->x - 2, p->y + 5, p->w + 4, p->h + 1, 12, CONTROL_EDGE, p);
-    draw_rounded(p->x - 1, p->y - 1, p->w + 2, p->h + 2, 11, LINE, p);
-    rounded(p->x, p->y, p->w, p->h, WINDOW_RADIUS, BG);
-    rounded(p->x, p->y, p->w, 35, 10, title_fill);
-    rect(p->x, p->y + 23, p->w, 12, title_fill);
-    rect(p->x, p->y + 34, p->w, 1, LINE);
-    label(p->x + 14, p->y + 10, window_title(id), INK, 1, p->x + p->w - 120);
-    if (id != WIN_POWER_ACTIONS || !power_waiting()) {
-      rounded(p->x + p->w - 113, p->y + 4, 32, 27, 7, 0xaacfb4);
-      linux_icon(p->maximized ? IC_RESTORE : IC_MAXIMIZE, p->x + p->w - 106,
-                 p->y + 8, 18, 0x31553b, 0);
-      rounded(p->x + p->w - 76, p->y + 4, 32, 27, 7, 0xf1ce76);
-      linux_icon(IC_MINIMIZE, p->x + p->w - 69, p->y + 8, 18, 0x594b2a, 0);
-      rounded(p->x + p->w - 39, p->y + 4, 32, 27, 7, 0xef9d96);
-      linux_icon(IC_CLOSE, p->x + p->w - 32, p->y + 8, 18, 0x603532, 0);
-    }
+    draw_frame(id, p, id == focus ? NAV : ROW_SURFACE, true);
     int x = p->x + 2, y = p->y + 36, w = p->w - 4, h = p->h - 40;
     if ((id == WIN_BROWSER || id == WIN_CONTENT) && content_covered(i)) {
       /* 客體仍接收新尺寸與畫格。3D 場景則保留原本的渲染回呼。 */

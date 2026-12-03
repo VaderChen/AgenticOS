@@ -3,10 +3,12 @@
 
 void power_panel_open(void);
 void power_panel_draw(int width);
+void power_wait_draw(int width);
 void power_panel_tap(int x, int y, int width);
 void power_panel_key(unsigned key, bool down);
 void power_restart(void);
 bool power_waiting(void);
+bool power_needs_frame(void);
 void power_frame_presented(void);
 void power_poll(void);
 
