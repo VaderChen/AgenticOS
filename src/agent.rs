@@ -4,7 +4,7 @@ use crate::{
     store::{Desktop, Observation, Store},
     wire::Wire,
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Result, bail, ensure};
 use chrono::Local;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -168,13 +168,53 @@ fn change_desktop(name: &str, args: &BTreeMap<String, String>, d: &mut Desktop) 
     };
     Ok(result)
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 struct Call {
     name: String,
     #[serde(default)]
     namespace: String,
     call_id: String,
-    arguments: String,
+    #[serde(deserialize_with = "call_arguments")]
+    arguments: BTreeMap<String, String>,
+}
+
+fn call_arguments<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<BTreeMap<String, String>, D::Error> {
+    let text = <&str>::deserialize(deserializer)?;
+    serde_json::from_str(text).map_err(serde::de::Error::custom)
+}
+
+const MAX_TOOL_ROUNDS: usize = 6;
+const MAX_CALLS_PER_ROUND: usize = 8;
+const MAX_PROTOCOL_REPAIRS: usize = 2;
+
+fn tool_batch(items: Vec<Value>) -> std::result::Result<(Vec<Value>, Vec<Call>), &'static str> {
+    let mut items_for_history = Vec::with_capacity(items.len());
+    let mut calls: Vec<Call> = Vec::new();
+    let mut received_calls = 0;
+    for item in items {
+        if item["type"] == "function_call" {
+            received_calls += 1;
+            if received_calls > MAX_CALLS_PER_ROUND {
+                return Err("A batch may contain at most eight tool calls.");
+            }
+            let call = Call::deserialize(&item)
+                .map_err(|_| "A tool call had invalid fields or arguments. Supply a JSON object with string values matching the tool schema.")?;
+            if call.call_id.trim().is_empty() {
+                return Err("Each tool call needs a nonempty call ID.");
+            }
+            if let Some(previous) = calls.iter().find(|prev| prev.call_id == call.call_id) {
+                if previous != &call {
+                    return Err("Each different tool invocation needs a distinct call ID.");
+                }
+                continue;
+            }
+            calls.push(call);
+        }
+        items_for_history.push(item);
+    }
+    Ok((items_for_history, calls))
 }
 
 pub struct Agent<'a> {
@@ -274,9 +314,8 @@ impl<'a> Agent<'a> {
         if call.call_id.is_empty() {
             return Err(fault("interrupted"));
         }
-        let args: BTreeMap<String, String> =
-            serde_json::from_str(&call.arguments).map_err(|_| fault("interrupted"))?;
-        let signature = format!("{} {}", call.namespace, serde_json::to_string(&args)?);
+        let args = &call.arguments;
+        let signature = format!("{} {}", call.namespace, serde_json::to_string(args)?);
         let log = if self.temporary.is_some() {
             &self.private_calls
         } else {
@@ -292,7 +331,7 @@ impl<'a> Agent<'a> {
             old.result.clone()
         } else {
             let tool = self.tools.get(&call.name).filter(|t| {
-                t.namespace == call.namespace && t.accepts(&args) && self.available.includes(t)
+                t.namespace == call.namespace && t.accepts(args) && self.available.includes(t)
             });
             // 只有會修改桌面的操作才需要在 Store 的交易副本上執行。
             let read_result = match tool.map(|t| (t.namespace, t.name.as_str())) {
@@ -305,7 +344,7 @@ impl<'a> Agent<'a> {
                             .map(|out| json!({"command":call.name,"stdout":out})),
                     )
                 }
-                Some(("cli", name)) => Some(cli::run(name, &args, self.temporary)),
+                Some(("cli", name)) => Some(cli::run(name, args, self.temporary)),
                 Some(("desktop", "system_info")) => Some(Ok(self.device.clone())),
                 Some(("desktop", "local_time")) => Some(Ok(json!(
                     Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
@@ -360,13 +399,12 @@ impl<'a> Agent<'a> {
                     Some(answer) => answer,
                     None => self
                         .store
-                        .update(|d| Ok(change_desktop(&call.name, &args, d)))?,
+                        .update(|d| Ok(change_desktop(&call.name, args, d)))?,
                 };
                 record(answer, &mut self.private_calls)
             } else {
                 self.store.update(|d| {
-                    let answer =
-                        read_result.unwrap_or_else(|| change_desktop(&call.name, &args, d));
+                    let answer = read_result.unwrap_or_else(|| change_desktop(&call.name, args, d));
                     Ok(record(answer, &mut d.observations))
                 })?
             }
@@ -389,8 +427,26 @@ impl<'a> Agent<'a> {
             self.reveal(query, if i == 0 { 8 } else { 2 });
         }
         let mut hardware = crate::hardware::Pages::default();
-        for _ in 0..6 {
-            let schemas = self.schemas();
+        let mut tool_rounds = 0;
+        let mut repairs = 0;
+        let mut repair = None;
+        loop {
+            let final_only = tool_rounds == MAX_TOOL_ROUNDS;
+            let directive = if final_only {
+                Some("The tool budget for this turn is exhausted. Give the user a final answer based on the available results. Clearly state anything that remains incomplete.".to_owned())
+            } else {
+                repair.take().map(|reason| format!(
+                    "{reason} No calls in the rejected batch were executed. Submit a corrected batch or answer using existing results. Preserve earlier completed actions without repeating them."
+                ))
+            };
+            if let Some(text) = &directive {
+                history.push(json!({"role":"developer","content":text}));
+            }
+            let schemas = if final_only {
+                Vec::new()
+            } else {
+                self.schemas()
+            };
             let until = self.temporary;
             let check = || {
                 if until.is_some_and(|t| std::time::Instant::now() >= t) {
@@ -410,39 +466,176 @@ impl<'a> Agent<'a> {
                     self.wire.send_text(kind, kind, chunk)
                 },
             )?;
-            let mut calls = Vec::new();
-            for item in round.items {
-                if item["type"] == "function_call" {
-                    calls.push(serde_json::from_value(item.clone()).context("無效的工具呼叫")?);
-                }
-                history.push(item);
+            if directive.is_some() {
+                history.pop();
             }
-            if calls.is_empty() {
+            if !round
+                .items
+                .iter()
+                .any(|item| item["type"] == "function_call")
+            {
                 if round.text.trim().is_empty() {
                     return Err(fault("interrupted"));
                 }
                 return Ok(round.text);
             }
-            if calls.len() > 8 {
+            if final_only {
                 return Err(fault("turn_limit"));
             }
+            let (items, calls) = match tool_batch(round.items) {
+                Ok(batch) => batch,
+                Err(reason) if repairs < MAX_PROTOCOL_REPAIRS => {
+                    repairs += 1;
+                    repair = Some(reason);
+                    continue;
+                }
+                Err(_) => return Err(fault("interrupted")),
+            };
+            history.extend(items);
+            tool_rounds += 1;
             for call in calls {
                 check()?;
                 history.push(self.execute(&call, &mut hardware)?);
             }
         }
-        Err(fault("turn_limit"))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::responses::Round;
     use std::{
         fs,
         os::unix::{fs::MetadataExt, net::UnixStream},
         time::{Duration, Instant},
     };
+
+    struct Script<F>(F);
+    impl<F> Model for Script<F>
+    where
+        F: FnMut(&[Value], &[Value], &str) -> Round + Send,
+    {
+        fn round(
+            &mut self,
+            history: &[Value],
+            tools: &[Value],
+            language: &str,
+            _: &mut dyn FnMut(&str) -> Result<()>,
+        ) -> Result<Round> {
+            Ok((self.0)(history, tools, language))
+        }
+    }
+
+    fn language_call(id: &str, arguments: &str) -> Value {
+        json!({"type":"function_call", "namespace":"desktop", "name":"set_language",
+               "call_id":id, "arguments":arguments})
+    }
+
+    #[test]
+    fn invalid_batches_are_repaired_before_any_calls_run() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let (socket, _peer) = UnixStream::pair()?;
+        let mut wire = Wire::new(socket)?;
+        let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[]);
+        let mut turn = 0;
+        let mut model = Script(|history: &[Value], _: &[Value], language: &str| {
+            turn += 1;
+            let calls = match turn {
+                1 => vec![language_call("first", r#"{"language":"ja"}"#)],
+                2 => {
+                    assert_eq!(language, "ja");
+                    vec![
+                        language_call("uncommitted", r#"{"language":"ko"}"#),
+                        language_call("truncated", r#"{"language":"#),
+                    ]
+                }
+                3 => {
+                    assert_eq!(language, "ja");
+                    assert_eq!(history.last().unwrap()["role"], "developer");
+                    assert!(
+                        history.last().unwrap()["content"]
+                            .as_str()
+                            .unwrap()
+                            .contains("invalid fields")
+                    );
+                    assert!(history.iter().all(|item| item["call_id"] != "uncommitted"));
+                    vec![
+                        language_call("duplicate", r#"{"language":"en"}"#),
+                        language_call("duplicate", r#"{"language":"ko"}"#),
+                    ]
+                }
+                4 => {
+                    assert_eq!(language, "ja");
+                    assert!(
+                        history.last().unwrap()["content"]
+                            .as_str()
+                            .unwrap()
+                            .contains("distinct")
+                    );
+                    assert!(history.iter().all(|item| item["call_id"] != "duplicate"));
+                    vec![language_call("corrected", r#"{"language":"zh-TW"}"#)]
+                }
+                5 => {
+                    assert_eq!(language, "zh-TW");
+                    assert_eq!(history.last().unwrap()["call_id"], "corrected");
+                    assert!(history.iter().all(|item| item["role"] != "developer"));
+                    return Round {
+                        text: "已更新".into(),
+                        items: Vec::new(),
+                    };
+                }
+                _ => panic!("多出未預期的模型回合"),
+            };
+            Round {
+                text: String::new(),
+                items: calls,
+            }
+        });
+        assert_eq!(agent.answer(&mut model, Vec::new())?, "已更新");
+        assert_eq!(store.desktop.observations.len(), 2);
+        assert_eq!(store.desktop.observations[0].call, "first");
+        assert_eq!(store.desktop.observations[1].call, "corrected");
+        Ok(())
+    }
+
+    #[test]
+    fn tool_budget_keeps_a_final_answer_round() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let (socket, _peer) = UnixStream::pair()?;
+        let mut wire = Wire::new(socket)?;
+        let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[]);
+        let mut turn = 0;
+        let mut model = Script(|history: &[Value], tools: &[Value], _: &str| {
+            turn += 1;
+            if turn <= MAX_TOOL_ROUNDS {
+                assert!(!tools.is_empty());
+                return Round {
+                    text: String::new(),
+                    items: vec![
+                        json!({"type":"function_call", "namespace":"desktop", "name":"local_time",
+                                       "call_id":turn.to_string(), "arguments":"{}"}),
+                    ],
+                };
+            }
+            assert_eq!(turn, MAX_TOOL_ROUNDS + 1);
+            assert!(tools.is_empty());
+            assert_eq!(history.last().unwrap()["role"], "developer");
+            assert_eq!(
+                history[history.len() - 2]["call_id"],
+                MAX_TOOL_ROUNDS.to_string()
+            );
+            Round {
+                text: "已整理結果".into(),
+                items: Vec::new(),
+            }
+        });
+        assert_eq!(agent.answer(&mut model, Vec::new())?, "已整理結果");
+        assert_eq!(store.desktop.observations.len(), MAX_TOOL_ROUNDS);
+        Ok(())
+    }
 
     #[test]
     fn tool_calls_only_write_the_desktop_when_needed() -> Result<()> {
@@ -464,7 +657,7 @@ mod tests {
                 call_id: id.into(),
                 namespace: ns.into(),
                 name: name.into(),
-                arguments: args.to_string(),
+                arguments: serde_json::from_value(args).unwrap(),
             };
             let find = call("1", "desktop", "find_tools", json!({"query":"校驗碼"}));
             let found = agent.execute(&find, &mut hardware)?;

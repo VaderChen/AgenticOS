@@ -455,6 +455,8 @@ Agent 根據目前與近期提問選出相關工具。需要其他能力時，�
 
 Agent 先依提問排序，再確認候選 CLI 在這台裝置是否可用。同一次回答內，共用執行檔的工具會重用探測結果。以 P10 的本機測試模型量測，一般問候的工具準備時間從 0.76 降至 0.34 毫秒，明確要求列出完整備援目錄時從 0.99 降至 0.91 毫秒。
 
+Harness 在派送前會驗證整批呼叫的格式。參數 JSON 不完整、欄位型別不符，或同一批的不同操作共用呼叫 ID 時，整批退回模型修正，每次回答最多重試兩次。同一批中 ID 與參數都相同的重送只處理一次，已完成的工具結果會保留給後續回合。每批最多八個呼叫，每次回答最多執行六批，達上限後仍會送出一次只整理現有結果的回合。
+
 可問 Agent「用系統解析器查詢 localhost 的 IP 位址」。`cli.resolve_host` 在 Linux 呼叫 `getent ahosts`，在 macOS 呼叫 `dscacheutil`。它支援國際化網域名稱，依系統回傳的順序列出 IPv4 與 IPv6 位址，並去除重複結果。
 
 可問 Agent「檢查資源壓力」，或執行 `agenticos-monitor pressure`。P10 與標準版 Linux 都可從 `loadavg` 查看近 1、5、15 分鐘的平均負載，從 `procs_running` 查看可執行工作數，從 `procs_blocked` 查看等待 I/O 完成的工作數。這些數值分別取樣，工作數可能在兩次讀取間改變。核心有開啟 PSI 時，還會分列 CPU、記憶體及 I/O 的等待時間百分比（10、60、300 秒平均）及累計等待微秒數。系統層級的 CPU `full` 未定義。標準版 Linux LTS 核心可透過開機參數 `psi=1` 啟用計量。[Linux 核心 procfs 文件](https://docs.kernel.org/filesystems/proc.html) · [Linux 核心 PSI 文件](https://docs.kernel.org/accounting/psi.html)

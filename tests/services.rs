@@ -347,26 +347,56 @@ fn oauth_and_responses_keep_one_workspace() -> Result<()> {
                     assert_eq!(body["model"], "eligible");
                     assert_eq!(body["tools"][0]["name"], "desktop");
                     rounds += 1;
-                    let locale = if rounds == 1 { "en" } else { "zh-TW" };
+                    let locale = if rounds < 3 { "en" } else { "zh-TW" };
                     assert!(
                         body["instructions"]
                             .as_str()
                             .unwrap()
                             .contains(&format!("The current system locale is {locale}."))
                     );
-                    let (prefix, items) = if rounds == 1 {
-                        let call = json!({
+                    let input = body["input"].as_array().unwrap();
+                    let call = |id: &str, arguments: &str| {
+                        json!({
                             "type":"function_call", "namespace":"desktop", "name":"set_language",
-                            "arguments":r#"{"language":"zh-TW"}"#, "call_id":"dup"
-                        });
-                        ("", json!([call, call]))
-                    } else {
-                        let last = body["input"].as_array().unwrap().last().unwrap();
-                        assert_eq!(last["type"], "function_call_output");
-                        (
-                            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"完成\"}\n\n",
-                            json!([]),
-                        )
+                            "arguments":arguments, "call_id":id
+                        })
+                    };
+                    let (prefix, items) = match rounds {
+                        1 => (
+                            "",
+                            json!([
+                                call("discarded", r#"{"language":"ja"}"#),
+                                call("truncated", r#"{"language":"#),
+                            ]),
+                        ),
+                        2 => {
+                            assert!(input.iter().all(|item| item["type"] != "function_call"));
+                            let correction = input.last().unwrap();
+                            assert_eq!(correction["role"], "developer");
+                            assert!(
+                                correction["content"]
+                                    .as_str()
+                                    .unwrap()
+                                    .contains("No calls in the rejected batch")
+                            );
+                            let change = call("dup", r#"{"language":"zh-TW"}"#);
+                            ("", json!([change, change]))
+                        }
+                        3 => {
+                            for kind in ["function_call", "function_call_output"] {
+                                assert_eq!(
+                                    input.iter().filter(|item| item["type"] == kind).count(),
+                                    1
+                                );
+                            }
+                            assert_eq!(input.last().unwrap()["type"], "function_call_output");
+                            assert!(input.iter().all(|item| item["role"] != "developer"));
+                            (
+                                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"完成\"}\n\n",
+                                json!([]),
+                            )
+                        }
+                        _ => anyhow::bail!("多出未預期的模型回合"),
                     };
                     let done = json!({"type":"response.completed","response":{"output":items}});
                     format!("{prefix}data: {done}\n\n")
@@ -376,7 +406,7 @@ fn oauth_and_responses_keep_one_workspace() -> Result<()> {
                 }
                 "/revoke" => {
                     assert_eq!(form["token"], "refresh-2");
-                    assert_eq!(rounds, 2);
+                    assert_eq!(rounds, 3);
                     request.respond(Response::from_string(""))?;
                     break;
                 }
