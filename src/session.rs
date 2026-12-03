@@ -527,24 +527,7 @@ impl Session {
             };
             let out = Agent::new(&mut self.store, &mut self.wire, &self.device, &self.kernel)
                 .answer(model, h)?;
-            self.store.update(|d| {
-                let t = d
-                    .threads
-                    .iter_mut()
-                    .find(|t| t.id == thread)
-                    .context("找不到對話")?;
-                if t.title.is_empty() {
-                    t.title = q.chars().take(28).collect();
-                }
-                t.messages.extend([
-                    question,
-                    Message {
-                        role: "assistant".into(),
-                        content: out,
-                    },
-                ]);
-                Ok(())
-            })
+            self.store.append_exchange(&thread, question, out)
         })();
         self.wire.send(b'E', "")?;
         self.open_thread()?;

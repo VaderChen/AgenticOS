@@ -60,6 +60,9 @@ fn aliases(name: &str) -> &'static str {
         "service_status" => {
             "服務運作狀態 系統服務清單 系統服務狀態 服務是否啟動 開機服務狀態 rc-status systemctl systemd openrc runlevel service status units"
         }
+        "service_logs" => {
+            "查服務日誌 系統服務日誌 服務日誌 服務記錄 sshd日誌 服務錯誤日誌 journalctl syslog logread service logs"
+        }
         "wc" => "統計 行數 字數 位元組 計數 count",
         "head" => "開頭 前幾行 首行 first",
         "tail" => "結尾 最後幾行 末行 last",

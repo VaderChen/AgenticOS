@@ -3,9 +3,9 @@ use crate::{
     auth::json_body,
     fault,
     http::Http,
-    responses::{Model, Round, instructions},
+    responses::{Model, Round, instructions, truncated_output},
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::time::Instant;
 #[derive(Clone)]
@@ -120,7 +120,10 @@ impl Model for Claude {
             _ => return Err(fault("api_error")),
         };
         let value: Value = json_body(r, 8 << 20)?;
-        ensure!(value["stop_reason"] != "max_tokens", "模型回覆超出長度限制");
+        let stop = value["stop_reason"].as_str();
+        if matches!(stop, Some("max_tokens" | "model_context_window_exceeded")) {
+            return Err(truncated_output());
+        }
         let mut round = Round {
             text: String::new(),
             items: Vec::new(),
@@ -133,7 +136,7 @@ impl Model for Claude {
                     round.text.push_str(s);
                     round.items.push(json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":s}]}));
                 }
-                Some("tool_use") => {
+                Some("tool_use") if stop != Some("refusal") => {
                     let (ns, name) = part["name"]
                         .as_str()
                         .and_then(|s| s.split_once("__"))

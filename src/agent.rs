@@ -1,6 +1,6 @@
 use crate::{
     apps, fault,
-    responses::Model,
+    responses::{Model, OutputTruncated},
     store::{Desktop, Observation, Store},
     wire::Wire,
 };
@@ -474,6 +474,11 @@ impl<'a> Agent<'a> {
         output
     }
 
+    fn discard_provisional_reply(&mut self) -> Result<()> {
+        self.wire
+            .send(if self.temporary.is_some() { b'_' } else { 0x1d }, "")
+    }
+
     fn restore_tool_outputs(&self, history: &mut [Value]) {
         for item in history
             .iter_mut()
@@ -652,19 +657,28 @@ impl<'a> Agent<'a> {
         let mut tool_rounds = 0;
         let mut repairs = 0;
         let mut repair = None;
+        let mut retried_length = false;
         loop {
             let final_only = tool_rounds == MAX_TOOL_ROUNDS;
-            let directive = if final_only {
+            let mut directive = if final_only {
                 if self.revealed.contains("read_tool_result") {
                     // 最後一輪無法再呼叫續讀工具，先補回曾經簡化的結果。
                     self.restore_tool_outputs(&mut history);
                 }
                 Some("The tool budget for this turn is exhausted. Give the user a final answer based on the available results. Clearly state anything that remains incomplete.".to_owned())
             } else {
-                repair.take().map(|reason| format!(
-                    "{reason} No calls in the rejected batch were executed. Submit a corrected batch or answer using existing results. Preserve earlier completed actions without repeating them."
-                ))
+                None
             };
+            if let Some(reason) = repair.take() {
+                if let Some(text) = &mut directive {
+                    text.push(' ');
+                    text.push_str(reason);
+                } else {
+                    directive = Some(format!(
+                        "{reason} No calls in the rejected batch were executed. Submit a corrected batch or answer using existing results. Preserve earlier completed actions without repeating them."
+                    ));
+                }
+            }
             if let Some(text) = &directive {
                 history.push(json!({"role":"developer","content":text}));
             }
@@ -682,7 +696,7 @@ impl<'a> Agent<'a> {
                 }
             };
             check()?;
-            let round = model.round(
+            let outcome = model.round(
                 &history,
                 &schemas,
                 &self.store.desktop.language,
@@ -691,10 +705,25 @@ impl<'a> Agent<'a> {
                     let kind = if until.is_some() { b')' } else { b'D' };
                     self.wire.send_text(kind, kind, chunk)
                 },
-            )?;
+            );
             if directive.is_some() {
                 history.pop();
             }
+            let round = match outcome {
+                Err(error) if error.is::<OutputTruncated>() => {
+                    self.discard_provisional_reply()?;
+                    if retried_length || repairs == MAX_PROTOCOL_REPAIRS {
+                        return Err(error);
+                    }
+                    retried_length = true;
+                    repairs += 1;
+                    repair = Some(
+                        "The last response stopped at the output limit. Keep the reply concise. If a tool is needed, send one complete call with small arguments.",
+                    );
+                    continue;
+                }
+                other => other?,
+            };
             if !round
                 .items
                 .iter()
@@ -711,6 +740,7 @@ impl<'a> Agent<'a> {
             let (items, calls) = match tool_batch(round.items) {
                 Ok(batch) => batch,
                 Err(reason) if repairs < MAX_PROTOCOL_REPAIRS => {
+                    self.discard_provisional_reply()?;
                     repairs += 1;
                     repair = Some(reason);
                     continue;
@@ -767,6 +797,67 @@ mod tests {
     fn language_call(id: &str, arguments: &str) -> Value {
         json!({"type":"function_call", "namespace":"desktop", "name":"set_language",
                "call_id":id, "arguments":arguments})
+    }
+
+    #[test]
+    fn output_limit_retry_keeps_prior_actions_and_replaces_draft() -> Result<()> {
+        struct TruncatedReply(u8);
+        impl Model for TruncatedReply {
+            fn round(
+                &mut self,
+                history: &[Value],
+                _: &[Value],
+                language: &str,
+                delta: &mut dyn FnMut(&str) -> Result<()>,
+            ) -> Result<Round> {
+                self.0 += 1;
+                match self.0 {
+                    1 => Ok(Round {
+                        text: String::new(),
+                        items: vec![language_call("done", r#"{"language":"zh-TW"}"#)],
+                    }),
+                    2 => {
+                        assert_eq!(language, "zh-TW");
+                        delta("未完成的文字")?;
+                        Err(crate::responses::truncated_output())
+                    }
+                    3 => {
+                        assert_eq!(history[1]["call_id"], "done");
+                        assert!(
+                            history[2]["content"]
+                                .as_str()
+                                .unwrap()
+                                .contains("output limit")
+                        );
+                        delta("已更新")?;
+                        Ok(Round {
+                            text: "已更新".into(),
+                            items: Vec::new(),
+                        })
+                    }
+                    _ => panic!("多出未預期的模型回合"),
+                }
+            }
+        }
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let (socket, mut peer) = UnixStream::pair()?;
+        peer.set_read_timeout(Some(Duration::from_secs(1)))?;
+        let mut wire = Wire::new(socket)?;
+        let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[]);
+        assert_eq!(agent.answer(&mut TruncatedReply(0), Vec::new())?, "已更新");
+        assert_eq!(store.desktop.observations.len(), 1);
+        assert_eq!(store.desktop.observations[0].call, "done");
+        for (kind, text) in [
+            (b'G', "zh-TW"),
+            (b'D', "未完成的文字"),
+            (0x1d, ""),
+            (b'D', "已更新"),
+        ] {
+            let frame = crate::wire::read_frame(&mut peer)?;
+            assert_eq!((frame.0, frame.1.as_str()), (kind, text));
+        }
+        Ok(())
     }
 
     #[test]

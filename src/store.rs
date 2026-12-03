@@ -231,6 +231,45 @@ impl Store {
         directory.sync_all()?;
         Ok(())
     }
+    pub(crate) fn append_exchange(
+        &mut self,
+        thread_id: &str,
+        question: Message,
+        answer: String,
+    ) -> Result<()> {
+        let index = self
+            .desktop
+            .threads
+            .iter()
+            .position(|thread| thread.id == thread_id)
+            .context("找不到對話")?;
+        let thread = &mut self.desktop.threads[index];
+        let previous_len = thread.messages.len();
+        let new_title = thread.title.is_empty();
+        if new_title {
+            thread.title = question.content.chars().take(28).collect();
+        }
+        thread.messages.extend([
+            question,
+            Message {
+                role: "assistant".into(),
+                content: answer,
+            },
+        ]);
+        let directory = match replace_snapshot(&self.dir, "desktop.json", &self.desktop) {
+            Ok(directory) => directory,
+            Err(error) => {
+                let thread = &mut self.desktop.threads[index];
+                thread.messages.truncate(previous_len);
+                if new_title {
+                    thread.title.clear();
+                }
+                return Err(error);
+            }
+        };
+        directory.sync_all()?;
+        Ok(())
+    }
     pub fn set_identity(&mut self, mut id: Identity) -> Result<()> {
         if id.tokens.expires_at.is_empty() {
             id.tokens.expires_at = zero_time();
@@ -288,6 +327,39 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn append_exchange_persists_title_and_restores_state_on_failure() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let id = store.desktop.current.clone();
+        let path = dir.path().join("desktop.json");
+        let question = |content: &str| Message {
+            role: "user".into(),
+            content: content.into(),
+        };
+        let preserved = dir.path().join("previous.json");
+        fs::rename(&path, &preserved)?;
+        fs::create_dir(&path)?;
+        assert!(
+            store
+                .append_exchange(&id, question("未儲存"), "未儲存".into())
+                .is_err()
+        );
+        assert_eq!(store.desktop.active()?.title, "");
+        assert!(store.desktop.active()?.messages.is_empty());
+        fs::remove_dir(&path)?;
+        fs::rename(preserved, &path)?;
+        store.append_exchange(&id, question("第一個問題"), "第一個回答".into())?;
+        store.append_exchange(&id, question("第二個問題"), "第二個回答".into())?;
+        let persisted: Desktop = load(&path)?;
+        let thread = persisted.active()?;
+        assert_eq!(thread.title, "第一個問題");
+        assert_eq!(thread.messages.len(), 4);
+        assert_eq!(thread.messages[3].role, "assistant");
+        assert_eq!(thread.messages[3].content, "第二個回答");
+        Ok(())
+    }
 
     #[test]
     fn session_lock_is_released_when_store_closes() -> Result<()> {

@@ -11,6 +11,44 @@ pub struct Round {
     pub text: String,
     pub items: Vec<Value>,
 }
+
+#[derive(Debug)]
+pub(crate) struct OutputTruncated;
+
+impl std::fmt::Display for OutputTruncated {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("模型回覆因長度上限截斷")
+    }
+}
+
+pub(crate) fn truncated_output() -> anyhow::Error {
+    fault("interrupted").context(OutputTruncated)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_output_length_is_retriable() {
+        for event in ["response.incomplete", "response.completed"] {
+            for reason in ["max_output_tokens", "content_filter"] {
+                let stream = format!(
+                    "data: {}\n\n",
+                    json!({"type":event,"response":{"status":"incomplete",
+                        "incomplete_details":{"reason":reason},
+                        "output":[{"type":"function_call","name":"set_language"}]}})
+                );
+                let error = read_stream(stream.as_bytes(), &mut |_| Ok(()))
+                    .err()
+                    .unwrap();
+                assert_eq!(error.is::<OutputTruncated>(), reason == "max_output_tokens");
+            }
+        }
+    }
+}
+
 pub trait Model: Send {
     fn set_deadline(&mut self, _: Option<std::time::Instant>) {}
     fn background(&self) -> Option<Box<dyn Model>> {
@@ -141,7 +179,10 @@ pub fn read_stream(body: impl Read, delta: &mut dyn FnMut(&str) -> Result<()>) -
                 answer.push_str(part);
                 delta(part)?;
             }
-            Some("response.completed") => {
+            Some("response.completed")
+                if matches!(e["response"]["status"].as_str(), None | Some("completed"))
+                    && e["response"]["incomplete_details"]["reason"].is_null() =>
+            {
                 let items = match e.pointer_mut("/response/output").map(Value::take) {
                     Some(Value::Array(items)) => items,
                     _ => Vec::new(),
@@ -164,7 +205,12 @@ pub fn read_stream(body: impl Read, delta: &mut dyn FnMut(&str) -> Result<()>) -
                     items,
                 });
             }
-            Some("error" | "response.failed" | "response.incomplete") => {
+            Some("response.incomplete" | "response.completed")
+                if e["response"]["incomplete_details"]["reason"] == "max_output_tokens" =>
+            {
+                return Err(truncated_output());
+            }
+            Some("error" | "response.failed" | "response.incomplete" | "response.completed") => {
                 let code = e["response"]["error"]["code"]
                     .as_str()
                     .or(e["error"]["code"].as_str())

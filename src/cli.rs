@@ -288,6 +288,11 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &[],
     ),
     (
+        "service_logs",
+        "Read recent log lines from one Linux service. Supply a service name such as sshd or systemd-journald.service and a line count from 1 to 100. Uses the systemd journal or matches an exact program tag in the recent system syslog file. Log visibility depends on the current account.",
+        &["service", "lines"],
+    ),
+    (
         "lslocks",
         "List Linux file locks visible to this process. Supply all or a positive decimal PID. Report process, PID, type, mode, blocker PID and path when available. A mode ending in * indicates a waiter.",
         &["pid"],
@@ -438,6 +443,12 @@ fn platform_program(name: &str) -> Option<&str> {
         "service_status" => {
             (linux && Path::new("/run/systemd/system").is_dir()).then_some("systemctl")
         }
+        "service_logs" if linux && Path::new("/run/systemd/system").is_dir() => Some("journalctl"),
+        "service_logs" => (linux
+            && ["/var/log/messages", "/var/log/syslog"]
+                .iter()
+                .any(|p| Path::new(p).is_file()))
+        .then_some("service_logs"),
         "hardware_sensors"
         | "mount_policy"
         | "memory_cgroup"
@@ -510,6 +521,9 @@ impl Availability {
         }
         let name = tool.name.as_str();
         let Some(p) = program(name) else { return false };
+        if p == "service_logs" {
+            return true;
+        }
         if let Some(&present) = self.executables.get(p) {
             return present || BUILTINS.iter().any(|&(builtin, _, _)| builtin == name);
         }
@@ -862,6 +876,113 @@ fn sysctl_value(name: &str) -> Result<String> {
     Ok(value)
 }
 
+fn service_log_request(args: &BTreeMap<String, String>) -> Result<(&str, usize)> {
+    let service = args["service"].as_str();
+    ensure!(
+        service.len() <= 240
+            && service
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphanumeric)
+            && service
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._@-".contains(&b)),
+        "請指定一個服務名稱，例如 sshd 或 systemd-journald.service"
+    );
+    let lines = args["lines"].parse::<usize>()?;
+    ensure!((1..=100).contains(&lines), "行數須介於 1 到 100");
+    Ok((service, lines))
+}
+
+#[cfg(target_os = "linux")]
+fn syslog_tag(line: &str) -> Option<&str> {
+    let mut words = line.split_ascii_whitespace();
+    let date = words.next()?;
+    match date {
+        "Jan" | "Feb" | "Mar" | "Apr" | "May" | "Jun" | "Jul" | "Aug" | "Sep" | "Oct" | "Nov"
+        | "Dec" => {
+            words.nth(1)?;
+        }
+        _ if date.as_bytes().get(4) == Some(&b'-') && date.len() == 10 => {
+            words.next()?;
+        }
+        _ if date.as_bytes().get(10) == Some(&b'T') => {}
+        _ => return None,
+    }
+    let mut field = words.next()?;
+    // syslogd 可省略主機名稱，也可在主機名稱後列出 facility.priority。
+    if !field.ends_with(':') {
+        field = words.next()?;
+    }
+    if !field.ends_with(':') && field.contains('.') {
+        field = words.next()?;
+    }
+    let tag = field.strip_suffix(':')?;
+    match tag.strip_suffix(']').and_then(|text| text.rsplit_once('[')) {
+        Some((name, pid)) if !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()) => {
+            Some(name)
+        }
+        _ => Some(tag),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn service_syslog_at(path: &Path, service: &str, lines: usize) -> Result<Value> {
+    use std::io::{Seek, SeekFrom};
+
+    const SCAN_BYTES: u64 = 256 * 1024;
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
+        .map_err(|e| anyhow::anyhow!("無法讀取 {}：{e}", path.display()))?;
+    let metadata = file.metadata()?;
+    ensure!(metadata.is_file(), "系統日誌須為一般檔案");
+    let start = metadata.len().saturating_sub(SCAN_BYTES);
+    let offset = start.saturating_sub(1);
+    file.seek(SeekFrom::Start(offset))?;
+    let mut data = Vec::new();
+    file.take(metadata.len() - offset).read_to_end(&mut data)?;
+    // 中途開始的記錄和仍在寫入的最後一行都不是完整記錄。
+    let data = if start > 0 {
+        data.iter()
+            .position(|&byte| byte == b'\n')
+            .map_or(&[][..], |index| &data[index + 1..])
+    } else {
+        &data
+    };
+    let end = data
+        .iter()
+        .rposition(|&byte| byte == b'\n')
+        .map_or(0, |n| n + 1);
+    let text = String::from_utf8_lossy(&data[..end]);
+    let tag = service.strip_suffix(".service").unwrap_or(service);
+    let mut selected = Vec::with_capacity(lines);
+    let mut bytes = 0;
+    let mut size_limited = false;
+    for line in text
+        .lines()
+        .rev()
+        .filter(|line| syslog_tag(line) == Some(tag))
+        .take(lines)
+    {
+        if bytes + line.len() + 1 > MAX_TEXT_BYTES {
+            size_limited = true;
+            break;
+        }
+        bytes += line.len() + 1;
+        selected.push(line);
+    }
+    let mut stdout = String::with_capacity(bytes);
+    for line in selected.into_iter().rev() {
+        stdout.push_str(line);
+        stdout.push('\n');
+    }
+    Ok(
+        json!({"stdout":stdout,"source":path,"scan_limited":start > 0 || size_limited,"exit_code":0}),
+    )
+}
+
 pub(super) fn run(
     name: &str,
     args: &BTreeMap<String, String>,
@@ -986,6 +1107,16 @@ pub(super) fn run(
         _ => {}
     }
     let command = program(name).context("裝置上找不到指令")?;
+    #[cfg(target_os = "linux")]
+    if command == "service_logs" {
+        let (service, lines) = service_log_request(args)?;
+        let path = ["/var/log/messages", "/var/log/syslog"]
+            .into_iter()
+            .map(Path::new)
+            .find(|path| path.is_file())
+            .context("找不到系統日誌檔案")?;
+        return service_syslog_at(path, service, lines);
+    }
     let mut cmd = Command::new(executable(command).context("裝置上找不到指令")?);
     cmd.env_clear()
         .env("PATH", "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
@@ -1220,6 +1351,17 @@ pub(super) fn run(
                 "list-units",
             ]);
         }
+        "service_logs" => {
+            let (service, lines) = service_log_request(args)?;
+            let unit = if service.ends_with(".service") {
+                std::borrow::Cow::Borrowed(service)
+            } else {
+                std::borrow::Cow::Owned(format!("{service}.service"))
+            };
+            cmd.args(["--no-pager", "--quiet", "--output=short-iso"])
+                .arg(format!("--unit={unit}"))
+                .arg(format!("--lines={lines}"));
+        }
         "lscpu" | "lsmod" | "lsusb" | "nproc" | "system_load" | "sensors" => {}
         "lspci" => {
             cmd.args(["-A", "linux-sysfs", "-nnk"]);
@@ -1300,6 +1442,9 @@ pub(super) fn run(
     if name == "service_status" {
         return Ok(json!({"stdout":text,"manager":command,"exit_code":0}));
     }
+    if name == "service_logs" {
+        return Ok(json!({"stdout":text,"source":"journal","exit_code":0}));
+    }
     if name == "curl" {
         let (body, code) = text.rsplit_once('\n').context("缺少 HTTP 狀態碼")?;
         return Ok(json!({"http_status":code.parse::<u16>()?,"body":body}));
@@ -1310,6 +1455,30 @@ pub(super) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn service_log_filters_exact_tags_and_omits_unfinished_lines() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("messages");
+        let old = "Dec  3 16:15:00 dev sshd[1]: old";
+        let newest = "2026-12-03T16:15:04+08:00 dev auth.info sshd[2]: newest";
+        let entries = [
+            old,
+            "Dec  3 16:15:01 dev sshd-helper[5]: sshd: keep this out",
+            "Dec  3 16:15:02 dev cron[5]: sshd[2]: keep this out too",
+            newest,
+            "Dec  3 16:15:05 dev sshd[3]: unfinished",
+        ];
+        std::fs::write(&path, entries.join("\n"))?;
+        let report = service_syslog_at(&path, "sshd.service", 2)?;
+        assert_eq!(report["stdout"], format!("{old}\n{newest}\n"));
+        assert_eq!(
+            service_syslog_at(&path, "sshd", 1)?["stdout"],
+            format!("{newest}\n")
+        );
+        Ok(())
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

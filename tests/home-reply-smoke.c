@@ -58,6 +58,17 @@ int main(int argc,char **argv) {
     on_frame(';',"1000"); on_frame('_',"已清除的舊回答");
     assert(!home_reading());
     on_frame(';',""); assert(!clearing_temporary);assert(!response.first && !response.last && !*heard);
+    on_frame('C',"test");
+    on_frame('a',"之前的回答");
+    on_frame('D',"尚未完成的回答");
+    assert(count==2 && stream && history[1].reply.first);
+    on_frame(0x1d,"");
+    assert(count==2 && stream && !history[1].reply.first);
+    on_frame('D',"修正後的回答");
+    on_frame('E',"");
+    on_frame(0x1d,"");
+    assert(strstr(history[0].reply.first->text,"之前的回答"));
+    assert(strstr(history[1].reply.first->text,"修正後的回答"));
     puts("繁中回覆超過 16 KiB，可觸控捲動、翻頁到底、保留結尾與到期清除");
     return 0;
 }

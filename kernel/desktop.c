@@ -1747,6 +1747,12 @@ void on_frame(char type, const char *text) {
         rich_append(&history[count - 1].reply, text);
         history[count - 1].measured_width = 0;
         break;
+    case 0x1d:
+        if (stream && count && history[count-1].role == 'a') {
+            rich_clear(&history[count - 1].reply);
+            history[count - 1].measured_width = 0;
+        }
+        break;
     case 'E':
         stream = false;
         break;
