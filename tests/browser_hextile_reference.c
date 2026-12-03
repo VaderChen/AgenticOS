@@ -109,11 +109,11 @@ static bool compare(unsigned w, unsigned h, size_t bytes) {
   limit = bytes;
   cursor = 0;
   bool valid = decode_reference(w, h);
-  cursor = 0;
+  RfbInput input = {.next = wire, .available = bytes};
   memset(actual, 0x55, sizeof actual);
-  assert(rfb_rectangle(5, actual, w, h, pull) == valid);
+  assert(rfb_hextile(actual, w, h, w, &input) == valid);
   if (valid) {
-    assert(cursor == bytes);
+    assert(!input.available);
     assert(!memcmp(actual, reference, (size_t)w * h * sizeof *actual));
   }
   return valid;

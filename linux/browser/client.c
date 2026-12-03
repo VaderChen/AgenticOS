@@ -133,6 +133,28 @@ static bool read_raw_pixels(void *ptr, size_t n) {
   }
   return true;
 }
+static bool refill_hextile(RfbInput *input, size_t minimum) {
+  input_start = (size_t)(input->next - incoming);
+  if (minimum > sizeof incoming || !refill_input(minimum))
+    return false;
+  input->next = incoming + input_start;
+  input->available = input_end - input_start;
+  return true;
+}
+
+static bool decode_rectangle(uint32_t encoding, uint32_t *pixels, unsigned w,
+                             unsigned h, unsigned stride) {
+  if (encoding != 5)
+    return rfb_rectangle_into(encoding, pixels, w, h, stride,
+                              encoding == 0 ? read_raw_pixels : readall);
+  RfbInput input = {.next = incoming + input_start, .available = input_end - input_start,
+                    .refill = refill_hextile};
+  if (!rfb_hextile(pixels, w, h, stride, &input))
+    return false;
+  input_start = (size_t)(input.next - incoming);
+  return true;
+}
+
 static bool send_to_guest(const void *buf, size_t n) {
   const char *p = buf;
   while (n) {
@@ -311,10 +333,9 @@ static bool session(void) {
           goto stop;
         continue;
       }
-      RfbRead read_pixels = encoding == 0 ? read_raw_pixels : readall;
       /* 首張內容公布前只有接收執行緒使用畫布，可依實際列距直接解碼各區塊。 */
       if (!first_content) {
-        if (!rfb_rectangle_into(encoding, display + (size_t)y * w + x, rw, rh, w, read_pixels))
+        if (!decode_rectangle(encoding, display + (size_t)y * w + x, rw, rh, w))
           goto stop;
         continue;
       }
@@ -351,7 +372,7 @@ static bool session(void) {
         rectangle = larger;
         capacity = count;
       }
-      if (!rfb_rectangle(encoding, rectangle, rw, rh, read_pixels))
+      if (!decode_rectangle(encoding, rectangle, rw, rh, rw))
         goto stop;
       pthread_mutex_lock(&lock);
       uint32_t *dest = display + (size_t)y * w + x;

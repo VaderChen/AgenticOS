@@ -13,6 +13,18 @@ static void fill(uint32_t *pixels, unsigned stride, unsigned x, unsigned y,
       pixels[(size_t)(y + row) * stride + x + col] = color;
 }
 
+/* 固定寬度讓編譯器一次寫完整個 16 像素的背景列。 */
+static void fill_tile(uint32_t *tile, unsigned stride, unsigned w, unsigned h,
+                      uint32_t color) {
+  if (w != 16 || h != 16) {
+    fill(tile, stride, 0, 0, w, h, color);
+    return;
+  }
+  for (unsigned row = 0; row < 16; row++)
+    for (unsigned col = 0; col < 16; col++)
+      tile[(size_t)row * stride + col] = color;
+}
+
 static unsigned network_u16(const uint8_t *bytes) {
   return ((unsigned)bytes[0] << 8) | bytes[1];
 }
@@ -46,7 +58,6 @@ static bool read_rre(uint32_t *pixels, unsigned w, unsigned h, unsigned stride,
   return true;
 }
 
-/* RFB 3.8 Hextile 依序傳送 16×16 格，色彩狀態只屬於目前矩形。 */
 bool rfb_rectangle_into(uint32_t encoding, uint32_t *pixels, unsigned w, unsigned h,
                         unsigned stride, RfbRead read_bytes) {
   if (!w || !h || w > 1920 || h > 1200 || stride < w || stride > 1920)
@@ -61,7 +72,32 @@ bool rfb_rectangle_into(uint32_t encoding, uint32_t *pixels, unsigned w, unsigne
   }
   if (encoding == 2)
     return read_rre(pixels, w, h, stride, read_bytes);
-  if (encoding != 5)
+  return false;
+}
+
+static inline const uint8_t *take(RfbInput *input, size_t bytes) {
+  if (bytes > input->available && (!input->refill || !input->refill(input, bytes)))
+    return NULL;
+  const uint8_t *next = input->next;
+  input->next += bytes;
+  input->available -= bytes;
+  return next;
+}
+
+static inline bool paint_subrect(uint32_t *tile, unsigned stride, unsigned tw,
+                                 unsigned th, unsigned dx, unsigned dy,
+                                 unsigned shape, uint32_t color) {
+  unsigned w = (shape >> 4) + 1, h = (shape & 15) + 1;
+  if (dx + w > tw || dy + h > th)
+    return false;
+  fill(tile, stride, dx, dy, w, h, color);
+  return true;
+}
+
+/* RFB 3.8 Hextile 依序傳送 16×16 格，色彩狀態只屬於目前矩形。 */
+bool rfb_hextile(uint32_t *pixels, unsigned w, unsigned h, unsigned stride,
+                RfbInput *input) {
+  if (!w || !h || w > 1920 || h > 1200 || stride < w || stride > 1920)
     return false;
   uint32_t bg = 0, fg = 0;
   bool have_bg = false, have_fg = false;
@@ -70,9 +106,10 @@ bool rfb_rectangle_into(uint32_t encoding, uint32_t *pixels, unsigned w, unsigne
     unsigned solid_width = 0;
     for (unsigned x = 0; x < w; x += 16) {
       unsigned tw = w - x > 16 ? 16 : w - x;
-      uint8_t mode;
-      if (!read_bytes(&mode, 1))
+      const uint8_t *flag = take(input, 1);
+      if (!flag)
         return false;
+      uint8_t mode = *flag;
       /* 相鄰空白格沿用同一背景，合成一個橫向區段後逐列連續寫入。 */
       if (mode == 0 && have_bg) {
         solid_width += tw;
@@ -83,57 +120,73 @@ bool rfb_rectangle_into(uint32_t encoding, uint32_t *pixels, unsigned w, unsigne
         solid_width = 0;
       }
       if (mode & 1) {
+        size_t row_bytes = tw * sizeof *pixels;
+        const uint8_t *rows = take(input, row_bytes * th);
+        if (!rows)
+          return false;
         for (unsigned j = 0; j < th; j++)
-          if (!read_bytes(pixels + (size_t)(y + j) * stride + x,
-                          tw * sizeof *pixels))
-            return false;
+          __builtin_memcpy(pixels + (size_t)(y + j) * stride + x,
+                           rows + j * row_bytes, row_bytes);
         have_fg = have_bg = false;
         continue;
       }
       if (mode & ~30u)
         return false;
       if (mode & 2) {
-        if (!read_bytes(&bg, 4))
+        const uint8_t *color = take(input, sizeof bg);
+        if (!color)
           return false;
+        __builtin_memcpy(&bg, color, sizeof bg);
         have_bg = true;
       }
       if (!have_bg)
         return false;
-      fill(pixels, stride, x, y, tw, th, bg);
+      uint32_t *tile = pixels + (size_t)y * stride + x;
+      fill_tile(tile, stride, tw, th, bg);
       if (mode & 4) {
-        if (!read_bytes(&fg, 4))
+        const uint8_t *color = take(input, sizeof fg);
+        if (!color)
           return false;
+        __builtin_memcpy(&fg, color, sizeof fg);
         have_fg = true;
       }
       if (!(mode & 8))
         continue;
-      uint8_t count;
-      if (!read_bytes(&count, 1))
+      const uint8_t *number = take(input, 1);
+      if (!number)
         return false;
+      uint8_t count = *number;
       bool colored = (mode & 16) != 0;
       if (count && !colored && !have_fg)
         return false;
-      /* 一格最多 255 筆。色彩與位置在串流連續排列，只需讀取一次。 */
-      uint8_t records[UINT8_MAX * 6];
+      /* 最多 255 筆子矩形，整組在接收緩衝區內連續排列。 */
       unsigned record_size = colored ? 6 : 2;
-      if (count && !read_bytes(records, count * record_size))
+      const uint8_t *pos = take(input, count * record_size);
+      if (!pos)
         return false;
-      const uint8_t *pos = records;
+      if (colored && tw == 16 && th == 16) {
+        for (unsigned j = 0; j < count; j++, pos += 6) {
+          uint32_t pixel;
+          __builtin_memcpy(&pixel, pos, sizeof pixel);
+          unsigned dx = pos[4] >> 4, dy = pos[4] & 15;
+          unsigned shape = pos[5];
+          if (!shape) {
+            /* 四位元座標一定落在完整格裡。 */
+            tile[(size_t)dy * stride + dx] = pixel;
+          } else if (!paint_subrect(tile, stride, 16, 16, dx, dy, shape, pixel))
+            return false;
+        }
+        have_fg = false;
+        continue;
+      }
       for (unsigned j = 0; j < count; j++, pos += record_size) {
         uint32_t pixel = fg;
         if (colored)
           __builtin_memcpy(&pixel, pos, sizeof pixel);
         const uint8_t *geometry = pos + record_size - 2;
         unsigned dx = geometry[0] >> 4, dy = geometry[0] & 15;
-        /* 兩個四位元座標必定落在完整格內，文字邊緣常見的單像素可直接寫入。 */
-        if (geometry[1] == 0 && tw == 16 && th == 16) {
-          pixels[(size_t)(y + dy) * stride + x + dx] = pixel;
-          continue;
-        }
-        unsigned sw = (geometry[1] >> 4) + 1, sh = (geometry[1] & 15) + 1;
-        if (dx + sw > tw || dy + sh > th)
+        if (!paint_subrect(tile, stride, tw, th, dx, dy, geometry[1], pixel))
           return false;
-        fill(pixels, stride, x + dx, y + dy, sw, sh, pixel);
       }
       if (mode & 16)
         have_fg = false;
@@ -142,9 +195,4 @@ bool rfb_rectangle_into(uint32_t encoding, uint32_t *pixels, unsigned w, unsigne
       fill(pixels, stride, w - solid_width, y, solid_width, th, bg);
   }
   return true;
-}
-
-bool rfb_rectangle(uint32_t encoding, uint32_t *pixels, unsigned w, unsigned h,
-                   RfbRead read_bytes) {
-  return rfb_rectangle_into(encoding, pixels, w, h, w, read_bytes);
 }

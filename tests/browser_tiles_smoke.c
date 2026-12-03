@@ -4,15 +4,27 @@
 #include <stdio.h>
 #include <string.h>
 static const uint8_t *cursor;
-static size_t left, pulls;
+static size_t left;
 static bool pull(void *out, size_t n) {
-  pulls++;
   if (n > left)
     return false;
   memcpy(out, cursor, n);
   cursor += n;
   left -= n;
   return true;
+}
+static bool decode(unsigned encoding, uint32_t *pixels, unsigned w, unsigned h,
+                   unsigned stride) {
+  if (encoding != 5)
+    return rfb_rectangle_into(encoding, pixels, w, h, stride, pull);
+  RfbInput input = {.next = cursor, .available = left};
+  bool result = rfb_hextile(pixels, w, h, stride, &input);
+  cursor = input.next;
+  left = input.available;
+  return result;
+}
+static bool decode_packed(unsigned encoding, uint32_t *pixels, unsigned w, unsigned h) {
+  return decode(encoding, pixels, w, h, w);
 }
 static void rre_smoke(void) {
   static uint32_t picture[300 * 260];
@@ -21,7 +33,7 @@ static void rre_smoke(void) {
       0x66, 0x55, 0x44, 0, 1, 0, 1, 1, 0, 4, 0, 2,
       0x99, 0x88, 0x77, 0, 1, 1, 1, 2, 0, 2, 0, 1};
   cursor = encoded; left = sizeof encoded;
-  assert(rfb_rectangle(2, picture, 300, 260, pull) && left == 0);
+  assert(decode_packed(2, picture, 300, 260) && left == 0);
   for (unsigned y = 0; y < 260; ++y)
     for (unsigned x = 0; x < 300; ++x) {
       uint32_t want = 0x112233;
@@ -31,27 +43,27 @@ static void rre_smoke(void) {
     }
   for (size_t size = 0; size < sizeof encoded; size++) {
     cursor = encoded; left = size;
-    assert(!rfb_rectangle(2, picture, 300, 260, pull));
+    assert(!decode_packed(2, picture, 300, 260));
   }
   encoded[17] = 0; /* 第一個矩形寬度為零。 */
   cursor = encoded; left = sizeof encoded;
-  assert(!rfb_rectangle(2, picture, 300, 260, pull));
+  assert(!decode_packed(2, picture, 300, 260));
   encoded[17] = 45; /* x=256，右界超過 300。 */
   cursor = encoded; left = sizeof encoded;
-  assert(!rfb_rectangle(2, picture, 300, 260, pull));
+  assert(!decode_packed(2, picture, 300, 260));
   encoded[0] = 255;
   cursor = encoded; left = sizeof encoded;
-  assert(!rfb_rectangle(2, picture, 300, 260, pull));
+  assert(!decode_packed(2, picture, 300, 260));
   uint8_t overlapping[8 + 5 * 12] = {0, 0, 0, 5};
   for (unsigned i = 0; i < 5; ++i) {
     overlapping[8 + 12 * i + 9] = 3;
     overlapping[8 + 12 * i + 11] = 3;
   }
   cursor = overlapping; left = sizeof overlapping;
-  assert(!rfb_rectangle(2, picture, 3, 3, pull));
+  assert(!decode_packed(2, picture, 3, 3));
   const uint8_t solid[] = {0, 0, 0, 0, 5, 6, 7, 0};
   cursor = solid; left = sizeof solid;
-  assert(rfb_rectangle(2, picture, 300, 260, pull) && !left);
+  assert(decode_packed(2, picture, 300, 260) && !left);
   assert(picture[0] == 0x070605 && picture[300 * 260 - 1] == 0x070605);
 }
 
@@ -61,10 +73,10 @@ static void strided(unsigned encoding, const void *data, size_t bytes, unsigned 
   assert(w + 3 < STRIDE && h + 1 < ROWS);
   memset(canvas, 0xa5, sizeof canvas);
   cursor = data; left = bytes;
-  assert(!rfb_rectangle_into(encoding, canvas + STRIDE + 3, w, h, w - 1, pull) && left == bytes);
-  assert(rfb_rectangle(encoding, packed, w, h, pull) && left == 0);
+  assert(!decode(encoding, canvas + STRIDE + 3, w, h, w - 1) && left == bytes);
+  assert(decode_packed(encoding, packed, w, h) && left == 0);
   cursor = data; left = bytes;
-  assert(rfb_rectangle_into(encoding, canvas + STRIDE + 3, w, h, STRIDE, pull) && left == 0);
+  assert(decode(encoding, canvas + STRIDE + 3, w, h, STRIDE) && left == 0);
   for (unsigned y = 0; y < ROWS; ++y)
     for (unsigned x = 0; x < STRIDE; ++x) {
       uint32_t expected = (y >= 1 && y < 1 + h && x >= 3 && x < 3 + w)
@@ -81,7 +93,7 @@ int main(void) {
   uint32_t frame[17 * 17] = {0};
   cursor = data;
   left = sizeof data;
-  assert(rfb_rectangle(5, frame, 17, 17, pull) && !left);
+  assert(decode_packed(5, frame, 17, 17) && !left);
   assert(frame[0] == 0x010203 && frame[16] == 0x010203 &&
          frame[2 * 17 + 1] == 0x0a0b0c && frame[4 * 17 + 2] == 0x0a0b0c);
   assert(frame[16 * 17] == 99 && frame[16 * 17 + 16] == 8);
@@ -93,7 +105,7 @@ int main(void) {
   const uint8_t damaged[] = {26, 0, 0, 0, 0, 1, 1, 2, 3, 0, 0xff, 0xff};
   cursor = damaged;
   left = sizeof damaged;
-  assert(!rfb_rectangle(5, frame, 16, 16, pull));
+  assert(!decode_packed(5, frame, 16, 16));
   /* 最長的獨立色彩清單含 255 筆，重疊區應保留最後一筆的顏色。 */
   uint8_t colored[6 + 255 * 6] = {26, 0, 0, 0, 0, 255};
   for (unsigned i = 0; i < 255; ++i) {
@@ -103,23 +115,22 @@ int main(void) {
   }
   cursor = colored;
   left = sizeof colored;
-  pulls = 0;
-  assert(rfb_rectangle(5, frame, 16, 16, pull) && !left);
-  assert(pulls <= 4 && frame[255] == 0x1200fe && frame[254] == 0);
+  assert(decode_packed(5, frame, 16, 16) && !left);
+  assert(frame[255] == 0x1200fe && frame[254] == 0);
   cursor = colored;
   left = sizeof colored - 1;
-  assert(!rfb_rectangle(5, frame, 16, 16, pull));
+  assert(!decode_packed(5, frame, 16, 16));
   colored[sizeof colored - 1] = 1;
   cursor = colored;
   left = sizeof colored;
-  assert(!rfb_rectangle(5, frame, 16, 16, pull));
+  assert(!decode_packed(5, frame, 16, 16));
   /* 同色橫列必須在背景改色、子矩形、列尾及最右側的不完整格正確收束。 */
   const uint8_t solids[] = {2, 1, 0, 0, 0, 0, 0, 2, 2, 0, 0, 0,
                             0, 0, 14, 1, 0, 0, 0, 3, 0, 0, 0, 1, 0, 0, 0};
   uint32_t bands[17 * 49];
   cursor = solids;
   left = sizeof solids;
-  assert(rfb_rectangle(5, bands, 49, 17, pull) && !left);
+  assert(decode_packed(5, bands, 49, 17) && !left);
   for (unsigned y = 0; y < 17; ++y)
     for (unsigned x = 0; x < 49; ++x) {
       unsigned expected = y < 16 ? (x < 48 ? 1 : 2) : (x < 32 ? 2 : x == 32 ? 3 : 1);
@@ -129,7 +140,7 @@ int main(void) {
   cursor = blank;
   left = sizeof blank;
   static uint32_t screen[960 * 520];
-  assert(rfb_rectangle(5, screen, 960, 520, pull) && !left);
+  assert(decode_packed(5, screen, 960, 520) && !left);
   printf("960×520 單色畫格，原始 %zu B，Hextile %zu B\n", sizeof screen,
          sizeof blank);
   return 0;

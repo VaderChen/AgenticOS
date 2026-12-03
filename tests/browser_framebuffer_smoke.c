@@ -162,6 +162,36 @@ static void copy_update(unsigned x, unsigned y, unsigned w, unsigned h,
   check_frame();
 }
 
+static void check_fragmented_hextile(void) {
+  enum { SIDE = 64, TILES_PER_ROW = SIDE / 16, COUNT = 255 };
+  uint8_t tiles[TILES_PER_ROW * TILES_PER_ROW][6 + COUNT * 6] = {0};
+  _Static_assert(sizeof tiles > sizeof incoming, "Hextile 測試須跨越接收緩衝區");
+  const unsigned left = 9, top = 6;
+  for (unsigned tile = 0; tile < TILES_PER_ROW * TILES_PER_ROW; tile++) {
+    uint8_t *wire = tiles[tile];
+    wire[0] = 26;
+    wire[1] = tile + 1;
+    wire[5] = COUNT;
+    for (unsigned i = 0; i < COUNT; i++) {
+      wire[6 + i * 6] = i;
+      wire[8 + i * 6] = 0x12;
+      wire[10 + i * 6] = 0xff;
+    }
+  }
+  update(left, top, SIDE, SIDE, 5);
+  const uint8_t *wire = (const uint8_t *)&tiles;
+  size_t cut = sizeof incoming - 5;
+  put(wire, cut);
+  check_frame(); /* 整個矩形完整前，仍顯示上一個畫格。 */
+  put(wire + cut, sizeof tiles - cut);
+  for (unsigned y = 0; y < SIDE; y++)
+    for (unsigned x = 0; x < SIDE; x++)
+      expected[top + y][left + x] = x % 16 == 15 && y % 16 == 15
+          ? 0x1200fe : y / 16 * TILES_PER_ROW + x / 16 + 1;
+  take(10);
+  check_frame();
+}
+
 static size_t saturate_connection(void) {
   int size = 2048;
   assert(setsockopt(linkfd, SOL_SOCKET, SO_SNDBUF, &size, sizeof size) == 0);
@@ -332,6 +362,8 @@ int main(void) {
   memcpy(expected[88], source_pixels, 8 * sizeof source_pixels[0]);
   take(10);
   check_frame();
+
+  check_fragmented_hextile();
 
   /* 超過預讀緩衝區後中斷，已直接收進暫存區的半張新畫面也不能提前公布。 */
   update(0, 0, W, H, 0);
