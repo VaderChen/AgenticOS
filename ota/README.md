@@ -32,6 +32,10 @@ scripts/prepare-tablet-webview-kernel.sh /path/to/linux p10-current.config p10-n
 
 Lenovo 公開的 `S000018_20180913_ROW` 封包已核對 SHA-256，內含 3.18.71 原始碼。已用該份原始碼及社群 3.18.120 參考版本各解析一次實機組態，兩者均可啟用所需的沙箱功能並保留 `MODVERSIONS`、強制模組簽章與 SHA-512 設定。兩份來源均少了實機啟用的 `CONFIG_INPUT_T316` 與 `CONFIG_CAMERA_TAB5_P10`。平板正在使用的 Qualcomm Wi-Fi 模組另帶現行核心的 `vermagic` 和模組簽章。候選核心仍須配對 WLAN 模組與驗證觸控、顯示、eMMC 和 USB 後，才能作為 P10 開機版本。[Lenovo 原始碼下載](https://support.lenovo.com/bs/en/downloads/ds506312-open-source-code-tab-p10-smart-tab-10-tablet-tb-x705f) · [社群 3.18.120 參考版本](https://github.com/greipfrut/android_kernel_lenovo_X705F/tree/d159af961ea4863fa971edbd0f00ea4117b9c0ea)
 
+上游 SDM450 可參考 TB-X605F 的裝置樹。P10 實機裝置樹的觸控同樣使用 I²C `0x38`、GPIO 65 中斷和 GPIO 64 重設。TB-X605F 的上游板檔採 `boe,tv101wum-ll2`，P10 的原廠開機參數選用 `boe_ft8201_1080p_video` 面板序列。移植顯示時須核對面板初始化、時序與供電。[Linux 上游 TB-X605F 裝置樹](https://linux.googlesource.com/linux/kernel/git/torvalds/linux/+/refs/heads/master/arch/arm64/boot/dts/qcom/sdm450-lenovo-tbx605f.dts)
+
+社群 3.18.120 參考來源已用 Lenovo 封包內的 GCC 4.9 編出 ARM64 `Image.gz`。離線檢查已核對 ARM64 表頭、內嵌組態和強制模組簽章。相機子目錄的 GCC 版本探測仍呼叫封包裡的舊 Python 包裝器，建置的實際編譯工作則直接使用 GCC。這份映像供離線比對。可在平板開機的候選版需要同次建置並簽署配對的 WLAN 模組，再驗證板級驅動。
+
 ## 登入這台已安裝的平板
 
 在 Mac 連接 USB 後執行下列命令，以 `root` 登入。密碼保存在本機的 `dist/TB-X705F-Linux/access/console-password`。平板直接顯示 AgenticOS 觸控桌面，USB 另提供互動式 shell。離開時先執行 `exit`，再按 Control-A、反斜線，確認離開 `screen`。
