@@ -38,6 +38,96 @@ static void tap(int x,int y) {
   linux_pointer(x,y,false,true);
 }
 
+static void pointer(int x,int y,bool down,bool mouse) {
+  linux_pointer(x,y+LINUX_STATUS_HEIGHT,down,mouse);
+}
+
+static void grab_title(const struct Window *p,bool mouse) {
+  pointer(p->x+35,p->y+16,false,mouse);
+  pointer(p->x+35,p->y+16,true,mouse);
+}
+
+static void arrange_key(unsigned scan) {
+  on_key(KEY_RIGHT_CTRL,true);
+  on_key(KEY_RIGHT_SUPER,true);
+  key(scan);
+  on_key(KEY_RIGHT_SUPER,false);
+  on_key(KEY_RIGHT_CTRL,false);
+}
+
+static void verify_snap(void) {
+  window_open(WIN_TERMINAL);
+  const struct Window *left = window_get(WIN_TERMINAL);
+  struct Window original = *left;
+  grab_title(left,true);
+  pointer(1,220,true,true);
+  assert(left->placement == WINDOW_FLOATING && snap_preview == WINDOW_LEFT);
+  draw(HEIGHT,getenv("AOS_WINDOW_SNAP_PREVIEW"));
+  assert(pixels[(220+LINUX_STATUS_HEIGHT)*WIDTH+3] == ACCENT);
+  pointer(1,220,false,true);
+  assert(left->placement == WINDOW_LEFT && left->x == 3 && left->w == WIDTH/2-6);
+  assert(left->y+left->h == BODY-SNAP_BOTTOM_INSET && drag == WIN_NONE);
+
+  window_open(WIN_TIME);
+  const struct Window *right = window_get(WIN_TIME);
+  grab_title(right,false);
+  pointer(WIDTH-1,210,true,false);
+  assert(snap_preview == WINDOW_RIGHT);
+  pointer(WIDTH-1,210,false,false);
+  assert(right->placement == WINDOW_RIGHT && right->x == WIDTH/2+3);
+  assert(left->x+left->w < right->x && left->h == right->h);
+  draw(HEIGHT,getenv("AOS_WINDOW_SNAP_SCREENSHOT"));
+
+  /* 鍵盤與按鈕共用原始尺寸，換邊及最大化時保留還原目的地。 */
+  tap(left->x+35,left->y+16);
+  assert(left->placement == WINDOW_LEFT);
+  arrange_key(KEY_RIGHT);
+  assert(left->placement == WINDOW_RIGHT);
+  arrange_key(KEY_UP);
+  assert(left->placement == WINDOW_MAXIMIZED && left->w == WIDTH-6);
+  arrange_key(KEY_DOWN);
+  assert(left->placement == WINDOW_FLOATING && left->x == original.x && left->y == original.y &&
+         left->w == original.w && left->h == original.h);
+
+  grab_title(left,true);
+  pointer(200,-1,true,true);
+  assert(snap_preview == WINDOW_MAXIMIZED);
+  pointer(200,-1,false,true);
+  assert(left->placement == WINDOW_MAXIMIZED);
+  grab_title(left,true);
+  pointer(1,230,true,true);
+  assert(left->w == original.w && snap_preview == WINDOW_LEFT);
+  desktop_release_pointer();
+  assert(drag == WIN_NONE && snap_preview == WINDOW_FLOATING && left->placement == WINDOW_FLOATING);
+  pointer(1,230,false,true);
+  original = *left;
+  arrange_key(KEY_LEFT);
+  tap(left->x+left->w-100,left->y+16);
+  assert(left->placement == WINDOW_FLOATING && left->x == original.x && left->y == original.y &&
+         left->w == original.w && left->h == original.h);
+
+  arrange_key(KEY_LEFT);
+  int edge_x = left->x+left->w-2, edge_y = left->y+160;
+  pointer(edge_x,edge_y,true,true);
+  pointer(edge_x+26,edge_y,true,true);
+  pointer(edge_x+26,edge_y,false,true);
+  assert(left->placement == WINDOW_FLOATING && left->w == WIDTH/2-6+26);
+  window_close(WIN_TIME);
+  window_close(WIN_TERMINAL);
+
+  window_open(WIN_FILES);
+  const struct Window *file_window = window_get(WIN_FILES);
+  int original_width = file_window->w;
+  arrange_key(KEY_LEFT);
+  assert(file_window->placement == WINDOW_FLOATING && file_window->w == original_width);
+  windows_size(1280,BODY);
+  arrange_key(KEY_LEFT);
+  assert(file_window->placement == WINDOW_LEFT && file_window->w == 634);
+  windows_size(WIDTH,BODY);
+  assert(file_window->placement == WINDOW_FLOATING && file_window->w == original_width);
+  window_close(WIN_FILES);
+}
+
 static enum WinId selection(void) {
   assert(windows_switcher_active());
   return switcher.ids[switcher.selected];
@@ -179,6 +269,7 @@ int main(int argc,char **argv) {
   key(KEY_TAB);
   on_key(KEY_LEFT_ALT,false);
   assert(!windows_switcher_active() && window_focus() == WIN_NONE);
+  verify_snap();
   verify_keyboard();
   verify_touch();
 
@@ -188,5 +279,5 @@ int main(int argc,char **argv) {
   draw(SHORT_HEIGHT,getenv("AOS_WINDOW_SWITCHER_MENU_SCREENSHOT"));
   assert(linux_surface_tap(96,358,WIDTH,SHORT_BODY));
   assert(window_focus() == WIN_POWER_ACTIONS);
-  puts("視窗切換、反向循環、取消、最小化還原、觸控、捲軸與短視窗選單均通過。");
+  puts("視窗貼齊、預覽、還原、邊緣縮放及視窗切換均通過。");
 }

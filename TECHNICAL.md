@@ -84,6 +84,8 @@ P10 可用實體音量鍵調整喇叭音量。按鍵時會短暫顯示音量條�
 
 按住 Alt 並連按 Tab，可依最近使用順序選擇開啟的視窗，放開 Alt 時切換。加按 Shift 可反向選擇，按 Esc 可取消。左上系統選單的「切換視窗」或 Ctrl+Alt+Tab 可開啟常駐選單，使用滑鼠、觸控或方向鍵與 Enter 選擇。選取已最小化的項目會還原原視窗。切換器顯示視窗名稱與圖示，由桌面既有的繪圖流程合成。[Windows 視窗切換快捷鍵](https://support.microsoft.com/en-us/windows/hardware/input-devices/windows-keyboard-tips-and-tricks)
 
+用滑鼠或觸控拖曳標題列到螢幕左、右邊緣，看到外框後放開，即可把視窗並排。拖到頂端可最大化。也可按 Ctrl+Super（Windows 鍵或 Command）加左、右方向鍵貼齊，加上方向鍵最大化，加下方向鍵還原。點視窗的還原按鈕可回到原尺寸與位置。左右貼齊會保留底部 Dock 的操作空間，視窗的最小尺寸須能放入半屏。[Windows 視窗貼齊](https://support.microsoft.com/en-us/windows/experience/snap-your-windows)
+
 點右上角藍牙圖示，或從「系統設定」開啟「藍牙」。先讓鍵盤或滑鼠進入配對模式，點「搜尋裝置」，選取名稱後點「配對」。若鍵盤要求輸入畫面上的數字，請在該鍵盤輸入後按 Enter。裝置詳細資料可用來連線、中斷連線或移除配對。
 
 X64 與 ARM64 桌面共用相同的藍牙介面與 Rust 服務協定。一般 Linux 需啟用系統 D-Bus 及 BlueZ 的 `bluetoothd`。P10 的板級服務將 Qualcomm 控制器連到隔離的 BlueZ 客體，再把鍵鼠事件送入桌面的 Linux 輸入層。配對金鑰保存在獨立資料碟，更新客體時會保留。已配對周邊且藍牙開啟時，服務會保持可連線。沒有配對或連線時，關閉視窗後會釋放客體記憶體。

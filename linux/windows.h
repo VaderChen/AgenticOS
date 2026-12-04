@@ -20,11 +20,13 @@ enum WinId {
   WIN_INSTALL, WIN_OTA, WIN_PROVIDER, WIN_DEVELOPMENT, WIN_POWER_ACTIONS, WIN_VAULT, WIN_FILES, WIN_TOOL_LOG, WIN_COUNT,
   WIN_NONE
 };
+enum WindowPlacement { WINDOW_FLOATING, WINDOW_LEFT, WINDOW_RIGHT, WINDOW_MAXIMIZED };
 struct Window {
   int x, y, w, h;
   int old_x, old_y, old_w, old_h;
   int min_w, min_h;
-  bool open, minimized, maximized;
+  enum WindowPlacement placement;
+  bool open, minimized;
 };
 void windows_size(int width, int height);
 void window_open(enum WinId id);
@@ -41,6 +43,8 @@ bool windows_press(int x, int y,
                    void (*content)(enum WinId, int, int, int, int));
 bool windows_context(int x, int y, bool (*content)(enum WinId, int, int, int, int));
 bool windows_move(int x, int y, bool down);
+void windows_cancel_move(void);
+bool windows_place_key(unsigned key, bool down);
 bool windows_switcher_available(void);
 bool windows_switcher_active(void);
 void windows_switcher_open(bool hold_alt, bool reverse);

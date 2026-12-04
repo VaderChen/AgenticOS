@@ -24,10 +24,13 @@ static enum WinId order[WIN_COUNT], drag = WIN_NONE;
 static int sw, sh, dx, dy;
 static unsigned resize_edges;
 static uint64_t next_loading_refresh;
-enum { WINDOW_RADIUS = 10, EDGE_GRAB = 9 };
+enum { WINDOW_RADIUS = 10, EDGE_GRAB = 9, SNAP_DISTANCE = 14, DRAG_THRESHOLD = 8,
+       SNAP_BOTTOM_INSET = 68 };
 enum { EDGE_LEFT = 1, EDGE_RIGHT = 2, EDGE_TOP = 4, EDGE_BOTTOM = 8 };
 struct RectBounds { int left, top, right, bottom; };
-static struct RectBounds grabbed;
+static struct RectBounds grabbed, drag_restore;
+static enum WindowPlacement snap_preview;
+static bool title_dragged;
 enum { SWITCHER_ROW = 40, SWITCHER_HEADER = 42, SWITCHER_FOOT = 10 };
 static struct {
   enum WinId ids[WIN_COUNT];
@@ -163,6 +166,57 @@ static void draw_rounded(int x, int y, int w, int h, int r, unsigned c,
 void rounded(int x, int y, int w, int h, int r, unsigned c) {
   draw_rounded(x, y, w, h, r, c, NULL);
 }
+
+static struct RectBounds window_bounds(const struct Window *p) {
+  return (struct RectBounds){p->x,p->y,p->x+p->w,p->y+p->h};
+}
+
+static struct RectBounds restore_bounds(const struct Window *p) {
+  return (struct RectBounds){p->old_x,p->old_y,p->old_x+p->old_w,p->old_y+p->old_h};
+}
+
+static void set_window_bounds(struct Window *p, struct RectBounds rect) {
+  p->x = rect.left;
+  p->y = rect.top;
+  p->w = rect.right-rect.left;
+  p->h = rect.bottom-rect.top;
+}
+
+static void restore_window(struct Window *p) {
+  p->w = bound(p->old_w,1,sw);
+  p->h = bound(p->old_h,1,sh);
+  p->x = bound(p->old_x,0,sw-p->w);
+  p->y = bound(p->old_y,0,sh-40);
+  p->placement = WINDOW_FLOATING;
+}
+
+static bool placement_bounds(const struct Window *p, enum WindowPlacement placement,
+                             struct RectBounds *result) {
+  *result = (struct RectBounds){3,2,sw-3,sh-4};
+  if (placement == WINDOW_MAXIMIZED) return true;
+  result->bottom = sh-SNAP_BOTTOM_INSET;
+  if (placement == WINDOW_LEFT) result->right = sw/2-3;
+  else result->left = sw/2+3;
+  return result->right-result->left >= p->min_w && result->bottom-result->top >= p->min_h;
+}
+
+static bool place_window(struct Window *p, enum WindowPlacement placement, struct RectBounds restore) {
+  if (p->placement == placement) return false;
+  if (placement == WINDOW_FLOATING) {
+    restore_window(p);
+    return true;
+  }
+  struct RectBounds rect;
+  if (!placement_bounds(p,placement,&rect)) return false;
+  p->old_x = restore.left;
+  p->old_y = restore.top;
+  p->old_w = restore.right-restore.left;
+  p->old_h = restore.bottom-restore.top;
+  set_window_bounds(p,rect);
+  p->placement = placement;
+  return true;
+}
+
 void windows_size(int w, int h) {
   static bool initialized;
   if (!initialized) {
@@ -170,8 +224,17 @@ void windows_size(int w, int h) {
       order[i] = (enum WinId)i;
     initialized = true;
   }
+  if (w == sw && h == sh) return;
+  windows_cancel_move();
   sw = w;
   sh = h;
+  for (int i = 0; i < WIN_COUNT; ++i) {
+    struct Window *p = &windows[i];
+    if (!p->open || p->placement == WINDOW_FLOATING) continue;
+    struct RectBounds rect;
+    if (placement_bounds(p,p->placement,&rect)) set_window_bounds(p,rect);
+    else restore_window(p);
+  }
 }
 const struct Window *window_get(enum WinId id) { return &windows[id]; }
 static void raise(enum WinId id) {
@@ -192,6 +255,7 @@ enum WinId window_focus(void) {
 }
 void window_open(enum WinId id) {
   windows_switcher_cancel();
+  windows_cancel_move();
   struct Window *p = &windows[id];
   if (!p->open) {
     bool large = id == WIN_INSTALL || id == WIN_WIFI || id == WIN_BLUETOOTH || id == WIN_APPS || id == WIN_CONSOLE ||
@@ -236,12 +300,13 @@ void window_open(enum WinId id) {
 }
 void window_close(enum WinId id) {
   if (id == WIN_PROVIDER && !provider_close()) return;
-  if (id == drag) drag = WIN_NONE;
+  if (id == drag) windows_cancel_move();
   if (id == WIN_FILES) {
     if (window_focus() == id && files_editor()) desktop_discard_input();
     files_close();
   }
-  windows[id].open = windows[id].minimized = windows[id].maximized = false;
+  windows[id].open = windows[id].minimized = false;
+  windows[id].placement = WINDOW_FLOATING;
   for (int i = 0; i < switcher.count; ++i) {
     if (switcher.ids[i] != id) continue;
     --switcher.count;
@@ -264,7 +329,7 @@ static bool has(int x, int y, int a, int b, int w, int h) {
   return x >= a && x < a + w && y >= b && y < b + h;
 }
 static unsigned edge_at(const struct Window *p, int x, int y) {
-  if (p->maximized || (y >= 4 && y < 33 && x >= p->w - 117 && x < p->w - 6))
+  if (p->placement == WINDOW_MAXIMIZED || (y >= 4 && y < 33 && x >= p->w - 117 && x < p->w - 6))
     return 0;
   unsigned edges = x < EDGE_GRAB ? EDGE_LEFT : x >= p->w - EDGE_GRAB ? EDGE_RIGHT : 0;
   if (y < EDGE_GRAB) edges |= EDGE_TOP;
@@ -276,7 +341,9 @@ static void grab_window(enum WinId id, const struct Window *p, int x, int y, uns
   dx = x;
   dy = y;
   resize_edges = edges;
-  grabbed = (struct RectBounds){p->x, p->y, p->x + p->w, p->y + p->h};
+  grabbed = window_bounds(p);
+  drag_restore = p->placement == WINDOW_FLOATING ? grabbed : restore_bounds(p);
+  title_dragged = false;
 }
 /* 內容矩形的四角都須落在同一個上層視窗完全不透明的視窗底色內。 */
 static bool content_covered(int index) {
@@ -345,7 +412,7 @@ static void draw_frame(enum WinId id, const struct Window *p, unsigned title_fil
   label(p->x + 14, p->y + 10, window_title(id), INK, 1, p->x + p->w - (controls ? 120 : 14));
   if (!controls) return;
   rounded(p->x + p->w - 113, p->y + 4, 32, 27, 7, 0xaacfb4);
-  linux_icon(p->maximized ? IC_RESTORE : IC_MAXIMIZE, p->x + p->w - 106,
+  linux_icon(p->placement != WINDOW_FLOATING ? IC_RESTORE : IC_MAXIMIZE, p->x + p->w - 106,
              p->y + 8, 18, 0x31553b, 0);
   rounded(p->x + p->w - 76, p->y + 4, 32, 27, 7, 0xf1ce76);
   linux_icon(IC_MINIMIZE, p->x + p->w - 69, p->y + 8, 18, 0x594b2a, 0);
@@ -388,6 +455,18 @@ static struct RectBounds minimized_tile(int index) {
   return (struct RectBounds){left,y,left+112,y+32};
 }
 
+static void draw_snap_preview(void) {
+  if (drag == WIN_NONE || snap_preview == WINDOW_FLOATING) return;
+  struct RectBounds r;
+  if (!placement_bounds(&windows[drag],snap_preview,&r)) return;
+  linux_protect_browser_frame();
+  int w = r.right-r.left, h = r.bottom-r.top;
+  rect(r.left,r.top,w,3,ACCENT);
+  rect(r.left,r.bottom-3,w,3,ACCENT);
+  rect(r.left,r.top+3,3,h-6,ACCENT);
+  rect(r.right-3,r.top+3,3,h-6,ACCENT);
+}
+
 void windows_draw(void (*content)(enum WinId, int, int)) {
   enum WinId focus = window_focus();
   for (int i = 0; i < WIN_COUNT; i++) {
@@ -419,6 +498,7 @@ void windows_draw(void (*content)(enum WinId, int, int)) {
       rounded(r.left,r.top,112,32,8,0xd2d9d5);
       label(r.left+8,r.top+8,window_title(i),INK,1,r.right-4);
     }
+  draw_snap_preview();
 }
 bool windows_press(int x, int y,
                    void (*content)(enum WinId, int, int, int, int)) {
@@ -446,26 +526,10 @@ bool windows_press(int x, int y,
         window_close(id);
       else if (xx >= p->w - 80)
         p->minimized = true;
-      else if (xx >= p->w - 117) {
-        if (!p->maximized) {
-          p->old_x = p->x;
-          p->old_y = p->y;
-          p->old_w = p->w;
-          p->old_h = p->h;
-          p->x = 3;
-          p->y = 2;
-          p->w = sw - 6;
-          p->h = sh - 6;
-        } else {
-          p->x = p->old_x;
-          p->y = p->old_y;
-          p->w = p->old_w;
-          p->h = p->old_h;
-        }
-        p->maximized = !p->maximized;
-      } else if (!p->maximized) {
+      else if (xx >= p->w - 117)
+        place_window(p,p->placement == WINDOW_FLOATING ? WINDOW_MAXIMIZED : WINDOW_FLOATING,window_bounds(p));
+      else
         grab_window(id, p, x, y, 0);
-      }
     } else
       content(id, xx - 2, yy - 36, p->w - 4, p->h - 40);
     return true;
@@ -485,12 +549,50 @@ bool windows_context(int x, int y, bool (*content)(enum WinId, int, int, int, in
   }
   return false;
 }
+
+static enum WindowPlacement placement_at(const struct Window *p, int x, int y) {
+  enum WindowPlacement placement = WINDOW_FLOATING;
+  if (y < SNAP_DISTANCE) placement = WINDOW_MAXIMIZED;
+  else if (x < SNAP_DISTANCE) placement = WINDOW_LEFT;
+  else if (x >= sw-SNAP_DISTANCE) placement = WINDOW_RIGHT;
+  struct RectBounds rect;
+  if (placement != WINDOW_FLOATING && placement_bounds(p,placement,&rect)) return placement;
+  return WINDOW_FLOATING;
+}
+
+void windows_cancel_move(void) {
+  if (drag == WIN_NONE) return;
+  drag = WIN_NONE;
+  snap_preview = WINDOW_FLOATING;
+  desktop_invalidate();
+}
+
+bool windows_place_key(unsigned key, bool down) {
+  enum WinId id = window_focus();
+  if (id == WIN_NONE) return false;
+  enum WindowPlacement placement;
+  switch (key) {
+    case KEY_LEFT: placement = WINDOW_LEFT; break;
+    case KEY_RIGHT: placement = WINDOW_RIGHT; break;
+    case KEY_UP: placement = WINDOW_MAXIMIZED; break;
+    case KEY_DOWN: placement = WINDOW_FLOATING; break;
+    default: return false;
+  }
+  if (down) {
+    struct Window *p = &windows[id];
+    windows_cancel_move();
+    struct RectBounds restore = p->placement == WINDOW_FLOATING ? window_bounds(p) : restore_bounds(p);
+    if (place_window(p,placement,restore)) desktop_invalidate();
+  }
+  return true;
+}
+
 bool windows_move(int x, int y, bool down) {
   if (drag == WIN_NONE)
     return false;
   struct Window *p = &windows[drag];
-  if (!p->open || p->minimized || p->maximized) {
-    drag = WIN_NONE;
+  if (!p->open || p->minimized) {
+    windows_cancel_move();
     return true;
   }
   int delta_x = x - dx, delta_y = y - dy;
@@ -502,15 +604,32 @@ bool windows_move(int x, int y, bool down) {
       right = bound(right + delta_x, left + p->min_w, right > sw ? right : sw);
     if (resize_edges & EDGE_BOTTOM)
       bottom = bound(bottom + delta_y, top + p->min_h, bottom > sh ? bottom : sh);
-    p->x = left;
-    p->y = top;
-    p->w = right - left;
-    p->h = bottom - top;
+    struct RectBounds current = window_bounds(p);
+    if (left != current.left || top != current.top || right != current.right || bottom != current.bottom) {
+      p->placement = WINDOW_FLOATING;
+      set_window_bounds(p,(struct RectBounds){left,top,right,bottom});
+    }
   } else if (down) {
+    if (abs(delta_x) >= DRAG_THRESHOLD || abs(delta_y) >= DRAG_THRESHOLD) title_dragged = true;
+    if (p->placement != WINDOW_FLOATING) {
+      if (!title_dragged) return true;
+      restore_window(p);
+      int anchor = (dx-grabbed.left)*p->w/(grabbed.right-grabbed.left);
+      p->x = bound(x-anchor,0,sw-p->w);
+      p->y = bound(y-(dy-grabbed.top),0,sh-40);
+      dx = x;
+      dy = y;
+      grabbed = window_bounds(p);
+      delta_x = delta_y = 0;
+    }
     p->x = bound(grabbed.left + delta_x, 0, sw - p->w);
     p->y = bound(grabbed.top + delta_y, 0, sh - 40);
+    if (title_dragged) snap_preview = placement_at(p,x,y);
+  } else if (title_dragged) {
+    enum WindowPlacement placement = placement_at(p,x,y);
+    if (placement != WINDOW_FLOATING) place_window(p,placement,drag_restore);
   }
-  if (!down) drag = WIN_NONE;
+  if (!down) windows_cancel_move();
   return true;
 }
 
@@ -532,7 +651,7 @@ void windows_switcher_open(bool hold_alt,bool reverse) {
     if (id != focus && windows[id].open) switcher.ids[switcher.count++] = id;
   }
   if (!switcher.count) return;
-  drag = WIN_NONE;
+  windows_cancel_move();
   switcher.hold_alt = hold_alt;
   switcher.first = 0;
   switcher.selected = hold_alt && focus != WIN_NONE && switcher.count > 1 ?

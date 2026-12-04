@@ -1223,6 +1223,7 @@ void keyboard_toggle(void) {
 void linux_reset_input_modifiers(void) {
   key_modifiers = 0;
   desktop_reset_input_keys();
+  windows_cancel_move();
   windows_switcher_cancel();
 }
 void keyboard_reset(void) {
@@ -1359,6 +1360,10 @@ bool linux_surface_key(unsigned key, bool down) {
     return true;
   }
   if (context_key(key,down)) return true;
+  if (ctrl && command && !alt && !shift && windows_place_key(key,down)) {
+    if (down) shell_menu_close();
+    return true;
+  }
   enum WinId target = window_focus();
   bool clipboard_modifiers = ctrl || command;
   if (target == WIN_TERMINAL) {

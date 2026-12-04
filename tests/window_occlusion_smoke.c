@@ -4,6 +4,9 @@
 #include "../linux/browser/client.c"
 #include "../linux/app-view.h"
 #include "../linux/graphics/client.h"
+#include "../linux/shell-menu.h"
+#include "../linux/terminal.h"
+#include "../linux/tool-log.h"
 #include "../linux/webview/protocol.h"
 #include <assert.h>
 #include <time.h>
@@ -67,10 +70,13 @@ void monitor_close(void) {}
 void hardware_close(void) {}
 bool provider_close(void) { return true; }
 bool power_waiting(void) { return false; }
-void terminal_close(void) {}
+void terminal_close(bool detached) { (void)detached; }
 void vault_view_close(void) {}
 void files_close(void) {}
 bool files_image_visible(void) { return false; }
+void tool_log_clear(void) {}
+int shell_dock_right(int w) { (void)w; return 0; }
+bool shell_dock_restores(enum WinId id) { (void)id; return false; }
 char *files_editor(void) { return NULL; }
 
 static void draw_content(enum WinId id, int w, int h) {
@@ -141,9 +147,9 @@ static void check_window_resize(void) {
       assert(!windows_move(x,y,false));
       struct Window resized = *p;
       title_press(WIN_FILES,100);
-      assert(p->maximized);
+      assert(p->placement == WINDOW_MAXIMIZED);
       title_press(WIN_FILES,100);
-      assert(!p->maximized && p->x == resized.x && p->y == resized.y &&
+      assert(p->placement == WINDOW_FLOATING && p->x == resized.x && p->y == resized.y &&
              p->w == resized.w && p->h == resized.h);
       window_close(WIN_FILES);
     }

@@ -666,7 +666,7 @@ static void pick_sort_header(enum SortColumn column) {
 
 static void verify_file_order(const char *home) {
   const struct Window *window = window_get(WIN_FILES);
-  assert(windows_press(window->x+window->w-100,window->y+18,NULL) && window->maximized);
+  assert(windows_press(window->x+window->w-100,window->y+18,NULL) && window->placement == WINDOW_MAXIMIZED);
   char directory[PATH_MAX], path[PATH_MAX];
   struct stat status;
   assert(!stat(home,&status));
@@ -905,8 +905,8 @@ static void verify_tabs_and_folder_menu(const char *home) {
 
 static void verify_favorites(const char *home) {
   const struct Window *window = window_get(WIN_FILES);
-  if (!window->maximized)
-    assert(windows_press(window->x+window->w-100,window->y+18,NULL) && window->maximized);
+  if (window->placement != WINDOW_MAXIMIZED)
+    assert(windows_press(window->x+window->w-100,window->y+18,NULL) && window->placement == WINDOW_MAXIMIZED);
   int w = window->w-4, h = window->h-40-FILES_TAB_STRIP;
   char docs[PATH_MAX], downloads[PATH_MAX], moved[PATH_MAX];
   assert(snprintf(docs,sizeof docs,"%s/Documents",home)>0);
@@ -1246,7 +1246,7 @@ static void verify_short_folder_menu(const char *home) {
   files_open();
   finish();
   const struct Window *window = window_get(WIN_FILES);
-  assert(windows_press(window->x+window->w-100,window->y+18,NULL) && window->maximized);
+  assert(windows_press(window->x+window->w-100,window->y+18,NULL) && window->placement == WINDOW_MAXIMIZED);
   occlusion_begin(screen,WIDTH,SHORT_HEIGHT);
   linux_surface_draw(WIDTH,height);
   save_frame_size(NULL,SHORT_HEIGHT);

@@ -1896,6 +1896,7 @@ static void pointer_event(int x, int y, bool pressed) {
 }
 void desktop_release_pointer(void){
     held=false;
+    windows_cancel_move();
     linux_window_motion(pointer_x,pointer_y-LINUX_STATUS_HEIGHT,false,width,height);
 }
 void linux_pointer(int x, int y, bool down, bool show_cursor) {
