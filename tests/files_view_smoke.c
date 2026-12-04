@@ -1060,6 +1060,96 @@ static void go_to(const char *path) {
   finish();
 }
 
+static bool has_entry(const char *name) {
+  for (int i = 0; i < files->count; ++i)
+    if (!strcmp(files->entries[i].name,name)) return true;
+  return false;
+}
+
+static void find_dotfile(int matches) {
+  files_find();
+  assert(files_editor());
+  snprintf(files_editor(),PATH_MAX,"隱藏測試");
+  files_accept();
+  finish();
+  assert(files->view == SEARCH_RESULTS && files->match_count == matches && !files->notice);
+  files_key(KEY_ESCAPE,true);
+  finish();
+  assert(files->view == BROWSER);
+}
+
+static void verify_hidden_listing(const char *home) {
+  const char directory[] = ".測試設定", hidden[] = ".隱藏測試.txt";
+  char folder[PATH_MAX], child[PATH_MAX], dotfile[PATH_MAX];
+  struct stat owner;
+  assert(!stat(home,&owner));
+  assert(path_in(home,directory,folder,sizeof folder) && !mkdir(folder,0755));
+  assert(path_in(folder,"隱藏測試.txt",child,sizeof child));
+  assert(path_in(home,hidden,dotfile,sizeof dotfile));
+  int fd = open(child,O_CREAT|O_WRONLY|O_EXCL,0644);
+  assert(fd >= 0 && !close(fd));
+  fd = open(dotfile,O_CREAT|O_WRONLY|O_EXCL,0644);
+  assert(fd >= 0 && !close(fd));
+  assert(!chown(folder,owner.st_uid,owner.st_gid) && !chown(child,owner.st_uid,owner.st_gid) &&
+         !chown(dotfile,owner.st_uid,owner.st_gid));
+
+  list(home,0);
+  finish();
+  render(NULL);
+  assert(!files->show_hidden && !has_entry(directory) && !has_entry(hidden));
+  const struct Window *window = window_get(WIN_FILES);
+  int w = window->w-4, h = window->h-40-FILES_TAB_STRIP;
+  if (!workspace.tree[0].expanded) {
+    pick_folder(0,true,w,h);
+    finish();
+  }
+  assert(folder_index(directory) < 0);
+  find_dotfile(0);
+  go_to(folder);
+  assert(!strcmp(files->dir,folder) && has_entry("隱藏測試.txt"));
+  list(home,0);
+  finish();
+
+  tap_browser(hidden_button(w,favorite_current()));
+  finish();
+  assert(files->show_hidden && !strcmp(files->dir,home) && has_entry(directory) && has_entry(hidden));
+  render(NULL);
+  pick_folder(0,true,w,h);
+  finish();
+  assert(folder_index(directory) > 0);
+  render(getenv("AOS_FILES_HIDDEN_SCREENSHOT"));
+  find_dotfile(2);
+
+  struct Files *shown = files;
+  files_shortcut(KEY_LEFT_CTRL,KEY_T);
+  finish();
+  assert(files != shown && files->show_hidden && has_entry(hidden));
+  struct Files *other = files;
+  files_shortcut(KEY_LEFT_CTRL,KEY_H);
+  finish();
+  assert(!other->show_hidden && shown->show_hidden && !has_entry(hidden));
+  render(NULL);
+  pick_folder(0,true,w,h);
+  assert(workspace.tree_reader == other && other->child > 0);
+  files_shortcut(KEY_LEFT_CTRL,KEY_TAB);
+  assert(files == shown && files->show_hidden && has_entry(hidden));
+  assert(!workspace.tree_reader && other->request_cancelled && !workspace.tree);
+  uint64_t deadline = milliseconds()+5000;
+  while (other->child > 0 && milliseconds()<deadline) files_poll();
+  assert(!other->child && !other->request_cancelled);
+
+  assert(linux_surface_key(KEY_LEFT_SUPER,true));
+  assert(linux_surface_key(KEY_LEFT_SHIFT,true));
+  menu_key(KEY_PERIOD);
+  assert(linux_surface_key(KEY_LEFT_SHIFT,false));
+  assert(linux_surface_key(KEY_LEFT_SUPER,false));
+  finish();
+  assert(!shown->show_hidden && !has_entry(hidden));
+  files_shortcut(KEY_LEFT_CTRL,KEY_TAB);
+  files_shortcut(KEY_LEFT_CTRL,KEY_W);
+  assert(files == shown && tab_count == 1 && !files->show_hidden);
+}
+
 static void verify_directory_navigation(const char *home) {
   char docs[PATH_MAX], downloads[PATH_MAX], temporary[PATH_MAX];
   assert(snprintf(docs,sizeof docs,"%s/Documents",home)>0);
@@ -1348,7 +1438,9 @@ int main(int argc, char **argv) {
   finish();
   assert(!files->notice && !strcmp(files->dir, home) && files->total > PAGE);
   bool legacy = getenv("AOS_FILES_LEGACY_SMOKE") != NULL;
-  assert(workspace.listing_api == (legacy ? LISTING_LEGACY : LISTING_SORTED));
+  bool supports_visibility = !legacy && !getenv("AOS_FILES_SORTED_WITHOUT_HIDDEN");
+  assert(workspace.listing_api == (legacy ? LISTING_LEGACY :
+                                  supports_visibility ? LISTING_VISIBILITY : LISTING_SORTED));
   assert(files->entries[0].kind == 'd');
   render(getenv("AOS_FILES_SCREENSHOT"));
 
@@ -1521,6 +1613,7 @@ int main(int argc, char **argv) {
   if (getenv("AOS_FILES_NO_FAVORITES")) assert(!workspace.favorites_usable);
   else verify_favorites(home);
   verify_directory_navigation(home);
+  if (supports_visibility) verify_hidden_listing(home);
   verify_short_folder_menu(home);
   files_key(KEY_ESCAPE, true);
   assert(!files && !window_get(WIN_FILES)->open);

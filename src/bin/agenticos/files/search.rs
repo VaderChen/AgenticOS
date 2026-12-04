@@ -1,5 +1,5 @@
 //! 逐項回報目前帳號可見的檔名，供檔案視窗顯示。
-use super::{hex, label};
+use super::{hex, label, show_name};
 use rustix::fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags, fstat, fstatfs, openat, statat};
 use std::{
     ffi::OsStr,
@@ -62,7 +62,12 @@ fn record(out: &mut impl Write, path: &Path, name: &OsStr, kind: char) -> io::Re
     out.flush()
 }
 
-pub(super) fn run(root: &Path, query: &OsStr, out: &mut impl Write) -> io::Result<()> {
+pub(super) fn run(
+    root: &Path,
+    query: &OsStr,
+    hide_dotfiles: bool,
+    out: &mut impl Write,
+) -> io::Result<()> {
     let query = query
         .to_str()
         .map(str::trim)
@@ -94,7 +99,8 @@ pub(super) fn run(root: &Path, query: &OsStr, out: &mut impl Write) -> io::Resul
             }
         };
         let name = item.file_name();
-        if matches!(name.to_bytes(), b"." | b"..") {
+        let name_os = OsStr::from_bytes(name.to_bytes());
+        if matches!(name.to_bytes(), b"." | b"..") || !show_name(name_os, hide_dotfiles) {
             continue;
         }
         let parent = folder.entries.fd()?;
@@ -115,7 +121,6 @@ pub(super) fn run(root: &Path, query: &OsStr, out: &mut impl Write) -> io::Resul
             FileType::Symlink => 'l',
             _ => continue,
         };
-        let name_os = OsStr::from_bytes(name.to_bytes());
         path.push(name_os);
         if matches(name_os, &query) {
             if path.as_os_str().len() >= 4096 {
@@ -168,7 +173,7 @@ mod tests {
         fs::write(external.path().join("REPORT-secret.txt"), "three")?;
         std::os::unix::fs::symlink(external.path(), home.path().join("Report-link"))?;
         let mut out = Vec::new();
-        run(home.path(), OsStr::new("rEpOrT"), &mut out)?;
+        run(home.path(), OsStr::new("rEpOrT"), false, &mut out)?;
         let text = String::from_utf8(out).unwrap();
         assert_eq!(
             text.lines().filter(|line| line.starts_with("R\t")).count(),
@@ -191,7 +196,7 @@ mod tests {
             fs::write(home.path().join(format!("report-{index}")), "")?;
         }
         let mut out = Vec::new();
-        run(home.path(), OsStr::new("report-"), &mut out)?;
+        run(home.path(), OsStr::new("report-"), false, &mut out)?;
         let text = String::from_utf8(out).unwrap();
         assert_eq!(
             text.lines().filter(|line| line.starts_with("R\t")).count(),

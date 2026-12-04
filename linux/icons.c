@@ -101,6 +101,7 @@ static int icon_level(enum Icon id, int value) {
   }
   case IC_WIFI: return value < 0 ? -1 : value == 1 ? 1 : value == 2 ? 2 : 3;
   case IC_BLUETOOTH: case IC_CABLE: return value < 0 ? -1 : 0;
+  case IC_VISIBILITY: return value != 0;
   default: return 0;
   }
 }
@@ -286,6 +287,11 @@ static void raster(Pen p, enum Icon id, int val) {
     break;
   case IC_BOOKMARK:
     PATH(6, 3, 18, 3, 18, 21, 12, 17, 6, 21, 6, 3);
+    break;
+  case IC_VISIBILITY:
+    PATH(2,12,6,8,10,6,14,6,18,8,22,12,18,16,14,18,10,18,6,16,2,12);
+    oval(p,12,12,2.5f,2.5f);
+    if (!val) PATH(4,3,20,21);
     break;
   case IC_SETTINGS:
     PATH(3, 7, 8, 7);

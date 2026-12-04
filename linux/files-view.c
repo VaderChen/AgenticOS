@@ -33,9 +33,10 @@ enum ScrollTarget { SCROLL_NONE, SCROLL_FILES, SCROLL_TREE };
 enum SortColumn { SORT_NAME, SORT_SIZE, SORT_MODIFIED, SORT_COLUMNS };
 enum NavigationButton { NAV_BACK, NAV_FORWARD, NAV_PARENT, NAV_BUTTONS };
 enum ListFormat { LIST_LEGACY, LIST_DETAILS, LIST_TRASH };
-enum ListingAPI { LISTING_UNCHECKED, LISTING_LEGACY, LISTING_SORTED };
+enum ListingAPI { LISTING_UNCHECKED, LISTING_LEGACY, LISTING_SORTED, LISTING_VISIBILITY };
 enum { TREE_LIMIT = 512, FILE_TABS = 8, FAVORITES_LIMIT = 32, HISTORY_LIMIT = 32 };
 struct FileOrder { enum SortColumn column; bool descending; };
+struct ListingOptions { struct FileOrder order; enum ListingAPI api; bool show_hidden; };
 struct DirectoryVisit { char *path; size_t top; };
 struct Entry {
   char kind;
@@ -93,7 +94,7 @@ struct Files {
   unsigned notice, list_notice;
   bool finished, truncated, request_cancelled, home_request, mount_scan;
   bool search_stopped, search_done, search_limited, search_partial, search_edit_results, search_preview;
-  bool search_from_trash, tree_refresh;
+  bool search_from_trash, tree_refresh, show_hidden;
   bool trash_empty_supported, trash_confirm, trash_confirm_erase, trash_report;
   int match_count, match_capacity;
   int tree_parent, tree_after;
@@ -106,7 +107,8 @@ struct Files {
   char *text, *list_path, *search_path;
   enum Request request;
   enum View view, info_return, zip_return, form_return;
-  struct FileOrder order, list_order;
+  struct FileOrder order;
+  struct ListingOptions list_options;
   struct DirectoryVisit history[HISTORY_LIMIT];
   int history_count, history_index, history_target;
 };
@@ -123,7 +125,7 @@ static struct {
   int tree_count, tree_top, menu_index, favorite_count;
   struct ScrollBarInput tree_scroll;
   enum ListingAPI listing_api;
-  bool cut, tree_dirty, menu_protected, menu_shortcut, favorites_checked, favorites_usable;
+  bool cut, tree_dirty, tree_show_hidden, menu_protected, menu_shortcut, favorites_checked, favorites_usable;
 } workspace;
 enum { SEARCH_LIMIT = 512 };
 
@@ -264,27 +266,48 @@ static bool start(enum Request request, const char *op, const char *first, const
   return run_request(request,"/opt/agenticos/agenticos",args);
 }
 
-static bool start_ordered(enum Request request, const char *op, const char *first, const char *second,
-                          const char *anchor, struct FileOrder order) {
-  if (workspace.listing_api == LISTING_LEGACY) return start(request,op,first,second);
-  static const char *const fields[] = {"name","size","modified"};
-  char option[24];
-  snprintf(option,sizeof option,"%s:%s",fields[order.column],order.descending ? "desc" : "asc");
-  char *args[] = {"agenticos","--files","--ui","--sort",option,(char *)op,(char *)first,
-                  (char *)second,(char *)anchor,NULL};
+static bool start_visible(enum Request request, const char *op, const char *first, const char *second) {
+  if (workspace.listing_api != LISTING_VISIBILITY || files->show_hidden)
+    return start(request,op,first,second);
+  char *args[] = {"agenticos","--files","--ui","--hide-dotfiles",(char *)op,(char *)first,(char *)second,NULL};
   return run_request(request,"/opt/agenticos/agenticos",args);
 }
 
-static void list_ordered(const char *dir, size_t start_at, struct FileOrder order) {
-  char *pending = workspace.listing_api == LISTING_UNCHECKED ? strdup(dir) : NULL;
-  if (workspace.listing_api == LISTING_UNCHECKED && !pending) { notify(T_files_io); return; }
+static struct ListingOptions listing_options(struct FileOrder order) {
+  enum ListingAPI api = workspace.listing_api == LISTING_UNCHECKED ? LISTING_VISIBILITY : workspace.listing_api;
+  return (struct ListingOptions){order,api,files->show_hidden};
+}
+
+static bool start_ordered(enum Request request, const char *op, const char *first, const char *second,
+                          const char *anchor, struct ListingOptions view) {
+  if (view.api == LISTING_LEGACY) return start(request,op,first,second);
+  static const char *const fields[] = {"name","size","modified"};
+  char option[24];
+  snprintf(option,sizeof option,"%s:%s",fields[view.order.column],view.order.descending ? "desc" : "asc");
+  char *args[11] = {"agenticos","--files","--ui"};
+  int n = 3;
+  if (view.api == LISTING_VISIBILITY && !view.show_hidden) args[n++] = "--hide-dotfiles";
+  args[n++] = "--sort";
+  args[n++] = option;
+  args[n++] = (char *)op;
+  args[n++] = (char *)first;
+  args[n++] = (char *)second;
+  args[n++] = (char *)anchor;
+  args[n] = NULL;
+  return run_request(request,"/opt/agenticos/agenticos",args);
+}
+
+static void list_with_options(const char *dir, size_t start_at, struct ListingOptions view) {
+  bool probe = workspace.listing_api == LISTING_UNCHECKED && view.api != LISTING_LEGACY;
+  char *pending = probe ? strdup(dir) : NULL;
+  if (probe && !pending) { notify(T_files_io); return; }
   char position[24];
   snprintf(position, sizeof position, "%zu", start_at);
-  if (start_ordered(LIST,"list",dir,position,NULL,order)) {
+  if (start_ordered(LIST,"list",dir,position,NULL,view)) {
     free(files->list_path);
     files->list_path = pending;
     files->list_offset = start_at;
-    files->list_order = order;
+    files->list_options = view;
     files->home_request = !strcmp(dir,".");
     files->list_notice = 0;
     if (!start_at) scroll_bar_show(&files->main_scroll,hal.millis());
@@ -297,8 +320,20 @@ static void list_ordered(const char *dir, size_t start_at, struct FileOrder orde
   } else free(pending);
 }
 
+static void list_ordered(const char *dir, size_t start_at, struct FileOrder order) {
+  list_with_options(dir,start_at,listing_options(order));
+}
+
 static void list(const char *dir, size_t start_at) {
   list_ordered(dir,start_at,files->order);
+}
+
+void files_toggle_hidden(void) {
+  if (!files || files->view != BROWSER || files->child > 0 ||
+      !*files->dir || workspace.listing_api != LISTING_VISIBILITY) return;
+  struct ListingOptions view = listing_options(files->order);
+  view.show_hidden = !view.show_hidden;
+  list_with_options(files->dir,0,view);
 }
 
 static bool can_visit(int step) {
@@ -353,10 +388,25 @@ static void tree_changed(void) {
   else clear_tree();
 }
 
+static void sync_tree_visibility(void) {
+  if (workspace.tree_show_hidden == files->show_hidden) return;
+  struct Files *reader = workspace.tree_reader;
+  if (reader) {
+    if (reader->stream >= 0) close(reader->stream);
+    reader->stream = -1;
+    reader->request_cancelled = true;
+    kill(reader->child,SIGTERM);
+    workspace.tree_reader = NULL;
+  }
+  workspace.tree_show_hidden = files->show_hidden;
+  clear_tree();
+}
+
 static void select_tab(int index) {
   if (files && files != tabs[index]) desktop_discard_input();
   active_tab = index;
   files = tabs[index];
+  sync_tree_visibility();
   files->main_scroll.dragging = workspace.tree_scroll.dragging = false;
   files->scroll_target = SCROLL_NONE;
   scroll_bar_show(&files->main_scroll,hal.millis());
@@ -370,7 +420,10 @@ static bool append_tab(void) {
     if (files) notify(T_files_io);
     return false;
   }
-  if (files) tab->order = files->order;
+  if (files) {
+    tab->order = files->order;
+    tab->show_hidden = files->show_hidden;
+  }
   tab->stream = -1;
   tab->selection = -1;
   tabs[tab_count++] = tab;
@@ -643,11 +696,11 @@ static bool listing(char *header, char *body, enum ListFormat format) {
 
 static bool directory_listing(char *header, char *body) {
   if (!strncmp(header,"L2\t",3) && listing(header+3,body,LIST_DETAILS)) {
-    workspace.listing_api = LISTING_SORTED;
+    if (files->request == LIST) workspace.listing_api = files->list_options.api;
     return true;
   }
   if (!strncmp(header,"L\t",2) && listing(header+2,body,LIST_LEGACY)) {
-    workspace.listing_api = LISTING_LEGACY;
+    if (files->request == LIST) workspace.listing_api = LISTING_LEGACY;
     return true;
   }
   return false;
@@ -849,12 +902,13 @@ static void response(void) {
   if (files->request == LIST && files->list_path) {
     char *path = files->list_path;
     files->list_path = NULL;
-    /* 救援 USB 可以只更新桌面。舊版檔案服務會拒絕排序參數。 */
+    /* 救援 USB 可單獨更新桌面。依序測試隱藏項目、排序和舊版清單。 */
     if (!strcmp(header,"E\tinvalid")) {
-      workspace.listing_api = LISTING_LEGACY;
       unsigned notice = files->list_notice;
       int target = files->history_target;
-      list(path,files->list_offset);
+      struct ListingOptions retry = files->list_options;
+      retry.api = retry.api == LISTING_VISIBILITY ? LISTING_SORTED : LISTING_LEGACY;
+      list_with_options(path,files->list_offset,retry);
       files->list_notice = notice;
       files->history_target = target;
       if (files->child <= 0 || files->request_cancelled) files->mount_scan = false;
@@ -921,7 +975,10 @@ static void response(void) {
     }
     notify(T_files_io);
   } else if ((files->request == LIST || files->request == OPEN_LINK) && directory_listing(header,body)) {
-    if (files->request == LIST) files->order = files->list_order;
+    if (files->request == LIST) {
+      files->order = files->list_options.order;
+      files->show_hidden = files->list_options.show_hidden;
+    }
     if (files->view == SEARCH_RESULTS) {
       clear_matches();
       files->view = BROWSER;
@@ -1187,6 +1244,7 @@ void files_poll(void) {
     }
   }
   files = tab_count ? tabs[active_tab] : NULL;
+  if (files) sync_tree_visibility();
   if (!workspace.tree_reader && workspace.tree_dirty && !closed_tabs && files) {
     workspace.tree_dirty = false;
     clear_tree();
@@ -1338,7 +1396,7 @@ static bool start_preview(const char *path, const char *label, char kind, bool p
            files->preview_h > 0 ? files->preview_h : 480);
   bool open_link = kind == 'l' && !preview_only;
   const char *operation = open_link ? "open" : kind == 'l' ? "preview-link" : "preview";
-  bool started = open_link ? start_ordered(OPEN_LINK,operation,path,fit,NULL,files->order) :
+  bool started = open_link ? start_ordered(OPEN_LINK,operation,path,fit,NULL,listing_options(files->order)) :
                              start(PREVIEW,operation,path,fit);
   if (!started) return false;
   if (label != files->preview_label)
@@ -1514,7 +1572,7 @@ static void step_preview(int step) {
     char anchor[64];
     snprintf(anchor,sizeof anchor,"%c\t%llu\t%s",entry->kind,entry->size,entry->modified);
     start_ordered(ADJACENT_PAGE,step < 0 ? "preview-previous" : "preview-next",
-                  files->dir,entry->name,anchor,files->order);
+                  files->dir,entry->name,anchor,listing_options(files->order));
   }
 }
 
@@ -1579,7 +1637,7 @@ void files_accept(void) {
   }
   if (files->view == SEARCH_FORM) {
     if (!*name) { notify(T_files_invalid); return; }
-    if (start(SEARCH_FILES,"search",files->search_path ? files->search_path : files->dir,name)) {
+    if (start_visible(SEARCH_FILES,"search",files->search_path ? files->search_path : files->dir,name)) {
       scroll_bar_show(&files->main_scroll,hal.millis());
       snprintf(files->search_query,sizeof files->search_query,"%s",name);
       clear_matches();
@@ -1645,7 +1703,7 @@ static int sort_inset(enum SortColumn column) { return column == SORT_NAME ? 38 
 static struct ListView file_rows(int w, int h) {
   bool full = files->view == SEARCH_RESULTS || files->view == ZIP_CONTENT;
   int left = full ? 12 : content_left(w);
-  int top = files->view == BROWSER && workspace.listing_api == LISTING_SORTED ? DIRECTORY_TOP : TOP;
+  int top = files->view == BROWSER && workspace.listing_api >= LISTING_SORTED ? DIRECTORY_TOP : TOP;
   int height = h-top-(full ? 70 : footer_space(w));
   if (files->view != SEARCH_RESULTS && height > PAGE*ROW) height = PAGE*ROW;
   return list_view((struct ControlRect){left,top,w-left-38,height},ROW);
@@ -1688,7 +1746,7 @@ static void folder_load(int parent, int first, size_t start_at, bool refresh) {
   const char *path = tree_path(&workspace.tree[parent]);
   char offset[24];
   snprintf(offset,sizeof offset,"%zu",start_at);
-  if (path && start(FOLDERS,"folders",path,offset)) {
+  if (path && start_visible(FOLDERS,"folders",path,offset)) {
     workspace.tree_reader = files;
     files->tree_parent = parent;
     files->tree_after = first;
@@ -2005,13 +2063,18 @@ static struct ControlRect navigation_button(int left,enum NavigationButton index
   return (struct ControlRect){left+38*index,45,34,30};
 }
 static struct ControlRect favorite_button(int w) { return (struct ControlRect){w-46,45,34,30}; }
+static struct ControlRect hidden_button(int w,bool pinned) {
+  return (struct ControlRect){w-(pinned ? 84 : 46),45,34,30};
+}
 static bool favorite_current(void) {
   return files->view == BROWSER && files->dir[1] && favorite_available() &&
          (!workspace.home || strcmp(files->dir,workspace.home));
 }
 static struct ControlRect location_button(int w,int left,bool pinned) {
   int start = left+38*NAV_BUTTONS+4;
-  return (struct ControlRect){start,45,w-start-(pinned ? 52 : 12),30};
+  int end = w-(pinned ? 52 : 12);
+  if (workspace.listing_api == LISTING_VISIBILITY) end = hidden_button(w,pinned).x-6;
+  return (struct ControlRect){start,45,end-start,30};
 }
 static int transfer_x(int left, enum FileAction action) { return left+94*action; }
 static int transfer_width(enum FileAction action) { return action == FILE_PASTE ? 96 : 88; }
@@ -2311,7 +2374,7 @@ void files_tap(int x, int y, int w, int h) {
   int left = content_left(w);
   int footer = h - 45;
   bool trash = files->view == TRASH;
-  if (!trash && *files->dir && workspace.listing_api == LISTING_SORTED) {
+  if (!trash && *files->dir && workspace.listing_api >= LISTING_SORTED) {
     for (enum SortColumn column = SORT_NAME; column < SORT_COLUMNS; ++column) {
       if (!control_contains(sort_column(w,column),x,y)) continue;
       bool descending = column == files->order.column ? !files->order.descending : column != SORT_NAME;
@@ -2342,7 +2405,12 @@ void files_tap(int x, int y, int w, int h) {
       else visit_history(button == NAV_BACK ? -1 : 1);
       return;
     }
-    if (control_contains(location_button(w,left,favorite_current()),x,y)) {
+    bool pinned = favorite_current();
+    if (workspace.listing_api == LISTING_VISIBILITY && control_contains(hidden_button(w,pinned),x,y)) {
+      files_toggle_hidden();
+      return;
+    }
+    if (control_contains(location_button(w,left,pinned),x,y)) {
       files_location_open();
       return;
     }
@@ -2915,7 +2983,12 @@ static void files_draw_body(int w, int h, bool folder_menu) {
         control_row(r.x,r.y,r.w,r.h,saved);
         linux_icon(IC_BOOKMARK,r.x+8,r.y+6,18,saved ? ACCENT : DIM,0);
       }
-      if (workspace.listing_api == LISTING_SORTED) draw_sort_headers(w);
+      if (workspace.listing_api == LISTING_VISIBILITY) {
+        struct ControlRect r = hidden_button(w,pin);
+        control_row(r.x,r.y,r.w,r.h,files->show_hidden);
+        linux_icon(IC_VISIBILITY,r.x+8,r.y+6,18,busy ? DIM : ACCENT,files->show_hidden);
+      }
+      if (workspace.listing_api >= LISTING_SORTED) draw_sort_headers(w);
     }
     struct ListView list = file_rows(w,h);
     files->visible = list.rows;
@@ -2932,7 +3005,7 @@ static void files_draw_body(int w, int h, bool folder_menu) {
         snprintf(date,sizeof date,"%s",entry->date);
         if (strlen(date) == 19) date[10] = ' ';
         row_label(w-198,r.y,154,ROW,*entry->original ? date : tr(T_files_trash_unknown),DIM,1,true);
-      } else if (workspace.listing_api == LISTING_SORTED) draw_sort_entry(w,r.y,entry);
+      } else if (workspace.listing_api >= LISTING_SORTED) draw_sort_entry(w,r.y,entry);
       else {
         row_label(left+38,r.y,w-left-164,ROW,entry->label,INK,1,false);
         if (entry->kind == 'f') {

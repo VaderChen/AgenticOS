@@ -41,5 +41,6 @@ bool files_can_transfer(enum FileAction action);
 void files_transfer(enum FileAction action);
 void files_clear_transfer(void);
 void files_find(void);
+void files_toggle_hidden(void);
 void files_location_open(void);
 void files_show_info(void);

@@ -52,6 +52,16 @@ struct Sort {
     descending: bool,
 }
 
+#[derive(Clone, Copy, Default)]
+struct Listing {
+    sort: Option<Sort>,
+    hide_dotfiles: bool,
+}
+
+fn show_name(name: &OsStr, hide_dotfiles: bool) -> bool {
+    !hide_dotfiles || !name.as_bytes().starts_with(b".")
+}
+
 impl Sort {
     fn parse(value: &OsStr) -> Option<Self> {
         let (field, direction) = value.to_str()?.split_once(':')?;
@@ -128,10 +138,14 @@ impl Entry {
     }
 }
 
-fn directory_entries(path: &Path, sort: Option<Sort>) -> io::Result<Vec<Entry>> {
+fn directory_entries(path: &Path, view: Listing) -> io::Result<Vec<Entry>> {
     let mut entries = Vec::new();
     for result in fs::read_dir(path)? {
         let item = result?;
+        let name = item.file_name();
+        if !show_name(&name, view.hide_dotfiles) {
+            continue;
+        }
         let kind = match item.file_type() {
             Ok(kind) => kind,
             Err(err) if err.kind() == ErrorKind::NotFound => continue,
@@ -146,7 +160,7 @@ fn directory_entries(path: &Path, sort: Option<Sort>) -> io::Result<Vec<Entry>> 
         } else {
             'o'
         };
-        let metadata = if kind == 'f' || sort.is_some() {
+        let metadata = if kind == 'f' || view.sort.is_some() {
             match item.metadata() {
                 Ok(meta) => Some(meta),
                 Err(err) if err.kind() == ErrorKind::NotFound => continue,
@@ -157,7 +171,7 @@ fn directory_entries(path: &Path, sort: Option<Sort>) -> io::Result<Vec<Entry>> 
             None
         };
         entries.push(Entry {
-            name: item.file_name(),
+            name,
             kind,
             size: if kind == 'f' {
                 metadata.as_ref().map_or(0, fs::Metadata::len)
@@ -167,7 +181,7 @@ fn directory_entries(path: &Path, sort: Option<Sort>) -> io::Result<Vec<Entry>> 
             modified: metadata.map(|meta| (meta.mtime(), meta.mtime_nsec())),
         });
     }
-    let sort = sort.unwrap_or_default();
+    let sort = view.sort.unwrap_or_default();
     entries.sort_unstable_by(|a, b| sort.compare(a, b));
     Ok(entries)
 }
@@ -236,25 +250,29 @@ fn listing(
     start: usize,
     out: &mut impl Write,
     ui: bool,
-    sort: Option<Sort>,
+    view: Listing,
 ) -> io::Result<()> {
     let path = fs::canonicalize(path)?;
     write_listing(
         &path,
-        &directory_entries(&path, sort)?,
+        &directory_entries(&path, view)?,
         start,
         out,
         ui,
-        sort.is_some(),
+        view.sort.is_some(),
     )
 }
 
-fn folders(path: &Path, start: usize, out: &mut impl Write) -> io::Result<()> {
+fn folders(path: &Path, start: usize, hide_dotfiles: bool, out: &mut impl Write) -> io::Result<()> {
     let mut names = Vec::new();
     for entry in fs::read_dir(path)? {
         let entry = entry?;
+        let name = entry.file_name();
+        if !show_name(&name, hide_dotfiles) {
+            continue;
+        }
         match entry.file_type() {
-            Ok(kind) if kind.is_dir() => names.push(entry.file_name()),
+            Ok(kind) if kind.is_dir() => names.push(name),
             Ok(_) => {}
             Err(err) if err.kind() == ErrorKind::NotFound => {}
             Err(err) => return Err(err),
@@ -274,17 +292,17 @@ fn preview_page(
     path: &Path,
     current: &Entry,
     forward: bool,
-    sort: Option<Sort>,
+    view: Listing,
     out: &mut impl Write,
 ) -> io::Result<()> {
     let path = fs::canonicalize(path)?;
-    let entries = directory_entries(&path, sort)?;
+    let entries = directory_entries(&path, view)?;
     // 檔案尚在時使用現在的位置。移除後以清單原有的排序欄位找相鄰位置。
     let found = entries
         .iter()
         .position(|entry| entry.previewable() && entry.name == current.name);
     let boundary = found.unwrap_or_else(|| {
-        let order = sort.unwrap_or_default();
+        let order = view.sort.unwrap_or_default();
         entries.partition_point(|entry| order.compare(entry, current).is_lt())
     });
     let index = if forward {
@@ -304,7 +322,7 @@ fn preview_page(
             index / PAGE * PAGE,
             out,
             true,
-            sort.is_some(),
+            view.sort.is_some(),
         )
     } else {
         writeln!(out, "N")
@@ -441,6 +459,8 @@ fn list_trash(start: usize, out: &mut impl Write, ui: bool) -> io::Result<()> {
 
 fn execute(args: &[OsString], out: &mut impl Write, ui: bool) -> io::Result<()> {
     let invalid = || io::Error::new(ErrorKind::InvalidInput, USAGE);
+    let hide_dotfiles = ui && args.first().is_some_and(|flag| flag == "--hide-dotfiles");
+    let args = &args[usize::from(hide_dotfiles)..];
     let (sort, args) = match args {
         [flag, value, rest @ ..] if ui && flag == "--sort" => {
             if !matches!(
@@ -452,6 +472,18 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool) -> io::Result<()> 
             (Some(Sort::parse(value).ok_or_else(invalid)?), rest)
         }
         _ => (None, args),
+    };
+    if hide_dotfiles
+        && !matches!(
+            args.first().and_then(|cmd| cmd.to_str()),
+            Some("list" | "open" | "preview-next" | "preview-previous" | "folders" | "search")
+        )
+    {
+        return Err(invalid());
+    }
+    let view = Listing {
+        sort,
+        hide_dotfiles,
     };
     match args {
         [cmd] if cmd == "favorites" => favorites::run(None, out, ui),
@@ -472,18 +504,20 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool) -> io::Result<()> 
         [cmd, path] if ui && cmd == "archive-unpack" => archive::unpack(Path::new(path), out),
         [cmd, path] if ui && cmd == "info" => info::path(Path::new(path), out),
         [cmd, key] if ui && cmd == "trash-info" => info::trashed(key, out),
-        [cmd, root, query] if ui && cmd == "search" => search::run(Path::new(root), query, out),
-        [cmd] if cmd == "list" => listing(Path::new("."), 0, out, ui, sort),
-        [cmd, path] if cmd == "list" => listing(Path::new(path), 0, out, ui, sort),
+        [cmd, root, query] if ui && cmd == "search" => {
+            search::run(Path::new(root), query, hide_dotfiles, out)
+        }
+        [cmd] if cmd == "list" => listing(Path::new("."), 0, out, ui, view),
+        [cmd, path] if cmd == "list" => listing(Path::new(path), 0, out, ui, view),
         [cmd, path, start] if cmd == "list" || (ui && cmd == "folders") => {
             let start = start
                 .to_str()
                 .and_then(|s| s.parse().ok())
                 .ok_or_else(invalid)?;
             if cmd == "folders" {
-                folders(Path::new(path), start, out)
+                folders(Path::new(path), start, hide_dotfiles, out)
             } else {
-                listing(Path::new(path), start, out, ui, sort)
+                listing(Path::new(path), start, out, ui, view)
             }
         }
         [cmd, dir, name, rest @ ..]
@@ -495,7 +529,7 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool) -> io::Result<()> 
                 _ => return Err(invalid()),
             };
             let anchor = Entry::preview_anchor(name, fields).ok_or_else(invalid)?;
-            preview_page(Path::new(dir), &anchor, cmd == "preview-next", sort, out)
+            preview_page(Path::new(dir), &anchor, cmd == "preview-next", view, out)
         }
         [cmd, path, extra @ ..]
             if cmd == "preview" || cmd == "open" || (ui && cmd == "preview-link") =>
@@ -508,7 +542,7 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool) -> io::Result<()> 
             if cmd == "open" || cmd == "preview-link" {
                 let path = fs::canonicalize(path)?;
                 if cmd == "open" && fs::metadata(&path)?.is_dir() {
-                    listing(&path, 0, out, ui, sort)
+                    listing(&path, 0, out, ui, view)
                 } else {
                     preview(&path, out, ui, fit)
                 }
@@ -639,7 +673,7 @@ mod tests {
         fs::remove_file(home.path().join(&removed))?;
         let mut page = Vec::new();
         let anchor = Entry::preview_anchor(OsStr::new(&removed), None).unwrap();
-        preview_page(home.path(), &anchor, true, None, &mut page)?;
+        preview_page(home.path(), &anchor, true, Listing::default(), &mut page)?;
         let page = String::from_utf8(page).unwrap();
         assert!(page.starts_with("P\t0\nL\t"));
         assert!(page.contains(&format!("\t{PAGE}\t{}\t", PAGE + 1)));
@@ -663,7 +697,11 @@ mod tests {
         }
         let sort = Sort::parse(OsStr::new("size:desc")).unwrap();
         let mut page = Vec::new();
-        listing(&directory, PAGE, &mut page, true, Some(sort))?;
+        let view = Listing {
+            sort: Some(sort),
+            ..Listing::default()
+        };
+        listing(&directory, PAGE, &mut page, true, view)?;
         let page = String::from_utf8(page).unwrap();
         assert!(page.starts_with("L2\t") && page.contains("\t24\t27\t"));
         assert_eq!(
@@ -697,7 +735,11 @@ mod tests {
         fs::remove_file(directory.join(&saved.name))?;
         for (forward, index, name) in [(true, 23, "002"), (false, 22, "004")] {
             let mut next = Vec::new();
-            preview_page(&directory, &saved, forward, Some(time_order), &mut next)?;
+            let view = Listing {
+                sort: Some(time_order),
+                ..Listing::default()
+            };
+            preview_page(&directory, &saved, forward, view, &mut next)?;
             let next = String::from_utf8(next).unwrap();
             assert!(next.starts_with(&format!("P\t{index}\nL2\t")), "{next}");
             assert!(
@@ -707,6 +749,86 @@ mod tests {
                     .ends_with(&format!("\t{name}"))
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn hidden_items_are_filtered_before_paging_and_searching() -> io::Result<()> {
+        let home = tempfile::tempdir()?;
+        let root = home.path().as_os_str().to_owned();
+        let view = Listing {
+            sort: Some(Sort::default()),
+            hide_dotfiles: true,
+        };
+        fs::create_dir(home.path().join(".cache"))?;
+        fs::write(home.path().join(".cache/report.txt"), "")?;
+        fs::write(
+            home.path()
+                .join(OsString::from_vec(b".report-\xff".to_vec())),
+            "",
+        )?;
+        for i in 0..PAGE + 2 {
+            fs::write(home.path().join(format!("report-{i:02}")), "")?;
+        }
+        let mut out = Vec::new();
+        listing(home.path(), PAGE, &mut out, true, view)?;
+        let page = String::from_utf8(out).unwrap();
+        assert!(page.contains("\t24\t26\t") && page.ends_with("\treport-25\n"));
+        let anchor = Entry::preview_anchor(OsStr::new("report-23"), None).unwrap();
+        let mut out = Vec::new();
+        preview_page(home.path(), &anchor, true, view, &mut out)?;
+        let preview = String::from_utf8(out).unwrap();
+        assert!(preview.starts_with("P\t0\nL2\t") && preview.contains("\treport-24\n"));
+        let mut out = Vec::new();
+        execute(
+            &[
+                "--hide-dotfiles".into(),
+                "folders".into(),
+                root.clone(),
+                "0".into(),
+            ],
+            &mut out,
+            true,
+        )?;
+        assert_eq!(out, b"F\t0\n");
+        let mut out = Vec::new();
+        execute(
+            &["folders".into(), root.clone(), "0".into()],
+            &mut out,
+            true,
+        )?;
+        assert!(out.ends_with(b".cache\n"));
+        let mut out = Vec::new();
+        execute(
+            &[
+                "--hide-dotfiles".into(),
+                "search".into(),
+                root.clone(),
+                "report".into(),
+            ],
+            &mut out,
+            true,
+        )?;
+        let search = String::from_utf8(out).unwrap();
+        assert_eq!(
+            search
+                .lines()
+                .filter(|line| line.starts_with("R\t"))
+                .count(),
+            PAGE + 2
+        );
+        assert!(!search.contains(".report") && !search.contains(".cache"));
+        let mut out = Vec::new();
+        execute(&["search".into(), root, "report".into()], &mut out, true)?;
+        let search = String::from_utf8(out).unwrap();
+        assert_eq!(
+            search
+                .lines()
+                .filter(|line| line.starts_with("R\t"))
+                .count(),
+            PAGE + 4
+        );
+        assert!(search.contains(".report-�") && search.contains(".cache"));
         Ok(())
     }
 
@@ -721,7 +843,7 @@ mod tests {
         let raw = OsString::from_vec(vec![b'x', b'\n', 0xff]);
         fs::write(home.path().join(&raw), "raw")?;
         let mut wire = Vec::new();
-        listing(home.path(), 0, &mut wire, true, None)?;
+        listing(home.path(), 0, &mut wire, true, Listing::default())?;
         let view = std::str::from_utf8(&wire).unwrap();
         assert!(view.lines().nth(1).unwrap().starts_with("d\t"));
         assert!(view.contains("\t780aff\tx��\n"));
