@@ -455,7 +455,7 @@ HTTPS 執行 HEAD 並回報狀態碼。SSH 驗證主機公鑰及登入，SFTP �
 
 在檔案清單、搜尋結果、垃圾桶或目錄樹選「取得資訊」，可查看類型、路徑、權限、UID、GID、時間與已配置空間。清單項目也可使用 Ctrl+I、Command+I 或 Alt+Enter。符號連結會顯示連結本身及目標文字，即使目標已不存在。垃圾桶項目會顯示原始路徑與移入時間。終端機可用 `stat -- 路徑` 查閱同一類 Linux 屬性。[macOS 取得資訊](https://support.apple.com/en-mide/guide/mac-help/mchlp1774/mac/1000)
 
-一般資料夾可按「計算目錄用量」，在背景以和 `agenticos-monitor disk-usage` 相同的掃描器加總配置空間。計算可取消，結果列出直屬項目數、讀取錯誤與略過的掛載點或循環。硬連結共享的區塊只計一次，稀疏檔案依已配置空間計算。
+在一般資料夾的「取得資訊」按「計算目錄用量」，會以 `agenticos-monitor disk-usage` 的掃描器在背景加總配置空間，並列出用量最大的 16 個直屬項目。條形長度表示該項目占目錄總配置空間的比例。點資料夾可在新分頁開啟，點檔案旁的複製圖示可複製完整路徑。也可用方向鍵選取項目，再按 Enter 執行對應操作。可重新計算或取消掃描，返回「取得資訊」可查看讀取錯誤、略過的掛載點及循環數。硬連結共享的區塊只計一次，稀疏檔案依已配置空間計算。[macOS 儲存空間設定](https://support.apple.com/guide/mac-help/change-storage-settings-mchl3d437fbc/mac)
 
 原生元件共用圓角選取色塊、樹狀縮排與細捲軸。清單超出可視範圍時，可拖曳滑塊、點捲軸軌道、轉動滑鼠滾輪，或按 Page Up／Page Down。捲軸閒置約 1.5 秒後隱藏，移入捲軸區、再次捲動或拖曳時顯示。滑鼠在左欄時，滾輪只捲動資料夾樹狀檢視。目錄清單先顯示資料夾，再列出一般檔案與大小。選取後按「開啟」或 Enter 可進入資料夾，或預覽文字與圖片。按 F2 或「更名」可修改名稱。名稱重複時會保留原有檔案。[Apple 樹狀檢視](https://developer.apple.com/design/human-interface-guidelines/outline-views) · [Apple 捲動檢視](https://developer.apple.com/design/human-interface-guidelines/scroll-views) · [Pixel UI 桌面示範](https://www.youtube.com/watch?v=j0sSBe7RcR0)
 

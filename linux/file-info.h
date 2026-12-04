@@ -25,19 +25,38 @@ static const unsigned usage_fields[USAGE_FIELDS] = {
   T_files_info_total,T_files_info_children,T_files_info_scan_errors,
   T_files_info_skipped_mounts,T_files_info_skipped_cycles,
 };
+enum { USAGE_RANK_LIMIT = 16 };
+struct UsageRankItem {
+  uint64_t bytes;
+  char *name, *label;
+  char kind;
+};
+struct UsageRank {
+  char *data;
+  int count, top, selected;
+  struct UsageRankItem items[USAGE_RANK_LIMIT];
+};
 struct FileInfo {
   char *path, *name, *data, *values[INFO_FIELDS];
+  struct UsageRank *rank;
   uint64_t device, inode, usage[USAGE_FIELDS];
   int top, visible;
   char kind;
-  bool trashed, measured;
+  bool trashed, measured, show_rank;
 };
+
+static inline void usage_rank_free(struct UsageRank *rank) {
+  if (!rank) return;
+  free(rank->data);
+  free(rank);
+}
 
 static inline void file_info_free(struct FileInfo *info) {
   if (!info) return;
   free(info->path);
   free(info->name);
   free(info->data);
+  usage_rank_free(info->rank);
   free(info);
 }
 
@@ -90,9 +109,14 @@ static inline bool file_info_has_field(const struct FileInfo *info, enum InfoFie
 }
 
 static inline int file_info_count(const struct FileInfo *info) {
+  if (info->show_rank) return info->rank->count;
   if (!info->data) return 0;
   int rows = 1;
   for (int field = 0; field < INFO_FIELDS; ++field)
     rows += file_info_has_field(info,(enum InfoField)field);
   return rows + (info->measured ? USAGE_FIELDS : 0);
+}
+
+static inline int *file_info_top(struct FileInfo *info) {
+  return info->show_rank ? &info->rank->top : &info->top;
 }

@@ -1419,6 +1419,33 @@ fn directory_disk_usage_counts_allocated_blocks() -> Result<()> {
     assert_eq!(limited["allocated_bytes"], report["allocated_bytes"]);
     assert_eq!(limited["largest"], json!([ranked[0]]));
     assert!(measure("17").is_err());
+    let root_identity = root.metadata()?;
+    let ui = Command::new(&monitor)
+        .arg("disk-usage")
+        .arg(&root)
+        .arg("--ui-summary")
+        .arg(format!("{}:{}", root_identity.dev(), root_identity.ino()))
+        .output()?;
+    assert!(ui.status.success());
+    let ui = String::from_utf8(ui.stdout)?;
+    let mut lines = ui.lines();
+    assert_eq!(
+        lines.next(),
+        Some(format!("U\t{}\t3\t0\t0\t0", blocks * 512).as_str())
+    );
+    assert_eq!(lines.next(), Some("R"));
+    let items: Vec<_> = lines
+        .map(|line| line.split('\t').collect::<Vec<_>>())
+        .collect();
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0][0], "d");
+    assert_eq!(items[0][3], "最大的�資料夾");
+    assert!(items[0][2].contains("0a"));
+    assert!(
+        items
+            .iter()
+            .any(|row| row[0] == "l" && row[2] == "6c696e6bff")
+    );
     let alias = fixture.path().join("連結目錄");
     symlink(&root, &alias)?;
     let out = Command::new(monitor)

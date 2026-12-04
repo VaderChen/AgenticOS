@@ -9,11 +9,13 @@ use serde::Serialize;
 use std::{
     collections::HashSet,
     ffi::{CStr, OsString},
+    io::{self, Write},
     os::fd::BorrowedFd,
     path::{Path, PathBuf},
 };
 
 const USAGE: &str = "用法：agenticos-monitor disk-usage 絕對路徑 [1–16] [--json]";
+const MAX_RANKED: usize = 16;
 const DIRECTORY: OFlags = OFlags::RDONLY
     .union(OFlags::CLOEXEC)
     .union(OFlags::DIRECTORY)
@@ -156,6 +158,8 @@ struct Row {
     name_base64: Option<String>,
     kind: &'static str,
     allocated_bytes: u64,
+    #[serde(skip)]
+    raw_name: Vec<u8>,
 }
 
 #[derive(Serialize)]
@@ -250,18 +254,15 @@ fn children(path: &Path, limit: usize, expected: Option<(fs::Dev, u64)>) -> Resu
         mount_ids: info.mount.is_some(),
         largest: largest
             .into_iter()
-            .map(|(allocated_bytes, bytes, kind)| {
-                let (name, name_base64) = match String::from_utf8(bytes) {
-                    Ok(name) => (name, None),
-                    Err(e) => (
-                        String::from_utf8_lossy(e.as_bytes()).into_owned(),
-                        Some(STANDARD.encode(e.as_bytes())),
-                    ),
-                };
+            .map(|(allocated_bytes, raw_name, kind)| {
+                let text = String::from_utf8_lossy(&raw_name);
+                let name_base64 =
+                    matches!(text, std::borrow::Cow::Owned(_)).then(|| STANDARD.encode(&raw_name));
                 Row {
-                    name,
+                    name: text.into_owned(),
                     name_base64,
                     allocated_bytes,
+                    raw_name,
                     kind: match kind {
                         FileType::Directory => "directory",
                         FileType::RegularFile => "file",
@@ -274,6 +275,39 @@ fn children(path: &Path, limit: usize, expected: Option<(fs::Dev, u64)>) -> Resu
     })
 }
 
+fn write_ui(report: &Report, out: &mut impl Write) -> io::Result<()> {
+    writeln!(
+        out,
+        "U\t{}\t{}\t{}\t{}\t{}",
+        report.allocated_bytes,
+        report.entries,
+        report.read_errors,
+        report.skipped_mounts,
+        report.skipped_cycles
+    )?;
+    // 保留摘要首行，舊桌面可繼續只讀取總計。
+    writeln!(out, "R")?;
+    for row in &report.largest {
+        let kind = match row.kind {
+            "directory" => 'd',
+            "file" => 'f',
+            "symlink" => 'l',
+            _ => 'o',
+        };
+        write!(out, "{kind}\t{}\t", row.allocated_bytes)?;
+        for byte in &row.raw_name {
+            write!(out, "{byte:02x}")?;
+        }
+        let label: String = row
+            .name
+            .chars()
+            .map(|c| if c.is_control() { '�' } else { c })
+            .collect();
+        writeln!(out, "\t{label}")?;
+    }
+    Ok(())
+}
+
 pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
     let path = PathBuf::from(args.next().context(USAGE)?);
     let option = args.next();
@@ -284,15 +318,8 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
             .and_then(|id| id.split_once(':'))
             .context(USAGE)?;
         ensure!(path.is_absolute() && args.next().is_none(), USAGE);
-        match children(&path, 0, Some((device.parse()?, inode.parse()?))) {
-            Ok(report) => println!(
-                "U\t{}\t{}\t{}\t{}\t{}",
-                report.allocated_bytes,
-                report.entries,
-                report.read_errors,
-                report.skipped_mounts,
-                report.skipped_cycles
-            ),
+        match children(&path, MAX_RANKED, Some((device.parse()?, inode.parse()?))) {
+            Ok(report) => write_ui(&report, &mut io::stdout().lock())?,
             Err(error) => {
                 let code = match error.downcast_ref::<Errno>().copied() {
                     Some(Errno::STALE | Errno::NOTDIR | Errno::LOOP) => "changed",
@@ -323,7 +350,7 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
         }
     };
     ensure!(
-        path.is_absolute() && (1..=16).contains(&limit) && args.next().is_none(),
+        path.is_absolute() && (1..=MAX_RANKED).contains(&limit) && args.next().is_none(),
         USAGE
     );
     let report = children(&path, limit, None)?;

@@ -734,6 +734,48 @@ static unsigned finish_zip(char *record) {
   return T_files_zip_extracted;
 }
 
+static bool read_usage_rank(struct UsageRank *rank, uint64_t entries, uint64_t total) {
+  char *cursor = rank->data;
+  if (strcmp(strsep(&cursor,"\n"),"R")) return false;
+  while (cursor && *cursor && rank->count < USAGE_RANK_LIMIT) {
+    char *line = strsep(&cursor,"\n");
+    char *kind = strsep(&line,"\t"), *size = strsep(&line,"\t"), *name = strsep(&line,"\t");
+    uint64_t bytes;
+    if (strlen(kind) != 1 || !strchr("dflo",*kind) || !size || !name || !line || !*line ||
+        !file_wire_numbers(size,&bytes,1) || bytes > total ||
+        !unhex(name,name,NAME) || !*name || strchr(name,'/') || !strcmp(name,".") || !strcmp(name,".."))
+      return false;
+    if (rank->count && bytes > rank->items[rank->count-1].bytes) return false;
+    rank->items[rank->count++] = (struct UsageRankItem){bytes,name,line,*kind};
+  }
+  return (!cursor || !*cursor) && (uint64_t)rank->count == (entries < USAGE_RANK_LIMIT ? entries : USAGE_RANK_LIMIT);
+}
+
+static bool read_usage(char *header, const char *body) {
+  uint64_t usage[USAGE_FIELDS];
+  if (strncmp(header,"U\t",2) || !file_wire_numbers(header+2,usage,USAGE_FIELDS)) return false;
+  struct UsageRank *rank = NULL;
+  if (body && *body) {
+    rank = calloc(1,sizeof *rank);
+    if (rank) {
+      rank->data = strdup(body);
+      rank->selected = -1;
+    }
+    if (!rank || !rank->data || !read_usage_rank(rank,usage[USAGE_ITEMS],usage[USAGE_BYTES])) {
+      usage_rank_free(rank);
+      return false;
+    }
+  }
+  struct FileInfo *info = files->info;
+  usage_rank_free(info->rank);
+  info->rank = rank;
+  info->show_rank = rank != NULL;
+  memcpy(info->usage,usage,sizeof usage);
+  info->measured = true;
+  scroll_bar_show(&files->main_scroll,hal.millis());
+  return true;
+}
+
 static void response(void) {
   if (decoding_preview() && files->image.pixels) {
     if (!preview_view()) files->search_preview = files->view == SEARCH_RESULTS;
@@ -779,13 +821,7 @@ static void response(void) {
     if (loaded) scroll_bar_show(&files->main_scroll,hal.millis());
     notify(loaded ? 0 : T_files_io);
   } else if (files->request == INFO_USAGE) {
-    uint64_t usage[USAGE_FIELDS];
-    bool measured = !strncmp(header,"U\t",2) && file_wire_numbers(header+2,usage,USAGE_FIELDS);
-    if (measured) {
-      memcpy(files->info->usage,usage,sizeof usage);
-      files->info->measured = true;
-    }
-    notify(measured ? 0 : T_files_io);
+    notify(read_usage(header,body) ? 0 : T_files_io);
   } else if (files->request == ZIP_LIST) {
     bool loaded = !strncmp(header,"Z\t",2) && read_zip_page(header+2,body);
     if (loaded) scroll_bar_show(&files->main_scroll,hal.millis());
@@ -1180,6 +1216,20 @@ static void close_properties(void) {
   notify(0);
 }
 
+static void show_usage_rank(bool show) {
+  files->info->show_rank = show;
+  files->scroll_target = SCROLL_NONE;
+  files->main_scroll.dragging = false;
+  scroll_bar_show(&files->main_scroll,hal.millis());
+  notify(0);
+}
+
+static void back_from_properties(void) {
+  if (!files->info->show_rank) { close_properties(); return; }
+  cancel_properties_request();
+  show_usage_rank(false);
+}
+
 static bool can_measure_folder(void) {
   return files->info->kind == 'd' && !files->info->trashed;
 }
@@ -1467,9 +1517,13 @@ static struct ControlRect zip_unpack_button(int w, int h) {
 static struct ControlRect zip_action_button(int w, int h) {
   return (struct ControlRect){info_button(w,h).x-62,h-45,56,36};
 }
+static unsigned measure_caption(void) {
+  if (files->child > 0) return T_cancel_action;
+  if (!files->info->rank) return T_files_info_calculate;
+  return files->info->show_rank ? T_hardware_refresh : T_files_info_largest;
+}
 static struct ControlRect measure_button(int w, int h) {
-  const char *caption = tr(files->child > 0 ? T_cancel_action : T_files_info_calculate);
-  int width = label_button_width(caption,108);
+  int width = label_button_width(tr(measure_caption()),108);
   return (struct ControlRect){w-12-width,h-45,width,36};
 }
 static int copy_path_width(void) { return label_button_width(tr(T_files_copy_path),114); }
@@ -1496,6 +1550,8 @@ static struct ListView folder_rows(int h) {
 static int shortcut_rows(void) { return workspace.favorite_count ? workspace.favorite_count+1 : 0; }
 static int sidebar_count(void) { return shortcut_rows()+workspace.tree_count; }
 static struct ListView info_list(int w, int h) {
+  if (files->info->show_rank)
+    return list_view((struct ControlRect){12,105,w-48,h-178},44);
   return list_view((struct ControlRect){12,52,w-48,h-134},34);
 }
 static int max_top(int count, int visible) { return count > visible ? count-visible : 0; }
@@ -1503,7 +1559,7 @@ static struct ScrollBar file_bar(int w, int h) {
   if (files->view == PROPERTIES) {
     struct ListView list = info_list(w,h);
     return scroll_bar((struct ControlRect){w-34,list.area.y,22,list.area.h},
-                      (size_t)file_info_count(files->info),(size_t)list.rows,(size_t)files->info->top);
+                      (size_t)file_info_count(files->info),(size_t)list.rows,(size_t)*file_info_top(files->info));
   }
   struct ListView list = file_rows(w,h);
   if (files->view == ZIP_CONTENT) {
@@ -1837,7 +1893,11 @@ static void scroll_to(size_t goal) {
     scroll_zip_to(goal);
   } else if (files->view == PROPERTIES) {
     size_t last = scroll_last((size_t)file_info_count(files->info),(size_t)files->info->visible);
-    files->info->top = (int)(goal < last ? goal : last);
+    *file_info_top(files->info) = (int)(goal < last ? goal : last);
+    if (files->info->show_rank) {
+      struct UsageRank *rank = files->info->rank;
+      if (rank->selected < rank->top || rank->selected-rank->top >= files->info->visible) rank->selected = -1;
+    }
   } else if (files->view == SEARCH_RESULTS) {
     int top = (int)goal, last = max_top(files->match_count,files->visible);
     if (top > last) top = last;
@@ -1879,7 +1939,7 @@ static bool scrollbar_press(int x, int y, int w, int h) {
   enum ScrollTarget target = SCROLL_FILES;
   struct ScrollBarInput *input = &files->main_scroll;
   size_t first = files->view == SEARCH_RESULTS ? (size_t)files->top : files->start+(size_t)files->top;
-  if (files->view == PROPERTIES) first = (size_t)files->info->top;
+  if (files->view == PROPERTIES) first = (size_t)*file_info_top(files->info);
   if (files->view == ZIP_CONTENT) first = files->zip->first+(size_t)files->zip->top;
   if (tree_pane(w) && x < content_left(w)) {
     bar = folder_bar(folder_rows(h));
@@ -1952,7 +2012,7 @@ void files_scroll(int lines) {
     desktop_invalidate();
   } else if (files->view == PROPERTIES) {
     size_t last = scroll_last((size_t)file_info_count(files->info),(size_t)files->info->visible);
-    scroll_to(scroll_step((size_t)files->info->top,last,lines));
+    scroll_to(scroll_step((size_t)*file_info_top(files->info),last,lines));
   } else if (files->view == ZIP_CONTENT) {
     const struct ZipView *zip = files->zip;
     size_t first = files->scroll_pending ? files->scroll_goal : zip->first+(size_t)zip->top;
@@ -1996,6 +2056,41 @@ static void search_tap(int x, int y, int w, int h) {
   }
 }
 
+static struct ControlRect rank_action(struct ControlRect row) {
+  return (struct ControlRect){row.x+row.w-34,row.y+6,30,32};
+}
+
+static void activate_usage_item(const struct UsageRankItem *item) {
+  if (files->child > 0) return;
+  char path[PATH_MAX];
+  if (!path_in(files->info->path,item->name,path,sizeof path)) return;
+  if (item->kind == 'd') new_tab(path);
+  else clipboard_copy(path);
+}
+
+static void tap_usage_rank(int x,int y,int w,int h) {
+  struct UsageRank *rank = files->info->rank;
+  struct ListView list = info_list(w,h);
+  int row = list_view_hit(list,x,y);
+  if (row < 0 || rank->top+row >= rank->count) return;
+  const struct UsageRankItem *item = &rank->items[rank->top+row];
+  if (item->kind != 'd' && !control_contains(rank_action(list_view_row(list,row)),x,y)) return;
+  rank->selected = rank->top+row;
+  activate_usage_item(item);
+  desktop_invalidate();
+}
+
+static void select_usage_item(int step) {
+  struct FileInfo *info = files->info;
+  struct UsageRank *rank = info->rank;
+  int row = rank->selected < 0 ? rank->top : rank->selected+step;
+  if (row < 0 || row >= rank->count) return;
+  rank->selected = row;
+  if (row < rank->top) scroll_to((size_t)row);
+  else if (info->visible && row-rank->top >= info->visible) scroll_to((size_t)(row-info->visible+1));
+  desktop_invalidate();
+}
+
 void files_tap(int x, int y, int w, int h) {
   if (!files) return;
   if (file_pane() && (files->child <= 0 || files->request == SEARCH_FILES ||
@@ -2008,13 +2103,14 @@ void files_tap(int x, int y, int w, int h) {
     return;
   }
   if (files->view == PROPERTIES) {
-    if (hit(x,y,12,4,34,44)) close_properties();
+    if (hit(x,y,12,4,34,44)) back_from_properties();
     else if (!files->info->trashed && hit(x,y,12,h-45,copy_path_width(),36))
       clipboard_copy(files->info->path);
     else if (can_measure_folder() && control_contains(measure_button(w,h),x,y)) {
       if (files->child > 0) cancel_properties_request();
+      else if (files->info->rank && !files->info->show_rank) show_usage_rank(true);
       else measure_folder();
-    }
+    } else if (files->info->show_rank && files->child <= 0) tap_usage_rank(x,y,w,h);
     return;
   }
   if (files->view == SEARCH_RESULTS && (files->child <= 0 || files->request == SEARCH_FILES)) {
@@ -2116,8 +2212,14 @@ bool files_key(unsigned key, bool down) {
     return true;
   }
   if (files && files->view == PROPERTIES && down) {
-    if (key == KEY_ESCAPE || key == KEY_BACKSPACE) close_properties();
-    else if (key == KEY_HOME) scroll_to(0);
+    if (key == KEY_ESCAPE || key == KEY_BACKSPACE) back_from_properties();
+    else if (files->info->show_rank && (key == KEY_ENTER || key == KEY_KP_ENTER)) {
+      const struct UsageRank *rank = files->info->rank;
+      if (rank->selected >= rank->top && rank->selected-rank->top < files->info->visible)
+        activate_usage_item(&rank->items[rank->selected]);
+    } else if (files->info->show_rank && (key == KEY_UP || key == KEY_DOWN)) {
+      select_usage_item(key == KEY_UP ? -1 : 1);
+    } else if (key == KEY_HOME) scroll_to(0);
     else if (key == KEY_END) scroll_to((size_t)file_info_count(files->info));
     else if (key == KEY_UP || key == KEY_DOWN) files_scroll(key==KEY_UP ? -1 : 1);
     else if (key == KEY_PAGEUP || key == KEY_PAGEDOWN)
@@ -2400,14 +2502,55 @@ static void draw_zip(int w, int h) {
   }
 }
 
+static void draw_usage_rank(struct ListView list,int w) {
+  const struct FileInfo *info = files->info;
+  const struct UsageRank *rank = info->rank;
+  uint64_t total = info->usage[USAGE_BYTES];
+  char size[60], summary[144];
+  format_compact_size(size,sizeof size,total);
+  snprintf(summary,sizeof summary,"%s  %s",tr(T_files_info_total),size);
+  label(12,55,summary,INK,1,w-12);
+  label(12,84,tr(T_files_info_largest),DIM,1,w-134);
+  if (rank->count) {
+    char count[52];
+    snprintf(count,sizeof count,"%d / %" PRIu64,rank->count,info->usage[USAGE_ITEMS]);
+    label(w-142,84,count,DIM,1,w-37);
+  } else {
+    label(16,list.area.y+8,tr(T_files_empty),DIM,1,w-38);
+  }
+  for (int row = 0; row < list.rows && rank->top+row < rank->count; ++row) {
+    struct ControlRect r = list_view_row(list,row);
+    const struct UsageRankItem *item = &rank->items[rank->top+row];
+    list_view_row_draw(r,rank->selected==rank->top+row,(rank->top+row)%2!=0);
+    struct ControlRect action = rank_action(r);
+    int number_x = action.x-122, bar_x = r.x+r.w/2;
+    int bar_w = number_x-bar_x-10;
+    bool folder = item->kind == 'd';
+    linux_icon(folder ? IC_FOLDER : item->kind=='l' ? IC_OPEN : IC_FILE,r.x+8,r.y+12,20,ACCENT,0);
+    row_label(r.x+36,r.y,bar_x-r.x-42,r.h,item->label,INK,1,false);
+    if (bar_w > 0) {
+      int filled = total && item->bytes ? (int)((double)item->bytes/(double)total*bar_w) : 0;
+      rounded(bar_x,r.y+19,bar_w,6,3,LINE);
+      if (item->bytes) rounded(bar_x,r.y+19,filled ? filled : 1,6,3,ACCENT);
+    }
+    format_compact_size(size,sizeof size,item->bytes);
+    row_label(number_x,r.y,116,r.h,size,INK,1,false);
+    control_row(action.x,action.y,action.w,action.h,false);
+    linux_icon(folder ? IC_FORWARD : IC_COPY,action.x+6,action.y+7,18,ACCENT,0);
+  }
+}
+
 static void draw_properties(int w, int h) {
   struct FileInfo *info = files->info;
   control_detail_title(12,w-(files->child > 0 ? 48 : 12),info->name,true);
   if (files->child > 0) linux_activity(w-36,17,ACCENT);
   struct ListView list = info_list(w,h);
   info->visible = list.rows;
-  info->top = (int)scroll_step((size_t)info->top,scroll_last((size_t)file_info_count(info),(size_t)list.rows),0);
-  if (info->data) {
+  int *top = file_info_top(info);
+  *top = (int)scroll_step((size_t)*top,scroll_last((size_t)file_info_count(info),(size_t)list.rows),0);
+  if (info->show_rank) {
+    draw_usage_rank(list,w);
+  } else if (info->data) {
     int index = 0;
     draw_info_row(list,index++,T_files_info_kind,tr(file_info_kind(info->kind)));
     for (enum InfoField field = INFO_LOCATION; field < INFO_FIELDS; ++field) {
@@ -2429,15 +2572,20 @@ static void draw_properties(int w, int h) {
         }
       }
     }
-    scroll_bar_draw(file_bar(w,h),&files->main_scroll);
   }
+  if (info->data) scroll_bar_draw(file_bar(w,h),&files->main_scroll);
   if (files->notice) label(12,h-69,tr(files->notice),INK,1,w-12);
+  else if (info->show_rank && info->usage[USAGE_ERRORS]) {
+    char errors[144];
+    snprintf(errors,sizeof errors,"%s  %" PRIu64,tr(T_files_info_scan_errors),info->usage[USAGE_ERRORS]);
+    label(12,h-69,errors,DIM,1,w-12);
+  }
   if (!info->trashed) control_action(12,h-45,copy_path_width(),IC_COPY,tr(T_files_copy_path),false);
   if (can_measure_folder()) {
     struct ControlRect button = measure_button(w,h);
-    bool busy = files->child > 0;
-    control_action(button.x,button.y,button.w,busy ? IC_CLOSE : IC_USAGE,
-                   tr(busy ? T_cancel_action : T_files_info_calculate),false);
+    unsigned caption = measure_caption();
+    enum Icon icon = caption == T_cancel_action ? IC_CLOSE : caption == T_hardware_refresh ? IC_RELOAD : IC_USAGE;
+    control_action(button.x,button.y,button.w,icon,tr(caption),false);
   }
 }
 

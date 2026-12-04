@@ -407,7 +407,7 @@ static void verify_preview_labels(void) {
 }
 
 static void verify_properties(const char *home) {
-  char original[PATH_MAX], path[PATH_MAX], moved[PATH_MAX];
+  char original[PATH_MAX], path[PATH_MAX], moved[PATH_MAX], large[PATH_MAX], payload[PATH_MAX];
   assert(snprintf(original,sizeof original,"%s/Inspect",home)>0);
   assert(mkdir(original,0755)==0);
   assert(snprintf(path,sizeof path,"%s/使用量.txt",original)>0);
@@ -418,8 +418,24 @@ static void verify_properties(const char *home) {
   char linked[PATH_MAX], symlink_path[PATH_MAX];
   assert(snprintf(linked,sizeof linked,"%s/hard-link",original)>0 && !link(path,linked));
   assert(snprintf(symlink_path,sizeof symlink_path,"%s/missing-link",original)>0);
-  assert(!symlink("不存在\n測試",symlink_path) && !lstat(symlink_path,&target) && !lstat(original,&dir));
-  uint64_t expected = ((uint64_t)sparse.st_blocks+(uint64_t)dir.st_blocks+(uint64_t)target.st_blocks)*512;
+  assert(!symlink("不存在\n測試",symlink_path) && !lstat(symlink_path,&target));
+  assert(snprintf(large,sizeof large,"%s/最大的\t資料夾",original)>0 && !mkdir(large,0755));
+  assert(snprintf(payload,sizeof payload,"%s/內容",large)>0);
+  fd = open(payload,O_CREAT|O_WRONLY|O_EXCL,0644);
+  char chunk[4096];
+  memset(chunk,'x',sizeof chunk);
+  assert(fd >= 0);
+  for (int i = 0; i < 16; ++i) assert(write(fd,chunk,sizeof chunk) == (ssize_t)sizeof chunk);
+  assert(!fsync(fd) && !close(fd));
+  for (int i = 0; i < 15; ++i) {
+    char empty[PATH_MAX];
+    assert(snprintf(empty,sizeof empty,"%s/空白-%02d",original,i)>0);
+    assert((fd=open(empty,O_CREAT|O_WRONLY|O_EXCL,0644)) >= 0 && !close(fd));
+  }
+  struct stat large_dir, large_file;
+  assert(!stat(original,&dir) && !stat(large,&large_dir) && !stat(payload,&large_file));
+  uint64_t dir_bytes = ((uint64_t)large_dir.st_blocks+(uint64_t)large_file.st_blocks)*512;
+  uint64_t expected = ((uint64_t)sparse.st_blocks+(uint64_t)dir.st_blocks+(uint64_t)target.st_blocks)*512+dir_bytes;
   list(original,0);
   finish();
   render(NULL);
@@ -476,7 +492,49 @@ static void verify_properties(const char *home) {
   assert(files->request==INFO_USAGE && files->child>0);
   finish();
   assert(!files->notice && files->info->measured && files->info->usage[USAGE_BYTES]==expected);
-  assert(files->info->usage[USAGE_ITEMS]==3 && !files->info->usage[USAGE_ERRORS]);
+  assert(files->info->usage[USAGE_ITEMS]==19 && !files->info->usage[USAGE_ERRORS]);
+  bool summary_only = getenv("AOS_FILES_USAGE_SUMMARY_ONLY") != NULL;
+  if (summary_only) assert(!files->info->rank && !files->info->show_rank);
+  else {
+    assert(files->info->show_rank && files->info->rank && files->info->rank->count == USAGE_RANK_LIMIT);
+    struct UsageRank *rank = files->info->rank;
+    assert(rank->items[0].kind == 'd' && rank->items[0].bytes == dir_bytes);
+    assert(!strcmp(rank->items[0].name,"最大的\t資料夾") && !strcmp(rank->items[0].label,"最大的�資料夾"));
+    char invalid_header[] = "U\t12\t1\t0\t0\t0";
+    assert(!read_usage(invalid_header,"R\nd\t12\t2e2e\t..\n"));
+    assert(files->info->rank == rank && files->info->usage[USAGE_BYTES] == expected);
+    render(getenv("AOS_FILES_USAGE_RANK_SCREENSHOT"));
+    files_key(KEY_END,true);
+    assert(rank->top > 0);
+    files_key(KEY_HOME,true);
+    assert(rank->top == 0);
+    struct ListView ranked = info_list(w,h);
+    struct ControlRect row = list_view_row(ranked,0);
+    files_tap(row.x+14,row.y+10,w,h);
+    finish();
+    assert(tab_count == 2 && files->view == BROWSER && !strcmp(files->dir,large));
+    files_tab_key(KEY_W,true,false);
+    assert(files->view == PROPERTIES && files->info->rank == rank && files->info->show_rank);
+    int file = 1;
+    while (file < rank->count && rank->items[file].kind != 'f') ++file;
+    assert(file < rank->count && file < ranked.rows);
+    struct ControlRect copy = rank_action(list_view_row(ranked,file));
+    files_tap(copy.x+8,copy.y+8,w,h);
+    assert(clipboard_paste(clipboard_value));
+    char copied[PATH_MAX];
+    assert(snprintf(copied,sizeof copied,"%s/%s",original,rank->items[file].name)>0);
+    assert(!strcmp(clipboard_value,copied));
+    while (rank->selected > 0) files_key(KEY_UP,true);
+    files_key(KEY_ENTER,true);
+    finish();
+    assert(tab_count == 2 && !strcmp(files->dir,large));
+    files_tab_key(KEY_W,true,false);
+    files_key(KEY_ESCAPE,true);
+    assert(files->view == PROPERTIES && !files->info->show_rank && files->info->rank == rank);
+    button = measure_button(w,h);
+    files_tap(button.x+8,button.y+8,w,h);
+    assert(files->info->show_rank && files->child <= 0);
+  }
   measure_folder();
   assert(files->child>0 && files->request==INFO_USAGE);
   struct ControlRect cancel = measure_button(w,h);
@@ -489,6 +547,11 @@ static void verify_properties(const char *home) {
   measure_folder();
   finish();
   assert(files->notice==T_files_info_changed && files->info->usage[USAGE_BYTES]==expected);
+  if (!summary_only) {
+    assert(files->info->show_rank && files->info->rank->items[0].bytes == dir_bytes);
+    files_key(KEY_ESCAPE,true);
+    assert(files->view == PROPERTIES && !files->info->show_rank);
+  }
   files_key(KEY_ESCAPE,true);
   files_show_info();
   assert(files->child>0 && files->info);

@@ -257,6 +257,7 @@ files_info_group	Group (GID)	群組 (GID)	グループ (GID)	그룹 (GID)
 files_info_links	Hard links	硬連結數	ハードリンク数	하드 링크 수
 files_info_inode	Inode	索引節點	アイノード	아이노드
 files_info_calculate	Calculate folder size	計算目錄用量	フォルダの使用量を計算	폴더 사용량 계산
+files_info_largest	Largest items	用量排行	容量の大きい項目	사용량이 큰 항목
 files_info_total	Folder allocated space	目錄總配置空間	フォルダの割り当て済み領域	폴더 전체 할당 공간
 files_info_children	Direct items	直屬項目	直下の項目	바로 아래 항목
 files_info_scan_errors	Read errors	讀取錯誤	読み取りエラー	읽기 오류
