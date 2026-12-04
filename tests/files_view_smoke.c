@@ -792,6 +792,8 @@ static void verify_tabs_and_folder_menu(const char *home) {
 
 static void verify_favorites(const char *home) {
   const struct Window *window = window_get(WIN_FILES);
+  if (!window->maximized)
+    assert(windows_press(window->x+window->w-100,window->y+18,NULL) && window->maximized);
   int w = window->w-4, h = window->h-40-FILES_TAB_STRIP;
   char docs[PATH_MAX], downloads[PATH_MAX], moved[PATH_MAX];
   assert(snprintf(docs,sizeof docs,"%s/Documents",home)>0);
@@ -875,6 +877,109 @@ static void verify_favorites(const char *home) {
   menu_key(KEY_ENTER);
   finish();
   assert(!workspace.favorite_count && !access(docs,F_OK) && !access(downloads,F_OK));
+}
+
+static void files_shortcut(unsigned modifier,unsigned key) {
+  linux_surface_key(modifier,true);
+  menu_key(key);
+  linux_surface_key(modifier,false);
+}
+
+static void tap_browser(struct ControlRect button) {
+  const struct Window *w = window_get(WIN_FILES);
+  assert(linux_surface_tap(w->x+2+button.x+button.w/2,
+                           w->y+36+FILES_TAB_STRIP+button.y+button.h/2,
+                           WIDTH,HEIGHT-LINUX_STATUS_HEIGHT));
+}
+
+static void go_to(const char *path) {
+  if (!files_editor()) files_shortcut(KEY_LEFT_CTRL,KEY_L);
+  assert(files_editor() && files->view == LOCATION_FORM);
+  clipboard_copy(path);
+  files_shortcut(KEY_LEFT_CTRL,KEY_PASTE);
+  assert(!strcmp(files_editor(),path));
+  menu_key(KEY_ENTER);
+  finish();
+}
+
+static void verify_directory_navigation(const char *home) {
+  char docs[PATH_MAX], downloads[PATH_MAX], temporary[PATH_MAX];
+  assert(snprintf(docs,sizeof docs,"%s/Documents",home)>0);
+  assert(snprintf(downloads,sizeof downloads,"%s/Downloads",home)>0);
+  assert(snprintf(temporary,sizeof temporary,"%s/暫存 導覽",home)>0 && !mkdir(temporary,0755));
+  window_close(WIN_FILES);
+  window_open(WIN_FILES);
+  files_open();
+  finish();
+  render(NULL);
+  assert(files->history_count == 1 && !can_visit(-1) && !can_visit(1));
+  files_key(KEY_PAGEDOWN,true);
+  finish();
+  size_t home_top = files->start+(size_t)files->top;
+  assert(home_top > 0 && files->history_count == 1);
+
+  go_to("Documents");
+  assert(!strcmp(files->dir,docs) && can_visit(-1) && !can_visit(1));
+  files_shortcut(KEY_LEFT_ALT,KEY_LEFT);
+  finish();
+  assert(!strcmp(files->dir,home) && files->start+(size_t)files->top == home_top && can_visit(1));
+  int w = window_get(WIN_FILES)->w-4, left = content_left(w);
+  occlusion_begin(screen,WIDTH,HEIGHT);
+  linux_surface_draw(WIDTH,HEIGHT-LINUX_STATUS_HEIGHT);
+  save_frame(getenv("AOS_FILES_NAVIGATION_SCREENSHOT"));
+  tap_browser(navigation_button(left,NAV_FORWARD));
+  finish();
+  assert(!strcmp(files->dir,docs) && can_visit(-1) && !can_visit(1));
+
+  files_shortcut(KEY_LEFT_CTRL,KEY_T);
+  finish();
+  assert(tab_count == 2 && files->history_count == 1 && !can_visit(-1));
+  go_to("~/Downloads");
+  assert(!strcmp(files->dir,downloads) && files->history_count == 2);
+  files_shortcut(KEY_LEFT_CTRL,KEY_TAB);
+  assert(!strcmp(files->dir,docs));
+  files_shortcut(KEY_LEFT_CTRL,KEY_TAB);
+  files_shortcut(KEY_LEFT_CTRL,KEY_W);
+  assert(tab_count == 1 && !strcmp(files->dir,docs));
+
+  tap_browser(location_button(w,left,favorite_current()));
+  go_to("~/不存在的路徑");
+  assert(files->notice == T_files_missing && !strcmp(files->dir,docs));
+  assert(files_editor() && !strcmp(files_editor(),"~/不存在的路徑"));
+  menu_key(KEY_ESCAPE);
+  assert(!files_editor() && files->view == BROWSER && files->history_count == 2);
+  files_shortcut(KEY_LEFT_CTRL,KEY_L);
+  assert(files_editor());
+  snprintf(files_editor(),PATH_MAX,"%s",downloads);
+  files_accept();
+  assert(files->child > 0 && files->request == LIST);
+  menu_key(KEY_ESCAPE);
+  finish();
+  assert(!files->notice && files->view == BROWSER && !strcmp(files->dir,docs) && files->history_count == 2);
+
+  go_to(temporary);
+  go_to(downloads);
+  assert(!strcmp(files->dir,downloads) && files->history_count == 4 && !rmdir(temporary));
+  files_shortcut(KEY_LEFT_ALT,KEY_LEFT);
+  finish();
+  assert(files->notice == T_files_missing && !strcmp(files->dir,downloads) && files->history_count == 3);
+  files_shortcut(KEY_LEFT_ALT,KEY_LEFT);
+  finish();
+  assert(!strcmp(files->dir,docs) && can_visit(1));
+  files_shortcut(KEY_LEFT_SUPER,KEY_LEFTBRACE);
+  finish();
+  assert(!strcmp(files->dir,home) && files->start+(size_t)files->top == home_top);
+
+  go_to(downloads);
+  assert(!strcmp(files->dir,downloads) && files->history_count == 2 && !can_visit(1));
+  tap_browser(navigation_button(left,NAV_PARENT));
+  finish();
+  assert(!strcmp(files->dir,home) && files->history_count == 3);
+  for (int i = 0; i < HISTORY_LIMIT; ++i) {
+    list(i%2 ? home : docs,0);
+    finish();
+  }
+  assert(files->history_count == HISTORY_LIMIT && files->history_index == HISTORY_LIMIT-1 && can_visit(-1));
 }
 
 static void verify_short_folder_menu(const char *home) {
@@ -1144,9 +1249,10 @@ int main(int argc, char **argv) {
   if (!legacy) verify_file_order(home);
   if (getenv("AOS_FILES_NO_FAVORITES")) assert(!workspace.favorites_usable);
   else verify_favorites(home);
+  verify_directory_navigation(home);
   verify_short_folder_menu(home);
   files_key(KEY_ESCAPE, true);
   assert(!files && !window_get(WIN_FILES)->open);
   puts(legacy ? "舊版檔案服務相容性及檔案視窗煙霧測試通過。" :
-                 "檔案視窗的常用資料夾、排序、目錄樹右鍵操作、ZIP、資訊、分頁、搜尋、預覽與縮放驗證通過。");
+                 "檔案視窗的路徑與歷程、常用資料夾、排序、右鍵操作、ZIP、資訊、分頁、搜尋、預覽與縮放驗證通過。");
 }

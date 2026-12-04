@@ -1341,6 +1341,12 @@ bool linux_surface_key(unsigned key, bool down) {
     if (down) keyboard_hide();
     return true;
   }
+  if (target == WIN_FILES && files_navigation_key(key,down,key_modifiers & MOD_ALT,command)) return true;
+  if (target == WIN_FILES && !files_editor() && ((clipboard_modifiers && key == KEY_L) ||
+      (command && shift && key == KEY_G) || ((key_modifiers & MOD_ALT) && key == KEY_D))) {
+    if (down) files_location_open();
+    return true;
+  }
   if (target == WIN_FILES && !files_editor() &&
       ((clipboard_modifiers && key == KEY_I) ||
        ((key_modifiers & MOD_ALT) && (key == KEY_ENTER || key == KEY_KP_ENTER)))) {

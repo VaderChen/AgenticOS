@@ -263,7 +263,8 @@ files_info_changed	The folder changed. Reopen Get Info.	資料夾已變更，請
 files_more_folders	More folders	更多資料夾	ほかのフォルダ	폴더 더 보기
 files_tree_limit	Folder tree is full. Collapse a branch to continue.	資料夾樹狀檢視已滿。請收合一個分支再繼續。	フォルダツリーが上限に達しました。分岐を閉じてください。	폴더 트리가 가득 찼습니다. 가지를 접으세요.
 files_root	File system	檔案系統	ファイルシステム	파일 시스템
-files_parent	Up	上一層	上へ	위로
+files_go_to_folder	Go to Folder	前往資料夾	フォルダへ移動	폴더로 이동
+files_folder_path	Folder path	資料夾路徑	フォルダのパス	폴더 경로
 files_new	New folder	新增資料夾	新規フォルダ	새 폴더
 files_rename	Rename	更名	名前を変更	이름 변경
 files_name	Name	名稱	名前	이름
