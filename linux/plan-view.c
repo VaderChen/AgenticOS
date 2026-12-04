@@ -432,6 +432,7 @@ void plan_view_draw(int w, int h) {
                     : !strcmp(note, "provider_retry_ended") ? tr(T_plan_retry_ended)
                     : !strcmp(note, "verification_required") ? tr(T_plan_verification_required)
                     : !strcmp(note, "invalid_verification_evidence") ? tr(T_plan_verification_invalid)
+                    : !strcmp(note, "verification_check_failed") ? tr(T_plan_verification_check_failed)
                                                    : note;
     label(18, bottom - 28, s, DIM, 1, w - 18);
   }

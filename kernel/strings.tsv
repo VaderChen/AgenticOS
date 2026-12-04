@@ -162,6 +162,7 @@ plan_verifying	Verifying	驗證中	確認中	검증 중
 plan_evidence_used	Cited for verification	已引用工具證據	確認に使用	검증에 인용됨
 plan_verification_required	This step still needs successful readings from verification.	此步驟仍需要驗證階段的成功讀值。	確認段階で成功した記録が必要です。	검증 단계에서 성공한 결과가 필요합니다.
 plan_verification_invalid	The cited readings do not qualify for this step.	引用的讀值不符合此步驟的驗證要求。	引用した記録はこの手順の確認に使用できません。	인용한 결과를 이 단계의 검증에 사용할 수 없습니다.
+plan_verification_check_failed	The latest readings must meet all checks.	最新讀值必須符合所有驗收條件。	最新の記録がすべての確認条件を満たす必要があります。	최신 결과가 모든 검증 조건을 충족해야 합니다.
 plan_evidence_empty	No tool readings for this step.	此步驟尚無工具讀值。	この手順にはツールの記録がありません。	이 단계에 도구 기록이 없습니다.
 plan_evidence_loading	Loading evidence…	正在載入證據…	記録を読み込み中…	증거를 불러오는 중…
 plan_evidence_error	Evidence could not load.	無法載入證據。	記録を読み込めませんでした。	증거를 불러오지 못했습니다.

@@ -95,6 +95,11 @@ int main(int argc,char **argv) {
   on_frame('=',"f638c53a-4ed4-4d21-9108-b75d2bd682d5\trunning\t0\t4\t盤點本機硬體");
   on_frame('+',"v\t核對根目錄的磁碟容量");
   assert(markers[0] == 'v');
+  on_frame('~',"verification_check_failed");
+  assert(!strcmp(note,"verification_check_failed") &&
+         !strcmp(tr(T_plan_verification_check_failed),"最新讀值必須符合所有驗收條件。"));
+  draw(getenv("AOS_PLAN_CHECK_FAILED_SCREENSHOT"));
+  on_frame('~',"");
   on_frame(PLAN_RETRY_FRAME,"f638c53a-4ed4-4d21-9108-b75d2bd682d5\t14:12:30");
   assert(!plan_active() && !strcmp(rows[0].retry_at,"14:12:30") && !strcmp(current.retry_at,"14:12:30"));
   draw(getenv("AOS_PLAN_RETRY_SCREENSHOT"));

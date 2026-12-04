@@ -387,6 +387,135 @@ fn checked_step_requires_a_successful_read_after_verification_starts() -> Result
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn structured_plan_checks_use_actual_host_values_and_survive_reopen() -> Result<()> {
+    #[derive(Clone)]
+    struct Verifier {
+        expect_match: bool,
+    }
+
+    impl Model for Verifier {
+        fn background(&self) -> Option<Box<dyn Model>> {
+            Some(Box::new(self.clone()))
+        }
+
+        fn round(
+            &mut self,
+            history: &[Value],
+            _: &[Value],
+            _: &str,
+            _: &mut dyn FnMut(&str) -> Result<()>,
+        ) -> Result<Round> {
+            let context: Value = serde_json::from_str(history[1]["content"].as_str().unwrap())?;
+            let step = &context["steps"][0];
+            let pid = std::process::id();
+            let arguments = json!({"pid":pid.to_string()});
+            let result = if step.is_null() {
+                assert!(
+                    context["verification_tools"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|tool| tool["name"] == "process_identity")
+                );
+                let expected = if self.expect_match { pid } else { pid + 1 };
+                let tool = json!({"name":"process_identity","arguments":arguments});
+                json!({"steps":[{
+                    "title":"核對主機程序","verification":"確認指定程序的 PID 與啟動時間",
+                    "checks":[
+                        {"tool":tool,"pointer":"/pid","operator":"eq","value":expected},
+                        {"tool":tool,"pointer":"/start_ticks","operator":"gte","value":1}
+                    ]
+                }]})
+            } else if step["verification"]["after"].is_null() {
+                json!({"verify":true})
+            } else if step["check_results"][0]["state"] == "missing" {
+                return Ok(Round {
+                    text: String::new(),
+                    items: vec![
+                        json!({"type":"function_call","namespace":"cli","name":"process_identity",
+                        "call_id":"host-proof","arguments":arguments.to_string()}),
+                    ],
+                });
+            } else {
+                let results = &step["check_results"];
+                assert_eq!(results[0]["actual"], pid);
+                assert_eq!(
+                    results[0]["state"],
+                    if self.expect_match {
+                        "matched"
+                    } else {
+                        "mismatch"
+                    }
+                );
+                assert_eq!(results[1]["state"], "matched");
+                assert_eq!(results[1]["reading"], 1);
+                if self.expect_match && context["user_clarification"] == "" {
+                    json!({"wait":"等待審閱已核對的讀值"})
+                } else if context["verification_issue"] == "verification_check_failed" {
+                    json!({"wait":"實測 PID 和驗收目標不同"})
+                } else {
+                    json!({"result":"已核對程序","evidence_readings":[1]})
+                }
+            };
+            Ok(Round {
+                text: result.to_string(),
+                items: Vec::new(),
+            })
+        }
+    }
+
+    for expect_match in [false, true] {
+        let root = tempfile::tempdir()?;
+        let provider = move |_: &Api| Box::new(Verifier { expect_match }) as Box<dyn Model>;
+        let (mut ui, service) = start_with_provider(root.path(), false, provider)?;
+        write_frame(&mut ui, b'Q', "/task 驗收本機程序")?;
+        if !expect_match {
+            wait(&mut ui, b'~', "verification_check_failed")?;
+        }
+        wait(&mut ui, b']', "\tpaused\t0\t1")?;
+        stop(ui, service)?;
+        let store = Store::open(root.path())?;
+        let plan = &store.desktop.plans[0];
+        let id = plan.id.clone();
+        assert_eq!(plan.state, State::Paused);
+        assert!(plan.steps[0].result.is_none());
+        assert_eq!(plan.steps[0].readings.len(), 1);
+        let snapshot = serde_json::to_value(plan)?;
+        assert_eq!(
+            snapshot["steps"][0]["verification"]["checks"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        if !expect_match {
+            assert_eq!(plan.note, "實測 PID 和驗收目標不同");
+            continue;
+        }
+        drop(store);
+
+        let (mut ui, service) = start_with_provider(root.path(), false, provider)?;
+        write_frame(&mut ui, b'{', &format!("result\t{id}\t0"))?;
+        let details = wait(&mut ui, b'%', "/start_ticks ≥ 1")?;
+        assert!(details.contains("cli.process_identity") && details.contains("/pid = "));
+        write_frame(&mut ui, b'{', &format!("feedback\t{id}\t已審閱，繼續"))?;
+        write_frame(&mut ui, b'{', &format!("run\t{id}"))?;
+        wait(&mut ui, b']', "\tdone\t1\t1")?;
+        stop(ui, service)?;
+        let store = Store::open(root.path())?;
+        let plan = &store.desktop.plans[0];
+        assert_eq!(plan.state, State::Done);
+        assert_eq!(plan.steps[0].readings.len(), 1);
+        assert_eq!(
+            serde_json::to_value(plan)?["steps"][0]["verification"]["evidence"],
+            json!([1])
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn waiting_for_guest_read_keeps_desktop_responsive_and_discards_paused_reply() -> Result<()> {
     let temp = tempfile::tempdir()?;

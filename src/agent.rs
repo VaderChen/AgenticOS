@@ -385,7 +385,7 @@ impl HostInspection {
         Ok(inspections)
     }
 
-    fn validate(&self, offered: &[&Tool]) -> Result<()> {
+    pub(crate) fn validate(&self, offered: &[&Tool]) -> Result<()> {
         ensure!(
             self.arguments.values().all(|arg| arg.len() <= 1024)
                 && offered
@@ -394,6 +394,14 @@ impl HostInspection {
             "invalid_host_inspection"
         );
         Ok(())
+    }
+
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub(crate) fn arguments(&self) -> &BTreeMap<String, String> {
+        &self.arguments
     }
 
     pub(crate) fn matches(&self, reading: &crate::plans::Reading) -> bool {

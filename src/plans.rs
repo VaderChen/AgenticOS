@@ -6,13 +6,14 @@ use crate::{
 };
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use std::{collections::BTreeMap, time::Duration};
+use serde_json::{Number, Value, json};
+use std::{cmp::Ordering, collections::BTreeMap, time::Duration};
 use uuid::Uuid;
 
 const ROUND_LIMIT: u8 = 20;
 const STEP_LIMIT: usize = 12;
 const STEP_READING_LIMIT: usize = 8;
+const VERIFICATION_CHECK_LIMIT: usize = 4;
 const EVIDENCE_PAGE_BYTES: usize = 4096;
 const RESULT_PREVIEW_BYTES: usize = 2048;
 const COMPACT_RESULT_BYTES: usize = 256;
@@ -50,6 +51,10 @@ impl Reading {
             return Some(true);
         }
         let result: Value = serde_json::from_str(&self.output).ok()?;
+        Self::host_outcome(&result)
+    }
+
+    fn host_outcome(result: &Value) -> Option<bool> {
         if !result["error"].is_null() {
             return Some(false);
         }
@@ -266,6 +271,148 @@ pub struct Verification {
     after: Option<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     evidence: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    checks: Vec<VerificationCheck>,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum CheckOperator {
+    Eq,
+    Gte,
+    Lte,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VerificationCheck {
+    tool: agent::HostInspection,
+    pointer: String,
+    operator: CheckOperator,
+    value: Value,
+}
+
+fn integer(value: &Number) -> Option<i128> {
+    value
+        .as_i64()
+        .map(i128::from)
+        .or_else(|| value.as_u64().map(i128::from))
+}
+
+fn compare_numbers(left: &Number, right: &Number) -> Option<Ordering> {
+    if let (Some(left), Some(right)) = (integer(left), integer(right)) {
+        return Some(left.cmp(&right));
+    }
+    // 整數轉成浮點數時，只有可精確表示的範圍可以安全地和小數比較。
+    let decimal = |number: &Number| {
+        if integer(number).is_some_and(|value| value.abs() > (1_i128 << 53)) {
+            None
+        } else {
+            number.as_f64()
+        }
+    };
+    decimal(left)?.partial_cmp(&decimal(right)?)
+}
+
+fn comparable_scalar(value: &Value) -> bool {
+    value.is_boolean() || value.is_number() || value.as_str().is_some_and(|text| text.len() <= 256)
+}
+
+impl VerificationCheck {
+    fn validate(&self, offered: &[&agent::Tool]) -> Result<()> {
+        ensure!(
+            self.pointer.starts_with('/')
+                && self.pointer.len() <= 256
+                && !self.pointer.chars().any(char::is_control)
+                && self.pointer.match_indices('~').all(|(i, _)| {
+                    matches!(self.pointer.as_bytes().get(i + 1), Some(b'0' | b'1'))
+                })
+                && comparable_scalar(&self.value)
+                && (matches!(self.operator, CheckOperator::Eq) || self.value.is_number()),
+            "invalid_outline"
+        );
+        self.tool.validate(offered)
+    }
+
+    fn accepts(&self, actual: &Value) -> bool {
+        match (actual.as_number(), self.value.as_number()) {
+            (Some(actual), Some(expected)) => {
+                let Some(order) = compare_numbers(actual, expected) else {
+                    return false;
+                };
+                match self.operator {
+                    CheckOperator::Eq => order.is_eq(),
+                    CheckOperator::Gte => !order.is_lt(),
+                    CheckOperator::Lte => !order.is_gt(),
+                }
+            }
+            _ => matches!(self.operator, CheckOperator::Eq) && *actual == self.value,
+        }
+    }
+
+    fn latest<'a>(&self, readings: &'a [Reading], after: usize) -> Option<(usize, &'a Reading)> {
+        readings
+            .get(after..)?
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, reading)| self.tool.matches(reading))
+            .map(|(index, reading)| (after + index + 1, reading))
+    }
+
+    fn observation(&self, reading: &Reading) -> Option<Value> {
+        let result: Value = serde_json::from_str(&reading.output).ok()?;
+        if Reading::host_outcome(&result) != Some(true) {
+            return None;
+        }
+        let stdout: Value = serde_json::from_str(result.get("stdout")?.as_str()?).ok()?;
+        stdout
+            .pointer(&self.pointer)
+            .filter(|value| comparable_scalar(value))
+            .cloned()
+    }
+
+    fn display(&self) -> String {
+        let operator = match self.operator {
+            CheckOperator::Eq => "=",
+            CheckOperator::Gte => "≥",
+            CheckOperator::Lte => "≤",
+        };
+        let args = serde_json::to_string(self.tool.arguments()).unwrap_or_default();
+        format!(
+            "cli.{} {args}\n{} {operator} {}",
+            self.tool.name(),
+            self.pointer,
+            self.value
+        )
+    }
+}
+
+fn verification_catalog() -> Vec<(&'static agent::Tool, &'static [&'static str])> {
+    agent::plan_diagnostics()
+        .into_iter()
+        .filter_map(|tool| {
+            let pointers: &[&str] = match tool.name() {
+                "clock_status" => &[
+                    "/clocksource",
+                    "/kernel/synchronized",
+                    "/kernel/estimated_error_us",
+                ],
+                "dns_config" => &[
+                    "/file_present",
+                    "/nameservers/0/address",
+                    "/invalid_nameserver_lines",
+                ],
+                "process_identity" => &["/pid", "/uid/effective", "/gid/effective", "/start_ticks"],
+                "filesystem_capacity_for_path" => {
+                    &["/bytes/available", "/inodes/available", "/read_only"]
+                }
+                "cpu_activity" => &["/cpus/0/online", "/cpus/0/usage/busy_percent"],
+                _ => return None,
+            };
+            Some((tool, pointers))
+        })
+        .collect()
 }
 
 impl Step {
@@ -282,13 +429,35 @@ impl Step {
         self.verification.as_ref().map(|v| v.criterion.as_str())
     }
 
+    pub(crate) fn criterion_detail(&self) -> Option<String> {
+        let verification = self.verification.as_ref()?;
+        use std::fmt::Write;
+        let mut text = verification.criterion.clone();
+        for (index, check) in verification.checks.iter().enumerate() {
+            let _ = write!(text, "\n\n{}. {}", index + 1, check.display());
+        }
+        Some(text)
+    }
+
     fn reading_limit(&self) -> usize {
-        STEP_READING_LIMIT
-            - usize::from(
-                self.verification
-                    .as_ref()
-                    .is_some_and(|v| v.after.is_none()),
-            )
+        let reserved = self
+            .verification
+            .as_ref()
+            .filter(|verification| verification.after.is_none())
+            .map_or(0, |verification| {
+                verification
+                    .checks
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, check)| {
+                        !verification.checks[..*i]
+                            .iter()
+                            .any(|prior| prior.tool == check.tool)
+                    })
+                    .count()
+                    .clamp(1, VERIFICATION_CHECK_LIMIT)
+            });
+        STEP_READING_LIMIT - reserved
     }
 
     fn verification_evidence(&self, refs: &[usize], creates_app: bool) -> Result<()> {
@@ -315,6 +484,18 @@ impl Step {
         {
             return Err(crate::fault("invalid_verification_evidence"));
         }
+        if !verification.checks.iter().all(|check| {
+            check
+                .latest(&self.readings, after)
+                .is_some_and(|(reference, reading)| {
+                    refs.contains(&reference)
+                        && check
+                            .observation(reading)
+                            .is_some_and(|actual| check.accepts(&actual))
+                })
+        }) {
+            return Err(crate::fault("verification_check_failed"));
+        }
         Ok(())
     }
 }
@@ -335,29 +516,40 @@ impl From<&str> for Step {
 #[serde(untagged)]
 enum DraftStep {
     Text(String),
-    Checked { title: String, verification: String },
+    Checked {
+        title: String,
+        verification: String,
+        #[serde(default)]
+        checks: Vec<VerificationCheck>,
+    },
 }
 
 impl DraftStep {
-    fn into_step(self) -> Result<Step> {
+    fn into_step(self, offered: &[&agent::Tool]) -> Result<Step> {
         let (title, verification) = match self {
             Self::Text(title) => (title, None),
             Self::Checked {
                 title,
                 verification,
+                checks,
             } => {
                 ensure!(
                     !verification.trim().is_empty()
                         && verification.len() <= 512
-                        && !verification.contains('\0'),
+                        && !verification.contains('\0')
+                        && checks.len() <= VERIFICATION_CHECK_LIMIT,
                     "invalid_outline"
                 );
+                for check in &checks {
+                    check.validate(offered)?;
+                }
                 (
                     title,
                     Some(Verification {
                         criterion: verification.trim().into(),
                         after: None,
                         evidence: Vec::new(),
+                        checks,
                     }),
                 )
             }
@@ -546,21 +738,26 @@ impl Plan {
             .get_mut(at)
             .ok_or_else(|| anyhow::anyhow!("invalid_checkpoint"))?;
         let previous = step.readings.len();
-        let comparable = step
-            .verification
-            .as_ref()
-            .and_then(|v| v.after)
-            .unwrap_or(0);
+        let verifying = step.verification.as_ref().filter(|v| v.after.is_some());
+        let comparable = verifying.and_then(|v| v.after).unwrap_or(0);
         for read in readings {
             if step.readings.len() >= step.reading_limit() {
                 break;
             }
-            if !step
-                .readings
-                .get(comparable..)
-                .unwrap_or_default()
-                .contains(&read)
-            {
+            let previous = step.readings.get(comparable..).unwrap_or_default();
+            // 重送同一讀值不增加進度。受驗收約束的來源可能在失敗後回到原值。
+            let tracked =
+                verifying.and_then(|v| v.checks.iter().find(|check| check.tool.matches(&read)));
+            let duplicate = if let Some(check) = tracked {
+                previous
+                    .iter()
+                    .rev()
+                    .find(|prior| check.tool.matches(prior))
+                    == Some(&read)
+            } else {
+                previous.contains(&read)
+            };
+            if !duplicate {
                 step.readings.push(read);
             }
         }
@@ -668,6 +865,20 @@ fn step_context(p: &Plan, cursor: usize) -> Vec<Value> {
             }
             if let Some(verification) = &step.verification {
                 row["verification"] = json!(verification);
+                if current && !verification.checks.is_empty()
+                    && let Some(after) = verification.after
+                {
+                    row["check_results"] = json!(verification.checks.iter().map(|check| {
+                        let Some((reference, reading)) = check.latest(&step.readings, after) else {
+                            return json!({"state":"missing"});
+                        };
+                        let Some(actual) = check.observation(reading) else {
+                            return json!({"state":"unreadable","reading":reference});
+                        };
+                        let state = if check.accepts(&actual) { "matched" } else { "mismatch" };
+                        json!({"state":state,"reading":reference,"actual":actual})
+                    }).collect::<Vec<_>>());
+                }
             }
             row
         })
@@ -677,6 +888,11 @@ fn step_context(p: &Plan, cursor: usize) -> Vec<Value> {
 pub fn work(model: &mut dyn Model, p: &Plan, facts: Value) -> Result<Product> {
     let cursor = p.completed();
     let drafting = p.state == State::Drafting;
+    let catalog = if drafting {
+        verification_catalog()
+    } else {
+        Vec::new()
+    };
     let host_limit = p.steps.get(cursor).map_or(0, |step| {
         step.reading_limit()
             .saturating_sub(step.readings.len())
@@ -699,6 +915,8 @@ pub fn work(model: &mut dyn Model, p: &Plan, facts: Value) -> Result<Product> {
         concat!(
             "Create a concrete ordered plan for the stated goal. Return only a JSON object with steps, an array of 1 to 12 items. ",
             "Use a short title string for writing or reasoning steps. For a step whose success depends on a measurable system outcome, use {title:<short title>,verification:<observable acceptance criterion that a read tool can check>}. ",
+            "When the goal gives an exact value or limit, use optional checks (up to four per step) with {tool:{name:<listed verification tool>,arguments:<exact required string arguments>},pointer:<JSON Pointer in stdout>,operator:<'eq'|'gte'|'lte'>,value:<expected JSON scalar>}. ",
+            "Use only available verification_tools, matching the user's criterion and units. For example, a minimum of 1 GiB uses filesystem_capacity_for_path, pointer /bytes/available, operator gte, value 1073741824. Use the written criterion when no available tool can express the check. ",
             "Keep app creation and any follow-up verification in separate steps. Each checked step needs at least three rounds within the total round limit. Do not execute steps."
         )
     } else {
@@ -708,6 +926,7 @@ pub fn work(model: &mut dyn Model, p: &Plan, facts: Value) -> Result<Product> {
             "If the step has a verification criterion, return {verify:true} when ready to check it. For a step whose only work is to observe a system outcome, enter verification before collecting the observations. ",
             "Then use actual tools to check the criterion. The verification.after value is the number of readings that were already recorded at the start of verification. ",
             "Complete the checked step only if successful readings from this step after verification.after satisfy the criterion, with {result:<actual result>,evidence_readings:[<one-based reading numbers>]}. Earlier, failed, or missing readings cannot serve as acceptance evidence. If the criterion cannot be checked, report the limitation with wait. ",
+            "For structured checks, use each check's exact tool and arguments. check_results is supplied by the service in check order. Cite the latest reading for every check and complete only when every check is matched. Missing, unreadable, or mismatched values cannot satisfy a check. ",
             "If this step needs another round, return {checkpoint:{progress:<concrete partial work to carry forward>,next:<specific next action>}}. Include the still-relevant parts of prior progress because the checkpoint replaces the last one. A checkpoint leaves this step open. ",
             "If you need user input or a capability you lack, return {wait:<specific reason>}. Include a checkpoint in that object if there is partial work to save. ",
             "For host diagnostics, request up to max_host_diagnostics independent offered cli calls in place of JSON. Use distinct call IDs. The next round receives the observed results and arguments in request order. For guest evidence, return {inspect:{command:<one read tool from device.tools>,path:<absolute AgenticFS path for ls/cat or empty>}}. ",
@@ -718,6 +937,11 @@ pub fn work(model: &mut dyn Model, p: &Plan, facts: Value) -> Result<Product> {
     let mut context = json!({"goal":p.goal,"user_clarification":p.feedback,"language":p.language,
         "round":p.rounds,"round_limit":ROUND_LIMIT,"remaining_steps":p.steps.len()-cursor,
         "step":cursor+1,"steps":step_context(p,cursor),"device":facts});
+    if drafting && !catalog.is_empty() {
+        context["verification_tools"] = json!(catalog.iter().map(|(tool, pointers)| {
+            json!({"name":tool.name(),"parameters":tool.schema()["parameters"],"pointer_examples":pointers})
+        }).collect::<Vec<_>>());
+    }
     if !drafting {
         context["max_host_diagnostics"] = json!(if diagnostics.is_empty() {
             0
@@ -733,7 +957,7 @@ pub fn work(model: &mut dyn Model, p: &Plan, facts: Value) -> Result<Product> {
     }
     if matches!(
         p.note.as_str(),
-        "verification_required" | "invalid_verification_evidence"
+        "verification_required" | "invalid_verification_evidence" | "verification_check_failed"
     ) {
         context["verification_issue"] = json!(p.note);
     }
@@ -777,9 +1001,10 @@ pub fn work(model: &mut dyn Model, p: &Plan, facts: Value) -> Result<Product> {
                 && 1 + draft.len() + 2 * checked <= usize::from(ROUND_LIMIT),
             "invalid_outline"
         );
+        let offered: Vec<_> = catalog.iter().map(|(tool, _)| *tool).collect();
         let steps = draft
             .into_iter()
-            .map(DraftStep::into_step)
+            .map(|step| step.into_step(&offered))
             .collect::<Result<_>>()?;
         return Ok(Product::Outline(steps));
     }
@@ -1064,7 +1289,9 @@ pub fn apply(d: &mut Desktop, id: &str, generation: u32, result: Result<Product>
             p.inspection = None;
             p.idle += 1;
             p.note = match crate::status_code(&error) {
-                code @ ("verification_required" | "invalid_verification_evidence") => code,
+                code @ ("verification_required"
+                | "invalid_verification_evidence"
+                | "verification_check_failed") => code,
                 _ => "round_failed",
             }
             .into();
@@ -1087,8 +1314,9 @@ mod tests {
         let mut step = DraftStep::Checked {
             title: "核對 PID".into(),
             verification: "取得目前的 UID".into(),
+            checks: Vec::new(),
         }
-        .into_step()?;
+        .into_step(&[])?;
         assert_eq!(step.reading_limit(), STEP_READING_LIMIT - 1);
         for output in [
             json!({"exit_code":0,"stdout":"較早的讀值"}),
@@ -1111,6 +1339,62 @@ mod tests {
         }
         assert!(step.verification_evidence(&[4], true).is_err());
         step.verification_evidence(&[4], false)?;
+        Ok(())
+    }
+
+    #[test]
+    fn structured_checks_reject_old_values_and_record_a_recovered_value() -> Result<()> {
+        let check: VerificationCheck = serde_json::from_value(json!({
+            "tool":{"name":"process_identity","arguments":{"pid":"41"}},
+            "pointer":"/values/a~1b~0","operator":"eq","value":9007199254740993_u64
+        }))?;
+        let reading = |pid: &str, actual: Value, exit_code| Reading {
+            command: "cli.process_identity".into(),
+            path: String::new(),
+            arguments: BTreeMap::from([("pid".into(), pid.into())]),
+            output: json!({
+                "exit_code":exit_code,"stdout":json!({"values":{"a/b~":actual}}).to_string()
+            })
+            .to_string(),
+        };
+        let matched = reading("41", json!(9007199254740993_u64), 0);
+        assert!(check.accepts(&json!(9007199254740993_u64)));
+        assert!(!check.accepts(&json!(9007199254740992_u64)));
+        assert!(!check.accepts(&json!(9007199254740992.0)));
+        assert!(!check.accepts(&json!("9007199254740993")));
+        assert!(check.observation(&reading("41", Value::Null, 0)).is_none());
+        assert!(
+            check
+                .observation(&reading("41", json!(9007199254740993_u64), 1))
+                .is_none()
+        );
+
+        let mut plan = Plan::new("驗收讀值", "thread", "zh-TW", true)?;
+        let mut step = Step::from("核對讀值");
+        step.verification = Some(Verification {
+            criterion: "核對精確的整數".into(),
+            after: Some(1),
+            evidence: Vec::new(),
+            checks: vec![check],
+        });
+        step.readings.push(matched.clone());
+        plan.steps.push(step);
+        plan.record_readings([matched.clone()])?;
+        plan.steps[0].verification_evidence(&[2], false)?;
+        plan.record_readings([reading("41", json!(9007199254740992_u64), 0)])?;
+        plan.record_readings([reading("42", json!(9007199254740993_u64), 0)])?;
+        assert_eq!(
+            crate::status_code(
+                &plan.steps[0]
+                    .verification_evidence(&[2, 4], false)
+                    .unwrap_err()
+            ),
+            "verification_check_failed"
+        );
+        plan.record_readings([matched])?;
+        assert_eq!(plan.steps[0].readings.len(), 5);
+        assert!(plan.steps[0].verification_evidence(&[2], false).is_err());
+        plan.steps[0].verification_evidence(&[5], false)?;
         Ok(())
     }
 
