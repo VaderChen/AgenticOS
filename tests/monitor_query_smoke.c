@@ -13,6 +13,13 @@ const Hardware hal = {.millis=test_clock};
 
 void desktop_invalidate(void) { ++redraws; }
 
+static char mount_request[32];
+static bool mount_analyze;
+void files_open_mount(const char *id, bool analyze) {
+  snprintf(mount_request,sizeof mount_request,"%s",id);
+  mount_analyze = analyze;
+}
+
 static void deliver(const char *record) {
   char line[160];
   assert(strlen(record) < sizeof line);
@@ -114,13 +121,22 @@ int main(void) {
   deliver("END");
   tap_io(350, 105, 900, 600);
   assert(!strcmp(io_detail, "32") && io_layout(600).count == 1);
+  assert(!io_layout(600).actions);
   deliver("BEGIN");
-  deliver("M\titem\t/mnt\t8 GiB / 16 GiB\t44");
+  deliver("M\titem\t/mnt\t8 GiB / 16 GiB\t44\tmount_path");
+  deliver("M\tavail\t\t8 GiB\t");
   assert(io_layout(600).group);
   deliver("END");
   assert(!io_layout(600).group);
   tap_io(189, 21, 900, 600);
   assert(!*io_detail);
+  tap_io(350, 105, 900, 600);
+  assert(!strcmp(io_detail,"44") && io_layout(600).actions);
+  struct ControlRect open = io_mount_button(900,false), analyze = io_mount_button(900,true);
+  tap_io(open.x+10,open.y+10,900,600);
+  assert(!strcmp(mount_request,"44") && !mount_analyze);
+  tap_io(analyze.x+10,analyze.y+10,900,600);
+  assert(!strcmp(mount_request,"44") && mount_analyze);
   monitor_close();
   assert(!current.rows && !incoming.rows);
   puts("活動監視器已逐筆顯示數值、合併更新，並完成錯誤與快照相容性測試。");

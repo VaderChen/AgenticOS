@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "collection.h"
+#include "files-view.h"
 #include "input-text.h"
 #include "monitor-view.h"
 #include "process-view.h"
@@ -36,7 +37,7 @@ static bool receiving, querying;
 static bool inventory, sampled_inventory, showing_detail;
 enum LocalPage { DEVICE, PROCESSES, DISKS, NETWORK, LOCAL_PAGES };
 static enum LocalPage page, sampled_page;
-static bool page_paused;
+static bool page_paused, io_analyze_selected;
 static char io_detail[32];
 static int io_top;
 enum MonitorPane { MONITOR_NONE, MONITOR_SOURCES_PANE, MONITOR_DATA_PANE, MONITOR_PANES };
@@ -135,7 +136,7 @@ pid_t desktop_start_helper(const char *path, char *const args[], int *output,
   return child;
 }
 pid_t monitor_start_cli(char *const args[], int *output) {
-  return desktop_start_helper("/usr/local/bin/agenticos-monitor", args, output, true);
+  return desktop_start_helper(MONITOR_CLI_PATH, args, output, true);
 }
 bool monitor_local_snapshot(char *out, size_t cap) {
   char *args[] = {"agenticos-monitor", "read", "local", NULL};
@@ -571,8 +572,14 @@ static void draw_detail(int x, int right, int h) {
   }
   updated_at(x, h - 29, right, detail_time);
 }
-static struct ListView io_list(int right, int h, int height) {
-  return list_view((struct ControlRect){CONTENT_X,80,right-SCROLL_ZONE-CONTENT_X,h-42-80},height);
+static struct ListView io_list(int right, int h, int height, bool actions) {
+  int top = actions ? 120 : 80;
+  return list_view((struct ControlRect){CONTENT_X,top,right-SCROLL_ZONE-CONTENT_X,h-42-top},height);
+}
+static struct ControlRect io_mount_button(int right, bool analyze) {
+  int width = (right-SCROLL_ZONE-CONTENT_X-8)/2;
+  if (width > 168) width = 168;
+  return (struct ControlRect){CONTENT_X+(analyze ? width+8 : 0),76,width,36};
 }
 static int io_records(const struct Row **out) {
   // 首次查詢逐筆顯示。後續更新保留上一份完整清單，避免點擊時項目位移。
@@ -603,12 +610,15 @@ static const char *io_value(const struct Row *r) {
   }
   return r->value;
 }
-struct IoPageLayout { const struct Row *records, *group; int begin, end, count, height, visible; };
+struct IoPageLayout {
+  const struct Row *records, *group;
+  int begin, end, count, height, visible;
+  bool actions;
+};
 static struct IoPageLayout io_layout(int h) {
   struct IoPageLayout v = {0};
   int length = io_records(&v.records);
   v.height = *io_detail ? 33 : 66;
-  v.visible = io_list(0,h,v.height).rows;
   v.end = length;
   for (int i = 0; i < length; i++) {
     const struct Row *r = &v.records[i];
@@ -618,21 +628,28 @@ static struct IoPageLayout io_layout(int h) {
     if (!strcmp(io_detail, r->unit)) { v.group = r; v.begin = i + 1; }
   }
   if (*io_detail && v.group) v.count = v.end - v.begin;
+  v.actions = page == DISKS && v.group && !strcmp(v.group->state,"mount_path");
+  v.visible = io_list(0,h,v.height,v.actions).rows;
   io_top = (int)scroll_step((size_t)io_top,scroll_last((size_t)v.count,(size_t)v.visible),0);
   return v;
 }
 static void draw_io(int x, int right, int h) {
   struct IoPageLayout v = io_layout(h);
-  struct ListView list = io_list(right,h,v.height);
+  struct ListView list = io_list(right,h,v.height,v.actions);
   int row_right = x+list.area.w;
   control_detail_title(x, right - 38, v.group ? v.group->label : tr(page_labels[page]), *io_detail != 0);
   label(x, 54, tr(*io_detail ? T_card_details : page == DISKS ? T_io_mounts : T_io_interfaces), DIM, 1, right);
   if (querying) linux_activity(right - 26, 17, ACCENT);
   else linux_icon(IC_RELOAD, right - 26, 17, 21, ACCENT, 0);
+  if (v.actions) {
+    struct ControlRect open = io_mount_button(right,false), analyze = io_mount_button(right,true);
+    control_action(open.x,open.y,open.w,IC_FOLDER,tr(T_io_open_mount),!io_analyze_selected);
+    control_action(analyze.x,analyze.y,analyze.w,IC_USAGE,tr(T_files_info_largest),io_analyze_selected);
+  }
   if (!v.count) {
     unsigned msg = *error ? T_monitor_unavailable : querying ? T_monitor_loading :
                    *io_detail && !v.group ? T_io_gone : T_monitor_no_reading;
-    label(x, 88, tr(msg), DIM, 1, right);
+    label(x,list.area.y+8,tr(msg),DIM,1,right);
     return;
   }
   int displayed = 0, index = 0;
@@ -672,13 +689,22 @@ static bool io_back(void) {
 static void tap_io(int x, int y, int right, int h) {
   struct IoPageLayout v = io_layout(h);
   if (y < 48 && x < SIDE_W+64 && io_back()) return;
-  int row = list_view_hit(io_list(right,h,v.height),x,y);
+  if (v.actions) {
+    for (int action = 0; action < 2; ++action) {
+      if (!control_contains(io_mount_button(right,action != 0),x,y)) continue;
+      io_analyze_selected = action != 0;
+      files_open_mount(v.group->unit,io_analyze_selected);
+      return;
+    }
+  }
+  int row = list_view_hit(io_list(right,h,v.height,v.actions),x,y);
   if (*io_detail || row < 0) return;
   int n = io_top+row;
   for (int i = 0; i < v.end; i++) {
     const struct Row *r = &v.records[i];
     if (!strcmp(r->key, "item") && n-- == 0) {
       snprintf(io_detail, sizeof io_detail, "%s", r->unit);
+      io_analyze_selected = false;
       offset = io_top; io_top = 0;
       scroll_bar_show(&monitor_scroll_input[MONITOR_DATA_PANE],hal.millis());
       return;
@@ -698,7 +724,7 @@ static struct ScrollBar monitor_bar(enum MonitorPane pane, int w, int h) {
   size_t count, first;
   if (io_page()) {
     struct IoPageLayout layout = io_layout(h);
-    list = io_list(right,h,layout.height);
+    list = io_list(right,h,layout.height,layout.actions);
     count = (size_t)layout.count;
     first = (size_t)io_top;
   } else {
@@ -763,6 +789,18 @@ void monitor_scroll_tick(uint64_t now) {
 bool monitor_key(unsigned key, bool down, bool reverse, int w, int h) {
   if (!down || form) return true;
   if (page == PROCESSES && process_view_key(key,reverse)) return true;
+  if (page == DISKS && *io_detail &&
+      (key == KEY_TAB || key == KEY_LEFT || key == KEY_RIGHT || key == KEY_ENTER || key == KEY_KP_ENTER)) {
+    struct IoPageLayout layout = io_layout(h);
+    if (layout.actions) {
+      if (key == KEY_ENTER || key == KEY_KP_ENTER) files_open_mount(layout.group->unit,io_analyze_selected);
+      else {
+        io_analyze_selected = key == KEY_TAB ? !io_analyze_selected : key == KEY_RIGHT;
+        desktop_invalidate();
+      }
+      return true;
+    }
+  }
   if (key == KEY_ESCAPE || key == KEY_BACKSPACE) {
     bool back = io_page() ? io_back() : page == PROCESSES ? process_view_back() : showing_detail;
     if (back) showing_detail = false;

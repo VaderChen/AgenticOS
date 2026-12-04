@@ -3,6 +3,7 @@
 #include "../linux/files-view.c"
 #include "../linux/clipboard.h"
 #include "../linux/font.h"
+#include "../linux/shell-menu.h"
 #include <assert.h>
 #include <poll.h>
 #include <sys/stat.h>
@@ -725,6 +726,7 @@ static void verify_tabs_and_folder_menu(const char *home) {
   render(NULL);
   assert(tab_count == 1);
   struct Files *initial = files;
+  int initial_history = files->history_count;
   files_key(KEY_PAGEDOWN,true);
   finish();
   size_t location = files->start+(size_t)files->top;
@@ -732,7 +734,8 @@ static void verify_tabs_and_folder_menu(const char *home) {
 
   open_tree_menu(0,h);
   assert(!strcmp(files_folder_path(),home) && files_folder_can(FOLDER_TAB));
-  assert(!files_folder_can(FOLDER_RENAME) && !files_folder_can(FOLDER_TRASH));
+  assert(!files_folder_offered(FOLDER_RENAME) && !files_folder_offered(FOLDER_TRASH));
+  assert(files_folder_offered(FOLDER_SEARCH) && files_folder_offered(FOLDER_REFRESH));
   assert(!files_folder_expanded());
   choose_tree_action(FOLDER_TOGGLE);
   assert(initial->child > 0 && workspace.tree_reader == initial);
@@ -778,6 +781,43 @@ static void verify_tabs_and_folder_menu(const char *home) {
   linux_surface_draw(WIDTH,HEIGHT-LINUX_STATUS_HEIGHT);
   save_frame(NULL);
   assert(resolved[screen_y*WIDTH+screen_x] == NAV);
+  char local_match[PATH_MAX], other_match[PATH_MAX];
+  assert(snprintf(local_match,sizeof local_match,"%s/Documents/右鍵搜尋範圍.txt",home) > 0);
+  assert(snprintf(other_match,sizeof other_match,"%s/Downloads/右鍵搜尋範圍.txt",home) > 0);
+  FILE *local = fopen(local_match,"w");
+  FILE *other = fopen(other_match,"w");
+  assert(local && other && !fclose(local) && !fclose(other));
+  open_tree_menu(documents,h);
+  choose_tree_action(FOLDER_SEARCH);
+  assert(files->view == SEARCH_FORM && !strcmp(files->search_folder,"Documents"));
+  assert(strstr(files->search_path,"/Documents") && !strcmp(files->dir,home));
+  snprintf(files_editor(),PATH_MAX,"右鍵搜尋範圍");
+  files_accept();
+  finish();
+  assert(files->view == SEARCH_RESULTS && files->match_count == 1);
+  assert(!strcmp(files->matches[0].path,local_match) && !unlink(local_match) && !unlink(other_match));
+  files_find();
+  assert(files_editor() && !strcmp(files_editor(),"右鍵搜尋範圍") && strstr(files->search_path,"/Documents"));
+  files_key(KEY_ESCAPE,true);
+  files_key(KEY_ESCAPE,true);
+  finish();
+  assert(files == initial && !strcmp(files->dir,home) && files->history_count == initial_history);
+  assert(files->start+(size_t)files->top == location);
+
+  char new_child[PATH_MAX];
+  assert(snprintf(new_child,sizeof new_child,"%s/Documents/右鍵重新整理",home) > 0);
+  assert(!mkdir(new_child,0755));
+  open_tree_menu(documents,h);
+  choose_tree_action(FOLDER_REFRESH);
+  finish();
+  assert(workspace.tree[documents].expanded && folder_index("右鍵重新整理") > documents);
+  assert(files == initial && !strcmp(files->dir,home) && !rmdir(new_child));
+  open_tree_menu(documents,h);
+  choose_tree_action(FOLDER_REFRESH);
+  finish();
+  for (int node = 0; node < workspace.tree_count; ++node)
+    assert(!workspace.tree[node].name || strcmp(workspace.tree[node].name,"右鍵重新整理"));
+
   open_tree_menu(documents,h);
   menu_key(KEY_DOWN);
   menu_key(KEY_DOWN);
@@ -789,6 +829,14 @@ static void verify_tabs_and_folder_menu(const char *home) {
   assert(tab_count == 3 && files!=second && files!=initial && strstr(files->dir,"/Documents"));
   struct Files *document_tab = files;
   render(getenv("AOS_FILES_TABS_SCREENSHOT"));
+  assert(!mkdir(new_child,0755));
+  open_tree_menu(documents,h);
+  choose_tree_action(FOLDER_REFRESH);
+  finish();
+  render(NULL);
+  select_name("右鍵重新整理");
+  assert(document_tab == files && document_tab->history_count == 1 && !rmdir(new_child));
+
   open_tree_menu(folder_index("Downloads"),h);
   choose_tree_action(FOLDER_NEW);
   assert(files_editor() && strstr(files->selected_path,"/Downloads"));
@@ -906,6 +954,7 @@ static void verify_favorites(const char *home) {
   open_sidebar_menu(2,h);
   assert(files_folder_shortcut() && !files_folder_can(FOLDER_TRASH) &&
          files_favorite_caption(true)==T_files_favorites_remove);
+  assert(files_folder_offered(FOLDER_SEARCH) && !files_folder_offered(FOLDER_REFRESH));
   choose_tree_action(FOLDER_TAB);
   finish();
   assert(tab_count==2 && !strcmp(files->dir,downloads));
@@ -1120,6 +1169,58 @@ static void verify_short_folder_menu(const char *home) {
   assert(!terminal_reap_pending());
 }
 
+static void tap_monitor_at(int x, int y) {
+  const struct Window *window = window_get(WIN_MONITOR);
+  assert(linux_surface_tap(window->x+2+x,window->y+36+y,WIDTH,HEIGHT-LINUX_STATUS_HEIGHT));
+}
+
+static void verify_mount_actions(const char *home) {
+  windows_size(WIDTH,HEIGHT-LINUX_STATUS_HEIGHT);
+  linux_open_panel(WIN_MONITOR);
+  tap_monitor_at(42,130);
+  uint64_t deadline = milliseconds()+5000;
+  while (window_focus() == WIN_MONITOR && milliseconds()<deadline) {
+    struct pollfd event = {monitor_fd(),POLLIN,0};
+    poll(&event,1,20);
+    monitor_poll();
+    tap_monitor_at(210,135);
+    tap_monitor_at(210,90);
+  }
+  assert(window_focus() == WIN_FILES && tab_count == 2 && files->request == MOUNT_LOCATION);
+  finish();
+  assert(files->view == BROWSER && !files->notice && !strcmp(files->dir,"/"));
+  struct Files *mount = files;
+
+  window_open(WIN_MONITOR);
+  menu_key(KEY_RIGHT);
+  occlusion_begin(screen,WIDTH,HEIGHT);
+  linux_surface_draw(WIDTH,HEIGHT-LINUX_STATUS_HEIGHT);
+  save_frame(getenv("AOS_MOUNT_ACTIONS_SCREENSHOT"));
+  menu_key(KEY_ENTER);
+  assert(window_focus() == WIN_FILES && tab_count == 3 && files->request == MOUNT_LOCATION);
+  finish();
+  assert(!files->notice && files->view == PROPERTIES && files->info->show_rank);
+  assert(!strcmp(files->info->path,"/") && files->info->rank->count > 0);
+  occlusion_begin(screen,WIDTH,HEIGHT);
+  linux_surface_draw(WIDTH,HEIGHT-LINUX_STATUS_HEIGHT);
+  save_frame(getenv("AOS_MOUNT_USAGE_SCREENSHOT"));
+  files_key(KEY_ESCAPE,true);
+  assert(files->view == PROPERTIES && !files->info->show_rank);
+  files_key(KEY_ESCAPE,true);
+  assert(files->view == BROWSER && !strcmp(files->dir,"/"));
+  assert(files_tab_key(KEY_W,true,false) && files == mount && tab_count == 2);
+
+  files_open_mount("18446744073709551615",true);
+  finish();
+  assert(files->notice == T_io_gone && files->view == BROWSER && !files->info);
+  assert(files_tab_key(KEY_W,true,false) && files == mount);
+  assert(files_tab_key(KEY_W,true,false) && tab_count == 1);
+  finish();
+  assert(workspace.home && !strcmp(workspace.home,home) && !strcmp(files->dir,home));
+  window_close(WIN_MONITOR);
+  assert(window_focus() == WIN_FILES);
+}
+
 int main(int argc, char **argv) {
   assert(argc == 2);
   const char *home = argv[1];
@@ -1316,6 +1417,12 @@ int main(int argc, char **argv) {
   verify_short_folder_menu(home);
   files_key(KEY_ESCAPE, true);
   assert(!files && !window_get(WIN_FILES)->open);
+  if (getenv("AOS_FILES_MOUNT_SMOKE")) {
+    verify_mount_actions(home);
+    files_key(KEY_ESCAPE,true);
+    assert(!files && !window_get(WIN_FILES)->open);
+    puts("磁碟狀態的掛載位置、用量排行、失效掛載與個人資料夾驗證通過。");
+  }
   puts(legacy ? "舊版檔案服務相容性及檔案視窗煙霧測試通過。" :
                  "檔案視窗的路徑與歷程、常用資料夾、排序、右鍵操作、ZIP、資訊、分頁、搜尋、預覽與縮放驗證通過。");
 }

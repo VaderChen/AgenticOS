@@ -212,6 +212,7 @@ files_home	Home folder	個人資料夾	ホームフォルダ	홈 폴더
 files_new_tab	New tab	新增分頁	新規タブ	새 탭
 files_open_tab	Open in New Tab	在新分頁開啟	新規タブで開く	새 탭에서 열기
 files_open_terminal	Open in Terminal	在終端機開啟	ターミナルで開く	터미널에서 열기
+files_search_folder	Search This Folder	搜尋此資料夾	このフォルダを検索	이 폴더 검색
 files_terminal_directory_error	Could not open this folder in Terminal.	終端機無法開啟此資料夾。	ターミナルでこのフォルダを開けません。	터미널에서 이 폴더를 열 수 없습니다.
 files_expand_folder	Expand folder	展開資料夾	フォルダを展開	폴더 펼치기
 files_collapse_folder	Collapse folder	收合資料夾	フォルダを折りたたむ	폴더 접기
@@ -422,6 +423,7 @@ proc_signal_failed	Unable to identify the process or send a signal.	無法核對
 proc_signal_unknown	Signal delivery could not be confirmed.	無法確認是否已送出訊號。	シグナルの送信を確認できませんでした。	신호 전송 여부를 확인할 수 없습니다.
 monitor_disks	Disk status	磁碟狀態	ディスクの状態	디스크 상태
 io_mount	Mount point	掛載位置	マウント先	마운트 위치
+io_open_mount	Open in Files	開啟掛載位置	ファイルで開く	파일에서 열기
 io_device	Device	裝置	デバイス	장치
 io_fs	File system	檔案系統	ファイルシステム	파일 시스템
 io_access	Access	存取模式	アクセス	접근 모드

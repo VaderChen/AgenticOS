@@ -54,6 +54,8 @@ static struct {
   enum WinId target;
   struct ControlRect box;
   int selected, first, visible;
+  enum FolderAction folder_actions[FOLDER_ACTIONS];
+  int folder_count;
   struct ScrollBarInput scroll;
 } context;
 static bool context_active(void);
@@ -61,7 +63,7 @@ enum { CONTEXT_WIDTH = 156, CONTEXT_ROW = 34, CONTEXT_PAD = 5,
        FOLDER_MENU_HEADER = 29, CONTEXT_SCROLL_WIDTH = 20 };
 static const unsigned folder_captions[FOLDER_ACTIONS] = {
   [FOLDER_OPEN]=T_open,[FOLDER_TAB]=T_files_open_tab,[FOLDER_NEW]=T_files_new,
-  [FOLDER_TERMINAL]=T_files_open_terminal,
+  [FOLDER_TERMINAL]=T_files_open_terminal,[FOLDER_SEARCH]=T_files_search_folder,[FOLDER_REFRESH]=T_hardware_refresh,
   [FOLDER_COPY_PATH]=T_files_copy_path,[FOLDER_COPY]=T_clipboard_copy,[FOLDER_CUT]=T_clipboard_cut,
   [FOLDER_PASTE]=T_clipboard_paste,[FOLDER_RENAME]=T_files_rename,[FOLDER_INFO]=T_files_info,
   [FOLDER_ZIP_PACK]=T_files_zip_pack,
@@ -69,17 +71,10 @@ static const unsigned folder_captions[FOLDER_ACTIONS] = {
 };
 static const enum Icon folder_icons[FOLDER_ACTIONS] = {
   [FOLDER_OPEN]=IC_OPEN,[FOLDER_TAB]=IC_ADD,[FOLDER_NEW]=IC_FOLDER,[FOLDER_COPY_PATH]=IC_COPY,
-  [FOLDER_TERMINAL]=IC_CONSOLE,
+  [FOLDER_TERMINAL]=IC_CONSOLE,[FOLDER_SEARCH]=IC_SEARCH,[FOLDER_REFRESH]=IC_RELOAD,
   [FOLDER_COPY]=IC_COPY,[FOLDER_CUT]=IC_CUT,[FOLDER_PASTE]=IC_PASTE,
   [FOLDER_RENAME]=IC_NEW,[FOLDER_INFO]=IC_INFO,[FOLDER_ZIP_PACK]=IC_FILE,[FOLDER_TRASH]=IC_DELETE,
 };
-static const enum FolderAction shortcut_actions[] = {
-  FOLDER_OPEN,FOLDER_TAB,FOLDER_TERMINAL,FOLDER_COPY_PATH,FOLDER_INFO,FOLDER_FAVORITE
-};
-static enum FolderAction folder_action(int row) {
-  if (files_folder_shortcut()) return shortcut_actions[row];
-  return (enum FolderAction)(row+(!context.favorite && row >= FOLDER_FAVORITE));
-}
 static unsigned folder_caption(enum FolderAction action) {
   if (action == FOLDER_TOGGLE) return files_folder_expanded() ? T_files_collapse_folder : T_files_expand_folder;
   if (action == FOLDER_FAVORITE) return files_favorite_caption(true);
@@ -91,10 +86,7 @@ static const unsigned file_captions[FILE_ACTIONS] = {
   [FILE_TRASH]=T_files_send_to_trash,
 };
 static int context_rows(void) {
-  if (context.folder) {
-    if (files_folder_shortcut()) return sizeof shortcut_actions/sizeof *shortcut_actions;
-    return FOLDER_ACTIONS-!context.favorite;
-  }
+  if (context.folder) return context.folder_count;
   return context.files ? FILE_ACTIONS-!context.favorite : 2;
 }
 static int context_header(void) {
@@ -896,14 +888,19 @@ bool linux_context_menu(int x, int y, int w, int h) {
   context.first = 0;
   context.scroll = (struct ScrollBarInput){0};
   int width = CONTEXT_WIDTH;
-  context.favorite = context.folder ? files_folder_can(FOLDER_FAVORITE) :
-                     context.files && files_can_transfer(FILE_FAVORITE);
   if (context.folder) {
+    context.folder_count = 0;
+    bool shortcut = files_folder_shortcut();
+    for (enum FolderAction action = FOLDER_OPEN; action < FOLDER_ACTIONS; ++action)
+      if ((!shortcut || action != FOLDER_FAVORITE) && files_folder_offered(action))
+        context.folder_actions[context.folder_count++] = action;
+    if (shortcut) context.folder_actions[context.folder_count++] = FOLDER_FAVORITE;
     for (int i = 0; i < context_rows(); ++i) {
-      int needed = text_width(tr(folder_caption(folder_action(i))))+50;
+      int needed = text_width(tr(folder_caption(context.folder_actions[i])))+50;
       if (needed > width) width = needed;
     }
   } else if (context.files) {
+    context.favorite = files_can_transfer(FILE_FAVORITE);
     for (int i = 0; i < context_rows(); ++i) {
       int needed = text_width(tr(i == FILE_FAVORITE ? files_favorite_caption(false) : file_captions[i]))+24;
       if (needed > width) width = needed;
@@ -924,7 +921,7 @@ bool linux_context_menu(int x, int y, int w, int h) {
 }
 static bool context_enabled(int row) {
   if (row < 0 || row >= context_rows()) return false;
-  if (context.folder) return files_folder_can(folder_action(row));
+  if (context.folder) return files_folder_can(context.folder_actions[row]);
   if (context.files) return files_can_transfer((enum FileAction)row);
   return row == 0 ? clipboard_can_copy(context.target) : clipboard_has_text();
 }
@@ -953,7 +950,7 @@ static void context_draw(void) {
     list_view_row_draw(r,enabled && context.selected == row,false);
     unsigned caption;
     if (context.folder) {
-      enum FolderAction action = folder_action(row);
+      enum FolderAction action = context.folder_actions[row];
       if (i && !files_folder_shortcut() && (action == FOLDER_NEW || action == FOLDER_INFO || action == FOLDER_TRASH))
         rect(r.x+7,r.y,r.w-14,1,LINE);
       enum Icon icon = folder_icons[action];
@@ -972,9 +969,7 @@ static void context_activate(int row) {
   context.open = false;
   if (context_enabled(row)) {
     if (context.folder) {
-      enum FolderAction action = folder_action(row);
-      if (action == FOLDER_COPY_PATH) clipboard_copy(files_folder_path());
-      else files_folder_action(action);
+      files_folder_action(context.folder_actions[row]);
       keyboard_hide();
     } else if (context.files) files_transfer((enum FileAction)row);
     else clipboard_action(row == 1);

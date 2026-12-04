@@ -482,6 +482,18 @@ fn main_result() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let op = args.first().map(String::as_str).unwrap_or("read");
     #[cfg(target_os = "linux")]
+    if op == "mount-path" {
+        const USAGE: &str = "用法：agenticos-monitor mount-path 掛載ID [--ui]";
+        let ui = args.get(2).is_some_and(|s| s == "--ui");
+        ensure!(args.len() == 2 + usize::from(ui), USAGE);
+        let id = args[1]
+            .parse::<u64>()
+            .ok()
+            .filter(|&id| id > 0)
+            .context(USAGE)?;
+        return system_io::print_mount_path(id, ui);
+    }
+    #[cfg(target_os = "linux")]
     if op == "disk-latency" {
         let json = args.get(2).is_some_and(|s| s == "--json");
         ensure!(
@@ -1214,6 +1226,8 @@ fn main_result() -> Result<()> {
             println!("agenticos-monitor storage-health [all|nvmeN|mmcblkN [CURSOR]] [--json]");
             #[cfg(target_os = "linux")]
             println!("agenticos-monitor process-signal PID START_TICKS term|kill");
+            #[cfg(target_os = "linux")]
+            println!("agenticos-monitor mount-path MOUNT_ID");
             #[cfg(target_os = "linux")]
             println!(
                 "agenticos-monitor rfkill [--json]\nagenticos-monitor disk-usage PATH [LIMIT] [--json]\nagenticos-monitor net-rx [CURSOR] [--sample] [--json]\nagenticos-monitor tcp-activity [--json]\nagenticos-monitor udp-activity [--json]\nagenticos-monitor cpu-activity [CURSOR] [--sample] [--json]\nagenticos-monitor irq-load hard|soft [FILTER] [CPU|all] [--sample] [--json]\nagenticos-monitor kernel-log [FILTER] [all|warning|error] [LINES] [--json]\nagenticos-monitor process-gpu PID [CURSOR] [--sample] [--json]\nagenticos-monitor clock-status [--json]\nagenticos-monitor swap-status [CURSOR] [--sample] [--json]"

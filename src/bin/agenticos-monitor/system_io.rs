@@ -50,10 +50,17 @@ fn rates(
 fn field(out: &mut impl Write, key: &str, value: &str) -> io::Result<()> {
     writeln!(out, "M\t{key}\t\t{}\t", clean(value))
 }
-fn group(out: &mut impl Write, id: &str, label: &str, summary: &str) -> io::Result<()> {
+fn group(
+    out: &mut impl Write,
+    id: &str,
+    label: &str,
+    summary: &str,
+    mount: bool,
+) -> io::Result<()> {
+    let action = if mount { "\tmount_path" } else { "" };
     writeln!(
         out,
-        "M\titem\t{}\t{}\t{}",
+        "M\titem\t{}\t{}\t{}{action}",
         clean(label),
         clean(summary),
         clean(id)
@@ -90,6 +97,70 @@ pub(super) fn fd_mount_id(fd: &impl AsRawFd) -> Result<Option<u64>> {
         .map(|value| value.trim().parse())
         .transpose()
         .context("核心 fdinfo 掛載 ID 無效")
+}
+
+#[cfg(target_os = "linux")]
+fn mount_path(mounts: &[u8], id: u64) -> Option<Vec<u8>> {
+    let id = id.to_string();
+    mounts.split(|&b| b == b'\n').find_map(|line| {
+        let mut fields = line.split(|&b| b == b' ');
+        if fields.next()? != id.as_bytes() {
+            return None;
+        }
+        let path = unescape(fields.nth(3)?);
+        (path.starts_with(b"/") && !path.contains(&0)).then_some(path)
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn resolve_mount_path(mounts: &[u8], id: u64) -> Result<Vec<u8>> {
+    use rustix::{
+        fs::{self, Mode, OFlags},
+        io::Errno,
+    };
+    let path = mount_path(mounts, id).ok_or(Errno::STALE)?;
+    let fd = fs::open(
+        OsStr::from_bytes(&path),
+        OFlags::PATH | OFlags::CLOEXEC | OFlags::DIRECTORY | OFlags::NOFOLLOW,
+        Mode::empty(),
+    )?;
+    // 同一個掛載點可能已被其他掛載覆蓋。核對目前實際可以開啟的目錄。
+    if fd_mount_id(&fd)? != Some(id) {
+        return Err(Errno::STALE.into());
+    }
+    Ok(path)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn print_mount_path(id: u64, ui: bool) -> Result<()> {
+    use rustix::io::Errno;
+    let path = resolve_mount_path(&proc_table(Path::new("/proc/self/mountinfo"))?, id);
+    if !ui {
+        println!(
+            "{}",
+            OsStr::from_bytes(&path?).to_string_lossy().escape_debug()
+        );
+        return Ok(());
+    }
+    let mut out = io::stdout().lock();
+    match path {
+        Ok(path) => {
+            write!(out, "V\t")?;
+            for byte in path {
+                write!(out, "{byte:02x}")?;
+            }
+            writeln!(out)?;
+        }
+        Err(error) => {
+            let code = match error.downcast_ref::<Errno>().copied() {
+                Some(Errno::STALE | Errno::NOENT | Errno::NOTDIR | Errno::LOOP) => "mount_gone",
+                Some(Errno::ACCESS | Errno::PERM) => "permission",
+                _ => "io",
+            };
+            writeln!(out, "E\t{code}")?;
+        }
+    }
+    Ok(())
 }
 fn filesystem_stats(path: &OsStr) -> io::Result<rustix::fs::StatVfs> {
     Ok(rustix::fs::statvfs(path)?)
@@ -299,7 +370,16 @@ fn disks(
             || "—".into(),
             |(total, used, _)| format!("{} / {}", size(used), size(total)),
         );
-        group(out, &String::from_utf8_lossy(id), &label, &summary)?;
+        let opens_in_files = cfg!(target_os = "linux")
+            && fs::symlink_metadata(Path::new(OsStr::from_bytes(&mount)))
+                .is_ok_and(|metadata| metadata.is_dir());
+        group(
+            out,
+            &String::from_utf8_lossy(id),
+            &label,
+            &summary,
+            opens_in_files,
+        )?;
         field(out, "mount", &label)?;
         field(out, "device", &String::from_utf8_lossy(&unescape(src)))?;
         field(out, "fs", &kind)?;
@@ -615,7 +695,13 @@ impl Network {
             let link = &self.links[row.interface];
             let bytes = (row.rx_bytes, row.tx_bytes);
             let (r, t) = rates(prev.get(&link.id), Some(&bytes), elapsed);
-            group(out, &link.id, row.interface, &format!("↓ {r}   ↑ {t}"))?;
+            group(
+                out,
+                &link.id,
+                row.interface,
+                &format!("↓ {r}   ↑ {t}"),
+                false,
+            )?;
             field(out, "link", &link.state)?;
             for ip in &link.addresses {
                 field(out, if ip.contains(':') { "ipv6" } else { "ipv4" }, ip)?;
@@ -749,6 +835,30 @@ mod tests {
             rates(Some(&(100, 50)), Some(&(90, 2098)), 2.),
             ("—".into(), "1.0 KiB/s".into())
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn resolves_only_the_requested_mount() -> Result<()> {
+        let escaped = br"37 21 0:77 / /data\040here\011name\134more rw - tmpfs tmpfs rw";
+        assert_eq!(
+            mount_path(escaped, 37).as_deref(),
+            Some(b"/data here\tname\\more".as_slice())
+        );
+        assert!(mount_path(escaped, 9).is_none());
+        assert!(mount_path(br"37 21 0:77 / /null\000byte rw - tmpfs tmpfs rw", 37).is_none());
+
+        let root = fs::File::open("/")?;
+        let id = fd_mount_id(&root)?.expect("Linux 根目錄須有掛載 ID");
+        let table = proc_table(Path::new("/proc/self/mountinfo"))?;
+        assert_eq!(resolve_mount_path(&table, id)?, b"/");
+        let wrong = format!("{} 21 0:77 / / rw - tmpfs tmpfs rw\n", id + 1);
+        let error = resolve_mount_path(wrong.as_bytes(), id + 1).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<rustix::io::Errno>(),
+            Some(&rustix::io::Errno::STALE)
+        );
+        Ok(())
     }
 
     #[test]
