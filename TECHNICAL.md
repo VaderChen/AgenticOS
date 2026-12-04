@@ -625,7 +625,9 @@ Linux 6.18.66 的 x64 與 ARM64 虛擬機分別以 IPv4 和 IPv6 預設路由啟
 
 要追查 Linux 核心的記憶體占用，可以問 Agent「核心快取有多少可回收？」。`cli.kernel_memory` 會讀取當下的 `/proc/meminfo`，保留目前核心提供的欄位和單位。可查看核心物件快取的可回收量（`SReclaimable`）與不可回收量（`SUnreclaim`），也能核對分頁表、核心堆疊，以及等待寫回磁碟的髒頁。
 
-可問 Agent「這個容器的記憶體限額是多少？」或執行 `agenticos-monitor memory-cgroup --json`。結果列出執行工具所在 Linux 控制群組的記憶體用量、限額，以及核心提供的交換空間和記憶體不足事件。巢狀群組會另列可見上層的限制。在 cgroup v1，碰到限額的次數（`memory.failcnt`）和因記憶體不足而終止程序的次數（`oom_kill`）是兩個不同的讀值。
+可問 Agent「這個容器的記憶體限額是多少？」或執行 `agenticos-monitor memory-cgroup --json`。要查其他程序，可問「查指定 PID 所在群組的記憶體上限」或執行 `agenticos-monitor memory-cgroup PID --json`。結果列出 PID、程序啟動計數、記憶體用量與峰值、上限，以及核心提供的交換空間及 OOM 事件。用量和事件涵蓋群組，可能包含其他程序。若前後讀到不同的群組，工具會要求重試。[Linux 核心記憶體控制器](https://docs.kernel.org/admin-guide/cgroup-v2.html#memory)
+
+cgroup v2 的可見上限附帶 `source_parent_levels`，0 代表該群組本身，正數代表限制來自第幾層上層。若掛載命名空間內有多個有效掛載，工具會採用能查閱較多上層的掛載。隱藏的上層仍可能有更低的限制。cgroup v1 的 `memory.failcnt` 是碰到限額的次數，`oom_kill` 則是因記憶體不足而終止程序的次數。[Linux 核心 cgroup v1 記憶體控制器](https://docs.kernel.org/admin-guide/cgroup-v1/memory.html#failcnt)
 
 可問 Agent「目前容器的 CPU 額度與節流次數」，或執行 `agenticos-monitor cpu-cgroup --json`。工具讀取執行工具所在群組的 CPU 額度、累計節流計數，以及可見階層中最小的額度與週期比。同一群組的上層也可能限制 CPU 時間。cgroup v1 的節流時間會從奈秒換算成微秒，cgroup v2 有 `cpu.stat.local` 時會另外列出該群組執行佇列實際遭遇的節流時間。隱藏的上層和 CPU 親和性仍可能影響可用運算時間。[Linux cgroup v2 CPU 介面](https://docs.kernel.org/admin-guide/cgroup-v2.html#cpu-interface-files) · [Linux cgroup v1 CPU 頻寬文件](https://docs.kernel.org/scheduler/sched-bwc.html)
 
@@ -693,7 +695,7 @@ Linux 終端機內建 `lsblk`、`findmnt`、`lscpu` 與 `jq`。Agent 可搜尋�
 
 `kernel_memory`、`swap_devices` 和 `process_limits` 直接讀取對應的 procfs 檔案，保留核心輸出的欄位與單位。
 
-可問 Agent「查詢這個 PID 所屬的控制群組」，或執行 `agenticos-monitor cgroups PID --json`。輸出會指出程序的啟動計數、cgroup v1、v2 或混合階層、各階層的路徑與 v1 控制器。路徑以查詢端的 cgroup 命名空間為準。可另用 `memory_cgroup` 查看 Agent 自身群組的記憶體上限。[Linux 核心 cgroup 文件](https://docs.kernel.org/admin-guide/cgroup-v2.html#organizing-processes-and-threads)
+可問 Agent「查詢這個 PID 所屬的控制群組」，或執行 `agenticos-monitor cgroups PID --json`。輸出會指出程序的啟動計數、cgroup v1、v2 或混合階層、各階層的路徑與 v1 控制器。路徑以查詢端的 cgroup 命名空間為準。可另用 `process_memory_cgroup` 查看指定 PID 所屬群組的記憶體上限。[Linux 核心 cgroup 文件](https://docs.kernel.org/admin-guide/cgroup-v2.html#organizing-processes-and-threads)
 
 要知道某個目錄還能存多少資料或建立多少檔案，可問 Agent「這個路徑的可用空間和 inode」，或執行 `agenticos-monitor filesystem-capacity /var/lib/agenticos-dev --json`。輸出會分列位元組與 inode 的總量、已用、全部剩餘，以及一般使用者可用量，並列出是否唯讀。核心未提供計量時，該項顯示為 `null`。
 

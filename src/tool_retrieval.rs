@@ -28,6 +28,9 @@ fn aliases(name: &str) -> &'static str {
         "memory_cgroup" => {
             "控制群組記憶體 群組記憶體上限 容器記憶體限額 容器記憶體限制 容器記憶體上限 容器記憶體不足事件 容器記憶體用量 cgroup cgroups memcg container memory limit quota oom oom_kill memory.current memory.max memory.events memory.failcnt memory-cgroup"
         }
+        "process_memory_cgroup" => {
+            "所在群組的記憶體 所屬群組的記憶體 程序群組記憶體 行程群組記憶體 程序記憶體控制群組 記憶體群組上限 pid記憶體限額 指定程序oom事件 記憶體節流 上層群組記憶體上限 process pid memory cgroup limit specific specified target memory.high throttling memory.peak source_parent_levels"
+        }
         "cpu_cgroup" => {
             "控制群組cpu上限 容器cpu額度 容器cpu限額 容器cpu上限 容器cpu節流 cpu配額 cpu額度 cpu限額 cpu節流 cpu限速 cpu頻寬 節流次數 受限週期 cgroup container cpu quota throttled throttling bandwidth nr_throttled throttled_usec cpu.max cpu.stat cpu.cfs_quota_us cpu-cgroup"
         }
@@ -514,6 +517,25 @@ mod tests {
                 "resolve a hostname with the system DNS resolver",
                 "resolve_host",
             ),
+        ] {
+            let found = search(super::super::cli::tools(), query, 1, |_| true);
+            assert_eq!(
+                found.first().map(|tool| tool.name()),
+                Some(expected),
+                "{query}"
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn distinguishes_process_memory_cgroup_from_container_and_pid_limits() {
+        for (query, expected) in [
+            ("這個容器記憶體限額是多少", "memory_cgroup"),
+            ("查 PID 42 所屬群組的記憶體峰值", "process_memory_cgroup"),
+            ("cgroup memory limit for a specific PID", "process_memory_cgroup"),
+            ("cgroup membership for this PID", "process_cgroups"),
+            ("查指定 PID 的開檔上限", "process_limits"),
         ] {
             let found = search(super::super::cli::tools(), query, 1, |_| true);
             assert_eq!(

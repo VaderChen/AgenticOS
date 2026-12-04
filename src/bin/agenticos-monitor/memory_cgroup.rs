@@ -1,5 +1,6 @@
-//! 讀取執行工具所在群組的記憶體帳務，保留核心欄名與計數器單位。
-use super::cgroup_scope::{self, Group, Location};
+//! 讀取指定程序所在群組的記憶體帳務，保留核心欄名與計數器單位。
+use super::cgroup_scope::{Group, Location};
+use agenticos::monitor::cgroups::ProcessMembership;
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -12,6 +13,8 @@ use std::{
 #[derive(Debug, Default, Serialize)]
 struct Report {
     status: &'static str,
+    pid: u32,
+    start_ticks: Option<u64>,
     version: Option<u8>,
     group: Option<String>,
     files: Map<String, Value>,
@@ -22,6 +25,7 @@ struct Report {
 #[derive(Debug, Serialize)]
 struct VisibleLimit {
     minimum_max_bytes: Option<u64>,
+    source_parent_levels: Option<usize>,
     reached_mount_root: bool,
 }
 
@@ -38,18 +42,23 @@ fn metrics(directory: &Path, version: u8) -> Result<Map<String, Value>> {
     let files: &[(&str, Format)] = if version == 2 {
         &[
             ("memory.current", Count),
+            ("memory.peak", Count),
             ("memory.max", Limit),
             ("memory.high", Limit),
             ("memory.swap.current", Count),
+            ("memory.swap.peak", Count),
             ("memory.swap.max", Limit),
+            ("memory.swap.events", Events),
             ("memory.events", Events),
             ("memory.events.local", Events),
         ]
     } else {
         &[
             ("memory.usage_in_bytes", Count),
+            ("memory.max_usage_in_bytes", Count),
             ("memory.limit_in_bytes", Count),
             ("memory.memsw.usage_in_bytes", Count),
+            ("memory.memsw.max_usage_in_bytes", Count),
             ("memory.memsw.limit_in_bytes", Count),
             ("memory.failcnt", Count),
             ("memory.oom_control", Events),
@@ -102,15 +111,17 @@ fn metrics(directory: &Path, version: u8) -> Result<Map<String, Value>> {
 }
 
 fn visible_limit(location: Location, own: Option<&Value>) -> Result<VisibleLimit> {
-    let mut minimum_max_bytes = own.and_then(Value::as_u64);
-    let reached_mount_root = location.walk_ancestors(|path, _| {
+    let mut minimum = own.and_then(Value::as_u64).map(|n| (n, 0));
+    let reached_mount_root = location.walk_ancestors(|path, levels| {
         match fs::read_to_string(path.join("memory.max")) {
             Ok(text) if text.trim() != "max" => {
                 let n = text
                     .trim()
                     .parse::<u64>()
                     .context("上層 memory.max 的數值無效")?;
-                minimum_max_bytes = Some(minimum_max_bytes.map_or(n, |old| old.min(n)));
+                if minimum.is_none_or(|(current, _)| n < current) {
+                    minimum = Some((n, levels));
+                }
             }
             Ok(_) => (),
             Err(e) if e.kind() == io::ErrorKind::NotFound => (),
@@ -120,61 +131,84 @@ fn visible_limit(location: Location, own: Option<&Value>) -> Result<VisibleLimit
         Ok(true)
     })?;
     Ok(VisibleLimit {
-        minimum_max_bytes,
+        minimum_max_bytes: minimum.map(|(n, _)| n),
+        source_parent_levels: minimum.map(|(_, levels)| levels),
         reached_mount_root,
     })
 }
 
-fn snapshot(membership: &[u8], mounts: impl BufRead) -> Result<Report> {
-    let Some(group) = Group::current(membership, b"memory") else {
-        return Ok(Report {
-            status: "no_controller",
-            ..Report::default()
-        });
-    };
+fn snapshot(membership: &[u8], mounts: impl BufRead, pid: u32) -> Result<Report> {
     let mut report = Report {
-        status: "group_not_visible",
-        version: Some(group.version),
-        group: Some(group.member.to_string_lossy().into_owned()),
+        status: "no_controller",
+        pid,
         ..Report::default()
     };
-    group.scan(mounts, |location| {
-        report.files = metrics(&location.path(), group.version)?;
-        if group.version == 2 {
-            report.visible_v2_limit =
-                Some(visible_limit(location, report.files.get("memory.max"))?);
-        }
-        let available = !report.files.is_empty();
-        report.status = if available {
-            "available"
-        } else {
-            "no_memory_files"
-        };
-        Ok(available)
-    })?;
-    Ok(report)
-}
-
-fn read() -> Result<Report> {
-    let Some(membership) = cgroup_scope::read_membership()? else {
-        return Ok(Report {
-            status: "proc_cgroup_unavailable",
-            ..Report::default()
-        });
+    let Some(group) = Group::current(membership, b"memory") else {
+        return Ok(report);
     };
-    let report = snapshot(
-        &membership,
-        BufReader::new(fs::File::open("/proc/self/mountinfo")?),
-    )?;
-    cgroup_scope::verify_membership(&membership)?;
+    report.version = Some(group.version);
+    report.group = Some(group.member.to_string_lossy().into_owned());
+    report.status = "group_not_visible";
+    let Some(location) = group.widest(mounts, pid)? else {
+        return Ok(report);
+    };
+    report.files = metrics(&location.path(), group.version)?;
+    if group.version == 2 {
+        report.visible_v2_limit = Some(visible_limit(location, report.files.get("memory.max"))?);
+    }
+    report.status = if report.files.is_empty() {
+        "no_memory_files"
+    } else {
+        "available"
+    };
     Ok(report)
 }
 
-pub(super) fn print(json: bool) -> Result<()> {
-    let report = read()?;
+fn read(pid: &str) -> Result<Report> {
+    let id = std::process::id();
+    let own_pid = id.to_string();
+    let self_query = pid == "self";
+    let process = match ProcessMembership::open(if self_query { &own_pid } else { pid }) {
+        Ok(process) => process,
+        Err(e)
+            if self_query
+                && (e.downcast_ref::<rustix::io::Errno>() == Some(&rustix::io::Errno::NOENT)
+                    || e.downcast_ref::<io::Error>()
+                        .is_some_and(|cause| cause.kind() == io::ErrorKind::NotFound)) =>
+        {
+            return Ok(Report {
+                status: "proc_cgroup_unavailable",
+                pid: id,
+                ..Report::default()
+            });
+        }
+        Err(e) => return Err(e),
+    };
+    let mut report = snapshot(
+        &process.raw,
+        BufReader::new(fs::File::open("/proc/self/mountinfo")?),
+        process.pid,
+    )?;
+    process.verify()?;
+    report.start_ticks = Some(process.start_ticks);
+    Ok(report)
+}
+
+pub(super) fn print(args: &[String]) -> Result<()> {
+    let json = args.last().is_some_and(|arg| arg == "--json");
+    let fields = &args[..args.len() - usize::from(json)];
+    let pid = match fields {
+        [] => "self",
+        [pid] => pid.as_str(),
+        _ => anyhow::bail!("用法：agenticos-monitor memory-cgroup [PID|self] [--json]"),
+    };
+    let report = read(pid)?;
     if json {
         println!("{}", serde_json::to_string(&report)?);
         return Ok(());
+    }
+    if let Some(start) = report.start_ticks {
+        println!("PID {}，啟動計數 {start}", report.pid);
     }
     if let (Some(version), Some(group)) = (report.version, &report.group) {
         println!("記憶體控制群組 v{version}\t{}", super::clean(group));
@@ -183,6 +217,11 @@ pub(super) fn print(json: bool) -> Result<()> {
         match visible.minimum_max_bytes {
             Some(bytes) => println!("可見群組中最低的 memory.max\t{bytes} B"),
             None => println!("已查閱的群組沒有數值型 memory.max"),
+        }
+        match visible.source_parent_levels {
+            Some(0) => println!("上限來源\t本群組"),
+            Some(levels) => println!("上限來源\t向上第 {levels} 層群組"),
+            None => (),
         }
         if !visible.reached_mount_root {
             println!("部分上層群組無法查閱");
@@ -216,12 +255,15 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    const PID: u32 = 42;
+
     #[test]
     fn memory_controller_on_hybrid_mounts() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let group = dir.path().join("app:worker");
         fs::create_dir(&group)?;
         fs::write(group.join("memory.usage_in_bytes"), "6208\n")?;
+        fs::write(group.join("memory.max_usage_in_bytes"), "8192\n")?;
         fs::write(group.join("memory.limit_in_bytes"), "9223372036854771712\n")?;
         fs::write(group.join("memory.failcnt"), "12\n")?;
         fs::write(
@@ -242,7 +284,9 @@ mod tests {
         let report = snapshot(
             b"0::/other\n7:memory,cpuset:/team A/app:worker\n",
             mounts.as_bytes(),
+            PID,
         )?;
+        assert_eq!(report.pid, PID);
         assert_eq!(report.version, Some(1));
         assert_eq!(report.status, "available");
         assert_eq!(
@@ -250,6 +294,7 @@ mod tests {
             json!(9223372036854771712u64)
         );
         assert_eq!(report.files["memory.failcnt"], 12);
+        assert_eq!(report.files["memory.max_usage_in_bytes"], 8192);
         assert_eq!(
             report.files["memory.stat"],
             json!({"hierarchical_memory_limit":12345,"hierarchical_memsw_limit":23456})
@@ -270,21 +315,25 @@ mod tests {
         fs::write(dir.path().join("memory.max"), "50\n")?;
         fs::write(outer.join("memory.max"), "250\n")?;
         fs::write(leaf.join("memory.max"), "max\n")?;
-        let sample = |root: &str, mount: &Path| -> Result<Option<u64>> {
-            let mounts = format!(
+        let mount = |root: &str, mount: &Path| {
+            format!(
                 "{id} 1 0:1 {root} {} ro - cgroup2 cgroup rw\n",
                 mount.display()
-            );
-            let limit = snapshot(b"0::/outer/leaf\n", mounts.as_bytes())?
+            )
+        };
+        let sample = |mounts: &str| -> Result<(Option<u64>, Option<usize>)> {
+            let limit = snapshot(b"0::/outer/leaf\n", mounts.as_bytes(), PID)?
                 .visible_v2_limit
                 .unwrap();
             assert!(limit.reached_mount_root);
-            Ok(limit.minimum_max_bytes)
+            Ok((limit.minimum_max_bytes, limit.source_parent_levels))
         };
-        assert_eq!(sample("/", dir.path())?, Some(50));
-        assert_eq!(sample("/outer", &outer)?, Some(250));
+        let narrow = mount("/outer", &outer);
+        let wide = mount("/", dir.path());
+        assert_eq!(sample(&narrow)?, (Some(250), Some(1)));
+        assert_eq!(sample(&(narrow.clone() + &wide))?, (Some(50), Some(2)));
         fs::write(leaf.join("memory.max"), "125\n")?;
-        assert_eq!(sample("/outer", &outer)?, Some(125));
+        assert_eq!(sample(&narrow)?, (Some(125), Some(0)));
         Ok(())
     }
 
@@ -296,10 +345,11 @@ mod tests {
             "{id} 1 0:1 / {} ro - cgroup2 cgroup rw\n",
             dir.path().display()
         );
-        let sample = || snapshot(b"0::/\n", mounts.as_bytes());
+        let sample = || snapshot(b"0::/\n", mounts.as_bytes(), PID);
         assert_eq!(sample()?.status, "no_memory_files");
         fs::write(dir.path().join("memory.max"), "max\n")?;
         fs::write(dir.path().join("memory.current"), "0\n")?;
+        fs::write(dir.path().join("memory.peak"), "4096\n")?;
         fs::write(
             dir.path().join("memory.events"),
             "oom_kill 3\nfuture_event 9\n",
@@ -308,20 +358,21 @@ mod tests {
         assert_eq!(report.version, Some(2));
         assert_eq!(report.files["memory.max"], "max");
         assert_eq!(report.files["memory.current"], 0);
+        assert_eq!(report.files["memory.peak"], 4096);
         assert!(!report.files.contains_key("memory.swap.current"));
         assert_eq!(report.files["memory.events"]["future_event"], 9);
         assert_eq!(report.files["memory.events"]["oom_kill"], 3);
         let masked = mounts.replacen(&id.to_string(), "0", 1);
         assert_eq!(
-            snapshot(b"0::/\n", masked.as_bytes())?.status,
+            snapshot(b"0::/\n", masked.as_bytes(), PID)?.status,
             "group_not_visible"
         );
         assert_eq!(
-            snapshot(b"0::/../neighbour\n", mounts.as_bytes())?.status,
+            snapshot(b"0::/../neighbour\n", mounts.as_bytes(), PID)?.status,
             "group_not_visible"
         );
         assert_eq!(
-            snapshot(b"7:cpu:/example\n", mounts.as_bytes())?.status,
+            snapshot(b"7:cpu:/example\n", mounts.as_bytes(), PID)?.status,
             "no_controller"
         );
         fs::write(dir.path().join("memory.current"), "max\n")?;

@@ -1033,6 +1033,27 @@ fn discover_memory_cgroup() -> Result<()> {
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "需要 Linux 與已安裝的 agenticos-monitor"]
+fn discover_pid_memory_cgroup() -> Result<()> {
+    let pid = std::process::id();
+    let expected = format!("\"pid\":{pid}");
+    for query in [
+        "查指定 PID 所在群組的記憶體上限",
+        "指定程序 OOM 事件和 cgroup 記憶體節流",
+        "show cgroup memory limit and OOM events for a specific PID",
+    ] {
+        discover(
+            query,
+            "process_memory_cgroup",
+            json!({"pid":pid.to_string()}),
+            &expected,
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "需要 Linux 與已安裝的 agenticos-monitor"]
 fn discover_cpu_cgroup() -> Result<()> {
     for query in [
         "目前容器 CPU 限額和節流次數",

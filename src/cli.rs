@@ -189,6 +189,11 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &[],
     ),
     (
+        "process_memory_cgroup",
+        "Read the Linux memory control group for a specified PID. Reports group current and peak bytes, swap usage, memory.high reclaim throttling and OOM event counters as supported. The lowest visible v2 memory.max includes its source_parent_levels, with 0 meaning the process group. Shared usage includes other work in the group, and hidden ancestors can impose lower limits.",
+        &["pid"],
+    ),
+    (
         "cpu_cgroup",
         "Read the Linux cgroup CPU quota and cumulative throttling for the group running Agent tools. Quota and period are in microseconds. The ratio of the tightest visible quota to its period is the equivalent CPU count for fair scheduling, subject to hidden ancestors, CPU affinity and shared capacity. cpu_stat contains kernel counters including nr_throttled when available. throttled_usec is normalized across cgroup versions, and v2 local_throttled_usec can include throttling inherited from ancestors.",
         &[],
@@ -519,6 +524,7 @@ pub(super) fn plan_diagnostic(name: &str) -> bool {
                 | "lscpu"
                 | "host_memory"
                 | "memory_cgroup"
+                | "process_memory_cgroup"
                 | "cpu_cgroup"
                 | "io_cgroup"
                 | "filesystem_usage"
@@ -605,6 +611,7 @@ fn platform_program(name: &str) -> Option<&str> {
         | "cpu_activity"
         | "mount_policy"
         | "memory_cgroup"
+        | "process_memory_cgroup"
         | "cpu_cgroup"
         | "io_cgroup"
         | "memory_reclaim"
@@ -656,7 +663,9 @@ fn program(name: &str) -> Option<&str> {
         "process_threads" => Path::new("/proc/self/task").is_dir(),
         "process_namespaces" => Path::new("/proc/self/ns").is_dir(),
         "process_identity" => Path::new("/proc/self/status").is_file(),
-        "process_cgroups" | "cpu_cgroup" | "io_cgroup" => Path::new("/proc/self/cgroup").is_file(),
+        "process_cgroups" | "process_memory_cgroup" | "cpu_cgroup" | "io_cgroup" => {
+            Path::new("/proc/self/cgroup").is_file()
+        }
         "process_limits" => Path::new("/proc/self/limits").is_file(),
         "system_file_handles" => Path::new("/proc/sys/fs/file-nr").is_file(),
         "wireless_blocks" => Path::new("/sys/class/rfkill").is_dir(),
@@ -1672,6 +1681,9 @@ pub(super) fn run_with_stop(
         }
         "memory_cgroup" => {
             cmd.args(["memory-cgroup", "--json"]);
+        }
+        "process_memory_cgroup" => {
+            cmd.args(["memory-cgroup", positive_pid(&args["pid"])?, "--json"]);
         }
         "cpu_cgroup" => {
             cmd.args(["cpu-cgroup", "--json"]);
