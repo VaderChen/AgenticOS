@@ -322,6 +322,14 @@ fn copied_plan_keeps_its_outline_but_requires_fresh_verification() -> Result<()>
     write_frame(&mut ui, b't', "metrics\t\tRead local sensors.")?;
     write_frame(&mut ui, b'{', &format!("select\t{id}"))?;
     wait(&mut ui, b'=', "\tready\t0\t0\t")?;
+    wait(&mut ui, 0x12, &format!("a\t{id}"))?;
+    write_frame(&mut ui, b'{', &format!("compare\t{id}\t16"))?;
+    let pending = wait(&mut ui, 0x12, "16\ts\n")?;
+    assert!(pending.contains("先前驗收完成\t待執行"));
+    if cfg!(target_os = "linux") {
+        assert!(pending.contains("符合 · 讀值 #1 · 1\t尚待取樣"));
+    }
+    assert_eq!(wait(&mut ui, 0x12, "16\td\n")?, "16\td\n");
     write_frame(&mut ui, b'{', &format!("run\t{id}"))?;
     if !cfg!(target_os = "linux") {
         let request = wait(&mut ui, b'R', "\tmetrics\t")?;
@@ -329,6 +337,13 @@ fn copied_plan_keeps_its_outline_but_requires_fresh_verification() -> Result<()>
         write_frame(&mut ui, b'r', &format!("{sequence}\tok\t本次容量"))?;
     }
     wait(&mut ui, b'=', &format!("{id}\tdone\t1\t"))?;
+    write_frame(&mut ui, b'{', &format!("compare\t{id}\t17"))?;
+    let finished = wait(&mut ui, 0x12, "17\ts\n")?;
+    assert!(finished.contains("先前驗收完成\t已完成 · 本次驗收完成"));
+    if cfg!(target_os = "linux") {
+        assert!(finished.contains("符合 · 讀值 #1 · 1\t符合 · 讀值 #1 · "));
+    }
+    assert_eq!(wait(&mut ui, 0x12, "17\td\n")?, "17\td\n");
     stop(ui, service)?;
     let store = Store::open(temp.path())?;
     assert_eq!(serde_json::to_value(&store.desktop.plans[0])?, before);

@@ -1,4 +1,5 @@
 //! 本機計畫報告保留正式證據與尚在收集的讀值。
+use super::comparison::Comparison;
 use super::{Inspection, Plan, Reading, State};
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -309,9 +310,59 @@ pub fn render(plan: &Plan, language: &str) -> Result<String> {
     Ok(out)
 }
 
+fn render_comparison(comparison: &Comparison, language: &str) -> Result<String> {
+    let [title, condition, source, current] = match language {
+        "zh-TW" => ["比較驗收", "項目", "來源計畫", "本次計畫"],
+        "ja" => ["確認結果を比較", "項目", "コピー元の計画", "今回の計画"],
+        "ko" => ["검증 비교", "항목", "원본 계획", "이번 계획"],
+        _ => [
+            "Compare verification",
+            "Item",
+            "Source plan",
+            "Current plan",
+        ],
+    };
+    let mut out = String::new();
+    writeln!(out, "# {title}\n")?;
+    writeln!(out, "- {source} · {}", heading_text(&comparison.source.id))?;
+    writeln!(
+        out,
+        "- {current} · {}\n",
+        heading_text(&comparison.current.id)
+    )?;
+    writeln!(
+        out,
+        "| {condition} | {source} | {current} |\n| --- | --- | --- |"
+    )?;
+    for section in comparison.sections(language) {
+        for row in section {
+            let label = heading_text(&row.label);
+            let label = if row.section {
+                format!("**{label}**")
+            } else {
+                label
+            };
+            writeln!(
+                out,
+                "| {label} | {} | {} |",
+                heading_text(&row.source),
+                heading_text(&row.current)
+            )?;
+        }
+    }
+    Ok(out)
+}
+
 pub fn cli(mut args: impl Iterator<Item = String>) -> Result<()> {
-    const USAGE: &str = "用法：agenticos --plan-report --list|計畫識別碼 [資料目錄]";
-    let id = args.next().context(USAGE)?;
+    const USAGE: &str =
+        "用法：agenticos --plan-report --list|計畫識別碼|--compare 計畫識別碼 [資料目錄]";
+    let action = args.next().context(USAGE)?;
+    let compare = action == "--compare";
+    let id = if compare {
+        args.next().context(USAGE)?
+    } else {
+        action
+    };
     let directory = if let Some(path) = args.next() {
         PathBuf::from(path)
     } else {
@@ -335,7 +386,7 @@ pub fn cli(mut args: impl Iterator<Item = String>) -> Result<()> {
     ensure!(file.metadata()?.is_file(), "桌面快照須為一般檔案");
     let desktop: Snapshot = serde_json::from_reader(BufReader::new(file))?;
     let mut out = io::stdout().lock();
-    if id == "--list" {
+    if !compare && id == "--list" {
         for p in desktop.plans.iter().rev() {
             writeln!(
                 out,
@@ -351,7 +402,12 @@ pub fn cli(mut args: impl Iterator<Item = String>) -> Result<()> {
             .iter()
             .find(|p| p.id == id)
             .context("找不到計畫")?;
-        out.write_all(render(plan, &desktop.language)?.as_bytes())?;
+        let report = if compare {
+            render_comparison(&Comparison::new(&desktop.plans, plan)?, &desktop.language)?
+        } else {
+            render(plan, &desktop.language)?
+        };
+        out.write_all(report.as_bytes())?;
     }
     Ok(())
 }

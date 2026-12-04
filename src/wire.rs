@@ -16,6 +16,7 @@ use std::{
 const LIMIT: usize = 16384;
 const QUEUE_CAPACITY: usize = 64;
 pub(crate) const KERNEL_REPLY_LIMIT: Duration = Duration::from_secs(8);
+pub(crate) const PLAN_COMPARE: u8 = 0x12;
 pub(crate) const PLAN_ORIGIN: u8 = 0x13;
 pub(crate) const PLAN_REPORT: u8 = 0x14;
 pub(crate) const PLAN_BATCH_PROGRESS: u8 = 0x15;

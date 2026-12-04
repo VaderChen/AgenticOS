@@ -11,7 +11,7 @@ use crate::{
     valid_language,
     voice::Microphone,
     wire::{
-        APP_DOCK, Frame, Input, PLAN_BATCH_PROGRESS, PLAN_EVIDENCE, PLAN_ORIGIN, PLAN_REPORT,
+        APP_DOCK, Frame, Input, PLAN_BATCH_PROGRESS, PLAN_COMPARE, PLAN_EVIDENCE, PLAN_ORIGIN, PLAN_REPORT,
         PLAN_RETRY, TOOL_LOG, Wire,
     },
 };
@@ -432,6 +432,9 @@ impl Session {
             };
             self.wire.send(b'~', note)?;
             Self::plan_origin_frame(&mut self.wire, p)?;
+            if crate::plans::comparison::Comparison::new(all, p).is_ok() {
+                self.wire.send(PLAN_COMPARE, &format!("a\t{}", p.id))?;
+            }
             Self::plan_retry_frame(&mut self.wire, p, now)?;
             if let Some(progress) = p.batch_progress() {
                 Self::plan_progress_frame(&mut self.wire, &p.id, progress)?;
@@ -511,6 +514,7 @@ impl Session {
         match op {
             "create" | "start" => return self.plan_create(arg, op == "start"),
             "copy" => return self.plan_copy(arg),
+            "compare" => return self.plan_compare(arg),
             "export" => return self.export_plan(arg),
             "list" => {
                 self.plan_page = arg.parse().unwrap_or(0);
@@ -595,6 +599,24 @@ impl Session {
             _ => anyhow::bail!("未知的計畫指令"),
         }
         self.plan_view()
+    }
+
+    fn plan_compare(&mut self, arg: &str) -> Result<()> {
+        use crate::plans::comparison::{Comparison, wire_section};
+        let (id, seq) = arg.split_once('\t').context("缺少比較識別碼")?;
+        let nonce: u32 = seq.parse()?;
+        ensure!(nonce != 0, "無效的比較識別碼");
+        let desktop = &self.store.desktop;
+        let comparison = desktop.plans.iter()
+            .find(|plan| plan.id == id && plan.id == self.plan_selected)
+            .and_then(|plan| Comparison::new(&desktop.plans, plan).ok());
+        let Some(comparison) = comparison else {
+            return self.wire.send(PLAN_COMPARE, &format!("{nonce}\te\n"));
+        };
+        for rows in comparison.sections(&desktop.language) {
+            self.wire.send(PLAN_COMPARE, &wire_section(nonce, &rows))?;
+        }
+        self.wire.send(PLAN_COMPARE, &format!("{nonce}\td\n"))
     }
 
     fn export_plan(&mut self, request: &str) -> Result<()> {

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value, json};
 use std::{cmp::Ordering, collections::BTreeMap, time::Duration};
 use uuid::Uuid;
+pub(crate) mod comparison;
 pub mod report;
 
 const ROUND_LIMIT: u8 = 20;
@@ -287,7 +288,7 @@ pub struct Verification {
     checks: Vec<VerificationCheck>,
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum CheckOperator {
     Eq,
@@ -295,7 +296,7 @@ enum CheckOperator {
     Lte,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct VerificationCheck {
     tool: agent::HostInspection,

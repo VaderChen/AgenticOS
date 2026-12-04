@@ -37,6 +37,13 @@ static void reply(unsigned nonce,const char *text) {
   on_frame(PLAN_EVIDENCE_FRAME,frame);
 }
 
+static void compare_reply(unsigned nonce,const char *text) {
+  char frame[4096];
+  int bytes = snprintf(frame,sizeof frame,"%u\t%s",nonce,text);
+  assert(bytes > 0 && (size_t)bytes < sizeof frame);
+  on_frame(PLAN_COMPARE_FRAME,frame);
+}
+
 int main(int argc,char **argv) {
   assert(argc == 2 && linux_font_load(argv[1]) >= 2);
   desktop_set_language(1);
@@ -165,6 +172,42 @@ int main(int argc,char **argv) {
   assert(!strcmp(current.source,"f638c53a-4ed4-4d21-9108-b75d2bd682d5"));
   assert(!strcmp(rows[0].copied_at,"2026-12-05 06:36"));
   draw(getenv("AOS_PLAN_COPY_SCREENSHOT"));
+  on_frame(PLAN_COMPARE_FRAME,"a\tb4e03b32-985d-4e3b-9e15-d3e2da189726");
+  assert(current.comparison_available);
+  button = plan_compare_button(w,h-48);
+  tap(button.x+12,button.y+12);
+  assert(view == COMPARE && comparison.waiting && !comparison.count);
+  unsigned compare = comparison.nonce;
+  compare_reply(compare+1,"d\n");
+  assert(comparison.waiting);
+  compare_reply(compare,"s\nh\t1. 核對磁碟容量\t已完成 · 已取得讀值\t已完成 · 已重新取樣\n"
+                        "r\t/bytes/available ≥ 1073741824\t符合 · 讀值 #1 · 2147483648\t符合 · 讀值 #1 · 3221225472\n"
+                        "r\t/inodes/available ≥ 1\t符合 · 讀值 #1 · 604110\t符合 · 讀值 #1 · 732228\n");
+  assert(comparison.count == 3 && comparison.sections == 1 && comparison.waiting);
+  assert(strstr(comparison.rows[1].source,"2147483648") && strstr(comparison.rows[1].current,"3221225472"));
+  compare_reply(compare,"s\nh\t2. 核對活動核心\t已完成\t驗證中\n"
+                        "r\t/cpus/0/online = true\t符合 · 讀值 #1 · true\t尚待取樣\n"
+                        "r\t/cpus/0/usage/busy_percent ≤ 80\t符合 · 讀值 #1 · 25\t尚待取樣\n");
+  compare_reply(compare,"d\n");
+  assert(!comparison.waiting && !comparison.failed && comparison.count == 6);
+  draw(getenv("AOS_PLAN_COMPARE_SCREENSHOT"));
+  linux_window_scroll(window->x+30,window->y+145,1);
+  assert(comparison.top > 0 && scroll_bar_visible(&comparison.scroll));
+  plan_evidence_tick(comparison.scroll.expires);
+  assert(!scroll_bar_visible(&comparison.scroll));
+  struct ControlRect reload = compare_refresh(w);
+  tap(reload.x+12,reload.y+12);
+  assert(comparison.waiting && comparison.nonce != compare && !comparison.count);
+  compare_reply(compare,"d\n");
+  assert(comparison.waiting);
+  compare_reply(comparison.nonce,"s\nr\t缺少步驟首列\t左\t右\n");
+  assert(comparison.failed && !comparison.waiting && !comparison.count);
+  tap(reload.x+12,reload.y+12);
+  compare_reply(comparison.nonce,"s\nh\t重新讀取\t已完成\t尚待取樣\n");
+  assert(comparison.waiting && comparison.sections == 1);
+  assert(linux_surface_key(KEY_ESCAPE,true) && view == DETAIL && !comparison.sections);
+  puts("前後驗收比較的逐步載入、捲動、過期回覆、重新整理及離開清理通過。");
+
   button = plan_source_button(w,h-48);
   tap(button.x+12,button.y+12);
   assert(!*current.id && view == DETAIL);

@@ -1,5 +1,6 @@
 #include "windows.h"
 #include "files-view.h"
+#include "plan-view.h"
 #include "tool-log.h"
 #include "installer/provider-view.h"
 #include "monitor-view.h"
@@ -320,6 +321,7 @@ void window_close(enum WinId id) {
     break;
   }
   if (id == WIN_MONITOR) monitor_close();
+  if (id == WIN_PLANS) plan_view_close();
   if (id == WIN_HARDWARE) hardware_close();
   if (id == WIN_TOOL_LOG) tool_log_clear();
   if (id == WIN_BLUETOOTH) bluetooth_close();

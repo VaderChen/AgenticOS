@@ -1,4 +1,4 @@
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
 #include "controls.h"
 #include "clipboard.h"
 #include "collection.h"
@@ -13,13 +13,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-enum { LIST, DETAIL, EDIT, RESULT, READINGS, READING };
+enum { LIST, DETAIL, EDIT, RESULT, READINGS, READING, COMPARE };
 enum { READINGS_MAX = 8, EVIDENCE_ROW = 36, EVIDENCE_TOP = 54, EVIDENCE_WAIT_MS = 15000 };
+enum { COMPARE_STEPS = 12, COMPARE_ROWS_PER_STEP = 5, COMPARE_TOP = 88, COMPARE_ROW = 72 };
 static struct Row {
   char id[37], state[16], goal[512];
   char retry_at[9], source[37], copied_at[17];
   int done, total;
-  bool copy_supported;
+  bool copy_supported, comparison_available;
 } rows[6], current;
 static char titles[12][304], markers[12], goal[2049], result[16385], note[2401];
 static int view, page, pages, count, steps, round_num, step_top, text_scroll;
@@ -47,6 +48,19 @@ static struct {
   bool waiting, failed;
   struct ScrollBarInput scroll;
 } evidence;
+struct CompareRow {
+  bool section;
+  const char *label, *source, *current;
+};
+static struct {
+  char *pages[COMPARE_STEPS];
+  struct CompareRow rows[COMPARE_STEPS*COMPARE_ROWS_PER_STEP];
+  size_t count, sections, top;
+  uint64_t sent;
+  unsigned nonce;
+  bool waiting, failed;
+  struct ScrollBarInput scroll;
+} comparison;
 static void request(const char *cmd, const char *arg) {
   char out[4150];
   snprintf(out, sizeof out, "%s\t%s", cmd, arg);
@@ -68,6 +82,78 @@ static struct ControlRect plan_source_button(int w, int bottom) {
   int width = text_width(tr(T_plan_source))+47;
   int right = outline_available() ? plan_copy_button(w,bottom).x-8 : w-18;
   return (struct ControlRect){right-width,bottom-44,width,36};
+}
+
+static struct ControlRect plan_compare_button(int w, int bottom) {
+  int width = text_width(tr(T_plan_compare))+47;
+  int right = plan_source_button(w,bottom).x-8;
+  return (struct ControlRect){right-width,bottom-44,width,36};
+}
+
+static void clear_comparison(void) {
+  for (size_t i = 0; i < comparison.sections; ++i) free(comparison.pages[i]);
+  comparison.count = comparison.sections = comparison.top = 0;
+  comparison.waiting = comparison.failed = false;
+  comparison.scroll = (struct ScrollBarInput){0};
+}
+
+void plan_view_close(void) {
+  clear_comparison();
+  if (view == COMPARE) view = DETAIL;
+}
+
+static void request_comparison(void) {
+  clear_comparison();
+  if (!++comparison.nonce) ++comparison.nonce;
+  comparison.sent = hal.millis();
+  comparison.waiting = true;
+  char data[64];
+  snprintf(data,sizeof data,"%s\t%u",current.id,comparison.nonce);
+  request("compare",data);
+  view = COMPARE;
+  desktop_invalidate();
+}
+
+static bool receive_comparison(const char *text) {
+  if (comparison.sections >= COMPARE_STEPS) return false;
+  char *page = strdup(text);
+  if (!page) return false;
+  char *cursor = page;
+  struct CompareRow loaded[COMPARE_ROWS_PER_STEP];
+  size_t count = 0;
+  while (*cursor && count < COMPARE_ROWS_PER_STEP) {
+    char *row = strsep(&cursor,"\n");
+    char *type = strsep(&row,"\t"), *label = strsep(&row,"\t"), *source = strsep(&row,"\t");
+    if (!cursor || !row || !label || !source || strchr(row,'\t') ||
+        strcmp(type,count ? "r" : "h")) {
+      free(page);
+      return false;
+    }
+    loaded[count] = (struct CompareRow){count == 0,label,source,row};
+    ++count;
+  }
+  if (!count || *cursor) { free(page); return false; }
+  memcpy(comparison.rows+comparison.count,loaded,count*sizeof *loaded);
+  comparison.count += count;
+  comparison.pages[comparison.sections++] = page;
+  return true;
+}
+
+static void comparison_frame(const char *text) {
+  if (*current.source && !strncmp(text,"a\t",2) && !strcmp(current.id,text+2)) {
+    current.comparison_available = true;
+    return;
+  }
+  if (view != COMPARE || !comparison.waiting) return;
+  unsigned nonce;
+  int used = 0;
+  if (sscanf(text,"%u%n",&nonce,&used) != 1 || nonce != comparison.nonce ||
+      text[used] != '\t' || !text[used+1] || text[used+2] != '\n') return;
+  char status = text[used+1];
+  const char *body = text+used+3;
+  if (status == 's' && receive_comparison(body)) return;
+  comparison.waiting = false;
+  comparison.failed = status != 'd' || *body || !comparison.count;
 }
 
 static void start_plan_copy(void) {
@@ -175,6 +261,7 @@ static bool running(const char *key) {
 }
 bool plan_active(void) { return activity; }
 void plan_view_open(void) {
+  clear_comparison();
   view = LIST;
   evidence.waiting = evidence.scroll.dragging = false;
   request("list", "0");
@@ -182,6 +269,7 @@ void plan_view_open(void) {
 static void select_plan(const char *id) {
   request("select",id);
   view = DETAIL;
+  clear_comparison();
   step_top = steps = round_num = batch_done = batch_total = 0;
   current = (struct Row){0};
   note[0] = 0;
@@ -203,6 +291,7 @@ void plan_submit(void) {
 }
 void plan_view_frame(char type, const char *s) {
   if (type == '{') {
+    clear_comparison();
     view = DETAIL;
     evidence.waiting = evidence.scroll.dragging = false;
     step_top = 0;
@@ -225,10 +314,15 @@ void plan_view_frame(char type, const char *s) {
       count++;
     }
   } else if (type == '=') {
+    bool changing = view == COMPARE && strncmp(current.id,s,36);
     int used = 0;
     if (sscanf(s, "%36[^\t]\t%15[^\t]\t%d\t%d\t%n", current.id, current.state,
                &current.done, &round_num, &used) == 4 &&
         used) {
+      if (changing) {
+        clear_comparison();
+        view = DETAIL;
+      }
       if (*plan_copy.pending && strcmp(current.id,plan_copy.pending)) {
         plan_copy.pending[0] = 0;
         plan_copy.failed = false;
@@ -236,11 +330,14 @@ void plan_view_frame(char type, const char *s) {
       snprintf(current.goal, sizeof current.goal, "%s", s + used);
       current.retry_at[0] = 0;
       current.copy_supported = false;
+      current.comparison_available = false;
       current.source[0] = current.copied_at[0] = 0;
       steps = 0;
       note[0] = 0;
       batch_done = batch_total = 0;
     }
+  } else if (type == PLAN_COMPARE_FRAME) {
+    comparison_frame(s);
   } else if (type == PLAN_ORIGIN_FRAME) {
     origin_frame(s);
   } else if (type == PLAN_REPORT_FRAME) {
@@ -351,6 +448,64 @@ static struct ScrollBar evidence_bar(int w,int h) {
 static struct ControlRect reading_arrow(int w,int h,bool forward) {
   return (struct ControlRect){w-(forward ? 54 : 154),h-44,40,34};
 }
+
+static struct ListView comparison_rows(int w,int h) {
+  return list_view((struct ControlRect){12,COMPARE_TOP,w-42,h-COMPARE_TOP-10},COMPARE_ROW);
+}
+
+static struct ScrollBar comparison_bar(int w,int h) {
+  struct ListView list = comparison_rows(w,h);
+  return scroll_bar((struct ControlRect){w-30,COMPARE_TOP,18,list.area.h},
+                   comparison.count,(size_t)list.rows,comparison.top);
+}
+
+static struct ControlRect compare_refresh(int w) {
+  int width = text_width(tr(T_hardware_refresh))+47;
+  return (struct ControlRect){w-48-width,7,width,36};
+}
+
+static void draw_comparison(int w,int h) {
+  struct ControlRect refresh = compare_refresh(w);
+  if (comparison.waiting) linux_activity(w-36,17,ACCENT);
+  else control_action(refresh.x,refresh.y,refresh.w,IC_RELOAD,tr(T_hardware_refresh),false);
+  row_label(51,7,refresh.x-57,36,tr(T_plan_compare),INK,1,false);
+  struct ListView list = comparison_rows(w,h);
+  int split = list.area.x+list.area.w/2;
+  row_label(list.area.x+10,50,list.area.w/2-16,30,tr(T_plan_source),DIM,1,false);
+  row_label(split+12,50,list.area.w/2-20,30,tr(T_plan_compare_current),ACCENT,1,false);
+  struct ScrollBar bar = comparison_bar(w,h);
+  if (comparison.top > bar.last) comparison.top = bar.last;
+  if (comparison.failed || (comparison.waiting && !comparison.count)) {
+    label(22,COMPARE_TOP+8,tr(comparison.failed ? T_plan_compare_failed : T_plan_compare_loading),
+          DIM,1,w-20);
+    if (comparison.failed) return;
+  }
+  for (int visible = 0; visible < list.rows && comparison.top+(size_t)visible < comparison.count; ++visible) {
+    size_t index = comparison.top+(size_t)visible;
+    struct ControlRect r = list_view_row(list,visible);
+    const struct CompareRow *row = &comparison.rows[index];
+    list_view_row_draw(r,row->section,index%2!=0);
+    row_label(r.x+10,r.y+3,r.w-20,24,row->label,row->section ? INK : DIM,1,false);
+    rect(split,r.y+30,1,r.h-37,LINE);
+    wrap(r.x+10,r.y+30,split-8,row->source,r.y+30,r.y+r.h-4,INK);
+    wrap(split+12,r.y+30,r.x+r.w-10,row->current,r.y+30,r.y+r.h-4,INK);
+  }
+  scroll_bar_draw(bar,&comparison.scroll);
+}
+
+static void compare_back(void) {
+  clear_comparison();
+  view = DETAIL;
+  desktop_invalidate();
+}
+
+static void comparison_scroll(int lines,int w,int h) {
+  struct ScrollBar bar = comparison_bar(w,h);
+  comparison.top = scroll_step(comparison.top,bar.last,lines);
+  if (bar.last) scroll_bar_show(&comparison.scroll,hal.millis());
+  desktop_invalidate();
+}
+
 static void draw_evidence(int w,int h) {
   const char *title = view == READING && *evidence.command ? evidence.command : tr(T_plan_evidence);
   row_label(51,5,w-67,42,title,INK,1,false);
@@ -433,6 +588,7 @@ static void evidence_tap(int x,int y,int w,int h) {
 }
 
 void plan_evidence_scroll(int lines,int w,int h) {
+  if (view == COMPARE) { comparison_scroll(lines,w,h); return; }
   if ((view != READINGS && view != READING) || evidence.waiting || evidence.failed) return;
   size_t *top = view == READINGS ? &evidence.top : &evidence.line;
   *top = scroll_step(*top,evidence_bar(w,h).last,view == READINGS ? lines : lines*19);
@@ -440,16 +596,38 @@ void plan_evidence_scroll(int lines,int w,int h) {
   desktop_invalidate();
 }
 void plan_evidence_hover(int x,int y,int w,int h) {
+  if (view == COMPARE) {
+    if (scroll_bar_hover(comparison_bar(w,h),&comparison.scroll,x,y,hal.millis())) desktop_invalidate();
+    return;
+  }
   if ((view == READINGS || view == READING) && !evidence.waiting && !evidence.failed && x >= w-30 &&
       scroll_bar_hover(evidence_bar(w,h),&evidence.scroll,x,y,hal.millis())) desktop_invalidate();
 }
 bool plan_evidence_motion(int y,bool down,int w,int h) {
+  if (view == COMPARE && comparison.scroll.dragging) {
+    if (scroll_bar_motion(comparison_bar(w,h),&comparison.scroll,y,down,hal.millis(),&comparison.top))
+      desktop_invalidate();
+    return true;
+  }
   if (!evidence.scroll.dragging) return false;
   size_t *top = view == READINGS ? &evidence.top : &evidence.line;
   if (scroll_bar_motion(evidence_bar(w,h),&evidence.scroll,y,down,hal.millis(),top)) desktop_invalidate();
   return true;
 }
 bool plan_evidence_key(unsigned key,bool down,int w,int h) {
+  if (view == COMPARE) {
+    int lines = comparison_rows(w,h).rows;
+    switch (key) {
+    case KEY_ESCAPE: if (down) compare_back(); return true;
+    case KEY_UP: case KEY_DOWN:
+      if (down) comparison_scroll(key == KEY_UP ? -1 : 1,w,h);
+      return true;
+    case KEY_PAGEUP: case KEY_PAGEDOWN:
+      if (down) comparison_scroll(key == KEY_PAGEUP ? -lines : lines,w,h);
+      return true;
+    default: return false;
+    }
+  }
   if (view != READINGS && view != READING) return false;
   if (view == READINGS && key != KEY_ESCAPE) {
     if (key != KEY_DOWN && key != KEY_UP && key != KEY_ENTER && key != KEY_KP_ENTER) return false;
@@ -474,6 +652,12 @@ bool plan_evidence_key(unsigned key,bool down,int w,int h) {
   }
 }
 void plan_evidence_tick(uint64_t now) {
+  if (comparison.waiting && now-comparison.sent >= EVIDENCE_WAIT_MS) {
+    comparison.waiting = false;
+    comparison.failed = true;
+    desktop_invalidate();
+  }
+  if (scroll_bar_tick(&comparison.scroll,now)) desktop_invalidate();
   if (*plan_copy.pending && now-plan_copy.sent >= EVIDENCE_WAIT_MS) {
     plan_copy.pending[0] = 0;
     plan_copy.failed = true;
@@ -534,6 +718,7 @@ void plan_view_draw(int w, int h) {
     return;
   }
   linux_icon(IC_BACK, 13, 13, 24, ACCENT, 0);
+  if (view == COMPARE) { draw_comparison(w,h); return; }
   if (view == READINGS || view == READING) {
     draw_evidence(w,h);
     return;
@@ -618,6 +803,11 @@ void plan_view_draw(int w, int h) {
     control_action(button.x,button.y,button.w,IC_BACK,tr(T_plan_source),false);
     status_end = button.x-8;
   }
+  if (current.comparison_available) {
+    struct ControlRect button = plan_compare_button(w,bottom);
+    control_action(button.x,button.y,button.w,IC_USAGE,tr(T_plan_compare),false);
+    status_end = button.x-8;
+  }
   if (plan_copy.failed) {
     label(18,bottom-49,tr(T_plan_copy_failed),DIM,1,status_end);
   } else if (report_saved()) {
@@ -679,12 +869,20 @@ bool plan_view_tap(int x, int y, int w, int h) {
     return false;
   }
   if (x < 48 && y < 50) {
-    if (view == READINGS || view == READING) {
+    if (view == COMPARE) {
+      compare_back();
+    } else if (view == READINGS || view == READING) {
       evidence_back();
     } else if (view == RESULT) {
       view = DETAIL;
     } else
       plan_view_open();
+    return false;
+  }
+  if (view == COMPARE) {
+    if (!comparison.waiting && control_contains(compare_refresh(w),x,y)) request_comparison();
+    else if (scroll_bar_press(comparison_bar(w,h),&comparison.scroll,x,y,hal.millis(),&comparison.top))
+      desktop_invalidate();
     return false;
   }
   if (view == READINGS || view == READING) {
@@ -726,6 +924,10 @@ bool plan_view_tap(int x, int y, int w, int h) {
   }
   if (*current.source && control_contains(plan_source_button(w,h-48),x,y)) {
     select_plan(current.source);
+    return false;
+  }
+  if (current.comparison_available && control_contains(plan_compare_button(w,h-48),x,y)) {
+    request_comparison();
     return false;
   }
   int shown = (h - 48 - 144) / 36;

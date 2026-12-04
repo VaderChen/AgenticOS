@@ -67,6 +67,7 @@ fn launch() -> Result<()> {
                 #[cfg(target_os = "linux")]
                 println!("  --files --help     垃圾桶與 Linux 檔案操作說明");
                 println!("  --plan-report --list|計畫識別碼 [資料目錄]    列出計畫或輸出 Markdown 報告");
+                println!("  --plan-report --compare 計畫識別碼 [資料目錄]    與來源計畫比較驗收");
                 return Ok(());
             }
             "-arch" | "--arch" => arch = args.next().context("缺少架構名稱")?.parse()?,
