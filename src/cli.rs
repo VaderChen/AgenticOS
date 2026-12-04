@@ -1653,12 +1653,12 @@ pub(super) fn run_with_stop(
         "filesystem_usage" => {
             cmd.arg("-Pk");
         }
-        "du" => {
-            let path = &args["path"];
-            ensure!(Path::new(path).is_absolute(), "請提供主機上的絕對路徑");
         "mounted_volumes" => {
             cmd.args(["volumes", "--json"]);
         }
+        "du" => {
+            let path = &args["path"];
+            ensure!(Path::new(path).is_absolute(), "請提供主機上的絕對路徑");
             cmd.args(["-skx", path]);
         }
         "directory_disk_usage" => {

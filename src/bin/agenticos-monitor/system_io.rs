@@ -169,6 +169,90 @@ pub(super) fn print_mount_path(id: u64, ui: bool, expected: Option<&Path>) -> Re
 }
 
 #[cfg(target_os = "linux")]
+fn removable_mount(path: &Path) -> bool {
+    ["/media", "/mnt", "/run/media"]
+        .iter()
+        .any(|base| path.starts_with(base))
+        && !["/media/agenticos-packages", "/mnt/vendor"]
+            .iter()
+            .any(|base| path.starts_with(base))
+}
+
+#[cfg(target_os = "linux")]
+fn unmount_volume(id: u64, path: &Path) -> Result<()> {
+    use rustix::{
+        fs::{self, Mode, OFlags},
+        io::Errno,
+    };
+    use std::path::Component;
+
+    if !removable_mount(path) {
+        return Err(Errno::NOTSUP.into());
+    }
+    let table = proc_table(Path::new("/proc/self/mountinfo"))?;
+    if mount_path(&table, id).as_deref() != Some(path.as_os_str().as_bytes()) {
+        return Err(Errno::STALE.into());
+    }
+    let folder = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+    let mut parent = fs::open("/", folder, Mode::empty())?;
+    let basename = path.file_name().ok_or(Errno::STALE)?;
+    for component in path.parent().ok_or(Errno::STALE)?.components() {
+        match component {
+            Component::RootDir => {}
+            Component::Normal(part) => parent = fs::openat(&parent, part, folder, Mode::empty())?,
+            _ => return Err(Errno::STALE.into()),
+        }
+    }
+    let target = fs::openat(&parent, basename, folder, Mode::empty())?;
+    if fd_mount_id(&target)? != Some(id) {
+        return Err(Errno::STALE.into());
+    }
+    let mut destination = format!("/proc/self/fd/{}/", parent.as_raw_fd()).into_bytes();
+    destination.extend_from_slice(basename.as_bytes());
+    let destination = std::ffi::CString::new(destination)?;
+    // 固定父目錄並禁止追蹤末段連結。卸載前釋放目標描述元，以免將掛載誤判為忙碌。
+    drop(target);
+    if unsafe { libc::umount2(destination.as_ptr(), libc::UMOUNT_NOFOLLOW) } != 0 {
+        return Err(Errno::from_io_error(&io::Error::last_os_error())
+            .unwrap_or(Errno::IO)
+            .into());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn print_volume_unmount(id: u64, path: &Path, ui: bool) -> Result<()> {
+    use rustix::io::Errno;
+    let code = match unmount_volume(id, path) {
+        Ok(()) => {
+            println!("{}", if ui { "D" } else { "已卸載磁碟區" });
+            return Ok(());
+        }
+        Err(error) => match error.downcast_ref::<Errno>().copied() {
+            Some(Errno::BUSY) => "mount_busy",
+            Some(Errno::STALE | Errno::NOENT | Errno::NOTDIR | Errno::LOOP | Errno::INVAL) => {
+                "mount_gone"
+            }
+            Some(Errno::ACCESS | Errno::PERM) => "permission",
+            Some(Errno::NOTSUP) => "mount_protected",
+            _ => "io",
+        },
+    };
+    if ui {
+        println!("E\t{code}");
+        return Ok(());
+    }
+    let notice = match code {
+        "mount_busy" => "磁碟區使用中",
+        "mount_gone" => "掛載已移除或變更",
+        "permission" => "卸載需要管理權限",
+        "mount_protected" => "系統掛載位置受保護",
+        _ => "無法卸載磁碟區",
+    };
+    anyhow::bail!("{notice}")
+}
+
+#[cfg(target_os = "linux")]
 fn write_hex(out: &mut impl Write, path: &[u8]) -> io::Result<()> {
     for byte in path {
         write!(out, "{byte:02x}")?;

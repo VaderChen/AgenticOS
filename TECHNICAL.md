@@ -449,6 +449,8 @@ HTTPS 執行 HEAD 並回報狀態碼。SSH 驗證主機公鑰及登入，SFTP �
 
 側欄「掛載位置」顯示已掛載的磁碟區、虛擬機共享資料夾與 SMB、NFS 等網路磁碟。點選項目可開啟，右鍵可在新分頁開啟或複製路徑。掛載或卸載時清單會自動更新，開啟前會核對掛載 ID 和路徑。終端機可用 `agenticos-monitor volumes` 或 `agenticos-monitor volumes --json` 取回完整清單，Agent 也可查詢同一份資料。[Finder 裝置與位置](https://support.apple.com/en-euro/guide/mac-help/mchlp1039/27/mac/27)
 
+掛載於 `/media`、`/mnt` 或 `/run/media` 的一般磁碟區可從側欄圖示或右鍵選單卸載。確認視窗顯示掛載路徑，預設選項為「取消」。卸載時會核對掛載 ID，遇到使用中的磁碟區會顯示提示，已卸載的位置會從側欄移除，正在瀏覽該位置的分頁會回到個人資料夾。安裝套件媒體與平板韌體掛載位置受保護。管理員也可使用 `agenticos-monitor unmount-volume MOUNT_ID PATH` 卸載。[Linux 卸載介面](https://man7.org/linux/man-pages/man2/umount2.2.html)
+
 右側分頁列可同時開啟最多八個分頁。點新增圖示或按 Ctrl+T 可在新分頁開啟目前的資料夾。按 Ctrl+Tab 切換分頁，搭配 Shift 可反向切換。按 Ctrl+W 或點分頁的關閉圖示可關閉分頁。每個分頁各自保留資料夾、捲動位置、搜尋結果和預覽，並共用左側目錄樹與檔案剪貼簿。資料夾讀取和搜尋可在分頁切換後繼續。
 
 檔案視窗預設隱藏以點號開頭的檔案和資料夾。點路徑列右側的眼睛圖示，或按 Ctrl+H、Shift+Command+句點，可切換目前分頁的顯示方式。新分頁沿用來源分頁的設定，可單獨切換。目錄樹、排序分頁、搜尋與相鄰預覽均使用目前分頁的設定。仍可在路徑欄直接輸入隱藏目錄，或點選先前保存的常用捷徑。終端機可用 `ls -a` 顯示點號項目。僅更新桌面時，舊版檔案服務沿用原有清單與排序能力，待服務一併更新後才顯示切換圖示。[GNOME 隱藏檔說明](https://help.gnome.org/gnome-help/files-hidden.html)

@@ -7,6 +7,7 @@
 #define MONITOR_CLI_PATH "/usr/local/bin/agenticos-monitor"
 pid_t monitor_start_cli(char *const args[], int *output);
 pid_t desktop_start_helper(const char *path, char *const args[], int *output, bool merge_errors);
+pid_t desktop_unmount_volume(const char *id, const char *path, int *output);
 
 void monitor_open(void);
 void monitor_close(void);

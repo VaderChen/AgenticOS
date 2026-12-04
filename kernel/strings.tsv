@@ -254,6 +254,13 @@ files_collapse_folder	Collapse folder	收合資料夾	フォルダを折りた�
 files_favorites	Favorites	常用資料夾	よく使うフォルダ	즐겨찾는 폴더
 files_locations	Locations	掛載位置	マウント場所	마운트 위치
 files_more_volumes	More volumes in Terminal	另有其他磁碟區	続きはターミナルで表示	나머지 볼륨은 터미널에서 확인
+files_unmount	Unmount Volume	卸載磁碟區	ボリュームを取り外す	볼륨 마운트 해제
+files_unmount_prompt	Close files on this volume before unmounting.	卸載前請先關閉此磁碟區上的檔案。	このボリューム上のファイルを閉じてから取り外してください。	마운트를 해제하기 전에 이 볼륨의 파일을 닫으세요.
+files_unmounting	Unmounting volume…	正在卸載磁碟區…	ボリュームの取り外し中…	볼륨 마운트 해제 중…
+files_unmounted	Volume unmounted.	磁碟區已卸載。	ボリュームを取り外しました。	볼륨 마운트가 해제되었습니다.
+files_mount_busy	Close files and apps using this volume, then try again.	請先關閉正在使用此磁碟區的檔案和應用程式，再試一次。	このボリュームを使用中のファイルやアプリを閉じて、再試行してください。	이 볼륨을 사용하는 파일과 앱을 닫고 다시 시도하세요.
+files_mount_protected	This system mount is protected.	此系統掛載位置受保護。	このシステムのマウント場所は保護されています。	이 시스템 마운트 위치는 보호됩니다.
+files_unmount_denied	Administrator privileges are required to unmount this volume.	卸載此磁碟區需要管理員權限。	このボリュームを取り外すには管理者権限が必要です。	이 볼륨을 마운트 해제하려면 관리자 권한이 필요합니다.
 files_favorites_add	Add to Favorites	加入常用資料夾	よく使うフォルダに追加	즐겨찾기에 추가
 files_favorites_remove	Remove from Favorites	從常用資料夾移除	よく使うフォルダから削除	즐겨찾기에서 제거
 files_favorites_full	The Favorites list is full.	常用資料夾已達上限。	よく使うフォルダが上限に達しました。	즐겨찾기 한도에 도달했습니다.

@@ -468,6 +468,26 @@ pub(super) fn search<'a>(
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "需在已安裝 agenticos-monitor 的 Linux 環境執行"]
+    fn mounted_volumes_tool_dispatches_the_monitor_query() -> anyhow::Result<()> {
+        use super::super::cli;
+        use std::collections::BTreeMap;
+
+        let found = search(cli::tools(), "網路磁碟機", 1, |_| true);
+        assert_eq!(found.first().map(|tool| tool.name()), Some("mounted_volumes"));
+        assert!(cli::plan_diagnostic("mounted_volumes"));
+        let reply = cli::run("mounted_volumes", &BTreeMap::new(), None)?;
+        assert_eq!(reply["exit_code"], 0);
+        let rows: Vec<serde_json::Value> = serde_json::from_str(reply["stdout"].as_str().unwrap())?;
+        assert!(rows.iter().all(|row| row["id"].is_number() && row["path"].is_string()));
+        if let Ok(path) = std::env::var("AGENTICOS_TEST_VOLUME_PATH") {
+            assert!(rows.iter().any(|row| row["path"] == path));
+        }
+        Ok(())
+    }
+
     #[test]
     fn exact_and_scoped_queries_do_not_return_a_different_tool() {
         let catalog = [

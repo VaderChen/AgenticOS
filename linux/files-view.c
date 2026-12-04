@@ -26,7 +26,7 @@
 
 enum { PAGE = 24, ROW = 32, TOP = 76, DIRECTORY_TOP = 106, OUTPUT_BYTES = 64 * 1024, NAME = 256 };
 enum { PREVIEW_TOP = 52, PREVIEW_EDGE = 18, PREVIEW_FOOT = 56, IMAGE_W = 1600, IMAGE_H = 1200 };
-enum Request { LIST, MOUNT_LOCATION, FOLDERS, PREVIEW, OPEN_LINK, ADJACENT_PAGE, CHANGE, COPY_ITEM, MOVE_ITEM, TRASH_LIST,
+enum Request { LIST, MOUNT_LOCATION, UNMOUNT_VOLUME, FOLDERS, PREVIEW, OPEN_LINK, ADJACENT_PAGE, CHANGE, COPY_ITEM, MOVE_ITEM, TRASH_LIST,
                TRASH_LIST_FOR_EMPTY, TRASH_ITEM, TRASH_EMPTY, RESTORE_ITEM, SEARCH_FILES, INFO_ITEM, INFO_MODE_CHANGE, INFO_USAGE, ZIP_LIST, ZIP_PACK, ZIP_UNPACK,
                FAVORITES, SELECT_NAMES, BATCH_COPY, BATCH_MOVE, BATCH_TRASH, BATCH_DROP, BATCH_DUPLICATE };
 static bool batch_request(enum Request request) {
@@ -34,6 +34,7 @@ static bool batch_request(enum Request request) {
          request == BATCH_DROP || request == BATCH_DUPLICATE;
 }
 enum View { BROWSER, TEXT, IMAGE, PREVIEW_ITEM, NEW_FOLDER, RENAME, LOCATION_FORM, TRASH, SEARCH_FORM, SEARCH_RESULTS, PROPERTIES, ZIP_CONTENT };
+enum FileConfirmation { CONFIRM_NONE, CONFIRM_TRASH, CONFIRM_UNMOUNT };
 enum SearchAction { SEARCH_STAY, SEARCH_BACK, SEARCH_EDIT, SEARCH_OPEN, SEARCH_PEEK, SEARCH_LOCATE, SEARCH_INFO };
 enum ScrollTarget { SCROLL_NONE, SCROLL_FILES, SCROLL_TREE };
 enum SortColumn { SORT_NAME, SORT_SIZE, SORT_MODIFIED, SORT_COLUMNS };
@@ -111,7 +112,9 @@ struct Files {
   bool finished, truncated, request_cancelled, home_request, mount_scan;
   bool search_stopped, search_done, search_limited, search_partial, search_edit_results, search_preview;
   bool search_from_trash, tree_refresh, show_hidden;
-  bool trash_empty_supported, trash_confirm, trash_confirm_erase, trash_report;
+  bool trash_empty_supported, confirm_accept, trash_report;
+  uint64_t unmount_id;
+  enum FileConfirmation confirmation;
   int match_count, match_capacity;
   int tree_parent, tree_after;
   struct ScrollBarInput main_scroll;
@@ -120,7 +123,7 @@ struct Files {
   bool scroll_pending;
   char search_kind;
   enum SearchAction after_search;
-  char *text, *list_path, *search_path, *pending_image;
+  char *text, *list_path, *search_path, *pending_image, *lost_volume;
   enum Request request;
   enum View view, info_return, zip_return, form_return;
   struct FileOrder order;
@@ -329,9 +332,7 @@ static void record_visit(const char *path) {
   files->history[files->history_index] = (struct DirectoryVisit){.path=actual};
 }
 
-static bool run_request(enum Request request, const char *path, char *const args[]) {
-  if (files->child > 0) return false;
-  files->child = desktop_start_helper(path, args, &files->stream, false);
+static bool begin_request(enum Request request) {
   if (files->child < 0) {
     notify(T_files_io);
     return false;
@@ -352,6 +353,11 @@ static bool run_request(enum Request request, const char *path, char *const args
   files->last_pick = 0;
   notify(0);
   return true;
+}
+static bool run_request(enum Request request, const char *path, char *const args[]) {
+  if (files->child > 0) return false;
+  files->child = desktop_start_helper(path,args,&files->stream,false);
+  return begin_request(request);
 }
 static bool start(enum Request request, const char *op, const char *first, const char *second) {
   char *args[] = {"agenticos","--files","--ui",(char *)op,(char *)first,(char *)second,NULL};
@@ -432,7 +438,7 @@ static void list(const char *dir, size_t start_at) {
 }
 
 void files_toggle_hidden(void) {
-  if (!files || files->view != BROWSER || files->child > 0 ||
+  if (!files || files->confirmation || files->view != BROWSER || files->child > 0 ||
       !*files->dir || workspace.listing_api != LISTING_VISIBILITY) return;
   struct ListingOptions view = listing_options(files->order);
   view.show_hidden = !view.show_hidden;
@@ -583,6 +589,8 @@ void files_open_mount(const char *id, bool analyze) {
 static void dispose_tab(void) {
   if (transfer_drag.tab == files) files_drag_cancel();
   if (workspace.tree_reader == files) workspace.tree_reader = NULL;
+  free(files->lost_volume);
+  files->lost_volume = NULL;
   if (files->child > 0) {
     switch (files->request) {
     case LIST: case MOUNT_LOCATION: case TRASH_LIST: case TRASH_LIST_FOR_EMPTY: case SEARCH_FILES: case SELECT_NAMES:
@@ -593,7 +601,7 @@ static void dispose_tab(void) {
     case FAVORITES:
       workspace.favorites_checked = false;
       break;
-    case TRASH_EMPTY: case INFO_MODE_CHANGE:
+    case TRASH_EMPTY: case INFO_MODE_CHANGE: case UNMOUNT_VOLUME:
       break;
     default:
       workspace.tree_dirty = true;
@@ -717,6 +725,28 @@ static int volume_rows(void) {
   return volumes.count + (volumes.count > 0 || volumes.more) + volumes.more;
 }
 
+static bool within_location(const char *path,const char *location) {
+  size_t length = strlen(location);
+  return !strncmp(path,location,length) && (!path[length] || path[length] == '/');
+}
+
+static bool removable_location(const char *path) {
+  return (within_location(path,"/media") || within_location(path,"/mnt") || within_location(path,"/run/media")) &&
+         !within_location(path,"/media/agenticos-packages") && !within_location(path,"/mnt/vendor");
+}
+
+static const struct Volume *find_volume(const struct Volume *list,int count,uint64_t id,const char *path) {
+  for (int i = 0; i < count; ++i)
+    if (list[i].id == id && !strcmp(list[i].path,path)) return &list[i];
+  return NULL;
+}
+
+static void mount_location_lost(const char *path) {
+  for (int i = 0; i < tab_count; ++i)
+    if (!tabs[i]->lost_volume && within_location(tabs[i]->dir,path)) tabs[i]->lost_volume = strdup(path);
+  if (within_location(workspace.transfer_path,path)) files_clear_transfer();
+}
+
 static bool volumes_received(char *body) {
   if (strncmp(body,"V\n",2)) return false;
   body += 2;
@@ -746,6 +776,11 @@ static bool volumes_received(char *body) {
     return false;
   }
   int previous = volume_rows();
+  if (!more)
+    for (int i = 0; i < volumes.count; ++i) {
+      const struct Volume *old = &volumes.items[i];
+      if (!find_volume(next,count,old->id,old->path)) mount_location_lost(old->path);
+    }
   clear_volumes();
   memcpy(volumes.items,next,(size_t)count*sizeof *next);
   volumes.count = count;
@@ -973,7 +1008,13 @@ static bool directory_listing(char *header, char *body) {
 }
 
 static unsigned error_message(const char *code) {
-  if (files->request == MOUNT_LOCATION && !strcmp(code,"mount_gone")) return T_io_gone;
+  if ((files->request == MOUNT_LOCATION || files->request == UNMOUNT_VOLUME) && !strcmp(code,"mount_gone"))
+    return T_io_gone;
+  if (files->request == UNMOUNT_VOLUME) {
+    if (!strcmp(code,"mount_busy")) return T_files_mount_busy;
+    if (!strcmp(code,"mount_protected")) return T_files_mount_protected;
+    if (!strcmp(code,"permission")) return T_files_unmount_denied;
+  }
   if (files->request == RESTORE_ITEM && !strcmp(code, "missing")) return T_files_restore_missing;
   if ((files->request == TRASH_ITEM || files->request == BATCH_TRASH) && !strcmp(code, "cross_device"))
     return T_files_trash_unavailable;
@@ -1315,6 +1356,12 @@ static void response(void) {
     }
     list(path,0);
     if (files->child <= 0 || files->request_cancelled) files->mount_scan = false;
+  } else if (files->request == UNMOUNT_VOLUME) {
+    if (!strcmp(header,"D")) {
+      mount_location_lost(files->selected_path);
+      volumes.refresh = true;
+      notify(T_files_unmounted);
+    } else notify(T_files_io);
   } else if (files->request == INFO_ITEM) {
     bool loaded = !strncmp(header,"I\t",2) && file_info_read(files->info,header+2,body);
     if (loaded) scroll_bar_show(&files->main_scroll,hal.millis());
@@ -1651,6 +1698,7 @@ static void poll_tab(void) {
 }
 
 void files_poll(void) {
+  poll_volumes(tab_count > 0 && window_content_visible(WIN_FILES));
   struct Files **next = &closed_tabs;
   while (*next) {
     struct Files *tab = *next;
@@ -1679,18 +1727,32 @@ void files_poll(void) {
   for (int i = 0; i < tab_count; i++) {
     files = tabs[i];
     poll_tab();
+    if (files->child <= 0 && files->lost_volume && files->view == BROWSER) {
+      bool inside = within_location(files->dir,files->lost_volume);
+      free(files->lost_volume);
+      files->lost_volume = NULL;
+      if (inside) {
+        files->refresh_listing = false;
+        files->confirmation = CONFIRM_NONE;
+        if (transfer_drag.tab == files) files_drag_cancel();
+        clear_selection();
+        unsigned notice = files->notice == T_files_unmounted ? T_files_unmounted : T_io_gone;
+        list(".",0);
+        if (files->child > 0) files->list_notice = notice;
+        else notify(notice);
+      }
+    }
     if (files->child <= 0 && files->refresh_listing && files->view == BROWSER && files != transfer_drag.tab) {
       files->refresh_listing = false;
       clear_selection();
       page(files->start);
     }
     if (files->child <= 0 && files->view == TRASH && files->trash_revision != workspace.trash_revision) {
-      files->trash_confirm = false;
+      if (files->confirmation == CONFIRM_TRASH) files->confirmation = CONFIRM_NONE;
       trash_page(0);
     }
   }
   files = tab_count ? tabs[active_tab] : NULL;
-  poll_volumes(files && window_content_visible(WIN_FILES));
   if (files) sync_tree_visibility();
   if (!workspace.tree_reader && workspace.tree_dirty && !closed_tabs && files) {
     workspace.tree_dirty = false;
@@ -1998,7 +2060,7 @@ static void open_parent(const char *path) {
 }
 
 bool files_navigation_key(unsigned key, bool down, bool alt, bool command) {
-  if (!files || files->view != BROWSER) return false;
+  if (!files || files->confirmation || files->view != BROWSER) return false;
   if ((alt || command) && key == KEY_UP) {
     if (down && files->child <= 0) open_parent(files->dir);
     return true;
@@ -2207,6 +2269,17 @@ static void open_volume(uint64_t id,const char *path,bool new_page) {
   snprintf(number,sizeof number,"%" PRIu64,id);
   start_mount(number,path,false);
 }
+static struct ControlRect volume_eject(struct ControlRect row) {
+  return (struct ControlRect){row.x+row.w-28,row.y,28,row.h};
+}
+static void ask_unmount(const struct Volume *volume) {
+  if (!volume || files->child > 0 || !removable_location(volume->path)) return;
+  files->unmount_id = volume->id;
+  snprintf(files->selected_path,sizeof files->selected_path,"%s",volume->path);
+  files->confirmation = CONFIRM_UNMOUNT;
+  files->confirm_accept = false;
+  desktop_invalidate();
+}
 static struct ListView info_list(int w, int h) {
   if (files->info->show_rank)
     return list_view((struct ControlRect){12,105,w-48,h-178},44);
@@ -2301,7 +2374,12 @@ static void folder_tap(int x, int y, int h) {
     return;
   }
   const struct Volume *volume = sidebar_volume(sidebar);
-  if (volume) { open_volume(volume->id,volume->path,false); return; }
+  if (volume) {
+    if (removable_location(volume->path) && control_contains(volume_eject(list_view_row(rows,row)),x,y))
+      ask_unmount(volume);
+    else open_volume(volume->id,volume->path,false);
+    return;
+  }
   int index = sidebar-tree_start();
   if (index < 0 || index >= workspace.tree_count) return;
   const struct FolderNode *node = &workspace.tree[index];
@@ -2330,17 +2408,29 @@ static bool can_empty_trash(void) {
 
 static void ask_empty_trash(void) {
   if (!can_empty_trash()) return;
-  files->trash_confirm = true;
-  files->trash_confirm_erase = false;
+  files->confirmation = CONFIRM_TRASH;
+  files->confirm_accept = false;
   desktop_invalidate();
 }
 
-static void end_trash_confirmation(bool erase) {
-  files->trash_confirm = false;
-  if (erase && can_empty_trash()) {
+static void finish_confirmation(bool accept) {
+  enum FileConfirmation pending = files->confirmation;
+  files->confirmation = CONFIRM_NONE;
+  if (accept && pending == CONFIRM_UNMOUNT && files->child <= 0) {
+    const char *path = files->selected_path;
+    if (!find_volume(volumes.items,volumes.count,files->unmount_id,path)) {
+      notify(T_io_gone);
+    } else {
+      char id[24];
+      snprintf(id,sizeof id,"%" PRIu64,files->unmount_id);
+      files->child = desktop_unmount_volume(id,path,&files->stream);
+      begin_request(UNMOUNT_VOLUME);
+    }
+  } else if (accept && pending == CONFIRM_TRASH && can_empty_trash()) {
     if (start(TRASH_EMPTY,"trash-empty","--yes",NULL)) {
       files->trash_report = false;
-      for (int i = 0; i < tab_count; ++i) tabs[i]->trash_confirm = false;
+      for (int i = 0; i < tab_count; ++i)
+        if (tabs[i]->confirmation == CONFIRM_TRASH) tabs[i]->confirmation = CONFIRM_NONE;
     }
   }
   desktop_invalidate();
@@ -2351,7 +2441,7 @@ static void restore_entry(void) {
 }
 
 bool files_context(int x, int y, int w, int h) {
-  if (!files || files->trash_confirm) return false;
+  if (!files || files->confirmation) return false;
   bool search = files->view == SEARCH_RESULTS;
   bool browser = files->view == BROWSER;
   if ((!search && !browser && files->view != TRASH) ||
@@ -2372,7 +2462,8 @@ bool files_context(int x, int y, int w, int h) {
 }
 
 bool files_selection_tap(int x, int y, int w, int h, bool toggle, bool range) {
-  if ((!toggle && !range) || !files || files->view != BROWSER || files->child > 0 || y < FILES_TAB_STRIP) return false;
+  if ((!toggle && !range) || !files || files->confirmation || files->view != BROWSER ||
+      files->child > 0 || y < FILES_TAB_STRIP) return false;
   int row = list_view_hit(file_rows(w,h-FILES_TAB_STRIP),x,y-FILES_TAB_STRIP);
   int index = files->top+row;
   if (row < 0 || index >= files->count) return false;
@@ -2388,7 +2479,7 @@ bool files_folder_context(int x, int y, int w, int h, int *sidebar_right) {
   workspace.menu_path[0] = 0;
   workspace.menu_shortcut = workspace.menu_trash = false;
   workspace.menu_volume = 0;
-  if (!files || files->trash_confirm || (files->view != BROWSER && files->view != TRASH)) return false;
+  if (!files || files->confirmation || (files->view != BROWSER && files->view != TRASH)) return false;
   int left = content_left(w);
   struct ControlRect trash = trash_navigation(w,h);
   if (control_contains(trash,x,y)) {
@@ -2467,12 +2558,14 @@ unsigned files_favorite_caption(bool folder) {
 }
 
 bool files_folder_offered(enum FolderAction action) {
-  if (!files || files->trash_confirm) return false;
+  if (!files || files->confirmation) return false;
   if (workspace.menu_trash)
     return action == (files->view == TRASH ? FOLDER_REFRESH : FOLDER_OPEN) || action == FOLDER_EMPTY_TRASH;
   if (!*workspace.menu_path || action == FOLDER_EMPTY_TRASH) return false;
   if (workspace.menu_volume)
-    return action == FOLDER_OPEN || action == FOLDER_TAB || action == FOLDER_COPY_PATH;
+    return action == FOLDER_OPEN || action == FOLDER_TAB || action == FOLDER_COPY_PATH ||
+           (action == FOLDER_UNMOUNT && removable_location(workspace.menu_path));
+  if (action == FOLDER_UNMOUNT) return false;
   if (action == FOLDER_PARENT) return workspace.menu_path[0] == '/' && workspace.menu_path[1];
   if (workspace.menu_shortcut) {
     return action == FOLDER_OPEN || action == FOLDER_TAB || action == FOLDER_TERMINAL || action == FOLDER_SEARCH ||
@@ -2513,12 +2606,7 @@ bool files_folder_can(enum FolderAction action) {
   if (workspace.menu_trash)
     return files->child <= 0 && (action != FOLDER_EMPTY_TRASH || files->view != TRASH || can_empty_trash());
   if (workspace.menu_volume) {
-    bool present = false;
-    for (int i = 0; i < volumes.count; ++i)
-      if (workspace.menu_volume == volumes.items[i].id && !strcmp(workspace.menu_path,volumes.items[i].path)) {
-        present = true;
-        break;
-      }
+    bool present = find_volume(volumes.items,volumes.count,workspace.menu_volume,workspace.menu_path) != NULL;
     return present && (action == FOLDER_TAB ? tab_count < FILE_TABS :
                        action == FOLDER_COPY_PATH || files->child <= 0);
   }
@@ -2624,7 +2712,8 @@ void files_folder_action(enum FolderAction action) {
   }
   const char *path = workspace.menu_path;
   if (workspace.menu_volume && action != FOLDER_COPY_PATH) {
-    open_volume(workspace.menu_volume,path,action == FOLDER_TAB);
+    if (action == FOLDER_UNMOUNT) ask_unmount(find_volume(volumes.items,volumes.count,workspace.menu_volume,path));
+    else open_volume(workspace.menu_volume,path,action == FOLDER_TAB);
     return;
   }
   switch (action) {
@@ -2662,7 +2751,7 @@ void files_folder_action(enum FolderAction action) {
 }
 
 bool files_can_transfer(enum FileAction action) {
-  if (!files || files->trash_confirm) return false;
+  if (!files || files->confirmation) return false;
   if (action == FILE_SELECT_ALL)
     return files->view == BROWSER && files->child <= 0 && files->total;
   if (action == FILE_FAVORITE) {
@@ -2817,7 +2906,7 @@ static void scroll_to(size_t goal) {
 }
 
 static bool file_pane(void) {
-  if (files->trash_confirm) return false;
+  if (files->confirmation) return false;
   return files->view == BROWSER || files->view == TRASH || files->view == SEARCH_RESULTS ||
          (files->view == PROPERTIES && !files->info->editing_mode) || files->view == ZIP_CONTENT;
 }
@@ -2889,7 +2978,7 @@ void files_scroll_tick(uint64_t now) {
 }
 
 void files_scroll_at(int x, int y, int w, int h, int lines) {
-  if (!files || files->trash_confirm) return;
+  if (!files || files->confirmation) return;
   if (tree_pane(w) && hit(x,y,12,100,168,folder_rows(h).area.h)) {
     size_t last = scroll_last((size_t)sidebar_count(),(size_t)folder_rows(h).rows);
     workspace.tree_top = (int)scroll_step((size_t)workspace.tree_top,last,lines);
@@ -2901,7 +2990,7 @@ void files_scroll_at(int x, int y, int w, int h, int lines) {
 }
 
 void files_scroll(int lines) {
-  if (!files || files->trash_confirm || !lines || (files->child > 0 && files->view != SEARCH_RESULTS &&
+  if (!files || files->confirmation || !lines || (files->child > 0 && files->view != SEARCH_RESULTS &&
       files->view != PROPERTIES && files->view != ZIP_CONTENT)) return;
   if (files->view == TEXT) {
     files->text_scroll += 20 * lines;
@@ -2996,16 +3085,17 @@ static struct ControlRect empty_trash_button(int w) {
   return (struct ControlRect){w-114-width,8,width,36};
 }
 
-static struct ControlRect trash_dialog(int w,int h) {
+static struct ControlRect confirmation_box(int w,int h) {
   int width = w-36 < 484 ? w-36 : 484;
   return (struct ControlRect){(w-width)/2,(h-174)/2,width,174};
 }
 
-static struct ControlRect trash_choice(int w,int h,bool erase) {
-  struct ControlRect box = trash_dialog(w,h);
-  int width = erase ? empty_trash_width() : 106;
+static struct ControlRect confirmation_choice(int w,int h,bool accept) {
+  struct ControlRect box = confirmation_box(w,h);
+  int action_width = files->confirmation == CONFIRM_UNMOUNT ? label_button_width(tr(T_files_unmount),132) : empty_trash_width();
+  int width = accept ? action_width : 106;
   int right = box.x+box.w-16;
-  return (struct ControlRect){right-width-(erase ? 0 : empty_trash_width()+8),box.y+120,width,36};
+  return (struct ControlRect){right-width-(accept ? 0 : action_width+8),box.y+120,width,36};
 }
 
 static void toggle_mode_cell(int index) {
@@ -3032,9 +3122,9 @@ static void tap_permissions(int x,int y,int w,int h) {
 
 void files_tap(int x, int y, int w, int h) {
   if (!files) return;
-  if (files->trash_confirm) {
-    if (control_contains(trash_choice(w,h,false),x,y)) end_trash_confirmation(false);
-    else if (control_contains(trash_choice(w,h,true),x,y)) end_trash_confirmation(true);
+  if (files->confirmation) {
+    if (control_contains(confirmation_choice(w,h,false),x,y)) finish_confirmation(false);
+    else if (control_contains(confirmation_choice(w,h,true),x,y)) finish_confirmation(true);
     return;
   }
   if (file_pane() && (files->child <= 0 || files->request == SEARCH_FILES ||
@@ -3184,12 +3274,12 @@ static void key_permissions(unsigned key) {
 }
 
 bool files_key(unsigned key, bool down) {
-  if (files && files->trash_confirm) {
+  if (files && files->confirmation) {
     if (down) {
-      if (key == KEY_ESCAPE) end_trash_confirmation(false);
-      else if (key == KEY_ENTER || key == KEY_KP_ENTER) end_trash_confirmation(files->trash_confirm_erase);
+      if (key == KEY_ESCAPE) finish_confirmation(false);
+      else if (key == KEY_ENTER || key == KEY_KP_ENTER) finish_confirmation(files->confirm_accept);
       else if (key == KEY_TAB || key == KEY_LEFT || key == KEY_RIGHT) {
-        files->trash_confirm_erase = key == KEY_TAB ? !files->trash_confirm_erase : key == KEY_RIGHT;
+        files->confirm_accept = key == KEY_TAB ? !files->confirm_accept : key == KEY_RIGHT;
         desktop_invalidate();
       }
     }
@@ -3409,7 +3499,13 @@ static void draw_folders(int h, bool trash, bool folder_menu) {
                       active_volume && !active_pin && !strcmp(files->dir,volume->path);
       list_view_row_draw(r,selected,false);
       linux_icon(volume->network ? IC_CABLE : IC_DISK,r.x+10,r.y+(r.h-18)/2,18,ACCENT,0);
-      row_label(r.x+35,r.y,r.w-38,r.h,volume->label,INK,1,false);
+      int right = r.x+r.w-3;
+      if (removable_location(volume->path)) {
+        struct ControlRect button = volume_eject(r);
+        right = button.x-3;
+        linux_icon(IC_EJECT,button.x+6,button.y+(button.h-16)/2,16,ACCENT,0);
+      }
+      row_label(r.x+35,r.y,right-r.x-35,r.h,volume->label,INK,1,false);
       continue;
     }
     if (first_tree && index == first_tree) rect(r.x+8,r.y,r.w-12,1,LINE);
@@ -3853,6 +3949,8 @@ static void files_draw_body(int w, int h, bool folder_menu) {
     if ((files->request == FOLDERS || files->request == FAVORITES) && content_left(w) > 12)
       linux_activity(151,20,ACCENT);
     else linux_activity(w-38,15,ACCENT);
+    if (files->request == UNMOUNT_VOLUME)
+      label(content_left(w)+2,h-footer_space(w)+6,tr(T_files_unmounting),DIM,1,w-18);
   } else if (files->notice) {
     bool listing = files->view == BROWSER || files->view == TRASH;
     label(listing?content_left(w)+2:18,h-(listing?footer_space(w)-6:64),tr(files->notice),INK,1,w-18);
@@ -3889,14 +3987,21 @@ static void files_draw_body(int w, int h, bool folder_menu) {
       label(x+text_width(verb)+12,y,caption,DIM,1,w-18);
     }
   }
-  if (files->trash_confirm) {
-    struct ControlRect box = trash_dialog(w,h);
-    struct ControlRect cancel = trash_choice(w,h,false), empty = trash_choice(w,h,true);
+  if (files->confirmation) {
+    bool unmount = files->confirmation == CONFIRM_UNMOUNT;
+    const char *title = tr(unmount ? T_files_unmount : T_files_empty_trash);
+    struct ControlRect box = confirmation_box(w,h);
+    struct ControlRect cancel = confirmation_choice(w,h,false), accept = confirmation_choice(w,h,true);
     control_card(box.x,box.y,box.w,box.h);
-    label(box.x+16,box.y+17,tr(T_files_empty_trash),INK,2,box.x+box.w-16);
-    wrap(box.x+16,box.y+60,box.x+box.w-16,tr(T_files_trash_warning),box.y+57,box.y+113,DIM);
-    control_action(cancel.x,cancel.y,cancel.w,IC_CLOSE,tr(T_cancel_action),!files->trash_confirm_erase);
-    control_action(empty.x,empty.y,empty.w,IC_DELETE,tr(T_files_empty_trash),files->trash_confirm_erase);
+    label(box.x+16,box.y+17,title,INK,2,box.x+box.w-16);
+    if (unmount) {
+      row_label(box.x+16,box.y+52,box.w-32,26,files->selected_path,INK,1,false);
+      row_label(box.x+16,box.y+78,box.w-32,26,tr(T_files_unmount_prompt),DIM,1,false);
+    } else {
+      wrap(box.x+16,box.y+60,box.x+box.w-16,tr(T_files_trash_warning),box.y+57,box.y+113,DIM);
+    }
+    control_action(cancel.x,cancel.y,cancel.w,IC_CLOSE,tr(T_cancel_action),!files->confirm_accept);
+    control_action(accept.x,accept.y,accept.w,unmount ? IC_EJECT : IC_DELETE,title,files->confirm_accept);
   }
 }
 
@@ -3911,7 +4016,7 @@ static int drag_row(int x, int y, int w, int h) {
 }
 
 bool files_drag_press(int x, int y, int w, int h) {
-  if (!files || files->view != BROWSER || files->child > 0 || !*files->dir) return false;
+  if (!files || files->confirmation || files->view != BROWSER || files->child > 0 || !*files->dir) return false;
   int index = drag_row(x,y,w,h);
   if (index < 0) return false;
   transfer_drag.tab = files;

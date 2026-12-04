@@ -98,8 +98,8 @@ void monitor_close(void) {
   scroll_capture = MONITOR_NONE;
   memset(monitor_scroll_input,0,sizeof monitor_scroll_input);
 }
-pid_t desktop_start_helper(const char *path, char *const args[], int *output,
-                           bool merge_errors) {
+static pid_t start_helper(const char *path, char *const args[], int *output,
+                          bool merge_errors, bool system) {
   int fds[2];
   if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds))
     return -1;
@@ -111,14 +111,13 @@ pid_t desktop_start_helper(const char *path, char *const args[], int *output,
       _exit(126);
     if (fds[1] > 2)
       close(fds[1]);
-    const struct passwd *u =
-        geteuid() ? getpwuid(geteuid()) : getpwnam("agenticos");
-    if (!u || !u->pw_uid)
+    const struct passwd *u = system || geteuid() ? getpwuid(geteuid()) : getpwnam("agenticos");
+    if (!u || (!system && !u->pw_uid))
       _exit(126);
-    if (!geteuid() && (initgroups(u->pw_name, u->pw_gid) || setgid(u->pw_gid) ||
+    if (!system && !geteuid() && (initgroups(u->pw_name, u->pw_gid) || setgid(u->pw_gid) ||
                        setuid(u->pw_uid)))
       _exit(126);
-    if (prctl(PR_SET_PDEATHSIG, SIGTERM) || getppid() == 1 || chdir(u->pw_dir))
+    if (prctl(PR_SET_PDEATHSIG, SIGTERM) || getppid() == 1 || chdir(system ? "/" : u->pw_dir))
       _exit(126);
     char home[512];
     snprintf(home, sizeof home, "HOME=%s", u->pw_dir);
@@ -134,6 +133,13 @@ pid_t desktop_start_helper(const char *path, char *const args[], int *output,
   }
   *output = fds[0];
   return child;
+}
+pid_t desktop_start_helper(const char *path, char *const args[], int *output, bool merge_errors) {
+  return start_helper(path,args,output,merge_errors,false);
+}
+pid_t desktop_unmount_volume(const char *id, const char *path, int *output) {
+  char *args[] = {"agenticos-monitor","unmount-volume",(char *)id,(char *)path,"--ui",NULL};
+  return start_helper(MONITOR_CLI_PATH,args,output,false,true);
 }
 pid_t monitor_start_cli(char *const args[], int *output) {
   return desktop_start_helper(MONITOR_CLI_PATH, args, output, true);

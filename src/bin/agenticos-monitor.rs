@@ -461,13 +461,28 @@ fn main_result() -> Result<()> {
         if command == Some("disk-usage") {
             return disk_usage::run(args);
         }
-        if command == Some("mount-path") {
-            const USAGE: &str = "用法：agenticos-monitor mount-path 掛載ID [--ui [預期掛載路徑]]";
+        if let Some(name @ ("mount-path" | "unmount-volume")) = command {
+            let usage = if name == "mount-path" {
+                "用法：agenticos-monitor mount-path 掛載ID [--ui [預期掛載路徑]]"
+            } else {
+                "用法：agenticos-monitor unmount-volume 掛載ID 絕對路徑"
+            };
             let id = args
                 .next()
                 .and_then(|arg| arg.to_str()?.parse::<u64>().ok())
                 .filter(|&id| id > 0)
-                .context(USAGE)?;
+                .context(usage)?;
+            if name == "unmount-volume" {
+                let path = args.next().context(usage)?;
+                let path = Path::new(&path);
+                let flag = args.next();
+                let ui = flag.as_deref() == Some(std::ffi::OsStr::new("--ui"));
+                ensure!(
+                    path.is_absolute() && (flag.is_none() || ui) && args.next().is_none(),
+                    usage
+                );
+                return system_io::print_volume_unmount(id, path, ui);
+            }
             let flag = args.next();
             let ui = flag.as_deref() == Some(std::ffi::OsStr::new("--ui"));
             let expected = args.next();
@@ -476,7 +491,7 @@ fn main_result() -> Result<()> {
                 (flag.is_none() || ui)
                     && expected.is_none_or(Path::is_absolute)
                     && args.next().is_none(),
-                USAGE
+                usage
             );
             return system_io::print_mount_path(id, ui, expected);
         }
@@ -1249,10 +1264,9 @@ fn main_result() -> Result<()> {
             );
             println!("agenticos-monitor storage-health [all|nvmeN|mmcblkN [CURSOR]] [--json]");
             #[cfg(target_os = "linux")]
-            println!("agenticos-monitor volumes [--json]");
             println!("agenticos-monitor process-signal PID START_TICKS term|kill");
             #[cfg(target_os = "linux")]
-            println!("agenticos-monitor mount-path MOUNT_ID");
+            println!("agenticos-monitor mount-path MOUNT_ID\nagenticos-monitor volumes [--json]\nagenticos-monitor unmount-volume MOUNT_ID PATH");
             #[cfg(target_os = "linux")]
             println!(
                 "agenticos-monitor rfkill [--json]\nagenticos-monitor disk-usage PATH [LIMIT] [--json]\nagenticos-monitor net-rx [CURSOR] [--sample] [--json]\nagenticos-monitor tcp-activity [--json]\nagenticos-monitor udp-activity [--json]\nagenticos-monitor cpu-activity [CURSOR] [--sample] [--json]\nagenticos-monitor irq-load hard|soft [FILTER] [CPU|all] [--sample] [--json]\nagenticos-monitor kernel-log [FILTER] [all|warning|error] [LINES] [--json]\nagenticos-monitor process-gpu PID [CURSOR] [--sample] [--json]\nagenticos-monitor clock-status [--json]\nagenticos-monitor swap-status [CURSOR] [--sample] [--json]"

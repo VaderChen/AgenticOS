@@ -1448,11 +1448,44 @@ static void verify_sidebar_volumes(const char *home) {
   char clipboard[CLIPBOARD_CAPACITY];
   assert(clipboard_paste(clipboard) && !strcmp(clipboard,path));
   int tabs_before = tab_count;
+  struct Files *original = files;
   open_sidebar_menu(sidebar,h);
   choose_tree_action(FOLDER_TAB);
   finish();
   assert(tab_count == tabs_before+1 && !strcmp(files->dir,path));
+  int open_payload = open(payload,O_RDONLY|O_CLOEXEC);
+  assert(open_payload >= 0);
+  open_sidebar_menu(sidebar,h);
+  assert(files_folder_can(FOLDER_UNMOUNT));
+  choose_tree_action(FOLDER_UNMOUNT);
+  assert(files->confirmation == CONFIRM_UNMOUNT && !files->confirm_accept);
+  render(getenv("AOS_FILES_UNMOUNT_SCREENSHOT"));
+  menu_key(KEY_ENTER);
+  assert(!files->confirmation && !files->child && !access(payload,F_OK));
+  open_sidebar_menu(sidebar,h);
+  choose_tree_action(FOLDER_UNMOUNT);
+  menu_key(KEY_RIGHT);
+  menu_key(KEY_ENTER);
+  finish();
+  assert(files->notice == T_files_mount_busy && !strcmp(files->dir,path) && !access(payload,F_OK));
+  assert(!close(open_payload));
+
+  struct ControlRect eject = volume_eject(list_view_row(folder_rows(h),sidebar-workspace.tree_top));
+  files_tap(eject.x+12,eject.y+12,w,h);
+  assert(files->confirmation == CONFIRM_UNMOUNT && !files->confirm_accept);
+  menu_key(KEY_RIGHT);
+  menu_key(KEY_ENTER);
+  finish();
+  wait_for_volume(path,false);
+  assert(files->notice == T_files_unmounted && !strcmp(files->dir,home) && access(payload,F_OK) != 0);
   assert(files_tab_key(KEY_W,true,false));
+  finish();
+  assert(files == original && !strcmp(files->dir,home));
+
+  assert(!mount("agenticos-test",path,"tmpfs",MS_NOSUID | MS_NODEV,"size=64k"));
+  index = wait_for_volume(path,true);
+  id = volumes.items[index].id;
+  sidebar = shortcut_rows()+1+index;
 
   list(home,0);
   finish();
@@ -1465,7 +1498,7 @@ static void verify_sidebar_volumes(const char *home) {
   open_volume(id,path,false);
   finish();
   assert(files->notice == T_io_gone && !strcmp(files->dir,home) && !rmdir(path));
-  puts("磁碟區側欄的掛載事件、開啟、新分頁、複製路徑與卸載驗證通過。");
+  puts("磁碟區側欄的掛載事件、開啟、新分頁、複製路徑、卸載確認及忙碌保護驗證通過。");
 }
 
 static void verify_empty_trash(const char *home) {
@@ -1496,17 +1529,17 @@ static void verify_empty_trash(const char *home) {
   linux_surface_draw(WIDTH,HEIGHT-LINUX_STATUS_HEIGHT);
   save_frame(getenv("AOS_FILES_TRASH_MENU_SCREENSHOT"));
   choose_tree_action(FOLDER_EMPTY_TRASH);
-  assert(files->child > 0 && files->request == TRASH_LIST_FOR_EMPTY && !files->trash_confirm);
+  assert(files->child > 0 && files->request == TRASH_LIST_FOR_EMPTY && !files->confirmation);
   finish();
   size_t total = files->total;
-  assert(total > 0 && can_empty_trash() && files->trash_confirm && !files->trash_confirm_erase);
+  assert(total > 0 && can_empty_trash() && files->confirmation == CONFIRM_TRASH && !files->confirm_accept);
   menu_key(KEY_ENTER);
-  assert(!files->trash_confirm && !files->child && files->total == total);
+  assert(!files->confirmation && !files->child && files->total == total);
   open_trash_menu();
   assert(files_folder_can(FOLDER_REFRESH) && !files_folder_offered(FOLDER_OPEN));
   choose_tree_action(FOLDER_REFRESH);
   finish();
-  assert(files->total == total && !files->trash_confirm);
+  assert(files->total == total && !files->confirmation);
   struct Files *main_tab = files;
 
   new_tab(home);
@@ -1520,18 +1553,18 @@ static void verify_empty_trash(const char *home) {
   const struct Window *window = window_get(WIN_FILES);
   struct ControlRect button = empty_trash_button(window->w-4);
   tap_browser(button);
-  assert(files->trash_confirm && !files->trash_confirm_erase && !files->child);
+  assert(files->confirmation == CONFIRM_TRASH && !files->confirm_accept && !files->child);
   render(getenv("AOS_EMPTY_TRASH_CONFIRM_SCREENSHOT"));
   menu_key(KEY_ENTER);
-  assert(!files->trash_confirm && !files->child && files->total == total);
+  assert(!files->confirmation && !files->child && files->total == total);
   tap_browser(button);
   menu_key(KEY_ESCAPE);
-  assert(!files->trash_confirm && !files->child && files->total == total);
+  assert(!files->confirmation && !files->child && files->total == total);
   tap_browser(button);
   menu_key(KEY_RIGHT);
-  assert(files->trash_confirm_erase && !files->child);
+  assert(files->confirm_accept && !files->child);
   menu_key(KEY_ENTER);
-  assert(!files->trash_confirm && files->request == TRASH_EMPTY && files->child > 0);
+  assert(!files->confirmation && files->request == TRASH_EMPTY && files->child > 0);
   finish();
   assert(files == main_tab && !files->notice && !files->total && !can_empty_trash());
   assert(files->trash_report && files->trash_removed == total && !files->trash_errors);
