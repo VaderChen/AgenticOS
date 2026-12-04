@@ -7,7 +7,7 @@
 
 enum { SW = 51, SH = 53, MAX_TARGET = 4 * SH };
 static struct EdgePixel entries[SW * SH];
-static unsigned lookup[SH][SW], entry_count, direct, linear;
+static unsigned lookup[SH][SW], entry_count, direct, linear, samples;
 static uint32_t fill[MAX_TARGET * MAX_TARGET];
 static unsigned source_x[MAX_TARGET], source_y[MAX_TARGET];
 
@@ -28,7 +28,18 @@ void linux_edge_colors(const struct EdgePixel *edge, uint32_t rgb[4]) {
   for (unsigned q=0; q<4; ++q) rgb[q]=linux_resolve_pixel(edge->x,edge->y,edge->quad[q]);
 }
 uint32_t linux_display_pixel(unsigned x, unsigned y) {
+  ++samples;
   return linux_resolve_pixel(x, y, 0x284573);
+}
+static unsigned expected_samples(const unsigned *map, unsigned start, unsigned count) {
+  unsigned groups = 0, limit = start + count;
+  while (start < limit) {
+    unsigned end = start + 1;
+    while (end < limit && map[end] == map[start]) ++end;
+    groups += (end - start + 1) / 2;
+    start = end;
+  }
+  return groups;
 }
 static uint32_t pack(uint32_t c, unsigned bytes) {
   if (bytes == 2) return ((c >> 8) & 0xf800) | ((c >> 5) & 0x7e0) | ((c >> 3) & 31);
@@ -75,7 +86,10 @@ static void check(unsigned rotation, unsigned w, unsigned h, unsigned bytes,
     memcpy(wanted+(var.yoffset+y)*(size_t)fix.line_length+(var.xoffset+x)*bytes, &value, bytes);
   }
   for (unsigned i = 0; i < f.w*f.h; ++i) fill[i] = pack(0x947526,bytes);
+  samples = 0;
   blit_region(&f, gpu ? fill : NULL, bytes);
+  unsigned expected = expected_samples(map_x, f.x, f.w) * expected_samples(map_y, f.y, f.h);
+  assert(samples == (gpu ? 0 : expected));
   assert(!memcmp(panel,wanted,length));
   free(wanted); free(panel);
 }
@@ -87,7 +101,8 @@ int main(void) {
     *edge = (struct EdgePixel){x,y,0,{0x3979c7,0xfc2764,0x318f49,0x1c2778}};
     if ((x+y)%11) lookup[y][x] = entry_count;
   }
-  const unsigned sizes[][2] = {{SW,SH},{SW*2,SH*2},{SW*2,SH*4},{SW*4,SH*2},{SW*3,SH*2},{SW*2-1,SH*2}};
+  const unsigned sizes[][2] = {{SW,SH},{SW*2,SH*2},{SW*2,SH*4},{SW*4,SH*2},
+    {SW*3,SH*2},{SW*2-1,SH*2},{SW*2,SH},{SW,SH*2},{SW/2,SH/2},{SW+7,SH+14}};
   unsigned frames=0;
   for (unsigned r=0; r<360; r+=90) for (unsigned bytes=2; bytes<=4; ++bytes)
     for (unsigned k=0; k<sizeof sizes/sizeof sizes[0]; ++k)

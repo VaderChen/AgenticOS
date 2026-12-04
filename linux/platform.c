@@ -497,6 +497,24 @@ static inline void write_panel_pixel(uint8_t *dest, uint32_t value, unsigned byt
     case 1: __builtin_memcpy(dest, &value, 1); break;
   }
 }
+static inline void write_panel_pair(uint8_t *dest, uint32_t value, unsigned bytes) {
+  if (bytes == 4) {
+    uint64_t pair = value | ((uint64_t)value << 32);
+    __builtin_memcpy(dest, &pair, 8);
+  } else if (bytes == 3) {
+    value &= 0xffffff;
+    uint64_t pair = value | ((uint64_t)value << 24);
+    __builtin_memcpy(dest, &pair, 6);
+  } else {
+    uint32_t pair = (value & 0xffff) * 0x10001u;
+    __builtin_memcpy(dest, &pair, 4);
+  }
+}
+static inline uint32_t software_panel_color(unsigned x, unsigned y, bool rotated, uint32_t alpha) {
+  uint32_t c = rotated ? linux_display_pixel(y, x) : linux_display_pixel(x, y);
+  return channel(c >> 16, var.red) | channel((c >> 8) & 255, var.green) |
+         channel(c & 255, var.blue) | alpha;
+}
 static void present_edge(const struct FrameSpec *f, const struct EdgePixel *e,
                          unsigned sx, unsigned sy, unsigned bytes) {
   /* 面板的左上、右上、左下、右下分別取自哪個邏輯象限。 */
@@ -846,6 +864,34 @@ bool linux_surface_activity_frame(void) {
   return true;
 }
 
+static void blit_scaled_software(const struct FrameSpec *frame, unsigned size, bool rotated) {
+  unsigned right = frame->x + frame->w, bottom = frame->y + frame->h;
+  uint32_t alpha = channel(255, var.transp);
+  /* 兩個面板像素映射到同一來源時，只解析及轉色一次。直接寫入兩列，避免讀回面板。 */
+  for (unsigned y = frame->y; y < bottom;) {
+    unsigned sample_y = map_y[y];
+    bool two_rows = y + 1 < bottom && map_y[y + 1] == sample_y;
+    uint8_t *dest = panel + (size_t)(var.yoffset + y) * fix.line_length +
+                    (size_t)(var.xoffset + frame->x) * size;
+    for (unsigned x = frame->x; x < right;) {
+      unsigned sample_x = map_x[x];
+      bool two_columns = x + 1 < right && map_x[x + 1] == sample_x;
+      uint32_t value = software_panel_color(sample_x, sample_y, rotated, alpha);
+      if (two_columns) {
+        write_panel_pair(dest, value, size);
+        if (two_rows) write_panel_pair(dest + fix.line_length, value, size);
+      } else {
+        write_panel_pixel(dest, value, size);
+        if (two_rows) write_panel_pixel(dest + fix.line_length, value, size);
+      }
+      unsigned step = 1 + two_columns;
+      x += step;
+      dest += step * size;
+    }
+    y += 1 + two_rows;
+  }
+}
+
 static void blit_region(const struct FrameSpec *frame, const uint32_t *pixels, unsigned size) {
   if (pixels && size == 4) {
     uint8_t *dest = panel + (size_t)(var.yoffset + frame->y) * fix.line_length +
@@ -871,6 +917,14 @@ static void blit_region(const struct FrameSpec *frame, const uint32_t *pixels, u
     present_edges(frame, size);
     return;
   }
+  bool rotated = angle % 180 != 0;
+  if (!pixels && (frame->dw > (rotated ? frame->sh : frame->sw) ||
+                  frame->dh > (rotated ? frame->sw : frame->sh))) {
+    blit_scaled_software(frame, size, rotated);
+    present_edges(frame, size);
+    return;
+  }
+  uint32_t alpha = channel(255, var.transp);
   for (unsigned y = frame->y; y < frame->y + frame->h; y++) {
     uint8_t *dest = panel + (size_t)(var.yoffset + y) * fix.line_length +
                     (var.xoffset + frame->x) * size;
@@ -884,11 +938,7 @@ static void blit_region(const struct FrameSpec *frame, const uint32_t *pixels, u
       continue;
     }
     for (unsigned x = frame->x; x < frame->x + frame->w; x++) {
-      unsigned sx = angle % 180 ? map_y[y] : map_x[x];
-      unsigned sy = angle % 180 ? map_x[x] : map_y[y];
-      uint32_t c = linux_display_pixel(sx, sy);
-      uint32_t v = channel(c >> 16, var.red) | channel((c >> 8) & 255, var.green) |
-                   channel(c & 255, var.blue) | channel(255, var.transp);
+      uint32_t v = software_panel_color(map_x[x], map_y[y], rotated, alpha);
       write_panel_pixel(dest + (x - frame->x) * size, v, size);
     }
   }
