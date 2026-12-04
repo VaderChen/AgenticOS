@@ -34,18 +34,19 @@ static void draw(enum WinId id, int w, int h) {
   files_draw(w, h, false);
 }
 
-static void save_frame(const char *name) {
+static void save_frame_size(const char *name, int height) {
   occlusion_finish(resolved);
   if (!name) return;
   FILE *output = fopen(name, "wb");
   assert(output);
-  fprintf(output, "P6\n%d %d\n255\n", WIDTH, HEIGHT);
-  for (size_t i=0; i<WIDTH*HEIGHT; i++) {
+  fprintf(output, "P6\n%d %d\n255\n", WIDTH, height);
+  for (size_t i=0; i<(size_t)WIDTH*height; i++) {
     unsigned rgb=resolved[i];
     fputc(rgb>>16&255,output); fputc(rgb>>8&255,output); fputc(rgb&255,output);
   }
   assert(!fclose(output));
 }
+static void save_frame(const char *name) { save_frame_size(name,HEIGHT); }
 static void render(const char *name) {
   occlusion_begin(screen, WIDTH, HEIGHT);
   windows_draw(draw);
@@ -876,6 +877,81 @@ static void verify_favorites(const char *home) {
   assert(!workspace.favorite_count && !access(docs,F_OK) && !access(downloads,F_OK));
 }
 
+static void verify_short_folder_menu(const char *home) {
+  enum { SHORT_HEIGHT = 420 };
+  const int height = SHORT_HEIGHT-LINUX_STATUS_HEIGHT;
+  const char name[] = "!資料夾 $(pwd)";
+  char directory[PATH_MAX];
+  assert(snprintf(directory,sizeof directory,"%s/%s",home,name) > 0);
+  assert(!mkdir(directory,0755));
+  struct stat owner;
+  assert(!stat(home,&owner) && !chown(directory,owner.st_uid,owner.st_gid));
+
+  window_close(WIN_FILES);
+  windows_size(WIDTH,height);
+  window_open(WIN_FILES);
+  files_open();
+  finish();
+  const struct Window *window = window_get(WIN_FILES);
+  assert(windows_press(window->x+window->w-100,window->y+18,NULL) && window->maximized);
+  occlusion_begin(screen,WIDTH,SHORT_HEIGHT);
+  linux_surface_draw(WIDTH,height);
+  save_frame_size(NULL,SHORT_HEIGHT);
+  int w = window->w-4, h = window->h-40-FILES_TAB_STRIP;
+  pick_folder(0,true,w,h);
+  finish();
+
+  terminal_open(false,NULL);
+  int original = terminal_fd(false);
+  assert(original >= 0);
+  open_tree_menu(folder_index(name),h);
+  assert(!strcmp(files_folder_path(),directory));
+  choose_tree_action(FOLDER_TERMINAL);
+  assert(window_focus() == WIN_TERMINAL);
+  int opened = terminal_fd(false);
+  assert(opened >= 0 && opened != original);
+  terminal_bytes(false,"/bin/pwd -P\n");
+  char output[4096] = "";
+  size_t used = 0;
+  uint64_t deadline = milliseconds()+5000;
+  while (!strstr(output,directory) && milliseconds()<deadline && used<sizeof output-1) {
+    struct pollfd event = {opened,POLLIN,0};
+    if (poll(&event,1,20) <= 0) continue;
+    ssize_t count = read(opened,output+used,sizeof output-1-used);
+    if (count <= 0) break;
+    used += (size_t)count;
+    output[used] = 0;
+  }
+  assert(strstr(output,directory));
+  assert(terminal_tab_key(KEY_PAGEUP,false,true) && terminal_fd(false)==original);
+  window_close(WIN_TERMINAL);
+  assert(!strcmp(files->dir,home));
+
+  int index = folder_index(name);
+  open_tree_menu(index,h);
+  menu_key(KEY_UP);
+  occlusion_begin(screen,WIDTH,SHORT_HEIGHT);
+  linux_surface_draw(WIDTH,height);
+  save_frame_size(getenv("AOS_FILES_SHORT_MENU_SCREENSHOT"),SHORT_HEIGHT);
+  menu_key(KEY_ESCAPE);
+  assert(!access(directory,F_OK) && window_focus() == WIN_FILES);
+
+  open_tree_menu(index,h);
+  struct ControlRect row = list_view_row(folder_rows(h),index+shortcut_rows()-workspace.tree_top);
+  int x = window->x+2+row.x+55+24, y = SHORT_HEIGHT-24;
+  linux_pointer(x,y,false,true);
+  linux_pointer_wheel(-100);
+  linux_pointer(x,y,true,true);
+  linux_pointer(x,y,false,true);
+  assert(files->child > 0 && files->request == TRASH_ITEM);
+  finish();
+  assert(!files->notice && access(directory,F_OK)<0 && errno==ENOENT);
+  assert(!strcmp(files->dir,home));
+  deadline = milliseconds()+3000;
+  while (terminal_reap_pending() && milliseconds()<deadline) terminal_poll();
+  assert(!terminal_reap_pending());
+}
+
 int main(int argc, char **argv) {
   assert(argc == 2);
   const char *home = argv[1];
@@ -1068,6 +1144,7 @@ int main(int argc, char **argv) {
   if (!legacy) verify_file_order(home);
   if (getenv("AOS_FILES_NO_FAVORITES")) assert(!workspace.favorites_usable);
   else verify_favorites(home);
+  verify_short_folder_menu(home);
   files_key(KEY_ESCAPE, true);
   assert(!files && !window_get(WIN_FILES)->open);
   puts(legacy ? "舊版檔案服務相容性及檔案視窗煙霧測試通過。" :

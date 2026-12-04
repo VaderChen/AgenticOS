@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "files-view.h"
 #include "clipboard.h"
+#include "terminal.h"
 #include "collection.h"
 #include "file-info.h"
 #include "input-text.h"
@@ -1559,10 +1560,11 @@ unsigned files_favorite_caption(bool folder) {
 
 bool files_folder_can(enum FolderAction action) {
   if (!files || !*workspace.menu_path) return false;
-  if (workspace.menu_shortcut && action != FOLDER_OPEN && action != FOLDER_TAB &&
+  if (workspace.menu_shortcut && action != FOLDER_OPEN && action != FOLDER_TAB && action != FOLDER_TERMINAL &&
       action != FOLDER_COPY_PATH && action != FOLDER_INFO && action != FOLDER_FAVORITE) return false;
   switch (action) {
   case FOLDER_TAB: return tab_count < FILE_TABS;
+  case FOLDER_TERMINAL: return terminal_can_open_tab();
   case FOLDER_TOGGLE: return files->child <= 0 && !workspace.tree_reader && folder_menu_node();
   case FOLDER_FAVORITE:
     return favorite_available() && (workspace.menu_shortcut ? favorite_index(workspace.menu_path) >= 0 : !workspace.menu_protected);
@@ -1598,6 +1600,7 @@ void files_folder_action(enum FolderAction action) {
   switch (action) {
   case FOLDER_OPEN: list(path,0); break;
   case FOLDER_TAB: new_tab(path); break;
+  case FOLDER_TERMINAL: terminal_open_directory(path); break;
   case FOLDER_TOGGLE: folder_toggle(workspace.menu_index); break;
   case FOLDER_FAVORITE: change_favorite(path); break;
   case FOLDER_INFO: open_properties(path,workspace.menu_label,false); break;

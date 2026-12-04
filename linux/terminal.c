@@ -509,7 +509,7 @@ bool terminal_reap_pending(void) {
     if (tabs[i]->master < 0 && tabs[i]->child > 0) return true;
   return false;
 }
-void terminal_open(bool vault, const char *request) {
+static void start_terminal(bool vault, const char *request, const char *directory) {
   struct Terminal *tty = terminal_current(vault);
   if (!tty) tty = append_tab();
   if (!tty || tty->master >= 0 || tty->child > 0)
@@ -561,9 +561,12 @@ void terminal_open(bool vault, const char *request) {
         _exit(125);
     if (slave > 2)
       close(slave);
-    if (prctl(PR_SET_PDEATHSIG, SIGHUP) || getppid() == 1 ||
-        chdir(user->pw_dir))
+    if (prctl(PR_SET_PDEATHSIG, SIGHUP) || getppid() == 1)
       _exit(125);
+    if (chdir(directory ? directory : user->pw_dir)) {
+      if (directory) dprintf(STDERR_FILENO,"%s\n",tr(T_files_terminal_directory_error));
+      _exit(125);
+    }
     char home[512], logname[96];
     snprintf(home, sizeof home, "HOME=%s", user->pw_dir);
     snprintf(logname, sizeof logname, "USER=%s", user->pw_name);
@@ -595,6 +598,15 @@ void terminal_open(bool vault, const char *request) {
   }
   tty->ended = false;
   tty->starting = true;
+}
+void terminal_open(bool vault, const char *request) {
+  start_terminal(vault,request,NULL);
+}
+bool terminal_can_open_tab(void) { return tab_count < TERMINAL_TABS; }
+void terminal_open_directory(const char *directory) {
+  if (!directory || directory[0] != '/' || !append_tab()) return;
+  start_terminal(false,NULL,directory);
+  window_open(WIN_TERMINAL);
 }
 static void hangup(struct Terminal *tty) {
   if (tty->master >= 0) {

@@ -208,6 +208,8 @@ files_title	Files	檔案	ファイル	파일
 files_home	Home folder	個人資料夾	ホームフォルダ	홈 폴더
 files_new_tab	New tab	新增分頁	新規タブ	새 탭
 files_open_tab	Open in New Tab	在新分頁開啟	新規タブで開く	새 탭에서 열기
+files_open_terminal	Open in Terminal	在終端機開啟	ターミナルで開く	터미널에서 열기
+files_terminal_directory_error	Could not open this folder in Terminal.	終端機無法開啟此資料夾。	ターミナルでこのフォルダを開けません。	터미널에서 이 폴더를 열 수 없습니다.
 files_expand_folder	Expand folder	展開資料夾	フォルダを展開	폴더 펼치기
 files_collapse_folder	Collapse folder	收合資料夾	フォルダを折りたたむ	폴더 접기
 files_favorites	Favorites	常用資料夾	よく使うフォルダ	즐겨찾는 폴더
