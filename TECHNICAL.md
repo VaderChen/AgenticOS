@@ -639,6 +639,10 @@ cgroup v2 的可見上限附帶 `source_parent_levels`，0 代表該群組本身
 
 要查容器或服務是否受到區塊 I/O 限速，可問 Agent「查這個 PID 的控制群組磁碟限速」，或執行 `agenticos-monitor io-cgroup PID --json`。將 PID 換成 `self` 可查看執行工具所在群組。結果按裝置主次編號列出核心回報的累計讀寫位元組、請求數、每秒位元組及 IOPS 上限。cgroup v2 另列每個限額在可讀階層中的最小值、它的來源層級，以及可用的 I/O 壓力資料。隱藏的上層與同群組的其他工作仍會影響實際吞吐量。cgroup v1 顯示本群組節流規則及計數來源。若有 `next_cursor`，以相同 PID 加上該游標讀取下一頁。[Linux cgroup v2 I/O 介面](https://docs.kernel.org/admin-guide/cgroup-v2.html#io-interface-files) · [Linux cgroup v1 區塊 I/O](https://docs.kernel.org/admin-guide/cgroup-v1/blkio-controller.html) · [Linux PSI](https://docs.kernel.org/accounting/psi.html)
 
+可問 Agent「取樣 PID 123 的程序群組等待壓力」，或執行 `agenticos-monitor cgroup-pressure PID --sample --json`。用 `self` 查執行工具的 cgroup v2。`some` 代表至少一項工作在等待，`full` 代表所有非閒置工作均在等待。結果涵蓋整個群組及其子群組。以實際經過的時間和累計微秒數計算區間百分比。計數回落、超出取樣時間或資料缺失時，對應讀值為 `null` 或省略。省略 `--sample` 可直接讀取核心的 10、60、300 秒平均與累計值。標準版可用開機參數 `psi=1` 啟用 PSI，並使用已掛載的 cgroup v2。核心沒有提供群組 PSI 時，工具會顯示可讀狀態。全機壓力可透過 `agenticos-monitor pressure` 查詢。[Linux cgroup v2 PSI](https://docs.kernel.org/accounting/psi.html#cgroup2-interface)
+
+在 ARM64 HVF 與 x64 TCG 的 6.18.66 核心啟用 PSI 與 cgroup v2，以兩項 CPU 工作測試同一個限額為四分之一個 CPU 的群組。各取樣約一秒，CPU `some` 從閒置時的 0.00% 和 0.02%，上升到 87.49% 和 91.04%。兩個環境也核對同一份 I/O PSI 格式。Local_NVidia 則以實機驗證無 cgroup v2 隸屬時的回報。
+
 在 ARM64 QEMU 以 Linux 6.18.66 開機，分別在 cgroup v1 和 v2 對獨立測試磁碟執行 2 MiB 讀取、4 MiB 寫入。兩種模式的位元組增量均與核心計數相符。v2 亦確認可顯示上層 1.5 MiB/s 讀取與 2 MiB/s 寫入上限，以及群組的 I/O 停滯時間。
 
 可問 Agent「檢查裝置溫度與 GPU 時脈」，或執行 `agenticos-monitor sensors --json`，直接讀取活動監視器使用的熱區、CPU 0 時脈與 GPU 資料。P10 等舊核心的溫度刻度不明時會標為 `raw`。主機板或伺服器另可用標準 `sensors` 指令，或問 Agent「檢查風扇轉速」，取得 hwmon 驅動提供的轉速、電壓與溫度。虛擬機能看到的項目取決於宿主提供的裝置。[Linux thermal 介面](https://docs.kernel.org/driver-api/thermal/sysfs-api.html) · [Linux hwmon 介面](https://docs.kernel.org/hwmon/sysfs-interface.html)

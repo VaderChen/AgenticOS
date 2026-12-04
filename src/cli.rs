@@ -204,6 +204,11 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &["pid", "cursor"],
     ),
     (
+        "cgroup_pressure",
+        "Read cgroup v2 Pressure Stall Information (PSI) for CPU, memory and I/O in the group containing a PID. Use self for the Agent tools group. Choose snapshot for kernel rolling averages and cumulative microseconds, or sample for stall percentages over about one second. Some means at least one task stalled; full means all non-idle tasks stalled. Measurements cover a group and its descendants. Null or omitted data is unavailable or not comparable.",
+        &["pid", "mode"],
+    ),
+    (
         "hardware_sensors",
         "Read this Linux device's available thermal zones, CPU/GPU clocks and GPU utilization. A raw value has unknown units. A virtual machine may expose no sensors.",
         &[],
@@ -505,6 +510,7 @@ pub(super) fn samples_read_only(name: &str) -> bool {
             | "cpu_activity"
             | "pidstat"
             | "memory_reclaim"
+            | "cgroup_pressure"
             | "swap_status"
             | "network_receive"
             | "tcp_activity"
@@ -621,6 +627,7 @@ fn platform_program(name: &str) -> Option<&str> {
         | "process_memory_cgroup"
         | "cpu_cgroup"
         | "io_cgroup"
+        | "cgroup_pressure"
         | "memory_reclaim"
         | "swap_status"
         | "filesystem_capacity_for_path"
@@ -670,9 +677,11 @@ fn program(name: &str) -> Option<&str> {
         "process_threads" => Path::new("/proc/self/task").is_dir(),
         "process_namespaces" => Path::new("/proc/self/ns").is_dir(),
         "process_identity" => Path::new("/proc/self/status").is_file(),
-        "process_cgroups" | "process_memory_cgroup" | "cpu_cgroup" | "io_cgroup" => {
-            Path::new("/proc/self/cgroup").is_file()
-        }
+        "process_cgroups"
+        | "process_memory_cgroup"
+        | "cpu_cgroup"
+        | "io_cgroup"
+        | "cgroup_pressure" => Path::new("/proc/self/cgroup").is_file(),
         "process_limits" => Path::new("/proc/self/limits").is_file(),
         "system_file_handles" => Path::new("/proc/sys/fs/file-nr").is_file(),
         "wireless_blocks" => Path::new("/sys/class/rfkill").is_dir(),
@@ -765,7 +774,7 @@ pub(super) fn tools() -> impl Iterator<Item = &'static Tool> {
                 tool.params
                     .insert("kind".into(), ["hard", "soft"].map(String::from).into());
             }
-            if matches!(*n, "interrupt_load" | "cpu_activity") {
+            if matches!(*n, "interrupt_load" | "cpu_activity" | "cgroup_pressure") {
                 tool.params.insert(
                     "mode".into(),
                     ["snapshot", "sample"].map(String::from).into(),
@@ -1714,6 +1723,21 @@ pub(super) fn run_with_stop(
                 "群組 I/O 分頁位置無效"
             );
             cmd.args(["io-cgroup", pid, cursor, "--json"]);
+        }
+        "cgroup_pressure" => {
+            let pid = &args["pid"];
+            if pid != "self" {
+                positive_pid(pid)?;
+            }
+            cmd.args(["cgroup-pressure", pid]);
+            match args["mode"].as_str() {
+                "snapshot" => {}
+                "sample" => {
+                    cmd.arg("--sample");
+                }
+                _ => anyhow::bail!("請指定 snapshot 或 sample"),
+            }
+            cmd.arg("--json");
         }
         "memory_reclaim" => {
             cmd.args(["memory-reclaim", "--json"]);

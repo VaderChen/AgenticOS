@@ -1,4 +1,5 @@
 //! 讀取 Linux 控制群組的區塊 I/O 計數、節流上限與等待壓力。
+use super::cgroup_pressure::{Pressure, parse as read_pressure};
 use super::cgroup_scope::Group;
 use agenticos::monitor::cgroups::ProcessMembership;
 use anyhow::{Context, Result, ensure};
@@ -37,14 +38,6 @@ struct Device {
 struct Limit {
     value: u64,
     parent_levels: usize,
-}
-
-#[derive(Debug, Serialize)]
-struct Pressure {
-    avg10_percent: f64,
-    avg60_percent: f64,
-    avg300_percent: f64,
-    total_usec: u64,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -235,40 +228,6 @@ fn read_v1(path: &Path, report: &mut Report, devices: &mut Devices) -> Result<()
     Ok(())
 }
 
-fn read_pressure(raw: &str) -> Result<BTreeMap<&'static str, Pressure>> {
-    let mut pressure = BTreeMap::new();
-    for line in raw.lines() {
-        let mut words = line.split_ascii_whitespace();
-        let scope = match words.next() {
-            Some("some") => "some",
-            Some("full") => "full",
-            _ => continue,
-        };
-        let fields: BTreeMap<_, _> = words.filter_map(|word| word.split_once('=')).collect();
-        let percent = |key| -> Result<f64> {
-            let value: f64 = fields.get(key).context("io.pressure 缺少平均值")?.parse()?;
-            ensure!(
-                value.is_finite() && (0.0..=100.0).contains(&value),
-                "io.pressure 百分比無效"
-            );
-            Ok(value)
-        };
-        pressure.insert(
-            scope,
-            Pressure {
-                avg10_percent: percent("avg10")?,
-                avg60_percent: percent("avg60")?,
-                avg300_percent: percent("avg300")?,
-                total_usec: fields
-                    .get("total")
-                    .context("io.pressure 缺少累計值")?
-                    .parse()?,
-            },
-        );
-    }
-    Ok(pressure)
-}
-
 fn snapshot(
     membership: &[u8],
     mounts: impl BufRead,
@@ -299,7 +258,7 @@ fn snapshot(
             v2_limits(&raw, &mut devices, 0).context("io.max 格式無效")?;
         }
         if let Some(raw) = report.local(&path, "io.pressure")? {
-            report.pressure = Some(read_pressure(&raw)?);
+            report.pressure = Some(read_pressure(&raw).context("io.pressure 格式無效")?);
         }
         let reached = location.walk_ancestors(|parent, levels| {
             match control(parent, "io.max") {

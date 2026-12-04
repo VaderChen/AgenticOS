@@ -1121,6 +1121,31 @@ fn discover_mount_policy() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 #[test]
+#[ignore = "需要 Linux 與已安裝的 agenticos-monitor"]
+fn discover_cgroup_pressure() -> Result<()> {
+    let pid = std::process::id();
+    for query in [
+        "查指定 PID 的程序群組等待壓力",
+        "sample cgroup PSI stalls for CPU and memory",
+        "cgroup-pressure",
+    ] {
+        discover(
+            query,
+            "cgroup_pressure",
+            json!({"pid":pid.to_string(),"mode":"snapshot"}),
+            &format!("\"pid\":{pid}"),
+        )?;
+    }
+    discover(
+        "容器資源壓力",
+        "cgroup_pressure",
+        json!({"pid":"self","mode":"sample"}),
+        "\"sample\":",
+    )
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 #[ignore = "需要有 findmnt 與 procfs 的 Linux"]
 fn discover_mount_for_a_path() -> Result<()> {
     let dir = tempfile::tempdir()?;

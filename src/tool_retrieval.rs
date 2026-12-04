@@ -37,6 +37,9 @@ fn aliases(name: &str) -> &'static str {
         "io_cgroup" => {
             "控制群組磁碟I/O 群組磁碟限速 容器磁碟頻寬 容器磁碟限額 容器磁碟限速 容器磁碟壓力 程序群組磁碟限速 容器IO限速 cgroup block io pressure container disk throttle quota blkio io.max io.stat io.pressure rbps wbps riops wiops io-cgroup"
         }
+        "cgroup_pressure" => {
+            "控制群組壓力 群組資源等待 程序群組等待壓力 程序的群組壓力 容器資源壓力 容器psi 群組psi 群組壓力取樣 群組壓力容器 cgroup container psi stalls stall cpu.pressure memory.pressure cgroup-pressure コンテナのリソース圧力 컨테이너리소스압력"
+        }
         "vmstat" => "虛擬記憶體 交換空間 排程佇列 swap paging performance",
         "memory_reclaim" => {
             "記憶體回收 記憶體頁面回收 頁面回收 背景回收 直接回收 掃描頁面 配置停滯 記憶體配置停頓 回收速率 kswapd reclaim reclamation pgscan_direct pgscan_kswapd pgsteal_direct pgsteal_kswapd allocstall memory-reclaim"

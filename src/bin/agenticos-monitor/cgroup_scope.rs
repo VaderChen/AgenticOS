@@ -35,6 +35,10 @@ pub(super) struct Group<'a> {
 }
 
 impl<'a> Group<'a> {
+    pub fn unified(membership: &'a [u8]) -> Option<Self> {
+        Self::current(membership, b"")
+    }
+
     pub fn current(membership: &'a [u8], controller: &'static [u8]) -> Option<Self> {
         let mut unified = None;
         for line in membership.split(|b| *b == b'\n') {
@@ -48,7 +52,8 @@ impl<'a> Group<'a> {
             if !member.is_absolute() {
                 continue;
             }
-            if controllers.split(|b| *b == b',').any(|c| c == controller) {
+            if !controller.is_empty() && controllers.split(|b| *b == b',').any(|c| c == controller)
+            {
                 return Some(Self {
                     version: 1,
                     member,
