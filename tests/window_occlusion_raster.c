@@ -21,6 +21,8 @@ void occlusion_begin(uint32_t *panel, int w, int h) {
   layer = NULL;
   layer_count = layer_rgba = 0;
   layer_blended = layer_refresh_pending = false;
+  linux_protect_browser_frame();
+  browser_damage = (struct Region){0};
   memset(panel, 0, (size_t)w * h * sizeof *panel);
   rect(0, 0, width, height, NAV);
 }
@@ -58,9 +60,16 @@ void check_retained_layer(uint32_t *panel, int w, int h) {
 
 void occlusion_finish(uint32_t *out) {
   activity_finish(canvas, width);
+  dirty = false;
   for (unsigned y = 0; y < display->height; ++y)
     for (unsigned x = 0; x < display->width; ++x)
       out[(size_t)y * width + x] = linux_display_pixel(x, y);
+}
+
+struct Region occlusion_take_browser_damage(void) {
+  struct Region damage = browser_damage;
+  browser_damage = (struct Region){0};
+  return damage;
 }
 
 uint64_t occlusion_edges_hash(void) {

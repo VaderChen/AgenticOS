@@ -324,6 +324,7 @@ void windows_draw(void (*content)(enum WinId, int, int)) {
   int x = 14;
   for (int i = 0; i < WIN_COUNT; i++)
     if (windows[i].open && windows[i].minimized) {
+      linux_protect_browser_frame();
       rounded(x, sh - 36, 112, 32, 8, 0xd2d9d5);
       label(x + 8, sh - 28, window_title(i), INK, 1, x + 108);
       x += 116;

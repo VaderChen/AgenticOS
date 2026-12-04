@@ -814,6 +814,7 @@ bool linux_context_menu(int x, int y, int w, int h) {
 }
 static void context_draw(void) {
   if (!context.open || window_focus() != context.target) return;
+  linux_protect_browser_frame();
   control_card(context.x, context.y, CONTEXT_WIDTH, CONTEXT_HEIGHT);
   const char *value = copy_value(context.target);
   row_label(context.x + 12, context.y + CONTEXT_PAD, CONTEXT_WIDTH - 24,
@@ -971,6 +972,7 @@ void linux_surface_draw(int w, int h) {
     context_draw();
     return;
   }
+  linux_protect_browser_frame();
   int top = h - KEYBOARD_HEIGHT;
   int bar = top - KEYBOARD_BAR_HEIGHT;
   enum WinId focus = window_focus();
@@ -1165,6 +1167,7 @@ void linux_volume_feedback(void) {
 }
 void linux_draw_volume_feedback(int width) {
   if(!volume_feedback_until)return;
+  linux_protect_browser_frame();
   int x=width-278,y=10;
   rounded(x,y,202,42,14,0x465571);
   rounded(x+1,y+1,200,40,13,0x172235);

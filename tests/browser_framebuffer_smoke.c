@@ -25,9 +25,16 @@ void webview_defer_prewarm(bool defer) { (void)defer; }
 static bool visible = true;
 static bool screen_awake = true;
 static unsigned redraws;
+static bool retain_frame;
+static struct Region refreshed;
 bool window_content_visible(enum WinId id) { assert(id == WIN_BROWSER); return visible; }
 bool linux_screen_awake(void) { return screen_awake; }
 void desktop_invalidate(void) { redraws++; }
+bool linux_refresh_browser_frame(const uint32_t *frame, unsigned w, unsigned h, const struct Region *damage) {
+  assert(frame == pixels && w == W && h == H);
+  refreshed = *damage;
+  return retain_frame;
+}
 
 static void timed_out(int sig) { _exit(128 + sig); }
 
@@ -68,6 +75,7 @@ static void acknowledge(void) {
   pthread_mutex_lock(&lock);
   assert(changed && eventfd_read(update_fd, &n) == 0 && n == 1);
   changed = false;
+  frame_damage = (struct Region){0};
   pthread_mutex_unlock(&lock);
 }
 
@@ -139,6 +147,28 @@ static void check_duplicate_updates(void) {
   put(tile, sizeof tile);
   take(10);
   assert(poll(&event, 1, 0) == 0);
+  check_frame();
+}
+
+static void check_damage_updates(void) {
+  const uint32_t color = 0x123456;
+  unsigned before = redraws;
+  retain_frame = true;
+  update(13, 17, 1, 1, 0);
+  put(&color, sizeof color);
+  expected[17][13] = color;
+  take(10);
+  update(42, 68, 1, 1, 0);
+  put(&color, sizeof color);
+  expected[68][42] = color;
+  take(10);
+  browser_poll();
+  assert(redraws == before && refreshed.x == 13 && refreshed.y == 17 &&
+         refreshed.w == 30 && refreshed.h == 52);
+  refreshed = (struct Region){0};
+  browser_poll();
+  assert(!refreshed.w && redraws == before);
+  retain_frame = false;
   check_frame();
 }
 
@@ -377,6 +407,7 @@ int main(void) {
   check_empty_updates(true);
   check_duplicate_updates();
   check_hidden_updates();
+  check_damage_updates();
   check_input_under_backpressure();
 
   /* 零個子矩形的 RRE 更新只改動指定的區域。 */

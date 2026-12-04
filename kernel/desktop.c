@@ -230,6 +230,7 @@ void linux_orb_frame(struct OrbSpec *out) { *out=gpu_orb; }
 static const uint32_t *layer;
 static unsigned layer_count,layer_rgba;
 static bool layer_blended, layer_refresh_pending;
+static struct Region browser_damage;
 const uint32_t *linux_layer_info(unsigned *n,unsigned *rgba){*n=layer_count;*rgba=layer_rgba;return layer;}
 bool linux_refresh_image_layer(const uint32_t *previous, const uint32_t *pixels, unsigned count) {
     if (dirty || !previous || !pixels || layer != previous || layer_count != count || layer_blended)
@@ -485,18 +486,61 @@ static void blit_rgb_clip(int x, int y, int w, int h, const uint32_t *src, unsig
         for (; i < n; ++i) out[i] = row[columns[i]] & 0xffffffu;
     }
 }
+static struct ImageClip rgb_bounds(int x, int y, int w, int h) {
+    return (struct ImageClip){clamp(clamp(x, cx, cx + cw), 0, width),
+                              clamp(clamp(y, cy, cy + ch), 0, height),
+                              clamp(clamp(x + w, cx, cx + cw), 0, width),
+                              clamp(clamp(y + h, cy, cy + ch), 0, height)};
+}
 void linux_blit_rgb(int x, int y, int w, int h, const uint32_t *src, unsigned sw, unsigned sh) {
     if (w <= 0 || h <= 0 || !sw || !sh) return;
     x += tx;
     y += ty;
-    struct ImageClip bounds = {clamp(clamp(x, cx, cx + cw), 0, width),
-                               clamp(clamp(y, cy, cy + ch), 0, height),
-                               clamp(clamp(x + w, cx, cx + cw), 0, width),
-                               clamp(clamp(y + h, cy, cy + ch), 0, height)};
     struct ImageClip visible[4];
-    unsigned count = visible_image_clips(bounds, visible);
+    unsigned count = visible_image_clips(rgb_bounds(x, y, w, h), visible);
     for (unsigned i = 0; i < count; ++i)
         blit_rgb_clip(x, y, w, h, src, sw, sh, visible[i]);
+}
+static struct {
+    int x, y, w, h;
+    unsigned sw, sh;
+    struct ImageClip clip;
+} browser_frame;
+void linux_draw_browser_frame(int w, int h, const uint32_t *pixels, unsigned sw, unsigned sh) {
+    linux_blit_rgb(0, 0, w, h, pixels, sw, sh);
+    if (w > 0 && h > 0 && canvas == desktop_pixels && window_focus() == WIN_BROWSER) {
+        browser_frame.x = tx;
+        browser_frame.y = ty;
+        browser_frame.w = w;
+        browser_frame.h = h;
+        browser_frame.sw = sw;
+        browser_frame.sh = sh;
+        browser_frame.clip = rgb_bounds(tx, ty, w, h);
+    }
+}
+void linux_protect_browser_frame(void) { browser_frame.w = 0; }
+/* floor(桌面座標 × 來源寬 / 桌面寬) 落在變更區間時，才要重取樣。 */
+static int image_boundary(unsigned source, unsigned span, unsigned samples) {
+    return (int)(((uint64_t)source * span + samples - 1) / samples);
+}
+bool linux_refresh_browser_frame(const uint32_t *pixels, unsigned sw, unsigned sh, const struct Region *changed) {
+    if (dirty || !browser_frame.w || browser_frame.sw != sw || browser_frame.sh != sh)
+        return false;
+    int x = browser_frame.x, y = browser_frame.y, w = browser_frame.w, h = browser_frame.h;
+    struct ImageClip clip = browser_frame.clip;
+    int left = x + image_boundary(changed->x, w, sw);
+    int top = y + image_boundary(changed->y, h, sh);
+    int right = x + image_boundary(changed->x + changed->w, w, sw);
+    int bottom = y + image_boundary(changed->y + changed->h, h, sh);
+    struct ImageClip visible = {clamp(left, clip.left, clip.right), clamp(top, clip.top, clip.bottom),
+                                clamp(right, clip.left, clip.right), clamp(bottom, clip.top, clip.bottom)};
+    if (visible.left < visible.right && visible.top < visible.bottom) {
+        blit_rgb_clip(x, y, w, h, pixels, sw, sh, visible);
+        struct Region area = {visible.left, visible.top + LINUX_STATUS_HEIGHT,
+                              visible.right - visible.left, visible.bottom - visible.top};
+        browser_damage = browser_damage.w ? graphics_bounds(browser_damage, area) : area;
+    }
+    return true;
 }
 void linux_image_blit(int x,int y,int w,int h,const unsigned *pixels,unsigned stride,bool rgba) {
     layer=pixels;layer_count=(unsigned)h*stride;layer_rgba=rgba;
@@ -1209,6 +1253,7 @@ static void draw(void) {
     begin_edges();
     layer=NULL;layer_count=layer_rgba=0;
     layer_blended = false;
+    linux_protect_browser_frame();
     gpu_orb=(struct OrbSpec){0};
     if (power_waiting()) {
         rect(0,0,width,height,ORB_SKY);
@@ -1339,6 +1384,9 @@ present:
     linux_draw_volume_feedback(width);
 #endif
     if (*deleting_id) {
+#ifdef AGENTICOS_LINUX
+        linux_protect_browser_frame();
+#endif
         int px=(width-344)/2, py=(height-148)/2;
         rounded_box(px-1,py-1,346,150,14,LINE);
         rounded_box(px,py,344,148,14,PAPER);
@@ -2330,11 +2378,12 @@ static void present_screen(void) {
     }
 #ifdef AGENTICOS_LINUX
     bool activity_changed = !dirty && activity_animate(desktop_pixels, display->stride, now);
-    if (layer_refresh_pending) animation_only = false;
-    bool local_overlays = !dirty && !animation_only && (moved || caret_changed || layer_refresh_pending);
+    bool image_changed = layer_refresh_pending || browser_damage.w;
+    if (image_changed) animation_only = false;
+    bool local_overlays = !dirty && !animation_only && (moved || caret_changed || image_changed);
     bool activity_only = activity_changed && !moved && !caret_changed && !animation_only;
     if (activity_changed || caret_changed) animation_only = false;
-    bool changed = dirty || moved || animation_only || activity_changed || caret_changed || layer_refresh_pending;
+    bool changed = dirty || moved || animation_only || activity_changed || caret_changed || image_changed;
     bool drawing=dirty;
     static struct Region last_pointer;
     struct Region pointer=pointer_visible ? (struct Region){pointer_x,pointer_y,CURSOR_WIDTH,CURSOR_HEIGHT}
@@ -2357,6 +2406,7 @@ static void present_screen(void) {
                 source = activity_regions();
                 for (unsigned i = 0; i < source.count; ++i) source.areas[i].y += LINUX_STATUS_HEIGHT;
             }
+            if (browser_damage.w) graphics_add_region(&source, browser_damage);
             if (moved) {
                 graphics_add_region(&source, last_pointer);
                 graphics_add_region(&source, pointer);
@@ -2374,6 +2424,7 @@ static void present_screen(void) {
         last_pointer = pointer;
         moved = false;
         layer_refresh_pending = false;
+        browser_damage = (struct Region){0};
         if (drawing && power_needs_frame()) {
             linux_surface_sync();
             power_frame_presented();

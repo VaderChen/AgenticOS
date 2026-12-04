@@ -121,6 +121,7 @@ void shell_bar_tap(int x, int w) {
 void shell_draw_menu(void) {
   if (!menu_open)
     return;
+  linux_protect_browser_frame();
   int h = 2 * MENU_PAD + LENGTH(system_items) * MENU_ROW;
   rounded(MENU_X - 1, MENU_Y + 3, MENU_WIDTH + 2, h + 1, 12, 0xb1b8c0);
   rounded(MENU_X - 1, MENU_Y - 1, MENU_WIDTH + 2, h + 2, 12, 0xbcc1c8);

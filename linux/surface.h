@@ -25,6 +25,11 @@ bool linux_orb_available(void);
 struct OrbSpec;
 void linux_orb_frame(struct OrbSpec *out);
 void linux_blit_rgb(int x,int y,int w,int h,const uint32_t *pixels,unsigned sw,unsigned sh);
+struct Region;
+void linux_draw_browser_frame(int w, int h, const uint32_t *pixels, unsigned sw, unsigned sh);
+/* 後畫的系統浮層可能覆蓋或借用 Chrome 的底色。 */
+void linux_protect_browser_frame(void);
+bool linux_refresh_browser_frame(const uint32_t *pixels, unsigned sw, unsigned sh, const struct Region *changed);
 const uint32_t *linux_layer_info(unsigned *pixels, unsigned *rgba);
 /* 只在既有桌面仍能以同一組圖層索引呈現時，排入一次合成。 */
 bool linux_refresh_image_layer(const uint32_t *previous, const uint32_t *pixels, unsigned count);

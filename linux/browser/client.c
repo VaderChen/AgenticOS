@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "client.h"
+#include "../graphics/damage.h"
 #include "../graphics/pixels.h"
 #include "../icons.h"
 #include "../surface.h"
@@ -38,6 +39,7 @@ static bool first_content;
 static bool refresh_visible, refresh_inflight, refresh_incremental;
 static unsigned width, height;
 static uint32_t *pixels;
+static struct Region frame_damage;
 static uint8_t incoming[16384];
 static size_t input_start, input_end;
 /* 只由 RFB 接收執行緒持有，記錄已整塊提交、尚未通知桌面的變更。 */
@@ -273,6 +275,11 @@ static bool rectangle_differs(const uint32_t *a, unsigned a_stride,
       return true;
   return false;
 }
+/* 呼叫端持有 lock。保留桌面尚未接收的所有矩形，含慢批次已完成的部分。 */
+static void mark_frame_damage(unsigned x, unsigned y, unsigned w, unsigned h) {
+  struct Region area = {x, y, w, h};
+  frame_damage = frame_damage.w ? graphics_bounds(frame_damage, area) : area;
+}
 /* 捲動或搬移視窗時，伺服器可引用桌面已有的像素。重疊的列依搬移方向複製。 */
 static bool copy_rectangle(uint32_t *display, unsigned w, unsigned h,
                            unsigned x, unsigned y, unsigned rw, unsigned rh) {
@@ -296,6 +303,8 @@ static bool copy_rectangle(uint32_t *display, unsigned w, unsigned h,
       }
     }
     preview_pending = first_content;
+    if (first_content)
+      mark_frame_damage(x, y, rw, rh);
   }
   pthread_mutex_unlock(&lock);
   return true;
@@ -401,6 +410,8 @@ static bool session(void) {
               for (unsigned col = 0; col < rw; col++)
                 dst[col] = color;
           }
+          if (preview_pending)
+            mark_frame_damage(x, y, rw, rh);
           pthread_mutex_unlock(&lock);
           continue;
         }
@@ -431,6 +442,7 @@ static bool session(void) {
                    rw * sizeof *rectangle);
         }
         preview_pending = true;
+        mark_frame_damage(x, y, rw, rh);
       }
       pthread_mutex_unlock(&lock);
     }
@@ -516,6 +528,7 @@ static void disconnect_display(void) {
   free(pixels);
   pixels = NULL;
   width = height = 0;
+  frame_damage = (struct Region){0};
   first_content = false;
   refresh_visible = refresh_inflight = refresh_incremental = false;
   shift = false;
@@ -640,6 +653,9 @@ void browser_poll(void) {
       while (eventfd_read(update_fd, &count) < 0 && errno == EINTR) {}
     }
     changed = false;
+    if (frame_damage.w && !failed && !closing && first_content)
+      repaint = !linux_refresh_browser_frame(pixels, width, height, &frame_damage);
+    frame_damage = (struct Region){0};
   }
   pthread_mutex_unlock(&lock);
   if (repaint)
@@ -648,7 +664,7 @@ void browser_poll(void) {
 void browser_draw(int w, int h) {
   pthread_mutex_lock(&lock);
   if (pixels && first_content && !closing && !failed) {
-    linux_blit_rgb(0, 0, w, h - 38, pixels, width, height);
+    linux_draw_browser_frame(w, h - 38, pixels, width, height);
   } else {
     rect(0, 0, w, h - 38, BG);
     if (!closing && failed)

@@ -25,6 +25,7 @@ static uint64_t milliseconds(void) { return 10000; }
 const Hardware hal = {.millis = milliseconds};
 void occlusion_begin(uint32_t *panel, int w, int h);
 void occlusion_finish(uint32_t *out);
+struct Region occlusion_take_browser_damage(void);
 uint64_t occlusion_edges_hash(void);
 void check_retained_layer(uint32_t *panel, int w, int h);
 
@@ -116,6 +117,48 @@ static void move_by(enum WinId id, int dx, int dy) {
   assert(windows_move(x + dx, y + dy, true) && windows_move(x + dx, y + dy, false));
 }
 
+static void check_browser_damage(void) {
+  const struct Region updates[] = {{0, 0, 1, 1}, {13, 51, 5, 6}, {42, 68, 100, 32},
+                                   {W / 2, H / 2, 7, 16}, {W - 11, H - 21, 11, 21}};
+  for (unsigned mode = 0; mode < 2; mode++) {
+    width = mode ? W / 2 : W;
+    height = mode ? H / 2 : H;
+    occlusion_begin(panel, W, H);
+    windows_draw(draw_content);
+    occlusion_finish(reference);
+    for (unsigned i = 0; i < sizeof updates / sizeof *updates; i++) {
+      struct Region a = updates[i];
+      a.x = a.x * width / W;
+      a.y = a.y * height / H;
+      if (a.w > width - a.x) a.w = width - a.x;
+      if (a.h > height - a.y) a.h = height - a.y;
+      for (unsigned y = a.y; y < a.y + a.h; y++)
+        for (unsigned x = a.x; x < a.x + a.w; x++)
+          chrome_frame[(size_t)y * width + x] ^= 0xa63fff;
+      assert(linux_refresh_browser_frame(chrome_frame, width, height, &a));
+    }
+    occlusion_finish(resolved);
+    struct Region damage = occlusion_take_browser_damage();
+    assert(damage.w && damage.h);
+    for (unsigned y = 0; y < H; y++)
+      for (unsigned x = 0; x < W; x++)
+        if (resolved[(size_t)y * W + x] != reference[(size_t)y * W + x])
+          assert(x >= damage.x && x < damage.x + damage.w && y >= damage.y && y < damage.y + damage.h);
+    uint64_t edges = occlusion_edges_hash();
+    occlusion_begin(panel, W, H);
+    windows_draw(draw_content);
+    occlusion_finish(reference);
+    assert(memcmp(resolved, reference, sizeof reference) == 0 && edges == occlusion_edges_hash());
+    assert(!linux_refresh_browser_frame(chrome_frame, width + 1, height, updates));
+    linux_protect_browser_frame();
+    assert(!linux_refresh_browser_frame(chrome_frame, width, height, updates));
+    title_press(WIN_BROWSER, 100);
+  }
+  width = W;
+  height = H;
+  for (unsigned i = 0; i < W * H; ++i) chrome_frame[i] = i * 87 + 0x123456;
+}
+
 int main(int argc, char **argv) {
   before = argc == 2 && !strcmp(argv[1], "--before");
   dump = before || (argc == 2 && !strcmp(argv[1], "--dump"));
@@ -141,9 +184,11 @@ int main(int argc, char **argv) {
   scene("Chrome closing", WIN_BROWSER, true, 1);
   closing = false;
   scene("Chrome exposed", WIN_BROWSER, true, 1);
+  check_browser_damage();
   window_open(WIN_SETTINGS);
   move_by(WIN_SETTINGS, 142, 65);
   scene("Chrome four visible regions", WIN_BROWSER, true, 1);
+  assert(!linux_refresh_browser_frame(chrome_frame, width, height, &(struct Region){20, 30, 1, 1}));
   window_close(WIN_SETTINGS);
   window_open(WIN_MONITOR);
   scene("Chrome covered", WIN_BROWSER, false, FRAMES);
