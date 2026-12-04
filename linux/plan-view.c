@@ -173,6 +173,7 @@ void plan_view_draw(int w, int h) {
     const char *s = !strcmp(note, "round_failed")  ? tr(T_plan_retry)
                     : !strcmp(note, "no_progress") ? tr(T_plan_stalled)
                     : !strcmp(note, "round_limit") ? tr(T_plan_limit)
+                    : !strcmp(note, "context_full") ? tr(T_context_full)
                                                    : note;
     label(18, bottom - 28, s, DIM, 1, w - 18);
   }

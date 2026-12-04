@@ -560,7 +560,7 @@ fn repeating_a_checkpoint_only_with_a_new_intention_does_not_advance_the_step() 
 }
 
 #[test]
-fn model_checkpoint_cannot_double_as_an_action_or_final_result() -> Result<()> {
+fn model_checkpoint_or_evidence_cannot_double_as_another_outcome() -> Result<()> {
     struct Reply(Value);
     impl Model for Reply {
         fn round(
@@ -589,14 +589,28 @@ fn model_checkpoint_cannot_double_as_an_action_or_final_result() -> Result<()> {
         generation,
         Ok(Product::Outline(vec!["整理階段成果".into()])),
     )?;
+    desktop.plans[0].steps[0]
+        .readings
+        .push(agenticos::plans::Reading {
+            command: "metrics".into(),
+            path: String::new(),
+            arguments: Default::default(),
+            output: "臺灣🌊".into(),
+        });
 
     let checkpoint = json!({"progress":"已整理初稿", "next":"核對資料"});
+    let evidence = json!({"step":1,"reading":1,"offset":0});
     for reply in [
         json!({"checkpoint":checkpoint,"result":"已完成"}),
         json!({"checkpoint":checkpoint,"inspect":{"command":"metrics"}}),
         json!({"checkpoint":checkpoint,"app":{"id":"fixture"},"install":true}),
         json!({"checkpoint":checkpoint,"wait":false}),
         json!({"checkpoint":{"progress":4,"next":"核對資料"}}),
+        json!({"evidence":evidence,"result":"已完成"}),
+        json!({"evidence":evidence,"inspect":{"command":"metrics"}}),
+        json!({"evidence":{"step":1,"reading":1,"offset":1}}),
+        json!({"evidence":{"step":2,"reading":1,"offset":0}}),
+        json!({"evidence":{"step":1,"reading":0,"offset":0}}),
     ] {
         assert!(agenticos::plans::work(&mut Reply(reply), &desktop.plans[0], json!({})).is_err());
     }
@@ -644,7 +658,7 @@ fn paused_or_cancelled_work_cannot_commit_a_stale_result() -> Result<()> {
     Ok(())
 }
 
-fn fixture_model_request(listener: &TcpListener) -> Result<TcpStream> {
+fn fixture_model_request(listener: &TcpListener) -> Result<(TcpStream, Value)> {
     let until = Instant::now() + Duration::from_secs(4);
     let mut stream = loop {
         match listener.accept() {
@@ -677,8 +691,172 @@ fn fixture_model_request(listener: &TcpListener) -> Result<TcpStream> {
     }
     let mut body = vec![0; bytes.expect("Responses 請求需帶完整 JSON")];
     read.read_exact(&mut body)?;
-    assert_eq!(serde_json::from_slice::<Value>(&body)?["model"], "fixture");
-    Ok(stream)
+    let body: Value = serde_json::from_slice(&body)?;
+    assert_eq!(body["model"], "fixture");
+    Ok((stream, body))
+}
+
+fn fixture_model_reply(mut stream: TcpStream, reply: Value) -> Result<()> {
+    let item = json!({"type":"response.output_text.delta","delta":reply.to_string()});
+    let body = format!(
+        "data: {item}\n\ndata: {{\"type\":\"response.completed\",\"response\":{{\"output\":[]}}}}\n\n"
+    );
+    write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )?;
+    Ok(())
+}
+
+#[test]
+fn a_background_plan_recovers_original_evidence_after_a_context_limit_and_reopen() -> Result<()> {
+    use agenticos::plans::{Reading, Step};
+
+    let root = tempfile::tempdir()?;
+    let reading = format!("{}原始讀值尾端", "臺灣🌊".repeat(570));
+    let result = format!("{}原始成果尾端", "設備已驗證。".repeat(350));
+    {
+        let mut store = Store::open(root.path())?;
+        store.update(|desktop| {
+            let mut plan = Plan::new("續讀已保存的驗收資料", &desktop.current, "zh-TW", true)?;
+            plan.feedback = "保留原有驗收條件".into();
+            plan.state = State::Running;
+            plan.steps = vec![
+                Step {
+                    title: "已完成設備盤點".into(),
+                    readings: vec![Reading {
+                        command: "metrics".into(),
+                        path: String::new(),
+                        arguments: Default::default(),
+                        output: reading.clone(),
+                    }],
+                    result: Some(result.clone()),
+                    checkpoint: None,
+                },
+                Step {
+                    title: "整理驗收報告".into(),
+                    readings: vec![],
+                    result: None,
+                    checkpoint: Some(Checkpoint::new("已整理報告大綱", "核對原始證據")?),
+                },
+            ];
+            desktop.plans.push(plan);
+            Ok(())
+        })?;
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    listener.set_nonblocking(true)?;
+    let endpoint = format!("http://{}/v1", listener.local_addr()?);
+    let (page_ready, first_page_received) = mpsc::channel();
+    let expected_reading = reading.clone();
+    let expected_result = result.clone();
+    let server = thread::spawn(move || -> Result<()> {
+        let request = || -> Result<(TcpStream, Value, usize)> {
+            let (socket, body) = fixture_model_request(&listener)?;
+            let content = body["input"][1]["content"].as_str().unwrap();
+            let context: Value = serde_json::from_str(content)?;
+            assert_eq!(context["step"], 2);
+            assert_eq!(
+                context["steps"][1]["checkpoint"]["progress"],
+                "已整理報告大綱"
+            );
+            assert_eq!(context["user_clarification"], "保留原有驗收條件");
+            Ok((socket, context, content.len()))
+        };
+        let (mut socket, normal, before) = request()?;
+        let preview = &normal["steps"][0]["readings"][0];
+        assert_eq!(preview["total_bytes"], expected_reading.len());
+        assert!(preview["output"].as_str().unwrap().len() > 1000);
+        let error = r#"{"error":{"code":"context_length_exceeded"}}"#;
+        write!(
+            socket,
+            "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{error}",
+            error.len()
+        )?;
+        drop(socket);
+
+        let (socket, compact, after) = request()?;
+        assert!(after * 2 < before);
+        assert_eq!(compact["steps"][0]["readings"][0]["output"], "");
+        assert_eq!(
+            compact["steps"][0]["result_total_bytes"],
+            expected_result.len()
+        );
+        println!("背景計畫上下文 JSON {before} → {after} 位元組");
+        fixture_model_reply(
+            socket,
+            json!({"evidence":{"step":1,"reading":1,"offset":0}}),
+        )?;
+
+        let (mut socket, before_reopen, _) = request()?;
+        let first = &before_reopen["evidence_page"];
+        let next = first["next_offset"].as_u64().unwrap() as usize;
+        assert_eq!(first["chunk"], &expected_reading[..next]);
+        assert!(expected_reading.is_char_boundary(next));
+        page_ready.send(())?;
+        let mut byte = [0];
+        ensure!(socket.read(&mut byte)? == 0, "背景計畫重啟前的請求仍開著");
+
+        let (socket, after_reopen, _) = request()?;
+        assert_eq!(after_reopen["evidence_page"], *first);
+        assert_eq!(after_reopen["steps"][0]["readings"][0]["output"], "");
+        fixture_model_reply(
+            socket,
+            json!({"evidence":{"step":1,"reading":1,"offset":next}}),
+        )?;
+
+        let (socket, following, _) = request()?;
+        assert_eq!(
+            following["evidence_page"]["chunk"],
+            &expected_reading[next..]
+        );
+        assert!(following["evidence_page"]["next_offset"].is_null());
+        let end_marker = "原始成果尾端";
+        let offset = expected_result.len() - end_marker.len();
+        fixture_model_reply(
+            socket,
+            json!({"evidence":{"step":1,"reading":0,"offset":offset}}),
+        )?;
+
+        let (socket, final_context, _) = request()?;
+        assert_eq!(final_context["evidence_page"]["chunk"], end_marker);
+        fixture_model_reply(socket, json!({"result":"已核對原始讀值與已完成成果"}))
+    });
+    let provider = |api: &Api| {
+        Box::new(Responses::new(
+            api.client.clone(),
+            &endpoint,
+            "local-test-key".into(),
+            "fixture".into(),
+        )) as Box<dyn Model>
+    };
+    let (ui, service) = start_with_provider(root.path(), false, provider)?;
+    first_page_received.recv_timeout(Duration::from_secs(4))?;
+    stop(ui, service)?;
+    let stored: Value = serde_json::from_slice(&std::fs::read(root.path().join("desktop.json"))?)?;
+    assert_eq!(stored["Plans"][0]["compact_context"], true);
+    assert_eq!(
+        stored["Plans"][0]["evidence_cursor"],
+        json!({"step":1,"reading":1,"offset":0})
+    );
+    assert!(stored["Plans"][0].get("evidence_page").is_none());
+
+    let (mut ui, service) = start_with_provider(root.path(), false, provider)?;
+    wait(&mut ui, b']', "\tdone\t2\t2")?;
+    stop(ui, service)?;
+    server.join().unwrap()?;
+    let store = Store::open(root.path())?;
+    let plan = &store.desktop.plans[0];
+    assert_eq!(plan.rounds, 6);
+    assert_eq!(plan.steps[0].readings[0].output, reading);
+    assert_eq!(plan.steps[0].result.as_deref(), Some(result.as_str()));
+    assert_eq!(
+        plan.steps[1].result.as_deref(),
+        Some("已核對原始讀值與已完成成果")
+    );
+    Ok(())
 }
 
 #[test]
@@ -693,7 +871,7 @@ fn stopping_a_plan_closes_its_model_request_and_releases_the_next_round() -> Res
         let (waiting, ready) = mpsc::channel();
         let (closed, disconnected) = mpsc::channel();
         let server = thread::spawn(move || -> Result<()> {
-            let mut pending = fixture_model_request(&listener)?;
+            let (mut pending, _) = fixture_model_request(&listener)?;
             if send_headers {
                 pending.write_all(
                     b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 8192\r\n\r\n: still processing\r\n\r\n",
@@ -708,19 +886,8 @@ fn stopping_a_plan_closes_its_model_request_and_releases_the_next_round() -> Res
                 json!({"steps":["產出驗收結果"]}),
                 json!({"result":"新回合已完成"}),
             ] {
-                let mut stream = fixture_model_request(&listener)?;
-                let item = json!({
-                    "type":"response.output_text.delta",
-                    "delta":reply.to_string(),
-                });
-                let body = format!(
-                    "data: {item}\n\ndata: {{\"type\":\"response.completed\",\"response\":{{\"output\":[]}}}}\n\n"
-                );
-                write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                )?;
+                let (stream, _) = fixture_model_request(&listener)?;
+                fixture_model_reply(stream, reply)?;
             }
             Ok(())
         });
