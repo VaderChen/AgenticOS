@@ -170,11 +170,14 @@ struct Report {
     largest: Vec<Row>,
 }
 
-fn children(path: &Path, limit: usize) -> Result<Report> {
+fn children(path: &Path, limit: usize, expected: Option<(fs::Dev, u64)>) -> Result<Report> {
     let path: PathBuf = path.components().collect();
     let root = fs::open(&path, DIRECTORY, Mode::empty()).context("無法開啟指定目錄")?;
     let info =
         Usage::read(root.as_fd(), c"", true).or_else(|_| Usage::read(root.as_fd(), c"", false))?;
+    if expected.is_some_and(|identity| identity != (info.device, info.inode)) {
+        return Err(Errno::STALE.into());
+    }
     let mut root = Dir::new(root)?;
     let mut scan = Scan {
         root: info,
@@ -274,6 +277,34 @@ fn children(path: &Path, limit: usize) -> Result<Report> {
 pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
     let path = PathBuf::from(args.next().context(USAGE)?);
     let option = args.next();
+    if option.as_deref().is_some_and(|arg| arg == "--ui-summary") {
+        let identity = args.next().context(USAGE)?;
+        let (device, inode) = identity
+            .to_str()
+            .and_then(|id| id.split_once(':'))
+            .context(USAGE)?;
+        ensure!(path.is_absolute() && args.next().is_none(), USAGE);
+        match children(&path, 0, Some((device.parse()?, inode.parse()?))) {
+            Ok(report) => println!(
+                "U\t{}\t{}\t{}\t{}\t{}",
+                report.allocated_bytes,
+                report.entries,
+                report.read_errors,
+                report.skipped_mounts,
+                report.skipped_cycles
+            ),
+            Err(error) => {
+                let code = match error.downcast_ref::<Errno>().copied() {
+                    Some(Errno::STALE | Errno::NOTDIR | Errno::LOOP) => "changed",
+                    Some(Errno::NOENT) => "missing",
+                    Some(Errno::ACCESS | Errno::PERM) => "permission",
+                    _ => "io",
+                };
+                println!("E\t{code}");
+            }
+        }
+        return Ok(());
+    }
     let (limit, json) = match option.as_deref() {
         None => (10, false),
         Some(flag) if flag == "--json" => (10, true),
@@ -295,7 +326,7 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
         path.is_absolute() && (1..=16).contains(&limit) && args.next().is_none(),
         USAGE
     );
-    let report = children(&path, limit)?;
+    let report = children(&path, limit, None)?;
     if json {
         println!("{}", serde_json::to_string(&report)?);
     } else {

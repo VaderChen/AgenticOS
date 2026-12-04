@@ -9,6 +9,7 @@
 
 enum { WIDTH = 960, HEIGHT = 600 };
 static uint32_t screen[WIDTH * HEIGHT], resolved[WIDTH * HEIGHT];
+static char clipboard_value[PATH_MAX];
 void occlusion_begin(uint32_t *, int, int);
 void occlusion_finish(uint32_t *);
 
@@ -36,6 +37,7 @@ bool app_opened(void) { return false; }
 char *app_input(void) { return NULL; }
 char *console_input(void) { return NULL; }
 void app_language_changed(void) {}
+void clipboard_copy(const char *text) { snprintf(clipboard_value,sizeof clipboard_value,"%s",text); }
 
 static void finish(void) {
   uint64_t until = milliseconds() + 6000;
@@ -418,6 +420,97 @@ static void verify_preview_labels(void) {
   desktop_set_language(locale);
 }
 
+static void verify_properties(const char *home) {
+  char original[PATH_MAX], path[PATH_MAX], moved[PATH_MAX];
+  assert(snprintf(original,sizeof original,"%s/Inspect",home)>0);
+  assert(mkdir(original,0755)==0);
+  assert(snprintf(path,sizeof path,"%s/使用量.txt",original)>0);
+  int fd = open(path,O_CREAT|O_RDWR|O_EXCL,0640);
+  assert(fd>=0 && ftruncate(fd,4*1024*1024)==0 && pwrite(fd,"used",4,0)==4 && !close(fd));
+  struct stat sparse, dir, target;
+  assert(!lstat(path,&sparse));
+  char linked[PATH_MAX], symlink_path[PATH_MAX];
+  assert(snprintf(linked,sizeof linked,"%s/hard-link",original)>0 && !link(path,linked));
+  assert(snprintf(symlink_path,sizeof symlink_path,"%s/missing-link",original)>0);
+  assert(!symlink("不存在\n測試",symlink_path) && !lstat(symlink_path,&target) && !lstat(original,&dir));
+  uint64_t expected = ((uint64_t)sparse.st_blocks+(uint64_t)dir.st_blocks+(uint64_t)target.st_blocks)*512;
+  list(original,0);
+  finish();
+  render(NULL);
+  select_name("使用量.txt");
+  int index = files->selection;
+  files_show_info();
+  assert(files->view==PROPERTIES && files->info && files->child>0);
+  finish();
+  assert(!files->notice && files->info->kind=='f');
+  assert(strtoull(files->info->values[INFO_SIZE],NULL,10)==4*1024*1024);
+  assert(strtoull(files->info->values[INFO_ALLOCATED],NULL,10)==(uint64_t)sparse.st_blocks*512);
+  assert(!strcmp(files->info->values[INFO_LINKS],"2") && strstr(files->info->values[INFO_MODE],"(0640)"));
+  assert(!strcmp(files->info->values[INFO_LOCATION],path) && *files->info->values[INFO_MODIFIED]);
+  render(getenv("AOS_FILES_INFO_SCREENSHOT"));
+  const struct Window *window = window_get(WIN_FILES);
+  int w = window->w-4, h = window->h-40-FILES_TAB_STRIP;
+  files_tap(22,h-28,w,h);
+  assert(!strcmp(clipboard_value,path));
+  files_key(KEY_END,true);
+  assert(files->info->top > 0);
+  files_key(KEY_ESCAPE,true);
+  assert(files->view==BROWSER && files->selection==index && !files->info);
+  select_name("missing-link");
+  files_transfer(FILE_INFO);
+  finish();
+  assert(files->info->kind=='l' && !strcmp(files->info->values[INFO_TARGET],"不存在�測試"));
+  files_key(KEY_ESCAPE,true);
+
+  files_find();
+  snprintf(files_editor(),PATH_MAX,"使用量");
+  files_accept();
+  finish();
+  assert(files->view==SEARCH_RESULTS && files->match_count==1);
+  render(NULL);
+  assert(files_context(150,TOP+8,w,h));
+  files_show_info();
+  finish();
+  assert(files->info->kind=='f' && !strcmp(files->info->values[INFO_LOCATION],path));
+  files_key(KEY_ESCAPE,true);
+  assert(files->view==SEARCH_RESULTS && files->selection==0);
+  files_key(KEY_ESCAPE,true);
+  finish();
+
+  list(".",0);
+  finish();
+  render(NULL);
+  select_name("Inspect");
+  files_show_info();
+  finish();
+  assert(can_measure_folder());
+  struct ControlRect button = measure_button(w,h);
+  files_tap(button.x+8,button.y+8,w,h);
+  assert(files->request==INFO_USAGE && files->child>0);
+  finish();
+  assert(!files->notice && files->info->measured && files->info->usage[USAGE_BYTES]==expected);
+  assert(files->info->usage[USAGE_ITEMS]==3 && !files->info->usage[USAGE_ERRORS]);
+  measure_folder();
+  assert(files->child>0 && files->request==INFO_USAGE);
+  struct ControlRect cancel = measure_button(w,h);
+  files_tap(cancel.x+8,cancel.y+8,w,h);
+  assert(files->request_cancelled);
+  finish();
+  assert(files->view==PROPERTIES && files->info->measured && !files->notice);
+  assert(snprintf(moved,sizeof moved,"%s/RenamedInspect",home)>0);
+  assert(!rename(original,moved) && !mkdir(original,0755));
+  measure_folder();
+  finish();
+  assert(files->notice==T_files_info_changed && files->info->usage[USAGE_BYTES]==expected);
+  files_key(KEY_ESCAPE,true);
+  files_show_info();
+  assert(files->child>0 && files->info);
+  files_key(KEY_ESCAPE,true);
+  finish();
+  assert(files->view==BROWSER && !files->info);
+  assert(!rmdir(original));
+}
+
 static void open_tree_menu(int index, int w, int h) {
   struct ListView list = folder_rows(h);
   int row = index-workspace.tree_top;
@@ -647,6 +740,12 @@ int main(int argc, char **argv) {
   render(NULL);
   select_name("中文檔名.txt");
   assert(!strcmp(files->entries[files->selection].original, copied));
+  files_show_info();
+  finish();
+  assert(files->info->trashed && files->info->kind=='f' && *files->info->values[INFO_TRASHED]);
+  assert(!strcmp(files->info->values[INFO_LOCATION],copied));
+  files_key(KEY_ESCAPE,true);
+  assert(files->view==TRASH && can_restore());
   render(getenv("AOS_FILES_TRASH_SCREENSHOT"));
 
   FILE *replacement = fopen(copied, "w");
@@ -703,9 +802,10 @@ int main(int argc, char **argv) {
   verify_streaming_search();
   verify_image_preview();
   verify_quick_preview();
+  verify_properties(home);
   verify_tabs_and_folder_menu(home);
   verify_collections(home);
   files_key(KEY_ESCAPE, true);
   assert(!files && !window_get(WIN_FILES)->open);
-  puts("檔案視窗的多分頁、目錄樹右鍵操作、逐筆搜尋、快捷預覽、捲軸與縮放驗證通過。");
+  puts("檔案視窗的取得資訊、目錄用量、多分頁、目錄樹、搜尋、預覽、捲軸與縮放驗證通過。");
 }

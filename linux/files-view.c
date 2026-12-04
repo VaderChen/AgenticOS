@@ -1,6 +1,8 @@
 #define _GNU_SOURCE
 #include "files-view.h"
+#include "clipboard.h"
 #include "collection.h"
+#include "file-info.h"
 #include "input-text.h"
 #include "keyboard.h"
 #include "monitor-view.h"
@@ -20,9 +22,10 @@
 
 enum { PAGE = 24, ROW = 32, TOP = 76, OUTPUT_BYTES = 64 * 1024, NAME = 256 };
 enum { PREVIEW_TOP = 52, PREVIEW_EDGE = 18, PREVIEW_FOOT = 56, IMAGE_W = 1600, IMAGE_H = 1200 };
-enum Request { LIST, FOLDERS, PREVIEW, OPEN_LINK, ADJACENT_PAGE, CHANGE, COPY_ITEM, MOVE_ITEM, TRASH_LIST, TRASH_ITEM, RESTORE_ITEM, SEARCH_FILES };
-enum View { BROWSER, TEXT, IMAGE, PREVIEW_ITEM, NEW_FOLDER, RENAME, TRASH, SEARCH_FORM, SEARCH_RESULTS };
-enum SearchAction { SEARCH_STAY, SEARCH_BACK, SEARCH_EDIT, SEARCH_OPEN, SEARCH_PEEK, SEARCH_LOCATE };
+enum Request { LIST, FOLDERS, PREVIEW, OPEN_LINK, ADJACENT_PAGE, CHANGE, COPY_ITEM, MOVE_ITEM, TRASH_LIST,
+               TRASH_ITEM, RESTORE_ITEM, SEARCH_FILES, INFO_ITEM, INFO_USAGE };
+enum View { BROWSER, TEXT, IMAGE, PREVIEW_ITEM, NEW_FOLDER, RENAME, TRASH, SEARCH_FORM, SEARCH_RESULTS, PROPERTIES };
+enum SearchAction { SEARCH_STAY, SEARCH_BACK, SEARCH_EDIT, SEARCH_OPEN, SEARCH_PEEK, SEARCH_LOCATE, SEARCH_INFO };
 enum ScrollTarget { SCROLL_NONE, SCROLL_FILES, SCROLL_TREE };
 enum { TREE_LIMIT = 512, FILE_TABS = 8 };
 struct Entry {
@@ -58,6 +61,7 @@ struct Files {
   char output[OUTPUT_BYTES];
   struct Entry entries[PAGE];
   struct Found *matches;
+  struct FileInfo *info;
   struct ImagePreview image;
   size_t bytes, start, total;
   uint64_t last_pick, transfer_revision;
@@ -75,7 +79,7 @@ struct Files {
   enum SearchAction after_search;
   char *text;
   enum Request request;
-  enum View view;
+  enum View view, info_return;
 };
 static struct Files *files, *tabs[FILE_TABS], *closed_tabs;
 static int tab_count, active_tab, tab_start;
@@ -143,10 +147,9 @@ static void clear_tree(void) {
   workspace.tree_top = 0;
 }
 
-static bool start(enum Request request, const char *op, const char *first, const char *second) {
+static bool run_request(enum Request request, const char *path, char *const args[]) {
   if (files->child > 0) return false;
-  char *args[] = {"agenticos", "--files", "--ui", (char *)op, (char *)first, (char *)second, NULL};
-  files->child = desktop_start_helper("/opt/agenticos/agenticos", args, &files->stream, false);
+  files->child = desktop_start_helper(path, args, &files->stream, false);
   if (files->child < 0) {
     notify(T_files_io);
     return false;
@@ -163,6 +166,10 @@ static bool start(enum Request request, const char *op, const char *first, const
   }
   notify(0);
   return true;
+}
+static bool start(enum Request request, const char *op, const char *first, const char *second) {
+  char *args[] = {"agenticos","--files","--ui",(char *)op,(char *)first,(char *)second,NULL};
+  return run_request(request,"/opt/agenticos/agenticos",args);
 }
 
 static void list(const char *dir, size_t start_at) {
@@ -236,7 +243,7 @@ static void dispose_tab(void) {
   if (files->child > 0) {
     switch (files->request) {
     case LIST: case TRASH_LIST: case SEARCH_FILES: case PREVIEW: case OPEN_LINK:
-    case ADJACENT_PAGE: case FOLDERS:
+    case ADJACENT_PAGE: case FOLDERS: case INFO_ITEM: case INFO_USAGE:
       kill(files->child,SIGTERM);
       break;
     default:
@@ -247,6 +254,7 @@ static void dispose_tab(void) {
   end_stream();
   clear_matches();
   clear_preview();
+  file_info_free(files->info);
   if (files->child > 0) {
     files->closed_next = closed_tabs;
     closed_tabs = files;
@@ -410,6 +418,7 @@ static unsigned error_message(const char *code) {
     {"cross_device", T_files_cross_device},
     {"preview_limits", T_files_preview_limits},
     {"invalid", T_files_invalid},
+    {"changed", T_files_info_changed},
   };
   for (unsigned i = 0; i < sizeof errors / sizeof errors[0]; i++)
     if (!strcmp(code, errors[i].code)) return errors[i].text;
@@ -463,7 +472,19 @@ static void response(void) {
     notify(error_message(header + 2));
     return;
   }
-  if (files->request == FOLDERS) {
+  if (files->request == INFO_ITEM) {
+    bool loaded = !strncmp(header,"I\t",2) && file_info_read(files->info,header+2,body);
+    if (loaded) scroll_bar_show(&files->main_scroll,hal.millis());
+    notify(loaded ? 0 : T_files_io);
+  } else if (files->request == INFO_USAGE) {
+    uint64_t usage[USAGE_FIELDS];
+    bool measured = !strncmp(header,"U\t",2) && info_numbers(header+2,usage,USAGE_FIELDS);
+    if (measured) {
+      memcpy(files->info->usage,usage,sizeof usage);
+      files->info->measured = true;
+    }
+    notify(measured ? 0 : T_files_io);
+  } else if (files->request == FOLDERS) {
     notify(strncmp(header,"F\t",2) ? T_files_io : folders_received(header+2,body));
   } else if (files->request == ADJACENT_PAGE) {
     if (!strcmp(header, "N")) {
@@ -741,6 +762,58 @@ static bool previewable(char kind) {
   return kind == 'f' || kind == 'l';
 }
 
+static void open_properties(const char *path, const char *name, bool trashed) {
+  if (files->child > 0) return;
+  struct FileInfo *info = calloc(1,sizeof *info);
+  if (info) {
+    info->path = strdup(path);
+    info->name = strdup(name);
+    info->trashed = trashed;
+  }
+  if (!info || !info->path || !info->name) {
+    file_info_free(info);
+    notify(T_files_io);
+    return;
+  }
+  if (!start(INFO_ITEM,trashed ? "trash-info" : "info",info->path,NULL)) {
+    file_info_free(info);
+    return;
+  }
+  files->info = info;
+  files->info_return = files->view;
+  files->view = PROPERTIES;
+}
+
+static void cancel_properties_request(void) {
+  if (files->child <= 0) return;
+  end_stream();
+  kill(files->child,SIGTERM);
+  files->request_cancelled = true;
+}
+
+static void close_properties(void) {
+  cancel_properties_request();
+  file_info_free(files->info);
+  files->info = NULL;
+  files->view = files->info_return;
+  files->scroll_target = SCROLL_NONE;
+  files->main_scroll.dragging = false;
+  files->last_pick = 0;
+  notify(0);
+}
+
+static bool can_measure_folder(void) {
+  return files->info->kind == 'd' && !files->info->trashed;
+}
+
+static void measure_folder(void) {
+  if (files->child > 0 || !can_measure_folder()) return;
+  char identity[48];
+  snprintf(identity,sizeof identity,"%" PRIu64 ":%" PRIu64,files->info->device,files->info->inode);
+  char *args[] = {"agenticos-monitor","disk-usage",files->info->path,"--ui-summary",identity,NULL};
+  run_request(INFO_USAGE,"/opt/agenticos/agenticos-monitor",args);
+}
+
 static bool start_preview(const char *path, const char *label, char kind, bool preview_only) {
   char fit[32];
   snprintf(fit, sizeof fit, "%dx%d", files->preview_w > 0 ? files->preview_w : 800,
@@ -768,6 +841,10 @@ static void search_action(enum SearchAction action) {
     return;
   }
   if (files->child > 0 || action == SEARCH_STAY) return;
+  if (action == SEARCH_INFO) {
+    open_properties(files->selected_path,files->preview_label,false);
+    return;
+  }
   if (action == SEARCH_EDIT) {
     files->search_edit_results = files->view == SEARCH_RESULTS;
     snprintf(files->input,sizeof files->input,"%s",files->search_edit_results?files->search_query:"");
@@ -803,6 +880,21 @@ static void open_match(enum SearchAction action) {
     *slash = 0;
   }
   search_action(action);
+}
+
+void files_show_info(void) {
+  if (!files_can_transfer(FILE_INFO)) return;
+  if (files->view == SEARCH_RESULTS) {
+    open_match(SEARCH_INFO);
+    return;
+  }
+  const struct Entry *entry = &files->entries[files->selection];
+  if (files->view == TRASH) {
+    open_properties(entry->name,entry->label,true);
+  } else {
+    char path[PATH_MAX];
+    if (make_path(entry->name,path,sizeof path)) open_properties(path,entry->label,false);
+  }
 }
 
 static void back_from_preview(void) {
@@ -944,6 +1036,16 @@ static struct ControlRect text_page_button(int w, int h, int step) {
   int width = step < 0 ? label_button_width(tr(T_previous),88) : next;
   return (struct ControlRect){w-12-width-(step<0 ? next+8 : 0),h-45,width,36};
 }
+static struct ControlRect info_button(int w, int h) {
+  int width = label_button_width(tr(T_files_info),106);
+  return (struct ControlRect){w-12-width,h-45,width,36};
+}
+static struct ControlRect measure_button(int w, int h) {
+  const char *caption = tr(files->child > 0 ? T_cancel_action : T_files_info_calculate);
+  int width = label_button_width(caption,108);
+  return (struct ControlRect){w-12-width,h-45,width,36};
+}
+static int copy_path_width(void) { return label_button_width(tr(T_files_copy_path),114); }
 
 static int content_left(int w) { return w >= 700 ? 192 : 12; }
 static int footer_space(int w) { return content_left(w) == 12 ? 112 : 70; }
@@ -957,8 +1059,16 @@ static struct ListView file_rows(int w, int h) {
 static struct ListView folder_rows(int h) {
   return list_view((struct ControlRect){12,100,148,h-155},ROW);
 }
+static struct ListView info_list(int w, int h) {
+  return list_view((struct ControlRect){12,52,w-48,h-134},34);
+}
 static int max_top(int count, int visible) { return count > visible ? count-visible : 0; }
 static struct ScrollBar file_bar(int w, int h) {
+  if (files->view == PROPERTIES) {
+    struct ListView list = info_list(w,h);
+    return scroll_bar((struct ControlRect){w-34,list.area.y,22,list.area.h},
+                      (size_t)file_info_count(files->info),(size_t)list.rows,(size_t)files->info->top);
+  }
   struct ListView list = file_rows(w,h);
   bool search = files->view == SEARCH_RESULTS;
   size_t first = search ? (size_t)files->top : files->start+(size_t)files->top;
@@ -1022,15 +1132,20 @@ static void restore_entry(void) {
 }
 
 bool files_context(int x, int y, int w, int h) {
-  int left = content_left(w);
-  if (!files || files->child > 0 || files->view != BROWSER || !*files->dir ||
-      !hit(x,y,left,TOP,w-left-38,h-footer_space(w)-TOP)) return false;
-  int row = list_view_hit(file_rows(w,h),x,y);
-  int index = files->top + row;
-  files->selection = row >= 0 && index < files->count ? index : -1;
+  if (!files) return false;
+  bool search = files->view == SEARCH_RESULTS;
+  bool browser = files->view == BROWSER;
+  if ((!search && !browser && files->view != TRASH) ||
+      (files->child > 0 && !(search && files->request == SEARCH_FILES))) return false;
+  struct ListView list = file_rows(w,h);
+  int bottom = h-(search ? 70 : footer_space(w));
+  if (!hit(x,y,list.area.x,TOP,list.area.w,bottom-TOP)) return false;
+  int row = list_view_hit(list,x,y), index = files->top+row;
+  int count = search ? files->match_count : files->count;
+  files->selection = row >= 0 && index < count ? index : -1;
   files->last_pick = 0;
   notify(0);
-  return files->selection >= 0 || *workspace.transfer_path;
+  return files->selection >= 0 || (browser && *workspace.transfer_path);
 }
 
 bool files_folder_context(int x, int y, int w, int h) {
@@ -1056,7 +1171,7 @@ bool files_folder_can(enum FolderAction action) {
   case FOLDER_CUT: return !workspace.menu_protected;
   case FOLDER_RENAME: case FOLDER_TRASH: return !workspace.menu_protected && files->child<=0;
   case FOLDER_PASTE: return *workspace.transfer_path && files->child<=0;
-  case FOLDER_OPEN: case FOLDER_NEW: return files->child<=0;
+  case FOLDER_OPEN: case FOLDER_NEW: case FOLDER_INFO: return files->child<=0;
   default: return false;
   }
 }
@@ -1076,6 +1191,7 @@ void files_folder_action(enum FolderAction action) {
   switch (action) {
   case FOLDER_OPEN: list(path,0); break;
   case FOLDER_TAB: new_tab(path); break;
+  case FOLDER_INFO: open_properties(path,workspace.menu_label,false); break;
   case FOLDER_NEW: case FOLDER_RENAME:
     snprintf(files->selected_path,sizeof files->selected_path,"%s",path);
     snprintf(files->input,sizeof files->input,"%s",action==FOLDER_NEW ? "" : workspace.menu_label);
@@ -1101,7 +1217,15 @@ void files_folder_action(enum FolderAction action) {
 }
 
 bool files_can_transfer(enum FileAction action) {
-  return files && files->view == BROWSER && files->child <= 0 && *files->dir &&
+  if (!files) return false;
+  if (action == FILE_INFO) {
+    if (files->selection < 0) return false;
+    if (files->view == SEARCH_RESULTS)
+      return files->selection < files->match_count && (files->child <= 0 || files->request == SEARCH_FILES);
+    return files->child <= 0 && files->selection < files->count &&
+           (files->view == BROWSER || files->view == TRASH);
+  }
+  return files->view == BROWSER && files->child <= 0 && *files->dir &&
          (action == FILE_PASTE ? *workspace.transfer_path != 0 : files->selection >= 0);
 }
 
@@ -1115,6 +1239,7 @@ void files_clear_transfer(void) {
 
 void files_transfer(enum FileAction action) {
   if (!files_can_transfer(action)) return;
+  if (action == FILE_INFO) { files_show_info(); return; }
   if (action == FILE_PASTE) {
     files->transfer_revision = workspace.transfer_revision;
     start(workspace.cut ? MOVE_ITEM : COPY_ITEM, workspace.cut ? "move" : "copy",
@@ -1143,7 +1268,10 @@ static int last_row(void) {
 
 static void scroll_to(size_t goal) {
   scroll_bar_show(&files->main_scroll,hal.millis());
-  if (files->view == SEARCH_RESULTS) {
+  if (files->view == PROPERTIES) {
+    size_t last = scroll_last((size_t)file_info_count(files->info),(size_t)files->info->visible);
+    files->info->top = (int)(goal < last ? goal : last);
+  } else if (files->view == SEARCH_RESULTS) {
     int top = (int)goal, last = max_top(files->match_count,files->visible);
     if (top > last) top = last;
     if (top != files->top) { files->top = top; files->selection = -1; }
@@ -1165,8 +1293,9 @@ static void scroll_to(size_t goal) {
 }
 
 static bool file_pane(void) {
-  return files->view == BROWSER || files->view == TRASH || files->view == SEARCH_RESULTS;
+  return files->view == BROWSER || files->view == TRASH || files->view == SEARCH_RESULTS || files->view == PROPERTIES;
 }
+static bool tree_pane(int w) { return content_left(w) > 12 && (files->view == BROWSER || files->view == TRASH); }
 
 static void scroll_drag_to(size_t goal) {
   if (files->scroll_target == SCROLL_TREE) {
@@ -1182,7 +1311,8 @@ static bool scrollbar_press(int x, int y, int w, int h) {
   enum ScrollTarget target = SCROLL_FILES;
   struct ScrollBarInput *input = &files->main_scroll;
   size_t first = files->view == SEARCH_RESULTS ? (size_t)files->top : files->start+(size_t)files->top;
-  if (files->view != SEARCH_RESULTS && content_left(w) > 12 && x < content_left(w)) {
+  if (files->view == PROPERTIES) first = (size_t)files->info->top;
+  if (tree_pane(w) && x < content_left(w)) {
     bar = folder_bar(folder_rows(h));
     target = SCROLL_TREE;
     input = &workspace.tree_scroll;
@@ -1218,7 +1348,7 @@ bool files_scroll_motion(int y, bool down, int w, int h) {
 void files_scroll_hover(int x, int y, int w, int h) {
   if (!files || !file_pane()) return;
   uint64_t now = hal.millis();
-  bool tree = files->view != SEARCH_RESULTS && content_left(w) > 12 && x < content_left(w);
+  bool tree = tree_pane(w) && x < content_left(w);
   bool changed = tree ? scroll_bar_hover(folder_bar(folder_rows(h)),&workspace.tree_scroll,x,y,now) :
                         scroll_bar_hover(file_bar(w,h),&files->main_scroll,x,y,now);
   if (changed) desktop_invalidate();
@@ -1233,8 +1363,7 @@ void files_scroll_tick(uint64_t now) {
 
 void files_scroll_at(int x, int y, int w, int h, int lines) {
   if (!files) return;
-  if (content_left(w) > 12 && (files->view == BROWSER || files->view == TRASH) &&
-      hit(x,y,12,100,168,folder_rows(h).area.h)) {
+  if (tree_pane(w) && hit(x,y,12,100,168,folder_rows(h).area.h)) {
     size_t last = scroll_last((size_t)workspace.tree_count,(size_t)folder_rows(h).rows);
     workspace.tree_top = (int)scroll_step((size_t)workspace.tree_top,last,lines);
     scroll_bar_show(&workspace.tree_scroll,hal.millis());
@@ -1245,12 +1374,15 @@ void files_scroll_at(int x, int y, int w, int h, int lines) {
 }
 
 void files_scroll(int lines) {
-  if (!files || !lines || (files->child > 0 && files->view != SEARCH_RESULTS)) return;
+  if (!files || !lines || (files->child > 0 && files->view != SEARCH_RESULTS && files->view != PROPERTIES)) return;
   if (files->view == TEXT) {
     files->text_scroll += 20 * lines;
     if (files->text_scroll > files->text_end) files->text_scroll = files->text_end;
     if (files->text_scroll < 0) files->text_scroll = 0;
     desktop_invalidate();
+  } else if (files->view == PROPERTIES) {
+    size_t last = scroll_last((size_t)file_info_count(files->info),(size_t)files->info->visible);
+    scroll_to(scroll_step((size_t)files->info->top,last,lines));
   } else if (file_pane()) {
     bool search = files->view == SEARCH_RESULTS;
     size_t first = (search ? 0 : files->start)+(size_t)files->top;
@@ -1267,6 +1399,7 @@ static void search_tap(int x, int y, int w, int h) {
     else if (files->child <= 0) files_find();
   } else if (hit(x,y,12,h-45,88,36)) open_match(SEARCH_OPEN);
   else if (hit(x,y,106,h-45,166,36)) open_match(SEARCH_LOCATE);
+  else if (control_contains(info_button(w,h),x,y)) files_show_info();
   else {
     int row = list_view_hit(file_rows(w,h),x,y), index = files->top+row;
     if (row >= 0 && index < files->match_count) {
@@ -1280,8 +1413,18 @@ static void search_tap(int x, int y, int w, int h) {
 
 void files_tap(int x, int y, int w, int h) {
   if (!files) return;
-  if (file_pane() && (files->child <= 0 || files->request == SEARCH_FILES) &&
+  if (file_pane() && (files->child <= 0 || files->request == SEARCH_FILES || files->view == PROPERTIES) &&
       scrollbar_press(x,y,w,h)) return;
+  if (files->view == PROPERTIES) {
+    if (hit(x,y,12,4,34,44)) close_properties();
+    else if (!files->info->trashed && hit(x,y,12,h-45,copy_path_width(),36))
+      clipboard_copy(files->info->path);
+    else if (can_measure_folder() && control_contains(measure_button(w,h),x,y)) {
+      if (files->child > 0) cancel_properties_request();
+      else measure_folder();
+    }
+    return;
+  }
   if (files->view == SEARCH_RESULTS && (files->child <= 0 || files->request == SEARCH_FILES)) {
     search_tap(x,y,w,h);
     return;
@@ -1334,6 +1477,7 @@ void files_tap(int x, int y, int w, int h) {
   else if (!trash && hit(x,y,left,footer,88,36)) open_entry_at(files->selection, false);
   else if (!trash && hit(x,y,left+94,footer,94,36)) begin_form(RENAME);
   else if (!trash && hit(x,y,left+194,footer,116,36)) begin_form(NEW_FOLDER);
+  else if (control_contains(info_button(w,h),x,y)) files_show_info();
   else {
     int row = list_view_hit(file_rows(w,h),x,y), index = files->top+row;
     if (row >= 0 && index < files->count) {
@@ -1345,6 +1489,15 @@ void files_tap(int x, int y, int w, int h) {
 }
 
 bool files_key(unsigned key, bool down) {
+  if (files && files->view == PROPERTIES && down) {
+    if (key == KEY_ESCAPE || key == KEY_BACKSPACE) close_properties();
+    else if (key == KEY_HOME) scroll_to(0);
+    else if (key == KEY_END) scroll_to((size_t)file_info_count(files->info));
+    else if (key == KEY_UP || key == KEY_DOWN) files_scroll(key==KEY_UP ? -1 : 1);
+    else if (key == KEY_PAGEUP || key == KEY_PAGEDOWN)
+      files_scroll(key==KEY_PAGEUP ? -files->info->visible : files->info->visible);
+    return true;
+  }
   if (!files || !down || files->request_cancelled) return true;
   if (preview_view() || (files->child > 0 && decoding_preview())) {
     if (key == KEY_SPACE || key == KEY_ESCAPE || key == KEY_BACKSPACE) back_from_preview();
@@ -1492,11 +1645,81 @@ static void draw_folders(int h, bool trash) {
   scroll_bar_draw(folder_bar(list),&workspace.tree_scroll);
 }
 
+static void draw_info_row(struct ListView list, int index, unsigned key, const char *value) {
+  int row = index-files->info->top;
+  if (row < 0 || row >= list.rows) return;
+  struct ControlRect r = list_view_row(list,row);
+  list_view_row_draw(r,false,index%2!=0);
+  int split = r.w*2/5;
+  row_label(r.x+10,r.y,split-16,r.h,tr(key),DIM,1,false);
+  row_label(r.x+split,r.y,r.w-split-10,r.h,value ? value : "—",INK,1,false);
+}
+
+static void format_info_size(char *output, size_t capacity, uint64_t bytes) {
+  static const char *units[] = {"B","KiB","MiB","GiB","TiB","PiB","EiB"};
+  size_t unit = 0;
+  double scaled = (double)bytes;
+  while (scaled >= 1024 && unit+1 < sizeof units/sizeof units[0]) { scaled /= 1024; unit++; }
+  if (unit) snprintf(output,capacity,"%.1f %s (%" PRIu64 " B)",scaled,units[unit],bytes);
+  else snprintf(output,capacity,"%" PRIu64 " B",bytes);
+}
+
+static void draw_properties(int w, int h) {
+  struct FileInfo *info = files->info;
+  control_detail_title(12,w-(files->child > 0 ? 48 : 12),info->name,true);
+  if (files->child > 0) linux_activity(w-36,17,ACCENT);
+  struct ListView list = info_list(w,h);
+  info->visible = list.rows;
+  info->top = (int)scroll_step((size_t)info->top,scroll_last((size_t)file_info_count(info),(size_t)list.rows),0);
+  if (info->data) {
+    int index = 0;
+    draw_info_row(list,index++,T_files_info_kind,tr(file_info_kind(info->kind)));
+    for (enum InfoField field = INFO_LOCATION; field < INFO_FIELDS; ++field) {
+      if (!file_info_has_field(info,field)) continue;
+      const char *value = info->values[field];
+      char size[60];
+      if (value && (field == INFO_SIZE || field == INFO_ALLOCATED)) {
+        format_info_size(size,sizeof size,strtoull(value,NULL,10));
+        value = size;
+      }
+      unsigned key = field == INFO_LOCATION && info->trashed ? T_files_info_original : info_fields[field].title;
+      draw_info_row(list,index++,key,value);
+      if (field == INFO_ALLOCATED && info->measured) {
+        for (int i = 0; i < USAGE_FIELDS; ++i) {
+          char result[60];
+          if (i == USAGE_BYTES) format_info_size(result,sizeof result,info->usage[i]);
+          else snprintf(result,sizeof result,"%" PRIu64,info->usage[i]);
+          draw_info_row(list,index++,usage_fields[i],result);
+        }
+      }
+    }
+    scroll_bar_draw(file_bar(w,h),&files->main_scroll);
+  }
+  if (files->notice) label(12,h-69,tr(files->notice),INK,1,w-12);
+  if (!info->trashed) control_action(12,h-45,copy_path_width(),IC_COPY,tr(T_files_copy_path),false);
+  if (can_measure_folder()) {
+    struct ControlRect button = measure_button(w,h);
+    bool busy = files->child > 0;
+    control_action(button.x,button.y,button.w,busy ? IC_CLOSE : IC_USAGE,
+                   tr(busy ? T_cancel_action : T_files_info_calculate),false);
+  }
+}
+
+static void draw_info_button(int w, int h) {
+  if (!files_can_transfer(FILE_INFO)) return;
+  struct ControlRect button = info_button(w,h);
+  control_action(button.x,button.y,button.w,IC_INFO,tr(T_files_info),false);
+}
+
 static void files_draw_body(int w, int h) {
   if (!files) { label(18,20,tr(T_files_io),INK,1,w-18); return; }
   files->preview_w = w - 2 * PREVIEW_EDGE;
   files->preview_h = h - PREVIEW_TOP - PREVIEW_FOOT - 12;
   bool busy = files->child > 0;
+  if (files->view == PROPERTIES) {
+    draw_properties(w,h);
+    return;
+  }
   if (files->view == SEARCH_RESULTS) {
     control_action(12,8,106,IC_BACK,tr(T_back),false);
     if (!busy) control_action(w-146,8,134,IC_SEARCH,tr(T_files_search),false);
@@ -1525,6 +1748,7 @@ static void files_draw_body(int w, int h) {
       control_action(12,footer,88,IC_OPEN,tr(T_open),true);
       control_action(106,footer,166,IC_FOLDER,tr(T_files_search_locate),false);
     }
+    draw_info_button(w,h);
     char count[80];
     snprintf(count,sizeof count,"%s %d",tr(T_files_search_matches),files->match_count);
     label(12,h-64,count,DIM,1,w-12);
@@ -1609,6 +1833,7 @@ static void files_draw_body(int w, int h) {
         control_action(left+94,footer,94,IC_NEW,tr(T_files_rename),false);
       }
       if (!trash && *files->dir) control_action(left+194,footer,116,IC_FOLDER,tr(T_files_new),false);
+      draw_info_button(w,h);
     }
   }
   if (busy) {
@@ -1660,7 +1885,7 @@ static struct ControlRect tab_rect(struct TabStrip strip, int slot) {
 }
 static const char *tab_label(const struct Files *tab) {
   if (!*tab->path_label) return tr(T_files_new_tab);
-  if (tab->view == TRASH) return tr(T_files_trash);
+  if (tab->view == TRASH || (tab->view == PROPERTIES && tab->info_return == TRASH)) return tr(T_files_trash);
   if (!strcmp(tab->path_label,"/")) return tr(T_files_root);
   const char *end = strrchr(tab->path_label,'/');
   return end ? end+1 : tab->path_label;

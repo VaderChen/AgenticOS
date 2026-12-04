@@ -437,6 +437,10 @@ HTTPS 執行 HEAD 並回報狀態碼。SSH 驗證主機公鑰及登入，SFTP �
 
 在目錄樹對資料夾按滑鼠右鍵，可開啟、在新分頁開啟、建立子資料夾、複製路徑、複製、剪下、貼上、更名或移入垃圾桶。個人資料夾與檔案系統根目錄保留在導覽列，可進入與建立有權限的子目錄。
 
+在檔案清單、搜尋結果、垃圾桶或目錄樹選「取得資訊」，可查看類型、路徑、權限、UID、GID、時間與已配置空間。清單項目也可使用 Ctrl+I、Command+I 或 Alt+Enter。符號連結會顯示連結本身及目標文字，即使目標已不存在。垃圾桶項目會顯示原始路徑與移入時間。終端機可用 `stat -- 路徑` 查閱同一類 Linux 屬性。[macOS 取得資訊](https://support.apple.com/en-mide/guide/mac-help/mchlp1774/mac/1000)
+
+一般資料夾可按「計算目錄用量」，在背景以和 `agenticos-monitor disk-usage` 相同的掃描器加總配置空間。計算可取消，結果列出直屬項目數、讀取錯誤與略過的掛載點或循環。硬連結共享的區塊只計一次，稀疏檔案依已配置空間計算。
+
 原生元件共用圓角選取色塊、樹狀縮排與細捲軸。清單超出可視範圍時，可拖曳滑塊、點捲軸軌道、轉動滑鼠滾輪，或按 Page Up／Page Down。捲軸閒置約 1.5 秒後隱藏，移入捲軸區、再次捲動或拖曳時顯示。滑鼠在左欄時，滾輪只捲動資料夾樹狀檢視。目錄清單先顯示資料夾，再列出一般檔案與大小。選取後按「開啟」或 Enter 可進入資料夾，或預覽文字與圖片。按 F2 或「更名」可修改名稱。名稱重複時會保留原有檔案。[Apple 樹狀檢視](https://developer.apple.com/design/human-interface-guidelines/outline-views) · [Apple 捲動檢視](https://developer.apple.com/design/human-interface-guidelines/scroll-views) · [Pixel UI 桌面示範](https://www.youtube.com/watch?v=j0sSBe7RcR0)
 
 圖片預覽支援 PNG、JPEG、WebP、BMP 和 GIF，動畫顯示第一格。開啟後會依圖片比例置中、顯示原始像素尺寸，並依圖片記錄的方向調整顯示。按「返回」或 Esc 可回到原來的目錄或搜尋結果。圖片在背景處理，透明區以白底顯示。解碼上限為 64 MiB、2,400 萬像素及每邊 8,192 像素。UTF-8 文字預覽會顯示檔案開頭 8 KiB。[FastFileViewer](https://github.com/VaderChen/FastFileViewer) · [Rust 圖片解碼](https://docs.rs/image/latest/image/)

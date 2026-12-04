@@ -404,6 +404,21 @@ pub(super) fn list() -> io::Result<Vec<Item>> {
     Ok(items)
 }
 
+pub(super) fn open_item(key: &OsStr) -> io::Result<(File, Option<PathBuf>, String)> {
+    let trash = locations()?;
+    let item = collect(&trash, Some(key))?
+        .into_iter()
+        .next()
+        .ok_or(ErrorKind::NotFound)?;
+    let file = openat(
+        &trash[item.trash].files,
+        &item.stored_name,
+        OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    Ok((file.into(), item.original, item.date))
+}
+
 pub(super) fn restore(key: &OsStr) -> io::Result<()> {
     let trash = locations()?;
     let item = collect(&trash, Some(key))?

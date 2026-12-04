@@ -1,0 +1,110 @@
+#pragma once
+#include "collection.h"
+#include "strings.h"
+#include <errno.h>
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum InfoField {
+  INFO_LOCATION, INFO_TARGET, INFO_SIZE, INFO_ALLOCATED, INFO_MODIFIED, INFO_CREATED, INFO_ACCESSED,
+  INFO_MODE, INFO_OWNER, INFO_GROUP, INFO_LINKS, INFO_INODE, INFO_DEVICE, INFO_TRASHED, INFO_FIELDS
+};
+static const struct { const char *key; unsigned title; } info_fields[INFO_FIELDS] = {
+  [INFO_LOCATION]={"location",T_files_info_location}, [INFO_TARGET]={"target",T_files_info_target},
+  [INFO_SIZE]={"size",T_files_info_size}, [INFO_ALLOCATED]={"allocated",T_files_info_allocated},
+  [INFO_MODIFIED]={"modified",T_files_info_modified}, [INFO_CREATED]={"created",T_files_info_created},
+  [INFO_ACCESSED]={"accessed",T_files_info_accessed}, [INFO_MODE]={"mode",T_files_info_mode},
+  [INFO_OWNER]={"owner",T_files_info_owner}, [INFO_GROUP]={"group",T_files_info_group},
+  [INFO_LINKS]={"links",T_files_info_links}, [INFO_INODE]={"inode",T_files_info_inode},
+  [INFO_DEVICE]={"device",T_io_device}, [INFO_TRASHED]={"trashed",T_files_trash_date},
+};
+enum InfoUsage { USAGE_BYTES, USAGE_ITEMS, USAGE_ERRORS, USAGE_MOUNTS, USAGE_CYCLES, USAGE_FIELDS };
+static const unsigned usage_fields[USAGE_FIELDS] = {
+  T_files_info_total,T_files_info_children,T_files_info_scan_errors,
+  T_files_info_skipped_mounts,T_files_info_skipped_cycles,
+};
+struct FileInfo {
+  char *path, *name, *data, *values[INFO_FIELDS];
+  uint64_t device, inode, usage[USAGE_FIELDS];
+  int top, visible;
+  char kind;
+  bool trashed, measured;
+};
+
+static inline void file_info_free(struct FileInfo *info) {
+  if (!info) return;
+  free(info->path);
+  free(info->name);
+  free(info->data);
+  free(info);
+}
+
+static inline bool info_numbers(char *text, uint64_t *out, size_t count) {
+  for (size_t i = 0; i < count; ++i) {
+    char *value = strsep(&text,"\t"), *end;
+    if (!value || *value < '0' || *value > '9') return false;
+    errno = 0;
+    unsigned long long number = strtoull(value,&end,10);
+    if (*end || errno == ERANGE) return false;
+    out[i] = number;
+  }
+  return !text;
+}
+
+static inline bool file_info_read(struct FileInfo *info, char *header, const char *body) {
+  if (info->data || !body || !*header || header[1] != '\t' || !strchr("dflbcpso",*header))
+    return false;
+  uint64_t identity[2];
+  if (!info_numbers(header+2,identity,2)) return false;
+  char *data = strdup(body);
+  if (!data) return false;
+  char *values[INFO_FIELDS] = {0}, *cursor = data;
+  while (cursor && *cursor) {
+    char *entry = strsep(&cursor,"\n");
+    char *key = strsep(&entry,"\t");
+    if (!entry) { free(data); return false; }
+    for (int i = 0; i < INFO_FIELDS; ++i) {
+      if (!strcmp(key,info_fields[i].key)) { values[i] = entry; break; }
+    }
+  }
+  if (!values[INFO_MODE] || !values[INFO_SIZE] || !values[INFO_ALLOCATED]) {
+    free(data);
+    return false;
+  }
+  memcpy(info->values,values,sizeof values);
+  info->data = data;
+  info->kind = *header;
+  info->device = identity[0];
+  info->inode = identity[1];
+  return true;
+}
+
+static inline unsigned file_info_kind(char kind) {
+  switch (kind) {
+  case 'd': return T_files_info_folder;
+  case 'f': return T_files_info_file;
+  case 'l': return T_files_info_symlink;
+  case 'b': return T_files_info_block;
+  case 'c': return T_files_info_character;
+  case 'p': return T_files_info_fifo;
+  case 's': return T_files_info_socket;
+  default: return T_files_info_special;
+  }
+}
+
+static inline bool file_info_has_field(const struct FileInfo *info, enum InfoField field) {
+  if (field == INFO_SIZE && info->kind == 'd') return false;
+  if (field == INFO_TARGET) return info->kind == 'l';
+  if (field == INFO_TRASHED) return info->trashed;
+  return true;
+}
+
+static inline int file_info_count(const struct FileInfo *info) {
+  if (!info->data) return 0;
+  int rows = 1;
+  for (int field = 0; field < INFO_FIELDS; ++field)
+    rows += file_info_has_field(info,(enum InfoField)field);
+  return rows + (info->measured ? USAGE_FIELDS : 0);
+}

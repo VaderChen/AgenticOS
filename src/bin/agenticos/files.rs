@@ -1,6 +1,8 @@
 //! 桌面檔案管理員和終端機共用的 Linux 檔案操作。
 #[path = "files/image_preview.rs"]
 mod image_preview;
+#[path = "files/info.rs"]
+mod info;
 #[path = "files/search.rs"]
 mod search;
 #[path = "files/transfer.rs"]
@@ -293,6 +295,8 @@ fn list_trash(start: usize, out: &mut impl Write, ui: bool) -> io::Result<()> {
 fn execute(args: &[OsString], out: &mut impl Write, ui: bool) -> io::Result<()> {
     let invalid = || io::Error::new(ErrorKind::InvalidInput, USAGE);
     match args {
+        [cmd, path] if ui && cmd == "info" => info::path(Path::new(path), out),
+        [cmd, key] if ui && cmd == "trash-info" => info::trashed(key, out),
         [cmd, root, query] if ui && cmd == "search" => search::run(Path::new(root), query, out),
         [cmd] if cmd == "list" => listing(Path::new("."), 0, out, ui),
         [cmd, path] if cmd == "list" => listing(Path::new(path), 0, out, ui),

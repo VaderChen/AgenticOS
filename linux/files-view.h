@@ -2,9 +2,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-enum FileAction { FILE_COPY, FILE_CUT, FILE_PASTE, FILE_TRASH, FILE_ACTIONS };
+enum FileAction { FILE_COPY, FILE_CUT, FILE_PASTE, FILE_INFO, FILE_TRASH, FILE_ACTIONS };
 enum FolderAction { FOLDER_OPEN, FOLDER_TAB, FOLDER_NEW, FOLDER_COPY_PATH, FOLDER_COPY,
-                    FOLDER_CUT, FOLDER_PASTE, FOLDER_RENAME, FOLDER_TRASH, FOLDER_ACTIONS };
+                    FOLDER_CUT, FOLDER_PASTE, FOLDER_RENAME, FOLDER_INFO, FOLDER_TRASH, FOLDER_ACTIONS };
 enum { FILES_TAB_STRIP = 38 };
 void files_open(void);
 void files_close(void);
@@ -32,3 +32,4 @@ bool files_can_transfer(enum FileAction action);
 void files_transfer(enum FileAction action);
 void files_clear_transfer(void);
 void files_find(void);
+void files_show_info(void);

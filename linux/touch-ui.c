@@ -56,12 +56,17 @@ enum { CONTEXT_WIDTH = 156, CONTEXT_ROW = 34, CONTEXT_PAD = 5 };
 static const unsigned folder_captions[FOLDER_ACTIONS] = {
   [FOLDER_OPEN]=T_open,[FOLDER_TAB]=T_files_open_tab,[FOLDER_NEW]=T_files_new,
   [FOLDER_COPY_PATH]=T_files_copy_path,[FOLDER_COPY]=T_clipboard_copy,[FOLDER_CUT]=T_clipboard_cut,
-  [FOLDER_PASTE]=T_clipboard_paste,[FOLDER_RENAME]=T_files_rename,[FOLDER_TRASH]=T_files_send_to_trash,
+  [FOLDER_PASTE]=T_clipboard_paste,[FOLDER_RENAME]=T_files_rename,[FOLDER_INFO]=T_files_info,
+  [FOLDER_TRASH]=T_files_send_to_trash,
 };
 static const enum Icon folder_icons[FOLDER_ACTIONS] = {
   [FOLDER_OPEN]=IC_OPEN,[FOLDER_TAB]=IC_ADD,[FOLDER_NEW]=IC_FOLDER,[FOLDER_COPY_PATH]=IC_COPY,
   [FOLDER_COPY]=IC_COPY,[FOLDER_CUT]=IC_CUT,[FOLDER_PASTE]=IC_PASTE,
-  [FOLDER_RENAME]=IC_NEW,[FOLDER_TRASH]=IC_DELETE,
+  [FOLDER_RENAME]=IC_NEW,[FOLDER_INFO]=IC_INFO,[FOLDER_TRASH]=IC_DELETE,
+};
+static const unsigned file_captions[FILE_ACTIONS] = {
+  [FILE_COPY]=T_clipboard_copy,[FILE_CUT]=T_clipboard_cut,[FILE_PASTE]=T_clipboard_paste,
+  [FILE_INFO]=T_files_info,[FILE_TRASH]=T_files_send_to_trash,
 };
 static int context_height(void) {
   int rows = context.folder ? FOLDER_ACTIONS : context.files ? FILE_ACTIONS : 2;
@@ -851,6 +856,11 @@ bool linux_context_menu(int x, int y, int w, int h) {
       int width = text_width(tr(folder_captions[i]))+50;
       if (width > context.width) context.width = width;
     }
+  } else if (context.files) {
+    for (int i = 0; i < FILE_ACTIONS; ++i) {
+      int width = text_width(tr(file_captions[i]))+24;
+      if (width > context.width) context.width = width;
+    }
   }
   if (context.width > w-4) context.width = w-4;
   context.x = bound(x,2,w-context.width-2);
@@ -874,10 +884,9 @@ static void context_draw(void) {
     return;
   }
   if (context.files) {
-    const unsigned captions[] = {T_clipboard_copy, T_clipboard_cut, T_clipboard_paste, T_files_send_to_trash};
     for (enum FileAction action = FILE_COPY; action < FILE_ACTIONS; action++)
       row_label(context.x + 12, context.y + CONTEXT_PAD + action * CONTEXT_ROW,
-                CONTEXT_WIDTH - 24, CONTEXT_ROW, tr(captions[action]),
+                context.width - 24, CONTEXT_ROW, tr(file_captions[action]),
                 files_can_transfer(action) ? INK : DIM, 1, false);
     return;
   }
@@ -1176,6 +1185,12 @@ bool linux_surface_key(unsigned key, bool down) {
   }
   if (target == WIN_FILES && clipboard_modifiers && files_tab_key(key,down,shift)) {
     if (down) keyboard_hide();
+    return true;
+  }
+  if (target == WIN_FILES && !files_editor() &&
+      ((clipboard_modifiers && key == KEY_I) ||
+       ((key_modifiers & MOD_ALT) && (key == KEY_ENTER || key == KEY_KP_ENTER)))) {
+    if (down) files_show_info();
     return true;
   }
   if (target == WIN_FILES && !files_editor() && clipboard_modifiers && key == KEY_F) {

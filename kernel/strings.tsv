@@ -193,6 +193,36 @@ files_new_tab	New tab	新增分頁	新規タブ	새 탭
 files_open_tab	Open in New Tab	在新分頁開啟	新規タブで開く	새 탭에서 열기
 files_tab_limit	Up to eight tabs can be open.	最多可同時開啟八個分頁。	開けるタブは8個までです。	탭은 최대 8개까지 열 수 있습니다.
 files_copy_path	Copy path	複製路徑	パスをコピー	경로 복사
+files_info	Get Info	取得資訊	情報を見る	정보 보기
+files_info_kind	Kind	類型	種類	종류
+files_info_file	File	檔案	ファイル	파일
+files_info_folder	Folder	資料夾	フォルダ	폴더
+files_info_symlink	Symbolic link	符號連結	シンボリックリンク	심볼릭 링크
+files_info_block	Block device	區塊裝置	ブロックデバイス	블록 장치
+files_info_character	Character device	字元裝置	キャラクターデバイス	문자 장치
+files_info_fifo	Named pipe (FIFO)	具名管線（FIFO）	名前付きパイプ（FIFO）	이름 있는 파이프(FIFO)
+files_info_socket	Socket	通訊端	ソケット	소켓
+files_info_special	Special file	特殊檔案	特殊ファイル	특수 파일
+files_info_location	Path	路徑	パス	경로
+files_info_original	Original path	原始路徑	元のパス	원래 경로
+files_info_target	Link target	連結目標	リンク先	링크 대상
+files_info_size	Logical size	邏輯大小	論理サイズ	논리 크기
+files_info_allocated	Allocated space	已配置空間	割り当て済み領域	할당된 공간
+files_info_modified	Modified	修改時間	変更日時	수정 시간
+files_info_created	Created	建立時間	作成日時	생성 시간
+files_info_accessed	Accessed	存取時間	アクセス日時	접근 시간
+files_info_mode	Permissions	權限	アクセス権	권한
+files_info_owner	Owner (UID)	擁有者 (UID)	所有者 (UID)	소유자 (UID)
+files_info_group	Group (GID)	群組 (GID)	グループ (GID)	그룹 (GID)
+files_info_links	Hard links	硬連結數	ハードリンク数	하드 링크 수
+files_info_inode	Inode	索引節點	アイノード	아이노드
+files_info_calculate	Calculate folder size	計算目錄用量	フォルダの使用量を計算	폴더 사용량 계산
+files_info_total	Folder allocated space	目錄總配置空間	フォルダの割り当て済み領域	폴더 전체 할당 공간
+files_info_children	Direct items	直屬項目	直下の項目	바로 아래 항목
+files_info_scan_errors	Read errors	讀取錯誤	読み取りエラー	읽기 오류
+files_info_skipped_mounts	Skipped mount points	略過的掛載點	除外したマウント先	건너뛴 마운트 지점
+files_info_skipped_cycles	Skipped cycles	略過的循環	除外した循環	건너뛴 순환
+files_info_changed	The folder changed. Reopen Get Info.	資料夾已變更，請重新開啟取得資訊。	フォルダが変更されました。情報を開き直してください。	폴더가 변경되었습니다. 정보를 다시 여세요.
 files_more_folders	More folders	更多資料夾	ほかのフォルダ	폴더 더 보기
 files_tree_limit	Folder tree is full. Collapse a branch to continue.	資料夾樹狀檢視已滿。請收合一個分支再繼續。	フォルダツリーが上限に達しました。分岐を閉じてください。	폴더 트리가 가득 찼습니다. 가지를 접으세요.
 files_root	File system	檔案系統	ファイルシステム	파일 시스템
