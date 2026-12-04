@@ -146,7 +146,7 @@ bool clipboard_paste(char text[CLIPBOARD_CAPACITY]) {
   bool first = guest < 0;
   if (connect_guest()) {
     poll_guest();
-    if (guest >= 0 && (first || host_text || !local) && paste_host(text)) return true;
+    if (guest >= 0 && (first || host_text || !guest_offer || !local) && paste_host(text)) return true;
   }
   if (!local || !*local) return false;
   memcpy(text, local, strlen(local) + 1);

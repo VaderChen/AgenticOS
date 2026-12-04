@@ -11,6 +11,7 @@
 /assets/fonts/noto/*.ttf
 /assets/unifont.hex.gz
 /assets/cangjie5.base.dict.yaml
+/assets/zhuyin-lexicon.json
 /assets/voice/*.wav
 /assets/boot/*.gif
 /tests/fixtures/legacy/*.img.gz

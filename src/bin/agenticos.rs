@@ -34,6 +34,8 @@ fn launch() -> Result<()> {
             "--ota" => return ota::run(args.collect()),
             #[cfg(target_os = "linux")]
             "--vault" => return agenticos::vault::run(args.collect()),
+            #[cfg(target_os = "linux")]
+            "--vault-gui" => return agenticos::vault::run_gui(),
             "--version" => {
                 println!("AgenticOS {}", include_str!("../../VERSION").trim());
                 return Ok(());

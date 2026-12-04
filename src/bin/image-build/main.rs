@@ -1,5 +1,6 @@
 mod disk;
 mod splash;
+mod zhuyin;
 use agenticos::machine::{Arch, executable};
 use anyhow::{Context, Result, ensure};
 use flate2::read::GzDecoder;
@@ -61,6 +62,7 @@ fn resources() -> Result<()> {
         binary.extend(ch.to_le_bytes());
     }
     fs::write("build/cangjie.bin", binary)?;
+    zhuyin::build(&widths)?;
     let source = fs::read_to_string("kernel/strings.tsv")?;
     let mut lines = source.lines();
     let tags = lines

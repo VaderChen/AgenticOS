@@ -11,10 +11,18 @@ case "$#:${1:-}" in
         done
         echo cpu
         exit 0;;
-    1:installed) backend=$("$0" detect) ;;
+    1:installed|3:installed) backend=$("$0" detect) ;;
     *) exit 2;;
 esac
 case "$backend" in cpu|nvidia) ;; *) exit 2;; esac
+switch_provider=no
+if [ "$#" = 3 ]; then
+    case "$2" in ""|openai|claude|custom|local) ;; *) exit 2;; esac
+    case "$3" in keep|remove) ;; *) exit 2;; esac
+    switch_provider=yes
+    provider_from=$2
+    provider_choice=$3
+fi
 [ "$(id -u)" = 0 ]
 agent=/opt/agenticos/agenticos
 repo=https://dl-cdn.alpinelinux.org/alpine/v3.24/community
@@ -107,6 +115,10 @@ until wget -q -T 2 -O /dev/null http://127.0.0.1:17865/health 2>> "$log"; do
     sleep 1
 done
 rc-update add agenticos-local-ai default >> "$log" 2>&1
-"$agent" --provider-setup activate-local installed
+if [ "$switch_provider" = yes ]; then
+    "$agent" --provider-setup activate-local installed "$provider_from" "$provider_choice"
+else
+    "$agent" --provider-setup activate-local installed
+fi
 rm -f /etc/agenticos/local-ai.pending.json
 printf 'ready 100\n'

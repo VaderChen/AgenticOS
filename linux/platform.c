@@ -16,6 +16,7 @@
 #include "power.h"
 #include "webview/client.h"
 #include "terminal.h"
+#include "vault-view.h"
 #include <errno.h>
 #include <dirent.h>
 #include <fcntl.h>
@@ -164,7 +165,7 @@ static void idle(void) {
       {screen_awake ? terminal_fd(false) : -1, POLLIN, 0}, {input_watch, POLLIN, 0},
       {screen_awake ? browser_update_fd() : -1, POLLIN, 0},
       {desktop_active ? monitor_fd() : -1, POLLIN, 0},
-      {screen_awake ? terminal_fd(true) : -1, POLLIN, 0},
+      {desktop_active ? vault_view_fd() : -1, POLLIN, 0},
       {graphics_event_fd(), POLLIN, 0}};
   for (unsigned i = 0; i < input_count; i++)
     waiters[i + FIRST_INPUT] = (struct pollfd){inputs[i].fd, POLLIN, 0};
@@ -316,6 +317,7 @@ static void enumerate_inputs(void) {
       ++i;
       continue;
     }
+    desktop_cancel_input_shift();
     for (unsigned key = 0; key < 128; ++key) {
       if (!inputs[i].keys[key]) continue;
       bool held = false;

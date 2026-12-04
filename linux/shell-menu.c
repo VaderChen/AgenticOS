@@ -94,7 +94,7 @@ void shell_draw_bar(int w, const char *clock, bool wireless, int network, int ch
     if (p.id == WIN_POWER && charge >= 0 && charge < 16)
       color = 0xffc489;
     linux_icon(p.id == WIN_WIFI && !wireless ? IC_CABLE : p.icon, left + (ITEM_PITCH - 22) / 2, 3, 22, color, value);
-    if ((p.id == WIN_PLANS && plan_active()) || (p.id == WIN_INPUT && desktop_cangjie()) ||
+    if ((p.id == WIN_PLANS && plan_active()) || (p.id == WIN_INPUT && desktop_input_option()) ||
         (p.id == WIN_VOICE && desktop_voice_locale() != 0))
       rounded(left + ITEM_PITCH - 8, 19, 4, 4, 2, 0xb5f2cf);
   }

@@ -9,10 +9,10 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::BTreeSet,
-    fs::{self, File},
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File, OpenOptions},
     io::{self, Read, Write},
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool},
 };
@@ -23,7 +23,7 @@ const LOCAL_MODEL: &str = "Qwen3-0.6B";
 const LOCAL_BASE: &str = "http://127.0.0.1:17865/v1";
 const LOCAL_PENDING: &str = "local-ai.pending.json";
 
-#[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Openai,
@@ -31,6 +31,27 @@ pub enum Kind {
     Local,
     #[default]
     Custom,
+}
+
+impl Kind {
+    fn parse(value: &str) -> Result<Self> {
+        match value {
+            "openai" => Ok(Self::Openai),
+            "claude" => Ok(Self::Claude),
+            "custom" => Ok(Self::Custom),
+            "local" => Ok(Self::Local),
+            _ => bail!("未知供應商"),
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Openai => "openai",
+            Self::Claude => "claude",
+            Self::Custom => "custom",
+            Self::Local => "local",
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -91,20 +112,19 @@ impl Provider {
         Ok(url)
     }
     pub fn load(path: &Path) -> Result<Option<Self>> {
-        let f = match File::open(path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            r => r?,
-        };
-        let m = f.metadata()?;
-        ensure!(
-            m.is_file() && m.permissions().mode() & 0o077 == 0 && m.len() <= 32768,
-            "供應商設定檔權限或大小不符"
-        );
-        let provider: Self =
-            serde_json::from_reader(f).map_err(|_| anyhow::anyhow!("供應商設定檔格式不符"))?;
-        provider.validate(true)?;
-        Ok(Some(provider))
+        Ok(Profiles::load(path)?.map(|profiles| profiles.active))
     }
+
+    fn caption(&self) -> Result<String> {
+        let label = match self.provider {
+            Kind::Openai => "OpenAI".into(),
+            Kind::Claude => "Claude".into(),
+            Kind::Local => "Local AI".into(),
+            Kind::Custom => self.validate(true)?.host_str().unwrap_or("API").to_owned(),
+        };
+        Ok(format!("{label} · {}", self.model))
+    }
+
     pub fn into_model(self, client: Http) -> Result<Box<dyn Model>> {
         Ok(match self.provider {
             Kind::Claude => Box::new(Claude::new(client, self.base, self.key, self.model)),
@@ -117,16 +137,10 @@ impl Provider {
             _ => Box::new(Responses::new(client, &self.base, self.key, self.model)),
         })
     }
+
     fn save(&self, path: &Path) -> Result<()> {
         self.validate(true)?;
-        let parent = path.parent().context("缺少設定目錄")?;
-        fs::create_dir_all(parent)?;
-        let mut tmp = NamedTempFile::new_in(parent)?;
-        serde_json::to_writer(tmp.as_file_mut(), self)?;
-        tmp.as_file().sync_all()?;
-        tmp.persist(path)?;
-        File::open(parent)?.sync_all()?;
-        Ok(())
+        save_private(path, self)
     }
     fn models(&self, http: &Http, mut out: impl Write) -> Result<()> {
         self.validate(false)?;
@@ -188,6 +202,105 @@ impl Provider {
         bail!("模型清單超出限制")
     }
 }
+
+#[derive(Deserialize, Serialize)]
+struct Profiles {
+    #[serde(flatten)]
+    active: Provider,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    retained: BTreeMap<Kind, Provider>,
+}
+
+impl Profiles {
+    fn load(path: &Path) -> Result<Option<Self>> {
+        let f = match File::open(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            r => r?,
+        };
+        let m = f.metadata()?;
+        ensure!(
+            m.is_file() && m.permissions().mode() & 0o077 == 0 && m.len() <= 32768,
+            "供應商設定檔權限或大小不符"
+        );
+        let profiles: Self =
+            serde_json::from_reader(f).map_err(|_| anyhow::anyhow!("供應商設定檔格式不符"))?;
+        profiles.active.validate(true)?;
+        for (kind, provider) in &profiles.retained {
+            ensure!(
+                *kind != profiles.active.provider && *kind == provider.provider,
+                "供應商分類不符"
+            );
+            provider.validate(true)?;
+        }
+        Ok(Some(profiles))
+    }
+}
+
+fn save_private(path: &Path, value: &impl Serialize) -> Result<()> {
+    let parent = path.parent().context("缺少設定目錄")?;
+    fs::create_dir_all(parent)?;
+    let mut tmp = NamedTempFile::new_in(parent)?;
+    serde_json::to_writer(tmp.as_file_mut(), value)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path)?;
+    File::open(parent)?.sync_all()?;
+    Ok(())
+}
+
+#[derive(Default)]
+struct Switch {
+    expected: Option<Option<Kind>>,
+    remove: bool,
+}
+
+impl Switch {
+    fn parse(expected: &str, action: &str) -> Result<Self> {
+        let expected = if expected.is_empty() {
+            None
+        } else {
+            Some(Kind::parse(expected)?)
+        };
+        ensure!(
+            matches!(action, "keep" | "remove") && (action != "remove" || expected.is_some()),
+            "供應商切換選項不符"
+        );
+        Ok(Self {
+            expected: Some(expected),
+            remove: action == "remove",
+        })
+    }
+
+    fn apply(self, path: &Path, target: Kind, replacement: Option<Provider>) -> Result<()> {
+        let parent = path.parent().context("缺少設定目錄")?;
+        fs::create_dir_all(parent)?;
+        let lock = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(path.with_extension("lock"))?;
+        lock.lock()?;
+        let old = Profiles::load(path)?;
+        let active = old.as_ref().map(|profiles| profiles.active.provider);
+        ensure!(
+            self.expected.is_none_or(|expected| expected == active),
+            "使用中的供應商已變更"
+        );
+        ensure!(!self.remove || active != Some(target), "請選擇另一個供應商");
+        let (prior, mut retained) = old.map_or_else(
+            || (None, BTreeMap::new()),
+            |profiles| (Some(profiles.active), profiles.retained),
+        );
+        let saved = retained.remove(&target);
+        let active = replacement.or(saved).context("找不到已保留的供應商設定")?;
+        ensure!(active.provider == target, "供應商分類不符");
+        active.validate(true)?;
+        if let Some(prior) = prior.filter(|prior| !self.remove && prior.provider != target) {
+            retained.insert(prior.provider, prior);
+        }
+        save_private(path, &Profiles { active, retained })
+    }
+}
 fn new_local() -> Provider {
     use std::fmt::Write as _;
     let mut key = String::with_capacity(64);
@@ -210,9 +323,13 @@ fn local_pending(path: &Path) -> Result<Provider> {
 
 /// 以匿名管線傳遞 UI 欄位，不把金鑰放在程序參數或日誌。
 pub fn setup(args: Vec<String>) -> Result<()> {
-    let [action, scope] = args.as_slice() else {
+    let [action, scope, options @ ..] = args.as_slice() else {
         bail!("缺少供應商操作")
     };
+    ensure!(
+        options.is_empty() || (action == "activate-local" && scope == "installed"),
+        "供應商操作參數不符"
+    );
     let path = match scope.as_str() {
         "live" => PathBuf::from("/run/agenticos-installer/provider.json"),
         "installed" => path(),
@@ -220,13 +337,17 @@ pub fn setup(args: Vec<String>) -> Result<()> {
     };
     if action == "status" {
         if let Some(p) = Provider::load(&path)? {
-            let label = match p.provider {
-                Kind::Openai => "OpenAI".into(),
-                Kind::Claude => "Claude".into(),
-                Kind::Local => "Local AI".into(),
-                Kind::Custom => p.validate(true)?.host_str().unwrap_or("API").to_owned(),
-            };
-            println!("{label} · {}", p.model);
+            println!("{}", p.caption()?);
+        }
+        return Ok(());
+    }
+    if action == "inventory" {
+        if let Some(profiles) = Profiles::load(&path)? {
+            let active = profiles.active;
+            println!("active\t{}\t{}", active.provider.id(), active.caption()?);
+            for kind in profiles.retained.keys() {
+                println!("retained\t{}", kind.id());
+            }
         }
         return Ok(());
     }
@@ -247,7 +368,12 @@ pub fn setup(args: Vec<String>) -> Result<()> {
             return Ok(());
         }
         ("activate-local", "installed") => {
-            return local_pending(&path)?.save(&path);
+            let switch = match options {
+                [] => Switch::default(),
+                [expected, action] => Switch::parse(expected, action)?,
+                _ => bail!("供應商切換選項不符"),
+            };
+            return switch.apply(&path, Kind::Local, Some(local_pending(&path)?));
         }
         _ => {}
     }
@@ -255,14 +381,24 @@ pub fn setup(args: Vec<String>) -> Result<()> {
     io::stdin().take(8193).read_to_string(&mut data)?;
     ensure!(data.len() <= 8192, "設定太長");
     let fields: Vec<_> = data.split_terminator('\n').collect();
-    let [kind, base, key, model] = fields.as_slice() else {
-        bail!("供應商設定欄位不符")
+    let (kind, base, key, model, switch) = match (action.as_str(), fields.as_slice()) {
+        ("activate", [kind, expected, choice]) => {
+            return Switch::parse(expected, choice)?.apply(&path, Kind::parse(kind)?, None);
+        }
+        ("save-switch", [kind, base, key, model, expected, choice]) => {
+            (*kind, *base, *key, *model, Switch::parse(expected, choice)?)
+        }
+        ("save" | "models", [kind, base, key, model]) => {
+            (*kind, *base, *key, *model, Switch::default())
+        }
+        _ => bail!("供應商設定欄位不符"),
     };
-    let (provider, base) = match *kind {
-        "openai" => (Kind::Openai, "https://api.openai.com/v1"),
-        "claude" => (Kind::Claude, "https://api.anthropic.com/v1"),
-        "custom" => (Kind::Custom, *base),
-        _ => bail!("未知供應商"),
+    let provider = Kind::parse(kind)?;
+    let base = match provider {
+        Kind::Openai => "https://api.openai.com/v1",
+        Kind::Claude => "https://api.anthropic.com/v1",
+        Kind::Custom => base,
+        Kind::Local => bail!("請使用本地 AI 安裝程序"),
     };
     let p = Provider {
         provider,
@@ -271,7 +407,7 @@ pub fn setup(args: Vec<String>) -> Result<()> {
         model: model.to_string(),
     };
     match action.as_str() {
-        "save" => p.save(&path),
+        "save" | "save-switch" => switch.apply(&path, p.provider, Some(p)),
         "models" => p.models(
             &Http::new(Arc::new(AtomicBool::new(false)))?,
             io::stdout().lock(),
@@ -283,6 +419,68 @@ pub fn setup(args: Vec<String>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fixture(provider: Kind) -> Provider {
+        let base = match provider {
+            Kind::Openai => "https://api.openai.com/v1",
+            Kind::Claude => "https://api.anthropic.com/v1",
+            Kind::Custom => "https://example.invalid/v1",
+            Kind::Local => return new_local(),
+        };
+        Provider {
+            provider,
+            base: base.into(),
+            model: "fixture-model".into(),
+            key: format!("test-key-{}", provider.id()),
+        }
+    }
+
+    #[test]
+    fn switches_between_saved_and_removed_provider_profiles() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("provider.json");
+        fixture(Kind::Openai).save(&path)?;
+        Switch::parse("openai", "keep")?.apply(&path, Kind::Claude, Some(fixture(Kind::Claude)))?;
+        let profiles = Profiles::load(&path)?.unwrap();
+        assert!(profiles.active.provider == Kind::Claude);
+        assert_eq!(profiles.retained[&Kind::Openai].key, "test-key-openai");
+        assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o777, 0o600);
+
+        let before = fs::read(&path)?;
+        assert!(
+            Switch::parse("openai", "remove")?
+                .apply(&path, Kind::Local, Some(new_local()))
+                .is_err()
+        );
+        assert!(
+            Switch::parse("claude", "remove")?
+                .apply(&path, Kind::Local, None)
+                .is_err()
+        );
+        assert!(
+            Switch::parse("claude", "remove")?
+                .apply(&path, Kind::Custom, Some(fixture(Kind::Openai)))
+                .is_err()
+        );
+        assert_eq!(fs::read(&path)?, before);
+
+        Switch::parse("claude", "remove")?.apply(&path, Kind::Openai, None)?;
+        let profiles = Profiles::load(&path)?.unwrap();
+        assert!(profiles.active.provider == Kind::Openai);
+        assert_eq!(profiles.active.key, "test-key-openai");
+        assert!(profiles.retained.is_empty());
+        assert!(!fs::read_to_string(&path)?.contains("test-key-claude"));
+        assert!(
+            Switch::parse("openai", "keep")?
+                .apply(&path, Kind::Claude, None)
+                .is_err()
+        );
+        Switch::parse("openai", "keep")?.apply(&path, Kind::Local, Some(new_local()))?;
+        Switch::parse("local", "keep")?.apply(&path, Kind::Openai, None)?;
+        Switch::parse("openai", "keep")?.apply(&path, Kind::Local, None)?;
+        assert!(Provider::load(&path)?.unwrap().provider == Kind::Local);
+        Ok(())
+    }
 
     #[test]
     fn local_provider_requires_the_exact_loopback_service() -> Result<()> {

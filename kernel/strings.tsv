@@ -405,3 +405,53 @@ unlock_password	Unlock with your account password	使用帳號密碼解鎖	ア�
 unlock	Unlock	解鎖	ロック解除	잠금 해제
 lock_need_account	Configure a local login account first.	請先設定可登入的本機帳號。	先にローカルアカウントを設定してください。	먼저 로컬 계정을 설정하세요.
 credential_vault	Credential Vault	憑證金庫	認証情報保管庫	자격 증명 보관함
+vault_alias	Entry name	項目名稱	項目名	항목 이름
+vault_ip	IP address	IP 位址	IP アドレス	IP 주소
+vault_url	HTTPS address	HTTPS 網址	HTTPS アドレス	HTTPS 주소
+vault_host	Host name or IP address	主機名稱或 IP 位址	ホスト名または IP アドレス	호스트 이름 또는 IP 주소
+vault_port	Port (default 22)	連接埠（預設 22）	ポート（既定値 22）	포트 (기본값 22)
+vault_host_key	Verified host public key	已核對的主機公鑰	確認済みホスト公開鍵	확인된 호스트 공개 키
+vault_key_file	Local private key file path	本機私鑰檔案路徑	ローカル秘密鍵のパス	로컬 개인 키 파일 경로
+vault_username	Username	使用者名稱	ユーザー名	사용자 이름
+vault_password	Password	密碼	パスワード	암호
+vault_token	API key or token	API 金鑰或權杖	API キーまたはトークン	API 키 또는 토큰
+vault_key_phrase	Private key passphrase (optional)	私鑰密語（選填）	秘密鍵パスフレーズ（任意）	개인 키 암호문 (선택 사항)
+vault_unlock	Vault passphrase	金庫密語	保管庫のパスフレーズ	보관함 암호문
+vault_new_phrase	Create a passphrase of at least 12 characters	建立至少 12 個字元的金庫密語	12 文字以上のパスフレーズを作成	12자 이상의 암호문 만들기
+vault_repeat_phrase	Repeat the passphrase	再次輸入金庫密語	パスフレーズを再入力	암호문 다시 입력
+vault_kind	Credential type	憑證類型	認証情報の種類	자격 증명 유형
+vault_auth	Authentication method	驗證方式	認証方式	인증 방법
+vault_auth_none	No authentication	免驗證	認証なし	인증 없음
+vault_auth_basic	Username and password	帳號與密碼	ユーザー名とパスワード	사용자 이름 및 암호
+vault_https	HTTPS	HTTPS	HTTPS	HTTPS
+vault_ssh	SSH	SSH	SSH	SSH
+vault_sftp	SFTP	SFTP	SFTP	SFTP
+vault_review	Review the destination requested by the agent	核對 Agent 請求的目的地	エージェントの要求先を確認	에이전트가 요청한 대상 확인
+vault_replace	Replace this entry?	要更新這筆項目嗎？	この項目を更新しますか？	이 항목을 바꾸시겠습니까?
+vault_delete_prompt	Delete this credential?	要刪除這筆憑證嗎？	この認証情報を削除しますか？	이 자격 증명을 삭제하시겠습니까?
+vault_grant_prompt	Allow the agent to verify this connection for five minutes?	允許 Agent 在五分鐘內驗證此連線？	エージェントに 5 分間の接続確認を許可しますか？	에이전트에 5분간 연결 확인을 허용하시겠습니까?
+vault_confirm	Confirm	確認	確認	확인
+vault_working	Opening or updating the vault	正在開啟或更新金庫	保管庫を開くか更新しています	보관함을 열거나 업데이트하는 중
+vault_empty	No credentials saved	尚無憑證	保存済みの認証情報がありません	저장된 자격 증명 없음
+vault_add	Add	新增	追加	추가
+vault_edit	Edit	編輯	編集	편집
+vault_authorize	Authorize	授權	許可	권한 부여
+vault_saved	Credential saved	憑證已儲存	認証情報を保存しました	자격 증명 저장됨
+vault_deleted	Credential deleted	憑證已刪除	認証情報を削除しました	자격 증명 삭제됨
+vault_locked	Vault locked	金庫已鎖定	保管庫をロックしました	보관함 잠김
+vault_error	Check the fields and try again	請核對欄位後重試	入力内容を確認して再試行してください	입력 내용을 확인하고 다시 시도하세요
+vault_unlock_error	The passphrase is incorrect or the vault has changed	密語不正確或金庫已變更	パスフレーズが違うか保管庫が変更されました	암호문이 틀렸거나 보관함이 변경되었습니다
+vault_phrase_error	Check the passphrase length and confirmation	請確認密語長度及兩次輸入是否相同	パスフレーズの長さと確認を確認してください	암호문 길이와 일치 여부를 확인하세요
+vault_conflict	This name is already assigned to a different destination	同名項目的目的地不同	同名の項目に別の接続先が設定されています	같은 이름의 항목에 다른 대상이 지정되었습니다
+vault_lease	Connection verification authorized for five minutes	已授權 Agent 對此連線驗證五分鐘	接続確認を 5 分間許可しました	5분간 연결 확인 권한이 부여되었습니다
+vault_end_lease	End authorization	結束授權	許可を終了	권한 종료
+vault_reopen	Reopen	重新開啟	開き直す	다시 열기
+vault_review_request	Review request	檢視請求	要求を確認	요청 검토
+ime_zhuyin	Zhuyin	注音（大千式）	注音（大千式）	주음부호 (대천식)
+ime_romaji	Japanese Romaji	日文羅馬字	ローマ字入力	일본어 로마자
+ime_hangul	Korean Romanization	韓文羅馬字	韓国語ローマ字	한글 로마자 입력
+provider_switch	Switch AI provider	切換 AI 供應商	AI プロバイダーを切り替える	AI 제공업체 전환
+provider_switch_hint	Choose what to do with the current provider’s settings. Changes apply after the switch succeeds.	選擇如何處理目前供應商的設定。切換成功後才會套用。	現在のプロバイダー設定の扱いを選択してください。切り替えが完了した時点で適用されます。	현재 제공업체 설정의 처리 방법을 선택하세요. 전환이 완료되면 적용됩니다.
+provider_keep	Keep settings	保留設定	設定を保持	설정 유지
+provider_remove	Remove settings	移除設定	設定を削除	설정 삭제
+provider_retained	Saved	已儲存	保存済み	저장됨

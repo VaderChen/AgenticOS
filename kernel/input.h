@@ -6,8 +6,12 @@ enum {
     KEY_BACKSPACE = 14,
     KEY_TAB = 15,
     KEY_ENTER = 28,
+    KEY_LEFT_CTRL = 29,
     KEY_LEFT_SHIFT = 42,
+    KEY_COPY = 46,
+    KEY_PASTE = 47,
     KEY_RIGHT_SHIFT = 54,
+    KEY_LEFT_ALT = 56,
     KEY_SPACE = 57,
     KEY_CAPSLOCK = 58,
     KEY_F1 = 59,
@@ -21,12 +25,16 @@ enum {
     KEY_F9,
     KEY_F10,
     KEY_KP_ENTER = 96,
+    KEY_RIGHT_CTRL = 97,
+    KEY_RIGHT_ALT = 100,
     KEY_UP = 103,
     KEY_PAGEUP = 104,
     KEY_LEFT = 105,
     KEY_RIGHT = 106,
     KEY_DOWN = 108,
     KEY_PAGEDOWN = 109,
-    KEY_DELETE = 111
+    KEY_DELETE = 111,
+    KEY_LEFT_SUPER = 125,
+    KEY_RIGHT_SUPER = 126
 };
 void on_key(unsigned key, bool down);

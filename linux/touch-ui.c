@@ -12,6 +12,7 @@
 #include "icons.h"
 #include "shell-menu.h"
 #include "terminal.h"
+#include "vault-view.h"
 #include "monitor-view.h"
 #include "hardware-view.h"
 #include "bluetooth-view.h"
@@ -38,7 +39,7 @@ static enum WifiField wifi_field;
 static char local_admin[33];
 static char ssid[33], pass[65], notice[100];
 static bool keyboard_shown, shifted, symbols, hw_shift;
-static unsigned clipboard_modifiers, clipboard_shifts;
+static unsigned clipboard_modifiers;
 void input_paste_line(const char *text, void (*put)(char)) {
   for (const unsigned char *p = (const unsigned char *)text; *p && *p != '\r' && *p != '\n'; ++p)
     if (*p >= 32 && *p < 127) put((char)*p);
@@ -134,7 +135,10 @@ static const char *letters[] = {"1234567890", "qwertyuiop", "asdfghjkl",
 static const char *marks[] = {"!@#$%^&*()", "-_=+[]{}<>", ";:'\"/\\|`~",
                               ",.? "};
 
-static const char *row(int i) { return symbols ? marks[i] : letters[i]; }
+static const char *row(int i) {
+  static const char *const zhuyin[] = {"1234567890-", "qwertyuiop", "asdfghjkl;", "zxcvbnm,./"};
+  return symbols ? marks[i] : desktop_zhuyin_keyboard() ? zhuyin[i] : letters[i];
+}
 static bool inside(int x, int y, int left, int top, int w, int h) {
   return x >= left && x < left + w && y >= top && y < top + h;
 }
@@ -175,6 +179,7 @@ static bool config_save(void) {
 }
 static void character(char c) {
   input_caret_reset();
+  if (window_focus()==WIN_VAULT) { vault_view_character(c); return; }
   if (window_focus()==WIN_INSTALL) { install_view_character(c); return; }
   if (window_focus()==WIN_PROVIDER) { provider_character(c); return; }
   if (window_focus() == WIN_BLUETOOTH) { bluetooth_character(c); return; }
@@ -248,12 +253,16 @@ static void keyboard_accept(void) {
       shifted = symbols = false;
     }
     return;
-  } else if (focus == WIN_TERMINAL || focus == WIN_VAULT) {
-    terminal_bytes(focus == WIN_VAULT, "\r");
+  } else if (focus == WIN_TERMINAL) {
+    terminal_bytes(false, "\r");
+  } else if (focus == WIN_VAULT && vault_view_editing()) {
+    vault_view_key(KEY_ENTER, true);
   } else if (focus == WIN_BROWSER) {
     browser_enter();
   } else if (focus == WIN_PLANS && plan_editor()) {
-    plan_submit();
+    if (!desktop_commit_input()) plan_submit();
+  } else {
+    desktop_commit_input();
   }
   keyboard_hide();
 }
@@ -292,7 +301,8 @@ void linux_open_panel(enum WinId id) {
   if (id == WIN_DEVELOPMENT) development_open();
   if (id == WIN_OTA) ota_view_open();
   if (id == WIN_BLUETOOTH) bluetooth_open();
-  if (id==WIN_TERMINAL || id==WIN_VAULT) terminal_open(id==WIN_VAULT, NULL);
+  if (id==WIN_TERMINAL) terminal_open(false, NULL);
+  if (id==WIN_VAULT) vault_view_open(NULL);
   if (id==WIN_BROWSER) browser_open();
   if (id==WIN_PLANS) plan_view_open();
   if (id == WIN_APPS)
@@ -309,10 +319,10 @@ static bool option_panel(enum WinId id) {
   return id == WIN_INPUT || id == WIN_LANGUAGE || id == WIN_VOICE;
 }
 static unsigned option_count(enum WinId id) {
-  return id == WIN_INPUT ? 3 : UI_LANGUAGE_COUNT + (id == WIN_VOICE);
+  return id == WIN_INPUT ? desktop_input_count() + 1 : UI_LANGUAGE_COUNT + (id == WIN_VOICE);
 }
 static unsigned selected_option(enum WinId id) {
-  return id == WIN_INPUT   ? (unsigned)desktop_cangjie()
+  return id == WIN_INPUT   ? desktop_input_option()
          : id == WIN_VOICE ? (desktop_voice_follows_system() ? 0 : desktop_voice_locale() + 1)
                            : desktop_locale();
 }
@@ -337,15 +347,15 @@ static void save_speech_rate(void) {
 }
 void linux_vault_frame(const char *text) {
   if (screen_guard_active() || !*text) return;
-  terminal_request(text);
-  linux_open_panel(WIN_VAULT);
+  keyboard_hide();
+  vault_view_open(text);
+  window_open(WIN_VAULT);
 }
 void linux_speech_rate_frame(const char *text) {
   int rate = atoi(text);
   if (rate >= 50 && rate <= 150 && speech_offset < 0) speech_rate = rate;
 }
 static void option_content(enum WinId id, int w) {
-  const char *inputs[] = {"ABC", tr(T_cangjie), tr(T_show_keyboard)};
   int top = id == WIN_VOICE ? VOICE_OPTION_TOP : OPTION_TOP;
   if (id == WIN_VOICE) {
     control_card(4, 3, w - 8, 62);
@@ -362,7 +372,8 @@ static void option_content(enum WinId id, int w) {
   for (unsigned i = 0; i < option_count(id); ++i) {
     int y = top + (int)i * OPTION_ROW;
     control_row(10, y, w - 20, OPTION_ROW - 4, i == chosen);
-    const char *name = id == WIN_INPUT ? inputs[i] : id == WIN_VOICE && i == 0
+    const char *name = id == WIN_INPUT ? (i == desktop_input_count() ? tr(T_show_keyboard) : desktop_input_name(i))
+                       : id == WIN_VOICE && i == 0
                        ? tr(T_follow_system) : desktop_locale_name(i - (id == WIN_VOICE));
     label(22, y + 11, name, INK, 1, w - 50);
     if (i == chosen)
@@ -386,12 +397,9 @@ static void option_hit(enum WinId id, int x, int y, int w) {
     desktop_set_language(index);
   else if (id == WIN_VOICE)
     desktop_set_voice(index ? index - 1 : UI_LANGUAGE_COUNT);
-  else if (index == 2)
+  else if (index == desktop_input_count())
     keyboard_toggle();
-  else if (index != (unsigned)desktop_cangjie()) {
-    on_key(KEY_F2, true);
-    on_key(KEY_F2, false);
-  }
+  else desktop_select_input(index);
 }
 enum {
   BRIGHTNESS_INSET = TRACK_INSET, BRIGHTNESS_Y = 48,
@@ -485,7 +493,8 @@ static void window_content(enum WinId id, int w, int h) {
   if (id == WIN_BLUETOOTH) { bluetooth_draw(w, h); return; }
   if (id == WIN_HARDWARE) { hardware_draw(w, h); return; }
   if(id==WIN_MONITOR){monitor_draw(w,h);return;}
-  if(id==WIN_TERMINAL || id==WIN_VAULT){terminal_draw(id==WIN_VAULT,w,h);return;}
+  if(id==WIN_TERMINAL){terminal_draw(false,w,h);return;}
+  if(id==WIN_VAULT){vault_view_draw(w,h);return;}
   if(id==WIN_BROWSER){browser_draw(w,h);return;}
   if(id==WIN_PLANS){plan_view_draw(w,h);return;}
   if (id == WIN_CONTENT) {
@@ -563,11 +572,13 @@ static void window_content(enum WinId id, int w, int h) {
     }
   } else if (id == WIN_APPS || id == WIN_CONSOLE) {
     const struct Window *p = window_get(id);
+    char reading[160] = "";
+    if (window_focus() == id) desktop_input_preview(reading, sizeof reading);
     linux_viewport(p->x + 2 - SIDE, p->y + 36 - 65, p->x + 2, p->y + 36, w, h);
     if (id == WIN_APPS)
-      app_draw(w + SIDE, h + 65, "", "");
+      app_draw(w + SIDE, h + 65, "", reading);
     else
-      console_draw(w + SIDE, h + 65, "");
+      console_draw(w + SIDE, h + 65, reading);
   } else if(id==WIN_VOLUME){
     int volume=display_volume;
     if(volume<0){label(16,25,tr(T_audio_missing),DIM,1,w-12);return;}
@@ -618,11 +629,11 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
   if(id==WIN_MONITOR){monitor_tap(x,y,w,h);return;}
   if(id==WIN_PLANS){plan_view_tap(x,y,w,h);return;}
   if(id==WIN_BROWSER){if(browser_tap(x,y,w,h))keyboard_toggle();return;}
-  if(id==WIN_TERMINAL || id==WIN_VAULT){
-    bool vault=id==WIN_VAULT;
-    if(terminal_fd(vault)<0) terminal_open(vault, NULL);
-    if(y>=h-39 && x>=w-78)terminal_scroll(vault, x<w-43?5:-5);
-    else if(y>=h-39 && x>=w-144 && x<w-78)terminal_interrupt(vault);
+  if(id==WIN_VAULT){vault_view_tap(x,y,w,h);return;}
+  if(id==WIN_TERMINAL){
+    if(terminal_fd(false)<0) terminal_open(false, NULL);
+    if(y>=h-39 && x>=w-78)terminal_scroll(false, x<w-43?5:-5);
+    else if(y>=h-39 && x>=w-144 && x<w-78)terminal_interrupt(false);
     else if(y>=h-39 && x>=w-202)keyboard_toggle();
     return;
   }
@@ -708,12 +719,14 @@ static bool editable(enum WinId id) {
   case WIN_WIFI: return wifi_setup && wifi_field != WIFI_NO_FIELD;
   case WIN_BLUETOOTH: return bluetooth_editing();
   case WIN_MONITOR: return monitor_editing();
-  case WIN_TERMINAL: case WIN_VAULT: return true;
+  case WIN_TERMINAL: return true;
+  case WIN_VAULT: return vault_view_editing();
   default: return desktop_clipboard_editor() != NULL;
   }
 }
 static const char *copy_value(enum WinId id) {
   switch (id) {
+  case WIN_VAULT: return vault_view_copy_text();
   case WIN_PROVIDER: return provider_copy_text();
   case WIN_INSTALL: return install_view_copy_text();
   case WIN_WIFI: return wifi_field == WIFI_SSID ? ssid : NULL;
@@ -730,14 +743,16 @@ static void clipboard_action(bool paste) {
   }
   char text[CLIPBOARD_CAPACITY];
   if (clipboard_paste(text)) {
-    if (id == WIN_TERMINAL || id == WIN_VAULT) {
+    if (id == WIN_VAULT) {
+      vault_view_paste(text);
+    } else if (id == WIN_TERMINAL) {
       /* Enter 保持由使用者控制。貼入終端機的一律是單行文字。 */
       char *end = text + strcspn(text, "\r\n");
       *end = 0;
       char line[CLIPBOARD_CAPACITY] = "";
       clipboard_append(line, sizeof line, text);
       for (char *p = line; *p; ++p) if (*p == '\t') *p = ' ';
-      terminal_bytes(id == WIN_VAULT, line);
+      terminal_bytes(false, line);
       explicit_bzero(line, sizeof line);
     } else if (desktop_clipboard_editor()) {
       desktop_clipboard_paste(text);
@@ -764,7 +779,8 @@ static bool context_field(enum WinId id, int x, int y, int w, int h) {
     else if (y >= 145 && y < 180) wifi_field = WIFI_PASSWORD;
     else return false;
     return true;
-  case WIN_TERMINAL: case WIN_VAULT: return y < h - 39;
+  case WIN_TERMINAL: return y < h - 39;
+  case WIN_VAULT: return vault_view_input_hit(x, y, w);
   case WIN_CONSOLE: return x > 20 && x < w - 45 && y >= h - 90 && y < h - 48;
   case WIN_APPS: return app_opened() && x > 20 && x < w - 24 && y >= h - 150 && y < h - 80;
   case WIN_PLANS: return plan_editor() && inside(x, y, 15, 62, w - 30, 75);
@@ -849,14 +865,16 @@ void linux_locked_status_tap(int x, int w) {
   if (shell_keyboard_hit(x, w)) keyboard_toggle();
 }
 void keyboard_draw(int w,int h,const char *accept) {
-  int top=h-KEYBOARD_HEIGHT, kw=(w-20)/10;
+  int top=h-KEYBOARD_HEIGHT, kw=(w-20)/(desktop_zhuyin_keyboard() && !symbols ? 11 : 10);
   rect(0, top, w, h - top, NAV);
   for (int i = 0; i < 4; i++)
     for (int j = 0; row(i)[j]; j++) {
       char c = row(i)[j];
       if (shifted && c >= 'a' && c <= 'z')
         c -= 32;
-      char txt[2] = {c, 0};
+      char txt[5] = {0};
+      unsigned symbol = !symbols && !shifted ? desktop_key_legend(c) : 0;
+      append_unicode(txt, sizeof txt, symbol ? symbol : (unsigned char)c);
       boxed(10 + j * kw, top + 4 + i * 42, kw - 4, 37, txt, false);
     }
   const char *keys[] = {tr(T_shift), symbols ? "ABC" : "#+=", tr(T_space),
@@ -866,7 +884,7 @@ void keyboard_draw(int w,int h,const char *accept) {
           j == 4);
 }
 bool keyboard_tap(int x,int y,int w,int h,void (*input)(char),void (*accept)(void)) {
-  int top=h-KEYBOARD_HEIGHT, kw=(w-20)/10;
+  int top=h-KEYBOARD_HEIGHT, kw=(w-20)/(desktop_zhuyin_keyboard() && !symbols ? 11 : 10);
   if (y >= top) {
     if (x < 10 || x >= w - 10)
       return true;
@@ -910,7 +928,8 @@ void keyboard_reset(void) {
   hw_shift = false;
   wifi_field = WIFI_NO_FIELD;
   context.open = false;
-  clipboard_modifiers = clipboard_shifts = 0;
+  clipboard_modifiers = 0;
+  desktop_reset_input_keys();
   clipboard_clear();
   input_caret_reset();
 }
@@ -963,7 +982,8 @@ void linux_surface_draw(int w, int h) {
     else if (focus == WIN_PROVIDER && provider_editing()) caption = provider_caption();
     else if (focus == WIN_BLUETOOTH && bluetooth_editing()) caption = bluetooth_caption();
     else if (focus == WIN_MONITOR && monitor_editing()) caption = monitor_caption();
-    else if (focus == WIN_TERMINAL || focus == WIN_VAULT || focus == WIN_BROWSER) caption = window_title(focus);
+    else if (focus == WIN_VAULT && vault_view_editing()) caption = vault_view_caption();
+    else if (focus == WIN_TERMINAL || focus == WIN_BROWSER) caption = window_title(focus);
     else if (focus == WIN_NONE || focus == WIN_PLANS || focus == WIN_APPS || focus == WIN_CONSOLE) caption = desktop_editor();
     label(12, bar + 8, caption, INK, 1, right);
   }
@@ -1011,20 +1031,19 @@ bool linux_surface_tap(int x, int y, int w, int h) {
   return desktop_edit_hit(x, y);
 }
 bool linux_surface_key(unsigned key, bool down) {
-  /* Ctrl/Command 作系統捷徑。終端機保留 Ctrl+C 中斷與 Ctrl+V 原有語意。 */
-  unsigned mod = key == 29 ? 1 : key == 97 ? 2 : key == 125 ? 4 : key == 126 ? 8 : 0;
-  unsigned shift = key == KEY_LEFT_SHIFT ? 1 : key == KEY_RIGHT_SHIFT ? 2 : 0;
+  /* Ctrl/Command 作系統剪貼簿捷徑。終端機的 Ctrl+C 保留給前景程序。 */
+  unsigned mod = key == KEY_LEFT_CTRL ? 1 : key == KEY_RIGHT_CTRL ? 2 :
+                 key == KEY_LEFT_SUPER ? 4 : key == KEY_RIGHT_SUPER ? 8 : 0;
   if (mod) clipboard_modifiers = down ? clipboard_modifiers | mod : clipboard_modifiers & ~mod;
-  if (shift) clipboard_shifts = down ? clipboard_shifts | shift : clipboard_shifts & ~shift;
   if (down && context.open) {
     context.open = false;
     if (key == KEY_ESCAPE) return true;
   }
   enum WinId target = window_focus();
-  bool tty = target == WIN_TERMINAL || target == WIN_VAULT;
-  if (clipboard_modifiers && (key == 46 || key == 47) && editable(target) &&
-      (!tty || (key == 47 && (clipboard_shifts || (clipboard_modifiers & 12))))) {
-    if (down) clipboard_action(key == 47);
+  bool tty = target == WIN_TERMINAL;
+  if (clipboard_modifiers && (key == KEY_COPY || key == KEY_PASTE) && editable(target) &&
+      (!tty || key == KEY_PASTE)) {
+    if (down) clipboard_action(key == KEY_PASTE);
     return true;
   }
   if (down && editable(target)) input_caret_reset();
@@ -1085,10 +1104,13 @@ bool linux_surface_key(unsigned key, bool down) {
   bool bluetooth_input = window_focus() == WIN_BLUETOOTH && bluetooth_editing();
   if (window_focus() == WIN_BLUETOOTH && (!bluetooth_input || key == KEY_ESCAPE))
     return bluetooth_key(key, down);
-  if(window_focus()==WIN_TERMINAL || window_focus()==WIN_VAULT)
-    return terminal_key(window_focus()==WIN_VAULT,key,down);
+  if(window_focus()==WIN_TERMINAL)return terminal_key(false,key,down);
+  if(window_focus()==WIN_VAULT)return vault_view_key(key,down);
   if(window_focus()==WIN_BROWSER)return browser_key(key,down);
-  if(window_focus()==WIN_PLANS && plan_editor() && down && (key==KEY_ENTER || key==KEY_KP_ENTER)){plan_submit();keyboard_hide();return true;}
+  if (window_focus() == WIN_PLANS && plan_editor() && down && (key == KEY_ENTER || key == KEY_KP_ENTER)) {
+    if (!desktop_commit_input()) { plan_submit(); keyboard_hide(); }
+    return true;
+  }
   if (app_view_key(key, down))
     return true;
   bool monitor_input=window_focus()==WIN_MONITOR && monitor_editing();
@@ -1154,7 +1176,7 @@ void linux_status_poll(void) {
   apply_pending_brightness();
   bluetooth_poll();
   provider_poll();
-  terminal_poll(); browser_poll(); monitor_poll(); hardware_poll();
+  terminal_poll(); vault_view_poll(); browser_poll(); monitor_poll(); hardware_poll();
   app_view_poll();
   static uint64_t next;
   uint64_t t = hal.millis();

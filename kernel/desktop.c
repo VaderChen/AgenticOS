@@ -1,6 +1,7 @@
 #ifdef AGENTICOS_LINUX
 #include "../linux/controls.h"
 #include "../linux/clipboard.h"
+#include "../linux/ime.h"
 #include "../linux/input-text.h"
 #include "../linux/keyboard.h"
 #include "../linux/display-size.h"
@@ -68,12 +69,18 @@ unsigned desktop_voice_locale(void) { return desktop_voice_follows_system() ? la
 static const char *voice_tag(void) { return locale_tags[desktop_voice_locale()]; }
 static bool apps, console;
 static bool provider_ready;
-static bool dirty = true, moved = true, held, online, bound, busy, recording, ime, details, caps,
+static bool dirty = true, moved = true, held, online, bound, busy, recording, details, caps,
             stream;
 static unsigned shifts;
 static unsigned status_id = T_offline;
-static char tool_activity[128], answer_id[24], account[96], draft[DRAFT], composing[6];
-static unsigned choices[64], choice_count, choice_page;
+static char tool_activity[128], answer_id[24], account[96], draft[DRAFT], composing[49];
+static unsigned ime;
+#ifdef AGENTICOS_LINUX
+static unsigned preferred_ime[UI_LANGUAGE_COUNT], shortcut_modifiers;
+static bool shift_tap, use_katakana;
+static void reset_ime(unsigned index);
+#endif
+static unsigned choices[256], choice_count, choice_page;
 /* 每塊皆可單獨排 Markdown，避免封包或單次排版上限截掉長回覆。 */
 enum { RICH_BLOCK_BYTES = 16384 };
 typedef struct RichBlock {
@@ -919,7 +926,25 @@ static const char *work_status(char *line, size_t size) {
 static void candidate_label(char *buf, size_t cap) {
     if (!ime || !composing[0])
         return;
-    append(buf, cap, composing);
+#ifdef AGENTICOS_LINUX
+    if (ime == IME_JAPANESE) {
+        japanese_reading(composing, buf, cap, use_katakana);
+        return;
+    }
+    if (ime == IME_KOREAN) {
+        korean_reading(composing, buf, cap);
+        return;
+    }
+    if (ime == IME_ZHUYIN) {
+        const unsigned mark[] = {0, 0, 0x02ca, 0x02c7, 0x02cb, 0x02d9};
+        for (const char *p = composing; *p; p++) {
+            unsigned cp = zhuyin_symbol(*p);
+            if (!cp) cp = mark[zhuyin_tone(*p)];
+            if (cp) append_unicode(buf, cap, cp);
+        }
+    } else
+#endif
+        append(buf, cap, composing);
     append(buf, cap, "  ");
     for (unsigned j = 0; j < 5 && choice_page + j < choice_count; j++) {
         char digit[3] = {(char)('1' + j), '.', 0};
@@ -1444,6 +1469,14 @@ static void cursor(void) {
 }
 #endif
 static void candidates(void) {
+    choice_count = choice_page = 0;
+#ifdef AGENTICOS_LINUX
+    if (ime == IME_ZHUYIN) {
+        choice_count = zhuyin_candidates(composing, choices, sizeof choices / sizeof choices[0]);
+        return;
+    }
+    if (ime != IME_CANGJIE) return;
+#endif
     uint32_t key = 0;
     for (const char *p = composing; *p; p++)
         key = key * 27 + (*p - 'a' + 1);
@@ -1456,11 +1489,20 @@ static void candidates(void) {
         else
             hi = mid;
     }
-    choice_count = choice_page = 0;
     while (lo < end && cj_table[lo].key == key && choice_count < 64)
         choices[choice_count++] = cj_table[lo++].code;
 }
 static void commit_choice(unsigned n) {
+#ifdef AGENTICOS_LINUX
+    if (ime == IME_JAPANESE || ime == IME_KOREAN) {
+        char text[IME_CANDIDATE_BYTES];
+        if (ime == IME_JAPANESE) japanese_reading(composing, text, sizeof text, use_katakana);
+        else korean_reading(composing, text, sizeof text);
+        append(editor(), DRAFT, text);
+        composing[0] = 0;
+        return;
+    }
+#endif
     if (choice_page + n >= choice_count)
         return;
     append_unicode(editor(), DRAFT, choices[choice_page + n]);
@@ -1510,6 +1552,9 @@ static unsigned locale_index(const char *tag) {
 void desktop_set_language(unsigned index) {
     if (index >= UI_LANGUAGE_COUNT)
         return;
+#ifdef AGENTICOS_LINUX
+    if (lang != index) reset_ime(IME_ABC);
+#endif
     lang = index;
     if (online) {
         send_frame('G', locale_tags[lang]);
@@ -1566,8 +1611,102 @@ void desktop_clipboard_paste(const char *text) {
     dirty = true;
 }
 
-bool desktop_cangjie(void) { return ime; }
+static const struct LocaleIme { unsigned count, modes[3]; } locale_ime[UI_LANGUAGE_COUNT] = {
+  {1, {IME_ABC}}, {3, {IME_ABC, IME_CANGJIE, IME_ZHUYIN}},
+  {2, {IME_ABC, IME_JAPANESE}}, {2, {IME_ABC, IME_KOREAN}}
+};
+static const unsigned input_labels[] = {T_ime_en, T_cangjie, T_ime_zhuyin, T_ime_romaji, T_ime_hangul};
+static void reset_ime(unsigned method) {
+    ime = method;
+    composing[0] = 0;
+    use_katakana = false;
+    candidates();
+}
+unsigned desktop_input_count(void) { return locale_ime[lang].count; }
+const char *desktop_input_name(unsigned index) {
+    return index == 0 ? "ABC" :
+           index < desktop_input_count() ? tr(input_labels[locale_ime[lang].modes[index]]) : "";
+}
+unsigned desktop_input_option(void) {
+    for (unsigned i = 0; i < desktop_input_count(); i++)
+        if (ime == locale_ime[lang].modes[i]) return i;
+    return 0;
+}
+void desktop_select_input(unsigned index) {
+    if (index >= desktop_input_count()) return;
+    if (index) preferred_ime[lang] = index;
+    if (ime != locale_ime[lang].modes[index]) reset_ime(locale_ime[lang].modes[index]);
+    input_caret_reset();
+    dirty = true;
+}
+static void toggle_input(void) {
+    if (desktop_input_count() > 1)
+        desktop_select_input(ime ? 0 : preferred_ime[lang] ? preferred_ime[lang] : 1);
+}
+bool desktop_commit_input(void) {
+    if (!composing[0]) return false;
+    commit_choice(0);
+    dirty = true;
+    return true;
+}
+void desktop_input_preview(char *buf, size_t cap) { candidate_label(buf, cap); }
+unsigned desktop_key_legend(char c) {
+    if (ime != IME_ZHUYIN || !desktop_clipboard_editor()) return 0;
+    size_t size = length(composing);
+    if (size && zhuyin_tone(composing[size - 1])) return 0;
+    const unsigned mark[] = {0, 0, 0x02ca, 0x02c7, 0x02cb, 0x02d9};
+    unsigned cp = zhuyin_symbol(c);
+    return cp ? cp : mark[zhuyin_tone(c)];
+}
+bool desktop_zhuyin_keyboard(void) { return ime == IME_ZHUYIN && desktop_clipboard_editor(); }
+void desktop_cancel_input_shift(void) { shift_tap = false; }
+void desktop_reset_input_keys(void) { shifts = shortcut_modifiers = 0; shift_tap = false; }
+static bool native_input_key(char c, unsigned scan) {
+    size_t size = length(composing);
+    if (ime == IME_ZHUYIN) {
+        bool choosing = size && zhuyin_tone(composing[size - 1]);
+        if (size && (c == '\t' || scan == KEY_DOWN || scan == KEY_UP)) {
+            if (choice_count) {
+                if (scan == KEY_UP) choice_page = choice_page ? choice_page - 5 : (choice_count - 1) / 5 * 5;
+                else choice_page = choice_page + 5 < choice_count ? choice_page + 5 : 0;
+            }
+            return true;
+        }
+        if (choosing && (c == ' ' || (c >= '1' && c <= '5'))) {
+            commit_choice(c == ' ' ? 0 : (unsigned)(c - '1'));
+            return true;
+        }
+        if (zhuyin_symbol(c)) {
+            if (choosing || size == 3) {
+                commit_choice(0);
+                size = length(composing);
+            }
+            if (size < 3) append_unicode(composing, sizeof composing, c);
+        } else if (size && zhuyin_tone(c)) {
+            append_unicode(composing, sizeof composing, c);
+        } else return false;
+        candidates();
+        return true;
+    }
+    if (ime != IME_JAPANESE && ime != IME_KOREAN) return false;
+    if (size && c == '\t' && ime == IME_JAPANESE) {
+        use_katakana = !use_katakana;
+        return true;
+    }
+    if ((c >= 'a' && c <= 'z') || c == '\'' || c == '-') {
+        if (size == IME_CODE_MAX) commit_choice(0);
+        append_unicode(composing, sizeof composing, c);
+        return true;
+    }
+    if (size && c >= 32) {
+        commit_choice(0);
+        return c == ' ';
+    }
+    return false;
+}
+#endif
 
+#ifdef AGENTICOS_LINUX
 const char *desktop_account_label(void) { return account; }
 bool desktop_edit_hit(int x, int y) {
     if(!advanced && !apps && !console) return false;
@@ -1776,6 +1915,22 @@ void on_key(unsigned scan, bool down) {
 #ifdef AGENTICOS_LINUX
     if (power_waiting()) return;
     if (screen_guard_active()) { screen_guard_key(scan,down); return; }
+    unsigned guard = scan == KEY_LEFT_CTRL ? 1 : scan == KEY_RIGHT_CTRL ? 2 :
+                     scan == KEY_LEFT_ALT ? 4 : scan == KEY_RIGHT_ALT ? 8 :
+                     scan == KEY_LEFT_SUPER ? 16 : scan == KEY_RIGHT_SUPER ? 32 : 0;
+    if (guard) shortcut_modifiers = down ? shortcut_modifiers | guard : shortcut_modifiers & ~guard;
+    unsigned shift = scan == KEY_LEFT_SHIFT ? 1 : scan == KEY_RIGHT_SHIFT ? 2 : 0;
+    if (shift) {
+        if (down && !(shifts & shift)) {
+            shift_tap = !shifts && !shortcut_modifiers && !*deleting_id && desktop_clipboard_editor();
+            shifts |= shift;
+        } else if (!down) {
+            bool toggle = shift_tap && shifts == shift && desktop_clipboard_editor();
+            shifts &= ~shift;
+            shift_tap = false;
+            if (toggle) toggle_input();
+        }
+    } else if (down) shift_tap = false;
 #endif
     if (*deleting_id) {
         if (down) {
@@ -1801,11 +1956,13 @@ void on_key(unsigned scan, bool down) {
     if (scan == KEY_KP_ENTER)
         scan = KEY_ENTER;
     if (scan == KEY_LEFT_SHIFT || scan == KEY_RIGHT_SHIFT) {
+#ifndef AGENTICOS_LINUX
         unsigned bit = scan == KEY_LEFT_SHIFT ? 1 : 2;
         if (down)
             shifts |= bit;
         else
             shifts &= ~bit;
+#endif
         return;
     }
     if (!down)
@@ -1860,8 +2017,12 @@ void on_key(unsigned scan, bool down) {
         return;
     }
     if (scan == KEY_F2) {
+#ifdef AGENTICOS_LINUX
+        toggle_input();
+#else
         ime = !ime;
         composing[0] = 0;
+#endif
         return;
     }
     if (scan == KEY_F3) {
@@ -1932,19 +2093,23 @@ void on_key(unsigned scan, bool down) {
             erase_char(editor());
         return;
     }
-    if (scan >= sizeof plain - 1)
-        return;
-    char c = (shifts ? shifted : plain)[scan];
+    char c = scan < sizeof plain - 1 ? (shifts ? shifted : plain)[scan] : 0;
 #ifdef AGENTICOS_LINUX
+    if (shortcut_modifiers & (1u | 2u | 16u | 32u)) return;
     if (c >= 32 && c < 127 && window_focus() == WIN_NONE)
         draft_focused = true;
+    if (composing[0] && c >= 'A' && c <= 'Z') {
+        commit_choice(0);
+        composing[0] = 0;
+    }
+    if (ime != IME_ABC && ime != IME_CANGJIE && native_input_key(c, scan)) return;
 #endif
-    if (ime && c >= 'a' && c <= 'z' && length(composing) < 5) {
+    if (ime == 1 && c >= 'a' && c <= 'z' && length(composing) < 5) {
         append_unicode(composing, sizeof composing, c);
         candidates();
         return;
     }
-    if (ime && composing[0]) {
+    if (ime == 1 && composing[0]) {
         if (c == ' ')
             commit_choice(0);
         else if (c >= '1' && c <= '5')
@@ -2022,7 +2187,13 @@ void on_frame(char type, const char *text) {
         copy(account, sizeof account, text);
         break;
     case 'G':
-        lang = locale_index(text);
+        {
+            unsigned index = locale_index(text);
+#ifdef AGENTICOS_LINUX
+            if (lang != index) reset_ime(IME_ABC);
+#endif
+            lang = index;
+        }
         break;
     case 'J':
         voice_lang = same(text, "system") ? UI_LANGUAGE_COUNT : locale_index(text);

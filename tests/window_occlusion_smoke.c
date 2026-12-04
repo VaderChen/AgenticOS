@@ -66,6 +66,7 @@ void hardware_close(void) {}
 bool provider_close(void) { return true; }
 bool power_waiting(void) { return false; }
 void terminal_close(void) {}
+void vault_view_close(void) {}
 
 static void draw_content(enum WinId id, int w, int h) {
   ++calls[id];

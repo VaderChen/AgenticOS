@@ -138,7 +138,10 @@ void plan_view_draw(int w, int h) {
     bool focused = window_focus() == WIN_PLANS;
     control_field(15, 62, w - 30, 75, focused);
     desktop_wrap_input(24, 76, w - 32, goal, 65, 135, focused);
-    control_action(16, 151, 174, IC_PLAN,
+    char reading[160] = "";
+    if (focused) desktop_input_preview(reading, sizeof reading);
+    if (*reading) label(24, 145, reading, ACCENT, 1, w - 24);
+    control_action(16, 173, 174, IC_PLAN,
                   tr(editing_feedback ? T_plan_feedback : T_plan_add), true);
     return;
   }
@@ -222,7 +225,7 @@ bool plan_view_tap(int x, int y, int w, int h) {
     return false;
   }
   if (view == EDIT) {
-    if (y >= 151 && y <= 189)
+    if (y >= 173 && y < 209 && !desktop_commit_input())
       plan_submit();
     else
       return true;

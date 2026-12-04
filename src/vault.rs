@@ -1,4 +1,5 @@
 //! 本機憑證金庫。Agent 通道只傳送項目名稱與驗證結果。
+mod gui;
 mod transport;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -386,12 +387,6 @@ impl Tty {
         self.read(label, false).map(|text| text.trim().to_owned())
     }
 
-    fn secret(&mut self, label: &str, optional: bool) -> Result<String> {
-        let mut value = self.read(label, true)?;
-        ensure!(optional || !value.is_empty(), "憑證不可空白");
-        Ok(std::mem::take(&mut *value))
-    }
-
     fn passphrase(&mut self, creating: bool) -> Result<Zeroizing<String>> {
         let passphrase = self.read("金庫密語（不顯示） ", true)?;
         ensure!(!passphrase.is_empty(), "金庫密語不可空白");
@@ -407,31 +402,51 @@ impl Tty {
     }
 }
 
-fn provision(tty: &mut Tty, draft: Option<&Draft>) -> Result<Entry> {
+trait Form {
+    fn field(&mut self, id: &str, label: &str, private: bool) -> Result<Zeroizing<String>>;
+
+    fn setting(&mut self, id: &str, label: &str) -> Result<String> {
+        self.field(id, label, false).map(|value| value.trim().to_owned())
+    }
+
+    fn secret(&mut self, id: &str, label: &str) -> Result<String> {
+        let mut value = self.field(id, label, true)?;
+        ensure!(id == "key_phrase" || !value.is_empty(), "憑證不可空白");
+        Ok(std::mem::take(&mut *value))
+    }
+}
+
+impl Form for Tty {
+    fn field(&mut self, _: &str, label: &str, private: bool) -> Result<Zeroizing<String>> {
+        self.read(label, private)
+    }
+}
+
+fn provision(form: &mut impl Form, draft: Option<&Draft>) -> Result<Entry> {
     let kind = if let Some(draft) = draft {
         draft.kind.to_owned()
     } else {
-        tty.prompt("類型 https / ip / ssh / sftp > ")?
+        form.setting("kind", "類型 https / ip / ssh / sftp > ")?
     };
     match kind.as_str() {
         "ip" => Ok(Entry::Ip {
             address: if let Some(draft) = draft {
                 draft.endpoint.parse()?
             } else {
-                tty.prompt("IP 位址 > ")?.parse()?
+                form.setting("ip", "IP 位址 > ")?.parse()?
             },
         }),
         "https" => {
             let url = if let Some(draft) = draft {
                 draft.endpoint.to_owned()
             } else {
-                tty.prompt("完整 HTTPS 網址 > ")?
+                form.setting("url", "完整 HTTPS 網址 > ")?
             };
             transport::https_url(&url)?;
-            let (username, auth) = match tty.prompt("驗證 none / basic / bearer > ")?.as_str() {
+            let (username, auth) = match form.setting("https_auth", "驗證 none / basic / bearer > ")?.as_str() {
                 "none" => (String::new(), Auth::None),
                 "basic" => {
-                    let username = tty.read("帳號（不顯示） ", true)?.to_string();
+                    let username = form.secret("username", "帳號（不顯示） ")?;
                     ensure!(
                         !username.is_empty() && !username.contains(':'),
                         "HTTP 帳號無效"
@@ -439,12 +454,12 @@ fn provision(tty: &mut Tty, draft: Option<&Draft>) -> Result<Entry> {
                     (
                         username,
                         Auth::Password {
-                            value: tty.secret("密碼（不顯示） ", false)?,
+                            value: form.secret("password", "密碼（不顯示） ")?,
                         },
                     )
                 }
                 "bearer" => {
-                    let value = Zeroizing::new(tty.secret("API 金鑰或權杖（不顯示） ", false)?);
+                    let value = Zeroizing::new(form.secret("token", "API 金鑰或權杖（不顯示） ")?);
                     ensure!(value.bytes().all(|b| b.is_ascii_graphic()), "權杖格式無效");
                     (
                         String::new(),
@@ -466,12 +481,12 @@ fn provision(tty: &mut Tty, draft: Option<&Draft>) -> Result<Entry> {
                 (draft.endpoint.to_owned(), port_number(draft.port)?)
             } else {
                 (
-                    tty.prompt("主機名稱或 IP 位址 > ")?,
-                    port_number(&tty.prompt("連接埠，留空用 22 > ")?)?,
+                    form.setting("host", "主機名稱或 IP 位址 > ")?,
+                    port_number(&form.setting("port", "連接埠，留空用 22 > ")?)?,
                 )
             };
-            let username = tty.read("帳號（不顯示） ", true)?.to_string();
-            let host_key = tty.prompt("已核對的主機公鑰（類型與 Base64） > ")?;
+            let username = form.secret("username", "帳號（不顯示） ")?;
+            let host_key = form.setting("host_key", "已核對的主機公鑰（類型與 Base64） > ")?;
             let remote = Remote {
                 host,
                 port,
@@ -479,12 +494,12 @@ fn provision(tty: &mut Tty, draft: Option<&Draft>) -> Result<Entry> {
                 host_key,
             };
             transport::validate_remote(&remote)?;
-            let auth = match tty.prompt("驗證 password / key > ")?.as_str() {
+            let auth = match form.setting("ssh_auth", "驗證 password / key > ")?.as_str() {
                 "password" => Auth::Password {
-                    value: tty.secret("密碼（不顯示） ", false)?,
+                    value: form.secret("password", "密碼（不顯示） ")?,
                 },
                 "key" => {
-                    let path = tty.prompt("本機私鑰檔案的完整路徑 > ")?;
+                    let path = form.setting("key_file", "本機私鑰檔案的完整路徑 > ")?;
                     let file = OpenOptions::new()
                         .read(true)
                         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -499,7 +514,7 @@ fn provision(tty: &mut Tty, draft: Option<&Draft>) -> Result<Entry> {
                             && !private_key.contains('\0'),
                         "私鑰格式無效或檔案過大"
                     );
-                    let passphrase = tty.secret("私鑰密語（無密語可留空） ", true)?;
+                    let passphrase = form.secret("key_phrase", "私鑰密語（無密語可留空） ")?;
                     Auth::Key {
                         private_key: std::mem::take(&mut *private_key),
                         passphrase,
@@ -560,9 +575,19 @@ fn response(alias: &str, entry: &Entry, request: Request, deadline: Instant) -> 
 }
 
 fn serve(vault: &Vault, version: (u64, u64), alias: &str, entry: &Entry) -> Result<()> {
+    serve_with_notice(vault, version, alias, entry, || {
+        println!("已授權 {alias}，五分鐘後自動鎖定。按 Ctrl+C 可立即結束。");
+        Ok(())
+    })?;
+    println!("憑證金庫已鎖定。");
+    Ok(())
+}
+
+fn serve_with_notice(vault: &Vault, version: (u64, u64), alias: &str, entry: &Entry,
+    on_ready: impl FnOnce() -> Result<()>) -> Result<()> {
     let listener = UnixListener::bind_addr(&address(vault.owner)?).context("憑證金庫已開啟")?;
     let deadline = Instant::now() + LEASE;
-    println!("已授權 {alias}，五分鐘後自動鎖定。按 Ctrl+C 可立即結束。");
+    on_ready()?;
     let mut watch = libc::pollfd {
         fd: listener.as_raw_fd(),
         events: libc::POLLIN,
@@ -608,7 +633,6 @@ fn serve(vault: &Vault, version: (u64, u64), alias: &str, entry: &Entry) -> Resu
             let _ = serde_json::to_writer(&mut stream, &payload);
         }
     }
-    println!("憑證金庫已鎖定。");
     Ok(())
 }
 
@@ -706,8 +730,7 @@ fn process_draft(tty: &mut Tty, vault: &Vault, draft: Draft) -> Result<()> {
     )
 }
 
-pub fn run(args: Vec<String>) -> Result<()> {
-    let vault = Vault::local()?;
+fn protect_memory() -> Result<()> {
     // 兼容舊核心。兩個機制都由 Linux 提供，保管程序一律關閉 core dump。
     let limit = libc::rlimit {
         rlim_cur: 0,
@@ -721,6 +744,17 @@ pub fn run(args: Vec<String>) -> Result<()> {
         unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } == 0,
         "無法保護金庫記憶體"
     );
+    Ok(())
+}
+
+pub fn run_gui() -> Result<()> {
+    protect_memory()?;
+    gui::run(&Vault::local()?)
+}
+
+pub fn run(args: Vec<String>) -> Result<()> {
+    let vault = Vault::local()?;
+    protect_memory()?;
     let mut tty = Tty(OpenOptions::new()
         .read(true)
         .write(true)

@@ -33,7 +33,6 @@ static struct Terminal terminals[] = {
   {.master = -1, .cols = 80, .rows = 20},
   {.master = -1, .cols = 80, .rows = 20}
 };
-static char queued_vault[2304];
 
 static void blank(struct Terminal *tty, int row) {
   memset(tty->cells[row % ROWS], 0, sizeof tty->cells[0]);
@@ -276,7 +275,6 @@ void terminal_close(bool vault) {
   }
   tty->control = tty->alt = tty->shifted = false;
   if (vault) {
-    queued_vault[0] = 0;
     free(tty->cells);
     tty->cells = NULL;
   }
@@ -311,18 +309,6 @@ static void poll_terminal(struct Terminal *tty) {
 void terminal_poll(void) {
   poll_terminal(&terminals[0]);
   poll_terminal(&terminals[1]);
-  if (queued_vault[0] && terminal_fd(true) < 0 && terminals[1].child <= 0) {
-    terminal_open(true, queued_vault);
-    queued_vault[0] = 0;
-  }
-}
-
-void terminal_request(const char *request) {
-  if (!request || !*request || strlen(request) >= sizeof queued_vault) return;
-  if (terminal_fd(true) < 0 && terminals[1].child <= 0)
-    terminal_open(true, request);
-  else if (!queued_vault[0])
-    memcpy(queued_vault, request, strlen(request) + 1);
 }
 
 void terminal_bytes(bool vault, const char *s) {

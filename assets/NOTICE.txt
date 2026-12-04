@@ -6,6 +6,9 @@ https://unifoundry.com/pub/unifont/unifont-16.0.04/font-builds/
 倉頡五代單字碼表來自 Rime 的 cangjie5.base.dict.yaml 1.0，碼表載明 GPL。原始資料與署名保存在 assets/cangjie5.base.dict.yaml。建置時取出基本多文種平面內可顯示的單字，依碼排序。
 https://github.com/rime/rime-cangjie/blob/master/cangjie5.base.dict.yaml
 
+大千式注音輸入法的單字讀音和排序資料來自 PrismVoice-TW 收錄的 McBopomofo 臺灣華語詞表。建置時只抽出可顯示的單字及聲調。授權見 assets/McBopomofo-MIT.txt。
+https://huggingface.co/PrismLive/PrismVoice-TW/blob/f2ce751a6bd50794c7df4c29d3a49cec4b781b9c/lexicon.json
+
 VirtIO 事件結構取自 Linux v6.12 的 include/uapi/linux/virtio_input.h。保留上游 BSD 授權條款並將小端序型別改為相同寬度的標準 C 型別。
 https://github.com/torvalds/linux/blob/v6.12/include/uapi/linux/virtio_input.h
 

@@ -55,7 +55,13 @@ void linux_viewport(int offset_x, int offset_y, int clip_x, int clip_y,
 void linux_image_occlusion(int left, int top, int right, int bottom);
 
 bool desktop_recording(void);
-bool desktop_cangjie(void);
+unsigned desktop_input_count(void), desktop_input_option(void);
+const char *desktop_input_name(unsigned index);
+void desktop_select_input(unsigned index);
+bool desktop_commit_input(void), desktop_zhuyin_keyboard(void);
+void desktop_input_preview(char *buf, size_t cap);
+unsigned desktop_key_legend(char key);
+void desktop_cancel_input_shift(void), desktop_reset_input_keys(void);
 unsigned desktop_locale(void), desktop_voice_locale(void);
 bool desktop_voice_follows_system(void);
 void desktop_set_language(unsigned index), desktop_set_voice(unsigned index);
