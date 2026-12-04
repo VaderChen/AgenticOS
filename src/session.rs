@@ -965,6 +965,9 @@ impl Session {
                         }
                         Ok(())
                     })?;
+                    if let Some(worker) = &self.plan_worker {
+                        worker.stop.store(true, Ordering::Release);
+                    }
                     self.plan_view()?;
                 }
                 let result = self.api.logout(&mut self.store);

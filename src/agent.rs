@@ -1,6 +1,7 @@
 use crate::{
-    apps, fault, status_code,
+    apps, fault,
     responses::{ContextExceeded, Model, OutputTruncated},
+    status_code,
     store::{Desktop, GuestOutcome, Message, Observation, Store},
     wire::{KernelRejected, Wire},
 };
@@ -12,7 +13,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io::{self, Write},
     sync::{
-        LazyLock, Mutex, OnceLock,
+        Arc, LazyLock, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -130,7 +131,7 @@ fn desktop_tools() -> Vec<Tool> {
         ),
         make(
             "list_tool_results",
-            "List previous tool results in the current saved conversation, newest first. Supply the exact tool name or an empty string for all tools. Start with cursor 0 and use next_cursor for more rows. Use result_ref with read_tool_result to retrieve the original data. Temporary conversations have no saved results.",
+            "List previous tool results in the current saved conversation, newest first. Supply the exact tool name or an empty string for all tools. Start with cursor 0 and use next_cursor for more rows. Use result_ref with read_tool_result to retrieve the original data. A not_dispatched call never ran. An outcome_unknown call may have run. Temporary conversations have no saved results.",
             &["tool", "cursor"],
         ),
         make(
@@ -277,6 +278,7 @@ impl Call {
                 .unwrap_or_else(|e| json!({"error":e.to_string()}))
                 .to_string(),
             guest_outcome: None,
+            not_dispatched: false,
         }
     }
 
@@ -538,7 +540,7 @@ pub struct Agent<'a> {
     thread: String,
     temporary: Option<std::time::Instant>,
     temporary_history: Option<&'a Mutex<Vec<Message>>>,
-    stop: Option<&'a AtomicBool>,
+    stop: Option<&'a Arc<AtomicBool>>,
     private_calls: Vec<Observation>,
     pending_observations: Vec<Observation>,
     guest_rejections: BTreeMap<(String, String), GuestRejection>,
@@ -622,7 +624,7 @@ impl<'a> Agent<'a> {
         self.temporary = Some(until);
         self
     }
-    pub(crate) fn with_stop(mut self, stop: &'a AtomicBool) -> Self {
+    pub(crate) fn with_stop(mut self, stop: &'a Arc<AtomicBool>) -> Self {
         self.stop = Some(stop);
         self
     }
@@ -775,7 +777,9 @@ impl<'a> Agent<'a> {
                     "result_ref": format!("history:{}:{}", entry.run, entry.call),
                     "total_bytes": entry.result.len(),
                 });
-                if let Some(state) = entry.guest_outcome {
+                if entry.not_dispatched {
+                    row["execution_state"] = json!("not_dispatched");
+                } else if let Some(state) = entry.guest_outcome {
                     row["execution_state"] = json!(match state {
                         GuestOutcome::Unconfirmed => "outcome_unknown",
                         GuestOutcome::Verified => "state_verified",
@@ -1020,6 +1024,25 @@ impl<'a> Agent<'a> {
             .append_observations(self.pending_observations.drain(..))
     }
 
+    fn record_not_dispatched(&mut self, calls: &[Call], reason: &str) -> Result<()> {
+        let observations = if self.temporary.is_some() {
+            &mut self.private_calls
+        } else {
+            &mut self.pending_observations
+        };
+        for call in calls {
+            let mut record = call.observation(
+                &self.thread,
+                &self.run,
+                call.signature()?,
+                Ok(json!({"error":reason,"execution_state":"not_dispatched","dispatched":false})),
+            );
+            record.not_dispatched = true;
+            observations.push(record);
+        }
+        Ok(())
+    }
+
     fn show_tools<'call>(&mut self, calls: impl Iterator<Item = &'call Call>) -> Result<()> {
         let names: Vec<_> = calls.map(|call| call.name.as_str()).collect();
         self.wire.send(TOOL_ACTIVITY_FRAME, &names.join(" · "))
@@ -1240,7 +1263,10 @@ impl<'a> Agent<'a> {
             .iter()
             .rev()
             .filter(|old| {
-                old.thread == self.thread && old.name == call.name && old.arguments == signature
+                old.thread == self.thread
+                    && old.name == call.name
+                    && old.arguments == signature
+                    && !old.not_dispatched
             })
             .find_map(|old| {
                 if old.run != self.run || old.guest_outcome.is_some() {
@@ -1324,6 +1350,7 @@ impl<'a> Agent<'a> {
             self.pending_observations.push(record);
             self.flush_observations()?;
         }
+        let mut not_dispatched = false;
         let result = match self.wire.kernel_call(&call.name, path, content) {
             Ok(out) => {
                 // 一般工作區變更可能影響其他路徑，包括父目錄是否存在。
@@ -1331,6 +1358,7 @@ impl<'a> Agent<'a> {
                 json!({"command":call.name,"stdout":out})
             }
             Err(error) if status_code(&error) == "stopped_before_dispatch" => {
+                not_dispatched = true;
                 json!({"error":"reply_stopped","execution_state":"not_dispatched","dispatched":false})
             }
             Err(error)
@@ -1365,8 +1393,9 @@ impl<'a> Agent<'a> {
             let record = self.private_calls.last_mut().unwrap();
             record.result = result;
             record.guest_outcome = None;
+            record.not_dispatched = not_dispatched;
         } else {
-            self.store.confirm_last_observation(result)?;
+            self.store.confirm_last_observation(result, not_dispatched)?;
         }
         Ok(output)
     }
@@ -1417,9 +1446,12 @@ impl<'a> Agent<'a> {
                             .map(|out| json!({"command":call.name,"stdout":out})),
                     )
                 }
-                Some(("cli", name)) => {
-                    Some(cli::run_with_stop(name, args, self.temporary, self.stop))
-                }
+                Some(("cli", name)) => Some(cli::run_with_stop(
+                    name,
+                    args,
+                    self.temporary,
+                    self.stop.map(Arc::as_ref),
+                )),
                 Some(("desktop", "system_info")) => Some(Ok(self.device.clone())),
                 Some(("desktop", "read_tool_result")) => {
                     Some(self.result_page(&args["call_id"], &args["offset"]))
@@ -1445,6 +1477,7 @@ impl<'a> Agent<'a> {
                     &args["country_code"],
                     &self.store.desktop.language,
                     self.temporary,
+                    self.stop.cloned(),
                 )),
                 Some(("desktop", "list_hardware")) => {
                     Some(hardware.query(&args["filter"], &args["page"], crate::hardware::collect))
@@ -1622,7 +1655,7 @@ impl<'a> Agent<'a> {
                 &cached_schemas
             };
             let until = self.temporary;
-            let stop = self.stop;
+            let stop = self.stop.map(Arc::as_ref);
             let check = || {
                 if stop.is_some_and(|stop| stop.load(Ordering::Acquire)) {
                     Err(fault("reply_stopped"))
@@ -1701,8 +1734,8 @@ impl<'a> Agent<'a> {
             };
             history.extend(items);
             tool_rounds += 1;
+            let mut pending = calls.as_slice();
             let dispatched: Result<()> = (|| {
-                let mut pending = calls.as_slice();
                 while let [first, remaining @ ..] = pending {
                     check()?;
                     // 只並行連續的唯讀取樣，保留其他操作的順序。
@@ -1721,29 +1754,41 @@ impl<'a> Agent<'a> {
                             .count();
                         let (group, rest) = pending.split_at(count);
                         history.extend(self.with_tool_feedback(group, |agent| {
+                            pending = rest;
                             agent.sample_group(group, |call| {
                                 cli::run_with_stop(&call.name, &call.arguments, until, stop)
                             })
                         })?);
-                        pending = rest;
                     } else {
                         let output = if self.prior_observation(&first.call_id).is_none()
                             && self.tool_available(first)
                         {
                             self.with_tool_feedback(std::slice::from_ref(first), |agent| {
+                                pending = remaining;
                                 agent.execute(first, &mut hardware)
                             })?
                         } else {
+                            pending = remaining;
                             self.execute(first, &mut hardware)?
                         };
                         history.push(output);
-                        pending = remaining;
                     }
                 }
                 Ok(())
             })();
-            // 即使後續呼叫失敗，也保存已完成的查詢。下一輪才會把結果送給模型。
-            dispatched.and(self.flush_observations())?;
+            let audit = if let Err(error) = &dispatched {
+                let reason = match status_code(error) {
+                    "reply_stopped" => "reply_stopped",
+                    "expired" => "expired",
+                    _ => "batch_interrupted",
+                };
+                self.record_not_dispatched(pending, reason)
+            } else {
+                Ok(())
+            };
+            // 即使回覆或輸出已中斷，也保存已完成、結果未知及未派送的紀錄。
+            let saved = self.flush_observations();
+            dispatched.and(audit).and(saved)?;
         }
     }
 }
@@ -2602,6 +2647,7 @@ mod tests {
                     arguments: "{}".into(),
                     result: json!({"stdout": format!("核心參數 {i}")}).to_string(),
                     guest_outcome: None,
+                    not_dispatched: false,
                 });
             }
             desktop.observations.push(Observation {
@@ -2612,15 +2658,43 @@ mod tests {
                 arguments: "{}".into(),
                 result: json!({"stdout": "另一個對話"}).to_string(),
                 guest_outcome: None,
+                not_dispatched: false,
             });
             desktop.current.clone_from(&original);
             Ok(())
         })?;
-        drop(store);
-        let mut store = Store::open(dir.path())?;
         let (socket, _peer) = UnixStream::pair()?;
         let mut wire = Wire::new(socket)?;
+        {
+            let call = Call {
+                name: "uninstall_app".into(),
+                namespace: "desktop".into(),
+                call_id: "skipped".into(),
+                arguments: BTreeMap::from([("id".into(), "sample.app".into())]),
+            };
+            let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[]);
+            agent.record_not_dispatched(std::slice::from_ref(&call), "batch_interrupted")?;
+            agent.flush_observations()?;
+            let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[])
+                .temporary(Instant::now() + Duration::from_secs(30));
+            agent.record_not_dispatched(&[call], "expired")?;
+            assert!(agent.prior_observation("skipped").unwrap().not_dispatched);
+            agent.flush_observations()?;
+        }
+        drop(store);
+        let mut store = Store::open(dir.path())?;
         let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[]);
+        let history = agent.tool_history("uninstall_app", "0")?;
+        let entry = &history["entries"][0];
+        assert_eq!(history["entries"].as_array().unwrap().len(), 1);
+        assert_eq!(entry["execution_state"], "not_dispatched");
+        let result = agent.result_page(entry["result_ref"].as_str().unwrap(), "0")?;
+        assert!(
+            result["chunk"]
+                .as_str()
+                .unwrap()
+                .contains("batch_interrupted")
+        );
         assert_eq!(
             agent.reveal("工具執行紀錄", 1)[0].name(),
             "list_tool_results"
@@ -3125,6 +3199,8 @@ mod tests {
             let result = decode(agent.execute(&call("original"), &mut hardware)?)?;
             assert_eq!(result["execution_state"], "outcome_unknown");
             first.join().unwrap()?;
+            agent.record_not_dispatched(&[call("queued")], "reply_stopped")?;
+            agent.flush_observations()?;
             drop(agent);
             drop(store);
 
@@ -3145,7 +3221,8 @@ mod tests {
             let mut wire = Wire::new(socket)?;
             let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &tools);
             let history = agent.tool_history(name, "0")?;
-            let prior = &history["entries"][0];
+            assert_eq!(history["entries"][0]["execution_state"], "not_dispatched");
+            let prior = &history["entries"][1];
             assert_eq!(prior["execution_state"], "outcome_unknown");
             let pending = decode(agent.execute(&call("unproven"), &mut hardware)?)?;
             assert_eq!(pending["previous_result_ref"], prior["result_ref"]);
@@ -3159,9 +3236,10 @@ mod tests {
             assert_eq!(rechecked["dispatched"], false);
             agent.wire.send(b'Z', "")?;
             second.join().unwrap()?;
-            assert_eq!(store.desktop.observations.len(), 2);
+            assert_eq!(store.desktop.observations.len(), 3);
             assert!(store.desktop.observations[0].guest_outcome == Some(GuestOutcome::Unconfirmed));
-            assert!(store.desktop.observations[1].guest_outcome == Some(GuestOutcome::Verified));
+            assert!(store.desktop.observations[1].not_dispatched);
+            assert!(store.desktop.observations[2].guest_outcome == Some(GuestOutcome::Verified));
         }
         Ok(())
     }

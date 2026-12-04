@@ -45,6 +45,8 @@ pub struct Observation {
     pub result: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) guest_outcome: Option<GuestOutcome>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) not_dispatched: bool,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -370,7 +372,11 @@ impl Store {
         };
         self.finish_checkpoint(checkpoint)
     }
-    pub(crate) fn confirm_last_observation(&mut self, result: String) -> Result<()> {
+    pub(crate) fn confirm_last_observation(
+        &mut self,
+        result: String,
+        not_dispatched: bool,
+    ) -> Result<()> {
         let last = self
             .desktop
             .observations
@@ -382,12 +388,14 @@ impl Store {
         );
         let previous = std::mem::replace(&mut last.result, result);
         last.guest_outcome = None;
+        last.not_dispatched = not_dispatched;
         let checkpoint = match replace_desktop(&self.dir, &mut self.desktop) {
             Ok(checkpoint) => checkpoint,
             Err(error) => {
                 let last = self.desktop.observations.last_mut().unwrap();
                 last.result = previous;
                 last.guest_outcome = Some(GuestOutcome::Unconfirmed);
+                last.not_dispatched = false;
                 return Err(error);
             }
         };
@@ -509,6 +517,7 @@ mod tests {
             arguments: "{}".into(),
             result: call.into(),
             guest_outcome: None,
+            not_dispatched: false,
         }
     }
 
@@ -680,11 +689,17 @@ mod tests {
             arguments: "system {}".into(),
             result: "結果未知".into(),
             guest_outcome: Some(GuestOutcome::Unconfirmed),
+            not_dispatched: false,
         }])?;
         fs::rename(&path, &preserved)?;
         fs::create_dir(&path)?;
-        assert!(store.confirm_last_observation("客體已回覆".into()).is_err());
+        assert!(
+            store
+                .confirm_last_observation("客體尚未收到請求".into(), true)
+                .is_err()
+        );
         assert_eq!(store.desktop.observations[0].result, "結果未知");
+        assert!(!store.desktop.observations[0].not_dispatched);
         assert!(store.desktop.observations[0].guest_outcome == Some(GuestOutcome::Unconfirmed));
         fs::remove_dir(&path)?;
         fs::rename(preserved, &path)?;

@@ -408,7 +408,7 @@ fn wait_frame(peer: &mut UnixStream, wanted: impl Fn(&Frame) -> bool) -> Result<
 }
 
 #[test]
-fn stops_an_inflight_guest_call_and_keeps_its_unconfirmed_record() -> Result<()> {
+fn stopping_a_batch_preserves_completed_unknown_and_unstarted_calls() -> Result<()> {
     use crate::{
         store::GuestOutcome,
         wire::{ANSWER_CONTROL, write_frame},
@@ -428,10 +428,16 @@ fn stops_an_inflight_guest_call_and_keeps_its_unconfirmed_record() -> Result<()>
             self.0 = true;
             Ok(Round {
                 text: String::new(),
-                items: ["first", "second"].map(|id| json!({
-                    "namespace":"system", "type":"function_call", "name":"mkdir", "call_id":id,
-                    "arguments":json!({"path":format!("/{id}")}).to_string(),
-                })).into(),
+                items: vec![
+                    json!({"namespace":"system","type":"function_call","name":"stat",
+                           "call_id":"checked","arguments":r#"{"path":"/"}"#}),
+                    json!({"namespace":"system","type":"function_call","name":"mkdir",
+                           "call_id":"first","arguments":r#"{"path":"/first"}"#}),
+                    json!({"namespace":"system","type":"function_call","name":"mkdir",
+                           "call_id":"second","arguments":r#"{"path":"/second"}"#}),
+                    json!({"namespace":"desktop","type":"function_call","name":"set_language",
+                           "call_id":"language","arguments":r#"{"language":"ko"}"#}),
+                ],
             })
         }
     }
@@ -445,10 +451,18 @@ fn stops_an_inflight_guest_call_and_keeps_its_unconfirmed_record() -> Result<()>
         Box::new(Speech(Default::default())),
     );
     session.provider = Some(("測試".into(), Box::new(Batch(false))));
-    session.kernel = kernel_tools("mkdir\tpath\tCreate one directory")?;
+    session.kernel = kernel_tools("mkdir\tpath\tCreate one directory\nstat\tpath\tRead metadata")?;
     let service = std::thread::spawn(move || session.serve());
     write_frame(&mut peer, b'Q', "建立兩個資料夾")?;
     let id = wait_frame(&mut peer, |frame| frame.0 == ANSWER_CONTROL)?.1;
+    let checked = wait_frame(&mut peer, |frame| frame.0 == b'R')?.1;
+    let (request_id, arguments) = checked.split_once('\t').unwrap();
+    assert_eq!(arguments, "stat\t/\t");
+    write_frame(
+        &mut peer,
+        b'r',
+        &format!("{request_id}\tok\tdirectory / bytes=0"),
+    )?;
     let sent = wait_frame(&mut peer, |frame| frame.0 == b'R')?.1;
     let (request_id, arguments) = sent.split_once('\t').unwrap();
     assert_eq!(arguments, "mkdir\t/first\t");
@@ -466,12 +480,26 @@ fn stops_an_inflight_guest_call_and_keeps_its_unconfirmed_record() -> Result<()>
     service.join().unwrap()?;
     let store = Store::open(dir.path())?;
     let records = &store.desktop.observations;
-    assert_eq!(records.len(), 1);
-    assert_eq!(records[0].call, "first");
+    assert_eq!(
+        records
+            .iter()
+            .map(|record| record.call.as_str())
+            .collect::<Vec<_>>(),
+        ["checked", "first", "second", "language"]
+    );
+    assert!(records[0].result.contains("directory / bytes=0"));
     assert!(matches!(
-        records[0].guest_outcome,
+        records[1].guest_outcome,
         Some(GuestOutcome::Unconfirmed)
     ));
+    for record in &records[2..] {
+        assert!(record.not_dispatched && record.guest_outcome.is_none());
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&record.result)?,
+            json!({"error":"reply_stopped","execution_state":"not_dispatched","dispatched":false})
+        );
+    }
+    assert_ne!(store.desktop.language, "ko");
     assert!(store.desktop.active()?.messages.is_empty());
     Ok(())
 }
@@ -489,6 +517,60 @@ fn desktop_handshake_keeps_microphone_closed() -> Result<()> {
     );
     session.handle(&Frame(b'H', String::new()))?;
     assert!(session.record_until.is_none() && history.lock().unwrap().is_empty());
+    Ok(())
+}
+
+#[test]
+fn logging_out_stops_the_plan_worker_and_rejects_its_late_result() -> Result<()> {
+    use crate::plans::{Plan, Product, State};
+
+    let dir = tempfile::tempdir()?;
+    let (host, _peer) = UnixStream::pair()?;
+    let mut store = Store::open(dir.path())?;
+    let plan = Plan::new("盤點系統", &store.desktop.current, "zh-TW", true)?;
+    let (id, generation) = (plan.id.clone(), plan.generation);
+    store.update(|desktop| {
+        desktop.plans.push(plan);
+        Ok(())
+    })?;
+    let mut session = Session::new(
+        store,
+        Api::new()?,
+        Wire::new(host)?,
+        Box::new(Speech(Default::default())),
+    );
+    let (started, wait) = std::sync::mpsc::channel();
+    session.start_plan_worker(id, generation, move |stop| {
+        started.send(())?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !stop.load(Ordering::Acquire) {
+            ensure!(Instant::now() < deadline, "計畫工作未收到停止訊號");
+            std::thread::park_timeout(Duration::from_millis(5));
+        }
+        Ok(Product::Outline(vec!["晚到的工作結果".into()]))
+    })?;
+    wait.recv_timeout(Duration::from_secs(2))?;
+    session.handle(&Frame(b'X', String::new()))?;
+    assert!(matches!(
+        session
+            .wire
+            .next_input(Some(Instant::now() + Duration::from_secs(1)))?,
+        Input::PlanReady
+    ));
+    assert!(
+        session
+            .plan_worker
+            .as_ref()
+            .unwrap()
+            .stop
+            .load(Ordering::Acquire)
+    );
+    session.plan_worker_ready()?;
+    assert!(session.plan_worker.is_none());
+    drop(session);
+    let store = Store::open(dir.path())?;
+    assert_eq!(store.desktop.plans[0].state, State::Paused);
+    assert!(store.desktop.plans[0].steps.is_empty());
     Ok(())
 }
 
@@ -666,6 +748,7 @@ fn deleting_conversations_survives_reopen_and_retries() -> Result<()> {
             arguments: "刪除測試參數".into(),
             result: "刪除測試結果".into(),
             guest_outcome: None,
+            not_dispatched: false,
         });
         d.plans
             .push(crate::plans::Plan::new("獨立計畫", &first, "zh-TW", false)?);

@@ -119,7 +119,7 @@ fn aliases(name: &str) -> &'static str {
             "TCP活動 TCP重送速率 TCP重傳速率 TCP重傳取樣 TCP逾時 TCP連線失敗率 監聽佇列溢位 監聽佇列丟棄 TCP再送率 TCPタイムアウト TCP재전송률 TCP시간초과 TCP activity retransmission rate tcp timeouts listen queue overflows listen queue drops ListenOverflows ListenDrops TCPTimeouts"
         }
         "udp_activity" => {
-            "udp活動 udp取樣 udp丟包率 udp收包速率 udp接收緩衝區丟包 接收緩衝區丟包率 udp緩衝區溢位 udp目的埠未監聽 dns封包丟棄 quic收包丟棄 udpパケット損失 udp受信バッファ udp패킷손실 udp수신버퍼 udp activity udp packet loss rate udp sample udp receive buffer drops udp socket no port rcvbuferrors sndbuferrors noports udp6"
+            "udp活動 udp取樣 udp丟包率 udp收包速率 udp接收緩衝區丟包 接收緩衝區丟包率 udp緩衝區溢位 udp目的埠未監聽 dns封包丟棄 quic收包丟棄 udpパケット損失 udp受信バッファ udp패킷손실 udp수신버퍼 udp activity packet loss receive buffer drops socket no port rcvbuferrors sndbuferrors noports udp6"
         }
         "listening_ports" => {
             "監聽埠 監聽連接埠 監聽位址 監聽 本機開放埠 通訊埠 連接埠 哪個程序占用 哪個程序佔用 連接埠被占用 連接埠被佔用 本機服務埠 listening listeners bound ports port owner tcp udp unconn"

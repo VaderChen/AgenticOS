@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     io::Read,
+    sync::{Arc, atomic::AtomicBool},
     time::{Duration, Instant},
 };
 
@@ -38,11 +39,20 @@ fn get(http: &Http, url: &str, params: &[(&str, &str)]) -> Result<Value> {
     Ok(serde_json::from_slice(&body)?)
 }
 
+fn client(until: Option<Instant>, stop: Option<Arc<AtomicBool>>) -> Result<Http> {
+    let mut http = Http::new(Default::default())?;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    http.deadline = Some(until.map_or(deadline, |t| t.min(deadline)));
+    http.operation_stop = stop;
+    Ok(http)
+}
+
 pub(crate) fn lookup(
     location: &str,
     country: &str,
     locale: &str,
     until: Option<Instant>,
+    stop: Option<Arc<AtomicBool>>,
 ) -> Result<Value> {
     let location = location.trim();
     let country = country.trim().to_ascii_uppercase();
@@ -55,9 +65,7 @@ pub(crate) fn lookup(
             || (country.len() == 2 && country.bytes().all(|b| b.is_ascii_uppercase())),
         "國碼須為兩個英文字母"
     );
-    let mut http = Http::new(Default::default())?;
-    let deadline = Instant::now() + Duration::from_secs(15);
-    http.deadline = Some(until.map_or(deadline, |t| t.min(deadline)));
+    let http = client(until, stop)?;
     let lang = locale.split('-').next().unwrap_or("en");
     let place: Place = if let Some(id) = location.strip_prefix("id:") {
         let id = id.parse::<u64>().context("地點編號無效")?.to_string();
@@ -116,4 +124,63 @@ pub(crate) fn lookup(
         "place":place,"timezone":forecast["timezone"],"current":forecast["current"],"current_units":forecast["current_units"],
         "daily":forecast["daily"],"daily_units":forecast["daily_units"]}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{BufRead, BufReader, ErrorKind, Write},
+        net::{Ipv4Addr, TcpListener},
+        sync::{atomic::Ordering, mpsc},
+        thread,
+    };
+
+    #[test]
+    fn stops_waiting_for_weather_response_headers_and_body() -> Result<()> {
+        for with_headers in [false, true] {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+            let url = format!("http://{}/weather", listener.local_addr()?);
+            let stop = Arc::new(AtomicBool::new(false));
+            let http = client(
+                Some(Instant::now() + Duration::from_secs(4)),
+                Some(stop.clone()),
+            )?
+            .loopback()?;
+            let (finished, observed) = mpsc::channel();
+            let worker = thread::spawn(move || finished.send(get(&http, &url, &[])));
+            let (mut stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+            let mut request = BufReader::new(&stream);
+            let mut line = String::new();
+            assert!(request.read_line(&mut line)? > 0);
+            assert!(line.starts_with("GET /weather "));
+            loop {
+                line.clear();
+                assert!(request.read_line(&mut line)? > 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            if with_headers {
+                stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 25\r\nConnection: close\r\n\r\n{",
+                )?;
+                assert!(observed.recv_timeout(Duration::from_millis(100)).is_err());
+            }
+            stop.store(true, Ordering::Release);
+            let error = observed.recv_timeout(Duration::from_secs(1))?.unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<std::io::Error>().unwrap().kind(),
+                ErrorKind::ConnectionAborted
+            );
+            match stream.read(&mut [0]) {
+                Ok(0) => {}
+                Err(error) if error.kind() == ErrorKind::ConnectionReset => {}
+                result => anyhow::bail!("天氣查詢停止後連線仍開啟：{result:?}"),
+            }
+            worker.join().unwrap()?;
+        }
+        Ok(())
+    }
 }
