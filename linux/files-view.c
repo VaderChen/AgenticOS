@@ -8,6 +8,7 @@
 #include "monitor-view.h"
 #include "strings.h"
 #include "surface.h"
+#include "tab-strip.h"
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -2303,35 +2304,8 @@ static void files_draw_body(int w, int h) {
   }
 }
 
-struct TabStrip {
-  int left, first, shown, width;
-  struct ControlRect add, back, forward;
-};
 static struct TabStrip tabs_layout(int w) {
-  int left = content_left(w), right = w-12;
-  struct TabStrip strip = {.left=left,.add={right-34,3,34,30}};
-  int space = strip.add.x-left-6;
-  if (tab_count*96 > space) {
-    strip.back = (struct ControlRect){left,3,26,30};
-    strip.forward = (struct ControlRect){strip.add.x-32,3,26,30};
-    strip.left += 30;
-    space -= 62;
-  }
-  int shown = space/96;
-  if (shown < 1) shown = 1;
-  strip.shown = shown < tab_count ? shown : tab_count;
-  if (!strip.shown) return strip;
-  int limit = tab_count-strip.shown;
-  if (tab_start > limit) tab_start = limit;
-  if (active_tab < tab_start) tab_start = active_tab;
-  if (active_tab >= tab_start+strip.shown) tab_start = active_tab-strip.shown+1;
-  strip.first = tab_start;
-  strip.width = space/strip.shown;
-  if (strip.width > 172) strip.width = 172;
-  return strip;
-}
-static struct ControlRect tab_rect(struct TabStrip strip, int slot) {
-  return (struct ControlRect){strip.left+slot*strip.width,3,strip.width-4,30};
+  return tab_strip_layout(w,content_left(w),tab_count,active_tab,&tab_start);
 }
 static const char *tab_label(const struct Files *tab) {
   if (tab->view == ZIP_CONTENT) return tab->zip->name;
@@ -2340,10 +2314,6 @@ static const char *tab_label(const struct Files *tab) {
   if (!strcmp(tab->path_label,"/")) return tr(T_files_root);
   const char *end = strrchr(tab->path_label,'/');
   return end ? end+1 : tab->path_label;
-}
-static void tab_icon(struct ControlRect r, enum Icon icon) {
-  control_row(r.x,r.y,r.w,r.h,false);
-  linux_icon(icon,r.x+(r.w-18)/2,r.y+6,18,INK,0);
 }
 static void draw_tabs(int w) {
   struct TabStrip strip = tabs_layout(w);

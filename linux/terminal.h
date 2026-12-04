@@ -1,12 +1,18 @@
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
+enum { TERMINAL_TAB_STRIP = 38, TERMINAL_TABS = 8, TERMINAL_POLL_FDS = TERMINAL_TABS+1 };
+struct pollfd;
 int terminal_fd(bool vault);
+size_t terminal_waiters(struct pollfd *waiters);
+bool terminal_reap_pending(void);
 void terminal_open(bool vault, const char *request);
 void terminal_close(bool vault), terminal_poll(void);
 void terminal_draw(bool vault, int w, int h);
 void terminal_scroll(bool vault, int delta), terminal_interrupt(bool vault);
 void terminal_key(unsigned key, bool shift, bool control, bool alt);
+bool terminal_tab_key(unsigned key, bool open_close, bool switch_tab);
+bool terminal_tab_tap(int x, int y, int width);
 void terminal_bytes(bool vault, const char *s);
 void terminal_select(int x, int y, int height);
 bool terminal_select_motion(int x, int y, bool down);

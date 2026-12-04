@@ -1,13 +1,16 @@
 #define _GNU_SOURCE
 #include "terminal.h"
+#include "collection.h"
 #include "icons.h"
 #include "input-text.h"
 #include "strings.h"
 #include "surface.h"
+#include "tab-strip.h"
 #include "windows.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
+#include <poll.h>
 #include <pty.h>
 #include <pwd.h>
 #include <signal.h>
@@ -24,19 +27,47 @@ enum { COLS = 116, ROWS = 256, CELL_W = 9, CELL_H = 19 };
 #define WIDE_TRAIL UINT32_MAX
 struct Terminal {
   uint32_t (*cells)[COLS];
+  struct Terminal *closed_next;
   unsigned char wrapped[ROWS];
   int master, cols, rows, col, line, first, scrollback, anchor, save_col, save_line;
   pid_t child;
+  uint64_t close_deadline;
   int64_t selection_start, selection_end;
-  bool starting, ended, selecting;
-  unsigned escape, par[8], param, unicode, left;
+  bool starting, ended, selecting, unread;
+  unsigned serial, escape, par[8], param, unicode, left;
 };
 
 /* 金庫有獨立的 PTY，保持一般終端機的工作階段與輸入不受影響。 */
-static struct Terminal terminals[] = {
-  {.master = -1, .cols = 80, .rows = 20},
-  {.master = -1, .cols = 80, .rows = 20}
-};
+static struct Terminal vault_terminal = {.master=-1,.cols=80,.rows=20};
+static struct Terminal *tabs[TERMINAL_TABS], *closed_tabs;
+static int tab_count, active_tab, tab_start;
+static unsigned next_serial;
+
+static struct Terminal *terminal_current(bool vault) {
+  return vault ? &vault_terminal : tab_count ? tabs[active_tab] : NULL;
+}
+static void select_tab(int index) {
+  struct Terminal *old = terminal_current(false);
+  if (old) old->selecting = false;
+  active_tab = index;
+  tabs[index]->unread = false;
+  input_caret_reset();
+  desktop_invalidate();
+}
+static struct Terminal *append_tab(void) {
+  if (tab_count == TERMINAL_TABS) return NULL;
+  struct Terminal *tab = calloc(1,sizeof *tab);
+  if (!tab) return NULL;
+  struct Terminal *old = terminal_current(false);
+  tab->master = -1;
+  tab->cols = old ? old->cols : 80;
+  tab->rows = old ? old->rows : 20;
+  tab->serial = ++next_serial;
+  tab->ended = true;
+  tabs[tab_count++] = tab;
+  select_tab(tab_count-1);
+  return tab;
+}
 
 static int bound(int value, int min, int max) {
   return value < min ? min : value > max ? max : value;
@@ -235,10 +266,27 @@ static void feed(struct Terminal *tty, unsigned c) {
     tty->unicode = c & (0x7f >> (tty->left + 1));
   }
 }
-int terminal_fd(bool vault) { return terminals[vault].master; }
+int terminal_fd(bool vault) {
+  const struct Terminal *tty = terminal_current(vault);
+  return tty ? tty->master : -1;
+}
+size_t terminal_waiters(struct pollfd *waiters) {
+  size_t count = 0;
+  for (int i = 0; i < tab_count; ++i)
+    if (tabs[i]->master >= 0) waiters[count++] = (struct pollfd){tabs[i]->master,POLLIN,0};
+  if (vault_terminal.master >= 0) waiters[count++] = (struct pollfd){vault_terminal.master,POLLIN,0};
+  return count;
+}
+bool terminal_reap_pending(void) {
+  if (closed_tabs || (vault_terminal.master < 0 && vault_terminal.child > 0)) return true;
+  for (int i = 0; i < tab_count; ++i)
+    if (tabs[i]->master < 0 && tabs[i]->child > 0) return true;
+  return false;
+}
 void terminal_open(bool vault, const char *request) {
-  struct Terminal *tty = &terminals[vault];
-  if (tty->master >= 0 || tty->child > 0)
+  struct Terminal *tty = terminal_current(vault);
+  if (!tty) tty = append_tab();
+  if (!tty || tty->master >= 0 || tty->child > 0)
     return;
   const struct passwd *user =
       geteuid() ? getpwuid(geteuid()) : getpwnam("agenticos");
@@ -248,6 +296,12 @@ void terminal_open(bool vault, const char *request) {
   int slave;
   struct winsize size = {.ws_col = tty->cols, .ws_row = tty->rows};
   if (openpty(&tty->master, &slave, NULL, NULL, &size) < 0) {
+    tty->master = -1;
+    return;
+  }
+  if (fcntl(tty->master,F_SETFD,FD_CLOEXEC) < 0 || fcntl(tty->master,F_SETFL,O_NONBLOCK) < 0) {
+    close(tty->master);
+    close(slave);
     tty->master = -1;
     return;
   }
@@ -311,13 +365,10 @@ void terminal_open(bool vault, const char *request) {
     tty->child = 0;
     return;
   }
-  fcntl(tty->master, F_SETFD, FD_CLOEXEC);
-  fcntl(tty->master, F_SETFL, O_NONBLOCK);
   tty->ended = false;
   tty->starting = true;
 }
-void terminal_close(bool vault) {
-  struct Terminal *tty = &terminals[vault];
+static void hangup(struct Terminal *tty) {
   if (tty->master >= 0) {
     close(tty->master);
     tty->master = -1;
@@ -327,15 +378,49 @@ void terminal_close(bool vault) {
     kill(tty->child, SIGHUP);
   }
   clear_selection(tty);
-  if (vault) {
-    free(tty->cells);
+  tty->ended = true;
+}
+static void retire_tab(struct Terminal *tty) {
+  hangup(tty);
+  free(tty->cells);
+  if (tty->child <= 0) free(tty);
+  else {
     tty->cells = NULL;
+    tty->close_deadline = hal.millis()+1500;
+    tty->closed_next = closed_tabs;
+    closed_tabs = tty;
   }
 }
-static void poll_terminal(struct Terminal *tty) {
+static void close_tab(int index) {
+  if (tab_count == 1) { window_close(WIN_TERMINAL); return; }
+  tabs[active_tab]->selecting = false;
+  retire_tab(tabs[index]);
+  memmove(tabs+index,tabs+index+1,(size_t)(tab_count-index-1)*sizeof tabs[0]);
+  tabs[--tab_count] = NULL;
+  int next = active_tab-(index < active_tab);
+  select_tab(next < tab_count ? next : tab_count-1);
+}
+static void open_tab(void) {
+  if (append_tab()) terminal_open(false,NULL);
+}
+void terminal_close(bool vault) {
+  if (vault) {
+    hangup(&vault_terminal);
+    free(vault_terminal.cells);
+    vault_terminal.cells = NULL;
+    return;
+  }
+  for (int i = 0; i < tab_count; ++i) {
+    retire_tab(tabs[i]);
+    tabs[i] = NULL;
+  }
+  tab_count = active_tab = tab_start = 0;
+  next_serial = 0;
+}
+static bool poll_terminal(struct Terminal *tty, int burst) {
   char buf[4096];
-  int n = 0;
-  for (int i = 0; tty->master >= 0 && i < 8; i++) {
+  bool changed = false;
+  for (int i = 0; tty->master >= 0 && i < burst; i++) {
     ssize_t got = read(tty->master, buf, sizeof buf);
     if (got < 0 && (errno == EAGAIN || errno == EINTR))
       break;
@@ -343,46 +428,74 @@ static void poll_terminal(struct Terminal *tty) {
       close(tty->master);
       tty->master = -1;
       tty->ended = true;
-      n++;
+      changed = true;
       break;
     }
     tty->starting = false;
     for (ssize_t j = 0; j < got; j++)
       feed(tty, (unsigned char)buf[j]);
-    n++;
+    changed = true;
   }
-  if (tty->child > 0 && waitpid(tty->child, NULL, WNOHANG) == tty->child) {
-    tty->child = 0;
-    tty->ended = true;
-    n++;
+  if (tty->child > 0) {
+    pid_t result = waitpid(tty->child,NULL,WNOHANG);
+    if (result == tty->child || (result < 0 && errno == ECHILD)) {
+      tty->child = 0;
+      tty->ended = true;
+      changed = true;
+    }
   }
-  if (n)
-    desktop_invalidate();
+  return changed;
 }
 void terminal_poll(void) {
-  poll_terminal(&terminals[0]);
-  poll_terminal(&terminals[1]);
+  struct Terminal **next = &closed_tabs;
+  while (*next) {
+    struct Terminal *tty = *next;
+    pid_t result = waitpid(tty->child,NULL,WNOHANG);
+    if (result > 0 || (result < 0 && errno == ECHILD)) {
+      *next = tty->closed_next;
+      free(tty);
+      continue;
+    }
+    if (tty->close_deadline && hal.millis() >= tty->close_deadline) {
+      kill(tty->child,SIGKILL);
+      tty->close_deadline = 0;
+    }
+    next = &tty->closed_next;
+  }
+  bool visible = window_content_visible(WIN_TERMINAL), redraw = false;
+  for (int i = 0; i < tab_count; ++i) {
+    struct Terminal *tty = tabs[i];
+    bool active = i == active_tab;
+    if (!poll_terminal(tty,active ? 8 : 2)) continue;
+    if (visible && (active || !tty->unread)) redraw = true;
+    if (!active) tty->unread = true;
+  }
+  if (poll_terminal(&vault_terminal,8) && window_content_visible(WIN_VAULT)) redraw = true;
+  if (redraw) desktop_invalidate();
 }
 
 static void send_input(struct Terminal *tty, const char *s, size_t bytes) {
+  if (!tty) return;
   if (tty->master >= 0) {
     ssize_t n = write(tty->master, s, bytes);
     (void)n;
   }
   tty->scrollback = 0;
 }
-void terminal_bytes(bool vault, const char *s) { send_input(&terminals[vault], s, strlen(s)); }
+void terminal_bytes(bool vault, const char *s) { send_input(terminal_current(vault),s,strlen(s)); }
 void terminal_interrupt(bool vault) { terminal_bytes(vault, "\003"); }
-void terminal_scroll(bool vault, int delta) {
-  struct Terminal *tty = &terminals[vault];
+static void scroll_session(struct Terminal *tty, int delta) {
+  if (!tty) return;
   int next = bound(tty->scrollback + delta, 0, tty->anchor - tty->first);
   if (next != tty->scrollback) {
     tty->scrollback = next;
     desktop_invalidate();
   }
 }
+void terminal_scroll(bool vault, int delta) { scroll_session(terminal_current(vault),delta); }
 void terminal_key(unsigned key, bool shift, bool control, bool alt) {
-  struct Terminal *tty = &terminals[false];
+  struct Terminal *tty = terminal_current(false);
+  if (!tty) return;
   static const char lower[] = "\0\0331234567890-=\177\tqwertyuiop[]"
                               "\r\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
   static const char upper[] = "\0\033!@#$%^&*()_+\177\tQWERTYUIOP{}"
@@ -423,23 +536,24 @@ static int64_t selection_point(const struct Terminal *tty, int x, int y) {
   return (int64_t)row * COLS + col;
 }
 void terminal_select(int x, int y, int height) {
-  struct Terminal *tty = &terminals[false];
+  struct Terminal *tty = terminal_current(false);
+  if (!tty) return;
   clear_selection(tty);
   if (!tty->cells || y < 7 || y >= height - 39) return;
   tty->selection_start = tty->selection_end = selection_point(tty, x, y);
   tty->selecting = true;
 }
 bool terminal_select_motion(int x, int y, bool down) {
-  struct Terminal *tty = &terminals[false];
-  if (!tty->selecting) return false;
+  struct Terminal *tty = terminal_current(false);
+  if (!tty || !tty->selecting) return false;
   bool focused = window_focus() == WIN_TERMINAL;
   if (focused) tty->selection_end = selection_point(tty, x, y);
   tty->selecting = down && focused;
   return true;
 }
 bool terminal_has_selection(void) {
-  const struct Terminal *tty = &terminals[false];
-  return tty->selection_start != tty->selection_end;
+  const struct Terminal *tty = terminal_current(false);
+  return tty && tty->selection_start != tty->selection_end;
 }
 static size_t encode_cell(uint32_t cp, char out[5]) {
   out[0] = 0;
@@ -465,7 +579,7 @@ static void selected_row(const struct Terminal *tty, int row, int64_t start, int
   if (*right > *left && *right < tty->cols && cells[*right] == WIDE_TRAIL) ++*right;
 }
 bool terminal_copy_selection(char *text, size_t capacity) {
-  const struct Terminal *tty = &terminals[false];
+  const struct Terminal *tty = terminal_current(false);
   if (!capacity || !terminal_has_selection()) return false;
   int64_t start, end;
   selection_bounds(tty, &start, &end);
@@ -495,25 +609,90 @@ done:
   text[used] = 0;
   return used != 0;
 }
-void terminal_draw(bool vault, int w, int h) {
-  struct Terminal *tty = &terminals[vault];
-  int nc = bound((w - 24) / CELL_W, 2, COLS), nr = bound((h - 52) / CELL_H, 2, ROWS);
-  if (nc != tty->cols || nr != tty->rows) {
-    clear_selection(tty);
-    tty->cols = nc;
-    tty->rows = nr;
-    if (tty->col > tty->cols)
-      tty->col = tty->cols;
-    tty->anchor = tty->line >= tty->rows ? tty->line - tty->rows + 1 : 0;
-    if (tty->anchor < tty->first)
-      tty->anchor = tty->first;
-    terminal_scroll(vault, 0);
-    if (tty->master >= 0) {
-      struct winsize size = {.ws_col = tty->cols, .ws_row = tty->rows};
-      ioctl(tty->master, TIOCSWINSZ, &size);
-    }
+bool terminal_tab_key(unsigned key, bool open_close, bool switch_tab) {
+  if (open_close && key == KEY_T) { open_tab(); return true; }
+  if (open_close && key == KEY_W) {
+    if (tab_count) close_tab(active_tab);
+    return true;
   }
-  rect(0, 0, w, h, 0x20262c);
+  if (switch_tab && (key == KEY_PAGEUP || key == KEY_PAGEDOWN)) {
+    if (tab_count > 1) {
+      int step = key == KEY_PAGEUP ? tab_count-1 : 1;
+      select_tab((active_tab+step)%tab_count);
+    }
+    return true;
+  }
+  return false;
+}
+
+static struct TabStrip terminal_tabs_layout(int w) {
+  return tab_strip_layout(w,12,tab_count,active_tab,&tab_start);
+}
+bool terminal_tab_tap(int x, int y, int w) {
+  if (y < 0 || y >= TERMINAL_TAB_STRIP) return false;
+  struct TabStrip strip = terminal_tabs_layout(w);
+  if (control_contains(strip.add,x,y)) open_tab();
+  else if (strip.first && control_contains(strip.back,x,y)) select_tab(strip.first-1);
+  else if (strip.first+strip.shown < tab_count && control_contains(strip.forward,x,y))
+    select_tab(strip.first+strip.shown);
+  else for (int i = 0; i < strip.shown; ++i) {
+    struct ControlRect r = tab_rect(strip,i);
+    if (!control_contains(r,x,y)) continue;
+    int index = strip.first+i;
+    if (tab_count > 1 && x >= r.x+r.w-28) close_tab(index);
+    else select_tab(index);
+    break;
+  }
+  return true;
+}
+static void draw_terminal_tabs(int w) {
+  struct TabStrip strip = terminal_tabs_layout(w);
+  rect(0,0,w,TERMINAL_TAB_STRIP,NAV);
+  rect(0,TERMINAL_TAB_STRIP-1,w,1,LINE);
+  if (strip.first) tab_icon(strip.back,IC_BACK);
+  if (strip.first+strip.shown < tab_count) tab_icon(strip.forward,IC_FORWARD);
+  if (tab_count < TERMINAL_TABS) tab_icon(strip.add,IC_ADD);
+  for (int i = 0; i < strip.shown; ++i) {
+    int index = strip.first+i;
+    const struct Terminal *tab = tabs[index];
+    struct ControlRect r = tab_rect(strip,i);
+    control_row(r.x,r.y,r.w,r.h,index==active_tab);
+    int left = r.x+8, end = r.x+r.w-(tab_count > 1 ? 30 : 8);
+    if (tab->unread) {
+      rounded(left,r.y+12,6,6,3,ACCENT);
+      left += 12;
+    }
+    char title[96];
+    snprintf(title,sizeof title,"%s %u",tr(T_terminal),tab->serial);
+    row_label(left,r.y,end-left,r.h,title,tab->ended ? DIM : INK,1,false);
+    if (tab_count > 1) linux_icon(IC_CLOSE,r.x+r.w-24,r.y+7,16,DIM,0);
+  }
+}
+static void resize_terminal(struct Terminal *tty, int cols, int rows) {
+  if (cols == tty->cols && rows == tty->rows) return;
+  clear_selection(tty);
+  tty->cols = cols;
+  tty->rows = rows;
+  if (tty->col > cols) tty->col = cols;
+  tty->anchor = tty->line >= rows ? tty->line-rows+1 : 0;
+  if (tty->anchor < tty->first) tty->anchor = tty->first;
+  scroll_session(tty,0);
+  if (tty->master >= 0) {
+    struct winsize size = {.ws_col=cols,.ws_row=rows};
+    ioctl(tty->master,TIOCSWINSZ,&size);
+  }
+}
+void terminal_draw(bool vault, int w, int h) {
+  struct Terminal *tty = terminal_current(vault);
+  int top = vault ? 0 : TERMINAL_TAB_STRIP;
+  int cols = bound((w-24)/CELL_W,2,COLS), rows = bound((h-top-52)/CELL_H,2,ROWS);
+  if (vault) resize_terminal(tty,cols,rows);
+  else {
+    for (int i = 0; i < tab_count; ++i) resize_terminal(tabs[i],cols,rows);
+    draw_terminal_tabs(w);
+  }
+  rect(0,top,w,h-top,0x20262c);
+  if (!tty) return;
   int64_t start, end;
   selection_bounds(tty, &start, &end);
   for (int y = 0; y < tty->rows; y++) {
@@ -521,7 +700,7 @@ void terminal_draw(bool vault, int w, int h) {
     if (start < end) {
       int left, right;
       selected_row(tty, row, start, end, &left, &right);
-      if (right > left) rect(12 + left * CELL_W, 7 + y * CELL_H, (right - left) * CELL_W, CELL_H, 0x315c80);
+      if (right > left) rect(12+left*CELL_W,top+7+y*CELL_H,(right-left)*CELL_W,CELL_H,0x315c80);
     }
     for (int x = 0; x < tty->cols; x++) {
       uint32_t cp = tty->cells ? tty->cells[row % ROWS][x] : 0;
@@ -529,11 +708,11 @@ void terminal_draw(bool vault, int w, int h) {
         continue;
       char out[5];
       encode_cell(cp, out);
-      label(12 + x * CELL_W, 7 + y * CELL_H, out, 0xe7f1ee, 1, w - 4);
+      label(12+x*CELL_W,top+7+y*CELL_H,out,0xe7f1ee,1,w-4);
     }
   }
   if (!tty->scrollback && !tty->ended && window_focus() == (vault ? WIN_VAULT : WIN_TERMINAL))
-    input_caret(12 + tty->col * CELL_W, 22 + (tty->line - tty->anchor) * CELL_H,
+    input_caret(12 + tty->col * CELL_W, top+22+(tty->line-tty->anchor)*CELL_H,
                 8, 2, 0x8cdeb5, "");
   rect(0, h - 39, w, 39, 0x323a43);
   if (tty->starting && !tty->ended && tty->master >= 0) linux_activity(12, h - 31, ON_DARK_ACCENT);

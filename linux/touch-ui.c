@@ -683,7 +683,8 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
   if(id==WIN_BROWSER){if(browser_tap(x,y,w,h))keyboard_toggle();return;}
   if(id==WIN_VAULT){vault_view_tap(x,y,w,h);return;}
   if(id==WIN_TERMINAL){
-    if(y<h-39) terminal_select(x,y,h);
+    if (terminal_tab_tap(x,y,w)) { keyboard_hide(); return; }
+    if(y<h-39) terminal_select(x,y-TERMINAL_TAB_STRIP,h-TERMINAL_TAB_STRIP);
     else if(x<w-202 && terminal_fd(false)<0) terminal_open(false, NULL);
     else if(x>=w-78)terminal_scroll(false, x<w-43?5:-5);
     else if(x>=w-144)terminal_interrupt(false);
@@ -842,7 +843,7 @@ static bool context_field(enum WinId id, int x, int y, int w, int h) {
     else if (y >= 145 && y < 180) wifi_field = WIFI_PASSWORD;
     else return false;
     return true;
-  case WIN_TERMINAL: return y < h - 39;
+  case WIN_TERMINAL: return y >= TERMINAL_TAB_STRIP && y < h - 39;
   case WIN_VAULT: return vault_view_input_hit(x, y, w);
   case WIN_CONSOLE: return x > 20 && x < w - 45 && y >= h - 90 && y < h - 48;
   case WIN_APPS: return app_opened() && x > 20 && x < w - 24 && y >= h - 150 && y < h - 80;
@@ -1008,7 +1009,7 @@ bool linux_window_motion(int x, int y, bool down, int w, int h) {
     return true;
   }
   const struct Window *terminal = window_get(WIN_TERMINAL);
-  if (terminal_select_motion(x - terminal->x - 2, y - terminal->y - 36, down)) return true;
+  if (terminal_select_motion(x-terminal->x-2,y-terminal->y-36-TERMINAL_TAB_STRIP,down)) return true;
   const struct Window *files = window_get(WIN_FILES);
   if (files_scroll_motion(y-files->y-36-FILES_TAB_STRIP,down,files->w-4,files->h-40-FILES_TAB_STRIP)) return true;
   enum WinId focus = window_focus();
@@ -1249,7 +1250,8 @@ bool linux_surface_key(unsigned key, bool down) {
   if (target == WIN_TERMINAL) {
     if (shell_menu_key(key, down)) return true;
     if (down && !mod) {
-      if (((ctrl && shift) || command) && (key == KEY_COPY || key == KEY_PASTE))
+      if (terminal_tab_key(key,(ctrl && shift) || command,ctrl && !shift)) keyboard_hide();
+      else if (((ctrl && shift) || command) && (key == KEY_COPY || key == KEY_PASTE))
         clipboard_action(key == KEY_PASTE);
       else if (shift && key == KEY_INSERT)
         clipboard_action(true);
@@ -1428,7 +1430,7 @@ void linux_status_poll(void) {
   apply_pending_brightness();
   bluetooth_poll();
   provider_poll();
-  terminal_poll(); vault_view_poll(); browser_poll(); monitor_poll(); hardware_poll(); files_poll();
+  vault_view_poll(); browser_poll(); monitor_poll(); hardware_poll(); files_poll();
   app_view_poll();
   static uint64_t next;
   uint64_t t = hal.millis();

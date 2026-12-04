@@ -16,8 +16,8 @@ static void feed_text(struct Terminal *tty, const char *text) {
 }
 
 static void wait_io(void) {
-  struct pollfd event = {terminal_fd(false), POLLIN, 0};
-  poll(&event, 1, 20);
+  struct pollfd events[TERMINAL_POLL_FDS];
+  poll(events,terminal_waiters(events),20);
   terminal_poll();
 }
 
@@ -115,7 +115,8 @@ static void check_raw_keys(struct Terminal *tty) {
 }
 
 static void check_history(struct Terminal *tty) {
-  *tty = (struct Terminal){.master = -1, .cols = 4, .rows = 3};
+  tty->cols = 4;
+  tty->rows = 3;
   assert((tty->cells = calloc(ROWS, sizeof tty->cells[0])));
   feed_text(tty, "abc中D\r\n尾");
   terminal_select(12 + 2 * CELL_W, 7 + 2 * CELL_H, 150);
@@ -137,11 +138,81 @@ static void check_history(struct Terminal *tty) {
   assert(!terminal_has_selection());
 }
 
+static void check_tabs(struct Terminal *first) {
+  const struct Window *window = window_get(WIN_TERMINAL);
+  int x = window->x+2, y = window->y+36;
+  struct TabStrip strip = terminal_tabs_layout(window->w-4);
+  terminal_bytes(false,"tab_state=first; while [ ! -e terminal-tabs-go ]; do sleep .02; done; "
+                       "head -c 98304 /dev/zero | tr '\\000' a; echo background > terminal-tab-first\r");
+  assert(linux_surface_tap(x+strip.add.x+8,y+12,WIDTH,HEIGHT));
+  struct Terminal *second = terminal_current(false);
+  assert(tab_count == 2 && second && second != first && second->serial != first->serial);
+  pid_t first_pid = first->child, second_pid = second->child;
+  assert(first_pid > 0 && second_pid > 0 && first_pid != second_pid);
+  wait_cell(second,0,0,'$');
+  clipboard_copy("test -z \"$tab_state\" && echo unset > terminal-tab-second; : > terminal-tabs-go\n: > should-not-run");
+  control(KEY_PASTE,true);
+  key(KEY_ENTER);
+  wait_file("/home/agenticos/terminal-tab-second","unset\n");
+  wait_file("/home/agenticos/terminal-tab-first","background\n");
+  assert(access("/home/agenticos/should-not-run",F_OK) < 0);
+  assert(first->unread && !second->unread && first->child == first_pid && second->child == second_pid);
+  struct pollfd events[TERMINAL_POLL_FDS];
+  assert(terminal_waiters(events) == 2);
+  assert(events[0].fd == first->master && events[1].fd == second->master);
+  terminal_bytes(false,"printf '\\033[2J\\033[H%s\\n' '第二個工作階段'\r");
+  wait_cell(second,0,0,0x7b2c);
+  render(getenv("AOS_TERMINAL_TABS_SCREENSHOT"));
+
+  control(KEY_PAGEUP,false);
+  assert(terminal_current(false) == first && !first->unread);
+  terminal_scroll(false,5);
+  int scrollback = first->scrollback;
+  assert(scrollback == 5);
+  control(KEY_PAGEDOWN,false);
+  assert(terminal_current(false) == second && !second->scrollback);
+  strip = terminal_tabs_layout(window->w-4);
+  struct ControlRect first_rect = tab_rect(strip,0);
+  assert(linux_surface_tap(x+first_rect.x+10,y+12,WIDTH,HEIGHT));
+  assert(terminal_current(false) == first && first->scrollback == scrollback);
+  terminal_bytes(false,"echo \"$tab_state\" > terminal-tab-kept\r");
+  wait_file("/home/agenticos/terminal-tab-kept","first\n");
+
+  int old_cols = first->cols;
+  int right = window->x+window->w-3, bottom = window->y+window->h-3;
+  assert(windows_press(right,bottom,NULL) && windows_move(right-240,bottom-140,false));
+  render(NULL);
+  struct winsize first_size, second_size;
+  assert(!ioctl(first->master,TIOCGWINSZ,&first_size) && !ioctl(second->master,TIOCGWINSZ,&second_size));
+  assert(first_size.ws_col < old_cols && first_size.ws_col == second_size.ws_col &&
+         first_size.ws_row == second_size.ws_row && first_size.ws_col == first->cols);
+
+  control(KEY_T,true);
+  assert(tab_count == 3 && terminal_current(false) != first && terminal_current(false) != second);
+  struct Terminal *third = terminal_current(false);
+  wait_cell(third,0,0,'$');
+  control(KEY_W,true);
+  assert(tab_count == 2 && terminal_current(false) == second);
+  strip = terminal_tabs_layout(window->w-4);
+  first_rect = tab_rect(strip,0);
+  assert(linux_surface_tap(x+first_rect.x+first_rect.w-12,y+12,WIDTH,HEIGHT));
+  assert(tab_count == 1 && terminal_current(false) == second && second->child == second_pid);
+  window_close(WIN_TERMINAL);
+  assert(!tab_count && !terminal_waiters(events));
+  uint64_t until = hal.millis()+4000;
+  while (terminal_reap_pending() && hal.millis() < until) wait_io();
+  assert(!terminal_reap_pending());
+  assert(kill(first_pid,0) < 0 && errno == ESRCH);
+  assert(kill(second_pid,0) < 0 && errno == ESRCH);
+}
+
 int main(int argc, char **argv) {
   assert(argc == 2 && linux_font_load(argv[1]) >= 2);
+  desktop_set_language(1);
   windows_size(WIDTH, HEIGHT);
   window_open(WIN_TERMINAL);
-  struct Terminal *tty = &terminals[false];
+  struct Terminal *tty = append_tab();
+  assert(tty);
   check_history(tty);
   render(NULL);
   check_raw_keys(tty);
@@ -151,7 +222,7 @@ int main(int argc, char **argv) {
   terminal_bytes(false, "printf '\\033[2J\\033[H%s\\n%s\\n' '輸出甲🌊' '輸出乙'; sleep 60\r");
   wait_cell(tty, 1, 4, 0x4e59);
   const struct Window *window = window_get(WIN_TERMINAL);
-  int x = window->x + 2 + 12, y = window->y + 36 + 12;
+  int x = window->x+2+12, y = window->y+36+TERMINAL_TAB_STRIP+12;
   assert(linux_surface_tap(x, y, WIDTH, HEIGHT));
   assert(linux_window_motion(x + 6 * CELL_W, y + CELL_H, true, WIDTH, HEIGHT));
   assert(linux_window_motion(x + 6 * CELL_W, y + CELL_H, false, WIDTH, HEIGHT));
@@ -215,6 +286,6 @@ int main(int argc, char **argv) {
   assert(linux_surface_tap(x, y, WIDTH, HEIGHT) && terminal_fd(false) < 0);
   assert(linux_surface_tap(x, window->y + window->h - 20, WIDTH, HEIGHT));
   wait_cell(tty, 0, 0, '$');
-  window_close(WIN_TERMINAL);
-  puts("終端機拖曳與右鍵複製、UTF-8、剪貼簿捷徑、Ctrl+C、Shell 編輯及結束後保留輸出驗證通過。");
+  check_tabs(tty);
+  puts("終端機互動、剪貼簿、獨立分頁、背景輸出、縮放與 Shell 回收均通過。");
 }
