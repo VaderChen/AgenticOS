@@ -40,7 +40,8 @@ static enum WifiField wifi_field;
 static char local_admin[33];
 static char ssid[33], pass[65], notice[100];
 static bool keyboard_shown, shifted, symbols, hw_shift;
-static unsigned clipboard_modifiers;
+enum { MOD_CTRL = 3, MOD_COMMAND = 12, MOD_SHIFT = 48, MOD_ALT = 192 };
+static unsigned key_modifiers;
 void input_paste_line(const char *text, void (*put)(char)) {
   for (const unsigned char *p = (const unsigned char *)text; *p && *p != '\r' && *p != '\n'; ++p)
     if (*p >= 32 && *p < 127) put((char)*p);
@@ -648,10 +649,11 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
   if(id==WIN_BROWSER){if(browser_tap(x,y,w,h))keyboard_toggle();return;}
   if(id==WIN_VAULT){vault_view_tap(x,y,w,h);return;}
   if(id==WIN_TERMINAL){
-    if(terminal_fd(false)<0) terminal_open(false, NULL);
-    if(y>=h-39 && x>=w-78)terminal_scroll(false, x<w-43?5:-5);
-    else if(y>=h-39 && x>=w-144 && x<w-78)terminal_interrupt(false);
-    else if(y>=h-39 && x>=w-202)keyboard_toggle();
+    if(y<h-39) terminal_select(x,y,h);
+    else if(x<w-202 && terminal_fd(false)<0) terminal_open(false, NULL);
+    else if(x>=w-78)terminal_scroll(false, x<w-43?5:-5);
+    else if(x>=w-144)terminal_interrupt(false);
+    else if(x>=w-202)keyboard_toggle();
     return;
   }
   if (id == WIN_CONTENT) {
@@ -751,11 +753,20 @@ static const char *copy_value(enum WinId id) {
   default: return desktop_clipboard_editor();
   }
 }
+static bool clipboard_can_copy(enum WinId id) {
+  if (id == WIN_TERMINAL) return terminal_has_selection();
+  const char *value = copy_value(id);
+  return value && *value;
+}
 static void clipboard_action(bool paste) {
   enum WinId id = window_focus();
   if (!editable(id)) return;
   if (!paste) {
-    clipboard_copy(copy_value(id));
+    if (id == WIN_TERMINAL) {
+      char text[CLIPBOARD_CAPACITY];
+      if (terminal_copy_selection(text, sizeof text)) clipboard_copy(text);
+      explicit_bzero(text, sizeof text);
+    } else clipboard_copy(copy_value(id));
     return;
   }
   char text[CLIPBOARD_CAPACITY];
@@ -838,9 +849,8 @@ static void context_draw(void) {
                 files_can_transfer(action) ? INK : DIM, 1, false);
     return;
   }
-  const char *value = copy_value(context.target);
   row_label(context.x + 12, context.y + CONTEXT_PAD, CONTEXT_WIDTH - 24,
-            CONTEXT_ROW, tr(T_clipboard_copy), value && *value ? INK : DIM, 1, false);
+            CONTEXT_ROW, tr(T_clipboard_copy), clipboard_can_copy(context.target) ? INK : DIM, 1, false);
   row_label(context.x + 12, context.y + CONTEXT_PAD + CONTEXT_ROW, CONTEXT_WIDTH - 24,
             CONTEXT_ROW, tr(T_clipboard_paste), clipboard_has_text() ? INK : DIM, 1, false);
 }
@@ -889,6 +899,8 @@ bool linux_window_motion(int x, int y, bool down, int w, int h) {
     }
     return true;
   }
+  const struct Window *terminal = window_get(WIN_TERMINAL);
+  if (terminal_select_motion(x - terminal->x - 2, y - terminal->y - 36, down)) return true;
   return windows_move(x, y, down);
 }
 void linux_status_tap(int x, int w) { context.open = false; shell_bar_tap(x, w); }
@@ -959,7 +971,7 @@ void keyboard_reset(void) {
   hw_shift = false;
   wifi_field = WIFI_NO_FIELD;
   context.open = false;
-  clipboard_modifiers = 0;
+  key_modifiers = 0;
   desktop_reset_input_keys();
   clipboard_clear();
   files_clear_transfer();
@@ -1004,8 +1016,7 @@ void linux_surface_draw(int w, int h) {
   enum WinId focus = window_focus();
   bool wifi_input = focus == WIN_WIFI && wifi_field != WIFI_NO_FIELD;
   bool editing = editable(focus);
-  const char *value = editing ? copy_value(focus) : NULL;
-  bool can_copy = value && *value, can_paste = editing && clipboard_has_text();
+  bool can_copy = editing && clipboard_can_copy(focus), can_paste = editing && clipboard_has_text();
   int right = w - (can_copy ? 242 : can_paste ? 128 : 16);
   rect(0, bar, w, KEYBOARD_BAR_HEIGHT, PAPER);
   if (!input_caret_preview(12, bar + 8, right)) {
@@ -1066,14 +1077,31 @@ bool linux_surface_tap(int x, int y, int w, int h) {
 bool linux_surface_key(unsigned key, bool down) {
   /* Ctrl/Command 作系統剪貼簿捷徑。終端機的 Ctrl+C 保留給前景程序。 */
   unsigned mod = key == KEY_LEFT_CTRL ? 1 : key == KEY_RIGHT_CTRL ? 2 :
-                 key == KEY_LEFT_SUPER ? 4 : key == KEY_RIGHT_SUPER ? 8 : 0;
-  if (mod) clipboard_modifiers = down ? clipboard_modifiers | mod : clipboard_modifiers & ~mod;
+                 key == KEY_LEFT_SUPER ? 4 : key == KEY_RIGHT_SUPER ? 8 :
+                 key == KEY_LEFT_SHIFT ? 16 : key == KEY_RIGHT_SHIFT ? 32 :
+                 key == KEY_LEFT_ALT ? 64 : key == KEY_RIGHT_ALT ? 128 : 0;
+  if (mod) key_modifiers = down ? key_modifiers | mod : key_modifiers & ~mod;
   if (down && context.open) {
     context.open = false;
     if (key == KEY_ESCAPE) return true;
   }
   enum WinId target = window_focus();
-  bool tty = target == WIN_TERMINAL;
+  bool ctrl = key_modifiers & MOD_CTRL, shift = key_modifiers & MOD_SHIFT;
+  bool command = key_modifiers & MOD_COMMAND;
+  bool clipboard_modifiers = ctrl || command;
+  if (target == WIN_TERMINAL) {
+    if (shell_menu_key(key, down)) return true;
+    if (down && !mod) {
+      if (((ctrl && shift) || command) && (key == KEY_COPY || key == KEY_PASTE))
+        clipboard_action(key == KEY_PASTE);
+      else if (shift && key == KEY_INSERT)
+        clipboard_action(true);
+      else
+        terminal_key(key, shift, ctrl, key_modifiers & MOD_ALT);
+      input_caret_reset();
+    }
+    return true;
+  }
   if (target == WIN_FILES && !files_editor() && clipboard_modifiers && key == KEY_F) {
     if (down) files_find();
     return true;
@@ -1083,8 +1111,7 @@ bool linux_surface_key(unsigned key, bool down) {
     if (down) files_transfer(key == KEY_COPY ? FILE_COPY : key == KEY_CUT ? FILE_CUT : FILE_PASTE);
     return true;
   }
-  if (clipboard_modifiers && (key == KEY_COPY || key == KEY_PASTE) && editable(target) &&
-      (!tty || key == KEY_PASTE)) {
+  if (clipboard_modifiers && (key == KEY_COPY || key == KEY_PASTE) && editable(target)) {
     if (down) clipboard_action(key == KEY_PASTE);
     return true;
   }
@@ -1158,7 +1185,6 @@ bool linux_surface_key(unsigned key, bool down) {
   bool bluetooth_input = window_focus() == WIN_BLUETOOTH && bluetooth_editing();
   if (window_focus() == WIN_BLUETOOTH && (!bluetooth_input || key == KEY_ESCAPE))
     return bluetooth_key(key, down);
-  if(window_focus()==WIN_TERMINAL)return terminal_key(false,key,down);
   if(window_focus()==WIN_VAULT)return vault_view_key(key,down);
   if(window_focus()==WIN_BROWSER)return browser_key(key,down);
   if (window_focus() == WIN_PLANS && plan_editor() && down && (key == KEY_ENTER || key == KEY_KP_ENTER)) {

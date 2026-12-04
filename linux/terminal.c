@@ -12,6 +12,7 @@
 #include <pwd.h>
 #include <signal.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -20,11 +21,14 @@
 #include <unistd.h>
 
 enum { COLS = 116, ROWS = 256, CELL_W = 9, CELL_H = 19 };
+#define WIDE_TRAIL UINT32_MAX
 struct Terminal {
   uint32_t (*cells)[COLS];
+  unsigned char wrapped[ROWS];
   int master, cols, rows, col, line, first, scrollback, anchor, save_col, save_line;
   pid_t child;
-  bool starting, shifted, control, alt, ended;
+  int64_t selection_start, selection_end;
+  bool starting, ended, selecting;
   unsigned escape, par[8], param, unicode, left;
 };
 
@@ -34,25 +38,64 @@ static struct Terminal terminals[] = {
   {.master = -1, .cols = 80, .rows = 20}
 };
 
+static int bound(int value, int min, int max) {
+  return value < min ? min : value > max ? max : value;
+}
+static void clear_selection(struct Terminal *tty) {
+  tty->selecting = false;
+  tty->selection_end = tty->selection_start;
+}
+static void selection_bounds(const struct Terminal *tty, int64_t *start, int64_t *end) {
+  *start = tty->selection_start;
+  *end = tty->selection_end;
+  if (*start > *end) {
+    int64_t swap = *start;
+    *start = *end;
+    *end = swap;
+  }
+}
+static void erase_selection(struct Terminal *tty, int row, int from, int to) {
+  int64_t offset = (int64_t)row * COLS;
+  int64_t start, end;
+  selection_bounds(tty, &start, &end);
+  if (start < end && start < offset + to && end > offset + from)
+    clear_selection(tty);
+}
 static void blank(struct Terminal *tty, int row) {
+  erase_selection(tty, row, 0, COLS);
   memset(tty->cells[row % ROWS], 0, sizeof tty->cells[0]);
+  tty->wrapped[row % ROWS] = 0;
 }
 static void newline(struct Terminal *tty) {
   if (++tty->line >= tty->anchor + tty->rows) {
-    tty->anchor = tty->line - tty->rows + 1;
-    if (tty->line >= tty->first + ROWS)
+    int anchor = tty->line - tty->rows + 1;
+    if (tty->scrollback) tty->scrollback += anchor - tty->anchor;
+    tty->anchor = anchor;
+    if (tty->line >= tty->first + ROWS) {
+      erase_selection(tty, tty->first, 0, COLS);
       tty->first = tty->line - ROWS + 1;
+      if (tty->scrollback > tty->anchor - tty->first)
+        tty->scrollback = tty->anchor - tty->first;
+    }
     blank(tty, tty->line);
   }
 }
 static void put_cell(struct Terminal *tty, unsigned c) {
-  if (tty->col >= tty->cols) {
+  bool wide = c >= 0x2e80 && c <= 0xffef;
+  if (tty->col >= tty->cols || (wide && tty->col + 1 == tty->cols)) {
+    tty->wrapped[tty->line % ROWS] = (unsigned char)tty->col;
     tty->col = 0;
     newline(tty);
   }
-  tty->cells[tty->line % ROWS][tty->col++] = c;
-  if (c >= 0x2e80 && c <= 0xffef && tty->col < tty->cols)
-    tty->cells[tty->line % ROWS][tty->col++] = 0;
+  uint32_t *cells = tty->cells[tty->line % ROWS];
+  int col = tty->col, end = col + (wide ? 2 : 1);
+  int first = col > 0 && cells[col] == WIDE_TRAIL ? col - 1 : col;
+  int last = end < COLS && cells[end] == WIDE_TRAIL ? end + 1 : end;
+  erase_selection(tty, tty->line, first, last);
+  if (first < col) cells[first] = 0;
+  if (last > end) cells[end] = 0;
+  cells[tty->col++] = c;
+  if (wide) cells[tty->col++] = WIDE_TRAIL;
 }
 static void csi(struct Terminal *tty, unsigned c) {
   int n = tty->par[0] ? (int)tty->par[0] : 1;
@@ -91,18 +134,26 @@ static void csi(struct Terminal *tty, unsigned c) {
     int from = tty->par[0] == 0 ? tty->col : 0, to = tty->par[0] == 1 ? tty->col + 1 : tty->cols;
     if (to > tty->cols)
       to = tty->cols;
-    if (to > from)
+    if (to > from) {
+      erase_selection(tty, tty->line, from, to);
       memset(&tty->cells[tty->line % ROWS][from], 0, (to - from) * sizeof(uint32_t));
+      tty->wrapped[tty->line % ROWS] = 0;
+    }
     break;
   }
   case 'J':
     if (tty->par[0] == 2 || tty->par[0] == 3) {
       for (int i = 0; i < tty->rows; i++)
         blank(tty, tty->anchor + i);
-      if (tty->par[0] == 3)
+      if (tty->par[0] == 3) {
+        clear_selection(tty);
         tty->first = tty->anchor;
+        tty->scrollback = 0;
+      }
     } else if (tty->par[0] == 0) {
+      erase_selection(tty, tty->line, tty->col, COLS);
       memset(&tty->cells[tty->line % ROWS][tty->col], 0, (COLS - tty->col) * sizeof(uint32_t));
+      tty->wrapped[tty->line % ROWS] = 0;
       for (int i = tty->line + 1; i < tty->anchor + tty->rows; i++)
         blank(tty, i);
     }
@@ -209,6 +260,8 @@ void terminal_open(bool vault, const char *request) {
     return;
   }
   memset(tty->cells, 0, ROWS * sizeof tty->cells[0]);
+  memset(tty->wrapped, 0, sizeof tty->wrapped);
+  clear_selection(tty);
   tty->first = tty->anchor = tty->line = tty->col = tty->scrollback = 0;
   tty->left = tty->escape = tty->unicode = tty->param = 0;
   tty->save_col = tty->save_line = 0;
@@ -273,7 +326,7 @@ void terminal_close(bool vault) {
     kill(-tty->child, SIGHUP);
     kill(tty->child, SIGHUP);
   }
-  tty->control = tty->alt = tty->shifted = false;
+  clear_selection(tty);
   if (vault) {
     free(tty->cells);
     tty->cells = NULL;
@@ -311,72 +364,142 @@ void terminal_poll(void) {
   poll_terminal(&terminals[1]);
 }
 
-void terminal_bytes(bool vault, const char *s) {
-  struct Terminal *tty = &terminals[vault];
+static void send_input(struct Terminal *tty, const char *s, size_t bytes) {
   if (tty->master >= 0) {
-    ssize_t n = write(tty->master, s, strlen(s));
+    ssize_t n = write(tty->master, s, bytes);
     (void)n;
   }
   tty->scrollback = 0;
 }
+void terminal_bytes(bool vault, const char *s) { send_input(&terminals[vault], s, strlen(s)); }
 void terminal_interrupt(bool vault) { terminal_bytes(vault, "\003"); }
 void terminal_scroll(bool vault, int delta) {
   struct Terminal *tty = &terminals[vault];
-  tty->scrollback += delta;
-  if (tty->scrollback < 0)
-    tty->scrollback = 0;
-  if (tty->scrollback > tty->anchor - tty->first)
-    tty->scrollback = tty->anchor - tty->first;
+  int next = bound(tty->scrollback + delta, 0, tty->anchor - tty->first);
+  if (next != tty->scrollback) {
+    tty->scrollback = next;
+    desktop_invalidate();
+  }
 }
-bool terminal_key(bool vault, unsigned key, bool down) {
-  struct Terminal *tty = &terminals[vault];
-  if (key == 42 || key == 54) {
-    tty->shifted = down;
-    return true;
-  }
-  if (key == 29 || key == 97) {
-    tty->control = down;
-    return true;
-  }
-  if (key == 56 || key == 100) {
-    tty->alt = down;
-    return true;
-  }
-  if (!down)
-    return true;
+void terminal_key(unsigned key, bool shift, bool control, bool alt) {
+  struct Terminal *tty = &terminals[false];
   static const char lower[] = "\0\0331234567890-=\177\tqwertyuiop[]"
                               "\r\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
   static const char upper[] = "\0\033!@#$%^&*()_+\177\tQWERTYUIOP{}"
                               "\r\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 ";
-  if (key == KEY_PAGEUP || key == KEY_PAGEDOWN) {
-    terminal_scroll(vault, key == KEY_PAGEUP ? tty->rows / 2 : -tty->rows / 2);
-    return true;
+  if (shift && (key == KEY_PAGEUP || key == KEY_PAGEDOWN)) {
+    terminal_scroll(false, key == KEY_PAGEUP ? tty->rows : -tty->rows);
+    return;
   }
-  if (key == 103 || key == 108 || key == 105 || key == 106) {
-    terminal_bytes(vault, key == 103   ? "\033[A"
-                   : key == 108 ? "\033[B"
-                   : key == 106 ? "\033[C"
-                                : "\033[D");
-    return true;
+  static const char *const sequences[] = {
+    [KEY_KP_ENTER] = "\r",
+    [KEY_HOME] = "\033[1~", [KEY_END] = "\033[4~",
+    [KEY_INSERT] = "\033[2~", [KEY_DELETE] = "\033[3~",
+    [KEY_PAGEUP] = "\033[5~", [KEY_PAGEDOWN] = "\033[6~",
+    [KEY_UP] = "\033[A", [KEY_DOWN] = "\033[B",
+    [KEY_RIGHT] = "\033[C", [KEY_LEFT] = "\033[D",
+    [KEY_F1] = "\033OP", [KEY_F2] = "\033OQ", [KEY_F3] = "\033OR", [KEY_F4] = "\033OS",
+    [KEY_F5] = "\033[15~", [KEY_F6] = "\033[17~", [KEY_F7] = "\033[18~", [KEY_F8] = "\033[19~",
+    [KEY_F9] = "\033[20~", [KEY_F10] = "\033[21~", [KEY_F11] = "\033[23~", [KEY_F12] = "\033[24~"
+  };
+  if (key < sizeof sequences / sizeof sequences[0] && sequences[key]) {
+    terminal_bytes(false, sequences[key]);
+    return;
   }
   if (key < sizeof lower - 1 && lower[key]) {
-    char a[2] = {(tty->shifted ? upper : lower)[key], 0};
-    if (tty->control && a[0] >= '@')
-      a[0] &= 31;
-    if (tty->alt)
-      terminal_bytes(vault, "\033");
-    terminal_bytes(vault, a);
+    char c = (shift ? upper : lower)[key];
+    if (control) {
+      if ((c >= '@' && c <= '_') || (c >= 'a' && c <= 'z')) c &= 31;
+      else if (c == ' ' || c == '2') c = 0;
+      else if (c == '?') c = 127;
+    }
+    char bytes[] = {'\033', c};
+    send_input(tty, bytes + !alt, alt ? 2 : 1);
   }
+}
+static int64_t selection_point(const struct Terminal *tty, int x, int y) {
+  int row = tty->anchor - tty->scrollback + bound((y - 7) / CELL_H, 0, tty->rows - 1);
+  int col = bound((x - 12 + CELL_W / 2) / CELL_W, 0, tty->cols);
+  return (int64_t)row * COLS + col;
+}
+void terminal_select(int x, int y, int height) {
+  struct Terminal *tty = &terminals[false];
+  clear_selection(tty);
+  if (!tty->cells || y < 7 || y >= height - 39) return;
+  tty->selection_start = tty->selection_end = selection_point(tty, x, y);
+  tty->selecting = true;
+}
+bool terminal_select_motion(int x, int y, bool down) {
+  struct Terminal *tty = &terminals[false];
+  if (!tty->selecting) return false;
+  bool focused = window_focus() == WIN_TERMINAL;
+  if (focused) tty->selection_end = selection_point(tty, x, y);
+  tty->selecting = down && focused;
   return true;
+}
+bool terminal_has_selection(void) {
+  const struct Terminal *tty = &terminals[false];
+  return tty->selection_start != tty->selection_end;
+}
+static size_t encode_cell(uint32_t cp, char out[5]) {
+  out[0] = 0;
+  if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) cp = 0xfffd;
+  if (cp <= 0xffff) {
+    append_unicode(out, 5, cp);
+    return strlen(out);
+  }
+  out[0] = (char)(0xf0 | (cp >> 18));
+  out[1] = (char)(0x80 | ((cp >> 12) & 63));
+  out[2] = (char)(0x80 | ((cp >> 6) & 63));
+  out[3] = (char)(0x80 | (cp & 63));
+  out[4] = 0;
+  return 4;
+}
+static void selected_row(const struct Terminal *tty, int row, int64_t start, int64_t end,
+                         int *left, int *right) {
+  int64_t offset = (int64_t)row * COLS;
+  *left = bound((int)(start - offset), 0, tty->cols);
+  *right = bound((int)(end - offset), 0, tty->cols);
+  const uint32_t *cells = tty->cells[row % ROWS];
+  if (*left > 0 && *left < *right && cells[*left] == WIDE_TRAIL) --*left;
+  if (*right > *left && *right < tty->cols && cells[*right] == WIDE_TRAIL) ++*right;
+}
+bool terminal_copy_selection(char *text, size_t capacity) {
+  const struct Terminal *tty = &terminals[false];
+  if (!capacity || !terminal_has_selection()) return false;
+  int64_t start, end;
+  selection_bounds(tty, &start, &end);
+  int last = (int)((end - 1) / COLS);
+  size_t used = 0;
+  for (int row = (int)(start / COLS); row <= last; ++row) {
+    const uint32_t *cells = tty->cells[row % ROWS];
+    int left, right;
+    selected_row(tty, row, start, end, &left, &right);
+    int wrap = tty->wrapped[row % ROWS];
+    if (wrap && right > wrap) right = wrap;
+    while (right > left && !cells[right - 1]) --right;
+    for (int col = left; col < right; ++col) {
+      if (cells[col] == WIDE_TRAIL) continue;
+      char glyph[5];
+      size_t size = encode_cell(cells[col] ? cells[col] : ' ', glyph);
+      if (size >= capacity - used) goto done;
+      memcpy(text + used, glyph, size);
+      used += size;
+    }
+    if (row != last && !wrap) {
+      if (used + 1 == capacity) break;
+      text[used++] = '\n';
+    }
+  }
+done:
+  text[used] = 0;
+  return used != 0;
 }
 void terminal_draw(bool vault, int w, int h) {
   struct Terminal *tty = &terminals[vault];
-  int nc = (w - 24) / CELL_W, nr = (h - 52) / CELL_H;
-  if (nc > COLS)
-    nc = COLS;
-  if (nr < 2)
-    nr = 2;
+  int nc = bound((w - 24) / CELL_W, 2, COLS), nr = bound((h - 52) / CELL_H, 2, ROWS);
   if (nc != tty->cols || nr != tty->rows) {
+    clear_selection(tty);
     tty->cols = nc;
     tty->rows = nr;
     if (tty->col > tty->cols)
@@ -391,15 +514,24 @@ void terminal_draw(bool vault, int w, int h) {
     }
   }
   rect(0, 0, w, h, 0x20262c);
-  for (int y = 0; y < tty->rows; y++)
+  int64_t start, end;
+  selection_bounds(tty, &start, &end);
+  for (int y = 0; y < tty->rows; y++) {
+    int row = tty->anchor - tty->scrollback + y;
+    if (start < end) {
+      int left, right;
+      selected_row(tty, row, start, end, &left, &right);
+      if (right > left) rect(12 + left * CELL_W, 7 + y * CELL_H, (right - left) * CELL_W, CELL_H, 0x315c80);
+    }
     for (int x = 0; x < tty->cols; x++) {
-      uint32_t cp = tty->cells ? tty->cells[(tty->anchor - tty->scrollback + y) % ROWS][x] : 0;
-      if (cp <= 32)
+      uint32_t cp = tty->cells ? tty->cells[row % ROWS][x] : 0;
+      if (cp <= 32 || cp == WIDE_TRAIL)
         continue;
-      char out[8] = {0};
-      append_unicode(out, sizeof out, cp);
+      char out[5];
+      encode_cell(cp, out);
       label(12 + x * CELL_W, 7 + y * CELL_H, out, 0xe7f1ee, 1, w - 4);
     }
+  }
   if (!tty->scrollback && !tty->ended && window_focus() == (vault ? WIN_VAULT : WIN_TERMINAL))
     input_caret(12 + tty->col * CELL_W, 22 + (tty->line - tty->anchor) * CELL_H,
                 8, 2, 0x8cdeb5, "");

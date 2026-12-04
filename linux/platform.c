@@ -289,8 +289,12 @@ static void poll_inputs(void) {
             inputs[i].dx += e.value;
           if (e.code == REL_Y)
             inputs[i].dy += e.value;
-          if (e.code == REL_WHEEL && window_focus() == WIN_FILES && !screen_guard_active())
-            files_scroll(e.value < 0 ? 3 : e.value > 0 ? -3 : 0);
+          if (e.code == REL_WHEEL && e.value && !screen_guard_active()) {
+            int lines = e.value > 0 ? 3 : -3;
+            enum WinId focus = window_focus();
+            if (focus == WIN_FILES) files_scroll(-lines);
+            if (focus == WIN_TERMINAL) terminal_scroll(false, lines);
+          }
           inputs[i].updated = true;
         } else if (e.type == EV_SYN && e.code == SYN_REPORT &&
                    inputs[i].updated) {

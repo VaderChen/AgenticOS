@@ -451,6 +451,8 @@ CLI 可用 `agenticos --files trash 路徑` 移入垃圾桶，透過 `agenticos 
 
 「終端機」啟動 Linux `/bin/sh`。日常診斷使用 `ps`、`top`、`free -h`、`df -h`、`lsblk`、`ip addr`、`ss -lnt`、`lspci`、`lsusb` 等原生工具。需要分頁、結構化資料或 Agent 專用量測時，可另用 `agenticos-monitor --help`。網路與診斷套件把上游執行檔安裝到一般帳號可進入的系統目錄，以原程式接收參數並回傳結果。[BusyBox 指令手冊](https://busybox.net/BusyBox.html)
 
+拖曳可選取終端機輸出，按 Ctrl+Shift+C 或右鍵選「複製」可送到系統剪貼簿。按 Ctrl+Shift+V、Shift+Insert 或右鍵選「貼上」。也可以用 Command+C 或 Command+V。Ctrl+C 會中斷前景程序，Ctrl+V 交給終端機程序。貼上只送出第一行，按 Enter 才會送出命令。用滾輪或 Shift+PageUp、Shift+PageDown 可翻看先前輸出。Shell 結束後仍可複製輸出，點視窗底部的提示可重開工作階段。[GNOME 終端機剪貼簿操作](https://help.gnome.org/gnome-terminal/txt-copy-paste.html)
+
 ### 活動監視器
 
 左欄「這台裝置」下方依序提供「程序列表」、「磁碟狀態」與「網路狀態」。這三頁平時每兩秒更新一次，縮小視窗會暫停取樣。速率依連續兩筆讀值的實際間隔計算，首筆以破折號表示。
