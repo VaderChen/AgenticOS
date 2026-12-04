@@ -84,7 +84,10 @@ struct DoublePipeline {
   unsigned height;
   VkPipeline handle;
 };
-enum { PANEL_DIRECTIONS = 4, DOUBLE_SLOTS = PANEL_DIRECTIONS + 1 };
+enum {
+  PANEL_DIRECTIONS = 4, DOUBLE_SLOTS = PANEL_DIRECTIONS + 1,
+  PANEL_STABLE_FRAMES = 3, DOUBLE_THREAD_RETRY_FRAMES = 30
+};
 struct Gpu {
   struct Driver driver;
   VkInstance instance;
@@ -114,7 +117,7 @@ struct Gpu {
   const struct DoublePipeline *active_double;
   struct PixelFormat native_format;
   struct Panel observed_panel;
-  unsigned panel_frames, pending_slot;
+  unsigned panel_frames, pending_slot, double_retry_frames;
   bool join_double;
   pthread_t double_thread;
   atomic_bool double_ready;
@@ -500,22 +503,24 @@ static void collect_double(struct Gpu *g) {
   g->pending_double = (struct DoublePipeline){0};
 }
 static int observe_double(struct Gpu *g, const struct FrameSpec *f) {
-  enum { STABLE_FRAMES = 3 };
   struct Panel panel = {f->rotation, f->format};
   bool first = !g->panel_frames;
   if (first) g->native_format = f->format;
   if (first || !same_panel(&g->observed_panel, &panel)) {
     g->observed_panel = panel;
     g->panel_frames = 1;
-  } else if (g->panel_frames < STABLE_FRAMES) {
+    g->double_retry_frames = 0;
+  } else if (g->panel_frames < PANEL_STABLE_FRAMES) {
     ++g->panel_frames;
   }
+  if (g->double_retry_frames) --g->double_retry_frames;
   collect_double(g);
   int index = panel_slot(g, &panel);
   if (index < 0) return -1;
   const struct DoublePipeline *slot = &g->double_cache[index];
   if (slot->handle) g->active_double = slot;
-  return !slot->height && !g->join_double && (first || g->panel_frames == STABLE_FRAMES) ? index : -1;
+  return !slot->height && !g->join_double && !g->double_retry_frames &&
+      (first || g->panel_frames == PANEL_STABLE_FRAMES) ? index : -1;
 }
 
 static void *build_generic(void *context) {
@@ -672,13 +677,19 @@ static bool prepare_double(struct Gpu *g, const struct FrameSpec *f, bool compac
   else collect_double(g);
   if (start_slot >= 0) {
     /* 在本幀送件前啟動背景編譯，讓首次合成與讀回的時間也能用來準備專用管線。 */
-    struct DoublePipeline *slot = &g->double_cache[start_slot];
-    *slot = (struct DoublePipeline){.panel = g->observed_panel,
-        .height = double_group_height(&g->properties.limits)};
+    struct DoublePipeline pending = {
+        .panel = g->observed_panel, .height = double_group_height(&g->properties.limits)};
     g->pending_slot = (unsigned)start_slot;
-    g->pending_double = *slot;
+    g->pending_double = pending;
     atomic_store_explicit(&g->double_ready, false, memory_order_relaxed);
     g->join_double = pthread_create(&g->double_thread, NULL, build_double, g) == 0;
+    if (g->join_double) {
+      g->double_cache[start_slot] = pending;
+    } else {
+      /* 執行緒資源可在後續畫格恢復。保留空槽並限制重試頻率。 */
+      g->pending_double = (struct DoublePipeline){0};
+      g->double_retry_frames = DOUBLE_THREAD_RETRY_FRAMES;
+    }
   }
   return double_scale && g->active_double;
 }
