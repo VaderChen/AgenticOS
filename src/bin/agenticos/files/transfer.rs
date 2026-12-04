@@ -27,7 +27,7 @@ fn file_id(stat: &Stat) -> FileId {
     (stat.st_dev, stat.st_ino)
 }
 
-pub(super) fn fd_path(fd: &OwnedFd) -> PathBuf {
+pub(super) fn fd_path(fd: &impl AsRawFd) -> PathBuf {
     Path::new("/proc/self/fd").join(fd.as_raw_fd().to_string())
 }
 

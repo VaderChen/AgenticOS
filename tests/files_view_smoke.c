@@ -1557,6 +1557,103 @@ static void verify_duplicate(const char *home) {
   puts("右鍵、快捷鍵、批次失敗重試、同名保護及目錄樹副本驗證通過。");
 }
 
+static void verify_permission_editor(const char *home) {
+  window_open(WIN_FILES);
+  files_open();
+  finish();
+  struct stat owner, status;
+  assert(!stat(home,&owner));
+  char folder[PATH_MAX], document[PATH_MAX], replacement[PATH_MAX], held[PATH_MAX];
+  assert(path_in(home,"權限測試",folder,sizeof folder));
+  assert(!mkdir(folder,0755) && !chown(folder,owner.st_uid,owner.st_gid) && !chmod(folder,03750));
+  group_fixture(folder,"記事.txt","original",&owner);
+  group_fixture(folder,"替代.txt","replacement",&owner);
+  assert(path_in(folder,"記事.txt",document,sizeof document) && !chmod(document,0640));
+  assert(path_in(folder,"替代.txt",replacement,sizeof replacement) && !chmod(replacement,0600));
+  assert(path_in(folder,"暫存.txt",held,sizeof held));
+  list(folder,0);
+  finish();
+  render(NULL);
+  select_name("記事.txt");
+  files_shortcut(KEY_LEFT_CTRL,KEY_I);
+  finish();
+  assert(files->view == PROPERTIES && can_edit_info_mode() && files->info->mode == 0640);
+  const struct Window *p = window_get(WIN_FILES);
+  int w = p->w-4, h = p->h-40-FILES_TAB_STRIP;
+  struct ControlRect grid = permission_grid(w);
+  tap_browser(info_edit_button(w));
+  assert(files->info->editing_mode && !can_apply_mode());
+  tap_browser(permission_cell(grid,6));
+  assert(files->info->draft_mode == 0644 && can_apply_mode());
+  menu_key(KEY_ESCAPE);
+  assert(!files->info->editing_mode && !stat(document,&status) && (status.st_mode & 0777) == 0640);
+
+  tap_browser(info_edit_button(w));
+  tap_browser(permission_cell(grid,6));
+  menu_key(KEY_UP);
+  menu_key(KEY_RIGHT);
+  menu_key(KEY_SPACE);
+  assert(files->info->draft_mode == 0664);
+  occlusion_begin(screen,WIDTH,HEIGHT);
+  linux_surface_draw(WIDTH,HEIGHT-LINUX_STATUS_HEIGHT);
+  save_frame(getenv("AOS_FILE_PERMISSIONS_SCREENSHOT"));
+  tap_browser(permission_footer(w,h,true));
+  assert(files->request == INFO_MODE_CHANGE && files->child > 0);
+  finish();
+  assert(!files->info->editing_mode && files->info->mode == 0664 && files->notice == T_files_permissions_saved);
+  assert(!stat(document,&status) && (status.st_mode & 0777) == 0664);
+  assert(strstr(files->info->values[INFO_MODE],"(0664)"));
+
+  tap_browser(info_edit_button(w));
+  tap_browser(permission_cell(grid,8));
+  assert(!chmod(document,0));
+  menu_key(KEY_ENTER);
+  finish();
+  assert(!files->info->editing_mode && !can_edit_info_mode() && files->notice == T_files_permissions_stale);
+  assert(!stat(document,&status) && !(status.st_mode & 0777));
+  menu_key(KEY_ESCAPE);
+  files_shortcut(KEY_LEFT_SUPER,KEY_I);
+  finish();
+  assert(can_edit_info_mode() && !files->info->mode);
+  tap_browser(info_edit_button(w));
+  menu_key(KEY_TAB);
+  menu_key(KEY_SPACE);
+  menu_key(KEY_ENTER);
+  finish();
+  assert(files->info->mode == 0400 && !stat(document,&status) && (status.st_mode & 0777) == 0400);
+
+  tap_browser(info_edit_button(w));
+  tap_browser(permission_cell(grid,1));
+  assert(!rename(document,held) && !symlink("替代.txt",document));
+  menu_key(KEY_ENTER);
+  finish();
+  assert(files->notice == T_files_permissions_stale && !can_edit_info_mode());
+  assert(!stat(replacement,&status) && (status.st_mode & 0777) == 0600);
+  menu_key(KEY_ESCAPE);
+  files_shortcut(KEY_LEFT_CTRL,KEY_I);
+  finish();
+  assert(files->info->kind == 'l' && !can_edit_info_mode());
+  menu_key(KEY_ESCAPE);
+
+  open_properties(folder,"權限測試",false);
+  finish();
+  assert(can_edit_info_mode() && files->info->kind == 'd');
+  tap_browser(info_edit_button(w));
+  tap_browser(permission_cell(grid,8));
+  menu_key(KEY_ENTER);
+  finish();
+  assert(!stat(folder,&status) && (status.st_mode & 07777) == 03751);
+  assert(!stat(replacement,&status) && (status.st_mode & 0777) == 0600);
+  menu_key(KEY_ESCAPE);
+
+  assert(!chown(replacement,0,0));
+  open_properties(replacement,"替代.txt",false);
+  finish();
+  assert(files->info->kind == 'f' && !can_edit_info_mode());
+  window_close(WIN_FILES);
+  puts("權限編輯、取消、零權限還原、過期更改、符號連結及資料夾權限驗證通過。");
+}
+
 static void verify_group_operations(const char *home) {
   windows_size(WIDTH,HEIGHT-LINUX_STATUS_HEIGHT);
   window_open(WIN_FILES);
@@ -2038,7 +2135,10 @@ int main(int argc, char **argv) {
   }
   if (supports_visibility) verify_group_operations(home);
   if (getenv("AOS_FILES_DRAG_SMOKE")) verify_drag_and_drop(home);
-  if (!legacy) verify_duplicate(home);
+  if (!legacy) {
+    verify_duplicate(home);
+    verify_permission_editor(home);
+  }
   puts(legacy ? "舊版檔案服務相容性及檔案視窗煙霧測試通過。" :
                  "檔案視窗的路徑與歷程、常用資料夾、排序、右鍵操作、ZIP、資訊、分頁、搜尋、預覽與縮放驗證通過。");
 }

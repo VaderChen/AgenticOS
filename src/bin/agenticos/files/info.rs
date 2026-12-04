@@ -1,10 +1,14 @@
-use super::{label, trash};
+use super::{
+    label,
+    transfer::{fd_path, open_parent},
+    trash,
+};
 use chrono::{DateTime, Local, Utc};
 use rustix::fs::{self, AtFlags, Mode, OFlags, StatxFlags, open, readlinkat};
 use std::{
     ffi::OsStr,
-    fs::{File, FileType},
-    io::{self, Write},
+    fs::{File, FileType, Metadata},
+    io::{self, ErrorKind, Write},
     os::unix::{
         ffi::OsStrExt,
         fs::{FileTypeExt, MetadataExt},
@@ -70,7 +74,23 @@ fn write_time(out: &mut impl Write, key: &str, time: Option<DateTime<Utc>>) -> i
     Ok(())
 }
 
-fn write_metadata(file: &File, out: &mut impl Write) -> io::Result<()> {
+fn editable(meta: &Metadata) -> bool {
+    let file = meta.file_type();
+    (file.is_file() || file.is_dir()) && meta.uid() == unsafe { libc::geteuid() }
+}
+
+fn permission_stamp(meta: &Metadata) -> String {
+    format!(
+        "{}:{}:{}:{}:{:04o}",
+        meta.dev(),
+        meta.ino(),
+        meta.ctime(),
+        meta.ctime_nsec(),
+        meta.mode() & 0o7777
+    )
+}
+
+fn write_metadata(file: &File, allow_edit: bool, out: &mut impl Write) -> io::Result<()> {
     let meta = file.metadata()?;
     let kind = kind(meta.file_type());
     writeln!(out, "I\t{kind}\t{}\t{}", meta.dev(), meta.ino())?;
@@ -87,6 +107,14 @@ fn write_metadata(file: &File, out: &mut impl Write) -> io::Result<()> {
         meta.uid(),
         meta.gid()
     )?;
+    if allow_edit && editable(&meta) {
+        writeln!(
+            out,
+            "edit-mode\t{}\t{}",
+            meta.mode() & 0o777,
+            permission_stamp(&meta)
+        )?;
+    }
     writeln!(
         out,
         "links\t{}\ndevice\t{}:{}\ninode\t{}",
@@ -115,20 +143,63 @@ fn write_metadata(file: &File, out: &mut impl Write) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn path(path: &Path, out: &mut impl Write) -> io::Result<()> {
-    let file: File = open(
-        path,
-        OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?
-    .into();
-    write_metadata(&file, out)?;
+fn open_entry(path: &Path) -> io::Result<File> {
+    let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let file = if path.file_name().is_some() {
+        let (parent, name) = open_parent(path)?;
+        fs::openat(parent, name, flags, Mode::empty())?
+    } else {
+        open(path, flags, Mode::empty())?
+    };
+    Ok(file.into())
+}
+
+fn write_path(file: &File, path: &Path, out: &mut impl Write) -> io::Result<()> {
+    write_metadata(file, true, out)?;
     writeln!(out, "location\t{}", label(path.as_os_str()))
+}
+
+pub(super) fn path(path: &Path, out: &mut impl Write) -> io::Result<()> {
+    write_path(&open_entry(path)?, path, out)
+}
+
+pub(super) fn change_mode(
+    path: &Path,
+    expected: &OsStr,
+    mode: &OsStr,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let bits = mode
+        .to_str()
+        .filter(|value| value.len() == 3 && value.bytes().all(|byte| (b'0'..=b'7').contains(&byte)))
+        .and_then(|value| u32::from_str_radix(value, 8).ok())
+        .ok_or(ErrorKind::InvalidInput)?;
+    let file = match open_entry(path) {
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            return Err(ErrorKind::StaleNetworkFileHandle.into());
+        }
+        result => result?,
+    };
+    let meta = file.metadata()?;
+    if expected != OsStr::new(&permission_stamp(&meta)) {
+        return Err(ErrorKind::StaleNetworkFileHandle.into());
+    }
+    if !editable(&meta) {
+        return Err(ErrorKind::PermissionDenied.into());
+    }
+    if bits != meta.mode() & 0o777 {
+        // 經由已固定的描述元修改原項目。O_PATH 可處理本身沒有讀取權限的檔案。
+        fs::chmod(
+            fd_path(&file),
+            Mode::from_bits_retain((meta.mode() & 0o7000) | bits),
+        )?;
+    }
+    write_path(&file, path, out)
 }
 
 pub(super) fn trashed(key: &OsStr, out: &mut impl Write) -> io::Result<()> {
     let (file, original, date) = trash::open_item(key)?;
-    write_metadata(&file, out)?;
+    write_metadata(&file, false, out)?;
     if let Some(original) = original {
         writeln!(out, "location\t{}", label(original.as_os_str()))?;
     }

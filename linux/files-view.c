@@ -26,7 +26,7 @@
 enum { PAGE = 24, ROW = 32, TOP = 76, DIRECTORY_TOP = 106, OUTPUT_BYTES = 64 * 1024, NAME = 256 };
 enum { PREVIEW_TOP = 52, PREVIEW_EDGE = 18, PREVIEW_FOOT = 56, IMAGE_W = 1600, IMAGE_H = 1200 };
 enum Request { LIST, MOUNT_LOCATION, FOLDERS, PREVIEW, OPEN_LINK, ADJACENT_PAGE, CHANGE, COPY_ITEM, MOVE_ITEM, TRASH_LIST,
-               TRASH_ITEM, TRASH_EMPTY, RESTORE_ITEM, SEARCH_FILES, INFO_ITEM, INFO_USAGE, ZIP_LIST, ZIP_PACK, ZIP_UNPACK,
+               TRASH_ITEM, TRASH_EMPTY, RESTORE_ITEM, SEARCH_FILES, INFO_ITEM, INFO_MODE_CHANGE, INFO_USAGE, ZIP_LIST, ZIP_PACK, ZIP_UNPACK,
                FAVORITES, SELECT_NAMES, BATCH_COPY, BATCH_MOVE, BATCH_TRASH, BATCH_DROP, BATCH_DUPLICATE };
 static bool batch_request(enum Request request) {
   return request == BATCH_COPY || request == BATCH_MOVE || request == BATCH_TRASH ||
@@ -573,7 +573,7 @@ static void dispose_tab(void) {
     case FAVORITES:
       workspace.favorites_checked = false;
       break;
-    case TRASH_EMPTY:
+    case TRASH_EMPTY: case INFO_MODE_CHANGE:
       break;
     default:
       workspace.tree_dirty = true;
@@ -1150,6 +1150,11 @@ static void response(void) {
     if (files->request == LIST) free(take_pending_image());
     files->mount_scan = false;
     unsigned message = error_message(header+2);
+    if (files->request == INFO_MODE_CHANGE && message == T_files_info_changed) {
+      files->info->permission_stamp = NULL;
+      files->info->editing_mode = false;
+      message = T_files_permissions_stale;
+    }
     if (files->request == LIST && files->history_target) {
       if (message == T_files_missing || message == T_files_not_directory) remove_visit(files->history_target-1);
       files->history_target = 0;
@@ -1178,6 +1183,10 @@ static void response(void) {
     bool analyze = files->mount_scan;
     files->mount_scan = false;
     if (loaded && analyze) measure_folder();
+  } else if (files->request == INFO_MODE_CHANGE) {
+    bool loaded = !strncmp(header,"I\t",2) && file_info_read(files->info,header+2,body);
+    if (loaded) files->info->editing_mode = false;
+    notify(loaded ? T_files_permissions_saved : T_files_io);
   } else if (files->request == INFO_USAGE) {
     notify(read_usage(header,body) ? 0 : T_files_io);
   } else if (files->request == ZIP_LIST) {
@@ -1678,6 +1687,40 @@ static bool can_measure_folder(void) {
   return files->info->kind == 'd' && !files->info->trashed;
 }
 
+static bool can_edit_info_mode(void) {
+  const struct FileInfo *info = files->info;
+  return files->child <= 0 && info->permission_stamp && (info->kind == 'f' || info->kind == 'd') &&
+         !info->trashed && !info->show_rank;
+}
+
+static void begin_mode_edit(void) {
+  struct FileInfo *info = files->info;
+  info->draft_mode = info->mode;
+  info->permission_focus = -1;
+  info->editing_mode = true;
+  files->scroll_target = SCROLL_NONE;
+  files->main_scroll.dragging = false;
+  notify(0);
+}
+
+static void cancel_mode_edit(void) {
+  files->info->editing_mode = false;
+  notify(0);
+}
+
+static bool can_apply_mode(void) {
+  return can_edit_info_mode() && files->info->mode != files->info->draft_mode;
+}
+
+static void apply_info_mode(void) {
+  if (!can_apply_mode()) return;
+  struct FileInfo *info = files->info;
+  char bits[8];
+  snprintf(bits,sizeof bits,"%03o",info->draft_mode);
+  char *args[] = {"agenticos","--files","--ui","chmod",info->path,(char *)info->permission_stamp,bits,NULL};
+  run_request(INFO_MODE_CHANGE,"/opt/agenticos/agenticos",args);
+}
+
 static void measure_folder(void) {
   if (files->child > 0 || !can_measure_folder()) return;
   char identity[48];
@@ -2014,6 +2057,29 @@ static struct ListView info_list(int w, int h) {
     return list_view((struct ControlRect){12,105,w-48,h-178},44);
   return list_view((struct ControlRect){12,52,w-48,h-134},34);
 }
+enum { MODE_COLUMNS = 3, MODE_CELLS = 9 };
+static struct ControlRect info_edit_button(int w) {
+  int width = label_button_width(tr(T_files_permissions_edit),128);
+  return (struct ControlRect){w-12-width,8,width,36};
+}
+static struct ControlRect permission_grid(int w) {
+  int width = w-24 < 640 ? w-24 : 640;
+  return (struct ControlRect){(w-width)/2,68,width,142};
+}
+static struct ControlRect permission_cell(struct ControlRect grid,int index) {
+  int heading = grid.w/3;
+  int step = (grid.w-heading-8)/MODE_COLUMNS;
+  return (struct ControlRect){grid.x+heading+index%MODE_COLUMNS*step+4,
+                              grid.y+32+index/MODE_COLUMNS*34,step-8,30};
+}
+static struct ControlRect permission_footer(int w,int h,bool apply) {
+  int apply_width = label_button_width(tr(T_files_permissions_apply),106);
+  int cancel_width = label_button_width(tr(T_cancel_action),106);
+  int left = w-12-apply_width;
+  return apply ? (struct ControlRect){left,h-45,apply_width,36} :
+                 (struct ControlRect){left-8-cancel_width,h-45,cancel_width,36};
+}
+static unsigned mode_bit(int index) { return 1u << (MODE_CELLS-1-index); }
 static int max_top(int count, int visible) { return count > visible ? count-visible : 0; }
 static struct ScrollBar file_bar(int w, int h) {
   if (files->view == PROPERTIES) {
@@ -2541,7 +2607,7 @@ static void scroll_to(size_t goal) {
 static bool file_pane(void) {
   if (files->trash_confirm) return false;
   return files->view == BROWSER || files->view == TRASH || files->view == SEARCH_RESULTS ||
-         files->view == PROPERTIES || files->view == ZIP_CONTENT;
+         (files->view == PROPERTIES && !files->info->editing_mode) || files->view == ZIP_CONTENT;
 }
 static bool tree_pane(int w) { return content_left(w) > 12 && (files->view == BROWSER || files->view == TRASH); }
 
@@ -2630,7 +2696,7 @@ void files_scroll(int lines) {
     if (files->text_scroll > files->text_end) files->text_scroll = files->text_end;
     if (files->text_scroll < 0) files->text_scroll = 0;
     desktop_invalidate();
-  } else if (files->view == PROPERTIES) {
+  } else if (files->view == PROPERTIES && !files->info->editing_mode) {
     size_t last = scroll_last((size_t)file_info_count(files->info),(size_t)files->info->visible);
     scroll_to(scroll_step((size_t)*file_info_top(files->info),last,lines));
   } else if (files->view == ZIP_CONTENT) {
@@ -2730,6 +2796,28 @@ static struct ControlRect trash_choice(int w,int h,bool erase) {
   return (struct ControlRect){right-width-(erase ? 0 : empty_trash_width()+8),box.y+120,width,36};
 }
 
+static void toggle_mode_cell(int index) {
+  files->info->permission_focus = index;
+  files->info->draft_mode ^= mode_bit(index);
+  notify(0);
+}
+
+static void tap_permissions(int x,int y,int w,int h) {
+  if (files->child > 0) return;
+  if (hit(x,y,12,4,34,44) || control_contains(permission_footer(w,h,false),x,y)) {
+    cancel_mode_edit();
+  } else if (control_contains(permission_footer(w,h,true),x,y)) {
+    apply_info_mode();
+  } else {
+    struct ControlRect grid = permission_grid(w);
+    for (int index = 0; index < MODE_CELLS; ++index)
+      if (control_contains(permission_cell(grid,index),x,y)) {
+        toggle_mode_cell(index);
+        break;
+      }
+  }
+}
+
 void files_tap(int x, int y, int w, int h) {
   if (!files) return;
   if (files->trash_confirm) {
@@ -2747,7 +2835,9 @@ void files_tap(int x, int y, int w, int h) {
     return;
   }
   if (files->view == PROPERTIES) {
-    if (hit(x,y,12,4,34,44)) back_from_properties();
+    if (files->info->editing_mode) tap_permissions(x,y,w,h);
+    else if (hit(x,y,12,4,34,44)) back_from_properties();
+    else if (can_edit_info_mode() && control_contains(info_edit_button(w),x,y)) begin_mode_edit();
     else if (!files->info->trashed && hit(x,y,12,h-45,copy_path_width(),36))
       clipboard_copy(files->info->path);
     else if (can_measure_folder() && control_contains(measure_button(w,h),x,y)) {
@@ -2864,6 +2954,24 @@ void files_tap(int x, int y, int w, int h) {
   }
 }
 
+static void key_permissions(unsigned key) {
+  if (files->child > 0) return;
+  struct FileInfo *info = files->info;
+  int focus = info->permission_focus, step;
+  switch (key) {
+  case KEY_ESCAPE: case KEY_BACKSPACE: cancel_mode_edit(); return;
+  case KEY_ENTER: case KEY_KP_ENTER: apply_info_mode(); return;
+  case KEY_SPACE: toggle_mode_cell(focus < 0 ? 0 : focus); return;
+  case KEY_TAB: case KEY_RIGHT: step = 1; break;
+  case KEY_LEFT: step = -1; break;
+  case KEY_DOWN: step = MODE_COLUMNS; break;
+  case KEY_UP: step = -MODE_COLUMNS; break;
+  default: return;
+  }
+  info->permission_focus = focus < 0 ? 0 : (focus+MODE_CELLS+step)%MODE_CELLS;
+  desktop_invalidate();
+}
+
 bool files_key(unsigned key, bool down) {
   if (files && files->trash_confirm) {
     if (down) {
@@ -2886,7 +2994,8 @@ bool files_key(unsigned key, bool down) {
     return true;
   }
   if (files && files->view == PROPERTIES && down) {
-    if (key == KEY_ESCAPE || key == KEY_BACKSPACE) back_from_properties();
+    if (files->info->editing_mode) key_permissions(key);
+    else if (key == KEY_ESCAPE || key == KEY_BACKSPACE) back_from_properties();
     else if (files->info->show_rank && (key == KEY_ENTER || key == KEY_KP_ENTER)) {
       const struct UsageRank *rank = files->info->rank;
       if (rank->selected >= rank->top && rank->selected-rank->top < files->info->visible)
@@ -3224,9 +3333,60 @@ static void draw_usage_rank(struct ListView list,int w) {
   }
 }
 
+static void draw_permissions(int w,int h) {
+  const struct FileInfo *info = files->info;
+  const struct ControlRect grid = permission_grid(w);
+  bool waiting = files->child > 0;
+  control_detail_title(12,w-48,tr(T_files_permissions_edit),!waiting);
+  if (waiting) linux_activity(w-36,17,ACCENT);
+  row_label(18,44,w-104,22,info->name,DIM,1,false);
+  char bits[8];
+  snprintf(bits,sizeof bits,"%03o",info->draft_mode);
+  row_label(w-82,44,64,22,bits,DIM,1,true);
+  control_card(grid.x,grid.y,grid.w,grid.h);
+  const unsigned columns[] = {T_files_permissions_read,T_files_permissions_write,
+      info->kind == 'd' ? T_files_permissions_traverse : T_files_permissions_execute};
+  for (int col = 0; col < MODE_COLUMNS; ++col) {
+    struct ControlRect cell = permission_cell(grid,col);
+    row_label(cell.x,grid.y+3,cell.w,26,tr(columns[col]),DIM,1,true);
+  }
+  const unsigned rows[] = {T_files_info_owner,T_files_info_group,T_files_permissions_others};
+  for (int row = 0; row < MODE_COLUMNS; ++row) {
+    struct ControlRect cell = permission_cell(grid,row*MODE_COLUMNS);
+    const char *id = row == 0 ? info->values[INFO_OWNER] : row == 1 ? info->values[INFO_GROUP] : NULL;
+    char label[96];
+    if (id) snprintf(label,sizeof label,"%s · %s",tr(rows[row]),id);
+    row_label(grid.x+12,cell.y,cell.x-grid.x-18,cell.h,id ? label : tr(rows[row]),INK,1,false);
+  }
+  for (int index = 0; index < MODE_CELLS; ++index) {
+    struct ControlRect r = permission_cell(grid,index);
+    bool checked = (info->draft_mode & mode_bit(index)) != 0;
+    if (info->permission_focus == index && !waiting) control_field(r.x,r.y,r.w,r.h,true);
+    else control_row(r.x,r.y,r.w,r.h,checked);
+    int x = r.x+r.w/2-9, y = r.y+r.h/2-9;
+    if (checked) linux_icon(IC_CHECK,x,y,18,waiting ? DIM : ACCENT,0);
+    else control_field(x+1,y+1,16,16,false);
+  }
+  if (files->notice) row_label(12,h-72,w-24,24,tr(files->notice),INK,1,false);
+  struct ControlRect cancel = permission_footer(w,h,false), apply = permission_footer(w,h,true);
+  if (!waiting) control_action(cancel.x,cancel.y,cancel.w,IC_CLOSE,tr(T_cancel_action),false);
+  if (can_apply_mode()) control_action(apply.x,apply.y,apply.w,IC_CHECK,tr(T_files_permissions_apply),true);
+  else {
+    control_row(apply.x,apply.y,apply.w,apply.h,false);
+    row_label(apply.x,apply.y,apply.w,apply.h,tr(T_files_permissions_apply),DIM,1,true);
+  }
+}
+
 static void draw_properties(int w, int h) {
   struct FileInfo *info = files->info;
-  control_detail_title(12,w-(files->child > 0 ? 48 : 12),info->name,true);
+  if (info->editing_mode) { draw_permissions(w,h); return; }
+  int right = w-(files->child > 0 ? 48 : 12);
+  if (can_edit_info_mode()) {
+    struct ControlRect edit = info_edit_button(w);
+    control_action(edit.x,edit.y,edit.w,IC_LOCK,tr(T_files_permissions_edit),false);
+    right = edit.x-8;
+  }
+  control_detail_title(12,right,info->name,true);
   if (files->child > 0) linux_activity(w-36,17,ACCENT);
   struct ListView list = info_list(w,h);
   info->visible = list.rows;

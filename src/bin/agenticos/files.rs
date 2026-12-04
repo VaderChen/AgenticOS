@@ -618,6 +618,9 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool) -> io::Result<()> 
         [cmd, path] if ui && cmd == "archive-pack" => archive::pack(Path::new(path), out),
         [cmd, path] if ui && cmd == "archive-unpack" => archive::unpack(Path::new(path), out),
         [cmd, path] if ui && cmd == "info" => info::path(Path::new(path), out),
+        [cmd, path, expected, mode] if ui && cmd == "chmod" => {
+            info::change_mode(Path::new(path), expected, mode, out)
+        }
         [cmd, key] if ui && cmd == "trash-info" => info::trashed(key, out),
         [cmd, root, query] if ui && cmd == "search" => {
             search::run(Path::new(root), query, hide_dotfiles, out)
@@ -734,6 +737,7 @@ fn file_error(kind: ErrorKind) -> &'static str {
         ErrorKind::NotFound => "missing",
         ErrorKind::NotADirectory => "not_directory",
         ErrorKind::CrossesDevices => "cross_device",
+        ErrorKind::StaleNetworkFileHandle => "changed",
         ErrorKind::InvalidData | ErrorKind::Unsupported => "unsupported",
         ErrorKind::InvalidInput => "invalid",
         _ => "io",

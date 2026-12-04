@@ -280,6 +280,15 @@ files_info_modified	Modified	修改時間	変更日時	수정 시간
 files_info_created	Created	建立時間	作成日時	생성 시간
 files_info_accessed	Accessed	存取時間	アクセス日時	접근 시간
 files_info_mode	Permissions	權限	アクセス権	권한
+files_permissions_edit	Edit permissions	編輯權限	アクセス権を編集	권한 편집
+files_permissions_read	Read	讀取	読み出し	읽기
+files_permissions_write	Write	寫入	書き込み	쓰기
+files_permissions_execute	Execute	執行	実行	실행
+files_permissions_traverse	Traverse	進入	検索	탐색
+files_permissions_others	Others	其他使用者	その他のユーザー	기타 사용자
+files_permissions_apply	Apply	套用	適用	적용
+files_permissions_saved	Permissions updated.	權限已更新。	アクセス権を更新しました。	권한을 변경했습니다.
+files_permissions_stale	The item changed. Reopen Get Info.	項目已變更，請重新開啟「取得資訊」。	項目が変更されました。「情報を見る」を開き直してください。	항목이 변경되었습니다. ‘정보 보기’를 다시 여세요.
 files_info_owner	Owner (UID)	擁有者 (UID)	所有者 (UID)	소유자 (UID)
 files_info_group	Group (GID)	群組 (GID)	グループ (GID)	그룹 (GID)
 files_info_links	Hard links	硬連結數	ハードリンク数	하드 링크 수

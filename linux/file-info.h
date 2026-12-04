@@ -38,11 +38,13 @@ struct UsageRank {
 };
 struct FileInfo {
   char *path, *name, *data, *values[INFO_FIELDS];
+  const char *permission_stamp;
   struct UsageRank *rank;
   uint64_t device, inode, usage[USAGE_FIELDS];
-  int top, visible;
+  unsigned mode, draft_mode;
+  int top, visible, permission_focus;
   char kind;
-  bool trashed, measured, show_rank;
+  bool trashed, measured, show_rank, editing_mode;
 };
 
 static inline void usage_rank_free(struct UsageRank *rank) {
@@ -61,17 +63,29 @@ static inline void file_info_free(struct FileInfo *info) {
 }
 
 static inline bool file_info_read(struct FileInfo *info, char *header, const char *body) {
-  if (info->data || !body || !*header || header[1] != '\t' || !strchr("dflbcpso",*header))
+  if (!body || !*header || header[1] != '\t' || !strchr("dflbcpso",*header))
     return false;
   uint64_t identity[2];
   if (!file_wire_numbers(header+2,identity,2)) return false;
   char *data = strdup(body);
   if (!data) return false;
   char *values[INFO_FIELDS] = {0}, *cursor = data;
+  const char *permission_stamp = NULL;
+  uint64_t mode = 0;
   while (cursor && *cursor) {
     char *entry = strsep(&cursor,"\n");
     char *key = strsep(&entry,"\t");
     if (!entry) { free(data); return false; }
+    if (!strcmp(key,"edit-mode")) {
+      char *value = strsep(&entry,"\t");
+      uint64_t bits;
+      if (entry && *entry && strlen(entry) <= 112 && !strchr(entry,'\t') &&
+          file_wire_numbers(value,&bits,1) && bits <= 0777) {
+        permission_stamp = entry;
+        mode = bits;
+      }
+      continue;
+    }
     for (int i = 0; i < INFO_FIELDS; ++i) {
       if (!strcmp(key,info_fields[i].key)) { values[i] = entry; break; }
     }
@@ -81,10 +95,13 @@ static inline bool file_info_read(struct FileInfo *info, char *header, const cha
     return false;
   }
   memcpy(info->values,values,sizeof values);
+  free(info->data);
   info->data = data;
   info->kind = *header;
   info->device = identity[0];
   info->inode = identity[1];
+  info->permission_stamp = permission_stamp;
+  info->mode = (unsigned)mode;
   return true;
 }
 
