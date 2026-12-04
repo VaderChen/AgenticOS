@@ -1,11 +1,13 @@
 /* 在 Linux 測試容器以同一帳號查詢自己的檔案與本機通訊端。 */
 #undef NDEBUG
 #include "../linux/process-view.c"
+#include "../linux/clipboard.h"
 #include "../linux/font.h"
 #include "../linux/shell-menu.h"
 #include <assert.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <sys/prctl.h>
 #include <time.h>
 
 enum { WIDTH = 960, HEIGHT = 600, DESKTOP_HEIGHT = HEIGHT-LINUX_STATUS_HEIGHT };
@@ -39,6 +41,56 @@ static void key(unsigned scan) {
   linux_surface_key(scan,false);
 }
 
+static void press(unsigned scan) {
+  on_key(scan,true);
+  on_key(scan,false);
+}
+
+static void shortcut(unsigned modifier,unsigned scan) {
+  on_key(modifier,true);
+  press(scan);
+  on_key(modifier,false);
+}
+
+static void verify_process_search(int left,int right) {
+  enum { SCAN_A = 30 };
+  shortcut(KEY_LEFT_CTRL,KEY_F);
+  assert(monitor_search_editor() && desktop_clipboard_editor() == monitor_search_editor());
+  press(KEY_D);
+  assert(!strcmp(monitor_search_editor(),"d") && visible_processes() >= 1);
+  press(KEY_BACKSPACE);
+  assert(!*monitor_search_editor());
+
+  desktop_select_input(1);
+  press(SCAN_A);
+  press(KEY_ENTER);
+  assert(monitor_search_editor() && !strcmp(monitor_search_editor(),"日"));
+  assert(visible_processes() == 1 && visible_process(0)->pid == (unsigned)getpid());
+  draw(getenv("AOS_PROC_SEARCH_SCREENSHOT"));
+
+  struct ControlRect clear = clear_search_button(search_field(left,right));
+  tap(clear.x+12,clear.y+14);
+  assert(monitor_search_editor() && !*monitor_search_editor() && visible_processes() == snapshot()->count);
+  desktop_select_input(0);
+  clipboard_copy("DESKTOP");
+  shortcut(KEY_LEFT_CTRL,KEY_PASTE);
+  assert(visible_processes() == 1 && visible_process(0)->pid == (unsigned)getpid());
+  press(KEY_ESCAPE);
+  assert(!monitor_search_editor() && !*filter.text && !filter.indices);
+
+  struct ControlRect field = search_field(left,right);
+  tap(field.x+40,field.y+12);
+  assert(monitor_search_editor());
+  char pid[24];
+  snprintf(pid,sizeof pid,"%u",(unsigned)getpid());
+  clipboard_copy(pid);
+  shortcut(KEY_LEFT_CTRL,KEY_PASTE);
+  press(KEY_ENTER);
+  assert(!monitor_search_editor() && !detail_pid && visible_processes() == 1);
+  press(KEY_ENTER);
+  assert(detail_pid == (unsigned)getpid());
+}
+
 static void finish(void) {
   uint64_t deadline = hal.millis()+9500;
   while (process_view_resources_pending() && hal.millis()<deadline) {
@@ -51,6 +103,7 @@ static void finish(void) {
 
 int main(int argc,char **argv) {
   assert(argc == 2 && getuid() != 0 && linux_font_load("/fonts") >= 2);
+  assert(!prctl(PR_SET_NAME,"日 desktop",0,0,0));
   int handle[40];
   for (size_t i = 0; i < sizeof handle/sizeof *handle; ++i) {
     handle[i] = open(argv[1],O_RDWR | O_CREAT | O_CLOEXEC,0600);
@@ -82,10 +135,9 @@ int main(int argc,char **argv) {
   }
   assert(own >= 0 && resources.available);
   const struct Window *window = window_get(WIN_MONITOR);
-  int right = window->w-4-15, h = window->h-40;
+  int right = window->w-4-15;
   const int left = 186;
-  process_view_scroll_to((size_t)own,h);
-  tap(left+42,LIST_Y+(own-first)*STEP+12);
+  verify_process_search(left,right);
   assert(detail_pid == (unsigned)getpid() && detail_process());
   struct ControlRect files = resource_button(left,right,RESOURCE_FILES);
   tap(files.x+18,files.y+15);
@@ -121,8 +173,10 @@ int main(int argc,char **argv) {
   key(KEY_ESCAPE);
   assert(resources.page == RESOURCE_NONE && detail_pid == (unsigned)getpid());
   key(KEY_ESCAPE);
-  assert(!detail_pid);
+  assert(!detail_pid && visible_processes() == 1 && *filter.text);
+  key(KEY_ESCAPE);
+  assert(!*filter.text && !filter.indices && window_get(WIN_MONITOR)->open);
   window_close(WIN_MONITOR);
   assert(!process_view_resources_pending());
-  puts("程序開啟檔案、通訊端、捲動、切換、刷新與返回詳情均通過。");
+  puts("程序搜尋、系統輸入法、剪貼簿、開啟檔案、通訊端、捲動與返回詳情均通過。");
 }

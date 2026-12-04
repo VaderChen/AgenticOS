@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "process-view.h"
+#include "input-text.h"
 #include "monitor-view.h"
 #include "strings.h"
 #include "surface.h"
@@ -31,6 +32,12 @@ static enum Sort order;
 static bool descending;
 static int first;
 enum { HEAD_Y = 54, LIST_Y = 92, STEP = 34, FOOT = 42 };
+static struct {
+  char text[DESKTOP_EDIT_BYTES], applied[DESKTOP_EDIT_BYTES];
+  int *indices;
+  int count, capacity, examined;
+  bool focused, exhausted;
+} filter;
 enum SignalChoice { SIGNAL_CANCEL, SIGNAL_TERM, SIGNAL_KILL, SIGNAL_CHOICES };
 static int signal_choice = -1;
 static bool actions_available;
@@ -74,9 +81,30 @@ static void stop_resources(void) {
   resources.page = resources.choice = RESOURCE_NONE;
 }
 
+void process_view_end_search(void) {
+  if (!filter.focused) return;
+  filter.focused = false;
+  desktop_discard_input();
+}
+
+static void reset_filter_index(void) {
+  filter.count = filter.examined = 0;
+  filter.exhausted = false;
+}
+
+static void free_filter_index(void) {
+  free(filter.indices);
+  filter.indices = NULL;
+  filter.capacity = 0;
+  reset_filter_index();
+}
+
 void process_view_reset(void) {
   stop_resources();
   resources.available = false;
+  process_view_end_search();
+  free_filter_index();
+  filter.text[0] = filter.applied[0] = 0;
   free(current.rows);
   free(incoming.rows);
   current = incoming = (struct Snapshot){0};
@@ -89,6 +117,7 @@ void process_view_reset(void) {
 void process_view_begin(void) {
   incoming.count = 0;
   incomplete = false;
+  if (!committed) reset_filter_index();
 }
 
 static bool decimal(const char **cursor, char delimiter, uint64_t limit, uint64_t *out) {
@@ -179,6 +208,7 @@ static int compare(const void *a, const void *b) {
   return descending ? -by : by;
 }
 static void sort_snapshot(void) {
+  reset_filter_index();
   int n = current.count;
   if (n < 2) return;
   struct Process *rows = current.rows;
@@ -210,6 +240,70 @@ void process_view_end(void) {
   sort_snapshot();
 }
 static const struct Snapshot *snapshot(void) { return committed ? &current : &incoming; }
+
+/* 搜尋只保存符合的列索引。第一次讀取快照時，可隨資料到達追加結果。 */
+static int visible_processes(void) {
+  const struct Snapshot *s = snapshot();
+  if (strcmp(filter.text, filter.applied)) {
+    strcpy(filter.applied, filter.text);
+    first = 0;
+    if (*filter.text) reset_filter_index();
+    else free_filter_index();
+  }
+  if (!*filter.text) return s->count;
+  if (filter.examined >= s->count || filter.exhausted) return filter.count;
+  const char *query = filter.text;
+  unsigned pid;
+  bool by_pid = unsigned_field(&query, '\0', &pid);
+  while (filter.examined < s->count && !filter.exhausted) {
+    int i = filter.examined++;
+    const struct Process *p = &s->rows[i];
+    if (by_pid ? p->pid != pid : !p->state || !strcasestr(p->name, filter.text))
+      continue;
+    if (filter.count == filter.capacity) {
+      int cap = filter.capacity ? (filter.capacity > INT_MAX/2 ? INT_MAX : filter.capacity*2) : 32;
+      int *indices = (size_t)cap <= SIZE_MAX/sizeof *indices ?
+                      realloc(filter.indices, (size_t)cap*sizeof *indices) : NULL;
+      if (!indices) { filter.exhausted = true; break; }
+      filter.indices = indices;
+      filter.capacity = cap;
+    }
+    filter.indices[filter.count++] = i;
+  }
+  return filter.count;
+}
+
+static const struct Process *visible_process(int index) {
+  return &snapshot()->rows[*filter.text ? filter.indices[index] : index];
+}
+
+char *process_view_search_editor(void) {
+  return filter.focused && !detail_pid ? filter.text : NULL;
+}
+
+void process_view_find(void) {
+  if (detail_pid) return;
+  filter.focused = true;
+  input_caret_reset();
+  desktop_invalidate();
+}
+
+static struct ControlRect search_field(int left, int right) {
+  int width = (right-left-47)/2;
+  if (width > 250) width = 250;
+  return (struct ControlRect){right-43-width,8,width,34};
+}
+
+static struct ControlRect clear_search_button(struct ControlRect field) {
+  return (struct ControlRect){field.x+field.w-30,field.y,30,field.h};
+}
+
+bool process_view_focus_search(int x, int y, int left, int right) {
+  if (detail_pid || !control_contains(search_field(left,right),x,y)) return false;
+  process_view_find();
+  return true;
+}
+
 static const struct Process *detail_process(void) {
   if (!detail_pid) return NULL;
   const struct Snapshot *s = snapshot();
@@ -463,8 +557,9 @@ struct ScrollBar process_view_bar(int x, int right, int h) {
                       resources.count,(size_t)list.rows,resources.first);
   }
   struct ListView list = process_rows(x,right,h);
+  size_t count = detail_pid ? 0 : (size_t)visible_processes();
   return scroll_bar((struct ControlRect){right-22,LIST_Y,22,list.area.h},
-                    detail_pid ? 0 : (size_t)snapshot()->count,(size_t)list.rows,(size_t)first);
+                    count,(size_t)list.rows,(size_t)first);
 }
 size_t process_view_position(void) { return resources.page != RESOURCE_NONE ? resources.first : (size_t)first; }
 void process_view_scroll_to(size_t position, int h) {
@@ -472,8 +567,7 @@ void process_view_scroll_to(size_t position, int h) {
     size_t last = scroll_last(resources.count,(size_t)resource_rows(0,0,h).rows);
     resources.first = position < last ? position : last;
   } else if (!detail_pid) {
-    const struct Snapshot *s = snapshot();
-    size_t last = scroll_last((size_t)s->count,(size_t)process_rows(0,0,h).rows);
+    size_t last = scroll_last((size_t)visible_processes(),(size_t)process_rows(0,0,h).rows);
     first = (int)(position > last ? last : position);
   }
 }
@@ -486,17 +580,36 @@ bool process_view_back(void) {
     stop_resources();
     return true;
   }
-  if (!detail_pid) return false;
+  if (!detail_pid) {
+    if (!*filter.text && !filter.focused) return false;
+    process_view_end_search();
+    filter.text[0] = 0;
+    visible_processes();
+    return true;
+  }
   detail_pid = 0;
   resources.choice = RESOURCE_NONE;
   return true;
 }
+
+static void select_process(const struct Process *process) {
+  process_view_end_search();
+  detail_pid = process->pid;
+  detail_start = process->start;
+  desktop_invalidate();
+}
+
 bool process_view_key(unsigned key,bool reverse) {
   if (signal_choice < 0) {
     if (resources.page != RESOURCE_NONE) {
       if (key != KEY_TAB) return false;
       if (can_inspect(detail_process()))
         open_resources(resources.page == RESOURCE_FILES ? RESOURCE_SOCKETS : RESOURCE_FILES);
+      return true;
+    }
+    if (!detail_pid && !filter.focused && *filter.text &&
+        (key == KEY_ENTER || key == KEY_KP_ENTER) && visible_processes() == 1) {
+      select_process(visible_process(0));
       return true;
     }
     if (key == KEY_DELETE) return open_signal_dialog();
@@ -661,9 +774,22 @@ static void heading(int x, int right, const char *name, enum Sort by) {
   label(x, HEAD_Y + 8, name, order == by ? ACCENT : DIM, 1, right - 14);
   if (order == by) linux_icon(descending ? IC_DOWN : IC_UP, right - 19, HEAD_Y + 12, 12, ACCENT, 0);
 }
+
+static void draw_search(struct ControlRect field) {
+  bool focused = filter.focused && window_focus() == WIN_MONITOR;
+  control_field(field.x,field.y,field.w,field.h,focused);
+  linux_icon(IC_SEARCH,field.x+9,field.y+9,16,DIM,0);
+  int right = field.x+field.w-8;
+  if (*filter.text) {
+    struct ControlRect clear = clear_search_button(field);
+    linux_icon(IC_CLOSE,clear.x+7,clear.y+9,16,DIM,0);
+    right = clear.x;
+  }
+  input_draw_line(field.x+33,field.y+9,right,filter.text,tr(T_proc_search),focused);
+}
+
 void process_view_draw(int x, int right, int h, bool waiting, const char *error,
                        const struct ScrollBarInput *input) {
-  const struct Snapshot *s = snapshot();
   if (resources.page != RESOURCE_NONE) {
     draw_resources(x,right,h,detail_process(),input);
     return;
@@ -672,7 +798,12 @@ void process_view_draw(int x, int right, int h, bool waiting, const char *error,
     draw_process_detail(x, right, h, detail_process());
     if (process_view_confirming()) return;
   } else {
-    label(x, 14, tr(T_monitor_processes), INK, 2, right - 36);
+    struct ControlRect field = search_field(x,right);
+    const char *title = tr(T_monitor_processes);
+    int title_width = field.x-x-8;
+    int scale = 2*text_width(title) <= title_width ? 2 : 1;
+    row_label(x,4,title_width,44,title,INK,scale,false);
+    draw_search(field);
     struct ListView list = process_rows(x,right,h);
     int row_right = x+list.area.w;
     struct Columns c = columns(x,row_right);
@@ -682,9 +813,10 @@ void process_view_draw(int x, int right, int h, bool waiting, const char *error,
     heading(c.cpu, c.rss - 3, "CPU", BY_CPU);
     heading(c.rss, c.state - 3, "MEM", BY_RSS);
     if (c.wide) label(c.state,HEAD_Y+8,tr(T_proc_state),DIM,1,row_right-5);
-    clamp_first(s->count, h);
-    for (int j = 0; j < list.rows && first + j < s->count; ++j) {
-      const struct Process *p = &s->rows[first + j];
+    int matches = visible_processes();
+    clamp_first(matches, h);
+    for (int j = 0; j < list.rows && first + j < matches; ++j) {
+      const struct Process *p = visible_process(first+j);
       struct ControlRect row = list_view_row(list,j);
       int y = row.y;
       list_view_row_draw(row,false,(first+j)%2!=0);
@@ -699,14 +831,19 @@ void process_view_draw(int x, int right, int h, bool waiting, const char *error,
       if (c.wide) label(c.state,y+7,state_text(p->state),DIM,1,row_right-5);
     }
     scroll_bar_draw(process_view_bar(x,right,h),input);
-    if (!s->count && !*error && !incomplete)
-      label(x + 8, LIST_Y + 7, tr(waiting ? T_monitor_loading : T_monitor_no_reading), DIM, 1, right);
-    if (s->count) {
+    if (!matches && !*error && !incomplete && !filter.exhausted) {
+      unsigned message = waiting && !committed ? T_monitor_loading :
+                         *filter.text ? T_proc_search_empty : T_monitor_no_reading;
+      label(x + 8, LIST_Y + 7, tr(message), DIM, 1, right);
+    }
+    if (matches) {
       char range[80];
-      int end = s->count - first > list.rows ? first+list.rows : s->count;
-      snprintf(range, sizeof range, "%d–%d / %d", first + 1, end, s->count);
+      int end = matches - first > list.rows ? first+list.rows : matches;
+      snprintf(range, sizeof range, "%d–%d / %d", first + 1, end, matches);
       label(x, h - 30, range, DIM, 1, x + 165);
     }
+    if (filter.exhausted)
+      label(x + 166,h-30,tr(T_out_of_memory),0xb14a43,1,right);
   }
   if (*error || incomplete)
     label(detail_pid ? x : x + 166, h-(detail_pid ? 62 : 30), tr(T_monitor_unavailable), 0xb14a43, 1, right);
@@ -730,7 +867,15 @@ void process_view_tap(int x, int y, int left, int right, int h) {
     } else if (resources.page == RESOURCE_NONE && control_contains(signal_button(left,h),x,y)) open_signal_dialog();
     return;
   }
-  const struct Snapshot *s = snapshot();
+  if (process_view_focus_search(x,y,left,right)) {
+    if (*filter.text && control_contains(clear_search_button(search_field(left,right)),x,y)) {
+      filter.text[0] = 0;
+      desktop_discard_input();
+      visible_processes();
+    }
+    return;
+  }
+  process_view_end_search();
   struct ListView list = process_rows(left,right,h);
   if (y >= HEAD_Y && y < LIST_Y && x >= left && x < left+list.area.w) {
     struct Columns c = columns(left,left+list.area.w);
@@ -744,11 +889,9 @@ void process_view_tap(int x, int y, int left, int right, int h) {
     sort_snapshot();
     first = 0;
   } else {
-    clamp_first(s->count,h);
+    int matches = visible_processes();
+    clamp_first(matches,h);
     int line = list_view_hit(list,x,y), i = first+line;
-    if (line >= 0 && i < s->count) {
-      detail_pid = s->rows[i].pid;
-      detail_start = s->rows[i].start;
-    }
+    if (line >= 0 && i < matches) select_process(visible_process(i));
   }
 }

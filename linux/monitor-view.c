@@ -235,10 +235,22 @@ void monitor_open(void) {
   }
 }
 bool monitor_editing(void) { return form && !saving; }
-const char *monitor_copy_text(void) {
-  return monitor_editing() && field != 3 ? fields[field] : NULL;
+char *monitor_search_editor(void) {
+  return !form && page == PROCESSES ? process_view_search_editor() : NULL;
 }
-const char *monitor_caption(void) { return tr(captions[field]); }
+void monitor_find(void) {
+  if (!form && page == PROCESSES) process_view_find();
+}
+void monitor_end_search(void) {
+  if (monitor_search_editor()) process_view_end_search();
+}
+const char *monitor_copy_text(void) {
+  if (monitor_editing()) return field != 3 ? fields[field] : NULL;
+  return monitor_search_editor();
+}
+const char *monitor_caption(void) {
+  return tr(monitor_search_editor() ? T_proc_search : captions[field]);
+}
 void monitor_character(char ch) {
   if (!monitor_editing())
     return;
@@ -938,6 +950,7 @@ void monitor_draw(int w, int h) {
   scroll_bar_draw(monitor_bar(MONITOR_DATA_PANE,w,h),&monitor_scroll_input[MONITOR_DATA_PANE]);
 }
 bool monitor_focus_input(int x, int y, int w) {
+  if (!form) return page == PROCESSES && process_view_focus_search(x,y,CONTENT_X,w-15);
   if (!monitor_editing() || y < 130 || (y - 130) % 62 >= 34) return false;
   int middle = w / 2;
   int column = x >= middle;
@@ -1002,6 +1015,7 @@ bool monitor_tap(int x, int y, int w, int h) {
   }
   if (x < SIDE_W) {
     if (y >= h - 45) {
+      monitor_end_search();
       stop_reader();
       forget_form();
       form = true;

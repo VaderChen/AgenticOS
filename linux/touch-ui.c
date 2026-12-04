@@ -298,6 +298,9 @@ static void keyboard_accept(void) {
   } else if (focus == WIN_FILES && files_editor()) {
     files_accept();
     if (files_editor()) return;
+  } else if (focus == WIN_MONITOR && monitor_search_editor()) {
+    if (desktop_commit_input()) return;
+    monitor_end_search();
   } else if (focus == WIN_MONITOR && monitor_editing()) {
     if (monitor_next()) return;
   } else if (focus == WIN_WIFI && wifi_field != WIFI_NO_FIELD) {
@@ -695,7 +698,12 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
     if (!files_editor()) keyboard_hide();
     return;
   }
-  if(id==WIN_MONITOR){monitor_tap(x,y,w,h);return;}
+  if (id == WIN_MONITOR) {
+    bool search = monitor_search_editor() != NULL;
+    monitor_tap(x,y,w,h);
+    if (search && !monitor_search_editor()) keyboard_hide();
+    return;
+  }
   if(id==WIN_PLANS){plan_view_tap(x,y,w,h);return;}
   if(id==WIN_BROWSER){if(browser_tap(x,y,w,h))keyboard_toggle();return;}
   if(id==WIN_VAULT){vault_view_tap(x,y,w,h);return;}
@@ -789,7 +797,7 @@ static bool editable(enum WinId id) {
   case WIN_INSTALL: return install_view_editing();
   case WIN_WIFI: return wifi_setup && wifi_field != WIFI_NO_FIELD;
   case WIN_BLUETOOTH: return bluetooth_editing();
-  case WIN_MONITOR: return monitor_editing();
+  case WIN_MONITOR: return monitor_editing() || monitor_search_editor();
   case WIN_TERMINAL: return true;
   case WIN_VAULT: return vault_view_editing();
   default: return desktop_clipboard_editor() != NULL;
@@ -1257,7 +1265,7 @@ void linux_surface_draw(int w, int h) {
     else if (focus == WIN_INSTALL && install_view_editing()) caption = install_view_caption();
     else if (focus == WIN_PROVIDER && provider_editing()) caption = provider_caption();
     else if (focus == WIN_BLUETOOTH && bluetooth_editing()) caption = bluetooth_caption();
-    else if (focus == WIN_MONITOR && monitor_editing()) caption = monitor_caption();
+    else if (focus == WIN_MONITOR && (monitor_editing() || monitor_search_editor())) caption = monitor_caption();
     else if (focus == WIN_VAULT && vault_view_editing()) caption = vault_view_caption();
     else if (focus == WIN_TERMINAL || focus == WIN_BROWSER) caption = window_title(focus);
     else if (focus == WIN_NONE || focus == WIN_PLANS || focus == WIN_APPS || focus == WIN_CONSOLE) caption = desktop_editor();
@@ -1353,6 +1361,10 @@ bool linux_surface_key(unsigned key, bool down) {
     if (down) files_find();
     return true;
   }
+  if (target == WIN_MONITOR && (clipboard_modifiers || (key_modifiers & MOD_ALT)) && key == KEY_F) {
+    if (down) monitor_find();
+    return true;
+  }
   if (target == WIN_FILES && !files_editor() && clipboard_modifiers &&
       (key == KEY_COPY || key == KEY_CUT || key == KEY_PASTE)) {
     if (down) files_transfer(key == KEY_COPY ? FILE_COPY : key == KEY_CUT ? FILE_CUT : FILE_PASTE);
@@ -1400,6 +1412,19 @@ bool linux_surface_key(unsigned key, bool down) {
     if (key == KEY_ESCAPE || !files_editor()) {
       bool handled = files_key(key, down);
       if (down && !files_editor()) keyboard_hide();
+      return handled;
+    }
+    return false;
+  }
+  if (target == WIN_MONITOR && monitor_search_editor()) {
+    if (key == KEY_ENTER || key == KEY_KP_ENTER) {
+      if (down) keyboard_accept();
+      return true;
+    }
+    if (key == KEY_ESCAPE || key == KEY_F5) {
+      const struct Window *p = window_get(WIN_MONITOR);
+      bool handled = monitor_key(key,down,shift,p->w-4,p->h-40);
+      if (down && !monitor_search_editor()) keyboard_hide();
       return handled;
     }
     return false;

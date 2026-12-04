@@ -1,6 +1,7 @@
 #pragma once
 #include "kernel.h"
 enum { SIDE = 224 };
+enum { DESKTOP_EDIT_BYTES = 2049 };
 #ifdef AGENTICOS_LINUX
 #include "../linux/theme.h"
 #else

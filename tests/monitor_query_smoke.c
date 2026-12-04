@@ -12,6 +12,8 @@ static uint64_t test_clock(void) { return tick; }
 const Hardware hal = {.millis=test_clock};
 
 void desktop_invalidate(void) { ++redraws; }
+void desktop_discard_input(void) {}
+void input_caret_reset(void) {}
 
 static char mount_request[32];
 static bool mount_analyze;
@@ -42,6 +44,39 @@ static void verify_resource_stream(void) {
   assert(!resource_bytes(second,sizeof second-1));
   stop_resources();
   assert(!resources.rows && !resources.ended);
+}
+
+static void verify_process_search(void) {
+  page = PROCESSES;
+  order = BY_PID;
+  descending = false;
+  process_view_find();
+  strcpy(process_view_search_editor(),"woRK");
+  deliver("BEGIN");
+  deliver("P\t14\t10\t1\tS\t1\t0\t-1\t0\t0\t0\tWorker");
+  assert(visible_processes() == 1 && visible_process(0)->pid == 14);
+  deliver("P\t17\t11\t1\tS\t1\t0\t-1\t0\t0\t0\tbackground-worker");
+  deliver("U\t170");
+  assert(visible_processes() == 2 && visible_process(1)->pid == 17);
+  deliver("END");
+  descending = true;
+  sort_snapshot();
+  assert(visible_processes() == 2 && visible_process(0)->pid == 17);
+  deliver("BEGIN");
+  deliver("P\t25\t12\t1\tS\t1\t0\t-1\t0\t0\t0\t新Worker");
+  deliver("U\t170");
+  assert(visible_processes() == 2 && visible_process(0)->pid == 17);
+  deliver("END");
+  assert(visible_processes() == 1 && visible_process(0)->pid == 25);
+  strcpy(process_view_search_editor(),"新");
+  assert(visible_processes() == 1 && visible_process(0)->pid == 25);
+  strcpy(process_view_search_editor(),"170");
+  assert(visible_processes() == 1 && visible_process(0)->pid == 170);
+  strcpy(process_view_search_editor(),"17");
+  assert(!visible_processes());
+  assert(process_view_back());
+  assert(visible_processes() == 2 && !filter.indices && !process_view_search_editor());
+  monitor_close();
 }
 
 int main(void) {
@@ -160,5 +195,6 @@ int main(void) {
   assert(!strcmp(mount_request,"44") && mount_analyze);
   monitor_close();
   assert(!current.rows && !incoming.rows);
+  verify_process_search();
   puts("活動監視器已逐筆顯示數值、合併更新，並完成錯誤與快照相容性測試。");
 }
