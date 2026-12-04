@@ -757,6 +757,10 @@ Agent 在服務內直接執行 `head`、`tail` 與 `sha256sum`，保留原始換
 
 要查單一服務的近期日誌，可問「查 sshd 最近 20 行日誌」。`service_logs` 在 systemd 使用指定單元的 journal，在 OpenRC 依服務標籤比對現有 syslog 檔案。OpenRC 會讀取檔案尾端最多 256 KiB，兩種方式皆依執行帳號的讀取權限運作。
 
+要查 Linux 開機後的驅動、韌體或裝置錯誤，可問 Agent「查核心日誌裡的網卡驅動警告」，或在終端機執行 `agenticos-monitor kernel-log "mt7921" warning 30 --json`。關鍵字比對會忽略英文字母大小寫，也可以留空查看各種訊息。`warning` 從警告開始，`error` 從錯誤開始，兩者都涵蓋更嚴重的訊息。`all` 涵蓋所有等級。結果保留開機後的時間、等級和訊息。核心省略時間戳時，JSON 會顯示 `null`。
+
+CLI、Agent 與背景計畫共用唯讀核心日誌查詢。每次擷取核心環狀緩衝區最新最多 512 KiB，再依條件取最近 1 至 100 筆。若帳號缺少權限，會回報權限錯誤。查詢保留原有日誌及讀取位置。[Linux printk 的唯讀快照實作](https://github.com/torvalds/linux/blob/v6.18/kernel/printk/printk.c#L1573-L1620)
+
 按 **F9**，輸入 `help` 可查看目前開機核心提供的指令。主控台在客體內直接執行；使用 Agent 時，同一份工具表會註冊成 Responses 的 `system` 命名空間。每次工具呼叫都有獨立序號，核心回傳實際輸出或錯誤，再交給模型。Agent 可這樣使用：「請查看 CPU 和可用記憶體，把結果寫到 /report，再打開給我看。」
 
 | 類別 | 指令 | 取得的資料或操作 |

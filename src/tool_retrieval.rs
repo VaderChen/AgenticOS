@@ -75,6 +75,9 @@ fn aliases(name: &str) -> &'static str {
         "service_logs" => {
             "查服務日誌 系統服務日誌 服務日誌 服務記錄 sshd日誌 服務錯誤日誌 journalctl syslog logread service logs"
         }
+        "kernel_log" => {
+            "核心日誌 核心訊息 核心警告 核心錯誤 開機核心日誌 驅動日誌 驅動錯誤 韌體載入錯誤 顯示卡驅動日誌 dmesg kernel log firmware loading errors driver logs カーネルログ 커널 로그"
+        }
         "wc" => "統計 行數 字數 位元組 計數 count",
         "head" => "開頭 前幾行 首行 first",
         "tail" => "結尾 最後幾行 末行 last",
@@ -464,6 +467,32 @@ mod tests {
             search(&catalog, "CPU affinity policy", 1, |_| true)[0].name,
             "task_scheduling"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn distinguishes_kernel_and_service_logs_in_the_full_catalog() {
+        // 測試容器可能未執行日誌服務，補入服務工具才能核對兩種查詢的排序。
+        static SERVICE: std::sync::LazyLock<Tool> = std::sync::LazyLock::new(|| {
+            Tool::new("cli", "service_logs", "Read recent log lines from a service.", &[])
+        });
+        for (query, expected) in [
+            ("dmesg", "kernel_log"),
+            ("查顯示卡驅動的核心日誌", "kernel_log"),
+            ("查韌體載入錯誤和核心警告", "kernel_log"),
+            ("kernel logs for firmware loading errors", "kernel_log"),
+            ("查 sshd 的服務日誌", "service_logs"),
+        ] {
+            let catalog = super::super::cli::tools()
+                .filter(|tool| tool.name() != SERVICE.name())
+                .chain(std::iter::once(&*SERVICE));
+            let results = search(catalog, query, 1, |_| true);
+            assert_eq!(
+                results.first().map(|tool| tool.name()),
+                Some(expected),
+                "{query}"
+            );
+        }
     }
 
     #[cfg(target_os = "linux")]

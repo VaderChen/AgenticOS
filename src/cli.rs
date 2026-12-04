@@ -16,6 +16,11 @@ use std::{
 
 const BUILTINS: &[(&str, &str, &[&str])] = &[
     (
+        "kernel_log",
+        "Read recent Linux kernel log messages for driver, firmware, and hardware errors, like a read-only dmesg snapshot. Give a literal filter such as a driver name, or an empty string for any message. Level warning includes warnings and more severe messages, error includes errors and more severe messages, and all includes every level. Return the latest 1 to 100 matching lines from a snapshot of up to 512 KiB. Visibility depends on the current account.",
+        &["filter", "level", "lines"],
+    ),
+    (
         "kernel_memory",
         "Read the system-wide Linux /proc/meminfo breakdown, including reclaimable and unreclaimable slab, page tables, kernel stacks, dirty and writeback pages, and committed virtual memory when available. Retains the kernel's field names and units. Categories can overlap. Values reflect the current procfs view.",
         &[],
@@ -494,6 +499,7 @@ pub(super) fn plan_diagnostic(name: &str) -> bool {
                 | "mount_for_path"
                 | "hardware_sensors"
                 | "power_status"
+                | "kernel_log"
                 | "lsmod"
                 | "lsusb"
                 | "lspci"
@@ -528,6 +534,7 @@ fn platform_program(name: &str) -> Option<&str> {
         | "clock_status"
         | "system_file_handles"
         | "wireless_blocks"
+        | "kernel_log"
         | "kernel_memory"
         | "swap_devices"
         | "process_limits"
@@ -697,6 +704,12 @@ pub(super) fn tools() -> impl Iterator<Item = &'static Tool> {
                 tool.params.insert(
                     "mode".into(),
                     ["snapshot", "sample"].map(String::from).into(),
+                );
+            }
+            if *n == "kernel_log" {
+                tool.params.insert(
+                    "level".into(),
+                    ["all", "warning", "error"].map(String::from).into(),
                 );
             }
             tool
@@ -1241,6 +1254,13 @@ pub(super) fn run_with_stop(
         "wireless_blocks" => {
             let radios = crate::monitor::local::radio_blocks()?;
             return Ok(json!({"stdout":serde_json::to_string(&radios)?,"exit_code":0}));
+        }
+        #[cfg(target_os = "linux")]
+        "kernel_log" => {
+            let report = crate::monitor::kernel_log::read(
+                &args["filter"], &args["level"], &args["lines"],
+            )?;
+            return Ok(json!({"stdout":serde_json::to_string(&report)?,"exit_code":0}));
         }
         #[cfg(target_os = "linux")]
         "kernel_memory" => return proc_text(Path::new("/proc/meminfo")),

@@ -840,6 +840,39 @@ fn main_result() -> Result<()> {
         return irq_load::print(&args[1..]);
     }
     #[cfg(target_os = "linux")]
+    if op == "kernel-log" {
+        let json = args.last().is_some_and(|s| s == "--json");
+        let fields = &args[1..args.len() - usize::from(json)];
+        ensure!(
+            fields.len() <= 3,
+            "用法：agenticos-monitor kernel-log [關鍵字] [all|warning|error] [筆數] [--json]"
+        );
+        let report = monitor::kernel_log::read(
+            fields.first().map_or("", String::as_str),
+            fields.get(1).map_or("warning", String::as_str),
+            fields.get(2).map_or("30", String::as_str),
+        )?;
+        if json {
+            println!("{}", serde_json::to_string(&report)?);
+        } else if report.entries.is_empty() {
+            println!("這次擷取的核心日誌中沒有符合條件的訊息");
+        } else {
+            println!("開機後秒數\t等級\t訊息");
+            for entry in report.entries {
+                let time = entry.since_boot_us.map_or_else(
+                    || "—".into(),
+                    |us| format!("{}.{:06}", us / 1_000_000, us % 1_000_000),
+                );
+                let tail = if entry.message_truncated { "…" } else { "" };
+                println!("{time}\t{}\t{}{tail}", entry.level, entry.message);
+            }
+            if report.more_matches {
+                println!("這次擷取的日誌中還有較早的符合項目");
+            }
+        }
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
     if op == "swap-status" {
         return swap_status::print(&args[1..]);
     }
@@ -1068,7 +1101,7 @@ fn main_result() -> Result<()> {
         "--help" | "-h" => {
             #[cfg(target_os = "linux")]
             println!(
-                "agenticos-monitor rfkill [--json]\nagenticos-monitor disk-usage PATH [LIMIT] [--json]\nagenticos-monitor net-rx [CURSOR] [--sample] [--json]\nagenticos-monitor irq-load hard|soft [FILTER] [CPU|all] [--sample] [--json]\nagenticos-monitor process-gpu PID [CURSOR] [--sample] [--json]\nagenticos-monitor clock-status [--json]\nagenticos-monitor swap-status [CURSOR] [--sample] [--json]"
+                "agenticos-monitor rfkill [--json]\nagenticos-monitor disk-usage PATH [LIMIT] [--json]\nagenticos-monitor net-rx [CURSOR] [--sample] [--json]\nagenticos-monitor irq-load hard|soft [FILTER] [CPU|all] [--sample] [--json]\nagenticos-monitor kernel-log [FILTER] [all|warning|error] [LINES] [--json]\nagenticos-monitor process-gpu PID [CURSOR] [--sample] [--json]\nagenticos-monitor clock-status [--json]\nagenticos-monitor swap-status [CURSOR] [--sample] [--json]"
             );
             #[cfg(target_os = "linux")]
             println!(

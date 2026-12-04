@@ -610,6 +610,21 @@ fn discover_interrupt_load() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 #[test]
+#[ignore = "需有讀取 Linux 核心日誌的權限"]
+fn discover_kernel_log() -> Result<()> {
+    for query in ["查核心日誌的驅動錯誤", "dmesg kernel warnings"] {
+        discover(
+            query,
+            "kernel_log",
+            json!({"filter":"","level":"all","lines":"3"}),
+            "\"source\":\"kernel_ring\"",
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 #[ignore = "需在已安裝系統工具的 Linux 執行"]
 fn discover_process_status() -> Result<()> {
     let pid = std::process::id();

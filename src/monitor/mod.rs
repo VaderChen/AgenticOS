@@ -5,6 +5,8 @@ pub mod cgroups;
 pub mod clock;
 #[cfg(target_os = "linux")]
 pub mod descriptors;
+#[cfg(target_os = "linux")]
+pub mod kernel_log;
 mod ipmi;
 pub mod local;
 #[cfg(target_os = "linux")]
