@@ -137,6 +137,10 @@ terminal_find	Find output	搜尋輸出	出力を検索	출력 검색
 terminal_find_empty	No matches	未找到	一致なし	일치 없음
 plan_empty	No plans yet	目前沒有計畫	まだ計画がありません	아직 계획이 없습니다
 plan_add	New plan	新增計畫	新しい計画	새 계획
+plan_copy	Copy plan	複製計畫	計画をコピー	계획 복사
+plan_copying	Copying plan…	正在複製計畫…	計画をコピー中…	계획 복사 중…
+plan_copy_failed	Could not copy the plan. Try again.	無法複製計畫，請重試。	計画をコピーできませんでした。再試行してください。	계획을 복사할 수 없습니다. 다시 시도하세요.
+plan_source	Source plan	來源計畫	コピー元の計画	원본 계획
 plan_goal	What should the plan accomplish?	這個計畫要完成什麼？	この計画の目的は？	계획의 목표는 무엇인가요?
 plan_drafting	Planning	規劃中	計画作成中	계획 작성 중
 plan_ready	Ready to start	待執行	開始待ち	시작 대기

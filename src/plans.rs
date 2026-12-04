@@ -686,6 +686,19 @@ struct ProviderRetry {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct PlanOrigin {
+    pub(crate) id: String,
+    pub(crate) copied_at_ms: i64,
+}
+
+impl PlanOrigin {
+    pub(crate) fn copied_at(&self) -> Option<chrono::DateTime<chrono::Local>> {
+        chrono::DateTime::from_timestamp_millis(self.copied_at_ms)
+            .map(|time| time.with_timezone(&chrono::Local))
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Plan {
     pub id: String,
     pub thread: String,
@@ -704,6 +717,8 @@ pub struct Plan {
     #[serde(default)]
     pub feedback: String,
     pub autorun: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) origin: Option<PlanOrigin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) inspection: Option<Inspection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -732,12 +747,42 @@ impl Plan {
             note: String::new(),
             feedback: String::new(),
             autorun,
+            origin: None,
             inspection: None,
             wait_reason: None,
             compact_context: false,
             evidence_cursor: None,
         })
     }
+
+    pub(crate) fn copy_outline(&self, language: &str) -> Result<Self> {
+        ensure!(!self.steps.is_empty(), "empty_plan_outline");
+        let mut plan = Self::new(&self.goal, &self.thread, language, false)?;
+        plan.state = State::Ready;
+        plan.feedback.clone_from(&self.feedback);
+        plan.origin = Some(PlanOrigin {
+            id: self.id.clone(),
+            copied_at_ms: chrono::Utc::now().timestamp_millis(),
+        });
+        plan.steps = self
+            .steps
+            .iter()
+            .map(|step| Step {
+                title: step.title.clone(),
+                readings: Vec::new(),
+                result: None,
+                checkpoint: None,
+                verification: step.verification.as_ref().map(|definition| Verification {
+                    criterion: definition.criterion.clone(),
+                    after: None,
+                    evidence: Vec::new(),
+                    checks: definition.checks.clone(),
+                }),
+            })
+            .collect();
+        Ok(plan)
+    }
+
     pub fn completed(&self) -> usize {
         self.steps.iter().take_while(|s| s.result.is_some()).count()
     }
@@ -1504,6 +1549,35 @@ pub fn apply(d: &mut Desktop, id: &str, generation: u32, result: Result<Product>
 mod tests {
     use super::*;
     use crate::responses::context_exceeded;
+
+    #[test]
+    fn copying_an_active_outline_leaves_pending_work_with_the_original() -> Result<()> {
+        let mut source = Plan::new("確認設備", "thread", "zh-TW", true)?;
+        assert!(source.copy_outline("zh-TW").is_err());
+        let mut step = Step::from("核對 CPU");
+        step.checkpoint = Some(Checkpoint::new("已讀取型號", "核對使用量")?);
+        source.steps.push(step);
+        source.state = State::Running;
+        source.rounds = 5;
+        source.idle = 1;
+        source.generation = 7;
+        source.model_round_pending = true;
+        source.compact_context = true;
+        source.wait_reason = Some("等候網路".into());
+        source.note = "round_failed".into();
+        source.provider_retry = Some(ProviderRetry { attempts: 1, at_ms: i64::MAX });
+        source.inspection = Some(Inspection::Guest { command: "metrics".into(), path: String::new() });
+
+        let copy = source.copy_outline("en")?;
+        assert_eq!((copy.state, copy.rounds, copy.idle, copy.generation), (State::Ready, 0, 0, 0));
+        assert_eq!((&copy.thread[..], &copy.language[..]), ("thread", "en"));
+        assert_eq!(copy.origin.as_ref().unwrap().id, source.id);
+        assert!(!copy.autorun && !copy.model_round_pending && !copy.compact_context);
+        assert!(copy.inspection.is_none() && copy.provider_retry.is_none() && copy.wait_reason.is_none());
+        assert!(copy.note.is_empty() && copy.steps[0].checkpoint.is_none());
+        assert!(source.inspection.is_some() && source.steps[0].checkpoint.is_some());
+        Ok(())
+    }
 
     #[test]
     fn only_successful_new_readings_can_be_cited() -> Result<()> {

@@ -202,6 +202,147 @@ fn stop(ui: UnixStream, s: thread::JoinHandle<Result<()>>) -> Result<()> {
     drop(ui);
     s.join().unwrap()
 }
+
+#[test]
+fn copied_plan_keeps_its_outline_but_requires_fresh_verification() -> Result<()> {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    #[derive(Clone)]
+    struct Repeat(Arc<AtomicUsize>);
+    impl Model for Repeat {
+        fn background(&self) -> Option<Box<dyn Model>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Some(Box::new(self.clone()))
+        }
+
+        fn round(
+            &mut self,
+            history: &[Value],
+            _: &[Value],
+            _: &str,
+            _: &mut dyn FnMut(&str) -> Result<()>,
+        ) -> Result<Round> {
+            let context: Value = serde_json::from_str(history[1]["content"].as_str().unwrap())?;
+            let step = &context["steps"][0];
+            let readings = step["readings"].as_array().unwrap();
+            assert_eq!(step["title"], "核對容量");
+            assert_eq!(context["user_clarification"], "只查詢根檔案系統");
+            let response = if step["verification"]["after"].is_null() {
+                assert!(readings.is_empty());
+                json!({"verify":true})
+            } else if readings.is_empty() {
+                assert!(!cfg!(target_os = "linux"));
+                json!({"inspect":{"command":"metrics","path":""}})
+            } else {
+                assert_eq!(readings.len(), 1);
+                assert!(!readings[0]["output"].to_string().contains("上次的讀值"));
+                if cfg!(target_os = "linux") {
+                    assert_eq!(step["check_results"][0]["state"], "matched");
+                }
+                json!({"result":"本次驗收完成","evidence_readings":[1]})
+            };
+            Ok(Round {
+                text: response.to_string(),
+                items: vec![],
+            })
+        }
+    }
+
+    let temp = tempfile::tempdir()?;
+    let mut store = Store::open(temp.path())?;
+    let mut source = Plan::new("檔案系統容量驗收", &store.desktop.current, "zh-TW", false)?;
+    source.state = State::Done;
+    source.rounds = 3;
+    source.feedback = "只查詢根檔案系統".into();
+    let checks = if cfg!(target_os = "linux") {
+        json!([{"tool":{"name":"filesystem_capacity_for_path","arguments":{"path":"/"}},
+                "pointer":"/bytes/available","operator":"gte","value":1}])
+    } else {
+        json!([])
+    };
+    let old_reading = if cfg!(target_os = "linux") {
+        json!({"command":"cli.filesystem_capacity_for_path","path":"","arguments":{"path":"/"},
+               "output":json!({"exit_code":0,"stdout":"{\"bytes\":{\"available\":1}}", "stderr":"上次的讀值"}).to_string()})
+    } else {
+        json!({"command":"metrics","path":"","output":"上次的讀值"})
+    };
+    source.steps.push(serde_json::from_value(json!({
+        "title":"核對容量",
+        "result":"先前驗收完成",
+        "readings":[old_reading],
+        "verification":{"criterion":"取得最新容量","after":0,"evidence":[1],"checks":checks}
+    }))?);
+    let source_id = source.id.clone();
+    let before = serde_json::to_value(&source)?;
+    store.update(|d| {
+        d.language = "zh-TW".into();
+        d.plans.push(source);
+        Ok(())
+    })?;
+    drop(store);
+
+    let started = Arc::new(AtomicUsize::new(0));
+    let (mut ui, service) =
+        start_with_provider(temp.path(), false, |_| Box::new(Repeat(started.clone())))?;
+    write_frame(&mut ui, b'{', &format!("select\t{source_id}"))?;
+    wait(&mut ui, b'=', &source_id)?;
+    write_frame(&mut ui, b'{', &format!("copy\t{source_id}"))?;
+    write_frame(&mut ui, b'{', &format!("copy\t{source_id}"))?;
+    let ready = wait(&mut ui, b'=', "\tready\t0\t0\t")?;
+    let id = ready.split('\t').next().unwrap().to_owned();
+    assert_ne!(id, source_id);
+    let origin = wait(&mut ui, 0x13, &format!("{id}\t{source_id}\t"))?;
+    assert_eq!(origin.rsplit_once('\t').unwrap().1.len(), 16);
+    let rejection = format!("e\t{source_id}");
+    assert_eq!(wait(&mut ui, 0x13, &rejection)?, rejection);
+    stop(ui, service)?;
+    assert_eq!(started.load(Ordering::SeqCst), 0);
+
+    let store = Store::open(temp.path())?;
+    assert_eq!(store.desktop.plans.len(), 2);
+    assert_eq!(serde_json::to_value(&store.desktop.plans[0])?, before);
+    let copy = &store.desktop.plans[1];
+    let copied = serde_json::to_value(copy)?;
+    assert_eq!(copied["origin"]["id"], source_id);
+    assert_eq!(
+        copied["steps"][0]["verification"]["checks"],
+        before["steps"][0]["verification"]["checks"]
+    );
+    assert!(copied["steps"][0]["verification"]["evidence"].is_null());
+    assert!(copied["steps"][0]["verification"]["after"].is_null() && copy.steps[0].result.is_none());
+    let report = agenticos::plans::report::render(copy, "zh-TW")?;
+    assert!(report.contains("來源計畫") && report.contains("建立副本時間") && !report.contains("上次的讀值"));
+    drop(store);
+
+    let (mut ui, service) =
+        start_with_provider(temp.path(), false, |_| Box::new(Repeat(started.clone())))?;
+    write_frame(&mut ui, b't', "metrics\t\tRead local sensors.")?;
+    write_frame(&mut ui, b'{', &format!("select\t{id}"))?;
+    wait(&mut ui, b'=', "\tready\t0\t0\t")?;
+    write_frame(&mut ui, b'{', &format!("run\t{id}"))?;
+    if !cfg!(target_os = "linux") {
+        let request = wait(&mut ui, b'R', "\tmetrics\t")?;
+        let sequence = request.split('\t').next().unwrap();
+        write_frame(&mut ui, b'r', &format!("{sequence}\tok\t本次容量"))?;
+    }
+    wait(&mut ui, b'=', &format!("{id}\tdone\t1\t"))?;
+    stop(ui, service)?;
+    let store = Store::open(temp.path())?;
+    assert_eq!(serde_json::to_value(&store.desktop.plans[0])?, before);
+    let copy = &store.desktop.plans[1];
+    assert_eq!(copy.steps[0].result.as_deref(), Some("本次驗收完成"));
+    assert_eq!(copy.steps[0].readings.len(), 1);
+    assert!(!copy.steps[0].readings[0].output.contains("上次的讀值"));
+    assert_eq!(
+        serde_json::to_value(copy)?["steps"][0]["verification"]["evidence"],
+        json!([1])
+    );
+    Ok(())
+}
+
 #[test]
 fn background_step_records_device_reply_and_stalls_on_repeated_evidence() -> Result<()> {
     use agenticos::plans::Reading;

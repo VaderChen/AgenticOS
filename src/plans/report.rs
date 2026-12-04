@@ -10,7 +10,7 @@ use std::{
     path::PathBuf,
 };
 
-const LABELS: [[&str; 18]; 4] = [
+const LABELS: [[&str; 20]; 4] = [
     [
         "Plan report",
         "State",
@@ -30,6 +30,8 @@ const LABELS: [[&str; 18]; 4] = [
         "User clarification",
         "Plan ID",
         "Waiting reason",
+        "Source plan",
+        "Copied at",
     ],
     [
         "計畫報告",
@@ -50,6 +52,8 @@ const LABELS: [[&str; 18]; 4] = [
         "使用者補充",
         "計畫識別碼",
         "等待原因",
+        "來源計畫",
+        "建立副本時間",
     ],
     [
         "計画レポート",
@@ -70,6 +74,8 @@ const LABELS: [[&str; 18]; 4] = [
         "ユーザーの補足",
         "計画 ID",
         "待機理由",
+        "コピー元の計画",
+        "コピー作成時刻",
     ],
     [
         "계획 보고서",
@@ -90,6 +96,8 @@ const LABELS: [[&str; 18]; 4] = [
         "사용자 추가 설명",
         "계획 ID",
         "대기 사유",
+        "원본 계획",
+        "복사한 시각",
     ],
 ];
 const STATES: [[&str; 6]; 4] = [
@@ -203,6 +211,8 @@ pub fn render(plan: &Plan, language: &str) -> Result<String> {
         feedback,
         id,
         wait_reason,
+        source,
+        copied_at,
     ] = LABELS[lang];
     let state_index = match plan.state {
         State::Drafting => 0,
@@ -219,6 +229,12 @@ pub fn render(plan: &Plan, language: &str) -> Result<String> {
     };
     let mut out = String::new();
     writeln!(out, "# {title}\n\n- {id} · {}", heading_text(&plan.id))?;
+    if let Some(origin) = &plan.origin {
+        writeln!(out, "- {source} · {}", heading_text(&origin.id))?;
+        if let Some(time) = origin.copied_at() {
+            writeln!(out, "- {copied_at} · {}", time.to_rfc3339())?;
+        }
+    }
     writeln!(out, "- {state} · {}", STATES[lang][state_index])?;
     writeln!(
         out,

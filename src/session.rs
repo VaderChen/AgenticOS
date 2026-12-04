@@ -11,8 +11,8 @@ use crate::{
     valid_language,
     voice::Microphone,
     wire::{
-        APP_DOCK, Frame, Input, PLAN_BATCH_PROGRESS, PLAN_EVIDENCE, PLAN_REPORT, PLAN_RETRY,
-        TOOL_LOG, Wire,
+        APP_DOCK, Frame, Input, PLAN_BATCH_PROGRESS, PLAN_EVIDENCE, PLAN_ORIGIN, PLAN_REPORT,
+        PLAN_RETRY, TOOL_LOG, Wire,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -395,6 +395,9 @@ impl Session {
                 ),
             )?;
             Self::plan_retry_frame(&mut self.wire, p, now)?;
+            if p.origin.is_some() {
+                Self::plan_origin_frame(&mut self.wire, p)?;
+            }
         }
         if let Some(p) = all.iter().find(|p| p.id == self.plan_selected) {
             self.wire.send(
@@ -428,6 +431,7 @@ impl Session {
                 &p.note
             };
             self.wire.send(b'~', note)?;
+            Self::plan_origin_frame(&mut self.wire, p)?;
             Self::plan_retry_frame(&mut self.wire, p, now)?;
             if let Some(progress) = p.batch_progress() {
                 Self::plan_progress_frame(&mut self.wire, &p.id, progress)?;
@@ -435,6 +439,18 @@ impl Session {
         }
         Ok(())
     }
+    fn plan_origin_frame(wire: &mut Wire, plan: &crate::plans::Plan) -> Result<()> {
+        let (source, copied_at) = plan.origin.as_ref().map_or(("", String::new()), |origin| {
+            (
+                origin.id.as_str(),
+                origin
+                    .copied_at()
+                    .map_or_else(String::new, |time| time.format("%Y-%m-%d %H:%M").to_string()),
+            )
+        });
+        wire.send(PLAN_ORIGIN, &format!("{}\t{source}\t{copied_at}", plan.id))
+    }
+
     fn plan_progress_frame(wire: &mut Wire, id: &str, (done, total): (usize, usize)) -> Result<()> {
         wire.send(PLAN_BATCH_PROGRESS, &format!("{id}\t{done}\t{total}"))
     }
@@ -463,10 +479,38 @@ impl Session {
         self.wire.send(b'{', "open")?;
         self.plan_view()
     }
+
+    fn plan_copy(&mut self, id: &str) -> Result<()> {
+        let reply_failed = |wire: &mut Wire| wire.send(PLAN_ORIGIN, &format!("e\t{id}"));
+        if self.plan_selected != id {
+            return reply_failed(&mut self.wire);
+        }
+        let d = &self.store.desktop;
+        let Some(source) = d.plans.iter().find(|plan| plan.id == id) else {
+            return reply_failed(&mut self.wire);
+        };
+        let Ok(copy) = source.copy_outline(&d.language) else {
+            return reply_failed(&mut self.wire);
+        };
+        let new_id = copy.id.clone();
+        let saved = self.store.update(|d| {
+            d.plans.push(copy);
+            Ok(())
+        });
+        if saved.is_err() {
+            return reply_failed(&mut self.wire);
+        }
+        self.plan_selected = new_id;
+        self.plan_page = 0;
+        self.wire.send(b'{', "open")?;
+        self.plan_view()
+    }
+
     fn plan_command(&mut self, value: &str) -> Result<()> {
         let (op, arg) = value.split_once('\t').unwrap_or((value, ""));
         match op {
             "create" | "start" => return self.plan_create(arg, op == "start"),
+            "copy" => return self.plan_copy(arg),
             "export" => return self.export_plan(arg),
             "list" => {
                 self.plan_page = arg.parse().unwrap_or(0);

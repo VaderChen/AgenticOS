@@ -140,5 +140,38 @@ int main(int argc,char **argv) {
   assert(window_focus() == WIN_FILES && files_fd() >= 0);
   window_close(WIN_FILES);
   puts("計畫報告的儲存等待、過期回覆、失敗重試與開啟資料夾均通過。");
+
+  on_frame(PLAN_ORIGIN_FRAME,"f638c53a-4ed4-4d21-9108-b75d2bd682d5\t\t");
+  assert(outline_available() && !*current.source);
+  button = plan_copy_button(w,h-48);
+  tap(button.x+12,button.y+12);
+  assert(!strcmp(plan_copy.pending,"f638c53a-4ed4-4d21-9108-b75d2bd682d5"));
+  on_frame(PLAN_ORIGIN_FRAME,"e\tb4e03b32-985d-4e3b-9e15-d3e2da189726");
+  assert(*plan_copy.pending && !plan_copy.failed);
+  on_frame(PLAN_ORIGIN_FRAME,"e\tf638c53a-4ed4-4d21-9108-b75d2bd682d5");
+  assert(!*plan_copy.pending && plan_copy.failed);
+  tap(button.x+12,button.y+12);
+  plan_evidence_tick(plan_copy.sent+EVIDENCE_WAIT_MS);
+  assert(!*plan_copy.pending && plan_copy.failed);
+  tap(button.x+12,button.y+12);
+  on_frame('{',"open");
+  on_frame('[',"1\t1\t0");
+  on_frame(']',"b4e03b32-985d-4e3b-9e15-d3e2da189726\tready\t0\t1\t盤點本機硬體");
+  on_frame('=',"b4e03b32-985d-4e3b-9e15-d3e2da189726\tready\t0\t0\t盤點本機硬體");
+  on_frame('+',"0\t核對根目錄的磁碟容量");
+  on_frame(PLAN_ORIGIN_FRAME,"b4e03b32-985d-4e3b-9e15-d3e2da189726\tf638c53a-4ed4-4d21-9108-b75d2bd682d5\t2026-12-05 06:36");
+  assert(!*plan_copy.pending && !plan_copy.failed && !plan_active());
+  assert(steps == 1 && !current.done && !round_num && markers[0] == '0');
+  assert(!strcmp(current.source,"f638c53a-4ed4-4d21-9108-b75d2bd682d5"));
+  assert(!strcmp(rows[0].copied_at,"2026-12-05 06:36"));
+  draw(getenv("AOS_PLAN_COPY_SCREENSHOT"));
+  button = plan_source_button(w,h-48);
+  tap(button.x+12,button.y+12);
+  assert(!*current.id && view == DETAIL);
+  on_frame('=',"f638c53a-4ed4-4d21-9108-b75d2bd682d5\tdone\t1\t4\t盤點本機硬體");
+  on_frame('+',"e\t核對根目錄的磁碟容量");
+  assert(current.done == 1 && markers[0] == 'e' && !*current.source && report_saved());
+  puts("計畫副本的待執行狀態、複製重試及原計畫導覽通過。");
+
   puts("計畫證據的清單、原文捲動、複製、分頁、過期回覆及重試均通過。");
 }

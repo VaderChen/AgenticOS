@@ -17,14 +17,20 @@ enum { LIST, DETAIL, EDIT, RESULT, READINGS, READING };
 enum { READINGS_MAX = 8, EVIDENCE_ROW = 36, EVIDENCE_TOP = 54, EVIDENCE_WAIT_MS = 15000 };
 static struct Row {
   char id[37], state[16], goal[512];
-  char retry_at[9];
+  char retry_at[9], source[37], copied_at[17];
   int done, total;
+  bool copy_supported;
 } rows[6], current;
 static char titles[12][304], markers[12], goal[2049], result[16385], note[2401];
 static int view, page, pages, count, steps, round_num, step_top, text_scroll;
 static int batch_done, batch_total;
 static bool activity, activity_reported, editing_feedback;
 static int result_step;
+static struct {
+  char pending[37];
+  uint64_t sent;
+  bool failed;
+} plan_copy;
 static struct {
   char id[37], path[PATH_MAX];
   uint64_t sent;
@@ -50,6 +56,55 @@ static void request(const char *cmd, const char *arg) {
 static bool report_selected(void) { return *current.id && !strcmp(report.id,current.id); }
 static bool report_saved(void) { return report_selected() && *report.path; }
 static bool report_visible(void) { return *current.id && (!report.waiting || report_selected()); }
+static bool outline_available(void) { return current.copy_supported && steps > 0; }
+
+static struct ControlRect plan_copy_button(int w, int bottom) {
+  unsigned caption = *plan_copy.pending ? T_plan_copying : T_plan_copy;
+  int width = text_width(tr(caption))+47;
+  return (struct ControlRect){w-18-width,bottom-44,width,36};
+}
+
+static struct ControlRect plan_source_button(int w, int bottom) {
+  int width = text_width(tr(T_plan_source))+47;
+  int right = outline_available() ? plan_copy_button(w,bottom).x-8 : w-18;
+  return (struct ControlRect){right-width,bottom-44,width,36};
+}
+
+static void start_plan_copy(void) {
+  if (!outline_available() || *plan_copy.pending) return;
+  snprintf(plan_copy.pending,sizeof plan_copy.pending,"%s",current.id);
+  plan_copy.sent = hal.millis();
+  plan_copy.failed = false;
+  request("copy",current.id);
+  desktop_invalidate();
+}
+
+static void read_origin(struct Row *row,const char *source,size_t len,const char *date) {
+  memcpy(row->source,source,len);
+  row->source[len] = 0;
+  snprintf(row->copied_at,sizeof row->copied_at,"%s",date);
+  row->copy_supported = true;
+}
+
+static void origin_frame(const char *text) {
+  if (!strncmp(text,"e\t",2)) {
+    if (*plan_copy.pending && !strcmp(plan_copy.pending,text+2)) {
+      plan_copy.pending[0] = 0;
+      plan_copy.failed = true;
+    }
+    return;
+  }
+  const char *source = strchr(text,'\t');
+  if (!source || source-text != 36) return;
+  ++source;
+  const char *date = strchr(source,'\t');
+  if (!date || (date-source != 0 && date-source != 36)) return;
+  size_t length = strlen(date+1);
+  if (length != 0 && length != 16) return;
+  if (!strncmp(current.id,text,36)) read_origin(&current,source,(size_t)(date-source),date+1);
+  for (int i = 0; i < count; i++)
+    if (!strncmp(rows[i].id,text,36)) read_origin(&rows[i],source,(size_t)(date-source),date+1);
+}
 
 static struct ControlRect report_folder_button(int w) {
   int width = text_width(tr(T_plan_report_folder))+47;
@@ -124,6 +179,15 @@ void plan_view_open(void) {
   evidence.waiting = evidence.scroll.dragging = false;
   request("list", "0");
 }
+static void select_plan(const char *id) {
+  request("select",id);
+  view = DETAIL;
+  step_top = steps = round_num = batch_done = batch_total = 0;
+  current = (struct Row){0};
+  note[0] = 0;
+  plan_copy.pending[0] = 0;
+  plan_copy.failed = false;
+}
 char *plan_editor(void) { return view == EDIT ? goal : NULL; }
 void plan_submit(void) {
   if (view == EDIT && goal[0]) {
@@ -150,6 +214,7 @@ void plan_view_frame(char type, const char *s) {
     activity = active != 0;
   } else if (type == ']' && count < 6) {
     struct Row *r = &rows[count];
+    *r = (struct Row){0};
     int used = 0;
     if (sscanf(s, "%36[^\t]\t%15[^\t]\t%d\t%d\t%n", r->id, r->state, &r->done,
                &r->total, &used) == 4 &&
@@ -164,12 +229,20 @@ void plan_view_frame(char type, const char *s) {
     if (sscanf(s, "%36[^\t]\t%15[^\t]\t%d\t%d\t%n", current.id, current.state,
                &current.done, &round_num, &used) == 4 &&
         used) {
+      if (*plan_copy.pending && strcmp(current.id,plan_copy.pending)) {
+        plan_copy.pending[0] = 0;
+        plan_copy.failed = false;
+      }
       snprintf(current.goal, sizeof current.goal, "%s", s + used);
       current.retry_at[0] = 0;
+      current.copy_supported = false;
+      current.source[0] = current.copied_at[0] = 0;
       steps = 0;
       note[0] = 0;
       batch_done = batch_total = 0;
     }
+  } else if (type == PLAN_ORIGIN_FRAME) {
+    origin_frame(s);
   } else if (type == PLAN_REPORT_FRAME) {
     report_frame(s);
   } else if (type == PLAN_BATCH_PROGRESS_FRAME) {
@@ -401,6 +474,11 @@ bool plan_evidence_key(unsigned key,bool down,int w,int h) {
   }
 }
 void plan_evidence_tick(uint64_t now) {
+  if (*plan_copy.pending && now-plan_copy.sent >= EVIDENCE_WAIT_MS) {
+    plan_copy.pending[0] = 0;
+    plan_copy.failed = true;
+    desktop_invalidate();
+  }
   if (report.waiting && now-report.sent >= EVIDENCE_WAIT_MS) {
     report.waiting = false;
     report.failed = true;
@@ -421,7 +499,7 @@ void plan_view_draw(int w, int h) {
   int bottom = h - 48;
   bool waiting = desktop_waiting("{");
   if (waiting || (view == LIST && activity) ||
-      (view == DETAIL && (report.waiting || (running(current.state) && !*current.retry_at))))
+      (view == DETAIL && (*plan_copy.pending || report.waiting || (running(current.state) && !*current.retry_at))))
     linux_activity(w - 40, 16, ACCENT);
   if (view == LIST) {
     control_action(14, 12, 156, IC_NEW, tr(T_plan_add), true);
@@ -436,7 +514,10 @@ void plan_view_draw(int w, int h) {
       linux_icon(!strcmp(r->state, "done") ? IC_CHECK : IC_PLAN, 19, y + 9, 22,
                  ACCENT, 0);
       label(56, y + 4, r->goal, INK, 1, w - 254);
-      label(56, y + 23, tr(*r->retry_at ? T_plan_retry_wait : status(r->state)), DIM, 1, w - 254);
+      char summary[144];
+      const char *caption = tr(*r->retry_at ? T_plan_retry_wait : status(r->state));
+      if (*r->copied_at) snprintf(summary,sizeof summary,"%s  ·  %s",caption,r->copied_at);
+      label(56, y + 23, *r->copied_at ? summary : caption, DIM, 1, w - 254);
       if (r->total) {
         rounded(w - 245, y + 18, 90, 6, 3, LINE);
         int n = r->done * 90 / r->total;
@@ -525,15 +606,31 @@ void plan_view_draw(int w, int h) {
     if (checking || cited)
       row_label(right+8,y,149,24,tr(checking ? T_plan_verifying : T_plan_evidence_used),ACCENT,1,false);
   }
-  if (report_saved()) {
-    label(18,bottom-49,strrchr(report.path,'/')+1,DIM,1,w-18);
+  int status_end = w-18;
+  if (outline_available()) {
+    struct ControlRect button = plan_copy_button(w,bottom);
+    control_action(button.x,button.y,button.w,IC_COPY,
+                   tr(*plan_copy.pending ? T_plan_copying : T_plan_copy),false);
+    status_end = button.x-8;
+  }
+  if (*current.source) {
+    struct ControlRect button = plan_source_button(w,bottom);
+    control_action(button.x,button.y,button.w,IC_BACK,tr(T_plan_source),false);
+    status_end = button.x-8;
+  }
+  if (plan_copy.failed) {
+    label(18,bottom-49,tr(T_plan_copy_failed),DIM,1,status_end);
+  } else if (report_saved()) {
+    label(18,bottom-49,strrchr(report.path,'/')+1,DIM,1,status_end);
   } else if (report_selected() && report.failed) {
-    label(18,bottom-49,tr(T_plan_report_failed),DIM,1,w-18);
+    label(18,bottom-49,tr(T_plan_report_failed),DIM,1,status_end);
+  } else if (*current.copied_at) {
+    label(18,bottom-49,current.copied_at,DIM,1,status_end);
   }
   if (*current.retry_at) {
     char next[192];
     snprintf(next,sizeof next,"%s  %s",tr(T_plan_retry_at),current.retry_at);
-    label(18,bottom-28,next,DIM,1,w-18);
+    label(18,bottom-28,next,DIM,1,status_end);
   } else if (note[0]) {
     const char *s = !strcmp(note, "round_failed")  ? tr(T_plan_retry)
                     : !strcmp(note, "no_progress") ? tr(T_plan_stalled)
@@ -545,7 +642,7 @@ void plan_view_draw(int w, int h) {
                     : !strcmp(note, "invalid_verification_evidence") ? tr(T_plan_verification_invalid)
                     : !strcmp(note, "verification_check_failed") ? tr(T_plan_verification_check_failed)
                                                    : note;
-    label(18, bottom - 28, s, DIM, 1, w - 18);
+    label(18, bottom - 28, s, DIM, 1, status_end);
   }
   if (running(current.state))
     control_action(15, bottom, 133, IC_PAUSE, tr(T_plan_pause), false);
@@ -568,12 +665,7 @@ bool plan_view_tap(int x, int y, int w, int h) {
     }
     int i = (y - 61) / 48;
     if (y >= 61 && i < count) {
-      view = DETAIL;
-      step_top = 0;
-      current = (struct Row){0};
-      steps = round_num = batch_done = batch_total = 0;
-      note[0] = 0;
-      request("select", rows[i].id);
+      select_plan(rows[i].id);
       return false;
     }
     if (pages > 1 && y >= h - 48 && x >= w - 110) {
@@ -626,6 +718,14 @@ bool plan_view_tap(int x, int y, int w, int h) {
   }
   if (report_saved() && control_contains(report_folder_button(w),x,y)) {
     open_report_folder();
+    return false;
+  }
+  if (outline_available() && control_contains(plan_copy_button(w,h-48),x,y)) {
+    start_plan_copy();
+    return false;
+  }
+  if (*current.source && control_contains(plan_source_button(w,h-48),x,y)) {
+    select_plan(current.source);
     return false;
   }
   int shown = (h - 48 - 144) / 36;
