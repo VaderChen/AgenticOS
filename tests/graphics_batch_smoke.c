@@ -127,12 +127,38 @@ static void mixed(const struct FrameSpec *frame, const struct Region logical[], 
   }
 }
 
+static void check_contiguous_transfer(void) {
+  for (unsigned rotation = 0; rotation < 360; rotation += 90) {
+    struct FrameSpec f = spec(rotation, true, 0);
+    const uint32_t *p = graphics_frame(&f, source, NULL, false);
+    assert(p);
+    memcpy(full, p, (size_t)f.dw * f.dh * sizeof *p);
+    const unsigned tops[] = {9, H / 5, H / 10, H / 5};
+    const unsigned bottoms[] = {H * 3 / 5, H, H * 9 / 10, H * 4 / 5};
+    for (unsigned i = 0; i < sizeof tops / sizeof *tops; ++i) {
+      unsigned left = i == 3 ? 20 : 0;
+      struct Region panel = graphics_project(&f, left, tops[i], W - left, bottoms[i]);
+      f.x = panel.x; f.y = panel.y; f.w = panel.w; f.h = panel.h;
+      struct Region tile = graphics_source_tile(&f);
+      assert(tile.w * tile.h > W * H / 2);
+      size_t expected = (i == 0 ? tile.w * tile.h : W * H) * sizeof *p;
+      p = graphics_frame(&f, source, NULL, false);
+      assert((const void *)p == shared + expected);
+      for (unsigned y = 0; y < f.h; ++y)
+        assert(!memcmp(p + (size_t)y * f.w, full + (size_t)(f.y + y) * f.dw + f.x,
+                       f.w * sizeof *p));
+    }
+  }
+  puts("四個旋轉的全寬區塊與回退路徑通過畫素及傳輸量核對。");
+}
+
 int main(int argc, char **argv) {
   assert(argc == 2 || (argc == 3 && !strcmp(argv[2], "--legacy")));
   bool batch = argc == 2;
   open_worker(argv[1]);
   assert(graphics_supports_tiles() && supports_batch == batch);
   fill();
+  check_contiguous_transfer();
   unsigned cases = 0;
   for (unsigned rotation = 0; rotation < 360; rotation += 90) {
     for (unsigned variant = 0; variant < 3; ++variant) {

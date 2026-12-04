@@ -257,11 +257,18 @@ static void add_line(struct DamageRegions *regions, const struct FrameSpec *f,
   *band = band->h ? graphics_bounds(*band, line) : line;
 }
 
-static struct Span source_columns(const struct DamageRegions *source, unsigned y, unsigned width) {
+static struct Span source_columns(const struct DamageRegions *source, unsigned y, unsigned width,
+                                  unsigned *next_dirty) {
   struct Span columns = {width, 0};
   for (unsigned i = 0; i < source->count; i++) {
     struct Region a = source->areas[i];
-    if (y < a.y || y - a.y >= a.h || a.x >= width || !a.w) continue;
+    if (a.x >= width || !a.w || !a.h) continue;
+    if (y < a.y) {
+      if (next_dirty && a.y < *next_dirty) *next_dirty = a.y;
+      continue;
+    }
+    if (y - a.y >= a.h) continue;
+    if (next_dirty) *next_dirty = y + 1;
     unsigned right = a.w < width - a.x ? a.x + a.w : width;
     if (a.x < columns.start) columns.start = a.x;
     if (right > columns.end) columns.end = right;
@@ -285,11 +292,16 @@ struct Region graphics_damage_from(struct DamageHistory *d,
   if (!full) {
     /* 各列索引緊接在上一幀的像素後面，與像素使用同一塊配置。 */
     struct LayerRow *rows = (void *)(d->screen + (size_t)f->sw * f->sh);
-    for (unsigned y = 0; y < f->sh; y++) {
+    /* 游標與等待動畫標出所有改寫位置。圖層或光球有變動時仍須檢查其餘各列。 */
+    bool sparse = source && !orb_changed && delta.start == delta.end;
+    for (unsigned y = 0, next; y < f->sh; y = next) {
+      next = sparse ? f->sh : y + 1;
+      struct Span written = source ? source_columns(source, y, f->sw, sparse ? &next : NULL)
+                                   : (struct Span){0, f->sw};
+      if (sparse && !written.end) continue;
       size_t offset = (size_t)y * f->sw;
       const uint32_t *row = pixels + offset;
       uint32_t *previous = d->screen + offset;
-      struct Span written = source ? source_columns(source, y, f->sw) : (struct Span){0, f->sw};
       bool same = !written.end || same_pixels(row + written.start, previous + written.start,
                                               written.end - written.start);
       if (f->layer_pixels && (!d->count || !same)) rows[y] = layer_row(row, f->sw);

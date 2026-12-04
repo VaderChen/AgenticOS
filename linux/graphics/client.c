@@ -392,6 +392,9 @@ static const uint32_t *submit(struct GraphicsRequest r, const void *data,
       copy_layer_tile(&r.frame, tile, data, layer, (uint32_t *)shared);
       r.frame.layer_pixels = 0;
       extra = 0;
+    } else if (tile && tile->w == r.frame.sw && !extra) {
+      const uint32_t *start = (const uint32_t *)data + (size_t)tile->y * r.frame.sw;
+      memcpy(shared, start, size);
     } else if (tile) {
       const uint32_t *row = (const uint32_t *)data + (size_t)tile->y * r.frame.sw + tile->x;
       uint32_t *dest = (uint32_t *)shared;
@@ -449,7 +452,9 @@ const uint32_t *graphics_frame(const struct FrameSpec *f, const uint32_t *src,
     size_t count = (size_t)tile.w * tile.h;
     bool small = count <= (size_t)f->sw * f->sh / 2;
     bool resolve = small ? count <= f->layer_pixels : prefer_large_layer_tile(f, &tile, src);
-    if (small || resolve) {
+    /* 橫跨畫布的更新可直接複製連續來源。即使超過半張，只要省下至少四分之一就使用區塊。 */
+    bool contiguous = !f->layer_pixels && tile.w == f->sw && tile.h <= f->sh * 3 / 4;
+    if (small || resolve || contiguous) {
       r.op = GFX_UI_TILE;
       return submit(r, src, count * sizeof *src, layer, &tile, resolve);
     }
