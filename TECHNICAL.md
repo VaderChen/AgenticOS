@@ -655,6 +655,10 @@ Linux 終端機內建 `lsblk`、`findmnt`、`lscpu` 與 `jq`。Agent 可搜尋�
 
 查詢「哪個程序占用 CPU」或執行 `agenticos-monitor processes --cpu`，可列出取樣期間耗用 CPU 時間最多的十個程序。工具間隔一秒讀取程序的使用者與核心 CPU 計數，以 PID 和啟動時間比對兩次取樣。百分比以單一邏輯核心為 100%，多執行緒程序可以超過 100%。加上 `--json` 可取得 PID、名稱及百分比。靜置時只列出有使用 CPU 的程序。
 
+可問 Agent「各核心的即時負載和調頻策略是什麼？」或執行 `agenticos-monitor cpu-activity --sample --json`。每頁最多 16 個 Linux 核心可見的邏輯 CPU，列出上線狀態、區間忙碌、閒置、I/O 等待與虛擬機被宿主占用的時間比例。省略 `--sample` 可直接查詢上線狀態和時脈。CPUFreq 政策在同頁只讀一次，並區分調頻驅動回報的時脈與可取得的硬體實測，單位為 kHz。時間比例以該核心在同一區間的總計數增量換算，計數回落、離線或資料缺失時顯示 `null`。若有 `next_cursor`，可把數值放在 `cpu-activity` 之後繼續查詢。前景對話可透過 `find_tools` 找到工具，背景計畫也可以呼叫同一個唯讀診斷。虛擬機可能只有 CPU 使用率，容器內可見的核心也可能多於該程序可使用的核心。[Linux CPUFreq 政策](https://docs.kernel.org/admin-guide/pm/cpufreq.html#policy-interface-in-sysfs) · [Linux 核心計數格式](https://docs.kernel.org/filesystems/proc.html#miscellaneous-kernel-statistics-in-proc-stat)
+
+在 Linux 6.18.66 的 x64 與 ARM64 QEMU 各讓 CPU 1 離線，並將測試負載固定在 CPU 2。兩個客體都將 CPU 1 標為離線，CPU 2 報告 100% 忙碌，與 `/proc/stat` 的計數一致。Local_NVidia 的 16 個邏輯 CPU 與 16 條 `amd-pstate-epp` 政策關係，以及政策的調頻策略與設定上下限，均與 sysfs 一致。
+
 `agenticos-monitor power` 列出 Linux 核心偵測到的供電裝置、電量及充電狀態。加上 `--json` 可取得結構化資料，缺少的屬性以 `null` 表示。也可問 Agent「電池電量還有多少？」。
 
 在系統主控台使用 `crc32 /路徑` 可重新讀取 AgenticFS 檔案，比對寫入時保存的校驗值。成功時會傳回八位十六進位 CRC-32。Agent 也可搜尋「檔案完整性」使用同一工具。

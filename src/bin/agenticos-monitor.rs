@@ -4,8 +4,14 @@ mod activity;
 #[path = "agenticos-monitor/cgroup_scope.rs"]
 mod cgroup_scope;
 #[cfg(target_os = "linux")]
+#[path = "agenticos-monitor/cpu_activity.rs"]
+mod cpu_activity;
+#[cfg(target_os = "linux")]
 #[path = "agenticos-monitor/cpu_cgroup.rs"]
 mod cpu_cgroup;
+#[cfg(target_os = "linux")]
+#[path = "agenticos-monitor/cpu_list.rs"]
+mod cpu_list;
 #[cfg(target_os = "linux")]
 #[path = "agenticos-monitor/disk_latency.rs"]
 mod disk_latency;
@@ -848,6 +854,10 @@ fn main_result() -> Result<()> {
         return softnet::print(&args[1..]);
     }
     #[cfg(target_os = "linux")]
+    if op == "cpu-activity" {
+        return cpu_activity::print(&args[1..]);
+    }
+    #[cfg(target_os = "linux")]
     if op == "irq-load" {
         return irq_load::print(&args[1..]);
     }
@@ -1113,7 +1123,7 @@ fn main_result() -> Result<()> {
         "--help" | "-h" => {
             #[cfg(target_os = "linux")]
             println!(
-                "agenticos-monitor rfkill [--json]\nagenticos-monitor disk-usage PATH [LIMIT] [--json]\nagenticos-monitor net-rx [CURSOR] [--sample] [--json]\nagenticos-monitor tcp-activity [--json]\nagenticos-monitor irq-load hard|soft [FILTER] [CPU|all] [--sample] [--json]\nagenticos-monitor kernel-log [FILTER] [all|warning|error] [LINES] [--json]\nagenticos-monitor process-gpu PID [CURSOR] [--sample] [--json]\nagenticos-monitor clock-status [--json]\nagenticos-monitor swap-status [CURSOR] [--sample] [--json]"
+                "agenticos-monitor rfkill [--json]\nagenticos-monitor disk-usage PATH [LIMIT] [--json]\nagenticos-monitor net-rx [CURSOR] [--sample] [--json]\nagenticos-monitor tcp-activity [--json]\nagenticos-monitor cpu-activity [CURSOR] [--sample] [--json]\nagenticos-monitor irq-load hard|soft [FILTER] [CPU|all] [--sample] [--json]\nagenticos-monitor kernel-log [FILTER] [all|warning|error] [LINES] [--json]\nagenticos-monitor process-gpu PID [CURSOR] [--sample] [--json]\nagenticos-monitor clock-status [--json]\nagenticos-monitor swap-status [CURSOR] [--sample] [--json]"
             );
             #[cfg(target_os = "linux")]
             println!(

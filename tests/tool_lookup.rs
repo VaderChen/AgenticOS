@@ -284,6 +284,58 @@ fn tcp_activity_measures_local_connections_and_is_discoverable() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn cpu_activity_reports_per_core_use_and_frequency_policies() -> Result<()> {
+    use std::process::Command;
+
+    let monitor = env!("CARGO_BIN_EXE_agenticos-monitor");
+    let output = Command::new(monitor)
+        .args(["cpu-activity", "--sample", "--json"])
+        .output()?;
+    ensure!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(report["scope"], "kernel_visible_cpus");
+    assert!(report["sample_ms"].as_u64().unwrap() >= 1000);
+    let cpus = report["cpus"].as_array().unwrap();
+    assert!((1..=16).contains(&cpus.len()));
+    assert!(cpus.windows(2).all(|pair| pair[0]["cpu"].as_u64() < pair[1]["cpu"].as_u64()));
+    assert!(cpus.iter().any(|cpu| cpu["usage"].is_object()));
+    for cpu in cpus {
+        if let Some(usage) = cpu["usage"].as_object() {
+            let sum: f64 = usage.values().filter_map(Value::as_f64).sum();
+            assert!((sum - 100.).abs() < 1e-6);
+        }
+        if let Some(id) = cpu["frequency_policy"].as_str() {
+            assert!(
+                report["frequency_policies"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|policy| policy["id"] == id)
+            );
+        }
+    }
+    for query in [
+        "查各核心時脈與 CPU 調頻策略",
+        "show per-core clocks and CPUFreq governor",
+        "CPU周波数とCPUガバナー",
+        "CPU클럭과 주파수 조정",
+    ] {
+        discover(
+            query,
+            "cpu_activity",
+            json!({"cursor":"0", "mode":"snapshot"}),
+            "\"frequency_policies\"",
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 #[ignore = "需要 Linux iproute2 ss 與本機回送介面"]
 fn discover_listening_ports() -> Result<()> {
     use std::net::{TcpListener, UdpSocket};

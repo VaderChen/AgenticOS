@@ -399,6 +399,11 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &[],
     ),
     (
+        "cpu_activity",
+        "List online/offline states and CPUFreq policies for Linux logical CPUs. Reports per-policy scaling driver, governor, current frequency and configured/hardware ranges in kHz when exposed. Use sample for one-second per-core busy, idle, I/O wait and steal percentages, or snapshot to read the current policy without waiting. Start cursor at 0 and follow next_cursor. Missing or incomparable data is null.",
+        &["cursor", "mode"],
+    ),
+    (
         "list_block_devices",
         "List block devices, sizes, types and mount points.",
         &[],
@@ -472,6 +477,7 @@ pub(super) fn samples_read_only(name: &str) -> bool {
         "vmstat"
             | "iostat"
             | "mpstat"
+            | "cpu_activity"
             | "pidstat"
             | "memory_reclaim"
             | "swap_status"
@@ -577,6 +583,7 @@ fn platform_program(name: &str) -> Option<&str> {
                 .any(|p| Path::new(p).is_file()))
         .then_some("service_logs"),
         "hardware_sensors"
+        | "cpu_activity"
         | "mount_policy"
         | "memory_cgroup"
         | "cpu_cgroup"
@@ -613,6 +620,7 @@ fn program(name: &str) -> Option<&str> {
         "memory_reclaim" => Path::new("/proc/vmstat").is_file(),
         "network_receive" => Path::new("/proc/net/softnet_stat").is_file(),
         "tcp_activity" => Path::new("/proc/net/snmp").is_file(),
+        "cpu_activity" => Path::new("/proc/stat").is_file(),
         "interrupt_load" => ["/proc/interrupts", "/proc/softirqs"]
             .iter()
             .any(|p| Path::new(p).is_file()),
@@ -709,6 +717,8 @@ pub(super) fn tools() -> impl Iterator<Item = &'static Tool> {
             if *n == "interrupt_load" {
                 tool.params
                     .insert("kind".into(), ["hard", "soft"].map(String::from).into());
+            }
+            if matches!(*n, "interrupt_load" | "cpu_activity") {
                 tool.params.insert(
                     "mode".into(),
                     ["snapshot", "sample"].map(String::from).into(),
@@ -1629,11 +1639,16 @@ pub(super) fn run_with_stop(
         "tcp_activity" => {
             cmd.args(["tcp-activity", "--json"]);
         }
-        "network_receive" => {
+        "network_receive" | "cpu_activity" => {
             let cursor = args["cursor"]
                 .parse::<u32>()
-                .context("網路接收統計分頁位置無效")?;
-            cmd.args(["net-rx", &cursor.to_string()]);
+                .context("統計分頁位置無效")?;
+            let op = if name == "cpu_activity" {
+                "cpu-activity"
+            } else {
+                "net-rx"
+            };
+            cmd.args([op, &cursor.to_string()]);
             match args["mode"].as_str() {
                 "snapshot" => {}
                 "sample" => {

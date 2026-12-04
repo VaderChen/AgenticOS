@@ -102,28 +102,15 @@ fn parse(text: &str) -> Result<Snapshot> {
     Ok(Snapshot { rows, cpu_ids })
 }
 
-fn online_ids(text: &str, expected: usize) -> Option<Vec<u32>> {
-    let mut ids = Vec::new();
-    for part in text.trim().split(',') {
-        let (first, last) = part.split_once('-').unwrap_or((part, part));
-        let first: u32 = first.parse().ok()?;
-        let last: u32 = last.parse().ok()?;
-        let count = u64::from(last.checked_sub(first)?) + 1;
-        if count > (expected - ids.len()) as u64 || ids.last().is_some_and(|&prev| prev >= first) {
-            return None;
-        }
-        ids.extend(first..=last);
-    }
-    (ids.len() == expected).then_some(ids)
-}
-
 impl Snapshot {
     fn resolve_legacy_ids(&mut self, before: Option<&str>, after: Option<&str>) {
         let Some(before) = before.filter(|text| Some(*text) == after) else {
             return;
         };
-        if let Some(ids) = online_ids(before, self.rows.len()) {
-            for (row, id) in self.rows.iter_mut().zip(ids) {
+        if let Some(ids) = super::cpu_list::CpuList::parse(before)
+            && ids.len() == self.rows.len() as u64
+        {
+            for (row, id) in self.rows.iter_mut().zip(ids.ids_from(0)) {
                 row.cpu = Some(id);
             }
             self.cpu_ids = CpuIds::SysfsOnline;

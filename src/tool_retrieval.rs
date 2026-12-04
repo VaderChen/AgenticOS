@@ -63,6 +63,9 @@ fn aliases(name: &str) -> &'static str {
         "lsusb" => "USB裝置 USB周邊 USB裝置清單 USB主機周邊 usb peripherals",
         "lspci" => "PCI裝置 PCI裝置清單 PCI驅動 PCIe裝置 PCI控制器 pcie pci",
         "nproc" => "可用處理器數 程序可用核心數 平行工作數 available parallelism",
+        "cpu_activity" => {
+            "每核心時脈 各核心時脈 各核心頻率 cpu上線 cpu離線 cpu調頻 調頻策略 p-state cpufreq scaling governor cpu frequency per-core clocks offline logical cpus cpu周波数 cpuガバナー cpu클럭 주파수 조정"
+        }
         "getconf" => {
             "記憶體分頁大小 每秒時脈刻度 檔案描述元上限 參數長度上限 POSIX系統參數 pagesize clk_tck open_max arg_max long_bit"
         }
