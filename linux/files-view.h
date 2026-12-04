@@ -1,7 +1,7 @@
 #pragma once
 #include <stdbool.h>
 
-enum FileAction { FILE_COPY, FILE_CUT, FILE_PASTE, FILE_ACTIONS };
+enum FileAction { FILE_COPY, FILE_CUT, FILE_PASTE, FILE_TRASH, FILE_ACTIONS };
 void files_open(void);
 void files_close(void);
 int files_fd(void);

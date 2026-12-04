@@ -204,6 +204,14 @@ files_not_directory	This location is not a folder.	這個位置不是資料夾�
 files_cross_device	Use Copy to transfer between disks.	跨磁碟請使用複製。	別のディスクへはコピーしてください。	다른 디스크로는 복사하세요.
 files_pending_move	Ready to move	待移動	移動待ち	이동 대기
 files_pending_copy	Ready to copy	待複製	コピー待ち	복사 대기
+files_trash	Trash	垃圾桶	ゴミ箱	휴지통
+files_send_to_trash	Move to Trash	移入垃圾桶	ゴミ箱に移動	휴지통으로 이동
+files_restore	Restore	還原	元に戻す	복원
+files_restore_missing	The original folder or item is missing.	找不到原資料夾或項目。	元のフォルダまたは項目が見つかりません。	원래 폴더 또는 항목을 찾을 수 없습니다.
+files_trash_unavailable	This disk has no available Trash.	這個磁碟的垃圾桶無法使用。	このディスクのゴミ箱は利用できません。	이 디스크의 휴지통을 사용할 수 없습니다.
+files_trash_empty	Trash is empty.	垃圾桶是空的。	ゴミ箱は空です。	휴지통이 비어 있습니다.
+files_trash_unknown	Original location unknown	原始位置不明	元の場所が不明	원래 위치를 알 수 없음
+files_trash_date	Moved to Trash	移入時間	移動日時	이동 날짜
 files_unsupported	A text preview is unavailable for this item.	這個項目無法預覽為文字。	この項目のテキストプレビューは利用できません。	이 항목의 텍스트 미리 보기를 사용할 수 없습니다.
 files_change_unsupported	The file system does not support this operation.	檔案系統不支援此操作。	ファイルシステムはこの操作に対応していません。	파일 시스템이 이 작업을 지원하지 않습니다.
 files_invalid	Enter a valid name or path.	請輸入有效的名稱或路徑。	有効な名前またはパスを入力してください。	유효한 이름이나 경로를 입력하세요.

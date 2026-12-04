@@ -1,6 +1,8 @@
 //! 桌面檔案管理員和終端機共用的 Linux 檔案操作。
 #[path = "files/transfer.rs"]
 mod transfer;
+#[path = "files/trash.rs"]
+mod trash;
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use std::{
     ffi::{OsStr, OsString},
@@ -12,7 +14,7 @@ use std::{
 
 const PAGE: usize = 24;
 const PREVIEW: usize = 8192;
-const USAGE: &str = "用法：agenticos --files list [目錄 [起始項目]] | open 路徑 | preview 路徑 | mkdir 路徑 | rename 路徑 新名稱 | copy 來源 目的目錄 | move 來源 目的目錄";
+const USAGE: &str = "用法：agenticos --files list [目錄 [起始項目]] | open 路徑 | preview 路徑 | mkdir 路徑 | rename 路徑 新名稱 | copy 來源 目的目錄 | move 來源 目的目錄 | trash 路徑 | trash-list [起始項目] | restore 項目識別碼";
 
 struct Entry {
     name: OsString,
@@ -162,6 +164,48 @@ fn rename(path: &Path, name: &OsStr) -> io::Result<()> {
     renameat_with(CWD, path, CWD, &destination, RenameFlags::NOREPLACE).map_err(io::Error::from)
 }
 
+fn list_trash(start: usize, out: &mut impl Write, ui: bool) -> io::Result<()> {
+    let items = trash::list()?;
+    let total = items.len();
+    let start = start.min(total.saturating_sub(1) / PAGE * PAGE);
+    if ui {
+        writeln!(out, "T\t{start}\t{total}")?;
+    }
+    for item in items.into_iter().skip(start).take(PAGE) {
+        let name = label(&item.name);
+        let location = item
+            .original
+            .as_deref()
+            .map(|path| label(path.as_os_str()))
+            .unwrap_or_default();
+        if ui {
+            let mut end = location.len().min(511);
+            while !location.is_char_boundary(end) {
+                end -= 1;
+            }
+            writeln!(
+                out,
+                "{}\t0\t{}\t{name}\t{}\t{}",
+                item.kind,
+                hex(OsStr::new(&item.key)),
+                item.date,
+                &location[..end]
+            )?;
+        } else {
+            let path = if location.is_empty() {
+                "原始位置不明"
+            } else {
+                &location
+            };
+            writeln!(out, "{}\t{}\t{}", item.key, item.date, path)?;
+        }
+    }
+    if !ui && start + PAGE < total {
+        writeln!(out, "下一頁從 {} 開始", start + PAGE)?;
+    }
+    Ok(())
+}
+
 fn execute(args: &[OsString], out: &mut impl Write, ui: bool) -> io::Result<()> {
     let invalid = || io::Error::new(ErrorKind::InvalidInput, USAGE);
     match args {
@@ -203,6 +247,25 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool) -> io::Result<()> 
                 writeln!(out, "D")?;
             }
             Ok(())
+        }
+        [cmd, path] if cmd == "trash" || cmd == "restore" => {
+            if cmd == "trash" {
+                trash::put(Path::new(path))?;
+            } else {
+                trash::restore(path)?;
+            }
+            if ui {
+                writeln!(out, "D")?;
+            }
+            Ok(())
+        }
+        [cmd] if cmd == "trash-list" => list_trash(0, out, ui),
+        [cmd, start] if cmd == "trash-list" => {
+            let start = start
+                .to_str()
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(invalid)?;
+            list_trash(start, out, ui)
         }
         _ => Err(invalid()),
     }

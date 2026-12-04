@@ -70,7 +70,7 @@ static void render(const char *name) {
 static void select_name(const char *name) {
   const struct Window *w = window_get(WIN_FILES);
   for (int i = 0; i < files->count; i++) {
-    if (strcmp(name, files->entries[i].name)) continue;
+    if (strcmp(name, files->view == TRASH ? files->entries[i].label : files->entries[i].name)) continue;
     if (i >= files->visible) {
       assert(i - files->visible + 1 <= last_row());
       files_scroll(i - files->visible + 1);
@@ -187,6 +187,33 @@ int main(int argc, char **argv) {
   assert(!files->notice && files->count == 2 && !files_can_transfer(FILE_PASTE));
   assert(stat(original, &entry) < 0 && errno == ENOENT && !stat(copied, &entry));
 
+  render(NULL);
+  select_name("中文檔名.txt");
+  files_key(KEY_DELETE, true);
+  finish();
+  assert(stat(copied, &entry) < 0 && errno == ENOENT);
+  files_tap(62, 110, w->w-4, w->h-40);
+  finish();
+  assert(files->view == TRASH && files->count == 1);
+  render(NULL);
+  select_name("中文檔名.txt");
+  assert(!strcmp(files->entries[files->selection].original, copied));
+  render(getenv("AOS_FILES_TRASH_SCREENSHOT"));
+
+  FILE *replacement = fopen(copied, "w");
+  assert(replacement && fputs("new", replacement) >= 0 && fclose(replacement) == 0);
+  files_key(KEY_ENTER, true);
+  finish();
+  assert(files->notice == T_files_exists && files->count == 1);
+  replacement = fopen(copied, "r");
+  assert(replacement && fgetc(replacement) == 'n' && fclose(replacement) == 0);
+  assert(!unlink(copied));
+  files_tap(198, w->h - 70, w->w-4, w->h-40);
+  finish();
+  assert(!files->notice && files->view == TRASH && files->count == 0);
+  replacement = fopen(copied, "r");
+  assert(replacement && fgetc(replacement) != 'n' && fclose(replacement) == 0);
+
   files_key(KEY_HOME, true);
   finish();
   render(NULL);
@@ -196,5 +223,5 @@ int main(int argc, char **argv) {
   assert(files->start == PAGE && files->count > 0);
   files_key(KEY_ESCAPE, true);
   assert(!files && !window_get(WIN_FILES)->open);
-  puts("檔案視窗、權限、分頁、文字預覽、複製、剪下、貼上及名稱衝突驗證通過。");
+  puts("檔案視窗的權限、分頁、複製、剪下、移入垃圾桶、還原及名稱衝突驗證通過。");
 }

@@ -18,11 +18,12 @@
 #include <unistd.h>
 
 enum { PAGE = 24, ROW = 32, TOP = 76, OUTPUT_BYTES = 64 * 1024, NAME = 256 };
-enum Request { LIST, PREVIEW, OPEN_LINK, CHANGE, COPY_ITEM, MOVE_ITEM };
-enum View { BROWSER, TEXT, NEW_FOLDER, RENAME };
+enum Request { LIST, PREVIEW, OPEN_LINK, CHANGE, COPY_ITEM, MOVE_ITEM, TRASH_LIST, TRASH_ITEM, RESTORE_ITEM };
+enum View { BROWSER, TEXT, NEW_FOLDER, RENAME, TRASH };
 struct Entry {
   char kind;
   char name[NAME], label[NAME * 3];
+  char original[512], date[20];
   unsigned long long size;
 };
 static struct Files {
@@ -79,9 +80,33 @@ static void list(const char *dir, size_t start_at) {
   char position[24];
   snprintf(position, sizeof position, "%zu", start_at);
   if (start(LIST, "list", dir, position)) {
+    if (files->view == TRASH) {
+      files->count = 0;
+      files->selection = -1;
+      files->start = files->total = 0;
+    }
     files->view = BROWSER;
     files->bottom_page = false;
   }
+}
+
+static void trash_page(size_t start_at) {
+  char position[24];
+  snprintf(position, sizeof position, "%zu", start_at);
+  if (start(TRASH_LIST, "trash-list", position, NULL)) {
+    if (files->view != TRASH) {
+      files->count = 0;
+      files->selection = -1;
+      files->start = files->total = 0;
+    }
+    files->view = TRASH;
+    files->bottom_page = false;
+  }
+}
+
+static void page(size_t start_at) {
+  if (files->view == TRASH) trash_page(start_at);
+  else list(files->dir, start_at);
 }
 
 void files_open(void) {
@@ -115,23 +140,33 @@ static bool unhex(const char *text, char *dest, size_t capacity) {
   return bytes != 0;
 }
 
-static bool listing(char *header, char *body) {
-  char *dir = strsep(&header, "\t"), *offset = strsep(&header, "\t"), *total = strsep(&header, "\t");
-  if (!dir || !offset || !total || !header || strlen(header) >= sizeof files->path_label ||
-      !unhex(dir, files->dir, sizeof files->dir)) return false;
-  snprintf(files->path_label, sizeof files->path_label, "%s", header);
+static bool listing(char *header, char *body, bool trash) {
+  char *dir = trash ? NULL : strsep(&header, "\t");
+  char *offset = strsep(&header, "\t"), *total = strsep(&header, "\t");
+  if (!offset || !total) return false;
+  if (!trash) {
+    if (!dir || !header || strlen(header) >= sizeof files->path_label ||
+        !unhex(dir, files->dir, sizeof files->dir)) return false;
+    snprintf(files->path_label, sizeof files->path_label, "%s", header);
+  }
   files->start = strtoull(offset, NULL, 10);
   files->total = strtoull(total, NULL, 10);
   files->count = 0;
   while (files->count < PAGE && body && *body) {
     char *line = strsep(&body, "\n");
     char *kind = strsep(&line, "\t"), *size = strsep(&line, "\t"), *name = strsep(&line, "\t");
+    char *text = trash ? strsep(&line, "\t") : line;
+    char *date = trash ? strsep(&line, "\t") : NULL;
     struct Entry *entry = &files->entries[files->count];
-    if (!kind || strlen(kind) != 1 || !size || !name || !line || strlen(line) >= sizeof entry->label ||
+    if (!kind || strlen(kind) != 1 || !size || !name || !text || strlen(text) >= sizeof entry->label ||
         !unhex(name, entry->name, sizeof entry->name)) return false;
+    if (trash && (!date || !line || strlen(date) >= sizeof entry->date || strlen(line) >= sizeof entry->original))
+      return false;
     entry->kind = kind[0];
     entry->size = strtoull(size, NULL, 10);
-    snprintf(entry->label, sizeof entry->label, "%s", line);
+    snprintf(entry->label, sizeof entry->label, "%s", text);
+    snprintf(entry->date, sizeof entry->date, "%s", trash ? date : "");
+    snprintf(entry->original, sizeof entry->original, "%s", trash ? line : "");
     files->count++;
   }
   files->selection = -1;
@@ -140,6 +175,8 @@ static bool listing(char *header, char *body) {
 }
 
 static unsigned error_message(const char *code) {
+  if (files->request == RESTORE_ITEM && !strcmp(code, "missing")) return T_files_restore_missing;
+  if (files->request == TRASH_ITEM && !strcmp(code, "cross_device")) return T_files_trash_unavailable;
   static const struct { const char *code; unsigned text; } errors[] = {
     {"permission", T_files_permission}, {"missing", T_files_missing}, {"exists", T_files_exists},
     {"not_directory", T_files_not_directory},
@@ -161,7 +198,9 @@ static void response(void) {
     return;
   }
   if ((files->request == LIST || files->request == OPEN_LINK) &&
-      !strncmp(header, "L\t", 2) && listing(header + 2, body)) {
+      !strncmp(header, "L\t", 2) && listing(header + 2, body, false)) {
+    notify(0);
+  } else if (files->request == TRASH_LIST && !strncmp(header, "T\t", 2) && listing(header + 2, body, true)) {
     notify(0);
   } else if ((files->request == PREVIEW || files->request == OPEN_LINK) &&
              !strncmp(header, "V\t", 2) && body) {
@@ -175,6 +214,11 @@ static void response(void) {
              !strcmp(header, "D")) {
     if (files->request == MOVE_ITEM) files_clear_transfer();
     list(files->dir, files->start);
+  } else if (files->request == TRASH_ITEM && !strcmp(header, "D")) {
+    files_clear_transfer();
+    list(files->dir, files->start);
+  } else if (files->request == RESTORE_ITEM && !strcmp(header, "D")) {
+    trash_page(files->start);
   } else {
     notify(T_files_io);
   }
@@ -275,11 +319,20 @@ static bool hit(int x, int y, int l, int t, int w, int h) {
 }
 
 static int content_left(int w) { return w >= 620 ? 152 : 12; }
+static int footer_space(int w) { return content_left(w) == 12 ? 112 : 70; }
+
+static bool can_restore(void) {
+  return files->view == TRASH && files->selection >= 0 && *files->entries[files->selection].original;
+}
+
+static void restore_entry(void) {
+  if (can_restore()) start(RESTORE_ITEM, "restore", files->entries[files->selection].name, NULL);
+}
 
 bool files_context(int x, int y, int w, int h) {
   int left = content_left(w);
   if (!files || child > 0 || files->view != BROWSER || !*files->dir ||
-      !hit(x,y,left,TOP,w-left-12,h-70-TOP)) return false;
+      !hit(x,y,left,TOP,w-left-12,h-footer_space(w)-TOP)) return false;
   int index = files->top + (y-TOP)/ROW;
   files->selection = index < files->count && y < TOP + files->visible*ROW ? index : -1;
   files->last_pick = 0;
@@ -309,6 +362,10 @@ void files_transfer(enum FileAction action) {
   const struct Entry *entry = &files->entries[files->selection];
   char path[PATH_MAX];
   if (!make_path(entry->name,path,sizeof path)) return;
+  if (action == FILE_TRASH) {
+    start(TRASH_ITEM, "trash", path, NULL);
+    return;
+  }
   snprintf(files->transfer_path,sizeof files->transfer_path,"%s",path);
   snprintf(files->transfer_label,sizeof files->transfer_label,"%s",entry->label);
   files->cut = action == FILE_CUT;
@@ -328,12 +385,12 @@ void files_scroll(int lines) {
     files->text_scroll += 20 * lines;
     if (files->text_scroll > files->text_end) files->text_scroll = files->text_end;
     if (files->text_scroll < 0) files->text_scroll = 0;
-  } else if (files->view == BROWSER) {
+  } else if (files->view == BROWSER || files->view == TRASH) {
     int last = last_row();
     if (lines > 0 && files->top == last && files->start + PAGE < files->total) {
-      list(files->dir, files->start + PAGE);
+      page(files->start + PAGE);
     } else if (lines < 0 && !files->top && files->start) {
-      list(files->dir, files->start - PAGE);
+      page(files->start - PAGE);
       files->bottom_page = child > 0;
     } else {
       int next = files->top + lines;
@@ -356,7 +413,7 @@ void files_tap(int x, int y, int w, int h) {
     else if (hit(x,y,w-92,h-45,80,36)) files_key(KEY_PAGEDOWN, true);
     return;
   }
-  if (files->view != BROWSER) {
+  if (files->view != BROWSER && files->view != TRASH) {
     if (hit(x,y,18,114,112,36)) files_key(KEY_ESCAPE, true);
     else if (hit(x,y,138,114,112,36)) files_accept();
     else if (hit(x,y,18,64,w-36,38)) input_caret_reset();
@@ -364,7 +421,16 @@ void files_tap(int x, int y, int w, int h) {
   }
   int left = content_left(w);
   int footer = h - 45;
-  for (enum FileAction action = FILE_COPY; action < FILE_ACTIONS; action++) {
+  bool trash = files->view == TRASH;
+  int trash_y = left > 12 ? 96 : h - 87;
+  int trash_action_x = left > 12 ? 12 : 146;
+  int trash_action_y = left > 12 ? footer : trash_y;
+  if (hit(x,y,12,trash_y,128,36)) { trash_page(0); return; }
+  if (files_can_transfer(FILE_TRASH) && hit(x,y,trash_action_x,trash_action_y,128,36)) {
+    files_transfer(FILE_TRASH);
+    return;
+  }
+  for (enum FileAction action = FILE_COPY; action <= FILE_PASTE; action++) {
     if (files_can_transfer(action) && hit(x,y,transfer_x(left,action),8,transfer_width(action),36)) {
       files_transfer(action);
       return;
@@ -372,18 +438,20 @@ void files_tap(int x, int y, int w, int h) {
   }
   if (left > 12 && hit(x,y,12,8,128,36)) list(".", 0);
   else if (left > 12 && hit(x,y,12,52,128,36)) list("/", 0);
-  else if (hit(x,y,left,8,70,36)) parent();
-  else if (hit(x,y,w-104,8,92,36)) list(*files->dir ? files->dir : ".", files->start);
-  else if (hit(x,y,left,footer,88,36)) open_entry();
-  else if (hit(x,y,left+94,footer,94,36)) begin_form(RENAME);
-  else if (hit(x,y,left+194,footer,116,36)) begin_form(NEW_FOLDER);
+  else if (trash && hit(x,y,left,8,108,36)) list(*files->dir ? files->dir : ".", 0);
+  else if (!trash && hit(x,y,left,8,70,36)) parent();
+  else if (hit(x,y,w-104,8,92,36)) { if (trash || *files->dir) page(files->start); else list(".", 0); }
+  else if (trash && hit(x,y,left,footer,118,36)) restore_entry();
+  else if (!trash && hit(x,y,left,footer,88,36)) open_entry();
+  else if (!trash && hit(x,y,left+94,footer,94,36)) begin_form(RENAME);
+  else if (!trash && hit(x,y,left+194,footer,116,36)) begin_form(NEW_FOLDER);
   else if (hit(x,y,w-180,footer,80,36)) files_scroll(-files->visible);
   else if (hit(x,y,w-92,footer,80,36)) files_scroll(files->visible);
   else if (hit(x,y,left,TOP,w-left-12,files->visible*ROW)) {
     int index = files->top + (y-TOP)/ROW;
     if (index < files->count) {
       uint64_t now = hal.millis();
-      if (files->selection == index && now - files->last_pick < 450) open_entry();
+      if (!trash && files->selection == index && now - files->last_pick < 450) open_entry();
       else { files->selection = index; files->last_pick = now; notify(0); }
     }
   }
@@ -393,6 +461,7 @@ bool files_key(unsigned key, bool down) {
   if (!files || !down) return true;
   if (key == KEY_ESCAPE) {
     if (files->view == BROWSER || child > 0) window_close(WIN_FILES);
+    else if (files->view == TRASH) list(*files->dir ? files->dir : ".", 0);
     else { desktop_discard_input(); files->view = BROWSER; notify(0); }
     return true;
   }
@@ -400,10 +469,12 @@ bool files_key(unsigned key, bool down) {
   if (files->view == TEXT) {
     if (key == KEY_UP || key == KEY_PAGEUP) files_scroll(key == KEY_UP ? -1 : -11);
     if (key == KEY_DOWN || key == KEY_PAGEDOWN) files_scroll(key == KEY_DOWN ? 1 : 11);
-  } else if (files->view == BROWSER) {
-    if (key == KEY_ENTER || key == KEY_KP_ENTER) open_entry();
-    else if (key == KEY_F2) begin_form(RENAME);
-    else if (key == KEY_BACKSPACE) parent();
+  } else if (files->view == BROWSER || files->view == TRASH) {
+    bool trash = files->view == TRASH;
+    if (key == KEY_ENTER || key == KEY_KP_ENTER) { if (trash) restore_entry(); else open_entry(); }
+    else if (!trash && key == KEY_DELETE) files_transfer(FILE_TRASH);
+    else if (!trash && key == KEY_F2) begin_form(RENAME);
+    else if (key == KEY_BACKSPACE) { if (trash) list(*files->dir ? files->dir : ".", 0); else parent(); }
     else if (key == KEY_HOME) list(".", 0);
     else if (key == KEY_PAGEUP) files_scroll(-files->visible);
     else if (key == KEY_PAGEDOWN) files_scroll(files->visible);
@@ -433,7 +504,7 @@ void files_draw(int w, int h) {
     if (files->truncated) label(18,h-32,tr(T_files_truncated),DIM,1,w-184);
     if (files->text_scroll) control_action(w-180,h-45,80,IC_UP,tr(T_previous),false);
     if (files->text_scroll < files->text_end) control_action(w-92,h-45,80,IC_DOWN,tr(T_next),false);
-  } else if (files->view != BROWSER) {
+  } else if (files->view != BROWSER && files->view != TRASH) {
     label(18,25,tr(files->view == NEW_FOLDER ? T_files_new : T_files_rename),INK,1,w-18);
     control_field(18,64,w-36,38,window_focus()==WIN_FILES && !busy);
     input_draw_line(26,75,w-28,files->input,tr(T_files_name),window_focus()==WIN_FILES && !busy);
@@ -443,21 +514,33 @@ void files_draw(int w, int h) {
     }
   } else {
     int left = content_left(w);
+    bool trash = files->view == TRASH;
+    int footer = h - 45;
+    int trash_y = left > 12 ? 96 : h - 87;
     if (left > 12) {
       control_card(8,4,136,h-12);
       control_action(12,8,128,IC_FOLDER,tr(T_files_home),false);
       control_action(12,52,128,IC_DISK,tr(T_files_root),false);
     }
-    if (files->dir[1] && !busy) control_action(left,8,70,IC_UP,tr(T_files_parent),false);
+    control_action(12,trash_y,128,IC_DELETE,tr(T_files_trash),trash);
+    if (files_can_transfer(FILE_TRASH))
+      control_action(left>12?12:146,left>12?footer:trash_y,128,IC_DELETE,tr(T_files_send_to_trash),false);
+    if (trash && !busy) control_action(left,8,108,IC_BACK,tr(T_back),false);
+    if (!trash && files->dir[1] && !busy) control_action(left,8,70,IC_UP,tr(T_files_parent),false);
     if (!busy) control_action(w-104,8,92,IC_RELOAD,tr(T_hardware_refresh),false);
     const enum Icon icons[] = {IC_COPY, IC_CUT, IC_PASTE};
     const unsigned captions[] = {T_clipboard_copy, T_clipboard_cut, T_clipboard_paste};
-    for (enum FileAction action = FILE_COPY; action < FILE_ACTIONS; action++) {
+    for (enum FileAction action = FILE_COPY; action <= FILE_PASTE; action++) {
       if (files_can_transfer(action))
         control_action(transfer_x(left,action),8,transfer_width(action),icons[action],tr(captions[action]),false);
     }
-    label(left,52,files->path_label,DIM,1,w-12);
-    files->visible = (h - 70 - TOP) / ROW;
+    if (trash) {
+      label(left+38,52,tr(T_files_name),DIM,1,w-194);
+      row_label(w-174,45,154,26,tr(T_files_trash_date),DIM,1,true);
+    } else {
+      label(left,52,files->path_label,DIM,1,w-12);
+    }
+    files->visible = (h - footer_space(w) - TOP) / ROW;
     if (files->visible < 1) files->visible = 1;
     if (files->top > last_row()) files->top = last_row();
     for (int row = 0; row < files->visible && files->top+row < files->count; row++) {
@@ -465,22 +548,27 @@ void files_draw(int w, int h) {
       const struct Entry *entry = &files->entries[index];
       control_row(left,y,w-left-12,ROW-2,index==files->selection);
       linux_icon(entry->kind=='d'?IC_FOLDER:entry->kind=='l'?IC_OPEN:IC_FILE,left+8,y+5,22,ACCENT,0);
-      row_label(left+38,y,w-left-116,ROW,entry->label,INK,1,false);
-      if (entry->kind == 'f') {
+      row_label(left+38,y,w-left-(trash?196:116),ROW,entry->label,INK,1,false);
+      if (trash) {
+        char date[sizeof entry->date];
+        snprintf(date,sizeof date,"%s",entry->date);
+        if (strlen(date) == 19) date[10] = ' ';
+        row_label(w-174,y,154,ROW,*entry->original ? date : tr(T_files_trash_unknown),DIM,1,true);
+      } else if (entry->kind == 'f') {
         char bytes[32];
         snprintf(bytes,sizeof bytes,"%llu B",entry->size);
         row_label(w-108,y,88,ROW,bytes,DIM,1,true);
       }
     }
-    if (!files->count && !busy && *files->dir && !files->notice)
-      label(left+8,TOP+8,tr(T_files_empty),DIM,1,w-12);
+    if (!files->count && !busy && (trash || *files->dir) && !files->notice)
+      label(left+8,TOP+8,tr(trash?T_files_trash_empty:T_files_empty),DIM,1,w-12);
     if (!busy) {
-      int footer = h - 45;
-      if (files->selection >= 0) {
+      if (can_restore()) control_action(left,footer,118,IC_RESTORE,tr(T_files_restore),true);
+      if (!trash && files->selection >= 0) {
         control_action(left,footer,88,IC_OPEN,tr(T_open),true);
         control_action(left+94,footer,94,IC_NEW,tr(T_files_rename),false);
       }
-      if (*files->dir) control_action(left+194,footer,116,IC_FOLDER,tr(T_files_new),false);
+      if (!trash && *files->dir) control_action(left+194,footer,116,IC_FOLDER,tr(T_files_new),false);
       if (files->top || files->start) control_action(w-180,footer,80,IC_UP,tr(T_previous),false);
       if (files->top < last_row() || files->start+PAGE < files->total)
         control_action(w-92,footer,80,IC_DOWN,tr(T_next),false);
@@ -489,11 +577,15 @@ void files_draw(int w, int h) {
   if (busy) {
     linux_activity(w-38,15,ACCENT);
   } else if (files->notice) {
-    label(files->view == BROWSER ? content_left(w)+2 : 18,h-64,tr(files->notice),INK,1,w-18);
+    bool listing = files->view == BROWSER || files->view == TRASH;
+    label(listing?content_left(w)+2:18,h-(listing?footer_space(w)-6:64),tr(files->notice),INK,1,w-18);
+  } else if (can_restore()) {
+    int x = content_left(w) + 2;
+    label(x,h-footer_space(w)+6,files->entries[files->selection].original,DIM,1,w-18);
   } else if (files->view == BROWSER && *files->transfer_path) {
     const char *verb = tr(files->cut ? T_files_pending_move : T_files_pending_copy);
     int x = content_left(w) + 2;
-    label(x,h-64,verb,ACCENT,1,w-18);
-    label(x+text_width(verb)+12,h-64,files->transfer_label,DIM,1,w-18);
+    label(x,h-footer_space(w)+6,verb,ACCENT,1,w-18);
+    label(x+text_width(verb)+12,h-footer_space(w)+6,files->transfer_label,DIM,1,w-18);
   }
 }

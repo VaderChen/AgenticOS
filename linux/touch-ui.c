@@ -831,7 +831,7 @@ static void context_draw(void) {
   linux_protect_browser_frame();
   control_card(context.x, context.y, CONTEXT_WIDTH, context_height());
   if (context.files) {
-    const unsigned captions[] = {T_clipboard_copy, T_clipboard_cut, T_clipboard_paste};
+    const unsigned captions[] = {T_clipboard_copy, T_clipboard_cut, T_clipboard_paste, T_files_send_to_trash};
     for (enum FileAction action = FILE_COPY; action < FILE_ACTIONS; action++)
       row_label(context.x + 12, context.y + CONTEXT_PAD + action * CONTEXT_ROW,
                 CONTEXT_WIDTH - 24, CONTEXT_ROW, tr(captions[action]),
