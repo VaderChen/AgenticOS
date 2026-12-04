@@ -185,9 +185,20 @@ pub const READ_TOOLS: &[&str] = &[
 pub enum Inspection {
     Guest { command: String, path: String },
     Host(agent::HostInspection),
-    HostBatch { calls: Vec<agent::HostInspection> },
+    HostBatch {
+        calls: Vec<agent::HostInspection>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        readings: Vec<Option<Reading>>,
+    },
 }
 impl Inspection {
+    fn host_batch(calls: Vec<agent::HostInspection>) -> Self {
+        Self::HostBatch {
+            calls,
+            readings: Vec::new(),
+        }
+    }
+
     pub(crate) fn validate_guest(command: &str, path: &str) -> Result<()> {
         ensure!(
             READ_TOOLS.contains(&command)
@@ -546,7 +557,7 @@ impl Step {
         match calls.len() {
             0 => None,
             1 => calls.pop().map(Inspection::Host),
-            _ => Some(Inspection::HostBatch { calls }),
+            _ => Some(Inspection::host_batch(calls)),
         }
     }
 
@@ -754,6 +765,9 @@ impl Plan {
             _ => bail!("invalid_transition"),
         };
         self.generation += 1;
+        if matches!(action, "pause" | "cancel") {
+            self.keep_batch_readings()?;
+        }
         self.inspection = if self.state == State::Running && !self.model_round_pending {
             self.steps
                 .get(self.completed())
@@ -836,7 +850,16 @@ impl Plan {
         }
     }
 
-    fn record_readings(&mut self, readings: impl IntoIterator<Item = Reading>) -> Result<()> {
+    pub(crate) fn batch_progress(&self) -> Option<(usize, usize)> {
+        match &self.inspection {
+            Some(Inspection::HostBatch { calls, readings }) => {
+                Some((readings.iter().flatten().count(), calls.len()))
+            }
+            _ => None,
+        }
+    }
+
+    fn append_readings(&mut self, readings: impl IntoIterator<Item = Reading>) -> Result<bool> {
         let at = self.completed();
         let step = self
             .steps
@@ -866,13 +889,37 @@ impl Plan {
                 step.readings.push(read);
             }
         }
-        if step.readings.len() == previous {
-            self.no_progress();
-        } else {
+        Ok(step.readings.len() != previous)
+    }
+
+    fn finish_readings(&mut self, added: bool) {
+        if added {
             self.idle = 0;
+        } else {
+            self.no_progress();
         }
+    }
+
+    fn record_readings(&mut self, readings: impl IntoIterator<Item = Reading>) -> Result<()> {
+        let added = self.append_readings(readings)?;
+        self.finish_readings(added);
         self.inspection = None;
         Ok(())
+    }
+
+    fn keep_batch_readings(&mut self) -> Result<bool> {
+        let Some(Inspection::HostBatch { calls, readings }) = self.inspection.take() else {
+            return Ok(false);
+        };
+        if readings.is_empty() {
+            return Ok(false);
+        }
+        self.append_readings(
+            calls
+                .iter()
+                .zip(readings)
+                .filter_map(|(call, read)| read.filter(|read| call.matches(read))),
+        )
     }
 
     fn pause_for_input(&mut self, reason: String) {
@@ -1076,7 +1123,7 @@ pub fn work(model: &mut dyn Model, p: &Plan, facts: Value) -> Result<Product> {
         let inspection = if batch.len() == 1 {
             Inspection::Host(batch.remove(0))
         } else {
-            Inspection::HostBatch { calls: batch }
+            Inspection::host_batch(batch)
         };
         return Ok(Product::Inspect(inspection));
     }
@@ -1208,6 +1255,43 @@ fn wait_reason(obj: &Value) -> Result<Option<String>> {
         })
         .transpose()
 }
+pub fn record_host_sample(
+    d: &mut Desktop,
+    id: &str,
+    generation: u32,
+    index: usize,
+    read: Reading,
+) -> Result<Option<(usize, usize)>> {
+    let Some(p) = d
+        .plans
+        .iter_mut()
+        .find(|p| p.id == id && p.generation == generation && p.state == State::Running)
+    else {
+        return Ok(None);
+    };
+    let Some(Inspection::HostBatch { calls, readings }) = p.inspection.as_mut() else {
+        bail!("invalid_inspection_result");
+    };
+    ensure!(
+        (readings.is_empty() || readings.len() == calls.len())
+            && calls.get(index).is_some_and(|call| call.matches(&read)),
+        "invalid_inspection_result"
+    );
+    readings.resize_with(calls.len(), || None);
+    if let Some(previous) = &readings[index] {
+        ensure!(*previous == read, "invalid_inspection_result");
+        return Ok(None);
+    }
+    readings[index] = Some(read);
+    let progress = (readings.iter().flatten().count(), calls.len());
+    if progress.0 == progress.1 {
+        // 最後一筆與整批轉入正式讀值在同一次存檔提交。
+        let added = p.keep_batch_readings()?;
+        p.finish_readings(added);
+    }
+    Ok(Some(progress))
+}
+
 pub fn apply(d: &mut Desktop, id: &str, generation: u32, result: Result<Product>) -> Result<()> {
     let Some(i) = d
         .plans
@@ -1220,13 +1304,21 @@ pub fn apply(d: &mut Desktop, id: &str, generation: u32, result: Result<Product>
     let current = plan.steps.get(plan.completed());
     ensure!(
         match (&plan.inspection, &result) {
-            (Some(Inspection::HostBatch { calls }), Ok(Product::ObservedBatch(reads))) => {
+            (
+                Some(Inspection::HostBatch { calls, readings }),
+                Ok(Product::ObservedBatch(reads)),
+            ) => {
                 (2..=agent::MAX_PARALLEL_SAMPLES).contains(&calls.len())
                     && calls.len() == reads.len()
                     && calls
                         .iter()
                         .zip(reads)
                         .all(|(call, read)| call.matches(read))
+                    && (readings.is_empty() || readings.len() == calls.len())
+                    && readings
+                        .iter()
+                        .zip(reads)
+                        .all(|(saved, read)| saved.as_ref().is_none_or(|saved| saved == read))
             }
             (Some(inspection), Ok(Product::Observed(read))) => inspection.matches(read),
             (Some(_), Ok(_)) | (None, Ok(Product::ObservedBatch(_))) => false,
@@ -1327,11 +1419,12 @@ pub fn apply(d: &mut Desktop, id: &str, generation: u32, result: Result<Product>
                 p.state == State::Running && p.completed() < p.steps.len(),
                 "invalid_checkpoint"
             );
-            if let Inspection::HostBatch { calls } = &inspection {
+            if let Inspection::HostBatch { calls, readings } = &inspection {
                 let step = &p.steps[p.completed()];
                 let remaining = step.reading_limit().saturating_sub(step.readings.len());
                 ensure!(
-                    (2..=agent::MAX_PARALLEL_SAMPLES.min(remaining)).contains(&calls.len()),
+                    readings.is_empty()
+                        && (2..=agent::MAX_PARALLEL_SAMPLES.min(remaining)).contains(&calls.len()),
                     "invalid_plan_tool_batch"
                 );
             }
@@ -1375,7 +1468,7 @@ pub fn apply(d: &mut Desktop, id: &str, generation: u32, result: Result<Product>
             }
         }
         Err(error) if error.is::<ContextExceeded>() => {
-            p.inspection = None;
+            p.keep_batch_readings()?;
             if p.can_compact_evidence() && p.rounds < ROUND_LIMIT {
                 p.compact_context = true;
                 p.note.clear();
@@ -1385,8 +1478,11 @@ pub fn apply(d: &mut Desktop, id: &str, generation: u32, result: Result<Product>
             }
         }
         Err(error) => {
-            p.inspection = None;
-            p.idle += 1;
+            if p.keep_batch_readings()? {
+                p.idle = 0;
+            } else {
+                p.idle += 1;
+            }
             p.note = match crate::status_code(&error) {
                 code @ ("verification_required"
                 | "invalid_verification_evidence"

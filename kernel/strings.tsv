@@ -148,6 +148,7 @@ plan_run	Start / resume	開始／繼續	開始／再開	시작 / 재개
 plan_pause	Pause	暫停	一時停止	일시 중지
 plan_cancel	Cancel plan	取消計畫	計画を取り消す	계획 취소
 plan_round	Round	回合	ラウンド	라운드
+plan_batch_progress	Diagnostic results	診斷結果	診断結果	진단 결과
 plan_retry	The last round failed. Check the connection and provider.	上個回合執行失敗，請檢查網路與模型服務。	直前のラウンドに失敗しました。接続とモデルを確認してください。	이전 라운드 실패. 연결과 모델을 확인하세요.
 plan_retry_wait	Waiting to retry	等待重試	再試行待ち	재시도 대기 중
 plan_retry_at	Next retry at	下次重試時間	次回の再試行時刻	다음 재시도 시각

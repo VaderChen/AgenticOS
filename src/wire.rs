@@ -16,6 +16,7 @@ use std::{
 const LIMIT: usize = 16384;
 const QUEUE_CAPACITY: usize = 64;
 pub(crate) const KERNEL_REPLY_LIMIT: Duration = Duration::from_secs(8);
+pub(crate) const PLAN_BATCH_PROGRESS: u8 = 0x15;
 pub(crate) const PLAN_RETRY: u8 = 0x16;
 pub(crate) const TOOL_LOG: u8 = 0x19;
 pub(crate) const PLAN_EVIDENCE: u8 = 0x17;
@@ -90,14 +91,18 @@ impl PlanWake {
         self.armed = true;
         self
     }
+
+    pub(crate) fn notify(&self) {
+        if let Some(inbox) = self.inbox.upgrade() {
+            let _ = inbox.send(Ok(Input::PlanReady));
+        }
+    }
 }
 
 impl Drop for PlanWake {
     fn drop(&mut self) {
-        if self.armed
-            && let Some(inbox) = self.inbox.upgrade()
-        {
-            let _ = inbox.send(Ok(Input::PlanReady));
+        if self.armed {
+            self.notify();
         }
     }
 }

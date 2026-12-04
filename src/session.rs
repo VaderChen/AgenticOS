@@ -2,13 +2,17 @@ use crate::{
     agent::{Agent, Tool, kernel_tools},
     apps,
     auth::{Api, granted, open_url},
-    fault, process,
+    fault,
+    plans::{Product as PlanProduct, Reading as PlanReading},
+    process,
     responses::Model,
     status_code,
     store::{Message, Store},
     valid_language,
     voice::Microphone,
-    wire::{APP_DOCK, Frame, Input, PLAN_EVIDENCE, PLAN_RETRY, TOOL_LOG, Wire},
+    wire::{
+        APP_DOCK, Frame, Input, PLAN_BATCH_PROGRESS, PLAN_EVIDENCE, PLAN_RETRY, TOOL_LOG, Wire,
+    },
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
@@ -31,8 +35,13 @@ struct PlanWorker {
     id: String,
     generation: u32,
     stop: Arc<AtomicBool>,
-    result: std::sync::mpsc::Receiver<Result<crate::plans::Product>>,
+    result: std::sync::mpsc::Receiver<PlanWorkerEvent>,
 }
+enum PlanWorkerEvent {
+    Sample(usize, PlanReading),
+    Finished(Result<Option<PlanProduct>>),
+}
+type SampleReporter<'a> = dyn FnMut(usize, PlanReading) -> Result<()> + 'a;
 impl Drop for PlanWorker {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
@@ -415,8 +424,14 @@ impl Session {
             };
             self.wire.send(b'~', note)?;
             Self::plan_retry_frame(&mut self.wire, p, now)?;
+            if let Some(progress) = p.batch_progress() {
+                Self::plan_progress_frame(&mut self.wire, &p.id, progress)?;
+            }
         }
         Ok(())
+    }
+    fn plan_progress_frame(wire: &mut Wire, id: &str, (done, total): (usize, usize)) -> Result<()> {
+        wire.send(PLAN_BATCH_PROGRESS, &format!("{id}\t{done}\t{total}"))
     }
     fn plan_retry_frame(wire: &mut Wire, p: &crate::plans::Plan, now: i64) -> Result<()> {
         if let Some(at) = p
@@ -574,13 +589,13 @@ impl Session {
             let id = p.id.clone();
             let generation = p.generation;
             return match inspection {
-                Inspection::Host(host) => self.start_plan_worker(id, generation, move |stop| {
-                    host.read(&stop).map(Product::Observed)
+                Inspection::Host(host) => self.start_plan_worker(id, generation, move |stop, _| {
+                    host.read(&stop).map(|read| Some(Product::Observed(read)))
                 }),
-                Inspection::HostBatch { calls } => {
-                    self.start_plan_worker(id, generation, move |stop| {
-                        crate::agent::HostInspection::read_batch(calls, &stop)
-                            .map(Product::ObservedBatch)
+                Inspection::HostBatch { calls, readings } => {
+                    self.start_plan_worker(id, generation, move |stop, report| {
+                        crate::agent::HostInspection::read_batch(calls, readings, &stop, report)?;
+                        Ok(None)
                     })
                 }
                 Inspection::Guest { command, path } => {
@@ -622,10 +637,10 @@ impl Session {
                 .map(|m| Box::new(m) as Box<dyn Model>)
         };
         let facts = serde_json::json!({"kernel":self.device,"tools":self.kernel.iter().map(Tool::name).filter(|n|crate::plans::READ_TOOLS.contains(n)).collect::<Vec<_>>(),"apps":self.store.desktop.apps.iter().map(|(id,a)|(id,a.installed)).collect::<std::collections::BTreeMap<_,_>>(),"time":chrono::Local::now().to_rfc3339()});
-        self.start_plan_worker(p.id.clone(), p.generation, move |stop| {
+        self.start_plan_worker(p.id.clone(), p.generation, move |stop, _| {
             let mut model = model?;
             model.set_cancel(stop);
-            crate::plans::work(model.as_mut(), &p, facts)
+            crate::plans::work(model.as_mut(), &p, facts).map(Some)
         })?;
         self.plan_view()
     }
@@ -668,14 +683,59 @@ impl Session {
         let Some(worker) = &self.plan_worker else {
             return Ok(());
         };
-        let result = match worker.result.try_recv() {
-            Ok(result) => result,
+        let event = match worker.result.try_recv() {
+            Ok(event) => event,
             Err(TryRecvError::Empty) => return Ok(()),
-            Err(TryRecvError::Disconnected) => Err(anyhow::anyhow!("背景工作中斷")),
+            Err(TryRecvError::Disconnected) => {
+                PlanWorkerEvent::Finished(Err(anyhow::anyhow!("背景工作中斷")))
+            }
         };
-        let worker = self.plan_worker.take().expect("背景工作已回傳結果");
-        if self.active_plan(&worker.id, worker.generation) {
-            self.finish_plan(&worker.id, worker.generation, result)?;
+        match event {
+            PlanWorkerEvent::Sample(index, read) => {
+                if self.active_plan(&worker.id, worker.generation) {
+                    let progress = self.store.update(|d| {
+                        crate::plans::record_host_sample(
+                            d,
+                            &worker.id,
+                            worker.generation,
+                            index,
+                            read,
+                        )
+                    })?;
+                    if self.plan_selected == worker.id
+                        && let Some(progress) = progress
+                    {
+                        Self::plan_progress_frame(&mut self.wire, &worker.id, progress)?;
+                    }
+                }
+            }
+            PlanWorkerEvent::Finished(result) => {
+                let worker = self.plan_worker.take().expect("背景工作已回傳結果");
+                if !self.active_plan(&worker.id, worker.generation) {
+                    return Ok(());
+                }
+                match result {
+                    Ok(Some(product)) => {
+                        self.finish_plan(&worker.id, worker.generation, Ok(product))?
+                    }
+                    Err(error) => self.finish_plan(&worker.id, worker.generation, Err(error))?,
+                    Ok(None)
+                        if self
+                            .store
+                            .desktop
+                            .plans
+                            .iter()
+                            .any(|p| p.id == worker.id && p.batch_progress().is_some()) =>
+                    {
+                        self.finish_plan(
+                            &worker.id,
+                            worker.generation,
+                            Err(anyhow::anyhow!("invalid_inspection_result")),
+                        )?;
+                    }
+                    Ok(None) => {}
+                }
+            }
         }
         Ok(())
     }
@@ -701,7 +761,9 @@ impl Session {
         &mut self,
         id: String,
         generation: u32,
-        job: impl FnOnce(Arc<AtomicBool>) -> Result<crate::plans::Product> + Send + 'static,
+        job: impl FnOnce(Arc<AtomicBool>, &mut SampleReporter<'_>) -> Result<Option<PlanProduct>>
+        + Send
+        + 'static,
     ) -> Result<()> {
         let (tx, rx) = std::sync::mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
@@ -711,9 +773,14 @@ impl Session {
             .name("plan-worker".into())
             .spawn(move || {
                 // 先釋放結果的傳送端，再喚醒接收端。工作提前中斷也會有通知。
-                let _wake = wake.arm();
+                let wake = wake.arm();
                 let tx = tx;
-                let _ = tx.send(job(job_stop));
+                let result = job(job_stop, &mut |index, read| {
+                    tx.send(PlanWorkerEvent::Sample(index, read))?;
+                    wake.notify();
+                    Ok(())
+                });
+                let _ = tx.send(PlanWorkerEvent::Finished(result));
             })?;
         self.plan_worker = Some(PlanWorker {
             id,

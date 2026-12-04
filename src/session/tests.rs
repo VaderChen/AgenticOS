@@ -1058,14 +1058,14 @@ fn logging_out_stops_the_plan_worker_and_rejects_its_late_result() -> Result<()>
         Box::new(Speech(Default::default())),
     );
     let (started, wait) = std::sync::mpsc::channel();
-    session.start_plan_worker(id, generation, move |stop| {
+    session.start_plan_worker(id, generation, move |stop, _| {
         started.send(())?;
         let deadline = Instant::now() + Duration::from_secs(2);
         while !stop.load(Ordering::Acquire) {
             ensure!(Instant::now() < deadline, "計畫工作未收到停止訊號");
             std::thread::park_timeout(Duration::from_millis(5));
         }
-        Ok(Product::Outline(vec!["晚到的工作結果".into()]))
+        Ok(Some(Product::Outline(vec!["晚到的工作結果".into()])))
     })?;
     wait.recv_timeout(Duration::from_secs(2))?;
     session.handle(&Frame(b'X', String::new()))?;
@@ -1089,6 +1089,84 @@ fn logging_out_stops_the_plan_worker_and_rejects_its_late_result() -> Result<()>
     let store = Store::open(dir.path())?;
     assert_eq!(store.desktop.plans[0].state, State::Paused);
     assert!(store.desktop.plans[0].steps.is_empty());
+    Ok(())
+}
+
+#[test]
+fn plan_sample_reaches_desktop_and_disk_before_the_batch_finishes() -> Result<()> {
+    use crate::plans::{Inspection, Plan, Product, Reading, apply};
+    use serde_json::json;
+
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    let (id, generation) = store.update(|desktop| {
+        let mut plan = Plan::new("核對主機診斷", &desktop.current, "zh-TW", true)?;
+        assert!(plan.begin());
+        let id = plan.id.clone();
+        let generation = plan.generation;
+        desktop.plans.push(plan);
+        apply(
+            desktop,
+            &id,
+            generation,
+            Ok(Product::Outline(vec!["收集兩項讀值".into()])),
+        )?;
+        assert!(desktop.plans[0].begin());
+        let generation = desktop.plans[0].generation;
+        let request: Inspection = serde_json::from_value(json!({"target":"host_batch","calls":[
+            {"name":"current_identity","arguments":{}},
+            {"name":"system_load","arguments":{}}
+        ]}))?;
+        apply(desktop, &id, generation, Ok(Product::Inspect(request)))?;
+        Ok((id, generation))
+    })?;
+    let (host, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(3)))?;
+    let mut session = Session::new(
+        store,
+        Api::new()?,
+        Wire::new(host)?,
+        Box::new(Speech(Default::default())),
+    );
+    session.plan_selected = id.clone();
+    let (release, gate) = std::sync::mpsc::channel();
+    session.start_plan_worker(id.clone(), generation, move |_, report| {
+        let read = |name: &str| Reading {
+            command: format!("cli.{name}"),
+            path: String::new(),
+            arguments: Default::default(),
+            output: json!({"exit_code":0,"stdout":name}).to_string(),
+        };
+        report(1, read("system_load"))?;
+        gate.recv_timeout(Duration::from_secs(4))?;
+        report(0, read("current_identity"))?;
+        Ok(None)
+    })?;
+    let receive = |session: &mut Session| -> Result<()> {
+        assert!(matches!(
+            session.wire.next_input(Some(Instant::now() + Duration::from_secs(3)))?,
+            Input::PlanReady
+        ));
+        session.plan_worker_ready()
+    };
+    receive(&mut session)?;
+    let frame = wait_frame(&mut peer, |f| f.0 == PLAN_BATCH_PROGRESS)?;
+    assert_eq!(frame.1, format!("{id}\t1\t2"));
+    let snapshot: Value = serde_json::from_slice(&fs::read(dir.path().join("desktop.json"))?)?;
+    let plan = &snapshot["Plans"][0];
+    assert!(plan["inspection"]["readings"][0].is_null());
+    assert_eq!(plan["inspection"]["readings"][1]["command"], "cli.system_load");
+    assert!(session.plan_worker.is_some());
+    release.send(())?;
+    receive(&mut session)?;
+    receive(&mut session)?;
+    assert!(session.plan_worker.is_none());
+    let frame = wait_frame(&mut peer, |f| f.0 == PLAN_BATCH_PROGRESS)?;
+    assert_eq!(frame.1, format!("{id}\t2\t2"));
+    let plan = &session.store.desktop.plans[0];
+    assert!(plan.inspection.is_none());
+    assert_eq!(plan.steps[0].readings[0].command, "cli.current_identity");
+    assert_eq!(plan.steps[0].readings[1].command, "cli.system_load");
     Ok(())
 }
 

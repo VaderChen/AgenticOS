@@ -418,8 +418,10 @@ impl HostInspection {
 
     pub(crate) fn read_batch(
         batch: Vec<Self>,
+        saved: Vec<Option<crate::plans::Reading>>,
         stop: &AtomicBool,
-    ) -> Result<Vec<crate::plans::Reading>> {
+        report: &mut dyn FnMut(usize, crate::plans::Reading) -> Result<()>,
+    ) -> Result<()> {
         ensure!(
             (2..=MAX_PARALLEL_SAMPLES).contains(&batch.len()),
             "invalid_plan_tool_batch"
@@ -432,39 +434,65 @@ impl HostInspection {
             );
             inspection.validate(&offered)?;
         }
+        ensure!(
+            (saved.is_empty() || saved.len() == batch.len())
+                && batch
+                    .iter()
+                    .zip(&saved)
+                    .all(|(call, read)| read.as_ref().is_none_or(|read| call.matches(read))),
+            "invalid_inspection_result"
+        );
+        let pending: Vec<_> = (0..batch.len())
+            .filter(|&i| saved.get(i).is_none_or(Option::is_none))
+            .collect();
+        drop(saved);
 
         let limit = std::thread::available_parallelism()
             .map_or(2, |cores| cores.get().min(MAX_PARALLEL_SAMPLES));
-        let mut readings = Vec::with_capacity(batch.len());
-        for group in batch.chunks(limit) {
+        for group in pending.chunks(limit) {
             ensure!(!stop.load(Ordering::Acquire), "inspection_cancelled");
-            if let [inspection] = group {
-                readings.push(inspection.sample(stop));
+            if let [index] = group {
+                let reading = batch[*index].sample(stop);
+                ensure!(!stop.load(Ordering::Acquire), "inspection_cancelled");
+                report(*index, reading)?;
                 continue;
             }
             std::thread::scope(|scope| -> Result<()> {
-                let jobs: Vec<_> = group
-                    .iter()
-                    .map(|inspection| {
-                        std::thread::Builder::new()
-                            .spawn_scoped(scope, move || inspection.sample(stop))
-                            .map_err(|_| inspection.sample(stop))
-                    })
-                    .collect();
-                // 依模型的呼叫順序保存證據，與程序完成順序無關。
-                for job in jobs {
-                    readings.push(match job {
-                        Ok(handle) => handle
-                            .join()
-                            .map_err(|_| anyhow::anyhow!("診斷執行緒異常結束"))?,
-                        Err(reading) => reading,
-                    });
+                let (tx, rx) = std::sync::mpsc::channel();
+                let mut jobs = Vec::with_capacity(group.len());
+                for &index in group {
+                    let inspection = &batch[index];
+                    let ready = tx.clone();
+                    match std::thread::Builder::new().spawn_scoped(scope, move || {
+                        let _ = ready.send((index, inspection.sample(stop)));
+                    }) {
+                        Ok(job) => jobs.push(job),
+                        Err(_) => {
+                            let _ = tx.send((index, inspection.sample(stop)));
+                        }
+                    }
                 }
-                Ok(())
+                drop(tx);
+                let mut outcome = Ok(());
+                for (index, reading) in rx {
+                    if outcome.is_ok() {
+                        outcome = if stop.load(Ordering::Acquire) {
+                            Err(anyhow::anyhow!("inspection_cancelled"))
+                        } else {
+                            report(index, reading)
+                        };
+                    }
+                }
+                for job in jobs {
+                    if job.join().is_err() && outcome.is_ok() {
+                        outcome = Err(anyhow::anyhow!("診斷執行緒異常結束"));
+                    }
+                }
+                outcome
             })?;
         }
         ensure!(!stop.load(Ordering::Acquire), "inspection_cancelled");
-        Ok(readings)
+        Ok(())
     }
 
     fn sample(&self, stop: &AtomicBool) -> crate::plans::Reading {

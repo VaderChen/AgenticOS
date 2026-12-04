@@ -95,6 +95,12 @@ int main(int argc,char **argv) {
   on_frame('=',"f638c53a-4ed4-4d21-9108-b75d2bd682d5\trunning\t0\t4\t盤點本機硬體");
   on_frame('+',"v\t核對根目錄的磁碟容量");
   assert(markers[0] == 'v');
+  on_frame(PLAN_BATCH_PROGRESS_FRAME,"f638c53a-4ed4-4d21-9108-b75d2bd682d5\t2\t4");
+  assert(batch_done == 2 && batch_total == 4);
+  on_frame(PLAN_BATCH_PROGRESS_FRAME,"b4e03b32-985d-4e3b-9e15-d3e2da189726\t3\t4");
+  on_frame(PLAN_BATCH_PROGRESS_FRAME,"f638c53a-4ed4-4d21-9108-b75d2bd682d5\t5\t4");
+  assert(batch_done == 2 && batch_total == 4);
+  draw(getenv("AOS_PLAN_BATCH_PROGRESS_SCREENSHOT"));
   on_frame('~',"verification_check_failed");
   assert(!strcmp(note,"verification_check_failed") &&
          !strcmp(tr(T_plan_verification_check_failed),"最新讀值必須符合所有驗收條件。"));
@@ -107,6 +113,7 @@ int main(int argc,char **argv) {
   on_frame(']',"f638c53a-4ed4-4d21-9108-b75d2bd682d5\trunning\t0\t1\t盤點本機硬體");
   on_frame('=',"f638c53a-4ed4-4d21-9108-b75d2bd682d5\trunning\t0\t4\t盤點本機硬體");
   assert(plan_active() && !*rows[0].retry_at && !*current.retry_at);
+  assert(!batch_done && !batch_total);
   on_frame('+',"e\t核對根目錄的磁碟容量");
   assert(markers[0] == 'e');
   puts("計畫證據的清單、原文捲動、複製、分頁、過期回覆及重試均通過。");

@@ -19,6 +19,7 @@ static struct Row {
 } rows[6], current;
 static char titles[12][304], markers[12], goal[2049], result[16385], note[2401];
 static int view, page, pages, count, steps, round_num, step_top, text_scroll;
+static int batch_done, batch_total;
 static bool activity, activity_reported, editing_feedback;
 static int result_step;
 static struct {
@@ -102,6 +103,16 @@ void plan_view_frame(char type, const char *s) {
       current.retry_at[0] = 0;
       steps = 0;
       note[0] = 0;
+      batch_done = batch_total = 0;
+    }
+  } else if (type == PLAN_BATCH_PROGRESS_FRAME) {
+    char id[sizeof current.id];
+    int done, total, used = 0;
+    if (sscanf(s,"%36[^\t]\t%d\t%d%n",id,&done,&total,&used) == 3 && !s[used] &&
+        !strcmp(id,current.id) && !strcmp(current.state,"running") &&
+        total >= 2 && total <= 4 && done >= 0 && done <= total) {
+      batch_done = done;
+      batch_total = total;
     }
   } else if (type == PLAN_RETRY_FRAME) {
     const char *when = strchr(s,'\t');
@@ -401,7 +412,16 @@ void plan_view_draw(int w, int h) {
   snprintf(caption, sizeof caption, "%s   %d / %d     %s %d",
            tr(*current.retry_at ? T_plan_retry_wait : status(current.state)), current.done, steps, tr(T_plan_round),
            round_num);
-  label(18, 55, caption, DIM, 1, w - 20);
+  int progress_x = w/2;
+  label(18, 55, caption, DIM, 1, batch_total ? progress_x-10 : w-20);
+  if (batch_total) {
+    char sampled[112];
+    snprintf(sampled,sizeof sampled,"%s  %d / %d",tr(T_plan_batch_progress),batch_done,batch_total);
+    label(progress_x,55,sampled,DIM,1,w-20);
+    int width = w-20-progress_x;
+    rounded(progress_x,73,width,4,2,LINE);
+    if (batch_done) rounded(progress_x,73,width*batch_done/batch_total,4,2,ACCENT);
+  }
   int bar = w - 40;
   rounded(19, 82, bar, 6, 3, LINE);
   if (steps && current.done)
