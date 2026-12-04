@@ -11,6 +11,7 @@
 #include "graphics/client.h"
 #include "graphics/damage.h"
 #include "graphics/orb-raster.h"
+#include "monitor-view.h"
 #include "surface.h"
 #include "power.h"
 #include "webview/client.h"
@@ -154,13 +155,16 @@ static int get(void) {
 static void idle(void) {
   sync_wire();
   /* 傳輸工作每輪有讀取上限。已進入使用者空間的後續資料不會再次觸發 POLLIN。 */
-  int webview_fd = screen_awake && !power_waiting() ? webview_descriptor() : -1;
-  struct pollfd waiters[5 + sizeof inputs / sizeof inputs[0]] = {
+  bool desktop_active = screen_awake && !power_waiting();
+  int webview_fd = desktop_active ? webview_descriptor() : -1;
+  enum { FIRST_INPUT = 6 };
+  struct pollfd waiters[FIRST_INPUT + sizeof inputs / sizeof inputs[0]] = {
       {STDIN_FILENO, POLLIN, 0}, {webview_fd, webview_events(), 0},
       {screen_awake ? terminal_fd() : -1, POLLIN, 0}, {input_watch, POLLIN, 0},
-      {screen_awake ? browser_update_fd() : -1, POLLIN, 0}};
+      {screen_awake ? browser_update_fd() : -1, POLLIN, 0},
+      {desktop_active ? monitor_fd() : -1, POLLIN, 0}};
   for (unsigned i = 0; i < input_count; i++)
-    waiters[i + 5] = (struct pollfd){inputs[i].fd, POLLIN, 0};
+    waiters[i + FIRST_INPUT] = (struct pollfd){inputs[i].fd, POLLIN, 0};
   uint64_t current=now();
   graphics_idle(current);
   /* 熄屏時只等會被處理的事件，保留輸入裝置重新偵測與臨時對話到期的時限。 */
@@ -169,12 +173,12 @@ static void idle(void) {
   if (input_watch < 0 && retry_inputs <= current + wait_ms)
     wait_ms = retry_inputs > current ? (unsigned)(retry_inputs - current) : 0;
   int timeout = pos < available ? 0 : (int)boot_splash_wait(current, desktop_animation_wait(current, wait_ms));
-  int ready = poll(waiters, input_count + 5, timeout);
+  int ready = poll(waiters, input_count + FIRST_INPUT, timeout);
   /* 只讀核心回報有事件的描述符。中斷時保守重查，並讓排程器處理到期工作。 */
   wire_readable = ready < 0 || waiters[0].revents;
   watch_readable = ready < 0 || waiters[3].revents;
   for (unsigned i = 0; i < input_count; i++)
-    inputs[i].readable = ready < 0 || waiters[i+5].revents;
+    inputs[i].readable = ready < 0 || waiters[i + FIRST_INPUT].revents;
 }
 static unsigned axis(int v, struct input_absinfo a, unsigned size) {
   if (v <= a.minimum)

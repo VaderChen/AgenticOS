@@ -493,12 +493,16 @@ struct Link {
     mac: Option<String>,
     addresses: Vec<String>,
 }
+const IO_SAMPLE_INTERVAL: Duration = Duration::from_secs(2);
+const MIN_LINK_SAMPLE_INTERVAL: Duration = Duration::from_millis(200);
+
 impl Network {
-    fn changed(&self) -> bool {
+    fn changed(&mut self) -> bool {
         let Some(fd) = &self.events else { return true };
         // 通知僅用來標記資料失效。丟失通知或連續事件都會重新取得完整快照。
         let mut byte = 0u8;
-        for i in 0..64 {
+        let mut changed = false;
+        for _ in 0..64 {
             let n = unsafe {
                 libc::recv(
                     fd.as_raw_fd(),
@@ -507,18 +511,61 @@ impl Network {
                     libc::MSG_DONTWAIT,
                 )
             };
-            if n < 0 {
-                return i != 0 || io::Error::last_os_error().kind() != io::ErrorKind::WouldBlock;
+            if n >= 0 {
+                changed = true;
+                continue;
+            }
+            match io::Error::last_os_error().raw_os_error() {
+                Some(libc::ENOBUFS) => changed = true,
+                Some(libc::EINTR) => continue,
+                Some(libc::EAGAIN) => return changed,
+                _ => {
+                    self.events = None;
+                    return true;
+                }
             }
         }
         true
     }
 
+    fn wait(&self, sampled_at: Instant) {
+        let deadline = Instant::now() + IO_SAMPLE_INTERVAL;
+        if let Some(fd) = &self.events {
+            let mut poller = libc::pollfd {
+                fd: fd.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            loop {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                let timeout = remaining.as_nanos().div_ceil(1_000_000) as libc::c_int;
+                let ready = unsafe { libc::poll(&mut poller, 1, timeout) };
+                if ready > 0 {
+                    // 讓同一輪 DHCP、IPv6 與鏈路通知一起取樣，避免密集重繪。
+                    std::thread::sleep(
+                        MIN_LINK_SAMPLE_INTERVAL.saturating_sub(sampled_at.elapsed()),
+                    );
+                    return;
+                }
+                if ready == 0 {
+                    return;
+                }
+                if remaining.is_zero()
+                    || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted
+                {
+                    break;
+                }
+            }
+        }
+        std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+    }
+
     fn read(&mut self, out: &mut impl Write, prev: &Counts, elapsed: f64) -> Result<Counts> {
+        let changed = self.changed();
         let table = proc_table(Path::new("/proc/net/dev"))?;
         let mut rows = net_counters(std::str::from_utf8(&table)?);
         let now = Instant::now();
-        if self.changed()
+        if changed
             || self.refresh_at.is_none_or(|deadline| now >= deadline)
             || rows.len() != self.links.len()
             || rows.iter().any(|r| !self.links.contains_key(r.interface))
@@ -614,7 +661,11 @@ pub(super) fn run(disk: bool, watch: bool) -> Result<()> {
             return Ok(());
         }
         when = now;
-        std::thread::sleep(Duration::from_secs(2));
+        if disk {
+            std::thread::sleep(IO_SAMPLE_INTERVAL);
+        } else {
+            network.wait(now);
+        }
     }
 }
 
@@ -683,6 +734,10 @@ mod tests {
         assert!(!network.changed());
         tx.send(b"one")?;
         tx.send(b"two")?;
+        let sampled_at = Instant::now();
+        network.wait(sampled_at);
+        let elapsed = sampled_at.elapsed();
+        assert!(elapsed >= MIN_LINK_SAMPLE_INTERVAL && elapsed < IO_SAMPLE_INTERVAL);
         assert!(network.changed());
         assert!(!network.changed());
         Ok(())

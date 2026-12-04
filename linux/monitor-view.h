@@ -8,6 +8,7 @@ pid_t desktop_start_helper(const char *path, char *const args[], int *output, bo
 
 void monitor_open(void);
 void monitor_close(void);
+int monitor_fd(void);
 void monitor_poll(void);
 bool monitor_local_snapshot(char *output, size_t capacity);
 void monitor_draw(int w, int h);

@@ -369,6 +369,8 @@ static void receive_line(char *s) {
   }
   desktop_invalidate();
 }
+int monitor_fd(void) { return stream; }
+
 void monitor_poll(void) {
   if (page != DEVICE && !form && window_get(WIN_MONITOR)->open) {
     if (window_get(WIN_MONITOR)->minimized) {
