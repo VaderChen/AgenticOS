@@ -286,7 +286,7 @@ impl Call {
         let needs_pager = result.len() > TOOL_RESULT_INLINE_BYTES
             && !(self.namespace == "desktop" && self.name == "read_tool_result");
         let output = if needs_pager {
-            std::borrow::Cow::Owned(result_preview(&self.call_id, result))
+            std::borrow::Cow::Owned(result_preview(&self.call_id, result, TOOL_RESULT_PREVIEW_BYTES))
         } else {
             std::borrow::Cow::Borrowed(result)
         };
@@ -443,6 +443,8 @@ const TOOL_ACTIVITY_FRAME: u8 = 0x1c;
 const TOOL_RESULT_INLINE_BYTES: usize = 12 * 1024;
 const TOOL_RESULT_PREVIEW_BYTES: usize = 4 * 1024;
 const TOOL_RESULT_PAGE_BYTES: usize = 8 * 1024;
+const TOOL_RETRY_FULL_BYTES: usize = 32 * 1024;
+const TOOL_RETRY_PREVIEW_BYTES: usize = 256;
 const TOOL_HISTORY_PAGE_ROWS: usize = 12;
 const DIALOGUE_WINDOW_BYTES: usize = 64 * 1024;
 
@@ -520,8 +522,8 @@ pub(crate) fn utf8_prefix_len(text: &str, limit: usize) -> usize {
     end
 }
 
-fn result_preview(call_id: &str, result: &str) -> String {
-    let end = utf8_prefix_len(result, TOOL_RESULT_PREVIEW_BYTES);
+fn result_preview(call_id: &str, result: &str, limit: usize) -> String {
+    let end = utf8_prefix_len(result, limit);
     json!({
         "truncated": true, "call_id": call_id, "preview": &result[..end],
         "total_bytes": result.len(), "next_offset": end.to_string()
@@ -944,7 +946,13 @@ impl<'a> Agent<'a> {
         replaced
     }
 
-    fn trim_context(&mut self, history: &mut Vec<Value>, initial: usize, final_only: bool) -> bool {
+    fn trim_context(
+        &mut self,
+        history: &mut Vec<Value>,
+        initial: usize,
+        final_only: bool,
+        mut tool_budget: usize,
+    ) -> Result<bool> {
         let older = |item: &Value| {
             matches!(item["role"].as_str(), Some("user" | "assistant"))
                 && (item["type"].is_null() || item["type"] == "message")
@@ -996,12 +1004,46 @@ impl<'a> Agent<'a> {
                     && output.len() > TOOL_RESULT_INLINE_BYTES
                     && output == original.result
                 {
-                    item["output"] = Value::String(result_preview(call_id, output));
+                    item["output"] =
+                        Value::String(result_preview(call_id, output, TOOL_RESULT_PREVIEW_BYTES));
                     reduced = true;
                 }
             }
         }
-        reduced
+        let mut reveal_pager = false;
+        // 模型已回報超限，依 JSON 實際大小優先留下最近的工具證據。
+        for item in history
+            .iter_mut()
+            .rev()
+            .filter(|item| item["type"] == "function_call_output")
+        {
+            let Some(output) = item["output"].as_str() else {
+                continue;
+            };
+            let mut size = JsonBytes::default();
+            serde_json::to_writer(&mut size, output)?;
+            if size.0 > tool_budget
+                && let Some(original) = item["call_id"]
+                    .as_str()
+                    .and_then(|id| self.prior_observation(id))
+            {
+                let preview =
+                    result_preview(&original.call, &original.result, TOOL_RETRY_PREVIEW_BYTES);
+                let mut preview_size = JsonBytes::default();
+                serde_json::to_writer(&mut preview_size, &preview)?;
+                if preview_size.0 < size.0 {
+                    item["output"] = Value::String(preview);
+                    size = preview_size;
+                    reveal_pager = true;
+                    reduced = true;
+                }
+            }
+            tool_budget = tool_budget.saturating_sub(size.0);
+        }
+        if reveal_pager && !final_only {
+            self.revealed.insert("read_tool_result".into());
+        }
+        Ok(reduced)
     }
 
     fn tool_available(&mut self, call: &Call) -> bool {
@@ -1630,6 +1672,11 @@ impl<'a> Agent<'a> {
                     " The model context was shortened. Earlier messages may be available via read_conversation. Continue with the existing tool results and clearly state any missing evidence.",
                 );
             }
+            if retried_context && !final_only && self.revealed.contains("read_tool_result") {
+                directive.get_or_insert_with(String::new).push_str(
+                    " A tool output marked truncated is a preview. Use read_tool_result if the omitted evidence is needed.",
+                );
+            }
             if let Some(reason) = repair.take() {
                 if let Some(text) = &mut directive {
                     text.push(' ');
@@ -1686,8 +1733,12 @@ impl<'a> Agent<'a> {
             let round = match outcome {
                 Err(error) if error.is::<ContextExceeded>() && !retried_context => {
                     self.discard_provisional_reply()?;
+                    let tool_budget = model
+                        .dialogue_byte_budget()
+                        .unwrap_or(TOOL_RETRY_FULL_BYTES)
+                        .min(TOOL_RETRY_FULL_BYTES);
                     if repairs == MAX_PROTOCOL_REPAIRS
-                        || !self.trim_context(&mut history, initial_history, final_only)
+                        || !self.trim_context(&mut history, initial_history, final_only, tool_budget)?
                     {
                         return Err(error);
                     }
@@ -2082,6 +2133,111 @@ mod tests {
     }
 
     #[test]
+    fn context_retry_compacts_accumulated_tools_without_older_dialogue() -> Result<()> {
+        for temporary in [false, true] {
+            let dir = tempfile::tempdir()?;
+            let mut store = Store::open(dir.path())?;
+            let (socket, _peer) = UnixStream::pair()?;
+            let mut wire = Wire::new(socket)?;
+            // 儲存的結果已是 JSON，送入模型時會再跳脫一次。
+            let payload = json!({"details":"\n🛰\\".repeat(1050)});
+            let full = payload.to_string();
+            assert!(full.len() < TOOL_RESULT_INLINE_BYTES);
+            let mut agent = Agent::new(&mut store, &mut wire, &payload, &[]);
+            if temporary {
+                agent = agent.temporary(
+                    std::time::Instant::now() + std::time::Duration::from_secs(60),
+                );
+            }
+            let ids = ["first", "second", "third", "fourth", "fifth", "latest"];
+            let call = |id: &str, name: &str, arguments: Value| {
+                json!({"type":"function_call","namespace":"desktop","name":name,
+                    "call_id":id,"arguments":arguments.to_string()})
+            };
+            let mut round = 0;
+            let mut original_request_bytes = 0;
+            let mut read_offset = 0;
+            let mut model = ContextFixture(|history: &[Value], tools: &[Value]| {
+                round += 1;
+                let output = |id| {
+                    history
+                        .iter()
+                        .find(|item| item["type"] == "function_call_output" && item["call_id"] == id)
+                        .unwrap()["output"]
+                        .as_str()
+                        .unwrap()
+                };
+                let size = serde_json::to_vec(history)?.len();
+                let items = match round {
+                    1 => ids
+                        .iter()
+                        .map(|id| call(id, "system_info", json!({})))
+                        .collect(),
+                    2 => {
+                        for id in ids {
+                            assert_eq!(output(id), full);
+                        }
+                        assert!(size > 48 * 1024);
+                        original_request_bytes = size;
+                        return Err(crate::responses::context_exceeded());
+                    }
+                    3 => {
+                        assert!(size < 36 * 1024);
+                        assert_eq!(output("latest"), full);
+                        assert!(tools.iter().any(|group| {
+                            group["tools"].as_array().is_some_and(|list| {
+                                list.iter().any(|tool| tool["name"] == "read_tool_result")
+                            })
+                        }));
+                        let shortened: Value = serde_json::from_str(output("first"))?;
+                        assert_eq!(shortened["truncated"], true);
+                        let preview = shortened["preview"].as_str().unwrap();
+                        assert!(preview.len() <= TOOL_RETRY_PREVIEW_BYTES);
+                        assert!(full.starts_with(preview));
+                        let offset = shortened["next_offset"].as_str().unwrap();
+                        read_offset = offset.parse()?;
+                        assert_eq!(read_offset, preview.len());
+                        println!("上下文超限重試的 JSON 大小 {original_request_bytes} → {size} 位元組");
+                        vec![call(
+                            "page",
+                            "read_tool_result",
+                            json!({"call_id":"first","offset":offset}),
+                        )]
+                    }
+                    4 => {
+                        assert!(size < 48 * 1024);
+                        let page: Value = serde_json::from_str(output("page"))?;
+                        let end = utf8_prefix_len(&full, read_offset + TOOL_RESULT_PAGE_BYTES);
+                        assert_eq!(page["chunk"], &full[read_offset..end]);
+                        assert!(ids.iter().all(|id| history.iter().any(|item| {
+                            item["type"] == "function_call" && item["call_id"] == *id
+                        })));
+                        return Ok(Round {
+                            text: "完成續讀".into(),
+                            items: vec![],
+                        });
+                    }
+                    _ => panic!("多出未預期的模型回合"),
+                };
+                Ok(Round {
+                    text: String::new(),
+                    items,
+                })
+            });
+            let question = json!({"role":"user","content":"請依據這批讀數整理系統狀況"});
+            assert_eq!(agent.answer(&mut model, vec![question])?, "完成續讀");
+            for id in ids {
+                assert_eq!(agent.prior_observation(id).unwrap().result, full);
+            }
+            assert_eq!(
+                agent.store.desktop.observations.len(),
+                if temporary { 0 } else { ids.len() }
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn final_context_retry_uses_preview_and_retains_original_tool_result() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut store = Store::open(dir.path())?;
@@ -2100,11 +2256,11 @@ mod tests {
         let mut history = vec![json!({"role":"user","content":"查系統"}), result];
         agent.restore_tool_outputs(&mut history);
         assert_eq!(history[1]["output"], expected);
-        assert!(agent.trim_context(&mut history, 1, true));
+        assert!(agent.trim_context(&mut history, 1, true, TOOL_RETRY_FULL_BYTES)?);
         let preview: Value = serde_json::from_str(history[1]["output"].as_str().unwrap())?;
         assert_eq!(preview["total_bytes"], expected.len());
         assert_eq!(agent.prior_observation("current").unwrap().result, expected);
-        assert!(!agent.trim_context(&mut history, 1, true));
+        assert!(!agent.trim_context(&mut history, 1, true, TOOL_RETRY_FULL_BYTES)?);
         Ok(())
     }
 
