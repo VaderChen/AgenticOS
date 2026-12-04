@@ -345,6 +345,77 @@ fn background_diagnostics_persist_real_results_and_resume() -> Result<()> {
 }
 
 #[test]
+fn background_plans_take_turns_even_when_a_worker_exits_early() -> Result<()> {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    #[derive(Clone)]
+    struct Scheduled {
+        order: mpsc::Sender<String>,
+        panic_once: Arc<AtomicBool>,
+    }
+    impl Model for Scheduled {
+        fn background(&self) -> Option<Box<dyn Model>> {
+            Some(Box::new(self.clone()))
+        }
+        fn round(
+            &mut self,
+            history: &[Value],
+            _: &[Value],
+            _: &str,
+            _: &mut dyn FnMut(&str) -> Result<()>,
+        ) -> Result<Round> {
+            let context: Value = serde_json::from_str(history[1]["content"].as_str().unwrap())?;
+            let goal = context["goal"].as_str().unwrap();
+            self.order.send(goal.into())?;
+            assert!(
+                goal != "計畫甲" || !self.panic_once.swap(false, Ordering::AcqRel),
+                "模擬第一次背景工作中斷"
+            );
+            let product = if context["steps"].as_array().unwrap().is_empty() {
+                json!({"steps":["驗收"]})
+            } else {
+                json!({"result":goal})
+            };
+            Ok(Round {
+                text: product.to_string(),
+                items: vec![],
+            })
+        }
+    }
+
+    let temp = tempfile::tempdir()?;
+    let id = {
+        let mut store = Store::open(temp.path())?;
+        store.update(|d| {
+            for goal in ["計畫甲", "計畫乙"] {
+                d.plans
+                    .push(Plan::new(goal, &d.current, &d.language, true)?);
+            }
+            Ok(d.plans[0].id.clone())
+        })?
+    };
+    let (sender, receiver) = mpsc::channel();
+    let (mut ui, service) = start_with_provider(temp.path(), false, |_| {
+        Box::new(Scheduled {
+            order: sender,
+            panic_once: Arc::new(AtomicBool::new(true)),
+        })
+    })?;
+    wait(&mut ui, b']', &format!("{id}\tdone\t1\t1"))?;
+    stop(ui, service)?;
+    let order: Vec<_> = receiver.try_iter().collect();
+    assert_eq!(order, ["計畫甲", "計畫乙", "計畫甲", "計畫乙", "計畫甲"]);
+    let store = Store::open(temp.path())?;
+    assert!(store.desktop.plans.iter().all(|p| p.state == State::Done));
+    assert_eq!(store.desktop.plans[0].rounds, 3);
+    assert_eq!(store.desktop.plans[1].rounds, 2);
+    Ok(())
+}
+
+#[test]
 fn pending_host_read_executes_after_reopen() -> Result<()> {
     use agenticos::plans::Inspection;
     let temp = tempfile::tempdir()?;

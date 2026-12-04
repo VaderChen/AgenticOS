@@ -4,12 +4,16 @@ use std::{
     io::{self, BufReader, Read, Write},
     net::Shutdown,
     os::unix::net::UnixStream,
-    sync::mpsc::{self, Receiver, RecvTimeoutError},
+    sync::{
+        Arc, Weak,
+        mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
+    },
     thread,
     time::{Duration, Instant},
 };
 
 const LIMIT: usize = 16384;
+const QUEUE_CAPACITY: usize = 64;
 pub(crate) const KERNEL_REPLY_LIMIT: Duration = Duration::from_secs(8);
 #[derive(Debug)]
 pub(crate) struct KernelRejected(pub String);
@@ -63,10 +67,40 @@ struct BackgroundReply {
     result: Option<Result<String>>,
 }
 
+pub(crate) enum Input {
+    Guest(Frame),
+    PlanReady,
+}
+
+type InboxSender = SyncSender<io::Result<Input>>;
+
+pub(crate) struct PlanWake {
+    inbox: Weak<InboxSender>,
+    armed: bool,
+}
+
+impl PlanWake {
+    pub(crate) fn arm(mut self) -> Self {
+        self.armed = true;
+        self
+    }
+}
+
+impl Drop for PlanWake {
+    fn drop(&mut self) {
+        if self.armed
+            && let Some(inbox) = self.inbox.upgrade()
+        {
+            let _ = inbox.send(Ok(Input::PlanReady));
+        }
+    }
+}
+
 pub struct Wire {
     writer: UnixStream,
-    frames: Receiver<io::Result<Frame>>,
-    pending: VecDeque<Frame>,
+    inbox: Receiver<io::Result<Input>>,
+    inbox_sender: Weak<InboxSender>,
+    pending: VecDeque<Input>,
     sequence: u64,
     background: Option<BackgroundReply>,
     clear_pending: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -74,7 +108,9 @@ pub struct Wire {
 impl Wire {
     pub fn new(writer: UnixStream) -> io::Result<Self> {
         let mut reader = BufReader::new(writer.try_clone()?);
-        let (tx, frames) = mpsc::sync_channel(64);
+        let (sender, inbox) = mpsc::sync_channel(QUEUE_CAPACITY);
+        let sender = Arc::new(sender);
+        let inbox_sender = Arc::downgrade(&sender);
         let clear_pending = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let clear_signal = clear_pending.clone();
         thread::Builder::new()
@@ -86,14 +122,15 @@ impl Wire {
                         clear_signal.store(true, std::sync::atomic::Ordering::Release);
                     }
                     let end = frame.is_err();
-                    if tx.send(frame).is_err() || end {
+                    if sender.send(frame.map(Input::Guest)).is_err() || end {
                         break;
                     }
                 }
             })?;
         Ok(Self {
             writer,
-            frames,
+            inbox,
+            inbox_sender,
             pending: VecDeque::new(),
             sequence: 0,
             background: None,
@@ -126,26 +163,44 @@ impl Wire {
             kind = continuation;
         }
     }
-    fn receive(&self, deadline: Option<Instant>) -> io::Result<Frame> {
+    pub(crate) fn plan_wake(&self) -> PlanWake {
+        // 建立執行緒失敗時，呼叫端不會送出完成通知。
+        PlanWake {
+            inbox: self.inbox_sender.clone(),
+            armed: false,
+        }
+    }
+
+    fn receive(&self, deadline: Option<Instant>) -> io::Result<Input> {
         let eof = || io::Error::new(io::ErrorKind::UnexpectedEof, "客體連線已結束");
         if let Some(until) = deadline {
-            self.frames
+            self.inbox
                 .recv_timeout(until.saturating_duration_since(Instant::now()))
                 .map_err(|e| match e {
                     RecvTimeoutError::Disconnected => eof(),
                     RecvTimeoutError::Timeout => io::ErrorKind::TimedOut.into(),
                 })?
         } else {
-            self.frames.recv().map_err(|_| eof())?
+            self.inbox.recv().map_err(|_| eof())?
         }
     }
-    pub fn next_frame(&mut self, deadline: Option<Instant>) -> io::Result<Frame> {
-        let frame = match self.pending.pop_front() {
-            Some(frame) => frame,
+    pub(crate) fn next_input(&mut self, deadline: Option<Instant>) -> io::Result<Input> {
+        let input = match self.pending.pop_front() {
+            Some(input) => input,
             None => self.receive(deadline)?,
         };
-        self.observe_background(&frame);
-        Ok(frame)
+        if let Input::Guest(frame) = &input {
+            self.observe_background(frame);
+        }
+        Ok(input)
+    }
+
+    pub fn next_frame(&mut self, deadline: Option<Instant>) -> io::Result<Frame> {
+        loop {
+            if let Input::Guest(frame) = self.next_input(deadline)? {
+                return Ok(frame);
+            }
+        }
     }
 
     pub(crate) fn validate_kernel_call(path: &str, content: &str) -> Result<()> {
@@ -192,7 +247,7 @@ impl Wire {
     pub(crate) fn background_reply_queued(&self) -> bool {
         self.pending
             .iter()
-            .any(|frame| self.is_background_reply(frame))
+            .any(|input| matches!(input, Input::Guest(frame) if self.is_background_reply(frame)))
     }
 
     fn kernel_reply(frame: &Frame, id: &str) -> Option<Result<String>> {
@@ -227,17 +282,29 @@ impl Wire {
         let id = self.send_kernel_call(name, path, content)?;
         let until = Instant::now() + KERNEL_REPLY_LIMIT;
         loop {
-            let f = self
+            let input = self
                 .receive(Some(until))
                 .context("kernel_reply_unavailable")?;
-            if let Some(result) = Self::kernel_reply(&f, &id) {
-                return result;
+            if let Input::Guest(frame) = &input {
+                if let Some(result) = Self::kernel_reply(frame, &id) {
+                    return result;
+                }
+                if frame.0 == b'r' && !self.is_background_reply(frame) {
+                    continue;
+                }
+                ensure!(
+                    self.pending.len() < QUEUE_CAPACITY
+                        || self
+                            .pending
+                            .iter()
+                            .filter(|item| matches!(item, Input::Guest(_)))
+                            .count()
+                            < QUEUE_CAPACITY,
+                    "kernel_queue_full"
+                );
             }
-            if f.0 != b'r' || self.is_background_reply(&f) {
-                // 保留暫停等桌面操作與背景回覆在同一條連線上的順序。
-                ensure!(self.pending.len() < 64, "kernel_queue_full");
-                self.pending.push_back(f);
-            }
+            // 主機工作完成通知與暫停等桌面封包沿用接收順序。
+            self.pending.push_back(input);
         }
     }
 }
@@ -277,6 +344,31 @@ mod tests {
         assert!(matches!(wire.next_frame(None)?, Frame(b'r', _)));
         assert_eq!(wire.background_result().unwrap()?, "GPU 4 %");
         worker.join().unwrap()?;
+        Ok(())
+    }
+
+    #[test]
+    fn foreground_call_buffers_worker_notification_after_queued_controls() -> Result<()> {
+        let (host, _guest) = UnixStream::pair()?;
+        let mut wire = Wire::new(host)?;
+        let sender = wire.inbox_sender.upgrade().unwrap();
+        assert!(
+            sender
+                .send(Ok(Input::Guest(Frame(b'{', "pause\tplan".into()))))
+                .is_ok()
+        );
+        drop(wire.plan_wake().arm());
+        assert!(
+            sender
+                .send(Ok(Input::Guest(Frame(b'r', "1\tok\tARM64".into()))))
+                .is_ok()
+        );
+
+        assert_eq!(wire.kernel_call("uname", "", "")?, "ARM64");
+        assert!(
+            matches!(wire.next_input(None)?, Input::Guest(Frame(b'{', value)) if value == "pause\tplan")
+        );
+        assert!(matches!(wire.next_input(None)?, Input::PlanReady));
         Ok(())
     }
 }

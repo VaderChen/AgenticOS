@@ -143,6 +143,109 @@ fn desktop_handshake_keeps_microphone_closed() -> Result<()> {
 }
 
 #[test]
+fn completing_an_idle_background_round_wakes_the_session_without_polling() -> Result<()> {
+    use crate::plans::{Plan, State, Step};
+    use std::sync::{Mutex, atomic::AtomicUsize, mpsc};
+
+    struct Meter(Arc<AtomicUsize>);
+    impl Microphone for Meter {
+        fn start(&mut self, _: &str) -> Result<()> {
+            Ok(())
+        }
+        fn stop(&mut self) -> Result<String> {
+            Ok(String::new())
+        }
+        fn playback_status(&mut self) -> Result<()> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+    }
+
+    #[derive(Clone)]
+    struct Gated {
+        started: mpsc::Sender<()>,
+        permit: Arc<Mutex<mpsc::Receiver<()>>>,
+    }
+    impl Model for Gated {
+        fn background(&self) -> Option<Box<dyn Model>> {
+            Some(Box::new(self.clone()))
+        }
+        fn round(
+            &mut self,
+            _: &[Value],
+            _: &[Value],
+            _: &str,
+            _: &mut dyn FnMut(&str) -> Result<()>,
+        ) -> Result<Round> {
+            self.started.send(())?;
+            self.permit
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(4))?;
+            Ok(Round {
+                text: r#"{"result":"背景已完成"}"#.into(),
+                items: vec![],
+            })
+        }
+    }
+
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    store.update(|d| {
+        let mut p = Plan::new("背景排程測試", &d.current, &d.language, true)?;
+        p.state = State::Running;
+        p.steps.push(Step {
+            title: "完成計畫".into(),
+            readings: vec![],
+            result: None,
+            checkpoint: None,
+        });
+        d.plans.push(p);
+        Ok(())
+    })?;
+    let (host, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(4)))?;
+    let (started, waiting) = mpsc::channel();
+    let (permit, gated) = mpsc::channel();
+    let ticks = Arc::new(AtomicUsize::new(0));
+    let mut session = Session::new(
+        store,
+        Api::new()?,
+        Wire::new(host)?,
+        Box::new(Meter(ticks.clone())),
+    );
+    session.device = serde_json::json!({"arch":"fixture"});
+    session.provider = Some((
+        "測試".into(),
+        Box::new(Gated {
+            started,
+            permit: Arc::new(Mutex::new(gated)),
+        }),
+    ));
+    let service = std::thread::spawn(move || session.serve());
+    waiting.recv_timeout(Duration::from_secs(4))?;
+    let before = ticks.load(Ordering::Relaxed);
+    std::thread::sleep(Duration::from_millis(385));
+    let idle_ticks = ticks.load(Ordering::Relaxed) - before;
+    let finished = Instant::now();
+    permit.send(())?;
+    loop {
+        let Frame(kind, value) = crate::wire::read_frame(&mut peer)?;
+        if kind == b']' && value.contains("\tdone\t1\t1") {
+            println!(
+                "385 ms 閒置檢查 {idle_ticks} 次，工作完成到桌面通知 {:.3} ms",
+                finished.elapsed().as_secs_f64() * 1000.0
+            );
+            break;
+        }
+    }
+    drop(peer);
+    service.join().unwrap()?;
+    assert_eq!(idle_ticks, 0);
+    Ok(())
+}
+
+#[test]
 fn spoken_replies_use_live_interface_language() -> Result<()> {
     struct Reply;
     impl Model for Reply {

@@ -27,6 +27,9 @@ pub trait Microphone: Send {
     fn playback_status(&mut self) -> Result<()> {
         Ok(())
     }
+    fn playback_pending(&self) -> bool {
+        false
+    }
     fn level(&self) -> u8 {
         0
     }
@@ -275,6 +278,9 @@ impl Microphone for Voice {
             }
         }
         Ok(())
+    }
+    fn playback_pending(&self) -> bool {
+        self.playback.is_some() && self.prepared.is_none()
     }
     fn level(&self) -> u8 {
         self.meter.level.load(Ordering::Relaxed)

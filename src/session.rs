@@ -8,7 +8,7 @@ use crate::{
     store::{Message, Store},
     valid_language,
     voice::Microphone,
-    wire::{Frame, Wire},
+    wire::{Frame, Input, Wire},
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
@@ -108,6 +108,7 @@ impl TemporaryChat {
 pub struct Session {
     plan_worker: Option<PlanWorker>,
     plan_guest_read: Option<PlanGuestRead>,
+    plan_cursor: usize,
     plan_selected: String,
     plan_page: usize,
     pub store: Store,
@@ -135,6 +136,7 @@ impl Session {
         Self {
             plan_worker: None,
             plan_guest_read: None,
+            plan_cursor: 0,
             plan_selected: String::new(),
             plan_page: 0,
             store,
@@ -454,7 +456,6 @@ impl Session {
     }
     fn plan_tick(&mut self) -> Result<()> {
         use crate::plans::{Inspection, Product, Reading};
-        use std::sync::mpsc::TryRecvError;
         if let Some(read) = &self.plan_guest_read {
             let result = if self.active_plan(&read.id, read.generation) {
                 match self.wire.background_result().or_else(|| {
@@ -484,23 +485,13 @@ impl Session {
                 )?;
             }
         }
-        if let Some(worker) = &self.plan_worker {
-            let result = match worker.result.try_recv() {
-                Ok(r) => r,
-                Err(TryRecvError::Empty) => return Ok(()),
-                Err(TryRecvError::Disconnected) => Err(anyhow::anyhow!("背景工作中斷")),
-            };
-            let worker = self.plan_worker.take().expect("背景工作已回傳結果");
-            if self.active_plan(&worker.id, worker.generation) {
-                self.finish_plan(&worker.id, worker.generation, result)?;
-            }
+        if self.plan_worker.is_some() {
+            return Ok(());
         }
-        let Some(i) = self.store.desktop.plans.iter().position(|p| p.runnable()) else {
+        let Some(i) = self.next_plan_index() else {
             return Ok(());
         };
-        if self.device.is_null() {
-            return Ok(());
-        }
+        self.plan_cursor = i + 1;
         let p = &self.store.desktop.plans[i];
         if let Some(inspection) = p.inspection.clone() {
             let id = p.id.clone();
@@ -510,10 +501,6 @@ impl Session {
                     host.read(&stop).map(Product::Observed)
                 }),
                 Inspection::Guest { command, path } => {
-                    // 客體會先通報裝置資訊，工具清單可能在下一個封包才抵達。
-                    if !self.kernel_catalog_received {
-                        return Ok(());
-                    }
                     let allowed = Inspection::validate_guest(&command, &path).and_then(|()| {
                         ensure!(
                             self.kernel.iter().any(|t| t.name() == command),
@@ -559,6 +546,37 @@ impl Session {
         })?;
         self.plan_view()
     }
+    fn next_plan_index(&self) -> Option<usize> {
+        if self.device.is_null() {
+            return None;
+        }
+        let plans = &self.store.desktop.plans;
+        let start = self.plan_cursor.min(plans.len());
+        (start..plans.len()).chain(0..start).find(|&i| {
+            let p = &plans[i];
+            // 客體會先通報裝置資訊，待工具清單抵達前仍可執行其他計畫。
+            p.runnable()
+                && (self.kernel_catalog_received
+                    || !matches!(&p.inspection, Some(crate::plans::Inspection::Guest { .. })))
+        })
+    }
+    fn plan_worker_ready(&mut self) -> Result<()> {
+        use std::sync::mpsc::TryRecvError;
+
+        let Some(worker) = &self.plan_worker else {
+            return Ok(());
+        };
+        let result = match worker.result.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return Ok(()),
+            Err(TryRecvError::Disconnected) => Err(anyhow::anyhow!("背景工作中斷")),
+        };
+        let worker = self.plan_worker.take().expect("背景工作已回傳結果");
+        if self.active_plan(&worker.id, worker.generation) {
+            self.finish_plan(&worker.id, worker.generation, result)?;
+        }
+        Ok(())
+    }
     fn active_plan(&self, id: &str, generation: u32) -> bool {
         self.store
             .desktop
@@ -585,9 +603,13 @@ impl Session {
         let (tx, rx) = std::sync::mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let job_stop = stop.clone();
+        let wake = self.wire.plan_wake();
         std::thread::Builder::new()
             .name("plan-worker".into())
             .spawn(move || {
+                // 先釋放結果的傳送端，再喚醒接收端。工作提前中斷也會有通知。
+                let _wake = wake.arm();
+                let tx = tx;
                 let _ = tx.send(job(job_stop));
             })?;
         self.plan_worker = Some(PlanWorker {
@@ -1009,8 +1031,9 @@ impl Session {
                 self.wire.send(b'S', "playback_error")?;
             }
             self.plan_tick()?;
-            let active =
-                self.plan_worker.is_some() || self.store.desktop.plans.iter().any(|p| p.runnable());
+            let ready = self.plan_worker.is_none()
+                && self.plan_guest_read.is_none()
+                && self.next_plan_index().is_some();
             let metering = self.simple_recording && self.record_until.is_some();
             if metering && now >= self.meter_at {
                 self.wire.send(b',', &self.mic.level().to_string())?;
@@ -1023,7 +1046,11 @@ impl Session {
                 self.temporary
                     .as_ref()
                     .map(|chat| now + chat.remaining(now).min(Duration::from_secs(1))),
-                active.then_some(now + Duration::from_millis(120)),
+                self.plan_guest_read.as_ref().map(|read| read.until),
+                ready.then_some(now),
+                self.mic
+                    .playback_pending()
+                    .then_some(now + Duration::from_millis(120)),
                 metering.then_some(self.meter_at),
             ]
             .into_iter()
@@ -1036,8 +1063,15 @@ impl Session {
                     Frame(b'V', String::new())
                 }
             } else {
-                match self.wire.next_frame(deadline) {
-                    Ok(f) => f,
+                match self.wire.next_input(deadline) {
+                    Ok(Input::Guest(f)) => f,
+                    Ok(Input::PlanReady) => {
+                        if self.api.stop.load(Ordering::Acquire) {
+                            return Ok(());
+                        }
+                        self.plan_worker_ready()?;
+                        continue;
+                    }
                     Err(e) if e.kind() == io::ErrorKind::TimedOut => continue,
                     Err(e)
                         if matches!(
