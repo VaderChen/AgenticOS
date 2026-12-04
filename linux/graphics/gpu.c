@@ -631,6 +631,10 @@ static void update_compose_buffers(struct Gpu *g, struct ComputeSet *set,
   }
   if (count) g->UpdateDescriptorSets(g->device, count, writes, 0, NULL);
 }
+static VkDescriptorBufferInfo compose_buffer_info(const struct Buffer *buffer, VkDeviceSize limit) {
+  return (VkDescriptorBufferInfo){
+      buffer->handle, 0, buffer->capacity < limit ? buffer->capacity : limit};
+}
 static void bind_compose_pipeline(struct Gpu *g, VkCommandBuffer commands, bool double_scale) {
   g->CmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE,
                      double_scale ? g->active_double->handle : g->compute_pipeline);
@@ -703,6 +707,9 @@ static bool compose(struct Gpu *g, const struct FrameSpec *f, const struct OrbRa
   size_t source_pixels = tile ? (size_t)tile->w * tile->h : (size_t)f->sw * f->sh;
   size_t in = raster ? sizeof(uint32_t) : (source_pixels + f->layer_pixels) * 4,
          bytes = (raster ? graphics_orb_samples(raster) : (size_t)f->w * f->h) * 4;
+  VkDeviceSize range_limit = g->properties.limits.maxStorageBufferRange;
+  if (in > range_limit || bytes > range_limit)
+    return false;
   if (!input && !raster && g->src.capacity < in)
     return false;
   if (!buffer(g, &g->src, in,
@@ -717,7 +724,10 @@ static bool compose(struct Gpu *g, const struct FrameSpec *f, const struct OrbRa
   if (!begin(g, g->commands))
     return false;
   bool double_scale = prepare_double(g, f, raster != NULL);
-  VkDescriptorBufferInfo infos[2] = {{g->src.handle, 0, in}, {dst->handle, 0, bytes}};
+  /* 著色器依畫格座標限制讀寫範圍。單區塊重用目前可用的容量，
+     避免更新尺寸變動時重寫描述元。分段輸出在下方指定各自的範圍。 */
+  VkDescriptorBufferInfo infos[2] = {
+      compose_buffer_info(&g->src, range_limit), compose_buffer_info(dst, range_limit)};
   unsigned rows = double_scale ? readback_rows(g, f, dst) : 0;
   bind_compose_pipeline(g, g->commands, double_scale);
   if (rows) {

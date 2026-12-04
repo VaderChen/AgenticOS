@@ -75,6 +75,15 @@ static void descriptor_smoke(void) {
   assert(descriptor_updates == 5 && last_bindings == 2);
 }
 
+static void compose_capacity_smoke(void) {
+  const struct Buffer src = {.handle = (VkBuffer)(uintptr_t)3, .capacity = 8192};
+  const struct Buffer dst = {.handle = (VkBuffer)(uintptr_t)4, .capacity = 3072};
+  VkDescriptorBufferInfo source = compose_buffer_info(&src, 4096);
+  VkDescriptorBufferInfo target = compose_buffer_info(&dst, 4096);
+  assert(source.buffer == src.handle && source.offset == 0 && source.range == 4096);
+  assert(target.buffer == dst.handle && target.offset == 0 && target.range == 3072);
+}
+
 int main(void) {
   struct Gpu g = {.FlushMappedMemoryRanges = record_flush,
                   .InvalidateMappedMemoryRanges = record_invalidate};
@@ -105,5 +114,6 @@ int main(void) {
   printf("Vulkan 快取同步通過，上傳 %u 次、讀回 %u 次，涵蓋分段起點與配置末端。\n",
          flushes, invalidations);
   descriptor_smoke();
+  compose_capacity_smoke();
   puts("Vulkan 描述元重用、分段偏移與緩衝區重建測試通過。");
 }

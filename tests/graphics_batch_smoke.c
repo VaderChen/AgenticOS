@@ -14,6 +14,8 @@ static void open_worker(const char *path) {
   assert(!ftruncate(memory, capacity));
   shared = mmap(NULL, capacity, PROT_READ | PROT_WRITE, MAP_SHARED, memory, 0);
   struct GraphicsReply reply;
+  /* 正式啟動流程在派送工作程序前會先預留回收槽。 */
+  next_worker = 1;
   assert(shared != MAP_FAILED && launch_worker(path, memory) &&
          receive(&reply, sizeof reply, STARTUP_TIMEOUT_MS) && accept_worker(&reply));
   tmpfs_transfer = memory;
