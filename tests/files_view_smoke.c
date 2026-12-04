@@ -732,6 +732,9 @@ static void verify_tabs_and_folder_menu(const char *home) {
   size_t location = files->start+(size_t)files->top;
   assert(location > 0);
 
+  open_tree_menu(1,h);
+  assert(!strcmp(files_folder_path(),"/") && !files_folder_offered(FOLDER_PARENT));
+  menu_key(KEY_ESCAPE);
   open_tree_menu(0,h);
   assert(!strcmp(files_folder_path(),home) && files_folder_can(FOLDER_TAB));
   assert(!files_folder_offered(FOLDER_RENAME) && !files_folder_offered(FOLDER_TRASH));
@@ -856,6 +859,13 @@ static void verify_tabs_and_folder_menu(const char *home) {
   finish();
   open_tree_menu(folder_index("從右鍵建立"),h);
   choose_tree_action(FOLDER_OPEN);
+  finish();
+  assert(!strcmp(files->dir,created));
+  open_tree_menu(folder_index("Downloads"),h);
+  choose_tree_action(FOLDER_PARENT);
+  finish();
+  assert(files == document_tab && !strcmp(files->dir,home));
+  visit_history(-1);
   finish();
   assert(!strcmp(files->dir,created));
   open_tree_menu(folder_index("從右鍵建立"),h);
@@ -1374,6 +1384,17 @@ static void verify_mount_actions(const char *home) {
   assert(window_focus() == WIN_FILES);
 }
 
+static void open_trash_menu(void) {
+  const struct Window *window = window_get(WIN_FILES);
+  struct ControlRect button = trash_navigation(window->w-4,window->h-40-FILES_TAB_STRIP);
+  linux_pointer(window->x+2+button.x+button.w/2,
+                LINUX_STATUS_HEIGHT+window->y+36+FILES_TAB_STRIP+button.y+button.h/2,false,true);
+  linux_pointer_context();
+  assert(workspace.menu_trash && !*files_folder_path() && !strcmp(files_folder_label(),tr(T_files_trash)));
+  assert(files_folder_offered(FOLDER_EMPTY_TRASH) && !files_folder_offered(FOLDER_PARENT));
+  assert(!files_folder_offered(FOLDER_RENAME) && !files_folder_offered(FOLDER_PASTE));
+}
+
 static void verify_empty_trash(const char *home) {
   windows_size(WIDTH,HEIGHT-LINUX_STATUS_HEIGHT);
   window_open(WIN_FILES);
@@ -1396,10 +1417,23 @@ static void verify_empty_trash(const char *home) {
   files_transfer(FILE_TRASH);
   finish();
   assert(!files->notice && access(folder,F_OK)<0 && errno==ENOENT);
-  trash_page(0);
+  open_trash_menu();
+  assert(files_folder_can(FOLDER_OPEN) && !files_folder_offered(FOLDER_REFRESH));
+  occlusion_begin(screen,WIDTH,HEIGHT);
+  linux_surface_draw(WIDTH,HEIGHT-LINUX_STATUS_HEIGHT);
+  save_frame(getenv("AOS_FILES_TRASH_MENU_SCREENSHOT"));
+  choose_tree_action(FOLDER_EMPTY_TRASH);
+  assert(files->child > 0 && files->request == TRASH_LIST_FOR_EMPTY && !files->trash_confirm);
   finish();
   size_t total = files->total;
-  assert(total > 0 && can_empty_trash());
+  assert(total > 0 && can_empty_trash() && files->trash_confirm && !files->trash_confirm_erase);
+  menu_key(KEY_ENTER);
+  assert(!files->trash_confirm && !files->child && files->total == total);
+  open_trash_menu();
+  assert(files_folder_can(FOLDER_REFRESH) && !files_folder_offered(FOLDER_OPEN));
+  choose_tree_action(FOLDER_REFRESH);
+  finish();
+  assert(files->total == total && !files->trash_confirm);
   struct Files *main_tab = files;
 
   new_tab(home);
@@ -1430,6 +1464,9 @@ static void verify_empty_trash(const char *home) {
   assert(files->trash_report && files->trash_removed == total && !files->trash_errors);
   assert(!access(target,F_OK));
   render(getenv("AOS_EMPTY_TRASH_RESULT_SCREENSHOT"));
+  open_trash_menu();
+  assert(files_folder_offered(FOLDER_EMPTY_TRASH) && !files_folder_can(FOLDER_EMPTY_TRASH));
+  menu_key(KEY_ESCAPE);
   select_tab(1);
   finish();
   assert(files == other_tab && !files->notice && !files->total);

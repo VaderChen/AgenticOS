@@ -245,6 +245,7 @@ files_title	Files	檔案	ファイル	파일
 files_home	Home folder	個人資料夾	ホームフォルダ	홈 폴더
 files_new_tab	New tab	新增分頁	新規タブ	새 탭
 files_open_tab	Open in New Tab	在新分頁開啟	新規タブで開く	새 탭에서 열기
+files_open_parent	Open Parent Folder	開啟上層資料夾	親フォルダを開く	상위 폴더 열기
 files_open_terminal	Open in Terminal	在終端機開啟	ターミナルで開く	터미널에서 열기
 files_search_folder	Search This Folder	搜尋此資料夾	このフォルダを検索	이 폴더 검색
 files_terminal_directory_error	Could not open this folder in Terminal.	終端機無法開啟此資料夾。	ターミナルでこのフォルダを開けません。	터미널에서 이 폴더를 열 수 없습니다.
