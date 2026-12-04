@@ -31,7 +31,7 @@ static void finish(void) {
 
 static void draw(enum WinId id, int w, int h) {
   assert(id == WIN_FILES);
-  files_draw(w, h);
+  files_draw(w, h, false);
 }
 
 static void save_frame(const char *name) {
@@ -665,8 +665,8 @@ static void verify_tabs_and_folder_menu(const char *home) {
   open_tree_menu(0,h);
   assert(!strcmp(files_folder_path(),home) && files_folder_can(FOLDER_TAB));
   assert(!files_folder_can(FOLDER_RENAME) && !files_folder_can(FOLDER_TRASH));
-  menu_key(KEY_ESCAPE);
-  pick_folder(0,true,w,h);
+  assert(!files_folder_expanded());
+  choose_tree_action(FOLDER_TOGGLE);
   assert(initial->child > 0 && workspace.tree_reader == initial);
   struct TabStrip strip = tabs_layout(w);
   files_window_tap(strip.add.x+8,strip.add.y+8,w,h+FILES_TAB_STRIP);
@@ -686,10 +686,30 @@ static void verify_tabs_and_folder_menu(const char *home) {
   open_tree_menu(documents,h);
   assert(strstr(files_folder_path(),"/Documents") && files_folder_can(FOLDER_COPY_PATH));
   assert(!strcmp(files_folder_label(),"Documents"));
+  assert(!files_folder_expanded());
+  choose_tree_action(FOLDER_TOGGLE);
+  finish();
+  assert(files == initial && !strcmp(files->dir,home) && workspace.tree[documents].expanded);
+  open_tree_menu(documents,h);
+  assert(files_folder_expanded());
+  choose_tree_action(FOLDER_TOGGLE);
+  assert(files == initial && !strcmp(files->dir,home) && !workspace.tree[documents].expanded);
+  open_tree_menu(documents,h);
+  const struct ControlRect target = list_view_row(folder_rows(h),documents-workspace.tree_top);
+  int screen_x = window->x+2+target.x+8;
+  int screen_y = LINUX_STATUS_HEIGHT+window->y+36+FILES_TAB_STRIP+target.y+12;
+  occlusion_begin(screen,WIDTH,HEIGHT);
+  linux_surface_draw(WIDTH,HEIGHT-LINUX_STATUS_HEIGHT);
+  save_frame(NULL);
+  assert(resolved[screen_y*WIDTH+screen_x] == TINT);
   char clipboard_value[CLIPBOARD_CAPACITY];
   choose_tree_action(FOLDER_COPY_PATH);
   assert(clipboard_paste(clipboard_value) && !strcmp(clipboard_value,files_folder_path()));
   assert(files == initial && !strcmp(files->dir,home));
+  occlusion_begin(screen,WIDTH,HEIGHT);
+  linux_surface_draw(WIDTH,HEIGHT-LINUX_STATUS_HEIGHT);
+  save_frame(NULL);
+  assert(resolved[screen_y*WIDTH+screen_x] == NAV);
   open_tree_menu(documents,h);
   menu_key(KEY_DOWN);
   menu_key(KEY_DOWN);
@@ -775,6 +795,10 @@ int main(int argc, char **argv) {
   desktop_select_input(3);
   assert(desktop_input_option() == 3);
   windows_size(WIDTH, HEIGHT - LINUX_STATUS_HEIGHT);
+  occlusion_begin(screen,WIDTH,HEIGHT);
+  linux_surface_draw(WIDTH,HEIGHT-LINUX_STATUS_HEIGHT);
+  save_frame(NULL);
+  window_close(WIN_WIFI);
   window_open(WIN_FILES);
   files_open();
   assert(files_fd() >= 0);

@@ -53,6 +53,7 @@ static struct {
   enum WinId target;
   int x, y, width, selected;
 } context;
+static bool context_active(void);
 enum { CONTEXT_WIDTH = 156, CONTEXT_ROW = 34, CONTEXT_PAD = 5,
        FOLDER_MENU_HEADER = 29, FOLDER_MENU_GAP = 7 };
 static const unsigned folder_captions[FOLDER_ACTIONS] = {
@@ -67,6 +68,10 @@ static const enum Icon folder_icons[FOLDER_ACTIONS] = {
   [FOLDER_COPY]=IC_COPY,[FOLDER_CUT]=IC_CUT,[FOLDER_PASTE]=IC_PASTE,
   [FOLDER_RENAME]=IC_NEW,[FOLDER_INFO]=IC_INFO,[FOLDER_ZIP_PACK]=IC_FILE,[FOLDER_TRASH]=IC_DELETE,
 };
+static unsigned folder_caption(int row) {
+  if (row == FOLDER_TOGGLE) return files_folder_expanded() ? T_files_collapse_folder : T_files_expand_folder;
+  return folder_captions[row];
+}
 static const unsigned file_captions[FILE_ACTIONS] = {
   [FILE_COPY]=T_clipboard_copy,[FILE_CUT]=T_clipboard_cut,[FILE_PASTE]=T_clipboard_paste,
   [FILE_INFO]=T_files_info,[FILE_ZIP_PACK]=T_files_zip_pack,[FILE_ZIP_UNPACK]=T_files_zip_unpack,
@@ -529,7 +534,7 @@ static void network_column(const struct NetLink *link, bool wireless, int x, int
   }
 }
 static void window_content(enum WinId id, int w, int h) {
-  if (id == WIN_FILES) { files_draw(w,h); return; }
+  if (id == WIN_FILES) { files_draw(w,h,context.folder && context_active()); return; }
   if (id == WIN_TOOL_LOG) { tool_log_draw(w,h); return; }
   if (id == WIN_POWER_ACTIONS) { power_panel_draw(w); return; }
   if (id == WIN_PROVIDER) { provider_draw(w,h); return; }
@@ -871,7 +876,7 @@ bool linux_context_menu(int x, int y, int w, int h) {
   context.width = CONTEXT_WIDTH;
   if (context.folder) {
     for (int i = 0; i < FOLDER_ACTIONS; ++i) {
-      int width = text_width(tr(folder_captions[i]))+50;
+      int width = text_width(tr(folder_caption(i)))+50;
       if (width > context.width) context.width = width;
     }
   } else if (context.files) {
@@ -919,9 +924,10 @@ static void context_draw(void) {
     if (context.folder) {
       if (row == FOLDER_NEW || row == FOLDER_INFO || row == FOLDER_TRASH)
         rect(context.x+12,y-FOLDER_MENU_GAP/2-1,context.width-24,1,LINE);
-      linux_icon(folder_icons[row],context.x+12,y+8,18,enabled ? ACCENT : DIM,0);
+      enum Icon icon = row == FOLDER_TOGGLE ? (files_folder_expanded() ? IC_UP : IC_DOWN) : folder_icons[row];
+      linux_icon(icon,context.x+12,y+8,18,enabled ? ACCENT : DIM,0);
     }
-    unsigned caption = context.folder ? folder_captions[row] : context.files ? file_captions[row] :
+    unsigned caption = context.folder ? folder_caption(row) : context.files ? file_captions[row] :
                        row == 0 ? T_clipboard_copy : T_clipboard_paste;
     int left = context.folder ? 37 : 12;
     row_label(context.x+left,y,context.width-left-12,CONTEXT_ROW,tr(caption),enabled ? INK : DIM,1,false);
@@ -942,7 +948,8 @@ static void context_activate(int row) {
 static bool context_tap(int x, int y) {
   if (!context_active()) { context.open = false; return false; }
   if (inside(x,y,context.x,context.y,context.width,context_height())) {
-    context_activate(context_row_hit(x,y));
+    int row = context_row_hit(x,y);
+    if (context_enabled(row)) context_activate(row);
     return true;
   }
   context.open = false;

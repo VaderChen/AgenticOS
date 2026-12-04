@@ -111,7 +111,7 @@ static struct {
   char transfer_path[PATH_MAX], transfer_label[NAME * 3];
   char menu_path[PATH_MAX], menu_label[NAME * 3];
   uint64_t transfer_revision;
-  int tree_count, tree_top;
+  int tree_count, tree_top, menu_index;
   struct ScrollBarInput tree_scroll;
   enum ListingAPI listing_api;
   bool cut, tree_dirty, menu_protected;
@@ -1427,14 +1427,23 @@ bool files_folder_context(int x, int y, int w, int h) {
   if (!path || node->next) return false;
   snprintf(workspace.menu_path,sizeof workspace.menu_path,"%s",path);
   snprintf(workspace.menu_label,sizeof workspace.menu_label,"%s",node->title ? tr(node->title) : node->name);
+  workspace.menu_index = index;
   workspace.menu_protected = node->title || (workspace.home && !strcmp(path,workspace.home));
   return true;
+}
+
+static const struct FolderNode *folder_menu_node(void) {
+  if (!*workspace.menu_path || workspace.menu_index >= workspace.tree_count) return NULL;
+  const struct FolderNode *node = &workspace.tree[workspace.menu_index];
+  const char *path = tree_path(node);
+  return path && !node->next && !strcmp(path,workspace.menu_path) ? node : NULL;
 }
 
 bool files_folder_can(enum FolderAction action) {
   if (!files || !*workspace.menu_path) return false;
   switch (action) {
   case FOLDER_TAB: return tab_count < FILE_TABS;
+  case FOLDER_TOGGLE: return files->child <= 0 && !workspace.tree_reader && folder_menu_node();
   case FOLDER_COPY_PATH: return true;
   case FOLDER_COPY: return !workspace.menu_protected;
   case FOLDER_CUT: return !workspace.menu_protected;
@@ -1448,6 +1457,10 @@ bool files_folder_can(enum FolderAction action) {
 
 const char *files_folder_label(void) { return workspace.menu_label; }
 const char *files_folder_path(void) { return workspace.menu_path; }
+bool files_folder_expanded(void) {
+  const struct FolderNode *node = folder_menu_node();
+  return node && node->expanded;
+}
 static void prepare_transfer(const char *path, const char *label, bool cut) {
   snprintf(workspace.transfer_path,sizeof workspace.transfer_path,"%s",path);
   snprintf(workspace.transfer_label,sizeof workspace.transfer_label,"%s",label);
@@ -1462,6 +1475,7 @@ void files_folder_action(enum FolderAction action) {
   switch (action) {
   case FOLDER_OPEN: list(path,0); break;
   case FOLDER_TAB: new_tab(path); break;
+  case FOLDER_TOGGLE: folder_toggle(workspace.menu_index); break;
   case FOLDER_INFO: open_properties(path,workspace.menu_label,false); break;
   case FOLDER_ZIP_PACK: zip_change(path,false); break;
   case FOLDER_NEW: case FOLDER_RENAME:
@@ -1980,15 +1994,16 @@ static void draw_preview(int w, int h) {
   }
 }
 
-static void draw_folders(int h, bool trash) {
+static void draw_folders(int h, bool trash, bool folder_menu) {
   tree_roots();
   struct ListView list = folder_rows(h);
+  const struct FolderNode *target = folder_menu ? folder_menu_node() : NULL;
   int last = max_top(workspace.tree_count,list.rows);
   if (workspace.tree_top > last) workspace.tree_top = last;
   for (int row = 0; row < list.rows && workspace.tree_top+row < workspace.tree_count; row++) {
     const struct FolderNode *node = &workspace.tree[workspace.tree_top+row];
     const char *path = tree_path(node);
-    bool selected = !trash && path && !strcmp(path,files->dir);
+    bool selected = target ? node == target : !trash && path && !strcmp(path,files->dir);
     enum Icon icon = node->title == T_files_root ? IC_DISK : node->next ? IC_DOWN : IC_FOLDER;
     tree_view_draw_row(list_view_row(list,row),node->depth,node->expanded,!node->next,selected,
                        icon,node->title ? tr(node->title) : node->name);
@@ -2151,7 +2166,7 @@ static void draw_zip_button(int w, int h) {
   row_label(button.x,button.y,button.w,button.h,"ZIP",INK,1,true);
 }
 
-static void files_draw_body(int w, int h) {
+static void files_draw_body(int w, int h, bool folder_menu) {
   if (!files) { label(18,20,tr(T_files_io),INK,1,w-18); return; }
   files->preview_w = w - 2 * PREVIEW_EDGE;
   files->preview_h = h - PREVIEW_TOP - PREVIEW_FOOT - 12;
@@ -2225,7 +2240,7 @@ static void files_draw_body(int w, int h) {
     if (left > 12) {
       rounded(8,4,176,h-12,12,NAV);
       rect(20,94,148,1,LINE);
-      draw_folders(h,trash);
+      draw_folders(h,trash,folder_menu);
     }
     control_action(12,trash_y,navigation_width,IC_DELETE,tr(T_files_trash),trash);
     if (!trash)
@@ -2337,11 +2352,11 @@ static void draw_tabs(int w) {
   if (tab_count < FILE_TABS) tab_icon(strip.add,IC_ADD);
 }
 
-void files_draw(int w, int h) {
+void files_draw(int w, int h, bool folder_menu) {
   const struct Window *p = window_get(WIN_FILES);
   int x = p->x+2, y = p->y+36;
   linux_viewport(x,y+FILES_TAB_STRIP,x,y+FILES_TAB_STRIP,w,h-FILES_TAB_STRIP);
-  files_draw_body(w,h-FILES_TAB_STRIP);
+  files_draw_body(w,h-FILES_TAB_STRIP,folder_menu);
   linux_viewport(x,y,x,y,w,h);
   if (files) draw_tabs(w);
 }
