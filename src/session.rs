@@ -500,6 +500,12 @@ impl Session {
                 Inspection::Host(host) => self.start_plan_worker(id, generation, move |stop| {
                     host.read(&stop).map(Product::Observed)
                 }),
+                Inspection::HostBatch { calls } => {
+                    self.start_plan_worker(id, generation, move |stop| {
+                        crate::agent::HostInspection::read_batch(calls, &stop)
+                            .map(Product::ObservedBatch)
+                    })
+                }
                 Inspection::Guest { command, path } => {
                     let allowed = Inspection::validate_guest(&command, &path).and_then(|()| {
                         ensure!(

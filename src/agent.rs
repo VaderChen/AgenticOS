@@ -10,7 +10,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{LazyLock, OnceLock, atomic::AtomicBool},
+    sync::{
+        LazyLock, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use uuid::Uuid;
 #[path = "cli.rs"]
@@ -274,25 +277,42 @@ pub(crate) fn plan_diagnostics() -> Vec<&'static Tool> {
         .collect()
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct HostInspection {
     name: String,
     arguments: BTreeMap<String, String>,
 }
 
 impl HostInspection {
-    pub(crate) fn checked(item: &Value, offered: &[&Tool]) -> Result<Self> {
-        let call = Call::deserialize(item)?;
+    pub(crate) fn checked_batch(
+        items: &[&Value],
+        offered: &[&Tool],
+        limit: usize,
+    ) -> Result<Vec<Self>> {
         ensure!(
-            call.namespace == "cli" && !call.call_id.trim().is_empty(),
-            "invalid_host_inspection"
+            !items.is_empty() && items.len() <= limit,
+            "invalid_plan_tool_batch"
         );
-        let inspection = Self {
-            name: call.name,
-            arguments: call.arguments,
-        };
-        inspection.validate(offered)?;
-        Ok(inspection)
+        let mut ids = BTreeSet::new();
+        let mut inspections = Vec::with_capacity(items.len());
+        for item in items {
+            let call = Call::deserialize(*item)?;
+            ensure!(
+                call.namespace == "cli"
+                    && !call.call_id.trim().is_empty()
+                    && ids.insert(call.call_id),
+                "invalid_host_inspection"
+            );
+            let inspection = Self {
+                name: call.name,
+                arguments: call.arguments,
+            };
+            inspection.validate(offered)?;
+            if !inspections.contains(&inspection) {
+                inspections.push(inspection);
+            }
+        }
+        Ok(inspections)
     }
 
     fn validate(&self, offered: &[&Tool]) -> Result<()> {
@@ -315,20 +335,75 @@ impl HostInspection {
     pub(crate) fn read(self, stop: &AtomicBool) -> Result<crate::plans::Reading> {
         // 服務重啟後以當前工具規格重新核對檢查點。
         self.validate(&plan_diagnostics())?;
+        Ok(self.sample(stop))
+    }
+
+    pub(crate) fn read_batch(
+        batch: Vec<Self>,
+        stop: &AtomicBool,
+    ) -> Result<Vec<crate::plans::Reading>> {
+        ensure!(
+            (2..=MAX_PARALLEL_SAMPLES).contains(&batch.len()),
+            "invalid_plan_tool_batch"
+        );
+        let offered = plan_diagnostics();
+        for (index, inspection) in batch.iter().enumerate() {
+            ensure!(
+                !batch[..index].contains(inspection),
+                "invalid_plan_tool_batch"
+            );
+            inspection.validate(&offered)?;
+        }
+
+        let limit = std::thread::available_parallelism()
+            .map_or(2, |cores| cores.get().min(MAX_PARALLEL_SAMPLES));
+        let mut readings = Vec::with_capacity(batch.len());
+        for group in batch.chunks(limit) {
+            ensure!(!stop.load(Ordering::Acquire), "inspection_cancelled");
+            if let [inspection] = group {
+                readings.push(inspection.sample(stop));
+                continue;
+            }
+            std::thread::scope(|scope| -> Result<()> {
+                let jobs: Vec<_> = group
+                    .iter()
+                    .map(|inspection| {
+                        std::thread::Builder::new()
+                            .spawn_scoped(scope, move || inspection.sample(stop))
+                            .map_err(|_| inspection.sample(stop))
+                    })
+                    .collect();
+                // 依模型的呼叫順序保存證據，與程序完成順序無關。
+                for job in jobs {
+                    readings.push(match job {
+                        Ok(handle) => handle
+                            .join()
+                            .map_err(|_| anyhow::anyhow!("診斷執行緒異常結束"))?,
+                        Err(reading) => reading,
+                    });
+                }
+                Ok(())
+            })?;
+        }
+        ensure!(!stop.load(Ordering::Acquire), "inspection_cancelled");
+        Ok(readings)
+    }
+
+    fn sample(&self, stop: &AtomicBool) -> crate::plans::Reading {
         let output = cli::run_with_stop(&self.name, &self.arguments, None, Some(stop))
             .unwrap_or_else(|err| json!({"error":err.to_string()}));
-        Ok(crate::plans::Reading {
+        crate::plans::Reading {
             command: format!("cli.{}", self.name),
             path: String::new(),
-            arguments: self.arguments,
+            arguments: self.arguments.clone(),
             output: output.to_string(),
-        })
+        }
     }
 }
 
 const MAX_TOOL_ROUNDS: usize = 6;
 const MAX_CALLS_PER_ROUND: usize = 8;
-const MAX_PARALLEL_SAMPLES: usize = 4;
+pub(crate) const MAX_PARALLEL_SAMPLES: usize = 4;
 const MAX_PROTOCOL_REPAIRS: usize = 2;
 const TOOL_ACTIVITY_FRAME: u8 = 0x1c;
 const TOOL_RESULT_INLINE_BYTES: usize = 12 * 1024;
@@ -1474,6 +1549,35 @@ mod tests {
                 "invalid_host_inspection"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn background_batches_validate_every_call_and_keep_only_distinct_diagnostics() -> Result<()> {
+        let offered = [
+            Tool::new("cli", "current_identity", "", &[]),
+            Tool::new("cli", "system_load", "", &[]),
+        ];
+        let offered = offered.iter().collect::<Vec<_>>();
+        let call = |ns: &str, name: &str, id: &str| json!({"namespace":ns,"name":name,"call_id":id,"arguments":"{}"});
+        let id = call("cli", "current_identity", "a");
+        let load = call("cli", "system_load", "b");
+        let duplicate = call("cli", "current_identity", "c");
+        let result = HostInspection::checked_batch(&[&id, &load, &duplicate], &offered, 4)?;
+        assert_eq!(
+            result.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(),
+            ["current_identity", "system_load"]
+        );
+        for invalid in [
+            call("cli", "unoffered", "b"),
+            call("desktop", "system_load", "b"),
+            call("cli", "system_load", "a"),
+            json!({"namespace":"cli","name":"system_load","call_id":"b",
+                   "arguments":"{\"extra\":\"value\"}"}),
+        ] {
+            assert!(HostInspection::checked_batch(&[&id, &invalid], &offered, 4).is_err());
+        }
+        assert!(HostInspection::checked_batch(&[&id, &load], &offered, 1).is_err());
         Ok(())
     }
     use crate::responses::Round;

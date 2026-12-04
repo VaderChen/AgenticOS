@@ -456,6 +456,158 @@ fn pending_host_read_executes_after_reopen() -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone)]
+struct BatchDiagnostics(usize);
+
+impl BatchDiagnostics {
+    fn requests() -> Vec<(&'static str, Value)> {
+        let mut requests = vec![
+            ("current_identity", json!({})),
+            ("system_load", json!({})),
+            ("filesystem_usage", json!({})),
+        ];
+        if cfg!(target_os = "linux") {
+            requests.push((
+                "process_identity",
+                json!({"pid":std::process::id().to_string()}),
+            ));
+        }
+        requests
+    }
+}
+
+impl Model for BatchDiagnostics {
+    fn background(&self) -> Option<Box<dyn Model>> {
+        Some(Box::new(self.clone()))
+    }
+
+    fn round(
+        &mut self,
+        history: &[Value],
+        _: &[Value],
+        _: &str,
+        _: &mut dyn FnMut(&str) -> Result<()>,
+    ) -> Result<Round> {
+        let data: Value = serde_json::from_str(history[1]["content"].as_str().unwrap())?;
+        let Some(readings) = data["steps"][0]["readings"].as_array() else {
+            return Ok(Round {
+                text: json!({"steps":["核對主機狀態"]}).to_string(),
+                items: vec![],
+            });
+        };
+        let requests = Self::requests();
+        for (reading, (name, args)) in readings.iter().zip(&requests) {
+            assert_eq!(reading["command"], format!("cli.{name}"));
+            assert_eq!(&reading["arguments"], args);
+            let output: Value = serde_json::from_str(reading["output"].as_str().unwrap())?;
+            assert_eq!(output["exit_code"], 0);
+            assert!(!output["stdout"].as_str().unwrap().is_empty());
+        }
+        if readings.len() == requests.len() {
+            return Ok(Round {
+                text: json!({"result":"已核對主機診斷。"}).to_string(),
+                items: vec![],
+            });
+        }
+        assert_eq!(data["max_host_diagnostics"], 4);
+        let items = requests
+            .into_iter()
+            .enumerate()
+            .skip(readings.len())
+            .take(self.0)
+            .map(|(i, (name, args))| {
+                json!({"type":"function_call","namespace":"cli","name":name,
+                       "call_id":format!("host-reading-{i}"),"arguments":args.to_string()})
+            })
+            .collect();
+        Ok(Round {
+            text: String::new(),
+            items,
+        })
+    }
+}
+
+#[test]
+fn background_host_batch_reduces_model_rounds() -> Result<()> {
+    let count = BatchDiagnostics::requests().len();
+    for (batch_size, expected_rounds) in [(1, count + 2), (4, 3)] {
+        let temp = tempfile::tempdir()?;
+        let (mut ui, service) = start_with_provider(temp.path(), false, |_| {
+            Box::new(BatchDiagnostics(batch_size))
+        })?;
+        write_frame(&mut ui, b'Q', "/task 核對主機診斷")?;
+        wait(&mut ui, b']', "\tdone\t1\t1")?;
+        stop(ui, service)?;
+        let store = Store::open(temp.path())?;
+        let plan = &store.desktop.plans[0];
+        assert_eq!(usize::from(plan.rounds), expected_rounds);
+        assert_eq!(plan.steps[0].readings.len(), count);
+        println!("主機診斷 {count} 項，每回合容納 {batch_size} 項，模型回合 {expected_rounds}");
+    }
+    Ok(())
+}
+
+#[test]
+fn saved_host_batch_resumes_and_rejects_reordered_results() -> Result<()> {
+    use agenticos::plans::{Inspection, Reading};
+    let temp = tempfile::tempdir()?;
+    let requests = BatchDiagnostics::requests();
+    {
+        let mut store = Store::open(temp.path())?;
+        store.update(|desktop| {
+            let mut plan = Plan::new("恢復同一批主機診斷", &desktop.current, "zh-TW", true)?;
+            let id = plan.id.clone();
+            assert!(plan.begin());
+            let generation = plan.generation;
+            desktop.plans.push(plan);
+            apply(
+                desktop,
+                &id,
+                generation,
+                Ok(Product::Outline(vec!["核對主機狀態".into()])),
+            )?;
+            assert!(desktop.plans[0].begin());
+            let generation = desktop.plans[0].generation;
+            let calls: Vec<_> = requests
+                .iter()
+                .map(|(name, args)| json!({"name":name,"arguments":args}))
+                .collect();
+            let checkpoint: Inspection =
+                serde_json::from_value(json!({"target":"host_batch","calls":calls}))?;
+            apply(desktop, &id, generation, Ok(Product::Inspect(checkpoint)))?;
+            let wrong: Vec<_> = requests
+                .iter()
+                .rev()
+                .map(|(name, args)| {
+                    Ok(Reading {
+                        command: format!("cli.{name}"),
+                        path: String::new(),
+                        arguments: serde_json::from_value(args.clone())?,
+                        output: "不同順序的讀值".into(),
+                    })
+                })
+                .collect::<Result<_>>()?;
+            assert_eq!(
+                apply(desktop, &id, generation, Ok(Product::ObservedBatch(wrong)))
+                    .unwrap_err()
+                    .to_string(),
+                "invalid_inspection_result"
+            );
+            assert!(desktop.plans[0].steps[0].readings.is_empty());
+            Ok(())
+        })?;
+    }
+    let (mut ui, service) =
+        start_with_provider(temp.path(), false, |_| Box::new(BatchDiagnostics(4)))?;
+    wait(&mut ui, b']', "\tdone\t1\t1")?;
+    stop(ui, service)?;
+    let store = Store::open(temp.path())?;
+    let plan = &store.desktop.plans[0];
+    assert_eq!(plan.rounds, 3, "重啟後只需一次模型回合整理同一批結果");
+    assert_eq!(plan.steps[0].readings.len(), requests.len());
+    Ok(())
+}
+
 #[test]
 fn background_diagnostic_with_extra_arguments_never_runs() -> Result<()> {
     let temp = tempfile::tempdir()?;
