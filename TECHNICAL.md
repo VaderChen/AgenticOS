@@ -723,6 +723,8 @@ Harness 在派送前會驗證整批呼叫的格式。參數 JSON 不完整、欄
 
 參考 NR-Intern 對已成功操作的重送處理，同一次回答內即使模型更換呼叫 ID，相同目標的 `create_plan` 也會回傳先前建立的計畫。若客體已確認成功的 `mkdir`、`write` 或 `rm` 被重送，Harness 會先唯讀查驗。狀態相符時回傳 `already_applied`，無法查驗時回傳 `verification_unavailable`，兩種情況都不再派送原操作。查驗確認狀態已變更時，仍可執行新請求。重用結果會回傳 `previous_call_id`，持久工具紀錄保留實際執行的結果。
 
+同一回答中，若工作區兩次明確拒絕對同一路徑的相同操作，Harness 會先唯讀核對當前的拒絕條件。例如父目錄仍不存在時，會回傳 `repeated_rejection` 與先前的呼叫編號，避免再次派送寫入，以及寫入兩筆對應的磁碟紀錄。父目錄建立、目標狀態改變或錯誤與檔案內容有關時，仍可執行修正後的操作。這項處理參考 NR-Intern 的重複錯誤判定。
+
 用 x64 與 ARM64 QEMU 客體測試，模型提出八次檔案變更請求，其中三筆重送只觸發唯讀查驗，五筆實際派送變更。測試也先覆寫檔案，再還原含換行與定位字元的原內容。兩次相同計畫請求都回傳同一個計畫 ID，重開資料庫後只讀到一份計畫。
 
 對話模式和桌面模式在工具開始時顯示名稱與等待動畫。並行查詢每完成一項，狀態文字便更新為還在執行的工具。整組完成後回到等待助理回覆。畫面收到的是工具名稱，詳細參數與結果仍由原有工具紀錄處理。
@@ -762,6 +764,8 @@ Harness 在派送前會驗證整批呼叫的格式。參數 JSON 不完整、欄
 要查 Linux 網路協定的累計數，可問 Agent「查詢 TCP 重傳次數」，或在終端機執行 `nstat -a -s -z -j 'Tcp*'`。`cli.nstat` 可依 TCP、UDP、IP 或 ICMP 篩選，會保留數值為零的欄位。每次查詢獨立讀取核心提供的計數。
 
 要確認連線卡頓期間發生了哪些 TCP 事件，可問 Agent「取樣 TCP 重送速率與監聽佇列溢位」，或執行 `agenticos-monitor tcp-activity --json`。工具比較約一秒內的 `/proc/net/snmp` 與 `/proc/net/netstat`，列出 TCP 區段重送、連線失敗、逾時及監聽佇列溢位或丟棄的累計數與區間增量。`sample_ms` 是實際取樣時間，可用來換算每秒速率。核心未提供欄位或計數回落時，無法比較的值顯示為 `null`。統計依目前的網路命名空間彙整。[Linux TCP 統計說明](https://docs.kernel.org/networking/snmp_counter.html)
+
+UDP 通訊中斷或丟包時，可問 Agent「取樣 UDP 接收緩衝區丟包率」，或執行 `agenticos-monitor udp-activity --json`。它分列目前網路命名空間的 IPv4、IPv6 累計數與約一秒的變化，包含正常傳輸、目的埠未監聽、接收和傳送緩衝區錯誤、校驗碼錯誤。較舊核心缺少的欄位、計數回落或該通訊協定未啟用時會標示缺值。這些是整個命名空間的計數，可與應用程式及介面的診斷資料交叉比對。[IPv4 計數來源](https://github.com/torvalds/linux/blob/master/net/ipv4/proc.c) · [IPv6 計數來源](https://kernel.googlesource.com/pub/scm/linux/kernel/git/torvalds/linux/%2B/80119a77e5b03747b8886505df1b3cb26f49168d/net/ipv6/proc.c)
 
 `current_established` 保留本機核心回報的 `TcpCurrEstab` 即時值。上游 Linux 3.18 計入 `ESTABLISHED`，6.18.66 另計入 `CLOSE_WAIT`。[Linux 3.18 計數實作](https://github.com/torvalds/linux/blob/v3.18/net/ipv4/tcp.c#L1822) · [Linux 6.18.66 計數實作](https://github.com/gregkh/linux/blob/v6.18.66/net/ipv4/tcp.c#L2828)
 

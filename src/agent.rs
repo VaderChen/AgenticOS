@@ -214,6 +214,37 @@ enum GuestState {
     Unknown,
 }
 
+struct GuestRejection {
+    reason: String,
+    call_id: String,
+    consecutive: u8,
+}
+
+// 這些工作區錯誤只取決於目標路徑或目錄狀態。換一份內容不會修復它們。
+fn rejects_guest_target(name: &str, reason: &str) -> bool {
+    matches!(name, "write" | "mkdir" | "rm")
+        && matches!(
+            reason,
+            "invalid_absolute_path"
+                | "root_directory"
+                | "not_found"
+                | "directory_not_empty"
+                | "parent_not_directory"
+                | "already_exists"
+        )
+}
+
+fn guest_path_kind(reply: &str, path: &str) -> Option<&'static str> {
+    ["file", "directory"].into_iter().find(|kind| {
+        reply
+            .strip_prefix(kind)
+            .and_then(|text| text.strip_prefix(' '))
+            .and_then(|text| text.strip_prefix(path))
+            .and_then(|text| text.strip_prefix(" bytes="))
+            .is_some_and(|bytes| bytes.parse::<u32>().is_ok())
+    })
+}
+
 impl Call {
     fn signature(&self) -> Result<String> {
         let args = match (
@@ -510,6 +541,7 @@ pub struct Agent<'a> {
     stop: Option<&'a AtomicBool>,
     private_calls: Vec<Observation>,
     pending_observations: Vec<Observation>,
+    guest_rejections: BTreeMap<(String, String), GuestRejection>,
     older_messages: Vec<Value>,
     #[cfg(target_os = "linux")]
     vault_prompted: bool,
@@ -580,6 +612,7 @@ impl<'a> Agent<'a> {
             stop: None,
             private_calls: Vec::new(),
             pending_observations: Vec::new(),
+            guest_rejections: BTreeMap::new(),
             older_messages: Vec::new(),
             #[cfg(target_os = "linux")]
             vault_prompted: false,
@@ -1091,19 +1124,8 @@ impl<'a> Agent<'a> {
             ("mkdir", Ok(actual)) if actual == format!("directory {path} bytes=0") => {
                 GuestState::Matches
             }
-            ("mkdir" | "rm", Ok(actual)) => {
-                let stat = actual
-                    .strip_prefix("file ")
-                    .or_else(|| actual.strip_prefix("directory "));
-                if stat
-                    .and_then(|text| text.strip_prefix(path))
-                    .and_then(|text| text.strip_prefix(" bytes="))
-                    .is_some_and(|bytes| bytes.parse::<u32>().is_ok())
-                {
-                    GuestState::Changed
-                } else {
-                    GuestState::Unknown
-                }
+            ("mkdir" | "rm", Ok(actual)) if guest_path_kind(&actual, path).is_some() => {
+                GuestState::Changed
             }
             (name, Err(error)) => match (
                 name,
@@ -1114,6 +1136,31 @@ impl<'a> Agent<'a> {
                 _ => GuestState::Unknown,
             },
             _ => GuestState::Unknown,
+        }
+    }
+
+    fn guest_rejection_still_applies(&mut self, name: &str, path: &str, reason: &str) -> bool {
+        let (tool, target) = match reason {
+            "invalid_absolute_path" | "root_directory" => return true,
+            "directory_not_empty" => ("ls", path),
+            "parent_not_directory" => {
+                let Some((parent, _)) = path.rsplit_once('/') else { return false };
+                ("stat", if parent.is_empty() { "/" } else { parent })
+            }
+            _ => ("stat", path),
+        };
+        if !self.tools.get(tool).is_some_and(|definition| definition.namespace == "system") {
+            return false;
+        }
+        match self.wire.kernel_call(tool, target, "") {
+            Ok(listing) if tool == "ls" => !listing.is_empty(),
+            Ok(info) => match (reason, guest_path_kind(&info, target)) {
+                ("already_exists", Some("directory")) | ("parent_not_directory", Some("file")) => true,
+                ("already_exists", Some("file")) => name == "mkdir",
+                _ => false,
+            },
+            Err(error) => matches!(reason, "not_found" | "parent_not_directory")
+                && error.downcast_ref::<KernelRejected>().is_some_and(|reply| reply.0 == "not_found"),
         }
     }
 
@@ -1151,6 +1198,7 @@ impl<'a> Agent<'a> {
     }
 
     fn guest_change(&mut self, call: &Call, signature: String) -> Result<(Value, bool)> {
+        const REJECTIONS_BEFORE_SKIP: u8 = 2;
         let path = call.arguments.get("path").map_or("", String::as_str);
         let content = call.arguments.get("content").map_or("", String::as_str);
         if let Err(error) = Wire::validate_kernel_call(path, content) {
@@ -1162,6 +1210,25 @@ impl<'a> Agent<'a> {
                 self.pending_observations.push(record);
             }
             return Ok(output);
+        }
+
+        let target = (call.name.clone(), path.to_owned());
+        if self.guest_rejections.get(&target).is_some_and(|previous| previous.consecutive >= REJECTIONS_BEFORE_SKIP)
+            && let Some(previous) = self.guest_rejections.remove(&target)
+        {
+            // 使用者可能在回覆期間從桌面改動工作區。先查當下的失敗條件。
+            if self.guest_rejection_still_applies(&call.name, path, &previous.reason) {
+                let result = json!({
+                    "error":format!("kernel: {}", previous.reason),
+                    "path":path,
+                    "execution_state":"repeated_rejection",
+                    "dispatched":false,
+                    "previous_call_id":previous.call_id,
+                    "hint":"Fix the target or its parent before repeating this operation. Changing only the file content does not resolve this error."
+                });
+                self.guest_rejections.insert(target, previous);
+                return Ok(self.reused_mutation(call, signature, result));
+            }
         }
 
         let records = if self.temporary.is_some() {
@@ -1258,7 +1325,11 @@ impl<'a> Agent<'a> {
             self.flush_observations()?;
         }
         let result = match self.wire.kernel_call(&call.name, path, content) {
-            Ok(out) => json!({"command":call.name,"stdout":out}),
+            Ok(out) => {
+                // 一般工作區變更可能影響其他路徑，包括父目錄是否存在。
+                self.guest_rejections.clear();
+                json!({"command":call.name,"stdout":out})
+            }
             Err(error) if status_code(&error) == "stopped_before_dispatch" => {
                 json!({"error":"reply_stopped","execution_state":"not_dispatched","dispatched":false})
             }
@@ -1267,9 +1338,26 @@ impl<'a> Agent<'a> {
                     .downcast_ref::<KernelRejected>()
                     .is_some_and(|reply| reply.0 != "disk_io_error") =>
             {
+                let rejection = error.downcast_ref::<KernelRejected>().unwrap();
+                if rejects_guest_target(&call.name, &rejection.0) {
+                    let count = self.guest_rejections.get(&target)
+                        .filter(|previous| previous.reason == rejection.0)
+                        .map_or(1, |previous| previous.consecutive + 1);
+                    self.guest_rejections.insert(target, GuestRejection {
+                        reason: rejection.0.clone(),
+                        call_id: call.call_id.clone(),
+                        consecutive: count,
+                    });
+                } else {
+                    self.guest_rejections.remove(&target);
+                }
                 json!({"error":error.to_string()})
             }
-            Err(_) => return Ok(uncertain),
+            Err(_) => {
+                // 尚未回報的操作也可能已改變工作區。
+                self.guest_rejections.clear();
+                return Ok(uncertain);
+            }
         }
         .to_string();
         let output = call.output(&result);
@@ -1462,6 +1550,7 @@ impl<'a> Agent<'a> {
         mut history: Vec<Value>,
         shortened: bool,
     ) -> Result<String> {
+        self.guest_rejections.clear();
         if shortened {
             self.revealed.insert("read_conversation".into());
         }
@@ -2905,6 +2994,74 @@ mod tests {
         })?;
         assert_eq!(finished, "完成");
         assert!(agent.pending_observations.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_target_rejections_are_rechecked_without_repeating_the_change() -> Result<()> {
+        let tools = kernel_tools(concat!(
+            "write\tpath content\tWrite a guest file.\n",
+            "stat\tpath\tRead a guest path."
+        ))?;
+        for temporary in [false, true] {
+            let dir = tempfile::tempdir()?;
+            let mut store = Store::open(dir.path())?;
+            let (socket, mut guest) = UnixStream::pair()?;
+            let mut wire = Wire::new(socket)?;
+            guest.set_read_timeout(Some(Duration::from_secs(12)))?;
+            let server = std::thread::spawn(move || -> Result<()> {
+                for (index, (command, path, content, reply)) in [
+                    ("write", "/parent/file", "first", "error\tparent_not_directory"),
+                    ("write", "/parent/file", "second", "error\tparent_not_directory"),
+                    ("stat", "/parent", "", "error\tnot_found"),
+                    ("stat", "/parent", "", "ok\tdirectory /parent bytes=0"),
+                    ("write", "/parent/file", "fixed", "ok\twritten"),
+                    ("write", "/other", "oversize", "error\tfile_too_large"),
+                    ("write", "/other", "shortened", "ok\twritten"),
+                ].into_iter().enumerate() {
+                    let id = index + 1;
+                    let request = crate::wire::read_frame(&mut guest)?;
+                    assert_eq!(request.0, b'R');
+                    assert_eq!(request.1, format!("{id}\t{command}\t{path}\t{content}"));
+                    crate::wire::write_frame(&mut guest, b'r', &format!("{id}\t{reply}"))?;
+                }
+                assert_eq!(crate::wire::read_frame(&mut guest)?.0, b'Z');
+                Ok(())
+            });
+            let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &tools);
+            if temporary {
+                agent = agent.temporary(std::time::Instant::now() + Duration::from_secs(30));
+            }
+            let mut hardware = crate::hardware::Pages::default();
+            let mut execute = |id: &str, path: &str, content: &str| -> Result<Value> {
+                let call = Call {
+                    call_id: id.into(),
+                    name: "write".into(),
+                    namespace: "system".into(),
+                    arguments: BTreeMap::from([
+                        ("path".into(), path.into()),
+                        ("content".into(), content.into()),
+                    ]),
+                };
+                let output = agent.execute(&call, &mut hardware)?;
+                Ok(serde_json::from_str(output["output"].as_str().unwrap())?)
+            };
+            assert_eq!(execute("first", "/parent/file", "first")?["error"], "kernel: parent_not_directory");
+            assert_eq!(execute("second", "/parent/file", "second")?["error"], "kernel: parent_not_directory");
+            let rejected = execute("third", "/parent/file", "third")?;
+            assert_eq!(rejected["execution_state"], "repeated_rejection");
+            assert_eq!(rejected["dispatched"], false);
+            assert_eq!(rejected["previous_call_id"], "second");
+            assert_eq!(execute("third", "/parent/file", "third")?, rejected);
+            assert_eq!(execute("fixed", "/parent/file", "fixed")?["stdout"], "written");
+            assert_eq!(execute("large", "/other", "oversize")?["error"], "kernel: file_too_large");
+            assert_eq!(execute("trimmed", "/other", "shortened")?["stdout"], "written");
+            let persisted = &agent.store.desktop.observations;
+            assert_eq!(persisted.len(), if temporary { 0 } else { 5 });
+            assert!(persisted.iter().all(|item| item.call != "third"));
+            agent.wire.send(b'Z', "")?;
+            server.join().expect("工作區測試執行緒異常結束")?;
+        }
         Ok(())
     }
 

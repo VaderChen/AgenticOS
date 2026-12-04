@@ -43,6 +43,9 @@ mod process_io;
 #[path = "agenticos-monitor/process_tree.rs"]
 mod process_tree;
 #[cfg(target_os = "linux")]
+#[path = "agenticos-monitor/protocol_counters.rs"]
+mod protocol_counters;
+#[cfg(target_os = "linux")]
 #[path = "agenticos-monitor/scheduling.rs"]
 mod scheduling;
 #[cfg(target_os = "linux")]
@@ -56,6 +59,9 @@ mod system_io;
 #[cfg(target_os = "linux")]
 #[path = "agenticos-monitor/tcp_activity.rs"]
 mod tcp_activity;
+#[cfg(target_os = "linux")]
+#[path = "agenticos-monitor/udp_activity.rs"]
+mod udp_activity;
 use agenticos::monitor::{self, Metric, Protocol, Target, local::Sampler};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -850,6 +856,15 @@ fn main_result() -> Result<()> {
         return tcp_activity::print(json);
     }
     #[cfg(target_os = "linux")]
+    if op == "udp-activity" {
+        let json = args.get(1).is_some_and(|s| s == "--json");
+        ensure!(
+            args.len() == 1 + usize::from(json),
+            "用法：agenticos-monitor udp-activity [--json]"
+        );
+        return udp_activity::print(json);
+    }
+    #[cfg(target_os = "linux")]
     if op == "net-rx" {
         return softnet::print(&args[1..]);
     }
@@ -1123,7 +1138,7 @@ fn main_result() -> Result<()> {
         "--help" | "-h" => {
             #[cfg(target_os = "linux")]
             println!(
-                "agenticos-monitor rfkill [--json]\nagenticos-monitor disk-usage PATH [LIMIT] [--json]\nagenticos-monitor net-rx [CURSOR] [--sample] [--json]\nagenticos-monitor tcp-activity [--json]\nagenticos-monitor cpu-activity [CURSOR] [--sample] [--json]\nagenticos-monitor irq-load hard|soft [FILTER] [CPU|all] [--sample] [--json]\nagenticos-monitor kernel-log [FILTER] [all|warning|error] [LINES] [--json]\nagenticos-monitor process-gpu PID [CURSOR] [--sample] [--json]\nagenticos-monitor clock-status [--json]\nagenticos-monitor swap-status [CURSOR] [--sample] [--json]"
+                "agenticos-monitor rfkill [--json]\nagenticos-monitor disk-usage PATH [LIMIT] [--json]\nagenticos-monitor net-rx [CURSOR] [--sample] [--json]\nagenticos-monitor tcp-activity [--json]\nagenticos-monitor udp-activity [--json]\nagenticos-monitor cpu-activity [CURSOR] [--sample] [--json]\nagenticos-monitor irq-load hard|soft [FILTER] [CPU|all] [--sample] [--json]\nagenticos-monitor kernel-log [FILTER] [all|warning|error] [LINES] [--json]\nagenticos-monitor process-gpu PID [CURSOR] [--sample] [--json]\nagenticos-monitor clock-status [--json]\nagenticos-monitor swap-status [CURSOR] [--sample] [--json]"
             );
             #[cfg(target_os = "linux")]
             println!(

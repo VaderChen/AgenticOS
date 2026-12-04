@@ -1,11 +1,8 @@
 //! 取樣目前網路命名空間的 TCP 協定計數。
-use anyhow::{Context, Result, ensure};
+use super::protocol_counters::{Activity, Counts, compare, parse_paired as parse, read_counts};
+use anyhow::Result;
 use serde::Serialize;
-use std::{
-    collections::BTreeMap,
-    fs,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 const TCP: &[&str] = &[
     "ActiveOpens",
@@ -28,43 +25,6 @@ const TCP_EXT: &[&str] = &[
     "TCPBacklogDrop",
     "TCPRcvQDrop",
 ];
-type Counts = BTreeMap<&'static str, Option<u64>>;
-
-fn parse(text: &str, group: &str, fields: &[&'static str]) -> Result<Counts> {
-    let mut rows = text
-        .lines()
-        .filter_map(|line| line.strip_prefix(group)?.strip_prefix(':'));
-    let names = rows.next().context("核心未提供指定的 TCP 表格")?;
-    let values = rows.next().context("TCP 表格缺少數值列")?;
-    let names = names.split_ascii_whitespace();
-    let values = values.split_ascii_whitespace();
-    ensure!(
-        rows.next().is_none() && names.clone().count() == values.clone().count(),
-        "TCP 表格的欄名與數值列無法配對"
-    );
-    let mut result: Counts = fields.iter().map(|&name| (name, None)).collect();
-    for (key, value) in names.zip(values) {
-        if let Some(count) = result.get_mut(key) {
-            ensure!(count.is_none(), "TCP 欄位 {key} 重複");
-            *count = Some(
-                value
-                    .parse()
-                    .with_context(|| format!("TCP 欄位 {key} 格式無效"))?,
-            );
-        }
-    }
-    ensure!(
-        result.values().any(Option::is_some),
-        "TCP 表格缺少可辨識的欄位"
-    );
-    Ok(result)
-}
-
-fn read_table(path: &str, group: &str, fields: &[&'static str]) -> Result<Counts> {
-    let text = fs::read_to_string(path).with_context(|| format!("無法讀取 {path}"))?;
-    parse(&text, group, fields).with_context(|| format!("無法解讀 {path} 的 {group} 統計"))
-}
-
 struct Snapshot {
     tcp: Counts,
     tcp_ext: Result<Counts>,
@@ -72,31 +32,15 @@ struct Snapshot {
 
 fn snapshot() -> Result<Snapshot> {
     Ok(Snapshot {
-        tcp: read_table("/proc/net/snmp", "Tcp", TCP)?,
-        tcp_ext: read_table("/proc/net/netstat", "TcpExt", TCP_EXT),
+        tcp: read_counts("/proc/net/snmp", "Tcp", TCP, parse)?,
+        tcp_ext: read_counts("/proc/net/netstat", "TcpExt", TCP_EXT, parse),
     })
 }
 
-#[derive(Serialize)]
-struct Counter {
-    total: Option<u64>,
-    increase: Option<u64>,
-}
-type Activity = BTreeMap<&'static str, Counter>;
-
-fn compare(current: &Counts, previous: Option<&Counts>) -> Activity {
-    current
-        .iter()
-        .filter(|(name, _)| **name != "CurrEstab")
-        .map(|(&name, &total)| {
-            // 計數回落時無法分辨核心重置與舊核心回捲，僅保留本次總數。
-            let earlier = previous.and_then(|counts| counts.get(name).copied().flatten());
-            let increase = total
-                .zip(earlier)
-                .and_then(|(new, old)| new.checked_sub(old));
-            (name, Counter { total, increase })
-        })
-        .collect()
+fn tcp_counters(current: &Counts, previous: &Counts) -> Activity {
+    let mut activity = compare(current, Some(previous));
+    activity.remove("CurrEstab");
+    activity
 }
 
 #[derive(Serialize)]
@@ -118,7 +62,7 @@ fn measure() -> Result<Report> {
         scope: "current_network_namespace",
         sample_ms: started.elapsed().as_millis(),
         current_established: after.tcp["CurrEstab"],
-        tcp: compare(&after.tcp, Some(&before.tcp)),
+        tcp: tcp_counters(&after.tcp, &before.tcp),
         tcp_ext: after
             .tcp_ext
             .as_ref()
@@ -179,7 +123,7 @@ mod tests {
             "Tcp",
             TCP,
         )?;
-        let report = compare(&after, Some(&before));
+        let report = tcp_counters(&after, &before);
         assert_eq!(report["InSegs"].increase, Some(0));
         assert_eq!(report["RetransSegs"].total, Some(2));
         assert_eq!(report["RetransSegs"].increase, None);

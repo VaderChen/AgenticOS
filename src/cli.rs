@@ -249,6 +249,11 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &[],
     ),
     (
+        "udp_activity",
+        "Sample IPv4 and IPv6 UDP activity for about one second in the current Linux network namespace. Report packet counts, missing destination ports, receive and send buffer errors, checksum failures, and the change during the sample. IPv4 and IPv6 counters are reported separately. Missing or incomparable values are null.",
+        &[],
+    ),
+    (
         "network_receive",
         "Diagnose Linux kernel receive processing across all online CPUs, including softnet drops, NET_RX processing budget or time limit events and available backlog lengths. Use mode snapshot for totals or sample for one-second changes. This covers the whole running kernel. Start with cursor 0 and follow next_cursor for more CPUs.",
         &["mode", "cursor"],
@@ -483,6 +488,7 @@ pub(super) fn samples_read_only(name: &str) -> bool {
             | "swap_status"
             | "network_receive"
             | "tcp_activity"
+            | "udp_activity"
             | "interrupt_load"
             | "process_gpu"
             | "disk_latency"
@@ -606,6 +612,7 @@ fn platform_program(name: &str) -> Option<&str> {
         | "network_counters"
         | "network_receive"
         | "tcp_activity"
+        | "udp_activity"
         | "interrupt_load" => linux.then_some("agenticos-monitor"),
         name => Some(name),
     }
@@ -620,6 +627,9 @@ fn program(name: &str) -> Option<&str> {
         "memory_reclaim" => Path::new("/proc/vmstat").is_file(),
         "network_receive" => Path::new("/proc/net/softnet_stat").is_file(),
         "tcp_activity" => Path::new("/proc/net/snmp").is_file(),
+        "udp_activity" => ["/proc/net/snmp", "/proc/net/snmp6"]
+            .iter()
+            .any(|path| Path::new(path).is_file()),
         "cpu_activity" => Path::new("/proc/stat").is_file(),
         "interrupt_load" => ["/proc/interrupts", "/proc/softirqs"]
             .iter()
@@ -1638,6 +1648,9 @@ pub(super) fn run_with_stop(
         }
         "tcp_activity" => {
             cmd.args(["tcp-activity", "--json"]);
+        }
+        "udp_activity" => {
+            cmd.args(["udp-activity", "--json"]);
         }
         "network_receive" | "cpu_activity" => {
             let cursor = args["cursor"]

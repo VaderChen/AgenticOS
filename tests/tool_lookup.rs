@@ -284,6 +284,83 @@ fn tcp_activity_measures_local_connections_and_is_discoverable() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn udp_activity_detects_receive_buffer_pressure_for_ipv4_and_ipv6() -> Result<()> {
+    use std::{
+        net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket},
+        os::fd::AsRawFd,
+        process::{Command, Stdio},
+        time::Instant,
+    };
+
+    let v4 = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let v6 = UdpSocket::bind((Ipv6Addr::LOCALHOST, 0));
+    let v6 = match v6 {
+        Ok(socket) => Some(socket),
+        Err(error) if matches!(error.raw_os_error(), Some(libc::EAFNOSUPPORT | libc::EADDRNOTAVAIL)) => None,
+        Err(error) => return Err(error.into()),
+    };
+    let v4_sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let v6_sender = v6.as_ref().map(|_| UdpSocket::bind((Ipv6Addr::LOCALHOST, 0))).transpose()?;
+    let unbound = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let closed_port = unbound.local_addr()?;
+    drop(unbound);
+    let buffer_size: libc::c_int = 4096;
+    let mut sockets = vec![(&v4, &v4_sender, "ipv4")];
+    if let Some((receiver, sender)) = v6.as_ref().zip(v6_sender.as_ref()) {
+        sockets.push((receiver, sender, "ipv6"));
+    }
+    for (receiver, _, _) in &sockets {
+        receiver.set_nonblocking(true)?;
+        let result = unsafe {
+            libc::setsockopt(
+                receiver.as_raw_fd(), libc::SOL_SOCKET, libc::SO_RCVBUF,
+                std::ptr::from_ref(&buffer_size).cast(), size_of_val(&buffer_size) as libc::socklen_t,
+            )
+        };
+        ensure!(result == 0, "無法限制測試 socket 緩衝區");
+    }
+    let endpoints = sockets.iter().map(|(receiver, _, _)| receiver.local_addr())
+        .collect::<std::io::Result<Vec<SocketAddr>>>()?;
+    let mut query = Command::new(env!("CARGO_BIN_EXE_agenticos-monitor"))
+        .args(["udp-activity", "--json"])
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let started = Instant::now();
+    let payload = [0u8; 768];
+    while query.try_wait()?.is_none() && started.elapsed() < Duration::from_secs(5) {
+        for ((receiver, sender, _), address) in sockets.iter().zip(&endpoints) {
+            for _ in 0..40 {
+                sender.send_to(&payload, address)?;
+            }
+            let mut data = [0u8; 768];
+            while receiver.recv(&mut data).is_ok() {}
+        }
+        v4_sender.send_to(b"fixture", closed_port)?;
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(query.try_wait()?.is_some(), "UDP 取樣未在五秒內完成");
+    let output = query.wait_with_output()?;
+    ensure!(output.status.success());
+    let report: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(report["scope"], "current_network_namespace");
+    assert!(report["sample_ms"].as_u64().unwrap() >= 1000);
+    for (_, _, family) in sockets {
+        assert!(report[family]["error"].is_null());
+        for field in ["InDatagrams", "OutDatagrams", "RcvbufErrors"] {
+            let value = &report[family]["counters"][field];
+            let increase = value["increase"].as_u64().unwrap();
+            assert!(increase > 0 && value["total"].as_u64().unwrap() >= increase);
+        }
+    }
+    assert!(report["ipv4"]["counters"]["NoPorts"]["increase"].as_u64().unwrap() > 0);
+    for question in ["取樣 UDP 接收緩衝區丟包率", "sample UDP activity and receive buffer drops"] {
+        discover(question, "udp_activity", json!({}), "\"sample_ms\"")?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn cpu_activity_reports_per_core_use_and_frequency_policies() -> Result<()> {
     use std::process::Command;
 
