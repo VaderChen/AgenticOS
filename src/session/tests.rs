@@ -44,6 +44,100 @@ impl Model for Echo {
 }
 
 #[test]
+fn desktop_plan_evidence_loads_saved_readings_without_mutating_the_plan() -> Result<()> {
+    use crate::plans::{Plan, Reading, State, Step};
+
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    let output = format!("{}資料\n{}", "x".repeat(4095), "驗收".repeat(900));
+    let id = store.update(|d| {
+        let mut plan = Plan::new("檢查主機", &d.current, "zh-TW", false)?;
+        plan.state = State::Paused;
+        plan.steps.push(Step {
+            title: "查閱證據".into(),
+            readings: vec![
+                Reading {
+                    command: "cli.disk_usage".into(),
+                    path: String::new(),
+                    arguments: [("path".into(), "/丹".into())].into(),
+                    output: output.clone(),
+                },
+                Reading {
+                    command: "cli.process_identity".into(),
+                    path: String::new(),
+                    arguments: Default::default(),
+                    output: r#"{"error":"程序已結束"}"#.into(),
+                },
+                Reading {
+                    command: "cat".into(),
+                    path: "/notes/raw.txt".into(),
+                    arguments: Default::default(),
+                    output: "原文\0\n下一行".into(),
+                },
+                Reading {
+                    command: "cli.disk_latency".into(),
+                    path: String::new(),
+                    arguments: Default::default(),
+                    output: r#"{"exit_code":1,"stderr":"device not available"}"#.into(),
+                },
+            ],
+            result: None,
+            checkpoint: None,
+        });
+        let id = plan.id.clone();
+        d.plans.push(plan);
+        Ok(id)
+    })?;
+    drop(store);
+
+    let (socket, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(4)))?;
+    let mut session = Session::new(
+        Store::open(dir.path())?,
+        Api::new()?,
+        Wire::new(socket)?,
+        Box::new(Speech(Default::default())),
+    );
+    session.handle(&Frame(b'{', format!("select\t{id}")))?;
+    while crate::wire::read_frame(&mut peer)?.0 != b'~' {}
+    let mut query = |nonce: u32, plan: &str, reading: usize, page: usize| -> Result<String> {
+        session.handle(&Frame(
+            PLAN_EVIDENCE,
+            format!("{nonce}\t{plan}\t0\t{reading}\t{page}"),
+        ))?;
+        let Frame(kind, reply) = crate::wire::read_frame(&mut peer)?;
+        assert_eq!(kind, PLAN_EVIDENCE);
+        Ok(reply)
+    };
+    assert_eq!(
+        query(1, &id, 0, 0)?,
+        concat!("1\tl\nr\tcli.disk_usage\nf\tcli.process_identity\n", "r\tcat\nf\tcli.disk_latency\n")
+    );
+    assert_eq!(query(2, "different plan", 1, 0)?, "2\te\n");
+    assert_eq!(query(3, &id, 1, 3)?, "3\te\n");
+    let mut restored = String::new();
+    for page in 0..3 {
+        let frame = query(4 + page as u32, &id, 1, page)?;
+        let (header, body) = frame.split_once('\n').unwrap();
+        assert_eq!(header, format!("{}\tp\t{page}\t3", 4 + page));
+        let prefix = "cli.disk_usage\n{\"path\":\"/丹\"}\n";
+        restored.push_str(body.strip_prefix(prefix).unwrap());
+    }
+    assert_eq!(restored, output);
+    assert_eq!(
+        query(7, &id, 3, 0)?,
+        "7\tp\t0\t1\ncat\n/notes/raw.txt\n原文␀\n下一行"
+    );
+    assert_eq!(session.store.desktop.plans[0].state, State::Paused);
+    assert_eq!(session.store.desktop.plans[0].rounds, 0);
+    assert_eq!(
+        session.store.desktop.plans[0].steps[0].readings[0].output,
+        output
+    );
+    Ok(())
+}
+
+#[test]
 fn desktop_tool_log_pages_only_current_conversation_metadata() -> Result<()> {
     use crate::store::{GuestOutcome, Observation};
 
@@ -970,11 +1064,15 @@ fn completing_an_idle_background_round_wakes_the_session_without_polling() -> Re
         }
         fn round(
             &mut self,
-            _: &[Value],
+            history: &[Value],
             _: &[Value],
             _: &str,
             _: &mut dyn FnMut(&str) -> Result<()>,
         ) -> Result<Round> {
+            let context: Value = serde_json::from_str(history[1]["content"].as_str().unwrap())?;
+            assert_eq!(context["round"], 1);
+            assert_eq!(context["round_limit"], 20);
+            assert_eq!(context["remaining_steps"], 1);
             self.started.send(())?;
             self.permit
                 .lock()

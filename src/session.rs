@@ -8,7 +8,7 @@ use crate::{
     store::{Message, Store},
     valid_language,
     voice::Microphone,
-    wire::{Frame, Input, TOOL_LOG, Wire},
+    wire::{Frame, Input, PLAN_EVIDENCE, TOOL_LOG, Wire},
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
@@ -869,6 +869,13 @@ impl Session {
             TOOL_LOG => {
                 if let Some(page) = tool_log::page(&self.store.desktop, v) {
                     self.wire.send(TOOL_LOG, &page)?;
+                }
+            }
+            PLAN_EVIDENCE => {
+                if let Some(page) =
+                    crate::plans::evidence_view_frame(&self.store.desktop, &self.plan_selected, v)
+                {
+                    self.wire.send(PLAN_EVIDENCE, &page)?;
                 }
             }
             b'H' if self.native_provider && v == "provider-reload" => {

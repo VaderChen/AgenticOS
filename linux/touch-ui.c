@@ -1022,6 +1022,8 @@ bool linux_window_motion(int x, int y, bool down, int w, int h) {
   enum WinId focus = window_focus();
   const struct Window *log = window_get(WIN_TOOL_LOG);
   if (tool_log_motion(y-log->y-36,down && focus == WIN_TOOL_LOG,log->w-4,log->h-40)) return true;
+  const struct Window *plans = window_get(WIN_PLANS);
+  if (plan_evidence_motion(y-plans->y-36,down && focus == WIN_PLANS,plans->w-4,plans->h-40)) return true;
   const struct Window *hardware = window_get(WIN_HARDWARE);
   if (hardware_scroll_motion(y-hardware->y-36,down,focus==WIN_HARDWARE,
                              hardware->w-4,hardware->h-40)) return true;
@@ -1041,13 +1043,14 @@ void linux_window_scroll_hover(int x, int y) {
     return;
   }
   enum WinId id = window_focus();
-  if (id != WIN_FILES && id != WIN_HARDWARE && id != WIN_MONITOR && id != WIN_TOOL_LOG) return;
+  if (id != WIN_FILES && id != WIN_HARDWARE && id != WIN_MONITOR && id != WIN_TOOL_LOG && id != WIN_PLANS) return;
   const struct Window *p = window_get(id);
   x -= p->x+2;
   y -= p->y+36;
   if (id == WIN_FILES) files_scroll_hover(x,y-FILES_TAB_STRIP,p->w-4,p->h-40-FILES_TAB_STRIP);
   else if (id == WIN_HARDWARE) hardware_scroll_hover(x,y,p->w-4,p->h-40);
   else if (id == WIN_TOOL_LOG) tool_log_hover(x,y,p->w-4,p->h-40);
+  else if (id == WIN_PLANS) plan_evidence_hover(x,y,p->w-4,p->h-40);
   else monitor_scroll_hover(x,y,p->w-4,p->h-40);
 }
 void linux_window_scroll(int x, int y, int lines) {
@@ -1055,7 +1058,7 @@ void linux_window_scroll(int x, int y, int lines) {
   enum WinId id = window_focus();
   if (id == WIN_TERMINAL) {
     terminal_scroll(false,-lines);
-  } else if (id == WIN_FILES || id == WIN_HARDWARE || id == WIN_MONITOR || id == WIN_TOOL_LOG) {
+  } else if (id == WIN_FILES || id == WIN_HARDWARE || id == WIN_MONITOR || id == WIN_TOOL_LOG || id == WIN_PLANS) {
     const struct Window *p = window_get(id);
     x -= p->x+2;
     y -= p->y+36;
@@ -1066,6 +1069,9 @@ void linux_window_scroll(int x, int y, int lines) {
     else if (id == WIN_HARDWARE) hardware_scroll(x,y,p->w-4,p->h-40,lines);
     else if (id == WIN_TOOL_LOG) {
       if (inside(x,y,0,0,p->w-4,p->h-40)) tool_log_scroll(lines,p->h-40);
+    }
+    else if (id == WIN_PLANS) {
+      if (inside(x,y,0,0,p->w-4,p->h-40)) plan_evidence_scroll(lines,p->w-4,p->h-40);
     }
     else monitor_scroll(x,y,p->w-4,p->h-40,lines);
   }
@@ -1313,6 +1319,10 @@ bool linux_surface_key(unsigned key, bool down) {
   if (shell_menu_key(key, down))
     return true;
   if (target == WIN_TOOL_LOG) return tool_log_key(key,down,window_get(target)->h-40);
+  if (target == WIN_PLANS) {
+    const struct Window *p = window_get(target);
+    if (plan_evidence_key(key,down,p->w-4,p->h-40)) return true;
+  }
   if (target == WIN_FILES) {
     if (files_editor() && (key == KEY_ENTER || key == KEY_KP_ENTER)) {
       if (down) keyboard_accept();
@@ -1443,6 +1453,7 @@ void linux_status_poll(void) {
   uint64_t t = hal.millis();
   files_scroll_tick(t);
   tool_log_tick(t);
+  plan_evidence_tick(t);
   hardware_scroll_tick(t);
   monitor_scroll_tick(t);
   development_poll();

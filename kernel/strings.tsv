@@ -151,6 +151,11 @@ wait_first_frame	Waiting for the first frame…	正在等候第一個畫面…	�
 loading_minimize	Loading continues if you minimize this window.	縮小視窗後仍會繼續載入。	最小化しても読み込みは続きます。	창을 최소화해도 계속 불러옵니다.
 plan_feedback	Add instructions	補充指示	指示を追加	지시 추가
 plan_stalled	No new evidence in two rounds	連續兩個回合未取得新證據	2 ラウンド続けて新しい根拠がありません	두 라운드 동안 새 근거가 없습니다
+plan_evidence	Tool evidence	工具證據	ツールの記録	도구 증거
+plan_evidence_empty	No tool readings for this step.	此步驟尚無工具讀值。	この手順にはツールの記録がありません。	이 단계에 도구 기록이 없습니다.
+plan_evidence_loading	Loading evidence…	正在載入證據…	記録を読み込み中…	증거를 불러오는 중…
+plan_evidence_error	Evidence could not load.	無法載入證據。	記録を読み込めませんでした。	증거를 불러오지 못했습니다.
+plan_copy_evidence_page	Copy page	複製本頁	このページをコピー	이 페이지 복사
 monitor	Activity Monitor	活動監視器	アクティビティモニタ	활동 모니터
 monitor_local	This device	這台裝置	このデバイス	이 기기
 monitor_sources	Sources	資料來源	データソース	데이터 원본

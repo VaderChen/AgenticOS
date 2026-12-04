@@ -1,0 +1,92 @@
+/* 透過正式桌面事件與畫布驗證計畫的工具證據。 */
+#undef NDEBUG
+#include "../linux/plan-view.c"
+#include "../linux/font.h"
+#include <assert.h>
+
+enum { WIDTH = 960, HEIGHT = 600 };
+static uint32_t canvas[WIDTH*HEIGHT], pixels[WIDTH*HEIGHT];
+void occlusion_begin(uint32_t *,int,int);
+void occlusion_finish(uint32_t *);
+
+static void draw(const char *path) {
+  occlusion_begin(canvas,WIDTH,HEIGHT);
+  linux_surface_draw(WIDTH,HEIGHT-LINUX_STATUS_HEIGHT);
+  occlusion_finish(pixels);
+  if (!path) return;
+  FILE *file = fopen(path,"wb");
+  assert(file);
+  fprintf(file,"P6\n%d %d\n255\n",WIDTH,HEIGHT);
+  for (size_t i = 0; i < WIDTH*HEIGHT; ++i) {
+    fputc(pixels[i]>>16&255,file);
+    fputc(pixels[i]>>8&255,file);
+    fputc(pixels[i]&255,file);
+  }
+  assert(!fclose(file));
+}
+
+static void tap(int x,int y) {
+  const struct Window *p = window_get(WIN_PLANS);
+  assert(linux_surface_tap(p->x+2+x,p->y+36+y,WIDTH,HEIGHT-LINUX_STATUS_HEIGHT));
+}
+
+static void reply(unsigned nonce,const char *text) {
+  char frame[16385];
+  int bytes = snprintf(frame,sizeof frame,"%u\t%s",nonce,text);
+  assert(bytes > 0 && (size_t)bytes < sizeof frame);
+  on_frame(PLAN_EVIDENCE_FRAME,frame);
+}
+
+int main(int argc,char **argv) {
+  assert(argc == 2 && linux_font_load(argv[1]) >= 2);
+  desktop_set_language(1);
+  draw(NULL);
+  window_close(WIN_WIFI);
+  on_frame('{',"open");
+  on_frame('=',"f638c53a-4ed4-4d21-9108-b75d2bd682d5\tpaused\t0\t4\t盤點本機硬體");
+  on_frame('+',"0\t核對根目錄的磁碟容量");
+  const struct Window *window = window_get(WIN_PLANS);
+  int w = window->w-4, h = window->h-40;
+  tap(80,113);
+  on_frame('%',"已保存 CPU、磁碟容量與程序讀值。");
+  tap(w-92,22);
+  assert(view == READINGS && evidence.waiting);
+  unsigned list = evidence.nonce;
+  reply(list+1,"e\n");
+  assert(evidence.waiting);
+  reply(list,"l\nr\tcli.cpu_activity\nr\tcli.disk_usage\nf\tcli.process_identity\n");
+  assert(evidence.count == 3 && evidence.rows[2].state == 'f' && !evidence.waiting);
+  draw(getenv("AOS_PLAN_EVIDENCE_SCREENSHOT"));
+  tap(65,EVIDENCE_TOP+EVIDENCE_ROW+12);
+  assert(view == READING && evidence.waiting && evidence.reading == 2);
+  char body[4096] = "p\t0\t2\ncli.disk_usage\n{\"path\":\"/\"}\n根目錄磁碟容量\n";
+  for (int i = 0; i < 40; ++i) strcat(body,"磁碟空間與用量的實際取樣\n");
+  reply(evidence.nonce,body);
+  assert(!evidence.waiting && evidence.pages == 2);
+  draw(NULL);
+  linux_window_scroll(window->x+30,window->y+125,3);
+  assert(evidence.line > 0 && scroll_bar_visible(&evidence.scroll));
+  plan_evidence_tick(evidence.scroll.expires);
+  assert(!scroll_bar_visible(&evidence.scroll));
+  tap(80,h-31);
+  char copied[CLIPBOARD_CAPACITY];
+  assert(clipboard_paste(copied) && !strncmp(copied,"根目錄磁碟容量\n",sizeof "根目錄磁碟容量\n"-1));
+  assert(!strstr(copied,"{\"path\""));
+  assert(linux_surface_key(KEY_RIGHT,true) && evidence.waiting && evidence.requested == 1);
+  reply(evidence.nonce,"p\t1\t2\ncli.disk_usage\n\n最後一頁");
+  assert(evidence.page == 1 && evidence.line == 0 && !evidence.waiting);
+  assert(linux_surface_key(KEY_LEFT,true) && evidence.waiting && evidence.requested == 0);
+  unsigned pending = evidence.nonce;
+  assert(linux_surface_key(KEY_ESCAPE,true) && view == READINGS && !evidence.waiting);
+  reply(pending,"p\t1\t2\ncli.disk_usage\n\n不應顯示");
+  assert(view == READINGS && evidence.count == 3);
+  assert(linux_surface_key(KEY_DOWN,true) && evidence.selected == 2);
+  assert(linux_surface_key(KEY_ENTER,true) && view == READING && evidence.reading == 3);
+  plan_evidence_tick(evidence.sent+EVIDENCE_WAIT_MS);
+  assert(evidence.failed && !evidence.waiting);
+  tap(83,118);
+  assert(evidence.waiting && evidence.reading == 3);
+  reply(evidence.nonce,"p\t0\t1\ncli.process_identity\n{\"pid\":\"123\"}\n{\"error\":\"程序已結束\"}");
+  assert(!evidence.failed && !evidence.waiting && strstr(evidence.body,"程序已結束"));
+  puts("計畫證據的清單、原文捲動、複製、分頁、過期回覆及重試均通過。");
+}

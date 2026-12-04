@@ -1,8 +1,16 @@
 #pragma once
 #include <stdbool.h>
+#include <stdint.h>
+enum { PLAN_EVIDENCE_FRAME = 0x17 };
 void plan_view_frame(char type,const char *s);
 void plan_view_open(void), plan_view_draw(int w,int h);
 bool plan_view_tap(int x,int y,int w,int h);
 char *plan_editor(void);
 void plan_submit(void);
 bool plan_active(void);
+void plan_evidence_frame(const char *text);
+void plan_evidence_scroll(int lines,int w,int h);
+void plan_evidence_hover(int x,int y,int w,int h);
+bool plan_evidence_motion(int y,bool down,int w,int h);
+bool plan_evidence_key(unsigned key,bool down,int w,int h);
+void plan_evidence_tick(uint64_t now);

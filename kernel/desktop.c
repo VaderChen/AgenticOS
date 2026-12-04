@@ -2309,6 +2309,7 @@ void on_frame(char type, const char *text) {
     case '&': host_operation = *text; break;
     case 0x1b: linux_vault_frame(text); break;
     case TOOL_LOG_FRAME: tool_log_frame(text); break;
+    case PLAN_EVIDENCE_FRAME: plan_evidence_frame(text); break;
     case '>': linux_speech_rate_frame(text); break;
     case 'o':
         app_frame(type,text);

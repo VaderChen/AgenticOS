@@ -1,13 +1,17 @@
 #include "controls.h"
+#include "clipboard.h"
+#include "collection.h"
 #include "plan-view.h"
 #include "icons.h"
 #include "strings.h"
 #include "surface.h"
+#include "tab-strip.h"
 #include "windows.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-enum { LIST, DETAIL, EDIT, RESULT };
+enum { LIST, DETAIL, EDIT, RESULT, READINGS, READING };
+enum { READINGS_MAX = 8, EVIDENCE_ROW = 36, EVIDENCE_TOP = 54, EVIDENCE_WAIT_MS = 15000 };
 static struct Row {
   char id[37], state[16], goal[512];
   int done, total;
@@ -15,6 +19,17 @@ static struct Row {
 static char titles[12][304], goal[2049], result[16385], note[2401];
 static int view, page, pages, count, steps, round_num, step_top, text_scroll;
 static bool activity, editing_feedback;
+static int result_step;
+static struct {
+  struct { char state, command[97]; } rows[READINGS_MAX];
+  char command[97], body[13316];
+  size_t output_at, count, top, selected, line, extent, reading, page, pages, requested;
+  uint64_t sent;
+  unsigned nonce;
+  int measured_w;
+  bool waiting, failed;
+  struct ScrollBarInput scroll;
+} evidence;
 static void request(const char *cmd, const char *arg) {
   char out[4150];
   snprintf(out, sizeof out, "%s\t%s", cmd, arg);
@@ -39,6 +54,7 @@ static bool running(const char *key) {
 bool plan_active(void) { return activity; }
 void plan_view_open(void) {
   view = LIST;
+  evidence.waiting = evidence.scroll.dragging = false;
   request("list", "0");
 }
 char *plan_editor(void) { return view == EDIT ? goal : NULL; }
@@ -57,6 +73,7 @@ void plan_submit(void) {
 void plan_view_frame(char type, const char *s) {
   if (type == '{') {
     view = DETAIL;
+    evidence.waiting = evidence.scroll.dragging = false;
     step_top = 0;
     window_open(WIN_PLANS);
   } else if (type == '[') {
@@ -89,9 +106,217 @@ void plan_view_frame(char type, const char *s) {
     snprintf(note, sizeof note, "%s", s);
   else if (type == '%') {
     view = RESULT;
+    evidence.waiting = evidence.scroll.dragging = false;
     text_scroll = 0;
     snprintf(result, sizeof result, "%s", s);
   }
+}
+
+static void request_evidence(size_t reading, size_t page) {
+  if (!++evidence.nonce) ++evidence.nonce;
+  evidence.reading = reading;
+  evidence.requested = page;
+  evidence.sent = hal.millis();
+  evidence.waiting = true;
+  evidence.failed = false;
+  evidence.scroll.dragging = false;
+  char request[128];
+  snprintf(request,sizeof request,"%u\t%s\t%d\t%zu\t%zu",evidence.nonce,current.id,result_step,reading,page);
+  send_frame(PLAN_EVIDENCE_FRAME,request);
+  desktop_invalidate();
+}
+
+void plan_evidence_frame(const char *text) {
+  if (!evidence.waiting || (view != READINGS && view != READING)) return;
+  char kind;
+  unsigned nonce;
+  int used = 0;
+  if (sscanf(text,"%u\t%c%n",&nonce,&kind,&used) != 2 || nonce != evidence.nonce) return;
+  text += used;
+  if (kind == 'l' && view == READINGS && *text == '\n') {
+    evidence.count = 0;
+    while (*++text && evidence.count < READINGS_MAX) {
+      const char *end = strchr(text,'\n');
+      if (!end || end-text < 2 || end-text > (int)sizeof evidence.rows[0].command+1 || text[1] != '\t') return;
+      size_t row = evidence.count++;
+      evidence.rows[row].state = *text;
+      snprintf(evidence.rows[row].command,sizeof evidence.rows[row].command,"%.*s",(int)(end-text-2),text+2);
+      text = end;
+    }
+  } else if (kind == 'p' && view == READING) {
+    size_t page, pages;
+    used = 0;
+    if (sscanf(text,"\t%zu\t%zu%n",&page,&pages,&used) != 2 || text[used] != '\n' ||
+        page != evidence.requested || page >= pages) return;
+    text += used+1;
+    const char *command_end = strchr(text,'\n');
+    const char *args_end = command_end ? strchr(command_end+1,'\n') : NULL;
+    if (!args_end || command_end-text >= (int)sizeof evidence.command) return;
+    int args_bytes = (int)(args_end-command_end-1);
+    int bytes = snprintf(evidence.body,sizeof evidence.body,"%.*s%s%s",args_bytes,command_end+1,
+                         args_bytes ? "\n\n" : "",args_end+1);
+    if (bytes < 0 || (size_t)bytes >= sizeof evidence.body) return;
+    snprintf(evidence.command,sizeof evidence.command,"%.*s",(int)(command_end-text),text);
+    evidence.output_at = args_bytes ? (size_t)args_bytes+2 : 0;
+    evidence.page = page;
+    evidence.pages = pages;
+    evidence.line = 0;
+    evidence.measured_w = 0;
+  } else if (kind == 'e' && *text == '\n') {
+    evidence.failed = true;
+  } else return;
+  evidence.waiting = false;
+  desktop_invalidate();
+}
+
+static struct ListView evidence_rows(int w,int h) {
+  return list_view((struct ControlRect){12,EVIDENCE_TOP,w-43,h-EVIDENCE_TOP-12},EVIDENCE_ROW);
+}
+static int reading_height(int h) { return h > EVIDENCE_TOP+51 ? h-EVIDENCE_TOP-51 : 1; }
+static struct ScrollBar evidence_bar(int w,int h) {
+  if (view == READINGS) {
+    struct ListView list = evidence_rows(w,h);
+    return scroll_bar((struct ControlRect){w-30,EVIDENCE_TOP,20,list.area.h},
+                      evidence.count,(size_t)list.rows,evidence.top);
+  }
+  if (evidence.measured_w != w) {
+    evidence.measured_w = w;
+    int height = wrap(22,0,w-39,evidence.body,1,0,INK);
+    evidence.extent = height > 0 ? (size_t)height : 0;
+  }
+  return scroll_bar((struct ControlRect){w-30,EVIDENCE_TOP,20,reading_height(h)},
+                    evidence.extent,(size_t)reading_height(h),evidence.line);
+}
+static struct ControlRect reading_arrow(int w,int h,bool forward) {
+  return (struct ControlRect){w-(forward ? 54 : 154),h-44,40,34};
+}
+static void draw_evidence(int w,int h) {
+  const char *title = view == READING && *evidence.command ? evidence.command : tr(T_plan_evidence);
+  row_label(51,5,w-67,42,title,INK,1,false);
+  control_card(9,48,w-18,h-53);
+  if (evidence.waiting || evidence.failed) {
+    if (evidence.waiting) linux_activity(20,64,ACCENT);
+    else control_action(19,105,145,IC_RELOAD,tr(T_hardware_refresh),false);
+    label(evidence.waiting ? 45 : 20,65,tr(evidence.waiting ? T_plan_evidence_loading : T_plan_evidence_error),DIM,1,w-22);
+    return;
+  }
+  struct ScrollBar bar = evidence_bar(w,h);
+  if (view == READINGS) {
+    if (evidence.top > bar.last) evidence.top = bar.last;
+    struct ListView list = evidence_rows(w,h);
+    if (!evidence.count) label(20,66,tr(T_plan_evidence_empty),DIM,1,w-22);
+    for (int row = 0; row < list.rows && evidence.top+(size_t)row < evidence.count; ++row) {
+      size_t index = evidence.top+(size_t)row;
+      struct ControlRect r = list_view_row(list,row);
+      list_view_row_draw(r,index == evidence.selected,index%2 != 0);
+      bool failed = evidence.rows[index].state == 'f';
+      linux_icon(failed ? IC_INFO : IC_CHECK,20,r.y+8,19,failed ? 0x9b302c : ACCENT,0);
+      row_label(48,r.y,r.w-231,r.h,evidence.rows[index].command,INK,1,false);
+      row_label(w-197,r.y,135,r.h,tr(failed ? T_tool_log_failed : T_tool_log_returned),DIM,1,false);
+      linux_icon(IC_FORWARD,w-59,r.y+9,17,ACCENT,0);
+    }
+  } else {
+    if (evidence.line > bar.last) evidence.line = bar.last;
+    wrap(22,EVIDENCE_TOP-(int)evidence.line,w-39,evidence.body,EVIDENCE_TOP,h-49,INK);
+    rect(20,h-49,w-40,1,LINE);
+    control_action(17,h-44,124,IC_COPY,tr(T_plan_copy_evidence_page),false);
+    if (evidence.pages > 1) {
+      char page[48];
+      snprintf(page,sizeof page,"%zu / %zu",evidence.page+1,evidence.pages);
+      row_label(w-113,h-44,57,34,page,DIM,1,true);
+      if (evidence.page > 0) tab_icon(reading_arrow(w,h,false),IC_BACK);
+      if (evidence.page+1 < evidence.pages) tab_icon(reading_arrow(w,h,true),IC_FORWARD);
+    }
+  }
+  scroll_bar_draw(bar,&evidence.scroll);
+}
+
+static void evidence_back(void) {
+  evidence.waiting = evidence.failed = evidence.scroll.dragging = false;
+  view = view == READING ? READINGS : RESULT;
+  desktop_invalidate();
+}
+
+static void reading_page(bool forward) {
+  if (view != READING || evidence.waiting || evidence.failed) return;
+  if (forward && evidence.page+1 < evidence.pages) request_evidence(evidence.reading,evidence.page+1);
+  if (!forward && evidence.page) request_evidence(evidence.reading,evidence.page-1);
+}
+
+static void select_reading(size_t index) {
+  evidence.selected = index;
+  view = READING;
+  evidence.command[0] = 0;
+  request_evidence(index+1,0);
+}
+
+static void evidence_tap(int x,int y,int w,int h) {
+  if (evidence.waiting) return;
+  if (evidence.failed) {
+    if (control_contains((struct ControlRect){19,105,145,36},x,y)) request_evidence(evidence.reading,evidence.requested);
+    return;
+  }
+  size_t *top = view == READINGS ? &evidence.top : &evidence.line;
+  if (scroll_bar_press(evidence_bar(w,h),&evidence.scroll,x,y,hal.millis(),top)) {
+    desktop_invalidate();
+  } else if (view == READINGS) {
+    int hit = list_view_hit(evidence_rows(w,h),x,y);
+    if (hit < 0 || evidence.top+(size_t)hit >= evidence.count) return;
+    select_reading(evidence.top+(size_t)hit);
+  } else if (control_contains((struct ControlRect){17,h-44,124,36},x,y)) {
+    clipboard_copy(evidence.body+evidence.output_at);
+  } else if (control_contains(reading_arrow(w,h,false),x,y)) reading_page(false);
+  else if (control_contains(reading_arrow(w,h,true),x,y)) reading_page(true);
+}
+
+void plan_evidence_scroll(int lines,int w,int h) {
+  if ((view != READINGS && view != READING) || evidence.waiting || evidence.failed) return;
+  size_t *top = view == READINGS ? &evidence.top : &evidence.line;
+  *top = scroll_step(*top,evidence_bar(w,h).last,view == READINGS ? lines : lines*19);
+  scroll_bar_show(&evidence.scroll,hal.millis());
+  desktop_invalidate();
+}
+void plan_evidence_hover(int x,int y,int w,int h) {
+  if ((view == READINGS || view == READING) && !evidence.waiting && !evidence.failed && x >= w-30 &&
+      scroll_bar_hover(evidence_bar(w,h),&evidence.scroll,x,y,hal.millis())) desktop_invalidate();
+}
+bool plan_evidence_motion(int y,bool down,int w,int h) {
+  if (!evidence.scroll.dragging) return false;
+  size_t *top = view == READINGS ? &evidence.top : &evidence.line;
+  if (scroll_bar_motion(evidence_bar(w,h),&evidence.scroll,y,down,hal.millis(),top)) desktop_invalidate();
+  return true;
+}
+bool plan_evidence_key(unsigned key,bool down,int w,int h) {
+  if (view != READINGS && view != READING) return false;
+  if (view == READINGS && key != KEY_ESCAPE) {
+    if (key != KEY_DOWN && key != KEY_UP && key != KEY_ENTER && key != KEY_KP_ENTER) return false;
+    if (!down || evidence.waiting || evidence.failed || !evidence.count) return true;
+    if (key == KEY_ENTER || key == KEY_KP_ENTER) {
+      select_reading(evidence.selected);
+    } else {
+      size_t visible = (size_t)evidence_rows(w,h).rows;
+      evidence.selected = scroll_step(evidence.selected,evidence.count-1,key == KEY_DOWN ? 1 : -1);
+      if (evidence.selected < evidence.top) evidence.top = evidence.selected;
+      if (visible && evidence.selected-evidence.top >= visible) evidence.top = evidence.selected-visible+1;
+      scroll_bar_show(&evidence.scroll,hal.millis());
+      desktop_invalidate();
+    }
+    return true;
+  }
+  switch (key) {
+  case KEY_ESCAPE: if (down) evidence_back(); return true;
+  case KEY_DOWN: case KEY_UP: if (down) plan_evidence_scroll(key == KEY_DOWN ? 1 : -1,w,h); return true;
+  case KEY_RIGHT: case KEY_LEFT: if (down) reading_page(key == KEY_RIGHT); return true;
+  default: return false;
+  }
+}
+void plan_evidence_tick(uint64_t now) {
+  if (evidence.waiting && now-evidence.sent >= EVIDENCE_WAIT_MS) {
+    evidence.waiting = false;
+    evidence.failed = true;
+    desktop_invalidate();
+  }
+  if (scroll_bar_tick(&evidence.scroll,now)) desktop_invalidate();
 }
 static void pager(int w, int h) {
   linux_icon(IC_UP, w - 96, h - 38, 24, ACCENT, 0);
@@ -132,6 +357,10 @@ void plan_view_draw(int w, int h) {
     return;
   }
   linux_icon(IC_BACK, 13, 13, 24, ACCENT, 0);
+  if (view == READINGS || view == READING) {
+    draw_evidence(w,h);
+    return;
+  }
   if (view == EDIT) {
     label(51, 16, tr(editing_feedback ? T_plan_feedback : T_plan_goal), INK, 1,
           w - 12);
@@ -146,6 +375,7 @@ void plan_view_draw(int w, int h) {
     return;
   }
   if (view == RESULT) {
+    control_action(w-181,7,167,IC_INFO,tr(T_plan_evidence),false);
     int extent = wrap(18, 0, w - 20, result, 1, 0, INK);
     int max = extent > h - 110 ? extent - (h - 110) : 0;
     if (text_scroll > max)
@@ -218,10 +448,16 @@ bool plan_view_tap(int x, int y, int w, int h) {
     return false;
   }
   if (x < 48 && y < 50) {
-    if (view == RESULT) {
+    if (view == READINGS || view == READING) {
+      evidence_back();
+    } else if (view == RESULT) {
       view = DETAIL;
     } else
       plan_view_open();
+    return false;
+  }
+  if (view == READINGS || view == READING) {
+    evidence_tap(x,y,w,h);
     return false;
   }
   if (view == EDIT) {
@@ -232,6 +468,12 @@ bool plan_view_tap(int x, int y, int w, int h) {
     return false;
   }
   if (view == RESULT) {
+    if (control_contains((struct ControlRect){w-181,7,167,36},x,y)) {
+      view = READINGS;
+      evidence.top = evidence.selected = 0;
+      request_evidence(0,0);
+      return false;
+    }
     if (y >= h - 48 && x >= w - 110) {
       text_scroll += x < w - 64 ? -120 : 120;
       if (text_scroll < 0)
@@ -266,6 +508,7 @@ bool plan_view_tap(int x, int y, int w, int h) {
   } else if (y >= 102 && (y - 102) / 36 < shown) {
     int i = step_top + (y - 102) / 36;
     if (i < steps) {
+      result_step = i;
       char a[64];
       snprintf(a, sizeof a, "%s\t%d", current.id, i);
       request("result", a);
