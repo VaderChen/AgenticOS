@@ -1,6 +1,8 @@
 //! 桌面檔案管理員和終端機共用的 Linux 檔案操作。
 #[path = "files/archive.rs"]
 mod archive;
+#[path = "files/favorites.rs"]
+mod favorites;
 #[path = "files/image_preview.rs"]
 mod image_preview;
 #[path = "files/info.rs"]
@@ -27,7 +29,7 @@ use std::{
 const PAGE: usize = 24;
 const PREVIEW: usize = 8192;
 const USAGE: &str = "請執行 agenticos --files --help 查看檔案與垃圾桶指令";
-const HELP: &str = "一般 Linux 檔案操作\n  ls 目錄                         列出內容\n  find 目錄 -iname '*關鍵字*'       搜尋檔名\n  head -c 8192 檔案                預覽檔案開頭\n  mkdir 目錄                       新增資料夾\n  cp -Rn 來源 目的目錄              複製並保留同名項目\n  mv -n 來源 目的路徑               移動或更名並保留同名項目\n\nAgenticOS 垃圾桶\n  agenticos --files trash 路徑\n  agenticos --files trash-list [起始項目]\n  agenticos --files restore 項目識別碼";
+const HELP: &str = "一般 Linux 檔案操作\n  ls 目錄                         列出內容\n  find 目錄 -iname '*關鍵字*'       搜尋檔名\n  head -c 8192 檔案                預覽檔案開頭\n  mkdir 目錄                       新增資料夾\n  cp -Rn 來源 目的目錄              複製並保留同名項目\n  mv -n 來源 目的路徑               移動或更名並保留同名項目\n\nAgenticOS 垃圾桶\n  agenticos --files trash 路徑\n  agenticos --files trash-list [起始項目]\n  agenticos --files restore 項目識別碼\n\nAgenticOS 常用資料夾\n  agenticos --files favorites\n  agenticos --files favorite-add 目錄\n  agenticos --files favorite-remove 路徑";
 
 struct Entry {
     name: OsString,
@@ -452,6 +454,13 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool) -> io::Result<()> 
         _ => (None, args),
     };
     match args {
+        [cmd] if cmd == "favorites" => favorites::run(None, out, ui),
+        [cmd, path] if cmd == "favorite-add" => {
+            favorites::run(Some(favorites::Change::Add(Path::new(path))), out, ui)
+        }
+        [cmd, path] if cmd == "favorite-remove" => {
+            favorites::run(Some(favorites::Change::Remove(Path::new(path))), out, ui)
+        }
         [cmd, path, first] if ui && cmd == "archive-list" => {
             let first = first
                 .to_str()
@@ -563,6 +572,9 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
     let archive = ui && commands.first().is_some_and(|cmd| {
         matches!(cmd.to_str(), Some("archive-list" | "archive-pack" | "archive-unpack"))
     });
+    let favorite = ui && commands.first().is_some_and(|cmd| {
+        matches!(cmd.to_str(), Some("favorites" | "favorite-add" | "favorite-remove"))
+    });
     let result = if archive {
         archive::bound_worker_memory().and_then(|()| execute(commands, &mut out, ui))
     } else {
@@ -585,6 +597,7 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
                 ErrorKind::InvalidData if archive => "archive_invalid",
                 ErrorKind::Unsupported if password => "archive_password",
                 ErrorKind::Unsupported if archive => "archive_unsupported",
+                ErrorKind::FileTooLarge if favorite => "favorites_full",
                 ErrorKind::FileTooLarge => "preview_limits",
                 ErrorKind::InvalidData | ErrorKind::Unsupported => "unsupported",
                 ErrorKind::InvalidInput => "invalid",

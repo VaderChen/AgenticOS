@@ -25,14 +25,14 @@
 enum { PAGE = 24, ROW = 32, TOP = 76, DIRECTORY_TOP = 106, OUTPUT_BYTES = 64 * 1024, NAME = 256 };
 enum { PREVIEW_TOP = 52, PREVIEW_EDGE = 18, PREVIEW_FOOT = 56, IMAGE_W = 1600, IMAGE_H = 1200 };
 enum Request { LIST, FOLDERS, PREVIEW, OPEN_LINK, ADJACENT_PAGE, CHANGE, COPY_ITEM, MOVE_ITEM, TRASH_LIST,
-               TRASH_ITEM, RESTORE_ITEM, SEARCH_FILES, INFO_ITEM, INFO_USAGE, ZIP_LIST, ZIP_PACK, ZIP_UNPACK };
+               TRASH_ITEM, RESTORE_ITEM, SEARCH_FILES, INFO_ITEM, INFO_USAGE, ZIP_LIST, ZIP_PACK, ZIP_UNPACK, FAVORITES };
 enum View { BROWSER, TEXT, IMAGE, PREVIEW_ITEM, NEW_FOLDER, RENAME, TRASH, SEARCH_FORM, SEARCH_RESULTS, PROPERTIES, ZIP_CONTENT };
 enum SearchAction { SEARCH_STAY, SEARCH_BACK, SEARCH_EDIT, SEARCH_OPEN, SEARCH_PEEK, SEARCH_LOCATE, SEARCH_INFO };
 enum ScrollTarget { SCROLL_NONE, SCROLL_FILES, SCROLL_TREE };
 enum SortColumn { SORT_NAME, SORT_SIZE, SORT_MODIFIED, SORT_COLUMNS };
 enum ListFormat { LIST_LEGACY, LIST_DETAILS, LIST_TRASH };
 enum ListingAPI { LISTING_UNCHECKED, LISTING_LEGACY, LISTING_SORTED };
-enum { TREE_LIMIT = 512, FILE_TABS = 8 };
+enum { TREE_LIMIT = 512, FILE_TABS = 8, FAVORITES_LIMIT = 32 };
 struct FileOrder { enum SortColumn column; bool descending; };
 struct Entry {
   char kind;
@@ -58,6 +58,7 @@ struct FolderNode {
   unsigned title;
   bool expanded;
 };
+struct Favorite { char *path, *label; };
 struct ZipEntry {
   uint64_t size, compressed;
   char *name;
@@ -108,13 +109,14 @@ static struct {
   struct FolderNode *tree;
   struct Files *tree_reader;
   char *home;
+  struct Favorite favorites[FAVORITES_LIMIT];
   char transfer_path[PATH_MAX], transfer_label[NAME * 3];
   char menu_path[PATH_MAX], menu_label[NAME * 3];
   uint64_t transfer_revision;
-  int tree_count, tree_top, menu_index;
+  int tree_count, tree_top, menu_index, favorite_count;
   struct ScrollBarInput tree_scroll;
   enum ListingAPI listing_api;
-  bool cut, tree_dirty, menu_protected;
+  bool cut, tree_dirty, menu_protected, menu_shortcut, favorites_checked, favorites_usable;
 } workspace;
 enum { SEARCH_LIMIT = 512 };
 
@@ -175,6 +177,22 @@ static void clear_tree(void) {
   free(workspace.tree);
   workspace.tree = NULL;
   workspace.tree_top = 0;
+}
+static void clear_favorites(void) {
+  for (int i = 0; i < workspace.favorite_count; ++i) free(workspace.favorites[i].path);
+  workspace.favorite_count = 0;
+}
+static int favorite_index(const char *path) {
+  for (int i = 0; i < workspace.favorite_count; ++i)
+    if (!strcmp(workspace.favorites[i].path,path)) return i;
+  return -1;
+}
+static bool favorites_pending(void) {
+  for (int i = 0; i < tab_count; ++i)
+    if (tabs[i]->child > 0 && tabs[i]->request == FAVORITES) return true;
+  for (const struct Files *tab = closed_tabs; tab; tab = tab->closed_next)
+    if (tab->request == FAVORITES) return true;
+  return false;
 }
 
 static bool run_request(enum Request request, const char *path, char *const args[]) {
@@ -299,12 +317,15 @@ static void dispose_tab(void) {
     case ADJACENT_PAGE: case FOLDERS: case INFO_ITEM: case INFO_USAGE: case ZIP_LIST:
       kill(files->child,SIGTERM);
       break;
+    case FAVORITES:
+      workspace.favorites_checked = false;
+      break;
     default:
       workspace.tree_dirty = true;
       break;
     }
   }
-  end_stream();
+  if (files->child <= 0 || files->request != FAVORITES) end_stream();
   clear_matches();
   clear_preview();
   free(files->list_path);
@@ -338,6 +359,7 @@ void files_close(void) {
     dispose_tab();
   }
   clear_tree();
+  clear_favorites();
   free(workspace.home);
   memset(&workspace,0,sizeof workspace);
   memset(tabs,0,sizeof tabs);
@@ -358,6 +380,37 @@ static bool unhex(const char *text, char *dest, size_t capacity) {
   }
   dest[bytes / 2] = 0;
   return bytes != 0;
+}
+
+static bool favorites_received(char *body) {
+  struct Favorite list[FAVORITES_LIMIT];
+  int count = 0;
+  bool valid = body != NULL;
+  while (valid && *body) {
+    char *line = strsep(&body,"\n"), *raw = strsep(&line,"\t");
+    char decoded[PATH_MAX];
+    if (!body || !line || !*line || count == FAVORITES_LIMIT ||
+        !unhex(raw,decoded,sizeof decoded) || decoded[0] != '/' || strlen(line) >= NAME*3) {
+      valid = false;
+      break;
+    }
+    size_t path_bytes = strlen(decoded)+1;
+    char *data = malloc(path_bytes+strlen(line)+1);
+    if (!data) { valid = false; break; }
+    memcpy(data,decoded,path_bytes);
+    list[count++] = (struct Favorite){data,strcpy(data+path_bytes,line)};
+  }
+  if (!valid) {
+    for (int i = 0; i < count; ++i) free(list[i].path);
+    return false;
+  }
+  clear_favorites();
+  memcpy(workspace.favorites,list,(size_t)count*sizeof *list);
+  workspace.favorite_count = count;
+  workspace.favorites_usable = true;
+  workspace.tree_top = 0;
+  scroll_bar_show(&workspace.tree_scroll,hal.millis());
+  return true;
 }
 
 static const char *tree_path(const struct FolderNode *node) {
@@ -519,6 +572,7 @@ static unsigned error_message(const char *code) {
     {"archive_invalid", T_files_zip_invalid}, {"archive_unsupported", T_files_zip_unsupported},
     {"archive_password", T_files_zip_password},
     {"archive_limit", T_files_zip_limit}, {"archive_full", T_files_zip_full},
+    {"favorites_full", T_files_favorites_full},
   };
   for (unsigned i = 0; i < sizeof errors / sizeof errors[0]; i++)
     if (!strcmp(code, errors[i].code)) return errors[i].text;
@@ -633,6 +687,12 @@ static void response(void) {
   }
   char *body = files->output;
   char *header = strsep(&body, "\n");
+  if (files->request == FAVORITES) {
+    if (!strcmp(header,"E\tinvalid") && !workspace.favorites_usable) { notify(0); return; }
+    notify(!strncmp(header,"E\t",2) ? error_message(header+2) :
+           !strcmp(header,"Q") && favorites_received(body) ? 0 : T_files_io);
+    return;
+  }
   if (files->request == LIST && files->list_path) {
     char *path = files->list_path;
     files->list_path = NULL;
@@ -915,9 +975,15 @@ void files_poll(void) {
   struct Files **next = &closed_tabs;
   while (*next) {
     struct Files *tab = *next;
+    if (tab->stream >= 0) {
+      /* 常用資料夾的寫入可跨分頁關閉完成。收掉已無視窗接收的回覆。 */
+      char discard[4096];
+      for (int i = 0; i < 4 && read(tab->stream,discard,sizeof discard)>0; ++i) {}
+    }
     pid_t reaped = waitpid(tab->child,NULL,WNOHANG);
     if (reaped > 0 || (reaped < 0 && errno == ECHILD)) {
       *next = tab->closed_next;
+      if (tab->stream >= 0) close(tab->stream);
       free(tab);
     } else {
       next = &tab->closed_next;
@@ -932,6 +998,11 @@ void files_poll(void) {
     workspace.tree_dirty = false;
     clear_tree();
     desktop_invalidate();
+  }
+  if (files && files->child <= 0 && !files->notice && (files->view == BROWSER || files->view == TRASH) && *files->dir &&
+      !workspace.favorites_checked && !favorites_pending()) {
+    workspace.favorites_checked = true;
+    start(FAVORITES,"favorites",NULL,NULL);
   }
 }
 
@@ -1323,6 +1394,8 @@ static struct ListView file_rows(int w, int h) {
 static struct ListView folder_rows(int h) {
   return list_view((struct ControlRect){12,100,148,h-155},ROW);
 }
+static int shortcut_rows(void) { return workspace.favorite_count ? workspace.favorite_count+1 : 0; }
+static int sidebar_count(void) { return shortcut_rows()+workspace.tree_count; }
 static struct ListView info_list(int w, int h) {
   return list_view((struct ControlRect){12,52,w-48,h-134},34);
 }
@@ -1347,7 +1420,7 @@ static struct ScrollBar file_bar(int w, int h) {
 }
 static struct ScrollBar folder_bar(struct ListView list) {
   return scroll_bar((struct ControlRect){160,list.area.y,20,list.area.h},
-                    (size_t)workspace.tree_count,(size_t)list.rows,(size_t)workspace.tree_top);
+                    (size_t)sidebar_count(),(size_t)list.rows,(size_t)workspace.tree_top);
 }
 
 static void folder_toggle(int index) {
@@ -1380,7 +1453,12 @@ static void folder_tap(int x, int y, int h) {
   struct ListView rows = folder_rows(h);
   int row = list_view_hit(rows,x,y);
   if (row < 0) return;
-  int index = workspace.tree_top+row;
+  int index = workspace.tree_top+row-shortcut_rows();
+  if (index < 0) {
+    int favorite = workspace.tree_top+row-1;
+    if (favorite >= 0) list(workspace.favorites[favorite].path,0);
+    return;
+  }
   if (index >= workspace.tree_count) return;
   const struct FolderNode *node = &workspace.tree[index];
   if (node->next || tree_view_disclosure_hit(list_view_row(rows,row),node->depth,x)) {
@@ -1419,9 +1497,23 @@ bool files_context(int x, int y, int w, int h) {
 
 bool files_folder_context(int x, int y, int w, int h) {
   workspace.menu_path[0] = 0;
+  workspace.menu_shortcut = false;
   if (!files || content_left(w)==12 || (files->view!=BROWSER && files->view!=TRASH)) return false;
-  int row = list_view_hit(folder_rows(h),x,y), index = workspace.tree_top+row;
-  if (row < 0 || index >= workspace.tree_count) return false;
+  int row = list_view_hit(folder_rows(h),x,y);
+  if (row < 0) return false;
+  int index = workspace.tree_top+row-shortcut_rows();
+  if (index < 0) {
+    int favorite = workspace.tree_top+row-1;
+    if (favorite < 0) return false;
+    const struct Favorite *pin = &workspace.favorites[favorite];
+    snprintf(workspace.menu_path,sizeof workspace.menu_path,"%s",pin->path);
+    snprintf(workspace.menu_label,sizeof workspace.menu_label,"%s",pin->label);
+    workspace.menu_index = favorite;
+    workspace.menu_protected = true;
+    workspace.menu_shortcut = true;
+    return true;
+  }
+  if (index >= workspace.tree_count) return false;
   const struct FolderNode *node = &workspace.tree[index];
   const char *path = tree_path(node);
   if (!path || node->next) return false;
@@ -1433,17 +1525,47 @@ bool files_folder_context(int x, int y, int w, int h) {
 }
 
 static const struct FolderNode *folder_menu_node(void) {
-  if (!*workspace.menu_path || workspace.menu_index >= workspace.tree_count) return NULL;
+  if (workspace.menu_shortcut || !*workspace.menu_path || workspace.menu_index >= workspace.tree_count) return NULL;
   const struct FolderNode *node = &workspace.tree[workspace.menu_index];
   const char *path = tree_path(node);
   return path && !node->next && !strcmp(path,workspace.menu_path) ? node : NULL;
 }
 
+static bool favorite_available(void) {
+  return workspace.favorites_usable && files->child <= 0 && !favorites_pending();
+}
+static void change_favorite(const char *path) {
+  start(FAVORITES,favorite_index(path) >= 0 ? "favorite-remove" : "favorite-add",path,NULL);
+}
+static bool selected_folder_path(char path[PATH_MAX]) {
+  int index = files->selection;
+  if (index < 0) return false;
+  if (files->view == SEARCH_RESULTS) {
+    if (index >= files->match_count || files->matches[index].kind != 'd') return false;
+    snprintf(path,PATH_MAX,"%s",files->matches[index].path);
+    return true;
+  }
+  if (files->view != BROWSER || index >= files->count || files->entries[index].kind != 'd' || !*files->dir)
+    return false;
+  int bytes = snprintf(path,PATH_MAX,"%s/%s",strcmp(files->dir,"/") ? files->dir : "",files->entries[index].name);
+  return bytes > 0 && bytes < PATH_MAX;
+}
+unsigned files_favorite_caption(bool folder) {
+  char path[PATH_MAX];
+  bool saved = folder ? workspace.menu_shortcut || favorite_index(workspace.menu_path) >= 0 :
+               selected_folder_path(path) && favorite_index(path) >= 0;
+  return saved ? T_files_favorites_remove : T_files_favorites_add;
+}
+
 bool files_folder_can(enum FolderAction action) {
   if (!files || !*workspace.menu_path) return false;
+  if (workspace.menu_shortcut && action != FOLDER_OPEN && action != FOLDER_TAB &&
+      action != FOLDER_COPY_PATH && action != FOLDER_INFO && action != FOLDER_FAVORITE) return false;
   switch (action) {
   case FOLDER_TAB: return tab_count < FILE_TABS;
   case FOLDER_TOGGLE: return files->child <= 0 && !workspace.tree_reader && folder_menu_node();
+  case FOLDER_FAVORITE:
+    return favorite_available() && (workspace.menu_shortcut ? favorite_index(workspace.menu_path) >= 0 : !workspace.menu_protected);
   case FOLDER_COPY_PATH: return true;
   case FOLDER_COPY: return !workspace.menu_protected;
   case FOLDER_CUT: return !workspace.menu_protected;
@@ -1461,6 +1583,7 @@ bool files_folder_expanded(void) {
   const struct FolderNode *node = folder_menu_node();
   return node && node->expanded;
 }
+bool files_folder_shortcut(void) { return workspace.menu_shortcut; }
 static void prepare_transfer(const char *path, const char *label, bool cut) {
   snprintf(workspace.transfer_path,sizeof workspace.transfer_path,"%s",path);
   snprintf(workspace.transfer_label,sizeof workspace.transfer_label,"%s",label);
@@ -1476,6 +1599,7 @@ void files_folder_action(enum FolderAction action) {
   case FOLDER_OPEN: list(path,0); break;
   case FOLDER_TAB: new_tab(path); break;
   case FOLDER_TOGGLE: folder_toggle(workspace.menu_index); break;
+  case FOLDER_FAVORITE: change_favorite(path); break;
   case FOLDER_INFO: open_properties(path,workspace.menu_label,false); break;
   case FOLDER_ZIP_PACK: zip_change(path,false); break;
   case FOLDER_NEW: case FOLDER_RENAME:
@@ -1504,6 +1628,10 @@ void files_folder_action(enum FolderAction action) {
 
 bool files_can_transfer(enum FileAction action) {
   if (!files) return false;
+  if (action == FILE_FAVORITE) {
+    char path[PATH_MAX];
+    return favorite_available() && selected_folder_path(path);
+  }
   if (action == FILE_INFO) {
     if (files->selection < 0) return false;
     if (files->view == SEARCH_RESULTS)
@@ -1535,6 +1663,11 @@ void files_clear_transfer(void) {
 
 void files_transfer(enum FileAction action) {
   if (!files_can_transfer(action)) return;
+  if (action == FILE_FAVORITE) {
+    char path[PATH_MAX];
+    if (selected_folder_path(path)) change_favorite(path);
+    return;
+  }
   if (action == FILE_INFO) { files_show_info(); return; }
   if (action == FILE_ZIP_PACK || action == FILE_ZIP_UNPACK) {
     bool unpack = action == FILE_ZIP_UNPACK;
@@ -1564,6 +1697,11 @@ void files_transfer(enum FileAction action) {
 }
 
 static int parent_button_width(void) { return label_button_width(tr(T_files_parent),90); }
+static struct ControlRect favorite_button(int w) { return (struct ControlRect){w-46,45,34,30}; }
+static bool favorite_current(void) {
+  return files->view == BROWSER && files->dir[1] && favorite_available() &&
+         (!workspace.home || strcmp(files->dir,workspace.home));
+}
 static int transfer_x(int left, enum FileAction action) { return left+parent_button_width()+8+94*action; }
 static int transfer_width(enum FileAction action) { return action == FILE_PASTE ? 96 : 88; }
 
@@ -1688,7 +1826,7 @@ void files_scroll_tick(uint64_t now) {
 void files_scroll_at(int x, int y, int w, int h, int lines) {
   if (!files) return;
   if (tree_pane(w) && hit(x,y,12,100,168,folder_rows(h).area.h)) {
-    size_t last = scroll_last((size_t)workspace.tree_count,(size_t)folder_rows(h).rows);
+    size_t last = scroll_last((size_t)sidebar_count(),(size_t)folder_rows(h).rows);
     workspace.tree_top = (int)scroll_step((size_t)workspace.tree_top,last,lines);
     scroll_bar_show(&workspace.tree_scroll,hal.millis());
     desktop_invalidate();
@@ -1811,6 +1949,10 @@ void files_tap(int x, int y, int w, int h) {
   int navigation_width = left > 12 ? 168 : 128;
   if (hit(x,y,12,trash_y,navigation_width,36)) { trash_page(0); return; }
   if (!trash && hit(x,y,left>12?12:280,left>12?8:trash_y,navigation_width,36)) { files_find(); return; }
+  if (favorite_current() && control_contains(favorite_button(w),x,y)) {
+    change_favorite(files->dir);
+    return;
+  }
   if (files_can_transfer(FILE_TRASH) && hit(x,y,trash_action_x,trash_action_y,128,36)) {
     files_transfer(FILE_TRASH);
     return;
@@ -1825,6 +1967,7 @@ void files_tap(int x, int y, int w, int h) {
   else if (trash && hit(x,y,left,8,108,36)) list(*files->dir ? files->dir : ".", 0);
   else if (!trash && hit(x,y,left,8,parent_button_width(),36)) parent();
   else if (hit(x,y,w-104,8,92,36)) {
+    workspace.favorites_checked = false;
     tree_changed();
     if (trash || *files->dir) page(files->start); else list(".",0);
   }
@@ -1998,14 +2141,32 @@ static void draw_folders(int h, bool trash, bool folder_menu) {
   tree_roots();
   struct ListView list = folder_rows(h);
   const struct FolderNode *target = folder_menu ? folder_menu_node() : NULL;
-  int last = max_top(workspace.tree_count,list.rows);
+  int pinned_rows = shortcut_rows(), total = sidebar_count();
+  bool active_pin = !trash && favorite_index(files->dir) >= 0;
+  int last = max_top(total,list.rows);
   if (workspace.tree_top > last) workspace.tree_top = last;
-  for (int row = 0; row < list.rows && workspace.tree_top+row < workspace.tree_count; row++) {
-    const struct FolderNode *node = &workspace.tree[workspace.tree_top+row];
+  for (int row = 0; row < list.rows && workspace.tree_top+row < total; row++) {
+    int index = workspace.tree_top+row;
+    struct ControlRect r = list_view_row(list,row);
+    if (index < pinned_rows) {
+      if (!index) {
+        row_label(r.x+11,r.y,r.w-18,r.h,tr(T_files_favorites),DIM,1,false);
+      } else {
+        const struct Favorite *pin = &workspace.favorites[index-1];
+        bool selected = folder_menu ? workspace.menu_shortcut && !strcmp(pin->path,workspace.menu_path) :
+                        active_pin && !strcmp(pin->path,files->dir);
+        list_view_row_draw(r,selected,false);
+        linux_icon(IC_BOOKMARK,r.x+10,r.y+(r.h-18)/2,18,ACCENT,0);
+        row_label(r.x+35,r.y,r.w-38,r.h,pin->label,INK,1,false);
+      }
+      continue;
+    }
+    if (pinned_rows && index == pinned_rows) rect(r.x+8,r.y,r.w-12,1,LINE);
+    const struct FolderNode *node = &workspace.tree[index-pinned_rows];
     const char *path = tree_path(node);
-    bool selected = target ? node == target : !trash && path && !strcmp(path,files->dir);
+    bool selected = folder_menu ? node == target : !active_pin && !trash && path && !strcmp(path,files->dir);
     enum Icon icon = node->title == T_files_root ? IC_DISK : node->next ? IC_DOWN : IC_FOLDER;
-    tree_view_draw_row(list_view_row(list,row),node->depth,node->expanded,!node->next,selected,
+    tree_view_draw_row(r,node->depth,node->expanded,!node->next,selected,
                        icon,node->title ? tr(node->title) : node->name);
   }
   scroll_bar_draw(folder_bar(list),&workspace.tree_scroll);
@@ -2260,7 +2421,14 @@ static void files_draw_body(int w, int h, bool folder_menu) {
       label(left+38,52,tr(T_files_name),DIM,1,w-194);
       row_label(w-198,45,154,26,tr(T_files_trash_date),DIM,1,true);
     } else {
-      label(left,52,files->path_label,DIM,1,w-12);
+      bool pin = favorite_current();
+      label(left,52,files->path_label,DIM,1,w-(pin ? 52 : 12));
+      if (pin) {
+        struct ControlRect r = favorite_button(w);
+        bool saved = favorite_index(files->dir) >= 0;
+        control_row(r.x,r.y,r.w,r.h,saved);
+        linux_icon(IC_BOOKMARK,r.x+8,r.y+6,18,saved ? ACCENT : DIM,0);
+      }
       if (workspace.listing_api == LISTING_SORTED) draw_sort_headers(w);
     }
     struct ListView list = file_rows(w,h);
@@ -2303,7 +2471,8 @@ static void files_draw_body(int w, int h, bool folder_menu) {
     }
   }
   if (busy) {
-    if (files->request == FOLDERS && content_left(w) > 12) linux_activity(151,20,ACCENT);
+    if ((files->request == FOLDERS || files->request == FAVORITES) && content_left(w) > 12)
+      linux_activity(151,20,ACCENT);
     else linux_activity(w-38,15,ACCENT);
   } else if (files->notice) {
     bool listing = files->view == BROWSER || files->view == TRASH;

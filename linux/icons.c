@@ -284,6 +284,9 @@ static void raster(Pen p, enum Icon id, int val) {
     PATH(2, 15, 7, 5, 13, 5, 8, 15, 2, 15);
     PATH(12, 18, 17, 8, 22, 8, 17, 18, 12, 18);
     break;
+  case IC_BOOKMARK:
+    PATH(6, 3, 18, 3, 18, 21, 12, 17, 6, 21, 6, 3);
+    break;
   case IC_SETTINGS:
     PATH(3, 7, 8, 7);
     oval(p, 11, 7, 3, 3);

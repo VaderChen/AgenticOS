@@ -293,7 +293,7 @@ static int folder_index(const char *name) {
 
 static void pick_folder(int index, bool disclosure, int w, int h) {
   struct ListView rows = folder_rows(h);
-  int row = index-workspace.tree_top;
+  int row = index+shortcut_rows()-workspace.tree_top;
   assert(index >= 0 && row >= 0 && row < rows.rows);
   struct ControlRect r = list_view_row(rows,row);
   int x = r.x+tree_view_indent(r,workspace.tree[index].depth)+(disclosure ? 10 : 56);
@@ -557,7 +557,7 @@ static void verify_zip_ui(const char *home) {
   assert(!stat(path,&entry) && S_ISREG(entry.st_mode));
 }
 
-static void open_tree_menu(int index, int h) {
+static void open_sidebar_menu(int index, int h) {
   struct ListView list = folder_rows(h);
   int row = index-workspace.tree_top;
   assert(index >= 0 && row >= 0 && row < list.rows);
@@ -567,6 +567,10 @@ static void open_tree_menu(int index, int h) {
                 LINUX_STATUS_HEIGHT+window->y+36+FILES_TAB_STRIP+position.y+12,false,true);
   linux_pointer_context();
   assert(*files_folder_path());
+}
+static void open_tree_menu(int index, int h) {
+  assert(index >= 0);
+  open_sidebar_menu(index+shortcut_rows(),h);
 }
 
 static void menu_key(unsigned key) {
@@ -785,6 +789,93 @@ static void verify_tabs_and_folder_menu(const char *home) {
   assert(tab_count == 1 && files == initial && files->start+(size_t)files->top == location);
 }
 
+static void verify_favorites(const char *home) {
+  const struct Window *window = window_get(WIN_FILES);
+  int w = window->w-4, h = window->h-40-FILES_TAB_STRIP;
+  char docs[PATH_MAX], downloads[PATH_MAX], moved[PATH_MAX];
+  assert(snprintf(docs,sizeof docs,"%s/Documents",home)>0);
+  assert(snprintf(downloads,sizeof downloads,"%s/Downloads",home)>0);
+  assert(snprintf(moved,sizeof moved,"%s/Downloads-moved",home)>0);
+  list(".",0);
+  finish();
+  render(NULL);
+  assert(workspace.favorites_usable && !workspace.favorite_count);
+
+  tree_changed();
+  render(NULL);
+  pick_folder(0,true,w,h);
+  finish();
+  open_tree_menu(folder_index("Documents"),h);
+  assert(!strcmp(files_folder_path(),docs) && files_favorite_caption(true)==T_files_favorites_add);
+  choose_tree_action(FOLDER_FAVORITE);
+  finish();
+  assert(workspace.favorite_count == 1 && favorite_index(docs)==0 && !strcmp(files->dir,home));
+
+  new_tab(downloads);
+  finish();
+  struct ControlRect button = favorite_button(w);
+  files_tap(button.x+10,button.y+10,w,h);
+  assert(files->child > 0 && files->request == FAVORITES);
+  files_tab_key(KEY_W,true,false);
+  assert(tab_count==1 && closed_tabs);
+  uint64_t deadline = milliseconds()+5000;
+  while ((closed_tabs || files->child>0) && milliseconds()<deadline) files_poll();
+  assert(!closed_tabs && files->child==0);
+  assert(workspace.favorite_count == 2 && favorite_index(downloads)==1);
+
+  window_close(WIN_FILES);
+  assert(!files && !workspace.favorite_count);
+  window_open(WIN_FILES);
+  files_open();
+  finish();
+  render(NULL);
+  w = window->w-4;
+  h = window->h-40-FILES_TAB_STRIP;
+  assert(workspace.favorite_count == 2 && favorite_index(docs)==0 && favorite_index(downloads)==1);
+  struct ControlRect row = list_view_row(folder_rows(h),1);
+  files_tap(row.x+45,row.y+14,w,h);
+  finish();
+  assert(!strcmp(files->dir,docs));
+  render(getenv("AOS_FILES_FAVORITES_SCREENSHOT"));
+  open_sidebar_menu(2,h);
+  assert(files_folder_shortcut() && !files_folder_can(FOLDER_TRASH) &&
+         files_favorite_caption(true)==T_files_favorites_remove);
+  choose_tree_action(FOLDER_TAB);
+  finish();
+  assert(tab_count==2 && !strcmp(files->dir,downloads));
+  files_tab_key(KEY_W,true,false);
+  assert(tab_count==1 && !strcmp(files->dir,docs));
+
+  assert(!rename(downloads,moved));
+  row = list_view_row(folder_rows(h),2);
+  files_tap(row.x+45,row.y+14,w,h);
+  finish();
+  assert(files->notice == T_files_missing && !strcmp(files->dir,docs));
+  open_sidebar_menu(2,h);
+  assert(files_folder_can(FOLDER_FAVORITE));
+  menu_key(KEY_UP);
+  menu_key(KEY_ENTER);
+  finish();
+  assert(workspace.favorite_count == 1 && favorite_index(downloads)<0);
+  assert(!rename(moved,downloads));
+
+  list(".",0);
+  finish();
+  render(NULL);
+  select_name("Documents");
+  int cursor = files->selection-files->top;
+  row = list_view_row(file_rows(w,h),cursor);
+  linux_pointer(window->x+2+row.x+60,
+                LINUX_STATUS_HEIGHT+window->y+36+FILES_TAB_STRIP+row.y+12,false,true);
+  linux_pointer_context();
+  assert(files_can_transfer(FILE_FAVORITE) && files_favorite_caption(false)==T_files_favorites_remove);
+  for (int i = 0; i < FILE_ACTIONS; ++i)
+    if (files_can_transfer((enum FileAction)i)) menu_key(KEY_DOWN);
+  menu_key(KEY_ENTER);
+  finish();
+  assert(!workspace.favorite_count && !access(docs,F_OK) && !access(downloads,F_OK));
+}
+
 int main(int argc, char **argv) {
   assert(argc == 2);
   const char *home = argv[1];
@@ -975,8 +1066,10 @@ int main(int argc, char **argv) {
   verify_tabs_and_folder_menu(home);
   verify_collections(home);
   if (!legacy) verify_file_order(home);
+  if (getenv("AOS_FILES_NO_FAVORITES")) assert(!workspace.favorites_usable);
+  else verify_favorites(home);
   files_key(KEY_ESCAPE, true);
   assert(!files && !window_get(WIN_FILES)->open);
   puts(legacy ? "舊版檔案服務相容性及檔案視窗煙霧測試通過。" :
-                 "檔案視窗的全目錄排序、目錄樹右鍵操作、ZIP、取得資訊、分頁、搜尋、預覽與縮放驗證通過。");
+                 "檔案視窗的常用資料夾、排序、目錄樹右鍵操作、ZIP、資訊、分頁、搜尋、預覽與縮放驗證通過。");
 }
