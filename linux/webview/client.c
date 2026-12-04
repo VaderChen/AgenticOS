@@ -36,7 +36,7 @@ static uint8_t partial_run[2 * sizeof(uint32_t)];
 static uint32_t decoded_pixels;
 static unsigned frame_width, frame_height, desired_width, desired_height;
 static bool failed;
-static bool ready, attached, allow_delta;
+static bool ready, attached, allow_delta, allow_raw_delta, raw_base;
 static bool frames_visible = true, frame_ack_pending;
 static uint64_t next_warm;
 static bool prewarm_enabled, defer_prewarm;
@@ -104,6 +104,7 @@ static void disconnect(void) {
   offset = 0;
   ready = false;
   allow_delta = false;
+  allow_raw_delta = raw_base = false;
   frame_ack_pending = false;
 }
 void webview_close(void) {
@@ -443,6 +444,18 @@ static bool apply_delta_frame(bool *changed) {
   return true;
 }
 
+static bool apply_raw_delta(bool *changed) {
+  unsigned start = back[0];
+  unsigned total = frame_width * frame_height;
+  unsigned count = header.bytes / sizeof *back - 1;
+  if (start > total || count > total - start)
+    return false;
+  *changed = count && !same_pixels(front + start, back + 1, count);
+  if (*changed)
+    memcpy(front + start, back + 1, (size_t)count * sizeof *front);
+  return true;
+}
+
 bool webview_poll_frame(void) {
   reap_retiring(false);
   if (channel < 0) {
@@ -491,8 +504,9 @@ bool webview_poll_frame(void) {
         offset = 0;
         ready = true;
         opened = hal.millis();
-        unsigned features = header.x & (WEB_RLE_SUPPORT | WEB_DIRECT_LOAD);
+        unsigned features = header.x & (WEB_RLE_SUPPORT | WEB_DIRECT_LOAD | WEB_RAW_DELTA_SUPPORT);
         allow_delta = (features & WEB_RLE_SUPPORT) && (header.x & WEB_RLE_DELTA_SUPPORT);
+        allow_raw_delta = (features & WEB_RAW_DELTA_SUPPORT) != 0;
         if (allow_delta)
           features |= WEB_RLE_DELTA_SUPPORT;
         if (features && !command(WEB_FEATURES, features,
@@ -502,12 +516,15 @@ bool webview_poll_frame(void) {
           return false;
         continue;
       }
-      if (!web_valid_frame(&header) || ((header.type & WEB_RLE_DELTA_FLAG) && !allow_delta)) {
+      bool raw_delta = (header.type & WEB_RAW_DELTA_FLAG) != 0;
+      if (!web_valid_frame(&header) || ((header.type & WEB_RLE_DELTA_FLAG) && !allow_delta) ||
+          (raw_delta && (!allow_raw_delta || !raw_base ||
+                         header.x != frame_width || header.y != frame_height))) {
         failure();
         return false;
       }
       bool compact = compact_frame();
-      size_t size = compact ? header.bytes : header.x * header.y * sizeof *back;
+      size_t size = compact || raw_delta ? header.bytes : header.x * header.y * sizeof *back;
       if (!compact || header.x != frame_width || header.y != frame_height) {
         free(last_runs);
         last_runs = NULL;
@@ -525,7 +542,12 @@ bool webview_poll_frame(void) {
       decoded_pixels = 0;
     } else if (!reading_header && offset == sizeof header + header.bytes) {
       bool changed;
-      if (compact_frame()) {
+      if (header.type & WEB_RAW_DELTA_FLAG) {
+        if (!apply_raw_delta(&changed)) {
+          failure();
+          return false;
+        }
+      } else if (compact_frame()) {
         bool applied = header.type & WEB_RLE_DELTA_FLAG
                            ? apply_delta_frame(&changed)
                            : apply_compact_frame(header.bytes / sizeof *back, &changed);
@@ -550,6 +572,7 @@ bool webview_poll_frame(void) {
         frame_width = header.x;
         frame_height = header.y;
       }
+      raw_base = (header.type & WEB_RLE_FLAG) == 0;
       offset = 0;
       if (back_bytes > WEB_RETAIN_BYTES)
         back_deadline = hal.millis() + WEB_SCRATCH_IDLE_MS;

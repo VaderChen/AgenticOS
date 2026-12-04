@@ -18,12 +18,15 @@ enum {
   WEB_FEATURES,
   WEB_RLE_FLAG = 256,
   WEB_RLE_DELTA_FLAG = 512,
+  WEB_RAW_DELTA_FLAG = 1024,
   WEB_RLE_SUPPORT = 1,
   /* READY 與 FEATURES 的能力位元。FEATURES.y 為 1 表示目前只需預熱。 */
   WEB_DIRECT_LOAD = 2,
   WEB_RLE_DELTA_SUPPORT = 4,
+  WEB_RAW_DELTA_SUPPORT = 8,
   WEB_RLE_DELTA_MAX = 128 * 1024,
   WEB_RLE_DELTA_HEADER = 2,
+  WEB_RAW_DELTA_MAX = 128 * 1024,
   WEB_MAX_EDGE = 2048,
   WEB_MAX_DOCUMENT = 12000,
   WEB_MAX_PIXELS = 1024 * 768
@@ -41,6 +44,28 @@ static inline uint32_t web_read_color(const uint8_t *bytes, uint32_t index) {
   memcpy(&color, bytes + (size_t)index * sizeof color, sizeof color);
   return color;
 }
+/* 原始畫格的增量保存第一個變更位置及連續像素。首尾以固定大小比對，
+   來源由 WPE 提供時不必對齊到 uint32_t。 */
+struct WebPixelSpan { uint32_t start, count; };
+static inline struct WebPixelSpan web_changed_pixels(const void *previous, const void *next,
+                                                      uint32_t count) {
+  const uint8_t *a = previous, *b = next;
+  const size_t pixel = sizeof(uint32_t);
+  const uint32_t block = 64;
+  uint32_t start = 0, end = count;
+  while (end - start >= block &&
+         !memcmp(a + (size_t)start * pixel, b + (size_t)start * pixel, block * pixel))
+    start += block;
+  while (start < end && web_read_color(a, start) == web_read_color(b, start))
+    start++;
+  while (end - start >= block &&
+         !memcmp(a + (size_t)(end - block) * pixel, b + (size_t)(end - block) * pixel, block * pixel))
+    end -= block;
+  while (end > start && web_read_color(a, end - 1) == web_read_color(b, end - 1))
+    end--;
+  return (struct WebPixelSpan){start, end - start};
+}
+
 struct WebRunPack { uint32_t pixel, words; };
 
 /* 以完整色段暫停在容量邊界，擴充後從同一像素繼續。 */
@@ -144,13 +169,17 @@ static inline void web_restore_delta(uint32_t *target, const uint32_t *previous,
 }
 
 static inline int web_valid_frame(const struct WebPacket *p) {
-  uint32_t type = p->type & ~(WEB_RLE_FLAG | WEB_RLE_DELTA_FLAG);
+  uint32_t type = p->type & ~(WEB_RLE_FLAG | WEB_RLE_DELTA_FLAG | WEB_RAW_DELTA_FLAG);
   if ((type != WEB_FRAME && type != WEB_FRAME_DMA) || !web_size(p->x, p->y))
     return 0;
+  uint32_t size = p->x * p->y * 4;
+  if (p->type & WEB_RAW_DELTA_FLAG)
+    return !(p->type & (WEB_RLE_FLAG | WEB_RLE_DELTA_FLAG)) &&
+           p->bytes >= 4 && p->bytes % 4 == 0 &&
+           p->bytes <= WEB_RAW_DELTA_MAX && p->bytes <= size / 2;
   if (p->type & WEB_RLE_DELTA_FLAG)
     return (p->type & WEB_RLE_FLAG) && p->bytes >= WEB_RLE_DELTA_HEADER * 4 &&
            p->bytes % 8 == 0 && p->bytes <= web_delta_limit(p->x, p->y);
-  uint32_t size = p->x * p->y * 4;
   if (p->type & WEB_RLE_FLAG)
     return p->bytes >= 8 && p->bytes % 8 == 0 && p->bytes <= size / 2;
   return p->bytes == size;

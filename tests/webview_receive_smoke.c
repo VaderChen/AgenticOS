@@ -299,6 +299,71 @@ static void check_legacy_ready(void) {
   webview_close();
 }
 
+static void check_raw_updates(void) {
+  int peer = connect_peer();
+  ready = attached = false;
+  const struct WebPacket hello = {.type = WEB_READY, .x = WEB_RAW_DELTA_SUPPORT};
+  deliver(peer, &hello, sizeof hello);
+  struct WebPacket response;
+  assert(recv(peer, &response, sizeof response, MSG_DONTWAIT) == sizeof response);
+  assert(response.type == WEB_FEATURES && response.x == hello.x);
+  uint32_t raw[8 * 4];
+  for (unsigned i = 0; i < sizeof raw / sizeof *raw; i++) raw[i] = i * 991u;
+  struct WebPacket first = {WEB_FRAME_DMA, 8, 4, sizeof raw};
+  deliver(peer, &first, sizeof first);
+  deliver(peer, raw, sizeof raw);
+  ack(peer);
+  unsigned before = changes;
+  const uint32_t *visible = front;
+  const uint32_t patch[] = {10, 0xffabbccdu, 0x00000001u, 0x33333333u};
+  struct WebPacket packet = {WEB_FRAME_DMA | WEB_RAW_DELTA_FLAG, 8, 4, sizeof patch};
+  deliver(peer, &packet, sizeof packet);
+  for (unsigned i = 0; i < sizeof patch; ++i) {
+    deliver(peer, (const uint8_t *)patch + i, 1);
+    if (i + 1 < sizeof patch) {
+      assert(changes == before && !memcmp(raw, front, sizeof raw));
+      assert(recv(peer, &response, sizeof response, MSG_DONTWAIT) == -1 && errno == EAGAIN);
+    }
+  }
+  ack(peer);
+  memcpy(raw + patch[0], patch + 1, sizeof patch - sizeof *patch);
+  assert(changes == before + 1 && visible == front && !memcmp(raw, front, sizeof raw));
+
+  /* 重複更新或沒有變更的畫格仍需回覆 ACK。 */
+  deliver(peer, &packet, sizeof packet);
+  deliver(peer, patch, sizeof patch);
+  ack(peer);
+  uint32_t unchanged = sizeof raw / sizeof *raw;
+  packet.bytes = sizeof unchanged;
+  deliver(peer, &packet, sizeof packet);
+  deliver(peer, &unchanged, sizeof unchanged);
+  ack(peer);
+  assert(changes == before + 1 && visible == front && !memcmp(raw, front, sizeof raw));
+  close(peer);
+  webview_close();
+}
+
+static void reject_raw_update(bool negotiated, bool has_raw, unsigned width, unsigned start) {
+  int peer = connect_peer();
+  allow_raw_delta = negotiated;
+  uint32_t raw[32] = {0};
+  const uint32_t runs[] = {32, 0};
+  const struct WebPacket base = {has_raw ? WEB_FRAME : WEB_FRAME | WEB_RLE_FLAG,
+                                 8, 4, has_raw ? sizeof raw : sizeof runs};
+  deliver(peer, &base, sizeof base);
+  deliver(peer, has_raw ? raw : runs, base.bytes);
+  ack(peer);
+  unsigned before = changes;
+  const uint32_t patch[] = {start, 0xabcdef};
+  const struct WebPacket packet = {WEB_FRAME | WEB_RAW_DELTA_FLAG, width, 4, sizeof patch};
+  deliver(peer, &packet, sizeof packet);
+  if (!failed)
+    deliver(peer, patch, sizeof patch);
+  assert(failed && changes == before + 1 && !memcmp(raw, front, sizeof raw));
+  close(peer);
+  webview_close();
+}
+
 static void check_idle_scratch(void) {
   int peer = connect_peer();
   allow_delta = true;
@@ -373,9 +438,15 @@ int main(void) {
   check_delta_updates();
   check_delta_splice();
   check_legacy_ready();
+  check_raw_updates();
+  reject_raw_update(false, true, 8, 1);
+  reject_raw_update(true, false, 8, 1);
+  reject_raw_update(true, true, 7, 1);
+  reject_raw_update(true, true, 8, 32);
+  reject_raw_update(true, true, 8, UINT32_MAX);
   check_idle_scratch();
   assert(!web_delta_words((struct WebRunDelta){6, 4}, 8, 2, 16));
   reject_delta_without_base(false);
   reject_delta_without_base(true);
-  puts("WebView 48 組分段、最大畫格、重複幀、增量協商、閒置回收與異常封包通過");
+  puts("WebView 48 組分段、最大畫格、重複幀、色段與原始像素增量、閒置回收及異常封包通過");
 }

@@ -32,9 +32,13 @@ static char *html, *script;
 static char language[16] = "en";
 static guint width = 320, height = 200;
 static gboolean waiting, announced;
-static gboolean allow_runs, allow_delta;
+static gboolean allow_runs, allow_delta, allow_raw_delta;
 static guint32 *last_runs;
 static guint last_run_words, last_width, last_height;
+static guint32 *last_raw;
+static guint last_raw_width, last_raw_height;
+static guint raw_idle_timer;
+static gint64 raw_idle_at;
 static guint dense_frame_pixels;
 static guint warm_timer;
 static WPEBuffer *pending;
@@ -277,6 +281,49 @@ static guint32 *pack_frame(const void *pixels, guint count, guint *words) {
   return g_steal_pointer(&runs);
 }
 
+enum { WEB_RAW_BASE_MIN = 64 * 1024, WEB_RAW_IDLE_MS = 2000 };
+
+static void clear_raw_frame(void) {
+  if (raw_idle_timer) {
+    g_source_remove(raw_idle_timer);
+    raw_idle_timer = 0;
+  }
+  g_clear_pointer(&last_raw, g_free);
+}
+
+static gboolean release_idle_raw_frame(gpointer unused) {
+  (void)unused;
+  if (g_get_monotonic_time() < raw_idle_at)
+    return G_SOURCE_CONTINUE;
+  raw_idle_timer = 0;
+  clear_raw_frame();
+  return G_SOURCE_REMOVE;
+}
+
+static void keep_raw_frame(void) {
+  raw_idle_at = g_get_monotonic_time() + WEB_RAW_IDLE_MS * G_TIME_SPAN_MILLISECOND;
+  if (!raw_idle_timer)
+    raw_idle_timer = g_timeout_add(WEB_RAW_IDLE_MS / 2, release_idle_raw_frame, NULL);
+}
+
+static guint32 *pack_raw_delta(struct WebPacket *packet, const void *pixels) {
+  if (!last_raw || last_raw_width != packet->x || last_raw_height != packet->y)
+    return NULL;
+  struct WebPixelSpan span = web_changed_pixels(last_raw, pixels, packet->x * packet->y);
+  guint bytes = (span.count + 1) * sizeof *last_raw;
+  if (bytes > WEB_RAW_DELTA_MAX || bytes > packet->bytes / 2)
+    return NULL;
+  guint32 *delta = g_malloc(bytes);
+  delta[0] = span.start;
+  size_t length = (size_t)span.count * sizeof *delta;
+  memcpy(delta + 1, (const guint8 *)pixels + (size_t)span.start * sizeof *delta, length);
+  memcpy(last_raw + span.start, delta + 1, length);
+  keep_raw_frame();
+  packet->type |= WEB_RAW_DELTA_FLAG;
+  packet->bytes = bytes;
+  return delta;
+}
+
 static void emit_frame(WPEBuffer *b) {
   guint w = wpe_buffer_get_width(b), h = wpe_buffer_get_height(b);
   if (!web_size(w, h))
@@ -308,6 +355,13 @@ static void emit_frame(WPEBuffer *b) {
   gboolean ok = pixels != NULL;
   struct WebPacket p = {ok ? (dma ? WEB_FRAME_DMA : WEB_FRAME) : WEB_ERROR, w,
                         h, ok ? w * h * 4 : 0};
+  g_autofree guint32 *raw_delta = ok && allow_raw_delta ? pack_raw_delta(&p, pixels) : NULL;
+  if (raw_delta) {
+    waiting = TRUE;
+    if (!send_frame(p, raw_delta, &raw_delta))
+      g_main_loop_quit(loop);
+    return;
+  }
   g_autofree guint32 *runs = NULL;
   const void *data = pixels;
   if (ok && allow_runs && w * h >= 4) {
@@ -318,6 +372,22 @@ static void emit_frame(WPEBuffer *b) {
       p.bytes = words * 4;
       data = runs;
     }
+  }
+  if (ok && !runs && allow_raw_delta && p.bytes > WEB_RAW_BASE_MIN) {
+    if (storage) {
+      g_free(last_raw);
+      last_raw = g_steal_pointer(&storage);
+    } else {
+      last_raw = g_realloc(last_raw, p.bytes);
+      memcpy(last_raw, data, p.bytes);
+    }
+    last_raw_width = w;
+    last_raw_height = h;
+    keep_raw_frame();
+    /* 閒置時可回收這份基底。通道滿載時 send_packet 會保留未送出的副本。 */
+    data = last_raw;
+  } else {
+    clear_raw_frame();
   }
   waiting = TRUE;
   if (!send_frame(p, data, data == runs ? &runs : &storage))
@@ -358,7 +428,7 @@ static void load_changed(WebKitWebView *wv, WebKitLoadEvent phase,
   if (phase != WEBKIT_LOAD_FINISHED || announced ||
       g_strcmp0(webkit_web_view_get_uri(wv), WARM))
     return;
-  if (!announce(WEB_RLE_SUPPORT | WEB_RLE_DELTA_SUPPORT))
+  if (!announce(WEB_RLE_SUPPORT | WEB_RLE_DELTA_SUPPORT | WEB_RAW_DELTA_SUPPORT))
     g_main_loop_quit(loop);
 }
 static void scheme(WebKitURISchemeRequest *req, gpointer data) {
@@ -448,7 +518,9 @@ static gboolean handle_input(struct WebPacket p, char *received) {
   case WEB_FEATURES:
     allow_runs = !!(p.x & WEB_RLE_SUPPORT);
     allow_delta = allow_runs && (p.x & WEB_RLE_DELTA_SUPPORT);
+    allow_raw_delta = !!(p.x & WEB_RAW_DELTA_SUPPORT);
     g_clear_pointer(&last_runs, g_free);
+    clear_raw_frame();
     dense_frame_pixels = 0;
     if (p.x & WEB_DIRECT_LOAD) {
       cancel_warm_timer();
@@ -473,6 +545,7 @@ static gboolean handle_input(struct WebPacket p, char *received) {
     if (!body || !web_size(p.x, p.y))
       return FALSE;
     cancel_warm_timer();
+    clear_raw_frame();
     width = p.x;
     height = p.y;
     wpe_toplevel_resize(top, width, height);
@@ -610,7 +683,8 @@ int main(void) {
   if (g_strcmp0(g_getenv("AGENTICOS_WEBVIEW_LEGACY_WARM"), "1") == 0) {
     webkit_web_view_load_uri(web, WARM);
   } else {
-    if (!announce(WEB_RLE_SUPPORT | WEB_DIRECT_LOAD | WEB_RLE_DELTA_SUPPORT))
+    if (!announce(WEB_RLE_SUPPORT | WEB_DIRECT_LOAD | WEB_RLE_DELTA_SUPPORT |
+                  WEB_RAW_DELTA_SUPPORT))
       return 1;
     /* 舊桌面在預熱時只等候 READY，不傳送文件。保留其背景預熱行為。 */
     warm_timer = g_timeout_add_seconds(3, warm_if_unused, NULL);
@@ -621,6 +695,7 @@ int main(void) {
   g_clear_pointer(&output_storage, g_free);
   g_clear_pointer(&input_body, g_free);
   g_clear_pointer(&last_runs, g_free);
+  clear_raw_frame();
   g_clear_object(&pending);
   clear_egl();
   return 0;

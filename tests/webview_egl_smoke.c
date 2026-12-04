@@ -241,6 +241,35 @@ static void check_encoding_storage(void) {
   puts("壓縮暫存涵蓋初始容量、擴充續編及回退原始畫格。");
 }
 
+static void check_raw_delta_storage(void) {
+  enum { W = 256, H = 256, COUNT = W * H };
+  size_t size = COUNT * sizeof *last_raw;
+  struct WebPacket frame = {WEB_FRAME, W, H, size};
+  last_raw = g_new0(guint32, COUNT);
+  last_raw_width = W;
+  last_raw_height = H;
+  g_autofree guint8 *storage = g_malloc0(size + 1);
+  guint8 *pixels = storage + 1;
+  pixels[0] = pixels[size - 1] = 1;
+  assert(!pack_raw_delta(&frame, pixels) && frame.bytes == size);
+  assert(!last_raw[0] && !last_raw[COUNT - 1] && !raw_idle_timer);
+  pixels[0] = pixels[size - 1] = 0;
+  const guint32 changed[] = {0x11223344, 0x00778899};
+  memcpy(pixels + 127 * sizeof *changed, changed, sizeof changed);
+  g_autofree guint32 *patch = pack_raw_delta(&frame, pixels);
+  assert(patch && patch[0] == 127 && frame.bytes == sizeof changed + sizeof *patch);
+  assert(web_valid_frame(&frame) && !memcmp(patch + 1, changed, sizeof changed));
+  assert(!memcmp(last_raw, pixels, size));
+  assert(raw_idle_timer);
+  GSource *source = g_main_context_find_source_by_id(NULL, raw_idle_timer);
+  assert(source);
+  raw_idle_at = 0;
+  g_source_set_ready_time(source, 0);
+  g_main_context_iteration(NULL, FALSE);
+  assert(!last_raw && !raw_idle_timer);
+  puts("WebView 原始畫格的未對齊來源、全幅回退、局部更新及閒置回收通過。");
+}
+
 static void check_empty(void) {
   assert(egl_context == EGL_NO_CONTEXT && egl_surface == EGL_NO_SURFACE);
   assert(!live_contexts && !live_surfaces && !readback_fbo);
@@ -381,6 +410,7 @@ int main(void) {
   check_transport();
   check_delta_transport();
   check_encoding_storage();
+  check_raw_delta_storage();
   display = wpe_display_headless_new();
   assert(wpe_display_connect(display, NULL));
   for (enum fault step = SURFACE; step <= MAKE_CURRENT; step++) {
