@@ -90,6 +90,12 @@ static void request_page(int n) {
     send_frame('F', digits);
 }
 void app_catalog(void) { request_page(page); }
+void app_open_id(const char *id) {
+    set_text(app_id, sizeof app_id, id);
+    offset = action_page = 0;
+    input[0] = 0;
+    send_frame('L', app_id);
+}
 void app_language_changed(void) {
     if (running)
         send_frame('L', app_id);
@@ -99,12 +105,9 @@ void app_language_changed(void) {
 static void choose(int i) {
     if (i < 0 || i >= n_packages)
         return;
-    if (packages[i].installed) {
-        set_text(app_id, sizeof app_id, packages[i].id);
-        offset = action_page = 0;
-        input[0] = 0;
-        send_frame('L', app_id);
-    } else
+    if (packages[i].installed)
+        app_open_id(packages[i].id);
+    else
         send_frame('I', packages[i].id);
 }
 static void invoke(int i) {
@@ -119,12 +122,24 @@ static void invoke(int i) {
 #ifdef AGENTICOS_LINUX
 #include "../linux/surface.h"
 #include "../linux/controls.h"
+#include "../linux/collection.h"
 #include "../linux/input-text.h"
-#include "../linux/surface.h"
+#include "../linux/shell-menu.h"
+
+static struct ControlRect dock_pin_button(int left, int right, int row_y) {
+    int width = right-left >= 435 ? 140 : 42;
+    return (struct ControlRect){right-190-width,row_y+9,width,36};
+}
 #endif
+void app_pin_selected(void) {
+#ifdef AGENTICOS_LINUX
+    if (!running && selected < n_packages && packages[selected].installed)
+        shell_dock_pin_request(packages[selected].id);
+#endif
+}
 static void app_status(int x, int y, int right, const char *status) {
 #ifdef AGENTICOS_LINUX
-    if (desktop_waiting("FILWZY")) {
+    if (desktop_waiting("FILWZY\x18")) {
         linux_activity(x, y - 3, ACCENT);
         x += 27;
         status = tr(T_monitor_loading);
@@ -140,14 +155,30 @@ void app_draw(int w, int h, const char *status, const char *candidates) {
         label(x, 132, tr(T_app_hint), DIM, 1, end);
         for (int i = 0; i < n_packages; i++) {
             int y = 173 + i * 60;
+            int text_right = end-200;
 #ifdef AGENTICOS_LINUX
             if (i == selected) control_row(x, y, end - x, 50, true);
             else control_card(x, y, end - x, 50);
+            if (packages[i].installed && shell_dock_available()) {
+                struct ControlRect pin = dock_pin_button(x,end,y);
+                bool pinned = shell_dock_pinned(packages[i].id);
+                bool available = pinned || !shell_dock_full();
+                unsigned caption = pinned ? T_app_dock_unpin : T_app_dock_pin;
+                text_right = pin.x-10;
+                if (available && pin.w > 42)
+                    control_action(pin.x,pin.y,pin.w,IC_BOOKMARK,tr(caption),pinned);
+                else {
+                    control_row(pin.x,pin.y,pin.w,pin.h,pinned);
+                    linux_icon(IC_BOOKMARK,pin.x+11,pin.y+8,20,available ? ACCENT : DIM,0);
+                    if (pin.w > 42)
+                        row_label(pin.x+35,pin.y,pin.w-40,pin.h,tr(caption),DIM,1,false);
+                }
+            }
 #else
             rect(x, y, end - x, 50, i == selected ? TINT : PAPER);
 #endif
-            label(x + 12, y + 5, packages[i].title, INK, 1, end - 200);
-            label(x + 12, y + 26, packages[i].id, DIM, 1, end - 200);
+            label(x + 12, y + 5, packages[i].title, INK, 1, text_right);
+            label(x + 12, y + 26, packages[i].id, DIM, 1, text_right);
             if (packages[i].installed)
                 button(end - 182, y + 9, 90, tr(T_uninstall), false);
             button(end - 86, y + 9, 80, tr(packages[i].installed ? T_open : T_install), true);
@@ -159,6 +190,9 @@ void app_draw(int w, int h, const char *status, const char *candidates) {
         append(index, sizeof index, " / ");
         append_number(index, sizeof index, pages);
         label(x + 199, h - 49, index, DIM, 1, end);
+#ifdef AGENTICOS_LINUX
+        if (shell_dock_full()) status = tr(T_dock_full);
+#endif
         app_status(x, h - 83, end, status);
         return;
     }
@@ -220,6 +254,13 @@ bool app_click(int mx, int my, int w, int h) {
             int i = (my - 173) / 60;
             if ((my - 173) % 60 < 50) {
                 selected = i;
+#ifdef AGENTICOS_LINUX
+                if (packages[i].installed && shell_dock_available() &&
+                    control_contains(dock_pin_button(x,end,173+60*i),mx,my)) {
+                    app_pin_selected();
+                    return true;
+                }
+#endif
                 if (mx >= end - 86)
                     choose(i);
                 else if (mx >= end - 182 && packages[i].installed)

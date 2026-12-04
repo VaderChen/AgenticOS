@@ -17,6 +17,7 @@
 #include "../linux/plan-view.h"
 #include "../linux/files-view.h"
 #include "../linux/tool-log.h"
+#include "../linux/shell-menu.h"
 #include "../linux/graphics/damage.h"
 #include "../linux/graphics/pixels.h"
 #endif
@@ -2309,6 +2310,7 @@ void on_frame(char type, const char *text) {
     case '&': host_operation = *text; break;
     case 0x1b: linux_vault_frame(text); break;
     case TOOL_LOG_FRAME: tool_log_frame(text); break;
+    case APP_DOCK_FRAME: shell_dock_frame(text); break;
     case PLAN_EVIDENCE_FRAME: plan_evidence_frame(text); break;
     case '>': linux_speech_rate_frame(text); break;
     case 'o':

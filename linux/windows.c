@@ -14,6 +14,7 @@
 #include "coverage.h"
 #include "strings.h"
 #include "surface.h"
+#include "shell-menu.h"
 #include <stdio.h>
 #include <stdlib.h>
 static struct Window windows[WIN_COUNT];
@@ -348,6 +349,27 @@ void windows_draw_power_wait(int width, int height) {
   power_wait_draw(p.w - 4);
   linux_viewport(0, 0, 0, 0, 0, 0);
 }
+static bool minimized_tile_visible(enum WinId id) {
+  return windows[id].open && windows[id].minimized &&
+         (desktop_simple() || !shell_dock_right(sw) || !shell_dock_restores(id));
+}
+
+static struct RectBounds minimized_tile(int index) {
+  int right = desktop_simple() ? 0 : shell_dock_right(sw);
+  int left = right ? right+8 : 14;
+  int first_row = sw > left+8 ? (sw-left-8+4)/116 : 0;
+  int y = sh-36;
+  if (index < first_row) left += index*116;
+  else {
+    int columns = (sw-22+4)/116;
+    if (columns < 1) columns = 1;
+    index -= first_row;
+    left = 14+(index%columns)*116;
+    y -= (right ? 65 : 35)+(index/columns)*35;
+  }
+  return (struct RectBounds){left,y,left+112,y+32};
+}
+
 void windows_draw(void (*content)(enum WinId, int, int)) {
   enum WinId focus = window_focus();
   for (int i = 0; i < WIN_COUNT; i++) {
@@ -371,25 +393,25 @@ void windows_draw(void (*content)(enum WinId, int, int)) {
       linux_image_occlusion(0, 0, 0, 0);
     linux_viewport(0, 0, 0, 0, 0, 0);
   }
-  int x = 14;
+  int index = 0;
   for (int i = 0; i < WIN_COUNT; i++)
-    if (windows[i].open && windows[i].minimized) {
+    if (minimized_tile_visible(i)) {
+      struct RectBounds r = minimized_tile(index++);
       linux_protect_browser_frame();
-      rounded(x, sh - 36, 112, 32, 8, 0xd2d9d5);
-      label(x + 8, sh - 28, window_title(i), INK, 1, x + 108);
-      x += 116;
+      rounded(r.left,r.top,112,32,8,0xd2d9d5);
+      label(r.left+8,r.top+8,window_title(i),INK,1,r.right-4);
     }
 }
 bool windows_press(int x, int y,
                    void (*content)(enum WinId, int, int, int, int)) {
-  int dock = 14;
+  int index = 0;
   for (int i = 0; i < WIN_COUNT; i++)
-    if (windows[i].open && windows[i].minimized) {
-      if (has(x, y, dock, sh - 36, 112, 32)) {
+    if (minimized_tile_visible(i)) {
+      struct RectBounds r = minimized_tile(index++);
+      if (has(x,y,r.left,r.top,112,32)) {
         window_open(i);
         return true;
       }
-      dock += 116;
     }
   for (int i = WIN_COUNT - 1; i >= 0; i--) {
     enum WinId id = order[i];

@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 type Labels = BTreeMap<String, String>;
+pub(crate) const DOCK_APP_LIMIT: usize = 6;
 pub fn localized<'a>(labels: &'a BTreeMap<String, String>, language: &str) -> &'a str {
     labels
         .get(language)
@@ -251,6 +252,34 @@ impl Desktop {
     }
     pub fn install(&mut self, id: &str, status: bool) -> Result<()> {
         self.apps.get_mut(id).context("unknown_package")?.installed = status;
+        if !status {
+            self.dock_apps.retain(|pinned| pinned != id);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn set_dock_pin(&mut self, id: &str, pin: bool) -> Result<()> {
+        ensure!(valid_id(id), crate::fault("app_error"));
+        if !pin {
+            self.dock_apps.retain(|pinned| pinned != id);
+            return Ok(());
+        }
+        ensure!(
+            self.apps.get(id).is_some_and(|package| package.installed),
+            crate::fault("app_error")
+        );
+        self.dock_apps.retain(|pinned| {
+            self.apps
+                .get(pinned)
+                .is_some_and(|package| package.installed)
+        });
+        if !self.dock_apps.iter().any(|pinned| pinned == id) {
+            ensure!(
+                self.dock_apps.len() < DOCK_APP_LIMIT,
+                crate::fault("dock_full")
+            );
+            self.dock_apps.push(id.into());
+        }
         Ok(())
     }
 }

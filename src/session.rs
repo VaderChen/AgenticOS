@@ -8,7 +8,7 @@ use crate::{
     store::{Message, Store},
     valid_language,
     voice::Microphone,
-    wire::{Frame, Input, PLAN_EVIDENCE, PLAN_RETRY, TOOL_LOG, Wire},
+    wire::{APP_DOCK, Frame, Input, PLAN_EVIDENCE, PLAN_RETRY, TOOL_LOG, Wire},
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
@@ -127,6 +127,7 @@ pub struct Session {
     kernel: Vec<Tool>,
     kernel_catalog_received: bool,
     app: String,
+    dock_snapshot: String,
     page: usize,
     record_until: Option<Instant>,
     simple_recording: bool,
@@ -155,6 +156,7 @@ impl Session {
             kernel: vec![],
             kernel_catalog_received: false,
             app: String::new(),
+            dock_snapshot: String::new(),
             page: 0,
             record_until: None,
             simple_recording: false,
@@ -245,8 +247,34 @@ impl Session {
                 "simple"
             },
         )?;
+        self.dock_snapshot.clear();
+        self.sync_dock()?;
         self.open_thread()?;
         self.threads()
+    }
+    fn sync_dock(&mut self) -> Result<()> {
+        use std::fmt::Write as _;
+        let d = &self.store.desktop;
+        let mut snapshot = String::from("list\n");
+        for (id, package) in d
+            .dock_apps
+            .iter()
+            .filter_map(|id| {
+                d.apps
+                    .get(id)
+                    .filter(|package| package.installed)
+                    .map(|package| (id, package))
+            })
+            .take(apps::DOCK_APP_LIMIT)
+        {
+            let name = apps::localized(&package.manifest.name, &d.language);
+            writeln!(snapshot, "{id}\t{name}")?;
+        }
+        if self.dock_snapshot != snapshot {
+            self.wire.send(APP_DOCK, &snapshot)?;
+            self.dock_snapshot = snapshot;
+        }
+        Ok(())
     }
     fn catalog(&mut self, page: usize) -> Result<()> {
         self.app.clear();
@@ -260,7 +288,7 @@ impl Session {
             self.wire
                 .send(b'i', &format!("{id}\t{}\t{name}", u8::from(p.installed)))?;
         }
-        Ok(())
+        self.sync_dock()
     }
     fn render(&mut self, id: &str) -> Result<()> {
         let d = &self.store.desktop;
@@ -274,7 +302,8 @@ impl Session {
             apps::localized(labels, &d.language).to_owned()
         };
         self.wire.send(b'o', &label(&p.manifest.name))?;
-        if let Some(view) = p.rendered_view.as_ref().or(p.manifest.view.as_ref()) {
+        let view = p.rendered_view.as_ref().or(p.manifest.view.as_ref());
+        if let Some(view) = view {
             view.validate()?;
             match view {
                 apps::AppView::Web { html, script } => {
@@ -317,7 +346,10 @@ impl Session {
             self.wire
                 .send(b'j', &format!("{}\t{}", a.id, label(&a.label)))?;
         }
-        Ok(())
+        self.wire.send(
+            APP_DOCK,
+            &format!("view\t{}\t{id}", if view.is_some() { 'c' } else { 'a' }),
+        )
     }
     fn plan_view(&mut self) -> Result<()> {
         let all = &self.store.desktop.plans;
@@ -662,6 +694,7 @@ impl Session {
     ) -> Result<()> {
         self.store
             .update(|d| crate::plans::apply(d, id, generation, result))?;
+        self.sync_dock()?;
         self.plan_view()
     }
     fn start_plan_worker(
@@ -973,7 +1006,10 @@ impl Session {
                         d.voice = v.clone();
                     }
                     Ok(())
-                })?
+                })?;
+                if *k == b'G' {
+                    self.sync_dock()?;
+                }
             }
             b'>' => {
                 if let Ok(rate @ 50..=150) = v.parse::<u16>() {
@@ -1083,8 +1119,16 @@ impl Session {
                 result?;
             }
             b'{' => self.plan_command(v)?,
-            b'Q' => self.query(v)?,
-            b'V' | b'?' => self.voice(v, *k == b'?')?,
+            b'Q' => {
+                let result = self.query(v);
+                self.sync_dock()?;
+                result?;
+            }
+            b'V' | b'?' => {
+                let result = self.voice(v, *k == b'?');
+                self.sync_dock()?;
+                result?;
+            }
             b'F' => self.catalog(v.parse().unwrap_or_default())?,
             b'I' | b'Z' => {
                 self.store
@@ -1093,6 +1137,12 @@ impl Session {
                 self.catalog(self.page)?;
             }
             b'L' => self.render(v)?,
+            APP_DOCK => {
+                let (op, id) = v.split_once('\t').ok_or_else(|| fault("app_error"))?;
+                ensure!(matches!(op, "pin" | "unpin"), fault("app_error"));
+                self.store.update(|d| d.set_dock_pin(id, op == "pin"))?;
+                self.sync_dock()?;
+            }
             b'W' => {
                 let (key, input) = v.split_once('\t').unwrap_or((v, ""));
                 let app = self.app.clone();
@@ -1212,7 +1262,7 @@ impl Session {
             }
             let op = b"AQXV?".contains(&frame.0);
             // 主機循序處理桌面要求。用同一組開始與結束通知涵蓋所有相關視窗。
-            let activity = b"FILWZY{gANO<XQUV?zGJ".contains(&frame.0);
+            let activity = b"FILWZY{gANO<XQUV?zGJ".contains(&frame.0) || frame.0 == APP_DOCK;
             if activity {
                 self.wire.send(b'&', &char::from(frame.0).to_string())?;
             }

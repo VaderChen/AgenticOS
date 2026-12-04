@@ -10,6 +10,7 @@
 #include "keyboard.h"
 #include "surface.h"
 #include <stdio.h>
+#include <string.h>
 #include <sys/utsname.h>
 
 struct Panel {
@@ -253,19 +254,154 @@ void shell_settings_tap(enum WinId id, int x, int y, int w) {
 }
 
 static const struct Panel dock[]={{WIN_FILES,IC_FOLDER},{WIN_APPS,IC_APPS},{WIN_BROWSER,IC_BROWSER},{WIN_TERMINAL,IC_CONSOLE},{WIN_PLANS,IC_PLAN}};
-void shell_draw_dock(int h){
+enum { DOCK_APP_LIMIT = 6, DOCK_APP_ID = 49, DOCK_PITCH = 47 };
+static struct DockApp { char id[DOCK_APP_ID], title[161]; } dock_apps[DOCK_APP_LIMIT];
+static char dock_content[DOCK_APP_ID], dock_library[DOCK_APP_ID], dock_launch[DOCK_APP_ID];
+static bool dock_available, dock_library_content;
+static int dock_count, dock_hover = -1, dock_w, dock_h;
+
+bool shell_dock_available(void) { return dock_available; }
+bool shell_dock_full(void) { return dock_count >= DOCK_APP_LIMIT; }
+bool shell_dock_pinned(const char *id) {
+  for (int i = 0; i < dock_count; ++i)
+    if (!strcmp(dock_apps[i].id,id)) return true;
+  return false;
+}
+void shell_dock_pin_request(const char *id) {
+  bool pinned = shell_dock_pinned(id);
+  if (!dock_available || desktop_waiting("\x18") || (!pinned && shell_dock_full())) return;
+  char request[DOCK_APP_ID+8];
+  snprintf(request,sizeof request,"%s\t%s",pinned ? "unpin" : "pin",id);
+  send_frame(APP_DOCK_FRAME,request);
+}
+
+void shell_dock_frame(const char *text) {
+  if (!strncmp(text,"view\t",5)) {
+    char target = text[5];
+    if ((target != 'a' && target != 'c') || text[6] != '\t' || !text[7] ||
+        strlen(text+7) >= sizeof dock_library) return;
+    snprintf(dock_library,sizeof dock_library,"%s",text+7);
+    dock_library_content = target == 'c';
+    if (dock_library_content) snprintf(dock_content,sizeof dock_content,"%s",dock_library);
+    if (!strcmp(dock_launch,dock_library)) {
+      dock_launch[0] = 0;
+      if (!dock_library_content) window_open(WIN_APPS);
+    }
+    return;
+  }
+  if (strncmp(text,"list\n",5)) return;
+  struct DockApp next[DOCK_APP_LIMIT] = {0};
+  int count = 0;
+  for (text += 5; *text && count < DOCK_APP_LIMIT; ++count) {
+    const char *end = strchr(text,'\n');
+    const char *tab = strchr(text,'\t');
+    if (!end || !tab || tab <= text || tab >= end || tab-text >= DOCK_APP_ID ||
+        end-tab-1 >= (int)sizeof next[0].title) return;
+    snprintf(next[count].id,sizeof next[count].id,"%.*s",(int)(tab-text),text);
+    snprintf(next[count].title,sizeof next[count].title,"%.*s",(int)(end-tab-1),tab+1);
+    text = end+1;
+  }
+  if (*text) return;
+  memcpy(dock_apps,next,sizeof dock_apps);
+  dock_available = true;
+  dock_count = count;
+  dock_hover = -1;
+  if (*dock_launch && !shell_dock_pinned(dock_launch)) dock_launch[0] = 0;
+}
+
+static int dock_pitch(int width) {
+  int pitch = (width-36)/(LENGTH(dock)+dock_count);
+  return pitch < DOCK_PITCH ? pitch : DOCK_PITCH;
+}
+int shell_dock_right(int w) {
+  int pitch = dock_pitch(w);
+  return pitch >= 18 ? 24+pitch*(LENGTH(dock)+dock_count) : 0;
+}
+static int dock_hit(int x,int y,int w,int h) {
+  int pitch = dock_pitch(w);
+  if (pitch <= 0 || x < 18 || y < h-64 || y > h-8) return -1;
+  int slot = (x-18)/pitch;
+  return slot < LENGTH(dock)+dock_count ? slot : -1;
+}
+static enum WinId dock_window(const char *id) {
+  if (!strcmp(id,dock_content) && window_get(WIN_CONTENT)->open) return WIN_CONTENT;
+  if (!dock_library_content && !strcmp(id,dock_library) && window_get(WIN_APPS)->open &&
+      app_opened() && !desktop_waiting("F")) return WIN_APPS;
+  return WIN_NONE;
+}
+bool shell_dock_restores(enum WinId id) {
+  if (id == WIN_CONTENT) return shell_dock_pinned(dock_content);
+  return id == WIN_APPS && !dock_library_content && app_opened() && shell_dock_pinned(dock_library);
+}
+void shell_dock_hover(int x,int y) {
+  int slot = dock_hit(x,y,dock_w,dock_h);
+  int hover = slot >= LENGTH(dock) ? slot-LENGTH(dock) : -1;
+  if (hover != dock_hover) { dock_hover = hover; desktop_invalidate(); }
+}
+void shell_draw_dock(int w,int h) {
   const unsigned colors[]={0x43709f,0x2763a8,0x176f79,0x354149,0x695895};
-  const int width=12+47*LENGTH(dock);
+  const unsigned app_colors[]={0x285e69,0x635285,0x785386,0x4d6689,0x386956,0x854f55};
+  dock_w = w;
+  dock_h = h;
+  int pitch = dock_pitch(w);
+  if (pitch < 18) return;
+  int size = pitch-10, width = 12+pitch*(LENGTH(dock)+dock_count);
   rounded(12,h-61,width,51,14,0xcad0d8);
   rounded(12,h-63,width,51,14,0xf6f8fb);
-  for(int i=0;i<LENGTH(dock);i++){
-    int x=23+i*47;
-    rounded(x,h-57,37,35,9,colors[i]);linux_icon(dock[i].icon,x+6,h-52,25,PAPER,0);
-    if(window_get(dock[i].id)->open)rounded(x+15,h-19,7,3,1,colors[i]);
+  if (dock_count) rect(17+LENGTH(dock)*pitch,h-54,1,30,LINE);
+  for (int i = 0; i < LENGTH(dock)+dock_count; ++i) {
+    int x = 23+i*pitch, y = h-39-size/2;
+    bool builtin = i < LENGTH(dock);
+    unsigned color = builtin ? colors[i] : app_colors[i-LENGTH(dock)];
+    rounded(x,y,size,size,8,color);
+    enum WinId id;
+    if (builtin) {
+      int icon = size > 26 ? 25 : size-4;
+      linux_icon(dock[i].icon,x+(size-icon)/2,y+(size-icon)/2,icon,PAPER,0);
+      id = dock[i].id;
+    } else {
+      const struct DockApp *app = &dock_apps[i-LENGTH(dock)];
+      const char *start = app->title;
+      while (*start == ' ') start++;
+      const char *end = start;
+      for (int n = 0; *end && n < (size >= 34 ? 2 : 1); ++n) next_unicode(&end);
+      if (*start) {
+        char mark[9];
+        snprintf(mark,sizeof mark,"%.*s",(int)(end-start),start);
+        row_label(x,y,size,size,mark,PAPER,1,true);
+      } else linux_icon(IC_APPS,x+4,y+4,size-8,PAPER,0);
+      id = dock_window(app->id);
+      if (!strcmp(dock_launch,app->id) && desktop_waiting("L"))
+        linux_activity(x+(size-22)/2,y+(size-22)/2,PAPER);
+    }
+    if (id != WIN_NONE && window_get(id)->open)
+      rounded(x+(size-7)/2,h-19,7,3,1,color);
+  }
+  if (dock_hover >= 0 && dock_hover < dock_count) {
+    const char *title = dock_apps[dock_hover].title;
+    int bubble = text_width(title)+22;
+    if (bubble > w-24) bubble = w-24;
+    int left = 23+(LENGTH(dock)+dock_hover)*pitch+size/2-bubble/2;
+    if (left < 12) left = 12;
+    if (left+bubble > w-12) left = w-12-bubble;
+    control_card(left,h-102,bubble,32);
+    row_label(left+6,h-102,bubble-12,32,title,INK,1,true);
   }
 }
-bool shell_dock_tap(int x,int y,int h){
-  if(x<18||x>=18+47*LENGTH(dock)||y<h-64||y>h-8)return false;
-  int i=(x-18)/47;if(i>=LENGTH(dock))return false;
-  linux_open_panel(dock[i].id);return true;
+bool shell_dock_tap(int x,int y,int w,int h) {
+  int slot = dock_hit(x,y,w,h);
+  if (slot < 0 || dock_pitch(w) < 18) return false;
+  if (slot < LENGTH(dock)) linux_open_panel(dock[slot].id);
+  else {
+    const char *id = dock_apps[slot-LENGTH(dock)].id;
+    enum WinId target = dock_window(id);
+    if (target != WIN_NONE) {
+      dock_launch[0] = 0;
+      window_open(target);
+    } else if (strcmp(dock_launch,id) || !desktop_waiting("L")) {
+      snprintf(dock_launch,sizeof dock_launch,"%s",id);
+      app_open_id(id);
+    }
+  }
+  return true;
 }

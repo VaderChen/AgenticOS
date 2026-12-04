@@ -34,6 +34,8 @@ bool app_click(int x, int y, int width, int height);
 bool app_key(unsigned key);
 void app_frame(char kind, const char *text);
 void app_catalog(void);
+void app_open_id(const char *id);
+void app_pin_selected(void);
 void app_language_changed(void);
 bool app_opened(void);
 char *app_input(void);

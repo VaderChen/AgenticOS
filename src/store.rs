@@ -98,6 +98,8 @@ pub struct Desktop {
     pub threads: Vec<Thread>,
     #[serde(deserialize_with = "null_default")]
     pub apps: BTreeMap<String, Package>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) dock_apps: Vec<String>,
     #[serde(deserialize_with = "null_default")]
     pub observations: Vec<Observation>,
     #[serde(default)]
@@ -115,6 +117,7 @@ impl Default for Desktop {
             current: String::new(),
             threads: vec![],
             apps: BTreeMap::new(),
+            dock_apps: Vec::new(),
             observations: vec![],
             plans: vec![],
             observation_checkpoint: None,

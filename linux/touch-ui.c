@@ -1091,6 +1091,7 @@ void linux_window_scroll_hover(int x, int y) {
     context.selected = row;
     return;
   }
+  if (!desktop_simple()) shell_dock_hover(x,y);
   enum WinId id = window_focus();
   if (id != WIN_FILES && id != WIN_HARDWARE && id != WIN_MONITOR && id != WIN_TOOL_LOG && id != WIN_PLANS) return;
   const struct Window *p = window_get(id);
@@ -1234,7 +1235,7 @@ void linux_surface_draw(int w, int h) {
       unlink(LOCAL_AI_OFFER);
     }
   }
-  if (!desktop_simple()) shell_draw_dock(h);
+  if (!desktop_simple()) shell_draw_dock(w,h);
   windows_draw(window_content);
   if (!keyboard_shown) {
     shell_draw_menu();
@@ -1293,7 +1294,7 @@ bool linux_surface_tap(int x, int y, int w, int h) {
     return true;
   }
   if (desktop_simple() || desktop_mode_menu()) return false;
-  if(shell_dock_tap(x,y,h))return true;
+  if(shell_dock_tap(x,y,w,h))return true;
   if (tool_log_button_hit(x,y)) { keyboard_hide(); return true; }
   if (inside(x, y, SIDE + 26 + 136, 12, 96, 32)) {
     window_open(WIN_APPS);
@@ -1383,6 +1384,10 @@ bool linux_surface_key(unsigned key, bool down) {
   if (shell_menu_key(key, down))
     return true;
   if (target == WIN_TOOL_LOG) return tool_log_key(key,down,window_get(target)->h-40);
+  if (target == WIN_APPS && !app_opened() && clipboard_modifiers && key == KEY_D) {
+    if (down) app_pin_selected();
+    return true;
+  }
   if (target == WIN_PLANS) {
     const struct Window *p = window_get(target);
     if (plan_evidence_key(key,down,p->w-4,p->h-40)) return true;

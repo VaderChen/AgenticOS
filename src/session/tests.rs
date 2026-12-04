@@ -44,6 +44,63 @@ impl Model for Echo {
 }
 
 #[test]
+fn dock_shortcuts_are_ordered_localized_and_persist_until_unpinned_or_uninstalled() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    const FORM: &str = "studio.counter";
+    const VIEW: &str = "system.solid";
+    store.update(|d| {
+        d.design(apps::parse(include_str!("../../apps/counter.aosapp"))?)?;
+        d.design(apps::parse(include_str!("../../apps/solid.aosapp"))?)?;
+        d.install(FORM,true)?;
+        d.install(VIEW,true)?;
+        Ok(())
+    })?;
+    let open = |store| -> Result<(Session,UnixStream)> {
+        let (socket,peer) = UnixStream::pair()?;
+        peer.set_read_timeout(Some(Duration::from_secs(3)))?;
+        Ok((Session::new(store,Api::new()?,Wire::new(socket)?,Box::new(Speech(Default::default()))),peer))
+    };
+    let (mut session,mut peer) = open(store)?;
+    session.handle(&Frame(b'H',String::new()))?;
+    let snapshot = |peer: &mut UnixStream| -> Result<String> {
+        Ok(wait_frame(peer,|f| f.0 == APP_DOCK && f.1.starts_with("list\n"))?.1)
+    };
+    assert_eq!(snapshot(&mut peer)?,"list\n");
+    for id in [VIEW, VIEW, FORM] {
+        session.handle(&Frame(APP_DOCK,format!("pin\t{id}")))?;
+    }
+    assert_eq!(snapshot(&mut peer)?,"list\nsystem.solid\t3D Viewer\n");
+    assert_eq!(snapshot(&mut peer)?,"list\nsystem.solid\t3D Viewer\nstudio.counter\tCounter\n");
+    drop(session);
+
+    let (mut session,mut peer) = open(Store::open(dir.path())?)?;
+    session.handle(&Frame(b'H',String::new()))?;
+    assert_eq!(snapshot(&mut peer)?,"list\nsystem.solid\t3D Viewer\nstudio.counter\tCounter\n");
+    session.handle(&Frame(b'G',"zh-TW".into()))?;
+    assert_eq!(snapshot(&mut peer)?,"list\nsystem.solid\t3D 檢視器\nstudio.counter\t計數器\n");
+    for (id,kind) in [(FORM,"a"),(VIEW,"c")] {
+        session.handle(&Frame(b'L',id.into()))?;
+        assert_eq!(wait_frame(&mut peer,|f| f.0 == APP_DOCK)?.1,format!("view\t{kind}\t{id}"));
+    }
+    session.handle(&Frame(APP_DOCK,format!("unpin\t{FORM}")))?;
+    assert!(session.store.desktop.apps[FORM].installed);
+    assert_eq!(snapshot(&mut peer)?,"list\nsystem.solid\t3D 檢視器\n");
+    session.handle(&Frame(b'Z',VIEW.into()))?;
+    assert_eq!(snapshot(&mut peer)?,"list\n");
+    assert!(!session.store.desktop.apps[VIEW].installed);
+    assert_eq!(
+        status_code(&session.handle(&Frame(APP_DOCK,format!("pin\t{VIEW}"))).unwrap_err()),
+        "app_error"
+    );
+    session.handle(&Frame(b'I',VIEW.into()))?;
+    assert!(session.store.desktop.dock_apps.is_empty());
+    drop(session);
+    assert!(Store::open(dir.path())?.desktop.dock_apps.is_empty());
+    Ok(())
+}
+
+#[test]
 fn desktop_plan_evidence_loads_saved_readings_without_mutating_the_plan() -> Result<()> {
     use crate::plans::{Plan, Reading, State, Step};
 

@@ -56,6 +56,9 @@ back	Back	返回	戻る	뒤로
 turn_limit	Tool round limit reached. Review the latest operation.	已達工具回合上限，請確認最近一次操作。	ツール呼び出しの上限に達しました。	도구 호출 한도에 도달했습니다.
 apps	Apps	應用程式	アプリ	앱
 catalog	App library	應用程式庫	アプリライブラリ	앱 보관함
+app_dock_pin	Pin to Dock	釘選到 Dock	Dock に固定	Dock에 고정
+app_dock_unpin	Remove from Dock	從 Dock 移除	Dock から削除	Dock에서 제거
+dock_full	Dock is full. Remove a shortcut to make room.	Dock 已滿，請先移除一個捷徑。	Dock に空きがありません。項目を外してください。	Dock이 가득 찼습니다. 바로 가기를 하나 제거하세요.
 install	Install	安裝	インストール	설치
 uninstall	Uninstall	卸載	アンインストール	제거
 open	Open	開啟	開く	열기
