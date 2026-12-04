@@ -52,26 +52,47 @@ impl Http {
         // current-thread runtime 要再推進一次，才會處理取消後排入的連線收尾。
         self.runtime.block_on(tokio::task::yield_now());
     }
+    fn check_active(&self) -> io::Result<()> {
+        if self.deadline.is_some_and(|t| Instant::now() >= t) {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "臨時對話已到期"));
+        }
+        if self.stop.load(Ordering::Acquire) {
+            return Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "工作階段已結束",
+            ));
+        }
+        if self.operation_stopped() {
+            return Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "作業已停止",
+            ));
+        }
+        Ok(())
+    }
+    pub(crate) fn wait_for_retry(&self, delay: Duration) -> io::Result<bool> {
+        self.check_active()?;
+        let retry_at = Instant::now() + delay;
+        if self.deadline.is_some_and(|deadline| retry_at >= deadline) {
+            return Ok(false);
+        }
+        self.runtime.block_on(async {
+            loop {
+                self.check_active()?;
+                let remaining = retry_at.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Ok(true);
+                }
+                tokio::time::sleep(remaining.min(Duration::from_millis(50))).await;
+            }
+        })
+    }
     // 每次等待回應標頭或內文時都可取消，丟棄 future 與回應即會中止該要求。
     fn wait<T>(&self, operation: impl Future<Output = reqwest::Result<T>>) -> io::Result<T> {
         self.runtime.block_on(async {
             let mut pending = pin!(operation);
             loop {
-                if self.deadline.is_some_and(|t| Instant::now() >= t) {
-                    return Err(io::Error::new(io::ErrorKind::TimedOut, "臨時對話已到期"));
-                }
-                if self.stop.load(Ordering::Acquire) {
-                    return Err(io::Error::new(
-                        io::ErrorKind::ConnectionAborted,
-                        "工作階段已結束",
-                    ));
-                }
-                if self.operation_stopped() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::ConnectionAborted,
-                        "作業已停止",
-                    ));
-                }
+                self.check_active()?;
                 if let Ok(result) =
                     tokio::time::timeout(Duration::from_millis(50), pending.as_mut()).await
                 {
@@ -103,6 +124,12 @@ pub(crate) struct Response {
 impl Response {
     pub(crate) fn status(&self) -> StatusCode {
         self.status
+    }
+    pub(crate) fn retry_after(&self) -> Option<&reqwest::header::HeaderValue> {
+        self.raw
+            .as_ref()?
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
     }
 }
 impl Drop for Response {

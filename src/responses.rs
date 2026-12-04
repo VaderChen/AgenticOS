@@ -5,11 +5,125 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Read};
+use std::{
+    io::{self, BufRead, BufReader, Read},
+    time::Duration,
+};
 
 pub struct Round {
     pub text: String,
     pub items: Vec<Value>,
+}
+
+#[derive(Debug)]
+struct RetryModel(Option<Duration>);
+
+impl std::fmt::Display for RetryModel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("供應商連線暫時失敗")
+    }
+}
+
+fn network_interrupted(error: &io::Error) -> bool {
+    let Some(request) = error
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<reqwest::Error>())
+    else {
+        return false;
+    };
+    // reqwest 將讀取 HTTP 內文的框架錯誤歸類為 decode。JSON 與 SSE 解析錯誤另行處理。
+    request.is_timeout()
+        || request.is_body()
+        || request.is_decode()
+        || (request.is_request() && !request.is_connect())
+}
+
+pub(crate) fn model_body_error(error: anyhow::Error) -> anyhow::Error {
+    if error
+        .downcast_ref::<io::Error>()
+        .is_some_and(network_interrupted)
+    {
+        error.context(RetryModel(None))
+    } else {
+        error
+    }
+}
+
+fn parse_retry_after(raw: &str) -> Option<Duration> {
+    let raw = raw.trim();
+    if !raw.is_empty() && raw.bytes().all(|b| b.is_ascii_digit()) {
+        return raw.parse().ok().map(Duration::from_secs);
+    }
+    let time = chrono::DateTime::parse_from_rfc2822(raw).ok()?;
+    Some(
+        time.signed_duration_since(chrono::Utc::now())
+            .to_std()
+            .unwrap_or_default(),
+    )
+}
+
+pub(crate) fn model_request<T>(
+    client: &Http,
+    request: impl Fn(&reqwest::Client) -> reqwest::RequestBuilder,
+    mut read: impl FnMut(Response) -> Result<T>,
+) -> Result<T> {
+    let mut delays = [Duration::from_millis(350), Duration::from_secs(1)].into_iter();
+    loop {
+        let outcome = client
+            .send(&request)
+            .map_err(model_body_error)
+            .and_then(|res| {
+                let status = res.status().as_u16();
+                if !matches!(status, 408 | 429 | 502 | 503 | 504 | 529) {
+                    return read(res);
+                }
+                let after = match res.retry_after() {
+                    Some(header) => header
+                        .to_str()
+                        .ok()
+                        .and_then(parse_retry_after)
+                        .or(Some(Duration::MAX)),
+                    None => None,
+                };
+                if status == 429 {
+                    let err = fault("limit");
+                    let Some(after) = after.filter(|wait| *wait <= Duration::from_secs(5)) else {
+                        return Err(err);
+                    };
+                    let body: Value =
+                        serde_json::from_reader(res.take(64 * 1024)).unwrap_or_default();
+                    let permanent = ["code", "type"].iter().any(|field| {
+                        matches!(
+                            body["error"][*field].as_str(),
+                            Some(
+                                "insufficient_quota"
+                                    | "billing_hard_limit_reached"
+                                    | "subscription_sharing_usage_limit_exceeded"
+                            )
+                        )
+                    });
+                    return Err(if permanent {
+                        err
+                    } else {
+                        err.context(RetryModel(Some(after)))
+                    });
+                }
+                Err(fault("api_error")
+                    .context(format!("HTTP {status}"))
+                    .context(RetryModel(after)))
+            });
+        let error = match outcome {
+            Ok(round) => return Ok(round),
+            Err(error) => error,
+        };
+        let (Some(delay), Some(retry)) = (delays.next(), error.downcast_ref::<RetryModel>()) else {
+            return Err(error);
+        };
+        let wait = retry.0.map_or(delay, |hint| hint.max(delay));
+        if wait > Duration::from_secs(5) || !client.wait_for_retry(wait)? {
+            return Err(error);
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -56,6 +170,155 @@ pub(crate) fn bad_model_request(response: Response) -> anyhow::Error {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+        thread,
+    };
+
+    #[test]
+    fn model_retry_preserves_tool_history() -> Result<()> {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", server.server_addr());
+        let worker = thread::spawn(move || {
+            let mut original = None;
+            for (status, body) in [
+                (503, "{}"),
+                (200, "data: {\"type\":\"response.created\"}\n\n"),
+                (
+                    200,
+                    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"完成\"}\n\ndata: {\"type\":\"response.completed\"}\n\n",
+                ),
+            ] {
+                let mut request = server
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap()
+                    .unwrap();
+                let actual: Value = serde_json::from_reader(request.as_reader()).unwrap();
+                assert_eq!(actual["input"][1]["output"], "已完成");
+                assert_eq!(actual["input"].as_array().unwrap().len(), 2);
+                assert_eq!(original.get_or_insert_with(|| actual.clone()), &actual);
+                request
+                    .respond(tiny_http::Response::from_string(body).with_status_code(status))
+                    .unwrap();
+            }
+        });
+        let client = Http::new(Arc::new(AtomicBool::new(false)))?.loopback()?;
+        let mut model = Responses::new(client, &url, "fixture".into(), "fixture".into());
+        let history = [
+            json!({"type":"function_call","name":"set_language","namespace":"desktop","call_id":"already-done","arguments":"{}"}),
+            json!({"type":"function_call_output","call_id":"already-done","output":"已完成"}),
+        ];
+        let mut text = String::new();
+        let reply = model.round(&history, &[], "zh-TW", &mut |part| {
+            text.push_str(part);
+            Ok(())
+        })?;
+        worker.join().unwrap();
+        assert_eq!(text, "完成");
+        assert_eq!(reply.text, text);
+        Ok(())
+    }
+
+    #[test]
+    fn model_retry_skips_partial_output_quota_and_long_delays() -> Result<()> {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", server.server_addr());
+        let worker = thread::spawn(move || {
+            for (status, body, retry_after) in [
+                (
+                    200,
+                    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"正在\"}\n\n",
+                    None,
+                ),
+                (
+                    200,
+                    "data: {\"type\":\"response.function_call_arguments.delta\",\"delta\":\"{}\"}\n\n",
+                    None,
+                ),
+                (
+                    429,
+                    "{\"error\":{\"code\":\"insufficient_quota\"}}",
+                    Some("0"),
+                ),
+                (429, "{}", Some("30")),
+            ] {
+                let request = server
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap()
+                    .unwrap();
+                let mut response = tiny_http::Response::from_string(body).with_status_code(status);
+                if let Some(wait) = retry_after {
+                    response
+                        .add_header(tiny_http::Header::from_bytes("Retry-After", wait).unwrap());
+                }
+                request.respond(response).unwrap();
+            }
+            assert!(
+                server
+                    .recv_timeout(Duration::from_millis(450))
+                    .unwrap()
+                    .is_none()
+            );
+        });
+        let client = Http::new(Arc::new(AtomicBool::new(false)))?.loopback()?;
+        let mut model = Responses::new(client, &url, "fixture".into(), "fixture".into());
+        for expected in ["interrupted", "interrupted", "limit", "limit"] {
+            let error = model
+                .round(&[], &[], "zh-TW", &mut |_| Ok(()))
+                .err()
+                .unwrap();
+            assert_eq!(crate::status_code(&error), expected);
+            assert!(!error.is::<RetryModel>());
+        }
+        worker.join().unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn model_retry_stops_when_cancelled() -> Result<()> {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", server.server_addr());
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_at_server = stop.clone();
+        let worker = thread::spawn(move || {
+            let request = server
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .unwrap();
+            request
+                .respond(
+                    tiny_http::Response::empty(503)
+                        .with_header(tiny_http::Header::from_bytes("Retry-After", "2").unwrap()),
+                )
+                .unwrap();
+            thread::sleep(Duration::from_millis(180));
+            stop_at_server.store(true, Ordering::Release);
+            assert!(
+                server
+                    .recv_timeout(Duration::from_millis(500))
+                    .unwrap()
+                    .is_none()
+            );
+        });
+        let client = Http::new(Arc::new(AtomicBool::new(false)))?.loopback()?;
+        let mut model = Responses::new(client, &url, "fixture".into(), "fixture".into());
+        model.set_cancel(stop);
+        let started = std::time::Instant::now();
+        let error = model
+            .round(&[], &[], "zh-TW", &mut |_| Ok(()))
+            .err()
+            .unwrap();
+        assert_eq!(
+            error.downcast_ref::<io::Error>().unwrap().kind(),
+            io::ErrorKind::ConnectionAborted
+        );
+        assert!(started.elapsed() < Duration::from_secs(1));
+        worker.join().unwrap();
+        Ok(())
+    }
 
     #[test]
     fn only_structured_input_limit_errors_trigger_context_recovery() -> Result<()> {
@@ -336,17 +599,22 @@ impl Model for Responses {
             chat_template_kwargs: self.local.then(|| json!({"enable_thinking":false})),
             instructions,
         };
-        let res = self.client.send(|c| {
-            c.post(format!("{}/responses", self.base))
-                .bearer_auth(&self.token)
-                .header("Accept", "text/event-stream")
-                .json(&body)
-        })?;
-        if res.status().as_u16() == 400 {
-            return Err(bad_model_request(res));
-        }
-        check_status(&res)?;
-        let mut round = read_stream(res, delta)?;
+        let mut round = model_request(
+            &self.client,
+            |c| {
+                c.post(format!("{}/responses", self.base))
+                    .bearer_auth(&self.token)
+                    .header("Accept", "text/event-stream")
+                    .json(&body)
+            },
+            |res| {
+                if res.status().as_u16() == 400 {
+                    return Err(bad_model_request(res));
+                }
+                check_status(&res)?;
+                read_stream(res, delta)
+            },
+        )?;
         if self.local {
             for item in &mut round.items {
                 if item["type"] == "function_call"
@@ -368,12 +636,20 @@ pub fn read_stream(body: impl Read, delta: &mut dyn FnMut(&str) -> Result<()>) -
     let mut line = String::new();
     let mut event = String::new();
     let mut answer = String::new();
+    let mut observed = false;
     loop {
         line.clear();
         let n = (&mut reader)
             .take((MAX + 1) as u64)
             .read_line(&mut line)
-            .map_err(|_| fault("interrupted"))?;
+            .map_err(|error| {
+                let interrupted = fault("interrupted");
+                if !observed && network_interrupted(&error) {
+                    interrupted.context(RetryModel(None))
+                } else {
+                    interrupted
+                }
+            })?;
         ensure!(
             n <= MAX && event.len() + n <= MAX,
             "Responses 事件超出大小限制"
@@ -401,8 +677,23 @@ pub fn read_stream(body: impl Read, delta: &mut dyn FnMut(&str) -> Result<()>) -
         match e["type"].as_str() {
             Some("response.output_text.delta") => {
                 let part = e["delta"].as_str().context("串流缺少文字")?;
+                observed |= !part.is_empty();
                 answer.push_str(part);
                 delta(part)?;
+            }
+            Some(
+                "response.output_text.done"
+                | "response.refusal.delta"
+                | "response.refusal.done"
+                | "response.reasoning_text.delta"
+                | "response.reasoning_summary_text.delta"
+                | "response.function_call_arguments.delta"
+                | "response.function_call_arguments.done",
+            ) => observed = true,
+            Some("response.output_item.added" | "response.output_item.done")
+                if e["item"]["type"] == "function_call" =>
+            {
+                observed = true;
             }
             Some("response.completed")
                 if matches!(e["response"]["status"].as_str(), None | Some("completed"))
@@ -447,13 +738,20 @@ pub fn read_stream(body: impl Read, delta: &mut dyn FnMut(&str) -> Result<()>) -
                     .as_str()
                     .or(e["error"]["code"].as_str())
                     .or(e["code"].as_str());
-                return Err(fault(match code {
+                let error = fault(match code {
                     Some("subscription_sharing_usage_limit_exceeded" | "rate_limit_exceeded") => {
                         "limit"
                     }
                     Some("subscription_sharing_usage_unavailable") => "plan_error",
                     _ => "interrupted",
-                }));
+                });
+                return Err(
+                    if !observed && matches!(code, Some("server_error" | "overloaded_error")) {
+                        error.context(RetryModel(None))
+                    } else {
+                        error
+                    },
+                );
             }
             _ => {}
         }
@@ -461,5 +759,10 @@ pub fn read_stream(body: impl Read, delta: &mut dyn FnMut(&str) -> Result<()>) -
             break;
         }
     }
-    Err(fault("interrupted"))
+    let error = fault("interrupted");
+    Err(if observed {
+        error
+    } else {
+        error.context(RetryModel(None))
+    })
 }

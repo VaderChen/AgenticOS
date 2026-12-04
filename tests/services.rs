@@ -382,7 +382,7 @@ fn oauth_and_responses_keep_one_workspace() -> Result<()> {
                             let change = call("dup", r#"{"language":"zh-TW"}"#);
                             ("", json!([change, change]))
                         }
-                        3 => {
+                        3 | 4 => {
                             for kind in ["function_call", "function_call_output"] {
                                 assert_eq!(
                                     input.iter().filter(|item| item["type"] == kind).count(),
@@ -391,6 +391,10 @@ fn oauth_and_responses_keep_one_workspace() -> Result<()> {
                             }
                             assert_eq!(input.last().unwrap()["type"], "function_call_output");
                             assert!(input.iter().all(|item| item["role"] != "developer"));
+                            if rounds == 3 {
+                                request.respond(Response::empty(503))?;
+                                continue;
+                            }
                             (
                                 "data: {\"type\":\"response.output_text.delta\",\"delta\":\"完成\"}\n\n",
                                 json!([]),
@@ -406,7 +410,7 @@ fn oauth_and_responses_keep_one_workspace() -> Result<()> {
                 }
                 "/revoke" => {
                     assert_eq!(form["token"], "refresh-2");
-                    assert_eq!(rounds, 3);
+                    assert_eq!(rounds, 4);
                     request.respond(Response::from_string(""))?;
                     break;
                 }

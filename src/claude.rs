@@ -3,7 +3,10 @@ use crate::{
     auth::json_body,
     fault,
     http::Http,
-    responses::{Model, Round, bad_model_request, instructions, truncated_output},
+    responses::{
+        Model, Round, bad_model_request, instructions, model_body_error, model_request,
+        truncated_output,
+    },
 };
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
@@ -113,20 +116,21 @@ impl Model for Claude {
         if !tools.is_empty() {
             body["tools"] = Value::Array(tools);
         }
-        let r = self.client.send(|c| {
-            c.post(format!("{}/messages", self.base.trim_end_matches('/')))
-                .header("anthropic-version", "2023-06-01")
-                .header("x-api-key", &self.key)
-                .json(&body)
-        })?;
-        match r.status().as_u16() {
-            200 => {}
-            400 => return Err(bad_model_request(r)),
-            401 | 403 => return Err(fault("auth_error")),
-            429 => return Err(fault("limit")),
-            _ => return Err(fault("api_error")),
-        };
-        let value: Value = json_body(r, 8 << 20)?;
+        let value: Value = model_request(
+            &self.client,
+            |c| {
+                c.post(format!("{}/messages", self.base.trim_end_matches('/')))
+                    .header("anthropic-version", "2023-06-01")
+                    .header("x-api-key", &self.key)
+                    .json(&body)
+            },
+            |r| match r.status().as_u16() {
+                200 => json_body(r, 8 << 20).map_err(model_body_error),
+                400 => Err(bad_model_request(r)),
+                401 | 403 => Err(fault("auth_error")),
+                _ => Err(fault("api_error")),
+            },
+        )?;
         let stop = value["stop_reason"].as_str();
         if matches!(stop, Some("max_tokens" | "model_context_window_exceeded")) {
             return Err(truncated_output());
@@ -171,7 +175,7 @@ mod tests {
         let server = Server::http("127.0.0.1:0").unwrap();
         let base = format!("http://{}/v1", server.server_addr());
         let worker = thread::spawn(move || {
-            for index in 0..2 {
+            for (attempt, index) in [0, 0, 1].into_iter().enumerate() {
                 let mut request = server
                     .recv_timeout(Duration::from_secs(5))
                     .unwrap()
@@ -187,6 +191,10 @@ mod tests {
                 assert_eq!(body["model"], "fixture-model");
                 assert!(body["system"].as_str().unwrap().contains("產生計畫"));
                 assert_eq!(body["tools"][0]["name"], "desktop__local_time");
+                if attempt == 0 {
+                    request.respond(Response::empty(529)).unwrap();
+                    continue;
+                }
                 let reply = if index == 0 {
                     json!({"stop_reason":"tool_use","content":[{"type":"tool_use","id":"operation","name":"desktop__local_time","input":{}}]})
                 } else {
