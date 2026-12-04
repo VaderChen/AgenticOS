@@ -5,6 +5,8 @@ enum {
     KEY_ESCAPE = 1,
     KEY_BACKSPACE = 14,
     KEY_TAB = 15,
+    KEY_W = 17,
+    KEY_T = 20,
     KEY_ENTER = 28,
     KEY_LEFT_CTRL = 29,
     KEY_F = 33,

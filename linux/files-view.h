@@ -3,6 +3,9 @@
 #include <stdint.h>
 
 enum FileAction { FILE_COPY, FILE_CUT, FILE_PASTE, FILE_TRASH, FILE_ACTIONS };
+enum FolderAction { FOLDER_OPEN, FOLDER_TAB, FOLDER_NEW, FOLDER_COPY_PATH, FOLDER_COPY,
+                    FOLDER_CUT, FOLDER_PASTE, FOLDER_RENAME, FOLDER_TRASH, FOLDER_ACTIONS };
+enum { FILES_TAB_STRIP = 38 };
 void files_open(void);
 void files_close(void);
 int files_fd(void);
@@ -10,6 +13,8 @@ bool files_image_visible(void);
 void files_poll(void);
 void files_draw(int w, int h);
 void files_tap(int x, int y, int w, int h);
+void files_window_tap(int x, int y, int w, int h);
+bool files_tab_key(unsigned key, bool down, bool reverse);
 bool files_key(unsigned key, bool down);
 void files_scroll(int lines);
 void files_scroll_at(int x, int y, int w, int h, int lines);
@@ -19,6 +24,10 @@ void files_scroll_tick(uint64_t now);
 char *files_editor(void);
 void files_accept(void);
 bool files_context(int x, int y, int w, int h);
+bool files_folder_context(int x, int y, int w, int h);
+bool files_folder_can(enum FolderAction action);
+void files_folder_action(enum FolderAction action);
+const char *files_folder_path(void);
 bool files_can_transfer(enum FileAction action);
 void files_transfer(enum FileAction action);
 void files_clear_transfer(void);

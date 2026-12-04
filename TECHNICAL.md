@@ -433,6 +433,10 @@ HTTPS 執行 HEAD 並回報狀態碼。SSH 驗證主機公鑰及登入，SFTP �
 
 從左上角系統選單或 Dock 開啟「檔案」。拖曳視窗邊緣或四角可調整尺寸。「檔案」在寬視窗左側顯示個人資料夾和檔案系統，點箭頭可展開子資料夾，點名稱可定位，點「更多資料夾」可載入同層後續項目。縮到窄視窗時會收起左欄，讓主清單保有足夠寬度。
 
+右側分頁列可同時開啟最多八個分頁。點新增圖示或按 Ctrl+T 可在新分頁開啟目前的資料夾。按 Ctrl+Tab 切換分頁，搭配 Shift 可反向切換。按 Ctrl+W 或點分頁的關閉圖示可關閉分頁。每個分頁各自保留資料夾、捲動位置、搜尋結果和預覽，並共用左側目錄樹與檔案剪貼簿。資料夾讀取和搜尋可在分頁切換後繼續。
+
+在目錄樹對資料夾按滑鼠右鍵，可開啟、在新分頁開啟、建立子資料夾、複製路徑、複製、剪下、貼上、更名或移入垃圾桶。個人資料夾與檔案系統根目錄保留在導覽列，可進入與建立有權限的子目錄。
+
 原生元件共用圓角選取色塊、樹狀縮排與細捲軸。清單超出可視範圍時，可拖曳滑塊、點捲軸軌道、轉動滑鼠滾輪，或按 Page Up／Page Down。捲軸閒置約 1.5 秒後隱藏，移入捲軸區、再次捲動或拖曳時顯示。滑鼠在左欄時，滾輪只捲動資料夾樹狀檢視。目錄清單先顯示資料夾，再列出一般檔案與大小。選取後按「開啟」或 Enter 可進入資料夾，或預覽文字與圖片。按 F2 或「更名」可修改名稱。名稱重複時會保留原有檔案。[Apple 樹狀檢視](https://developer.apple.com/design/human-interface-guidelines/outline-views) · [Apple 捲動檢視](https://developer.apple.com/design/human-interface-guidelines/scroll-views) · [Pixel UI 桌面示範](https://www.youtube.com/watch?v=j0sSBe7RcR0)
 
 圖片預覽支援 PNG、JPEG、WebP、BMP 和 GIF，動畫顯示第一格。開啟後會依圖片比例置中、顯示原始像素尺寸，並依圖片記錄的方向調整顯示。按「返回」或 Esc 可回到原來的目錄或搜尋結果。圖片在背景處理，透明區以白底顯示。解碼上限為 64 MiB、2,400 萬像素及每邊 8,192 像素。UTF-8 文字預覽會顯示檔案開頭 8 KiB。[FastFileViewer](https://github.com/VaderChen/FastFileViewer) · [Rust 圖片解碼](https://docs.rs/image/latest/image/)

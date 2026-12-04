@@ -48,12 +48,25 @@ void input_paste_line(const char *text, void (*put)(char)) {
 }
 
 static struct {
-  bool open, files;
+  bool open, files, folder;
   enum WinId target;
-  int x, y;
+  int x, y, width;
 } context;
 enum { CONTEXT_WIDTH = 156, CONTEXT_ROW = 34, CONTEXT_PAD = 5 };
-static int context_height(void) { return (context.files ? FILE_ACTIONS : 2) * CONTEXT_ROW + 2 * CONTEXT_PAD; }
+static const unsigned folder_captions[FOLDER_ACTIONS] = {
+  [FOLDER_OPEN]=T_open,[FOLDER_TAB]=T_files_open_tab,[FOLDER_NEW]=T_files_new,
+  [FOLDER_COPY_PATH]=T_files_copy_path,[FOLDER_COPY]=T_clipboard_copy,[FOLDER_CUT]=T_clipboard_cut,
+  [FOLDER_PASTE]=T_clipboard_paste,[FOLDER_RENAME]=T_files_rename,[FOLDER_TRASH]=T_files_send_to_trash,
+};
+static const enum Icon folder_icons[FOLDER_ACTIONS] = {
+  [FOLDER_OPEN]=IC_OPEN,[FOLDER_TAB]=IC_ADD,[FOLDER_NEW]=IC_FOLDER,[FOLDER_COPY_PATH]=IC_COPY,
+  [FOLDER_COPY]=IC_COPY,[FOLDER_CUT]=IC_CUT,[FOLDER_PASTE]=IC_PASTE,
+  [FOLDER_RENAME]=IC_NEW,[FOLDER_TRASH]=IC_DELETE,
+};
+static int context_height(void) {
+  int rows = context.folder ? FOLDER_ACTIONS : context.files ? FILE_ACTIONS : 2;
+  return rows*CONTEXT_ROW+2*CONTEXT_PAD;
+}
 static char wifi_state[96], battery[24], clock_value[32];
 static char battery_status[40];
 static int display_volume = -1;
@@ -640,7 +653,7 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
   if (id == WIN_BLUETOOTH) { bluetooth_tap(x, y); return; }
   if (id == WIN_HARDWARE) { hardware_tap(x, y, w, h); return; }
   if (id == WIN_FILES) {
-    files_tap(x,y,w,h);
+    files_window_tap(x,y,w,h);
     if (!files_editor()) keyboard_hide();
     return;
   }
@@ -797,7 +810,7 @@ static void clipboard_action(bool paste) {
 }
 static bool context_field(enum WinId id, int x, int y, int w, int h) {
   switch (id) {
-  case WIN_FILES: return files_editor() && inside(x,y,18,64,w-36,38);
+  case WIN_FILES: return files_editor() && inside(x,y,18,64+FILES_TAB_STRIP,w-36,38);
   case WIN_PROVIDER: return provider_focus_input(x, y, w);
   case WIN_INSTALL: return install_view_focus_input(x, y, w);
   case WIN_MONITOR: return monitor_focus_input(x, y, w);
@@ -818,20 +831,29 @@ static bool context_field(enum WinId id, int x, int y, int w, int h) {
 }
 static bool context_hit;
 static bool focus_context(enum WinId id, int x, int y, int w, int h) {
-  context.files = id == WIN_FILES && files_context(x, y, w, h);
-  context_hit = context.files || context_field(id, x, y, w, h);
+  context.folder = id == WIN_FILES && files_folder_context(x,y-FILES_TAB_STRIP,w,h-FILES_TAB_STRIP);
+  context.files = id == WIN_FILES && !context.folder && files_context(x,y-FILES_TAB_STRIP,w,h-FILES_TAB_STRIP);
+  context_hit = context.folder || context.files || context_field(id,x,y,w,h);
   return context_hit;
 }
 bool linux_context_menu(int x, int y, int w, int h) {
   windows_size(w, h);
-  context.open = context.files = context_hit = false;
+  context.open = context.files = context.folder = context_hit = false;
   if (windows_context(x, y, focus_context)) {
     if (!context_hit) return false;
   } else if (window_focus() != WIN_NONE || !desktop_edit_hit(x, y)) {
     return false;
   }
   context.target = window_focus();
-  context.x = bound(x, 2, w - CONTEXT_WIDTH - 2);
+  context.width = CONTEXT_WIDTH;
+  if (context.folder) {
+    for (int i = 0; i < FOLDER_ACTIONS; ++i) {
+      int width = text_width(tr(folder_captions[i]))+50;
+      if (width > context.width) context.width = width;
+    }
+  }
+  if (context.width > w-4) context.width = w-4;
+  context.x = bound(x,2,w-context.width-2);
   context.y = bound(y, 2, h - context_height() - 2);
   context.open = true;
   input_caret_reset();
@@ -840,7 +862,17 @@ bool linux_context_menu(int x, int y, int w, int h) {
 static void context_draw(void) {
   if (!context.open || window_focus() != context.target) return;
   linux_protect_browser_frame();
-  control_card(context.x, context.y, CONTEXT_WIDTH, context_height());
+  control_card(context.x,context.y,context.width,context_height());
+  if (context.folder) {
+    for (enum FolderAction action = FOLDER_OPEN; action < FOLDER_ACTIONS; action++) {
+      int y = context.y+CONTEXT_PAD+action*CONTEXT_ROW;
+      bool enabled = files_folder_can(action);
+      linux_icon(folder_icons[action],context.x+12,y+8,18,enabled ? ACCENT : DIM,0);
+      row_label(context.x+37,y,context.width-49,CONTEXT_ROW,tr(folder_captions[action]),
+                enabled ? INK : DIM,1,false);
+    }
+    return;
+  }
   if (context.files) {
     const unsigned captions[] = {T_clipboard_copy, T_clipboard_cut, T_clipboard_paste, T_files_send_to_trash};
     for (enum FileAction action = FILE_COPY; action < FILE_ACTIONS; action++)
@@ -858,11 +890,16 @@ static bool context_tap(int x, int y) {
   if (!context.open) return false;
   context.open = false;
   if (context.target != window_focus() ||
-      !inside(x, y, context.x, context.y, CONTEXT_WIDTH, context_height()))
+      !inside(x,y,context.x,context.y,context.width,context_height()))
     return false;
   if (y >= context.y + CONTEXT_PAD && y < context.y + context_height() - CONTEXT_PAD) {
     int row = (y - context.y - CONTEXT_PAD) / CONTEXT_ROW;
-    if (context.files) files_transfer((enum FileAction)row);
+    if (context.folder) {
+      if (row == FOLDER_COPY_PATH && files_folder_can(FOLDER_COPY_PATH))
+        clipboard_copy(files_folder_path());
+      else files_folder_action((enum FolderAction)row);
+      keyboard_hide();
+    } else if (context.files) files_transfer((enum FileAction)row);
     else clipboard_action(row == 1);
   }
   return true;
@@ -902,7 +939,7 @@ bool linux_window_motion(int x, int y, bool down, int w, int h) {
   const struct Window *terminal = window_get(WIN_TERMINAL);
   if (terminal_select_motion(x - terminal->x - 2, y - terminal->y - 36, down)) return true;
   const struct Window *files = window_get(WIN_FILES);
-  if (files_scroll_motion(y-files->y-36,down,files->w-4,files->h-40)) return true;
+  if (files_scroll_motion(y-files->y-36-FILES_TAB_STRIP,down,files->w-4,files->h-40-FILES_TAB_STRIP)) return true;
   enum WinId focus = window_focus();
   const struct Window *hardware = window_get(WIN_HARDWARE);
   if (hardware_scroll_motion(y-hardware->y-36,down,focus==WIN_HARDWARE,
@@ -918,7 +955,7 @@ void linux_window_scroll_hover(int x, int y) {
   const struct Window *p = window_get(id);
   x -= p->x+2;
   y -= p->y+36;
-  if (id == WIN_FILES) files_scroll_hover(x,y,p->w-4,p->h-40);
+  if (id == WIN_FILES) files_scroll_hover(x,y-FILES_TAB_STRIP,p->w-4,p->h-40-FILES_TAB_STRIP);
   else if (id == WIN_HARDWARE) hardware_scroll_hover(x,y,p->w-4,p->h-40);
   else monitor_scroll_hover(x,y,p->w-4,p->h-40);
 }
@@ -930,7 +967,10 @@ void linux_window_scroll(int x, int y, int lines) {
     const struct Window *p = window_get(id);
     x -= p->x+2;
     y -= p->y+36;
-    if (id == WIN_FILES) files_scroll_at(x,y,p->w-4,p->h-40,lines);
+    if (id == WIN_FILES) {
+      if (y >= FILES_TAB_STRIP)
+        files_scroll_at(x,y-FILES_TAB_STRIP,p->w-4,p->h-40-FILES_TAB_STRIP,lines);
+    }
     else if (id == WIN_HARDWARE) hardware_scroll(x,y,p->w-4,p->h-40,lines);
     else monitor_scroll(x,y,p->w-4,p->h-40,lines);
   }
@@ -1132,6 +1172,10 @@ bool linux_surface_key(unsigned key, bool down) {
         terminal_key(key, shift, ctrl, key_modifiers & MOD_ALT);
       input_caret_reset();
     }
+    return true;
+  }
+  if (target == WIN_FILES && clipboard_modifiers && files_tab_key(key,down,shift)) {
+    if (down) keyboard_hide();
     return true;
   }
   if (target == WIN_FILES && !files_editor() && clipboard_modifiers && key == KEY_F) {

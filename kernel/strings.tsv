@@ -189,6 +189,10 @@ delete_permanent	Deleted messages cannot be recovered.	刪除後無法復原訊�
 cancel_action	Cancel	取消	キャンセル	취소
 files_title	Files	檔案	ファイル	파일
 files_home	Home folder	個人資料夾	ホームフォルダ	홈 폴더
+files_new_tab	New tab	新增分頁	新規タブ	새 탭
+files_open_tab	Open in New Tab	在新分頁開啟	新規タブで開く	새 탭에서 열기
+files_tab_limit	Up to eight tabs can be open.	最多可同時開啟八個分頁。	開けるタブは8個までです。	탭은 최대 8개까지 열 수 있습니다.
+files_copy_path	Copy path	複製路徑	パスをコピー	경로 복사
 files_more_folders	More folders	更多資料夾	ほかのフォルダ	폴더 더 보기
 files_tree_limit	Folder tree is full. Collapse a branch to continue.	資料夾樹狀檢視已滿。請收合一個分支再繼續。	フォルダツリーが上限に達しました。分岐を閉じてください。	폴더 트리가 가득 찼습니다. 가지를 접으세요.
 files_root	File system	檔案系統	ファイルシステム	파일 시스템

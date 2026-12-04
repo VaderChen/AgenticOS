@@ -200,7 +200,7 @@ void window_open(enum WinId id) {
     int min_w = large ? 590 : p->w, min_h = large ? 398 : p->h;
     switch (id) {
     case WIN_BROWSER: case WIN_CONTENT: case WIN_TERMINAL: min_w = 340; min_h = 240; break;
-    case WIN_FILES: min_w = 540; min_h = 320; break;
+    case WIN_FILES: min_w = 540; min_h = 358; break;
     case WIN_INSTALL: min_w = 624; min_h = 474; break;
     case WIN_VAULT: min_w = 864; min_h = 474; break;
     default: break;
