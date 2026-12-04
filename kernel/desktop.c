@@ -16,6 +16,7 @@
 #include "../linux/app-view.h"
 #include "../linux/plan-view.h"
 #include "../linux/files-view.h"
+#include "../linux/terminal.h"
 #include "../linux/graphics/damage.h"
 #include "../linux/graphics/pixels.h"
 #endif
@@ -1859,6 +1860,16 @@ void linux_pointer_context(void) {
         return;
     linux_context_menu(pointer_x, pointer_y - LINUX_STATUS_HEIGHT, width, height);
     dirty = true;
+}
+void linux_pointer_wheel(int lines) {
+    if (pointer_y < LINUX_STATUS_HEIGHT || power_waiting() || screen_guard_active() ||
+        *deleting_id || mode_menu) return;
+    if (window_focus() == WIN_FILES) {
+        const struct Window *p = window_get(WIN_FILES);
+        files_scroll_at(pointer_x-p->x-2,pointer_y-LINUX_STATUS_HEIGHT-p->y-36,p->w-4,p->h-40,-lines);
+    } else if (window_focus() == WIN_TERMINAL) {
+        terminal_scroll(false,lines);
+    }
 }
 static void pointer_event(int x, int y, bool pressed) {
     pointer_x = clamp(x, 0, width - 1);

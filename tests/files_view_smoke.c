@@ -71,9 +71,10 @@ static void select_name(const char *name) {
   const struct Window *w = window_get(WIN_FILES);
   for (int i = 0; i < files->count; i++) {
     if (strcmp(name, files->view == TRASH ? files->entries[i].label : files->entries[i].name)) continue;
-    if (i >= files->visible) {
-      assert(i - files->visible + 1 <= last_row());
-      files_scroll(i - files->visible + 1);
+    if (i < files->top || i >= files->top+files->visible) {
+      int next = i < files->top ? i : i-files->visible+1;
+      assert(next <= last_row());
+      files_scroll(next-files->top);
       render(NULL);
     }
     files_tap(200, TOP + (i - files->top) * ROW + 12, w->w - 4, w->h - 40);
@@ -269,6 +270,13 @@ static void verify_quick_preview(void) {
   finish();
   render(NULL);
   assert(files->view == SEARCH_RESULTS && files->match_count == PAGE + 4);
+  const struct Window *search_window = window_get(WIN_FILES);
+  files_tap(search_window->w-52,search_window->h-66,search_window->w-4,search_window->h-40);
+  assert(!files->top && child <= 0);
+  files_key(KEY_PAGEDOWN,true);
+  assert(files->top == files->visible);
+  files_key(KEY_PAGEUP,true);
+  assert(!files->top);
   int index = 0;
   /* 搜尋以回報順序顯示。挑相鄰的兩個一般文字項目驗證切換。 */
   while (index + 1 < files->match_count) {
@@ -290,11 +298,126 @@ static void verify_quick_preview(void) {
   finish();
 }
 
+static int folder_index(const char *name) {
+  for (int i = 0; i < files->tree_count; i++)
+    if (files->tree[i].name && !strcmp(files->tree[i].name,name)) return i;
+  return -1;
+}
+
+static void pick_folder(int index, bool disclosure, int w, int h) {
+  struct ListView rows = folder_rows(h);
+  int row = index-files->tree_top;
+  assert(index >= 0 && row >= 0 && row < rows.rows);
+  struct ControlRect r = list_view_row(rows,row);
+  int x = r.x+tree_view_indent(r,files->tree[index].depth)+(disclosure ? 10 : 56);
+  files_tap(x,r.y+ROW/2,w,h);
+}
+
+static void verify_collections(const char *home) {
+  char path[PATH_MAX];
+  for (int i = 0; i < PAGE+3; i++) {
+    assert(snprintf(path,sizeof path,"%s/Projects/%02d-資料夾",home,i) > 0);
+    assert(mkdir(path,0755) == 0);
+  }
+  assert(snprintf(path,sizeof path,"%s/Projects/link",home) > 0);
+  assert(symlink("00-資料夾",path) == 0);
+  list(".",0);
+  finish();
+  render(NULL);
+  const struct Window *window = window_get(WIN_FILES);
+  int w = window->w-4, h = window->h-40;
+  assert(files->tree_count == 2 && !strcmp(files->dir,home));
+  pick_folder(0,true,w,h);
+  assert(child > 0 && files->request == FOLDERS);
+  render(NULL);
+  finish();
+  assert(files->tree[0].expanded && folder_index("Documents") > 0);
+  pick_folder(folder_index("Documents"),true,w,h);
+  finish();
+  int subfolder = folder_index("新資料夾");
+  assert(subfolder > 0 && files->tree[subfolder].depth == 2);
+  pick_folder(subfolder,false,w,h);
+  finish();
+  assert(!files->notice && strstr(files->dir,"/Documents/新資料夾") && files->tree[0].expanded);
+  pick_folder(0,false,w,h);
+  finish();
+  assert(!strcmp(files->dir,home));
+  render(NULL);
+  pick_folder(folder_index("Projects"),true,w,h);
+  finish();
+  render(getenv("AOS_FILES_COLLECTION_SCREENSHOT"));
+  struct ListView folders = folder_rows(h);
+  struct ScrollBar tree = folder_bar(folders);
+  assert(tree.last && folder_index("23-資料夾") >= 0 && folder_index("24-資料夾") < 0);
+  int x = tree.track.x+tree.track.w/2, y = tree.thumb.y+4;
+  files_tap(x,y,w,h);
+  assert(files->scroll_target == SCROLL_TREE);
+  assert(files_scroll_motion(tree.track.y+tree.track.h+1,false,w,h));
+  assert(files->tree_top == (int)tree.last && files->top == 0);
+  int more = 0;
+  while (more < files->tree_count && !files->tree[more].next) more++;
+  assert(more < files->tree_count && files->tree[more].next == PAGE);
+  pick_folder(more,false,w,h);
+  finish();
+  assert(!files->notice && folder_index("24-資料夾") >= 0 && folder_index("link") < 0);
+  files_scroll_at(x,folders.area.y,w,h,-TREE_LIMIT);
+  assert(files->tree_top == 0 && files->top == 0);
+  pick_folder(0,true,w,h);
+  assert(files->tree_count == 2 && !files->tree[0].expanded);
+
+  struct ScrollBar main = file_bar(w,h);
+  assert(main.last > (size_t)last_row());
+  x = main.track.x+main.track.w/2;
+  y = main.thumb.y+4;
+  files_tap(x,y,w,h);
+  assert(files->scroll_target == SCROLL_FILES);
+  assert(files_scroll_motion(main.track.y+main.track.h+1,true,w,h));
+  assert(files->request == LIST && child > 0);
+  int midway = main.track.y+(main.track.h-main.thumb.h)*2/3+4;
+  size_t goal = scroll_bar_offset(main,midway,4);
+  assert(files_scroll_motion(midway,false,w,h) && files->scroll_pending);
+  finish();
+  assert(!files->notice && files->start+(size_t)files->top == goal);
+  render(NULL);
+  main = file_bar(w,h);
+  assert(files->scroll_target == SCROLL_NONE);
+  files_tap(x,main.track.y,w,h);
+  assert(files_scroll_motion(main.track.y,false,w,h));
+  finish();
+  assert(!files->top && !files->start);
+  files_tap(w-52,h-28,w,h);
+  assert(child <= 0 && !files->top && !files->start);
+
+  int right = window->x+window->w-3, bottom = window->y+window->h-3;
+  int old_rows = files->visible;
+  assert(windows_press(right,bottom,NULL) && windows_move(right-400,bottom-280,false));
+  render(NULL);
+  w = window->w-4;
+  h = window->h-40;
+  assert(content_left(w) == 12 && files->visible > 0 && files->visible < old_rows && file_bar(w,h).last);
+}
+
+static void verify_preview_labels(void) {
+  unsigned locale = desktop_locale();
+  for (unsigned i = 0; i < UI_LANGUAGE_COUNT; i++) {
+    desktop_set_language(i);
+    struct ControlRect before = text_page_button(536,280,-1);
+    struct ControlRect after = text_page_button(536,280,1);
+    assert(before.w-36 >= text_width(tr(T_previous)) && after.w-36 >= text_width(tr(T_next)));
+    assert(before.x+before.w < after.x && after.x+after.w < 536);
+    int width = preview_button_width(868);
+    assert(width-36 >= text_width(tr(T_files_preview_previous)) &&
+           width-36 >= text_width(tr(T_files_preview_next)));
+  }
+  desktop_set_language(locale);
+}
+
 int main(int argc, char **argv) {
   assert(argc == 2);
   const char *home = argv[1];
   linux_font_load("/usr/share/fonts/agenticos");
   desktop_set_language(1);
+  verify_preview_labels();
   assert(desktop_input_count() == 4 && !strcmp(desktop_input_name(3), "智慧注音"));
   desktop_select_input(3);
   assert(desktop_input_option() == 3);
@@ -347,7 +470,7 @@ int main(int argc, char **argv) {
   const struct Window *w = window_get(WIN_FILES);
   render(NULL);
   /* 以視窗內的按鈕建立目錄，檢查磁碟上的擁有者。 */
-  files_tap(364, w->h - 70, w->w - 4, w->h - 40);
+  files_tap(content_left(w->w-4)+212,w->h-70,w->w-4,w->h-40);
   assert(files->view == NEW_FOLDER && files_editor());
   snprintf(files_editor(), PATH_MAX, "新資料夾");
   files_accept();
@@ -365,7 +488,7 @@ int main(int argc, char **argv) {
   select_name("新資料夾");
   files_key(KEY_ENTER, true);
   finish();
-  files_tap(450, 22, w->w-4, w->h-40);
+  files_tap(transfer_x(content_left(w->w-4),FILE_PASTE)+8,22,w->w-4,w->h-40);
   finish();
   assert(!files->notice && files->count == 1 && files_can_transfer(FILE_PASTE));
   char copied[PATH_MAX], original[PATH_MAX];
@@ -399,7 +522,7 @@ int main(int argc, char **argv) {
   files_key(KEY_DELETE, true);
   finish();
   assert(stat(copied, &entry) < 0 && errno == ENOENT);
-  files_tap(62, 110, w->w-4, w->h-40);
+  files_tap(62,70,w->w-4,w->h-40);
   finish();
   assert(files->view == TRASH && files->count == 1);
   render(NULL);
@@ -415,7 +538,7 @@ int main(int argc, char **argv) {
   replacement = fopen(copied, "r");
   assert(replacement && fgetc(replacement) == 'n' && fclose(replacement) == 0);
   assert(!unlink(copied));
-  files_tap(198, w->h - 70, w->w-4, w->h-40);
+  files_tap(content_left(w->w-4)+18,w->h-70,w->w-4,w->h-40);
   finish();
   assert(!files->notice && files->view == TRASH && files->count == 0);
   replacement = fopen(copied, "r");
@@ -424,10 +547,16 @@ int main(int argc, char **argv) {
   files_key(KEY_HOME, true);
   finish();
   render(NULL);
-  while (files->top < last_row()) files_scroll(files->visible);
-  files_scroll(files->visible);
+  int visible = files->visible;
+  for (int i = 1; i <= 3; i++) {
+    files_key(KEY_PAGEDOWN,true);
+    finish();
+    assert(files->start+(size_t)files->top == (size_t)i*visible);
+  }
+  assert(files->start > 0 && files->count > 0);
+  files_key(KEY_PAGEUP,true);
   finish();
-  assert(files->start == PAGE && files->count > 0);
+  assert(files->start+(size_t)files->top == (size_t)2*visible);
 
   files_find();
   assert(files->view == SEARCH_FORM && files_editor());
@@ -455,7 +584,8 @@ int main(int argc, char **argv) {
   verify_streaming_search();
   verify_image_preview();
   verify_quick_preview();
+  verify_collections(home);
   files_key(KEY_ESCAPE, true);
   assert(!files && !window_get(WIN_FILES)->open);
-  puts("檔案視窗的分頁、檔案操作、搜尋逐筆回報、快捷預覽及跨頁切換驗證通過。");
+  puts("檔案視窗的操作、逐筆搜尋、快捷預覽、目錄樹、捲軸與縮放驗證通過。");
 }

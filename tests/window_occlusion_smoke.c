@@ -120,6 +120,36 @@ static void move_by(enum WinId id, int dx, int dy) {
   assert(windows_move(x + dx, y + dy, true) && windows_move(x + dx, y + dy, false));
 }
 
+static void check_window_resize(void) {
+  for (int vertical = -1; vertical <= 1; vertical++) {
+    for (int horizontal = -1; horizontal <= 1; horizontal++) {
+      if (!horizontal && !vertical) continue;
+      window_open(WIN_FILES);
+      const struct Window *p = window_get(WIN_FILES);
+      struct Window initial = *p;
+      int x = p->x + (horizontal < 0 ? 3 : horizontal > 0 ? p->w-3 : p->w/2);
+      int y = p->y + (vertical < 0 ? 3 : vertical > 0 ? p->h-3 : p->h/2);
+      assert(windows_press(x,y,NULL));
+      assert(windows_move(x-horizontal*47,y-vertical*29,true));
+      assert(p->x == initial.x+(horizontal < 0 ? 47 : 0));
+      assert(p->y == initial.y+(vertical < 0 ? 29 : 0));
+      assert(p->w == initial.w-(horizontal ? 47 : 0));
+      assert(p->h == initial.h-(vertical ? 29 : 0));
+      assert(windows_move(x-horizontal*W,y-vertical*H,false));
+      assert(p->w == (horizontal ? p->min_w : initial.w));
+      assert(p->h == (vertical ? p->min_h : initial.h));
+      assert(!windows_move(x,y,false));
+      struct Window resized = *p;
+      title_press(WIN_FILES,100);
+      assert(p->maximized);
+      title_press(WIN_FILES,100);
+      assert(!p->maximized && p->x == resized.x && p->y == resized.y &&
+             p->w == resized.w && p->h == resized.h);
+      window_close(WIN_FILES);
+    }
+  }
+}
+
 static void check_browser_damage(void) {
   const struct Region updates[] = {{0, 0, 1, 1}, {13, 51, 5, 6}, {42, 68, 100, 32},
                                    {W / 2, H / 2, 7, 16}, {W - 11, H - 21, 11, 21}};
@@ -178,6 +208,7 @@ int main(int argc, char **argv) {
   assert(argc == 1 || dump || compare || measure);
   check_retained_layer(panel, W, H);
   windows_size(W, H - LINUX_STATUS_HEIGHT);
+  check_window_resize();
   for (unsigned i = 0; i < W * H; ++i) {
     chrome_frame[i] = i * 87 + 0x123456;
     web_frame[i] = i * 131 + 0x876543;

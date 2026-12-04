@@ -18,9 +18,12 @@
 static struct Window windows[WIN_COUNT];
 static enum WinId order[WIN_COUNT], drag = WIN_NONE;
 static int sw, sh, dx, dy;
+static unsigned resize_edges;
 static uint64_t next_loading_refresh;
-enum { WINDOW_RADIUS = 10 };
+enum { WINDOW_RADIUS = 10, EDGE_GRAB = 9 };
+enum { EDGE_LEFT = 1, EDGE_RIGHT = 2, EDGE_TOP = 4, EDGE_BOTTOM = 8 };
 struct RectBounds { int left, top, right, bottom; };
+static struct RectBounds grabbed;
 
 void window_draw_loading(enum WinId id, const char *stage, uint64_t started, int width) {
   uint64_t now = hal.millis();
@@ -191,6 +194,19 @@ void window_open(enum WinId id) {
                                                      : 195;
     if (id == WIN_DEVELOPMENT || id == WIN_OTA) { p->w = sw > 600 ? 540 : sw - 24; p->h = sh > 380 ? 345 : sh - 22; }
     if (id == WIN_PROVIDER) { p->w = sw > 600 ? 560 : sw - 16; p->h = sh > 414 ? 400 : sh - 14; }
+    p->w = bound(p->w, 1, sw);
+    p->h = bound(p->h, 1, sh);
+    /* 使用各視窗內容可用的最小範圍。固定配置面板保留初始內容空間。 */
+    int min_w = large ? 590 : p->w, min_h = large ? 398 : p->h;
+    switch (id) {
+    case WIN_BROWSER: case WIN_CONTENT: case WIN_TERMINAL: min_w = 340; min_h = 240; break;
+    case WIN_FILES: min_w = 540; min_h = 320; break;
+    case WIN_INSTALL: min_w = 624; min_h = 474; break;
+    case WIN_VAULT: min_w = 864; min_h = 474; break;
+    default: break;
+    }
+    p->min_w = bound(min_w, 1, p->w);
+    p->min_h = bound(min_h, 1, p->h);
     p->x = large ? 44
                  : (id == WIN_SETTINGS || id == WIN_ABOUT ? 24
                     : id == WIN_TIME                      ? sw - p->w - 12
@@ -205,6 +221,7 @@ void window_open(enum WinId id) {
 }
 void window_close(enum WinId id) {
   if (id == WIN_PROVIDER && !provider_close()) return;
+  if (id == drag) drag = WIN_NONE;
   if (id == WIN_FILES) {
     if (window_focus() == id && files_editor()) desktop_discard_input();
     files_close();
@@ -221,6 +238,21 @@ void window_close(enum WinId id) {
 }
 static bool has(int x, int y, int a, int b, int w, int h) {
   return x >= a && x < a + w && y >= b && y < b + h;
+}
+static unsigned edge_at(const struct Window *p, int x, int y) {
+  if (p->maximized || (y >= 4 && y < 33 && x >= p->w - 117 && x < p->w - 6))
+    return 0;
+  unsigned edges = x < EDGE_GRAB ? EDGE_LEFT : x >= p->w - EDGE_GRAB ? EDGE_RIGHT : 0;
+  if (y < EDGE_GRAB) edges |= EDGE_TOP;
+  if (y >= p->h - EDGE_GRAB) edges |= EDGE_BOTTOM;
+  return edges;
+}
+static void grab_window(enum WinId id, const struct Window *p, int x, int y, unsigned edges) {
+  drag = id;
+  dx = x;
+  dy = y;
+  resize_edges = edges;
+  grabbed = (struct RectBounds){p->x, p->y, p->x + p->w, p->y + p->h};
 }
 /* 內容矩形的四角都須落在同一個上層視窗完全不透明的視窗底色內。 */
 static bool content_covered(int index) {
@@ -295,6 +327,12 @@ static void draw_frame(enum WinId id, const struct Window *p, unsigned title_fil
   linux_icon(IC_MINIMIZE, p->x + p->w - 69, p->y + 8, 18, 0x594b2a, 0);
   rounded(p->x + p->w - 39, p->y + 4, 32, 27, 7, 0xef9d96);
   linux_icon(IC_CLOSE, p->x + p->w - 32, p->y + 8, 18, 0x603532, 0);
+  if (drag == id && resize_edges) {
+    if (resize_edges & EDGE_LEFT) rect(p->x, p->y + 10, 2, p->h - 20, ACCENT);
+    if (resize_edges & EDGE_RIGHT) rect(p->x + p->w - 2, p->y + 10, 2, p->h - 20, ACCENT);
+    if (resize_edges & EDGE_TOP) rect(p->x + 10, p->y, p->w - 20, 2, ACCENT);
+    if (resize_edges & EDGE_BOTTOM) rect(p->x + 10, p->y + p->h - 2, p->w - 20, 2, ACCENT);
+  }
 }
 void windows_draw_power_wait(int width, int height) {
   struct Window p = {.w = 340, .h = 168};
@@ -355,7 +393,10 @@ bool windows_press(int x, int y,
       continue;
     raise(id);
     int xx = x - p->x, yy = y - p->y;
-    if (yy < 35) {
+    unsigned edges = edge_at(p, xx, yy);
+    if (edges) {
+      grab_window(id, p, x, y, edges);
+    } else if (yy < 35) {
       if (xx >= p->w - 42)
         window_close(id);
       else if (xx >= p->w - 80)
@@ -378,9 +419,7 @@ bool windows_press(int x, int y,
         }
         p->maximized = !p->maximized;
       } else if (!p->maximized) {
-        drag = id;
-        dx = xx;
-        dy = yy;
+        grab_window(id, p, x, y, 0);
       }
     } else
       content(id, xx - 2, yy - 36, p->w - 4, p->h - 40);
@@ -404,12 +443,28 @@ bool windows_context(int x, int y, bool (*content)(enum WinId, int, int, int, in
 bool windows_move(int x, int y, bool down) {
   if (drag == WIN_NONE)
     return false;
-  if (!down) {
+  struct Window *p = &windows[drag];
+  if (!p->open || p->minimized || p->maximized) {
     drag = WIN_NONE;
     return true;
   }
-  struct Window *p = &windows[drag];
-  p->x = bound(x - dx, 0, sw - p->w);
-  p->y = bound(y - dy, 0, sh - 40);
+  int delta_x = x - dx, delta_y = y - dy;
+  if (resize_edges) {
+    int left = grabbed.left, top = grabbed.top, right = grabbed.right, bottom = grabbed.bottom;
+    if (resize_edges & EDGE_LEFT) left = bound(left + delta_x, 0, right - p->min_w);
+    if (resize_edges & EDGE_TOP) top = bound(top + delta_y, 0, bottom - p->min_h);
+    if (resize_edges & EDGE_RIGHT)
+      right = bound(right + delta_x, left + p->min_w, right > sw ? right : sw);
+    if (resize_edges & EDGE_BOTTOM)
+      bottom = bound(bottom + delta_y, top + p->min_h, bottom > sh ? bottom : sh);
+    p->x = left;
+    p->y = top;
+    p->w = right - left;
+    p->h = bottom - top;
+  } else if (down) {
+    p->x = bound(grabbed.left + delta_x, 0, sw - p->w);
+    p->y = bound(grabbed.top + delta_y, 0, sh - 40);
+  }
+  if (!down) drag = WIN_NONE;
   return true;
 }

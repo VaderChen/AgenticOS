@@ -901,6 +901,8 @@ bool linux_window_motion(int x, int y, bool down, int w, int h) {
   }
   const struct Window *terminal = window_get(WIN_TERMINAL);
   if (terminal_select_motion(x - terminal->x - 2, y - terminal->y - 36, down)) return true;
+  const struct Window *files = window_get(WIN_FILES);
+  if (files_scroll_motion(y-files->y-36,down,files->w-4,files->h-40)) return true;
   return windows_move(x, y, down);
 }
 void linux_status_tap(int x, int w) { context.open = false; shell_bar_tap(x, w); }

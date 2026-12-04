@@ -68,7 +68,12 @@ fn write_listing(
     ui: bool,
 ) -> io::Result<()> {
     let total = entries.len();
-    let start = start.min(total.saturating_sub(1) / PAGE * PAGE);
+    let last = total.saturating_sub(1);
+    let start = if ui && start <= last {
+        start
+    } else {
+        start.min(last / PAGE * PAGE)
+    };
     if ui {
         writeln!(
             out,
@@ -108,6 +113,27 @@ fn write_listing(
 fn listing(path: &Path, start: usize, out: &mut impl Write, ui: bool) -> io::Result<()> {
     let path = fs::canonicalize(path)?;
     write_listing(&path, &directory_entries(&path)?, start, out, ui)
+}
+
+fn folders(path: &Path, start: usize, out: &mut impl Write) -> io::Result<()> {
+    let mut names = Vec::new();
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => names.push(entry.file_name()),
+            Ok(_) => {}
+            Err(err) if err.kind() == ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+    }
+    names.sort_unstable();
+    let end = start.saturating_add(PAGE);
+    let next = if end < names.len() { end } else { 0 };
+    writeln!(out, "F\t{next}")?;
+    for name in names.iter().skip(start).take(PAGE) {
+        writeln!(out, "{}\t{}", hex(name), label(name))?;
+    }
+    Ok(())
 }
 
 fn preview_page(
@@ -220,7 +246,12 @@ fn rename(path: &Path, name: &OsStr) -> io::Result<()> {
 fn list_trash(start: usize, out: &mut impl Write, ui: bool) -> io::Result<()> {
     let items = trash::list()?;
     let total = items.len();
-    let start = start.min(total.saturating_sub(1) / PAGE * PAGE);
+    let last = total.saturating_sub(1);
+    let start = if ui && start <= last {
+        start
+    } else {
+        start.min(last / PAGE * PAGE)
+    };
     if ui {
         writeln!(out, "T\t{start}\t{total}")?;
     }
@@ -265,12 +296,16 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool) -> io::Result<()> 
         [cmd, root, query] if ui && cmd == "search" => search::run(Path::new(root), query, out),
         [cmd] if cmd == "list" => listing(Path::new("."), 0, out, ui),
         [cmd, path] if cmd == "list" => listing(Path::new(path), 0, out, ui),
-        [cmd, path, start] if cmd == "list" => {
+        [cmd, path, start] if cmd == "list" || (ui && cmd == "folders") => {
             let start = start
                 .to_str()
                 .and_then(|s| s.parse().ok())
                 .ok_or_else(invalid)?;
-            listing(Path::new(path), start, out, ui)
+            if cmd == "folders" {
+                folders(Path::new(path), start, out)
+            } else {
+                listing(Path::new(path), start, out, ui)
+            }
         }
         [cmd, dir, name] if ui && (cmd == "preview-next" || cmd == "preview-previous") => {
             preview_page(Path::new(dir), name, cmd == "preview-next", out)

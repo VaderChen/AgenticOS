@@ -40,6 +40,7 @@ uint32_t linux_display_pixel(unsigned x,unsigned y);
 void desktop_release_pointer(void);
 void linux_pointer(int x, int y, bool down, bool show_cursor);
 void linux_pointer_context(void);
+void linux_pointer_wheel(int lines);
 void desktop_invalidate(void);
 void linux_activity(int x, int y, unsigned tint);
 bool desktop_waiting(const char *operations);

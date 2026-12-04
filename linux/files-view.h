@@ -11,6 +11,8 @@ void files_draw(int w, int h);
 void files_tap(int x, int y, int w, int h);
 bool files_key(unsigned key, bool down);
 void files_scroll(int lines);
+void files_scroll_at(int x, int y, int w, int h, int lines);
+bool files_scroll_motion(int y, bool down, int w, int h);
 char *files_editor(void);
 void files_accept(void);
 bool files_context(int x, int y, int w, int h);

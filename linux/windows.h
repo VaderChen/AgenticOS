@@ -23,6 +23,7 @@ enum WinId {
 struct Window {
   int x, y, w, h;
   int old_x, old_y, old_w, old_h;
+  int min_w, min_h;
   bool open, minimized, maximized;
 };
 void windows_size(int width, int height);

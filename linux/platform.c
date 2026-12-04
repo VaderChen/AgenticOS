@@ -18,7 +18,6 @@
 #include "webview/client.h"
 #include "terminal.h"
 #include "vault-view.h"
-#include "windows.h"
 #include <errno.h>
 #include <dirent.h>
 #include <fcntl.h>
@@ -289,12 +288,8 @@ static void poll_inputs(void) {
             inputs[i].dx += e.value;
           if (e.code == REL_Y)
             inputs[i].dy += e.value;
-          if (e.code == REL_WHEEL && e.value && !screen_guard_active()) {
-            int lines = e.value > 0 ? 3 : -3;
-            enum WinId focus = window_focus();
-            if (focus == WIN_FILES) files_scroll(-lines);
-            if (focus == WIN_TERMINAL) terminal_scroll(false, lines);
-          }
+          if (e.code == REL_WHEEL && e.value)
+            linux_pointer_wheel(e.value > 0 ? 3 : -3);
           inputs[i].updated = true;
         } else if (e.type == EV_SYN && e.code == SYN_REPORT &&
                    inputs[i].updated) {
