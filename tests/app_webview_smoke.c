@@ -8,10 +8,11 @@
 static struct Window content;
 static unsigned images, errors, waiting_indicators, closed, invalidations;
 static bool visible = true;
-static bool gpu_pending;
+static bool gpu_pending, gpu_online, scene_fails;
 static unsigned scene_renders;
 static const uint32_t triangle_frame[16] = {0x12345678};
 static const char unavailable[] = "web_unavailable";
+static const char graphics_unavailable[] = "graphics_unavailable";
 static const uint32_t *shown;
 static uint64_t timestamp = 1000;
 static uint64_t now(void) { return timestamp; }
@@ -24,13 +25,17 @@ void window_open(enum WinId id) { assert(id == WIN_CONTENT); }
 const struct Window *window_get(enum WinId id) { assert(id == WIN_CONTENT); return &content; }
 bool window_content_visible(enum WinId id) { assert(id == WIN_CONTENT); return visible; }
 void window_close(enum WinId id) { assert(id == WIN_CONTENT); closed++; app_view_close(); }
-const char *tr(unsigned id) { return id == T_web_unavailable ? unavailable : ""; }
+const char *tr(unsigned id) {
+  if (id == T_web_unavailable) return unavailable;
+  if (id == T_graphics_unavailable) return graphics_unavailable;
+  return "";
+}
 void rect(int x, int y, int w, int h, uint32_t color) {
   assert(x == 0 && y == 0 && w > 0 && h > 0 && color == BG);
 }
 void label(int x, int y, const char *s, uint32_t color, int scale, int right) {
   (void)x; (void)y; (void)color; (void)scale; (void)right;
-  assert(s == unavailable);
+  assert(s == unavailable || s == graphics_unavailable);
   errors++;
 }
 void window_draw_loading(enum WinId id, const char *stage, uint64_t started, int w) {
@@ -49,23 +54,36 @@ void linux_blit_rgb(int x, int y, int w, int h, const uint32_t *p, unsigned sw, 
   images++;
   shown = p;
 }
-int graphics_start_fd(void) { return gpu_pending ? 0 : -1; }
+bool graphics_starting(void) { return gpu_pending; }
+const char *graphics_device(void) { return gpu_online ? "測試 GPU" : NULL; }
 const uint32_t *graphics_scene(unsigned w, unsigned h, const struct Vertex *v, unsigned n) {
-  assert(!gpu_pending && w == 4 && h == 4 && n == 3 && v[0].color[0] == 0xff);
+  assert(gpu_online && !gpu_pending && w == 4 && h == 4 && n == 3 && v[0].color[0] == 0xff);
   scene_renders++;
+  if (scene_fails) {
+    scene_fails = gpu_online = false;
+    return NULL;
+  }
   return triangle_frame;
 }
 
 static void check_3d_startup(void) {
-  unsigned frames = images, indicators = waiting_indicators;
+  unsigned frames = images, indicators = waiting_indicators, unavailable_before = errors;
   gpu_pending = true;
   app_view_message('v', "0 0 0 ff0000\n32767 0 0 00ff00\n0 32767 0 0000ff\n");
   app_view_draw(4, 4);
   assert(waiting_indicators == indicators + 1 && !scene_renders && images == frames);
   gpu_pending = false;
+  scene_fails = gpu_online = true;
+  app_view_draw(4, 4);
+  assert(scene_renders == 1 && errors == unavailable_before + 1 && images == frames);
+  gpu_online = true;
   app_view_draw(4, 4);
   app_view_draw(4, 4);
-  assert(scene_renders == 1 && images == frames + 2);
+  assert(scene_renders == 2 && images == frames + 2);
+  gpu_online = false;
+  gpu_pending = true;
+  app_view_draw(4, 4);
+  assert(scene_renders == 2 && images == frames + 3 && waiting_indicators == indicators + 1);
   app_view_close();
 }
 
@@ -343,6 +361,6 @@ int main(void) {
   check_stalled_guest();
   check_worker_cleanup();
   check_3d_startup();
-  puts("WebView 輸入、背景畫格、重開、預熱、引擎回收與 3D 視窗啟動通過。");
+  puts("WebView 輸入、背景畫格、重開、預熱、引擎回收與 3D 視窗繪圖復原通過。");
   return 0;
 }

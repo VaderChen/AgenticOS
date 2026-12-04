@@ -27,18 +27,19 @@ static int worker(const char *path, int sock) {
   } else if (scenario == 'F' && gnu) {
     /* 此程序永不回應，讓桌面使用自己的期限切換下一個候選。 */
     for (;;) pause();
-  } else if (scenario == 'E' || board) {
+  } else if (scenario == 'E' || (scenario == 'F' && board)) {
     reply.status = GFX_ERROR;
-  } else {
+  } else if (scenario == 'F') {
     reply.abi = 6;
   }
   assert(send(sock, &reply, sizeof reply, MSG_NOSIGNAL) == sizeof reply);
   struct GraphicsRequest request;
-  return recv(sock, &request, sizeof request, 0) == 0 ? 0 : 2;
+  ssize_t bytes = recv(sock, &request, sizeof request, 0);
+  return bytes == 0 || (scenario == 'C' && bytes == sizeof request && request.op == GFX_COMPOSE) ? 0 : 2;
 }
 
 static short wait_reply(void) {
-  struct pollfd poller = {graphics_start_fd(), POLLIN, 0};
+  struct pollfd poller = {graphics_event_fd(), POLLIN, 0};
   assert(poller.fd >= 0 && poll(&poller, 1, 3000) == 1);
   assert(poller.revents & POLLIN);
   return poller.revents;
@@ -53,35 +54,97 @@ static void reap_all(void) {
   assert(!"仍有未回收的啟動程序");
 }
 
+static short disconnect(void) {
+  assert(graphics_device() && !graphics_starting() && !kill(child, SIGKILL));
+  struct pollfd event = {graphics_event_fd(), POLLIN, 0};
+  assert(poll(&event, 1, 3000) == 1 && (event.revents & POLLHUP));
+  return event.revents;
+}
+
+static void check_recovery(void) {
+  mode('O');
+  assert(graphics_start(32, 32, 64, 64, 10000));
+  assert(graphics_event_poll(10001, wait_reply(), true) && graphics_device());
+  assert(graphics_event_poll(10002, disconnect(), true));
+  assert(!graphics_device() && !shared && graphics_event_fd() < 0);
+  assert(graphics_event_wait(11001, 80, true) == 1);
+  assert(graphics_event_wait(11002, 80, false) == 80);
+  assert(!graphics_event_poll(11002, 0, false) && !graphics_starting());
+  assert(!graphics_event_poll(11001, 0, true));
+  reap_all();
+
+  mode('C');
+  assert(graphics_event_poll(11002, 0, true) && graphics_starting());
+  assert(graphics_event_poll(11003, wait_reply(), true) && graphics_device());
+  /* 已就緒的程序讀取第一張畫面後關閉連線。 */
+  const struct FrameSpec frame = {.sw=32, .sh=32, .dw=64, .dh=64, .w=64, .h=64};
+  const uint32_t source[32 * 32] = {0};
+  assert(!graphics_frame(&frame, source, NULL, false) && !graphics_device());
+  assert(graphics_event_wait(11004, 80, true) == 0);
+  assert(graphics_event_poll(11004, 0, true) && !shared);
+  assert(graphics_event_wait(16003, 80, true) == 1);
+  reap_all();
+
+  mode('E');
+  assert(graphics_event_poll(16004, 0, true) && graphics_starting());
+  for (unsigned i = 0; i < 3; ++i)
+    assert(graphics_event_poll(16005 + i, wait_reply(), true) == (i == 2));
+  assert(!graphics_starting() && !graphics_device());
+  assert(graphics_event_wait(46006, 80, true) == 1);
+  reap_all();
+
+  mode('O');
+  assert(graphics_event_poll(46007, 0, true) && graphics_starting());
+  assert(graphics_event_poll(46008, wait_reply(), true) && graphics_device());
+  assert(graphics_event_poll(46009, disconnect(), true));
+  assert(graphics_event_wait(100000, 80, true) == 80);
+  assert(!graphics_event_poll(100000, 0, true) && !graphics_starting());
+  graphics_stop();
+  reap_all();
+
+  assert(graphics_start(32, 32, 64, 64, 110000));
+  assert(graphics_event_poll(110001, wait_reply(), true));
+  assert(graphics_event_poll(110002, disconnect(), true));
+  reap_all();
+  assert(graphics_event_poll(111002, 0, true) && graphics_starting());
+  assert(graphics_event_poll(111003, wait_reply(), true));
+  assert(graphics_event_poll(111003 + RECOVERY_STABLE_MS, disconnect(), true));
+  assert(graphics_event_wait(112002 + RECOVERY_STABLE_MS, 80, true) == 1);
+  graphics_stop();
+  assert(!graphics_event_poll(200000, 0, true));
+  reap_all();
+}
+
 int main(int argc, char **argv) {
   if (argc == 4 && !strcmp(argv[1], "--serve")) return worker(argv[0], atoi(argv[2]));
   assert(!mkfifo(gate_path, 0600));
   mode('R');
   uint64_t started = graphics_test_now();
   assert(graphics_start(32, 32, 64, 64, started));
-  assert(!graphics_device() && graphics_start_fd() >= 0);
-  assert(graphics_start_wait(started, 9000) == STARTUP_TIMEOUT_MS);
-  struct pollfd event = {graphics_start_fd(), POLLIN, 0};
+  assert(!graphics_device() && graphics_starting());
+  assert(graphics_event_wait(started, 9000, true) == STARTUP_TIMEOUT_MS);
+  struct pollfd event = {graphics_event_fd(), POLLIN, 0};
   assert(poll(&event, 1, 40) == 0);
-  assert(!graphics_start_poll(graphics_test_now(), event.revents));
+  assert(!graphics_event_poll(graphics_test_now(), event.revents, true));
   const struct Vertex vertices[3] = {0};
   assert(!graphics_scene(16, 16, vertices, 3));
   /* 模擬桌面已完成一張畫面後，才讓 GPU 工作者回應。 */
   int gate = open(gate_path, O_WRONLY);
   assert(gate >= 0 && write(gate, "r", 1) == 1 && !close(gate));
   short events = wait_reply();
-  assert(graphics_start_poll(graphics_test_now(), events));
-  assert(graphics_start_fd() < 0 && graphics_device() && supports_tiles && supports_batch);
+  assert(graphics_event_poll(graphics_test_now(), events, true));
+  assert(!graphics_starting() && graphics_device() && supports_tiles && supports_batch);
   graphics_stop();
+  reap_all();
 
   mode('F');
   assert(graphics_start(32, 32, 64, 64, 1000));
   events = wait_reply();
-  assert(!graphics_start_poll(1010, events) && !graphics_device() && next_worker == 2);
-  assert(!graphics_start_poll(6009, 0) && graphics_start_wait(6009, 80) == 1);
-  assert(!graphics_start_poll(6010, 0) && next_worker == 3);
+  assert(!graphics_event_poll(1010, events, true) && !graphics_device() && next_worker == 2);
+  assert(!graphics_event_poll(6009, 0, true) && graphics_event_wait(6009, 80, true) == 1);
+  assert(!graphics_event_poll(6010, 0, true) && next_worker == 3);
   events = wait_reply();
-  assert(graphics_start_poll(6020, events) && graphics_device() && !supports_tiles && !supports_batch);
+  assert(graphics_event_poll(6020, events, true) && graphics_device() && !supports_tiles && !supports_batch);
   graphics_stop();
   reap_all();
 
@@ -89,11 +152,13 @@ int main(int argc, char **argv) {
   assert(graphics_start(32, 32, 64, 64, 1000));
   for (unsigned candidate = 0; candidate < 3; ++candidate) {
     events = wait_reply();
-    assert(graphics_start_poll(1000 + candidate, events) == (candidate == 2));
+    assert(graphics_event_poll(1000 + candidate, events, true) == (candidate == 2));
   }
-  assert(!graphics_device() && graphics_start_fd() < 0 && !shared && child < 0);
+  assert(!graphics_device() && graphics_event_fd() < 0 && !shared && child < 0);
+  assert(!graphics_event_poll(100000, 0, true));
   reap_all();
+  check_recovery();
   assert(!unlink(mode_path) && !unlink(gate_path));
-  puts("Vulkan 非同步啟動、逾時、舊協定回退與程序清理通過。");
+  puts("Vulkan 非同步啟動、執行期復原、重試上限、熄屏延後、舊協定與程序回收通過。");
   return 0;
 }

@@ -5,10 +5,12 @@
 /* 啟動選定順序中的工作程序，回覆由桌面事件迴圈接收。所有時間使用單調時鐘。 */
 bool graphics_start(unsigned source_w, unsigned source_h, unsigned panel_w,
                     unsigned panel_h, uint64_t now_ms);
-int graphics_start_fd(void);
-unsigned graphics_start_wait(uint64_t now_ms, unsigned idle_ms);
-/* 只有成功就緒或所有候選均失敗時傳回 true。 */
-bool graphics_start_poll(uint64_t now_ms, short events);
+bool graphics_starting(void);
+int graphics_event_fd(void);
+/* 熄屏或正在關機時仍處理既有連線，只暫緩啟動新的工作程序。 */
+unsigned graphics_event_wait(uint64_t now_ms, unsigned idle_ms, bool active);
+/* 若繪圖狀態已改變，通知桌面重畫。 */
+bool graphics_event_poll(uint64_t now_ms, short events, bool active);
 const char *graphics_device(void);
 bool graphics_supports_tiles(void);
 const uint32_t *graphics_frame(const struct FrameSpec *frame,

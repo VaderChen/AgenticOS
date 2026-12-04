@@ -53,7 +53,8 @@ bool webview_ready(void) { return true; }
 bool webview_failed(void) { return web_broken; }
 void webview_close(void) {}
 void webview_defer_prewarm(bool defer) { (void)defer; }
-int graphics_start_fd(void) { return -1; }
+bool graphics_starting(void) { return false; }
+const char *graphics_device(void) { return "測試 GPU"; }
 const uint32_t *graphics_scene(unsigned w, unsigned h, const struct Vertex *v, unsigned n) {
   assert(w * h <= W * H && v && n == 3);
   ++scene_count;

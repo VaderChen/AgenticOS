@@ -111,14 +111,12 @@ void app_view_draw(int w, int h) {
     }
     return;
   }
-  if (count && graphics_start_fd() >= 0) {
-    rect(0, 0, w, h, BG);
-    window_draw_loading(WIN_CONTENT, tr(T_wait_first_frame), opened, w);
-    return;
-  }
   if (count && (width != (unsigned)w || height != (unsigned)h)) {
     free(scene);
     scene = NULL;
+    width = height = 0;
+  }
+  if (count && !width && graphics_device()) {
     width = w;
     height = h;
     struct Vertex transformed[384];
@@ -136,12 +134,17 @@ void app_view_draw(int w, int h) {
       if (scene)
         memcpy(scene, p, n);
     }
+    /* 提交也可能讓工作程序離線，同一尺寸仍需在 GPU 恢復後重試。 */
+    if (!graphics_device()) width = height = 0;
   }
   if (scene)
     linux_image_blit(0, 0, w, h, scene, w, true);
   else {
     rect(0, 0, w, h, BG);
-    label(16, 20, tr(T_graphics_unavailable), DIM, 1, w - 10);
+    if (count && graphics_starting())
+      window_draw_loading(WIN_CONTENT, tr(T_wait_first_frame), opened, w);
+    else
+      label(16, 20, tr(T_graphics_unavailable), DIM, 1, w - 10);
   }
 }
 void app_view_tap(int x, int y, int w, int h) {

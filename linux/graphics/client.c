@@ -33,8 +33,12 @@ static const char *const workers[] = {"/opt/agenticos/graphics/board-vulkan",
 static pid_t retired[sizeof workers / sizeof *workers];
 static unsigned next_worker;
 static int startup_memory = -1;
-static uint64_t startup_deadline;
-enum { STARTUP_TIMEOUT_MS = 5000 };
+static uint64_t startup_deadline, recovery_at, ready_since;
+static unsigned recovery_attempts;
+static bool worker_lost;
+static struct { unsigned sw, sh, dw, dh; } frame_extent;
+enum { STARTUP_TIMEOUT_MS = 5000, RECOVERY_STABLE_MS = 30000 };
+static const unsigned recovery_delays[] = {1000, 5000, 30000};
 struct ByteRange { size_t start, end; };
 static struct ByteRange retained, recent, keep;
 static unsigned recent_requests;
@@ -147,16 +151,12 @@ static void stop_worker(void) {
   }
   if (child > 0) {
     kill(child, SIGKILL);
-    if (startup_memory >= 0) {
-      /* 驅動可能仍等候核心。啟動失敗時繼續處理桌面，在後續迴圈回收子程序。 */
-      if (!reap_worker(child, WNOHANG)) retired[next_worker - 1] = child;
-    } else {
-      reap_worker(child, 0);
-    }
+    /* 驅動可能仍等候核心，後續迴圈再回收子程序。 */
+    if (!reap_worker(child, WNOHANG)) retired[next_worker - 1] = child;
     child = -1;
   }
 }
-void graphics_stop(void) {
+static void close_service(void) {
   stop_worker();
   reap_retired();
   if (startup_memory >= 0) close(startup_memory);
@@ -174,6 +174,12 @@ void graphics_stop(void) {
   transfer_deadline = 0;
   retained = recent = keep = (struct ByteRange){0};
   recent_requests = 0;
+}
+void graphics_stop(void) {
+  close_service();
+  worker_lost = false;
+  recovery_at = ready_since = 0;
+  recovery_attempts = 0;
 }
 const char *graphics_device(void) { return name[0] ? name : NULL; }
 bool graphics_supports_tiles(void) { return connection >= 0 && supports_tiles; }
@@ -230,12 +236,10 @@ static bool try_worker(uint64_t now_ms) {
       return true;
     }
   }
-  graphics_stop();
+  close_service();
   return false;
 }
-bool graphics_start(unsigned sw, unsigned sh, unsigned dw, unsigned dh, uint64_t now_ms) {
-  if (shared || !graphics_extent(sw, sh) || !graphics_extent(dw, dh))
-    return false;
+static bool start_service(uint64_t now_ms) {
   int fd = memfd_create("agenticos-frame", MFD_CLOEXEC);
   if (fd < 0) {
     char file[] = "/run/agenticos-frame.XXXXXX";
@@ -243,10 +247,10 @@ bool graphics_start(unsigned sw, unsigned sh, unsigned dw, unsigned dh, uint64_t
     if (fd < 0) return false;
     unlink(file);
   }
-  size_t source = (size_t)sw * sh * 4;
+  size_t source = (size_t)frame_extent.sw * frame_extent.sh * 4;
   if (source < GFX_MAX_VERTICES * sizeof(struct Vertex))
     source = GFX_MAX_VERTICES * sizeof(struct Vertex);
-  capacity = 2 * source + (size_t)dw * dh * 4;
+  capacity = 2 * source + (size_t)frame_extent.dw * frame_extent.dh * 4;
   if (ftruncate(fd, capacity)) {
     close(fd);
     return false;
@@ -265,15 +269,27 @@ bool graphics_start(unsigned sw, unsigned sh, unsigned dw, unsigned dh, uint64_t
   if (!registered) registered = atexit(graphics_stop) == 0;
   return true;
 }
-int graphics_start_fd(void) { return startup_memory >= 0 ? connection : -1; }
-unsigned graphics_start_wait(uint64_t now_ms, unsigned idle_ms) {
-  if (startup_memory < 0) return idle_ms;
-  if (now_ms >= startup_deadline) return 0;
-  uint64_t remaining = startup_deadline - now_ms;
+bool graphics_start(unsigned sw, unsigned sh, unsigned dw, unsigned dh, uint64_t now_ms) {
+  if (shared || !graphics_extent(sw, sh) || !graphics_extent(dw, dh))
+    return false;
+  graphics_stop();
+  frame_extent.sw = sw;
+  frame_extent.sh = sh;
+  frame_extent.dw = dw;
+  frame_extent.dh = dh;
+  return start_service(now_ms);
+}
+bool graphics_starting(void) { return startup_memory >= 0; }
+int graphics_event_fd(void) { return connection; }
+unsigned graphics_event_wait(uint64_t now_ms, unsigned idle_ms, bool active) {
+  if (worker_lost) return 0;
+  uint64_t deadline = graphics_starting() ? startup_deadline : active ? recovery_at : 0;
+  if (!deadline) return idle_ms;
+  if (now_ms >= deadline) return 0;
+  uint64_t remaining = deadline - now_ms;
   return remaining < idle_ms ? (unsigned)remaining : idle_ms;
 }
-bool graphics_start_poll(uint64_t now_ms, short events) {
-  if (startup_memory < 0) return false;
+static bool poll_startup(uint64_t now_ms, short events) {
   if (!(events & (POLLERR | POLLHUP | POLLNVAL))) {
     if (events & POLLIN) {
       struct GraphicsReply reply;
@@ -285,6 +301,7 @@ bool graphics_start_poll(uint64_t now_ms, short events) {
         else
           close(startup_memory);
         startup_memory = -1;
+        ready_since = now_ms;
         fprintf(stderr, "Vulkan 合成器 %s\n", name);
         return true;
       }
@@ -296,6 +313,39 @@ bool graphics_start_poll(uint64_t now_ms, short events) {
   }
   stop_worker();
   return !try_worker(now_ms);
+}
+
+static void transfer_failed(void) {
+  fprintf(stderr, "Vulkan 合成器失去回應，已切換至軟體畫面\n");
+  close_service();
+  worker_lost = true;
+}
+static void schedule_recovery(uint64_t now_ms) {
+  if (recovery_attempts < sizeof recovery_delays / sizeof *recovery_delays)
+    recovery_at = now_ms + recovery_delays[recovery_attempts];
+}
+bool graphics_event_poll(uint64_t now_ms, short events, bool active) {
+  /* 就緒後的回覆由提交端接收。閒置時的錯誤、斷線或多餘資料都需要重建連線。 */
+  if (graphics_device() && (events & (POLLIN | POLLERR | POLLHUP | POLLNVAL)))
+    transfer_failed();
+  if (worker_lost) {
+    worker_lost = false;
+    if (now_ms - ready_since >= RECOVERY_STABLE_MS) recovery_attempts = 0;
+    schedule_recovery(now_ms);
+    return true;
+  }
+  if (graphics_starting()) {
+    if (!poll_startup(now_ms, events)) return false;
+    if (!graphics_device() && recovery_attempts) schedule_recovery(now_ms);
+    return true;
+  }
+  if (active && recovery_at && now_ms >= recovery_at) {
+    recovery_at = 0;
+    recovery_attempts++;
+    if (start_service(now_ms)) return true;
+    schedule_recovery(now_ms);
+  }
+  return false;
 }
 /* 視窗中的相鄰畫素通常連續引用圖層。核對整列才可順序讀取及轉色。 */
 static bool copy_layer_row(const struct FrameSpec *f, const uint32_t *row, unsigned width,
@@ -363,10 +413,6 @@ static bool prefer_large_layer_tile(const struct FrameSpec *f, const struct Regi
       pairs++;
   }
   return pairs >= tile->w / 2;
-}
-static void transfer_failed(void) {
-  fprintf(stderr, "Vulkan 合成器失去回應，已切換至軟體畫面\n");
-  graphics_stop();
 }
 static void select_areas(const struct Region *areas, unsigned count, unsigned bits,
                          struct Region selected[]) {

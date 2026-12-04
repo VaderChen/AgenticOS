@@ -13,12 +13,12 @@ static inline uint64_t graphics_test_now(void) {
 
 static inline void graphics_test_start(unsigned sw, unsigned sh, unsigned dw, unsigned dh) {
   assert(graphics_start(sw, sh, dw, dh, graphics_test_now()));
-  for (int fd; (fd = graphics_start_fd()) >= 0;) {
-    struct pollfd event = {fd, POLLIN, 0};
-    int ready = poll(&event, 1, (int)graphics_start_wait(graphics_test_now(), 5000));
+  while (graphics_starting()) {
+    struct pollfd event = {graphics_event_fd(), POLLIN, 0};
+    int ready = poll(&event, 1, (int)graphics_event_wait(graphics_test_now(), 5000, true));
     if (ready < 0 && errno == EINTR) continue;
     assert(ready >= 0);
-    graphics_start_poll(graphics_test_now(), event.revents);
+    graphics_event_poll(graphics_test_now(), event.revents, true);
   }
   assert(graphics_device());
 }

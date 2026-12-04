@@ -21,6 +21,7 @@
 #include <fcntl.h>
 #include <ifaddrs.h>
 #include <arpa/inet.h>
+#include <limits.h>
 #include <linux/fb.h>
 #define on_key linux_headers_on_key
 #include <linux/input.h>
@@ -157,14 +158,14 @@ static void idle(void) {
   /* 傳輸工作每輪有讀取上限。已進入使用者空間的後續資料不會再次觸發 POLLIN。 */
   bool desktop_active = screen_awake && !power_waiting();
   int webview_fd = desktop_active ? webview_descriptor() : -1;
-  enum { GRAPHICS_START = 7, FIRST_INPUT };
+  enum { GRAPHICS = 7, FIRST_INPUT };
   struct pollfd waiters[FIRST_INPUT + sizeof inputs / sizeof inputs[0]] = {
       {STDIN_FILENO, POLLIN, 0}, {webview_fd, webview_events(), 0},
       {screen_awake ? terminal_fd(false) : -1, POLLIN, 0}, {input_watch, POLLIN, 0},
       {screen_awake ? browser_update_fd() : -1, POLLIN, 0},
       {desktop_active ? monitor_fd() : -1, POLLIN, 0},
       {screen_awake ? terminal_fd(true) : -1, POLLIN, 0},
-      {graphics_start_fd(), POLLIN, 0}};
+      {graphics_event_fd(), POLLIN, 0}};
   for (unsigned i = 0; i < input_count; i++)
     waiters[i + FIRST_INPUT] = (struct pollfd){inputs[i].fd, POLLIN, 0};
   uint64_t current=now();
@@ -172,13 +173,15 @@ static void idle(void) {
   /* 熄屏時只等會被處理的事件，保留輸入裝置重新偵測與臨時對話到期的時限。 */
   unsigned wait_ms = screen_awake ? 80 : 30000;
   wait_ms = webview_idle_wait(current, wait_ms);
-  wait_ms = graphics_start_wait(current, wait_ms);
+  unsigned graphics_ms = graphics_event_wait(current, UINT_MAX, desktop_active);
+  if (graphics_ms < wait_ms) wait_ms = graphics_ms;
   if (input_watch < 0 && retry_inputs <= current + wait_ms)
     wait_ms = retry_inputs > current ? (unsigned)(retry_inputs - current) : 0;
   int timeout = pos < available ? 0 : (int)boot_splash_wait(current, desktop_animation_wait(current, wait_ms));
   int ready = poll(waiters, input_count + FIRST_INPUT, timeout);
-  if (waiters[GRAPHICS_START].fd >= 0 &&
-      graphics_start_poll(now(), ready > 0 ? waiters[GRAPHICS_START].revents : 0))
+  short graphics_events = ready > 0 ? waiters[GRAPHICS].revents : 0;
+  if ((graphics_events || graphics_ms != UINT_MAX) &&
+      graphics_event_poll(now(), graphics_events, desktop_active))
     desktop_invalidate();
   /* 只讀核心回報有事件的描述符。中斷時保守重查，並讓排程器處理到期工作。 */
   wire_readable = ready < 0 || waiters[0].revents;
@@ -968,14 +971,14 @@ static void surface_frame(bool animation_only, const struct DamageRegions *sourc
       linux_layer_info(&frame.layer_pixels, &frame.layer_rgba);
   bool waking = force_present;
   bool gpu = graphics_device() != NULL;
-  bool refresh = waking || (gpu && !last_gpu_frame);
+  bool refresh = waking || gpu != last_gpu_frame;
   if (refresh || pending_edges.count) animation_only = false;
   struct DamageRegions updates = {0};
   if (animation_only) {
     updates.areas[0] = graphics_orb_damage(&previous, &frame);
     updates.count = 1;
   } else if (refresh || (gpu && !graphics_supports_tiles())) {
-    /* 喚醒或恢復硬體合成時重畫面板。舊服務每次接收整張來源畫面，只提交一次。 */
+    /* 喚醒或切換取樣方式時重畫面板。舊服務每次接收整張來源畫面，只提交一次。 */
     updates.areas[0] = graphics_damage_from(&previous, &frame, screen.pixels, layer,
                                             NULL, refresh ? NULL : source);
     updates.count = 1;

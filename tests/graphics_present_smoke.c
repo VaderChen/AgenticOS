@@ -275,8 +275,15 @@ int main(int argc, char **argv) {
     /* 軟體第一幀後沒有內容變更，GPU 仍須以新取樣重畫整張面板。 */
     show(1, "vulkan", 1); assert(calls == 1 && desktop_ready == 1);
     show(0, NULL, 0); assert(!calls);
+    /* 閒置時 GPU 退出，像素內容沒變也要完整切換至軟體取樣。 */
+    gpu_online = false;
+    show(1, "software", 0); assert(!calls && desktop_ready == 1);
+    show(0, NULL, 0); assert(!calls);
+    gpu_online = true;
+    show(1, "vulkan", 1); assert(calls == 1 && desktop_ready == 1);
+    show(0, NULL, 0); assert(!calls);
     free(previous.screen); free(map_x); free(map_y); free(panel);
-    puts("軟體先送首幀，Vulkan 就緒後重畫完整面板。");
+    puts("軟體先送首幀，失去 Vulkan 及重新就緒時都重畫完整面板。");
     return 0;
   }
   show(1, "vulkan", 0); assert(calls == 1);
