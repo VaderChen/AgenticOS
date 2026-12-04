@@ -183,19 +183,20 @@ void app_draw(int w, int h, const char *status, const char *candidates) {
     rect(x, h - 150, end - x, 70, LINE);
     rect(x + 1, h - 149, end - x - 2, 68, PAPER);
     if (input[0]) {
-        int lines = wrap(x + 10, 0, end - 12, input, 1, 0, INK);
-        int yy = h - 140 - (lines > 40 ? lines - 40 : 0);
 #ifdef AGENTICOS_LINUX
-        desktop_wrap_input(x + 10, yy, end - 12, input, h - 140, h - 96,
+        desktop_wrap_input(x + 10, h - 138, end - 12, input, h - 141, h - 100,
                            desktop_clipboard_editor() == input);
 #else
+        int lines = wrap(x + 10, 0, end - 12, input, 1, 0, INK);
+        int yy = h - 140 - (lines > 40 ? lines - 40 : 0);
         wrap(x + 10, yy, end - 12, input, h - 140, h - 96, INK);
 #endif
     } else {
-        label(x + 10, h - 135, tr(T_app_draft), DIM, 1, end);
 #ifdef AGENTICOS_LINUX
-        if (desktop_clipboard_editor() == input)
-            input_caret(x + 10, end - 12, h - 139, 22, "");
+        input_draw_line(x + 10, h - 138, end - 12, input, tr(T_app_draft),
+                   desktop_clipboard_editor() == input);
+#else
+        label(x + 10, h - 135, tr(T_app_draft), DIM, 1, end);
 #endif
     }
     if (*candidates)

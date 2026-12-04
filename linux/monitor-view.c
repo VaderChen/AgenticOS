@@ -425,8 +425,9 @@ static void draw_form(int w) {
   for (int i = 0; i < (ipmi ? 4 : 5); i++) {
     int x = left + (i % 2) * (middle - 4), y = 108 + (i / 2) * 62,
         cell = middle - 32;
+    bool focused = i == field && monitor_editing() && window_focus() == WIN_MONITOR;
     label(x, y, tr(captions[i]), DIM, 1, x + cell);
-    control_field(x, y + 22, cell, 34, i == field);
+    control_field(x, y + 22, cell, 34, focused);
     const char *value = fields[i];
     char mask[40];
     if (i == 3) {
@@ -437,13 +438,10 @@ static void draw_form(int w) {
       mask[n] = 0;
       value = mask;
     }
-    if (!*value && i == 4)
-      value = tr(T_monitor_system_ca);
-    if (!*value && i == 1)
-      value = ipmi ? "bmc.example.org:623" : "https://bmc.example.org";
-    label(x + 8, y + 29, value, *fields[i] ? INK : DIM, 1, x + cell - 8);
-    if (i == field && monitor_editing() && window_focus() == WIN_MONITOR)
-      input_caret(x + 8, x + cell - 8, y + 26, 22, *fields[i] ? value : "");
+    const char *placeholder = i == 4 ? tr(T_monitor_system_ca) : NULL;
+    if (i == 1)
+      placeholder = ipmi ? "bmc.example.org:623" : "https://bmc.example.org";
+    input_draw_line(x + 8, y + 29, x + cell - 8, value, placeholder, focused);
   }
   if (ipmi) {
     label(left, 232, tr(T_monitor_cipher), DIM, 1, w - 20);

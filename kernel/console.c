@@ -71,12 +71,12 @@ void console_draw(int width, int height, const char *candidates) {
     rect(x, bottom + 12, end - x, 62, LINE);
     rect(x + 1, bottom + 13, end - x - 2, 60, PAPER);
     label(x + 10, bottom + 22, ">", ACCENT, 1, end);
-    int lines = wrap(x + 30, 0, end - 10, line, 1, 0, INK);
-    int y = bottom + 22 - (lines > 40 ? lines - 40 : 0);
 #ifdef AGENTICOS_LINUX
-    desktop_wrap_input(x + 30, y, end - 10, line, bottom + 18, bottom + 70,
+    desktop_wrap_input(x + 30, bottom + 22, end - 10, line, bottom + 18, bottom + 70,
                        desktop_clipboard_editor() == line);
 #else
+    int lines = wrap(x + 30, 0, end - 10, line, 1, 0, INK);
+    int y = bottom + 22 - (lines > 40 ? lines - 40 : 0);
     wrap(x + 30, y, end - 10, line, bottom + 18, bottom + 70, INK);
 #endif
     label(x, bottom + 85, candidates, DIM, 1, end - 110);

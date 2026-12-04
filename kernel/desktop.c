@@ -2,6 +2,7 @@
 #include "../linux/controls.h"
 #include "../linux/clipboard.h"
 #include "../linux/input-text.h"
+#include "../linux/keyboard.h"
 #include "../linux/display-size.h"
 #include "../linux/surface.h"
 #include "../linux/power.h"
@@ -641,6 +642,136 @@ void label(int x, int y, const char *s, uint32_t rgb, int scale, int right) {
         x += step;
     }
 }
+#ifdef AGENTICOS_LINUX
+enum { CARET_WIDTH = 2, CARET_HEIGHT = 22, CARET_PIXELS = CARET_WIDTH * CARET_HEIGHT,
+       CARET_INTERVAL_MS = 500 };
+_Static_assert(CARET_PIXELS <= 64, "插入游標像素遮罩容量");
+/* 內容畫布的 0xcf 保留給插入游標，等待動畫從 0xd0 開始。 */
+static const uint32_t caret_marker = 0xcf000000u;
+static struct Region caret_rect;
+static uint32_t caret_background[CARET_PIXELS], caret_color;
+static uint64_t caret_visible_pixels;
+static bool caret_drawn, caret_was_drawn, caret_on, caret_above_keyboard;
+static uint64_t caret_next;
+static char caret_preview[DRAFT];
+
+static void input_caret_frame(void) {
+    caret_was_drawn = caret_drawn;
+    caret_drawn = caret_above_keyboard = false;
+    caret_rect.w = 0;
+    caret_visible_pixels = 0;
+}
+void input_caret_reset(void) {
+    caret_on = true;
+    caret_next = hal.millis() + CARET_INTERVAL_MS;
+}
+static bool input_caret_tick(uint64_t now) {
+    if (!caret_drawn || now < caret_next)
+        return false;
+    caret_on = !caret_on;
+    caret_next = now + CARET_INTERVAL_MS;
+    if (!caret_rect.w) {
+        desktop_invalidate();
+        return false;
+    }
+    if (dirty)
+        return false;
+    unsigned i = 0;
+    for (unsigned y = caret_rect.y; y < caret_rect.y + caret_rect.h; ++y) {
+        uint32_t *row = desktop_pixels + (size_t)y * display->stride + caret_rect.x;
+        for (unsigned x = 0; x < caret_rect.w; ++x, ++i)
+            if (caret_visible_pixels & (UINT64_C(1) << i))
+                row[x] = caret_on ? caret_color : caret_background[i];
+    }
+    return true;
+}
+static unsigned input_caret_wait(uint64_t now, unsigned idle) {
+    if (!caret_drawn)
+        return idle;
+    if (now >= caret_next)
+        return 0;
+    return caret_next - now < idle ? (unsigned)(caret_next - now) : idle;
+}
+void input_caret(int x, int y, int w, int h, uint32_t tint, const char *preview) {
+    if (preview && keyboard_visible() && y + ty + h > height - KEYBOARD_HEIGHT - KEYBOARD_BAR_HEIGHT) {
+        copy(caret_preview, sizeof caret_preview, preview);
+        caret_above_keyboard = true;
+        return;
+    }
+    int px = x + tx, py = y + ty;
+    if (caret_drawn || w <= 0 || h <= 0 ||
+        !inside_canvas(px, py) || !inside_canvas(px + w - 1, py + h - 1))
+        return;
+    if (!caret_was_drawn)
+        input_caret_reset();
+    caret_drawn = true;
+    if (w <= CARET_PIXELS / h) {
+        /* 僅暫存一般色值。圖層索引或四象限輪廓仍交由完整繪圖處理。 */
+        unsigned i = 0;
+        for (int yy = py; yy < py + h; ++yy) {
+            const uint32_t *row = canvas + (size_t)yy * width + px;
+            for (int xx = 0; xx < w; ++xx, ++i) {
+                const uint32_t *edge = edge_count ? edge_slot(px + xx, edge_row(yy), false) : NULL;
+                if (row[xx] >> 24 || (edge && *edge))
+                    goto draw_in_place;
+                caret_background[i] = row[xx];
+            }
+        }
+        for (int yy = py; yy < py + h; ++yy) {
+            uint32_t *row = canvas + (size_t)yy * width + px;
+            for (int xx = 0; xx < w; ++xx)
+                row[xx] |= caret_marker;
+        }
+        caret_rect = (struct Region){px, py, w, h};
+        caret_color = color(tint);
+        return;
+    }
+draw_in_place:
+    if (caret_on) rect(x, y, w, h, tint);
+}
+static void input_caret_finish(void) {
+    if (!caret_rect.w)
+        return;
+    /* 只留下最終仍可見的游標像素。後繪製的選單、鍵盤與視窗可蓋住標記。 */
+    unsigned i = 0;
+    for (unsigned y = caret_rect.y; y < caret_rect.y + caret_rect.h; ++y) {
+        uint32_t *row = canvas + (size_t)y * width + caret_rect.x;
+        for (unsigned x = 0; x < caret_rect.w; ++x, ++i) {
+            if ((row[x] & 0xff000000u) != caret_marker) continue;
+            caret_visible_pixels |= UINT64_C(1) << i;
+            row[x] = caret_on ? caret_color : caret_background[i];
+        }
+    }
+    if (!caret_visible_pixels)
+        caret_drawn = false;
+}
+static void input_line_draw(int x, int y, int right, const char *value,
+                            const char *placeholder, bool focused, bool preview) {
+    int limit = right - x - (focused ? CARET_WIDTH : 0);
+    if (limit < 1)
+        return;
+    int measured = focused ? text_width(value) : 0;
+    /* 對焦時保留結尾與游標，並以完整 UTF-8 字元為單位移動可視範圍。 */
+    while (measured > limit && *value)
+        measured -= advance(next_unicode(&value));
+    if (*value)
+        label(x, y, value, INK, 1, x + limit);
+    else if (placeholder)
+        label(x + (focused ? CARET_WIDTH + 2 : 0), y, placeholder, DIM, 1, x + limit);
+    if (focused)
+        input_caret(x + measured, y - 3, CARET_WIDTH, CARET_HEIGHT, ACCENT, preview ? NULL : value);
+}
+void input_draw_line(int x, int y, int right, const char *value, const char *placeholder, bool focused) {
+    input_line_draw(x, y, right, value, placeholder, focused, false);
+}
+bool input_caret_preview(int x, int y, int right) {
+    if (!caret_above_keyboard)
+        return false;
+    input_line_draw(x, y, right, caret_preview, NULL, true, true);
+    caret_above_keyboard = false;
+    return true;
+}
+#endif
 static void right_label(int left, int y, int right, const char *s, uint32_t rgb) {
     label(clamp(right - text_width(s), left, right), y, s, rgb, 1, right);
 }
@@ -669,11 +800,13 @@ void row_label(int x, int y, int w, int h, const char *s, uint32_t rgb, int scal
     label(x + inset, y + (h - bottom - top) / 2, s, rgb, scale, x + w);
 }
 #endif
-struct TextExtent { int width, height, last_width; };
+struct TextExtent { int width, height, last_width; const char *last_line; };
 static struct TextExtent wrapped_text(int x, int y, int limit, const char *s,
                                       int lo, int hi, uint32_t rgb) {
     int line = 0, widest = 0, row = y;
+    const char *last_line = s;
     while (*s) {
+        const char *previous = s;
         unsigned c = next_unicode(&s);
         if (c == '\r')
             continue;
@@ -682,6 +815,7 @@ static struct TextExtent wrapped_text(int x, int y, int limit, const char *s,
             if (line > widest) widest = line;
             line = 0;
             row += 20;
+            last_line = c == '\n' ? s : previous;
         }
         if (c == '\n')
             continue;
@@ -689,17 +823,23 @@ static struct TextExtent wrapped_text(int x, int y, int limit, const char *s,
             glyph(x + line, row, c, rgb, 1);
         line += step;
     }
-    return (struct TextExtent){line > widest ? line : widest, row - y + 20, line};
+    return (struct TextExtent){line > widest ? line : widest, row - y + 20, line, last_line};
 }
 int wrap(int x, int y, int right, const char *s, int lo, int hi, uint32_t rgb) {
     return y + wrapped_text(x, y, right - x, s, lo, hi, rgb).height;
 }
 #ifdef AGENTICOS_LINUX
 void desktop_wrap_input(int x, int y, int right, const char *text, int top, int bottom, bool focused) {
-    struct TextExtent size = wrapped_text(x, y, right - x, text, top, bottom, INK);
+    int limit = right - x - CARET_WIDTH;
+    if (limit < 1)
+        return;
+    struct TextExtent size = wrapped_text(x, 0, limit, text, 1, 0, INK);
+    if (y + size.height > bottom)
+        y = bottom - size.height;
+    wrapped_text(x, y, limit, text, top, bottom, INK);
     int caret_y = y + size.height - 23;
-    if (focused && caret_y >= top - 3 && caret_y + 19 <= bottom)
-        input_caret(clamp(x + size.last_width, x, right - 4), right, caret_y, 22, "");
+    if (focused && caret_y >= top - 3)
+        input_caret(x + size.last_width, caret_y, CARET_WIDTH, CARET_HEIGHT, ACCENT, size.last_line);
 }
 #endif
 void button(int x, int y, int w, const char *s, bool primary) {
@@ -1099,26 +1239,25 @@ static void draw(void) {
     char progress[192];
     label(status_x, bottom + 4, work_status(progress, sizeof progress), DIM, 1, end);
 #ifdef AGENTICOS_LINUX
-    rounded(x, bottom + 31, end - x, 99, 12, LINE);
-    rounded(x + 1, bottom + 32, end - x - 2, 97, 11, PAPER);
+    bool focused = draft_focused && !busy && !*deleting_id && window_focus() == WIN_NONE;
+    control_field(x, bottom + 31, end - x, 99, focused);
 #else
     rect(x, bottom + 31, end - x, 99, LINE);
     rect(x + 1, bottom + 32, end - x - 2, 97, PAPER);
 #endif
     if (draft[0]) {
+#ifdef AGENTICOS_LINUX
+        desktop_wrap_input(x + 12, bottom + 42, end - 10, draft, bottom + 40, bottom + 85, focused);
+#else
         int lines = wrap(x + 12, 0, end - 10, draft, 1, 0, INK);
         int y = bottom + 42 - (lines > 40 ? lines - 40 : 0);
-#ifdef AGENTICOS_LINUX
-        desktop_wrap_input(x + 12, y, end - 10, draft, bottom + 40, bottom + 85,
-                           draft_focused && window_focus() == WIN_NONE);
-#else
         wrap(x + 12, y, end - 10, draft, bottom + 40, bottom + 85, INK);
 #endif
     } else {
-        label(x + 12, bottom + 44, tr(T_draft), DIM, 1, end - 8);
 #ifdef AGENTICOS_LINUX
-        if (draft_focused && window_focus() == WIN_NONE)
-            input_caret(x + 12, end - 8, bottom + 39, 22, "");
+        input_draw_line(x + 12, bottom + 42, end - 10, draft, tr(T_draft), focused);
+#else
+        label(x + 12, bottom + 44, tr(T_draft), DIM, 1, end - 8);
 #endif
     }
     if (ime && composing[0]) {
@@ -1151,6 +1290,7 @@ present:
     }
 #ifdef AGENTICOS_LINUX
 finish_linux:
+    input_caret_finish();
     activity_finish(canvas, width);
 #endif
     if (canvas != desktop_pixels) {
@@ -1412,7 +1552,7 @@ bool desktop_edit_hit(int x, int y) {
         return y >= height - 90 && y < height - 45;
     if (apps)
         return app_opened() && y >= height - 130 && y < height - 85;
-    bool hit = y >= height - 149 && y < height - 50;
+    bool hit = x >= SIDE + 26 && x < width - 24 && y >= height - 149 && y < height - 50;
     if (hit) draft_focused = true;
     return hit;
 }
@@ -1501,11 +1641,11 @@ void on_mouse(int dx, int dy, bool pressed) {
     if (!click)
         return;
 #ifdef AGENTICOS_LINUX
-    if (window_focus() == WIN_NONE) draft_focused = false;
     if (linux_surface_tap(mx, my, width, height)) {
         dirty = true;
         return;
     }
+    if (window_focus() == WIN_NONE) draft_focused = false;
 #endif
     if (!apps && !console) {
         int bottom=height-HOME_PAD, bx=home_button_x(false);
@@ -1751,6 +1891,9 @@ void on_key(unsigned scan, bool down) {
         return;
     }
     if (scan == KEY_BACKSPACE) {
+#ifdef AGENTICOS_LINUX
+        if (window_focus() == WIN_NONE) draft_focused = true;
+#endif
         if (composing[0]) {
             erase_char(composing);
             candidates();
@@ -1761,6 +1904,10 @@ void on_key(unsigned scan, bool down) {
     if (scan >= sizeof plain - 1)
         return;
     char c = (shifts ? shifted : plain)[scan];
+#ifdef AGENTICOS_LINUX
+    if (c >= 32 && c < 127 && window_focus() == WIN_NONE)
+        draft_focused = true;
+#endif
     if (ime && c >= 'a' && c <= 'z' && length(composing) < 5) {
         append_unicode(composing, sizeof composing, c);
         candidates();
@@ -1780,12 +1927,6 @@ void on_key(unsigned scan, bool down) {
     if (length(editor()) >= DRAFT - 1)
         set_status("full");
     else if (c >= 32 && c < 127) {
-#ifdef AGENTICOS_LINUX
-        if (window_focus() == WIN_NONE) {
-            draft_focused = true;
-            input_caret_reset();
-        }
-#endif
         append_unicode(editor(), DRAFT, c);
     }
 }
@@ -1793,7 +1934,12 @@ void on_frame(char type, const char *text) {
     if(type!=',')dirty=true;
     switch (type) {
     case '@':
-        advanced=same(text,"advanced"); mode_menu=false; apps=console=false; break;
+        advanced=same(text,"advanced"); mode_menu=false; apps=console=false;
+#ifdef AGENTICOS_LINUX
+        draft_focused = advanced;
+        input_caret_reset();
+#endif
+        break;
     case ',':
     case ';': {
         unsigned n=0; const char *s=text;
@@ -1937,9 +2083,9 @@ static void present_screen(void) {
     }
 #ifdef AGENTICOS_LINUX
     if(!linux_screen_awake())return;
-    input_caret_tick(now);
     if (power_waiting()) power_poll();
     else linux_status_poll();
+    bool caret_changed = input_caret_tick(now);
     bool animation_only=false;
 #endif
     if(orb_visible() && now>=orb_at) {
@@ -1957,10 +2103,10 @@ static void present_screen(void) {
     }
 #ifdef AGENTICOS_LINUX
     bool activity_changed = !dirty && activity_animate(desktop_pixels, display->stride, now);
-    bool activity_only = activity_changed && !moved && !animation_only;
-    bool pointer_only = moved && !dirty && !animation_only && !activity_changed;
-    if (activity_changed) animation_only = false;
-    bool changed = dirty || moved || animation_only || activity_changed;
+    bool local_overlays = !dirty && !animation_only && (moved || caret_changed);
+    bool activity_only = activity_changed && !moved && !caret_changed && !animation_only;
+    if (activity_changed || caret_changed) animation_only = false;
+    bool changed = dirty || moved || animation_only || activity_changed || caret_changed;
     bool drawing=dirty;
     static struct Region last_pointer;
     struct Region pointer=pointer_visible ? (struct Region){pointer_x,pointer_y,CURSOR_WIDTH,CURSOR_HEIGHT}
@@ -1977,8 +2123,21 @@ static void present_screen(void) {
         if (baseline && !drawing && moved) cursor_edge_changes(last_pointer,pointer,baseline);
         if (pointer_visible) cursor_overlay(saved, false);
         if (baseline && drawing) compare_edges(old,baseline);
-        if (pointer_only) {
-            struct DamageRegions source = {.count = 2, .areas = {last_pointer, pointer}};
+        if (local_overlays) {
+            struct DamageRegions source = {0};
+            if (activity_changed) {
+                source = activity_regions();
+                for (unsigned i = 0; i < source.count; ++i) source.areas[i].y += LINUX_STATUS_HEIGHT;
+            }
+            if (moved) {
+                graphics_add_region(&source, last_pointer);
+                graphics_add_region(&source, pointer);
+            }
+            if (caret_changed) {
+                struct Region area = caret_rect;
+                area.y += LINUX_STATUS_HEIGHT;
+                graphics_add_region(&source, area);
+            }
             linux_surface_changed(&source);
         } else if (!(activity_only && linux_surface_activity_frame())) {
             linux_surface_frame(animation_only);

@@ -322,10 +322,9 @@ static void group_title(int first_choice, int w, unsigned title) {
 static void entry(int x, int y, int w, const char *title, const char *value,
                   enum Field f) {
   label(x, y, title, DIM, 1, x + w);
-  control_field(x, y + 22, w, 35, field == f);
-  label(x + 10, y + 31, value, INK, 1, x + w - 8);
-  if (field == f && window_focus() == WIN_PROVIDER)
-    input_caret(x + 10, x + w - 8, y + 28, 22, value);
+  bool focused = field == f && op == IDLE && window_focus() == WIN_PROVIDER;
+  control_field(x, y + 22, w, 35, focused);
+  input_draw_line(x + 10, y + 31, x + w - 8, value, NULL, focused);
 }
 static bool primary(void) {
   return op == IDLE &&

@@ -1,8 +1,10 @@
 #define _GNU_SOURCE
 #include "terminal.h"
 #include "icons.h"
+#include "input-text.h"
 #include "strings.h"
 #include "surface.h"
+#include "windows.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
@@ -412,8 +414,9 @@ void terminal_draw(bool vault, int w, int h) {
       append_unicode(out, sizeof out, cp);
       label(12 + x * CELL_W, 7 + y * CELL_H, out, 0xe7f1ee, 1, w - 4);
     }
-  if (!tty->scrollback && !tty->ended)
-    rect(12 + tty->col * CELL_W, 22 + (tty->line - tty->anchor) * CELL_H, 8, 2, 0x8cdeb5);
+  if (!tty->scrollback && !tty->ended && window_focus() == (vault ? WIN_VAULT : WIN_TERMINAL))
+    input_caret(12 + tty->col * CELL_W, 22 + (tty->line - tty->anchor) * CELL_H,
+                8, 2, 0x8cdeb5, "");
   rect(0, h - 39, w, 39, 0x323a43);
   if (tty->starting && !tty->ended && tty->master >= 0) linux_activity(12, h - 31, ON_DARK_ACCENT);
   if (tty->ended)

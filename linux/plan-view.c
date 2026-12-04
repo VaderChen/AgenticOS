@@ -135,8 +135,9 @@ void plan_view_draw(int w, int h) {
   if (view == EDIT) {
     label(51, 16, tr(editing_feedback ? T_plan_feedback : T_plan_goal), INK, 1,
           w - 12);
-    control_field(15, 62, w - 30, 75, true);
-    desktop_wrap_input(24, 76, w - 32, goal, 65, 135, window_focus() == WIN_PLANS);
+    bool focused = window_focus() == WIN_PLANS;
+    control_field(15, 62, w - 30, 75, focused);
+    desktop_wrap_input(24, 76, w - 32, goal, 65, 135, focused);
     control_action(16, 151, 174, IC_PLAN,
                   tr(editing_feedback ? T_plan_feedback : T_plan_add), true);
     return;

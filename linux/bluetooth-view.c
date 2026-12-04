@@ -384,10 +384,9 @@ static void draw_prompt(int w) {
   label(18, 16, device_name(d), INK, 2, w - 16);
   int y = wrap(18, 60, w - 18, tr(titles[prompt.kind]), 0, 200, DIM) + 10;
   if (bluetooth_editing()) {
-    control_field(18, y, w-36, 44, true);
-    label(30,y+14,bluetooth_caption(),INK,1,w-28);
-    if (window_focus() == WIN_BLUETOOTH)
-      input_caret(30, w-28, y+9, 24, bluetooth_caption());
+    bool focused = window_focus() == WIN_BLUETOOTH;
+    control_field(18, y, w-36, 44, focused);
+    input_draw_line(30,y+14,w-28,bluetooth_caption(),NULL,focused);
     control(EDIT,18,y,w-36,44,prompt.token);
     y += 62;
   } else if (*prompt.value) {

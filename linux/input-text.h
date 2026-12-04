@@ -4,11 +4,11 @@
 #include <stdint.h>
 
 /* 共用插入游標及剪貼文字的輸入規則。 */
-void input_caret(int x, int right, int y, int height, const char *text);
+/* value 與 preview 都是畫面可顯示的文字，密碼欄位須先遮蔽。 */
+void input_draw_line(int x, int y, int right, const char *value, const char *placeholder, bool focused);
+void input_caret(int x, int y, int w, int h, uint32_t tint, const char *preview);
+bool input_caret_preview(int x, int y, int right);
 void input_caret_reset(void);
-void input_caret_frame(void);
-void input_caret_tick(uint64_t now);
-unsigned input_caret_wait(uint64_t now, unsigned idle);
 void input_paste_line(const char *text, void (*character)(char));
 /* evdev 掃描碼與桌面鍵盤的英數配置。 */
 static inline char text_key(unsigned key, bool shift) {

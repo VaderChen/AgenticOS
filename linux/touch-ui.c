@@ -39,34 +39,6 @@ static char local_admin[33];
 static char ssid[33], pass[65], notice[100];
 static bool keyboard_shown, shifted, symbols, hw_shift;
 static unsigned clipboard_modifiers, clipboard_shifts;
-static bool caret_drawn, caret_on;
-static uint64_t caret_next;
-
-void input_caret_frame(void) { caret_drawn = false; }
-void input_caret_reset(void) {
-  caret_on = true;
-  caret_next = hal.millis() + 500;
-}
-void input_caret_tick(uint64_t now) {
-  if (!caret_drawn || now < caret_next) return;
-  caret_on = !caret_on;
-  caret_next = now + 500;
-  desktop_invalidate();
-}
-unsigned input_caret_wait(uint64_t now, unsigned idle) {
-  if (!caret_drawn) return idle;
-  if (now >= caret_next) return 0;
-  return caret_next - now < idle ? (unsigned)(caret_next - now) : idle;
-}
-void input_caret(int x, int right, int y, int height, const char *value) {
-  if (right <= x + 2) return;
-  caret_drawn = true;
-  if (!caret_next) input_caret_reset();
-  if (!caret_on) return;
-  int cursor = x + text_width(value);
-  if (cursor > right - 2) cursor = right - 2;
-  rect(cursor, y, 2, height, ACCENT);
-}
 void input_paste_line(const char *text, void (*put)(char)) {
   for (const unsigned char *p = (const unsigned char *)text; *p && *p != '\r' && *p != '\n'; ++p)
     if (*p >= 32 && *p < 127) put((char)*p);
@@ -290,10 +262,9 @@ static void boxed(int x, int y, int w, int h, const char *s, bool active) {
   label(x + 6, y + (h - 16) / 2, s, active ? PAPER : INK, 1, x + w - 2);
 }
 static void field(int x, int y, int w, int h, const char *txt, bool focus) {
-  control_field(x - 1, y - 1, w + 2, h + 2, focus);
-  label(x + 8, y + (h - 16) / 2, txt, INK, 1, x + w - 6);
-  if (focus && window_focus() == WIN_WIFI)
-    input_caret(x + 8, x + w - 6, y + (h - 22) / 2, 22, txt);
+  bool focused = focus && window_focus() == WIN_WIFI;
+  control_field(x - 1, y - 1, w + 2, h + 2, focused);
+  input_draw_line(x + 8, y + (h - 16) / 2, x + w - 6, txt, NULL, focused);
 }
 static void status_line(char *s, size_t cap) {
   FILE *f = fopen("/run/agenticos-wifi/status", "r");
@@ -878,7 +849,7 @@ void linux_locked_status_tap(int x, int w) {
   if (shell_keyboard_hit(x, w)) keyboard_toggle();
 }
 void keyboard_draw(int w,int h,const char *accept) {
-  int top=h-228, kw=(w-20)/10;
+  int top=h-KEYBOARD_HEIGHT, kw=(w-20)/10;
   rect(0, top, w, h - top, NAV);
   for (int i = 0; i < 4; i++)
     for (int j = 0; row(i)[j]; j++) {
@@ -895,7 +866,7 @@ void keyboard_draw(int w,int h,const char *accept) {
           j == 4);
 }
 bool keyboard_tap(int x,int y,int w,int h,void (*input)(char),void (*accept)(void)) {
-  int top=h-228, kw=(w-20)/10;
+  int top=h-KEYBOARD_HEIGHT, kw=(w-20)/10;
   if (y >= top) {
     if (x < 10 || x >= w - 10)
       return true;
@@ -931,6 +902,7 @@ void keyboard_toggle(void) {
     keyboard_hide();
   else
     keyboard_shown = true;
+  input_caret_reset();
   desktop_invalidate();
 }
 void keyboard_reset(void) {
@@ -975,30 +947,28 @@ void linux_surface_draw(int w, int h) {
     context_draw();
     return;
   }
-  int top = h - 228;
+  int top = h - KEYBOARD_HEIGHT;
+  int bar = top - KEYBOARD_BAR_HEIGHT;
   enum WinId focus = window_focus();
   bool wifi_input = focus == WIN_WIFI && wifi_field != WIFI_NO_FIELD;
-  if (!wifi_input) {
-    rect(0, top - 32, w, 32, PAPER);
-    if(focus==WIN_INSTALL && install_view_editing())label(12,top-24,install_view_caption(),INK,1,w-16);
-    else if(focus==WIN_PROVIDER && provider_editing())label(12,top-24,provider_caption(),INK,1,w-16);
-    else if(focus==WIN_BLUETOOTH && bluetooth_editing())label(12,top-24,bluetooth_caption(),INK,1,w-16);
-    else if(focus==WIN_MONITOR && monitor_editing())label(12,top-24,monitor_caption(),INK,1,w-16);
-    else if(focus==WIN_TERMINAL || focus==WIN_VAULT || focus==WIN_BROWSER)label(12,top-24,window_title(focus),INK,1,w-16);
-    else if(focus==WIN_NONE || focus==WIN_PLANS || focus==WIN_APPS || focus==WIN_CONSOLE)
-      label(12, top - 24, desktop_editor(), INK, 1, w - 16);
+  bool editing = editable(focus);
+  const char *value = editing ? copy_value(focus) : NULL;
+  bool can_copy = value && *value, can_paste = editing && clipboard_has_text();
+  int right = w - (can_copy ? 242 : can_paste ? 128 : 16);
+  rect(0, bar, w, KEYBOARD_BAR_HEIGHT, PAPER);
+  if (!input_caret_preview(12, bar + 8, right)) {
+    const char *caption = "";
+    if (wifi_input) caption = notice;
+    else if (focus == WIN_INSTALL && install_view_editing()) caption = install_view_caption();
+    else if (focus == WIN_PROVIDER && provider_editing()) caption = provider_caption();
+    else if (focus == WIN_BLUETOOTH && bluetooth_editing()) caption = bluetooth_caption();
+    else if (focus == WIN_MONITOR && monitor_editing()) caption = monitor_caption();
+    else if (focus == WIN_TERMINAL || focus == WIN_VAULT || focus == WIN_BROWSER) caption = window_title(focus);
+    else if (focus == WIN_NONE || focus == WIN_PLANS || focus == WIN_APPS || focus == WIN_CONSOLE) caption = desktop_editor();
+    label(12, bar + 8, caption, INK, 1, right);
   }
-  if (wifi_input && *notice) {
-    rect(0, top - 31, w, 31, PAPER);
-    label(16, top - 24, notice, INK, 1, w - 12);
-  }
-  if (editable(focus)) {
-    const char *value = copy_value(focus);
-    if (value && *value)
-      boxed(w - 234, top - 31, 110, 30, tr(T_clipboard_copy), false);
-    if (clipboard_has_text())
-      boxed(w - 120, top - 31, 110, 30, tr(T_clipboard_paste), false);
-  }
+  if (can_copy) boxed(w - 234, bar + 1, 110, 30, tr(T_clipboard_copy), false);
+  if (can_paste) boxed(w - 120, bar + 1, 110, 30, tr(T_clipboard_paste), false);
   keyboard_draw(w,h,tr(!wifi_input ? T_done : wifi_field==WIFI_PASSWORD ? T_connect : T_next_step));
   shell_draw_menu();
   context_draw();
@@ -1009,15 +979,12 @@ bool linux_surface_tap(int x, int y, int w, int h) {
   input_caret_reset();
   if (shell_menu_tap(x, y))
     return true;
-  if (keyboard_shown && y >= h - 259 && y < h - 228 && editable(window_focus())) {
-    if (x >= w - 120 && x < w - 10) {
-      clipboard_action(true);
-      return true;
+  if (keyboard_shown && y >= h - KEYBOARD_HEIGHT - KEYBOARD_BAR_HEIGHT && y < h - KEYBOARD_HEIGHT) {
+    if (editable(window_focus())) {
+      if (x >= w - 120 && x < w - 10 && clipboard_has_text()) clipboard_action(true);
+      if (x >= w - 234 && x < w - 124) clipboard_action(false);
     }
-    if (x >= w - 234 && x < w - 124) {
-      clipboard_action(false);
-      return true;
-    }
+    return true;
   }
   if (keyboard_shown && keyboard_tap(x,y,w,h,character,keyboard_accept)) return true;
   bool wifi_was_open = window_get(WIN_WIFI)->open;

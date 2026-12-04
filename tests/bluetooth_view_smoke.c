@@ -29,8 +29,8 @@ void linux_icon(enum Icon id,int x,int y,int size,uint32_t color,int value) {
   (void)id;(void)x;(void)y;(void)size;(void)color;(void)value;
 }
 void desktop_invalidate(void) {}
-void input_caret(int x, int right, int y, int height, const char *value) {
-  assert(x < right && y >= 0 && height > 0 && value);
+void input_draw_line(int x, int y, int right, const char *value, const char *placeholder, bool focused) {
+  assert(x < right && y >= 0 && value && !placeholder && focused);
 }
 static unsigned animations;
 void linux_activity(int x, int y, unsigned tint) { (void)x; (void)y; assert(tint == ACCENT); ++animations; }

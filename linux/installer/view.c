@@ -77,14 +77,13 @@ static void account_draw(int w,int h) {
   for (int i=LOGIN;i<=REPEAT;++i) {
     int y=169+(i-LOGIN)*42;
     row_label(24,y,144,36,tr(titles[i]),INK,1,false);
-    control_field(170,y,w-200,36,(int)field==i);
+    bool focused = (int)field == i && window_focus() == WIN_INSTALL;
+    control_field(170,y,w-200,36,focused);
     char mask[sizeof password];
     size_t n=strlen(i==PASSWORD ? password : repeat);
     memset(mask,'*',n); mask[n]=0;
     const char *value = i==LOGIN ? login : mask;
-    row_label(181,y,w-223,36,value,INK,1,false);
-    if ((int)field==i && window_focus() == WIN_INSTALL)
-      input_caret(181,w-42,y+7,22,value);
+    input_draw_line(181,y+10,w-42,value,NULL,focused);
   }
   if (account_error) wrap(24,302,w-22,tr(account_error),200,h-58,INK);
   control_action(w-206,h-54,192,IC_OPEN,tr(T_next_step),true);

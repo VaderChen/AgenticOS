@@ -163,7 +163,7 @@ void screen_guard_key(unsigned key,bool down) {
     if (c) password_char(c);
 }
 void screen_guard_draw(int w,int h) {
-    int y=(h-(keyboard_visible()?228:0)-188)/2, x=(w-368)/2;
+    int y=(h-(keyboard_visible()?KEYBOARD_HEIGHT:0)-188)/2, x=(w-368)/2;
     rect(0,0,w,h,NAV);
     control_card(x,y,368,188);
     row_label(x+12,y+8,344,32,tr(T_unlock_password),INK,1,true);
@@ -173,7 +173,7 @@ void screen_guard_draw(int w,int h) {
     memset(mask,'*',len); mask[len]=0;
     row_label(x+34,y+70,300,36,mask,INK,1,true);
     if (hal.millis() >= retry_at)
-        input_caret(x+184+text_width(mask)/2,x+332,y+76,22,"");
+        input_caret(x+184+text_width(mask)/2,y+76,2,22,ACCENT,NULL);
     if (hint) row_label(x+8,y+110,352,32,tr(hint),DIM,1,true);
     control_action(x+110,y+143,148,IC_LOCK,tr(T_unlock),true);
     if (keyboard_visible()) keyboard_draw(w,h,tr(T_unlock));
@@ -183,7 +183,7 @@ void screen_guard_tap(int x,int y,int w,int h) {
         desktop_invalidate();
         return;
     }
-    int top=(h-(keyboard_visible()?228:0)-188)/2, left=(w-368)/2+110;
+    int top=(h-(keyboard_visible()?KEYBOARD_HEIGHT:0)-188)/2, left=(w-368)/2+110;
     if (x>=left && x<left+148 && y>=top+143 && y<top+179) unlock();
     else input_caret_reset();
     desktop_invalidate();
