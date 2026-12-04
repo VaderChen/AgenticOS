@@ -1146,6 +1146,114 @@ fn discover_cgroup_pressure() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 #[test]
+#[ignore = "需要 Linux 與已安裝的 agenticos-monitor"]
+fn identical_samples_share_results_only_between_ordering_barriers() -> Result<()> {
+    struct SamplingModel(u8);
+
+    impl Model for SamplingModel {
+        fn round(
+            &mut self,
+            history: &[Value],
+            _: &[Value],
+            _: &str,
+            _: &mut dyn FnMut(&str) -> Result<()>,
+        ) -> Result<Round> {
+            let call = |id: &str, namespace: &str, name: &str, args: Value| {
+                json!({"type":"function_call","call_id":id,"namespace":namespace,
+                    "name":name,"arguments":args.to_string()})
+            };
+            let sample = |id: &str, pid: &str| {
+                call(
+                    id,
+                    "cli",
+                    "cgroup_pressure",
+                    json!({"pid":pid,"mode":"snapshot"}),
+                )
+            };
+            let expected = ["a", "b", "pid", "c", "d", "e", "language", "after"];
+            let items = if self.0 == 0 {
+                vec![
+                    sample("a", "self"),
+                    sample("b", "self"),
+                    sample("pid", &std::process::id().to_string()),
+                    sample("c", "self"),
+                    sample("d", "self"),
+                    sample("e", "self"),
+                    call(
+                        "language",
+                        "desktop",
+                        "set_language",
+                        json!({"language":"zh-TW"}),
+                    ),
+                    sample("after", "self"),
+                ]
+            } else {
+                let outputs: Vec<_> = history
+                    .iter()
+                    .filter(|item| item["type"] == "function_call_output")
+                    .collect();
+                assert_eq!(
+                    outputs[..expected.len()]
+                        .iter()
+                        .map(|item| item["call_id"].as_str().unwrap())
+                        .collect::<Vec<_>>(),
+                    expected
+                );
+                let value = |index: usize| -> Result<Value> {
+                    Ok(serde_json::from_str(outputs[index]["output"].as_str().unwrap())?)
+                };
+                let pid = |index: usize| -> Result<u64> {
+                    let output = value(index)?;
+                    let report: Value = serde_json::from_str(output["stdout"].as_str().unwrap())?;
+                    Ok(report["pid"].as_u64().unwrap())
+                };
+                let first = value(0)?;
+                for i in [1, 3, 4, 5] {
+                    let mut reused = value(i)?;
+                    let source = reused.as_object_mut().unwrap().remove("sample_from_call_id");
+                    assert_eq!(source, Some(json!("a")));
+                    assert_eq!(first, reused);
+                }
+                assert_eq!(pid(2)?, u64::from(std::process::id()));
+                assert_ne!(pid(0)?, pid(7)?);
+                if self.0 == 1 {
+                    vec![sample("next-round", "self")]
+                } else {
+                    assert_eq!(outputs[8]["call_id"], "next-round");
+                    assert_ne!(pid(7)?, pid(8)?);
+                    return Ok(Round {
+                        text: "完成".into(),
+                        items: vec![],
+                    });
+                }
+            };
+            self.0 += 1;
+            Ok(Round {
+                text: String::new(),
+                items,
+            })
+        }
+    }
+
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    let (sock, _client) = UnixStream::pair()?;
+    let mut wire = Wire::new(sock)?;
+    let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[]);
+    assert_eq!(
+        agent.answer(
+            &mut SamplingModel(0),
+            vec![json!({"role":"user","content":"查 cgroup-pressure，並切換介面語言"})],
+        )?,
+        "完成"
+    );
+    assert_eq!(store.desktop.language, "zh-TW");
+    assert_eq!(store.desktop.observations.len(), 9);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 #[ignore = "需要有 findmnt 與 procfs 的 Linux"]
 fn discover_mount_for_a_path() -> Result<()> {
     let dir = tempfile::tempdir()?;

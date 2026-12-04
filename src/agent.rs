@@ -208,6 +208,32 @@ struct Call {
     arguments: BTreeMap<String, String>,
 }
 
+#[derive(Default)]
+struct SampleBatch<'a> {
+    workers: Vec<&'a Call>,
+    calls: Vec<(&'a Call, &'a Call)>,
+}
+
+impl<'a> SampleBatch<'a> {
+    fn push(&mut self, call: &'a Call, sampled: &[&'a Call], limit: usize) -> bool {
+        let source = sampled
+            .iter()
+            .chain(&self.workers)
+            .copied()
+            .find(|prior| prior.same_sample(call));
+        let source = match source {
+            Some(prior) => prior,
+            None if self.workers.len() == limit => return false,
+            None => {
+                self.workers.push(call);
+                call
+            }
+        };
+        self.calls.push((call, source));
+        true
+    }
+}
+
 #[derive(PartialEq, Eq)]
 enum GuestState {
     Matches,
@@ -247,6 +273,12 @@ fn guest_path_kind(reply: &str, path: &str) -> Option<&'static str> {
 }
 
 impl Call {
+    fn same_sample(&self, other: &Call) -> bool {
+        self.namespace == other.namespace
+            && self.name == other.name
+            && self.arguments == other.arguments
+    }
+
     fn signature(&self) -> Result<String> {
         let args = match (
             self.namespace.as_str(),
@@ -1094,12 +1126,12 @@ impl<'a> Agent<'a> {
         self.wire.send(TOOL_ACTIVITY_FRAME, &names.join(" · "))
     }
 
-    fn with_tool_feedback<T>(
+    fn with_tool_feedback<'call, T>(
         &mut self,
-        calls: &[Call],
+        calls: impl Iterator<Item = &'call Call>,
         operation: impl FnOnce(&mut Self) -> Result<T>,
     ) -> Result<T> {
-        self.show_tools(calls.iter())?;
+        self.show_tools(calls)?;
         let result = operation(self);
         let finished = self.show_tools(std::iter::empty());
         result.and_then(|value| finished.map(|()| value))
@@ -1107,60 +1139,82 @@ impl<'a> Agent<'a> {
 
     fn sample_group(
         &mut self,
-        calls: &[Call],
+        batch: &SampleBatch<'_>,
         sample: impl Fn(&Call) -> Result<Value> + Sync + std::panic::RefUnwindSafe,
     ) -> Result<Vec<Value>> {
-        let signatures = calls
+        let signatures = batch
+            .workers
             .iter()
-            .map(Call::signature)
+            .map(|call| call.signature())
             .collect::<Result<Vec<_>>>()?;
         let run = |call: &Call| {
             std::panic::catch_unwind(|| sample(call))
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("取樣執行緒異常結束")))
         };
-        let (results, progress) = std::thread::scope(|scope| {
-            let (completed, results) = std::sync::mpsc::sync_channel(calls.len());
-            for (index, call) in calls.iter().enumerate() {
-                let tx = completed.clone();
-                if std::thread::Builder::new()
-                    .spawn_scoped(scope, move || {
-                        let _ = tx.send((index, run(call)));
-                    })
-                    .is_err()
-                {
-                    let _ = completed.send((index, run(call)));
+        let (results, progress) = if let [call] = batch.workers.as_slice() {
+            (vec![Some(run(call))], Ok(()))
+        } else {
+            std::thread::scope(|scope| {
+                let calls = &batch.workers;
+                let (completed, results) = std::sync::mpsc::sync_channel(calls.len());
+                for (index, call) in calls.iter().enumerate() {
+                    let tx = completed.clone();
+                    if std::thread::Builder::new()
+                        .spawn_scoped(scope, move || {
+                            let _ = tx.send((index, run(call)));
+                        })
+                        .is_err()
+                    {
+                        let _ = completed.send((index, run(call)));
+                    }
                 }
-            }
-            drop(completed);
-            let mut ordered: Vec<_> = (0..calls.len()).map(|_| None).collect();
-            let mut pending = calls.len();
-            let mut progress = Ok(());
-            for (index, result) in results {
-                ordered[index] = Some(result);
-                pending -= 1;
-                if pending > 0 && progress.is_ok() {
-                    let active = calls
-                        .iter()
-                        .zip(&ordered)
-                        .filter_map(|(call, result)| result.is_none().then_some(call));
-                    progress = self.show_tools(active);
+                drop(completed);
+                let mut ordered: Vec<_> = (0..calls.len()).map(|_| None).collect();
+                let mut pending = calls.len();
+                let mut progress = Ok(());
+                for (index, result) in results {
+                    ordered[index] = Some(result);
+                    pending -= 1;
+                    if pending > 0 && progress.is_ok() {
+                        let active = calls
+                            .iter()
+                            .zip(&ordered)
+                            .filter_map(|(&call, result)| result.is_none().then_some(call));
+                        progress = self.show_tools(active);
+                    }
                 }
-            }
-            (ordered, progress)
-        });
-        let observations: Vec<_> = calls
-            .iter()
-            .zip(signatures)
-            .zip(results)
-            .map(|((call, signature), result)| {
+                (ordered, progress)
+            })
+        };
+        let mut sampled = signatures.into_iter().zip(results);
+        let mut observations: Vec<Observation> = Vec::with_capacity(batch.calls.len());
+        for &(call, source) in &batch.calls {
+            let observation = if call.call_id == source.call_id {
+                let (signature, result) = sampled.next().expect("取樣結果依首次呼叫順序配對");
                 let answer = result.unwrap_or_else(|| Err(anyhow::anyhow!("取樣中斷")));
                 call.observation(&self.thread, &self.run, signature, answer)
-            })
-            .collect();
-        let output = calls
+            } else {
+                // 整個連續唯讀區段可共用取樣，原本的呼叫編號仍各自配對與存檔。
+                let original = observations
+                    .iter()
+                    .find(|entry| entry.call == source.call_id)
+                    .or_else(|| self.prior_observation(&source.call_id))
+                    .expect("共用取樣的來源應位於本批或已完成的紀錄");
+                let mut result: Value = serde_json::from_str(&original.result)?;
+                if let Value::Object(fields) = &mut result {
+                    fields.insert("sample_from_call_id".into(), json!(source.call_id));
+                } else {
+                    result = json!({"sample_from_call_id":source.call_id,"result":result});
+                }
+                call.observation(&self.thread, &self.run, original.arguments.clone(), Ok(result))
+            };
+            observations.push(observation);
+        }
+        let output = batch
+            .calls
             .iter()
             .zip(&observations)
-            .map(|(call, observation)| call.output(&observation.result))
+            .map(|((call, _), observation)| call.output(&observation.result))
             .collect::<Vec<_>>();
         if self.temporary.is_some() {
             self.private_calls.extend(observations);
@@ -1790,35 +1844,42 @@ impl<'a> Agent<'a> {
             history.extend(items);
             tool_rounds += 1;
             let mut pending = calls.as_slice();
+            let mut sampled = Vec::new();
             let dispatched: Result<()> = (|| {
                 while let [first, remaining @ ..] = pending {
                     check()?;
                     // 只並行連續的唯讀取樣，保留其他操作的順序。
-                    if let [second, ..] = remaining
-                        && self.can_sample_in_parallel(first)
-                        && self.can_sample_in_parallel(second)
-                    {
+                    if self.can_sample_in_parallel(first) {
                         let limit = *sample_limit.get_or_insert_with(|| {
                             std::thread::available_parallelism()
                                 .map_or(2, |cores| cores.get().clamp(2, MAX_PARALLEL_SAMPLES))
                         });
-                        let count = 2 + pending[2..]
-                            .iter()
-                            .take(limit - 2)
-                            .take_while(|call| self.can_sample_in_parallel(call))
-                            .count();
-                        let (group, rest) = pending.split_at(count);
-                        history.extend(self.with_tool_feedback(group, |agent| {
-                            pending = rest;
-                            agent.sample_group(group, |call| {
-                                cli::run_with_stop(&call.name, &call.arguments, until, stop)
-                            })
-                        })?);
+                        let mut batch = SampleBatch::default();
+                        batch.push(first, &sampled, limit);
+                        for call in remaining {
+                            if !self.can_sample_in_parallel(call)
+                                || !batch.push(call, &sampled, limit)
+                            {
+                                break;
+                            }
+                        }
+                        let rest = &pending[batch.calls.len()..];
+                        history.extend(self.with_tool_feedback(
+                            batch.workers.iter().copied(),
+                            |agent| {
+                                pending = rest;
+                                agent.sample_group(&batch, |call| {
+                                    cli::run_with_stop(&call.name, &call.arguments, until, stop)
+                                })
+                            },
+                        )?);
+                        sampled.extend(batch.workers);
                     } else {
+                        sampled.clear();
                         let output = if self.prior_observation(&first.call_id).is_none()
                             && self.tool_available(first)
                         {
-                            self.with_tool_feedback(std::slice::from_ref(first), |agent| {
+                            self.with_tool_feedback(std::iter::once(first), |agent| {
                                 pending = remaining;
                                 agent.execute(first, &mut hardware)
                             })?
@@ -2907,6 +2968,81 @@ mod tests {
     }
 
     #[test]
+    fn samples_reuse_observations_across_limited_groups() -> Result<()> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let names = ["first", "second", "first_copy", "third", "earlier", "third_copy"];
+        let arguments = ["1", "2", "1", "3", "1", "3"];
+        let calls: Vec<_> = names
+            .into_iter()
+            .zip(arguments)
+            .map(|(id, pid)| Call {
+                name: "process_gpu".into(),
+                namespace: "cli".into(),
+                call_id: id.into(),
+                arguments: BTreeMap::from([("pid".into(), pid.into())]),
+            })
+            .collect();
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let (socket, _peer) = UnixStream::pair()?;
+        let mut wire = Wire::new(socket)?;
+        let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[]);
+        let started = AtomicUsize::new(0);
+        let sample = |call: &Call| {
+            started.fetch_add(1, Ordering::Relaxed);
+            if call.call_id == "third" {
+                bail!("診斷取樣失敗");
+            }
+            Ok(json!({"sample":call.call_id}))
+        };
+        let mut first = SampleBatch::default();
+        for call in &calls[..3] {
+            assert!(first.push(call, &[], 2));
+        }
+        assert!(!first.push(&calls[3], &[], 2));
+        let mut outputs = agent.sample_group(&first, sample)?;
+        let mut second = SampleBatch::default();
+        for call in &calls[3..] {
+            assert!(second.push(call, &first.workers, 2));
+        }
+        assert_eq!(second.workers.len(), 1);
+        outputs.extend(agent.sample_group(&second, sample)?);
+
+        assert_eq!(started.load(Ordering::Relaxed), 3);
+        assert_eq!(
+            outputs
+                .iter()
+                .map(|item| item["call_id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            names
+        );
+        for (original, reused) in [(0, 2), (0, 4), (3, 5)] {
+            let raw: Value = serde_json::from_str(outputs[original]["output"].as_str().unwrap())?;
+            let mut copy: Value = serde_json::from_str(outputs[reused]["output"].as_str().unwrap())?;
+            let source = copy.as_object_mut().unwrap().remove("sample_from_call_id");
+            assert_eq!(source.as_ref(), Some(&outputs[original]["call_id"]));
+            assert_eq!(copy, raw);
+        }
+        agent.flush_observations()?;
+        assert_eq!(
+            agent
+                .store
+                .desktop
+                .observations
+                .iter()
+                .map(|entry| entry.call.as_str())
+                .collect::<Vec<_>>(),
+            names
+        );
+        assert_eq!(
+            agent.result_page("earlier", "0")?["chunk"],
+            outputs[4]["output"]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn four_samples_complete_together_and_keep_order_after_errors() -> Result<()> {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -2925,8 +3061,12 @@ mod tests {
         });
         let started = AtomicUsize::new(0);
         let deadline = Instant::now() + Duration::from_secs(2);
-        let results = agent.with_tool_feedback(&calls, |agent| {
-            agent.sample_group(&calls, |call| {
+        let mut batch = SampleBatch::default();
+        for call in &calls {
+            assert!(batch.push(call, &[], MAX_PARALLEL_SAMPLES));
+        }
+        let results = agent.with_tool_feedback(batch.workers.iter().copied(), |agent| {
+            agent.sample_group(&batch, |call| {
                 started.fetch_add(1, Ordering::AcqRel);
                 while started.load(Ordering::Acquire) < names.len() {
                     ensure!(Instant::now() < deadline, "取樣未同時開啟");
