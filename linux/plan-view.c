@@ -1,12 +1,15 @@
+#define _POSIX_C_SOURCE 200809L
 #include "controls.h"
 #include "clipboard.h"
 #include "collection.h"
+#include "files-view.h"
 #include "plan-view.h"
 #include "icons.h"
 #include "strings.h"
 #include "surface.h"
 #include "tab-strip.h"
 #include "windows.h"
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,6 +26,12 @@ static int batch_done, batch_total;
 static bool activity, activity_reported, editing_feedback;
 static int result_step;
 static struct {
+  char id[37], path[PATH_MAX];
+  uint64_t sent;
+  unsigned nonce;
+  bool waiting, failed;
+} report;
+static struct {
   struct { char state, command[97]; } rows[READINGS_MAX];
   char command[97], body[13316];
   size_t output_at, count, top, selected, line, extent, reading, page, pages, requested;
@@ -36,6 +45,62 @@ static void request(const char *cmd, const char *arg) {
   char out[4150];
   snprintf(out, sizeof out, "%s\t%s", cmd, arg);
   send_frame('{', out);
+}
+
+static bool report_selected(void) { return *current.id && !strcmp(report.id,current.id); }
+static bool report_saved(void) { return report_selected() && *report.path; }
+static bool report_visible(void) { return *current.id && (!report.waiting || report_selected()); }
+
+static struct ControlRect report_folder_button(int w) {
+  int width = text_width(tr(T_plan_report_folder))+47;
+  return (struct ControlRect){w-48-width,7,width,36};
+}
+
+static struct ControlRect report_button(int w) {
+  unsigned caption = report.waiting ? T_plan_report_saving : T_plan_report_export;
+  int width = text_width(tr(caption))+47;
+  int right = report_saved() ? report_folder_button(w).x-7 : w-48;
+  return (struct ControlRect){right-width,7,width,36};
+}
+
+static void start_report(void) {
+  if (!*current.id || report.waiting) return;
+  if (!++report.nonce) ++report.nonce;
+  snprintf(report.id,sizeof report.id,"%s",current.id);
+  report.path[0] = 0;
+  report.sent = hal.millis();
+  report.waiting = true;
+  report.failed = false;
+  char data[64];
+  snprintf(data,sizeof data,"%u\t%s",report.nonce,report.id);
+  request("export",data);
+  desktop_invalidate();
+}
+
+static void open_report_folder(void) {
+  char path[PATH_MAX];
+  snprintf(path,sizeof path,"%s",report.path);
+  char *name = strrchr(path,'/');
+  if (name && name > path) {
+    *name = 0;
+    files_open_directory(path);
+  }
+}
+
+static void report_frame(const char *text) {
+  unsigned nonce;
+  int used = 0;
+  if (!report.waiting || sscanf(text,"%u%n",&nonce,&used) != 1 || text[used] != '\t' || nonce != report.nonce)
+    return;
+  text += used+1;
+  report.waiting = false;
+  report.failed = true;
+  if (strncmp(text,"s\t/",3)) return;
+  const char *path = text+2;
+  size_t length = strlen(path);
+  if (length < 5 || length >= sizeof report.path || strpbrk(path,"\r\n\t") || strcmp(path+length-3,".md")) return;
+  memcpy(report.path,path,length+1);
+  report.failed = false;
 }
 static unsigned status(const char *key) {
   if (!strcmp(key, "drafting"))
@@ -105,6 +170,8 @@ void plan_view_frame(char type, const char *s) {
       note[0] = 0;
       batch_done = batch_total = 0;
     }
+  } else if (type == PLAN_REPORT_FRAME) {
+    report_frame(s);
   } else if (type == PLAN_BATCH_PROGRESS_FRAME) {
     char id[sizeof current.id];
     int done, total, used = 0;
@@ -334,6 +401,11 @@ bool plan_evidence_key(unsigned key,bool down,int w,int h) {
   }
 }
 void plan_evidence_tick(uint64_t now) {
+  if (report.waiting && now-report.sent >= EVIDENCE_WAIT_MS) {
+    report.waiting = false;
+    report.failed = true;
+    desktop_invalidate();
+  }
   if (evidence.waiting && now-evidence.sent >= EVIDENCE_WAIT_MS) {
     evidence.waiting = false;
     evidence.failed = true;
@@ -348,7 +420,8 @@ static void pager(int w, int h) {
 void plan_view_draw(int w, int h) {
   int bottom = h - 48;
   bool waiting = desktop_waiting("{");
-  if (waiting || (view == LIST && activity) || (view == DETAIL && running(current.state) && !*current.retry_at))
+  if (waiting || (view == LIST && activity) ||
+      (view == DETAIL && (report.waiting || (running(current.state) && !*current.retry_at))))
     linux_activity(w - 40, 16, ACCENT);
   if (view == LIST) {
     control_action(14, 12, 156, IC_NEW, tr(T_plan_add), true);
@@ -407,7 +480,20 @@ void plan_view_draw(int w, int h) {
     pager(w, h);
     return;
   }
-  label(52, 14, current.goal, INK, 1, w - (waiting || (running(current.state) && !*current.retry_at) ? 47 : 14));
+  if (*current.id) {
+    int title_end = w-48;
+    if (report_visible()) {
+      struct ControlRect export = report_button(w);
+      title_end = export.x-8;
+      control_action(export.x,export.y,export.w,IC_INSTALL,
+                     tr(report.waiting ? T_plan_report_saving : T_plan_report_export),false);
+      if (report_saved()) {
+        struct ControlRect folder = report_folder_button(w);
+        control_action(folder.x,folder.y,folder.w,IC_FOLDER,tr(T_plan_report_folder),false);
+      }
+    }
+    row_label(52,7,title_end-52,36,current.goal,INK,1,false);
+  }
   char caption[160];
   snprintf(caption, sizeof caption, "%s   %d / %d     %s %d",
            tr(*current.retry_at ? T_plan_retry_wait : status(current.state)), current.done, steps, tr(T_plan_round),
@@ -438,6 +524,11 @@ void plan_view_draw(int w, int h) {
     row_label(50,y,right-50,24,titles[i],INK,1,false);
     if (checking || cited)
       row_label(right+8,y,149,24,tr(checking ? T_plan_verifying : T_plan_evidence_used),ACCENT,1,false);
+  }
+  if (report_saved()) {
+    label(18,bottom-49,strrchr(report.path,'/')+1,DIM,1,w-18);
+  } else if (report_selected() && report.failed) {
+    label(18,bottom-49,tr(T_plan_report_failed),DIM,1,w-18);
   }
   if (*current.retry_at) {
     char next[192];
@@ -479,6 +570,9 @@ bool plan_view_tap(int x, int y, int w, int h) {
     if (y >= 61 && i < count) {
       view = DETAIL;
       step_top = 0;
+      current = (struct Row){0};
+      steps = round_num = batch_done = batch_total = 0;
+      note[0] = 0;
       request("select", rows[i].id);
       return false;
     }
@@ -524,6 +618,14 @@ bool plan_view_tap(int x, int y, int w, int h) {
       if (text_scroll < 0)
         text_scroll = 0;
     }
+    return false;
+  }
+  if (report_visible() && control_contains(report_button(w),x,y)) {
+    start_report();
+    return false;
+  }
+  if (report_saved() && control_contains(report_folder_button(w),x,y)) {
+    open_report_folder();
     return false;
   }
   int shown = (h - 48 - 144) / 36;

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value, json};
 use std::{cmp::Ordering, collections::BTreeMap, time::Duration};
 use uuid::Uuid;
+pub mod report;
 
 const ROUND_LIMIT: u8 = 20;
 const STEP_LIMIT: usize = 12;

@@ -1,0 +1,402 @@
+//! 本機計畫報告保留正式證據與尚在收集的讀值。
+use super::{Inspection, Plan, Reading, State};
+use anyhow::{Context, Result, ensure};
+use std::{
+    env,
+    fmt::Write as _,
+    fs::OpenOptions,
+    io::{self, BufReader, Write as _},
+    os::unix::fs::OpenOptionsExt,
+    path::PathBuf,
+};
+
+const LABELS: [[&str; 18]; 4] = [
+    [
+        "Plan report",
+        "State",
+        "Completed steps",
+        "Rounds",
+        "Goal",
+        "Result",
+        "Checkpoint",
+        "Verification",
+        "Tool evidence",
+        "Cited readings",
+        "Returned",
+        "Failed",
+        "Unknown",
+        "Pending diagnostics",
+        "Pending",
+        "User clarification",
+        "Plan ID",
+        "Waiting reason",
+    ],
+    [
+        "計畫報告",
+        "狀態",
+        "已完成步驟",
+        "回合",
+        "目標",
+        "步驟成果",
+        "檢查點",
+        "驗收條件",
+        "工具證據",
+        "引用讀值",
+        "已回傳",
+        "失敗",
+        "狀態不明",
+        "待完成診斷",
+        "等待回傳",
+        "使用者補充",
+        "計畫識別碼",
+        "等待原因",
+    ],
+    [
+        "計画レポート",
+        "状態",
+        "完了した手順",
+        "ラウンド",
+        "目標",
+        "結果",
+        "チェックポイント",
+        "確認条件",
+        "ツールの証拠",
+        "参照した測定結果",
+        "返却済み",
+        "失敗",
+        "不明",
+        "未完了の診断",
+        "測定待ち",
+        "ユーザーの補足",
+        "計画 ID",
+        "待機理由",
+    ],
+    [
+        "계획 보고서",
+        "상태",
+        "완료한 단계",
+        "라운드",
+        "목표",
+        "결과",
+        "체크포인트",
+        "검증 조건",
+        "도구 증거",
+        "인용한 측정값",
+        "반환됨",
+        "실패",
+        "알 수 없음",
+        "미완료 진단",
+        "응답 대기",
+        "사용자 추가 설명",
+        "계획 ID",
+        "대기 사유",
+    ],
+];
+const STATES: [[&str; 6]; 4] = [
+    [
+        "Drafting",
+        "Ready",
+        "Running",
+        "Paused",
+        "Completed",
+        "Cancelled",
+    ],
+    ["草擬中", "待執行", "執行中", "已暫停", "已完成", "已取消"],
+    [
+        "作成中",
+        "実行待ち",
+        "実行中",
+        "一時停止",
+        "完了",
+        "キャンセル済み",
+    ],
+    [
+        "작성 중",
+        "실행 대기",
+        "실행 중",
+        "일시 중지",
+        "완료",
+        "취소됨",
+    ],
+];
+
+fn heading_text(text: &str) -> String {
+    let mut out = String::new();
+    for ch in text.chars() {
+        if ch.is_control() {
+            out.push(' ');
+        } else {
+            if ch.is_ascii_punctuation() {
+                out.push('\\');
+            }
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn block(out: &mut String, text: &str) -> std::fmt::Result {
+    let mut longest = 2;
+    let mut length = 0;
+    for byte in text.bytes() {
+        length = if byte == b'`' { length + 1 } else { 0 };
+        longest = longest.max(length);
+    }
+    let fence = "`".repeat(longest + 1);
+    writeln!(out, "\n{fence}\n{text}")?;
+    writeln!(out, "{fence}\n")
+}
+
+fn reading(out: &mut String, number: usize, read: &Reading, status: &str) -> Result<()> {
+    writeln!(
+        out,
+        "#### #{number} {} · {status}",
+        heading_text(&read.command)
+    )?;
+    if !read.arguments.is_empty() {
+        block(out, &serde_json::to_string(&read.arguments)?)?;
+    } else if !read.path.is_empty() {
+        block(out, &read.path)?;
+    }
+    block(out, &read.output)?;
+    Ok(())
+}
+
+fn pending_host(
+    out: &mut String,
+    number: usize,
+    call: &crate::agent::HostInspection,
+    status: &str,
+) -> Result<()> {
+    writeln!(
+        out,
+        "#### #{number} cli.{} · {status}",
+        heading_text(call.name())
+    )?;
+    if !call.arguments().is_empty() {
+        block(out, &serde_json::to_string(call.arguments())?)?;
+    }
+    Ok(())
+}
+
+pub fn render(plan: &Plan, language: &str) -> Result<String> {
+    let lang = crate::LANGUAGES
+        .iter()
+        .position(|&lang| lang == language)
+        .unwrap_or(0);
+    let [
+        title,
+        state,
+        completed,
+        rounds,
+        goal,
+        result,
+        checkpoint,
+        verification,
+        evidence,
+        cited,
+        returned,
+        failed,
+        unknown,
+        batch,
+        pending,
+        feedback,
+        id,
+        wait_reason,
+    ] = LABELS[lang];
+    let state_index = match plan.state {
+        State::Drafting => 0,
+        State::Ready => 1,
+        State::Running => 2,
+        State::Paused => 3,
+        State::Done => 4,
+        State::Cancelled => 5,
+    };
+    let status = |read: &Reading| match read.outcome() {
+        Some(true) => returned,
+        Some(false) => failed,
+        None => unknown,
+    };
+    let mut out = String::new();
+    writeln!(out, "# {title}\n\n- {id} · {}", heading_text(&plan.id))?;
+    writeln!(out, "- {state} · {}", STATES[lang][state_index])?;
+    writeln!(
+        out,
+        "- {completed} · {} / {}",
+        plan.completed(),
+        plan.steps.len()
+    )?;
+    writeln!(out, "- {rounds} · {}\n\n## {goal}", plan.rounds)?;
+    block(&mut out, &plan.goal)?;
+    if !plan.feedback.is_empty() {
+        writeln!(out, "## {feedback}")?;
+        block(&mut out, &plan.feedback)?;
+    }
+    if let Some(reason) = &plan.wait_reason {
+        writeln!(out, "## {wait_reason}")?;
+        block(&mut out, reason)?;
+    }
+    let current = plan.completed();
+    for (i, step) in plan.steps.iter().enumerate() {
+        writeln!(out, "## {}. {}\n", i + 1, heading_text(&step.title))?;
+        if let Some(text) = &step.result {
+            writeln!(out, "### {result}")?;
+            block(&mut out, text)?;
+        }
+        if let Some(progress) = &step.checkpoint {
+            writeln!(out, "### {checkpoint}")?;
+            block(&mut out, &progress.display(language))?;
+        }
+        if let Some(criteria) = step.criterion_detail(language) {
+            writeln!(out, "### {verification}")?;
+            block(&mut out, &criteria)?;
+            if let Some(check) = &step.verification
+                && !check.evidence.is_empty()
+            {
+                write!(out, "{cited} ·")?;
+                for index in &check.evidence {
+                    write!(out, " #{index}")?;
+                }
+                writeln!(out, "\n")?;
+            }
+        }
+        if !step.readings.is_empty() {
+            writeln!(out, "### {evidence}\n")?;
+            for (index, read) in step.readings.iter().enumerate() {
+                reading(&mut out, index + 1, read, status(read))?;
+            }
+        }
+        if i == current
+            && let Some(inspection) = &plan.inspection
+        {
+            writeln!(out, "### {batch}\n")?;
+            match inspection {
+                Inspection::Guest { command, path } => {
+                    writeln!(out, "#### #1 {} · {pending}", heading_text(command))?;
+                    if !path.is_empty() {
+                        block(&mut out, path)?;
+                    }
+                }
+                Inspection::Host(call) => pending_host(&mut out, 1, call, pending)?,
+                Inspection::HostBatch { calls, readings } => {
+                    for (index, call) in calls.iter().enumerate() {
+                        if let Some(Some(read)) = readings.get(index) {
+                            reading(&mut out, index + 1, read, status(read))?;
+                        } else {
+                            pending_host(&mut out, index + 1, call, pending)?;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub fn cli(mut args: impl Iterator<Item = String>) -> Result<()> {
+    const USAGE: &str = "用法：agenticos --plan-report --list|計畫識別碼 [資料目錄]";
+    let id = args.next().context(USAGE)?;
+    let directory = if let Some(path) = args.next() {
+        PathBuf::from(path)
+    } else {
+        PathBuf::from(env::var_os("HOME").context("找不到個人資料夾")?)
+            .join(".local/share/agenticos")
+    };
+    ensure!(args.next().is_none(), "{USAGE}");
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Snapshot {
+        #[serde(default)]
+        plans: Vec<Plan>,
+        #[serde(default)]
+        language: String,
+    }
+    // 桌面以原子更名提交狀態。唯讀匯出可直接讀取完整快照。
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(directory.join("desktop.json"))?;
+    ensure!(file.metadata()?.is_file(), "桌面快照須為一般檔案");
+    let desktop: Snapshot = serde_json::from_reader(BufReader::new(file))?;
+    let mut out = io::stdout().lock();
+    if id == "--list" {
+        for p in desktop.plans.iter().rev() {
+            writeln!(
+                out,
+                "{}\t{}\t{}",
+                p.id,
+                p.key(),
+                p.goal.replace(['\r', '\n', '\t'], " ")
+            )?;
+        }
+    } else {
+        let plan = desktop
+            .plans
+            .iter()
+            .find(|p| p.id == id)
+            .context("找不到計畫")?;
+        out.write_all(render(plan, &desktop.language)?.as_bytes())?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+mod local_file;
+#[cfg(target_os = "linux")]
+pub(crate) use local_file::export;
+#[cfg(target_os = "linux")]
+pub use local_file::save_from_stdin;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn report_keeps_original_evidence_and_order_of_unfinished_diagnostics() -> Result<()> {
+        let original = "原始多語讀值\n``````\n".repeat(350);
+        let mut snapshot = serde_json::to_value(Plan::new("盤點設備", "", "zh-TW", true)?)?;
+        snapshot["state"] = json!("running");
+        snapshot["steps"] = json!([
+            {
+                "title": "確認 # 磁碟",
+                "result": "已完成",
+                "verification":{"criterion":"確認空間","after":0,"evidence":[1]},
+                "readings":[
+                    {"command":"df","path":"/","output":original},
+                    {"command":"cli.example","path":"","output":"{\"error\":\"讀取失敗\"}"}
+                ]
+            },
+            {
+                "title":"確認程序",
+                "result":null,
+                "checkpoint":{"progress":"已讀取 CPU","next":"核對程序"},
+            },
+        ]);
+        snapshot["inspection"] = json!({
+            "target":"host_batch",
+            "calls":[{"name":"system_load","arguments":{}},
+                     {"name":"process_identity","arguments":{"pid":"17"}}],
+            "readings":[null,{"command":"cli.process_identity","path":"","arguments":{"pid":"17"},
+                "output":"{\"exit_code\":0,\"output\":\"程序還在執行\"}"}],
+        });
+        let plan = serde_json::from_value(snapshot)?;
+        let text = render(&plan, "zh-TW")?;
+        assert!(text.starts_with("# 計畫報告\n"));
+        assert!(text.contains("## 1. 確認 \\# 磁碟"));
+        assert!(text.contains("引用讀值 · #1"));
+        assert!(text.contains(&format!("```````\n{original}\n```````")));
+        assert!(text.contains("#### #2 cli\\.example · 失敗"));
+        assert!(text.contains("已讀取 CPU"));
+        assert!(text.contains("### 待完成診斷"));
+        let pending = text.find("#### #1 cli.system\\_load · 等待回傳").unwrap();
+        let completed = text
+            .find("#### #2 cli\\.process\\_identity · 已回傳")
+            .unwrap();
+        assert!(pending < completed && text[completed..].contains(r#"{"pid":"17"}"#));
+        for (lang, title) in crate::LANGUAGES.iter().zip(LABELS.map(|labels| labels[0])) {
+            assert!(render(&plan, lang)?.starts_with(&format!("# {title}\n")));
+        }
+        Ok(())
+    }
+}

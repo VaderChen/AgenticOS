@@ -11,7 +11,8 @@ use crate::{
     valid_language,
     voice::Microphone,
     wire::{
-        APP_DOCK, Frame, Input, PLAN_BATCH_PROGRESS, PLAN_EVIDENCE, PLAN_RETRY, TOOL_LOG, Wire,
+        APP_DOCK, Frame, Input, PLAN_BATCH_PROGRESS, PLAN_EVIDENCE, PLAN_REPORT, PLAN_RETRY,
+        TOOL_LOG, Wire,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -119,6 +120,8 @@ impl TemporaryChat {
 pub struct Session {
     plan_worker: Option<PlanWorker>,
     plan_guest_read: Option<PlanGuestRead>,
+    #[cfg(target_os = "linux")]
+    plan_report: Option<u32>,
     plan_cursor: usize,
     plan_selected: String,
     plan_page: usize,
@@ -148,6 +151,8 @@ impl Session {
         Self {
             plan_worker: None,
             plan_guest_read: None,
+            #[cfg(target_os = "linux")]
+            plan_report: None,
             plan_cursor: 0,
             plan_selected: String::new(),
             plan_page: 0,
@@ -462,6 +467,7 @@ impl Session {
         let (op, arg) = value.split_once('\t').unwrap_or((value, ""));
         match op {
             "create" | "start" => return self.plan_create(arg, op == "start"),
+            "export" => return self.export_plan(arg),
             "list" => {
                 self.plan_page = arg.parse().unwrap_or(0);
                 self.plan_selected.clear();
@@ -545,6 +551,38 @@ impl Session {
             _ => anyhow::bail!("未知的計畫指令"),
         }
         self.plan_view()
+    }
+
+    fn export_plan(&mut self, request: &str) -> Result<()> {
+        let (nonce, id) = request.split_once('\t').context("缺少報告識別碼")?;
+        let nonce: u32 = nonce.parse()?;
+        ensure!(nonce != 0, "無效的報告識別碼");
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = id;
+            self.wire.send(PLAN_REPORT, &format!("{nonce}\te"))
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if self.plan_report.is_some() || id != self.plan_selected {
+                return self.wire.send(PLAN_REPORT, &format!("{nonce}\te"));
+            }
+            let Some(plan) = self.store.desktop.plans.iter().find(|p| p.id == id).cloned() else {
+                return self.wire.send(PLAN_REPORT, &format!("{nonce}\te"));
+            };
+            let callback = self.wire.report_callback(nonce);
+            let language = self.store.desktop.language.clone();
+            let stop = self.api.stop.clone();
+            if std::thread::Builder::new()
+                .name("plan-report".into())
+                .spawn(move || callback(crate::plans::report::export(&plan, &language, &stop)))
+                .is_err()
+            {
+                return self.wire.send(PLAN_REPORT, &format!("{nonce}\te"));
+            }
+            self.plan_report = Some(nonce);
+            Ok(())
+        }
     }
     fn plan_tick(&mut self) -> Result<()> {
         use crate::plans::{Inspection, Product, Reading};
@@ -1310,6 +1348,18 @@ impl Session {
                             return Ok(());
                         }
                         self.plan_worker_ready()?;
+                        continue;
+                    }
+                    #[cfg(target_os = "linux")]
+                    Ok(Input::PlanReport(nonce, result)) => {
+                        if self.plan_report == Some(nonce) {
+                            self.plan_report = None;
+                            let response = match result {
+                                Ok(path) => format!("{nonce}\ts\t{path}"),
+                                Err(_) => format!("{nonce}\te"),
+                            };
+                            self.wire.send(PLAN_REPORT, &response)?;
+                        }
                         continue;
                     }
                     Err(e) if e.kind() == io::ErrorKind::TimedOut => continue,

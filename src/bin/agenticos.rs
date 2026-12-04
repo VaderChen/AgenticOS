@@ -42,6 +42,13 @@ fn launch() -> Result<()> {
             "--linux-desktop" => linux = true,
             #[cfg(target_os = "linux")]
             "--screenshot-encode" => return screenshot::encode(args),
+            "--plan-report" => return agenticos::plans::report::cli(args),
+            #[cfg(target_os = "linux")]
+            "--plan-report-save" => {
+                let id = args.next().context("缺少計畫識別碼")?;
+                ensure!(args.next().is_none(), "多餘的報告參數");
+                return agenticos::plans::report::save_from_stdin(&id);
+            }
             "--provider-setup" => return agenticos::provider::setup(args.collect()),
             "--ota" => return ota::run(args.collect()),
             #[cfg(target_os = "linux")]
@@ -59,6 +66,7 @@ fn launch() -> Result<()> {
                 );
                 #[cfg(target_os = "linux")]
                 println!("  --files --help     垃圾桶與 Linux 檔案操作說明");
+                println!("  --plan-report --list|計畫識別碼 [資料目錄]    列出計畫或輸出 Markdown 報告");
                 return Ok(());
             }
             "-arch" | "--arch" => arch = args.next().context("缺少架構名稱")?.parse()?,

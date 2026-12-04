@@ -16,6 +16,7 @@ use std::{
 const LIMIT: usize = 16384;
 const QUEUE_CAPACITY: usize = 64;
 pub(crate) const KERNEL_REPLY_LIMIT: Duration = Duration::from_secs(8);
+pub(crate) const PLAN_REPORT: u8 = 0x14;
 pub(crate) const PLAN_BATCH_PROGRESS: u8 = 0x15;
 pub(crate) const PLAN_RETRY: u8 = 0x16;
 pub(crate) const TOOL_LOG: u8 = 0x19;
@@ -77,6 +78,8 @@ struct BackgroundReply {
 pub(crate) enum Input {
     Guest(Frame),
     PlanReady,
+    #[cfg(target_os = "linux")]
+    PlanReport(u32, Result<String>),
 }
 
 type InboxSender = SyncSender<io::Result<Input>>;
@@ -256,6 +259,16 @@ impl Wire {
         PlanWake {
             inbox: self.inbox_sender.clone(),
             armed: false,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn report_callback(&self, nonce: u32) -> impl FnOnce(Result<String>) + Send + 'static {
+        let inbox = self.inbox_sender.clone();
+        move |report| {
+            if let Some(inbox) = inbox.upgrade() {
+                let _ = inbox.send(Ok(Input::PlanReport(nonce, report)));
+            }
         }
     }
 

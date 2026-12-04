@@ -9,6 +9,7 @@ enum FolderAction { FOLDER_OPEN, FOLDER_TAB, FOLDER_TERMINAL, FOLDER_SEARCH, FOL
                     FOLDER_INFO, FOLDER_ZIP_PACK, FOLDER_FAVORITE, FOLDER_TRASH, FOLDER_ACTIONS };
 enum { FILES_TAB_STRIP = 38 };
 void files_open(void);
+void files_open_directory(const char *path);
 void files_open_image(const char *path);
 void files_open_mount(const char *id, bool analyze);
 void files_close(void);

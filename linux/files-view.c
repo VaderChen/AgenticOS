@@ -533,6 +533,12 @@ void files_open(void) {
   if (!files) new_tab(".");
 }
 
+void files_open_directory(const char *path) {
+  if (!path || *path != '/' || strlen(path) >= PATH_MAX) return;
+  window_open(WIN_FILES);
+  new_tab(path);
+}
+
 void files_open_image(const char *path) {
   const char *name = strrchr(path,'/');
   if (!name || !name[1] || strlen(path) >= PATH_MAX) return;
