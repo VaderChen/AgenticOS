@@ -6,6 +6,7 @@
 static size_t requested;
 static unsigned creates, destroys;
 static bool refuse_buffer;
+static bool refuse_allocation;
 
 static VkResult VKAPI_CALL create_test(VkDevice d, const VkBufferCreateInfo *info,
                                        const VkAllocationCallbacks *cb, VkBuffer *out) {
@@ -28,6 +29,10 @@ static VkResult VKAPI_CALL alloc_mem(VkDevice d, const VkMemoryAllocateInfo *i,
                                      const VkAllocationCallbacks *cb, VkDeviceMemory *m) {
   (void)d;
   (void)cb;
+  if (refuse_allocation) {
+    refuse_allocation = false;
+    return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+  }
   *m = (VkDeviceMemory)(uintptr_t)(1 + i->memoryTypeIndex);
   return VK_SUCCESS;
 }
@@ -77,6 +82,37 @@ static struct Gpu fake_gpu(void) {
   g.memory.memoryTypes[1].propertyFlags =
       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
   return g;
+}
+static void try_staging_growth(void) {
+  struct Gpu g = fake_gpu();
+  size_t limit = 32 * STAGING_RESERVE, start = 2 * STAGING_RESERVE;
+  g.properties.limits.maxStorageBufferRange = (uint32_t)limit;
+  VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+  struct Buffer *dst = &g.dst;
+  unsigned before = creates;
+  assert(buffer(&g,dst,start,usage) && dst->capacity == start);
+  for (unsigned i = 1; i <= 128; ++i) {
+    size_t bytes = start + i*4096;
+    assert(buffer(&g,dst,bytes,usage) && dst->capacity >= bytes);
+    assert(dst->capacity-bytes < STAGING_GROW_STEP);
+  }
+  assert(creates-before == 3);
+
+  /* 配置在建立 VkBuffer 後失敗，清除該物件，再按照這次的實際用量重試。 */
+  size_t exact = dst->capacity+4096;
+  unsigned released = destroys;
+  refuse_allocation = true;
+  assert(buffer(&g,dst,exact,usage) && dst->capacity == exact && destroys-released == 2);
+  size_t cap = exact+2*4096;
+  g.properties.limits.maxStorageBufferRange = (uint32_t)cap;
+  assert(buffer(&g,dst,exact+4096,usage) && dst->capacity == cap);
+  assert(!gpu_idle(&g) && !dst->handle && creates == destroys);
+
+  struct Buffer *src = &g.src;
+  assert(buffer(&g,src,64*1024,usage) && src->capacity == 64*1024);
+  assert(buffer(&g,src,64*1024+4,usage) && src->capacity == 128*1024);
+  free_buffer(&g,src);
+  assert(creates == destroys);
 }
 static void try_memory(bool primary_coherent, bool tile_available, bool allocation_failure) {
   enum { FULL = 1200 * 1920 * 4, TILE = 52 * 52 * 4 };
@@ -163,6 +199,7 @@ int main(void) {
   try_memory(true, true, false);
   try_memory(false, false, false);
   try_memory(false, true, true);
+  try_staging_growth();
   try_bands();
-  puts("一致記憶體、小區塊重用、主緩衝區縮小、無適用記憶體、配置失敗回退、待機回收均通過。");
+  puts("一致記憶體、小區塊重用、緩衝區增長與縮小、配置失敗回退、待機回收均通過。");
 }

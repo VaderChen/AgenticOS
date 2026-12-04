@@ -316,7 +316,7 @@ static bool create_buffer(struct Gpu *g, struct Buffer *b, size_t bytes,
   b->capacity = bytes;
   return true;
 }
-enum { STAGING_RESERVE = 1024 * 1024 };
+enum { STAGING_RESERVE = 1024 * 1024, STAGING_SMALL_STEP = 64 * 1024, STAGING_GROW_STEP = 256 * 1024 };
 static bool buffer_underused(struct Buffer *b, size_t bytes) {
   if (bytes > b->capacity / 4 || b->capacity - bytes < STAGING_RESERVE) {
     b->small_requests = 0;
@@ -330,8 +330,20 @@ static bool buffer(struct Gpu *g, struct Buffer *b, size_t bytes,
   VkMemoryPropertyFlags prefer = b == &g->dst ? VK_MEMORY_PROPERTY_HOST_CACHED_BIT
                                               : VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
   if (bytes > b->capacity) {
+    size_t capacity = bytes;
+    size_t limit = g->properties.limits.maxStorageBufferRange;
+    if (b->capacity && bytes >= STAGING_SMALL_STEP && bytes < limit) {
+      /* 重用視窗連續放大所需的容量。首次配置及靜止後縮小仍使用實際用量。 */
+      size_t step = bytes < STAGING_RESERVE ? STAGING_SMALL_STEP : STAGING_GROW_STEP;
+      size_t spare = (step - bytes % step) % step;
+      capacity += spare < limit-bytes ? spare : limit-bytes;
+    }
     free_buffer(g, b);
-    return create_buffer(g, b, bytes, usage, prefer);
+    if (create_buffer(g, b, capacity, usage, prefer)) return true;
+    free_buffer(g, b);
+    if (capacity != bytes && create_buffer(g, b, bytes, usage, prefer)) return true;
+    free_buffer(g, b);
+    return false;
   }
   /* 連續小範圍更新才縮小，短暫開關選單仍沿用原緩衝。 */
   if (buffer_underused(b, bytes)) {
