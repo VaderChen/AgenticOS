@@ -36,6 +36,14 @@ pub struct Thread {
     #[serde(skip_serializing_if = "Option::is_none")]
     last_saved_run: Option<String>,
 }
+impl Thread {
+    pub(crate) fn unanswered_run(&self) -> Option<&str> {
+        self.messages
+            .last()
+            .filter(|message| message.role == "user")?;
+        self.last_saved_run.as_deref()
+    }
+}
 #[derive(Serialize, Deserialize)]
 pub(crate) struct PendingReply {
     thread: String,
@@ -437,7 +445,7 @@ impl Store {
             Err(error) => Err(error.into()),
         }
     }
-    fn recover_reply(&mut self) -> Result<()> {
+    pub(crate) fn recover_reply(&mut self) -> Result<()> {
         let Some(pending) = load::<Option<PendingReply>>(&self.dir.join(PENDING_REPLY))? else {
             return Ok(());
         };

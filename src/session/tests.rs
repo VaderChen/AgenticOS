@@ -486,6 +486,154 @@ fn disconnected_foreground_reply_restores_the_question_and_links_tool_evidence()
 }
 
 #[test]
+fn model_failure_keeps_the_question_and_continuation_verifies_a_completed_change() -> Result<()> {
+    use crate::wire::write_frame;
+    use serde_json::json;
+
+    #[derive(Default)]
+    struct Resume(u8);
+    impl Model for Resume {
+        fn round(
+            &mut self,
+            input: &[Value],
+            _: &[Value],
+            _: &str,
+            delta: &mut dyn FnMut(&str) -> Result<()>,
+        ) -> Result<Round> {
+            self.0 += 1;
+            let call_id = match self.0 {
+                1 => return Err(fault("interrupted")),
+                2 => "first",
+                3 => {
+                    assert!(input.iter().any(|v| {
+                        v["call_id"] == "first"
+                            && v["output"]
+                                .as_str()
+                                .is_some_and(|out| out.contains("/project"))
+                    }));
+                    delta("未完成的回覆")?;
+                    return Err(fault("interrupted"));
+                }
+                4 => {
+                    let questions = input
+                        .iter()
+                        .filter(|item| item["role"] == "user")
+                        .map(|item| item["content"].as_str().unwrap())
+                        .collect::<Vec<_>>();
+                    assert_eq!(questions, ["建立工作區資料夾", "請繼續"]);
+                    assert!(input.iter().any(|v| {
+                        v["role"] == "developer"
+                            && v["content"]
+                                .as_str()
+                                .is_some_and(|msg| msg.contains("list_tool_results"))
+                    }));
+                    "retry"
+                }
+                5 => {
+                    assert!(input.iter().any(|v| {
+                        v["call_id"] == "retry"
+                            && v["output"]
+                                .as_str()
+                                .is_some_and(|out| out.contains("already_applied"))
+                    }));
+                    return Ok(Round {
+                        text: "已查驗資料夾。".into(),
+                        items: vec![],
+                    });
+                }
+                _ => unreachable!(),
+            };
+            Ok(Round {
+                text: String::new(),
+                items: vec![
+                    json!({"type":"function_call","namespace":"system","name":"mkdir",
+                    "call_id":call_id,"arguments":r#"{"path":"/project"}"#}),
+                ],
+            })
+        }
+    }
+
+    let dir = tempfile::tempdir()?;
+    let (host, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(4)))?;
+    let mut session = Session::new(
+        Store::open(dir.path())?,
+        Api::new()?,
+        Wire::new(host)?,
+        Box::new(Speech(Default::default())),
+    );
+    session.provider = Some(("測試".into(), Box::new(Resume::default())));
+    session.kernel = kernel_tools("mkdir\tpath\tCreate one directory\nstat\tpath\tRead metadata")?;
+    let service = std::thread::spawn(move || session.serve());
+
+    // 一開始就中斷時，輸入欄位保留草稿。
+    write_frame(&mut peer, b'Q', "尚未開始的提問")?;
+    assert_eq!(
+        wait_frame(&mut peer, |f| f.0 == b'K' || f.1 == "interrupted")?.0,
+        b'S'
+    );
+    assert!(!dir.path().join("pending-reply.json").exists());
+
+    write_frame(&mut peer, b'Q', "建立工作區資料夾")?;
+    let sent = wait_frame(&mut peer, |f| f.0 == b'R')?.1;
+    let (id, command) = sent.split_once('\t').unwrap();
+    assert_eq!(command, "mkdir\t/project\t");
+    write_frame(
+        &mut peer,
+        b'r',
+        &format!("{id}\tok\tdirectory /project bytes=0"),
+    )?;
+    assert_eq!(wait_frame(&mut peer, |f| f.0 == b'D')?.1, "未完成的回覆");
+    wait_frame(&mut peer, |f| f.0 == b'C')?;
+    let restored = wait_frame(&mut peer, |f| f.0 == b'u' || f.1 == "interrupted")?;
+    assert_eq!(
+        (restored.0, restored.1.as_str()),
+        (b'u', "建立工作區資料夾")
+    );
+    assert_eq!(
+        wait_frame(&mut peer, |f| f.0 == b'K' || f.1 == "interrupted")?.0,
+        b'K'
+    );
+    wait_frame(&mut peer, |f| f.0 == b'S' && f.1 == "interrupted")?;
+    assert!(!dir.path().join("pending-reply.json").exists());
+
+    write_frame(&mut peer, b'Q', "請繼續")?;
+    let sent = wait_frame(&mut peer, |f| f.0 == b'R')?.1;
+    let (id, command) = sent.split_once('\t').unwrap();
+    assert_eq!(command, "stat\t/project\t");
+    write_frame(
+        &mut peer,
+        b'r',
+        &format!("{id}\tok\tdirectory /project bytes=0"),
+    )?;
+    assert_eq!(
+        wait_frame(&mut peer, |f| f.0 == b'R' || f.0 == b'K')?.0,
+        b'K'
+    );
+    drop(peer);
+    service.join().unwrap()?;
+
+    for _ in 0..2 {
+        let store = Store::open(dir.path())?;
+        assert_eq!(store.desktop.observations.len(), 1);
+        assert_eq!(store.desktop.observations[0].call, "first");
+        let messages = &store.desktop.active()?.messages;
+        assert_eq!(
+            messages
+                .iter()
+                .map(|m| (m.role.as_str(), m.content.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("user", "建立工作區資料夾"),
+                ("user", "請繼續"),
+                ("assistant", "已查驗資料夾。")
+            ]
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn stopping_a_batch_preserves_completed_unknown_and_unstarted_calls() -> Result<()> {
     use crate::{
         store::GuestOutcome,

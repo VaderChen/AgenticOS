@@ -652,22 +652,40 @@ impl Session {
         self.wire.send(b'u', q)?;
         let plans_before = self.store.desktop.plans.len();
         let answer = self.answer(&pending.question, None, Some(&pending.run));
-        let discard = answer.is_err() && !self.api.stop.load(Ordering::Acquire);
-        let result = answer.and_then(|out| self.store.finish_reply(pending, out));
+        let failed = answer.is_err() && !self.api.stop.load(Ordering::Acquire);
+        let preserve = failed
+            && answer
+                .as_ref()
+                .is_err_and(|error| status_code(error) != "reply_stopped")
+            && self
+                .store
+                .desktop
+                .observations
+                .iter()
+                .rev()
+                .take_while(|record| record.run == pending.run)
+                .any(|record| !record.not_dispatched);
+        let saved = match answer {
+            Ok(out) => self.store.finish_reply(pending, out).map(|()| None),
+            // 工具有持久紀錄，將原提問加入歷史，供使用者接續。
+            Err(error) if preserve => self.store.recover_reply().map(|()| Some(error)),
+            Err(error) => Err(error),
+        };
         self.wire.send(b'E', "")?;
         self.open_thread()?;
-        if discard {
+        if failed && !preserve {
             self.store.discard_reply()?;
         }
-        result?;
-        if self.store.desktop.plans.len() > plans_before {
+        let failure = saved?;
+        if failure.is_none() && self.store.desktop.plans.len() > plans_before {
             self.plan_selected = self.store.desktop.plans.last().unwrap().id.clone();
             self.plan_page = 0;
             self.wire.send(b'{', "open")?;
             self.plan_view()?;
         }
         self.wire.send(b'K', "")?;
-        self.threads()
+        self.threads()?;
+        failure.map_or(Ok(()), Err)
     }
     fn answer(
         &mut self,

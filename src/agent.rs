@@ -705,6 +705,13 @@ impl<'a> Agent<'a> {
             json!({"type": "namespace", "name": name, "description": description, "tools": tools})
         }).collect()
     }
+    fn unanswered_run(&self) -> Option<&str> {
+        if self.temporary.is_some() {
+            return None;
+        }
+        self.store.desktop.active().ok()?.unanswered_run()
+    }
+
     fn prior_observation(&self, call_id: &str) -> Option<&Observation> {
         let private = self.private_calls.iter().rev().find(|o| o.call == call_id);
         if private.is_some() || self.temporary.is_some() {
@@ -1359,6 +1366,9 @@ impl<'a> Agent<'a> {
         } else {
             &self.store.desktop.observations
         };
+        let unanswered = self.unanswered_run();
+        let related_run =
+            |old: &Observation| old.run == self.run || unanswered == Some(old.run.as_str());
         let prior = records
             .iter()
             .rev()
@@ -1369,7 +1379,7 @@ impl<'a> Agent<'a> {
                     && !old.not_dispatched
             })
             .find_map(|old| {
-                if old.run != self.run || old.guest_outcome.is_some() {
+                if !related_run(old) || old.guest_outcome.is_some() {
                     return Some((old, Value::Null));
                 }
                 let result: Value = serde_json::from_str(&old.result).unwrap_or(Value::Null);
@@ -1381,7 +1391,7 @@ impl<'a> Agent<'a> {
             });
         if let Some((old, _)) = prior.as_ref().filter(|(old, _)| {
             old.guest_outcome == Some(GuestOutcome::Unconfirmed)
-                || (old.guest_outcome == Some(GuestOutcome::Verified) && old.run == self.run)
+                || (old.guest_outcome == Some(GuestOutcome::Verified) && related_run(old))
         }) {
             let unresolved = old.guest_outcome == Some(GuestOutcome::Unconfirmed);
             let previous = self
@@ -1411,7 +1421,7 @@ impl<'a> Agent<'a> {
             return Ok(output);
         }
         if let Some((old, mut result)) = prior.filter(|(old, result)| {
-            old.run == self.run
+            related_run(old)
                 && matches!(call.name.as_str(), "write" | "mkdir" | "rm")
                 && result["command"] == call.name
         }) {
@@ -1687,6 +1697,16 @@ impl<'a> Agent<'a> {
         if shortened {
             self.revealed.insert("read_conversation".into());
         }
+        let prior_evidence = self.unanswered_run().is_some_and(|run| {
+            self.store
+                .desktop
+                .observations
+                .last()
+                .is_some_and(|record| record.run == run)
+        });
+        if prior_evidence {
+            self.revealed.insert("list_tool_results".into());
+        }
         // 近期提問保留「再查一次」等追問的上下文，當前提問的命中優先。
         for (i, query) in history
             .iter()
@@ -1725,6 +1745,11 @@ impl<'a> Agent<'a> {
             } else {
                 None
             };
+            if prior_evidence && !final_only {
+                directive.get_or_insert_with(String::new).push_str(
+                    " The previous question was interrupted. If the user is continuing it, use list_tool_results to inspect recorded outcomes before repeating any work.",
+                );
+            }
             if shortened || retried_context {
                 directive.get_or_insert_with(String::new).push_str(
                     " The model context was shortened. Earlier messages may be available via read_conversation. Continue with the existing tool results and clearly state any missing evidence.",
