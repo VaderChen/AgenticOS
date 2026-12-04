@@ -645,10 +645,8 @@ static void menu_key(unsigned key) {
 
 static void choose_tree_action(enum FolderAction action) {
   assert(files_folder_can(action));
-  bool shortcut = files_folder_shortcut();
-  if (shortcut && action == FOLDER_FAVORITE) menu_key(KEY_UP);
-  else for (enum FolderAction row = FOLDER_OPEN; row <= action; ++row)
-    if ((!shortcut || row != FOLDER_FAVORITE) && files_folder_can(row)) menu_key(KEY_DOWN);
+  for (enum FolderAction row = FOLDER_OPEN; row <= action; ++row)
+    if (files_folder_can(row)) menu_key(KEY_DOWN);
   menu_key(KEY_ENTER);
 }
 
@@ -877,6 +875,15 @@ static void verify_tabs_and_folder_menu(const char *home) {
   open_tree_menu(folder_index("重新命名"),h);
   choose_tree_action(FOLDER_COPY);
   assert(!strcmp(workspace.transfer_path,renamed) && !workspace.cut);
+  char nested[PATH_MAX];
+  assert(path_in(renamed,"子資料夾",nested,sizeof nested) && !mkdir(nested,0755));
+  open_tree_menu(folder_index("重新命名"),h);
+  assert(files_folder_offered(FOLDER_PASTE) && !files_folder_can(FOLDER_PASTE));
+  choose_tree_action(FOLDER_TOGGLE);
+  finish();
+  open_tree_menu(folder_index("子資料夾"),h);
+  assert(!strcmp(files_folder_path(),nested) && !files_folder_can(FOLDER_PASTE));
+  menu_key(KEY_ESCAPE);
   open_tree_menu(folder_index("Documents"),h);
   choose_tree_action(FOLDER_PASTE);
   finish();
@@ -956,7 +963,7 @@ static void verify_favorites(const char *home) {
   assert(!strcmp(files->dir,docs));
   render(getenv("AOS_FILES_FAVORITES_SCREENSHOT"));
   open_sidebar_menu(2,h);
-  assert(files_folder_shortcut() && !files_folder_can(FOLDER_TRASH) &&
+  assert(workspace.menu_shortcut && !files_folder_can(FOLDER_TRASH) &&
          files_favorite_caption(true)==T_files_favorites_remove);
   assert(files_folder_offered(FOLDER_SEARCH) && !files_folder_offered(FOLDER_REFRESH));
   assert(files_folder_can(FOLDER_NEW) && files_folder_offered(FOLDER_PASTE));
@@ -965,6 +972,15 @@ static void verify_favorites(const char *home) {
   assert(tab_count==2 && !strcmp(files->dir,downloads));
   files_tab_key(KEY_W,true,false);
   assert(tab_count==1 && !strcmp(files->dir,docs));
+
+  open_sidebar_menu(2,h);
+  choose_tree_action(FOLDER_COPY);
+  assert(!strcmp(workspace.transfer_path,downloads) && !workspace.cut && !strcmp(files->dir,docs));
+  open_sidebar_menu(2,h);
+  assert(!files_folder_can(FOLDER_PASTE));
+  open_sidebar_menu(1,h);
+  assert(files_folder_can(FOLDER_PASTE));
+  menu_key(KEY_ESCAPE);
 
   render(NULL);
   select_name("03-已存在.txt");

@@ -61,7 +61,7 @@ static struct {
 } context;
 static bool context_active(void);
 enum { CONTEXT_WIDTH = 156, CONTEXT_ROW = 34, CONTEXT_PAD = 5,
-       FOLDER_MENU_HEADER = 29, CONTEXT_SCROLL_WIDTH = 20 };
+       FOLDER_MENU_ROW = 32, FOLDER_MENU_HEADER = 29, CONTEXT_SCROLL_WIDTH = 20 };
 static const unsigned folder_captions[FOLDER_ACTIONS] = {
   [FOLDER_OPEN]=T_open,[FOLDER_TAB]=T_files_open_tab,[FOLDER_NEW]=T_files_new,
   [FOLDER_TERMINAL]=T_files_open_terminal,[FOLDER_SEARCH]=T_files_search_folder,[FOLDER_REFRESH]=T_hardware_refresh,
@@ -81,6 +81,12 @@ static unsigned folder_caption(enum FolderAction action) {
   if (action == FOLDER_FAVORITE) return files_favorite_caption(true);
   return folder_captions[action];
 }
+static int folder_action_group(enum FolderAction action) {
+  if (action < FOLDER_NEW) return 0;
+  if (action < FOLDER_INFO) return 1;
+  if (action < FOLDER_FAVORITE) return 2;
+  return 3;
+}
 static const unsigned file_captions[FILE_ACTIONS] = {
   [FILE_COPY]=T_clipboard_copy,[FILE_CUT]=T_clipboard_cut,[FILE_PASTE]=T_clipboard_paste,
   [FILE_INFO]=T_files_info,[FILE_ZIP_PACK]=T_files_zip_pack,[FILE_ZIP_UNPACK]=T_files_zip_unpack,
@@ -94,11 +100,13 @@ static int context_rows(void) {
 static int context_header(void) {
   return CONTEXT_PAD+(context.folder ? FOLDER_MENU_HEADER : 0);
 }
+static int context_row_height(void) { return context.folder ? FOLDER_MENU_ROW : CONTEXT_ROW; }
 static struct ListView context_list(void) {
   struct ControlRect box = context.box;
   int gutter = context.visible < context_rows() ? CONTEXT_SCROLL_WIDTH : 0;
+  int row_height = context_row_height();
   return list_view((struct ControlRect){box.x+CONTEXT_PAD,box.y+context_header(),
-                   box.w-2*CONTEXT_PAD-gutter,context.visible*CONTEXT_ROW},CONTEXT_ROW);
+                   box.w-2*CONTEXT_PAD-gutter,context.visible*row_height},row_height);
 }
 static struct ScrollBar context_bar(struct ListView list) {
   struct ControlRect r = list.area;
@@ -918,11 +926,9 @@ bool linux_context_menu(int x, int y, int w, int h) {
   int width = CONTEXT_WIDTH;
   if (context.folder) {
     context.folder_count = 0;
-    bool shortcut = files_folder_shortcut();
     for (enum FolderAction action = FOLDER_OPEN; action < FOLDER_ACTIONS; ++action)
-      if ((!shortcut || action != FOLDER_FAVORITE) && files_folder_offered(action))
+      if (files_folder_offered(action))
         context.folder_actions[context.folder_count++] = action;
-    if (shortcut) context.folder_actions[context.folder_count++] = FOLDER_FAVORITE;
     for (int i = 0; i < context_rows(); ++i) {
       int needed = text_width(tr(folder_caption(context.folder_actions[i])))+50;
       if (needed > width) width = needed;
@@ -934,14 +940,15 @@ bool linux_context_menu(int x, int y, int w, int h) {
       if (needed > width) width = needed;
     }
   }
-  context.visible = (h-context_header()-CONTEXT_PAD-4)/CONTEXT_ROW;
+  int row_height = context_row_height();
+  context.visible = (h-context_header()-CONTEXT_PAD-4)/row_height;
   if (context.visible <= 0) return false;
   if (context.visible < context_rows()) {
     width += CONTEXT_SCROLL_WIDTH;
     scroll_bar_show(&context.scroll,hal.millis());
   } else context.visible = context_rows();
   if (width > w-4) width = w-4;
-  int height = context_header()+context.visible*CONTEXT_ROW+CONTEXT_PAD;
+  int height = context_header()+context.visible*row_height+CONTEXT_PAD;
   if (context.folder) x = window_get(WIN_FILES)->x+2+context.folder_edge;
   context.box = (struct ControlRect){bound(x,2,w-width-2),bound(y,2,h-height-2),width,height};
   context.open = true;
@@ -980,12 +987,12 @@ static void context_draw(void) {
     unsigned caption;
     if (context.folder) {
       enum FolderAction action = context.folder_actions[row];
-      if (i && !files_folder_shortcut() && (action == FOLDER_NEW || action == FOLDER_INFO || action == FOLDER_TRASH))
+      if (i && folder_action_group(action) != folder_action_group(context.folder_actions[row-1]))
         rect(r.x+7,r.y,r.w-14,1,LINE);
       enum Icon icon = folder_icons[action];
       if (action == FOLDER_TOGGLE) icon = files_folder_expanded() ? IC_UP : IC_DOWN;
       if (action == FOLDER_FAVORITE) icon = IC_BOOKMARK;
-      linux_icon(icon,r.x+7,r.y+8,18,enabled ? ACCENT : DIM,0);
+      linux_icon(icon,r.x+7,r.y+(r.h-18)/2,18,enabled ? ACCENT : DIM,0);
       caption = folder_caption(action);
     } else if (context.files) caption = row == FILE_FAVORITE ? files_favorite_caption(false) : file_captions[row];
     else caption = row == 0 ? T_clipboard_copy : T_clipboard_paste;

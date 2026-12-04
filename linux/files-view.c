@@ -2156,7 +2156,7 @@ bool files_folder_context(int x, int y, int w, int h, int *sidebar_right) {
     snprintf(workspace.menu_path,sizeof workspace.menu_path,"%s",pin->path);
     snprintf(workspace.menu_label,sizeof workspace.menu_label,"%s",pin->label);
     workspace.menu_index = favorite;
-    workspace.menu_protected = true;
+    workspace.menu_protected = !strcmp(pin->path,"/") || (workspace.home && !strcmp(pin->path,workspace.home));
     workspace.menu_shortcut = true;
     return true;
   }
@@ -2208,7 +2208,8 @@ bool files_folder_offered(enum FolderAction action) {
   if (!files || !*workspace.menu_path) return false;
   if (workspace.menu_shortcut) {
     return action == FOLDER_OPEN || action == FOLDER_TAB || action == FOLDER_TERMINAL || action == FOLDER_SEARCH ||
-           action == FOLDER_NEW || action == FOLDER_COPY_PATH || action == FOLDER_PASTE ||
+           action == FOLDER_NEW || (action == FOLDER_COPY && !workspace.menu_protected) ||
+           action == FOLDER_COPY_PATH || action == FOLDER_PASTE ||
            action == FOLDER_INFO || action == FOLDER_FAVORITE;
   }
   if (action == FOLDER_FAVORITE) return !workspace.menu_protected && workspace.favorites_usable;
@@ -2231,6 +2232,14 @@ static bool clipboard_ready(void) {
   return true;
 }
 
+static bool folder_can_paste(void) {
+  if (files->child > 0 || !clipboard_ready()) return false;
+  if (workspace.transfer_group.count) return true;
+  const char *source = workspace.transfer_path, *target = workspace.menu_path;
+  size_t length = strlen(source);
+  return strncmp(target,source,length) || (target[length] && target[length] != '/');
+}
+
 bool files_folder_can(enum FolderAction action) {
   if (!files_folder_offered(action)) return false;
   switch (action) {
@@ -2243,7 +2252,7 @@ bool files_folder_can(enum FolderAction action) {
   case FOLDER_COPY_PATH: case FOLDER_COPY: case FOLDER_CUT: return true;
   case FOLDER_RENAME: case FOLDER_ZIP_PACK: case FOLDER_TRASH:
     return files->child<=0;
-  case FOLDER_PASTE: return clipboard_ready() && files->child<=0;
+  case FOLDER_PASTE: return folder_can_paste();
   case FOLDER_OPEN: case FOLDER_SEARCH: case FOLDER_NEW: case FOLDER_INFO: return files->child<=0;
   default: return false;
   }
@@ -2255,7 +2264,6 @@ bool files_folder_expanded(void) {
   const struct FolderNode *node = folder_menu_node();
   return node && node->expanded;
 }
-bool files_folder_shortcut(void) { return workspace.menu_shortcut; }
 static void prepare_transfer(const char *path, const char *label, bool cut) {
   files_clear_transfer();
   snprintf(workspace.transfer_path,sizeof workspace.transfer_path,"%s",path);
