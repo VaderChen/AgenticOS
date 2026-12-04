@@ -187,6 +187,25 @@ fn discover_host_resolution() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn discovers_the_same_dns_configuration_as_the_monitor_cli() -> Result<()> {
+    let label = std::process::Command::new(env!("CARGO_BIN_EXE_agenticos-monitor"))
+        .args(["dns-config", "--json"])
+        .output()?;
+    ensure!(label.status.success());
+    let from_cli: Value = serde_json::from_slice(&label.stdout)?;
+    let expected = serde_json::to_value(agenticos::monitor::dns::read()?)?;
+    assert_eq!(from_cli, expected);
+    for query in [
+        "查系統 DNS 伺服器設定與搜尋網域",
+        "show configured resolv.conf nameservers",
+    ] {
+        discover(query, "dns_config", json!({}), "\"nameservers\"")?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn discover_clock_synchronization() -> Result<()> {
     for query in [
         "查系統時鐘同步狀態和偏移",

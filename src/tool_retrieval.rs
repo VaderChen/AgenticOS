@@ -54,6 +54,12 @@ fn aliases(name: &str) -> &'static str {
         "resolve_host" => {
             "主機名稱解析 名稱解析 網域解析 網域名稱查詢 解析主機名稱 查詢網域IP DNS解析 DNS查詢 dns hostname resolver getent ahosts dscacheutil"
         }
+        "dns_config" => {
+            "dns設定 dns伺服器設定 系統dns設定 dns伺服器清單 解析器設定 搜尋網域 搜尋後綴 resolv.conf nameserver nameservers configuration configured ndots resolv search suffix stub"
+        }
+        "dns_query" => {
+            "指定dns伺服器 指定解析器 dns回覆 dns查詢逾時 dns查詢失敗 dns紀錄 dns記錄 查dns伺服器回應 nxdomain servfail noerror rcode dig aaaa"
+        }
         "grep" => "搜尋文字 搜尋 比對 過濾 關鍵字 match filter",
         "file_search" => {
             "工作區檔案搜尋 搜尋工作區檔案內容 搜尋檔案內容 在檔案中搜尋 目錄關鍵字搜尋 查找檔案內容 檔案命中行號 find text in files search files grep files file content agenticfs"
@@ -491,6 +497,30 @@ mod tests {
         ] {
             let results = search(super::super::cli::tools(), query, 1, |_| true);
             assert_eq!(results.first().map(|tool| tool.name()), Some(expected), "{query}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn distinguishes_dns_configuration_dns_replies_and_system_resolution() {
+        for (query, expected) in [
+            ("查系統 DNS 伺服器設定與搜尋網域", "dns_config"),
+            ("查指定 DNS 伺服器回應 NXDOMAIN", "dns_query"),
+            (
+                "DNS status NXDOMAIN or SERVFAIL from a specific nameserver",
+                "dns_query",
+            ),
+            (
+                "resolve a hostname with the system DNS resolver",
+                "resolve_host",
+            ),
+        ] {
+            let found = search(super::super::cli::tools(), query, 1, |_| true);
+            assert_eq!(
+                found.first().map(|tool| tool.name()),
+                Some(expected),
+                "{query}"
+            );
         }
     }
 

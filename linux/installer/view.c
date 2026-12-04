@@ -138,7 +138,8 @@ void install_view_draw(int w,int h) {
   if (show_provider_action()) control_action(w-304,18,146,IC_CHAT,tr(T_provider_title),false);
   label(22,54,tr(T_setup_source),DIM,1,160);
   label(155,54,!strcmp(status,"source")?tr(T_setup_source_wait):location,INK,1,w-16);
-  control_action(w-148,18,126,IC_LANGUAGE,desktop_locale()==1?"English":"繁體中文",false);
+  unsigned locale = desktop_locale();
+  control_action(w-148,18,126,linux_locale_icon(locale),desktop_locale_name(locale),false);
   if (!strcmp(status,"running") || !strcmp(status,"working")) {
     linux_activity(22,122,ACCENT);
     label(53,124,tr(T_setup_busy),INK,1,w-20);
@@ -194,7 +195,7 @@ bool install_view_focus_input(int x, int y, int w) {
 }
 void install_view_tap(int x,int y,int w,int h) {
   if (x>=w-304 && x<w-158 && y>=18 && y<54 && show_provider_action()) {linux_open_panel(WIN_PROVIDER);return;}
-  if (x>=w-148 && y>=18 && y<54) { desktop_set_language(desktop_locale()==1?0:1); return; }
+  if (x>=w-148 && y>=18 && y<54) { linux_open_panel(WIN_LANGUAGE); return; }
   if (!strcmp(status,"running") || !strcmp(status,"working")) return;
   if (step==ACCOUNT && strcmp(status,"done") && strcmp(status,"failed")) {
     if (install_view_focus_input(x, y, w)) return;

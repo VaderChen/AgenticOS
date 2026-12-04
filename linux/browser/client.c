@@ -662,7 +662,7 @@ void browser_draw(int w, int h) {
   rect(0, h - 38, w, 38, 0xe9edf2);
   linux_icon(IC_BACK, 12, h - 30, 22, INK, 0);
   linux_icon(IC_RELOAD, 62, h - 30, 22, INK, 0);
-  linux_icon(IC_LANGUAGE, 115, h - 30, 22, INK, 0);
+  linux_icon(IC_GLOBE, 115, h - 30, 22, INK, 0);
   linux_icon(IC_KEYBOARD, w - 53, h - 32, 25, INK, 0);
 }
 static void key_event(unsigned key, bool down) {

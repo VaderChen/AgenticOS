@@ -104,7 +104,7 @@ Chrome 與 WebView App 開啟時會顯示經過的分、秒。連上繪圖服務
 
 前景視窗完全蓋住 Chrome 或 WebView 內容時，桌面會略過被遮住的網頁繪製。客體繼續接收畫格與尺寸通知，移開前景視窗即可顯示最新畫面。視窗縮小或內容被另一個不透明視窗完全蓋住時，桌面也會略過這些內容的重繪。以真實畫面資料在 ARM64 與 x64 重播，Chrome 捲動時引發的整桌重繪由 34 次降至零。WebView 的 30 幀包含 20 次變更，整桌重繪由 20 次降至零，30 幀都收到回覆。只要視窗仍部分露出，兩者照原有頻率顯示。P10 以固定網頁畫格測量桌面重繪，七輪各四十幀，Chrome 被遮住時每幀由 6.63 降至 4.61 毫秒，WebView 由 5.35 降至 4.66 毫秒。部分遮擋、圓角露出、重新顯示與遮擋期間縮放等十一個場景，全畫面逐像素比對一致。
 
-介面提供繁體中文、英文、日文與韓文。系統使用 SIL Open Font License 的 Noto Sans、Noto Sans TC、Noto Sans JP 與 Noto Sans KR，依語言選擇漢字字形。開發者僅提供舊版雙語 App 標籤時，其他語言會顯示英文。字型來源與校驗值保存在 assets/fonts/noto 目錄。[Google Fonts 字型原始碼](https://github.com/google/fonts/tree/5026800714d07231937d92eb4cceabf06e05d74e/ofl)
+介面提供繁體中文、英文、日文與韓文。狀態列顯示目前語言的圖示，中代表繁體中文、EN 代表英文、あ 代表日文、한 代表韓文。點擊圖示開啟語言選單，系統設定與安裝精靈也使用同一個選單。系統使用 SIL Open Font License 的 Noto Sans、Noto Sans TC、Noto Sans JP 與 Noto Sans KR，依語言選擇漢字字形。開發者僅提供舊版雙語 App 標籤時，其他語言會顯示英文。字型來源與校驗值保存在 assets/fonts/noto 目錄。[Google Fonts 字型原始碼](https://github.com/google/fonts/tree/5026800714d07231937d92eb4cceabf06e05d74e/ofl)
 
 原生桌面可直接量字寬和字形外框，文字進入可見範圍時才產生抗鋸齒點陣圖。P10 以繁中系統字串組成長篇 Markdown，開頭可見區域的排版與繪製時間由 35.72 降至 9.58 毫秒，四語捲動共 68 張畫面逐像素一致。關閉螢幕時會釋放字形點陣圖，保留排版資料供喚醒後使用。
 
@@ -756,6 +756,10 @@ Harness 在派送前會驗證整批呼叫的格式。參數 JSON 不完整、欄
 在 macOS 外接 SSD，以最佳化建置交錯量測七輪。既有桌面資料為 12.7 MiB，每輪新增六批共 48 筆工具結果。批次存檔的中位數從 524.8 降至 206.5 毫秒，六批序列化寫入的資料量從 76.7 MiB 降至 693 KiB。計入回答完成後的完整存檔，總存檔時間從 611.7 降至 313.9 毫秒。量測涵蓋序列化、檔案替換與同步，使用固定的工具結果資料。
 
 可問 Agent「用系統解析器查詢 localhost 的 IP 位址」。`cli.resolve_host` 在 Linux 呼叫 `getent ahosts`，在 macOS 呼叫 `dscacheutil`。它支援國際化網域名稱，依系統回傳的順序列出 IPv4 與 IPv6 位址，並去除重複結果。
+
+可執行 `agenticos-monitor dns-config --json`，或問 Agent「查系統 DNS 伺服器設定與搜尋網域」。它按 `/etc/resolv.conf` 的順序列出 IPv4、IPv6 及回送伺服器，並顯示檔案中的搜尋網域與選項。這份結果描述設定檔，適合在背景計畫中收集。系統解析器實際查得的位址可另外用 `resolve_host` 核對。[解析器設定手冊](https://man7.org/linux/man-pages/man5/resolv.conf.5.html)
+
+前景 Agent 使用 `dns_query` 向其中一個已配置的伺服器查指定網域的 A 或 AAAA 紀錄。伺服器欄留空時使用設定檔中第一個有效位址。工具沿用系統隨附的 `dig`，回報 DNS 狀態、查詢耗時及應答內容。伺服器回覆 `NXDOMAIN` 或 `SERVFAIL` 會保留原狀態，沒有收到回應則回報 `no_response`。查詢使用絕對網域名稱，無須套用本機的搜尋後綴。[BIND 的 dig 使用手冊](https://bind9.readthedocs.io/en/latest/manpages.html#dig-dns-lookup-utility)
 
 可問 Agent「檢查資源壓力」，或執行 `agenticos-monitor pressure`。P10 與標準版 Linux 都可從 `loadavg` 查看近 1、5、15 分鐘的平均負載，從 `procs_running` 查看可執行工作數，從 `procs_blocked` 查看等待 I/O 完成的工作數。這些數值分別取樣，工作數可能在兩次讀取間改變。核心有開啟 PSI 時，還會分列 CPU、記憶體及 I/O 的等待時間百分比（10、60、300 秒平均）及累計等待微秒數。系統層級的 CPU `full` 未定義。標準版 Linux LTS 核心可透過開機參數 `psi=1` 啟用計量。[Linux 核心 procfs 文件](https://docs.kernel.org/filesystems/proc.html) · [Linux 核心 PSI 文件](https://docs.kernel.org/accounting/psi.html)
 

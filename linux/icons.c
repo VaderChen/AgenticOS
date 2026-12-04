@@ -22,6 +22,13 @@ typedef struct {
   uint64_t *samples;
   int pitch;
 } Pen;
+
+enum Icon linux_locale_icon(unsigned locale) {
+  /* 與介面語言目錄的 en、zh-TW、ja、ko 順序一致。 */
+  static const enum Icon icons[] = {IC_LANG_EN, IC_LANG_ZH, IC_LANG_JA, IC_LANG_KO};
+  return locale < sizeof icons / sizeof icons[0] ? icons[locale] : IC_LANG_EN;
+}
+
 static void stroke(Pen p, float ax, float ay, float bx, float by, float width) {
   float k = p.s / 24.f;
   ax *= k;
@@ -159,10 +166,33 @@ static void raster(Pen p, enum Icon id, int val) {
     PATH(15, 8, 15, 17);
     PATH(19, 10, 19, 15);
     break;
-  case IC_LANGUAGE:
+  case IC_GLOBE:
     oval(p, 12, 12, 9, 9);
     oval(p, 12, 12, 4, 9);
     PATH(3, 12, 21, 12);
+    break;
+  case IC_LANG_EN: /* EN */
+    PATH(10, 6, 3, 6, 3, 18, 10, 18);
+    PATH(3, 12, 9, 12);
+    PATH(14, 18, 14, 6, 21, 18, 21, 6);
+    break;
+  case IC_LANG_ZH: /* 中 */
+    PATH(4, 7, 20, 7, 20, 16, 4, 16, 4, 7);
+    PATH(12, 3, 12, 21);
+    break;
+  case IC_LANG_JA: /* あ */
+    PATH(5, 7, 10, 7, 17, 6);
+    PATH(11, 3, 10, 9, 10, 15, 12, 19);
+    PATH(16, 9, 14, 14, 11, 17, 7, 19, 5, 18, 5, 15, 7, 13, 11, 11,
+         16, 11, 19, 13, 20, 16, 19, 19, 16, 21);
+    break;
+  case IC_LANG_KO: /* 한 */
+    PATH(7, 3, 11, 3);
+    PATH(4, 6, 14, 6);
+    oval(p, 9, 10.5f, 3.5f, 2.2f);
+    PATH(17, 3, 17, 15);
+    PATH(17, 8, 21, 8);
+    PATH(8, 16, 8, 21, 18, 21);
     break;
   case IC_ACCOUNT:
     oval(p, 12, 8, 4, 4);

@@ -26,6 +26,11 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
         &[],
     ),
     (
+        "dns_config",
+        "Read /etc/resolv.conf on this Linux system. List configured nameservers in order, loopback servers, search domains and resolver options. Reports file contents without issuing DNS queries or discovering upstream servers behind a local stub.",
+        &[],
+    ),
+    (
         "swap_devices",
         "List active Linux swap devices and files with their size, used space in KiB and priority. A header alone means no active swap.",
         &[],
@@ -157,6 +162,11 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         "resolve_host",
         "Resolve a single hostname to distinct IPv4 and IPv6 addresses returned by this device's system resolver, including local hosts entries. Supply a hostname such as localhost or an internationalized domain name. Returns one address per line in resolver order.",
         &["hostname"],
+    ),
+    (
+        "dns_query",
+        "Query a configured Linux DNS server for an A or AAAA record. Use dns_config to find specific server addresses, or pass an empty server for the first configured address. Reports DNS response status such as NOERROR, NXDOMAIN or SERVFAIL, separately from receiving no response. Uses a fully qualified name without the search list.",
+        &["hostname", "record", "server"],
     ),
     (
         "host_memory",
@@ -505,6 +515,7 @@ pub(super) fn plan_diagnostic(name: &str) -> bool {
                 | "system_load"
                 | "system_pressure"
                 | "clock_status"
+                | "dns_config"
                 | "lscpu"
                 | "host_memory"
                 | "memory_cgroup"
@@ -541,6 +552,7 @@ fn platform_program(name: &str) -> Option<&str> {
         "current_identity" => cfg!(any(target_os = "linux", target_os = "macos")).then_some("id"),
         "resolve_host" if linux => Some("getent"),
         "resolve_host" => cfg!(target_os = "macos").then_some("dscacheutil"),
+        "dns_query" => linux.then_some("dig"),
         "process_threads"
         | "process_namespaces"
         | "process_identity"
@@ -550,6 +562,7 @@ fn platform_program(name: &str) -> Option<&str> {
         | "process_deleted_files"
         | "system_pressure"
         | "clock_status"
+        | "dns_config"
         | "system_file_handles"
         | "wireless_blocks"
         | "kernel_log"
@@ -869,6 +882,70 @@ fn resolver_hostname(raw: &str) -> Result<String> {
         "無效的主機名稱"
     );
     Ok(host)
+}
+
+#[cfg(target_os = "linux")]
+struct DnsQuery {
+    hostname: String,
+    record: String,
+    server: String,
+}
+
+#[cfg(target_os = "linux")]
+impl DnsQuery {
+    fn configure(cmd: &mut Command, args: &BTreeMap<String, String>) -> Result<Self> {
+        let host = resolver_hostname(&args["hostname"])?;
+        let hostname = format!("{}.", host.trim_end_matches('.'));
+        ensure!(host.parse::<IpAddr>().is_err(), "請提供 DNS 網域名稱");
+        let record = args["record"].to_ascii_uppercase();
+        ensure!(
+            matches!(record.as_str(), "A" | "AAAA"),
+            "記錄類型須為 A 或 AAAA"
+        );
+        let configuration = crate::monitor::dns::read()?;
+        let server = configuration.server(args["server"].trim())?.to_owned();
+        cmd.args(["-r", "-t", record.as_str(), "-q", hostname.as_str()])
+            .arg(format!("@{server}"))
+            .args([
+                "+time=2",
+                "+tries=1",
+                "+noall",
+                "+comments",
+                "+answer",
+                "+stats",
+            ]);
+        Ok(Self {
+            hostname,
+            record,
+            server,
+        })
+    }
+
+    fn result(self, code: Option<i32>, stdout: String) -> Result<Value> {
+        let dns_status = match code {
+            Some(0) => stdout
+                .lines()
+                .find_map(|line| {
+                    let (_, status) = line
+                        .strip_prefix(";; ->>HEADER<<-")?
+                        .split_once("status: ")?;
+                    status.split_once(',').map(|(status, _)| status)
+                })
+                .context("DNS 回覆缺少狀態欄位")?,
+            Some(9) => "no_response",
+            _ => anyhow::bail!("dig 執行失敗（結束碼 {code:?}）"),
+        };
+        let query_ms = stdout.lines().find_map(|line| {
+            line.strip_prefix(";; Query time: ")?
+                .strip_suffix(" msec")?
+                .parse::<u32>()
+                .ok()
+        });
+        Ok(json!({
+            "hostname":self.hostname, "record":self.record, "server":self.server,
+            "dns_status":dns_status, "query_ms":query_ms, "exit_code":code, "stdout":stdout
+        }))
+    }
 }
 
 fn resolver_addresses(text: &str) -> Result<String> {
@@ -1271,6 +1348,11 @@ pub(super) fn run_with_stop(
             return Ok(json!({"stdout":serde_json::to_string(&status)?,"exit_code":0}));
         }
         #[cfg(target_os = "linux")]
+        "dns_config" => {
+            let config = crate::monitor::dns::read()?;
+            return Ok(json!({"stdout":serde_json::to_string(&config)?,"exit_code":0}));
+        }
+        #[cfg(target_os = "linux")]
         "sysctl" => {
             return Ok(json!({"stdout":sysctl_value(&args["key"])?,"exit_code":0}));
         }
@@ -1382,6 +1464,8 @@ pub(super) fn run_with_stop(
     cmd.env_clear()
         .env("PATH", "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
         .env("LC_ALL", "C");
+    #[cfg(target_os = "linux")]
+    let mut dns_query = None;
     match name {
         "resolve_host" => {
             let host = resolver_hostname(&args["hostname"])?;
@@ -1391,6 +1475,10 @@ pub(super) fn run_with_stop(
                 cmd.arg("ahosts");
             }
             cmd.arg(host);
+        }
+        #[cfg(target_os = "linux")]
+        "dns_query" => {
+            dns_query = Some(DnsQuery::configure(&mut cmd, args)?);
         }
         "curl" => configure_curl(&mut cmd, &args["url"])?,
         "ext4_copy_help" => {
@@ -1760,6 +1848,10 @@ pub(super) fn run_with_stop(
         32780,
         Some(until.map_or(deadline, |t| t.min(deadline))),
     )?;
+    #[cfg(target_os = "linux")]
+    if let Some(query) = dns_query {
+        return query.result(status.code(), String::from_utf8(out)?);
+    }
     if name == "sensors" && !status.success() {
         anyhow::bail!(
             "sensors 未能取得 hwmon 讀值（結束碼 {:?}）。可用 hardware_sensors 查詢核心熱區與時脈。",
@@ -1810,6 +1902,92 @@ pub(super) fn run_with_stop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "需隔離網路、dig、127.0.0.2 與 127.0.0.3 的 DNS 設定及本機 53 埠"]
+    fn dns_queries_report_answers_errors_and_a_silent_resolver() -> Result<()> {
+        use std::{net::UdpSocket, os::fd::AsRawFd, thread};
+
+        let config = crate::monitor::dns::read()?;
+        assert_eq!(config.server("")?, "127.0.0.2");
+        assert_eq!(config.server("127.0.0.3")?, "127.0.0.3");
+        let resolver = UdpSocket::bind(("127.0.0.2", 53))?;
+        let silent = UdpSocket::bind(("127.0.0.3", 53))?;
+        let responder = thread::spawn(move || -> Result<()> {
+            let name = b"\x03app\x07example\0";
+            let end = 12 + name.len() + 4;
+            for (typ, rcode, address) in [
+                (1, 0, vec![192, 0, 2, 10]),
+                (
+                    28,
+                    0,
+                    "2001:db8::10"
+                        .parse::<std::net::Ipv6Addr>()?
+                        .octets()
+                        .to_vec(),
+                ),
+                (1, 3, vec![]),
+                (1, 2, vec![]),
+            ] {
+                let mut event = libc::pollfd {
+                    fd: resolver.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                ensure!(
+                    unsafe { libc::poll(&mut event, 1, 5000) } > 0,
+                    "測試解析器未收到查詢"
+                );
+                let mut request = [0u8; 1024];
+                let (len, client) = resolver.recv_from(&mut request)?;
+                assert!(len >= end && &request[12..end - 4] == name);
+                assert_eq!(&request[end - 4..end], &[0, typ, 0, 1]);
+                let mut reply = request[..end].to_vec();
+                reply[2..4].copy_from_slice(&[0x81, 0x80 | rcode]);
+                reply[6..12].fill(0);
+                if !address.is_empty() {
+                    reply[7] = 1;
+                    reply.extend_from_slice(&[0xc0, 0x0c, 0, typ, 0, 1, 0, 0, 0, 10]);
+                    reply.extend_from_slice(&(address.len() as u16).to_be_bytes());
+                    reply.extend(address);
+                }
+                resolver.send_to(&reply, client)?;
+            }
+            Ok(())
+        });
+        let ask = |server: &str, record: &str| {
+            run(
+                "dns_query",
+                &BTreeMap::from([
+                    ("hostname".into(), "App.Example".into()),
+                    ("record".into(), record.into()),
+                    ("server".into(), server.into()),
+                ]),
+                None,
+            )
+        };
+        let first = ask("", "a")?;
+        assert_eq!(first["server"], "127.0.0.2");
+        assert_eq!(first["hostname"], "app.example.");
+        assert_eq!(first["dns_status"], "NOERROR", "{first}");
+        assert!(first["query_ms"].is_u64());
+        assert!(first["stdout"].as_str().unwrap().contains("192.0.2.10"));
+        let v6 = ask("", "AAAA")?;
+        assert_eq!(v6["record"], "AAAA");
+        assert!(v6["stdout"].as_str().unwrap().contains("2001:db8::10"));
+        assert_eq!(ask("", "A")?["dns_status"], "NXDOMAIN");
+        assert_eq!(ask("", "A")?["dns_status"], "SERVFAIL");
+        let missed = ask("127.0.0.3", "A")?;
+        assert_eq!(missed["dns_status"], "no_response");
+        assert_eq!(missed["exit_code"], 9);
+        assert!(missed["query_ms"].is_null());
+        assert!(ask("127.0.0.4", "A").is_err());
+        assert!(ask("", "AXFR").is_err());
+        drop(silent);
+        responder.join().unwrap()?;
+        Ok(())
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

@@ -3,6 +3,7 @@
 #include "../kernel/desktop.c"
 #include "../linux/shell-menu.h"
 #include "../linux/bluetooth-view.h"
+#include "../linux/keyboard.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -15,6 +16,7 @@ static struct StatusPixel previous[MAX_BAR * LINUX_STATUS_HEIGHT];
 static unsigned state;
 static Display screen;
 bool plan_active(void) { return state == 1; }
+bool keyboard_visible(void) { return false; }
 enum BluetoothIndicator bluetooth_indicator(void) { return state ? BT_CONNECTED : BT_OFF; }
 void linux_status_draw(int w) {
   shell_draw_bar(w, state ? "23:59" : "06:02", state != 0, state ? 3 : -1,
@@ -74,6 +76,34 @@ static void snapshot(void) {
       assert(display->pixels[y * display->stride + x] == 0x16c0ffee);
   }
 }
+
+static void check_language_icons(unsigned w, bool bgr) {
+  /* 右側固定有九個狀態項目及時鐘，語言位於它們的左側。 */
+  unsigned left = w - 64 - 10 * 40;
+  struct StatusPixel icons[UI_LANGUAGE_COUNT][LINUX_STATUS_HEIGHT][40];
+  unsigned saved_voice = voice_lang;
+  voice_lang = 0;
+  for (lang = 0; lang < UI_LANGUAGE_COUNT; ++lang) {
+    prepare(w, w + PAD, bgr);
+    snapshot();
+    for (unsigned y = 0; y < LINUX_STATUS_HEIGHT; ++y) {
+      const struct StatusPixel *row = result + y * w;
+      memcpy(icons[lang][y], row + left, sizeof icons[lang][y]);
+      if (lang) {
+        const struct StatusPixel *before = previous + y * w;
+        assert(!memcmp(row, before, left * sizeof *row));
+        assert(!memcmp(row + left + 40, before + left + 40,
+                       (w - left - 40) * sizeof *row));
+      }
+    }
+    if (!lang) memcpy(previous, result, w * LINUX_STATUS_HEIGHT * sizeof *result);
+    for (unsigned i = 0; i < lang; ++i)
+      assert(memcmp(icons[i], icons[lang], sizeof icons[lang]));
+  }
+  lang = 0;
+  voice_lang = saved_voice;
+}
+
 int main(int argc, char **argv) {
   bool export = argc == 2 && !strcmp(argv[1], "--capture");
   assert(argc == 1 || export);
@@ -94,8 +124,9 @@ int main(int argc, char **argv) {
         prepare(w, w + PAD, bgr);
         snapshot();
         assert(!memcmp(result, previous, bytes));
+        check_language_icons(w, bgr);
       }
     }
   }
-  if (!export) puts("四種寬度、兩種色序與兩種狀態的半透明畫素、反鋸齒和列尾均通過。");
+  if (!export) puts("四種寬度、兩種色序與兩種狀態的半透明畫素、反鋸齒、列尾及四種語言圖示均通過。");
 }

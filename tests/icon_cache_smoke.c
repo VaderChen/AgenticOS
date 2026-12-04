@@ -68,7 +68,7 @@ static void reset_cache(void) {
 
 int main(void) {
   for (int size = 1; size <= 42; size++) {
-    for (int id = IC_CHAT; id <= IC_DISK; id++) {
+    for (int id = IC_CHAT; id <= IC_LANG_KO; id++) {
       match(id, size, 0);
       match(id, size, 100);
     }

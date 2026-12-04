@@ -17,7 +17,7 @@ struct Panel {
   enum Icon icon;
 };
 static const struct Panel indicators[] = {
-    {WIN_MONITOR, IC_MONITOR}, {WIN_PLANS, IC_PLAN}, {WIN_LANGUAGE, IC_LANGUAGE}, {WIN_INPUT, IC_KEYBOARD},
+    {WIN_MONITOR, IC_MONITOR}, {WIN_PLANS, IC_PLAN}, {WIN_LANGUAGE, IC_LANG_EN}, {WIN_INPUT, IC_KEYBOARD},
     {WIN_VOICE, IC_VOICE},       {WIN_ACCOUNT, IC_ACCOUNT},
     {WIN_USAGE, IC_USAGE},       {WIN_BLUETOOTH, IC_BLUETOOTH}, {WIN_WIFI, IC_WIFI},
     {WIN_VOLUME, IC_VOLUME}, {WIN_DISPLAY, IC_DISPLAY}, {WIN_POWER, IC_BATTERY}};
@@ -37,7 +37,7 @@ static const struct {
 } settings[] = {
   {T_settings_connectivity, {{WIN_WIFI, IC_WIFI}, {WIN_BLUETOOTH, IC_BLUETOOTH},
     {WIN_PROVIDER, IC_CHAT}}, 3},
-  {T_settings_interaction, {{WIN_LANGUAGE, IC_LANGUAGE}, {WIN_INPUT, IC_KEYBOARD}, {WIN_VOICE, IC_VOICE}}, 3},
+  {T_settings_interaction, {{WIN_LANGUAGE, IC_LANG_EN}, {WIN_INPUT, IC_KEYBOARD}, {WIN_VOICE, IC_VOICE}}, 3},
   {T_settings_device, {{WIN_DISPLAY, IC_DISPLAY}, {WIN_VOLUME, IC_VOLUME}, {WIN_POWER, IC_BATTERY}, {WIN_POWER_ACTIONS, IC_POWER}}, 4},
   {T_settings_system, {{WIN_ACCOUNT, IC_ACCOUNT}, {WIN_VAULT, IC_LOCK},
     {WIN_USAGE, IC_USAGE}, {WIN_TIME, IC_TIME}, {WIN_DEVELOPMENT, IC_CONSOLE}}, 5}
@@ -74,7 +74,8 @@ void shell_draw_bar(int w, const char *clock, bool wireless, int network, int ch
     rounded(6, 2, 36, LINUX_STATUS_HEIGHT - 4, 8, 0x586571);
   linux_icon(IC_MARK, 13, 2, 24, PAPER, 0);
   for (int i = 0; i < LENGTH(indicators); ++i) {
-    const struct Panel p = indicators[i];
+    struct Panel p = indicators[i];
+    if (p.id == WIN_LANGUAGE) p.icon = linux_locale_icon(desktop_locale());
     int left = first_indicator(w) + i * ITEM_PITCH;
     if (p.id == WIN_INPUT ? keyboard_visible() : window_focus() == p.id)
       rounded(left + 3, 2, ITEM_PITCH - 6, LINUX_STATUS_HEIGHT - 4, 8,
@@ -221,6 +222,7 @@ void shell_settings_draw(enum WinId id, int w) {
     label(r.x + 12, r.y + 8, tr(settings[i].title), DIM, 1, r.x + r.w - 8);
     for (int j = 0; j < settings[i].count; ++j) {
       struct Panel p = settings[i].rows[j];
+      if (p.id == WIN_LANGUAGE) p.icon = linux_locale_icon(desktop_locale());
       int y = r.y + GROUP_HEADER + j * GROUP_ROW;
       if (j) rect(r.x + 42, y, r.w - 54, 1, LINE);
       linux_icon(p.icon, r.x + 12, y + 9, 21, ACCENT, p.id == WIN_WIFI ? 3 : 0);

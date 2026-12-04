@@ -375,7 +375,12 @@ static void option_content(enum WinId id, int w) {
     const char *name = id == WIN_INPUT ? (i == desktop_input_count() ? tr(T_show_keyboard) : desktop_input_name(i))
                        : id == WIN_VOICE && i == 0
                        ? tr(T_follow_system) : desktop_locale_name(i - (id == WIN_VOICE));
-    label(22, y + 11, name, INK, 1, w - 50);
+    int text_x = 22;
+    if (id == WIN_LANGUAGE) {
+      linux_icon(linux_locale_icon(i), 22, y + 9, 22, INK, 0);
+      text_x += 32;
+    }
+    label(text_x, y + 11, name, INK, 1, w - 50);
     if (i == chosen)
       linux_icon(IC_CHECK, w - 41, y + 11, 19, ACCENT, 0);
   }

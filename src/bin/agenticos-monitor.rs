@@ -847,6 +847,39 @@ fn main_result() -> Result<()> {
         return system_io::print_net_counters(json);
     }
     #[cfg(target_os = "linux")]
+    if op == "dns-config" {
+        let json = args.get(1).is_some_and(|s| s == "--json");
+        ensure!(
+            args.len() == 1 + usize::from(json),
+            "用法：agenticos-monitor dns-config [--json]"
+        );
+        let config = monitor::dns::read()?;
+        if json {
+            println!("{}", serde_json::to_string(&config)?);
+        } else {
+            println!("DNS 設定（/etc/resolv.conf）");
+            if !config.file_present {
+                println!("找不到設定檔");
+            } else if config.nameservers.is_empty() {
+                println!("設定檔沒有有效的 DNS 伺服器");
+            }
+            for server in &config.nameservers {
+                let local = if server.loopback { "（本機）" } else { "" };
+                println!("DNS 伺服器\t{}{local}", server.address);
+            }
+            if !config.search_domains.is_empty() {
+                println!("搜尋網域\t{}", config.search_domains.join(" "));
+            }
+            if !config.options.is_empty() {
+                println!("設定選項\t{}", config.options.join(" "));
+            }
+            if config.invalid_nameserver_lines != 0 {
+                println!("無法解讀的伺服器設定\t{}", config.invalid_nameserver_lines);
+            }
+        }
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
     if op == "tcp-activity" {
         let json = args.get(1).is_some_and(|s| s == "--json");
         ensure!(
@@ -1136,6 +1169,8 @@ fn main_result() -> Result<()> {
         }
         "read" | "watch" | "inventory" => {}
         "--help" | "-h" => {
+            #[cfg(target_os = "linux")]
+            println!("agenticos-monitor dns-config [--json]");
             #[cfg(target_os = "linux")]
             println!(
                 "agenticos-monitor rfkill [--json]\nagenticos-monitor disk-usage PATH [LIMIT] [--json]\nagenticos-monitor net-rx [CURSOR] [--sample] [--json]\nagenticos-monitor tcp-activity [--json]\nagenticos-monitor udp-activity [--json]\nagenticos-monitor cpu-activity [CURSOR] [--sample] [--json]\nagenticos-monitor irq-load hard|soft [FILTER] [CPU|all] [--sample] [--json]\nagenticos-monitor kernel-log [FILTER] [all|warning|error] [LINES] [--json]\nagenticos-monitor process-gpu PID [CURSOR] [--sample] [--json]\nagenticos-monitor clock-status [--json]\nagenticos-monitor swap-status [CURSOR] [--sample] [--json]"
