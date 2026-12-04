@@ -33,6 +33,18 @@ impl Model for Example {
         _: &mut dyn FnMut(&str) -> Result<()>,
     ) -> Result<Round> {
         let context: Value = serde_json::from_str(h[1]["content"].as_str().unwrap())?;
+        if context["goal"] == "恢復最後一回合" {
+            let steps = &context["steps"];
+            assert_eq!(context["step"], 2);
+            assert_eq!(steps[0]["result"], "已核對設備清單");
+            assert_eq!(steps[1]["checkpoint"]["progress"], "已整理初稿");
+            assert_eq!(steps[1]["checkpoint"]["next"], "整合實測讀值");
+            assert_eq!(steps[1]["readings"][0]["output"], "已保存的實測讀值");
+            return Ok(Round {
+                text: json!({"result":"已整合實測讀值"}).to_string(),
+                items: vec![],
+            });
+        }
         if context["goal"] == "分段整理驗收報告" {
             let steps = context["steps"].as_array().unwrap();
             let text = if steps.is_empty() {
@@ -412,6 +424,64 @@ fn background_plans_take_turns_even_when_a_worker_exits_early() -> Result<()> {
     assert!(store.desktop.plans.iter().all(|p| p.state == State::Done));
     assert_eq!(store.desktop.plans[0].rounds, 3);
     assert_eq!(store.desktop.plans[1].rounds, 2);
+    Ok(())
+}
+
+#[test]
+fn interrupted_final_model_round_resumes_after_reopen() -> Result<()> {
+    use agenticos::plans::{Reading, Step};
+
+    let temp = tempfile::tempdir()?;
+    let initial_generation = Store::open(temp.path())?.update(|desktop| {
+        let mut plan = Plan::new("恢復最後一回合", &desktop.current, "zh-TW", true)?;
+        plan.state = State::Running;
+        plan.rounds = 19;
+        plan.steps = vec![
+            Step {
+                title: "核對設備".into(),
+                readings: vec![],
+                result: Some("已核對設備清單".into()),
+                checkpoint: None,
+            },
+            Step {
+                title: "整理報告".into(),
+                readings: vec![Reading {
+                    command: "metrics".into(),
+                    path: String::new(),
+                    arguments: Default::default(),
+                    output: "已保存的實測讀值".into(),
+                }],
+                result: None,
+                checkpoint: Some(Checkpoint::new("已整理初稿", "整合實測讀值")?),
+            },
+        ];
+        // 模擬派送後、模型結果尚未提交時的服務中斷。
+        assert!(plan.begin());
+        let generation = plan.generation;
+        desktop.plans.push(plan);
+        Ok(generation)
+    })?;
+    let (mut ui, service) = start(temp.path(), false)?;
+    loop {
+        let Frame(kind, row) = read_frame(&mut ui)?;
+        if kind == b']' && (row.contains("\tdone\t") || row.contains("\tpaused\t")) {
+            break;
+        }
+    }
+    stop(ui, service)?;
+    let store = Store::open(temp.path())?;
+    let plan = &store.desktop.plans[0];
+    assert_eq!(plan.state, State::Done, "{}", plan.note);
+    assert_eq!(plan.rounds, 20);
+    assert!(plan.generation > initial_generation);
+    assert_eq!(plan.steps[1].result.as_deref(), Some("已整合實測讀值"));
+    assert_eq!(plan.steps[1].readings.len(), 1);
+    assert!(plan.steps[1].checkpoint.is_none());
+    assert!(
+        serde_json::to_value(plan)?
+            .get("model_round_pending")
+            .is_none()
+    );
     Ok(())
 }
 
@@ -854,9 +924,14 @@ fn paused_or_cancelled_work_cannot_commit_a_stale_result() -> Result<()> {
         initial,
         Ok(Product::Outline(vec!["證據".into()])),
     )?;
-    d.plans[0].begin();
+    d.plans[0].rounds = 19;
+    assert!(d.plans[0].begin());
     let generation = d.plans[0].generation;
     d.plans[0].command("pause")?;
+    d.plans[0].command("run")?;
+    assert!(d.plans[0].begin());
+    let resumed_generation = d.plans[0].generation;
+    assert_eq!(d.plans[0].rounds, 20);
     apply(
         &mut d,
         &id,
@@ -868,12 +943,11 @@ fn paused_or_cancelled_work_cannot_commit_a_stale_result() -> Result<()> {
     )?;
     assert_eq!(d.plans[0].completed(), 0);
     assert!(d.plans[0].steps[0].checkpoint.is_none());
-    d.plans[0].command("run")?;
     d.plans[0].command("cancel")?;
     apply(
         &mut d,
         &id,
-        generation,
+        resumed_generation,
         Ok(Product::Step("重播".into(), None)),
     )?;
     assert_eq!(d.plans[0].state, State::Cancelled);
@@ -1060,6 +1134,8 @@ fn a_background_plan_recovers_original_evidence_after_a_context_limit_and_reopen
     stop(ui, service)?;
     let stored: Value = serde_json::from_slice(&std::fs::read(root.path().join("desktop.json"))?)?;
     assert_eq!(stored["Plans"][0]["compact_context"], true);
+    assert_eq!(stored["Plans"][0]["rounds"], 3);
+    assert_eq!(stored["Plans"][0]["model_round_pending"], true);
     assert_eq!(
         stored["Plans"][0]["evidence_cursor"],
         json!({"step":1,"reading":1,"offset":0})
@@ -1072,7 +1148,7 @@ fn a_background_plan_recovers_original_evidence_after_a_context_limit_and_reopen
     server.join().unwrap()?;
     let store = Store::open(root.path())?;
     let plan = &store.desktop.plans[0];
-    assert_eq!(plan.rounds, 6);
+    assert_eq!(plan.rounds, 5, "重新讀取同一頁沿用中斷的模型回合");
     assert_eq!(plan.steps[0].readings[0].output, reading);
     assert_eq!(plan.steps[0].result.as_deref(), Some(result.as_str()));
     assert_eq!(
@@ -1157,7 +1233,7 @@ fn stopping_a_plan_closes_its_model_request_and_releases_the_next_round() -> Res
             assert!(d.plans[0].steps.is_empty());
         } else {
             assert_eq!(d.plans[0].state, State::Done);
-            assert_eq!(d.plans[0].rounds, 3);
+            assert_eq!(d.plans[0].rounds, 2, "暫停後沿用尚未提交的回合");
         }
     }
     Ok(())

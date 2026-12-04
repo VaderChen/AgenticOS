@@ -177,6 +177,8 @@ pub struct Plan {
     pub state: State,
     pub steps: Vec<Step>,
     pub rounds: u8,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    model_round_pending: bool,
     pub idle: u8,
     pub generation: u32,
     pub note: String,
@@ -204,6 +206,7 @@ impl Plan {
             state: State::Drafting,
             steps: vec![],
             rounds: 0,
+            model_round_pending: false,
             idle: 0,
             generation: 0,
             note: String::new(),
@@ -225,7 +228,10 @@ impl Plan {
         self.state = match (action, self.state) {
             ("pause", State::Running | State::Drafting) => State::Paused,
             ("run", State::Ready | State::Paused) => {
-                ensure!(self.rounds < ROUND_LIMIT, "round_limit");
+                ensure!(
+                    self.model_round_pending || self.rounds < ROUND_LIMIT,
+                    "round_limit"
+                );
                 self.autorun = true;
                 self.idle = 0;
                 if self.steps.is_empty() {
@@ -242,6 +248,7 @@ impl Plan {
         self.generation += 1;
         self.inspection = None;
         if self.state == State::Cancelled {
+            self.model_round_pending = false;
             self.wait_reason = None;
             self.evidence_cursor = None;
         }
@@ -262,12 +269,15 @@ impl Plan {
         if !self.runnable() || self.inspection.is_some() {
             return false;
         }
-        if self.rounds >= ROUND_LIMIT {
-            self.state = State::Paused;
-            self.note = "round_limit".into();
-            return false;
+        if !self.model_round_pending {
+            if self.rounds >= ROUND_LIMIT {
+                self.state = State::Paused;
+                self.note = "round_limit".into();
+                return false;
+            }
+            self.rounds += 1;
+            self.model_round_pending = true;
         }
-        self.rounds += 1;
         self.generation += 1;
         true
     }
@@ -690,6 +700,7 @@ pub fn apply(d: &mut Desktop, id: &str, generation: u32, result: Result<Product>
             }
         }
     }
+    p.model_round_pending = false;
     Ok(())
 }
 
