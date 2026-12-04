@@ -367,12 +367,21 @@ impl Session {
                     b'+',
                     &format!(
                         "{}\t{}",
-                        u8::from(step.result.is_some()),
+                        step.marker(),
                         step.title.replace(['\n', '\t', '\r'], " ")
                     ),
                 )?;
             }
-            self.wire.send(b'~', &p.note)?;
+            let note = if p.note.is_empty() {
+                p.steps
+                    .get(p.completed())
+                    .filter(|step| step.marker() == 'v')
+                    .and_then(|step| step.criterion())
+                    .unwrap_or("")
+            } else {
+                &p.note
+            };
+            self.wire.send(b'~', note)?;
             Self::plan_retry_frame(&mut self.wire, p, now)?;
         }
         Ok(())
@@ -447,6 +456,21 @@ impl Session {
                     .context("找不到步驟")?;
                 if let Some(result) = &step.result {
                     return self.wire.send(b'%', result);
+                }
+                if let Some(criterion) = step.criterion() {
+                    let progress = step.checkpoint.as_ref().map_or_else(
+                        || step.title.clone(),
+                        |checkpoint| checkpoint.display(&self.store.desktop.language),
+                    );
+                    let heading = match self.store.desktop.language.as_str() {
+                        "zh-TW" => "驗收條件",
+                        "ja" => "確認条件",
+                        "ko" => "검증 조건",
+                        _ => "Acceptance criterion",
+                    };
+                    return self
+                        .wire
+                        .send(b'%', &format!("{progress}\n\n{heading}\n{criterion}"));
                 }
                 if let Some(checkpoint) = &step.checkpoint {
                     return self

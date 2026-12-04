@@ -17,7 +17,7 @@ static struct Row {
   char retry_at[9];
   int done, total;
 } rows[6], current;
-static char titles[12][304], goal[2049], result[16385], note[2401];
+static char titles[12][304], markers[12], goal[2049], result[16385], note[2401];
 static int view, page, pages, count, steps, round_num, step_top, text_scroll;
 static bool activity, activity_reported, editing_feedback;
 static int result_step;
@@ -109,9 +109,10 @@ void plan_view_frame(char type, const char *s) {
     for (int i = 0; i < count; ++i)
       if (!strncmp(rows[i].id,s,36)) memcpy(rows[i].retry_at,when+1,9);
     if (!strncmp(current.id,s,36)) memcpy(current.retry_at,when+1,9);
-  } else if (type == '+' && steps < 12 && s[0] && s[1] == '\t')
+  } else if (type == '+' && steps < 12 && s[0] && s[1] == '\t') {
+    markers[steps] = s[0];
     snprintf(titles[steps++], sizeof titles[0], "%s", s + 2);
-  else if (type == '~')
+  } else if (type == '~')
     snprintf(note, sizeof note, "%s", s);
   else if (type == '%') {
     view = RESULT;
@@ -219,9 +220,11 @@ static void draw_evidence(int w,int h) {
       struct ControlRect r = list_view_row(list,row);
       list_view_row_draw(r,index == evidence.selected,index%2 != 0);
       bool failed = evidence.rows[index].state == 'f';
+      bool cited = evidence.rows[index].state == 'v';
       linux_icon(failed ? IC_INFO : IC_CHECK,20,r.y+8,19,failed ? 0x9b302c : ACCENT,0);
       row_label(48,r.y,r.w-231,r.h,evidence.rows[index].command,INK,1,false);
-      row_label(w-197,r.y,135,r.h,tr(failed ? T_tool_log_failed : T_tool_log_returned),DIM,1,false);
+      unsigned status = cited ? T_plan_evidence_used : failed ? T_tool_log_failed : T_tool_log_returned;
+      row_label(w-197,r.y,135,r.h,tr(status),cited ? ACCENT : DIM,1,false);
       linux_icon(IC_FORWARD,w-59,r.y+9,17,ACCENT,0);
     }
   } else {
@@ -408,9 +411,13 @@ void plan_view_draw(int w, int h) {
     shown = 1;
   for (int j = 0; j < shown && step_top + j < steps; j++) {
     int i = step_top + j, y = 102 + j * 36;
-    linux_icon(i < current.done ? IC_CHECK : IC_PLAN, 19, y + 1, 20,
-               i < current.done ? 0x288561 : DIM, 0);
-    label(50, y + 3, titles[i], INK, 1, w - 20);
+    bool checking = markers[i] == 'v', cited = markers[i] == 'e';
+    linux_icon(i < current.done ? IC_CHECK : checking ? IC_SEARCH : IC_PLAN,19,y+1,20,
+               i < current.done ? 0x288561 : checking ? ACCENT : DIM,0);
+    int right = checking || cited ? w-177 : w-20;
+    row_label(50,y,right-50,24,titles[i],INK,1,false);
+    if (checking || cited)
+      row_label(right+8,y,149,24,tr(checking ? T_plan_verifying : T_plan_evidence_used),ACCENT,1,false);
   }
   if (*current.retry_at) {
     char next[192];
@@ -423,6 +430,8 @@ void plan_view_draw(int w, int h) {
                     : !strcmp(note, "context_full") ? tr(T_context_full)
                     : !strcmp(note, "provider_limit") ? tr(T_limit)
                     : !strcmp(note, "provider_retry_ended") ? tr(T_plan_retry_ended)
+                    : !strcmp(note, "verification_required") ? tr(T_plan_verification_required)
+                    : !strcmp(note, "invalid_verification_evidence") ? tr(T_plan_verification_invalid)
                                                    : note;
     label(18, bottom - 28, s, DIM, 1, w - 18);
   }

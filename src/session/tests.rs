@@ -83,6 +83,7 @@ fn desktop_plan_evidence_loads_saved_readings_without_mutating_the_plan() -> Res
             ],
             result: None,
             checkpoint: None,
+            verification: None,
         });
         let id = plan.id.clone();
         d.plans.push(plan);
@@ -1095,6 +1096,7 @@ fn completing_an_idle_background_round_wakes_the_session_without_polling() -> Re
             readings: vec![],
             result: None,
             checkpoint: None,
+            verification: None,
         });
         d.plans.push(p);
         Ok(())

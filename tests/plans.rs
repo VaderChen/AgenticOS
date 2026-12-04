@@ -288,6 +288,106 @@ fn pending_guest_read_survives_disconnect_without_another_model_round() -> Resul
 }
 
 #[test]
+fn checked_step_requires_a_successful_read_after_verification_starts() -> Result<()> {
+    const PLAN_EVIDENCE_FRAME: u8 = 0x17;
+    #[derive(Clone)]
+    struct Verifier;
+    impl Model for Verifier {
+        fn background(&self) -> Option<Box<dyn Model>> {
+            Some(Box::new(self.clone()))
+        }
+        fn round(
+            &mut self,
+            history: &[Value],
+            _: &[Value],
+            _: &str,
+            _: &mut dyn FnMut(&str) -> Result<()>,
+        ) -> Result<Round> {
+            let context: Value = serde_json::from_str(history[1]["content"].as_str().unwrap())?;
+            let step = &context["steps"][0];
+            let after = &step["verification"]["after"];
+            let issue = &context["verification_issue"];
+            let inspection = json!({"inspect":{"command":"metrics","path":""}});
+            let result = if step.is_null() {
+                json!({"steps":[{"title":"核對感測器","verification":"取得即時 CPU 讀值"}]})
+            } else {
+                let readings = step["readings"].as_array().unwrap();
+                match (after.as_u64(), readings.len(), issue.as_str()) {
+                    (None, 0, None) => inspection,
+                    (None, 1, None) => json!({"result":"只有先前的讀值"}),
+                    (None, 1, Some("verification_required")) => json!({"verify":true}),
+                    (Some(1), 1, None) => inspection,
+                    (Some(1), 2, None) => {
+                        json!({"result":"誤用較早的證據","evidence_readings":[1]})
+                    }
+                    (Some(1), 2, Some("invalid_verification_evidence")) => {
+                        assert_eq!(readings[1]["succeeded"], true);
+                        json!({"result":"核對後 CPU 為 31.2 %","evidence_readings":[2]})
+                    }
+                    _ => anyhow::bail!("非預期的驗證階段 {step} {issue}"),
+                }
+            };
+            Ok(Round {
+                text: result.to_string(),
+                items: Vec::new(),
+            })
+        }
+    }
+    let provider = |_: &Api| Box::new(Verifier) as Box<dyn Model>;
+    let root = tempfile::tempdir()?;
+    let (mut ui, service) = start_with_provider(root.path(), false, provider)?;
+    write_frame(&mut ui, b't', "metrics\t\tRead local sensors.")?;
+    write_frame(&mut ui, b'Q', "/task 驗收感測器")?;
+    let first = wait(&mut ui, b'R', "\tmetrics\t")?;
+    let sequence = first.split('\t').next().unwrap();
+    write_frame(&mut ui, b'r', &format!("{sequence}\tok\tCPU 31.2 %"))?;
+    wait(&mut ui, b'~', "verification_required")?;
+    wait(&mut ui, b'+', "v\t核對感測器")?;
+    wait(&mut ui, b'R', "\tmetrics\t")?;
+    stop(ui, service)?;
+    let stored = Store::open(root.path())?;
+    let plan = &stored.desktop.plans[0];
+    assert_eq!(plan.completed(), 0);
+    let id = plan.id.clone();
+    let snapshot = serde_json::to_value(plan)?;
+    assert_eq!(snapshot["steps"][0]["verification"]["after"], 1);
+    assert_eq!(snapshot["inspection"]["command"], "metrics");
+    drop(stored);
+
+    let (mut ui, service) = start_with_provider(root.path(), false, provider)?;
+    write_frame(&mut ui, b'{', &format!("select\t{id}"))?;
+    write_frame(&mut ui, b't', "metrics\t\tRead local sensors.")?;
+    let second = wait(&mut ui, b'R', "\tmetrics\t")?;
+    let sequence = second.split('\t').next().unwrap();
+    write_frame(&mut ui, b'r', &format!("{sequence}\tok\tCPU 31.2 %"))?;
+    wait(&mut ui, b'~', "invalid_verification_evidence")?;
+    wait(&mut ui, b'+', "e\t核對感測器")?;
+    write_frame(
+        &mut ui,
+        PLAN_EVIDENCE_FRAME,
+        &format!("91\t{id}\t0\t0\t0"),
+    )?;
+    assert_eq!(
+        wait(&mut ui, PLAN_EVIDENCE_FRAME, "91\t")?,
+        "91\tl\nr\tmetrics\nv\tmetrics\n"
+    );
+    stop(ui, service)?;
+    let stored = Store::open(root.path())?;
+    let plan = &stored.desktop.plans[0];
+    assert_eq!(plan.state, State::Done);
+    assert_eq!(plan.steps[0].readings.len(), 2);
+    assert_eq!(
+        plan.steps[0].readings[0].output,
+        plan.steps[0].readings[1].output
+    );
+    assert_eq!(
+        serde_json::to_value(plan)?["steps"][0]["verification"]["evidence"],
+        json!([2])
+    );
+    Ok(())
+}
+
+#[test]
 fn waiting_for_guest_read_keeps_desktop_responsive_and_discards_paused_reply() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let (mut ui, service) = start(temp.path(), false)?;
@@ -442,6 +542,7 @@ fn interrupted_final_model_round_resumes_after_reopen() -> Result<()> {
                 readings: vec![],
                 result: Some("已核對設備清單".into()),
                 checkpoint: None,
+                verification: None,
             },
             Step {
                 title: "整理報告".into(),
@@ -453,6 +554,7 @@ fn interrupted_final_model_round_resumes_after_reopen() -> Result<()> {
                 }],
                 result: None,
                 checkpoint: Some(Checkpoint::new("已整理初稿", "整合實測讀值")?),
+                verification: None,
             },
         ];
         // 模擬派送後、模型結果尚未提交時的服務中斷。
@@ -948,7 +1050,11 @@ fn paused_or_cancelled_work_cannot_commit_a_stale_result() -> Result<()> {
         &mut d,
         &id,
         resumed_generation,
-        Ok(Product::Step("重播".into(), None)),
+        Ok(Product::Step {
+            text: "重播".into(),
+            app: None,
+            evidence: Vec::new(),
+        }),
     )?;
     assert_eq!(d.plans[0].state, State::Cancelled);
     assert_eq!(d.plans[0].completed(), 0);
@@ -1031,6 +1137,7 @@ fn a_deferred_provider_retry_survives_restart_and_releases_the_worker() -> Resul
                 }],
                 result: None,
                 checkpoint: Some(Checkpoint::new("大綱已完成", "填入量測資料")?),
+                verification: None,
             });
             d.plans.push(plan);
         }
@@ -1139,12 +1246,14 @@ fn a_background_plan_recovers_original_evidence_after_a_context_limit_and_reopen
                     }],
                     result: Some(result.clone()),
                     checkpoint: None,
+                    verification: None,
                 },
                 Step {
                     title: "整理驗收報告".into(),
                     readings: vec![],
                     result: None,
                     checkpoint: Some(Checkpoint::new("已整理報告大綱", "核對原始證據")?),
+                    verification: None,
                 },
             ];
             desktop.plans.push(plan);

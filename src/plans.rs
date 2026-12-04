@@ -44,6 +44,19 @@ pub struct Reading {
     pub output: String,
 }
 
+impl Reading {
+    fn outcome(&self) -> Option<bool> {
+        if !self.command.starts_with("cli.") {
+            return Some(true);
+        }
+        let result: Value = serde_json::from_str(&self.output).ok()?;
+        if !result["error"].is_null() {
+            return Some(false);
+        }
+        result.get("exit_code").map(|code| code.as_i64() == Some(0))
+    }
+}
+
 fn evidence_label(text: &str, limit: usize) -> String {
     let line = text.replace(['\0', '\n', '\r', '\t'], " ");
     line[..agent::utf8_prefix_len(&line, limit)].into()
@@ -56,25 +69,26 @@ fn evidence_view(d: &Desktop, selected: &str, request: &str) -> Option<String> {
     let reading: usize = fields.next()?.parse().ok()?;
     let page: usize = fields.next()?.parse().ok()?;
     let plan = d.plans.iter().find(|p| p.id == id && p.id == selected)?;
-    let readings = &plan.steps.get(step)?.readings;
+    let step = plan.steps.get(step)?;
+    let readings = &step.readings;
     if reading == 0 && page == 0 {
         use std::fmt::Write as _;
         let mut list = String::from("l\n");
-        for r in readings.iter().take(STEP_READING_LIMIT) {
-            let failed = r.command.starts_with("cli.")
-                && serde_json::from_str::<Value>(&r.output).is_ok_and(|result| {
-                    !result["error"].is_null()
-                        || result
-                            .get("exit_code")
-                            .is_some_and(|code| code.as_i64() != Some(0))
-                });
-            writeln!(
-                list,
-                "{}\t{}",
-                if failed { 'f' } else { 'r' },
-                evidence_label(&r.command, 96)
-            )
-            .ok()?;
+        for (index, r) in readings.iter().take(STEP_READING_LIMIT).enumerate() {
+            let outcome = r.outcome();
+            let state = if outcome == Some(false) {
+                'f'
+            } else if outcome == Some(true)
+                && step
+                    .verification
+                    .as_ref()
+                    .is_some_and(|v| v.evidence.contains(&(index + 1)))
+            {
+                'v'
+            } else {
+                'r'
+            };
+            writeln!(list, "{}\t{}", state, evidence_label(&r.command, 96)).ok()?;
         }
         return Some(list);
     }
@@ -241,6 +255,125 @@ pub struct Step {
     pub result: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkpoint: Option<Checkpoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<Verification>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Verification {
+    criterion: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    after: Option<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    evidence: Vec<usize>,
+}
+
+impl Step {
+    pub(crate) fn marker(&self) -> char {
+        match (&self.verification, self.result.is_some()) {
+            (Some(v), true) if !v.evidence.is_empty() => 'e',
+            (_, true) => '1',
+            (Some(v), false) if v.after.is_some() => 'v',
+            _ => '0',
+        }
+    }
+
+    pub(crate) fn criterion(&self) -> Option<&str> {
+        self.verification.as_ref().map(|v| v.criterion.as_str())
+    }
+
+    fn reading_limit(&self) -> usize {
+        STEP_READING_LIMIT
+            - usize::from(
+                self.verification
+                    .as_ref()
+                    .is_some_and(|v| v.after.is_none()),
+            )
+    }
+
+    fn verification_evidence(&self, refs: &[usize], creates_app: bool) -> Result<()> {
+        let Some(verification) = &self.verification else {
+            return if refs.is_empty() {
+                Ok(())
+            } else {
+                Err(crate::fault("invalid_verification_evidence"))
+            };
+        };
+        let Some(after) = verification.after.filter(|_| !refs.is_empty()) else {
+            return Err(crate::fault("verification_required"));
+        };
+        if creates_app
+            || refs.len() > STEP_READING_LIMIT
+            || refs.iter().enumerate().any(|(index, &reference)| {
+                reference <= after
+                    || refs[..index].contains(&reference)
+                    || !self
+                        .readings
+                        .get(reference - 1)
+                        .is_some_and(|read| read.outcome() == Some(true))
+            })
+        {
+            return Err(crate::fault("invalid_verification_evidence"));
+        }
+        Ok(())
+    }
+}
+
+impl From<&str> for Step {
+    fn from(title: &str) -> Self {
+        Self {
+            title: title.into(),
+            readings: Vec::new(),
+            result: None,
+            checkpoint: None,
+            verification: None,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum DraftStep {
+    Text(String),
+    Checked { title: String, verification: String },
+}
+
+impl DraftStep {
+    fn into_step(self) -> Result<Step> {
+        let (title, verification) = match self {
+            Self::Text(title) => (title, None),
+            Self::Checked {
+                title,
+                verification,
+            } => {
+                ensure!(
+                    !verification.trim().is_empty()
+                        && verification.len() <= 512
+                        && !verification.contains('\0'),
+                    "invalid_outline"
+                );
+                (
+                    title,
+                    Some(Verification {
+                        criterion: verification.trim().into(),
+                        after: None,
+                        evidence: Vec::new(),
+                    }),
+                )
+            }
+        };
+        ensure!(
+            !title.trim().is_empty() && title.len() <= 300 && !title.contains('\0'),
+            "invalid_outline"
+        );
+        Ok(Step {
+            title,
+            readings: Vec::new(),
+            result: None,
+            checkpoint: None,
+            verification,
+        })
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -413,11 +546,21 @@ impl Plan {
             .get_mut(at)
             .ok_or_else(|| anyhow::anyhow!("invalid_checkpoint"))?;
         let previous = step.readings.len();
+        let comparable = step
+            .verification
+            .as_ref()
+            .and_then(|v| v.after)
+            .unwrap_or(0);
         for read in readings {
-            if step.readings.len() >= STEP_READING_LIMIT {
+            if step.readings.len() >= step.reading_limit() {
                 break;
             }
-            if !step.readings.contains(&read) {
+            if !step
+                .readings
+                .get(comparable..)
+                .unwrap_or_default()
+                .contains(&read)
+            {
                 step.readings.push(read);
             }
         }
@@ -451,8 +594,13 @@ impl Plan {
     }
 }
 pub enum Product {
-    Outline(Vec<String>),
-    Step(String, Option<(apps::Manifest, bool)>),
+    Outline(Vec<Step>),
+    Verify,
+    Step {
+        text: String,
+        app: Option<(apps::Manifest, bool)>,
+        evidence: Vec<usize>,
+    },
     Wait(String),
     Checkpoint {
         checkpoint: Checkpoint,
@@ -494,6 +642,9 @@ fn step_context(p: &Plan, cursor: usize) -> Vec<Value> {
                     let end = agent::utf8_prefix_len(&read.output, limit);
                     let mut row = json!({"reading":reading+1,"command":read.command,"path":read.path,
                 "arguments":read.arguments,"output":&read.output[..end]});
+                    if step.verification.is_some() {
+                        row["succeeded"] = json!(read.outcome());
+                    }
                     if end < read.output.len() {
                         row["total_bytes"] = json!(read.output.len());
                         row["truncated"] = json!(true);
@@ -515,6 +666,9 @@ fn step_context(p: &Plan, cursor: usize) -> Vec<Value> {
             {
                 row["checkpoint"] = json!(checkpoint);
             }
+            if let Some(verification) = &step.verification {
+                row["verification"] = json!(verification);
+            }
             row
         })
         .collect()
@@ -524,7 +678,7 @@ pub fn work(model: &mut dyn Model, p: &Plan, facts: Value) -> Result<Product> {
     let cursor = p.completed();
     let drafting = p.state == State::Drafting;
     let host_limit = p.steps.get(cursor).map_or(0, |step| {
-        STEP_READING_LIMIT
+        step.reading_limit()
             .saturating_sub(step.readings.len())
             .min(agent::MAX_PARALLEL_SAMPLES)
     });
@@ -542,11 +696,18 @@ pub fn work(model: &mut dyn Model, p: &Plan, facts: Value) -> Result<Product> {
         ]
     };
     let instructions = if drafting {
-        "Create a concrete ordered plan for the stated goal. Return only a JSON object with steps, an array of 1 to 12 short strings. Do not execute steps."
+        concat!(
+            "Create a concrete ordered plan for the stated goal. Return only a JSON object with steps, an array of 1 to 12 items. ",
+            "Use a short title string for writing or reasoning steps. For a step whose success depends on a measurable system outcome, use {title:<short title>,verification:<observable acceptance criterion that a read tool can check>}. ",
+            "Keep app creation and any follow-up verification in separate steps. Each checked step needs at least three rounds within the total round limit. Do not execute steps."
+        )
     } else {
         concat!(
             "Perform only the current step. Continue from its saved checkpoint and recorded evidence, and consider the last wait_reason together with any user clarification. ",
-            "For a completed step return JSON {result:<actual work product as text>}. If the completed step creates a declarative AgenticOS app, also return app (the complete manifest object) and install (boolean). ",
+            "For a completed step return JSON {result:<actual work product as text>}. If an unchecked step creates a declarative AgenticOS app, also return app (the complete manifest object) and install (boolean). ",
+            "If the step has a verification criterion, return {verify:true} when ready to check it. For a step whose only work is to observe a system outcome, enter verification before collecting the observations. ",
+            "Then use actual tools to check the criterion. The verification.after value is the number of readings that were already recorded at the start of verification. ",
+            "Complete the checked step only if successful readings from this step after verification.after satisfy the criterion, with {result:<actual result>,evidence_readings:[<one-based reading numbers>]}. Earlier, failed, or missing readings cannot serve as acceptance evidence. If the criterion cannot be checked, report the limitation with wait. ",
             "If this step needs another round, return {checkpoint:{progress:<concrete partial work to carry forward>,next:<specific next action>}}. Include the still-relevant parts of prior progress because the checkpoint replaces the last one. A checkpoint leaves this step open. ",
             "If you need user input or a capability you lack, return {wait:<specific reason>}. Include a checkpoint in that object if there is partial work to save. ",
             "For host diagnostics, request up to max_host_diagnostics independent offered cli calls in place of JSON. Use distinct call IDs. The next round receives the observed results and arguments in request order. For guest evidence, return {inspect:{command:<one read tool from device.tools>,path:<absolute AgenticFS path for ls/cat or empty>}}. ",
@@ -569,6 +730,12 @@ pub fn work(model: &mut dyn Model, p: &Plan, facts: Value) -> Result<Product> {
     }
     if let Some(cursor) = &p.evidence_cursor {
         context["evidence_page"] = cursor.page(p)?;
+    }
+    if matches!(
+        p.note.as_str(),
+        "verification_required" | "invalid_verification_evidence"
+    ) {
+        context["verification_issue"] = json!(p.note);
     }
     let history = vec![
         json!({"role":"developer","content":format!("{instructions}\n{}",crate::agent::DESIGN)}),
@@ -599,14 +766,39 @@ pub fn work(model: &mut dyn Model, p: &Plan, facts: Value) -> Result<Product> {
         .unwrap_or(raw);
     let obj: Value = serde_json::from_str(raw)?;
     if drafting {
-        let steps: Vec<String> = serde_json::from_value(obj["steps"].clone())?;
+        let draft: Vec<DraftStep> = serde_json::from_value(obj["steps"].clone())?;
+        let checked = draft
+            .iter()
+            .filter(|step| matches!(step, DraftStep::Checked { .. }))
+            .count();
         ensure!(
-            !steps.is_empty()
-                && steps.len() <= STEP_LIMIT
-                && steps.iter().all(|s| !s.trim().is_empty() && s.len() <= 300),
+            !draft.is_empty()
+                && draft.len() <= STEP_LIMIT
+                && 1 + draft.len() + 2 * checked <= usize::from(ROUND_LIMIT),
             "invalid_outline"
         );
+        let steps = draft
+            .into_iter()
+            .map(DraftStep::into_step)
+            .collect::<Result<_>>()?;
         return Ok(Product::Outline(steps));
+    }
+    if !obj["verify"].is_null() {
+        ensure!(
+            obj["verify"].as_bool() == Some(true)
+                && obj.as_object().is_some_and(|fields| fields
+                    .iter()
+                    .all(|(key, value)| key == "verify" || value.is_null())),
+            "invalid_verification_outcome"
+        );
+        return Ok(Product::Verify);
+    }
+    if !obj["evidence_readings"].is_null()
+        && ["inspect", "checkpoint", "wait"]
+            .into_iter()
+            .any(|key| !obj[key].is_null())
+    {
+        return Err(crate::fault("invalid_verification_evidence"));
     }
     if !obj["evidence"].is_null() {
         ensure!(
@@ -637,6 +829,12 @@ pub fn work(model: &mut dyn Model, p: &Plan, facts: Value) -> Result<Product> {
         });
     }
     if let Some(read) = obj["inspect"].as_object() {
+        ensure!(
+            p.steps
+                .get(cursor)
+                .is_some_and(|s| s.readings.len() < s.reading_limit()),
+            "invalid_inspection"
+        );
         let cmd = read.get("command").and_then(Value::as_str).unwrap_or("");
         let path = read.get("path").and_then(Value::as_str).unwrap_or("");
         Inspection::validate_guest(cmd, path)?;
@@ -661,7 +859,17 @@ pub fn work(model: &mut dyn Model, p: &Plan, facts: Value) -> Result<Product> {
     } else {
         None
     };
-    Ok(Product::Step(result.into(), app))
+    let evidence = if obj["evidence_readings"].is_null() {
+        Vec::new()
+    } else {
+        serde_json::from_value(obj["evidence_readings"].clone())
+            .map_err(|_| crate::fault("invalid_verification_evidence"))?
+    };
+    Ok(Product::Step {
+        text: result.into(),
+        app,
+        evidence,
+    })
 }
 
 fn wait_reason(obj: &Value) -> Result<Option<String>> {
@@ -685,8 +893,10 @@ pub fn apply(d: &mut Desktop, id: &str, generation: u32, result: Result<Product>
     else {
         return Ok(());
     };
+    let plan = &d.plans[i];
+    let current = plan.steps.get(plan.completed());
     ensure!(
-        match (&d.plans[i].inspection, &result) {
+        match (&plan.inspection, &result) {
             (Some(Inspection::HostBatch { calls }), Ok(Product::ObservedBatch(reads))) => {
                 (2..=agent::MAX_PARALLEL_SAMPLES).contains(&calls.len())
                     && calls.len() == reads.len()
@@ -697,16 +907,35 @@ pub fn apply(d: &mut Desktop, id: &str, generation: u32, result: Result<Product>
             }
             (Some(inspection), Ok(Product::Observed(read))) => inspection.matches(read),
             (Some(_), Ok(_)) | (None, Ok(Product::ObservedBatch(_))) => false,
+            (None, Ok(Product::Observed(_))) => !current.is_some_and(|s| s.marker() == 'v'),
             _ => true,
         },
         "invalid_inspection_result"
     );
     let result = result.and_then(|product| {
-        if let Product::Step(_, Some((manifest, install))) = &product {
-            let id = d.design(manifest.clone())?;
-            if *install {
-                d.install(&id, true)?;
+        let plan = &d.plans[i];
+        let current = plan.steps.get(plan.completed());
+        match &product {
+            Product::Verify => {
+                if !current
+                    .and_then(|step| step.verification.as_ref())
+                    .is_some_and(|v| v.after.is_none())
+                {
+                    return Err(crate::fault("invalid_verification_evidence"));
+                }
             }
+            Product::Step { app, evidence, .. } => {
+                current
+                    .ok_or_else(|| anyhow::anyhow!("invalid_checkpoint"))?
+                    .verification_evidence(evidence, app.is_some())?;
+                if let Some((manifest, install)) = app {
+                    let id = d.design(manifest.clone())?;
+                    if *install {
+                        d.install(&id, true)?;
+                    }
+                }
+            }
+            _ => {}
         }
         Ok(product)
     });
@@ -729,15 +958,7 @@ pub fn apply(d: &mut Desktop, id: &str, generation: u32, result: Result<Product>
     p.provider_retry = None;
     match result {
         Ok(Product::Outline(steps)) => {
-            p.steps = steps
-                .into_iter()
-                .map(|title| Step {
-                    title,
-                    readings: vec![],
-                    result: None,
-                    checkpoint: None,
-                })
-                .collect();
+            p.steps = steps;
             p.state = if p.autorun {
                 State::Running
             } else {
@@ -748,11 +969,25 @@ pub fn apply(d: &mut Desktop, id: &str, generation: u32, result: Result<Product>
             p.evidence_cursor = None;
             p.idle = 0;
         }
-        Ok(Product::Step(text, _)) => {
+        Ok(Product::Verify) => {
+            let at = p.completed();
+            let step = &mut p.steps[at];
+            if let Some(verification) = &mut step.verification {
+                verification.after = Some(step.readings.len());
+            }
+            p.idle = 0;
+            p.note.clear();
+            p.wait_reason = None;
+            p.evidence_cursor = None;
+        }
+        Ok(Product::Step { text, evidence, .. }) => {
             let n = p.completed();
-            ensure!(n < p.steps.len(), "invalid_checkpoint");
-            p.steps[n].result = Some(text);
-            p.steps[n].checkpoint = None;
+            let step = &mut p.steps[n];
+            step.result = Some(text);
+            step.checkpoint = None;
+            if let Some(verification) = &mut step.verification {
+                verification.evidence = evidence;
+            }
             p.idle = 0;
             p.note.clear();
             p.wait_reason = None;
@@ -769,8 +1004,8 @@ pub fn apply(d: &mut Desktop, id: &str, generation: u32, result: Result<Product>
                 "invalid_checkpoint"
             );
             if let Inspection::HostBatch { calls } = &inspection {
-                let remaining =
-                    STEP_READING_LIMIT.saturating_sub(p.steps[p.completed()].readings.len());
+                let step = &p.steps[p.completed()];
+                let remaining = step.reading_limit().saturating_sub(step.readings.len());
                 ensure!(
                     (2..=agent::MAX_PARALLEL_SAMPLES.min(remaining)).contains(&calls.len()),
                     "invalid_plan_tool_batch"
@@ -825,10 +1060,14 @@ pub fn apply(d: &mut Desktop, id: &str, generation: u32, result: Result<Product>
                 p.note = "context_full".into();
             }
         }
-        Err(_) => {
+        Err(error) => {
             p.inspection = None;
             p.idle += 1;
-            p.note = "round_failed".into();
+            p.note = match crate::status_code(&error) {
+                code @ ("verification_required" | "invalid_verification_evidence") => code,
+                _ => "round_failed",
+            }
+            .into();
             if p.idle >= 2 {
                 p.state = State::Paused;
             }
@@ -842,6 +1081,38 @@ pub fn apply(d: &mut Desktop, id: &str, generation: u32, result: Result<Product>
 mod tests {
     use super::*;
     use crate::responses::context_exceeded;
+
+    #[test]
+    fn only_successful_new_readings_can_be_cited() -> Result<()> {
+        let mut step = DraftStep::Checked {
+            title: "核對 PID".into(),
+            verification: "取得目前的 UID".into(),
+        }
+        .into_step()?;
+        assert_eq!(step.reading_limit(), STEP_READING_LIMIT - 1);
+        for output in [
+            json!({"exit_code":0,"stdout":"較早的讀值"}),
+            json!({"exit_code":1,"stdout":"失敗的讀值"}),
+            json!({"error":"程序已結束"}),
+            json!({"exit_code":0,"stdout":"uid=1000"}),
+        ] {
+            step.readings.push(Reading {
+                command: "cli.current_identity".into(),
+                path: String::new(),
+                arguments: Default::default(),
+                output: output.to_string(),
+            });
+        }
+        assert!(step.verification_evidence(&[4], false).is_err());
+        step.verification.as_mut().unwrap().after = Some(1);
+        assert_eq!(step.reading_limit(), STEP_READING_LIMIT);
+        for refs in [&[][..], &[0], &[1], &[2], &[3], &[5], &[4, 4]] {
+            assert!(step.verification_evidence(refs, false).is_err(), "{refs:?}");
+        }
+        assert!(step.verification_evidence(&[4], true).is_err());
+        step.verification_evidence(&[4], false)?;
+        Ok(())
+    }
 
     #[test]
     fn provider_retry_preserves_the_round_until_success_or_manual_action() -> Result<()> {
@@ -913,6 +1184,7 @@ mod tests {
                 },
                 result: None,
                 checkpoint: Some(Checkpoint::new("已撰寫大綱", "整合證據")?),
+                verification: None,
             });
             desktop.plans.push(plan);
             for _ in 0..=usize::from(with_evidence) {

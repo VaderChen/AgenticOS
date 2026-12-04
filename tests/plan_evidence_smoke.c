@@ -54,8 +54,9 @@ int main(int argc,char **argv) {
   unsigned list = evidence.nonce;
   reply(list+1,"e\n");
   assert(evidence.waiting);
-  reply(list,"l\nr\tcli.cpu_activity\nr\tcli.disk_usage\nf\tcli.process_identity\n");
-  assert(evidence.count == 3 && evidence.rows[2].state == 'f' && !evidence.waiting);
+  reply(list,"l\nr\tcli.cpu_activity\nv\tcli.disk_usage\nf\tcli.process_identity\n");
+  assert(evidence.count == 3 && evidence.rows[1].state == 'v' &&
+         evidence.rows[2].state == 'f' && !evidence.waiting);
   draw(getenv("AOS_PLAN_EVIDENCE_SCREENSHOT"));
   tap(65,EVIDENCE_TOP+EVIDENCE_ROW+12);
   assert(view == READING && evidence.waiting && evidence.reading == 2);
@@ -92,7 +93,8 @@ int main(int argc,char **argv) {
   on_frame('[',"1\t1\t0");
   on_frame(']',"f638c53a-4ed4-4d21-9108-b75d2bd682d5\trunning\t0\t1\t盤點本機硬體");
   on_frame('=',"f638c53a-4ed4-4d21-9108-b75d2bd682d5\trunning\t0\t4\t盤點本機硬體");
-  on_frame('+',"0\t核對根目錄的磁碟容量");
+  on_frame('+',"v\t核對根目錄的磁碟容量");
+  assert(markers[0] == 'v');
   on_frame(PLAN_RETRY_FRAME,"f638c53a-4ed4-4d21-9108-b75d2bd682d5\t14:12:30");
   assert(!plan_active() && !strcmp(rows[0].retry_at,"14:12:30") && !strcmp(current.retry_at,"14:12:30"));
   draw(getenv("AOS_PLAN_RETRY_SCREENSHOT"));
@@ -100,5 +102,7 @@ int main(int argc,char **argv) {
   on_frame(']',"f638c53a-4ed4-4d21-9108-b75d2bd682d5\trunning\t0\t1\t盤點本機硬體");
   on_frame('=',"f638c53a-4ed4-4d21-9108-b75d2bd682d5\trunning\t0\t4\t盤點本機硬體");
   assert(plan_active() && !*rows[0].retry_at && !*current.retry_at);
+  on_frame('+',"e\t核對根目錄的磁碟容量");
+  assert(markers[0] == 'e');
   puts("計畫證據的清單、原文捲動、複製、分頁、過期回覆及重試均通過。");
 }
