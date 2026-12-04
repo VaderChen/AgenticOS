@@ -1,7 +1,7 @@
 use crate::{
     apps, fault,
     responses::{ContextExceeded, Model, OutputTruncated},
-    store::{Desktop, GuestOutcome, Observation, Store},
+    store::{Desktop, GuestOutcome, Message, Observation, Store},
     wire::{KernelRejected, Wire},
 };
 use anyhow::{Result, bail, ensure};
@@ -10,8 +10,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    io::{self, Write},
     sync::{
-        LazyLock, OnceLock,
+        LazyLock, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -134,7 +135,7 @@ fn desktop_tools() -> Vec<Tool> {
         ),
         make(
             "read_conversation",
-            "Read older user and assistant messages in the current conversation, newest first. Use cursor 0 to begin or the returned next_cursor to continue. Set query to a literal text fragment or leave it empty. Each page contains one message or a slice of it. Temporary conversations expose only earlier messages set aside in this answer.",
+            "Read prior user and assistant messages in this conversation, newest first, including messages omitted from the model context. Use cursor 0 to begin or the returned next_cursor to continue. Set query to a literal text fragment or leave it empty. Each page contains one message or a slice of it. During a temporary conversation this only reads that conversation's in-memory history.",
             &["query", "cursor"],
         ),
         make("local_time", "Read the local date and UTC offset.", &[]),
@@ -410,6 +411,73 @@ const TOOL_RESULT_INLINE_BYTES: usize = 12 * 1024;
 const TOOL_RESULT_PREVIEW_BYTES: usize = 4 * 1024;
 const TOOL_RESULT_PAGE_BYTES: usize = 8 * 1024;
 const TOOL_HISTORY_PAGE_ROWS: usize = 12;
+const DIALOGUE_WINDOW_BYTES: usize = 64 * 1024;
+
+fn dialogue(message: &Message) -> bool {
+    matches!(message.role.as_str(), "user" | "assistant")
+}
+
+#[derive(Default)]
+struct JsonBytes(usize);
+
+impl Write for JsonBytes {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 += bytes.len();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn remaining_dialogue_budget(messages: &[Message], budget: usize) -> Result<Option<usize>> {
+    let mut size = JsonBytes::default();
+    for message in messages.iter().filter(|message| dialogue(message)) {
+        // 原始文字已放不下時，連 JSON 跳脫的計數也省略。
+        if message.content.len() >= budget - size.0 {
+            return Ok(None);
+        }
+        size.0 += 1; // 每筆預留一個逗號。
+        serde_json::to_writer(&mut size, message)?;
+        if size.0 > budget {
+            return Ok(None);
+        }
+    }
+    Ok(Some(budget - size.0))
+}
+
+fn dialogue_window(
+    messages: &[Message],
+    question: &Message,
+    bytes: usize,
+) -> Result<(Vec<Value>, bool)> {
+    let mut budget =
+        remaining_dialogue_budget(std::slice::from_ref(question), bytes.saturating_sub(2))?
+            .unwrap_or(0);
+    let mut start = messages.len();
+    while start > 0 {
+        let end = start;
+        let mut first = end - 1;
+        if messages[first].role == "assistant" && first > 0 && messages[first - 1].role == "user" {
+            first -= 1;
+        }
+        let Some(remaining) = remaining_dialogue_budget(&messages[first..end], budget)? else {
+            break;
+        };
+        start = first;
+        budget = remaining;
+    }
+    let fixed = messages[..start]
+        .iter()
+        .filter(|message| !dialogue(message));
+    let history = fixed
+        .chain(&messages[start..])
+        .chain([question])
+        .map(serde_json::to_value)
+        .collect::<std::result::Result<_, _>>()?;
+    Ok((history, start > 0))
+}
 
 pub(crate) fn utf8_prefix_len(text: &str, limit: usize) -> usize {
     let mut end = text.len().min(limit);
@@ -438,6 +506,7 @@ pub struct Agent<'a> {
     run: String,
     thread: String,
     temporary: Option<std::time::Instant>,
+    temporary_history: Option<&'a Mutex<Vec<Message>>>,
     private_calls: Vec<Observation>,
     pending_observations: Vec<Observation>,
     older_messages: Vec<Value>,
@@ -506,6 +575,7 @@ impl<'a> Agent<'a> {
             run: Uuid::new_v4().to_string(),
             thread,
             temporary: None,
+            temporary_history: None,
             private_calls: Vec::new(),
             pending_observations: Vec::new(),
             older_messages: Vec::new(),
@@ -516,6 +586,15 @@ impl<'a> Agent<'a> {
     pub fn temporary(mut self, until: std::time::Instant) -> Self {
         self.temporary = Some(until);
         self
+    }
+    pub(crate) fn temporary_with_history(
+        self,
+        until: std::time::Instant,
+        messages: &'a Mutex<Vec<Message>>,
+    ) -> Self {
+        let mut agent = self.temporary(until);
+        agent.temporary_history = Some(messages);
+        agent
     }
     fn reveal(&mut self, query: &str, limit: usize) -> Vec<&Tool> {
         let found = retrieval::search(self.tools.values().copied(), query, limit, |tool| {
@@ -695,7 +774,12 @@ impl<'a> Agent<'a> {
             Some((index, offset)) => (index.parse()?, offset.parse()?),
             None => (cursor.parse()?, 0),
         };
-        let saved = if self.temporary.is_none() {
+        let temporary_history = self
+            .temporary_history
+            .map(|messages| messages.lock().unwrap_or_else(|e| e.into_inner()));
+        let saved = if let Some(messages) = &temporary_history {
+            messages.as_slice()
+        } else if self.temporary.is_none() {
             self.store.desktop.active()?.messages.as_slice()
         } else {
             &[]
@@ -849,7 +933,7 @@ impl<'a> Agent<'a> {
             for item in history.drain(..cutoff) {
                 if !older(&item) {
                     fixed.push(item);
-                } else if self.temporary.is_some() {
+                } else if self.temporary.is_some() && self.temporary_history.is_none() {
                     self.older_messages.push(item);
                 }
             }
@@ -1338,7 +1422,38 @@ impl<'a> Agent<'a> {
         }
         Ok(self.reveal_result_pager(output))
     }
-    pub fn answer(&mut self, model: &mut dyn Model, mut history: Vec<Value>) -> Result<String> {
+    pub(crate) fn answer_message(
+        &mut self,
+        model: &mut dyn Model,
+        question: &Message,
+    ) -> Result<String> {
+        let budget = model
+            .dialogue_byte_budget()
+            .unwrap_or(DIALOGUE_WINDOW_BYTES);
+        let (history, shortened) = if let Some(messages) = self.temporary_history {
+            let messages = messages.lock().unwrap_or_else(|e| e.into_inner());
+            dialogue_window(&messages, question, budget)?
+        } else if self.temporary.is_some() {
+            dialogue_window(&[], question, budget)?
+        } else {
+            dialogue_window(&self.store.desktop.active()?.messages, question, budget)?
+        };
+        self.answer_in_window(model, history, shortened)
+    }
+
+    pub fn answer(&mut self, model: &mut dyn Model, history: Vec<Value>) -> Result<String> {
+        self.answer_in_window(model, history, false)
+    }
+
+    fn answer_in_window(
+        &mut self,
+        model: &mut dyn Model,
+        mut history: Vec<Value>,
+        shortened: bool,
+    ) -> Result<String> {
+        if shortened {
+            self.revealed.insert("read_conversation".into());
+        }
         // 近期提問保留「再查一次」等追問的上下文，當前提問的命中優先。
         for (i, query) in history
             .iter()
@@ -1356,7 +1471,7 @@ impl<'a> Agent<'a> {
         let mut repairs = 0;
         let mut repair = None;
         let mut retried_length = false;
-        let mut compacted = false;
+        let mut retried_context = false;
         let mut cached_tool_count = None;
         let mut cached_schemas = Vec::new();
         let mut sample_limit = None;
@@ -1365,7 +1480,7 @@ impl<'a> Agent<'a> {
             let mut referenced_pages = Vec::new();
             let mut directive = if final_only {
                 let mut text = "The tool budget for this turn is exhausted. Give the user a final answer based on the available results. Clearly state anything that remains incomplete.".to_owned();
-                if !compacted && self.revealed.contains("read_tool_result") {
+                if !retried_context && self.revealed.contains("read_tool_result") {
                     // 最後一輪無法再呼叫續讀工具，先補回曾經簡化的結果。
                     self.restore_tool_outputs(&mut history);
                     referenced_pages = self.reference_final_tool_pages(&mut history);
@@ -1377,7 +1492,7 @@ impl<'a> Agent<'a> {
             } else {
                 None
             };
-            if compacted {
+            if shortened || retried_context {
                 directive.get_or_insert_with(String::new).push_str(
                     " The model context was shortened. Earlier messages may be available via read_conversation. Continue with the existing tool results and clearly state any missing evidence.",
                 );
@@ -1432,14 +1547,14 @@ impl<'a> Agent<'a> {
                 history[index]["output"] = page;
             }
             let round = match outcome {
-                Err(error) if error.is::<ContextExceeded>() && !compacted => {
+                Err(error) if error.is::<ContextExceeded>() && !retried_context => {
                     self.discard_provisional_reply()?;
                     if repairs == MAX_PROTOCOL_REPAIRS
                         || !self.trim_context(&mut history, initial_history, final_only)
                     {
                         return Err(error);
                     }
-                    compacted = true;
+                    retried_context = true;
                     repairs += 1;
                     continue;
                 }
@@ -1649,6 +1764,48 @@ mod tests {
     fn language_call(id: &str, arguments: &str) -> Value {
         json!({"type":"function_call", "namespace":"desktop", "name":"set_language",
                "call_id":id, "arguments":arguments})
+    }
+
+    #[test]
+    fn dialogue_window_accounts_for_escaped_text_and_keeps_complete_exchanges() -> Result<()> {
+        let message = |role: &str, content: &str| Message {
+            role: role.into(),
+            content: content.into(),
+        };
+        let oversized = "\\".repeat(DIALOGUE_WINDOW_BYTES / 2);
+        let messages = [
+            message("system", "固定指示"),
+            message("user", &oversized),
+            message("assistant", "需與同一個問題保留"),
+            message("user", "最近的問題"),
+            message("assistant", "最近的答案"),
+        ];
+        let (window, shortened) = dialogue_window(
+            &messages,
+            &message("user", "目前問題"),
+            DIALOGUE_WINDOW_BYTES,
+        )?;
+        assert!(shortened);
+        assert_eq!(window.len(), 4);
+        for (item, expected) in
+            window
+                .iter()
+                .zip(["固定指示", "最近的問題", "最近的答案", "目前問題"])
+        {
+            assert_eq!(item["content"], expected);
+        }
+        assert!(serde_json::to_vec(&window)?.len() < DIALOGUE_WINDOW_BYTES);
+
+        let (window, shortened) = dialogue_window(
+            &messages,
+            &message("user", &oversized),
+            DIALOGUE_WINDOW_BYTES,
+        )?;
+        assert!(shortened);
+        assert_eq!(window.len(), 2);
+        assert_eq!(window[0]["content"], "固定指示");
+        assert_eq!(window[1]["content"], oversized);
+        Ok(())
     }
 
     #[test]

@@ -138,6 +138,7 @@ mod tests {
             false,
         )))?;
         let mut model = Responses::local(client.loopback()?, &base, "key".into(), "fixture".into());
+        assert_eq!(model.dialogue_byte_budget(), Some(12 * 1024));
         let tools = [
             json!({"type":"namespace","name":"desktop","tools":[{"type":"function","name":"local_time","parameters":{"type":"object","properties":{}}}]}),
         ];
@@ -174,6 +175,9 @@ mod tests {
 }
 
 pub trait Model: Send {
+    fn dialogue_byte_budget(&self) -> Option<usize> {
+        None
+    }
     fn set_deadline(&mut self, _: Option<std::time::Instant>) {}
     fn set_cancel(&mut self, _: std::sync::Arc<std::sync::atomic::AtomicBool>) {}
     fn background(&self) -> Option<Box<dyn Model>> {
@@ -284,6 +288,11 @@ pub(crate) fn instructions(language: &str) -> String {
     )
 }
 impl Model for Responses {
+    fn dialogue_byte_budget(&self) -> Option<usize> {
+        // 隨附的 llama.cpp 在低記憶體裝置使用 8192 tokens，預留空間給指示、工具和回覆。
+        self.local.then_some(12 * 1024)
+    }
+
     fn set_deadline(&mut self, deadline: Option<std::time::Instant>) {
         self.client.deadline = deadline;
     }

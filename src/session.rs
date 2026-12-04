@@ -645,12 +645,6 @@ impl Session {
             role: "user".into(),
             content: q.into(),
         };
-        let mut h = t
-            .messages
-            .iter()
-            .map(serde_json::to_value)
-            .collect::<Result<Vec<_>, _>>()?;
-        h.push(serde_json::to_value(&question)?);
         self.wire.send(b'S', "working")?;
         self.wire.send(b'u', q)?;
         let plans_before = self.store.desktop.plans.len();
@@ -663,7 +657,7 @@ impl Session {
                 &mut account
             };
             let out = Agent::new(&mut self.store, &mut self.wire, &self.device, &self.kernel)
-                .answer(model, h)?;
+                .answer_message(model, &question)?;
             self.store.append_exchange(&thread, question, out)
         })();
         self.wire.send(b'E', "")?;
@@ -705,14 +699,6 @@ impl Session {
             role: "user".into(),
             content: q,
         };
-        let history = chat
-            .messages
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .chain([&question])
-            .map(serde_json::to_value)
-            .collect::<Result<Vec<_>, _>>()?;
         self.wire.send(
             b';',
             &until
@@ -735,8 +721,8 @@ impl Session {
         );
         model.set_deadline(Some(until));
         let answer = Agent::new(&mut self.store, &mut self.wire, &self.device, &self.kernel)
-            .temporary(until)
-            .answer(model, history);
+            .temporary_with_history(until, &chat.messages)
+            .answer_message(model, &question);
         model.set_deadline(None);
         if self.wire.clear_requested() {
             self.mic.silence();

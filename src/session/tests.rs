@@ -110,6 +110,136 @@ fn temporary_voice_isolated_across_mode_switches_and_expiry() -> Result<()> {
     assert!(reopened.desktop.active()?.messages.is_empty());
     Ok(())
 }
+
+#[test]
+fn long_conversation_sends_a_bounded_window_and_reads_its_own_archive() -> Result<()> {
+    use serde_json::json;
+
+    struct Recall {
+        round: usize,
+        scope: &'static str,
+    }
+    impl Model for Recall {
+        fn round(
+            &mut self,
+            input: &[Value],
+            tools: &[Value],
+            _: &str,
+            _: &mut dyn FnMut(&str) -> Result<()>,
+        ) -> Result<Round> {
+            self.round += 1;
+            assert!(serde_json::to_vec(input)?.len() < 8 * 1024);
+            assert!(input.iter().any(|row| row["content"] == "目前問題"));
+            assert!(
+                tools
+                    .iter()
+                    .filter_map(|group| group["tools"].as_array())
+                    .flatten()
+                    .any(|tool| tool["name"] == "read_conversation")
+            );
+            if self.round == 1 {
+                assert!(input.iter().any(|row| row["content"] == "最近的問題"));
+                assert!(input.iter().any(|row| row["content"] == "最近的答案"));
+                return Ok(Round {
+                    text: String::new(),
+                    items: vec![json!({
+                        "type":"function_call", "namespace":"desktop", "name":"read_conversation",
+                        "arguments": r#"{"query":"項目識別","cursor":"0"}"#, "call_id":"recall"
+                    })],
+                });
+            }
+            let pair: Vec<_> = input
+                .iter()
+                .filter(|row| row["call_id"] == "recall")
+                .collect();
+            assert_eq!(pair.len(), 2);
+            assert_eq!(pair[0]["type"], "function_call");
+            assert_eq!(pair[1]["type"], "function_call_output");
+            let page: Value = serde_json::from_str(pair[1]["output"].as_str().unwrap())?;
+            assert_eq!(page["role"], "assistant");
+            assert!(page["content"].as_str().unwrap().starts_with(self.scope));
+            assert!(page["next_cursor"].as_str().unwrap().contains(':'));
+            if self.round == 2 {
+                return Err(crate::responses::context_exceeded());
+            }
+            assert_eq!(self.round, 3);
+            assert!(!input.iter().any(|row| row["content"] == "最近的問題"));
+            Ok(Round {
+                text: "已讀取本次對話的舊訊息".into(),
+                items: vec![],
+            })
+        }
+    }
+
+    let transcript = |scope| {
+        [
+            ("user", "舊問題".to_string()),
+            (
+                "assistant",
+                format!("{scope} {}", "臺灣🌊\\\n".repeat(12_000)),
+            ),
+            ("user", "最近的問題".to_string()),
+            ("assistant", "最近的答案".to_string()),
+        ]
+        .map(|(role, content)| Message {
+            role: role.into(),
+            content,
+        })
+        .to_vec()
+    };
+    let saved = "保存對話項目識別";
+    let memory = "臨時對話項目識別";
+    for temporary in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let desktop_path = dir.path().join("desktop.json");
+        let mut store = Store::open(dir.path())?;
+        store.update(|desktop| {
+            desktop.threads[0].messages = transcript(saved);
+            Ok(())
+        })?;
+        let original = fs::read(&desktop_path)?;
+        let (socket, mut peer) = UnixStream::pair()?;
+        let drain = std::thread::spawn(move || std::io::copy(&mut peer, &mut std::io::sink()));
+        let mut session = Session::new(
+            store,
+            Api::new()?,
+            Wire::new(socket)?,
+            Box::new(Speech(Default::default())),
+        );
+        let chat = TemporaryChat::new(TEMP_LIFETIME)?;
+        *chat.messages.lock().unwrap() = transcript(memory);
+        session.temporary = Some(chat);
+        session.provider = Some((
+            "測試".into(),
+            Box::new(Recall {
+                round: 0,
+                scope: if temporary { memory } else { saved },
+            }),
+        ));
+        if temporary {
+            session.temporary_query("目前問題".into())?;
+            assert_eq!(fs::read(&desktop_path)?, original);
+            let messages = session.temporary.as_ref().unwrap().messages.lock().unwrap();
+            assert_eq!(messages.len(), 6);
+            assert_eq!(messages[1].content, transcript(memory)[1].content);
+            assert_eq!(messages[5].content, "已讀取本次對話的舊訊息");
+        } else {
+            session.query("目前問題")?;
+        }
+        drop(session);
+        drain.join().unwrap()?;
+        if !temporary {
+            let restored = Store::open(dir.path())?;
+            let messages = &restored.desktop.active()?.messages;
+            assert_eq!(messages.len(), 6);
+            assert_eq!(messages[1].content, transcript(saved)[1].content);
+            assert_eq!(messages[5].content, "已讀取本次對話的舊訊息");
+            assert!(!fs::read_to_string(&desktop_path)?.contains(memory));
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn timer_releases_messages_even_while_session_is_busy() -> Result<()> {
     let chat = TemporaryChat::new(Duration::from_millis(40))?;
