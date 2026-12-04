@@ -92,7 +92,7 @@ static const unsigned file_captions[FILE_ACTIONS] = {
   [FILE_COPY]=T_clipboard_copy,[FILE_CUT]=T_clipboard_cut,[FILE_PASTE]=T_clipboard_paste,
   [FILE_INFO]=T_files_info,[FILE_ZIP_PACK]=T_files_zip_pack,[FILE_ZIP_UNPACK]=T_files_zip_unpack,
   [FILE_TRASH]=T_files_send_to_trash,
-  [FILE_SELECT_ALL]=T_files_select_all,[FILE_DUPLICATE]=T_files_duplicate,
+  [FILE_SELECT_ALL]=T_files_select_all,[FILE_DUPLICATE]=T_files_duplicate,[FILE_RENAME]=T_files_rename,
 };
 static int context_rows(void) {
   if (context.folder) return context.folder_count;
@@ -883,7 +883,7 @@ static void clipboard_action(bool paste) {
 }
 static bool context_field(enum WinId id, int x, int y, int w, int h) {
   switch (id) {
-  case WIN_FILES: return files_editor() && inside(x,y,18,64+FILES_TAB_STRIP,w-36,38);
+  case WIN_FILES: return files_focus_input(x,y,w);
   case WIN_PROVIDER: return provider_focus_input(x, y, w);
   case WIN_INSTALL: return install_view_focus_input(x, y, w);
   case WIN_MONITOR: return monitor_focus_input(x, y, w);
@@ -1521,6 +1521,7 @@ bool linux_surface_key(unsigned key, bool down) {
     if (plan_evidence_key(key,down,p->w-4,p->h-40)) return true;
   }
   if (target == WIN_FILES) {
+    if (key == KEY_TAB && !clipboard_modifiers && files_editor_tab(down)) return true;
     if (files_editor() && (key == KEY_ENTER || key == KEY_KP_ENTER)) {
       if (down) keyboard_accept();
       return true;

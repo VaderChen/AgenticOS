@@ -28,12 +28,13 @@ enum { PAGE = 24, ROW = 32, TOP = 76, DIRECTORY_TOP = 106, OUTPUT_BYTES = 64 * 1
 enum { PREVIEW_TOP = 52, PREVIEW_EDGE = 18, PREVIEW_FOOT = 56, IMAGE_W = 1600, IMAGE_H = 1200 };
 enum Request { LIST, MOUNT_LOCATION, UNMOUNT_VOLUME, FOLDERS, PREVIEW, OPEN_LINK, ADJACENT_PAGE, CHANGE, COPY_ITEM, MOVE_ITEM, TRASH_LIST,
                TRASH_LIST_FOR_EMPTY, TRASH_ITEM, TRASH_EMPTY, RESTORE_ITEM, SEARCH_FILES, INFO_ITEM, INFO_MODE_CHANGE, INFO_USAGE, ZIP_LIST, ZIP_PACK, ZIP_UNPACK,
-               FAVORITES, SELECT_NAMES, BATCH_COPY, BATCH_MOVE, BATCH_TRASH, BATCH_DROP, BATCH_DUPLICATE };
+               FAVORITES, SELECT_NAMES, BATCH_COPY, BATCH_MOVE, BATCH_TRASH, BATCH_DROP, BATCH_DUPLICATE, RENAME_PLAN, BATCH_RENAME };
 static bool batch_request(enum Request request) {
   return request == BATCH_COPY || request == BATCH_MOVE || request == BATCH_TRASH ||
-         request == BATCH_DROP || request == BATCH_DUPLICATE;
+         request == BATCH_DROP || request == BATCH_DUPLICATE || request == BATCH_RENAME;
 }
-enum View { BROWSER, TEXT, IMAGE, PREVIEW_ITEM, NEW_FOLDER, RENAME, LOCATION_FORM, TRASH, SEARCH_FORM, SEARCH_RESULTS, PROPERTIES, ZIP_CONTENT };
+enum View { BROWSER, TEXT, IMAGE, PREVIEW_ITEM, NEW_FOLDER, RENAME, LOCATION_FORM, TRASH, SEARCH_FORM, SEARCH_RESULTS,
+            PROPERTIES, ZIP_CONTENT, RENAME_FORM, RENAME_RESULTS };
 enum FileConfirmation { CONFIRM_NONE, CONFIRM_TRASH, CONFIRM_UNMOUNT };
 enum SearchAction { SEARCH_STAY, SEARCH_BACK, SEARCH_EDIT, SEARCH_OPEN, SEARCH_PEEK, SEARCH_LOCATE, SEARCH_INFO };
 enum ScrollTarget { SCROLL_NONE, SCROLL_FILES, SCROLL_TREE };
@@ -85,6 +86,15 @@ struct ZipView {
   size_t first, total;
   int top, count, visible;
 };
+enum RenameMode { RENAME_PREFIX, RENAME_SUFFIX, RENAME_REPLACE, RENAME_MODES };
+struct RenameRow { char *old, *new; char state; };
+struct RenameDraft {
+  char input[2][PATH_MAX], token[65];
+  struct RenameRow *rows;
+  int count, expected, changes, blocked, top, visible, focus;
+  enum RenameMode mode;
+  bool ready, accept_focused;
+};
 struct Files {
   struct Files *closed_next;
   pid_t child;
@@ -97,10 +107,11 @@ struct Files {
   struct Found *matches;
   struct FileInfo *info;
   struct ZipView *zip;
+  struct RenameDraft *rename_draft;
   struct Picked picked, pending_picks;
   char *batch_source, *batch_target;
   char anchor[NAME];
-  int expected_picks, batch_count, batch_done, batch_failed;
+  int expected_picks, batch_count, batch_done, batch_failed, rename_skipped;
   unsigned batch_error;
   bool batch_report, batch_selection, refresh_listing, disposed;
   struct ImagePreview image;
@@ -586,15 +597,31 @@ void files_open_mount(const char *id, bool analyze) {
   start_mount(id,NULL,analyze);
 }
 
+static void clear_rename_preview(struct RenameDraft *draft) {
+  for (int i = 0; i < draft->count; ++i) free(draft->rows[i].old);
+  free(draft->rows);
+  draft->rows = NULL;
+  draft->token[0] = 0;
+  draft->count = draft->expected = draft->changes = draft->blocked = draft->top = 0;
+  draft->ready = draft->accept_focused = false;
+}
+static void free_rename(void) {
+  if (!files->rename_draft) return;
+  clear_rename_preview(files->rename_draft);
+  free(files->rename_draft);
+  files->rename_draft = NULL;
+}
+
 static void dispose_tab(void) {
   if (transfer_drag.tab == files) files_drag_cancel();
   if (workspace.tree_reader == files) workspace.tree_reader = NULL;
+  free_rename();
   free(files->lost_volume);
   files->lost_volume = NULL;
   if (files->child > 0) {
     switch (files->request) {
     case LIST: case MOUNT_LOCATION: case TRASH_LIST: case TRASH_LIST_FOR_EMPTY: case SEARCH_FILES: case SELECT_NAMES:
-    case PREVIEW: case OPEN_LINK:
+    case PREVIEW: case OPEN_LINK: case RENAME_PLAN:
     case ADJACENT_PAGE: case FOLDERS: case INFO_ITEM: case INFO_USAGE: case ZIP_LIST:
       kill(files->child,SIGTERM);
       break;
@@ -1008,6 +1035,7 @@ static bool directory_listing(char *header, char *body) {
 }
 
 static unsigned error_message(const char *code) {
+  if (files->request == BATCH_RENAME && !strcmp(code,"changed")) return T_files_rename_stale;
   if ((files->request == MOUNT_LOCATION || files->request == UNMOUNT_VOLUME) && !strcmp(code,"mount_gone"))
     return T_io_gone;
   if (files->request == UNMOUNT_VOLUME) {
@@ -1122,7 +1150,8 @@ static bool finish_batch(char *header, char *body) {
     keep_failed(&files->picked,failed);
     files->anchor[0] = 0;
   }
-  if (files->request == BATCH_DUPLICATE && files->batch_selection && totals[0] && totals[1]) {
+  if ((files->request == BATCH_DUPLICATE || files->request == BATCH_RENAME) &&
+      files->batch_selection && totals[0] && (totals[1] || files->request == BATCH_RENAME)) {
     keep_failed(&files->picked,failed);
     files->anchor[0] = 0;
   }
@@ -1130,6 +1159,11 @@ static bool finish_batch(char *header, char *body) {
   files->batch_failed = (int)totals[1];
   files->batch_error = first_error;
   files->batch_report = true;
+  if (files->request == BATCH_RENAME) {
+    files->batch_done -= files->rename_skipped;
+    free_rename();
+    files->view = BROWSER;
+  }
   bool reload = files->request != BATCH_DUPLICATE ||
                 (files->batch_source && !strcmp(files->dir,files->batch_source));
   invalidate_batch_paths(totals[0] > 0);
@@ -1143,6 +1177,7 @@ static void report_batch_failure(void) {
   invalidate_batch_paths(true);
   tree_changed();
   if (files->disposed) return;
+  if (files->request == BATCH_RENAME) files->rename_draft->ready = false;
   if (files->view == BROWSER) list(files->dir,files->start);
   if (files->child > 0) files->list_notice = T_files_io;
   else notify(T_files_io);
@@ -1327,6 +1362,7 @@ static void response(void) {
   }
   if (!strncmp(header, "E\t", 2)) {
     if (batch_request(files->request)) invalidate_batch_paths(false);
+    if (files->request == BATCH_RENAME && files->rename_draft) files->rename_draft->ready = false;
     if (files->request == LIST) free(take_pending_image());
     files->mount_scan = false;
     unsigned message = error_message(header+2);
@@ -1530,6 +1566,36 @@ static bool selection_record(char *record) {
          pick_index(pending,name) < 0 && add_pick(pending,name);
 }
 
+static bool rename_record(char *line) {
+  struct RenameDraft *draft = files->rename_draft;
+  if (!*draft->token) {
+    if (!strncmp(line,"E\t",2)) { notify(error_message(line+2)); return true; }
+    if (strncmp(line,"M\t",2)) return false;
+    line += 2;
+    char *token = strsep(&line,"\t");
+    uint64_t counts[3];
+    if (!line || strlen(token) != 64 || strspn(token,"0123456789abcdef") != 64 ||
+        !file_wire_numbers(line,counts,3) || counts[0] != (uint64_t)files->picked.count ||
+        counts[0] > SELECTION_LIMIT || counts[1] > counts[0] || counts[2] > counts[0]-counts[1]) return false;
+    draft->rows = calloc((size_t)counts[0],sizeof *draft->rows);
+    if (!draft->rows) return false;
+    memcpy(draft->token,token,sizeof draft->token);
+    draft->expected = (int)counts[0];
+    draft->changes = (int)counts[1];
+    draft->blocked = (int)counts[2];
+    return true;
+  }
+  char *state = strsep(&line,"\t"), *old = strsep(&line,"\t");
+  if (strlen(state) != 1 || !strchr("rscim",state[0]) || !old || !*old || !line || strchr(line,'\t') ||
+      draft->count == draft->expected) return false;
+  size_t offset = strlen(old)+1;
+  char *labels = malloc(offset+strlen(line)+1);
+  if (!labels) return false;
+  memcpy(labels,old,offset);
+  draft->rows[draft->count++] = (struct RenameRow){labels,strcpy(labels+offset,line),*state};
+  return true;
+}
+
 static void read_records(bool (*consume)(char *)) {
   size_t limit = sizeof files->output - 1;
   ssize_t got;
@@ -1619,8 +1685,9 @@ static bool image_header(void) {
 
 static void poll_tab(void) {
   if (files->child <= 0) return;
-  if (files->stream >= 0 && (files->request == SEARCH_FILES || files->request == SELECT_NAMES)) {
-    read_records(files->request == SEARCH_FILES ? search_record : selection_record);
+  if (files->stream >= 0 && (files->request == SEARCH_FILES || files->request == SELECT_NAMES || files->request == RENAME_PLAN)) {
+    read_records(files->request == SEARCH_FILES ? search_record :
+                 files->request == SELECT_NAMES ? selection_record : rename_record);
     if (files->stream >= 0) return;
   } else if (files->stream >= 0 && decoding_preview() && files->image.pixels) {
     image_read();
@@ -1666,6 +1733,18 @@ static void poll_tab(void) {
     enum SearchAction after = files->after_search;
     files->after_search = SEARCH_STAY;
     search_action(after);
+    desktop_invalidate();
+  } else if (files->request == RENAME_PLAN) {
+    struct RenameDraft *draft = files->rename_draft;
+    int changes = 0, blocked = 0;
+    for (int i = 0; i < draft->count; ++i) {
+      char state = draft->rows[i].state;
+      if (state == 'r') changes++;
+      else if (state != 's') blocked++;
+    }
+    draft->ready = !files->notice && result > 0 && WIFEXITED(status) && !WEXITSTATUS(status) && files->finished &&
+                   *draft->token && draft->count == draft->expected && changes == draft->changes && blocked == draft->blocked;
+    if (!draft->ready && !files->notice) notify(T_files_io);
     desktop_invalidate();
   } else if (files->request == SELECT_NAMES) {
     if (result > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0 && files->finished &&
@@ -2149,9 +2228,105 @@ static void begin_form(enum View view) {
   notify(0);
 }
 
+static void start_rename_batch(bool apply) {
+  struct RenameDraft *draft = files->rename_draft;
+  if (apply && (!draft->ready || draft->blocked || !draft->changes)) return;
+  if (files->child > 0) return;
+  if (!apply && (!*draft->input[0] || strlen(draft->input[0]) >= NAME || strchr(draft->input[0],'/') ||
+      (draft->mode == RENAME_REPLACE && (strlen(draft->input[1]) >= NAME || strchr(draft->input[1],'/'))))) {
+    notify(T_files_invalid);
+    return;
+  }
+  static const char *rules[] = {"prefix","suffix","replace"};
+  char *args[SELECTION_LIMIT+10] = {"agenticos","--files","--ui",apply ? "rename-apply" : "rename-preview",files->dir};
+  int count = 5;
+  if (apply) args[count++] = draft->token;
+  args[count++] = (char *)rules[draft->mode];
+  args[count++] = draft->input[0];
+  if (draft->mode == RENAME_REPLACE) args[count++] = draft->input[1];
+  memcpy(args+count,files->picked.names,(size_t)files->picked.count*sizeof *args);
+  args[count+files->picked.count] = NULL;
+  char *source = apply ? strdup(files->dir) : NULL;
+  if (apply && !source) { notify(T_files_io); return; }
+  if (!run_request(apply ? BATCH_RENAME : RENAME_PLAN,"/opt/agenticos/agenticos",args)) {
+    free(source);
+    return;
+  }
+  if (apply) {
+    files->batch_source = source;
+    files->batch_count = files->picked.count;
+    files->rename_skipped = draft->expected-draft->changes;
+    files->batch_selection = true;
+    files->batch_report = false;
+  } else {
+    clear_rename_preview(draft);
+    files->view = RENAME_RESULTS;
+    scroll_bar_show(&files->main_scroll,hal.millis());
+  }
+}
+
+static void begin_batch_rename(void) {
+  files->rename_draft = calloc(1,sizeof *files->rename_draft);
+  if (!files->rename_draft) { notify(T_files_io); return; }
+  remember_position();
+  files->view = RENAME_FORM;
+  desktop_discard_input();
+  notify(0);
+}
+
+static void back_from_rename(void) {
+  if (files->child > 0) {
+    if (files->request == BATCH_RENAME) return;
+    end_stream();
+    kill(files->child,SIGTERM);
+    files->request_cancelled = true;
+  }
+  if (files->view == RENAME_RESULTS) {
+    clear_rename_preview(files->rename_draft);
+    files->view = RENAME_FORM;
+  } else {
+    free_rename();
+    files->view = BROWSER;
+  }
+  desktop_discard_input();
+  notify(0);
+}
+
 char *files_editor(void) {
+  if (files && files->child <= 0 && files->view == RENAME_FORM)
+    return files->rename_draft->input[files->rename_draft->focus];
   return files && files->child <= 0 && (files->view == NEW_FOLDER || files->view == RENAME ||
                                  files->view == SEARCH_FORM || files->view == LOCATION_FORM) ? files->input : NULL;
+}
+
+static struct ControlRect rename_field(int w,int field) {
+  return (struct ControlRect){18,105+field*60,w-36,36};
+}
+
+static void focus_rename_field(int field) {
+  if (files->rename_draft->focus != field) desktop_commit_input();
+  files->rename_draft->focus = field;
+  input_caret_reset();
+  desktop_invalidate();
+}
+
+bool files_focus_input(int x,int y,int w) {
+  if (!files_editor()) return false;
+  y -= FILES_TAB_STRIP;
+  if (files->view != RENAME_FORM) return control_contains((struct ControlRect){18,64,w-36,38},x,y);
+  int fields = files->rename_draft->mode == RENAME_REPLACE ? 2 : 1;
+  for (int field = 0; field < fields; ++field)
+    if (control_contains(rename_field(w,field),x,y)) {
+      focus_rename_field(field);
+      return true;
+    }
+  return false;
+}
+
+bool files_editor_tab(bool down) {
+  if (!files_editor() || files->view != RENAME_FORM || files->rename_draft->mode != RENAME_REPLACE) return false;
+  if (down) focus_rename_field(1-files->rename_draft->focus);
+  return true;
 }
 
 void files_location_open(void) {
@@ -2163,6 +2338,7 @@ void files_location_open(void) {
 void files_accept(void) {
   char *name = files_editor();
   if (!name || desktop_commit_input()) return;
+  if (files->view == RENAME_FORM) { start_rename_batch(false); return; }
   if (files->view == LOCATION_FORM) {
     char path[PATH_MAX];
     if (!*name) { notify(T_files_invalid); return; }
@@ -2309,7 +2485,16 @@ static struct ControlRect permission_footer(int w,int h,bool apply) {
 }
 static unsigned mode_bit(int index) { return 1u << (MODE_CELLS-1-index); }
 static int max_top(int count, int visible) { return count > visible ? count-visible : 0; }
+static struct ListView rename_table(int w,int h) {
+  return list_view((struct ControlRect){18,83,w-54,h-156},ROW);
+}
 static struct ScrollBar file_bar(int w, int h) {
+  if (files->view == RENAME_RESULTS) {
+    struct ListView list = rename_table(w,h);
+    struct RenameDraft *draft = files->rename_draft;
+    return scroll_bar((struct ControlRect){w-34,list.area.y,22,list.area.h},
+                      (size_t)draft->count,(size_t)list.rows,(size_t)draft->top);
+  }
   if (files->view == PROPERTIES) {
     struct ListView list = info_list(w,h);
     return scroll_bar((struct ControlRect){w-34,list.area.y,22,list.area.h},
@@ -2754,6 +2939,8 @@ bool files_can_transfer(enum FileAction action) {
   if (!files || files->confirmation) return false;
   if (action == FILE_SELECT_ALL)
     return files->view == BROWSER && files->child <= 0 && files->total;
+  if (action == FILE_RENAME)
+    return files->view == BROWSER && files->child <= 0 && (files->picked.count > 1 || one_selected());
   if (action == FILE_FAVORITE) {
     char path[PATH_MAX];
     return favorite_available() && selected_folder_path(path);
@@ -2791,6 +2978,11 @@ void files_clear_transfer(void) {
 void files_transfer(enum FileAction action) {
   if (!files_can_transfer(action)) return;
   if (action == FILE_SELECT_ALL) { select_names(NULL,NULL); return; }
+  if (action == FILE_RENAME) {
+    if (files->picked.count > 1) begin_batch_rename();
+    else begin_form(RENAME);
+    return;
+  }
   if (action == FILE_FAVORITE) {
     char path[PATH_MAX];
     if (selected_folder_path(path)) change_favorite(path);
@@ -2874,7 +3066,11 @@ static void scroll_zip_to(size_t goal) {
 
 static void scroll_to(size_t goal) {
   scroll_bar_show(&files->main_scroll,hal.millis());
-  if (files->view == ZIP_CONTENT) {
+  if (files->view == RENAME_RESULTS) {
+    struct RenameDraft *draft = files->rename_draft;
+    size_t last = scroll_last((size_t)draft->count,(size_t)draft->visible);
+    draft->top = (int)(goal < last ? goal : last);
+  } else if (files->view == ZIP_CONTENT) {
     scroll_zip_to(goal);
   } else if (files->view == PROPERTIES) {
     size_t last = scroll_last((size_t)file_info_count(files->info),(size_t)files->info->visible);
@@ -2908,7 +3104,7 @@ static void scroll_to(size_t goal) {
 static bool file_pane(void) {
   if (files->confirmation) return false;
   return files->view == BROWSER || files->view == TRASH || files->view == SEARCH_RESULTS ||
-         (files->view == PROPERTIES && !files->info->editing_mode) || files->view == ZIP_CONTENT;
+         (files->view == PROPERTIES && !files->info->editing_mode) || files->view == ZIP_CONTENT || files->view == RENAME_RESULTS;
 }
 static bool tree_pane(int w) { return content_left(w) > 12 && (files->view == BROWSER || files->view == TRASH); }
 
@@ -2928,6 +3124,7 @@ static bool scrollbar_press(int x, int y, int w, int h) {
   size_t first = files->view == SEARCH_RESULTS ? (size_t)files->top : files->start+(size_t)files->top;
   if (files->view == PROPERTIES) first = (size_t)*file_info_top(files->info);
   if (files->view == ZIP_CONTENT) first = files->zip->first+(size_t)files->zip->top;
+  if (files->view == RENAME_RESULTS) first = (size_t)files->rename_draft->top;
   if (tree_pane(w) && x < content_left(w)) {
     bar = folder_bar(folder_rows(h));
     target = SCROLL_TREE;
@@ -2991,8 +3188,12 @@ void files_scroll_at(int x, int y, int w, int h, int lines) {
 
 void files_scroll(int lines) {
   if (!files || files->confirmation || !lines || (files->child > 0 && files->view != SEARCH_RESULTS &&
-      files->view != PROPERTIES && files->view != ZIP_CONTENT)) return;
-  if (files->view == TEXT) {
+      files->view != PROPERTIES && files->view != ZIP_CONTENT && files->view != RENAME_RESULTS)) return;
+  if (files->view == RENAME_RESULTS) {
+    struct RenameDraft *draft = files->rename_draft;
+    size_t last = scroll_last((size_t)draft->count,(size_t)draft->visible);
+    scroll_to(scroll_step((size_t)draft->top,last,lines));
+  } else if (files->view == TEXT) {
     files->text_scroll += 20 * lines;
     if (files->text_scroll > files->text_end) files->text_scroll = files->text_end;
     if (files->text_scroll < 0) files->text_scroll = 0;
@@ -3080,6 +3281,44 @@ static void select_usage_item(int step) {
 
 static int empty_trash_width(void) { return label_button_width(tr(T_files_empty_trash),148); }
 
+static struct ControlRect rename_mode_rect(int w,int mode) {
+  int step = (w-36)/RENAME_MODES;
+  return (struct ControlRect){18+mode*step,45,step-6,32};
+}
+
+static struct ControlRect rename_button(int w,int h,bool primary) {
+  unsigned caption = primary ? (files->view == RENAME_FORM ? T_files_batch_preview : T_files_rename) : T_back;
+  int width = label_button_width(tr(caption),106);
+  return (struct ControlRect){primary ? w-width-18 : 18,h-45,width,36};
+}
+
+static bool rename_can_apply(void) {
+  const struct RenameDraft *draft = files->rename_draft;
+  return files->child <= 0 && draft->ready && draft->changes && !draft->blocked;
+}
+
+static void tap_rename(int x,int y,int w,int h) {
+  if (control_contains(rename_button(w,h,false),x,y)) { back_from_rename(); return; }
+  if (files->child > 0) return;
+  if (control_contains(rename_button(w,h,true),x,y)) {
+    if (files->view == RENAME_FORM) files_accept();
+    else if (rename_can_apply()) start_rename_batch(true);
+    return;
+  }
+  if (files->view != RENAME_FORM) return;
+  struct RenameDraft *draft = files->rename_draft;
+  for (int mode = 0; mode < RENAME_MODES; ++mode)
+    if (control_contains(rename_mode_rect(w,mode),x,y)) {
+      desktop_commit_input();
+      draft->mode = (enum RenameMode)mode;
+      draft->focus = 0;
+      input_caret_reset();
+      notify(0);
+      return;
+    }
+  files_focus_input(x,y+FILES_TAB_STRIP,w);
+}
+
 static struct ControlRect empty_trash_button(int w) {
   int width = empty_trash_width();
   return (struct ControlRect){w-114-width,8,width,36};
@@ -3128,8 +3367,9 @@ void files_tap(int x, int y, int w, int h) {
     return;
   }
   if (file_pane() && (files->child <= 0 || files->request == SEARCH_FILES ||
-      files->view == PROPERTIES || files->view == ZIP_CONTENT) &&
+      files->view == PROPERTIES || files->view == ZIP_CONTENT || files->view == RENAME_RESULTS) &&
       scrollbar_press(x,y,w,h)) return;
+  if (files->view == RENAME_FORM || files->view == RENAME_RESULTS) { tap_rename(x,y,w,h); return; }
   if (files->view == ZIP_CONTENT) {
     if (hit(x,y,12,4,34,44)) back_from_zip();
     else if (files->zip->data && files->child <= 0 &&
@@ -3235,7 +3475,8 @@ void files_tap(int x, int y, int w, int h) {
   else if (!trash && hit(x,y,left,footer,88,36)) {
     if (one_selected()) open_entry_at(files->selection,false);
   }
-  else if (!trash && hit(x,y,left+94,footer,94,36)) begin_form(RENAME);
+  else if (!trash && files->picked.count > 1 && hit(x,y,left,footer,170,36)) files_transfer(FILE_RENAME);
+  else if (!trash && hit(x,y,left+94,footer,94,36)) files_transfer(FILE_RENAME);
   else if (!trash && hit(x,y,left+194,footer,116,36)) begin_form(NEW_FOLDER);
   else if (control_contains(info_button(w,h),x,y)) files_show_info();
   else if (control_contains(zip_action_button(w,h),x,y)) selected_zip_action();
@@ -3274,6 +3515,24 @@ static void key_permissions(unsigned key) {
 }
 
 bool files_key(unsigned key, bool down) {
+  if (files && (files->view == RENAME_FORM || files->view == RENAME_RESULTS)) {
+    if (!down) return true;
+    if (key == KEY_ESCAPE) { back_from_rename(); return true; }
+    if (files->view == RENAME_RESULTS) {
+      struct RenameDraft *draft = files->rename_draft;
+      if (key == KEY_TAB && rename_can_apply()) {
+        draft->accept_focused = !draft->accept_focused;
+        desktop_invalidate();
+      } else if (key == KEY_ENTER || key == KEY_KP_ENTER) {
+        if (rename_can_apply() && draft->accept_focused) start_rename_batch(true);
+      } else if (key == KEY_HOME) scroll_to(0);
+      else if (key == KEY_END) scroll_to((size_t)draft->count);
+      else if (key == KEY_UP || key == KEY_DOWN) files_scroll(key == KEY_UP ? -1 : 1);
+      else if (key == KEY_PAGEUP || key == KEY_PAGEDOWN)
+        files_scroll(key == KEY_PAGEUP ? -draft->visible : draft->visible);
+    }
+    return true;
+  }
   if (files && files->confirmation) {
     if (down) {
       if (key == KEY_ESCAPE) finish_confirmation(false);
@@ -3367,7 +3626,7 @@ bool files_key(unsigned key, bool down) {
     }
     else if (!trash && key == KEY_SPACE && one_selected()) open_entry_at(files->selection,true);
     else if (!trash && key == KEY_DELETE) files_transfer(FILE_TRASH);
-    else if (!trash && key == KEY_F2) begin_form(RENAME);
+    else if (!trash && key == KEY_F2) files_transfer(FILE_RENAME);
     else if (key == KEY_BACKSPACE) { if (trash) list(*files->dir ? files->dir : ".", 0); else open_parent(files->dir); }
     else if (key == KEY_HOME) list(".", 0);
     else if (key == KEY_PAGEUP) files_scroll(-files->visible);
@@ -3772,8 +4031,64 @@ static void draw_zip_button(int w, int h) {
   row_label(button.x,button.y,button.w,button.h,"ZIP",INK,1,true);
 }
 
+static void draw_batch_rename(int w,int h) {
+  struct RenameDraft *draft = files->rename_draft;
+  bool form = files->view == RENAME_FORM;
+  char summary[160];
+  row_label(18,9,w-66,28,tr(form ? T_files_batch_rename : T_files_batch_preview),INK,1,false);
+  if (form) {
+    static const unsigned captions[] = {T_files_rename_prefix,T_files_rename_suffix,T_files_rename_replace};
+    for (int mode = 0; mode < RENAME_MODES; ++mode) {
+      struct ControlRect button = rename_mode_rect(w,mode);
+      bool selected = mode == (int)draft->mode;
+      control_face(button.x,button.y,button.w,button.h,selected);
+      row_label(button.x+6,button.y,button.w-12,button.h,tr(captions[mode]),selected ? PAPER : INK,1,true);
+    }
+    int fields = draft->mode == RENAME_REPLACE ? 2 : 1;
+    for (int i = 0; i < fields; ++i) {
+      struct ControlRect field = rename_field(w,i);
+      unsigned hint = draft->mode == RENAME_REPLACE ? (i ? T_files_rename_with : T_files_rename_find) : T_files_rename_text;
+      bool focus = window_focus() == WIN_FILES && draft->focus == i;
+      row_label(field.x,field.y-24,field.w,22,tr(hint),DIM,1,false);
+      control_field(field.x,field.y,field.w,field.h,focus);
+      input_draw_line(field.x+8,field.y+10,field.x+field.w-8,draft->input[i],"",focus);
+    }
+    snprintf(summary,sizeof summary,tr(T_files_selected_count),(unsigned)files->picked.count);
+  } else {
+    struct ListView list = rename_table(w,h);
+    int status = 100, width = (list.area.w-status)/2;
+    draft->visible = list.rows;
+    draft->top = (int)scroll_step((size_t)draft->top,scroll_last((size_t)draft->count,(size_t)list.rows),0);
+    row_label(list.area.x+8,52,width-16,28,tr(T_files_rename_old),DIM,1,false);
+    row_label(list.area.x+width+8,52,width-16,28,tr(T_files_rename_new),DIM,1,false);
+    for (int i = 0; i < list.rows && draft->top+i < draft->count; ++i) {
+      struct ControlRect row = list_view_row(list,i);
+      const struct RenameRow *entry = &draft->rows[draft->top+i];
+      unsigned state = entry->state == 's' ? T_files_rename_same : entry->state == 'c' ? T_files_rename_conflict :
+                       entry->state == 'i' ? T_files_rename_invalid_name : entry->state == 'm' ? T_io_gone : T_files_rename;
+      list_view_row_draw(row,false,(draft->top+i)%2 != 0);
+      row_label(row.x+8,row.y,width-16,row.h,entry->old,INK,1,false);
+      row_label(row.x+width+8,row.y,width-16,row.h,*entry->new ? entry->new : "—",INK,1,false);
+      row_label(row.x+2*width,row.y,status-4,row.h,tr(state),entry->state == 'c' ? 0x9b2922 : DIM,1,true);
+    }
+    scroll_bar_draw(file_bar(w,h),&files->main_scroll);
+    snprintf(summary,sizeof summary,tr(T_files_rename_summary),(unsigned)draft->changes,(unsigned)draft->blocked);
+  }
+  if (files->child > 0) linux_activity(w-43,15,ACCENT);
+  row_label(18,h-74,w-36,25,files->notice ? tr(files->notice) : files->child > 0 && files->request == BATCH_RENAME ?
+            tr(T_files_rename_working) : summary,files->notice ? INK : DIM,1,false);
+  struct ControlRect back = rename_button(w,h,false), action = rename_button(w,h,true);
+  if (files->child <= 0 || files->request == RENAME_PLAN)
+    control_action(back.x,back.y,back.w,IC_BACK,tr(form ? T_cancel_action : T_back),!form && !draft->accept_focused);
+  if (form || rename_can_apply())
+    control_action(action.x,action.y,action.w,form ? IC_SEARCH : IC_CHECK,
+                   tr(form ? T_files_batch_preview : T_files_rename),form || draft->accept_focused);
+  else row_label(action.x,action.y,action.w,action.h,tr(T_files_rename),DIM,1,true);
+}
+
 static void files_draw_body(int w, int h, bool folder_menu) {
   if (!files) { label(18,20,tr(T_files_io),INK,1,w-18); return; }
+  if (files->view == RENAME_FORM || files->view == RENAME_RESULTS) { draw_batch_rename(w,h); return; }
   files->preview_w = w - 2 * PREVIEW_EDGE;
   files->preview_h = h - PREVIEW_TOP - PREVIEW_FOOT - 12;
   bool busy = files->child > 0;
@@ -3938,6 +4253,8 @@ static void files_draw_body(int w, int h, bool folder_menu) {
         control_action(left,footer,88,IC_OPEN,tr(T_open),true);
         control_action(left+94,footer,94,IC_NEW,tr(T_files_rename),false);
       }
+      if (!trash && files->picked.count > 1)
+        control_action(left,footer,170,IC_NEW,tr(T_files_batch_rename),false);
       if (!trash && *files->dir) control_action(left+194,footer,116,IC_FOLDER,tr(T_files_new),false);
       draw_info_button(w,h);
       draw_zip_button(w,h);

@@ -7,6 +7,8 @@ mod favorites;
 mod image_preview;
 #[path = "files/info.rs"]
 mod info;
+#[path = "files/rename_batch.rs"]
+mod rename_batch;
 #[path = "files/search.rs"]
 mod search;
 #[path = "files/transfer.rs"]
@@ -31,7 +33,7 @@ const PAGE: usize = 24;
 const SELECTION_LIMIT: usize = 1024;
 const PREVIEW: usize = 8192;
 const USAGE: &str = "請執行 agenticos --files --help 查看檔案與垃圾桶指令";
-const HELP: &str = "一般 Linux 檔案操作\n  ls 目錄                         列出內容\n  find 目錄 -iname '*關鍵字*'       搜尋檔名\n  head -c 8192 檔案                預覽檔案開頭\n  mkdir 目錄                       新增資料夾\n  cp -Rn 來源 目的目錄              複製並保留同名項目\n  mv -n 來源 目的路徑               移動或更名並保留同名項目\n\nAgenticOS 檔案副本\n  agenticos --files duplicate 路徑    在同一資料夾建立副本並輸出路徑\n\nAgenticOS 垃圾桶\n  agenticos --files trash 路徑\n  agenticos --files trash-list [起始項目]\n  agenticos --files restore 項目識別碼\n  agenticos --files trash-empty --yes   永久移除垃圾桶內容\n\nAgenticOS 常用資料夾\n  agenticos --files favorites\n  agenticos --files favorite-add 目錄\n  agenticos --files favorite-remove 路徑";
+const HELP: &str = "一般 Linux 檔案操作\n  ls 目錄                         列出內容\n  find 目錄 -iname '*關鍵字*'       搜尋檔名\n  head -c 8192 檔案                預覽檔案開頭\n  mkdir 目錄                       新增資料夾\n  cp -Rn 來源 目的目錄              複製並保留同名項目\n  mv -n 來源 目的路徑               移動或更名並保留同名項目\n\nAgenticOS 檔案副本\n  agenticos --files duplicate 路徑    在同一資料夾建立副本並輸出路徑\n\nAgenticOS 批次更名\n  agenticos --files rename-preview 目錄 規則 檔名…\n  agenticos --files rename-apply 目錄 預覽識別碼 規則 檔名…\n  規則為 prefix 文字、suffix 文字或 replace 尋找文字 替換文字。\n\nAgenticOS 垃圾桶\n  agenticos --files trash 路徑\n  agenticos --files trash-list [起始項目]\n  agenticos --files restore 項目識別碼\n  agenticos --files trash-empty --yes   永久移除垃圾桶內容\n\nAgenticOS 常用資料夾\n  agenticos --files favorites\n  agenticos --files favorite-add 目錄\n  agenticos --files favorite-remove 路徑";
 
 struct Entry {
     name: OsString,
@@ -304,12 +306,7 @@ enum Batch<'a> {
     Trash,
 }
 
-fn batch_files(
-    directory: &Path,
-    names: &[OsString],
-    op: Batch<'_>,
-    out: &mut impl Write,
-) -> io::Result<()> {
+fn validate_batch_names(directory: &Path, names: &[OsString]) -> io::Result<()> {
     let mut seen = HashSet::new();
     if !directory.is_absolute()
         || names.is_empty()
@@ -321,6 +318,16 @@ fn batch_files(
     {
         return Err(ErrorKind::InvalidInput.into());
     }
+    Ok(())
+}
+
+fn batch_files(
+    directory: &Path,
+    names: &[OsString],
+    op: Batch<'_>,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    validate_batch_names(directory, names)?;
     let mut failures = Vec::new();
     for (index, name) in names.iter().enumerate() {
         let path = directory.join(name);
@@ -335,13 +342,17 @@ fn batch_files(
             failures.push((index, err.kind()));
         }
     }
+    write_batch(out, names.len(), &failures)
+}
+
+fn write_batch(out: &mut impl Write, count: usize, failures: &[(usize, ErrorKind)]) -> io::Result<()> {
     writeln!(
         out,
         "B\t{}\t{}",
-        names.len() - failures.len(),
+        count - failures.len(),
         failures.len()
     )?;
-    for (index, kind) in failures {
+    for &(index, kind) in failures {
         writeln!(out, "{index}\t{}", file_error(kind))?;
     }
     Ok(())
@@ -600,6 +611,9 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool) -> io::Result<()> 
         }
         [cmd, dir, names @ ..] if ui && cmd == "duplicate-set" => {
             batch_files(Path::new(dir), names, Batch::Duplicate, out)
+        }
+        [cmd, dir, rules @ ..] if cmd == "rename-preview" || cmd == "rename-apply" => {
+            rename_batch::run(Path::new(dir), rules, cmd == "rename-apply", out, ui)
         }
         [cmd] if cmd == "favorites" => favorites::run(None, out, ui),
         [cmd, path] if cmd == "favorite-add" => {

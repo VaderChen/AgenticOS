@@ -1,0 +1,307 @@
+use super::{hex, label, validate_batch_names, write_batch};
+use rustix::{
+    fs::{self, AtFlags, FileType, Mode, OFlags, RenameFlags, Stat},
+    io::Errno,
+};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashMap,
+    ffi::{OsStr, OsString},
+    io::{self, ErrorKind, Write},
+    os::unix::ffi::{OsStrExt, OsStringExt},
+    path::Path,
+};
+
+enum Rule<'a> {
+    Prefix(&'a [u8]),
+    Suffix(&'a [u8]),
+    Replace(&'a [u8], &'a [u8]),
+}
+
+impl<'a> Rule<'a> {
+    fn parse(args: &'a [OsString]) -> io::Result<(Self, &'a [OsString])> {
+        let invalid = || io::Error::new(ErrorKind::InvalidInput, "批次更名規則無效");
+        let fragment = |part: &'a OsStr| {
+            let bytes = part.as_bytes();
+            (bytes.len() <= 255 && !bytes.contains(&b'/') && !bytes.contains(&0))
+                .then_some(bytes)
+                .ok_or_else(invalid)
+        };
+        let [kind, first, rest @ ..] = args else {
+            return Err(invalid());
+        };
+        let first = fragment(first)?;
+        if first.is_empty() {
+            return Err(invalid());
+        }
+        match (kind.to_str(), rest) {
+            (Some("prefix"), _) => Ok((Self::Prefix(first), rest)),
+            (Some("suffix"), _) => Ok((Self::Suffix(first), rest)),
+            (Some("replace"), [replacement, names @ ..]) => {
+                Ok((Self::Replace(first, fragment(replacement)?), names))
+            }
+            _ => Err(invalid()),
+        }
+    }
+
+    fn name(&self, old: &OsStr, folder: bool) -> Option<OsString> {
+        let path = Path::new(old);
+        let stem = if folder { old } else { path.file_stem()? }.as_bytes();
+        let tail = &old.as_bytes()[stem.len()..];
+        let mut name = Vec::with_capacity(old.len());
+        match *self {
+            Self::Prefix(text) => {
+                name.extend_from_slice(text);
+                name.extend_from_slice(stem);
+            }
+            Self::Suffix(text) => {
+                name.extend_from_slice(stem);
+                name.extend_from_slice(text);
+            }
+            Self::Replace(find, replacement) => {
+                let mut left = stem;
+                while let Some(offset) = left.windows(find.len()).position(|part| part == find) {
+                    name.extend_from_slice(&left[..offset]);
+                    name.extend_from_slice(replacement);
+                    if name.len() > 255 {
+                        return None;
+                    }
+                    left = &left[offset + find.len()..];
+                }
+                name.extend_from_slice(left);
+            }
+        }
+        if name.is_empty() || name.len() + tail.len() > 255 {
+            return None;
+        }
+        name.extend_from_slice(tail);
+        (!matches!(name.as_slice(), b"." | b"..")).then(|| OsString::from_vec(name))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum State {
+    Change,
+    Same,
+    Conflict,
+    Invalid,
+    Missing,
+}
+
+impl State {
+    fn code(self) -> &'static str {
+        match self {
+            Self::Change => "r",
+            Self::Same => "s",
+            Self::Conflict => "c",
+            Self::Invalid => "i",
+            Self::Missing => "m",
+        }
+    }
+    fn description(self) -> &'static str {
+        match self {
+            Self::Change => "更名",
+            Self::Same => "名稱相同",
+            Self::Conflict => "名稱已被占用",
+            Self::Invalid => "名稱無效",
+            Self::Missing => "來源已移除",
+        }
+    }
+    fn blocked(self) -> bool {
+        !matches!(self, Self::Change | Self::Same)
+    }
+}
+
+struct Change<'a> {
+    old: &'a OsStr,
+    new: Option<OsString>,
+    stat: Option<Stat>,
+    state: State,
+}
+
+fn snapshot(hash: &mut Sha256, stat: &Stat) {
+    hash.update(stat.st_dev.to_le_bytes());
+    hash.update(stat.st_ino.to_le_bytes());
+    hash.update(stat.st_ctime.to_le_bytes());
+    hash.update(stat.st_ctime_nsec.to_le_bytes());
+}
+
+pub(super) fn run(
+    dir: &Path,
+    args: &[OsString],
+    apply: bool,
+    out: &mut impl Write,
+    ui: bool,
+) -> io::Result<()> {
+    let (token, rules) = if apply {
+        let (token, rules) = args.split_first().ok_or(ErrorKind::InvalidInput)?;
+        (Some(token.as_os_str()), rules)
+    } else {
+        (None, args)
+    };
+    let (rule, names) = Rule::parse(rules)?;
+    let dir = std::fs::canonicalize(dir)?;
+    validate_batch_names(&dir, names)?;
+    let fd = fs::open(
+        &dir,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        Mode::empty(),
+    )?;
+    let mut plan = Vec::with_capacity(names.len());
+    let mut targets = HashMap::new();
+    for old in names {
+        let stat = match fs::statat(&fd, old, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => Some(stat),
+            Err(Errno::NOENT) => None,
+            Err(error) => return Err(error.into()),
+        };
+        let new = stat.as_ref().and_then(|stat| {
+            rule.name(
+                old,
+                FileType::from_raw_mode(stat.st_mode) == FileType::Directory,
+            )
+        });
+        let state = match new.as_deref() {
+            Some(new) if new == old => State::Same,
+            Some(new) => {
+                *targets.entry(new.to_owned()).or_insert(0) += 1;
+                State::Change
+            }
+            None if stat.is_none() => State::Missing,
+            None => State::Invalid,
+        };
+        plan.push(Change {
+            old,
+            new,
+            stat,
+            state,
+        });
+    }
+    let mut hash = Sha256::new();
+    hash.update(dir.as_os_str().as_bytes());
+    hash.update([0]);
+    let folder = fs::fstat(&fd)?;
+    hash.update(folder.st_dev.to_le_bytes());
+    hash.update(folder.st_ino.to_le_bytes());
+    for row in &mut plan {
+        if row.state == State::Change {
+            let new = row.new.as_deref().unwrap();
+            let exists = match fs::statat(&fd, new, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(_) => true,
+                Err(Errno::NOENT) => false,
+                Err(error) => return Err(error.into()),
+            };
+            if exists || targets[new] > 1 {
+                row.state = State::Conflict;
+            }
+        }
+        hash.update(row.old.as_bytes());
+        hash.update([0]);
+        if let Some(new) = &row.new {
+            hash.update(new.as_bytes());
+        }
+        hash.update([0]);
+        hash.update(row.state.code());
+        if let Some(stat) = &row.stat {
+            snapshot(&mut hash, stat);
+        }
+    }
+    let fingerprint = hex(OsStr::from_bytes(&hash.finalize()));
+    let changes = plan.iter().filter(|row| row.state == State::Change).count();
+    let blocked = plan.iter().filter(|row| row.state.blocked()).count();
+    if let Some(token) = token {
+        if token != OsStr::new(&fingerprint) {
+            return Err(io::Error::new(
+                ErrorKind::StaleNetworkFileHandle,
+                "項目或名稱已變更，請重新預覽",
+            ));
+        }
+        if blocked > 0 || changes == 0 {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "請先處理預覽中的名稱衝突或無效項目",
+            ));
+        }
+        let mut failures = Vec::new();
+        for (index, row) in plan
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.state == State::Change)
+        {
+            let expected = row.stat.as_ref().unwrap();
+            let result = fs::statat(&fd, row.old, AtFlags::SYMLINK_NOFOLLOW).and_then(|current| {
+                if current.st_dev != expected.st_dev || current.st_ino != expected.st_ino {
+                    return Err(Errno::STALE);
+                }
+                fs::renameat_with(
+                    &fd,
+                    row.old,
+                    &fd,
+                    row.new.as_deref().unwrap(),
+                    RenameFlags::NOREPLACE,
+                )
+            });
+            if let Err(error) = result {
+                failures.push((index, io::Error::from(error).kind()));
+            }
+        }
+        if ui {
+            return write_batch(out, plan.len(), &failures);
+        }
+        writeln!(
+            out,
+            "已更名 {} 項，{} 項維持原名，{} 項失敗。",
+            changes - failures.len(),
+            plan.len() - changes,
+            failures.len()
+        )?;
+        for (index, kind) in &failures {
+            writeln!(
+                out,
+                "{}\t{}",
+                plan[*index].old.to_string_lossy().escape_debug(),
+                io::Error::from(*kind)
+            )?;
+        }
+        out.flush()?;
+        return if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(io::Error::other("部分項目更名失敗"))
+        };
+    }
+
+    if ui {
+        writeln!(
+            out,
+            "M\t{fingerprint}\t{}\t{changes}\t{blocked}",
+            plan.len()
+        )?;
+    } else {
+        writeln!(out, "{fingerprint}\t{}\t{changes}\t{blocked}", plan.len())?;
+    }
+    for row in plan {
+        let state = if ui {
+            row.state.code()
+        } else {
+            row.state.description()
+        };
+        if ui {
+            writeln!(
+                out,
+                "{state}\t{}\t{}",
+                label(row.old),
+                row.new.as_deref().map(label).unwrap_or_default()
+            )?;
+        } else {
+            let new = row.new.as_deref().unwrap_or_default().to_string_lossy();
+            writeln!(
+                out,
+                "{state}\t{}\t{}",
+                row.old.to_string_lossy().escape_debug(),
+                new.escape_debug()
+            )?;
+        }
+    }
+    Ok(())
+}

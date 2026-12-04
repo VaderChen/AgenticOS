@@ -2064,6 +2064,82 @@ static void verify_drag_and_drop(const char *home) {
   puts("資料夾、目錄樹、常用資料夾和分頁的拖放、取消、同名保護與跨磁碟複製驗證通過。");
 }
 
+static void verify_batch_rename(const char *home) {
+  const int reports = 30;
+  char dir[PATH_MAX], source[PATH_MAX], target[PATH_MAX], parked[PATH_MAX];
+  struct stat owner;
+  assert(!stat(home,&owner) && path_in(home,"批次更名測試",dir,sizeof dir));
+  assert(!mkdir(dir,0755) && !chown(dir,owner.st_uid,owner.st_gid));
+  for (int i = 0; i < reports; ++i) {
+    assert(snprintf(source,sizeof source,"%s/report-%02d.txt",dir,i) > 0);
+    FILE *entry = fopen(source,"w");
+    assert(entry && !fclose(entry));
+  }
+  assert(path_in(dir,"保留.log",parked,sizeof parked));
+  FILE *unchanged = fopen(parked,"w");
+  assert(unchanged && !fclose(unchanged));
+  window_open(WIN_FILES);
+  files_open();
+  finish();
+  list(dir,0);
+  finish();
+  render(NULL);
+  files_transfer(FILE_SELECT_ALL);
+  finish();
+  assert(files->picked.count == reports+1);
+  const struct Window *window = window_get(WIN_FILES);
+  int w = window->w-4, h = window->h-40-FILES_TAB_STRIP;
+
+  menu_key(KEY_F2);
+  assert(files->view == RENAME_FORM && files_editor());
+  snprintf(files_editor(),PATH_MAX,"新-");
+  assert(path_in(dir,"新-report-00.txt",target,sizeof target));
+  FILE *occupied = fopen(target,"w");
+  assert(occupied && !fclose(occupied));
+  files_accept();
+  finish();
+  assert(files->view == RENAME_RESULTS && files->rename_draft->ready);
+  assert(files->rename_draft->count == reports+1 && files->rename_draft->blocked == 1 && !rename_can_apply());
+  assert(!unlink(target));
+  menu_key(KEY_ESCAPE);
+  assert(files->view == RENAME_FORM && !strcmp(files_editor(),"新-"));
+  files_accept();
+  finish();
+  assert(rename_can_apply());
+  assert(path_in(dir,"report-00.txt",source,sizeof source) && path_in(dir,"外部保留.txt",parked,sizeof parked));
+  assert(!rename(source,parked));
+  FILE *replacement = fopen(source,"w");
+  assert(replacement && !fclose(replacement));
+  struct ControlRect apply = rename_button(w,h,true);
+  files_tap(apply.x+10,apply.y+10,w,h);
+  finish();
+  assert(files->notice == T_files_rename_stale && !rename_can_apply() && access(target,F_OK) != 0);
+
+  menu_key(KEY_ESCAPE);
+  struct ControlRect replace = rename_mode_rect(w,RENAME_REPLACE);
+  files_tap(replace.x+10,replace.y+10,w,h);
+  snprintf(files_editor(),PATH_MAX,"report");
+  menu_key(KEY_TAB);
+  assert(files->rename_draft->focus == 1);
+  snprintf(files_editor(),PATH_MAX,"備份");
+  files_accept();
+  finish();
+  assert(rename_can_apply() && files->rename_draft->changes == reports);
+  render(getenv("AOS_FILES_RENAME_SCREENSHOT"));
+  files_scroll(100);
+  assert(files->rename_draft->top > 0 && !access(source,F_OK));
+  menu_key(KEY_ENTER);
+  assert(!files->child && files->view == RENAME_RESULTS);
+  menu_key(KEY_TAB);
+  menu_key(KEY_ENTER);
+  finish();
+  assert(files->view == BROWSER && !files->rename_draft && files->batch_report);
+  assert(files->batch_done == reports && !files->batch_failed && access(source,F_OK) != 0);
+  assert(path_in(dir,"備份-29.txt",target,sizeof target) && !access(target,F_OK));
+  assert(path_in(dir,"保留.log",target,sizeof target) && !access(target,F_OK));
+  puts("批次更名的預覽捲動、同名保護、來源替換檢查及副檔名保留驗證通過。");
+}
+
 int main(int argc, char **argv) {
   assert(argc == 2);
   const char *home = argv[1];
@@ -2283,6 +2359,7 @@ int main(int argc, char **argv) {
     verify_permission_editor(home);
   }
   if (getenv("AOS_FILES_VOLUME_SMOKE")) verify_sidebar_volumes(home);
+  if (getenv("AOS_FILES_RENAME_SMOKE")) verify_batch_rename(home);
   puts(legacy ? "舊版檔案服務相容性及檔案視窗煙霧測試通過。" :
                  "檔案視窗的路徑與歷程、常用資料夾、排序、右鍵操作、ZIP、資訊、分頁、搜尋、預覽與縮放驗證通過。");
 }

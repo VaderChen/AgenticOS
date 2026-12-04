@@ -495,6 +495,8 @@ HTTPS 執行 HEAD 並回報狀態碼。SSH 驗證主機公鑰及登入，SFTP �
 
 在資料夾的檔案清單可按 Ctrl 或 Command 點選多個項目，也可按住 Shift 點選一段範圍。Ctrl+A、Command+A 或右鍵的「全選」會選取當前清單中符合隱藏項目設定的所有項目。每次最多選取 1,024 項，捲動或切換分頁會保留各分頁的選取。右鍵點已選項目可對整組複製、剪下或移入垃圾桶。批次操作結束會顯示成功與失敗的數量，並更新受影響的目錄分頁。剪下後貼上若有部分失敗，可將尚未搬移的項目貼到其他位置。[Finder 選取操作](https://support.apple.com/en-euro/guide/mac-help/mchlp1378/27/mac/27)
 
+選取多個項目後，按 F2、點「批次更名」，或在右鍵選單選「更名」。可加入前綴、加入後綴或取代檔名中的文字。檔案副檔名會保留，資料夾則使用完整名稱。預覽表可捲動查看所有項目，名稱被占用或來源變更時，請調整規則並重新預覽。套用時，檔案系統若在操作期間拒絕個別項目，畫面會統計結果並保留失敗項目的選取。終端機可先執行 `agenticos --files rename-preview . suffix -備份 a.txt b.txt`，再以首列的預覽識別碼執行 `agenticos --files rename-apply . 識別碼 suffix -備份 a.txt b.txt`。[Finder 批次更名](https://support.apple.com/en-gb/guide/mac-help/mchlp1144/27/mac/27)
+
 可將右側清單的一個或多個項目拖到資料夾、左側目錄樹、常用資料夾或其他已開啟的資料夾分頁。有效的放置目標會加上描邊並顯示操作。放開時同磁碟移動，跨磁碟複製並保留來源。按住 Alt 放開可複製，按 Esc 可取消。放置沿用原有的同名保護、處理動畫與批次結果，也可以繼續用鍵盤剪貼。[Finder 拖放操作](https://support.apple.com/en-gb/guide/mac-help/mh26885/27/mac/27)
 
 終端機可用 `cp -Rn 來源 目的目錄` 複製，或 `mv -n 來源 目的路徑` 移動並保留同名項目。桌面會在資料完整複製後才顯示新項目，處理期間顯示等待動畫。[BusyBox 指令手冊](https://busybox.net/BusyBox.html)
