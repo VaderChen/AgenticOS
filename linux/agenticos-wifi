@@ -85,10 +85,6 @@ EOF
             publish_status "online $joined"
         elif [ $((count-lease_start)) -gt 17 ]; then publish_status no_lease;
         else publish_status dhcp; fi
-        if [ -n "$addr" ] && [ ! -f "$state/time-started" ]; then
-            ntpd -p time.cloudflare.com -p pool.ntp.org || :
-            touch "$state/time-started"
-        fi
         if [ $((count % 60)) -eq 0 ] && [ "$(date +%s)" -ge 1735689600 ]; then date +%s > /var/lib/agenticos-dev/last-clock; fi
     else
         if [ -n "$dhcp_pid" ]; then kill "$dhcp_pid" 2>/dev/null || :; dhcp_pid=; ip -4 addr flush dev "$interface"; fi

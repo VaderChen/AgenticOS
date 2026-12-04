@@ -23,7 +23,7 @@ cp "$src"/fonts/* "$stage/fonts/"
 cp kernel/third_party/md4c/LICENSE.md "$stage/licenses/MD4C-LICENSE.md"
 cp assets/NOTICE.txt assets/GPL-2.0.txt assets/OFL.txt assets/Apache-2.0.txt linux/third_party/STB-LICENSE "$stage/licenses/"
 cp linux/install-desktop linux/install-toolchain linux/install-webview linux/agenticos-dev linux/60-agenticos.conf "$stage/"
-cp linux/agenticos-wifi linux/agenticos-dhcp linux/agenticos-kernel "$stage/"
+cp linux/agenticos-wifi linux/agenticos-dhcp linux/agenticos-time linux/agenticos-kernel "$stage/"
 if [ "$arch" = ARM64 ]; then
     mkdir -p "$stage/TB-X705F"
     cp linux/tablet-* linux/tablet.inittab "$stage/TB-X705F/"

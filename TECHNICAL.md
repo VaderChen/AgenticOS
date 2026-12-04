@@ -539,6 +539,10 @@ Linux 繁體中文朗讀使用離線的 PrimeTTS 台灣華語女聲與小麥注�
 
 要確認目前時間與校時狀態，可問 Agent「系統時間不準，網路校時有生效嗎？」或執行 `agenticos-monitor clock-status --json`。工具用同一個時間點產生 UTC 和本機時間，列出可讀取的 Linux 時鐘來源，以及核心回報的同步狀態、旗標、時間偏移、頻率修正和誤差估計。偏移統一以奈秒顯示，最大與估計誤差維持微秒。核心介面遭限制時仍會顯示時間，`kernel` 為 `null`，原因列於 `kernel_error`。這是本機唯讀查詢。NTP 伺服器的可達性與實際時間誤差需與外部時間來源比對。[Linux adjtimex 手冊](https://www.man7.org/linux/man-pages/man2/adjtimex.2.html)
 
+標準版與 P10 的網路校時服務在背景等候 IPv4 或 IPv6 預設路由。接上有線網路或 Wi-Fi 後，便啟動 BusyBox NTP 用戶端，沿用 `time.cloudflare.com` 與 `pool.ntp.org`。用戶端會重試同儕，若程序退出則由 OpenRC 或 P10 的 BusyBox init 接手重啟。P10 開機時仍可使用內部儲存的時間紀錄作為起點。[BusyBox ntpd 說明](https://busybox.net/BusyBox.html) · [OpenRC 程序監督說明](https://github.com/OpenRC/openrc/blob/master/supervise-daemon-guide.md)
+
+Linux 6.18.66 的 x64 與 ARM64 虛擬機分別以 IPv4 和 IPv6 預設路由啟動校時，使用隔離的本機 NTP 來源。兩個客體都等到路由出現才發出請求，核心隨後回報 `TIME_OK`。暫時切斷再恢復網路後，原來的 NTP 程序繼續查詢同儕。另在 Alpine 驗證了 OpenRC 異常重啟與停止，以及標準版和 P10 的預設開機入口。
+
 可問 Agent「查這個檔案的權限與修改時間」，並提供 Linux 主機上的絕對路徑。Agent 透過 `stat` 讀取檔案類型、位元組大小、權限、UID、GID、inode、硬連結數與修改時間。指定符號連結時，即使目標已刪除，仍可查詢連結本身的屬性。
 
 要查安裝目錄實際使用哪個檔案系統，可以問 Agent「查 `/var/lib/agenticos-dev` 所在掛載點」，或在 Linux 終端機執行 `findmnt --target /var/lib/agenticos-dev`。Agent 會列出掛載點、來源、檔案系統、裝置編號與掛載選項，其中 `ro` 表示唯讀，`rw` 表示可讀寫。[findmnt 使用手冊](https://man7.org/linux/man-pages/man8/findmnt.8.html)

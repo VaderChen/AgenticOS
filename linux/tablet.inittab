@@ -4,6 +4,7 @@
 ::sysinit:/sbin/tablet-audio
 ::respawn:/sbin/tablet-session
 ::respawn:/sbin/tablet-wifi
+::respawn:/opt/agenticos/agenticos-time
 ::respawn:/sbin/tablet-bluetooth
 ::respawn:/sbin/tablet-getty
 ::ctrlaltdel:/sbin/reboot

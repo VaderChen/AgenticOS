@@ -1,0 +1,7 @@
+#!/sbin/openrc-run
+description="AgenticOS 網路校時"
+command=/opt/agenticos/agenticos-time
+supervisor=supervise-daemon
+respawn_delay=5
+respawn_max=0
+depend() { need localmount; after networking; provide ntp-client; }

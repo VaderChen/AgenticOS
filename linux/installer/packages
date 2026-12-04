@@ -30,7 +30,7 @@ while read -r component version; do
     desktop)
       deps="busybox-binsh busybox alpine-baselayout agenticos-fonts"
       for n in agenticos agenticos-desktop agenticos-jail agenticos-wifi-profile sparse-image; do put "$a/$n" "opt/agenticos/$n" 755; done
-      for n in agenticos-dhcp agenticos-wifi compact-system-images; do put "linux/$n" "opt/agenticos/$n" 755; done
+      for n in agenticos-dhcp agenticos-wifi agenticos-time compact-system-images; do put "linux/$n" "opt/agenticos/$n" 755; done
       put linux/agenticos-dev usr/local/bin/agenticos-dev 755
       put linux/agenticos-kernel usr/local/sbin/agenticos-kernel 755
       put "$a/agenticos-monitor" usr/local/bin/agenticos-monitor 755
@@ -49,6 +49,7 @@ while read -r component version; do
       put assets/boot/agenticos.gif opt/agenticos/agenticos-boot.gif 644
       for f in assets/NOTICE.txt assets/GPL-2.0.txt assets/OFL.txt assets/Apache-2.0.txt linux/third_party/STB-LICENSE kernel/third_party/md4c/LICENSE.md; do put "$f" "usr/share/licenses/agenticos/${f##*/}" 644; done
       put linux/installer/agenticos.openrc etc/init.d/agenticos 755
+      put linux/installer/agenticos-time.openrc etc/init.d/agenticos-time 755
       put linux/installer/local-ai usr/local/libexec/agenticos-local-ai 755
       put linux/installer/local-ai-server usr/local/libexec/agenticos-local-ai-server 755
       put linux/installer/local-ai.openrc etc/init.d/agenticos-local-ai 755

@@ -9,6 +9,7 @@ for user in agenticos agenticos-browser; do
 done
 mkdir -p /etc/runlevels/default
 ln -snf /etc/init.d/agenticos /etc/runlevels/default/agenticos
+ln -snf /etc/init.d/agenticos-time /etc/runlevels/default/agenticos-time
 ln -snf /etc/init.d/crond /etc/runlevels/default/crond
 
 graphics=/opt/agenticos/graphics

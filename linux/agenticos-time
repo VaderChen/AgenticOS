@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+
+has_default_route() {
+    /bin/busybox ip "$1" route show default 2>/dev/null | grep -q '^default '
+}
+
+# 開機時 DNS 和網路可能尚未就緒。校時在背景等待，避免延遲桌面啟動。
+until has_default_route -4 || has_default_route -6; do
+    sleep 5
+done
+
+# 保持前景程序，讓 OpenRC 或 BusyBox init 接手重啟。ntpd 會自行重試同儕。
+exec /bin/busybox ntpd -n -p time.cloudflare.com -p pool.ntp.org

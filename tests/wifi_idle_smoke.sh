@@ -19,7 +19,7 @@ ssid='Lab = A\B '
 case "$i" in 11|12|13) ssid='網路 二';; esac
 case "${0##*/}" in
  wpa_supplicant|udhcpc) exec /bin/busybox sleep 60;;
- ntpd) exit 0;;
+ ntpd) echo started >> /ntp-starts;;
  ip) case "$*" in '-4 addr show lo') echo '    inet 192.0.2.2/24';; 'route show default') echo 'default via 192.0.2.1 dev lo';; esac;;
  wpa_cli)
     echo "$5" >> /wpa-calls
@@ -59,4 +59,4 @@ writes=$(awk 'NR>1 && $1!=p {c++} {p=$1} END{print c+0}' "$work/signal-inodes")
 persist=$(head -1 "$work/ready-times")
 changed=$(awk -v first="$persist" '$1!=first{n++} END{print n+0}' "$work/ready-times")
 echo "14 輪查詢  status=$n  signal更換=$writes  首次設定標記時間遭更新的後續輪數=$changed"
-[ "$n" = 14 ] && [ "$writes" = 3 ] && [ "$changed" = 0 ]
+[ "$n" = 14 ] && [ "$writes" = 3 ] && [ "$changed" = 0 ] && [ ! -e "$work/ntp-starts" ]
