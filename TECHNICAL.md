@@ -824,6 +824,8 @@ ARM64 與 x64 各提供一個標準 UEFI 安裝 ISO。安裝精靈會詢問是�
 
 發行目錄可用 `node scripts/package-ota-release.cjs <核心套件目錄> <板級套件目錄> <輸出目錄> [前版 versions.json]` 產生。前版索引與同目錄的簽章會先通過驗證。MarsCloud_BACKUP 的下載目錄是 `/backup/OTA/website/apps/agenticos`。開機時，`backup.mount` 在 iSCSI 登入後掛載外部磁碟，`mars-ota.service` 等候掛載成功並核對 UUID，才以 `/backup/OTA` 為工作目錄啟動。站台根目錄的 `stable` 指向校驗完成的版本，`versions.json` 與 `versions.json.sig` 分別指向該版本的索引與簽章。
 
+簽章索引保留最新五個 OTA 版本。切換 `stable` 並通過更新驗證後，在發布主機執行 `sh scripts/prune-ota-releases.sh <發布根目錄> <可信的驗章公鑰> [仍有公開 ISO 的退役版號 ...]`。腳本先驗證目前索引及簽章，再將退役版本移到網站根目錄之外的備份目錄。仍有公開下載連結的標準 ISO 以硬連結獨立保管，並維持原網址。從 HTTPS 核對現行索引、套件與 ISO 後，再移除腳本輸出的備份目錄。
+
 封裝 OTA 時，會將 Chrome 和 WebView 所需的 Alpine 執行工具與函式庫納入同一份簽章索引。裝置確認更新後會先下載並核對套件，安裝階段以單筆離線 APK 交易處理相依項。
 
 VirtualBox 用的獨立套件光碟可執行 `./scripts/package-installer-media.sh ARM64` 或 `./scripts/package-installer-media.sh X64` 產生。這片資料光碟只放對應架構的目前發行版本。安裝時將它與開機 ISO 同時掛載為兩部光碟機。

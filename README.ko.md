@@ -12,19 +12,19 @@ AgenticOS는 홈 화면에서 AI 비서와 대화할 수 있는 Linux 운영 체
 
 | 기기 | 설치 미디어 | 크기 |
 | --- | --- | ---: |
-| Intel 또는 AMD x64 UEFI PC, x64 가상 머신 | [x64 표준 ISO](https://backup.mars-cloud.com/apps/agenticos/releases/0.26.1203-build.1507/installer/X64/standard/AgenticOS-X64-standard.iso) | 358.3 MiB |
-| ARM64 UEFI 가상 머신 | [ARM64 표준 ISO](https://backup.mars-cloud.com/apps/agenticos/releases/0.26.1203-build.1507/installer/ARM64/standard/AgenticOS-ARM64-standard.iso) | 381.4 MiB |
+| Intel 또는 AMD x64 UEFI PC, x64 가상 머신 | [x64 표준 ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/X64/standard/AgenticOS-X64-standard.iso) | 358.3 MiB |
+| ARM64 UEFI 가상 머신 | [ARM64 표준 ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/ARM64/standard/AgenticOS-ARM64-standard.iso) | 381.4 MiB |
 | Lenovo Tab P10(루트 권한 필요, 참고용) | [태블릿 설치, USB 복구 및 OTA](ota/README.md) | 보드 패키지에 따라 다름 |
 
-표준 ISO 버전은 **0.26.1203 build 1507**입니다. 두 ISO 모두 해당 아키텍처의 UEFI 가상 머신에서 부팅하고 설치 마법사의 개발 도구 선택 화면까지 확인했습니다. P10은 전용 커널과 부팅 이미지를 사용해 내장 eMMC에서 부팅합니다. [설치 미디어 릴리스 정보](https://github.com/VaderChen/AgenticOS/releases/tag/v0.26.1203-build.1507)
+두 ISO 모두 해당 아키텍처의 UEFI 가상 머신에서 부팅하고 설치 마법사의 개발 도구 선택 화면까지 확인했습니다. P10은 전용 커널과 부팅 이미지를 사용해 내장 eMMC에서 부팅합니다.
 
 ## 온라인 업데이트
 
-왼쪽 위 시스템 메뉴에서 소프트웨어 업데이트를 열면 **0.26.1204 build 0702** 버전을 확인할 수 있습니다. Chrome과 WebView의 네이티브 실행 시 중복 검사를 줄이고, 시작에 필요한 서비스가 준비되었는지 더 빨리 확인합니다. Agent는 반복된 계획과 확인된 게스트 작업을 식별해 중복 실행을 방지합니다. 프로세스의 GPU 활동은 Agent에 물어보거나 `agenticos-monitor process-gpu 123 --sample --json`의 `123`을 해당 PID로 바꿔 확인할 수 있습니다. GPU 메모리와 엔진 사용률은 드라이버가 제공하는 정보를 표시합니다. [서명된 버전 목록](https://backup.mars-cloud.com/apps/agenticos/versions.json)
+왼쪽 위 시스템 메뉴에서 소프트웨어 업데이트를 열어 업데이트를 확인할 수 있습니다. 서명된 버전 목록에서 최근 OTA 버전과 각 버전의 설치 미디어 및 패키지를 확인할 수 있습니다. [서명된 버전 목록](https://backup.mars-cloud.com/apps/agenticos/versions.json)
 
 데스크톱과 Rust 서비스는 에이전트 도구의 진행률 표시, 긴 대화 이어가기, 첫 부팅 시 로컬 AI 설정을 지원합니다. 종료하거나 다시 시작하는 동안에는 대기 창이 표시됩니다.
 
-x64와 ARM64의 OTA 커널은 Linux **6.18.66 LTS**입니다. Chrome과 WebView는 샌드박스 요건을 충족하는 시스템에서 네이티브로 실행할 수 있습니다. P10은 현재 보드 전용 커널과 호환 모드를 사용합니다. [세 플랫폼의 브라우저 검증 및 성능](TECHNICAL.md#webview-與-chrome-三平台實測)
+x64와 ARM64는 Linux LTS 커널을 사용합니다. Chrome과 WebView는 샌드박스 요건을 충족하는 시스템에서 네이티브로 실행할 수 있습니다. P10은 현재 보드 전용 커널과 호환 모드를 사용합니다. [세 플랫폼의 브라우저 검증 및 성능](TECHNICAL.md#webview-與-chrome-三平台實測)
 
 ## 빠른 설치
 

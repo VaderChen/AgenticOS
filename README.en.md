@@ -12,19 +12,19 @@ AgenticOS is a Linux operating system with an AI assistant on its home screen. T
 
 | Device | Installation media | Size |
 | --- | --- | ---: |
-| Intel or AMD x64 UEFI PC, or x64 virtual machine | [x64 standard ISO](https://backup.mars-cloud.com/apps/agenticos/releases/0.26.1203-build.1507/installer/X64/standard/AgenticOS-X64-standard.iso) | 358.3 MiB |
-| ARM64 UEFI virtual machine | [ARM64 standard ISO](https://backup.mars-cloud.com/apps/agenticos/releases/0.26.1203-build.1507/installer/ARM64/standard/AgenticOS-ARM64-standard.iso) | 381.4 MiB |
+| Intel or AMD x64 UEFI PC, or x64 virtual machine | [x64 standard ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/X64/standard/AgenticOS-X64-standard.iso) | 358.3 MiB |
+| ARM64 UEFI virtual machine | [ARM64 standard ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/ARM64/standard/AgenticOS-ARM64-standard.iso) | 381.4 MiB |
 | Lenovo Tab P10 (root required, for reference only) | [Tablet installation, USB recovery and OTA](ota/README.md) | Varies by board package |
 
-The standard ISOs are **0.26.1203 build 1507**. Both ISOs have been boot-tested in UEFI virtual machines of the corresponding architecture through the developer tools step in the installer. The P10 boots from internal eMMC with a board-specific kernel and boot image. [Installation media release](https://github.com/VaderChen/AgenticOS/releases/tag/v0.26.1203-build.1507)
+Both ISOs have been boot-tested in UEFI virtual machines of the corresponding architecture through the developer tools step in the installer. The P10 boots from internal eMMC with a board-specific kernel and boot image.
 
 ## Online updates
 
-Open Software update from the top-left system menu to check for **0.26.1204 build 0702**. The native Chrome and WebView launchers skip redundant checks and check sooner for required services. The Agent recognizes repeated plans and confirmed changes in a guest to avoid dispatching them twice. Ask the Agent about a process’s GPU activity or run `agenticos-monitor process-gpu 123 --sample --json` with its PID to see GPU memory and engine utilization reported by the driver. [Signed version index](https://backup.mars-cloud.com/apps/agenticos/versions.json)
+Open Software update from the top-left system menu to check for updates. The signed version index lists recent OTA versions, with installation media and packages for each version. [Signed version index](https://backup.mars-cloud.com/apps/agenticos/versions.json)
 
 The desktop and Rust services show agent tool progress, restore context in long conversations, offer local AI setup on first boot, and show a waiting dialog during shutdown or restart.
 
-The x64 and ARM64 OTA kernel is Linux **6.18.66 LTS**. Chrome and WebView can run natively on systems that meet the sandbox requirements. The P10 currently uses its board-specific kernel and compatibility mode. [Browser tests and performance across all three platforms](TECHNICAL.md#webview-與-chrome-三平台實測)
+x64 and ARM64 use a Linux LTS kernel. Chrome and WebView can run natively on systems that meet the sandbox requirements. The P10 currently uses its board-specific kernel and compatibility mode. [Browser tests and performance across all three platforms](TECHNICAL.md#webview-與-chrome-三平台實測)
 
 ## Quick installation
 

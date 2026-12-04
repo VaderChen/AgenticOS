@@ -12,19 +12,19 @@ AgenticOS 是以 AI 助理為主畫面的 Linux 作業系統。你可以按下�
 
 | 裝置 | 安裝媒體 | 大小 |
 | --- | --- | ---: |
-| Intel 或 AMD 的 x64 UEFI 電腦、x64 虛擬機 | [x64 標準 ISO](https://backup.mars-cloud.com/apps/agenticos/releases/0.26.1203-build.1507/installer/X64/standard/AgenticOS-X64-standard.iso) | 358.3 MiB |
-| ARM64 UEFI 虛擬機 | [ARM64 標準 ISO](https://backup.mars-cloud.com/apps/agenticos/releases/0.26.1203-build.1507/installer/ARM64/standard/AgenticOS-ARM64-standard.iso) | 381.4 MiB |
+| Intel 或 AMD 的 x64 UEFI 電腦、x64 虛擬機 | [x64 標準 ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/X64/standard/AgenticOS-X64-standard.iso) | 358.3 MiB |
+| ARM64 UEFI 虛擬機 | [ARM64 標準 ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/ARM64/standard/AgenticOS-ARM64-standard.iso) | 381.4 MiB |
 | Lenovo Tab P10（需 root、參考用） | [平板專用安裝、USB 救援與 OTA](ota/README.md) | 依板級套件而定 |
 
-標準 ISO 為 **0.26.1203 build 1507**。兩份 ISO 均已在對應架構的 UEFI 虛擬機開機，驗證到安裝精靈的開發工具選擇頁。P10 使用專用核心與開機映像，從內部 eMMC 啟動。[安裝媒體 Release](https://github.com/VaderChen/AgenticOS/releases/tag/v0.26.1203-build.1507)
+兩份 ISO 均已在對應架構的 UEFI 虛擬機開機，驗證到安裝精靈的開發工具選擇頁。P10 使用專用核心與開機映像，從內部 eMMC 啟動。
 
 ## 線上更新
 
-從左上系統選單開啟「軟體更新」可查看 **0.26.1204 build 0702**。Chrome 與 WebView 的原生啟動器減少重複檢查，並更快確認啟動所需的服務是否就緒。Agent 會辨識重複的計畫與已確認的客體操作，避免重複派送。可請 Agent 查指定程序的 GPU 活動，或執行 `agenticos-monitor process-gpu 123 --sample --json`，將 `123` 換成實際 PID，查看驅動提供的 GPU 記憶體與引擎使用率。[簽章版本索引](https://backup.mars-cloud.com/apps/agenticos/versions.json)
+從左上系統選單開啟「軟體更新」即可檢查更新。簽章版本索引可查看近期的 OTA 版本，以及每版的安裝媒體和套件。[簽章版本索引](https://backup.mars-cloud.com/apps/agenticos/versions.json)
 
 桌面與 Rust 服務可顯示 Agent 的工具執行進度、接續長對話、在首次開機設定本地 AI，並在關機或重新啟動時顯示等待視窗。
 
-x64 與 ARM64 的 OTA 核心維持 Linux **6.18.66 LTS**。Chrome 和 WebView 在系統具備沙箱條件時可原生執行。P10 目前使用板級核心及相容模式。[三平台瀏覽器驗證與效能數據](TECHNICAL.md#webview-與-chrome-三平台實測)
+x64 與 ARM64 使用 Linux LTS 核心。Chrome 和 WebView 在系統具備沙箱條件時可原生執行。P10 目前使用板級核心及相容模式。[三平台瀏覽器驗證與效能數據](TECHNICAL.md#webview-與-chrome-三平台實測)
 
 ## 快速安裝
 

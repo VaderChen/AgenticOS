@@ -114,7 +114,8 @@ async function run() {
             }
             release.installers.push({arch,edition:'standard',media_version,...artifact});
         }
-        const catalog={schema_version:1,latest:version,releases:[...previousCatalog.releases,release]};
+        const retained=previousCatalog.releases.toSorted((a,b)=>a.sequence-b.sequence).slice(-4);
+        const catalog={schema_version:1,latest:version,releases:[...retained,release]};
         const json=path.join(work,'versions.json'),sig=json+'.sig';
         await fs.writeFile(json,JSON.stringify(catalog,null,2)+'\n',{flag:'wx'});
         execFileSync('openssl',['dgst','-sha256','-sign',path.join(keys,'package.rsa'),'-out',sig,json]);
