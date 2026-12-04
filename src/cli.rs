@@ -244,6 +244,11 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &[],
     ),
     (
+        "tcp_activity",
+        "Sample TCP activity for about one second in the current Linux network namespace. Report elapsed milliseconds, cumulative counts and changes for segment retransmissions, timeouts, failed opens, resets, and kernel listen queue overflows or drops. Missing or incomparable values are null.",
+        &[],
+    ),
+    (
         "network_receive",
         "Diagnose Linux kernel receive processing across all online CPUs, including softnet drops, NET_RX processing budget or time limit events and available backlog lengths. Use mode snapshot for totals or sample for one-second changes. This covers the whole running kernel. Start with cursor 0 and follow next_cursor for more CPUs.",
         &["mode", "cursor"],
@@ -471,6 +476,7 @@ pub(super) fn samples_read_only(name: &str) -> bool {
             | "memory_reclaim"
             | "swap_status"
             | "network_receive"
+            | "tcp_activity"
             | "interrupt_load"
             | "process_gpu"
             | "disk_latency"
@@ -592,6 +598,7 @@ fn platform_program(name: &str) -> Option<&str> {
         | "power_status"
         | "network_counters"
         | "network_receive"
+        | "tcp_activity"
         | "interrupt_load" => linux.then_some("agenticos-monitor"),
         name => Some(name),
     }
@@ -605,6 +612,7 @@ fn program(name: &str) -> Option<&str> {
         "disk_latency" => Path::new("/proc/diskstats").is_file(),
         "memory_reclaim" => Path::new("/proc/vmstat").is_file(),
         "network_receive" => Path::new("/proc/net/softnet_stat").is_file(),
+        "tcp_activity" => Path::new("/proc/net/snmp").is_file(),
         "interrupt_load" => ["/proc/interrupts", "/proc/softirqs"]
             .iter()
             .any(|p| Path::new(p).is_file()),
@@ -1616,6 +1624,9 @@ pub(super) fn run_with_stop(
         }
         "network_counters" => {
             cmd.arg("net-counters");
+        }
+        "tcp_activity" => {
+            cmd.args(["tcp-activity", "--json"]);
         }
         "network_receive" => {
             let cursor = args["cursor"]

@@ -47,6 +47,9 @@ mod softnet;
 mod swap_status;
 #[path = "agenticos-monitor/system_io.rs"]
 mod system_io;
+#[cfg(target_os = "linux")]
+#[path = "agenticos-monitor/tcp_activity.rs"]
+mod tcp_activity;
 use agenticos::monitor::{self, Metric, Protocol, Target, local::Sampler};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -832,6 +835,15 @@ fn main_result() -> Result<()> {
         return system_io::print_net_counters(json);
     }
     #[cfg(target_os = "linux")]
+    if op == "tcp-activity" {
+        let json = args.get(1).is_some_and(|s| s == "--json");
+        ensure!(
+            args.len() == 1 + usize::from(json),
+            "用法：agenticos-monitor tcp-activity [--json]"
+        );
+        return tcp_activity::print(json);
+    }
+    #[cfg(target_os = "linux")]
     if op == "net-rx" {
         return softnet::print(&args[1..]);
     }
@@ -1101,7 +1113,7 @@ fn main_result() -> Result<()> {
         "--help" | "-h" => {
             #[cfg(target_os = "linux")]
             println!(
-                "agenticos-monitor rfkill [--json]\nagenticos-monitor disk-usage PATH [LIMIT] [--json]\nagenticos-monitor net-rx [CURSOR] [--sample] [--json]\nagenticos-monitor irq-load hard|soft [FILTER] [CPU|all] [--sample] [--json]\nagenticos-monitor kernel-log [FILTER] [all|warning|error] [LINES] [--json]\nagenticos-monitor process-gpu PID [CURSOR] [--sample] [--json]\nagenticos-monitor clock-status [--json]\nagenticos-monitor swap-status [CURSOR] [--sample] [--json]"
+                "agenticos-monitor rfkill [--json]\nagenticos-monitor disk-usage PATH [LIMIT] [--json]\nagenticos-monitor net-rx [CURSOR] [--sample] [--json]\nagenticos-monitor tcp-activity [--json]\nagenticos-monitor irq-load hard|soft [FILTER] [CPU|all] [--sample] [--json]\nagenticos-monitor kernel-log [FILTER] [all|warning|error] [LINES] [--json]\nagenticos-monitor process-gpu PID [CURSOR] [--sample] [--json]\nagenticos-monitor clock-status [--json]\nagenticos-monitor swap-status [CURSOR] [--sample] [--json]"
             );
             #[cfg(target_os = "linux")]
             println!(

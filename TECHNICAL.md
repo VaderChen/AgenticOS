@@ -741,6 +741,10 @@ Harness 在派送前會驗證整批呼叫的格式。參數 JSON 不完整、欄
 
 要查 Linux 網路協定的累計數，可問 Agent「查詢 TCP 重傳次數」，或在終端機執行 `nstat -a -s -z -j 'Tcp*'`。`cli.nstat` 可依 TCP、UDP、IP 或 ICMP 篩選，會保留數值為零的欄位。每次查詢獨立讀取核心提供的計數。
 
+要確認連線卡頓期間發生了哪些 TCP 事件，可問 Agent「取樣 TCP 重送速率與監聽佇列溢位」，或執行 `agenticos-monitor tcp-activity --json`。工具比較約一秒內的 `/proc/net/snmp` 與 `/proc/net/netstat`，列出 TCP 區段重送、連線失敗、逾時及監聽佇列溢位或丟棄的累計數與區間增量。`sample_ms` 是實際取樣時間，可用來換算每秒速率。核心未提供欄位或計數回落時，無法比較的值顯示為 `null`。統計依目前的網路命名空間彙整。[Linux TCP 統計說明](https://docs.kernel.org/networking/snmp_counter.html)
+
+`current_established` 保留本機核心回報的 `TcpCurrEstab` 即時值。上游 Linux 3.18 計入 `ESTABLISHED`，6.18.66 另計入 `CLOSE_WAIT`。[Linux 3.18 計數實作](https://github.com/torvalds/linux/blob/v3.18/net/ipv4/tcp.c#L1822) · [Linux 6.18.66 計數實作](https://github.com/gregkh/linux/blob/v6.18.66/net/ipv4/tcp.c#L2828)
+
 要查單一介面的鏈路設定，可問 Agent「查 wlan0 的網卡 MTU」，或執行 `ip -details link show dev wlan0`。結果包含介面編號、狀態旗標、最大傳輸單元（MTU）、佇列規則與硬體位址。執行 `ip -details link show` 可列出全部介面。[ip link 使用手冊](https://man7.org/linux/man-pages/man8/ip-link.8.html)
 
 磁碟還有容量卻無法建立檔案時，可問 Agent「檢查可用索引節點」。工具 `filesystem_inodes` 對應 Linux 終端機的 `df -Pi`，它會列出各掛載點的 inode 總數、已用和可用數量。

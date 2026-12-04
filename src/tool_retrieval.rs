@@ -112,6 +112,9 @@ fn aliases(name: &str) -> &'static str {
         }
         "ss" => "socket 連線 通訊端",
         "nstat" => "網路協定計數 tcp重傳 tcp重送 tcp重傳次數 tcp重送次數 udp收包錯誤 udp緩衝區錯誤 ip丟棄 icmp錯誤 protocol counters tcp retransmissions retransmitted segments udp receive buffer errors tcpretranssegs udpinerrors udprcvbuferrors ipindiscards",
+        "tcp_activity" => {
+            "TCP活動 TCP重送速率 TCP重傳速率 TCP重傳取樣 TCP逾時 TCP連線失敗率 監聽佇列溢位 監聽佇列丟棄 TCP再送率 TCPタイムアウト TCP재전송률 TCP시간초과 TCP activity retransmission rate tcp timeouts listen queue overflows listen queue drops ListenOverflows ListenDrops TCPTimeouts"
+        }
         "listening_ports" => {
             "監聽埠 監聽連接埠 監聽位址 監聽 本機開放埠 通訊埠 連接埠 哪個程序占用 哪個程序佔用 連接埠被占用 連接埠被佔用 本機服務埠 listening listeners bound ports port owner tcp udp unconn"
         }
@@ -467,6 +470,20 @@ mod tests {
             search(&catalog, "CPU affinity policy", 1, |_| true)[0].name,
             "task_scheduling"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn distinguishes_tcp_activity_from_cumulative_protocol_counters() {
+        for (query, expected) in [
+            ("查詢 TCP 重傳次數", "nstat"),
+            ("UDP receive buffer errors", "nstat"),
+            ("取樣 TCP 重送速率與監聽佇列溢位", "tcp_activity"),
+            ("sample TCP activity and listen queue overflows", "tcp_activity"),
+        ] {
+            let results = search(super::super::cli::tools(), query, 1, |_| true);
+            assert_eq!(results.first().map(|tool| tool.name()), Some(expected), "{query}");
+        }
     }
 
     #[cfg(target_os = "linux")]

@@ -238,6 +238,52 @@ fn discover_nstat() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn tcp_activity_measures_local_connections_and_is_discoverable() -> Result<()> {
+    use std::{
+        net::{Ipv4Addr, TcpListener, TcpStream},
+        process::{Command, Stdio},
+        time::Instant,
+    };
+
+    let monitor = env!("CARGO_BIN_EXE_agenticos-monitor");
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let local = listener.local_addr()?;
+    let mut query = Command::new(monitor)
+        .args(["tcp-activity", "--json"])
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let started = Instant::now();
+    while query.try_wait()?.is_none() && started.elapsed() < Duration::from_secs(5) {
+        let client = TcpStream::connect(local)?;
+        let (server, _) = listener.accept()?;
+        drop((client, server));
+        thread::sleep(Duration::from_millis(15));
+    }
+    assert!(query.try_wait()?.is_some(), "TCP 取樣未在五秒內完成");
+    let output = query.wait_with_output()?;
+    ensure!(output.status.success());
+    let report: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(report["scope"], "current_network_namespace");
+    assert!(report["sample_ms"].as_u64().unwrap() >= 1000);
+    assert!(report["current_established"].is_u64());
+    for name in ["ActiveOpens", "PassiveOpens", "InSegs", "OutSegs"] {
+        let count = &report["tcp"][name];
+        let increase = count["increase"].as_u64().unwrap();
+        assert!(increase > 0 && count["total"].as_u64().unwrap() >= increase);
+    }
+    assert!(report["tcp"].get("CurrEstab").is_none());
+
+    for question in [
+        "取樣 TCP 重送速率與監聽佇列溢位",
+        "sample TCP activity and listen queue overflows",
+    ] {
+        discover(question, "tcp_activity", json!({}), "\"sample_ms\"")?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 #[ignore = "需要 Linux iproute2 ss 與本機回送介面"]
 fn discover_listening_ports() -> Result<()> {
     use std::net::{TcpListener, UdpSocket};
