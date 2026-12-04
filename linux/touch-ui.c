@@ -47,11 +47,12 @@ void input_paste_line(const char *text, void (*put)(char)) {
 }
 
 static struct {
-  bool open;
+  bool open, files;
   enum WinId target;
   int x, y;
 } context;
-enum { CONTEXT_WIDTH = 156, CONTEXT_ROW = 34, CONTEXT_PAD = 5, CONTEXT_HEIGHT = 2 * CONTEXT_ROW + 2 * CONTEXT_PAD };
+enum { CONTEXT_WIDTH = 156, CONTEXT_ROW = 34, CONTEXT_PAD = 5 };
+static int context_height(void) { return (context.files ? FILE_ACTIONS : 2) * CONTEXT_ROW + 2 * CONTEXT_PAD; }
 static char wifi_state[96], battery[24], clock_value[32];
 static char battery_status[40];
 static int display_volume = -1;
@@ -806,12 +807,13 @@ static bool context_field(enum WinId id, int x, int y, int w, int h) {
 }
 static bool context_hit;
 static bool focus_context(enum WinId id, int x, int y, int w, int h) {
-  context_hit = context_field(id, x, y, w, h);
+  context.files = id == WIN_FILES && files_context(x, y, w, h);
+  context_hit = context.files || context_field(id, x, y, w, h);
   return context_hit;
 }
 bool linux_context_menu(int x, int y, int w, int h) {
   windows_size(w, h);
-  context.open = context_hit = false;
+  context.open = context.files = context_hit = false;
   if (windows_context(x, y, focus_context)) {
     if (!context_hit) return false;
   } else if (window_focus() != WIN_NONE || !desktop_edit_hit(x, y)) {
@@ -819,7 +821,7 @@ bool linux_context_menu(int x, int y, int w, int h) {
   }
   context.target = window_focus();
   context.x = bound(x, 2, w - CONTEXT_WIDTH - 2);
-  context.y = bound(y, 2, h - CONTEXT_HEIGHT - 2);
+  context.y = bound(y, 2, h - context_height() - 2);
   context.open = true;
   input_caret_reset();
   return true;
@@ -827,7 +829,15 @@ bool linux_context_menu(int x, int y, int w, int h) {
 static void context_draw(void) {
   if (!context.open || window_focus() != context.target) return;
   linux_protect_browser_frame();
-  control_card(context.x, context.y, CONTEXT_WIDTH, CONTEXT_HEIGHT);
+  control_card(context.x, context.y, CONTEXT_WIDTH, context_height());
+  if (context.files) {
+    const unsigned captions[] = {T_clipboard_copy, T_clipboard_cut, T_clipboard_paste};
+    for (enum FileAction action = FILE_COPY; action < FILE_ACTIONS; action++)
+      row_label(context.x + 12, context.y + CONTEXT_PAD + action * CONTEXT_ROW,
+                CONTEXT_WIDTH - 24, CONTEXT_ROW, tr(captions[action]),
+                files_can_transfer(action) ? INK : DIM, 1, false);
+    return;
+  }
   const char *value = copy_value(context.target);
   row_label(context.x + 12, context.y + CONTEXT_PAD, CONTEXT_WIDTH - 24,
             CONTEXT_ROW, tr(T_clipboard_copy), value && *value ? INK : DIM, 1, false);
@@ -838,10 +848,13 @@ static bool context_tap(int x, int y) {
   if (!context.open) return false;
   context.open = false;
   if (context.target != window_focus() ||
-      !inside(x, y, context.x, context.y, CONTEXT_WIDTH, CONTEXT_HEIGHT))
+      !inside(x, y, context.x, context.y, CONTEXT_WIDTH, context_height()))
     return false;
-  if (y >= context.y + CONTEXT_PAD && y < context.y + CONTEXT_HEIGHT - CONTEXT_PAD)
-    clipboard_action(y >= context.y + CONTEXT_PAD + CONTEXT_ROW);
+  if (y >= context.y + CONTEXT_PAD && y < context.y + context_height() - CONTEXT_PAD) {
+    int row = (y - context.y - CONTEXT_PAD) / CONTEXT_ROW;
+    if (context.files) files_transfer((enum FileAction)row);
+    else clipboard_action(row == 1);
+  }
   return true;
 }
 int linux_edit_target(void) {
@@ -949,6 +962,7 @@ void keyboard_reset(void) {
   clipboard_modifiers = 0;
   desktop_reset_input_keys();
   clipboard_clear();
+  files_clear_transfer();
   input_caret_reset();
 }
 void linux_surface_draw(int w, int h) {
@@ -1060,6 +1074,11 @@ bool linux_surface_key(unsigned key, bool down) {
   }
   enum WinId target = window_focus();
   bool tty = target == WIN_TERMINAL;
+  if (target == WIN_FILES && !files_editor() && clipboard_modifiers &&
+      (key == KEY_COPY || key == KEY_CUT || key == KEY_PASTE)) {
+    if (down) files_transfer(key == KEY_COPY ? FILE_COPY : key == KEY_CUT ? FILE_CUT : FILE_PASTE);
+    return true;
+  }
   if (clipboard_modifiers && (key == KEY_COPY || key == KEY_PASTE) && editable(target) &&
       (!tty || key == KEY_PASTE)) {
     if (down) clipboard_action(key == KEY_PASTE);

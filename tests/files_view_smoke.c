@@ -148,6 +148,45 @@ int main(int argc, char **argv) {
   assert(make_path("新資料夾", path, sizeof path));
   assert(!stat(path, &entry) && S_ISDIR(entry.st_mode) && entry.st_uid != 0);
 
+  render(NULL);
+  select_name("中文檔名.txt");
+  int row = files->selection - files->top;
+  assert(files_context(200, TOP+row*ROW+12,w->w-4,w->h-40));
+  files_transfer(FILE_COPY);
+  assert(files_can_transfer(FILE_PASTE) && !files->cut);
+  render(getenv("AOS_FILES_TRANSFER_SCREENSHOT"));
+  select_name("新資料夾");
+  files_key(KEY_ENTER, true);
+  finish();
+  files_tap(450, 22, w->w-4, w->h-40);
+  finish();
+  assert(!files->notice && files->count == 1 && files_can_transfer(FILE_PASTE));
+  char copied[PATH_MAX], original[PATH_MAX];
+  assert(make_path("中文檔名.txt", copied, sizeof copied));
+  assert(!stat(copied, &entry) && entry.st_uid != 0);
+  files_key(KEY_BACKSPACE, true);
+  finish();
+  render(NULL);
+  select_name("中文檔名.txt");
+  assert(make_path("中文檔名.txt", original, sizeof original));
+  files_transfer(FILE_CUT);
+  select_name("新資料夾");
+  files_key(KEY_ENTER, true);
+  finish();
+  files_transfer(FILE_PASTE);
+  finish();
+  assert(files->notice == T_files_exists && files->cut && !stat(original, &entry) && !stat(copied, &entry));
+  render(NULL);
+  select_name("中文檔名.txt");
+  files_key(KEY_F2, true);
+  snprintf(files_editor(), PATH_MAX, "另存.txt");
+  files_accept();
+  finish();
+  files_transfer(FILE_PASTE);
+  finish();
+  assert(!files->notice && files->count == 2 && !files_can_transfer(FILE_PASTE));
+  assert(stat(original, &entry) < 0 && errno == ENOENT && !stat(copied, &entry));
+
   files_key(KEY_HOME, true);
   finish();
   render(NULL);
@@ -157,5 +196,5 @@ int main(int argc, char **argv) {
   assert(files->start == PAGE && files->count > 0);
   files_key(KEY_ESCAPE, true);
   assert(!files && !window_get(WIN_FILES)->open);
-  puts("檔案視窗、權限、分頁、UTF-8 文字預覽、新增資料夾及更名通過。");
+  puts("檔案視窗、權限、分頁、文字預覽、複製、剪下、貼上及名稱衝突驗證通過。");
 }

@@ -1,6 +1,7 @@
 #pragma once
 #include <stdbool.h>
 
+enum FileAction { FILE_COPY, FILE_CUT, FILE_PASTE, FILE_ACTIONS };
 void files_open(void);
 void files_close(void);
 int files_fd(void);
@@ -11,3 +12,7 @@ bool files_key(unsigned key, bool down);
 void files_scroll(int lines);
 char *files_editor(void);
 void files_accept(void);
+bool files_context(int x, int y, int w, int h);
+bool files_can_transfer(enum FileAction action);
+void files_transfer(enum FileAction action);
+void files_clear_transfer(void);

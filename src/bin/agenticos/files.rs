@@ -1,4 +1,6 @@
 //! 桌面檔案管理員和終端機共用的 Linux 檔案操作。
+#[path = "files/transfer.rs"]
+mod transfer;
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use std::{
     ffi::{OsStr, OsString},
@@ -10,7 +12,7 @@ use std::{
 
 const PAGE: usize = 24;
 const PREVIEW: usize = 8192;
-const USAGE: &str = "用法：agenticos --files list [目錄 [起始項目]] | open 路徑 | preview 路徑 | mkdir 路徑 | rename 路徑 新名稱";
+const USAGE: &str = "用法：agenticos --files list [目錄 [起始項目]] | open 路徑 | preview 路徑 | mkdir 路徑 | rename 路徑 新名稱 | copy 來源 目的目錄 | move 來源 目的目錄";
 
 struct Entry {
     name: OsString,
@@ -195,6 +197,13 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool) -> io::Result<()> 
             }
             Ok(())
         }
+        [cmd, from, to] if cmd == "copy" || cmd == "move" => {
+            transfer::transfer(Path::new(from), Path::new(to), cmd == "move")?;
+            if ui {
+                writeln!(out, "D")?;
+            }
+            Ok(())
+        }
         _ => Err(invalid()),
     }
 }
@@ -210,6 +219,7 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
                 ErrorKind::AlreadyExists => "exists",
                 ErrorKind::NotFound => "missing",
                 ErrorKind::NotADirectory => "not_directory",
+                ErrorKind::CrossesDevices => "cross_device",
                 ErrorKind::InvalidData | ErrorKind::Unsupported => "unsupported",
                 ErrorKind::InvalidInput => "invalid",
                 _ => "io",
@@ -280,6 +290,63 @@ mod tests {
             preview(&binary, &mut wire, true).unwrap_err().kind(),
             ErrorKind::InvalidData
         );
+        Ok(())
+    }
+
+    #[test]
+    fn copying_a_tree_preserves_symlinks_and_commits_without_replacing_items() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = root.path().join("來源");
+        let target = root.path().join("目的");
+        let child = source.join("子資料夾");
+        fs::create_dir_all(&child)?;
+        fs::create_dir(&target)?;
+        let raw = OsString::from_vec(vec![b'a', 0xff]);
+        fs::write(child.join(&raw), [0, 1, 255])?;
+        std::os::unix::fs::symlink("子資料夾", source.join("連結"))?;
+        assert_eq!(
+            transfer::transfer(&source, &child, false)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::InvalidInput
+        );
+        transfer::transfer(&source, &target, false)?;
+        let copied = target.join("來源");
+        assert_eq!(fs::read(copied.join("子資料夾").join(raw))?, [0, 1, 255]);
+        assert_eq!(fs::read_link(copied.join("連結"))?, Path::new("子資料夾"));
+        for is_move in [false, true] {
+            assert_eq!(
+                transfer::transfer(&source, &target, is_move)
+                    .unwrap_err()
+                    .kind(),
+                ErrorKind::AlreadyExists
+            );
+        }
+        assert!(source.is_dir() && copied.is_dir());
+        let movable = root.path().join("檔案");
+        fs::write(&movable, "內容")?;
+        transfer::transfer(&movable, &target, true)?;
+        assert!(!movable.exists());
+        assert_eq!(fs::read_to_string(target.join("檔案"))?, "內容");
+        Ok(())
+    }
+
+    #[test]
+    fn unsupported_source_leaves_no_partial_target() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = root.path().join("來源");
+        let target = root.path().join("目的");
+        fs::create_dir(&source)?;
+        fs::create_dir(&target)?;
+        fs::write(source.join("一般檔案"), "內容")?;
+        let _socket = std::os::unix::net::UnixListener::bind(source.join("常駐程式.sock"))?;
+        assert_eq!(
+            transfer::transfer(&source, &target, false)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::Unsupported
+        );
+        assert!(fs::read_dir(&target)?.next().is_none());
         Ok(())
     }
 }

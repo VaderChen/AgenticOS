@@ -8,6 +8,7 @@ enum {
     KEY_ENTER = 28,
     KEY_LEFT_CTRL = 29,
     KEY_LEFT_SHIFT = 42,
+    KEY_CUT = 45,
     KEY_COPY = 46,
     KEY_PASTE = 47,
     KEY_RIGHT_SHIFT = 54,

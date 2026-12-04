@@ -435,6 +435,10 @@ HTTPS 執行 HEAD 並回報狀態碼。SSH 驗證主機公鑰及登入，SFTP �
 
 桌面以終端機使用的 Linux 帳號執行檔案操作。終端機可用 `agenticos --files list [目錄]` 瀏覽目錄，或執行 `agenticos --files open 路徑`、`agenticos --files preview 路徑`、`agenticos --files mkdir 路徑`、`agenticos --files rename 路徑 新名稱`。AgenticFS 工作區可使用主控台的 `ls`、`cat` 與 `mkdir`。
 
+選取檔案或資料夾後，可用工具列、右鍵選單或 Ctrl+C、Ctrl+X 複製或剪下。切換到目的地後按「貼上」或 Ctrl+V。Command 鍵也可使用同樣的捷徑。複製完成後可貼到另一個資料夾，移動完成後會清除待移動狀態。複製會保留符號連結的原始指向。檔案或目錄同名時，貼上會保留目的地原有項目。
+
+命令列使用 `agenticos --files copy 來源 目的目錄` 或 `agenticos --files move 來源 目的目錄`。移動適用於同一檔案系統。跨磁碟可使用複製。資料完整複製到目的地磁碟後才會顯示新項目，處理期間視窗顯示等待動畫。
+
 ### 活動監視器
 
 左欄「這台裝置」下方依序提供「程序列表」、「磁碟狀態」與「網路狀態」。這三頁平時每兩秒更新一次，縮小視窗會暫停取樣。速率依連續兩筆讀值的實際間隔計算，首筆以破折號表示。

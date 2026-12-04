@@ -18,7 +18,7 @@
 #include <unistd.h>
 
 enum { PAGE = 24, ROW = 32, TOP = 76, OUTPUT_BYTES = 64 * 1024, NAME = 256 };
-enum Request { LIST, PREVIEW, OPEN_LINK, CHANGE };
+enum Request { LIST, PREVIEW, OPEN_LINK, CHANGE, COPY_ITEM, MOVE_ITEM };
 enum View { BROWSER, TEXT, NEW_FOLDER, RENAME };
 struct Entry {
   char kind;
@@ -27,13 +27,14 @@ struct Entry {
 };
 static struct Files {
   char dir[PATH_MAX], path_label[PATH_MAX * 3], input[PATH_MAX], selected_path[PATH_MAX];
+  char transfer_path[PATH_MAX], transfer_label[NAME * 3];
   char output[OUTPUT_BYTES];
   struct Entry entries[PAGE];
   size_t bytes, start, total;
   uint64_t last_pick;
   int count, selection, top, visible, text_scroll, text_end;
   unsigned notice;
-  bool finished, truncated, bottom_page, pending_home;
+  bool finished, truncated, bottom_page, pending_home, cut;
   char *text;
   enum Request request;
   enum View view;
@@ -142,12 +143,13 @@ static unsigned error_message(const char *code) {
   static const struct { const char *code; unsigned text; } errors[] = {
     {"permission", T_files_permission}, {"missing", T_files_missing}, {"exists", T_files_exists},
     {"not_directory", T_files_not_directory},
+    {"cross_device", T_files_cross_device},
     {"invalid", T_files_invalid},
   };
   for (unsigned i = 0; i < sizeof errors / sizeof errors[0]; i++)
     if (!strcmp(code, errors[i].code)) return errors[i].text;
   if (!strcmp(code, "unsupported"))
-    return files->request == CHANGE ? T_files_change_unsupported : T_files_unsupported;
+    return files->request == PREVIEW || files->request == OPEN_LINK ? T_files_unsupported : T_files_change_unsupported;
   return T_files_io;
 }
 
@@ -169,7 +171,9 @@ static void response(void) {
     files->text_end = 0;
     files->truncated = header[2] == '1';
     notify(0);
-  } else if (files->request == CHANGE && !strcmp(header, "D")) {
+  } else if ((files->request == CHANGE || files->request == COPY_ITEM || files->request == MOVE_ITEM) &&
+             !strcmp(header, "D")) {
+    if (files->request == MOVE_ITEM) files_clear_transfer();
     list(files->dir, files->start);
   } else {
     notify(T_files_io);
@@ -270,6 +274,50 @@ static bool hit(int x, int y, int l, int t, int w, int h) {
   return x >= l && x < l + w && y >= t && y < t + h;
 }
 
+static int content_left(int w) { return w >= 620 ? 152 : 12; }
+
+bool files_context(int x, int y, int w, int h) {
+  int left = content_left(w);
+  if (!files || child > 0 || files->view != BROWSER || !*files->dir ||
+      !hit(x,y,left,TOP,w-left-12,h-70-TOP)) return false;
+  int index = files->top + (y-TOP)/ROW;
+  files->selection = index < files->count && y < TOP + files->visible*ROW ? index : -1;
+  files->last_pick = 0;
+  notify(0);
+  return files->selection >= 0 || *files->transfer_path;
+}
+
+bool files_can_transfer(enum FileAction action) {
+  return files && files->view == BROWSER && child <= 0 && *files->dir &&
+         (action == FILE_PASTE ? *files->transfer_path != 0 : files->selection >= 0);
+}
+
+void files_clear_transfer(void) {
+  if (!files) return;
+  explicit_bzero(files->transfer_path, sizeof files->transfer_path);
+  explicit_bzero(files->transfer_label, sizeof files->transfer_label);
+  files->cut = false;
+}
+
+void files_transfer(enum FileAction action) {
+  if (!files_can_transfer(action)) return;
+  if (action == FILE_PASTE) {
+    start(files->cut ? MOVE_ITEM : COPY_ITEM, files->cut ? "move" : "copy",
+          files->transfer_path, files->dir);
+    return;
+  }
+  const struct Entry *entry = &files->entries[files->selection];
+  char path[PATH_MAX];
+  if (!make_path(entry->name,path,sizeof path)) return;
+  snprintf(files->transfer_path,sizeof files->transfer_path,"%s",path);
+  snprintf(files->transfer_label,sizeof files->transfer_label,"%s",entry->label);
+  files->cut = action == FILE_CUT;
+  notify(0);
+}
+
+static int transfer_x(int left, enum FileAction action) { return left + 78 + 94*action; }
+static int transfer_width(enum FileAction action) { return action == FILE_PASTE ? 96 : 88; }
+
 static int last_row(void) {
   return files->count > files->visible ? files->count - files->visible : 0;
 }
@@ -314,8 +362,14 @@ void files_tap(int x, int y, int w, int h) {
     else if (hit(x,y,18,64,w-36,38)) input_caret_reset();
     return;
   }
-  int left = w >= 620 ? 152 : 12;
+  int left = content_left(w);
   int footer = h - 45;
+  for (enum FileAction action = FILE_COPY; action < FILE_ACTIONS; action++) {
+    if (files_can_transfer(action) && hit(x,y,transfer_x(left,action),8,transfer_width(action),36)) {
+      files_transfer(action);
+      return;
+    }
+  }
   if (left > 12 && hit(x,y,12,8,128,36)) list(".", 0);
   else if (left > 12 && hit(x,y,12,52,128,36)) list("/", 0);
   else if (hit(x,y,left,8,70,36)) parent();
@@ -388,7 +442,7 @@ void files_draw(int w, int h) {
       control_action(138,114,112,IC_CHECK,tr(T_files_confirm),true);
     }
   } else {
-    int left = w >= 620 ? 152 : 12;
+    int left = content_left(w);
     if (left > 12) {
       control_card(8,4,136,h-12);
       control_action(12,8,128,IC_FOLDER,tr(T_files_home),false);
@@ -396,6 +450,12 @@ void files_draw(int w, int h) {
     }
     if (files->dir[1] && !busy) control_action(left,8,70,IC_UP,tr(T_files_parent),false);
     if (!busy) control_action(w-104,8,92,IC_RELOAD,tr(T_hardware_refresh),false);
+    const enum Icon icons[] = {IC_COPY, IC_CUT, IC_PASTE};
+    const unsigned captions[] = {T_clipboard_copy, T_clipboard_cut, T_clipboard_paste};
+    for (enum FileAction action = FILE_COPY; action < FILE_ACTIONS; action++) {
+      if (files_can_transfer(action))
+        control_action(transfer_x(left,action),8,transfer_width(action),icons[action],tr(captions[action]),false);
+    }
     label(left,52,files->path_label,DIM,1,w-12);
     files->visible = (h - 70 - TOP) / ROW;
     if (files->visible < 1) files->visible = 1;
@@ -429,6 +489,11 @@ void files_draw(int w, int h) {
   if (busy) {
     linux_activity(w-38,15,ACCENT);
   } else if (files->notice) {
-    label(w>=620 && files->view == BROWSER ? 154 : 18,h-64,tr(files->notice),INK,1,w-18);
+    label(files->view == BROWSER ? content_left(w)+2 : 18,h-64,tr(files->notice),INK,1,w-18);
+  } else if (files->view == BROWSER && *files->transfer_path) {
+    const char *verb = tr(files->cut ? T_files_pending_move : T_files_pending_copy);
+    int x = content_left(w) + 2;
+    label(x,h-64,verb,ACCENT,1,w-18);
+    label(x+text_width(verb)+12,h-64,files->transfer_label,DIM,1,w-18);
   }
 }

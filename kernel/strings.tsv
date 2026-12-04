@@ -82,6 +82,7 @@ power_level	Battery level	剩餘電量	バッテリー残量	배터리 잔량
 power_state	Charging state	充電狀態	充電状態	충전 상태
 done	Done	完成	完了	완료
 clipboard_copy	Copy	複製	コピー	복사
+clipboard_cut	Cut	剪下	カット	잘라내기
 clipboard_paste	Paste	貼上	貼り付け	붙여넣기
 next_step	Next	下一步	次へ	다음 단계
 space	Space	空白	スペース	공백
@@ -200,6 +201,9 @@ files_permission	Access denied.	沒有存取權限。	アクセス権があり�
 files_missing	The item is no longer available.	這個項目已不存在。	項目が見つかりません。	항목을 찾을 수 없습니다.
 files_exists	That name is already in use.	這個名稱已有人使用。	この名前はすでに使われています。	이미 사용 중인 이름입니다.
 files_not_directory	This location is not a folder.	這個位置不是資料夾。	この場所はフォルダではありません。	이 위치는 폴더가 아닙니다.
+files_cross_device	Use Copy to transfer between disks.	跨磁碟請使用複製。	別のディスクへはコピーしてください。	다른 디스크로는 복사하세요.
+files_pending_move	Ready to move	待移動	移動待ち	이동 대기
+files_pending_copy	Ready to copy	待複製	コピー待ち	복사 대기
 files_unsupported	A text preview is unavailable for this item.	這個項目無法預覽為文字。	この項目のテキストプレビューは利用できません。	이 항목의 텍스트 미리 보기를 사용할 수 없습니다.
 files_change_unsupported	The file system does not support this operation.	檔案系統不支援此操作。	ファイルシステムはこの操作に対応していません。	파일 시스템이 이 작업을 지원하지 않습니다.
 files_invalid	Enter a valid name or path.	請輸入有效的名稱或路徑。	有効な名前またはパスを入力してください。	유효한 이름이나 경로를 입력하세요.
