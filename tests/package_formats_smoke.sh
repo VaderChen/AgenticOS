@@ -12,6 +12,10 @@ test -r /opt/agenticos/apps/counter.aosapp
 test -x /usr/local/sbin/agenticos-package-update
 pkg info -e agenticos-desktop
 /usr/local/sbin/agenticos-package-update check
+pkg add agenticos-network
+test "$(stat -c '%u:%g:%a' /var/lib/agenticos-dev/apk/network)" = 0:0:755
+su -s /bin/sh agenticos -c 'curl --version && ip -br addr show lo && ss -lnt && free -m && lsblk --version'
+pkg del agenticos-network
 pkg del agenticos-desktop
 test ! -e /opt/agenticos/agenticos
 

@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+runtime=/var/lib/agenticos-dev/apk/network
+if [ -d "$runtime" ] && [ ! -L "$runtime" ]; then
+    # APK 升級可保留既有目錄模式。補正舊套件留下的建置帳號及模式。
+    chown -Rh 0:0 "$runtime"
+    chmod 755 "$runtime"
+fi

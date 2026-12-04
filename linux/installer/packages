@@ -71,7 +71,11 @@ while read -r component version; do
       # 手動安裝的入口指向以雜湊命名的舊版目錄。APK 使用自己的資料目錄，
       # 讓兩種安裝方式共存，也讓小型裝置能把工具放在資料分割區。
       runtime=var/lib/agenticos-dev/apk/network
-      unpack Network "$runtime"
+      mkdir -p "$root/$runtime"
+      tar --no-same-owner -xzf "dist/AgenticOS-Network-$flavor.tar.gz" -C "$root/$runtime"
+      # 封存根目錄可能沿用建置暫存目錄的 0700，一般帳號需能進入工具目錄。
+      chmod 755 "$root/$runtime"
+      post=linux/installer/network.post
       for n in pidstat lslocks namei getfacl pgrep; do
         test -x "$root/$runtime/usr/bin/$n" || { echo "請重新建置含 $n 的網路與系統工具包" >&2; exit 1; }
       done
