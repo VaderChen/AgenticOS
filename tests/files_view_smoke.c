@@ -1478,6 +1478,85 @@ static void group_fixture(const char *directory, const char *name, const char *t
   assert(!chown(path,owner->st_uid,owner->st_gid));
 }
 
+static void verify_duplicate(const char *home) {
+  window_open(WIN_FILES);
+  files_open();
+  finish();
+  struct stat owner;
+  assert(!stat(home,&owner));
+  char folder[PATH_MAX], original[PATH_MAX], copy[PATH_MAX], locked[PATH_MAX];
+  assert(path_in(home,"副本測試.資料",folder,sizeof folder));
+  assert(!mkdir(folder,0755) && !chown(folder,owner.st_uid,owner.st_gid));
+  group_fixture(folder,"筆記.md","original",&owner);
+  group_fixture(folder,"筆記 (copy).md","existing",&owner);
+  group_fixture(folder,"受限.txt","locked",&owner);
+  assert(path_in(folder,"筆記.md",original,sizeof original));
+  assert(path_in(folder,"受限.txt",locked,sizeof locked));
+  assert(!chown(locked,0,0) && !chmod(locked,0600));
+  list(folder,0);
+  finish();
+  render(NULL);
+  group_click("筆記.md",0,false);
+  files_transfer(FILE_COPY);
+  group_click("筆記.md",0,true);
+  for (enum FileAction row = FILE_COPY; row <= FILE_DUPLICATE; ++row)
+    if (files_can_transfer(row)) menu_key(KEY_DOWN);
+  occlusion_begin(screen,WIDTH,HEIGHT);
+  linux_surface_draw(WIDTH,HEIGHT-LINUX_STATUS_HEIGHT);
+  save_frame(getenv("AOS_FILES_DUPLICATE_SCREENSHOT"));
+  menu_key(KEY_ENTER);
+  assert(files->request == BATCH_DUPLICATE && files->child > 0);
+  finish();
+  assert(files->batch_report && files->batch_done == 1 && !files->batch_failed);
+  assert(path_in(folder,"筆記 (copy 2).md",copy,sizeof copy));
+  FILE *saved = fopen(copy,"r");
+  assert(saved && fgetc(saved) == 'o' && !fclose(saved));
+  assert(path_in(folder,"筆記 (copy).md",copy,sizeof copy));
+  saved = fopen(copy,"r");
+  assert(saved && fgetc(saved) == 'e' && !fclose(saved));
+  assert(!strcmp(workspace.transfer_path,original));
+
+  linux_surface_key(KEY_LEFT_CTRL,true);
+  assert(linux_surface_key(KEY_D,true));
+  finish();
+  assert(linux_surface_key(KEY_D,true) && files->child <= 0);
+  linux_surface_key(KEY_D,false);
+  linux_surface_key(KEY_LEFT_CTRL,false);
+  assert(path_in(folder,"筆記 (copy 3).md",copy,sizeof copy) && !access(copy,F_OK));
+
+  render(NULL);
+  group_click("受限.txt",KEY_LEFT_CTRL,false);
+  assert(files->picked.count == 2);
+  files_shortcut(KEY_LEFT_SUPER,KEY_D);
+  finish();
+  assert(files->batch_done == 1 && files->batch_failed == 1 && files->batch_error == T_files_permission);
+  assert(files->picked.count == 1 && !strcmp(files->picked.names[0],"受限.txt"));
+  assert(!chmod(locked,0644));
+  files_shortcut(KEY_LEFT_SUPER,KEY_D);
+  finish();
+  assert(files->batch_done == 1 && !files->batch_failed);
+  assert(path_in(folder,"受限 (copy).txt",copy,sizeof copy) && !access(copy,F_OK));
+  assert(path_in(folder,"筆記 (copy 5).md",copy,sizeof copy) && access(copy,F_OK) < 0 && errno == ENOENT);
+
+  render(NULL);
+  const struct Window *p = window_get(WIN_FILES);
+  assert(windows_press(p->x+p->w-100,p->y+18,NULL) && p->placement == WINDOW_MAXIMIZED);
+  int h = p->h-40-FILES_TAB_STRIP;
+  render(NULL);
+  open_tree_menu(0,h);
+  assert(!files_folder_offered(FOLDER_DUPLICATE));
+  choose_tree_action(FOLDER_TOGGLE);
+  finish();
+  open_tree_menu(folder_index("副本測試.資料"),h);
+  choose_tree_action(FOLDER_DUPLICATE);
+  finish();
+  assert(files->batch_done == 1 && !files->batch_failed && !strcmp(files->dir,folder));
+  assert(path_in(home,"副本測試.資料 (copy)/筆記.md",copy,sizeof copy) && !access(copy,F_OK));
+  assert(!strcmp(workspace.transfer_path,original));
+  window_close(WIN_FILES);
+  puts("右鍵、快捷鍵、批次失敗重試、同名保護及目錄樹副本驗證通過。");
+}
+
 static void verify_group_operations(const char *home) {
   windows_size(WIDTH,HEIGHT-LINUX_STATUS_HEIGHT);
   window_open(WIN_FILES);
@@ -1959,6 +2038,7 @@ int main(int argc, char **argv) {
   }
   if (supports_visibility) verify_group_operations(home);
   if (getenv("AOS_FILES_DRAG_SMOKE")) verify_drag_and_drop(home);
+  if (!legacy) verify_duplicate(home);
   puts(legacy ? "舊版檔案服務相容性及檔案視窗煙霧測試通過。" :
                  "檔案視窗的路徑與歷程、常用資料夾、排序、右鍵操作、ZIP、資訊、分頁、搜尋、預覽與縮放驗證通過。");
 }

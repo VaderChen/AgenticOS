@@ -1,13 +1,13 @@
 //! Linux 檔案複製與移動，供檔案視窗和命令列共用。
 use rustix::{
     fs::{
-        CWD, Dir, FileType, Mode, OFlags, RenameFlags, Stat, fstat, openat, readlinkat,
+        CWD, Dir, FileType, Mode, OFlags, RenameFlags, Stat, fstat, fstatfs, openat, readlinkat,
         renameat_with,
     },
     io::Errno,
 };
 use std::{
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fs::{DirBuilder, File, OpenOptions},
     io::{self, ErrorKind},
     os::{
@@ -21,6 +21,7 @@ use std::{
 };
 
 type FileId = (u64, u64);
+const ITEM_FLAGS: OFlags = OFlags::PATH.union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC);
 
 fn file_id(stat: &Stat) -> FileId {
     (stat.st_dev, stat.st_ino)
@@ -37,6 +38,28 @@ pub(super) fn open_dir(path: &Path) -> io::Result<OwnedFd> {
         OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
         Mode::empty(),
     )?)
+}
+
+pub(super) fn open_parent(path: &Path) -> io::Result<(OwnedFd, &OsStr)> {
+    let name = path.file_name().ok_or(ErrorKind::InvalidInput)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    Ok((open_dir(parent)?, name))
+}
+
+pub(super) fn name_with_suffix(base: &OsStr, suffix: &[u8], limit: usize) -> OsString {
+    let raw = base.as_bytes();
+    let mut end = raw.len().min(limit.saturating_sub(suffix.len()));
+    if let Some(text) = base.to_str() {
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+    }
+    let mut name = OsString::from(OsStr::from_bytes(&raw[..end]));
+    name.push(OsStr::from_bytes(suffix));
+    name
 }
 
 fn reject_descendant(folder: &OwnedFd, source: FileId) -> io::Result<()> {
@@ -92,8 +115,7 @@ fn copy_entry(source: &OwnedFd, target: &Path, ancestors: &mut Vec<FileId>) -> i
                 if matches!(name.to_bytes(), b"." | b"..") {
                     continue;
                 }
-                let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-                let child = openat(source, name, flags, Mode::empty())?;
+                let child = openat(source, name, ITEM_FLAGS, Mode::empty())?;
                 copy_entry(
                     &child,
                     &target.join(OsStr::from_bytes(name.to_bytes())),
@@ -105,6 +127,24 @@ fn copy_entry(source: &OwnedFd, target: &Path, ancestors: &mut Vec<FileId>) -> i
         _ => return Err(ErrorKind::Unsupported.into()),
     }
     Ok(())
+}
+
+fn stage_copy(
+    entry: &OwnedFd,
+    stat: &Stat,
+    target: &OwnedFd,
+) -> io::Result<(tempfile::TempDir, OwnedFd)> {
+    if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
+        reject_descendant(target, file_id(stat))?;
+    }
+    // 暫存目錄與目的地在同一掛載點，複製完成後以更名一次公開。
+    let staged = tempfile::Builder::new()
+        .prefix(".agenticos-copy-")
+        .tempdir_in(fd_path(target))?;
+    let staging_dir = open_dir(staged.path())?;
+    let mut ancestors = vec![file_id(&fstat(&staging_dir)?)];
+    copy_entry(entry, &staged.path().join("item"), &mut ancestors)?;
+    Ok((staged, staging_dir))
 }
 
 pub(super) fn transfer(source: &Path, folder: &Path, is_move: bool) -> io::Result<()> {
@@ -120,25 +160,13 @@ pub(super) fn transfer(source: &Path, folder: &Path, is_move: bool) -> io::Resul
         )?);
     }
 
-    let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let entry = openat(CWD, source, flags, Mode::empty())?;
-    match openat(&target, name, flags, Mode::empty()) {
+    let entry = openat(CWD, source, ITEM_FLAGS, Mode::empty())?;
+    match openat(&target, name, ITEM_FLAGS, Mode::empty()) {
         Ok(_) => return Err(ErrorKind::AlreadyExists.into()),
         Err(Errno::NOENT) => (),
         Err(error) => return Err(error.into()),
     }
-    let stat = fstat(&entry)?;
-    if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
-        reject_descendant(&target, file_id(&stat))?;
-    }
-
-    // 暫存目錄在目的地磁碟上。完整複製後才由核心一次公開新名稱。
-    let staged = tempfile::Builder::new()
-        .prefix(".agenticos-copy-")
-        .tempdir_in(fd_path(&target))?;
-    let staging_dir = open_dir(staged.path())?;
-    let mut ancestors = vec![file_id(&fstat(&staging_dir)?)];
-    copy_entry(&entry, &staged.path().join("item"), &mut ancestors)?;
+    let (_staged, staging_dir) = stage_copy(&entry, &fstat(&entry)?, &target)?;
     Ok(renameat_with(
         &staging_dir,
         "item",
@@ -146,6 +174,50 @@ pub(super) fn transfer(source: &Path, folder: &Path, is_move: bool) -> io::Resul
         name,
         RenameFlags::NOREPLACE,
     )?)
+}
+
+fn duplicate_name(
+    name: &OsStr,
+    directory: bool,
+    attempt: usize,
+    limit: usize,
+) -> io::Result<OsString> {
+    let mut suffix = if attempt == 1 {
+        b" (copy)".to_vec()
+    } else {
+        format!(" (copy {attempt})").into_bytes()
+    };
+    if suffix.len() >= limit {
+        return Err(Errno::NAMETOOLONG.into());
+    }
+    let path = Path::new(name);
+    let base = match path.extension() {
+        Some(ext) if !directory && ext.len() + suffix.len() + 1 < limit => {
+            suffix.push(b'.');
+            suffix.extend_from_slice(ext.as_bytes());
+            path.file_stem().unwrap_or(name)
+        }
+        _ => name,
+    };
+    Ok(name_with_suffix(base, &suffix, limit))
+}
+
+pub(super) fn duplicate(source: &Path) -> io::Result<PathBuf> {
+    let (parent, name) = open_parent(source)?;
+    let entry = openat(&parent, name, ITEM_FLAGS, Mode::empty())?;
+    let stat = fstat(&entry)?;
+    let directory = FileType::from_raw_mode(stat.st_mode) == FileType::Directory;
+    let limit = (fstatfs(&parent)?.f_namelen as usize).min(255);
+    let (_staged, from) = stage_copy(&entry, &stat, &parent)?;
+    for attempt in 1..=1000 {
+        let candidate = duplicate_name(name, directory, attempt, limit)?;
+        match renameat_with(&from, "item", &parent, &candidate, RenameFlags::NOREPLACE) {
+            Ok(()) => return Ok(source.with_file_name(candidate)),
+            Err(Errno::EXIST) => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Err(ErrorKind::AlreadyExists.into())
 }
 
 pub(super) fn drop_into_folder(source: &Path, folder: &Path) -> io::Result<()> {

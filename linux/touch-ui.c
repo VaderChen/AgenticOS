@@ -66,14 +66,14 @@ static const unsigned folder_captions[FOLDER_ACTIONS] = {
   [FOLDER_OPEN]=T_open,[FOLDER_TAB]=T_files_open_tab,[FOLDER_NEW]=T_files_new,
   [FOLDER_TERMINAL]=T_files_open_terminal,[FOLDER_SEARCH]=T_files_search_folder,[FOLDER_REFRESH]=T_hardware_refresh,
   [FOLDER_COPY_PATH]=T_files_copy_path,[FOLDER_COPY]=T_clipboard_copy,[FOLDER_CUT]=T_clipboard_cut,
-  [FOLDER_PASTE]=T_clipboard_paste,[FOLDER_RENAME]=T_files_rename,[FOLDER_INFO]=T_files_info,
+  [FOLDER_PASTE]=T_clipboard_paste,[FOLDER_DUPLICATE]=T_files_duplicate,[FOLDER_RENAME]=T_files_rename,[FOLDER_INFO]=T_files_info,
   [FOLDER_ZIP_PACK]=T_files_zip_pack,
   [FOLDER_TRASH]=T_files_send_to_trash,
 };
 static const enum Icon folder_icons[FOLDER_ACTIONS] = {
   [FOLDER_OPEN]=IC_OPEN,[FOLDER_TAB]=IC_ADD,[FOLDER_NEW]=IC_FOLDER,[FOLDER_COPY_PATH]=IC_COPY,
   [FOLDER_TERMINAL]=IC_CONSOLE,[FOLDER_SEARCH]=IC_SEARCH,[FOLDER_REFRESH]=IC_RELOAD,
-  [FOLDER_COPY]=IC_COPY,[FOLDER_CUT]=IC_CUT,[FOLDER_PASTE]=IC_PASTE,
+  [FOLDER_COPY]=IC_COPY,[FOLDER_CUT]=IC_CUT,[FOLDER_PASTE]=IC_PASTE,[FOLDER_DUPLICATE]=IC_COPY,
   [FOLDER_RENAME]=IC_NEW,[FOLDER_INFO]=IC_INFO,[FOLDER_ZIP_PACK]=IC_FILE,[FOLDER_TRASH]=IC_DELETE,
 };
 static unsigned folder_caption(enum FolderAction action) {
@@ -91,7 +91,7 @@ static const unsigned file_captions[FILE_ACTIONS] = {
   [FILE_COPY]=T_clipboard_copy,[FILE_CUT]=T_clipboard_cut,[FILE_PASTE]=T_clipboard_paste,
   [FILE_INFO]=T_files_info,[FILE_ZIP_PACK]=T_files_zip_pack,[FILE_ZIP_UNPACK]=T_files_zip_unpack,
   [FILE_TRASH]=T_files_send_to_trash,
-  [FILE_SELECT_ALL]=T_files_select_all,
+  [FILE_SELECT_ALL]=T_files_select_all,[FILE_DUPLICATE]=T_files_duplicate,
 };
 static int context_rows(void) {
   if (context.folder) return context.folder_count;
@@ -1375,12 +1375,17 @@ bool linux_surface_tap(int x, int y, int w, int h) {
   return desktop_edit_hit(x, y);
 }
 bool linux_surface_key(unsigned key, bool down) {
+  static bool duplicate_held;
   /* Ctrl/Command 作系統剪貼簿捷徑。終端機的 Ctrl+C 保留給前景程序。 */
   unsigned mod = key == KEY_LEFT_CTRL ? 1 : key == KEY_RIGHT_CTRL ? 2 :
                  key == KEY_LEFT_SUPER ? 4 : key == KEY_RIGHT_SUPER ? 8 :
                  key == KEY_LEFT_SHIFT ? 16 : key == KEY_RIGHT_SHIFT ? 32 :
                  key == KEY_LEFT_ALT ? 64 : key == KEY_RIGHT_ALT ? 128 : 0;
   if (mod) key_modifiers = down ? key_modifiers | mod : key_modifiers & ~mod;
+  if (key == KEY_D && duplicate_held) {
+    duplicate_held = down;
+    return true;
+  }
   bool ctrl = key_modifiers & MOD_CTRL, shift = key_modifiers & MOD_SHIFT;
   bool command = key_modifiers & MOD_COMMAND, alt = key_modifiers & MOD_ALT;
   if (mod & MOD_ALT) files_drag_copy(alt);
@@ -1461,6 +1466,14 @@ bool linux_surface_key(unsigned key, bool down) {
   if (target == WIN_FILES && clipboard_modifiers && !alt && !shift && key == KEY_A &&
       files_can_transfer(FILE_SELECT_ALL)) {
     if (down) files_transfer(FILE_SELECT_ALL);
+    return true;
+  }
+  if (target == WIN_FILES && clipboard_modifiers && !alt && !shift && key == KEY_D &&
+      files_can_transfer(FILE_DUPLICATE)) {
+    if (down) {
+      duplicate_held = true;
+      files_transfer(FILE_DUPLICATE);
+    }
     return true;
   }
   if (target == WIN_MONITOR && (clipboard_modifiers || (key_modifiers & MOD_ALT)) && key == KEY_F) {

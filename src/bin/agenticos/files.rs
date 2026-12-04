@@ -31,7 +31,7 @@ const PAGE: usize = 24;
 const SELECTION_LIMIT: usize = 1024;
 const PREVIEW: usize = 8192;
 const USAGE: &str = "請執行 agenticos --files --help 查看檔案與垃圾桶指令";
-const HELP: &str = "一般 Linux 檔案操作\n  ls 目錄                         列出內容\n  find 目錄 -iname '*關鍵字*'       搜尋檔名\n  head -c 8192 檔案                預覽檔案開頭\n  mkdir 目錄                       新增資料夾\n  cp -Rn 來源 目的目錄              複製並保留同名項目\n  mv -n 來源 目的路徑               移動或更名並保留同名項目\n\nAgenticOS 垃圾桶\n  agenticos --files trash 路徑\n  agenticos --files trash-list [起始項目]\n  agenticos --files restore 項目識別碼\n  agenticos --files trash-empty --yes   永久移除垃圾桶內容\n\nAgenticOS 常用資料夾\n  agenticos --files favorites\n  agenticos --files favorite-add 目錄\n  agenticos --files favorite-remove 路徑";
+const HELP: &str = "一般 Linux 檔案操作\n  ls 目錄                         列出內容\n  find 目錄 -iname '*關鍵字*'       搜尋檔名\n  head -c 8192 檔案                預覽檔案開頭\n  mkdir 目錄                       新增資料夾\n  cp -Rn 來源 目的目錄              複製並保留同名項目\n  mv -n 來源 目的路徑               移動或更名並保留同名項目\n\nAgenticOS 檔案副本\n  agenticos --files duplicate 路徑    在同一資料夾建立副本並輸出路徑\n\nAgenticOS 垃圾桶\n  agenticos --files trash 路徑\n  agenticos --files trash-list [起始項目]\n  agenticos --files restore 項目識別碼\n  agenticos --files trash-empty --yes   永久移除垃圾桶內容\n\nAgenticOS 常用資料夾\n  agenticos --files favorites\n  agenticos --files favorite-add 目錄\n  agenticos --files favorite-remove 路徑";
 
 struct Entry {
     name: OsString,
@@ -300,6 +300,7 @@ enum Batch<'a> {
     Copy(&'a Path),
     Move(&'a Path),
     Drop(&'a Path),
+    Duplicate,
     Trash,
 }
 
@@ -327,6 +328,7 @@ fn batch_files(
             Batch::Copy(target) => transfer::transfer(&path, target, false),
             Batch::Move(target) => transfer::transfer(&path, target, true),
             Batch::Drop(target) => transfer::drop_into_folder(&path, target),
+            Batch::Duplicate => transfer::duplicate(&path).map(|_| ()),
             Batch::Trash => trash::put(&path),
         };
         if let Err(err) = result {
@@ -596,6 +598,9 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool) -> io::Result<()> 
         [cmd, dir, names @ ..] if ui && cmd == "trash-set" => {
             batch_files(Path::new(dir), names, Batch::Trash, out)
         }
+        [cmd, dir, names @ ..] if ui && cmd == "duplicate-set" => {
+            batch_files(Path::new(dir), names, Batch::Duplicate, out)
+        }
         [cmd] if cmd == "favorites" => favorites::run(None, out, ui),
         [cmd, path] if cmd == "favorite-add" => {
             favorites::run(Some(favorites::Change::Add(Path::new(path))), out, ui)
@@ -680,6 +685,11 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool) -> io::Result<()> 
                 writeln!(out, "D")?;
             }
             Ok(())
+        }
+        [cmd, path] if !ui && cmd == "duplicate" => {
+            let destination = transfer::duplicate(Path::new(path))?;
+            out.write_all(destination.as_os_str().as_bytes())?;
+            writeln!(out)
         }
         [cmd, path] if cmd == "trash" || cmd == "restore" => {
             if cmd == "trash" {

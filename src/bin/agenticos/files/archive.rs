@@ -1,7 +1,7 @@
 //! ZIP 內容在同一掛載點準備完成，最後才公開檔名。
 use super::{
     PAGE, hex, label,
-    transfer::{fd_path, open_dir},
+    transfer::{fd_path, name_with_suffix, open_dir, open_parent},
 };
 use chrono::{Datelike, Local, TimeZone, Timelike};
 use rustix::{
@@ -36,15 +36,6 @@ fn zip_error(error: ZipError) -> io::Error {
         ZipError::UnsupportedArchive(_) => io::Error::new(ErrorKind::Unsupported, error),
         _ => io::Error::new(ErrorKind::InvalidData, error),
     }
-}
-
-fn source(path: &Path) -> io::Result<(OwnedFd, &OsStr)> {
-    let name = path.file_name().ok_or(ErrorKind::InvalidInput)?;
-    let dir = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    Ok((open_dir(dir)?, name))
 }
 
 fn zip_reader(dir: &OwnedFd, name: &OsStr) -> io::Result<ZipArchive<File>> {
@@ -88,7 +79,7 @@ pub(super) fn bound_worker_memory() -> io::Result<()> {
 }
 
 pub(super) fn listing(path: &Path, first: usize, out: &mut impl Write) -> io::Result<()> {
-    let (dir, name) = source(path)?;
+    let (dir, name) = open_parent(path)?;
     let mut archive = zip_reader(&dir, name)?;
     let total = archive.len();
     let first = first.min(total.saturating_sub(1));
@@ -263,16 +254,7 @@ fn numbered(base: &OsStr, extension: &OsStr, attempt: usize) -> OsString {
         format!(" {attempt}").into_bytes()
     };
     suffix.extend_from_slice(extension.as_bytes());
-    let raw = base.as_bytes();
-    let mut end = raw.len().min(255usize.saturating_sub(suffix.len()));
-    if let Some(text) = base.to_str() {
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-    }
-    let mut name = raw[..end].to_vec();
-    name.extend_from_slice(&suffix);
-    OsString::from_vec(name)
+    name_with_suffix(base, &suffix, 255)
 }
 
 fn publish(
@@ -301,7 +283,7 @@ fn publish(
 }
 
 pub(super) fn pack(path: &Path, out: &mut impl Write) -> io::Result<()> {
-    let (dir, name) = source(path)?;
+    let (dir, name) = open_parent(path)?;
     let entry = openat(&dir, name, ENTRY_FLAGS, Mode::empty())?;
     let stage = tempfile::Builder::new()
         .prefix(".agenticos-archive-")
@@ -344,7 +326,7 @@ fn entry_path(name: &str) -> io::Result<PathBuf> {
 }
 
 pub(super) fn unpack(path: &Path, out: &mut impl Write) -> io::Result<()> {
-    let (dir, name) = source(path)?;
+    let (dir, name) = open_parent(path)?;
     let base = name.as_bytes();
     let base = if base.len() > 4 && base[base.len() - 4..].eq_ignore_ascii_case(b".zip") {
         OsStr::from_bytes(&base[..base.len() - 4])
