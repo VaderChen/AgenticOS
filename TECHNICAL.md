@@ -889,3 +889,5 @@ cc -std=c11 -Wall -Wextra -Werror -fno-builtin tests/memory_smoke.c kernel/memor
 既有安裝只有一個可用的一般帳號時，桌面會自動選取。若有多個帳號，系統管理員可執行 `agenticos-admin owner 帳號` 指定解鎖者。授予或撤銷指令管理權限則使用 `agenticos-admin grant 帳號` 或 `agenticos-admin revoke 帳號`，變更後請重新登入。
 
 離線管理工具使用 Alpine 與 AgenticOS 已受信任的套件簽章。在專案目錄執行 `scripts/package-admin-tools.sh X64` 或 `scripts/package-admin-tools.sh ARM64` 產生安裝檔。解開相符架構的檔案後，以管理者執行 `./admin-tools/install`。USB 救援選單也提供此安裝入口。
+
+多帳號管理的介面、權杖保存、供應商串接及驗收條件見[多帳號與服務授權規格](docs/accounts.md)。
