@@ -641,6 +641,10 @@ cgroup v2 的可見上限附帶 `source_parent_levels`，0 代表該群組本身
 
 可問 Agent「檢查裝置溫度與 GPU 時脈」，或執行 `agenticos-monitor sensors --json`，直接讀取活動監視器使用的熱區、CPU 0 時脈與 GPU 資料。P10 等舊核心的溫度刻度不明時會標為 `raw`。主機板或伺服器另可用標準 `sensors` 指令，或問 Agent「檢查風扇轉速」，取得 hwmon 驅動提供的轉速、電壓與溫度。虛擬機能看到的項目取決於宿主提供的裝置。[Linux thermal 介面](https://docs.kernel.org/driver-api/thermal/sysfs-api.html) · [Linux hwmon 介面](https://docs.kernel.org/hwmon/sysfs-interface.html)
 
+需查熱管理時，可問 Agent「查裝置離過熱門檻還有多少度」，或執行 `agenticos-monitor thermal-status trips --json`。`zones` 列出各熱區的溫度、模式與策略，`trips` 列出門檻及目前讀值到門檻的差，`cooling` 列出冷卻裝置的目前狀態、最高狀態及可用的切換計數，`bindings` 對照熱區、冷卻裝置與門檻。`hwmon` 可直接列出各晶片溫度通道的核心原始值、門檻、警報與故障狀態，單位依驅動程式而異。溫度差為負數表示熱區讀值高於門檻。核心未提供的欄位以 `null` 顯示，舊核心的 `raw` 讀值也會保留。冷卻狀態涵蓋風扇、處理器等不同類型，判讀時應一併查看裝置類型。每頁至多 16 筆，將 `next_cursor` 放在同一分類後可讀取下一頁。[Linux 6.18.66 熱管理 sysfs ABI](https://github.com/gregkh/linux/blob/v6.18.66/Documentation/ABI/testing/sysfs-class-thermal) · [Linux hwmon 介面](https://docs.kernel.org/hwmon/sysfs-interface.html)
+
+在 Local_NVidia 的 Linux 6.18.66 實機讀到 16 個冷卻裝置與 10 個有讀值的 hwmon 通道，涵蓋 CPU、GPU 和 NVMe。ARM64 與 x64 的 Smoke 測試均核對了設備缺席、舊核心原始單位、無效門檻、冷卻綁定與感測器故障，並由 Agent 搜尋並執行工具。
+
 要找指定程序用的是哪張 GPU，可問 Agent「查 PID 123 的 GPU 使用率和顯示記憶體」，或執行 `agenticos-monitor process-gpu 123 --sample --json`。工具透過 Linux 的程序描述元辨識 DRM 或 KGSL 裝置。DRM 驅動提供資料時會列出每個客戶端的各記憶體區域與繪圖引擎。同一個 DRM 客戶端的重複描述元只列一次，共享緩衝仍可能出現在不同客戶端。取得可比較的引擎計數時，`--sample` 間隔約一秒取樣，計數回落、超出有效範圍或缺少分母時，使用率顯示 `null`。只開啟裝置的程序可能尚未提交繪圖工作。每頁最多三筆，可將回傳的 `next_cursor` 放在 PID 後續查。[Linux DRM 客戶端統計](https://docs.kernel.org/gpu/drm-usage-stats.html)
 
 Local_NVidia 的 Linux 6.18.66 實測同一 AMD 客戶端複製成兩個描述元，結果只列一筆，常駐 VRAM 12 KiB、GTT 2 MiB 與核心原始值相符。另一張 NVIDIA 的 Nouveau 在這次查詢只提供裝置與驅動資訊。將同一 AMD 裝置開啟為五個獨立客戶端後，與 NVIDIA 項目合計六筆，分兩頁讀取。x64 與 ARM64 測試涵蓋記憶體單位、引擎容量、計數回落、Agent 工具查找與舊版 KGSL 的裝置辨識。KGSL 以測試環境核對，平板實機仍待量測。

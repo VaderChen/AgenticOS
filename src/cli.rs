@@ -209,6 +209,11 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &[],
     ),
     (
+        "thermal_status",
+        "Inspect Linux thermal controls. Select zones for temperature, mode, and policy; trips for thresholds and degrees remaining (a negative margin means the measured temperature is above the threshold); cooling for controller state and transition counters; bindings for links between thermal zones, trip points, and cooling devices; or hwmon for raw chip temperature inputs, limits, and alarm or fault flags. Hwmon units require driver interpretation. Cooling state alone does not prove CPU throttling. Start with cursor 0 and follow next_cursor without changing section.",
+        &["section", "cursor"],
+    ),
+    (
         "sensors",
         "Read Linux hwmon chip temperatures, fan RPM, voltages and alarms through lm-sensors. Chip support varies by host. For legacy thermal zones use hardware_sensors.",
         &[],
@@ -533,6 +538,7 @@ pub(super) fn plan_diagnostic(name: &str) -> bool {
                 | "list_block_devices"
                 | "mount_for_path"
                 | "hardware_sensors"
+                | "thermal_status"
                 | "power_status"
                 | "kernel_log"
                 | "lsmod"
@@ -608,6 +614,7 @@ fn platform_program(name: &str) -> Option<&str> {
                 .any(|p| Path::new(p).is_file()))
         .then_some("service_logs"),
         "hardware_sensors"
+        | "thermal_status"
         | "cpu_activity"
         | "mount_policy"
         | "memory_cgroup"
@@ -744,6 +751,14 @@ pub(super) fn tools() -> impl Iterator<Item = &'static Tool> {
                 tool.params.insert(
                     "metric".into(),
                     ["switches", "cpu", "memory", "io"].map(String::from).into(),
+                );
+            }
+            if *n == "thermal_status" {
+                tool.params.insert(
+                    "section".into(),
+                    ["zones", "trips", "cooling", "bindings", "hwmon"]
+                        .map(String::from)
+                        .into(),
                 );
             }
             if *n == "interrupt_load" {
@@ -1742,6 +1757,22 @@ pub(super) fn run_with_stop(
         }
         "hardware_sensors" => {
             cmd.arg("sensors");
+        }
+        "thermal_status" => {
+            let section = &args["section"];
+            ensure!(
+                matches!(section.as_str(), "zones" | "trips" | "cooling" | "bindings" | "hwmon"),
+                "請指定 zones、trips、cooling、bindings 或 hwmon"
+            );
+            let cursor = args["cursor"]
+                .parse::<u32>()
+                .context("熱管理分頁位置無效")?;
+            cmd.args([
+                "thermal-status",
+                section.as_str(),
+                &cursor.to_string(),
+                "--json",
+            ]);
         }
         "network_counters" => {
             cmd.arg("net-counters");

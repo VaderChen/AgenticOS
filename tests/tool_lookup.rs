@@ -1402,6 +1402,26 @@ fn discover_device_sensors() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 #[test]
+#[ignore = "需要 Linux 與已安裝的 agenticos-monitor"]
+fn discover_thermal_status() -> Result<()> {
+    for (query, section) in [
+        ("查裝置離過熱門檻還有多少度", "trips"),
+        ("顯示核心回報的冷卻裝置狀態", "cooling"),
+        ("list CPU thermal zone trip point and cooling device bindings", "bindings"),
+        ("查 hwmon 溫度通道原始值與感測器故障", "hwmon"),
+    ] {
+        discover(
+            query,
+            "thermal_status",
+            json!({"section":section,"cursor":"0"}),
+            &format!("\"section\":\"{section}\""),
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 #[ignore = "需要 Linux 的 free 與 /proc/swaps"]
 fn discover_host_memory_and_swap() -> Result<()> {
     discover("主機可用記憶體", "host_memory", json!({}), "Mem:")?;

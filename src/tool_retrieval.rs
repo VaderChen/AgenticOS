@@ -50,6 +50,9 @@ fn aliases(name: &str) -> &'static str {
         "hardware_sensors" => {
             "裝置溫度 硬體溫度 晶片溫度 平板溫度 處理器溫度 cpu時脈 gpu時脈 時脈 thermal thermals clocks"
         }
+        "thermal_status" => {
+            "熱區門檻 溫度門檻 過熱門檻 散熱門檻 熱管理 冷卻狀態 散熱裝置 冷卻裝置 過熱降頻 溫控策略 熱區綁定 熱節流 溫度通道原始值 溫度感測器故障 thermal-status thermal trip point overheating trip_point thermal governor cooling device cur_state max_state thermal throttling headroom thermal_zone hwmon raw temp input temp fault 温度しきい値 冷却状態 발열 임계값 냉각 상태"
+        }
         "sensors" => {
             "主機板感測器 風扇轉速 主機板電壓 硬體警報 hwmon lm-sensors fan rpm voltage voltages"
         }

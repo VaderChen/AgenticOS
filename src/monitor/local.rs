@@ -471,15 +471,10 @@ impl Sampler {
                 .or_else(|| scalar(path.join("gt/gt0/rps_cur_freq_mhz")));
             push_gpu(rows, i, &name, scalar(dev.join("gpu_busy_percent")), mhz);
         }
-        let legacy = LEGACY_THERMAL.get_or_init(|| {
-            read("/proc/sys/kernel/osrelease")
-                .and_then(|s| s.split('.').next()?.parse::<u32>().ok())
-                .is_some_and(|major| major < 4)
-        });
         self.zones.visit(
             Path::new("/sys/class/thermal"),
             Instant::now(),
-            *legacy,
+            legacy_thermal_units(),
             rows,
         );
     }
@@ -520,7 +515,14 @@ impl Sampler {
         self.sample()
     }
 }
-static LEGACY_THERMAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+pub fn legacy_thermal_units() -> bool {
+    static LEGACY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *LEGACY.get_or_init(|| {
+        read("/proc/sys/kernel/osrelease")
+            .and_then(|s| s.split('.').next()?.parse::<u32>().ok())
+            .is_some_and(|major| major < 4)
+    })
+}
 fn thermal_metric(name: &str, value: f64, legacy: bool) -> Metric {
     if legacy && value.abs() < 1000.0 {
         Metric::text("thermal_raw", name, &format!("{value:.0}"), "raw")
