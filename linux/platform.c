@@ -502,6 +502,27 @@ static inline void write_panel_pixel(uint8_t *dest, uint32_t value, unsigned byt
     case 1: __builtin_memcpy(dest, &value, 1); break;
   }
 }
+static void pack_panel_16(uint8_t *restrict dest, const uint32_t *restrict source, unsigned width) {
+  for (unsigned x = 0; x < width; x++)
+    write_panel_pixel(dest + (size_t)x * 2, source[x], 2);
+}
+static void pack_panel_24(uint8_t *dest, const uint32_t *source, unsigned width) {
+  /* x64 與 ARM64 都以低位元組在前。四個畫素連成三個字，捨去各自的高位元組。 */
+  const uint32_t mask = 0xffffff;
+  while (width >= 4) {
+    uint32_t first = source[0] & mask, second = source[1] & mask;
+    uint32_t third = source[2] & mask, fourth = source[3];
+    uint32_t words[] = {first | (second << 24),
+                        (second >> 8) | (third << 16),
+                        (third >> 16) | (fourth << 8)};
+    __builtin_memcpy(dest, words, sizeof words);
+    source += 4;
+    dest += sizeof words;
+    width -= 4;
+  }
+  for (unsigned x = 0; x < width; x++)
+    write_panel_pixel(dest + x * 3, source[x], 3);
+}
 static inline void write_panel_pair(uint8_t *dest, uint32_t value, unsigned bytes) {
   if (bytes == 4) {
     uint64_t pair = value | ((uint64_t)value << 32);
@@ -722,9 +743,14 @@ struct PanelRows {
 };
 static struct PanelRows pending_rows;
 static void copy_panel_rows(struct PanelRows rows) {
+  const size_t row_bytes = (size_t)rows.width * sizeof *rows.source;
+  if (row_bytes == fix.line_length) {
+    memcpy(rows.dest, rows.source, row_bytes * rows.height);
+    return;
+  }
   for (unsigned y = 0; y < rows.height; y++)
     memcpy(rows.dest + (size_t)y * fix.line_length,
-           rows.source + (size_t)y * rows.width, rows.width * sizeof *rows.source);
+           rows.source + (size_t)y * rows.width, row_bytes);
 }
 static void *commit_frames(void *unused) {
   (void)unused;
@@ -936,9 +962,9 @@ static void blit_region(const struct FrameSpec *frame, const uint32_t *pixels, u
     if (pixels) {
       const uint32_t *row = pixels + (size_t)(y - frame->y) * frame->w;
       if (size == 2) {
-        for (unsigned x = 0; x < frame->w; x++) write_panel_pixel(dest + x * 2, row[x], 2);
+        pack_panel_16(dest, row, frame->w);
       } else {
-        for (unsigned x = 0; x < frame->w; x++) write_panel_pixel(dest + x * 3, row[x], 3);
+        pack_panel_24(dest, row, frame->w);
       }
       continue;
     }

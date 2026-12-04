@@ -211,15 +211,47 @@ static void change_mixed(unsigned color) {
     for (unsigned x = W / 2; x < W / 2 + 128; ++x)
       source[y * W + x] = color;
 }
-static void large_panel(void) {
-  const struct FrameSpec region = {.sw=1107, .sh=1093, .dw=1107, .dh=1093,
-                                   .x=5, .y=9, .w=1089, .h=1007};
+static void packed_panel(unsigned bytes) {
+  enum { PITCH = 127, HEIGHT = 6 };
+  struct FrameSpec region = {.sw=40, .sh=HEIGHT, .dw=40, .dh=HEIGHT,
+                             .x=2, .y=1, .h=3};
+  uint32_t pixels[3 * 35];
+  uint8_t actual[PITCH * HEIGHT], reference[sizeof actual];
+  angle = 0;
+  var.xoffset = 1;
+  var.yoffset = 1;
+  fix.line_length = PITCH;
+  panel = actual;
+  for (unsigned i = 0; i < sizeof pixels / sizeof *pixels; i++)
+    pixels[i] = 0xfedcab89u + i * 0x5d5d5d5du;
+  for (region.w = 1; region.w <= 35; region.w++) {
+    memset(actual, 0xa5, sizeof actual);
+    memset(reference, 0xa5, sizeof reference);
+    for (unsigned y = 0; y < region.h; y++) {
+      for (unsigned x = 0; x < region.w; x++) {
+        size_t offset = (var.yoffset + region.y + y) * PITCH +
+                        (var.xoffset + region.x + x) * bytes;
+        uint32_t color = pixels[y * region.w + x];
+        for (unsigned b = 0; b < bytes; b++) reference[offset + b] = color >> (b * 8);
+      }
+    }
+    blit_region(&region, pixels, bytes);
+    assert(!memcmp(actual, reference, sizeof actual));
+  }
+}
+static void large_panel(bool contiguous) {
+  struct FrameSpec region = {.sw=1107, .sh=1093, .dw=1107, .dh=1093,
+                             .x=5, .y=9, .w=1089, .h=1007};
+  if (contiguous) {
+    region.x = 0;
+    region.w = region.dw;
+  }
   size_t count = (size_t)region.w * region.h;
   uint32_t *pixels = malloc(count * sizeof *pixels);
-  var.xoffset = 2;
+  var.xoffset = contiguous ? 0 : 2;
   var.yoffset = 1;
   angle = 0;
-  fix.line_length = (region.dw + 4) * 4;
+  fix.line_length = (region.dw + (contiguous ? 0 : 4)) * 4;
   size_t bytes = (region.dh + var.yoffset) * fix.line_length;
   panel = malloc(bytes);
   uint8_t *expected_panel = malloc(bytes);
@@ -363,8 +395,12 @@ int main(int argc, char **argv) {
   printf("面板 %u 位元、旋轉 %d 度，局部繪圖、相容服務、失敗回復與喚醒通過。\n",
          var.bits_per_pixel, angle);
   if (var.bits_per_pixel == 32) {
-    large_panel();
+    large_panel(false);
+    large_panel(true);
     puts("大型面板並行寫入、單核心與無法查詢核心數的回退、來源畫格生命週期通過。");
+  } else {
+    packed_panel(var.bits_per_pixel / 8);
+    puts("緊密色彩格式的非對齊列、裁切及尾端像素通過。");
   }
   return 0;
 }
