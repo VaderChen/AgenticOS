@@ -27,9 +27,9 @@ enum { PAGE = 24, ROW = 32, TOP = 76, DIRECTORY_TOP = 106, OUTPUT_BYTES = 64 * 1
 enum { PREVIEW_TOP = 52, PREVIEW_EDGE = 18, PREVIEW_FOOT = 56, IMAGE_W = 1600, IMAGE_H = 1200 };
 enum Request { LIST, MOUNT_LOCATION, FOLDERS, PREVIEW, OPEN_LINK, ADJACENT_PAGE, CHANGE, COPY_ITEM, MOVE_ITEM, TRASH_LIST,
                TRASH_ITEM, TRASH_EMPTY, RESTORE_ITEM, SEARCH_FILES, INFO_ITEM, INFO_USAGE, ZIP_LIST, ZIP_PACK, ZIP_UNPACK,
-               FAVORITES, SELECT_NAMES, BATCH_COPY, BATCH_MOVE, BATCH_TRASH };
+               FAVORITES, SELECT_NAMES, BATCH_COPY, BATCH_MOVE, BATCH_TRASH, BATCH_DROP };
 static bool batch_request(enum Request request) {
-  return request == BATCH_COPY || request == BATCH_MOVE || request == BATCH_TRASH;
+  return request == BATCH_COPY || request == BATCH_MOVE || request == BATCH_TRASH || request == BATCH_DROP;
 }
 enum View { BROWSER, TEXT, IMAGE, PREVIEW_ITEM, NEW_FOLDER, RENAME, LOCATION_FORM, TRASH, SEARCH_FORM, SEARCH_RESULTS, PROPERTIES, ZIP_CONTENT };
 enum SearchAction { SEARCH_STAY, SEARCH_BACK, SEARCH_EDIT, SEARCH_OPEN, SEARCH_PEEK, SEARCH_LOCATE, SEARCH_INFO };
@@ -126,6 +126,13 @@ struct Files {
 };
 static struct Files *files, *tabs[FILE_TABS], *closed_tabs;
 static int tab_count, active_tab, tab_start;
+static struct {
+  struct Files *tab;
+  char name[NAME];
+  int origin_x, origin_y, x, y;
+  struct ControlRect target;
+  bool active, copy;
+} transfer_drag;
 static struct {
   struct FolderNode *tree;
   struct Files *tree_reader;
@@ -487,7 +494,10 @@ static void sync_tree_visibility(void) {
 }
 
 static void select_tab(int index) {
-  if (files && files != tabs[index]) desktop_discard_input();
+  if (files && files != tabs[index]) {
+    files_drag_cancel();
+    desktop_discard_input();
+  }
   active_tab = index;
   files = tabs[index];
   sync_tree_visibility();
@@ -545,6 +555,7 @@ void files_open_mount(const char *id, bool analyze) {
 }
 
 static void dispose_tab(void) {
+  if (transfer_drag.tab == files) files_drag_cancel();
   if (workspace.tree_reader == files) workspace.tree_reader = NULL;
   if (files->child > 0) {
     switch (files->request) {
@@ -919,6 +930,10 @@ static bool finish_batch(char *header, char *body) {
     keep_failed(&files->picked,failed);
     files->anchor[0] = 0;
     if (totals[0]) ++workspace.trash_revision;
+  }
+  if (files->request == BATCH_DROP && totals[0]) {
+    keep_failed(&files->picked,failed);
+    files->anchor[0] = 0;
   }
   files->batch_done = (int)totals[0];
   files->batch_failed = (int)totals[1];
@@ -1500,7 +1515,7 @@ void files_poll(void) {
   for (int i = 0; i < tab_count; i++) {
     files = tabs[i];
     poll_tab();
-    if (files->child <= 0 && files->refresh_listing && files->view == BROWSER) {
+    if (files->child <= 0 && files->refresh_listing && files->view == BROWSER && files != transfer_drag.tab) {
       files->refresh_listing = false;
       clear_selection();
       page(files->start);
@@ -1517,7 +1532,8 @@ void files_poll(void) {
     clear_tree();
     desktop_invalidate();
   }
-  if (files && files->child <= 0 && !files->notice && (files->view == BROWSER || files->view == TRASH) && *files->dir &&
+  if (files && files != transfer_drag.tab && files->child <= 0 && !files->notice &&
+      (files->view == BROWSER || files->view == TRASH) && *files->dir &&
       !workspace.favorites_checked && !favorites_pending()) {
     workspace.favorites_checked = true;
     start(FAVORITES,"favorites",NULL,NULL);
@@ -2262,7 +2278,14 @@ static void prepare_group(bool cut) {
 }
 
 static void start_batch(enum Request request, const char *directory, const char *target, const struct Picked *items) {
-  const char *op = request == BATCH_TRASH ? "trash-set" : request == BATCH_MOVE ? "move-set" : "copy-set";
+  const char *op;
+  switch (request) {
+  case BATCH_COPY: op = "copy-set"; break;
+  case BATCH_MOVE: op = "move-set"; break;
+  case BATCH_DROP: op = "drop-set"; break;
+  case BATCH_TRASH: op = "trash-set"; break;
+  default: return;
+  }
   char *args[SELECTION_LIMIT+7] = {"agenticos","--files","--ui",(char *)op,(char *)directory};
   int count = 5;
   if (target) args[count++] = (char *)target;
@@ -3446,6 +3469,136 @@ static void files_draw_body(int w, int h, bool folder_menu) {
 static struct TabStrip tabs_layout(int w) {
   return tab_strip_layout(w,content_left(w),tab_count,active_tab,&tab_start);
 }
+
+static int drag_row(int x, int y, int w, int h) {
+  int row = list_view_hit(file_rows(w,h-FILES_TAB_STRIP),x,y-FILES_TAB_STRIP);
+  int index = files->top+row;
+  return row >= 0 && index < files->count ? index : -1;
+}
+
+bool files_drag_press(int x, int y, int w, int h) {
+  if (!files || files->view != BROWSER || files->child > 0 || !*files->dir) return false;
+  int index = drag_row(x,y,w,h);
+  if (index < 0) return false;
+  transfer_drag.tab = files;
+  transfer_drag.origin_x = x;
+  transfer_drag.origin_y = y;
+  snprintf(transfer_drag.name,sizeof transfer_drag.name,"%s",files->entries[index].name);
+  return true;
+}
+
+bool files_drag_cancel(void) {
+  if (!transfer_drag.tab) return false;
+  if (transfer_drag.active) desktop_invalidate();
+  memset(&transfer_drag,0,sizeof transfer_drag);
+  return true;
+}
+
+void files_drag_copy(bool copy) {
+  if (!transfer_drag.active || transfer_drag.copy == copy) return;
+  transfer_drag.copy = copy;
+  desktop_invalidate();
+}
+
+static const char *drag_destination(int x,int y,int w,int h,struct ControlRect *target,char path[PATH_MAX]) {
+  if (y < 0) return NULL;
+  if (y < FILES_TAB_STRIP) {
+    struct TabStrip strip = tabs_layout(w);
+    for (int i = 0; i < strip.shown; ++i) {
+      struct ControlRect rect = tab_rect(strip,i);
+      struct Files *tab = tabs[strip.first+i];
+      if (!control_contains(rect,x,y)) continue;
+      if (tab == files || tab->view != BROWSER || tab->child > 0 || !*tab->dir) return NULL;
+      *target = rect;
+      return tab->dir;
+    }
+    return NULL;
+  }
+  int body_y = y-FILES_TAB_STRIP, body_h = h-FILES_TAB_STRIP;
+  if (tree_pane(w) && x < content_left(w)) {
+    struct ListView list = folder_rows(body_h);
+    int row = list_view_hit(list,x,body_y);
+    if (row < 0) return NULL;
+    int index = workspace.tree_top+row, pinned = shortcut_rows();
+    *target = list_view_row(list,row);
+    target->y += FILES_TAB_STRIP;
+    if (index < pinned) return index ? workspace.favorites[index-1].path : NULL;
+    index -= pinned;
+    if (index >= workspace.tree_count || workspace.tree[index].next) return NULL;
+    return tree_path(&workspace.tree[index]);
+  }
+  int index = drag_row(x,y,w,h);
+  if (index < 0 || files->entries[index].kind != 'd' ||
+      pick_index(&files->picked,files->entries[index].name) >= 0 ||
+      !make_path(files->entries[index].name,path,PATH_MAX)) return NULL;
+  *target = list_view_row(file_rows(w,body_h),index-files->top);
+  target->y += FILES_TAB_STRIP;
+  return path;
+}
+
+bool files_drag_motion(int x,int y,int w,int h,bool down,bool copy) {
+  if (!transfer_drag.tab) return false;
+  if (files != transfer_drag.tab || window_focus() != WIN_FILES || files->view != BROWSER || files->child > 0) {
+    files_drag_cancel();
+    return true;
+  }
+  if (!transfer_drag.active) {
+    int start_x = transfer_drag.origin_x, start_y = transfer_drag.origin_y;
+    bool moved = abs(x-start_x) >= 7 || abs(y-start_y) >= 7;
+    if (!moved && down) return true;
+    int index = drag_row(start_x,start_y,w,h);
+    if (index < 0 || strcmp(transfer_drag.name,files->entries[index].name) || (!down && moved)) {
+      files_drag_cancel();
+      return true;
+    }
+    if (!down) {
+      files_drag_cancel();
+      files_window_tap(start_x,start_y,w,h);
+      return true;
+    }
+    if (pick_index(&files->picked,transfer_drag.name) < 0) pick_row(index,false);
+    if (!files->picked.count) { files_drag_cancel(); return true; }
+    files->last_pick = 0;
+    transfer_drag.active = true;
+  }
+  struct ControlRect rect = {0};
+  char path[PATH_MAX];
+  const char *target = drag_destination(x,y,w,h,&rect,path);
+  if (target && !strcmp(target,files->dir)) target = NULL;
+  if (!down) {
+    files_drag_cancel();
+    if (target) start_batch(copy ? BATCH_COPY : BATCH_DROP,files->dir,target,&files->picked);
+    return true;
+  }
+  transfer_drag.target = target ? rect : (struct ControlRect){0};
+  transfer_drag.x = x;
+  transfer_drag.y = y;
+  transfer_drag.copy = copy;
+  desktop_invalidate();
+  return true;
+}
+
+static void draw_drag(int w,int h) {
+  if (!transfer_drag.active || window_focus() != WIN_FILES) return;
+  struct ControlRect r = transfer_drag.target;
+  if (r.w <= 0) return;
+  rect(r.x+2,r.y+1,r.w-4,2,ACCENT);
+  rect(r.x+2,r.y+r.h-3,r.w-4,2,ACCENT);
+  const char *action = tr(transfer_drag.copy ? T_clipboard_copy : T_files_drop_move);
+  char text[128];
+  if (files->picked.count > 1) snprintf(text,sizeof text,"%s  ·  %d",action,files->picked.count);
+  else snprintf(text,sizeof text,"%s",action);
+  int width = label_button_width(text,112);
+  if (width > w-8) width = w-8;
+  int x = transfer_drag.x+13;
+  if (x > w-width-4) x = w-width-4;
+  if (x < 4) x = 4;
+  int y = transfer_drag.y+16;
+  if (y > h-40) y = h-40;
+  if (y < 4) y = 4;
+  control_action(x,y,width,transfer_drag.copy ? IC_COPY : IC_FORWARD,text,true);
+}
+
 static const char *tab_label(const struct Files *tab) {
   if (tab->view == ZIP_CONTENT) return tab->zip->name;
   if (!*tab->path_label) return tr(T_files_new_tab);
@@ -3482,7 +3635,10 @@ void files_draw(int w, int h, bool folder_menu) {
   linux_viewport(x,y+FILES_TAB_STRIP,x,y+FILES_TAB_STRIP,w,h-FILES_TAB_STRIP);
   files_draw_body(w,h-FILES_TAB_STRIP,folder_menu);
   linux_viewport(x,y,x,y,w,h);
-  if (files) draw_tabs(w);
+  if (files) {
+    draw_tabs(w);
+    draw_drag(w,h);
+  }
 }
 
 void files_window_tap(int x, int y, int w, int h) {

@@ -147,3 +147,10 @@ pub(super) fn transfer(source: &Path, folder: &Path, is_move: bool) -> io::Resul
         RenameFlags::NOREPLACE,
     )?)
 }
+
+pub(super) fn drop_into_folder(source: &Path, folder: &Path) -> io::Result<()> {
+    match transfer(source, folder, true) {
+        Err(err) if err.kind() == ErrorKind::CrossesDevices => transfer(source, folder, false),
+        result => result,
+    }
+}

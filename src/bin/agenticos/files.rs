@@ -299,6 +299,7 @@ fn select_entries(
 enum Batch<'a> {
     Copy(&'a Path),
     Move(&'a Path),
+    Drop(&'a Path),
     Trash,
 }
 
@@ -325,6 +326,7 @@ fn batch_files(
         let result = match op {
             Batch::Copy(target) => transfer::transfer(&path, target, false),
             Batch::Move(target) => transfer::transfer(&path, target, true),
+            Batch::Drop(target) => transfer::drop_into_folder(&path, target),
             Batch::Trash => trash::put(&path),
         };
         if let Err(err) = result {
@@ -580,12 +582,14 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool) -> io::Result<()> 
         [cmd, dir, anchor, target] if ui && cmd == "select-entries" => {
             select_entries(Path::new(dir), Some((anchor, target)), out, view)
         }
-        [cmd, dir, target, names @ ..] if ui && (cmd == "copy-set" || cmd == "move-set") => {
+        [cmd, dir, target, names @ ..]
+            if ui && matches!(cmd.to_str(), Some("copy-set" | "move-set" | "drop-set")) =>
+        {
             let target = Path::new(target);
-            let op = if cmd == "copy-set" {
-                Batch::Copy(target)
-            } else {
-                Batch::Move(target)
+            let op = match cmd.to_str() {
+                Some("copy-set") => Batch::Copy(target),
+                Some("move-set") => Batch::Move(target),
+                _ => Batch::Drop(target),
             };
             batch_files(Path::new(dir), names, op, out)
         }

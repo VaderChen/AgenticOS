@@ -701,9 +701,13 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
   if (id == WIN_BLUETOOTH) { bluetooth_tap(x, y); return; }
   if (id == WIN_HARDWARE) { hardware_tap(x, y, w, h); return; }
   if (id == WIN_FILES) {
-    if (!files_selection_tap(x,y,w,h,key_modifiers&(MOD_CTRL|MOD_COMMAND),key_modifiers&MOD_SHIFT))
+    bool toggle = key_modifiers & (MOD_CTRL|MOD_COMMAND), range = key_modifiers & MOD_SHIFT;
+    if ((!toggle && !range && files_drag_press(x,y,w,h)) || files_selection_tap(x,y,w,h,toggle,range)) {
+      keyboard_hide();
+    } else {
       files_window_tap(x,y,w,h);
-    if (!files_editor()) keyboard_hide();
+      if (!files_editor()) keyboard_hide();
+    }
     return;
   }
   if (id == WIN_MONITOR) {
@@ -1094,6 +1098,7 @@ bool linux_window_motion(int x, int y, bool down, int w, int h) {
   const struct Window *terminal = window_get(WIN_TERMINAL);
   if (terminal_select_motion(x-terminal->x-2,y-terminal->y-36-TERMINAL_TAB_STRIP,down)) return true;
   const struct Window *files = window_get(WIN_FILES);
+  if (files_drag_motion(x-files->x-2,y-files->y-36,files->w-4,files->h-40,down,key_modifiers&MOD_ALT)) return true;
   if (files_scroll_motion(y-files->y-36-FILES_TAB_STRIP,down,files->w-4,files->h-40-FILES_TAB_STRIP)) return true;
   enum WinId focus = window_focus();
   const struct Window *log = window_get(WIN_TOOL_LOG);
@@ -1156,8 +1161,10 @@ void linux_window_scroll(int x, int y, int lines) {
     x -= p->x+2;
     y -= p->y+36;
     if (id == WIN_FILES) {
-      if (y >= FILES_TAB_STRIP)
+      if (y >= FILES_TAB_STRIP) {
         files_scroll_at(x,y-FILES_TAB_STRIP,p->w-4,p->h-40-FILES_TAB_STRIP,lines);
+        files_drag_motion(x,y,p->w-4,p->h-40,true,key_modifiers&MOD_ALT);
+      }
     }
     else if (id == WIN_HARDWARE) hardware_scroll(x,y,p->w-4,p->h-40,lines);
     else if (id == WIN_TOOL_LOG) {
@@ -1240,6 +1247,7 @@ void linux_reset_input_modifiers(void) {
   key_modifiers = 0;
   desktop_reset_input_keys();
   screenshot_cancel();
+  files_drag_cancel();
   windows_cancel_move();
   windows_switcher_cancel();
 }
@@ -1368,6 +1376,8 @@ bool linux_surface_key(unsigned key, bool down) {
   if (mod) key_modifiers = down ? key_modifiers | mod : key_modifiers & ~mod;
   bool ctrl = key_modifiers & MOD_CTRL, shift = key_modifiers & MOD_SHIFT;
   bool command = key_modifiers & MOD_COMMAND, alt = key_modifiers & MOD_ALT;
+  if (mod & MOD_ALT) files_drag_copy(alt);
+  if (down && !mod && files_drag_cancel() && key == KEY_ESCAPE) return true;
   if (screenshot_key(key,down,command,shift,alt,ctrl)) {
     context.open = false;
     return true;

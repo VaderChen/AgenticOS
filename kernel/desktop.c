@@ -1907,6 +1907,7 @@ static void pointer_event(int x, int y, bool pressed) {
 void desktop_release_pointer(void){
     held=false;
     windows_cancel_move();
+    files_drag_cancel();
     if (screenshot_selecting()) screenshot_cancel();
     linux_window_motion(pointer_x,pointer_y-LINUX_STATUS_HEIGHT,false,width,height);
 }

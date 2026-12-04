@@ -1419,7 +1419,7 @@ static void verify_empty_trash(const char *home) {
   assert(files == other_tab && !files->notice && !files->total);
 }
 
-static void group_click(const char *name, unsigned modifier, bool context_menu) {
+static struct ControlRect group_row(const char *name) {
   const struct Window *p = window_get(WIN_FILES);
   int w = p->w-4, h = p->h-40-FILES_TAB_STRIP;
   for (int i = 0; i < files->count; ++i) {
@@ -1429,15 +1429,29 @@ static void group_click(const char *name, unsigned modifier, bool context_menu) 
       files_scroll(next-files->top);
       render(NULL);
     }
-    struct ControlRect row = list_view_row(file_rows(w,h),i-files->top);
-    if (modifier) linux_surface_key(modifier,true);
-    if (context_menu)
-      assert(linux_context_menu(p->x+2+row.x+52,p->y+36+FILES_TAB_STRIP+row.y+12,WIDTH,HEIGHT-LINUX_STATUS_HEIGHT));
-    else tap_browser(row);
-    if (modifier) linux_surface_key(modifier,false);
-    return;
+    return list_view_row(file_rows(w,h),i-files->top);
   }
   assert(!"找不到批次操作測試項目");
+  return (struct ControlRect){0};
+}
+
+static void file_pointer(struct ControlRect row, bool tab, bool down) {
+  const struct Window *p = window_get(WIN_FILES);
+  linux_pointer(p->x+2+row.x+row.w/2,
+                LINUX_STATUS_HEIGHT+p->y+36+(tab ? 0 : FILES_TAB_STRIP)+row.y+row.h/2,down,true);
+}
+
+static void group_click(const char *name, unsigned modifier, bool context_menu) {
+  struct ControlRect row = group_row(name);
+  const struct Window *p = window_get(WIN_FILES);
+  if (modifier) linux_surface_key(modifier,true);
+  if (context_menu) {
+    assert(linux_context_menu(p->x+2+row.x+52,p->y+36+FILES_TAB_STRIP+row.y+12,WIDTH,HEIGHT-LINUX_STATUS_HEIGHT));
+  } else {
+    file_pointer(row,false,true);
+    file_pointer(row,false,false);
+  }
+  if (modifier) linux_surface_key(modifier,false);
 }
 
 static void group_fixture(const char *directory, const char *name, const char *text, const struct stat *owner) {
@@ -1580,6 +1594,139 @@ static void verify_group_operations(const char *home) {
   assert(!files->notice && files->picked.count == SELECTION_LIMIT);
   window_close(WIN_FILES);
   puts("跨頁多選、全選、剪貼與批次垃圾桶，以及部分失敗後重試驗證通過。");
+}
+
+static void verify_drag_and_drop(const char *home) {
+  window_open(WIN_FILES);
+  files_open();
+  finish();
+  struct stat owner, shared;
+  assert(!stat(home,&owner) && !stat("/dev/shm",&shared) && owner.st_dev != shared.st_dev);
+  char from[PATH_MAX], to[PATH_MAX], source[PATH_MAX], folder[PATH_MAX];
+  assert(path_in(home,"拖放來源",source,sizeof source));
+  assert(path_in(source,"目的資料夾",folder,sizeof folder));
+  assert(!mkdir(source,0755) && !mkdir(folder,0755));
+  assert(!chown(source,owner.st_uid,owner.st_gid) && !chown(folder,owner.st_uid,owner.st_gid));
+  group_fixture(source,"a.txt","搬到分頁",&owner);
+  group_fixture(source,"b.txt","保留來源",&owner);
+  group_fixture(source,"c.txt","跨磁碟",&owner);
+  group_fixture(folder,"b.txt","既有檔案",&owner);
+  list(source,0);
+  finish();
+  new_tab(folder);
+  finish();
+  select_tab(0);
+  render(NULL);
+  int w = window_get(WIN_FILES)->w-4;
+  group_click("a.txt",0,false);
+  group_click("b.txt",KEY_LEFT_CTRL,false);
+  assert(files->picked.count == 2);
+  files_transfer(FILE_COPY);
+  uint64_t clipboard_revision = workspace.transfer_revision;
+
+  struct ControlRect a = group_row("a.txt"), subdirectory = group_row("目的資料夾");
+  file_pointer(a,false,true);
+  file_pointer(subdirectory,false,true);
+  assert(transfer_drag.active && transfer_drag.target.w && files->picked.count == 2);
+  menu_key(KEY_ESCAPE);
+  file_pointer(subdirectory,false,false);
+  assert(!transfer_drag.tab && !files->child && files->picked.count == 2);
+
+  file_pointer(a,false,true);
+  file_pointer(subdirectory,false,true);
+  desktop_release_pointer();
+  assert(!transfer_drag.tab && !files->child);
+
+  struct TabStrip strip = tabs_layout(w);
+  struct ControlRect tab = tab_rect(strip,1-strip.first);
+  file_pointer(a,false,true);
+  file_pointer(tab,true,true);
+  assert(transfer_drag.active && transfer_drag.target.x == tab.x);
+  occlusion_begin(screen,WIDTH,HEIGHT);
+  linux_surface_draw(WIDTH,HEIGHT-LINUX_STATUS_HEIGHT);
+  save_frame(getenv("AOS_FILES_DRAG_SCREENSHOT"));
+  file_pointer(tab,true,false);
+  assert(files->child > 0 && files->request == BATCH_DROP);
+  finish();
+  assert(files->batch_done == 1 && files->batch_failed == 1 && files->batch_error == T_files_exists);
+  assert(files->picked.count == 1 && !strcmp(files->picked.names[0],"b.txt"));
+  assert(workspace.transfer_revision == clipboard_revision && workspace.transfer_group.count == 2);
+  assert(path_in(source,"a.txt",from,sizeof from) && path_in(folder,"a.txt",to,sizeof to));
+  assert(access(from,F_OK)<0 && errno==ENOENT && !access(to,F_OK));
+  assert(path_in(folder,"b.txt",to,sizeof to));
+  FILE *existing = fopen(to,"r");
+  char text[32];
+  assert(existing && fgets(text,sizeof text,existing) && !strcmp(text,"既有檔案") && !fclose(existing));
+  select_tab(1);
+  finish();
+  assert(files->total == 2);
+
+  select_tab(0);
+  render(NULL);
+  struct ControlRect c = group_row("c.txt");
+  file_pointer(c,false,true);
+  file_pointer(subdirectory,false,true);
+  assert(transfer_drag.active && !transfer_drag.copy);
+  linux_surface_key(KEY_LEFT_ALT,true);
+  assert(transfer_drag.copy);
+  file_pointer(subdirectory,false,false);
+  linux_surface_key(KEY_LEFT_ALT,false);
+  assert(files->request == BATCH_COPY);
+  finish();
+  assert(path_in(source,"c.txt",from,sizeof from) && path_in(folder,"c.txt",to,sizeof to));
+  assert(!access(from,F_OK) && !access(to,F_OK));
+
+  int h = window_get(WIN_FILES)->h-40-FILES_TAB_STRIP;
+  render(NULL);
+  pick_folder(0,true,w,h);
+  finish();
+  int downloads = folder_index("Downloads") + shortcut_rows() - workspace.tree_top;
+  struct ControlRect branch = list_view_row(folder_rows(h),downloads);
+  c = group_row("c.txt");
+  file_pointer(c,false,true);
+  file_pointer(branch,false,true);
+  assert(transfer_drag.active && transfer_drag.target.x == branch.x);
+  file_pointer(branch,false,false);
+  finish();
+  assert(path_in(home,"Downloads/c.txt",to,sizeof to));
+  assert(!access(to,F_OK) && access(from,F_OK)<0 && errno==ENOENT);
+
+  new_tab("/dev/shm");
+  finish();
+  select_tab(0);
+  render(NULL);
+  strip = tabs_layout(w);
+  tab = tab_rect(strip,2-strip.first);
+  struct ControlRect b = group_row("b.txt");
+  file_pointer(b,false,true);
+  file_pointer(tab,true,true);
+  file_pointer(tab,true,false);
+  finish();
+  assert(files->batch_report && files->batch_done == 1 && !files->batch_failed);
+  assert(path_in(source,"b.txt",from,sizeof from) && !access(from,F_OK) && !access("/dev/shm/b.txt",F_OK));
+  select_tab(2);
+  finish();
+  assert(files->total == 1);
+
+  select_tab(0);
+  change_favorite(folder);
+  finish();
+  int pin = favorite_index(folder);
+  assert(pin >= 0);
+  group_fixture(source,"捷徑拖放.txt","常用資料夾",&owner);
+  list(source,0);
+  finish();
+  render(NULL);
+  struct ControlRect favorite = list_view_row(folder_rows(h),pin+1-workspace.tree_top);
+  file_pointer(group_row("捷徑拖放.txt"),false,true);
+  file_pointer(favorite,false,true);
+  assert(transfer_drag.active && transfer_drag.target.y == favorite.y+FILES_TAB_STRIP);
+  file_pointer(favorite,false,false);
+  finish();
+  assert(path_in(folder,"捷徑拖放.txt",to,sizeof to) && !access(to,F_OK));
+  assert(path_in(source,"捷徑拖放.txt",from,sizeof from) && access(from,F_OK)<0 && errno==ENOENT);
+  window_close(WIN_FILES);
+  puts("資料夾、目錄樹、常用資料夾和分頁的拖放、取消、同名保護與跨磁碟複製驗證通過。");
 }
 
 int main(int argc, char **argv) {
@@ -1795,6 +1942,7 @@ int main(int argc, char **argv) {
     puts("垃圾桶清空的取消優先、跨分頁刷新與符號連結保護驗證通過。");
   }
   if (supports_visibility) verify_group_operations(home);
+  if (getenv("AOS_FILES_DRAG_SMOKE")) verify_drag_and_drop(home);
   puts(legacy ? "舊版檔案服務相容性及檔案視窗煙霧測試通過。" :
                  "檔案視窗的路徑與歷程、常用資料夾、排序、右鍵操作、ZIP、資訊、分頁、搜尋、預覽與縮放驗證通過。");
 }
