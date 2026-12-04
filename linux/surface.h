@@ -30,7 +30,8 @@ void linux_draw_browser_frame(int w, int h, const uint32_t *pixels, unsigned sw,
 /* 後畫的系統浮層可能覆蓋或借用 Chrome 的底色。 */
 void linux_protect_browser_frame(void);
 bool linux_refresh_browser_frame(const uint32_t *pixels, unsigned sw, unsigned sh, const struct Region *changed);
-const uint32_t *linux_layer_info(unsigned *pixels, unsigned *rgba);
+/* 同一個非零版本表示圖層內容未變。沒有圖層時回傳版本零。 */
+const uint32_t *linux_layer_info(unsigned *pixels, unsigned *rgba, uint64_t *revision);
 /* 只在既有桌面仍能以同一組圖層索引呈現時，排入一次合成。 */
 bool linux_refresh_image_layer(const uint32_t *previous, const uint32_t *pixels, unsigned count);
 uint32_t linux_display_pixel(unsigned x,unsigned y);

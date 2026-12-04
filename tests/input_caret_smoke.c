@@ -67,9 +67,9 @@ static void check_local_damage(void) {
         struct DamageHistory full = {0}, limited = {0};
         struct DamageRegions expected, actual;
         graphics_damage_regions(&full, &f, before, NULL, &expected);
-        graphics_damage_from(&limited, &f, before, NULL, &actual, &source);
+        graphics_damage_from(&limited, &f, before, NULL, &actual, &source, 0);
         struct Region a = graphics_damage_regions(&full, &f, after, NULL, &expected);
-        struct Region b = graphics_damage_from(&limited, &f, after, NULL, &actual, &source);
+        struct Region b = graphics_damage_from(&limited, &f, after, NULL, &actual, &source, 0);
         assert(!memcmp(&a, &b, sizeof a) && expected.count == 1 && actual.count == 1);
         assert(!memcmp(expected.areas, actual.areas, sizeof a));
         assert(!memcmp(limited.screen, after, sizeof after));

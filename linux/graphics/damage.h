@@ -4,6 +4,7 @@
 #include <stddef.h>
 struct DamageHistory {
   uint32_t *screen, *layer;
+  uint64_t layer_revision;
   unsigned width, height, count, rgba, dw, dh, rotation, bar;
   struct PixelFormat format;
   struct OrbSpec orb;
@@ -42,8 +43,9 @@ struct Region graphics_damage(struct DamageHistory *, const struct FrameSpec *,
 struct Region graphics_damage_regions(struct DamageHistory *, const struct FrameSpec *,
                                       const uint32_t *pixels, const uint32_t *layer,
                                       struct DamageRegions *regions);
-/* source 限制本幀可能改寫的邏輯桌面像素。外部圖層和光球仍獨立比對。 */
+/* source 限制可能改寫的桌面像素。layer_revision 為零時逐幀比對外部圖層。 */
 struct Region graphics_damage_from(struct DamageHistory *, const struct FrameSpec *,
                                    const uint32_t *pixels, const uint32_t *layer,
-                                   struct DamageRegions *regions, const struct DamageRegions *source);
+                                   struct DamageRegions *regions, const struct DamageRegions *source,
+                                   uint64_t layer_revision);
 struct Region graphics_orb_damage(struct DamageHistory *, const struct FrameSpec *);

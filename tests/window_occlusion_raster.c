@@ -1,4 +1,5 @@
 /* 使用桌面的實際畫布、反鋸齒、圖層與軟體像素解析；不開啟 framebuffer。 */
+#undef NDEBUG
 #include "../kernel/desktop.c"
 #include <assert.h>
 #include <string.h>
@@ -30,20 +31,29 @@ void occlusion_begin(uint32_t *panel, int w, int h) {
 void check_retained_layer(uint32_t *panel, int w, int h) {
   const uint32_t before[] = {0x102030, 0x142434, 0x182838, 0x1c2c3c};
   uint32_t after[] = {0xabcdef, 0x445566, 0x778899, 0xaabbcc};
+  unsigned count, rgba;
+  uint64_t revision, next_revision;
   occlusion_begin(panel, w, h);
+  assert(!linux_layer_info(&count, &rgba, &revision) && !revision);
   linux_image_blit(12, 18, 2, 2, before, 2, false);
+  assert(linux_layer_info(&count, &rgba, &revision) == before && count == 4 && !rgba && revision);
   dirty = true;
   assert(!linux_refresh_image_layer(before, after, 4));
   dirty = false;
   assert(!linux_refresh_image_layer(before, after, 3));
   assert(!linux_refresh_image_layer(after, after, 4));
+  assert(linux_layer_info(&count, &rgba, &next_revision) == before && next_revision == revision);
   linux_blend(12, 18, 0xffffff, 255);
   assert(linux_refresh_image_layer(before, after, 4) && layer_refresh_pending);
+  assert(linux_layer_info(&count, &rgba, &next_revision) == after && next_revision != revision);
   assert(linux_display_pixel(12, 18 + LINUX_STATUS_HEIGHT) == 0xffffff);
   assert(linux_display_pixel(13, 18 + LINUX_STATUS_HEIGHT) == after[1]);
   after[1] ^= 0xffffff;
   assert(linux_refresh_image_layer(after, after, 4));
+  assert(linux_layer_info(&count, &rgba, &revision) == after && revision != next_revision);
   assert(linux_display_pixel(13, 18 + LINUX_STATUS_HEIGHT) == after[1]);
+  linux_image_blit(12, 18, 2, 2, after, 2, false);
+  assert(linux_layer_info(&count, &rgba, &next_revision) == after && next_revision != revision);
 
   for (unsigned mode = 0; mode < 3; mode++) {
     occlusion_begin(panel, w, h);

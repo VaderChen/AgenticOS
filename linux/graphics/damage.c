@@ -273,9 +273,9 @@ static struct Span source_columns(const struct DamageRegions *source, unsigned y
 }
 
 struct Region graphics_damage_from(struct DamageHistory *d,
-                              const struct FrameSpec *f, const uint32_t *pixels,
-                              const uint32_t *layer, struct DamageRegions *regions,
-                              const struct DamageRegions *source) {
+                                   const struct FrameSpec *f, const uint32_t *pixels,
+                                   const uint32_t *layer, struct DamageRegions *regions,
+                                   const struct DamageRegions *source, uint64_t layer_revision) {
   unsigned l = f->sw, t = f->sh, r = 0, b = 0;
   struct Region bands[2] = {{0}};
   if (regions) regions->count = 0;
@@ -284,7 +284,9 @@ struct Region graphics_damage_from(struct DamageHistory *d,
   bool orb_changed=memcmp(&old_orb,&f->orb,sizeof f->orb)!=0;
   d->orb=f->orb;
   bool full = !d->screen || d->width != f->sw || d->height != f->sh || d->dw!=f->dw || d->dh!=f->dh || d->rotation!=f->rotation || d->bar!=f->bar_height || memcmp(&d->format,&f->format,sizeof d->format);
-  struct Span delta = changed_layer(d, f, layer);
+  bool retained = layer_revision && layer_revision == d->layer_revision &&
+                  d->layer && f->layer_pixels == d->count && f->layer_rgba == d->rgba;
+  struct Span delta = retained ? (struct Span){0} : changed_layer(d, f, layer);
   if (!full) {
     /* 各列索引緊接在上一幀的像素後面，與像素使用同一塊配置。 */
     struct LayerRow *rows = (void *)(d->screen + (size_t)f->sw * f->sh);
@@ -415,6 +417,7 @@ struct Region graphics_damage_from(struct DamageHistory *d,
   }
   d->count = f->layer_pixels;
   d->rgba = f->layer_rgba;
+  d->layer_revision = layer_revision;
   if (full) {
     struct Region panel = {0, 0, f->dw, f->dh};
     if (regions) regions->areas[regions->count++] = panel;
@@ -437,7 +440,7 @@ struct Region graphics_damage_from(struct DamageHistory *d,
 struct Region graphics_damage_regions(struct DamageHistory *d, const struct FrameSpec *f,
                                       const uint32_t *pixels, const uint32_t *layer,
                                       struct DamageRegions *regions) {
-  return graphics_damage_from(d, f, pixels, layer, regions, NULL);
+  return graphics_damage_from(d, f, pixels, layer, regions, NULL, 0);
 }
 
 struct Region graphics_damage(struct DamageHistory *d, const struct FrameSpec *f,

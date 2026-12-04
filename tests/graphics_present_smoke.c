@@ -91,8 +91,9 @@ bool power_waiting(void) { return false; }
 void graphics_release_transfer(void) { transfer_releases++; }
 void linux_font_release_bitmaps(void) {}
 void linux_orb_frame(struct OrbSpec *orb) { *orb = (struct OrbSpec){0}; }
-const uint32_t *linux_layer_info(unsigned *count, unsigned *rgba) {
+const uint32_t *linux_layer_info(unsigned *count, unsigned *rgba, uint64_t *revision) {
   *count = *rgba = 0;
+  *revision = 0;
   return NULL;
 }
 const struct EdgePixel *linux_edges(unsigned *count) { *count = 0; return NULL; }

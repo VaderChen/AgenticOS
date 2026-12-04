@@ -230,13 +230,21 @@ bool desktop_recording(void){return recording;}
 void linux_orb_frame(struct OrbSpec *out) { *out=gpu_orb; }
 static const uint32_t *layer;
 static unsigned layer_count,layer_rgba;
+static uint64_t layer_revision;
 static bool layer_blended, layer_refresh_pending;
 static struct Region browser_damage;
-const uint32_t *linux_layer_info(unsigned *n,unsigned *rgba){*n=layer_count;*rgba=layer_rgba;return layer;}
+const uint32_t *linux_layer_info(unsigned *n, unsigned *rgba, uint64_t *revision) {
+    *n = layer_count;
+    *rgba = layer_rgba;
+    *revision = layer ? layer_revision : 0;
+    return layer;
+}
 bool linux_refresh_image_layer(const uint32_t *previous, const uint32_t *pixels, unsigned count) {
     if (dirty || !previous || !pixels || layer != previous || layer_count != count || layer_blended)
         return false;
     layer = pixels;
+    /* WebView 的差分畫格可以直接寫回原緩衝區。 */
+    ++layer_revision;
     layer_refresh_pending = true;
     return true;
 }
@@ -545,6 +553,7 @@ bool linux_refresh_browser_frame(const uint32_t *pixels, unsigned sw, unsigned s
 }
 void linux_image_blit(int x,int y,int w,int h,const unsigned *pixels,unsigned stride,bool rgba) {
     layer=pixels;layer_count=(unsigned)h*stride;layer_rgba=rgba;
+    ++layer_revision;
     x+=tx; y+=ty;
     int left=clamp(x,cw?cx:0,cw?cx+cw:width), top=clamp(y,ch?cy:0,ch?cy+ch:height);
     int right=clamp(x+w,left,cw?cx+cw:width), bottom=clamp(y+h,top,ch?cy+ch:height);

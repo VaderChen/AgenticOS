@@ -995,8 +995,9 @@ static void surface_frame(bool animation_only, const struct DamageRegions *sourc
                             0,
                             0, 0, 0, 0, 0,{0}};
   linux_orb_frame(&frame.orb);
+  uint64_t layer_revision;
   const uint32_t *layer =
-      linux_layer_info(&frame.layer_pixels, &frame.layer_rgba);
+      linux_layer_info(&frame.layer_pixels, &frame.layer_rgba, &layer_revision);
   bool waking = force_present;
   bool gpu = graphics_device() != NULL;
   bool refresh = waking || gpu != last_gpu_frame;
@@ -1008,14 +1009,14 @@ static void surface_frame(bool animation_only, const struct DamageRegions *sourc
   } else if (refresh || (gpu && !graphics_supports_tiles())) {
     /* 喚醒或切換取樣方式時重畫面板。舊服務每次接收整張來源畫面，只提交一次。 */
     updates.areas[0] = graphics_damage_from(&previous, &frame, screen.pixels, layer,
-                                            NULL, refresh ? NULL : source);
+                                            NULL, refresh ? NULL : source, layer_revision);
     updates.count = 1;
     if (refresh) {
       updates.areas[0] = (struct Region){0, 0, frame.dw, frame.dh};
       force_present = false;
     }
   } else {
-    graphics_damage_from(&previous, &frame, screen.pixels, layer, &updates, source);
+    graphics_damage_from(&previous, &frame, screen.pixels, layer, &updates, source, layer_revision);
   }
   if (pending_edges.count) {
     if (updates.count && !updates.areas[0].w) updates.count=0;

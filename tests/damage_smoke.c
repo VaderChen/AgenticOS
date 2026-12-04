@@ -212,7 +212,7 @@ static void check_known_source(void) {
         if (step==359) { free(part.screen); part.screen=NULL; free(all.screen); all.screen=NULL; }
         struct DamageRegions expected,actual;
         struct Region a=graphics_damage_regions(&all,&f,src,layer,&expected);
-        struct Region b=graphics_damage_from(&part,&f,src,layer,&actual,&source);
+        struct Region b=graphics_damage_from(&part,&f,src,layer,&actual,&source,0);
         assert(!memcmp(&a,&b,sizeof a) && expected.count==actual.count);
         assert(!memcmp(expected.areas,actual.areas,actual.count*sizeof *actual.areas));
         assert(!memcmp(part.screen,src,sizeof src));
@@ -301,11 +301,11 @@ static void check_sparse_layer_rows(void) {
         unsigned y=i>=4?2:Y;
         pixels[y*W+x]=values[i];
         struct DamageRegions source={.count=1,.areas={{x,y,1,1}}};
-        struct Region r=graphics_damage_from(&h,&f,pixels,layer,&areas,&source);
+        struct Region r=graphics_damage_from(&h,&f,pixels,layer,&areas,&source,0);
         assert(r.x==x && r.y==y && r.w==1 && r.h==1);
         layer[21]++;
         source.count=0;
-        r=graphics_damage_from(&h,&f,pixels,layer,&areas,&source);
+        r=graphics_damage_from(&h,&f,pixels,layer,&areas,&source,0);
         assert(r.x==42 && r.y==Y && r.w==width[i] && r.h==1);
     }
     assert(!memcmp(h.screen,pixels,sizeof pixels));
@@ -313,7 +313,49 @@ static void check_sparse_layer_rows(void) {
     free(h.layer);free(h.screen);
 }
 
+static void check_layer_revision(void) {
+    enum { W=128, H=8, N=96, X=10, Y=4 };
+    uint32_t pixels[W*H]={0}, layer[N]={0};
+    for (unsigned i=0; i<N; ++i) pixels[Y*W+X+i]=0xfe000000u | i;
+    struct FrameSpec f={.sw=W,.sh=H,.dw=W,.dh=H,.layer_pixels=N};
+    struct DamageHistory h={0};
+    struct DamageRegions areas, source={.count=1,.areas={{5,1,2,1}}};
+
+    struct Region r=graphics_damage_from(&h,&f,pixels,layer,&areas,NULL,1);
+    assert(r.x==0 && r.y==0 && r.w==W && r.h==H);
+    pixels[W+5]=0xaabbcc;
+    r=graphics_damage_from(&h,&f,pixels,layer,&areas,&source,1);
+    assert(r.x==5 && r.y==1 && r.w==1 && r.h==1);
+
+    /* 同一地址更新圖層時，即使來源區域只標出游標，也要找出變更的圖層。 */
+    layer[51]=0x112233;
+    r=graphics_damage_from(&h,&f,pixels,layer,&areas,&source,2);
+    assert(r.x==X+51 && r.y==Y && r.w==1 && r.h==1);
+    assert(!graphics_damage_from(&h,&f,pixels,layer,&areas,&source,2).w);
+    assert(!memcmp(h.screen,pixels,sizeof pixels) && !memcmp(h.layer,layer,sizeof layer));
+
+    f.layer_rgba=1;
+    r=graphics_damage_from(&h,&f,pixels,layer,&areas,&source,2);
+    assert(r.x==X && r.y==Y && r.w==N && r.h==1);
+    f.layer_pixels=N-1;
+    r=graphics_damage_from(&h,&f,pixels,layer,&areas,&source,2);
+    assert(r.x==X+N-1 && r.y==Y && r.w==1 && r.h==1);
+
+    free(h.layer);
+    h.layer=NULL;
+    r=graphics_damage_from(&h,&f,pixels,layer,&areas,&source,2);
+    assert(r.x==X && r.y==Y && r.w==N-1 && r.h==1);
+    assert(!memcmp(h.layer,layer,(N-1)*sizeof *layer));
+
+    layer[18]=0x445566;
+    r=graphics_damage_from(&h,&f,pixels,layer,&areas,&source,0);
+    assert(r.x==X+18 && r.y==Y && r.w==1 && r.h==1);
+    free(h.layer);
+    free(h.screen);
+}
+
 int main(void){
+    check_layer_revision();
     check_sparse_layer_rows();
     check_contiguous_layer_rows();
     check_history_between_spans();
