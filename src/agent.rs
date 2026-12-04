@@ -325,6 +325,7 @@ impl HostInspection {
 
 const MAX_TOOL_ROUNDS: usize = 6;
 const MAX_CALLS_PER_ROUND: usize = 8;
+const MAX_PARALLEL_SAMPLES: usize = 4;
 const MAX_PROTOCOL_REPAIRS: usize = 2;
 const TOOL_ACTIVITY_FRAME: u8 = 0x1c;
 const TOOL_RESULT_INLINE_BYTES: usize = 12 * 1024;
@@ -796,73 +797,89 @@ impl<'a> Agent<'a> {
             .append_observations(self.pending_observations.drain(..))
     }
 
-    fn show_tools(&mut self, calls: &[&Call]) -> Result<()> {
-        let names: Vec<_> = calls.iter().map(|call| call.name.as_str()).collect();
+    fn show_tools<'call>(&mut self, calls: impl Iterator<Item = &'call Call>) -> Result<()> {
+        let names: Vec<_> = calls.map(|call| call.name.as_str()).collect();
         self.wire.send(TOOL_ACTIVITY_FRAME, &names.join(" · "))
     }
 
     fn with_tool_feedback<T>(
         &mut self,
-        calls: &[&Call],
+        calls: &[Call],
         operation: impl FnOnce(&mut Self) -> Result<T>,
     ) -> Result<T> {
-        self.show_tools(calls)?;
+        self.show_tools(calls.iter())?;
         let result = operation(self);
-        let finished = self.show_tools(&[]);
+        let finished = self.show_tools(std::iter::empty());
         result.and_then(|value| finished.map(|()| value))
     }
 
-    fn sample_pair(&mut self, first: &Call, second: &Call) -> Result<[Value; 2]> {
-        let [first_key, second_key] = [first.signature()?, second.signature()?];
-        let until = self.temporary;
-        let sample = |call: &Call| {
-            std::panic::catch_unwind(|| cli::run(&call.name, &call.arguments, until))
+    fn sample_group(
+        &mut self,
+        calls: &[Call],
+        sample: impl Fn(&Call) -> Result<Value> + Sync + std::panic::RefUnwindSafe,
+    ) -> Result<Vec<Value>> {
+        let signatures = calls
+            .iter()
+            .map(Call::signature)
+            .collect::<Result<Vec<_>>>()?;
+        let run = |call: &Call| {
+            std::panic::catch_unwind(|| sample(call))
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("取樣執行緒異常結束")))
         };
-        let ([first_result, second_result], progress) = std::thread::scope(|scope| {
-            let calls = [first, second];
+        let (results, progress) = std::thread::scope(|scope| {
             let (completed, results) = std::sync::mpsc::sync_channel(calls.len());
-            for (index, call) in calls.into_iter().enumerate() {
+            for (index, call) in calls.iter().enumerate() {
                 let tx = completed.clone();
                 if std::thread::Builder::new()
                     .spawn_scoped(scope, move || {
-                        let _ = tx.send((index, sample(call)));
+                        let _ = tx.send((index, run(call)));
                     })
                     .is_err()
                 {
-                    let _ = completed.send((index, sample(call)));
+                    let _ = completed.send((index, run(call)));
                 }
             }
             drop(completed);
-            let mut ordered = [None, None];
+            let mut ordered: Vec<_> = (0..calls.len()).map(|_| None).collect();
+            let mut pending = calls.len();
             let mut progress = Ok(());
             for (index, result) in results {
                 ordered[index] = Some(result);
-                let remaining = 1 - index;
-                if ordered[remaining].is_none() {
-                    progress = self.show_tools(&[calls[remaining]]);
+                pending -= 1;
+                if pending > 0 && progress.is_ok() {
+                    let active = calls
+                        .iter()
+                        .zip(&ordered)
+                        .filter_map(|(call, result)| result.is_none().then_some(call));
+                    progress = self.show_tools(active);
                 }
             }
-            (
-                ordered.map(|result| result.unwrap_or_else(|| Err(anyhow::anyhow!("取樣中斷")))),
-                progress,
-            )
+            (ordered, progress)
         });
-        let observations = [
-            first.observation(&self.thread, &self.run, first_key, first_result),
-            second.observation(&self.thread, &self.run, second_key, second_result),
-        ];
-        let output = [
-            first.output(&observations[0].result),
-            second.output(&observations[1].result),
-        ];
+        let observations: Vec<_> = calls
+            .iter()
+            .zip(signatures)
+            .zip(results)
+            .map(|((call, signature), result)| {
+                let answer = result.unwrap_or_else(|| Err(anyhow::anyhow!("取樣中斷")));
+                call.observation(&self.thread, &self.run, signature, answer)
+            })
+            .collect();
+        let output = calls
+            .iter()
+            .zip(&observations)
+            .map(|(call, observation)| call.output(&observation.result))
+            .collect::<Vec<_>>();
         if self.temporary.is_some() {
             self.private_calls.extend(observations);
         } else {
             self.pending_observations.extend(observations);
         }
         progress?;
-        Ok(output.map(|item| self.reveal_result_pager(item)))
+        Ok(output
+            .into_iter()
+            .map(|item| self.reveal_result_pager(item))
+            .collect())
     }
 
     fn guest_state(&mut self, name: &str, path: &str, content: &str) -> GuestState {
@@ -1228,6 +1245,7 @@ impl<'a> Agent<'a> {
         let mut compacted = false;
         let mut cached_tool_count = None;
         let mut cached_schemas = Vec::new();
+        let mut sample_limit = None;
         loop {
             let final_only = tool_rounds == MAX_TOOL_ROUNDS;
             let mut referenced_pages = Vec::new();
@@ -1354,20 +1372,32 @@ impl<'a> Agent<'a> {
                 let mut pending = calls.as_slice();
                 while let [first, remaining @ ..] = pending {
                     check()?;
-                    // 僅配對連續的唯讀取樣，讓其他操作仍按模型原本的順序執行。
-                    if let [second, rest @ ..] = remaining
+                    // 只並行連續的唯讀取樣，保留其他操作的順序。
+                    if let [second, ..] = remaining
                         && self.can_sample_in_parallel(first)
                         && self.can_sample_in_parallel(second)
                     {
-                        history.extend(self.with_tool_feedback(&[first, second], |agent| {
-                            agent.sample_pair(first, second)
+                        let limit = *sample_limit.get_or_insert_with(|| {
+                            std::thread::available_parallelism()
+                                .map_or(2, |cores| cores.get().clamp(2, MAX_PARALLEL_SAMPLES))
+                        });
+                        let count = 2 + pending[2..]
+                            .iter()
+                            .take(limit - 2)
+                            .take_while(|call| self.can_sample_in_parallel(call))
+                            .count();
+                        let (group, rest) = pending.split_at(count);
+                        history.extend(self.with_tool_feedback(group, |agent| {
+                            agent.sample_group(group, |call| {
+                                cli::run(&call.name, &call.arguments, until)
+                            })
                         })?);
                         pending = rest;
                     } else {
                         let output = if self.prior_observation(&first.call_id).is_none()
                             && self.tool_available(first)
                         {
-                            self.with_tool_feedback(&[first], |agent| {
+                            self.with_tool_feedback(std::slice::from_ref(first), |agent| {
                                 agent.execute(first, &mut hardware)
                             })?
                         } else {
@@ -2211,6 +2241,71 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn four_samples_complete_together_and_keep_order_after_errors() -> Result<()> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let (socket, mut peer) = UnixStream::pair()?;
+        peer.set_read_timeout(Some(Duration::from_secs(2)))?;
+        let mut wire = Wire::new(socket)?;
+        let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[]);
+        let names = ["first", "error", "panic", "last"];
+        let calls = names.map(|name| Call {
+            name: name.into(),
+            namespace: "cli".into(),
+            call_id: name.into(),
+            arguments: BTreeMap::new(),
+        });
+        let started = AtomicUsize::new(0);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let results = agent.with_tool_feedback(&calls, |agent| {
+            agent.sample_group(&calls, |call| {
+                started.fetch_add(1, Ordering::AcqRel);
+                while started.load(Ordering::Acquire) < names.len() {
+                    ensure!(Instant::now() < deadline, "取樣未同時開啟");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                match call.name.as_str() {
+                    "panic" => panic!("模擬取樣意外結束"),
+                    "error" => bail!("模擬取樣失敗"),
+                    _ => Ok(json!({"value":call.name})),
+                }
+            })
+        })?;
+        for (item, name) in results.iter().zip(names) {
+            assert_eq!(item["call_id"], name);
+            let result: Value = serde_json::from_str(item["output"].as_str().unwrap())?;
+            match name {
+                "error" => assert_eq!(result["error"], "模擬取樣失敗"),
+                "panic" => assert_eq!(result["error"], "取樣執行緒異常結束"),
+                _ => assert_eq!(result["value"], name),
+            }
+        }
+        let mut previously_active = names.to_vec();
+        for count in (0..=names.len()).rev() {
+            let crate::wire::Frame(kind, label) = crate::wire::read_frame(&mut peer)?;
+            assert_eq!(kind, TOOL_ACTIVITY_FRAME);
+            let active: Vec<_> = label.split(" · ").filter(|name| !name.is_empty()).collect();
+            assert_eq!(active.len(), count);
+            previously_active.retain(|name| active.contains(name));
+            assert_eq!(previously_active, active);
+        }
+        agent.flush_observations()?;
+        assert_eq!(
+            agent
+                .store
+                .desktop
+                .observations
+                .iter()
+                .map(|entry| entry.call.as_str())
+                .collect::<Vec<_>>(),
+            names
+        );
+        Ok(())
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "需要已安裝 agenticos-monitor 且可讀取 Linux 程序、磁碟與記憶體統計"]
@@ -2230,17 +2325,19 @@ mod tests {
                     "name":name,"arguments":arguments})
             };
             let mut turn = 0;
-            let ids = ["disk", "mem", "language", "cpu"];
+            let ids = ["mem", "rx", "io", "cpu", "language", "disk"];
             let mut model = Script(|history: &[Value], _: &[Value], language: &str| {
                 turn += 1;
                 if turn == 1 {
                     return Round {
                         text: String::new(),
                         items: vec![
-                            sampled("disk", "disk_latency", r#"{"device":"-invalid"}"#),
                             sampled("mem", "memory_reclaim", "{}"),
-                            language_call("language", r#"{"language":"zh-TW"}"#),
+                            sampled("rx", "network_receive", r#"{"cursor":"0","mode":"sample"}"#),
+                            sampled("io", "top_io_processes", "{}"),
                             sampled("cpu", "top_cpu_processes", "{}"),
+                            language_call("language", r#"{"language":"zh-TW"}"#),
+                            sampled("disk", "disk_latency", r#"{"device":"-invalid"}"#),
                         ],
                     };
                 }
@@ -2261,25 +2358,42 @@ mod tests {
                     items: vec![],
                 }
             });
+            let started = Instant::now();
             assert_eq!(agent.answer(&mut model, vec![])?, "完成");
+            let elapsed = started.elapsed();
+            println!(
+                "取樣完成 private={temporary} ms={:.3}",
+                elapsed.as_secs_f64() * 1000.0
+            );
+            let limit = std::thread::available_parallelism()
+                .map_or(2, |cores| cores.get().clamp(2, MAX_PARALLEL_SAMPLES));
+            let names = [
+                "memory_reclaim",
+                "network_receive",
+                "top_io_processes",
+                "top_cpu_processes",
+            ];
+            let expected_count = names.len() + names.len().div_ceil(limit) + 4;
             let mut progress = Vec::new();
-            while progress.len() < 7 {
+            while progress.len() < expected_count {
                 let frame = crate::wire::read_frame(&mut peer)?;
                 if frame.0 == TOOL_ACTIVITY_FRAME {
                     progress.push(frame.1);
                 }
             }
+            let mut frames = progress.iter();
+            for group in names.chunks(limit) {
+                assert_eq!(frames.next().unwrap(), &group.join(" · "));
+                for pending in (1..group.len()).rev() {
+                    let active: Vec<_> = frames.next().unwrap().split(" · ").collect();
+                    assert_eq!(active.len(), pending);
+                    assert!(active.iter().all(|name| group.contains(name)));
+                }
+                assert_eq!(frames.next().unwrap(), "");
+            }
             assert_eq!(
-                progress,
-                [
-                    "disk_latency · memory_reclaim",
-                    "memory_reclaim",
-                    "",
-                    "set_language",
-                    "",
-                    "top_cpu_processes",
-                    "",
-                ]
+                frames.map(String::as_str).collect::<Vec<_>>(),
+                ["set_language", "", "disk_latency", ""]
             );
             let observations = if temporary {
                 assert!(agent.store.desktop.observations.is_empty());
