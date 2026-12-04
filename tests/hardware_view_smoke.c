@@ -13,6 +13,9 @@ static bool bad;
 static bool many_groups;
 static int gate[2];
 static const int width = 720, height = 310;
+static uint64_t tick;
+static uint64_t test_clock(void) { return tick; }
+const Hardware hal = {.millis=test_clock};
 
 pid_t monitor_start_cli(char *const args[], int *out) {
   assert(!strcmp(args[1], "hardware") && !strcmp(args[2], "--ui-events") && !args[3]);
@@ -120,10 +123,20 @@ int main(void) {
   assert(!active_bus && list_count()==devices && selected==0);
   tap_category(category("usb"));
   hardware_tap(width-24,height-18,width,height);
-  assert(list_position() == (size_t)per_page(height));
-  while (list_position() / per_page(height) != (list_count() - 1) / per_page(height))
-    hardware_key(KEY_PAGEDOWN, true);
-  hardware_tap(width-65,TOP+(int)((list_count()-1)%per_page(height))*ROW+5,width,height);
+  assert(device_top == 0);
+  hardware_key(KEY_PAGEDOWN,true);
+  assert(device_top == device_visible(height));
+  hardware_scroll_tick(tick=SCROLLBAR_IDLE_MS);
+  assert(!scroll_bar_visible(&pane_input[HW_DEVICES]));
+  struct ScrollBar bar = pane_bar(HW_DEVICES,width,height);
+  hardware_scroll_hover(bar.track.x+5,bar.thumb.y+4,width,height);
+  assert(scroll_bar_visible(&pane_input[HW_DEVICES]));
+  hardware_tap(bar.track.x+5,bar.thumb.y+4,width,height);
+  hardware_scroll_tick(tick+=SCROLLBAR_IDLE_MS+1);
+  assert(pane_input[HW_DEVICES].dragging && scroll_bar_visible(&pane_input[HW_DEVICES]));
+  assert(hardware_scroll_motion(bar.track.y+bar.track.h,false,true,width,height));
+  assert(device_top == bar.last);
+  hardware_tap(width-65,TOP+(int)(list_count()-1-device_top)*ROW+5,width,height);
   assert(detail && list_position() == list_count() - 1);
   assert(!strcmp(shown.rows[selected].field[IDENTIFIER],"device-730"));
   assert(!strcmp(shown.rows[selected].field[DRIVER],"graphics"));
@@ -143,8 +156,8 @@ int main(void) {
   many_groups=true; devices=19; hardware_key(KEY_F5,true); finish();
   assert(shown.group_count==19 && active_bus==1 && list_count()==1);
   hardware_draw(width,height);
-  hardware_tap(sidebar_width(width)-20,height-18,width,height);
-  assert(nav_top>0 && nav_index()==0);
+  hardware_scroll(40,NAV_TOP+8,width,height,5);
+  assert(nav_top==5 && nav_index()==0);
   tap_category(nav_top+1);
   assert(!strcmp(bus_name(active_bus),shown.rows[selected].field[BUS]));
   hardware_key(KEY_TAB,true); assert(sidebar_focus);
@@ -157,5 +170,5 @@ int main(void) {
   devices=0; hardware_key(KEY_F5,true); finish(); hardware_draw(width,height);
   assert(!failed && shown.count==0);
   hardware_key(KEY_ESCAPE,true); assert(closed && !visible);
-  puts("硬體資訊通過 731 筆裝置分類、分頁與詳細內容，以及 19 個新類別、觸控、鍵盤、串流更新和拔除測試。");
+  puts("硬體資訊通過 731 筆裝置、分類和詳細內容測試，並核對捲軸拖曳、閒置隱藏、鍵盤、串流更新和拔除。");
 }

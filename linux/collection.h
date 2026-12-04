@@ -29,13 +29,34 @@ static inline void list_view_row_draw(struct ControlRect r, bool selected, bool 
 
 struct ScrollBar {
   struct ControlRect track, thumb;
-  size_t last;
+  size_t last, visible;
 };
+
+struct ScrollBarInput {
+  uint64_t expires;
+  int grab, y;
+  bool dragging;
+};
+
+enum { SCROLLBAR_IDLE_MS = 1500 };
+
+static inline size_t scroll_last(size_t entries, size_t visible) {
+  return entries > visible ? entries-visible : 0;
+}
+static inline size_t scroll_step(size_t first, size_t last, int delta) {
+  if (first > last) first = last;
+  if (delta < 0) {
+    size_t distance = (size_t)-(int64_t)delta;
+    return first > distance ? first-distance : 0;
+  }
+  size_t distance = (size_t)delta;
+  return first + (distance < last-first ? distance : last-first);
+}
 
 /* 保留寬鬆的觸控範圍，僅在中央繪製細滑塊。 */
 static inline struct ScrollBar scroll_bar(struct ControlRect track, size_t entries,
                                          size_t visible, size_t first) {
-  struct ScrollBar bar = {.track = track};
+  struct ScrollBar bar = {.track = track,.visible = visible};
   if (!visible || entries <= visible || track.h <= 26) return bar;
   int height = (int)((double)track.h * ((double)visible / (double)entries));
   if (height < 24) height = 24;
@@ -53,11 +74,53 @@ static inline size_t scroll_bar_offset(struct ScrollBar bar, int y, int grab) {
   if (distance >= room) return bar.last;
   return (size_t)(bar.last*((double)distance/room)+0.5);
 }
-static inline void scroll_bar_draw(struct ScrollBar bar, bool dragging) {
-  if (!bar.last) return;
+static inline bool scroll_bar_visible(const struct ScrollBarInput *input) {
+  return input->expires || input->dragging;
+}
+static inline bool scroll_bar_show(struct ScrollBarInput *input, uint64_t now) {
+  bool changed = !scroll_bar_visible(input);
+  input->expires = now+SCROLLBAR_IDLE_MS;
+  return changed;
+}
+static inline bool scroll_bar_tick(struct ScrollBarInput *input, uint64_t now) {
+  if (!input->expires || input->dragging || now < input->expires) return false;
+  input->expires = 0;
+  return true;
+}
+static inline bool scroll_bar_hover(struct ScrollBar bar, struct ScrollBarInput *input,
+                                    int x, int y, uint64_t now) {
+  return bar.last && control_contains(bar.track,x,y) && scroll_bar_show(input,now);
+}
+static inline bool scroll_bar_press(struct ScrollBar bar, struct ScrollBarInput *input,
+                                    int x, int y, uint64_t now, size_t *first) {
+  if (!bar.last || !control_contains(bar.track,x,y)) return false;
+  scroll_bar_show(input,now);
+  input->dragging = true;
+  input->y = y;
+  if (control_contains(bar.thumb,x,y)) {
+    input->grab = y-bar.thumb.y;
+  } else {
+    input->grab = bar.thumb.h/2;
+    *first = scroll_bar_offset(bar,y,input->grab);
+  }
+  return true;
+}
+static inline bool scroll_bar_motion(struct ScrollBar bar, struct ScrollBarInput *input,
+                                     int y, bool down, uint64_t now, size_t *first) {
+  bool changed = bar.last && y != input->y;
+  if (changed) *first = scroll_bar_offset(bar,y,input->grab);
+  input->y = y;
+  if (!down) {
+    input->dragging = false;
+    scroll_bar_show(input,now);
+  }
+  return changed;
+}
+static inline void scroll_bar_draw(struct ScrollBar bar, const struct ScrollBarInput *input) {
+  if (!bar.last || !scroll_bar_visible(input)) return;
   int x = bar.track.x + (bar.track.w-6)/2;
-  if (dragging) rounded(x-2,bar.track.y,10,bar.track.h,5,ROW_SURFACE);
-  rounded(x,bar.thumb.y,6,bar.thumb.h,3,dragging ? ACCENT : 0x828e9e);
+  if (input->dragging) rounded(x-2,bar.track.y,10,bar.track.h,5,ROW_SURFACE);
+  rounded(x,bar.thumb.y,6,bar.thumb.h,3,input->dragging ? ACCENT : 0x828e9e);
 }
 
 static inline int tree_view_indent(struct ControlRect row, int depth) {

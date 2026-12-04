@@ -7,6 +7,9 @@
 #include <assert.h>
 
 static unsigned redraws;
+static uint64_t tick;
+static uint64_t test_clock(void) { return tick; }
+const Hardware hal = {.millis=test_clock};
 
 void desktop_invalidate(void) { ++redraws; }
 
@@ -67,11 +70,20 @@ int main(void) {
   for (int j = 0; j < 5000; ++j) assert(current.rows[j].pid == (unsigned)(5000 - j));
   process_view_tap(190, HEAD_Y + 10, 186, 880, 620);
   for (int j = 0; j < 5000; ++j) assert(current.rows[j].pid == (unsigned)(j + 1));
-  struct Columns c = columns(186, 880);
+  struct Columns c = columns(186, 856);
   process_view_tap(c.cpu, HEAD_Y + 10, 186, 880, 620);
   assert(!detail_pid && current.rows[0].pid == 5000);
-  process_view_tap(850, 600, 186, 880, 620);
-  assert(first == visible(620));
+  process_view_tap(850,600,186,880,620);
+  assert(!first);
+  monitor_scroll(250,150,895,620,3);
+  assert(first == 3 && scroll_bar_visible(&monitor_scroll_input[MONITOR_DATA_PANE]));
+  monitor_scroll_tick(tick=SCROLLBAR_IDLE_MS);
+  assert(!scroll_bar_visible(&monitor_scroll_input[MONITOR_DATA_PANE]));
+  struct ScrollBar bar = monitor_bar(MONITOR_DATA_PANE,895,620);
+  monitor_scroll_hover(bar.track.x+4,bar.thumb.y+4,895,620);
+  assert(scroll_bar_visible(&monitor_scroll_input[MONITOR_DATA_PANE]));
+  monitor_scroll(250,150,895,620,10000);
+  assert((size_t)first == bar.last);
   deliver("BEGIN");
   deliver("U\t42");
   deliver("END");

@@ -367,10 +367,16 @@ static void verify_collections(const char *home) {
 
   struct ScrollBar main = file_bar(w,h);
   assert(main.last > (size_t)last_row());
+  files_scroll_tick(hal.millis()+SCROLLBAR_IDLE_MS);
+  assert(!scroll_bar_visible(&files->main_scroll) && !scroll_bar_visible(&files->tree_scroll));
   x = main.track.x+main.track.w/2;
   y = main.thumb.y+4;
+  files_scroll_hover(x,y,w,h);
+  assert(scroll_bar_visible(&files->main_scroll) && !scroll_bar_visible(&files->tree_scroll));
   files_tap(x,y,w,h);
   assert(files->scroll_target == SCROLL_FILES);
+  files_scroll_tick(hal.millis()+SCROLLBAR_IDLE_MS);
+  assert(files->main_scroll.dragging && scroll_bar_visible(&files->main_scroll));
   assert(files_scroll_motion(main.track.y+main.track.h+1,true,w,h));
   assert(files->request == LIST && child > 0);
   int midway = main.track.y+(main.track.h-main.thumb.h)*2/3+4;

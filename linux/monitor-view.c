@@ -1,5 +1,5 @@
 #define _GNU_SOURCE
-#include "controls.h"
+#include "collection.h"
 #include "input-text.h"
 #include "monitor-view.h"
 #include "process-view.h"
@@ -24,6 +24,7 @@
 #include <unistd.h>
 
 enum { MAX_ROWS = 4096, SOURCES = 64, HISTORY = 48, SIDE_W = 170, ROW_H = 34 };
+enum { CONTENT_X = SIDE_W+16, SCROLL_ZONE = 24 };
 struct Row {
   unsigned source_id;
   char key[40], label[120], value[120], unit[32];
@@ -38,6 +39,9 @@ static enum LocalPage page, sampled_page;
 static bool page_paused;
 static char io_detail[32];
 static int io_top;
+enum MonitorPane { MONITOR_NONE, MONITOR_SOURCES_PANE, MONITOR_DATA_PANE, MONITOR_PANES };
+static enum MonitorPane scroll_capture;
+static struct ScrollBarInput monitor_scroll_input[MONITOR_PANES];
 static bool io_page(void) { return page == DISKS || page == NETWORK; }
 static const unsigned page_labels[] = {T_monitor_local, T_monitor_processes, T_monitor_disks, T_net_status};
 static const enum Icon page_icons[] = {IC_MONITOR, IC_USAGE, IC_DISK, IC_CABLE};
@@ -90,6 +94,8 @@ void monitor_close(void) {
   rows_capacity = batch_capacity = count = pending = 0;
   sampled_source[0] = 0;
   showing_detail = false;
+  scroll_capture = MONITOR_NONE;
+  memset(monitor_scroll_input,0,sizeof monitor_scroll_input);
 }
 pid_t desktop_start_helper(const char *path, char *const args[], int *output,
                            bool merge_errors) {
@@ -220,8 +226,12 @@ static void start(bool add) {
   desktop_invalidate();
 }
 void monitor_open(void) {
-  if (stream < 0 && !form)
+  if (stream < 0 && !form) {
+    uint64_t now = hal.millis();
+    scroll_bar_show(&monitor_scroll_input[MONITOR_SOURCES_PANE],now);
+    scroll_bar_show(&monitor_scroll_input[MONITOR_DATA_PANE],now);
     start(false);
+  }
 }
 bool monitor_editing(void) { return form && !saving; }
 const char *monitor_copy_text(void) {
@@ -478,13 +488,17 @@ static void chart(int x, int y, int w, int k) {
 static int view_count(void) { return receiving && pending ? pending : count; }
 static int view_total(void) { return receiving && pending ? batch_total : total; }
 static const struct Row *view_rows(void) { return receiving && pending ? batch : rows; }
-static int visible_sources(int h) {
-  int n = (h - 123) / 35;
-  return n > 0 ? n : 1;
+static struct ListView source_list(int h) {
+  return list_view((struct ControlRect){7,47,SIDE_W-31,h-96},35);
 }
 static int monitor_row_height(void) { return strcmp(selected, "local") && !inventory ? 46 : ROW_H; }
 static int list_y(bool local) {
   return (local ? 173 : 101) + (*error && view_count() ? 43 : 0);
+}
+static struct ListView reading_list(int right, int h) {
+  int top = list_y(!strcmp(selected,"local"));
+  return list_view((struct ControlRect){CONTENT_X,top,right-SCROLL_ZONE-CONTENT_X,h-38-top},
+                    monitor_row_height());
 }
 
 static unsigned state_label(const char *state) {
@@ -557,9 +571,8 @@ static void draw_detail(int x, int right, int h) {
   }
   updated_at(x, h - 29, right, detail_time);
 }
-static int io_visible(int h, int height) {
-  int n = (h - 42 - 82) / height;
-  return n > 0 ? n : 1;
+static struct ListView io_list(int right, int h, int height) {
+  return list_view((struct ControlRect){CONTENT_X,80,right-SCROLL_ZONE-CONTENT_X,h-42-80},height);
 }
 static int io_records(const struct Row **out) {
   // 首次查詢逐筆顯示。後續更新保留上一份完整清單，避免點擊時項目位移。
@@ -595,7 +608,7 @@ static struct IoPageLayout io_layout(int h) {
   struct IoPageLayout v = {0};
   int length = io_records(&v.records);
   v.height = *io_detail ? 33 : 66;
-  v.visible = io_visible(h, v.height);
+  v.visible = io_list(0,h,v.height).rows;
   v.end = length;
   for (int i = 0; i < length; i++) {
     const struct Row *r = &v.records[i];
@@ -605,11 +618,13 @@ static struct IoPageLayout io_layout(int h) {
     if (!strcmp(io_detail, r->unit)) { v.group = r; v.begin = i + 1; }
   }
   if (*io_detail && v.group) v.count = v.end - v.begin;
-  if (io_top >= v.count) io_top = v.count ? (v.count - 1) / v.visible * v.visible : 0;
+  io_top = (int)scroll_step((size_t)io_top,scroll_last((size_t)v.count,(size_t)v.visible),0);
   return v;
 }
 static void draw_io(int x, int right, int h) {
   struct IoPageLayout v = io_layout(h);
+  struct ListView list = io_list(right,h,v.height);
+  int row_right = x+list.area.w;
   control_detail_title(x, right - 38, v.group ? v.group->label : tr(page_labels[page]), *io_detail != 0);
   label(x, 54, tr(*io_detail ? T_card_details : page == DISKS ? T_io_mounts : T_io_interfaces), DIM, 1, right);
   if (querying) linux_activity(right - 26, 17, ACCENT);
@@ -625,44 +640,150 @@ static void draw_io(int x, int right, int h) {
     const struct Row *r = &v.records[i];
     if (!*io_detail && strcmp(r->key, "item")) continue;
     if (index++ < io_top) continue;
-    int y = 80 + displayed++ * v.height;
+    struct ControlRect row = list_view_row(list,displayed++);
+    int y = row.y;
     if (*io_detail) {
-      int middle = x + (right - x) / 3;
+      int middle = x+(row_right-x)/3;
+      list_view_row_draw(row,false,(io_top+displayed-1)%2!=0);
       label(x, y + 6, io_label(r->key), DIM, 1, middle - 4);
-      label(middle, y + 6, io_value(r), INK, 1, right);
-      rect(x, y + v.height - 2, right - x, 1, LINE);
+      label(middle,y+6,io_value(r),INK,1,row_right);
     } else {
-      struct ControlRect card = {x, y, right - x, v.height - 4};
+      struct ControlRect card = {x,y,list.area.w,v.height-4};
       control_card(card.x, card.y, card.w, card.h);
-      label(x + 12, y + 7, r->label, INK, 1, right - 10);
+      label(x+12,y+7,r->label,INK,1,row_right-10);
       label(x + 12, y + 34, r->value, DIM, 1, card_details_rect(card).x - 8);
       control_details(card, tr(T_card_details));
     }
   }
+  scroll_bar_draw(scroll_bar((struct ControlRect){right-22,list.area.y,22,list.area.h},
+                             (size_t)v.count,(size_t)v.visible,(size_t)io_top),
+                  &monitor_scroll_input[MONITOR_DATA_PANE]);
   char range[64];
   snprintf(range, sizeof range, "%d–%d / %d", io_top + 1, io_top + displayed, v.count);
   label(x, h - 30, range, DIM, 1, right - 94);
   if (*error) label(x + 150, h - 30, tr(T_monitor_stale), DIM, 1, right - 90);
-  if (io_top) linux_icon(IC_UP, right - 86, h - 34, 22, ACCENT, 0);
-  if (io_top + displayed < v.count) linux_icon(IC_DOWN, right - 36, h - 34, 22, ACCENT, 0);
+}
+static bool io_back(void) {
+  if (!*io_detail) return false;
+  io_detail[0] = 0;
+  io_top = offset;
+  return true;
 }
 static void tap_io(int x, int y, int right, int h) {
   struct IoPageLayout v = io_layout(h);
-  if (*io_detail && y < 48 && x < SIDE_W + 64) { io_detail[0] = 0; io_top = offset; return; }
-  if (y >= h - 42 && x >= right - 104) {
-    if (x < right - 54 && io_top > 0) io_top = io_top > v.visible ? io_top - v.visible : 0;
-    else if (x >= right - 54 && io_top + v.visible < v.count) io_top += v.visible;
-    return;
-  }
-  if (*io_detail || x < SIDE_W + 16 || x >= right || y < 80 || y >= 80 + v.visible * v.height) return;
-  int n = io_top + (y - 80) / v.height;
+  if (y < 48 && x < SIDE_W+64 && io_back()) return;
+  int row = list_view_hit(io_list(right,h,v.height),x,y);
+  if (*io_detail || row < 0) return;
+  int n = io_top+row;
   for (int i = 0; i < v.end; i++) {
     const struct Row *r = &v.records[i];
     if (!strcmp(r->key, "item") && n-- == 0) {
       snprintf(io_detail, sizeof io_detail, "%s", r->unit);
-      offset = io_top; io_top = 0; return;
+      offset = io_top; io_top = 0;
+      scroll_bar_show(&monitor_scroll_input[MONITOR_DATA_PANE],hal.millis());
+      return;
     }
   }
+}
+
+static struct ScrollBar monitor_bar(enum MonitorPane pane, int w, int h) {
+  if (pane == MONITOR_SOURCES_PANE) {
+    struct ListView list = source_list(h);
+    return scroll_bar((struct ControlRect){SIDE_W-22,list.area.y,20,list.area.h},
+                      (size_t)(nsrc+LOCAL_PAGES),(size_t)list.rows,(size_t)top_source);
+  }
+  int right = w-15;
+  if (page == PROCESSES) return process_view_bar(CONTENT_X,right,h);
+  struct ListView list;
+  size_t count, first;
+  if (io_page()) {
+    struct IoPageLayout layout = io_layout(h);
+    list = io_list(right,h,layout.height);
+    count = (size_t)layout.count;
+    first = (size_t)io_top;
+  } else {
+    list = reading_list(right,h);
+    count = showing_detail ? 0 : (size_t)view_count();
+    first = (size_t)offset;
+  }
+  return scroll_bar((struct ControlRect){right-22,list.area.y,22,list.area.h},
+                    count,(size_t)list.rows,first);
+}
+static size_t monitor_scroll_position(enum MonitorPane pane) {
+  if (pane == MONITOR_SOURCES_PANE) return (size_t)top_source;
+  if (page == PROCESSES) return process_view_position();
+  return (size_t)(io_page() ? io_top : offset);
+}
+static void monitor_scroll_to(enum MonitorPane pane, size_t first, int h) {
+  if (pane == MONITOR_SOURCES_PANE) top_source = (int)first;
+  else if (page == PROCESSES) process_view_scroll_to(first,h);
+  else if (io_page()) io_top = (int)first;
+  else offset = (int)first;
+}
+static enum MonitorPane monitor_scroll_pane(int x) {
+  return x < SIDE_W ? MONITOR_SOURCES_PANE : MONITOR_DATA_PANE;
+}
+static bool monitor_track_x(int x, int w) {
+  return (x >= SIDE_W-22 && x < SIDE_W-2) || (x >= w-37 && x < w-15);
+}
+void monitor_scroll(int x, int y, int w, int h, int lines) {
+  if (form || x < 0 || x >= w || y < 0 || y >= h) return;
+  enum MonitorPane pane = monitor_scroll_pane(x);
+  struct ScrollBar bar = monitor_bar(pane,w,h);
+  if (!bar.last) return;
+  monitor_scroll_to(pane,scroll_step(monitor_scroll_position(pane),bar.last,lines),h);
+  scroll_bar_show(&monitor_scroll_input[pane],hal.millis());
+  desktop_invalidate();
+}
+void monitor_scroll_hover(int x, int y, int w, int h) {
+  if (form || !monitor_track_x(x,w)) return;
+  enum MonitorPane pane = monitor_scroll_pane(x);
+  if (scroll_bar_hover(monitor_bar(pane,w,h),&monitor_scroll_input[pane],x,y,hal.millis()))
+    desktop_invalidate();
+}
+bool monitor_scroll_motion(int y, bool down, bool focused, int w, int h) {
+  if (scroll_capture == MONITOR_NONE) return false;
+  struct ScrollBarInput *input = &monitor_scroll_input[scroll_capture];
+  if (!focused || form) {
+    input->dragging = false;
+    scroll_capture = MONITOR_NONE;
+    return false;
+  }
+  size_t goal = monitor_scroll_position(scroll_capture);
+  if (scroll_bar_motion(monitor_bar(scroll_capture,w,h),input,y,down,hal.millis(),&goal))
+    monitor_scroll_to(scroll_capture,goal,h);
+  if (!down) scroll_capture = MONITOR_NONE;
+  return true;
+}
+void monitor_scroll_tick(uint64_t now) {
+  bool sources_changed = scroll_bar_tick(&monitor_scroll_input[MONITOR_SOURCES_PANE],now);
+  bool data_changed = scroll_bar_tick(&monitor_scroll_input[MONITOR_DATA_PANE],now);
+  if (!form && (sources_changed || data_changed)) desktop_invalidate();
+}
+bool monitor_key(unsigned key, bool down, int w, int h) {
+  if (!down || form) return true;
+  if (key == KEY_ESCAPE || key == KEY_BACKSPACE) {
+    bool back = io_page() ? io_back() : page == PROCESSES ? process_view_back() : showing_detail;
+    if (back) showing_detail = false;
+    else window_close(WIN_MONITOR);
+  } else if (key == KEY_F5) {
+    start(false);
+  } else {
+    enum MonitorPane pane = MONITOR_DATA_PANE;
+    struct ScrollBar bar = monitor_bar(pane,w,h);
+    int lines = key == KEY_UP ? -1 : key == KEY_DOWN ? 1 : key == KEY_PAGEUP ? -(int)bar.visible :
+                key == KEY_PAGEDOWN ? (int)bar.visible : 0;
+    if (lines || key == KEY_HOME || key == KEY_END) {
+      size_t first = key == KEY_HOME ? 0 : key == KEY_END ? bar.last :
+                     scroll_step(monitor_scroll_position(pane),bar.last,lines);
+      if (bar.last) {
+        monitor_scroll_to(pane,first,h);
+        scroll_bar_show(&monitor_scroll_input[pane],hal.millis());
+      }
+    }
+  }
+  desktop_invalidate();
+  return true;
 }
 
 void monitor_draw(int w, int h) {
@@ -674,28 +795,27 @@ void monitor_draw(int w, int h) {
   rect(0, 0, SIDE_W, h, 0xf0f3f5);
   rect(SIDE_W - 1, 0, 1, h, LINE);
   label(14, 16, tr(T_monitor_sources), DIM, 1, SIDE_W - 8);
-  int visible = visible_sources(h);
+  struct ListView sources_list = source_list(h);
+  int visible = sources_list.rows;
   int source_count = nsrc + LOCAL_PAGES;
-  if (top_source >= source_count) top_source = 0;
+  top_source = (int)scroll_step((size_t)top_source,scroll_last((size_t)source_count,(size_t)visible),0);
   for (int i = top_source; i < source_count && i < top_source + visible; i++) {
-    int y = 47 + (i - top_source) * 35;
+    struct ControlRect row = list_view_row(sources_list,i-top_source);
+    int y = row.y;
     const char *source = i < LOCAL_PAGES ? "local" : sources[i - LOCAL_PAGES];
     bool active = !strcmp(selected, source) && (i >= LOCAL_PAGES || (int)page == i);
-    if (active)
-      control_row(7, y, SIDE_W - 15, 32, true);
+    list_view_row_draw(row,active,false);
     linux_icon(i < LOCAL_PAGES ? page_icons[i] : IC_MONITOR, 14, y + 6, 19, active ? ACCENT : DIM, 0);
     label(42, y + 7,
           i < LOCAL_PAGES ? tr(page_labels[i]) : source, INK,
-          1, SIDE_W - 11);
+          1,row.x+row.w-4);
   }
-  if (source_count > visible) {
-    linux_icon(IC_UP, 48, h - 70, 20, ACCENT, 0);
-    linux_icon(IC_DOWN, 101, h - 70, 20, ACCENT, 0);
-  }
+  scroll_bar_draw(monitor_bar(MONITOR_SOURCES_PANE,w,h),
+                  &monitor_scroll_input[MONITOR_SOURCES_PANE]);
   control_action(7, h - 43, SIDE_W - 15, IC_NEW, tr(T_monitor_add), false);
-  int x = SIDE_W + 16, right = w - 15;
+  int x = CONTENT_X, right = w-15;
   if (page == PROCESSES) {
-    process_view_draw(x, right, h, querying, error);
+    process_view_draw(x,right,h,querying,error,&monitor_scroll_input[MONITOR_DATA_PANE]);
     return;
   }
   if (io_page()) { draw_io(x, right, h); return; }
@@ -732,29 +852,26 @@ void monitor_draw(int w, int h) {
           right);
     return;
   }
-  int visible_rows = (h - 38 - item_y) / monitor_row_height();
-  if (visible_rows < 1)
-    visible_rows = 1;
-  if (offset > view_count() - visible_rows)
-    offset = view_count() - visible_rows;
-  if (offset < 0)
-    offset = 0;
-  for (int i = offset; i < view_count() && i < offset + visible_rows; i++) {
+  struct ListView list = reading_list(right,h);
+  int row_right = x+list.area.w;
+  offset = (int)scroll_step((size_t)offset,scroll_last((size_t)view_count(),(size_t)list.rows),0);
+  for (int i = offset; i < view_count() && i < offset+list.rows; i++) {
     const struct Row *r = &view_rows()[i];
-    int y = item_y + (i - offset) * monitor_row_height();
+    struct ControlRect row = list_view_row(list,i-offset);
+    int y = row.y;
     const char *name = r->label;
     if (!strcmp(r->key, "memory_used"))
       name = tr(T_monitor_ram_used);
     if (!strcmp(r->key, "memory_total"))
       name = tr(T_monitor_ram_total);
     bool more = !local && !inventory && !strcmp(r->key, "sensor");
-    int value_right = more ? right - 136 : right;
+    int value_right = more ? row_right-136 : row_right;
     int split = x + (value_right - x) * 3 / 5;
     if (more) {
-      struct ControlRect card = {x - 6, y, right - x + 10, monitor_row_height() - 3};
+      struct ControlRect card = {row.x,row.y,row.w,row.h-3};
       control_card(card.x, card.y, card.w, card.h);
       control_details(card, tr(T_card_details));
-    }
+    } else list_view_row_draw(row,false,i%2!=0);
     int name_x = x;
     if (!local && (*r->state || !strcmp(r->key, "notice"))) {
       const char *state = !strcmp(r->key, "notice") ? "warning" : r->state;
@@ -772,7 +889,6 @@ void monitor_draw(int w, int h) {
     char value[166];
     snprintf(value, sizeof value, "%s %s", r->value, display_unit(r->unit));
     label(split, y + 6, value, INK, 1, value_right);
-    if (!more) rect(x, y + monitor_row_height() - 1, right - x, 1, LINE);
   }
   updated_at(x, h - 28, right - 100, last_sample);
   if (view_total() > view_count()) {
@@ -780,10 +896,7 @@ void monitor_draw(int w, int h) {
     snprintf(shown, sizeof shown, "%d / %d", view_count(), view_total());
     label(right - 205, h - 28, shown, DIM, 1, right - 92);
   }
-  if (view_count() > visible_rows) {
-    linux_icon(IC_UP, right - 86, h - 32, 22, ACCENT, 0);
-    linux_icon(IC_DOWN, right - 36, h - 32, 22, ACCENT, 0);
-  }
+  scroll_bar_draw(monitor_bar(MONITOR_DATA_PANE,w,h),&monitor_scroll_input[MONITOR_DATA_PANE]);
 }
 bool monitor_focus_input(int x, int y, int w) {
   if (!monitor_editing() || y < 130 || (y - 130) % 62 >= 34) return false;
@@ -833,6 +946,16 @@ bool monitor_tap(int x, int y, int w, int h) {
     }
     return false;
   }
+  if (monitor_track_x(x,w)) {
+    enum MonitorPane pane = monitor_scroll_pane(x);
+    size_t goal = monitor_scroll_position(pane);
+    if (scroll_bar_press(monitor_bar(pane,w,h),&monitor_scroll_input[pane],x,y,hal.millis(),&goal)) {
+      scroll_capture = pane;
+      monitor_scroll_to(pane,goal,h);
+      desktop_invalidate();
+      return false;
+    }
+  }
   if (x < SIDE_W) {
     if (y >= h - 45) {
       stop_reader();
@@ -841,17 +964,13 @@ bool monitor_tap(int x, int y, int w, int h) {
       ipmi = false;
       cipher3 = false;
       error[0] = 0;
-    } else if (y >= h - 77 && nsrc + LOCAL_PAGES > visible_sources(h)) {
-      if (x < SIDE_W / 2 && top_source > 0)
-        top_source--;
-      else if (x >= SIDE_W / 2 && top_source + visible_sources(h) < nsrc + LOCAL_PAGES)
-        top_source++;
-    } else if (y >= 47) {
-      int n = top_source + (y - 47) / 35;
-      if (n < nsrc + LOCAL_PAGES && (y - 47) / 35 < visible_sources(h)) {
+    } else {
+      int row = list_view_hit(source_list(h),x,y), n = top_source+row;
+      if (row >= 0 && n < nsrc+LOCAL_PAGES) {
         page = n < LOCAL_PAGES ? (enum LocalPage)n : DEVICE;
         snprintf(selected, sizeof selected, "%s", n < LOCAL_PAGES ? "local" : sources[n - LOCAL_PAGES]);
         inventory = showing_detail = false;
+        scroll_bar_show(&monitor_scroll_input[MONITOR_DATA_PANE],hal.millis());
         start(false);
       }
     }
@@ -875,13 +994,10 @@ bool monitor_tap(int x, int y, int w, int h) {
         start(false);
       }
     }
-  } else if (y >= h - 40 && x >= w - 115) {
-    offset += x < w - 64 ? -5 : 5;
-  } else if (strcmp(selected, "local") && !inventory && y >= list_y(false) &&
-             y < h - 38) {
-    int position = (y - list_y(false)) / monitor_row_height();
+  } else if (strcmp(selected,"local") && !inventory) {
+    int position = list_view_hit(reading_list(w-15,h),x,y);
     int index = offset + position;
-    if (position < (h - 38 - list_y(false)) / monitor_row_height() && index >= 0 &&
+    if (position >= 0 && index >= 0 &&
         index < view_count() && !strcmp(view_rows()[index].key, "sensor")) {
       detail = view_rows()[index];
       snprintf(detail_time, sizeof detail_time, "%s", last_sample);

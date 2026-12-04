@@ -16,7 +16,6 @@
 #include "../linux/app-view.h"
 #include "../linux/plan-view.h"
 #include "../linux/files-view.h"
-#include "../linux/terminal.h"
 #include "../linux/graphics/damage.h"
 #include "../linux/graphics/pixels.h"
 #endif
@@ -1864,12 +1863,7 @@ void linux_pointer_context(void) {
 void linux_pointer_wheel(int lines) {
     if (pointer_y < LINUX_STATUS_HEIGHT || power_waiting() || screen_guard_active() ||
         *deleting_id || mode_menu) return;
-    if (window_focus() == WIN_FILES) {
-        const struct Window *p = window_get(WIN_FILES);
-        files_scroll_at(pointer_x-p->x-2,pointer_y-LINUX_STATUS_HEIGHT-p->y-36,p->w-4,p->h-40,-lines);
-    } else if (window_focus() == WIN_TERMINAL) {
-        terminal_scroll(false,lines);
-    }
+    linux_window_scroll(pointer_x,pointer_y-LINUX_STATUS_HEIGHT,-lines);
 }
 static void pointer_event(int x, int y, bool pressed) {
     pointer_x = clamp(x, 0, width - 1);
@@ -1897,11 +1891,13 @@ void desktop_release_pointer(void){
     linux_window_motion(pointer_x,pointer_y-LINUX_STATUS_HEIGHT,false,width,height);
 }
 void linux_pointer(int x, int y, bool down, bool show_cursor) {
-    if (pointer_visible != show_cursor ||
-        (show_cursor && (x != pointer_x || y != pointer_y)))
+    bool hover = show_cursor && (!pointer_visible || x != pointer_x || y != pointer_y);
+    if (pointer_visible != show_cursor || hover)
         moved = true;
     pointer_visible = show_cursor;
     pointer_event(x, y, down);
+    if (hover && !down && !power_waiting() && !screen_guard_active() && !*deleting_id && !mode_menu)
+        linux_window_scroll_hover(pointer_x,pointer_y-LINUX_STATUS_HEIGHT);
 }
 void linux_relative_pointer(int dx, int dy, bool down) {
     linux_pointer(clamp(pointer_x + dx, 0, width - 1),

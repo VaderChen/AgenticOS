@@ -66,7 +66,8 @@ static struct Files {
   bool finished, truncated, pending_home, cut, request_cancelled;
   bool search_stopped, search_done, search_limited, search_partial, search_edit_results, search_preview;
   int match_count, match_capacity;
-  int tree_count, tree_top, tree_parent, tree_after, scroll_grab, scroll_y;
+  int tree_count, tree_top, tree_parent, tree_after;
+  struct ScrollBarInput main_scroll, tree_scroll;
   enum ScrollTarget scroll_target;
   size_t scroll_goal;
   bool scroll_pending;
@@ -157,6 +158,7 @@ static void list(const char *dir, size_t start_at) {
   char position[24];
   snprintf(position, sizeof position, "%zu", start_at);
   if (start(LIST, "list", dir, position)) {
+    if (!start_at) scroll_bar_show(&files->main_scroll,hal.millis());
     if (files->view == TRASH || files->view == SEARCH_RESULTS) {
       files->count = 0;
       files->selection = -1;
@@ -170,6 +172,7 @@ static void trash_page(size_t start_at) {
   char position[24];
   snprintf(position, sizeof position, "%zu", start_at);
   if (start(TRASH_LIST, "trash-list", position, NULL)) {
+    if (!start_at) scroll_bar_show(&files->main_scroll,hal.millis());
     if (files->view != TRASH) {
       files->count = 0;
       files->selection = -1;
@@ -289,6 +292,7 @@ static unsigned folders_received(const char *offset, char *body) {
   memcpy(files->tree+first,nodes,(size_t)count*sizeof *nodes);
   files->tree_count = total;
   files->tree[parent].expanded = true;
+  scroll_bar_show(&files->tree_scroll,hal.millis());
   return 0;
 }
 
@@ -784,6 +788,7 @@ void files_accept(void) {
   if (files->view == SEARCH_FORM) {
     if (!*name) { notify(T_files_invalid); return; }
     if (start(SEARCH_FILES,"search",files->dir,name)) {
+      scroll_bar_show(&files->main_scroll,hal.millis());
       snprintf(files->search_query,sizeof files->search_query,"%s",name);
       clear_matches();
       files->top = 0;
@@ -942,6 +947,7 @@ static int last_row(void) {
 }
 
 static void scroll_to(size_t goal) {
+  scroll_bar_show(&files->main_scroll,hal.millis());
   if (files->view == SEARCH_RESULTS) {
     int top = (int)goal, last = max_top(files->match_count,files->visible);
     if (top > last) top = last;
@@ -967,8 +973,7 @@ static bool file_pane(void) {
   return files->view == BROWSER || files->view == TRASH || files->view == SEARCH_RESULTS;
 }
 
-static void scroll_drag_to(struct ScrollBar bar, int y) {
-  size_t goal = scroll_bar_offset(bar,y,files->scroll_grab);
+static void scroll_drag_to(size_t goal) {
   if (files->scroll_target == SCROLL_TREE) {
     files->tree_top = (int)goal;
     desktop_invalidate();
@@ -980,34 +985,34 @@ static void scroll_drag_to(struct ScrollBar bar, int y) {
 static bool scrollbar_press(int x, int y, int w, int h) {
   struct ScrollBar bar = file_bar(w,h);
   enum ScrollTarget target = SCROLL_FILES;
+  struct ScrollBarInput *input = &files->main_scroll;
+  size_t first = files->view == SEARCH_RESULTS ? (size_t)files->top : files->start+(size_t)files->top;
   if (files->view != SEARCH_RESULTS && content_left(w) > 12 && x < content_left(w)) {
     bar = folder_bar(folder_rows(h));
     target = SCROLL_TREE;
+    input = &files->tree_scroll;
+    first = (size_t)files->tree_top;
   }
-  if (!bar.last || !control_contains(bar.track,x,y)) return false;
+  size_t goal = first;
+  if (!scroll_bar_press(bar,input,x,y,hal.millis(),&goal)) return false;
   files->scroll_target = target;
-  files->scroll_y = y;
-  if (control_contains(bar.thumb,x,y)) {
-    files->scroll_grab = y-bar.thumb.y;
-  } else {
-    files->scroll_grab = bar.thumb.h/2;
-    scroll_drag_to(bar,y);
-  }
+  if (goal != first) scroll_drag_to(goal);
   desktop_invalidate();
   return true;
 }
 
 bool files_scroll_motion(int y, bool down, int w, int h) {
   if (!files || files->scroll_target == SCROLL_NONE) return false;
+  bool tree = files->scroll_target == SCROLL_TREE;
+  struct ScrollBarInput *input = tree ? &files->tree_scroll : &files->main_scroll;
   if (window_focus() != WIN_FILES || !file_pane()) {
+    input->dragging = false;
     files->scroll_target = SCROLL_NONE;
     return false;
   }
-  if (y != files->scroll_y) {
-    struct ScrollBar bar = files->scroll_target == SCROLL_TREE ? folder_bar(folder_rows(h)) : file_bar(w,h);
-    if (bar.last) scroll_drag_to(bar,y);
-    files->scroll_y = y;
-  }
+  size_t goal = 0;
+  struct ScrollBar bar = tree ? folder_bar(folder_rows(h)) : file_bar(w,h);
+  if (scroll_bar_motion(bar,input,y,down,hal.millis(),&goal)) scroll_drag_to(goal);
   if (!down) {
     files->scroll_target = SCROLL_NONE;
     desktop_invalidate();
@@ -1015,13 +1020,29 @@ bool files_scroll_motion(int y, bool down, int w, int h) {
   return true;
 }
 
+void files_scroll_hover(int x, int y, int w, int h) {
+  if (!files || !file_pane()) return;
+  uint64_t now = hal.millis();
+  bool tree = files->view != SEARCH_RESULTS && content_left(w) > 12 && x < content_left(w);
+  bool changed = tree ? scroll_bar_hover(folder_bar(folder_rows(h)),&files->tree_scroll,x,y,now) :
+                        scroll_bar_hover(file_bar(w,h),&files->main_scroll,x,y,now);
+  if (changed) desktop_invalidate();
+}
+
+void files_scroll_tick(uint64_t now) {
+  if (!files) return;
+  bool tree = scroll_bar_tick(&files->tree_scroll,now);
+  bool main = scroll_bar_tick(&files->main_scroll,now);
+  if ((tree || main) && file_pane() && window_content_visible(WIN_FILES)) desktop_invalidate();
+}
+
 void files_scroll_at(int x, int y, int w, int h, int lines) {
   if (!files) return;
   if (content_left(w) > 12 && (files->view == BROWSER || files->view == TRASH) &&
       hit(x,y,12,100,168,folder_rows(h).area.h)) {
-    int last = max_top(files->tree_count,folder_rows(h).rows);
-    int next = files->tree_top+lines;
-    files->tree_top = next < 0 ? 0 : next > last ? last : next;
+    size_t last = scroll_last((size_t)files->tree_count,(size_t)folder_rows(h).rows);
+    files->tree_top = (int)scroll_step((size_t)files->tree_top,last,lines);
+    scroll_bar_show(&files->tree_scroll,hal.millis());
     desktop_invalidate();
   } else {
     files_scroll(lines);
@@ -1040,14 +1061,7 @@ void files_scroll(int lines) {
     size_t first = (search ? 0 : files->start)+(size_t)files->top;
     size_t visible = files->visible > 0 ? (size_t)files->visible : 1;
     size_t count = search ? (size_t)files->match_count : files->total;
-    size_t last = count > visible ? count-visible : 0;
-    if (lines < 0) {
-      size_t distance = (size_t)-(int64_t)lines;
-      scroll_to(first > distance ? first-distance : 0);
-    } else {
-      size_t distance = first < last ? last-first : 0;
-      scroll_to(first+((size_t)lines < distance ? (size_t)lines : distance));
-    }
+    scroll_to(scroll_step(first,scroll_last(count,visible),lines));
   }
 }
 
@@ -1280,7 +1294,7 @@ static void draw_folders(int h, bool trash) {
     tree_view_draw_row(list_view_row(list,row),node->depth,node->expanded,!node->next,selected,
                        icon,node->title ? tr(node->title) : node->name);
   }
-  scroll_bar_draw(folder_bar(list),files->scroll_target == SCROLL_TREE);
+  scroll_bar_draw(folder_bar(list),&files->tree_scroll);
 }
 
 void files_draw(int w, int h) {
@@ -1309,7 +1323,7 @@ void files_draw(int w, int h) {
       row_label(48,r.y,middle-54,ROW,entry->name,INK,1,false);
       row_label(middle+4,r.y,w-middle-48,ROW,entry->folder,DIM,1,false);
     }
-    scroll_bar_draw(file_bar(w,h),files->scroll_target == SCROLL_FILES);
+    scroll_bar_draw(file_bar(w,h),&files->main_scroll);
     if (!busy && !files->match_count && !files->notice && !files->search_stopped)
       label(20,TOP+8,tr(T_files_search_empty),DIM,1,w-12);
     if (files->selection >= 0) {
@@ -1390,7 +1404,7 @@ void files_draw(int w, int h) {
         row_label(w-132,r.y,88,ROW,bytes,DIM,1,true);
       }
     }
-    scroll_bar_draw(file_bar(w,h),files->scroll_target == SCROLL_FILES);
+    scroll_bar_draw(file_bar(w,h),&files->main_scroll);
     if (!files->count && !busy && (trash || *files->dir) && !files->notice)
       label(left+8,TOP+8,tr(trash?T_files_trash_empty:T_files_empty),DIM,1,w-12);
     if (!busy) {

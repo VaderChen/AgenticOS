@@ -1,9 +1,14 @@
 #pragma once
-#include <stdbool.h>
+#include "collection.h"
 
 void process_view_reset(void);
 void process_view_begin(void);
 bool process_view_append(char *record);
 void process_view_end(void);
-void process_view_draw(int x, int right, int h, bool waiting, const char *error);
+void process_view_draw(int x, int right, int h, bool waiting, const char *error,
+                       const struct ScrollBarInput *input);
 void process_view_tap(int x, int y, int left, int right, int h);
+struct ScrollBar process_view_bar(int x, int right, int h);
+size_t process_view_position(void);
+void process_view_scroll_to(size_t position, int h);
+bool process_view_back(void);

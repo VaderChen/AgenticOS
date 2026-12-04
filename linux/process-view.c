@@ -1,5 +1,4 @@
 #include "process-view.h"
-#include "controls.h"
 #include "strings.h"
 #include "surface.h"
 #include <inttypes.h>
@@ -168,14 +167,29 @@ static const char *state_text(char code) {
   default: return tr(T_unknown);
   }
 }
-static int visible(int h) {
-  int n = (h - FOOT - LIST_Y) / STEP;
-  return n > 0 ? n : 1;
+static struct ListView process_rows(int left, int right, int h) {
+  return list_view((struct ControlRect){left,LIST_Y,right-left-24,h-LIST_Y-FOOT},STEP);
 }
 static void clamp_first(int n, int h) {
-  int last = n ? ((n - 1) / visible(h)) * visible(h) : 0;
-  if (first > last) first = last;
-  if (first < 0) first = 0;
+  first = (int)scroll_step((size_t)first,scroll_last((size_t)n,(size_t)process_rows(0,0,h).rows),0);
+}
+struct ScrollBar process_view_bar(int x, int right, int h) {
+  struct ListView list = process_rows(x,right,h);
+  return scroll_bar((struct ControlRect){right-22,LIST_Y,22,list.area.h},
+                    detail_pid ? 0 : (size_t)snapshot()->count,(size_t)list.rows,(size_t)first);
+}
+size_t process_view_position(void) { return (size_t)first; }
+void process_view_scroll_to(size_t position, int h) {
+  if (!detail_pid) {
+    const struct Snapshot *s = snapshot();
+    size_t last = scroll_last((size_t)s->count,(size_t)process_rows(0,0,h).rows);
+    first = (int)(position > last ? last : position);
+  }
+}
+bool process_view_back(void) {
+  if (!detail_pid) return false;
+  detail_pid = 0;
+  return true;
 }
 struct Columns { int name, cpu, rss, state; bool wide; };
 static struct Columns columns(int x, int right) {
@@ -222,7 +236,8 @@ static void heading(int x, int right, const char *name, enum Sort by) {
   label(x, HEAD_Y + 8, name, order == by ? ACCENT : DIM, 1, right - 14);
   if (order == by) linux_icon(descending ? IC_DOWN : IC_UP, right - 19, HEAD_Y + 12, 12, ACCENT, 0);
 }
-void process_view_draw(int x, int right, int h, bool waiting, const char *error) {
+void process_view_draw(int x, int right, int h, bool waiting, const char *error,
+                       const struct ScrollBarInput *input) {
   const struct Snapshot *s = snapshot();
   if (detail_pid) {
     const struct Process *p = NULL;
@@ -231,17 +246,21 @@ void process_view_draw(int x, int right, int h, bool waiting, const char *error)
     draw_process_detail(x, right, h, p);
   } else {
     label(x, 14, tr(T_monitor_processes), INK, 2, right - 36);
-    struct Columns c = columns(x, right);
-    control_row(x, HEAD_Y, right - x, 32, false);
+    struct ListView list = process_rows(x,right,h);
+    int row_right = x+list.area.w;
+    struct Columns c = columns(x,row_right);
+    control_row(x,HEAD_Y,list.area.w,32,false);
     heading(x + 8, c.name - 3, "PID", BY_PID);
     label(c.name, HEAD_Y + 8, tr(T_monitor_name), DIM, 1, c.cpu - 4);
     heading(c.cpu, c.rss - 3, "CPU", BY_CPU);
     heading(c.rss, c.state - 3, "MEM", BY_RSS);
-    if (c.wide) label(c.state, HEAD_Y + 8, tr(T_proc_state), DIM, 1, right - 5);
+    if (c.wide) label(c.state,HEAD_Y+8,tr(T_proc_state),DIM,1,row_right-5);
     clamp_first(s->count, h);
-    for (int j = 0; j < visible(h) && first + j < s->count; ++j) {
+    for (int j = 0; j < list.rows && first + j < s->count; ++j) {
       const struct Process *p = &s->rows[first + j];
-      int y = LIST_Y + j * STEP;
+      struct ControlRect row = list_view_row(list,j);
+      int y = row.y;
+      list_view_row_draw(row,false,(first+j)%2!=0);
       char value[42];
       snprintf(value, sizeof value, "%u", p->pid);
       label(x + 8, y + 7, value, INK, 1, c.name - 4);
@@ -250,32 +269,31 @@ void process_view_draw(int x, int right, int h, bool waiting, const char *error)
       label(c.cpu, y + 7, value, INK, 1, c.rss - 4);
       memory_text(value, sizeof value, p->rss);
       label(c.rss, y + 7, p->state ? value : "—", INK, 1, c.state - 4);
-      if (c.wide) label(c.state, y + 7, state_text(p->state), DIM, 1, right - 5);
-      rect(x, y + STEP - 1, right - x, 1, LINE);
+      if (c.wide) label(c.state,y+7,state_text(p->state),DIM,1,row_right-5);
     }
+    scroll_bar_draw(process_view_bar(x,right,h),input);
     if (!s->count && !*error && !incomplete)
       label(x + 8, LIST_Y + 7, tr(waiting ? T_monitor_loading : T_monitor_no_reading), DIM, 1, right);
     if (s->count) {
       char range[80];
-      int end = s->count - first > visible(h) ? first + visible(h) : s->count;
+      int end = s->count - first > list.rows ? first+list.rows : s->count;
       snprintf(range, sizeof range, "%d–%d / %d", first + 1, end, s->count);
       label(x, h - 30, range, DIM, 1, x + 165);
-      if (first) linux_icon(IC_UP, right - 86, h - 34, 22, ACCENT, 0);
-      if (end < s->count) linux_icon(IC_DOWN, right - 36, h - 34, 22, ACCENT, 0);
     }
   }
-  if (*error || incomplete) label(detail_pid ? x : x + 166, h - 30, tr(T_monitor_unavailable), 0xb14a43, 1, right - 90);
+  if (*error || incomplete) label(detail_pid ? x : x + 166, h - 30, tr(T_monitor_unavailable), 0xb14a43, 1, right);
   if (waiting) linux_activity(right - 26, 17, ACCENT);
   else linux_icon(IC_RELOAD, right - 26, 17, 21, ACCENT, 0);
 }
 void process_view_tap(int x, int y, int left, int right, int h) {
   if (detail_pid) {
-    if (y < 48 && x < left + 46) detail_pid = 0;
+    if (y < 48 && x < left + 46) process_view_back();
     return;
   }
   const struct Snapshot *s = snapshot();
-  if (y >= HEAD_Y && y < LIST_Y && x >= left && x < right) {
-    struct Columns c = columns(left, right);
+  struct ListView list = process_rows(left,right,h);
+  if (y >= HEAD_Y && y < LIST_Y && x >= left && x < left+list.area.w) {
+    struct Columns c = columns(left,left+list.area.w);
     enum Sort next;
     if (x < c.name) next = BY_PID;
     else if (x >= c.cpu && x < c.rss) next = BY_CPU;
@@ -285,12 +303,10 @@ void process_view_tap(int x, int y, int left, int right, int h) {
     order = next;
     sort_snapshot();
     first = 0;
-  } else if (y >= h - FOOT && x >= right - 104) {
-    first += x < right - 54 ? -visible(h) : visible(h);
-    clamp_first(s->count, h);
-  } else if (x >= left && x < right && y >= LIST_Y && y < LIST_Y + visible(h) * STEP) {
-    int i = first + (y - LIST_Y) / STEP;
-    if (i < s->count) {
+  } else {
+    clamp_first(s->count,h);
+    int line = list_view_hit(list,x,y), i = first+line;
+    if (line >= 0 && i < s->count) {
       detail_pid = s->rows[i].pid;
       detail_start = s->rows[i].start;
     }

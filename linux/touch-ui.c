@@ -903,7 +903,37 @@ bool linux_window_motion(int x, int y, bool down, int w, int h) {
   if (terminal_select_motion(x - terminal->x - 2, y - terminal->y - 36, down)) return true;
   const struct Window *files = window_get(WIN_FILES);
   if (files_scroll_motion(y-files->y-36,down,files->w-4,files->h-40)) return true;
+  enum WinId focus = window_focus();
+  const struct Window *hardware = window_get(WIN_HARDWARE);
+  if (hardware_scroll_motion(y-hardware->y-36,down,focus==WIN_HARDWARE,
+                             hardware->w-4,hardware->h-40)) return true;
+  const struct Window *monitor = window_get(WIN_MONITOR);
+  if (monitor_scroll_motion(y-monitor->y-36,down,focus==WIN_MONITOR,
+                            monitor->w-4,monitor->h-40)) return true;
   return windows_move(x, y, down);
+}
+void linux_window_scroll_hover(int x, int y) {
+  enum WinId id = window_focus();
+  if (id != WIN_FILES && id != WIN_HARDWARE && id != WIN_MONITOR) return;
+  const struct Window *p = window_get(id);
+  x -= p->x+2;
+  y -= p->y+36;
+  if (id == WIN_FILES) files_scroll_hover(x,y,p->w-4,p->h-40);
+  else if (id == WIN_HARDWARE) hardware_scroll_hover(x,y,p->w-4,p->h-40);
+  else monitor_scroll_hover(x,y,p->w-4,p->h-40);
+}
+void linux_window_scroll(int x, int y, int lines) {
+  enum WinId id = window_focus();
+  if (id == WIN_TERMINAL) {
+    terminal_scroll(false,-lines);
+  } else if (id == WIN_FILES || id == WIN_HARDWARE || id == WIN_MONITOR) {
+    const struct Window *p = window_get(id);
+    x -= p->x+2;
+    y -= p->y+36;
+    if (id == WIN_FILES) files_scroll_at(x,y,p->w-4,p->h-40,lines);
+    else if (id == WIN_HARDWARE) hardware_scroll(x,y,p->w-4,p->h-40,lines);
+    else monitor_scroll(x,y,p->w-4,p->h-40,lines);
+  }
 }
 void linux_status_tap(int x, int w) { context.open = false; shell_bar_tap(x, w); }
 void linux_locked_status_tap(int x, int w) {
@@ -1196,7 +1226,10 @@ bool linux_surface_key(unsigned key, bool down) {
   if (app_view_key(key, down))
     return true;
   bool monitor_input=window_focus()==WIN_MONITOR && monitor_editing();
-  if(window_focus()==WIN_MONITOR && !monitor_input)return true;
+  if(window_focus()==WIN_MONITOR && !monitor_input) {
+    const struct Window *p = window_get(WIN_MONITOR);
+    return monitor_key(key,down,p->w-4,p->h-40);
+  }
   bool wifi_input = window_focus() == WIN_WIFI;
   if (!wifi_input && !monitor_input && !bluetooth_input && !provider_input && !install_input)
     return false;
@@ -1263,6 +1296,9 @@ void linux_status_poll(void) {
   app_view_poll();
   static uint64_t next;
   uint64_t t = hal.millis();
+  files_scroll_tick(t);
+  hardware_scroll_tick(t);
+  monitor_scroll_tick(t);
   development_poll();
   ota_view_poll(t);
   const struct Window *panel = window_get(WIN_WIFI);
