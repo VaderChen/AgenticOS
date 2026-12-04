@@ -7,6 +7,49 @@
 enum { W = 960, H = 600, FRAMES = 32 };
 static uint32_t source[W * H], layer[W * H], full[4 * W * H];
 
+static void check_layer_copy(void) {
+  size_t page = (size_t)sysconf(_SC_PAGESIZE);
+  uint8_t *memory = mmap(NULL, 2 * page, PROT_READ | PROT_WRITE,
+                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  assert(memory != MAP_FAILED && !mprotect(memory + page, page, PROT_NONE));
+  uint32_t colors[128], output[97], expected[97];
+  for (unsigned i = 0; i < 128; ++i)
+    colors[i] = i * UINT32_C(0x5e917f);
+  for (unsigned size = 1; size <= 97; ++size) {
+    uint32_t *row = (uint32_t *)(memory + page) - size;
+    for (unsigned mode = 0; mode < 4; ++mode) {
+      unsigned first = size / 4, end = size - first;
+      for (unsigned i = 0; i < size; ++i) {
+        if (mode == 1 || (mode == 2 && i >= first && i < end))
+          row[i] = UINT32_C(0xfe000000) | (i + 31);
+        else if (mode == 3 && i % 3)
+          row[i] = UINT32_C(0xfe000000) | ((i * 73) % 139);
+        else
+          row[i] = i % 2 ? UINT32_C(0xfeffffff) : GFX_ORB_PIXEL;
+      }
+      for (unsigned rgba = 0; rgba < 2; ++rgba) {
+        struct FrameSpec frame = {.sw = size, .sh = 1, .layer_pixels = 128, .layer_rgba = rgba};
+        const struct Region tile = {0, 0, size, 1};
+        for (unsigned i = 0; i < size; ++i) {
+          uint32_t pixel = row[i], index = pixel & 0xffffffu;
+          if (pixel >> 24 == 254 && index < frame.layer_pixels) {
+            uint32_t c = colors[index];
+            pixel = rgba ? ((c & 255) << 16) | (c & 0xff00) | ((c >> 16) & 255) : c & 0xffffffu;
+          }
+          expected[i] = pixel;
+        }
+        copy_layer_tile(&frame, &tile, row, colors, output);
+        assert(!memcmp(output, expected, size * sizeof *output));
+        frame.bar_height = 1;
+        copy_layer_tile(&frame, &tile, row, colors, output);
+        assert(!memcmp(output, row, size * sizeof *output));
+      }
+    }
+  }
+  assert(!munmap(memory, 2 * page));
+  puts("單列裁切、圖層索引邊界、RGB 與 RGBA、狀態列及光球標記通過。");
+}
+
 static void open_worker(const char *path) {
   int memory = memfd_create("agenticos-frame-batch-test", MFD_CLOEXEC);
   assert(memory >= 0);
@@ -158,6 +201,7 @@ static void check_contiguous_transfer(void) {
 
 int main(int argc, char **argv) {
   assert(argc == 2 || (argc == 3 && !strcmp(argv[2], "--legacy")));
+  check_layer_copy();
   bool batch = argc == 2;
   open_worker(argv[1]);
   assert(graphics_supports_tiles() && supports_batch == batch);
@@ -216,4 +260,5 @@ int main(int argc, char **argv) {
     mixed(&landscape, landscape_mixed, "大型區域加小區域（原尺寸）", 3);
   }
   graphics_stop();
+  return 0;
 }

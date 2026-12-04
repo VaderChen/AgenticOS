@@ -347,21 +347,41 @@ bool graphics_event_poll(uint64_t now_ms, short events, bool active) {
   }
   return false;
 }
+/* 圖層引用在像素值中是一段連續範圍，其他高位標記與無效的索引均須原樣保留。 */
+#define LAYER_TAG UINT32_C(0xfe000000)
+static inline bool layer_refs_in_four(const uint32_t *pixels, uint32_t layer_pixels) {
+  typedef uint32_t PixelGroup __attribute__((vector_size(16)));
+  PixelGroup values;
+  memcpy(&values, pixels, sizeof values);
+  PixelGroup matches = (values - LAYER_TAG) < layer_pixels;
+  return (matches[0] | matches[1] | matches[2] | matches[3]) != 0;
+}
+static unsigned layer_prefix(const uint32_t *row, unsigned width, uint32_t layer_pixels) {
+  unsigned x = 0;
+  while (width - x >= 4 && !layer_refs_in_four(row + x, layer_pixels)) x += 4;
+  while (x < width && row[x] - LAYER_TAG >= layer_pixels) x++;
+  return x;
+}
+static unsigned layer_end(const uint32_t *row, unsigned left, unsigned width, uint32_t layer_pixels) {
+  while (width - left >= 4 && !layer_refs_in_four(row + width - 4, layer_pixels)) width -= 4;
+  while (width > left && row[width - 1] - LAYER_TAG >= layer_pixels) width--;
+  return width;
+}
 /* 視窗中的相鄰畫素通常連續引用圖層。核對整列才可順序讀取及轉色。 */
 static bool copy_layer_row(const struct FrameSpec *f, const uint32_t *row, unsigned width,
                            const uint32_t *layer, uint32_t *dest) {
   if (width < 16)
     return false;
-  unsigned left = 0, right = width;
-  while (left < right && (row[left] >> 24) != 254) left++;
-  if (left == right) {
+  unsigned left = row[0] - LAYER_TAG < f->layer_pixels ? 0 : layer_prefix(row, width, f->layer_pixels);
+  if (left == width) {
     memcpy(dest, row, width * sizeof *dest);
     return true;
   }
-  while ((row[right - 1] >> 24) != 254) right--;
-  uint32_t first = row[left], index = first & 0xffffffu;
+  unsigned right = row[width - 1] - LAYER_TAG < f->layer_pixels ? width :
+                   layer_end(row, left, width, f->layer_pixels);
+  uint32_t first = row[left], index = first - LAYER_TAG;
   unsigned span = right - left;
-  if (span < 16 || index >= f->layer_pixels || span > f->layer_pixels - index)
+  if (span < 16 || span > f->layer_pixels - index)
     return false;
   uint32_t difference = 0;
   for (unsigned x = 1; x < span; ++x) difference |= row[left + x] ^ (first + x);
@@ -385,8 +405,8 @@ static void copy_layer_tile(const struct FrameSpec *f, const struct Region *tile
       memcpy(dest, row, tile->w * sizeof *dest);
     } else if (!copy_layer_row(f, row, tile->w, layer, dest)) {
       for (unsigned x = 0; x < tile->w; ++x) {
-        uint32_t pixel = row[x], index = pixel & 0xffffffu;
-        if ((pixel >> 24) == 254 && index < f->layer_pixels) {
+        uint32_t pixel = row[x], index = pixel - LAYER_TAG;
+        if (index < f->layer_pixels) {
           uint32_t color = layer[index];
           pixel = f->layer_rgba ? __builtin_bswap32(color) >> 8 : color & 0xffffffu;
         }
@@ -508,13 +528,8 @@ static const uint32_t *submit(struct GraphicsRequest r, const void *data,
       bool uses_layer = false;
       for (unsigned y = 0; y < tile->h; y++) {
         memcpy(dest, row, tile->w * sizeof *dest);
-        if (extra && !uses_layer) {
-          for (unsigned x = 0; x < tile->w; x++)
-            if ((dest[x] >> 24) == 254 && (dest[x] & 0xffffff) < r.frame.layer_pixels) {
-              uses_layer = true;
-              break;
-            }
-        }
+        if (extra && !uses_layer)
+          uses_layer = layer_prefix(dest, tile->w, r.frame.layer_pixels) < tile->w;
         dest += tile->w;
         if (y + 1 < tile->h) row += r.frame.sw;
       }
