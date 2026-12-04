@@ -16,6 +16,9 @@ mod disk_usage;
 #[path = "agenticos-monitor/io_cgroup.rs"]
 mod io_cgroup;
 #[cfg(target_os = "linux")]
+#[path = "agenticos-monitor/irq_load.rs"]
+mod irq_load;
+#[cfg(target_os = "linux")]
 #[path = "agenticos-monitor/kvm.rs"]
 mod kvm;
 #[cfg(target_os = "linux")]
@@ -830,6 +833,10 @@ fn main_result() -> Result<()> {
         return softnet::print(&args[1..]);
     }
     #[cfg(target_os = "linux")]
+    if op == "irq-load" {
+        return irq_load::print(&args[1..]);
+    }
+    #[cfg(target_os = "linux")]
     if op == "rfkill" {
         let json = args.get(1).is_some_and(|s| s == "--json");
         ensure!(
@@ -1054,7 +1061,7 @@ fn main_result() -> Result<()> {
         "--help" | "-h" => {
             #[cfg(target_os = "linux")]
             println!(
-                "agenticos-monitor rfkill [--json]\nagenticos-monitor disk-usage PATH [LIMIT] [--json]\nagenticos-monitor net-rx [CURSOR] [--sample] [--json]\nagenticos-monitor process-gpu PID [CURSOR] [--sample] [--json]\nagenticos-monitor clock-status [--json]"
+                "agenticos-monitor rfkill [--json]\nagenticos-monitor disk-usage PATH [LIMIT] [--json]\nagenticos-monitor net-rx [CURSOR] [--sample] [--json]\nagenticos-monitor irq-load hard|soft [FILTER] [CPU|all] [--sample] [--json]\nagenticos-monitor process-gpu PID [CURSOR] [--sample] [--json]\nagenticos-monitor clock-status [--json]"
             );
             #[cfg(target_os = "linux")]
             println!(

@@ -592,6 +592,24 @@ fn discover_network_receive() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 #[test]
+#[ignore = "需要安裝 Linux 系統工具 agenticos-monitor 且可讀取核心中斷表"]
+fn discover_interrupt_load() -> Result<()> {
+    discover(
+        "查詢軟中斷排行和各 CPU 的 NET_RX 次數",
+        "interrupt_load",
+        json!({"kind":"soft","filter":"NET_RX","cpu":"all","mode":"sample"}),
+        "\"id\":\"NET_RX\"",
+    )?;
+    discover(
+        "找出硬體中斷來源與 effective IRQ affinity",
+        "interrupt_load",
+        json!({"kind":"hard","filter":"","cpu":"all","mode":"snapshot"}),
+        "\"effective_affinity\":",
+    )
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 #[ignore = "需在已安裝系統工具的 Linux 執行"]
 fn discover_process_status() -> Result<()> {
     let pid = std::process::id();

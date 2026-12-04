@@ -238,6 +238,11 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &["mode", "cursor"],
     ),
     (
+        "interrupt_load",
+        "Show the busiest Linux interrupt sources and their busiest CPUs. Choose kind hard for hardware IRQs and IPI vectors, or soft for softirq classes such as NET_RX, BLOCK, and TIMER. Filter by IRQ number, vector, or a driver-name substring (empty for all). Select cpu all or a CPU number. Mode snapshot ranks cumulative counters; sample ranks one-second deltas. Hardware IRQs include configured and effective affinity when readable. Event counts do not measure CPU time.",
+        &["kind", "filter", "cpu", "mode"],
+    ),
+    (
         "power_status",
         "Read the Linux power supply list, including battery percentage, charging state and external power when reported.",
         &[],
@@ -454,6 +459,7 @@ pub(super) fn samples_read_only(name: &str) -> bool {
             | "pidstat"
             | "memory_reclaim"
             | "network_receive"
+            | "interrupt_load"
             | "process_gpu"
             | "disk_latency"
             | "top_cpu_processes"
@@ -570,7 +576,8 @@ fn platform_program(name: &str) -> Option<&str> {
         | "top_cpu_processes"
         | "power_status"
         | "network_counters"
-        | "network_receive" => linux.then_some("agenticos-monitor"),
+        | "network_receive"
+        | "interrupt_load" => linux.then_some("agenticos-monitor"),
         name => Some(name),
     }
 }
@@ -583,6 +590,9 @@ fn program(name: &str) -> Option<&str> {
         "disk_latency" => Path::new("/proc/diskstats").is_file(),
         "memory_reclaim" => Path::new("/proc/vmstat").is_file(),
         "network_receive" => Path::new("/proc/net/softnet_stat").is_file(),
+        "interrupt_load" => ["/proc/interrupts", "/proc/softirqs"]
+            .iter()
+            .any(|p| Path::new(p).is_file()),
         "process_gpu" => Path::new("/proc/self/fd").is_dir() && Path::new("/proc/self/fdinfo").is_dir(),
         "process_tree" => Path::new("/proc/self/stat").is_file(),
         "process_memory" => {
@@ -672,6 +682,14 @@ pub(super) fn tools() -> impl Iterator<Item = Tool> {
                 tool.params.insert(
                     "metric".into(),
                     ["switches", "cpu", "memory", "io"].map(String::from).into(),
+                );
+            }
+            if *n == "interrupt_load" {
+                tool.params
+                    .insert("kind".into(), ["hard", "soft"].map(String::from).into());
+                tool.params.insert(
+                    "mode".into(),
+                    ["snapshot", "sample"].map(String::from).into(),
                 );
             }
             tool
@@ -1565,6 +1583,27 @@ pub(super) fn run_with_stop(
                     cmd.arg("--sample");
                 }
                 _ => anyhow::bail!("請指定 snapshot 或 sample"),
+            }
+            cmd.arg("--json");
+        }
+        "interrupt_load" => {
+            let (kind, filter, cpu, mode) = (
+                &args["kind"], &args["filter"], &args["cpu"], &args["mode"],
+            );
+            ensure!(
+                matches!(kind.as_str(), "hard" | "soft")
+                    && filter.len() <= 96
+                    && !filter.chars().any(char::is_control),
+                "中斷類型或篩選文字無效"
+            );
+            ensure!(cpu == "all" || cpu.parse::<u32>().is_ok(), "CPU 必須為編號或 all");
+            cmd.args(["irq-load", kind, filter, cpu]);
+            match mode.as_str() {
+                "snapshot" => {}
+                "sample" => {
+                    cmd.arg("--sample");
+                }
+                _ => anyhow::bail!("模式應為 snapshot 或 sample"),
             }
             cmd.arg("--json");
         }

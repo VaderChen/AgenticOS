@@ -689,6 +689,10 @@ Harness 在派送前會驗證整批呼叫的格式。參數 JSON 不完整、欄
 
 舊核心省略 CPU 編號時，工具會核對讀取前後的上線 CPU 清單和列數。無法核對時保留原始列並將 CPU 編號標為 `null`。ARM64、x64 的 Linux 6.18.66 客體都在 CPU 1 離線時，從 CPU 2 發送並接收 256 個同機測試封包。工具回報 CPU 2 增加 256，其他 CPU 增量為零，且與核心欄位和另一個網路命名空間的讀值一致。在隔離客體內降低接收預算後，再送同樣的流量，兩種架構都回報 CPU 2 達到預算上限的次數增加 256。Local_NVidia 的原生 Linux 也完成 16 個 CPU 的取樣。[Linux 3.18 欄位定義](https://github.com/torvalds/linux/blob/v3.18/net/core/net-procfs.c#L137)
 
+要查中斷集中在哪些核心，可問 Agent「列出目前的硬體中斷來源與 IRQ 親和性」，或執行 `agenticos-monitor irq-load hard --sample --json`。可用 IRQ 編號、向量名稱或驅動名稱片段篩選。`agenticos-monitor irq-load soft NET_RX 2 --sample --json` 則只查 CPU 2 的網路接收軟中斷。省略 `--sample` 會按開機後累計次數排序。取樣模式依約一秒內的新增次數排序，最多列出十項中斷來源，每項顯示最忙的四個 CPU。核心有提供時，會另列硬體 IRQ 設定及實際生效的親和性。[Linux procfs 中斷統計](https://docs.kernel.org/filesystems/proc.html) · [Linux IRQ 親和性介面](https://docs.kernel.org/core-api/irq/irq-affinity.html)
+
+中斷次數表示事件量。CPU 欄位按核心輸出的編號配對。IRQ 重新分配、計數重置或 CPU 欄位在兩次取樣間不同時，無法比較的增量為 `null`。Linux 6.18.66 的 ARM64 和 x64 客體在 CPU 1 離線時，從 CPU 2 發送並接收 256 個回送封包，兩種架構的 `NET_RX` 都只在 CPU 2 增加 256。硬體中斷表依上線核心列出三個 CPU 欄位，軟中斷表仍保有可能的四個欄位。[Linux 6.18.66 軟中斷統計](https://github.com/gregkh/linux/blob/v6.18.66/fs/proc/softirqs.c#L10-L23) · [Linux 6.18.66 IRQ 統計](https://github.com/gregkh/linux/blob/v6.18.66/kernel/irq/proc.c#L390-L460)
+
 要查 Linux 網路協定的累計數，可問 Agent「查詢 TCP 重傳次數」，或在終端機執行 `nstat -a -s -z -j 'Tcp*'`。`cli.nstat` 可依 TCP、UDP、IP 或 ICMP 篩選，會保留數值為零的欄位。每次查詢獨立讀取核心提供的計數。
 
 要查單一介面的鏈路設定，可問 Agent「查 wlan0 的網卡 MTU」，或執行 `ip -details link show dev wlan0`。結果包含介面編號、狀態旗標、最大傳輸單元（MTU）、佇列規則與硬體位址。執行 `ip -details link show` 可列出全部介面。[ip link 使用手冊](https://man7.org/linux/man-pages/man8/ip-link.8.html)
