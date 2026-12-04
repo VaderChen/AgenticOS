@@ -408,6 +408,84 @@ fn wait_frame(peer: &mut UnixStream, wanted: impl Fn(&Frame) -> bool) -> Result<
 }
 
 #[test]
+fn disconnected_foreground_reply_restores_the_question_and_links_tool_evidence() -> Result<()> {
+    use crate::wire::write_frame;
+    use serde_json::json;
+    use std::sync::mpsc;
+
+    struct DropConnection(bool, mpsc::Receiver<()>);
+    impl Model for DropConnection {
+        fn round(
+            &mut self,
+            input: &[Value],
+            _: &[Value],
+            _: &str,
+            delta: &mut dyn FnMut(&str) -> Result<()>,
+        ) -> Result<Round> {
+            let asked = input.iter().filter(|entry| {
+                entry["role"] == "user" && entry["content"] == "請查系統資訊"
+            });
+            assert_eq!(asked.count(), 1);
+            if !self.0 {
+                self.0 = true;
+                return Ok(Round {
+                    text: String::new(),
+                    items: vec![json!({"namespace":"desktop","type":"function_call",
+                        "name":"system_info","call_id":"inspected","arguments":"{}"})],
+                });
+            }
+            delta("未完成的串流")?;
+            self.1.recv_timeout(Duration::from_secs(4))?;
+            Ok(Round {
+                text: "尚未保存的回覆".into(),
+                items: vec![],
+            })
+        }
+    }
+
+    let dir = tempfile::tempdir()?;
+    let (host, mut peer) = UnixStream::pair()?;
+    let (closed, resume) = mpsc::channel();
+    peer.set_read_timeout(Some(Duration::from_secs(4)))?;
+    let mut session = Session::new(
+        Store::open(dir.path())?,
+        Api::new()?,
+        Wire::new(host)?,
+        Box::new(Speech(Default::default())),
+    );
+    session.device = json!({"fixture":"已確認的系統資訊"});
+    session.provider = Some(("測試".into(), Box::new(DropConnection(false, resume))));
+    let service = std::thread::spawn(move || session.serve());
+    write_frame(&mut peer, b'Q', "請查系統資訊")?;
+    assert_eq!(
+        wait_frame(&mut peer, |frame| frame.0 == b'D')?.1,
+        "未完成的串流"
+    );
+    let journal: Value = serde_json::from_slice(&fs::read(dir.path().join("pending-reply.json"))?)?;
+    drop(peer);
+    closed.send(())?;
+    service.join().unwrap()?;
+
+    let store = Store::open(dir.path())?;
+    assert_eq!(store.desktop.observations.len(), 1);
+    let evidence = &store.desktop.observations[0];
+    assert_eq!(journal["run"], evidence.run);
+    assert!(evidence.result.contains("已確認的系統資訊"));
+    let (host, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(4)))?;
+    let mut session = Session::new(
+        store,
+        Api::new()?,
+        Wire::new(host)?,
+        Box::new(Speech(Default::default())),
+    );
+    session.open_thread()?;
+    assert_eq!(wait_frame(&mut peer, |frame| frame.0 == b'u')?.1, "請查系統資訊");
+    assert_eq!(session.store.desktop.active()?.messages.len(), 1);
+    Ok(())
+}
+
+#[test]
 fn stopping_a_batch_preserves_completed_unknown_and_unstarted_calls() -> Result<()> {
     use crate::{
         store::GuestOutcome,

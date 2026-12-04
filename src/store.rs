@@ -33,6 +33,14 @@ pub struct Thread {
     pub title: String,
     #[serde(deserialize_with = "null_default")]
     pub messages: Vec<Message>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_saved_run: Option<String>,
+}
+#[derive(Serialize, Deserialize)]
+pub(crate) struct PendingReply {
+    thread: String,
+    pub(crate) run: String,
+    pub(crate) question: Message,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -158,6 +166,7 @@ pub struct Store {
 }
 
 const JOURNAL_PREFIX: &str = "observations-";
+const PENDING_REPLY: &str = "pending-reply.json";
 const MIN_JOURNAL_SNAPSHOT: u64 = 1024 * 1024;
 const MAX_JOURNAL_OBSERVATIONS: usize = 64;
 const MAX_JOURNAL_TEXT: usize = 1024 * 1024;
@@ -307,6 +316,7 @@ impl Store {
             })?;
         }
         store.desktop.active()?;
+        store.recover_reply()?;
         remove_stale_journals(dir, store.desktop.observation_checkpoint.as_deref())?;
         Ok(store)
     }
@@ -401,36 +411,76 @@ impl Store {
         };
         self.finish_checkpoint(checkpoint)
     }
-    pub(crate) fn append_exchange(
-        &mut self,
-        thread_id: &str,
-        question: Message,
-        answer: String,
-    ) -> Result<()> {
+    pub(crate) fn begin_reply(&mut self, thread: String, question: Message) -> Result<PendingReply> {
+        self.recover_reply()?;
+        ensure!(
+            self.desktop.threads.iter().any(|t| t.id == thread),
+            "找不到對話"
+        );
+        let pending = PendingReply {
+            thread,
+            run: Uuid::new_v4().to_string(),
+            question,
+        };
+        // 提問小檔可獨立同步。工具變更桌面時也不會把尚未完成的提問提前寫入模型歷史。
+        replace_snapshot(&self.dir, PENDING_REPLY, &pending)?.sync_all()?;
+        Ok(pending)
+    }
+    pub(crate) fn finish_reply(&mut self, pending: PendingReply, answer: String) -> Result<()> {
+        self.save_reply(pending, Some(answer))?;
+        self.discard_reply()
+    }
+    pub(crate) fn discard_reply(&self) -> Result<()> {
+        match fs::remove_file(self.dir.join(PENDING_REPLY)) {
+            Ok(()) => Ok(File::open(&self.dir)?.sync_all()?),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+    fn recover_reply(&mut self) -> Result<()> {
+        let Some(pending) = load::<Option<PendingReply>>(&self.dir.join(PENDING_REPLY))? else {
+            return Ok(());
+        };
+        ensure!(
+            Uuid::parse_str(&pending.run).is_ok() && pending.question.role == "user",
+            "待回覆提問格式無效"
+        );
+        if self.desktop.threads.iter().any(|thread| {
+            thread.id == pending.thread
+                && thread.last_saved_run.as_deref() != Some(pending.run.as_str())
+        }) {
+            // 原對話仍在，且原本的問答交易尚未保存。復原時只加入使用者的原始提問。
+            self.save_reply(pending, None)?;
+        }
+        self.discard_reply()
+    }
+    fn save_reply(&mut self, pending: PendingReply, answer: Option<String>) -> Result<()> {
         let index = self
             .desktop
             .threads
             .iter()
-            .position(|thread| thread.id == thread_id)
+            .position(|thread| thread.id == pending.thread)
             .context("找不到對話")?;
         let thread = &mut self.desktop.threads[index];
         let previous_len = thread.messages.len();
         let new_title = thread.title.is_empty();
         if new_title {
-            thread.title = question.content.chars().take(28).collect();
+            thread.title = pending.question.content.chars().take(28).collect();
         }
-        thread.messages.extend([
-            question,
-            Message {
+        let previous_run = thread.last_saved_run.replace(pending.run);
+        thread.messages.push(pending.question);
+        if let Some(answer) = answer {
+            thread.messages.push(Message {
                 role: "assistant".into(),
                 content: answer,
-            },
-        ]);
+            });
+        }
         let checkpoint = match replace_desktop(&self.dir, &mut self.desktop) {
             Ok(checkpoint) => checkpoint,
             Err(error) => {
                 let thread = &mut self.desktop.threads[index];
                 thread.messages.truncate(previous_len);
+                thread.last_saved_run = previous_run;
                 if new_title {
                     thread.title.clear();
                 }
@@ -522,7 +572,7 @@ mod tests {
     }
 
     #[test]
-    fn append_exchange_persists_title_and_restores_state_on_failure() -> Result<()> {
+    fn finish_reply_persists_title_and_restores_state_on_failure() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut store = Store::open(dir.path())?;
         let id = store.desktop.current.clone();
@@ -531,26 +581,76 @@ mod tests {
             role: "user".into(),
             content: content.into(),
         };
+        let pending = store.begin_reply(id.clone(), question("未儲存"))?;
         let preserved = dir.path().join("previous.json");
         fs::rename(&path, &preserved)?;
         fs::create_dir(&path)?;
-        assert!(
-            store
-                .append_exchange(&id, question("未儲存"), "未儲存".into())
-                .is_err()
-        );
+        assert!(store.finish_reply(pending, "未儲存".into()).is_err());
         assert_eq!(store.desktop.active()?.title, "");
         assert!(store.desktop.active()?.messages.is_empty());
+        assert!(store.desktop.active()?.last_saved_run.is_none());
+        assert!(dir.path().join(PENDING_REPLY).is_file());
         fs::remove_dir(&path)?;
         fs::rename(preserved, &path)?;
-        store.append_exchange(&id, question("第一個問題"), "第一個回答".into())?;
-        store.append_exchange(&id, question("第二個問題"), "第二個回答".into())?;
+        store.discard_reply()?;
+        let first = store.begin_reply(id.clone(), question("第一個問題"))?;
+        store.finish_reply(first, "第一個回答".into())?;
+        let second = store.begin_reply(id, question("第二個問題"))?;
+        store.finish_reply(second, "第二個回答".into())?;
         let persisted: Desktop = load(&path)?;
         let thread = persisted.active()?;
         assert_eq!(thread.title, "第一個問題");
         assert_eq!(thread.messages.len(), 4);
         assert_eq!(thread.messages[3].role, "assistant");
         assert_eq!(thread.messages[3].content, "第二個回答");
+        assert!(!dir.path().join(PENDING_REPLY).exists());
+        Ok(())
+    }
+
+    #[test]
+    fn interrupted_reply_only_restores_the_original_question_once() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let path = dir.path().join(PENDING_REPLY);
+        let original = fs::read(dir.path().join("desktop.json"))?;
+        let thread = store.desktop.current.clone();
+        let question = |content: &str| Message {
+            role: "user".into(),
+            content: content.into(),
+        };
+        let pending = store.begin_reply(thread.clone(), question("中斷的使用者問題"))?;
+        let staged = fs::read(&path)?;
+        assert_eq!(original, fs::read(dir.path().join("desktop.json"))?);
+        let mut tool = observation(&thread, "sent");
+        tool.run = pending.run.clone();
+        store.append_observations([tool])?;
+        drop(store);
+
+        let mut reopened = Store::open(dir.path())?;
+        let recovered = reopened.desktop.active()?;
+        assert_eq!(recovered.title, pending.question.content);
+        assert_eq!(recovered.messages.len(), 1);
+        assert_eq!(recovered.messages[0].role, "user");
+        assert_eq!(recovered.messages[0].content, pending.question.content);
+        assert_eq!(reopened.desktop.observations[0].run, pending.run);
+        assert!(!path.exists());
+
+        fs::write(&path, staged)?;
+        reopened.recover_reply()?;
+        assert_eq!(reopened.desktop.active()?.messages.len(), 1);
+        let next = reopened.begin_reply(thread, question("繼續"))?;
+        let staged = fs::read(&path)?;
+        reopened.finish_reply(next, "新回覆".into())?;
+        drop(reopened);
+
+        // 完整存檔已取代舊檔，但上次還沒移除提問小檔。
+        fs::write(&path, staged)?;
+        let completed = Store::open(dir.path())?;
+        let messages = &completed.desktop.active()?.messages;
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[1].content, "繼續");
+        assert_eq!(messages[2].content, "新回覆");
+        assert!(!path.exists());
         Ok(())
     }
 
@@ -620,14 +720,14 @@ mod tests {
         let old_id = store.desktop.observation_checkpoint.as_deref().unwrap();
         let retired = temp.path().join(journal_name(old_id));
         let old_bytes = fs::read(&retired)?;
-        store.append_exchange(
-            &thread,
+        let pending = store.begin_reply(
+            thread,
             Message {
                 role: "user".into(),
                 content: "查系統資訊".into(),
             },
-            "完成".into(),
         )?;
+        store.finish_reply(pending, "完成".into())?;
         assert!(!retired.exists());
         let snapshot: Desktop = load(&base)?;
         assert_eq!(snapshot.observations.len(), legacy_count + 2);

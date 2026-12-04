@@ -626,6 +626,10 @@ impl<'a> Agent<'a> {
         self.temporary = Some(until);
         self
     }
+    pub(crate) fn with_run(mut self, run: &str) -> Self {
+        run.clone_into(&mut self.run);
+        self
+    }
     pub(crate) fn with_stop(mut self, stop: &'a Arc<AtomicBool>) -> Self {
         self.stop = Some(stop);
         self
@@ -2018,14 +2022,14 @@ mod tests {
             let mut store = Store::open(dir.path())?;
             if !temporary {
                 let current = store.desktop.current.clone();
-                store.append_exchange(
-                    &current,
+                let pending = store.begin_reply(
+                    current,
                     Message {
                         role: "user".into(),
                         content: "早期問題".into(),
                     },
-                    long.clone(),
                 )?;
+                store.finish_reply(pending, long.clone())?;
             }
             let (socket, _peer) = UnixStream::pair()?;
             let mut wire = Wire::new(socket)?;

@@ -641,18 +641,24 @@ impl Session {
         }
         let t = self.store.desktop.active()?;
         let thread = t.id.clone();
-        let question = Message {
-            role: "user".into(),
-            content: q.into(),
-        };
+        let pending = self.store.begin_reply(
+            thread,
+            Message {
+                role: "user".into(),
+                content: q.into(),
+            },
+        )?;
         self.wire.send(b'S', "working")?;
         self.wire.send(b'u', q)?;
         let plans_before = self.store.desktop.plans.len();
-        let result = self
-            .answer(&question, None)
-            .and_then(|out| self.store.append_exchange(&thread, question, out));
+        let answer = self.answer(&pending.question, None, Some(&pending.run));
+        let discard = answer.is_err() && !self.api.stop.load(Ordering::Acquire);
+        let result = answer.and_then(|out| self.store.finish_reply(pending, out));
         self.wire.send(b'E', "")?;
         self.open_thread()?;
+        if discard {
+            self.store.discard_reply()?;
+        }
         result?;
         if self.store.desktop.plans.len() > plans_before {
             self.plan_selected = self.store.desktop.plans.last().unwrap().id.clone();
@@ -663,7 +669,12 @@ impl Session {
         self.wire.send(b'K', "")?;
         self.threads()
     }
-    fn answer(&mut self, question: &Message, until: Option<Instant>) -> Result<String> {
+    fn answer(
+        &mut self,
+        question: &Message,
+        until: Option<Instant>,
+        run: Option<&str>,
+    ) -> Result<String> {
         let stop = self.wire.begin_answer(until.is_some())?;
         let result = (|| {
             if stop.load(Ordering::Acquire) {
@@ -686,6 +697,9 @@ impl Session {
             }
             let mut agent = Agent::new(&mut self.store, &mut self.wire, &self.device, &self.kernel)
                 .with_stop(&stop);
+            if let Some(run) = run {
+                agent = agent.with_run(run);
+            }
             if let Some(until) = until {
                 let chat = self.temporary.as_ref().context("臨時對話已結束")?;
                 agent = agent.temporary_with_history(until, &chat.messages);
@@ -739,7 +753,7 @@ impl Session {
         )?;
         self.wire.send(b'(', &question.content)?;
         self.wire.send(b'S', "working")?;
-        let answer = self.answer(&question, Some(until));
+        let answer = self.answer(&question, Some(until), None);
         if self.wire.clear_requested() {
             self.mic.silence();
             self.temporary = None;
