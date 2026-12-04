@@ -157,12 +157,13 @@ static void idle(void) {
   /* 傳輸工作每輪有讀取上限。已進入使用者空間的後續資料不會再次觸發 POLLIN。 */
   bool desktop_active = screen_awake && !power_waiting();
   int webview_fd = desktop_active ? webview_descriptor() : -1;
-  enum { FIRST_INPUT = 6 };
+  enum { FIRST_INPUT = 7 };
   struct pollfd waiters[FIRST_INPUT + sizeof inputs / sizeof inputs[0]] = {
       {STDIN_FILENO, POLLIN, 0}, {webview_fd, webview_events(), 0},
-      {screen_awake ? terminal_fd() : -1, POLLIN, 0}, {input_watch, POLLIN, 0},
+      {screen_awake ? terminal_fd(false) : -1, POLLIN, 0}, {input_watch, POLLIN, 0},
       {screen_awake ? browser_update_fd() : -1, POLLIN, 0},
-      {desktop_active ? monitor_fd() : -1, POLLIN, 0}};
+      {desktop_active ? monitor_fd() : -1, POLLIN, 0},
+      {screen_awake ? terminal_fd(true) : -1, POLLIN, 0}};
   for (unsigned i = 0; i < input_count; i++)
     waiters[i + FIRST_INPUT] = (struct pollfd){inputs[i].fd, POLLIN, 0};
   uint64_t current=now();

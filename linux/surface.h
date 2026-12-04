@@ -56,4 +56,5 @@ void desktop_set_language(unsigned index), desktop_set_voice(unsigned index);
 const char *desktop_account_label(void);
 void linux_usage_frame(const char *text);
 void linux_speech_rate_frame(const char *text);
+void linux_vault_frame(const char *text);
 void linux_relative_pointer(int dx, int dy, bool down);

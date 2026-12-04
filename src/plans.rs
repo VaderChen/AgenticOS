@@ -379,7 +379,7 @@ pub fn work(model: &mut dyn Model, p: &Plan, facts: Value) -> Result<Product> {
     } else {
         vec![
             json!({"type":"namespace","name":"cli","description":"Read-only diagnostics of the local AgenticOS host.",
-            "tools":diagnostics.iter().map(agent::Tool::schema).collect::<Vec<_>>()}),
+            "tools":diagnostics.iter().map(|tool| tool.schema()).collect::<Vec<_>>()}),
         ]
     };
     let instructions = if drafting {

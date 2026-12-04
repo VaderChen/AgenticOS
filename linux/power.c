@@ -117,7 +117,10 @@ static void start_lock(void) {
     int dir=open(SCREEN_ACCOUNT_DIR,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
     if (dir>=0) { fsync(dir); close(dir); }
     screen_guard_restore();
-    if (locked) window_close(WIN_POWER_ACTIONS);
+    if (locked) {
+        window_close(WIN_VAULT);
+        window_close(WIN_POWER_ACTIONS);
+    }
 }
 static void unlock(void) {
     if (!locked || hal.millis()<retry_at) return;

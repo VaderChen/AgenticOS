@@ -10,6 +10,7 @@ use std::{
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Command,
+    sync::LazyLock,
     time::{Duration, Instant},
 };
 
@@ -659,11 +660,10 @@ impl Availability {
         present
     }
 }
-pub(super) fn tools() -> impl Iterator<Item = Tool> {
-    BUILTINS
+pub(super) fn tools() -> impl Iterator<Item = &'static Tool> {
+    static CATALOG: LazyLock<Vec<Tool>> = LazyLock::new(|| BUILTINS
         .iter()
         .chain(COMMANDS)
-        .filter(|(n, _, _)| platform_program(n).is_some())
         .map(|(n, d, p)| {
             let mut tool = Tool::new("cli", n, d, p);
             if let Some(family) = tool.params.get_mut("family") {
@@ -694,6 +694,10 @@ pub(super) fn tools() -> impl Iterator<Item = Tool> {
             }
             tool
         })
+        .collect());
+    CATALOG
+        .iter()
+        .filter(|tool| platform_program(tool.name()).is_some())
 }
 fn public(ip: IpAddr) -> bool {
     match ip {

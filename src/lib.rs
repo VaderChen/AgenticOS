@@ -13,6 +13,8 @@ mod process;
 pub mod responses;
 pub mod session;
 pub mod store;
+#[cfg(target_os = "linux")]
+pub mod vault;
 pub mod voice;
 mod weather;
 pub mod wire;

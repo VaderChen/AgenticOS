@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::atomic::AtomicBool,
+    sync::{LazyLock, OnceLock, atomic::AtomicBool},
 };
 use uuid::Uuid;
 #[path = "cli.rs"]
@@ -24,6 +24,7 @@ pub struct Tool {
     name: String,
     namespace: &'static str,
     description: String,
+    description_terms: OnceLock<Box<str>>,
     params: BTreeMap<String, Vec<String>>,
 }
 impl Tool {
@@ -35,6 +36,7 @@ impl Tool {
             name: name.into(),
             namespace: ns,
             description: description.into(),
+            description_terms: OnceLock::new(),
             params: keys.iter().map(|k| (k.to_string(), vec![])).collect(),
         }
     }
@@ -157,6 +159,7 @@ fn desktop_tools() -> Vec<Tool> {
         ),
     ]
 }
+static DESKTOP_TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(desktop_tools);
 fn change_desktop(name: &str, args: &BTreeMap<String, String>, d: &mut Desktop) -> Result<Value> {
     let result = match name {
         "create_plan" => {
@@ -264,7 +267,7 @@ fn call_arguments<'de, D: serde::Deserializer<'de>>(
     serde_json::from_str(text).map_err(serde::de::Error::custom)
 }
 
-pub(crate) fn plan_diagnostics() -> Vec<Tool> {
+pub(crate) fn plan_diagnostics() -> Vec<&'static Tool> {
     let mut available = cli::Availability::default();
     cli::tools()
         .filter(|tool| cli::plan_diagnostic(tool.name()) && available.includes(tool))
@@ -278,7 +281,7 @@ pub struct HostInspection {
 }
 
 impl HostInspection {
-    pub(crate) fn checked(item: &Value, offered: &[Tool]) -> Result<Self> {
+    pub(crate) fn checked(item: &Value, offered: &[&Tool]) -> Result<Self> {
         let call = Call::deserialize(item)?;
         ensure!(
             call.namespace == "cli" && !call.call_id.trim().is_empty(),
@@ -292,7 +295,7 @@ impl HostInspection {
         Ok(inspection)
     }
 
-    fn validate(&self, offered: &[Tool]) -> Result<()> {
+    fn validate(&self, offered: &[&Tool]) -> Result<()> {
         ensure!(
             self.arguments.values().all(|arg| arg.len() <= 1024)
                 && offered
@@ -354,7 +357,7 @@ pub struct Agent<'a> {
     store: &'a mut Store,
     wire: &'a mut Wire,
     device: &'a Value,
-    tools: BTreeMap<String, Tool>,
+    tools: BTreeMap<&'a str, &'a Tool>,
     available: cli::Availability,
     revealed: BTreeSet<String>,
     run: String,
@@ -363,39 +366,59 @@ pub struct Agent<'a> {
     private_calls: Vec<Observation>,
     pending_observations: Vec<Observation>,
     older_messages: Vec<Value>,
+    #[cfg(target_os = "linux")]
+    vault_prompted: bool,
 }
 impl<'a> Agent<'a> {
     pub fn new(
         store: &'a mut Store,
         wire: &'a mut Wire,
         device: &'a Value,
-        kernel: &[Tool],
+        kernel: &'a [Tool],
     ) -> Self {
-        let mut tools = BTreeMap::new();
+        let mut tools = BTreeMap::<&'a str, &'a Tool>::new();
         if cfg!(target_os = "linux") && device["kernel"].as_str() == Some("Linux") {
-            let hardware = Tool::new(
+            static HARDWARE: LazyLock<Tool> = LazyLock::new(|| Tool::new(
                 "desktop",
                 "list_hardware",
                 "List devices visible to this Linux system, including bus, hardware and firmware revisions, bound driver and its version when available. filter is a case-insensitive substring (empty for all). Page 1 refreshes the list. Follow next_page with the same filter to browse that snapshot.",
                 &["filter", "page"],
-            );
-            tools.insert(hardware.name.clone(), hardware);
+            ));
+            tools.insert(HARDWARE.name(), &*HARDWARE);
         }
         if crate::native_apps::available() {
-            let build = Tool::new(
+            static BUILD: LazyLock<Tool> = LazyLock::new(|| Tool::new(
                 "desktop",
                 "build_native_app",
                 "Build a native AgenticOS app on this device. language is c, cpp (C++20), or rust. Provide a single source file with a main entry. The app reads one line from stdin and returns display text on stdout when Run is tapped. A native app can present WebView or Vulkan content by printing AGENTICOS/VIEW/1 on the first line followed by the same view JSON accepted by design_app. C and C++ can include <agenticos.h>. Use install_app after building when requested.",
                 &["id", "language", "name_en", "name_zh", "source"],
-            );
-            tools.insert(build.name.clone(), build);
+            ));
+            tools.insert(BUILD.name(), &*BUILD);
         }
-        for t in desktop_tools()
-            .into_iter()
-            .chain(kernel.iter().cloned())
-            .chain(cli::tools())
+        #[cfg(target_os = "linux")]
+        if device["kernel"].as_str() == Some("Linux") && crate::vault::agent_enabled() {
+            static VAULT_TOOLS: LazyLock<[Tool; 3]> = LazyLock::new(|| {
+                [
+                    Tool::new("desktop", "vault_entries",
+                        "List the alias and protocol currently authorized by the user in Credential Vault (憑證金庫). Credentials and destinations are private. If locked, ask the user to authorize the item locally.", &[]),
+                    Tool::new("desktop", "vault_check",
+                        "Verify the connection for an authorized Credential Vault (憑證金庫) alias. Returns an HTTPS status for the stored URL, SSH authentication status, or SFTP subsystem status. Use the exact authorized alias. Never ask for credentials in the conversation.", &["alias"]),
+                    Tool::new("desktop", "vault_request",
+                        "Open Credential Vault (憑證金庫) so the user can review and enter credentials locally. Prefill a short alias, kind (https, ip, ssh, or sftp), and a public connection endpoint. HTTPS endpoints must be full URLs without userinfo, query, or fragment. For SSH or SFTP, port may be empty for 22. For HTTPS or IP, leave port empty. Never pass or request a password, key, token, or real username in chat. After requesting, wait for the user to enter and authorize the item locally.",
+                        &["alias", "kind", "endpoint", "port"]),
+                ]
+            });
+            for tool in VAULT_TOOLS.iter() {
+                tools.insert(tool.name(), tool);
+            }
+        }
+        let desktop: &'a [Tool] = &DESKTOP_TOOLS;
+        for t in desktop
+            .iter()
+            .chain(kernel)
+            .chain(cli::tools().map(|tool| -> &'a Tool { tool }))
         {
-            tools.entry(t.name.clone()).or_insert(t);
+            tools.entry(t.name()).or_insert(t);
         }
         let thread = store.desktop.current.clone();
         Self {
@@ -411,6 +434,8 @@ impl<'a> Agent<'a> {
             private_calls: Vec::new(),
             pending_observations: Vec::new(),
             older_messages: Vec::new(),
+            #[cfg(target_os = "linux")]
+            vault_prompted: false,
         }
     }
     pub fn temporary(mut self, until: std::time::Instant) -> Self {
@@ -418,7 +443,7 @@ impl<'a> Agent<'a> {
         self
     }
     fn reveal(&mut self, query: &str, limit: usize) -> Vec<&Tool> {
-        let found = retrieval::search(&self.tools, query, limit, |tool| {
+        let found = retrieval::search(self.tools.values().copied(), query, limit, |tool| {
             self.available.includes(tool)
         });
         self.revealed.extend(found.iter().map(|t| t.name.clone()));
@@ -778,7 +803,7 @@ impl<'a> Agent<'a> {
     }
 
     fn tool_available(&mut self, call: &Call) -> bool {
-        self.tools.get(&call.name).is_some_and(|tool| {
+        self.tools.get(call.name.as_str()).is_some_and(|tool| {
             tool.namespace == call.namespace
                 && tool.accepts(&call.arguments)
                 && self.available.includes(tool)
@@ -1166,6 +1191,20 @@ impl<'a> Agent<'a> {
                 Some(("desktop", "list_hardware")) => {
                     Some(hardware.query(&args["filter"], &args["page"], crate::hardware::collect))
                 }
+                #[cfg(target_os = "linux")]
+                Some(("desktop", "vault_entries")) => Some(crate::vault::call(None)),
+                #[cfg(target_os = "linux")]
+                Some(("desktop", "vault_check")) => Some(crate::vault::call(Some(&args["alias"]))),
+                #[cfg(target_os = "linux")]
+                Some(("desktop", "vault_request")) => Some((|| {
+                    ensure!(!self.vault_prompted, "此回覆已有一個待使用者處理的憑證請求");
+                    let request = crate::vault::request(
+                        &args["alias"], &args["kind"], &args["endpoint"], &args["port"],
+                    )?;
+                    self.wire.send(crate::vault::REQUEST_FRAME, &request)?;
+                    self.vault_prompted = true;
+                    Ok(json!({"status":"awaiting_local_input","alias":args["alias"]}))
+                })()),
                 Some(("desktop", "find_tools")) => {
                     let found = self.reveal(&args["query"], 6);
                     Some(Ok(if found.is_empty() {
@@ -1445,6 +1484,33 @@ mod tests {
     };
 
     struct Script<F>(F);
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "在有 agenticos 使用者的隔離 Linux 根環境驗收"]
+    fn vault_agent_prefills_metadata_without_a_secret_field() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let (socket, mut peer) = UnixStream::pair()?;
+        peer.set_read_timeout(Some(Duration::from_secs(1)))?;
+        let mut wire = Wire::new(socket)?;
+        let device = json!({"kernel":"Linux"});
+        let mut agent = Agent::new(&mut store, &mut wire, &device, &[]);
+        let tool = agent.reveal("憑證金庫 請求憑證", 1)[0].schema();
+        assert_eq!(tool["name"], "vault_request");
+        assert_eq!(tool["parameters"]["required"], json!(["alias", "endpoint", "kind", "port"]));
+        let call = Call::deserialize(
+            &json!({"type":"function_call","namespace":"desktop","name":"vault_request","call_id":"vault-1",
+                "arguments":r#"{"alias":"lab","kind":"sftp","endpoint":"192.0.2.44","port":"22"}"#}),
+        )?;
+        let mut hardware = crate::hardware::Pages::default();
+        let result = agent.execute(&call, &mut hardware)?;
+        assert!(result["output"].as_str().unwrap().contains("awaiting_local_input"));
+        let frame = crate::wire::read_frame(&mut peer)?;
+        assert_eq!(frame.0, crate::vault::REQUEST_FRAME);
+        assert_eq!(frame.1, "lab\tsftp\t192.0.2.44\t22");
+        Ok(())
+    }
+
     impl<F> Model for Script<F>
     where
         F: FnMut(&[Value], &[Value], &str) -> Round + Send,

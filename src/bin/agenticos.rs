@@ -32,6 +32,8 @@ fn launch() -> Result<()> {
             "--linux-desktop" => linux = true,
             "--provider-setup" => return agenticos::provider::setup(args.collect()),
             "--ota" => return ota::run(args.collect()),
+            #[cfg(target_os = "linux")]
+            "--vault" => return agenticos::vault::run(args.collect()),
             "--version" => {
                 println!("AgenticOS {}", include_str!("../../VERSION").trim());
                 return Ok(());

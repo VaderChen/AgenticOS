@@ -34,7 +34,8 @@ static const struct {
   struct Panel rows[4];
   int count;
 } settings[] = {
-  {T_settings_connectivity, {{WIN_WIFI, IC_WIFI}, {WIN_BLUETOOTH, IC_BLUETOOTH}, {WIN_PROVIDER, IC_CHAT}}, 3},
+  {T_settings_connectivity, {{WIN_WIFI, IC_WIFI}, {WIN_BLUETOOTH, IC_BLUETOOTH},
+    {WIN_PROVIDER, IC_CHAT}, {WIN_VAULT, IC_LOCK}}, 4},
   {T_settings_interaction, {{WIN_LANGUAGE, IC_LANGUAGE}, {WIN_INPUT, IC_KEYBOARD}, {WIN_VOICE, IC_VOICE}}, 3},
   {T_settings_device, {{WIN_DISPLAY, IC_DISPLAY}, {WIN_VOLUME, IC_VOLUME}, {WIN_POWER, IC_BATTERY}, {WIN_POWER_ACTIONS, IC_POWER}}, 4},
   {T_settings_system, {{WIN_ACCOUNT, IC_ACCOUNT}, {WIN_USAGE, IC_USAGE}, {WIN_TIME, IC_TIME}, {WIN_DEVELOPMENT, IC_CONSOLE}}, 4}
@@ -170,7 +171,8 @@ bool shell_menu_key(unsigned key, bool down) {
   desktop_invalidate();
   return true;
 }
-enum { GRID_GAP = 8, GRID_LEFT = 8, GRID_TOP = 6, GROUP_HEIGHT = 159, GROUP_HEADER = 30, GROUP_ROW = 41 };
+enum { GRID_GAP = 8, GRID_LEFT = 8, GRID_TOP = 6, GROUP_HEADER = 30, GROUP_ROW = 37,
+       GROUP_HEIGHT = GROUP_HEADER + 4 * GROUP_ROW + 6 };
 static struct ControlRect settings_group(int w, int i) {
   int cell = (w - 2 * GRID_LEFT - GRID_GAP) / 2;
   return (struct ControlRect){GRID_LEFT + i % 2 * (cell + GRID_GAP),

@@ -400,3 +400,4 @@ setup_account_error	Could not save the account. Try again.	無法儲存帳號，
 unlock_password	Unlock with your account password	使用帳號密碼解鎖	アカウントのパスワードでロック解除	계정 비밀번호로 잠금 해제
 unlock	Unlock	解鎖	ロック解除	잠금 해제
 lock_need_account	Configure a local login account first.	請先設定可登入的本機帳號。	先にローカルアカウントを設定してください。	먼저 로컬 계정을 설정하세요.
+credential_vault	Credential Vault	憑證金庫	認証情報保管庫	자격 증명 보관함

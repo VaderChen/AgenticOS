@@ -1,5 +1,5 @@
 use super::Tool;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 pub(super) fn core(name: &str) -> bool {
     matches!(
@@ -224,6 +224,9 @@ fn aliases(name: &str) -> &'static str {
             "硬體 設備 裝置 驅動 韌體 型號 版本 匯流排 hardware devices drivers firmware peripherals chipset pci usb ハードウェア デバイス ドライバ 하드웨어 장치 드라이버"
         }
         "uptime" => "開機時間 運作時間",
+        "vault_entries" => "憑證金庫 金庫項目 金庫清單 授權項目 credential vault list aliases",
+        "vault_check" => "憑證金庫 金庫連線 驗證金庫連線 代用憑證 授權連線 credential vault check connection",
+        "vault_request" => "憑證金庫 請求憑證 輸入帳密 輸入密碼 輸入金鑰 請使用者輸入 需要登入 open credential vault request password key credentials",
         "local_time" => "date time 日期 時間 時鐘",
         "list_tool_results" => "工具紀錄 歷史工具結果 前次工具結果 先前查詢紀錄 工具執行紀錄 previous tool results history",
         "read_conversation" => "先前對話 舊訊息 歷史對話 較早訊息 找回之前說過的內容 earlier messages previous conversation history",
@@ -237,8 +240,39 @@ fn aliases(name: &str) -> &'static str {
     }
 }
 
+fn is_keyword(word: &str) -> bool {
+    word.len() > 2
+        && !matches!(
+            word,
+            "the" | "and" | "for" | "with" | "use" | "this" | "what" | "please" | "from"
+        )
+}
+
+fn description_terms(description: &str) -> Box<str> {
+    let normalized = description.to_ascii_lowercase();
+    // 查詢描述時只用英文及數字詞。保留各詞一次，使用一段緊密的字串保存。
+    let mut terms = normalized
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| word.is_ascii() && is_keyword(word))
+        .collect::<Vec<_>>();
+    terms.sort_unstable();
+    terms.dedup();
+    terms.join(" ").into_boxed_str()
+}
+
+fn description_matches(terms: &str, keywords: &BTreeSet<&str>) -> usize {
+    let mut terms = terms.split_ascii_whitespace().peekable();
+    keywords
+        .iter()
+        .filter(|&&word| {
+            while terms.next_if(|&term| term < word).is_some() {}
+            terms.next_if_eq(&word).is_some()
+        })
+        .count()
+}
+
 pub(super) fn search<'a>(
-    tools: &'a BTreeMap<String, Tool>,
+    tools: impl IntoIterator<Item = &'a Tool>,
     query: &str,
     limit: usize,
     mut available: impl FnMut(&Tool) -> bool,
@@ -270,24 +304,19 @@ pub(super) fn search<'a>(
         )
         .collect();
     let qualified = q.contains('.');
+    let exact = q.trim();
     let keywords: BTreeSet<_> = words
         .iter()
         .copied()
-        .filter(|w| {
-            w.len() > 2
-                && !matches!(
-                    *w,
-                    "the" | "and" | "for" | "with" | "use" | "this" | "what" | "please" | "from"
-                )
-        })
+        .filter(|w| is_keyword(w))
         .collect();
     let mut scores = Vec::new();
     let mut spans = Vec::new();
     let mut matched_ascii = Vec::new();
-    for t in tools.values() {
+    for t in tools {
         let mut score = 0;
         let mut longest_alias = 0;
-        if q.trim() == t.name || (qualified && q.contains(&format!("{}.{}", t.namespace, t.name))) {
+        if exact == t.name || (qualified && q.contains(&format!("{}.{}", t.namespace, t.name))) {
             score += 100;
         }
         if names.contains(t.name.as_str()) {
@@ -325,12 +354,8 @@ pub(super) fn search<'a>(
         let description_matches = if keywords.is_empty() {
             0
         } else {
-            let desc = t.description.to_ascii_lowercase();
-            let matched: BTreeSet<_> = desc
-                .split(|c: char| !c.is_alphanumeric())
-                .filter(|token| keywords.contains(token))
-                .collect();
-            matched.len()
+            let terms = t.description_terms.get_or_init(|| description_terms(&t.description));
+            description_matches(terms, &keywords)
         };
         if score > 0 || description_matches > 0 {
             scores.push((
@@ -362,7 +387,6 @@ mod tests {
             Tool::new("cli", "process_sockets", "List TCP or UDP socket endpoints for a PID", &[]),
             Tool::new("cli", "listening_ports", "List TCP listeners and unconnected UDP sockets", &[]),
         ];
-        let catalog = catalog.into_iter().map(|t| (t.name.clone(), t)).collect();
         for (query, expected) in [
             ("socket", "ss"),
             ("查這個 PID 的通訊端與遠端端點", "process_sockets"),
@@ -378,10 +402,7 @@ mod tests {
         let catalog = [
             Tool::new("system", "device.info-v2", "", &[]),
             Tool::new("cli", "host_file_sha256", "", &["path"]),
-        ]
-        .into_iter()
-        .map(|t| (t.name.clone(), t))
-        .collect();
+        ];
         for query in ["", "  ~~ . --", "！？…"] {
             assert!(search(&catalog, query, 6, |_| panic!("無搜尋詞不應探測工具")).is_empty());
         }
@@ -402,9 +423,7 @@ mod tests {
     #[test]
     fn skips_unavailable_matches_before_applying_the_limit() {
         let catalog = ["pgrep", "process_status", "unused"]
-            .map(|name| (name.to_owned(), Tool::new("cli", name, "pgrep", &[])))
-            .into_iter()
-            .collect();
+            .map(|name| Tool::new("cli", name, "pgrep", &[]));
         let mut checked = Vec::new();
         let found = search(&catalog, "pgrep", 1, |tool| {
             checked.push(tool.name.clone());
@@ -417,9 +436,7 @@ mod tests {
     #[test]
     fn process_queries_resolve_to_the_requested_metric() {
         let catalog = ["lscpu", "ps", "top_cpu_processes", "top_memory_processes"]
-            .into_iter()
-            .map(|name| (name.to_owned(), Tool::new("cli", name, "", &[])))
-            .collect();
+            .map(|name| Tool::new("cli", name, "", &[]));
         for (query, expected) in [
             ("處理器用量排行", "top_cpu_processes"),
             ("哪個程序占用 CPU？", "top_cpu_processes"),
@@ -437,9 +454,7 @@ mod tests {
     #[test]
     fn repeated_aliases_do_not_outweigh_specific_receive_diagnostics() {
         let catalog = ["task_scheduling", "network_receive", "interrupt_load"]
-            .into_iter()
-            .map(|name| (name.to_owned(), Tool::new("cli", name, "", &[])))
-            .collect();
+            .map(|name| Tool::new("cli", name, "", &[]));
         let query = "查各 CPU 的網路接收壓力和軟中斷";
         assert_eq!(search(&catalog, query, 1, |_| true)[0].name, "network_receive");
         assert_eq!(
@@ -451,9 +466,6 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn distinguishes_threads_from_the_process_and_its_thread_count() {
-        let catalog = super::super::cli::tools()
-            .map(|t| (t.name.clone(), t))
-            .collect();
         for (query, expected) in [
             ("list threads and last CPU for a PID", "process_threads"),
             ("列出這個程序的執行緒清單與等待位置", "process_threads"),
@@ -483,7 +495,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                search(&catalog, query, 1, |_| true)[0].name,
+                search(super::super::cli::tools(), query, 1, |_| true)[0].name,
                 expected,
                 "{query}"
             );
@@ -500,10 +512,7 @@ mod tests {
                 "Read a PID and its parent PID",
                 &["pid"],
             ),
-        ]
-        .into_iter()
-        .map(|t| (t.name.clone(), t))
-        .collect();
+        ];
         assert_eq!(
             search(&catalog, "依程序名稱查找 PID", 1, |_| true)[0].name,
             "pgrep"
@@ -517,9 +526,7 @@ mod tests {
     #[test]
     fn nested_aliases_do_not_outweigh_a_specific_mount_query() {
         let catalog = ["findmnt", "mount_for_path", "mount_policy"]
-            .into_iter()
-            .map(|name| (name.into(), Tool::new("cli", name, "", &[])))
-            .collect();
+            .map(|name| Tool::new("cli", name, "", &[]));
         for (query, expected) in [
             ("列出所有掛載點", "findmnt"),
             ("這個掛載點的掛載傳播設定", "mount_policy"),
@@ -528,5 +535,26 @@ mod tests {
         ] {
             assert_eq!(search(&catalog, query, 1, |_| true)[0].name, expected);
         }
+    }
+
+    #[test]
+    fn refreshed_guest_descriptions_have_their_own_index() -> anyhow::Result<()> {
+        let old = super::super::kernel_tools(
+            "guest_info\t\tReport bandwidth and bandwidth history\n",
+        )?;
+        let current = super::super::kernel_tools(
+            "guest_info\t\tReport temperature and sensor voltage\n",
+        )?;
+        assert_eq!(search(&old, "bandwidth", 1, |_| true)[0].name, "guest_info");
+        assert!(search(&current, "bandwidth", 1, |_| true).is_empty());
+        assert_eq!(
+            search(&current, "sensor voltage", 1, |_| true)[0].name,
+            "guest_info"
+        );
+        assert_eq!(
+            old[0].description_terms.get().unwrap().as_ref(),
+            "bandwidth history report"
+        );
+        Ok(())
     }
 }

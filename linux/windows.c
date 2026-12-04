@@ -58,6 +58,7 @@ const char *window_title(enum WinId id) {
   case WIN_BLUETOOTH: return tr(T_bt_title);
   case WIN_PLANS: return tr(T_plans);
   case WIN_TERMINAL: return tr(T_terminal);
+  case WIN_VAULT: return tr(T_credential_vault);
   case WIN_BROWSER: return tr(T_browser);
   case WIN_WIFI:
     return tr(T_net_title);
@@ -175,7 +176,8 @@ void window_open(enum WinId id) {
   struct Window *p = &windows[id];
   if (!p->open) {
     bool large = id == WIN_INSTALL || id == WIN_WIFI || id == WIN_BLUETOOTH || id == WIN_APPS || id == WIN_CONSOLE ||
-                 id == WIN_CONTENT || id == WIN_PLANS || id == WIN_TERMINAL || id == WIN_BROWSER || id == WIN_MONITOR || id == WIN_HARDWARE;
+                 id == WIN_CONTENT || id == WIN_PLANS || id == WIN_TERMINAL || id == WIN_VAULT ||
+                 id == WIN_BROWSER || id == WIN_MONITOR || id == WIN_HARDWARE;
     p->w = large ? sw - 88 : id == WIN_SETTINGS ? 512 : 340;
     p->h = large                                     ? sh - 68
            : id == WIN_SETTINGS                      ? 420
@@ -204,7 +206,7 @@ void window_close(enum WinId id) {
   if (id == WIN_HARDWARE) hardware_close();
   if (id == WIN_BLUETOOTH) bluetooth_close();
   if (id == WIN_CONTENT) app_view_close();
-  if (id == WIN_TERMINAL) terminal_close();
+  if (id == WIN_TERMINAL || id == WIN_VAULT) terminal_close(id == WIN_VAULT);
   if (id == WIN_BROWSER) browser_close();
   desktop_invalidate();
 }

@@ -222,7 +222,8 @@ static void keyboard_accept(void) {
       return;
     }
     if(window_focus()==WIN_MONITOR && monitor_editing() && monitor_next())return;
-    if(window_focus()==WIN_TERMINAL) terminal_bytes("\r");
+    if(window_focus()==WIN_TERMINAL || window_focus()==WIN_VAULT)
+      terminal_bytes(window_focus()==WIN_VAULT, "\r");
     else if(window_focus()==WIN_BROWSER) browser_enter();
     else if(window_focus()==WIN_PLANS && plan_editor()) plan_submit();
     done();
@@ -268,7 +269,7 @@ void linux_open_panel(enum WinId id) {
   if (id == WIN_DEVELOPMENT) development_open();
   if (id == WIN_OTA) ota_view_open();
   if (id == WIN_BLUETOOTH) bluetooth_open();
-  if (id==WIN_TERMINAL) terminal_open();
+  if (id==WIN_TERMINAL || id==WIN_VAULT) terminal_open(id==WIN_VAULT, NULL);
   if (id==WIN_BROWSER) browser_open();
   if (id==WIN_PLANS) plan_view_open();
   if (id == WIN_APPS)
@@ -310,6 +311,11 @@ static void save_speech_rate(void) {
   char value[8];
   snprintf(value, sizeof value, "%d", speech_rate);
   send_frame('>', value);
+}
+void linux_vault_frame(const char *text) {
+  if (screen_guard_active() || !*text) return;
+  terminal_request(text);
+  linux_open_panel(WIN_VAULT);
 }
 void linux_speech_rate_frame(const char *text) {
   int rate = atoi(text);
@@ -456,7 +462,7 @@ static void window_content(enum WinId id, int w, int h) {
   if (id == WIN_BLUETOOTH) { bluetooth_draw(w, h); return; }
   if (id == WIN_HARDWARE) { hardware_draw(w, h); return; }
   if(id==WIN_MONITOR){monitor_draw(w,h);return;}
-  if(id==WIN_TERMINAL){terminal_draw(w,h);return;}
+  if(id==WIN_TERMINAL || id==WIN_VAULT){terminal_draw(id==WIN_VAULT,w,h);return;}
   if(id==WIN_BROWSER){browser_draw(w,h);return;}
   if(id==WIN_PLANS){plan_view_draw(w,h);return;}
   if (id == WIN_CONTENT) {
@@ -589,10 +595,11 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
   if(id==WIN_MONITOR){if(monitor_tap(x,y,w,h))mode=TYPING;return;}
   if(id==WIN_PLANS){if(plan_view_tap(x,y,w,h))mode=TYPING;return;}
   if(id==WIN_BROWSER){if(browser_tap(x,y,w,h))mode=TYPING;return;}
-  if(id==WIN_TERMINAL){
-    if(terminal_fd()<0) terminal_open();
-    if(y>=h-39 && x>=w-78)terminal_scroll(x<w-43?5:-5);
-    else if(y>=h-39 && x>=w-144 && x<w-78)terminal_interrupt();
+  if(id==WIN_TERMINAL || id==WIN_VAULT){
+    bool vault=id==WIN_VAULT;
+    if(terminal_fd(vault)<0) terminal_open(vault, NULL);
+    if(y>=h-39 && x>=w-78)terminal_scroll(vault, x<w-43?5:-5);
+    else if(y>=h-39 && x>=w-144 && x<w-78)terminal_interrupt(vault);
     else mode=TYPING;
     return;
   }
@@ -801,7 +808,7 @@ void linux_surface_draw(int w, int h) {
     else if(focus==WIN_PROVIDER)label(12,top-24,provider_caption(),INK,1,w-16);
     else if(focus==WIN_BLUETOOTH)label(12,top-24,bluetooth_caption(),INK,1,w-16);
     else if(focus==WIN_MONITOR)label(12,top-24,monitor_caption(),INK,1,w-16);
-    else if(focus==WIN_TERMINAL || focus==WIN_BROWSER)label(12,top-24,window_title(focus),INK,1,w-16);
+    else if(focus==WIN_TERMINAL || focus==WIN_VAULT || focus==WIN_BROWSER)label(12,top-24,window_title(focus),INK,1,w-16);
     else label(12, top - 24, desktop_editor(), INK, 1, w - 16);
   }
   if (mode == WIFI && *notice) {
@@ -899,7 +906,8 @@ bool linux_surface_key(unsigned key, bool down) {
   bool bluetooth_input = window_focus() == WIN_BLUETOOTH && bluetooth_editing();
   if (window_focus() == WIN_BLUETOOTH && (!bluetooth_input || key == KEY_ESCAPE))
     return bluetooth_key(key, down);
-  if(window_focus()==WIN_TERMINAL)return terminal_key(key,down);
+  if(window_focus()==WIN_TERMINAL || window_focus()==WIN_VAULT)
+    return terminal_key(window_focus()==WIN_VAULT,key,down);
   if(window_focus()==WIN_BROWSER)return browser_key(key,down);
   if(window_focus()==WIN_PLANS && plan_editor() && down && (key==KEY_ENTER || key==KEY_KP_ENTER)){plan_submit();done();return true;}
   if (app_view_key(key, down))

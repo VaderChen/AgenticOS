@@ -9,11 +9,15 @@
 static uint64_t clock_ms;
 static char command[32];
 static int command_exit;
-static bool closed, blank_ok;
+static bool closed, blank_ok, vault_closed;
 static uint64_t test_millis(void) { return clock_ms; }
 const Hardware hal = {.millis=test_millis};
 void desktop_invalidate(void) {}
-void window_close(enum WinId id) { assert(id == WIN_POWER_ACTIONS); closed = true; }
+void window_close(enum WinId id) {
+    if (id == WIN_VAULT) { vault_closed = true; return; }
+    assert(id == WIN_POWER_ACTIONS);
+    closed = true;
+}
 void window_open(enum WinId id) { assert(id == WIN_POWER_ACTIONS); closed = false; }
 bool linux_set_screen(bool awake) { assert(!awake); return blank_ok; }
 int smoke_spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *io,
@@ -83,7 +87,7 @@ int main(int argc,char **argv) {
 
     FILE *f=fopen(OWNER_FILE,"w"); assert(f); fprintf(f,"%s\n",argv[1]); assert(!fclose(f));
     power_panel_tap(20,ROW_Y+2*ROW_H,340);
-    assert(screen_guard_active() && !strcmp(owner,argv[1]));
+    assert(screen_guard_active() && !strcmp(owner,argv[1]) && vault_closed);
     struct stat st;
     assert(!stat(LOCK_MARK,&st) && (st.st_mode&0777)==0600);
     locked=false;
