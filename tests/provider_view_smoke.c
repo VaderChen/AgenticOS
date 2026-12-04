@@ -129,6 +129,10 @@ int main(void) {
     assert(page == CHOOSE);
     provider_tap(60, choice_y(CUSTOM) + 8, w, h);
     assert(page == CREDENTIALS && kind == CUSTOM);
+    assert(provider_key(KEY_TAB, true) && field == BASE);
+    assert(provider_key(KEY_TAB, false) && field == BASE);
+    assert(provider_key(KEY_TAB, true) && field == SECRET);
+    assert(provider_key(KEY_TAB, true) && field == BASE);
     provider_tap(60, h - 30, w, h);
     provider_tap(60, choice_y(LOCAL_LLM) + 8, w, h);
     provider_tap(60, h - 30, w, h);

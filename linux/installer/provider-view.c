@@ -503,6 +503,13 @@ bool provider_key(unsigned keycode, bool down) {
     }
     return true;
   }
+  if (page == CREDENTIALS && kind == CUSTOM && op == IDLE && keycode == KEY_TAB) {
+    if (down) {
+      field = field == BASE ? SECRET : BASE;
+      desktop_invalidate();
+    }
+    return true;
+  }
   if (provider_editing())
     return false;
   if (!down || op != IDLE)

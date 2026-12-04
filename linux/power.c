@@ -103,6 +103,12 @@ void screen_guard_restore(void) {
     clear_input();
 }
 bool screen_guard_active(void) { return locked; }
+void screen_guard_poll(uint64_t now) {
+    if (locked && retry_at && now >= retry_at) {
+        retry_at = 0;
+        desktop_invalidate();
+    }
+}
 static void start_lock(void) {
     failed=false; hint=0;
     if (!resolve_owner()) { failed=true; hint=T_lock_need_account; return; }
@@ -168,11 +174,12 @@ void screen_guard_draw(int w,int h) {
     control_card(x,y,368,188);
     row_label(x+12,y+8,344,32,tr(T_unlock_password),INK,1,true);
     row_label(x+12,y+40,344,27,owner,DIM,1,true);
-    control_field(x+28,y+70,312,36,true);
+    bool ready = hal.millis() >= retry_at;
+    control_field(x+28,y+70,312,36,ready);
     char mask[30]; size_t len=strlen(secret); if(len>=sizeof mask)len=sizeof mask-1;
     memset(mask,'*',len); mask[len]=0;
     row_label(x+34,y+70,300,36,mask,INK,1,true);
-    if (hal.millis() >= retry_at)
+    if (ready)
         input_caret(x+184+text_width(mask)/2,y+76,2,22,ACCENT,NULL);
     if (hint) row_label(x+8,y+110,352,32,tr(hint),DIM,1,true);
     control_action(x+110,y+143,148,IC_LOCK,tr(T_unlock),true);

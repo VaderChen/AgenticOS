@@ -10,9 +10,10 @@ static uint64_t clock_ms;
 static char command[32];
 static int command_exit;
 static bool closed, blank_ok, vault_closed;
+static unsigned redraws;
 static uint64_t test_millis(void) { return clock_ms; }
 const Hardware hal = {.millis=test_millis};
-void desktop_invalidate(void) {}
+void desktop_invalidate(void) { ++redraws; }
 void window_close(enum WinId id) {
     if (id == WIN_VAULT) { vault_closed = true; return; }
     assert(id == WIN_POWER_ACTIONS);
@@ -99,7 +100,14 @@ int main(int argc,char **argv) {
     assert(screen_guard_active() && !*secret && hint==T_lock_retry);
     enter(pass);
     assert(screen_guard_active());
+    unsigned before = redraws;
+    screen_guard_poll(retry_at - 1);
+    assert(retry_at && redraws == before);
     clock_ms=retry_at;
+    screen_guard_poll(clock_ms);
+    assert(!retry_at && redraws == before + 1);
+    screen_guard_poll(clock_ms);
+    assert(redraws == before + 1);
     enter(pass);
     assert(!screen_guard_active() && access(LOCK_MARK,F_OK));
     /* 舊版已鎖定時，舊 PIN 失效，必須輸入目前帳號密碼。 */

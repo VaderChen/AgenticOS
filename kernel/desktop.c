@@ -2084,7 +2084,10 @@ static void present_screen(void) {
 #ifdef AGENTICOS_LINUX
     if(!linux_screen_awake())return;
     if (power_waiting()) power_poll();
-    else linux_status_poll();
+    else {
+        screen_guard_poll(now);
+        linux_status_poll();
+    }
     bool caret_changed = input_caret_tick(now);
     bool animation_only=false;
 #endif
