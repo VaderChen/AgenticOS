@@ -956,7 +956,13 @@ fn paused_or_cancelled_work_cannot_commit_a_stale_result() -> Result<()> {
 }
 
 fn fixture_model_request(listener: &TcpListener) -> Result<(TcpStream, Value)> {
-    let until = Instant::now() + Duration::from_secs(4);
+    fixture_model_request_before(listener, Instant::now() + Duration::from_secs(4))
+}
+
+fn fixture_model_request_before(
+    listener: &TcpListener,
+    until: Instant,
+) -> Result<(TcpStream, Value)> {
     let mut stream = loop {
         match listener.accept() {
             Ok((stream, _)) => break stream,
@@ -1003,6 +1009,109 @@ fn fixture_model_reply(mut stream: TcpStream, reply: Value) -> Result<()> {
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     )?;
+    Ok(())
+}
+
+#[test]
+fn a_deferred_provider_retry_survives_restart_and_releases_the_worker() -> Result<()> {
+    use agenticos::plans::{Reading, Step};
+
+    let root = tempfile::tempdir()?;
+    let (retry_id, other_id) = Store::open(root.path())?.update(|d| {
+        for goal in ["整理驗收報告", "盤點工具"] {
+            let mut plan = Plan::new(goal, &d.current, "zh-TW", true)?;
+            plan.state = State::Running;
+            plan.steps.push(Step {
+                title: "完成報告".into(),
+                readings: vec![Reading {
+                    command: "metrics".into(),
+                    path: String::new(),
+                    arguments: Default::default(),
+                    output: "保存的量測資料".into(),
+                }],
+                result: None,
+                checkpoint: Some(Checkpoint::new("大綱已完成", "填入量測資料")?),
+            });
+            d.plans.push(plan);
+        }
+        d.plans[0].rounds = 19;
+        Ok((d.plans[0].id.clone(), d.plans[1].id.clone()))
+    })?;
+
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    listener.set_nonblocking(true)?;
+    let endpoint = format!("http://{}/v1", listener.local_addr()?);
+    let server = thread::spawn(move || -> Result<()> {
+        let context = |body: &Value| -> Result<Value> {
+            Ok(serde_json::from_str(
+                body["input"][1]["content"].as_str().unwrap(),
+            )?)
+        };
+        let (mut socket, body) = fixture_model_request(&listener)?;
+        let initial = context(&body)?;
+        assert_eq!(initial["goal"], "整理驗收報告");
+        assert_eq!(initial["round"], 20);
+        let limited_at = Instant::now();
+        let payload = r#"{"error":{"code":"rate_limit_exceeded"}}"#;
+        write!(
+            socket,
+            "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 6\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+            payload.len()
+        )?;
+        drop(socket);
+
+        let (socket, body) = fixture_model_request(&listener)?;
+        assert_eq!(context(&body)?["goal"], "盤點工具");
+        fixture_model_reply(socket, json!({"result":"已盤點工具"}))?;
+
+        let (socket, body) =
+            fixture_model_request_before(&listener, limited_at + Duration::from_secs(10))?;
+        assert!(limited_at.elapsed() >= Duration::from_millis(5990));
+        let resumed = context(&body)?;
+        assert_eq!(resumed["goal"], initial["goal"]);
+        assert_eq!(resumed["round"], initial["round"]);
+        assert_eq!(resumed["steps"], initial["steps"]);
+        fixture_model_reply(socket, json!({"result":"已由保存的量測資料完成報告"}))
+    });
+    let provider = |api: &Api| {
+        Box::new(Responses::new(
+            api.client.clone(),
+            &endpoint,
+            "local-test-key".into(),
+            "fixture".into(),
+        )) as Box<dyn Model>
+    };
+    let (mut ui, service) = start_with_provider(root.path(), false, provider)?;
+    let retry_prefix = format!("{retry_id}\t");
+    let wait_frame = wait(&mut ui, 0x16, &retry_prefix)?;
+    wait(&mut ui, b']', &format!("{other_id}\tdone\t1\t1"))?;
+    stop(ui, service)?;
+    {
+        let store = Store::open(root.path())?;
+        let pending = serde_json::to_value(&store.desktop.plans[0])?;
+        assert_eq!(pending["rounds"], 20);
+        assert_eq!(pending["model_round_pending"], true);
+        assert_eq!(pending["provider_retry"]["attempts"], 1);
+        assert!(
+            pending["provider_retry"]["at_ms"].as_i64().unwrap()
+                > chrono::Utc::now().timestamp_millis()
+        );
+    }
+    let (mut ui, service) = start_with_provider(root.path(), false, provider)?;
+    ui.set_read_timeout(Some(Duration::from_secs(10)))?;
+    write_frame(&mut ui, b'{', &format!("select\t{retry_id}"))?;
+    assert_eq!(wait(&mut ui, 0x16, &retry_prefix)?, wait_frame);
+    wait(&mut ui, b']', &format!("{retry_id}\tdone\t1\t1"))?;
+    stop(ui, service)?;
+    server.join().unwrap()?;
+    let store = Store::open(root.path())?;
+    let plan = &store.desktop.plans[0];
+    assert_eq!(plan.rounds, 20);
+    assert_eq!(
+        plan.steps[0].result.as_deref(),
+        Some("已由保存的量測資料完成報告")
+    );
+    assert!(serde_json::to_value(plan)?.get("provider_retry").is_none());
     Ok(())
 }
 
@@ -1178,8 +1287,20 @@ fn stopping_a_plan_closes_its_model_request_and_releases_the_next_round() -> Res
             }
             waiting.send(())?;
             let mut byte = [0];
-            ensure!(pending.read(&mut byte)? == 0, "停止後模型連線仍開著");
-            closed.send(())?;
+            let read = loop {
+                match pending.read(&mut byte) {
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {
+                        break Ok(0);
+                    }
+                    result => break result,
+                }
+            };
+            let disconnected = matches!(read, Ok(0));
+            closed.send(read)?;
+            if !disconnected {
+                return Ok(());
+            }
 
             for reply in [
                 json!({"steps":["產出驗收結果"]}),
@@ -1207,9 +1328,10 @@ fn stopping_a_plan_closes_its_model_request_and_releases_the_next_round() -> Res
         let requested = Instant::now();
         write_frame(&mut ui, b'{', &format!("{command}\t{id}"))?;
         wait(&mut ui, b']', &format!("{id}\t{state}\t0\t0"))?;
-        disconnected
+        let read = disconnected
             .recv_timeout(Duration::from_secs(2))
-            .with_context(|| format!("{command} 後模型連線未關閉"))?;
+            .with_context(|| format!("{command} 後模型連線未關閉"))??;
+        ensure!(read == 0, "停止後模型連線仍開著");
         println!(
             "{command} 後模型連線於 {} ms 關閉",
             requested.elapsed().as_millis()

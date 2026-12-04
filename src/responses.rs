@@ -25,6 +25,17 @@ impl std::fmt::Display for RetryModel {
     }
 }
 
+pub(crate) fn background_retry_delay(error: &anyhow::Error) -> Option<Duration> {
+    if let Some(retry) = error.downcast_ref::<RetryModel>() {
+        return Some(retry.0.unwrap_or_default());
+    }
+    let request = error
+        .downcast_ref::<io::Error>()?
+        .get_ref()?
+        .downcast_ref::<reqwest::Error>()?;
+    request.is_connect().then_some(Duration::ZERO)
+}
+
 fn network_interrupted(error: &io::Error) -> bool {
     let Some(request) = error
         .get_ref()
@@ -88,7 +99,7 @@ pub(crate) fn model_request<T>(
                 };
                 if status == 429 {
                     let err = fault("limit");
-                    let Some(after) = after.filter(|wait| *wait <= Duration::from_secs(5)) else {
+                    let Some(after) = after.filter(|wait| *wait != Duration::MAX) else {
                         return Err(err);
                     };
                     let body: Value =
@@ -266,13 +277,18 @@ mod tests {
         });
         let client = Http::new(Arc::new(AtomicBool::new(false)))?.loopback()?;
         let mut model = Responses::new(client, &url, "fixture".into(), "fixture".into());
-        for expected in ["interrupted", "interrupted", "limit", "limit"] {
+        for (expected, deferred) in [
+            ("interrupted", None),
+            ("interrupted", None),
+            ("limit", None),
+            ("limit", Some(Duration::from_secs(30))),
+        ] {
             let error = model
                 .round(&[], &[], "zh-TW", &mut |_| Ok(()))
                 .err()
                 .unwrap();
             assert_eq!(crate::status_code(&error), expected);
-            assert!(!error.is::<RetryModel>());
+            assert_eq!(background_retry_delay(&error), deferred);
         }
         worker.join().unwrap();
         Ok(())

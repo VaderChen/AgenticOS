@@ -88,5 +88,17 @@ int main(int argc,char **argv) {
   assert(evidence.waiting && evidence.reading == 3);
   reply(evidence.nonce,"p\t0\t1\ncli.process_identity\n{\"pid\":\"123\"}\n{\"error\":\"程序已結束\"}");
   assert(!evidence.failed && !evidence.waiting && strstr(evidence.body,"程序已結束"));
+  on_frame('{',"open");
+  on_frame('[',"1\t1\t0");
+  on_frame(']',"f638c53a-4ed4-4d21-9108-b75d2bd682d5\trunning\t0\t1\t盤點本機硬體");
+  on_frame('=',"f638c53a-4ed4-4d21-9108-b75d2bd682d5\trunning\t0\t4\t盤點本機硬體");
+  on_frame('+',"0\t核對根目錄的磁碟容量");
+  on_frame(PLAN_RETRY_FRAME,"f638c53a-4ed4-4d21-9108-b75d2bd682d5\t14:12:30");
+  assert(!plan_active() && !strcmp(rows[0].retry_at,"14:12:30") && !strcmp(current.retry_at,"14:12:30"));
+  draw(getenv("AOS_PLAN_RETRY_SCREENSHOT"));
+  on_frame('[',"1\t1\t1");
+  on_frame(']',"f638c53a-4ed4-4d21-9108-b75d2bd682d5\trunning\t0\t1\t盤點本機硬體");
+  on_frame('=',"f638c53a-4ed4-4d21-9108-b75d2bd682d5\trunning\t0\t4\t盤點本機硬體");
+  assert(plan_active() && !*rows[0].retry_at && !*current.retry_at);
   puts("計畫證據的清單、原文捲動、複製、分頁、過期回覆及重試均通過。");
 }

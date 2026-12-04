@@ -1,13 +1,13 @@
 //! 計畫、逐步成果與中斷檢查點都保存在單一桌面資料庫。
 use crate::{
     agent, apps,
-    responses::{ContextExceeded, Model},
+    responses::{ContextExceeded, Model, background_retry_delay},
     store::Desktop,
 };
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 use uuid::Uuid;
 
 const ROUND_LIMIT: u8 = 20;
@@ -17,6 +17,12 @@ const EVIDENCE_PAGE_BYTES: usize = 4096;
 const RESULT_PREVIEW_BYTES: usize = 2048;
 const COMPACT_RESULT_BYTES: usize = 256;
 const COMPACT_CURRENT_READ_BYTES: usize = 1024;
+const PROVIDER_RETRY_DELAYS: [Duration; 3] = [
+    Duration::from_secs(5),
+    Duration::from_secs(15),
+    Duration::from_secs(45),
+];
+const PROVIDER_RETRY_LIMIT: Duration = Duration::from_secs(600);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -238,6 +244,12 @@ pub struct Step {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+struct ProviderRetry {
+    attempts: usize,
+    at_ms: i64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Plan {
     pub id: String,
     pub thread: String,
@@ -248,6 +260,8 @@ pub struct Plan {
     pub rounds: u8,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     model_round_pending: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    provider_retry: Option<ProviderRetry>,
     pub idle: u8,
     pub generation: u32,
     pub note: String,
@@ -276,6 +290,7 @@ impl Plan {
             steps: vec![],
             rounds: 0,
             model_round_pending: false,
+            provider_retry: None,
             idle: 0,
             generation: 0,
             note: String::new(),
@@ -318,6 +333,7 @@ impl Plan {
         self.inspection = None;
         if self.state == State::Cancelled {
             self.model_round_pending = false;
+            self.provider_retry = None;
             self.wait_reason = None;
             self.evidence_cursor = None;
         }
@@ -335,7 +351,12 @@ impl Plan {
         }
     }
     pub fn begin(&mut self) -> bool {
-        if !self.runnable() || self.inspection.is_some() {
+        if !self.runnable()
+            || self.inspection.is_some()
+            || self
+                .retry_at(chrono::Utc::now().timestamp_millis())
+                .is_some()
+        {
             return false;
         }
         if !self.model_round_pending {
@@ -349,6 +370,32 @@ impl Plan {
         }
         self.generation += 1;
         true
+    }
+
+    pub(crate) fn retry_at(&self, now_ms: i64) -> Option<i64> {
+        let retry = self.provider_retry.as_ref()?;
+        (self.runnable() && retry.at_ms > now_ms).then_some(retry.at_ms)
+    }
+
+    fn defer_provider(&mut self, after: Duration, now_ms: i64) {
+        let attempts = self
+            .provider_retry
+            .as_ref()
+            .map_or(0, |retry| retry.attempts);
+        self.provider_retry = PROVIDER_RETRY_DELAYS
+            .get(attempts)
+            .map(|min| (*min).max(after))
+            .filter(|delay| *delay <= PROVIDER_RETRY_LIMIT)
+            .map(|delay| ProviderRetry {
+                attempts: attempts + 1,
+                at_ms: now_ms + delay.as_millis() as i64,
+            });
+        if self.provider_retry.is_some() {
+            self.note.clear();
+        } else {
+            self.state = State::Paused;
+            self.note = "provider_retry_ended".into();
+        }
     }
 
     fn no_progress(&mut self) {
@@ -664,6 +711,22 @@ pub fn apply(d: &mut Desktop, id: &str, generation: u32, result: Result<Product>
         Ok(product)
     });
     let p = &mut d.plans[i];
+    if p.model_round_pending
+        && p.inspection.is_none()
+        && let Err(error) = &result
+    {
+        if let Some(after) = background_retry_delay(error) {
+            p.defer_provider(after, chrono::Utc::now().timestamp_millis());
+            return Ok(());
+        }
+        if crate::status_code(error) == "limit" {
+            p.provider_retry = None;
+            p.state = State::Paused;
+            p.note = "provider_limit".into();
+            return Ok(());
+        }
+    }
+    p.provider_retry = None;
     match result {
         Ok(Product::Outline(steps)) => {
             p.steps = steps
@@ -779,6 +842,54 @@ pub fn apply(d: &mut Desktop, id: &str, generation: u32, result: Result<Product>
 mod tests {
     use super::*;
     use crate::responses::context_exceeded;
+
+    #[test]
+    fn provider_retry_preserves_the_round_until_success_or_manual_action() -> Result<()> {
+        let mut plan = Plan::new("檢查備份狀態", "thread", "zh-TW", true)?;
+        plan.rounds = ROUND_LIMIT - 1;
+        assert!(plan.begin());
+        let now = chrono::Utc::now().timestamp_millis();
+        plan.defer_provider(Duration::from_secs(30), now);
+        assert_eq!(plan.retry_at(now), Some(now + 30_000));
+        assert!(!plan.begin());
+
+        plan.command("pause")?;
+        assert!(plan.retry_at(now).is_none());
+        plan.command("run")?;
+        assert_eq!(plan.retry_at(now), Some(now + 30_000));
+        let at = now + 30_000;
+        assert!(plan.retry_at(at).is_none());
+        plan.defer_provider(Duration::ZERO, at);
+        assert_eq!(plan.retry_at(at), Some(at + 15_000));
+        plan.defer_provider(Duration::ZERO, at + 15_000);
+        assert_eq!(plan.retry_at(at + 15_000), Some(at + 60_000));
+        plan.defer_provider(Duration::ZERO, at + 60_000);
+        assert_eq!(plan.state, State::Paused);
+        assert_eq!(plan.note, "provider_retry_ended");
+        assert_eq!(plan.rounds, ROUND_LIMIT);
+        plan.command("run")?;
+        assert!(plan.begin() && plan.rounds == ROUND_LIMIT);
+        plan.defer_provider(Duration::from_secs(601), now);
+        assert_eq!(plan.state, State::Paused);
+        plan.command("cancel")?;
+        assert!(!plan.model_round_pending && plan.provider_retry.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_provider_limit_without_a_retry_hint_pauses_the_model_round() -> Result<()> {
+        let mut d = Desktop::default();
+        let mut plan = Plan::new("整理報告", "thread", "zh-TW", true)?;
+        assert!(plan.begin());
+        let (id, generation) = (plan.id.clone(), plan.generation);
+        d.plans.push(plan);
+        apply(&mut d, &id, generation, Err(crate::fault("limit")))?;
+        let plan = &d.plans[0];
+        assert_eq!(plan.state, State::Paused);
+        assert_eq!(plan.note, "provider_limit");
+        assert!(plan.model_round_pending && plan.provider_retry.is_none());
+        Ok(())
+    }
 
     #[test]
     fn context_limit_pauses_once_the_plan_cannot_shrink_further() -> Result<()> {

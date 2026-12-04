@@ -14,11 +14,12 @@ enum { LIST, DETAIL, EDIT, RESULT, READINGS, READING };
 enum { READINGS_MAX = 8, EVIDENCE_ROW = 36, EVIDENCE_TOP = 54, EVIDENCE_WAIT_MS = 15000 };
 static struct Row {
   char id[37], state[16], goal[512];
+  char retry_at[9];
   int done, total;
 } rows[6], current;
 static char titles[12][304], goal[2049], result[16385], note[2401];
 static int view, page, pages, count, steps, round_num, step_top, text_scroll;
-static bool activity, editing_feedback;
+static bool activity, activity_reported, editing_feedback;
 static int result_step;
 static struct {
   struct { char state, command[97]; } rows[READINGS_MAX];
@@ -78,7 +79,7 @@ void plan_view_frame(char type, const char *s) {
     window_open(WIN_PLANS);
   } else if (type == '[') {
     int active = 0;
-    sscanf(s, "%d\t%d\t%d", &page, &pages, &active);
+    activity_reported = sscanf(s, "%d\t%d\t%d", &page, &pages, &active) == 3;
     count = 0;
     activity = active != 0;
   } else if (type == ']' && count < 6) {
@@ -88,7 +89,8 @@ void plan_view_frame(char type, const char *s) {
                &r->total, &used) == 4 &&
         used) {
       snprintf(r->goal, sizeof r->goal, "%s", s + used);
-      activity |= running(r->state);
+      r->retry_at[0] = 0;
+      if (!activity_reported) activity |= running(r->state);
       count++;
     }
   } else if (type == '=') {
@@ -97,9 +99,16 @@ void plan_view_frame(char type, const char *s) {
                &current.done, &round_num, &used) == 4 &&
         used) {
       snprintf(current.goal, sizeof current.goal, "%s", s + used);
+      current.retry_at[0] = 0;
       steps = 0;
       note[0] = 0;
     }
+  } else if (type == PLAN_RETRY_FRAME) {
+    const char *when = strchr(s,'\t');
+    if (!when || when-s != 36 || strlen(when+1) != 8) return;
+    for (int i = 0; i < count; ++i)
+      if (!strncmp(rows[i].id,s,36)) memcpy(rows[i].retry_at,when+1,9);
+    if (!strncmp(current.id,s,36)) memcpy(current.retry_at,when+1,9);
   } else if (type == '+' && steps < 12 && s[0] && s[1] == '\t')
     snprintf(titles[steps++], sizeof titles[0], "%s", s + 2);
   else if (type == '~')
@@ -325,7 +334,7 @@ static void pager(int w, int h) {
 void plan_view_draw(int w, int h) {
   int bottom = h - 48;
   bool waiting = desktop_waiting("{");
-  if (waiting || (view == LIST && activity) || (view == DETAIL && running(current.state)))
+  if (waiting || (view == LIST && activity) || (view == DETAIL && running(current.state) && !*current.retry_at))
     linux_activity(w - 40, 16, ACCENT);
   if (view == LIST) {
     control_action(14, 12, 156, IC_NEW, tr(T_plan_add), true);
@@ -340,7 +349,7 @@ void plan_view_draw(int w, int h) {
       linux_icon(!strcmp(r->state, "done") ? IC_CHECK : IC_PLAN, 19, y + 9, 22,
                  ACCENT, 0);
       label(56, y + 4, r->goal, INK, 1, w - 254);
-      label(56, y + 23, tr(status(r->state)), DIM, 1, w - 254);
+      label(56, y + 23, tr(*r->retry_at ? T_plan_retry_wait : status(r->state)), DIM, 1, w - 254);
       if (r->total) {
         rounded(w - 245, y + 18, 90, 6, 3, LINE);
         int n = r->done * 90 / r->total;
@@ -384,10 +393,10 @@ void plan_view_draw(int w, int h) {
     pager(w, h);
     return;
   }
-  label(52, 14, current.goal, INK, 1, w - (waiting || running(current.state) ? 47 : 14));
+  label(52, 14, current.goal, INK, 1, w - (waiting || (running(current.state) && !*current.retry_at) ? 47 : 14));
   char caption[160];
   snprintf(caption, sizeof caption, "%s   %d / %d     %s %d",
-           tr(status(current.state)), current.done, steps, tr(T_plan_round),
+           tr(*current.retry_at ? T_plan_retry_wait : status(current.state)), current.done, steps, tr(T_plan_round),
            round_num);
   label(18, 55, caption, DIM, 1, w - 20);
   int bar = w - 40;
@@ -403,11 +412,17 @@ void plan_view_draw(int w, int h) {
                i < current.done ? 0x288561 : DIM, 0);
     label(50, y + 3, titles[i], INK, 1, w - 20);
   }
-  if (note[0]) {
+  if (*current.retry_at) {
+    char next[192];
+    snprintf(next,sizeof next,"%s  %s",tr(T_plan_retry_at),current.retry_at);
+    label(18,bottom-28,next,DIM,1,w-18);
+  } else if (note[0]) {
     const char *s = !strcmp(note, "round_failed")  ? tr(T_plan_retry)
                     : !strcmp(note, "no_progress") ? tr(T_plan_stalled)
                     : !strcmp(note, "round_limit") ? tr(T_plan_limit)
                     : !strcmp(note, "context_full") ? tr(T_context_full)
+                    : !strcmp(note, "provider_limit") ? tr(T_limit)
+                    : !strcmp(note, "provider_retry_ended") ? tr(T_plan_retry_ended)
                                                    : note;
     label(18, bottom - 28, s, DIM, 1, w - 18);
   }

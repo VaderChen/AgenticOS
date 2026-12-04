@@ -8,7 +8,7 @@ use crate::{
     store::{Message, Store},
     valid_language,
     voice::Microphone,
-    wire::{Frame, Input, PLAN_EVIDENCE, TOOL_LOG, Wire},
+    wire::{Frame, Input, PLAN_EVIDENCE, PLAN_RETRY, TOOL_LOG, Wire},
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
@@ -321,6 +321,7 @@ impl Session {
     }
     fn plan_view(&mut self) -> Result<()> {
         let all = &self.store.desktop.plans;
+        let now = chrono::Utc::now().timestamp_millis();
         let pages = all.len().div_ceil(6).max(1);
         self.plan_page = self.plan_page.min(pages - 1);
         self.wire.send(
@@ -329,7 +330,10 @@ impl Session {
                 "{}\t{}\t{}",
                 self.plan_page + 1,
                 pages,
-                u8::from(all.iter().any(|p| p.runnable()))
+                u8::from(
+                    all.iter()
+                        .any(|p| p.runnable() && p.retry_at(now).is_none())
+                )
             ),
         )?;
         for p in all.iter().rev().skip(self.plan_page * 6).take(6) {
@@ -344,6 +348,7 @@ impl Session {
                     p.goal.replace(['\n', '\t', '\r'], " ")
                 ),
             )?;
+            Self::plan_retry_frame(&mut self.wire, p, now)?;
         }
         if let Some(p) = all.iter().find(|p| p.id == self.plan_selected) {
             self.wire.send(
@@ -368,6 +373,20 @@ impl Session {
                 )?;
             }
             self.wire.send(b'~', &p.note)?;
+            Self::plan_retry_frame(&mut self.wire, p, now)?;
+        }
+        Ok(())
+    }
+    fn plan_retry_frame(wire: &mut Wire, p: &crate::plans::Plan, now: i64) -> Result<()> {
+        if let Some(at) = p
+            .retry_at(now)
+            .and_then(chrono::DateTime::from_timestamp_millis)
+        {
+            let local = at.with_timezone(&chrono::Local);
+            wire.send(
+                PLAN_RETRY,
+                &format!("{}\t{}", p.id, local.format("%H:%M:%S")),
+            )?;
         }
         Ok(())
     }
@@ -490,7 +509,7 @@ impl Session {
         if self.plan_worker.is_some() {
             return Ok(());
         }
-        let Some(i) = self.next_plan_index() else {
+        let Some(i) = self.next_plan_index(chrono::Utc::now().timestamp_millis()) else {
             return Ok(());
         };
         self.plan_cursor = i + 1;
@@ -554,7 +573,7 @@ impl Session {
         })?;
         self.plan_view()
     }
-    fn next_plan_index(&self) -> Option<usize> {
+    fn next_plan_index(&self, now: i64) -> Option<usize> {
         if self.device.is_null() {
             return None;
         }
@@ -564,9 +583,28 @@ impl Session {
             let p = &plans[i];
             // 客體會先通報裝置資訊，待工具清單抵達前仍可執行其他計畫。
             p.runnable()
+                && p.retry_at(now).is_none()
                 && (self.kernel_catalog_received
                     || !matches!(&p.inspection, Some(crate::plans::Inspection::Guest { .. })))
         })
+    }
+    fn plan_deadline(&self) -> Option<Instant> {
+        if self.plan_worker.is_some() || self.plan_guest_read.is_some() || self.device.is_null() {
+            return None;
+        }
+        let now = Instant::now();
+        let wall = chrono::Utc::now().timestamp_millis();
+        if self.next_plan_index(wall).is_some() {
+            return Some(now);
+        }
+        let retry = self
+            .store
+            .desktop
+            .plans
+            .iter()
+            .filter_map(|p| p.retry_at(wall))
+            .min()?;
+        now.checked_add(Duration::from_millis(retry.saturating_sub(wall) as u64))
     }
     fn plan_worker_ready(&mut self) -> Result<()> {
         use std::sync::mpsc::TryRecvError;
@@ -1095,9 +1133,6 @@ impl Session {
                 self.wire.send(b'S', "playback_error")?;
             }
             self.plan_tick()?;
-            let ready = self.plan_worker.is_none()
-                && self.plan_guest_read.is_none()
-                && self.next_plan_index().is_some();
             let metering = self.simple_recording && self.record_until.is_some();
             if metering && now >= self.meter_at {
                 self.wire.send(b',', &self.mic.level().to_string())?;
@@ -1111,7 +1146,7 @@ impl Session {
                     .as_ref()
                     .map(|chat| now + chat.remaining(now).min(Duration::from_secs(1))),
                 self.plan_guest_read.as_ref().map(|read| read.until),
-                ready.then_some(now),
+                self.plan_deadline(),
                 self.mic
                     .playback_pending()
                     .then_some(now + Duration::from_millis(120)),

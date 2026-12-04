@@ -144,6 +144,9 @@ plan_pause	Pause	暫停	一時停止	일시 중지
 plan_cancel	Cancel plan	取消計畫	計画を取り消す	계획 취소
 plan_round	Round	回合	ラウンド	라운드
 plan_retry	The last round failed. Check the connection and provider.	上個回合執行失敗，請檢查網路與模型服務。	直前のラウンドに失敗しました。接続とモデルを確認してください。	이전 라운드 실패. 연결과 모델을 확인하세요.
+plan_retry_wait	Waiting to retry	等待重試	再試行待ち	재시도 대기 중
+plan_retry_at	Next retry at	下次重試時間	次回の再試行時刻	다음 재시도 시각
+plan_retry_ended	Provider retries paused. Check the connection and resume.	已暫停重試，請檢查網路與 AI 服務後繼續。	再試行を停止しました。接続と AI サービスを確認して再開してください。	재시도가 중지되었습니다. 연결과 AI 서비스를 확인한 뒤 다시 시작하세요.
 plan_limit	Round limit reached	已達回合上限	ラウンド上限に達しました	라운드 한도 도달
 browser_starting	Starting Google Chrome…	正在啟動 Google Chrome…	Google Chrome を起動中…	Google Chrome 시작 중…
 browser_unavailable	Google Chrome could not start	無法啟動 Google Chrome	Google Chrome を起動できません	Google Chrome 시작 실패
