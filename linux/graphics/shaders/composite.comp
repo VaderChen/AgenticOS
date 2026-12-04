@@ -39,12 +39,13 @@ uint surface(uvec2 q) {
 }
 uvec3 channels(uint p){return uvec3((p>>16u)&255u,(p>>8u)&255u,p&255u);}
 #include "voice-orb.glsl"
-vec3 uiPixel(uvec2 q) {
-    if(q.y>=f.bar_height)return vec3(channels(surface(q)));
+uint uiRgb(uvec2 q) {
+    if(q.y>=f.bar_height)return surface(q);
     uint y=min(f.sh-1u,f.bar_height+q.y/4u);
     uint a=surface(uvec2(q.x>5u?q.x-5u:0u,y)), b=surface(uvec2(min(f.sw-1u,q.x+5u),y));
     uint p=sourceAt(q);
-    return vec3(min(uvec3(255),channels(p)+((channels(a)+channels(b))/2u*(255u-(p>>24u))+127u)/255u));
+    uvec3 c=min(uvec3(255),channels(p)+((channels(a)+channels(b))/2u*(255u-(p>>24u))+127u)/255u);
+    return (c.r<<16u)|(c.g<<8u)|c.b;
 }
 // 實體座標先依面板方向映回桌面。格點固定在面板上，局部更新也會取到相同的霧色。
 vec2 oriented(vec2 center, uint rotation) {
@@ -54,14 +55,6 @@ vec2 oriented(vec2 center, uint rotation) {
     return center;
 }
 vec2 oriented(vec2 center) { return oriented(center, f.rotation); }
-vec3 desktopPixel(vec2 logical,vec2 footprint,uvec2 q) {
-    if(all(greaterThanEqual(footprint,vec2(0.999))))return uiPixel(q);
-    vec2 pos=clamp(logical-0.5,vec2(0),vec2(f.sw-1u,f.sh-1u));
-    uvec2 a=uvec2(pos),b=min(a+uvec2(1),uvec2(f.sw-1u,f.sh-1u));
-    vec2 w=fract(pos);
-    return mix(mix(uiPixel(a),uiPixel(uvec2(b.x,a.y)),w.x),
-               mix(uiPixel(uvec2(a.x,b.y)),uiPixel(b),w.x),w.y);
-}
 uint packPanel(vec3 color, uvec4 format) {
     uvec3 v=uvec3(clamp(color+0.5,0.0,255.0));
     return channel(v.r,format.x)|channel(v.g,format.y)|channel(v.b,format.z)|channel(255u,format.w);
@@ -99,11 +92,6 @@ void storeBlock(ivec2 p, uvec4 colors) {
     }
 }
 // 畫面角點是整數 RGB，每個角點在工作組中只佔一個字。
-uint uiRgb(uvec2 q) {
-    if (q.y >= f.bar_height) return surface(q);
-    uvec3 c = uvec3(uiPixel(q));
-    return (c.r << 16u) | (c.g << 8u) | c.b;
-}
 const uint cornerStride = gl_WorkGroupSize.x + 1u;
 const uint cornerCount = cornerStride * (gl_WorkGroupSize.y + 1u);
 shared uint quadColors[cornerCount];
@@ -171,6 +159,49 @@ uint panelFromRgb(uint c) {
     return channel(c >> 16u, f.red) | channel((c >> 8u) & 255u, f.green) |
            channel(c & 255u, f.blue) | a;
 }
+vec2 samplePosition(uvec2 p, vec2 footprint) {
+    return clamp(oriented(vec2(p)+0.5)*footprint-0.5,vec2(0),vec2(f.sw-1u,f.sh-1u));
+}
+uint mixPanel(vec2 w, uint tl, uint tr, uint bl, uint br) {
+    // 純色區塊可直接轉成面板格式，色彩交界沿用原本的插值與捨入。
+    if (((tl^tr)|(tl^bl)|(tl^br))==0u) return panelFromRgb(tl);
+    return packPanel(mix(mix(vec3(channels(tl)),vec3(channels(tr)),w.x),
+                         mix(vec3(channels(bl)),vec3(channels(br)),w.x),w.y));
+}
+uint scaledDesktopPixel(vec2 pos) {
+    uvec2 a=uvec2(pos),b=min(a+uvec2(1),uvec2(f.sw-1u,f.sh-1u));
+    return mixPanel(fract(pos), uiRgb(a), uiRgb(uvec2(b.x,a.y)), uiRgb(uvec2(a.x,b.y)), uiRgb(b));
+}
+void composeScaled(uvec2 tile, vec2 footprint) {
+    uvec2 offset=uvec2(f.x,f.y), size=uvec2(f.w,f.h), limit=uvec2(f.sw-1u,f.sh-1u);
+    uvec2 begin=gl_WorkGroupID.xy*gl_WorkGroupSize.xy;
+    uvec2 end=min(begin+gl_WorkGroupSize.xy,size)-1u;
+    vec2 top=samplePosition(begin+offset,footprint), bottom=samplePosition(end+offset,footprint);
+    uvec2 first=uvec2(min(top,bottom));
+    uvec2 last=min(uvec2(max(top,bottom))+1u,limit);
+    uvec2 shape=last-first+1u;
+    if (any(greaterThan(shape,gl_WorkGroupSize.xy+1u))) {
+        if (all(lessThan(tile,size)))
+            output_pixels[tile.y*f.w+tile.x]=scaledDesktopPixel(samplePosition(tile+offset,footprint));
+        return;
+    }
+    // 直接以執行緒座標載入角點。若多出一列或一欄，由邊緣的執行緒補齊。
+    uvec2 lane=gl_LocalInvocationID.xy, side=gl_WorkGroupSize.xy;
+    if (all(lessThan(lane,shape))) quadColors[lane.y*cornerStride+lane.x]=uiRgb(first+lane);
+    if (shape.x>side.x && lane.x==0u && lane.y<shape.y)
+        quadColors[lane.y*cornerStride+side.x]=uiRgb(first+uvec2(side.x,lane.y));
+    if (shape.y>side.y && lane.y==0u && lane.x<shape.x)
+        quadColors[side.y*cornerStride+lane.x]=uiRgb(first+uvec2(lane.x,side.y));
+    if (shape.x>side.x && shape.y>side.y && gl_LocalInvocationIndex==0u)
+        quadColors[cornerCount-1u]=uiRgb(first+side);
+    barrier();
+    if(any(greaterThanEqual(tile,size)))return;
+    vec2 pos=samplePosition(tile+offset,footprint);
+    uvec2 a=uvec2(pos)-first,b=min(a+1u,shape-1u);
+    uint y0=a.y*cornerStride,y1=b.y*cornerStride;
+    output_pixels[tile.y*f.w+tile.x]=mixPanel(fract(pos), quadColors[y0+a.x], quadColors[y0+b.x],
+                                                       quadColors[y1+a.x], quadColors[y1+b.x]);
+}
 void main() {
     uvec2 extent=uvec2(f.dw,f.dh);
     if(f.rotation==90u||f.rotation==270u)extent=extent.yx;
@@ -213,6 +244,11 @@ void main() {
         output_pixels[index]=packPanel(animatedColor(vec2(panel),footprint));
         return;
     }
+    bool nearest=all(greaterThanEqual(footprint,vec2(0.999)));
+    if(f.orb_span==0u && f.w>=32u && f.h>=16u && !nearest && all(lessThanEqual(footprint,vec2(1)))) {
+        composeScaled(tile,footprint);
+        return;
+    }
     if(any(greaterThanEqual(tile,uvec2(f.w,f.h))))return;
     if (f.orb_span == 0u && all(equal(uvec2(f.sw, f.sh), extent))) {
         // 原尺寸時每一個面板像素都對應一個桌面像素，仍須解析狀態列與外部圖層。
@@ -220,10 +256,12 @@ void main() {
         output_pixels[tile.y * f.w + tile.x] = panelFromRgb(uiRgb(logicalCorner(target,f.rotation)));
         return;
     }
-    uvec2 p=tile+uvec2(f.x,f.y),q=sourcePixel(p,extent);
-    vec3 color;
+    uvec2 p=tile+uvec2(f.x,f.y);
+    uvec2 q=(nearest || f.orb_span!=0u)?sourcePixel(p,extent):uvec2(0);
+    uint color;
     if(f.orb_span!=0u&&sourceAt(q)==0xfd070c19u)
-        color=animatedColor(vec2(p),footprint);
-    else color=desktopPixel(oriented(vec2(p)+0.5)*footprint,footprint,q);
-    output_pixels[tile.y*f.w+tile.x]=packPanel(color);
+        color=packPanel(animatedColor(vec2(p),footprint));
+    else if(nearest) color=panelFromRgb(uiRgb(q));
+    else color=scaledDesktopPixel(samplePosition(p,footprint));
+    output_pixels[tile.y*f.w+tile.x]=color;
 }
