@@ -32,14 +32,15 @@ static const struct Panel system_items[] = {{WIN_ABOUT, IC_INFO},
                                             {WIN_POWER_ACTIONS, IC_POWER}};
 static const struct {
   unsigned title;
-  struct Panel rows[4];
+  struct Panel rows[5];
   int count;
 } settings[] = {
   {T_settings_connectivity, {{WIN_WIFI, IC_WIFI}, {WIN_BLUETOOTH, IC_BLUETOOTH},
-    {WIN_PROVIDER, IC_CHAT}, {WIN_VAULT, IC_LOCK}}, 4},
+    {WIN_PROVIDER, IC_CHAT}}, 3},
   {T_settings_interaction, {{WIN_LANGUAGE, IC_LANGUAGE}, {WIN_INPUT, IC_KEYBOARD}, {WIN_VOICE, IC_VOICE}}, 3},
   {T_settings_device, {{WIN_DISPLAY, IC_DISPLAY}, {WIN_VOLUME, IC_VOLUME}, {WIN_POWER, IC_BATTERY}, {WIN_POWER_ACTIONS, IC_POWER}}, 4},
-  {T_settings_system, {{WIN_ACCOUNT, IC_ACCOUNT}, {WIN_USAGE, IC_USAGE}, {WIN_TIME, IC_TIME}, {WIN_DEVELOPMENT, IC_CONSOLE}}, 4}
+  {T_settings_system, {{WIN_ACCOUNT, IC_ACCOUNT}, {WIN_VAULT, IC_LOCK},
+    {WIN_USAGE, IC_USAGE}, {WIN_TIME, IC_TIME}, {WIN_DEVELOPMENT, IC_CONSOLE}}, 5}
 };
 #define LENGTH(list) ((int)(sizeof(list) / sizeof((list)[0])))
 enum {
@@ -181,12 +182,19 @@ bool shell_menu_key(unsigned key, bool down) {
   desktop_invalidate();
   return true;
 }
-enum { GRID_GAP = 8, GRID_LEFT = 8, GRID_TOP = 6, GROUP_HEADER = 30, GROUP_ROW = 37,
-       GROUP_HEIGHT = GROUP_HEADER + 4 * GROUP_ROW + 6 };
+enum { GRID_GAP = 8, GRID_LEFT = 8, GRID_TOP = 6,
+       GROUP_HEADER = 30, GROUP_ROW = 37, GROUP_BOTTOM = 6 };
+static int settings_card_height(int group) {
+  return GROUP_HEADER + settings[group].count * GROUP_ROW + GROUP_BOTTOM;
+}
 static struct ControlRect settings_group(int w, int i) {
   int cell = (w - 2 * GRID_LEFT - GRID_GAP) / 2;
-  return (struct ControlRect){GRID_LEFT + i % 2 * (cell + GRID_GAP),
-    GRID_TOP + i / 2 * (GROUP_HEIGHT + GRID_GAP), cell, GROUP_HEADER + settings[i].count * GROUP_ROW + 6};
+  int y = GRID_TOP;
+  for (int first = 0; first < i - i % 2; first += 2) {
+    int left = settings_card_height(first), right = settings_card_height(first + 1);
+    y += (left > right ? left : right) + GRID_GAP;
+  }
+  return (struct ControlRect){GRID_LEFT + i % 2 * (cell + GRID_GAP), y, cell, settings_card_height(i)};
 }
 void shell_settings_draw(enum WinId id, int w) {
   if (id == WIN_ABOUT) {

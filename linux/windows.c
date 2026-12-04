@@ -180,7 +180,7 @@ void window_open(enum WinId id) {
                  id == WIN_BROWSER || id == WIN_MONITOR || id == WIN_HARDWARE;
     p->w = large ? sw - 88 : id == WIN_SETTINGS ? 512 : 340;
     p->h = large                                     ? sh - 68
-           : id == WIN_SETTINGS                      ? 420
+           : id == WIN_SETTINGS                      ? 428
            : id == WIN_POWER_ACTIONS                 ? 280
            : id == WIN_VOICE                         ? 365
            : id == WIN_LANGUAGE                      ? 240
