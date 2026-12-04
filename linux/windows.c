@@ -184,7 +184,8 @@ void window_open(enum WinId id) {
            : id == WIN_SETTINGS                      ? 428
            : id == WIN_POWER_ACTIONS                 ? 280
            : id == WIN_VOICE                         ? 365
-           : id == WIN_LANGUAGE || id == WIN_INPUT  ? 240
+           : id == WIN_INPUT                         ? 272
+           : id == WIN_LANGUAGE                      ? 240
                                                      : 195;
     if (id == WIN_DEVELOPMENT || id == WIN_OTA) { p->w = sw > 600 ? 540 : sw - 24; p->h = sh > 380 ? 345 : sh - 22; }
     if (id == WIN_PROVIDER) { p->w = sw > 600 ? 560 : sw - 16; p->h = sh > 414 ? 400 : sh - 14; }

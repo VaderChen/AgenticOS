@@ -3,6 +3,10 @@
 set -eu
 export PATH=/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
 mode=$1; device=$2
+# 安裝媒體上的 BusyBox blkid 支援列出屬性。
+block_property() {
+    blkid "$1" | sed -n 's/.*[[:space:]]'"$2"'="\([^"]*\)".*/\1/p'
+}
 case "$mode" in
     first-install)
         seed=/run/agenticos-installer/account
@@ -11,7 +15,7 @@ case "$mode" in
         for path in "/sys/class/block/${device##*/}"/*/partition; do
             [ -f "$path" ] || continue
             node=${path%/partition}; dev=/dev/${node##*/}
-            [ "$(blkid -s TYPE -o value "$dev")" = ext4 ] || continue
+            [ "$(block_property "$dev" TYPE)" = ext4 ] || continue
             [ -z "$part" ] || exit 1; part=$dev
         done
         device=${part:?找不到安裝目標};;
@@ -32,7 +36,8 @@ cleanup() {
 finish() { if [ -n "$payload" ] && mountpoint -q "$payload"; then umount "$payload"; fi; cleanup; }
 trap finish EXIT
 mount -t ext4 "$device" "$root"
-uuid=$(blkid -s UUID -o value "$device")
+uuid=$(block_property "$device" UUID)
+[ -n "$uuid" ]
 awk -v uuid="UUID=$uuid" '$1==uuid && $2=="/" && $3=="ext4" {ok=1} END{exit !ok}' "$root/etc/fstab"
 [ -x "$root/opt/agenticos/agenticos" ] && [ -s "$root/etc/agenticos/version" ]
 payload=$(mktemp -d "$root/tmp/agenticos-admin.XXXXXX")

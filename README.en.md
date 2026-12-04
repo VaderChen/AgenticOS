@@ -12,8 +12,8 @@ AgenticOS is a Linux operating system with an AI assistant on its home screen. T
 
 | Device | Installation media | Size |
 | --- | --- | ---: |
-| Intel or AMD x64 UEFI PC, or x64 virtual machine | [x64 standard ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/X64/standard/AgenticOS-X64-standard.iso) | 358.3 MiB |
-| ARM64 UEFI virtual machine | [ARM64 standard ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/ARM64/standard/AgenticOS-ARM64-standard.iso) | 381.4 MiB |
+| Intel or AMD x64 UEFI PC, or x64 virtual machine | [x64 standard ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/X64/standard/AgenticOS-X64-standard.iso) | 361.3 MiB |
+| ARM64 UEFI virtual machine | [ARM64 standard ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/ARM64/standard/AgenticOS-ARM64-standard.iso) | 384.7 MiB |
 | Lenovo Tab P10 (root required, for reference only) | [Tablet installation, USB recovery and OTA](ota/README.md) | Varies by board package |
 
 Both ISOs have been boot-tested in UEFI virtual machines of the corresponding architecture through the developer tools step in the installer. The P10 boots from internal eMMC with a board-specific kernel and boot image.

@@ -78,6 +78,7 @@ static unsigned ime;
 #ifdef AGENTICOS_LINUX
 static unsigned preferred_ime[UI_LANGUAGE_COUNT], shortcut_modifiers;
 static bool shift_tap, use_katakana;
+static char smart_zhuyin_preview[IME_CANDIDATE_BYTES];
 static void reset_ime(unsigned index);
 #endif
 static unsigned choices[256], choice_count, choice_page;
@@ -986,6 +987,10 @@ static void candidate_label(char *buf, size_t cap) {
     if (!ime || !composing[0])
         return;
 #ifdef AGENTICOS_LINUX
+    if (ime == IME_SMART_ZHUYIN) {
+        append(buf, cap, smart_zhuyin_preview);
+        return;
+    }
     if (ime == IME_JAPANESE) {
         japanese_reading(composing, buf, cap, use_katakana);
         return;
@@ -1535,6 +1540,10 @@ static void cursor(void) {
 static void candidates(void) {
     choice_count = choice_page = 0;
 #ifdef AGENTICOS_LINUX
+    if (ime == IME_SMART_ZHUYIN) {
+        zhuyin_sentence(composing, smart_zhuyin_preview, sizeof smart_zhuyin_preview, false);
+        return;
+    }
     if (ime == IME_ZHUYIN) {
         choice_count = zhuyin_candidates(composing, choices, sizeof choices / sizeof choices[0]);
         return;
@@ -1558,10 +1567,11 @@ static void candidates(void) {
 }
 static void commit_choice(unsigned n) {
 #ifdef AGENTICOS_LINUX
-    if (ime == IME_JAPANESE || ime == IME_KOREAN) {
+    if (ime == IME_JAPANESE || ime == IME_KOREAN || ime == IME_SMART_ZHUYIN) {
         char text[IME_CANDIDATE_BYTES];
         if (ime == IME_JAPANESE) japanese_reading(composing, text, sizeof text, use_katakana);
-        else korean_reading(composing, text, sizeof text);
+        else if (ime == IME_KOREAN) korean_reading(composing, text, sizeof text);
+        else zhuyin_sentence(composing, text, sizeof text, true);
         append(editor(), DRAFT, text);
         composing[0] = 0;
         return;
@@ -1675,11 +1685,13 @@ void desktop_clipboard_paste(const char *text) {
     dirty = true;
 }
 
-static const struct LocaleIme { unsigned count, modes[3]; } locale_ime[UI_LANGUAGE_COUNT] = {
-  {1, {IME_ABC}}, {3, {IME_ABC, IME_CANGJIE, IME_ZHUYIN}},
+static const struct LocaleIme { unsigned count, modes[4]; } locale_ime[UI_LANGUAGE_COUNT] = {
+  {1, {IME_ABC}}, {4, {IME_ABC, IME_CANGJIE, IME_ZHUYIN, IME_SMART_ZHUYIN}},
   {2, {IME_ABC, IME_JAPANESE}}, {2, {IME_ABC, IME_KOREAN}}
 };
-static const unsigned input_labels[] = {T_ime_en, T_cangjie, T_ime_zhuyin, T_ime_romaji, T_ime_hangul};
+static const unsigned input_labels[] = {
+    T_ime_en, T_cangjie, T_ime_zhuyin, T_ime_romaji, T_ime_hangul, T_ime_smart_zhuyin
+};
 static void reset_ime(unsigned method) {
     ime = method;
     composing[0] = 0;
@@ -1715,18 +1727,41 @@ bool desktop_commit_input(void) {
 }
 void desktop_input_preview(char *buf, size_t cap) { candidate_label(buf, cap); }
 unsigned desktop_key_legend(char c) {
-    if (ime != IME_ZHUYIN || !desktop_clipboard_editor()) return 0;
+    if (!desktop_zhuyin_keyboard()) return 0;
     size_t size = length(composing);
-    if (size && zhuyin_tone(composing[size - 1])) return 0;
+    if (ime == IME_ZHUYIN && size && zhuyin_tone(composing[size - 1])) return 0;
     const unsigned mark[] = {0, 0, 0x02ca, 0x02c7, 0x02cb, 0x02d9};
     unsigned cp = zhuyin_symbol(c);
     return cp ? cp : mark[zhuyin_tone(c)];
 }
-bool desktop_zhuyin_keyboard(void) { return ime == IME_ZHUYIN && desktop_clipboard_editor(); }
+bool desktop_zhuyin_keyboard(void) {
+    return (ime == IME_ZHUYIN || ime == IME_SMART_ZHUYIN) && desktop_clipboard_editor();
+}
 void desktop_cancel_input_shift(void) { shift_tap = false; }
 void desktop_reset_input_keys(void) { shifts = shortcut_modifiers = 0; shift_tap = false; }
 static bool native_input_key(char c, unsigned scan) {
     size_t size = length(composing);
+    if (ime == IME_SMART_ZHUYIN) {
+        size_t pending = size;
+        while (pending && !zhuyin_tone(composing[pending - 1])) --pending;
+        if (zhuyin_symbol(c)) {
+            if (size >= IME_CODE_MAX - 1) {
+                commit_choice(0);
+            } else if (size - pending == 3) {
+                append_unicode(composing, sizeof composing, ' ');
+            }
+            append_unicode(composing, sizeof composing, c);
+        } else if (zhuyin_tone(c) && pending < size) {
+            append_unicode(composing, sizeof composing, c);
+        } else if (size && c == ' ') {
+            commit_choice(0);
+        } else {
+            if (size && c >= 32) commit_choice(0);
+            return false;
+        }
+        candidates();
+        return true;
+    }
     if (ime == IME_ZHUYIN) {
         bool choosing = size && zhuyin_tone(composing[size - 1]);
         if (size && (c == '\t' || scan == KEY_DOWN || scan == KEY_UP)) {

@@ -448,6 +448,7 @@ vault_end_lease	End authorization	結束授權	許可を終了	권한 종료
 vault_reopen	Reopen	重新開啟	開き直す	다시 열기
 vault_review_request	Review request	檢視請求	要求を確認	요청 검토
 ime_zhuyin	Zhuyin	注音（大千式）	注音（大千式）	주음부호 (대천식)
+ime_smart_zhuyin	Smart Zhuyin	智慧注音	スマート注音	스마트 주음부호
 ime_romaji	Japanese Romaji	日文羅馬字	ローマ字入力	일본어 로마자
 ime_hangul	Korean Romanization	韓文羅馬字	韓国語ローマ字	한글 로마자 입력
 provider_switch	Switch AI provider	切換 AI 供應商	AI プロバイダーを切り替える	AI 제공업체 전환

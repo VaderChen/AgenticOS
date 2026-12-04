@@ -6,6 +6,12 @@
 struct ZhuyinEntry { uint32_t key, character; };
 extern const struct ZhuyinEntry zy_table[], zy_end[];
 
+struct ZhuyinReading { uint32_t key, character, cost; };
+struct ZhuyinPhrase { uint64_t key; uint32_t offset, cost; };
+extern const struct ZhuyinReading zy_readings[], zy_readings_end[];
+extern const struct ZhuyinPhrase zy_phrases[], zy_phrases_end[];
+extern const char zy_text[];
+
 unsigned zhuyin_symbol(char key) {
   static const char layout[] = "1qaz2wsxedcrfv5tgbyhn8ik,9ol.0p;/-ujm";
   const char *location = key ? strchr(layout, key) : NULL;
@@ -38,6 +44,90 @@ unsigned zhuyin_candidates(const char *keys, unsigned *out, unsigned capacity) {
   while (lower < end && zy_table[lower].key == target && count < capacity)
     out[count++] = zy_table[lower++].character;
   return count;
+}
+
+/* 音節索引從 1 開始，0 表示無法轉換或仍在輸入。 */
+static unsigned smart_reading(uint32_t key) {
+  size_t count = ((uintptr_t)zy_readings_end - (uintptr_t)zy_readings) / sizeof *zy_readings;
+  size_t lo = 0, hi = count;
+  while (lo < hi) {
+    size_t mid = lo + (hi - lo) / 2;
+    if (zy_readings[mid].key < key) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo < count && zy_readings[lo].key == key ? (unsigned)lo + 1 : 0;
+}
+
+static const struct ZhuyinPhrase *smart_phrase(uint64_t key) {
+  size_t count = ((uintptr_t)zy_phrases_end - (uintptr_t)zy_phrases) / sizeof *zy_phrases;
+  size_t lo = 0, hi = count;
+  while (lo < hi) {
+    size_t mid = lo + (hi - lo) / 2;
+    if (zy_phrases[mid].key < key) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo < count && zy_phrases[lo].key == key ? &zy_phrases[lo] : NULL;
+}
+
+void zhuyin_sentence(const char *keys, char *out, size_t capacity, bool finalize) {
+  struct Syllable { const char *start, *end; unsigned id; } syllables[IME_CODE_MAX];
+  unsigned count = 0;
+  const char *p = keys;
+  while (*p && count < IME_CODE_MAX) {
+    const char *start = p;
+    uint32_t reading = 0;
+    while (*p && p - start < 3) {
+      unsigned symbol = zhuyin_symbol(*p);
+      if (!symbol) break;
+      reading = reading * 38 + symbol - 0x3105 + 1;
+      ++p;
+    }
+    unsigned tone = zhuyin_tone(*p);
+    unsigned id = 0;
+    if (reading && (tone || finalize || *p))
+      id = smart_reading(reading * 6 + (tone ? tone : 1));
+    if (tone || p == start) ++p;
+    syllables[count++] = (struct Syllable){start, p, id};
+  }
+
+  /* 從句尾找出總詞頻成本最低的分段，短詞和單字可共同組成整句。 */
+  struct Choice { unsigned next; const char *phrase; uint32_t character; } chosen[IME_CODE_MAX];
+  uint32_t cost[IME_CODE_MAX + 1];
+  cost[count] = 0;
+  for (unsigned i = count; i-- > 0;) {
+    unsigned id = syllables[i].id;
+    const struct ZhuyinReading *single = id ? &zy_readings[id - 1] : NULL;
+    uint32_t character = single ? single->character : 0;
+    chosen[i] = (struct Choice){i + 1, NULL, character};
+    cost[i] = cost[i + 1] + (character ? single->cost : 512);
+    uint64_t key = id;
+    if (!key) continue;
+    for (unsigned j = i + 1; j < count && j - i < 5 && syllables[j].id; ++j) {
+      key = (key << 12) | syllables[j].id;
+      const struct ZhuyinPhrase *phrase = smart_phrase(key);
+      if (phrase && phrase->cost + cost[j + 1] <= cost[i]) {
+        cost[i] = phrase->cost + cost[j + 1];
+        chosen[i] = (struct Choice){j + 1, zy_text + phrase->offset, 0};
+      }
+    }
+  }
+  if (!capacity) return;
+  out[0] = 0;
+  for (unsigned i = 0; i < count; i = chosen[i].next) {
+    if (chosen[i].phrase) {
+      for (const char *text = chosen[i].phrase; *text;)
+        append_unicode(out, capacity, next_unicode(&text));
+    } else if (chosen[i].character) {
+      append_unicode(out, capacity, chosen[i].character);
+    } else {
+      static const unsigned marks[] = {0, 0, 0x02ca, 0x02c7, 0x02cb, 0x02d9};
+      for (p = syllables[i].start; p != syllables[i].end; ++p) {
+        unsigned symbol = zhuyin_symbol(*p);
+        if (!symbol) symbol = marks[zhuyin_tone(*p)];
+        if (symbol) append_unicode(out, capacity, symbol);
+      }
+    }
+  }
 }
 
 /* 平假名與片假名共用羅馬字表。常用的赫本式與訓令式拼法落在同一個假名。 */

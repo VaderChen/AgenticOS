@@ -59,11 +59,19 @@ install_system() (
     fi
     echo agenticos > "$root/etc/hostname"
     for level in sysinit boot shutdown; do cp -a "/etc/runlevels/$level" "$root/etc/runlevels/"; done
+    ln -snf /etc/init.d/cgroups "$root/etc/runlevels/sysinit/cgroups"
     printf 'auto lo\niface lo inet loopback\n\nauto eth0\niface eth0 inet dhcp\n' > "$root/etc/network/interfaces"
     ln -s /etc/init.d/networking "$root/etc/runlevels/default/networking"
     tar -czf "$state/target.tar.gz" -C "$root" etc
     candidates > fresh; grep -Fxq "$selection" fresh
-    ERASE_DISKS="$dev" USE_EFI=1 BOOTLOADER=grub DEFAULT_DISK=none setup-disk -m sys -s 0 -o "$state/target.tar.gz" "$dev" < /dev/null
+    # 保留管理員提供的核心參數，並讓 Alpine 的核心啟用資源壓力統計。
+    kernel_options=${KERNELOPTS:-quiet}
+    case " $kernel_options " in
+        *' psi='*) ;;
+        *) kernel_options="$kernel_options psi=1" ;;
+    esac
+    ERASE_DISKS="$dev" USE_EFI=1 BOOTLOADER=grub DEFAULT_DISK=none KERNELOPTS="$kernel_options" \
+        setup-disk -m sys -s 0 -o "$state/target.tar.gz" "$dev" < /dev/null
     /usr/local/libexec/agenticos-admin-target first-install "$dev"
 )
 # 網路設好後可由安裝程式取得 Alpine 基底套件。介面尚未就緒時由 Wi-Fi 視窗處理。

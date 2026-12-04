@@ -12,8 +12,8 @@ AgenticOS는 홈 화면에서 AI 비서와 대화할 수 있는 Linux 운영 체
 
 | 기기 | 설치 미디어 | 크기 |
 | --- | --- | ---: |
-| Intel 또는 AMD x64 UEFI PC, x64 가상 머신 | [x64 표준 ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/X64/standard/AgenticOS-X64-standard.iso) | 358.3 MiB |
-| ARM64 UEFI 가상 머신 | [ARM64 표준 ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/ARM64/standard/AgenticOS-ARM64-standard.iso) | 381.4 MiB |
+| Intel 또는 AMD x64 UEFI PC, x64 가상 머신 | [x64 표준 ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/X64/standard/AgenticOS-X64-standard.iso) | 361.3 MiB |
+| ARM64 UEFI 가상 머신 | [ARM64 표준 ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/ARM64/standard/AgenticOS-ARM64-standard.iso) | 384.7 MiB |
 | Lenovo Tab P10(루트 권한 필요, 참고용) | [태블릿 설치, USB 복구 및 OTA](ota/README.md) | 보드 패키지에 따라 다름 |
 
 두 ISO 모두 해당 아키텍처의 UEFI 가상 머신에서 부팅하고 설치 마법사의 개발 도구 선택 화면까지 확인했습니다. P10은 전용 커널과 부팅 이미지를 사용해 내장 eMMC에서 부팅합니다.

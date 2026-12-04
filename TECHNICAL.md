@@ -419,9 +419,9 @@ HTTPS 執行 HEAD 並回報狀態碼。SSH 驗證主機公鑰及登入，SFTP �
 
 ### 桌面輸入法
 
-狀態列的鍵盤選單依系統語言提供輸入法。繁體中文提供倉頡和大千式注音，日文提供羅馬字轉平假名與片假名，韓文提供羅馬字轉韓文。單按左或右 Shift 可在英文與所選輸入法間切換，Shift 搭配字母仍用於大寫。
+狀態列的鍵盤選單依系統語言提供輸入法。繁體中文提供倉頡、注音（大千式）與智慧注音，日文提供羅馬字轉平假名與片假名，韓文提供羅馬字轉韓文。單按左或右 Shift 可在英文與所選輸入法間切換，Shift 搭配字母仍用於大寫。
 
-注音可輸入聲調後按 1 至 5 選字，按 Tab 翻頁。日文按 Tab 切換假名，日文與韓文按 Enter 或空白鍵確認組字。桌面的可編輯欄位可用 Ctrl+C 和 Ctrl+V。終端機的 Ctrl+V 貼上單行文字，Ctrl+C 中斷前景程式。
+注音（大千式）可輸入聲調後按 1 至 5 選字，按 Tab 翻頁。智慧注音沿用大千鍵位，每個音節以聲調收尾，一聲按空白鍵。它使用內建詞頻判斷前後詞組，預覽會隨後續輸入重新選字。按 Enter 確認組字，也可在音節結束後再按一次空白。日文按 Tab 切換假名，日文與韓文按 Enter 或空白鍵確認組字。桌面的可編輯欄位可用 Ctrl+C 和 Ctrl+V。終端機的 Ctrl+V 貼上單行文字，Ctrl+C 中斷前景程式。
 
 ### 活動監視器
 
@@ -643,7 +643,7 @@ cgroup v2 的可見上限附帶 `source_parent_levels`，0 代表該群組本身
 
 要查容器或服務是否受到區塊 I/O 限速，可問 Agent「查這個 PID 的控制群組磁碟限速」，或執行 `agenticos-monitor io-cgroup PID --json`。將 PID 換成 `self` 可查看執行工具所在群組。結果按裝置主次編號列出核心回報的累計讀寫位元組、請求數、每秒位元組及 IOPS 上限。cgroup v2 另列每個限額在可讀階層中的最小值、它的來源層級，以及可用的 I/O 壓力資料。隱藏的上層與同群組的其他工作仍會影響實際吞吐量。cgroup v1 顯示本群組節流規則及計數來源。若有 `next_cursor`，以相同 PID 加上該游標讀取下一頁。[Linux cgroup v2 I/O 介面](https://docs.kernel.org/admin-guide/cgroup-v2.html#io-interface-files) · [Linux cgroup v1 區塊 I/O](https://docs.kernel.org/admin-guide/cgroup-v1/blkio-controller.html) · [Linux PSI](https://docs.kernel.org/accounting/psi.html)
 
-可問 Agent「取樣 PID 123 的程序群組等待壓力」，或執行 `agenticos-monitor cgroup-pressure PID --sample --json`。用 `self` 查執行工具的 cgroup v2。`some` 代表至少一項工作在等待，`full` 代表所有非閒置工作均在等待。結果涵蓋整個群組及其子群組。以實際經過的時間和累計微秒數計算區間百分比。計數回落、超出取樣時間或資料缺失時，對應讀值為 `null` 或省略。省略 `--sample` 可直接讀取核心的 10、60、300 秒平均與累計值。標準版可用開機參數 `psi=1` 啟用 PSI，並使用已掛載的 cgroup v2。核心沒有提供群組 PSI 時，工具會顯示可讀狀態。全機壓力可透過 `agenticos-monitor pressure` 查詢。[Linux cgroup v2 PSI](https://docs.kernel.org/accounting/psi.html#cgroup2-interface)
+可問 Agent「取樣 PID 123 的程序群組等待壓力」，或執行 `agenticos-monitor cgroup-pressure PID --sample --json`。用 `self` 查執行工具的 cgroup v2。`some` 代表至少一項工作在等待，`full` 代表所有非閒置工作均在等待。結果涵蓋整個群組及其子群組。以實際經過的時間和累計微秒數計算區間百分比。計數回落、超出取樣時間或資料缺失時，對應讀值為 `null` 或省略。省略 `--sample` 可直接讀取核心的 10、60、300 秒平均與累計值。x64 與 ARM64 標準版新安裝預設以 `psi=1` 啟用 PSI，並由 OpenRC 在開機時掛載 cgroup v2。既有安裝沿用原本的開機設定，核心未提供群組 PSI 時，工具會回報可讀狀態。全機壓力可透過 `agenticos-monitor pressure` 查詢。[Linux cgroup v2 PSI](https://docs.kernel.org/accounting/psi.html#cgroup2-interface)
 
 在 ARM64 HVF 與 x64 TCG 的 6.18.66 核心啟用 PSI 與 cgroup v2，以兩項 CPU 工作測試同一個限額為四分之一個 CPU 的群組。各取樣約一秒，CPU `some` 從閒置時的 0.00% 和 0.02%，上升到 87.49% 和 91.04%。兩個環境也核對同一份 I/O PSI 格式。Local_NVidia 則以實機驗證無 cgroup v2 隸屬時的回報。
 
