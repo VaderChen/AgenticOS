@@ -27,7 +27,13 @@ const char *app_view_title(void) { return title; }
 void app_view_poll(void) {
   bool visible = is_web && window_content_visible(WIN_CONTENT);
   webview_set_visible(!is_web || visible);
-  if (webview_poll_frame() && visible)
+  unsigned w = 0, h = 0;
+  const uint32_t *previous = visible ? webview_pixels(&w, &h) : NULL;
+  if (!webview_poll_frame() || !visible)
+    return;
+  unsigned next_w, next_h;
+  const uint32_t *pixels = webview_pixels(&next_w, &next_h);
+  if (w != next_w || h != next_h || !linux_refresh_image_layer(previous, pixels, w * h))
     desktop_invalidate();
 }
 void app_view_close(void) {

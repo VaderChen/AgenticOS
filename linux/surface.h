@@ -26,6 +26,8 @@ struct OrbSpec;
 void linux_orb_frame(struct OrbSpec *out);
 void linux_blit_rgb(int x,int y,int w,int h,const uint32_t *pixels,unsigned sw,unsigned sh);
 const uint32_t *linux_layer_info(unsigned *pixels, unsigned *rgba);
+/* 只在既有桌面仍能以同一組圖層索引呈現時，排入一次合成。 */
+bool linux_refresh_image_layer(const uint32_t *previous, const uint32_t *pixels, unsigned count);
 uint32_t linux_display_pixel(unsigned x,unsigned y);
 void desktop_release_pointer(void);
 void linux_pointer(int x, int y, bool down, bool show_cursor);

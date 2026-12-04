@@ -20,8 +20,40 @@ void occlusion_begin(uint32_t *panel, int w, int h) {
   activity_begin(0);
   layer = NULL;
   layer_count = layer_rgba = 0;
+  layer_blended = layer_refresh_pending = false;
   memset(panel, 0, (size_t)w * h * sizeof *panel);
   rect(0, 0, width, height, NAV);
+}
+
+void check_retained_layer(uint32_t *panel, int w, int h) {
+  const uint32_t before[] = {0x102030, 0x142434, 0x182838, 0x1c2c3c};
+  uint32_t after[] = {0xabcdef, 0x445566, 0x778899, 0xaabbcc};
+  occlusion_begin(panel, w, h);
+  linux_image_blit(12, 18, 2, 2, before, 2, false);
+  dirty = true;
+  assert(!linux_refresh_image_layer(before, after, 4));
+  dirty = false;
+  assert(!linux_refresh_image_layer(before, after, 3));
+  assert(!linux_refresh_image_layer(after, after, 4));
+  linux_blend(12, 18, 0xffffff, 255);
+  assert(linux_refresh_image_layer(before, after, 4) && layer_refresh_pending);
+  assert(linux_display_pixel(12, 18 + LINUX_STATUS_HEIGHT) == 0xffffff);
+  assert(linux_display_pixel(13, 18 + LINUX_STATUS_HEIGHT) == after[1]);
+  after[1] ^= 0xffffff;
+  assert(linux_refresh_image_layer(after, after, 4));
+  assert(linux_display_pixel(13, 18 + LINUX_STATUS_HEIGHT) == after[1]);
+
+  for (unsigned mode = 0; mode < 3; mode++) {
+    occlusion_begin(panel, w, h);
+    linux_image_blit(12, 18, 2, 2, before, 2, false);
+    if (mode == 0)
+      linux_blend(12, 18, 0xffffff, 128);
+    else if (mode == 1)
+      linux_blend_row(12, 18, 0xffffff, (const uint8_t[]){128}, 1);
+    else
+      linux_coverage(12, 18, 0xffffff, UINT64_C(0x00000000ffffffff));
+    assert(!linux_refresh_image_layer(before, after, 4) && !layer_refresh_pending);
+  }
 }
 
 void occlusion_finish(uint32_t *out) {

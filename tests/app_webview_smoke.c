@@ -8,6 +8,8 @@
 static struct Window content;
 static unsigned images, errors, waiting_indicators, closed, invalidations;
 static bool visible = true;
+static bool accept_layer_refresh, indexed_layer;
+static unsigned layer_refreshes;
 static bool gpu_pending, gpu_online, scene_fails;
 static unsigned scene_renders;
 static const uint32_t triangle_frame[16] = {0x12345678};
@@ -48,11 +50,21 @@ void linux_image_blit(int x, int y, int w, int h, const unsigned *p, unsigned st
   if (rgba) assert(w == 4 && h == 4 && stride == 4 && p[0] == triangle_frame[0]);
   images++;
   shown = p;
+  indexed_layer = !rgba;
 }
 void linux_blit_rgb(int x, int y, int w, int h, const uint32_t *p, unsigned sw, unsigned sh) {
   (void)x; (void)y; (void)w; (void)h; (void)sw; (void)sh;
   images++;
   shown = p;
+  indexed_layer = false;
+}
+bool linux_refresh_image_layer(const uint32_t *previous, const uint32_t *pixels, unsigned count) {
+  if (!accept_layer_refresh || !indexed_layer || previous != shown)
+    return false;
+  assert(pixels && count == 16);
+  shown = pixels;
+  layer_refreshes++;
+  return true;
 }
 bool graphics_starting(void) { return gpu_pending; }
 const char *graphics_device(void) { return gpu_online ? "測試 GPU" : NULL; }
@@ -118,6 +130,39 @@ static int open_app(void) {
   struct WebPacket load = expect(sockets[1], WEB_LOAD);
   assert(load.x == 4 && load.y == 4);
   return sockets[1];
+}
+
+static void check_layer_refresh(void) {
+  int peer = open_app();
+  const struct WebPacket packet = {WEB_FRAME_DMA, 4, 4, 16 * sizeof(uint32_t)};
+  uint32_t pixels[16] = {0x102030};
+  unsigned redraws = invalidations, updates = layer_refreshes;
+  deliver(peer, &packet, sizeof packet);
+  deliver(peer, pixels, sizeof pixels);
+  expect(peer, WEB_ACK);
+  assert(invalidations == redraws + 1 && layer_refreshes == updates);
+  app_view_draw(4, 4);
+  const uint32_t *old = shown;
+  assert(indexed_layer && shown[0] == pixels[0]);
+  accept_layer_refresh = true;
+  pixels[0] ^= 0xffffff;
+  deliver(peer, &packet, sizeof packet);
+  deliver(peer, pixels, sizeof pixels);
+  expect(peer, WEB_ACK);
+  assert(shown != old && shown[0] == pixels[0]);
+  assert(invalidations == redraws + 1 && layer_refreshes == updates + 1);
+
+  app_view_draw(5, 4);
+  expect(peer, WEB_RESIZE);
+  assert(!indexed_layer);
+  pixels[0] ^= 0x010101;
+  deliver(peer, &packet, sizeof packet);
+  deliver(peer, pixels, sizeof pixels);
+  expect(peer, WEB_ACK);
+  assert(invalidations == redraws + 2 && layer_refreshes == updates + 1);
+  accept_layer_refresh = false;
+  app_view_close();
+  close(peer);
 }
 
 static void check_hidden(void) {
@@ -361,6 +406,7 @@ int main(void) {
   check_stalled_guest();
   check_worker_cleanup();
   check_3d_startup();
-  puts("WebView 輸入、背景畫格、重開、預熱、引擎回收與 3D 視窗繪圖復原通過。");
+  check_layer_refresh();
+  puts("WebView 輸入、背景畫格、重開、預熱、引擎回收、圖層更新與 3D 視窗繪圖復原通過。");
   return 0;
 }

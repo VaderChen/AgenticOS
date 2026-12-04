@@ -229,12 +229,26 @@ bool desktop_recording(void){return recording;}
 void linux_orb_frame(struct OrbSpec *out) { *out=gpu_orb; }
 static const uint32_t *layer;
 static unsigned layer_count,layer_rgba;
+static bool layer_blended, layer_refresh_pending;
 const uint32_t *linux_layer_info(unsigned *n,unsigned *rgba){*n=layer_count;*rgba=layer_rgba;return layer;}
-static uint32_t surface_color(uint32_t p){
+bool linux_refresh_image_layer(const uint32_t *previous, const uint32_t *pixels, unsigned count) {
+    if (dirty || !previous || !pixels || layer != previous || layer_count != count || layer_blended)
+        return false;
+    layer = pixels;
+    layer_refresh_pending = true;
+    return true;
+}
+static inline uint32_t resolve_layer_color(uint32_t p, bool blending) {
     unsigned i=p&0xffffff;
-    if(p>>24==254 && i<layer_count){p=layer[i]; if(layer_rgba)p=((p&255)<<16)|(p&0xff00)|((p>>16)&255);}
+    if (p >> 24 == 254 && i < layer_count) {
+        /* 原生半透明像素會保存混色後的 RGB，下次更新圖層時必須重算。 */
+        if (blending) layer_blended = true;
+        p = layer[i];
+        if (layer_rgba) p = ((p & 255) << 16) | (p & 0xff00) | ((p >> 16) & 255);
+    }
     return p&0xffffff;
 }
+static uint32_t surface_color(uint32_t p) { return resolve_layer_color(p, false); }
 static uint32_t status_under(unsigned x, unsigned y) {
     const unsigned stride=display->stride;
     unsigned base=(LINUX_STATUS_HEIGHT+y/4)*stride;
@@ -526,7 +540,7 @@ void linux_blend(int x,int y,unsigned rgb,uint8_t alpha){
     uint32_t *pixel=&canvas[(size_t)y*canvas_stride()+x];
     uint32_t *slot=edge_slot(x,edge_row(y),false);
     if(slot)*slot=0;
-    *pixel=blend_color(drawing_bar?*pixel:surface_color(*pixel),color(rgb),alpha);
+    *pixel=blend_color(drawing_bar?*pixel:resolve_layer_color(*pixel,alpha<255),color(rgb),alpha);
 }
 /* 同一列共用裁切與色序，透明樣本保留底圖既有的反鋸齒輪廓。 */
 void linux_blend_row(int x, int y, unsigned rgb, const uint8_t *alpha, int count) {
@@ -549,7 +563,8 @@ void linux_blend_row(int x, int y, unsigned rgb, const uint8_t *alpha, int count
             unsigned a = alpha[col - x];
             if (!a) continue;
             if (slots) slots[col - left] = 0;
-            row[col] = a == 255 ? solid : blend_color(drawing_bar ? row[col] : surface_color(row[col]), fg, a);
+            row[col] = a == 255 ? solid :
+                blend_color(drawing_bar ? row[col] : resolve_layer_color(row[col], true), fg, a);
         }
         left = end;
     }
@@ -560,7 +575,7 @@ void linux_coverage(int x,int y,unsigned rgb,uint64_t samples){
     if(!samples || !inside_canvas(x,y))return;
     unsigned row=edge_row(y);
     uint32_t *pixel=&canvas[(size_t)y*canvas_stride()+x], original=*pixel;
-    uint32_t fg=color(rgb),bg=drawing_bar?original:surface_color(original);
+    uint32_t fg=color(rgb),bg=drawing_bar?original:resolve_layer_color(original,true);
     *pixel=blend_color(bg,fg,(__builtin_popcountll(samples)*255+32)/64);
     uint32_t *slot=edge_slot(x,row,true);
     if(!slot)return;
@@ -1193,6 +1208,7 @@ static void draw(void) {
     activity_begin(hal.millis());
     begin_edges();
     layer=NULL;layer_count=layer_rgba=0;
+    layer_blended = false;
     gpu_orb=(struct OrbSpec){0};
     if (power_waiting()) {
         rect(0,0,width,height,ORB_SKY);
@@ -2314,10 +2330,11 @@ static void present_screen(void) {
     }
 #ifdef AGENTICOS_LINUX
     bool activity_changed = !dirty && activity_animate(desktop_pixels, display->stride, now);
-    bool local_overlays = !dirty && !animation_only && (moved || caret_changed);
+    if (layer_refresh_pending) animation_only = false;
+    bool local_overlays = !dirty && !animation_only && (moved || caret_changed || layer_refresh_pending);
     bool activity_only = activity_changed && !moved && !caret_changed && !animation_only;
     if (activity_changed || caret_changed) animation_only = false;
-    bool changed = dirty || moved || animation_only || activity_changed || caret_changed;
+    bool changed = dirty || moved || animation_only || activity_changed || caret_changed || layer_refresh_pending;
     bool drawing=dirty;
     static struct Region last_pointer;
     struct Region pointer=pointer_visible ? (struct Region){pointer_x,pointer_y,CURSOR_WIDTH,CURSOR_HEIGHT}
@@ -2356,6 +2373,7 @@ static void present_screen(void) {
         if (pointer_visible) cursor_overlay(saved, true);
         last_pointer = pointer;
         moved = false;
+        layer_refresh_pending = false;
         if (drawing && power_needs_frame()) {
             linux_surface_sync();
             power_frame_presented();

@@ -26,6 +26,7 @@ const Hardware hal = {.millis = milliseconds};
 void occlusion_begin(uint32_t *panel, int w, int h);
 void occlusion_finish(uint32_t *out);
 uint64_t occlusion_edges_hash(void);
+void check_retained_layer(uint32_t *panel, int w, int h);
 
 static uint64_t nanos(void) {
   struct timespec t;
@@ -121,6 +122,7 @@ int main(int argc, char **argv) {
   compare = argc == 2 && !strcmp(argv[1], "--compare");
   measure = argc == 2 && !strcmp(argv[1], "--measure");
   assert(argc == 1 || dump || compare || measure);
+  check_retained_layer(panel, W, H);
   windows_size(W, H - LINUX_STATUS_HEIGHT);
   for (unsigned i = 0; i < W * H; ++i) {
     chrome_frame[i] = i * 87 + 0x123456;
