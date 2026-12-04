@@ -93,40 +93,36 @@ struct Span { unsigned start, end; };
 struct LayerRow {
   struct Span columns;
   unsigned first_index;
-  /* 圖層索引只有 24 位元，可保留既有列大小並記錄驗證狀態。 */
-  unsigned end_index : 30, order : 2;
+  /* 圖層索引只有 24 位元，在同一個字內記錄是否連續。 */
+  unsigned end_index : 31, sequential : 1;
 };
 
 _Static_assert(sizeof(struct LayerRow) == 4 * sizeof(unsigned), "layer row size");
 
 /* 只在桌面像素或圖層的有無改變時，重新記錄該列引用的索引。遮擋或不連續索引都適用。 */
 static struct LayerRow layer_row(const uint32_t *pixels, unsigned width) {
-  struct Span columns = {width, 0}, indices = {UINT32_MAX, 0};
-  for (unsigned x = 0; x < width; x++) {
-    if (pixels[x] >> 24 != 254) continue;
-    unsigned index = pixels[x] & 0xffffff;
-    if (!columns.end) columns.start = x;
-    columns.end = x + 1;
+  unsigned left = layer_prefix(pixels, width, GFX_LAYER_INDEX_COUNT);
+  if (left == width) return (struct LayerRow){{width, 0}, UINT32_MAX, 0, 0};
+  unsigned right = layer_end(pixels, left, width, GFX_LAYER_INDEX_COUNT);
+  struct Span columns = {left, right};
+  unsigned first = pixels[left] - GFX_LAYER_TAG;
+  if (sequential_layer_refs(pixels + left, right - left))
+    return (struct LayerRow){columns, first, first + right - left, 1};
+  struct Span indices = {first, first + 1};
+  for (unsigned x = left + 1; x < right; x++) {
+    unsigned index = pixels[x] - GFX_LAYER_TAG;
+    if (index >= GFX_LAYER_INDEX_COUNT) continue;
     if (index < indices.start) indices.start = index;
     if (index >= indices.end) indices.end = index + 1;
   }
   return (struct LayerRow){columns, indices.start, indices.end, 0};
 }
 
-/* 只在來源列未變、圖層有更新時驗證索引。使用期間只有該列重畫才需再次驗證。 */
-static bool contiguous_indices(struct LayerRow *row, const uint32_t *pixels) {
-  enum { CONTIGUOUS = 1, MIXED = 2 };
-  if (!row->order) {
-    unsigned count = row->columns.end - row->columns.start;
-    row->order = MIXED;
-    if (row->end_index - row->first_index == count) {
-      uint32_t different = 0, first = 0xfe000000u | row->first_index;
-      for (unsigned i = 0; i < count; i++)
-        different |= pixels[row->columns.start + i] ^ (first + i);
-      if (!different) row->order = CONTIGUOUS;
-    }
-  }
-  return row->order == CONTIGUOUS;
+/* 來源寫入與原有圖層無交集時，只有新寫入的圖層引用會使該列失效。 */
+static bool affects_layer_row(const struct LayerRow *row, const uint32_t *pixels, struct Span written) {
+  if (written.start < row->columns.end && written.end > row->columns.start) return true;
+  unsigned count = written.end - written.start;
+  return layer_prefix(pixels + written.start, count, GFX_LAYER_INDEX_COUNT) < count;
 }
 
 /* 來源列相同，只有位於有效圖層範圍的編碼像素需要取色。 */
@@ -304,7 +300,10 @@ struct Region graphics_damage_from(struct DamageHistory *d,
       uint32_t *previous = d->screen + offset;
       bool same = !written.end || same_pixels(row + written.start, previous + written.start,
                                               written.end - written.start);
-      if (f->layer_pixels && (!d->count || !same)) rows[y] = layer_row(row, f->sw);
+      if (f->layer_pixels && (!d->count ||
+          (!same && (!source || written.end - written.start == f->sw ||
+                     affects_layer_row(&rows[y], row, written)))))
+        rows[y] = layer_row(row, f->sw);
       bool orb_row=orb_changed && (orb_covers_row(&old_orb, y) || orb_covers_row(&f->orb, y));
       bool raw_only = !orb_row && delta.start == delta.end;
       struct Span columns = {0, f->sw};
@@ -319,7 +318,7 @@ struct Region graphics_damage_from(struct DamageHistory *d,
           unsigned first = rows[y].first_index, end = rows[y].end_index;
           unsigned start_index = first < delta.start ? delta.start : first;
           unsigned end_index = end > delta.end ? delta.end : end;
-          if (contiguous_indices(&rows[y], row)) {
+          if (rows[y].sequential) {
             columns.end = columns.start + (end_index - first);
             columns.start += start_index - first;
             current = layer + start_index;

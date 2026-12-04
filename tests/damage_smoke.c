@@ -283,7 +283,38 @@ static void check_contiguous_layer_rows(void) {
     free(h.layer);free(h.screen);
 }
 
+/* 局部寫入碰到新舊圖層引用時，後續只更新圖層也要找到正確的欄位。 */
+static void check_sparse_layer_rows(void) {
+    enum { W=137, H=3, N=32, Y=1 };
+    uint32_t pixels[W*H]={0}, layer[N]={0};
+    struct FrameSpec f={.sw=W,.sh=H,.dw=W,.dh=H,.layer_pixels=N};
+    struct DamageHistory h={0};
+    struct DamageRegions areas;
+    for (unsigned x=21;x<43;x++) pixels[Y*W+x]=0xfe000000u | (x-21);
+    graphics_damage_regions(&h,&f,pixels,layer,&areas);
+
+    const unsigned columns[]={105,93,93,21,2,2};
+    const unsigned values[]={0x502040,0xfe000015u,GFX_ORB_PIXEL,0xe3aa29,0xfeffffffu,0xc21184};
+    const unsigned width[]={1,52,1,1,1,1};
+    for (unsigned i=0;i<sizeof columns/sizeof *columns;i++) {
+        unsigned x=columns[i];
+        unsigned y=i>=4?2:Y;
+        pixels[y*W+x]=values[i];
+        struct DamageRegions source={.count=1,.areas={{x,y,1,1}}};
+        struct Region r=graphics_damage_from(&h,&f,pixels,layer,&areas,&source);
+        assert(r.x==x && r.y==y && r.w==1 && r.h==1);
+        layer[21]++;
+        source.count=0;
+        r=graphics_damage_from(&h,&f,pixels,layer,&areas,&source);
+        assert(r.x==42 && r.y==Y && r.w==width[i] && r.h==1);
+    }
+    assert(!memcmp(h.screen,pixels,sizeof pixels));
+    assert(!memcmp(h.layer,layer,sizeof layer));
+    free(h.layer);free(h.screen);
+}
+
 int main(void){
+    check_sparse_layer_rows();
     check_contiguous_layer_rows();
     check_history_between_spans();
     check_known_source();
