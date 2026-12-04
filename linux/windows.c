@@ -12,6 +12,8 @@
 #include "icons.h"
 #include "power.h"
 #include "coverage.h"
+#include "collection.h"
+#include "keyboard.h"
 #include "strings.h"
 #include "surface.h"
 #include "shell-menu.h"
@@ -26,6 +28,13 @@ enum { WINDOW_RADIUS = 10, EDGE_GRAB = 9 };
 enum { EDGE_LEFT = 1, EDGE_RIGHT = 2, EDGE_TOP = 4, EDGE_BOTTOM = 8 };
 struct RectBounds { int left, top, right, bottom; };
 static struct RectBounds grabbed;
+enum { SWITCHER_ROW = 40, SWITCHER_HEADER = 42, SWITCHER_FOOT = 10 };
+static struct {
+  enum WinId ids[WIN_COUNT];
+  int count, selected, first;
+  bool hold_alt;
+  struct ScrollBarInput scroll;
+} switcher;
 
 void window_draw_loading(enum WinId id, const char *stage, uint64_t started, int width) {
   uint64_t now = hal.millis();
@@ -182,6 +191,7 @@ enum WinId window_focus(void) {
   return WIN_NONE;
 }
 void window_open(enum WinId id) {
+  windows_switcher_cancel();
   struct Window *p = &windows[id];
   if (!p->open) {
     bool large = id == WIN_INSTALL || id == WIN_WIFI || id == WIN_BLUETOOTH || id == WIN_APPS || id == WIN_CONSOLE ||
@@ -232,6 +242,14 @@ void window_close(enum WinId id) {
     files_close();
   }
   windows[id].open = windows[id].minimized = windows[id].maximized = false;
+  for (int i = 0; i < switcher.count; ++i) {
+    if (switcher.ids[i] != id) continue;
+    --switcher.count;
+    for (int j = i; j < switcher.count; ++j) switcher.ids[j] = switcher.ids[j+1];
+    if (i < switcher.selected || switcher.selected == switcher.count) --switcher.selected;
+    if (!switcher.count) switcher.scroll = (struct ScrollBarInput){0};
+    break;
+  }
   if (id == WIN_MONITOR) monitor_close();
   if (id == WIN_HARDWARE) hardware_close();
   if (id == WIN_TOOL_LOG) tool_log_clear();
@@ -494,4 +512,189 @@ bool windows_move(int x, int y, bool down) {
   }
   if (!down) drag = WIN_NONE;
   return true;
+}
+
+bool windows_switcher_active(void) { return switcher.count > 0; }
+
+bool windows_switcher_available(void) {
+  for (int id = 0; id < WIN_COUNT; ++id)
+    if (windows[id].open) return true;
+  return false;
+}
+
+void windows_switcher_open(bool hold_alt,bool reverse) {
+  if (power_waiting() || screen_guard_active() || sh < SWITCHER_HEADER+SWITCHER_ROW+30) return;
+  if (windows_switcher_active()) return;
+  enum WinId focus = window_focus();
+  if (focus != WIN_NONE) switcher.ids[switcher.count++] = focus;
+  for (int i = WIN_COUNT-1; i >= 0; --i) {
+    enum WinId id = order[i];
+    if (id != focus && windows[id].open) switcher.ids[switcher.count++] = id;
+  }
+  if (!switcher.count) return;
+  drag = WIN_NONE;
+  switcher.hold_alt = hold_alt;
+  switcher.first = 0;
+  switcher.selected = hold_alt && focus != WIN_NONE && switcher.count > 1 ?
+                      (reverse ? switcher.count-1 : 1) : 0;
+  switcher.scroll = (struct ScrollBarInput){0};
+  desktop_invalidate();
+}
+
+void windows_switcher_cancel(void) {
+  if (!windows_switcher_active()) return;
+  switcher.count = 0;
+  switcher.scroll = (struct ScrollBarInput){0};
+  desktop_invalidate();
+}
+
+struct SwitcherLayout {
+  struct ControlRect panel, close;
+  struct ListView list;
+  struct ScrollBar bar;
+};
+
+static struct SwitcherLayout switcher_layout(void) {
+  int width = bound(sw-24,1,470);
+  int rows = bound((sh-SWITCHER_HEADER-SWITCHER_FOOT-24)/SWITCHER_ROW,1,8);
+  if (rows > switcher.count) rows = switcher.count;
+  int height = SWITCHER_HEADER+rows*SWITCHER_ROW+SWITCHER_FOOT;
+  struct ControlRect box = {(sw-width)/2,(sh-height)/2,width,height};
+  int gutter = switcher.count > rows ? 24 : 0;
+  struct ListView list = list_view((struct ControlRect){box.x+10,box.y+SWITCHER_HEADER,
+                                   box.w-20-gutter,rows*SWITCHER_ROW},SWITCHER_ROW);
+  int last = (int)scroll_last((size_t)switcher.count,(size_t)rows);
+  switcher.first = bound(switcher.first,0,last);
+  switcher.first = bound(switcher.first,switcher.selected-rows+1,switcher.selected);
+  return (struct SwitcherLayout){
+    box,
+    {box.x+box.w-37,box.y+7,28,28},
+    list,
+    scroll_bar((struct ControlRect){box.x+box.w-29,list.area.y,20,list.area.h},
+               (size_t)switcher.count,(size_t)rows,(size_t)switcher.first)
+  };
+}
+
+static void switcher_choose(int index) {
+  int previous = switcher.first;
+  switcher.selected = bound(index,0,switcher.count-1);
+  switcher_layout();
+  if (previous != switcher.first) scroll_bar_show(&switcher.scroll,hal.millis());
+  desktop_invalidate();
+}
+
+static void switcher_activate(int index) {
+  const enum WinId id = switcher.ids[index];
+  windows_switcher_cancel();
+  if (!windows[id].open || screen_guard_active() || power_waiting()) return;
+  if (id != window_focus()) {
+    desktop_discard_input();
+    if (keyboard_visible()) keyboard_toggle();
+  }
+  window_open(id);
+}
+
+static enum Icon switcher_icon(enum WinId id) {
+  switch (id) {
+  case WIN_FILES: return IC_FOLDER;
+  case WIN_APPS: case WIN_CONTENT: return IC_APPS;
+  case WIN_TERMINAL: case WIN_CONSOLE: return IC_CONSOLE;
+  case WIN_BROWSER: return IC_BROWSER;
+  case WIN_MONITOR: return IC_MONITOR;
+  case WIN_PLANS: return IC_PLAN;
+  case WIN_SETTINGS: return IC_SETTINGS;
+  case WIN_VAULT: return IC_LOCK;
+  default: return IC_RESTORE;
+  }
+}
+
+void windows_switcher_draw(void) {
+  if (!windows_switcher_active()) return;
+  struct SwitcherLayout layout = switcher_layout();
+  struct ControlRect box = layout.panel;
+  linux_protect_browser_frame();
+  rounded(box.x,box.y+3,box.w,box.h,10,CONTROL_EDGE);
+  control_card(box.x,box.y,box.w,box.h);
+  row_label(box.x+14,box.y,box.w-58,SWITCHER_HEADER,tr(T_window_switcher),INK,1,false);
+  linux_icon(IC_CLOSE,layout.close.x+6,layout.close.y+6,16,DIM,0);
+  for (int i = 0; i < layout.list.rows; ++i) {
+    int index = switcher.first+i;
+    enum WinId id = switcher.ids[index];
+    struct ControlRect row = list_view_row(layout.list,i);
+    list_view_row_draw(row,index == switcher.selected,index%2 != 0);
+    linux_icon(switcher_icon(id),row.x+10,row.y+10,20,ACCENT,0);
+    int end = row.x+row.w-10;
+    if (windows[id].minimized) {
+      const char *state = tr(T_window_minimized);
+      int width = text_width(state);
+      row_label(end-width,row.y,width,row.h,state,DIM,1,false);
+      end -= width+10;
+    }
+    row_label(row.x+42,row.y,end-row.x-42,row.h,window_title(id),INK,1,false);
+  }
+  scroll_bar_draw(layout.bar,&switcher.scroll);
+}
+
+bool windows_switcher_key(unsigned key,bool down,bool alt,bool reverse) {
+  if (!windows_switcher_active()) return false;
+  if (!down) {
+    if (switcher.hold_alt && !alt && (key == KEY_LEFT_ALT || key == KEY_RIGHT_ALT))
+      switcher_activate(switcher.selected);
+    return true;
+  }
+  if (key == KEY_ESCAPE) windows_switcher_cancel();
+  else if (key == KEY_ENTER || key == KEY_KP_ENTER) switcher_activate(switcher.selected);
+  else if (key == KEY_HOME || key == KEY_END)
+    switcher_choose(key == KEY_HOME ? 0 : switcher.count-1);
+  else if (key == KEY_TAB || key == KEY_LEFT || key == KEY_RIGHT || key == KEY_UP || key == KEY_DOWN) {
+    bool backward = key == KEY_UP || key == KEY_LEFT || (key == KEY_TAB && reverse);
+    switcher_choose((switcher.selected+switcher.count+(backward ? -1 : 1))%switcher.count);
+  }
+  return true;
+}
+
+static void switcher_scroll_to(size_t first,int rows) {
+  switcher.first = (int)first;
+  switcher.selected = bound(switcher.selected,switcher.first,switcher.first+rows-1);
+  desktop_invalidate();
+}
+
+void windows_switcher_tap(int x,int y) {
+  struct SwitcherLayout layout = switcher_layout();
+  if (!control_contains(layout.panel,x,y) || control_contains(layout.close,x,y)) {
+    windows_switcher_cancel();
+    return;
+  }
+  size_t first = (size_t)switcher.first;
+  if (scroll_bar_press(layout.bar,&switcher.scroll,x,y,hal.millis(),&first)) {
+    switcher_scroll_to(first,layout.list.rows);
+    return;
+  }
+  int row = list_view_hit(layout.list,x,y);
+  if (row >= 0) switcher_activate(switcher.first+row);
+}
+
+void windows_switcher_scroll(int x,int y,int lines) {
+  struct SwitcherLayout layout = switcher_layout();
+  if (!layout.bar.last || !control_contains(layout.panel,x,y)) return;
+  scroll_bar_show(&switcher.scroll,hal.millis());
+  switcher_scroll_to(scroll_step((size_t)switcher.first,layout.bar.last,lines),layout.list.rows);
+}
+
+void windows_switcher_hover(int x,int y) {
+  struct SwitcherLayout layout = switcher_layout();
+  if (scroll_bar_hover(layout.bar,&switcher.scroll,x,y,hal.millis())) desktop_invalidate();
+}
+
+bool windows_switcher_motion(int y,bool down) {
+  if (!switcher.scroll.dragging) return false;
+  struct SwitcherLayout layout = switcher_layout();
+  size_t first = (size_t)switcher.first;
+  if (scroll_bar_motion(layout.bar,&switcher.scroll,y,down,hal.millis(),&first))
+    switcher_scroll_to(first,layout.list.rows);
+  return true;
+}
+
+void windows_switcher_tick(uint64_t now) {
+  if (windows_switcher_active() && scroll_bar_tick(&switcher.scroll,now)) desktop_invalidate();
 }

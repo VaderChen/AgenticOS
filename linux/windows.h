@@ -41,4 +41,15 @@ bool windows_press(int x, int y,
                    void (*content)(enum WinId, int, int, int, int));
 bool windows_context(int x, int y, bool (*content)(enum WinId, int, int, int, int));
 bool windows_move(int x, int y, bool down);
+bool windows_switcher_available(void);
+bool windows_switcher_active(void);
+void windows_switcher_open(bool hold_alt, bool reverse);
+void windows_switcher_cancel(void);
+void windows_switcher_draw(void);
+bool windows_switcher_key(unsigned key, bool down, bool alt, bool reverse);
+void windows_switcher_tap(int x, int y);
+void windows_switcher_scroll(int x, int y, int lines);
+void windows_switcher_hover(int x, int y);
+bool windows_switcher_motion(int y, bool down);
+void windows_switcher_tick(uint64_t now);
 void rounded(int x, int y, int w, int h, int radius, unsigned color);

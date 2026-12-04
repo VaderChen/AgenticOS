@@ -22,11 +22,12 @@ static const struct Panel indicators[] = {
     {WIN_VOICE, IC_VOICE},       {WIN_ACCOUNT, IC_ACCOUNT},
     {WIN_USAGE, IC_USAGE},       {WIN_BLUETOOTH, IC_BLUETOOTH}, {WIN_WIFI, IC_WIFI},
     {WIN_VOLUME, IC_VOLUME}, {WIN_DISPLAY, IC_DISPLAY}, {WIN_POWER, IC_BATTERY}};
-enum { KEYBOARD_INDICATOR = 3, MENU_CONVERSATION=2, MENU_DESKTOP };
+enum { KEYBOARD_INDICATOR = 3, MENU_CONVERSATION=2, MENU_DESKTOP, MENU_SWITCHER };
 static const struct Panel system_items[] = {{WIN_ABOUT, IC_INFO},
                                             {WIN_SETTINGS, IC_SETTINGS},
                                             [MENU_CONVERSATION] = {WIN_NONE, IC_CHAT},
                                             [MENU_DESKTOP] = {WIN_NONE, IC_DISPLAY},
+                                            [MENU_SWITCHER] = {WIN_NONE, IC_RESTORE},
                                             {WIN_FILES, IC_FOLDER}, {WIN_APPS, IC_APPS},
                                             {WIN_PLANS, IC_PLAN}, {WIN_BROWSER, IC_BROWSER},
                                             {WIN_TERMINAL, IC_CONSOLE}, {WIN_MONITOR, IC_MONITOR}, {WIN_HARDWARE, IC_INFO}, {WIN_CONSOLE, IC_CONSOLE}, {WIN_OTA, IC_RELOAD},
@@ -119,46 +120,57 @@ void shell_bar_tap(int x, int w) {
   }
   desktop_invalidate();
 }
-void shell_draw_menu(void) {
+void shell_menu_close(void) {
+  if (menu_open) toggle_menu();
+}
+static int menu_row_height(int height) {
+  int fit = (height-MENU_Y-2*MENU_PAD-4)/LENGTH(system_items);
+  return fit < 20 ? 20 : fit > MENU_ROW ? MENU_ROW : fit;
+}
+void shell_draw_menu(int height) {
   if (!menu_open)
     return;
   linux_protect_browser_frame();
-  int h = 2 * MENU_PAD + LENGTH(system_items) * MENU_ROW;
+  int row = menu_row_height(height);
+  int h = 2 * MENU_PAD + LENGTH(system_items) * row;
   rounded(MENU_X - 1, MENU_Y + 3, MENU_WIDTH + 2, h + 1, 12, 0xb1b8c0);
   rounded(MENU_X - 1, MENU_Y - 1, MENU_WIDTH + 2, h + 2, 12, 0xbcc1c8);
   rounded(MENU_X, MENU_Y, MENU_WIDTH, h, 11, 0xf7f8fb);
   for (int i = 0; i < LENGTH(system_items); ++i) {
-    int y = MENU_Y + MENU_PAD + i * MENU_ROW;
+    int y = MENU_Y + MENU_PAD + i * row;
     bool selected = i == keyboard_item;
+    bool enabled = i != MENU_SWITCHER || windows_switcher_available();
     if (selected)
-      rounded(MENU_X + 5, y + 2, MENU_WIDTH - 10, MENU_ROW - 4, 7, ACCENT);
-    unsigned color = selected ? PAPER : INK;
-    linux_icon(system_items[i].icon, MENU_X + 15, y + 10, 20, color, 0);
+      rounded(MENU_X + 5, y + 2, MENU_WIDTH - 10, row - 4, 7, enabled ? ACCENT : TINT);
+    unsigned color = enabled ? (selected ? PAPER : INK) : DIM;
+    int icon = row < 26 ? row-6 : 20;
+    linux_icon(system_items[i].icon, MENU_X + 25-icon/2, y+(row-icon)/2, icon, color, 0);
     const char *title;
     if (i == MENU_CONVERSATION || i == MENU_DESKTOP) {
       title=tr(i==MENU_DESKTOP ? T_home_advanced : T_home_simple);
       if ((i==MENU_CONVERSATION) == desktop_simple())
-        linux_icon(IC_CHECK,MENU_X+MENU_WIDTH-30,y+12,16,color,0);
-    } else title=window_title(system_items[i].id);
-    label(MENU_X+46,y+12,title,color,1,MENU_X+MENU_WIDTH-30);
+        linux_icon(IC_CHECK,MENU_X+MENU_WIDTH-30,y+(row-16)/2,16,color,0);
+    } else title = i == MENU_SWITCHER ? tr(T_window_switcher) : window_title(system_items[i].id);
+    row_label(MENU_X+46,y,MENU_WIDTH-76,row,title,color,1,false);
     if (i == 1 || i == MENU_DESKTOP)
-      rect(MENU_X + 13, y + MENU_ROW - 1, MENU_WIDTH - 26, 1, LINE);
+      rect(MENU_X + 13, y + row - 1, MENU_WIDTH - 26, 1, LINE);
   }
 }
 static void select_menu(int index) {
   menu_open = false;
   if (index >= 0 && index < LENGTH(system_items)) {
     if (index==MENU_CONVERSATION || index==MENU_DESKTOP) desktop_set_mode(index==MENU_DESKTOP);
+    else if (index == MENU_SWITCHER) windows_switcher_open(false,false);
     else linux_open_panel(system_items[index].id);
   }
   desktop_invalidate();
 }
-bool shell_menu_tap(int x, int y) {
+bool shell_menu_tap(int x, int y, int height) {
   if (!menu_open)
     return false;
   int top = MENU_Y + MENU_PAD;
   int index = x >= MENU_X && x < MENU_X + MENU_WIDTH && y >= top
-                  ? (y - top) / MENU_ROW
+                  ? (y - top) / menu_row_height(height)
                   : -1;
   select_menu(index);
   return true;

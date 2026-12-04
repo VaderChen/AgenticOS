@@ -41,7 +41,7 @@ enum WifiField { WIFI_NO_FIELD, WIFI_SSID, WIFI_PASSWORD };
 static enum WifiField wifi_field;
 static char local_admin[33];
 static char ssid[33], pass[65], notice[100];
-static bool keyboard_shown, shifted, symbols, hw_shift;
+static bool keyboard_shown, shifted, symbols;
 enum { MOD_CTRL = 3, MOD_COMMAND = 12, MOD_SHIFT = 48, MOD_ALT = 192 };
 static unsigned key_modifiers;
 void input_paste_line(const char *text, void (*put)(char)) {
@@ -885,6 +885,7 @@ static bool focus_context(enum WinId id, int x, int y, int w, int h) {
 }
 bool linux_context_menu(int x, int y, int w, int h) {
   windows_size(w, h);
+  if (windows_switcher_active()) return true;
   context.open = context.files = context.folder = context_hit = false;
   if (windows_context(x, y, focus_context)) {
     if (!context_hit) return false;
@@ -1041,6 +1042,7 @@ int linux_edit_target(void) {
 bool linux_window_motion(int x, int y, bool down, int w, int h) {
   (void)w;
   (void)h;
+  if (windows_switcher_active()) return windows_switcher_motion(y,down);
   if (context_active() && context.scroll.dragging) {
     size_t first = (size_t)context.first;
     scroll_bar_motion(context_bar(context_list()),&context.scroll,y,down,hal.millis(),&first);
@@ -1091,6 +1093,10 @@ bool linux_window_motion(int x, int y, bool down, int w, int h) {
   return windows_move(x, y, down);
 }
 void linux_window_scroll_hover(int x, int y) {
+  if (windows_switcher_active()) {
+    windows_switcher_hover(x,y);
+    return;
+  }
   if (context_active()) {
     bool redraw = scroll_bar_hover(context_bar(context_list()),&context.scroll,x,y,hal.millis());
     int row = context_row_hit(x,y);
@@ -1112,6 +1118,10 @@ void linux_window_scroll_hover(int x, int y) {
   else monitor_scroll_hover(x,y,p->w-4,p->h-40);
 }
 void linux_window_scroll(int x, int y, int lines) {
+  if (windows_switcher_active()) {
+    windows_switcher_scroll(x,y,lines);
+    return;
+  }
   if (context_active()) {
     struct ScrollBar bar = context_bar(context_list());
     if (bar.last && control_contains(context.box,x,y)) {
@@ -1143,7 +1153,11 @@ void linux_window_scroll(int x, int y, int lines) {
     else monitor_scroll(x,y,p->w-4,p->h-40,lines);
   }
 }
-void linux_status_tap(int x, int w) { context.open = false; shell_bar_tap(x, w); }
+void linux_status_tap(int x, int w) {
+  context.open = false;
+  windows_switcher_cancel();
+  shell_bar_tap(x,w);
+}
 void linux_locked_status_tap(int x, int w) {
   if (shell_keyboard_hit(x, w)) keyboard_toggle();
 }
@@ -1206,13 +1220,16 @@ void keyboard_toggle(void) {
   input_caret_reset();
   desktop_invalidate();
 }
-void keyboard_reset(void) {
-  keyboard_hide();
-  hw_shift = false;
-  wifi_field = WIFI_NO_FIELD;
-  context.open = false;
+void linux_reset_input_modifiers(void) {
   key_modifiers = 0;
   desktop_reset_input_keys();
+  windows_switcher_cancel();
+}
+void keyboard_reset(void) {
+  keyboard_hide();
+  wifi_field = WIFI_NO_FIELD;
+  context.open = false;
+  linux_reset_input_modifiers();
   clipboard_clear();
   files_clear_transfer();
   input_caret_reset();
@@ -1245,8 +1262,12 @@ void linux_surface_draw(int w, int h) {
   }
   if (!desktop_simple()) shell_draw_dock(w,h);
   windows_draw(window_content);
+  if (windows_switcher_active()) {
+    windows_switcher_draw();
+    return;
+  }
   if (!keyboard_shown) {
-    shell_draw_menu();
+    shell_draw_menu(h);
     context_draw();
     return;
   }
@@ -1274,14 +1295,18 @@ void linux_surface_draw(int w, int h) {
   if (can_copy) boxed(w - 234, bar + 1, 110, 30, tr(T_clipboard_copy), false);
   if (can_paste) boxed(w - 120, bar + 1, 110, 30, tr(T_clipboard_paste), false);
   keyboard_draw(w,h,tr(!wifi_input ? T_done : wifi_field==WIFI_PASSWORD ? T_connect : T_next_step));
-  shell_draw_menu();
+  shell_draw_menu(h);
   context_draw();
 }
 bool linux_surface_tap(int x, int y, int w, int h) {
   windows_size(w, h);
+  if (windows_switcher_active()) {
+    windows_switcher_tap(x,y);
+    return true;
+  }
   if (context_tap(x, y)) return true;
   input_caret_reset();
-  if (shell_menu_tap(x, y))
+  if (shell_menu_tap(x,y,h))
     return true;
   if (keyboard_shown && y >= h - KEYBOARD_HEIGHT - KEYBOARD_BAR_HEIGHT && y < h - KEYBOARD_HEIGHT) {
     if (editable(window_focus())) {
@@ -1322,10 +1347,19 @@ bool linux_surface_key(unsigned key, bool down) {
                  key == KEY_LEFT_SHIFT ? 16 : key == KEY_RIGHT_SHIFT ? 32 :
                  key == KEY_LEFT_ALT ? 64 : key == KEY_RIGHT_ALT ? 128 : 0;
   if (mod) key_modifiers = down ? key_modifiers | mod : key_modifiers & ~mod;
+  bool ctrl = key_modifiers & MOD_CTRL, shift = key_modifiers & MOD_SHIFT;
+  bool command = key_modifiers & MOD_COMMAND, alt = key_modifiers & MOD_ALT;
+  if (windows_switcher_key(key,down,alt,shift)) return true;
+  if (key == KEY_TAB && alt && !command) {
+    if (down) {
+      context.open = false;
+      shell_menu_close();
+      windows_switcher_open(!ctrl,shift);
+    }
+    return true;
+  }
   if (context_key(key,down)) return true;
   enum WinId target = window_focus();
-  bool ctrl = key_modifiers & MOD_CTRL, shift = key_modifiers & MOD_SHIFT;
-  bool command = key_modifiers & MOD_COMMAND;
   bool clipboard_modifiers = ctrl || command;
   if (target == WIN_TERMINAL) {
     if (shell_menu_key(key, down)) return true;
@@ -1487,10 +1521,6 @@ bool linux_surface_key(unsigned key, bool down) {
   bool wifi_input = window_focus() == WIN_WIFI;
   if (!wifi_input && !monitor_input && !bluetooth_input && !provider_input && !install_input)
     return false;
-  if (key == KEY_LEFT_SHIFT || key == KEY_RIGHT_SHIFT) {
-    hw_shift = down;
-    return true;
-  }
   if (!down)
     return true;
   if (key == KEY_ESCAPE) {
@@ -1509,7 +1539,7 @@ bool linux_surface_key(unsigned key, bool down) {
     keyboard_accept();
     return true;
   }
-  char c=text_key(key,hw_shift);
+  char c=text_key(key,shift);
   if (c) character(c);
   return true;
 }
@@ -1551,6 +1581,7 @@ void linux_status_poll(void) {
   static uint64_t next;
   uint64_t t = hal.millis();
   if (context_active() && scroll_bar_tick(&context.scroll,t)) desktop_invalidate();
+  windows_switcher_tick(t);
   files_scroll_tick(t);
   tool_log_tick(t);
   plan_evidence_tick(t);

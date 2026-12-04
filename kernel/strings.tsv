@@ -215,6 +215,8 @@ brightness_unavailable	Brightness control unavailable	無法調整螢幕亮度	�
 delete_thread	Delete this conversation?	刪除這段對話？	この会話を削除しますか？	이 대화를 삭제할까요?
 delete_permanent	Deleted messages cannot be recovered.	刪除後無法復原訊息。	削除したメッセージは復元できません。	삭제한 메시지는 복구할 수 없습니다.
 cancel_action	Cancel	取消	キャンセル	취소
+window_switcher	Switch Windows	切換視窗	ウィンドウを切り替え	창 전환
+window_minimized	Minimized	已最小化	最小化済み	최소화됨
 files_title	Files	檔案	ファイル	파일
 files_home	Home folder	個人資料夾	ホームフォルダ	홈 폴더
 files_new_tab	New tab	新增分頁	新規タブ	새 탭

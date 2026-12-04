@@ -19,6 +19,7 @@
 #include "webview/client.h"
 #include "terminal.h"
 #include "vault-view.h"
+#include "windows.h"
 #include <errno.h>
 #include <dirent.h>
 #include <fcntl.h>
@@ -330,6 +331,7 @@ static void enumerate_inputs(void) {
       continue;
     }
     desktop_cancel_input_shift();
+    if (inputs[i].keys[KEY_LEFT_ALT] || inputs[i].keys[KEY_RIGHT_ALT]) windows_switcher_cancel();
     for (unsigned key = 0; key < 128; ++key) {
       if (!inputs[i].keys[key]) continue;
       bool held = false;
@@ -794,6 +796,7 @@ bool linux_set_screen(bool awake) {
   wait_for_panel();
   int mode=awake?FB_BLANK_UNBLANK:FB_BLANK_POWERDOWN;
   if (!awake) {
+    linux_reset_input_modifiers();
     desktop_release_pointer();
     /* 有些 EFI 或虛擬顯示器接受 blank 卻持續掃描最後一幀。先清除可見範圍。 */
     size_t bytes = var.bits_per_pixel / 8;
