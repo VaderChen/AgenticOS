@@ -12,6 +12,7 @@ enum {
     KEY_RIGHTBRACE = 27,
     KEY_ENTER = 28,
     KEY_LEFT_CTRL = 29,
+    KEY_A = 30,
     KEY_D = 32,
     KEY_F = 33,
     KEY_G = 34,

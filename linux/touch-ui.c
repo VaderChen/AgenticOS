@@ -84,6 +84,7 @@ static const unsigned file_captions[FILE_ACTIONS] = {
   [FILE_COPY]=T_clipboard_copy,[FILE_CUT]=T_clipboard_cut,[FILE_PASTE]=T_clipboard_paste,
   [FILE_INFO]=T_files_info,[FILE_ZIP_PACK]=T_files_zip_pack,[FILE_ZIP_UNPACK]=T_files_zip_unpack,
   [FILE_TRASH]=T_files_send_to_trash,
+  [FILE_SELECT_ALL]=T_files_select_all,
 };
 static int context_rows(void) {
   if (context.folder) return context.folder_count;
@@ -694,7 +695,8 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
   if (id == WIN_BLUETOOTH) { bluetooth_tap(x, y); return; }
   if (id == WIN_HARDWARE) { hardware_tap(x, y, w, h); return; }
   if (id == WIN_FILES) {
-    files_window_tap(x,y,w,h);
+    if (!files_selection_tap(x,y,w,h,key_modifiers&(MOD_CTRL|MOD_COMMAND),key_modifiers&MOD_SHIFT))
+      files_window_tap(x,y,w,h);
     if (!files_editor()) keyboard_hide();
     return;
   }
@@ -1403,6 +1405,11 @@ bool linux_surface_key(unsigned key, bool down) {
   }
   if (target == WIN_FILES && !files_editor() && clipboard_modifiers && key == KEY_F) {
     if (down) files_find();
+    return true;
+  }
+  if (target == WIN_FILES && clipboard_modifiers && !alt && !shift && key == KEY_A &&
+      files_can_transfer(FILE_SELECT_ALL)) {
+    if (down) files_transfer(FILE_SELECT_ALL);
     return true;
   }
   if (target == WIN_MONITOR && (clipboard_modifiers || (key_modifiers & MOD_ALT)) && key == KEY_F) {

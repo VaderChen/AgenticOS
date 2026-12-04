@@ -3,7 +3,7 @@
 #include <stdint.h>
 
 enum FileAction { FILE_COPY, FILE_CUT, FILE_PASTE, FILE_INFO, FILE_ZIP_PACK, FILE_ZIP_UNPACK, FILE_TRASH,
-                  FILE_FAVORITE, FILE_ACTIONS };
+                  FILE_SELECT_ALL, FILE_FAVORITE, FILE_ACTIONS };
 enum FolderAction { FOLDER_OPEN, FOLDER_TAB, FOLDER_TERMINAL, FOLDER_SEARCH, FOLDER_TOGGLE, FOLDER_REFRESH,
                     FOLDER_FAVORITE, FOLDER_NEW, FOLDER_RENAME, FOLDER_COPY_PATH,
                     FOLDER_COPY, FOLDER_CUT, FOLDER_PASTE, FOLDER_INFO, FOLDER_ZIP_PACK, FOLDER_TRASH, FOLDER_ACTIONS };
@@ -17,6 +17,7 @@ void files_poll(void);
 void files_draw(int w, int h, bool folder_menu);
 void files_tap(int x, int y, int w, int h);
 void files_window_tap(int x, int y, int w, int h);
+bool files_selection_tap(int x, int y, int w, int h, bool toggle, bool range);
 bool files_tab_key(unsigned key, bool down, bool reverse);
 bool files_navigation_key(unsigned key, bool down, bool alt, bool command);
 bool files_key(unsigned key, bool down);

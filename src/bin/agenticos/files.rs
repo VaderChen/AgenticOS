@@ -16,6 +16,7 @@ mod trash;
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use std::{
     cmp::Ordering,
+    collections::HashSet,
     ffi::{OsStr, OsString},
     fs::{self, OpenOptions},
     io::{self, BufRead, BufReader, ErrorKind, Read, Seek, Write},
@@ -27,6 +28,7 @@ use std::{
 };
 
 const PAGE: usize = 24;
+const SELECTION_LIMIT: usize = 1024;
 const PREVIEW: usize = 8192;
 const USAGE: &str = "請執行 agenticos --files --help 查看檔案與垃圾桶指令";
 const HELP: &str = "一般 Linux 檔案操作\n  ls 目錄                         列出內容\n  find 目錄 -iname '*關鍵字*'       搜尋檔名\n  head -c 8192 檔案                預覽檔案開頭\n  mkdir 目錄                       新增資料夾\n  cp -Rn 來源 目的目錄              複製並保留同名項目\n  mv -n 來源 目的路徑               移動或更名並保留同名項目\n\nAgenticOS 垃圾桶\n  agenticos --files trash 路徑\n  agenticos --files trash-list [起始項目]\n  agenticos --files restore 項目識別碼\n  agenticos --files trash-empty --yes   永久移除垃圾桶內容\n\nAgenticOS 常用資料夾\n  agenticos --files favorites\n  agenticos --files favorite-add 目錄\n  agenticos --files favorite-remove 路徑";
@@ -263,6 +265,84 @@ fn listing(
     )
 }
 
+fn select_entries(
+    directory: &Path,
+    range: Option<(&OsStr, &OsStr)>,
+    out: &mut impl Write,
+    view: Listing,
+) -> io::Result<()> {
+    let entries = directory_entries(directory, view)?;
+    let selected = if let Some((anchor, target)) = range {
+        let index = |name: &OsStr| {
+            entries
+                .iter()
+                .position(|entry| entry.name == name)
+                .ok_or(ErrorKind::NotFound)
+        };
+        let (a, b) = (index(anchor)?, index(target)?);
+        &entries[a.min(b)..=a.max(b)]
+    } else {
+        entries.as_slice()
+    };
+    if selected.len() > SELECTION_LIMIT {
+        writeln!(out, "E\tselection_limit")?;
+        return Ok(());
+    }
+    writeln!(out, "N\t{}", selected.len())?;
+    for entry in selected {
+        writeln!(out, "{}", hex(&entry.name))?;
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum Batch<'a> {
+    Copy(&'a Path),
+    Move(&'a Path),
+    Trash,
+}
+
+fn batch_files(
+    directory: &Path,
+    names: &[OsString],
+    op: Batch<'_>,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let mut seen = HashSet::new();
+    if !directory.is_absolute()
+        || names.is_empty()
+        || names.len() > SELECTION_LIMIT
+        || names.iter().any(|name| {
+            let path = Path::new(name);
+            path.file_name() != Some(name.as_os_str()) || name.len() > 255 || !seen.insert(name)
+        })
+    {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let mut failures = Vec::new();
+    for (index, name) in names.iter().enumerate() {
+        let path = directory.join(name);
+        let result = match op {
+            Batch::Copy(target) => transfer::transfer(&path, target, false),
+            Batch::Move(target) => transfer::transfer(&path, target, true),
+            Batch::Trash => trash::put(&path),
+        };
+        if let Err(err) = result {
+            failures.push((index, err.kind()));
+        }
+    }
+    writeln!(
+        out,
+        "B\t{}\t{}",
+        names.len() - failures.len(),
+        failures.len()
+    )?;
+    for (index, kind) in failures {
+        writeln!(out, "{index}\t{}", file_error(kind))?;
+    }
+    Ok(())
+}
+
 fn folders(path: &Path, start: usize, hide_dotfiles: bool, out: &mut impl Write) -> io::Result<()> {
     let mut names = Vec::new();
     for entry in fs::read_dir(path)? {
@@ -465,7 +545,7 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool) -> io::Result<()> 
         [flag, value, rest @ ..] if ui && flag == "--sort" => {
             if !matches!(
                 rest.first().and_then(|cmd| cmd.to_str()),
-                Some("list" | "open" | "preview-next" | "preview-previous")
+                Some("list" | "open" | "preview-next" | "preview-previous" | "select-entries")
             ) {
                 return Err(invalid());
             }
@@ -476,7 +556,15 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool) -> io::Result<()> 
     if hide_dotfiles
         && !matches!(
             args.first().and_then(|cmd| cmd.to_str()),
-            Some("list" | "open" | "preview-next" | "preview-previous" | "folders" | "search")
+            Some(
+                "list"
+                    | "open"
+                    | "preview-next"
+                    | "preview-previous"
+                    | "folders"
+                    | "search"
+                    | "select-entries"
+            )
         )
     {
         return Err(invalid());
@@ -486,6 +574,24 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool) -> io::Result<()> 
         hide_dotfiles,
     };
     match args {
+        [cmd, dir] if ui && cmd == "select-entries" => {
+            select_entries(Path::new(dir), None, out, view)
+        }
+        [cmd, dir, anchor, target] if ui && cmd == "select-entries" => {
+            select_entries(Path::new(dir), Some((anchor, target)), out, view)
+        }
+        [cmd, dir, target, names @ ..] if ui && (cmd == "copy-set" || cmd == "move-set") => {
+            let target = Path::new(target);
+            let op = if cmd == "copy-set" {
+                Batch::Copy(target)
+            } else {
+                Batch::Move(target)
+            };
+            batch_files(Path::new(dir), names, op, out)
+        }
+        [cmd, dir, names @ ..] if ui && cmd == "trash-set" => {
+            batch_files(Path::new(dir), names, Batch::Trash, out)
+        }
         [cmd] if cmd == "favorites" => favorites::run(None, out, ui),
         [cmd, path] if cmd == "favorite-add" => {
             favorites::run(Some(favorites::Change::Add(Path::new(path))), out, ui)
@@ -607,6 +713,19 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool) -> io::Result<()> 
     }
 }
 
+fn file_error(kind: ErrorKind) -> &'static str {
+    match kind {
+        ErrorKind::PermissionDenied => "permission",
+        ErrorKind::AlreadyExists => "exists",
+        ErrorKind::NotFound => "missing",
+        ErrorKind::NotADirectory => "not_directory",
+        ErrorKind::CrossesDevices => "cross_device",
+        ErrorKind::InvalidData | ErrorKind::Unsupported => "unsupported",
+        ErrorKind::InvalidInput => "invalid",
+        _ => "io",
+    }
+}
+
 pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
     let ui = args.first().is_some_and(|arg| arg == "--ui");
     let mut out = io::BufWriter::new(io::stdout().lock());
@@ -634,11 +753,6 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
                 Some(zip::result::ZipError::UnsupportedArchive(zip::result::ZipError::PASSWORD_REQUIRED))
             );
             let status = match err.kind() {
-                ErrorKind::PermissionDenied => "permission",
-                ErrorKind::AlreadyExists => "exists",
-                ErrorKind::NotFound => "missing",
-                ErrorKind::NotADirectory => "not_directory",
-                ErrorKind::CrossesDevices => "cross_device",
                 ErrorKind::StorageFull if archive => "archive_full",
                 ErrorKind::FileTooLarge if archive => "archive_limit",
                 ErrorKind::InvalidData if archive => "archive_invalid",
@@ -646,9 +760,7 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
                 ErrorKind::Unsupported if archive => "archive_unsupported",
                 ErrorKind::FileTooLarge if favorite => "favorites_full",
                 ErrorKind::FileTooLarge => "preview_limits",
-                ErrorKind::InvalidData | ErrorKind::Unsupported => "unsupported",
-                ErrorKind::InvalidInput => "invalid",
-                _ => "io",
+                kind => file_error(kind),
             };
             writeln!(out, "E\t{status}")?;
         }

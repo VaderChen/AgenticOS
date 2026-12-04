@@ -324,6 +324,10 @@ files_image_dimensions	Image size	圖片尺寸	画像サイズ	이미지 크기
 files_change_unsupported	The file system does not support this operation.	檔案系統不支援此操作。	ファイルシステムはこの操作に対応していません。	파일 시스템이 이 작업을 지원하지 않습니다.
 files_invalid	Enter a valid name or path.	請輸入有效的名稱或路徑。	有効な名前またはパスを入力してください。	유효한 이름이나 경로를 입력하세요.
 files_io	The file operation could not finish.	無法完成檔案操作。	ファイル操作を完了できませんでした。	파일 작업을 완료할 수 없습니다.
+files_select_all	Select all	全選	すべて選択	모두 선택
+files_selected_count	%u items selected	已選取 %u 項	%u 件を選択中	%u개 항목 선택됨
+files_batch_result	%u completed · %u failed	已完成 %u 項 · 失敗 %u 項	%u 件完了 · %u 件失敗	%u개 완료 · %u개 실패
+files_selection_limit	Select up to 1,024 items at a time.	每次最多可選取 1,024 個項目。	一度に選択できるのは 1,024 件までです。	한 번에 최대 1,024개 항목을 선택할 수 있습니다.
 delete_action	Delete	刪除	削除	삭제
 speech_rate	Speaking rate	朗讀語速	読み上げ速度	읽기 속도
 voice_settings	Voice settings	語音設定	音声設定	음성 설정

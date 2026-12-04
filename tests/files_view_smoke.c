@@ -1418,6 +1418,169 @@ static void verify_empty_trash(const char *home) {
   assert(files == other_tab && !files->notice && !files->total);
 }
 
+static void group_click(const char *name, unsigned modifier, bool context_menu) {
+  const struct Window *p = window_get(WIN_FILES);
+  int w = p->w-4, h = p->h-40-FILES_TAB_STRIP;
+  for (int i = 0; i < files->count; ++i) {
+    if (strcmp(files->entries[i].name,name)) continue;
+    if (i < files->top || i >= files->top+files->visible) {
+      int next = i < files->top ? i : i-files->visible+1;
+      files_scroll(next-files->top);
+      render(NULL);
+    }
+    struct ControlRect row = list_view_row(file_rows(w,h),i-files->top);
+    if (modifier) linux_surface_key(modifier,true);
+    if (context_menu)
+      assert(linux_context_menu(p->x+2+row.x+52,p->y+36+FILES_TAB_STRIP+row.y+12,WIDTH,HEIGHT-LINUX_STATUS_HEIGHT));
+    else tap_browser(row);
+    if (modifier) linux_surface_key(modifier,false);
+    return;
+  }
+  assert(!"找不到批次操作測試項目");
+}
+
+static void group_fixture(const char *directory, const char *name, const char *text, const struct stat *owner) {
+  char path[PATH_MAX];
+  assert(path_in(directory,name,path,sizeof path));
+  FILE *file = fopen(path,"w");
+  assert(file && fputs(text,file) >= 0 && !fclose(file));
+  assert(!chown(path,owner->st_uid,owner->st_gid));
+}
+
+static void verify_group_operations(const char *home) {
+  windows_size(WIDTH,HEIGHT-LINUX_STATUS_HEIGHT);
+  window_open(WIN_FILES);
+  files_open();
+  finish();
+  char source[PATH_MAX], destination[PATH_MAX], retry[PATH_MAX];
+  assert(path_in(home,"批次來源",source,sizeof source) && path_in(home,"批次目的地",destination,sizeof destination) &&
+         path_in(home,"批次重試",retry,sizeof retry));
+  struct stat owner;
+  assert(!stat(home,&owner));
+  const char *dirs[] = {source,destination,retry};
+  for (size_t i = 0; i < sizeof dirs/sizeof *dirs; ++i)
+    assert(!mkdir(dirs[i],0755) && !chown(dirs[i],owner.st_uid,owner.st_gid));
+  for (int i = 1; i <= 40; ++i) {
+    char name[32];
+    snprintf(name,sizeof name,"%02d-group.txt",i);
+    group_fixture(source,name,"source",&owner);
+  }
+  group_fixture(source,".hidden","hidden",&owner);
+  list(source,0);
+  finish();
+  render(NULL);
+  group_click("02-group.txt",0,false);
+  group_click("03-group.txt",KEY_LEFT_CTRL,false);
+  assert(files->picked.count == 2 && !files_can_transfer(FILE_INFO));
+  group_click("03-group.txt",KEY_LEFT_SUPER,false);
+  assert(files->picked.count == 1 && pick_index(&files->picked,"02-group.txt") >= 0);
+  page(PAGE);
+  finish();
+  assert(files->picked.count == 1 && files->selection == -1);
+  render(NULL);
+  group_click("28-group.txt",KEY_LEFT_SHIFT,false);
+  finish();
+  assert(files->picked.count == 27 && pick_index(&files->picked,"02-group.txt") >= 0 &&
+         pick_index(&files->picked,"28-group.txt") >= 0 && pick_index(&files->picked,"29-group.txt") < 0);
+  files_shortcut(KEY_LEFT_CTRL,KEY_A);
+  finish();
+  assert(files->picked.count == 40 && pick_index(&files->picked,".hidden") < 0);
+  group_click("28-group.txt",0,true);
+  assert(files->picked.count == 40);
+  menu_key(KEY_ESCAPE);
+  menu_key(KEY_ESCAPE);
+  assert(files && !files->picked.count);
+  page(0);
+  finish();
+  render(NULL);
+  group_click("02-group.txt",0,false);
+  group_click("03-group.txt",KEY_RIGHT_CTRL,false);
+  render(getenv("AOS_FILES_GROUP_SCREENSHOT"));
+  files_shortcut(KEY_LEFT_CTRL,KEY_COPY);
+  assert(workspace.transfer_group.count == 2 && !workspace.cut);
+
+  new_tab(destination);
+  finish();
+  files_shortcut(KEY_LEFT_CTRL,KEY_PASTE);
+  finish();
+  assert(files->batch_report && files->batch_done == 2 && !files->batch_failed && workspace.transfer_group.count == 2);
+  char from[PATH_MAX], conflict[PATH_MAX], moved[PATH_MAX];
+  assert(path_in(source,"02-group.txt",from,sizeof from) && path_in(destination,"02-group.txt",conflict,sizeof conflict) &&
+         path_in(destination,"03-group.txt",moved,sizeof moved));
+  assert(!access(from,F_OK) && !access(conflict,F_OK) && !unlink(moved));
+  group_fixture(destination,"02-group.txt","existing",&owner);
+
+  select_tab(0);
+  assert(files->picked.count == 2);
+  files_shortcut(KEY_LEFT_CTRL,KEY_CUT);
+  select_tab(1);
+  files_shortcut(KEY_LEFT_CTRL,KEY_PASTE);
+  finish();
+  assert(files->batch_report && files->batch_done == 1 && files->batch_failed == 1 && files->batch_error == T_files_exists);
+  assert(workspace.cut && workspace.transfer_group.count == 1 && !strcmp(workspace.transfer_group.names[0],"02-group.txt"));
+  FILE *file = fopen(conflict,"r");
+  assert(file && fgetc(file) == 'e' && !fclose(file));
+  assert(!access(from,F_OK) && !access(moved,F_OK));
+  assert(path_in(source,"03-group.txt",moved,sizeof moved) && access(moved,F_OK) < 0 && errno == ENOENT);
+  select_tab(0);
+  files_poll();
+  finish();
+  assert(files->total == 39 && !files->picked.count);
+
+  new_tab(retry);
+  finish();
+  files_transfer(FILE_PASTE);
+  assert(files->request == BATCH_MOVE && files->child > 0);
+  close_tab(active_tab);
+  uint64_t deadline = milliseconds()+6000;
+  while (closed_tabs && milliseconds() < deadline) {
+    usleep(20000);
+    files_poll();
+  }
+  assert(!closed_tabs && !workspace.cut && !files_can_transfer(FILE_PASTE));
+  assert(path_in(retry,"02-group.txt",moved,sizeof moved) && !access(moved,F_OK) && access(from,F_OK) < 0);
+
+  select_tab(0);
+  files_poll();
+  finish();
+  assert(files->total == 38);
+  render(NULL);
+  group_click("01-group.txt",0,false);
+  group_click("04-group.txt",KEY_LEFT_CTRL,false);
+  menu_key(KEY_DELETE);
+  finish();
+  assert(files->batch_report && files->batch_done == 2 && !files->batch_failed && files->picked.count == 0);
+  assert(path_in(source,"01-group.txt",from,sizeof from) && access(from,F_OK) < 0 && errno == ENOENT);
+  assert(path_in(source,"04-group.txt",from,sizeof from) && access(from,F_OK) < 0 && errno == ENOENT);
+  trash_page(0);
+  finish();
+  assert(files->view == TRASH && files->total >= 2);
+
+  char large[PATH_MAX], name[160];
+  assert(path_in(home,"跨頁全選",large,sizeof large));
+  assert(!mkdir(large,0755) && !chown(large,owner.st_uid,owner.st_gid));
+  for (int i = 0; i <= SELECTION_LIMIT; ++i) {
+    snprintf(name,sizeof name,"%04d-%0140d.txt",i,0);
+    group_fixture(large,name,"",&owner);
+  }
+  list(large,0);
+  finish();
+  render(NULL);
+  menu_key(KEY_DOWN);
+  assert(files->picked.count == 1);
+  files_shortcut(KEY_LEFT_CTRL,KEY_A);
+  finish();
+  assert(files->notice == T_files_selection_limit && files->picked.count == 1);
+  assert(path_in(large,name,from,sizeof from) && !unlink(from));
+  list(large,0);
+  finish();
+  files_shortcut(KEY_LEFT_CTRL,KEY_A);
+  finish();
+  assert(!files->notice && files->picked.count == SELECTION_LIMIT);
+  window_close(WIN_FILES);
+  puts("跨頁多選、全選、剪貼與批次垃圾桶，以及部分失敗後重試驗證通過。");
+}
+
 int main(int argc, char **argv) {
   assert(argc == 2);
   const char *home = argv[1];
@@ -1630,6 +1793,7 @@ int main(int argc, char **argv) {
     window_close(WIN_FILES);
     puts("垃圾桶清空的取消優先、跨分頁刷新與符號連結保護驗證通過。");
   }
+  if (supports_visibility) verify_group_operations(home);
   puts(legacy ? "舊版檔案服務相容性及檔案視窗煙霧測試通過。" :
                  "檔案視窗的路徑與歷程、常用資料夾、排序、右鍵操作、ZIP、資訊、分頁、搜尋、預覽與縮放驗證通過。");
 }
