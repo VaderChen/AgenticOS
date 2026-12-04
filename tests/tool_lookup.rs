@@ -98,6 +98,9 @@ fn discover_current_identity() -> Result<()> {
         "show this process UID and GID",
         "whoami",
         "id",
+        "cli.current_identity",
+        "cli__current_identity",
+        "cli:id",
     ] {
         discover(query, "current_identity", json!({}), current)?;
     }

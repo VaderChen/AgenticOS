@@ -6,6 +6,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
+    borrow::Cow,
     io::{self, BufRead, BufReader, Read},
     time::Duration,
 };
@@ -380,7 +381,9 @@ mod tests {
             assert_eq!(request_body["input"][0]["type"], "message");
             assert_eq!(request_body["input"][1]["name"], "desktop__local_time");
             assert_eq!(request_body["input"][2]["call_id"], "previous");
-            assert_eq!(request_body["input"].as_array().unwrap().len(), 3);
+            assert_eq!(request_body["input"][3]["name"], "unknown_tool");
+            assert_eq!(request_body["input"][4]["call_id"], "unknown");
+            assert_eq!(request_body["input"].as_array().unwrap().len(), 5);
             assert!(
                 request_body["instructions"]
                     .as_str()
@@ -409,6 +412,8 @@ mod tests {
             json!({"role":"assistant","content":"上一則回答"}),
             json!({"type":"function_call","namespace":"desktop","name":"local_time","call_id":"previous","arguments":"{}"}),
             json!({"type":"function_call_output","call_id":"previous","output":"{}"}),
+            json!({"type":"function_call","name":"unknown_tool","call_id":"unknown","arguments":"{}"}),
+            json!({"type":"function_call_output","call_id":"unknown","output":"{\"dispatched\":false}"}),
             json!({"role":"developer","content":"Retry without a replay"}),
         ];
         let reply = model.round(&history, &tools, "zh-TW", &mut |_| Ok(()))?;
@@ -511,6 +516,16 @@ fn local_tools(groups: &[Value]) -> Result<Vec<Value>> {
     Ok(tools)
 }
 
+pub(crate) fn provider_tool_name(item: &Value) -> Result<Cow<'_, str>> {
+    let name = item["name"].as_str().context("工具名稱不符")?;
+    let namespace = item["namespace"].as_str().filter(|ns| !ns.is_empty());
+    Ok(match namespace {
+        Some(ns) => Cow::Owned(format!("{ns}__{name}")),
+        // 保留無法辨識命名空間的呼叫，讓它的未執行結果也能送回模型。
+        None => Cow::Borrowed(name),
+    })
+}
+
 fn local_history(history: &[Value], instructions: &mut String) -> Result<Vec<Value>> {
     let mut out = Vec::with_capacity(history.len());
     for item in history {
@@ -526,9 +541,7 @@ fn local_history(history: &[Value], instructions: &mut String) -> Result<Vec<Val
         }
         let mut item = item.clone();
         if item["type"] == "function_call" {
-            let namespace = item["namespace"].as_str().context("工具分類不符")?;
-            let name = item["name"].as_str().context("工具名稱不符")?;
-            item["name"] = json!(format!("{namespace}__{name}"));
+            item["name"] = json!(provider_tool_name(&item)?);
             item.as_object_mut().unwrap().remove("namespace");
         } else if item["role"] == "assistant" && item["type"].is_null() {
             item["type"] = json!("message");

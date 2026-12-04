@@ -5,7 +5,7 @@ use crate::{
     http::Http,
     responses::{
         Model, Round, bad_model_request, instructions, model_body_error, model_request,
-        truncated_output,
+        provider_tool_name, truncated_output,
     },
 };
 use anyhow::{Context, Result};
@@ -35,7 +35,7 @@ fn messages(history: &[Value]) -> Result<Vec<Value>> {
             Some("function_call") => (
                 "assistant",
                 vec![
-                    json!({"type":"tool_use","id":item["call_id"],"name":format!("{}__{}",item["namespace"].as_str().context("工具分類")?,item["name"].as_str().context("工具名稱")?), "input":serde_json::from_str::<Value>(item["arguments"].as_str().context("工具參數")?)?}),
+                    json!({"type":"tool_use","id":item["call_id"],"name":provider_tool_name(item)?, "input":serde_json::from_str::<Value>(item["arguments"].as_str().context("工具參數")?)?}),
                 ],
             ),
             Some("function_call_output") => (
@@ -148,10 +148,8 @@ impl Model for Claude {
                     round.items.push(json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":s}]}));
                 }
                 Some("tool_use") if stop != Some("refusal") => {
-                    let (ns, name) = part["name"]
-                        .as_str()
-                        .and_then(|s| s.split_once("__"))
-                        .context("工具名稱格式不符")?;
+                    let name = part["name"].as_str().context("工具名稱格式不符")?;
+                    let (ns, name) = name.split_once("__").unwrap_or(("", name));
                     round.items.push(json!({"type":"function_call","namespace":ns,"name":name,"arguments":part["input"].to_string(),"call_id":part["id"]}));
                 }
                 _ => {}
@@ -196,13 +194,18 @@ mod tests {
                     continue;
                 }
                 let reply = if index == 0 {
-                    json!({"stop_reason":"tool_use","content":[{"type":"tool_use","id":"operation","name":"desktop__local_time","input":{}}]})
+                    json!({"stop_reason":"tool_use","content":[
+                        {"type":"tool_use","id":"operation","name":"desktop__local_time","input":{}},
+                        {"type":"tool_use","id":"bare","name":"unknown_tool","input":{}}
+                    ]})
                 } else {
                     assert_eq!(body["messages"][1]["content"][0]["type"], "tool_use");
+                    assert_eq!(body["messages"][1]["content"][1]["name"], "unknown_tool");
                     assert_eq!(
                         body["messages"][2]["content"][0]["tool_use_id"],
                         "operation"
                     );
+                    assert_eq!(body["messages"][2]["content"][1]["tool_use_id"], "bare");
                     json!({"stop_reason":"end_turn","content":[{"type":"text","text":"完成"}]})
                 };
                 request
@@ -225,8 +228,10 @@ mod tests {
         ];
         let result = claude.round(&history, &tools, "zh-TW", &mut |_| Ok(()))?;
         assert_eq!(result.items[0]["namespace"], "desktop");
+        assert_eq!(result.items[1]["namespace"], "");
         history.extend(result.items);
         history.push(json!({"type":"function_call_output","call_id":"operation","output":"10:00"}));
+        history.push(json!({"type":"function_call_output","call_id":"bare","output":"{\"dispatched\":false}"}));
         assert_eq!(
             claude
                 .round(&history, &tools, "zh-TW", &mut |_| Ok(()))?

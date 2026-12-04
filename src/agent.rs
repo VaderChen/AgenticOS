@@ -32,9 +32,13 @@ pub struct Tool {
     description_terms: OnceLock<Box<str>>,
     params: BTreeMap<String, Vec<String>>,
 }
+type ToolId<'a> = (&'static str, &'a str);
 impl Tool {
     pub(crate) fn name(&self) -> &str {
         &self.name
+    }
+    fn id(&self) -> ToolId<'_> {
+        (self.namespace, self.name())
     }
     fn new(ns: &'static str, name: &str, description: &str, keys: &[&str]) -> Self {
         Self {
@@ -116,7 +120,7 @@ fn desktop_tools() -> Vec<Tool> {
         lang,
         make(
             "find_tools",
-            "Search the complete tool catalog by task, keyword, or CLI name. Matching tools and their argument schemas become available on the next round.",
+            "Search installed tools by task, keyword, or CLI name. Use a full tool ID such as cli.ip_route for an exact lookup, or cli:, system:, or desktop: before keywords to filter. Matching tools and their argument schemas become available on the next round.",
             &["query"],
         ),
         make(
@@ -131,7 +135,7 @@ fn desktop_tools() -> Vec<Tool> {
         ),
         make(
             "list_tool_results",
-            "List previous tool results in the current saved conversation, newest first. Supply the exact tool name or an empty string for all tools. Start with cursor 0 and use next_cursor for more rows. Use result_ref with read_tool_result to retrieve the original data. A not_dispatched call never ran. An outcome_unknown call may have run. Temporary conversations have no saved results.",
+            "List previous tool results in the current saved conversation, newest first. Supply an exact tool name, a full tool ID such as cli.ip_route, or an empty string for all tools. Start with cursor 0 and use next_cursor for more rows. Use result_ref with read_tool_result to retrieve the original data. A not_dispatched call never ran. An outcome_unknown call may have run. Temporary conversations have no saved results.",
             &["tool", "cursor"],
         ),
         make(
@@ -469,6 +473,7 @@ impl HostInspection {
 
 const MAX_TOOL_ROUNDS: usize = 6;
 const MAX_CALLS_PER_ROUND: usize = 8;
+const MAX_TOOL_NAME_HINTS: usize = 32;
 pub(crate) const MAX_PARALLEL_SAMPLES: usize = 4;
 const MAX_PROTOCOL_REPAIRS: usize = 2;
 const TOOL_ACTIVITY_FRAME: u8 = 0x1c;
@@ -567,9 +572,9 @@ pub struct Agent<'a> {
     store: &'a mut Store,
     wire: &'a mut Wire,
     device: &'a Value,
-    tools: BTreeMap<&'a str, &'a Tool>,
+    tools: BTreeMap<&'static str, BTreeMap<&'a str, &'a Tool>>,
     available: cli::Availability,
-    revealed: BTreeSet<String>,
+    revealed: BTreeSet<ToolId<'a>>,
     run: String,
     thread: String,
     temporary: Option<std::time::Instant>,
@@ -589,7 +594,14 @@ impl<'a> Agent<'a> {
         device: &'a Value,
         kernel: &'a [Tool],
     ) -> Self {
-        let mut tools = BTreeMap::<&'a str, &'a Tool>::new();
+        let mut tools = BTreeMap::<&'static str, BTreeMap<&'a str, &'a Tool>>::new();
+        let mut register = |tool: &'a Tool| {
+            tools
+                .entry(tool.namespace)
+                .or_default()
+                .entry(tool.name())
+                .or_insert(tool);
+        };
         if cfg!(target_os = "linux") && device["kernel"].as_str() == Some("Linux") {
             static HARDWARE: LazyLock<Tool> = LazyLock::new(|| Tool::new(
                 "desktop",
@@ -597,7 +609,7 @@ impl<'a> Agent<'a> {
                 "List devices visible to this Linux system, including bus, hardware and firmware revisions, bound driver and its version when available. filter is a case-insensitive substring (empty for all). Page 1 refreshes the list. Follow next_page with the same filter to browse that snapshot.",
                 &["filter", "page"],
             ));
-            tools.insert(HARDWARE.name(), &*HARDWARE);
+            register(&HARDWARE);
         }
         if crate::native_apps::available() {
             static BUILD: LazyLock<Tool> = LazyLock::new(|| Tool::new(
@@ -606,7 +618,7 @@ impl<'a> Agent<'a> {
                 "Build a native AgenticOS app on this device. language is c, cpp (C++20), or rust. Provide a single source file with a main entry. The app reads one line from stdin and returns display text on stdout when Run is tapped. A native app can present WebView or Vulkan content by printing AGENTICOS/VIEW/1 on the first line followed by the same view JSON accepted by design_app. C and C++ can include <agenticos.h>. Use install_app after building when requested.",
                 &["id", "language", "name_en", "name_zh", "source"],
             ));
-            tools.insert(BUILD.name(), &*BUILD);
+            register(&BUILD);
         }
         #[cfg(target_os = "linux")]
         if device["kernel"].as_str() == Some("Linux") && crate::vault::agent_enabled() {
@@ -622,7 +634,7 @@ impl<'a> Agent<'a> {
                 ]
             });
             for tool in VAULT_TOOLS.iter() {
-                tools.insert(tool.name(), tool);
+                register(tool);
             }
         }
         let desktop: &'a [Tool] = &DESKTOP_TOOLS;
@@ -631,7 +643,7 @@ impl<'a> Agent<'a> {
             .chain(kernel)
             .chain(cli::tools().map(|tool| -> &'a Tool { tool }))
         {
-            tools.entry(t.name()).or_insert(t);
+            register(t);
         }
         let thread = store.desktop.current.clone();
         Self {
@@ -675,35 +687,72 @@ impl<'a> Agent<'a> {
         agent.temporary_history = Some(messages);
         agent
     }
-    fn reveal(&mut self, query: &str, limit: usize) -> Vec<&Tool> {
-        let found = retrieval::search(self.tools.values().copied(), query, limit, |tool| {
+    fn tool(&self, namespace: &str, name: &str) -> Option<&'a Tool> {
+        self.tools.get(namespace)?.get(name).copied()
+    }
+    fn full_catalog(&self) -> bool {
+        self.tools.values().map(BTreeMap::len).sum::<usize>() <= 12
+    }
+    fn revealed(&self, tool: &Tool) -> bool {
+        self.full_catalog()
+            || retrieval::core(tool.namespace, tool.name())
+            || self.revealed.contains(&tool.id())
+    }
+    fn reveal(&mut self, query: &str, limit: usize) -> Vec<&'a Tool> {
+        let tools = self.tools.values().flat_map(|group| group.values().copied());
+        let found = retrieval::search(tools, query, limit, |tool| {
             self.available.includes(tool)
         });
-        self.revealed.extend(found.iter().map(|t| t.name.clone()));
+        self.revealed.extend(found.iter().copied().map(Tool::id));
         found
     }
-    fn schemas(&self) -> Vec<Value> {
-        let mut groups = BTreeMap::<_, Vec<_>>::new();
-        for tool in self.tools.values() {
-            if self.tools.len() > 12
-                && !retrieval::core(&tool.name)
-                && !self.revealed.contains(&tool.name)
-            {
-                continue;
-            }
-            groups
-                .entry(tool.namespace)
-                .or_default()
-                .push(tool.schema());
+    fn discover(&mut self, query: &str) -> Value {
+        let found = self.reveal(query, 6);
+        if !found.is_empty() {
+            return json!({"matches": found.iter().map(|t| json!({
+                "namespace": t.namespace, "tool": t.schema()
+            })).collect::<Vec<_>>()});
         }
-        groups.into_iter().map(|(name, tools)| {
+        let (scope, text) = retrieval::scope(query);
+        let scope = scope.or_else(|| retrieval::qualified(text).map(|(ns, _)| ns));
+        let mut names = Vec::new();
+        let mut count = 0;
+        for tool in self.tools.values().flat_map(|group| group.values()) {
+            if scope.is_none_or(|ns| tool.namespace == ns) && self.available.includes(tool) {
+                count += 1;
+                if names.len() < MAX_TOOL_NAME_HINTS {
+                    names.push(format!("{}.{}", tool.namespace, tool.name()));
+                }
+            }
+        }
+        json!({
+            "matches": [], "available_names": names, "available_count": count,
+            "namespace": scope, "more_names": count > names.len(),
+            "hint": "Search by task, enter an exact tool ID, or prefix keywords with cli:, system:, or desktop:."
+        })
+    }
+    fn schemas(&self) -> Vec<Value> {
+        self.tools.iter().filter_map(|(&name, group)| {
+            let tools: Vec<_> = group.values().filter(|tool| self.revealed(tool))
+                .map(|tool| tool.schema()).collect();
+            if tools.is_empty() {
+                return None;
+            }
             let description = match name {
                 "system" => "Tools executed by the running guest kernel. Guest paths are absolute and start at /. An outcome_unknown result means the change may have happened. Inspect the current state with read-only tools and explain any uncertainty. A state_verified result confirms the current state only.",
                 "cli" => "System utilities. Text filters read the supplied text on standard input.",
                 _ => "AgenticOS desktop and app operations",
             };
-            json!({"type": "namespace", "name": name, "description": description, "tools": tools})
+            Some(json!({"type": "namespace", "name": name, "description": description, "tools": tools}))
         }).collect()
+    }
+    fn resolve_unqualified(&self, name: &str) -> Option<&'a Tool> {
+        let mut tools = self
+            .tools
+            .values()
+            .filter_map(|group| group.get(name).copied());
+        let tool = tools.next()?;
+        (tools.next().is_none() && self.revealed(tool)).then_some(tool)
     }
     fn unanswered_runs(&self) -> &[String] {
         if self.temporary.is_some() {
@@ -742,14 +791,26 @@ impl<'a> Agent<'a> {
         let mut items_for_history = Vec::with_capacity(items.len());
         let mut calls: Vec<Call> = Vec::new();
         let mut received_calls = 0;
-        for item in items {
+        for mut item in items {
             if item["type"] == "function_call" {
                 received_calls += 1;
                 if received_calls > MAX_CALLS_PER_ROUND {
                     return Err("A batch may contain at most eight tool calls.");
                 }
-                let call = Call::deserialize(&item)
+                let mut call = Call::deserialize(&item)
                     .map_err(|_| "A tool call had invalid fields or arguments. Supply a JSON object with string values matching the tool schema.")?;
+                if call.namespace.is_empty() {
+                    if let Some((ns, name)) = retrieval::qualified(&call.name) {
+                        ns.clone_into(&mut call.namespace);
+                        call.name = name.into();
+                    } else if let Some(tool) = self.resolve_unqualified(&call.name) {
+                        tool.namespace.clone_into(&mut call.namespace);
+                    }
+                    if !call.namespace.is_empty() {
+                        item["namespace"] = json!(&call.namespace);
+                        item["name"] = json!(&call.name);
+                    }
+                }
                 if call.call_id.trim().is_empty() {
                     return Err("Each tool call needs a nonempty call ID.");
                 }
@@ -800,6 +861,8 @@ impl<'a> Agent<'a> {
         if self.temporary.is_some() {
             return Ok(json!({"entries": [], "next_cursor": null}));
         }
+        let tool = tool.trim();
+        let qualified = retrieval::qualified(tool);
         let mut records = self
             .store
             .desktop
@@ -813,7 +876,14 @@ impl<'a> Agent<'a> {
                         entry.name.as_str(),
                         "list_tool_results" | "read_tool_result"
                     )
-                    && (tool.is_empty() || entry.name.eq_ignore_ascii_case(tool))
+                    && match qualified {
+                        Some((ns, name)) => {
+                            entry.name.eq_ignore_ascii_case(name)
+                                && entry.arguments.split_once(' ')
+                                    .is_some_and(|(scope, _)| scope == ns)
+                        }
+                        None => tool.is_empty() || entry.name.eq_ignore_ascii_case(tool),
+                    }
             })
             .skip(skip);
         let entries: Vec<_> = records
@@ -825,6 +895,11 @@ impl<'a> Agent<'a> {
                     "result_ref": format!("history:{}:{}", entry.run, entry.call),
                     "total_bytes": entry.result.len(),
                 });
+                if let Some((scope @ ("cli" | "desktop" | "system"), _)) =
+                    entry.arguments.split_once(' ')
+                {
+                    row["namespace"] = json!(scope);
+                }
                 if entry.not_dispatched {
                     row["execution_state"] = json!("not_dispatched");
                 } else if let Some(state) = entry.guest_outcome {
@@ -906,7 +981,7 @@ impl<'a> Agent<'a> {
 
     fn reveal_result_pager(&mut self, (output, needs_pager): (Value, bool)) -> Value {
         if needs_pager {
-            self.revealed.insert("read_tool_result".into());
+            self.revealed.insert(("desktop", "read_tool_result"));
         }
         output
     }
@@ -1035,7 +1110,7 @@ impl<'a> Agent<'a> {
                 }
             }
             history.splice(..0, fixed);
-            self.revealed.insert("read_conversation".into());
+            self.revealed.insert(("desktop", "read_conversation"));
             reduced = true;
         }
         if final_only {
@@ -1087,17 +1162,14 @@ impl<'a> Agent<'a> {
             tool_budget = tool_budget.saturating_sub(size.0);
         }
         if reveal_pager && !final_only {
-            self.revealed.insert("read_tool_result".into());
+            self.revealed.insert(("desktop", "read_tool_result"));
         }
         Ok(reduced)
     }
 
     fn tool_available(&mut self, call: &Call) -> bool {
-        self.tools.get(call.name.as_str()).is_some_and(|tool| {
-            tool.namespace == call.namespace
-                && tool.accepts(&call.arguments)
-                && self.available.includes(tool)
-        })
+        self.tool(&call.namespace, &call.name)
+            .is_some_and(|tool| tool.accepts(&call.arguments) && self.available.includes(tool))
     }
 
     fn can_sample_in_parallel(&mut self, call: &Call) -> bool {
@@ -1244,11 +1316,7 @@ impl<'a> Agent<'a> {
             "mkdir" | "rm" => "stat",
             _ => return GuestState::Unknown,
         };
-        if !self
-            .tools
-            .get(query)
-            .is_some_and(|tool| tool.namespace == "system")
-        {
+        if self.tool("system", query).is_none() {
             return GuestState::Unknown;
         }
         match (name, self.wire.kernel_call(query, path, "")) {
@@ -1282,7 +1350,7 @@ impl<'a> Agent<'a> {
             }
             _ => ("stat", path),
         };
-        if !self.tools.get(tool).is_some_and(|definition| definition.namespace == "system") {
+        if self.tool("system", tool).is_none() {
             return false;
         }
         match self.wire.kernel_call(tool, target, "") {
@@ -1540,9 +1608,10 @@ impl<'a> Agent<'a> {
             }
             call.output(&old.result)
         } else {
-            let tool = self
-                .tool_available(call)
-                .then_some((call.namespace.as_str(), call.name.as_str()));
+            let definition = self
+                .tool(&call.namespace, &call.name)
+                .filter(|tool| self.available.includes(tool));
+            let tool = definition.filter(|tool| tool.accepts(args)).map(Tool::id);
             // 客體工具依核心公告載入。只有確認過的唯讀操作可延後保存結果。
             let guest_effect = matches!(tool, Some(("system", name)) if !matches!(
                 name,
@@ -1560,7 +1629,23 @@ impl<'a> Agent<'a> {
                 return Ok(self.reveal_result_pager(output));
             }
             let read_result = match tool {
-                None => Some(Err(anyhow::anyhow!("unsupported_tool_or_arguments"))),
+                None => {
+                    let result = if let Some(definition) = definition {
+                        json!({
+                            "error": "invalid_tool_arguments",
+                            "namespace": definition.namespace, "tool": definition.schema(),
+                            "execution_state": "not_dispatched", "dispatched": false,
+                            "hint": "Send a new call ID with the required parameters."
+                        })
+                    } else {
+                        json!({
+                            "error": "unsupported_tool_or_arguments",
+                            "execution_state": "not_dispatched", "dispatched": false,
+                            "hint": "Use find_tools to locate an available tool and its parameters."
+                        })
+                    };
+                    Some(Ok(result))
+                }
                 Some(("system", _)) => {
                     let arg = |k: &str| args.get(k).map(String::as_str).unwrap_or("");
                     let payload = if call.name == "file_search" {
@@ -1585,7 +1670,7 @@ impl<'a> Agent<'a> {
                     Some(self.result_page(&args["call_id"], &args["offset"]))
                 }
                 Some(("desktop", "list_tool_results")) => {
-                    self.revealed.insert("read_tool_result".into());
+                    self.revealed.insert(("desktop", "read_tool_result"));
                     Some(self.tool_history(&args["tool"], &args["cursor"]))
                 }
                 Some(("desktop", "read_conversation")) => {
@@ -1625,18 +1710,7 @@ impl<'a> Agent<'a> {
                     Ok(json!({"status":"awaiting_local_input","alias":args["alias"]}))
                 })()),
                 Some(("desktop", "find_tools")) => {
-                    let found = self.reveal(&args["query"], 6);
-                    Some(Ok(if found.is_empty() {
-                        let names: Vec<_> = self
-                            .tools
-                            .values()
-                            .filter(|t| self.available.includes(t))
-                            .map(|t| t.name.as_str())
-                            .collect();
-                        json!({"matches": [], "available_names": names })
-                    } else {
-                        json!({"matches": found.iter().map(|t| json!({"namespace":t.namespace, "tool":t.schema()})).collect::<Vec<_>>() })
-                    }))
+                    Some(Ok(self.discover(&args["query"])))
                 }
                 Some(_) => None,
             };
@@ -1649,7 +1723,8 @@ impl<'a> Agent<'a> {
                 (observation, output)
             };
             if let Some(answer) = read_result {
-                let (observation, output) = record(answer);
+                let (mut observation, output) = record(answer);
+                observation.not_dispatched = tool.is_none();
                 if self.temporary.is_some()
                     || matches!(
                         tool,
@@ -1677,7 +1752,7 @@ impl<'a> Agent<'a> {
                 })?
             }
         };
-        if call.namespace == "desktop" && call.name == "set_language" {
+        if call.namespace == "desktop" && call.name == "set_language" && self.tool_available(call) {
             self.wire.send(b'G', &self.store.desktop.language)?;
         }
         Ok(self.reveal_result_pager(output))
@@ -1713,7 +1788,7 @@ impl<'a> Agent<'a> {
     ) -> Result<String> {
         self.guest_rejections.clear();
         if shortened {
-            self.revealed.insert("read_conversation".into());
+            self.revealed.insert(("desktop", "read_conversation"));
         }
         let unanswered = self.unanswered_runs();
         let prior_evidence = !unanswered.is_empty()
@@ -1728,7 +1803,7 @@ impl<'a> Agent<'a> {
                         && unanswered.contains(&record.run)
                 });
         if prior_evidence {
-            self.revealed.insert("list_tool_results".into());
+            self.revealed.insert(("desktop", "list_tool_results"));
         }
         // 近期提問保留「再查一次」等追問的上下文，當前提問的命中優先。
         for (i, query) in history
@@ -1756,7 +1831,7 @@ impl<'a> Agent<'a> {
             let mut referenced_pages = Vec::new();
             let mut directive = if final_only {
                 let mut text = "The tool budget for this turn is exhausted. Give the user a final answer based on the available results. Clearly state anything that remains incomplete.".to_owned();
-                if !retried_context && self.revealed.contains("read_tool_result") {
+                if !retried_context && self.revealed.contains(&("desktop", "read_tool_result")) {
                     // 最後一輪無法再呼叫續讀工具，先補回曾經簡化的結果。
                     self.restore_tool_outputs(&mut history);
                     referenced_pages = self.reference_final_tool_pages(&mut history);
@@ -1778,7 +1853,7 @@ impl<'a> Agent<'a> {
                     " The model context was shortened. Earlier messages may be available via read_conversation. Continue with the existing tool results and clearly state any missing evidence.",
                 );
             }
-            if retried_context && !final_only && self.revealed.contains("read_tool_result") {
+            if retried_context && !final_only && self.revealed.contains(&("desktop", "read_tool_result")) {
                 directive.get_or_insert_with(String::new).push_str(
                     " A tool output marked truncated is a preview. Use read_tool_result if the omitted evidence is needed.",
                 );
@@ -1889,6 +1964,14 @@ impl<'a> Agent<'a> {
                 }
                 Err(_) => return Err(fault("interrupted")),
             };
+            for call in &calls {
+                if let Some(tool) = self.tool(&call.namespace, &call.name)
+                    && !self.revealed(tool)
+                    && self.available.includes(tool)
+                {
+                    self.revealed.insert(tool.id());
+                }
+            }
             history.extend(items);
             tool_rounds += 1;
             let mut pending = calls.as_slice();
@@ -2077,6 +2160,103 @@ mod tests {
     fn language_call(id: &str, arguments: &str) -> Value {
         json!({"type":"function_call", "namespace":"desktop", "name":"set_language",
                "call_id":id, "arguments":arguments})
+    }
+
+    #[test]
+    fn discovery_repairs_known_calls_without_dispatching_unresolved_or_invalid_requests() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let (socket, _peer) = UnixStream::pair()?;
+        let mut wire = Wire::new(socket)?;
+        let mut manifest = "sha256sum\t\tGuest checksum fixture.\n".to_owned();
+        for i in 0..40 {
+            manifest.push_str(&format!("guest_tool_{i:02}\t\tRead guest fixture.\n"));
+        }
+        let kernel = kernel_tools(&manifest)?;
+        let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &kernel);
+        let call = |id: &str, name: &str, args: Value| {
+            json!({"type":"function_call","call_id":id,"name":name,"arguments":args.to_string()})
+        };
+        let mut turn = 0;
+        let mut model = ContextFixture(|history: &[Value], schemas: &[Value]| {
+            turn += 1;
+            let schema = |ns: &str, name: &str| {
+                schemas.iter().find(|group| group["name"] == ns)
+                    .and_then(|group| group["tools"].as_array())
+                    .and_then(|tools| tools.iter().find(|tool| tool["name"] == name))
+            };
+            let output = |id: &str| -> Result<Value> {
+                let item = history.iter().find(|item| {
+                    item["type"] == "function_call_output" && item["call_id"] == id
+                }).unwrap();
+                Ok(serde_json::from_str(item["output"].as_str().unwrap())?)
+            };
+            let items = match turn {
+                1 => {
+                    assert!(schema("desktop", "find_tools").is_some());
+                    assert!(schema("cli", "sha256sum").is_none());
+                    vec![
+                        call("find", "find_tools", json!({"query":"cli__sha256sum"})),
+                        call("no-match", "desktop.find_tools", json!({"query":"system.no_such_tool"})),
+                    ]
+                }
+                2 => {
+                    let hit = output("find")?;
+                    assert_eq!(hit["matches"].as_array().unwrap().len(), 1);
+                    assert_eq!(hit["matches"][0]["namespace"], "cli");
+                    assert_eq!(hit["matches"][0]["tool"]["name"], "sha256sum");
+                    let fallback = output("no-match")?;
+                    assert_eq!(fallback["available_count"], 41);
+                    assert_eq!(fallback["namespace"], "system");
+                    assert_eq!(fallback["more_names"], true);
+                    let names = fallback["available_names"].as_array().unwrap();
+                    assert_eq!(names.len(), MAX_TOOL_NAME_HINTS);
+                    assert!(names.iter().all(|name| name.as_str().unwrap().starts_with("system.")));
+                    assert!(schema("cli", "sha256sum").is_some());
+                    assert!(schema("system", "sha256sum").is_none());
+                    assert!(schema("desktop", "local_time").is_none());
+                    vec![
+                        call("invalid", "cli__sha256sum", json!({"unexpected":"不可回送的欄位內容"})),
+                        call("ambiguous", "sha256sum", json!({"text":"abc"})),
+                        call("direct", "desktop__local_time", json!({})),
+                    ]
+                }
+                3 => {
+                    let invalid = output("invalid")?;
+                    assert_eq!(invalid["error"], "invalid_tool_arguments");
+                    assert_eq!(invalid["tool"]["parameters"]["required"], json!(["text"]));
+                    assert_eq!(invalid["execution_state"], "not_dispatched");
+                    assert!(!invalid.to_string().contains("不可回送的欄位內容"));
+                    assert_eq!(output("ambiguous")?["execution_state"], "not_dispatched");
+                    assert!(output("direct")?.as_str().is_some());
+                    assert!(schema("desktop", "local_time").is_some());
+                    vec![
+                        call("hash", "cli.sha256sum", json!({"text":"abc"})),
+                        call("again", "local_time", json!({})),
+                    ]
+                }
+                4 => {
+                    assert!(output("hash")?.to_string().contains("ba7816bf"));
+                    assert!(output("again")?.as_str().is_some());
+                    assert!(history.iter().any(|item| {
+                        item["type"] == "function_call" && item["call_id"] == "hash"
+                            && item["namespace"] == "cli" && item["name"] == "sha256sum"
+                    }));
+                    return Ok(Round { text: "已取得校驗值".into(), items: vec![] });
+                }
+                _ => unreachable!(),
+            };
+            Ok(Round { text: String::new(), items })
+        });
+        let reply = agent.answer(&mut model, vec![json!({"role":"user","content":"請處理輸入"})])?;
+        assert_eq!(reply, "已取得校驗值");
+        let next = Agent::new(&mut store, &mut wire, &Value::Null, &kernel);
+        let found = next.tool_history("cli.sha256sum", "0")?;
+        assert_eq!(found["entries"].as_array().unwrap().len(), 2);
+        assert_eq!(found["entries"][0]["namespace"], "cli");
+        assert_eq!(found["entries"][1]["execution_state"], "not_dispatched");
+        assert_eq!(next.tool_history("system.sha256sum", "0")?["entries"], json!([]));
+        Ok(())
     }
 
     #[test]
@@ -2912,7 +3092,7 @@ mod tests {
             if temporary {
                 agent = agent.temporary(Instant::now() + Duration::from_secs(30));
             }
-            assert!(!agent.revealed.contains("read_tool_result"));
+            assert!(!agent.revealed.contains(&("desktop", "read_tool_result")));
             let mut hardware = crate::hardware::Pages::default();
             let lookup = call("large", "system_info", BTreeMap::new());
             let item = agent.execute(&lookup, &mut hardware)?;
@@ -2920,7 +3100,7 @@ mod tests {
             assert_eq!(preview["truncated"], true);
             assert_eq!(preview["total_bytes"], original.len());
             assert_eq!(preview["call_id"], "large");
-            assert!(agent.revealed.contains("read_tool_result"));
+            assert!(agent.revealed.contains(&("desktop", "read_tool_result")));
             assert_eq!(agent.execute(&lookup, &mut hardware)?, item);
             assert!(
                 agent
@@ -3047,7 +3227,7 @@ mod tests {
         let first_page: Value = serde_json::from_str(output["output"].as_str().unwrap())?;
         let entries = first_page["entries"].as_array().unwrap();
         assert_eq!(entries.len(), 12);
-        assert!(agent.revealed.contains("read_tool_result"));
+        assert!(agent.revealed.contains(&("desktop", "read_tool_result")));
         let result_ref = entries[0]["result_ref"].as_str().unwrap();
         assert_eq!(result_ref, "history:past:call-13");
         let read = Call {

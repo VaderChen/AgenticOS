@@ -1,11 +1,43 @@
 use super::Tool;
 use std::collections::BTreeSet;
 
-pub(super) fn core(name: &str) -> bool {
+pub(super) fn core(namespace: &str, name: &str) -> bool {
     matches!(
-        name,
-        "find_tools" | "ls" | "cat" | "write" | "system_info" | "create_plan"
+        (namespace, name),
+        ("system", "ls" | "cat" | "write")
+            | ("desktop", "find_tools" | "system_info" | "create_plan")
     )
+}
+
+fn namespace(name: &str) -> Option<&'static str> {
+    ["cli", "system", "desktop"]
+        .into_iter()
+        .find(|ns| name.eq_ignore_ascii_case(ns))
+}
+
+pub(super) fn qualified(name: &str) -> Option<(&'static str, &str)> {
+    let (ns, name) = name
+        .split_once('.')
+        .filter(|(ns, _)| namespace(ns).is_some())
+        .or_else(|| name.split_once("__"))?;
+    if !name.starts_with(|c: char| c.is_ascii_alphabetic())
+        || !name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
+    {
+        return None;
+    }
+    Some((namespace(ns)?, name))
+}
+
+pub(super) fn scope(query: &str) -> (Option<&'static str>, &str) {
+    let query = query.trim();
+    if let Some((prefix, text)) = query.split_once(':')
+        && let Some(ns) = namespace(prefix.trim())
+    {
+        return (Some(ns), text.trim());
+    }
+    (None, query)
 }
 
 fn aliases(name: &str) -> &'static str {
@@ -313,10 +345,20 @@ pub(super) fn search<'a>(
     limit: usize,
     mut available: impl FnMut(&Tool) -> bool,
 ) -> Vec<&'a Tool> {
+    let (scope, query) = scope(query);
     let q: String = query.chars().take(4096).collect::<String>().to_lowercase();
     // 工具識別碼必須以英文字母起首，所有搜尋詞也都含有字母或數字。
     if limit == 0 || !q.chars().any(char::is_alphanumeric) {
         return Vec::new();
+    }
+    if let Some((ns, name)) = qualified(q.trim()) {
+        // 完整識別碼只查該工具。不存在或不可用時由呼叫端提供目錄提示。
+        return tools
+            .into_iter()
+            .filter(|t| scope.is_none_or(|s| s == ns) && t.namespace == ns && t.name == name)
+            .filter(|t| available(t))
+            .take(1)
+            .collect();
     }
     let compact =
         (!q.is_ascii()).then(|| q.chars().filter(|c| !c.is_whitespace()).collect::<String>());
@@ -339,7 +381,10 @@ pub(super) fn search<'a>(
                 .filter(|s| s.contains('/')),
         )
         .collect();
-    let qualified = q.contains('.');
+    let qualified: BTreeSet<_> = q
+        .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')))
+        .filter_map(|part| self::qualified(part.trim_matches('.')))
+        .collect();
     let exact = q.trim();
     let keywords: BTreeSet<_> = words
         .iter()
@@ -350,9 +395,13 @@ pub(super) fn search<'a>(
     let mut spans = Vec::new();
     let mut matched_ascii = Vec::new();
     for t in tools {
+        if scope.is_some_and(|ns| t.namespace != ns) {
+            continue;
+        }
         let mut score = 0;
         let mut longest_alias = 0;
-        if exact == t.name || (qualified && q.contains(&format!("{}.{}", t.namespace, t.name))) {
+        let named = qualified.contains(&(t.namespace, t.name.as_str()));
+        if exact == t.name || named {
             score += 100;
         }
         if names.contains(t.name.as_str()) {
@@ -396,13 +445,13 @@ pub(super) fn search<'a>(
         if score > 0 || description_matches > 0 {
             scores.push((
                 // 名稱及別名命中相同時，較具體的別名優先，描述中的通用字詞最後比較。
-                std::cmp::Reverse((score, longest_alias, description_matches)),
+                std::cmp::Reverse((named, score, longest_alias, description_matches)),
                 t.name.as_str(),
                 t,
             ));
         }
     }
-    scores.sort_by_key(|(score, name, _)| (*score, *name));
+    scores.sort_by_key(|(score, name, tool)| (*score, *name, tool.namespace));
     // 先對用途排序，再查主機是否提供該工具。缺少的工具不占搜尋名額。
     scores
         .into_iter()
@@ -415,6 +464,27 @@ pub(super) fn search<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_and_scoped_queries_do_not_return_a_different_tool() {
+        let catalog = [
+            Tool::new("cli", "ip", "Linux addresses", &[]),
+            Tool::new("cli", "ip_link", "Linux link information", &["interface"]),
+            Tool::new("system", "ip_link", "Guest link information", &[]),
+        ];
+        for (query, expected) in [
+            ("CLI.ip_link", ("cli", "ip_link")),
+            ("cli__ip_link", ("cli", "ip_link")),
+            ("請用 cli.ip_link 查連線", ("cli", "ip_link")),
+            ("system:link", ("system", "ip_link")),
+        ] {
+            let found = search(&catalog, query, 1, |_| true);
+            assert_eq!(found[0].id(), expected, "{query}");
+        }
+        assert!(search(&catalog, "cli.ip_link_missing", 6, |_| true).is_empty());
+        assert!(search(&catalog, "cli.ip_link", 6, |tool| tool.name != "ip_link").is_empty());
+        assert!(search(&catalog, "system:cli.ip_link", 6, |_| true).is_empty());
+    }
 
     #[test]
     fn distinguishes_socket_summary_from_process_endpoints() {
