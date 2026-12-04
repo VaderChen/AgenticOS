@@ -25,6 +25,8 @@ bool linux_orb_available(void);
 struct OrbSpec;
 void linux_orb_frame(struct OrbSpec *out);
 void linux_blit_rgb(int x,int y,int w,int h,const uint32_t *pixels,unsigned sw,unsigned sh);
+void linux_image_blit(int x, int y, int w, int h, const unsigned *pixels,
+                      unsigned stride, bool rgba);
 void linux_draw_browser_frame(int w, int h, const uint32_t *pixels, unsigned sw, unsigned sh);
 /* 後畫的系統浮層可能覆蓋或借用 Chrome 的底色。 */
 void linux_protect_browser_frame(void);

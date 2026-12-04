@@ -314,10 +314,10 @@ void windows_draw(void (*content)(enum WinId, int, int)) {
       continue;
     draw_frame(id, p, id == focus ? NAV : ROW_SURFACE, true);
     int x = p->x + 2, y = p->y + 36, w = p->w - 4, h = p->h - 40;
-    bool draws_image = id == WIN_BROWSER || id == WIN_CONTENT;
+    bool draws_image = id == WIN_BROWSER || id == WIN_CONTENT || (id == WIN_FILES && files_image_visible());
     if (draws_image && content_covered(i)) {
       /* 客體仍接收新尺寸與畫格。3D 場景則保留原本的渲染回呼。 */
-      if (id == WIN_BROWSER || app_view_prepare_web(w, h))
+      if (id != WIN_CONTENT || app_view_prepare_web(w, h))
         continue;
     }
     linux_viewport(x, y, x, y, w, h);

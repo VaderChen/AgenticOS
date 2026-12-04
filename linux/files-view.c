@@ -19,8 +19,9 @@
 #include <unistd.h>
 
 enum { PAGE = 24, ROW = 32, TOP = 76, OUTPUT_BYTES = 64 * 1024, NAME = 256 };
+enum { PREVIEW_TOP = 52, PREVIEW_EDGE = 18, PREVIEW_FOOT = 56, IMAGE_W = 1600, IMAGE_H = 1200 };
 enum Request { LIST, PREVIEW, OPEN_LINK, CHANGE, COPY_ITEM, MOVE_ITEM, TRASH_LIST, TRASH_ITEM, RESTORE_ITEM, SEARCH_FILES };
-enum View { BROWSER, TEXT, NEW_FOLDER, RENAME, TRASH, SEARCH_FORM, SEARCH_RESULTS };
+enum View { BROWSER, TEXT, IMAGE, NEW_FOLDER, RENAME, TRASH, SEARCH_FORM, SEARCH_RESULTS };
 enum SearchAction { SEARCH_STAY, SEARCH_BACK, SEARCH_EDIT, SEARCH_OPEN, SEARCH_LOCATE };
 struct Entry {
   char kind;
@@ -33,16 +34,23 @@ struct Found {
   char kind;
   char *path;
 };
+struct ImagePreview {
+  uint32_t *pixels;
+  size_t used, length;
+  unsigned width, height, source_width, source_height;
+};
 static struct Files {
   char dir[PATH_MAX], path_label[PATH_MAX * 3], input[PATH_MAX], selected_path[PATH_MAX];
   char transfer_path[PATH_MAX], transfer_label[NAME * 3];
   char search_query[PATH_MAX];
+  char preview_label[NAME * 3];
   char output[OUTPUT_BYTES];
   struct Entry entries[PAGE];
   struct Found *matches;
+  struct ImagePreview image;
   size_t bytes, start, total;
   uint64_t last_pick;
-  int count, selection, top, visible, text_scroll, text_end;
+  int count, selection, top, visible, text_scroll, text_end, preview_w, preview_h;
   unsigned notice;
   bool finished, truncated, bottom_page, pending_home, cut;
   bool search_stopped, search_done, search_limited, search_partial, search_edit_results, search_preview;
@@ -58,6 +66,7 @@ static int stream = -1;
 enum { SEARCH_LIMIT = 512 };
 
 int files_fd(void) { return stream; }
+bool files_image_visible(void) { return files && files->view == IMAGE; }
 
 static void notify(unsigned message) {
   files->notice = message;
@@ -74,6 +83,10 @@ static void clear_matches(void) {
   free(files->matches);
   files->matches = NULL;
   files->match_count = files->match_capacity = 0;
+}
+static void clear_image(void) {
+  free(files->image.pixels);
+  files->image = (struct ImagePreview){0};
 }
 
 static bool start(enum Request request, const char *op, const char *first, const char *second) {
@@ -141,9 +154,13 @@ void files_open(void) {
 }
 
 void files_close(void) {
-  if (files && child > 0 && files->request == SEARCH_FILES) kill(child, SIGTERM);
+  if (files && child > 0 && (files->request == SEARCH_FILES ||
+      files->request == PREVIEW || files->request == OPEN_LINK)) kill(child, SIGTERM);
   end_stream();
-  if (files) clear_matches();
+  if (files) {
+    clear_matches();
+    clear_image();
+  }
   free(files);
   files = NULL;
 }
@@ -204,6 +221,7 @@ static unsigned error_message(const char *code) {
     {"permission", T_files_permission}, {"missing", T_files_missing}, {"exists", T_files_exists},
     {"not_directory", T_files_not_directory},
     {"cross_device", T_files_cross_device},
+    {"preview_limits", T_files_preview_limits},
     {"invalid", T_files_invalid},
   };
   for (unsigned i = 0; i < sizeof errors / sizeof errors[0]; i++)
@@ -214,6 +232,12 @@ static unsigned error_message(const char *code) {
 }
 
 static void response(void) {
+  if (files->image.pixels) {
+    files->search_preview = files->view == SEARCH_RESULTS;
+    files->view = IMAGE;
+    notify(0);
+    return;
+  }
   char *body = files->output;
   char *header = strsep(&body, "\n");
   if (!strncmp(header, "E\t", 2)) {
@@ -328,23 +352,82 @@ static void search_read(void) {
 
 static void search_action(enum SearchAction action);
 
+static void image_read(void) {
+  struct ImagePreview *image = &files->image;
+  /* 保留事件迴圈服務觸控與其他視窗的時間。 */
+  size_t budget = 256 * 1024;
+  while (budget) {
+    size_t room = image->length - image->used;
+    unsigned char extra;
+    void *dest = room ? (unsigned char *)image->pixels + image->used : &extra;
+    ssize_t got = read(stream, dest, room ? (room < budget ? room : budget) : 1);
+    if (got < 0 && errno == EINTR) continue;
+    if (got < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return;
+    if (got <= 0 || !room) {
+      files->finished = got == 0 && !room;
+      end_stream();
+      return;
+    }
+    image->used += (size_t)got;
+    budget -= (size_t)got;
+  }
+}
+
+static bool image_header(void) {
+  if (files->bytes < 2 || memcmp(files->output, "I\t", 2)) return false;
+  char *end = memchr(files->output, '\n', files->bytes);
+  if (!end && files->bytes <= 63) return false;
+  struct ImagePreview image = {0};
+  if (end && end - files->output <= 63) {
+    *end++ = 0;
+    int consumed = 0;
+    if (sscanf(files->output, "I\t%u\t%u\t%u\t%u%n", &image.width, &image.height,
+               &image.source_width, &image.source_height, &consumed) == 4 &&
+        !files->output[consumed] && image.width && image.width <= IMAGE_W &&
+        image.height && image.height <= IMAGE_H && image.source_width >= image.width &&
+        image.source_height >= image.height && image.source_width <= 8192 && image.source_height <= 8192) {
+      image.length = (size_t)image.width * image.height * sizeof *image.pixels;
+      image.used = files->bytes - (size_t)(end - files->output);
+      if (image.used <= image.length && (image.pixels = malloc(image.length))) {
+        memcpy(image.pixels, end, image.used);
+        files->image = image;
+        image_read();
+        return true;
+      }
+    }
+  }
+  end_stream();
+  return true;
+}
+
 void files_poll(void) {
   if (child <= 0) return;
   if (stream >= 0 && files && files->request == SEARCH_FILES) {
     search_read();
     if (stream >= 0) return;
+  } else if (stream >= 0 && files && files->image.pixels) {
+    image_read();
+    if (stream >= 0) return;
   } else if (stream >= 0 && files) {
     size_t cap = sizeof files->output - 1;
     while (files->bytes < cap) {
       ssize_t count = read(stream, files->output + files->bytes, cap - files->bytes);
-      if (count > 0) { files->bytes += (size_t)count; continue; }
+      if (count > 0) {
+        files->bytes += (size_t)count;
+        if ((files->request == PREVIEW || files->request == OPEN_LINK) && image_header()) break;
+        continue;
+      }
       if (count < 0 && errno == EINTR) continue;
       if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return;
       files->finished = count == 0;
       break;
     }
-    files->output[files->bytes] = 0;
-    end_stream();
+    if (files->image.pixels) {
+      if (stream >= 0) return;
+    } else {
+      files->output[files->bytes] = 0;
+      end_stream();
+    }
   }
   int status;
   pid_t result = waitpid(child, &status, WNOHANG);
@@ -363,7 +446,10 @@ void files_poll(void) {
     search_action(after);
     desktop_invalidate();
   } else if (result > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0 && files->finished) response();
-  else notify(T_files_io);
+  else {
+    clear_image();
+    notify(T_files_io);
+  }
 }
 
 static bool make_path(const char *name, char *output, size_t cap) {
@@ -372,6 +458,13 @@ static bool make_path(const char *name, char *output, size_t cap) {
   if (size >= 0 && (size_t)size < cap) return true;
   notify(T_files_invalid);
   return false;
+}
+
+static void start_preview(const char *path, bool link) {
+  char fit[32];
+  snprintf(fit, sizeof fit, "%dx%d", files->preview_w > 0 ? files->preview_w : 800,
+           files->preview_h > 0 ? files->preview_h : 480);
+  start(link ? OPEN_LINK : PREVIEW, link ? "open" : "preview", path, fit);
 }
 
 static void search_action(enum SearchAction action) {
@@ -397,8 +490,7 @@ static void search_action(enum SearchAction action) {
     list(path,0);
     if (files->view == BROWSER) clear_matches();
   } else {
-    bool link = files->search_kind == 'l';
-    start(link ? OPEN_LINK : PREVIEW,link ? "open" : "preview",files->selected_path,NULL);
+    start_preview(files->selected_path, files->search_kind == 'l');
   }
 }
 
@@ -411,6 +503,7 @@ static void open_match(bool locate) {
   if (files->selection < 0 || files->selection >= files->match_count) return;
   const struct Found *item = &files->matches[files->selection];
   snprintf(files->selected_path,sizeof files->selected_path,"%s",item->path);
+  snprintf(files->preview_label,sizeof files->preview_label,"%s",item->name);
   files->search_kind = item->kind;
   if (locate) {
     char *slash = strrchr(files->selected_path,'/');
@@ -420,7 +513,8 @@ static void open_match(bool locate) {
   search_action(locate ? SEARCH_LOCATE : SEARCH_OPEN);
 }
 
-static void back_from_text(void) {
+static void back_from_preview(void) {
+  clear_image();
   files->view = files->search_preview ? SEARCH_RESULTS : BROWSER;
   notify(0);
 }
@@ -442,8 +536,10 @@ static void open_entry(void) {
   char path[PATH_MAX];
   if (!make_path(entry->name, path, sizeof path)) return;
   if (entry->kind == 'd') list(path, 0);
-  else if (entry->kind == 'l') start(OPEN_LINK, "open", path, NULL);
-  else if (entry->kind == 'f') start(PREVIEW, "preview", path, NULL);
+  else if (entry->kind == 'l' || entry->kind == 'f') {
+    snprintf(files->preview_label,sizeof files->preview_label,"%s",entry->label);
+    start_preview(path, entry->kind == 'l');
+  }
   else notify(T_files_unsupported);
 }
 
@@ -618,10 +714,10 @@ void files_tap(int x, int y, int w, int h) {
     return;
   }
   if (child > 0) return;
-  if (files->view == TEXT) {
-    if (hit(x,y,12,8,108,36)) back_from_text();
-    else if (hit(x,y,w-180,h-45,80,36)) files_key(KEY_PAGEUP, true);
-    else if (hit(x,y,w-92,h-45,80,36)) files_key(KEY_PAGEDOWN, true);
+  if (files->view == TEXT || files->view == IMAGE) {
+    if (hit(x,y,12,8,108,36)) back_from_preview();
+    else if (files->view == TEXT && hit(x,y,w-180,h-45,80,36)) files_key(KEY_PAGEUP, true);
+    else if (files->view == TEXT && hit(x,y,w-92,h-45,80,36)) files_key(KEY_PAGEDOWN, true);
     return;
   }
   if (files->view != BROWSER && files->view != TRASH) {
@@ -690,7 +786,7 @@ bool files_key(unsigned key, bool down) {
   if (key == KEY_ESCAPE) {
     if (files->view == BROWSER || child > 0) window_close(WIN_FILES);
     else if (files->view == TRASH) list(*files->dir ? files->dir : ".", 0);
-    else if (files->view == TEXT) back_from_text();
+    else if (files->view == TEXT || files->view == IMAGE) back_from_preview();
     else if (files->view == SEARCH_FORM) {
       desktop_discard_input();
       files->view = files->search_edit_results ? SEARCH_RESULTS : BROWSER;
@@ -700,6 +796,11 @@ bool files_key(unsigned key, bool down) {
     return true;
   }
   if (child > 0) return true;
+  if (key == KEY_BACKSPACE && (files->view == TEXT || files->view == IMAGE)) {
+    back_from_preview();
+    return true;
+  }
+  if (files->view == IMAGE) return true;
   if (files->view == TEXT) {
     if (key == KEY_UP || key == KEY_PAGEUP) files_scroll(key == KEY_UP ? -1 : -11);
     if (key == KEY_DOWN || key == KEY_PAGEDOWN) files_scroll(key == KEY_DOWN ? 1 : 11);
@@ -725,8 +826,42 @@ bool files_key(unsigned key, bool down) {
   return true;
 }
 
+static void draw_image(int w, int h) {
+  const struct ImagePreview *image = &files->image;
+  control_card(12,PREVIEW_TOP,w-24,h-PREVIEW_TOP-PREVIEW_FOOT);
+  if (files->preview_w > 0 && files->preview_h > 0) {
+    int dw = (int)image->width, dh = (int)image->height;
+    if (dw > files->preview_w) {
+      dh = dh * files->preview_w / dw;
+      dw = files->preview_w;
+    }
+    if (dh > files->preview_h) {
+      dw = dw * files->preview_h / dh;
+      dh = files->preview_h;
+    }
+    if (!dw) dw = 1;
+    if (!dh) dh = 1;
+    int x = (w - dw) / 2, y = PREVIEW_TOP + PREVIEW_EDGE / 3 + (files->preview_h - dh) / 2;
+    unsigned count, alpha;
+    uint64_t revision;
+    if (dw == (int)image->width && dh == (int)image->height &&
+        window_focus() == WIN_FILES && !linux_layer_info(&count,&alpha,&revision)) {
+      linux_image_blit(x,y,dw,dh,image->pixels,image->width,false);
+    } else {
+      linux_blit_rgb(x,y,dw,dh,image->pixels,image->width,image->height);
+    }
+  }
+  char dimensions[40];
+  snprintf(dimensions,sizeof dimensions,"%u × %u",image->source_width,image->source_height);
+  const char *caption = tr(T_files_image_dimensions);
+  label(18,h-36,caption,DIM,1,w-18);
+  label(30+text_width(caption),h-36,dimensions,INK,1,w-18);
+}
+
 void files_draw(int w, int h) {
   if (!files) { label(18,20,tr(T_files_io),INK,1,w-18); return; }
+  files->preview_w = w - 2 * PREVIEW_EDGE;
+  files->preview_h = h - PREVIEW_TOP - PREVIEW_FOOT - 12;
   bool busy = child > 0;
   if (files->view == SEARCH_RESULTS) {
     control_action(12,8,106,IC_BACK,tr(T_back),false);
@@ -761,13 +896,18 @@ void files_draw(int w, int h) {
     unsigned status = files->notice ? files->notice : files->search_stopped ? T_files_search_stopped :
                       files->search_limited ? T_files_search_limit : files->search_partial ? T_files_search_partial : 0;
     if (status) label(25+text_width(count),h-64,tr(status),INK,1,w-12);
-    if (busy && !files->search_stopped) linux_activity(w-175,15,ACCENT);
+    if (busy && (files->request != SEARCH_FILES || !files->search_stopped)) linux_activity(w-175,15,ACCENT);
+    return;
+  }
+  if (files->view == IMAGE) {
+    control_action(12,8,108,IC_BACK,tr(T_back),false);
+    label(135,20,files->preview_label,INK,1,w-18);
+    draw_image(w,h);
     return;
   }
   if (files->view == TEXT) {
     control_action(12,8,108,IC_BACK,tr(T_back),false);
-    if (files->selection >= 0)
-      label(135,20,files->entries[files->selection].label,INK,1,w-18);
+    label(135,20,files->preview_label,INK,1,w-18);
     control_card(12,52,w-24,h-103);
     int height = wrap(22, 62-files->text_scroll, w-22, files->text, 62, h-58, INK) + files->text_scroll;
     files->text_end = height > h-58 ? height-h+58 : 0;

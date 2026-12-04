@@ -1,4 +1,6 @@
 //! 桌面檔案管理員和終端機共用的 Linux 檔案操作。
+#[path = "files/image_preview.rs"]
+mod image_preview;
 #[path = "files/search.rs"]
 mod search;
 #[path = "files/transfer.rs"]
@@ -9,7 +11,7 @@ use rustix::fs::{CWD, RenameFlags, renameat_with};
 use std::{
     ffi::{OsStr, OsString},
     fs::{self, OpenOptions},
-    io::{self, ErrorKind, Read, Write},
+    io::{self, BufRead, BufReader, ErrorKind, Read, Seek, Write},
     os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
     path::{Component, Path, PathBuf},
 };
@@ -113,7 +115,7 @@ fn hex(value: &OsStr) -> String {
     result
 }
 
-fn preview(path: &Path, out: &mut impl Write, ui: bool) -> io::Result<()> {
+fn preview(path: &Path, out: &mut impl Write, ui: bool, fit: Option<(u32, u32)>) -> io::Result<()> {
     if !fs::symlink_metadata(path)?.is_file() {
         return Err(ErrorKind::Unsupported.into());
     }
@@ -123,6 +125,14 @@ fn preview(path: &Path, out: &mut impl Write, ui: bool) -> io::Result<()> {
         .open(path)?;
     if !file.metadata()?.is_file() {
         return Err(ErrorKind::Unsupported.into());
+    }
+    let mut file = BufReader::new(file);
+    if ui && let Some(format) = image_preview::format(file.fill_buf()?) {
+        match image_preview::write(&mut file, format, fit, out) {
+            // 部分檔案簽章是 ASCII 開頭。解碼失敗時仍可檢查是否為既有的文字預覽。
+            Err(err) if err.kind() == ErrorKind::InvalidData => file.rewind()?,
+            result => return result,
+        }
     }
     let mut bytes = Vec::new();
     file.take((PREVIEW + 1) as u64).read_to_end(&mut bytes)?;
@@ -222,13 +232,21 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool) -> io::Result<()> 
                 .ok_or_else(invalid)?;
             listing(Path::new(path), start, out, ui)
         }
-        [cmd, path] if cmd == "preview" => preview(Path::new(path), out, ui),
-        [cmd, path] if cmd == "open" => {
-            let path = fs::canonicalize(path)?;
-            if fs::metadata(&path)?.is_dir() {
-                listing(&path, 0, out, ui)
+        [cmd, path, extra @ ..] if cmd == "preview" || cmd == "open" => {
+            let fit = match extra {
+                [] => None,
+                [size] if ui => Some(image_preview::viewport(size)?),
+                _ => return Err(invalid()),
+            };
+            if cmd == "open" {
+                let path = fs::canonicalize(path)?;
+                if fs::metadata(&path)?.is_dir() {
+                    listing(&path, 0, out, ui)
+                } else {
+                    preview(&path, out, ui, fit)
+                }
             } else {
-                preview(&path, out, ui)
+                preview(Path::new(path), out, ui, fit)
             }
         }
         [cmd, path] if cmd == "mkdir" => {
@@ -292,6 +310,7 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
                 ErrorKind::NotFound => "missing",
                 ErrorKind::NotADirectory => "not_directory",
                 ErrorKind::CrossesDevices => "cross_device",
+                ErrorKind::FileTooLarge => "preview_limits",
                 ErrorKind::InvalidData | ErrorKind::Unsupported => "unsupported",
                 ErrorKind::InvalidInput => "invalid",
                 _ => "io",
@@ -346,20 +365,20 @@ mod tests {
         let path = home.path().join("large.txt");
         fs::write(&path, "測".repeat(PREVIEW))?;
         let mut wire = Vec::new();
-        preview(&path, &mut wire, true)?;
+        preview(&path, &mut wire, true, None)?;
         assert!(wire.starts_with(b"V\t1\n"));
         assert!(std::str::from_utf8(&wire).is_ok());
         assert!(wire.len() < PREVIEW + 4);
         let link = home.path().join("link");
         std::os::unix::fs::symlink(path, &link)?;
         assert_eq!(
-            preview(&link, &mut wire, true).unwrap_err().kind(),
+            preview(&link, &mut wire, true, None).unwrap_err().kind(),
             ErrorKind::Unsupported
         );
         let binary = home.path().join("image");
         fs::write(&binary, b"a\0b")?;
         assert_eq!(
-            preview(&binary, &mut wire, true).unwrap_err().kind(),
+            preview(&binary, &mut wire, true, None).unwrap_err().kind(),
             ErrorKind::InvalidData
         );
         Ok(())

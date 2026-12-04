@@ -125,6 +125,76 @@ static void verify_streaming_search(void) {
   assert(files->view == BROWSER && files->match_count == 0);
 }
 
+static void le32(unsigned char *out, unsigned value) {
+  for (unsigned i = 0; i < 4; ++i) out[i] = (unsigned char)(value >> (8 * i));
+}
+
+static void verify_image_preview(void) {
+  enum { SW = 1200, SH = 750, STRIDE = SW * 3 };
+  char name[PATH_MAX];
+  assert(make_path("風景照片",name,sizeof name));
+  unsigned char bmp[54] = {'B','M',[10]=54,[14]=40,[26]=1,[28]=24};
+  le32(bmp+2,sizeof bmp+SH*STRIDE);
+  le32(bmp+18,SW);
+  le32(bmp+22,SH);
+  le32(bmp+34,SH*STRIDE);
+  FILE *asset = fopen(name,"wb");
+  assert(asset && fwrite(bmp,1,sizeof bmp,asset) == sizeof bmp);
+  for (int y = 0; y < SH; ++y) {
+    unsigned char row[STRIDE];
+    for (int x = 0; x < SW; ++x) {
+      row[x*3] = y < SH/3 ? 92 : 194;
+      row[x*3+1] = x < SW/3 ? 185 : 124;
+      row[x*3+2] = y < SH/2 ? 78 : 33;
+    }
+    assert(fwrite(row,1,sizeof row,asset) == sizeof row);
+  }
+  assert(fclose(asset) == 0);
+  char link[PATH_MAX];
+  assert(make_path("圖片捷徑",link,sizeof link));
+  assert(symlink("風景照片",link) == 0);
+  page(0);
+  finish();
+  render(NULL);
+  select_name("風景照片");
+  files_key(KEY_ENTER,true);
+  finish();
+  assert(files_image_visible() && !files->notice && !strcmp(files->preview_label,"風景照片"));
+  assert(files->image.source_width == SW && files->image.source_height == SH);
+  assert(files->image.width <= (unsigned)files->preview_w && files->image.height <= (unsigned)files->preview_h);
+  assert(files->image.used == files->image.length && files->image.length > OUTPUT_BYTES);
+  render(getenv("AOS_FILES_IMAGE_SCREENSHOT"));
+  unsigned pixels, alpha;
+  uint64_t revision;
+  assert(linux_layer_info(&pixels,&alpha,&revision) == files->image.pixels);
+  assert(pixels * sizeof(uint32_t) == files->image.length && !alpha && revision);
+  files_key(KEY_ESCAPE,true);
+  assert(!files->image.pixels && files->view == BROWSER);
+  render(NULL);
+
+  select_name("圖片捷徑");
+  files_key(KEY_ENTER,true);
+  finish();
+  assert(files_image_visible() && !strcmp(files->preview_label,"圖片捷徑"));
+  files_key(KEY_ESCAPE,true);
+  files_find();
+  assert(files_editor());
+  snprintf(files_editor(),PATH_MAX,"風景照片");
+  files_accept();
+  finish();
+  assert(files->view == SEARCH_RESULTS && files->match_count == 1);
+  render(NULL);
+  files_key(KEY_DOWN,true);
+  files_key(KEY_ENTER,true);
+  finish();
+  assert(files_image_visible() && !strcmp(files->preview_label,"風景照片"));
+  files_key(KEY_BACKSPACE,true);
+  assert(!files->image.pixels && files->view == SEARCH_RESULTS && files->match_count == 1);
+  files_key(KEY_ESCAPE,true);
+  finish();
+  assert(files->view == BROWSER);
+}
+
 int main(int argc, char **argv) {
   assert(argc == 2);
   const char *home = argv[1];
@@ -288,7 +358,8 @@ int main(int argc, char **argv) {
   finish();
   assert(files->view == BROWSER && strstr(files->dir,"/Documents/新資料夾"));
   verify_streaming_search();
+  verify_image_preview();
   files_key(KEY_ESCAPE, true);
   assert(!files && !window_get(WIN_FILES)->open);
-  puts("檔案視窗的分頁、檔案操作、搜尋逐筆回報、停止、開啟與定位驗證通過。");
+  puts("檔案視窗的分頁、檔案操作、搜尋逐筆回報及原生圖片預覽驗證通過。");
 }

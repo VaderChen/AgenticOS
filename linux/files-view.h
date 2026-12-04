@@ -5,6 +5,7 @@ enum FileAction { FILE_COPY, FILE_CUT, FILE_PASTE, FILE_TRASH, FILE_ACTIONS };
 void files_open(void);
 void files_close(void);
 int files_fd(void);
+bool files_image_visible(void);
 void files_poll(void);
 void files_draw(int w, int h);
 void files_tap(int x, int y, int w, int h);

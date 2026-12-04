@@ -21,7 +21,7 @@ jsonwebtoken = { version = "9.3", default-features = false }
 libc = "0.2"
 libloading = "0.8"
 opencc-fmmseg = { version = "0.9", default-features = false }
-png = "0.17"
+png = "0.18"
 rand = "0.8"
 ring = "0.17"
 rustix = { version = "1", features = ["fs"] }
@@ -41,6 +41,7 @@ zip = { version = "4", default-features = false, features = ["deflate"] }
 argon2 = { version = "0.5.3", default-features = false, features = ["zeroize"] }
 linux-raw-sys = { version = "0.12", features = ["ioctl"] }
 dbus = { version = "0.9", features = ["vendored"] }
+image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 ssh2 = { version = "0.9.7", features = ["vendored-openssl"] }
 zeroize = "1.9.0"
 

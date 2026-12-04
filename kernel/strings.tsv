@@ -221,7 +221,9 @@ files_search_matches	Matches	符合項目	一致する項目	일치하는 항목
 files_search_empty	No matching names.	沒有符合的檔名。	一致する名前はありません。	일치하는 이름이 없습니다.
 files_search_partial	Some locations could not be read.	部分位置無法讀取。	読み取れない場所があります。	일부 위치를 읽을 수 없습니다.
 files_search_limit	Showing the first 512 matches.	顯示前 512 筆結果。	最初の 512 件を表示しています。	처음 512개 결과를 표시합니다.
-files_unsupported	A text preview is unavailable for this item.	這個項目無法預覽為文字。	この項目のテキストプレビューは利用できません。	이 항목의 텍스트 미리 보기를 사용할 수 없습니다.
+files_unsupported	A preview is unavailable for this item.	無法預覽這個項目。	この項目のプレビューは利用できません。	이 항목의 미리 보기를 사용할 수 없습니다.
+files_preview_limits	The image is too large to preview.	圖片超出可預覽的大小。	画像が大きすぎるためプレビューできません。	이미지가 너무 커서 미리 볼 수 없습니다.
+files_image_dimensions	Image size	圖片尺寸	画像サイズ	이미지 크기
 files_change_unsupported	The file system does not support this operation.	檔案系統不支援此操作。	ファイルシステムはこの操作に対応していません。	파일 시스템이 이 작업을 지원하지 않습니다.
 files_invalid	Enter a valid name or path.	請輸入有效的名稱或路徑。	有効な名前またはパスを入力してください。	유효한 이름이나 경로를 입력하세요.
 files_io	The file operation could not finish.	無法完成檔案操作。	ファイル操作を完了できませんでした。	파일 작업을 완료할 수 없습니다.
