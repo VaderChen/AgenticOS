@@ -645,8 +645,10 @@ static void menu_key(unsigned key) {
 
 static void choose_tree_action(enum FolderAction action) {
   assert(files_folder_can(action));
-  for (int row = 0; row <= (int)action; ++row)
-    if (files_folder_can((enum FolderAction)row)) menu_key(KEY_DOWN);
+  bool shortcut = files_folder_shortcut();
+  if (shortcut && action == FOLDER_FAVORITE) menu_key(KEY_UP);
+  else for (enum FolderAction row = FOLDER_OPEN; row <= action; ++row)
+    if ((!shortcut || row != FOLDER_FAVORITE) && files_folder_can(row)) menu_key(KEY_DOWN);
   menu_key(KEY_ENTER);
 }
 
@@ -955,11 +957,55 @@ static void verify_favorites(const char *home) {
   assert(files_folder_shortcut() && !files_folder_can(FOLDER_TRASH) &&
          files_favorite_caption(true)==T_files_favorites_remove);
   assert(files_folder_offered(FOLDER_SEARCH) && !files_folder_offered(FOLDER_REFRESH));
+  assert(files_folder_can(FOLDER_NEW) && files_folder_offered(FOLDER_PASTE));
   choose_tree_action(FOLDER_TAB);
   finish();
   assert(tab_count==2 && !strcmp(files->dir,downloads));
   files_tab_key(KEY_W,true,false);
   assert(tab_count==1 && !strcmp(files->dir,docs));
+
+  render(NULL);
+  select_name("03-已存在.txt");
+  files_transfer(FILE_COPY);
+  trash_page(0);
+  finish();
+  assert(files->view == TRASH && files->count > 0);
+  files_key(KEY_DOWN,true);
+  int trash_selection = files->selection;
+  int trash_count = files->count;
+  assert(trash_selection >= 0);
+
+  open_sidebar_menu(2,h);
+  assert(files_folder_can(FOLDER_NEW) && files_folder_can(FOLDER_PASTE));
+  occlusion_begin(screen,WIDTH,HEIGHT);
+  linux_surface_draw(WIDTH,HEIGHT-LINUX_STATUS_HEIGHT);
+  save_frame(getenv("AOS_FILES_FAVORITE_MENU_SCREENSHOT"));
+  choose_tree_action(FOLDER_NEW);
+  assert(files_editor() && !strcmp(files->selected_path,downloads));
+  files_key(KEY_ESCAPE,true);
+  assert(files->view == TRASH && files->selection == trash_selection);
+
+  open_sidebar_menu(2,h);
+  choose_tree_action(FOLDER_NEW);
+  snprintf(files_editor(),PATH_MAX,"從常用資料夾建立");
+  files_accept();
+  finish();
+  char child[PATH_MAX], copy[PATH_MAX];
+  assert(path_in(downloads,"從常用資料夾建立",child,sizeof child));
+  struct stat new_dir;
+  assert(!stat(child,&new_dir) && S_ISDIR(new_dir.st_mode));
+  assert(!files->notice && files->view == TRASH && files->selection == trash_selection);
+
+  open_sidebar_menu(2,h);
+  choose_tree_action(FOLDER_PASTE);
+  finish();
+  assert(path_in(downloads,"03-已存在.txt",copy,sizeof copy));
+  assert(!access(copy,R_OK) && !rmdir(child) && !unlink(copy));
+  assert(!files->notice && files->view == TRASH && files->count == trash_count &&
+         files->selection == trash_selection);
+  files_key(KEY_ESCAPE,true);
+  finish();
+  assert(files->view == BROWSER && !strcmp(files->dir,docs));
 
   assert(!rename(downloads,moved));
   row = list_view_row(folder_rows(h),2);

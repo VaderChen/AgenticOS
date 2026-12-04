@@ -105,7 +105,7 @@ struct Files {
   enum SearchAction after_search;
   char *text, *list_path, *search_path;
   enum Request request;
-  enum View view, info_return, zip_return;
+  enum View view, info_return, zip_return, form_return;
   struct FileOrder order, list_order;
   struct DirectoryVisit history[HISTORY_LIMIT];
   int history_count, history_index, history_target;
@@ -688,6 +688,12 @@ static void select_row(int index) {
 }
 
 static void reload_after_change(bool trashed) {
+  bool form = files->view == NEW_FOLDER || files->view == RENAME;
+  if (!trashed && (files->view == TRASH || (form && files->form_return == TRASH))) {
+    files->view = TRASH;
+    notify(0);
+    return;
+  }
   const char *directory = *files->dir ? files->dir : ".";
   if (trashed || files->view == RENAME) {
     const char *target = files->selected_path;
@@ -1538,6 +1544,7 @@ static void begin_form(enum View view) {
   } else if (view == NEW_FOLDER) {
     snprintf(files->selected_path,sizeof files->selected_path,"%s",files->dir);
   }
+  files->form_return = files->view;
   files->view = view;
   desktop_discard_input();
   notify(0);
@@ -1841,7 +1848,8 @@ bool files_folder_offered(enum FolderAction action) {
   if (!files || !*workspace.menu_path) return false;
   if (workspace.menu_shortcut) {
     return action == FOLDER_OPEN || action == FOLDER_TAB || action == FOLDER_TERMINAL || action == FOLDER_SEARCH ||
-           action == FOLDER_COPY_PATH || action == FOLDER_INFO || action == FOLDER_FAVORITE;
+           action == FOLDER_NEW || action == FOLDER_COPY_PATH || action == FOLDER_PASTE ||
+           action == FOLDER_INFO || action == FOLDER_FAVORITE;
   }
   if (action == FOLDER_FAVORITE) return !workspace.menu_protected && workspace.favorites_usable;
   if (workspace.menu_protected) {
@@ -1901,6 +1909,7 @@ void files_folder_action(enum FolderAction action) {
   case FOLDER_NEW: case FOLDER_RENAME:
     snprintf(files->selected_path,sizeof files->selected_path,"%s",path);
     snprintf(files->input,sizeof files->input,"%s",action==FOLDER_NEW ? "" : workspace.menu_label);
+    files->form_return = files->view;
     files->view = action==FOLDER_NEW ? NEW_FOLDER : RENAME;
     desktop_discard_input();
     notify(0);
@@ -2449,7 +2458,7 @@ bool files_key(unsigned key, bool down) {
       files->view = files->search_edit_results ? SEARCH_RESULTS : files->search_from_trash ? TRASH : BROWSER;
       notify(0);
     }
-    else { desktop_discard_input(); files->view = BROWSER; notify(0); }
+    else { desktop_discard_input(); files->view = files->form_return; notify(0); }
     return true;
   }
   if (files->child > 0) return true;
