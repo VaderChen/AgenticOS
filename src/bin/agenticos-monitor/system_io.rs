@@ -113,12 +113,15 @@ fn mount_path(mounts: &[u8], id: u64) -> Option<Vec<u8>> {
 }
 
 #[cfg(target_os = "linux")]
-fn resolve_mount_path(mounts: &[u8], id: u64) -> Result<Vec<u8>> {
+fn resolve_mount_path(mounts: &[u8], id: u64, expected: Option<&Path>) -> Result<Vec<u8>> {
     use rustix::{
         fs::{self, Mode, OFlags},
         io::Errno,
     };
     let path = mount_path(mounts, id).ok_or(Errno::STALE)?;
+    if expected.is_some_and(|p| p.as_os_str().as_bytes() != path) {
+        return Err(Errno::STALE.into());
+    }
     let fd = fs::open(
         OsStr::from_bytes(&path),
         OFlags::PATH | OFlags::CLOEXEC | OFlags::DIRECTORY | OFlags::NOFOLLOW,
@@ -132,9 +135,13 @@ fn resolve_mount_path(mounts: &[u8], id: u64) -> Result<Vec<u8>> {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn print_mount_path(id: u64, ui: bool) -> Result<()> {
+pub(super) fn print_mount_path(id: u64, ui: bool, expected: Option<&Path>) -> Result<()> {
     use rustix::io::Errno;
-    let path = resolve_mount_path(&proc_table(Path::new("/proc/self/mountinfo"))?, id);
+    let path = resolve_mount_path(
+        &proc_table(Path::new("/proc/self/mountinfo"))?,
+        id,
+        expected,
+    );
     if !ui {
         println!(
             "{}",
@@ -146,9 +153,7 @@ pub(super) fn print_mount_path(id: u64, ui: bool) -> Result<()> {
     match path {
         Ok(path) => {
             write!(out, "V\t")?;
-            for byte in path {
-                write!(out, "{byte:02x}")?;
-            }
+            write_hex(&mut out, &path)?;
             writeln!(out)?;
         }
         Err(error) => {
@@ -159,6 +164,14 @@ pub(super) fn print_mount_path(id: u64, ui: bool) -> Result<()> {
             };
             writeln!(out, "E\t{code}")?;
         }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn write_hex(out: &mut impl Write, path: &[u8]) -> io::Result<()> {
+    for byte in path {
+        write!(out, "{byte:02x}")?;
     }
     Ok(())
 }
@@ -312,6 +325,168 @@ impl DiskCounters {
         counts
     }
 }
+struct MountEntry<'a> {
+    id: &'a [u8],
+    #[cfg(target_os = "linux")]
+    parent: &'a [u8],
+    device: &'a [u8],
+    path: &'a [u8],
+    options: &'a [u8],
+    kind: &'a [u8],
+    source: &'a [u8],
+}
+
+fn mount_entries(table: &[u8]) -> impl Iterator<Item = MountEntry<'_>> {
+    table.split(|&b| b == b'\n').filter_map(|line| {
+        let mut fields = line.split(|&b| b == b' ');
+        let id = fields.next()?;
+        let _parent = fields.next()?;
+        let device = fields.next()?;
+        let path = fields.nth(1)?;
+        let options = fields.next()?;
+        if !fields.any(|field| field == b"-") {
+            return None;
+        }
+        Some(MountEntry {
+            id,
+            #[cfg(target_os = "linux")]
+            parent: _parent,
+            device,
+            path,
+            options,
+            kind: fields.next()?,
+            source: fields.next()?,
+        })
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn volume_entries(table: &[u8]) -> Vec<(MountEntry<'_>, Vec<u8>, bool)> {
+    let entries = mount_entries(table).collect::<Vec<_>>();
+    let paths: HashMap<_, _> = entries.iter().map(|entry| (entry.id, entry.path)).collect();
+    let covered = entries
+        .iter()
+        .filter_map(|entry| (paths.get(entry.parent) == Some(&entry.path)).then_some(entry.parent))
+        .collect::<std::collections::HashSet<_>>();
+    let mut volumes = entries
+        .into_iter()
+        .filter_map(|entry| {
+            if covered.contains(entry.id) || !entry.path.starts_with(b"/") || entry.path == b"/" {
+                return None;
+            }
+            let path = unescape(entry.path);
+            let target = Path::new(OsStr::from_bytes(&path));
+            if path.contains(&0)
+                || [
+                    "/boot",
+                    "/dev",
+                    "/etc",
+                    "/proc",
+                    "/sys",
+                    "/usr",
+                    "/opt/agenticos",
+                    "/run/agenticos",
+                ]
+                .iter()
+                .any(|prefix| target.starts_with(prefix))
+            {
+                return None;
+            }
+            let network = matches!(
+                entry.kind,
+                b"nfs"
+                    | b"nfs4"
+                    | b"cifs"
+                    | b"smb3"
+                    | b"ceph"
+                    | b"afs"
+                    | b"fuse.sshfs"
+                    | b"fuse.glusterfs"
+                    | b"fuse.rclone"
+                    | b"fuse.davfs"
+            );
+            let media = ["/media", "/mnt", "/run/media"]
+                .iter()
+                .any(|prefix| target.starts_with(prefix));
+            let storage = !entry.device.starts_with(b"0:")
+                || entry.source.starts_with(b"/dev/")
+                || matches!(entry.kind, b"zfs" | b"virtiofs" | b"9p" | b"vboxsf");
+            (entry.kind != b"autofs" && (network || storage || media))
+                .then_some((entry, path, network))
+        })
+        .collect::<Vec<_>>();
+    volumes.sort_unstable_by(|left, right| left.1.cmp(&right.1));
+    volumes
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn print_volumes(ui: bool, json: bool) -> Result<()> {
+    // 桌面讀取上限為 64 KiB，末列可用來提示尚有其他位置。
+    const UI_BYTES: usize = 60 * 1024;
+    const UI_ROWS: usize = 128;
+    let table = proc_table(Path::new("/proc/self/mountinfo"))?;
+    let mut out = io::stdout().lock();
+    let mut rows = Vec::new();
+    let mut bytes = 2;
+    let mut displayed = 0;
+    if ui {
+        writeln!(out, "V")?;
+    } else if !json {
+        writeln!(out, "ID\tKIND\tFILESYSTEM\tACCESS\tPATH")?;
+    }
+    for (entry, path, network) in volume_entries(&table) {
+        let Ok(id) = String::from_utf8_lossy(entry.id).parse::<u64>() else {
+            continue;
+        };
+        if ui {
+            let name = Path::new(OsStr::from_bytes(&path))
+                .file_name()
+                .unwrap_or(OsStr::from_bytes(&path));
+            let text = name.to_string_lossy();
+            let label = clean(&text);
+            let mut line = Vec::new();
+            write!(line, "{id}\t{}\t", if network { 'n' } else { 'd' })?;
+            write_hex(&mut line, &path)?;
+            writeln!(line, "\t{label}")?;
+            if displayed == UI_ROWS || bytes + line.len() > UI_BYTES {
+                writeln!(out, "+")?;
+                break;
+            }
+            bytes += line.len();
+            displayed += 1;
+            out.write_all(&line)?;
+        } else {
+            let path = String::from_utf8_lossy(&path);
+            let kind = if network { "network" } else { "storage" };
+            let filesystem = String::from_utf8_lossy(entry.kind);
+            let access = if entry
+                .options
+                .split(|&b| b == b',')
+                .any(|flag| flag == b"ro")
+            {
+                "ro"
+            } else {
+                "rw"
+            };
+            if json {
+                rows.push(serde_json::json!({"id": id, "path": path, "kind": kind,
+                    "filesystem": filesystem, "access": access}));
+            } else {
+                writeln!(
+                    out,
+                    "{id}\t{kind}\t{filesystem}\t{access}\t{}",
+                    path.escape_debug()
+                )?;
+            }
+        }
+    }
+    if json {
+        serde_json::to_writer(&mut out, &rows)?;
+        writeln!(out)?;
+    }
+    Ok(())
+}
+
 fn disks(
     out: &mut impl Write,
     prev: &Counts,
@@ -320,19 +495,16 @@ fn disks(
 ) -> Result<Counts> {
     let mounts = proc_table(Path::new("/proc/self/mountinfo"))?;
     let mut entries = Vec::new();
-    for line in mounts.split(|b| *b == b'\n') {
-        let mut parts = line.split(|b| *b == b' ');
-        let (Some(id), Some(dev), Some(path), Some(options)) =
-            (parts.next(), parts.nth(1), parts.nth(1), parts.next())
-        else {
-            continue;
-        };
-        if !parts.any(|s| s == b"-") {
-            continue;
-        }
-        let (Some(kind), Some(src)) = (parts.next(), parts.next()) else {
-            continue;
-        };
+    for MountEntry {
+        id,
+        device: dev,
+        path,
+        options,
+        kind,
+        source: src,
+        ..
+    } in mount_entries(&mounts)
+    {
         let device = String::from_utf8_lossy(dev);
         let kind = String::from_utf8_lossy(kind);
         if path != b"/"
@@ -851,14 +1023,47 @@ mod tests {
         let root = fs::File::open("/")?;
         let id = fd_mount_id(&root)?.expect("Linux 根目錄須有掛載 ID");
         let table = proc_table(Path::new("/proc/self/mountinfo"))?;
-        assert_eq!(resolve_mount_path(&table, id)?, b"/");
+        assert_eq!(resolve_mount_path(&table, id, Some(Path::new("/")))?, b"/");
+        assert!(resolve_mount_path(&table, id, Some(Path::new("/media/old"))).is_err());
         let wrong = format!("{} 21 0:77 / / rw - tmpfs tmpfs rw\n", id + 1);
-        let error = resolve_mount_path(wrong.as_bytes(), id + 1).unwrap_err();
+        let error = resolve_mount_path(wrong.as_bytes(), id + 1, None).unwrap_err();
         assert_eq!(
             error.downcast_ref::<rustix::io::Errno>(),
             Some(&rustix::io::Errno::STALE)
         );
         Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn browsable_mounts_cover_disk_network_and_stacked_filesystems() {
+        let table = br"1 0 8:1 / / rw - ext4 /dev/sda1 rw
+2 1 0:5 / /proc rw - proc proc rw
+3 1 8:2 / /boot/efi rw - vfat /dev/sda2 rw
+4 1 8:3 / /media/Time\040Machine rw - exfat /dev/sdb3 rw
+5 4 0:16 / /media/Time\040Machine rw - tmpfs visible rw
+6 1 0:4 / /home/me/shares ro - cifs //nas/files ro
+7 1 0:14 / /run/user/1000/doc rw - fuse.portal portal rw
+8 1 0:16 / /mnt/lazy rw - autofs systemd rw
+9 1 0:19 / /srv/ssh rw - fuse.sshfs host:/files rw
+10 1 0:20 / /mnt/Host rw - vboxsf host rw
+11 1 8:4 / /home rw - ext4 /dev/sdb4 rw
+";
+        let rows = volume_entries(table);
+        let actual: Vec<_> = rows
+            .iter()
+            .map(|(entry, path, network)| (entry.id, path.as_slice(), *network))
+            .collect();
+        assert_eq!(
+            actual,
+            [
+                (b"11".as_slice(), b"/home".as_slice(), false),
+                (b"6", b"/home/me/shares", true),
+                (b"5", b"/media/Time Machine", false),
+                (b"10", b"/mnt/Host", false),
+                (b"9", b"/srv/ssh", true),
+            ]
+        );
     }
 
     #[test]

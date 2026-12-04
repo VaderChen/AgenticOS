@@ -359,6 +359,11 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &[],
     ),
     (
+        "mounted_volumes",
+        "List browsable local and network mount locations from the Linux mount table, with mount ID, filesystem, and access mode. The list is shared with the Files sidebar.",
+        &[],
+    ),
+    (
         "du",
         "Measure the allocated disk usage of one absolute file or directory path in KiB. Descends into directories on the same filesystem, counts hard-linked data once and leaves symbolic links unexpanded.",
         &["path"],
@@ -549,6 +554,7 @@ pub(super) fn plan_diagnostic(name: &str) -> bool {
                 | "cpu_cgroup"
                 | "io_cgroup"
                 | "filesystem_usage"
+                | "mounted_volumes"
                 | "filesystem_capacity_for_path"
                 | "directory_disk_usage"
                 | "storage_health"
@@ -643,6 +649,7 @@ fn platform_program(name: &str) -> Option<&str> {
         | "memory_reclaim"
         | "swap_status"
         | "filesystem_capacity_for_path"
+        | "mounted_volumes"
         | "directory_disk_usage"
         | "storage_health"
         | "disk_latency"
@@ -1649,6 +1656,9 @@ pub(super) fn run_with_stop(
         "du" => {
             let path = &args["path"];
             ensure!(Path::new(path).is_absolute(), "請提供主機上的絕對路徑");
+        "mounted_volumes" => {
+            cmd.args(["volumes", "--json"]);
+        }
             cmd.args(["-skx", path]);
         }
         "directory_disk_usage" => {

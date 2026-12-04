@@ -461,6 +461,25 @@ fn main_result() -> Result<()> {
         if command == Some("disk-usage") {
             return disk_usage::run(args);
         }
+        if command == Some("mount-path") {
+            const USAGE: &str = "用法：agenticos-monitor mount-path 掛載ID [--ui [預期掛載路徑]]";
+            let id = args
+                .next()
+                .and_then(|arg| arg.to_str()?.parse::<u64>().ok())
+                .filter(|&id| id > 0)
+                .context(USAGE)?;
+            let flag = args.next();
+            let ui = flag.as_deref() == Some(std::ffi::OsStr::new("--ui"));
+            let expected = args.next();
+            let expected = expected.as_deref().map(Path::new);
+            ensure!(
+                (flag.is_none() || ui)
+                    && expected.is_none_or(Path::is_absolute)
+                    && args.next().is_none(),
+                USAGE
+            );
+            return system_io::print_mount_path(id, ui, expected);
+        }
         if let Some(name @ ("filesystem-capacity" | "mount-policy")) = command {
             let usage = if name == "mount-policy" {
                 "用法：agenticos-monitor mount-policy 絕對路徑 [--json]"
@@ -485,16 +504,14 @@ fn main_result() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let op = args.first().map(String::as_str).unwrap_or("read");
     #[cfg(target_os = "linux")]
-    if op == "mount-path" {
-        const USAGE: &str = "用法：agenticos-monitor mount-path 掛載ID [--ui]";
-        let ui = args.get(2).is_some_and(|s| s == "--ui");
-        ensure!(args.len() == 2 + usize::from(ui), USAGE);
-        let id = args[1]
-            .parse::<u64>()
-            .ok()
-            .filter(|&id| id > 0)
-            .context(USAGE)?;
-        return system_io::print_mount_path(id, ui);
+    if op == "volumes" {
+        let json = args.get(1).is_some_and(|s| s == "--json");
+        let ui = args.get(1).is_some_and(|s| s == "--ui");
+        ensure!(
+            args.len() == 1 + usize::from(ui || json),
+            "用法：agenticos-monitor volumes [--json]"
+        );
+        return system_io::print_volumes(ui, json);
     }
     #[cfg(target_os = "linux")]
     if op == "disk-latency" {
@@ -1232,6 +1249,7 @@ fn main_result() -> Result<()> {
             );
             println!("agenticos-monitor storage-health [all|nvmeN|mmcblkN [CURSOR]] [--json]");
             #[cfg(target_os = "linux")]
+            println!("agenticos-monitor volumes [--json]");
             println!("agenticos-monitor process-signal PID START_TICKS term|kill");
             #[cfg(target_os = "linux")]
             println!("agenticos-monitor mount-path MOUNT_ID");

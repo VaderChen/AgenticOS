@@ -6,6 +6,7 @@
 #include "../linux/shell-menu.h"
 #include <assert.h>
 #include <poll.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
 #include <time.h>
 
@@ -295,7 +296,7 @@ static int folder_index(const char *name) {
 
 static void pick_folder(int index, bool disclosure, int w, int h) {
   struct ListView rows = folder_rows(h);
-  int row = index+shortcut_rows()-workspace.tree_top;
+  int row = index+tree_start()-workspace.tree_top;
   assert(index >= 0 && row >= 0 && row < rows.rows);
   struct ControlRect r = list_view_row(rows,row);
   int x = r.x+tree_view_indent(r,workspace.tree[index].depth)+(disclosure ? 10 : 56);
@@ -635,7 +636,7 @@ static void open_sidebar_menu(int index, int h) {
 }
 static void open_tree_menu(int index, int h) {
   assert(index >= 0);
-  open_sidebar_menu(index+shortcut_rows(),h);
+  open_sidebar_menu(index+tree_start(),h);
 }
 
 static void menu_key(unsigned key) {
@@ -769,7 +770,7 @@ static void verify_tabs_and_folder_menu(const char *home) {
   choose_tree_action(FOLDER_TOGGLE);
   assert(files == initial && !strcmp(files->dir,home) && !workspace.tree[documents].expanded);
   open_tree_menu(documents,h);
-  const struct ControlRect target = list_view_row(folder_rows(h),documents-workspace.tree_top);
+  const struct ControlRect target = list_view_row(folder_rows(h),documents+tree_start()-workspace.tree_top);
   int screen_y = LINUX_STATUS_HEIGHT+window->y+36+FILES_TAB_STRIP+target.y+12;
   occlusion_begin(screen,WIDTH,HEIGHT);
   linux_surface_draw(WIDTH,HEIGHT-LINUX_STATUS_HEIGHT);
@@ -1395,6 +1396,78 @@ static void open_trash_menu(void) {
   assert(!files_folder_offered(FOLDER_RENAME) && !files_folder_offered(FOLDER_PASTE));
 }
 
+static int volume_index(const char *path) {
+  for (int i = 0; i < volumes.count; ++i)
+    if (!strcmp(volumes.items[i].path,path)) return i;
+  return -1;
+}
+
+static int wait_for_volume(const char *path,bool present) {
+  uint64_t until = milliseconds()+4500;
+  int index;
+  do {
+    files_poll();
+    index = volume_index(path);
+    if ((index >= 0) == present && volumes.child <= 0) return index;
+    poll(NULL,0,20);
+  } while (milliseconds() < until);
+  assert(!"掛載項目未依事件更新");
+  return -1;
+}
+
+static void verify_sidebar_volumes(const char *home) {
+  const char path[] = "/media/AgenticOS 磁碟區";
+  char payload[PATH_MAX];
+  window_open(WIN_FILES);
+  files_open();
+  list(home,0);
+  finish();
+  const struct Window *window = window_get(WIN_FILES);
+  assert(window->w >= 704);
+  int w = window->w-4, h = window->h-40-FILES_TAB_STRIP;
+  wait_for_volume(path,false);
+  assert(volumes.watch >= 0 && !mkdir(path,0755));
+  assert(!mount("agenticos-test",path,"tmpfs",MS_NOSUID | MS_NODEV,"size=64k"));
+  assert(path_in(path,"在磁碟區的檔案.txt",payload,sizeof payload));
+  FILE *entry = fopen(payload,"w");
+  assert(entry && !fclose(entry));
+  int index = wait_for_volume(path,true);
+  uint64_t id = volumes.items[index].id;
+  int sidebar = shortcut_rows()+1+index;
+  assert(!volumes.items[index].network && id);
+  workspace.tree_top = sidebar >= folder_rows(h).rows ? sidebar-folder_rows(h).rows+1 : 0;
+  render(getenv("AOS_FILES_VOLUME_SCREENSHOT"));
+  struct ControlRect row = list_view_row(folder_rows(h),sidebar-workspace.tree_top);
+  files_tap(row.x+44,row.y+12,w,h);
+  finish();
+  assert(!strcmp(files->dir,path) && files->count == 1 && !strcmp(files->entries[0].name,"在磁碟區的檔案.txt"));
+
+  open_sidebar_menu(sidebar,h);
+  assert(workspace.menu_volume == id && files_folder_can(FOLDER_TAB) && !files_folder_offered(FOLDER_TRASH));
+  choose_tree_action(FOLDER_COPY_PATH);
+  char clipboard[CLIPBOARD_CAPACITY];
+  assert(clipboard_paste(clipboard) && !strcmp(clipboard,path));
+  int tabs_before = tab_count;
+  open_sidebar_menu(sidebar,h);
+  choose_tree_action(FOLDER_TAB);
+  finish();
+  assert(tab_count == tabs_before+1 && !strcmp(files->dir,path));
+  assert(files_tab_key(KEY_W,true,false));
+
+  list(home,0);
+  finish();
+  render(NULL);
+  open_sidebar_menu(sidebar,h);
+  assert(!umount(path));
+  wait_for_volume(path,false);
+  assert(!files_folder_can(FOLDER_OPEN) && !files_folder_can(FOLDER_COPY_PATH));
+  menu_key(KEY_ESCAPE);
+  open_volume(id,path,false);
+  finish();
+  assert(files->notice == T_io_gone && !strcmp(files->dir,home) && !rmdir(path));
+  puts("磁碟區側欄的掛載事件、開啟、新分頁、複製路徑與卸載驗證通過。");
+}
+
 static void verify_empty_trash(const char *home) {
   windows_size(WIDTH,HEIGHT-LINUX_STATUS_HEIGHT);
   window_open(WIN_FILES);
@@ -1909,7 +1982,7 @@ static void verify_drag_and_drop(const char *home) {
   render(NULL);
   pick_folder(0,true,w,h);
   finish();
-  int downloads = folder_index("Downloads") + shortcut_rows() - workspace.tree_top;
+  int downloads = folder_index("Downloads") + tree_start() - workspace.tree_top;
   struct ControlRect branch = list_view_row(folder_rows(h),downloads);
   c = group_row("c.txt");
   file_pointer(c,false,true);
@@ -2176,6 +2249,7 @@ int main(int argc, char **argv) {
     verify_duplicate(home);
     verify_permission_editor(home);
   }
+  if (getenv("AOS_FILES_VOLUME_SMOKE")) verify_sidebar_volumes(home);
   puts(legacy ? "舊版檔案服務相容性及檔案視窗煙霧測試通過。" :
                  "檔案視窗的路徑與歷程、常用資料夾、排序、右鍵操作、ZIP、資訊、分頁、搜尋、預覽與縮放驗證通過。");
 }

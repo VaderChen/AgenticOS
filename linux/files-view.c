@@ -14,6 +14,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,6 +41,7 @@ enum NavigationButton { NAV_BACK, NAV_FORWARD, NAV_PARENT, NAV_BUTTONS };
 enum ListFormat { LIST_LEGACY, LIST_DETAILS, LIST_TRASH };
 enum ListingAPI { LISTING_UNCHECKED, LISTING_LEGACY, LISTING_SORTED, LISTING_VISIBILITY };
 enum { TREE_LIMIT = 512, FILE_TABS = 8, FAVORITES_LIMIT = 32, HISTORY_LIMIT = 32 };
+enum { VOLUME_LIMIT = 128 };
 enum { SELECTION_LIMIT = 1024 };
 struct Picked { char **names; int count, capacity; };
 struct FileOrder { enum SortColumn column; bool descending; };
@@ -70,6 +72,7 @@ struct FolderNode {
   bool expanded;
 };
 struct Favorite { char *path, *label; };
+struct Volume { uint64_t id; char *path, *label; bool network; };
 struct ZipEntry {
   uint64_t size, compressed;
   char *name;
@@ -142,12 +145,20 @@ static struct {
   struct Picked transfer_group;
   char transfer_path[PATH_MAX], transfer_label[NAME * 3];
   char menu_path[PATH_MAX], menu_label[NAME * 3];
-  uint64_t transfer_revision, trash_revision;
+  uint64_t transfer_revision, trash_revision, menu_volume;
   int tree_count, tree_top, menu_index, favorite_count;
   struct ScrollBarInput tree_scroll;
   enum ListingAPI listing_api;
   bool cut, tree_dirty, tree_show_hidden, menu_protected, menu_shortcut, menu_trash, favorites_checked, favorites_usable;
 } workspace;
+static struct {
+  struct Volume items[VOLUME_LIMIT];
+  int count, watch, stream;
+  pid_t child;
+  char *snapshot;
+  size_t bytes;
+  bool more, watching, refresh, complete;
+} volumes = {.watch=-1,.stream=-1};
 enum { SEARCH_LIMIT = 512 };
 
 int files_fd(void) { return files ? files->stream : -1; }
@@ -557,12 +568,16 @@ void files_open_image(const char *path) {
   if (files->child <= 0 || files->request_cancelled) free(take_pending_image());
 }
 
+static void start_mount(const char *id, const char *expected, bool analyze) {
+  char *args[] = {"agenticos-monitor","mount-path",(char *)id,"--ui",(char *)expected,NULL};
+  if (run_request(MOUNT_LOCATION,MONITOR_CLI_PATH,args)) files->mount_scan = analyze;
+}
+
 void files_open_mount(const char *id, bool analyze) {
   files_open();
   window_open(WIN_FILES);
   if (!files || !append_tab()) return;
-  char *args[] = {"agenticos-monitor","mount-path",(char *)id,"--ui",NULL};
-  if (run_request(MOUNT_LOCATION,MONITOR_CLI_PATH,args)) files->mount_scan = analyze;
+  start_mount(id,NULL,analyze);
 }
 
 static void dispose_tab(void) {
@@ -619,6 +634,12 @@ static void close_tab(int index) {
   select_tab(next);
 }
 
+static void clear_volumes(void) {
+  for (int i = 0; i < volumes.count; ++i) free(volumes.items[i].path);
+  volumes.count = 0;
+  volumes.more = false;
+}
+
 void files_close(void) {
   for (int i = 0; i < tab_count; i++) {
     files = tabs[i];
@@ -626,6 +647,14 @@ void files_close(void) {
   }
   clear_tree();
   clear_favorites();
+  clear_volumes();
+  if (volumes.watch >= 0) close(volumes.watch);
+  if (volumes.stream >= 0) close(volumes.stream);
+  if (volumes.child > 0) kill(volumes.child,SIGTERM);
+  volumes.watch = volumes.stream = -1;
+  volumes.watching = volumes.complete = false;
+  free(volumes.snapshot);
+  volumes.snapshot = NULL;
   free_picks(&workspace.transfer_group);
   free(workspace.home);
   uint64_t revision = workspace.transfer_revision+1;
@@ -680,6 +709,111 @@ static bool favorites_received(char *body) {
   workspace.tree_top = 0;
   scroll_bar_show(&workspace.tree_scroll,hal.millis());
   return true;
+}
+
+static int shortcut_rows(void);
+
+static int volume_rows(void) {
+  return volumes.count + (volumes.count > 0 || volumes.more) + volumes.more;
+}
+
+static bool volumes_received(char *body) {
+  if (strncmp(body,"V\n",2)) return false;
+  body += 2;
+  struct Volume next[VOLUME_LIMIT];
+  int count = 0;
+  bool more = false, valid = true;
+  while (*body) {
+    char *line = strsep(&body,"\n");
+    if (body && !*body && !strcmp(line,"+")) { more = true; break; }
+    char *id_text = strsep(&line,"\t"), *kind = strsep(&line,"\t"), *raw = strsep(&line,"\t");
+    char path[PATH_MAX];
+    uint64_t id;
+    if (!body || !line || !*line || !kind || (strcmp(kind,"d") && strcmp(kind,"n")) ||
+        count == VOLUME_LIMIT || !file_wire_numbers(id_text,&id,1) || !id ||
+        !unhex(raw,path,sizeof path) || path[0] != '/') {
+      valid = false;
+      break;
+    }
+    size_t offset = strlen(path)+1;
+    char *data = malloc(offset+strlen(line)+1);
+    if (!data) { valid = false; break; }
+    memcpy(data,path,offset);
+    next[count++] = (struct Volume){id,data,strcpy(data+offset,line),*kind == 'n'};
+  }
+  if (!valid) {
+    for (int i = 0; i < count; ++i) free(next[i].path);
+    return false;
+  }
+  int previous = volume_rows();
+  clear_volumes();
+  memcpy(volumes.items,next,(size_t)count*sizeof *next);
+  volumes.count = count;
+  volumes.more = more;
+  if (workspace.tree_top > 0 && workspace.tree_top >= shortcut_rows()+previous)
+    workspace.tree_top += volume_rows()-previous;
+  return true;
+}
+
+static void poll_volumes(bool visible) {
+  if (volumes.stream >= 0) {
+    while (volumes.bytes < OUTPUT_BYTES-1) {
+      ssize_t count = read(volumes.stream,volumes.snapshot+volumes.bytes,OUTPUT_BYTES-1-volumes.bytes);
+      if (count > 0) { volumes.bytes += (size_t)count; continue; }
+      if (count < 0 && errno == EINTR) continue;
+      if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+      volumes.complete = count == 0;
+      break;
+    }
+    if (volumes.complete || volumes.bytes == OUTPUT_BYTES-1) {
+      close(volumes.stream);
+      volumes.stream = -1;
+    } else if (errno != EAGAIN && errno != EWOULDBLOCK) {
+      close(volumes.stream);
+      volumes.stream = -1;
+    }
+  }
+  if (volumes.child > 0 && volumes.stream < 0) {
+    int status;
+    pid_t done = waitpid(volumes.child,&status,WNOHANG);
+    if (done > 0 || (done < 0 && errno == ECHILD)) {
+      if (done > 0 && volumes.complete && WIFEXITED(status) && !WEXITSTATUS(status)) {
+        volumes.snapshot[volumes.bytes] = 0;
+        volumes_received(volumes.snapshot);
+      }
+      free(volumes.snapshot);
+      volumes.snapshot = NULL;
+      volumes.child = 0;
+      desktop_invalidate();
+    }
+  }
+  if (!visible) return;
+  if (!volumes.watching) {
+    volumes.watch = open("/proc/self/mounts",O_RDONLY|O_CLOEXEC);
+    volumes.watching = volumes.refresh = true;
+  }
+  struct pollfd watch = {volumes.watch,POLLPRI,0};
+  if (volumes.watch >= 0 && poll(&watch,1,0) > 0 && (watch.revents & POLLPRI)) volumes.refresh = true;
+  if (volumes.child > 0 || !volumes.refresh) return;
+  volumes.refresh = volumes.complete = false;
+  volumes.bytes = 0;
+  volumes.snapshot = malloc(OUTPUT_BYTES);
+  if (!volumes.snapshot) return;
+  char *args[] = {"agenticos-monitor","volumes","--ui",NULL};
+  volumes.child = desktop_start_helper(MONITOR_CLI_PATH,args,&volumes.stream,false);
+  if (volumes.child <= 0) {
+    free(volumes.snapshot);
+    volumes.snapshot = NULL;
+    return;
+  }
+  if (fcntl(volumes.stream,F_SETFL,O_NONBLOCK) != 0) {
+    close(volumes.stream);
+    volumes.stream = -1;
+    kill(volumes.child,SIGTERM);
+  } else {
+    shutdown(volumes.stream,SHUT_WR);
+  }
+  desktop_invalidate();
 }
 
 static const char *tree_path(const struct FolderNode *node) {
@@ -1556,6 +1690,7 @@ void files_poll(void) {
     }
   }
   files = tab_count ? tabs[active_tab] : NULL;
+  poll_volumes(files && window_content_visible(WIN_FILES));
   if (files) sync_tree_visibility();
   if (!workspace.tree_reader && workspace.tree_dirty && !closed_tabs && files) {
     workspace.tree_dirty = false;
@@ -2060,7 +2195,18 @@ static struct ListView folder_rows(int h) {
   return list_view((struct ControlRect){12,100,148,h-155},ROW);
 }
 static int shortcut_rows(void) { return workspace.favorite_count ? workspace.favorite_count+1 : 0; }
-static int sidebar_count(void) { return shortcut_rows()+workspace.tree_count; }
+static int tree_start(void) { return shortcut_rows()+volume_rows(); }
+static int sidebar_count(void) { return tree_start()+workspace.tree_count; }
+static const struct Volume *sidebar_volume(int row) {
+  int index = row-shortcut_rows()-1;
+  return index >= 0 && index < volumes.count ? &volumes.items[index] : NULL;
+}
+static void open_volume(uint64_t id,const char *path,bool new_page) {
+  if (new_page && !append_tab()) return;
+  char number[24];
+  snprintf(number,sizeof number,"%" PRIu64,id);
+  start_mount(number,path,false);
+}
 static struct ListView info_list(int w, int h) {
   if (files->info->show_rank)
     return list_view((struct ControlRect){12,105,w-48,h-178},44);
@@ -2148,13 +2294,16 @@ static void folder_tap(int x, int y, int h) {
   struct ListView rows = folder_rows(h);
   int row = list_view_hit(rows,x,y);
   if (row < 0) return;
-  int index = workspace.tree_top+row-shortcut_rows();
-  if (index < 0) {
-    int favorite = workspace.tree_top+row-1;
+  int sidebar = workspace.tree_top+row;
+  if (sidebar < shortcut_rows()) {
+    int favorite = sidebar-1;
     if (favorite >= 0) list(workspace.favorites[favorite].path,0);
     return;
   }
-  if (index >= workspace.tree_count) return;
+  const struct Volume *volume = sidebar_volume(sidebar);
+  if (volume) { open_volume(volume->id,volume->path,false); return; }
+  int index = sidebar-tree_start();
+  if (index < 0 || index >= workspace.tree_count) return;
   const struct FolderNode *node = &workspace.tree[index];
   if (node->next || tree_view_disclosure_hit(list_view_row(rows,row),node->depth,x)) {
     folder_toggle(index);
@@ -2238,6 +2387,7 @@ bool files_selection_tap(int x, int y, int w, int h, bool toggle, bool range) {
 bool files_folder_context(int x, int y, int w, int h, int *sidebar_right) {
   workspace.menu_path[0] = 0;
   workspace.menu_shortcut = workspace.menu_trash = false;
+  workspace.menu_volume = 0;
   if (!files || files->trash_confirm || (files->view != BROWSER && files->view != TRASH)) return false;
   int left = content_left(w);
   struct ControlRect trash = trash_navigation(w,h);
@@ -2251,9 +2401,9 @@ bool files_folder_context(int x, int y, int w, int h, int *sidebar_right) {
   int row = list_view_hit(folder_rows(h),x,y);
   if (row < 0) return false;
   *sidebar_right = left;
-  int index = workspace.tree_top+row-shortcut_rows();
-  if (index < 0) {
-    int favorite = workspace.tree_top+row-1;
+  int sidebar = workspace.tree_top+row;
+  if (sidebar < shortcut_rows()) {
+    int favorite = sidebar-1;
     if (favorite < 0) return false;
     const struct Favorite *pin = &workspace.favorites[favorite];
     snprintf(workspace.menu_path,sizeof workspace.menu_path,"%s",pin->path);
@@ -2263,7 +2413,15 @@ bool files_folder_context(int x, int y, int w, int h, int *sidebar_right) {
     workspace.menu_shortcut = true;
     return true;
   }
-  if (index >= workspace.tree_count) return false;
+  const struct Volume *volume = sidebar_volume(sidebar);
+  if (volume) {
+    workspace.menu_volume = volume->id;
+    snprintf(workspace.menu_path,sizeof workspace.menu_path,"%s",volume->path);
+    snprintf(workspace.menu_label,sizeof workspace.menu_label,"%s",volume->label);
+    return true;
+  }
+  int index = sidebar-tree_start();
+  if (index < 0 || index >= workspace.tree_count) return false;
   const struct FolderNode *node = &workspace.tree[index];
   const char *path = tree_path(node);
   if (!path || node->next) return false;
@@ -2275,7 +2433,8 @@ bool files_folder_context(int x, int y, int w, int h, int *sidebar_right) {
 }
 
 static const struct FolderNode *folder_menu_node(void) {
-  if (workspace.menu_shortcut || !*workspace.menu_path || workspace.menu_index >= workspace.tree_count) return NULL;
+  if (workspace.menu_shortcut || workspace.menu_volume || !*workspace.menu_path ||
+      workspace.menu_index >= workspace.tree_count) return NULL;
   const struct FolderNode *node = &workspace.tree[workspace.menu_index];
   const char *path = tree_path(node);
   return path && !node->next && !strcmp(path,workspace.menu_path) ? node : NULL;
@@ -2312,6 +2471,8 @@ bool files_folder_offered(enum FolderAction action) {
   if (workspace.menu_trash)
     return action == (files->view == TRASH ? FOLDER_REFRESH : FOLDER_OPEN) || action == FOLDER_EMPTY_TRASH;
   if (!*workspace.menu_path || action == FOLDER_EMPTY_TRASH) return false;
+  if (workspace.menu_volume)
+    return action == FOLDER_OPEN || action == FOLDER_TAB || action == FOLDER_COPY_PATH;
   if (action == FOLDER_PARENT) return workspace.menu_path[0] == '/' && workspace.menu_path[1];
   if (workspace.menu_shortcut) {
     return action == FOLDER_OPEN || action == FOLDER_TAB || action == FOLDER_TERMINAL || action == FOLDER_SEARCH ||
@@ -2351,6 +2512,16 @@ bool files_folder_can(enum FolderAction action) {
   if (!files_folder_offered(action)) return false;
   if (workspace.menu_trash)
     return files->child <= 0 && (action != FOLDER_EMPTY_TRASH || files->view != TRASH || can_empty_trash());
+  if (workspace.menu_volume) {
+    bool present = false;
+    for (int i = 0; i < volumes.count; ++i)
+      if (workspace.menu_volume == volumes.items[i].id && !strcmp(workspace.menu_path,volumes.items[i].path)) {
+        present = true;
+        break;
+      }
+    return present && (action == FOLDER_TAB ? tab_count < FILE_TABS :
+                       action == FOLDER_COPY_PATH || files->child <= 0);
+  }
   switch (action) {
   case FOLDER_TAB: return tab_count < FILE_TABS;
   case FOLDER_TERMINAL: return terminal_can_open_tab();
@@ -2452,6 +2623,10 @@ void files_folder_action(enum FolderAction action) {
     return;
   }
   const char *path = workspace.menu_path;
+  if (workspace.menu_volume && action != FOLDER_COPY_PATH) {
+    open_volume(workspace.menu_volume,path,action == FOLDER_TAB);
+    return;
+  }
   switch (action) {
   case FOLDER_OPEN: list(path,0); break;
   case FOLDER_TAB: new_tab(path); break;
@@ -3199,8 +3374,12 @@ static void draw_folders(int h, bool trash, bool folder_menu) {
   tree_roots();
   struct ListView list = folder_rows(h);
   const struct FolderNode *target = folder_menu ? folder_menu_node() : NULL;
-  int pinned_rows = shortcut_rows(), total = sidebar_count();
+  int pinned_rows = shortcut_rows(), first_tree = tree_start(), total = sidebar_count();
   bool active_pin = !trash && favorite_index(files->dir) >= 0;
+  bool active_volume = false;
+  if (!trash)
+    for (int i = 0; i < volumes.count; ++i)
+      if (!strcmp(volumes.items[i].path,files->dir)) { active_volume = true; break; }
   int last = max_top(total,list.rows);
   if (workspace.tree_top > last) workspace.tree_top = last;
   for (int row = 0; row < list.rows && workspace.tree_top+row < total; row++) {
@@ -3219,10 +3398,25 @@ static void draw_folders(int h, bool trash, bool folder_menu) {
       }
       continue;
     }
-    if (pinned_rows && index == pinned_rows) rect(r.x+8,r.y,r.w-12,1,LINE);
-    const struct FolderNode *node = &workspace.tree[index-pinned_rows];
+    if (index < first_tree) {
+      const struct Volume *volume = sidebar_volume(index);
+      if (!volume) {
+        if (pinned_rows && index == pinned_rows) rect(r.x+8,r.y,r.w-12,1,LINE);
+        row_label(r.x+11,r.y,r.w-18,r.h,tr(index == pinned_rows ? T_files_locations : T_files_more_volumes),DIM,1,false);
+        continue;
+      }
+      bool selected = folder_menu ? workspace.menu_volume == volume->id && !strcmp(workspace.menu_path,volume->path) :
+                      active_volume && !active_pin && !strcmp(files->dir,volume->path);
+      list_view_row_draw(r,selected,false);
+      linux_icon(volume->network ? IC_CABLE : IC_DISK,r.x+10,r.y+(r.h-18)/2,18,ACCENT,0);
+      row_label(r.x+35,r.y,r.w-38,r.h,volume->label,INK,1,false);
+      continue;
+    }
+    if (first_tree && index == first_tree) rect(r.x+8,r.y,r.w-12,1,LINE);
+    const struct FolderNode *node = &workspace.tree[index-first_tree];
     const char *path = tree_path(node);
-    bool selected = folder_menu ? node == target : !active_pin && !trash && path && !strcmp(path,files->dir);
+    bool selected = folder_menu ? node == target :
+                    !active_pin && !active_volume && !trash && path && !strcmp(path,files->dir);
     enum Icon icon = node->title == T_files_root ? IC_DISK : node->next ? IC_DOWN : IC_FOLDER;
     tree_view_draw_row(r,node->depth,node->expanded,!node->next,selected,
                        icon,node->title ? tr(node->title) : node->name);
@@ -3653,6 +3847,8 @@ static void files_draw_body(int w, int h, bool folder_menu) {
       draw_zip_button(w,h);
     }
   }
+  if (!busy && volumes.stream >= 0 && content_left(w) > 12 && (files->view == BROWSER || files->view == TRASH))
+    linux_activity(151,20,ACCENT);
   if (busy) {
     if ((files->request == FOLDERS || files->request == FAVORITES) && content_left(w) > 12)
       linux_activity(151,20,ACCENT);
@@ -3761,8 +3957,8 @@ static const char *drag_destination(int x,int y,int w,int h,struct ControlRect *
     *target = list_view_row(list,row);
     target->y += FILES_TAB_STRIP;
     if (index < pinned) return index ? workspace.favorites[index-1].path : NULL;
-    index -= pinned;
-    if (index >= workspace.tree_count || workspace.tree[index].next) return NULL;
+    index -= tree_start();
+    if (index < 0 || index >= workspace.tree_count || workspace.tree[index].next) return NULL;
     return tree_path(&workspace.tree[index]);
   }
   int index = drag_row(x,y,w,h);

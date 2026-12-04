@@ -447,6 +447,8 @@ HTTPS 執行 HEAD 並回報狀態碼。SSH 驗證主機公鑰及登入，SFTP �
 
 在資料夾的右鍵選單按「加入常用資料夾」，或點路徑列右側的書籤圖示，即可將目錄存成左欄捷徑。可直接開啟捷徑或用右鍵在新分頁開啟。移除捷徑只會修改檔案帳號的本機設定。若資料夾移動或暫時找不到，原捷徑仍可移除。常用資料夾最多 32 項，也可用 `agenticos --files favorites` 列出，或用 `favorite-add`、`favorite-remove` 加入與移除。側欄捷徑參考 Finder 的常用項目。[Finder 側欄](https://support.apple.com/guide/mac-help/mchl83c9e8b8/mac)
 
+側欄「掛載位置」顯示已掛載的磁碟區、虛擬機共享資料夾與 SMB、NFS 等網路磁碟。點選項目可開啟，右鍵可在新分頁開啟或複製路徑。掛載或卸載時清單會自動更新，開啟前會核對掛載 ID 和路徑。終端機可用 `agenticos-monitor volumes` 或 `agenticos-monitor volumes --json` 取回完整清單，Agent 也可查詢同一份資料。[Finder 裝置與位置](https://support.apple.com/en-euro/guide/mac-help/mchlp1039/27/mac/27)
+
 右側分頁列可同時開啟最多八個分頁。點新增圖示或按 Ctrl+T 可在新分頁開啟目前的資料夾。按 Ctrl+Tab 切換分頁，搭配 Shift 可反向切換。按 Ctrl+W 或點分頁的關閉圖示可關閉分頁。每個分頁各自保留資料夾、捲動位置、搜尋結果和預覽，並共用左側目錄樹與檔案剪貼簿。資料夾讀取和搜尋可在分頁切換後繼續。
 
 檔案視窗預設隱藏以點號開頭的檔案和資料夾。點路徑列右側的眼睛圖示，或按 Ctrl+H、Shift+Command+句點，可切換目前分頁的顯示方式。新分頁沿用來源分頁的設定，可單獨切換。目錄樹、排序分頁、搜尋與相鄰預覽均使用目前分頁的設定。仍可在路徑欄直接輸入隱藏目錄，或點選先前保存的常用捷徑。終端機可用 `ls -a` 顯示點號項目。僅更新桌面時，舊版檔案服務沿用原有清單與排序能力，待服務一併更新後才顯示切換圖示。[GNOME 隱藏檔說明](https://help.gnome.org/gnome-help/files-hidden.html)

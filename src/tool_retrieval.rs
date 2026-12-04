@@ -186,6 +186,9 @@ fn aliases(name: &str) -> &'static str {
         "directory_disk_usage" => {
             "磁碟占用排行 磁碟佔用排行 目錄用量排行 子目錄占用 子目錄佔用 最大的資料夾 哪些資料夾最占空間 哪些資料夾最佔空間 磁碟用量來源 rank disk usage largest directories largest subdirectories top disk usage space hogs"
         }
+        "mounted_volumes" => {
+            "掛載位置 磁碟區 外接磁碟 外接硬碟 網路磁碟 網路磁碟機 已掛載磁碟 mounted volume external disk network drive SMB NFS マウント場所 네트워크드라이브"
+        }
         "filesystem_inodes" => {
             "inode inodes 索引節點 可用索引節點 索引節點用量 檔案節點 磁碟有空間卻無法建立檔案"
         }
