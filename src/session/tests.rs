@@ -163,8 +163,7 @@ fn desktop_plan_evidence_loads_saved_readings_without_mutating_the_plan() -> Res
             PLAN_EVIDENCE,
             format!("{nonce}\t{plan}\t0\t{reading}\t{page}"),
         ))?;
-        let Frame(kind, reply) = crate::wire::read_frame(&mut peer)?;
-        assert_eq!(kind, PLAN_EVIDENCE);
+        let Frame(_, reply) = wait_frame(&mut peer, |frame| frame.0 == PLAN_EVIDENCE)?;
         Ok(reply)
     };
     assert_eq!(

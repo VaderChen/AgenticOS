@@ -5,7 +5,7 @@ use crate::{
     store::{Desktop, GuestOutcome, Message, Observation, Store},
     wire::{KernelRejected, Wire},
 };
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use chrono::Local;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -618,6 +618,7 @@ pub struct Agent<'a> {
     stop: Option<&'a Arc<AtomicBool>>,
     private_calls: Vec<Observation>,
     pending_observations: Vec<Observation>,
+    has_sample_checkpoint: bool,
     guest_rejections: BTreeMap<(String, String), GuestRejection>,
     older_messages: Vec<Value>,
     #[cfg(target_os = "linux")]
@@ -696,6 +697,7 @@ impl<'a> Agent<'a> {
             stop: None,
             private_calls: Vec::new(),
             pending_observations: Vec::new(),
+            has_sample_checkpoint: false,
             guest_rejections: BTreeMap::new(),
             older_messages: Vec::new(),
             #[cfg(target_os = "linux")]
@@ -1214,7 +1216,25 @@ impl<'a> Agent<'a> {
 
     fn flush_observations(&mut self) -> Result<()> {
         self.store
-            .append_observations(self.pending_observations.drain(..))
+            .append_observations(self.pending_observations.drain(..))?;
+        if self.has_sample_checkpoint {
+            self.store.clear_reply_tool_checkpoint()?;
+            self.has_sample_checkpoint = false;
+        }
+        Ok(())
+    }
+
+    fn checkpoint_samples(&mut self, rows: &[Option<Observation>]) -> Result<()> {
+        if self.temporary.is_some() {
+            return Ok(());
+        }
+        let entries: Vec<_> = self
+            .pending_observations
+            .iter()
+            .chain(rows.iter().flatten())
+            .collect();
+        self.has_sample_checkpoint = true;
+        self.store.checkpoint_reply_tools(&entries)
     }
 
     fn record_not_dispatched(&mut self, calls: &[Call], reason: &str) -> Result<()> {
@@ -1252,79 +1272,112 @@ impl<'a> Agent<'a> {
         result.and_then(|value| finished.map(|()| value))
     }
 
+    fn reuse_sample(&self, call: &Call, original: &Observation) -> Result<Observation> {
+        let mut result: Value = serde_json::from_str(&original.result)?;
+        if let Value::Object(fields) = &mut result {
+            fields.insert("sample_from_call_id".into(), json!(original.call));
+        } else {
+            result = json!({"sample_from_call_id":original.call,"result":result});
+        }
+        Ok(call.observation(
+            &self.thread,
+            &self.run,
+            original.arguments.clone(),
+            Ok(result),
+        ))
+    }
+
     fn sample_group(
         &mut self,
         batch: &SampleBatch<'_>,
         sample: impl Fn(&Call) -> Result<Value> + Sync + std::panic::RefUnwindSafe,
     ) -> Result<Vec<Value>> {
-        let signatures = batch
+        let mut signatures = batch
             .workers
             .iter()
-            .map(|call| call.signature())
+            .map(|call| call.signature().map(Some))
+            .collect::<Result<Vec<_>>>()?;
+        let mut rows = batch
+            .calls
+            .iter()
+            .map(|(call, source)| {
+                if batch.workers.iter().any(|worker| worker.call_id == source.call_id) {
+                    return Ok(None);
+                }
+                let original = self
+                    .prior_observation(&source.call_id)
+                    .context("缺少先前完成的共用取樣")?;
+                self.reuse_sample(call, original).map(Some)
+            })
             .collect::<Result<Vec<_>>>()?;
         let run = |call: &Call| {
             std::panic::catch_unwind(|| sample(call))
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("取樣執行緒異常結束")))
         };
-        let (results, progress) = if let [call] = batch.workers.as_slice() {
-            (vec![Some(run(call))], Ok(()))
+        let mut progress = Ok(());
+        if batch.workers.is_empty() {
+            progress = self.checkpoint_samples(&rows);
         } else {
-            std::thread::scope(|scope| {
-                let calls = &batch.workers;
-                let (completed, results) = std::sync::mpsc::sync_channel(calls.len());
-                for (index, call) in calls.iter().enumerate() {
-                    let tx = completed.clone();
-                    if std::thread::Builder::new()
-                        .spawn_scoped(scope, move || {
-                            let _ = tx.send((index, run(call)));
-                        })
-                        .is_err()
-                    {
-                        let _ = completed.send((index, run(call)));
+            let mut complete = |index: usize, answer: Result<Value>| {
+                let record = (|| {
+                    let source = batch.workers[index];
+                    let signature = signatures[index].take().context("收到重複的取樣結果")?;
+                    let original = source.observation(&self.thread, &self.run, signature, answer);
+                    let mut original_slot = None;
+                    for (slot, &(call, owner)) in batch.calls.iter().enumerate() {
+                        if owner.call_id == source.call_id {
+                            if call.call_id == source.call_id {
+                                original_slot = Some(slot);
+                            } else {
+                                rows[slot] = Some(self.reuse_sample(call, &original)?);
+                            }
+                        }
                     }
-                }
-                drop(completed);
-                let mut ordered: Vec<_> = (0..calls.len()).map(|_| None).collect();
-                let mut pending = calls.len();
-                let mut progress = Ok(());
-                for (index, result) in results {
-                    ordered[index] = Some(result);
-                    pending -= 1;
-                    if pending > 0 && progress.is_ok() {
-                        let active = calls
-                            .iter()
-                            .zip(&ordered)
-                            .filter_map(|(&call, result)| result.is_none().then_some(call));
-                        progress = self.show_tools(active);
+                    rows[original_slot.context("缺少原始取樣的呼叫位置")?] = Some(original);
+                    // 以原呼叫位置保存已完成的結果。前面的取樣仍執行時也可復原本筆。
+                    self.checkpoint_samples(&rows)?;
+                    let active = batch
+                        .workers
+                        .iter()
+                        .zip(&signatures)
+                        .filter_map(|(&call, signature)| signature.is_some().then_some(call));
+                    if progress.is_ok() && active.clone().next().is_some() {
+                        self.show_tools(active)?;
                     }
+                    Ok(())
+                })();
+                if progress.is_ok() {
+                    progress = record;
                 }
-                (ordered, progress)
-            })
-        };
-        let mut sampled = signatures.into_iter().zip(results);
-        let mut observations: Vec<Observation> = Vec::with_capacity(batch.calls.len());
-        for &(call, source) in &batch.calls {
-            let observation = if call.call_id == source.call_id {
-                let (signature, result) = sampled.next().expect("取樣結果依首次呼叫順序配對");
-                let answer = result.unwrap_or_else(|| Err(anyhow::anyhow!("取樣中斷")));
-                call.observation(&self.thread, &self.run, signature, answer)
-            } else {
-                // 整個連續唯讀區段可共用取樣，原本的呼叫編號仍各自配對與存檔。
-                let original = observations
-                    .iter()
-                    .find(|entry| entry.call == source.call_id)
-                    .or_else(|| self.prior_observation(&source.call_id))
-                    .expect("共用取樣的來源應位於本批或已完成的紀錄");
-                let mut result: Value = serde_json::from_str(&original.result)?;
-                if let Value::Object(fields) = &mut result {
-                    fields.insert("sample_from_call_id".into(), json!(source.call_id));
-                } else {
-                    result = json!({"sample_from_call_id":source.call_id,"result":result});
-                }
-                call.observation(&self.thread, &self.run, original.arguments.clone(), Ok(result))
             };
-            observations.push(observation);
+            if let [call] = batch.workers.as_slice() {
+                complete(0, run(call));
+            } else {
+                std::thread::scope(|scope| {
+                    let calls = &batch.workers;
+                    let (completed, results) = std::sync::mpsc::sync_channel(calls.len());
+                    for (index, call) in calls.iter().enumerate() {
+                        let tx = completed.clone();
+                        if std::thread::Builder::new()
+                            .spawn_scoped(scope, move || {
+                                let _ = tx.send((index, run(call)));
+                            })
+                            .is_err()
+                        {
+                            complete(index, run(call));
+                        }
+                    }
+                    drop(completed);
+                    for (index, result) in results {
+                        complete(index, result);
+                    }
+                });
+            }
         }
+        let observations = rows
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+            .context("取樣結果未與所有呼叫配對")?;
         let output = batch
             .calls
             .iter()
@@ -3294,6 +3347,111 @@ mod tests {
     }
 
     #[test]
+    fn foreground_samples_survive_process_termination() -> Result<()> {
+        use std::{os::unix::process::ExitStatusExt, process::Command, time::Instant};
+
+        const CHILD_DIR: &str = "AGENTICOS_TEST_FOREGROUND_SAMPLE_DIR";
+        const QUESTION: &str = "比較這兩個程序的資源用量";
+        if let Some(path) = std::env::var_os(CHILD_DIR) {
+            let path = std::path::PathBuf::from(path);
+            let mut store = Store::open(&path)?;
+            let pending = store.begin_reply(
+                store.desktop.current.clone(),
+                Message {
+                    role: "user".into(),
+                    content: QUESTION.into(),
+                },
+            )?;
+            let (socket, mut peer) = UnixStream::pair()?;
+            std::thread::spawn(move || -> Result<()> {
+                let crate::wire::Frame(kind, active) = crate::wire::read_frame(&mut peer)?;
+                ensure!(
+                    kind == TOOL_ACTIVITY_FRAME && active == "process_gpu",
+                    "取樣進度事件無效"
+                );
+                std::fs::write(path.join("checkpoint-ready"), [])?;
+                Ok(())
+            });
+            let mut wire = Wire::new(socket)?;
+            let mut agent =
+                Agent::new(&mut store, &mut wire, &Value::Null, &[]).with_run(&pending.run);
+            let calls = [("slow", "1"), ("fast", "2"), ("copy", "2")].map(|(id, pid)| Call {
+                name: "process_gpu".into(),
+                namespace: "cli".into(),
+                call_id: id.into(),
+                arguments: BTreeMap::from([("pid".into(), pid.into())]),
+            });
+            let mut batch = SampleBatch::default();
+            for call in &calls {
+                assert!(batch.push(call, &[], 2));
+            }
+            agent.sample_group(&batch, |call| {
+                if call.call_id == "slow" {
+                    loop {
+                        std::thread::park();
+                    }
+                }
+                Ok(json!({"value":"已取得的讀值"}))
+            })?;
+            bail!("慢速取樣應由外部終止測試程序");
+        }
+
+        let dir = tempfile::tempdir()?;
+        let mut child = Command::new(std::env::current_exe()?)
+            .args(["--exact", "agent::tests::foreground_samples_survive_process_termination"])
+            .env(CHILD_DIR, dir.path())
+            .spawn()?;
+        let checkpoint = dir.path().join("pending-reply-tools.json");
+        let ready = dir.path().join("checkpoint-ready");
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let observed = loop {
+            if ready.is_file() {
+                break std::fs::read(&checkpoint).ok();
+            }
+            if Instant::now() >= deadline || child.try_wait()?.is_some() {
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let _ = child.kill();
+        assert_eq!(child.wait()?.signal(), Some(libc::SIGKILL));
+        let recorded: Vec<Observation> =
+            serde_json::from_slice(&observed.context("未寫入已完成取樣")?)?;
+        let identifiers = |rows: &[Observation]| {
+            rows.iter().map(|row| row.call.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(identifiers(&recorded), ["fast", "copy"]);
+
+        let reopened = Store::open(dir.path())?;
+        assert_eq!(identifiers(&reopened.desktop.observations), ["fast", "copy"]);
+        assert_eq!(reopened.desktop.active()?.messages[0].content, QUESTION);
+        assert_eq!(
+            reopened.desktop.active()?.unanswered_runs(),
+            &[recorded[0].run.clone()]
+        );
+        let result: Value = serde_json::from_str(&reopened.desktop.observations[1].result)?;
+        assert_eq!(result["sample_from_call_id"], "fast");
+        assert_eq!(result["value"], "已取得的讀值");
+        assert!(!checkpoint.exists());
+        drop(reopened);
+        let mut reopened = Store::open(dir.path())?;
+        assert_eq!(reopened.desktop.active()?.messages.len(), 1);
+        assert_eq!(reopened.desktop.observations.len(), 2);
+        let (socket, _peer) = UnixStream::pair()?;
+        let mut wire = Wire::new(socket)?;
+        let agent = Agent::new(&mut reopened, &mut wire, &Value::Null, &[]);
+        let history = agent.tool_history("cli.process_gpu", "0")?;
+        let entries = history["entries"].as_array().context("缺少復原後的工具清單")?;
+        assert_eq!(entries.len(), 2);
+        let reference = entries[0]["result_ref"]
+            .as_str()
+            .context("缺少復原後的結果參照")?;
+        let page = agent.result_page(reference, "0")?;
+        assert!(page["chunk"].as_str().unwrap().contains("已取得的讀值"));
+        Ok(())
+    }
+
+    #[test]
     fn samples_reuse_observations_across_limited_groups() -> Result<()> {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -3365,6 +3523,15 @@ mod tests {
             agent.result_page("earlier", "0")?["chunk"],
             outputs[4]["output"]
         );
+        let checkpoint = dir.path().join("pending-reply-tools.json");
+        assert!(!checkpoint.exists());
+        let mut private = Agent::new(&mut store, &mut wire, &Value::Null, &[])
+            .temporary(Instant::now() + Duration::from_secs(30));
+        let mut batch = SampleBatch::default();
+        assert!(batch.push(&calls[0], &[], MAX_PARALLEL_SAMPLES));
+        private.sample_group(&batch, |_| Ok(json!({"value":"臨時取樣"})))?;
+        assert!(!checkpoint.exists() && private.pending_observations.is_empty());
+        assert_eq!(private.private_calls.len(), 1);
         Ok(())
     }
 

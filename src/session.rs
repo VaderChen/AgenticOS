@@ -920,8 +920,14 @@ impl Session {
         self.wire.send(b'u', q)?;
         let plans_before = self.store.desktop.plans.len();
         let answer = self.answer(&pending.question, None, Some(&pending.run));
+        let recovered_tools = if answer.is_err() {
+            self.store.recover_reply_tools(&pending)
+        } else {
+            Ok(())
+        };
         let failed = answer.is_err() && !self.api.stop.load(Ordering::Acquire);
-        let preserve = failed
+        let preserve = recovered_tools.is_ok()
+            && failed
             && answer
                 .as_ref()
                 .is_err_and(|error| status_code(error) != "reply_stopped")
@@ -941,9 +947,10 @@ impl Session {
         };
         self.wire.send(b'E', "")?;
         self.open_thread()?;
-        if failed && !preserve {
+        if failed && !preserve && recovered_tools.is_ok() {
             self.store.discard_reply()?;
         }
+        recovered_tools?;
         let failure = saved?;
         if failure.is_none() && self.store.desktop.plans.len() > plans_before {
             self.plan_selected = self.store.desktop.plans.last().unwrap().id.clone();

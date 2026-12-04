@@ -2,7 +2,7 @@ use crate::apps::Package;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::{self, BufReader, BufWriter, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
@@ -194,6 +194,7 @@ pub struct Store {
 
 const JOURNAL_PREFIX: &str = "observations-";
 const PENDING_REPLY: &str = "pending-reply.json";
+const REPLY_TOOL_PROGRESS: &str = "pending-reply-tools.json";
 const MIN_JOURNAL_SNAPSHOT: u64 = 1024 * 1024;
 const MAX_JOURNAL_OBSERVATIONS: usize = 64;
 const MAX_JOURNAL_TEXT: usize = 1024 * 1024;
@@ -457,16 +458,54 @@ impl Store {
         self.save_reply(pending, Some(answer))?;
         self.discard_reply()
     }
-    pub(crate) fn discard_reply(&self) -> Result<()> {
-        match fs::remove_file(self.dir.join(PENDING_REPLY)) {
+
+    pub(crate) fn checkpoint_reply_tools(&self, completed: &[&Observation]) -> Result<()> {
+        replace_snapshot(&self.dir, REPLY_TOOL_PROGRESS, &completed)?.sync_all()?;
+        Ok(())
+    }
+
+    fn remove_reply_file(&self, name: &str) -> Result<()> {
+        match fs::remove_file(self.dir.join(name)) {
             Ok(()) => Ok(File::open(&self.dir)?.sync_all()?),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(error.into()),
         }
     }
+
+    pub(crate) fn clear_reply_tool_checkpoint(&self) -> Result<()> {
+        self.remove_reply_file(REPLY_TOOL_PROGRESS)
+    }
+
+    pub(crate) fn recover_reply_tools(&mut self, pending: &PendingReply) -> Result<()> {
+        let checkpoint: Vec<Observation> = load(&self.dir.join(REPLY_TOOL_PROGRESS))?;
+        if checkpoint.is_empty() {
+            return Ok(());
+        }
+        // 已回寫的主紀錄優先。程序可能在合併後、刪除檢查點前中斷。
+        let mut seen: BTreeSet<_> = self
+            .desktop
+            .observations
+            .iter()
+            .filter(|entry| entry.thread == pending.thread && entry.run == pending.run)
+            .map(|entry| entry.call.clone())
+            .collect();
+        self.append_observations(checkpoint.into_iter().filter(|entry| {
+            entry.thread == pending.thread
+                && entry.run == pending.run
+                && entry.guest_outcome.is_none()
+                && seen.insert(entry.call.clone())
+        }))?;
+        self.clear_reply_tool_checkpoint()
+    }
+
+    pub(crate) fn discard_reply(&self) -> Result<()> {
+        self.clear_reply_tool_checkpoint()?;
+        self.remove_reply_file(PENDING_REPLY)
+    }
+
     pub(crate) fn recover_reply(&mut self) -> Result<()> {
         let Some(pending) = load::<Option<PendingReply>>(&self.dir.join(PENDING_REPLY))? else {
-            return Ok(());
+            return self.clear_reply_tool_checkpoint();
         };
         ensure!(
             Uuid::parse_str(&pending.run).is_ok() && pending.question.role == "user",
@@ -476,6 +515,7 @@ impl Store {
             thread.id == pending.thread
                 && thread.last_saved_run.as_deref() != Some(pending.run.as_str())
         }) {
+            self.recover_reply_tools(&pending)?;
             // 原對話仍在，且原本的問答交易尚未保存。復原時只加入使用者的原始提問。
             self.save_reply(pending, None)?;
         }
@@ -719,6 +759,37 @@ mod tests {
         drop(inherited);
         assert!(Store::open(temp.path()).is_err());
         drop(reopened);
+        Ok(())
+    }
+
+    #[test]
+    fn reply_tool_checkpoint_uses_committed_results_and_merges_the_rest_once() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let thread = store.desktop.current.clone();
+        let pending = store.begin_reply(
+            thread.clone(),
+            Message {
+                role: "user".into(),
+                content: "接續診斷".into(),
+            },
+        )?;
+        let mut first = observation(&thread, "first");
+        first.run.clone_from(&pending.run);
+        let mut second = observation(&thread, "second");
+        second.run.clone_from(&pending.run);
+        let stale = observation(&thread, "stale");
+        store.checkpoint_reply_tools(&[&first, &second, &stale])?;
+        first.result = "已正式保存".into();
+        store.append_observations([first])?;
+        drop(store);
+
+        let store = Store::open(dir.path())?;
+        assert_eq!(store.desktop.observations.len(), 2);
+        assert_eq!(store.desktop.observations[0].result, "已正式保存");
+        assert_eq!(store.desktop.observations[1].call, "second");
+        assert_eq!(store.desktop.active()?.messages.len(), 1);
+        assert!(!dir.path().join(REPLY_TOOL_PROGRESS).exists());
         Ok(())
     }
 
