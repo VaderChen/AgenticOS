@@ -269,6 +269,11 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &[],
     ),
     (
+        "network_link_status",
+        "Read Linux interface link status, including administrative and operational state, carrier, driver-reported link speed in Mbit/s, duplex, MTU, and cumulative carrier changes when exposed. Use an exact interface name, or leave interface empty and start with cursor 0 to list all. Follow next_cursor even if a page is empty. Missing fields are null.",
+        &["interface", "cursor"],
+    ),
+    (
         "tcp_activity",
         "Sample TCP activity for about one second in the current Linux network namespace. Report elapsed milliseconds, cumulative counts and changes for segment retransmissions, timeouts, failed opens, resets, and kernel listen queue overflows or drops. Missing or incomparable values are null.",
         &[],
@@ -567,6 +572,7 @@ pub(super) fn plan_diagnostic(name: &str) -> bool {
                 | "task_scheduling"
                 | "service_status"
                 | "network_counters"
+                | "network_link_status"
         )
 }
 
@@ -651,6 +657,7 @@ fn platform_program(name: &str) -> Option<&str> {
         | "top_cpu_processes"
         | "power_status"
         | "network_counters"
+        | "network_link_status"
         | "network_receive"
         | "tcp_activity"
         | "udp_activity"
@@ -667,6 +674,7 @@ fn program(name: &str) -> Option<&str> {
         "disk_latency" => Path::new("/proc/diskstats").is_file(),
         "memory_reclaim" => Path::new("/proc/vmstat").is_file(),
         "network_receive" => Path::new("/proc/net/softnet_stat").is_file(),
+        "network_link_status" => Path::new("/sys/class/net").is_dir(),
         "tcp_activity" => Path::new("/proc/net/snmp").is_file(),
         "udp_activity" => ["/proc/net/snmp", "/proc/net/snmp6"]
             .iter()
@@ -1807,6 +1815,20 @@ pub(super) fn run_with_stop(
         }
         "network_counters" => {
             cmd.arg("net-counters");
+        }
+        "network_link_status" => {
+            let interface = &args["interface"];
+            let cursor = args["cursor"]
+                .parse::<usize>()
+                .context("網路介面分頁位置無效")?;
+            cmd.arg("network-link");
+            if interface.is_empty() {
+                cmd.args(["--cursor", &cursor.to_string()]);
+            } else {
+                ensure!(cursor == 0, "指定網路介面時無須分頁");
+                cmd.args(["--interface", interface]);
+            }
+            cmd.arg("--json");
         }
         "tcp_activity" => {
             cmd.args(["tcp-activity", "--json"]);

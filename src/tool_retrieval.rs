@@ -115,6 +115,9 @@ fn aliases(name: &str) -> &'static str {
         "ip_link" => {
             "鏈路詳情 網卡鏈路 介面旗標 網卡旗標 網卡mtu 介面mtu 網卡佇列 網卡硬體位址 mtu qdisc txqueuelen"
         }
+        "network_link_status" => {
+            "網卡速率 網卡協商速率 乙太網路協商速率 網卡雙工 乙太網路雙工 網路雙工 載波切換 網卡載波 網線反覆斷線 實體連線速率 carrier carrier_changes ethtool duplex ethernet link speed link flaps 링크 속도 リンク速度"
+        }
         "network_counters" => {
             "網卡計數 網路計數 網卡錯誤 收發封包 封包丟棄 丟包 累計流量 rx tx drops packets"
         }

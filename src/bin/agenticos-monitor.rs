@@ -40,6 +40,9 @@ mod memory_reclaim;
 #[path = "agenticos-monitor/mount_policy.rs"]
 mod mount_policy;
 #[cfg(target_os = "linux")]
+#[path = "agenticos-monitor/network_link.rs"]
+mod network_link;
+#[cfg(target_os = "linux")]
 #[path = "agenticos-monitor/process_io.rs"]
 mod process_io;
 #[cfg(target_os = "linux")]
@@ -491,6 +494,10 @@ fn main_result() -> Result<()> {
     #[cfg(target_os = "linux")]
     if op == "thermal-status" {
         return thermal_status::print(&args[1..]);
+    }
+    #[cfg(target_os = "linux")]
+    if op == "network-link" {
+        return network_link::print(&args[1..]);
     }
     if op == "sensors" {
         ensure!(
@@ -1195,7 +1202,7 @@ fn main_result() -> Result<()> {
         "--help" | "-h" => {
             #[cfg(target_os = "linux")]
             println!(
-                "agenticos-monitor dns-config [--json]\nagenticos-monitor thermal-status [zones|trips|cooling|bindings|hwmon [CURSOR]] [--json]"
+                "agenticos-monitor dns-config [--json]\nagenticos-monitor thermal-status [zones|trips|cooling|bindings|hwmon [CURSOR]] [--json]\nagenticos-monitor network-link [--interface IFACE | --cursor N] [--json]"
             );
             println!("agenticos-monitor storage-health [all|nvmeN|mmcblkN [CURSOR]] [--json]");
             #[cfg(target_os = "linux")]

@@ -761,6 +761,24 @@ fn discover_network_counters() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 #[test]
+#[ignore = "需要 Linux sysfs 與已安裝的 agenticos-monitor"]
+fn discover_network_link_status() -> Result<()> {
+    for (query, interface) in [
+        ("查乙太網路協商速率、網路雙工與載波切換", ""),
+        ("read the link speed, duplex and carrier of loopback lo", "lo"),
+    ] {
+        discover(
+            query,
+            "network_link_status",
+            json!({"interface":interface,"cursor":"0"}),
+            "\"carrier_changes\":",
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 #[ignore = "需要 Linux softnet_stat 與已安裝的 agenticos-monitor"]
 fn discover_network_receive() -> Result<()> {
     for query in [
