@@ -17,7 +17,8 @@ enum WinId {
   WIN_CONTENT,
   WIN_PLANS, WIN_TERMINAL, WIN_BROWSER, WIN_MONITOR,
   WIN_VOLUME, WIN_DISPLAY, WIN_HARDWARE, WIN_BLUETOOTH,
-  WIN_INSTALL, WIN_OTA, WIN_PROVIDER, WIN_DEVELOPMENT, WIN_POWER_ACTIONS, WIN_VAULT, WIN_FILES, WIN_TOOL_LOG, WIN_COUNT,
+  WIN_INSTALL, WIN_OTA, WIN_PROVIDER, WIN_DEVELOPMENT, WIN_POWER_ACTIONS, WIN_VAULT, WIN_FILES, WIN_TOOL_LOG,
+  WIN_SCREENSHOT, WIN_COUNT,
   WIN_NONE
 };
 enum WindowPlacement { WINDOW_FLOATING, WINDOW_LEFT, WINDOW_RIGHT, WINDOW_MAXIMIZED };
@@ -32,6 +33,7 @@ void windows_size(int width, int height);
 void window_open(enum WinId id);
 void window_close(enum WinId id);
 enum WinId window_focus(void);
+enum WinId window_focus_excluding(enum WinId excluded);
 const struct Window *window_get(enum WinId id);
 bool window_content_visible(enum WinId id);
 const char *window_title(enum WinId id);

@@ -116,7 +116,7 @@ struct Files {
   bool scroll_pending;
   char search_kind;
   enum SearchAction after_search;
-  char *text, *list_path, *search_path;
+  char *text, *list_path, *search_path, *pending_image;
   enum Request request;
   enum View view, info_return, zip_return, form_return;
   struct FileOrder order;
@@ -161,6 +161,12 @@ static void notify(unsigned message) {
 static void end_stream(void) {
   if (files->stream >= 0) close(files->stream);
   files->stream = -1;
+}
+
+static char *take_pending_image(void) {
+  char *path = files->pending_image;
+  files->pending_image = NULL;
+  return path;
 }
 
 static void clear_matches(void) {
@@ -517,6 +523,19 @@ void files_open(void) {
   if (!files) new_tab(".");
 }
 
+void files_open_image(const char *path) {
+  const char *name = strrchr(path,'/');
+  if (!name || !name[1] || strlen(path) >= PATH_MAX) return;
+  window_open(WIN_FILES);
+  if (!append_tab()) return;
+  files->pending_image = strdup(path);
+  if (!files->pending_image) { notify(T_files_io); return; }
+  char directory[PATH_MAX];
+  snprintf(directory,sizeof directory,"%.*s",name == path ? 1 : (int)(name-path),path);
+  list(directory,0);
+  if (files->child <= 0 || files->request_cancelled) free(take_pending_image());
+}
+
 void files_open_mount(const char *id, bool analyze) {
   files_open();
   window_open(WIN_FILES);
@@ -549,6 +568,7 @@ static void dispose_tab(void) {
   free_picks(&files->pending_picks);
   clear_preview();
   free(files->search_path);
+  free(take_pending_image());
   free(files->list_path);
   files->list_path = NULL;
   for (int i = 0; i < files->history_count; ++i) free(files->history[i].path);
@@ -821,6 +841,7 @@ static unsigned error_message(const char *code) {
 }
 
 static void open_entry_at(int index, bool preview_only);
+static bool start_preview(const char *path, const char *label, char kind, bool preview_only);
 static void open_properties(const char *path, const char *name, bool trashed);
 static void measure_folder(void);
 
@@ -1098,6 +1119,7 @@ static void response(void) {
   }
   if (!strncmp(header, "E\t", 2)) {
     if (batch_request(files->request)) invalidate_batch_paths(false);
+    if (files->request == LIST) free(take_pending_image());
     files->mount_scan = false;
     unsigned message = error_message(header+2);
     if (files->request == LIST && files->history_target) {
@@ -1172,7 +1194,15 @@ static void response(void) {
     unsigned notice = files->list_notice;
     files->list_notice = 0;
     notify(notice);
-    if (files->request == LIST && files->mount_scan) {
+    if (files->request == LIST && files->pending_image) {
+      char *path = take_pending_image();
+      const char *name = strrchr(path,'/')+1;
+      if (start_preview(path,name,'f',true)) {
+        for (int i = 0; i < files->count; ++i)
+          if (!strcmp(name,files->entries[i].name)) { pick_row(i,false); break; }
+      }
+      free(path);
+    } else if (files->request == LIST && files->mount_scan) {
       open_properties(files->dir,files->path_label,false);
       files->mount_scan = files->child > 0 && !files->request_cancelled;
     }
@@ -1207,7 +1237,10 @@ static void response(void) {
     trash_page(files->start);
   } else {
     files->mount_scan = false;
-    if (files->request == LIST) files->history_target = 0;
+    if (files->request == LIST) {
+      files->history_target = 0;
+      free(take_pending_image());
+    }
     notify(T_files_io);
   }
 }
@@ -1391,6 +1424,8 @@ static void poll_tab(void) {
   pid_t result = waitpid(files->child, &status, WNOHANG);
   if (!result || (result < 0 && errno == EINTR)) return;
   files->child = 0;
+  if (files->request == LIST && (files->request_cancelled || result < 0 || !WIFEXITED(status) ||
+                                 WEXITSTATUS(status) || !files->finished)) free(take_pending_image());
   bool tree = workspace.tree_reader == files;
   if (files->request_cancelled) {
     files->request_cancelled = false;

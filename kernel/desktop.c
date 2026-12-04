@@ -6,6 +6,7 @@
 #include "../linux/keyboard.h"
 #include "../linux/display-size.h"
 #include "../linux/surface.h"
+#include "../linux/screenshot.h"
 #include "../linux/power.h"
 #include "../linux/activity.h"
 #include "../linux/font.h"
@@ -1437,6 +1438,7 @@ present:
 #ifdef AGENTICOS_LINUX
 finish_linux:
     input_caret_finish();
+    if (!screen_guard_active() && !power_waiting()) screenshot_draw_selection(width);
     activity_finish(canvas, width);
 #endif
     if (canvas != desktop_pixels) {
@@ -1863,19 +1865,24 @@ bool desktop_edit_hit(int x, int y) {
 }
 void linux_pointer_context(void) {
     if (pointer_y < LINUX_STATUS_HEIGHT || power_waiting() || screen_guard_active() ||
-        *deleting_id || mode_menu || held)
+        *deleting_id || mode_menu || held || screenshot_selecting())
         return;
     linux_context_menu(pointer_x, pointer_y - LINUX_STATUS_HEIGHT, width, height);
     dirty = true;
 }
 void linux_pointer_wheel(int lines) {
     if (pointer_y < LINUX_STATUS_HEIGHT || power_waiting() || screen_guard_active() ||
-        *deleting_id || mode_menu) return;
+        *deleting_id || mode_menu || screenshot_selecting()) return;
     linux_window_scroll(pointer_x,pointer_y-LINUX_STATUS_HEIGHT,-lines);
 }
 static void pointer_event(int x, int y, bool pressed) {
     pointer_x = clamp(x, 0, width - 1);
     pointer_y = clamp(y, 0, height + LINUX_STATUS_HEIGHT - 1);
+    if (screenshot_selecting() && !power_waiting() && !screen_guard_active()) {
+        screenshot_pointer(pointer_x,pointer_y,pressed,width);
+        held = pressed;
+        return;
+    }
     if (y < LINUX_STATUS_HEIGHT) {
         if (power_waiting()) { held = pressed; return; }
         if (screen_guard_active()) {
@@ -1897,6 +1904,7 @@ static void pointer_event(int x, int y, bool pressed) {
 void desktop_release_pointer(void){
     held=false;
     windows_cancel_move();
+    if (screenshot_selecting()) screenshot_cancel();
     linux_window_motion(pointer_x,pointer_y-LINUX_STATUS_HEIGHT,false,width,height);
 }
 void linux_pointer(int x, int y, bool down, bool show_cursor) {
@@ -1905,7 +1913,7 @@ void linux_pointer(int x, int y, bool down, bool show_cursor) {
         moved = true;
     pointer_visible = show_cursor;
     pointer_event(x, y, down);
-    if (hover && !down && !power_waiting() && !screen_guard_active() && !*deleting_id && !mode_menu)
+    if (hover && !down && !power_waiting() && !screen_guard_active() && !*deleting_id && !mode_menu && !screenshot_selecting())
         linux_window_scroll_hover(pointer_x,pointer_y-LINUX_STATUS_HEIGHT);
 }
 void linux_relative_pointer(int dx, int dy, bool down) {
@@ -2453,7 +2461,7 @@ static void present_screen(void) {
     }
 #ifdef AGENTICOS_LINUX
     if(!linux_screen_awake())return;
-    if (power_waiting()) power_poll();
+    if (power_waiting()) { screenshot_cancel(); power_poll(); }
     else {
         screen_guard_poll(now);
         linux_status_poll();
@@ -2483,8 +2491,10 @@ static void present_screen(void) {
     if (activity_changed || caret_changed) animation_only = false;
     bool changed = dirty || moved || animation_only || activity_changed || caret_changed || image_changed;
     bool drawing=dirty;
+    bool capture=screenshot_pending() && !screen_guard_active() && !power_waiting();
+    bool draw_pointer=pointer_visible && !capture;
     static struct Region last_pointer;
-    struct Region pointer=pointer_visible ? (struct Region){pointer_x,pointer_y,CURSOR_WIDTH,CURSOR_HEIGHT}
+    struct Region pointer=draw_pointer ? (struct Region){pointer_x,pointer_y,CURSOR_WIDTH,CURSOR_HEIGHT}
                                          : (struct Region){0};
     const uint32_t *baseline=(drawing || moved) ? linux_surface_edge_baseline() : NULL;
     struct EdgeSnapshot old={0};
@@ -2496,7 +2506,7 @@ static void present_screen(void) {
     if (changed) {
         uint32_t saved[CURSOR_HEIGHT][CURSOR_WIDTH];
         if (baseline && !drawing && moved) cursor_edge_changes(last_pointer,pointer,baseline);
-        if (pointer_visible) cursor_overlay(saved, false);
+        if (draw_pointer) cursor_overlay(saved, false);
         if (baseline && drawing) compare_edges(old,baseline);
         if (local_overlays) {
             struct DamageRegions source = browser_damage;
@@ -2521,11 +2531,12 @@ static void present_screen(void) {
         } else if (!(activity_only && linux_surface_activity_frame())) {
             linux_surface_frame(animation_only);
         }
-        if (pointer_visible) cursor_overlay(saved, true);
+        if (draw_pointer) cursor_overlay(saved, true);
         last_pointer = pointer;
-        moved = false;
+        moved = capture && pointer_visible;
         layer_refresh_pending = false;
         browser_damage.count = 0;
+        if (capture) screenshot_presented(width,height+LINUX_STATUS_HEIGHT);
         if (drawing && power_needs_frame()) {
             linux_surface_sync();
             power_frame_presented();

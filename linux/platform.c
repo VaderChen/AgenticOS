@@ -15,6 +15,7 @@
 #include "process-view.h"
 #include "files-view.h"
 #include "surface.h"
+#include "screenshot.h"
 #include "power.h"
 #include "webview/client.h"
 #include "terminal.h"
@@ -162,7 +163,7 @@ static void idle(void) {
   /* 傳輸工作每輪有讀取上限。已進入使用者空間的後續資料不會再次觸發 POLLIN。 */
   bool desktop_active = screen_awake && !power_waiting();
   int webview_fd = desktop_active ? webview_descriptor() : -1;
-  enum { INPUT_WATCH = 2, GRAPHICS = 6, BASE_WAITERS = 10 };
+  enum { INPUT_WATCH = 2, GRAPHICS = 6, SCREENSHOT = 10, BASE_WAITERS = 11 };
   struct pollfd waiters[BASE_WAITERS + TERMINAL_POLL_FDS + sizeof inputs / sizeof inputs[0]] = {
       {STDIN_FILENO, POLLIN, 0}, {webview_fd, webview_events(), 0},
       {input_watch, POLLIN, 0},
@@ -170,7 +171,8 @@ static void idle(void) {
       {desktop_active ? monitor_fd() : -1, POLLIN, 0},
       {desktop_active ? vault_view_fd() : -1, POLLIN, 0},
       {graphics_event_fd(), POLLIN, 0}, {desktop_active ? files_fd() : -1, POLLIN, 0},
-      {process_view_action_fd(), POLLIN, 0}, {process_view_resources_fd(), POLLIN, 0}};
+      {process_view_action_fd(), POLLIN, 0}, {process_view_resources_fd(), POLLIN, 0},
+      {screenshot_fd(), screenshot_events(), 0}};
   size_t first_input = BASE_WAITERS+terminal_waiters(waiters+BASE_WAITERS);
   for (unsigned i = 0; i < input_count; i++)
     waiters[first_input+i] = (struct pollfd){inputs[i].fd, POLLIN, 0};
@@ -178,7 +180,7 @@ static void idle(void) {
   graphics_idle(current);
   /* 熄屏時只等會被處理的事件，保留輸入裝置重新偵測與臨時對話到期的時限。 */
   unsigned wait_ms = screen_awake ? 80 : 30000;
-  if (wait_ms > 80 && (terminal_reap_pending() || process_view_action_pending() ||
+  if (wait_ms > 80 && (screenshot_saving() || terminal_reap_pending() || process_view_action_pending() ||
                        process_view_resources_pending())) wait_ms = 80;
   wait_ms = webview_idle_wait(current, wait_ms);
   unsigned graphics_ms = graphics_event_wait(current, UINT_MAX, desktop_active);
@@ -200,6 +202,7 @@ static void idle(void) {
   terminal_poll();
   process_view_poll_action();
   process_view_poll_resources();
+  screenshot_poll(ready > 0 ? waiters[SCREENSHOT].revents : 0);
 }
 static unsigned axis(int v, struct input_absinfo a, unsigned size) {
   if (v <= a.minimum)
@@ -1122,6 +1125,23 @@ static void surface_frame(bool animation_only, const struct DamageRegions *sourc
 void linux_surface_frame(bool animation_only) { surface_frame(animation_only, NULL); }
 void linux_surface_sync(void) { wait_for_panel(); }
 void linux_surface_changed(const struct DamageRegions *source) { surface_frame(false, source); }
+
+struct CaptureImage linux_capture_panel(struct Region area) {
+  if (!screen_awake || !panel || area.x >= screen.width || area.y >= screen.height)
+    return (struct CaptureImage){0};
+  unsigned right = area.w > screen.width-area.x ? screen.width : area.x+area.w;
+  unsigned bottom = area.h > screen.height-area.y ? screen.height : area.y+area.h;
+  const struct FrameSpec frame = {.sw=screen.width,.sh=screen.height,.dw=var.xres,.dh=var.yres,.rotation=(unsigned)angle};
+  const unsigned bytes = var.bits_per_pixel/8;
+  const struct BootPanel display = {
+    panel+(size_t)var.yoffset*fix.line_length+(size_t)var.xoffset*bytes,
+    fix.line_length,var.xres,var.yres,bytes,(unsigned)angle,
+    {var.red.offset,var.red.length},{var.green.offset,var.green.length},{var.blue.offset,var.blue.length},
+    {var.transp.offset,var.transp.length},NULL
+  };
+  wait_for_panel();
+  return screenshot_pixels(&display,graphics_project(&frame,area.x,area.y,right,bottom));
+}
 
 int main(int argc, char **argv) {
   if (argc != 2)

@@ -3,6 +3,8 @@
 /* 實體鍵採 Linux input-event-codes 的編號，與目前鍵盤配置及 CPU 無關。 */
 enum {
     KEY_ESCAPE = 1,
+    KEY_3 = 4,
+    KEY_4 = 5,
     KEY_BACKSPACE = 14,
     KEY_TAB = 15,
     KEY_W = 17,
@@ -41,6 +43,7 @@ enum {
     KEY_F12 = 88,
     KEY_KP_ENTER = 96,
     KEY_RIGHT_CTRL = 97,
+    KEY_PRINT_SCREEN = 99,
     KEY_RIGHT_ALT = 100,
     KEY_HOME = 102,
     KEY_UP = 103,

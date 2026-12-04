@@ -28,6 +28,8 @@ void occlusion_begin(uint32_t *panel, int w, int h) {
   rect(0, 0, width, height, NAV);
 }
 
+void occlusion_present(void) { present_screen(); }
+
 void check_retained_layer(uint32_t *panel, int w, int h) {
   const uint32_t before[] = {0x102030, 0x142434, 0x182838, 0x1c2c3c};
   uint32_t after[] = {0xabcdef, 0x445566, 0x778899, 0xaabbcc};

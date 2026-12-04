@@ -70,6 +70,7 @@ const char *window_title(enum WinId id) {
   switch (id) {
   case WIN_FILES: return tr(T_files_title);
   case WIN_TOOL_LOG: return tr(T_tool_log_title);
+  case WIN_SCREENSHOT: return tr(T_screenshot_title);
   case WIN_MONITOR: return tr(T_monitor);
   case WIN_DEVELOPMENT: return tr(T_dev_tools);
   case WIN_PROVIDER: return tr(T_provider_title);
@@ -247,12 +248,13 @@ static void raise(enum WinId id) {
   }
   order[WIN_COUNT - 1] = id;
 }
-enum WinId window_focus(void) {
+enum WinId window_focus_excluding(enum WinId excluded) {
   for (int i = WIN_COUNT - 1; i >= 0; i--)
-    if (windows[order[i]].open && !windows[order[i]].minimized)
+    if (order[i] != excluded && windows[order[i]].open && !windows[order[i]].minimized)
       return order[i];
   return WIN_NONE;
 }
+enum WinId window_focus(void) { return window_focus_excluding(WIN_NONE); }
 void window_open(enum WinId id) {
   windows_switcher_cancel();
   windows_cancel_move();
@@ -272,6 +274,7 @@ void window_open(enum WinId id) {
     if (id == WIN_DEVELOPMENT || id == WIN_OTA) { p->w = sw > 600 ? 540 : sw - 24; p->h = sh > 380 ? 345 : sh - 22; }
     if (id == WIN_PROVIDER) { p->w = sw > 600 ? 560 : sw - 16; p->h = sh > 414 ? 400 : sh - 14; }
     if (id == WIN_TOOL_LOG) { p->w = sw > 664 ? 640 : sw - 24; p->h = sh > 464 ? 440 : sh - 24; }
+    if (id == WIN_SCREENSHOT) { p->w = 400; p->h = 294; }
     p->w = bound(p->w, 1, sw);
     p->h = bound(p->h, 1, sh);
     /* 使用各視窗內容可用的最小範圍。固定配置面板保留初始內容空間。 */
@@ -292,6 +295,7 @@ void window_open(enum WinId id) {
                                                           : sw - p->w - 72);
     p->y = large ? 24 : 12;
     if (id == WIN_OTA || id == WIN_DEVELOPMENT || id == WIN_PROVIDER || id == WIN_POWER_ACTIONS || id == WIN_TOOL_LOG) { p->x = (sw-p->w)/2; p->y = (sh-p->h)/2; }
+    if (id == WIN_SCREENSHOT) { p->x = (sw-p->w)/2; p->y = (sh-p->h)/2; }
   }
   p->open = true;
   p->minimized = false;

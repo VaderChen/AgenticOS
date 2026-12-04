@@ -3,6 +3,9 @@ mod ota;
 #[cfg(target_os = "linux")]
 #[path = "agenticos/files.rs"]
 mod files;
+#[cfg(target_os = "linux")]
+#[path = "agenticos/screenshot.rs"]
+mod screenshot;
 use agenticos::{
     auth::Api,
     machine::{Arch, Guest},
@@ -37,6 +40,8 @@ fn launch() -> Result<()> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--linux-desktop" => linux = true,
+            #[cfg(target_os = "linux")]
+            "--screenshot-encode" => return screenshot::encode(args),
             "--provider-setup" => return agenticos::provider::setup(args.collect()),
             "--ota" => return ota::run(args.collect()),
             #[cfg(target_os = "linux")]

@@ -28,6 +28,7 @@
 #include "tool-log.h"
 #include "browser/client.h"
 #include "surface.h"
+#include "screenshot.h"
 #include "windows.h"
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -550,6 +551,7 @@ static void network_column(const struct NetLink *link, bool wireless, int x, int
   }
 }
 static void window_content(enum WinId id, int w, int h) {
+  if (id == WIN_SCREENSHOT) { screenshot_draw(w,h); return; }
   if (id == WIN_FILES) { files_draw(w,h,context.folder && context_active()); return; }
   if (id == WIN_TOOL_LOG) { tool_log_draw(w,h); return; }
   if (id == WIN_POWER_ACTIONS) { power_panel_draw(w); return; }
@@ -686,6 +688,7 @@ static void window_content(enum WinId id, int w, int h) {
   }
 }
 static void window_hit(enum WinId id, int x, int y, int w, int h) {
+  if (id == WIN_SCREENSHOT) { screenshot_tap(x,y,w,h); return; }
   if (id == WIN_TOOL_LOG) { tool_log_tap(x,y,w,h); return; }
   if (id == WIN_POWER_ACTIONS) { power_panel_tap(x,y,w); return; }
   if (id == WIN_PROVIDER) { provider_tap(x,y,w,h); return; }
@@ -1225,6 +1228,7 @@ void keyboard_toggle(void) {
 void linux_reset_input_modifiers(void) {
   key_modifiers = 0;
   desktop_reset_input_keys();
+  screenshot_cancel();
   windows_cancel_move();
   windows_switcher_cancel();
 }
@@ -1352,6 +1356,10 @@ bool linux_surface_key(unsigned key, bool down) {
   if (mod) key_modifiers = down ? key_modifiers | mod : key_modifiers & ~mod;
   bool ctrl = key_modifiers & MOD_CTRL, shift = key_modifiers & MOD_SHIFT;
   bool command = key_modifiers & MOD_COMMAND, alt = key_modifiers & MOD_ALT;
+  if (screenshot_key(key,down,command,shift,alt,ctrl)) {
+    context.open = false;
+    return true;
+  }
   if (windows_switcher_key(key,down,alt,shift)) return true;
   if (key == KEY_TAB && alt && !command) {
     if (down) {
@@ -1368,6 +1376,7 @@ bool linux_surface_key(unsigned key, bool down) {
   }
   enum WinId target = window_focus();
   bool clipboard_modifiers = ctrl || command;
+  if (target == WIN_SCREENSHOT) return shell_menu_key(key,down) || screenshot_panel_key(key,down,shift);
   if (target == WIN_TERMINAL) {
     if (shell_menu_key(key, down)) return true;
     if (down && !mod) {

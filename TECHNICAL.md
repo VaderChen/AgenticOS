@@ -86,6 +86,8 @@ P10 可用實體音量鍵調整喇叭音量。按鍵時會短暫顯示音量條�
 
 用滑鼠或觸控拖曳標題列到螢幕左、右邊緣，看到外框後放開，即可把視窗並排。拖到頂端可最大化。也可按 Ctrl+Super（Windows 鍵或 Command）加左、右方向鍵貼齊，加上方向鍵最大化，加下方向鍵還原。點視窗的還原按鈕可回到原尺寸與位置。左右貼齊會保留底部 Dock 的操作空間，視窗的最小尺寸須能放入半屏。[Windows 視窗貼齊](https://support.microsoft.com/en-us/windows/experience/snap-your-windows)
 
+在左上系統選單開啟「螢幕擷取」，可擷取全螢幕、目前視窗或用滑鼠與觸控拖曳選取區域。按 Print Screen 或 Shift+Command+3 擷取全螢幕，按 Alt+Print Screen 擷取目前視窗，按 Shift+Command+4 選取區域。選取期間可按 Esc 或點「取消」。畫面依面板方向及解析度擷取，PNG 會在背景儲存到桌面帳號的 `~/Pictures/Screenshots`。完成後可從結果視窗直接開啟圖片。鎖定、熄屏或關機會取消還在等待的擷取請求。[Apple 螢幕截圖](https://support.apple.com/en-gb/102646) · [Windows 剪取工具](https://support.microsoft.com/en-us/windows/apps/use-snipping-tool-to-capture-screenshots.)
+
 點右上角藍牙圖示，或從「系統設定」開啟「藍牙」。先讓鍵盤或滑鼠進入配對模式，點「搜尋裝置」，選取名稱後點「配對」。若鍵盤要求輸入畫面上的數字，請在該鍵盤輸入後按 Enter。裝置詳細資料可用來連線、中斷連線或移除配對。
 
 X64 與 ARM64 桌面共用相同的藍牙介面與 Rust 服務協定。一般 Linux 需啟用系統 D-Bus 及 BlueZ 的 `bluetoothd`。P10 的板級服務將 Qualcomm 控制器連到隔離的 BlueZ 客體，再把鍵鼠事件送入桌面的 Linux 輸入層。配對金鑰保存在獨立資料碟，更新客體時會保留。已配對周邊且藍牙開啟時，服務會保持可連線。沒有配對或連線時，關閉視窗後會釋放客體記憶體。

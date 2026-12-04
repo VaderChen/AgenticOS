@@ -216,6 +216,15 @@ delete_thread	Delete this conversation?	刪除這段對話？	この会話を削
 delete_permanent	Deleted messages cannot be recovered.	刪除後無法復原訊息。	削除したメッセージは復元できません。	삭제한 메시지는 복구할 수 없습니다.
 cancel_action	Cancel	取消	キャンセル	취소
 window_switcher	Switch Windows	切換視窗	ウィンドウを切り替え	창 전환
+screenshot_title	Screenshot	螢幕擷取	スクリーンショット	화면 캡처
+screenshot_full	Entire screen	擷取全螢幕	画面全体を撮影	전체 화면 캡처
+screenshot_window	Current window	擷取目前視窗	現在のウィンドウを撮影	현재 창 캡처
+screenshot_area	Select area	選取擷取區域	撮影範囲を選択	캡처 영역 선택
+screenshot_select_hint	Drag to select an area.	拖曳選取擷取區域。	ドラッグして範囲を選択します。	드래그하여 영역을 선택하세요.
+screenshot_saving	Saving screenshot	正在儲存截圖	スクリーンショットを保存中	스크린샷 저장 중
+screenshot_saved	Saved to Pictures/Screenshots	已存至 Pictures/Screenshots	Pictures/Screenshots に保存しました	Pictures/Screenshots에 저장됨
+screenshot_failed	Could not save the screenshot.	無法儲存截圖。	スクリーンショットを保存できませんでした。	스크린샷을 저장하지 못했습니다.
+screenshot_open	Open image	開啟圖片	画像を開く	이미지 열기
 window_minimized	Minimized	已最小化	最小化済み	최소화됨
 files_title	Files	檔案	ファイル	파일
 files_home	Home folder	個人資料夾	ホームフォルダ	홈 폴더
