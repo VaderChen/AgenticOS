@@ -650,6 +650,7 @@ _Static_assert(CARET_PIXELS <= 64, "插入游標像素遮罩容量");
 /* 內容畫布的 0xcf 保留給插入游標，等待動畫從 0xd0 開始。 */
 static const uint32_t caret_marker = 0xcf000000u;
 static struct Region caret_rect;
+static int caret_last_x, caret_last_y;
 static uint32_t caret_background[CARET_PIXELS], caret_color;
 static uint64_t caret_visible_pixels;
 static bool caret_drawn, caret_was_drawn, caret_on, caret_above_keyboard;
@@ -694,17 +695,29 @@ static unsigned input_caret_wait(uint64_t now, unsigned idle) {
     return caret_next - now < idle ? (unsigned)(caret_next - now) : idle;
 }
 void input_caret(int x, int y, int w, int h, uint32_t tint, const char *preview) {
+    if (caret_drawn || w <= 0 || h <= 0)
+        return;
     if (preview && keyboard_visible() && y + ty + h > height - KEYBOARD_HEIGHT - KEYBOARD_BAR_HEIGHT) {
         copy(caret_preview, sizeof caret_preview, preview);
         caret_above_keyboard = true;
         return;
     }
-    int px = x + tx, py = y + ty;
-    if (caret_drawn || w <= 0 || h <= 0 ||
-        !inside_canvas(px, py) || !inside_canvas(px + w - 1, py + h - 1))
+    int px = clamp(x + tx, 0, width), right = clamp(x + tx + w, 0, width);
+    int py = clamp(y + ty, 0, height), bottom = clamp(y + ty + h, 0, height);
+    if (cw > 0) {
+        if (px < cx) px = cx;
+        if (py < cy) py = cy;
+        if (right > cx + cw) right = cx + cw;
+        if (bottom > cy + ch) bottom = cy + ch;
+    }
+    w = right - px;
+    h = bottom - py;
+    if (w <= 0 || h <= 0)
         return;
-    if (!caret_was_drawn)
+    if (!caret_was_drawn || caret_last_x != px || caret_last_y != py)
         input_caret_reset();
+    caret_last_x = px;
+    caret_last_y = py;
     caret_drawn = true;
     if (w <= CARET_PIXELS / h) {
         /* 僅暫存一般色值。圖層索引或四象限輪廓仍交由完整繪圖處理。 */
@@ -728,7 +741,7 @@ void input_caret(int x, int y, int w, int h, uint32_t tint, const char *preview)
         return;
     }
 draw_in_place:
-    if (caret_on) rect(x, y, w, h, tint);
+    if (caret_on) rect(px - tx, py - ty, w, h, tint);
 }
 static void input_caret_finish(void) {
     if (!caret_rect.w)

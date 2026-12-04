@@ -140,10 +140,10 @@ int main(void) {
     rect(0, 24, W, 36, TINT);
     input_caret_finish();
     assert(pixel(12, 19) == ACCENT && pixel(12, 28) == TINT);
-    assert(input_caret_tick(1900) && !dirty && pixel(12, 19) == PAPER && pixel(12, 28) == TINT);
-    assert(input_caret_tick(2400) && !dirty && pixel(12, 19) == ACCENT && pixel(12, 28) == TINT);
+    assert(input_caret_tick(1975) && !dirty && pixel(12, 19) == PAPER && pixel(12, 28) == TINT);
+    assert(input_caret_tick(2475) && !dirty && pixel(12, 19) == ACCENT && pixel(12, 28) == TINT);
 
-    frame(2450);
+    frame(2525);
     input_draw_line(12, 20, 180, "", NULL, true);
     rect(0, 0, W, 50, TINT);
     input_caret_finish();
@@ -156,6 +156,28 @@ int main(void) {
     assert(pixel(12, 19) == ACCENT && !caret_rect.w);
     assert(!input_caret_tick(3500) && dirty);
 
+    frame(3600);
+    input_caret_finish();
+    frame(3700);
+    linux_viewport(0, 0, 13, 24, W - 13, H - 24);
+    input_draw_line(12, 20, 180, "", NULL, true);
+    linux_viewport(0, 0, 0, 0, 0, 0);
+    input_caret_finish();
+    assert(pixel(13, 24) == ACCENT && pixel(13, 38) == ACCENT);
+    assert(pixel(12, 24) == PAPER && pixel(13, 23) == PAPER && pixel(13, 39) == PAPER);
+    assert(input_caret_tick(4200) && !dirty && pixel(13, 24) == PAPER);
+
+    frame(4210);
+    input_draw_line(12, 50, 180, "中a", NULL, true);
+    input_caret_finish();
+    assert(pixel(12 + 3 * CELL, 49) == ACCENT);
+    assert(input_caret_wait(4250, 500) == 460);
+    frame(4650);
+    input_draw_line(12, 50, 180, "中a", NULL, true);
+    input_caret_finish();
+    assert(!input_caret_tick(4709) && input_caret_tick(4710));
+    assert(!dirty && pixel(12 + 3 * CELL, 49) == PAPER);
+
     check_local_damage();
-    puts("游標的閃爍、遮擋、鍵盤預覽、畫布列距及四種方向的局部更新測試通過。");
+    puts("游標的閃爍、裁切、遮擋、焦點切換、鍵盤預覽及四種方向的局部更新測試通過。");
 }
