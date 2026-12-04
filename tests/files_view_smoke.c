@@ -62,7 +62,9 @@ static void select_name(const char *name) {
       files_scroll(next-files->top);
       render(NULL);
     }
-    files_tap(200, TOP + (i - files->top) * ROW + 12, w->w - 4, w->h - 40-FILES_TAB_STRIP);
+    int width = w->w-4, height = w->h-40-FILES_TAB_STRIP;
+    struct ListView list = file_rows(width,height);
+    files_tap(list.area.x+40,list.area.y+(i-files->top)*ROW+12,width,height);
     assert(files->selection == i);
     return;
   }
@@ -579,6 +581,74 @@ static void choose_tree_action(enum FolderAction action) {
   menu_key(KEY_ENTER);
 }
 
+static void pick_sort_header(enum SortColumn column) {
+  const struct Window *window = window_get(WIN_FILES);
+  struct ControlRect rect = sort_column(window->w-4,column);
+  int x = window->x+2+rect.x+rect.w/2;
+  int y = LINUX_STATUS_HEIGHT+window->y+36+FILES_TAB_STRIP+rect.y+rect.h/2;
+  linux_pointer(x,y,false,true);
+  linux_pointer(x,y,true,true);
+  linux_pointer(x,y,false,true);
+  finish();
+  render(NULL);
+}
+
+static void verify_file_order(const char *home) {
+  const struct Window *window = window_get(WIN_FILES);
+  assert(windows_press(window->x+window->w-100,window->y+18,NULL) && window->maximized);
+  char directory[PATH_MAX], path[PATH_MAX];
+  struct stat status;
+  assert(!stat(home,&status));
+  assert(snprintf(directory,sizeof directory,"%s/排序測試",home)>0 && !mkdir(directory,0755));
+  assert(snprintf(path,sizeof path,"%s/文件",directory)>0 && !mkdir(path,0755));
+  for (int index = 0; index < 40; ++index) {
+    assert(snprintf(path,sizeof path,"%s/項目-%02d.txt",directory,index)>0);
+    FILE *file = fopen(path,"wb");
+    assert(file);
+    for (int c = 0; c <= index; ++c) assert(fputc('a',file) == 'a');
+    assert(!fclose(file) && !chown(path,status.st_uid,status.st_gid));
+    struct timespec date[] = {{.tv_nsec=UTIME_OMIT},{.tv_sec=1733011200+60*((index+13)%40)}};
+    assert(!utimensat(AT_FDCWD,path,date,0));
+  }
+  list(directory,0);
+  finish();
+  render(NULL);
+  assert(files->entries[0].kind == 'd' && !strcmp(files->entries[1].name,"項目-00.txt"));
+  pick_sort_header(SORT_SIZE);
+  assert(files->order.column == SORT_SIZE && files->order.descending && files->start == 0);
+  assert(files->entries[0].kind == 'd' && !strcmp(files->entries[1].name,"項目-39.txt"));
+  assert(files->entries[1].size == 40 && *files->entries[1].date);
+  scroll_to(PAGE);
+  finish();
+  assert(files->start == PAGE && !strcmp(files->entries[0].name,"項目-16.txt"));
+  page(0);
+  finish();
+  render(NULL);
+  select_name("項目-17.txt");
+  files_key(KEY_SPACE,true);
+  finish();
+  assert(files->view == TEXT);
+  files_key(KEY_RIGHT,true);
+  finish();
+  assert(files->view == TEXT && !strcmp(files->preview_label,"項目-16.txt"));
+  assert(files->start == PAGE);
+  files_key(KEY_ESCAPE,true);
+  pick_sort_header(SORT_SIZE);
+  assert(!files->order.descending && !strcmp(files->entries[1].name,"項目-00.txt"));
+  struct Files *original = files;
+  assert(files_tab_key(KEY_T,true,false));
+  finish();
+  assert(files != original && files->order.column == SORT_SIZE && !files->order.descending);
+  pick_sort_header(SORT_MODIFIED);
+  assert(files->order.column == SORT_MODIFIED && files->order.descending);
+  assert(!strcmp(files->entries[1].name,"項目-26.txt"));
+  render(getenv("AOS_FILES_ORDER_SCREENSHOT"));
+  pick_sort_header(SORT_MODIFIED);
+  assert(!files->order.descending && !strcmp(files->entries[1].name,"項目-27.txt"));
+  assert(files_tab_key(KEY_W,true,false));
+  assert(files == original && files->order.column == SORT_SIZE && !files->order.descending);
+}
+
 static void verify_tabs_and_folder_menu(const char *home) {
   const struct Window *window = window_get(WIN_FILES);
   int w = window->w-4, h = window->h-40-FILES_TAB_STRIP;
@@ -710,6 +780,8 @@ int main(int argc, char **argv) {
   assert(files_fd() >= 0);
   finish();
   assert(!files->notice && !strcmp(files->dir, home) && files->total > PAGE);
+  bool legacy = getenv("AOS_FILES_LEGACY_SMOKE") != NULL;
+  assert(workspace.listing_api == (legacy ? LISTING_LEGACY : LISTING_SORTED));
   assert(files->entries[0].kind == 'd');
   render(getenv("AOS_FILES_SCREENSHOT"));
 
@@ -764,7 +836,8 @@ int main(int argc, char **argv) {
   render(NULL);
   select_name("中文檔名.txt");
   int row = files->selection - files->top;
-  assert(files_context(200, TOP+row*ROW+12,w->w-4,w->h-40-FILES_TAB_STRIP));
+  int top = file_rows(w->w-4,w->h-40-FILES_TAB_STRIP).area.y;
+  assert(files_context(200,top+row*ROW+12,w->w-4,w->h-40-FILES_TAB_STRIP));
   files_transfer(FILE_COPY);
   assert(files_can_transfer(FILE_PASTE) && !workspace.cut);
   render(getenv("AOS_FILES_TRANSFER_SCREENSHOT"));
@@ -877,7 +950,9 @@ int main(int argc, char **argv) {
   verify_zip_ui(home);
   verify_tabs_and_folder_menu(home);
   verify_collections(home);
+  if (!legacy) verify_file_order(home);
   files_key(KEY_ESCAPE, true);
   assert(!files && !window_get(WIN_FILES)->open);
-  puts("檔案視窗的目錄樹右鍵操作、ZIP、取得資訊、分頁、搜尋、預覽與縮放驗證通過。");
+  puts(legacy ? "舊版檔案服務相容性及檔案視窗煙霧測試通過。" :
+                 "檔案視窗的全目錄排序、目錄樹右鍵操作、ZIP、取得資訊、分頁、搜尋、預覽與縮放驗證通過。");
 }

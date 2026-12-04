@@ -254,6 +254,7 @@ files_parent	Up	上一層	上へ	위로
 files_new	New folder	新增資料夾	新規フォルダ	새 폴더
 files_rename	Rename	更名	名前を変更	이름 변경
 files_name	Name	名稱	名前	이름
+files_size	Size	大小	サイズ	크기
 files_confirm	Save	儲存	保存	저장
 files_empty	This folder is empty.	這個資料夾是空的。	このフォルダは空です。	이 폴더가 비어 있습니다.
 files_truncated	Showing the beginning of the file.	目前顯示檔案開頭。	ファイルの先頭を表示しています。	파일의 시작 부분을 표시합니다.

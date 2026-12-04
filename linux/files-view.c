@@ -18,20 +18,26 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
-enum { PAGE = 24, ROW = 32, TOP = 76, OUTPUT_BYTES = 64 * 1024, NAME = 256 };
+enum { PAGE = 24, ROW = 32, TOP = 76, DIRECTORY_TOP = 106, OUTPUT_BYTES = 64 * 1024, NAME = 256 };
 enum { PREVIEW_TOP = 52, PREVIEW_EDGE = 18, PREVIEW_FOOT = 56, IMAGE_W = 1600, IMAGE_H = 1200 };
 enum Request { LIST, FOLDERS, PREVIEW, OPEN_LINK, ADJACENT_PAGE, CHANGE, COPY_ITEM, MOVE_ITEM, TRASH_LIST,
                TRASH_ITEM, RESTORE_ITEM, SEARCH_FILES, INFO_ITEM, INFO_USAGE, ZIP_LIST, ZIP_PACK, ZIP_UNPACK };
 enum View { BROWSER, TEXT, IMAGE, PREVIEW_ITEM, NEW_FOLDER, RENAME, TRASH, SEARCH_FORM, SEARCH_RESULTS, PROPERTIES, ZIP_CONTENT };
 enum SearchAction { SEARCH_STAY, SEARCH_BACK, SEARCH_EDIT, SEARCH_OPEN, SEARCH_PEEK, SEARCH_LOCATE, SEARCH_INFO };
 enum ScrollTarget { SCROLL_NONE, SCROLL_FILES, SCROLL_TREE };
+enum SortColumn { SORT_NAME, SORT_SIZE, SORT_MODIFIED, SORT_COLUMNS };
+enum ListFormat { LIST_LEGACY, LIST_DETAILS, LIST_TRASH };
+enum ListingAPI { LISTING_UNCHECKED, LISTING_LEGACY, LISTING_SORTED };
 enum { TREE_LIMIT = 512, FILE_TABS = 8 };
+struct FileOrder { enum SortColumn column; bool descending; };
 struct Entry {
   char kind;
   char name[NAME], label[NAME * 3];
   char original[512], date[20];
+  char modified[32];
   unsigned long long size;
 };
 struct Found {
@@ -76,6 +82,7 @@ struct Files {
   struct ZipView *zip;
   struct ImagePreview image;
   size_t bytes, start, total;
+  size_t list_offset;
   uint64_t last_pick, transfer_revision;
   int count, selection, top, visible, text_scroll, text_end, preview_w, preview_h;
   unsigned notice, list_notice;
@@ -89,9 +96,10 @@ struct Files {
   bool scroll_pending;
   char search_kind;
   enum SearchAction after_search;
-  char *text;
+  char *text, *list_path;
   enum Request request;
   enum View view, info_return, zip_return;
+  struct FileOrder order, list_order;
 };
 static struct Files *files, *tabs[FILE_TABS], *closed_tabs;
 static int tab_count, active_tab, tab_start;
@@ -104,6 +112,7 @@ static struct {
   uint64_t transfer_revision;
   int tree_count, tree_top;
   struct ScrollBarInput tree_scroll;
+  enum ListingAPI listing_api;
   bool cut, tree_dirty, menu_protected;
 } workspace;
 enum { SEARCH_LIMIT = 512 };
@@ -192,10 +201,27 @@ static bool start(enum Request request, const char *op, const char *first, const
   return run_request(request,"/opt/agenticos/agenticos",args);
 }
 
-static void list(const char *dir, size_t start_at) {
+static bool start_ordered(enum Request request, const char *op, const char *first, const char *second,
+                          const char *anchor, struct FileOrder order) {
+  if (workspace.listing_api == LISTING_LEGACY) return start(request,op,first,second);
+  static const char *const fields[] = {"name","size","modified"};
+  char option[24];
+  snprintf(option,sizeof option,"%s:%s",fields[order.column],order.descending ? "desc" : "asc");
+  char *args[] = {"agenticos","--files","--ui","--sort",option,(char *)op,(char *)first,
+                  (char *)second,(char *)anchor,NULL};
+  return run_request(request,"/opt/agenticos/agenticos",args);
+}
+
+static void list_ordered(const char *dir, size_t start_at, struct FileOrder order) {
+  char *pending = workspace.listing_api == LISTING_UNCHECKED ? strdup(dir) : NULL;
+  if (workspace.listing_api == LISTING_UNCHECKED && !pending) { notify(T_files_io); return; }
   char position[24];
   snprintf(position, sizeof position, "%zu", start_at);
-  if (start(LIST, "list", dir, position)) {
+  if (start_ordered(LIST,"list",dir,position,NULL,order)) {
+    free(files->list_path);
+    files->list_path = pending;
+    files->list_offset = start_at;
+    files->list_order = order;
     files->list_notice = 0;
     if (!start_at) scroll_bar_show(&files->main_scroll,hal.millis());
     if (files->view == TRASH || files->view == SEARCH_RESULTS) {
@@ -204,7 +230,11 @@ static void list(const char *dir, size_t start_at) {
       files->start = files->total = 0;
     }
     files->view = BROWSER;
-  }
+  } else free(pending);
+}
+
+static void list(const char *dir, size_t start_at) {
+  list_ordered(dir,start_at,files->order);
 }
 
 static void trash_page(size_t start_at) {
@@ -248,6 +278,7 @@ static void new_tab(const char *directory) {
     if (files) notify(T_files_io);
     return;
   }
+  if (files) tab->order = files->order;
   tab->stream = -1;
   tab->selection = -1;
   tabs[tab_count++] = tab;
@@ -275,6 +306,8 @@ static void dispose_tab(void) {
   end_stream();
   clear_matches();
   clear_preview();
+  free(files->list_path);
+  files->list_path = NULL;
   file_info_free(files->info);
   clear_zip();
   if (files->child > 0) {
@@ -396,39 +429,80 @@ static unsigned folders_received(const char *offset, char *body) {
   return 0;
 }
 
-static bool listing(char *header, char *body, bool trash) {
+static bool read_modified(struct Entry *entry, const char *stamp) {
+  if (!stamp || strlen(stamp) >= sizeof entry->modified) return false;
+  if (!*stamp) return true;
+  char *end;
+  errno = 0;
+  long long seconds = strtoll(stamp,&end,10);
+  if (errno || end == stamp || *end != ':') return false;
+  uint64_t nanos;
+  if (!file_wire_numbers(end+1,&nanos,1) || nanos >= 1000000000) return false;
+  snprintf(entry->modified,sizeof entry->modified,"%s",stamp);
+  time_t when = (time_t)seconds;
+  struct tm local;
+  if ((long long)when == seconds && localtime_r(&when,&local) &&
+      !strftime(entry->date,sizeof entry->date,"%Y-%m-%d %H:%M",&local)) entry->date[0] = 0;
+  return true;
+}
+
+static bool listing(char *header, char *body, enum ListFormat format) {
+  bool trash = format == LIST_TRASH;
   char *dir = trash ? NULL : strsep(&header, "\t");
   char *offset = strsep(&header, "\t"), *total = strsep(&header, "\t");
   if (!offset || !total) return false;
-  if (!trash) {
-    if (!dir || !header || strlen(header) >= sizeof files->path_label ||
-        !unhex(dir, files->dir, sizeof files->dir)) return false;
-    snprintf(files->path_label, sizeof files->path_label, "%s", header);
-    if (!workspace.home) workspace.home = strdup(files->dir);
-  }
-  files->start = strtoull(offset, NULL, 10);
-  files->total = strtoull(total, NULL, 10);
-  files->count = 0;
-  while (files->count < PAGE && body && *body) {
+  char directory[PATH_MAX];
+  if (!trash && (!dir || !header || strlen(header) >= sizeof files->path_label ||
+      !unhex(dir,directory,sizeof directory))) return false;
+  struct Entry entries[PAGE];
+  int count = 0;
+  while (count < PAGE && body && *body) {
     char *line = strsep(&body, "\n");
     char *kind = strsep(&line, "\t"), *size = strsep(&line, "\t"), *name = strsep(&line, "\t");
+    char *stamp = format == LIST_DETAILS ? strsep(&line,"\t") : NULL;
     char *text = trash ? strsep(&line, "\t") : line;
     char *date = trash ? strsep(&line, "\t") : NULL;
-    struct Entry *entry = &files->entries[files->count];
+    struct Entry *entry = &entries[count];
+    memset(entry,0,sizeof *entry);
     if (!kind || strlen(kind) != 1 || !size || !name || !text || strlen(text) >= sizeof entry->label ||
         !unhex(name, entry->name, sizeof entry->name)) return false;
     if (trash && (!date || !line || strlen(date) >= sizeof entry->date || strlen(line) >= sizeof entry->original))
       return false;
+    if (format == LIST_DETAILS && !read_modified(entry,stamp)) return false;
     entry->kind = kind[0];
     entry->size = strtoull(size, NULL, 10);
     snprintf(entry->label, sizeof entry->label, "%s", text);
-    snprintf(entry->date, sizeof entry->date, "%s", trash ? date : "");
-    snprintf(entry->original, sizeof entry->original, "%s", trash ? line : "");
-    files->count++;
+    if (trash) {
+      snprintf(entry->date,sizeof entry->date,"%s",date);
+      snprintf(entry->original,sizeof entry->original,"%s",line);
+    }
+    count++;
   }
+  if (body && *body) return false;
+  if (!trash) {
+    snprintf(files->dir,sizeof files->dir,"%s",directory);
+    snprintf(files->path_label,sizeof files->path_label,"%s",header);
+    if (!workspace.home) workspace.home = strdup(files->dir);
+  }
+  files->start = strtoull(offset,NULL,10);
+  files->total = strtoull(total,NULL,10);
+  memcpy(files->entries,entries,(size_t)count*sizeof entries[0]);
+  files->count = count;
   files->selection = -1;
   files->top = 0;
   return true;
+}
+
+static bool directory_listing(char *header, char *body) {
+  if (!strncmp(header,"L2\t",3) && listing(header+3,body,LIST_DETAILS)) {
+    workspace.listing_api = LISTING_SORTED;
+    return true;
+  }
+  if (!strncmp(header,"L\t",2) && listing(header+2,body,LIST_LEGACY)) {
+    workspace.listing_api = LISTING_LEGACY;
+    return true;
+  }
+  return false;
 }
 
 static unsigned error_message(const char *code) {
@@ -558,6 +632,20 @@ static void response(void) {
   }
   char *body = files->output;
   char *header = strsep(&body, "\n");
+  if (files->request == LIST && files->list_path) {
+    char *path = files->list_path;
+    files->list_path = NULL;
+    /* 救援 USB 可以只更新桌面。舊版檔案服務會拒絕排序參數。 */
+    if (!strcmp(header,"E\tinvalid")) {
+      workspace.listing_api = LISTING_LEGACY;
+      unsigned notice = files->list_notice;
+      list(path,files->list_offset);
+      files->list_notice = notice;
+      free(path);
+      return;
+    }
+    free(path);
+  }
   if (!strncmp(header, "E\t", 2)) {
     notify(error_message(header + 2));
     return;
@@ -592,15 +680,15 @@ static void response(void) {
       long index = strtol(header + 2, &end, 10);
       char *page_header = strsep(&body, "\n");
       if (end != header + 2 && !*end && index >= 0 && index < PAGE &&
-          !strncmp(page_header, "L\t", 2) && listing(page_header + 2, body, false) &&
+          directory_listing(page_header,body) &&
           index < files->count) {
         open_entry_at((int)index, true);
         return;
       }
     }
     notify(T_files_io);
-  } else if ((files->request == LIST || files->request == OPEN_LINK) &&
-      !strncmp(header, "L\t", 2) && listing(header + 2, body, false)) {
+  } else if ((files->request == LIST || files->request == OPEN_LINK) && directory_listing(header,body)) {
+    if (files->request == LIST) files->order = files->list_order;
     if (files->view == SEARCH_RESULTS) {
       clear_matches();
       files->view = BROWSER;
@@ -608,7 +696,7 @@ static void response(void) {
     unsigned notice = files->list_notice;
     files->list_notice = 0;
     notify(notice);
-  } else if (files->request == TRASH_LIST && !strncmp(header, "T\t", 2) && listing(header + 2, body, true)) {
+  } else if (files->request == TRASH_LIST && !strncmp(header,"T\t",2) && listing(header+2,body,LIST_TRASH)) {
     notify(0);
   } else if (decoding_preview() && !strncmp(header, "V\t", 2) && body) {
     char *text = strdup(body);
@@ -811,6 +899,7 @@ static void poll_tab(void) {
   } else if (result > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0 && files->finished) {
     response();
   } else {
+    if (files->request == LIST) { free(files->list_path); files->list_path = NULL; }
     if (decoding_preview()) clear_preview();
     notify(T_files_io);
   }
@@ -970,7 +1059,9 @@ static bool start_preview(const char *path, const char *label, char kind, bool p
            files->preview_h > 0 ? files->preview_h : 480);
   bool open_link = kind == 'l' && !preview_only;
   const char *operation = open_link ? "open" : kind == 'l' ? "preview-link" : "preview";
-  if (!start(open_link ? OPEN_LINK : PREVIEW, operation, path, fit)) return false;
+  bool started = open_link ? start_ordered(OPEN_LINK,operation,path,fit,NULL,files->order) :
+                             start(PREVIEW,operation,path,fit);
+  if (!started) return false;
   if (label != files->preview_label)
     snprintf(files->preview_label, sizeof files->preview_label, "%s", label);
   if (!preview_view()) files->search_preview = files->view == SEARCH_RESULTS;
@@ -1112,8 +1203,11 @@ static void step_preview(int step) {
       open_entry_at(index, true);
     }
   } else if (preview_has_page(step)) {
-    start(ADJACENT_PAGE, step < 0 ? "preview-previous" : "preview-next",
-          files->dir, files->entries[files->selection].name);
+    const struct Entry *entry = &files->entries[files->selection];
+    char anchor[64];
+    snprintf(anchor,sizeof anchor,"%c\t%llu\t%s",entry->kind,entry->size,entry->modified);
+    start_ordered(ADJACENT_PAGE,step < 0 ? "preview-previous" : "preview-next",
+                  files->dir,entry->name,anchor,files->order);
   }
 }
 
@@ -1211,12 +1305,19 @@ static int copy_path_width(void) { return label_button_width(tr(T_files_copy_pat
 
 static int content_left(int w) { return w >= 700 ? 192 : 12; }
 static int footer_space(int w) { return content_left(w) == 12 ? 112 : 70; }
+static struct ControlRect sort_column(int w, enum SortColumn column) {
+  int right = w-38;
+  int edge[] = {content_left(w),right-260,right-164,right};
+  return (struct ControlRect){edge[column],TOP,edge[column+1]-edge[column],DIRECTORY_TOP-TOP};
+}
+static int sort_inset(enum SortColumn column) { return column == SORT_NAME ? 38 : 8; }
 static struct ListView file_rows(int w, int h) {
   bool full = files->view == SEARCH_RESULTS || files->view == ZIP_CONTENT;
   int left = full ? 12 : content_left(w);
-  int height = h-TOP-(full ? 70 : footer_space(w));
+  int top = files->view == BROWSER && workspace.listing_api == LISTING_SORTED ? DIRECTORY_TOP : TOP;
+  int height = h-top-(full ? 70 : footer_space(w));
   if (files->view != SEARCH_RESULTS && height > PAGE*ROW) height = PAGE*ROW;
-  return list_view((struct ControlRect){left,TOP,w-left-38,height},ROW);
+  return list_view((struct ControlRect){left,top,w-left-38,height},ROW);
 }
 static struct ListView folder_rows(int h) {
   return list_view((struct ControlRect){12,100,148,h-155},ROW);
@@ -1240,7 +1341,7 @@ static struct ScrollBar file_bar(int w, int h) {
   bool search = files->view == SEARCH_RESULTS;
   size_t first = search ? (size_t)files->top : files->start+(size_t)files->top;
   if (files->scroll_pending) first = files->scroll_goal;
-  return scroll_bar((struct ControlRect){w-36,TOP,22,list.area.h},
+  return scroll_bar((struct ControlRect){w-36,list.area.y,22,list.area.h},
                     search ? (size_t)files->match_count : files->total,(size_t)list.rows,first);
 }
 static struct ScrollBar folder_bar(struct ListView list) {
@@ -1306,7 +1407,7 @@ bool files_context(int x, int y, int w, int h) {
       (files->child > 0 && !(search && files->request == SEARCH_FILES))) return false;
   struct ListView list = file_rows(w,h);
   int bottom = h-(search ? 70 : footer_space(w));
-  if (!hit(x,y,list.area.x,TOP,list.area.w,bottom-TOP)) return false;
+  if (!hit(x,y,list.area.x,list.area.y,list.area.w,bottom-list.area.y)) return false;
   int row = list_view_hit(list,x,y), index = files->top+row;
   int count = search ? files->match_count : files->count;
   files->selection = row >= 0 && index < count ? index : -1;
@@ -1681,6 +1782,14 @@ void files_tap(int x, int y, int w, int h) {
   int left = content_left(w);
   int footer = h - 45;
   bool trash = files->view == TRASH;
+  if (!trash && *files->dir && workspace.listing_api == LISTING_SORTED) {
+    for (enum SortColumn column = SORT_NAME; column < SORT_COLUMNS; ++column) {
+      if (!control_contains(sort_column(w,column),x,y)) continue;
+      bool descending = column == files->order.column ? !files->order.descending : column != SORT_NAME;
+      list_ordered(files->dir,0,(struct FileOrder){column,descending});
+      return;
+    }
+  }
   int trash_y = left > 12 ? 52 : h - 87;
   int trash_action_x = left > 12 ? 12 : 146;
   int trash_action_y = left > 12 ? footer : trash_y;
@@ -1905,10 +2014,40 @@ static void format_info_size(char *output, size_t capacity, uint64_t bytes) {
   else snprintf(output,capacity,"%" PRIu64 " B",bytes);
 }
 
-static void format_zip_size(char *output, size_t capacity, uint64_t bytes) {
+static void format_compact_size(char *output, size_t capacity, uint64_t bytes) {
   format_info_size(output,capacity,bytes);
   char *precise = strstr(output," (");
   if (precise) *precise = 0;
+}
+
+static void draw_sort_headers(int w) {
+  static const unsigned captions[] = {T_files_name,T_files_size,T_files_info_modified};
+  rect(content_left(w),DIRECTORY_TOP-1,w-content_left(w)-38,1,LINE);
+  for (enum SortColumn column = SORT_NAME; column < SORT_COLUMNS; ++column) {
+    struct ControlRect r = sort_column(w,column);
+    int inset = sort_inset(column), right = r.x+r.w-8;
+    int x = r.x+inset;
+    bool selected = column == files->order.column;
+    const char *caption = tr(captions[column]);
+    if (selected) {
+      int icon = x+text_width(caption)+5;
+      if (icon > right-14) icon = right-14;
+      right = icon-3;
+      linux_icon(files->order.descending ? IC_DOWN : IC_UP,icon,r.y+8,14,ACCENT,0);
+    }
+    row_label(x,r.y,right-x,r.h,caption,selected ? ACCENT : DIM,1,false);
+  }
+}
+
+static void draw_sort_entry(int w, int y, const struct Entry *entry) {
+  char size[32];
+  if (entry->kind == 'f') format_compact_size(size,sizeof size,entry->size);
+  const char *values[] = {entry->label,entry->kind == 'f' ? size : "—",*entry->date ? entry->date : "—"};
+  for (enum SortColumn column = SORT_NAME; column < SORT_COLUMNS; ++column) {
+    struct ControlRect r = sort_column(w,column);
+    int inset = sort_inset(column);
+    row_label(r.x+inset,y,r.w-inset-8,ROW,values[column],column == SORT_NAME ? INK : DIM,1,false);
+  }
 }
 
 static void draw_zip(int w, int h) {
@@ -1933,9 +2072,9 @@ static void draw_zip(int w, int h) {
     row_label(r.x+36,r.y,size-r.x-42,r.h,entry->name,INK,1,false);
     if (entry->kind != 'd') {
       char text[60];
-      format_zip_size(text,sizeof text,entry->size);
+      format_compact_size(text,sizeof text,entry->size);
       row_label(size,r.y,compressed-size-6,r.h,text,DIM,1,false);
-      format_zip_size(text,sizeof text,entry->compressed);
+      format_compact_size(text,sizeof text,entry->compressed);
       row_label(compressed,r.y,right-compressed-6,r.h,text,DIM,1,false);
     }
   }
@@ -2106,6 +2245,7 @@ static void files_draw_body(int w, int h) {
       row_label(w-198,45,154,26,tr(T_files_trash_date),DIM,1,true);
     } else {
       label(left,52,files->path_label,DIM,1,w-12);
+      if (workspace.listing_api == LISTING_SORTED) draw_sort_headers(w);
     }
     struct ListView list = file_rows(w,h);
     files->visible = list.rows;
@@ -2116,21 +2256,25 @@ static void files_draw_body(int w, int h) {
       const struct Entry *entry = &files->entries[index];
       list_view_row_draw(r,index==files->selection,(files->start+(size_t)index)%2 != 0);
       linux_icon(entry->kind=='d'?IC_FOLDER:entry->kind=='l'?IC_OPEN:IC_FILE,left+8,r.y+5,22,ACCENT,0);
-      row_label(left+38,r.y,w-left-(trash?244:164),ROW,entry->label,INK,1,false);
       if (trash) {
+        row_label(left+38,r.y,w-left-244,ROW,entry->label,INK,1,false);
         char date[sizeof entry->date];
         snprintf(date,sizeof date,"%s",entry->date);
         if (strlen(date) == 19) date[10] = ' ';
         row_label(w-198,r.y,154,ROW,*entry->original ? date : tr(T_files_trash_unknown),DIM,1,true);
-      } else if (entry->kind == 'f') {
-        char bytes[32];
-        snprintf(bytes,sizeof bytes,"%llu B",entry->size);
-        row_label(w-132,r.y,88,ROW,bytes,DIM,1,true);
+      } else if (workspace.listing_api == LISTING_SORTED) draw_sort_entry(w,r.y,entry);
+      else {
+        row_label(left+38,r.y,w-left-164,ROW,entry->label,INK,1,false);
+        if (entry->kind == 'f') {
+          char size[32];
+          format_compact_size(size,sizeof size,entry->size);
+          row_label(w-132,r.y,88,ROW,size,DIM,1,true);
+        }
       }
     }
     scroll_bar_draw(file_bar(w,h),&files->main_scroll);
     if (!files->count && !busy && (trash || *files->dir) && !files->notice)
-      label(left+8,TOP+8,tr(trash?T_files_trash_empty:T_files_empty),DIM,1,w-12);
+      label(left+8,list.area.y+8,tr(trash?T_files_trash_empty:T_files_empty),DIM,1,w-12);
     if (!busy) {
       if (can_restore()) control_action(left,footer,118,IC_RESTORE,tr(T_files_restore),true);
       if (!trash && files->selection >= 0) {
