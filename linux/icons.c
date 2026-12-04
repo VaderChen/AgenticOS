@@ -288,6 +288,14 @@ static void raster(Pen p, enum Icon id, int val) {
   case IC_BOOKMARK:
     PATH(6, 3, 18, 3, 18, 21, 12, 17, 6, 21, 6, 3);
     break;
+  case IC_TREE:
+    PATH(5, 5, 5, 19, 10, 19);
+    PATH(5, 5, 11, 5);
+    PATH(5, 12, 10, 12);
+    PATH(11, 5, 21, 5);
+    PATH(10, 12, 21, 12);
+    PATH(10, 19, 21, 19);
+    break;
   case IC_VISIBILITY:
     PATH(2,12,6,8,10,6,14,6,18,8,22,12,18,16,14,18,10,18,6,16,2,12);
     oval(p,12,12,2.5f,2.5f);

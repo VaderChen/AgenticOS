@@ -91,6 +91,98 @@ static void verify_process_search(int left,int right) {
   assert(detail_pid == (unsigned)getpid());
 }
 
+static int tree_row_for(unsigned pid) {
+  int count = visible_processes();
+  assert(tree_ready());
+  for (int i = 0; i < count; i++)
+    if (visible_process(i)->pid == pid) return i;
+  return -1;
+}
+
+static void fixture_process(unsigned pid,unsigned parent,unsigned start,int cpu,const char *name) {
+  char line[180];
+  snprintf(line,sizeof line,"P\t%u\t%u\t%u\tS\t1\t0\t%d\t512\t1024\t1\t%s",pid,start,parent,cpu,name);
+  assert(process_view_append(line));
+}
+
+static void verify_tree_projection(int left,int right) {
+  assert(!detail_pid && !*filter.text);
+  order = BY_PID;
+  descending = false;
+  process_view_begin();
+  fixture_process(1,0,1,1,"init");
+  fixture_process(5,1,12,5,"agenticos");
+  fixture_process(7,5,13,10,"agenticos-desktop");
+  fixture_process(8,5,14,100,"Chrome Helper");
+  fixture_process(9,8,15,15,"renderer");
+  fixture_process(11,42,18,22,"private parent");
+  char hidden[] = "U\t42";
+  assert(process_view_append(hidden));
+  fixture_process(12,5,10,8,"older than parent");
+  fixture_process(45,46,20,10,"cycle a");
+  fixture_process(46,45,20,10,"cycle b");
+  process_view_end();
+  struct ControlRect toggle = tree_button(left,right);
+  tap(toggle.x+8,toggle.y+12);
+  assert(tree.enabled && visible_processes() == current.count);
+  assert(tree.rows[tree_row_for(7)].depth == 2 && tree.rows[tree_row_for(9)].depth == 3);
+  assert(tree.rows[tree_row_for(11)].depth == 0 && tree.rows[tree_row_for(12)].depth == 0);
+  assert(tree_row_for(45) >= 0 && tree_row_for(46) >= 0);
+  assert(tree.rows[tree_row_for(45)].depth + tree.rows[tree_row_for(46)].depth == 1);
+
+  int row = tree_row_for(5);
+  struct Columns c = columns(left,right-24);
+  tap(c.name+18,LIST_Y+STEP*row+10);
+  assert(tree_row_for(5) == row && tree_row_for(8)<0 && tree_row_for(9)<0);
+  key(KEY_RIGHT);
+  assert(tree_row_for(8)>=0 && tree.selection.pid==5);
+  key(KEY_RIGHT);
+  assert(tree.selection.pid==7);
+  key(KEY_LEFT);
+  assert(tree.selection.pid==5);
+  key(KEY_LEFT);
+  assert(tree_row_for(9)<0);
+
+  shortcut(KEY_LEFT_CTRL,KEY_F);
+  clipboard_copy("ChRoMe");
+  shortcut(KEY_LEFT_CTRL,KEY_PASTE);
+  assert(visible_processes() == 3 && tree.matches == 1);
+  assert(visible_process(0)->pid == 1 && visible_process(1)->pid == 5 && visible_process(2)->pid == 8);
+  assert(tree_row_for(7) < 0 && tree_row_for(9) < 0);
+  key(KEY_ENTER);
+  key(KEY_ENTER);
+  assert(detail_pid == 8 && detail_start == 14);
+  key(KEY_ESCAPE);
+  key(KEY_ESCAPE);
+  assert(!detail_pid && !*filter.text && tree_row_for(8) < 0);
+  draw(getenv("AOS_PROC_TREE_COLLAPSED_SCREENSHOT"));
+
+  /* 同 PID 的新程序使用自己的啟動時間，舊程序的收合不套用到新程序。 */
+  process_view_begin();
+  fixture_process(1,0,1,1,"init");
+  fixture_process(5,1,24,5,"agenticos");
+  fixture_process(7,5,25,30,"agenticos-desktop");
+  fixture_process(8,5,25,100,"Chrome Helper");
+  fixture_process(9,8,25,60,"renderer");
+  process_view_end();
+  assert(visible_processes()==5 && tree.collapsed_count==0);
+  tap(c.cpu+12,HEAD_Y+12);
+  assert(visible_processes()==5 && visible_process(0)->pid==1 && visible_process(1)->pid==5);
+  assert(visible_process(2)->pid==8 && visible_process(3)->pid==9 && visible_process(4)->pid==7);
+  draw(getenv("AOS_PROC_TREE_SCREENSHOT"));
+  key(KEY_F6);
+  assert(!tree.enabled && !tree.rows && visible_process(0)->pid==8);
+
+  /* 大量父子層級不依賴 C 的遞迴堆疊。 */
+  key(KEY_F6);
+  process_view_begin();
+  for (unsigned i = 1; i <= 5000; i++) fixture_process(i,i-1,i,5,"child");
+  process_view_end();
+  assert(visible_processes()==5000 && tree.rows[4999].depth==4999);
+  assert(visible_process(4999)->pid==5000);
+  puts("程序樹的排序、鍵盤操作、搜尋路徑、PID 重用、異常父程序與深層快照均通過。");
+}
+
 static void finish(void) {
   uint64_t deadline = hal.millis()+9500;
   while (process_view_resources_pending() && hal.millis()<deadline) {
@@ -137,6 +229,15 @@ int main(int argc,char **argv) {
   const struct Window *window = window_get(WIN_MONITOR);
   int right = window->w-4-15;
   const int left = 186;
+  key(KEY_F6);
+  int self_row = tree_row_for((unsigned)getpid());
+  assert(self_row >= 0);
+  int parent_row = tree_row_for((unsigned)getppid());
+  if (parent_row >= 0) {
+    assert(parent_row < self_row && tree.rows[parent_row].depth + 1 == tree.rows[self_row].depth);
+    assert(tree.nodes[tree.rows[self_row].index].parent == tree.rows[parent_row].index);
+  }
+  key(KEY_F6);
   verify_process_search(left,right);
   assert(detail_pid == (unsigned)getpid() && detail_process());
   struct ControlRect files = resource_button(left,right,RESOURCE_FILES);
@@ -176,7 +277,9 @@ int main(int argc,char **argv) {
   assert(!detail_pid && visible_processes() == 1 && *filter.text);
   key(KEY_ESCAPE);
   assert(!*filter.text && !filter.indices && window_get(WIN_MONITOR)->open);
+  verify_tree_projection(left,right);
   window_close(WIN_MONITOR);
+  assert(!tree.nodes && !tree.collapsed && !tree.enabled);
   assert(!process_view_resources_pending());
   puts("程序搜尋、系統輸入法、剪貼簿、開啟檔案、通訊端、捲動與返回詳情均通過。");
 }

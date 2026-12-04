@@ -1516,7 +1516,7 @@ bool linux_surface_key(unsigned key, bool down) {
       if (down) keyboard_accept();
       return true;
     }
-    if (key == KEY_ESCAPE || key == KEY_F5) {
+    if (key == KEY_ESCAPE || key == KEY_F5 || key == KEY_F6) {
       const struct Window *p = window_get(WIN_MONITOR);
       bool handled = monitor_key(key,down,shift,p->w-4,p->h-40);
       if (down && !monitor_search_editor()) keyboard_hide();

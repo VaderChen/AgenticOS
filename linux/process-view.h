@@ -2,6 +2,7 @@
 #include "collection.h"
 
 void process_view_reset(void);
+void process_view_close(void);
 void process_view_begin(void);
 bool process_view_append(char *record);
 void process_view_end(void);
@@ -12,7 +13,7 @@ struct ScrollBar process_view_bar(int x, int right, int h);
 size_t process_view_position(void);
 void process_view_scroll_to(size_t position, int h);
 bool process_view_back(void);
-bool process_view_key(unsigned key, bool reverse);
+bool process_view_key(unsigned key, bool reverse, int h);
 char *process_view_search_editor(void);
 void process_view_find(void);
 bool process_view_focus_search(int x, int y, int left, int right);

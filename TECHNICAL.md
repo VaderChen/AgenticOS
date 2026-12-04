@@ -523,6 +523,8 @@ CLI 可用 `agenticos --files trash 路徑` 移入垃圾桶，透過 `agenticos 
 
 在程序列表點搜尋欄，或按 Ctrl+F、Command+F、Alt+F，可依程序名稱或完整 PID 即時篩選。名稱可輸入部分文字，支援系統輸入法和貼上，英文字母不區分大小寫。按 Enter 結束輸入，若只剩一筆結果，再按 Enter 可開啟詳情。排序、取樣更新和從詳情返回都保留篩選條件。按 Esc 或點搜尋欄的清除圖示可恢復完整列表。[macOS 活動監視器](https://support.apple.com/en-lamr/guide/activity-monitor/-actmntr1001/mac) · [Windows 工作管理員](https://blogs.windows.com/windows-insider/2023/01/05/announcing-windows-11-insider-preview-build-25272/)
 
+點「程序樹」或按 F6 可在一般清單與階層檢視之間切換。點程序前的箭頭可展開或收合子程序，同層程序沿用 PID、CPU 或 MEM 排序。也可用 ↑／↓ 選取程序、←／→ 收合、展開或移到相鄰層級，按 Enter 開啟詳情。搜尋時會顯示命中項目及其上層程序。收合狀態依 PID 與啟動時間更新，PID 被重用時會重新展開。終端機可用 `agenticos-monitor process-tree PID ancestors` 或 `descendants` 查詢對應的程序關係。[macOS 階層式程序列表](https://support.apple.com/guide/activity-monitor/view-information-about-processes-actmntr1001/mac)
+
 程序詳情可點「開啟的檔案」或「通訊端」。清單會逐批顯示描述元與路徑，通訊端也會列出可辨識的協定、狀態及端點。可用滑鼠、Tab 切換清單，按 F5 重新查詢，按 Esc 返回程序詳情。每批讀取前會核對 PID 與啟動時間，並依執行帳號的 procfs 權限讀取。桌面最多顯示 256 筆，遇到清單上限可用終端機的 `open-files` 或 `process-sockets` 繼續分頁查詢。[Linux procfs](https://docs.kernel.org/filesystems/proc.html)
 
 在程序詳情點「結束程序」或按 Delete，確認名稱及 PID 後可選「要求結束」或「強制結束」。對應的訊號為 `SIGTERM` 與 `SIGKILL`。預設選取「取消」，可用方向鍵或 Tab 切換。桌面以一般帳號執行，在送訊前核對目標 UID 與啟動時間，並以同一個程序描述元送出訊號。畫面回報訊號送出狀態，後續取樣會顯示程序是否仍在列表。終端機也可用 `agenticos-monitor process-signal PID START_TICKS term|kill`，其中 `START_TICKS` 來自 `agenticos-monitor process PID --json`。程序描述元送訊需要 Linux 5.1 或有對應功能的核心，P10 現有的 3.18.120 板級核心提供程序檢視。[Linux pidfd_send_signal 手冊](https://man7.org/linux/man-pages/man2/pidfd_send_signal.2.html) · [macOS 活動監視器](https://support.apple.com/guide/activity-monitor/quit-a-process-actmntr1002/mac)

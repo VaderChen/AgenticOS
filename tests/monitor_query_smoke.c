@@ -14,6 +14,8 @@ const Hardware hal = {.millis=test_clock};
 void desktop_invalidate(void) { ++redraws; }
 void desktop_discard_input(void) {}
 void input_caret_reset(void) {}
+const char *tr(unsigned id) { return id == T_proc_tree ? "Process tree" : ""; }
+int text_width(const char *text) { return (int)strlen(text)*8; }
 
 static char mount_request[32];
 static bool mount_analyze;

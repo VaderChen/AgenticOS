@@ -38,6 +38,18 @@ static struct {
   int count, capacity, examined;
   bool focused, exhausted;
 } filter;
+struct ProcessIdentity { unsigned pid; uint64_t start; };
+struct ProcessTreeNode { int parent, child, next; unsigned char visit; bool match, included; };
+struct ProcessTreePid { unsigned pid; int index; };
+struct ProcessTreeRow { int index, depth; };
+static struct {
+  struct ProcessTreeNode *nodes;
+  struct ProcessTreePid *pids;
+  struct ProcessTreeRow *rows;
+  struct ProcessIdentity *collapsed, selection;
+  int capacity, collapsed_count, collapsed_capacity, root, count, matches, match_index;
+  bool enabled, topology_dirty, projection_dirty, failed;
+} tree;
 enum SignalChoice { SIGNAL_CANCEL, SIGNAL_TERM, SIGNAL_KILL, SIGNAL_CHOICES };
 static int signal_choice = -1;
 static bool actions_available;
@@ -99,11 +111,25 @@ static void free_filter_index(void) {
   reset_filter_index();
 }
 
+static void free_tree_projection(void) {
+  free(tree.nodes);
+  free(tree.pids);
+  free(tree.rows);
+  tree.nodes = NULL;
+  tree.pids = NULL;
+  tree.rows = NULL;
+  tree.capacity = tree.count = 0;
+  tree.topology_dirty = tree.projection_dirty = true;
+  tree.failed = false;
+}
+
 void process_view_reset(void) {
   stop_resources();
   resources.available = false;
   process_view_end_search();
   free_filter_index();
+  free_tree_projection();
+  tree.selection = (struct ProcessIdentity){0};
   filter.text[0] = filter.applied[0] = 0;
   free(current.rows);
   free(incoming.rows);
@@ -113,6 +139,11 @@ void process_view_reset(void) {
   signal_choice = -1;
   action.notice = 0;
   detail_pid = first = 0;
+}
+void process_view_close(void) {
+  process_view_reset();
+  free(tree.collapsed);
+  memset(&tree,0,sizeof tree);
 }
 void process_view_begin(void) {
   incoming.count = 0;
@@ -209,6 +240,7 @@ static int compare(const void *a, const void *b) {
 }
 static void sort_snapshot(void) {
   reset_filter_index();
+  tree.topology_dirty = tree.projection_dirty = true;
   int n = current.count;
   if (n < 2) return;
   struct Process *rows = current.rows;
@@ -241,25 +273,178 @@ void process_view_end(void) {
 }
 static const struct Snapshot *snapshot(void) { return committed ? &current : &incoming; }
 
+struct ProcessFilter { const char *text; unsigned pid; bool by_pid; };
+static struct ProcessFilter process_filter(void) {
+  struct ProcessFilter query = {.text=filter.text};
+  const char *text = query.text;
+  query.by_pid = unsigned_field(&text,'\0',&query.pid);
+  return query;
+}
+
+static bool process_matches(const struct Process *p, struct ProcessFilter query) {
+  return query.by_pid ? p->pid == query.pid : p->state && strcasestr(p->name,query.text);
+}
+
+static int compare_tree_pid(const void *a,const void *b) {
+  const struct ProcessTreePid *l = a, *r = b;
+  return (l->pid > r->pid) - (l->pid < r->pid);
+}
+
+static int tree_pid_index(unsigned pid) {
+  struct ProcessTreePid key = {.pid=pid};
+  const struct ProcessTreePid *found = bsearch(&key,tree.pids,(size_t)current.count,sizeof *tree.pids,compare_tree_pid);
+  return found ? found->index : -1;
+}
+
+static int collapse_position(unsigned pid) {
+  int left = 0, right = tree.collapsed_count;
+  while (left < right) {
+    int middle = left+(right-left)/2;
+    if (tree.collapsed[middle].pid < pid) left = middle+1;
+    else right = middle;
+  }
+  return left;
+}
+
+static bool same_process(struct ProcessIdentity key,const struct Process *p) {
+  return key.pid == p->pid && key.start == p->start;
+}
+
+static bool tree_collapsed(const struct Process *p) {
+  int index = collapse_position(p->pid);
+  return index < tree.collapsed_count && same_process(tree.collapsed[index],p);
+}
+
+static bool reserve_tree(int n) {
+  if (n <= tree.capacity) return true;
+  int capacity = tree.capacity && tree.capacity <= INT_MAX/2 ? tree.capacity*2 : 64;
+  if (capacity < n) capacity = n;
+  struct ProcessTreeNode *nodes = malloc((size_t)capacity*sizeof *nodes);
+  struct ProcessTreePid *pids = malloc((size_t)capacity*sizeof *pids);
+  struct ProcessTreeRow *rows = malloc((size_t)capacity*sizeof *rows);
+  if (!nodes || !pids || !rows) {
+    free(nodes);
+    free(pids);
+    free(rows);
+    return false;
+  }
+  free_tree_projection();
+  tree.nodes = nodes;
+  tree.pids = pids;
+  tree.rows = rows;
+  tree.capacity = capacity;
+  return true;
+}
+
+static bool link_processes(void) {
+  int n = current.count;
+  if (!reserve_tree(n)) return false;
+  tree.root = -1;
+  for (int i = 0; i < n; i++) {
+    int index = order == BY_PID && descending ? n-1-i : i;
+    tree.pids[i] = (struct ProcessTreePid){current.rows[index].pid,index};
+  }
+  if (order != BY_PID && n > 1) qsort(tree.pids,(size_t)n,sizeof *tree.pids,compare_tree_pid);
+  for (int i = 0; i < n; i++) {
+    const struct Process *p = &current.rows[i];
+    int parent = p->state && p->parent && p->parent != p->pid ? tree_pid_index(p->parent) : -1;
+    if (parent >= 0 && (!current.rows[parent].state || current.rows[parent].start > p->start)) parent = -1;
+    tree.nodes[i] = (struct ProcessTreeNode){.parent=parent,.child=-1,.next=-1};
+  }
+  /* 跨程序取樣可能正好遇到重新歸屬。即使觀察到循環，每個 PID 也只顯示一次。 */
+  for (int i = 0; i < n; i++) {
+    int node = i;
+    while (node >= 0 && !tree.nodes[node].visit) {
+      tree.nodes[node].visit = 1;
+      node = tree.nodes[node].parent;
+    }
+    int cycle = node >= 0 && tree.nodes[node].visit == 1 ? node : -1;
+    for (node = i; node >= 0 && tree.nodes[node].visit == 1; node = tree.nodes[node].parent)
+      tree.nodes[node].visit = 2;
+    if (cycle >= 0) tree.nodes[cycle].parent = -1;
+  }
+  for (int i = n-1; i >= 0; i--) {
+    int parent = tree.nodes[i].parent;
+    int *head = parent >= 0 ? &tree.nodes[parent].child : &tree.root;
+    tree.nodes[i].next = *head;
+    *head = i;
+  }
+  int kept = 0;
+  for (int i = 0; i < tree.collapsed_count && n > 0; i++) {
+    int node = tree_pid_index(tree.collapsed[i].pid);
+    if (node >= 0 && same_process(tree.collapsed[i],&current.rows[node]))
+      tree.collapsed[kept++] = tree.collapsed[i];
+  }
+  tree.collapsed_count = kept;
+  return true;
+}
+
+static void project_tree(void) {
+  tree.count = tree.matches = 0;
+  bool searching = *filter.text;
+  if (searching) {
+    struct ProcessFilter query = process_filter();
+    for (int i = 0; i < current.count; i++) tree.nodes[i].included = tree.nodes[i].match = false;
+    for (int i = 0; i < current.count; i++) {
+      if (!process_matches(&current.rows[i],query)) continue;
+      tree.nodes[i].match = true;
+      tree.match_index = i;
+      ++tree.matches;
+      for (int node = i; node >= 0 && !tree.nodes[node].included; node = tree.nodes[node].parent)
+        tree.nodes[node].included = true;
+    }
+  }
+  for (int node = tree.root, depth = 0; node >= 0;) {
+    const struct ProcessTreeNode *link = &tree.nodes[node];
+    if (!searching || link->included) {
+      tree.rows[tree.count++] = (struct ProcessTreeRow){node,depth};
+      if (link->child >= 0 && (searching || !tree_collapsed(&current.rows[node]))) {
+        node = link->child;
+        ++depth;
+        continue;
+      }
+    }
+    while (node >= 0 && tree.nodes[node].next < 0) {
+      node = tree.nodes[node].parent;
+      --depth;
+    }
+    if (node >= 0) node = tree.nodes[node].next;
+  }
+}
+
+static bool tree_ready(void) { return tree.enabled && committed && !tree.failed; }
+
 /* 搜尋只保存符合的列索引。第一次讀取快照時，可隨資料到達追加結果。 */
 static int visible_processes(void) {
   const struct Snapshot *s = snapshot();
   if (strcmp(filter.text, filter.applied)) {
     strcpy(filter.applied, filter.text);
     first = 0;
+    tree.selection = (struct ProcessIdentity){0};
+    tree.projection_dirty = true;
     if (*filter.text) reset_filter_index();
     else free_filter_index();
   }
+  if (tree.enabled && committed) {
+    if (tree.topology_dirty) {
+      tree.failed = !link_processes();
+      tree.topology_dirty = false;
+    }
+    if (tree_ready()) {
+      if (tree.projection_dirty) {
+        project_tree();
+        tree.projection_dirty = false;
+      }
+      return tree.count;
+    }
+  }
   if (!*filter.text) return s->count;
   if (filter.examined >= s->count || filter.exhausted) return filter.count;
-  const char *query = filter.text;
-  unsigned pid;
-  bool by_pid = unsigned_field(&query, '\0', &pid);
+  struct ProcessFilter query = process_filter();
   while (filter.examined < s->count && !filter.exhausted) {
     int i = filter.examined++;
     const struct Process *p = &s->rows[i];
-    if (by_pid ? p->pid != pid : !p->state || !strcasestr(p->name, filter.text))
-      continue;
+    if (!process_matches(p,query)) continue;
     if (filter.count == filter.capacity) {
       int cap = filter.capacity ? (filter.capacity > INT_MAX/2 ? INT_MAX : filter.capacity*2) : 32;
       int *indices = (size_t)cap <= SIZE_MAX/sizeof *indices ?
@@ -274,7 +459,40 @@ static int visible_processes(void) {
 }
 
 static const struct Process *visible_process(int index) {
+  if (tree_ready()) return &current.rows[tree.rows[index].index];
   return &snapshot()->rows[*filter.text ? filter.indices[index] : index];
+}
+
+static void toggle_tree_view(void) {
+  process_view_end_search();
+  tree.enabled = !tree.enabled;
+  if (!tree.enabled) free_tree_projection();
+  else free_filter_index();
+  tree.selection = (struct ProcessIdentity){0};
+  first = 0;
+  desktop_invalidate();
+}
+
+static void toggle_branch(const struct Process *p) {
+  int index = collapse_position(p->pid);
+  if (index < tree.collapsed_count && same_process(tree.collapsed[index],p)) {
+    --tree.collapsed_count;
+    memmove(tree.collapsed+index,tree.collapsed+index+1,(size_t)(tree.collapsed_count-index)*sizeof *tree.collapsed);
+  } else {
+    if (tree.collapsed_count == tree.collapsed_capacity) {
+      if (tree.collapsed_capacity > INT_MAX/2) return;
+      int capacity = tree.collapsed_capacity ? 2*tree.collapsed_capacity : 16;
+      struct ProcessIdentity *grown = realloc(tree.collapsed,(size_t)capacity*sizeof *grown);
+      if (!grown) return;
+      tree.collapsed = grown;
+      tree.collapsed_capacity = capacity;
+    }
+    memmove(tree.collapsed+index+1,tree.collapsed+index,(size_t)(tree.collapsed_count-index)*sizeof *tree.collapsed);
+    tree.collapsed[index] = (struct ProcessIdentity){p->pid,p->start};
+    ++tree.collapsed_count;
+  }
+  tree.projection_dirty = true;
+  desktop_invalidate();
 }
 
 char *process_view_search_editor(void) {
@@ -292,6 +510,13 @@ static struct ControlRect search_field(int left, int right) {
   int width = (right-left-47)/2;
   if (width > 250) width = 250;
   return (struct ControlRect){right-43-width,8,width,34};
+}
+
+static struct ControlRect tree_button(int left,int right) {
+  struct ControlRect search = search_field(left,right);
+  int width = text_width(tr(T_proc_tree))+44;
+  if (search.x-left-width < 126) width = 36;
+  return (struct ControlRect){search.x-width-8,7,width,36};
 }
 
 static struct ControlRect clear_search_button(struct ControlRect field) {
@@ -599,7 +824,58 @@ static void select_process(const struct Process *process) {
   desktop_invalidate();
 }
 
-bool process_view_key(unsigned key,bool reverse) {
+static void select_tree_row(int index,int h) {
+  const struct Process *p = visible_process(index);
+  tree.selection = (struct ProcessIdentity){p->pid,p->start};
+  int rows = process_rows(0,0,h).rows;
+  if (index < first) first = index;
+  else if (rows > 0 && index-first >= rows) first = index-rows+1;
+  desktop_invalidate();
+}
+
+static bool tree_key(unsigned key,int h) {
+  if (key != KEY_UP && key != KEY_DOWN && key != KEY_LEFT && key != KEY_RIGHT &&
+      key != KEY_ENTER && key != KEY_KP_ENTER) return false;
+  int count = visible_processes();
+  if (!count || !tree_ready()) return false;
+  clamp_first(count,h);
+  int index = -1;
+  for (int i = 0; tree.selection.pid && i < count; i++)
+    if (same_process(tree.selection,visible_process(i))) { index = i; break; }
+  if (key == KEY_ENTER || key == KEY_KP_ENTER) {
+    if (index >= 0) select_process(visible_process(index));
+    else if (*filter.text && tree.matches == 1) select_process(&current.rows[tree.match_index]);
+    else select_process(visible_process(first));
+    return true;
+  }
+  if (index < 0) {
+    select_tree_row(first,h);
+    return true;
+  }
+  if (key == KEY_UP || key == KEY_DOWN) {
+    int next = index+(key == KEY_UP ? -1 : 1);
+    if (next >= 0 && next < count) select_tree_row(next,h);
+    return true;
+  }
+  const struct ProcessTreeRow row = tree.rows[index];
+  const struct Process *p = &current.rows[row.index];
+  const struct ProcessTreeNode *node = &tree.nodes[row.index];
+  bool searching = *filter.text;
+  bool collapsed = !searching && tree_collapsed(p);
+  if (key == KEY_RIGHT) {
+    if (node->child >= 0 && collapsed) toggle_branch(p);
+    else if (index+1 < count && tree.rows[index+1].depth > row.depth) select_tree_row(index+1,h);
+  } else if (!searching && node->child >= 0 && !collapsed) {
+    toggle_branch(p);
+  } else if (node->parent >= 0) {
+    int parent = index-1;
+    while (parent >= 0 && tree.rows[parent].depth >= row.depth) --parent;
+    if (parent >= 0) select_tree_row(parent,h);
+  }
+  return true;
+}
+
+bool process_view_key(unsigned key,bool reverse,int h) {
   if (signal_choice < 0) {
     if (resources.page != RESOURCE_NONE) {
       if (key != KEY_TAB) return false;
@@ -607,6 +883,11 @@ bool process_view_key(unsigned key,bool reverse) {
         open_resources(resources.page == RESOURCE_FILES ? RESOURCE_SOCKETS : RESOURCE_FILES);
       return true;
     }
+    if (!detail_pid && key == KEY_F6) {
+      toggle_tree_view();
+      return true;
+    }
+    if (!detail_pid && tree.enabled && !filter.focused && tree_key(key,h)) return true;
     if (!detail_pid && !filter.focused && *filter.text &&
         (key == KEY_ENTER || key == KEY_KP_ENTER) && visible_processes() == 1) {
       select_process(visible_process(0));
@@ -799,10 +1080,15 @@ void process_view_draw(int x, int right, int h, bool waiting, const char *error,
     if (process_view_confirming()) return;
   } else {
     struct ControlRect field = search_field(x,right);
+    struct ControlRect toggle = tree_button(x,right);
     const char *title = tr(T_monitor_processes);
-    int title_width = field.x-x-8;
+    int title_width = toggle.x-x-8;
     int scale = 2*text_width(title) <= title_width ? 2 : 1;
     row_label(x,4,title_width,44,title,INK,scale,false);
+    if (toggle.w == 36) {
+      control_face(toggle.x,toggle.y,toggle.w,toggle.h,tree.enabled);
+      linux_icon(IC_TREE,toggle.x+8,toggle.y+8,20,tree.enabled ? PAPER : INK,0);
+    } else control_action(toggle.x,toggle.y,toggle.w,IC_TREE,tr(T_proc_tree),tree.enabled);
     draw_search(field);
     struct ListView list = process_rows(x,right,h);
     int row_right = x+list.area.w;
@@ -816,14 +1102,28 @@ void process_view_draw(int x, int right, int h, bool waiting, const char *error,
     int matches = visible_processes();
     clamp_first(matches, h);
     for (int j = 0; j < list.rows && first + j < matches; ++j) {
-      const struct Process *p = visible_process(first+j);
+      int index = first+j;
+      const struct Process *p = visible_process(index);
       struct ControlRect row = list_view_row(list,j);
       int y = row.y;
-      list_view_row_draw(row,false,(first+j)%2!=0);
+      bool branch_view = tree_ready();
+      list_view_row_draw(row,branch_view && same_process(tree.selection,p),index%2!=0);
       char value[42];
       snprintf(value, sizeof value, "%u", p->pid);
       label(x + 8, y + 7, value, INK, 1, c.name - 4);
-      label(c.name, y + 7, p->state ? p->name : tr(T_proc_private), INK, 1, c.cpu - 4);
+      int name = c.name;
+      unsigned color = INK;
+      if (branch_view) {
+        struct ProcessTreeRow branch = tree.rows[index];
+        const struct ProcessTreeNode *node = &tree.nodes[branch.index];
+        struct ControlRect name_column = {c.name,y,c.cpu-c.name,row.h};
+        name += tree_view_indent(name_column,branch.depth);
+        if (node->child >= 0 && !*filter.text)
+          linux_icon(tree_collapsed(p) ? IC_FORWARD : IC_DOWN,name+5,y+8,16,ACCENT,0);
+        if (*filter.text && !node->match) color = DIM;
+        name += 28;
+      }
+      label(name, y + 7, p->state ? p->name : tr(T_proc_private), color, 1, c.cpu - 4);
       cpu_text(value, sizeof value, p->cpu);
       label(c.cpu, y + 7, value, INK, 1, c.rss - 4);
       memory_text(value, sizeof value, p->rss);
@@ -842,7 +1142,7 @@ void process_view_draw(int x, int right, int h, bool waiting, const char *error,
       snprintf(range, sizeof range, "%d–%d / %d", first + 1, end, matches);
       label(x, h - 30, range, DIM, 1, x + 165);
     }
-    if (filter.exhausted)
+    if (filter.exhausted || tree.failed)
       label(x + 166,h-30,tr(T_out_of_memory),0xb14a43,1,right);
   }
   if (*error || incomplete)
@@ -865,6 +1165,10 @@ void process_view_tap(int x, int y, int left, int right, int h) {
                control_contains(resource_button(left,right,RESOURCE_SOCKETS),x,y)) {
       if (resources.page != RESOURCE_SOCKETS) open_resources(RESOURCE_SOCKETS);
     } else if (resources.page == RESOURCE_NONE && control_contains(signal_button(left,h),x,y)) open_signal_dialog();
+    return;
+  }
+  if (control_contains(tree_button(left,right),x,y)) {
+    toggle_tree_view();
     return;
   }
   if (process_view_focus_search(x,y,left,right)) {
@@ -892,6 +1196,20 @@ void process_view_tap(int x, int y, int left, int right, int h) {
     int matches = visible_processes();
     clamp_first(matches,h);
     int line = list_view_hit(list,x,y), i = first+line;
-    if (line >= 0 && i < matches) select_process(visible_process(i));
+    if (line >= 0 && i < matches) {
+      const struct Process *p = visible_process(i);
+      if (tree_ready()) {
+        struct Columns c = columns(left,left+list.area.w);
+        struct ProcessTreeRow branch = tree.rows[i];
+        struct ControlRect name = {c.name,y,c.cpu-c.name,STEP};
+        select_tree_row(i,h);
+        if (!*filter.text && tree.nodes[branch.index].child >= 0 && x < c.cpu &&
+            tree_view_disclosure_hit(name,branch.depth,x)) {
+          toggle_branch(p);
+          return;
+        }
+      }
+      select_process(p);
+    }
   }
 }

@@ -84,7 +84,7 @@ static void forget_form(void) {
 }
 void monitor_close(void) {
   stop_reader();
-  process_view_reset();
+  process_view_close();
   page_paused = false;
   forget_form();
   saving = false;
@@ -800,7 +800,7 @@ void monitor_scroll_tick(uint64_t now) {
 }
 bool monitor_key(unsigned key, bool down, bool reverse, int w, int h) {
   if (!down || form) return true;
-  if (page == PROCESSES && process_view_key(key,reverse)) return true;
+  if (page == PROCESSES && process_view_key(key,reverse,h)) return true;
   if (page == DISKS && *io_detail &&
       (key == KEY_TAB || key == KEY_LEFT || key == KEY_RIGHT || key == KEY_ENTER || key == KEY_KP_ENTER)) {
     struct IoPageLayout layout = io_layout(h);
