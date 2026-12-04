@@ -835,13 +835,27 @@ static void verify_tabs_and_folder_menu(const char *home) {
   assert(tab_count == 3 && files!=second && files!=initial && strstr(files->dir,"/Documents"));
   struct Files *document_tab = files;
   render(getenv("AOS_FILES_TABS_SCREENSHOT"));
+  files_tab_key(KEY_TAB,true,true);
+  assert(files == second);
+  list(document_tab->dir,0);
+  finish();
+  files_tab_key(KEY_TAB,true,false);
+  assert(files == document_tab);
   assert(!mkdir(new_child,0755));
   open_tree_menu(documents,h);
   choose_tree_action(FOLDER_REFRESH);
   finish();
   render(NULL);
   select_name("右鍵重新整理");
-  assert(document_tab == files && document_tab->history_count == 1 && !rmdir(new_child));
+  assert(document_tab == files && document_tab->history_count == 1);
+  files_tab_key(KEY_TAB,true,true);
+  assert(files == second);
+  files_poll();
+  finish();
+  render(NULL);
+  select_name("右鍵重新整理");
+  files_tab_key(KEY_TAB,true,false);
+  assert(files == document_tab && !rmdir(new_child));
 
   open_tree_menu(folder_index("Downloads"),h);
   choose_tree_action(FOLDER_NEW);

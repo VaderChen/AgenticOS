@@ -1420,9 +1420,15 @@ static void response(void) {
   } else if (files->request == FOLDERS) {
     unsigned message = strncmp(header,"F\t",2) ? T_files_io : folders_received(header+2,body);
     notify(message);
-    if (!message && files->tree_refresh && files->view == BROWSER &&
-        !strcmp(files->dir,tree_path(&workspace.tree[files->tree_parent])))
-      page(files->start+(size_t)files->top);
+    if (!message && files->tree_refresh) {
+      const char *directory = tree_path(&workspace.tree[files->tree_parent]);
+      for (int i = 0; i < tab_count; ++i) {
+        struct Files *tab = tabs[i];
+        if (tab != files && tab->view == BROWSER && !strcmp(tab->dir,directory) &&
+            (!tab->list_path || !strcmp(tab->list_path,directory))) tab->refresh_listing = true;
+      }
+      if (files->view == BROWSER && !strcmp(files->dir,directory)) page(files->start+(size_t)files->top);
+    }
   } else if (files->request == ADJACENT_PAGE) {
     if (!strcmp(header, "N")) {
       notify(T_files_preview_end);
@@ -1821,10 +1827,11 @@ void files_poll(void) {
         else notify(notice);
       }
     }
-    if (files->child <= 0 && files->refresh_listing && files->view == BROWSER && files != transfer_drag.tab) {
+    if (files->child <= 0 && files->refresh_listing && files->view == BROWSER && !files->confirmation &&
+        files != transfer_drag.tab) {
       files->refresh_listing = false;
       clear_selection();
-      page(files->start);
+      page(files->start+(size_t)files->top);
     }
     if (files->child <= 0 && files->view == TRASH && files->trash_revision != workspace.trash_revision) {
       if (files->confirmation == CONFIRM_TRASH) files->confirmation = CONFIRM_NONE;

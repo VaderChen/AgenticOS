@@ -934,6 +934,9 @@ bool linux_context_menu(int x, int y, int w, int h) {
       int needed = text_width(tr(folder_caption(context.folder_actions[i])))+50;
       if (needed > width) width = needed;
     }
+    int title_width = text_width(files_folder_label())+24;
+    if (title_width > w/2) title_width = w/2;
+    if (title_width > width) width = title_width;
   } else if (context.files) {
     context.favorite = files_can_transfer(FILE_FAVORITE);
     for (int i = 0; i < context_rows(); ++i) {
