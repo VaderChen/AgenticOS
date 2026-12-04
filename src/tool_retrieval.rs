@@ -48,6 +48,9 @@ fn aliases(name: &str) -> &'static str {
         "disk_latency" => {
             "磁碟延遲 磁碟等待時間 讀寫延遲 平均等待 平均佇列 磁碟佇列 佇列深度 磁碟忙碌率 裝置使用率 磁碟忙碌時間 區塊裝置 I/O延遲 iostat-x await r_await w_await latency aqu-sz avgqu-sz queue depth in-flight"
         }
+        "storage_health" => {
+            "磁碟健康 磁碟壽命 儲存健康 儲存壽命 SSD磨耗 NVMe健康 NVMe磨耗 eMMC磨耗 eMMC壽命 媒體錯誤 剩餘備援區 磁碟老化 nvme smart-log ssd wear endurance pre_eol_info life_time ストレージ寿命 저장장치수명"
+        }
         "mpstat" => "每核使用率 各核心負載 每核負載 utilization",
         "get_weather" => "天氣 天候 氣溫 下雨 降雨 預報 天気 날씨 forecast rain temperature",
         "hardware_sensors" => {

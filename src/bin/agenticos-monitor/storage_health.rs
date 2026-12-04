@@ -1,0 +1,475 @@
+use anyhow::{Context, Result, bail, ensure};
+use serde::Serialize;
+use std::{
+    fs::{self, OpenOptions},
+    io,
+    os::{
+        fd::AsRawFd,
+        unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt},
+    },
+    path::Path,
+};
+
+const PAGE: usize = 4;
+const SMART_BYTES: usize = 512;
+
+#[repr(C)]
+#[derive(Default)]
+struct AdminCommand {
+    opcode: u8,
+    flags: u8,
+    reserved: u16,
+    nsid: u32,
+    cdw2: u32,
+    cdw3: u32,
+    metadata: u64,
+    address: u64,
+    metadata_len: u32,
+    data_len: u32,
+    cdw10: u32,
+    cdw11: u32,
+    cdw12: u32,
+    cdw13: u32,
+    cdw14: u32,
+    cdw15: u32,
+    timeout_ms: u32,
+    result: u32,
+}
+const SMART_IOCTL: libc::Ioctl = libc::_IOWR::<AdminCommand>(b'N' as _, 0x41);
+const _: () = assert!(size_of::<AdminCommand>() == 72);
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Kind {
+    Nvme,
+    Emmc,
+}
+
+impl Kind {
+    const fn prefix(self) -> &'static str {
+        match self {
+            Self::Nvme => "nvme",
+            Self::Emmc => "mmcblk",
+        }
+    }
+
+    fn index(self, name: &str) -> Option<u32> {
+        let digits = name.strip_prefix(self.prefix())?;
+        if (digits.len() > 1 && digits.starts_with('0'))
+            || !digits.bytes().all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        digits.parse().ok()
+    }
+}
+
+#[derive(Serialize)]
+struct Smart {
+    critical_warning: u8,
+    temperature_kelvin: Option<u16>,
+    available_spare_percent: u8,
+    spare_threshold_percent: u8,
+    percentage_used: u8,
+    data_units_read: Option<String>,
+    data_units_written: Option<String>,
+    power_cycles: String,
+    power_on_hours: String,
+    unsafe_shutdowns: String,
+    media_errors: String,
+}
+
+fn decode_smart(data: &[u8; SMART_BYTES]) -> Smart {
+    let count = |offset| u128::from_le_bytes(data[offset..offset + 16].try_into().unwrap());
+    let units = |offset| {
+        let value = count(offset);
+        (value != 0).then(|| value.to_string())
+    };
+    let temperature = u16::from_le_bytes([data[1], data[2]]);
+    Smart {
+        critical_warning: data[0],
+        temperature_kelvin: (temperature != 0).then_some(temperature),
+        available_spare_percent: data[3],
+        spare_threshold_percent: data[4],
+        percentage_used: data[5],
+        data_units_read: units(32),
+        data_units_written: units(48),
+        power_cycles: count(112).to_string(),
+        power_on_hours: count(128).to_string(),
+        unsafe_shutdowns: count(144).to_string(),
+        media_errors: count(160).to_string(),
+    }
+}
+
+fn nvme_log(sys: &Path, dev: &Path) -> std::result::Result<Smart, ReadError> {
+    let expected = fs::read_to_string(sys.join("dev"))?;
+    let fd = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(dev)?;
+    let meta = fd.metadata()?;
+    let number = meta.rdev();
+    let actual = format!("{}:{}", libc::major(number), libc::minor(number));
+    if !meta.file_type().is_char_device() || expected.trim() != actual {
+        return Err(ReadError::DeviceMismatch);
+    }
+    let mut data = [0; SMART_BYTES];
+    let mut command = AdminCommand {
+        opcode: 0x02, // Get Log Page，SMART / Health Information。
+        nsid: u32::MAX,
+        address: data.as_mut_ptr() as usize as u64,
+        data_len: SMART_BYTES as u32,
+        cdw10: ((SMART_BYTES as u32 / 4 - 1) << 16) | (1 << 15) | 0x02,
+        timeout_ms: 2_000,
+        ..AdminCommand::default()
+    };
+    // 保留非同步事件（RAE）。接收區和命令皆存活到同步 ioctl 回傳。
+    match unsafe { libc::ioctl(fd.as_raw_fd(), SMART_IOCTL, &mut command) } {
+        0 => Ok(decode_smart(&data)),
+        n if n < 0 => Err(io::Error::last_os_error().into()),
+        status => Err(ReadError::NvmeStatus { status }),
+    }
+}
+
+#[derive(Serialize)]
+struct Wear {
+    code: u8,
+    used_percent_range: Option<[u8; 2]>,
+    exceeds_estimate: bool,
+}
+
+impl Wear {
+    fn from_code(code: u8) -> Self {
+        Self {
+            code,
+            used_percent_range: (1..=10)
+                .contains(&code)
+                .then(|| [(code - 1) * 10, code * 10]),
+            exceeds_estimate: code == 11,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Emmc {
+    life_time_a: Option<Wear>,
+    life_time_b: Option<Wear>,
+    pre_eol_code: Option<u8>,
+    pre_eol_status: Option<&'static str>,
+    life_time_error: Option<ReadError>,
+    pre_eol_error: Option<ReadError>,
+}
+
+fn hex(token: &str) -> std::result::Result<u8, ReadError> {
+    u8::from_str_radix(token.strip_prefix("0x").unwrap_or(token), 16)
+        .map_err(|_| ReadError::InvalidValue)
+}
+
+fn emmc_health(card: &Path) -> Emmc {
+    let life = fs::read_to_string(card.join("life_time"))
+        .map_err(ReadError::from)
+        .and_then(|text| {
+            let mut codes = text.split_whitespace();
+            match (codes.next(), codes.next(), codes.next()) {
+                (Some(a), Some(b), None) => {
+                    Ok([Wear::from_code(hex(a)?), Wear::from_code(hex(b)?)])
+                }
+                _ => Err(ReadError::InvalidValue),
+            }
+        });
+    let (life_time_a, life_time_b, life_time_error) = match life {
+        Ok([a, b]) => (Some(a), Some(b), None),
+        Err(e) => (None, None, Some(e)),
+    };
+    let pre_eol = fs::read_to_string(card.join("pre_eol_info"))
+        .map_err(ReadError::from)
+        .and_then(|text| hex(text.trim()));
+    let (pre_eol_code, pre_eol_error) = match pre_eol {
+        Ok(code) => (Some(code), None),
+        Err(e) => (None, Some(e)),
+    };
+    Emmc {
+        life_time_a,
+        life_time_b,
+        life_time_error,
+        pre_eol_code,
+        pre_eol_error,
+        pre_eol_status: match pre_eol_code {
+            Some(1) => Some("normal"),
+            Some(2) => Some("warning"),
+            Some(3) => Some("urgent"),
+            _ => None,
+        },
+    }
+}
+
+#[derive(Serialize)]
+#[serde(tag = "reason", rename_all = "snake_case")]
+enum ReadError {
+    PermissionDenied,
+    NotFound,
+    DeviceMismatch,
+    InvalidValue,
+    NvmeStatus { status: i32 },
+    Io { errno: Option<i32> },
+}
+
+impl From<io::Error> for ReadError {
+    fn from(error: io::Error) -> Self {
+        match error.kind() {
+            io::ErrorKind::NotFound => Self::NotFound,
+            io::ErrorKind::PermissionDenied => Self::PermissionDenied,
+            _ => Self::Io {
+                errno: error.raw_os_error(),
+            },
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Row {
+    device: String,
+    kind: Kind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    smart: Option<Smart>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    emmc: Option<Emmc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<ReadError>,
+}
+
+#[derive(Serialize)]
+struct Report {
+    devices: Vec<Row>,
+    next_cursor: Option<usize>,
+}
+
+fn wear_text(wear: Option<&Wear>) -> String {
+    match wear {
+        Some(wear) if wear.exceeds_estimate => "超過預估壽命".into(),
+        Some(Wear {
+            used_percent_range: Some([from, to]),
+            ..
+        }) => format!("{from}–{to}%"),
+        _ => "未知".into(),
+    }
+}
+
+fn is_mmc(path: &Path) -> bool {
+    fs::read_to_string(path.join("device/type")).is_ok_and(|text| text.trim() == "MMC")
+}
+
+fn selected(sys: &Path, selector: &str) -> Result<Vec<(Kind, u32)>> {
+    let mut devices = Vec::new();
+    for (kind, class) in [(Kind::Nvme, "class/nvme"), (Kind::Emmc, "class/block")] {
+        let class = sys.join(class);
+        if selector != "all" {
+            if let Some(index) = kind.index(selector) {
+                let path = class.join(selector);
+                if path.is_dir() && (kind == Kind::Nvme || is_mmc(&path)) {
+                    return Ok(vec![(kind, index)]);
+                }
+                bail!("找不到相符的 NVMe 控制器或 eMMC 裝置");
+            }
+            continue;
+        }
+        let entries = match fs::read_dir(&class) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+        };
+        for entry in entries {
+            let entry = entry?;
+            if let Some(index) = entry.file_name().to_str().and_then(|name| kind.index(name))
+                && (kind == Kind::Nvme || is_mmc(&entry.path()))
+            {
+                devices.push((kind, index));
+            }
+        }
+    }
+    ensure!(selector == "all", "請指定 all、nvmeN 或 mmcblkN");
+    devices.sort_unstable();
+    Ok(devices)
+}
+
+fn read(sys: &Path, dev: &Path, selector: &str, cursor: usize) -> Result<Report> {
+    ensure!(selector == "all" || cursor == 0, "只在查詢 all 時使用分頁");
+    let devices = selected(sys, selector)?;
+    let total = devices.len();
+    let start = cursor.min(total);
+    let end = (start + PAGE).min(total);
+    let devices = devices[start..end]
+        .iter()
+        .map(|&(kind, index)| {
+            let device = format!("{}{index}", kind.prefix());
+            let mut row = Row {
+                device,
+                kind,
+                smart: None,
+                emmc: None,
+                error: None,
+            };
+            match kind {
+                Kind::Nvme => match nvme_log(
+                    &sys.join("class/nvme").join(&row.device),
+                    &dev.join(&row.device),
+                ) {
+                    Ok(smart) => row.smart = Some(smart),
+                    Err(e) => row.error = Some(e),
+                },
+                Kind::Emmc => {
+                    row.emmc = Some(emmc_health(
+                        &sys.join("class/block").join(&row.device).join("device"),
+                    ))
+                }
+            }
+            row
+        })
+        .collect::<Vec<_>>();
+    Ok(Report {
+        devices,
+        next_cursor: (total > end).then_some(end),
+    })
+}
+
+pub(super) fn print(args: &[String]) -> Result<()> {
+    let json = args.last().is_some_and(|arg| arg == "--json");
+    let args = &args[..args.len() - usize::from(json)];
+    let (selector, cursor) = match args {
+        [] => ("all", 0),
+        [device] => (device.as_str(), 0),
+        [device, cursor] => (device.as_str(), cursor.parse().context("分頁位置無效")?),
+        _ => bail!("用法：agenticos-monitor storage-health [all|nvmeN|mmcblkN [CURSOR]] [--json]"),
+    };
+    let report = read(Path::new("/sys"), Path::new("/dev"), selector, cursor)?;
+    if json {
+        println!("{}", serde_json::to_string(&report)?);
+    } else {
+        if report.devices.is_empty() {
+            println!("目前環境沒有可列出的 NVMe 或 eMMC 裝置。");
+        }
+        for row in &report.devices {
+            if let Some(smart) = &row.smart {
+                let temperature = smart.temperature_kelvin.map_or_else(
+                    || "未知".into(),
+                    |k| format!("{:.2} °C", f64::from(k) - 273.15),
+                );
+                println!(
+                    "{}\t磨耗 {}%\t備援 {}%（門檻 {}%）\t溫度 {temperature}\t警告 0x{:02x}\t媒體錯誤 {}\t通電 {} 小時",
+                    row.device,
+                    smart.percentage_used,
+                    smart.available_spare_percent,
+                    smart.spare_threshold_percent,
+                    smart.critical_warning,
+                    smart.media_errors,
+                    smart.power_on_hours
+                );
+            } else if let Some(card) = &row.emmc {
+                let reserve = match card.pre_eol_status {
+                    Some("normal") => "正常",
+                    Some("warning") => "警告",
+                    Some("urgent") => "緊急",
+                    _ => "未知",
+                };
+                println!(
+                    "{}\t磨耗 A {}\t磨耗 B {}\t備援區 {reserve}",
+                    row.device,
+                    wear_text(card.life_time_a.as_ref()),
+                    wear_text(card.life_time_b.as_ref())
+                );
+            } else if let Some(error) = &row.error {
+                println!("{}\t讀取失敗 {}", row.device, serde_json::to_string(error)?);
+            }
+        }
+        if let Some(next) = report.next_cursor {
+            println!("下一頁  agenticos-monitor storage-health all {next}");
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn smart_preserves_unknown_temperature_and_full_width_counters() {
+        let mut log = [0; SMART_BYTES];
+        log[0] = 0x12;
+        log[3..6].copy_from_slice(&[97, 10, 106]);
+        log[48..64].copy_from_slice(&u128::MAX.to_le_bytes());
+        log[128..144].copy_from_slice(&77_u128.to_le_bytes());
+        log[160..176].copy_from_slice(&9_u128.to_le_bytes());
+        let smart = decode_smart(&log);
+        assert_eq!(smart.temperature_kelvin, None);
+        assert_eq!(smart.data_units_read, None);
+        assert_eq!(smart.data_units_written, Some(u128::MAX.to_string()));
+        assert_eq!(smart.percentage_used, 106);
+        assert_eq!(smart.critical_warning, 0x12);
+        assert_eq!(smart.power_on_hours, "77");
+        assert_eq!(smart.media_errors, "9");
+    }
+
+    #[test]
+    fn emmc_pages_exclude_sd_and_partitions_and_keep_partial_data() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let sys = root.path().join("sys");
+        let dev = root.path().join("dev");
+        let class = sys.join("class/block");
+        for (index, card_type) in [
+            ("0", "SD"),
+            ("1", "MMC"),
+            ("2", "MMC"),
+            ("3", "MMC"),
+            ("4", "MMC"),
+            ("10", "MMC"),
+            ("1p1", "MMC"),
+        ] {
+            let device = class.join(format!("mmcblk{index}/device"));
+            fs::create_dir_all(&device)?;
+            fs::write(device.join("type"), card_type)?;
+        }
+        let card = class.join("mmcblk1/device");
+        fs::write(card.join("life_time"), "0x04 0x0b\n")?;
+        fs::write(card.join("pre_eol_info"), "02\n")?;
+        let page = read(&sys, &dev, "all", 0)?;
+        assert_eq!(page.next_cursor, Some(4));
+        assert_eq!(page.devices[0].device, "mmcblk1");
+        let emmc = page.devices[0].emmc.as_ref().unwrap();
+        assert_eq!(
+            emmc.life_time_a.as_ref().unwrap().used_percent_range,
+            Some([30, 40])
+        );
+        assert!(emmc.life_time_b.as_ref().unwrap().exceeds_estimate);
+        assert_eq!(emmc.pre_eol_status, Some("warning"));
+        let page = read(&sys, &dev, "all", 4)?;
+        assert_eq!(page.devices[0].device, "mmcblk10");
+        assert_eq!(page.next_cursor, None);
+        fs::write(card.join("life_time"), "0x00 broken\n")?;
+        let page = read(&sys, &dev, "mmcblk1", 0)?;
+        let emmc = page.devices[0].emmc.as_ref().unwrap();
+        assert!(matches!(
+            emmc.life_time_error,
+            Some(ReadError::InvalidValue)
+        ));
+        assert_eq!(emmc.pre_eol_status, Some("warning"));
+        assert!(read(&sys, &dev, "mmcblk0", 0).is_err());
+        assert!(read(&sys, &dev, "../nvme0", 0).is_err());
+        assert!(read(&sys, &dev, "mmcblk1", 1).is_err());
+        assert!(read(&sys, &dev, "nvme0n1", 0).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn mismatched_device_node_cannot_receive_nvme_ioctls() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        fs::write(root.path().join("dev"), "0:0\n")?;
+        let fake = root.path().join("nvme0");
+        fs::write(&fake, b"regular file")?;
+        assert!(matches!(
+            nvme_log(root.path(), &fake),
+            Err(ReadError::DeviceMismatch)
+        ));
+        Ok(())
+    }
+}

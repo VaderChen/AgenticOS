@@ -10,7 +10,7 @@ P10 實機驗收時，Mac 已偵測到平板的 USB 資料裝置移除。平板�
 
 x64 與 ARM64 優先採用可通過相容性測試的新版核心。兩種架構共用發行策略。安裝與 OTA 從已驗章的套件庫取得核心，ISO 開機使用媒體內配對的核心、initramfs 與模組。更新核心前須驗證 UEFI 開機、儲存、網路、圖形輸出及用到的外部驅動。ISO、已安裝系統與隔離客體的版本可分別查看。
 
-目前兩種架構的標準 ISO 均由 Alpine 3.24.4 的 `6.18.60-0-lts` 開機，OTA 核心套件為 `6.18.66-r0`。Chrome 與 WebView 封裝會重新向 Alpine 穩定套件庫取得客體核心及配對模組。P10 實體開機使用板級映像，升級需另驗證面板、觸控、Wi-Fi、eMMC 與 USB 救援。[Linux 維護版本](https://www.kernel.org/category/releases.html) · [Alpine 安裝媒體](https://www.alpinelinux.org/downloads/) · [P10 板級驗證](ota/README.md#原生-webview-核心組態)
+目前兩種架構的標準 ISO 均由 `6.18.66-0-lts` 開機，OTA 核心套件為 `6.18.66-r0`。Chrome 與 WebView 封裝會重新向 Alpine 穩定套件庫取得客體核心及配對模組。P10 實體開機使用板級映像，升級需另驗證面板、觸控、Wi-Fi、eMMC 與 USB 救援。[Linux 維護版本](https://www.kernel.org/category/releases.html) · [Alpine 安裝媒體](https://www.alpinelinux.org/downloads/) · [P10 板級驗證](ota/README.md#原生-webview-核心組態)
 
 標準 ISO 可用 `scripts/refresh-installer-kernel.sh` 取得 Alpine 穩定套件庫的新版核心。工具以 Alpine `update-kernel` 一起重建 initramfs、簽章模組映像及 ARM64 裝置樹，再搭配原 ISO 的圖形安裝精靈、開機選單和離線套件庫封裝。指定新的核心套件目錄時會向套件庫解析版本，已建置的目錄可供同架構後續封裝重用。[Alpine 開機媒體配方](https://github.com/alpinelinux/aports/blob/3.24-stable/scripts/mkimg.base.sh)
 
@@ -710,6 +710,12 @@ Linux 終端機內建 `lsblk`、`findmnt`、`lscpu` 與 `jq`。Agent 可搜尋�
 可問 Agent「哪個程序正在讀寫磁碟？」或執行 `agenticos-monitor top-io`。工具實際取樣一秒，按 Linux 核心記在各程序名下的儲存讀寫速率排序，列出最活躍的十個 PID。加上 `--json` 可取得個別速率、取樣間隔，以及因權限或程序結束而無法比較的數量。
 
 要診斷儲存裝置是否讓應用程式等太久，可問 Agent「mmcblk0 的磁碟延遲與佇列深度」，或執行 `agenticos-monitor disk-latency mmcblk0 --json`。也可使用核心的主次編號，例如 `179:0`。工具取樣一秒，列出每秒讀寫量、請求次數、平均讀寫等待時間、平均佇列深度、忙碌百分比和取樣結束時的在途請求數。區間內沒有完成讀取或寫入時，對應的平均等待時間為 `null`。舊核心只提供四欄分割區統計時，仍可查吞吐量與請求次數。
+
+可問 Agent「查 SSD 的磨耗和媒體錯誤」，或執行 `agenticos-monitor storage-health nvme0 --json`。NVMe 讀取控制器的 SMART 資料，顯示磨耗估計、備援區比例、溫度、警告位元和媒體錯誤。讀寫量以 512,000 位元組為單位向上取整，128 位元計數使用十進位字串。查詢會保留控制器的非同步事件，並回報目前身分是否有權限讀取 SMART。[NVMe SMART 規格](https://www.nvmexpress.org/wp-content/uploads/NVM-Express-Base-Specification-2.0c-2022.10.04-Ratified.pdf#page=196)
+
+平板可用 `agenticos-monitor storage-health mmcblk0 --json` 讀取核心提供的 eMMC 磨耗區間及備援區狀態。裝置未回報的用量會顯示未知。查詢 `all` 時每頁最多四個裝置，下一頁使用 `storage-health all CURSOR`。前景與背景計畫都可透過工具查找執行相同的診斷。[Linux MMC 屬性](https://github.com/torvalds/linux/blob/v6.18/drivers/mmc/core/mmc.c#L752-L756) · [mmc-utils 磨耗代碼](https://kernel.googlesource.com/pub/scm/utils/mmc/mmc-utils.git/+/c6692d5f9bf1ab6fbf5694a0b61477621cc4d016/mmc_cmds.c)
+
+在兩種架構的 6.18.66 QEMU 客體讀取同樣 1 MiB 的資料，NVMe SMART 讀取量都增加兩個單位。一般帳號可列出裝置並收到明確的權限狀態。Local_NVidia 實機也以一般帳號辨識兩個 NVMe 控制器。eMMC 使用與 Lenovo P10 板級核心一致的 sysfs 格式核對磨耗範圍、備援狀態和分頁。
 
 `kernel_memory`、`swap_devices` 和 `process_limits` 直接讀取對應的 procfs 檔案，保留核心輸出的欄位與單位。
 

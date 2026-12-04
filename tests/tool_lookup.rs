@@ -1555,6 +1555,18 @@ fn discover_thermal_status() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 #[test]
+#[ignore = "需要 Linux 與已安裝的 agenticos-monitor"]
+fn discover_storage_health() -> Result<()> {
+    discover(
+        "看看 SSD 磨耗與 eMMC 壽命",
+        "storage_health",
+        json!({"device":"all","cursor":"0"}),
+        "\"devices\":",
+    )
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 #[ignore = "需要 Linux 的 free 與 /proc/swaps"]
 fn discover_host_memory_and_swap() -> Result<()> {
     discover("主機可用記憶體", "host_memory", json!({}), "Mem:")?;

@@ -364,6 +364,11 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &["path", "limit"],
     ),
     (
+        "storage_health",
+        "Check storage wear and health for Linux NVMe controllers and eMMC cards. Use device all, nvmeN (controller), or mmcblkN (whole eMMC device), with cursor 0 initially. An all query can be paged with next_cursor. NVMe SMART may require permission. Transfer counts use 512000-byte units rounded up. eMMC wear is an estimate in ranges, and unsupported fields may be missing. Does not run a self-test.",
+        &["device", "cursor"],
+    ),
+    (
         "filesystem_inodes",
         "Report total, used and available inodes for mounted Linux filesystems (df -Pi). Use to diagnose file creation failures when disk space remains.",
         &[],
@@ -541,6 +546,7 @@ pub(super) fn plan_diagnostic(name: &str) -> bool {
                 | "filesystem_usage"
                 | "filesystem_capacity_for_path"
                 | "directory_disk_usage"
+                | "storage_health"
                 | "list_block_devices"
                 | "mount_for_path"
                 | "hardware_sensors"
@@ -632,6 +638,7 @@ fn platform_program(name: &str) -> Option<&str> {
         | "swap_status"
         | "filesystem_capacity_for_path"
         | "directory_disk_usage"
+        | "storage_health"
         | "disk_latency"
         | "kvm_status"
         | "task_scheduling"
@@ -1894,6 +1901,17 @@ pub(super) fn run_with_stop(
         }
         "disk_latency" => {
             cmd.args(["disk-latency", &args["device"], "--json"]);
+        }
+        "storage_health" => {
+            let cursor = args["cursor"]
+                .parse::<usize>()
+                .context("儲存健康分頁位置無效")?;
+            cmd.args([
+                "storage-health",
+                &args["device"],
+                &cursor.to_string(),
+                "--json",
+            ]);
         }
         "mpstat" => {
             cmd.args(["-P", "ALL", "1", "1"]);

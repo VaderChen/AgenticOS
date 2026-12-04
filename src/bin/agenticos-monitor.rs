@@ -55,6 +55,9 @@ mod scheduling;
 #[path = "agenticos-monitor/softnet.rs"]
 mod softnet;
 #[cfg(target_os = "linux")]
+#[path = "agenticos-monitor/storage_health.rs"]
+mod storage_health;
+#[cfg(target_os = "linux")]
 #[path = "agenticos-monitor/swap_status.rs"]
 mod swap_status;
 #[cfg(target_os = "linux")]
@@ -480,6 +483,10 @@ fn main_result() -> Result<()> {
             "用法：agenticos-monitor disk-latency 裝置名稱或主:次編號 [--json]"
         );
         return disk_latency::print(&args[1], json);
+    }
+    #[cfg(target_os = "linux")]
+    if op == "storage-health" {
+        return storage_health::print(&args[1..]);
     }
     #[cfg(target_os = "linux")]
     if op == "thermal-status" {
@@ -1190,6 +1197,7 @@ fn main_result() -> Result<()> {
             println!(
                 "agenticos-monitor dns-config [--json]\nagenticos-monitor thermal-status [zones|trips|cooling|bindings|hwmon [CURSOR]] [--json]"
             );
+            println!("agenticos-monitor storage-health [all|nvmeN|mmcblkN [CURSOR]] [--json]");
             #[cfg(target_os = "linux")]
             println!(
                 "agenticos-monitor rfkill [--json]\nagenticos-monitor disk-usage PATH [LIMIT] [--json]\nagenticos-monitor net-rx [CURSOR] [--sample] [--json]\nagenticos-monitor tcp-activity [--json]\nagenticos-monitor udp-activity [--json]\nagenticos-monitor cpu-activity [CURSOR] [--sample] [--json]\nagenticos-monitor irq-load hard|soft [FILTER] [CPU|all] [--sample] [--json]\nagenticos-monitor kernel-log [FILTER] [all|warning|error] [LINES] [--json]\nagenticos-monitor process-gpu PID [CURSOR] [--sample] [--json]\nagenticos-monitor clock-status [--json]\nagenticos-monitor swap-status [CURSOR] [--sample] [--json]"
