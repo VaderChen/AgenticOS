@@ -164,6 +164,11 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &[],
     ),
     (
+        "swap_status",
+        "Read active Linux swap usage, kernel swap-in and swap-out counters and, for active zram devices, the compression algorithm and allocated RAM. Choose snapshot or sample for a one-second interval. Start with cursor 0 and follow next_cursor to list more swap devices.",
+        &["mode", "cursor"],
+    ),
+    (
         "memory_cgroup",
         "Read Linux cgroup v1/v2 memory usage, configured limits (bytes), swap accounting and OOM counters for the group running Agent tools. On v2 visible_v2_limit reports the lowest memory.max up to the visible mount root. Hidden ancestors may impose lower limits. On v1 memory.stat includes available hierarchy limits, memsw is memory plus swap, and failcnt counts limit hits.",
         &[],
@@ -459,6 +464,7 @@ pub(super) fn samples_read_only(name: &str) -> bool {
             | "mpstat"
             | "pidstat"
             | "memory_reclaim"
+            | "swap_status"
             | "network_receive"
             | "interrupt_load"
             | "process_gpu"
@@ -563,6 +569,7 @@ fn platform_program(name: &str) -> Option<&str> {
         | "cpu_cgroup"
         | "io_cgroup"
         | "memory_reclaim"
+        | "swap_status"
         | "filesystem_capacity_for_path"
         | "directory_disk_usage"
         | "disk_latency"
@@ -621,7 +628,7 @@ fn program(name: &str) -> Option<&str> {
         "lslocks" => Path::new("/proc/locks").is_file(),
         "lsmod" => Path::new("/proc/modules").exists(),
         "kernel_memory" => Path::new("/proc/meminfo").is_file(),
-        "swap_devices" => Path::new("/proc/swaps").is_file(),
+        "swap_devices" | "swap_status" => Path::new("/proc/swaps").is_file(),
         _ => true,
     };
     supported.then_some(program)
@@ -1546,6 +1553,20 @@ pub(super) fn run_with_stop(
         }
         "memory_reclaim" => {
             cmd.args(["memory-reclaim", "--json"]);
+        }
+        "swap_status" => {
+            let cursor = args["cursor"]
+                .parse::<usize>()
+                .context("交換裝置分頁位置無效")?;
+            cmd.args(["swap-status", &cursor.to_string()]);
+            match args["mode"].as_str() {
+                "snapshot" => {}
+                "sample" => {
+                    cmd.arg("--sample");
+                }
+                _ => anyhow::bail!("請指定 snapshot 或 sample"),
+            }
+            cmd.arg("--json");
         }
         "kvm_status" => {
             cmd.args(["kvm", "--json"]);

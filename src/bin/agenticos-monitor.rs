@@ -42,6 +42,9 @@ mod scheduling;
 #[cfg(target_os = "linux")]
 #[path = "agenticos-monitor/softnet.rs"]
 mod softnet;
+#[cfg(target_os = "linux")]
+#[path = "agenticos-monitor/swap_status.rs"]
+mod swap_status;
 #[path = "agenticos-monitor/system_io.rs"]
 mod system_io;
 use agenticos::monitor::{self, Metric, Protocol, Target, local::Sampler};
@@ -837,6 +840,10 @@ fn main_result() -> Result<()> {
         return irq_load::print(&args[1..]);
     }
     #[cfg(target_os = "linux")]
+    if op == "swap-status" {
+        return swap_status::print(&args[1..]);
+    }
+    #[cfg(target_os = "linux")]
     if op == "rfkill" {
         let json = args.get(1).is_some_and(|s| s == "--json");
         ensure!(
@@ -1061,7 +1068,7 @@ fn main_result() -> Result<()> {
         "--help" | "-h" => {
             #[cfg(target_os = "linux")]
             println!(
-                "agenticos-monitor rfkill [--json]\nagenticos-monitor disk-usage PATH [LIMIT] [--json]\nagenticos-monitor net-rx [CURSOR] [--sample] [--json]\nagenticos-monitor irq-load hard|soft [FILTER] [CPU|all] [--sample] [--json]\nagenticos-monitor process-gpu PID [CURSOR] [--sample] [--json]\nagenticos-monitor clock-status [--json]"
+                "agenticos-monitor rfkill [--json]\nagenticos-monitor disk-usage PATH [LIMIT] [--json]\nagenticos-monitor net-rx [CURSOR] [--sample] [--json]\nagenticos-monitor irq-load hard|soft [FILTER] [CPU|all] [--sample] [--json]\nagenticos-monitor process-gpu PID [CURSOR] [--sample] [--json]\nagenticos-monitor clock-status [--json]\nagenticos-monitor swap-status [CURSOR] [--sample] [--json]"
             );
             #[cfg(target_os = "linux")]
             println!(

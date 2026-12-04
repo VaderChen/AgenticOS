@@ -587,6 +587,10 @@ Linux 6.18.66 的 x64 與 ARM64 虛擬機分別以 IPv4 和 IPv6 預設路由啟
 
 可問 Agent「主機可用記憶體有多少？」或在 Linux 終端機執行 `free -k`，查看主機的 RAM、快取與交換空間，單位為 KiB。「列出已啟用的交換裝置」對應 `cat /proc/swaps`，可查看每個交換檔或裝置的大小、已用量與優先順序。只有欄名時，表示目前啟用的交換區數量為零。[Linux 核心記憶體欄位](https://docs.kernel.org/filesystems/proc.html) · [Linux 交換區清單](https://www.man7.org/linux/man-pages/man5/proc_swaps.5.html)
 
+可問 Agent「交換讀寫速率有多少，zram 實際占了多少 RAM？」或執行 `agenticos-monitor swap-status --sample --json`。工具同時列出交換總量、已用量、各裝置優先序，以及 Linux 回報的交換讀入與寫出頁數。加上 `--sample` 會取樣約一秒，使用當前核心的分頁大小換算每秒速率。可依裝置編號辨識 zram 時，另列壓縮演算法、原始資料、壓縮資料和實際配置的 RAM。`original_to_allocated_ratio` 以原始資料量除以實際配置的 RAM，零分母或資料缺失時為 `null`。較舊核心讀取個別 sysfs 欄位。核心頁面事件與底層磁碟 I/O 各自計量。若有 `next_cursor`，可用 `agenticos-monitor swap-status CURSOR --json` 繼續列出其餘裝置。[Linux zram 統計](https://docs.kernel.org/admin-guide/blockdev/zram.html#stats) · [Linux 虛擬記憶體計數](https://www.man7.org/linux/man-pages/man5/proc_vmstat.5.html)
+
+在 ARM64 與 x64 QEMU 用 Linux 6.18.66 執行同一個合成記憶體負載。兩種架構的交換用量、頁數及 zram 位元組三組讀值均與核心一致，一般帳號也能讀取。約 40 MiB 原始交換資料實際配置約 5.6 至 5.7 MiB RAM，兩個客體在取樣期間皆偵測到交換活動。舊版 sysfs 欄位與計數回落由單元測試核對。
+
 要追查 Linux 核心的記憶體占用，可以問 Agent「核心快取有多少可回收？」。`cli.kernel_memory` 會讀取當下的 `/proc/meminfo`，保留目前核心提供的欄位和單位。可查看核心物件快取的可回收量（`SReclaimable`）與不可回收量（`SUnreclaim`），也能核對分頁表、核心堆疊，以及等待寫回磁碟的髒頁。
 
 可問 Agent「這個容器的記憶體限額是多少？」或執行 `agenticos-monitor memory-cgroup --json`。結果列出執行工具所在 Linux 控制群組的記憶體用量、限額，以及核心提供的交換空間和記憶體不足事件。巢狀群組會另列可見上層的限制。在 cgroup v1，碰到限額的次數（`memory.failcnt`）和因記憶體不足而終止程序的次數（`oom_kill`）是兩個不同的讀值。

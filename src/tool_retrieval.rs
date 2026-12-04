@@ -20,7 +20,10 @@ fn aliases(name: &str) -> &'static str {
             "核心記憶體 核心堆疊 核心快取 可回收快取 不可回收快取 分頁表 頁表 髒頁 寫回中 回寫中 記憶體承諾量 已承諾記憶體 kernel breakdown meminfo slab sreclaimable sunreclaim pagetables kernelstack dirty writeback commitlimit committed_as"
         }
         "swap_devices" => {
-            "交換裝置 交換檔 交換分割區 交換優先順序 啟用的交換區 zram active swap devices swapfiles priority"
+            "交換裝置 交換檔 交換分割區 交換優先順序 啟用的交換區 active swap devices swapfiles priority"
+        }
+        "swap_status" => {
+            "交換狀態 交換頻率 交換速率 交換壓力 交換讀入速率 交換寫出速率 分頁交換速率 壓縮交換 壓縮交換記憶體 zram zram占用ram 壓縮率 壓縮率與實際用量 交換區用量 swap-status swap in out rate swap usage pswpin pswpout zram compression ratio zram allocated ram"
         }
         "memory_cgroup" => {
             "控制群組記憶體 群組記憶體上限 容器記憶體限額 容器記憶體限制 容器記憶體上限 容器記憶體不足事件 容器記憶體用量 cgroup cgroups memcg container memory limit quota oom oom_kill memory.current memory.max memory.events memory.failcnt memory-cgroup"

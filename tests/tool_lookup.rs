@@ -1886,3 +1886,22 @@ fn discover_memory_reclaim() -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "需要 Linux 的交換裝置清單與 agenticos-monitor"]
+fn discover_swap_status() -> Result<()> {
+    for query in [
+        "查交換讀入速率和 zram 占用 RAM",
+        "zram compression ratio",
+        "swap-status",
+    ] {
+        discover(
+            query,
+            "swap_status",
+            json!({"mode":"snapshot","cursor":"0"}),
+            "\"used_bytes\"",
+        )?;
+    }
+    Ok(())
+}
