@@ -292,6 +292,56 @@ struct VerificationCheck {
     value: Value,
 }
 
+#[derive(Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+enum CheckObservation {
+    Missing,
+    Unreadable { reading: usize },
+    Matched { reading: usize, actual: Value },
+    Mismatch { reading: usize, actual: Value },
+}
+
+impl CheckObservation {
+    fn display(&self, language: &str) -> String {
+        let [missing, unreadable, matched, mismatch, reading] = match language {
+            "zh-TW" => ["尚待取樣", "無法判讀", "符合", "未符合", "讀值"],
+            "ja" => [
+                "測定待ち",
+                "判定不可",
+                "条件を満たす",
+                "条件を満たさない",
+                "測定結果",
+            ],
+            "ko" => [
+                "측정 대기",
+                "판독 불가",
+                "조건 충족",
+                "조건 미충족",
+                "측정값",
+            ],
+            _ => [
+                "Awaiting sample",
+                "Unreadable",
+                "Matched",
+                "Mismatch",
+                "Reading",
+            ],
+        };
+        match self {
+            Self::Missing => missing.into(),
+            Self::Unreadable { reading: index } => format!("{unreadable} · {reading} #{index}"),
+            Self::Matched {
+                reading: index,
+                actual,
+            } => format!("{matched} · {reading} #{index} · {actual}"),
+            Self::Mismatch {
+                reading: index,
+                actual,
+            } => format!("{mismatch} · {reading} #{index} · {actual}"),
+        }
+    }
+}
+
 fn integer(value: &Number) -> Option<i128> {
     value
         .as_i64()
@@ -372,6 +422,20 @@ impl VerificationCheck {
             .cloned()
     }
 
+    fn observe(&self, readings: &[Reading], after: usize) -> CheckObservation {
+        let Some((reading, entry)) = self.latest(readings, after) else {
+            return CheckObservation::Missing;
+        };
+        let Some(actual) = self.observation(entry) else {
+            return CheckObservation::Unreadable { reading };
+        };
+        if self.accepts(&actual) {
+            CheckObservation::Matched { reading, actual }
+        } else {
+            CheckObservation::Mismatch { reading, actual }
+        }
+    }
+
     fn display(&self) -> String {
         let operator = match self.operator {
             CheckOperator::Eq => "=",
@@ -429,12 +493,18 @@ impl Step {
         self.verification.as_ref().map(|v| v.criterion.as_str())
     }
 
-    pub(crate) fn criterion_detail(&self) -> Option<String> {
+    pub(crate) fn criterion_detail(&self, language: &str) -> Option<String> {
         let verification = self.verification.as_ref()?;
         use std::fmt::Write;
         let mut text = verification.criterion.clone();
         for (index, check) in verification.checks.iter().enumerate() {
             let _ = write!(text, "\n\n{}. {}", index + 1, check.display());
+            let observation = verification
+                .after
+                .map_or(CheckObservation::Missing, |after| {
+                    check.observe(&self.readings, after)
+                });
+            let _ = write!(text, "\n{}", observation.display(language));
         }
         Some(text)
     }
@@ -458,6 +528,26 @@ impl Step {
                     .clamp(1, VERIFICATION_CHECK_LIMIT)
             });
         STEP_READING_LIMIT - reserved
+    }
+
+    fn uncollected_checks(&self) -> Option<Inspection> {
+        let verification = self.verification.as_ref()?;
+        let after = verification.after?;
+        let available = STEP_READING_LIMIT.saturating_sub(self.readings.len());
+        let mut calls = Vec::new();
+        for check in &verification.checks {
+            if calls.len() == available.min(agent::MAX_PARALLEL_SAMPLES) {
+                break;
+            }
+            if check.latest(&self.readings, after).is_none() && !calls.contains(&check.tool) {
+                calls.push(check.tool.clone());
+            }
+        }
+        match calls.len() {
+            0 => None,
+            1 => calls.pop().map(Inspection::Host),
+            _ => Some(Inspection::HostBatch { calls }),
+        }
     }
 
     fn verification_evidence(&self, refs: &[usize], creates_app: bool) -> Result<()> {
@@ -485,14 +575,10 @@ impl Step {
             return Err(crate::fault("invalid_verification_evidence"));
         }
         if !verification.checks.iter().all(|check| {
-            check
-                .latest(&self.readings, after)
-                .is_some_and(|(reference, reading)| {
-                    refs.contains(&reference)
-                        && check
-                            .observation(reading)
-                            .is_some_and(|actual| check.accepts(&actual))
-                })
+            matches!(
+                check.observe(&self.readings, after),
+                CheckObservation::Matched { reading, .. } if refs.contains(&reading)
+            )
         }) {
             return Err(crate::fault("verification_check_failed"));
         }
@@ -525,6 +611,19 @@ enum DraftStep {
 }
 
 impl DraftStep {
+    fn verification_rounds(&self) -> usize {
+        match self {
+            Self::Text(_) => 0,
+            Self::Checked { checks, .. } => {
+                if checks.is_empty() {
+                    2
+                } else {
+                    1
+                }
+            }
+        }
+    }
+
     fn into_step(self, offered: &[&agent::Tool]) -> Result<Step> {
         let (title, verification) = match self {
             Self::Text(title) => (title, None),
@@ -655,7 +754,13 @@ impl Plan {
             _ => bail!("invalid_transition"),
         };
         self.generation += 1;
-        self.inspection = None;
+        self.inspection = if self.state == State::Running && !self.model_round_pending {
+            self.steps
+                .get(self.completed())
+                .and_then(Step::uncollected_checks)
+        } else {
+            None
+        };
         if self.state == State::Cancelled {
             self.model_round_pending = false;
             self.provider_retry = None;
@@ -868,16 +973,9 @@ fn step_context(p: &Plan, cursor: usize) -> Vec<Value> {
                 if current && !verification.checks.is_empty()
                     && let Some(after) = verification.after
                 {
-                    row["check_results"] = json!(verification.checks.iter().map(|check| {
-                        let Some((reference, reading)) = check.latest(&step.readings, after) else {
-                            return json!({"state":"missing"});
-                        };
-                        let Some(actual) = check.observation(reading) else {
-                            return json!({"state":"unreadable","reading":reference});
-                        };
-                        let state = if check.accepts(&actual) { "matched" } else { "mismatch" };
-                        json!({"state":state,"reading":reference,"actual":actual})
-                    }).collect::<Vec<_>>());
+                    let checks: Vec<_> = verification.checks.iter()
+                        .map(|check| check.observe(&step.readings, after)).collect();
+                    row["check_results"] = json!(checks);
                 }
             }
             row
@@ -917,7 +1015,7 @@ pub fn work(model: &mut dyn Model, p: &Plan, facts: Value) -> Result<Product> {
             "Use a short title string for writing or reasoning steps. For a step whose success depends on a measurable system outcome, use {title:<short title>,verification:<observable acceptance criterion that a read tool can check>}. ",
             "When the goal gives an exact value or limit, use optional checks (up to four per step) with {tool:{name:<listed verification tool>,arguments:<exact required string arguments>},pointer:<JSON Pointer in stdout>,operator:<'eq'|'gte'|'lte'>,value:<expected JSON scalar>}. ",
             "Use only available verification_tools, matching the user's criterion and units. For example, a minimum of 1 GiB uses filesystem_capacity_for_path, pointer /bytes/available, operator gte, value 1073741824. Use the written criterion when no available tool can express the check. ",
-            "Keep app creation and any follow-up verification in separate steps. Each checked step needs at least three rounds within the total round limit. Do not execute steps."
+            "Keep app creation and any follow-up verification in separate steps. Budget at least two rounds per structured step and three per step with only a written verification criterion. Do not execute steps."
         )
     } else {
         concat!(
@@ -926,7 +1024,7 @@ pub fn work(model: &mut dyn Model, p: &Plan, facts: Value) -> Result<Product> {
             "If the step has a verification criterion, return {verify:true} when ready to check it. For a step whose only work is to observe a system outcome, enter verification before collecting the observations. ",
             "Then use actual tools to check the criterion. The verification.after value is the number of readings that were already recorded at the start of verification. ",
             "Complete the checked step only if successful readings from this step after verification.after satisfy the criterion, with {result:<actual result>,evidence_readings:[<one-based reading numbers>]}. Earlier, failed, or missing readings cannot serve as acceptance evidence. If the criterion cannot be checked, report the limitation with wait. ",
-            "For structured checks, use each check's exact tool and arguments. check_results is supplied by the service in check order. Cite the latest reading for every check and complete only when every check is matched. Missing, unreadable, or mismatched values cannot satisfy a check. ",
+            "The service automatically takes the first samples for structured checks on entry to verification. check_results is supplied in check order. If a sample is missing or a fresh sample is necessary, use the check's exact tool and arguments. Cite the latest reading for every check and complete only when every check is matched. Missing, unreadable, or mismatched values cannot satisfy a check. ",
             "If this step needs another round, return {checkpoint:{progress:<concrete partial work to carry forward>,next:<specific next action>}}. Include the still-relevant parts of prior progress because the checkpoint replaces the last one. A checkpoint leaves this step open. ",
             "If you need user input or a capability you lack, return {wait:<specific reason>}. Include a checkpoint in that object if there is partial work to save. ",
             "For host diagnostics, request up to max_host_diagnostics independent offered cli calls in place of JSON. Use distinct call IDs. The next round receives the observed results and arguments in request order. For guest evidence, return {inspect:{command:<one read tool from device.tools>,path:<absolute AgenticFS path for ls/cat or empty>}}. ",
@@ -991,14 +1089,14 @@ pub fn work(model: &mut dyn Model, p: &Plan, facts: Value) -> Result<Product> {
     let obj: Value = serde_json::from_str(raw)?;
     if drafting {
         let draft: Vec<DraftStep> = serde_json::from_value(obj["steps"].clone())?;
-        let checked = draft
+        let verification_rounds = draft
             .iter()
-            .filter(|step| matches!(step, DraftStep::Checked { .. }))
-            .count();
+            .map(DraftStep::verification_rounds)
+            .sum::<usize>();
         ensure!(
             !draft.is_empty()
                 && draft.len() <= STEP_LIMIT
-                && 1 + draft.len() + 2 * checked <= usize::from(ROUND_LIMIT),
+                && 1 + draft.len() + verification_rounds <= usize::from(ROUND_LIMIT),
             "invalid_outline"
         );
         let offered: Vec<_> = catalog.iter().map(|(tool, _)| *tool).collect();
@@ -1200,6 +1298,7 @@ pub fn apply(d: &mut Desktop, id: &str, generation: u32, result: Result<Product>
             if let Some(verification) = &mut step.verification {
                 verification.after = Some(step.readings.len());
             }
+            p.inspection = step.uncollected_checks();
             p.idle = 0;
             p.note.clear();
             p.wait_reason = None;

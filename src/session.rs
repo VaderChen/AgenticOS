@@ -489,7 +489,7 @@ impl Session {
                 if let Some(result) = &step.result {
                     return self.wire.send(b'%', result);
                 }
-                if let Some(criterion) = step.criterion_detail() {
+                if let Some(criterion) = step.criterion_detail(&self.store.desktop.language) {
                     let progress = step.checkpoint.as_ref().map_or_else(
                         || step.title.clone(),
                         |checkpoint| checkpoint.display(&self.store.desktop.language),
