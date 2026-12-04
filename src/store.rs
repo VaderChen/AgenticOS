@@ -68,6 +68,8 @@ pub struct Desktop {
     pub observations: Vec<Observation>,
     #[serde(default)]
     pub plans: Vec<crate::plans::Plan>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    observation_checkpoint: Option<String>,
 }
 impl Default for Desktop {
     fn default() -> Self {
@@ -81,6 +83,7 @@ impl Default for Desktop {
             apps: BTreeMap::new(),
             observations: vec![],
             plans: vec![],
+            observation_checkpoint: None,
         }
     }
 }
@@ -147,8 +150,41 @@ pub struct Identity {
 pub struct Store {
     dir: PathBuf,
     lock: File,
+    snapshot_observations: usize,
     pub desktop: Desktop,
     pub identity: Identity,
+}
+
+const JOURNAL_PREFIX: &str = "observations-";
+const MIN_JOURNAL_SNAPSHOT: u64 = 1024 * 1024;
+const MAX_JOURNAL_OBSERVATIONS: usize = 64;
+const MAX_JOURNAL_TEXT: usize = 1024 * 1024;
+
+fn valid_checkpoint(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn journal_name(id: &str) -> String {
+    format!("{JOURNAL_PREFIX}{id}.json")
+}
+
+fn observations_fit_journal(observations: &[Observation]) -> bool {
+    observations.len() <= MAX_JOURNAL_OBSERVATIONS
+        && observations
+            .iter()
+            .map(|o| {
+                o.thread.len()
+                    + o.run.len()
+                    + o.call.len()
+                    + o.name.len()
+                    + o.arguments.len()
+                    + o.result.len()
+            })
+            .sum::<usize>()
+            <= MAX_JOURNAL_TEXT
 }
 
 impl Drop for Store {
@@ -178,6 +214,62 @@ fn replace_snapshot<T: Serialize>(dir: &Path, name: &str, value: &T) -> Result<F
     tmp.persist(dir.join(name))?;
     Ok(directory)
 }
+
+// 呼叫端須先持有工作階段的鎖。上次完整存檔之後的工具批次接在既有紀錄後面。
+pub(crate) fn load_desktop(dir: &Path) -> Result<(Desktop, usize)> {
+    let mut desktop: Desktop = load(&dir.join("desktop.json"))?;
+    let snapshot_observations = desktop.observations.len();
+    if let Some(id) = desktop.observation_checkpoint.as_deref() {
+        ensure!(valid_checkpoint(id), "桌面工具紀錄的存檔識別無效");
+        let pending: Vec<Observation> = load(&dir.join(journal_name(id)))?;
+        ensure!(
+            observations_fit_journal(&pending) && pending.iter().all(|o| o.guest_outcome.is_none()),
+            "暫存工具紀錄內容無效"
+        );
+        desktop.observations.extend(pending);
+    }
+    Ok((desktop, snapshot_observations))
+}
+
+fn replace_desktop(dir: &Path, desktop: &mut Desktop) -> Result<(File, Option<String>)> {
+    let previous = desktop
+        .observation_checkpoint
+        .replace(Uuid::new_v4().simple().to_string());
+    match replace_snapshot(dir, "desktop.json", desktop) {
+        Ok(directory) => Ok((directory, previous)),
+        Err(error) => {
+            desktop.observation_checkpoint = previous;
+            Err(error)
+        }
+    }
+}
+
+fn remove_stale_journals(dir: &Path, current: Option<&str>) -> Result<()> {
+    let mut directory = None;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let id = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(JOURNAL_PREFIX))
+            .and_then(|name| name.strip_suffix(".json"));
+        if !id.is_some_and(valid_checkpoint) || id == current || !entry.file_type()?.is_file() {
+            continue;
+        }
+        if directory.is_none() {
+            // 前一程序可能在替換桌面後、同步目錄前結束。
+            let file = File::open(dir)?;
+            file.sync_all()?;
+            directory = Some(file);
+        }
+        fs::remove_file(entry.path())?;
+    }
+    if let Some(directory) = directory {
+        directory.sync_all()?;
+    }
+    Ok(())
+}
+
 impl Store {
     pub fn open(dir: &Path) -> Result<Self> {
         fs::DirBuilder::new()
@@ -193,10 +285,12 @@ impl Store {
             .open(dir.join("session.lock"))?;
         lock.try_lock()
             .context("桌面資料已由另一個工作階段使用，或無法取得鎖")?;
+        let (desktop, snapshot_observations) = load_desktop(dir)?;
         let mut store = Self {
             dir: dir.into(),
             lock,
-            desktop: load(&dir.join("desktop.json"))?,
+            snapshot_observations,
+            desktop,
             identity: load(&dir.join("identity.json"))?,
         };
         if store.identity.host.is_empty() {
@@ -211,36 +305,70 @@ impl Store {
             })?;
         }
         store.desktop.active()?;
+        remove_stale_journals(dir, store.desktop.observation_checkpoint.as_deref())?;
         Ok(store)
+    }
+    fn finish_checkpoint(&mut self, (directory, previous): (File, Option<String>)) -> Result<()> {
+        self.snapshot_observations = self.desktop.observations.len();
+        directory.sync_all()?;
+        // 舊暫存須等完整存檔同步後才能移除。新舊存檔各自對應不同檔名。
+        if let Some(id) = previous {
+            match fs::remove_file(self.dir.join(journal_name(&id))) {
+                Ok(()) => directory.sync_all()?,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(())
     }
     pub fn update<T>(&mut self, f: impl FnOnce(&mut Desktop) -> Result<T>) -> Result<T> {
         let mut next = self.desktop.clone();
         let value = f(&mut next)?;
-        let directory = replace_snapshot(&self.dir, "desktop.json", &next)?;
+        next.observation_checkpoint
+            .clone_from(&self.desktop.observation_checkpoint);
+        let checkpoint = replace_desktop(&self.dir, &mut next)?;
         self.desktop = next;
-        directory.sync_all()?;
+        self.finish_checkpoint(checkpoint)?;
         Ok(value)
     }
     pub(crate) fn append_observations(
         &mut self,
         observations: impl IntoIterator<Item = Observation>,
     ) -> Result<()> {
-        // 唯讀工具只新增紀錄，可以用長度回復這筆變更，省去複製整份桌面。
+        // 只新增紀錄，可以用原長度回復，省去複製整份桌面。
         let previous_len = self.desktop.observations.len();
         self.desktop.observations.extend(observations);
         if self.desktop.observations.len() == previous_len {
             return Ok(());
         }
-        let directory = match replace_snapshot(&self.dir, "desktop.json", &self.desktop) {
-            Ok(directory) => directory,
+        let pending = &self.desktop.observations[self.snapshot_observations..];
+        if let Some(id) = self.desktop.observation_checkpoint.as_deref()
+            && pending.iter().all(|o| o.guest_outcome.is_none())
+            && observations_fit_journal(pending)
+            && (previous_len > self.snapshot_observations
+                || fs::metadata(self.dir.join("desktop.json"))
+                    .is_ok_and(|m| m.is_file() && m.len() >= MIN_JOURNAL_SNAPSHOT))
+        {
+            let directory = match replace_snapshot(&self.dir, &journal_name(id), &pending) {
+                Ok(directory) => directory,
+                Err(error) => {
+                    self.desktop.observations.truncate(previous_len);
+                    return Err(error);
+                }
+            };
+            // 改名後即使目錄同步失敗，記憶體也反映目前可讀的檔案。
+            directory.sync_all()?;
+            return Ok(());
+        }
+        // 小型資料直接保存。舊資料、超出暫存上限或客體變更也走完整存檔。
+        let checkpoint = match replace_desktop(&self.dir, &mut self.desktop) {
+            Ok(checkpoint) => checkpoint,
             Err(error) => {
                 self.desktop.observations.truncate(previous_len);
                 return Err(error);
             }
         };
-        // 檔案已完成替換，即使目錄同步失敗，記憶體仍須反映目前可讀的檔案。
-        directory.sync_all()?;
-        Ok(())
+        self.finish_checkpoint(checkpoint)
     }
     pub(crate) fn confirm_last_observation(&mut self, result: String) -> Result<()> {
         let last = self
@@ -254,8 +382,8 @@ impl Store {
         );
         let previous = std::mem::replace(&mut last.result, result);
         last.guest_outcome = None;
-        let directory = match replace_snapshot(&self.dir, "desktop.json", &self.desktop) {
-            Ok(directory) => directory,
+        let checkpoint = match replace_desktop(&self.dir, &mut self.desktop) {
+            Ok(checkpoint) => checkpoint,
             Err(error) => {
                 let last = self.desktop.observations.last_mut().unwrap();
                 last.result = previous;
@@ -263,8 +391,7 @@ impl Store {
                 return Err(error);
             }
         };
-        directory.sync_all()?;
-        Ok(())
+        self.finish_checkpoint(checkpoint)
     }
     pub(crate) fn append_exchange(
         &mut self,
@@ -291,8 +418,8 @@ impl Store {
                 content: answer,
             },
         ]);
-        let directory = match replace_snapshot(&self.dir, "desktop.json", &self.desktop) {
-            Ok(directory) => directory,
+        let checkpoint = match replace_desktop(&self.dir, &mut self.desktop) {
+            Ok(checkpoint) => checkpoint,
             Err(error) => {
                 let thread = &mut self.desktop.threads[index];
                 thread.messages.truncate(previous_len);
@@ -302,8 +429,7 @@ impl Store {
                 return Err(error);
             }
         };
-        directory.sync_all()?;
-        Ok(())
+        self.finish_checkpoint(checkpoint)
     }
     pub fn set_identity(&mut self, mut id: Identity) -> Result<()> {
         if id.tokens.expires_at.is_empty() {
@@ -360,8 +486,31 @@ impl Store {
 }
 
 #[cfg(test)]
+pub(crate) fn seed_large_snapshot(store: &mut Store) -> Result<()> {
+    store.update(|desktop| {
+        desktop.threads[0].messages.push(Message {
+            role: "user".into(),
+            content: "a".repeat(MIN_JOURNAL_SNAPSHOT as usize),
+        });
+        Ok(())
+    })
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    fn observation(thread: &str, call: &str) -> Observation {
+        Observation {
+            thread: thread.into(),
+            run: "fixture".into(),
+            call: call.into(),
+            name: "system_info".into(),
+            arguments: "{}".into(),
+            result: call.into(),
+            guest_outcome: None,
+        }
+    }
 
     #[test]
     fn append_exchange_persists_title_and_restores_state_on_failure() -> Result<()> {
@@ -415,27 +564,105 @@ mod tests {
     fn read_only_observations_are_durable_and_append_rolls_back_on_write_failure() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let mut store = Store::open(temp.path())?;
-        let make = |call: &str| Observation {
-            thread: store.desktop.current.clone(),
-            run: "fixture".into(),
-            call: call.into(),
-            name: "system_info".into(),
-            arguments: "{}".into(),
-            result: call.into(),
-            guest_outcome: None,
-        };
-        let first = make("first");
-        let second = make("second");
-        let rejected = make("rejected");
-        store.append_observations([first, second])?;
-        let path = temp.path().join("desktop.json");
-        let persisted: Desktop = load(&path)?;
-        assert_eq!(persisted.observations[1].result, "second");
-        fs::rename(&path, temp.path().join("preserved.json"))?;
+        seed_large_snapshot(&mut store)?;
+        let thread = store.desktop.current.clone();
+        store.append_observations([observation(&thread, "first")])?;
+        store.append_observations([observation(&thread, "第二筆")])?;
+        let id = store.desktop.observation_checkpoint.as_deref().unwrap();
+        let path = temp.path().join(journal_name(id));
+        let preserved = temp.path().join("preserved.json");
+        fs::rename(&path, &preserved)?;
         fs::create_dir(&path)?;
-        assert!(store.append_observations([rejected]).is_err());
+        assert!(
+            store
+                .append_observations([observation(&thread, "rejected")])
+                .is_err()
+        );
         assert_eq!(store.desktop.observations.len(), 2);
-        assert_eq!(store.desktop.observations[1].call, "second");
+        assert_eq!(store.desktop.observations[1].call, "第二筆");
+        fs::remove_dir(&path)?;
+        fs::rename(preserved, path)?;
+        drop(store);
+        let reopened = Store::open(temp.path())?;
+        assert_eq!(reopened.snapshot_observations, 0);
+        assert_eq!(reopened.desktop.observations[0].call, "first");
+        assert_eq!(reopened.desktop.observations[1].result, "第二筆");
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_checkpoints_keep_history_and_ignore_a_retired_journal_after_restart() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let base = temp.path().join("desktop.json");
+        fs::write(
+            &base,
+            include_bytes!("../tests/fixtures/legacy/desktop.json"),
+        )?;
+        let mut store = Store::open(temp.path())?;
+        let thread = store.desktop.current.clone();
+        let legacy_count = store.desktop.observations.len();
+        assert!(store.desktop.observation_checkpoint.is_none());
+        let mut first = observation(&thread, "first");
+        first.result = "a".repeat(MIN_JOURNAL_SNAPSHOT as usize);
+        store.append_observations([first])?;
+        assert_eq!(store.snapshot_observations, legacy_count + 1);
+        store.append_observations([observation(&thread, "second")])?;
+
+        let old_id = store.desktop.observation_checkpoint.as_deref().unwrap();
+        let retired = temp.path().join(journal_name(old_id));
+        let old_bytes = fs::read(&retired)?;
+        store.append_exchange(
+            &thread,
+            Message {
+                role: "user".into(),
+                content: "查系統資訊".into(),
+            },
+            "完成".into(),
+        )?;
+        assert!(!retired.exists());
+        let snapshot: Desktop = load(&base)?;
+        assert_eq!(snapshot.observations.len(), legacy_count + 2);
+        assert_eq!(snapshot.active()?.messages.last().unwrap().content, "完成");
+        // 模擬完整存檔已可讀，但遺留檔尚未清除。
+        fs::write(&retired, old_bytes)?;
+        drop(store);
+        let reopened = Store::open(temp.path())?;
+        assert_eq!(reopened.desktop.observations.len(), legacy_count + 2);
+        assert_eq!(reopened.desktop.observations[0].run, "old-run");
+        assert_eq!(reopened.desktop.observations[legacy_count].call, "first");
+        assert_eq!(
+            reopened.desktop.observations[legacy_count + 1].call,
+            "second"
+        );
+        assert!(!retired.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn journal_limit_and_thread_deletion() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut store = Store::open(temp.path())?;
+        let thread = store.desktop.current.clone();
+        store.append_observations([observation(&thread, "small")])?;
+        assert_eq!(store.snapshot_observations, 1);
+        seed_large_snapshot(&mut store)?;
+        let mut large = observation(&thread, "large");
+        large.result = "a".repeat(MAX_JOURNAL_TEXT);
+        store.append_observations([large])?;
+        assert_eq!(store.snapshot_observations, 2);
+        store.append_observations([observation(&thread, "刪除此工具紀錄")])?;
+        let id = store.desktop.observation_checkpoint.as_deref().unwrap();
+        let pending = temp.path().join(journal_name(id));
+        assert!(pending.exists());
+        store.update(|desktop| {
+            desktop.delete_thread(&thread);
+            Ok(())
+        })?;
+        assert!(!pending.exists());
+        drop(store);
+        let reopened = Store::open(temp.path())?;
+        assert!(reopened.desktop.observations.is_empty());
+        assert_ne!(reopened.desktop.current, thread);
         Ok(())
     }
 

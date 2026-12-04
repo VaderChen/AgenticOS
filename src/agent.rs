@@ -2588,6 +2588,7 @@ mod tests {
             let dir = tempfile::tempdir()?;
             let path = dir.path().join("desktop.json");
             let mut store = Store::open(dir.path())?;
+            crate::store::seed_large_snapshot(&mut store)?;
             // 保持原檔開啟，讓核心無法將其 inode 編號配給後續交易。
             let original = fs::File::open(&path)?;
             let original_inode = original.metadata()?.ino();
@@ -2627,7 +2628,9 @@ mod tests {
             );
             assert_eq!(fs::metadata(&path)?.ino(), original_inode);
             agent.flush_observations()?;
-            assert_eq!(fs::metadata(&path)?.ino() == original_inode, temporary);
+            assert_eq!(fs::metadata(&path)?.ino(), original_inode);
+            let (persisted, _) = crate::store::load_desktop(dir.path())?;
+            assert_eq!(persisted.observations.len(), if temporary { 0 } else { 2 });
 
             let language = call("3", "desktop", "set_language", json!({"language":"zh-TW"}));
             agent.execute(&language, &mut hardware)?;
@@ -2648,6 +2651,7 @@ mod tests {
     fn observations_are_saved_before_guest_changes_and_the_next_model_round() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut store = Store::open(dir.path())?;
+        crate::store::seed_large_snapshot(&mut store)?;
         let path = dir.path().join("desktop.json");
         let ids = |path: &std::path::Path| -> Result<Vec<String>> {
             let desktop: Desktop = serde_json::from_reader(fs::File::open(path)?)?;
@@ -2699,9 +2703,17 @@ mod tests {
                     };
                 }
                 let expected = ["first", "page", "change", "last"];
-                assert_eq!(ids(&path).unwrap(), ["first", "change", "last"]);
-                let desktop: Desktop =
-                    serde_json::from_reader(fs::File::open(&path).unwrap()).unwrap();
+                let (desktop, snapshot_observations) =
+                    crate::store::load_desktop(dir.path()).unwrap();
+                assert_eq!(snapshot_observations, 2);
+                assert_eq!(
+                    desktop
+                        .observations
+                        .iter()
+                        .map(|o| o.call.as_str())
+                        .collect::<Vec<_>>(),
+                    ["first", "change", "last"]
+                );
                 assert!(desktop.observations[1].guest_outcome.is_none());
                 let output = &history[history.len() - expected.len()..];
                 for (item, id) in output.iter().zip(expected) {
