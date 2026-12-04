@@ -211,6 +211,36 @@ static void check_delta_transport(void) {
   puts("WebView 增量傳輸、重複畫格與舊協定相容性驗證通過。");
 }
 
+static void check_encoding_storage(void) {
+  enum { COUNT = 512 * 240 };
+  g_autofree guint32 *pixels = g_new(guint32, COUNT);
+  g_autofree guint32 *reference = g_new(guint32, COUNT / 2);
+  const unsigned lengths[] = {COUNT, 8, 1};
+  for (unsigned i = 0; i < sizeof lengths / sizeof *lengths; ++i) {
+    for (unsigned j = 0; j < COUNT; ++j) pixels[j] = (j / lengths[i]) & 1u;
+    guint words = 0, expected = web_pack_runs(reference, pixels, COUNT);
+    g_autofree guint32 *runs = pack_frame(pixels, COUNT, &words);
+    if (i == 1) assert(expected == WEB_RUN_SCRATCH_BYTES / sizeof(guint32));
+    assert(words == expected);
+    if (expected) assert(runs && !memcmp(runs, reference, words * sizeof *runs));
+    else assert(!runs);
+  }
+  assert(dense_frame_pixels == COUNT);
+  /* 色段剛好超過初始配置時，從原進度續編，封包仍可用舊協定讀取。 */
+  dense_frame_pixels = 0;
+  for (unsigned j = 0; j < COUNT; ++j) pixels[j] = (j / 7) & 1u;
+  guint words = 0, expected = web_pack_runs(reference, pixels, COUNT);
+  assert(expected > WEB_RUN_SCRATCH_BYTES / sizeof(guint32));
+  g_autofree guint32 *runs = pack_frame(pixels, COUNT, &words);
+  assert(runs && words == expected && !memcmp(runs, reference, words * sizeof *runs));
+  assert(dense_frame_pixels == COUNT);
+  memset(pixels, 0, COUNT * sizeof *pixels);
+  g_free(g_steal_pointer(&runs));
+  runs = pack_frame(pixels, COUNT, &words);
+  assert(runs && words == 2 && !dense_frame_pixels);
+  puts("壓縮暫存涵蓋初始容量、擴充續編及回退原始畫格。");
+}
+
 static void check_empty(void) {
   assert(egl_context == EGL_NO_CONTEXT && egl_surface == EGL_NO_SURFACE);
   assert(!live_contexts && !live_surfaces && !readback_fbo);
@@ -350,6 +380,7 @@ static void check_readback(void) {
 int main(void) {
   check_transport();
   check_delta_transport();
+  check_encoding_storage();
   display = wpe_display_headless_new();
   assert(wpe_display_connect(display, NULL));
   for (enum fault step = SURFACE; step <= MAKE_CURRENT; step++) {

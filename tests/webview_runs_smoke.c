@@ -16,8 +16,9 @@ static void check_runs(const uint32_t *lengths, uint32_t runs) {
     // 像素剛好結束在配置邊界，讓 sanitizer 能發現分組比較讀過尾端。
     uint8_t *allocation = malloc(offset + bytes);
     uint32_t *encoded = malloc((count / 2 + 1) * sizeof *encoded);
+    uint32_t *resumed = malloc((count / 2 + 1) * sizeof *resumed);
     uint32_t *decoded = malloc(bytes);
-    assert(allocation && encoded && decoded);
+    assert(allocation && encoded && resumed && decoded);
     uint8_t *pixels = allocation + offset;
     uint32_t pos = 0;
     for (uint32_t i = 0; i < runs; i++) {
@@ -29,6 +30,18 @@ static void check_runs(const uint32_t *lengths, uint32_t runs) {
     uint32_t words = web_pack_runs(encoded, pixels, count);
     assert(encoded[count / 2] == 0xabcddcba);
     assert(words == (runs * 4 <= count ? runs * 2 : 0));
+    struct WebRunPack staged = {0};
+    for (uint32_t capacity = 0; capacity <= count / 2; ++capacity) {
+      resumed[capacity] = 0xbaadfeedu;
+      int complete = web_pack_into(resumed, pixels, count, capacity, &staged);
+      assert(resumed[capacity] == 0xbaadfeedu);
+      assert(!(staged.words & 1) && staged.words <= capacity);
+      if (complete) {
+        assert(words == staged.words && !memcmp(encoded, resumed, words * sizeof *encoded));
+        break;
+      }
+      assert(staged.pixel < count && (capacity < count / 2 || !words));
+    }
     struct WebPacket packet = {WEB_FRAME, count, 1, (uint32_t)bytes};
     if (words) {
       packet.type |= WEB_RLE_FLAG;
@@ -42,6 +55,7 @@ static void check_runs(const uint32_t *lengths, uint32_t runs) {
     }
     assert(web_valid_frame(&packet));
     free(decoded);
+    free(resumed);
     free(encoded);
     free(allocation);
   }

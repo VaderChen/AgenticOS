@@ -35,6 +35,7 @@ static gboolean waiting, announced;
 static gboolean allow_runs, allow_delta;
 static guint32 *last_runs;
 static guint last_run_words, last_width, last_height;
+static guint dense_frame_pixels;
 static guint warm_timer;
 static WPEBuffer *pending;
 static struct WebOutput output;
@@ -254,6 +255,28 @@ static gboolean send_frame(struct WebPacket packet, const void *data,
                : send_packet(packet, last_runs, NULL);
 }
 
+enum { WEB_RUN_SCRATCH_BYTES = 120 * 1024 };
+static guint32 *pack_frame(const void *pixels, guint count, guint *words) {
+  const guint limit = count / 2;
+  const guint small = MIN(limit, WEB_RUN_SCRATCH_BYTES / sizeof(guint32));
+  const guint capacity = dense_frame_pixels == count ? limit : small;
+  struct WebRunPack pack = {0};
+  g_autofree guint32 *runs = g_new(guint32, capacity);
+  if (!web_pack_into(runs, pixels, count, capacity, &pack)) {
+    dense_frame_pixels = count;
+    if (capacity == limit)
+      return NULL;
+    /* 大型色段畫格仍可使用舊協定的完整容量。已完成的色段直接沿用。 */
+    runs = g_realloc_n(runs, limit, sizeof *runs);
+    if (!web_pack_into(runs, pixels, count, limit, &pack))
+      return NULL;
+  }
+  /* 同樣大小的密集畫格直接配置完整暫存。畫面恢復容易壓縮後就重新使用小暫存。 */
+  dense_frame_pixels = pack.words > small ? count : 0;
+  *words = pack.words;
+  return g_steal_pointer(&runs);
+}
+
 static void emit_frame(WPEBuffer *b) {
   guint w = wpe_buffer_get_width(b), h = wpe_buffer_get_height(b);
   if (!web_size(w, h))
@@ -288,9 +311,9 @@ static void emit_frame(WPEBuffer *b) {
   g_autofree guint32 *runs = NULL;
   const void *data = pixels;
   if (ok && allow_runs && w * h >= 4) {
-    runs = g_new(guint32, w * h / 2);
-    guint words = web_pack_runs(runs, pixels, w * h);
-    if (words) {
+    guint words;
+    runs = pack_frame(pixels, w * h, &words);
+    if (runs) {
       p.type |= WEB_RLE_FLAG;
       p.bytes = words * 4;
       data = runs;
@@ -426,6 +449,7 @@ static gboolean handle_input(struct WebPacket p, char *received) {
     allow_runs = !!(p.x & WEB_RLE_SUPPORT);
     allow_delta = allow_runs && (p.x & WEB_RLE_DELTA_SUPPORT);
     g_clear_pointer(&last_runs, g_free);
+    dense_frame_pixels = 0;
     if (p.x & WEB_DIRECT_LOAD) {
       cancel_warm_timer();
       if (p.y && !html)

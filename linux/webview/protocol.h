@@ -41,14 +41,14 @@ static inline uint32_t web_read_color(const uint8_t *bytes, uint32_t index) {
   memcpy(&color, bytes + (size_t)index * sizeof color, sizeof color);
   return color;
 }
-/* 每一段以兩個字儲存像素個數與顏色。只有畫格能縮小一半時才使用。 */
-static inline uint32_t web_pack_runs(uint32_t *out, const void *data,
-                                     uint32_t count) {
+struct WebRunPack { uint32_t pixel, words; };
+
+/* 以完整色段暫停在容量邊界，擴充後從同一像素繼續。 */
+static inline int web_pack_into(uint32_t *out, const void *data, uint32_t count,
+                                uint32_t capacity, struct WebRunPack *pack) {
   const uint8_t *pixels = data;
-  uint32_t words = 0;
-  for (uint32_t i = 0; i < count;) {
-    if (words + 2 > count / 2)
-      return 0;
+  uint32_t i = pack->pixel, words = pack->words;
+  while (i < count && words + 2 <= capacity) {
     uint32_t start = i++, color = web_read_color(pixels, start);
     if (i < count && web_read_color(pixels, i) == color) {
       ++i;
@@ -62,7 +62,15 @@ static inline uint32_t web_pack_runs(uint32_t *out, const void *data,
     out[words++] = i - start;
     out[words++] = color;
   }
-  return words;
+  *pack = (struct WebRunPack){i, words};
+  return i == count;
+}
+
+/* 每一段以兩個字儲存像素個數與顏色。只有畫格能縮小一半時才使用。 */
+static inline uint32_t web_pack_runs(uint32_t *out, const void *data,
+                                     uint32_t count) {
+  struct WebRunPack pack = {0};
+  return web_pack_into(out, data, count, count / 2, &pack) ? pack.words : 0;
 }
 /* 一次消耗完整的色段，used 是同一畫格已解出的像素數。 */
 static inline int web_append_runs(uint32_t *out, uint32_t count, uint32_t *used,
