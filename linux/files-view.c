@@ -2124,12 +2124,14 @@ bool files_selection_tap(int x, int y, int w, int h, bool toggle, bool range) {
   return true;
 }
 
-bool files_folder_context(int x, int y, int w, int h) {
+bool files_folder_context(int x, int y, int w, int h, int *sidebar_right) {
   workspace.menu_path[0] = 0;
   workspace.menu_shortcut = false;
-  if (!files || files->trash_confirm || content_left(w)==12 || (files->view!=BROWSER && files->view!=TRASH)) return false;
+  int left = content_left(w);
+  if (!files || files->trash_confirm || left == 12 || (files->view != BROWSER && files->view != TRASH)) return false;
   int row = list_view_hit(folder_rows(h),x,y);
   if (row < 0) return false;
+  *sidebar_right = left;
   int index = workspace.tree_top+row-shortcut_rows();
   if (index < 0) {
     int favorite = workspace.tree_top+row-1;

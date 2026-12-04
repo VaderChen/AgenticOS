@@ -56,7 +56,7 @@ static struct {
   struct ControlRect box;
   int selected, first, visible;
   enum FolderAction folder_actions[FOLDER_ACTIONS];
-  int folder_count;
+  int folder_count, folder_edge;
   struct ScrollBarInput scroll;
 } context;
 static bool context_active(void);
@@ -892,7 +892,8 @@ static bool context_field(enum WinId id, int x, int y, int w, int h) {
 }
 static bool context_hit;
 static bool focus_context(enum WinId id, int x, int y, int w, int h) {
-  context.folder = id == WIN_FILES && files_folder_context(x,y-FILES_TAB_STRIP,w,h-FILES_TAB_STRIP);
+  context.folder = id == WIN_FILES && files_folder_context(x,y-FILES_TAB_STRIP,w,h-FILES_TAB_STRIP,
+                                                           &context.folder_edge);
   context.files = id == WIN_FILES && !context.folder && files_context(x,y-FILES_TAB_STRIP,w,h-FILES_TAB_STRIP);
   context_hit = context.folder || context.files || context_field(id,x,y,w,h);
   return context_hit;
@@ -937,6 +938,7 @@ bool linux_context_menu(int x, int y, int w, int h) {
   } else context.visible = context_rows();
   if (width > w-4) width = w-4;
   int height = context_header()+context.visible*CONTEXT_ROW+CONTEXT_PAD;
+  if (context.folder) x = window_get(WIN_FILES)->x+2+context.folder_edge;
   context.box = (struct ControlRect){bound(x,2,w-width-2),bound(y,2,h-height-2),width,height};
   context.open = true;
   input_caret_reset();

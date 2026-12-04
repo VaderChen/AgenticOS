@@ -769,12 +769,14 @@ static void verify_tabs_and_folder_menu(const char *home) {
   assert(files == initial && !strcmp(files->dir,home) && !workspace.tree[documents].expanded);
   open_tree_menu(documents,h);
   const struct ControlRect target = list_view_row(folder_rows(h),documents-workspace.tree_top);
-  int screen_x = window->x+2+target.x+8;
   int screen_y = LINUX_STATUS_HEIGHT+window->y+36+FILES_TAB_STRIP+target.y+12;
   occlusion_begin(screen,WIDTH,HEIGHT);
   linux_surface_draw(WIDTH,HEIGHT-LINUX_STATUS_HEIGHT);
   save_frame(NULL);
+  int screen_x = window->x+2+target.x+8;
   assert(resolved[screen_y*WIDTH+screen_x] == TINT);
+  /* 選單開啟後，目標列的右側也保留反白。 */
+  assert(resolved[screen_y*WIDTH+window->x+2+target.x+target.w-12] == TINT);
   char clipboard_value[CLIPBOARD_CAPACITY];
   choose_tree_action(FOLDER_COPY_PATH);
   assert(clipboard_paste(clipboard_value) && !strcmp(clipboard_value,files_folder_path()));
@@ -1290,8 +1292,7 @@ static void verify_short_folder_menu(const char *home) {
   assert(!access(directory,F_OK) && window_focus() == WIN_FILES);
 
   open_tree_menu(index,h);
-  struct ControlRect row = list_view_row(folder_rows(h),index+shortcut_rows()-workspace.tree_top);
-  int x = window->x+2+row.x+55+24, y = SHORT_HEIGHT-24;
+  int x = window->x+2+content_left(w)+24, y = SHORT_HEIGHT-24;
   linux_pointer(x,y,false,true);
   linux_pointer_wheel(-100);
   linux_pointer(x,y,true,true);

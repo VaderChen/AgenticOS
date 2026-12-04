@@ -30,7 +30,7 @@ void files_scroll_tick(uint64_t now);
 char *files_editor(void);
 void files_accept(void);
 bool files_context(int x, int y, int w, int h);
-bool files_folder_context(int x, int y, int w, int h);
+bool files_folder_context(int x, int y, int w, int h, int *sidebar_right);
 bool files_folder_offered(enum FolderAction action);
 bool files_folder_can(enum FolderAction action);
 void files_folder_action(enum FolderAction action);
