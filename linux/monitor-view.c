@@ -806,7 +806,7 @@ bool monitor_key(unsigned key, bool down, bool reverse, int w, int h) {
     if (back) showing_detail = false;
     else window_close(WIN_MONITOR);
   } else if (key == KEY_F5) {
-    start(false);
+    if (page != PROCESSES || !process_view_reload_resources()) start(false);
   } else {
     enum MonitorPane pane = MONITOR_DATA_PANE;
     struct ScrollBar bar = monitor_bar(pane,w,h);
@@ -1019,7 +1019,9 @@ bool monitor_tap(int x, int y, int w, int h) {
       }
     }
   } else if (page == PROCESSES) {
-    if (y < 46 && x > w - 65) start(false);
+    if (y < 46 && x > w - 65) {
+      if (!process_view_reload_resources()) start(false);
+    }
     else process_view_tap(x, y, SIDE_W + 16, w - 15, h);
   } else if (io_page()) {
     if (y < 46 && x > w - 65) start(false);

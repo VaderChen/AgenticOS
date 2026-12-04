@@ -420,6 +420,10 @@ proc_zombie	Zombie	殭屍程序	ゾンビ	좀비
 proc_idle	Idle	閒置	アイドル	유휴
 proc_gone	Process is no longer listed	此程序已離開列表	このプロセスは一覧にありません	목록에서 사라진 프로세스
 proc_private	Details unavailable	無法取得詳細資料	詳細を取得できません	세부 정보를 볼 수 없음
+proc_resource_files	Open files	開啟的檔案	開いているファイル	열린 파일
+proc_resource_sockets	Sockets	通訊端	ソケット	소켓
+proc_resource_partial	Some socket details could not be read.	部分通訊端詳細資料無法讀取。	一部のソケット情報を読み取れませんでした。	일부 소켓 정보를 읽을 수 없습니다.
+proc_resource_limit	List limit reached. More data is available in the CLI.	已達清單上限，可在 CLI 查閱後續資料。	表示上限に達しました。続きは CLI で確認できます。	목록 한도에 도달했습니다. CLI에서 더 볼 수 있습니다.
 proc_signal_dialog	End process…	結束程序…	プロセスを終了…	프로세스 종료…
 proc_signal_term	Request exit	要求結束	終了を要求	종료 요청
 proc_signal_kill	Force quit	強制結束	強制終了	강제 종료

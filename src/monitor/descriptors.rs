@@ -1,5 +1,5 @@
-use super::proc_entries::ProcessDirectory;
-use anyhow::{Result, bail};
+use super::proc_entries::{ProcessDirectory, start_ticks};
+use anyhow::{Context, Result};
 use rustix::fs::readlinkat_raw;
 use rustix::io::Errno;
 use serde::Serialize;
@@ -25,13 +25,17 @@ pub struct Page {
 }
 
 pub fn read_page(pid: &str, cursor: &str) -> Result<Page> {
+    read_page_for(pid, cursor, None)
+}
+
+pub fn read_page_for(pid: &str, cursor: &str, expected: Option<u64>) -> Result<Page> {
     let ProcessDirectory {
         pid,
         mut dir,
         identity,
         mut offset,
         ..
-    } = ProcessDirectory::open(pid, "fd", cursor)?;
+    } = ProcessDirectory::open_expected(pid, "fd", cursor, expected)?;
     let self_dir = (pid == std::process::id()).then_some(dir.fd()?.as_raw_fd() as u32);
     let mut page = Page {
         pid,
@@ -75,9 +79,16 @@ pub fn read_page(pid: &str, cursor: &str) -> Result<Page> {
                 remaining -= size;
             }
             Err(Errno::NOENT) => {} // 列舉期間描述元可能已關閉。
-            Err(e) => bail!("無法讀取 PID {pid} 描述元 {fd} 的目標：{e}"),
+            Err(e) => {
+                return Err(e).with_context(|| format!("無法讀取 PID {pid} 描述元 {fd} 的目標"));
+            }
         }
         offset = entry.offset();
+    }
+    if let Some(expected) = expected
+        && start_ticks(dir.fd()?, c"../stat")? != expected
+    {
+        return Err(Errno::STALE).context("查詢期間程序啟動時間已變更");
     }
     Ok(page)
 }

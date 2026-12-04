@@ -42,6 +42,15 @@ pub(super) fn start_ticks(dir: impl AsFd, stat_path: &CStr) -> Result<u64> {
 
 impl ProcessDirectory {
     pub fn open(pid: &str, subdir: &str, cursor: &str) -> Result<Self> {
+        Self::open_expected(pid, subdir, cursor, None)
+    }
+
+    pub fn open_expected(
+        pid: &str,
+        subdir: &str,
+        cursor: &str,
+        expected: Option<u64>,
+    ) -> Result<Self> {
         let pid = parse_pid(pid)?;
         let file = File::open(format!("/proc/{pid}/{subdir}")).map_err(|e| {
             let why = match e.kind() {
@@ -54,6 +63,9 @@ impl ProcessDirectory {
         let mut dir = Dir::new(file)?;
         // 從已開啟的目錄讀身分與項目，查詢期間即使 PID 回收也不會讀到新程序。
         let start = start_ticks(dir.fd()?, c"../stat")?;
+        if expected.is_some_and(|ticks| ticks != start) {
+            return Err(rustix::io::Errno::STALE).context("程序啟動時間已變更");
+        }
         // 描述元保留既有游標格式。其他目錄只接受自己發出的游標。
         let identity = if subdir == "fd" {
             format!("{pid}:{start}:")

@@ -171,6 +171,9 @@ fn sample(
     let mut stat_path = String::with_capacity(16);
     let mut bytes = [0; 1024];
     writeln!(out, "BEGIN")?;
+    if cfg!(target_os = "linux") {
+        writeln!(out, "P\tresources\t1")?;
+    }
     if let Some(available) = actions {
         writeln!(out, "P\tactions\t{}", u8::from(available))?;
     }

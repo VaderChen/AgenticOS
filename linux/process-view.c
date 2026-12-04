@@ -43,8 +43,40 @@ static struct {
   size_t used;
   char reply[64];
 } action = {.fd=-1};
+enum ResourcePage { RESOURCE_NONE, RESOURCE_FILES, RESOURCE_SOCKETS };
+enum { RESOURCE_ROWS = 256, RESOURCE_TOP = 100, RESOURCE_STEP = 43, RESOURCE_CELL = 400 };
+struct ResourceRow { unsigned fd; char title[RESOURCE_CELL], address[RESOURCE_CELL]; };
+static struct {
+  enum ResourcePage page, choice;
+  bool available, queued, ended;
+  int fd;
+  pid_t child;
+  uint64_t deadline;
+  unsigned notice;
+  size_t used, count, capacity, first;
+  char line[2*RESOURCE_CELL+32];
+  struct ResourceRow *rows;
+} resources = {.fd=-1};
+
+static void close_resource_stream(void) {
+  if (resources.fd >= 0) close(resources.fd);
+  resources.fd = -1;
+}
+
+static void stop_resources(void) {
+  close_resource_stream();
+  if (resources.child > 0) kill(resources.child,SIGKILL);
+  free(resources.rows);
+  resources.rows = NULL;
+  resources.used = resources.count = resources.capacity = resources.first = 0;
+  resources.queued = resources.ended = false;
+  resources.notice = 0;
+  resources.page = resources.choice = RESOURCE_NONE;
+}
 
 void process_view_reset(void) {
+  stop_resources();
+  resources.available = false;
   free(current.rows);
   free(incoming.rows);
   current = incoming = (struct Snapshot){0};
@@ -91,6 +123,10 @@ static bool signed_field(const char **s, int *out) {
 }
 
 bool process_view_append(char *record) {
+  if (!strcmp(record,"P\tresources\t1")) {
+    resources.available = true;
+    return true;
+  }
   if (!strcmp(record,"P\tactions\t1") || !strcmp(record,"P\tactions\t0")) {
     actions_available = record[10] == '1';
     return true;
@@ -180,6 +216,135 @@ static const struct Process *detail_process(void) {
   for (int i = 0; i < s->count; ++i)
     if (s->rows[i].pid == detail_pid && s->rows[i].start == detail_start) return &s->rows[i];
   return NULL;
+}
+static bool can_inspect(const struct Process *p) {
+  return resources.available && p && p->state;
+}
+
+static void start_resources(void) {
+  resources.queued = false;
+  if (!can_inspect(detail_process())) {
+    resources.notice = T_proc_gone;
+    return;
+  }
+  char pid[16], start[24];
+  snprintf(pid,sizeof pid,"%u",detail_pid);
+  snprintf(start,sizeof start,"%" PRIu64,detail_start);
+  char *args[] = {"agenticos-monitor","process-resources",pid,start,
+                  resources.page == RESOURCE_FILES ? "files" : "sockets","--ui",NULL};
+  pid_t child = monitor_start_cli(args,&resources.fd);
+  if (child < 0) {
+    resources.notice = T_monitor_unavailable;
+    return;
+  }
+  resources.child = child;
+  resources.deadline = hal.millis()+8000;
+  shutdown(resources.fd,SHUT_WR);
+  if (fcntl(resources.fd,F_SETFL,O_NONBLOCK)<0) close_resource_stream();
+}
+
+static void open_resources(enum ResourcePage page) {
+  stop_resources();
+  resources.page = page;
+  if (resources.child > 0) resources.queued = true;
+  else start_resources();
+  desktop_invalidate();
+}
+
+bool process_view_reload_resources(void) {
+  if (resources.page == RESOURCE_NONE) return false;
+  open_resources(resources.page);
+  return true;
+}
+
+int process_view_resources_fd(void) { return resources.fd; }
+bool process_view_resources_pending(void) { return resources.child > 0; }
+
+static bool resource_record(char *line) {
+  if (resources.ended) return false;
+  if (!strncmp(line,"END\t",4)) {
+    const char *state = line+4;
+    if (!strcmp(state,"partial")) resources.notice = T_proc_resource_partial;
+    else if (!strcmp(state,"limit")) resources.notice = T_proc_resource_limit;
+    else if (strcmp(state,"ok")) return false;
+    resources.ended = true;
+    return true;
+  }
+  if (!strncmp(line,"E\t",2)) {
+    if (!strcmp(line+2,"changed") || !strcmp(line+2,"gone")) {
+      resources.count = resources.first = 0;
+      resources.notice = !strcmp(line+2,"changed") ? T_proc_signal_changed : T_proc_gone;
+    } else resources.notice = !strcmp(line+2,"permission") ? T_files_permission : T_monitor_unavailable;
+    resources.ended = true;
+    return true;
+  }
+  if (strncmp(line,"R\t",2) || resources.count >= RESOURCE_ROWS) return false;
+  const char *title = line+2;
+  unsigned fd;
+  if (!unsigned_field(&title,'\t',&fd)) return false;
+  char *separator = strchr(title,'\t');
+  if (!separator || separator == title || separator-title >= RESOURCE_CELL ||
+      strlen(separator+1) >= RESOURCE_CELL || strchr(separator+1,'\t')) return false;
+  if (resources.count == resources.capacity) {
+    size_t size = resources.capacity ? resources.capacity*2 : 32;
+    struct ResourceRow *rows = realloc(resources.rows,size*sizeof *rows);
+    if (!rows) return false;
+    resources.rows = rows;
+    resources.capacity = size;
+  }
+  *separator++ = 0;
+  struct ResourceRow *row = &resources.rows[resources.count++];
+  row->fd = fd;
+  strcpy(row->title,title);
+  strcpy(row->address,separator);
+  return true;
+}
+
+static bool resource_bytes(const char *bytes, size_t length) {
+  for (size_t i = 0; i < length; ++i) {
+    if (bytes[i] == '\n') {
+      resources.line[resources.used] = 0;
+      bool ok = resource_record(resources.line);
+      resources.used = 0;
+      if (!ok) return false;
+    } else {
+      if (!bytes[i] || resources.used == sizeof resources.line-1) return false;
+      resources.line[resources.used++] = bytes[i];
+    }
+  }
+  return true;
+}
+
+void process_view_poll_resources(void) {
+  if (resources.child <= 0) return;
+  if (resources.fd >= 0) {
+    char bytes[4096];
+    for (int attempt = 0; attempt < 4; ++attempt) {
+      ssize_t got = read(resources.fd,bytes,sizeof bytes);
+      if (got < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) break;
+      if (got <= 0 || !resource_bytes(bytes,(size_t)got)) {
+        if (got != 0 || resources.used) resources.ended = false;
+        close_resource_stream();
+        break;
+      }
+      desktop_invalidate();
+    }
+  }
+  if (hal.millis() >= resources.deadline) {
+    kill(resources.child,SIGKILL);
+    close_resource_stream();
+    resources.ended = false;
+  }
+  if (resources.fd >= 0) return;
+  int status;
+  pid_t reaped = waitpid(resources.child,&status,WNOHANG);
+  if (!reaped || (reaped < 0 && errno == EINTR)) return;
+  resources.child = 0;
+  if (resources.queued) start_resources();
+  else if (resources.page != RESOURCE_NONE &&
+           (!resources.ended || reaped < 0 || !WIFEXITED(status) || WEXITSTATUS(status)))
+    resources.notice = T_monitor_unavailable;
+  desktop_invalidate();
 }
 static bool can_signal(const struct Process *p) {
   return actions_available && !action.child && p && p->pid > 1 && p->state && p->state != 'Z';
@@ -285,17 +450,28 @@ static const char *state_text(char code) {
 static struct ListView process_rows(int left, int right, int h) {
   return list_view((struct ControlRect){left,LIST_Y,right-left-24,h-LIST_Y-FOOT},STEP);
 }
+static struct ListView resource_rows(int left,int right,int h) {
+  return list_view((struct ControlRect){left,RESOURCE_TOP,right-left-24,h-RESOURCE_TOP-FOOT},RESOURCE_STEP);
+}
 static void clamp_first(int n, int h) {
   first = (int)scroll_step((size_t)first,scroll_last((size_t)n,(size_t)process_rows(0,0,h).rows),0);
 }
 struct ScrollBar process_view_bar(int x, int right, int h) {
+  if (resources.page != RESOURCE_NONE) {
+    struct ListView list = resource_rows(x,right,h);
+    return scroll_bar((struct ControlRect){right-22,RESOURCE_TOP,22,list.area.h},
+                      resources.count,(size_t)list.rows,resources.first);
+  }
   struct ListView list = process_rows(x,right,h);
   return scroll_bar((struct ControlRect){right-22,LIST_Y,22,list.area.h},
                     detail_pid ? 0 : (size_t)snapshot()->count,(size_t)list.rows,(size_t)first);
 }
-size_t process_view_position(void) { return (size_t)first; }
+size_t process_view_position(void) { return resources.page != RESOURCE_NONE ? resources.first : (size_t)first; }
 void process_view_scroll_to(size_t position, int h) {
-  if (!detail_pid) {
+  if (resources.page != RESOURCE_NONE) {
+    size_t last = scroll_last(resources.count,(size_t)resource_rows(0,0,h).rows);
+    resources.first = position < last ? position : last;
+  } else if (!detail_pid) {
     const struct Snapshot *s = snapshot();
     size_t last = scroll_last((size_t)s->count,(size_t)process_rows(0,0,h).rows);
     first = (int)(position > last ? last : position);
@@ -306,12 +482,39 @@ bool process_view_back(void) {
     signal_choice = -1;
     return true;
   }
+  if (resources.page != RESOURCE_NONE) {
+    stop_resources();
+    return true;
+  }
   if (!detail_pid) return false;
   detail_pid = 0;
+  resources.choice = RESOURCE_NONE;
   return true;
 }
 bool process_view_key(unsigned key,bool reverse) {
-  if (signal_choice < 0) return key == KEY_DELETE && open_signal_dialog();
+  if (signal_choice < 0) {
+    if (resources.page != RESOURCE_NONE) {
+      if (key != KEY_TAB) return false;
+      if (can_inspect(detail_process()))
+        open_resources(resources.page == RESOURCE_FILES ? RESOURCE_SOCKETS : RESOURCE_FILES);
+      return true;
+    }
+    if (key == KEY_DELETE) return open_signal_dialog();
+    if (!can_inspect(detail_process())) return false;
+    if (key == KEY_TAB || key == KEY_LEFT || key == KEY_RIGHT) {
+      if (key == KEY_LEFT) resources.choice = RESOURCE_FILES;
+      else if (key == KEY_RIGHT) resources.choice = RESOURCE_SOCKETS;
+      else if (resources.choice == RESOURCE_NONE) resources.choice = reverse ? RESOURCE_SOCKETS : RESOURCE_FILES;
+      else resources.choice = resources.choice == RESOURCE_FILES ? RESOURCE_SOCKETS : RESOURCE_FILES;
+      desktop_invalidate();
+      return true;
+    }
+    if ((key == KEY_ENTER || key == KEY_KP_ENTER) && resources.choice != RESOURCE_NONE) {
+      open_resources(resources.choice);
+      return true;
+    }
+    return false;
+  }
   if (key == KEY_ESCAPE || key == KEY_BACKSPACE) choose_signal(SIGNAL_CANCEL);
   else if (key == KEY_ENTER || key == KEY_KP_ENTER || key == KEY_SPACE)
     choose_signal((enum SignalChoice)signal_choice);
@@ -362,37 +565,97 @@ static void draw_signal_status(int x,int right,int h,const struct Process *p) {
     label(x+(allowed ? 158 : 0),h-31,tr(action.notice),DIM,1,right);
   }
 }
-static void draw_process_detail(int x, int right, int h, const struct Process *p) {
+static struct ControlRect resource_button(int left,int right,enum ResourcePage page) {
+  int width = (right-left-8)/2;
+  if (width > 170) width = 170;
+  return (struct ControlRect){left+(page == RESOURCE_SOCKETS ? width+8 : 0),52,width,36};
+}
+
+static void draw_resource_buttons(int x,int right) {
+  struct ControlRect files = resource_button(x,right,RESOURCE_FILES);
+  struct ControlRect sockets = resource_button(x,right,RESOURCE_SOCKETS);
+  enum ResourcePage focused = resources.page != RESOURCE_NONE ? resources.page : resources.choice;
+  control_action(files.x,files.y,files.w,IC_FILE,tr(T_proc_resource_files),focused == RESOURCE_FILES);
+  control_action(sockets.x,sockets.y,sockets.w,IC_CABLE,tr(T_proc_resource_sockets),focused == RESOURCE_SOCKETS);
+}
+
+static void draw_process_title(int x,int right,const struct Process *p) {
   char title[144];
   snprintf(title, sizeof title, "PID %u  %s", detail_pid, p ? p->name : "");
   control_detail_title(x, right - 36, title, true);
+}
+
+static void draw_resources(int x,int right,int h,const struct Process *p,const struct ScrollBarInput *input) {
+  draw_process_title(x,right,p);
+  draw_resource_buttons(x,right);
+  bool busy = resources.child > 0 || resources.queued;
+  if (busy) linux_activity(right-26,17,ACCENT);
+  else linux_icon(IC_RELOAD,right-26,17,21,ACCENT,0);
+  if (!p || !p->state) {
+    label(x,RESOURCE_TOP+7,tr(p ? T_proc_private : T_proc_gone),DIM,1,right);
+    return;
+  }
+  struct ListView list = resource_rows(x,right,h);
+  process_view_scroll_to(resources.first,h);
+  for (int i = 0; i < list.rows && resources.first+(size_t)i < resources.count; ++i) {
+    size_t index = resources.first+(size_t)i;
+    const struct ResourceRow *entry = &resources.rows[index];
+    struct ControlRect row = list_view_row(list,i);
+    list_view_row_draw(row,false,index%2 != 0);
+    char fd[24];
+    snprintf(fd,sizeof fd,"FD %u",entry->fd);
+    row_label(x+9,row.y,78,row.h,fd,DIM,1,false);
+    if (*entry->address) {
+      row_label(x+93,row.y,row.w-103,21,entry->title,INK,1,false);
+      row_label(x+93,row.y+21,row.w-103,21,entry->address,DIM,1,false);
+    } else row_label(x+93,row.y,row.w-103,row.h,entry->title,INK,1,false);
+  }
+  scroll_bar_draw(process_view_bar(x,right,h),input);
+  if (!resources.count && !resources.notice)
+    label(x,RESOURCE_TOP+7,tr(busy ? T_monitor_loading : T_monitor_no_reading),DIM,1,right);
+  if (resources.notice)
+    label(x,h-29,tr(resources.notice),DIM,1,right);
+  else if (resources.count) {
+    char count[32];
+    size_t end = resources.first+(size_t)list.rows;
+    if (end > resources.count) end = resources.count;
+    snprintf(count,sizeof count,"%zu–%zu / %zu",resources.first+1,end,resources.count);
+    label(x,h-29,count,DIM,1,right);
+  }
+}
+
+static void draw_process_detail(int x, int right, int h, const struct Process *p) {
+  draw_process_title(x,right,p);
   if (process_view_confirming()) { draw_signal_dialog(x,right,p); return; }
   draw_signal_status(x,right,h,p);
   if (!p || !p->state) {
     label(x, 75, tr(p ? T_proc_private : T_proc_gone), DIM, 1, right);
     return;
   }
-  int step = (h - 145) / 4;
+  int top = can_inspect(p) ? 102 : 56;
+  if (can_inspect(p)) draw_resource_buttons(x,right);
+  int step = (h - top - 89) / 4;
   if (step > 65) step = 65;
   if (step < 44) step = 44;
-  control_card(x, 56, right - x, 4 * step + 12);
+  control_card(x, top, right - x, 4 * step + 12);
+  top += 11;
   int left = x + 14, mid = x + (right - x) / 2;
   char a[48], b[48];
   snprintf(a, sizeof a, "%u", p->parent);
-  detail_cell(left, 67, mid - 5, tr(T_proc_parent), a);
-  detail_cell(mid, 67, right - 7, tr(T_proc_state), state_text(p->state));
+  detail_cell(left, top, mid - 5, tr(T_proc_parent), a);
+  detail_cell(mid, top, right - 7, tr(T_proc_state), state_text(p->state));
   cpu_text(a, sizeof a, p->cpu);
   snprintf(b, sizeof b, "%" PRIu64 ":%02" PRIu64 ":%02" PRIu64, p->seconds / 3600, p->seconds / 60 % 60, p->seconds % 60);
-  detail_cell(left, 67 + step, mid - 5, "CPU", a);
-  detail_cell(mid, 67 + step, right - 7, tr(T_proc_time), b);
+  detail_cell(left, top + step, mid - 5, "CPU", a);
+  detail_cell(mid, top + step, right - 7, tr(T_proc_time), b);
   memory_text(a, sizeof a, p->rss);
   memory_text(b, sizeof b, p->virt);
-  detail_cell(left, 67 + 2 * step, mid - 5, tr(T_proc_rss), a);
-  detail_cell(mid, 67 + 2 * step, right - 7, tr(T_proc_virtual), b);
+  detail_cell(left, top + 2 * step, mid - 5, tr(T_proc_rss), a);
+  detail_cell(mid, top + 2 * step, right - 7, tr(T_proc_virtual), b);
   snprintf(a, sizeof a, "%u", p->threads);
   snprintf(b, sizeof b, "%d", p->nice);
-  detail_cell(left, 67 + 3 * step, mid - 5, tr(T_proc_threads), a);
-  detail_cell(mid, 67 + 3 * step, right - 7, "Nice", b);
+  detail_cell(left, top + 3 * step, mid - 5, tr(T_proc_threads), a);
+  detail_cell(mid, top + 3 * step, right - 7, "Nice", b);
 }
 static void heading(int x, int right, const char *name, enum Sort by) {
   label(x, HEAD_Y + 8, name, order == by ? ACCENT : DIM, 1, right - 14);
@@ -401,6 +664,10 @@ static void heading(int x, int right, const char *name, enum Sort by) {
 void process_view_draw(int x, int right, int h, bool waiting, const char *error,
                        const struct ScrollBarInput *input) {
   const struct Snapshot *s = snapshot();
+  if (resources.page != RESOURCE_NONE) {
+    draw_resources(x,right,h,detail_process(),input);
+    return;
+  }
   if (detail_pid) {
     draw_process_detail(x, right, h, detail_process());
     if (process_view_confirming()) return;
@@ -454,7 +721,13 @@ void process_view_tap(int x, int y, int left, int right, int h) {
         if (i != SIGNAL_CANCEL && !can_signal(detail_process())) break;
         if (control_contains(choice_button(left,right,i),x,y)) { choose_signal((enum SignalChoice)i); break; }
       }
-    } else if (control_contains(signal_button(left,h),x,y)) open_signal_dialog();
+    } else if (can_inspect(detail_process()) &&
+               control_contains(resource_button(left,right,RESOURCE_FILES),x,y)) {
+      if (resources.page != RESOURCE_FILES) open_resources(RESOURCE_FILES);
+    } else if (can_inspect(detail_process()) &&
+               control_contains(resource_button(left,right,RESOURCE_SOCKETS),x,y)) {
+      if (resources.page != RESOURCE_SOCKETS) open_resources(RESOURCE_SOCKETS);
+    } else if (resources.page == RESOURCE_NONE && control_contains(signal_button(left,h),x,y)) open_signal_dialog();
     return;
   }
   const struct Snapshot *s = snapshot();

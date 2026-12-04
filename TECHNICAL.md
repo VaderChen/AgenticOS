@@ -507,6 +507,8 @@ CLI 可用 `agenticos --files trash 路徑` 移入垃圾桶，透過 `agenticos 
 - 磁碟狀態按掛載位置列出檔案系統。卡片顯示已使用容量與總容量，詳細內容包含裝置、存取模式、可用空間，以及核心提供的區塊裝置讀寫速率。掛載點為目錄時，可點「開啟掛載位置」在檔案管理員新增分頁，或點「用量排行」在新分頁開始掃描。也可用 Tab、← 或 → 選擇動作，再按 Enter。終端機可用 `agenticos-monitor mount-path MOUNT_ID` 查詢目前的掛載路徑，輸出會跳脫控制字元。開啟時會比對掛載表與目錄描述元的掛載 ID，找不到原項目時會提示使用者。[Linux procfs 掛載資訊](https://docs.kernel.org/filesystems/proc.html)
 - 網路狀態包含實體、虛擬與回送介面。卡片顯示接收及傳送速率，詳細內容可查看鏈路狀態、IPv4、IPv6、MAC、累計流量及錯誤數。Linux 通知介面或位址變更後，監視器可提前取樣。兩次取樣至少間隔 200 毫秒，連續通知可併入同一份快照。桌面在監視器送達資料後喚醒。系統無法訂閱通知時，每兩秒重讀網路資料。[Linux 介面通知](https://docs.kernel.org/netlink/specs/rt-link.html) · [Linux 位址通知](https://docs.kernel.org/netlink/specs/rt-addr.html)
 
+程序詳情可點「開啟的檔案」或「通訊端」。清單會逐批顯示描述元與路徑，通訊端也會列出可辨識的協定、狀態及端點。可用滑鼠、Tab 切換清單，按 F5 重新查詢，按 Esc 返回程序詳情。每批讀取前會核對 PID 與啟動時間，並依執行帳號的 procfs 權限讀取。桌面最多顯示 256 筆，遇到清單上限可用終端機的 `open-files` 或 `process-sockets` 繼續分頁查詢。[Linux procfs](https://docs.kernel.org/filesystems/proc.html)
+
 在程序詳情點「結束程序」或按 Delete，確認名稱及 PID 後可選「要求結束」或「強制結束」。對應的訊號為 `SIGTERM` 與 `SIGKILL`。預設選取「取消」，可用方向鍵或 Tab 切換。桌面以一般帳號執行，在送訊前核對目標 UID 與啟動時間，並以同一個程序描述元送出訊號。畫面回報訊號送出狀態，後續取樣會顯示程序是否仍在列表。終端機也可用 `agenticos-monitor process-signal PID START_TICKS term|kill`，其中 `START_TICKS` 來自 `agenticos-monitor process PID --json`。程序描述元送訊需要 Linux 5.1 或有對應功能的核心，P10 現有的 3.18.120 板級核心提供程序檢視。[Linux pidfd_send_signal 手冊](https://man7.org/linux/man-pages/man2/pidfd_send_signal.2.html) · [macOS 活動監視器](https://support.apple.com/guide/activity-monitor/quit-a-process-actmntr1002/mac)
 
 以 Linux `6.18.66-0-lts` 回送介面交錯測量七輪，每次在前一份快照送達 350 毫秒後開始新增或移除 IPv4 位址。ARM64 使用 QEMU HVF，從執行變更命令到監視器送完快照的中位數，新增由 1648.1 降至 1.5 毫秒，移除由 1650.9 降至 3.3 毫秒。x64 使用 QEMU TCG，新增由 1656.8 降至 7.0 毫秒，移除由 1650.1 降至 14.7 毫秒。兩個客體也核對了 IPv6、介面啟停、短時間內的多筆通知及無變更時的取樣間隔。計時止於監視器輸出，桌面繪製另計。

@@ -1,6 +1,6 @@
 //! 以程序的檔案描述元比對同一網路命名空間的通訊端紀錄。
 use super::proc_entries::{ProcessDirectory, start_ticks};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use rustix::{
     fs::{Mode, OFlags, openat, readlinkat_raw},
     io::Errno,
@@ -249,6 +249,15 @@ fn scan_table(
 }
 
 pub fn read_page(pid: &str, cursor: &str, check: &impl Fn() -> Result<()>) -> Result<Page> {
+    read_page_for(pid, cursor, None, check)
+}
+
+pub fn read_page_for(
+    pid: &str,
+    cursor: &str,
+    expected: Option<u64>,
+    check: &impl Fn() -> Result<()>,
+) -> Result<Page> {
     check()?;
     let cursor = match cursor {
         "" | "0" => "0",
@@ -263,7 +272,7 @@ pub fn read_page(pid: &str, cursor: &str, check: &impl Fn() -> Result<()>) -> Re
         mut dir,
         identity,
         mut offset,
-    } = ProcessDirectory::open(pid, "fd", cursor)?;
+    } = ProcessDirectory::open_expected(pid, "fd", cursor, expected)?;
     let namespace = link_inode(dir.fd()?, c"../ns/net", "net:[").ok().flatten();
     let mut page = Page {
         pid,
@@ -320,10 +329,9 @@ pub fn read_page(pid: &str, cursor: &str, check: &impl Fn() -> Result<()>) -> Re
     }
     check()?;
     let current_namespace = link_inode(dir.fd()?, c"../ns/net", "net:[").ok().flatten();
-    ensure!(
-        namespace == current_namespace && start_ticks(dir.fd()?, c"../stat")? == started,
-        "查詢期間程序或網路命名空間已變更，請重新查詢"
-    );
+    if namespace != current_namespace || start_ticks(dir.fd()?, c"../stat")? != started {
+        return Err(Errno::STALE).context("查詢期間程序或網路命名空間已變更，請重新查詢");
+    }
     for (fd, inode) in descriptors {
         // 對表期間原程序可能重用 FD。僅列出目前仍指向相同 inode 的描述元。
         match link_inode(dir.fd()?, fd.to_string(), "socket:[") {

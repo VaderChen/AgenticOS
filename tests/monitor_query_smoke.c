@@ -27,7 +27,25 @@ static void deliver(const char *record) {
   receive_line(line);
 }
 
+static void verify_resource_stream(void) {
+  const char first[] = "R\t7\t/tmp/";
+  const char second[] = "report\t\nR\t8\tTCP  LISTEN\t127.0.0.1:1234\n";
+  assert(resource_bytes(first,sizeof first-1) && !resources.count);
+  assert(resource_bytes(second,sizeof second-1) && resources.count == 2);
+  assert(resources.rows[0].fd == 7 && !strcmp(resources.rows[0].title,"/tmp/report"));
+  assert(!strcmp(resources.rows[1].address,"127.0.0.1:1234"));
+  const char invalid[] = "R\t9\tbad\tvalue\textra\n";
+  assert(!resource_bytes(invalid,sizeof invalid-1) && resources.count == 2);
+  const char changed[] = "E\tchanged\n";
+  assert(resource_bytes(changed,sizeof changed-1) && resources.ended);
+  assert(resources.notice == T_proc_signal_changed && !resources.count);
+  assert(!resource_bytes(second,sizeof second-1));
+  stop_resources();
+  assert(!resources.rows && !resources.ended);
+}
+
 int main(void) {
+  verify_resource_stream();
   deliver("BEGIN");
   deliver("R\t0\tmemory\tRAM\t21\t%\tok");
   assert(receiving && querying && samples == 0 && redraws > 0);
@@ -58,6 +76,9 @@ int main(void) {
   assert(snapshot()->count == 0);
   deliver("P\t3\t123\t1\tS\t2\t0\t120\t99\t250\t500\tworker (a)");
   assert(snapshot()->count == 1 && snapshot()->rows[0].cpu == 120);
+  assert(!resources.available);
+  deliver("P\tresources\t1");
+  assert(resources.available && snapshot()->count == 1);
   deliver("U\t1");
   deliver("END");
   assert(current.count == 2 && current.rows[0].pid == 1);

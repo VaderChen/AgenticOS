@@ -17,3 +17,7 @@ bool process_view_confirming(void);
 int process_view_action_fd(void);
 bool process_view_action_pending(void);
 void process_view_poll_action(void);
+int process_view_resources_fd(void);
+bool process_view_resources_pending(void);
+void process_view_poll_resources(void);
+bool process_view_reload_resources(void);

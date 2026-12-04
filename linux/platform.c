@@ -161,7 +161,7 @@ static void idle(void) {
   /* 傳輸工作每輪有讀取上限。已進入使用者空間的後續資料不會再次觸發 POLLIN。 */
   bool desktop_active = screen_awake && !power_waiting();
   int webview_fd = desktop_active ? webview_descriptor() : -1;
-  enum { INPUT_WATCH = 2, GRAPHICS = 6, BASE_WAITERS = 9 };
+  enum { INPUT_WATCH = 2, GRAPHICS = 6, BASE_WAITERS = 10 };
   struct pollfd waiters[BASE_WAITERS + TERMINAL_POLL_FDS + sizeof inputs / sizeof inputs[0]] = {
       {STDIN_FILENO, POLLIN, 0}, {webview_fd, webview_events(), 0},
       {input_watch, POLLIN, 0},
@@ -169,7 +169,7 @@ static void idle(void) {
       {desktop_active ? monitor_fd() : -1, POLLIN, 0},
       {desktop_active ? vault_view_fd() : -1, POLLIN, 0},
       {graphics_event_fd(), POLLIN, 0}, {desktop_active ? files_fd() : -1, POLLIN, 0},
-      {process_view_action_fd(), POLLIN, 0}};
+      {process_view_action_fd(), POLLIN, 0}, {process_view_resources_fd(), POLLIN, 0}};
   size_t first_input = BASE_WAITERS+terminal_waiters(waiters+BASE_WAITERS);
   for (unsigned i = 0; i < input_count; i++)
     waiters[first_input+i] = (struct pollfd){inputs[i].fd, POLLIN, 0};
@@ -177,7 +177,8 @@ static void idle(void) {
   graphics_idle(current);
   /* 熄屏時只等會被處理的事件，保留輸入裝置重新偵測與臨時對話到期的時限。 */
   unsigned wait_ms = screen_awake ? 80 : 30000;
-  if (wait_ms > 80 && (terminal_reap_pending() || process_view_action_pending())) wait_ms = 80;
+  if (wait_ms > 80 && (terminal_reap_pending() || process_view_action_pending() ||
+                       process_view_resources_pending())) wait_ms = 80;
   wait_ms = webview_idle_wait(current, wait_ms);
   unsigned graphics_ms = graphics_event_wait(current, UINT_MAX, desktop_active);
   if (graphics_ms < wait_ms) wait_ms = graphics_ms;
@@ -197,6 +198,7 @@ static void idle(void) {
   /* 分頁與螢幕熄滅時仍須讀取 PTY，避免工作程序卡在輸出。 */
   terminal_poll();
   process_view_poll_action();
+  process_view_poll_resources();
 }
 static unsigned axis(int v, struct input_absinfo a, unsigned size) {
   if (v <= a.minimum)

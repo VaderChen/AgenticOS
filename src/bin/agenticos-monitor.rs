@@ -46,6 +46,9 @@ mod network_link;
 #[path = "agenticos-monitor/process_io.rs"]
 mod process_io;
 #[cfg(target_os = "linux")]
+#[path = "agenticos-monitor/process_resources.rs"]
+mod process_resources;
+#[cfg(target_os = "linux")]
 #[path = "agenticos-monitor/process_signal.rs"]
 mod process_signal;
 #[cfg(target_os = "linux")]
@@ -538,6 +541,10 @@ fn main_result() -> Result<()> {
             }
         }
         return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    if op == "process-resources" {
+        return process_resources::print(&args[1..]);
     }
     #[cfg(target_os = "linux")]
     if op == "process-sockets" {
