@@ -297,6 +297,10 @@ files_restore	Restore	還原	元に戻す	복원
 files_restore_missing	The original folder or item is missing.	找不到原資料夾或項目。	元のフォルダまたは項目が見つかりません。	원래 폴더 또는 항목을 찾을 수 없습니다.
 files_trash_unavailable	This disk has no available Trash.	這個磁碟的垃圾桶無法使用。	このディスクのゴミ箱は利用できません。	이 디스크의 휴지통을 사용할 수 없습니다.
 files_trash_empty	Trash is empty.	垃圾桶是空的。	ゴミ箱は空です。	휴지통이 비어 있습니다.
+files_empty_trash	Empty Trash	清空垃圾桶	ゴミ箱を空にする	휴지통 비우기
+files_trash_warning	Items in accessible Trash locations will be deleted permanently.	目前可存取的垃圾桶項目將永久刪除。	アクセスできるゴミ箱内の項目を完全に削除します。	접근 가능한 휴지통의 항목이 영구적으로 삭제됩니다.
+files_trash_removed	Items removed	已移除項目	削除済み項目	삭제한 항목
+files_trash_errors	Errors	錯誤	エラー	오류
 files_trash_unknown	Original location unknown	原始位置不明	元の場所が不明	원래 위치를 알 수 없음
 files_trash_date	Moved to Trash	移入時間	移動日時	이동 날짜
 files_search	Search	搜尋	検索	검색

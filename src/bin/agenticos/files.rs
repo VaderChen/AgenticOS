@@ -29,7 +29,7 @@ use std::{
 const PAGE: usize = 24;
 const PREVIEW: usize = 8192;
 const USAGE: &str = "請執行 agenticos --files --help 查看檔案與垃圾桶指令";
-const HELP: &str = "一般 Linux 檔案操作\n  ls 目錄                         列出內容\n  find 目錄 -iname '*關鍵字*'       搜尋檔名\n  head -c 8192 檔案                預覽檔案開頭\n  mkdir 目錄                       新增資料夾\n  cp -Rn 來源 目的目錄              複製並保留同名項目\n  mv -n 來源 目的路徑               移動或更名並保留同名項目\n\nAgenticOS 垃圾桶\n  agenticos --files trash 路徑\n  agenticos --files trash-list [起始項目]\n  agenticos --files restore 項目識別碼\n\nAgenticOS 常用資料夾\n  agenticos --files favorites\n  agenticos --files favorite-add 目錄\n  agenticos --files favorite-remove 路徑";
+const HELP: &str = "一般 Linux 檔案操作\n  ls 目錄                         列出內容\n  find 目錄 -iname '*關鍵字*'       搜尋檔名\n  head -c 8192 檔案                預覽檔案開頭\n  mkdir 目錄                       新增資料夾\n  cp -Rn 來源 目的目錄              複製並保留同名項目\n  mv -n 來源 目的路徑               移動或更名並保留同名項目\n\nAgenticOS 垃圾桶\n  agenticos --files trash 路徑\n  agenticos --files trash-list [起始項目]\n  agenticos --files restore 項目識別碼\n  agenticos --files trash-empty --yes   永久移除垃圾桶內容\n\nAgenticOS 常用資料夾\n  agenticos --files favorites\n  agenticos --files favorite-add 目錄\n  agenticos --files favorite-remove 路徑";
 
 struct Entry {
     name: OsString,
@@ -402,7 +402,7 @@ fn list_trash(start: usize, out: &mut impl Write, ui: bool) -> io::Result<()> {
         start.min(last / PAGE * PAGE)
     };
     if ui {
-        writeln!(out, "T\t{start}\t{total}")?;
+        writeln!(out, "T\t{start}\t{total}\ttrash_empty")?;
     }
     for item in items.into_iter().skip(start).take(PAGE) {
         let name = label(&item.name);
@@ -549,6 +549,19 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool) -> io::Result<()> 
             Ok(())
         }
         [cmd] if cmd == "trash-list" => list_trash(0, out, ui),
+        [cmd, confirm] if cmd == "trash-empty" && confirm == "--yes" => {
+            let result = trash::empty()?;
+            if ui {
+                writeln!(out, "X\t{}\t{}", result.removed, result.errors)?;
+            } else {
+                writeln!(out, "已移除 {} 項，錯誤 {}。", result.removed, result.errors)?;
+                if result.errors > 0 {
+                    out.flush()?;
+                    return Err(io::Error::other("垃圾桶清空未完成"));
+                }
+            }
+            Ok(())
+        }
         [cmd, start] if cmd == "trash-list" => {
             let start = start
                 .to_str()

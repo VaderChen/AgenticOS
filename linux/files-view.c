@@ -26,7 +26,7 @@
 enum { PAGE = 24, ROW = 32, TOP = 76, DIRECTORY_TOP = 106, OUTPUT_BYTES = 64 * 1024, NAME = 256 };
 enum { PREVIEW_TOP = 52, PREVIEW_EDGE = 18, PREVIEW_FOOT = 56, IMAGE_W = 1600, IMAGE_H = 1200 };
 enum Request { LIST, MOUNT_LOCATION, FOLDERS, PREVIEW, OPEN_LINK, ADJACENT_PAGE, CHANGE, COPY_ITEM, MOVE_ITEM, TRASH_LIST,
-               TRASH_ITEM, RESTORE_ITEM, SEARCH_FILES, INFO_ITEM, INFO_USAGE, ZIP_LIST, ZIP_PACK, ZIP_UNPACK, FAVORITES };
+               TRASH_ITEM, TRASH_EMPTY, RESTORE_ITEM, SEARCH_FILES, INFO_ITEM, INFO_USAGE, ZIP_LIST, ZIP_PACK, ZIP_UNPACK, FAVORITES };
 enum View { BROWSER, TEXT, IMAGE, PREVIEW_ITEM, NEW_FOLDER, RENAME, LOCATION_FORM, TRASH, SEARCH_FORM, SEARCH_RESULTS, PROPERTIES, ZIP_CONTENT };
 enum SearchAction { SEARCH_STAY, SEARCH_BACK, SEARCH_EDIT, SEARCH_OPEN, SEARCH_PEEK, SEARCH_LOCATE, SEARCH_INFO };
 enum ScrollTarget { SCROLL_NONE, SCROLL_FILES, SCROLL_TREE };
@@ -88,12 +88,13 @@ struct Files {
   struct ImagePreview image;
   size_t bytes, start, total;
   size_t list_offset, search_return_top;
-  uint64_t last_pick, transfer_revision;
+  uint64_t last_pick, transfer_revision, trash_revision, trash_removed, trash_errors;
   int count, selection, top, visible, text_scroll, text_end, preview_w, preview_h;
   unsigned notice, list_notice;
   bool finished, truncated, request_cancelled, home_request, mount_scan;
   bool search_stopped, search_done, search_limited, search_partial, search_edit_results, search_preview;
   bool search_from_trash, tree_refresh;
+  bool trash_empty_supported, trash_confirm, trash_confirm_erase, trash_report;
   int match_count, match_capacity;
   int tree_parent, tree_after;
   struct ScrollBarInput main_scroll;
@@ -118,7 +119,7 @@ static struct {
   struct Favorite favorites[FAVORITES_LIMIT];
   char transfer_path[PATH_MAX], transfer_label[NAME * 3];
   char menu_path[PATH_MAX], menu_label[NAME * 3];
-  uint64_t transfer_revision;
+  uint64_t transfer_revision, trash_revision;
   int tree_count, tree_top, menu_index, favorite_count;
   struct ScrollBarInput tree_scroll;
   enum ListingAPI listing_api;
@@ -317,6 +318,9 @@ static void trash_page(size_t start_at) {
   char position[24];
   snprintf(position, sizeof position, "%zu", start_at);
   if (start(TRASH_LIST, "trash-list", position, NULL)) {
+    files->trash_revision = workspace.trash_revision;
+    files->trash_report = false;
+    files->list_notice = 0;
     if (!start_at) scroll_bar_show(&files->main_scroll,hal.millis());
     if (files->view != TRASH) {
       files->count = 0;
@@ -325,6 +329,18 @@ static void trash_page(size_t start_at) {
     }
     files->view = TRASH;
   }
+}
+
+static void finish_empty_trash(const uint64_t *counts, unsigned notice) {
+  workspace.trash_revision++;
+  trash_page(0);
+  if (counts) {
+    files->trash_report = true;
+    files->trash_removed = counts[0];
+    files->trash_errors = counts[1];
+  }
+  if (files->child > 0) files->list_notice = notice;
+  else if (notice) notify(notice);
 }
 
 static void page(size_t start_at) {
@@ -388,6 +404,8 @@ static void dispose_tab(void) {
       break;
     case FAVORITES:
       workspace.favorites_checked = false;
+      break;
+    case TRASH_EMPTY:
       break;
     default:
       workspace.tree_dirty = true;
@@ -607,6 +625,7 @@ static bool listing(char *header, char *body, enum ListFormat format) {
     count++;
   }
   if (body && *body) return false;
+  if (trash) files->trash_empty_supported = header && !strcmp(header,"trash_empty");
   if (!trash) {
     record_visit(directory);
     snprintf(files->dir,sizeof files->dir,"%s",directory);
@@ -807,6 +826,14 @@ static void response(void) {
   }
   char *body = files->output;
   char *header = strsep(&body, "\n");
+  if (files->request == TRASH_EMPTY) {
+    uint64_t counts[2];
+    if (!strncmp(header,"X\t",2) && file_wire_numbers(header+2,counts,2))
+      finish_empty_trash(counts,0);
+    else
+      finish_empty_trash(NULL,!strncmp(header,"E\t",2) ? error_message(header+2) : T_files_io);
+    return;
+  }
   if (files->request == FAVORITES) {
     if (!strcmp(header,"E\tinvalid") && !workspace.favorites_usable) { notify(0); return; }
     notify(!strncmp(header,"E\t",2) ? error_message(header+2) :
@@ -902,7 +929,9 @@ static void response(void) {
       files->mount_scan = files->child > 0 && !files->request_cancelled;
     }
   } else if (files->request == TRASH_LIST && !strncmp(header,"T\t",2) && listing(header+2,body,LIST_TRASH)) {
-    notify(0);
+    unsigned notice = files->list_notice;
+    files->list_notice = 0;
+    notify(notice);
   } else if (decoding_preview() && !strncmp(header, "V\t", 2) && body) {
     char *text = strdup(body);
     if (!text) { notify(T_files_io); return; }
@@ -1096,6 +1125,7 @@ static void poll_tab(void) {
     files->request_cancelled = false;
     files->mount_scan = false;
     if (files->request == LIST) { free(files->list_path); files->list_path = NULL; }
+    if (files->request == TRASH_EMPTY) finish_empty_trash(NULL,T_files_io);
     desktop_invalidate();
   } else if (files->request == SEARCH_FILES) {
     if (!files->search_stopped && !files->notice &&
@@ -1107,6 +1137,8 @@ static void poll_tab(void) {
     desktop_invalidate();
   } else if (result > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0 && files->finished) {
     response();
+  } else if (files->request == TRASH_EMPTY) {
+    finish_empty_trash(NULL,T_files_io);
   } else {
     if (files->request == LIST) { free(files->list_path); files->list_path = NULL; }
     files->history_target = 0;
@@ -1133,6 +1165,7 @@ void files_poll(void) {
     pid_t reaped = waitpid(tab->child,NULL,WNOHANG);
     if (reaped > 0 || (reaped < 0 && errno == ECHILD)) {
       *next = tab->closed_next;
+      if (tab->request == TRASH_EMPTY) workspace.trash_revision++;
       if (tab->stream >= 0) close(tab->stream);
       free(tab);
     } else {
@@ -1142,6 +1175,10 @@ void files_poll(void) {
   for (int i = 0; i < tab_count; i++) {
     files = tabs[i];
     poll_tab();
+    if (files->child <= 0 && files->view == TRASH && files->trash_revision != workspace.trash_revision) {
+      files->trash_confirm = false;
+      trash_page(0);
+    }
   }
   files = tab_count ? tabs[active_tab] : NULL;
   if (!workspace.tree_reader && workspace.tree_dirty && !closed_tabs && files) {
@@ -1696,12 +1733,33 @@ static bool can_restore(void) {
   return files->view == TRASH && files->selection >= 0 && *files->entries[files->selection].original;
 }
 
+static bool can_empty_trash(void) {
+  if (!files || files->view != TRASH || files->child > 0 || !files->total || !files->trash_empty_supported)
+    return false;
+  for (int i = 0; i < tab_count; ++i)
+    if (tabs[i]->child > 0 && tabs[i]->request == TRASH_EMPTY) return false;
+  for (const struct Files *tab = closed_tabs; tab; tab = tab->closed_next)
+    if (tab->request == TRASH_EMPTY) return false;
+  return true;
+}
+
+static void end_trash_confirmation(bool erase) {
+  files->trash_confirm = false;
+  if (erase && can_empty_trash()) {
+    if (start(TRASH_EMPTY,"trash-empty","--yes",NULL)) {
+      files->trash_report = false;
+      for (int i = 0; i < tab_count; ++i) tabs[i]->trash_confirm = false;
+    }
+  }
+  desktop_invalidate();
+}
+
 static void restore_entry(void) {
   if (can_restore()) start(RESTORE_ITEM, "restore", files->entries[files->selection].name, NULL);
 }
 
 bool files_context(int x, int y, int w, int h) {
-  if (!files) return false;
+  if (!files || files->trash_confirm) return false;
   bool search = files->view == SEARCH_RESULTS;
   bool browser = files->view == BROWSER;
   if ((!search && !browser && files->view != TRASH) ||
@@ -1720,7 +1778,7 @@ bool files_context(int x, int y, int w, int h) {
 bool files_folder_context(int x, int y, int w, int h) {
   workspace.menu_path[0] = 0;
   workspace.menu_shortcut = false;
-  if (!files || content_left(w)==12 || (files->view!=BROWSER && files->view!=TRASH)) return false;
+  if (!files || files->trash_confirm || content_left(w)==12 || (files->view!=BROWSER && files->view!=TRASH)) return false;
   int row = list_view_hit(folder_rows(h),x,y);
   if (row < 0) return false;
   int index = workspace.tree_top+row-shortcut_rows();
@@ -1865,7 +1923,7 @@ void files_folder_action(enum FolderAction action) {
 }
 
 bool files_can_transfer(enum FileAction action) {
-  if (!files) return false;
+  if (!files || files->trash_confirm) return false;
   if (action == FILE_FAVORITE) {
     char path[PATH_MAX];
     return favorite_available() && selected_folder_path(path);
@@ -2001,6 +2059,7 @@ static void scroll_to(size_t goal) {
 }
 
 static bool file_pane(void) {
+  if (files->trash_confirm) return false;
   return files->view == BROWSER || files->view == TRASH || files->view == SEARCH_RESULTS ||
          files->view == PROPERTIES || files->view == ZIP_CONTENT;
 }
@@ -2072,7 +2131,7 @@ void files_scroll_tick(uint64_t now) {
 }
 
 void files_scroll_at(int x, int y, int w, int h, int lines) {
-  if (!files) return;
+  if (!files || files->trash_confirm) return;
   if (tree_pane(w) && hit(x,y,12,100,168,folder_rows(h).area.h)) {
     size_t last = scroll_last((size_t)sidebar_count(),(size_t)folder_rows(h).rows);
     workspace.tree_top = (int)scroll_step((size_t)workspace.tree_top,last,lines);
@@ -2084,7 +2143,7 @@ void files_scroll_at(int x, int y, int w, int h, int lines) {
 }
 
 void files_scroll(int lines) {
-  if (!files || !lines || (files->child > 0 && files->view != SEARCH_RESULTS &&
+  if (!files || files->trash_confirm || !lines || (files->child > 0 && files->view != SEARCH_RESULTS &&
       files->view != PROPERTIES && files->view != ZIP_CONTENT)) return;
   if (files->view == TEXT) {
     files->text_scroll += 20 * lines;
@@ -2172,8 +2231,32 @@ static void select_usage_item(int step) {
   desktop_invalidate();
 }
 
+static int empty_trash_width(void) { return label_button_width(tr(T_files_empty_trash),148); }
+
+static struct ControlRect empty_trash_button(int w) {
+  int width = empty_trash_width();
+  return (struct ControlRect){w-114-width,8,width,36};
+}
+
+static struct ControlRect trash_dialog(int w,int h) {
+  int width = w-36 < 484 ? w-36 : 484;
+  return (struct ControlRect){(w-width)/2,(h-174)/2,width,174};
+}
+
+static struct ControlRect trash_choice(int w,int h,bool erase) {
+  struct ControlRect box = trash_dialog(w,h);
+  int width = erase ? empty_trash_width() : 106;
+  int right = box.x+box.w-16;
+  return (struct ControlRect){right-width-(erase ? 0 : empty_trash_width()+8),box.y+120,width,36};
+}
+
 void files_tap(int x, int y, int w, int h) {
   if (!files) return;
+  if (files->trash_confirm) {
+    if (control_contains(trash_choice(w,h,false),x,y)) end_trash_confirmation(false);
+    else if (control_contains(trash_choice(w,h,true),x,y)) end_trash_confirmation(true);
+    return;
+  }
   if (file_pane() && (files->child <= 0 || files->request == SEARCH_FILES ||
       files->view == PROPERTIES || files->view == ZIP_CONTENT) &&
       scrollbar_press(x,y,w,h)) return;
@@ -2231,6 +2314,12 @@ void files_tap(int x, int y, int w, int h) {
   int trash_action_x = left > 12 ? 12 : 146;
   int trash_action_y = left > 12 ? footer : trash_y;
   int navigation_width = left > 12 ? 168 : 128;
+  if (can_empty_trash() && control_contains(empty_trash_button(w),x,y)) {
+    files->trash_confirm = true;
+    files->trash_confirm_erase = false;
+    desktop_invalidate();
+    return;
+  }
   if (hit(x,y,12,trash_y,navigation_width,36)) { trash_page(0); return; }
   if (!trash && hit(x,y,left>12?12:280,left>12?8:trash_y,navigation_width,36)) { files_find(); return; }
   if (favorite_current() && control_contains(favorite_button(w),x,y)) {
@@ -2283,6 +2372,17 @@ void files_tap(int x, int y, int w, int h) {
 }
 
 bool files_key(unsigned key, bool down) {
+  if (files && files->trash_confirm) {
+    if (down) {
+      if (key == KEY_ESCAPE) end_trash_confirmation(false);
+      else if (key == KEY_ENTER || key == KEY_KP_ENTER) end_trash_confirmation(files->trash_confirm_erase);
+      else if (key == KEY_TAB || key == KEY_LEFT || key == KEY_RIGHT) {
+        files->trash_confirm_erase = key == KEY_TAB ? !files->trash_confirm_erase : key == KEY_RIGHT;
+        desktop_invalidate();
+      }
+    }
+    return true;
+  }
   if (files && files->view == ZIP_CONTENT && down) {
     if (key == KEY_ESCAPE || key == KEY_BACKSPACE) back_from_zip();
     else if (key == KEY_HOME) scroll_to(0);
@@ -2308,6 +2408,7 @@ bool files_key(unsigned key, bool down) {
     return true;
   }
   if (!files || !down || files->request_cancelled) return true;
+  if (files->child > 0 && files->request == TRASH_EMPTY) return true;
   if (preview_view() || (files->child > 0 && decoding_preview())) {
     if (key == KEY_SPACE || key == KEY_ESCAPE || key == KEY_BACKSPACE) back_from_preview();
     else if (preview_view() && (key == KEY_LEFT || key == KEY_RIGHT))
@@ -2773,6 +2874,10 @@ static void files_draw_body(int w, int h, bool folder_menu) {
       control_action(left>12?12:146,left>12?footer:trash_y,128,IC_DELETE,tr(T_files_send_to_trash),false);
     if (trash && !busy) control_action(left,8,108,IC_BACK,tr(T_back),false);
     if (!busy) control_action(w-104,8,92,IC_RELOAD,tr(T_hardware_refresh),false);
+    if (can_empty_trash()) {
+      struct ControlRect button = empty_trash_button(w);
+      control_action(button.x,button.y,button.w,IC_DELETE,tr(T_files_empty_trash),false);
+    }
     const enum Icon icons[] = {IC_COPY, IC_CUT, IC_PASTE};
     const unsigned captions[] = {T_clipboard_copy, T_clipboard_cut, T_clipboard_paste};
     for (enum FileAction action = FILE_COPY; action <= FILE_PASTE; action++) {
@@ -2849,6 +2954,11 @@ static void files_draw_body(int w, int h, bool folder_menu) {
   } else if (files->notice) {
     bool listing = files->view == BROWSER || files->view == TRASH;
     label(listing?content_left(w)+2:18,h-(listing?footer_space(w)-6:64),tr(files->notice),INK,1,w-18);
+  } else if (files->view == TRASH && files->trash_report) {
+    char report[180];
+    snprintf(report,sizeof report,"%s %" PRIu64 "  ·  %s %" PRIu64,
+             tr(T_files_trash_removed),files->trash_removed,tr(T_files_trash_errors),files->trash_errors);
+    label(content_left(w)+2,h-footer_space(w)+6,report,INK,1,w-18);
   } else if (can_restore()) {
     int x = content_left(w) + 2;
     label(x,h-footer_space(w)+6,files->entries[files->selection].original,DIM,1,w-18);
@@ -2857,6 +2967,15 @@ static void files_draw_body(int w, int h, bool folder_menu) {
     int x = content_left(w) + 2;
     label(x,h-footer_space(w)+6,verb,ACCENT,1,w-18);
     label(x+text_width(verb)+12,h-footer_space(w)+6,workspace.transfer_label,DIM,1,w-18);
+  }
+  if (files->trash_confirm) {
+    struct ControlRect box = trash_dialog(w,h);
+    struct ControlRect cancel = trash_choice(w,h,false), empty = trash_choice(w,h,true);
+    control_card(box.x,box.y,box.w,box.h);
+    label(box.x+16,box.y+17,tr(T_files_empty_trash),INK,2,box.x+box.w-16);
+    wrap(box.x+16,box.y+60,box.x+box.w-16,tr(T_files_trash_warning),box.y+57,box.y+113,DIM);
+    control_action(cancel.x,cancel.y,cancel.w,IC_CLOSE,tr(T_cancel_action),!files->trash_confirm_erase);
+    control_action(empty.x,empty.y,empty.w,IC_DELETE,tr(T_files_empty_trash),files->trash_confirm_erase);
   }
 }
 

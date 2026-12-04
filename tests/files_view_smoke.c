@@ -1221,6 +1221,67 @@ static void verify_mount_actions(const char *home) {
   assert(window_focus() == WIN_FILES);
 }
 
+static void verify_empty_trash(const char *home) {
+  windows_size(WIDTH,HEIGHT-LINUX_STATUS_HEIGHT);
+  window_open(WIN_FILES);
+  files_open();
+  finish();
+  char folder[PATH_MAX], target[PATH_MAX], link[PATH_MAX];
+  assert(snprintf(folder,sizeof folder,"%s/清空測試",home)>0);
+  assert(snprintf(target,sizeof target,"%s/垃圾桶外保留.txt",home)>0);
+  assert(snprintf(link,sizeof link,"%s/外部連結",folder)>0);
+  FILE *kept = fopen(target,"w");
+  assert(kept && fputs("保留外部資料",kept)>=0 && !fclose(kept));
+  struct stat owner;
+  assert(!stat(home,&owner));
+  assert(!mkdir(folder,0755) && !chown(folder,owner.st_uid,owner.st_gid));
+  assert(!symlink(target,link));
+  list(home,0);
+  finish();
+  render(NULL);
+  select_name("清空測試");
+  files_transfer(FILE_TRASH);
+  finish();
+  assert(!files->notice && access(folder,F_OK)<0 && errno==ENOENT);
+  trash_page(0);
+  finish();
+  size_t total = files->total;
+  assert(total > 0 && can_empty_trash());
+  struct Files *main_tab = files;
+
+  new_tab(home);
+  finish();
+  trash_page(0);
+  finish();
+  struct Files *other_tab = files;
+  assert(other_tab->total == total);
+  select_tab(0);
+  render(NULL);
+  const struct Window *window = window_get(WIN_FILES);
+  struct ControlRect button = empty_trash_button(window->w-4);
+  tap_browser(button);
+  assert(files->trash_confirm && !files->trash_confirm_erase && !files->child);
+  render(getenv("AOS_EMPTY_TRASH_CONFIRM_SCREENSHOT"));
+  menu_key(KEY_ENTER);
+  assert(!files->trash_confirm && !files->child && files->total == total);
+  tap_browser(button);
+  menu_key(KEY_ESCAPE);
+  assert(!files->trash_confirm && !files->child && files->total == total);
+  tap_browser(button);
+  menu_key(KEY_RIGHT);
+  assert(files->trash_confirm_erase && !files->child);
+  menu_key(KEY_ENTER);
+  assert(!files->trash_confirm && files->request == TRASH_EMPTY && files->child > 0);
+  finish();
+  assert(files == main_tab && !files->notice && !files->total && !can_empty_trash());
+  assert(files->trash_report && files->trash_removed == total && !files->trash_errors);
+  assert(!access(target,F_OK));
+  render(getenv("AOS_EMPTY_TRASH_RESULT_SCREENSHOT"));
+  select_tab(1);
+  finish();
+  assert(files == other_tab && !files->notice && !files->total);
+}
+
 int main(int argc, char **argv) {
   assert(argc == 2);
   const char *home = argv[1];
@@ -1422,6 +1483,13 @@ int main(int argc, char **argv) {
     files_key(KEY_ESCAPE,true);
     assert(!files && !window_get(WIN_FILES)->open);
     puts("磁碟狀態的掛載位置、用量排行、失效掛載與個人資料夾驗證通過。");
+  }
+  if (getenv("AOS_FILES_EMPTY_TRASH_SMOKE")) {
+    verify_empty_trash(home);
+    files_key(KEY_ESCAPE,true);
+    finish();
+    window_close(WIN_FILES);
+    puts("垃圾桶清空的取消優先、跨分頁刷新與符號連結保護驗證通過。");
   }
   puts(legacy ? "舊版檔案服務相容性及檔案視窗煙霧測試通過。" :
                  "檔案視窗的路徑與歷程、常用資料夾、排序、右鍵操作、ZIP、資訊、分頁、搜尋、預覽與縮放驗證通過。");

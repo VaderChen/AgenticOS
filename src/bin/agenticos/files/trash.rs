@@ -2,8 +2,8 @@
 use chrono::Local;
 use rustix::{
     fs::{
-        AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags, fstat, mkdirat, openat,
-        renameat_with, statat, unlinkat,
+        AtFlags, CWD, Dir, FileType, FlockOperation, Mode, OFlags, RenameFlags, flock, fstat,
+        mkdirat, openat, renameat_with, statat, unlinkat,
     },
     io::Errno,
 };
@@ -26,6 +26,7 @@ const DIRECTORY: OFlags = OFlags::RDONLY
     .union(OFlags::CLOEXEC);
 
 struct Trash {
+    root: File,
     files: File,
     info: File,
     location: PathBuf,
@@ -41,6 +42,7 @@ pub(super) struct Item {
     pub kind: char,
     trash: usize,
     stored_name: OsString,
+    staged: bool,
 }
 
 fn private_dir(parent: impl AsFd, name: &OsStr, create: bool) -> io::Result<File> {
@@ -127,6 +129,7 @@ impl Trash {
         Ok(Self {
             files: private_dir(&root, OsStr::new("files"), create)?,
             info: private_dir(&root, OsStr::new("info"), create)?,
+            root,
             location,
             base: base.to_owned(),
             home,
@@ -172,6 +175,7 @@ impl Trash {
     }
 
     fn put(&self, source: &impl AsFd, name: &OsStr, original: &Path) -> io::Result<()> {
+        let _lock = self.lock()?;
         if original.starts_with(&self.location) || self.location.starts_with(original) {
             return Err(ErrorKind::InvalidInput.into());
         }
@@ -239,12 +243,38 @@ impl Trash {
         Ok((original, date.to_owned()))
     }
 
-    fn key(&self, name: &OsStr) -> String {
+    fn key(&self, name: &OsStr, staged: bool) -> String {
         let mut h = Sha256::new();
         h.update(self.location.as_os_str().as_bytes());
         h.update([0]);
         h.update(name.as_bytes());
+        if staged {
+            h.update(b"\0erasing");
+        }
         format!("{:x}", h.finalize())
+    }
+
+    fn lock(&self) -> io::Result<File> {
+        let lock: File = openat(&self.root, ".", DIRECTORY, Mode::empty())?.into();
+        flock(&lock, FlockOperation::LockExclusive)?;
+        Ok(lock)
+    }
+
+    fn staging(&self, create: bool) -> io::Result<Option<File>> {
+        match private_dir(&self.root, OsStr::new(".agenticos-erasing"), create) {
+            Ok(dir) if mount_id(&dir)? == mount_id(&self.files)? => Ok(Some(dir)),
+            Ok(_) => Err(ErrorKind::CrossesDevices.into()),
+            Err(error) if !create && error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn active_entry(&self, name: &OsStr) -> io::Result<bool> {
+        match statat(&self.files, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(_) => Ok(true),
+            Err(Errno::NOENT) => Ok(false),
+            Err(error) => Err(error.into()),
+        }
     }
 }
 
@@ -351,42 +381,53 @@ fn locations() -> io::Result<Vec<Trash>> {
 fn collect(trash: &[Trash], only: Option<&OsStr>) -> io::Result<Vec<Item>> {
     let mut items = Vec::new();
     for (index, directory) in trash.iter().enumerate() {
-        for entry in Dir::read_from(&directory.files)? {
-            let entry = entry?;
-            let raw = entry.file_name().to_bytes();
-            if matches!(raw, b"." | b"..") {
-                continue;
-            }
-            let stored_name = OsString::from_vec(raw.to_vec());
-            let key = directory.key(&stored_name);
-            if only.is_some_and(|wanted| OsStr::new(&key) != wanted) {
-                continue;
-            }
-            let (original, date) = directory
-                .metadata(&stored_name)
-                .map_or((None, String::new()), |(path, date)| (Some(path), date));
-            let name = original
-                .as_ref()
-                .and_then(|path| path.file_name())
-                .unwrap_or(&stored_name)
-                .to_os_string();
-            let kind = match entry.file_type() {
-                FileType::Directory => 'd',
-                FileType::RegularFile => 'f',
-                FileType::Symlink => 'l',
-                _ => 'o',
-            };
-            items.push(Item {
-                name,
-                key,
-                original,
-                date,
-                kind,
-                trash: index,
-                stored_name,
-            });
-            if only.is_some() {
-                return Ok(items);
+        let staging = directory.staging(false).ok().flatten();
+        for (stored, staged) in [(&directory.files, false)]
+            .into_iter()
+            .chain(staging.iter().map(|dir| (dir, true)))
+        {
+            for entry in Dir::read_from(stored)? {
+                let entry = entry?;
+                let raw = entry.file_name().to_bytes();
+                if matches!(raw, b"." | b"..") {
+                    continue;
+                }
+                let stored_name = OsString::from_vec(raw.to_vec());
+                let key = directory.key(&stored_name, staged);
+                if only.is_some_and(|wanted| OsStr::new(&key) != wanted) {
+                    continue;
+                }
+                let metadata = if staged && directory.active_entry(&stored_name)? {
+                    Err(ErrorKind::AlreadyExists.into())
+                } else {
+                    directory.metadata(&stored_name)
+                };
+                let (original, date) =
+                    metadata.map_or((None, String::new()), |(path, date)| (Some(path), date));
+                let name = original
+                    .as_ref()
+                    .and_then(|path| path.file_name())
+                    .unwrap_or(&stored_name)
+                    .to_os_string();
+                let kind = match entry.file_type() {
+                    FileType::Directory => 'd',
+                    FileType::RegularFile => 'f',
+                    FileType::Symlink => 'l',
+                    _ => 'o',
+                };
+                items.push(Item {
+                    name,
+                    key,
+                    original,
+                    date,
+                    kind,
+                    trash: index,
+                    stored_name,
+                    staged,
+                });
+                if only.is_some() {
+                    return Ok(items);
+                }
             }
         }
     }
@@ -410,8 +451,19 @@ pub(super) fn open_item(key: &OsStr) -> io::Result<(File, Option<PathBuf>, Strin
         .into_iter()
         .next()
         .ok_or(ErrorKind::NotFound)?;
+    let directory = &trash[item.trash];
+    let staging = if item.staged {
+        directory.staging(false)?
+    } else {
+        None
+    };
+    let storage = if item.staged {
+        staging.as_ref().ok_or(ErrorKind::NotFound)?
+    } else {
+        &directory.files
+    };
     let file = openat(
-        &trash[item.trash].files,
+        storage,
         &item.stored_name,
         OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
@@ -426,7 +478,25 @@ pub(super) fn restore(key: &OsStr) -> io::Result<()> {
         .next()
         .ok_or(ErrorKind::NotFound)?;
     let directory = &trash[item.trash];
-    let path = item.original.ok_or(ErrorKind::InvalidData)?;
+    let _lock = directory.lock()?;
+    let staging = if item.staged {
+        directory.staging(false)?
+    } else {
+        None
+    };
+    let storage = if item.staged {
+        staging.as_ref().ok_or(ErrorKind::NotFound)?
+    } else {
+        &directory.files
+    };
+    if item.staged && directory.active_entry(&item.stored_name)? {
+        return Err(ErrorKind::AlreadyExists.into());
+    }
+    let original = item.original.ok_or(ErrorKind::InvalidData)?;
+    let (path, _) = directory.metadata(&item.stored_name)?;
+    if path != original {
+        return Err(ErrorKind::InvalidData.into());
+    }
     if trash.iter().any(|bin| path.starts_with(&bin.location)) {
         return Err(ErrorKind::InvalidInput.into());
     }
@@ -438,7 +508,7 @@ pub(super) fn restore(key: &OsStr) -> io::Result<()> {
     )?;
     let filename = path.file_name().ok_or(ErrorKind::InvalidData)?;
     renameat_with(
-        &directory.files,
+        storage,
         &item.stored_name,
         target,
         filename,
@@ -449,7 +519,122 @@ pub(super) fn restore(key: &OsStr) -> io::Result<()> {
         Trash::metadata_name(&item.stored_name),
         AtFlags::empty(),
     );
-    directory.files.sync_all()
+    storage.sync_all()
+}
+
+#[derive(Default)]
+pub(super) struct EmptyResult {
+    pub removed: usize,
+    pub errors: usize,
+}
+
+fn stored_names(dir: &File) -> io::Result<Vec<OsString>> {
+    let mut names = Vec::new();
+    for item in Dir::read_from(dir)? {
+        let item = item?;
+        let name = item.file_name().to_bytes();
+        if !matches!(name, b"." | b"..") {
+            names.push(OsString::from_vec(name.to_vec()));
+        }
+    }
+    Ok(names)
+}
+
+fn remove_entry(parent: &File, name: &OsStr, mount: u64) -> io::Result<()> {
+    match unlinkat(parent, name, AtFlags::empty()) {
+        Ok(()) | Err(Errno::NOENT) => return Ok(()),
+        Err(Errno::ISDIR) => (),
+        Err(error) => return Err(error.into()),
+    }
+    let directory: File = openat(parent, name, DIRECTORY, Mode::empty())?.into();
+    if mount_id(&directory)? != mount {
+        return Err(ErrorKind::CrossesDevices.into());
+    }
+    for item in Dir::read_from(&directory)? {
+        let item = item?;
+        let name = item.file_name().to_bytes();
+        if !matches!(name, b"." | b"..") {
+            remove_entry(&directory, OsStr::from_bytes(name), mount)?;
+        }
+    }
+    unlinkat(parent, name, AtFlags::REMOVEDIR)?;
+    Ok(())
+}
+
+fn remove_metadata(parent: &File, name: &OsStr) -> io::Result<()> {
+    match unlinkat(parent, name, AtFlags::empty()) {
+        Ok(()) | Err(Errno::NOENT) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+impl Trash {
+    fn erase_claimed(
+        &self,
+        staging: &File,
+        name: &OsStr,
+        mount: u64,
+        result: &mut EmptyResult,
+    ) -> io::Result<()> {
+        if let Err(error) = remove_entry(staging, name, mount) {
+            // 讓尚存內容回到原本的垃圾桶。名稱被占用時仍可從清單看到暫存項目。
+            let _ = renameat_with(staging, name, &self.files, name, RenameFlags::NOREPLACE);
+            return Err(error);
+        }
+        result.removed += 1;
+        if !self.active_entry(name)? {
+            remove_metadata(&self.info, &Self::metadata_name(name))?;
+        }
+        Ok(())
+    }
+
+    fn empty(&self, result: &mut EmptyResult) -> io::Result<()> {
+        let _lock = self.lock()?;
+        let mount = mount_id(&self.files)?;
+        if mount_id(&self.root)? != mount || mount_id(&self.info)? != mount {
+            return Err(ErrorKind::CrossesDevices.into());
+        }
+        let names = stored_names(&self.files)?;
+        let Some(staging) = self.staging(!names.is_empty())? else {
+            return Ok(());
+        };
+        let pending = stored_names(&staging)?;
+        if pending.is_empty() && names.is_empty() {
+            return Ok(());
+        }
+        for name in pending {
+            if self.erase_claimed(&staging, &name, mount, result).is_err() {
+                result.errors += 1;
+            }
+        }
+        for name in names {
+            // 先搬離一般垃圾桶，避免其他檔案管理員在刪除內容時把目錄還原。
+            match renameat_with(&self.files, &name, &staging, &name, RenameFlags::NOREPLACE) {
+                Ok(()) => {
+                    if self.erase_claimed(&staging, &name, mount, result).is_err() {
+                        result.errors += 1;
+                    }
+                }
+                Err(Errno::NOENT) => (),
+                Err(_) => result.errors += 1,
+            }
+        }
+        remove_metadata(&self.root, OsStr::new("directorysizes"))?;
+        staging.sync_all()?;
+        self.files.sync_all()?;
+        self.info.sync_all()?;
+        self.root.sync_all()
+    }
+}
+
+pub(super) fn empty() -> io::Result<EmptyResult> {
+    let mut result = EmptyResult::default();
+    for bin in locations()? {
+        if bin.empty(&mut result).is_err() {
+            result.errors += 1;
+        }
+    }
+    Ok(result)
 }
 
 #[cfg(test)]

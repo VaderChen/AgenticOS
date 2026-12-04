@@ -479,6 +479,8 @@ HTTPS 執行 HEAD 並回報狀態碼。SSH 驗證主機公鑰及登入，SFTP �
 
 CLI 可用 `agenticos --files trash 路徑` 移入垃圾桶，透過 `agenticos --files trash-list` 查詢項目識別碼，再執行 `agenticos --files restore 項目識別碼`。清單會合併個人垃圾桶與目前可存取的磁碟垃圾桶。原始位置紀錄缺失的項目會標為「原始位置不明」。
 
+在垃圾桶按「清空垃圾桶」，確認永久刪除後會在背景處理目前可存取的垃圾桶。確認視窗預設選取「取消」，可按 Esc 離開。完成後顯示移除項目數及錯誤數，同時重新載入其他垃圾桶分頁。CLI 對應命令為 `agenticos --files trash-empty --yes`，出現錯誤時回傳非零狀態。刪除資料夾時會移除符號連結本身，並保留其指向的外部檔案。遇到子掛載點時會保留該掛載內容及仍未移除的垃圾桶項目。[macOS 垃圾桶操作](https://support.apple.com/en-ie/guide/mac-help/mchlp1093/27/mac/27)
+
 點選「搜尋」或按 Ctrl+F、Command+F，可在目前資料夾及其子資料夾搜尋檔案和資料夾名稱。輸入名稱片段後按 Enter，搜尋不分大小寫。找到的項目會逐筆顯示，期間可捲動、停止搜尋、開啟項目或前往所在資料夾。搜尋沿用原生視窗的等待動畫，畫面最多顯示前 512 筆。終端機可用 `find . -iname '*報告*'` 依原生 Linux 語法搜尋。[Windows 檔案總管搜尋](https://support.microsoft.com/en-us/office/foundations-experiences/find-what-you-need-with-microsoft-search?ad=us&rs=en-001&ui=en-us) · [BusyBox find 手冊](https://busybox.net/BusyBox.html#find)
 
 搜尋依終端機帳號的權限列出檔名，符號連結本身可列為結果。遞迴搜尋跳過符號連結所指向的資料夾及 `/proc`、`/sys` 等核心資訊檔案系統。若部分位置無法讀取，會保留已找到的項目並顯示提示。
