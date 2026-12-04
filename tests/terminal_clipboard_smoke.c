@@ -23,13 +23,13 @@ static void wait_io(void) {
 
 static void wait_cell(struct Terminal *tty, int row, int col, unsigned expected) {
   uint64_t until = hal.millis() + 4000;
-  while (tty->cells[row % ROWS][col] != expected && hal.millis() < until) wait_io();
-  if (tty->cells[row % ROWS][col] != expected) {
+  while (tty->screen.cells[row % ROWS][col] != expected && hal.millis() < until) wait_io();
+  if (tty->screen.cells[row % ROWS][col] != expected) {
     fprintf(stderr, "第 %d 行第 %d 欄應為 U+%04x，實際為 U+%04x，PTY %d，程序 %d\n",
-            row, col, expected, tty->cells[row % ROWS][col], tty->master, tty->child);
-    for (int y = 0; y <= tty->line && y < 10; ++y) {
+            row, col, expected, tty->screen.cells[row % ROWS][col], tty->master, tty->child);
+    for (int y = 0; y <= tty->screen.line && y < 10; ++y) {
       for (int x = 0; x < tty->cols; ++x) {
-        uint32_t cp = tty->cells[y % ROWS][x];
+        uint32_t cp = tty->screen.cells[y % ROWS][x];
         if (cp && cp != WIDE_TRAIL) {
           char glyph[5];
           encode_cell(cp, glyph);
@@ -39,7 +39,7 @@ static void wait_cell(struct Terminal *tty, int row, int col, unsigned expected)
       fputc('\n', stderr);
     }
   }
-  assert(tty->cells[row % ROWS][col] == expected);
+  assert(tty->screen.cells[row % ROWS][col] == expected);
 }
 
 static void wait_file(const char *path, const char *text) {
@@ -102,13 +102,18 @@ static void check_raw_keys(struct Terminal *tty) {
   clipboard_copy("不應寫入 PTY");
   control(KEY_PASTE, false);
   control(KEY_SPACE, false);
-  char wire[2];
+  feed_text(tty,"\033[?1h");
+  key(KEY_UP);
+  feed_text(tty,"\033[?1l");
+  key(KEY_UP);
+  const char expected[] = "\026\0\033OA\033[A";
+  char wire[sizeof expected-1];
   struct pollfd event = {slave, POLLIN, 0};
   for (size_t i = 0; i < sizeof wire; ++i) {
     assert(poll(&event, 1, 1000) == 1);
     assert(read(slave, &wire[i], 1) == 1);
   }
-  assert(wire[0] == 22 && wire[1] == 0);
+  assert(!memcmp(wire,expected,sizeof wire));
   assert(close(slave) == 0 && close(tty->master) == 0);
   tty->master = -1;
   clipboard_clear();
@@ -117,7 +122,7 @@ static void check_raw_keys(struct Terminal *tty) {
 static void check_history(struct Terminal *tty) {
   tty->cols = 4;
   tty->rows = 3;
-  assert((tty->cells = calloc(ROWS, sizeof tty->cells[0])));
+  assert((tty->screen.cells = calloc(ROWS, sizeof tty->screen.cells[0])));
   feed_text(tty, "abc中D\r\n尾");
   terminal_select(12 + 2 * CELL_W, 7 + 2 * CELL_H, 150);
   assert(terminal_select_motion(12, 7, false));
@@ -128,14 +133,94 @@ static void check_history(struct Terminal *tty) {
   assert(!terminal_has_selection());
   for (int row = 0; row < 10; ++row) feed_text(tty, "\r\nkeep");
   terminal_scroll(false, 3);
-  int top = tty->anchor - tty->scrollback;
+  int top = tty->screen.anchor - tty->screen.scrollback;
   terminal_select(12, 8, 150);
   assert(terminal_select_motion(12 + 4 * CELL_W, 8, false));
   feed_text(tty, "\r\nnew");
-  assert(top == tty->anchor - tty->scrollback);
+  assert(top == tty->screen.anchor - tty->screen.scrollback);
   assert(terminal_copy_selection(text, sizeof text) && !strcmp(text, "keep"));
   for (int row = 0; row < ROWS; ++row) feed_text(tty, "\r\nnew");
   assert(!terminal_has_selection());
+}
+
+static void check_control_stream(struct Terminal *tty) {
+  release_screen(tty);
+  tty->cols = 12;
+  tty->rows = 6;
+  assert((tty->screen.cells = calloc(ROWS,sizeof tty->screen.cells[0])));
+  feed_text(tty,"shell\033[2;1H");
+  assert(!tty->screen.styles);
+  feed_text(tty,"\033[1;4;38;5;196;48;2;8;40;72mA\033[7mB\033[0mC");
+  struct TerminalStyle *styles = tty->screen.styles[1];
+  assert(styles[0].fg == (RGB_SET|0xff0000) && styles[0].bg == (RGB_SET|0x082848));
+  assert(styles[0].flags == (BOLD|UNDERLINE) && cell_background(styles[1]) == 0xff0000);
+  assert(!styles[2].fg && !styles[2].bg && !styles[2].flags);
+  feed_text(tty,"\033[3;1H\033[44m中\033[3;2H\033[X\033[0m");
+  assert(!tty->screen.cells[2][0] && !tty->screen.cells[2][1]);
+  assert(tty->screen.styles[2][0].bg == palette(4) && tty->screen.styles[2][1].bg == palette(4));
+  feed_text(tty,"\033[4;1Habcde\033[4;2H\033[2P\033[@!");
+  assert(tty->screen.cells[3][0]=='a' && tty->screen.cells[3][1]=='!' && tty->screen.cells[3][2]=='d');
+  feed_text(tty,"\033[5;1H12345678中YZ\033[5;1H\033[3P\033[6;1H123456789abc\033[D!\033[4;3H");
+  assert(tty->screen.cells[4][8]=='Z' && !tty->screen.cells[4][9]);
+  assert(tty->screen.cells[5][10]=='!' && tty->screen.cells[5][11]=='c');
+  clipboard_copy("保留剪貼簿");
+  feed_text(tty,"\033]52;c;YQ==\033\\\033PqIgnored\033\\\033[>2J");
+  char pasted[CLIPBOARD_CAPACITY];
+  assert(clipboard_paste(pasted) && !strcmp(pasted,"保留剪貼簿") && tty->screen.cells[0][0]=='s');
+  clipboard_clear();
+  terminal_select(12,8,160);
+  assert(terminal_select_motion(12+5*CELL_W,8,false));
+  feed_text(tty,"\033[?1049h\033[?25lA\r\nB\r\nC\r\nD\r\nE\033[2;4r\033[4;1H\n");
+  assert(tty->primary && tty->cursor_hidden && !terminal_has_selection());
+  assert(tty->screen.cells[0][0]=='A' && tty->screen.cells[1][0]=='C' && tty->screen.cells[2][0]=='D');
+  assert(!tty->screen.cells[3][0] && tty->screen.cells[4][0]=='E');
+  feed_text(tty,"\033[2;1H\033M\033(0lqk\033(BZ");
+  assert(tty->screen.cells[1][0]==0x250c && tty->screen.cells[1][1]==0x2500 && tty->screen.cells[1][3]=='Z');
+  assert(tty->screen.cells[2][0]=='C' && tty->screen.cells[4][0]=='E');
+  feed_text(tty,"\033[?25h\033[?1049l");
+  assert(!tty->primary && !tty->cursor_hidden && tty->screen.line==3 && tty->screen.col==2);
+  assert(terminal_copy_selection(pasted,sizeof pasted) && !strcmp(pasted,"shell"));
+  assert(tty->screen.styles[1][0].fg == (RGB_SET|0xff0000));
+  feed_text(tty,"\033[?1049h\033[6;12H!");
+  resize_terminal(tty,10,5);
+  assert(tty->screen.line == 4 && tty->screen.col == 9 && tty->screen.anchor == 0);
+  feed_text(tty,"\033[?1049l");
+  assert(tty->screen.cells[0][0]=='s' && tty->screen.line==3);
+  render(NULL);
+  const struct Window *window = window_get(WIN_TERMINAL);
+  int x = window->x+2+12+CELL_W+4;
+  int y = LINUX_STATUS_HEIGHT+window->y+36+TERMINAL_TAB_STRIP+7+CELL_H+18;
+  assert(resolved[y*WIDTH+x] == 0xff0000);
+  release_screen(tty);
+}
+
+static void wait_fullscreen(const struct Terminal *tty, bool active) {
+  uint64_t until = hal.millis()+5000;
+  while ((tty->primary != NULL) != active && hal.millis() < until) wait_io();
+  assert((tty->primary != NULL) == active);
+}
+
+static void check_vim(struct Terminal *tty) {
+  terminal_bytes(false,"tput colors > terminal-colors\r");
+  wait_file("/home/agenticos/terminal-colors","256\n");
+  terminal_bytes(false,"printf '%s\\n' 'AgenticOS 終端機' 'B 方向鍵測試' > terminal-demo; "
+                       "printf '\\033[2J\\033[H%s\\n' 'SHELL-HISTORY'; "
+                       "vim -Nu NONE -i NONE -n --noplugin -c 'set laststatus=2 termguicolors background=dark' "
+                       "-c 'hi StatusLine gui=NONE guifg=#ffffff guibg=#0958aa' "
+                       "-c 'hi NonText gui=NONE guifg=#809ac6' terminal-demo\r");
+  wait_fullscreen(tty,true);
+  wait_cell(tty,0,0,'A');
+  wait_cell(tty,1,0,'B');
+  assert(tty->primary->cells[0][0]=='S');
+  key(KEY_DOWN);
+  uint64_t until = hal.millis()+5000;
+  while (tty->screen.line != 1 && hal.millis() < until) wait_io();
+  assert(tty->screen.line == 1);
+  render(getenv("AOS_TERMINAL_VIM_SCREENSHOT"));
+  terminal_bytes(false,":q!\r");
+  wait_fullscreen(tty,false);
+  wait_cell(tty,0,0,'S');
+  puts("Vim 全螢幕、方向鍵、256 色能力與 Shell 畫面還原均通過。");
 }
 
 static void check_tabs(struct Terminal *first) {
@@ -167,14 +252,14 @@ static void check_tabs(struct Terminal *first) {
   control(KEY_PAGEUP,false);
   assert(terminal_current(false) == first && !first->unread);
   terminal_scroll(false,5);
-  int scrollback = first->scrollback;
+  int scrollback = first->screen.scrollback;
   assert(scrollback == 5);
   control(KEY_PAGEDOWN,false);
-  assert(terminal_current(false) == second && !second->scrollback);
+  assert(terminal_current(false) == second && !second->screen.scrollback);
   strip = terminal_tabs_layout(window->w-4);
   struct ControlRect first_rect = tab_rect(strip,0);
   assert(linux_surface_tap(x+first_rect.x+10,y+12,WIDTH,HEIGHT));
-  assert(terminal_current(false) == first && first->scrollback == scrollback);
+  assert(terminal_current(false) == first && first->screen.scrollback == scrollback);
   terminal_bytes(false,"echo \"$tab_state\" > terminal-tab-kept\r");
   wait_file("/home/agenticos/terminal-tab-kept","first\n");
 
@@ -214,6 +299,7 @@ int main(int argc, char **argv) {
   struct Terminal *tty = append_tab();
   assert(tty);
   check_history(tty);
+  check_control_stream(tty);
   render(NULL);
   check_raw_keys(tty);
   terminal_open(false, NULL);
@@ -278,6 +364,7 @@ int main(int argc, char **argv) {
   linux_surface_key(KEY_RIGHT_SUPER, false);
   key(KEY_ENTER);
   wait_file("/home/agenticos/command-result", "command\n");
+  if (getenv("AOS_TERMINAL_CHECK_VIM")) check_vim(tty);
 
   terminal_bytes(false, "exit\r");
   uint64_t until = hal.millis() + 4000;

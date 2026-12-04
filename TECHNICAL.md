@@ -479,6 +479,8 @@ CLI 可用 `agenticos --files trash 路徑` 移入垃圾桶，透過 `agenticos 
 
 點分頁列的加號或按 Ctrl+Shift+T，可開啟新的 Shell，最多八個分頁。Ctrl+Page Up／Page Down 可切換分頁，Ctrl+Shift+W 關閉目前分頁。Command+T／W 也可新增或關閉分頁。各分頁從一般帳號的家目錄啟動，分別保留 Shell、輸出紀錄和選取範圍。背景分頁仍可執行，收到新輸出時會顯示圓點。關閉分頁會結束對應的 Shell，關閉終端機視窗會結束其中所有分頁。
 
+終端機使用 `TERM=xterm-256color` 與 `COLORTERM=truecolor`，可顯示 256 色、RGB 前景與背景、粗體、底線及反相。Vim 等程式可使用獨立的全螢幕畫面。結束後會回到原本的 Shell 畫面與捲動紀錄。[XTerm 控制序列](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html)
+
 拖曳可選取終端機輸出，按 Ctrl+Shift+C 或右鍵選「複製」可送到系統剪貼簿。按 Ctrl+Shift+V、Shift+Insert 或右鍵選「貼上」。也可以用 Command+C 或 Command+V。Ctrl+C 會中斷前景程序，Ctrl+V 交給終端機程序。貼上只送出第一行，按 Enter 才會送出命令。用滾輪或 Shift+PageUp、Shift+PageDown 可翻看先前輸出。Shell 結束後仍可複製輸出，點視窗底部的提示可重開工作階段。[GNOME 終端機剪貼簿操作](https://help.gnome.org/gnome-terminal/txt-copy-paste.html)
 
 ### 活動監視器
