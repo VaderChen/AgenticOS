@@ -1344,6 +1344,7 @@ bool files_folder_can(enum FolderAction action) {
   }
 }
 
+const char *files_folder_label(void) { return workspace.menu_label; }
 const char *files_folder_path(void) { return workspace.menu_path; }
 static void prepare_transfer(const char *path, const char *label, bool cut) {
   snprintf(workspace.transfer_path,sizeof workspace.transfer_path,"%s",path);

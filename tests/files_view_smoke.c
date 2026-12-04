@@ -1,6 +1,7 @@
 /* 用正式畫布和非特權子程序測試檔案視窗。測試容器需有自己的 agenticos 帳號及示範目錄。 */
 #undef NDEBUG
 #include "../linux/files-view.c"
+#include "../linux/clipboard.h"
 #include "../linux/font.h"
 #include <assert.h>
 #include <poll.h>
@@ -9,7 +10,6 @@
 
 enum { WIDTH = 960, HEIGHT = 600 };
 static uint32_t screen[WIDTH * HEIGHT], resolved[WIDTH * HEIGHT];
-static char clipboard_value[PATH_MAX];
 void occlusion_begin(uint32_t *, int, int);
 void occlusion_finish(uint32_t *);
 
@@ -18,26 +18,6 @@ static uint64_t milliseconds(void) {
   assert(!clock_gettime(CLOCK_MONOTONIC, &time));
   return (uint64_t)time.tv_sec * 1000 + (uint64_t)time.tv_nsec / 1000000;
 }
-const Hardware hal = {.millis = milliseconds};
-void hardware_close(void) {}
-void bluetooth_close(void) {}
-void app_view_close(void) {}
-void browser_close(void) {}
-void terminal_close(bool vault) { assert(!vault); }
-void vault_view_close(void) {}
-void process_view_reset(void) {}
-bool provider_close(void) { return true; }
-bool power_waiting(void) { return false; }
-const char *app_view_title(void) { return ""; }
-bool app_view_prepare_web(int w, int h) { (void)w; (void)h; return false; }
-bool keyboard_visible(void) { return false; }
-char *plan_editor(void) { return NULL; }
-int linux_edit_target(void) { return 0; }
-bool app_opened(void) { return false; }
-char *app_input(void) { return NULL; }
-char *console_input(void) { return NULL; }
-void app_language_changed(void) {}
-void clipboard_copy(const char *text) { snprintf(clipboard_value,sizeof clipboard_value,"%s",text); }
 
 static void finish(void) {
   uint64_t until = milliseconds() + 6000;
@@ -54,9 +34,7 @@ static void draw(enum WinId id, int w, int h) {
   files_draw(w, h);
 }
 
-static void render(const char *name) {
-  occlusion_begin(screen, WIDTH, HEIGHT);
-  windows_draw(draw);
+static void save_frame(const char *name) {
   occlusion_finish(resolved);
   if (!name) return;
   FILE *output = fopen(name, "wb");
@@ -67,6 +45,11 @@ static void render(const char *name) {
     fputc(rgb>>16&255,output); fputc(rgb>>8&255,output); fputc(rgb&255,output);
   }
   assert(!fclose(output));
+}
+static void render(const char *name) {
+  occlusion_begin(screen, WIDTH, HEIGHT);
+  windows_draw(draw);
+  save_frame(name);
 }
 
 static void select_name(const char *name) {
@@ -451,7 +434,8 @@ static void verify_properties(const char *home) {
   const struct Window *window = window_get(WIN_FILES);
   int w = window->w-4, h = window->h-40-FILES_TAB_STRIP;
   files_tap(22,h-28,w,h);
-  assert(!strcmp(clipboard_value,path));
+  char clipboard_value[CLIPBOARD_CAPACITY];
+  assert(clipboard_paste(clipboard_value) && !strcmp(clipboard_value,path));
   files_key(KEY_END,true);
   assert(files->info->top > 0);
   files_key(KEY_ESCAPE,true);
@@ -571,12 +555,28 @@ static void verify_zip_ui(const char *home) {
   assert(!stat(path,&entry) && S_ISREG(entry.st_mode));
 }
 
-static void open_tree_menu(int index, int w, int h) {
+static void open_tree_menu(int index, int h) {
   struct ListView list = folder_rows(h);
   int row = index-workspace.tree_top;
   assert(index >= 0 && row >= 0 && row < list.rows);
   struct ControlRect position = list_view_row(list,row);
-  assert(files_folder_context(position.x+55,position.y+12,w,h));
+  const struct Window *window = window_get(WIN_FILES);
+  linux_pointer(window->x+2+position.x+55,
+                LINUX_STATUS_HEIGHT+window->y+36+FILES_TAB_STRIP+position.y+12,false,true);
+  linux_pointer_context();
+  assert(*files_folder_path());
+}
+
+static void menu_key(unsigned key) {
+  assert(linux_surface_key(key,true));
+  linux_surface_key(key,false);
+}
+
+static void choose_tree_action(enum FolderAction action) {
+  assert(files_folder_can(action));
+  for (int row = 0; row <= (int)action; ++row)
+    if (files_folder_can((enum FolderAction)row)) menu_key(KEY_DOWN);
+  menu_key(KEY_ENTER);
 }
 
 static void verify_tabs_and_folder_menu(const char *home) {
@@ -592,9 +592,10 @@ static void verify_tabs_and_folder_menu(const char *home) {
   size_t location = files->start+(size_t)files->top;
   assert(location > 0);
 
-  open_tree_menu(0,w,h);
+  open_tree_menu(0,h);
   assert(!strcmp(files_folder_path(),home) && files_folder_can(FOLDER_TAB));
   assert(!files_folder_can(FOLDER_RENAME) && !files_folder_can(FOLDER_TRASH));
+  menu_key(KEY_ESCAPE);
   pick_folder(0,true,w,h);
   assert(initial->child > 0 && workspace.tree_reader == initial);
   struct TabStrip strip = tabs_layout(w);
@@ -612,16 +613,26 @@ static void verify_tabs_and_folder_menu(const char *home) {
   assert(files->start+(size_t)files->top == location);
 
   int documents = folder_index("Documents");
-  open_tree_menu(documents,w,h);
+  open_tree_menu(documents,h);
   assert(strstr(files_folder_path(),"/Documents") && files_folder_can(FOLDER_COPY_PATH));
-  files_folder_action(FOLDER_TAB);
+  assert(!strcmp(files_folder_label(),"Documents"));
+  char clipboard_value[CLIPBOARD_CAPACITY];
+  choose_tree_action(FOLDER_COPY_PATH);
+  assert(clipboard_paste(clipboard_value) && !strcmp(clipboard_value,files_folder_path()));
+  assert(files == initial && !strcmp(files->dir,home));
+  open_tree_menu(documents,h);
+  menu_key(KEY_DOWN);
+  menu_key(KEY_DOWN);
+  occlusion_begin(screen,WIDTH,HEIGHT);
+  linux_surface_draw(WIDTH,HEIGHT-LINUX_STATUS_HEIGHT);
+  save_frame(getenv("AOS_FILES_FOLDER_MENU_SCREENSHOT"));
+  menu_key(KEY_ENTER);
   finish();
   assert(tab_count == 3 && files!=second && files!=initial && strstr(files->dir,"/Documents"));
   struct Files *document_tab = files;
   render(getenv("AOS_FILES_TABS_SCREENSHOT"));
-  open_tree_menu(folder_index("Downloads"),w,h);
-  assert(files_folder_can(FOLDER_NEW));
-  files_folder_action(FOLDER_NEW);
+  open_tree_menu(folder_index("Downloads"),h);
+  choose_tree_action(FOLDER_NEW);
   assert(files_editor() && strstr(files->selected_path,"/Downloads"));
   snprintf(files_editor(),PATH_MAX,"從右鍵建立");
   files_accept();
@@ -635,12 +646,12 @@ static void verify_tabs_and_folder_menu(const char *home) {
   finish();
   pick_folder(folder_index("Downloads"),true,w,h);
   finish();
-  open_tree_menu(folder_index("從右鍵建立"),w,h);
-  files_folder_action(FOLDER_OPEN);
+  open_tree_menu(folder_index("從右鍵建立"),h);
+  choose_tree_action(FOLDER_OPEN);
   finish();
   assert(!strcmp(files->dir,created));
-  open_tree_menu(folder_index("從右鍵建立"),w,h);
-  files_folder_action(FOLDER_RENAME);
+  open_tree_menu(folder_index("從右鍵建立"),h);
+  choose_tree_action(FOLDER_RENAME);
   assert(files_editor());
   snprintf(files_editor(),PATH_MAX,"重新命名");
   files_accept();
@@ -653,11 +664,11 @@ static void verify_tabs_and_folder_menu(const char *home) {
   finish();
   pick_folder(folder_index("Downloads"),true,w,h);
   finish();
-  open_tree_menu(folder_index("重新命名"),w,h);
-  files_folder_action(FOLDER_COPY);
+  open_tree_menu(folder_index("重新命名"),h);
+  choose_tree_action(FOLDER_COPY);
   assert(!strcmp(workspace.transfer_path,renamed) && !workspace.cut);
-  open_tree_menu(folder_index("Documents"),w,h);
-  files_folder_action(FOLDER_PASTE);
+  open_tree_menu(folder_index("Documents"),h);
+  choose_tree_action(FOLDER_PASTE);
   finish();
   assert(snprintf(created,sizeof created,"%s/Documents/重新命名",home)>0 && !stat(created,&status));
   render(NULL);
@@ -665,8 +676,8 @@ static void verify_tabs_and_folder_menu(const char *home) {
   finish();
   pick_folder(folder_index("Downloads"),true,w,h);
   finish();
-  open_tree_menu(folder_index("重新命名"),w,h);
-  files_folder_action(FOLDER_TRASH);
+  open_tree_menu(folder_index("重新命名"),h);
+  choose_tree_action(FOLDER_TRASH);
   finish();
   assert(!files->notice && strstr(files->dir,"/Downloads") && stat(renamed,&status)<0 && errno==ENOENT);
 
@@ -868,5 +879,5 @@ int main(int argc, char **argv) {
   verify_collections(home);
   files_key(KEY_ESCAPE, true);
   assert(!files && !window_get(WIN_FILES)->open);
-  puts("檔案視窗的 ZIP 建立、瀏覽與解壓縮，以及取得資訊、分頁、搜尋、預覽與縮放驗證通過。");
+  puts("檔案視窗的目錄樹右鍵操作、ZIP、取得資訊、分頁、搜尋、預覽與縮放驗證通過。");
 }
