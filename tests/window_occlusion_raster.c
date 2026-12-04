@@ -23,7 +23,7 @@ void occlusion_begin(uint32_t *panel, int w, int h) {
   layer_count = layer_rgba = 0;
   layer_blended = layer_refresh_pending = false;
   linux_protect_browser_frame();
-  browser_damage = (struct Region){0};
+  browser_damage.count = 0;
   memset(panel, 0, (size_t)w * h * sizeof *panel);
   rect(0, 0, width, height, NAV);
 }
@@ -76,9 +76,9 @@ void occlusion_finish(uint32_t *out) {
       out[(size_t)y * width + x] = linux_display_pixel(x, y);
 }
 
-struct Region occlusion_take_browser_damage(void) {
-  struct Region damage = browser_damage;
-  browser_damage = (struct Region){0};
+struct DamageRegions occlusion_take_browser_damage(void) {
+  struct DamageRegions damage = browser_damage;
+  browser_damage.count = 0;
   return damage;
 }
 

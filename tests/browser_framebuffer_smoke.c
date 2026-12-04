@@ -26,11 +26,12 @@ static bool visible = true;
 static bool screen_awake = true;
 static unsigned redraws;
 static bool retain_frame;
-static struct Region refreshed;
+static struct DamageRegions refreshed;
 bool window_content_visible(enum WinId id) { assert(id == WIN_BROWSER); return visible; }
 bool linux_screen_awake(void) { return screen_awake; }
 void desktop_invalidate(void) { redraws++; }
-bool linux_refresh_browser_frame(const uint32_t *frame, unsigned w, unsigned h, const struct Region *damage) {
+bool linux_refresh_browser_frame(const uint32_t *frame, unsigned w, unsigned h,
+                                 const struct DamageRegions *damage) {
   assert(frame == pixels && w == W && h == H);
   refreshed = *damage;
   return retain_frame;
@@ -75,7 +76,7 @@ static void acknowledge(void) {
   pthread_mutex_lock(&lock);
   assert(changed && eventfd_read(update_fd, &n) == 0 && n == 1);
   changed = false;
-  frame_damage = (struct Region){0};
+  frame_damage.count = 0;
   pthread_mutex_unlock(&lock);
 }
 
@@ -162,12 +163,17 @@ static void check_damage_updates(void) {
   put(&color, sizeof color);
   expected[68][42] = color;
   take(10);
+  update(184, 91, 1, 1, 0);
+  put(&color, sizeof color);
+  expected[91][184] = color;
+  take(10);
   browser_poll();
-  assert(redraws == before && refreshed.x == 13 && refreshed.y == 17 &&
-         refreshed.w == 30 && refreshed.h == 52);
-  refreshed = (struct Region){0};
+  const struct Region areas[] = {{13, 17, 30, 52}, {184, 91, 1, 1}};
+  assert(redraws == before && refreshed.count == 2 &&
+         !memcmp(refreshed.areas, areas, sizeof areas));
+  refreshed.count = 0;
   browser_poll();
-  assert(!refreshed.w && redraws == before);
+  assert(!refreshed.count && redraws == before);
   retain_frame = false;
   check_frame();
 }

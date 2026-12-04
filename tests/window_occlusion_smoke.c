@@ -25,7 +25,7 @@ static uint64_t milliseconds(void) { return 10000; }
 const Hardware hal = {.millis = milliseconds};
 void occlusion_begin(uint32_t *panel, int w, int h);
 void occlusion_finish(uint32_t *out);
-struct Region occlusion_take_browser_damage(void);
+struct DamageRegions occlusion_take_browser_damage(void);
 uint64_t occlusion_edges_hash(void);
 void check_retained_layer(uint32_t *panel, int w, int h);
 
@@ -126,6 +126,7 @@ static void check_browser_damage(void) {
     occlusion_begin(panel, W, H);
     windows_draw(draw_content);
     occlusion_finish(reference);
+    struct DamageRegions source = {0};
     for (unsigned i = 0; i < sizeof updates / sizeof *updates; i++) {
       struct Region a = updates[i];
       a.x = a.x * width / W;
@@ -135,23 +136,30 @@ static void check_browser_damage(void) {
       for (unsigned y = a.y; y < a.y + a.h; y++)
         for (unsigned x = a.x; x < a.x + a.w; x++)
           chrome_frame[(size_t)y * width + x] ^= 0xa63fff;
-      assert(linux_refresh_browser_frame(chrome_frame, width, height, &a));
+      graphics_add_region(&source, a);
     }
+    assert(linux_refresh_browser_frame(chrome_frame, width, height, &source));
     occlusion_finish(resolved);
-    struct Region damage = occlusion_take_browser_damage();
-    assert(damage.w && damage.h);
+    struct DamageRegions damage = occlusion_take_browser_damage();
+    assert(damage.count >= 2);
     for (unsigned y = 0; y < H; y++)
       for (unsigned x = 0; x < W; x++)
-        if (resolved[(size_t)y * W + x] != reference[(size_t)y * W + x])
-          assert(x >= damage.x && x < damage.x + damage.w && y >= damage.y && y < damage.y + damage.h);
+        if (resolved[(size_t)y * W + x] != reference[(size_t)y * W + x]) {
+          bool covered = false;
+          for (unsigned i = 0; i < damage.count; i++) {
+            struct Region r = damage.areas[i];
+            covered |= x >= r.x && x - r.x < r.w && y >= r.y && y - r.y < r.h;
+          }
+          assert(covered);
+        }
     uint64_t edges = occlusion_edges_hash();
     occlusion_begin(panel, W, H);
     windows_draw(draw_content);
     occlusion_finish(reference);
     assert(memcmp(resolved, reference, sizeof reference) == 0 && edges == occlusion_edges_hash());
-    assert(!linux_refresh_browser_frame(chrome_frame, width + 1, height, updates));
+    assert(!linux_refresh_browser_frame(chrome_frame, width + 1, height, &source));
     linux_protect_browser_frame();
-    assert(!linux_refresh_browser_frame(chrome_frame, width, height, updates));
+    assert(!linux_refresh_browser_frame(chrome_frame, width, height, &source));
     title_press(WIN_BROWSER, 100);
   }
   width = W;
@@ -188,7 +196,8 @@ int main(int argc, char **argv) {
   window_open(WIN_SETTINGS);
   move_by(WIN_SETTINGS, 142, 65);
   scene("Chrome four visible regions", WIN_BROWSER, true, 1);
-  assert(!linux_refresh_browser_frame(chrome_frame, width, height, &(struct Region){20, 30, 1, 1}));
+  const struct DamageRegions covered = {.count = 1, .areas = {{20, 30, 1, 1}}};
+  assert(!linux_refresh_browser_frame(chrome_frame, width, height, &covered));
   window_close(WIN_SETTINGS);
   window_open(WIN_MONITOR);
   scene("Chrome covered", WIN_BROWSER, false, FRAMES);

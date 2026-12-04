@@ -39,7 +39,7 @@ static bool first_content;
 static bool refresh_visible, refresh_inflight, refresh_incremental;
 static unsigned width, height;
 static uint32_t *pixels;
-static struct Region frame_damage;
+static struct DamageRegions frame_damage;
 static uint8_t incoming[16384];
 static size_t input_start, input_end;
 /* 只由 RFB 接收執行緒持有，記錄已整塊提交、尚未通知桌面的變更。 */
@@ -277,8 +277,13 @@ static bool rectangle_differs(const uint32_t *a, unsigned a_stride,
 }
 /* 呼叫端持有 lock。保留桌面尚未接收的所有矩形，含慢批次已完成的部分。 */
 static void mark_frame_damage(unsigned x, unsigned y, unsigned w, unsigned h) {
-  struct Region area = {x, y, w, h};
-  frame_damage = frame_damage.w ? graphics_bounds(frame_damage, area) : area;
+  for (unsigned i = 0; i < frame_damage.count; ++i) {
+    struct Region previous = frame_damage.areas[i];
+    if (x >= previous.x && y >= previous.y &&
+        x + w <= previous.x + previous.w && y + h <= previous.y + previous.h)
+      return;
+  }
+  graphics_add_region(&frame_damage, (struct Region){x, y, w, h});
 }
 /* 捲動或搬移視窗時，伺服器可引用桌面已有的像素。重疊的列依搬移方向複製。 */
 static bool copy_rectangle(uint32_t *display, unsigned w, unsigned h,
@@ -528,7 +533,7 @@ static void disconnect_display(void) {
   free(pixels);
   pixels = NULL;
   width = height = 0;
-  frame_damage = (struct Region){0};
+  frame_damage.count = 0;
   first_content = false;
   refresh_visible = refresh_inflight = refresh_incremental = false;
   shift = false;
@@ -653,9 +658,9 @@ void browser_poll(void) {
       while (eventfd_read(update_fd, &count) < 0 && errno == EINTR) {}
     }
     changed = false;
-    if (frame_damage.w && !failed && !closing && first_content)
+    if (frame_damage.count && !failed && !closing && first_content)
       repaint = !linux_refresh_browser_frame(pixels, width, height, &frame_damage);
-    frame_damage = (struct Region){0};
+    frame_damage.count = 0;
   }
   pthread_mutex_unlock(&lock);
   if (repaint)

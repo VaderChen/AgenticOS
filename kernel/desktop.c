@@ -232,7 +232,7 @@ static const uint32_t *layer;
 static unsigned layer_count,layer_rgba;
 static uint64_t layer_revision;
 static bool layer_blended, layer_refresh_pending;
-static struct Region browser_damage;
+static struct DamageRegions browser_damage;
 const uint32_t *linux_layer_info(unsigned *n, unsigned *rgba, uint64_t *revision) {
     *n = layer_count;
     *rgba = layer_rgba;
@@ -532,22 +532,39 @@ void linux_protect_browser_frame(void) { browser_frame.w = 0; }
 static int image_boundary(unsigned source, unsigned span, unsigned samples) {
     return (int)(((uint64_t)source * span + samples - 1) / samples);
 }
-bool linux_refresh_browser_frame(const uint32_t *pixels, unsigned sw, unsigned sh, const struct Region *changed) {
+bool linux_refresh_browser_frame(const uint32_t *pixels, unsigned sw, unsigned sh,
+                                 const struct DamageRegions *changed) {
     if (dirty || !browser_frame.w || browser_frame.sw != sw || browser_frame.sh != sh)
         return false;
+    struct DamageRegions updates = *changed;
+    if (updates.count > 1) {
+        struct Region bounds = updates.areas[0];
+        unsigned area = bounds.w * bounds.h;
+        for (unsigned i = 1; i < updates.count; ++i) {
+            struct Region part = updates.areas[i];
+            bounds = graphics_bounds(bounds, part);
+            area += part.w * part.h;
+        }
+        /* 密集更新共用橫向取樣表，避免為相近的區塊反覆建立。 */
+        if (bounds.w * bounds.h <= area + area / 2)
+            updates = (struct DamageRegions){.count = 1, .areas = {bounds}};
+    }
     int x = browser_frame.x, y = browser_frame.y, w = browser_frame.w, h = browser_frame.h;
     struct ImageClip clip = browser_frame.clip;
-    int left = x + image_boundary(changed->x, w, sw);
-    int top = y + image_boundary(changed->y, h, sh);
-    int right = x + image_boundary(changed->x + changed->w, w, sw);
-    int bottom = y + image_boundary(changed->y + changed->h, h, sh);
-    struct ImageClip visible = {clamp(left, clip.left, clip.right), clamp(top, clip.top, clip.bottom),
-                                clamp(right, clip.left, clip.right), clamp(bottom, clip.top, clip.bottom)};
-    if (visible.left < visible.right && visible.top < visible.bottom) {
+    for (unsigned i = 0; i < updates.count; ++i) {
+        struct Region part = updates.areas[i];
+        int left = x + image_boundary(part.x, w, sw);
+        int top = y + image_boundary(part.y, h, sh);
+        int right = x + image_boundary(part.x + part.w, w, sw);
+        int bottom = y + image_boundary(part.y + part.h, h, sh);
+        struct ImageClip visible = {clamp(left, clip.left, clip.right), clamp(top, clip.top, clip.bottom),
+                                    clamp(right, clip.left, clip.right), clamp(bottom, clip.top, clip.bottom)};
+        if (visible.left >= visible.right || visible.top >= visible.bottom)
+            continue;
         blit_rgb_clip(x, y, w, h, pixels, sw, sh, visible);
         struct Region area = {visible.left, visible.top + LINUX_STATUS_HEIGHT,
                               visible.right - visible.left, visible.bottom - visible.top};
-        browser_damage = browser_damage.w ? graphics_bounds(browser_damage, area) : area;
+        graphics_add_region(&browser_damage, area);
     }
     return true;
 }
@@ -2422,7 +2439,7 @@ static void present_screen(void) {
     }
 #ifdef AGENTICOS_LINUX
     bool activity_changed = !dirty && activity_animate(desktop_pixels, display->stride, now);
-    bool image_changed = layer_refresh_pending || browser_damage.w;
+    bool image_changed = layer_refresh_pending || browser_damage.count;
     if (image_changed) animation_only = false;
     bool local_overlays = !dirty && !animation_only && (moved || caret_changed || image_changed);
     bool activity_only = activity_changed && !moved && !caret_changed && !animation_only;
@@ -2445,12 +2462,15 @@ static void present_screen(void) {
         if (pointer_visible) cursor_overlay(saved, false);
         if (baseline && drawing) compare_edges(old,baseline);
         if (local_overlays) {
-            struct DamageRegions source = {0};
+            struct DamageRegions source = browser_damage;
             if (activity_changed) {
-                source = activity_regions();
-                for (unsigned i = 0; i < source.count; ++i) source.areas[i].y += LINUX_STATUS_HEIGHT;
+                struct DamageRegions activity = activity_regions();
+                for (unsigned i = 0; i < activity.count; ++i)
+                    activity.areas[i].y += LINUX_STATUS_HEIGHT;
+                for (unsigned i = 0; i < source.count; ++i)
+                    graphics_add_region(&activity, source.areas[i]);
+                source = activity;
             }
-            if (browser_damage.w) graphics_add_region(&source, browser_damage);
             if (moved) {
                 graphics_add_region(&source, last_pointer);
                 graphics_add_region(&source, pointer);
@@ -2468,7 +2488,7 @@ static void present_screen(void) {
         last_pointer = pointer;
         moved = false;
         layer_refresh_pending = false;
-        browser_damage = (struct Region){0};
+        browser_damage.count = 0;
         if (drawing && power_needs_frame()) {
             linux_surface_sync();
             power_frame_presented();
