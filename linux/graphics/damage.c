@@ -90,24 +90,17 @@ struct Region graphics_orb_damage(struct DamageHistory *d, const struct FrameSpe
   return graphics_project(f,x,y,r<f->sw?r:f->sw,b<f->sh?b:f->sh);
 }
 struct Span { unsigned start, end; };
-struct LayerRow {
-  struct Span columns;
-  unsigned first_index;
-  /* 圖層索引只有 24 位元，在同一個字內記錄是否連續。 */
-  unsigned end_index : 31, sequential : 1;
-};
 
 _Static_assert(sizeof(struct LayerRow) == 4 * sizeof(unsigned), "layer row size");
 
 /* 只在桌面像素或圖層的有無改變時，重新記錄該列引用的索引。遮擋或不連續索引都適用。 */
 static struct LayerRow layer_row(const uint32_t *pixels, unsigned width) {
   unsigned left = layer_prefix(pixels, width, GFX_LAYER_INDEX_COUNT);
-  if (left == width) return (struct LayerRow){{width, 0}, UINT32_MAX, 0, 0};
+  if (left == width) return (struct LayerRow){width, 0, UINT32_MAX, 0, 0};
   unsigned right = layer_end(pixels, left, width, GFX_LAYER_INDEX_COUNT);
-  struct Span columns = {left, right};
   unsigned first = pixels[left] - GFX_LAYER_TAG;
   if (sequential_layer_refs(pixels + left, right - left))
-    return (struct LayerRow){columns, first, first + right - left, 1};
+    return (struct LayerRow){left, right, first, first + right - left, 1};
   struct Span indices = {first, first + 1};
   for (unsigned x = left + 1; x < right; x++) {
     unsigned index = pixels[x] - GFX_LAYER_TAG;
@@ -115,12 +108,12 @@ static struct LayerRow layer_row(const uint32_t *pixels, unsigned width) {
     if (index < indices.start) indices.start = index;
     if (index >= indices.end) indices.end = index + 1;
   }
-  return (struct LayerRow){columns, indices.start, indices.end, 0};
+  return (struct LayerRow){left, right, indices.start, indices.end, 0};
 }
 
 /* 來源寫入與原有圖層無交集時，只有新寫入的圖層引用會使該列失效。 */
 static bool affects_layer_row(const struct LayerRow *row, const uint32_t *pixels, struct Span written) {
-  if (written.start < row->columns.end && written.end > row->columns.start) return true;
+  if (written.start < row->right && written.end > row->left) return true;
   unsigned count = written.end - written.start;
   return layer_prefix(pixels + written.start, count, GFX_LAYER_INDEX_COUNT) < count;
 }
@@ -313,7 +306,7 @@ struct Region graphics_damage_from(struct DamageHistory *d,
       if (same && !orb_row) {
         if (delta.start == delta.end || rows[y].first_index >= delta.end ||
             rows[y].end_index <= delta.start) continue;
-        columns = rows[y].columns;
+        columns = (struct Span){rows[y].left, rows[y].right};
         if (d->layer && d->rgba == f->layer_rgba &&
             rows[y].end_index <= d->count && rows[y].end_index <= f->layer_pixels) {
           /* 先限縮到本列引用且本幀有變動的圖層範圍。 */
@@ -435,6 +428,12 @@ struct Region graphics_damage_from(struct DamageHistory *d,
     }
   }
   return whole;
+}
+
+const struct LayerRow *graphics_layer_rows(const struct DamageHistory *d, const struct FrameSpec *f) {
+  if (!d->screen || !f->layer_pixels || d->count != f->layer_pixels ||
+      d->width != f->sw || d->height != f->sh) return NULL;
+  return (const void *)(d->screen + (size_t)f->sw * f->sh);
 }
 
 struct Region graphics_damage_regions(struct DamageHistory *d, const struct FrameSpec *f,

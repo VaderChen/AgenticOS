@@ -9,6 +9,11 @@ struct DamageHistory {
   struct PixelFormat format;
   struct OrbSpec orb;
 };
+struct LayerRow {
+  unsigned left, right, first_index;
+  /* 圖層索引只有 24 位元，在同一個字內記錄是否連續。 */
+  unsigned end_index : 31, sequential : 1;
+};
 struct Region {
   unsigned x, y, w, h;
 };
@@ -48,4 +53,6 @@ struct Region graphics_damage_from(struct DamageHistory *, const struct FrameSpe
                                    const uint32_t *pixels, const uint32_t *layer,
                                    struct DamageRegions *regions, const struct DamageRegions *source,
                                    uint64_t layer_revision);
+/* 回傳剛完成變更比對的來源列，供同一畫格的傳輸使用。 */
+const struct LayerRow *graphics_layer_rows(const struct DamageHistory *, const struct FrameSpec *);
 struct Region graphics_orb_damage(struct DamageHistory *, const struct FrameSpec *);

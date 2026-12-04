@@ -13,14 +13,17 @@ static void check_layer_copy(void) {
                          MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   assert(memory != MAP_FAILED && !mprotect(memory + page, page, PROT_NONE));
   uint32_t colors[128], output[97], expected[97];
+  struct DamageHistory history = {0};
   for (unsigned i = 0; i < 128; ++i)
     colors[i] = i * UINT32_C(0x5e917f);
   for (unsigned size = 1; size <= 97; ++size) {
     uint32_t *row = (uint32_t *)(memory + page) - size;
-    for (unsigned mode = 0; mode < 4; ++mode) {
+    for (unsigned mode = 0; mode < 5; ++mode) {
       unsigned first = size / 4, end = size - first;
       for (unsigned i = 0; i < size; ++i) {
-        if (mode == 1 || (mode == 2 && i >= first && i < end))
+        if (mode == 4)
+          row[i] = GFX_LAYER_TAG + i + 108;
+        else if (mode == 1 || (mode == 2 && i >= first && i < end))
           row[i] = UINT32_C(0xfe000000) | (i + 31);
         else if (mode == 3 && i % 3)
           row[i] = UINT32_C(0xfe000000) | ((i * 73) % 139);
@@ -28,8 +31,9 @@ static void check_layer_copy(void) {
           row[i] = i % 2 ? UINT32_C(0xfeffffff) : GFX_ORB_PIXEL;
       }
       for (unsigned rgba = 0; rgba < 2; ++rgba) {
-        struct FrameSpec frame = {.sw = size, .sh = 1, .layer_pixels = 128, .layer_rgba = rgba};
-        const struct Region tile = {0, 0, size, 1};
+        struct FrameSpec frame = {.sw = size, .sh = 1, .dw = size, .dh = 1,
+                                  .layer_pixels = 128, .layer_rgba = rgba};
+        struct Region tile = {0, 0, size, 1};
         for (unsigned i = 0; i < size; ++i) {
           uint32_t pixel = row[i], index = pixel & 0xffffffu;
           if (pixel >> 24 == 254 && index < frame.layer_pixels) {
@@ -38,14 +42,25 @@ static void check_layer_copy(void) {
           }
           expected[i] = pixel;
         }
-        copy_layer_tile(&frame, &tile, row, colors, output);
+        copy_layer_tile(&frame, &tile, row, colors, NULL, output);
         assert(!memcmp(output, expected, size * sizeof *output));
+        graphics_damage(&history, &frame, row, colors);
+        const struct LayerRow *rows = graphics_layer_rows(&history, &frame);
+        assert(rows);
+        copy_layer_tile(&frame, &tile, row, colors, rows, output);
+        assert(!memcmp(output, expected, size * sizeof *output));
+        tile.x = size / 3;
+        tile.w = size - tile.x;
+        copy_layer_tile(&frame, &tile, row, colors, rows, output);
+        assert(!memcmp(output, expected + tile.x, tile.w * sizeof *output));
         frame.bar_height = 1;
-        copy_layer_tile(&frame, &tile, row, colors, output);
-        assert(!memcmp(output, row, size * sizeof *output));
+        copy_layer_tile(&frame, &tile, row, colors, rows, output);
+        assert(!memcmp(output, row + tile.x, tile.w * sizeof *output));
       }
     }
   }
+  free(history.screen);
+  free(history.layer);
   assert(!munmap(memory, 2 * page));
   puts("單列裁切、圖層索引邊界、RGB 與 RGBA、狀態列及光球標記通過。");
 }
@@ -92,16 +107,18 @@ static void fill(void) {
   for (unsigned i = 0; i < W * H; ++i) {
     unsigned y = i / W, x = i % W;
     uint32_t rgb = (i * 8831u) & 0xffffff;
-    source[i] = y < 28 ? 0x80203041u : (x % 13 == 0 ? rgb : 0xfe000000u | i);
+    bool occluded = y % 4 >= 2 && x % 13 == 0;
+    source[i] = y < 28 ? 0x80203041u : (occluded ? rgb : GFX_LAYER_TAG | i);
     layer[i] = i * 6361u;
   }
 }
 
 static unsigned draw(struct FrameSpec frame, struct DamageRegions regions, bool batch,
-                     const uint32_t *reference, unsigned sample, unsigned *checksum) {
+                     const struct LayerRow *rows, const uint32_t *reference,
+                     unsigned sample, unsigned *checksum) {
   const uint32_t *result[GFX_DAMAGE_MAX_REGIONS];
   unsigned batched = batch ? graphics_frame_batch(&frame, regions.areas, regions.count,
-                                                  source, layer, result) : 0;
+                                                  source, layer, rows, result) : 0;
   unsigned requests = batched != 0;
   for (unsigned i = 0; i < regions.count; ++i) {
     struct Region area = regions.areas[i];
@@ -109,7 +126,7 @@ static unsigned draw(struct FrameSpec frame, struct DamageRegions regions, bool 
     const uint32_t *pixels;
     if (i < batched) pixels = result[i];
     else {
-      pixels = graphics_frame(&frame, source, layer, false);
+      pixels = graphics_frame(&frame, source, layer, rows, false);
       ++requests;
     }
     assert(pixels);
@@ -123,12 +140,18 @@ static unsigned draw(struct FrameSpec frame, struct DamageRegions regions, bool 
 }
 
 static void compare(const struct FrameSpec *frame, const struct DamageRegions *r, unsigned expected) {
-  const uint32_t *ref = graphics_frame(frame, source, layer, false);
+  const uint32_t *ref = graphics_frame(frame, source, layer, NULL, false);
   assert(ref);
   memcpy(full, ref, (size_t)frame->dw * frame->dh * sizeof *ref);
   graphics_release_transfer();
+  struct DamageHistory history = {0};
+  graphics_damage(&history, frame, source, layer);
+  const struct LayerRow *rows = graphics_layer_rows(&history, frame);
   unsigned checksum = 0;
-  assert(draw(*frame, *r, true, full, 0, &checksum) == expected);
+  assert(draw(*frame, *r, true, rows, full, 0, &checksum) == expected);
+  assert(draw(*frame, *r, false, rows, full, 0, &checksum) == r->count);
+  free(history.screen);
+  free(history.layer);
 }
 
 static uint64_t ns(void) {
@@ -142,7 +165,7 @@ static void benchmark(struct FrameSpec frame, const struct DamageRegions *r, boo
   uint64_t start = ns();
   unsigned checksum = 0;
   for (unsigned n = 0; n < FRAMES; ++n)
-    assert(draw(frame, *r, batch, NULL, n, &checksum) == (batch ? expected : r->count));
+    assert(draw(frame, *r, batch, NULL, NULL, n, &checksum) == (batch ? expected : r->count));
   double elapsed = (ns() - start) / (1000.0 * FRAMES);
   if (label) printf("%s ", label);
   printf("%u 區塊 %s %.3f 微秒/幀，校驗碼 %x\n", r->count,
@@ -161,7 +184,7 @@ static void mixed(const struct FrameSpec *frame, const struct Region logical[], 
   compare(frame, &update, expected ? update.count - expected + 1 : update.count);
   struct DamageRegions first = update;
   const uint32_t *pixels[GFX_DAMAGE_MAX_REGIONS];
-  assert(graphics_frame_batch(frame, first.areas, first.count, source, layer, pixels) == expected);
+  assert(graphics_frame_batch(frame, first.areas, first.count, source, layer, NULL, pixels) == expected);
   if (!expected) {
     assert(!memcmp(first.areas, update.areas, sizeof update.areas));
     return;
@@ -177,7 +200,7 @@ static void mixed(const struct FrameSpec *frame, const struct Region logical[], 
 static void check_contiguous_transfer(void) {
   for (unsigned rotation = 0; rotation < 360; rotation += 90) {
     struct FrameSpec f = spec(rotation, true, 0);
-    const uint32_t *p = graphics_frame(&f, source, NULL, false);
+    const uint32_t *p = graphics_frame(&f, source, NULL, NULL, false);
     assert(p);
     memcpy(full, p, (size_t)f.dw * f.dh * sizeof *p);
     const unsigned tops[] = {9, H / 5, H / 10, H / 5};
@@ -189,7 +212,7 @@ static void check_contiguous_transfer(void) {
       struct Region tile = graphics_source_tile(&f);
       assert(tile.w * tile.h > W * H / 2);
       size_t expected = (i == 0 ? tile.w * tile.h : W * H) * sizeof *p;
-      p = graphics_frame(&f, source, NULL, false);
+      p = graphics_frame(&f, source, NULL, NULL, false);
       assert((const void *)p == shared + expected);
       for (unsigned y = 0; y < f.h; ++y)
         assert(!memcmp(p + (size_t)y * f.w, full + (size_t)(f.y + y) * f.dw + f.x,
@@ -235,7 +258,7 @@ int main(int argc, char **argv) {
     update.areas[0].x = frame.dw;
     const uint32_t *invalid[GFX_DAMAGE_MAX_REGIONS];
     struct DamageRegions original = update;
-    assert(!graphics_frame_batch(&frame, update.areas, update.count, source, layer, invalid));
+    assert(!graphics_frame_batch(&frame, update.areas, update.count, source, layer, NULL, invalid));
     assert(!memcmp(update.areas, original.areas, sizeof original.areas));
     update = regions(&frame, 4);
     compare(&frame, &update, 1);

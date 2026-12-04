@@ -49,18 +49,18 @@ static void check_continuous_updates(struct FrameSpec whole, bool orb) {
     samples = graphics_orb_samples(&layout);
   }
   graphics_release_transfer();
-  const uint32_t *p = graphics_frame(&part, source, layer, orb);
+  const uint32_t *p = graphics_frame(&part, source, layer, NULL, orb);
   uint32_t *expected = malloc(samples * sizeof *expected);
   assert(p && expected);
   memcpy(expected, p, samples * sizeof *expected);
   size_t working = resident_bytes(p);
   graphics_release_transfer();
-  p = graphics_frame(&whole, source, layer, false);
+  p = graphics_frame(&whole, source, layer, NULL, false);
   assert(p && !memcmp(p, reference, sizeof reference));
   size_t full = resident_bytes(p);
   assert(working > 0 && working < full / 2);
   for (unsigned i = 0; i < 150; i++) {
-    p = graphics_frame(&part, source, layer, orb);
+    p = graphics_frame(&part, source, layer, NULL, orb);
     assert(p && !memcmp(p, expected, samples * sizeof *p));
     graphics_idle(10000 + i * 32);
     assert(!memcmp(p, expected, samples * sizeof *p));
@@ -68,7 +68,7 @@ static void check_continuous_updates(struct FrameSpec whole, bool orb) {
   }
   size_t reduced = resident_bytes(p);
   assert(reduced == working);
-  p = graphics_frame(&whole, source, layer, false);
+  p = graphics_frame(&whole, source, layer, NULL, false);
   assert(p && !memcmp(p, reference, sizeof reference));
   graphics_idle(16000);
   graphics_idle(18000);
@@ -80,7 +80,7 @@ static void check_continuous_updates(struct FrameSpec whole, bool orb) {
 
 static void check_window_interruption(struct FrameSpec whole) {
   graphics_release_transfer();
-  const uint32_t *p = graphics_frame(&whole, source, layer, false);
+  const uint32_t *p = graphics_frame(&whole, source, layer, NULL, false);
   assert(p);
   size_t full = resident_bytes(p);
   struct FrameSpec row = whole;
@@ -88,12 +88,12 @@ static void check_window_interruption(struct FrameSpec whole) {
   for (unsigned i = 0; i < 135; i++) {
     if (i == 124) {
       /* 回收期間切回整張畫面，後續小畫格仍可沿用剛擴大的共享空間。 */
-      p = graphics_frame(&whole, source, layer, false);
+      p = graphics_frame(&whole, source, layer, NULL, false);
       assert(p && !memcmp(p, reference, sizeof reference));
       graphics_idle(21000 + i * 32);
       assert(resident_bytes(p) == full);
     }
-    p = graphics_frame(&row, source, layer, false);
+    p = graphics_frame(&row, source, layer, NULL, false);
     assert(p && !memcmp(p, reference + (size_t)row.y * DW + row.x, row.w * sizeof *p));
     graphics_idle(21001 + i * 32);
     if (i >= 124) assert(resident_bytes(p) == full);
@@ -109,7 +109,7 @@ int main(void) {
     source[i] = i % 3 ? 0xfe000000 + i : (i * 7) & 0xffffff;
     layer[i] = (i * 12467u) & 0xffffff;
   }
-  const uint32_t *full = graphics_frame(&f, source, layer, false);
+  const uint32_t *full = graphics_frame(&f, source, layer, NULL, false);
   assert(full);
   memcpy(reference, full, sizeof reference);
   size_t active = resident_bytes(full);
@@ -120,7 +120,7 @@ int main(void) {
 
   f.x = 73; f.y = 201; f.w = 26; f.h = 35;
   for (unsigned i = 0; i < 2; i++) {
-    const uint32_t *tile = graphics_frame(&f, source, layer, false);
+    const uint32_t *tile = graphics_frame(&f, source, layer, NULL, false);
     assert(tile);
     for (unsigned y = 0; y < f.h; y++)
       assert(!memcmp(tile + y * f.w, reference + (f.y + y) * DW + f.x, f.w * sizeof *tile));
@@ -142,7 +142,7 @@ int main(void) {
   }
   /* 待機後直接展開大視窗，第一個局部結果會跨過 4 MiB 的輸出配置門檻。 */
   f.x = 100; f.y = 90; f.w = 900; f.h = 1200;
-  const uint32_t *window = graphics_frame(&f, source, layer, false);
+  const uint32_t *window = graphics_frame(&f, source, layer, NULL, false);
   assert(window);
   size_t window_bytes = resident_bytes(window);
   assert(window_bytes >= (size_t)f.w * f.h * 4 && window_bytes < active);
@@ -153,7 +153,7 @@ int main(void) {
   assert(!resident_bytes(window));
   printf("回收後的大視窗共駐留 %zu 位元組，畫素一致，再次待機後 0。\n", window_bytes);
   f.x = f.y = 0; f.w = DW; f.h = DH;
-  full = graphics_frame(&f, source, layer, false);
+  full = graphics_frame(&f, source, layer, NULL, false);
   assert(full && !memcmp(full, reference, sizeof reference));
   const struct Vertex triangle[] = {{-.8f, -.8f, .3f, {220, 36, 84, 255}},
                                     {.8f, -.8f, .3f, {220, 36, 84, 255}},

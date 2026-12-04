@@ -1038,9 +1038,10 @@ static void surface_frame(bool animation_only, const struct DamageRegions *sourc
   const char *renderer = gpu ? "vulkan" : "software";
   const uint32_t *batch[GFX_DAMAGE_MAX_REGIONS] = {0};
   unsigned batched = 0;
+  const struct LayerRow *rows = gpu && !animation_only ? graphics_layer_rows(&previous, &frame) : NULL;
   if (gpu && !animation_only && updates.count > 1) {
     uint64_t before_gpu = profile_frames ? now() : 0;
-    batched = graphics_frame_batch(&frame, updates.areas, updates.count, screen.pixels, layer, batch);
+    batched = graphics_frame_batch(&frame, updates.areas, updates.count, screen.pixels, layer, rows, batch);
     if (profile_frames) gpu_ms += now() - before_gpu;
   }
   for (unsigned i = 0; i < updates.count; i++) {
@@ -1055,7 +1056,7 @@ static void surface_frame(bool animation_only, const struct DamageRegions *sourc
     if (gpu && i >= batched) {
       /* gpu_ms 是工作程序往返時間，包含畫素複製、IPC 與 Vulkan 完成等待。 */
       uint64_t before_gpu = profile_frames ? now() : 0;
-      pixels = graphics_frame(&frame, screen.pixels, layer, compact);
+      pixels = graphics_frame(&frame, screen.pixels, layer, rows, compact);
       if (profile_frames) gpu_ms += now() - before_gpu;
     }
     if (i == 0) {

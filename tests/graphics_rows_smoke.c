@@ -42,7 +42,7 @@ int main(void) {
             };
             frame.w = frame.dw;
             frame.h = frame.dh;
-            const uint32_t *full = graphics_frame(&frame, source, layer, false);
+            const uint32_t *full = graphics_frame(&frame, source, layer, NULL, false);
             assert(full);
             memcpy(reference, full, (size_t)frame.dw * frame.dh * sizeof *full);
             for (unsigned top = 0; top < H; top += 3) {
@@ -53,7 +53,7 @@ int main(void) {
                     frame.y = r.y + (r.h > 3);
                     frame.w = r.w > 3 ? r.w - 2 : r.w;
                     frame.h = r.h > 3 ? r.h - 2 : r.h;
-                    const uint32_t *part = graphics_frame(&frame, source, layer, false);
+                    const uint32_t *part = graphics_frame(&frame, source, layer, NULL, false);
                     assert(part);
                     for (unsigned y = 0; y < frame.h; y++) {
                         const uint32_t *expected = reference + (frame.y + y) * frame.dw + frame.x;
@@ -98,13 +98,13 @@ static void check_window_border(void) {
         };
         f.w = f.dw;
         f.h = f.dh;
-        const uint32_t *full = graphics_frame(&f, src, layer, false);
+        const uint32_t *full = graphics_frame(&f, src, layer, NULL, false);
         assert(full);
         memcpy(reference, full, sizeof reference);
         struct Region r = graphics_project(&f, X - 1, Y - 1, X + CW + 1, Y + CH + 1);
         f.x = r.x; f.y = r.y; f.w = r.w; f.h = r.h;
         struct Region tile = graphics_source_tile(&f);
-        const uint32_t *part = graphics_frame(&f, src, layer, false);
+        const uint32_t *part = graphics_frame(&f, src, layer, NULL, false);
         assert(part);
         size_t saved = 0;
         if (graphics_supports_tiles() && mode != 2)
@@ -141,7 +141,7 @@ static void check_desktop_scale(unsigned scale) {
                 .orb = {.cx = W / 2, .cy = H / 2, .span = 1}};
             f.w = f.dw;
             f.h = f.dh;
-            const uint32_t *full = graphics_frame(&f, source, layer, false);
+            const uint32_t *full = graphics_frame(&f, source, layer, NULL, false);
             assert(full);
             memcpy(reference, full, (size_t)f.dw * f.dh * sizeof *full);
             f.orb.span = 0;
@@ -158,7 +158,7 @@ static void check_desktop_scale(unsigned scale) {
                     f.w = n == 9 ? 3 : 1 + n % 7;
                     f.h = n == 9 ? 3 : 1 + n % 5;
                 }
-                const uint32_t *part = graphics_frame(&f, source, layer, false);
+                const uint32_t *part = graphics_frame(&f, source, layer, NULL, false);
                 assert(part);
                 for (unsigned y = 0; y < f.h; ++y)
                     assert(!memcmp(part + (size_t)y*f.w, reference + (size_t)(f.y+y)*f.dw + f.x,

@@ -115,9 +115,10 @@ static uint32_t expected(unsigned x, unsigned y, bool gpu) {
           channel(c & 255, var.blue) | channel(255, var.transp)) ^ (unsigned)gpu;
 }
 unsigned graphics_frame_batch(const struct FrameSpec *f, struct Region *areas, unsigned count,
-                              const uint32_t *src, const uint32_t *layer, const uint32_t *pixels[]) {
+                              const uint32_t *src, const uint32_t *layer,
+                              const struct LayerRow *rows, const uint32_t *pixels[]) {
   if (!batch_service) return 0;
-  assert(gpu_online && src == source && !layer && f->dw == var.xres && count >= 2 && count <= 3);
+  assert(gpu_online && src == source && !layer && !rows && f->dw == var.xres && count >= 2 && count <= 3);
   ++batch_calls;
   if (count == 3) {
     assert(areas[1].w * areas[1].h > sizeof batch_result[0] / sizeof *batch_result[0]);
@@ -136,8 +137,8 @@ unsigned graphics_frame_batch(const struct FrameSpec *f, struct Region *areas, u
   return 2;
 }
 const uint32_t *graphics_frame(const struct FrameSpec *f, const uint32_t *src,
-                               const uint32_t *layer, bool compact) {
-  assert(gpu_online && !compact && src == source && layer == NULL);
+                               const uint32_t *layer, const struct LayerRow *rows, bool compact) {
+  assert(gpu_online && !compact && src == source && !layer && !rows);
   memset(batch_result, 0xa5, sizeof batch_result);
   if (++calls == fail_on_call) {
     gpu_online = false;

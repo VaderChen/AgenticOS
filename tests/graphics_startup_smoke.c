@@ -79,7 +79,7 @@ static void check_recovery(void) {
   /* 已就緒的程序讀取第一張畫面後關閉連線。 */
   const struct FrameSpec frame = {.sw=32, .sh=32, .dw=64, .dh=64, .w=64, .h=64};
   const uint32_t source[32 * 32] = {0};
-  assert(!graphics_frame(&frame, source, NULL, false) && !graphics_device());
+  assert(!graphics_frame(&frame, source, NULL, NULL, false) && !graphics_device());
   assert(graphics_event_wait(11004, 80, true) == 0);
   assert(graphics_event_poll(11004, 0, true) && !shared);
   assert(graphics_event_wait(16003, 80, true) == 1);
