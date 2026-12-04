@@ -16,6 +16,7 @@
 #include "../linux/app-view.h"
 #include "../linux/plan-view.h"
 #include "../linux/files-view.h"
+#include "../linux/tool-log.h"
 #include "../linux/graphics/damage.h"
 #include "../linux/graphics/pixels.h"
 #endif
@@ -1334,6 +1335,7 @@ static void draw(void) {
     button(x, 12, 129, tr(T_conversation), selected == 0);
     button(x + 136, 12, 96, tr(T_apps), selected == 1);
     button(x + 239, 12, 100, tr(T_console), selected == 2);
+    if (advanced) tool_log_button();
 #else
     button(x, 12, 129, tr(T_conversation), !apps && !console);
     button(x + 136, 12, 96, tr(T_apps), apps);
@@ -1841,6 +1843,8 @@ static bool native_input_key(char c, unsigned scan) {
 
 #ifdef AGENTICOS_LINUX
 const char *desktop_account_label(void) { return account; }
+const char *desktop_thread_id(void) { return active; }
+const char *desktop_running_tools(void) { return tool_activity; }
 bool desktop_edit_hit(int x, int y) {
     if(!advanced && !apps && !console) return false;
     if (x <= SIDE + 20)
@@ -2277,6 +2281,7 @@ void on_frame(char type, const char *text) {
         advanced=same(text,"advanced"); mode_menu=false; apps=console=false;
 #ifdef AGENTICOS_LINUX
         draft_focused = advanced;
+        if (!advanced && window_get(WIN_TOOL_LOG)->open) window_close(WIN_TOOL_LOG);
         input_caret_reset();
 #endif
         break;
@@ -2303,6 +2308,7 @@ void on_frame(char type, const char *text) {
 #ifdef AGENTICOS_LINUX
     case '&': host_operation = *text; break;
     case 0x1b: linux_vault_frame(text); break;
+    case TOOL_LOG_FRAME: tool_log_frame(text); break;
     case '>': linux_speech_rate_frame(text); break;
     case 'o':
         app_frame(type,text);
@@ -2381,6 +2387,9 @@ void on_frame(char type, const char *text) {
         break;
     case 'C':
         copy(active, sizeof active, text);
+#ifdef AGENTICOS_LINUX
+        tool_log_sync();
+#endif
         for (int i=0; i<count; ++i) rich_clear(&history[i].reply);
         count = scroll = 0;
         stream = false;

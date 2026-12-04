@@ -25,6 +25,18 @@ needs_login	AI access is not configured.	尚未設定 AI 服務。	AI 接続が�
 login	Finish sign-in in the host browser.	請在主機瀏覽器完成授權。	ブラウザーでログインを完了してください。	브라우저에서 로그인을 완료하세요.
 working	Waiting for the agent...	正在等待助理回覆…	アシスタントの応答を待っています…	도우미의 응답을 기다리는 중…
 tools_running	Running tools	正在執行工具	ツールを実行中	도구 실행 중
+tool_log_title	Tool activity	工具執行紀錄	ツール実行履歴	도구 실행 기록
+tool_log_name	Tool	工具	ツール	도구
+tool_log_state	State	狀態	状態	상태
+tool_log_returned	Returned	已回傳	結果を返却	결과 반환
+tool_log_failed	Failed	失敗	失敗	실패
+tool_log_skipped	Not dispatched	未派送	未実行	실행하지 않음
+tool_log_unknown	Outcome unknown	結果未知	結果不明	결과 알 수 없음
+tool_log_verified	State verified	已查驗現況	状態を確認済み	상태 확인 완료
+tool_log_unknown_name	Unknown tool	未知工具	不明なツール	알 수 없는 도구
+tool_log_empty	No tool activity in this conversation.	這個對話沒有工具執行紀錄。	この会話にツールの実行履歴はありません。	이 대화에 도구 실행 기록이 없습니다.
+tool_log_loading	Loading tool activity…	正在載入工具執行紀錄…	ツール実行履歴を読み込み中…	도구 실행 기록 불러오는 중…
+tool_log_timeout	Tool activity could not load.	無法載入工具執行紀錄。	ツール実行履歴を読み込めませんでした。	도구 실행 기록을 불러오지 못했습니다.
 recording	Listening. Press Stop when finished.	錄音中，完成時請按停止。	録音中。終わったら停止を押してください。	녹음 중입니다. 마치면 중지를 누르세요.
 decoding	Transcribing on this device...	正在本機轉寫語音…	この端末で文字起こし中…	이 기기에서 음성을 텍스트로 변환하는 중…
 no_speech	No speech detected. Try again.	未辨識到語音，請重試。	音声を検出できませんでした。もう一度お試しください。	음성이 감지되지 않았습니다. 다시 시도하세요.

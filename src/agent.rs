@@ -879,8 +879,7 @@ impl<'a> Agent<'a> {
                     && match qualified {
                         Some((ns, name)) => {
                             entry.name.eq_ignore_ascii_case(name)
-                                && entry.arguments.split_once(' ')
-                                    .is_some_and(|(scope, _)| scope == ns)
+                                && entry.namespace() == Some(ns)
                         }
                         None => tool.is_empty() || entry.name.eq_ignore_ascii_case(tool),
                     }
@@ -895,9 +894,7 @@ impl<'a> Agent<'a> {
                     "result_ref": format!("history:{}:{}", entry.run, entry.call),
                     "total_bytes": entry.result.len(),
                 });
-                if let Some((scope @ ("cli" | "desktop" | "system"), _)) =
-                    entry.arguments.split_once(' ')
-                {
+                if let Some(scope) = entry.namespace() {
                     row["namespace"] = json!(scope);
                 }
                 if entry.not_dispatched {

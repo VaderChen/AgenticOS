@@ -24,6 +24,7 @@
 #include "network-status.h"
 #include "plan-view.h"
 #include "files-view.h"
+#include "tool-log.h"
 #include "browser/client.h"
 #include "surface.h"
 #include "windows.h"
@@ -529,6 +530,7 @@ static void network_column(const struct NetLink *link, bool wireless, int x, int
 }
 static void window_content(enum WinId id, int w, int h) {
   if (id == WIN_FILES) { files_draw(w,h); return; }
+  if (id == WIN_TOOL_LOG) { tool_log_draw(w,h); return; }
   if (id == WIN_POWER_ACTIONS) { power_panel_draw(w); return; }
   if (id == WIN_PROVIDER) { provider_draw(w,h); return; }
   if (id == WIN_DEVELOPMENT) { development_draw(w,h); return; }
@@ -663,6 +665,7 @@ static void window_content(enum WinId id, int w, int h) {
   }
 }
 static void window_hit(enum WinId id, int x, int y, int w, int h) {
+  if (id == WIN_TOOL_LOG) { tool_log_tap(x,y,w,h); return; }
   if (id == WIN_POWER_ACTIONS) { power_panel_tap(x,y,w); return; }
   if (id == WIN_PROVIDER) { provider_tap(x,y,w,h); return; }
   if (id == WIN_DEVELOPMENT) { development_tap(x,y,w,h); return; }
@@ -1009,6 +1012,8 @@ bool linux_window_motion(int x, int y, bool down, int w, int h) {
   const struct Window *files = window_get(WIN_FILES);
   if (files_scroll_motion(y-files->y-36-FILES_TAB_STRIP,down,files->w-4,files->h-40-FILES_TAB_STRIP)) return true;
   enum WinId focus = window_focus();
+  const struct Window *log = window_get(WIN_TOOL_LOG);
+  if (tool_log_motion(y-log->y-36,down && focus == WIN_TOOL_LOG,log->w-4,log->h-40)) return true;
   const struct Window *hardware = window_get(WIN_HARDWARE);
   if (hardware_scroll_motion(y-hardware->y-36,down,focus==WIN_HARDWARE,
                              hardware->w-4,hardware->h-40)) return true;
@@ -1028,12 +1033,13 @@ void linux_window_scroll_hover(int x, int y) {
     return;
   }
   enum WinId id = window_focus();
-  if (id != WIN_FILES && id != WIN_HARDWARE && id != WIN_MONITOR) return;
+  if (id != WIN_FILES && id != WIN_HARDWARE && id != WIN_MONITOR && id != WIN_TOOL_LOG) return;
   const struct Window *p = window_get(id);
   x -= p->x+2;
   y -= p->y+36;
   if (id == WIN_FILES) files_scroll_hover(x,y-FILES_TAB_STRIP,p->w-4,p->h-40-FILES_TAB_STRIP);
   else if (id == WIN_HARDWARE) hardware_scroll_hover(x,y,p->w-4,p->h-40);
+  else if (id == WIN_TOOL_LOG) tool_log_hover(x,y,p->w-4,p->h-40);
   else monitor_scroll_hover(x,y,p->w-4,p->h-40);
 }
 void linux_window_scroll(int x, int y, int lines) {
@@ -1041,7 +1047,7 @@ void linux_window_scroll(int x, int y, int lines) {
   enum WinId id = window_focus();
   if (id == WIN_TERMINAL) {
     terminal_scroll(false,-lines);
-  } else if (id == WIN_FILES || id == WIN_HARDWARE || id == WIN_MONITOR) {
+  } else if (id == WIN_FILES || id == WIN_HARDWARE || id == WIN_MONITOR || id == WIN_TOOL_LOG) {
     const struct Window *p = window_get(id);
     x -= p->x+2;
     y -= p->y+36;
@@ -1050,6 +1056,9 @@ void linux_window_scroll(int x, int y, int lines) {
         files_scroll_at(x,y-FILES_TAB_STRIP,p->w-4,p->h-40-FILES_TAB_STRIP,lines);
     }
     else if (id == WIN_HARDWARE) hardware_scroll(x,y,p->w-4,p->h-40,lines);
+    else if (id == WIN_TOOL_LOG) {
+      if (inside(x,y,0,0,p->w-4,p->h-40)) tool_log_scroll(lines,p->h-40);
+    }
     else monitor_scroll(x,y,p->w-4,p->h-40,lines);
   }
 }
@@ -1213,6 +1222,7 @@ bool linux_surface_tap(int x, int y, int w, int h) {
   }
   if (desktop_simple() || desktop_mode_menu()) return false;
   if(shell_dock_tap(x,y,h))return true;
+  if (tool_log_button_hit(x,y)) { keyboard_hide(); return true; }
   if (inside(x, y, SIDE + 26 + 136, 12, 96, 32)) {
     window_open(WIN_APPS);
     app_catalog();
@@ -1293,6 +1303,7 @@ bool linux_surface_key(unsigned key, bool down) {
   }
   if (shell_menu_key(key, down))
     return true;
+  if (target == WIN_TOOL_LOG) return tool_log_key(key,down,window_get(target)->h-40);
   if (target == WIN_FILES) {
     if (files_editor() && (key == KEY_ENTER || key == KEY_KP_ENTER)) {
       if (down) keyboard_accept();
@@ -1422,6 +1433,7 @@ void linux_status_poll(void) {
   static uint64_t next;
   uint64_t t = hal.millis();
   files_scroll_tick(t);
+  tool_log_tick(t);
   hardware_scroll_tick(t);
   monitor_scroll_tick(t);
   development_poll();

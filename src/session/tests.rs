@@ -42,6 +42,115 @@ impl Model for Echo {
         })
     }
 }
+
+#[test]
+fn desktop_tool_log_pages_only_current_conversation_metadata() -> Result<()> {
+    use crate::store::{GuestOutcome, Observation};
+
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    let first = store.desktop.current.clone();
+    let second = store.update(|desktop| {
+        desktop.advanced_home = true;
+        desktop.new_thread();
+        let second = desktop.current.clone();
+        desktop.current = first.clone();
+        let record = |thread: &str, name: &str, result: &str| Observation {
+            thread: thread.into(),
+            run: "internal_run_id".into(),
+            call: "internal_call_id".into(),
+            name: name.into(),
+            arguments: "cli {\"password\":\"secret_argument\"}".into(),
+            result: result.into(),
+            guest_outcome: None,
+            not_dispatched: false,
+        };
+        for i in 0..50 {
+            desktop.observations.push(record(
+                &first,
+                &format!("read_{i}"),
+                "{\"exit_code\":0,\"stdout\":\"secret_result\"}",
+            ));
+        }
+        desktop.observations.extend([
+            record(&second, "other_conversation", "{}"),
+            record(&first, "list_tool_results", "{}"),
+            record(&first, "interrupted", "{\"exit_code\":null}"),
+            record(&first, "failed", "{\"exit_code\":2}"),
+            record(&first, "read\nforged", "{\"error\":\"secret_reason\"}"),
+            Observation {
+                guest_outcome: Some(GuestOutcome::Unconfirmed),
+                ..record(&first, "write", "{}")
+            },
+            Observation {
+                not_dispatched: true,
+                ..record(&first, "not_sent", "{}")
+            },
+            record(
+                &first,
+                "verified",
+                "{\"execution_state\":\"already_applied\"}",
+            ),
+        ]);
+        Ok(second)
+    })?;
+    drop(store);
+    let (host, mut guest) = UnixStream::pair()?;
+    guest.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut session = Session::new(
+        Store::open(dir.path())?,
+        Api::new()?,
+        Wire::new(host)?,
+        Box::new(Speech(SpeechLog::default())),
+    );
+
+    let mut request =
+        |desktop: &mut Session, nonce: u32, start: usize, thread: &str| -> Result<String> {
+            desktop.handle(&Frame(TOOL_LOG, format!("{nonce}\t{start}\t{thread}")))?;
+            let Frame(kind, page) = crate::wire::read_frame(&mut guest)?;
+            assert_eq!(kind, TOOL_LOG);
+            Ok(page)
+        };
+    let page = request(&mut session, 1, 0, &first)?;
+    assert_eq!(page.lines().count(), 49);
+    assert!(page.starts_with(concat!(
+        "1\t0\t56\n",
+        "v\tcli\tverified\n",
+        "n\tcli\tnot_sent\n",
+        "u\tcli\twrite\n",
+        "f\tcli\t\n",
+        "f\tcli\tfailed\n",
+        "f\tcli\tinterrupted\n",
+        "r\tcli\tread_49\n"
+    )));
+    for absent in [
+        "secret_",
+        "forged",
+        "internal_",
+        "other_conversation",
+        "list_tool_results",
+    ] {
+        assert!(!page.contains(absent));
+    }
+    let older = request(&mut session, 2, 48, &first)?;
+    assert!(
+        older.starts_with("2\t48\t56\nr\tcli\tread_7\n") && older.ends_with("r\tcli\tread_0\n")
+    );
+    assert_eq!(request(&mut session, 3, 0, &second)?, "3\t0\t0\n");
+    session.store.select_thread(&second)?;
+    assert_eq!(request(&mut session, 4, 0, &first)?, "4\t0\t0\n");
+    assert_eq!(
+        request(&mut session, 5, 0, &second)?,
+        "5\t0\t1\nr\tcli\tother_conversation\n"
+    );
+    session.store.update(|desktop| {
+        desktop.advanced_home = false;
+        Ok(())
+    })?;
+    assert_eq!(request(&mut session, 6, 0, &second)?, "6\t0\t0\n");
+    Ok(())
+}
+
 #[test]
 fn temporary_voice_isolated_across_mode_switches_and_expiry() -> Result<()> {
     let dir = tempfile::tempdir()?;

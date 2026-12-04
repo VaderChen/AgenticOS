@@ -8,7 +8,7 @@ use crate::{
     store::{Message, Store},
     valid_language,
     voice::Microphone,
-    wire::{Frame, Input, Wire},
+    wire::{Frame, Input, TOOL_LOG, Wire},
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
@@ -24,6 +24,8 @@ use std::{
     },
     time::{Duration, Instant},
 };
+
+mod tool_log;
 
 struct PlanWorker {
     id: String,
@@ -864,6 +866,11 @@ impl Session {
     }
     fn handle(&mut self, Frame(k, v): &Frame) -> Result<()> {
         match *k {
+            TOOL_LOG => {
+                if let Some(page) = tool_log::page(&self.store.desktop, v) {
+                    self.wire.send(TOOL_LOG, &page)?;
+                }
+            }
             b'H' if self.native_provider && v == "provider-reload" => {
                 self.load_linux_provider()?;
                 self.wire.send(b'm', &self.provider_model)?;

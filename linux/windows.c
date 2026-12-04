@@ -1,5 +1,6 @@
 #include "windows.h"
 #include "files-view.h"
+#include "tool-log.h"
 #include "installer/provider-view.h"
 #include "monitor-view.h"
 #include "hardware-view.h"
@@ -55,6 +56,7 @@ const char *window_title(enum WinId id) {
     return tr(T_about);
   switch (id) {
   case WIN_FILES: return tr(T_files_title);
+  case WIN_TOOL_LOG: return tr(T_tool_log_title);
   case WIN_MONITOR: return tr(T_monitor);
   case WIN_DEVELOPMENT: return tr(T_dev_tools);
   case WIN_PROVIDER: return tr(T_provider_title);
@@ -194,6 +196,7 @@ void window_open(enum WinId id) {
                                                      : 195;
     if (id == WIN_DEVELOPMENT || id == WIN_OTA) { p->w = sw > 600 ? 540 : sw - 24; p->h = sh > 380 ? 345 : sh - 22; }
     if (id == WIN_PROVIDER) { p->w = sw > 600 ? 560 : sw - 16; p->h = sh > 414 ? 400 : sh - 14; }
+    if (id == WIN_TOOL_LOG) { p->w = sw > 664 ? 640 : sw - 24; p->h = sh > 464 ? 440 : sh - 24; }
     p->w = bound(p->w, 1, sw);
     p->h = bound(p->h, 1, sh);
     /* 使用各視窗內容可用的最小範圍。固定配置面板保留初始內容空間。 */
@@ -201,6 +204,7 @@ void window_open(enum WinId id) {
     switch (id) {
     case WIN_BROWSER: case WIN_CONTENT: case WIN_TERMINAL: min_w = 340; min_h = 240; break;
     case WIN_FILES: min_w = 540; min_h = 358; break;
+    case WIN_TOOL_LOG: min_w = 460; min_h = 270; break;
     case WIN_INSTALL: min_w = 624; min_h = 474; break;
     case WIN_VAULT: min_w = 864; min_h = 474; break;
     default: break;
@@ -212,7 +216,7 @@ void window_open(enum WinId id) {
                     : id == WIN_TIME                      ? sw - p->w - 12
                                                           : sw - p->w - 72);
     p->y = large ? 24 : 12;
-    if (id == WIN_OTA || id == WIN_DEVELOPMENT || id == WIN_PROVIDER || id == WIN_POWER_ACTIONS) { p->x = (sw-p->w)/2; p->y = (sh-p->h)/2; }
+    if (id == WIN_OTA || id == WIN_DEVELOPMENT || id == WIN_PROVIDER || id == WIN_POWER_ACTIONS || id == WIN_TOOL_LOG) { p->x = (sw-p->w)/2; p->y = (sh-p->h)/2; }
   }
   p->open = true;
   p->minimized = false;
@@ -229,6 +233,7 @@ void window_close(enum WinId id) {
   windows[id].open = windows[id].minimized = windows[id].maximized = false;
   if (id == WIN_MONITOR) monitor_close();
   if (id == WIN_HARDWARE) hardware_close();
+  if (id == WIN_TOOL_LOG) tool_log_clear();
   if (id == WIN_BLUETOOTH) bluetooth_close();
   if (id == WIN_CONTENT) app_view_close();
   if (id == WIN_TERMINAL) terminal_close(false);

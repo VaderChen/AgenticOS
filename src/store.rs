@@ -74,6 +74,12 @@ pub struct Observation {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) not_dispatched: bool,
 }
+impl Observation {
+    pub(crate) fn namespace(&self) -> Option<&str> {
+        let (namespace, _) = self.arguments.split_once(' ')?;
+        matches!(namespace, "cli" | "desktop" | "system").then_some(namespace)
+    }
+}
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum GuestOutcome {
