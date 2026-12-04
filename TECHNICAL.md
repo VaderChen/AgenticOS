@@ -435,6 +435,8 @@ HTTPS 執行 HEAD 並回報狀態碼。SSH 驗證主機公鑰及登入，SFTP �
 
 圖片預覽支援 PNG、JPEG、WebP、BMP 和 GIF，動畫顯示第一格。開啟後會依圖片比例置中、顯示原始像素尺寸，並依圖片記錄的方向調整顯示。按「返回」或 Esc 可回到原來的目錄或搜尋結果。圖片在背景處理，透明區以白底顯示。解碼上限為 64 MiB、2,400 萬像素及每邊 8,192 像素。UTF-8 文字預覽會顯示檔案開頭 8 KiB。[FastFileViewer](https://github.com/VaderChen/FastFileViewer) · [Rust 圖片解碼](https://docs.rs/image/latest/image/)
 
+在目錄或搜尋結果選取檔案後，按空白鍵可開啟或關閉快速預覽。預覽中可按左右方向鍵，或點「上一個」「下一個」切換。會沿用原清單的順序，目錄可跨頁，關閉後會保留最後瀏覽的項目。遇到無法讀取或預覽的檔案，會顯示原因並可繼續切換。[Apple Quick Look 操作](https://support.apple.com/en-gb/guide/mac-help/mh14119/27/mac/27)
+
 桌面以終端機使用的 Linux 帳號執行檔案操作。終端機直接執行原生的 `ls`、`cat`、`head`、`mkdir` 或 `mv`。AgenticFS 工作區可使用主控台的 `ls`、`cat` 與 `mkdir`。[BusyBox 指令手冊](https://busybox.net/BusyBox.html)
 
 選取檔案或資料夾後，可用工具列、右鍵選單或 Ctrl+C、Ctrl+X 複製或剪下。切換到目的地後按「貼上」或 Ctrl+V。Command 鍵也可使用同樣的捷徑。複製完成後可貼到另一個資料夾，移動完成後會清除待移動狀態。複製會保留符號連結的原始指向。檔案或目錄同名時，貼上會保留目的地原有項目。

@@ -27,10 +27,9 @@ struct Entry {
     size: u64,
 }
 
-fn listing(path: &Path, start: usize, out: &mut impl Write, ui: bool) -> io::Result<()> {
-    let path = fs::canonicalize(path)?;
+fn directory_entries(path: &Path) -> io::Result<Vec<Entry>> {
     let mut entries = Vec::new();
-    for result in fs::read_dir(&path)? {
+    for result in fs::read_dir(path)? {
         let item = result?;
         let kind = match item.file_type() {
             Ok(kind) => kind,
@@ -58,6 +57,16 @@ fn listing(path: &Path, start: usize, out: &mut impl Write, ui: bool) -> io::Res
         });
     }
     entries.sort_unstable_by(|a, b| (a.kind != 'd', &a.name).cmp(&(b.kind != 'd', &b.name)));
+    Ok(entries)
+}
+
+fn write_listing(
+    path: &Path,
+    entries: &[Entry],
+    start: usize,
+    out: &mut impl Write,
+    ui: bool,
+) -> io::Result<()> {
     let total = entries.len();
     let start = start.min(total.saturating_sub(1) / PAGE * PAGE);
     if ui {
@@ -76,7 +85,7 @@ fn listing(path: &Path, start: usize, out: &mut impl Write, ui: bool) -> io::Res
             (start + PAGE).min(total)
         )?;
     }
-    for entry in entries.into_iter().skip(start).take(PAGE) {
+    for entry in entries.iter().skip(start).take(PAGE) {
         let name = label(&entry.name);
         if ui {
             writeln!(
@@ -94,6 +103,37 @@ fn listing(path: &Path, start: usize, out: &mut impl Write, ui: bool) -> io::Res
         writeln!(out, "下一頁從 {} 開始", start + PAGE)?;
     }
     Ok(())
+}
+
+fn listing(path: &Path, start: usize, out: &mut impl Write, ui: bool) -> io::Result<()> {
+    let path = fs::canonicalize(path)?;
+    write_listing(&path, &directory_entries(&path)?, start, out, ui)
+}
+
+fn preview_page(
+    path: &Path,
+    current: &OsStr,
+    forward: bool,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let path = fs::canonicalize(path)?;
+    let entries = directory_entries(&path)?;
+    // 以檔名為準，即使檔案已刪除或有新檔插入，仍可找到相鄰位置。
+    let index = if forward {
+        entries
+            .iter()
+            .position(|e| matches!(e.kind, 'f' | 'l') && e.name.as_os_str() > current)
+    } else {
+        entries
+            .iter()
+            .rposition(|e| matches!(e.kind, 'f' | 'l') && e.name.as_os_str() < current)
+    };
+    if let Some(index) = index {
+        writeln!(out, "P\t{}", index % PAGE)?;
+        write_listing(&path, &entries, index / PAGE * PAGE, out, true)
+    } else {
+        writeln!(out, "N")
+    }
 }
 
 fn label(value: &OsStr) -> String {
@@ -232,15 +272,20 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool) -> io::Result<()> 
                 .ok_or_else(invalid)?;
             listing(Path::new(path), start, out, ui)
         }
-        [cmd, path, extra @ ..] if cmd == "preview" || cmd == "open" => {
+        [cmd, dir, name] if ui && (cmd == "preview-next" || cmd == "preview-previous") => {
+            preview_page(Path::new(dir), name, cmd == "preview-next", out)
+        }
+        [cmd, path, extra @ ..]
+            if cmd == "preview" || cmd == "open" || (ui && cmd == "preview-link") =>
+        {
             let fit = match extra {
                 [] => None,
                 [size] if ui => Some(image_preview::viewport(size)?),
                 _ => return Err(invalid()),
             };
-            if cmd == "open" {
+            if cmd == "open" || cmd == "preview-link" {
                 let path = fs::canonicalize(path)?;
-                if fs::metadata(&path)?.is_dir() {
+                if cmd == "open" && fs::metadata(&path)?.is_dir() {
                     listing(&path, 0, out, ui)
                 } else {
                     preview(&path, out, ui, fit)
@@ -327,6 +372,23 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::ffi::OsStringExt;
+
+    #[test]
+    fn next_preview_page_can_follow_a_name_removed_from_the_directory() -> io::Result<()> {
+        let home = tempfile::tempdir()?;
+        for i in 0..PAGE + 2 {
+            fs::write(home.path().join(format!("{i:03}")), "")?;
+        }
+        let removed = format!("{PAGE:03}");
+        fs::remove_file(home.path().join(&removed))?;
+        let mut page = Vec::new();
+        preview_page(home.path(), OsStr::new(&removed), true, &mut page)?;
+        let page = String::from_utf8(page).unwrap();
+        assert!(page.starts_with("P\t0\nL\t"));
+        assert!(page.contains(&format!("\t{PAGE}\t{}\t", PAGE + 1)));
+        assert!(page.ends_with(&format!("\t{:03}\n", PAGE + 1)));
+        Ok(())
+    }
 
     #[test]
     fn browsing_and_renaming_preserve_names_and_never_replace_a_file() -> io::Result<()> {

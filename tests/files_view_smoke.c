@@ -157,7 +157,7 @@ static void verify_image_preview(void) {
   finish();
   render(NULL);
   select_name("風景照片");
-  files_key(KEY_ENTER,true);
+  files_key(KEY_SPACE,true);
   finish();
   assert(files_image_visible() && !files->notice && !strcmp(files->preview_label,"風景照片"));
   assert(files->image.source_width == SW && files->image.source_height == SH);
@@ -168,7 +168,7 @@ static void verify_image_preview(void) {
   uint64_t revision;
   assert(linux_layer_info(&pixels,&alpha,&revision) == files->image.pixels);
   assert(pixels * sizeof(uint32_t) == files->image.length && !alpha && revision);
-  files_key(KEY_ESCAPE,true);
+  files_key(KEY_SPACE,true);
   assert(!files->image.pixels && files->view == BROWSER);
   render(NULL);
 
@@ -193,6 +193,101 @@ static void verify_image_preview(void) {
   files_key(KEY_ESCAPE,true);
   finish();
   assert(files->view == BROWSER);
+}
+
+static void verify_quick_preview(void) {
+  char sandbox[PATH_MAX], file[PATH_MAX], name[32];
+  assert(make_path("快速預覽測試",sandbox,sizeof sandbox) && mkdir(sandbox,0755) == 0);
+  list(sandbox,0);
+  finish();
+  for (int i = 0; i < PAGE + 4; ++i) {
+    snprintf(name,sizeof name,"%02d-item.txt",i);
+    assert(make_path(name,file,sizeof file));
+    if (i == 24) {
+      assert(symlink("../風景照片",file) == 0);
+      continue;
+    }
+    if (i == 26) {
+      assert(symlink(".",file) == 0);
+      continue;
+    }
+    FILE *out = fopen(file,"wb");
+    assert(out);
+    if (i == 25) assert(fputc(0,out) == 0);
+    else assert(fprintf(out,"內容 #%02d\n",i) > 0);
+    assert(fclose(out) == 0);
+  }
+  page(0);
+  finish();
+  render(NULL);
+  select_name("23-item.txt");
+  files_key(KEY_SPACE,true);
+  finish();
+  assert(files->view == TEXT && strstr(files->text,"#23"));
+  files_key(KEY_RIGHT,true);
+  assert(child > 0 && files->request == ADJACENT_PAGE && strstr(files->text,"#23"));
+  render(NULL);
+  finish();
+  assert(files_image_visible() && files->start == PAGE && !strcmp(files->preview_label,"24-item.txt"));
+  files_key(KEY_SPACE,true);
+  assert(files->view == BROWSER && !strcmp(files->entries[files->selection].name,"24-item.txt"));
+  render(NULL);
+
+  files_key(KEY_SPACE,true);
+  finish();
+  const struct Window *window = window_get(WIN_FILES);
+  int w = window->w - 4, h = window->h - 40;
+  files_tap(preview_button_x(w,-1)+14,24,w,h);
+  assert(files_image_visible() && child > 0 && files->request == ADJACENT_PAGE);
+  render(NULL);
+  finish();
+  assert(files->view == TEXT && files->start == 0 && strstr(files->text,"#23"));
+  files_tap(preview_button_x(w,1)+14,24,w,h);
+  finish();
+  assert(files_image_visible() && files->start == PAGE && !strcmp(files->preview_label,"24-item.txt"));
+  render(getenv("AOS_FILES_QUICK_SCREENSHOT"));
+  for (int i = 25; i <= 27; ++i) {
+    files_key(KEY_RIGHT,true);
+    finish();
+    snprintf(name,sizeof name,"%02d-item.txt",i);
+    assert(!strcmp(files->preview_label,name));
+    if (i < 27) assert(files->view == PREVIEW_ITEM && files->notice == T_files_unsupported);
+    else assert(files->view == TEXT && !files->notice && strstr(files->text,"#27"));
+  }
+  files_key(KEY_ESCAPE,true);
+  assert(files->view == BROWSER);
+  files_key(KEY_SPACE,true);
+  assert(child > 0 && files->view == PREVIEW_ITEM);
+  files_key(KEY_SPACE,true);
+  finish();
+  assert(files->view == BROWSER && !files->text && !files->image.pixels);
+
+  files_find();
+  assert(files_editor());
+  snprintf(files_editor(),PATH_MAX,"item.txt");
+  files_accept();
+  finish();
+  render(NULL);
+  assert(files->view == SEARCH_RESULTS && files->match_count == PAGE + 4);
+  int index = 0;
+  /* 搜尋以回報順序顯示。挑相鄰的兩個一般文字項目驗證切換。 */
+  while (index + 1 < files->match_count) {
+    int first = atoi(files->matches[index].name), next = atoi(files->matches[index+1].name);
+    if ((first < 24 || first > 26) && (next < 24 || next > 26)) break;
+    ++index;
+  }
+  assert(index + 1 < files->match_count);
+  select_row(index);
+  files_key(KEY_SPACE,true);
+  finish();
+  assert(files->view == TEXT && !strcmp(files->preview_label,files->matches[index].name));
+  files_key(KEY_RIGHT,true);
+  finish();
+  assert(files->view == TEXT && !strcmp(files->preview_label,files->matches[index+1].name));
+  files_key(KEY_ESCAPE,true);
+  assert(files->view == SEARCH_RESULTS && files->selection == index + 1);
+  files_key(KEY_ESCAPE,true);
+  finish();
 }
 
 int main(int argc, char **argv) {
@@ -359,7 +454,8 @@ int main(int argc, char **argv) {
   assert(files->view == BROWSER && strstr(files->dir,"/Documents/新資料夾"));
   verify_streaming_search();
   verify_image_preview();
+  verify_quick_preview();
   files_key(KEY_ESCAPE, true);
   assert(!files && !window_get(WIN_FILES)->open);
-  puts("檔案視窗的分頁、檔案操作、搜尋逐筆回報及原生圖片預覽驗證通過。");
+  puts("檔案視窗的分頁、檔案操作、搜尋逐筆回報、快捷預覽及跨頁切換驗證通過。");
 }
