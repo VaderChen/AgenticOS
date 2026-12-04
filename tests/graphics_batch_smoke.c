@@ -13,7 +13,9 @@ static void open_worker(const char *path) {
   capacity = (size_t)6 * W * H * sizeof(uint32_t);
   assert(!ftruncate(memory, capacity));
   shared = mmap(NULL, capacity, PROT_READ | PROT_WRITE, MAP_SHARED, memory, 0);
-  assert(shared != MAP_FAILED && attach(path, memory));
+  struct GraphicsReply reply;
+  assert(shared != MAP_FAILED && launch_worker(path, memory) &&
+         receive(&reply, sizeof reply, STARTUP_TIMEOUT_MS) && accept_worker(&reply));
   tmpfs_transfer = memory;
   printf("Vulkan %s，批次支援 %u\n", graphics_device(), supports_batch);
 }

@@ -84,6 +84,7 @@ static FILE *test_fopen(const char *path, const char *mode) {
   return NULL;
 }
 void webview_desktop_ready(void) { desktop_ready++; }
+void browser_screen_changed(bool awake) { (void)awake; }
 void desktop_invalidate(void) {}
 void desktop_release_pointer(void) {}
 bool power_waiting(void) { return false; }
@@ -244,7 +245,7 @@ static void large_panel(void) {
   free(expected_panel); free(panel); free(pixels);
 }
 int main(int argc, char **argv) {
-  assert(argc == 3);
+  assert(argc == 3 || (argc == 4 && !strcmp(argv[3], "startup")));
   var.bits_per_pixel = (unsigned)atoi(argv[1]);
   angle = atoi(argv[2]);
   assert((angle == 0 || angle == 90) &&
@@ -267,6 +268,17 @@ int main(int argc, char **argv) {
   for (unsigned x = 0; x < var.xres; x++) map_x[x] = angle ? H - 1 - x : x;
   for (unsigned y = 0; y < var.yres; y++) map_y[y] = y;
   profile_frames = true;
+  if (argc == 4) {
+    gpu_online = false;
+    show(1, "software", 0); assert(!calls && desktop_ready == 1);
+    gpu_online = true;
+    /* 軟體第一幀後沒有內容變更，GPU 仍須以新取樣重畫整張面板。 */
+    show(1, "vulkan", 1); assert(calls == 1 && desktop_ready == 1);
+    show(0, NULL, 0); assert(!calls);
+    free(previous.screen); free(map_x); free(map_y); free(panel);
+    puts("軟體先送首幀，Vulkan 就緒後重畫完整面板。");
+    return 0;
+  }
   show(1, "vulkan", 0); assert(calls == 1);
   show(0, NULL, 0); assert(calls == 0);
   /* 在第一個真正的面板工作執行緒啟動前，以可控制的時計模擬前幀延遲。 */
@@ -295,7 +307,7 @@ int main(int argc, char **argv) {
   force_present = true;
   show(1, "software", 0); assert(!force_present && desktop_ready == 1);
   gpu_online = true;
-  change_apart(0x8ab03e); show(1, "vulkan", 1); assert(calls == 1);
+  show(1, "vulkan", 1); assert(calls == 1);
   fail_on_call = 0;
   change_apart(0x5a47c1); show(1, "vulkan", 1); assert(calls > 1);
   fail_on_call = 1;

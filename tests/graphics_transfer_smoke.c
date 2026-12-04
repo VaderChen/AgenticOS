@@ -1,7 +1,7 @@
 /* 走正式的 Vulkan 用戶端路徑，從 Linux 查共享畫格實際駐留的頁面。 */
 #define _GNU_SOURCE
 #undef NDEBUG
-#include "../linux/graphics/client.h"
+#include "graphics_start_fixture.h"
 #include "../linux/graphics/orb-raster.h"
 #include <assert.h>
 #include <stdint.h>
@@ -101,7 +101,7 @@ static void check_window_interruption(struct FrameSpec whole) {
 }
 
 int main(void) {
-  assert(graphics_start(W, H, DW, DH));
+  graphics_test_start(W, H, DW, DH);
   struct FrameSpec f = {.sw = W, .sh = H, .dw = DW, .dh = DH,
                         .rotation = 90, .format = {264, 136, 8, 392}, .bar_height = 26,
                         .layer_pixels = W * H, .w = DW, .h = DH};

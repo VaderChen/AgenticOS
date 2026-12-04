@@ -2,8 +2,13 @@
 #include "protocol.h"
 #include <stdbool.h>
 #include <stddef.h>
+/* 啟動選定順序中的工作程序，回覆由桌面事件迴圈接收。所有時間使用單調時鐘。 */
 bool graphics_start(unsigned source_w, unsigned source_h, unsigned panel_w,
-                    unsigned panel_h);
+                    unsigned panel_h, uint64_t now_ms);
+int graphics_start_fd(void);
+unsigned graphics_start_wait(uint64_t now_ms, unsigned idle_ms);
+/* 只有成功就緒或所有候選均失敗時傳回 true。 */
+bool graphics_start_poll(uint64_t now_ms, short events);
 const char *graphics_device(void);
 bool graphics_supports_tiles(void);
 const uint32_t *graphics_frame(const struct FrameSpec *frame,

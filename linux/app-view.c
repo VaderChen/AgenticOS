@@ -15,7 +15,7 @@ static unsigned count, width, height;
 static uint32_t *scene;
 static bool is_web, shift;
 static unsigned turn;
-static uint64_t web_opened;
+static uint64_t opened;
 /* 保留既有 WebView 記憶體上限，讓網頁畫格與點擊共用同一組座標。 */
 static void web_extent(unsigned w, unsigned h, unsigned *fw, unsigned *fh) {
   double scale = fmin(1., fmin((double)WEB_MAX_EDGE / w, (double)WEB_MAX_EDGE / h));
@@ -51,11 +51,11 @@ void app_view_message(char kind, const char *text) {
   app_view_close();
   snprintf(title, sizeof title, "%s", next_title);
   window_open(WIN_CONTENT);
+  opened = hal.millis();
   const struct Window *win = window_get(WIN_CONTENT);
   if (kind == 'b') {
     static const char *locales[] = {"en", "zh-TW", "ja", "ko"};
     is_web = true;
-    web_opened = hal.millis();
     unsigned fw, fh;
     web_extent(win->w - 4, win->h - 40, &fw, &fh);
     webview_open(text, script, locales[desktop_locale()], fw, fh);
@@ -107,8 +107,13 @@ void app_view_draw(int w, int h) {
     } else {
       rect(0, 0, w, h, BG);
       window_draw_loading(WIN_CONTENT, tr(webview_ready() ? T_wait_first_frame : T_web_loading),
-                          web_opened, w);
+                          opened, w);
     }
+    return;
+  }
+  if (count && graphics_start_fd() >= 0) {
+    rect(0, 0, w, h, BG);
+    window_draw_loading(WIN_CONTENT, tr(T_wait_first_frame), opened, w);
     return;
   }
   if (count && (width != (unsigned)w || height != (unsigned)h)) {

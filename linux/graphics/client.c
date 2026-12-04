@@ -26,6 +26,15 @@ static int tmpfs_transfer = -1;
 static uint64_t transfer_deadline;
 static char name[256];
 static bool supports_tiles, supports_batch;
+/* 板級啟動器由安裝流程依硬體選取並驗證。 */
+static const char *const workers[] = {"/opt/agenticos/graphics/board-vulkan",
+                                    "/opt/agenticos/graphics/vulkan-gnu",
+                                    "/opt/agenticos/graphics/vulkan-musl"};
+static pid_t retired[sizeof workers / sizeof *workers];
+static unsigned next_worker;
+static int startup_memory = -1;
+static uint64_t startup_deadline;
+enum { STARTUP_TIMEOUT_MS = 5000 };
 struct ByteRange { size_t start, end; };
 static struct ByteRange retained, recent, keep;
 static unsigned recent_requests;
@@ -105,7 +114,19 @@ void graphics_release_transfer(void) {
   retained = recent = keep = (struct ByteRange){0};
   recent_requests = 0;
 }
+static pid_t reap_worker(pid_t pid, int flags) {
+  pid_t result;
+  do {
+    result = waitpid(pid, NULL, flags);
+  } while (result < 0 && errno == EINTR);
+  return result;
+}
+static void reap_retired(void) {
+  for (unsigned i = 0; i < sizeof retired / sizeof *retired; ++i)
+    if (retired[i] > 0 && reap_worker(retired[i], WNOHANG) != 0) retired[i] = 0;
+}
 void graphics_idle(uint64_t now_ms) {
+  reap_retired();
   if (!transfer_used) return;
   if (!transfer_deadline) transfer_deadline = now_ms + 2000;
   else if (now_ms >= transfer_deadline) graphics_release_transfer();
@@ -119,17 +140,27 @@ static bool receive(void *dest, size_t size, int ms) {
   } while (ready < 0 && errno == EINTR);
   return ready > 0 && recv(connection, dest, size, 0) == (ssize_t)size;
 }
-void graphics_stop(void) {
+static void stop_worker(void) {
   if (connection >= 0) {
     close(connection);
     connection = -1;
   }
   if (child > 0) {
     kill(child, SIGKILL);
-    while (waitpid(child, NULL, 0) < 0 && errno == EINTR) {
+    if (startup_memory >= 0) {
+      /* 驅動可能仍等候核心。啟動失敗時繼續處理桌面，在後續迴圈回收子程序。 */
+      if (!reap_worker(child, WNOHANG)) retired[next_worker - 1] = child;
+    } else {
+      reap_worker(child, 0);
     }
     child = -1;
   }
+}
+void graphics_stop(void) {
+  stop_worker();
+  reap_retired();
+  if (startup_memory >= 0) close(startup_memory);
+  startup_memory = -1;
   if (shared) {
     munmap(shared, capacity);
     shared = NULL;
@@ -146,7 +177,7 @@ void graphics_stop(void) {
 }
 const char *graphics_device(void) { return name[0] ? name : NULL; }
 bool graphics_supports_tiles(void) { return connection >= 0 && supports_tiles; }
-static void launch(const char *path, int socket, int memory) {
+static void launch(char *const args[], int socket, int memory) {
   if (prctl(PR_SET_PDEATHSIG, SIGTERM) || getppid() == 1)
     _exit(2);
   int nullfd = open("/dev/null", O_RDWR);
@@ -156,47 +187,54 @@ static void launch(const char *path, int socket, int memory) {
     close(nullfd);
   if (fcntl(socket, F_SETFD, 0) || fcntl(memory, F_SETFD, 0))
     _exit(2);
-  char a[24], b[24];
-  snprintf(a, sizeof a, "%d", socket);
-  snprintf(b, sizeof b, "%d", memory);
-  char *args[] = {(char *)path, "--serve", a, b, NULL};
   char *env[] = {"PATH=/usr/bin:/bin", NULL};
-  execve(path, args, env);
+  execve(args[0], args, env);
   _exit(127);
 }
-static bool attach(const char *path, int memory) {
+static bool launch_worker(const char *path, int memory) {
   if (access(path, X_OK))
     return false;
   int sockets[2];
   if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sockets))
     return false;
+  char a[24], b[24];
+  snprintf(a, sizeof a, "%d", sockets[1]);
+  snprintf(b, sizeof b, "%d", memory);
+  char *args[] = {(char *)path, "--serve", a, b, NULL};
   child = fork();
   if (!child) {
     close(sockets[0]);
-    launch(path, sockets[1], memory);
+    launch(args, sockets[1], memory);
   }
   close(sockets[1]);
-  connection = sockets[0];
-  struct GraphicsReply reply = {0};
-  if (child > 0 && receive(&reply, sizeof reply, 5000) &&
-      (reply.abi == GRAPHICS_ABI || reply.abi == 6) && !reply.status && reply.device[0]) {
-    supports_tiles = reply.abi == GRAPHICS_ABI;
-    supports_batch = supports_tiles && (reply.device[GFX_CAPABILITIES_BYTE] & GFX_CAP_UI_BATCH);
-    snprintf(name, sizeof name, "%.*s", (int)sizeof name - 1, reply.device);
-    return true;
+  if (child < 0) {
+    close(sockets[0]);
+    return false;
   }
-  close(connection);
-  connection = -1;
-  if (child > 0) {
-    kill(child, SIGKILL);
-    while (waitpid(child, NULL, 0) < 0 && errno == EINTR) {
+  connection = sockets[0];
+  return true;
+}
+static bool accept_worker(const struct GraphicsReply *reply) {
+  if ((reply->abi != GRAPHICS_ABI && reply->abi != 6) || reply->status || !reply->device[0])
+    return false;
+  supports_tiles = reply->abi == GRAPHICS_ABI;
+  supports_batch = supports_tiles && (reply->device[GFX_CAPABILITIES_BYTE] & GFX_CAP_UI_BATCH);
+  snprintf(name, sizeof name, "%.*s", (int)sizeof name - 1, reply->device);
+  return true;
+}
+static bool try_worker(uint64_t now_ms) {
+  while (next_worker < sizeof workers / sizeof *workers) {
+    unsigned index = next_worker++;
+    if (!retired[index] && launch_worker(workers[index], startup_memory)) {
+      startup_deadline = now_ms + STARTUP_TIMEOUT_MS;
+      return true;
     }
   }
-  child = -1;
+  graphics_stop();
   return false;
 }
-bool graphics_start(unsigned sw, unsigned sh, unsigned dw, unsigned dh) {
-  if (!graphics_extent(sw, sh) || !graphics_extent(dw, dh))
+bool graphics_start(unsigned sw, unsigned sh, unsigned dw, unsigned dh, uint64_t now_ms) {
+  if (shared || !graphics_extent(sw, sh) || !graphics_extent(dw, dh))
     return false;
   int fd = memfd_create("agenticos-frame", MFD_CLOEXEC);
   if (fd < 0) {
@@ -219,22 +257,45 @@ bool graphics_start(unsigned sw, unsigned sh, unsigned dw, unsigned dh) {
     return false;
   }
   shared = p;
-  /* 板級啟動器只會在明確選取並驗證該板型的安裝流程中存在。 */
-  bool ok = attach("/opt/agenticos/graphics/board-vulkan", fd) ||
-            attach("/opt/agenticos/graphics/vulkan-gnu", fd) ||
-            attach("/opt/agenticos/graphics/vulkan-musl", fd);
-  struct statfs fs;
-  if (ok && fstatfs(fd, &fs) == 0 && fs.f_type == TMPFS_MAGIC)
-    tmpfs_transfer = fd;
-  else
-    close(fd);
-  if (!ok) {
-    graphics_stop();
-    return false;
-  }
-  fprintf(stderr, "Vulkan 合成器 %s\n", name);
-  atexit(graphics_stop);
+  startup_memory = fd;
+  next_worker = 0;
+  reap_retired();
+  if (!try_worker(now_ms)) return false;
+  static bool registered;
+  if (!registered) registered = atexit(graphics_stop) == 0;
   return true;
+}
+int graphics_start_fd(void) { return startup_memory >= 0 ? connection : -1; }
+unsigned graphics_start_wait(uint64_t now_ms, unsigned idle_ms) {
+  if (startup_memory < 0) return idle_ms;
+  if (now_ms >= startup_deadline) return 0;
+  uint64_t remaining = startup_deadline - now_ms;
+  return remaining < idle_ms ? (unsigned)remaining : idle_ms;
+}
+bool graphics_start_poll(uint64_t now_ms, short events) {
+  if (startup_memory < 0) return false;
+  if (!(events & (POLLERR | POLLHUP | POLLNVAL))) {
+    if (events & POLLIN) {
+      struct GraphicsReply reply;
+      ssize_t size = recv(connection, &reply, sizeof reply, MSG_DONTWAIT | MSG_TRUNC);
+      if (size == sizeof reply && accept_worker(&reply)) {
+        struct statfs fs;
+        if (fstatfs(startup_memory, &fs) == 0 && fs.f_type == TMPFS_MAGIC)
+          tmpfs_transfer = startup_memory;
+        else
+          close(startup_memory);
+        startup_memory = -1;
+        fprintf(stderr, "Vulkan 合成器 %s\n", name);
+        return true;
+      }
+      if (size < 0 && (errno == EINTR || errno == EAGAIN) && now_ms < startup_deadline)
+        return false;
+    } else if (now_ms < startup_deadline) {
+      return false;
+    }
+  }
+  stop_worker();
+  return !try_worker(now_ms);
 }
 /* 視窗中的相鄰畫素通常連續引用圖層。核對整列才可順序讀取及轉色。 */
 static bool copy_layer_row(const struct FrameSpec *f, const uint32_t *row, unsigned width,
@@ -382,7 +443,7 @@ static const uint32_t *submit(struct GraphicsRequest r, const void *data,
                               size_t size, const uint32_t *layer, const struct Region *tile,
                               bool resolve_layer) {
   size_t extra = (size_t)r.frame.layer_pixels * 4;
-  if ((extra && !layer) || connection < 0 ||
+  if ((extra && !layer) || connection < 0 || startup_memory >= 0 ||
       !graphics_extent(r.frame.dw, r.frame.dh) ||
       size + extra + (size_t)r.frame.dw * r.frame.dh * 4 > capacity)
     return NULL;

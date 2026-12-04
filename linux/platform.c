@@ -157,13 +157,14 @@ static void idle(void) {
   /* 傳輸工作每輪有讀取上限。已進入使用者空間的後續資料不會再次觸發 POLLIN。 */
   bool desktop_active = screen_awake && !power_waiting();
   int webview_fd = desktop_active ? webview_descriptor() : -1;
-  enum { FIRST_INPUT = 7 };
+  enum { GRAPHICS_START = 7, FIRST_INPUT };
   struct pollfd waiters[FIRST_INPUT + sizeof inputs / sizeof inputs[0]] = {
       {STDIN_FILENO, POLLIN, 0}, {webview_fd, webview_events(), 0},
       {screen_awake ? terminal_fd(false) : -1, POLLIN, 0}, {input_watch, POLLIN, 0},
       {screen_awake ? browser_update_fd() : -1, POLLIN, 0},
       {desktop_active ? monitor_fd() : -1, POLLIN, 0},
-      {screen_awake ? terminal_fd(true) : -1, POLLIN, 0}};
+      {screen_awake ? terminal_fd(true) : -1, POLLIN, 0},
+      {graphics_start_fd(), POLLIN, 0}};
   for (unsigned i = 0; i < input_count; i++)
     waiters[i + FIRST_INPUT] = (struct pollfd){inputs[i].fd, POLLIN, 0};
   uint64_t current=now();
@@ -171,10 +172,14 @@ static void idle(void) {
   /* 熄屏時只等會被處理的事件，保留輸入裝置重新偵測與臨時對話到期的時限。 */
   unsigned wait_ms = screen_awake ? 80 : 30000;
   wait_ms = webview_idle_wait(current, wait_ms);
+  wait_ms = graphics_start_wait(current, wait_ms);
   if (input_watch < 0 && retry_inputs <= current + wait_ms)
     wait_ms = retry_inputs > current ? (unsigned)(retry_inputs - current) : 0;
   int timeout = pos < available ? 0 : (int)boot_splash_wait(current, desktop_animation_wait(current, wait_ms));
   int ready = poll(waiters, input_count + FIRST_INPUT, timeout);
+  if (waiters[GRAPHICS_START].fd >= 0 &&
+      graphics_start_poll(now(), ready > 0 ? waiters[GRAPHICS_START].revents : 0))
+    desktop_invalidate();
   /* 只讀核心回報有事件的描述符。中斷時保守重查，並讓排程器處理到期工作。 */
   wire_readable = ready < 0 || waiters[0].revents;
   watch_readable = ready < 0 || waiters[3].revents;
@@ -891,7 +896,7 @@ static void blit_region(const struct FrameSpec *frame, const uint32_t *pixels, u
 }
 
 static void surface_frame(bool animation_only, const struct DamageRegions *source) {
-  static bool first = true, restore_gpu_frame;
+  static bool first = true, last_gpu_frame;
   static struct OrbMask mask;
   static bool mask_ready;
   uint64_t started = profile_frames ? now() : 0;
@@ -913,7 +918,7 @@ static void surface_frame(bool animation_only, const struct DamageRegions *sourc
       linux_layer_info(&frame.layer_pixels, &frame.layer_rgba);
   bool waking = force_present;
   bool gpu = graphics_device() != NULL;
-  bool refresh = waking || (gpu && restore_gpu_frame);
+  bool refresh = waking || (gpu && !last_gpu_frame);
   if (refresh || pending_edges.count) animation_only = false;
   struct DamageRegions updates = {0};
   if (animation_only) {
@@ -980,7 +985,6 @@ static void surface_frame(bool animation_only, const struct DamageRegions *sourc
       /* 即使先前的區域已成功，也用同一個軟體取樣方式補畫整張畫面。 */
       gpu = false;
       renderer = i ? "vulkan_then_software" : "software_after_vulkan_error";
-      restore_gpu_frame = true;
       updates.count = i + 1;
       frame.x=0; frame.y=0; frame.w=frame.dw; frame.h=frame.dh;
     }
@@ -994,7 +998,7 @@ static void surface_frame(bool animation_only, const struct DamageRegions *sourc
     }
     if (profile_frames) blit_work_ms += now() - before_blit;
   }
-  if (gpu) restore_gpu_frame = false;
+  last_gpu_frame = gpu;
   uint64_t pan_ms = profile_frames ? now() : 0;
   bool async_pan = commit_panel(gpu && !first && !waking);
   uint64_t pan_submit_ms = profile_frames ? now() - pan_ms : 0;
@@ -1089,7 +1093,7 @@ int main(int argc, char **argv) {
   if ((var.bits_per_pixel == 16 || var.bits_per_pixel == 24 || var.bits_per_pixel == 32) &&
       var.red.length <= 8 && var.green.length <= 8 && var.blue.length <= 8 && var.transp.length <= 8 &&
       !var.red.msb_right && !var.green.msb_right && !var.blue.msb_right && !var.transp.msb_right)
-    graphics_start(screen.width, screen.height, var.xres, var.yres);
+    graphics_start(screen.width, screen.height, var.xres, var.yres, now());
   fprintf(stderr, "系統 TrueType 字型 %d 套\n",
           linux_font_load("/usr/share/fonts/agenticos"));
   update_inputs();

@@ -1,7 +1,7 @@
-#include "../linux/graphics/client.h"
+#define _POSIX_C_SOURCE 200809L
 #include "../linux/graphics/damage.h"
 #undef NDEBUG
-#include <assert.h>
+#include "graphics_start_fixture.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -15,7 +15,7 @@ int main(void) {
     enum { W = 87, H = 62 };
     uint32_t source[W * H], layer[W * H];
     uint32_t reference[2 * W * 4 * H];
-    assert(graphics_start(DOUBLE_W, DOUBLE_H, 2 * DOUBLE_W, 2 * DOUBLE_W));
+    graphics_test_start(DOUBLE_W, DOUBLE_H, 2 * DOUBLE_W, 2 * DOUBLE_W);
     for (unsigned i = 0; i < W * H; i++) {
         source[i] = ((i * 1042637u) ^ (i * 257)) & 0xffffff;
         layer[i] = ((i * 0x13abcdu) ^ 0x296692) & 0xffffff;
