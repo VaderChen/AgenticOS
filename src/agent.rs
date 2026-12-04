@@ -1,5 +1,5 @@
 use crate::{
-    apps, fault,
+    apps, fault, status_code,
     responses::{ContextExceeded, Model, OutputTruncated},
     store::{Desktop, GuestOutcome, Message, Observation, Store},
     wire::{KernelRejected, Wire},
@@ -507,6 +507,7 @@ pub struct Agent<'a> {
     thread: String,
     temporary: Option<std::time::Instant>,
     temporary_history: Option<&'a Mutex<Vec<Message>>>,
+    stop: Option<&'a AtomicBool>,
     private_calls: Vec<Observation>,
     pending_observations: Vec<Observation>,
     older_messages: Vec<Value>,
@@ -576,6 +577,7 @@ impl<'a> Agent<'a> {
             thread,
             temporary: None,
             temporary_history: None,
+            stop: None,
             private_calls: Vec::new(),
             pending_observations: Vec::new(),
             older_messages: Vec::new(),
@@ -585,6 +587,10 @@ impl<'a> Agent<'a> {
     }
     pub fn temporary(mut self, until: std::time::Instant) -> Self {
         self.temporary = Some(until);
+        self
+    }
+    pub(crate) fn with_stop(mut self, stop: &'a AtomicBool) -> Self {
+        self.stop = Some(stop);
         self
     }
     pub(crate) fn temporary_with_history(
@@ -1253,6 +1259,9 @@ impl<'a> Agent<'a> {
         }
         let result = match self.wire.kernel_call(&call.name, path, content) {
             Ok(out) => json!({"command":call.name,"stdout":out}),
+            Err(error) if status_code(&error) == "stopped_before_dispatch" => {
+                json!({"error":"reply_stopped","execution_state":"not_dispatched","dispatched":false})
+            }
             Err(error)
                 if error
                     .downcast_ref::<KernelRejected>()
@@ -1320,7 +1329,9 @@ impl<'a> Agent<'a> {
                             .map(|out| json!({"command":call.name,"stdout":out})),
                     )
                 }
-                Some(("cli", name)) => Some(cli::run(name, args, self.temporary)),
+                Some(("cli", name)) => {
+                    Some(cli::run_with_stop(name, args, self.temporary, self.stop))
+                }
                 Some(("desktop", "system_info")) => Some(Ok(self.device.clone())),
                 Some(("desktop", "read_tool_result")) => {
                     Some(self.result_page(&args["call_id"], &args["offset"]))
@@ -1522,8 +1533,11 @@ impl<'a> Agent<'a> {
                 &cached_schemas
             };
             let until = self.temporary;
+            let stop = self.stop;
             let check = || {
-                if until.is_some_and(|t| std::time::Instant::now() >= t) {
+                if stop.is_some_and(|stop| stop.load(Ordering::Acquire)) {
+                    Err(fault("reply_stopped"))
+                } else if until.is_some_and(|t| std::time::Instant::now() >= t) {
                     Err(fault("expired"))
                 } else {
                     Ok(())
@@ -1540,6 +1554,7 @@ impl<'a> Agent<'a> {
                     self.wire.send_text(kind, kind, chunk)
                 },
             );
+            check()?;
             if directive.is_some() {
                 history.pop();
             }
@@ -1618,7 +1633,7 @@ impl<'a> Agent<'a> {
                         let (group, rest) = pending.split_at(count);
                         history.extend(self.with_tool_feedback(group, |agent| {
                             agent.sample_group(group, |call| {
-                                cli::run(&call.name, &call.arguments, until)
+                                cli::run_with_stop(&call.name, &call.arguments, until, stop)
                             })
                         })?);
                         pending = rest;

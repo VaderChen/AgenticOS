@@ -180,6 +180,7 @@ pub trait Model: Send {
     }
     fn set_deadline(&mut self, _: Option<std::time::Instant>) {}
     fn set_cancel(&mut self, _: std::sync::Arc<std::sync::atomic::AtomicBool>) {}
+    fn clear_cancel(&mut self) {}
     fn background(&self) -> Option<Box<dyn Model>> {
         None
     }
@@ -298,6 +299,9 @@ impl Model for Responses {
     }
     fn set_cancel(&mut self, stop: std::sync::Arc<std::sync::atomic::AtomicBool>) {
         self.client.operation_stop = Some(stop);
+    }
+    fn clear_cancel(&mut self) {
+        self.client.operation_stop = None;
     }
     fn background(&self) -> Option<Box<dyn Model>> {
         Some(Box::new(self.clone()))

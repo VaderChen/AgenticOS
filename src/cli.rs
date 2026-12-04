@@ -1162,6 +1162,7 @@ fn service_syslog_at(path: &Path, service: &str, lines: usize) -> Result<Value> 
     )
 }
 
+#[cfg(test)]
 pub(super) fn run(
     name: &str,
     args: &BTreeMap<String, String>,

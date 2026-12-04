@@ -14,6 +14,7 @@ draft	Message the agent...	輸入訊息給助理…	アシスタントにメッ�
 send	Send	送出	送信	보내기
 voice	Dictate	語音輸入	音声入力	음성 입력
 stop	Stop	停止錄音	録音を停止	녹음 중지
+stop_reply	Stop response	停止回覆	応答を停止	응답 중지
 voice_en	Voice: English	語音：英文	音声：英語	음성: 영어
 voice_zh	Voice: Chinese	語音：中文	音声：中国語	음성: 중국어
 ime_en	Input: ABC	字碼：英數	入力：英数字	입력: 영문
@@ -33,6 +34,7 @@ plan_error	Allow ChatGPT plan usage in your account settings.	請在帳號設定
 api_error	Request failed. Your draft is kept for retry.	請求失敗，已保留草稿供重試。	リクエストに失敗しました。下書きは保存されています。	요청에 실패했습니다. 초안은 보관됩니다.
 limit	Usage limit reached. Open Manage usage for details.	已達用量上限，請查看「管理用量」。	利用上限に達しました。使用状況を確認してください。	사용 한도에 도달했습니다. 사용량을 확인하세요.
 interrupted	Response interrupted. You can retry the draft.	回覆中斷，可重試草稿。	応答が中断されました。下書きから再送できます。	응답이 중단되었습니다. 초안을 다시 보낼 수 있습니다.
+reply_stopped	Response stopped.	已停止回覆。	応答を停止しました。	응답을 중지했습니다.
 context_full	This request exceeds the model’s context limit. Shorten the message or ask for a smaller part.	這次請求超出模型的上下文上限。請縮短訊息，或分成幾個問題。	モデルのコンテキスト上限を超えました。メッセージを短くするか、質問を分けてください。	모델의 컨텍스트 한도를 초과했습니다. 메시지를 줄이거나 질문을 나눠 주세요.
 logout_warning	Signed out locally. Check access in ChatGPT settings.	已在本機登出，請至 ChatGPT 設定確認遠端授權。	端末からログアウトしました。アカウント設定を確認してください。	기기에서 로그아웃했습니다. 계정 설정을 확인하세요.
 busy	An operation is in progress.	目前有工作正在進行。	処理中です。	작업이 진행 중입니다.

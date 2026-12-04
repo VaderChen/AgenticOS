@@ -5,7 +5,8 @@ use std::{
     net::Shutdown,
     os::unix::net::UnixStream,
     sync::{
-        Arc, Weak,
+        Arc, Mutex, Weak,
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
     },
     thread,
@@ -15,6 +16,7 @@ use std::{
 const LIMIT: usize = 16384;
 const QUEUE_CAPACITY: usize = 64;
 pub(crate) const KERNEL_REPLY_LIMIT: Duration = Duration::from_secs(8);
+pub(crate) const ANSWER_CONTROL: u8 = 0x1f;
 #[derive(Debug)]
 pub(crate) struct KernelRejected(pub String);
 
@@ -103,23 +105,63 @@ pub struct Wire {
     pending: VecDeque<Input>,
     sequence: u64,
     background: Option<BackgroundReply>,
-    clear_pending: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    answers: Arc<Mutex<Answers>>,
 }
+
+struct ActiveAnswer {
+    id: String,
+    temporary: bool,
+    stop: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+struct Answers {
+    active: Option<ActiveAnswer>,
+    clears: usize,
+}
+
 impl Wire {
     pub fn new(writer: UnixStream) -> io::Result<Self> {
         let mut reader = BufReader::new(writer.try_clone()?);
         let (sender, inbox) = mpsc::sync_channel(QUEUE_CAPACITY);
         let sender = Arc::new(sender);
         let inbox_sender = Arc::downgrade(&sender);
-        let clear_pending = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let clear_signal = clear_pending.clone();
+        let answers = Arc::new(Mutex::new(Answers::default()));
+        let reader_answers = answers.clone();
         thread::Builder::new()
             .name("guest-uart".into())
             .spawn(move || {
                 loop {
                     let frame = read_frame(&mut reader);
-                    if matches!(&frame, Ok(Frame(b';',v)) if v.is_empty()) {
-                        clear_signal.store(true, std::sync::atomic::Ordering::Release);
+                    match &frame {
+                        Ok(Frame(ANSWER_CONTROL, id)) => {
+                            let state = reader_answers.lock().unwrap_or_else(|e| e.into_inner());
+                            if let Some(active) = &state.active
+                                && active.id == *id
+                            {
+                                active.stop.store(true, Ordering::Release);
+                                // 喚醒等候客體結果的前景工作。佇列滿時已有事件能喚醒它。
+                                let _ = sender.try_send(frame.map(Input::Guest));
+                            }
+                            continue;
+                        }
+                        Ok(Frame(b';', value)) if value.is_empty() => {
+                            let mut state =
+                                reader_answers.lock().unwrap_or_else(|e| e.into_inner());
+                            state.clears += 1;
+                            if let Some(active) = &state.active
+                                && active.temporary
+                            {
+                                active.stop.store(true, Ordering::Release);
+                            }
+                        }
+                        Err(_) => {
+                            let state = reader_answers.lock().unwrap_or_else(|e| e.into_inner());
+                            if let Some(active) = &state.active {
+                                active.stop.store(true, Ordering::Release);
+                            }
+                        }
+                        _ => {}
                     }
                     let end = frame.is_err();
                     if sender.send(frame.map(Input::Guest)).is_err() || end {
@@ -134,16 +176,53 @@ impl Wire {
             pending: VecDeque::new(),
             sequence: 0,
             background: None,
-            clear_pending,
+            answers,
         })
     }
     pub(crate) fn clear_requested(&self) -> bool {
-        self.clear_pending
-            .load(std::sync::atomic::Ordering::Acquire)
+        self.answers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clears
+            != 0
     }
     pub(crate) fn acknowledge_clear(&self) {
-        self.clear_pending
-            .store(false, std::sync::atomic::Ordering::Release);
+        let mut state = self.answers.lock().unwrap_or_else(|e| e.into_inner());
+        state.clears = state.clears.saturating_sub(1);
+    }
+    pub(crate) fn begin_answer(&mut self, temporary: bool) -> Result<Arc<AtomicBool>> {
+        self.sequence += 1;
+        let id = self.sequence.to_string();
+        let stop = {
+            let mut state = self.answers.lock().unwrap_or_else(|e| e.into_inner());
+            ensure!(state.active.is_none(), "已有正在執行的前景回覆");
+            let stop = Arc::new(AtomicBool::new(temporary && state.clears != 0));
+            state.active = Some(ActiveAnswer {
+                id: id.clone(),
+                temporary,
+                stop: stop.clone(),
+            });
+            stop
+        };
+        if let Err(error) = self.send(ANSWER_CONTROL, &id) {
+            self.answers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .active = None;
+            return Err(error);
+        }
+        Ok(stop)
+    }
+    pub(crate) fn finish_answer(&mut self) -> Result<bool> {
+        let active = self
+            .answers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active
+            .take()
+            .context("找不到目前的前景回覆")?;
+        self.send(ANSWER_CONTROL, "")?;
+        Ok(active.stop.load(Ordering::Acquire))
     }
     pub fn send(&mut self, kind: u8, text: &str) -> Result<()> {
         Ok(write_frame(&mut self.writer, kind, text)?)
@@ -279,9 +358,26 @@ impl Wire {
     }
 
     pub fn kernel_call(&mut self, name: &str, path: &str, content: &str) -> Result<String> {
+        let stop = self
+            .answers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active
+            .as_ref()
+            .map(|active| active.stop.clone());
+        let stopped = || {
+            stop.as_ref()
+                .is_some_and(|stop| stop.load(Ordering::Acquire))
+        };
+        if stopped() {
+            return Err(crate::fault("stopped_before_dispatch"));
+        }
         let id = self.send_kernel_call(name, path, content)?;
         let until = Instant::now() + KERNEL_REPLY_LIMIT;
         loop {
+            if stopped() {
+                return Err(crate::fault("reply_stopped"));
+            }
             let input = self
                 .receive(Some(until))
                 .context("kernel_reply_unavailable")?;
@@ -289,7 +385,9 @@ impl Wire {
                 if let Some(result) = Self::kernel_reply(frame, &id) {
                     return result;
                 }
-                if frame.0 == b'r' && !self.is_background_reply(frame) {
+                if frame.0 == ANSWER_CONTROL
+                    || (frame.0 == b'r' && !self.is_background_reply(frame))
+                {
                     continue;
                 }
                 ensure!(

@@ -79,6 +79,9 @@ impl Model for Claude {
     fn set_cancel(&mut self, stop: std::sync::Arc<std::sync::atomic::AtomicBool>) {
         self.client.operation_stop = Some(stop);
     }
+    fn clear_cancel(&mut self) {
+        self.client.operation_stop = None;
+    }
     fn background(&self) -> Option<Box<dyn Model>> {
         Some(Box::new(self.clone()))
     }

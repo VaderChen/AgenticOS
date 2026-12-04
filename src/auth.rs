@@ -357,15 +357,34 @@ impl Api {
         Ok(())
     }
     pub fn model(&self, store: &mut Store) -> Result<Responses> {
+        self.model_for_answer(store, None, None)
+    }
+    pub(crate) fn model_for_answer(
+        &self,
+        store: &mut Store,
+        deadline: Option<Instant>,
+        stop: Option<Arc<AtomicBool>>,
+    ) -> Result<Responses> {
+        let mut client = self.client.clone();
+        client.deadline = deadline;
+        client.operation_stop = stop;
+        // 更新權杖須連同儲存作業一起完成。模型清單可隨前景回覆中止。
         let mut token = self.access(store, false)?;
         let models = |token: &str| {
-            self.client.send(|c| {
+            client.send(|c| {
                 c.get(format!("{}/models", self.resource))
                     .bearer_auth(token)
             })
         };
         let mut res = models(&token)?;
         if res.status().as_u16() == 401 {
+            if client
+                .operation_stop
+                .as_ref()
+                .is_some_and(|stop| stop.load(Ordering::Acquire))
+            {
+                return Err(fault("reply_stopped"));
+            }
             token = self.access(store, true)?;
             res = models(&token)?;
         }
@@ -379,12 +398,7 @@ impl Api {
                     .find_map(|m| m["slug"].as_str().filter(|s| !s.is_empty()))
             })
             .ok_or_else(|| fault("plan_error"))?;
-        Ok(Responses::new(
-            self.client.clone(),
-            &self.resource,
-            token,
-            model.into(),
-        ))
+        Ok(Responses::new(client, &self.resource, token, model.into()))
     }
 }
 fn set_expiry(t: &mut Tokens) -> Result<()> {

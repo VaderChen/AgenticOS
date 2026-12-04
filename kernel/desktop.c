@@ -35,6 +35,7 @@ enum { MAX_W = DESKTOP_MAX_WIDTH, MAX_H = DESKTOP_MAX_HEIGHT };
 enum { MAX_W = 1024, MAX_H = 768 };
 #endif
 enum { DRAFT = 2049, HISTORY = 24, ROWS = 10 };
+enum { ANSWER_CONTROL = 0x1f, SEND_WIDTH = 78, STOP_REPLY_WIDTH = 124 };
 static Display *display;
 static uint32_t *canvas, *desktop_pixels;
 static int width, height, mx, my, scroll;
@@ -71,7 +72,7 @@ static bool dirty = true, moved = true, held, online, bound, busy, recording, im
             stream;
 static unsigned shifts;
 static unsigned status_id = T_offline;
-static char tool_activity[128], account[96], draft[DRAFT], composing[6];
+static char tool_activity[128], answer_id[24], account[96], draft[DRAFT], composing[6];
 static unsigned choices[64], choice_count, choice_page;
 /* 每塊皆可單獨排 Markdown，避免封包或單次排版上限截掉長回覆。 */
 enum { RICH_BLOCK_BYTES = 16384 };
@@ -937,6 +938,10 @@ static void home_icon(bool mic) {
     if (mic && recording) {rim=0x78dedd;fill=0x20444e;ink=0xb5ffed;}
     rounded_box(x,y,HOME_BUTTON,HOME_BUTTON,24,rim);
     rounded_box(x+1,y+1,HOME_BUTTON-2,HOME_BUTTON-2,23,fill);
+    if (mic && *answer_id) {
+        rounded_box(x+17,y+17,14,14,3,ink);
+        return;
+    }
 #ifdef AGENTICOS_LINUX
     linux_icon(mic ? IC_MIC : IC_SETTINGS,x+12,y+12,24,ink,0);
 #else
@@ -1270,8 +1275,9 @@ static void draw(void) {
     button(x, y, 112, tr(ime ? T_ime_zh : T_ime_en), false);
     button(x + 117, y, 140, desktop_voice_follows_system() ? tr(T_follow_system) : desktop_locale_name(voice_lang), false);
 #endif
-    button(end - 184, y, 99, tr(recording ? T_stop : T_voice), false);
-    button(end - 78, y, 78, tr(T_send), true);
+    int send_width = *answer_id ? STOP_REPLY_WIDTH : SEND_WIDTH;
+    button(end - send_width - 106, y, 99, tr(recording ? T_stop : T_voice), false);
+    button(end - send_width, y, send_width, tr(*answer_id ? T_stop_reply : T_send), true);
 present:
     if (!advanced && !apps && !console) { home_icon(false); if(mode_menu)home_menu(); }
 #ifdef AGENTICOS_LINUX
@@ -1466,6 +1472,12 @@ static void action(char type, const char *s) {
     if (type == 'Q' || type == 'A' || type == 'X' || type == 'V' || type == '?')
         busy = true;
     send_frame(type, s);
+}
+static bool stop_reply(void) {
+    if (!online || !*answer_id)
+        return false;
+    send_frame(ANSWER_CONTROL, answer_id);
+    return true;
 }
 void desktop_set_mode(bool desktop_mode) {
     mode_menu=false;
@@ -1668,12 +1680,16 @@ void on_mouse(int dx, int dy, bool pressed) {
                 dirty=true; return;
             }
             bx=home_button_x(true);
-            if(my>=bottom-HOME_BUTTON && my<bottom && mx>=bx && mx<bx+HOME_BUTTON)
-                action('?',recording ? "stop" : voice_tag());
+            if(my>=bottom-HOME_BUTTON && my<bottom && mx>=bx && mx<bx+HOME_BUTTON) {
+                if (!stop_reply()) action('?',recording ? "stop" : voice_tag());
+            }
             else if (home_reading() && my>=home_read_top() && my<home_read_bottom()) touch_y=my;
             dirty=true; return;
         }
     }
+    if (!apps && !console && mx >= width - 24 - STOP_REPLY_WIDTH && mx < width - 24 &&
+        my >= height - 42 && my < height - 10 && stop_reply())
+        return;
     if (busy && !(recording && !apps && mx >= width - 208 && mx < width - 109 &&
                   my >= height - 42 && my < height - 10)) {
         set_status(recording ? "recording" : "busy");
@@ -1791,6 +1807,8 @@ void on_key(unsigned scan, bool down) {
         else if(scan==KEY_ESCAPE) mode_menu=false;
         return;
     }
+    if (scan == KEY_ESCAPE && stop_reply())
+        return;
     if (!advanced && !apps && !console && home_reading()) {
         int step=home_read_bottom()-home_read_top()-44;
         switch (scan) {
@@ -1982,6 +2000,7 @@ void on_frame(char type, const char *text) {
 #endif
     case 'H':
         online = true;
+        answer_id[0] = 0;
         tool_activity[0] = 0;
         set_status("ready");
         break;
@@ -2004,9 +2023,14 @@ void on_frame(char type, const char *text) {
         busy = *text == '1' || recording;
         if (!busy) {
             tool_activity[0] = 0;
+            answer_id[0] = 0;
             send_frame('p', "idle");
         }
         debug(recording ? "operation:recording" : (busy ? "operation:busy" : "operation:idle"));
+        break;
+    case ANSWER_CONTROL:
+        copy(answer_id, sizeof answer_id, text);
+        if (*answer_id) busy = true;
         break;
     case 'T':
         thread_count = 0;

@@ -648,18 +648,9 @@ impl Session {
         self.wire.send(b'S', "working")?;
         self.wire.send(b'u', q)?;
         let plans_before = self.store.desktop.plans.len();
-        let result = (|| -> Result<()> {
-            let mut account;
-            let model: &mut dyn Model = if let Some((_, model)) = &mut self.provider {
-                model.as_mut()
-            } else {
-                account = self.api.model(&mut self.store)?;
-                &mut account
-            };
-            let out = Agent::new(&mut self.store, &mut self.wire, &self.device, &self.kernel)
-                .answer_message(model, &question)?;
-            self.store.append_exchange(&thread, question, out)
-        })();
+        let result = self
+            .answer(&question, None)
+            .and_then(|out| self.store.append_exchange(&thread, question, out));
         self.wire.send(b'E', "")?;
         self.open_thread()?;
         result?;
@@ -671,6 +662,46 @@ impl Session {
         }
         self.wire.send(b'K', "")?;
         self.threads()
+    }
+    fn answer(&mut self, question: &Message, until: Option<Instant>) -> Result<String> {
+        let stop = self.wire.begin_answer(until.is_some())?;
+        let result = (|| {
+            if stop.load(Ordering::Acquire) {
+                return Err(fault("reply_stopped"));
+            }
+            let mut account;
+            let model: &mut dyn Model = if let Some((_, model)) = &mut self.provider {
+                model.as_mut()
+            } else {
+                account = self
+                    .api
+                    .model_for_answer(&mut self.store, until, Some(stop.clone()))?;
+                &mut account
+            };
+            if until.is_some() {
+                self.mic.prepare_speech(
+                    &self.store.desktop.language,
+                    self.store.desktop.speech_rate.clamp(50, 150),
+                );
+            }
+            let mut agent = Agent::new(&mut self.store, &mut self.wire, &self.device, &self.kernel)
+                .with_stop(&stop);
+            if let Some(until) = until {
+                let chat = self.temporary.as_ref().context("臨時對話已結束")?;
+                agent = agent.temporary_with_history(until, &chat.messages);
+            }
+            model.set_deadline(until);
+            model.set_cancel(stop.clone());
+            let result = agent.answer_message(model, question);
+            model.set_deadline(None);
+            model.clear_cancel();
+            result
+        })();
+        if self.wire.finish_answer()? {
+            Err(fault("reply_stopped"))
+        } else {
+            result
+        }
     }
     fn expire(&mut self, now: Instant) -> Result<()> {
         if self
@@ -708,22 +739,7 @@ impl Session {
         )?;
         self.wire.send(b'(', &question.content)?;
         self.wire.send(b'S', "working")?;
-        let mut account;
-        let model: &mut dyn Model = if let Some((_, model)) = &mut self.provider {
-            model.as_mut()
-        } else {
-            account = self.api.model(&mut self.store)?;
-            &mut account
-        };
-        self.mic.prepare_speech(
-            &self.store.desktop.language,
-            self.store.desktop.speech_rate.clamp(50, 150),
-        );
-        model.set_deadline(Some(until));
-        let answer = Agent::new(&mut self.store, &mut self.wire, &self.device, &self.kernel)
-            .temporary_with_history(until, &chat.messages)
-            .answer_message(model, &question);
-        model.set_deadline(None);
+        let answer = self.answer(&question, Some(until));
         if self.wire.clear_requested() {
             self.mic.silence();
             self.temporary = None;
@@ -731,6 +747,13 @@ impl Session {
         }
         if answer.is_err() {
             self.mic.silence();
+        }
+        if answer
+            .as_ref()
+            .err()
+            .is_some_and(|error| status_code(error) == "reply_stopped")
+        {
+            self.wire.send(b'_', "")?;
         }
         self.expire(Instant::now())?;
         if let Some(chat) = &mut self.temporary {

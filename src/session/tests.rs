@@ -257,6 +257,226 @@ fn timer_releases_messages_even_while_session_is_busy() -> Result<()> {
 }
 
 #[test]
+fn stops_a_stream_and_preserves_the_next_answer() -> Result<()> {
+    use crate::{
+        responses::Responses,
+        wire::{ANSWER_CONTROL, write_frame},
+    };
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+        sync::mpsc,
+    };
+
+    for temporary in [false, true] {
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let (resume, wait) = mpsc::channel();
+        let (closed, disconnect) = mpsc::channel();
+        let server = std::thread::spawn(move || -> Result<()> {
+            for first in [true, false] {
+                let (mut client, _) = listener.accept()?;
+                client.set_read_timeout(Some(Duration::from_secs(5)))?;
+                let mut request = BufReader::new(&client);
+                let mut line = String::new();
+                request.read_line(&mut line)?;
+                assert!(line.starts_with("POST /responses "));
+                let mut size = None;
+                loop {
+                    line.clear();
+                    assert!(request.read_line(&mut line)? > 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        size = Some(value.trim().parse::<u64>()?);
+                    }
+                }
+                io::copy(
+                    &mut request.take(size.context("缺少內容長度")?),
+                    &mut io::sink(),
+                )?;
+                if !first {
+                    wait.recv_timeout(Duration::from_secs(4))?;
+                }
+                client.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n")?;
+                if first {
+                    client.write_all("data: {\"type\":\"response.output_text.delta\",\"delta\":\"尚未完成\"}\n\n".as_bytes())?;
+                    match client.read(&mut [0]) {
+                        Ok(0) => {}
+                        Err(error) if error.kind() == io::ErrorKind::ConnectionReset => {}
+                        result => anyhow::bail!("未收到取消後的連線關閉：{result:?}"),
+                    }
+                    closed.send(())?;
+                } else {
+                    client.write_all(concat!(
+                        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"下一則答覆\"}\n\n",
+                        "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n",
+                    ).as_bytes())?;
+                }
+            }
+            Ok(())
+        });
+
+        let dir = tempfile::tempdir()?;
+        let (host, mut peer) = UnixStream::pair()?;
+        peer.set_read_timeout(Some(Duration::from_secs(4)))?;
+        let api = Api::new()?;
+        let model = Responses::new(
+            api.client.loopback()?,
+            &base,
+            "fixture".into(),
+            "test".into(),
+        );
+        let log = SpeechLog::default();
+        let mut session = Session::new(
+            Store::open(dir.path())?,
+            api,
+            Wire::new(host)?,
+            Box::new(Speech(log.clone())),
+        );
+        session.provider = Some(("測試".into(), Box::new(model)));
+        let service = std::thread::spawn(move || session.serve());
+        if temporary {
+            write_frame(&mut peer, b'?', "zh-TW")?;
+            wait_frame(&mut peer, |frame| frame.0 == b'P' && frame.1 == "R")?;
+            write_frame(&mut peer, b'?', "stop")?;
+        } else {
+            write_frame(&mut peer, b'Q', "應保留的草稿")?;
+        }
+        let id = wait_frame(&mut peer, |frame| {
+            frame.0 == ANSWER_CONTROL && !frame.1.is_empty()
+        })?
+        .1;
+        let kind = if temporary { b')' } else { b'D' };
+        assert_eq!(
+            wait_frame(&mut peer, |frame| frame.0 == kind)?.1,
+            "尚未完成"
+        );
+        let stopped = Instant::now();
+        if temporary {
+            write_frame(&mut peer, b';', "")?;
+            wait_frame(&mut peer, |frame| frame.0 == b';' && frame.1.is_empty())?;
+        } else {
+            write_frame(&mut peer, ANSWER_CONTROL, &id)?;
+            let end = wait_frame(&mut peer, |frame| {
+                frame.0 == b'K' || (frame.0 == b'S' && frame.1 == "reply_stopped")
+            })?;
+            assert_eq!(end.0, b'S');
+        }
+        disconnect.recv_timeout(Duration::from_secs(2))?;
+        assert!(stopped.elapsed() < Duration::from_secs(2));
+        assert!(
+            log.lock()
+                .unwrap()
+                .iter()
+                .all(|(kind, _)| kind == "capture")
+        );
+
+        write_frame(&mut peer, b'Q', "新的提問")?;
+        let next = wait_frame(&mut peer, |frame| {
+            frame.0 == ANSWER_CONTROL && !frame.1.is_empty()
+        })?;
+        assert_ne!(next.1, id);
+        write_frame(&mut peer, ANSWER_CONTROL, &id)?;
+        resume.send(())?;
+        let reply = wait_frame(&mut peer, |frame| {
+            frame.0 == b'D' || frame.1 == "reply_stopped"
+        })?;
+        assert_eq!(reply.1, "下一則答覆");
+        wait_frame(&mut peer, |frame| frame.0 == b'K')?;
+        drop(peer);
+        service.join().unwrap()?;
+        server.join().unwrap()?;
+        let store = Store::open(dir.path())?;
+        let messages = &store.desktop.active()?.messages;
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].content, "新的提問");
+        assert_eq!(messages[1].content, "下一則答覆");
+    }
+    Ok(())
+}
+
+fn wait_frame(peer: &mut UnixStream, wanted: impl Fn(&Frame) -> bool) -> Result<Frame> {
+    for _ in 0..256 {
+        let frame = crate::wire::read_frame(peer)?;
+        if wanted(&frame) {
+            return Ok(frame);
+        }
+    }
+    anyhow::bail!("未收到預期的桌面封包")
+}
+
+#[test]
+fn stops_an_inflight_guest_call_and_keeps_its_unconfirmed_record() -> Result<()> {
+    use crate::{
+        store::GuestOutcome,
+        wire::{ANSWER_CONTROL, write_frame},
+    };
+    use serde_json::json;
+
+    struct Batch(bool);
+    impl Model for Batch {
+        fn round(
+            &mut self,
+            _: &[Value],
+            _: &[Value],
+            _: &str,
+            _: &mut dyn FnMut(&str) -> Result<()>,
+        ) -> Result<Round> {
+            assert!(!self.0, "取消後仍向模型發出請求");
+            self.0 = true;
+            Ok(Round {
+                text: String::new(),
+                items: ["first", "second"].map(|id| json!({
+                    "namespace":"system", "type":"function_call", "name":"mkdir", "call_id":id,
+                    "arguments":json!({"path":format!("/{id}")}).to_string(),
+                })).into(),
+            })
+        }
+    }
+    let dir = tempfile::tempdir()?;
+    let (host, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut session = Session::new(
+        Store::open(dir.path())?,
+        Api::new()?,
+        Wire::new(host)?,
+        Box::new(Speech(Default::default())),
+    );
+    session.provider = Some(("測試".into(), Box::new(Batch(false))));
+    session.kernel = kernel_tools("mkdir\tpath\tCreate one directory")?;
+    let service = std::thread::spawn(move || session.serve());
+    write_frame(&mut peer, b'Q', "建立兩個資料夾")?;
+    let id = wait_frame(&mut peer, |frame| frame.0 == ANSWER_CONTROL)?.1;
+    let sent = wait_frame(&mut peer, |frame| frame.0 == b'R')?.1;
+    let (request_id, arguments) = sent.split_once('\t').unwrap();
+    assert_eq!(arguments, "mkdir\t/first\t");
+    write_frame(&mut peer, ANSWER_CONTROL, &id)?;
+    let end = wait_frame(&mut peer, |frame| {
+        frame.0 == b'R' || frame.1 == "reply_stopped"
+    })?;
+    assert_eq!(end.0, b'S');
+    write_frame(
+        &mut peer,
+        b'r',
+        &format!("{request_id}\tok\tdirectory /first bytes=0"),
+    )?;
+    drop(peer);
+    service.join().unwrap()?;
+    let store = Store::open(dir.path())?;
+    let records = &store.desktop.observations;
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].call, "first");
+    assert!(matches!(
+        records[0].guest_outcome,
+        Some(GuestOutcome::Unconfirmed)
+    ));
+    assert!(store.desktop.active()?.messages.is_empty());
+    Ok(())
+}
+
+#[test]
 fn desktop_handshake_keeps_microphone_closed() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (sock, _client) = UnixStream::pair()?;
