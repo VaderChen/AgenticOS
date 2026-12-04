@@ -507,6 +507,8 @@ CLI 可用 `agenticos --files trash 路徑` 移入垃圾桶，透過 `agenticos 
 
 拖曳可選取終端機輸出，按 Ctrl+Shift+C 或右鍵選「複製」可送到系統剪貼簿。按 Ctrl+Shift+V、Shift+Insert 或右鍵選「貼上」。也可以用 Command+C 或 Command+V。Ctrl+C 會中斷前景程序，Ctrl+V 交給終端機程序。貼上只送出第一行，按 Enter 才會送出命令。用滾輪或 Shift+PageUp、Shift+PageDown 可翻看先前輸出。Shell 結束後仍可複製輸出，點視窗底部的提示可重開工作階段。[GNOME 終端機剪貼簿操作](https://help.gnome.org/gnome-terminal/txt-copy-paste.html)
 
+點終端機底部的放大鏡，或按 Ctrl+Shift+F、Command+F，可依目前欄寬搜尋該分頁保留的輸出。搜尋會標示命中，支援跨自動折行，並在欄位旁顯示目前位置和總數。Enter 跳到較早的命中，Shift+Enter 跳到較新的命中，也可點上下箭頭。點 Aa 可切換是否區分大小寫，按 Esc 可關閉搜尋列。搜尋欄可用系統輸入法及剪貼簿輸入單行文字。全螢幕程式使用獨立畫面時，搜尋範圍為該畫面。[Windows 終端機搜尋](https://learn.microsoft.com/windows/terminal/search)
+
 ### 活動監視器
 
 左欄「這台裝置」下方依序提供「程序列表」、「磁碟狀態」與「網路狀態」。這三頁平時每兩秒更新一次，縮小視窗會暫停取樣。速率依連續兩筆讀值的實際間隔計算，首筆以破折號表示。

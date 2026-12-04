@@ -133,6 +133,8 @@ plans	Plans	計畫	計画	계획
 terminal	Terminal	終端機	ターミナル	터미널
 browser	Google Chrome	Google Chrome	Google Chrome	Google Chrome
 terminal_ended	Shell closed · tap to reopen	Shell 已結束，點一下重新開啟	シェルが終了しました。タップして再開	셸 종료 · 탭하여 다시 열기
+terminal_find	Find output	搜尋輸出	出力を検索	출력 검색
+terminal_find_empty	No matches	未找到	一致なし	일치 없음
 plan_empty	No plans yet	目前沒有計畫	まだ計画がありません	아직 계획이 없습니다
 plan_add	New plan	新增計畫	新しい計画	새 계획
 plan_goal	What should the plan accomplish?	這個計畫要完成什麼？	この計画の目的は？	계획의 목표는 무엇인가요?

@@ -314,7 +314,10 @@ static void keyboard_accept(void) {
     }
     return;
   } else if (focus == WIN_TERMINAL) {
-    terminal_bytes(false, "\r");
+    if (terminal_find_editor()) {
+      if (desktop_commit_input()) return;
+      terminal_find_move(-1);
+    } else terminal_bytes(false, "\r");
   } else if (focus == WIN_VAULT && vault_view_editing()) {
     vault_view_key(KEY_ENTER, true);
   } else if (focus == WIN_BROWSER) {
@@ -714,8 +717,12 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
   if(id==WIN_VAULT){vault_view_tap(x,y,w,h);return;}
   if(id==WIN_TERMINAL){
     if (terminal_tab_tap(x,y,w)) { keyboard_hide(); return; }
+    if (terminal_find_tap(x,y,w,h)) {
+      if (!terminal_find_editor()) keyboard_hide();
+      return;
+    }
     if(y<h-39) terminal_select(x,y-TERMINAL_TAB_STRIP,h-TERMINAL_TAB_STRIP);
-    else if(x<w-202 && terminal_fd(false)<0) terminal_open(false, NULL);
+    else if(x<w-240 && terminal_fd(false)<0) terminal_open(false, NULL);
     else if(x>=w-78)terminal_scroll(false, x<w-43?5:-5);
     else if(x>=w-144)terminal_interrupt(false);
     else if(x>=w-202)keyboard_toggle();
@@ -819,7 +826,7 @@ static const char *copy_value(enum WinId id) {
   }
 }
 static bool clipboard_can_copy(enum WinId id) {
-  if (id == WIN_TERMINAL) return terminal_has_selection();
+  if (id == WIN_TERMINAL && terminal_has_selection()) return true;
   const char *value = copy_value(id);
   return value && *value;
 }
@@ -827,7 +834,7 @@ static void clipboard_action(bool paste) {
   enum WinId id = window_focus();
   if (!editable(id)) return;
   if (!paste) {
-    if (id == WIN_TERMINAL) {
+    if (id == WIN_TERMINAL && terminal_has_selection()) {
       char text[CLIPBOARD_CAPACITY];
       if (terminal_copy_selection(text, sizeof text)) clipboard_copy(text);
       explicit_bzero(text, sizeof text);
@@ -839,13 +846,14 @@ static void clipboard_action(bool paste) {
     if (id == WIN_VAULT) {
       vault_view_paste(text);
     } else if (id == WIN_TERMINAL) {
-      /* Enter 保持由使用者控制。貼入終端機的一律是單行文字。 */
+      /* 輸出搜尋和 Shell 貼上都使用單行文字。 */
       char *end = text + strcspn(text, "\r\n");
       *end = 0;
       char line[CLIPBOARD_CAPACITY] = "";
       clipboard_append(line, sizeof line, text);
       for (char *p = line; *p; ++p) if (*p == '\t') *p = ' ';
-      terminal_bytes(false, line);
+      if (terminal_find_editor()) desktop_clipboard_paste(line);
+      else terminal_bytes(false, line);
       explicit_bzero(line, sizeof line);
     } else if (desktop_clipboard_editor()) {
       desktop_clipboard_paste(text);
@@ -873,7 +881,8 @@ static bool context_field(enum WinId id, int x, int y, int w, int h) {
     else if (y >= 145 && y < 180) wifi_field = WIFI_PASSWORD;
     else return false;
     return true;
-  case WIN_TERMINAL: return y >= TERMINAL_TAB_STRIP && y < h - 39;
+  case WIN_TERMINAL:
+    return (y >= TERMINAL_TAB_STRIP && y < h - 39) || terminal_find_field(x,y,w,h);
   case WIN_VAULT: return vault_view_input_hit(x, y, w);
   case WIN_CONSOLE: return x > 20 && x < w - 45 && y >= h - 90 && y < h - 48;
   case WIN_APPS: return app_opened() && x > 20 && x < w - 24 && y >= h - 150 && y < h - 80;
@@ -1295,6 +1304,7 @@ void linux_surface_draw(int w, int h) {
     else if (focus == WIN_BLUETOOTH && bluetooth_editing()) caption = bluetooth_caption();
     else if (focus == WIN_MONITOR && (monitor_editing() || monitor_search_editor())) caption = monitor_caption();
     else if (focus == WIN_VAULT && vault_view_editing()) caption = vault_view_caption();
+    else if (focus == WIN_TERMINAL && terminal_find_editor()) caption = tr(T_terminal_find);
     else if (focus == WIN_TERMINAL || focus == WIN_BROWSER) caption = window_title(focus);
     else if (focus == WIN_NONE || focus == WIN_PLANS || focus == WIN_APPS || focus == WIN_CONSOLE) caption = desktop_editor();
     label(12, bar + 8, caption, INK, 1, right);
@@ -1379,16 +1389,29 @@ bool linux_surface_key(unsigned key, bool down) {
   if (target == WIN_SCREENSHOT) return shell_menu_key(key,down) || screenshot_panel_key(key,down,shift);
   if (target == WIN_TERMINAL) {
     if (shell_menu_key(key, down)) return true;
-    if (down && !mod) {
-      if (terminal_tab_key(key,(ctrl && shift) || command,ctrl && !shift)) keyboard_hide();
-      else if (((ctrl && shift) || command) && (key == KEY_COPY || key == KEY_PASTE))
-        clipboard_action(key == KEY_PASTE);
-      else if (shift && key == KEY_INSERT)
-        clipboard_action(true);
-      else
-        terminal_key(key, shift, ctrl, key_modifiers & MOD_ALT);
-      input_caret_reset();
+    if (!down || mod) return true;
+    if (terminal_tab_key(key,(ctrl && shift) || command,ctrl && !shift)) keyboard_hide();
+    else if (key == KEY_F && !alt && (command || (ctrl && shift))) terminal_find_open();
+    else if ((command || (ctrl && (shift || terminal_find_editor()))) && (key == KEY_COPY || key == KEY_PASTE))
+      clipboard_action(key == KEY_PASTE);
+    else if (shift && key == KEY_INSERT) clipboard_action(true);
+    else if (terminal_find_editor()) {
+      if (key == KEY_ESCAPE) {
+        terminal_find_close();
+        keyboard_hide();
+      } else if (key == KEY_ENTER || key == KEY_KP_ENTER) {
+        if (!desktop_commit_input()) {
+          terminal_find_move(shift ? 1 : -1);
+          keyboard_hide();
+        }
+      } else if (!clipboard_modifiers && !alt && (key == KEY_BACKSPACE || key == KEY_TAB || text_key(key,shift) >= 32)) {
+        input_caret_reset();
+        return false;
+      }
+    } else {
+      terminal_key(key,shift,ctrl,alt);
     }
+    input_caret_reset();
     return true;
   }
   if (target == WIN_FILES && clipboard_modifiers && files_tab_key(key,down,shift)) {

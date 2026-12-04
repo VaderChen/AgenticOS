@@ -18,6 +18,7 @@
 #include "../linux/plan-view.h"
 #include "../linux/files-view.h"
 #include "../linux/monitor-view.h"
+#include "../linux/terminal.h"
 #include "../linux/tool-log.h"
 #include "../linux/shell-menu.h"
 #include "../linux/graphics/damage.h"
@@ -1204,6 +1205,7 @@ static char *editor(void) {
     if (window_focus()==WIN_FILES && files_editor()) return files_editor();
     if (window_focus()==WIN_PLANS && plan_editor()) return plan_editor();
     if (window_focus()==WIN_MONITOR && monitor_search_editor()) return monitor_search_editor();
+    if (window_focus()==WIN_TERMINAL && terminal_find_editor()) return terminal_find_editor();
 #endif
 #ifdef AGENTICOS_LINUX
     if (linux_edit_target() == 2)
@@ -1708,6 +1710,7 @@ char *desktop_clipboard_editor(void) {
     if (target == WIN_FILES) return files_editor();
     if (target == WIN_PLANS) return plan_editor();
     if (target == WIN_MONITOR) return monitor_search_editor();
+    if (target == WIN_TERMINAL) return terminal_find_editor();
     if (target == WIN_CONSOLE || (target == WIN_APPS && app_opened())) return editor();
     if (target == WIN_NONE && !busy && (advanced || console || (apps && app_opened())))
         return editor();
@@ -2127,7 +2130,8 @@ void on_key(unsigned scan, bool down) {
     bool list_input = false;
 #ifdef AGENTICOS_LINUX
     list_input = (window_focus() == WIN_FILES && files_editor()) ||
-                 (window_focus() == WIN_MONITOR && monitor_search_editor());
+                 (window_focus() == WIN_MONITOR && monitor_search_editor()) ||
+                 (window_focus() == WIN_TERMINAL && terminal_find_editor());
 #endif
     debug("input:key");
     dirty = true;

@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
+#include <locale.h>
 #include <poll.h>
 #include <pty.h>
 #include <pwd.h>
@@ -22,12 +23,23 @@
 #include <sys/prctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <wctype.h>
 
 enum { COLS = 116, ROWS = 256, CELL_W = 9, CELL_H = 19 };
 #define WIDE_TRAIL UINT32_MAX
 enum { TERM_BG = 0x20262c, TERM_FG = 0xe7f1ee, RGB_SET = 0x1000000 };
 enum TextStyle { BOLD=1, FAINT=2, UNDERLINE=4, REVERSE=8, INVISIBLE=16, STRIKE=32 };
 enum Escape { TEXT, ESC, CSI, STRING, STRING_ESC, G0, G1, ESC_IGNORE };
+enum { FIND_BG = 0x5a4724, FIND_ACTIVE_BG = 0x315c80 };
+struct FindHit { int64_t start, end; unsigned number; };
+struct TerminalFind {
+  char query[DESKTOP_EDIT_BYTES], scanned[DESKTOP_EDIT_BYTES];
+  uint8_t matches[(ROWS*COLS+7)/8];
+  struct FindHit active;
+  uint64_t revision;
+  unsigned count;
+  bool open, case_sensitive, scanned_case;
+};
 struct TerminalStyle { uint32_t fg, bg; unsigned flags; };
 struct TerminalScreen {
   uint32_t (*cells)[COLS];
@@ -40,10 +52,12 @@ struct TerminalScreen {
 };
 struct Terminal {
   struct TerminalScreen screen, *primary;
+  struct TerminalFind *find;
   struct Terminal *closed_next;
   int master, cols, rows;
   pid_t child;
   uint64_t close_deadline;
+  uint64_t revision;
   bool starting, ended, unread, cursor_hidden, application_cursor, application_keypad, no_wrap;
   bool graphic[2], private_csi, invalid_csi;
   enum Escape escape;
@@ -62,6 +76,8 @@ static struct Terminal *terminal_current(bool vault) {
 static void select_tab(int index) {
   struct Terminal *old = terminal_current(false);
   if (old) old->screen.selecting = false;
+  if (old && old != tabs[index] && ((old->find && old->find->open) ||
+      (tabs[index]->find && tabs[index]->find->open))) desktop_discard_input();
   active_tab = index;
   tabs[index]->unread = false;
   input_caret_reset();
@@ -541,6 +557,7 @@ static void start_terminal(bool vault, const char *request, const char *director
     return;
   }
   memset(tty->screen.cells, 0, ROWS * sizeof tty->screen.cells[0]);
+  ++tty->revision;
   free(tty->screen.styles);
   tty->screen = (struct TerminalScreen){.cells=tty->screen.cells};
   tty->escape = TEXT;
@@ -623,6 +640,7 @@ static void hangup(struct Terminal *tty) {
 static void retire_tab(struct Terminal *tty) {
   hangup(tty);
   release_screen(tty);
+  free(tty->find);
   if (tty->child <= 0) free(tty);
   else {
     tty->close_deadline = hal.millis()+1500;
@@ -632,6 +650,7 @@ static void retire_tab(struct Terminal *tty) {
 }
 static void close_tab(int index) {
   if (tab_count == 1) { window_close(WIN_TERMINAL); return; }
+  if (index == active_tab && terminal_find_editor()) desktop_discard_input();
   tabs[active_tab]->screen.selecting = false;
   retire_tab(tabs[index]);
   memmove(tabs+index,tabs+index+1,(size_t)(tab_count-index-1)*sizeof tabs[0]);
@@ -648,6 +667,7 @@ void terminal_close(bool vault) {
     release_screen(&vault_terminal);
     return;
   }
+  if (terminal_find_editor()) desktop_discard_input();
   for (int i = 0; i < tab_count; ++i) {
     retire_tab(tabs[i]);
     tabs[i] = NULL;
@@ -683,6 +703,7 @@ static bool poll_terminal(struct Terminal *tty, int burst) {
       changed = true;
     }
   }
+  if (changed) ++tty->revision;
   return changed;
 }
 void terminal_poll(void) {
@@ -819,6 +840,143 @@ static size_t encode_cell(uint32_t cp, char out[5]) {
   out[4] = 0;
   return 4;
 }
+
+static uint32_t fold_find(uint32_t cp, bool sensitive) {
+  if (sensitive) return cp;
+  if (cp < 128) return cp >= 'A' && cp <= 'Z' ? cp + ('a'-'A') : cp;
+  static bool initialized;
+  static locale_t unicode;
+  if (!initialized) {
+    unicode = newlocale(LC_CTYPE_MASK,"C.UTF-8",NULL);
+    initialized = true;
+  }
+  return unicode ? (uint32_t)towlower_l((wint_t)cp,unicode) : cp;
+}
+
+struct FindOrder { struct FindHit first, last, older, newer, current; int64_t marked; };
+
+static void record_hit(struct TerminalFind *find, struct FindOrder *order, int64_t start, int64_t end) {
+  struct FindHit hit = {start,end,++find->count};
+  if (!order->first.number) order->first = hit;
+  order->last = hit;
+  if (start < find->active.start) order->older = hit;
+  else if (start == find->active.start) order->current = hit;
+  else if (!order->newer.number) order->newer = hit;
+
+  /* 重疊命中只需補上尚未標記的儲存格。 */
+  for (int64_t p = start > order->marked ? start : order->marked; p < end; ++p) {
+    unsigned slot = (unsigned)(p % (ROWS*COLS));
+    find->matches[slot/8] |= (uint8_t)(1u << (slot%8));
+  }
+  order->marked = end;
+}
+
+static void scan_find(struct Terminal *tty, struct FindOrder *order) {
+  struct TerminalFind *find = tty->find;
+  const struct TerminalScreen *screen = &tty->screen;
+  uint32_t pattern[DESKTOP_EDIT_BYTES];
+  uint16_t prefix[DESKTOP_EDIT_BYTES] = {0};
+  int64_t positions[DESKTOP_EDIT_BYTES];
+  unsigned count = 0, matched = 0, seen = 0;
+  for (const char *p = find->scanned; *p;)
+    pattern[count++] = fold_find(next_unicode(&p),find->scanned_case);
+  if (!count || !screen->cells) return;
+  for (unsigned i = 1; i < count; ++i) {
+    unsigned n = prefix[i-1];
+    while (n && pattern[i] != pattern[n]) n = prefix[n-1];
+    prefix[i] = (uint16_t)(n+(pattern[i] == pattern[n]));
+  }
+
+  int end = bound(screen->anchor+tty->rows,screen->first,screen->first+ROWS);
+  for (int row = screen->first; row < end; ++row) {
+    const uint32_t *cells = screen->cells[row%ROWS];
+    const struct TerminalStyle *style = screen->styles ? screen->styles[row%ROWS] : NULL;
+    int wrap = screen->wrapped[row%ROWS];
+    int stop = wrap ? bound(wrap,0,tty->cols) : tty->cols;
+    if (!wrap) while (stop > 0 && !cells[stop-1]) --stop;
+    for (int col = 0; col < stop; ++col) {
+      if (cells[col] == WIDE_TRAIL) continue;
+      if (style && style[col].flags&INVISIBLE) { matched = 0; continue; }
+      uint32_t cp = fold_find(cells[col] ? cells[col] : ' ',find->scanned_case);
+      int64_t cell = (int64_t)row*COLS+col;
+      positions[seen++ % count] = cell;
+      while (matched && pattern[matched] != cp) matched = prefix[matched-1];
+      if (pattern[matched] != cp) continue;
+      if (++matched == count) {
+        int64_t until = cell+1+(col+1 < stop && cells[col+1] == WIDE_TRAIL);
+        record_hit(find,order,positions[(seen-count)%count],until);
+        matched = prefix[matched-1];
+      }
+    }
+    if (!wrap || wrap > tty->cols) matched = 0;
+  }
+}
+
+static void reveal_hit(struct Terminal *tty) {
+  struct FindHit match = tty->find->active;
+  if (!match.number) return;
+  int first = (int)(match.start/COLS), last = (int)((match.end-1)/COLS);
+  int top = tty->screen.anchor-tty->screen.scrollback;
+  if (first >= top && last < top+tty->rows) return;
+  int margin = bound(tty->rows-(last-first+1),0,tty->rows)/2;
+  tty->screen.scrollback = bound(tty->screen.anchor-(first-margin),0,tty->screen.anchor-tty->screen.first);
+}
+
+static void refresh_find(struct Terminal *tty, int direction) {
+  struct TerminalFind *find = tty->find;
+  if (!find || !find->open) return;
+  bool new_query = find->scanned_case != find->case_sensitive || strcmp(find->query,find->scanned);
+  if (!direction && !new_query && find->revision == tty->revision) return;
+  memcpy(find->scanned,find->query,sizeof find->scanned);
+  find->scanned_case = find->case_sensitive;
+  find->revision = tty->revision;
+  unsigned old_match = find->active.number;
+  find->count = 0;
+  memset(find->matches,0,sizeof find->matches);
+  struct FindOrder order = {0};
+  scan_find(tty,&order);
+  if (new_query || !old_match) find->active = order.last;
+  else if (direction < 0) find->active = order.older.number ? order.older : order.last;
+  else if (direction > 0) find->active = order.newer.number ? order.newer : order.first;
+  else find->active = order.current.number ? order.current : order.last;
+  if (direction || new_query || !old_match || !order.current.number) reveal_hit(tty);
+}
+
+void terminal_find_open(void) {
+  struct Terminal *tty = terminal_current(false);
+  if (!tty) return;
+  if (!tty->find) tty->find = calloc(1,sizeof *tty->find);
+  if (!tty->find) return;
+  if (!tty->find->open) {
+    tty->find->open = true;
+    clear_selection(tty);
+    desktop_discard_input();
+  }
+  refresh_find(tty,0);
+  reveal_hit(tty);
+  input_caret_reset();
+  desktop_invalidate();
+}
+
+char *terminal_find_editor(void) {
+  struct Terminal *tty = terminal_current(false);
+  return tty && tty->find && tty->find->open ? tty->find->query : NULL;
+}
+
+void terminal_find_close(void) {
+  struct Terminal *tty = terminal_current(false);
+  if (!tty || !tty->find || !tty->find->open) return;
+  tty->find->open = false;
+  desktop_discard_input();
+}
+
+void terminal_find_move(int direction) {
+  struct Terminal *tty = terminal_current(false);
+  if (!tty) return;
+  refresh_find(tty,direction);
+  input_caret_reset();
+  desktop_invalidate();
+}
 static void selected_row(const struct Terminal *tty, int row, int64_t start, int64_t end,
                          int *left, int *right) {
   int64_t offset = (int64_t)row * COLS;
@@ -936,6 +1094,7 @@ static void resize_terminal(struct Terminal *tty, int cols, int rows) {
   if (tty->primary) resize_screen(tty->primary,cols,rows,tty->rows,false);
   tty->cols = cols;
   tty->rows = rows;
+  ++tty->revision;
   if (tty->master >= 0) {
     struct winsize size = {.ws_col=cols,.ws_row=rows};
     ioctl(tty->master,TIOCSWINSZ,&size);
@@ -979,6 +1138,100 @@ static void draw_cells(const uint32_t *cells, const struct TerminalStyle *styles
     if (style.flags&STRIKE) rect(x,y+9,width,1,fg);
   }
 }
+
+static uint32_t find_color(const struct TerminalFind *find, int row, int col) {
+  int64_t index = (int64_t)row*COLS+col;
+  if (find->active.number && index >= find->active.start && index < find->active.end) return FIND_ACTIVE_BG;
+  unsigned slot = (unsigned)(index % (ROWS*COLS));
+  return find->matches[slot/8] & (1u << (slot%8)) ? FIND_BG : 0;
+}
+
+static void draw_find_matches(const struct Terminal *tty, int row, int pixel) {
+  const struct TerminalFind *find = tty->find;
+  if (!find || !find->open || !find->count) return;
+  int wrap = tty->screen.wrapped[row%ROWS];
+  int limit = wrap ? bound(wrap,0,tty->cols) : tty->cols;
+  for (int col = 0; col < limit;) {
+    uint32_t color = find_color(find,row,col);
+    int end = col+1;
+    while (end < limit && find_color(find,row,end) == color) ++end;
+    if (color) rect(12+col*CELL_W,pixel,(end-col)*CELL_W,CELL_H,color);
+    col = end;
+  }
+}
+
+struct FindBar { struct ControlRect field, count, mode, older, newer, close; };
+static struct FindBar find_bar(int w, int h) {
+  int y = h-35, buttons = w-134, stats = buttons-84;
+  return (struct FindBar){
+    {8,y,stats-12,31}, {stats,y,80,31},
+    {buttons,y,30,31}, {buttons+32,y,30,31}, {buttons+64,y,30,31}, {buttons+96,y,30,31}
+  };
+}
+static struct ControlRect find_button(int w, int h) { return (struct ControlRect){w-235,h-35,30,31}; }
+
+bool terminal_find_field(int x, int y, int w, int h) {
+  struct Terminal *tty = terminal_current(false);
+  if (!tty || !tty->find || !tty->find->open || !control_contains(find_bar(w,h).field,x,y)) return false;
+  clear_selection(tty);
+  input_caret_reset();
+  return true;
+}
+
+bool terminal_find_tap(int x, int y, int w, int h) {
+  if (y < h-39) return false;
+  struct Terminal *tty = terminal_current(false);
+  if (!tty) return false;
+  if (!tty->find || !tty->find->open) {
+    if (!control_contains(find_button(w,h),x,y)) return false;
+    terminal_find_open();
+    return true;
+  }
+  struct FindBar bar = find_bar(w,h);
+  if (control_contains(bar.close,x,y)) terminal_find_close();
+  else if (control_contains(bar.mode,x,y)) {
+    tty->find->case_sensitive = !tty->find->case_sensitive;
+    terminal_find_move(0);
+  } else if (control_contains(bar.older,x,y)) terminal_find_move(-1);
+  else if (control_contains(bar.newer,x,y)) terminal_find_move(1);
+  else terminal_find_field(x,y,w,h);
+  return true;
+}
+
+static void draw_find_icon(struct ControlRect button, enum Icon icon, bool enabled) {
+  control_face(button.x,button.y,button.w,button.h,false);
+  linux_icon(icon,button.x+6,button.y+6,18,enabled ? ACCENT : DIM,0);
+}
+
+static void draw_find_bar(const struct TerminalFind *find, int w, int h) {
+  struct FindBar bar = find_bar(w,h);
+  bool focused = window_focus() == WIN_TERMINAL;
+  control_field(bar.field.x,bar.field.y,bar.field.w,bar.field.h,focused);
+  linux_icon(IC_SEARCH,bar.field.x+6,bar.field.y+7,17,DIM,0);
+  char pending[160] = "";
+  char preview[DESKTOP_EDIT_BYTES+sizeof pending+2];
+  const char *value = find->query;
+  if (focused) desktop_input_preview(pending,sizeof pending);
+  if (*pending) {
+    snprintf(preview,sizeof preview,"%s  %s",find->query,pending);
+    value = preview;
+  }
+  input_draw_line(bar.field.x+27,bar.field.y+7,bar.field.x+bar.field.w-5,
+                  value,tr(T_terminal_find),focused);
+  char count[40];
+  const char *caption = *find->query ? tr(T_terminal_find_empty) : "";
+  if (find->count) {
+    snprintf(count,sizeof count,"%u / %u",find->active.number,find->count);
+    caption = count;
+  }
+  row_label(bar.count.x,bar.count.y,bar.count.w,bar.count.h,caption,PAPER,1,true);
+  control_face(bar.mode.x,bar.mode.y,bar.mode.w,bar.mode.h,find->case_sensitive);
+  row_label(bar.mode.x,bar.mode.y,bar.mode.w,bar.mode.h,"Aa",find->case_sensitive ? PAPER : INK,1,true);
+  draw_find_icon(bar.older,IC_UP,find->count > 0);
+  draw_find_icon(bar.newer,IC_DOWN,find->count > 0);
+  draw_find_icon(bar.close,IC_CLOSE,true);
+}
+
 void terminal_draw(bool vault, int w, int h) {
   struct Terminal *tty = terminal_current(vault);
   int top = vault ? 0 : TERMINAL_TAB_STRIP;
@@ -990,6 +1243,7 @@ void terminal_draw(bool vault, int w, int h) {
   }
   rect(0,top,w,h-top,TERM_BG);
   if (!tty) return;
+  if (!vault) refresh_find(tty,0);
   int64_t start, end;
   selection_bounds(tty, &start, &end);
   for (int y = 0; y < tty->rows; y++) {
@@ -997,6 +1251,7 @@ void terminal_draw(bool vault, int w, int h) {
     int pixel = top+7+y*CELL_H;
     const struct TerminalStyle *styles = tty->screen.styles ? tty->screen.styles[row % ROWS] : NULL;
     draw_cell_backgrounds(styles,tty->cols,pixel);
+    if (!vault) draw_find_matches(tty,row,pixel);
     if (start < end) {
       int left, right;
       selected_row(tty, row, start, end, &left, &right);
@@ -1004,13 +1259,20 @@ void terminal_draw(bool vault, int w, int h) {
     }
     draw_cells(tty->screen.cells ? tty->screen.cells[row % ROWS] : NULL,styles,tty->cols,pixel,w-4);
   }
-  if (!tty->cursor_hidden && !tty->screen.scrollback && !tty->ended && window_focus() == (vault ? WIN_VAULT : WIN_TERMINAL))
+  bool finding = !vault && tty->find && tty->find->open;
+  if (!finding && !tty->cursor_hidden && !tty->screen.scrollback && !tty->ended &&
+      window_focus() == (vault ? WIN_VAULT : WIN_TERMINAL))
     input_caret(12+bound(tty->screen.col,0,cols-1)*CELL_W,top+22+(tty->screen.line-tty->screen.anchor)*CELL_H,
                 8, 2, 0x8cdeb5, "");
   rect(0, h - 39, w, 39, 0x323a43);
+  if (finding) { draw_find_bar(tty->find,w,h); return; }
   if (tty->starting && !tty->ended && tty->master >= 0) linux_activity(12, h - 31, ON_DARK_ACCENT);
   if (tty->ended)
-    label(12, h - 28, tr(T_terminal_ended), PAPER, 1, w - 206);
+    label(12, h - 28, tr(T_terminal_ended), PAPER, 1, w - (vault ? 206 : 240));
+  if (!vault) {
+    struct ControlRect button = find_button(w,h);
+    linux_icon(IC_SEARCH,button.x+5,button.y+5,22,PAPER,0);
+  }
   linux_icon(IC_KEYBOARD, w - 187, h - 33, 25, PAPER, 0);
   label(w - 135, h - 28, "Ctrl+C", PAPER, 1, w - 68);
   linux_icon(IC_UP, w - 69, h - 32, 22, PAPER, 0);

@@ -92,6 +92,142 @@ static void control(unsigned code, bool shift) {
   linux_surface_key(KEY_LEFT_CTRL, false);
 }
 
+static void set_query(struct Terminal *tty, const char *query) {
+  char *editor = terminal_find_editor();
+  assert(editor == tty->find->query);
+  editor[0] = 0;
+  clipboard_copy(query);
+  control(KEY_PASTE,false);
+  assert(!strcmp(editor,query));
+  terminal_find_move(0);
+}
+
+static void check_find(void) {
+  struct Terminal *tty = append_tab();
+  assert(tty);
+  tty->cols = 8;
+  tty->rows = 3;
+  assert((tty->screen.cells = calloc(ROWS,sizeof tty->screen.cells[0])));
+  feed_text(tty,"ab診斷錯誤尾\r\n");
+  for (int i = 0; i < 10; ++i) feed_text(tty,"狀態\r\n");
+  feed_text(tty,"cd診斷錯誤末\r\n斷\r\n錯誤\r\n\033[8m斷錯誤\033[0m\r\n");
+  int slave;
+  assert(!openpty(&tty->master,&slave,NULL,NULL,NULL));
+  assert(!fcntl(tty->master,F_SETFL,O_NONBLOCK));
+  struct termios settings;
+  assert(!tcgetattr(slave,&settings));
+  cfmakeraw(&settings);
+  assert(!tcsetattr(slave,TCSANOW,&settings));
+  control(KEY_F,true);
+  assert(terminal_find_editor());
+  on_key(KEY_D,true);
+  on_key(KEY_D,false);
+  assert(!strcmp(terminal_find_editor(),"d"));
+  on_key(KEY_BACKSPACE,true);
+  assert(!*terminal_find_editor());
+  desktop_set_language(2);
+  desktop_select_input(1);
+  on_key(KEY_H,true);
+  on_key(KEY_H,false);
+  on_key(KEY_A,true);
+  on_key(KEY_A,false);
+  char pending[40] = "";
+  desktop_input_preview(pending,sizeof pending);
+  assert(!strcmp(pending,"は") && !*terminal_find_editor());
+  key(KEY_ENTER);
+  assert(!strcmp(terminal_find_editor(),"は"));
+  desktop_set_language(1);
+  desktop_select_input(0);
+  terminal_find_editor()[0] = 0;
+  clipboard_copy("斷錯誤\n下面是另一行");
+  control(KEY_PASTE,false);
+  assert(!strcmp(terminal_find_editor(),"斷錯誤"));
+  terminal_find_move(0);
+  assert(tty->find->count == 2 && tty->find->active.number == 2);
+  assert(tty->find->active.start/COLS < (tty->find->active.end-1)/COLS);
+  key(KEY_ENTER);
+  assert(tty->find->active.number == 1 && tty->screen.scrollback > 0);
+  linux_surface_key(KEY_LEFT_SHIFT,true);
+  key(KEY_ENTER);
+  linux_surface_key(KEY_LEFT_SHIFT,false);
+  assert(tty->find->active.number == 2);
+  struct pollfd event = {slave,POLLIN,0};
+  assert(!poll(&event,1,0));
+
+  const char output[] = "ef診斷錯誤末\r\n";
+  uint64_t revision = tty->revision, deadline = hal.millis()+1000;
+  assert(write(slave,output,sizeof output-1) == (ssize_t)(sizeof output-1));
+  while (tty->revision == revision && hal.millis() < deadline) wait_io();
+  assert(tty->revision != revision);
+  terminal_find_move(0);
+  assert(tty->find->count == 3 && tty->find->active.number == 2);
+
+  struct Terminal *second = append_tab();
+  assert(second && !terminal_find_editor());
+  assert((second->screen.cells = calloc(ROWS,sizeof second->screen.cells[0])));
+  feed_text(second,"other tab\r\n");
+  linux_surface_key(KEY_LEFT_SUPER,true);
+  key(KEY_F);
+  linux_surface_key(KEY_LEFT_SUPER,false);
+  set_query(second,"other");
+  assert(second->find->count == 1);
+  select_tab(0);
+  assert(terminal_current(false) == tty && !strcmp(tty->find->query,"斷錯誤") && tty->find->active.number == 2);
+  close_tab(1);
+  for (int i = 0; i < ROWS+4; ++i) feed_text(tty,"狀態\r\n");
+  ++tty->revision;
+  terminal_find_move(0);
+  assert(!tty->find->count && !tty->find->active.number && tty->screen.first > 0);
+
+  render(NULL);
+  feed_text(tty,"\r\n[03:52:12] INFO  檔案系統檢查開始\r\n");
+  feed_text(tty,"[03:52:13] WARN  找不到可用的診斷資料\r\n");
+  feed_text(tty,"[03:52:15] INFO  正在讀取記錄\r\n");
+  feed_text(tty,"[03:52:16] warn  讀取逾時，重新嘗試\r\n");
+  feed_text(tty,"[03:52:18] IMPORTANT  ÄPFEL 核對完成\r\n");
+  ++tty->revision;
+  set_query(tty,"äpfel");
+  assert(tty->find->count == 1);
+  set_query(tty,"warn");
+  const struct Window *window = window_get(WIN_TERMINAL);
+  int w = window->w-4, h = window->h-40;
+  struct ControlRect aa = find_bar(w,h).mode;
+  assert(linux_surface_tap(window->x+2+aa.x+12,window->y+36+aa.y+10,WIDTH,HEIGHT));
+  assert(tty->find->case_sensitive && tty->find->count == 1);
+  assert(linux_surface_tap(window->x+2+aa.x+12,window->y+36+aa.y+10,WIDTH,HEIGHT));
+  assert(!tty->find->case_sensitive && tty->find->count == 2);
+  render(getenv("AOS_TERMINAL_FIND_SCREENSHOT"));
+
+  /* Vim 等程式的替代畫面與原本的歷程各自比對。 */
+  feed_text(tty,"\033[?1049hWARN 畫面\r\n");
+  ++tty->revision;
+  terminal_find_move(0);
+  assert(tty->primary && tty->find->count == 1);
+  feed_text(tty,"\033[?1049l");
+  ++tty->revision;
+  terminal_find_move(0);
+  assert(!tty->primary && tty->find->count == 2);
+  key(KEY_ESCAPE);
+  assert(!terminal_find_editor() && !poll(&event,1,0));
+  control(KEY_F,true);
+  desktop_set_language(2);
+  desktop_select_input(1);
+  on_key(KEY_A,true);
+  on_key(KEY_A,false);
+  pending[0] = 0;
+  desktop_input_preview(pending,sizeof pending);
+  assert(*pending);
+  assert(!close(slave));
+  terminal_close(false);
+  pending[0] = 0;
+  desktop_input_preview(pending,sizeof pending);
+  assert(!*pending);
+  desktop_set_language(1);
+  desktop_select_input(0);
+  clipboard_clear();
+  puts("終端機搜尋的跨折行、多語輸入、即時輸出、歷程淘汰與 PTY 輸入隔離均通過。");
+}
+
 static void check_raw_keys(struct Terminal *tty) {
   int slave;
   assert(openpty(&tty->master, &slave, NULL, NULL, NULL) == 0);
@@ -101,12 +237,13 @@ static void check_raw_keys(struct Terminal *tty) {
   assert(tcsetattr(slave, TCSANOW, &settings) == 0);
   clipboard_copy("不應寫入 PTY");
   control(KEY_PASTE, false);
+  control(KEY_F, false);
   control(KEY_SPACE, false);
   feed_text(tty,"\033[?1h");
   key(KEY_UP);
   feed_text(tty,"\033[?1l");
   key(KEY_UP);
-  const char expected[] = "\026\0\033OA\033[A";
+  const char expected[] = "\026\006\0\033OA\033[A";
   char wire[sizeof expected-1];
   struct pollfd event = {slave, POLLIN, 0};
   for (size_t i = 0; i < sizeof wire; ++i) {
@@ -296,6 +433,7 @@ int main(int argc, char **argv) {
   desktop_set_language(1);
   windows_size(WIDTH, HEIGHT);
   window_open(WIN_TERMINAL);
+  check_find();
   struct Terminal *tty = append_tab();
   assert(tty);
   check_history(tty);
