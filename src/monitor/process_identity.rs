@@ -101,9 +101,14 @@ pub fn read(pid: &str) -> Result<Report> {
     // stat 與 status 以同一個程序目錄為基準，PID 回收時不會改讀新程序。
     let dir = File::open(format!("/proc/{pid}"))
         .with_context(|| format!("無法開啟 PID {pid} 的程序目錄"))?;
-    let start = start_ticks(&dir, c"stat")?;
+    read_at(pid, &dir)
+}
+
+/// 由呼叫端已持有的程序目錄讀取身分。
+pub fn read_at(pid: u32, dir: &File) -> Result<Report> {
+    let start = start_ticks(dir, c"stat")?;
     let status = openat(
-        &dir,
+        dir,
         c"status",
         OFlags::RDONLY | OFlags::CLOEXEC,
         Mode::empty(),

@@ -403,6 +403,18 @@ proc_zombie	Zombie	殭屍程序	ゾンビ	좀비
 proc_idle	Idle	閒置	アイドル	유휴
 proc_gone	Process is no longer listed	此程序已離開列表	このプロセスは一覧にありません	목록에서 사라진 프로세스
 proc_private	Details unavailable	無法取得詳細資料	詳細を取得できません	세부 정보를 볼 수 없음
+proc_signal_dialog	End process…	結束程序…	プロセスを終了…	프로세스 종료…
+proc_signal_term	Request exit	要求結束	終了を要求	종료 요청
+proc_signal_kill	Force quit	強制結束	強制終了	강제 종료
+proc_signal_warning	Force quitting may discard unsaved work.	強制結束可能遺失未儲存的內容。	強制終了すると未保存の内容が失われる場合があります。	강제 종료하면 저장하지 않은 내용이 사라질 수 있습니다.
+proc_signal_sending	Sending signal…	正在送出訊號…	シグナルを送信中…	신호 전송 중…
+proc_signal_term_sent	SIGTERM sent	已送出 SIGTERM	SIGTERM を送信しました	SIGTERM 전송됨
+proc_signal_kill_sent	SIGKILL sent	已送出 SIGKILL	SIGKILL を送信しました	SIGKILL 전송됨
+proc_signal_changed	Process identity changed. Select it again.	程序身分已變更，請重新選取。	プロセスが変わりました。選び直してください。	프로세스가 바뀌었습니다. 다시 선택하세요.
+proc_signal_denied	This account cannot end the process.	目前帳號無法結束這個程序。	このアカウントではこのプロセスを終了できません。	현재 계정으로 이 프로세스를 종료할 수 없습니다.
+proc_signal_unsupported	This kernel cannot signal by process descriptor.	目前核心無法透過程序描述元送出訊號。	カーネルがプロセス記述子によるシグナル送信に対応していません。	현재 커널은 프로세스 디스크립터를 통한 신호 전송을 지원하지 않습니다.
+proc_signal_failed	Unable to identify the process or send a signal.	無法核對程序身分或送出訊號。	プロセスを確認できないか、シグナルを送信できません。	프로세스를 확인하거나 신호를 보낼 수 없습니다.
+proc_signal_unknown	Signal delivery could not be confirmed.	無法確認是否已送出訊號。	シグナルの送信を確認できませんでした。	신호 전송 여부를 확인할 수 없습니다.
 monitor_disks	Disk status	磁碟狀態	ディスクの状態	디스크 상태
 io_mount	Mount point	掛載位置	マウント先	마운트 위치
 io_device	Device	裝置	デバイス	장치

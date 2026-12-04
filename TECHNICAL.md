@@ -495,6 +495,8 @@ CLI 可用 `agenticos --files trash 路徑` 移入垃圾桶，透過 `agenticos 
 - 磁碟狀態按掛載位置列出檔案系統。卡片顯示已使用容量與總容量，詳細內容包含裝置、存取模式、可用空間，以及核心提供的區塊裝置讀寫速率。
 - 網路狀態包含實體、虛擬與回送介面。卡片顯示接收及傳送速率，詳細內容可查看鏈路狀態、IPv4、IPv6、MAC、累計流量及錯誤數。Linux 通知介面或位址變更後，監視器可提前取樣。兩次取樣至少間隔 200 毫秒，連續通知可併入同一份快照。桌面在監視器送達資料後喚醒。系統無法訂閱通知時，每兩秒重讀網路資料。[Linux 介面通知](https://docs.kernel.org/netlink/specs/rt-link.html) · [Linux 位址通知](https://docs.kernel.org/netlink/specs/rt-addr.html)
 
+在程序詳情點「結束程序」或按 Delete，確認名稱及 PID 後可選「要求結束」或「強制結束」。對應的訊號為 `SIGTERM` 與 `SIGKILL`。預設選取「取消」，可用方向鍵或 Tab 切換。桌面以一般帳號執行，在送訊前核對目標 UID 與啟動時間，並以同一個程序描述元送出訊號。畫面回報訊號送出狀態，後續取樣會顯示程序是否仍在列表。終端機也可用 `agenticos-monitor process-signal PID START_TICKS term|kill`，其中 `START_TICKS` 來自 `agenticos-monitor process PID --json`。程序描述元送訊需要 Linux 5.1 或有對應功能的核心，P10 現有的 3.18.120 板級核心提供程序檢視。[Linux pidfd_send_signal 手冊](https://man7.org/linux/man-pages/man2/pidfd_send_signal.2.html) · [macOS 活動監視器](https://support.apple.com/guide/activity-monitor/quit-a-process-actmntr1002/mac)
+
 以 Linux `6.18.66-0-lts` 回送介面交錯測量七輪，每次在前一份快照送達 350 毫秒後開始新增或移除 IPv4 位址。ARM64 使用 QEMU HVF，從執行變更命令到監視器送完快照的中位數，新增由 1648.1 降至 1.5 毫秒，移除由 1650.9 降至 3.3 毫秒。x64 使用 QEMU TCG，新增由 1656.8 降至 7.0 毫秒，移除由 1650.1 降至 14.7 毫秒。兩個客體也核對了 IPv6、介面啟停、短時間內的多筆通知及無變更時的取樣間隔。計時止於監視器輸出，桌面繪製另計。
 
 點狀態列心電圖圖示可查看 CPU、GPU 與記憶體用量趨勢。裝置每秒取樣，CPU 使用率來自兩次核心累計值的差，記憶體依 Linux 可用容量計算。GPU 資料由 KGSL 或 DRM 驅動提供。缺少使用率時顯示破折號，仍可列出可讀取的時脈。舊版驅動的溫度刻度無法判定時，介面以 `raw` 標示原始讀值。

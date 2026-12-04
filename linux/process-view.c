@@ -1,11 +1,19 @@
+#define _GNU_SOURCE
 #include "process-view.h"
+#include "monitor-view.h"
 #include "strings.h"
 #include "surface.h"
+#include <errno.h>
+#include <fcntl.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 struct Process {
   unsigned pid, parent, threads;
@@ -23,12 +31,27 @@ static enum Sort order;
 static bool descending;
 static int first;
 enum { HEAD_Y = 54, LIST_Y = 92, STEP = 34, FOOT = 42 };
+enum SignalChoice { SIGNAL_CANCEL, SIGNAL_TERM, SIGNAL_KILL, SIGNAL_CHOICES };
+static int signal_choice = -1;
+static bool actions_available;
+static struct {
+  unsigned pid, notice;
+  uint64_t start, deadline;
+  pid_t child;
+  int fd;
+  bool forced;
+  size_t used;
+  char reply[64];
+} action = {.fd=-1};
 
 void process_view_reset(void) {
   free(current.rows);
   free(incoming.rows);
   current = incoming = (struct Snapshot){0};
   committed = incomplete = false;
+  actions_available = false;
+  signal_choice = -1;
+  action.notice = 0;
   detail_pid = first = 0;
 }
 void process_view_begin(void) {
@@ -68,6 +91,10 @@ static bool signed_field(const char **s, int *out) {
 }
 
 bool process_view_append(char *record) {
+  if (!strcmp(record,"P\tactions\t1") || !strcmp(record,"P\tactions\t0")) {
+    actions_available = record[10] == '1';
+    return true;
+  }
   struct Process p = {.cpu = -1};
   if ((record[0] != 'P' && record[0] != 'U') || record[1] != '\t') return true;
   const char *s = record + 2;
@@ -147,6 +174,94 @@ void process_view_end(void) {
   sort_snapshot();
 }
 static const struct Snapshot *snapshot(void) { return committed ? &current : &incoming; }
+static const struct Process *detail_process(void) {
+  if (!detail_pid) return NULL;
+  const struct Snapshot *s = snapshot();
+  for (int i = 0; i < s->count; ++i)
+    if (s->rows[i].pid == detail_pid && s->rows[i].start == detail_start) return &s->rows[i];
+  return NULL;
+}
+static bool can_signal(const struct Process *p) {
+  return actions_available && !action.child && p && p->pid > 1 && p->state && p->state != 'Z';
+}
+int process_view_action_fd(void) { return action.fd; }
+bool process_view_action_pending(void) { return action.child > 0; }
+bool process_view_confirming(void) { return signal_choice >= 0; }
+
+static unsigned signal_receipt(void) {
+  static const struct { const char *code; unsigned notice; } replies[] = {
+    {"changed",T_proc_signal_changed}, {"gone",T_proc_gone}, {"permission",T_proc_signal_denied},
+    {"unsupported",T_proc_signal_unsupported}, {"io",T_proc_signal_failed}, {"invalid",T_proc_signal_failed}
+  };
+  if (!strcmp(action.reply,"SIGNAL\tsent\n")) return action.forced ? T_proc_signal_kill_sent : T_proc_signal_term_sent;
+  if (strncmp(action.reply,"SIGNAL\t",7)) return T_proc_signal_unknown;
+  for (size_t i = 0; i < sizeof replies/sizeof *replies; ++i) {
+    size_t length = strlen(replies[i].code);
+    if (action.used == 8+length && !strncmp(action.reply+7,replies[i].code,length) && action.reply[7+length] == '\n')
+      return replies[i].notice;
+  }
+  return T_proc_signal_unknown;
+}
+
+static void end_signal_reply(void) {
+  if (action.fd >= 0) close(action.fd);
+  action.fd = -1;
+}
+void process_view_poll_action(void) {
+  if (action.child <= 0) return;
+  if (action.fd >= 0) {
+    ssize_t bytes = read(action.fd,action.reply+action.used,sizeof action.reply-action.used-1);
+    if (bytes > 0) {
+      action.used += (size_t)bytes;
+      action.reply[action.used] = 0;
+    } else if (!bytes || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+      end_signal_reply();
+    }
+  }
+  if (action.deadline && hal.millis() >= action.deadline) {
+    kill(action.child,SIGKILL);
+    action.deadline = 0;
+    end_signal_reply();
+  }
+  if (action.fd >= 0) return;
+  int status;
+  pid_t reaped = waitpid(action.child,&status,WNOHANG);
+  if (!reaped || (reaped < 0 && errno == EINTR)) return;
+  action.notice = reaped > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0 ? signal_receipt() : T_proc_signal_unknown;
+  action.child = 0;
+  desktop_invalidate();
+}
+static bool open_signal_dialog(void) {
+  if (!can_signal(detail_process())) return false;
+  signal_choice = SIGNAL_CANCEL;
+  desktop_invalidate();
+  return true;
+}
+static void choose_signal(enum SignalChoice choice) {
+  signal_choice = -1;
+  if (choice != SIGNAL_CANCEL && can_signal(detail_process())) {
+    char pid[16], start[24];
+    snprintf(pid,sizeof pid,"%u",detail_pid);
+    snprintf(start,sizeof start,"%" PRIu64,detail_start);
+    action.pid = detail_pid;
+    action.start = detail_start;
+    action.used = 0;
+    action.reply[0] = 0;
+    action.forced = choice == SIGNAL_KILL;
+    action.notice = 0;
+    char *args[] = {"agenticos-monitor","process-signal",pid,start,action.forced ? "kill" : "term","--ui",NULL};
+    pid_t child = monitor_start_cli(args,&action.fd);
+    if (child > 0) {
+      action.child = child;
+      action.deadline = hal.millis()+5000;
+      shutdown(action.fd,SHUT_WR);
+      if (fcntl(action.fd,F_SETFL,O_NONBLOCK)<0) end_signal_reply();
+    } else {
+      action.notice = T_proc_signal_failed;
+    }
+  }
+  desktop_invalidate();
+}
 static void memory_text(char *buf, size_t cap, uint64_t kib) {
   if (kib >= 1024 * 1024) snprintf(buf, cap, "%.2f GiB", (double)kib / (1024 * 1024));
   else if (kib >= 1024) snprintf(buf, cap, "%.1f MiB", (double)kib / 1024);
@@ -187,8 +302,23 @@ void process_view_scroll_to(size_t position, int h) {
   }
 }
 bool process_view_back(void) {
+  if (signal_choice >= 0) {
+    signal_choice = -1;
+    return true;
+  }
   if (!detail_pid) return false;
   detail_pid = 0;
+  return true;
+}
+bool process_view_key(unsigned key,bool reverse) {
+  if (signal_choice < 0) return key == KEY_DELETE && open_signal_dialog();
+  if (key == KEY_ESCAPE || key == KEY_BACKSPACE) choose_signal(SIGNAL_CANCEL);
+  else if (key == KEY_ENTER || key == KEY_KP_ENTER || key == KEY_SPACE)
+    choose_signal((enum SignalChoice)signal_choice);
+  else if ((key == KEY_TAB || key == KEY_LEFT || key == KEY_RIGHT) && can_signal(detail_process())) {
+    signal_choice = (signal_choice+((key == KEY_LEFT || (key == KEY_TAB && reverse)) ? SIGNAL_CHOICES-1 : 1))%SIGNAL_CHOICES;
+    desktop_invalidate();
+  }
   return true;
 }
 struct Columns { int name, cpu, rss, state; bool wide; };
@@ -202,15 +332,47 @@ static void detail_cell(int x, int y, int right, const char *key, const char *va
   label(x, y, key, DIM, 1, right);
   label(x, y + 23, value, INK, 1, right);
 }
+static struct ControlRect signal_button(int x,int h) { return (struct ControlRect){x,h-44,144,36}; }
+static struct ControlRect choice_button(int x,int right,int choice) {
+  int stride = (right-x-24)/SIGNAL_CHOICES;
+  return (struct ControlRect){x+12+choice*stride,154,stride-6,36};
+}
+static void draw_signal_dialog(int x,int right,const struct Process *p) {
+  static const unsigned captions[] = {T_cancel_action,T_proc_signal_term,T_proc_signal_kill};
+  static const enum Icon icons[] = {IC_BACK,IC_CLOSE,IC_POWER};
+  bool available = can_signal(p);
+  control_card(x,56,right-x,148);
+  label(x+14,71,tr(T_proc_signal_dialog),INK,2,right-12);
+  wrap(x+14,110,right-12,tr(available ? T_proc_signal_warning : T_proc_gone),105,147,DIM);
+  for (int i = 0; i < SIGNAL_CHOICES; ++i) {
+    if (i != SIGNAL_CANCEL && !available) continue;
+    struct ControlRect r = choice_button(x,right,i);
+    control_action(r.x,r.y,r.w,icons[i],tr(captions[i]),!available || signal_choice==i);
+  }
+}
+static void draw_signal_status(int x,int right,int h,const struct Process *p) {
+  struct ControlRect r = signal_button(x,h);
+  bool allowed = can_signal(p);
+  bool same = action.pid == detail_pid && action.start == detail_start;
+  if (allowed) control_action(r.x,r.y,r.w,IC_CLOSE,tr(T_proc_signal_dialog),false);
+  if (same && action.child > 0) {
+    linux_activity(x+4,h-36,ACCENT);
+    label(x+28,h-31,tr(T_proc_signal_sending),DIM,1,right);
+  } else if (same && action.notice && (action.notice != T_proc_gone || p)) {
+    label(x+(allowed ? 158 : 0),h-31,tr(action.notice),DIM,1,right);
+  }
+}
 static void draw_process_detail(int x, int right, int h, const struct Process *p) {
   char title[144];
   snprintf(title, sizeof title, "PID %u  %s", detail_pid, p ? p->name : "");
   control_detail_title(x, right - 36, title, true);
+  if (process_view_confirming()) { draw_signal_dialog(x,right,p); return; }
+  draw_signal_status(x,right,h,p);
   if (!p || !p->state) {
     label(x, 75, tr(p ? T_proc_private : T_proc_gone), DIM, 1, right);
     return;
   }
-  int step = (h - 74) / 4;
+  int step = (h - 145) / 4;
   if (step > 65) step = 65;
   if (step < 44) step = 44;
   control_card(x, 56, right - x, 4 * step + 12);
@@ -240,10 +402,8 @@ void process_view_draw(int x, int right, int h, bool waiting, const char *error,
                        const struct ScrollBarInput *input) {
   const struct Snapshot *s = snapshot();
   if (detail_pid) {
-    const struct Process *p = NULL;
-    for (int i = 0; i < s->count; i++)
-      if (s->rows[i].pid == detail_pid && s->rows[i].start == detail_start) { p = &s->rows[i]; break; }
-    draw_process_detail(x, right, h, p);
+    draw_process_detail(x, right, h, detail_process());
+    if (process_view_confirming()) return;
   } else {
     label(x, 14, tr(T_monitor_processes), INK, 2, right - 36);
     struct ListView list = process_rows(x,right,h);
@@ -281,13 +441,20 @@ void process_view_draw(int x, int right, int h, bool waiting, const char *error,
       label(x, h - 30, range, DIM, 1, x + 165);
     }
   }
-  if (*error || incomplete) label(detail_pid ? x : x + 166, h - 30, tr(T_monitor_unavailable), 0xb14a43, 1, right);
+  if (*error || incomplete)
+    label(detail_pid ? x : x + 166, h-(detail_pid ? 62 : 30), tr(T_monitor_unavailable), 0xb14a43, 1, right);
   if (waiting) linux_activity(right - 26, 17, ACCENT);
   else linux_icon(IC_RELOAD, right - 26, 17, 21, ACCENT, 0);
 }
 void process_view_tap(int x, int y, int left, int right, int h) {
   if (detail_pid) {
     if (y < 48 && x < left + 46) process_view_back();
+    else if (process_view_confirming()) {
+      for (int i = 0; i < SIGNAL_CHOICES; ++i) {
+        if (i != SIGNAL_CANCEL && !can_signal(detail_process())) break;
+        if (control_contains(choice_button(left,right,i),x,y)) { choose_signal((enum SignalChoice)i); break; }
+      }
+    } else if (control_contains(signal_button(left,h),x,y)) open_signal_dialog();
     return;
   }
   const struct Snapshot *s = snapshot();

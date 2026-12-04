@@ -14,7 +14,7 @@ void monitor_poll(void);
 bool monitor_local_snapshot(char *output, size_t capacity);
 void monitor_draw(int w, int h);
 bool monitor_tap(int x, int y, int w, int h);
-bool monitor_key(unsigned key, bool down, int w, int h);
+bool monitor_key(unsigned key, bool down, bool reverse, int w, int h);
 void monitor_scroll(int x, int y, int w, int h, int lines);
 void monitor_scroll_hover(int x, int y, int w, int h);
 bool monitor_scroll_motion(int y, bool down, bool focused, int w, int h);

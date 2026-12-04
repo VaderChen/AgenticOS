@@ -46,6 +46,9 @@ mod network_link;
 #[path = "agenticos-monitor/process_io.rs"]
 mod process_io;
 #[cfg(target_os = "linux")]
+#[path = "agenticos-monitor/process_signal.rs"]
+mod process_signal;
+#[cfg(target_os = "linux")]
 #[path = "agenticos-monitor/process_tree.rs"]
 mod process_tree;
 #[cfg(target_os = "linux")]
@@ -780,6 +783,10 @@ fn main_result() -> Result<()> {
         return scheduling::print(&args[1], json);
     }
     #[cfg(target_os = "linux")]
+    if op == "process-signal" {
+        return process_signal::run(&args[1..]);
+    }
+    #[cfg(target_os = "linux")]
     if op == "process-identity" {
         let json = args.last().is_some_and(|s| s == "--json");
         ensure!(
@@ -1205,6 +1212,8 @@ fn main_result() -> Result<()> {
                 "agenticos-monitor dns-config [--json]\nagenticos-monitor thermal-status [zones|trips|cooling|bindings|hwmon [CURSOR]] [--json]\nagenticos-monitor network-link [--interface IFACE | --cursor N] [--json]"
             );
             println!("agenticos-monitor storage-health [all|nvmeN|mmcblkN [CURSOR]] [--json]");
+            #[cfg(target_os = "linux")]
+            println!("agenticos-monitor process-signal PID START_TICKS term|kill");
             #[cfg(target_os = "linux")]
             println!(
                 "agenticos-monitor rfkill [--json]\nagenticos-monitor disk-usage PATH [LIMIT] [--json]\nagenticos-monitor net-rx [CURSOR] [--sample] [--json]\nagenticos-monitor tcp-activity [--json]\nagenticos-monitor udp-activity [--json]\nagenticos-monitor cpu-activity [CURSOR] [--sample] [--json]\nagenticos-monitor irq-load hard|soft [FILTER] [CPU|all] [--sample] [--json]\nagenticos-monitor kernel-log [FILTER] [all|warning|error] [LINES] [--json]\nagenticos-monitor process-gpu PID [CURSOR] [--sample] [--json]\nagenticos-monitor clock-status [--json]\nagenticos-monitor swap-status [CURSOR] [--sample] [--json]"

@@ -159,6 +159,7 @@ fn sample(
     hz: u64,
     page_kib: u64,
     last: &[Sample],
+    actions: Option<bool>,
     out: &mut impl Write,
 ) -> Result<Samples> {
     let mut next = Samples::with_capacity(last.len());
@@ -170,6 +171,9 @@ fn sample(
     let mut stat_path = String::with_capacity(16);
     let mut bytes = [0; 1024];
     writeln!(out, "BEGIN")?;
+    if let Some(available) = actions {
+        writeln!(out, "P\tactions\t{}", u8::from(available))?;
+    }
     out.flush()?;
     for (index, pid) in pids.into_iter().enumerate() {
         let text = match open_pid_field(&directory, &mut stat_path, pid, "stat")
@@ -444,8 +448,12 @@ pub(super) fn run(watch: bool) -> Result<()> {
     let (hz, page_kib) = units()?;
     let mut out = io::BufWriter::new(io::stdout().lock());
     let mut last = Samples::new();
+    #[cfg(target_os = "linux")]
+    let mut actions = Some(super::process_signal::supported());
+    #[cfg(not(target_os = "linux"))]
+    let mut actions = None;
     loop {
-        last = sample(Path::new("/proc"), hz, page_kib, &last, &mut out)?;
+        last = sample(Path::new("/proc"), hz, page_kib, &last, actions.take(), &mut out)?;
         if !watch {
             return Ok(());
         }
@@ -564,13 +572,13 @@ mod tests {
             at: Instant::now() - Duration::from_secs(2),
         });
         let mut buf = Vec::new();
-        let last = sample(dir.path(), 100, 4, &last, &mut buf)?;
+        let last = sample(dir.path(), 100, 4, &last, None, &mut buf)?;
         assert_eq!(
             String::from_utf8(buf)?,
             "BEGIN\nP\t431\t56\t2\tS\t3\t-2\t-1\t0\t8\t3\ta) b\nEND\n"
         );
         let mut buf = Vec::new();
-        sample(dir.path(), 100, 4, &last, &mut buf)?;
+        sample(dir.path(), 100, 4, &last, None, &mut buf)?;
         assert!(String::from_utf8(buf)?.contains("\t-2\t0\t0\t8\t3\t"));
         Ok(())
     }
@@ -606,7 +614,7 @@ mod tests {
             at,
         });
         let mut out = Vec::new();
-        let next = sample(root, 100, 4, &prior, &mut out)?;
+        let next = sample(root, 100, 4, &prior, None, &mut out)?;
         assert_eq!(
             next.iter().map(|s| s.pid).collect::<Vec<_>>(),
             [20, 30, 40, 60, 80]

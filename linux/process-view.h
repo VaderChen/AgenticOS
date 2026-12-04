@@ -12,3 +12,8 @@ struct ScrollBar process_view_bar(int x, int right, int h);
 size_t process_view_position(void);
 void process_view_scroll_to(size_t position, int h);
 bool process_view_back(void);
+bool process_view_key(unsigned key, bool reverse);
+bool process_view_confirming(void);
+int process_view_action_fd(void);
+bool process_view_action_pending(void);
+void process_view_poll_action(void);

@@ -727,7 +727,7 @@ static bool monitor_track_x(int x, int w) {
   return (x >= SIDE_W-22 && x < SIDE_W-2) || (x >= w-37 && x < w-15);
 }
 void monitor_scroll(int x, int y, int w, int h, int lines) {
-  if (form || x < 0 || x >= w || y < 0 || y >= h) return;
+  if (form || (page == PROCESSES && process_view_confirming()) || x < 0 || x >= w || y < 0 || y >= h) return;
   enum MonitorPane pane = monitor_scroll_pane(x);
   struct ScrollBar bar = monitor_bar(pane,w,h);
   if (!bar.last) return;
@@ -760,8 +760,9 @@ void monitor_scroll_tick(uint64_t now) {
   bool data_changed = scroll_bar_tick(&monitor_scroll_input[MONITOR_DATA_PANE],now);
   if (!form && (sources_changed || data_changed)) desktop_invalidate();
 }
-bool monitor_key(unsigned key, bool down, int w, int h) {
+bool monitor_key(unsigned key, bool down, bool reverse, int w, int h) {
   if (!down || form) return true;
+  if (page == PROCESSES && process_view_key(key,reverse)) return true;
   if (key == KEY_ESCAPE || key == KEY_BACKSPACE) {
     bool back = io_page() ? io_back() : page == PROCESSES ? process_view_back() : showing_detail;
     if (back) showing_detail = false;
@@ -944,6 +945,11 @@ bool monitor_tap(int x, int y, int w, int h) {
       field = 3;
       return monitor_next();
     }
+    return false;
+  }
+  if (page == PROCESSES && process_view_confirming()) {
+    process_view_tap(x,y,CONTENT_X,w-15,h);
+    desktop_invalidate();
     return false;
   }
   if (monitor_track_x(x,w)) {

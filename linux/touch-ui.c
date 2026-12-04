@@ -1446,7 +1446,7 @@ bool linux_surface_key(unsigned key, bool down) {
   bool monitor_input=window_focus()==WIN_MONITOR && monitor_editing();
   if(window_focus()==WIN_MONITOR && !monitor_input) {
     const struct Window *p = window_get(WIN_MONITOR);
-    return monitor_key(key,down,p->w-4,p->h-40);
+    return monitor_key(key,down,shift,p->w-4,p->h-40);
   }
   bool wifi_input = window_focus() == WIN_WIFI;
   if (!wifi_input && !monitor_input && !bluetooth_input && !provider_input && !install_input)
