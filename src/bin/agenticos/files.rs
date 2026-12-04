@@ -1,4 +1,6 @@
 //! 桌面檔案管理員和終端機共用的 Linux 檔案操作。
+#[path = "files/archive.rs"]
+mod archive;
 #[path = "files/image_preview.rs"]
 mod image_preview;
 #[path = "files/info.rs"]
@@ -295,6 +297,12 @@ fn list_trash(start: usize, out: &mut impl Write, ui: bool) -> io::Result<()> {
 fn execute(args: &[OsString], out: &mut impl Write, ui: bool) -> io::Result<()> {
     let invalid = || io::Error::new(ErrorKind::InvalidInput, USAGE);
     match args {
+        [cmd, path, first] if ui && cmd == "archive-list" => {
+            let first = first.to_str().and_then(|s| s.parse().ok()).ok_or_else(invalid)?;
+            archive::listing(Path::new(path), first, out)
+        }
+        [cmd, path] if ui && cmd == "archive-pack" => archive::pack(Path::new(path), out),
+        [cmd, path] if ui && cmd == "archive-unpack" => archive::unpack(Path::new(path), out),
         [cmd, path] if ui && cmd == "info" => info::path(Path::new(path), out),
         [cmd, key] if ui && cmd == "trash-info" => info::trashed(key, out),
         [cmd, root, query] if ui && cmd == "search" => search::run(Path::new(root), query, out),
@@ -385,15 +393,32 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
         out.flush()?;
         return Ok(());
     }
-    let result = execute(&args[usize::from(ui)..], &mut out, ui);
+    let commands = &args[usize::from(ui)..];
+    let archive = ui && commands.first().is_some_and(|cmd| {
+        matches!(cmd.to_str(), Some("archive-list" | "archive-pack" | "archive-unpack"))
+    });
+    let result = if archive {
+        archive::bound_worker_memory().and_then(|()| execute(commands, &mut out, ui))
+    } else {
+        execute(commands, &mut out, ui)
+    };
     match result {
         Err(err) if ui => {
+            let password = archive && matches!(
+                err.get_ref().and_then(|cause| cause.downcast_ref::<zip::result::ZipError>()),
+                Some(zip::result::ZipError::UnsupportedArchive(zip::result::ZipError::PASSWORD_REQUIRED))
+            );
             let status = match err.kind() {
                 ErrorKind::PermissionDenied => "permission",
                 ErrorKind::AlreadyExists => "exists",
                 ErrorKind::NotFound => "missing",
                 ErrorKind::NotADirectory => "not_directory",
                 ErrorKind::CrossesDevices => "cross_device",
+                ErrorKind::StorageFull if archive => "archive_full",
+                ErrorKind::FileTooLarge if archive => "archive_limit",
+                ErrorKind::InvalidData if archive => "archive_invalid",
+                ErrorKind::Unsupported if password => "archive_password",
+                ErrorKind::Unsupported if archive => "archive_unsupported",
                 ErrorKind::FileTooLarge => "preview_limits",
                 ErrorKind::InvalidData | ErrorKind::Unsupported => "unsupported",
                 ErrorKind::InvalidInput => "invalid",

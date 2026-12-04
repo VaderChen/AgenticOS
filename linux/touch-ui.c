@@ -57,16 +57,18 @@ static const unsigned folder_captions[FOLDER_ACTIONS] = {
   [FOLDER_OPEN]=T_open,[FOLDER_TAB]=T_files_open_tab,[FOLDER_NEW]=T_files_new,
   [FOLDER_COPY_PATH]=T_files_copy_path,[FOLDER_COPY]=T_clipboard_copy,[FOLDER_CUT]=T_clipboard_cut,
   [FOLDER_PASTE]=T_clipboard_paste,[FOLDER_RENAME]=T_files_rename,[FOLDER_INFO]=T_files_info,
+  [FOLDER_ZIP_PACK]=T_files_zip_pack,
   [FOLDER_TRASH]=T_files_send_to_trash,
 };
 static const enum Icon folder_icons[FOLDER_ACTIONS] = {
   [FOLDER_OPEN]=IC_OPEN,[FOLDER_TAB]=IC_ADD,[FOLDER_NEW]=IC_FOLDER,[FOLDER_COPY_PATH]=IC_COPY,
   [FOLDER_COPY]=IC_COPY,[FOLDER_CUT]=IC_CUT,[FOLDER_PASTE]=IC_PASTE,
-  [FOLDER_RENAME]=IC_NEW,[FOLDER_INFO]=IC_INFO,[FOLDER_TRASH]=IC_DELETE,
+  [FOLDER_RENAME]=IC_NEW,[FOLDER_INFO]=IC_INFO,[FOLDER_ZIP_PACK]=IC_FILE,[FOLDER_TRASH]=IC_DELETE,
 };
 static const unsigned file_captions[FILE_ACTIONS] = {
   [FILE_COPY]=T_clipboard_copy,[FILE_CUT]=T_clipboard_cut,[FILE_PASTE]=T_clipboard_paste,
-  [FILE_INFO]=T_files_info,[FILE_TRASH]=T_files_send_to_trash,
+  [FILE_INFO]=T_files_info,[FILE_ZIP_PACK]=T_files_zip_pack,[FILE_ZIP_UNPACK]=T_files_zip_unpack,
+  [FILE_TRASH]=T_files_send_to_trash,
 };
 static int context_height(void) {
   int rows = context.folder ? FOLDER_ACTIONS : context.files ? FILE_ACTIONS : 2;

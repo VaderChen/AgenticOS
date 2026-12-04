@@ -511,6 +511,66 @@ static void verify_properties(const char *home) {
   assert(!rmdir(original));
 }
 
+static void verify_zip_ui(const char *home) {
+  char projects[PATH_MAX], folder[PATH_MAX], path[PATH_MAX];
+  assert(snprintf(projects,sizeof projects,"%s/Projects",home)>0);
+  assert(snprintf(folder,sizeof folder,"%s/ArchiveSource",projects)>0 && !mkdir(folder,0755));
+  for (int i = 0; i < 35; ++i) {
+    assert(snprintf(path,sizeof path,"%s/item-%02d.txt",folder,i)>0);
+    FILE *file = fopen(path,"w");
+    assert(file && fputs("ZIP 測試內容\n",file)>=0 && !fclose(file));
+  }
+  list(projects,0);
+  finish();
+  render(NULL);
+  select_name("ArchiveSource");
+  assert(files_can_transfer(FILE_ZIP_PACK) && !files_can_transfer(FILE_ZIP_UNPACK));
+  files_transfer(FILE_ZIP_PACK);
+  assert(files->request==ZIP_PACK && files->child>0);
+  finish();
+  assert(files->notice==T_files_zip_created && make_path("ArchiveSource.zip",path,sizeof path));
+  struct stat entry;
+  assert(!stat(path,&entry) && S_ISREG(entry.st_mode));
+  render(NULL);
+  select_name("ArchiveSource.zip");
+  int selected = files->selection;
+  files_key(KEY_ENTER,true);
+  assert(files->view==ZIP_CONTENT && files->request==ZIP_LIST && files->child>0);
+  finish();
+  assert(!files->notice && files->zip->total==36 && files->zip->count==PAGE);
+  assert(files->zip->rows[0].kind=='d');
+  render(getenv("AOS_FILES_ZIP_SCREENSHOT"));
+  files_key(KEY_END,true);
+  finish();
+  assert(files->zip->first+(size_t)files->zip->top==36-(size_t)files->zip->visible);
+  files_key(KEY_ESCAPE,true);
+  assert(!files->zip && files->view==BROWSER && files->selection==selected);
+  files_key(KEY_ENTER,true);
+  finish();
+  const struct Window *window = window_get(WIN_FILES);
+  int w = window->w-4, h = window->h-40-FILES_TAB_STRIP;
+  struct ControlRect button = zip_unpack_button(w,h);
+  files_tap(button.x+8,button.y+8,w,h);
+  assert(files->request==ZIP_UNPACK && files->child>0);
+  finish();
+  assert(files->view==BROWSER && files->notice==T_files_zip_extracted && strstr(files->dir,"/ArchiveSource 2"));
+  assert(!stat(folder,&entry) && S_ISDIR(entry.st_mode));
+  assert(make_path("item-00.txt",path,sizeof path));
+  FILE *copied = fopen(path,"r");
+  char line[72];
+  assert(copied && fgets(line,sizeof line,copied) && !strcmp(line,"ZIP 測試內容\n") && !fclose(copied));
+  render(NULL);
+  select_name("item-00.txt");
+  files_transfer(FILE_ZIP_PACK);
+  finish();
+  render(NULL);
+  select_name("item-00.txt.zip");
+  files_transfer(FILE_ZIP_UNPACK);
+  finish();
+  assert(files->notice==T_files_zip_extracted && make_path("item-00 2.txt",path,sizeof path));
+  assert(!stat(path,&entry) && S_ISREG(entry.st_mode));
+}
+
 static void open_tree_menu(int index, int w, int h) {
   struct ListView list = folder_rows(h);
   int row = index-workspace.tree_top;
@@ -803,9 +863,10 @@ int main(int argc, char **argv) {
   verify_image_preview();
   verify_quick_preview();
   verify_properties(home);
+  verify_zip_ui(home);
   verify_tabs_and_folder_menu(home);
   verify_collections(home);
   files_key(KEY_ESCAPE, true);
   assert(!files && !window_get(WIN_FILES)->open);
-  puts("檔案視窗的取得資訊、目錄用量、多分頁、目錄樹、搜尋、預覽、捲軸與縮放驗證通過。");
+  puts("檔案視窗的 ZIP 建立、瀏覽與解壓縮，以及取得資訊、分頁、搜尋、預覽與縮放驗證通過。");
 }

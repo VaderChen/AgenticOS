@@ -1,7 +1,7 @@
 #pragma once
 #include "collection.h"
+#include "files-wire.h"
 #include "strings.h"
-#include <errno.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,23 +41,11 @@ static inline void file_info_free(struct FileInfo *info) {
   free(info);
 }
 
-static inline bool info_numbers(char *text, uint64_t *out, size_t count) {
-  for (size_t i = 0; i < count; ++i) {
-    char *value = strsep(&text,"\t"), *end;
-    if (!value || *value < '0' || *value > '9') return false;
-    errno = 0;
-    unsigned long long number = strtoull(value,&end,10);
-    if (*end || errno == ERANGE) return false;
-    out[i] = number;
-  }
-  return !text;
-}
-
 static inline bool file_info_read(struct FileInfo *info, char *header, const char *body) {
   if (info->data || !body || !*header || header[1] != '\t' || !strchr("dflbcpso",*header))
     return false;
   uint64_t identity[2];
-  if (!info_numbers(header+2,identity,2)) return false;
+  if (!file_wire_numbers(header+2,identity,2)) return false;
   char *data = strdup(body);
   if (!data) return false;
   char *values[INFO_FIELDS] = {0}, *cursor = data;

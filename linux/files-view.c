@@ -23,8 +23,8 @@
 enum { PAGE = 24, ROW = 32, TOP = 76, OUTPUT_BYTES = 64 * 1024, NAME = 256 };
 enum { PREVIEW_TOP = 52, PREVIEW_EDGE = 18, PREVIEW_FOOT = 56, IMAGE_W = 1600, IMAGE_H = 1200 };
 enum Request { LIST, FOLDERS, PREVIEW, OPEN_LINK, ADJACENT_PAGE, CHANGE, COPY_ITEM, MOVE_ITEM, TRASH_LIST,
-               TRASH_ITEM, RESTORE_ITEM, SEARCH_FILES, INFO_ITEM, INFO_USAGE };
-enum View { BROWSER, TEXT, IMAGE, PREVIEW_ITEM, NEW_FOLDER, RENAME, TRASH, SEARCH_FORM, SEARCH_RESULTS, PROPERTIES };
+               TRASH_ITEM, RESTORE_ITEM, SEARCH_FILES, INFO_ITEM, INFO_USAGE, ZIP_LIST, ZIP_PACK, ZIP_UNPACK };
+enum View { BROWSER, TEXT, IMAGE, PREVIEW_ITEM, NEW_FOLDER, RENAME, TRASH, SEARCH_FORM, SEARCH_RESULTS, PROPERTIES, ZIP_CONTENT };
 enum SearchAction { SEARCH_STAY, SEARCH_BACK, SEARCH_EDIT, SEARCH_OPEN, SEARCH_PEEK, SEARCH_LOCATE, SEARCH_INFO };
 enum ScrollTarget { SCROLL_NONE, SCROLL_FILES, SCROLL_TREE };
 enum { TREE_LIMIT = 512, FILE_TABS = 8 };
@@ -51,6 +51,17 @@ struct FolderNode {
   unsigned title;
   bool expanded;
 };
+struct ZipEntry {
+  uint64_t size, compressed;
+  char *name;
+  char kind;
+};
+struct ZipView {
+  char *path, *name, *data;
+  struct ZipEntry rows[PAGE];
+  size_t first, total;
+  int top, count, visible;
+};
 struct Files {
   struct Files *closed_next;
   pid_t child;
@@ -62,11 +73,12 @@ struct Files {
   struct Entry entries[PAGE];
   struct Found *matches;
   struct FileInfo *info;
+  struct ZipView *zip;
   struct ImagePreview image;
   size_t bytes, start, total;
   uint64_t last_pick, transfer_revision;
   int count, selection, top, visible, text_scroll, text_end, preview_w, preview_h;
-  unsigned notice;
+  unsigned notice, list_notice;
   bool finished, truncated, request_cancelled;
   bool search_stopped, search_done, search_limited, search_partial, search_edit_results, search_preview;
   int match_count, match_capacity;
@@ -79,7 +91,7 @@ struct Files {
   enum SearchAction after_search;
   char *text;
   enum Request request;
-  enum View view, info_return;
+  enum View view, info_return, zip_return;
 };
 static struct Files *files, *tabs[FILE_TABS], *closed_tabs;
 static int tab_count, active_tab, tab_start;
@@ -133,6 +145,14 @@ static void clear_preview(void) {
   free(files->text);
   files->text = NULL;
 }
+static void clear_zip(void) {
+  if (!files->zip) return;
+  free(files->zip->path);
+  free(files->zip->name);
+  free(files->zip->data);
+  free(files->zip);
+  files->zip = NULL;
+}
 
 static void tree_remove(int first, int end) {
   for (int i = first; i < end; i++) free(workspace.tree[i].path);
@@ -176,6 +196,7 @@ static void list(const char *dir, size_t start_at) {
   char position[24];
   snprintf(position, sizeof position, "%zu", start_at);
   if (start(LIST, "list", dir, position)) {
+    files->list_notice = 0;
     if (!start_at) scroll_bar_show(&files->main_scroll,hal.millis());
     if (files->view == TRASH || files->view == SEARCH_RESULTS) {
       files->count = 0;
@@ -243,7 +264,7 @@ static void dispose_tab(void) {
   if (files->child > 0) {
     switch (files->request) {
     case LIST: case TRASH_LIST: case SEARCH_FILES: case PREVIEW: case OPEN_LINK:
-    case ADJACENT_PAGE: case FOLDERS: case INFO_ITEM: case INFO_USAGE:
+    case ADJACENT_PAGE: case FOLDERS: case INFO_ITEM: case INFO_USAGE: case ZIP_LIST:
       kill(files->child,SIGTERM);
       break;
     default:
@@ -255,6 +276,7 @@ static void dispose_tab(void) {
   clear_matches();
   clear_preview();
   file_info_free(files->info);
+  clear_zip();
   if (files->child > 0) {
     files->closed_next = closed_tabs;
     closed_tabs = files;
@@ -419,6 +441,9 @@ static unsigned error_message(const char *code) {
     {"preview_limits", T_files_preview_limits},
     {"invalid", T_files_invalid},
     {"changed", T_files_info_changed},
+    {"archive_invalid", T_files_zip_invalid}, {"archive_unsupported", T_files_zip_unsupported},
+    {"archive_password", T_files_zip_password},
+    {"archive_limit", T_files_zip_limit}, {"archive_full", T_files_zip_full},
   };
   for (unsigned i = 0; i < sizeof errors / sizeof errors[0]; i++)
     if (!strcmp(code, errors[i].code)) return errors[i].text;
@@ -459,6 +484,71 @@ static void reload_after_change(bool trashed) {
   list(directory,files->start);
 }
 
+static bool read_zip_page(char *header, const char *body) {
+  uint64_t bounds[2];
+  if (!body || !file_wire_numbers(header,bounds,2) || bounds[0] > bounds[1] || bounds[1] > SIZE_MAX)
+    return false;
+  char *data = strdup(body);
+  if (!data) return false;
+  struct ZipEntry rows[PAGE];
+  int count = 0;
+  char *cursor = data;
+  while (cursor && *cursor && count < PAGE) {
+    char *record = strsep(&cursor,"\n");
+    char *kind = strsep(&record,"\t");
+    char *size = strsep(&record,"\t");
+    char *compressed = strsep(&record,"\t");
+    uint64_t unpacked[1], packed[1];
+    if (!record || strlen(kind) != 1 || !strchr("dfl",kind[0]) ||
+        !file_wire_numbers(size,unpacked,1) || !file_wire_numbers(compressed,packed,1)) {
+      free(data);
+      return false;
+    }
+    rows[count++] = (struct ZipEntry){unpacked[0],packed[0],record,kind[0]};
+  }
+  size_t remaining = (size_t)(bounds[1]-bounds[0]);
+  if ((cursor && *cursor) || (size_t)count != (remaining < PAGE ? remaining : PAGE)) {
+    free(data);
+    return false;
+  }
+  struct ZipView *zip = files->zip;
+  free(zip->data);
+  zip->data = data;
+  zip->first = (size_t)bounds[0];
+  zip->total = (size_t)bounds[1];
+  zip->count = count;
+  zip->top = 0;
+  memcpy(zip->rows,rows,(size_t)count*sizeof *rows);
+  return true;
+}
+
+static unsigned finish_zip(char *record) {
+  char name[NAME], *kind = strsep(&record,"\t"), *encoded = strsep(&record,"\t");
+  if (!record || strlen(kind)!=1 || !strchr("df",kind[0]) || !unhex(encoded,name,sizeof name) ||
+      strchr(name,'/') || !strcmp(name,".") || !strcmp(name,"..")) return T_files_io;
+  if (files->request == ZIP_PACK) {
+    if (files->view == BROWSER) {
+      list(files->dir,files->start);
+      if (files->child > 0) files->list_notice = T_files_zip_created;
+    }
+    return T_files_zip_created;
+  }
+  const char *slash = strrchr(files->selected_path,'/');
+  if (!slash) return T_files_io;
+  char path[PATH_MAX];
+  int prefix = (int)(slash-files->selected_path);
+  int length = kind[0]=='d' ? snprintf(path,sizeof path,"%.*s/%s",prefix,files->selected_path,name) :
+                              snprintf(path,sizeof path,"%.*s",prefix ? prefix : 1,files->selected_path);
+  if (length < 0 || (size_t)length >= sizeof path) return T_files_invalid;
+  clear_zip();
+  clear_matches();
+  tree_changed();
+  list(path,0);
+  if (files->child > 0) files->list_notice = T_files_zip_extracted;
+  else files->view = BROWSER;
+  return T_files_zip_extracted;
+}
+
 static void response(void) {
   if (decoding_preview() && files->image.pixels) {
     if (!preview_view()) files->search_preview = files->view == SEARCH_RESULTS;
@@ -478,12 +568,18 @@ static void response(void) {
     notify(loaded ? 0 : T_files_io);
   } else if (files->request == INFO_USAGE) {
     uint64_t usage[USAGE_FIELDS];
-    bool measured = !strncmp(header,"U\t",2) && info_numbers(header+2,usage,USAGE_FIELDS);
+    bool measured = !strncmp(header,"U\t",2) && file_wire_numbers(header+2,usage,USAGE_FIELDS);
     if (measured) {
       memcpy(files->info->usage,usage,sizeof usage);
       files->info->measured = true;
     }
     notify(measured ? 0 : T_files_io);
+  } else if (files->request == ZIP_LIST) {
+    bool loaded = !strncmp(header,"Z\t",2) && read_zip_page(header+2,body);
+    if (loaded) scroll_bar_show(&files->main_scroll,hal.millis());
+    notify(loaded ? 0 : T_files_zip_invalid);
+  } else if (files->request == ZIP_PACK || files->request == ZIP_UNPACK) {
+    notify(!strncmp(header,"A\t",2) ? finish_zip(header+2) : T_files_io);
   } else if (files->request == FOLDERS) {
     notify(strncmp(header,"F\t",2) ? T_files_io : folders_received(header+2,body));
   } else if (files->request == ADJACENT_PAGE) {
@@ -509,7 +605,9 @@ static void response(void) {
       clear_matches();
       files->view = BROWSER;
     }
-    notify(0);
+    unsigned notice = files->list_notice;
+    files->list_notice = 0;
+    notify(notice);
   } else if (files->request == TRASH_LIST && !strncmp(header, "T\t", 2) && listing(header + 2, body, true)) {
     notify(0);
   } else if (decoding_preview() && !strncmp(header, "V\t", 2) && body) {
@@ -762,6 +860,58 @@ static bool previewable(char kind) {
   return kind == 'f' || kind == 'l';
 }
 
+static bool zip_name(const char *name) {
+  const char *extension = strrchr(name,'.');
+  return extension && strlen(extension)==4 && tolower((unsigned char)extension[1])=='z' &&
+         tolower((unsigned char)extension[2])=='i' && tolower((unsigned char)extension[3])=='p';
+}
+
+static bool zip_list(size_t first) {
+  char position[24];
+  snprintf(position,sizeof position,"%zu",first);
+  return start(ZIP_LIST,"archive-list",files->zip->path,position);
+}
+
+static void open_zip(const char *path, const char *name) {
+  if (files->child > 0) return;
+  struct ZipView *zip = calloc(1,sizeof *zip);
+  if (zip) {
+    zip->path = strdup(path);
+    zip->name = strdup(name);
+  }
+  files->zip = zip;
+  if (!zip || !zip->path || !zip->name || !zip_list(0)) {
+    clear_zip();
+    notify(T_files_io);
+    return;
+  }
+  files->zip_return = files->view;
+  files->view = ZIP_CONTENT;
+  files->scroll_pending = false;
+}
+
+static void back_from_zip(void) {
+  if (files->child > 0) {
+    if (files->request != ZIP_LIST) return;
+    end_stream();
+    kill(files->child,SIGTERM);
+    files->request_cancelled = true;
+  }
+  files->view = files->zip_return;
+  files->scroll_pending = false;
+  files->scroll_target = SCROLL_NONE;
+  files->main_scroll.dragging = false;
+  files->last_pick = 0;
+  clear_zip();
+  notify(0);
+}
+
+static void zip_change(const char *path, bool unpack) {
+  if (files->child > 0) return;
+  snprintf(files->selected_path,sizeof files->selected_path,"%s",path);
+  start(unpack ? ZIP_UNPACK : ZIP_PACK,unpack ? "archive-unpack" : "archive-pack",files->selected_path,NULL);
+}
+
 static void open_properties(const char *path, const char *name, bool trashed) {
   if (files->child > 0) return;
   struct FileInfo *info = calloc(1,sizeof *info);
@@ -843,6 +993,10 @@ static void search_action(enum SearchAction action) {
   if (files->child > 0 || action == SEARCH_STAY) return;
   if (action == SEARCH_INFO) {
     open_properties(files->selected_path,files->preview_label,false);
+    return;
+  }
+  if (action == SEARCH_OPEN && files->search_kind == 'f' && zip_name(files->selected_path)) {
+    open_zip(files->selected_path,files->preview_label);
     return;
   }
   if (action == SEARCH_EDIT) {
@@ -927,6 +1081,7 @@ static void open_entry_at(int index, bool preview_only) {
   char path[PATH_MAX];
   if (!make_path(entry->name, path, sizeof path)) return;
   if (entry->kind == 'd') list(path, 0);
+  else if (!preview_only && entry->kind == 'f' && zip_name(entry->name)) open_zip(path,entry->label);
   else if (previewable(entry->kind)) {
     if (start_preview(path, entry->label, entry->kind, preview_only)) select_row(index);
   }
@@ -1040,6 +1195,13 @@ static struct ControlRect info_button(int w, int h) {
   int width = label_button_width(tr(T_files_info),106);
   return (struct ControlRect){w-12-width,h-45,width,36};
 }
+static struct ControlRect zip_unpack_button(int w, int h) {
+  int width = label_button_width(tr(T_files_zip_unpack),126);
+  return (struct ControlRect){w-12-width,h-45,width,36};
+}
+static struct ControlRect zip_action_button(int w, int h) {
+  return (struct ControlRect){info_button(w,h).x-62,h-45,56,36};
+}
 static struct ControlRect measure_button(int w, int h) {
   const char *caption = tr(files->child > 0 ? T_cancel_action : T_files_info_calculate);
   int width = label_button_width(caption,108);
@@ -1050,10 +1212,10 @@ static int copy_path_width(void) { return label_button_width(tr(T_files_copy_pat
 static int content_left(int w) { return w >= 700 ? 192 : 12; }
 static int footer_space(int w) { return content_left(w) == 12 ? 112 : 70; }
 static struct ListView file_rows(int w, int h) {
-  bool search = files->view == SEARCH_RESULTS;
-  int left = search ? 12 : content_left(w);
-  int height = h-TOP-(search?70:footer_space(w));
-  if (!search && height > PAGE*ROW) height = PAGE*ROW;
+  bool full = files->view == SEARCH_RESULTS || files->view == ZIP_CONTENT;
+  int left = full ? 12 : content_left(w);
+  int height = h-TOP-(full ? 70 : footer_space(w));
+  if (files->view != SEARCH_RESULTS && height > PAGE*ROW) height = PAGE*ROW;
   return list_view((struct ControlRect){left,TOP,w-left-38,height},ROW);
 }
 static struct ListView folder_rows(int h) {
@@ -1070,6 +1232,11 @@ static struct ScrollBar file_bar(int w, int h) {
                       (size_t)file_info_count(files->info),(size_t)list.rows,(size_t)files->info->top);
   }
   struct ListView list = file_rows(w,h);
+  if (files->view == ZIP_CONTENT) {
+    const struct ZipView *zip = files->zip;
+    size_t first = files->scroll_pending ? files->scroll_goal : zip->first+(size_t)zip->top;
+    return scroll_bar((struct ControlRect){w-36,TOP,22,list.area.h},zip->total,(size_t)list.rows,first);
+  }
   bool search = files->view == SEARCH_RESULTS;
   size_t first = search ? (size_t)files->top : files->start+(size_t)files->top;
   if (files->scroll_pending) first = files->scroll_goal;
@@ -1169,7 +1336,8 @@ bool files_folder_can(enum FolderAction action) {
   case FOLDER_COPY_PATH: return true;
   case FOLDER_COPY: return !workspace.menu_protected;
   case FOLDER_CUT: return !workspace.menu_protected;
-  case FOLDER_RENAME: case FOLDER_TRASH: return !workspace.menu_protected && files->child<=0;
+  case FOLDER_RENAME: case FOLDER_ZIP_PACK: case FOLDER_TRASH:
+    return !workspace.menu_protected && files->child<=0;
   case FOLDER_PASTE: return *workspace.transfer_path && files->child<=0;
   case FOLDER_OPEN: case FOLDER_NEW: case FOLDER_INFO: return files->child<=0;
   default: return false;
@@ -1192,6 +1360,7 @@ void files_folder_action(enum FolderAction action) {
   case FOLDER_OPEN: list(path,0); break;
   case FOLDER_TAB: new_tab(path); break;
   case FOLDER_INFO: open_properties(path,workspace.menu_label,false); break;
+  case FOLDER_ZIP_PACK: zip_change(path,false); break;
   case FOLDER_NEW: case FOLDER_RENAME:
     snprintf(files->selected_path,sizeof files->selected_path,"%s",path);
     snprintf(files->input,sizeof files->input,"%s",action==FOLDER_NEW ? "" : workspace.menu_label);
@@ -1225,6 +1394,16 @@ bool files_can_transfer(enum FileAction action) {
     return files->child <= 0 && files->selection < files->count &&
            (files->view == BROWSER || files->view == TRASH);
   }
+  if (action == FILE_ZIP_PACK || action == FILE_ZIP_UNPACK) {
+    if (files->selection < 0 || files->child > 0) return false;
+    bool search = files->view == SEARCH_RESULTS;
+    if ((!search && files->view != BROWSER) ||
+        files->selection >= (search ? files->match_count : files->count)) return false;
+    const struct Found *item = search ? &files->matches[files->selection] : NULL;
+    const char *name = search ? item->path : files->entries[files->selection].name;
+    char kind = search ? item->kind : files->entries[files->selection].kind;
+    return action == FILE_ZIP_UNPACK ? kind=='f' && zip_name(name) : kind && strchr("dfl",kind);
+  }
   return files->view == BROWSER && files->child <= 0 && *files->dir &&
          (action == FILE_PASTE ? *workspace.transfer_path != 0 : files->selection >= 0);
 }
@@ -1240,6 +1419,15 @@ void files_clear_transfer(void) {
 void files_transfer(enum FileAction action) {
   if (!files_can_transfer(action)) return;
   if (action == FILE_INFO) { files_show_info(); return; }
+  if (action == FILE_ZIP_PACK || action == FILE_ZIP_UNPACK) {
+    bool unpack = action == FILE_ZIP_UNPACK;
+    if (files->view == SEARCH_RESULTS) zip_change(files->matches[files->selection].path,unpack);
+    else {
+      char path[PATH_MAX];
+      if (make_path(files->entries[files->selection].name,path,sizeof path)) zip_change(path,unpack);
+    }
+    return;
+  }
   if (action == FILE_PASTE) {
     files->transfer_revision = workspace.transfer_revision;
     start(workspace.cut ? MOVE_ITEM : COPY_ITEM, workspace.cut ? "move" : "copy",
@@ -1266,9 +1454,26 @@ static int last_row(void) {
   return max_top(files->count,files->visible);
 }
 
+static void scroll_zip_to(size_t goal) {
+  struct ZipView *zip = files->zip;
+  size_t visible = (size_t)(zip->visible > 0 ? zip->visible : 1);
+  size_t last = scroll_last(zip->total,visible);
+  if (goal > last) goal = last;
+  if (files->child > 0 && files->request == ZIP_LIST) {
+    files->scroll_pending = true;
+    files->scroll_goal = goal;
+  } else if (goal >= zip->first && goal-zip->first <= scroll_last((size_t)zip->count,visible)) {
+    zip->top = (int)(goal-zip->first);
+  } else if (files->child <= 0) {
+    zip_list(goal);
+  }
+}
+
 static void scroll_to(size_t goal) {
   scroll_bar_show(&files->main_scroll,hal.millis());
-  if (files->view == PROPERTIES) {
+  if (files->view == ZIP_CONTENT) {
+    scroll_zip_to(goal);
+  } else if (files->view == PROPERTIES) {
     size_t last = scroll_last((size_t)file_info_count(files->info),(size_t)files->info->visible);
     files->info->top = (int)(goal < last ? goal : last);
   } else if (files->view == SEARCH_RESULTS) {
@@ -1293,7 +1498,8 @@ static void scroll_to(size_t goal) {
 }
 
 static bool file_pane(void) {
-  return files->view == BROWSER || files->view == TRASH || files->view == SEARCH_RESULTS || files->view == PROPERTIES;
+  return files->view == BROWSER || files->view == TRASH || files->view == SEARCH_RESULTS ||
+         files->view == PROPERTIES || files->view == ZIP_CONTENT;
 }
 static bool tree_pane(int w) { return content_left(w) > 12 && (files->view == BROWSER || files->view == TRASH); }
 
@@ -1312,6 +1518,7 @@ static bool scrollbar_press(int x, int y, int w, int h) {
   struct ScrollBarInput *input = &files->main_scroll;
   size_t first = files->view == SEARCH_RESULTS ? (size_t)files->top : files->start+(size_t)files->top;
   if (files->view == PROPERTIES) first = (size_t)files->info->top;
+  if (files->view == ZIP_CONTENT) first = files->zip->first+(size_t)files->zip->top;
   if (tree_pane(w) && x < content_left(w)) {
     bar = folder_bar(folder_rows(h));
     target = SCROLL_TREE;
@@ -1374,7 +1581,8 @@ void files_scroll_at(int x, int y, int w, int h, int lines) {
 }
 
 void files_scroll(int lines) {
-  if (!files || !lines || (files->child > 0 && files->view != SEARCH_RESULTS && files->view != PROPERTIES)) return;
+  if (!files || !lines || (files->child > 0 && files->view != SEARCH_RESULTS &&
+      files->view != PROPERTIES && files->view != ZIP_CONTENT)) return;
   if (files->view == TEXT) {
     files->text_scroll += 20 * lines;
     if (files->text_scroll > files->text_end) files->text_scroll = files->text_end;
@@ -1383,12 +1591,26 @@ void files_scroll(int lines) {
   } else if (files->view == PROPERTIES) {
     size_t last = scroll_last((size_t)file_info_count(files->info),(size_t)files->info->visible);
     scroll_to(scroll_step((size_t)files->info->top,last,lines));
+  } else if (files->view == ZIP_CONTENT) {
+    const struct ZipView *zip = files->zip;
+    size_t first = files->scroll_pending ? files->scroll_goal : zip->first+(size_t)zip->top;
+    size_t last = scroll_last(zip->total,(size_t)zip->visible);
+    scroll_to(scroll_step(first,last,lines));
   } else if (file_pane()) {
     bool search = files->view == SEARCH_RESULTS;
     size_t first = (search ? 0 : files->start)+(size_t)files->top;
     size_t visible = files->visible > 0 ? (size_t)files->visible : 1;
     size_t count = search ? (size_t)files->match_count : files->total;
     scroll_to(scroll_step(first,scroll_last(count,visible),lines));
+  }
+}
+
+static void selected_zip_action(void) {
+  if (files_can_transfer(FILE_ZIP_UNPACK)) {
+    if (files->view == SEARCH_RESULTS) open_match(SEARCH_OPEN);
+    else open_entry_at(files->selection,false);
+  } else {
+    files_transfer(FILE_ZIP_PACK);
   }
 }
 
@@ -1400,6 +1622,7 @@ static void search_tap(int x, int y, int w, int h) {
   } else if (hit(x,y,12,h-45,88,36)) open_match(SEARCH_OPEN);
   else if (hit(x,y,106,h-45,166,36)) open_match(SEARCH_LOCATE);
   else if (control_contains(info_button(w,h),x,y)) files_show_info();
+  else if (control_contains(zip_action_button(w,h),x,y)) selected_zip_action();
   else {
     int row = list_view_hit(file_rows(w,h),x,y), index = files->top+row;
     if (row >= 0 && index < files->match_count) {
@@ -1413,8 +1636,15 @@ static void search_tap(int x, int y, int w, int h) {
 
 void files_tap(int x, int y, int w, int h) {
   if (!files) return;
-  if (file_pane() && (files->child <= 0 || files->request == SEARCH_FILES || files->view == PROPERTIES) &&
+  if (file_pane() && (files->child <= 0 || files->request == SEARCH_FILES ||
+      files->view == PROPERTIES || files->view == ZIP_CONTENT) &&
       scrollbar_press(x,y,w,h)) return;
+  if (files->view == ZIP_CONTENT) {
+    if (hit(x,y,12,4,34,44)) back_from_zip();
+    else if (files->zip->data && files->child <= 0 &&
+             control_contains(zip_unpack_button(w,h),x,y)) zip_change(files->zip->path,true);
+    return;
+  }
   if (files->view == PROPERTIES) {
     if (hit(x,y,12,4,34,44)) close_properties();
     else if (!files->info->trashed && hit(x,y,12,h-45,copy_path_width(),36))
@@ -1478,6 +1708,7 @@ void files_tap(int x, int y, int w, int h) {
   else if (!trash && hit(x,y,left+94,footer,94,36)) begin_form(RENAME);
   else if (!trash && hit(x,y,left+194,footer,116,36)) begin_form(NEW_FOLDER);
   else if (control_contains(info_button(w,h),x,y)) files_show_info();
+  else if (control_contains(zip_action_button(w,h),x,y)) selected_zip_action();
   else {
     int row = list_view_hit(file_rows(w,h),x,y), index = files->top+row;
     if (row >= 0 && index < files->count) {
@@ -1489,6 +1720,15 @@ void files_tap(int x, int y, int w, int h) {
 }
 
 bool files_key(unsigned key, bool down) {
+  if (files && files->view == ZIP_CONTENT && down) {
+    if (key == KEY_ESCAPE || key == KEY_BACKSPACE) back_from_zip();
+    else if (key == KEY_HOME) scroll_to(0);
+    else if (key == KEY_END) scroll_to(files->zip->total);
+    else if (key == KEY_UP || key == KEY_DOWN) files_scroll(key==KEY_UP ? -1 : 1);
+    else if (key == KEY_PAGEUP || key == KEY_PAGEDOWN)
+      files_scroll(key==KEY_PAGEUP ? -files->zip->visible : files->zip->visible);
+    return true;
+  }
   if (files && files->view == PROPERTIES && down) {
     if (key == KEY_ESCAPE || key == KEY_BACKSPACE) close_properties();
     else if (key == KEY_HOME) scroll_to(0);
@@ -1664,6 +1904,58 @@ static void format_info_size(char *output, size_t capacity, uint64_t bytes) {
   else snprintf(output,capacity,"%" PRIu64 " B",bytes);
 }
 
+static void format_zip_size(char *output, size_t capacity, uint64_t bytes) {
+  format_info_size(output,capacity,bytes);
+  char *precise = strstr(output," (");
+  if (precise) *precise = 0;
+}
+
+static void draw_zip(int w, int h) {
+  struct ZipView *zip = files->zip;
+  control_detail_title(12,w-(files->child > 0 ? 48 : 12),zip->name,true);
+  if (files->child > 0) linux_activity(w-36,17,ACCENT);
+  struct ListView list = file_rows(w,h);
+  zip->visible = list.rows;
+  size_t last = scroll_last((size_t)zip->count,(size_t)zip->visible);
+  if (zip->top > (int)last) zip->top = (int)last;
+  int right = list.area.x+list.area.w, compressed = right-list.area.w/5;
+  int size = right-list.area.w*2/5;
+  row_label(20,50,size-28,26,tr(T_files_name),DIM,1,false);
+  row_label(size,50,compressed-size-6,26,tr(T_files_zip_uncompressed),DIM,1,false);
+  row_label(compressed,50,right-compressed-6,26,tr(T_files_zip_compressed),DIM,1,false);
+  for (int line = 0; line < list.rows && zip->top+line < zip->count; ++line) {
+    struct ControlRect r = list_view_row(list,line);
+    const struct ZipEntry *entry = &zip->rows[zip->top+line];
+    list_view_row_draw(r,false,(zip->first+(size_t)zip->top+(size_t)line)%2!=0);
+    enum Icon icon = entry->kind=='d' ? IC_FOLDER : entry->kind=='l' ? IC_OPEN : IC_FILE;
+    linux_icon(icon,r.x+8,r.y+6,20,ACCENT,0);
+    row_label(r.x+36,r.y,size-r.x-42,r.h,entry->name,INK,1,false);
+    if (entry->kind != 'd') {
+      char text[60];
+      format_zip_size(text,sizeof text,entry->size);
+      row_label(size,r.y,compressed-size-6,r.h,text,DIM,1,false);
+      format_zip_size(text,sizeof text,entry->compressed);
+      row_label(compressed,r.y,right-compressed-6,r.h,text,DIM,1,false);
+    }
+  }
+  scroll_bar_draw(file_bar(w,h),&files->main_scroll);
+  if (files->notice) label(12,h-66,tr(files->notice),INK,1,w-12);
+  else if (zip->data && !zip->total) label(20,TOP+8,tr(T_files_zip_empty),DIM,1,w-12);
+  if (zip->data) {
+    char count[68];
+    size_t first = zip->first+(size_t)zip->top;
+    size_t count_visible = zip->count-zip->top < list.rows ? (size_t)(zip->count-zip->top) : (size_t)list.rows;
+    if (zip->total) {
+      snprintf(count,sizeof count,"%zu–%zu / %zu",first+(count_visible>0),first+count_visible,zip->total);
+      label(12,h-33,count,DIM,1,w-12);
+    }
+    if (!files->child) {
+      struct ControlRect button = zip_unpack_button(w,h);
+      control_action(button.x,button.y,button.w,IC_INSTALL,tr(T_files_zip_unpack),true);
+    }
+  }
+}
+
 static void draw_properties(int w, int h) {
   struct FileInfo *info = files->info;
   control_detail_title(12,w-(files->child > 0 ? 48 : 12),info->name,true);
@@ -1711,6 +2003,13 @@ static void draw_info_button(int w, int h) {
   control_action(button.x,button.y,button.w,IC_INFO,tr(T_files_info),false);
 }
 
+static void draw_zip_button(int w, int h) {
+  if (!files_can_transfer(FILE_ZIP_PACK) && !files_can_transfer(FILE_ZIP_UNPACK)) return;
+  struct ControlRect button = zip_action_button(w,h);
+  control_face(button.x,button.y,button.w,button.h,false);
+  row_label(button.x,button.y,button.w,button.h,"ZIP",INK,1,true);
+}
+
 static void files_draw_body(int w, int h) {
   if (!files) { label(18,20,tr(T_files_io),INK,1,w-18); return; }
   files->preview_w = w - 2 * PREVIEW_EDGE;
@@ -1718,6 +2017,10 @@ static void files_draw_body(int w, int h) {
   bool busy = files->child > 0;
   if (files->view == PROPERTIES) {
     draw_properties(w,h);
+    return;
+  }
+  if (files->view == ZIP_CONTENT) {
+    draw_zip(w,h);
     return;
   }
   if (files->view == SEARCH_RESULTS) {
@@ -1749,6 +2052,7 @@ static void files_draw_body(int w, int h) {
       control_action(106,footer,166,IC_FOLDER,tr(T_files_search_locate),false);
     }
     draw_info_button(w,h);
+    draw_zip_button(w,h);
     char count[80];
     snprintf(count,sizeof count,"%s %d",tr(T_files_search_matches),files->match_count);
     label(12,h-64,count,DIM,1,w-12);
@@ -1834,6 +2138,7 @@ static void files_draw_body(int w, int h) {
       }
       if (!trash && *files->dir) control_action(left+194,footer,116,IC_FOLDER,tr(T_files_new),false);
       draw_info_button(w,h);
+      draw_zip_button(w,h);
     }
   }
   if (busy) {
@@ -1884,6 +2189,7 @@ static struct ControlRect tab_rect(struct TabStrip strip, int slot) {
   return (struct ControlRect){strip.left+slot*strip.width,3,strip.width-4,30};
 }
 static const char *tab_label(const struct Files *tab) {
+  if (tab->view == ZIP_CONTENT) return tab->zip->name;
   if (!*tab->path_label) return tr(T_files_new_tab);
   if (tab->view == TRASH || (tab->view == PROPERTIES && tab->info_return == TRASH)) return tr(T_files_trash);
   if (!strcmp(tab->path_label,"/")) return tr(T_files_root);

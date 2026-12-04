@@ -193,6 +193,18 @@ files_new_tab	New tab	新增分頁	新規タブ	새 탭
 files_open_tab	Open in New Tab	在新分頁開啟	新規タブで開く	새 탭에서 열기
 files_tab_limit	Up to eight tabs can be open.	最多可同時開啟八個分頁。	開けるタブは8個までです。	탭은 최대 8개까지 열 수 있습니다.
 files_copy_path	Copy path	複製路徑	パスをコピー	경로 복사
+files_zip_pack	Compress to ZIP	壓縮成 ZIP	ZIP に圧縮	ZIP으로 압축
+files_zip_unpack	Extract ZIP	解壓縮 ZIP	ZIP を展開	ZIP 압축 풀기
+files_zip_compressed	Compressed size	壓縮後大小	圧縮後のサイズ	압축 크기
+files_zip_uncompressed	Uncompressed size	原始大小	元のサイズ	원본 크기
+files_zip_empty	This ZIP is empty.	ZIP 檔案是空的。	ZIP ファイルは空です。	ZIP 파일이 비어 있습니다.
+files_zip_created	ZIP created	已建立 ZIP	ZIP を作成しました	ZIP을 만들었습니다
+files_zip_extracted	ZIP extracted	已解壓縮 ZIP	ZIP を展開しました	ZIP 압축을 풀었습니다
+files_zip_invalid	The ZIP is damaged or contains an invalid path.	ZIP 可能已損壞，或包含無效路徑。	ZIP が壊れているか、無効なパスが含まれています。	ZIP이 손상됐거나 잘못된 경로가 있습니다.
+files_zip_password	This ZIP requires a password.	這個 ZIP 需要密碼才能解壓縮。	この ZIP の展開にはパスワードが必要です。	이 ZIP을 풀려면 암호가 필요합니다.
+files_zip_unsupported	This ZIP feature or item type is unsupported.	這種 ZIP 格式或項目類型不支援。	この ZIP 形式または項目の種類はサポートされていません。	이 ZIP 형식 또는 항목 유형은 지원되지 않습니다.
+files_zip_limit	The archive exceeds the size or item limit.	超出壓縮檔的大小或項目上限。	アーカイブのサイズまたは項目数の上限を超えています。	압축 파일 크기 또는 항목 수 한도를 초과했습니다.
+files_zip_full	There is not enough free space.	磁碟可用空間不足。	ディスクの空き容量が不足しています。	디스크 여유 공간이 부족합니다.
 files_info	Get Info	取得資訊	情報を見る	정보 보기
 files_info_kind	Kind	類型	種類	종류
 files_info_file	File	檔案	ファイル	파일
