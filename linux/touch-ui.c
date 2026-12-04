@@ -1074,6 +1074,10 @@ bool linux_surface_key(unsigned key, bool down) {
   }
   enum WinId target = window_focus();
   bool tty = target == WIN_TERMINAL;
+  if (target == WIN_FILES && !files_editor() && clipboard_modifiers && key == KEY_F) {
+    if (down) files_find();
+    return true;
+  }
   if (target == WIN_FILES && !files_editor() && clipboard_modifiers &&
       (key == KEY_COPY || key == KEY_CUT || key == KEY_PASTE)) {
     if (down) files_transfer(key == KEY_COPY ? FILE_COPY : key == KEY_CUT ? FILE_CUT : FILE_PASTE);

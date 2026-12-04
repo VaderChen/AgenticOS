@@ -83,6 +83,48 @@ static void select_name(const char *name) {
   assert(!"找不到測試檔案");
 }
 
+static void verify_streaming_search(void) {
+  int pair[2], gate[2];
+  assert(socketpair(AF_UNIX,SOCK_STREAM,0,pair) == 0 && pipe(gate) == 0);
+  pid_t writer = fork();
+  assert(writer >= 0);
+  if (!writer) {
+    close(pair[0]); close(gate[1]);
+    const char header[] = "R\tf\t2f746d702f6d61746368\t";
+    const char tail[] = "match\t/tmp\n";
+    char next;
+    assert(write(pair[1],header,sizeof header-1) == sizeof header-1);
+    assert(read(gate[0],&next,1) == 1);
+    assert(write(pair[1],tail,sizeof tail-1) == sizeof tail-1);
+    assert(read(gate[0],&next,1) == 1);
+    _exit(0);
+  }
+  close(pair[1]); close(gate[0]);
+  assert(child <= 0 && fcntl(pair[0],F_SETFL,O_NONBLOCK) == 0);
+  child = writer;
+  stream = pair[0];
+  files->request = SEARCH_FILES;
+  files->view = SEARCH_RESULTS;
+  files->bytes = 0;
+  files->search_done = files->search_stopped = false;
+  for (int part = 0; part < 2; part++) {
+    struct pollfd event = {stream, POLLIN, 0};
+    assert(poll(&event,1,3000) == 1);
+    files_poll();
+    assert(child == writer && !files->search_done);
+    assert(files->match_count == part);
+    if (!part) assert(write(gate[1],"1",1) == 1);
+  }
+  assert(!strcmp(files->matches[0].path,"/tmp/match"));
+  search_action(SEARCH_STAY);
+  finish();
+  close(gate[1]);
+  assert(files->search_stopped && files->match_count == 1);
+  search_action(SEARCH_BACK);
+  finish();
+  assert(files->view == BROWSER && files->match_count == 0);
+}
+
 int main(int argc, char **argv) {
   assert(argc == 2);
   const char *home = argv[1];
@@ -221,7 +263,32 @@ int main(int argc, char **argv) {
   files_scroll(files->visible);
   finish();
   assert(files->start == PAGE && files->count > 0);
+
+  files_find();
+  assert(files->view == SEARCH_FORM && files_editor());
+  snprintf(files_editor(),PATH_MAX,"中文檔名");
+  files_accept();
+  finish();
+  assert(!files->notice && files->view == SEARCH_RESULTS && files->search_done && files->match_count == 1);
+  assert(!strcmp(files->matches[0].path,copied));
+  render(NULL);
+  files_key(KEY_DOWN,true);
+  files_find();
+  assert(files->view == SEARCH_FORM);
+  snprintf(files_editor(),PATH_MAX,"尚未送出的關鍵字");
+  files_key(KEY_ESCAPE,true);
+  assert(files->view == SEARCH_RESULTS && !strcmp(files->search_query,"中文檔名"));
+  render(getenv("AOS_FILES_SEARCH_SCREENSHOT"));
+  files_key(KEY_ENTER,true);
+  finish();
+  assert(files->view == TEXT && strstr(files->text,"測試文字"));
+  files_key(KEY_ESCAPE,true);
+  assert(files->view == SEARCH_RESULTS);
+  files_tap(140,w->h-70,w->w-4,w->h-40);
+  finish();
+  assert(files->view == BROWSER && strstr(files->dir,"/Documents/新資料夾"));
+  verify_streaming_search();
   files_key(KEY_ESCAPE, true);
   assert(!files && !window_get(WIN_FILES)->open);
-  puts("檔案視窗的權限、分頁、複製、剪下、移入垃圾桶、還原及名稱衝突驗證通過。");
+  puts("檔案視窗的分頁、檔案操作、搜尋逐筆回報、停止、開啟與定位驗證通過。");
 }

@@ -433,15 +433,23 @@ HTTPS 執行 HEAD 並回報狀態碼。SSH 驗證主機公鑰及登入，SFTP �
 
 從左上角系統選單或 Dock 開啟「檔案」。左側可前往個人資料夾或 Linux 檔案系統根目錄。清單先顯示資料夾，並列出一般檔案的大小。可用觸控、滑鼠滾輪或鍵盤翻閱。選取後按「開啟」或 Enter 可進入資料夾，或預覽 UTF-8 文字的前 8 KiB。按 F2 或「更名」可修改名稱。名稱重複時會保留原有檔案。
 
-桌面以終端機使用的 Linux 帳號執行檔案操作。終端機可用 `agenticos --files list [目錄]` 瀏覽目錄，或執行 `agenticos --files open 路徑`、`agenticos --files preview 路徑`、`agenticos --files mkdir 路徑`、`agenticos --files rename 路徑 新名稱`。AgenticFS 工作區可使用主控台的 `ls`、`cat` 與 `mkdir`。
+桌面以終端機使用的 Linux 帳號執行檔案操作。終端機直接執行原生的 `ls`、`cat`、`head`、`mkdir` 或 `mv`。AgenticFS 工作區可使用主控台的 `ls`、`cat` 與 `mkdir`。[BusyBox 指令手冊](https://busybox.net/BusyBox.html)
 
 選取檔案或資料夾後，可用工具列、右鍵選單或 Ctrl+C、Ctrl+X 複製或剪下。切換到目的地後按「貼上」或 Ctrl+V。Command 鍵也可使用同樣的捷徑。複製完成後可貼到另一個資料夾，移動完成後會清除待移動狀態。複製會保留符號連結的原始指向。檔案或目錄同名時，貼上會保留目的地原有項目。
 
-命令列使用 `agenticos --files copy 來源 目的目錄` 或 `agenticos --files move 來源 目的目錄`。移動適用於同一檔案系統。跨磁碟可使用複製。資料完整複製到目的地磁碟後才會顯示新項目，處理期間視窗顯示等待動畫。
+終端機可用 `cp -Rn 來源 目的目錄` 複製，或 `mv -n 來源 目的路徑` 移動並保留同名項目。桌面會在資料完整複製後才顯示新項目，處理期間顯示等待動畫。[BusyBox 指令手冊](https://busybox.net/BusyBox.html)
 
 選取項目後，按 Delete、在右鍵選單選「移入垃圾桶」，或使用視窗按鈕。左欄「垃圾桶」會列出原名稱、移入時間和原始位置。點選項目後按「還原」或 Enter。原位置已有同名項目，或原資料夾已不存在時，檔案會保留在垃圾桶。跨磁碟時使用來源磁碟提供的個人垃圾桶，並保留檔案原有的權限與屬性。[freedesktop 垃圾桶規格](https://specifications.freedesktop.org/trash/latest/)
 
 CLI 可用 `agenticos --files trash 路徑` 移入垃圾桶，透過 `agenticos --files trash-list` 查詢項目識別碼，再執行 `agenticos --files restore 項目識別碼`。清單會合併個人垃圾桶與目前可存取的磁碟垃圾桶。原始位置紀錄缺失的項目會標為「原始位置不明」。
+
+點選「搜尋」或按 Ctrl+F、Command+F，可在目前資料夾及其子資料夾搜尋檔案和資料夾名稱。輸入名稱片段後按 Enter，搜尋不分大小寫。找到的項目會逐筆顯示，期間可捲動、停止搜尋、開啟項目或前往所在資料夾。搜尋沿用原生視窗的等待動畫，畫面最多顯示前 512 筆。終端機可用 `find . -iname '*報告*'` 依原生 Linux 語法搜尋。[Windows 檔案總管搜尋](https://support.microsoft.com/en-us/office/foundations-experiences/find-what-you-need-with-microsoft-search?ad=us&rs=en-001&ui=en-us) · [BusyBox find 手冊](https://busybox.net/BusyBox.html#find)
+
+搜尋依終端機帳號的權限列出檔名，符號連結本身可列為結果。遞迴搜尋跳過符號連結所指向的資料夾及 `/proc`、`/sys` 等核心資訊檔案系統。若部分位置無法讀取，會保留已找到的項目並顯示提示。
+
+### 終端機常用命令
+
+「終端機」啟動 Linux `/bin/sh`。日常診斷使用 `ps`、`top`、`free -h`、`df -h`、`lsblk`、`ip addr`、`ss -lnt`、`lspci`、`lsusb` 等原生工具。需要分頁、結構化資料或 Agent 專用量測時，可另用 `agenticos-monitor --help`。網路與診斷套件把上游執行檔安裝到一般帳號可進入的系統目錄，以原程式接收參數並回傳結果。[BusyBox 指令手冊](https://busybox.net/BusyBox.html)
 
 ### 活動監視器
 

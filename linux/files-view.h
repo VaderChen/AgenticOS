@@ -16,3 +16,4 @@ bool files_context(int x, int y, int w, int h);
 bool files_can_transfer(enum FileAction action);
 void files_transfer(enum FileAction action);
 void files_clear_transfer(void);
+void files_find(void);

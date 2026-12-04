@@ -1,4 +1,6 @@
 //! 桌面檔案管理員和終端機共用的 Linux 檔案操作。
+#[path = "files/search.rs"]
+mod search;
 #[path = "files/transfer.rs"]
 mod transfer;
 #[path = "files/trash.rs"]
@@ -14,7 +16,8 @@ use std::{
 
 const PAGE: usize = 24;
 const PREVIEW: usize = 8192;
-const USAGE: &str = "用法：agenticos --files list [目錄 [起始項目]] | open 路徑 | preview 路徑 | mkdir 路徑 | rename 路徑 新名稱 | copy 來源 目的目錄 | move 來源 目的目錄 | trash 路徑 | trash-list [起始項目] | restore 項目識別碼";
+const USAGE: &str = "請執行 agenticos --files --help 查看檔案與垃圾桶指令";
+const HELP: &str = "一般 Linux 檔案操作\n  ls 目錄                         列出內容\n  find 目錄 -iname '*關鍵字*'       搜尋檔名\n  head -c 8192 檔案                預覽檔案開頭\n  mkdir 目錄                       新增資料夾\n  cp -Rn 來源 目的目錄              複製並保留同名項目\n  mv -n 來源 目的路徑               移動或更名並保留同名項目\n\nAgenticOS 垃圾桶\n  agenticos --files trash 路徑\n  agenticos --files trash-list [起始項目]\n  agenticos --files restore 項目識別碼";
 
 struct Entry {
     name: OsString,
@@ -209,6 +212,7 @@ fn list_trash(start: usize, out: &mut impl Write, ui: bool) -> io::Result<()> {
 fn execute(args: &[OsString], out: &mut impl Write, ui: bool) -> io::Result<()> {
     let invalid = || io::Error::new(ErrorKind::InvalidInput, USAGE);
     match args {
+        [cmd, root, query] if ui && cmd == "search" => search::run(Path::new(root), query, out),
         [cmd] if cmd == "list" => listing(Path::new("."), 0, out, ui),
         [cmd, path] if cmd == "list" => listing(Path::new(path), 0, out, ui),
         [cmd, path, start] if cmd == "list" => {
@@ -274,6 +278,11 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool) -> io::Result<()> 
 pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
     let ui = args.first().is_some_and(|arg| arg == "--ui");
     let mut out = io::BufWriter::new(io::stdout().lock());
+    if args.is_empty() || (args.len() == 1 && (args[0] == "--help" || args[0] == "-h")) {
+        writeln!(out, "{HELP}")?;
+        out.flush()?;
+        return Ok(());
+    }
     let result = execute(&args[usize::from(ui)..], &mut out, ui);
     match result {
         Err(err) if ui => {

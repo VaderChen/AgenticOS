@@ -53,7 +53,7 @@ fn launch() -> Result<()> {
                     Arch::native().name()
                 );
                 #[cfg(target_os = "linux")]
-                println!("  --files COMMAND    瀏覽與管理 Linux 檔案");
+                println!("  --files --help     垃圾桶與 Linux 檔案操作說明");
                 return Ok(());
             }
             "-arch" | "--arch" => arch = args.next().context("缺少架構名稱")?.parse()?,
