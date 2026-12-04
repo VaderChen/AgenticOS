@@ -187,6 +187,20 @@ fn discover_host_resolution() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn discover_clock_synchronization() -> Result<()> {
+    for query in [
+        "查系統時鐘同步狀態和偏移",
+        "系統時間不準，網路校時有生效嗎？",
+        "check the kernel clock drift and NTP synchronization",
+        "adjtimex STA_UNSYNC",
+    ] {
+        discover(query, "clock_status", json!({}), "\"utc_time\"")?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn discover_process_control_groups() -> Result<()> {
     let pid = std::process::id();
     if !std::path::Path::new("/proc/self/cgroup").is_file() {

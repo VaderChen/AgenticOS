@@ -90,6 +90,11 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
         &[],
     ),
     (
+        "clock_status",
+        "Read the Linux system clock and its kernel synchronization status. Reports UTC and local time for the same instant, active clocksource when visible, and kernel time state, flags, offset (ns), frequency correction (ppm), and estimated errors (µs). A null kernel report means the synchronization state is unknown. Server reachability and independently measured accuracy require separate observations.",
+        &[],
+    ),
+    (
         "head",
         "Return the first 1 to 200 lines of input text.",
         &["text", "lines"],
@@ -463,6 +468,7 @@ pub(super) fn plan_diagnostic(name: &str) -> bool {
             "current_identity"
                 | "system_load"
                 | "system_pressure"
+                | "clock_status"
                 | "lscpu"
                 | "host_memory"
                 | "memory_cgroup"
@@ -506,6 +512,7 @@ fn platform_program(name: &str) -> Option<&str> {
         | "process_sockets"
         | "process_deleted_files"
         | "system_pressure"
+        | "clock_status"
         | "system_file_handles"
         | "wireless_blocks"
         | "kernel_memory"
@@ -1186,6 +1193,11 @@ pub(super) fn run_with_stop(
         }
         "system_pressure" => {
             return Ok(json!({"stdout":crate::monitor::local::system_pressure()?,"exit_code":0}));
+        }
+        #[cfg(target_os = "linux")]
+        "clock_status" => {
+            let status = crate::monitor::clock::read();
+            return Ok(json!({"stdout":serde_json::to_string(&status)?,"exit_code":0}));
         }
         #[cfg(target_os = "linux")]
         "sysctl" => {

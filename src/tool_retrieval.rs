@@ -122,6 +122,9 @@ fn aliases(name: &str) -> &'static str {
             "路徑剩餘空間 路徑可用空間 指定路徑容量 路徑索引節點 一般使用者可用空間 保留區塊 可用檔案節點 statvfs unprivileged reserved blocks available inodes for path"
         }
         "system_load" => "平均負載 系統負載 load averages uptime",
+        "clock_status" => {
+            "時鐘同步 校時狀態 網路校時 時鐘偏移 時間誤差 時鐘飄移 時鐘漂移 時鐘來源 系統時間不準 clock synchronization clock drift clock offset NTP time sync clocksource adjtimex sta_unsync time_error 時刻同期 시간동기화"
+        }
         "system_file_handles" => {
             "核心檔案表 全系統開檔數 系統開檔總數 系統開檔上限 系統檔案控制代碼 檔案句柄 系統檔案表耗盡 已配置檔案物件 systemwide allocated handles table exhaustion enfile fs.file-nr file-nr fs.file-max file-max"
         }

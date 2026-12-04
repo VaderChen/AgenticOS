@@ -877,6 +877,46 @@ fn main_result() -> Result<()> {
         }
         return Ok(());
     }
+    #[cfg(target_os = "linux")]
+    if op == "clock-status" {
+        let json = args.get(1).is_some_and(|s| s == "--json");
+        ensure!(
+            args.len() == 1 + usize::from(json),
+            "用法：agenticos-monitor clock-status [--json]"
+        );
+        let report = monitor::clock::read();
+        if json {
+            println!("{}", serde_json::to_string(&report)?);
+        } else {
+            println!("本機時間\t{}", report.local_time);
+            println!("UTC\t{}", report.utc_time);
+            println!(
+                "時鐘來源\t{}",
+                clean(report.clocksource.as_deref().unwrap_or("未知"))
+            );
+            if let Some(kernel) = report.kernel {
+                let sync = match kernel.synchronized {
+                    Some(true) => "已同步",
+                    Some(false) => "未同步",
+                    None => "未知",
+                };
+                println!("核心同步\t{sync} ({})", kernel.state.unwrap_or("未知狀態"));
+                if !kernel.flags.is_empty() {
+                    println!("核心旗標\t{}", kernel.flags.join(", "));
+                }
+                println!("時間偏移\t{} ns", kernel.offset_ns);
+                println!("頻率修正\t{:.6} ppm", kernel.frequency_ppm);
+                println!("最大誤差\t{} µs", kernel.max_error_us);
+                println!("估計誤差\t{} µs", kernel.estimated_error_us);
+            } else {
+                println!(
+                    "核心同步\t未知 ({})",
+                    clean(report.kernel_error.as_deref().unwrap_or("無法讀取"))
+                );
+            }
+        }
+        return Ok(());
+    }
     if op == "pressure" {
         ensure!(args.len() == 1, "用法：agenticos-monitor pressure");
         print!("{}", monitor::local::system_pressure()?);
@@ -1014,7 +1054,7 @@ fn main_result() -> Result<()> {
         "--help" | "-h" => {
             #[cfg(target_os = "linux")]
             println!(
-                "agenticos-monitor rfkill [--json]\nagenticos-monitor disk-usage PATH [LIMIT] [--json]\nagenticos-monitor net-rx [CURSOR] [--sample] [--json]\nagenticos-monitor process-gpu PID [CURSOR] [--sample] [--json]"
+                "agenticos-monitor rfkill [--json]\nagenticos-monitor disk-usage PATH [LIMIT] [--json]\nagenticos-monitor net-rx [CURSOR] [--sample] [--json]\nagenticos-monitor process-gpu PID [CURSOR] [--sample] [--json]\nagenticos-monitor clock-status [--json]"
             );
             #[cfg(target_os = "linux")]
             println!(

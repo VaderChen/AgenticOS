@@ -537,6 +537,8 @@ Linux 繁體中文朗讀使用離線的 PrimeTTS 台灣華語女聲與小麥注�
 
 要查整台裝置已使用多少檔案控制代碼，可問 Agent「系統檔案表用了多少？」或執行 `agenticos-monitor file-handles --json`。工具讀取 Linux 的 `/proc/sys/fs/file-nr`，顯示核心已配置數量、其中未使用的數量、使用中數量與系統上限。省略 `--json` 即以文字顯示。
 
+要確認目前時間與校時狀態，可問 Agent「系統時間不準，網路校時有生效嗎？」或執行 `agenticos-monitor clock-status --json`。工具用同一個時間點產生 UTC 和本機時間，列出可讀取的 Linux 時鐘來源，以及核心回報的同步狀態、旗標、時間偏移、頻率修正和誤差估計。偏移統一以奈秒顯示，最大與估計誤差維持微秒。核心介面遭限制時仍會顯示時間，`kernel` 為 `null`，原因列於 `kernel_error`。這是本機唯讀查詢。NTP 伺服器的可達性與實際時間誤差需與外部時間來源比對。[Linux adjtimex 手冊](https://www.man7.org/linux/man-pages/man2/adjtimex.2.html)
+
 可問 Agent「查這個檔案的權限與修改時間」，並提供 Linux 主機上的絕對路徑。Agent 透過 `stat` 讀取檔案類型、位元組大小、權限、UID、GID、inode、硬連結數與修改時間。指定符號連結時，即使目標已刪除，仍可查詢連結本身的屬性。
 
 要查安裝目錄實際使用哪個檔案系統，可以問 Agent「查 `/var/lib/agenticos-dev` 所在掛載點」，或在 Linux 終端機執行 `findmnt --target /var/lib/agenticos-dev`。Agent 會列出掛載點、來源、檔案系統、裝置編號與掛載選項，其中 `ro` 表示唯讀，`rw` 表示可讀寫。[findmnt 使用手冊](https://man7.org/linux/man-pages/man8/findmnt.8.html)

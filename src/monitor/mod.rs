@@ -2,6 +2,8 @@
 #[cfg(target_os = "linux")]
 pub mod cgroups;
 #[cfg(target_os = "linux")]
+pub mod clock;
+#[cfg(target_os = "linux")]
 pub mod descriptors;
 mod ipmi;
 pub mod local;
