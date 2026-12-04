@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include "view.h"
 #include "../controls.h"
+#include "../input-text.h"
 #include "../power.h"
 #include "../surface.h"
 #include "../shell-menu.h"
@@ -23,6 +24,7 @@ static char login[33], password[128], repeat[128];
 static unsigned account_error;
 static const unsigned titles[]={0,T_monitor_user,T_password,T_setup_repeat};
 bool install_view_editing(void) { return step==ACCOUNT && field!=NO_FIELD; }
+const char *install_view_copy_text(void) { return field == LOGIN ? login : NULL; }
 const char *install_view_caption(void) { return tr(titles[field]); }
 void install_view_character(char c) {
   if (!install_view_editing()) return;
@@ -79,7 +81,10 @@ static void account_draw(int w,int h) {
     char mask[sizeof password];
     size_t n=strlen(i==PASSWORD ? password : repeat);
     memset(mask,'*',n); mask[n]=0;
-    row_label(181,y,w-223,36,i==LOGIN ? login : mask,INK,1,false);
+    const char *value = i==LOGIN ? login : mask;
+    row_label(181,y,w-223,36,value,INK,1,false);
+    if ((int)field==i && window_focus() == WIN_INSTALL)
+      input_caret(181,w-42,y+7,22,value);
   }
   if (account_error) wrap(24,302,w-22,tr(account_error),200,h-58,INK);
   control_action(w-206,h-54,192,IC_OPEN,tr(T_next_step),true);
@@ -179,13 +184,22 @@ void install_view_draw(int w,int h) {
   if (!strcmp(status,"done") || (!strcmp(status,"ready") && count))
     control_action(w-206,h-54,192,IC_CHECK,tr(!strcmp(status,"done")?T_setup_restart:confirm?T_setup_write:T_install),true);
 }
+bool install_view_focus_input(int x, int y, int w) {
+  if (step != ACCOUNT || !strcmp(status,"working") || !strcmp(status,"running") ||
+      !strcmp(status,"done") || !strcmp(status,"failed") ||
+      x < 170 || x >= w - 30 || y < 169 || y >= 169 + 3 * 42 || (y - 169) % 42 >= 36)
+    return false;
+  field = LOGIN + (y - 169) / 42;
+  desktop_invalidate();
+  return true;
+}
 void install_view_tap(int x,int y,int w,int h) {
   if (x>=w-304 && x<w-158 && y>=18 && y<54 && show_provider_action()) {linux_open_panel(WIN_PROVIDER);return;}
   if (x>=w-148 && y>=18 && y<54) { desktop_set_language(desktop_locale()==1?0:1); return; }
   if (!strcmp(status,"running") || !strcmp(status,"working")) return;
   if (step==ACCOUNT && strcmp(status,"done") && strcmp(status,"failed")) {
+    if (install_view_focus_input(x, y, w)) return;
     field=NO_FIELD;
-    if (x>=170 && x<w-30 && y>=169 && y<169+3*42 && (y-169)%42<36) field=LOGIN+(y-169)/42;
     if (x>=w-206 && x<w-14 && y>=h-54 && y<h-18) advance_from_account();
     desktop_invalidate(); return;
   }

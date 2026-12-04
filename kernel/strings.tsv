@@ -79,6 +79,8 @@ tool_total	Tool calls	工具呼叫數	ツール呼び出し数	도구 호출 수
 power_level	Battery level	剩餘電量	バッテリー残量	배터리 잔량
 power_state	Charging state	充電狀態	充電状態	충전 상태
 done	Done	完成	完了	완료
+clipboard_copy	Copy	複製	コピー	복사
+clipboard_paste	Paste	貼上	貼り付け	붙여넣기
 next_step	Next	下一步	次へ	다음 단계
 space	Space	空白	スペース	공백
 backspace	Delete	退格	削除	지우기

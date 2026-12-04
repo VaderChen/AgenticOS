@@ -378,6 +378,19 @@ bool windows_press(int x, int y,
   }
   return false;
 }
+bool windows_context(int x, int y, bool (*content)(enum WinId, int, int, int, int)) {
+  for (int i = WIN_COUNT - 1; i >= 0; --i) {
+    enum WinId id = order[i];
+    const struct Window *p = &windows[id];
+    if (!p->open || p->minimized || !has(x, y, p->x, p->y, p->w, p->h))
+      continue;
+    if (has(x, y, p->x + 2, p->y + 36, p->w - 4, p->h - 40) &&
+        content(id, x - p->x - 2, y - p->y - 36, p->w - 4, p->h - 40))
+      raise(id);
+    return true;
+  }
+  return false;
+}
 bool windows_move(int x, int y, bool down) {
   if (drag == WIN_NONE)
     return false;

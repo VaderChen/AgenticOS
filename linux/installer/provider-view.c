@@ -2,6 +2,7 @@
 #include "provider-view.h"
 #include "local-ai-progress.h"
 #include "../controls.h"
+#include "../input-text.h"
 #include "../surface.h"
 #include "strings.h"
 #include <errno.h>
@@ -248,6 +249,9 @@ void provider_poll(void) {
   desktop_invalidate();
 }
 bool provider_editing(void) { return field != NO_FIELD; }
+const char *provider_copy_text(void) {
+  return field == BASE ? base : field == MANUAL ? model : NULL;
+}
 void provider_end_edit(void) {
   field = NO_FIELD;
   desktop_invalidate();
@@ -320,6 +324,8 @@ static void entry(int x, int y, int w, const char *title, const char *value,
   label(x, y, title, DIM, 1, x + w);
   control_field(x, y + 22, w, 35, field == f);
   label(x + 10, y + 31, value, INK, 1, x + w - 8);
+  if (field == f && window_focus() == WIN_PROVIDER)
+    input_caret(x + 10, x + w - 8, y + 28, 22, value);
 }
 static bool primary(void) {
   return op == IDLE &&
@@ -440,7 +446,23 @@ void provider_draw(int w, int h) {
                    tr(installed ? T_done : page == MODEL ? T_monitor_save
                                      : page == LOCAL_AI ? T_install : T_next_step), true);
 }
+bool provider_focus_input(int x, int y, int w) {
+  if (op != IDLE || x < 22 || x >= w - 22) return false;
+  enum Field next = NO_FIELD;
+  if (page == CREDENTIALS) {
+    if (kind == CUSTOM && y >= 77 && y < 112) next = BASE;
+    int top = kind == CUSTOM ? 147 : 87;
+    if (y >= top && y < top + 35) next = SECRET;
+  } else if (page == MODEL && manual && y >= 82 && y < 117) {
+    next = MANUAL;
+  }
+  if (next == NO_FIELD) return false;
+  field = next;
+  desktop_invalidate();
+  return true;
+}
 bool provider_tap(int x, int y, int w, int h) {
+  if (provider_focus_input(x, y, w)) return true;
   field = NO_FIELD;
   if (y >= h - 46 && y < h - 10) {
     if (x >= 12 && x < 152 && !(page == LOCAL_AI && phase == T_local_ai_ready))
@@ -456,17 +478,8 @@ bool provider_tap(int x, int y, int w, int h) {
           break;
         }
       }
-    } else if (page == CREDENTIALS) {
-      if (kind == CUSTOM && y >= 77 && y < 112)
-        field = BASE;
-      int top = kind == CUSTOM ? 147 : 87;
-      if (y >= top && y < top + 35)
-        field = SECRET;
-    } else if (page == MODEL) {
-      if (manual) {
-        if (y >= 82 && y < 117)
-          field = MANUAL;
-      } else if (y >= TOP && y < TOP + ROWS * PITCH) {
+    } else if (page == MODEL && !manual) {
+      if (y >= TOP && y < TOP + ROWS * PITCH) {
         size_t i = offset + (y - TOP) / PITCH;
         if (i < count)
           snprintf(model, sizeof model, "%s", models[i]);

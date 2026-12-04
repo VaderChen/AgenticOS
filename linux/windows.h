@@ -38,5 +38,6 @@ void windows_draw(void (*content)(enum WinId, int, int));
 void windows_draw_power_wait(int width, int height);
 bool windows_press(int x, int y,
                    void (*content)(enum WinId, int, int, int, int));
+bool windows_context(int x, int y, bool (*content)(enum WinId, int, int, int, int));
 bool windows_move(int x, int y, bool down);
 void rounded(int x, int y, int w, int h, int radius, unsigned color);

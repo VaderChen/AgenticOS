@@ -365,6 +365,12 @@ TB-X705F 在第一個 DNS 無回應的 Wi-Fi 上完成了觸控測試。正式�
 
 終端機提供互動式 PTY、捲動、實體與觸控鍵盤，使用一般 Linux 帳號。可用 `ip`、`ss`、`ping`、`traceroute`、`dig`、`host`、`nslookup` 診斷網路，使用 `curl`、`wget` 存取網站，或以 OpenSSH 的 `ssh`、`scp`、`sftp` 連接自己的主機與傳送檔案。`ssh-keygen` 可建立登入金鑰。主控台及 Agent 可用 `metrics` 取得本機感測資料，用 `netinfo` 取得介面位址。
 
+### 文字輸入與剪貼簿
+
+取得焦點的欄位顯示閃爍游標。點狀態列的鍵盤圖示可顯示或收起螢幕鍵盤，切換時保留目前輸入欄位。系統欄位共用右鍵選單與四語標籤。可用 Ctrl+C、Ctrl+V 或 Command+C、Command+V 複製整個一般文字欄位或貼上純文字。觸控可使用螢幕鍵盤上方的剪貼簿按鈕。API 金鑰、密碼及金庫的敏感輸入只提供貼上。終端機沿用 Ctrl+C 中斷，以 Ctrl+Shift+V 貼入一行，按 Enter 才會送出。
+
+剪貼文字保留在桌面程序記憶體，鎖定螢幕時清除。VirtualBox 以 Linux 的 `vboxguest` 驅動和純文字剪貼簿服務交換 UTF-8 文字，可從 VirtualBox 的「裝置 → 共用剪貼簿」設定方向。x64 使用核心套件內的驅動，ARM64 附上與隨附 Linux 核心 ABI 相符的模組。[Oracle VirtualBox 共用剪貼簿](https://docs.oracle.com/en/virtualization/virtualbox/7.2/user/guestadditions.html)
+
 ### 憑證金庫
 
 在「系統設定 → 連線 → 憑證金庫」可手動管理 HTTPS 網址、IP、SSH 與 SFTP 項目。Agent 需要憑證時可透過 `vault_request` 開啟獨立的金庫視窗，預填名稱、類型、目的地及連接埠。使用者先核對目的地，再於視窗內輸入帳密、權杖或選擇本機私鑰。同名項目與預填目的地不符時，金庫要求改用其他名稱。SSH 和 SFTP 需要從可信管道核對主機公鑰，再填入公鑰的類型與 Base64 欄位。

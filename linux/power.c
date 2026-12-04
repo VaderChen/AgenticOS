@@ -149,7 +149,7 @@ static void password_char(char c) {
     size_t n=strlen(secret);
     if (c=='\b' && n) secret[n-1]=0;
     else if (c>=32 && c<127 && n+1<sizeof secret) { secret[n]=c; secret[n+1]=0; }
-    hint=0; desktop_invalidate();
+    hint=0; input_caret_reset(); desktop_invalidate();
 }
 void screen_guard_key(unsigned key,bool down) {
     if (key==KEY_LEFT_SHIFT) { left_shift=down; return; }
@@ -163,20 +163,29 @@ void screen_guard_key(unsigned key,bool down) {
     if (c) password_char(c);
 }
 void screen_guard_draw(int w,int h) {
-    int y=(h-228-150)/2, x=(w-368)/2;
+    int y=(h-(keyboard_visible()?228:0)-188)/2, x=(w-368)/2;
     rect(0,0,w,h,NAV);
-    control_card(x,y,368,150);
+    control_card(x,y,368,188);
     row_label(x+12,y+8,344,32,tr(T_unlock_password),INK,1,true);
     row_label(x+12,y+40,344,27,owner,DIM,1,true);
     control_field(x+28,y+70,312,36,true);
     char mask[30]; size_t len=strlen(secret); if(len>=sizeof mask)len=sizeof mask-1;
     memset(mask,'*',len); mask[len]=0;
     row_label(x+34,y+70,300,36,mask,INK,1,true);
+    if (hal.millis() >= retry_at)
+        input_caret(x+184+text_width(mask)/2,x+332,y+76,22,"");
     if (hint) row_label(x+8,y+110,352,32,tr(hint),DIM,1,true);
-    keyboard_draw(w,h,tr(T_unlock));
+    control_action(x+110,y+143,148,IC_LOCK,tr(T_unlock),true);
+    if (keyboard_visible()) keyboard_draw(w,h,tr(T_unlock));
 }
 void screen_guard_tap(int x,int y,int w,int h) {
-    keyboard_tap(x,y,w,h,password_char,unlock);
+    if (keyboard_visible() && keyboard_tap(x,y,w,h,password_char,unlock)) {
+        desktop_invalidate();
+        return;
+    }
+    int top=(h-(keyboard_visible()?228:0)-188)/2, left=(w-368)/2+110;
+    if (x>=left && x<left+148 && y>=top+143 && y<top+179) unlock();
+    else input_caret_reset();
     desktop_invalidate();
 }
 

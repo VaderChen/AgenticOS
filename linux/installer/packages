@@ -43,6 +43,9 @@ while read -r component version; do
       for f in "$a"/graphics/vulkan-*; do put "$f" "opt/agenticos/graphics/${f##*/}" 755; done
       if [ "$arch" = aarch64 ]; then
         sh linux/graphics/tb-x705f/payload stage "$a/graphics" "$root/opt/agenticos/graphics/boards/TB-X705F"
+        for f in "$a"/vbox/*/vboxguest.ko; do
+          put "$f" "opt/agenticos/vbox/${f#"$a/vbox/"}" 644
+        done
       fi
       for f in linux/sdk/*; do put "$f" "opt/agenticos/sdk/${f##*/}" 644; done
       for f in apps/*.aosapp; do put "$f" "opt/agenticos/$f" 644; done

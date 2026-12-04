@@ -58,7 +58,7 @@ struct DesktopInput {
   dev_t device;
   ino_t inode;
   struct input_absinfo ax, ay;
-  bool down, absolute, multitouch, show_cursor, updated, valid_x, valid_y, power_key;
+  bool down, context_pending, absolute, multitouch, show_cursor, updated, valid_x, valid_y, power_key;
   bool readable, keys[128];
 };
 static struct DesktopInput inputs[32];
@@ -266,6 +266,9 @@ static void poll_inputs(void) {
           if (e.code == BTN_TOUCH || e.code == BTN_LEFT) {
             inputs[i].down = e.value != 0;
             inputs[i].updated = true;
+          } else if (e.code == BTN_RIGHT && e.value == 1) {
+            inputs[i].context_pending = true;
+            inputs[i].updated = true;
           } else if (e.code < 128) {
             inputs[i].keys[e.code] = e.value != 0;
             if (e.value != 2 || !screen_guard_active()) on_key(e.code, e.value != 0);
@@ -283,6 +286,10 @@ static void poll_inputs(void) {
               touch(i);
           } else
             linux_relative_pointer(inputs[i].dx, inputs[i].dy, inputs[i].down);
+          if (inputs[i].context_pending) {
+            linux_pointer_context();
+            inputs[i].context_pending = false;
+          }
           inputs[i].dx = inputs[i].dy = 0;
           inputs[i].updated = false;
         }

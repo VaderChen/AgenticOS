@@ -1,6 +1,9 @@
 #include "system.h"
 #include "ui.h"
 #include "strings.h"
+#ifdef AGENTICOS_LINUX
+#include "../linux/surface.h"
+#endif
 static char line[2049], previous[2049], output[RESULT_BYTES];
 static int scroll;
 char *console_input(void) { return line; }
@@ -69,8 +72,13 @@ void console_draw(int width, int height, const char *candidates) {
     rect(x + 1, bottom + 13, end - x - 2, 60, PAPER);
     label(x + 10, bottom + 22, ">", ACCENT, 1, end);
     int lines = wrap(x + 30, 0, end - 10, line, 1, 0, INK);
-    wrap(x + 30, bottom + 22 - (lines > 40 ? lines - 40 : 0), end - 10, line, bottom + 18,
-         bottom + 70, INK);
+    int y = bottom + 22 - (lines > 40 ? lines - 40 : 0);
+#ifdef AGENTICOS_LINUX
+    desktop_wrap_input(x + 30, y, end - 10, line, bottom + 18, bottom + 70,
+                       desktop_clipboard_editor() == line);
+#else
+    wrap(x + 30, y, end - 10, line, bottom + 18, bottom + 70, INK);
+#endif
     label(x, bottom + 85, candidates, DIM, 1, end - 110);
     button(end - 100, height - 49, 100, tr(T_execute), true);
 }

@@ -8,6 +8,8 @@ void provider_draw(int w, int h);
 bool provider_tap(int x, int y, int w, int h);
 void provider_poll(void);
 bool provider_editing(void);
+bool provider_focus_input(int x, int y, int width);
+const char *provider_copy_text(void);
 void provider_character(char c);
 void provider_end_edit(void);
 const char *provider_caption(void);

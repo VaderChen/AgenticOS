@@ -34,6 +34,7 @@ static void wait_command(void) {
     assert(!power_child);
 }
 void keyboard_reset(void) {}
+void input_caret_reset(void) {}
 static void enter(const char *word) {
     while (*word) password_char(*word++);
     screen_guard_key(KEY_ENTER,true);

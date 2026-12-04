@@ -1,9 +1,10 @@
+#define _GNU_SOURCE
 #include "keyboard.h"
+#include "clipboard.h"
 #include "controls.h"
 #include "power.h"
 #include "input-text.h"
 #include "strings.h"
-#define _POSIX_C_SOURCE 200809L
 #include "app-view.h"
 #include "font.h"
 #include "hardware-status.h"
@@ -32,11 +33,51 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
-enum View { CLOSED, TYPING, WIFI };
-static enum View mode;
+enum WifiField { WIFI_NO_FIELD, WIFI_SSID, WIFI_PASSWORD };
+static enum WifiField wifi_field;
 static char local_admin[33];
 static char ssid[33], pass[65], notice[100];
-static bool password_field, shifted, symbols, hw_shift;
+static bool keyboard_shown, shifted, symbols, hw_shift;
+static unsigned clipboard_modifiers, clipboard_shifts;
+static bool caret_drawn, caret_on;
+static uint64_t caret_next;
+
+void input_caret_frame(void) { caret_drawn = false; }
+void input_caret_reset(void) {
+  caret_on = true;
+  caret_next = hal.millis() + 500;
+}
+void input_caret_tick(uint64_t now) {
+  if (!caret_drawn || now < caret_next) return;
+  caret_on = !caret_on;
+  caret_next = now + 500;
+  desktop_invalidate();
+}
+unsigned input_caret_wait(uint64_t now, unsigned idle) {
+  if (!caret_drawn) return idle;
+  if (now >= caret_next) return 0;
+  return caret_next - now < idle ? (unsigned)(caret_next - now) : idle;
+}
+void input_caret(int x, int right, int y, int height, const char *value) {
+  if (right <= x + 2) return;
+  caret_drawn = true;
+  if (!caret_next) input_caret_reset();
+  if (!caret_on) return;
+  int cursor = x + text_width(value);
+  if (cursor > right - 2) cursor = right - 2;
+  rect(cursor, y, 2, height, ACCENT);
+}
+void input_paste_line(const char *text, void (*put)(char)) {
+  for (const unsigned char *p = (const unsigned char *)text; *p && *p != '\r' && *p != '\n'; ++p)
+    if (*p >= 32 && *p < 127) put((char)*p);
+}
+
+static struct {
+  bool open;
+  enum WinId target;
+  int x, y;
+} context;
+enum { CONTEXT_WIDTH = 156, CONTEXT_ROW = 34, CONTEXT_PAD = 5, CONTEXT_HEIGHT = 2 * CONTEXT_ROW + 2 * CONTEXT_PAD };
 static char wifi_state[96], battery[24], clock_value[32];
 static char battery_status[40];
 static int display_volume = -1;
@@ -112,9 +153,8 @@ void linux_wifi_open(void) {
   network_focus = -1;
   wifi_setup = first_wifi;
   refresh_network(!wifi_setup);
-  mode = CLOSED;
   notice[0] = 0;
-  password_field = false;
+  wifi_field = wifi_setup ? WIFI_SSID : WIFI_NO_FIELD;
   window_open(WIN_WIFI);
 }
 static const char *letters[] = {"1234567890", "qwertyuiop", "asdfghjkl",
@@ -162,13 +202,16 @@ static bool config_save(void) {
   return true;
 }
 static void character(char c) {
+  input_caret_reset();
   if (window_focus()==WIN_INSTALL) { install_view_character(c); return; }
   if (window_focus()==WIN_PROVIDER) { provider_character(c); return; }
   if (window_focus() == WIN_BLUETOOTH) { bluetooth_character(c); return; }
   if(window_focus()==WIN_MONITOR && monitor_editing()){monitor_character(c);return;}
-  if (mode == WIFI) {
-    char *s = password_field ? pass : ssid;
-    size_t n = strlen(s), cap = password_field ? sizeof pass : sizeof ssid;
+  if (window_focus() == WIN_WIFI) {
+    if (wifi_field == WIFI_NO_FIELD) return;
+    bool password = wifi_field == WIFI_PASSWORD;
+    char *s = password ? pass : ssid;
+    size_t n = strlen(s), cap = password ? sizeof pass : sizeof ssid;
     if (c == '\b') {
       if (n)
         erase_char(s);
@@ -202,8 +245,8 @@ static void remember_setup(void) {
   if (f)
     fclose(f);
 }
-static void done(void) {
-  mode = CLOSED;
+static void keyboard_hide(void) {
+  keyboard_shown = false;
   shifted = symbols = false;
 }
 static void join_wifi(void) {
@@ -211,29 +254,36 @@ static void join_wifi(void) {
     return;
   submitted_at = hal.millis();
   snprintf(notice, sizeof notice, "%s", tr(T_wifi_connecting_notice));
-  done();
+  wifi_field = WIFI_NO_FIELD;
+  keyboard_hide();
 }
 static void keyboard_accept(void) {
-  if (window_focus()==WIN_INSTALL) { install_view_accept(); if (!install_view_editing()) done(); return; }
-  if(window_focus()==WIN_PROVIDER) { provider_end_edit(); done(); return; }
-  if (mode != WIFI) {
-    if (window_focus() == WIN_BLUETOOTH) {
-      if (!bluetooth_editing() || bluetooth_submit()) done();
-      return;
+  enum WinId focus = window_focus();
+  if (focus == WIN_INSTALL && install_view_editing()) {
+    install_view_accept();
+    if (install_view_editing()) return;
+  } else if (focus == WIN_PROVIDER) {
+    provider_end_edit();
+  } else if (focus == WIN_BLUETOOTH && bluetooth_editing()) {
+    if (!bluetooth_submit()) return;
+  } else if (focus == WIN_MONITOR && monitor_editing()) {
+    if (monitor_next()) return;
+  } else if (focus == WIN_WIFI && wifi_field != WIFI_NO_FIELD) {
+    if (wifi_field == WIFI_PASSWORD)
+      join_wifi();
+    else {
+      wifi_field = WIFI_PASSWORD;
+      shifted = symbols = false;
     }
-    if(window_focus()==WIN_MONITOR && monitor_editing() && monitor_next())return;
-    if(window_focus()==WIN_TERMINAL || window_focus()==WIN_VAULT)
-      terminal_bytes(window_focus()==WIN_VAULT, "\r");
-    else if(window_focus()==WIN_BROWSER) browser_enter();
-    else if(window_focus()==WIN_PLANS && plan_editor()) plan_submit();
-    done();
+    return;
+  } else if (focus == WIN_TERMINAL || focus == WIN_VAULT) {
+    terminal_bytes(focus == WIN_VAULT, "\r");
+  } else if (focus == WIN_BROWSER) {
+    browser_enter();
+  } else if (focus == WIN_PLANS && plan_editor()) {
+    plan_submit();
   }
-  else if (password_field)
-    join_wifi();
-  else {
-    password_field = true;
-    shifted = symbols = false;
-  }
+  keyboard_hide();
 }
 static void boxed(int x, int y, int w, int h, const char *s, bool active) {
   control_face(x, y, w, h, active);
@@ -242,6 +292,8 @@ static void boxed(int x, int y, int w, int h, const char *s, bool active) {
 static void field(int x, int y, int w, int h, const char *txt, bool focus) {
   control_field(x - 1, y - 1, w + 2, h + 2, focus);
   label(x + 8, y + (h - 16) / 2, txt, INK, 1, x + w - 6);
+  if (focus && window_focus() == WIN_WIFI)
+    input_caret(x + 8, x + w - 6, y + (h - 22) / 2, 22, txt);
 }
 static void status_line(char *s, size_t cap) {
   FILE *f = fopen("/run/agenticos-wifi/status", "r");
@@ -252,7 +304,7 @@ static void status_line(char *s, size_t cap) {
   }
 }
 void linux_open_panel(enum WinId id) {
-  done();
+  keyboard_hide();
   if (id == WIN_ACCOUNT) {
     local_admin[0]=0;
     FILE *info=fopen("/etc/agenticos/local-admin","r");
@@ -364,7 +416,7 @@ static void option_hit(enum WinId id, int x, int y, int w) {
   else if (id == WIN_VOICE)
     desktop_set_voice(index ? index - 1 : UI_LANGUAGE_COUNT);
   else if (index == 2)
-    mode = window_focus() == WIN_WIFI ? WIFI : TYPING;
+    keyboard_toggle();
   else if (index != (unsigned)desktop_cangjie()) {
     on_key(KEY_F2, true);
     on_key(KEY_F2, false);
@@ -493,13 +545,13 @@ static void window_content(enum WinId id, int w, int h) {
     control_card(half + 3, 39, half - 8, nnet > 6 ? 282 : 242);
     label(15, 12, wifi_state, INK, 1, w - 192);
     label(16, 49, tr(T_ssid), DIM, 1, half - 6);
-    field(16, 71, half - 28, 35, ssid, !password_field);
+    field(16, 71, half - 28, 35, ssid, wifi_field == WIFI_SSID);
     label(16, 122, tr(T_password), DIM, 1, half - 6);
     char mask[65];
     size_t n = strlen(pass);
     memset(mask, '*', n);
     mask[n] = 0;
-    field(16, 145, half - 28, 35, mask, password_field);
+    field(16, 145, half - 28, 35, mask, wifi_field == WIFI_PASSWORD);
     boxed(16, 205, 128, 36, tr(T_connect), true);
     label(16, 258, notice, INK, 1, half);
     bool scanning = wifi_query_scanning || wifi_service_scanning;
@@ -586,21 +638,21 @@ static void window_content(enum WinId id, int w, int h) {
 }
 static void window_hit(enum WinId id, int x, int y, int w, int h) {
   if (id == WIN_POWER_ACTIONS) { power_panel_tap(x,y,w); return; }
-  if (id == WIN_PROVIDER) { if(provider_tap(x,y,w,h))mode=TYPING; return; }
+  if (id == WIN_PROVIDER) { provider_tap(x,y,w,h); return; }
   if (id == WIN_DEVELOPMENT) { development_tap(x,y,w,h); return; }
   if (id == WIN_OTA) { ota_view_tap(x,y,w,h); return; }
-  if (id == WIN_INSTALL) { install_view_tap(x,y,w,h); if(install_view_editing()) mode=TYPING; return; }
-  if (id == WIN_BLUETOOTH) { if (bluetooth_tap(x, y)) mode = TYPING; return; }
+  if (id == WIN_INSTALL) { install_view_tap(x,y,w,h); return; }
+  if (id == WIN_BLUETOOTH) { bluetooth_tap(x, y); return; }
   if (id == WIN_HARDWARE) { hardware_tap(x, y, w, h); return; }
-  if(id==WIN_MONITOR){if(monitor_tap(x,y,w,h))mode=TYPING;return;}
-  if(id==WIN_PLANS){if(plan_view_tap(x,y,w,h))mode=TYPING;return;}
-  if(id==WIN_BROWSER){if(browser_tap(x,y,w,h))mode=TYPING;return;}
+  if(id==WIN_MONITOR){monitor_tap(x,y,w,h);return;}
+  if(id==WIN_PLANS){plan_view_tap(x,y,w,h);return;}
+  if(id==WIN_BROWSER){if(browser_tap(x,y,w,h))keyboard_toggle();return;}
   if(id==WIN_TERMINAL || id==WIN_VAULT){
     bool vault=id==WIN_VAULT;
     if(terminal_fd(vault)<0) terminal_open(vault, NULL);
     if(y>=h-39 && x>=w-78)terminal_scroll(vault, x<w-43?5:-5);
     else if(y>=h-39 && x>=w-144 && x<w-78)terminal_interrupt(vault);
-    else mode=TYPING;
+    else if(y>=h-39 && x>=w-202)keyboard_toggle();
     return;
   }
   if (id == WIN_CONTENT) {
@@ -616,7 +668,8 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
     }
     if (inside(x, y, w - 184, 4, 168, 32)) {
       wifi_setup = !wifi_setup;
-      done();
+      wifi_field = wifi_setup ? WIFI_SSID : WIFI_NO_FIELD;
+      keyboard_hide();
       refresh_network(!wifi_setup);
       desktop_invalidate();
       return;
@@ -630,11 +683,9 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
       return;
     }
     if (inside(x, y, 16, 71, half - 28, 35)) {
-      password_field = false;
-      mode = WIFI;
+      wifi_field = WIFI_SSID;
     } else if (inside(x, y, 16, 145, half - 28, 35)) {
-      password_field = true;
-      mode = WIFI;
+      wifi_field = WIFI_PASSWORD;
     } else if (inside(x, y, 16, 205, 128, 36))
       join_wifi();
     else if (x >= half + 12 && x < w - 16 && y >= 71 && y < 275) {
@@ -643,8 +694,7 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
         if (strcmp(ssid, drawn_networks[i]))
           memset(pass, 0, sizeof pass);
         snprintf(ssid, sizeof ssid, "%s", drawn_networks[i]);
-        password_field = true;
-        mode = WIFI;
+        wifi_field = WIFI_PASSWORD;
         notice[0] = 0;
       }
     } else if (inside(x, y, half + 12, 282, 65, 28) && netpage > 0)
@@ -673,16 +723,121 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
     option_hit(id, x, y, w);
   } else if (id == WIN_APPS) {
     int ah = h + 65;
-    if (app_opened() && y + 65 >= ah - 150 && y + 65 < ah - 80)
-      mode = TYPING;
-    else
+    if (!app_opened() || y + 65 < ah - 150 || y + 65 >= ah - 80)
       app_click(x + SIDE, y + 65, w + SIDE, ah);
   } else if (id == WIN_CONSOLE) {
     if (x > w - 135 && y > h - 64)
       console_submit();
-    else
-      mode = TYPING;
   }
+}
+static bool editable(enum WinId id) {
+  switch (id) {
+  case WIN_PROVIDER: return provider_editing();
+  case WIN_INSTALL: return install_view_editing();
+  case WIN_WIFI: return wifi_setup && wifi_field != WIFI_NO_FIELD;
+  case WIN_BLUETOOTH: return bluetooth_editing();
+  case WIN_MONITOR: return monitor_editing();
+  case WIN_TERMINAL: case WIN_VAULT: return true;
+  default: return desktop_clipboard_editor() != NULL;
+  }
+}
+static const char *copy_value(enum WinId id) {
+  switch (id) {
+  case WIN_PROVIDER: return provider_copy_text();
+  case WIN_INSTALL: return install_view_copy_text();
+  case WIN_WIFI: return wifi_field == WIFI_SSID ? ssid : NULL;
+  case WIN_MONITOR: return monitor_copy_text();
+  default: return desktop_clipboard_editor();
+  }
+}
+static void clipboard_action(bool paste) {
+  enum WinId id = window_focus();
+  if (!editable(id)) return;
+  if (!paste) {
+    clipboard_copy(copy_value(id));
+    return;
+  }
+  char text[CLIPBOARD_CAPACITY];
+  if (clipboard_paste(text)) {
+    if (id == WIN_TERMINAL || id == WIN_VAULT) {
+      /* Enter 保持由使用者控制。貼入終端機的一律是單行文字。 */
+      char *end = text + strcspn(text, "\r\n");
+      *end = 0;
+      char line[CLIPBOARD_CAPACITY] = "";
+      clipboard_append(line, sizeof line, text);
+      for (char *p = line; *p; ++p) if (*p == '\t') *p = ' ';
+      terminal_bytes(id == WIN_VAULT, line);
+      explicit_bzero(line, sizeof line);
+    } else if (desktop_clipboard_editor()) {
+      desktop_clipboard_paste(text);
+    } else if (id == WIN_WIFI && wifi_field == WIFI_SSID) {
+      text[strcspn(text, "\r\n\t")] = 0;
+      clipboard_append(ssid, sizeof ssid, text);
+    } else {
+      input_paste_line(text, character);
+    }
+    input_caret_reset();
+    desktop_invalidate();
+  }
+  explicit_bzero(text, sizeof text);
+}
+static bool context_field(enum WinId id, int x, int y, int w, int h) {
+  switch (id) {
+  case WIN_PROVIDER: return provider_focus_input(x, y, w);
+  case WIN_INSTALL: return install_view_focus_input(x, y, w);
+  case WIN_MONITOR: return monitor_focus_input(x, y, w);
+  case WIN_BLUETOOTH: return bluetooth_input_hit(x, y);
+  case WIN_WIFI:
+    if (!wifi_setup || x < 16 || x >= w / 2 - 12) return false;
+    if (y >= 71 && y < 106) wifi_field = WIFI_SSID;
+    else if (y >= 145 && y < 180) wifi_field = WIFI_PASSWORD;
+    else return false;
+    return true;
+  case WIN_TERMINAL: case WIN_VAULT: return y < h - 39;
+  case WIN_CONSOLE: return x > 20 && x < w - 45 && y >= h - 90 && y < h - 48;
+  case WIN_APPS: return app_opened() && x > 20 && x < w - 24 && y >= h - 150 && y < h - 80;
+  case WIN_PLANS: return plan_editor() && inside(x, y, 15, 62, w - 30, 75);
+  default: return false;
+  }
+}
+static bool context_hit;
+static bool focus_context(enum WinId id, int x, int y, int w, int h) {
+  context_hit = context_field(id, x, y, w, h);
+  return context_hit;
+}
+bool linux_context_menu(int x, int y, int w, int h) {
+  windows_size(w, h);
+  context.open = context_hit = false;
+  if (windows_context(x, y, focus_context)) {
+    if (!context_hit) return false;
+  } else if (window_focus() != WIN_NONE || !desktop_edit_hit(x, y)) {
+    return false;
+  }
+  context.target = window_focus();
+  context.x = bound(x, 2, w - CONTEXT_WIDTH - 2);
+  context.y = bound(y, 2, h - CONTEXT_HEIGHT - 2);
+  context.open = true;
+  input_caret_reset();
+  return true;
+}
+static void context_draw(void) {
+  if (!context.open || window_focus() != context.target) return;
+  control_card(context.x, context.y, CONTEXT_WIDTH, CONTEXT_HEIGHT);
+  const char *value = copy_value(context.target);
+  row_label(context.x + 12, context.y + CONTEXT_PAD, CONTEXT_WIDTH - 24,
+            CONTEXT_ROW, tr(T_clipboard_copy), value && *value ? INK : DIM, 1, false);
+  row_label(context.x + 12, context.y + CONTEXT_PAD + CONTEXT_ROW, CONTEXT_WIDTH - 24,
+            CONTEXT_ROW, tr(T_clipboard_paste), clipboard_has_text() ? INK : DIM, 1, false);
+}
+static bool context_tap(int x, int y) {
+  if (!context.open) return false;
+  context.open = false;
+  if (context.target != window_focus() ||
+      !inside(x, y, context.x, context.y, CONTEXT_WIDTH, CONTEXT_HEIGHT))
+    return false;
+  if (y >= context.y + CONTEXT_PAD && y < context.y + CONTEXT_HEIGHT - CONTEXT_PAD)
+    clipboard_action(y >= context.y + CONTEXT_PAD + CONTEXT_ROW);
+  return true;
 }
 int linux_edit_target(void) {
   enum WinId id = window_focus();
@@ -718,7 +873,10 @@ bool linux_window_motion(int x, int y, bool down, int w, int h) {
   }
   return windows_move(x, y, down);
 }
-void linux_status_tap(int x, int w) { shell_bar_tap(x, w); }
+void linux_status_tap(int x, int w) { context.open = false; shell_bar_tap(x, w); }
+void linux_locked_status_tap(int x, int w) {
+  if (shell_keyboard_hit(x, w)) keyboard_toggle();
+}
 void keyboard_draw(int w,int h,const char *accept) {
   int top=h-228, kw=(w-20)/10;
   rect(0, top, w, h - top, NAV);
@@ -767,7 +925,23 @@ bool keyboard_tap(int x,int y,int w,int h,void (*input)(char),void (*accept)(voi
   }
   return false;
 }
-void keyboard_reset(void) { done(); }
+bool keyboard_visible(void) { return keyboard_shown; }
+void keyboard_toggle(void) {
+  if (keyboard_shown)
+    keyboard_hide();
+  else
+    keyboard_shown = true;
+  desktop_invalidate();
+}
+void keyboard_reset(void) {
+  keyboard_hide();
+  hw_shift = false;
+  wifi_field = WIFI_NO_FIELD;
+  context.open = false;
+  clipboard_modifiers = clipboard_shifts = 0;
+  clipboard_clear();
+  input_caret_reset();
+}
 void linux_surface_draw(int w, int h) {
   static bool first = true;
   static bool offer_local_ai;
@@ -796,39 +970,61 @@ void linux_surface_draw(int w, int h) {
   }
   if (!desktop_simple()) shell_draw_dock(h);
   windows_draw(window_content);
-  if (mode == CLOSED) {
+  if (!keyboard_shown) {
     shell_draw_menu();
+    context_draw();
     return;
   }
   int top = h - 228;
-  if (mode == TYPING) {
+  enum WinId focus = window_focus();
+  bool wifi_input = focus == WIN_WIFI && wifi_field != WIFI_NO_FIELD;
+  if (!wifi_input) {
     rect(0, top - 32, w, 32, PAPER);
-    enum WinId focus=window_focus();
-    if(focus==WIN_INSTALL)label(12,top-24,install_view_caption(),INK,1,w-16);
-    else if(focus==WIN_PROVIDER)label(12,top-24,provider_caption(),INK,1,w-16);
-    else if(focus==WIN_BLUETOOTH)label(12,top-24,bluetooth_caption(),INK,1,w-16);
-    else if(focus==WIN_MONITOR)label(12,top-24,monitor_caption(),INK,1,w-16);
+    if(focus==WIN_INSTALL && install_view_editing())label(12,top-24,install_view_caption(),INK,1,w-16);
+    else if(focus==WIN_PROVIDER && provider_editing())label(12,top-24,provider_caption(),INK,1,w-16);
+    else if(focus==WIN_BLUETOOTH && bluetooth_editing())label(12,top-24,bluetooth_caption(),INK,1,w-16);
+    else if(focus==WIN_MONITOR && monitor_editing())label(12,top-24,monitor_caption(),INK,1,w-16);
     else if(focus==WIN_TERMINAL || focus==WIN_VAULT || focus==WIN_BROWSER)label(12,top-24,window_title(focus),INK,1,w-16);
-    else label(12, top - 24, desktop_editor(), INK, 1, w - 16);
+    else if(focus==WIN_NONE || focus==WIN_PLANS || focus==WIN_APPS || focus==WIN_CONSOLE)
+      label(12, top - 24, desktop_editor(), INK, 1, w - 16);
   }
-  if (mode == WIFI && *notice) {
+  if (wifi_input && *notice) {
     rect(0, top - 31, w, 31, PAPER);
     label(16, top - 24, notice, INK, 1, w - 12);
   }
-  keyboard_draw(w,h,mode!=WIFI ? tr(T_done) : password_field ? tr(T_connect) : tr(T_next_step));
+  if (editable(focus)) {
+    const char *value = copy_value(focus);
+    if (value && *value)
+      boxed(w - 234, top - 31, 110, 30, tr(T_clipboard_copy), false);
+    if (clipboard_has_text())
+      boxed(w - 120, top - 31, 110, 30, tr(T_clipboard_paste), false);
+  }
+  keyboard_draw(w,h,tr(!wifi_input ? T_done : wifi_field==WIFI_PASSWORD ? T_connect : T_next_step));
   shell_draw_menu();
+  context_draw();
 }
 bool linux_surface_tap(int x, int y, int w, int h) {
   windows_size(w, h);
+  if (context_tap(x, y)) return true;
+  input_caret_reset();
   if (shell_menu_tap(x, y))
     return true;
-  if (mode!=CLOSED && keyboard_tap(x,y,w,h,character,keyboard_accept)) return true;
-  if (mode != CLOSED)
-    mode = CLOSED;
+  if (keyboard_shown && y >= h - 259 && y < h - 228 && editable(window_focus())) {
+    if (x >= w - 120 && x < w - 10) {
+      clipboard_action(true);
+      return true;
+    }
+    if (x >= w - 234 && x < w - 124) {
+      clipboard_action(false);
+      return true;
+    }
+  }
+  if (keyboard_shown && keyboard_tap(x,y,w,h,character,keyboard_accept)) return true;
   bool wifi_was_open = window_get(WIN_WIFI)->open;
   if (windows_press(x, y, window_hit)) {
     if (wifi_was_open && !window_get(WIN_WIFI)->open) {
       memset(pass, 0, sizeof pass);
+      wifi_field = WIFI_NO_FIELD;
       remember_setup();
       first_wifi = false;
     }
@@ -845,13 +1041,26 @@ bool linux_surface_tap(int x, int y, int w, int h) {
     window_open(WIN_CONSOLE);
     return true;
   }
-  if (desktop_edit_hit(x, y)) {
-    mode = TYPING;
-    return true;
-  }
-  return false;
+  return desktop_edit_hit(x, y);
 }
 bool linux_surface_key(unsigned key, bool down) {
+  /* Ctrl/Command 作系統捷徑。終端機保留 Ctrl+C 中斷與 Ctrl+V 原有語意。 */
+  unsigned mod = key == 29 ? 1 : key == 97 ? 2 : key == 125 ? 4 : key == 126 ? 8 : 0;
+  unsigned shift = key == KEY_LEFT_SHIFT ? 1 : key == KEY_RIGHT_SHIFT ? 2 : 0;
+  if (mod) clipboard_modifiers = down ? clipboard_modifiers | mod : clipboard_modifiers & ~mod;
+  if (shift) clipboard_shifts = down ? clipboard_shifts | shift : clipboard_shifts & ~shift;
+  if (down && context.open) {
+    context.open = false;
+    if (key == KEY_ESCAPE) return true;
+  }
+  enum WinId target = window_focus();
+  bool tty = target == WIN_TERMINAL || target == WIN_VAULT;
+  if (clipboard_modifiers && (key == 46 || key == 47) && editable(target) &&
+      (!tty || (key == 47 && (clipboard_shifts || (clipboard_modifiers & 12))))) {
+    if (down) clipboard_action(key == 47);
+    return true;
+  }
+  if (down && editable(target)) input_caret_reset();
   if (key==KEY_F4) { if(down)linux_open_panel(WIN_ACCOUNT); return true; }
   if (window_focus()==WIN_ACCOUNT) {
     if(down && key==KEY_ESCAPE)window_close(WIN_ACCOUNT);
@@ -897,7 +1106,10 @@ bool linux_surface_key(unsigned key, bool down) {
     } else if (key == KEY_ENTER || key == KEY_KP_ENTER) {
       if (network_focus == 0 && *network.wifi.name) net_page = NET_WIFI;
       if (network_focus == 1 && *network.cable.name) net_page = NET_CABLE;
-      if (network_focus == 2) wifi_setup = true;
+      if (network_focus == 2) {
+        wifi_setup = true;
+        wifi_field = WIFI_SSID;
+      }
     }
     desktop_invalidate();
     return true;
@@ -909,12 +1121,13 @@ bool linux_surface_key(unsigned key, bool down) {
   if(window_focus()==WIN_TERMINAL || window_focus()==WIN_VAULT)
     return terminal_key(window_focus()==WIN_VAULT,key,down);
   if(window_focus()==WIN_BROWSER)return browser_key(key,down);
-  if(window_focus()==WIN_PLANS && plan_editor() && down && (key==KEY_ENTER || key==KEY_KP_ENTER)){plan_submit();done();return true;}
+  if(window_focus()==WIN_PLANS && plan_editor() && down && (key==KEY_ENTER || key==KEY_KP_ENTER)){plan_submit();keyboard_hide();return true;}
   if (app_view_key(key, down))
     return true;
   bool monitor_input=window_focus()==WIN_MONITOR && monitor_editing();
   if(window_focus()==WIN_MONITOR && !monitor_input)return true;
-  if (mode != WIFI && !monitor_input && !bluetooth_input && !provider_input && !install_input)
+  bool wifi_input = window_focus() == WIN_WIFI;
+  if (!wifi_input && !monitor_input && !bluetooth_input && !provider_input && !install_input)
     return false;
   if (key == KEY_LEFT_SHIFT || key == KEY_RIGHT_SHIFT) {
     hw_shift = down;
@@ -923,12 +1136,15 @@ bool linux_surface_key(unsigned key, bool down) {
   if (!down)
     return true;
   if (key == KEY_ESCAPE) {
-    mode = CLOSED;
+    keyboard_hide();
+    wifi_field = WIFI_NO_FIELD;
     memset(pass, 0, sizeof pass);
     return true;
   }
   if (key == KEY_TAB) {
-    if(provider_input){provider_end_edit();done();}else if(monitor_input){if(!monitor_next())done();}else password_field = !password_field;
+    if(provider_input){provider_end_edit();keyboard_hide();}
+    else if(monitor_input){if(!monitor_next())keyboard_hide();}
+    else if(wifi_input) wifi_field = wifi_field == WIFI_SSID ? WIFI_PASSWORD : WIFI_SSID;
     return true;
   }
   if (key == KEY_ENTER || key == KEY_KP_ENTER) {
@@ -967,12 +1183,10 @@ void linux_draw_volume_feedback(int width) {
   label(x+150,y+12,value,0xeef5ff,1,x+200);
 }
 void linux_status_poll(void) {
+  clipboard_poll();
   apply_pending_brightness();
   bluetooth_poll();
   provider_poll();
-  if(mode==TYPING && window_focus()==WIN_INSTALL && !install_view_editing())done();
-  if(mode==TYPING && window_focus()==WIN_PROVIDER && !provider_editing())done();
-  if (mode == TYPING && window_focus() == WIN_BLUETOOTH && !bluetooth_editing()) done();
   terminal_poll(); browser_poll(); monitor_poll(); hardware_poll();
   app_view_poll();
   static uint64_t next;

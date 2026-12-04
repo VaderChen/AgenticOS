@@ -10,6 +10,7 @@ void bluetooth_draw(int width, int height);
 bool bluetooth_tap(int x, int y);
 bool bluetooth_key(unsigned key, bool down);
 bool bluetooth_editing(void);
+bool bluetooth_input_hit(int x, int y);
 void bluetooth_character(char c);
 bool bluetooth_submit(void);
 const char *bluetooth_caption(void);

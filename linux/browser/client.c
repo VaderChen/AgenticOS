@@ -707,7 +707,7 @@ bool browser_tap(int x, int y, int w, int h) {
     key_event(k, false);
     if (mod)
       key_event(mod, false);
-    return k == 'l';
+    return false;
   }
   if (fw && fh && x >= 0 && y >= 0 && h > 38 && w > 0) {
     unsigned px = (unsigned)x * fw / w, py = (unsigned)y * fh / (h - 38);

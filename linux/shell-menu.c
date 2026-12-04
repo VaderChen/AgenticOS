@@ -7,6 +7,7 @@
 #include "bluetooth-view.h"
 #include "graphics/client.h"
 #include "icons.h"
+#include "keyboard.h"
 #include "surface.h"
 #include <stdio.h>
 #include <sys/utsname.h>
@@ -20,7 +21,7 @@ static const struct Panel indicators[] = {
     {WIN_VOICE, IC_VOICE},       {WIN_ACCOUNT, IC_ACCOUNT},
     {WIN_USAGE, IC_USAGE},       {WIN_BLUETOOTH, IC_BLUETOOTH}, {WIN_WIFI, IC_WIFI},
     {WIN_VOLUME, IC_VOLUME}, {WIN_DISPLAY, IC_DISPLAY}, {WIN_POWER, IC_BATTERY}};
-enum { MENU_CONVERSATION=2, MENU_DESKTOP };
+enum { KEYBOARD_INDICATOR = 3, MENU_CONVERSATION=2, MENU_DESKTOP };
 static const struct Panel system_items[] = {{WIN_ABOUT, IC_INFO},
                                             {WIN_SETTINGS, IC_SETTINGS},
                                             [MENU_CONVERSATION] = {WIN_NONE, IC_CHAT},
@@ -57,6 +58,10 @@ static int keyboard_item = -1;
 static int first_indicator(int w) {
   return w - CLOCK_WIDTH - LENGTH(indicators) * ITEM_PITCH;
 }
+bool shell_keyboard_hit(int x, int w) {
+  int left = first_indicator(w) + KEYBOARD_INDICATOR * ITEM_PITCH;
+  return x >= left && x < left + ITEM_PITCH;
+}
 static void toggle_menu(void) {
   menu_open = !menu_open;
   keyboard_item = -1;
@@ -70,7 +75,7 @@ void shell_draw_bar(int w, const char *clock, bool wireless, int network, int ch
   for (int i = 0; i < LENGTH(indicators); ++i) {
     const struct Panel p = indicators[i];
     int left = first_indicator(w) + i * ITEM_PITCH;
-    if (window_focus() == p.id)
+    if (p.id == WIN_INPUT ? keyboard_visible() : window_focus() == p.id)
       rounded(left + 3, 2, ITEM_PITCH - 6, LINUX_STATUS_HEIGHT - 4, 8,
               0x55616c);
     int value = p.id == WIN_WIFI ? network : p.id == WIN_POWER ? charge : p.id == WIN_VOLUME ? volume : 0;
@@ -102,8 +107,13 @@ void shell_bar_tap(int x, int w) {
   menu_open = false;
   if (x >= w - CLOCK_WIDTH)
     linux_open_panel(WIN_TIME);
-  else if (x >= first_indicator(w))
-    linux_open_panel(indicators[(x - first_indicator(w)) / ITEM_PITCH].id);
+  else if (x >= first_indicator(w)) {
+    enum WinId id = indicators[(x - first_indicator(w)) / ITEM_PITCH].id;
+    if (id == WIN_INPUT)
+      keyboard_toggle();
+    else
+      linux_open_panel(id);
+  }
   desktop_invalidate();
 }
 void shell_draw_menu(void) {

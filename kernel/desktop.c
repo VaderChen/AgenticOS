@@ -1,5 +1,7 @@
 #ifdef AGENTICOS_LINUX
 #include "../linux/controls.h"
+#include "../linux/clipboard.h"
+#include "../linux/input-text.h"
 #include "../linux/display-size.h"
 #include "../linux/surface.h"
 #include "../linux/power.h"
@@ -47,6 +49,7 @@ static void canvas_viewport(int ox, int oy, int x, int y, int w, int h) {
 #ifdef AGENTICOS_LINUX
 static int pointer_x, pointer_y;
 static bool pointer_visible;
+static bool draft_focused;
 enum { CURSOR_HEIGHT = 16, CURSOR_WIDTH = CURSOR_HEIGHT / 2 };
 static bool cursor_on_surface;
 static bool cursor_covers(unsigned x,unsigned y,unsigned left,unsigned top) {
@@ -666,7 +669,7 @@ void row_label(int x, int y, int w, int h, const char *s, uint32_t rgb, int scal
     label(x + inset, y + (h - bottom - top) / 2, s, rgb, scale, x + w);
 }
 #endif
-struct TextExtent { int width, height; };
+struct TextExtent { int width, height, last_width; };
 static struct TextExtent wrapped_text(int x, int y, int limit, const char *s,
                                       int lo, int hi, uint32_t rgb) {
     int line = 0, widest = 0, row = y;
@@ -686,11 +689,19 @@ static struct TextExtent wrapped_text(int x, int y, int limit, const char *s,
             glyph(x + line, row, c, rgb, 1);
         line += step;
     }
-    return (struct TextExtent){line > widest ? line : widest, row - y + 20};
+    return (struct TextExtent){line > widest ? line : widest, row - y + 20, line};
 }
 int wrap(int x, int y, int right, const char *s, int lo, int hi, uint32_t rgb) {
     return y + wrapped_text(x, y, right - x, s, lo, hi, rgb).height;
 }
+#ifdef AGENTICOS_LINUX
+void desktop_wrap_input(int x, int y, int right, const char *text, int top, int bottom, bool focused) {
+    struct TextExtent size = wrapped_text(x, y, right - x, text, top, bottom, INK);
+    int caret_y = y + size.height - 23;
+    if (focused && caret_y >= top - 3 && caret_y + 19 <= bottom)
+        input_caret(clamp(x + size.last_width, x, right - 4), right, caret_y, 22, "");
+}
+#endif
 void button(int x, int y, int w, const char *s, bool primary) {
 #ifdef AGENTICOS_LINUX
     control_face(x, y, w, 32, primary);
@@ -850,6 +861,7 @@ unsigned desktop_animation_wait(uint64_t now, unsigned idle_ms) {
         return temp_until - current < idle_ms ? (unsigned)(temp_until - current) : idle_ms;
     }
     idle_ms = activity_wait(now, idle_ms);
+    idle_ms = input_caret_wait(now, idle_ms);
     if (!orb_at || !orb_visible()) return idle_ms;
     if (now>=orb_at) return 0;
     return orb_at-now<idle_ms ? (unsigned)(orb_at-now) : idle_ms;
@@ -937,7 +949,7 @@ static void draw_history(int left, int top, int right, int bottom) {
                 history[i].measured_width = pane_width;
                 history[i].measured_lang = lang;
             }
-            body[i] = (struct TextExtent){pane_width, history[i].measured_height};
+            body[i] = (struct TextExtent){.width = pane_width, .height = history[i].measured_height};
         }
         total += ROLE_HEIGHT + body[i].height + (user ? 2 * PAD_Y : 0) + MESSAGE_GAP;
     }
@@ -994,6 +1006,7 @@ static void draw_status_bar(void) {
 #endif
 static void draw(void) {
 #ifdef AGENTICOS_LINUX
+    input_caret_frame();
     activity_begin(hal.millis());
     begin_edges();
     layer=NULL;layer_count=layer_rgba=0;
@@ -1095,9 +1108,19 @@ static void draw(void) {
     if (draft[0]) {
         int lines = wrap(x + 12, 0, end - 10, draft, 1, 0, INK);
         int y = bottom + 42 - (lines > 40 ? lines - 40 : 0);
+#ifdef AGENTICOS_LINUX
+        desktop_wrap_input(x + 12, y, end - 10, draft, bottom + 40, bottom + 85,
+                           draft_focused && window_focus() == WIN_NONE);
+#else
         wrap(x + 12, y, end - 10, draft, bottom + 40, bottom + 85, INK);
-    } else
+#endif
+    } else {
         label(x + 12, bottom + 44, tr(T_draft), DIM, 1, end - 8);
+#ifdef AGENTICOS_LINUX
+        if (draft_focused && window_focus() == WIN_NONE)
+            input_caret(x + 12, end - 8, bottom + 39, 22, "");
+#endif
+    }
     if (ime && composing[0]) {
         char buf[160] = {0};
         candidate_label(buf, sizeof buf);
@@ -1361,6 +1384,22 @@ static void submit(void) {
 #ifdef AGENTICOS_LINUX
 void desktop_invalidate(void) { dirty = true; }
 char *desktop_editor(void) { return editor(); }
+char *desktop_clipboard_editor(void) {
+    enum WinId target = window_focus();
+    if (target == WIN_PLANS) return plan_editor();
+    if (target == WIN_CONSOLE || (target == WIN_APPS && app_opened())) return editor();
+    if (target == WIN_NONE && !busy && (advanced || console || (apps && app_opened())))
+        return editor();
+    return NULL;
+}
+void desktop_clipboard_paste(const char *text) {
+    char *out = desktop_clipboard_editor();
+    if (!out) return;
+    composing[0] = 0;
+    clipboard_append(out, DRAFT, text);
+    draft_focused = true;
+    dirty = true;
+}
 
 bool desktop_cangjie(void) { return ime; }
 
@@ -1373,13 +1412,27 @@ bool desktop_edit_hit(int x, int y) {
         return y >= height - 90 && y < height - 45;
     if (apps)
         return app_opened() && y >= height - 130 && y < height - 85;
-    return y >= height - 149 && y < height - 50;
+    bool hit = y >= height - 149 && y < height - 50;
+    if (hit) draft_focused = true;
+    return hit;
+}
+void linux_pointer_context(void) {
+    if (pointer_y < LINUX_STATUS_HEIGHT || power_waiting() || screen_guard_active() ||
+        *deleting_id || mode_menu || held)
+        return;
+    linux_context_menu(pointer_x, pointer_y - LINUX_STATUS_HEIGHT, width, height);
+    dirty = true;
 }
 static void pointer_event(int x, int y, bool pressed) {
     pointer_x = clamp(x, 0, width - 1);
     pointer_y = clamp(y, 0, height + LINUX_STATUS_HEIGHT - 1);
     if (y < LINUX_STATUS_HEIGHT) {
-        if (power_waiting() || screen_guard_active()) { held = pressed; return; }
+        if (power_waiting()) { held = pressed; return; }
+        if (screen_guard_active()) {
+            if (pressed && !held) linux_locked_status_tap(x, width);
+            held = pressed;
+            return;
+        }
         if (pressed && !held) {
             linux_status_tap(x, width);
             dirty = true;
@@ -1448,6 +1501,7 @@ void on_mouse(int dx, int dy, bool pressed) {
     if (!click)
         return;
 #ifdef AGENTICOS_LINUX
+    if (window_focus() == WIN_NONE) draft_focused = false;
     if (linux_surface_tap(mx, my, width, height)) {
         dirty = true;
         return;
@@ -1725,8 +1779,15 @@ void on_key(unsigned scan, bool down) {
         c ^= 32;
     if (length(editor()) >= DRAFT - 1)
         set_status("full");
-    else if (c >= 32 && c < 127)
+    else if (c >= 32 && c < 127) {
+#ifdef AGENTICOS_LINUX
+        if (window_focus() == WIN_NONE) {
+            draft_focused = true;
+            input_caret_reset();
+        }
+#endif
         append_unicode(editor(), DRAFT, c);
+    }
 }
 void on_frame(char type, const char *text) {
     if(type!=',')dirty=true;
@@ -1876,6 +1937,7 @@ static void present_screen(void) {
     }
 #ifdef AGENTICOS_LINUX
     if(!linux_screen_awake())return;
+    input_caret_tick(now);
     if (power_waiting()) power_poll();
     else linux_status_poll();
     bool animation_only=false;

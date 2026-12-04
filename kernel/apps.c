@@ -119,6 +119,8 @@ static void invoke(int i) {
 #ifdef AGENTICOS_LINUX
 #include "../linux/surface.h"
 #include "../linux/controls.h"
+#include "../linux/input-text.h"
+#include "../linux/surface.h"
 #endif
 static void app_status(int x, int y, int right, const char *status) {
 #ifdef AGENTICOS_LINUX
@@ -183,9 +185,19 @@ void app_draw(int w, int h, const char *status, const char *candidates) {
     if (input[0]) {
         int lines = wrap(x + 10, 0, end - 12, input, 1, 0, INK);
         int yy = h - 140 - (lines > 40 ? lines - 40 : 0);
+#ifdef AGENTICOS_LINUX
+        desktop_wrap_input(x + 10, yy, end - 12, input, h - 140, h - 96,
+                           desktop_clipboard_editor() == input);
+#else
         wrap(x + 10, yy, end - 12, input, h - 140, h - 96, INK);
-    } else
+#endif
+    } else {
         label(x + 10, h - 135, tr(T_app_draft), DIM, 1, end);
+#ifdef AGENTICOS_LINUX
+        if (desktop_clipboard_editor() == input)
+            input_caret(x + 10, end - 12, h - 139, 22, "");
+#endif
+    }
     if (*candidates)
         label(x + 10, h - 100, candidates, ACCENT, 1, end);
     int bw = (end - x - 82) / 3;

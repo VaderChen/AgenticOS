@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "controls.h"
+#include "input-text.h"
 #include "bluetooth-view.h"
 #include "monitor-view.h"
 #include "shell-menu.h"
@@ -385,6 +386,8 @@ static void draw_prompt(int w) {
   if (bluetooth_editing()) {
     control_field(18, y, w-36, 44, true);
     label(30,y+14,bluetooth_caption(),INK,1,w-28);
+    if (window_focus() == WIN_BLUETOOTH)
+      input_caret(30, w-28, y+9, 24, bluetooth_caption());
     control(EDIT,18,y,w-36,44,prompt.token);
     y += 62;
   } else if (*prompt.value) {
@@ -521,13 +524,21 @@ static bool act(enum Action action, const char *id) {
   desktop_invalidate();
   return false;
 }
-bool bluetooth_tap(int x, int y) {
+static const struct Control *hit_control(int x, int y) {
   for (size_t i = 0; i < control_count; ++i) {
     const struct Control *c = &controls[i];
     if (x >= c->x && x < c->x+c->w && y >= c->y && y < c->y+c->h)
-      return act(c->action,c->target);
+      return c;
   }
-  return false;
+  return NULL;
+}
+bool bluetooth_input_hit(int x, int y) {
+  const struct Control *c = hit_control(x, y);
+  return bluetooth_editing() && c && c->action == EDIT;
+}
+bool bluetooth_tap(int x, int y) {
+  const struct Control *c = hit_control(x, y);
+  return c && act(c->action, c->target);
 }
 bool bluetooth_key(unsigned key, bool down) {
   if (!down) return true;

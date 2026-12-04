@@ -3,6 +3,7 @@
 
 void shell_draw_bar(int width, const char *clock, bool wireless, int network, int charge, int volume);
 void shell_bar_tap(int x, int width);
+bool shell_keyboard_hit(int x, int width);
 void shell_draw_menu(void);
 bool shell_menu_tap(int x, int y);
 bool shell_menu_key(unsigned key, bool down);

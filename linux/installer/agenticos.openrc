@@ -11,6 +11,14 @@ error_log=/var/log/agenticos.log
 depend() { need localmount; after modules; }
 start_pre() {
     mkdir -p "$HOME"
+    # ARM64 改用與目前核心 ABI 相符的模組，實體裝置不載入。
+    if [ ! -c /dev/vboxuser ] &&
+       grep -qis '^pci:v000080EEd0000CAFE' /sys/bus/pci/devices/*/modalias; then
+        modprobe vboxguest 2>/dev/null || {
+            module="/opt/agenticos/vbox/$(uname -r)/vboxguest.ko"
+            [ ! -f "$module" ] || insmod "$module" 2>/dev/null || :
+        }
+    fi
     if [ -e /proc/self/ns/user ] && command -v fuse2fs >/dev/null && [ ! -c /dev/fuse ]; then
         modprobe fuse 2>/dev/null || :
     fi

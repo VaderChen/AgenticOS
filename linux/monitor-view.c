@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "controls.h"
+#include "input-text.h"
 #include "monitor-view.h"
 #include "process-view.h"
 #include "icons.h"
@@ -223,6 +224,9 @@ void monitor_open(void) {
     start(false);
 }
 bool monitor_editing(void) { return form && !saving; }
+const char *monitor_copy_text(void) {
+  return monitor_editing() && field != 3 ? fields[field] : NULL;
+}
 const char *monitor_caption(void) { return tr(captions[field]); }
 void monitor_character(char ch) {
   if (!monitor_editing())
@@ -438,6 +442,8 @@ static void draw_form(int w) {
     if (!*value && i == 1)
       value = ipmi ? "bmc.example.org:623" : "https://bmc.example.org";
     label(x + 8, y + 29, value, *fields[i] ? INK : DIM, 1, x + cell - 8);
+    if (i == field && monitor_editing() && window_focus() == WIN_MONITOR)
+      input_caret(x + 8, x + cell - 8, y + 26, 22, *fields[i] ? value : "");
   }
   if (ipmi) {
     label(left, 232, tr(T_monitor_cipher), DIM, 1, w - 20);
@@ -781,10 +787,22 @@ void monitor_draw(int w, int h) {
     linux_icon(IC_DOWN, right - 36, h - 32, 22, ACCENT, 0);
   }
 }
+bool monitor_focus_input(int x, int y, int w) {
+  if (!monitor_editing() || y < 130 || (y - 130) % 62 >= 34) return false;
+  int middle = w / 2;
+  int column = x >= middle;
+  int left = 18 + column * (middle - 4);
+  int index = (y - 130) / 62 * 2 + column;
+  if (x < left || x >= left + middle - 32 || index >= (ipmi ? 4 : 5)) return false;
+  field = index;
+  desktop_invalidate();
+  return true;
+}
 bool monitor_tap(int x, int y, int w, int h) {
   if (form) {
     if (saving)
       return false;
+    if (monitor_focus_input(x, y, w)) return true;
     if (y < 42 && x < 52) {
       forget_form();
       start(false);
