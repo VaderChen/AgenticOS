@@ -486,7 +486,7 @@ fn disconnected_foreground_reply_restores_the_question_and_links_tool_evidence()
 }
 
 #[test]
-fn model_failure_keeps_the_question_and_continuation_verifies_a_completed_change() -> Result<()> {
+fn consecutive_model_failures_keep_the_questions_and_verify_a_completed_change() -> Result<()> {
     use crate::wire::write_frame;
     use serde_json::json;
 
@@ -527,9 +527,25 @@ fn model_failure_keeps_the_question_and_continuation_verifies_a_completed_change
                                 .as_str()
                                 .is_some_and(|msg| msg.contains("list_tool_results"))
                     }));
+                    return Ok(Round {
+                        text: String::new(),
+                        items: vec![
+                            json!({"type":"function_call","namespace":"system","name":"stat",
+                                "call_id":"check","arguments":r#"{"path":"/project"}"#}),
+                        ],
+                    });
+                }
+                5 => return Err(fault("interrupted")),
+                6 => {
+                    let questions = input
+                        .iter()
+                        .filter(|item| item["role"] == "user")
+                        .map(|item| item["content"].as_str().unwrap())
+                        .collect::<Vec<_>>();
+                    assert_eq!(questions, ["建立工作區資料夾", "請繼續", "請再接續"]);
                     "retry"
                 }
-                5 => {
+                7 => {
                     assert!(input.iter().any(|v| {
                         v["call_id"] == "retry"
                             && v["output"]
@@ -606,6 +622,18 @@ fn model_failure_keeps_the_question_and_continuation_verifies_a_completed_change
         b'r',
         &format!("{id}\tok\tdirectory /project bytes=0"),
     )?;
+    wait_frame(&mut peer, |f| f.0 == b'S' && f.1 == "interrupted")?;
+    assert!(!dir.path().join("pending-reply.json").exists());
+
+    write_frame(&mut peer, b'Q', "請再接續")?;
+    let sent = wait_frame(&mut peer, |f| f.0 == b'R')?.1;
+    let (id, command) = sent.split_once('\t').unwrap();
+    assert_eq!(command, "stat\t/project\t");
+    write_frame(
+        &mut peer,
+        b'r',
+        &format!("{id}\tok\tdirectory /project bytes=0"),
+    )?;
     assert_eq!(
         wait_frame(&mut peer, |f| f.0 == b'R' || f.0 == b'K')?.0,
         b'K'
@@ -615,8 +643,10 @@ fn model_failure_keeps_the_question_and_continuation_verifies_a_completed_change
 
     for _ in 0..2 {
         let store = Store::open(dir.path())?;
-        assert_eq!(store.desktop.observations.len(), 1);
+        assert_eq!(store.desktop.observations.len(), 2);
         assert_eq!(store.desktop.observations[0].call, "first");
+        assert_eq!(store.desktop.observations[1].call, "check");
+        assert!(store.desktop.active()?.unanswered_runs().is_empty());
         let messages = &store.desktop.active()?.messages;
         assert_eq!(
             messages
@@ -626,6 +656,7 @@ fn model_failure_keeps_the_question_and_continuation_verifies_a_completed_change
             [
                 ("user", "建立工作區資料夾"),
                 ("user", "請繼續"),
+                ("user", "請再接續"),
                 ("assistant", "已查驗資料夾。")
             ]
         );

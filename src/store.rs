@@ -35,13 +35,23 @@ pub struct Thread {
     pub messages: Vec<Message>,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_saved_run: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unanswered_runs: Vec<String>,
 }
 impl Thread {
-    pub(crate) fn unanswered_run(&self) -> Option<&str> {
-        self.messages
+    pub(crate) fn unanswered_runs(&self) -> &[String] {
+        if !self
+            .messages
             .last()
-            .filter(|message| message.role == "user")?;
-        self.last_saved_run.as_deref()
+            .is_some_and(|message| message.role == "user")
+        {
+            return &[];
+        }
+        if self.unanswered_runs.is_empty() {
+            // 舊存檔只有最後一次保存的識別碼。
+            return self.last_saved_run.as_slice();
+        }
+        &self.unanswered_runs
     }
 }
 #[derive(Serialize, Deserialize)]
@@ -475,6 +485,14 @@ impl Store {
         if new_title {
             thread.title = pending.question.content.chars().take(28).collect();
         }
+        let next_unanswered = if answer.is_none() {
+            let mut runs = thread.unanswered_runs().to_vec();
+            runs.push(pending.run.clone());
+            runs
+        } else {
+            Vec::new()
+        };
+        let previous_unanswered = std::mem::replace(&mut thread.unanswered_runs, next_unanswered);
         let previous_run = thread.last_saved_run.replace(pending.run);
         thread.messages.push(pending.question);
         if let Some(answer) = answer {
@@ -489,6 +507,7 @@ impl Store {
                 let thread = &mut self.desktop.threads[index];
                 thread.messages.truncate(previous_len);
                 thread.last_saved_run = previous_run;
+                thread.unanswered_runs = previous_unanswered;
                 if new_title {
                     thread.title.clear();
                 }
@@ -646,7 +665,22 @@ mod tests {
         fs::write(&path, staged)?;
         reopened.recover_reply()?;
         assert_eq!(reopened.desktop.active()?.messages.len(), 1);
-        let next = reopened.begin_reply(thread, question("繼續"))?;
+        // 舊版只有最後一次執行的識別碼，升級後仍可沿用。
+        reopened.update(|desktop| {
+            desktop.threads[0].unanswered_runs.clear();
+            Ok(())
+        })?;
+        assert_eq!(
+            reopened.desktop.active()?.unanswered_runs(),
+            std::slice::from_ref(&pending.run)
+        );
+        let interrupted = reopened.begin_reply(thread.clone(), question("繼續"))?;
+        reopened.recover_reply()?;
+        assert_eq!(
+            reopened.desktop.active()?.unanswered_runs(),
+            &[pending.run, interrupted.run]
+        );
+        let next = reopened.begin_reply(thread, question("再次接續"))?;
         let staged = fs::read(&path)?;
         reopened.finish_reply(next, "新回覆".into())?;
         drop(reopened);
@@ -655,9 +689,11 @@ mod tests {
         fs::write(&path, staged)?;
         let completed = Store::open(dir.path())?;
         let messages = &completed.desktop.active()?.messages;
-        assert_eq!(messages.len(), 3);
+        assert_eq!(messages.len(), 4);
         assert_eq!(messages[1].content, "繼續");
-        assert_eq!(messages[2].content, "新回覆");
+        assert_eq!(messages[2].content, "再次接續");
+        assert_eq!(messages[3].content, "新回覆");
+        assert!(completed.desktop.active()?.unanswered_runs().is_empty());
         assert!(!path.exists());
         Ok(())
     }

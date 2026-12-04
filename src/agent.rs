@@ -705,11 +705,14 @@ impl<'a> Agent<'a> {
             json!({"type": "namespace", "name": name, "description": description, "tools": tools})
         }).collect()
     }
-    fn unanswered_run(&self) -> Option<&str> {
+    fn unanswered_runs(&self) -> &[String] {
         if self.temporary.is_some() {
-            return None;
+            return &[];
         }
-        self.store.desktop.active().ok()?.unanswered_run()
+        self.store
+            .desktop
+            .active()
+            .map_or(&[], |thread| thread.unanswered_runs())
     }
 
     fn prior_observation(&self, call_id: &str) -> Option<&Observation> {
@@ -1308,21 +1311,37 @@ impl<'a> Agent<'a> {
         } else {
             &self.store.desktop.observations
         };
+        let unanswered = self.unanswered_runs();
         records
             .iter()
             .rev()
-            .take_while(|old| old.run == self.run)
+            .take_while(|old| !unanswered.is_empty() || old.run == self.run)
+            .filter(|old| {
+                old.thread == self.thread && (old.run == self.run || unanswered.contains(&old.run))
+            })
             .find_map(|old| {
-                if old.name != "create_plan" || old.arguments != signature {
+                if old.name != "create_plan" || old.arguments != signature || old.not_dispatched {
                     return None;
                 }
                 let mut result: Value = serde_json::from_str(&old.result).ok()?;
-                if result["plan"].as_str().is_none() || !result["execution_state"].is_null() {
+                if !result["execution_state"].is_null() {
                     return None;
                 }
+                let id = result["plan"].as_str()?;
+                let plan = self
+                    .store
+                    .desktop
+                    .plans
+                    .iter()
+                    .find(|plan| plan.id == id && plan.thread == self.thread)?;
+                result["state"] = json!(plan.state);
                 result["execution_state"] = json!("already_applied");
                 result["dispatched"] = json!(false);
                 result["previous_call_id"] = json!(old.call);
+                if old.run != self.run {
+                    result["previous_result_ref"] =
+                        json!(format!("history:{}:{}", old.run, old.call));
+                }
                 Some(result)
             })
     }
@@ -1366,9 +1385,8 @@ impl<'a> Agent<'a> {
         } else {
             &self.store.desktop.observations
         };
-        let unanswered = self.unanswered_run();
-        let related_run =
-            |old: &Observation| old.run == self.run || unanswered == Some(old.run.as_str());
+        let unanswered = self.unanswered_runs();
+        let related_run = |old: &Observation| old.run == self.run || unanswered.contains(&old.run);
         let prior = records
             .iter()
             .rev()
@@ -1697,13 +1715,18 @@ impl<'a> Agent<'a> {
         if shortened {
             self.revealed.insert("read_conversation".into());
         }
-        let prior_evidence = self.unanswered_run().is_some_and(|run| {
-            self.store
+        let unanswered = self.unanswered_runs();
+        let prior_evidence = !unanswered.is_empty()
+            && self.store
                 .desktop
                 .observations
-                .last()
-                .is_some_and(|record| record.run == run)
-        });
+                .iter()
+                .rev()
+                .any(|record| {
+                    record.thread == self.thread
+                        && !record.not_dispatched
+                        && unanswered.contains(&record.run)
+                });
         if prior_evidence {
             self.revealed.insert("list_tool_results".into());
         }
@@ -1747,7 +1770,7 @@ impl<'a> Agent<'a> {
             };
             if prior_evidence && !final_only {
                 directive.get_or_insert_with(String::new).push_str(
-                    " The previous question was interrupted. If the user is continuing it, use list_tool_results to inspect recorded outcomes before repeating any work.",
+                    " One or more preceding questions were interrupted. If the user is continuing them, use list_tool_results to inspect recorded outcomes before repeating any work.",
                 );
             }
             if shortened || retried_context {
@@ -2502,6 +2525,71 @@ mod tests {
             agent.execute(&next, &mut crate::hardware::Pages::default())?;
             assert_eq!(agent.store.desktop.plans.len(), 3);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn interrupted_plan_is_reused_with_its_current_state_after_reopen() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let thread = store.desktop.current.clone();
+        let (socket, _peer) = UnixStream::pair()?;
+        let mut wire = Wire::new(socket)?;
+        let question = |text: &str| Message {
+            role: "user".into(),
+            content: text.into(),
+        };
+        let plan_call = |id: &str| {
+            Call::deserialize(&json!({
+                "type":"function_call", "namespace":"desktop", "name":"create_plan",
+                "call_id":id, "arguments":r#"{"goal":"盤點磁碟"}"#
+            }))
+        };
+        let mut hardware = crate::hardware::Pages::default();
+
+        let first = store.begin_reply(thread.clone(), question("建立計畫"))?;
+        Agent::new(&mut store, &mut wire, &Value::Null, &[])
+            .with_run(&first.run)
+            .execute(&plan_call("created")?, &mut hardware)?;
+        store.recover_reply()?;
+        let original_plan = store.desktop.plans[0].id.clone();
+
+        let second = store.begin_reply(thread.clone(), question("接著檢查"))?;
+        let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[]).with_run(&second.run);
+        let check = Call::deserialize(&json!({"type":"function_call","namespace":"desktop",
+            "name":"local_time","call_id":"clock","arguments":"{}"}))?;
+        agent.execute(&check, &mut hardware)?;
+        agent.flush_observations()?;
+        drop(agent);
+        store.recover_reply()?;
+        store.update(|d| d.plans[0].command("pause"))?;
+        drop(store);
+
+        let mut store = Store::open(dir.path())?;
+        assert_eq!(
+            store.desktop.active()?.unanswered_runs(),
+            &[first.run.clone(), second.run]
+        );
+        let final_reply = store.begin_reply(thread, question("請續答"))?;
+        let output = Agent::new(&mut store, &mut wire, &Value::Null, &[])
+            .with_run(&final_reply.run)
+            .execute(&plan_call("resume")?, &mut hardware)?;
+        let result: Value = serde_json::from_str(output["output"].as_str().unwrap())?;
+        assert_eq!(result["plan"], original_plan);
+        assert_eq!(result["state"], "paused");
+        assert_eq!(result["execution_state"], "already_applied");
+        assert_eq!(result["dispatched"], false);
+        assert_eq!(
+            result["previous_result_ref"],
+            format!("history:{}:created", first.run)
+        );
+        assert_eq!(store.desktop.plans.len(), 1);
+        assert_eq!(store.desktop.observations.len(), 2);
+
+        store.finish_reply(final_reply, "已找到原有計畫。".into())?;
+        Agent::new(&mut store, &mut wire, &Value::Null, &[])
+            .execute(&plan_call("another-plan")?, &mut hardware)?;
+        assert_eq!(store.desktop.plans.len(), 2);
         Ok(())
     }
 
