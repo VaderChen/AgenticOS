@@ -26,7 +26,7 @@ static const struct Panel system_items[] = {{WIN_ABOUT, IC_INFO},
                                             {WIN_SETTINGS, IC_SETTINGS},
                                             [MENU_CONVERSATION] = {WIN_NONE, IC_CHAT},
                                             [MENU_DESKTOP] = {WIN_NONE, IC_DISPLAY},
-                                            {WIN_APPS, IC_APPS},
+                                            {WIN_FILES, IC_FOLDER}, {WIN_APPS, IC_APPS},
                                             {WIN_PLANS, IC_PLAN}, {WIN_BROWSER, IC_BROWSER},
                                             {WIN_TERMINAL, IC_CONSOLE}, {WIN_MONITOR, IC_MONITOR}, {WIN_HARDWARE, IC_INFO}, {WIN_CONSOLE, IC_CONSOLE}, {WIN_OTA, IC_RELOAD},
                                             {WIN_POWER_ACTIONS, IC_POWER}};
@@ -50,7 +50,7 @@ enum {
   MENU_X = 7,
   MENU_Y = 4,
   MENU_WIDTH = 216,
-  MENU_ROW = 41,
+  MENU_ROW = 38,
   MENU_PAD = 6
 };
 static bool menu_open;
@@ -252,11 +252,12 @@ void shell_settings_tap(enum WinId id, int x, int y, int w) {
   }
 }
 
-static const struct Panel dock[]={{WIN_APPS,IC_APPS},{WIN_BROWSER,IC_BROWSER},{WIN_TERMINAL,IC_CONSOLE},{WIN_PLANS,IC_PLAN}};
+static const struct Panel dock[]={{WIN_FILES,IC_FOLDER},{WIN_APPS,IC_APPS},{WIN_BROWSER,IC_BROWSER},{WIN_TERMINAL,IC_CONSOLE},{WIN_PLANS,IC_PLAN}};
 void shell_draw_dock(int h){
-  const unsigned colors[]={0x2763a8,0x176f79,0x354149,0x695895};
-  rounded(12,h-61,200,51,14,0xcad0d8);
-  rounded(12,h-63,200,51,14,0xf6f8fb);
+  const unsigned colors[]={0x43709f,0x2763a8,0x176f79,0x354149,0x695895};
+  const int width=12+47*LENGTH(dock);
+  rounded(12,h-61,width,51,14,0xcad0d8);
+  rounded(12,h-63,width,51,14,0xf6f8fb);
   for(int i=0;i<LENGTH(dock);i++){
     int x=23+i*47;
     rounded(x,h-57,37,35,9,colors[i]);linux_icon(dock[i].icon,x+6,h-52,25,PAPER,0);
@@ -264,7 +265,7 @@ void shell_draw_dock(int h){
   }
 }
 bool shell_dock_tap(int x,int y,int h){
-  if(x<18||x>=207||y<h-64||y>h-8)return false;
+  if(x<18||x>=18+47*LENGTH(dock)||y<h-64||y>h-8)return false;
   int i=(x-18)/47;if(i>=LENGTH(dock))return false;
   linux_open_panel(dock[i].id);return true;
 }

@@ -12,11 +12,13 @@
 #include "graphics/damage.h"
 #include "graphics/orb-raster.h"
 #include "monitor-view.h"
+#include "files-view.h"
 #include "surface.h"
 #include "power.h"
 #include "webview/client.h"
 #include "terminal.h"
 #include "vault-view.h"
+#include "windows.h"
 #include <errno.h>
 #include <dirent.h>
 #include <fcntl.h>
@@ -159,14 +161,14 @@ static void idle(void) {
   /* 傳輸工作每輪有讀取上限。已進入使用者空間的後續資料不會再次觸發 POLLIN。 */
   bool desktop_active = screen_awake && !power_waiting();
   int webview_fd = desktop_active ? webview_descriptor() : -1;
-  enum { GRAPHICS = 7, FIRST_INPUT };
+  enum { GRAPHICS = 7, FIRST_INPUT = 9 };
   struct pollfd waiters[FIRST_INPUT + sizeof inputs / sizeof inputs[0]] = {
       {STDIN_FILENO, POLLIN, 0}, {webview_fd, webview_events(), 0},
       {screen_awake ? terminal_fd(false) : -1, POLLIN, 0}, {input_watch, POLLIN, 0},
       {screen_awake ? browser_update_fd() : -1, POLLIN, 0},
       {desktop_active ? monitor_fd() : -1, POLLIN, 0},
       {desktop_active ? vault_view_fd() : -1, POLLIN, 0},
-      {graphics_event_fd(), POLLIN, 0}};
+      {graphics_event_fd(), POLLIN, 0}, {desktop_active ? files_fd() : -1, POLLIN, 0}};
   for (unsigned i = 0; i < input_count; i++)
     waiters[i + FIRST_INPUT] = (struct pollfd){inputs[i].fd, POLLIN, 0};
   uint64_t current=now();
@@ -287,6 +289,8 @@ static void poll_inputs(void) {
             inputs[i].dx += e.value;
           if (e.code == REL_Y)
             inputs[i].dy += e.value;
+          if (e.code == REL_WHEEL && window_focus() == WIN_FILES && !screen_guard_active())
+            files_scroll(e.value < 0 ? 3 : e.value > 0 ? -3 : 0);
           inputs[i].updated = true;
         } else if (e.type == EV_SYN && e.code == SYN_REPORT &&
                    inputs[i].updated) {

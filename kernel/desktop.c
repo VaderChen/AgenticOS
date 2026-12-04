@@ -15,6 +15,7 @@
 #include "../linux/windows.h"
 #include "../linux/app-view.h"
 #include "../linux/plan-view.h"
+#include "../linux/files-view.h"
 #include "../linux/graphics/damage.h"
 #include "../linux/graphics/pixels.h"
 #endif
@@ -1196,6 +1197,7 @@ static void home_draw(void) {
 }
 static char *editor(void) {
 #ifdef AGENTICOS_LINUX
+    if (window_focus()==WIN_FILES && files_editor()) return files_editor();
     if (window_focus()==WIN_PLANS && plan_editor()) return plan_editor();
 #endif
 #ifdef AGENTICOS_LINUX
@@ -1696,6 +1698,7 @@ void desktop_invalidate(void) { dirty = true; }
 char *desktop_editor(void) { return editor(); }
 char *desktop_clipboard_editor(void) {
     enum WinId target = window_focus();
+    if (target == WIN_FILES) return files_editor();
     if (target == WIN_PLANS) return plan_editor();
     if (target == WIN_CONSOLE || (target == WIN_APPS && app_opened())) return editor();
     if (target == WIN_NONE && !busy && (advanced || console || (apps && app_opened())))
@@ -1750,6 +1753,11 @@ bool desktop_commit_input(void) {
     commit_choice(0);
     dirty = true;
     return true;
+}
+void desktop_discard_input(void) {
+    reset_ime(ime);
+    input_caret_reset();
+    dirty = true;
 }
 void desktop_input_preview(char *buf, size_t cap) { candidate_label(buf, cap); }
 unsigned desktop_key_legend(char c) {
@@ -2092,6 +2100,10 @@ void on_key(unsigned scan, bool down) {
     }
     if (!down)
         return;
+    bool files_input = false;
+#ifdef AGENTICOS_LINUX
+    files_input = window_focus() == WIN_FILES && files_editor();
+#endif
     debug("input:key");
     dirty = true;
     if (scan==KEY_F10 && advanced) { desktop_set_mode(false); return; }
@@ -2104,7 +2116,7 @@ void on_key(unsigned scan, bool down) {
     }
     if (scan == KEY_ESCAPE && stop_reply())
         return;
-    if (!advanced && !apps && !console && home_reading()) {
+    if (!files_input && !advanced && !apps && !console && home_reading()) {
         int step=home_read_bottom()-home_read_top()-44;
         switch (scan) {
         case KEY_PAGEUP: response_scroll-=step; return;
@@ -2113,7 +2125,7 @@ void on_key(unsigned scan, bool down) {
         case KEY_DOWN: response_scroll+=20; return;
         }
     }
-    if (busy && !(recording && scan == KEY_F3))
+    if (busy && !files_input && !(recording && scan == KEY_F3))
         return;
     if (scan == KEY_F9) {
         console = !console;
@@ -2194,14 +2206,14 @@ void on_key(unsigned scan, bool down) {
         details = false;
         return;
     }
-    if (busy && !recording)
+    if (busy && !recording && !files_input)
         return;
-    if (!advanced && !apps && !console
+    if (!files_input && !advanced && !apps && !console
 #ifdef AGENTICOS_LINUX
         && linux_edit_target()==0 && !(window_focus()==WIN_PLANS && plan_editor())
 #endif
     ) return;
-    if (apps && !app_opened())
+    if (!files_input && apps && !app_opened())
         return;
     if (scan == KEY_ENTER) {
         submit();

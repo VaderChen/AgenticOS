@@ -186,6 +186,24 @@ brightness_unavailable	Brightness control unavailable	無法調整螢幕亮度	�
 delete_thread	Delete this conversation?	刪除這段對話？	この会話を削除しますか？	이 대화를 삭제할까요?
 delete_permanent	Deleted messages cannot be recovered.	刪除後無法復原訊息。	削除したメッセージは復元できません。	삭제한 메시지는 복구할 수 없습니다.
 cancel_action	Cancel	取消	キャンセル	취소
+files_title	Files	檔案	ファイル	파일
+files_home	Home folder	個人資料夾	ホームフォルダ	홈 폴더
+files_root	File system	檔案系統	ファイルシステム	파일 시스템
+files_parent	Up	上一層	上へ	위로
+files_new	New folder	新增資料夾	新規フォルダ	새 폴더
+files_rename	Rename	更名	名前を変更	이름 변경
+files_name	Name	名稱	名前	이름
+files_confirm	Save	儲存	保存	저장
+files_empty	This folder is empty.	這個資料夾是空的。	このフォルダは空です。	이 폴더가 비어 있습니다.
+files_truncated	Showing the beginning of the file.	目前顯示檔案開頭。	ファイルの先頭を表示しています。	파일의 시작 부분을 표시합니다.
+files_permission	Access denied.	沒有存取權限。	アクセス権がありません。	접근 권한이 없습니다.
+files_missing	The item is no longer available.	這個項目已不存在。	項目が見つかりません。	항목을 찾을 수 없습니다.
+files_exists	That name is already in use.	這個名稱已有人使用。	この名前はすでに使われています。	이미 사용 중인 이름입니다.
+files_not_directory	This location is not a folder.	這個位置不是資料夾。	この場所はフォルダではありません。	이 위치는 폴더가 아닙니다.
+files_unsupported	A text preview is unavailable for this item.	這個項目無法預覽為文字。	この項目のテキストプレビューは利用できません。	이 항목의 텍스트 미리 보기를 사용할 수 없습니다.
+files_change_unsupported	The file system does not support this operation.	檔案系統不支援此操作。	ファイルシステムはこの操作に対応していません。	파일 시스템이 이 작업을 지원하지 않습니다.
+files_invalid	Enter a valid name or path.	請輸入有效的名稱或路徑。	有効な名前またはパスを入力してください。	유효한 이름이나 경로를 입력하세요.
+files_io	The file operation could not finish.	無法完成檔案操作。	ファイル操作を完了できませんでした。	파일 작업을 완료할 수 없습니다.
 delete_action	Delete	刪除	削除	삭제
 speech_rate	Speaking rate	朗讀語速	読み上げ速度	읽기 속도
 voice_settings	Voice settings	語音設定	音声設定	음성 설정

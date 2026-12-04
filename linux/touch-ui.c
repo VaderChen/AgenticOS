@@ -23,6 +23,7 @@
 #include "installer/ota-view.h"
 #include "network-status.h"
 #include "plan-view.h"
+#include "files-view.h"
 #include "browser/client.h"
 #include "surface.h"
 #include "windows.h"
@@ -243,6 +244,9 @@ static void keyboard_accept(void) {
     provider_end_edit();
   } else if (focus == WIN_BLUETOOTH && bluetooth_editing()) {
     if (!bluetooth_submit()) return;
+  } else if (focus == WIN_FILES && files_editor()) {
+    files_accept();
+    if (files_editor()) return;
   } else if (focus == WIN_MONITOR && monitor_editing()) {
     if (monitor_next()) return;
   } else if (focus == WIN_WIFI && wifi_field != WIFI_NO_FIELD) {
@@ -297,6 +301,7 @@ void linux_open_panel(enum WinId id) {
   if (id == WIN_POWER_ACTIONS) power_panel_open();
   if (id==WIN_MONITOR) monitor_open();
   if (id == WIN_HARDWARE) hardware_open();
+  if (id == WIN_FILES) files_open();
   if (id == WIN_PROVIDER && !window_get(id)->open) provider_open(install_view_active());
   if (id == WIN_DEVELOPMENT) development_open();
   if (id == WIN_OTA) ota_view_open();
@@ -490,6 +495,7 @@ static void network_column(const struct NetLink *link, bool wireless, int x, int
   }
 }
 static void window_content(enum WinId id, int w, int h) {
+  if (id == WIN_FILES) { files_draw(w,h); return; }
   if (id == WIN_POWER_ACTIONS) { power_panel_draw(w); return; }
   if (id == WIN_PROVIDER) { provider_draw(w,h); return; }
   if (id == WIN_DEVELOPMENT) { development_draw(w,h); return; }
@@ -631,6 +637,11 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
   if (id == WIN_INSTALL) { install_view_tap(x,y,w,h); return; }
   if (id == WIN_BLUETOOTH) { bluetooth_tap(x, y); return; }
   if (id == WIN_HARDWARE) { hardware_tap(x, y, w, h); return; }
+  if (id == WIN_FILES) {
+    files_tap(x,y,w,h);
+    if (!files_editor()) keyboard_hide();
+    return;
+  }
   if(id==WIN_MONITOR){monitor_tap(x,y,w,h);return;}
   if(id==WIN_PLANS){plan_view_tap(x,y,w,h);return;}
   if(id==WIN_BROWSER){if(browser_tap(x,y,w,h))keyboard_toggle();return;}
@@ -774,6 +785,7 @@ static void clipboard_action(bool paste) {
 }
 static bool context_field(enum WinId id, int x, int y, int w, int h) {
   switch (id) {
+  case WIN_FILES: return files_editor() && inside(x,y,18,64,w-36,38);
   case WIN_PROVIDER: return provider_focus_input(x, y, w);
   case WIN_INSTALL: return install_view_focus_input(x, y, w);
   case WIN_MONITOR: return monitor_focus_input(x, y, w);
@@ -1074,6 +1086,18 @@ bool linux_surface_key(unsigned key, bool down) {
   }
   if (shell_menu_key(key, down))
     return true;
+  if (target == WIN_FILES) {
+    if (files_editor() && (key == KEY_ENTER || key == KEY_KP_ENTER)) {
+      if (down) keyboard_accept();
+      return true;
+    }
+    if (key == KEY_ESCAPE || !files_editor()) {
+      bool handled = files_key(key, down);
+      if (down && !files_editor()) keyboard_hide();
+      return handled;
+    }
+    return false;
+  }
   if (window_focus() == WIN_POWER_ACTIONS) { power_panel_key(key,down); return true; }
   if (key == KEY_F8 && down) {
     window_open(WIN_APPS);
@@ -1184,7 +1208,7 @@ void linux_status_poll(void) {
   apply_pending_brightness();
   bluetooth_poll();
   provider_poll();
-  terminal_poll(); vault_view_poll(); browser_poll(); monitor_poll(); hardware_poll();
+  terminal_poll(); vault_view_poll(); browser_poll(); monitor_poll(); hardware_poll(); files_poll();
   app_view_poll();
   static uint64_t next;
   uint64_t t = hal.millis();

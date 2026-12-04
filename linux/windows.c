@@ -1,4 +1,5 @@
 #include "windows.h"
+#include "files-view.h"
 #include "installer/provider-view.h"
 #include "monitor-view.h"
 #include "hardware-view.h"
@@ -50,6 +51,7 @@ const char *window_title(enum WinId id) {
   if (id == WIN_ABOUT)
     return tr(T_about);
   switch (id) {
+  case WIN_FILES: return tr(T_files_title);
   case WIN_MONITOR: return tr(T_monitor);
   case WIN_DEVELOPMENT: return tr(T_dev_tools);
   case WIN_PROVIDER: return tr(T_provider_title);
@@ -178,7 +180,7 @@ void window_open(enum WinId id) {
   if (!p->open) {
     bool large = id == WIN_INSTALL || id == WIN_WIFI || id == WIN_BLUETOOTH || id == WIN_APPS || id == WIN_CONSOLE ||
                  id == WIN_CONTENT || id == WIN_PLANS || id == WIN_TERMINAL || id == WIN_VAULT ||
-                 id == WIN_BROWSER || id == WIN_MONITOR || id == WIN_HARDWARE;
+                 id == WIN_BROWSER || id == WIN_MONITOR || id == WIN_HARDWARE || id == WIN_FILES;
     p->w = large ? sw - 88 : id == WIN_SETTINGS ? 512 : 340;
     p->h = large                                     ? sh - 68
            : id == WIN_SETTINGS                      ? 428
@@ -203,6 +205,10 @@ void window_open(enum WinId id) {
 }
 void window_close(enum WinId id) {
   if (id == WIN_PROVIDER && !provider_close()) return;
+  if (id == WIN_FILES) {
+    if (window_focus() == id && files_editor()) desktop_discard_input();
+    files_close();
+  }
   windows[id].open = windows[id].minimized = windows[id].maximized = false;
   if (id == WIN_MONITOR) monitor_close();
   if (id == WIN_HARDWARE) hardware_close();

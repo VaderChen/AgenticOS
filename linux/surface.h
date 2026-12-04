@@ -67,6 +67,7 @@ unsigned desktop_input_count(void), desktop_input_option(void);
 const char *desktop_input_name(unsigned index);
 void desktop_select_input(unsigned index);
 bool desktop_commit_input(void), desktop_zhuyin_keyboard(void);
+void desktop_discard_input(void);
 void desktop_input_preview(char *buf, size_t cap);
 unsigned desktop_key_legend(char key);
 void desktop_cancel_input_shift(void), desktop_reset_input_keys(void);

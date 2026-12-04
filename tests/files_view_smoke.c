@@ -1,0 +1,161 @@
+/* 用正式畫布和非特權子程序測試檔案視窗。測試容器需有自己的 agenticos 帳號及示範目錄。 */
+#undef NDEBUG
+#include "../linux/files-view.c"
+#include "../linux/font.h"
+#include <assert.h>
+#include <poll.h>
+#include <sys/stat.h>
+#include <time.h>
+
+enum { WIDTH = 960, HEIGHT = 600 };
+static uint32_t screen[WIDTH * HEIGHT], resolved[WIDTH * HEIGHT];
+void occlusion_begin(uint32_t *, int, int);
+void occlusion_finish(uint32_t *);
+
+static uint64_t milliseconds(void) {
+  struct timespec time;
+  assert(!clock_gettime(CLOCK_MONOTONIC, &time));
+  return (uint64_t)time.tv_sec * 1000 + (uint64_t)time.tv_nsec / 1000000;
+}
+const Hardware hal = {.millis = milliseconds};
+void hardware_close(void) {}
+void bluetooth_close(void) {}
+void app_view_close(void) {}
+void browser_close(void) {}
+void terminal_close(bool vault) { assert(!vault); }
+void vault_view_close(void) {}
+void process_view_reset(void) {}
+bool provider_close(void) { return true; }
+bool power_waiting(void) { return false; }
+const char *app_view_title(void) { return ""; }
+bool app_view_prepare_web(int w, int h) { (void)w; (void)h; return false; }
+bool keyboard_visible(void) { return false; }
+char *plan_editor(void) { return NULL; }
+int linux_edit_target(void) { return 0; }
+bool app_opened(void) { return false; }
+char *app_input(void) { return NULL; }
+char *console_input(void) { return NULL; }
+void app_language_changed(void) {}
+
+static void finish(void) {
+  uint64_t until = milliseconds() + 6000;
+  while (child > 0 && milliseconds() < until) {
+    struct pollfd event = {files_fd(), POLLIN, 0};
+    poll(&event, 1, 20);
+    files_poll();
+  }
+  assert(child == 0 && files_fd() == -1);
+}
+
+static void draw(enum WinId id, int w, int h) {
+  assert(id == WIN_FILES);
+  files_draw(w, h);
+}
+
+static void render(const char *name) {
+  occlusion_begin(screen, WIDTH, HEIGHT);
+  windows_draw(draw);
+  occlusion_finish(resolved);
+  if (!name) return;
+  FILE *output = fopen(name, "wb");
+  assert(output);
+  fprintf(output, "P6\n%d %d\n255\n", WIDTH, HEIGHT);
+  for (size_t i=0; i<WIDTH*HEIGHT; i++) {
+    unsigned rgb=resolved[i];
+    fputc(rgb>>16&255,output); fputc(rgb>>8&255,output); fputc(rgb&255,output);
+  }
+  assert(!fclose(output));
+}
+
+static void select_name(const char *name) {
+  const struct Window *w = window_get(WIN_FILES);
+  for (int i = 0; i < files->count; i++) {
+    if (strcmp(name, files->entries[i].name)) continue;
+    if (i >= files->visible) {
+      assert(i - files->visible + 1 <= last_row());
+      files_scroll(i - files->visible + 1);
+      render(NULL);
+    }
+    files_tap(200, TOP + (i - files->top) * ROW + 12, w->w - 4, w->h - 40);
+    assert(files->selection == i);
+    return;
+  }
+  assert(!"找不到測試檔案");
+}
+
+int main(int argc, char **argv) {
+  assert(argc == 2);
+  const char *home = argv[1];
+  linux_font_load("/usr/share/fonts/agenticos");
+  desktop_set_language(1);
+  assert(desktop_input_count() == 4 && !strcmp(desktop_input_name(3), "智慧注音"));
+  desktop_select_input(3);
+  assert(desktop_input_option() == 3);
+  windows_size(WIDTH, HEIGHT - LINUX_STATUS_HEIGHT);
+  window_open(WIN_FILES);
+  files_open();
+  assert(files_fd() >= 0);
+  finish();
+  assert(!files->notice && !strcmp(files->dir, home) && files->total > PAGE);
+  assert(files->entries[0].kind == 'd');
+  render(getenv("AOS_FILES_SCREENSHOT"));
+
+  select_name("Documents");
+  files_key(KEY_ENTER, true);
+  finish();
+  assert(strstr(files->dir, "/Documents") && files->count == 4);
+  render(NULL);
+  select_name("01-筆記.txt");
+  files_key(KEY_ENTER, true);
+  finish();
+  assert(files->view == TEXT && strstr(files->text, "測試文字") && !files->truncated);
+  render(NULL);
+  files_key(KEY_ESCAPE, true);
+  select_name("04-連結");
+  files_key(KEY_ENTER, true);
+  finish();
+  assert(files->view == TEXT && strstr(files->text, "測試文字"));
+  files_key(KEY_ESCAPE, true);
+  select_name("02-受限.txt");
+  files_key(KEY_ENTER, true);
+  finish();
+  assert(files->view == BROWSER && files->notice == T_files_permission);
+  select_name("01-筆記.txt");
+  files_key(KEY_F2, true);
+  assert(files_editor());
+  snprintf(files_editor(), PATH_MAX, "03-已存在.txt");
+  files_accept();
+  finish();
+  assert(files->notice == T_files_exists && files_editor());
+  snprintf(files_editor(), PATH_MAX, "中文檔名.txt");
+  files_accept();
+  finish();
+  assert(files->view == BROWSER && !files->notice);
+  select_name("中文檔名.txt");
+  char path[PATH_MAX];
+  assert(make_path("中文檔名.txt", path, sizeof path));
+  struct stat entry;
+  assert(!stat(path, &entry) && entry.st_uid != 0);
+
+  const struct Window *w = window_get(WIN_FILES);
+  render(NULL);
+  /* 以視窗內的按鈕建立目錄，檢查磁碟上的擁有者。 */
+  files_tap(364, w->h - 70, w->w - 4, w->h - 40);
+  assert(files->view == NEW_FOLDER && files_editor());
+  snprintf(files_editor(), PATH_MAX, "新資料夾");
+  files_accept();
+  finish();
+  assert(make_path("新資料夾", path, sizeof path));
+  assert(!stat(path, &entry) && S_ISDIR(entry.st_mode) && entry.st_uid != 0);
+
+  files_key(KEY_HOME, true);
+  finish();
+  render(NULL);
+  while (files->top < last_row()) files_scroll(files->visible);
+  files_scroll(files->visible);
+  finish();
+  assert(files->start == PAGE && files->count > 0);
+  files_key(KEY_ESCAPE, true);
+  assert(!files && !window_get(WIN_FILES)->open);
+  puts("檔案視窗、權限、分頁、UTF-8 文字預覽、新增資料夾及更名通過。");
+}

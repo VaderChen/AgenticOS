@@ -131,6 +131,8 @@ static void raster(Pen p, enum Icon id, int val) {
   case IC_BACK: PATH(14,4,6,12,14,20);break;
   case IC_RELOAD: PATH(20,10,18,6,13,4,8,5,4,9,4,15,8,20,15,20,19,17); PATH(20,4,20,10,14,10);break;
   case IC_BROWSER: oval(p,12,12,9,9); PATH(16,7,14,14,8,17,10,10,16,7);break;
+  case IC_FOLDER: PATH(3,6,10,6,12,8,21,8,21,19,3,19,3,6);break;
+  case IC_FILE: PATH(6,3,14,3,19,8,19,21,6,21,6,3); PATH(14,3,14,8,19,8);break;
   case IC_CHAT:
     PATH(4, 4, 18, 4, 21, 7, 21, 15, 18, 18, 10, 18, 5, 22, 5, 18, 3, 16, 3, 7,
          4, 4);

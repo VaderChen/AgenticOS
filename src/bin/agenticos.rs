@@ -1,5 +1,8 @@
 #[path = "agenticos/ota.rs"]
 mod ota;
+#[cfg(target_os = "linux")]
+#[path = "agenticos/files.rs"]
+mod files;
 use agenticos::{
     auth::Api,
     machine::{Arch, Guest},
@@ -24,6 +27,10 @@ impl Drop for NotifyOnExit {
 }
 
 fn launch() -> Result<()> {
+    #[cfg(target_os = "linux")]
+    if env::args_os().nth(1).is_some_and(|arg| arg == "--files") {
+        return files::run(env::args_os().skip(2).collect());
+    }
     let mut arch = Arch::native();
     let mut linux = false;
     let mut args = env::args().skip(1);
@@ -45,6 +52,8 @@ fn launch() -> Result<()> {
                     "AgenticOS\n  --linux-desktop   啟動 Linux 原生桌面\n  --arch X64|ARM64    選擇客體架構，預設 {}",
                     Arch::native().name()
                 );
+                #[cfg(target_os = "linux")]
+                println!("  --files COMMAND    瀏覽與管理 Linux 檔案");
                 return Ok(());
             }
             "-arch" | "--arch" => arch = args.next().context("缺少架構名稱")?.parse()?,

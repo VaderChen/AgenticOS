@@ -27,6 +27,7 @@ enum {
     KEY_KP_ENTER = 96,
     KEY_RIGHT_CTRL = 97,
     KEY_RIGHT_ALT = 100,
+    KEY_HOME = 102,
     KEY_UP = 103,
     KEY_PAGEUP = 104,
     KEY_LEFT = 105,

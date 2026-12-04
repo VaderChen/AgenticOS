@@ -69,6 +69,8 @@ bool provider_close(void) { return true; }
 bool power_waiting(void) { return false; }
 void terminal_close(void) {}
 void vault_view_close(void) {}
+void files_close(void) {}
+char *files_editor(void) { return NULL; }
 
 static void draw_content(enum WinId id, int w, int h) {
   ++calls[id];

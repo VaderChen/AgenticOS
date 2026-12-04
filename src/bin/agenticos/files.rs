@@ -1,0 +1,285 @@
+//! 桌面檔案管理員和終端機共用的 Linux 檔案操作。
+use rustix::fs::{CWD, RenameFlags, renameat_with};
+use std::{
+    ffi::{OsStr, OsString},
+    fs::{self, OpenOptions},
+    io::{self, ErrorKind, Read, Write},
+    os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+    path::{Component, Path, PathBuf},
+};
+
+const PAGE: usize = 24;
+const PREVIEW: usize = 8192;
+const USAGE: &str = "用法：agenticos --files list [目錄 [起始項目]] | open 路徑 | preview 路徑 | mkdir 路徑 | rename 路徑 新名稱";
+
+struct Entry {
+    name: OsString,
+    kind: char,
+    size: u64,
+}
+
+fn listing(path: &Path, start: usize, out: &mut impl Write, ui: bool) -> io::Result<()> {
+    let path = fs::canonicalize(path)?;
+    let mut entries = Vec::new();
+    for result in fs::read_dir(&path)? {
+        let item = result?;
+        let kind = match item.file_type() {
+            Ok(kind) => kind,
+            Err(err) if err.kind() == ErrorKind::NotFound => continue,
+            Err(err) => return Err(err),
+        };
+        let (kind, size) = if kind.is_dir() {
+            ('d', 0)
+        } else if kind.is_file() {
+            let size = match item.metadata() {
+                Ok(metadata) => metadata.len(),
+                Err(err) if err.kind() == ErrorKind::NotFound => continue,
+                Err(err) => return Err(err),
+            };
+            ('f', size)
+        } else if kind.is_symlink() {
+            ('l', 0)
+        } else {
+            ('o', 0)
+        };
+        entries.push(Entry {
+            name: item.file_name(),
+            kind,
+            size,
+        });
+    }
+    entries.sort_unstable_by(|a, b| (a.kind != 'd', &a.name).cmp(&(b.kind != 'd', &b.name)));
+    let total = entries.len();
+    let start = start.min(total.saturating_sub(1) / PAGE * PAGE);
+    if ui {
+        writeln!(
+            out,
+            "L\t{}\t{start}\t{total}\t{}",
+            hex(path.as_os_str()),
+            label(path.as_os_str())
+        )?;
+    } else {
+        writeln!(
+            out,
+            "{} · {}–{} / {total}",
+            label(path.as_os_str()),
+            start + usize::from(total > 0),
+            (start + PAGE).min(total)
+        )?;
+    }
+    for entry in entries.into_iter().skip(start).take(PAGE) {
+        let name = label(&entry.name);
+        if ui {
+            writeln!(
+                out,
+                "{}\t{}\t{}\t{name}",
+                entry.kind,
+                entry.size,
+                hex(&entry.name)
+            )?;
+        } else {
+            writeln!(out, "{}\t{}\t{name}", entry.kind, entry.size)?;
+        }
+    }
+    if !ui && start + PAGE < total {
+        writeln!(out, "下一頁從 {} 開始", start + PAGE)?;
+    }
+    Ok(())
+}
+
+fn label(value: &OsStr) -> String {
+    value
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_control() { '�' } else { c })
+        .collect()
+}
+
+fn hex(value: &OsStr) -> String {
+    let raw = value.as_bytes();
+    let digits = b"0123456789abcdef";
+    let mut result = String::with_capacity(raw.len() * 2);
+    for byte in raw {
+        result.push(digits[(byte >> 4) as usize].into());
+        result.push(digits[(byte & 15) as usize].into());
+    }
+    result
+}
+
+fn preview(path: &Path, out: &mut impl Write, ui: bool) -> io::Result<()> {
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(ErrorKind::Unsupported.into());
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(ErrorKind::Unsupported.into());
+    }
+    let mut bytes = Vec::new();
+    file.take((PREVIEW + 1) as u64).read_to_end(&mut bytes)?;
+    let truncated = bytes.len() > PREVIEW;
+    bytes.truncate(PREVIEW);
+    let text = match std::str::from_utf8(&bytes) {
+        Ok(text) => text,
+        Err(err) if err.error_len().is_none() && truncated => {
+            std::str::from_utf8(&bytes[..err.valid_up_to()]).expect("有效 UTF-8 前綴")
+        }
+        Err(_) => return Err(ErrorKind::InvalidData.into()),
+    };
+    if text
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    if ui {
+        writeln!(out, "V\t{}", u8::from(truncated))?;
+    }
+    out.write_all(text.as_bytes())?;
+    if truncated && !ui {
+        writeln!(out, "\n只顯示開頭 {PREVIEW} 位元組")?;
+    }
+    Ok(())
+}
+
+fn rename(path: &Path, name: &OsStr) -> io::Result<()> {
+    let mut parts = Path::new(name).components();
+    if parts.next() != Some(Component::Normal(name))
+        || parts.next().is_some()
+        || path.file_name().is_none()
+    {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    if path.file_name() == Some(name) {
+        return fs::symlink_metadata(path).map(|_| ());
+    }
+    // 由核心在同一個操作檢查名稱衝突，避免更名覆蓋同時新建的檔案。
+    let destination: PathBuf = path.with_file_name(name);
+    renameat_with(CWD, path, CWD, &destination, RenameFlags::NOREPLACE).map_err(io::Error::from)
+}
+
+fn execute(args: &[OsString], out: &mut impl Write, ui: bool) -> io::Result<()> {
+    let invalid = || io::Error::new(ErrorKind::InvalidInput, USAGE);
+    match args {
+        [cmd] if cmd == "list" => listing(Path::new("."), 0, out, ui),
+        [cmd, path] if cmd == "list" => listing(Path::new(path), 0, out, ui),
+        [cmd, path, start] if cmd == "list" => {
+            let start = start
+                .to_str()
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(invalid)?;
+            listing(Path::new(path), start, out, ui)
+        }
+        [cmd, path] if cmd == "preview" => preview(Path::new(path), out, ui),
+        [cmd, path] if cmd == "open" => {
+            let path = fs::canonicalize(path)?;
+            if fs::metadata(&path)?.is_dir() {
+                listing(&path, 0, out, ui)
+            } else {
+                preview(&path, out, ui)
+            }
+        }
+        [cmd, path] if cmd == "mkdir" => {
+            fs::create_dir(path)?;
+            if ui {
+                writeln!(out, "D")?;
+            }
+            Ok(())
+        }
+        [cmd, path, name] if cmd == "rename" => {
+            rename(Path::new(path), name)?;
+            if ui {
+                writeln!(out, "D")?;
+            }
+            Ok(())
+        }
+        _ => Err(invalid()),
+    }
+}
+
+pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
+    let ui = args.first().is_some_and(|arg| arg == "--ui");
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    let result = execute(&args[usize::from(ui)..], &mut out, ui);
+    match result {
+        Err(err) if ui => {
+            let status = match err.kind() {
+                ErrorKind::PermissionDenied => "permission",
+                ErrorKind::AlreadyExists => "exists",
+                ErrorKind::NotFound => "missing",
+                ErrorKind::NotADirectory => "not_directory",
+                ErrorKind::InvalidData | ErrorKind::Unsupported => "unsupported",
+                ErrorKind::InvalidInput => "invalid",
+                _ => "io",
+            };
+            writeln!(out, "E\t{status}")?;
+        }
+        result => result?,
+    }
+    out.flush()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::ffi::OsStringExt;
+
+    #[test]
+    fn browsing_and_renaming_preserve_names_and_never_replace_a_file() -> io::Result<()> {
+        let home = tempfile::tempdir()?;
+        let initial = home.path().join("報告.txt");
+        let collision = home.path().join("保留.txt");
+        fs::write(&initial, "內容")?;
+        fs::write(&collision, "保留")?;
+        fs::create_dir(home.path().join("文件"))?;
+        let raw = OsString::from_vec(vec![b'x', b'\n', 0xff]);
+        fs::write(home.path().join(&raw), "raw")?;
+        let mut wire = Vec::new();
+        listing(home.path(), 0, &mut wire, true)?;
+        let view = std::str::from_utf8(&wire).unwrap();
+        assert!(view.lines().nth(1).unwrap().starts_with("d\t"));
+        assert!(view.contains("\t780aff\tx��\n"));
+        assert_eq!(
+            rename(&initial, OsStr::new("保留.txt")).unwrap_err().kind(),
+            ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read_to_string(&collision)?, "保留");
+        rename(&initial, OsStr::new("新名稱.txt"))?;
+        assert_eq!(fs::read_to_string(home.path().join("新名稱.txt"))?, "內容");
+        assert_eq!(
+            rename(&collision, OsStr::new("../保留.txt"))
+                .unwrap_err()
+                .kind(),
+            ErrorKind::InvalidInput
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn preview_caps_text_without_cutting_utf8_or_opening_special_files() -> io::Result<()> {
+        let home = tempfile::tempdir()?;
+        let path = home.path().join("large.txt");
+        fs::write(&path, "測".repeat(PREVIEW))?;
+        let mut wire = Vec::new();
+        preview(&path, &mut wire, true)?;
+        assert!(wire.starts_with(b"V\t1\n"));
+        assert!(std::str::from_utf8(&wire).is_ok());
+        assert!(wire.len() < PREVIEW + 4);
+        let link = home.path().join("link");
+        std::os::unix::fs::symlink(path, &link)?;
+        assert_eq!(
+            preview(&link, &mut wire, true).unwrap_err().kind(),
+            ErrorKind::Unsupported
+        );
+        let binary = home.path().join("image");
+        fs::write(&binary, b"a\0b")?;
+        assert_eq!(
+            preview(&binary, &mut wire, true).unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
+        Ok(())
+    }
+}
