@@ -121,12 +121,16 @@ int main(void) {
   assert(current.count == 2 && current.rows[0].pid == 1);
   process_view_tap(250, LIST_Y + STEP + 1, 186, 880, 620);
   assert(detail_pid == 3 && detail_start == 123);
-  assert(!open_signal_dialog());
+  assert(!open_signal_dialog(true));
   deliver("BEGIN");
   deliver("P\tactions\t0");
-  assert(!open_signal_dialog());
+  assert(!open_signal_dialog(true));
   deliver("P\tactions\t1");
-  assert(open_signal_dialog() && signal_choice == SIGNAL_CANCEL && process_view_back());
+  assert(open_signal_dialog(true) && signal_choice == SIGNAL_CANCEL && signal_suspend == SIGNAL_CANCEL);
+  assert(process_view_back());
+  deliver("P\tsuspend\t1");
+  assert(open_signal_dialog(true) && signal_choice == SIGNAL_CANCEL && signal_suspend == SIGNAL_STOP);
+  assert(process_view_back());
   assert(!process_view_confirming() && detail_pid == 3);
   for (int i = 1; i <= 5000; ++i) {
     char line[150];
@@ -136,7 +140,7 @@ int main(void) {
   assert(snapshot()->count == 2);
   deliver("END");
   assert(current.count == 5000 && current.rows[2].start != detail_start);
-  assert(!open_signal_dialog());
+  assert(!open_signal_dialog(true));
   process_view_tap(190, 19, 186, 880, 620);
   process_view_tap(190, HEAD_Y + 10, 186, 880, 620);
   for (int j = 0; j < 5000; ++j) assert(current.rows[j].pid == (unsigned)(5000 - j));

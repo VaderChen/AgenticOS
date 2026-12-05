@@ -176,6 +176,9 @@ fn sample(
     }
     if let Some(available) = actions {
         writeln!(out, "P\tactions\t{}", u8::from(available))?;
+        if available {
+            writeln!(out, "P\tsuspend\t1")?;
+        }
     }
     out.flush()?;
     for (index, pid) in pids.into_iter().enumerate() {
@@ -575,10 +578,15 @@ mod tests {
             at: Instant::now() - Duration::from_secs(2),
         });
         let mut buf = Vec::new();
-        let last = sample(dir.path(), 100, 4, &last, None, &mut buf)?;
+        let last = sample(dir.path(), 100, 4, &last, Some(true), &mut buf)?;
+        let resources = if cfg!(target_os = "linux") {
+            "P\tresources\t1\n"
+        } else {
+            ""
+        };
         assert_eq!(
             String::from_utf8(buf)?,
-            "BEGIN\nP\t431\t56\t2\tS\t3\t-2\t-1\t0\t8\t3\ta) b\nEND\n"
+            format!("BEGIN\n{resources}P\tactions\t1\nP\tsuspend\t1\nP\t431\t56\t2\tS\t3\t-2\t-1\t0\t8\t3\ta) b\nEND\n")
         );
         let mut buf = Vec::new();
         sample(dir.path(), 100, 4, &last, None, &mut buf)?;
@@ -627,12 +635,13 @@ mod tests {
         let rows: Vec<_> = output
             .lines()
             .filter_map(|line| {
-                let fields: Vec<_> = line.split('\t').collect();
-                (fields[0] == "P").then(|| (fields[1], fields[7].parse::<i64>().unwrap()))
+                let mut fields = line.strip_prefix("P\t")?.split('\t');
+                let pid = fields.next()?.parse::<u32>().ok()?;
+                Some((pid, fields.nth(5).unwrap().parse::<i64>().unwrap()))
             })
             .collect();
-        assert_eq!(&rows[..4], &[("20", 0), ("30", -1), ("40", -1), ("60", -1)]);
-        assert_eq!(rows[4].0, "80");
+        assert_eq!(&rows[..4], &[(20, 0), (30, -1), (40, -1), (60, -1)]);
+        assert_eq!(rows[4].0, 80);
         assert!(rows[4].1 > 0);
         Ok(())
     }

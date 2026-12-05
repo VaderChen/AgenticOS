@@ -50,15 +50,27 @@ static struct {
   int capacity, collapsed_count, collapsed_capacity, root, count, matches, match_index;
   bool enabled, topology_dirty, projection_dirty, failed;
 } tree;
-enum SignalChoice { SIGNAL_CANCEL, SIGNAL_TERM, SIGNAL_KILL, SIGNAL_CHOICES };
+enum SignalChoice { SIGNAL_CANCEL, SIGNAL_STOP, SIGNAL_CONTINUE, SIGNAL_TERM, SIGNAL_KILL, SIGNAL_CHOICES };
+static const struct {
+  const char *command;
+  unsigned label, receipt;
+  enum Icon icon;
+} signal_options[SIGNAL_CHOICES] = {
+  [SIGNAL_CANCEL]={NULL,T_cancel_action,0,IC_BACK},
+  [SIGNAL_STOP]={"stop",T_proc_signal_stop,T_proc_signal_stop_sent,IC_PAUSE},
+  [SIGNAL_CONTINUE]={"cont",T_proc_signal_continue,T_proc_signal_continue_sent,IC_PLAY},
+  [SIGNAL_TERM]={"term",T_proc_signal_term,T_proc_signal_term_sent,IC_CLOSE},
+  [SIGNAL_KILL]={"kill",T_proc_signal_kill,T_proc_signal_kill_sent,IC_POWER},
+};
 static int signal_choice = -1;
-static bool actions_available;
+static enum SignalChoice signal_suspend;
+static bool actions_available, suspend_available;
 static struct {
   unsigned pid, notice;
   uint64_t start, deadline;
   pid_t child;
   int fd;
-  bool forced;
+  enum SignalChoice choice;
   size_t used;
   char reply[64];
 } action = {.fd=-1};
@@ -135,7 +147,7 @@ void process_view_reset(void) {
   free(incoming.rows);
   current = incoming = (struct Snapshot){0};
   committed = incomplete = false;
-  actions_available = false;
+  actions_available = suspend_available = false;
   signal_choice = -1;
   action.notice = 0;
   detail_pid = first = 0;
@@ -189,6 +201,10 @@ bool process_view_append(char *record) {
   }
   if (!strcmp(record,"P\tactions\t1") || !strcmp(record,"P\tactions\t0")) {
     actions_available = record[10] == '1';
+    return true;
+  }
+  if (!strcmp(record,"P\tsuspend\t1")) {
+    suspend_available = true;
     return true;
   }
   struct Process p = {.cpu = -1};
@@ -668,6 +684,16 @@ void process_view_poll_resources(void) {
 static bool can_signal(const struct Process *p) {
   return actions_available && !action.child && p && p->pid > 1 && p->state && p->state != 'Z';
 }
+static enum SignalChoice suspend_choice(const struct Process *p) {
+  if (!suspend_available || !can_signal(p) || p->state == 't') return SIGNAL_CANCEL;
+  return p->state == 'T' ? SIGNAL_CONTINUE : SIGNAL_STOP;
+}
+static bool signal_enabled(enum SignalChoice choice,const struct Process *p) {
+  if (choice == SIGNAL_CANCEL) return true;
+  if (choice == SIGNAL_STOP || choice == SIGNAL_CONTINUE)
+    return signal_suspend == choice && suspend_choice(p) == choice;
+  return can_signal(p);
+}
 int process_view_action_fd(void) { return action.fd; }
 bool process_view_action_pending(void) { return action.child > 0; }
 bool process_view_confirming(void) { return signal_choice >= 0; }
@@ -677,7 +703,7 @@ static unsigned signal_receipt(void) {
     {"changed",T_proc_signal_changed}, {"gone",T_proc_gone}, {"permission",T_proc_signal_denied},
     {"unsupported",T_proc_signal_unsupported}, {"io",T_proc_signal_failed}, {"invalid",T_proc_signal_failed}
   };
-  if (!strcmp(action.reply,"SIGNAL\tsent\n")) return action.forced ? T_proc_signal_kill_sent : T_proc_signal_term_sent;
+  if (!strcmp(action.reply,"SIGNAL\tsent\n")) return signal_options[action.choice].receipt;
   if (strncmp(action.reply,"SIGNAL\t",7)) return T_proc_signal_unknown;
   for (size_t i = 0; i < sizeof replies/sizeof *replies; ++i) {
     size_t length = strlen(replies[i].code);
@@ -715,15 +741,22 @@ void process_view_poll_action(void) {
   action.child = 0;
   desktop_invalidate();
 }
-static bool open_signal_dialog(void) {
-  if (!can_signal(detail_process())) return false;
+static bool open_signal_dialog(bool manage) {
+  const struct Process *p = detail_process();
+  if (!can_signal(p)) return false;
+  signal_suspend = manage ? suspend_choice(p) : SIGNAL_CANCEL;
   signal_choice = SIGNAL_CANCEL;
   desktop_invalidate();
   return true;
 }
 static void choose_signal(enum SignalChoice choice) {
+  if (!signal_enabled(choice,detail_process())) {
+    signal_choice = SIGNAL_CANCEL;
+    desktop_invalidate();
+    return;
+  }
   signal_choice = -1;
-  if (choice != SIGNAL_CANCEL && can_signal(detail_process())) {
+  if (choice != SIGNAL_CANCEL) {
     char pid[16], start[24];
     snprintf(pid,sizeof pid,"%u",detail_pid);
     snprintf(start,sizeof start,"%" PRIu64,detail_start);
@@ -731,9 +764,9 @@ static void choose_signal(enum SignalChoice choice) {
     action.start = detail_start;
     action.used = 0;
     action.reply[0] = 0;
-    action.forced = choice == SIGNAL_KILL;
+    action.choice = choice;
     action.notice = 0;
-    char *args[] = {"agenticos-monitor","process-signal",pid,start,action.forced ? "kill" : "term","--ui",NULL};
+    char *args[] = {"agenticos-monitor","process-signal",pid,start,(char *)signal_options[choice].command,"--ui",NULL};
     pid_t child = monitor_start_cli(args,&action.fd);
     if (child > 0) {
       action.child = child;
@@ -893,7 +926,7 @@ bool process_view_key(unsigned key,bool reverse,int h) {
       select_process(visible_process(0));
       return true;
     }
-    if (key == KEY_DELETE) return open_signal_dialog();
+    if (key == KEY_DELETE || key == KEY_F7) return open_signal_dialog(key == KEY_F7);
     if (!can_inspect(detail_process())) return false;
     if (key == KEY_TAB || key == KEY_LEFT || key == KEY_RIGHT) {
       if (key == KEY_LEFT) resources.choice = RESOURCE_FILES;
@@ -912,8 +945,12 @@ bool process_view_key(unsigned key,bool reverse,int h) {
   if (key == KEY_ESCAPE || key == KEY_BACKSPACE) choose_signal(SIGNAL_CANCEL);
   else if (key == KEY_ENTER || key == KEY_KP_ENTER || key == KEY_SPACE)
     choose_signal((enum SignalChoice)signal_choice);
-  else if ((key == KEY_TAB || key == KEY_LEFT || key == KEY_RIGHT) && can_signal(detail_process())) {
-    signal_choice = (signal_choice+((key == KEY_LEFT || (key == KEY_TAB && reverse)) ? SIGNAL_CHOICES-1 : 1))%SIGNAL_CHOICES;
+  else if (key == KEY_TAB || key == KEY_LEFT || key == KEY_RIGHT) {
+    const struct Process *p = detail_process();
+    int step = key == KEY_LEFT || (key == KEY_TAB && reverse) ? SIGNAL_CHOICES-1 : 1;
+    do {
+      signal_choice = (signal_choice+step)%SIGNAL_CHOICES;
+    } while (!signal_enabled((enum SignalChoice)signal_choice,p));
     desktop_invalidate();
   }
   return true;
@@ -930,28 +967,37 @@ static void detail_cell(int x, int y, int right, const char *key, const char *va
   label(x, y + 23, value, INK, 1, right);
 }
 static struct ControlRect signal_button(int x,int h) { return (struct ControlRect){x,h-44,144,36}; }
-static struct ControlRect choice_button(int x,int right,int choice) {
-  int stride = (right-x-24)/SIGNAL_CHOICES;
-  return (struct ControlRect){x+12+choice*stride,154,stride-6,36};
+static struct ControlRect choice_button(int x,int right,enum SignalChoice choice) {
+  bool two_rows = signal_suspend != SIGNAL_CANCEL;
+  int stride = (right-x-24)/(two_rows ? 2 : 3);
+  int column, y = 154;
+  if (two_rows) {
+    column = choice != SIGNAL_CANCEL && choice != SIGNAL_TERM;
+    if (choice == SIGNAL_TERM || choice == SIGNAL_KILL) y += 44;
+  } else {
+    column = choice == SIGNAL_CANCEL ? 0 : choice == SIGNAL_TERM ? 1 : 2;
+  }
+  return (struct ControlRect){x+12+column*stride,y,stride-6,36};
 }
 static void draw_signal_dialog(int x,int right,const struct Process *p) {
-  static const unsigned captions[] = {T_cancel_action,T_proc_signal_term,T_proc_signal_kill};
-  static const enum Icon icons[] = {IC_BACK,IC_CLOSE,IC_POWER};
   bool available = can_signal(p);
-  control_card(x,56,right-x,148);
-  label(x+14,71,tr(T_proc_signal_dialog),INK,2,right-12);
+  bool two_rows = signal_suspend != SIGNAL_CANCEL;
+  control_card(x,56,right-x,two_rows ? 192 : 148);
+  label(x+14,71,tr(two_rows ? T_proc_signal_manage : T_proc_signal_dialog),INK,2,right-12);
   wrap(x+14,110,right-12,tr(available ? T_proc_signal_warning : T_proc_gone),105,147,DIM);
-  for (int i = 0; i < SIGNAL_CHOICES; ++i) {
-    if (i != SIGNAL_CANCEL && !available) continue;
-    struct ControlRect r = choice_button(x,right,i);
-    control_action(r.x,r.y,r.w,icons[i],tr(captions[i]),!available || signal_choice==i);
+  for (enum SignalChoice choice = SIGNAL_CANCEL; choice < SIGNAL_CHOICES; ++choice) {
+    if (!signal_enabled(choice,p)) continue;
+    struct ControlRect r = choice_button(x,right,choice);
+    control_action(r.x,r.y,r.w,signal_options[choice].icon,tr(signal_options[choice].label),
+                   !available || signal_choice==(int)choice);
   }
 }
 static void draw_signal_status(int x,int right,int h,const struct Process *p) {
   struct ControlRect r = signal_button(x,h);
   bool allowed = can_signal(p);
   bool same = action.pid == detail_pid && action.start == detail_start;
-  if (allowed) control_action(r.x,r.y,r.w,IC_CLOSE,tr(T_proc_signal_dialog),false);
+  if (allowed) control_action(r.x,r.y,r.w,suspend_available ? IC_SETTINGS : IC_CLOSE,
+                              tr(suspend_available ? T_proc_signal_manage : T_proc_signal_dialog),false);
   if (same && action.child > 0) {
     linux_activity(x+4,h-36,ACCENT);
     label(x+28,h-31,tr(T_proc_signal_sending),DIM,1,right);
@@ -1154,9 +1200,12 @@ void process_view_tap(int x, int y, int left, int right, int h) {
   if (detail_pid) {
     if (y < 48 && x < left + 46) process_view_back();
     else if (process_view_confirming()) {
-      for (int i = 0; i < SIGNAL_CHOICES; ++i) {
-        if (i != SIGNAL_CANCEL && !can_signal(detail_process())) break;
-        if (control_contains(choice_button(left,right,i),x,y)) { choose_signal((enum SignalChoice)i); break; }
+      const struct Process *p = detail_process();
+      for (enum SignalChoice choice = SIGNAL_CANCEL; choice < SIGNAL_CHOICES; ++choice) {
+        if (signal_enabled(choice,p) && control_contains(choice_button(left,right,choice),x,y)) {
+          choose_signal(choice);
+          break;
+        }
       }
     } else if (can_inspect(detail_process()) &&
                control_contains(resource_button(left,right,RESOURCE_FILES),x,y)) {
@@ -1164,7 +1213,7 @@ void process_view_tap(int x, int y, int left, int right, int h) {
     } else if (can_inspect(detail_process()) &&
                control_contains(resource_button(left,right,RESOURCE_SOCKETS),x,y)) {
       if (resources.page != RESOURCE_SOCKETS) open_resources(RESOURCE_SOCKETS);
-    } else if (resources.page == RESOURCE_NONE && control_contains(signal_button(left,h),x,y)) open_signal_dialog();
+    } else if (resources.page == RESOURCE_NONE && control_contains(signal_button(left,h),x,y)) open_signal_dialog(true);
     return;
   }
   if (control_contains(tree_button(left,right),x,y)) {

@@ -497,14 +497,19 @@ proc_resource_sockets	Sockets	通訊端	ソケット	소켓
 proc_resource_partial	Some socket details could not be read.	部分通訊端詳細資料無法讀取。	一部のソケット情報を読み取れませんでした。	일부 소켓 정보를 읽을 수 없습니다.
 proc_resource_limit	List limit reached. More data is available in the CLI.	已達清單上限，可在 CLI 查閱後續資料。	表示上限に達しました。続きは CLI で確認できます。	목록 한도에 도달했습니다. CLI에서 더 볼 수 있습니다.
 proc_signal_dialog	End process…	結束程序…	プロセスを終了…	프로세스 종료…
+proc_signal_manage	Process Actions…	程序操作…	プロセス操作…	프로세스 작업…
+proc_signal_stop	Suspend process	暫停程序	プロセスを一時停止	프로세스 일시 정지
+proc_signal_continue	Resume process	繼續程序	プロセスを再開	프로세스 재개
 proc_signal_term	Request exit	要求結束	終了を要求	종료 요청
 proc_signal_kill	Force quit	強制結束	強制終了	강제 종료
 proc_signal_warning	Force quitting may discard unsaved work.	強制結束可能遺失未儲存的內容。	強制終了すると未保存の内容が失われる場合があります。	강제 종료하면 저장하지 않은 내용이 사라질 수 있습니다.
 proc_signal_sending	Sending signal…	正在送出訊號…	シグナルを送信中…	신호 전송 중…
 proc_signal_term_sent	SIGTERM sent	已送出 SIGTERM	SIGTERM を送信しました	SIGTERM 전송됨
 proc_signal_kill_sent	SIGKILL sent	已送出 SIGKILL	SIGKILL を送信しました	SIGKILL 전송됨
+proc_signal_stop_sent	Suspend signal sent	已送出暫停訊號	一時停止のシグナルを送信しました	일시 정지 신호 전송됨
+proc_signal_continue_sent	Resume signal sent	已送出繼續訊號	再開のシグナルを送信しました	재개 신호 전송됨
 proc_signal_changed	Process identity changed. Select it again.	程序身分已變更，請重新選取。	プロセスが変わりました。選び直してください。	프로세스가 바뀌었습니다. 다시 선택하세요.
-proc_signal_denied	This account cannot end the process.	目前帳號無法結束這個程序。	このアカウントではこのプロセスを終了できません。	현재 계정으로 이 프로세스를 종료할 수 없습니다.
+proc_signal_denied	This account cannot manage the process.	目前帳號無法操作這個程序。	このアカウントではこのプロセスを操作できません。	현재 계정으로 이 프로세스를 조작할 수 없습니다.
 proc_signal_unsupported	This kernel cannot signal by process descriptor.	目前核心無法透過程序描述元送出訊號。	カーネルがプロセス記述子によるシグナル送信に対応していません。	현재 커널은 프로세스 디스크립터를 통한 신호 전송을 지원하지 않습니다.
 proc_signal_failed	Unable to identify the process or send a signal.	無法核對程序身分或送出訊號。	プロセスを確認できないか、シグナルを送信できません。	프로세스를 확인하거나 신호를 보낼 수 없습니다.
 proc_signal_unknown	Signal delivery could not be confirmed.	無法確認是否已送出訊號。	シグナルの送信を確認できませんでした。	신호 전송 여부를 확인할 수 없습니다.

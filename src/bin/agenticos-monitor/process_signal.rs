@@ -26,12 +26,12 @@ impl Fault {
 
     fn message(self) -> &'static str {
         match self {
-            Self::Invalid => "用法：agenticos-monitor process-signal PID START_TICKS term|kill",
+            Self::Invalid => "用法：agenticos-monitor process-signal PID START_TICKS term|kill|stop|cont",
             Self::Changed => "PID 的啟動時間已變更，請重新選取程序",
             Self::Gone => "程序已結束",
             Self::Permission => "目前帳號無法管理這個程序",
             Self::Unsupported => "核心不支援以程序描述元送出訊號",
-            Self::Io => "無法核對程序身分或送出結束訊號",
+            Self::Io => "無法核對程序身分或送出訊號",
         }
     }
 
@@ -112,6 +112,8 @@ pub(super) fn run(args: &[String]) -> Result<()> {
         let signal = match signal.as_str() {
             "term" => libc::SIGTERM,
             "kill" => libc::SIGKILL,
+            "stop" => libc::SIGSTOP,
+            "cont" => libc::SIGCONT,
             _ => return Err(Fault::Invalid),
         };
         act(pid, start, signal)
@@ -132,6 +134,7 @@ mod tests {
     use std::{
         os::unix::process::{CommandExt, ExitStatusExt},
         process::{Child, Command},
+        time::{Duration, Instant},
     };
 
     struct ChildGuard(Child);
@@ -167,7 +170,45 @@ mod tests {
         let mut child = ChildGuard(Command::new("/bin/sleep").arg("60").uid(65534).spawn()?);
         let pid = child.0.id();
         let start = process_identity::read(&pid.to_string())?.start_ticks;
-        assert_eq!(act(pid, start, libc::SIGKILL), Err(Fault::Permission));
+        for signal in [libc::SIGKILL, libc::SIGSTOP, libc::SIGCONT] {
+            assert_eq!(act(pid, start, signal), Err(Fault::Permission));
+        }
+        assert!(child.0.try_wait()?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn stops_and_continues_the_same_child() -> Result<()> {
+        let mut child = ChildGuard(Command::new("/bin/sleep").arg("60").spawn()?);
+        let pid = child.0.id();
+        let start = process_identity::read(&pid.to_string())?.start_ticks;
+        for signal in [libc::SIGSTOP, libc::SIGCONT] {
+            assert_eq!(act(pid, start + 1, signal), Err(Fault::Changed));
+            assert_eq!(act(pid, start, signal), Ok(()));
+            let until = Instant::now() + Duration::from_secs(3);
+            loop {
+                let mut status = 0;
+                let result = unsafe {
+                    libc::waitpid(
+                        pid as libc::pid_t,
+                        &mut status,
+                        libc::WNOHANG | libc::WUNTRACED | libc::WCONTINUED,
+                    )
+                };
+                if result == pid as libc::pid_t {
+                    if signal == libc::SIGSTOP {
+                        assert!(libc::WIFSTOPPED(status));
+                        assert_eq!(libc::WSTOPSIG(status), libc::SIGSTOP);
+                    } else {
+                        assert!(libc::WIFCONTINUED(status));
+                    }
+                    break;
+                }
+                assert_eq!(result, 0);
+                assert!(Instant::now() < until, "程序狀態未更新");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
         assert!(child.0.try_wait()?.is_none());
         Ok(())
     }

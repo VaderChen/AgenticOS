@@ -1264,7 +1264,7 @@ fn main_result() -> Result<()> {
             );
             println!("agenticos-monitor storage-health [all|nvmeN|mmcblkN [CURSOR]] [--json]");
             #[cfg(target_os = "linux")]
-            println!("agenticos-monitor process-signal PID START_TICKS term|kill");
+            println!("agenticos-monitor process-signal PID START_TICKS term|kill|stop|cont");
             #[cfg(target_os = "linux")]
             println!("agenticos-monitor mount-path MOUNT_ID\nagenticos-monitor volumes [--json]\nagenticos-monitor unmount-volume MOUNT_ID PATH");
             #[cfg(target_os = "linux")]

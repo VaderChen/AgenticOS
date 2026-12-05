@@ -541,7 +541,9 @@ CLI 可用 `agenticos --files trash 路徑` 移入垃圾桶，透過 `agenticos 
 
 程序詳情可點「開啟的檔案」或「通訊端」。清單會逐批顯示描述元與路徑，通訊端也會列出可辨識的協定、狀態及端點。可用滑鼠、Tab 切換清單，按 F5 重新查詢，按 Esc 返回程序詳情。每批讀取前會核對 PID 與啟動時間，並依執行帳號的 procfs 權限讀取。桌面最多顯示 256 筆，遇到清單上限可用終端機的 `open-files` 或 `process-sockets` 繼續分頁查詢。[Linux procfs](https://docs.kernel.org/filesystems/proc.html)
 
-在程序詳情點「結束程序」或按 Delete，確認名稱及 PID 後可選「要求結束」或「強制結束」。對應的訊號為 `SIGTERM` 與 `SIGKILL`。預設選取「取消」，可用方向鍵或 Tab 切換。桌面以一般帳號執行，在送訊前核對目標 UID 與啟動時間，並以同一個程序描述元送出訊號。畫面回報訊號送出狀態，後續取樣會顯示程序是否仍在列表。終端機也可用 `agenticos-monitor process-signal PID START_TICKS term|kill`，其中 `START_TICKS` 來自 `agenticos-monitor process PID --json`。程序描述元送訊需要 Linux 5.1 或有對應功能的核心，P10 現有的 3.18.120 板級核心提供程序檢視。[Linux pidfd_send_signal 手冊](https://man7.org/linux/man-pages/man2/pidfd_send_signal.2.html) · [macOS 活動監視器](https://support.apple.com/guide/activity-monitor/quit-a-process-actmntr1002/mac)
+在程序詳情點「程序操作」或按 F7，可暫停、繼續或結束程序。執行中的程序顯示「暫停程序」，收到停止訊號而停止的程序顯示「繼續程序」。按 Delete 會直接開啟結束確認，可選「要求結束」或「強制結束」。對話框預設選取「取消」，可用方向鍵或 Tab 切換。畫面會回報訊號是否已送出，程序狀態由後續取樣更新。[macOS 活動監視器](https://support.apple.com/guide/activity-monitor/quit-a-process-actmntr1002/mac) · [Linux 程序狀態](https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html)
+
+終端機可用 `agenticos-monitor process-signal PID START_TICKS term|kill|stop|cont`，其中 `START_TICKS` 來自 `agenticos-monitor process PID --json`。`stop` 及 `cont` 分別使用 Linux 的 `SIGSTOP` 及 `SIGCONT`。桌面以一般帳號執行，在送訊前核對目標 UID 與啟動時間，並以同一個程序描述元送出訊號。程序描述元送訊需要 Linux 5.1 或有對應功能的核心，P10 現有的 3.18.120 板級核心提供程序檢視。[Linux pidfd_send_signal 手冊](https://man7.org/linux/man-pages/man2/pidfd_send_signal.2.html) · [POSIX 訊號定義](https://man7.org/linux/man-pages/man0/signal.h.0p.html)
 
 以 Linux `6.18.66-0-lts` 回送介面交錯測量七輪，每次在前一份快照送達 350 毫秒後開始新增或移除 IPv4 位址。ARM64 使用 QEMU HVF，從執行變更命令到監視器送完快照的中位數，新增由 1648.1 降至 1.5 毫秒，移除由 1650.9 降至 3.3 毫秒。x64 使用 QEMU TCG，新增由 1656.8 降至 7.0 毫秒，移除由 1650.1 降至 14.7 毫秒。兩個客體也核對了 IPv6、介面啟停、短時間內的多筆通知及無變更時的取樣間隔。計時止於監視器輸出，桌面繪製另計。
 

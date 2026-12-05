@@ -91,6 +91,22 @@ static void expect_signal(pid_t target,int signal) {
   assert(ended == target && WIFSIGNALED(status) && WTERMSIG(status) == signal);
 }
 
+static void expect_suspend_state(pid_t target,bool stopped) {
+  int status;
+  pid_t changed;
+  uint64_t deadline = hal.millis()+6000;
+  while (!(changed=waitpid(target,&status,WNOHANG|WUNTRACED|WCONTINUED)) && hal.millis()<deadline)
+    poll_desktop();
+  assert(changed == target);
+  assert(stopped ? WIFSTOPPED(status) && WSTOPSIG(status) == SIGSTOP : WIFCONTINUED(status));
+  while (hal.millis() < deadline) {
+    const struct Process *p = detail_process();
+    if (p && (p->state == 'T') == stopped) return;
+    poll_desktop();
+  }
+  assert(!"監視器未更新程序狀態");
+}
+
 int main(int argc,char **argv) {
   assert(!geteuid() && argc == 2 && linux_font_load(argv[1]) >= 2);
   desktop_set_language(1);
@@ -113,6 +129,21 @@ int main(int argc,char **argv) {
   key(KEY_ENTER);
   assert(!process_view_confirming() && !process_view_action_pending() && !waitpid(graceful,NULL,WNOHANG));
 
+  key(KEY_F7);
+  assert(signal_choice == SIGNAL_CANCEL && signal_suspend == SIGNAL_STOP);
+  draw(getenv("AOS_PROCESS_SUSPEND_SCREENSHOT"));
+  key(KEY_RIGHT);
+  assert(signal_choice == SIGNAL_STOP);
+  key(KEY_ENTER);
+  expect_receipt(T_proc_signal_stop_sent);
+  expect_suspend_state(graceful,true);
+  tap(signal_button(CONTENT_X,h));
+  assert(signal_choice == SIGNAL_CANCEL && signal_suspend == SIGNAL_CONTINUE);
+  draw(getenv("AOS_PROCESS_CONTINUE_SCREENSHOT"));
+  tap(choice_button(CONTENT_X,right,SIGNAL_CONTINUE));
+  expect_receipt(T_proc_signal_continue_sent);
+  expect_suspend_state(graceful,false);
+
   key(KEY_DELETE);
   key(KEY_RIGHT);
   assert(signal_choice == SIGNAL_TERM);
@@ -130,6 +161,10 @@ int main(int argc,char **argv) {
   expect_signal(forced,SIGKILL);
 
   select_sleeper(protected,right,h);
+  key(KEY_F7);
+  tap(choice_button(CONTENT_X,right,SIGNAL_STOP));
+  expect_receipt(T_proc_signal_denied);
+  assert(!waitpid(protected,NULL,WNOHANG|WUNTRACED));
   key(KEY_DELETE);
   tap(choice_button(CONTENT_X,right,SIGNAL_KILL));
   expect_receipt(T_proc_signal_denied);
@@ -137,5 +172,5 @@ int main(int argc,char **argv) {
   assert(!kill(protected,SIGTERM));
   expect_signal(protected,SIGTERM);
   window_close(WIN_MONITOR);
-  puts("活動監視器已驗證取消、要求結束、強制結束，以及不同帳號的權限不足回報。");
+  puts("活動監視器已驗證暫停、繼續、取消、要求結束、強制結束與帳號權限隔離。");
 }
