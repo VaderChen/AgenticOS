@@ -57,7 +57,7 @@ static struct {
   int measured_w;
   uint64_t sent;
   char status;
-  bool open, waiting, copied;
+  bool open, waiting, copied, command_copied;
   char body[RESULT_BYTES+1];
 } detail;
 static unsigned last_nonce;
@@ -237,6 +237,7 @@ static void request_detail(size_t page) {
   detail.status = 0;
   detail.waiting = true;
   detail.copied = false;
+  detail.command_copied = false;
   detail.scroll = (struct ScrollBarInput){0};
   detail.top = 0;
   memset(detail.body,0,sizeof detail.body);
@@ -378,6 +379,25 @@ static struct ControlRect detail_arrow(int w,int h,bool next) {
   return (struct ControlRect){w-(next ? 54 : 167),h-46,40,32};
 }
 static struct ControlRect copy_button(int h) { return (struct ControlRect){17,h-46,148,36}; }
+static struct ControlRect command_button(int w) { return (struct ControlRect){w-202,7,190,34}; }
+static bool command_available(void) {
+  const char *thread = desktop_thread_id();
+  const char *id_chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_-";
+  return detail.open && !detail.waiting && detail.status == 'r' && !screen_guard_active() &&
+         *thread && thread[strspn(thread,id_chars)] == 0 && *detail.row.reference;
+}
+static void copy_command(void) {
+  if (!command_available()) return;
+  char command[256];
+  int length = snprintf(command,sizeof command,
+      "sudo /opt/agenticos/agenticos --tool-log --data-dir /var/lib/agenticos-dev/home/.local/share/agenticos"
+      " --thread %s --result %s",desktop_thread_id(),detail.row.reference);
+  if (length < 0 || (size_t)length >= sizeof command) return;
+  clipboard_copy(command);
+  detail.command_copied = true;
+  detail.copied = false;
+  desktop_invalidate();
+}
 static bool copy_available(void) {
   return detail.open && !detail.waiting && detail.status == 'r' && *detail.body && !screen_guard_active();
 }
@@ -386,6 +406,7 @@ bool tool_log_copy_result(bool down) {
   if (down) {
     clipboard_copy(detail.body);
     detail.copied = true;
+    detail.command_copied = false;
     desktop_invalidate();
   }
   return true;
@@ -413,7 +434,11 @@ static void open_detail(size_t index) {
 }
 static void draw_detail(int w,int h) {
   detail_icon((struct ControlRect){12,8,36,32},IC_BACK);
-  draw_name(&detail.row,(struct ControlRect){58,8,w-76,32});
+  bool command = command_available();
+  struct ControlRect action = command_button(w);
+  draw_name(&detail.row,(struct ControlRect){58,8,command ? action.x-66 : w-76,32});
+  if (command) control_action(action.x,action.y,action.w,detail.command_copied ? IC_CHECK : IC_CONSOLE,
+      tr(detail.command_copied ? T_tool_log_command_copied : T_tool_log_command_copy),false);
   draw_state(&detail.row,(struct ControlRect){22,46,w-150,31});
   char duration[24];
   format_duration(&detail.row,duration);
@@ -536,6 +561,7 @@ void tool_log_tap(int x, int y, int w, int h) {
   uint64_t now = hal.millis();
   if (detail.open) {
     if (control_contains((struct ControlRect){12,8,36,32},x,y)) tool_log_hide_result();
+    else if (control_contains(command_button(w),x,y)) copy_command();
     else if (detail.status == 't' && control_contains(copy_button(h),x,y))
       request_detail(detail.requested);
     else if (control_contains(copy_button(h),x,y)) tool_log_copy_result(true);

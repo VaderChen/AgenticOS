@@ -11,6 +11,9 @@ use std::{
 use tempfile::NamedTempFile;
 use uuid::Uuid;
 
+mod tool_log;
+pub(crate) use tool_log::ToolLogSnapshot;
+
 // 舊桌面以 null 表示尚無資料的陣列與對照表。
 pub(crate) fn null_default<'de, D, T>(d: D) -> Result<T, D::Error>
 where
@@ -84,11 +87,16 @@ impl Thread {
     }
 
     pub(crate) fn latest_question_runs(&self) -> &[String] {
-        if self.question_attempts.is_empty() {
-            // 舊檔只有前一次已保存的執行，可確認它屬於最後一則提問。
-            return self.last_saved_run.as_slice();
-        }
-        &self.question_attempts
+        latest_question_runs(&self.question_attempts, &self.last_saved_run)
+    }
+}
+
+fn latest_question_runs<'a>(attempts: &'a [String], last: &'a Option<String>) -> &'a [String] {
+    if attempts.is_empty() {
+        // 舊檔只有前一次已保存的執行，可確認它屬於最後一則提問。
+        last.as_slice()
+    } else {
+        attempts
     }
 }
 #[derive(Serialize, Deserialize)]

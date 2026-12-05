@@ -6,6 +6,9 @@ use crate::{
 use sha2::{Digest, Sha256};
 use std::fmt::Write;
 
+mod command;
+pub use command::cli;
+
 const ROWS: usize = 48;
 const NAME_BYTES: usize = 64;
 const TIMED_LOG_NONCE: u32 = 1 << 31;
@@ -23,18 +26,74 @@ fn listed(record: &Observation, thread: &str) -> bool {
         )
 }
 
-fn reference(index: usize, record: &Observation) -> String {
-    // 附加新結果不會改變索引，刪除或改排紀錄時仍須核對原本的呼叫。
+fn fingerprint(record: &Observation) -> String {
     let mut hash = Sha256::new();
     for field in [&record.thread, &record.run, &record.call, &record.name] {
         hash.update((field.len() as u64).to_le_bytes());
         hash.update(field.as_bytes());
     }
-    let mut reference = format!("{index}:");
+    let mut reference = String::with_capacity(32);
     for byte in &hash.finalize()[..16] {
         write!(reference, "{byte:02x}").unwrap();
     }
     reference
+}
+
+fn reference(index: usize, record: &Observation) -> String {
+    // 附加新結果不會改變索引，刪除或改排紀錄時仍須核對原本的呼叫。
+    format!("{index}:{}", fingerprint(record))
+}
+
+fn visible_name(record: &Observation) -> &str {
+    let name = &record.name;
+    if name.len() <= NAME_BYTES
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
+    {
+        name
+    } else {
+        ""
+    }
+}
+
+fn matches_name(record: &Observation, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    let name = visible_name(record);
+    if name.is_empty() {
+        return false;
+    }
+    let qualified = record
+        .namespace()
+        .map_or_else(|| name.to_owned(), |scope| format!("{scope}.{name}"));
+    qualified.to_ascii_lowercase().contains(query)
+}
+
+fn digest_valid(digest: &str) -> bool {
+    digest.len() == 32 && digest.bytes().all(|c| c.is_ascii_hexdigit())
+}
+
+fn result_is_private(record: &Observation) -> bool {
+    record.name.starts_with("vault_")
+}
+
+fn result_page_range(result: &str, page: usize) -> std::ops::Range<usize> {
+    let start = utf8_prefix_len(result, page * RESULT_PAGE_BYTES);
+    let end = utf8_prefix_len(result, (page + 1).saturating_mul(RESULT_PAGE_BYTES));
+    start..end
+}
+
+fn display_result(c: char) -> char {
+    match c {
+        '\n' => c,
+        '\t' | '\r' => ' ',
+        // 結果以普通文字顯示，控制字元不進入畫布、終端機或封包字串。
+        '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => '�',
+        c if c.is_control() => '�',
+        _ => c,
+    }
 }
 
 fn result_page(desktop: &Desktop, tail: &str) -> Option<String> {
@@ -45,7 +104,7 @@ fn result_page(desktop: &Desktop, tail: &str) -> Option<String> {
     let page = page.parse::<usize>().ok()?;
     let (index, digest) = selected.split_once(':')?;
     let index = index.parse::<usize>().ok()?;
-    if nonce == 0 || digest.len() != 32 || !digest.bytes().all(|c| c.is_ascii_hexdigit()) {
+    if nonce == 0 || !digest_valid(digest) {
         return None;
     }
     let reply = |pages, status| format!("d\t{nonce}\t{page}\t{pages}\t{selected}\t{status}\n");
@@ -56,7 +115,7 @@ fn result_page(desktop: &Desktop, tail: &str) -> Option<String> {
     let Some(record) = record else {
         return Some(reply(0, 'e'));
     };
-    if record.name.starts_with("vault_") {
+    if result_is_private(record) {
         return Some(reply(0, 'p'));
     }
     let result = &record.result;
@@ -64,17 +123,12 @@ fn result_page(desktop: &Desktop, tail: &str) -> Option<String> {
     if page >= pages {
         return Some(reply(0, 'e'));
     }
-    let start = utf8_prefix_len(result, page * RESULT_PAGE_BYTES);
-    let end = utf8_prefix_len(result, (page + 1).saturating_mul(RESULT_PAGE_BYTES));
     let mut frame = reply(pages, 'r');
-    frame.extend(result[start..end].chars().map(|c| match c {
-        '\n' => c,
-        '\t' | '\r' => ' ',
-        // 結果以普通文字顯示，控制字元不進入畫布或封包字串。
-        '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => '�',
-        c if c.is_control() => '�',
-        _ => c,
-    }));
+    frame.extend(
+        result[result_page_range(result, page)]
+            .chars()
+            .map(display_result),
+    );
     Some(frame)
 }
 
@@ -111,8 +165,12 @@ pub(super) fn page(desktop: &Desktop, request: &str) -> Option<String> {
     if !desktop.advanced_home || thread != desktop.current {
         return Some(format!("{prefix}{nonce}\t{start}\t0\n"));
     }
-    let runs = (question_scope && !prefix.is_empty() && nonce & LATEST_QUESTION != 0)
-        .then(|| desktop.active().ok().map_or(&[][..], |t| t.latest_question_runs()));
+    let runs = (question_scope && !prefix.is_empty() && nonce & LATEST_QUESTION != 0).then(|| {
+        desktop
+            .active()
+            .ok()
+            .map_or(&[][..], |t| t.latest_question_runs())
+    });
     let mut rows = String::new();
     let mut total = 0;
     for (index, record) in desktop
@@ -129,26 +187,8 @@ pub(super) fn page(desktop: &Desktop, request: &str) -> Option<String> {
             total += 1;
             continue;
         }
-        let name = &record.name;
-        let name = if name.len() <= NAME_BYTES
-            && name
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
-        {
-            name.as_str()
-        } else {
-            ""
-        };
-        let scope = record.namespace().unwrap_or("");
-        if !query.is_empty() {
-            let qualified = if scope.is_empty() {
-                name.to_owned()
-            } else {
-                format!("{scope}.{name}")
-            };
-            if name.is_empty() || !qualified.to_ascii_lowercase().contains(&query) {
-                continue;
-            }
+        if !matches_name(record, &query) {
+            continue;
         }
         let outcome = if let Some(state) = state {
             let outcome = ToolOutcome::of(record);
@@ -161,6 +201,8 @@ pub(super) fn page(desktop: &Desktop, request: &str) -> Option<String> {
         };
         if total >= start && total - start < ROWS {
             let outcome = outcome.unwrap_or_else(|| ToolOutcome::of(record));
+            let scope = record.namespace().unwrap_or("");
+            let name = visible_name(record);
             write!(rows, "{}\t{scope}\t{name}", outcome.wire()).unwrap();
             // 保留舊桌面請求的欄位結構，救援 USB 可分開更新桌面。
             if timings {

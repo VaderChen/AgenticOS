@@ -115,6 +115,7 @@ fn launch() -> Result<()> {
             "--conversation-export" => return agenticos::session::export_conversation_cli(args),
             "--conversation-context" => return agenticos::session::conversation_context_cli(args),
             "--conversation-search" => return agenticos::session::conversation_search_cli(args),
+            "--tool-log" => return agenticos::session::tool_log_cli(args),
             "--notifications" => return agenticos::session::notifications_cli(args),
             "--bundled-apps-json" => {
                 ensure!(args.next().is_none(), "多餘的內建應用程式參數");
@@ -182,6 +183,7 @@ fn launch() -> Result<()> {
                 println!("  --conversation-export [--json] --list|--current|對話識別碼 [資料目錄]    列出或匯出已保存的對話");
                 println!("  --conversation-context [--json] [--local] [--stdin-draft] [--data-dir 目錄]    預覽目前對話的上下文");
                 println!("  --conversation-search 關鍵字 [--json] [--cursor 索引] [--data-dir 目錄]    搜尋已儲存的對話");
+                println!("  --tool-log --help    查閱工具紀錄、檢查點與結果");
                 println!("  --notifications [--unread] [--json] [--data-dir 目錄]    查閱桌面通知");
                 return Ok(());
             }

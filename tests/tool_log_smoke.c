@@ -130,6 +130,14 @@ int main(int argc, char **argv) {
   int client_w = window_get(WIN_TOOL_LOG)->w-4;
   int client_h = window_get(WIN_TOOL_LOG)->h-40;
   char copied[CLIPBOARD_CAPACITY];
+  char command[256];
+  snprintf(command,sizeof command,
+      "sudo /opt/agenticos/agenticos --tool-log --data-dir /var/lib/agenticos-dev/home/.local/share/agenticos"
+      " --thread first-conversation --result %s",selected);
+  struct ControlRect command_area = command_button(client_w);
+  tap_body(command_area.x+8,command_area.y+8);
+  assert(detail.command_copied && clipboard_paste(copied) && !strcmp(copied,command));
+  save_picture(getenv("AOS_TOOL_LOG_COMMAND_SCREENSHOT"));
   struct ControlRect copy = copy_button(client_h);
   tap_body(copy.x+8,copy.y+8);
   assert(detail.copied && clipboard_paste(copied) && !strcmp(copied,initial));
@@ -147,6 +155,8 @@ int main(int argc, char **argv) {
   assert(detail.open && detail.waiting && !strcmp(detail.row.name,"tool_1"));
   result(detail.nonce,0,0,detail.row.reference,'p',"");
   assert(detail.status == 'p' && !*detail.body && !detail.waiting);
+  tap_body(command_area.x+8,command_area.y+8);
+  assert(!detail.command_copied);
   shortcut(KEY_COPY);
   tap_body(copy.x+8,copy.y+8);
   assert(!detail.copied && clipboard_paste(copied) && !strcmp(copied,"最後一頁"));

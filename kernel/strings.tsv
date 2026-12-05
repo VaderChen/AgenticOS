@@ -64,6 +64,8 @@ tool_log_latest_question	Latest question	最近提問	直近の質問	최근 질
 tool_log_no_matches	No tool activity matches these filters.	找不到符合條件的工具紀錄。	条件に一致するツール履歴はありません。	조건에 맞는 도구 실행 기록이 없습니다.
 tool_log_result_copy	Copy page	複製當頁	ページをコピー	페이지 복사
 tool_log_result_copied	Page copied	已複製當頁	ページをコピーしました	페이지를 복사했습니다
+tool_log_command_copy	Copy command	複製查閱指令	確認コマンドをコピー	조회 명령 복사
+tool_log_command_copied	Command copied	已複製指令	コマンドをコピーしました	명령 복사 완료
 quick_launch_title	Quick Launch	快速搜尋	クイック起動	빠른 실행
 quick_launch_placeholder	Search apps, files, and system tools	搜尋應用程式、檔案與系統工具	アプリ、ファイル、システムツールを検索	앱, 파일 및 시스템 도구 검색
 quick_launch_system	System tool	系統工具	システムツール	시스템 도구

@@ -38,6 +38,7 @@ pub(crate) mod notifications;
 pub use conversation_export::cli as export_conversation_cli;
 pub use conversation_export::context_cli as conversation_context_cli;
 pub use conversation_search::cli as conversation_search_cli;
+pub use tool_log::cli as tool_log_cli;
 pub use notifications::cli as notifications_cli;
 
 struct PlanWorker {
