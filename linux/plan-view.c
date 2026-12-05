@@ -346,7 +346,7 @@ void plan_view_frame(char type, const char *s) {
     char id[sizeof current.id];
     int done, total, used = 0;
     if (sscanf(s,"%36[^\t]\t%d\t%d%n",id,&done,&total,&used) == 3 && !s[used] &&
-        !strcmp(id,current.id) && !strcmp(current.state,"running") &&
+        !strcmp(id,current.id) && (!strcmp(current.state,"running") || !strcmp(current.state,"paused")) &&
         total >= 2 && total <= 4 && done >= 0 && done <= total) {
       batch_done = done;
       batch_total = total;

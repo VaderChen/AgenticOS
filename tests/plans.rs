@@ -688,7 +688,7 @@ fn structured_plan_checks_use_actual_host_values_and_survive_reopen() -> Result<
                 assert_eq!(snapshot["inspection"]["calls"].as_array().unwrap().len(), 2);
                 if matches!(boundary, Boundary::ReopenPaused) {
                     plan.command("pause")?;
-                    assert!(serde_json::to_value(&*plan)?["inspection"].is_null());
+                    assert_eq!(serde_json::to_value(&*plan)?["inspection"]["target"], "host_batch");
                 }
                 Ok(Some(id))
             })?
@@ -798,7 +798,9 @@ fn waiting_for_guest_read_keeps_desktop_responsive_and_discards_paused_reply() -
     stop(ui, service)?;
 
     let store = Store::open(temp.path())?;
-    let step = &store.desktop.plans[0].steps[0];
+    let plan = &store.desktop.plans[0];
+    assert_eq!(plan.rounds, 3, "暫停後沿用原先派送的唯讀查詢");
+    let step = &plan.steps[0];
     assert_eq!(step.readings.len(), 1);
     assert_eq!(step.readings[0].output, "繼續後的實測值");
     Ok(())
@@ -1106,11 +1108,20 @@ fn background_host_batch_reduces_model_rounds() -> Result<()> {
 
 #[test]
 fn saved_host_batch_resumes_and_rejects_reordered_results() -> Result<()> {
+    verify_saved_batch_resume(false)
+}
+
+#[test]
+fn manually_paused_batch_resumes_only_unfinished_samples_after_reopen() -> Result<()> {
+    verify_saved_batch_resume(true)
+}
+
+fn verify_saved_batch_resume(paused: bool) -> Result<()> {
     use agenticos::plans::{Inspection, Reading, record_host_sample};
     let temp = tempfile::tempdir()?;
     let requests = BatchDiagnostics::requests();
     let saved = json!({"exit_code":0,"stdout":"已保存的第二項讀值"}).to_string();
-    {
+    let id = {
         let mut store = Store::open(temp.path())?;
         store.update(|desktop| {
             let mut plan = Plan::new("恢復同一批主機診斷", &desktop.current, "zh-TW", true)?;
@@ -1172,9 +1183,12 @@ fn saved_host_batch_resumes_and_rejects_reordered_results() -> Result<()> {
                 record_host_sample(desktop, &id, generation, 1, second)?,
                 None
             );
-            Ok(())
-        })?;
-    }
+            if paused {
+                desktop.plans[0].command("pause")?;
+            }
+            Ok(id)
+        })?
+    };
     let restored = Store::open(temp.path())?;
     let snapshot = serde_json::to_value(&restored.desktop.plans[0])?;
     assert_eq!(snapshot["inspection"]["readings"][1]["output"], saved);
@@ -1183,6 +1197,20 @@ fn saved_host_batch_resumes_and_rejects_reordered_results() -> Result<()> {
     drop(restored);
     let (mut ui, service) =
         start_with_provider(temp.path(), false, |_| Box::new(BatchDiagnostics(4)))?;
+    if paused {
+        write_frame(&mut ui, b'{', &format!("select\t{id}"))?;
+        wait(&mut ui, b'=', &format!("{id}\tpaused\t"))?;
+        let frame = wait(&mut ui, 0x15, &format!("{id}\t1\t{}", requests.len()))?;
+        assert_eq!(frame, format!("{id}\t1\t{}", requests.len()));
+        write_frame(&mut ui, 0x17, &format!("1\t{id}\t0\t0\t0"))?;
+        assert_eq!(
+            wait(&mut ui, 0x17, "1\tl\n")?,
+            "1\tl\nr\tcli.system_load\n"
+        );
+        write_frame(&mut ui, 0x17, &format!("2\t{id}\t0\t1\t0"))?;
+        assert!(wait(&mut ui, 0x17, "2\tp\t0\t1\n")?.ends_with(&saved));
+        write_frame(&mut ui, b'{', &format!("run\t{id}"))?;
+    }
     wait(&mut ui, b']', "\tdone\t1\t1")?;
     stop(ui, service)?;
     let store = Store::open(temp.path())?;
@@ -1248,10 +1276,22 @@ fn pause_and_cancel_keep_received_samples_and_reject_late_samples() -> Result<()
         let reopened = Store::open(temp.path())?;
         let plan = reopened.desktop.plans.last().unwrap();
         assert_eq!(plan.state, state);
-        assert_eq!(plan.steps[0].readings.len(), 2);
-        assert!(plan.steps[0].readings[0].output.contains("讀值 1"));
-        assert!(plan.steps[0].readings[1].output.contains("讀值 2"));
-        assert!(serde_json::to_value(plan)?["inspection"].is_null());
+        if state == State::Paused {
+            assert!(plan.steps[0].readings.is_empty());
+            let inspection = serde_json::to_value(plan)?["inspection"].clone();
+            assert!(inspection["readings"][0].is_null());
+            for index in [1, 2] {
+                assert!(inspection["readings"][index]["output"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("讀值 {index}")));
+            }
+        } else {
+            assert_eq!(plan.steps[0].readings.len(), 2);
+            assert!(plan.steps[0].readings[0].output.contains("讀值 1"));
+            assert!(plan.steps[0].readings[1].output.contains("讀值 2"));
+            assert!(serde_json::to_value(plan)?["inspection"].is_null());
+        }
     }
     Ok(())
 }

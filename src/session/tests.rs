@@ -1093,6 +1093,15 @@ fn logging_out_stops_the_plan_worker_and_rejects_its_late_result() -> Result<()>
 
 #[test]
 fn plan_sample_reaches_desktop_and_disk_before_the_batch_finishes() -> Result<()> {
+    verify_plan_sample_progress(false)
+}
+
+#[test]
+fn planned_samples_arriving_after_pause_are_ignored_and_feedback_keeps_earlier_reads() -> Result<()> {
+    verify_plan_sample_progress(true)
+}
+
+fn verify_plan_sample_progress(paused: bool) -> Result<()> {
     use crate::plans::{Inspection, Plan, Product, Reading, apply};
     use serde_json::json;
 
@@ -1156,10 +1165,30 @@ fn plan_sample_reaches_desktop_and_disk_before_the_batch_finishes() -> Result<()
     assert!(plan["inspection"]["readings"][0].is_null());
     assert_eq!(plan["inspection"]["readings"][1]["command"], "cli.system_load");
     assert!(session.plan_worker.is_some());
+    if paused {
+        session.handle(&Frame(b'{', format!("pause\t{id}")))?;
+        let worker = session.plan_worker.as_ref().context("背景工作應等舊程序收尾")?;
+        assert!(worker.stop.load(Ordering::Acquire));
+        let progress = wait_frame(&mut peer, |frame| frame.0 == PLAN_BATCH_PROGRESS)?;
+        assert_eq!(progress.1, format!("{id}\t1\t2"));
+        assert_eq!(session.store.desktop.plans[0].state, crate::plans::State::Paused);
+    }
     release.send(())?;
     receive(&mut session)?;
     receive(&mut session)?;
     assert!(session.plan_worker.is_none());
+    if paused {
+        let plan = &session.store.desktop.plans[0];
+        assert_eq!(plan.batch_progress(), Some((1, 2)));
+        assert!(plan.steps[0].readings.is_empty());
+        session.handle(&Frame(b'{', format!("feedback\t{id}\t依已取得的資料重新規劃")))?;
+        let plan = &session.store.desktop.plans[0];
+        assert!(plan.inspection.is_none());
+        assert_eq!(plan.feedback, "依已取得的資料重新規劃");
+        assert_eq!(plan.steps[0].readings.len(), 1);
+        assert_eq!(plan.steps[0].readings[0].command, "cli.system_load");
+        return Ok(());
+    }
     let frame = wait_frame(&mut peer, |f| f.0 == PLAN_BATCH_PROGRESS)?;
     assert_eq!(frame.1, format!("{id}\t2\t2"));
     let plan = &session.store.desktop.plans[0];

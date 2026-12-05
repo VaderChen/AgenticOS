@@ -52,6 +52,9 @@ int main(int argc,char **argv) {
   on_frame('{',"open");
   on_frame('=',"f638c53a-4ed4-4d21-9108-b75d2bd682d5\tpaused\t0\t4\t盤點本機硬體");
   on_frame('+',"0\t核對根目錄的磁碟容量");
+  on_frame(PLAN_BATCH_PROGRESS_FRAME,"f638c53a-4ed4-4d21-9108-b75d2bd682d5\t1\t4");
+  assert(batch_done == 1 && batch_total == 4 && !plan_active());
+  draw(getenv("AOS_PLAN_PAUSED_BATCH_SCREENSHOT"));
   const struct Window *window = window_get(WIN_PLANS);
   int w = window->w-4, h = window->h-40;
   tap(80,113);
@@ -125,6 +128,8 @@ int main(int argc,char **argv) {
   assert(markers[0] == 'e');
   on_frame('=',"f638c53a-4ed4-4d21-9108-b75d2bd682d5\tdone\t1\t4\t盤點本機硬體");
   on_frame('+',"e\t核對根目錄的磁碟容量");
+  on_frame(PLAN_BATCH_PROGRESS_FRAME,"f638c53a-4ed4-4d21-9108-b75d2bd682d5\t4\t4");
+  assert(!batch_done && !batch_total);
   struct ControlRect button = report_button(w);
   tap(button.x+12,button.y+12);
   assert(report.waiting && report_selected() && !report_saved());

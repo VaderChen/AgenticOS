@@ -72,16 +72,24 @@ fn evidence_label(text: &str, limit: usize) -> String {
 fn evidence_view(d: &Desktop, selected: &str, request: &str) -> Option<String> {
     let mut fields = request.splitn(4, '\t');
     let id = fields.next()?;
-    let step: usize = fields.next()?.parse().ok()?;
+    let index: usize = fields.next()?.parse().ok()?;
     let reading: usize = fields.next()?.parse().ok()?;
     let page: usize = fields.next()?.parse().ok()?;
     let plan = d.plans.iter().find(|p| p.id == id && p.id == selected)?;
-    let step = plan.steps.get(step)?;
-    let readings = &step.readings;
+    let step = plan.steps.get(index)?;
+    let checkpoint = match &plan.inspection {
+        Some(Inspection::HostBatch { readings, .. })
+            if plan.state == State::Paused && index == plan.completed() =>
+        {
+            readings.as_slice()
+        }
+        _ => &[],
+    };
+    let mut readings = step.readings.iter().chain(checkpoint.iter().flatten());
     if reading == 0 && page == 0 {
         use std::fmt::Write as _;
         let mut list = String::from("l\n");
-        for (index, r) in readings.iter().take(STEP_READING_LIMIT).enumerate() {
+        for (index, r) in readings.take(STEP_READING_LIMIT).enumerate() {
             let outcome = r.outcome();
             let state = if outcome == Some(false) {
                 'f'
@@ -99,7 +107,7 @@ fn evidence_view(d: &Desktop, selected: &str, request: &str) -> Option<String> {
         }
         return Some(list);
     }
-    let r = readings.get(reading.checked_sub(1)?)?;
+    let r = readings.nth(reading.checked_sub(1)?)?;
     let pages = r.output.len().div_ceil(EVIDENCE_PAGE_BYTES).max(1);
     if page >= pages {
         return None;
@@ -795,7 +803,7 @@ impl Plan {
             ("pause", State::Running | State::Drafting) => State::Paused,
             ("run", State::Ready | State::Paused) => {
                 ensure!(
-                    self.model_round_pending || self.rounds < ROUND_LIMIT,
+                    self.inspection.is_some() || self.model_round_pending || self.rounds < ROUND_LIMIT,
                     "round_limit"
                 );
                 self.autorun = true;
@@ -812,21 +820,36 @@ impl Plan {
             _ => bail!("invalid_transition"),
         };
         self.generation += 1;
-        if matches!(action, "pause" | "cancel") {
-            self.keep_batch_readings()?;
-        }
-        self.inspection = if self.state == State::Running && !self.model_round_pending {
-            self.steps
-                .get(self.completed())
-                .and_then(Step::uncollected_checks)
-        } else {
-            None
-        };
         if self.state == State::Cancelled {
+            self.keep_batch_readings()?;
             self.model_round_pending = false;
             self.provider_retry = None;
             self.wait_reason = None;
             self.evidence_cursor = None;
+        } else if self.state == State::Running
+            && self.inspection.is_none()
+            && !self.model_round_pending
+        {
+            self.inspection = self
+                .steps
+                .get(self.completed())
+                .and_then(Step::uncollected_checks);
+        }
+        self.note.clear();
+        Ok(())
+    }
+
+    pub(crate) fn set_feedback(&mut self, text: &str) -> Result<()> {
+        let trimmed = text.trim();
+        ensure!(!trimmed.is_empty() && text.len() <= 4096, "invalid_feedback");
+        ensure!(
+            matches!(self.state, State::Ready | State::Paused),
+            "invalid_transition"
+        );
+        if self.feedback != trimmed {
+            // 新指示由模型判讀。保留已取得的資料，取消尚未派送的舊查詢。
+            self.keep_batch_readings()?;
+            self.feedback = trimmed.into();
         }
         self.note.clear();
         Ok(())

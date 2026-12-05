@@ -523,26 +523,13 @@ impl Session {
             "select" => self.plan_selected = arg.into(),
             "feedback" => {
                 let (id, text) = arg.split_once('\t').context("缺少補充指示")?;
-                ensure!(
-                    !text.trim().is_empty() && text.len() <= 4096,
-                    "invalid_feedback"
-                );
                 self.store.update(|d| {
                     let p = d
                         .plans
                         .iter_mut()
                         .find(|p| p.id == id)
                         .context("找不到計畫")?;
-                    ensure!(
-                        matches!(
-                            p.state,
-                            crate::plans::State::Ready | crate::plans::State::Paused
-                        ),
-                        "invalid_transition"
-                    );
-                    p.feedback = text.trim().into();
-                    p.note.clear();
-                    Ok(())
+                    p.set_feedback(text)
                 })?;
             }
             "result" => {
