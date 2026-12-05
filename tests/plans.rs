@@ -33,6 +33,33 @@ impl Model for Example {
         _: &mut dyn FnMut(&str) -> Result<()>,
     ) -> Result<Round> {
         let context: Value = serde_json::from_str(h[1]["content"].as_str().unwrap())?;
+        if context["goal"] == "跨回合預算接續" {
+            let step = &context["steps"][0];
+            let text = match context["round"].as_u64() {
+                Some(1) => json!({"steps":["保存主機讀值並整理結論"]}),
+                Some(2) => {
+                    assert_eq!(context["round_limit"], 3);
+                    return Ok(Round {
+                        text: String::new(),
+                        items: vec![json!({"type":"function_call","namespace":"cli",
+                            "name":"current_identity","call_id":"budget-reading","arguments":"{}"})],
+                    });
+                }
+                Some(3) => {
+                    assert_eq!(context["round_limit"], 3);
+                    assert_eq!(step["readings"][0]["command"], "cli.current_identity");
+                    json!({"checkpoint":{"progress":"已保存主機讀值","next":"整理結論"}})
+                }
+                Some(4) => {
+                    assert_eq!(context["round_limit"], 4);
+                    assert_eq!(step["checkpoint"]["progress"], "已保存主機讀值");
+                    assert_eq!(step["readings"].as_array().unwrap().len(), 1);
+                    json!({"result":format!("沿用讀值 {}",step["readings"][0]["output"])})
+                }
+                _ => unreachable!("回合用量失去同步"),
+            };
+            return Ok(Round { text: text.to_string(), items: vec![] });
+        }
         if context["goal"] == "恢復最後一回合" {
             let steps = &context["steps"];
             assert_eq!(context["step"], 2);
@@ -1380,6 +1407,45 @@ fn partial_work_is_visible_and_resumes_after_reopening_the_service() -> Result<(
     assert_eq!(plan.rounds, 4);
     assert!(plan.steps[0].checkpoint.is_none());
     assert!(serde_json::to_value(plan)?.get("wait_reason").is_none());
+    Ok(())
+}
+
+#[test]
+fn a_user_can_extend_an_exhausted_round_budget_without_restarting_work() -> Result<()> {
+    const BUDGET: u8 = 0x1a;
+    let temp = tempfile::tempdir()?;
+    let (mut ui, service) = start(temp.path(), false)?;
+    write_frame(&mut ui, b'{', "create\t跨回合預算接續")?;
+    let detail = wait(&mut ui, b'=', "\tready\t0\t1\t跨回合預算接續")?;
+    let id = detail.split('\t').next().unwrap().to_owned();
+    assert_eq!(wait(&mut ui, BUDGET, &id)?, format!("{id}\t20\t2\t100\t1"));
+    write_frame(&mut ui, b'{', &format!("budget\t{id}\t1\t3"))?;
+    assert_eq!(wait(&mut ui, BUDGET, &format!("s\t{id}\t1"))?, format!("s\t{id}\t1"));
+    write_frame(&mut ui, b'{', &format!("run\t{id}"))?;
+    wait(&mut ui, b'~', "round_limit")?;
+    assert_eq!(wait(&mut ui, BUDGET, &id)?, format!("{id}\t3\t4\t100\t0"));
+
+    for (nonce, rejected) in [(2, 3), (3, 101)] {
+        write_frame(&mut ui, b'{', &format!("budget\t{id}\t{nonce}\t{rejected}"))?;
+        wait(&mut ui, BUDGET, &format!("e\t{id}\t{nonce}"))?;
+    }
+    write_frame(&mut ui, b'{', &format!("budget\t{id}\t4\t4"))?;
+    assert_eq!(wait(&mut ui, b'=', "\tpaused\t0\t3\t")?, format!("{id}\tpaused\t0\t3\t跨回合預算接續"));
+    wait(&mut ui, BUDGET, &format!("s\t{id}\t4"))?;
+    stop(ui, service)?;
+
+    let (mut ui, service) = start(temp.path(), false)?;
+    write_frame(&mut ui, b'{', &format!("select\t{id}"))?;
+    assert_eq!(wait(&mut ui, BUDGET, &id)?, format!("{id}\t4\t4\t100\t1"));
+    write_frame(&mut ui, b'{', &format!("run\t{id}"))?;
+    wait(&mut ui, b'=', "\tdone\t1\t4\t")?;
+    stop(ui, service)?;
+    let store = Store::open(temp.path())?;
+    let plan = &store.desktop.plans[0];
+    assert_eq!((plan.state, plan.rounds, plan.round_limit()), (State::Done, 4, 4));
+    assert_eq!(plan.steps[0].readings.len(), 1);
+    assert!(plan.steps[0].result.as_deref().unwrap().contains("沿用讀值"));
+    assert!(agenticos::plans::report::render(plan,"zh-TW")?.contains("回合 · 4 / 4"));
     Ok(())
 }
 

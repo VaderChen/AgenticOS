@@ -11,8 +11,8 @@ use crate::{
     valid_language,
     voice::Microphone,
     wire::{
-        APP_DOCK, Frame, Input, PLAN_BATCH_PROGRESS, PLAN_COMPARE, PLAN_EVIDENCE, PLAN_ORIGIN, PLAN_REPORT,
-        PLAN_RETRY, TOOL_LOG, Wire,
+        APP_DOCK, Frame, Input, PLAN_BATCH_PROGRESS, PLAN_BUDGET, PLAN_COMPARE, PLAN_EVIDENCE, PLAN_ORIGIN,
+        PLAN_REPORT, PLAN_RETRY, TOOL_LOG, Wire,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -431,6 +431,17 @@ impl Session {
                 &p.note
             };
             self.wire.send(b'~', note)?;
+            self.wire.send(
+                PLAN_BUDGET,
+                &format!(
+                    "{}\t{}\t{}\t{}\t{}",
+                    p.id,
+                    p.round_limit(),
+                    p.next_round_limit_minimum(),
+                    crate::plans::MAX_ROUND_LIMIT,
+                    u8::from(p.can_resume_with_budget()),
+                ),
+            )?;
             Self::plan_origin_frame(&mut self.wire, p)?;
             if crate::plans::comparison::Comparison::new(all, p).is_ok() {
                 self.wire.send(PLAN_COMPARE, &format!("a\t{}", p.id))?;
@@ -514,6 +525,7 @@ impl Session {
         match op {
             "create" | "start" => return self.plan_create(arg, op == "start"),
             "copy" => return self.plan_copy(arg),
+            "budget" => return self.plan_budget(arg),
             "compare" => return self.plan_compare(arg),
             "export" => return self.export_plan(arg),
             "list" => {
@@ -586,6 +598,30 @@ impl Session {
             _ => anyhow::bail!("未知的計畫指令"),
         }
         self.plan_view()
+    }
+
+    fn plan_budget(&mut self, arg: &str) -> Result<()> {
+        let (id, fields) = arg.split_once('\t').context("缺少計畫識別碼")?;
+        let (nonce, limit) = fields.split_once('\t').context("缺少回合上限")?;
+        let nonce: u32 = nonce.parse()?;
+        ensure!(nonce != 0, "無效的回合上限請求識別碼");
+        let mut saved = false;
+        if id == self.plan_selected && let Ok(limit) = limit.parse::<u8>() {
+            saved = self
+                .store
+                .update(|desktop| {
+                    desktop
+                        .plans
+                        .iter_mut()
+                        .find(|plan| plan.id == id)
+                        .context("找不到計畫")?
+                        .set_round_limit(limit)
+                })
+                .is_ok();
+            self.plan_view()?;
+        }
+        let status = if saved { 's' } else { 'e' };
+        self.wire.send(PLAN_BUDGET, &format!("{status}\t{id}\t{nonce}"))
     }
 
     fn plan_compare(&mut self, arg: &str) -> Result<()> {

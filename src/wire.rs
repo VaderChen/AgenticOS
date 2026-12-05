@@ -24,6 +24,7 @@ pub(crate) const PLAN_RETRY: u8 = 0x16;
 pub(crate) const TOOL_LOG: u8 = 0x19;
 pub(crate) const PLAN_EVIDENCE: u8 = 0x17;
 pub(crate) const APP_DOCK: u8 = 0x18;
+pub(crate) const PLAN_BUDGET: u8 = 0x1a;
 pub(crate) const ANSWER_CONTROL: u8 = 0x1f;
 #[derive(Debug)]
 pub(crate) struct KernelRejected(pub String);

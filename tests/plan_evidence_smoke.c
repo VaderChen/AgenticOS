@@ -221,5 +221,45 @@ int main(int argc,char **argv) {
   assert(current.done == 1 && markers[0] == 'e' && !*current.source && report_saved());
   puts("計畫副本的待執行狀態、複製重試及原計畫導覽通過。");
 
+  const char *plan_id = "f638c53a-4ed4-4d21-9108-b75d2bd682d5";
+  on_frame('=',"f638c53a-4ed4-4d21-9108-b75d2bd682d5\tpaused\t0\t20\t盤點本機硬體");
+  on_frame('+',"0\t核對實測讀值");
+  on_frame('~',"round_limit");
+  on_frame(PLAN_BUDGET_FRAME,"b4e03b32-985d-4e3b-9e15-d3e2da189726\t20\t21\t100\t0");
+  assert(!budget.limit);
+  on_frame(PLAN_BUDGET_FRAME,"f638c53a-4ed4-4d21-9108-b75d2bd682d5\t20\t21\t100\t0");
+  assert(budget_editable() && !budget.can_run);
+  draw(getenv("AOS_PLAN_BUDGET_SCREENSHOT"));
+  button = budget_button(w);
+  tap(button.x+12,button.y+12);
+  assert(view == BUDGET && !strcmp(plan_editor(),"21"));
+  strcpy(plan_editor(),"20");
+  tap(42,188);
+  assert(budget.invalid && !budget.pending);
+  strcpy(plan_editor(),"25");
+  tap(42,188);
+  unsigned desired = budget.pending;
+  assert(desired && !budget.invalid && !plan_editor());
+  char saved[96];
+  snprintf(saved,sizeof saved,"s\t%s\t%u",plan_id,desired+1);
+  on_frame(PLAN_BUDGET_FRAME,saved);
+  assert(budget.pending == desired && view == BUDGET);
+  snprintf(saved,sizeof saved,"e\t%s\t%u",plan_id,desired);
+  on_frame(PLAN_BUDGET_FRAME,saved);
+  assert(!budget.pending && budget.failed && view == BUDGET && !strcmp(plan_editor(),"25"));
+  tap(42,188);
+  plan_evidence_tick(budget.sent+EVIDENCE_WAIT_MS);
+  assert(!budget.pending && budget.failed);
+  tap(42,188);
+  on_frame('=',"f638c53a-4ed4-4d21-9108-b75d2bd682d5\tpaused\t0\t20\t盤點本機硬體");
+  on_frame('+',"0\t核對實測讀值");
+  on_frame('~',"");
+  on_frame(PLAN_BUDGET_FRAME,"f638c53a-4ed4-4d21-9108-b75d2bd682d5\t25\t21\t100\t1");
+  snprintf(saved,sizeof saved,"s\t%s\t%u",plan_id,budget.pending);
+  on_frame(PLAN_BUDGET_FRAME,saved);
+  assert(view == DETAIL && !budget.pending && budget.can_run && budget.limit == 25 && round_num == 20 && !*note);
+  draw(getenv("AOS_PLAN_BUDGET_UPDATED_SCREENSHOT"));
+  puts("回合上限的輸入範圍、過期回覆、重試及用量保留均通過。");
+
   puts("計畫證據的清單、原文捲動、複製、分頁、過期回覆及重試均通過。");
 }

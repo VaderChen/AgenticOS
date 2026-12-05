@@ -12,7 +12,17 @@ use uuid::Uuid;
 pub(crate) mod comparison;
 pub mod report;
 
-const ROUND_LIMIT: u8 = 20;
+const DEFAULT_ROUND_LIMIT: u8 = 20;
+const MIN_ROUND_LIMIT: u8 = 2;
+pub(crate) const MAX_ROUND_LIMIT: u8 = 100;
+
+const fn default_round_limit() -> u8 {
+    DEFAULT_ROUND_LIMIT
+}
+
+fn is_default_round_limit(limit: &u8) -> bool {
+    *limit == DEFAULT_ROUND_LIMIT
+}
 const STEP_LIMIT: usize = 12;
 const STEP_READING_LIMIT: usize = 8;
 const VERIFICATION_CHECK_LIMIT: usize = 4;
@@ -716,6 +726,8 @@ pub struct Plan {
     pub state: State,
     pub steps: Vec<Step>,
     pub rounds: u8,
+    #[serde(default = "default_round_limit", skip_serializing_if = "is_default_round_limit")]
+    round_limit: u8,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     model_round_pending: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -749,6 +761,7 @@ impl Plan {
             state: State::Drafting,
             steps: vec![],
             rounds: 0,
+            round_limit: DEFAULT_ROUND_LIMIT,
             model_round_pending: false,
             provider_retry: None,
             idle: 0,
@@ -768,6 +781,7 @@ impl Plan {
         ensure!(!self.steps.is_empty(), "empty_plan_outline");
         let mut plan = Self::new(&self.goal, &self.thread, language, false)?;
         plan.state = State::Ready;
+        plan.round_limit = self.round_limit;
         plan.feedback.clone_from(&self.feedback);
         plan.origin = Some(PlanOrigin {
             id: self.id.clone(),
@@ -798,14 +812,36 @@ impl Plan {
     pub fn runnable(&self) -> bool {
         matches!(self.state, State::Drafting | State::Running)
     }
+    pub fn round_limit(&self) -> u8 {
+        self.round_limit
+    }
+
+    pub(crate) fn next_round_limit_minimum(&self) -> u8 {
+        self.rounds.saturating_add(1).max(MIN_ROUND_LIMIT)
+    }
+
+    pub(crate) fn can_resume_with_budget(&self) -> bool {
+        self.inspection.is_some() || self.model_round_pending || self.rounds < self.round_limit
+    }
+
+    pub(crate) fn set_round_limit(&mut self, limit: u8) -> Result<()> {
+        ensure!(matches!(self.state, State::Ready | State::Paused), "invalid_transition");
+        ensure!(
+            (self.next_round_limit_minimum()..=MAX_ROUND_LIMIT).contains(&limit),
+            "invalid_round_limit"
+        );
+        self.round_limit = limit;
+        if self.note == "round_limit" {
+            self.note.clear();
+        }
+        Ok(())
+    }
+
     pub fn command(&mut self, action: &str) -> Result<()> {
         self.state = match (action, self.state) {
             ("pause", State::Running | State::Drafting) => State::Paused,
             ("run", State::Ready | State::Paused) => {
-                ensure!(
-                    self.inspection.is_some() || self.model_round_pending || self.rounds < ROUND_LIMIT,
-                    "round_limit"
-                );
+                ensure!(self.can_resume_with_budget(), "round_limit");
                 self.autorun = true;
                 self.idle = 0;
                 if self.steps.is_empty() {
@@ -874,7 +910,7 @@ impl Plan {
             return false;
         }
         if !self.model_round_pending {
-            if self.rounds >= ROUND_LIMIT {
+            if self.rounds >= self.round_limit {
                 self.state = State::Paused;
                 self.note = "round_limit".into();
                 return false;
@@ -1150,7 +1186,7 @@ pub fn work(model: &mut dyn Model, p: &Plan, facts: Value) -> Result<Product> {
         )
     };
     let mut context = json!({"goal":p.goal,"user_clarification":p.feedback,"language":p.language,
-        "round":p.rounds,"round_limit":ROUND_LIMIT,"remaining_steps":p.steps.len()-cursor,
+        "round":p.rounds,"round_limit":p.round_limit(),"remaining_steps":p.steps.len()-cursor,
         "step":cursor+1,"steps":step_context(p,cursor),"device":facts});
     if drafting && !catalog.is_empty() {
         context["verification_tools"] = json!(catalog.iter().map(|(tool, pointers)| {
@@ -1213,7 +1249,7 @@ pub fn work(model: &mut dyn Model, p: &Plan, facts: Value) -> Result<Product> {
         ensure!(
             !draft.is_empty()
                 && draft.len() <= STEP_LIMIT
-                && 1 + draft.len() + verification_rounds <= usize::from(ROUND_LIMIT),
+                && usize::from(p.rounds.max(1)) + draft.len() + verification_rounds <= usize::from(p.round_limit()),
             "invalid_outline"
         );
         let offered: Vec<_> = catalog.iter().map(|(tool, _)| *tool).collect();
@@ -1539,7 +1575,7 @@ pub fn apply(d: &mut Desktop, id: &str, generation: u32, result: Result<Product>
         }
         Err(error) if error.is::<ContextExceeded>() => {
             p.keep_batch_readings()?;
-            if p.can_compact_evidence() && p.rounds < ROUND_LIMIT {
+            if p.can_compact_evidence() && p.rounds < p.round_limit() {
                 p.compact_context = true;
                 p.note.clear();
             } else {
@@ -1695,7 +1731,7 @@ mod tests {
     #[test]
     fn provider_retry_preserves_the_round_until_success_or_manual_action() -> Result<()> {
         let mut plan = Plan::new("檢查備份狀態", "thread", "zh-TW", true)?;
-        plan.rounds = ROUND_LIMIT - 1;
+        plan.rounds = DEFAULT_ROUND_LIMIT - 1;
         assert!(plan.begin());
         let now = chrono::Utc::now().timestamp_millis();
         plan.defer_provider(Duration::from_secs(30), now);
@@ -1715,9 +1751,9 @@ mod tests {
         plan.defer_provider(Duration::ZERO, at + 60_000);
         assert_eq!(plan.state, State::Paused);
         assert_eq!(plan.note, "provider_retry_ended");
-        assert_eq!(plan.rounds, ROUND_LIMIT);
+        assert_eq!(plan.rounds, DEFAULT_ROUND_LIMIT);
         plan.command("run")?;
-        assert!(plan.begin() && plan.rounds == ROUND_LIMIT);
+        assert!(plan.begin() && plan.rounds == DEFAULT_ROUND_LIMIT);
         plan.defer_provider(Duration::from_secs(601), now);
         assert_eq!(plan.state, State::Paused);
         plan.command("cancel")?;

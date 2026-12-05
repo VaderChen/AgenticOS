@@ -156,6 +156,10 @@ plan_run	Start / resume	開始／繼續	開始／再開	시작 / 재개
 plan_pause	Pause	暫停	一時停止	일시 중지
 plan_cancel	Cancel plan	取消計畫	計画を取り消す	계획 취소
 plan_round	Round	回合	ラウンド	라운드
+plan_round_budget	Round limit	回合上限	ラウンド上限	라운드 한도
+plan_round_range	Allowed range %d–%d	可設定 %d 至 %d 回合	設定範囲 %d〜%d	설정 범위 %d~%d
+plan_round_invalid	Enter a whole number in the allowed range.	請輸入範圍內的整數。	設定範囲内の整数を入力してください。	범위 안의 정수를 입력하세요.
+plan_round_save_failed	Could not save the round limit.	無法儲存回合上限。	ラウンド上限を保存できませんでした。	라운드 한도를 저장할 수 없습니다.
 plan_batch_progress	Diagnostic results	診斷結果	診断結果	진단 결과
 plan_report_export	Export report	匯出報告	レポートを出力	보고서 내보내기
 plan_report_saving	Saving report	正在儲存報告	レポートを保存中	보고서 저장 중

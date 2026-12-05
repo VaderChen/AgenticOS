@@ -2339,7 +2339,7 @@ void on_frame(char type, const char *text) {
         app_view_message(type,text);
         break;
     case PLAN_COMPARE_FRAME: case PLAN_ORIGIN_FRAME: case PLAN_REPORT_FRAME:
-    case PLAN_BATCH_PROGRESS_FRAME: case PLAN_RETRY_FRAME:
+    case PLAN_BATCH_PROGRESS_FRAME: case PLAN_RETRY_FRAME: case PLAN_BUDGET_FRAME:
     case '{':case '[':case ']':case '=':case '+':case '~':case '%':plan_view_frame(type,text);break;
     case 'g':
         linux_usage_frame(text);

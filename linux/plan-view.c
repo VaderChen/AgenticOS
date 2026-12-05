@@ -13,7 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-enum { LIST, DETAIL, EDIT, RESULT, READINGS, READING, COMPARE };
+enum { LIST, DETAIL, EDIT, BUDGET, RESULT, READINGS, READING, COMPARE };
 enum { READINGS_MAX = 8, EVIDENCE_ROW = 36, EVIDENCE_TOP = 54, EVIDENCE_WAIT_MS = 15000 };
 enum { COMPARE_STEPS = 12, COMPARE_ROWS_PER_STEP = 5, COMPARE_TOP = 88, COMPARE_ROW = 72 };
 static struct Row {
@@ -27,6 +27,12 @@ static int view, page, pages, count, steps, round_num, step_top, text_scroll;
 static int batch_done, batch_total;
 static bool activity, activity_reported, editing_feedback;
 static int result_step;
+static struct {
+  int limit, minimum, maximum;
+  unsigned nonce, pending;
+  uint64_t sent;
+  bool can_run, invalid, failed;
+} budget;
 static struct {
   char pending[37];
   uint64_t sent;
@@ -72,6 +78,13 @@ static bool report_saved(void) { return report_selected() && *report.path; }
 static bool report_visible(void) { return *current.id && (!report.waiting || report_selected()); }
 static bool outline_available(void) { return current.copy_supported && steps > 0; }
 
+static bool plan_editable(void) { return !strcmp(current.state,"ready") || !strcmp(current.state,"paused"); }
+static bool budget_editable(void) { return budget.limit && budget.minimum <= budget.maximum && plan_editable(); }
+static struct ControlRect budget_button(int w) {
+  int width = text_width(tr(T_plan_round_budget))+47;
+  return (struct ControlRect){w-18-width,44,width,36};
+}
+
 static struct ControlRect plan_copy_button(int w, int bottom) {
   unsigned caption = *plan_copy.pending ? T_plan_copying : T_plan_copy;
   int width = text_width(tr(caption))+47;
@@ -99,7 +112,8 @@ static void clear_comparison(void) {
 
 void plan_view_close(void) {
   clear_comparison();
-  if (view == COMPARE) view = DETAIL;
+  budget.pending = 0;
+  if (view == COMPARE || view == BUDGET) view = DETAIL;
 }
 
 static void request_comparison(void) {
@@ -263,6 +277,7 @@ bool plan_active(void) { return activity; }
 void plan_view_open(void) {
   clear_comparison();
   view = LIST;
+  budget.pending = 0;
   evidence.waiting = evidence.scroll.dragging = false;
   request("list", "0");
 }
@@ -272,12 +287,29 @@ static void select_plan(const char *id) {
   clear_comparison();
   step_top = steps = round_num = batch_done = batch_total = 0;
   current = (struct Row){0};
+  budget.limit = budget.pending = 0;
   note[0] = 0;
   plan_copy.pending[0] = 0;
   plan_copy.failed = false;
 }
-char *plan_editor(void) { return view == EDIT ? goal : NULL; }
+char *plan_editor(void) { return view == EDIT || (view == BUDGET && !budget.pending) ? goal : NULL; }
 void plan_submit(void) {
+  if (view == BUDGET && !budget.pending) {
+    unsigned long limit = strtoul(goal,NULL,10);
+    budget.invalid = !*goal || strspn(goal,"0123456789") != strlen(goal) ||
+                     limit < (unsigned)budget.minimum || limit > (unsigned)budget.maximum;
+    budget.failed = !budget.invalid && !budget_editable();
+    if (!budget.invalid && budget_editable()) {
+      if (!++budget.nonce) ++budget.nonce;
+      char fields[72];
+      snprintf(fields,sizeof fields,"%s\t%u\t%lu",current.id,budget.nonce,limit);
+      budget.pending = budget.nonce;
+      budget.sent = hal.millis();
+      request("budget",fields);
+    }
+    desktop_invalidate();
+    return;
+  }
   if (view == EDIT && goal[0]) {
     if (editing_feedback) {
       char a[2100];
@@ -289,10 +321,35 @@ void plan_submit(void) {
     goal[0] = 0;
   }
 }
+
+static void budget_frame(const char *text) {
+  char id[sizeof current.id];
+  int used = 0;
+  if ((text[0] == 's' || text[0] == 'e') && text[1] == '\t') {
+    unsigned nonce;
+    if (sscanf(text+2,"%36[^\t]\t%u%n",id,&nonce,&used) == 2 && !text[2+used] &&
+        nonce && nonce == budget.pending && !strcmp(id,current.id) && view == BUDGET) {
+      budget.pending = 0;
+      budget.failed = text[0] == 'e';
+      if (!budget.failed) view = DETAIL;
+    }
+    return;
+  }
+  int limit, minimum, maximum, run;
+  if (sscanf(text,"%36[^\t]\t%d\t%d\t%d\t%d%n",id,&limit,&minimum,&maximum,&run,&used) == 5 &&
+      !text[used] && !strcmp(id,current.id) && limit > 0 && limit <= maximum && minimum > 0 &&
+      maximum <= UCHAR_MAX && (run == 0 || run == 1)) {
+    budget.limit = limit;
+    budget.minimum = minimum;
+    budget.maximum = maximum;
+    budget.can_run = run != 0;
+  }
+}
 void plan_view_frame(char type, const char *s) {
   if (type == '{') {
     clear_comparison();
     view = DETAIL;
+    budget.pending = 0;
     evidence.waiting = evidence.scroll.dragging = false;
     step_top = 0;
     window_open(WIN_PLANS);
@@ -314,14 +371,15 @@ void plan_view_frame(char type, const char *s) {
       count++;
     }
   } else if (type == '=') {
-    bool changing = view == COMPARE && strncmp(current.id,s,36);
+    bool changing = strncmp(current.id,s,36) != 0;
     int used = 0;
     if (sscanf(s, "%36[^\t]\t%15[^\t]\t%d\t%d\t%n", current.id, current.state,
                &current.done, &round_num, &used) == 4 &&
         used) {
       if (changing) {
-        clear_comparison();
-        view = DETAIL;
+        budget.pending = 0;
+        if (view == COMPARE) clear_comparison();
+        if (view == COMPARE || view == BUDGET) view = DETAIL;
       }
       if (*plan_copy.pending && strcmp(current.id,plan_copy.pending)) {
         plan_copy.pending[0] = 0;
@@ -335,6 +393,7 @@ void plan_view_frame(char type, const char *s) {
       steps = 0;
       note[0] = 0;
       batch_done = batch_total = 0;
+      budget.limit = 0;
     }
   } else if (type == PLAN_COMPARE_FRAME) {
     comparison_frame(s);
@@ -342,6 +401,8 @@ void plan_view_frame(char type, const char *s) {
     origin_frame(s);
   } else if (type == PLAN_REPORT_FRAME) {
     report_frame(s);
+  } else if (type == PLAN_BUDGET_FRAME) {
+    budget_frame(s);
   } else if (type == PLAN_BATCH_PROGRESS_FRAME) {
     char id[sizeof current.id];
     int done, total, used = 0;
@@ -615,6 +676,15 @@ bool plan_evidence_motion(int y,bool down,int w,int h) {
   return true;
 }
 bool plan_evidence_key(unsigned key,bool down,int w,int h) {
+  if (view == BUDGET && key == KEY_ESCAPE) {
+    if (down) {
+      budget.pending = 0;
+      desktop_discard_input();
+      view = DETAIL;
+      desktop_invalidate();
+    }
+    return true;
+  }
   if (view == COMPARE) {
     int lines = comparison_rows(w,h).rows;
     switch (key) {
@@ -652,6 +722,11 @@ bool plan_evidence_key(unsigned key,bool down,int w,int h) {
   }
 }
 void plan_evidence_tick(uint64_t now) {
+  if (budget.pending && now-budget.sent >= EVIDENCE_WAIT_MS) {
+    budget.pending = 0;
+    budget.failed = true;
+    desktop_invalidate();
+  }
   if (comparison.waiting && now-comparison.sent >= EVIDENCE_WAIT_MS) {
     comparison.waiting = false;
     comparison.failed = true;
@@ -682,7 +757,7 @@ static void pager(int w, int h) {
 void plan_view_draw(int w, int h) {
   int bottom = h - 48;
   bool waiting = desktop_waiting("{");
-  if (waiting || (view == LIST && activity) ||
+  if (waiting || (view == LIST && activity) || (view == BUDGET && budget.pending) ||
       (view == DETAIL && (*plan_copy.pending || report.waiting || (running(current.state) && !*current.retry_at))))
     linux_activity(w - 40, 16, ACCENT);
   if (view == LIST) {
@@ -723,6 +798,19 @@ void plan_view_draw(int w, int h) {
     draw_evidence(w,h);
     return;
   }
+  if (view == BUDGET) {
+    label(51,16,tr(T_plan_round_budget),INK,1,w-48);
+    bool focused = window_focus() == WIN_PLANS && !budget.pending;
+    control_field(15,62,w-30,75,focused);
+    desktop_wrap_input(24,76,w-32,goal,65,135,focused);
+    char range[128];
+    snprintf(range,sizeof range,tr(T_plan_round_range),budget.minimum,budget.maximum);
+    const char *hint = budget.invalid ? tr(T_plan_round_invalid) :
+                       budget.failed ? tr(T_plan_round_save_failed) : range;
+    label(24,145,hint,DIM,1,w-24);
+    if (!budget.pending) control_action(16,173,174,IC_CHECK,tr(T_files_confirm),true);
+    return;
+  }
   if (view == EDIT) {
     label(51, 16, tr(editing_feedback ? T_plan_feedback : T_plan_goal), INK, 1,
           w - 12);
@@ -761,16 +849,24 @@ void plan_view_draw(int w, int h) {
     row_label(52,7,title_end-52,36,current.goal,INK,1,false);
   }
   char caption[160];
-  snprintf(caption, sizeof caption, "%s   %d / %d     %s %d",
-           tr(*current.retry_at ? T_plan_retry_wait : status(current.state)), current.done, steps, tr(T_plan_round),
-           round_num);
-  int progress_x = w/2;
-  label(18, 55, caption, DIM, 1, batch_total ? progress_x-10 : w-20);
+  const char *state = tr(*current.retry_at ? T_plan_retry_wait : status(current.state));
+  if (budget.limit)
+    snprintf(caption,sizeof caption,"%s   %d / %d     %s %d / %d",state,current.done,steps,tr(T_plan_round),round_num,budget.limit);
+  else
+    snprintf(caption,sizeof caption,"%s   %d / %d     %s %d",state,current.done,steps,tr(T_plan_round),round_num);
+  int progress_end = w-20;
+  if (budget_editable()) {
+    struct ControlRect edit = budget_button(w);
+    control_action(edit.x,edit.y,edit.w,IC_TIME,tr(T_plan_round_budget),false);
+    progress_end = edit.x-10;
+  }
+  int progress_x = progress_end/2;
+  label(18,55,caption,DIM,1,batch_total ? progress_x-10 : progress_end);
   if (batch_total) {
     char sampled[112];
     snprintf(sampled,sizeof sampled,"%s  %d / %d",tr(T_plan_batch_progress),batch_done,batch_total);
-    label(progress_x,55,sampled,DIM,1,w-20);
-    int width = w-20-progress_x;
+    label(progress_x,55,sampled,DIM,1,progress_end);
+    int width = progress_end-progress_x;
     rounded(progress_x,73,width,4,2,LINE);
     if (batch_done) rounded(progress_x,73,width*batch_done/batch_total,4,2,ACCENT);
   }
@@ -836,11 +932,11 @@ void plan_view_draw(int w, int h) {
   }
   if (running(current.state))
     control_action(15, bottom, 133, IC_PAUSE, tr(T_plan_pause), false);
-  else if (!strcmp(current.state, "ready") || !strcmp(current.state, "paused"))
+  else if (plan_editable() && (!budget.limit || budget.can_run))
     control_action(15, bottom, 155, IC_PLAY, tr(T_plan_run), true);
   if (strcmp(current.state, "done") && strcmp(current.state, "cancelled"))
     control_action(181, bottom, 150, IC_CLOSE, tr(T_plan_cancel), false);
-  if (!strcmp(current.state, "ready") || !strcmp(current.state, "paused"))
+  if (plan_editable())
     control_action(350, bottom, 172, IC_NEW, tr(T_plan_feedback), false);
   if (steps > shown)
     pager(w, h);
@@ -873,6 +969,10 @@ bool plan_view_tap(int x, int y, int w, int h) {
       compare_back();
     } else if (view == READINGS || view == READING) {
       evidence_back();
+    } else if (view == BUDGET) {
+      budget.pending = 0;
+      desktop_discard_input();
+      view = DETAIL;
     } else if (view == RESULT) {
       view = DETAIL;
     } else
@@ -887,6 +987,11 @@ bool plan_view_tap(int x, int y, int w, int h) {
   }
   if (view == READINGS || view == READING) {
     evidence_tap(x,y,w,h);
+    return false;
+  }
+  if (view == BUDGET) {
+    if (!budget.pending && control_contains((struct ControlRect){16,173,174,36},x,y) && !desktop_commit_input())
+      plan_submit();
     return false;
   }
   if (view == EDIT) {
@@ -912,6 +1017,12 @@ bool plan_view_tap(int x, int y, int w, int h) {
   }
   if (report_visible() && control_contains(report_button(w),x,y)) {
     start_report();
+    return false;
+  }
+  if (budget_editable() && control_contains(budget_button(w),x,y)) {
+    budget.invalid = budget.failed = false;
+    snprintf(goal,sizeof goal,"%d",budget.limit < budget.minimum ? budget.minimum : budget.limit);
+    view = BUDGET;
     return false;
   }
   if (report_saved() && control_contains(report_folder_button(w),x,y)) {
@@ -940,16 +1051,13 @@ bool plan_view_tap(int x, int y, int w, int h) {
         step_top = steps - shown;
       if (step_top < 0)
         step_top = 0;
-    } else if (x >= 350 && x <= 522 &&
-               (!strcmp(current.state, "ready") ||
-                !strcmp(current.state, "paused"))) {
+    } else if (x >= 350 && x <= 522 && plan_editable()) {
       editing_feedback = true;
       goal[0] = 0;
       view = EDIT;
       return true;
     } else if (x >= 15 && x <= 170 &&
-               (running(current.state) || !strcmp(current.state, "ready") ||
-                !strcmp(current.state, "paused")))
+               (running(current.state) || (plan_editable() && (!budget.limit || budget.can_run))))
       request(running(current.state) ? "pause" : "run", current.id);
     else if (x >= 181 && x <= 331 && strcmp(current.state, "done") &&
              strcmp(current.state, "cancelled"))

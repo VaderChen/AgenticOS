@@ -243,7 +243,7 @@ pub fn render(plan: &Plan, language: &str) -> Result<String> {
         plan.completed(),
         plan.steps.len()
     )?;
-    writeln!(out, "- {rounds} · {}\n\n## {goal}", plan.rounds)?;
+    writeln!(out, "- {rounds} · {} / {}\n\n## {goal}", plan.rounds, plan.round_limit())?;
     block(&mut out, &plan.goal)?;
     if !plan.feedback.is_empty() {
         writeln!(out, "## {feedback}")?;
