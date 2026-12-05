@@ -197,6 +197,13 @@ static struct {
     uint64_t sent;
     bool waiting, failed;
 } chat_export;
+static struct {
+    struct ControlRect hit[HISTORY];
+    size_t index[HISTORY];
+    unsigned revision, pending;
+    uint64_t sent;
+    bool origin;
+} chat_branch;
 #endif
 static char resume_run[37];
 static bool chat_history_page;
@@ -1342,11 +1349,38 @@ static char *editor(void) {
 #endif
     return console ? console_input() : (apps && app_opened() ? app_input() : draft);
 }
+#ifdef AGENTICOS_LINUX
+static bool chat_branch_available(void) {
+    return chat_branch.revision && !chat_branch.pending && online && !busy &&
+           !mode_menu && !*deleting_id && desktop_conversation_search_allowed();
+}
+static struct ControlRect chat_origin_button(int left,int bottom) {
+    return (struct ControlRect){left,bottom-2,text_width(tr(T_chat_branch_origin))+28,32};
+}
+static void chat_branch_request(size_t message) {
+    if (!chat_branch_available() || (!message && !chat_branch.origin)) return;
+    if (!++thread_edit_nonce) ++thread_edit_nonce;
+    chat_branch.pending = thread_edit_nonce;
+    chat_branch.sent = hal.millis();
+    char request[100];
+    if (message)
+        snprintf(request,sizeof request,"%u\t%s\tbranch\t%u:%zu",chat_branch.pending,active,chat_branch.revision,message);
+    else
+        snprintf(request,sizeof request,"%u\t%s\torigin\t%u",chat_branch.pending,active,chat_branch.revision);
+    set_status("chat_branch_waiting");
+    send_frame(CONVERSATION_EDIT_FRAME,request);
+}
+#endif
 static void draw_history(int left, int top, int right, int bottom) {
     enum { PAD_X = 12, PAD_Y = 6, ROLE_HEIGHT = 22, MESSAGE_GAP = 14 };
     struct TextExtent body[HISTORY];
     int pane_width = right - left;
     int user_limit = pane_width * 3 / 4 - 2 * PAD_X;
+#ifdef AGENTICOS_LINUX
+    bool branch_links = chat_branch_available();
+    const char *branch_title = tr(T_chat_branch_action);
+    int branch_width = branch_links ? text_width(branch_title)+27 : 0;
+#endif
     int total = 0;
     for (int i = 0; i < count; i++) {
         bool user = history[i].role == 'u';
@@ -1382,6 +1416,15 @@ static void draw_history(int left, int top, int right, int bottom) {
             } else {
                 label(left, y, tr(T_agent), ACCENT, 1, right);
             }
+#ifdef AGENTICOS_LINUX
+            if (branch_links && chat_branch.index[i] && y >= top && y+ROLE_HEIGHT <= bottom) {
+                int role_width = text_width(tr(user ? T_you : T_agent));
+                int x = user ? right-role_width-branch_width-16 : left+role_width+16;
+                chat_branch.hit[i] = (struct ControlRect){x,y,branch_width,ROLE_HEIGHT};
+                linux_icon(IC_BRANCH,x+3,y+2,16,DIM,0);
+                label(x+23,y,branch_title,DIM,1,x+branch_width);
+            }
+#endif
             if (user)
                 wrapped_text(text_x, text_y, user_limit, history[i].text, top - 20, bottom + 20, INK);
             else
@@ -1651,6 +1694,40 @@ static void thread_options_frame(const char *text) {
     else thread_options.notice = same(result,"invalid") ? T_thread_title_invalid :
                                  same(result,"missing") ? T_chat_search_missing : T_thread_save_failed;
 }
+static void chat_edit_frame(const char *text) {
+    if (!strncmp(text,"branch-page\t",12)) {
+        char id[sizeof active];
+        unsigned revision, origin;
+        int used = 0;
+        if (sscanf(text+12,"%23[^\t]\t%u\t%u%n",id,&revision,&origin,&used) != 3 ||
+            !same(id,active) || !revision || origin > 1) return;
+        size_t indices[HISTORY] = {0}, previous = 0;
+        const char *rest = text+12+used;
+        for (int i = 0; i < count; ++i) {
+            if (*rest != '\t' || sscanf(rest+1,"%zu%n",&indices[i],&used) != 1 || indices[i] <= previous)
+                return;
+            previous = indices[i];
+            rest += used+1;
+        }
+        if (*rest) return;
+        memset(chat_branch.hit,0,sizeof chat_branch.hit);
+        memcpy(chat_branch.index,indices,sizeof indices);
+        chat_branch.revision = revision;
+        chat_branch.origin = origin;
+        return;
+    }
+    unsigned nonce;
+    int used = 0;
+    if (chat_branch.pending && !strncmp(text,"done\t",5) &&
+        sscanf(text+5,"%u%n",&nonce,&used) == 1 && nonce == chat_branch.pending && text[5+used] == '\t') {
+        const char *status = text+6+used;
+        chat_branch.pending = 0;
+        set_status(same(status,"ok") ? "ready" : same(status,"missing") ? "chat_branch_missing" :
+                   same(status,"stale") ? "chat_branch_stale" : "chat_branch_failed");
+        return;
+    }
+    thread_options_frame(text);
+}
 #endif
 static void draw(void) {
     uint32_t *destination = desktop_pixels;
@@ -1660,6 +1737,7 @@ static void draw(void) {
     if (fullscreen) destination = display->pixels;
     desktop_bar_height = fullscreen ? 0 : LINUX_STATUS_HEIGHT;
     input_caret_frame();
+    memset(chat_branch.hit,0,sizeof chat_branch.hit);
     activity_begin(hal.millis());
     begin_edges();
     layer=NULL;layer_count=layer_rgba=0;
@@ -1769,8 +1847,13 @@ static void draw(void) {
     }
     int status_x = x;
 #ifdef AGENTICOS_LINUX
-    if (((busy || *tool_activity) && !recording) || desktop_waiting("NO<z")) {
-        linux_activity(x, bottom + 1, ACCENT);
+    if (chat_branch.origin && chat_branch_available()) {
+        struct ControlRect origin = chat_origin_button(x,bottom);
+        button(origin.x,origin.y,origin.w,tr(T_chat_branch_origin),false);
+        status_x += origin.w + 12;
+    }
+    if (((busy || *tool_activity) && !recording) || desktop_waiting("NO<z") || chat_branch.pending) {
+        linux_activity(status_x, bottom + 1, ACCENT);
         status_x += ACTIVITY_SIZE + ACTIVITY_GAP;
     }
 #endif
@@ -2033,6 +2116,10 @@ static void action(char type, const char *s) {
         set_status("offline");
         return;
     }
+#ifdef AGENTICOS_LINUX
+    if (chat_branch.pending && (type == 'Q' || type == 'N' || type == 'O' || type == REPLY_RESUME))
+        return;
+#endif
     if (busy && !((type == 'V' || type == '?') && recording) && type != '@') {
         set_status("busy");
         return;
@@ -2455,6 +2542,16 @@ void on_mouse(int dx, int dy, bool pressed) {
     dirty = true;
     int x = SIDE + 26, end = width - 24;
 #ifdef AGENTICOS_LINUX
+    if (chat_branch_available()) {
+        if (chat_branch.origin && control_contains(chat_origin_button(x,height-180),mx,my)) {
+            chat_branch_request(0);
+            return;
+        }
+        for (int i = 0; i < count; ++i) if (control_contains(chat_branch.hit[i],mx,my)) {
+            chat_branch_request(chat_branch.index[i]);
+            return;
+        }
+    }
     if (chat_history_page && desktop_conversation_search_allowed() && mx >= end - RESUME_WIDTH && mx < end &&
         my >= height - 182 && my < height - 150) {
         send_frame(APP_LAUNCHER_FRAME,"chat-latest");
@@ -2618,6 +2715,12 @@ void on_key(unsigned scan, bool down) {
         dirty=true;return;
     }
 #ifdef AGENTICOS_LINUX
+    if (desktop_conversation_search_allowed() && (shortcut_modifiers & (4u|8u)) && shifts &&
+        !(shortcut_modifiers & (1u|2u|16u|32u)) && (scan == KEY_B || scan == KEY_O)) {
+        if (down && count && (scan == KEY_O || chat_branch.index[count-1]))
+            chat_branch_request(scan == KEY_B ? chat_branch.index[count-1] : 0);
+        return;
+    }
     if (down && (window_focus() == WIN_QUICK_LAUNCH || window_focus() == WIN_CLIPBOARD_HISTORY ||
                  (window_focus() == WIN_WIFI && linux_network_name_editor()) ||
                  (window_focus() == WIN_THREAD_OPTIONS && thread_options_editor()) ||
@@ -2851,7 +2954,7 @@ void on_frame(char type, const char *text) {
 #ifdef AGENTICOS_LINUX
     case '&': host_operation = *text; break;
     case 0x1b: linux_vault_frame(text); break;
-    case CONVERSATION_EDIT_FRAME: thread_options_frame(text); break;
+    case CONVERSATION_EDIT_FRAME: chat_edit_frame(text); break;
     case CONVERSATION_EXPORT_FRAME: chat_export_frame(text); break;
     case TOOL_LOG_FRAME: tool_log_frame(text); break;
     case APP_LAUNCHER_FRAME:
@@ -2890,6 +2993,8 @@ void on_frame(char type, const char *text) {
         online = true;
 #ifdef AGENTICOS_LINUX
         thread_edit_available = false;
+        chat_branch.revision = chat_branch.pending = 0;
+        chat_branch.origin = false;
         if (window_get(WIN_THREAD_OPTIONS)->open) window_close(WIN_THREAD_OPTIONS);
 #endif
         answer_id[0] = 0;
@@ -2968,6 +3073,8 @@ void on_frame(char type, const char *text) {
         chat_history_page = false;
         resume_run[0] = 0;
 #ifdef AGENTICOS_LINUX
+        chat_branch.revision = 0;
+        chat_branch.origin = false;
         if (window_get(WIN_THREAD_OPTIONS)->open) window_close(WIN_THREAD_OPTIONS);
         tool_log_sync();
         linux_usage_resync();
@@ -2984,6 +3091,9 @@ void on_frame(char type, const char *text) {
         add('a', text);
         break;
     case 'D':
+#ifdef AGENTICOS_LINUX
+        chat_branch.revision = 0;
+#endif
         if (!stream || !count) {
             add('a', "");
             stream = true;
@@ -3041,6 +3151,11 @@ static void present_screen(void) {
         thread_options.pending = 0;
         thread_options.notice = T_thread_save_unconfirmed;
         dirty = true;
+    }
+    if (chat_branch.pending && now-chat_branch.sent >= THREAD_EDIT_TIMEOUT) {
+        chat_branch.pending = 0;
+        chat_branch.revision = 0;
+        set_status("chat_branch_unconfirmed");
     }
     if(!linux_screen_awake())return;
     if (power_waiting()) { screenshot_cancel(); power_poll(); }

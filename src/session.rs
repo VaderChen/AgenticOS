@@ -160,6 +160,8 @@ pub struct Session {
     pub store: Store,
     thread_page: usize,
     thread_rows: usize,
+    conversation_revision: u32,
+    conversation_messages: Vec<usize>,
     pub api: Api,
     wire: Wire,
     mic: Box<dyn Microphone>,
@@ -197,6 +199,8 @@ impl Session {
             store,
             thread_page: 0,
             thread_rows: 10,
+            conversation_revision: 0,
+            conversation_messages: Vec::new(),
             api,
             wire,
             mic,
@@ -271,6 +275,10 @@ impl Session {
             (fields.next(), fields.next(), fields.next(), fields.next()) else { return Ok(()); };
         let Ok(nonce @ 1..) = nonce.parse::<u32>() else { return Ok(()); };
         let value = value.trim();
+        if matches!(action, "branch" | "origin") {
+            let status = self.branch_command(id, action, value)?;
+            return self.wire.send(CONVERSATION_EDIT, &format!("done\t{nonce}\t{status}"));
+        }
         let status = if !conversation_search::valid_id(id) {
             "missing"
         } else if let Some(index) = self.store.desktop.threads.iter().position(|t| t.id == id) {
@@ -312,17 +320,79 @@ impl Session {
         self.open_thread_through(None)
     }
 
+    fn branch_command(&mut self, id: &str, action: &str, value: &str) -> Result<&'static str> {
+        let (revision, message) = if action == "branch" && let Some((revision, message)) = value.split_once(':') {
+            (revision, message.parse::<usize>().ok())
+        } else {
+            (value, None)
+        };
+        if !self.native_provider || self.record_until.is_some()
+            || !conversation_search::valid_id(id) || self.store.desktop.current != id
+            || self.conversation_revision == 0 || revision.parse() != Ok(self.conversation_revision)
+        {
+            return Ok("stale");
+        }
+        if action == "origin" {
+            let Some(origin) = self.store.desktop.active()?.origin.clone() else { return Ok("missing"); };
+            if origin.thread_id == id || !conversation_search::valid_id(&origin.thread_id)
+                || !self.store.desktop.threads.iter().any(|thread| {
+                thread.id == origin.thread_id && origin.message_index.checked_sub(1)
+                    .and_then(|index| thread.messages.get(index)).is_some_and(Message::visible)
+            }) {
+                return Ok("missing");
+            }
+            self.open_conversation_hit(&format!("{}\t{}",origin.thread_id,origin.message_index), true)?;
+            return Ok("ok");
+        }
+        let Some(message) = message.filter(|message| self.conversation_messages.contains(message)) else {
+            return Ok("stale");
+        };
+        let prefix = match self.store.desktop.language.as_str() {
+            "zh-TW" => "分支",
+            "ja" => "分岐",
+            "ko" => "분기",
+            _ => "Branch",
+        };
+        let separator = " · ";
+        let source = self.store.desktop.active()?.title.trim();
+        let title = if source.is_empty() {
+            prefix.to_owned()
+        } else {
+            format!("{prefix}{separator}{}",conversation_search::display(source,128-prefix.len()-separator.len()))
+        };
+        let saved = self.store.update(|desktop| desktop.branch_thread(id, message, title)).is_ok();
+        // 若更名已提交但同步失敗，仍重新同步目前視圖，避免重送同一操作建立第二份。
+        if saved || self.store.desktop.current != id {
+            self.thread_page = self.store.desktop.sidebar_threads()
+                .position(|thread| thread.id == self.store.desktop.current).unwrap_or_default() / self.thread_rows;
+            self.open_thread()?;
+            self.threads()?;
+        }
+        Ok(if saved { "ok" } else { "error" })
+    }
+
     fn open_thread_through(&mut self, message: Option<usize>) -> Result<()> {
         let t = self.store.desktop.active()?;
         let total = t.messages.len();
         let end = message.unwrap_or(total).min(total);
         self.wire.send(b'C', &t.id)?;
-        for msg in &t.messages[end.saturating_sub(24)..end] {
+        let visible: Vec<_> = t.messages[..end].iter().enumerate().rev()
+            .filter(|(_, message)| message.visible()).take(24).collect();
+        self.conversation_messages.clear();
+        for &(index, msg) in visible.iter().rev() {
             self.wire.send_text(
                 if msg.role == "user" { b'u' } else { b'a' },
                 0x1e,
                 &msg.content,
             )?;
+            self.conversation_messages.push(index + 1);
+        }
+        if self.native_provider {
+            use std::fmt::Write as _;
+            self.conversation_revision = self.conversation_revision.wrapping_add(1).max(1);
+            let mut page = format!("branch-page\t{}\t{}\t{}",t.id,self.conversation_revision,u8::from(t.origin.is_some()));
+            for index in &self.conversation_messages { write!(page, "\t{index}")?; }
+            self.wire.send(CONVERSATION_EDIT, &page)?;
         }
         if end < total {
             self.wire.send(REPLY_RESUME, "")?;
@@ -332,13 +402,13 @@ impl Session {
         }
     }
 
-    fn open_conversation_hit(&mut self, request: &str) -> Result<()> {
+    fn open_conversation_hit(&mut self, request: &str, preserve_draft: bool) -> Result<()> {
         let Some((id, message)) = request.split_once('\t') else { return Ok(()); };
         let Ok(message) = message.parse::<usize>() else { return Ok(()); };
         if !conversation_search::valid_id(id) { return Ok(()); }
         let Some(position) = self.store.desktop.sidebar_threads().position(|thread| {
             thread.id == id && (message == 0 || thread.messages.get(message-1)
-                .is_some_and(|entry| matches!(entry.role.as_str(), "user" | "assistant")))
+                .is_some_and(Message::visible))
         }) else {
             return self.wire.send(b'S', "chat_search_missing");
         };
@@ -355,7 +425,7 @@ impl Session {
         self.thread_page = position / self.thread_rows;
         self.open_thread_through((message > 0).then_some(message))?;
         self.threads()?;
-        if switched { self.wire.send(b'K', "")?; }
+        if switched && !preserve_draft { self.wire.send(b'K', "")?; }
         Ok(())
     }
     fn publish_reply_resume(&mut self) -> Result<()> {
@@ -1713,7 +1783,7 @@ impl Session {
             b'L' => self.render(v)?,
             crate::wire::APP_LAUNCHER => {
                 if let Some(selection) = v.strip_prefix("open-chat\t") {
-                    self.open_conversation_hit(selection)?;
+                    self.open_conversation_hit(selection, false)?;
                 } else if v == "chat-latest" {
                     self.open_thread()?;
                 } else if let Some(request) = v.strip_prefix("chats\t") {

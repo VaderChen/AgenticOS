@@ -90,6 +90,91 @@ fn searching_an_old_message_opens_its_page_and_can_return_to_latest() -> Result<
 }
 
 #[test]
+fn branching_uses_the_displayed_message_and_isolates_the_next_agent_turn() -> Result<()> {
+    struct BranchModel;
+    impl Model for BranchModel {
+        fn round(&mut self, input: &[Value], _: &[Value], _: &str,
+                 _: &mut dyn FnMut(&str) -> Result<()>) -> Result<Round> {
+            let prompt = serde_json::to_string(input)?;
+            assert!(prompt.contains("來源訊息 09") && prompt.contains("分支的新問題"));
+            assert!(!prompt.contains("來源訊息 10") && !prompt.contains("工具內部資料"));
+            Ok(Round { text:"分支的新答覆".into(), items:vec![] })
+        }
+    }
+
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    let source = store.desktop.current.clone();
+    store.update(|desktop| {
+        desktop.language = "zh-TW".into();
+        let thread = &mut desktop.threads[0];
+        thread.title = "產品規劃".into();
+        thread.pinned = true;
+        thread.messages = (1..=40).map(|i| Message {
+            role: if i == 8 { "tool" } else if i % 2 == 0 { "assistant" } else { "user" }.into(),
+            content: if i == 8 { "工具內部資料".into() } else { format!("來源訊息 {i:02}") },
+        }).collect();
+        desktop.observations.push(crate::store::Observation {
+            thread:source.clone(),run:"source-run".into(),call:"call".into(),name:"stat".into(),
+            arguments:"cli {}".into(),result:"工具內部資料".into(),duration_ms:None,
+            guest_outcome:None,not_dispatched:false,
+        });
+        Ok(())
+    })?;
+    let (socket, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(3)))?;
+    let mut session = Session::new(store,Api::new()?,Wire::new(socket)?,Box::new(Speech(Default::default())));
+    session.native_provider = true;
+    session.provider = Some(("stub".into(),Box::new(BranchModel)));
+    session.open_thread()?;
+    let page = |frame: &Frame| frame.0 == CONVERSATION_EDIT && frame.1.starts_with("branch-page\t");
+    let first = wait_frame(&mut peer,page)?.1;
+    assert!(first.starts_with(&format!("branch-page\t{source}\t1\t0\t17")));
+
+    session.handle(&Frame(crate::wire::APP_LAUNCHER,format!("open-chat\t{source}\t9")))?;
+    let selected = wait_frame(&mut peer,page)?.1;
+    assert_eq!(selected,format!("branch-page\t{source}\t2\t0\t1\t2\t3\t4\t5\t6\t7\t9"));
+    for (nonce, selection) in [(1,"1:9"),(2,"2:8"),(3,"2:10")] {
+        session.handle(&Frame(CONVERSATION_EDIT,format!("{nonce}\t{source}\tbranch\t{selection}")))?;
+        assert_eq!(wait_frame(&mut peer,|f| f.0 == CONVERSATION_EDIT && f.1.starts_with("done\t"))?.1,
+                   format!("done\t{nonce}\tstale"));
+    }
+    session.handle(&Frame(CONVERSATION_EDIT,format!("4\t{source}\tbranch\t2:9")))?;
+    let branch = session.store.desktop.active()?;
+    let branch_id = branch.id.clone();
+    let origin = branch.origin.as_ref().unwrap();
+    assert_ne!(branch_id,source);
+    assert_eq!((&origin.thread_id,origin.message_index),(&source,9));
+    assert_eq!(branch.title,"分支 · 產品規劃");
+    assert_eq!(branch.messages.len(),8);
+    assert!(!branch.pinned && branch.resumable_run().is_none());
+    assert_eq!(session.store.desktop.observations.len(),1);
+    assert_eq!(session.store.desktop.observations[0].thread,source);
+    wait_frame(&mut peer,|f| f.0 == CONVERSATION_EDIT && f.1 == "done\t4\tok")?;
+    session.handle(&Frame(CONVERSATION_EDIT,format!("4\t{source}\tbranch\t2:9")))?;
+    assert_eq!(session.store.desktop.threads.len(),2);
+    wait_frame(&mut peer,|f| f.0 == CONVERSATION_EDIT && f.1 == "done\t4\tstale")?;
+
+    session.handle(&Frame(b'Q',"分支的新問題".into()))?;
+    assert_eq!(session.store.desktop.active()?.messages.last().unwrap().content,"分支的新答覆");
+    assert_eq!(session.store.desktop.threads[0].messages.len(),40);
+    let disk = conversation_export::snapshot(dir.path())?;
+    assert_eq!(disk.threads[1].origin.as_ref().unwrap().message_index,9);
+    let revision = session.conversation_revision;
+    session.handle(&Frame(CONVERSATION_EDIT,format!("5\t{branch_id}\torigin\t{revision}")))?;
+    assert_eq!(wait_frame(&mut peer,|f| f.0 == crate::wire::APP_LAUNCHER)?.1,"chat-history\t9\t40");
+    assert_eq!(session.store.desktop.current,source);
+
+    session.handle(&Frame(b'O',branch_id.clone()))?;
+    session.handle(&Frame(b'z',source.clone()))?;
+    let revision = session.conversation_revision;
+    session.handle(&Frame(CONVERSATION_EDIT,format!("6\t{branch_id}\torigin\t{revision}")))?;
+    assert_eq!(wait_frame(&mut peer,|f| f.0 == CONVERSATION_EDIT && f.1 == "done\t6\tmissing")?.1,"done\t6\tmissing");
+    assert_eq!(session.store.desktop.active()?.id,branch_id);
+    Ok(())
+}
+
+#[test]
 fn usage_preview_uses_the_configured_model_and_does_not_save_the_draft() -> Result<()> {
     struct PreviewModel;
     impl Model for PreviewModel {

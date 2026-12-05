@@ -6,6 +6,13 @@ thread_pin	Pin conversation	釘選對話	会話をピン留め	대화 고정
 thread_unpin	Unpin conversation	取消釘選	会話のピン留めを解除	대화 고정 해제
 thread_rename	Rename conversation	重新命名對話	会話名を変更	대화 이름 변경
 thread_title	Conversation title	對話標題	会話のタイトル	대화 제목
+chat_branch_action	Create branch	建立分支	分岐を作成	분기 만들기
+chat_branch_origin	Source message	來源訊息	元のメッセージ	원본 메시지
+chat_branch_waiting	Opening conversation…	正在開啟對話…	会話を開いています…	대화를 여는 중…
+chat_branch_missing	The source message is no longer available.	找不到來源訊息。	元のメッセージが見つかりません。	원본 메시지를 찾을 수 없습니다.
+chat_branch_stale	Reopen the conversation and select a message.	請重新開啟對話，再選取訊息。	会話を開き直してメッセージを選択してください。	대화를 다시 열고 메시지를 선택하세요.
+chat_branch_failed	Could not save the branch.	無法儲存對話分支。	会話の分岐を保存できませんでした。	대화 분기를 저장할 수 없습니다.
+chat_branch_unconfirmed	Open the conversation list to check the result.	請開啟對話清單核對結果。	会話一覧を開いて結果を確認してください。	대화 목록을 열어 결과를 확인하세요.
 thread_saving	Saving changes…	正在儲存變更…	変更を保存しています…	변경 사항을 저장하는 중…
 thread_save_failed	Could not save the conversation settings	無法儲存對話設定	会話設定を保存できませんでした	대화 설정을 저장할 수 없습니다
 thread_save_unconfirmed	Save could not be confirmed	未能確認對話設定已儲存	会話設定の保存を確認できませんでした	대화 설정이 저장됐는지 확인할 수 없습니다

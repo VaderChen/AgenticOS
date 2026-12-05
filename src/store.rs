@@ -25,6 +25,18 @@ pub struct Message {
     pub role: String,
     pub content: String,
 }
+impl Message {
+    pub(crate) fn visible(&self) -> bool {
+        matches!(self.role.as_str(), "user" | "assistant")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BranchOrigin {
+    pub thread_id: String,
+    pub message_index: usize,
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct Thread {
@@ -35,6 +47,8 @@ pub struct Thread {
     pub pinned: bool,
     #[serde(deserialize_with = "null_default")]
     pub messages: Vec<Message>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<BranchOrigin>,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_saved_run: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -184,6 +198,19 @@ impl Desktop {
             .iter()
             .find(|t| t.id == self.current)
             .context("找不到目前的對話")
+    }
+    pub(crate) fn branch_thread(&mut self, id: &str, message_index: usize, title: String) -> Result<()> {
+        let source = self.active()?;
+        ensure!(id == source.id, "目前的對話已變更");
+        let prefix = source.messages.get(..message_index).context("找不到來源訊息")?;
+        ensure!(prefix.last().is_some_and(Message::visible), "找不到可分支的訊息");
+        let messages = prefix.iter().filter(|message| message.visible()).cloned().collect();
+        self.new_thread();
+        let branch = self.threads.last_mut().expect("已建立分支");
+        branch.title = title;
+        branch.messages = messages;
+        branch.origin = Some(BranchOrigin { thread_id: id.to_owned(), message_index });
+        Ok(())
     }
     pub(crate) fn sidebar_threads(&self) -> impl Iterator<Item = &Thread> {
         self.threads.iter().rev().filter(|thread| thread.pinned)

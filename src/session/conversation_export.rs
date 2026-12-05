@@ -1,6 +1,6 @@
 use crate::{
     plans::report::heading_text,
-    store::{Message, Thread, null_default},
+    store::{BranchOrigin, Message, Thread, null_default},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -16,7 +16,7 @@ fn messages(thread: &Thread) -> impl Iterator<Item = &Message> {
     thread
         .messages
         .iter()
-        .filter(|message| matches!(message.role.as_str(), "user" | "assistant"))
+        .filter(|message| message.visible())
 }
 
 fn markdown(out: &mut impl Write, thread: &Thread, language: &str) -> io::Result<()> {
@@ -122,6 +122,8 @@ struct Entry<'a> {
     id: &'a str,
     title: &'a str,
     message_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    origin: Option<&'a BranchOrigin>,
 }
 
 fn summary(thread: &Thread) -> Entry<'_> {
@@ -129,6 +131,7 @@ fn summary(thread: &Thread) -> Entry<'_> {
         id: &thread.id,
         title: &thread.title,
         message_count: messages(thread).count(),
+        origin: thread.origin.as_ref(),
     }
 }
 
@@ -158,11 +161,14 @@ fn output(out: &mut impl Write, data: &Snapshot, id: &str, json: bool) -> Result
             id: &'a str,
             title: &'a str,
             messages: Vec<&'a Message>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            origin: Option<&'a BranchOrigin>,
         }
         let body = Conversation {
             id: &thread.id,
             title: &thread.title,
             messages: messages(thread).collect(),
+            origin: thread.origin.as_ref(),
         };
         serde_json::to_writer(&mut *out, &body)?;
         writeln!(out)?;

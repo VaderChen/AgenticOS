@@ -710,6 +710,10 @@ agenticos-monitor remove rack
 
 搜尋使用本機的已儲存對話，每批最多列出 24 筆。可點「載入更多」或在選取最後一筆時按 Page Down，累計最多顯示 240 筆。CLI 可用 `agenticos --conversation-search '驗收報告' --json --data-dir 目錄`，再以 `--cursor` 傳入 JSON 的 `next_cursor` 查下一批。JSON 的 `pinned` 欄位表示命中的對話是否釘選。查詢涵蓋一般對話中的使用者及助理訊息，臨時語音對話仍留在各自的 30 分鐘工作階段。
 
+在一般對話中點訊息旁的「建立分支」，會以該則訊息為終點建立新對話。也可先搜尋較早的訊息，再從該位置建立分支。新對話保有截至該點的使用者訊息和助理回覆，Agent 接著能讀取這段脈絡。來源對話的工具執行紀錄、執行中計畫與待續回覆仍歸屬原對話。點分支底部的「來源訊息」可回到分出的位置，尚未送出的草稿會留在輸入欄。即使刪除來源，分支仍可開啟。Alt+Shift+B 從當前頁最後一則訊息建立分支，Alt+Shift+O 回到來源。
+
+執行 `agenticos --conversation-export --json --current` 可查看分支的 `origin.thread_id` 與 `origin.message_index`。索引從 1 起算，對應來源存檔的訊息位置，與對話搜尋使用的位置相同。重新啟動後仍可回查來源。[ChatGPT 對話分支](https://help.openai.com/en/articles/6825453-chatgpt-release-notes) · [Codex App Server](https://learn.chatgpt.com/docs/app-server)
+
 ### 計畫與長任務
 
 在狀態列點鈴鐺，或按 Super／Command+Shift+N，可開啟「通知中心」。計畫產生待審閱步驟、需要使用者處理或完成時，狀態列會顯示未讀標記。點通知或用方向鍵選取後按 Enter，可開啟對應的計畫並標為已讀。點右側關閉圖示或按 Delete 可移除單筆通知。按「全部標為已讀」或 Ctrl／Command+Shift+A 會標記當時清單內的項目，稍後抵達的通知仍維持未讀。鎖定螢幕時會隱藏通知入口。[macOS 通知中心](https://support.apple.com/guide/mac-help/get-notifications-mchl2fb1258f/mac) · [Windows 通知中心](https://support.microsoft.com/en-us/windows/experience/notifications-and-do-not-disturb-in-windows)

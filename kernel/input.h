@@ -28,6 +28,7 @@ enum {
     KEY_CUT = 45,
     KEY_COPY = 46,
     KEY_PASTE = 47,
+    KEY_B = 48,
     KEY_N = 49,
     KEY_PERIOD = 52,
     KEY_RIGHT_SHIFT = 54,
