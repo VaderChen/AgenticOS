@@ -469,6 +469,8 @@ HTTPS 執行 HEAD 並回報狀態碼。SSH 驗證主機公鑰及登入，SFTP �
 
 選取檔案、資料夾或符號連結後，可用右鍵「製作副本」或按 Ctrl+D／Command+D 在原位置建立副本。左側目錄樹的一般資料夾也有這個操作。副本以 `報告 (copy).txt` 命名，遇到同名項目便尋找下一個可用編號。完成的內容一次公開，即使兩次操作同時執行也會各自取得名稱。批次部分失敗時，失敗項目會保留選取以便重試。終端機可執行 `/opt/agenticos/agenticos --files duplicate 路徑`，標準輸出會顯示副本路徑。[Finder 的副本操作](https://support.apple.com/en-euro/guide/mac-help/mh26885/mac)
 
+右側清單和左側目錄樹的「建立符號連結」會在來源旁新增連結，例如 `報告 (link).txt`。同名時會自動編號。可一次處理多個已選項目，部分失敗時仍可重試。連結記錄來源的絕對路徑，移動連結後仍可開啟同一路徑。終端機可用 `agenticos --files symlink 路徑` 採用相同命名規則，或用標準 Linux 指令 `ln -s 來源 連結名稱` 指定名稱與位置。[Finder 的替身操作](https://support.apple.com/guide/mac-help/create-and-remove-aliases-on-mac-mchlp1046/27/mac/27) · [GNU Coreutils 的符號連結說明](https://www.gnu.org/software/coreutils/faq/coreutils-faq.html)
+
 「搜尋此資料夾」會以選取的資料夾為搜尋範圍，返回後會回到原分頁的位置。「重新整理」會重新讀取選取資料夾的子目錄，並更新右側所有正在瀏覽該資料夾的分頁。「在終端機開啟」會以該資料夾為新終端機分頁的工作目錄，並沿用終端機的 Linux 帳號。
 
 使用滑鼠或方向鍵選擇，按 Enter 執行，按 Esc 關閉。畫面較矮時可用滾輪、拖曳選單捲軸，或讓方向鍵帶動選單捲動。

@@ -267,6 +267,7 @@ files_favorites_full	The Favorites list is full.	常用資料夾已達上限。	
 files_tab_limit	Up to eight tabs can be open.	最多可同時開啟八個分頁。	開けるタブは8個までです。	탭은 최대 8개까지 열 수 있습니다.
 files_copy_path	Copy path	複製路徑	パスをコピー	경로 복사
 files_duplicate	Duplicate	製作副本	複製	복제
+files_create_symlink	Create Symbolic Link	建立符號連結	シンボリックリンクを作成	심볼릭 링크 만들기
 files_zip_pack	Compress to ZIP	壓縮成 ZIP	ZIP に圧縮	ZIP으로 압축
 files_zip_unpack	Extract ZIP	解壓縮 ZIP	ZIP を展開	ZIP 압축 풀기
 files_zip_compressed	Compressed size	壓縮後大小	圧縮後のサイズ	압축 크기

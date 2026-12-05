@@ -33,7 +33,7 @@ const PAGE: usize = 24;
 const SELECTION_LIMIT: usize = 1024;
 const PREVIEW: usize = 8192;
 const USAGE: &str = "請執行 agenticos --files --help 查看檔案與垃圾桶指令";
-const HELP: &str = "一般 Linux 檔案操作\n  ls 目錄                         列出內容\n  find 目錄 -iname '*關鍵字*'       搜尋檔名\n  head -c 8192 檔案                預覽檔案開頭\n  mkdir 目錄                       新增資料夾\n  cp -Rn 來源 目的目錄              複製並保留同名項目\n  mv -n 來源 目的路徑               移動或更名並保留同名項目\n\nAgenticOS 檔案副本\n  agenticos --files duplicate 路徑    在同一資料夾建立副本並輸出路徑\n\nAgenticOS 批次更名\n  agenticos --files rename-preview 目錄 規則 檔名…\n  agenticos --files rename-apply 目錄 預覽識別碼 規則 檔名…\n  規則為 prefix 文字、suffix 文字或 replace 尋找文字 替換文字。\n\nAgenticOS 垃圾桶\n  agenticos --files trash 路徑\n  agenticos --files trash-list [起始項目]\n  agenticos --files restore 項目識別碼\n  agenticos --files trash-empty --yes   永久移除垃圾桶內容\n\nAgenticOS 常用資料夾\n  agenticos --files favorites\n  agenticos --files favorite-add 目錄\n  agenticos --files favorite-remove 路徑";
+const HELP: &str = "一般 Linux 檔案操作\n  ls 目錄                         列出內容\n  find 目錄 -iname '*關鍵字*'       搜尋檔名\n  head -c 8192 檔案                預覽檔案開頭\n  mkdir 目錄                       新增資料夾\n  cp -Rn 來源 目的目錄              複製並保留同名項目\n  mv -n 來源 目的路徑               移動或更名並保留同名項目\n  ln -s 來源 連結名稱               指定名稱建立符號連結\n\nAgenticOS 檔案副本與連結\n  agenticos --files duplicate 路徑    在同一資料夾建立副本並輸出路徑\n  agenticos --files symlink 路徑      在同一資料夾自動命名並建立符號連結\n\nAgenticOS 批次更名\n  agenticos --files rename-preview 目錄 規則 檔名…\n  agenticos --files rename-apply 目錄 預覽識別碼 規則 檔名…\n  規則為 prefix 文字、suffix 文字或 replace 尋找文字 替換文字。\n\nAgenticOS 垃圾桶\n  agenticos --files trash 路徑\n  agenticos --files trash-list [起始項目]\n  agenticos --files restore 項目識別碼\n  agenticos --files trash-empty --yes   永久移除垃圾桶內容\n\nAgenticOS 常用資料夾\n  agenticos --files favorites\n  agenticos --files favorite-add 目錄\n  agenticos --files favorite-remove 路徑";
 
 struct Entry {
     name: OsString,
@@ -303,6 +303,7 @@ enum Batch<'a> {
     Move(&'a Path),
     Drop(&'a Path),
     Duplicate,
+    Symlink,
     Trash,
 }
 
@@ -336,6 +337,7 @@ fn batch_files(
             Batch::Move(target) => transfer::transfer(&path, target, true),
             Batch::Drop(target) => transfer::drop_into_folder(&path, target),
             Batch::Duplicate => transfer::duplicate(&path).map(|_| ()),
+            Batch::Symlink => transfer::make_symlink(&path).map(|_| ()),
             Batch::Trash => trash::put(&path),
         };
         if let Err(err) = result {
@@ -609,8 +611,13 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool) -> io::Result<()> 
         [cmd, dir, names @ ..] if ui && cmd == "trash-set" => {
             batch_files(Path::new(dir), names, Batch::Trash, out)
         }
-        [cmd, dir, names @ ..] if ui && cmd == "duplicate-set" => {
-            batch_files(Path::new(dir), names, Batch::Duplicate, out)
+        [cmd, dir, names @ ..] if ui && (cmd == "duplicate-set" || cmd == "symlink-set") => {
+            let op = if cmd == "symlink-set" {
+                Batch::Symlink
+            } else {
+                Batch::Duplicate
+            };
+            batch_files(Path::new(dir), names, op, out)
         }
         [cmd, dir, rules @ ..] if cmd == "rename-preview" || cmd == "rename-apply" => {
             rename_batch::run(Path::new(dir), rules, cmd == "rename-apply", out, ui)
@@ -703,8 +710,13 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool) -> io::Result<()> 
             }
             Ok(())
         }
-        [cmd, path] if !ui && cmd == "duplicate" => {
-            let destination = transfer::duplicate(Path::new(path))?;
+        [cmd, path] if !ui && (cmd == "duplicate" || cmd == "symlink") => {
+            let path = Path::new(path);
+            let destination = if cmd == "symlink" {
+                transfer::make_symlink(path)?
+            } else {
+                transfer::duplicate(path)?
+            };
             out.write_all(destination.as_os_str().as_bytes())?;
             writeln!(out)
         }
@@ -1067,6 +1079,42 @@ mod tests {
         transfer::transfer(&movable, &target, true)?;
         assert!(!movable.exists());
         assert_eq!(fs::read_to_string(target.join("檔案"))?, "內容");
+        Ok(())
+    }
+
+    #[test]
+    fn creating_links_keeps_the_original_path_and_never_replaces_entries() -> io::Result<()> {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir()?;
+        let directory = root.path().join("資料.v1");
+        fs::create_dir(&directory)?;
+        let source = directory.join("原文.txt");
+        fs::write(&source, "原始內容")?;
+        let existing = directory.join("原文 (link).txt");
+        symlink("不存在", &existing)?;
+        let alias = root.path().join("資料夾別名");
+        symlink(&directory, &alias)?;
+        let mut out = Vec::new();
+        execute(
+            &["symlink".into(), alias.join("原文.txt").into_os_string()],
+            &mut out,
+            false,
+        )?;
+        let link = alias.join("原文 (link 2).txt");
+        assert_eq!(out, [link.as_os_str().as_bytes(), b"\n"].concat());
+        assert_eq!(fs::read_link(&existing)?, Path::new("不存在"));
+        assert_eq!(fs::read_link(&link)?, source);
+        let moved = root.path().join("移動後.txt");
+        fs::rename(&link, &moved)?;
+        assert_eq!(fs::read_to_string(&moved)?, "原始內容");
+        fs::remove_file(moved)?;
+        assert!(source.is_file());
+
+        let folder_link = transfer::make_symlink(&directory)?;
+        assert_eq!(folder_link, root.path().join("資料.v1 (link)"));
+        assert_eq!(fs::read_link(&folder_link)?, directory);
+        assert!(folder_link.is_dir());
         Ok(())
     }
 

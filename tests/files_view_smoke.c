@@ -1714,6 +1714,79 @@ static void verify_duplicate(const char *home) {
   puts("右鍵、快捷鍵、批次失敗重試、同名保護及目錄樹副本驗證通過。");
 }
 
+static void verify_symlink(const char *home) {
+  window_open(WIN_FILES);
+  files_open();
+  finish();
+  struct stat owner, status;
+  assert(!stat(home,&owner));
+  char folder[PATH_MAX], source[PATH_MAX], missing[PATH_MAX], link[PATH_MAX], target[PATH_MAX];
+  assert(path_in(home,"!符號連結測試.v1",folder,sizeof folder));
+  assert(!mkdir(folder,0755) && !chown(folder,owner.st_uid,owner.st_gid));
+  group_fixture(folder,"原文.txt","link target",&owner);
+  group_fixture(folder,"原文 (link).txt","existing",&owner);
+  group_fixture(folder,"稍後移除.txt","missing",&owner);
+  assert(path_in(folder,"原文.txt",source,sizeof source));
+  assert(path_in(folder,"稍後移除.txt",missing,sizeof missing));
+  list(folder,0);
+  finish();
+  render(NULL);
+  group_click("原文.txt",0,false);
+  files_transfer(FILE_COPY);
+  group_click("稍後移除.txt",KEY_LEFT_CTRL,false);
+  assert(files->picked.count == 2 && !unlink(missing));
+  group_click("原文.txt",0,true);
+  for (enum FileAction row = FILE_COPY; row <= FILE_SYMLINK; ++row)
+    if (files_can_transfer(row)) menu_key(KEY_DOWN);
+  menu_key(KEY_ENTER);
+  assert(files->request == BATCH_SYMLINK && files->child > 0);
+  finish();
+  assert(files->batch_done == 1 && files->batch_failed == 1 && files->batch_error == T_files_missing);
+  assert(files->picked.count == 1 && !strcmp(files->picked.names[0],"稍後移除.txt"));
+  assert(!strcmp(workspace.transfer_path,source));
+  assert(path_in(folder,"原文 (link).txt",link,sizeof link) && !lstat(link,&status) && S_ISREG(status.st_mode));
+  assert(path_in(folder,"原文 (link 2).txt",link,sizeof link));
+  ssize_t length = readlink(link,target,sizeof target-1);
+  assert(length > 0);
+  target[length] = 0;
+  assert(!strcmp(target,source));
+  render(NULL);
+  select_name("原文 (link 2).txt");
+  files_key(KEY_ENTER,true);
+  finish();
+  assert(files->view == TEXT && strstr(files->text,"link target"));
+  files_key(KEY_ESCAPE,true);
+  assert(files->view == BROWSER);
+
+  const struct Window *window = window_get(WIN_FILES);
+  assert(windows_press(window->x+window->w-100,window->y+18,NULL) && window->placement == WINDOW_MAXIMIZED);
+  int h = window->h-40-FILES_TAB_STRIP;
+  render(NULL);
+  open_tree_menu(0,h);
+  assert(!files_folder_offered(FOLDER_SYMLINK));
+  choose_tree_action(FOLDER_TOGGLE);
+  finish();
+  open_tree_menu(folder_index("!符號連結測試.v1"),h);
+  choose_tree_action(FOLDER_SYMLINK);
+  finish();
+  assert(files->batch_done == 1 && !files->batch_failed && !strcmp(files->dir,folder));
+  assert(workspace.tree[0].expanded && folder_index("!符號連結測試.v1") > 0);
+  assert(path_in(home,"!符號連結測試.v1 (link)",link,sizeof link));
+  length = readlink(link,target,sizeof target-1);
+  assert(length > 0);
+  target[length] = 0;
+  assert(!strcmp(target,folder));
+  list(home,0);
+  finish();
+  render(NULL);
+  select_name("!符號連結測試.v1 (link)");
+  files_key(KEY_ENTER,true);
+  finish();
+  assert(files->view == BROWSER && !strcmp(files->dir,folder));
+  window_close(WIN_FILES);
+  puts("檔案與目錄樹的符號連結、批次部分失敗及開啟目標驗證通過。");
+}
+
 static void verify_permission_editor(const char *home) {
   window_open(WIN_FILES);
   files_open();
@@ -2370,6 +2443,7 @@ int main(int argc, char **argv) {
   if (getenv("AOS_FILES_DRAG_SMOKE")) verify_drag_and_drop(home);
   if (!legacy) {
     verify_duplicate(home);
+    verify_symlink(home);
     verify_permission_editor(home);
   }
   if (getenv("AOS_FILES_VOLUME_SMOKE")) verify_sidebar_volumes(home);

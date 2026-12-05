@@ -28,10 +28,14 @@ enum { PAGE = 24, ROW = 32, TOP = 76, DIRECTORY_TOP = 106, OUTPUT_BYTES = 64 * 1
 enum { PREVIEW_TOP = 52, PREVIEW_EDGE = 18, PREVIEW_FOOT = 56, IMAGE_W = 1600, IMAGE_H = 1200 };
 enum Request { LIST, MOUNT_LOCATION, UNMOUNT_VOLUME, FOLDERS, PREVIEW, OPEN_LINK, ADJACENT_PAGE, CHANGE, COPY_ITEM, MOVE_ITEM, TRASH_LIST,
                TRASH_LIST_FOR_EMPTY, TRASH_ITEM, TRASH_EMPTY, RESTORE_ITEM, SEARCH_FILES, INFO_ITEM, INFO_MODE_CHANGE, INFO_USAGE, ZIP_LIST, ZIP_PACK, ZIP_UNPACK,
-               FAVORITES, SELECT_NAMES, BATCH_COPY, BATCH_MOVE, BATCH_TRASH, BATCH_DROP, BATCH_DUPLICATE, RENAME_PLAN, BATCH_RENAME };
+               FAVORITES, SELECT_NAMES, BATCH_COPY, BATCH_MOVE, BATCH_TRASH, BATCH_DROP, BATCH_DUPLICATE, BATCH_SYMLINK,
+               RENAME_PLAN, BATCH_RENAME };
+static bool batch_creates_sibling(enum Request request) {
+  return request == BATCH_DUPLICATE || request == BATCH_SYMLINK;
+}
 static bool batch_request(enum Request request) {
   return request == BATCH_COPY || request == BATCH_MOVE || request == BATCH_TRASH ||
-         request == BATCH_DROP || request == BATCH_DUPLICATE || request == BATCH_RENAME;
+         request == BATCH_DROP || batch_creates_sibling(request) || request == BATCH_RENAME;
 }
 enum View { BROWSER, TEXT, IMAGE, PREVIEW_ITEM, NEW_FOLDER, RENAME, LOCATION_FORM, TRASH, SEARCH_FORM, SEARCH_RESULTS,
             PROPERTIES, ZIP_CONTENT, RENAME_FORM, RENAME_RESULTS };
@@ -628,7 +632,7 @@ static void dispose_tab(void) {
     case FAVORITES:
       workspace.favorites_checked = false;
       break;
-    case TRASH_EMPTY: case INFO_MODE_CHANGE: case UNMOUNT_VOLUME:
+    case TRASH_EMPTY: case INFO_MODE_CHANGE: case UNMOUNT_VOLUME: case BATCH_SYMLINK:
       break;
     default:
       workspace.tree_dirty = true;
@@ -1150,7 +1154,7 @@ static bool finish_batch(char *header, char *body) {
     keep_failed(&files->picked,failed);
     files->anchor[0] = 0;
   }
-  if ((files->request == BATCH_DUPLICATE || files->request == BATCH_RENAME) &&
+  if ((batch_creates_sibling(files->request) || files->request == BATCH_RENAME) &&
       files->batch_selection && totals[0] && (totals[1] || files->request == BATCH_RENAME)) {
     keep_failed(&files->picked,failed);
     files->anchor[0] = 0;
@@ -1164,10 +1168,10 @@ static bool finish_batch(char *header, char *body) {
     free_rename();
     files->view = BROWSER;
   }
-  bool reload = files->request != BATCH_DUPLICATE ||
+  bool reload = !batch_creates_sibling(files->request) ||
                 (files->batch_source && !strcmp(files->dir,files->batch_source));
   invalidate_batch_paths(totals[0] > 0);
-  tree_changed();
+  if (files->request != BATCH_SYMLINK) tree_changed();
   if (reload && !files->disposed && files->view != TRASH) list(files->dir,files->start);
   else desktop_invalidate();
   return true;
@@ -1175,7 +1179,7 @@ static bool finish_batch(char *header, char *body) {
 
 static void report_batch_failure(void) {
   invalidate_batch_paths(true);
-  tree_changed();
+  if (files->request != BATCH_SYMLINK) tree_changed();
   if (files->disposed) return;
   if (files->request == BATCH_RENAME) files->rename_draft->ready = false;
   if (files->view == BROWSER) list(files->dir,files->start);
@@ -2768,7 +2772,7 @@ bool files_folder_offered(enum FolderAction action) {
   if (action == FOLDER_FAVORITE) return !workspace.menu_protected && workspace.favorites_usable;
   if (workspace.menu_protected) {
     return action != FOLDER_COPY && action != FOLDER_CUT && action != FOLDER_RENAME &&
-           action != FOLDER_DUPLICATE && action != FOLDER_ZIP_PACK && action != FOLDER_TRASH;
+           action != FOLDER_DUPLICATE && action != FOLDER_SYMLINK && action != FOLDER_ZIP_PACK && action != FOLDER_TRASH;
   }
   return true;
 }
@@ -2810,7 +2814,7 @@ bool files_folder_can(enum FolderAction action) {
   case FOLDER_FAVORITE:
     return favorite_available() && (!workspace.menu_shortcut || favorite_index(workspace.menu_path) >= 0);
   case FOLDER_COPY_PATH: case FOLDER_COPY: case FOLDER_CUT: return true;
-  case FOLDER_RENAME: case FOLDER_ZIP_PACK: case FOLDER_TRASH: case FOLDER_DUPLICATE:
+  case FOLDER_RENAME: case FOLDER_ZIP_PACK: case FOLDER_TRASH: case FOLDER_DUPLICATE: case FOLDER_SYMLINK:
     return files->child<=0;
   case FOLDER_PASTE: return folder_can_paste();
   case FOLDER_OPEN: case FOLDER_PARENT: case FOLDER_SEARCH: case FOLDER_NEW: case FOLDER_INFO: return files->child<=0;
@@ -2852,6 +2856,7 @@ static void start_batch(enum Request request, const char *directory, const char 
   case BATCH_MOVE: op = "move-set"; break;
   case BATCH_DROP: op = "drop-set"; break;
   case BATCH_DUPLICATE: op = "duplicate-set"; break;
+  case BATCH_SYMLINK: op = "symlink-set"; break;
   case BATCH_TRASH: op = "trash-set"; break;
   default: return;
   }
@@ -2884,14 +2889,14 @@ static void paste_into(const char *target) {
     start(workspace.cut ? MOVE_ITEM : COPY_ITEM,workspace.cut ? "move" : "copy",workspace.transfer_path,target);
 }
 
-static void duplicate_folder(const char *path) {
+static void create_folder_sibling(const char *path, enum Request request) {
   const char *name = strrchr(path,'/');
   if (!name || !name[1]) return;
   char directory[PATH_MAX];
   snprintf(directory,sizeof directory,"%.*s",name == path ? 1 : (int)(name-path),path);
   char *item = (char *)name+1;
   const struct Picked selection = {.names=&item,.count=1};
-  start_batch(BATCH_DUPLICATE,directory,NULL,&selection);
+  start_batch(request,directory,NULL,&selection);
 }
 
 void files_folder_action(enum FolderAction action) {
@@ -2918,7 +2923,9 @@ void files_folder_action(enum FolderAction action) {
   case FOLDER_REFRESH: folder_load(workspace.menu_index,workspace.menu_index+1,0,true); break;
   case FOLDER_FAVORITE: change_favorite(path); break;
   case FOLDER_INFO: open_properties(path,workspace.menu_label,false); break;
-  case FOLDER_DUPLICATE: duplicate_folder(path); break;
+  case FOLDER_DUPLICATE: case FOLDER_SYMLINK:
+    create_folder_sibling(path,action == FOLDER_SYMLINK ? BATCH_SYMLINK : BATCH_DUPLICATE);
+    break;
   case FOLDER_ZIP_PACK: zip_change(path,false); break;
   case FOLDER_COPY_PATH: clipboard_copy(path); break;
   case FOLDER_NEW: case FOLDER_RENAME:
@@ -3009,10 +3016,11 @@ void files_transfer(enum FileAction action) {
     paste_into(files->dir);
     return;
   }
-  if (action == FILE_DUPLICATE) {
+  if (action == FILE_DUPLICATE || action == FILE_SYMLINK) {
     char *name = files->selection >= 0 ? files->entries[files->selection].name : NULL;
     const struct Picked visible = {.names=&name,.count=1};
-    start_batch(BATCH_DUPLICATE,files->dir,NULL,files->picked.count ? &files->picked : &visible);
+    enum Request request = action == FILE_SYMLINK ? BATCH_SYMLINK : BATCH_DUPLICATE;
+    start_batch(request,files->dir,NULL,files->picked.count ? &files->picked : &visible);
     return;
   }
   if (files->picked.count > 1 || files->selection < 0) {
@@ -3858,7 +3866,7 @@ static void draw_zip(int w, int h) {
     struct ControlRect r = list_view_row(list,line);
     const struct ZipEntry *entry = &zip->rows[zip->top+line];
     list_view_row_draw(r,false,(zip->first+(size_t)zip->top+(size_t)line)%2!=0);
-    enum Icon icon = entry->kind=='d' ? IC_FOLDER : entry->kind=='l' ? IC_OPEN : IC_FILE;
+    enum Icon icon = entry->kind=='d' ? IC_FOLDER : entry->kind=='l' ? IC_LINK : IC_FILE;
     linux_icon(icon,r.x+8,r.y+6,20,ACCENT,0);
     row_label(r.x+36,r.y,size-r.x-42,r.h,entry->name,INK,1,false);
     if (entry->kind != 'd') {
@@ -3911,7 +3919,7 @@ static void draw_usage_rank(struct ListView list,int w) {
     int number_x = action.x-122, bar_x = r.x+r.w/2;
     int bar_w = number_x-bar_x-10;
     bool folder = item->kind == 'd';
-    linux_icon(folder ? IC_FOLDER : item->kind=='l' ? IC_OPEN : IC_FILE,r.x+8,r.y+12,20,ACCENT,0);
+    linux_icon(folder ? IC_FOLDER : item->kind=='l' ? IC_LINK : IC_FILE,r.x+8,r.y+12,20,ACCENT,0);
     row_label(r.x+36,r.y,bar_x-r.x-42,r.h,item->label,INK,1,false);
     if (bar_w > 0) {
       int filled = total && item->bytes ? (int)((double)item->bytes/(double)total*bar_w) : 0;
@@ -4126,7 +4134,7 @@ static void files_draw_body(int w, int h, bool folder_menu) {
       struct ControlRect r = list_view_row(list,row);
       const struct Found *entry = &files->matches[index];
       list_view_row_draw(r,index==files->selection,index%2 != 0);
-      enum Icon icon = entry->kind=='d'?IC_FOLDER:entry->kind=='l'?IC_OPEN:IC_FILE;
+      enum Icon icon = entry->kind=='d'?IC_FOLDER:entry->kind=='l'?IC_LINK:IC_FILE;
       linux_icon(icon,20,r.y+5,22,ACCENT,0);
       row_label(48,r.y,middle-54,ROW,entry->name,INK,1,false);
       row_label(middle+4,r.y,w-middle-48,ROW,entry->folder,DIM,1,false);
@@ -4234,7 +4242,7 @@ static void files_draw_body(int w, int h, bool folder_menu) {
       const struct Entry *entry = &files->entries[index];
       bool selected = trash ? index == files->selection : pick_index(&files->picked,entry->name) >= 0;
       list_view_row_draw(r,selected,(files->start+(size_t)index)%2 != 0);
-      linux_icon(entry->kind=='d'?IC_FOLDER:entry->kind=='l'?IC_OPEN:IC_FILE,left+8,r.y+5,22,ACCENT,0);
+      linux_icon(entry->kind=='d'?IC_FOLDER:entry->kind=='l'?IC_LINK:IC_FILE,left+8,r.y+5,22,ACCENT,0);
       if (trash) {
         row_label(left+38,r.y,w-left-244,ROW,entry->label,INK,1,false);
         char date[sizeof entry->date];

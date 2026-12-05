@@ -1,14 +1,14 @@
-//! Linux 檔案複製與移動，供檔案視窗和命令列共用。
+//! Linux 檔案複製、移動與連結，供檔案視窗和命令列共用。
 use rustix::{
     fs::{
         CWD, Dir, FileType, Mode, OFlags, RenameFlags, Stat, fstat, fstatfs, openat, readlinkat,
-        renameat_with,
+        renameat_with, symlinkat,
     },
     io::Errno,
 };
 use std::{
     ffi::{OsStr, OsString},
-    fs::{DirBuilder, File, OpenOptions},
+    fs::{DirBuilder, File, OpenOptions, read_link},
     io::{self, ErrorKind},
     os::{
         fd::{AsRawFd, OwnedFd},
@@ -176,16 +176,17 @@ pub(super) fn transfer(source: &Path, folder: &Path, is_move: bool) -> io::Resul
     )?)
 }
 
-fn duplicate_name(
+fn sibling_name(
     name: &OsStr,
     directory: bool,
+    label: &str,
     attempt: usize,
     limit: usize,
 ) -> io::Result<OsString> {
     let mut suffix = if attempt == 1 {
-        b" (copy)".to_vec()
+        format!(" ({label})").into_bytes()
     } else {
-        format!(" (copy {attempt})").into_bytes()
+        format!(" ({label} {attempt})").into_bytes()
     };
     if suffix.len() >= limit {
         return Err(Errno::NAMETOOLONG.into());
@@ -210,8 +211,25 @@ pub(super) fn duplicate(source: &Path) -> io::Result<PathBuf> {
     let limit = (fstatfs(&parent)?.f_namelen as usize).min(255);
     let (_staged, from) = stage_copy(&entry, &stat, &parent)?;
     for attempt in 1..=1000 {
-        let candidate = duplicate_name(name, directory, attempt, limit)?;
+        let candidate = sibling_name(name, directory, "copy", attempt, limit)?;
         match renameat_with(&from, "item", &parent, &candidate, RenameFlags::NOREPLACE) {
+            Ok(()) => return Ok(source.with_file_name(candidate)),
+            Err(Errno::EXIST) => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Err(ErrorKind::AlreadyExists.into())
+}
+
+pub(super) fn make_symlink(source: &Path) -> io::Result<PathBuf> {
+    let (parent, name) = open_parent(source)?;
+    let entry = openat(&parent, name, ITEM_FLAGS, Mode::empty())?;
+    let directory = FileType::from_raw_mode(fstat(&entry)?.st_mode) == FileType::Directory;
+    let limit = (fstatfs(&parent)?.f_namelen as usize).min(255);
+    let target = read_link(fd_path(&parent))?.join(name);
+    for attempt in 1..=1000 {
+        let candidate = sibling_name(name, directory, "link", attempt, limit)?;
+        match symlinkat(&target, &parent, &candidate) {
             Ok(()) => return Ok(source.with_file_name(candidate)),
             Err(Errno::EXIST) => continue,
             Err(error) => return Err(error.into()),
