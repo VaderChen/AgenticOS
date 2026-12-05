@@ -322,6 +322,17 @@ static void raster(Pen p, enum Icon id, int val) {
     PATH(6,8,6,15);
     PATH(18,8,17,11,14,13,8,13,6,15);
     break;
+  case IC_SPLIT_COLUMNS:
+  case IC_SPLIT_ROWS:
+    PATH(3,5,21,5,21,19,3,19,3,5);
+    if (id == IC_SPLIT_COLUMNS) PATH(12,5,12,19);
+    else PATH(3,12,21,12);
+    break;
+  case IC_PANE_FOCUS:
+    PATH(3,9,20,9,16,5);
+    PATH(3,15,7,19);
+    PATH(3,15,20,15);
+    break;
   case IC_TREE:
     PATH(5, 5, 5, 19, 10, 19);
     PATH(5, 5, 11, 5);

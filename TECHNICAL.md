@@ -633,7 +633,9 @@ Agent 可透過 `cli.host_name_search` 或 `cli.host_text_search` 搜尋指定�
 
 「終端機」啟動 Linux `/bin/sh`。日常診斷使用 `ps`、`top`、`free -h`、`df -h`、`lsblk`、`ip addr`、`ss -lnt`、`lspci`、`lsusb` 等原生工具。需要分頁、結構化資料或 Agent 專用量測時，可另用 `agenticos-monitor --help`。網路與診斷套件把上游執行檔安裝到一般帳號可進入的系統目錄，以原程式接收參數並回傳結果。[BusyBox 指令手冊](https://busybox.net/BusyBox.html)
 
-點分頁列的加號或按 Ctrl+Shift+T，可開啟新的 Shell，最多八個分頁。Ctrl+Page Up／Page Down 可切換分頁，Ctrl+Shift+W 關閉目前分頁。Command+T／W 也可新增或關閉分頁。各分頁從一般帳號的家目錄啟動，分別保留 Shell、輸出紀錄和選取範圍。背景分頁仍可執行，收到新輸出時會顯示圓點。關閉分頁會結束對應的 Shell，關閉終端機視窗會結束其中所有分頁。
+點分頁列的加號或按 Ctrl+Shift+T，可開啟新的 Shell，最多八個分頁。Ctrl+Page Up／Page Down 可切換分頁，Ctrl+Shift+W 關閉目前分頁。Command+T／W 也可新增或關閉分頁。各分頁從一般帳號的家目錄啟動，分別保留 Shell、輸出紀錄和選取範圍。背景分頁仍可執行，收到新輸出時會顯示圓點。關閉分頁會結束其中所有 Shell，關閉終端機視窗會結束其中所有分頁。
+
+在分頁列右側可將目前分頁左右或上下分割，也可按 Alt+Shift+加號或 Alt+Shift+減號。每個分頁最多兩個窗格，各有獨立的 Shell、PTY、捲動歷史和搜尋。新增窗格時會沿用可取得的本機工作資料夾。點窗格或用 Alt 加方向鍵可切換焦點，鍵盤輸入、剪貼簿、搜尋及工作資料夾查詢都會跟著切換。移動分隔線會調整兩個 PTY 的欄列數，切換分割方向會保留正在執行的 Shell。視窗過小時先顯示目前窗格，可用分頁列右側的切換圖示查看另一個。點分割工具區的關閉圖示或按 Alt+Shift+W 可關閉目前窗格。[Windows Terminal 窗格操作](https://learn.microsoft.com/en-us/windows/terminal/panes)
 
 終端機使用 `TERM=xterm-256color` 與 `COLORTERM=truecolor`，可顯示 256 色、RGB 前景與背景、粗體、底線及反相。Vim 等程式可使用獨立的全螢幕畫面。結束後會回到原本的 Shell 畫面與捲動紀錄。[XTerm 控制序列](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html)
 

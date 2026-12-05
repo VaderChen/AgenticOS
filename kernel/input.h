@@ -6,6 +6,8 @@ enum {
     KEY_3 = 4,
     KEY_4 = 5,
     KEY_5 = 6,
+    KEY_MINUS = 12,
+    KEY_EQUAL = 13,
     KEY_BACKSPACE = 14,
     KEY_TAB = 15,
     KEY_W = 17,

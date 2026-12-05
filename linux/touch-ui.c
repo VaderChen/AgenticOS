@@ -1014,9 +1014,8 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
       keyboard_hide();
       return;
     }
-    if (terminal_scroll_press(x,y,w,h)) return;
-    if(y<h-39) terminal_select(x,y-TERMINAL_TAB_STRIP,h-TERMINAL_TAB_STRIP);
-    else if(x<w-240 && terminal_fd(false)<0) terminal_open(false, NULL);
+    if (terminal_body_tap(x,y,w,h) || y < h-39) return;
+    if(x<w-240 && terminal_fd(false)<0) terminal_open(false, NULL);
     else if(x>=w-78)terminal_scroll(false, x<w-43?5:-5);
     else if (x >= w-144) {
       if (terminal_has_selection()) clipboard_action(false);
@@ -1222,7 +1221,7 @@ static bool context_field(enum WinId id, int x, int y, int w, int h) {
     else return false;
     return true;
   case WIN_TERMINAL:
-    return (y >= TERMINAL_TAB_STRIP && y < h - 39) || terminal_find_field(x,y,w,h) ||
+    return terminal_pane_focus_at(x,y,w,h) || terminal_find_field(x,y,w,h) ||
            terminal_tab_context(x,y,w);
   case WIN_VAULT: return vault_view_input_hit(x, y, w);
   case WIN_CONSOLE: return x > 20 && x < w - 45 && y >= h - 90 && y < h - 48;
@@ -1552,8 +1551,7 @@ bool linux_window_motion(int x, int y, bool down, int w, int h) {
     return true;
   }
   const struct Window *terminal = window_get(WIN_TERMINAL);
-  if (terminal_scroll_motion(y-terminal->y-36,terminal->w-4,terminal->h-40,down)) return true;
-  if (terminal_select_motion(x-terminal->x-2,y-terminal->y-36-TERMINAL_TAB_STRIP,down)) return true;
+  if (terminal_body_motion(x-terminal->x-2,y-terminal->y-36,terminal->w-4,terminal->h-40,down)) return true;
   const struct Window *files = window_get(WIN_FILES);
   if (files_drag_motion(x-files->x-2,y-files->y-36,files->w-4,files->h-40,down,key_modifiers&MOD_ALT)) return true;
   if (files_scroll_motion(y-files->y-36-FILES_TAB_STRIP,down,files->w-4,files->h-40-FILES_TAB_STRIP)) return true;
@@ -1676,7 +1674,8 @@ void linux_window_scroll(int x, int y, int lines) {
     const struct Window *p = window_get(id);
     app_view_scroll(x-p->x-2,y-p->y-36,p->w-4,p->h-40,lines);
   } else if (id == WIN_TERMINAL) {
-    terminal_scroll(false,-lines);
+    const struct Window *p = window_get(id);
+    terminal_scroll_at(x-p->x-2,y-p->y-36,p->w-4,p->h-40,-lines);
   } else if (id == WIN_TEXT_EDITOR) {
     const struct Window *p = window_get(id);
     if (inside(x,y,p->x,p->y,p->w,p->h)) text_editor_scroll(lines,p->h-40);
@@ -2063,7 +2062,8 @@ bool linux_surface_key(unsigned key, bool down) {
   if (target == WIN_TERMINAL) {
     if (shell_menu_key(key, down)) return true;
     if (!down || mod) return true;
-    if (shift && !alt && (ctrl || command) && (key == KEY_D || key == KEY_O)) {
+    if (alt && !ctrl && !command && terminal_pane_key(key,shift)) keyboard_hide();
+    else if (shift && !alt && (ctrl || command) && (key == KEY_D || key == KEY_O)) {
       terminal_directory_action(key == KEY_D);
       keyboard_hide();
     } else if (key == KEY_S && !alt && (command || (ctrl && shift))) {

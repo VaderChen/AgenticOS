@@ -2,7 +2,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-enum { TERMINAL_TAB_STRIP = 38, TERMINAL_TABS = 8, TERMINAL_POLL_FDS = TERMINAL_TABS+2 };
+enum { TERMINAL_TAB_STRIP = 38, TERMINAL_TABS = 8, TERMINAL_PANES = 2,
+       TERMINAL_POLL_FDS = TERMINAL_TABS * TERMINAL_PANES + 2 };
 struct pollfd;
 int terminal_fd(bool vault);
 size_t terminal_waiters(struct pollfd *waiters);
@@ -15,6 +16,7 @@ bool terminal_editor_running(uint64_t session);
 void terminal_close(bool vault), terminal_poll(void);
 void terminal_draw(bool vault, int w, int h);
 void terminal_scroll(bool vault, int delta), terminal_interrupt(bool vault);
+void terminal_scroll_at(int x, int y, int width, int height, int delta);
 bool terminal_scroll_press(int x,int y,int w,int h);
 bool terminal_scroll_motion(int y,int w,int h,bool down);
 void terminal_scroll_cancel(void);
@@ -24,6 +26,10 @@ void terminal_key(unsigned key, bool shift, bool control, bool alt);
 bool terminal_tab_key(unsigned key, bool open_close, bool switch_tab);
 bool terminal_tab_tap(int x, int y, int width);
 bool terminal_tab_context(int x, int y, int width);
+bool terminal_pane_key(unsigned key, bool shift);
+bool terminal_pane_focus_at(int x, int y, int width, int height);
+bool terminal_body_tap(int x, int y, int width, int height);
+bool terminal_body_motion(int x, int y, int width, int height, bool down);
 bool terminal_can_use_directory(void);
 bool terminal_working_directory(char *path, size_t capacity);
 void terminal_directory_action(bool duplicate);

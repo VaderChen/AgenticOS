@@ -93,6 +93,14 @@ static void control(unsigned code, bool shift) {
   linux_surface_key(KEY_LEFT_CTRL, false);
 }
 
+static void alt_key(unsigned code, bool shift) {
+  linux_surface_key(KEY_LEFT_ALT,true);
+  if (shift) linux_surface_key(KEY_RIGHT_SHIFT,true);
+  key(code);
+  if (shift) linux_surface_key(KEY_RIGHT_SHIFT,false);
+  linux_surface_key(KEY_LEFT_ALT,false);
+}
+
 static void set_query(struct Terminal *tty, const char *query) {
   char *editor = terminal_find_editor();
   assert(editor == tty->find->query);
@@ -801,6 +809,99 @@ static void check_transcript(void) {
   puts("終端機匯出通過，保留折行與 UTF-8、固定當下內容、取消及同名保護均正確。");
 }
 
+static void check_split_panes(void) {
+  window_open(WIN_TERMINAL);
+  terminal_open(false,NULL);
+  struct Terminal *left = terminal_current(false);
+  assert(left && tab_count == 1);
+  wait_cell(left,0,0,'$');
+  terminal_bytes(false,"mkdir -p pane-smoke && cd pane-smoke; pane_value=left; pwd > ../pane-left-path\r");
+  wait_file("/home/agenticos/pane-left-path","/home/agenticos/pane-smoke\n");
+  const struct Window *window = window_get(WIN_TERMINAL);
+  render(NULL);
+  int width = window->w-4, height = window->h-40;
+  int x = window->x+2, y = window->y+36;
+
+  alt_key(KEY_EQUAL,true);
+  struct Terminal *right = terminal_current(false);
+  assert(right && right != left && tab_count == 1 && !tabs[0].below);
+  const pid_t left_pid = left->child, right_pid = right->child;
+  assert(left_pid > 0 && right_pid > 0 && left_pid != right_pid && left->master != right->master);
+  wait_cell(right,0,0,'$');
+  terminal_bytes(false,"pwd > ../pane-right-path; test -z \"$pane_value\" && echo independent > ../pane-right-env\r");
+  wait_file("/home/agenticos/pane-right-path","/home/agenticos/pane-smoke\n");
+  wait_file("/home/agenticos/pane-right-env","independent\n");
+  struct pollfd events[TERMINAL_POLL_FDS];
+  assert(terminal_waiters(events) == 2);
+  assert(events[0].fd == left->master && events[1].fd == right->master);
+  control(KEY_T,true);
+  assert(tab_count == 2 && terminal_current(false) != right && terminal_waiters(events) == 3);
+  control(KEY_W,true);
+  assert(tab_count == 1 && terminal_current(false) == right && terminal_waiters(events) == 2);
+
+  terminal_bytes(false,"printf '\\033[2J\\033[H%s\\n' '右側結果'\r");
+  wait_cell(right,0,0,0x53f3);
+  alt_key(KEY_LEFT,false);
+  assert(terminal_current(false) == left);
+  terminal_bytes(false,"echo \"$pane_value\" > ../pane-left-env; printf '\\033[2J\\033[H%s\\n' '左側結果'\r");
+  wait_file("/home/agenticos/pane-left-env","left\n");
+  wait_cell(left,0,0,0x5de6);
+  render(getenv("AOS_TERMINAL_PANES_SCREENSHOT"));
+  struct PaneLayout layout = pane_layout(&tabs[0],width,height);
+  assert(layout.divider.w == DIVIDER_WIDTH && layout.area[1].x > layout.area[0].w);
+  struct winsize first, second;
+  assert(!ioctl(left->master,TIOCGWINSZ,&first) && !ioctl(right->master,TIOCGWINSZ,&second));
+  assert(first.ws_row == second.ws_row && abs((int)first.ws_col-(int)second.ws_col) <= 1);
+
+  int hit_x = x+layout.area[1].x+12, hit_y = y+layout.area[1].y+9;
+  assert(linux_surface_tap(hit_x,hit_y,WIDTH,HEIGHT) && terminal_current(false) == right);
+  assert(linux_window_motion(hit_x+8*CELL_W,hit_y,true,WIDTH,HEIGHT));
+  assert(linux_window_motion(hit_x+8*CELL_W,hit_y,false,WIDTH,HEIGHT));
+  control(KEY_COPY,false);
+  char copied[CLIPBOARD_CAPACITY];
+  assert(clipboard_paste(copied) && !strcmp(copied,"右側結果"));
+  control(KEY_F,true);
+  set_query(right,"右側結果");
+  assert(right->find->count == 1 && !left->find);
+  key(KEY_ESCAPE);
+
+  int divide_x=x+layout.divider.x+DIVIDER_WIDTH/2, divide_y=y+layout.divider.y+20;
+  assert(linux_surface_tap(divide_x,divide_y,WIDTH,HEIGHT) && tabs[0].dragging);
+  assert(linux_window_motion(divide_x+80,divide_y,true,WIDTH,HEIGHT));
+  assert(linux_window_motion(divide_x+80,divide_y,false,WIDTH,HEIGHT));
+  render(NULL);
+  assert(!tabs[0].dragging && pane_layout(&tabs[0],width,height).divider.x > layout.divider.x);
+  struct winsize larger, smaller;
+  assert(!ioctl(left->master,TIOCGWINSZ,&larger) && !ioctl(right->master,TIOCGWINSZ,&smaller));
+  assert(larger.ws_col > first.ws_col && smaller.ws_col < second.ws_col);
+
+  struct PaneTools tools = pane_tools(width);
+  assert(linux_surface_tap(x+tools.rows.x+8,y+tools.rows.y+8,WIDTH,HEIGHT));
+  assert(tabs[0].below && left->child == left_pid && right->child == right_pid);
+  render(getenv("AOS_TERMINAL_STACKED_SCREENSHOT"));
+  assert(pane_layout(&tabs[0],width,height).divider.h == DIVIDER_WIDTH);
+  struct winsize top, bottom;
+  assert(!ioctl(left->master,TIOCGWINSZ,&top) && !ioctl(right->master,TIOCGWINSZ,&bottom));
+  assert(top.ws_col == bottom.ws_col && top.ws_row < first.ws_row && bottom.ws_row < second.ws_row);
+  struct PaneLayout compact = pane_layout(&tabs[0],width,TERMINAL_TAB_STRIP+TERMINAL_FOOT+100);
+  assert(!compact.divider.w && !compact.area[0].w && compact.area[1].w == width);
+  alt_key(KEY_UP,false);
+  assert(terminal_current(false) == left);
+  alt_key(KEY_W,true);
+  assert(tab_count == 1 && terminal_current(false) == right && !tabs[0].panes[1]);
+  render(NULL);
+  assert(!ioctl(right->master,TIOCGWINSZ,&larger) && larger.ws_row == second.ws_row);
+  terminal_bytes(false,"echo present > ../pane-survivor\r");
+  wait_file("/home/agenticos/pane-survivor","present\n");
+  window_close(WIN_TERMINAL);
+  uint64_t until = hal.millis()+4000;
+  while (terminal_reap_pending() && hal.millis() < until) wait_io();
+  assert(!terminal_reap_pending() && !terminal_waiters(events));
+  assert(kill(left_pid,0) < 0 && errno == ESRCH);
+  assert(kill(right_pid,0) < 0 && errno == ESRCH);
+  puts("終端機窗格通過獨立 PTY、同目錄、觸控焦點、搜尋、剪貼簿、分隔線調整、方向切換及程序回收。");
+}
+
 int main(int argc, char **argv) {
   assert(argc == 2 && linux_font_load(argv[1]) >= 2);
   for (unsigned locale = 0; locale < 4; ++locale) {
@@ -811,6 +912,10 @@ int main(int argc, char **argv) {
   }
   desktop_set_language(1);
   windows_size(WIDTH, HEIGHT);
+  if (getenv("AOS_TERMINAL_PANES")) {
+    check_split_panes();
+    return 0;
+  }
   check_transcript();
   window_open(WIN_TERMINAL);
   check_find();

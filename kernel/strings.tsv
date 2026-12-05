@@ -251,6 +251,7 @@ focus_save_error	Could not save	儲存失敗	保存できません	저장 실패
 terminal	Terminal	終端機	ターミナル	터미널
 browser	Google Chrome	Google Chrome	Google Chrome	Google Chrome
 terminal_ended	Shell closed · tap to reopen	Shell 已結束，點一下重新開啟	シェルが終了しました。タップして再開	셸 종료 · 탭하여 다시 열기
+terminal_pane_failed	Could not open another shell.	無法開啟另一個 Shell。	別のシェルを開けませんでした。	다른 셸을 열 수 없습니다.
 terminal_paste_first_line	Line 1 only	僅貼上首行	先頭行のみ	첫 줄만
 terminal_paste_failed	Paste failed	無法貼上	貼付け失敗	붙임 실패
 terminal_paste_interrupted	Interrupted	貼上已中斷	貼付け中断	붙임 중단
