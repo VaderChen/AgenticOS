@@ -44,6 +44,8 @@ for f in fonts/*; do put "$f" "/usr/share/fonts/agenticos/${f##*/}" 644; done
 put 60-agenticos.conf /etc/fonts/conf.d/60-agenticos.conf 644
 ./install-voice "AgenticOS-Voice-$(cat architecture).tar.gz"
 put agenticos-dev /usr/local/bin/agenticos-dev 755
+put agenticos-media /usr/local/bin/agenticos-media 755
+put xdg-open /usr/local/bin/xdg-open 755
 mkdir -p /usr/local/sbin
 put agenticos-kernel /usr/local/sbin/agenticos-kernel 755
 put agenticos-package-update /usr/local/sbin/agenticos-package-update 755

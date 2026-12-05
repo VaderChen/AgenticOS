@@ -3,6 +3,7 @@ use crate::{
     auth::json_body,
     claude::Claude,
     http::Http,
+    local_ai,
     responses::{Model, Responses},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -15,11 +16,11 @@ use std::{
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool},
+    time::{Duration, Instant},
 };
 use tempfile::NamedTempFile;
 use url::Url;
 
-const LOCAL_MODEL: &str = "Qwen3-0.6B";
 const LOCAL_BASE: &str = "http://127.0.0.1:17865/v1";
 const LOCAL_PENDING: &str = "local-ai.pending.json";
 
@@ -76,7 +77,7 @@ impl Provider {
         if self.provider == Kind::Local {
             ensure!(
                 self.base == LOCAL_BASE
-                    && self.model == LOCAL_MODEL
+                    && local_ai::catalog().iter().any(|m| m.alias == self.model)
                     && self.key.len() == 64
                     && self.key.bytes().all(|b| b.is_ascii_hexdigit()),
                 "本機 AI 設定格式不符"
@@ -212,6 +213,14 @@ struct Profiles {
 }
 
 impl Profiles {
+    fn local(&self) -> Option<&Provider> {
+        if self.active.provider == Kind::Local {
+            Some(&self.active)
+        } else {
+            self.retained.get(&Kind::Local)
+        }
+    }
+
     fn load(path: &Path) -> Result<Option<Self>> {
         let f = match File::open(path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -310,7 +319,7 @@ fn new_local() -> Provider {
     Provider {
         provider: Kind::Local,
         base: LOCAL_BASE.into(),
-        model: LOCAL_MODEL.into(),
+        model: local_ai::DEFAULT_ALIAS.into(),
         key,
     }
 }
@@ -321,13 +330,30 @@ fn local_pending(path: &Path) -> Result<Provider> {
         .context("找不到要安裝的本地 AI 設定")
 }
 
+fn read_local_id(options: &[String]) -> Result<&'static local_ai::LocalModel> {
+    let id = match options {
+        [] => local_ai::DEFAULT_ID,
+        [id] => id,
+        _ => bail!("本地模型操作參數不符"),
+    };
+    local_ai::catalog()
+        .iter()
+        .find(|m| m.id == id)
+        .context("未知本地模型")
+}
+
 /// 以匿名管線傳遞 UI 欄位，不把金鑰放在程序參數或日誌。
 pub fn setup(args: Vec<String>) -> Result<()> {
     let [action, scope, options @ ..] = args.as_slice() else {
         bail!("缺少供應商操作")
     };
     ensure!(
-        options.is_empty() || (action == "activate-local" && scope == "installed"),
+        options.is_empty()
+            || (scope == "installed"
+                && matches!(
+                    action.as_str(),
+                    "activate-local" | "prepare-local" | "local-model"
+                )),
         "供應商操作參數不符"
     );
     let path = match scope.as_str() {
@@ -343,28 +369,64 @@ pub fn setup(args: Vec<String>) -> Result<()> {
     }
     if action == "inventory" {
         if let Some(profiles) = Profiles::load(&path)? {
+            if let Some(local) = profiles.local() {
+                if let Some(model) = local_ai::catalog().iter().find(|m| m.alias == local.model) {
+                    println!("local-selected\t{}", model.id);
+                }
+            }
             let active = profiles.active;
             println!("active\t{}\t{}", active.provider.id(), active.caption()?);
             for kind in profiles.retained.keys() {
                 println!("retained\t{}", kind.id());
             }
         }
+        if scope == "installed" {
+            let mut out = io::stdout().lock();
+            for model in local_ai::catalog() {
+                model.list_entry(&mut out)?;
+            }
+        }
         return Ok(());
     }
     match (action.as_str(), scope.as_str()) {
+        ("local-model", "installed") => {
+            read_local_id(options)?.manifest(io::stdout().lock())?;
+            return Ok(());
+        }
         ("prepare-local", "installed") => {
+            let model = read_local_id(options)?;
             let pending = path.with_file_name(LOCAL_PENDING);
-            if local_pending(&path).is_err() {
-                Provider::load(&path)?
-                    .filter(|p| p.provider == Kind::Local)
-                    .unwrap_or_else(new_local)
-                    .save(&pending)?;
+            if let Ok(prior) = local_pending(&path) {
+                if prior.model == model.alias {
+                    return Ok(());
+                }
             }
+            let mut local = new_local();
+            if let Some(profiles) = Profiles::load(&path)? {
+                if let Some(saved) = profiles.local() {
+                    local.key.clone_from(&saved.key);
+                }
+            }
+            local.model.clone_from(&model.alias);
+            local.save(&pending)?;
             return Ok(());
         }
         ("write-local-key", "installed") => {
             // 只供安裝助手透過權限受控的檔案重導向使用。
             writeln!(io::stdout().lock(), "{}", local_pending(&path)?.key)?;
+            return Ok(());
+        }
+        ("check-local", "installed") => {
+            let pending = local_pending(&path)?;
+            let mut http = Http::new(Arc::new(AtomicBool::new(false)))?.loopback()?;
+            http.deadline = Some(Instant::now() + Duration::from_secs(5));
+            let mut models = Vec::new();
+            pending.models(&http, &mut models)?;
+            let listed = String::from_utf8(models)?;
+            ensure!(
+                listed.lines().any(|line| line.strip_prefix('+') == Some(&pending.model)),
+                "本地服務尚未提供選定的模型"
+            );
             return Ok(());
         }
         ("activate-local", "installed") => {
@@ -490,7 +552,7 @@ mod tests {
         local.save(&path)?;
         let loaded = Provider::load(&path)?.unwrap();
         assert!(loaded.provider == Kind::Local);
-        assert_eq!(loaded.model, LOCAL_MODEL);
+        assert_eq!(loaded.model, local_ai::DEFAULT_ALIAS);
         for bad in [
             "http://[::1]:17865/v1",
             "http://192.0.2.1:17865/v1",

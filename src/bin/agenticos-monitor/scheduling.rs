@@ -1,6 +1,6 @@
 use super::{activity, clean};
 use anyhow::{Context, Result};
-use rustix::fs::{Mode, OFlags, openat};
+use rustix::{fs::{Mode, OFlags, openat}, io::Errno};
 use serde::Serialize;
 use std::{
     fs::File,
@@ -61,10 +61,10 @@ fn policy(id: u32) -> &'static str {
 }
 
 #[derive(Serialize)]
-struct IoPriority {
+pub(super) struct IoPriority {
     class_id: u16,
-    class: &'static str,
-    level: Option<u16>,
+    pub(super) class: &'static str,
+    pub(super) level: Option<u16>,
 }
 
 fn decode_io_priority(raw: u16) -> IoPriority {
@@ -99,23 +99,23 @@ fn read_io_priority(tid: u32) -> io::Result<IoPriority> {
 }
 
 #[derive(Serialize)]
-struct Scheduling<'a> {
+pub(super) struct Scheduling {
     pid: u32,
     tid: u32,
-    name: &'a str,
-    nice: i32,
+    pub(super) name: String,
+    pub(super) nice: i32,
     start_ticks: u64,
-    last_cpu: Option<u32>,
+    pub(super) last_cpu: Option<u32>,
     policy_id: Option<u32>,
-    policy: Option<&'static str>,
-    rt_priority: Option<u32>,
-    allowed_cpus: Option<String>,
-    allowed_mask_hex: Option<String>,
-    io_priority: Option<IoPriority>,
-    io_priority_error: Option<&'static str>,
+    pub(super) policy: Option<&'static str>,
+    pub(super) rt_priority: Option<u32>,
+    pub(super) allowed_cpus: Option<String>,
+    pub(super) allowed_mask_hex: Option<String>,
+    pub(super) io_priority: Option<IoPriority>,
+    pub(super) io_priority_error: Option<&'static str>,
 }
 
-fn parse<'a>(tid: u32, stat: &'a str, affinity: Affinity) -> Result<Scheduling<'a>> {
+fn parse(tid: u32, stat: &str, affinity: Affinity) -> Result<Scheduling> {
     let (name, rest) = activity::split_stat(stat).context("無法解析執行緒名稱")?;
     let mut fields = rest.split_ascii_whitespace();
     let nice = fields.nth(16).context("缺少 nice 值")?.parse()?; // 第 19 欄
@@ -126,7 +126,7 @@ fn parse<'a>(tid: u32, stat: &'a str, affinity: Affinity) -> Result<Scheduling<'
     Ok(Scheduling {
         pid: affinity.tgid.context("無法辨識執行緒所屬的程序")?,
         tid,
-        name,
+        name: name.to_owned(),
         nice,
         start_ticks,
         last_cpu,
@@ -140,20 +140,54 @@ fn parse<'a>(tid: u32, stat: &'a str, affinity: Affinity) -> Result<Scheduling<'
     })
 }
 
-pub(super) fn print(raw: &str, json: bool) -> Result<()> {
-    let tid = activity::positive_pid(raw)?;
-    // 讀完數字 TID 的 I/O 優先序，再從原 procfs 目錄讀 stat 核對執行緒仍存在。
-    let dir = File::open(format!("/proc/{tid}")).with_context(|| format!("無法開啟 TID {tid}"))?;
-    let read = |name| {
-        openat(&dir, name, OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty())
-            .map(File::from)
-            .with_context(|| format!("無法讀取 TID {tid} 的 {name}"))
-    };
-    let affinity = affinity(BufReader::new(read("status")?))?;
-    let io_priority = read_io_priority(tid);
+fn open_field(dir: &File, name: &str) -> Result<File> {
+    Ok(File::from(openat(dir, name, OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty())?))
+}
+
+fn observed_start(dir: &File, buf: &mut [u8; 1024]) -> Result<u64> {
+    let stat = activity::read_stat_file(open_field(dir, "stat")?, buf)?;
+    activity::split_stat(&stat)
+        .and_then(|(_, fields)| fields.split_ascii_whitespace().nth(19))
+        .and_then(|ticks| ticks.parse().ok())
+        .context("無法辨識執行緒啟動時間")
+}
+
+fn verify_start(dir: &File, expected: u64, buf: &mut [u8; 1024]) -> Result<()> {
+    if observed_start(dir, buf)? != expected {
+        return Err(Errno::STALE).context("執行緒啟動時間已變更");
+    }
+    Ok(())
+}
+
+pub(super) fn read(tid: u32, group: Option<(u32, u64)>, expected: Option<u64>) -> Result<Scheduling> {
     let mut buf = [0; 1024];
-    let stat = activity::read_stat_file(read("stat")?, &mut buf)?;
+    let leader = group.map(|(pid, ticks)| {
+        let dir = File::open(format!("/proc/{pid}"))?;
+        verify_start(&dir, ticks, &mut buf)?;
+        Ok::<_, anyhow::Error>((dir, pid, ticks))
+    }).transpose()?;
+    let dir = if let Some((leader, _, _)) = &leader {
+        File::from(openat(
+            leader, format!("task/{tid}"), OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?)
+    } else {
+        File::open(format!("/proc/{tid}")).with_context(|| format!("無法開啟 TID {tid}"))?
+    };
+    let affinity = affinity(BufReader::new(open_field(&dir, "status")?))?;
+    let stat = activity::read_stat_file(open_field(&dir, "stat")?, &mut buf)?;
     let mut row = parse(tid, &stat, affinity)?;
+    if expected.is_some_and(|ticks| ticks != row.start_ticks)
+        || leader.as_ref().is_some_and(|(_, pid, _)| *pid != row.pid)
+    {
+        return Err(Errno::STALE).context("執行緒身分已變更");
+    }
+    // 數字 TID 的系統呼叫回來後，從同一描述元確認原執行緒仍在。
+    let io_priority = read_io_priority(tid);
+    verify_start(&dir, row.start_ticks, &mut buf)?;
+    if let Some((leader, _, ticks)) = &leader {
+        verify_start(leader, *ticks, &mut buf)?;
+    }
     match io_priority {
         Ok(value) => row.io_priority = Some(value),
         Err(error) => {
@@ -165,6 +199,12 @@ pub(super) fn print(raw: &str, json: bool) -> Result<()> {
             });
         }
     }
+    Ok(row)
+}
+
+pub(super) fn print(raw: &str, expected: Option<u64>, json: bool) -> Result<()> {
+    let tid = activity::positive_pid(raw)?;
+    let row = read(tid, None, expected)?;
     let mut out = BufWriter::new(io::stdout().lock());
     if json {
         writeln!(out, "{}", serde_json::to_string(&row)?)?;
@@ -174,7 +214,7 @@ pub(super) fn print(raw: &str, json: bool) -> Result<()> {
             "PID\t{}\nTID\t{}\n名稱\t{}",
             row.pid,
             tid,
-            clean(row.name)
+            clean(&row.name)
         )?;
         if let Some(list) = &row.allowed_cpus {
             writeln!(out, "允許的 CPU\t{list}")?;
@@ -258,7 +298,7 @@ mod tests {
         let stat = format!("79 (a)b) {}", columns.join(" "));
         let row = parse(79, &stat, affinity(&status[..]).unwrap()).unwrap();
         assert_eq!(
-            (row.pid, row.tid, row.name, row.nice, row.start_ticks),
+            (row.pid, row.tid, row.name.as_str(), row.nice, row.start_ticks),
             (42, 79, "a)b", 19, 22)
         );
         assert_eq!(

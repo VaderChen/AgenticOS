@@ -4,8 +4,14 @@ mod ota;
 #[path = "agenticos/files.rs"]
 mod files;
 #[cfg(target_os = "linux")]
+#[path = "agenticos/open.rs"]
+mod open;
+#[cfg(target_os = "linux")]
 #[path = "agenticos/screenshot.rs"]
 mod screenshot;
+#[cfg(target_os = "linux")]
+#[path = "agenticos/video.rs"]
+mod video;
 use agenticos::{
     auth::Api,
     machine::{Arch, Guest},
@@ -31,8 +37,14 @@ impl Drop for NotifyOnExit {
 
 fn launch() -> Result<()> {
     #[cfg(target_os = "linux")]
-    if env::args_os().nth(1).is_some_and(|arg| arg == "--files") {
-        return files::run(env::args_os().skip(2).collect());
+    match env::args_os().nth(1).as_deref().and_then(std::ffi::OsStr::to_str) {
+        Some("--files") => return files::run(env::args_os().skip(2).collect()),
+        Some("--open") => open::run(env::args_os().skip(2).collect()),
+        Some("--open-with") => open::run_with(&env::args_os().skip(2).collect::<Vec<_>>()),
+        Some("--video") => return video::run(env::args_os().skip(2).collect()),
+        Some("--screenshot") => return screenshot::request(env::args_os().skip(2)),
+        Some("--screenshot-encode") => return screenshot::encode(env::args_os().skip(2)),
+        _ => {}
     }
     let mut arch = Arch::native();
     let mut linux = false;
@@ -41,13 +53,94 @@ fn launch() -> Result<()> {
         match arg.as_str() {
             "--linux-desktop" => linux = true,
             #[cfg(target_os = "linux")]
-            "--screenshot-encode" => return screenshot::encode(args),
+            "--notification-mode" => {
+                const USAGE: &str = "用法  agenticos --notification-mode [--json | --help]";
+                let option = args.next();
+                ensure!(args.next().is_none(), USAGE);
+                return match option.as_deref() {
+                    None => open::notification_mode(false),
+                    Some("--json") => open::notification_mode(true),
+                    Some("--help") => {
+                        println!("{USAGE}");
+                        Ok(())
+                    }
+                    _ => bail!("{USAGE}"),
+                };
+            }
+            #[cfg(target_os = "linux")]
+            "--terminal-directory" => {
+                const USAGE: &str = "用法  agenticos --terminal-directory [--json | --help]";
+                let option = args.next();
+                ensure!(args.next().is_none(), USAGE);
+                return match option.as_deref() {
+                    None => open::terminal_directory(false),
+                    Some("--json") => open::terminal_directory(true),
+                    Some("--help") => { println!("{USAGE}"); Ok(()) }
+                    _ => bail!("{USAGE}"),
+                };
+            }
+            #[cfg(target_os = "linux")]
+            "--display-info" => {
+                const USAGE: &str = "用法  agenticos --display-info [--json | --help]";
+                let option = args.next();
+                ensure!(args.next().is_none(), USAGE);
+                return match option.as_deref() {
+                    None => open::display_info(false),
+                    Some("--json") => open::display_info(true),
+                    Some("--help") => { println!("{USAGE}"); Ok(()) }
+                    _ => bail!("{USAGE}"),
+                };
+            }
+            #[cfg(target_os = "linux")]
+            "--clipboard-history" => {
+                let option = args.next();
+                ensure!(args.next().is_none() && option.as_deref().is_none_or(|flag| flag == "--help"),
+                        "用法  agenticos --clipboard-history [--help]");
+                if option.is_some() {
+                    println!("agenticos --clipboard-history  開啟桌面的剪貼簿記錄視窗");
+                    return Ok(());
+                }
+                return open::show_clipboard_history();
+            }
+            #[cfg(target_os = "linux")]
+            "--video" => return video::run(args.map(Into::into).collect()),
             "--plan-report" => return agenticos::plans::report::cli(args),
+            "--conversation-export" => return agenticos::session::export_conversation_cli(args),
+            "--conversation-context" => return agenticos::session::conversation_context_cli(args),
+            "--conversation-search" => return agenticos::session::conversation_search_cli(args),
+            "--notifications" => return agenticos::session::notifications_cli(args),
+            "--bundled-apps-json" => {
+                ensure!(args.next().is_none(), "多餘的內建應用程式參數");
+                let entries = agenticos::apps::bundled_apps(std::path::Path::new("."))?
+                    .into_iter()
+                    .map(|(manifest, source)| {
+                        let mut package = serde_json::to_string_pretty(&manifest)?;
+                        package.push('\n');
+                        agenticos::apps::parse(&package)?;
+                        Ok(serde_json::json!({
+                            "id": manifest.id,
+                            "name": manifest.name,
+                            "revision": manifest.revision,
+                            "category": manifest.category(),
+                            "package": package,
+                            "source": source,
+                        }))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                serde_json::to_writer(std::io::stdout().lock(), &entries)?;
+                return Ok(());
+            }
             #[cfg(target_os = "linux")]
             "--plan-report-save" => {
                 let id = args.next().context("缺少計畫識別碼")?;
                 ensure!(args.next().is_none(), "多餘的報告參數");
                 return agenticos::plans::report::save_from_stdin(&id);
+            }
+            #[cfg(target_os = "linux")]
+            "--conversation-export-save" => {
+                let id = args.next().context("缺少對話識別碼")?;
+                ensure!(args.next().is_none(), "多餘的匯出參數");
+                return agenticos::plans::report::save_conversation_from_stdin(&id);
             }
             "--provider-setup" => return agenticos::provider::setup(args.collect()),
             "--ota" => return ota::run(args.collect()),
@@ -65,9 +158,23 @@ fn launch() -> Result<()> {
                     Arch::native().name()
                 );
                 #[cfg(target_os = "linux")]
-                println!("  --files --help     垃圾桶與 Linux 檔案操作說明");
+                {
+                    println!("  --screenshot        擷取圖形桌面，輸出 PNG 路徑");
+                    println!("  --files --help     垃圾桶與 Linux 檔案操作說明");
+                    println!("  --open 路徑        用桌面應用程式開啟本機檔案");
+                    println!("  --open-with --help 選擇這次開啟檔案的桌面應用程式");
+                    println!("  --clipboard-history 開啟剪貼簿記錄");
+                    println!("  --display-info      查閱桌面合成器和螢幕輸出");
+                    println!("  --terminal-directory 查閱目前終端機分頁的本機工作資料夾");
+                    println!("  --notification-mode 查閱桌面目前的勿擾模式");
+                    println!("  --video --help     Vulkan 影片生成");
+                }
                 println!("  --plan-report --list|計畫識別碼 [資料目錄]    列出計畫或輸出 Markdown 報告");
                 println!("  --plan-report --compare 計畫識別碼 [資料目錄]    與來源計畫比較驗收");
+                println!("  --conversation-export [--json] --list|--current|對話識別碼 [資料目錄]    列出或匯出已保存的對話");
+                println!("  --conversation-context [--json] [--local] [--stdin-draft] [--data-dir 目錄]    預覽目前對話的上下文");
+                println!("  --conversation-search 關鍵字 [--json] [--cursor 索引] [--data-dir 目錄]    搜尋已儲存的對話");
+                println!("  --notifications [--unread] [--json] [--data-dir 目錄]    查閱桌面通知");
                 return Ok(());
             }
             "-arch" | "--arch" => arch = args.next().context("缺少架構名稱")?.parse()?,

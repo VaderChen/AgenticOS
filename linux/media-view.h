@@ -1,0 +1,27 @@
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+enum { APP_MEDIA_FRAME = 'Y' };
+#define MEDIA_APP_ID "media.player"
+void media_view_open(void);
+bool media_view_available(void);
+bool media_view_can_install(void);
+bool media_view_open_file(const char *path);
+void media_view_close(void);
+int media_view_fd(void);
+short media_view_events(void);
+bool media_view_reap_pending(void);
+void media_view_poll(void);
+void media_view_draw(int w,int h);
+void media_view_tap(int x,int y,int w,int h);
+bool media_view_toggle_fullscreen(void);
+void media_view_fullscreen_reveal(void);
+bool media_view_fullscreen_controls(uint64_t now);
+void media_view_scroll(int x,int y,int w,int h,int lines);
+void media_view_hover(int x,int y,int w,int h);
+bool media_view_motion(int y,bool down,int w,int h);
+void media_view_tick(uint64_t now);
+bool media_view_key(unsigned key,bool down,bool control);
+char *media_view_editor(void);
+bool media_view_focus_input(int x,int y,int w);
+bool media_view_submit(void);

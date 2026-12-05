@@ -10,9 +10,13 @@ profile=${AGENTICOS_BROWSER_PROFILE:-"$HOME/.config/agenticos-chrome"}
 mkdir -p "$profile"
 touch "$XAUTHORITY"
 xauth -q add "$DISPLAY" . "$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
-server='' wm='' chrome='' relay=''
+server='' wm='' chrome='' relay='' uri_reader=''
 cleanup() {
     trap '' HUP INT TERM
+    if [ -n "$uri_reader" ]; then
+        kill "$uri_reader" 2>/dev/null || :
+        wait "$uri_reader" 2>/dev/null || :
+    fi
     # Chrome 寫入工作階段期間仍會使用 X11。等瀏覽器退出後再回收顯示服務。
     if [ -n "$chrome" ]; then
         kill -TERM "$chrome" 2>/dev/null || :
@@ -25,7 +29,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 0' HUP INT TERM
 start_display() {
-    Xtigervnc "$DISPLAY" -geometry 960x520 -depth 24 -s 0 -nolisten tcp -auth "$XAUTHORITY" -rfbport -1 -rfbunixpath "$runtime/rfb" -rfbunixmode 0600 -SecurityTypes None "$@" >&2 &
+    Xtigervnc "$DISPLAY" -geometry 960x520 -depth 24 -s 0 -nolisten tcp -auth "$XAUTHORITY" -rfbport -1 -rfbunixpath "$runtime/rfb" -rfbunixmode 0600 -SecurityTypes None "$@" 5<&- >&2 &
     server=$!
     local i=0
     until [ -S "$runtime/rfb" ]; do
@@ -57,7 +61,32 @@ else
     if [ -c "$1" ]; then gpu=(); fi
     start_display
 fi
-matchbox-window-manager -use_titlebar no >&2 & wm=$!
-google-chrome-stable "${gpu[@]}" --ozone-platform=x11 --disable-dev-shm-usage --no-first-run --no-default-browser-check --start-maximized --user-data-dir="$profile" about:blank >&2 & chrome=$!
+read_urls() {
+    local uri LC_ALL=C
+    while IFS= read -r uri; do
+        case "$uri" in
+            *[![:graph:]]*|*\\*) continue;;
+            http://?*|https://?*) ;;
+            *) continue;;
+        esac
+        [ "${#uri}" -le 4095 ] || continue
+        # 等待同一份設定檔的 Chrome 接收新分頁，避免啟動第二個工作階段。
+        until [ -S "$profile/SingletonSocket" ]; do
+            kill -0 "$chrome" 2>/dev/null || return
+            sleep 0.05
+        done
+        kill -0 "$chrome" 2>/dev/null || return
+        timeout --foreground 15s google-chrome-stable --user-data-dir="$profile" --new-tab -- "$uri" \
+            </dev/null >/dev/null 2>&1 || :
+    done
+}
+matchbox-window-manager -use_titlebar no 5<&- >&2 & wm=$!
+google-chrome-stable "${gpu[@]}" --ozone-platform=x11 --disable-dev-shm-usage --no-first-run --no-default-browser-check --start-maximized --user-data-dir="$profile" about:blank 5<&- >&2 & chrome=$!
+if [ "${AGENTICOS_CHROME_OPEN_PIPE:-}" = 1 ] && [ -p /run/agenticos-browser/open ]; then
+    read_urls </run/agenticos-browser/open & uri_reader=$!
+elif [ "${AGENTICOS_CHROME_OPEN_FD:-}" = 5 ] && [ -e /proc/self/fd/5 ]; then
+    read_urls <&5 5<&- & uri_reader=$!
+fi
+exec 5<&-
 socat STDIO "UNIX-CONNECT:$runtime/rfb" <&0 >&1 & relay=$!
 wait -n "$chrome" "$relay"

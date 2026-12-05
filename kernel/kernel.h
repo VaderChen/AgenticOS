@@ -14,6 +14,7 @@ typedef struct {
 #ifdef AGENTICOS_LINUX
 #define AGENTICOS_KERNEL_NAME "Linux"
 #define AGENTICOS_PLATFORM_NAME "Linux userspace"
+enum { APP_IMPORT_FRAME = 0x0f, APP_MANIFEST_LIMIT = 32768 };
 #else
 #define AGENTICOS_KERNEL_NAME "AgenticOS"
 #define AGENTICOS_PLATFORM_NAME "UEFI"

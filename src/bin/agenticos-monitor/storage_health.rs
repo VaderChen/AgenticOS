@@ -2,7 +2,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 use std::{
     fs::{self, OpenOptions},
-    io,
+    io::{self, Write},
     os::{
         fd::AsRawFd,
         unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt},
@@ -11,6 +11,7 @@ use std::{
 };
 
 const PAGE: usize = 4;
+const UI_DEVICES: usize = 256;
 const SMART_BYTES: usize = 512;
 
 #[repr(C)]
@@ -300,31 +301,7 @@ fn read(sys: &Path, dev: &Path, selector: &str, cursor: usize) -> Result<Report>
     let end = (start + PAGE).min(total);
     let devices = devices[start..end]
         .iter()
-        .map(|&(kind, index)| {
-            let device = format!("{}{index}", kind.prefix());
-            let mut row = Row {
-                device,
-                kind,
-                smart: None,
-                emmc: None,
-                error: None,
-            };
-            match kind {
-                Kind::Nvme => match nvme_log(
-                    &sys.join("class/nvme").join(&row.device),
-                    &dev.join(&row.device),
-                ) {
-                    Ok(smart) => row.smart = Some(smart),
-                    Err(e) => row.error = Some(e),
-                },
-                Kind::Emmc => {
-                    row.emmc = Some(emmc_health(
-                        &sys.join("class/block").join(&row.device).join("device"),
-                    ))
-                }
-            }
-            row
-        })
+        .map(|&(kind, index)| inspect(sys, dev, kind, index))
         .collect::<Vec<_>>();
     Ok(Report {
         devices,
@@ -332,7 +309,152 @@ fn read(sys: &Path, dev: &Path, selector: &str, cursor: usize) -> Result<Report>
     })
 }
 
+fn inspect(sys: &Path, dev: &Path, kind: Kind, index: u32) -> Row {
+    let device = format!("{}{index}", kind.prefix());
+    let mut row = Row {
+        device,
+        kind,
+        smart: None,
+        emmc: None,
+        error: None,
+    };
+    match kind {
+        Kind::Nvme => match nvme_log(
+            &sys.join("class/nvme").join(&row.device),
+            &dev.join(&row.device),
+        ) {
+            Ok(smart) => row.smart = Some(smart),
+            Err(error) => row.error = Some(error),
+        },
+        Kind::Emmc => {
+            row.emmc = Some(emmc_health(
+                &sys.join("class/block").join(&row.device).join("device"),
+            ));
+        }
+    }
+    row
+}
+
+fn ui_field(out: &mut impl Write, key: &str, value: impl std::fmt::Display) -> io::Result<()> {
+    writeln!(out, "M\t{key}\t\t{value}\t")
+}
+
+fn ui_wear(wear: Option<&Wear>) -> String {
+    match wear {
+        Some(wear) if wear.exceeds_estimate => "exceeded".into(),
+        Some(Wear {
+            used_percent_range: Some([low, high]),
+            ..
+        }) => format!("{low}–{high}%"),
+        _ => "unknown".into(),
+    }
+}
+
+fn ui_error(error: &ReadError) -> &'static str {
+    match error {
+        ReadError::PermissionDenied => "permission",
+        ReadError::NotFound => "missing",
+        _ => "unavailable",
+    }
+}
+
+fn ui_reserve(card: &Emmc) -> &'static str {
+    match (card.pre_eol_status, &card.pre_eol_error) {
+        (Some("normal"), _) => "ok",
+        (Some("warning"), _) => "warning",
+        (Some("urgent"), _) => "critical",
+        (_, Some(ReadError::PermissionDenied)) => "permission",
+        _ => "unknown",
+    }
+}
+
+fn ui_device(out: &mut impl Write, row: &Row) -> io::Result<()> {
+    let kind = if row.kind == Kind::Nvme {
+        "NVMe"
+    } else {
+        "eMMC"
+    };
+    let state = match (&row.smart, &row.emmc, &row.error) {
+        (Some(smart), _, _) if smart.critical_warning != 0 => "warning",
+        (Some(smart), _, _) if smart.percentage_used >= 100 => "worn",
+        (Some(_), _, _) => "quiet",
+        (_, Some(card), _) => {
+            let reserve = ui_reserve(card);
+            let worn = [card.life_time_a.as_ref(), card.life_time_b.as_ref()]
+                .into_iter()
+                .flatten()
+                .any(|wear| wear.exceeds_estimate);
+            if worn && !matches!(reserve, "critical" | "warning") {
+                "worn"
+            } else {
+                reserve
+            }
+        }
+        (_, _, Some(error)) => ui_error(error),
+        _ => "unknown",
+    };
+    writeln!(
+        out,
+        "M\titem\t{}\t{kind}\t{}\t{state}",
+        row.device, row.device
+    )?;
+    if let Some(smart) = &row.smart {
+        ui_field(out, "wear", format_args!("{}%", smart.percentage_used))?;
+        ui_field(
+            out,
+            "spare",
+            format_args!("{}%", smart.available_spare_percent),
+        )?;
+        ui_field(
+            out,
+            "spare_limit",
+            format_args!("{}%", smart.spare_threshold_percent),
+        )?;
+        let temperature = smart.temperature_kelvin.map_or_else(
+            || "unknown".into(),
+            |k| format!("{:.1} °C", f64::from(k) - 273.15),
+        );
+        ui_field(out, "temperature", temperature)?;
+        ui_field(
+            out,
+            "smart_warning",
+            format_args!("0x{:02X}", smart.critical_warning),
+        )?;
+        ui_field(out, "media_errors", &smart.media_errors)?;
+        ui_field(out, "power_hours", &smart.power_on_hours)?;
+        ui_field(out, "power_cycles", &smart.power_cycles)?;
+        ui_field(out, "unsafe_shutdowns", &smart.unsafe_shutdowns)?;
+    } else if let Some(card) = &row.emmc {
+        ui_field(out, "wear_a", ui_wear(card.life_time_a.as_ref()))?;
+        ui_field(out, "wear_b", ui_wear(card.life_time_b.as_ref()))?;
+        ui_field(out, "reserve_state", ui_reserve(card))?;
+    } else {
+        ui_field(out, "health_query", state)?;
+    }
+    Ok(())
+}
+
+fn ui_events(sys: &Path, dev: &Path, out: &mut impl Write) -> Result<()> {
+    writeln!(out, "BEGIN")?;
+    out.flush()?;
+    let devices = selected(sys, "all")?;
+    for &(kind, index) in devices.iter().take(UI_DEVICES) {
+        ui_device(out, &inspect(sys, dev, kind, index))?;
+        out.flush()?;
+    }
+    if devices.len() > UI_DEVICES {
+        writeln!(out, "LIMIT")?;
+    }
+    writeln!(out, "END")?;
+    out.flush()?;
+    Ok(())
+}
+
 pub(super) fn print(args: &[String]) -> Result<()> {
+    if args == ["--ui-events"] {
+        let mut out = io::BufWriter::new(io::stdout().lock());
+        return ui_events(Path::new("/sys"), Path::new("/dev"), &mut out);
+    }
     let json = args.last().is_some_and(|arg| arg == "--json");
     let args = &args[..args.len() - usize::from(json)];
     let (selector, cursor) = match args {
@@ -391,6 +513,37 @@ pub(super) fn print(args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn storage_ui_stream_keeps_each_device_and_its_health_separate() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let sys = root.path();
+        let nvme = sys.join("class/nvme/nvme0");
+        let mmc = sys.join("class/block/mmcblk0/device");
+        fs::create_dir_all(&nvme)?;
+        fs::create_dir_all(&mmc)?;
+        fs::write(nvme.join("dev"), "242:0\n")?;
+        fs::write(mmc.join("type"), "MMC\n")?;
+        fs::write(mmc.join("life_time"), "0x0b 0x02\n")?;
+        fs::write(mmc.join("pre_eol_info"), "0x01\n")?;
+        let mut out = Vec::new();
+        ui_events(sys, &sys.join("dev"), &mut out)?;
+        let output = String::from_utf8(out)?;
+        assert_eq!(
+            output,
+            concat!(
+                "BEGIN\n",
+                "M\titem\tnvme0\tNVMe\tnvme0\tmissing\n",
+                "M\thealth_query\t\tmissing\t\n",
+                "M\titem\tmmcblk0\teMMC\tmmcblk0\tworn\n",
+                "M\twear_a\t\texceeded\t\n",
+                "M\twear_b\t\t10–20%\t\n",
+                "M\treserve_state\t\tok\t\n",
+                "END\n"
+            )
+        );
+        Ok(())
+    }
 
     #[test]
     fn smart_preserves_unknown_temperature_and_full_width_counters() {

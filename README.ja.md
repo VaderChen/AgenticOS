@@ -12,8 +12,8 @@ AgenticOS は、ホーム画面から AI アシスタントに話しかけられ
 
 | デバイス | インストールメディア | サイズ |
 | --- | --- | ---: |
-| Intel または AMD の x64 UEFI 搭載 PC、x64 仮想マシン | [x64 標準 ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/X64/standard/AgenticOS-X64-standard.iso) | 361.3 MiB |
-| ARM64 UEFI 仮想マシン | [ARM64 標準 ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/ARM64/standard/AgenticOS-ARM64-standard.iso) | 384.7 MiB |
+| Intel または AMD の x64 UEFI 搭載 PC、x64 仮想マシン | [x64 標準 ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/X64/standard/AgenticOS-X64-standard.iso) | 364.3 MiB |
+| ARM64 UEFI 仮想マシン | [ARM64 標準 ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/ARM64/standard/AgenticOS-ARM64-standard.iso) | 386.8 MiB |
 | Lenovo Tab P10（root 権限が必要、参考用） | [タブレットへのインストール、USB 復旧、OTA 更新](ota/README.md) | ボード用パッケージによる |
 
 両 ISO とも対応するアーキテクチャの UEFI 仮想マシンで起動し、開発ツールの選択画面まで確認しています。P10 は専用カーネルと起動イメージを使い、内蔵 eMMC から起動します。
@@ -34,6 +34,8 @@ x64 と ARM64 では Linux LTS カーネルを使用します。Chrome と WebVi
 2. アカウントの保存後、OpenAI、Claude、カスタム Responses API から選び、API キーを入力して既定のモデルを選択します。「後で設定」を選んだ場合は、インストール後に「システム設定 → 接続 → AI プロバイダー」から設定できます。
 3. GCC、G++、Rust、Cargo をインストールするか選択します。対象ディスクを確認してから書き込みを開始します。開発ツールは後から「システム設定 → システム → 開発ツール」でも追加できます。
 4. メディアを取り外し、システムディスクから再起動します。更新時は左上のシステムメニューからソフトウェア更新を開きます。内容を確認して承認すると、ダウンロードとインストールの進捗が表示されます。
+
+Agent をローカルで実行するには、インストール時にオンラインプロバイダーの設定をスキップし、初回起動時の「ローカル AI」でモデルを選びます。「システム設定 → 接続 → AI プロバイダー → ローカル AI」からも開けます。Qwen3、Qwen4-35B-A3B、Inkling 2 Mini に対応しています。Inkling の重みには約 16.4 GiB の空き容量が必要で、推奨 RAM は 24 GiB です。セットアップ画面にダウンロードと検証の進捗が表示され、選択したモデルの準備ができると有効になります。[モデルの設定と検証結果](TECHNICAL.md#linux-安裝媒體與套件來源)
 
 ## デスクトップとアプリ
 

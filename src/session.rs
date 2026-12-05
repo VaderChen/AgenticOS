@@ -7,12 +7,12 @@ use crate::{
     process,
     responses::Model,
     status_code,
-    store::{Message, Store},
+    store::{Message, PendingReply, Store},
     valid_language,
     voice::Microphone,
     wire::{
-        APP_DOCK, Frame, Input, PLAN_BATCH_PROGRESS, PLAN_BUDGET, PLAN_COMPARE, PLAN_EVIDENCE, PLAN_ORIGIN,
-        PLAN_REPORT, PLAN_RETRY, TOOL_LOG, Wire,
+        APP_DOCK, APP_IMPORT, CONVERSATION_EDIT, CONVERSATION_EXPORT, Frame, Input, NOTIFICATIONS, PLAN_BATCH_PROGRESS, PLAN_BUDGET, PLAN_COMPARE,
+        PLAN_EVIDENCE, PLAN_ORIGIN, PLAN_QUESTION, PLAN_REPORT, PLAN_RETRY, REPLY_RESUME, TOOL_LOG, Wire,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -30,7 +30,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod quick_launch;
 mod tool_log;
+mod conversation_export;
+mod conversation_search;
+pub(crate) mod notifications;
+pub use conversation_export::cli as export_conversation_cli;
+pub use conversation_export::context_cli as conversation_context_cli;
+pub use conversation_search::cli as conversation_search_cli;
+pub use notifications::cli as notifications_cli;
 
 struct PlanWorker {
     id: String,
@@ -144,6 +152,8 @@ pub struct Session {
     plan_guest_read: Option<PlanGuestRead>,
     #[cfg(target_os = "linux")]
     plan_report: Option<u32>,
+    #[cfg(target_os = "linux")]
+    conversation_report: Option<u32>,
     plan_cursor: usize,
     plan_selected: String,
     plan_page: usize,
@@ -155,6 +165,7 @@ pub struct Session {
     mic: Box<dyn Microphone>,
     pub provider: Option<(String, Box<dyn Model>)>,
     native_provider: bool,
+    notifications_open: bool,
     provider_model: String,
     pub observer: Option<Sender<Frame>>,
     device: Value,
@@ -178,6 +189,8 @@ impl Session {
             plan_guest_read: None,
             #[cfg(target_os = "linux")]
             plan_report: None,
+            #[cfg(target_os = "linux")]
+            conversation_report: None,
             plan_cursor: 0,
             plan_selected: String::new(),
             plan_page: 0,
@@ -189,6 +202,7 @@ impl Session {
             mic,
             provider: None,
             native_provider: false,
+            notifications_open: false,
             provider_model: String::new(),
             observer: None,
             device: Value::Null,
@@ -234,30 +248,123 @@ impl Session {
                 u8::from(self.thread_page + 1 < pages)
             ),
         )?;
-        for t in self
-            .store
-            .desktop
-            .threads
-            .iter()
-            .rev()
+        let mut pinned = String::from("pins");
+        for t in self.store.desktop.sidebar_threads()
             .skip(self.thread_page * self.thread_rows)
             .take(self.thread_rows)
         {
-            self.wire.send(b'I', &format!("{}\t{}", t.id, t.title))?;
+            let title = conversation_search::display(&t.title, 128);
+            self.wire.send(b'I', &format!("{}\t{title}", t.id))?;
+            if t.pinned {
+                pinned.push('\t');
+                pinned.push_str(&t.id);
+            }
+        }
+        if pinned != "pins" {
+            self.wire.send(CONVERSATION_EDIT, &pinned)?;
         }
         Ok(())
     }
+    fn edit_thread(&mut self, request: &str) -> Result<()> {
+        let mut fields = request.splitn(4, '\t');
+        let (Some(nonce), Some(id), Some(action), Some(value)) =
+            (fields.next(), fields.next(), fields.next(), fields.next()) else { return Ok(()); };
+        let Ok(nonce @ 1..) = nonce.parse::<u32>() else { return Ok(()); };
+        let value = value.trim();
+        let status = if !conversation_search::valid_id(id) {
+            "missing"
+        } else if let Some(index) = self.store.desktop.threads.iter().position(|t| t.id == id) {
+            let thread = &self.store.desktop.threads[index];
+            let changed = match action {
+                "rename" if !value.is_empty() && value.len() <= 128 && !value.chars().any(char::is_control) =>
+                    Some(thread.title != value),
+                "pin" if matches!(value, "0" | "1") => Some(thread.pinned != (value == "1")),
+                _ => None,
+            };
+            match changed {
+                None => "invalid",
+                Some(false) => "ok",
+                Some(true) => {
+                    let change = self.store.update(|desktop| {
+                        let thread = &mut desktop.threads[index];
+                        if action == "pin" { thread.pinned = value == "1"; }
+                        else { thread.title = value.into(); }
+                        Ok(())
+                    });
+                    if change.is_err() {
+                        "error"
+                    } else {
+                        if action == "pin" {
+                            self.thread_page = self.store.desktop.sidebar_threads()
+                                .position(|thread| thread.id == id).unwrap_or_default() / self.thread_rows;
+                        }
+                        "ok"
+                    }
+                }
+            }
+        } else {
+            "missing"
+        };
+        if status == "ok" { self.threads()?; }
+        self.wire.send(CONVERSATION_EDIT, &format!("done\t{nonce}\t{status}"))
+    }
     fn open_thread(&mut self) -> Result<()> {
+        self.open_thread_through(None)
+    }
+
+    fn open_thread_through(&mut self, message: Option<usize>) -> Result<()> {
         let t = self.store.desktop.active()?;
+        let total = t.messages.len();
+        let end = message.unwrap_or(total).min(total);
         self.wire.send(b'C', &t.id)?;
-        for msg in t.messages.iter().skip(t.messages.len().saturating_sub(24)) {
+        for msg in &t.messages[end.saturating_sub(24)..end] {
             self.wire.send_text(
                 if msg.role == "user" { b'u' } else { b'a' },
                 0x1e,
                 &msg.content,
             )?;
         }
+        if end < total {
+            self.wire.send(REPLY_RESUME, "")?;
+            self.wire.send(crate::wire::APP_LAUNCHER, &format!("chat-history\t{end}\t{total}"))
+        } else {
+            self.publish_reply_resume()
+        }
+    }
+
+    fn open_conversation_hit(&mut self, request: &str) -> Result<()> {
+        let Some((id, message)) = request.split_once('\t') else { return Ok(()); };
+        let Ok(message) = message.parse::<usize>() else { return Ok(()); };
+        if !conversation_search::valid_id(id) { return Ok(()); }
+        let Some(position) = self.store.desktop.sidebar_threads().position(|thread| {
+            thread.id == id && (message == 0 || thread.messages.get(message-1)
+                .is_some_and(|entry| matches!(entry.role.as_str(), "user" | "assistant")))
+        }) else {
+            return self.wire.send(b'S', "chat_search_missing");
+        };
+        let switched = self.store.desktop.current != id;
+        self.cancel_recording()?;
+        if switched || !self.store.desktop.advanced_home {
+            self.store.update(|desktop| {
+                desktop.advanced_home = true;
+                desktop.current = id.into();
+                Ok(())
+            })?;
+        }
+        self.wire.send(b'@', "advanced")?;
+        self.thread_page = position / self.thread_rows;
+        self.open_thread_through((message > 0).then_some(message))?;
+        self.threads()?;
+        if switched { self.wire.send(b'K', "")?; }
         Ok(())
+    }
+    fn publish_reply_resume(&mut self) -> Result<()> {
+        let thread = self.store.desktop.active()?;
+        let payload = thread
+            .resumable_run()
+            .map(|run| format!("{}\t{run}", thread.id))
+            .unwrap_or_default();
+        self.wire.send(REPLY_RESUME, &payload)
     }
     fn refresh(&mut self) -> Result<()> {
         let id = &self.store.identity;
@@ -292,6 +399,8 @@ impl Session {
         self.dock_snapshot.clear();
         self.sync_dock()?;
         self.open_thread()?;
+        self.notifications_view()?;
+        self.wire.send(CONVERSATION_EDIT, "ready")?;
         self.threads()
     }
     fn sync_dock(&mut self) -> Result<()> {
@@ -422,6 +531,21 @@ impl Session {
             .ok_or_else(|| fault("app_error"))?;
         self.app = id.into();
         self.app_generation = self.app_generation.wrapping_add(1);
+        let view = p.rendered_view.as_ref().or(p.manifest.view.as_ref());
+        if let Some(apps::AppView::System { panel }) = view {
+            ensure!(
+                id == panel.app_id() && p.native.is_none() && p.rendered_view.is_none(),
+                fault("app_error")
+            );
+            if self.native_provider {
+                let frame = match panel {
+                    apps::SystemPanel::Video => crate::wire::APP_VIDEO,
+                    apps::SystemPanel::Player => crate::wire::APP_MEDIA,
+                };
+                self.wire.send(frame, "")?;
+                return self.wire.send(APP_DOCK, &format!("view\ts\t{id}"));
+            }
+        }
         let label = |labels: &std::collections::BTreeMap<String, String>| {
             apps::localized(labels, &d.language).to_owned()
         };
@@ -429,7 +553,9 @@ impl Session {
         if crate::games::Game::trusted(p).is_some() {
             self.wire.send(crate::wire::APP_GAME, "+")?;
         }
-        let view = p.rendered_view.as_ref().or(p.manifest.view.as_ref());
+        if crate::document_editor::trusted(p) {
+            self.wire.send(crate::wire::APP_DOCUMENT, "+")?;
+        }
         if let Some(view) = view {
             view.validate()?;
             match view {
@@ -456,6 +582,15 @@ impl Session {
                     }
                     self.wire.send(b'v', &text)?;
                 }
+                apps::AppView::System { .. } => {
+                    let notice = match d.language.as_str() {
+                        "zh-TW" => "請在 Linux 桌面開啟影片生成。",
+                        "ja" => "Linux デスクトップで動画生成を開いてください。",
+                        "ko" => "Linux 데스크톱에서 동영상 생성을 여세요.",
+                        _ => "Open Video Generation on the Linux desktop.",
+                    };
+                    self.wire.send(b'w', &format!("Vulkan\t{notice}"))?;
+                }
             }
         }
         for f in &p.manifest.fields {
@@ -473,10 +608,11 @@ impl Session {
             self.wire
                 .send(b'j', &format!("{}\t{}", a.id, label(&a.label)))?;
         }
-        self.wire.send(
-            APP_DOCK,
-            &format!("view\t{}\t{id}", if view.is_some() { 'c' } else { 'a' }),
-        )
+        let dock_target = match view {
+            Some(apps::AppView::Web { .. } | apps::AppView::Vulkan { .. }) => 'c',
+            _ => 'a',
+        };
+        self.wire.send(APP_DOCK, &format!("view\t{dock_target}\t{id}"))
     }
     fn plan_view(&mut self) -> Result<()> {
         let all = &self.store.desktop.plans;
@@ -563,6 +699,14 @@ impl Session {
             if let Some(progress) = p.batch_progress() {
                 Self::plan_progress_frame(&mut self.wire, &p.id, progress)?;
             }
+            if let Some(q) = p.active_question() {
+                let mut payload = format!("q\t{}\t{}\n{}", p.id, q.id, q.prompt);
+                for option in &q.options {
+                    payload.push('\n');
+                    payload.push_str(option);
+                }
+                self.wire.send(PLAN_QUESTION, &payload)?;
+            }
         }
         Ok(())
     }
@@ -639,6 +783,7 @@ impl Session {
             "create" | "start" => return self.plan_create(arg, op == "start"),
             "copy" => return self.plan_copy(arg),
             "budget" => return self.plan_budget(arg),
+            "answer" => return self.plan_answer(arg),
             "compare" => return self.plan_compare(arg),
             "export" => return self.export_plan(arg),
             "list" => {
@@ -713,6 +858,25 @@ impl Session {
         self.plan_view()
     }
 
+    fn plan_answer(&mut self, arg: &str) -> Result<()> {
+        let mut fields = arg.splitn(4, '\t');
+        let (Some(id), Some(question), Some(kind), Some(value)) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            return Ok(());
+        };
+        if uuid::Uuid::parse_str(id).is_err() || uuid::Uuid::parse_str(question).is_err() {
+            return Ok(());
+        }
+        if id != self.plan_selected || self.store.update(|d| {
+            d.plans.iter_mut().find(|plan| plan.id == id)
+                .context("找不到計畫")?.answer_question(question, kind, value)
+        }).is_err() {
+            self.wire.send(PLAN_QUESTION, &format!("e\t{id}\t{question}"))?;
+        }
+        self.plan_view()
+    }
+
     fn plan_budget(&mut self, arg: &str) -> Result<()> {
         let (id, fields) = arg.split_once('\t').context("缺少計畫識別碼")?;
         let (nonce, limit) = fields.split_once('\t').context("缺少回合上限")?;
@@ -772,7 +936,7 @@ impl Session {
             let Some(plan) = self.store.desktop.plans.iter().find(|p| p.id == id).cloned() else {
                 return self.wire.send(PLAN_REPORT, &format!("{nonce}\te"));
             };
-            let callback = self.wire.report_callback(nonce);
+            let callback = self.wire.report_callback(PLAN_REPORT, nonce);
             let language = self.store.desktop.language.clone();
             let stop = self.api.stop.clone();
             if std::thread::Builder::new()
@@ -786,6 +950,38 @@ impl Session {
             Ok(())
         }
     }
+
+    fn export_conversation(&mut self, request: &str) -> Result<()> {
+        let Some((nonce, id)) = request.split_once('\t') else { return Ok(()) };
+        let Ok(nonce) = nonce.parse::<u32>() else { return Ok(()) };
+        if nonce == 0 { return Ok(()) }
+        let failed = format!("{nonce}\te");
+        #[cfg(target_os = "linux")]
+        {
+            let desktop = &self.store.desktop;
+            if self.conversation_report.is_none() && desktop.advanced_home && desktop.current == id
+                && let Some(thread) = desktop.threads.iter()
+                    .find(|thread| thread.id == id && conversation_export::fits(thread))
+            {
+                let callback = self.wire.report_callback(CONVERSATION_EXPORT, nonce);
+                let language = desktop.language.clone();
+                let stop = self.api.stop.clone();
+                let thread = thread.clone();
+                if std::thread::Builder::new()
+                    .name("conversation-export".into())
+                    .spawn(move || callback(conversation_export::save(&thread, &language, &stop)))
+                    .is_ok()
+                {
+                    self.conversation_report = Some(nonce);
+                    return Ok(());
+                }
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = id;
+        self.wire.send(CONVERSATION_EXPORT, &failed)
+    }
+
     fn plan_tick(&mut self) -> Result<()> {
         use crate::plans::{Inspection, Product, Reading};
         if let Some(read) = &self.plan_guest_read {
@@ -861,13 +1057,17 @@ impl Session {
                 }
             };
         }
-        let p = self.store.update(|d| {
+        let id = p.id.clone();
+        let (p, notification) = self.store.update_background_plan(&id, |d| {
             let p = &mut d.plans[i];
             Ok(p.begin().then(|| {
                 p.language.clone_from(&d.language);
                 p.clone()
             }))
         })?;
+        if notification {
+            self.notification_added()?;
+        }
         let Some(p) = p else { return self.plan_view() };
         let model = if let Some((_, m)) = &self.provider {
             m.background().context("模型未提供背景工作階段")
@@ -933,7 +1133,7 @@ impl Session {
         match event {
             PlanWorkerEvent::Sample(index, read) => {
                 if self.active_plan(&worker.id, worker.generation) {
-                    let progress = self.store.update(|d| {
+                    let (progress, notification) = self.store.update_background_plan(&worker.id, |d| {
                         crate::plans::record_host_sample(
                             d,
                             &worker.id,
@@ -946,6 +1146,9 @@ impl Session {
                         && let Some(progress) = progress
                     {
                         Self::plan_progress_frame(&mut self.wire, &worker.id, progress)?;
+                    }
+                    if notification {
+                        self.notification_added()?;
                     }
                 }
             }
@@ -992,8 +1195,11 @@ impl Session {
         generation: u32,
         result: Result<crate::plans::Product>,
     ) -> Result<()> {
-        self.store
-            .update(|d| crate::plans::apply(d, id, generation, result))?;
+        let (_, notification) = self.store
+            .update_background_plan(id, |d| crate::plans::apply(d, id, generation, result))?;
+        if notification {
+            self.notification_added()?;
+        }
         self.sync_dock()?;
         self.plan_view()
     }
@@ -1034,9 +1240,7 @@ impl Session {
         if q.trim().is_empty() {
             return Ok(());
         }
-        if self.provider.is_none() && self.store.identity.tokens.access_token.is_empty() {
-            return Err(fault("needs_login"));
-        }
+        self.require_reply_provider()?;
         for (prefix, run) in [("/plan ", false), ("/task ", true)] {
             if let Some(goal) = q.strip_prefix(prefix) {
                 self.plan_create(goal, run)?;
@@ -1052,32 +1256,51 @@ impl Session {
                 content: q.into(),
             },
         )?;
+        self.reply(pending)
+    }
+    fn require_reply_provider(&self) -> Result<()> {
+        if self.provider.is_none() && self.store.identity.tokens.access_token.is_empty() {
+            return Err(fault("needs_login"));
+        }
+        Ok(())
+    }
+    fn resume_reply(&mut self, selection: &str) -> Result<()> {
+        let current = self.store.desktop.active()?;
+        let Some((thread, run)) = selection.split_once('\t').filter(|&(thread, run)| {
+            self.record_until.is_none()
+                && current.id == thread
+                && current.resumable_run() == Some(run)
+        }) else {
+            return self.publish_reply_resume();
+        };
+        self.require_reply_provider()?;
+        let Some(pending) = self.store.begin_reply_resume(thread, run)? else {
+            return self.publish_reply_resume();
+        };
+        self.reply(pending)
+    }
+    fn reply(&mut self, pending: PendingReply) -> Result<()> {
+        let resumed = pending.is_resume();
         self.wire.send(b'S', "working")?;
-        self.wire.send(b'u', q)?;
+        if !resumed {
+            self.wire.send(b'u', &pending.question.content)?;
+        }
         let plans_before = self.store.desktop.plans.len();
-        let answer = self.answer(&pending.question, None, Some(&pending.run));
+        let answer = self.answer(&pending.question, None, Some(&pending));
         let recovered_tools = if answer.is_err() {
             self.store.recover_reply_tools(&pending)
         } else {
             Ok(())
         };
         let failed = answer.is_err() && !self.api.stop.load(Ordering::Acquire);
-        let preserve = recovered_tools.is_ok()
-            && failed
-            && answer
-                .as_ref()
-                .is_err_and(|error| status_code(error) != "reply_stopped")
-            && self
-                .store
-                .desktop
-                .observations
-                .iter()
-                .rev()
+        let preserve = failed
+            && recovered_tools.is_ok()
+            && (resumed || self.store.desktop.observations.iter().rev()
                 .take_while(|record| record.run == pending.run)
-                .any(|record| !record.not_dispatched);
+                .any(|record| !record.not_dispatched));
         let saved = match answer {
             Ok(out) => self.store.finish_reply(pending, out).map(|()| None),
-            // 工具有持久紀錄，將原提問加入歷史，供使用者接續。
+            // 保存這次嘗試，初次提問才需要補入訊息。
             Err(error) if preserve => self.store.recover_reply().map(|()| Some(error)),
             Err(error) => Err(error),
         };
@@ -1094,7 +1317,9 @@ impl Session {
             self.wire.send(b'{', "open")?;
             self.plan_view()?;
         }
-        self.wire.send(b'K', "")?;
+        if !resumed {
+            self.wire.send(b'K', "")?;
+        }
         self.threads()?;
         failure.map_or(Ok(()), Err)
     }
@@ -1102,7 +1327,7 @@ impl Session {
         &mut self,
         question: &Message,
         until: Option<Instant>,
-        run: Option<&str>,
+        pending: Option<&PendingReply>,
     ) -> Result<String> {
         let stop = self.wire.begin_answer(until.is_some())?;
         let result = (|| {
@@ -1126,8 +1351,11 @@ impl Session {
             }
             let mut agent = Agent::new(&mut self.store, &mut self.wire, &self.device, &self.kernel)
                 .with_stop(&stop);
-            if let Some(run) = run {
-                agent = agent.with_run(run);
+            if let Some(pending) = pending {
+                agent = agent.with_run(&pending.run);
+                if pending.is_resume() {
+                    agent = agent.resume_saved_question();
+                }
             }
             if let Some(until) = until {
                 let chat = self.temporary.as_ref().context("臨時對話已結束")?;
@@ -1190,12 +1418,6 @@ impl Session {
         }
         if answer.is_err() {
             self.mic.silence();
-        }
-        if answer
-            .as_ref()
-            .err()
-            .is_some_and(|error| status_code(error) == "reply_stopped")
-        {
             self.wire.send(b'_', "")?;
         }
         self.expire(Instant::now())?;
@@ -1273,8 +1495,20 @@ impl Session {
             self.wire.send(b'P', "R")
         }
     }
+    fn import_app(&mut self, raw: &str) -> Result<()> {
+        let manifest = apps::parse(raw).map_err(|_| fault("app_error"))?;
+        self.store
+            .update(|desktop| desktop.design(manifest))
+            .map_err(|_| fault("app_error"))?;
+        self.catalog(self.page)?;
+        self.wire.send(b'S', "app_imported")
+    }
+
     fn handle(&mut self, Frame(k, v): &Frame) -> Result<()> {
         match *k {
+            CONVERSATION_EDIT => self.edit_thread(v)?,
+            CONVERSATION_EXPORT => self.export_conversation(v)?,
+            NOTIFICATIONS => self.notification_command(v)?,
             TOOL_LOG => {
                 if let Some(page) = tool_log::page(&self.store.desktop, v) {
                     self.wire.send(TOOL_LOG, &page)?;
@@ -1374,7 +1608,6 @@ impl Session {
             }
             b'N' | b'O' => {
                 if *k == b'N' {
-                    self.thread_page = 0;
                     self.store.update(|d| {
                         d.new_thread();
                         Ok(())
@@ -1382,6 +1615,8 @@ impl Session {
                 } else {
                     self.store.select_thread(v)?;
                 }
+                self.thread_page = self.store.desktop.sidebar_threads()
+                    .position(|thread| thread.id == self.store.desktop.current).unwrap_or_default() / self.thread_rows;
                 self.open_thread()?;
                 self.threads()?;
                 self.wire.send(b'K', "")?;
@@ -1395,10 +1630,21 @@ impl Session {
                     .flat_map(|t| &t.messages)
                     .filter(|m| m.role == "assistant")
                     .count();
-                self.wire.send(
-                    b'g',
-                    &format!("{}\t{}\t{}", d.threads.len(), replies, d.observations.len()),
-                )?;
+                let mut report = format!("{}\t{}\t{}", d.threads.len(), replies, d.observations.len());
+                if let Some((serial, draft)) = v.strip_prefix("v1\t").and_then(|v| v.split_once('\t'))
+                    && let Ok(serial) = serial.parse::<u32>()
+                    && serial != 0
+                    && let Ok(thread) = d.active()
+                {
+                    use std::fmt::Write as _;
+                    let budget = self.provider.as_ref().and_then(|(_, model)| model.dialogue_byte_budget())
+                        .unwrap_or(crate::agent::DIALOGUE_WINDOW_BYTES);
+                    let context = crate::agent::conversation_context(&thread.messages, draft, budget)?;
+                    write!(report, "\tv1\t{serial}\t{}\t{}\t{}\t{}\t{}",
+                           context.history_messages, context.retained_history_messages,
+                           context.dialogue_bytes, context.budget_bytes, u8::from(context.draft_included))?;
+                }
+                self.wire.send(b'g', &report)?;
             }
             b'A' => {
                 self.wire.send(b'S', "login")?;
@@ -1433,8 +1679,12 @@ impl Session {
                 result?;
             }
             b'{' => self.plan_command(v)?,
-            b'Q' => {
-                let result = self.query(v);
+            b'Q' | REPLY_RESUME => {
+                let result = if *k == REPLY_RESUME {
+                    self.resume_reply(v)
+                } else {
+                    self.query(v)
+                };
                 self.sync_dock()?;
                 result?;
             }
@@ -1457,6 +1707,29 @@ impl Session {
                 self.catalog(self.page)?;
             }
             b'L' => self.render(v)?,
+            crate::wire::APP_LAUNCHER => {
+                if let Some(selection) = v.strip_prefix("open-chat\t") {
+                    self.open_conversation_hit(selection)?;
+                } else if v == "chat-latest" {
+                    self.open_thread()?;
+                } else if let Some(request) = v.strip_prefix("chats\t") {
+                    if let Some(results) = conversation_search::frame(&self.store.desktop.threads, request)? {
+                        self.wire.send(crate::wire::APP_LAUNCHER, &results)?;
+                    }
+                } else if let Some(results) = quick_launch::search(&self.store.desktop, v) {
+                    self.wire.send(crate::wire::APP_LAUNCHER, &results)?;
+                }
+            }
+            crate::wire::APP_DOCUMENT if v == "open" => {
+                let id = crate::document_editor::ID;
+                if self.native_provider && self.store.desktop.apps.get(id)
+                    .is_some_and(crate::document_editor::trusted)
+                {
+                    self.render(id)?;
+                } else {
+                    self.wire.send(crate::wire::APP_DOCUMENT,"!")?;
+                }
+            }
             crate::wire::APP_GAME => self.request_game_move(v)?,
             APP_DOCK => {
                 let (op, id) = v.split_once('\t').ok_or_else(|| fault("app_error"))?;
@@ -1486,15 +1759,20 @@ impl Session {
                 }
                 self.render(&app)?;
             }
+            APP_IMPORT => {
+                ensure!(self.native_provider, fault("app_error"));
+                self.import_app(v)?;
+            }
             b'Y' => {
                 if let Some(path) = pick_app(&self.api.stop).map_err(|_| fault("app_error"))? {
                     let mut raw = String::new();
                     File::open(path)
-                        .and_then(|f| f.take(32769).read_to_string(&mut raw))
+                        .and_then(|f| {
+                            f.take((apps::MANIFEST_LIMIT + 1) as u64)
+                                .read_to_string(&mut raw)
+                        })
                         .map_err(|_| fault("app_error"))?;
-                    self.store
-                        .update(|d| d.design(apps::parse(&raw)?))
-                        .map_err(|_| fault("app_error"))?;
+                    return self.import_app(&raw);
                 }
                 self.catalog(self.page)?;
             }
@@ -1569,14 +1847,19 @@ impl Session {
                         continue;
                     }
                     #[cfg(target_os = "linux")]
-                    Ok(Input::PlanReport(nonce, result)) => {
-                        if self.plan_report == Some(nonce) {
-                            self.plan_report = None;
+                    Ok(Input::Report(kind, nonce, result)) => {
+                        let pending = match kind {
+                            PLAN_REPORT => &mut self.plan_report,
+                            CONVERSATION_EXPORT => &mut self.conversation_report,
+                            _ => continue,
+                        };
+                        if *pending == Some(nonce) {
+                            *pending = None;
                             let response = match result {
                                 Ok(path) => format!("{nonce}\ts\t{path}"),
                                 Err(_) => format!("{nonce}\te"),
                             };
-                            self.wire.send(PLAN_REPORT, &response)?;
+                            self.wire.send(kind, &response)?;
                         }
                         continue;
                     }
@@ -1595,9 +1878,10 @@ impl Session {
             if self.api.stop.load(Ordering::Acquire) {
                 return Ok(());
             }
-            let op = b"AQXV?".contains(&frame.0);
+            let op = frame.0 == REPLY_RESUME || b"AQXV?".contains(&frame.0);
             // 主機循序處理桌面要求。用同一組開始與結束通知涵蓋所有相關視窗。
-            let activity = b"FILWZY{gANO<XQUV?zGJ".contains(&frame.0) || frame.0 == APP_DOCK;
+            let activity = b"FILWZY{gANO<XQUV?zGJ".contains(&frame.0)
+                || matches!(frame.0, APP_DOCK | APP_IMPORT | REPLY_RESUME);
             if activity {
                 self.wire.send(b'&', &char::from(frame.0).to_string())?;
             }
@@ -1621,7 +1905,12 @@ impl Session {
                 self.wire.send(b'&', "")?;
             }
             if let Some(tx) = &self.observer {
-                let _ = tx.send(frame);
+                let event = if matches!(frame.0, APP_IMPORT | crate::wire::APP_LAUNCHER | CONVERSATION_EDIT) {
+                    Frame(frame.0, String::new())
+                } else {
+                    frame
+                };
+                let _ = tx.send(event);
             }
         }
     }

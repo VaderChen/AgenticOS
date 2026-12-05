@@ -1,4 +1,12 @@
 #include "windows.h"
+#include "quick-launch.h"
+#include "clipboard-view.h"
+#include "notification-view.h"
+#include "video-view.h"
+#include "media-view.h"
+#include "file-picker.h"
+#include "app-review.h"
+#include "text-editor.h"
 #include "files-view.h"
 #include "plan-view.h"
 #include "tool-log.h"
@@ -21,7 +29,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 static struct Window windows[WIN_COUNT];
-static enum WinId order[WIN_COUNT], drag = WIN_NONE;
+static enum WinId order[WIN_COUNT], drag = WIN_NONE, fullscreen = WIN_NONE;
 static int sw, sh, dx, dy;
 static unsigned resize_edges;
 static uint64_t next_loading_refresh;
@@ -31,7 +39,7 @@ enum { EDGE_LEFT = 1, EDGE_RIGHT = 2, EDGE_TOP = 4, EDGE_BOTTOM = 8 };
 struct RectBounds { int left, top, right, bottom; };
 static struct RectBounds grabbed, drag_restore;
 static enum WindowPlacement snap_preview;
-static bool title_dragged;
+static bool title_dragged, showing_desktop;
 enum { SWITCHER_ROW = 40, SWITCHER_HEADER = 42, SWITCHER_FOOT = 10 };
 static struct {
   enum WinId ids[WIN_COUNT];
@@ -70,6 +78,15 @@ const char *window_title(enum WinId id) {
     return tr(T_about);
   switch (id) {
   case WIN_FILES: return tr(T_files_title);
+  case WIN_VIDEO: return tr(T_video_title);
+  case WIN_MEDIA: return tr(T_media_title);
+  case WIN_QUICK_LAUNCH: return tr(quick_launch_conversations() ? T_chat_search_title : T_quick_launch_title);
+  case WIN_THREAD_OPTIONS: return tr(T_thread_options);
+  case WIN_NOTIFICATIONS: return tr(T_notifications);
+  case WIN_CLIPBOARD_HISTORY: return tr(T_clipboard_history);
+  case WIN_FILE_PICKER: return file_picker_title();
+  case WIN_APP_REVIEW: return tr(T_app_review_title);
+  case WIN_TEXT_EDITOR: return tr(T_text_title);
   case WIN_TOOL_LOG: return tr(T_tool_log_title);
   case WIN_SCREENSHOT: return tr(T_screenshot_title);
   case WIN_MONITOR: return tr(T_monitor);
@@ -249,21 +266,63 @@ static void raise(enum WinId id) {
   }
   order[WIN_COUNT - 1] = id;
 }
+static bool window_visible(const struct Window *p) {
+  return !showing_desktop && p->open && !p->minimized;
+}
 enum WinId window_focus_excluding(enum WinId excluded) {
   for (int i = WIN_COUNT - 1; i >= 0; i--)
-    if (order[i] != excluded && windows[order[i]].open && !windows[order[i]].minimized)
+    if (order[i] != excluded && window_visible(&windows[order[i]]))
       return order[i];
   return WIN_NONE;
 }
 enum WinId window_focus(void) { return window_focus_excluding(WIN_NONE); }
+enum WinId window_fullscreen_id(void) {
+  if (fullscreen == WIN_NONE || screen_guard_active() || power_waiting()) return WIN_NONE;
+  return fullscreen == window_focus() ? fullscreen : WIN_NONE;
+}
+bool window_fullscreen_set(enum WinId id,bool enabled) {
+  if ((unsigned)id >= WIN_COUNT) return false;
+  if (enabled) {
+    if (id == fullscreen || id != window_focus() || screen_guard_active() || power_waiting() ||
+        file_picker_belongs_to(id)) return false;
+    windows_cancel_move();
+    fullscreen = id;
+  } else {
+    if (fullscreen != id) return false;
+    fullscreen = WIN_NONE;
+  }
+  desktop_invalidate();
+  return true;
+}
+
+bool windows_desktop_showing(void) { return showing_desktop; }
+bool windows_desktop_available(void) {
+  return showing_desktop || (!windows[WIN_INSTALL].open && window_focus() != WIN_NONE);
+}
+void windows_desktop_toggle(void) {
+  if (power_waiting() || screen_guard_active() || !windows_desktop_available()) return;
+  windows_switcher_cancel();
+  windows_cancel_move();
+  if (!showing_desktop) {
+    desktop_commit_input();
+    if (keyboard_visible()) keyboard_toggle();
+  }
+  fullscreen = WIN_NONE;
+  showing_desktop = !showing_desktop;
+  desktop_invalidate();
+}
+
 void window_open(enum WinId id) {
   windows_switcher_cancel();
   windows_cancel_move();
+  showing_desktop = false;
+  if (id != fullscreen) fullscreen = WIN_NONE;
   struct Window *p = &windows[id];
   if (!p->open) {
     bool large = id == WIN_INSTALL || id == WIN_WIFI || id == WIN_BLUETOOTH || id == WIN_APPS || id == WIN_CONSOLE ||
                  id == WIN_CONTENT || id == WIN_PLANS || id == WIN_TERMINAL || id == WIN_VAULT ||
-                 id == WIN_BROWSER || id == WIN_MONITOR || id == WIN_HARDWARE || id == WIN_FILES;
+                 id == WIN_BROWSER || id == WIN_MONITOR || id == WIN_HARDWARE || id == WIN_FILES ||
+                 id == WIN_TEXT_EDITOR;
     p->w = large ? sw - 88 : id == WIN_SETTINGS ? 512 : 340;
     p->h = large                                     ? sh - 68
            : id == WIN_SETTINGS                      ? 428
@@ -275,7 +334,17 @@ void window_open(enum WinId id) {
     if (id == WIN_DEVELOPMENT || id == WIN_OTA) { p->w = sw > 600 ? 540 : sw - 24; p->h = sh > 380 ? 345 : sh - 22; }
     if (id == WIN_PROVIDER) { p->w = sw > 600 ? 560 : sw - 16; p->h = sh > 414 ? 400 : sh - 14; }
     if (id == WIN_TOOL_LOG) { p->w = sw > 664 ? 640 : sw - 24; p->h = sh > 464 ? 440 : sh - 24; }
-    if (id == WIN_SCREENSHOT) { p->w = 400; p->h = 294; }
+    if (id == WIN_SCREENSHOT) { p->w = 468; p->h = 412; }
+    if (id == WIN_USAGE) { p->w = 456; p->h = 340; }
+    if (id == WIN_DISPLAY) { p->w = 562; p->h = 384; }
+    if (id == WIN_VIDEO) { p->w = sw > 784 ? 760 : sw - 24; p->h = sh > 492 ? 468 : sh - 24; }
+    if (id == WIN_MEDIA) { p->w = sw > 784 ? 760 : sw - 24; p->h = sh > 512 ? 488 : sh - 24; }
+    if (id == WIN_QUICK_LAUNCH) { p->w = sw > 616 ? 592 : sw - 24; p->h = sh > 450 ? 426 : sh - 24; }
+    if (id == WIN_NOTIFICATIONS) { p->w = sw > 454 ? 430 : sw - 24; p->h = sh > 466 ? 442 : sh - 24; }
+    if (id == WIN_CLIPBOARD_HISTORY) { p->w = sw > 524 ? 500 : sw - 24; p->h = sh > 444 ? 420 : sh - 24; }
+    if (id == WIN_THREAD_OPTIONS) { p->w = sw > 464 ? 440 : sw-24; p->h = 258; }
+    if (id == WIN_FILE_PICKER) { p->w = sw > 684 ? 660 : sw-24; p->h = sh > 474 ? 450 : sh-24; }
+    if (id == WIN_APP_REVIEW) { p->w = sw > 696 ? 672 : sw-24; p->h = 346; }
     p->w = bound(p->w, 1, sw);
     p->h = bound(p->h, 1, sh);
     /* 使用各視窗內容可用的最小範圍。固定配置面板保留初始內容空間。 */
@@ -283,6 +352,14 @@ void window_open(enum WinId id) {
     switch (id) {
     case WIN_BROWSER: case WIN_CONTENT: case WIN_TERMINAL: min_w = 340; min_h = 240; break;
     case WIN_FILES: min_w = 540; min_h = 358; break;
+    case WIN_VIDEO: min_w = 510; min_h = 430; break;
+    case WIN_MEDIA: min_w = 510; min_h = 340; break;
+    case WIN_QUICK_LAUNCH: min_w = 430; min_h = 300; break;
+    case WIN_NOTIFICATIONS: min_w = 325; min_h = 225; break;
+    case WIN_CLIPBOARD_HISTORY: min_w = 398; min_h = 275; break;
+    case WIN_FILE_PICKER: min_w = 496; min_h = 340; break;
+    case WIN_APP_REVIEW: min_w = 584; min_h = 342; break;
+    case WIN_TEXT_EDITOR: min_w = 423; min_h = 296; break;
     case WIN_TOOL_LOG: min_w = 460; min_h = 270; break;
     case WIN_INSTALL: min_w = 624; min_h = 474; break;
     case WIN_VAULT: min_w = 864; min_h = 474; break;
@@ -296,20 +373,39 @@ void window_open(enum WinId id) {
                                                           : sw - p->w - 72);
     p->y = large ? 24 : 12;
     if (id == WIN_OTA || id == WIN_DEVELOPMENT || id == WIN_PROVIDER || id == WIN_POWER_ACTIONS || id == WIN_TOOL_LOG) { p->x = (sw-p->w)/2; p->y = (sh-p->h)/2; }
-    if (id == WIN_SCREENSHOT) { p->x = (sw-p->w)/2; p->y = (sh-p->h)/2; }
+    if (id == WIN_SCREENSHOT || id == WIN_VIDEO || id == WIN_MEDIA || id == WIN_FILE_PICKER || id == WIN_APP_REVIEW) {
+      p->x = (sw-p->w)/2; p->y = (sh-p->h)/2;
+    }
+    if (id == WIN_QUICK_LAUNCH) { p->x = (sw-p->w)/2; p->y = 12; }
+    if (id == WIN_CLIPBOARD_HISTORY) { p->x = (sw-p->w)/2; p->y = 40; }
+    if (id == WIN_THREAD_OPTIONS) { p->x = (sw-p->w)/2; p->y = 40; }
+    if (id == WIN_NOTIFICATIONS) p->x = sw-p->w-12;
   }
   p->open = true;
   p->minimized = false;
   raise(id);
+  if (file_picker_belongs_to(id)) {
+    windows[WIN_FILE_PICKER].minimized = false;
+    raise(WIN_FILE_PICKER);
+  }
   desktop_invalidate();
 }
 void window_close(enum WinId id) {
   if (id == WIN_PROVIDER && !provider_close()) return;
+  if (id == WIN_CONTENT && !app_view_can_close()) return;
+  if (id == WIN_APP_REVIEW) app_review_close();
+  if (id == WIN_TEXT_EDITOR && !text_editor_close()) return;
+  file_picker_window_closed(id);
   if (id == drag) windows_cancel_move();
+  if ((id == WIN_QUICK_LAUNCH || id == WIN_CLIPBOARD_HISTORY || id == WIN_THREAD_OPTIONS) && window_focus() == id)
+    desktop_discard_input();
   if (id == WIN_FILES) {
     if (window_focus() == id && files_editor()) desktop_discard_input();
     files_close();
   }
+  if (id == WIN_VIDEO && window_focus() == id && video_view_editor()) video_view_end_edit();
+  if (id == WIN_MEDIA) media_view_close();
+  if (id == fullscreen) fullscreen = WIN_NONE;
   windows[id].open = windows[id].minimized = false;
   windows[id].placement = WINDOW_FLOATING;
   for (int i = 0; i < switcher.count; ++i) {
@@ -324,6 +420,10 @@ void window_close(enum WinId id) {
   if (id == WIN_PLANS) plan_view_close();
   if (id == WIN_HARDWARE) hardware_close();
   if (id == WIN_TOOL_LOG) tool_log_clear();
+  if (id == WIN_QUICK_LAUNCH) quick_launch_close();
+  if (id == WIN_CLIPBOARD_HISTORY) clipboard_view_close();
+  if (id == WIN_THREAD_OPTIONS) thread_options_close();
+  if (id == WIN_NOTIFICATIONS) notification_view_close();
   if (id == WIN_BLUETOOTH) bluetooth_close();
   if (id == WIN_CONTENT) app_view_close();
   if (id == WIN_TERMINAL) terminal_close(false);
@@ -373,13 +473,15 @@ static bool content_covered(int index) {
   return false;
 }
 bool window_content_visible(enum WinId id) {
-  if ((unsigned)id >= WIN_COUNT || !windows[id].open || windows[id].minimized)
+  if ((unsigned)id >= WIN_COUNT || !window_visible(&windows[id]))
     return false;
+  if (fullscreen != WIN_NONE && fullscreen == window_focus()) return id == fullscreen;
   for (int i = WIN_COUNT - 1; i >= 0; i--)
     if (order[i] == id)
       return !content_covered(i);
   return false;
 }
+int windows_height(void) { return sh; }
 static void cover_window_image(int index, int x, int y, int w, int h) {
   struct RectBounds largest = {0};
   int largest_area = 0;
@@ -465,7 +567,7 @@ static void draw_snap_preview(void) {
   if (drag == WIN_NONE || snap_preview == WINDOW_FLOATING) return;
   struct RectBounds r;
   if (!placement_bounds(&windows[drag],snap_preview,&r)) return;
-  linux_protect_browser_frame();
+  linux_protect_retained_regions();
   int w = r.right-r.left, h = r.bottom-r.top;
   rect(r.left,r.top,w,3,ACCENT);
   rect(r.left,r.bottom-3,w,3,ACCENT);
@@ -478,7 +580,7 @@ void windows_draw(void (*content)(enum WinId, int, int)) {
   for (int i = 0; i < WIN_COUNT; i++) {
     enum WinId id = order[i];
     const struct Window *p = &windows[id];
-    if (!p->open || p->minimized)
+    if (!window_visible(p))
       continue;
     draw_frame(id, p, id == focus ? NAV : ROW_SURFACE, true);
     int x = p->x + 2, y = p->y + 36, w = p->w - 4, h = p->h - 40;
@@ -500,7 +602,7 @@ void windows_draw(void (*content)(enum WinId, int, int)) {
   for (int i = 0; i < WIN_COUNT; i++)
     if (minimized_tile_visible(i)) {
       struct RectBounds r = minimized_tile(index++);
-      linux_protect_browser_frame();
+      linux_protect_retained_regions();
       rounded(r.left,r.top,112,32,8,0xd2d9d5);
       label(r.left+8,r.top+8,window_title(i),INK,1,r.right-4);
     }
@@ -520,19 +622,25 @@ bool windows_press(int x, int y,
   for (int i = WIN_COUNT - 1; i >= 0; i--) {
     enum WinId id = order[i];
     struct Window *p = &windows[id];
-    if (!p->open || p->minimized || !has(x, y, p->x, p->y, p->w, p->h))
+    if (!window_visible(p) || !has(x, y, p->x, p->y, p->w, p->h))
       continue;
-    raise(id);
     int xx = x - p->x, yy = y - p->y;
+    if (file_picker_belongs_to(id)) {
+      if (yy < 35 && xx >= p->w-42) window_close(id);
+      else window_open(WIN_FILE_PICKER);
+      return true;
+    }
+    raise(id);
     unsigned edges = edge_at(p, xx, yy);
     if (edges) {
       grab_window(id, p, x, y, edges);
     } else if (yy < 35) {
       if (xx >= p->w - 42)
         window_close(id);
-      else if (xx >= p->w - 80)
+      else if (xx >= p->w - 80) {
+        if (id == WIN_QUICK_LAUNCH || id == WIN_CLIPBOARD_HISTORY) desktop_discard_input();
         p->minimized = true;
-      else if (xx >= p->w - 117)
+      } else if (xx >= p->w - 117)
         place_window(p,p->placement == WINDOW_FLOATING ? WINDOW_MAXIMIZED : WINDOW_FLOATING,window_bounds(p));
       else
         grab_window(id, p, x, y, 0);
@@ -546,8 +654,9 @@ bool windows_context(int x, int y, bool (*content)(enum WinId, int, int, int, in
   for (int i = WIN_COUNT - 1; i >= 0; --i) {
     enum WinId id = order[i];
     const struct Window *p = &windows[id];
-    if (!p->open || p->minimized || !has(x, y, p->x, p->y, p->w, p->h))
+    if (!window_visible(p) || !has(x, y, p->x, p->y, p->w, p->h))
       continue;
+    if (file_picker_belongs_to(id)) { window_open(WIN_FILE_PICKER); return true; }
     if (has(x, y, p->x + 2, p->y + 36, p->w - 4, p->h - 40) &&
         content(id, x - p->x - 2, y - p->y - 36, p->w - 4, p->h - 40))
       raise(id);
@@ -586,6 +695,7 @@ bool windows_place_key(unsigned key, bool down) {
   }
   if (down) {
     struct Window *p = &windows[id];
+    window_fullscreen_set(id,false);
     windows_cancel_move();
     struct RectBounds restore = p->placement == WINDOW_FLOATING ? window_bounds(p) : restore_bounds(p);
     if (place_window(p,placement,restore)) desktop_invalidate();
@@ -721,12 +831,17 @@ static void switcher_activate(int index) {
 
 static enum Icon switcher_icon(enum WinId id) {
   switch (id) {
-  case WIN_FILES: return IC_FOLDER;
-  case WIN_APPS: case WIN_CONTENT: return IC_APPS;
+  case WIN_FILES: case WIN_FILE_PICKER: return IC_FOLDER;
+  case WIN_VIDEO: case WIN_MEDIA: return IC_PLAY;
+  case WIN_APPS: case WIN_CONTENT: case WIN_APP_REVIEW: return IC_APPS;
+  case WIN_TEXT_EDITOR: return IC_FILE;
   case WIN_TERMINAL: case WIN_CONSOLE: return IC_CONSOLE;
   case WIN_BROWSER: return IC_BROWSER;
   case WIN_MONITOR: return IC_MONITOR;
   case WIN_PLANS: return IC_PLAN;
+  case WIN_NOTIFICATIONS: return IC_BELL;
+  case WIN_THREAD_OPTIONS: return IC_CHAT;
+  case WIN_CLIPBOARD_HISTORY: return IC_PASTE;
   case WIN_SETTINGS: return IC_SETTINGS;
   case WIN_VAULT: return IC_LOCK;
   default: return IC_RESTORE;
@@ -737,7 +852,7 @@ void windows_switcher_draw(void) {
   if (!windows_switcher_active()) return;
   struct SwitcherLayout layout = switcher_layout();
   struct ControlRect box = layout.panel;
-  linux_protect_browser_frame();
+  linux_protect_retained_regions();
   rounded(box.x,box.y+3,box.w,box.h,10,CONTROL_EDGE);
   control_card(box.x,box.y,box.w,box.h);
   row_label(box.x+14,box.y,box.w-58,SWITCHER_HEADER,tr(T_window_switcher),INK,1,false);

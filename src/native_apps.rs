@@ -164,6 +164,10 @@ pub fn run(d: &mut Desktop, id: &str, input: &str) -> Result<()> {
     if let Some(raw) = text.strip_prefix("AGENTICOS/VIEW/1\n") {
         ensure!(raw.len() <= 32700, "App 視圖過大");
         let view: apps::AppView = serde_json::from_str(raw)?;
+        ensure!(
+            !matches!(view, apps::AppView::System { .. }),
+            "原生 App 不可呼叫系統面板"
+        );
         view.validate()?;
         p.rendered_view = Some(view);
         p.values.entry("output".into()).or_default().text.clear();

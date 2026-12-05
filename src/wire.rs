@@ -15,6 +15,8 @@ use std::{
 
 const LIMIT: usize = 16384;
 const QUEUE_CAPACITY: usize = 64;
+pub(crate) const APP_IMPORT: u8 = 0x0f;
+pub(crate) const APP_VIDEO: u8 = 0x10;
 pub(crate) const APP_GAME: u8 = 0x11;
 pub(crate) const KERNEL_REPLY_LIMIT: Duration = Duration::from_secs(8);
 pub(crate) const PLAN_COMPARE: u8 = 0x12;
@@ -26,7 +28,15 @@ pub(crate) const TOOL_LOG: u8 = 0x19;
 pub(crate) const PLAN_EVIDENCE: u8 = 0x17;
 pub(crate) const APP_DOCK: u8 = 0x18;
 pub(crate) const PLAN_BUDGET: u8 = 0x1a;
+pub(crate) const APP_DOCUMENT: u8 = b'y';
+pub(crate) const APP_MEDIA: u8 = b'Y';
 pub(crate) const ANSWER_CONTROL: u8 = 0x1f;
+pub(crate) const APP_LAUNCHER: u8 = 0x20;
+pub(crate) const REPLY_RESUME: u8 = 0x22;
+pub(crate) const CONVERSATION_EXPORT: u8 = 0x23;
+pub(crate) const NOTIFICATIONS: u8 = 0x24;
+pub(crate) const PLAN_QUESTION: u8 = 0x27;
+pub(crate) const CONVERSATION_EDIT: u8 = b'*';
 #[derive(Debug)]
 pub(crate) struct KernelRejected(pub String);
 
@@ -39,6 +49,14 @@ impl std::error::Error for KernelRejected {}
 
 #[derive(Clone, Debug)]
 pub struct Frame(pub u8, pub String);
+fn payload_limit(kind: u8) -> usize {
+    if kind == APP_IMPORT {
+        crate::apps::MANIFEST_LIMIT
+    } else {
+        LIMIT
+    }
+}
+
 pub fn read_frame(r: &mut impl Read) -> io::Result<Frame> {
     let mut b = [0];
     let mut prefix = false;
@@ -52,7 +70,7 @@ pub fn read_frame(r: &mut impl Read) -> io::Result<Frame> {
     let mut header = [0; 3];
     r.read_exact(&mut header)?;
     let n = u16::from_le_bytes([header[1], header[2]]) as usize;
-    if n > LIMIT {
+    if n > payload_limit(header[0]) {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "無效的封包長度"));
     }
     let mut data = vec![0; n];
@@ -64,7 +82,7 @@ pub fn read_frame(r: &mut impl Read) -> io::Result<Frame> {
     ))
 }
 pub fn write_frame(w: &mut impl Write, kind: u8, text: &str) -> io::Result<()> {
-    let mut end = text.len().min(LIMIT);
+    let mut end = text.len().min(payload_limit(kind));
     while !text.is_char_boundary(end) {
         end -= 1;
     }
@@ -83,7 +101,7 @@ pub(crate) enum Input {
     Guest(Frame),
     PlanReady,
     #[cfg(target_os = "linux")]
-    PlanReport(u32, Result<String>),
+    Report(u8, u32, Result<String>),
 }
 
 type InboxSender = SyncSender<io::Result<Input>>;
@@ -267,11 +285,11 @@ impl Wire {
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn report_callback(&self, nonce: u32) -> impl FnOnce(Result<String>) + Send + 'static {
+    pub(crate) fn report_callback(&self, kind: u8, nonce: u32) -> impl FnOnce(Result<String>) + Send + 'static {
         let inbox = self.inbox_sender.clone();
         move |report| {
             if let Some(inbox) = inbox.upgrade() {
-                let _ = inbox.send(Ok(Input::PlanReport(nonce, report)));
+                let _ = inbox.send(Ok(Input::Report(kind, nonce, report)));
             }
         }
     }

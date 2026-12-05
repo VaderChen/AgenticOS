@@ -2,7 +2,12 @@
 enum { LIMIT = 16384 };
 void send_frame(char type, const char *text) {
     size_t n = length(text);
-    if (n > LIMIT)
+    size_t max = LIMIT;
+#ifdef AGENTICOS_LINUX
+    if (type == APP_IMPORT_FRAME)
+        max = APP_MANIFEST_LIMIT;
+#endif
+    if (n > max)
         return;
     hal.write_byte(0xa5);
     hal.write_byte(0x5a);

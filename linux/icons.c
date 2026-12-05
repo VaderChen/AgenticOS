@@ -100,7 +100,7 @@ static int icon_level(enum Icon id, int value) {
     return bars <= 0 ? 0 : bars >= 72 ? 72 : (int)bars;
   }
   case IC_WIFI: return value < 0 ? -1 : value == 1 ? 1 : value == 2 ? 2 : 3;
-  case IC_BLUETOOTH: case IC_CABLE: return value < 0 ? -1 : 0;
+  case IC_BLUETOOTH: case IC_CABLE: case IC_BELL: return value < 0 ? -1 : 0;
   case IC_VISIBILITY: return value != 0;
   default: return 0;
   }
@@ -268,6 +268,14 @@ static void raster(Pen p, enum Icon id, int val) {
     PATH(8,6,8,3,21,3,21,15,18,15);
     box(p,4,8,13,12);
     break;
+  case IC_FULLSCREEN:
+    PATH(4,9,4,4,9,4); PATH(15,4,20,4,20,9);
+    PATH(20,15,20,20,15,20); PATH(9,20,4,20,4,15);
+    break;
+  case IC_EXIT_FULLSCREEN:
+    PATH(4,9,9,9,9,4); PATH(15,4,15,9,20,9);
+    PATH(20,15,15,15,15,20); PATH(9,20,9,15,4,15);
+    break;
   case IC_OPEN:
     PATH(6, 4, 20, 12, 6, 20, 6, 4);
     break;
@@ -298,6 +306,15 @@ static void raster(Pen p, enum Icon id, int val) {
   case IC_BOOKMARK:
     PATH(6, 3, 18, 3, 18, 21, 12, 17, 6, 21, 6, 3);
     break;
+  case IC_MORE:
+    stroke(p,5,12,5,12,2.9f);
+    stroke(p,12,12,12,12,2.9f);
+    stroke(p,19,12,19,12,2.9f);
+    break;
+  case IC_PIN:
+    PATH(11,3,21,13,18,14,15,12,11,16,11,19,5,13,8,13,12,9,10,6,11,3);
+    PATH(8,16,3,21);
+    break;
   case IC_TREE:
     PATH(5, 5, 5, 19, 10, 19);
     PATH(5, 5, 11, 5);
@@ -327,6 +344,12 @@ static void raster(Pen p, enum Icon id, int val) {
   case IC_TIME:
     oval(p, 12, 12, 9, 9);
     PATH(12, 6, 12, 12, 16, 14);
+    break;
+  case IC_BELL:
+    arc(p,12,10,6,6,180,360,1.8f);
+    PATH(6,10,6,14,4,17,4,18,20,18,20,17,18,14,18,10);
+    PATH(10,21,12,22,14,21);
+    if (val < 0) PATH(3,3,21,21);
     break;
   case IC_VOLUME:
     PATH(2,9,6,9,11,5,11,19,6,15,2,15,2,9);

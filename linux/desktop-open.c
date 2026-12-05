@@ -1,0 +1,144 @@
+#define _GNU_SOURCE
+#include "desktop-open.h"
+#include "app-view.h"
+#include "browser/client.h"
+#include "display-info.h"
+#include "files-view.h"
+#include "media-view.h"
+#include "notification-view.h"
+#include "screenshot.h"
+#include "shell-menu.h"
+#include "terminal.h"
+#include "text-editor.h"
+#include <errno.h>
+#include <limits.h>
+#include <pwd.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+static int listener = -1, connection = -1;
+static uid_t owner;
+static uint64_t deadline;
+static size_t received;
+static bool can_dispatch;
+static char request[1+PATH_MAX];
+
+void desktop_open_start(void) {
+  const uid_t euid = geteuid();
+  const struct passwd *user = euid ? getpwuid(euid) : getpwnam("agenticos");
+  if (!user || !user->pw_uid || listener >= 0) return;
+  owner = user->pw_uid;
+  struct sockaddr_un address = {.sun_family=AF_UNIX};
+  int length = snprintf(address.sun_path+1,sizeof address.sun_path-1,
+                        "agenticos-open-v1-%lu",(unsigned long)owner);
+  if (length < 1 || (size_t)length >= sizeof address.sun_path-1) return;
+  socklen_t size = (socklen_t)(offsetof(struct sockaddr_un,sun_path)+1+(size_t)length);
+  int fd = socket(AF_UNIX,SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC,0);
+  if (fd < 0) return;
+  if (bind(fd,(struct sockaddr *)&address,size) || listen(fd,8)) {
+    close(fd);
+    return;
+  }
+  listener = fd;
+}
+void desktop_open_waiters(struct pollfd waiters[DESKTOP_OPEN_FDS]) {
+  waiters[0] = (struct pollfd){connection < 0 ? listener : -1,POLLIN,0};
+  waiters[1] = (struct pollfd){connection,POLLIN,0};
+}
+unsigned desktop_open_wait(uint64_t now,unsigned wait_ms) {
+  if (connection < 0 || deadline > now + wait_ms) return wait_ms;
+  return deadline > now ? (unsigned)(deadline-now) : 0;
+}
+static void send_reply(const void *bytes,size_t length) {
+  ssize_t sent;
+  do sent = send(connection,bytes,length,MSG_NOSIGNAL); while (sent < 0 && errno == EINTR);
+  close(connection);
+  connection = -1;
+  explicit_bzero(request,received);
+  received = 0;
+}
+static void reply(unsigned char status) { send_reply(&status,1); }
+unsigned char desktop_open_file(unsigned char action,const char *path) {
+  if (*path != '/') return 4;
+  switch (action) {
+  case 'r': return files_open_target(path,true) ? 0 : 4;
+  case 'f': return files_open_target(path,false) ? 0 : 4;
+  case 'p': return files_open_preview(path) ? 0 : 4;
+  case 't': return text_editor_open(path) ? 0 : 4;
+  case 'd': return app_view_open_document(path) ? 0 : 4;
+  case 'm':
+    if (!media_view_available() && !media_view_can_install()) return 3;
+    return media_view_open_file(path) ? 0 : 4;
+  default: return 4;
+  }
+}
+static unsigned char dispatch(void) {
+  if (received == 1 && request[0] == 'c') {
+    linux_open_panel(WIN_CLIPBOARD_HISTORY);
+    return 0;
+  }
+  const char *path = request+1;
+  if (received < 2 || received == sizeof request ||
+      memchr(path,0,received-1)) return 4;
+  request[received] = 0;
+  return request[0] == 'u' ? browser_open_url(path) : desktop_open_file(request[0],path);
+}
+void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t now,bool available) {
+  if (connection < 0 && (waiters[0].revents & POLLIN)) {
+    connection = accept4(listener,NULL,NULL,SOCK_NONBLOCK|SOCK_CLOEXEC);
+    if (connection < 0) return;
+    struct ucred user;
+    socklen_t size = sizeof user;
+    if (getsockopt(connection,SOL_SOCKET,SO_PEERCRED,&user,&size) ||
+        size != sizeof user || user.uid != owner) {
+      reply(4);
+      return;
+    }
+    deadline = now+1500;
+    can_dispatch = available;
+  } else if (connection < 0 || (!waiters[1].revents && deadline > now)) return;
+  if (deadline <= now) {
+    reply(4);
+    return;
+  }
+  can_dispatch = can_dispatch && available;
+  /* 客端以關閉寫入端表示一筆完整要求。保留原始檔名字元。 */
+  while (received < sizeof request) {
+    ssize_t count = recv(connection,request+received,sizeof request-received,0);
+    if (count < 0 && errno == EINTR) continue;
+    if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return;
+    if (count <= 0) {
+      if (count == 0 && can_dispatch && received == 1 && request[0] == 'i') {
+        char payload[640] = {0};
+        size_t length = display_info_line(payload+1,sizeof payload-1);
+        if (length) send_reply(payload,length+1);
+        else reply(4);
+      } else if (count == 0 && can_dispatch && received == 1 && request[0] == 'w') {
+        char payload[1+PATH_MAX] = {0};
+        if (terminal_working_directory(payload+1,sizeof payload-1))
+          send_reply(payload,strlen(payload+1)+2);
+        else reply(4);
+      } else if (count == 0 && can_dispatch && received == 1 && request[0] == 'n') {
+        char payload[80] = {0};
+        size_t length = notification_focus_line(payload+1,sizeof payload-1);
+        if (length) send_reply(payload,length+1);
+        else reply(4);
+      } else if (count == 0 && can_dispatch && request[0] == 's' &&
+                 received > 1 && !memchr(request+1,0,received-1)) {
+        request[received] = 0;
+        if (screenshot_request(request+1,connection)) {
+          connection = -1;
+          explicit_bzero(request,received);
+          received = 0;
+        } else reply(4);
+      } else reply(count == 0 && can_dispatch ? dispatch() : 4);
+      return;
+    }
+    received += (size_t)count;
+  }
+  reply(4);
+}

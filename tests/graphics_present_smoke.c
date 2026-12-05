@@ -32,6 +32,7 @@ static int test_affinity(pid_t pid, size_t size, cpu_set_t *set);
 enum { W = 960, H = 600 };
 static uint32_t source[W * H], result[W * H];
 static bool gpu_online = true, tile_service = true;
+static unsigned shown_bar = LINUX_STATUS_HEIGHT;
 static bool batch_service;
 static unsigned batch_calls;
 static uint32_t batch_result[GFX_DAMAGE_MAX_REGIONS][128];
@@ -86,11 +87,14 @@ static FILE *test_fopen(const char *path, const char *mode) {
 void webview_desktop_ready(void) { desktop_ready++; }
 void browser_screen_changed(bool awake) { (void)awake; }
 void desktop_invalidate(void) {}
+bool window_content_visible(enum WinId id) { assert(id == WIN_DISPLAY); return false; }
 void desktop_release_pointer(void) {}
+void linux_reset_input_modifiers(void) {}
 bool power_waiting(void) { return false; }
 void graphics_release_transfer(void) { transfer_releases++; }
 void linux_font_release_bitmaps(void) {}
 void linux_orb_frame(struct OrbSpec *orb) { *orb = (struct OrbSpec){0}; }
+unsigned linux_desktop_bar_height(void) { return shown_bar; }
 const uint32_t *linux_layer_info(unsigned *count, unsigned *rgba, uint64_t *revision) {
   *count = *rgba = 0;
   *revision = 0;
@@ -105,6 +109,8 @@ uint32_t linux_resolve_pixel(unsigned x, unsigned y, uint32_t color) {
 }
 uint32_t linux_display_pixel(unsigned x, unsigned y) { return source[y * W + x]; }
 const char *graphics_device(void) { return gpu_online ? "測試繪圖服務" : NULL; }
+enum GraphicsState graphics_state(void) { return gpu_online ? GFX_STATE_VULKAN : GFX_STATE_SOFTWARE; }
+enum GraphicsDeviceKind graphics_device_kind(void) { return gpu_online ? GFX_DEVICE_VIRTUAL : GFX_DEVICE_UNKNOWN; }
 bool graphics_supports_tiles(void) { return tile_service; }
 
 static uint32_t expected(unsigned x, unsigned y, bool gpu) {
@@ -184,6 +190,13 @@ static void show(unsigned expected_pans, const char *renderer, unsigned async_pa
   assert(dup2(fileno(log), STDERR_FILENO) == STDERR_FILENO);
   clock_reads = 0;
   linux_surface_frame(false);
+  if (renderer) {
+    struct DisplayInfo info = linux_display_info();
+    assert(info.last_frame == (gpu_online ? DISPLAY_VULKAN_FRAME : DISPLAY_SOFTWARE_FRAME));
+    assert(info.state == graphics_state() && info.kind == graphics_device_kind());
+    assert(info.output_width == var.xres && info.output_height == var.yres);
+    assert(info.rotation == (unsigned)angle && info.bits == var.bits_per_pixel);
+  }
   if (!profile_frames) assert(clock_reads == 0);
   fflush(stderr);
   assert(dup2(saved_error, STDERR_FILENO) == STDERR_FILENO);
@@ -359,6 +372,10 @@ int main(int argc, char **argv) {
   gpu_online = true;
   change_apart(0x742b8d); show(1, NULL, 0); assert(calls == 1);
   show(0, NULL, 0); assert(calls == 0);
+  shown_bar = 0;
+  show(1, NULL, 0); assert(calls == 1 && previous.bar == 0);
+  shown_bar = LINUX_STATUS_HEIGHT;
+  show(1, NULL, 0); assert(calls == 1 && previous.bar == LINUX_STATUS_HEIGHT);
   uint32_t *content = source + LINUX_STATUS_HEIGHT * W;
   activity_begin(0);
   activity_place(content, W, 30, 40, 0, 0, W, H - LINUX_STATUS_HEIGHT, 0x176ae0);

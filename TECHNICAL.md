@@ -80,13 +80,23 @@ P10 可用實體音量鍵調整喇叭音量。按鍵時會短暫顯示音量條�
 
 左上系統選單可開啟設定、終端機、計畫與活動監視器。左下 Dock 可用觸控開啟 Apps、Google Chrome、終端機及計畫。右側半透明狀態列以圖示呈現網路、電量、帳號、用量與輸入狀態，時鐘顯示時、分。點圖示可查詢詳細資料。在視窗右上角可最大化、縮小或關閉，縮小的視窗可從畫面底部還原。Apps 頁支援安裝、開啟和卸載套件。
 
+從左上系統選單選「快速搜尋」，或按 Alt+Space、Super+Space 開啟。可依檔名、App 名稱與識別碼，或系統工具的常用詞搜尋。用方向鍵或 Tab 選擇，按 Enter 或點選開啟。檔案結果顯示所在資料夾，按 Shift+Enter 或點結果右側的資料夾圖示可前往該位置。按 Esc 關閉。輸入沿用目前的系統輸入法及 Ctrl+C、Ctrl+V。[Apple Spotlight](https://support.apple.com/en-gb/guide/mac-help/-mchlp1008/mac) · [Windows 搜尋](https://support.microsoft.com/en-gb/windows/experience/storage-filemanagement/find-your-files-and-apps-in-windows?nochrome=true)
+
+系統工具在桌面即時比對，已安裝的 App 由本機套件服務比對。檔名查詢在背景逐筆回傳個人資料夾內的可見項目，最多顯示十六筆，查詢時間上限為八秒。等待時顯示動畫，輸入變動或關閉後會取消舊檔案查詢。搜尋限定檔名，略過隱藏項目，符號連結可列為結果。搜尋詞只供本機查詢。終端機用 `agenticos --files search-home 關鍵字` 或 `--files search-home-json 關鍵字` 取得相同範圍的結果，Agent 可在 `cli.host_name_search` 將 `path` 設為 `~`。這個唯讀工具沿用桌面帳號及檔案管理員的搜尋服務，並回報結果是否截斷或逾時。
+
 在「應用程式庫」可把已安裝的程式「釘選到 Dock」，最多六個。捷徑按釘選順序保存，重啟後仍可使用。按程式圖示可直接開啟，或把已開啟的視窗帶到前方。滑鼠移到圖示上會顯示程式名稱。在程式庫按「從 Dock 移除」可解除釘選，卸載程式時也會清掉捷徑。鍵盤可用方向鍵選擇程式，再按 Ctrl+D 或 Command+D 切換釘選。操作參考 macOS 的 Dock。[Apple Dock 使用手冊](https://support.apple.com/en-mt/guide/mac-help/mh35859/mac)
 
 按住 Alt 並連按 Tab，可依最近使用順序選擇開啟的視窗，放開 Alt 時切換。加按 Shift 可反向選擇，按 Esc 可取消。左上系統選單的「切換視窗」或 Ctrl+Alt+Tab 可開啟常駐選單，使用滑鼠、觸控或方向鍵與 Enter 選擇。選取已最小化的項目會還原原視窗。切換器顯示視窗名稱與圖示，由桌面既有的繪圖流程合成。[Windows 視窗切換快捷鍵](https://support.microsoft.com/en-us/windows/hardware/input-devices/windows-keyboard-tips-and-tricks)
 
+從左上系統選單選「顯示桌面」，或按 Ctrl+Super+D（Super 為 Windows 鍵或 Command），可以暫時移開所有可見視窗。選「還原視窗」或再按一次快捷鍵，可回到原本的排列與焦點。已最小化的視窗依原狀保留。從 Dock 或視窗切換器選取程式時，會回到視窗並將該程式帶到前方。[Apple 顯示桌面的操作](https://support.apple.com/guide/mac-help/view-open-windows-spaces-mission-control-mh35798/mac)
+
 用滑鼠或觸控拖曳標題列到螢幕左、右邊緣，看到外框後放開，即可把視窗並排。拖到頂端可最大化。也可按 Ctrl+Super（Windows 鍵或 Command）加左、右方向鍵貼齊，加上方向鍵最大化，加下方向鍵還原。點視窗的還原按鈕可回到原尺寸與位置。左右貼齊會保留底部 Dock 的操作空間，視窗的最小尺寸須能放入半屏。[Windows 視窗貼齊](https://support.microsoft.com/en-us/windows/experience/snap-your-windows)
 
-在左上系統選單開啟「螢幕擷取」，可擷取全螢幕、目前視窗或用滑鼠與觸控拖曳選取區域。按 Print Screen 或 Shift+Command+3 擷取全螢幕，按 Alt+Print Screen 擷取目前視窗，按 Shift+Command+4 選取區域。選取期間可按 Esc 或點「取消」。畫面依面板方向及解析度擷取，PNG 會在背景儲存到桌面帳號的 `~/Pictures/Screenshots`。完成後可從結果視窗直接開啟圖片。鎖定、熄屏或關機會取消還在等待的擷取請求。[Apple 螢幕截圖](https://support.apple.com/en-gb/102646) · [Windows 剪取工具](https://support.microsoft.com/en-us/windows/apps/use-snipping-tool-to-capture-screenshots.)
+在左上系統選單或按 Shift+Command+5 開啟「螢幕擷取」。可立即擷取，或設定 3、5、10 秒倒數，再選全螢幕、目前視窗或區域。區域擷取在拖曳完成後開始倒數。倒數時仍可操作其他視窗或展開選單，可按 Esc 或點「取消」。Print Screen、Shift+Command+3 和 Alt+Print Screen 可立即擷取，Shift+Command+4 可直接選取區域。鎖定、熄屏或關機會取消尚未擷取的請求。[macOS 螢幕擷取](https://support.apple.com/en-euro/guide/mac-help/mh26782/27/mac/27) · [Windows 剪取工具](https://support.microsoft.com/en-us/windows/apps/use-snipping-tool-to-capture-screenshots)
+
+截圖依面板方向及解析度存成 PNG，預設放在桌面帳號的 `~/Pictures/Screenshots`。在面板選「儲存位置」可改用其他資料夾，選「預設」即可復原。位置設定適用本次圖形工作階段。完成後可開啟圖片、開啟所在位置或複製檔案路徑。
+
+從同一桌面帳號執行 `agenticos --screenshot` 可擷取全螢幕，`--window` 擷取目前視窗，`--area X,Y,寬,高` 則使用從螢幕左上起算的桌面邏輯像素。加上 `--output 檔案.png` 可指定完整目的檔名。未指定時沿用面板的儲存位置。指令會等待 PNG 寫入完成並輸出路徑。已存在的檔案會保留，超出螢幕的區域、鎖定或熄屏時的要求會回報失敗。
 
 點右上角藍牙圖示，或從「系統設定」開啟「藍牙」。先讓鍵盤或滑鼠進入配對模式，點「搜尋裝置」，選取名稱後點「配對」。若鍵盤要求輸入畫面上的數字，請在該鍵盤輸入後按 Enter。裝置詳細資料可用來連線、中斷連線或移除配對。
 
@@ -95,6 +105,10 @@ X64 與 ARM64 桌面共用相同的藍牙介面與 Rust 服務協定。一般 Li
 桌面的裝置與監控查詢採用逐筆回呼。藍牙視窗可在控制器啟動時先點搜尋或取消。BlueZ 發現裝置時，桌面依裝置 ID 新增一列。名稱、連線或配對狀態變動時更新原列，服務移除裝置時也會同步移除該列。搜尋期間即可點選裝置，重新整理時也能接收其他裝置的事件。
 
 點狀態列的網路圖示可查看 Wi-Fi、有線網路與系統 DNS。Wi-Fi 已連線時優先顯示訊號圖示，其餘時間顯示網路線，離線時加上斜線。介面卡片的「詳細內容」可查看位址、閘道與無線訊號。
+
+網路視窗的「已儲存網路」會列出這台裝置保存的 Wi-Fi。選擇網路後，可用原設定重新連線，或確認後忘記該網路。加入新網路會保留其他 SSID 的設定，重載失敗時會恢復上一份設定檔。x64、ARM64 與 P10 共用 Wi-Fi 服務。清單只顯示 SSID，不包含金鑰。[macOS 已知網路管理](https://support.apple.com/en-ca/102480)
+
+系統管理員可用 `/opt/agenticos/agenticos-wifi-profile --saved --json` 讀取清單，以 `--connect-saved SSID` 重新連線，或以 `--forget-saved SSID --yes` 移除指定設定。SSID 含空白時可用引號。CLI 回報設定是否已套用，實際連線及取得 IP 的結果可在網路視窗查看。[wpa_supplicant 控制介面](https://w1.fi/wpa_supplicant/devel/ctrl_iface_page.html)
 
 系統介面依使用者的任務將相關控制或讀值放在同一張卡片，以圓角、細邊框與留白區隔分類。有下一層資料時，摘要卡片在右下角提供「詳細內容」，詳細頁可返回。WebView App 可使用 `article.aos-card`，以原生 `details` 與第一個子元素 `summary` 展開細節。導向其他頁面時，使用卡片頁尾內的連結，並在無障礙名稱中帶入分類名稱。
 
@@ -111,6 +125,24 @@ Wi-Fi 設定頁開啟時訂閱 `wpa_supplicant` 的基地台新增、移除與�
 五子棋和圍棋提供「入門」「進階」與「系統 AI」。系統 AI 模式會把棋盤和合法候選點送到目前設定的供應商。桌面在背景等候數字落點，回覆無效或逾時時改用本機棋力。模型請求不帶工具，也不寫入 Agent 對話紀錄。WebView 使用帶回覆的訊息通道，主機只接受內建棋類與原版 SDK 範例的落子請求。[WebKit 訊息處理介面](https://github.com/WebKit/WebKit/blob/main/Source/WebKit/UIProcess/API/glib/WebKitUserContentManager.h.in)
 
 「系統設定 → 系統 → 開發工具 → 範例」可開啟 Hello World、WebView、系統 AI 與 CLI skill 四組程式碼。範例安裝在 `/opt/agenticos/sdk/samples`。Hello World 提供 C 和 Rust 版本，兩個 WebView 範例可從應用程式匯入。CLI skill 包含 `SKILL.md` 與可執行的檔案統計範例。可先複製到個人資料夾再修改。
+
+「應用程式 → 生產力 → 文件編輯器」以 WebView 編輯 UTF-8 檔案，單檔上限 512 KiB。HTML 在隔離畫面預覽內嵌版面，Markdown 支援表格、核取清單與註腳，JSON 可格式化預覽，常見程式碼可套用語法著色。開啟及另存沿用系統檔案選擇器。儲存時檢查磁碟上的版本並保留既有 BOM 與換行格式。
+
+「應用程式 → 媒體 → 媒體播放」可開啟本機音樂、影片或直接的 HTTP／HTTPS 串流網址，例如 HLS 播放清單。播放音訊時可選擇 72 欄對數柱狀頻譜、即時波形或疊加顯示。新版播放引擎以 30 FPS 為目標，每幀最多回傳 1,600 個依序排列的波形取樣。小視窗以平均振幅繪製反鋸齒曲線，並保留每個畫素欄的峰值。串流缺少時間戳時，以分析支線的取樣時鐘補齊，讓波形和頻譜保持同步。頻譜使用 10 Hz 到 20 kHz 的常數 Q 轉換，依畫格間隔平滑振幅，微弱訊號至少顯示一個畫素。柱狀頻譜預設固定綠色，開啟流動色彩後會在綠、青、藍、紫、橘、黃之間平滑循環。播放器會記住選擇，零振幅時略過流動色彩的重繪，暫停時凍結色彩並顯示靜態圖，最小化或熄屏後暫停傳送動畫資料。播放音樂或影片時可用全螢幕按鈕或 F11 放大，按 Esc 回到原本視窗。全螢幕控制列會在播放一段時間後隱藏，移動滑鼠或點一下可重新顯示。細緻波形與頻譜每幀使用 1,672 位元組，桌面和播放引擎可與原有 320 點、712 位元組的協定搭配使用。[FastFileViewer](https://github.com/VaderChen/FastFileViewer) · [FFmpeg 常數 Q 轉換](https://ffmpeg.org/ffmpeg-filters.html#showcqt) · [FFmpeg 波形濾鏡](https://ffmpeg.org/ffmpeg-filters.html#showwaves) · [mpv 播放器介面](https://mpv.io/manual/stable/)
+
+媒體播放元件由選用的 `agenticos-media` APK 提供，會一併解析 `mpv-libs` 等相依套件。缺少元件時，可在播放器按「安裝」查看等待動畫及進度。從檔案管理員或 `xdg-open` 開啟的檔案會保留在目前播放器，安裝完成後接著播放。桌面與 `sudo agenticos-media --install` 共用同一個簽章驗證流程，優先採用套件媒體，必要時使用發行站台。可用 `agenticos-media --status` 檢查元件，或用 `sudo agenticos-media --remove` 移除。應用程式套件與原始碼分開下載。[Alpine 套件管理手冊](https://docs.alpinelinux.org/user-handbook/0.1a/Working/apk.html)
+
+媒體視窗在前景且畫面可沿用時，同一輪讀到的音訊分析只用最新一幀重畫頻譜與波形，再由 Vulkan 或軟體合成器更新對應區域。系統選單出現、視窗切換或版面變更時採用完整重繪。以 960 × 600 記憶體桌面在 Linux 容器交錯量測，九輪各取 80 幀，畫布更新的 CPU 時間中位數在 ARM64 由 0.446 降至 0.150 毫秒，x64 由 0.611 降至 0.213 毫秒。此量測涵蓋封包處理與原生畫布重繪，Vulkan 合成與實體螢幕刷新另計。Apple M4 Pro 的 Vulkan 合成以兩種架構擷取的畫布核對三種縮放倍率與四種旋轉方向，共 24 組局部與全幅輸出逐畫素一致。
+
+「開啟檔案」可一次勾選多個檔案，播放器依勾選順序播放。開啟「播放佇列」可加入檔案、切換項目或從清單移除，佇列最多 64 項。播放完成會接續下一項，播放視窗關閉時會清空佇列。Ctrl+L 可開關佇列，Ctrl+←／→ 可切換上一個或下一個項目。[Apple Music 播放佇列](https://support.apple.com/guide/music/queue-your-songs-musb1e6d1c76/mac)
+
+影片視窗右下的全螢幕圖示、F11 或 Ctrl+F 可切換全螢幕，Esc 可離開。全螢幕會隱藏視窗和狀態列，保持影片比例，移動滑鼠或點觸畫面可顯示暫停、進度及切換項目的控制。離開時恢復原本的視窗配置及播放位置。全螢幕影片沿用原生圖層合成，控制列隱藏時可重用取樣索引並直接換上下一格。[QuickTime Player 播放操作](https://support.apple.com/guide/quicktime-player/-qtp6cee0761b/mac)
+
+在檔案管理員雙擊或按 Enter 開啟 HTML、Markdown、JSON、常見原始碼與媒體。系統解析符號連結後依檔案格式開啟對應程式。文件編輯器會先確認未儲存的變更。編輯器未安裝或 WebView 尚未支援直接開啟時，改用原生文字編輯器。空白鍵仍可快速預覽，影像與壓縮檔沿用檔案管理員內的檢視。
+
+同一桌面帳號可在終端機用 `xdg-open ./報告.md`、`xdg-open ./影片.mp4` 或 `xdg-open .` 開啟本機項目，也接受本機 `file://` 網址。命令列與檔案管理員共用檔案類型規則。HTTP 和 HTTPS 網址會交給內建 Chrome，在同一份設定檔開新分頁。回傳碼 0 表示桌面已接受要求，後續載入由 Chrome 顯示。其他網址或尚未具備網址通道時，可由發行版另裝的 `/usr/bin/xdg-open` 接手。[freedesktop.org 的 xdg-open 手冊](https://portland.freedesktop.org/doc/xdg-open.html)
+
+網址透過 Chrome 工作階段專用的本機通道傳送。原生沙箱使用唯讀掛入的 FIFO，相容客體使用第二個 VirtIO 序列埠。桌面等候工作階段連線後送出，Chrome 在原有設定檔接收開啟要求。沿用圖形桌面的帳號驗證與鎖定規則。[Chromium 工作階段轉交](https://chromium.googlesource.com/chromium/src.git/%2B/master/chrome/browser/process_singleton_posix.cc) · [QEMU 字元裝置](https://www.qemu.org/docs/master/system/invocation.html)
 
 應用程式可使用 `agenticos-monitor hardware --ui-events` 接收硬體紀錄，以匯流排及裝置 ID 辨識同一台設備。`agenticos-monitor watch <名稱> --ui-events` 逐行送出 `BEGIN`、帶索引的 `R` 紀錄及 `END`，失敗時送出 `ERR`。同一輪查詢內，相同索引代表同一筆讀值。`--json` 可取得完整結果。
 
@@ -139,6 +171,8 @@ Google Chrome 也會讀取自己的字型索引格式。ARM64、x64 安裝包會
 | Vulkan 3D | App 透過系統提交有深度與頂點色彩的三角形。GPU 使用圖形管線、深度緩衝區與離屏渲染目標。開啟「3D 檢視器」後可點畫面左右兩側旋轉模型。 |
 
 原生 2D 的局部重繪只上傳著色器會取樣的小區塊，涵蓋雙線性插值與狀態列背景混色所需的相鄰像素。著色器沿用整個面板的座標，支援分數倍率與四個旋轉方向。相容的 16、24、32 位元 framebuffer 均可使用 Vulkan 合成。桌面優先以 Linux 的 `memfd_create` 建立繪圖程序的共享緩衝區，舊核心也可使用 `/run` 暫存檔。
+
+從狀態列的「螢幕」圖示可查看桌面的邏輯解析度、面板輸出解析度、旋轉方向及色彩深度。繪圖卡片顯示 Vulkan 裝置類型及最近一次桌面更新的實際合成路徑。虛擬機會顯示客體可辨識的虛擬 GPU。較早期的 Vulkan 工作者會顯示裝置名稱與未知類型。同一圖形工作階段可以執行 `agenticos --display-info` 或加上 `--json`。Agent 可呼叫 `cli.desktop_display` 查詢同一份資料。[Linux Framebuffer API](https://docs.kernel.org/fb/api.html) · [Vulkan 裝置類型](https://docs.vulkan.org/refpages/latest/refpages/source/VkPhysicalDeviceType.html)
 
 Chrome、WebView 和原生視窗共用同一套 Vulkan 合成器。來源與輸出緩衝區的綁定會在大小和範圍相同的畫格間重用。分段讀回各自保存綁定，釋放緩衝區時同步清除舊紀錄。Apple M4 Pro 上交錯比對了 48 張測試畫格，涵蓋外部圖層、局部更新、旋轉與回收後重繪，前後的像素雜湊相同。[Vulkan 描述元更新規格](https://docs.vulkan.org/refpages/latest/refpages/source/vkUpdateDescriptorSets.html)
 
@@ -425,6 +459,18 @@ TB-X705F 在第一個 DNS 無回應的 Wi-Fi 上完成了觸控測試。正式�
 
 終端機提供互動式 PTY、捲動、實體與觸控鍵盤，使用一般 Linux 帳號。可用 `ip`、`ss`、`ping`、`traceroute`、`dig`、`host`、`nslookup` 診斷網路，使用 `curl`、`wget` 存取網站，或以 OpenSSH 的 `ssh`、`scp`、`sftp` 連接自己的主機與傳送檔案。`ssh-keygen` 可建立登入金鑰。主控台及 Agent 可用 `metrics` 取得本機感測資料，用 `netinfo` 取得介面位址。
 
+### 影片生成
+
+在「應用程式」→「影音」開啟「影片生成」。可設定提示詞、解析度、片長及選填的起始與結尾影格。模型與解析度可能需要大量記憶體，可先按「估算記憶體」。同一帳號一次執行一個影片工作，關閉視窗後仍可重新開啟查看進度或取消。完成的有聲 WebM 影片會儲存在 `~/Videos/AgenticOS`，可從 App 開啟資料夾。
+
+以 `scripts/build-linux-h3.sh X64` 或 `scripts/build-linux-h3.sh ARM64` 建置對應的 Alpine 原生引擎。將產生的壓縮檔解到桌面執行帳號的 `~/.local/share/agenticos/h3`，或由管理員解到 `/opt/agenticos/h3` 供全系統使用。引擎依賴 `libstdc++`、`libgcc`、`libgomp`、`vulkan-loader` 及相容的 Vulkan 驅動。[H3 引擎與上游版本](https://github.com/nihui/h3-ncnn-vulkan/releases/tag/20261201)
+
+在「模型與影像 → 下載模型」可選擇文字轉影片（約 127.5 GB），或加上首尾影格模型（約 130.4 GB）。App 會先檢查可用空間，再顯示下載與校驗狀態。暫停後，選回相同的目錄及模型組合即可續傳。模型預設放在 `~/.local/share/agenticos/h3/models/h3`，也可透過「瀏覽」選取其他以 `h3` 結尾的絕對路徑。首尾影格支援 PNG、JPEG 與 WebP。[模型檔案與授權](https://huggingface.co/nihui-szyl/h3-ncnn) · [H3 影像讀取格式](https://raw.githubusercontent.com/nihui/h3-ncnn-vulkan/999ff0f103dcb24936e283babb376a697807be1f/src/image_io.cpp)
+
+原生檔案選擇視窗支援選檔或選資料夾、限制副檔名、切換隱藏項目與輸入絕對路徑。目錄在背景讀取，完成後以清單呈現。按 Esc 或關閉視窗會取消選擇。確認時由檔案服務使用桌面帳號核對檔案類型與存取權限，再將路徑傳回開啟視窗的應用程式。[macOS 檔案選擇面板](https://developer.apple.com/documentation/appkit/nsopenpanel) · [Windows 檔案選擇對話框](https://learn.microsoft.com/en-us/windows/win32/shell/common-file-dialog)
+
+終端機可用 `agenticos --video probe` 檢查環境，加上 `--keyframes` 可檢查首尾影格模型。使用 `agenticos --video download-models text|keyframes [模型目錄]` 下載或續傳。以 `agenticos --video estimate --prompt 'A rotating red teapot'` 估算記憶體，或以 `generate` 產生影片。加入 `--output` 可指定 WebM 或 MKV 的絕對路徑。
+
 ### 文字輸入與剪貼簿
 
 取得焦點的欄位顯示閃爍的插入游標。持續編輯長文字時，欄位會保留末端在可視範圍內。點狀態列的鍵盤圖示可顯示或收起螢幕鍵盤，切換時保留目前輸入欄位。若鍵盤蓋住正在編輯的欄位，文字末端與游標會顯示在鍵盤上方，密碼與金鑰沿用欄位的遮蔽顯示。系統欄位共用右鍵選單與四語標籤。可用 Ctrl+C、Ctrl+V 或 Command+C、Command+V 複製整個一般文字欄位或貼上純文字。觸控可使用螢幕鍵盤上方的剪貼簿按鈕。API 金鑰、密碼及金庫的敏感輸入只提供貼上。
@@ -432,6 +478,8 @@ TB-X705F 在第一個 DNS 無回應的 Wi-Fi 上完成了觸控測試。正式�
 一般欄位的插入游標每次閃爍最多改寫 44 個邏輯像素。游標出現在新位置時立即點亮，超出視窗內容範圍時保留可見部分。局部更新會合併滑鼠、插入游標與等待動畫的區域，並沿用既有的 Vulkan 或軟體輸出。被上層視窗完全覆蓋的區域會停止更新。游標跨越圖層索引或抗鋸齒輪廓時沿用完整繪製。
 
 剪貼文字保留在桌面程序記憶體，鎖定螢幕時清除。VirtualBox 以 Linux 的 `vboxguest` 驅動和純文字剪貼簿服務交換 UTF-8 文字，可從 VirtualBox 的「裝置 → 共用剪貼簿」設定方向。x64 使用核心套件內的驅動，ARM64 附上與隨附 Linux 核心 ABI 相符的模組。[Oracle VirtualBox 共用剪貼簿](https://docs.oracle.com/en/virtualization/virtualbox/7.2/user/guestadditions.html)
+
+從左上系統選單或螢幕鍵盤上方的記錄圖示開啟「剪貼簿記錄」，也可按 Ctrl+Super+V，或在桌面帳號執行 `agenticos --clipboard-history`。啟用後，記錄會保留本次桌面工作階段最近 20 筆不同的複製文字。輸入關鍵字可搜尋全部文字，點選結果或按 Enter 可重新複製整筆內容，再用 Ctrl+V 貼上。可以移除單筆、清除全部或關閉記錄。記錄儲存在記憶體，鎖定螢幕或結束桌面工作階段時會清除。VirtualBox 主機傳入的貼上文字沿用一般貼上流程。CLI 只開啟桌面視窗，剪貼簿記錄不透過 IPC 回傳。[macOS 剪貼簿記錄](https://support.apple.com/en-hk/guide/mac-help/mchl40d5b86b/mac) · [Windows 剪貼簿記錄](https://support.microsoft.com/en-us/windows/apps/using-the-clipboard)
 
 ### 憑證金庫
 
@@ -456,6 +504,8 @@ HTTPS 執行 HEAD 並回報狀態碼。SSH 驗證主機公鑰及登入，SFTP �
 從左上角系統選單或 Dock 開啟「檔案」。拖曳視窗邊緣或四角可調整尺寸。「檔案」在寬視窗左側顯示個人資料夾和檔案系統，點箭頭可展開子資料夾，點名稱可定位，點「更多資料夾」可載入同層後續項目。縮到窄視窗時會收起左欄，讓主清單保有足夠寬度。
 
 在資料夾的右鍵選單按「加入常用資料夾」，或點路徑列右側的書籤圖示，即可將目錄存成左欄捷徑。可直接開啟捷徑或用右鍵在新分頁開啟。移除捷徑只會修改檔案帳號的本機設定。若資料夾移動或暫時找不到，原捷徑仍可移除。常用資料夾最多 32 項，也可用 `agenticos --files favorites` 列出，或用 `favorite-add`、`favorite-remove` 加入與移除。側欄捷徑參考 Finder 的常用項目。[Finder 側欄](https://support.apple.com/guide/mac-help/mchl83c9e8b8/mac)
+
+從檔案工具列點時鐘圖示或按 Ctrl+Shift+O（Command+Shift+O）可查看「最近開啟」。清單按最近使用排列，每個本機帳號最多保留 32 個檔案路徑。檔案管理員和 `xdg-open` 共用紀錄，重複開啟會把原項目移到最上方。空白鍵快速預覽時不寫入紀錄。可從清單開啟檔案、定位上層資料夾或取得檔案資訊。按「清除紀錄」只會清除捷徑。終端機可用 `agenticos --files recent` 列出，或用 `agenticos --files recent-clear --yes` 清除。[Finder 最近使用項目](https://support.apple.com/en-euro/guide/mac-help/mchlp2305/mac)
 
 側欄「掛載位置」顯示已掛載的磁碟區、虛擬機共享資料夾與 SMB、NFS 等網路磁碟。點選項目可開啟，右鍵可在新分頁開啟或複製路徑。掛載或卸載時清單會自動更新，開啟前會核對掛載 ID 和路徑。終端機可用 `agenticos-monitor volumes` 或 `agenticos-monitor volumes --json` 取回完整清單，Agent 也可查詢同一份資料。[Finder 裝置與位置](https://support.apple.com/en-euro/guide/mac-help/mchlp1039/27/mac/27)
 
@@ -485,15 +535,23 @@ HTTPS 執行 HEAD 並回報狀態碼。SSH 驗證主機公鑰及登入，SFTP �
 
 使用滑鼠或方向鍵選擇，按 Enter 執行，按 Esc 關閉。畫面較矮時可用滾輪、拖曳選單捲軸，或讓方向鍵帶動選單捲動。
 
-選取一般檔案或資料夾後，可用「壓縮成 ZIP」或底部的 ZIP 按鈕建立壓縮檔。開啟 ZIP 會先顯示項目、原始大小與壓縮後大小，並可用捲軸瀏覽。「解壓縮 ZIP」將結果放在 ZIP 所在的目錄。有同名項目時會加上流水號。只有一個最外層檔案或資料夾時，會直接放出該項目。包含多個最外層項目時，以資料夾收納。[macOS 壓縮與解壓縮](https://support.apple.com/guide/mac-help/zip-and-unzip-files-and-folders-on-mac-mchlp2528/mac)
+選取一般檔案或資料夾後，可用右鍵選單的「壓縮成 ZIP」或底部的 ZIP 按鈕建立壓縮檔。同一資料夾中的多選項目會合併為一份 `Archive.zip`，包含跨列表頁面選取的項目。選取單一項目時沿用來源名稱。有同名項目時會加上流水號。壓縮期間可查看已完成項目數與已讀取的資料量，並在公開結果前取消。終端機執行 `agenticos --files zip 路徑 [路徑…]` 可使用相同的打包規則，並輸出新 ZIP 的路徑。[macOS 壓縮與解壓縮](https://support.apple.com/guide/mac-help/zip-and-unzip-files-and-folders-on-mac-mchlp2528/mac)
 
-壓縮和解壓縮由一般 Linux 帳號在背景執行，完成後才公開新檔名。支援一般檔案、資料夾及留在封存範圍內的相對符號連結。檔案與資料夾會保留 ZIP 可表示的修改時間，ZIP 讀取上限為 65,536 個項目。遇到加密、無效路徑、未支援的壓縮方法或磁碟空間不足時，桌面會顯示原因。終端機可用標準的 `unzip -l 檔案.zip` 或 `unzip 檔案.zip`。
+開啟 ZIP 會先顯示項目、原始大小與壓縮後大小，並可用捲軸瀏覽。「解壓縮 ZIP」將結果放在 ZIP 所在的目錄。只有一個最外層檔案或資料夾時，會直接放出該項目。包含多個最外層項目時，以資料夾收納。
+
+壓縮和解壓縮由一般 Linux 帳號在背景執行，完成後才公開新檔名。支援一般檔案、資料夾及留在封存範圍內的相對符號連結。檔案與資料夾會保留 ZIP 可表示的修改時間，ZIP 讀取上限為 65,536 個項目。遇到加密、無效路徑、未支援的壓縮方法或磁碟空間不足時，桌面會顯示原因。終端機可用標準的 `unzip -l 檔案.zip` 或 `unzip 檔案.zip`。BusyBox 的清單可能以問號顯示非 ASCII 檔名，解壓時會還原原始檔名。
 
 在檔案清單、搜尋結果、垃圾桶或目錄樹選「取得資訊」，可查看類型、路徑、權限、UID、GID、時間與已配置空間。清單項目也可使用 Ctrl+I、Command+I 或 Alt+Enter。符號連結會顯示連結本身及目標文字，即使目標已不存在。垃圾桶項目會顯示原始路徑與移入時間。終端機可用 `stat -- 路徑` 查閱同一類 Linux 屬性。[macOS 取得資訊](https://support.apple.com/en-mide/guide/mac-help/mchlp1774/mac/1000)
 
 在「取得資訊」按「編輯權限」，可調整自己擁有的檔案或資料夾，分別設定擁有者、群組及其他使用者的讀取、寫入與執行權限。資料夾的執行位元顯示為「進入」。按「套用」才修改單一項目，資訊頁會重新顯示核心回報的權限。若項目被替換或權限已被其他程序更改，需重新開啟「取得資訊」再確認。終端機可用標準的 `chmod` 操作同一組權限，例如 `chmod g+w 報告.txt`。[Finder 權限介面](https://support.apple.com/en-gb/guide/mac-help/-mchlp1203/mac) · [GNU 權限語法](https://www.gnu.org/software/coreutils/manual/html_node/Setting-Permissions.html)
 
 一般檔案的「取得資訊」提供「SHA-256 校驗」。檔案會在背景分段讀取，畫面顯示進度，可取消或重新計算。完成後可複製校驗值，或貼上 64 個十六進位字元比對，英文字母大小寫皆可。校驗時若檔案被改寫、移除或替換，系統會捨棄摘要。終端機可執行 `sha256sum -- 安裝映像.iso`，Agent 可透過 `cli.host_file_sha256` 查詢，同一讀取流程也支援 Agent 的停止操作。[GNU Coreutils 檔案校驗手冊](https://www.gnu.org/software/coreutils/manual/coreutils.html)
+
+從一般檔案的「取得資訊」選「比較檔案」，或按 F6，再選擇第二個檔案。比較在背景逐位元組進行，可取消、重試或換檔。結果顯示兩檔大小、內容是否相同，以及第一個差異的位元組位置和行號，兩者從 1 起算。若共同內容完全相同但其中一檔較短，會指出哪一檔先結束。偵測到檔案在讀取期間被修改或替換時，會要求重試。終端機可使用 `cmp -- 檔案一 檔案二`，也可用 `agenticos --files compare-json 檔案一 檔案二` 取得結構化結果。Agent 可依兩個絕對路徑呼叫 `cli.host_file_compare`，Linux 會以桌面帳號的權限讀取。Agent 只會取得兩檔大小、比較結果及差異位置。
+
+從資料夾的「取得資訊」選「比較資料夾」，或按 F6，再選擇第二個資料夾。差異會在背景逐筆列出，可捲動、取消、重試或換資料夾。比較包含隱藏項目，以相對路徑配對，檢查一般檔案的內容、項目類型及符號連結記載的目標。單側有整個子資料夾時只列一筆，符號連結不會被展開。無法讀取的項目、特殊檔案及超出深度上限的子資料夾會顯示「未確認」。掃描上限為兩側合計 32,768 個目錄項目，桌面最多顯示 256 筆差異或未確認項目。
+
+終端機可用 `diff -qr -- 目錄一 目錄二` 或用 `agenticos --files compare-tree-json 目錄一 目錄二 [結果筆數]` 取得 AgenticOS 的結構化結果。Agent 可呼叫 `cli.host_directory_compare`，提供兩個絕對路徑，以桌面帳號的權限比較，最多回傳 16 筆。JSON 的 `limited` 表示掃描達上限，`rows_truncated` 表示明細有省略。無法確認相同且沒有已知差異時，`equal` 為 `null`。[GNU Diffutils 目錄比較](https://www.gnu.org/software/diffutils/manual/html_node/Comparing-Directories.html)
 
 在一般資料夾的「取得資訊」按「計算目錄用量」，會以 `agenticos-monitor disk-usage` 的掃描器在背景加總配置空間，並列出用量最大的 16 個直屬項目。條形長度表示該項目占目錄總配置空間的比例。點資料夾可在新分頁開啟，點檔案旁的複製圖示可複製完整路徑。也可用方向鍵選取項目，再按 Enter 執行對應操作。可重新計算或取消掃描，返回「取得資訊」可查看讀取錯誤、略過的掛載點及循環數。硬連結共享的區塊只計一次，稀疏檔案依已配置空間計算。[macOS 儲存空間設定](https://support.apple.com/guide/mac-help/change-storage-settings-mchl3d437fbc/mac)
 
@@ -503,7 +561,19 @@ HTTPS 執行 HEAD 並回報狀態碼。SSH 驗證主機公鑰及登入，SFTP �
 
 在目錄或搜尋結果選取檔案後，按空白鍵可開啟或關閉快速預覽。預覽中可按左右方向鍵，或點「上一個」「下一個」切換。會沿用原清單的順序，目錄可跨頁，關閉後會保留最後瀏覽的項目。遇到無法讀取或預覽的檔案，會顯示原因並可繼續切換。[Apple Quick Look 操作](https://support.apple.com/en-gb/guide/mac-help/mh14119/27/mac/27)
 
-要建立空白檔案，可在資料夾的右鍵選單或右側清單選「新增檔案」。終端機可執行 `agenticos --files create-file 路徑`，同名項目會保留。開啟文字預覽後，按「在終端機編輯」會另開終端機分頁，以檔案管理器使用的 Linux 帳號執行 `vi`。按 `i` 開始輸入，按 Esc 後輸入 `:wq` 並按 Enter 即可儲存離開。編輯器正常結束時會關閉編輯分頁並更新文字預覽。若編輯時已切換至其他工作中的視窗，會留在該視窗。
+二進位檔案的快速預覽會顯示位元組偏移量、十六進位值及可列印的 ASCII。文字和圖片預覽也可點底部的「十六進位」切換。每次讀取 256 個位元組，可用捲軸查看該段，或按底部箭頭及 Page Up／Page Down 前後瀏覽。點「跳至」或按 G，可以輸入十進位或以 `0x` 開頭的偏移量。Ctrl+C 會複製目前這段的十六進位值。偵測到檔案在翻頁之間變更時，系統會要求重新讀取。[Windows PowerShell Format-Hex](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.utility/format-hex?view=powershell-7.6)
+
+終端機可使用 `hexdump -Cv -s 512 -n 64 檔案`，也可執行 `agenticos --files hex 檔案 0x200 64`。AgenticOS 命令預設讀 256 個位元組，一次最多輸出 4,096 個位元組。[BusyBox hexdump](https://busybox.net/downloads/BusyBox.html)
+
+要建立空白檔案，可在資料夾的右鍵選單或右側清單選「新增檔案」。終端機可執行 `agenticos --files create-file 路徑`，同名項目會保留。開啟文字預覽後，按「編輯文字」可在原生視窗編輯多行文字，使用滑鼠選取、系統輸入法及 Ctrl+C、Ctrl+X、Ctrl+V。按「儲存」或 Ctrl+S 套用文件，預覽會自動重新載入。關閉或改開其他檔案時，編輯器會詢問如何處理未儲存的內容。[macOS 純文字文件操作](https://support.apple.com/en-lamr/guide/textedit/txtee6663a0e/mac)
+
+從左上角系統選單選「文字編輯器」可直接開始未命名的文件。工具列的「新增」與「開啟」也可用 Ctrl+N 和 Ctrl+O 操作。首次儲存時可選擇資料夾與檔名，新文件使用 UTF-8 和 LF 換行。新建或開啟其他檔案前，可選擇儲存、捨棄或取消。若選取的檔案無法開啟，原本的內容會留在編輯器。
+
+原生視窗支援 64 KiB 以內的 UTF-8 純文字，儲存時保留既有 UTF-8 BOM、LF 或 CRLF 換行、權限及可讀寫的延伸屬性。檔案服務以一般 Linux 帳號在原目錄準備內容，核對原檔版本後以原子換檔儲存。若原檔已被外部修改，編輯器會提示並保留緩衝區。硬連結及其他帳號擁有的檔案可預覽，儲存由系統拒絕。
+
+點「另存副本」或按 Ctrl+Shift+S，可在共用檔案選擇視窗指定資料夾和檔名。原檔發生外部修改時，Ctrl+S 也會開啟同一個視窗。副本取自編輯器緩衝區，沿用開啟時的文字格式，以目前帳號的私有權限建立。遇到同名檔案、資料夾或符號連結時，請換一個名稱。即使在確認後才出現同名項目，原子建立也會保留該項目。另存完成後，編輯器切換到新檔，後續儲存會更新副本。[macOS TextEdit 的另存副本](https://support.apple.com/en-az/guide/textedit/txtee6663a0e/mac)
+
+文字預覽的終端機圖示可另開分頁執行 `vi`。按 `i` 開始輸入，按 Esc 後輸入 `:wq` 並按 Enter 即可儲存離開。編輯器正常結束時會關閉編輯分頁並更新文字預覽。若編輯時已切換至其他工作中的視窗，會留在該視窗。
 
 桌面以終端機使用的 Linux 帳號執行檔案操作。終端機直接執行原生的 `ls`、`cat`、`head`、`mkdir` 或 `mv`。AgenticFS 工作區可使用主控台的 `ls`、`cat` 與 `mkdir`。[BusyBox 指令手冊](https://busybox.net/BusyBox.html)
 
@@ -515,17 +585,33 @@ HTTPS 執行 HEAD 並回報狀態碼。SSH 驗證主機公鑰及登入，SFTP �
 
 可將右側清單的一個或多個項目拖到資料夾、左側目錄樹、常用資料夾或其他已開啟的資料夾分頁。有效的放置目標會加上描邊並顯示操作。放開時同磁碟移動，跨磁碟複製並保留來源。按住 Alt 放開可複製，按 Esc 可取消。放置沿用原有的同名保護、處理動畫與批次結果，也可以繼續用鍵盤剪貼。[Finder 拖放操作](https://support.apple.com/en-gb/guide/mac-help/mh26885/27/mac/27)
 
-終端機可用 `cp -Rn 來源 目的目錄` 複製，或 `mv -n 來源 目的路徑` 移動並保留同名項目。桌面會在資料完整複製後才顯示新項目，處理期間顯示等待動畫。[BusyBox 指令手冊](https://busybox.net/BusyBox.html)
+複製、剪下後貼上、拖放及製作副本時，檔案視窗底部會顯示已處理的項目數和已複製容量。單一檔案也會顯示百分比。資料夾和批次操作沿用項目數作為進度，資料量隨實際複製更新。「取消」或 Esc 會在下一個檢查點停止。已完成的項目會保留，尚未提交的複製內容會清除。批次取消後可從結果查看完成與未完成的項目。[Windows 傳輸進度介面](https://learn.microsoft.com/windows/win32/uxguide/progress-bars)
+
+終端機可用 `cp -Rn 來源 目的目錄` 複製，或 `mv -n 來源 目的路徑` 移動並保留同名項目。桌面在資料完整複製後才公開目的項目。[BusyBox 指令手冊](https://busybox.net/BusyBox.html)
 
 選取項目後，按 Delete、在右鍵選單選「移入垃圾桶」，或使用視窗按鈕。左欄「垃圾桶」會列出原名稱、移入時間和原始位置。點選項目後按「還原」或 Enter。原位置已有同名項目，或原資料夾已不存在時，檔案會保留在垃圾桶。跨磁碟時使用來源磁碟提供的個人垃圾桶，並保留檔案原有的權限與屬性。[freedesktop 垃圾桶規格](https://specifications.freedesktop.org/trash/latest/)
 
-CLI 可用 `agenticos --files trash 路徑` 移入垃圾桶，透過 `agenticos --files trash-list` 查詢項目識別碼，再執行 `agenticos --files restore 項目識別碼`。清單會合併個人垃圾桶與目前可存取的磁碟垃圾桶。原始位置紀錄缺失的項目會標為「原始位置不明」。
+垃圾桶支援 Ctrl 或 Command 點選、Shift 選取連續範圍，以及 Ctrl+A 或 Command+A 全選。選取以垃圾桶項目識別碼保存，可跨頁選取同名檔案。按「還原」、Enter 或右鍵的「還原」即可整批處理。完成後會顯示成功與失敗數，並保留失敗項目的選取。當救援媒體只更新桌面時，舊版檔案服務可以繼續單項還原。[Finder 多選操作](https://support.apple.com/en-euro/guide/mac-help/mchlp1378/27/mac/27) · [Windows 資源回收筒還原](https://support.microsoft.com/en-us/onedrive/restore-your-onedrive-files.)
+
+CLI 可用 `agenticos --files trash 路徑` 移入垃圾桶，透過 `agenticos --files trash-list` 查詢項目識別碼，再執行 `agenticos --files restore 項目識別碼 [項目識別碼…]`。批次最多 1,024 項。部分失敗時，CLI 會列出相應的識別碼與原因，並以非零狀態結束。清單會合併個人垃圾桶與目前可存取的磁碟垃圾桶。原始位置紀錄缺失的項目會標為「原始位置不明」。
 
 在垃圾桶按「清空垃圾桶」，確認永久刪除後會在背景處理目前可存取的垃圾桶。確認視窗預設選取「取消」，可按 Esc 離開。完成後顯示移除項目數及錯誤數，同時重新載入其他垃圾桶分頁。CLI 對應命令為 `agenticos --files trash-empty --yes`，出現錯誤時回傳非零狀態。刪除資料夾時會移除符號連結本身，並保留其指向的外部檔案。遇到子掛載點時會保留該掛載內容及仍未移除的垃圾桶項目。[macOS 垃圾桶操作](https://support.apple.com/en-ie/guide/mac-help/mchlp1093/27/mac/27)
 
 點選「搜尋」或按 Ctrl+F、Command+F，可在目前資料夾及其子資料夾搜尋檔案和資料夾名稱。輸入名稱片段後按 Enter，搜尋不分大小寫。找到的項目會逐筆顯示，期間可捲動、停止搜尋、開啟項目或前往所在資料夾。搜尋沿用原生視窗的等待動畫，畫面最多顯示前 512 筆。終端機可用 `find . -iname '*報告*'` 依原生 Linux 語法搜尋。[Windows 檔案總管搜尋](https://support.microsoft.com/en-us/office/foundations-experiences/find-what-you-need-with-microsoft-search?ad=us&rs=en-001&ui=en-us) · [BusyBox find 手冊](https://busybox.net/BusyBox.html#find)
 
 搜尋依終端機帳號的權限列出檔名，符號連結本身可列為結果。遞迴搜尋跳過符號連結所指向的資料夾及 `/proc`、`/sys` 等核心資訊檔案系統。若部分位置無法讀取，會保留已找到的項目並顯示提示。
+
+搜尋視窗可用滑鼠或 Tab 在「名稱」與「文字內容」間切換。Ctrl+Shift+F 或 Shift+Command+F 可直接進入內容搜尋。內容搜尋以單行文字片段比對 UTF-8 檔案，忽略大小寫，逐筆顯示檔案及第一個命中的行號。按 Enter 或空白鍵可從命中處預覽，再按「編輯文字」可將游標移到該行。預覽與編輯器會各自重新比對目前內容，並在文字已移除時顯示提示。若編輯器已開啟同一份文件且有未儲存的變更，會保留目前的編輯內容與游標。搜尋會略過二進位檔、符號連結及超過 2 MiB 的檔案，並沿用目前分頁的隱藏檔設定。終端機可用 `agenticos --files search-content 目錄 文字` 取得「路徑:行號」，或用 `grep -rniF -- '文字' 目錄` 列出相符的行。
+
+Agent 可透過 `cli.host_name_search` 或 `cli.host_text_search` 搜尋指定的本機絕對資料夾。兩個工具都以一般桌面帳號執行並略過隱藏項目。名稱搜尋回傳路徑、類型與查詢狀態，內容搜尋回傳路徑、第一個命中行號與查詢狀態。單次最多回傳 64 個項目，達到時間或結果上限時會標示查詢只完成一部分。CLI 可用 `agenticos --files search-name-json 目錄 名稱片段` 取得相同的名稱查詢格式。
+
+在搜尋結果點「儲存搜尋」或按 Ctrl+S（Command+S），可用名稱保存目錄、搜尋文字、比對模式及隱藏檔設定。從搜尋表單點「已儲存的搜尋」或按 Ctrl+O（Command+O），可開啟或移除已命名的搜尋。開啟時會依當下的檔案重新搜尋，按 F5 可再查詢一次。每個本機帳號最多儲存 32 組。CLI 使用 `agenticos --files saved-search-list`、`saved-search-run 名稱`、`saved-search-remove 名稱`，也可用 `saved-search-add 名稱 name|content 目錄 關鍵字 visible|all` 建立。移除搜尋只會刪除條件。[Finder 智慧型資料夾](https://support.apple.com/en-ie/guide/mac-help/mchlp2804/27/mac/27)
+
+### 匯出硬體報告
+
+從系統選單開啟「硬體資訊」，點「匯出全部」或按 F6。系統在背景重新掃描所有分類，並將裝置識別碼、硬體版本、韌體、驅動程式及驅動版本寫為 Markdown。匯出期間可繼續檢視現有清單。完成後點「開啟資料夾」或按 F7，會開啟桌面帳號的 `~/Documents/AgenticOS Reports`。報告以擷取時間與唯一識別碼命名，檔案權限為 `0600`。[macOS 系統資訊](https://support.apple.com/guide/system-information/welcome/mac) · [Windows 系統資訊](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/msinfo32)
+
+終端機可執行 `agenticos-monitor hardware --markdown zh-TW`，把同格式的報告寫到標準輸出。`agenticos-monitor hardware --save-report zh-TW` 會儲存檔案並印出路徑。報告支援 `en`、`zh-TW`、`ja` 和 `ko`。自動化可用 `hardware --json` 讀取結構化資料，Agent 可用 `desktop.list_hardware` 依條件查詢。
 
 ### 終端機常用命令
 
@@ -535,11 +621,25 @@ CLI 可用 `agenticos --files trash 路徑` 移入垃圾桶，透過 `agenticos 
 
 終端機使用 `TERM=xterm-256color` 與 `COLORTERM=truecolor`，可顯示 256 色、RGB 前景與背景、粗體、底線及反相。Vim 等程式可使用獨立的全螢幕畫面。結束後會回到原本的 Shell 畫面與捲動紀錄。[XTerm 控制序列](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html)
 
-拖曳選取終端機輸出後，按 Ctrl+C 或右鍵選「複製」可送到系統剪貼簿。沒有選取文字時，Ctrl+C 會中斷前景程序。按 Ctrl+V 或右鍵選「貼上」，貼上只送出第一行，按 Enter 才會送出命令。Ctrl+Shift+C、Ctrl+Shift+V、Shift+Insert 與 Command 剪貼簿捷徑也可使用。用滾輪或 Shift+PageUp、Shift+PageDown 可翻看先前輸出。Shell 結束後仍可複製輸出，點視窗底部的提示可重開工作階段。
+在終端機分頁或輸出區按右鍵，可選「開啟工作資料夾」或「在此資料夾新增分頁」。兩項操作也可用底列圖示或 Ctrl+Shift+O、Ctrl+Shift+D。新增分頁會啟動獨立的 Shell，位置取自原分頁的本機 Shell。即使在該 Shell 中連線到 SSH，工作資料夾仍以本機為準。一般加號與 Ctrl+Shift+T 從個人資料夾開始。若工作資料夾已移除，終端機會顯示原因。[Windows Terminal 的同目錄分頁](https://learn.microsoft.com/windows/terminal/tutorials/new-tab-same-directory)
+
+在 Shell 內可用標準的 `pwd` 查本身路徑，或用 `xdg-open .` 在檔案管理器開啟它。從桌面帳號執行 `agenticos --terminal-directory --json`，可讀取目前選取的終端機分頁位置。Agent 使用 `cli.terminal_directory` 取得相同資料。工作資料夾以核心回報的本機目錄為準，檔名不是 UTF-8 時，JSON 額外提供原始路徑的十六進位編碼。工作階段需要已解鎖且有執行中的本機 Shell。
+
+拖曳選取終端機輸出後，按 Ctrl+C 或右鍵選「複製」可送到系統剪貼簿。沒有選取文字時，Ctrl+C 會中斷前景程序。按 Ctrl+V 或右鍵選「貼上」時，已啟用括號貼上模式的程式會收到保留換行與 Tab 的內容，並可將它當成同一次貼上處理。一般 Shell 會依其行編輯設定，讓使用者按 Enter 後送出命令。未啟用括號貼上的程式只會收到首行。Ctrl+Shift+C、Ctrl+Shift+V、Shift+Insert 與 Command 剪貼簿捷徑也可使用。用滾輪或 Shift+PageUp、Shift+PageDown 可翻看先前輸出。Shell 結束後仍可複製輸出，點視窗底部的提示可重開工作階段。[XTerm 括號貼上規格](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html#h4-Bracketed-Paste-Mode)
+
+內容超過一個畫面時，可在終端機右側點按捲軸軌道或拖曳滑塊，跳到該分頁保留的較早輸出。捲動或將游標移到右側時會顯示滑塊，停止操作後會自動隱藏。查看較早輸出時，背景新增內容仍會保留目前閱讀位置，直到該段輸出被歷程循環覆蓋。
 
 點終端機底部的放大鏡，或按 Ctrl+Shift+F、Command+F，可依目前欄寬搜尋該分頁保留的輸出。搜尋會標示命中，支援跨自動折行，並在欄位旁顯示目前位置和總數。Enter 跳到較早的命中，Shift+Enter 跳到較新的命中，也可點上下箭頭。點 Aa 可切換是否區分大小寫，按 Esc 可關閉搜尋列。搜尋欄可用系統輸入法及剪貼簿輸入單行文字。全螢幕程式使用獨立畫面時，搜尋範圍為該畫面。[Windows 終端機搜尋](https://learn.microsoft.com/windows/terminal/search)
 
+在終端機底列點匯出圖示、按 Ctrl+Shift+S 或 Command+S，可將目前分頁保留的文字匯出為 UTF-8 檔案。右鍵選「匯出選取文字」或按 Shift+Command+S 可只儲存選取範圍。開啟儲存對話框時會擷取當下文字，接合自動折行並省略顏色及不可見控制字元。全螢幕程式開啟時匯出該畫面。完成的檔案屬於桌面帳號，同名檔案會保留。Shell 已結束時仍可匯出。只需紀錄某個指令時，可在 Shell 使用 `指令 2>&1 | tee 輸出.txt`。[macOS 終端機快速鍵](https://support.apple.com/guide/terminal/trmlshtcts/mac) · [Windows 終端機匯出](https://learn.microsoft.com/windows/terminal/customize-settings/actions#buffer-exporting)
+
 ### 活動監視器
+
+左欄「記憶體」每秒取樣，顯示已用與可用 RAM、檔案快取、共享記憶體、核心快取及交換空間。壓力圖使用 Linux PSI 的 10 秒平均值。「部分停等」是至少一項工作因記憶體停等的時間占比，「全體停等」是所有活躍工作同時停等的時間占比。兩張壓力圖共用縱軸。核心缺少 PSI 時顯示「—」。缺少 `MemAvailable` 的舊核心會將可用容量標為估計，沿用系統總覽的算法。縮小或關閉視窗時會暫停取樣。[macOS 活動監視器](https://support.apple.com/guide/activity-monitor/view-memory-usage-actmntr1004/mac) · [Linux /proc](https://docs.kernel.org/filesystems/proc.html) · [Linux PSI](https://docs.kernel.org/accounting/psi.html)
+
+終端機可用 `agenticos-monitor memory-status [--json]` 查詢。JSON 容量以位元組表示，並列出可取得的 10／60／300 秒壓力平均與累計停等微秒。Agent 和背景計畫可用 `cli.memory_status` 取得相同欄位，例如用 `/available_bytes` 驗收可用容量。通用 Linux 終端機也可使用 `free -h` 查容量，或使用既有的 `agenticos-monitor swap-status --json` 逐一查看交換裝置。
+
+標準安裝精靈在未指定 PSI 參數時會加入 `psi=1`。Linux 6.18.66 在 x64 與 ARM64 的 QEMU 開機驗證皆回報兩類 PSI；Local_NVidia 目前的開機參數未啟用 PSI，實機仍能讀取記憶體與交換容量，壓力欄位為空值。[Linux PSI](https://docs.kernel.org/accounting/psi.html)
 
 左欄「這台裝置」下方依序提供「程序列表」、「磁碟狀態」與「網路狀態」。這三頁平時每兩秒更新一次，縮小視窗會暫停取樣。速率依連續兩筆讀值的實際間隔計算，首筆以破折號表示。
 
@@ -549,11 +649,23 @@ CLI 可用 `agenticos --files trash 路徑` 移入垃圾桶，透過 `agenticos 
 - 磁碟狀態按掛載位置列出檔案系統。卡片顯示已使用容量與總容量，詳細內容包含裝置、存取模式、可用空間，以及核心提供的區塊裝置讀寫速率。掛載點為目錄時，可點「開啟掛載位置」在檔案管理員新增分頁，或點「用量排行」在新分頁開始掃描。也可用 Tab、← 或 → 選擇動作，再按 Enter。終端機可用 `agenticos-monitor mount-path MOUNT_ID` 查詢目前的掛載路徑，輸出會跳脫控制字元。開啟時會比對掛載表與目錄描述元的掛載 ID，找不到原項目時會提示使用者。[Linux procfs 掛載資訊](https://docs.kernel.org/filesystems/proc.html)
 - 網路狀態包含實體、虛擬與回送介面。卡片顯示接收及傳送速率，詳細內容可查看鏈路狀態、IPv4、IPv6、MAC、累計流量及錯誤數。Linux 通知介面或位址變更後，監視器可提前取樣。兩次取樣至少間隔 200 毫秒，連續通知可併入同一份快照。桌面在監視器送達資料後喚醒。系統無法訂閱通知時，每兩秒重讀網路資料。[Linux 介面通知](https://docs.kernel.org/netlink/specs/rt-link.html) · [Linux 位址通知](https://docs.kernel.org/netlink/specs/rt-addr.html)
 
+在「磁碟狀態」點「磁碟健康」或按 F6，可查看 NVMe 控制器和 eMMC 裝置。結果在背景逐台讀取，送達後顯示於清單。點卡片或按 ↑／↓ 選取裝置，再按 Enter 查看詳情。NVMe 詳情包含 SMART 溫度、預估耗用壽命、可用備援區、警告位元、媒體錯誤及通電統計。eMMC 詳情包含兩組磨耗區間及備援區狀態。核心缺少讀值時會顯示未知。按 F5 或點重新整理圖示可重取資料，按 Esc 可返回上一層。桌面呼叫與 `agenticos-monitor storage-health`、Agent 的 `cli.storage_health` 共用唯讀查詢。NVMe SMART 在標準桌面由系統服務執行，Linux 需要相應的管理命令權限。[Linux NVMe ioctl](https://github.com/torvalds/linux/blob/v6.18/drivers/nvme/host/ioctl.c) · [eMMC 磨耗欄位](https://kernel.googlesource.com/pub/scm/utils/mmc/mmc-utils/+/c6692d5f9bf1ab6fbf5694a0b61477621cc4d016/mmc_cmds.c)
+
+從狀態列電量圖示點「電池健康」，或在活動監視器左側選擇「電池健康」，可查看各個系統電池來源。點卡片或用方向鍵及 Enter 開啟詳情，按 F5 重新整理。剩餘電量與相對於設計值的最大容量分列，並顯示循環次數、溫度及驅動程式回報的狀態。最大容量優先以同組能量讀值計算，其次採用同組電荷讀值。核心缺少完整資料時顯示未知。[Linux 供電裝置屬性](https://docs.kernel.org/power/power_supply_class.html)
+
+在活動監視器左側選「溫度與散熱」。熱區、風扇、冷卻裝置和硬體溫度感測器會逐筆顯示。點卡片可看熱區門檻、風扇實測與目標轉速、冷卻級數及驅動程式回報的警報。按 F5 或點重新整理可重新取樣。風扇轉速以 RPM 顯示，冷卻級數依裝置定義。刻度未確認的溫度感測器保留 `raw`，缺少的讀值顯示未知。終端機可用 `agenticos-monitor thermal-status fans --json` 查風扇，Agent 可在 `cli.thermal_status` 將 `section` 設為 `fans`、`cursor` 設為 `0`。[Linux 熱管理 sysfs](https://docs.kernel.org/driver-api/thermal/sysfs-api.html) · [Linux hwmon 介面](https://docs.kernel.org/hwmon/sysfs-interface.html)
+
 在程序列表點搜尋欄，或按 Ctrl+F、Command+F、Alt+F，可依程序名稱或完整 PID 即時篩選。名稱可輸入部分文字，支援系統輸入法和貼上，英文字母不區分大小寫。按 Enter 結束輸入，若只剩一筆結果，再按 Enter 可開啟詳情。排序、取樣更新和從詳情返回都保留篩選條件。按 Esc 或點搜尋欄的清除圖示可恢復完整列表。[macOS 活動監視器](https://support.apple.com/en-lamr/guide/activity-monitor/-actmntr1001/mac) · [Windows 工作管理員](https://blogs.windows.com/windows-insider/2023/01/05/announcing-windows-11-insider-preview-build-25272/)
 
 點「程序樹」或按 F6 可在一般清單與階層檢視之間切換。點程序前的箭頭可展開或收合子程序，同層程序沿用 PID、CPU 或 MEM 排序。也可用 ↑／↓ 選取程序、←／→ 收合、展開或移到相鄰層級，按 Enter 開啟詳情。搜尋時會顯示命中項目及其上層程序。收合狀態依 PID 與啟動時間更新，PID 被重用時會重新展開。終端機可用 `agenticos-monitor process-tree PID ancestors` 或 `descendants` 查詢對應的程序關係。[macOS 階層式程序列表](https://support.apple.com/guide/activity-monitor/view-information-about-processes-actmntr1001/mac)
 
 程序詳情可點「開啟的檔案」或「通訊端」。清單會逐批顯示描述元與路徑，通訊端也會列出可辨識的協定、狀態及端點。可用滑鼠、Tab 切換清單，按 F5 重新查詢，按 Esc 返回程序詳情。每批讀取前會核對 PID 與啟動時間，並依執行帳號的 procfs 權限讀取。桌面最多顯示 256 筆，遇到清單上限可用終端機的 `open-files` 或 `process-sockets` 繼續分頁查詢。[Linux procfs](https://docs.kernel.org/filesystems/proc.html)
+
+同一頁的「執行緒」逐批列出 TID、名稱、狀態、累計 CPU 秒數、最近執行的邏輯核心及核心允許讀取的等待位置。用 F5 或重新整理圖示可重取快照，清單依目前可讀的執行緒更新。終端機可執行 `agenticos-monitor threads PID --json`，分別取得使用者與核心 CPU 秒數及續讀游標。Agent 可透過 `cli.process_threads` 取得同一來源的資料。[Windows Process Explorer 的執行緒頁](https://learn.microsoft.com/en-us/troubleshoot/windows-server/support-tools/troubleshoot-issues-process-explorer) · [Linux procfs](https://docs.kernel.org/filesystems/proc.html)
+
+程序詳情的「排程與限制」顯示主執行緒的排程策略、Nice、即時優先序、允許使用的邏輯核心及 I/O 優先序，並逐列顯示整個程序的軟上限和硬上限，例如開啟檔案數、堆疊大小和位址空間。在「執行緒」點一列，或用方向鍵選取後按 Enter，可以查看該 TID 的排程，按 Esc 返回原執行緒。查詢在背景進行，會核對 PID 和 TID 的啟動時間。F5 可重新讀取。[Linux CPU 親和性](https://docs.kernel.org/admin-guide/cgroup-v1/cpusets.html) · [Linux 排程欄位](https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html)
+
+終端機可用 `taskset -pc TID` 查 CPU 親和性，或用 `cat /proc/PID/limits` 查原始限制。需要結構化讀值時，可執行 `agenticos-monitor scheduling PID或TID [START_TICKS] --json` 或 `agenticos-monitor process-limits PID [START_TICKS] --json`。Agent 的 `cli.task_scheduling` 和 `cli.process_limits` 讀取同一資料來源。[util-linux taskset](https://github.com/util-linux/util-linux/blob/master/schedutils/taskset.1.adoc) · [Linux procfs](https://docs.kernel.org/filesystems/proc.html)
 
 「執行位置」會顯示執行檔與工作目錄。可複製路徑，或直接在檔案管理器開啟工作目錄或執行檔所在的資料夾。用方向鍵選取操作後，可按 Enter 或 Ctrl+C。系統從同一個 procfs 程序目錄核對 PID 與啟動時間，並比對本機可見路徑的裝置與 inode。終端機可用 `agenticos-monitor process-locations PID [START_TICKS] [--json]`，Agent 可查找 `cli.process_locations`。JSON 會對無法表示成 UTF-8 的路徑提供原始位元組的十六進位值。[Linux procfs](https://docs.kernel.org/filesystems/proc.html)
 
@@ -584,7 +696,23 @@ agenticos-monitor remove rack
 
 可用 `node tests/redfish_smoke.cjs /完整路徑/agenticos-monitor` 驗證私有 CA、新舊感測器、設備資訊、分頁及部分資源失敗。Linux 安裝 OpenIPMI 和 IPMItool 後，執行 `sh tests/ipmi_smoke.sh /完整路徑/agenticos-monitor` 可在回送介面檢查 30 °C、告警門檻與韌體版本。
 
+### 搜尋對話
+
+在桌面模式的對話紀錄旁點「⋯」，或對該列按滑鼠右鍵，可重新命名、釘選、取消釘選或刪除。更名可輸入最多 128 個 UTF-8 位元組。釘選的對話排在側欄最前面，釘選和未釘選的對話各依建立時間由新到舊排列。兩項設定會隨對話保存，重開後仍可使用。從側欄管理其他對話時，目前開啟的對話及草稿會保留。選「刪除」後仍需確認。[macOS 對話釘選](https://support.apple.com/en-lamr/guide/messages/ichtd3bb127f/mac) · [Codex 對話管理](https://developers.openai.com/blog/mastering-codex-remote-for-engineering)
+
+點桌面模式左欄「對話紀錄」旁的放大鏡，或在對話畫面按 Ctrl+K／Command+K，可以搜尋一般對話的標題與原文。搜尋採不分大小寫的完整字串比對，空白查詢會列出最近對話。結果顯示標題與命中片段。點結果或按 Enter 會開啟對話。命中較早的訊息時，會開啟以該訊息結尾的歷史頁，可點「回到最新訊息」繼續對話。[ChatGPT 對話搜尋](https://help.openai.com/en/articles/10056348-finding-your-chats-projects-and-files-in-chatgpt) · [macOS 訊息搜尋](https://support.apple.com/en-mide/guide/messages/icht6d66aae3/mac)
+
+搜尋使用本機的已儲存對話，每批最多列出 24 筆。可點「載入更多」或在選取最後一筆時按 Page Down，累計最多顯示 240 筆。CLI 可用 `agenticos --conversation-search '驗收報告' --json --data-dir 目錄`，再以 `--cursor` 傳入 JSON 的 `next_cursor` 查下一批。JSON 的 `pinned` 欄位表示命中的對話是否釘選。查詢涵蓋一般對話中的使用者及助理訊息，臨時語音對話仍留在各自的 30 分鐘工作階段。
+
 ### 計畫與長任務
+
+在狀態列點鈴鐺，或按 Super／Command+Shift+N，可開啟「通知中心」。計畫產生待審閱步驟、需要使用者處理或完成時，狀態列會顯示未讀標記。點通知或用方向鍵選取後按 Enter，可開啟對應的計畫並標為已讀。點右側關閉圖示或按 Delete 可移除單筆通知。按「全部標為已讀」或 Ctrl／Command+Shift+A 會標記當時清單內的項目，稍後抵達的通知仍維持未讀。鎖定螢幕時會隱藏通知入口。[macOS 通知中心](https://support.apple.com/guide/mac-help/get-notifications-mchl2fb1258f/mac) · [Windows 通知中心](https://support.microsoft.com/en-us/windows/experience/notifications-and-do-not-disturb-in-windows)
+
+背景計畫狀態和通知在同一次存檔提交，重新啟動後可繼續查閱最近 64 筆。手動暫停或取消計畫由計畫視窗直接回報。通知清單只顯示計畫標題和狀態，完整成果與等待原因可在計畫詳細頁查閱。可用 `agenticos --notifications --unread --json` 列出未讀通知，也可省略 `--unread` 讀取完整紀錄。CLI 從原子提交的桌面快照讀取，桌面服務執行期間也可查詢。
+
+新通知會在右上角顯示六秒。點橫幅可開啟計畫，點右上關閉圖示可收起橫幅並保留紀錄。鎖定螢幕、關閉螢幕、使用全螢幕視窗或查看通知中心時，通知會留在清單供稍後閱讀。
+
+通知中心可選「正常」、「勿擾」與「勿擾 1 小時」。勿擾設定會保存，限時模式到期後自動恢復正常。勿擾期間鈴鐺圖示會加上斜線，通知仍保留在清單。開啟通知中心後，可用 F6 切換正常與勿擾，或用 F7 開啟一小時勿擾。桌面使用者可執行 `agenticos --notification-mode --json`，Agent 可使用 `cli.notification_mode` 讀取目前狀態及到期時間。[macOS 專注模式](https://support.apple.com/en-hk/guide/mac-help/mchl999b7c1a/mac)
 
 在 Agent 對話輸入 `/plan 盤點本機硬體並整理報告` 可以先審閱步驟，再從「計畫」按執行。輸入 `/task` 加上目標即可直接在背景執行。計畫、步驟成果及實際工具讀值會逐回合寫入同一工作區。可從視窗查閱成果、暫停、補充要求、繼續或取消，前景仍可繼續對話。
 
@@ -606,9 +734,13 @@ agenticos-monitor remove rack
 
 一個步驟可跨多個模型回合。Agent 可以用 `checkpoint` 保存目前的部分成果與下一步，步驟繼續保持執行中。若同時回傳 `wait`，背景計畫會保存這份檢查點與等待原因，等使用者補充後接續。每個步驟只保存最新檢查點。服務重啟後，下一輪會讀回檢查點與已記錄的工具證據。在「計畫」視窗點選未完成的步驟即可查看中間成果，步驟完成後同一位置會顯示最終成果。連續兩次交回相同進度會暫停，即使文字排版或下一步說法不同。
 
+背景模型需要使用者選擇時，可回傳 `question`，提供簡短問題、最多四個選項，以及可選的 `checkpoint`。計畫顯示「等待回覆」並讓出背景工作槽。從計畫詳細頁按「回覆問題」，選取項目或輸入自訂回答，再按「送出回答」。問題與進度會在背景服務重啟後保留。系統核對問題識別碼，儲存回答後自動接續同一步驟。若已達回合上限，回答會先保存，調整上限後即可繼續。計畫報告保留每個步驟的問題和回答，複製計畫會建立新的工作。這項操作參考 NR-Intern 的 `ask_user` 選擇與自訂回答流程。
+
 目前步驟的每筆讀值預覽最多 8 KiB，先前步驟每筆讀值與已完成成果的預覽最多 2 KiB。模型回報上下文超限時，計畫保留目標、使用者補充與目前步驟的檢查點，並以較短的預覽接續。縮減後若仍超限，或請求已無可縮減的證據，計畫會暫停並顯示原因。
 
-在「計畫」點選步驟，再按「工具證據」可查閱該步驟保存的工具讀值。列表依實際保存順序顯示工具名稱與回傳狀態。點開讀值可查看路徑或參數及完整輸出，長輸出以每頁約 4 KiB 續讀，可複製目前頁面的輸出。模型每輪同時收到目前回合、回合上限和剩餘步驟數。這些數字由計畫狀態提供。
+在「計畫」點選步驟，再按「工具證據」可查閱該步驟的工具讀值。已歸檔的讀值依證據編號顯示工具名稱與回傳狀態。點開讀值可查看路徑或參數及完整輸出，長輸出以每頁約 4 KiB 續讀，可複製目前頁面的輸出。模型每輪同時收到目前回合、回合上限和剩餘步驟數。這些數字由計畫狀態提供。
+
+背景計畫仍在取樣時，「工具證據」會按派送順序顯示待回傳項目。每筆讀值存檔後，清單隨通知更新，先收到的讀值可立即開啟。切到讀值詳細頁後，即使整批結果已歸檔並去除重複項目，分頁仍指向原本那一筆。已暫停的計畫也可查看已取得的讀值與尚未完成的項目。開始與完成事件的呈現參考 NR-Intern Harness。
 
 計畫產生步驟後，可在詳細頁按「複製計畫」建立待執行的副本。副本沿用目標、使用者補充指示、步驟與驗收條件，回合數及讀值從零開始。按「開始／繼續」後才執行，驗收需引用這次取得的證據。在副本可按「來源計畫」回看原成果。計畫清單顯示副本的建立時間，Markdown 報告也會列出來源計畫識別碼和時間，方便對照兩次驗收。執行邊界參考 NR-Intern 的多輪計畫設計，每次執行各自保存進度和證據。
 
@@ -724,7 +856,17 @@ ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 
 桌面模式中，你送出的訊息靠右，Agent 回覆靠左。桌面對話與簡易模式的臨時對話都預設使用目前的系統語言回覆。若系統設為繁體中文，輸入「hello」也會收到繁體中文回答。要讓某一則回覆使用其他語言，可以在該次訊息中明確指定，例如「請用英文回答」。語音辨識預設跟隨系統語言。在狀態列點選聲波圖示，可以固定使用另一種辨識語言，也可以切回「跟隨系統語言」。
 
-等待回覆時，桌面模式的送出鈕會切換成「停止回覆」，也可按 Esc。停止後可修改原本的草稿再送出。簡易模式把麥克風圖示切換為方形停止鈕，會中止當前回覆。點對話區的清除圖示會一併清除臨時對話。
+在桌面模式選取已保存的對話，按左側底部的「匯出對話」，可將完整訊息存成 Markdown。完成後點資料夾圖示，檔案管理員會開啟桌面帳號的 `Documents/AgenticOS Reports`。每次匯出會建立一份新檔案。檔案包含對話標題、使用者訊息與助理回覆，範圍限於所選對話的可見訊息。
+
+命令列可執行 `agenticos --conversation-export --list` 列出對話識別碼、訊息數與標題。用 `--current` 或對話識別碼匯出一段對話。加上 `--json` 會輸出結構化資料。命令列讀取已提交的存檔，可在桌面運作時執行。標準安裝的存檔由系統服務持有，管理者可用下列指令匯出目前對話。
+
+```sh
+sudo /opt/agenticos/agenticos --conversation-export --current /var/lib/agenticos-dev/home/.local/share/agenticos > conversation.md
+```
+
+等待回覆時，桌面模式的送出鈕會切換成「停止回覆」，也可按 Esc。若停止時已有工具執行紀錄，原提問會保留於對話中。工具尚未執行時，可修改原本的草稿再送出。簡易模式把麥克風圖示切換為方形停止鈕，會中止當前回覆。點對話區的清除圖示會一併清除臨時對話。
+
+桌面對話最後一則是因停止或中斷而保存的提問時，可在輸入框上方按「繼續回覆」。Agent 會沿用原問題，先取得同一提問最近八筆工具紀錄的狀態與參照，再按需讀取原始結果。再次中斷或停止後，仍可從同一則問題繼續。每次嘗試有各自的工具紀錄，對話只顯示一次原提問，輸入框內的新草稿也會保留。
 
 簡易模式的朗讀一律使用目前的系統語言。切換系統語言會停止正在播放的朗讀，下一則回覆會使用新語言發音。單獨調整麥克風的辨識語言只影響輸入。
 
@@ -851,6 +993,8 @@ Linux 終端機內建 `lsblk`、`findmnt`、`lscpu` 與 `jq`。Agent 可搜尋�
 
 `agenticos-monitor power` 列出 Linux 核心偵測到的供電裝置、電量及充電狀態。加上 `--json` 可取得結構化資料，缺少的屬性以 `null` 表示。也可問 Agent「電池電量還有多少？」。
 
+可用 `agenticos-monitor power --health --json` 查詢系統電池健康，或問 Agent「查電池健康、最大容量和循環次數」。工具名稱為 `cli.battery_health`，與桌面共用資料來源。結果會帶上容量讀值的單位，`uWh` 表示微瓦時，`uAh` 表示微安培時。[Linux sysfs 供電介面](https://github.com/torvalds/linux/blob/v6.18/Documentation/ABI/testing/sysfs-class-power)
+
 在系統主控台使用 `crc32 /路徑` 可重新讀取 AgenticFS 檔案，比對寫入時保存的校驗值。成功時會傳回八位十六進位 CRC-32。Agent 也可搜尋「檔案完整性」使用同一工具。
 
 也可問 Agent「計算 `/home/agenticos/下載/安裝映像.iso` 的 SHA-256」。提供實際檔案的絕對路徑後，`cli.host_file_sha256` 會以 64 KiB 為單位讀取主機檔案，回傳十六進位摘要。工具支援空檔、二進位檔與指向一般檔案的符號連結。要校驗一段對話文字，可以使用 `cli.sha256sum`。
@@ -901,7 +1045,13 @@ Harness 在派送前會驗證整批呼叫的格式。參數 JSON 不完整、欄
 
 Responses 與 Claude 共用模型連線重試，做法參考 NR-Intern。供應商忙碌、閘道逾時或串流在輸出前中斷等暫時性錯誤，會沿用同一份請求，最多重試兩次。已完成工具的輸出會隨同請求送出。若已收到模型文字、推理片段或工具呼叫後才中斷，回報原錯誤，先前保存的工具結果仍可查閱。系統遵守五秒內的 `Retry-After` 等待指示。若等待指示更久或額度已耗盡，就直接回報狀態。使用者可在等待期間停止，臨時對話仍受原期限限制。
 
+Responses 必須收到已分隔的 `response.completed` 事件與回應本體，才接受文字與工具批次。終態需確認串流期間出現的工具呼叫。若終態只確認其中一部分，Harness 會退回整批，在同一重試預算內最多要求重送一次。已取得的完整回覆文字會補回串流未送達的末段。Claude 的用戶端工具批次則須由 `tool_use` 結束狀態確認。臨時語音對話遇到供應商錯誤時會清除未完成的文字，已完成的對話紀錄仍可在原模式查閱。[Responses 串流事件](https://developers.openai.com/api/reference/resources/responses/streaming-events) · [Claude 結束狀態](https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons)
+
 一般與臨時對話參考 NR-Intern 的做法，在第一次送出前就限制附帶的對話內容。一般模型以 64 KiB 為對話預算，系統隨附的 llama.cpp 使用 12 KiB，為本機模型的指示、工具與回覆預留空間。預算依 JSON 跳脫後的位元組計算，保留目前問題和能放入的最近完整問答。即使目前問題本身超過預算，仍完整送出。這項預算只計算問答，系統指示與該次回答執行的工具各自保留。
+
+從「系統設定 → 系統 → 使用量」可預覽目前一般對話會帶入多少歷史訊息，以及問答占用的 KiB。開啟視窗或按重新整理圖示、F5 時會計入聊天草稿。切換對話、切換模型或收到新回覆後，會以已儲存的訊息重新計算。較早訊息仍存於原對話。預覽共用 Harness 的選取規則，僅計算問答序列化後的位元組。系統指示、當輪工具紀錄及供應商的 token 計量各自處理。預覽在本機計算，草稿不寫入紀錄。[Codex 上下文狀態參考](https://developers.openai.com/blog/codex-for-documentation-dagster)
+
+終端機可執行 `agenticos --conversation-context --json` 預覽目前已儲存的對話。加上 `--local` 可套用內建本機模型的 12 KiB 預算，`--stdin-draft` 可把 UTF-8 草稿從標準輸入計入。原生桌面服務的資料存於 `/var/lib/agenticos-dev/home/.local/share/agenticos`，可從具備該目錄讀取權限的帳號使用 `--data-dir` 指定。此命令可離線執行。
 
 超出預算的原始訊息可透過 `read_conversation` 在目前對話搜尋與分頁讀取。一般對話可讀取已保存的原文，臨時對話只查閱同一臨時對話的記憶體，原文沿用 30 分鐘期限。查閱頁面只留在當前回答的記憶體。供應商明確回報輸入超限時，Harness 仍可縮短一次後重試，保留目前的問題、系統指示與已完成的工具配對。[OpenAI 錯誤代碼](https://developers.openai.com/api/docs/guides/agents-api/errors)
 
@@ -933,13 +1083,21 @@ Responses 與 Claude 共用模型連線重試，做法參考 NR-Intern。供應�
 
 對話模式和桌面模式在工具開始時顯示名稱與等待動畫。並行查詢每完成一項，狀態文字便更新為還在執行的工具。整組完成後回到等待助理回覆。畫面收到的是工具名稱，詳細參數與結果仍由原有工具紀錄處理。
 
-桌面模式上方的「工具執行紀錄」可查閱目前對話，最新紀錄列在最上方，向下捲動可查看較早的紀錄。視窗顯示執行中的工具，以及已回傳、失敗、未派送、結果未知與已查驗現況等狀態。背景讀取期間會顯示等待動畫。切換或刪除對話會清除原有清單，並載入目前對話的紀錄。桌面只接收工具名稱、命名空間和狀態。臨時對話仍沿用記憶體保留期限。
+桌面模式上方的「工具執行紀錄」可查閱目前對話，最新紀錄列在最上方，向下捲動可查看較早的紀錄。視窗顯示執行中的工具，以及已回傳、失敗、未派送、結果未知與已查驗現況等狀態。完成的工具會記錄耗時，並行取樣由各工作分別計時。舊紀錄、未派送、直接重用取樣及沒有回覆的客體變更會以「—」顯示。耗時會隨結果留存，`list_tool_results` 也可回傳 `duration_ms`。背景讀取期間會顯示等待動畫。切換或刪除對話會清除原有清單，並載入目前對話的紀錄。桌面接收工具名稱、命名空間、狀態及耗時。臨時對話仍沿用記憶體保留期限。
+
+點選紀錄可查看當時保存的工具輸出。結果以純文字呈現，長內容依 UTF-8 邊界分頁，每次讀取約 4 KiB。新增紀錄後仍會開啟原先選取的結果。憑證金庫紀錄只顯示工具狀態與耗時。切換對話、鎖定畫面或離開詳情時，桌面會清除已載入的結果。
+
+工具執行紀錄可依工具名稱或 `cli.` 等命名空間搜尋，也可篩選「失敗」「未派送」或「結果未知」。輸入後會在目前對話的完整紀錄中查詢，再分頁回傳符合項目。可按 Ctrl+F 或 Command+F 聚焦搜尋欄，按 F5 重新整理目前的篩選。一般工具的詳情可按「複製當頁」或按 Ctrl+C、Command+C 複製目前顯示的純文字。桌面搭配舊版服務時會繼續顯示原有清單。[macOS Console 搜尋](https://support.apple.com/en-us/guide/console/cnslbf30b61a/mac)
+
+開啟搜尋欄旁的「最近提問」，可把名稱與狀態篩選限於目前對話最新一則已保存的提問。中斷後用「接續」重試時，該提問的各次工具執行都會納入，回答完成或重新開機後仍可查閱。舊存檔若只保存最後一次執行的識別碼，篩選會依該次執行查詢。最近提問沒有執行工具時會顯示空清單。切換對話時會重設篩選。這項功能參考 NR-Intern 依執行識別碼關聯工具事件的方式。
+
+前景 Agent 參考 NR-Intern 的完成度核對。模型準備回答時，若目前提問仍有未處理的失敗或結果未知的操作，Harness 會依原始工具紀錄要求模型核對一次。仍有工具回合時，可用核對指示提供的結果參照讀取原始資料，包括同一提問早期嘗試的結果。相同工具與參數的成功可消除先前的明確失敗，結果未知的操作則須有相同操作的現況查驗紀錄。若最後仍有未確認事項，桌面會依系統語言附上未成功及結果尚未確認的項數。內部核對指示只列工具名稱、結果參照與狀態。
 
 每次前景回覆有獨立的停止編號。Harness 收到相符的停止要求後會中止模型串流、回收該次啟動的 CLI 程序群組，並停止派送後續工具。已確認的工具結果會保存，已派送但尚未取得結果的客體變更會保留「結果未知」紀錄，之後可用唯讀方式查驗。帳號權杖更新若已送出，會完成更新及保存後才結束前景工作。
 
 參考 NR-Intern 的派送紀錄，同批中尚未開始執行的工具會保存為 `not_dispatched`。下一次回答可透過 `list_tool_results` 查閱這些紀錄。若未派送的請求與已送出的操作相同，兩筆紀錄各自保留，後續重試遇到結果未知的操作時仍須先查驗。臨時對話使用同一套狀態並保留在記憶體。天氣查詢沿用前景停止訊號，等候地點或預報的 HTTP 標頭和內文時都可中止。登出會先保存背景計畫的暫停狀態，再通知工作執行緒結束，晚到的結果不會覆寫檢查點。
 
-一般對話參考 NR-Intern 先記錄使用者訊息的流程。桌面開始等待回覆前，先將原始提問、對話與執行識別碼同步到獨立的小檔。工具沿用同一執行識別碼，完整回覆則與提問一次寫入原對話。若服務非預期終止，重開後會將尚未存入歷史的提問還原為未回覆的使用者訊息。使用者可再送出接續指示並查閱原有工具紀錄。完整問答已寫入時，重開會依執行識別碼去除遺留的小檔，避免重複入列。主動停止後仍可修改草稿，臨時對話仍在記憶體。測試以真實程序強制終止並重開兩次，確認提問只出現一次，已完成的工具紀錄仍可查閱。
+一般對話參考 NR-Intern 先記錄使用者訊息的流程。桌面開始等待回覆前，先將原始提問、對話與執行識別碼同步到獨立的小檔。工具沿用同一執行識別碼，完整回覆則與提問一次寫入原對話。若服務非預期終止，重開後會將尚未存入歷史的提問還原為未回覆的使用者訊息。完整問答已寫入時，重開會依執行識別碼去除遺留的小檔，避免重複入列。臨時對話仍在記憶體。測試以真實程序強制終止並重開兩次，確認提問只出現一次，已完成的工具紀錄仍可查閱。
 
 若工具執行紀錄已保存，後續模型回覆中斷時，桌面立即把原提問存入同一對話並顯示錯誤。使用者可直接輸入接續指示，Harness 會提示模型先讀取工具紀錄。連續多次中斷時，所有未回覆提問的執行識別碼會一併保存，重啟後可回查這些提問所做的操作。對已確認成功的建立目錄、寫檔與刪除，重送時先以唯讀查詢核對目前的工作區。狀態相符時沿用已完成的結果，無法查驗時回報原因。同目標的計畫會回傳原計畫的識別碼、目前狀態與工具紀錄參照。完成答覆後，新的提問可另建同名計畫。尚未留下執行紀錄就中斷時，原文字保留在輸入欄位供重新送出。
 
@@ -949,7 +1107,7 @@ Responses 與 Claude 共用模型連線重試，做法參考 NR-Intern。供應�
 
 以模擬模型讀取約 40 KB 的多位元組工具結果三次分頁，最後整理回合的對話 JSON 約減少 29%。測試也檢查續讀原文、超限後的重試與寫入磁碟的紀錄。
 
-在一般對話可問「列出前次工具結果」，由 `list_tool_results` 每頁列出最多 12 筆歷史結果，並用 `result_ref` 呼叫 `read_tool_result` 取得當時留下的原始資料。列表支援依工具名稱篩選，範圍限於目前這個一般對話。
+在一般對話可問「列出前次工具結果」，由 `list_tool_results` 每頁列出最多 12 筆歷史結果，並用 `result_ref` 呼叫 `read_tool_result` 取得當時留下的原始資料。列表支援依工具名稱篩選，範圍限於目前這個一般對話。`cursor: "0"` 從整個對話開始查詢，`cursor: "latest:0"` 只查最新已保存提問的各次嘗試。沿用回傳的 `next_cursor` 可繼續在相同範圍分頁。
 
 桌面存檔達 1 MiB 後，只新增工具紀錄的批次會寫入與目前存檔識別相符的 `observations-<id>.json`，並在下一輪模型開始前完成同步。暫存上限為 64 筆，文字欄位合計最多 1 MiB。小型桌面存檔可以直接更新。回答完成、桌面設定變更、客體變更派送或暫存超過上限時，工具結果會一起寫入 `desktop.json`。完整存檔同步後移除上一份暫存。檔案替換前失敗時會撤回記憶體中的新增項目。
 
@@ -1009,11 +1167,17 @@ Agent 在服務內直接執行 `head`、`tail` 與 `sha256sum`，保留原始換
 
 要核對 SSH 或其他系統服務的狀態，可問 Agent「查系統服務運作狀態」。`service_status` 會依開機的服務管理器執行 OpenRC 的 `rc-status --all` 或 systemd 的 `systemctl --type=service --all list-units`。前者列出執行層級與服務狀態，後者列出已載入的服務單元及其狀態。[systemctl 手冊](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html)
 
-要查單一服務的近期日誌，可問「查 sshd 最近 20 行日誌」。`service_logs` 在 systemd 使用指定單元的 journal，在 OpenRC 依服務標籤比對現有 syslog 檔案。OpenRC 會讀取檔案尾端最多 256 KiB，兩種方式皆依執行帳號的讀取權限運作。
+在「活動監視器 → 系統服務」可依名稱篩選服務，點選卡片查看運作狀態與啟動設定。OpenRC 顯示直接登錄的執行層級，systemd 顯示單元檔設定及已載入服務的狀態。已安裝但未載入的 systemd 單元會列在清單上，執行狀態顯示「未知」。可在終端機執行 `agenticos-monitor services sshd --json` 查單一服務，省略名稱可列出全部。視窗開啟時約每五秒更新，最小化即暫停查詢。[OpenRC rc-status 手冊](https://github.com/OpenRC/openrc/blob/master/man/rc-status.8) · [systemctl 手冊](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html)
+
+P10 的 BusyBox init 以 `/etc/inittab` 列出開機動作和受監督的服務。新版平板套件在開機時登錄受監督的服務 PID，活動監視器以 `/proc` 核對程序的啟動時間與父程序，服務即使換成另一個執行檔仍可追蹤同一個 PID。開機執行一次的項目也會顯示啟動方式。舊設定與權限受限的環境只顯示可核對的程序，無法確認的狀態顯示「未知」。例如可執行 `agenticos-monitor services tablet-wifi --json`。[BusyBox inittab 範例](https://github.com/mirror/busybox/blob/master/examples/inittab) · [Linux procfs 文件](https://docs.kernel.org/filesystems/proc.html)
+
+在服務詳細頁按「服務日誌」可查看、重新整理、捲動與複製近期紀錄。終端機可執行 `agenticos-monitor service-log sshd 20 --json`，也可問 Agent「查 sshd 最近 20 行日誌」。三個入口共用同一套唯讀查詢。systemd 使用服務單元查詢 journal，syslog 則比對完整的程式標籤。在系統無日誌檔且提供 BusyBox `logread` 時，可讀取 syslogd 的環形緩衝區。查詢依執行帳號的權限運作，最多回傳 100 行。桌面保留可透過系統剪貼簿完整複製的最近 16 KiB。[journalctl 手冊](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html) · [BusyBox logread 手冊](https://busybox.net/downloads/BusyBox.html)
 
 要查 Linux 開機後的驅動、韌體或裝置錯誤，可問 Agent「查核心日誌裡的網卡驅動警告」，或在終端機執行 `agenticos-monitor kernel-log "mt7921" warning 30 --json`。關鍵字比對會忽略英文字母大小寫，也可以留空查看各種訊息。`warning` 從警告開始，`error` 從錯誤開始，兩者都涵蓋更嚴重的訊息。`all` 涵蓋所有等級。結果保留開機後的時間、等級和訊息。核心省略時間戳時，JSON 會顯示 `null`。
 
 CLI、Agent 與背景計畫共用唯讀核心日誌查詢。每次擷取核心環狀緩衝區最新最多 512 KiB，再依條件取最近 1 至 100 筆。若帳號缺少權限，會回報權限錯誤。查詢保留原有日誌及讀取位置。[Linux printk 的唯讀快照實作](https://github.com/torvalds/linux/blob/v6.18/kernel/printk/printk.c#L1573-L1620)
+
+「活動監視器 → 核心日誌」以同一個查詢列出開機後的裝置和驅動訊息。可選「所有等級」「警告以上」或「錯誤以上」。輸入關鍵字後按「搜尋」或 Enter，Ctrl+F 可回到搜尋欄，F5 或重新整理圖示可更新畫面。最新訊息在底部，可用滑鼠滾輪、捲軸或鍵盤回看。讀取時顯示等待動畫，完成後可按「複製」或 Ctrl+C 複製顯示的內容。桌面保留可完整複製的最新 16 KiB，達到範圍上限時會顯示提示。標準核心限制一般帳號讀取時，可點「管理員讀取」，以本機管理員密碼開啟唯讀檢視。離開該頁、關窗或鎖屏會結束授權。CLI 與 Agent 的查詢仍依各自的 Linux 權限執行。[macOS Console 日誌篩選](https://support.apple.com/en-ae/guide/console/cnsl9b816dc1/mac)
 
 按 **F9**，輸入 `help` 可查看目前開機核心提供的指令。主控台在客體內直接執行；使用 Agent 時，同一份工具表會註冊成 Responses 的 `system` 命名空間。每次工具呼叫都有獨立序號，核心回傳實際輸出或錯誤，再交給模型。Agent 可這樣使用：「請查看 CPU 和可用記憶體，把結果寫到 /report，再打開給我看。」
 
@@ -1084,6 +1248,18 @@ Flatpak 與 AppImage 列入後續階段。這裡的 APK 使用 Alpine 套件格�
 
 動作以 `target` 引用欄位。值可以是常數，或以 `$input` 取得使用者輸入。C 桌面負責繪圖與編輯，Rust 執行器驗證套件、套用動作並保存結果。操作以安裝狀態為前提。每個套件可定義最多 12 個欄位與 12 個動作，程式庫可翻頁。同一 ID 與版號重複匯入相同內容會沿用原有項目。內容衝突或降版時會拒絕變更。
 
+### 應用程式下載與原始碼
+
+每版應用程式下載頁與 `app-downloads.json` 提供「下載套件」及「下載原始碼」。兩種檔案各有獨立網址、大小及 SHA-256，可按需下載。套件放在 `apps/files/`，原始碼放在 `apps/source/<App ID>/`，檔名包含 App 識別碼和版次。宣告式 App 會保留原始 `.aosapp`。以程式產生的套件和有原生介面的 App，使用 `apps/downloads.json` 的 `source_files` 欄位指定用到的專案檔案。封存保留檔案在專案中的相對路徑。五子棋、圍棋與踩地雷的可安裝套件由 `agenticos --bundled-apps-json` 匯出。
+
+含額外執行檔的 App 在同一份設定中登記各架構的下載檔案及對應來源。影片生成的原始碼包包含 AgenticOS 的介面及整合程式，另外提供固定上游修訂和子模組的 H3 引擎原始碼。可用 `scripts/build-linux-h3.sh SOURCE` 產生上游來源封存。
+
+下載 `.aosapp` 後，可在檔案管理員直接開啟，或在應用程式庫按「匯入」或 Ctrl+O 選取。兩個入口共用套件檢視視窗，可核對名稱、識別碼、版次、分類及 SHA-256。確認時匯入畫面上已核對的檔案內容。匯入後可在對應分類按「安裝」，再按「開啟」。在檔案管理員按空白鍵仍可預覽套件文字。
+
+終端機可用 `agenticos --files app-info 套件.aosapp` 輸出套件資訊與 SHA-256 的 JSON。也可以問 Agent「檢查這份 .aosapp 的套件版次與分類」，並提供本機檔案的絕對路徑。前景對話透過工具查找使用 `cli.app_package_info`，背景計畫也可使用同一個唯讀診斷。桌面、終端機和 Agent 共用同一套格式檢查與摘要計算。套件上限為 32 KiB，讀取期間檔案被修改或替換時會回報錯誤。桌面匯入仍需使用者確認。
+
+可以用 `node scripts/package-app-downloads.cjs 輸出目錄` 檢查四語下載頁及各檔案的 SHA-256。正式發行將這些資產寫進已簽章的 `versions.json`。上傳時用 `node scripts/package-app-downloads.cjs --release-files versions.json` 列出同版全部資產，並同步上傳下載頁、套件和原始碼。缺少原始碼時封裝會停止。
+
 ### Linux 安裝媒體與套件來源
 
 ARM64 與 x64 各提供一個標準 UEFI 安裝 ISO。安裝精靈會詢問是否安裝 GCC、G++、Rust 與 Cargo，預設略過。開機顯示圖形精靈，選取至少 12 GiB 的空白磁碟，確認後才開始寫入。精靈透過網路取得 Alpine 基底套件。自製套件優先從本機媒體讀取，也可從發行站台的 stable 套件庫下載。P10 使用板型專用的開機與救援流程。
@@ -1099,7 +1275,15 @@ ARM64 與 x64 各提供一個標準 UEFI 安裝 ISO。安裝精靈會詢問是�
 
 安裝精靈只在 AI 供應商選擇頁顯示「稍後設定」。進入供應商後可按「上一步」返回。OpenAI、Claude 或自訂 HTTPS Responses API 都會先驗證金鑰再選預設模型。自訂服務未提供模型清單時可手動輸入模型識別碼。桌面的「系統設定 → 連線 → AI 供應商」可再次變更，右上角的人像圖示顯示本機管理員帳號。
 
-若安裝時略過 AI 設定，從目標磁碟首次開機會顯示「本地 AI」。首次網路設定視窗若有開啟，本地 AI 會在關閉網路設定後顯示。確認後才下載 llama.cpp 和約 429 MB 的 Qwen3-0.6B 模型。畫面顯示套件與模型的進度、模型驗證及服務設定，安裝成功後保留完成畫面。偵測到 NVIDIA 顯示卡時，安裝官方 Alpine 的 NVIDIA 韌體及 Mesa NVK。服務會驗證可用的 Vulkan 裝置並選用 NVIDIA GPU，無法使用時走 CPU。模型經 SHA-256 驗證才啟用，推論服務只監聽本機並要求產生的驗證金鑰，閒置三分鐘後會卸載模型。若尚未完成或略過設定就重新開機，下次開機會再次提示。略過後可在 AI 供應商設定重新開啟。[Mesa NVK](https://docs.mesa3d.org/drivers/nvk.html) · [llama.cpp Responses API](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md) · [模型來源](https://huggingface.co/ggml-org/Qwen3-0.6B-GGUF)
+若安裝時略過 AI 設定，從目標磁碟首次開機會顯示「本地 AI」。首次網路設定視窗若有開啟，本地 AI 會在關閉網路設定後顯示。可選 Qwen3-0.6B、Qwen3-1.7B、Qwen4-35B-A3B 或 Inkling 2 Mini。清單顯示各模型的下載大小與建議記憶體。確認後才下載所選模型與套件，並依序顯示安裝、下載、驗證與服務啟動進度。略過後也可從 AI 供應商設定重新開啟。
+
+模型目錄固定來源修訂、檔案位元組數與 SHA-256。下載中斷後可續傳，Qwen4 的兩個 GGUF 分片通過驗證後才切換服務。先前的權重保留供切換回用，沿用舊版 Qwen3-0.6B 權重路徑。新版模型使用固定修訂的 llama.cpp。安裝程式依 CPU 能力選用 x64 的 AVX2 套件或 x64、ARM64 通用套件。推論服務只監聽本機，使用內部產生的驗證金鑰，閒置三分鐘後卸載權重。安裝精靈等候服務載入，接著用新設定的金鑰核對服務提供所選模型，兩項都通過才切換 Agent 的供應商。若檢查失敗，安裝程式會還原原先的模型與服務狀態。[模型目錄](linux/installer/local-models.json) · [llama.cpp v1.1.1](https://github.com/ggml-org/llama.cpp/releases/tag/v1.1.1) · [Inkling 2 Mini 模型卡](https://thinkingmachines.ai/model-card/inkling-2-mini/)
+
+偵測到 NVIDIA 顯示卡時，安裝 Alpine 的 NVIDIA 韌體及 Mesa NVK。有可用的 NVIDIA Vulkan 裝置時，Qwen4 與 Inkling 由 llama.cpp 依顯示記憶體安排 CPU 與 GPU 計算，目標預留 1 GiB 給桌面。參考 Tanpopo 使用 GGUF 記憶體映射和 Inkling 的 8,192 token 上下文及 128／64 批次上限。Qwen4 使用引擎內建的詞嵌入按需讀取。Inkling 將 CPU 張量的運算留在 CPU，控制 Vulkan 暫存空間。沒有可用的裝置或 Vulkan 程序啟動失敗時，使用 CPU。[Mesa NVK](https://docs.mesa3d.org/drivers/nvk.html) · [Qwen4 GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/85a51187d937d87d799be9a10fa30732ee31432c/UD-Q4_K_M) · [Inkling GGUF](https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF/tree/e8a2cecf0e78914f07cc27b9be711a9b2c7561d9)
+
+Inkling 2 Mini 的 IQ4_NL 權重約 16.4 GiB，安裝精靈顯示建議 24 GiB 系統記憶體。Agent 目前支援文字對話和系統工具呼叫。Local_NVidia 的 RTX 4060 Ti 使用隔離的 Vulkan 測試服務，服務約 8 秒完成載入，並通過串流文字回覆與 `local_time` 工具呼叫。重測的串流對話處理了 2,027 個輸入 token（約 69 token/s），生成 93 個 token（約 16 token/s），從送出請求到收到完整回覆約 35 秒。x64 和 ARM64 均通過安裝選單與進度的 Smoke 測試，且已從本機 APK 來源驗證推論套件的簽章、安裝及原生啟動。ARM64 與 P10 的完整模型推論仍待實機驗證。
+
+在同一台 Local_NVidia 上，以 532 個輸入 token 和 16 個生成 token 比較引擎。通用版和 AVX2 版均使用同一份 IQ4_NL 權重與 Vulkan 設定。選用 AVX2 後，該次提示處理從 11.9 提升到 67.9 token/s，生成從 9.1 提升到 15.2 token/s。這是單次短提示量測。支援 AVX2 的 x64 裝置優先選用該套件，ARM64 和其餘 x64 裝置使用通用版。
 
 桌面從發行站台取得簽章版本索引，比對目前架構、板型、核心與已安裝的套件。有更新時會顯示系統更新視窗，列出元件與下載量。選「稍後」可延後，確認後才開始下載並驗證簽章。視窗分別顯示下載與安裝進度，完成後由使用者決定重開機時間。[正式版本索引](https://backup.mars-cloud.com/apps/agenticos/versions.json) · [下載安裝 ISO](https://github.com/VaderChen/AgenticOS/releases/latest)
 

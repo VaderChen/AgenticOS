@@ -35,7 +35,81 @@ attempt=-1
 lease_start=-1
 error=
 dhcp_pid=
+dhcp_network=
+selected_id=
+resume_networks=
 cli() { wpa_cli -p /run/wpa_supplicant -i "$interface" "$@"; }
+profiles=/opt/agenticos/agenticos-wifi-profile
+publish_saved() {
+    if "$profiles" --list-from "$config" > "$state/saved.new"; then
+        mv -f "$state/saved.new" "$state/saved"
+    else
+        rm -f "$state/saved.new" "$state/saved"
+    fi
+}
+apply_config() {
+    next=$1
+    backup=$(mktemp /etc/agenticos/wifi-backup.XXXXXX) || return 1
+    if ! cp -p "$config" "$backup" || ! mv -f "$next" "$config"; then
+        rm -f "$backup"
+        return 1
+    fi
+    if [ "$(cli reconfigure)" = OK ]; then
+        selected_id=
+        resume_networks=
+        sync "$config" || :
+        rm -f "$backup"
+        publish_saved
+        return 0
+    fi
+    mv -f "$backup" "$config"
+    cli reconfigure >/dev/null || :
+    return 1
+}
+stop_dhcp() {
+    if [ -n "$dhcp_pid" ]; then
+        kill "$dhcp_pid" 2>/dev/null || :
+        wait "$dhcp_pid" 2>/dev/null || :
+        dhcp_pid=
+        ip -4 addr flush dev "$interface"
+    fi
+}
+select_saved() {
+    networks=$(cli list_networks) || return 1
+    network_id=$(printf '%s\n' "$networks" | "$profiles" --resolve "$1" 2>/dev/null) || return 1
+    [ "$(cli select_network "$network_id")" = OK ] || return 1
+    enabled=$(printf '%s\n' "$networks" | awk -F '\t' 'NR>1 && $1~/^[0-9]+$/ && $4!~/\[DISABLED\]|\[P2P-PERSISTENT\]/ {print $1}')
+    for id in $enabled; do
+        case " $resume_networks " in *" $id "*) ;; *) resume_networks="$resume_networks $id";; esac
+    done
+    selected_id=$network_id
+    stop_dhcp
+    : > "$state/wpa.log"
+    error=
+    attempt=$count
+}
+manage_saved() {
+    IFS=' ' read -r action ssid_id token extra < "$state/managing" || return 0
+    case "$token" in ''|*[!0-9A-Za-z]*) return 0;; esac
+    [ "${#token}" -le 40 ] && [ -z "$extra" ] || return 0
+    result=error
+    case "$action" in
+        connect) if select_saved "$ssid_id"; then result=ok; fi;;
+        forget)
+            temp=$(mktemp /etc/agenticos/wifi.XXXXXX) || return 0
+            if "$profiles" --remove-from "$config" "$ssid_id" > "$temp" && apply_config "$temp"; then
+                result=ok
+                error=
+                attempt=-1
+                : > "$state/wpa.log"
+            fi
+            rm -f "$temp";;
+    esac
+    printf '%s\n' "$result" > "$state/reply.new"
+    mv -f "$state/reply.new" "$state/reply-$token"
+    find "$state" -type f -name 'reply-*' -mmin +1 -delete 2>/dev/null || :
+}
+publish_saved
 while :; do
     kill -0 "$wpa_pid" 2>/dev/null || exit 1
     if [ -f "$state/request" ]; then
@@ -43,28 +117,46 @@ while :; do
     fi
     if [ -f "$state/applying" ]; then
         temp=$(mktemp /etc/agenticos/wifi.XXXXXX)
-        if /opt/agenticos/agenticos-wifi-profile < "$state/applying" > "$temp"; then
-            mv "$temp" "$config"; sync
-            : > "$state/wpa.log"
-            if [ "$(cli reconfigure)" = OK ]; then
-                error=; attempt=$count; cli reassociate >/dev/null || :
-            else error=config_error; fi
-        else error=config_error; rm -f "$temp"; fi
+        if "$profiles" --merge "$config" < "$state/applying" > "$temp" &&
+            target=$("$profiles" --request-id < "$state/applying") &&
+            apply_config "$temp" && select_saved "$target"; then
+            :
+        else error=config_error; fi
+        rm -f "$temp"
         rm -f "$state/applying"
+    fi
+    if [ -f "$state/manage" ]; then mv "$state/manage" "$state/managing"; fi
+    if [ -f "$state/managing" ]; then
+        manage_saved
+        rm -f "$state/managing"
     fi
     # 從同一份快照取連線狀態與 SSID，換基地台時兩個欄位也會屬於同一次查詢。
     snapshot=$(cli status 2>/dev/null) || snapshot=
-    status= joined=
+    status= joined= joined_id=
     while IFS= read -r field; do
         case "$field" in
             wpa_state=*) status=${field#wpa_state=};;
             ssid=*) joined=${field#ssid=};;
+            id=*) joined_id=${field#id=};;
         esac
     done <<EOF
 $snapshot
 EOF
+    if [ -n "$selected_id" ]; then
+        if { [ "$status" = COMPLETED ] && [ "$joined_id" = "$selected_id" ]; } ||
+           [ $((count-attempt)) -gt 20 ]; then
+            for id in $resume_networks; do
+                [ "$id" = "$selected_id" ] || cli enable_network "$id" no-connect >/dev/null || :
+            done
+            [ "$status" = COMPLETED ] || cli reassociate >/dev/null || :
+            selected_id=
+            resume_networks=
+        fi
+    fi
     if [ "$status" = COMPLETED ]; then
+        if [ -n "$dhcp_pid" ] && [ "$dhcp_network" != "$joined" ]; then stop_dhcp; fi
         if [ -z "$dhcp_pid" ] || ! kill -0 "$dhcp_pid" 2>/dev/null; then
+            dhcp_network=$joined
             lease_start=$count
             udhcpc -f -i "$interface" -s /opt/agenticos/agenticos-dhcp -p "$state/dhcp.pid" -t 4 -T 3 >>"$state/dhcp.log" 2>&1 &
             dhcp_pid=$!
@@ -87,7 +179,7 @@ EOF
         else publish_status dhcp; fi
         if [ $((count % 60)) -eq 0 ] && [ "$(date +%s)" -ge 1735689600 ]; then date +%s > /var/lib/agenticos-dev/last-clock; fi
     else
-        if [ -n "$dhcp_pid" ]; then kill "$dhcp_pid" 2>/dev/null || :; dhcp_pid=; ip -4 addr flush dev "$interface"; fi
+        stop_dhcp
         case "$status" in
             ASSOCIATING|ASSOCIATED|4WAY_HANDSHAKE|GROUP_HANDSHAKE) publish_status joining;;
             *) if [ -n "$error" ]; then publish_status "$error";

@@ -1,0 +1,52 @@
+#!/bin/sh
+set -eu
+umask 077
+revision=61c41b418728c618d89d8626f706f0144a2c3c4c
+support=$(CDPATH='' cd "$(dirname "$0")" && pwd)
+directory=${2:-"${HOME:?缺少使用者目錄}/.local/share/agenticos/h3/models"}
+check() {
+    [ -f "$3" ] && [ "$(stat -c %s "$3")" = "$1" ] || return 1
+    if [ "${#2}" -eq 64 ]; then
+        hash=$(sha256sum "$3")
+    else
+        hash=$({ printf 'blob %s\000' "$1"; cat "$3"; } | sha1sum)
+    fi
+    [ "${hash%% *}" = "$2" ]
+}
+if [ "${1:-}" = --file ]; then
+    cd "$directory"
+    bytes=$3; hash=$4; path=$5
+    if check "$bytes" "$hash" "$path"; then printf '已驗證 %s\n' "$path"; exit 0; fi
+    if [ -e "$path" ]; then printf '檔案校驗失敗 %s\n' "$path" >&2; exit 1; fi
+    mkdir -p "${path%/*}"
+    printf '下載 %s（%s bytes）\n' "$path" "$bytes"
+    attempt=1
+    while [ ! -f "$path.part" ] || [ "$(stat -c %s "$path.part")" != "$bytes" ]; do
+        if /bin/busybox wget -q -c -T 60 -O "$path.part" \
+            "https://huggingface.co/nihui-szyl/h3-ncnn/resolve/$revision/$path"; then
+            break
+        fi
+        [ "$attempt" -lt 5 ] || exit 1
+        attempt=$((attempt+1))
+        sleep 15
+    done
+    check "$bytes" "$hash" "$path.part" || { printf '下載檔案校驗失敗 %s\n' "$path.part" >&2; exit 1; }
+    mv "$path.part" "$path"
+    printf '已驗證 %s\n' "$path"
+    exit 0
+fi
+case "${1:-text}" in
+    text) kinds='common' ;;
+    keyframes) kinds='common|keyframes' ;;
+    *) printf '%s\n' '用法 fetch-model [text|keyframes] [模型父目錄]' >&2; exit 2 ;;
+esac
+mkdir -p "$directory"
+directory=$(CDPATH='' cd "$directory" && pwd)
+if [ "${AGENTICOS_H3_MANAGED_LOCK:-}" != 1 ] && command -v flock >/dev/null 2>&1; then
+    [ ! -L "$directory/.agenticos-h3-download.lock" ] || exit 1
+    exec 9>>"$directory/.agenticos-h3-download.lock"
+    flock -n 9 || { printf '%s\n' '此目錄已有模型下載正在執行' >&2; exit 1; }
+fi
+awk -v kinds="$kinds" '$1 ~ ("^(" kinds ")$") { print $2, $3, $4 }' "$support/model-files" |
+    /bin/busybox xargs -n 3 -P 3 sh "$support/fetch-model" --file "$directory"
+printf 'H3 模型已驗證 %s/h3\n' "$directory"

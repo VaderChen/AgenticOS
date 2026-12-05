@@ -76,22 +76,32 @@ static struct {
   size_t used;
   char reply[64];
 } action = {.fd=-1};
-enum ResourcePage { RESOURCE_NONE, RESOURCE_FILES, RESOURCE_SOCKETS, RESOURCE_LOCATIONS };
+enum ResourcePage { RESOURCE_NONE, RESOURCE_FILES, RESOURCE_SOCKETS, RESOURCE_LOCATIONS, RESOURCE_THREADS, RESOURCE_RUNTIME };
 enum LocationSlot { LOC_EXE, LOC_CWD, LOC_COUNT };
 enum LocationState { LOC_EMPTY, LOC_OK, LOC_UNREACHABLE, LOC_PERMISSION, LOC_UNAVAILABLE, LOC_IO };
 enum LocationAction { LOC_COPY, LOC_OPEN, LOC_ACTIONS };
 enum { LOCATION_HEIGHT = 92, LOCATION_STEP = 100 };
 struct ProcessLocation { char *path; enum LocationState state; bool text_path; };
 enum { RESOURCE_ROWS = 256, RESOURCE_TOP = 100, RESOURCE_STEP = 43, RESOURCE_CELL = 400 };
-struct ResourceRow { unsigned fd; char title[RESOURCE_CELL], address[RESOURCE_CELL]; };
+struct ResourceRow {
+  unsigned id;
+  uint64_t thread_start;
+  char title[RESOURCE_CELL], address[RESOURCE_CELL];
+  char kind, thread_state, last_cpu[11], cpu_seconds[32];
+  bool stamped;
+};
 static struct {
   enum ResourcePage page, choice;
-  bool available, locations, queued, ended;
+  bool available, locations, threads, runtime, queued, ended;
   int fd, location_focus;
   pid_t child;
   uint64_t deadline;
   unsigned notice;
-  size_t used, count, capacity, first;
+  size_t used, count, capacity, first, selected;
+  unsigned thread;
+  uint64_t thread_start;
+  size_t return_offset;
+  struct ProcessIdentity restore_thread;
   char line[2*PATH_MAX+32];
   struct ResourceRow *rows;
   struct ProcessLocation places[LOC_COUNT];
@@ -120,6 +130,11 @@ static void stop_resources(void) {
   resources.queued = resources.ended = false;
   resources.notice = 0;
   resources.page = resources.choice = RESOURCE_NONE;
+  resources.selected = SIZE_MAX;
+  resources.thread = 0;
+  resources.thread_start = 0;
+  resources.return_offset = 0;
+  resources.restore_thread = (struct ProcessIdentity){0};
 }
 
 void process_view_end_search(void) {
@@ -156,6 +171,8 @@ void process_view_reset(void) {
   stop_resources();
   resources.available = false;
   resources.locations = false;
+  resources.threads = false;
+  resources.runtime = false;
   process_view_end_search();
   free_filter_index();
   free_tree_projection();
@@ -219,6 +236,14 @@ bool process_view_append(char *record) {
   }
   if (!strcmp(record,"P\tlocations\t1")) {
     resources.locations = true;
+    return true;
+  }
+  if (!strcmp(record,"P\tthreads\t1")) {
+    resources.threads = true;
+    return true;
+  }
+  if (!strcmp(record,"P\truntime\t1")) {
+    resources.runtime = true;
     return true;
   }
   if (!strcmp(record,"P\tactions\t1") || !strcmp(record,"P\tactions\t0")) {
@@ -578,10 +603,19 @@ static bool can_inspect(const struct Process *p) {
   return resources.available && p && p->state;
 }
 
+static bool has_resource_tab(enum ResourcePage page) {
+  return page == RESOURCE_FILES || page == RESOURCE_SOCKETS ||
+         (page == RESOURCE_LOCATIONS && resources.locations) ||
+         (page == RESOURCE_THREADS && resources.threads) ||
+         (page == RESOURCE_RUNTIME && resources.runtime);
+}
+
 static enum ResourcePage adjacent_resource(enum ResourcePage page,bool reverse) {
-  enum ResourcePage last = resources.locations ? RESOURCE_LOCATIONS : RESOURCE_SOCKETS;
-  if (reverse) return page <= RESOURCE_FILES ? last : page-1;
-  return page == last ? RESOURCE_FILES : page+1;
+  do {
+    if (reverse) page = page <= RESOURCE_FILES ? RESOURCE_RUNTIME : page-1;
+    else page = page == RESOURCE_RUNTIME ? RESOURCE_FILES : page+1;
+  } while (!has_resource_tab(page));
+  return page;
 }
 
 static void start_resources(void) {
@@ -590,12 +624,21 @@ static void start_resources(void) {
     resources.notice = T_proc_gone;
     return;
   }
-  char pid[16], start[24];
+  char pid[16], start[24], tid[16], ticks[24];
   snprintf(pid,sizeof pid,"%u",detail_pid);
   snprintf(start,sizeof start,"%" PRIu64,detail_start);
-  char *mode = resources.page == RESOURCE_FILES ? "files" :
-               resources.page == RESOURCE_SOCKETS ? "sockets" : "locations";
-  char *args[] = {"agenticos-monitor","process-resources",pid,start,mode,"--ui",NULL};
+  static char *const modes[] = {
+    [RESOURCE_FILES]="files", [RESOURCE_SOCKETS]="sockets",
+    [RESOURCE_LOCATIONS]="locations", [RESOURCE_THREADS]="threads", [RESOURCE_RUNTIME]="runtime",
+  };
+  char *mode = resources.page == RESOURCE_THREADS && resources.runtime ? "threads-stamped" : modes[resources.page];
+  char *args[] = {"agenticos-monitor","process-resources",pid,start,mode,"--ui",NULL,NULL,NULL};
+  if (resources.thread) {
+    snprintf(tid,sizeof tid,"%u",resources.thread);
+    snprintf(ticks,sizeof ticks,"%" PRIu64,resources.thread_start);
+    args[6] = tid;
+    args[7] = ticks;
+  }
   pid_t child = monitor_start_cli(args,&resources.fd);
   if (child < 0) {
     resources.notice = T_monitor_unavailable;
@@ -607,17 +650,24 @@ static void start_resources(void) {
   if (fcntl(resources.fd,F_SETFL,O_NONBLOCK)<0) close_resource_stream();
 }
 
-static void open_resources(enum ResourcePage page) {
+static void open_resource_target(enum ResourcePage page,unsigned tid,uint64_t start) {
   stop_resources();
   resources.page = page;
+  resources.thread = tid;
+  resources.thread_start = start;
   if (resources.child > 0) resources.queued = true;
   else start_resources();
   desktop_invalidate();
 }
+static void open_resources(enum ResourcePage page) {
+  open_resource_target(page,0,0);
+}
 
 bool process_view_reload_resources(void) {
   if (resources.page == RESOURCE_NONE) return false;
-  open_resources(resources.page);
+  size_t offset = resources.return_offset;
+  open_resource_target(resources.page,resources.thread,resources.thread_start);
+  resources.return_offset = offset;
   return true;
 }
 
@@ -670,36 +720,20 @@ static bool location_record(char *line) {
   return true;
 }
 
-static bool resource_record(char *line) {
-  if (resources.ended) return false;
-  if (!strncmp(line,"END\t",4)) {
-    const char *state = line+4;
-    if (resources.page == RESOURCE_LOCATIONS &&
-        (strcmp(state,"ok") || !resources.places[LOC_EXE].state || !resources.places[LOC_CWD].state))
-      return false;
-    if (!strcmp(state,"partial")) resources.notice = T_proc_resource_partial;
-    else if (!strcmp(state,"limit")) resources.notice = T_proc_resource_limit;
-    else if (strcmp(state,"ok")) return false;
-    resources.ended = true;
-    return true;
-  }
-  if (!strncmp(line,"E\t",2)) {
-    clear_locations();
-    if (!strcmp(line+2,"changed") || !strcmp(line+2,"gone")) {
-      resources.count = resources.first = 0;
-      resources.notice = !strcmp(line+2,"changed") ? T_proc_signal_changed : T_proc_gone;
-    } else resources.notice = !strcmp(line+2,"permission") ? T_files_permission : T_monitor_unavailable;
-    resources.ended = true;
-    return true;
-  }
-  if (resources.page == RESOURCE_LOCATIONS) return !strncmp(line,"L\t",2) && location_record(line);
-  if (strncmp(line,"R\t",2) || resources.count >= RESOURCE_ROWS) return false;
-  const char *title = line+2;
-  unsigned fd;
-  if (!unsigned_field(&title,'\t',&fd)) return false;
-  char *separator = strchr(title,'\t');
-  if (!separator || separator == title || separator-title >= RESOURCE_CELL ||
-      strlen(separator+1) >= RESOURCE_CELL || strchr(separator+1,'\t')) return false;
+static bool thread_fields(char **text, struct ResourceRow *row) {
+  char *state = strsep(text,"\t"), *cpu = strsep(text,"\t"), *seconds = strsep(text,"\t");
+  if (!state || strlen(state) != 1 || !cpu || strlen(cpu) >= sizeof row->last_cpu ||
+      strspn(cpu,"0123456789") != strlen(cpu) || !seconds || !*seconds ||
+      strlen(seconds) >= sizeof row->cpu_seconds || strspn(seconds,"0123456789.") != strlen(seconds))
+    return false;
+  row->thread_state = *state;
+  strcpy(row->last_cpu,cpu);
+  strcpy(row->cpu_seconds,seconds);
+  return *text != NULL;
+}
+
+static bool append_resource(const struct ResourceRow *row) {
+  if (resources.count == RESOURCE_ROWS) return false;
   if (resources.count == resources.capacity) {
     size_t size = resources.capacity ? resources.capacity*2 : 32;
     struct ResourceRow *rows = realloc(resources.rows,size*sizeof *rows);
@@ -707,12 +741,96 @@ static bool resource_record(char *line) {
     resources.rows = rows;
     resources.capacity = size;
   }
-  *separator++ = 0;
-  struct ResourceRow *row = &resources.rows[resources.count++];
-  row->fd = fd;
-  strcpy(row->title,title);
-  strcpy(row->address,separator);
+  resources.rows[resources.count++] = *row;
   return true;
+}
+
+static bool valid_limit(const char *text) {
+  uint64_t value;
+  return !strcmp(text,"unlimited") || decimal(&text,'\0',UINT64_MAX,&value);
+}
+static bool runtime_record(char *line) {
+  if (!line[0] || line[1] != '\t') return false;
+  struct ResourceRow row = {.kind=line[0]};
+  char *fields = line+2;
+  const char *title = strsep(&fields,"\t");
+  if (!*title || strlen(title) >= RESOURCE_CELL) return false;
+  if (row.kind == 'G') {
+    if (fields || (strcmp(title,"scheduling") && strcmp(title,"limits"))) return false;
+  } else {
+    if (!fields || strlen(fields) >= RESOURCE_CELL) return false;
+    strcpy(row.address,fields);
+    if (row.kind == 'K') {
+      if (strchr(fields,'\t')) return false;
+    } else if (row.kind == 'Q' && !resources.thread) {
+      const char *soft = strsep(&fields,"\t"), *hard = strsep(&fields,"\t");
+      if (!hard || !fields || strchr(fields,'\t') || !valid_limit(soft) || !valid_limit(hard)) return false;
+    } else return false;
+  }
+  strcpy(row.title,title);
+  return append_resource(&row);
+}
+
+static bool resource_record(char *line) {
+  if (resources.ended) return false;
+  if (!strncmp(line,"END\t",4)) {
+    const char *state = line+4;
+    if (resources.page == RESOURCE_LOCATIONS &&
+        (strcmp(state,"ok") || !resources.places[LOC_EXE].state || !resources.places[LOC_CWD].state))
+      return false;
+    if (!strcmp(state,"partial")) resources.notice = resources.page == RESOURCE_RUNTIME ?
+                                                   T_proc_runtime_partial : T_proc_resource_partial;
+    else if (!strcmp(state,"limit")) resources.notice = T_proc_resource_limit;
+    else if (strcmp(state,"ok")) return false;
+    if (resources.page == RESOURCE_THREADS && resources.restore_thread.pid) {
+      for (size_t i = 0; i < resources.count; ++i) {
+        const struct ResourceRow *entry = &resources.rows[i];
+        if (!entry->stamped || entry->id != resources.restore_thread.pid ||
+            entry->thread_start != resources.restore_thread.start) continue;
+        resources.selected = i;
+        resources.first = i > resources.return_offset ? i-resources.return_offset : 0;
+        break;
+      }
+      resources.restore_thread = (struct ProcessIdentity){0};
+    }
+    resources.ended = true;
+    return true;
+  }
+  if (!strncmp(line,"E\t",2)) {
+    clear_locations();
+    if (!strcmp(line+2,"changed") || !strcmp(line+2,"gone")) {
+      resources.count = resources.first = 0;
+      bool changed = !strcmp(line+2,"changed");
+      resources.notice = resources.thread ? (changed ? T_proc_thread_changed : T_proc_thread_gone) :
+                                           (changed ? T_proc_signal_changed : T_proc_gone);
+    } else resources.notice = !strcmp(line+2,"permission") ? T_files_permission : T_monitor_unavailable;
+    resources.ended = true;
+    return true;
+  }
+  if (resources.page == RESOURCE_LOCATIONS) return !strncmp(line,"L\t",2) && location_record(line);
+  if (resources.page == RESOURCE_RUNTIME) return runtime_record(line);
+  bool thread = resources.page == RESOURCE_THREADS;
+  if (strncmp(line,thread ? "T\t" : "R\t",2) || resources.count >= RESOURCE_ROWS) return false;
+  struct ResourceRow row = {0};
+  const char *fields = line+2;
+  if (!unsigned_field(&fields,'\t',&row.id)) return false;
+  char *title = (char *)fields;
+  if (thread && !thread_fields(&title,&row)) return false;
+  char *separator = strchr(title,'\t');
+  if (!separator || separator == title || separator-title >= RESOURCE_CELL) return false;
+  *separator++ = 0;
+  if (thread && resources.runtime) {
+    char *stamp = strchr(separator,'\t');
+    if (!stamp) return false;
+    *stamp++ = 0;
+    const char *ticks = stamp;
+    if (!decimal(&ticks,'\0',UINT64_MAX,&row.thread_start)) return false;
+    row.stamped = true;
+  }
+  if (strlen(separator) >= RESOURCE_CELL || strchr(separator,'\t')) return false;
+  strcpy(row.title,title);
+  strcpy(row.address,separator);
+  return append_resource(&row);
 }
 
 static bool resource_bytes(const char *bytes, size_t length) {
@@ -917,6 +1035,14 @@ bool process_view_back(void) {
     return true;
   }
   if (resources.page != RESOURCE_NONE) {
+    if (resources.thread) {
+      struct ProcessIdentity origin = {resources.thread,resources.thread_start};
+      size_t offset = resources.return_offset;
+      open_resources(RESOURCE_THREADS);
+      resources.restore_thread = origin;
+      resources.return_offset = offset;
+      return true;
+    }
     stop_resources();
     return true;
   }
@@ -1044,6 +1170,34 @@ const char *process_view_location_text(void) {
          resources.places[slot].path : NULL;
 }
 
+static void open_thread_resource(size_t index) {
+  if (index >= resources.count || !resources.rows[index].stamped || !can_inspect(detail_process())) return;
+  unsigned tid = resources.rows[index].id;
+  uint64_t ticks = resources.rows[index].thread_start;
+  size_t offset = index >= resources.first ? index-resources.first : 0;
+  open_resource_target(RESOURCE_RUNTIME,tid,ticks);
+  resources.return_offset = offset;
+}
+
+static bool thread_resource_key(unsigned key,int h) {
+  if (!resources.runtime || !resources.count) return false;
+  size_t chosen = resources.selected < resources.count ? resources.selected : resources.first;
+  if (key == KEY_ENTER || key == KEY_KP_ENTER) {
+    open_thread_resource(chosen);
+    return true;
+  }
+  if (key != KEY_UP && key != KEY_DOWN) return false;
+  if (resources.selected < resources.count)
+    chosen = scroll_step(chosen,resources.count-1,key == KEY_UP ? -1 : 1);
+  resources.selected = chosen;
+  int visible = resource_rows(0,0,h).rows;
+  if (chosen < resources.first) resources.first = chosen;
+  else if (visible > 0 && chosen-resources.first >= (size_t)visible)
+    resources.first = chosen-(size_t)visible+1;
+  desktop_invalidate();
+  return true;
+}
+
 bool process_view_key(unsigned key,bool reverse,int h) {
   if (signal_choice < 0) {
     if (resources.page != RESOURCE_NONE) {
@@ -1052,6 +1206,7 @@ bool process_view_key(unsigned key,bool reverse,int h) {
           open_resources(adjacent_resource(resources.page,key == KEY_LEFT || (key == KEY_TAB && reverse)));
         return true;
       }
+      if (resources.page == RESOURCE_THREADS) return thread_resource_key(key,h);
       return resources.page == RESOURCE_LOCATIONS && location_key(key);
     }
     if (!detail_pid && key == KEY_F6) {
@@ -1141,21 +1296,33 @@ static void draw_signal_status(int x,int right,int h,const struct Process *p) {
   }
 }
 static struct ControlRect resource_button(int left,int right,enum ResourcePage page) {
-  int tabs = resources.locations ? 3 : 2;
+  int tabs = 2+resources.locations+resources.threads+resources.runtime;
+  int column = 0;
+  for (enum ResourcePage before = RESOURCE_FILES; before < page; ++before)
+    if (has_resource_tab(before)) ++column;
   int width = (right-left-8*(tabs-1))/tabs;
   if (width > 170) width = 170;
-  return (struct ControlRect){left+(page-RESOURCE_FILES)*(width+8),52,width,36};
+  return (struct ControlRect){left+column*(width+8),52,width,36};
 }
 
 static void draw_resource_buttons(int x,int right) {
   enum ResourcePage focused = resources.page != RESOURCE_NONE ? resources.page : resources.choice;
-  static const unsigned names[] = {T_proc_resource_files,T_proc_resource_sockets,T_proc_resource_locations};
-  static const enum Icon icons[] = {IC_FILE,IC_CABLE,IC_FOLDER};
-  enum ResourcePage last = resources.locations ? RESOURCE_LOCATIONS : RESOURCE_SOCKETS;
-  for (enum ResourcePage page = RESOURCE_FILES; page <= last; ++page) {
+  static const unsigned names[] = {
+    T_proc_resource_files,T_proc_resource_sockets,T_proc_resource_locations,T_proc_threads,T_proc_runtime
+  };
+  static const enum Icon icons[] = {IC_FILE,IC_CABLE,IC_FOLDER,IC_TREE,IC_SETTINGS};
+  for (enum ResourcePage page = RESOURCE_FILES; page <= RESOURCE_RUNTIME; ++page) {
+    if (!has_resource_tab(page)) continue;
     int i = page-RESOURCE_FILES;
     struct ControlRect r = resource_button(x,right,page);
-    control_action(r.x,r.y,r.w,icons[i],tr(names[i]),focused == page);
+    const char *name = tr(names[i]);
+    if (text_width(name)+36 <= r.w) control_action(r.x,r.y,r.w,icons[i],name,focused == page);
+    else {
+      if (page == RESOURCE_FILES && text_width(name)+10 > r.w) name = tr(T_proc_resource_files_short);
+      if (page == RESOURCE_RUNTIME && text_width(name)+10 > r.w) name = tr(T_proc_runtime_short);
+      control_face(r.x,r.y,r.w,r.h,focused == page);
+      row_label(r.x+5,r.y,r.w-10,r.h,name,focused == page ? PAPER : INK,1,true);
+    }
   }
 }
 
@@ -1207,8 +1374,89 @@ static void draw_locations(int x,int right,bool busy) {
 
 static void draw_process_title(int x,int right,const struct Process *p) {
   char title[144];
-  snprintf(title, sizeof title, "PID %u  %s", detail_pid, p ? p->name : "");
+  if (resources.thread)
+    snprintf(title,sizeof title,"PID %u · TID %u",detail_pid,resources.thread);
+  else
+    snprintf(title, sizeof title, "PID %u  %s", detail_pid, p ? p->name : "");
   control_detail_title(x, right - 36, title, true);
+}
+
+static void draw_thread(const struct ResourceRow *entry,int x,int y,int w) {
+  char cpu[60], activity[RESOURCE_CELL+80];
+  if (*entry->last_cpu)
+    snprintf(cpu,sizeof cpu,"%s s · CPU %s",entry->cpu_seconds,entry->last_cpu);
+  else snprintf(cpu,sizeof cpu,"%s s",entry->cpu_seconds);
+  const char *state = state_text(entry->thread_state);
+  if (*entry->address) snprintf(activity,sizeof activity,"%s · %s",state,entry->address);
+  else snprintf(activity,sizeof activity,"%s",state);
+  int width = text_width(cpu)+3;
+  if (width > w*2/3) width = w*2/3;
+  row_label(x,y,w-width-8,21,entry->title,INK,1,false);
+  row_label(x+w-width,y,width,21,cpu,INK,1,false);
+  row_label(x,y+21,w,21,activity,DIM,1,false);
+}
+
+static const char *runtime_caption(const char *name) {
+  static const struct { const char *key; unsigned title; } labels[] = {
+    {"policy",T_proc_sched_policy}, {"last_cpu",T_proc_sched_last_cpu},
+    {"cpuset",T_proc_sched_cpus}, {"cpu_mask",T_proc_sched_mask},
+    {"rt_priority",T_proc_sched_rt}, {"io_class",T_proc_sched_io}, {"io_level",T_proc_sched_io_level},
+    {"Max cpu time",T_proc_limit_cpu}, {"Max file size",T_proc_limit_file_size},
+    {"Max data size",T_proc_limit_data}, {"Max stack size",T_proc_limit_stack},
+    {"Max core file size",T_proc_limit_core}, {"Max resident set",T_proc_rss},
+    {"Max processes",T_proc_limit_processes}, {"Max open files",T_proc_resource_files},
+    {"Max locked memory",T_proc_limit_locked}, {"Max address space",T_proc_limit_address},
+    {"Max file locks",T_proc_limit_locks}, {"Max pending signals",T_proc_limit_signals},
+    {"Max msgqueue size",T_proc_limit_queue}, {"Max nice priority",T_proc_limit_nice},
+    {"Max realtime priority",T_proc_sched_rt}, {"Max realtime timeout",T_proc_limit_rt_timeout},
+  };
+  for (size_t i = 0; i < sizeof labels/sizeof *labels; ++i)
+    if (!strcmp(labels[i].key,name)) return tr(labels[i].title);
+  return !strcmp(name,"nice") ? "Nice" : name;
+}
+static const char *runtime_value(const char *key,const char *value) {
+  if (!*value) return "—";
+  if (!strcmp(value,"unlimited")) return tr(T_proc_limit_unlimited);
+  if (strcmp(key,"io_class")) return value;
+  if (!strcmp(value,"none")) return tr(T_proc_sched_io_default);
+  if (!strcmp(value,"realtime")) return tr(T_proc_sched_io_rt);
+  if (!strcmp(value,"best-effort")) return tr(T_proc_sched_io_be);
+  if (!strcmp(value,"idle")) return tr(T_proc_idle);
+  if (!strcmp(value,"permission_denied")) return tr(T_files_permission);
+  return tr(T_unknown);
+}
+static void draw_runtime(const struct ResourceRow *entry,struct ControlRect row,size_t index) {
+  int left = row.x+9, values = row.x+row.w*44/100, column = (row.x+row.w-values)/2;
+  if (entry->kind == 'G') {
+    control_face(row.x,row.y+2,row.w,row.h-4,false);
+    bool limits = !strcmp(entry->title,"limits");
+    row_label(left,row.y,values-left-4,row.h,tr(limits ? T_proc_limit_group : T_proc_sched_group),INK,1,false);
+    if (limits) {
+      row_label(values,row.y,column-8,row.h,tr(T_proc_limit_soft),DIM,1,false);
+      row_label(values+column,row.y,column-8,row.h,tr(T_proc_limit_hard),DIM,1,false);
+    }
+    return;
+  }
+  list_view_row_draw(row,false,index%2 != 0);
+  if (entry->kind == 'K') {
+    row_label(left,row.y,values-left-4,row.h,runtime_caption(entry->title),DIM,1,false);
+    row_label(values,row.y,row.x+row.w-values-8,row.h,runtime_value(entry->title,entry->address),INK,1,false);
+    return;
+  }
+  char fields[RESOURCE_CELL];
+  strcpy(fields,entry->address);
+  char *unit = fields;
+  const char *soft = strsep(&unit,"\t"), *hard = strsep(&unit,"\t");
+  if (!hard || !unit) return;
+  if (!strcmp(unit,"bytes")) unit = "B";
+  else if (!strcmp(unit,"seconds")) unit = "s";
+  else if (!strcmp(unit,"us")) unit = "µs";
+  else if (!strcmp(unit,"files") || !strcmp(unit,"processes") ||
+           !strcmp(unit,"locks") || !strcmp(unit,"signals")) unit = "";
+  row_label(left,row.y,values-left-4,*unit ? 22 : row.h,runtime_caption(entry->title),INK,1,false);
+  if (*unit) row_label(left,row.y+21,values-left-4,21,unit,DIM,1,false);
+  row_label(values,row.y,column-8,row.h,runtime_value("",soft),INK,1,false);
+  row_label(values+column,row.y,column-8,row.h,runtime_value("",hard),INK,1,false);
 }
 
 static void draw_resources(int x,int right,int h,const struct Process *p,const struct ScrollBarInput *input) {
@@ -1232,11 +1480,21 @@ static void draw_resources(int x,int right,int h,const struct Process *p,const s
     size_t index = resources.first+(size_t)i;
     const struct ResourceRow *entry = &resources.rows[index];
     struct ControlRect row = list_view_row(list,i);
-    list_view_row_draw(row,false,index%2 != 0);
-    char fd[24];
-    snprintf(fd,sizeof fd,"FD %u",entry->fd);
-    row_label(x+9,row.y,78,row.h,fd,DIM,1,false);
-    if (*entry->address) {
+    if (resources.page == RESOURCE_RUNTIME) {
+      draw_runtime(entry,row,index);
+      continue;
+    }
+    list_view_row_draw(row,resources.selected == index,index%2 != 0);
+    bool thread = resources.page == RESOURCE_THREADS;
+    char id[24];
+    snprintf(id,sizeof id,"%s %u",thread ? "TID" : "FD",entry->id);
+    row_label(x+9,row.y,78,row.h,id,DIM,1,false);
+    if (thread) {
+      int arrow = entry->stamped ? 23 : 0;
+      draw_thread(entry,x+93,row.y,row.w-103-arrow);
+      if (arrow) linux_icon(IC_FORWARD,row.x+row.w-21,row.y+14,14,ACCENT,0);
+    }
+    else if (*entry->address) {
       row_label(x+93,row.y,row.w-103,21,entry->title,INK,1,false);
       row_label(x+93,row.y+21,row.w-103,21,entry->address,DIM,1,false);
     } else row_label(x+93,row.y,row.w-103,row.h,entry->title,INK,1,false);
@@ -1389,8 +1647,11 @@ void process_view_draw(int x, int right, int h, bool waiting, const char *error,
 }
 void process_view_tap(int x, int y, int left, int right, int h) {
   if (detail_pid) {
-    if (y < 48 && x < left + 46) process_view_back();
-    else if (process_view_confirming()) {
+    if (y < 48 && x < left + 46) {
+      process_view_back();
+      return;
+    }
+    if (process_view_confirming()) {
       const struct Process *p = detail_process();
       for (enum SignalChoice choice = SIGNAL_CANCEL; choice < SIGNAL_CHOICES; ++choice) {
         if (signal_enabled(choice,p) && control_contains(choice_button(left,right,choice),x,y)) {
@@ -1398,22 +1659,24 @@ void process_view_tap(int x, int y, int left, int right, int h) {
           break;
         }
       }
-    } else if (can_inspect(detail_process()) &&
-               control_contains(resource_button(left,right,RESOURCE_FILES),x,y)) {
-      if (resources.page != RESOURCE_FILES) open_resources(RESOURCE_FILES);
-    } else if (can_inspect(detail_process()) &&
-               control_contains(resource_button(left,right,RESOURCE_SOCKETS),x,y)) {
-      if (resources.page != RESOURCE_SOCKETS) open_resources(RESOURCE_SOCKETS);
-    } else if (resources.locations && can_inspect(detail_process()) &&
-               control_contains(resource_button(left,right,RESOURCE_LOCATIONS),x,y)) {
-      if (resources.page != RESOURCE_LOCATIONS) open_resources(RESOURCE_LOCATIONS);
-    } else if (resources.page == RESOURCE_LOCATIONS) {
+      return;
+    } else if (can_inspect(detail_process())) {
+      for (enum ResourcePage page = RESOURCE_FILES; page <= RESOURCE_RUNTIME; ++page) {
+        if (!has_resource_tab(page) || !control_contains(resource_button(left,right,page),x,y)) continue;
+        if (resources.page != page || resources.thread) open_resources(page);
+        return;
+      }
+    }
+    if (resources.page == RESOURCE_LOCATIONS) {
       for (int i = 0; i < LOC_COUNT*LOC_ACTIONS; ++i) {
         if (!location_enabled(i) || !control_contains(location_button(left,right,i),x,y)) continue;
         resources.location_focus = i;
         location_action(i);
         break;
       }
+    } else if (resources.page == RESOURCE_THREADS && resources.runtime) {
+      int row = list_view_hit(resource_rows(left,right,h),x,y);
+      if (row >= 0) open_thread_resource(resources.first+(size_t)row);
     } else if (resources.page == RESOURCE_NONE && control_contains(signal_button(left,h),x,y)) open_signal_dialog(true);
     return;
   }

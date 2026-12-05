@@ -3,6 +3,7 @@
 #include "../kernel/system.h"
 #include "font.h"
 #include "display-size.h"
+#include "display-info.h"
 #include "coverage.h"
 #include "audio-control.h"
 #include "activity.h"
@@ -12,12 +13,19 @@
 #include "graphics/damage.h"
 #include "graphics/orb-raster.h"
 #include "monitor-view.h"
+#include "notification-view.h"
 #include "process-view.h"
 #include "files-view.h"
+#include "desktop-open.h"
 #include "surface.h"
 #include "screenshot.h"
+#include "video-view.h"
+#include "media-view.h"
+#include "file-picker.h"
+#include "text-editor.h"
 #include "power.h"
 #include "webview/client.h"
+#include "app-document.h"
 #include "terminal.h"
 #include "vault-view.h"
 #include "windows.h"
@@ -74,6 +82,7 @@ static bool watch_readable, wire_readable = true;
 static uint64_t retry_inputs;
 static void update_inputs(void);
 static bool screen_awake=true,force_present,has_power_key,power_held;
+static enum DisplayFrame last_display_frame;
 static uint8_t received[16384], outgoing[20000];
 static size_t available, pos, pending;
 static BlockDevice disk;
@@ -112,6 +121,24 @@ uint32_t linux_orb_seed(uint32_t fallback) {
 }
 bool linux_orb_available(void) {
   return graphics_device()!=NULL;
+}
+
+struct DisplayInfo linux_display_info(void) {
+  struct DisplayInfo info = {
+    .width=screen.width, .height=screen.height, .output_width=var.xres, .output_height=var.yres,
+    .bits=var.bits_per_pixel, .rotation=(unsigned)angle, .state=graphics_state(),
+    .kind=graphics_device_kind(), .last_frame=last_display_frame, .awake=screen_awake,
+    .device=graphics_device(),
+  };
+  _Static_assert(sizeof info.output > sizeof fix.id,"framebuffer 名稱須以 NUL 結尾");
+  memcpy(info.output,fix.id,sizeof fix.id);
+  return info;
+}
+
+static void record_display_frame(enum DisplayFrame frame) {
+  if (last_display_frame == frame) return;
+  last_display_frame = frame;
+  if (window_content_visible(WIN_DISPLAY)) desktop_invalidate();
 }
 static void trace(const char *s) {
   if (!strncmp(s, "input:", 6))
@@ -163,7 +190,8 @@ static void idle(void) {
   /* 傳輸工作每輪有讀取上限。已進入使用者空間的後續資料不會再次觸發 POLLIN。 */
   bool desktop_active = screen_awake && !power_waiting();
   int webview_fd = desktop_active ? webview_descriptor() : -1;
-  enum { INPUT_WATCH = 2, GRAPHICS = 6, SCREENSHOT = 10, BASE_WAITERS = 11 };
+  enum { INPUT_WATCH = 2, GRAPHICS = 6, SCREENSHOT = 10,
+         OPENER = 16, BASE_WAITERS = OPENER + DESKTOP_OPEN_FDS };
   struct pollfd waiters[BASE_WAITERS + TERMINAL_POLL_FDS + sizeof inputs / sizeof inputs[0]] = {
       {STDIN_FILENO, POLLIN, 0}, {webview_fd, webview_events(), 0},
       {input_watch, POLLIN, 0},
@@ -172,7 +200,11 @@ static void idle(void) {
       {desktop_active ? vault_view_fd() : -1, POLLIN, 0},
       {graphics_event_fd(), POLLIN, 0}, {desktop_active ? files_fd() : -1, POLLIN, 0},
       {process_view_action_fd(), POLLIN, 0}, {process_view_resources_fd(), POLLIN, 0},
-      {screenshot_fd(), screenshot_events(), 0}};
+      {screenshot_fd(), screenshot_events(), 0}, {video_view_fd(), POLLIN, 0}, {file_picker_fd(), POLLIN, 0},
+      {text_editor_fd(), text_editor_events(), 0},
+      {app_document_fd(), app_document_events(), 0},
+      {media_view_fd(), media_view_events(), 0}};
+  desktop_open_waiters(waiters+OPENER);
   size_t first_input = BASE_WAITERS+terminal_waiters(waiters+BASE_WAITERS);
   for (unsigned i = 0; i < input_count; i++)
     waiters[first_input+i] = (struct pollfd){inputs[i].fd, POLLIN, 0};
@@ -181,8 +213,11 @@ static void idle(void) {
   /* 熄屏時只等會被處理的事件，保留輸入裝置重新偵測與臨時對話到期的時限。 */
   unsigned wait_ms = screen_awake ? 80 : 30000;
   if (wait_ms > 80 && (screenshot_saving() || terminal_reap_pending() || process_view_action_pending() ||
-                       process_view_resources_pending())) wait_ms = 80;
+                       process_view_resources_pending() || video_view_reap_pending() || media_view_reap_pending() ||
+                       file_picker_reap_pending() || text_editor_pending() || monitor_service_action_pending() ||
+                       monitor_health_reap_pending())) wait_ms = 80;
   wait_ms = webview_idle_wait(current, wait_ms);
+  wait_ms = desktop_open_wait(current,wait_ms);
   unsigned graphics_ms = graphics_event_wait(current, UINT_MAX, desktop_active);
   if (graphics_ms < wait_ms) wait_ms = graphics_ms;
   if (input_watch < 0 && retry_inputs <= current + wait_ms)
@@ -201,8 +236,16 @@ static void idle(void) {
   /* 分頁與螢幕熄滅時仍須讀取 PTY，避免工作程序卡在輸出。 */
   terminal_poll();
   process_view_poll_action();
+  monitor_poll_service_action();
+  monitor_poll_health_reap();
   process_view_poll_resources();
   screenshot_poll(ready > 0 ? waiters[SCREENSHOT].revents : 0);
+  video_view_poll();
+  media_view_poll();
+  if (ready >= 0)
+    desktop_open_poll(waiters+OPENER,now(),desktop_active && !screen_guard_active());
+  file_picker_poll();
+  text_editor_poll();
 }
 static unsigned axis(int v, struct input_absinfo a, unsigned size) {
   if (v <= a.minimum)
@@ -801,6 +844,7 @@ bool linux_set_screen(bool awake) {
   if (!awake) {
     linux_reset_input_modifiers();
     desktop_release_pointer();
+    notification_banner_clear();
     /* 有些 EFI 或虛擬顯示器接受 blank 卻持續掃描最後一幀。先清除可見範圍。 */
     size_t bytes = var.bits_per_pixel / 8;
     uint8_t *row = panel + (size_t)var.yoffset * fix.line_length + var.xoffset * bytes;
@@ -876,10 +920,10 @@ static void *animate_during_setup(void *unused) {
     poll(NULL, 0, (int)boot_splash_wait(now(), 50));
   return NULL;
 }
-struct ActivityScale { unsigned x, y, bytes; };
+struct ActivityScale { unsigned x, y, bytes, bar; };
 static void present_activity_pixel(unsigned x, unsigned y, void *data) {
   const struct ActivityScale *scale = data;
-  y += LINUX_STATUS_HEIGHT;
+  y += scale->bar;
   size_t offset = (size_t)y * screen.stride + x;
   uint32_t rgb = linux_display_pixel(x, y);
   uint32_t native = channel(rgb >> 16, var.red) | channel((rgb >> 8) & 255, var.green)
@@ -898,7 +942,8 @@ bool linux_surface_activity_frame(void) {
   if (graphics_device()) {
     struct DamageRegions source = activity_regions();
     if (!source.count) return false;
-    for (unsigned i = 0; i < source.count; i++) source.areas[i].y += LINUX_STATUS_HEIGHT;
+    const unsigned bar = linux_desktop_bar_height();
+    for (unsigned i = 0; i < source.count; i++) source.areas[i].y += bar;
     linux_surface_changed(&source);
     return true;
   }
@@ -906,10 +951,11 @@ bool linux_surface_activity_frame(void) {
   if (force_present || !previous.screen || previous.width != screen.width ||
       previous.height != screen.height || panel_w % screen.width || panel_h % screen.height ||
       !bytes || bytes > 4) return false;
-  struct ActivityScale scale = {panel_w/screen.width, panel_h/screen.height, bytes};
+  struct ActivityScale scale = {panel_w/screen.width,panel_h/screen.height,bytes,linux_desktop_bar_height()};
   wait_for_panel();
   activity_visit_pixels(present_activity_pixel, &scale);
   commit_panel(true);
+  record_display_frame(DISPLAY_SOFTWARE_FRAME);
   return true;
 }
 
@@ -1009,7 +1055,7 @@ static void surface_frame(bool animation_only, const struct DamageRegions *sourc
                              (var.green.offset << 4) | var.green.length,
                              (var.blue.offset << 4) | var.blue.length,
                              (var.transp.offset << 4) | var.transp.length},
-                            LINUX_STATUS_HEIGHT,
+                            linux_desktop_bar_height(),
                             0,
                             0, 0, 0, 0, 0,{0}};
   linux_orb_frame(&frame.orb);
@@ -1102,6 +1148,7 @@ static void surface_frame(bool animation_only, const struct DamageRegions *sourc
   last_gpu_frame = gpu;
   uint64_t pan_ms = profile_frames ? now() : 0;
   bool async_pan = commit_panel(gpu && !first && !waking);
+  record_display_frame(gpu ? DISPLAY_VULKAN_FRAME : DISPLAY_SOFTWARE_FRAME);
   uint64_t pan_submit_ms = profile_frames ? now() - pan_ms : 0;
   if(first || waking)light_panel();
   if (first) {
@@ -1224,5 +1271,6 @@ int main(int argc, char **argv) {
   if (started_player)
     pthread_join(player, NULL);
   screen_guard_restore();
+  desktop_open_start();
   desktop(&screen);
 }

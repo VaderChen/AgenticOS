@@ -11,14 +11,25 @@ static size_t devices = 731;
 static int started, closed;
 static bool bad;
 static bool many_groups;
+static unsigned exported, folder_opens;
+static bool bad_report;
 static int gate[2];
 static const int width = 720, height = 310;
 static uint64_t tick;
 static uint64_t test_clock(void) { return tick; }
 const Hardware hal = {.millis=test_clock};
+unsigned desktop_locale(void) { return 1; }
+
+void files_open_directory(const char *path) {
+  assert(!strcmp(path,"/home/test/Documents/AgenticOS Reports"));
+  ++folder_opens;
+}
 
 pid_t monitor_start_cli(char *const args[], int *out) {
-  assert(!strcmp(args[1], "hardware") && !strcmp(args[2], "--ui-events") && !args[3]);
+  assert(!strcmp(args[1], "hardware"));
+  bool save = !strcmp(args[2],"--save-report");
+  if (save) assert(!strcmp(args[3],"zh-TW") && !args[4]);
+  else assert(!strcmp(args[2], "--ui-events") && !args[3]);
   int pair[2];
   assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
   pid_t pid = fork();
@@ -27,6 +38,10 @@ pid_t monitor_start_cli(char *const args[], int *out) {
     close(pair[0]);
     FILE *stream = fdopen(pair[1], "w");
     if (!stream) _exit(2);
+    if (save) {
+      fputs(bad_report ? "/home/test/incomplete.md" : "/home/test/Documents/AgenticOS Reports/Hardware_test.md\n",stream);
+      _exit(fclose(stream) ? 1 : 0);
+    }
     fputs("bus\tid\tname\thardware_version\tfirmware_version\tdriver\tdriver_version\n", stream);
     for (size_t i = 0; i < devices; ++i) {
       char bus[40];
@@ -40,7 +55,8 @@ pid_t monitor_start_cli(char *const args[], int *out) {
   }
   close(pair[1]);
   *out = pair[0];
-  ++started;
+  if (save) ++exported;
+  else ++started;
   return pid;
 }
 const char *tr(unsigned id) {
@@ -113,6 +129,26 @@ int main(void) {
   tap_category(category("usb"));
   assert(list_count()==devices-512 && selected==first_device());
   check_list(512,731);
+  struct ControlRect export_button = report_button(width-12);
+  hardware_tap(export_button.x+10,export_button.y+10,width,height);
+  assert(exporting && exported == 1);
+  hardware_key(KEY_F5,true);
+  assert(started == 1);
+  hardware_draw(width,height);
+  assert(animations == 2);
+  finish();
+  assert(!exporting && !export_failed && shown.count == devices && list_count() == devices-512);
+  assert(!strcmp(report_path,"/home/test/Documents/AgenticOS Reports/Hardware_test.md"));
+  struct ControlRect folder = report_folder_button(width-12,height);
+  hardware_tap(folder.x+8,folder.y+8,width,height);
+  assert(folder_opens == 1);
+  hardware_key(KEY_F7,true);
+  assert(folder_opens == 2);
+  bad_report = true;
+  hardware_key(KEY_F6,true);
+  finish();
+  assert(exported == 2 && export_failed && !report_path[0] && shown.count == devices);
+  bad_report = false;
   hardware_key(KEY_DOWN,true); hardware_key(KEY_ENTER,true);
   assert(detail && !strcmp(shown.rows[selected].field[IDENTIFIER],"device-513"));
   hardware_key(KEY_F5,true); finish();

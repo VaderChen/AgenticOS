@@ -72,6 +72,8 @@ mod swap_status;
 #[cfg(target_os = "linux")]
 #[path = "agenticos-monitor/thermal_status.rs"]
 mod thermal_status;
+#[path = "agenticos-monitor/power_supply.rs"]
+mod power_supply;
 #[path = "agenticos-monitor/system_io.rs"]
 mod system_io;
 #[cfg(target_os = "linux")]
@@ -81,6 +83,7 @@ mod tcp_activity;
 #[path = "agenticos-monitor/udp_activity.rs"]
 mod udp_activity;
 use agenticos::monitor::{self, Metric, Protocol, Target, local::Sampler};
+use agenticos::monitor::{service_log, services::{self, Manager as ServiceManager}};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     borrow::Cow,
@@ -403,53 +406,165 @@ fn cpu_leaders(procfs: &Path, between_samples: impl FnOnce()) -> Result<Vec<Proc
     Ok(top)
 }
 
-#[derive(serde::Serialize)]
-struct PowerSupply {
-    name: String,
-    #[serde(rename = "type")]
-    kind: String,
-    scope: Option<String>,
-    status: Option<String>,
-    capacity_percent: Option<u8>,
-    online: Option<bool>,
-    present: Option<bool>,
+fn list_services(args: &[String]) -> Result<()> {
+    let mut filter = None;
+    let mut json = false;
+    for arg in args {
+        match arg.as_str() {
+            "--json" if !json => json = true,
+            value if !value.starts_with('-') && filter.is_none() => filter = Some(value),
+            _ => bail!("用法：agenticos-monitor services [服務名稱] [--json]"),
+        }
+    }
+    let manager = ServiceManager::detect().context("未偵測到支援的系統服務管理器")?;
+    let mut rows = services::snapshot(manager)?;
+    if let Some(filter) = filter {
+        rows.retain(|s| s.name == filter || s.name.strip_suffix(".service") == Some(filter));
+        ensure!(!rows.is_empty(), "找不到指定的服務");
+    }
+    if json {
+        println!("{}", serde_json::json!({"manager":manager,"services":rows}));
+    } else {
+        for row in rows {
+            let config = row.configuration.map_or_else(|| "?".into(), |scopes| scopes.join(", "));
+            println!("{}\t{}\t{}\t{}", clean(&row.name), row.state.as_str(), clean(&config), clean(&row.detail));
+        }
+    }
+    Ok(())
 }
 
-fn power_supplies(root: &Path) -> Result<Vec<PowerSupply>> {
-    let mut supplies = Vec::new();
-    let entries = match fs::read_dir(root) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(supplies),
-        Err(e) => return Err(e.into()),
-    };
-    for entry in entries {
-        let entry = entry?;
-        let read = |name| {
-            fs::read_to_string(entry.path().join(name))
-                .ok()
-                .map(|s| clean(s.trim()).into_owned())
-                .filter(|s| !s.is_empty())
-        };
-        let flag = |name| match read(name).as_deref() {
-            Some("1") => Some(true),
-            Some("0") => Some(false),
-            _ => None,
-        };
-        let Some(kind) = read("type") else { continue };
-        supplies.push(PowerSupply {
-            name: clean(&entry.file_name().to_string_lossy()).into_owned(),
-            kind,
-            capacity_percent: read("capacity")
-                .and_then(|s| s.parse().ok())
-                .filter(|&n| n <= 100),
-            online: flag("online"),
-            present: flag("present"),
-            scope: read("scope"),
-            status: read("status"),
-        });
+fn service_events(watch: bool) -> Result<()> {
+    loop {
+        println!("BEGIN");
+        io::stdout().flush()?;
+        if let Some(manager) = ServiceManager::detect() {
+            match services::snapshot(manager) {
+                Ok(rows) => {
+                    for row in rows {
+                        // 避免清單更新、名稱超出顯示欄位時把詳細資料指向其他服務。
+                        let name = clean(&row.name);
+                        let service_id = services::view_id(&row.name);
+                        let config = row.configuration.map_or_else(|| "?".into(), |scopes| scopes.join(", "));
+                        println!("M\tservice\t{name}\t{}\t{}\t{}\t{}\t{}\t{}",
+                                 clean(&config), service_id, row.state.as_str(), manager.label(),
+                                 clean(&row.detail), if services::controllable(manager, &row.name) { "manage" } else { "" });
+                    }
+                    println!("END");
+                }
+                Err(error) => println!("ERR\t{}",clean(&error.to_string())),
+            }
+        } else {
+            println!("ERR\tservice_manager_unavailable");
+        }
+        io::stdout().flush()?;
+        if !watch { return Ok(()); }
+        std::thread::sleep(Duration::from_secs(5));
     }
-    supplies.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(supplies)
+}
+
+fn service_log_events(id: &str, lines: usize) -> Result<()> {
+    // 以清單內的識別碼取得原始服務名稱，長名稱不受畫面欄位寬度影響。
+    let read = || {
+        let manager = ServiceManager::detect().context("未偵測到支援的系統服務管理器")?;
+        let service = services::service_for_id(manager, id)?;
+        service_log::read(&service.name, lines, None, None)
+    };
+    match read() {
+        Ok(report) => write_log_events(io::stdout().lock(), &report.stdout, report.scan_limited)?,
+        Err(error) => println!("ERR\t{}", clean(&error.to_string())),
+    }
+    Ok(())
+}
+
+fn write_log_events(mut out: impl Write, log: &str, source_limited: bool) -> io::Result<()> {
+    const CLIPBOARD_LIMIT: usize = 16 * 1024;
+    // 保留尾端供完整複製，另留位置給沒有換行結尾的最後一列。
+    let bytes = log.len() + usize::from(!log.is_empty() && !log.ends_with('\n'));
+    let limited = bytes > CLIPBOARD_LIMIT;
+    let mut start = bytes.saturating_sub(CLIPBOARD_LIMIT);
+    while !log.is_char_boundary(start) {
+        start += 1;
+    }
+    let mut recent = &log[start..];
+    if limited && log.as_bytes()[start - 1] != b'\n'
+        && let Some((_, rest)) = recent.split_once('\n')
+        && !rest.is_empty()
+    {
+        recent = rest;
+    }
+    for line in recent.lines() {
+        // 每一段皆有資料前綴，日誌內容無法被當成控制訊框。
+        let clean = line.replace(char::is_control, " ");
+        let mut text = clean.as_str();
+        while !text.is_empty() {
+            let mut end = text.len().min(1024);
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            writeln!(out, "L\t{}", &text[..end])?;
+            text = &text[end..];
+        }
+        writeln!(out, "N")?;
+    }
+    writeln!(out, "END\t{}", u8::from(source_limited || limited))?;
+    out.flush()
+}
+
+#[cfg(target_os = "linux")]
+fn kernel_log_line(entry: &monitor::kernel_log::Entry) -> String {
+    let time = entry.since_boot_us.map_or_else(
+        || "—".into(),
+        |us| format!("{}.{:06}", us / 1_000_000, us % 1_000_000),
+    );
+    let tail = if entry.message_truncated { "…" } else { "" };
+    format!("{time}\t{}\t{}{tail}", entry.level, entry.message)
+}
+
+#[cfg(target_os = "linux")]
+fn kernel_log_events(report: Result<monitor::kernel_log::Report>) -> Result<()> {
+    match report {
+        Ok(report) => {
+            use std::fmt::Write as _;
+            let mut text = String::new();
+            for entry in &report.entries {
+                writeln!(text, "{}", kernel_log_line(entry))?;
+            }
+            write_log_events(io::stdout().lock(), &text, report.more_matches)?;
+        }
+        Err(error) => {
+            let code = match error.downcast_ref::<io::Error>().map(io::Error::kind) {
+                Some(io::ErrorKind::PermissionDenied) => "permission",
+                Some(_) => "unavailable",
+                None => "invalid_filter",
+            };
+            println!("ERR\t{code}");
+        }
+    }
+    Ok(())
+}
+
+fn read_service_log(args: &[String]) -> Result<()> {
+    const USAGE: &str = "用法：agenticos-monitor service-log 服務名稱 [行數] [--json]";
+    let service = args.first().filter(|service| !service.starts_with('-')).context(USAGE)?;
+    let (json, ui, rest) = match args.last().map(String::as_str) {
+        Some("--json") => (true, false, &args[1..args.len()-1]),
+        Some("--ui-events") => (false, true, &args[1..args.len()-1]),
+        _ => (false, false, &args[1..]),
+    };
+    let lines = match rest {
+        [] => service_log::MAX_LINES,
+        [count] => count.parse().context(USAGE)?,
+        _ => bail!("{USAGE}"),
+    };
+    if ui { return service_log_events(service, lines); }
+    let report = service_log::read(service, lines, None, None)?;
+    if json {
+        println!("{}", serde_json::to_string(&report)?);
+    } else {
+        let printable = report.stdout.replace(|c: char| c.is_control() && c != '\n' && c != '\t', " ");
+        print!("{printable}");
+    }
+    Ok(())
 }
 
 fn main_result() -> Result<()> {
@@ -518,6 +633,21 @@ fn main_result() -> Result<()> {
     }
     let args: Vec<_> = env::args().skip(1).collect();
     let op = args.first().map(String::as_str).unwrap_or("read");
+    if op == "services" {
+        return list_services(&args[1..]);
+    }
+    if op == "service-log" {
+        return read_service_log(&args[1..]);
+    }
+    #[cfg(target_os = "linux")]
+    if op == "service-control" {
+        let (action, target, by_id) = match &args[1..] {
+            [action, name] => (action, name, false),
+            [action, id, flag] if flag == "--id" => (action, id, true),
+            _ => bail!("用法：agenticos-monitor service-control start|stop|restart 服務名稱"),
+        };
+        return services::control(action, target, by_id);
+    }
     #[cfg(target_os = "linux")]
     if op == "volumes" {
         let json = args.get(1).is_some_and(|s| s == "--json");
@@ -581,6 +711,10 @@ fn main_result() -> Result<()> {
     #[cfg(target_os = "linux")]
     if op == "process-locations" {
         return process_resources::print_locations(&args[1..]);
+    }
+    #[cfg(target_os = "linux")]
+    if op == "process-limits" {
+        return process_resources::print_limits(&args[1..]);
     }
     #[cfg(target_os = "linux")]
     if op == "process-sockets" {
@@ -830,12 +964,14 @@ fn main_result() -> Result<()> {
     }
     #[cfg(target_os = "linux")]
     if op == "scheduling" {
-        let json = args.get(2).is_some_and(|s| s == "--json");
+        let json = args.last().is_some_and(|s| s == "--json");
+        let fields = &args[1..args.len()-usize::from(json)];
         ensure!(
-            args.len() == 2 + usize::from(json),
-            "用法：agenticos-monitor scheduling PID或TID [--json]"
+            (1..=2).contains(&fields.len()),
+            "用法：agenticos-monitor scheduling PID或TID [START_TICKS] [--json]"
         );
-        return scheduling::print(&args[1], json);
+        let expected = fields.get(1).map(|ticks| ticks.parse::<u64>()).transpose()?;
+        return scheduling::print(&fields[0], expected, json);
     }
     #[cfg(target_os = "linux")]
     if op == "process-signal" {
@@ -907,21 +1043,7 @@ fn main_result() -> Result<()> {
     }
     #[cfg(target_os = "linux")]
     if op == "process-memory" {
-        let json = args.get(2).is_some_and(|s| s == "--json");
-        ensure!(
-            args.len() == 2 + usize::from(json),
-            "用法：agenticos-monitor process-memory PID [--json]"
-        );
-        let memory = monitor::process_memory::read(&args[1])?;
-        if json {
-            println!("{}", serde_json::to_string(&memory)?);
-        } else {
-            println!("PID {}（{}）\n記憶體分類\tKiB", memory.pid, memory.source);
-            for (label, n) in memory.rows() {
-                println!("{label}\t{n}");
-            }
-        }
-        return Ok(());
+        return process_resources::print_memory(&args[1..]);
     }
     if op == "process" {
         let json = args.get(2).is_some_and(|s| s == "--json");
@@ -1005,7 +1127,8 @@ fn main_result() -> Result<()> {
     #[cfg(target_os = "linux")]
     if op == "kernel-log" {
         let json = args.last().is_some_and(|s| s == "--json");
-        let fields = &args[1..args.len() - usize::from(json)];
+        let ui = args.last().is_some_and(|s| s == "--ui-events");
+        let fields = &args[1..args.len() - usize::from(json || ui)];
         ensure!(
             fields.len() <= 3,
             "用法：agenticos-monitor kernel-log [關鍵字] [all|warning|error] [筆數] [--json]"
@@ -1014,7 +1137,11 @@ fn main_result() -> Result<()> {
             fields.first().map_or("", String::as_str),
             fields.get(1).map_or("warning", String::as_str),
             fields.get(2).map_or("30", String::as_str),
-        )?;
+        );
+        if ui {
+            return kernel_log_events(report);
+        }
+        let report = report?;
         if json {
             println!("{}", serde_json::to_string(&report)?);
         } else if report.entries.is_empty() {
@@ -1022,18 +1149,27 @@ fn main_result() -> Result<()> {
         } else {
             println!("開機後秒數\t等級\t訊息");
             for entry in report.entries {
-                let time = entry.since_boot_us.map_or_else(
-                    || "—".into(),
-                    |us| format!("{}.{:06}", us / 1_000_000, us % 1_000_000),
-                );
-                let tail = if entry.message_truncated { "…" } else { "" };
-                println!("{time}\t{}\t{}{tail}", entry.level, entry.message);
+                println!("{}", kernel_log_line(&entry));
             }
             if report.more_matches {
                 println!("這次擷取的日誌中還有較早的符合項目");
             }
         }
         return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    if op == "memory-status" {
+        let json = match &args[1..] {
+            [] => false,
+            [flag] if flag == "--json" => true,
+            _ => bail!("用法  agenticos-monitor memory-status [--json]"),
+        };
+        let status = monitor::memory::read()?;
+        if json {
+            println!("{}", serde_json::to_string(&status)?);
+            return Ok(());
+        }
+        return display(&status.metrics(), "");
     }
     #[cfg(target_os = "linux")]
     if op == "swap-status" {
@@ -1134,35 +1270,7 @@ fn main_result() -> Result<()> {
     }
     if op == "power" {
         ensure!(cfg!(target_os = "linux"), "供電查詢需要 Linux sysfs");
-        ensure!(
-            args.len() == 1 || (args.len() == 2 && args[1] == "--json"),
-            "用法：agenticos-monitor power [--json]"
-        );
-        let rows = power_supplies(Path::new("/sys/class/power_supply"))?;
-        if args.len() == 2 {
-            println!("{}", serde_json::to_string(&rows)?);
-        } else {
-            println!("NAME\tTYPE\tSCOPE\tCAPACITY\tSTATUS\tONLINE\tPRESENT");
-            let flag = |b| match b {
-                Some(true) => "yes",
-                Some(false) => "no",
-                None => "-",
-            };
-            for r in rows {
-                println!(
-                    "{}\t{}\t{}\t{}\t{}\t{}\t{}",
-                    r.name,
-                    r.kind,
-                    r.scope.as_deref().unwrap_or("-"),
-                    r.capacity_percent
-                        .map_or_else(|| "-".into(), |n| format!("{n}%")),
-                    r.status.as_deref().unwrap_or("-"),
-                    flag(r.online),
-                    flag(r.present)
-                );
-            }
-        }
-        return Ok(());
+        return power_supply::print(&args[1..]);
     }
     if op == "processes" {
         let options = &args[1..];
@@ -1200,10 +1308,35 @@ fn main_result() -> Result<()> {
     }
     if op == "hardware" {
         let format = args.get(1).map(String::as_str).unwrap_or("");
+        let report = matches!(format, "--markdown" | "--save-report");
+        let max_args = if report { 3 } else { 2 };
         ensure!(
-            args.len() <= 2 && matches!(format, "" | "--json" | "--ui" | "--ui-events"),
-            "用法：agenticos-monitor hardware [--json|--ui|--ui-events]"
+            args.len() <= max_args
+                && (report || matches!(format, "" | "--json" | "--ui" | "--ui-events")),
+            "用法  agenticos-monitor hardware [--json|--ui|--ui-events|--markdown [語言]|--save-report [語言]]"
         );
+        if report {
+            let language = args.get(2).map(String::as_str).unwrap_or("zh-TW");
+            ensure!(agenticos::LANGUAGES.contains(&language), "硬體報告語言不符");
+            let rows = agenticos::hardware::collect()?;
+            let now = chrono::Utc::now();
+            if format == "--markdown" {
+                let mut out = io::BufWriter::new(io::stdout().lock());
+                agenticos::hardware::write_report(&mut out, &rows, language, now)?;
+                out.flush()?;
+            } else {
+                #[cfg(target_os = "linux")]
+                {
+                    let mut data = Vec::new();
+                    agenticos::hardware::write_report(&mut data, &rows, language, now)?;
+                    let path = agenticos::plans::report::save_hardware_report(&data)?;
+                    println!("{}", path.display());
+                }
+                #[cfg(not(target_os = "linux"))]
+                bail!("硬體報告儲存需要 Linux");
+            }
+            return Ok(());
+        }
         let mut out = io::BufWriter::new(io::stdout().lock());
         let write_device = |out: &mut dyn Write, d: &agenticos::hardware::Device| {
             writeln!(
@@ -1264,13 +1397,13 @@ fn main_result() -> Result<()> {
         "--help" | "-h" => {
             #[cfg(target_os = "linux")]
             println!(
-                "agenticos-monitor dns-config [--json]\nagenticos-monitor thermal-status [zones|trips|cooling|bindings|hwmon [CURSOR]] [--json]\nagenticos-monitor network-link [--interface IFACE | --cursor N] [--json]"
+                "agenticos-monitor dns-config [--json]\nagenticos-monitor thermal-status [zones|trips|cooling|bindings|hwmon|fans [CURSOR]] [--json]\nagenticos-monitor network-link [--interface IFACE | --cursor N] [--json]"
             );
             println!("agenticos-monitor storage-health [all|nvmeN|mmcblkN [CURSOR]] [--json]");
             #[cfg(target_os = "linux")]
             println!("agenticos-monitor process-signal PID START_TICKS term|kill|stop|cont");
             #[cfg(target_os = "linux")]
-            println!("agenticos-monitor process-locations PID [START_TICKS] [--json]");
+            println!("agenticos-monitor process-locations PID [START_TICKS] [--json]\nagenticos-monitor process-limits PID [START_TICKS] [--json]");
             #[cfg(target_os = "linux")]
             println!("agenticos-monitor mount-path MOUNT_ID\nagenticos-monitor volumes [--json]\nagenticos-monitor unmount-volume MOUNT_ID PATH");
             #[cfg(target_os = "linux")]
@@ -1279,11 +1412,16 @@ fn main_result() -> Result<()> {
             );
             #[cfg(target_os = "linux")]
             println!(
-                "agenticos-monitor file-handles [--json]\nagenticos-monitor mount-policy PATH [--json]\nagenticos-monitor filesystem-capacity PATH [--json]\nagenticos-monitor disk-latency DEVICE [--json]\nagenticos-monitor kvm [--json]\nagenticos-monitor cpu-cgroup [--json]\nagenticos-monitor io-cgroup [PID|self] [CURSOR] [--json]\nagenticos-monitor memory-cgroup [PID|self] [--json]\nagenticos-monitor cgroup-pressure [PID|self] [--sample] [--json]\nagenticos-monitor memory-reclaim [--json]\nagenticos-monitor top-io [--json]\nagenticos-monitor open-files PID [CURSOR] [--json]\nagenticos-monitor deleted-files PID [CURSOR] [--json]\nagenticos-monitor process-sockets PID [CURSOR] [--json]\nagenticos-monitor threads PID [CURSOR] [--json]\nagenticos-monitor namespaces PID [--json]\nagenticos-monitor cgroups PID [--json]\nagenticos-monitor scheduling PID或TID [--json]\nagenticos-monitor process-memory PID [--json]\nagenticos-monitor process-tree PID ancestors|descendants [CURSOR] [--json]"
+                "agenticos-monitor file-handles [--json]\nagenticos-monitor mount-policy PATH [--json]\nagenticos-monitor filesystem-capacity PATH [--json]\nagenticos-monitor disk-latency DEVICE [--json]\nagenticos-monitor kvm [--json]\nagenticos-monitor cpu-cgroup [--json]\nagenticos-monitor io-cgroup [PID|self] [CURSOR] [--json]\nagenticos-monitor memory-cgroup [PID|self] [--json]\nagenticos-monitor cgroup-pressure [PID|self] [--sample] [--json]\nagenticos-monitor memory-reclaim [--json]\nagenticos-monitor top-io [--json]\nagenticos-monitor open-files PID [CURSOR] [--json]\nagenticos-monitor deleted-files PID [CURSOR] [--json]\nagenticos-monitor process-sockets PID [CURSOR] [--json]\nagenticos-monitor threads PID [CURSOR] [--json]\nagenticos-monitor namespaces PID [--json]\nagenticos-monitor cgroups PID [--json]\nagenticos-monitor scheduling PID或TID [START_TICKS] [--json]\nagenticos-monitor process-memory PID [START_TICKS] [--json]\nagenticos-monitor process-tree PID ancestors|descendants [CURSOR] [--json]"
             );
             println!(
-                "agenticos-monitor net-counters [--json]\nagenticos-monitor sensors [--json]\nagenticos-monitor pressure\nagenticos-monitor power [--json]\nagenticos-monitor process PID [--json]\nagenticos-monitor processes [--cpu] [--json]\nagenticos-monitor hardware [--json|--ui|--ui-events]\nagenticos-monitor read|watch [local|NAME] [--json|--ui-events]\nagenticos-monitor read|watch local --processes|--disks|--network --ui-events\nagenticos-monitor inventory NAME [--json|--ui-events]\nagenticos-monitor watch NAME --inventory [--json|--ui-events]\nagenticos-monitor list\nagenticos-monitor add redfish NAME HTTPS_ORIGIN USER [--ca PEM]\nagenticos-monitor add ipmi NAME HOST[:PORT] USER [--cipher 17|3]\nagenticos-monitor remove NAME"
+                "agenticos-monitor net-counters [--json]\nagenticos-monitor sensors [--json]\nagenticos-monitor pressure\nagenticos-monitor power [--health] [--json]\nagenticos-monitor process PID [--json]\nagenticos-monitor processes [--cpu] [--json]\nagenticos-monitor hardware [--json|--ui|--ui-events|--markdown [語言]|--save-report [語言]]\nagenticos-monitor read|watch [local|NAME] [--json|--ui-events]\nagenticos-monitor read|watch local --processes|--disks|--network --ui-events\nagenticos-monitor inventory NAME [--json|--ui-events]\nagenticos-monitor watch NAME --inventory [--json|--ui-events]\nagenticos-monitor list\nagenticos-monitor add redfish NAME HTTPS_ORIGIN USER [--ca PEM]\nagenticos-monitor add ipmi NAME HOST[:PORT] USER [--cipher 17|3]\nagenticos-monitor remove NAME"
             );
+            println!("agenticos-monitor services [SERVICE] [--json]\nagenticos-monitor service-log SERVICE [LINES] [--json]\nagenticos-monitor read|watch local --services --ui-events");
+            #[cfg(target_os = "linux")]
+            println!("agenticos-monitor service-control start|stop|restart SERVICE");
+            #[cfg(target_os = "linux")]
+            println!("agenticos-monitor memory-status [--json]\nagenticos-monitor read|watch local --memory --ui-events");
             return Ok(());
         }
         _ => bail!("未知指令，請使用 --help"),
@@ -1302,13 +1440,13 @@ fn main_result() -> Result<()> {
     let inventory = op == "inventory" || args.iter().any(|v| v == "--inventory");
     let pages: Vec<_> = args
         .iter()
-        .filter(|s| matches!(s.as_str(), "--processes" | "--disks" | "--network"))
+        .filter(|s| matches!(s.as_str(), "--processes" | "--disks" | "--network" | "--services" | "--memory"))
         .collect();
     let page = pages.first().map(|s| s.as_str());
     ensure!(
         pages.len() <= 1
             && (page.is_none() || (name == "local" && !inventory && format == "--ui-events")),
-        "用法：agenticos-monitor read|watch local --processes|--disks|--network --ui-events"
+        "用法  agenticos-monitor read|watch local --processes|--disks|--network|--services|--memory --ui-events"
     );
     ensure!(
         !inventory || name != "local",
@@ -1324,7 +1462,10 @@ fn main_result() -> Result<()> {
     if page == Some("--processes") {
         return activity::run(op == "watch");
     }
-    if let Some(view) = page {
+    if page == Some("--services") {
+        return service_events(op == "watch");
+    }
+    if let Some(view @ ("--disks" | "--network")) = page {
         return system_io::run(view == "--disks", op == "watch");
     }
     let t = if name == "local" {
@@ -1337,10 +1478,22 @@ fn main_result() -> Result<()> {
     loop {
         let streaming = format == "--ui-events";
         let rows = if streaming {
-            println!("BEGIN");
+            println!("{}", if page == Some("--memory") { "BEGIN\tmemory" } else { "BEGIN" });
             let mut callback = |index, row: &Metric| ui_metric(row, true, Some(index));
             if let Some(t) = &t {
                 t.visit(inventory, &mut callback)
+            } else if page == Some("--memory") {
+                #[cfg(target_os = "linux")]
+                {
+                    monitor::memory::read().map(|report| {
+                        for (index, row) in report.metrics().iter().enumerate() {
+                            callback(index, row);
+                        }
+                        Vec::new()
+                    })
+                }
+                #[cfg(not(target_os = "linux"))]
+                bail!("記憶體頁需要 Linux");
             } else if first {
                 sampler.initial_visit(&mut callback)
             } else {
@@ -1382,6 +1535,25 @@ fn main() {
 #[cfg(test)]
 mod process_tests {
     use super::*;
+    #[test]
+    fn log_events_fit_clipboard_and_keep_control_frames_distinct() -> Result<()> {
+        let mut wire = Vec::new();
+        let text = format!("{}\nERR\tpermission\n{}", "磁碟".repeat(3000), "韌體".repeat(2000));
+        write_log_events(&mut wire, &text, false)?;
+        let wire = String::from_utf8(wire)?;
+        let mut body = String::new();
+        for line in wire.lines() {
+            match line {
+                "END\t1" => break,
+                "N" => body.push('\n'),
+                _ => body.push_str(line.strip_prefix("L\t").context("日誌資料缺少前綴")?),
+            }
+        }
+        assert!(wire.ends_with("END\t1\n"));
+        assert_eq!(body, format!("ERR permission\n{}\n", "韌體".repeat(2000)));
+        assert!(body.len() <= 16 * 1024);
+        Ok(())
+    }
     #[test]
     fn proc_text_reads_to_eof_and_reuses_buffer() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -1434,27 +1606,6 @@ mod process_tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].pid, 10);
         assert!(rows[0].cpu_percent > 0.0);
-        Ok(())
-    }
-    #[test]
-    fn power_supply_attributes_are_optional() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        assert!(power_supplies(&dir.path().join("missing"))?.is_empty());
-        let usb = dir.path().join("USB");
-        fs::create_dir(&usb)?;
-        fs::write(usb.join("type"), "USB\n")?;
-        fs::write(usb.join("online"), "0\n")?;
-        let bat = dir.path().join("BAT");
-        fs::create_dir(&bat)?;
-        fs::write(bat.join("type"), "Battery\n")?;
-        fs::write(bat.join("capacity"), "0\n")?;
-        let rows = power_supplies(dir.path())?;
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].capacity_percent, Some(0));
-        assert_eq!(rows[0].online, None);
-        assert_eq!(rows[1].online, Some(false));
-        fs::write(bat.join("capacity"), "101")?;
-        assert_eq!(power_supplies(dir.path())?[0].capacity_percent, None);
         Ok(())
     }
     #[test]

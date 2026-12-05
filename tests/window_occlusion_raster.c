@@ -10,6 +10,7 @@ void occlusion_begin(uint32_t *panel, int w, int h) {
   display = &screen;
   width = w;
   height = h - LINUX_STATUS_HEIGHT;
+  desktop_bar_height = LINUX_STATUS_HEIGHT;
   desktop_pixels = canvas = panel + LINUX_STATUS_HEIGHT * w;
   if (!tile_index) {
     tile_columns = (w + EDGE_TILE - 1) / EDGE_TILE;
@@ -22,13 +23,15 @@ void occlusion_begin(uint32_t *panel, int w, int h) {
   layer = NULL;
   layer_count = layer_rgba = 0;
   layer_blended = layer_refresh_pending = false;
-  linux_protect_browser_frame();
-  browser_damage.count = 0;
+  linux_protect_retained_regions();
+  retained_damage.count = 0;
   memset(panel, 0, (size_t)w * h * sizeof *panel);
   rect(0, 0, width, height, NAV);
 }
 
 void occlusion_present(void) { present_screen(); }
+void occlusion_draw_scene(void) { draw(); }
+bool occlusion_retained_update(void) { return !dirty && layer_refresh_pending; }
 
 void check_retained_layer(uint32_t *panel, int w, int h) {
   const uint32_t before[] = {0x102030, 0x142434, 0x182838, 0x1c2c3c};
@@ -78,9 +81,9 @@ void occlusion_finish(uint32_t *out) {
       out[(size_t)y * width + x] = linux_display_pixel(x, y);
 }
 
-struct DamageRegions occlusion_take_browser_damage(void) {
-  struct DamageRegions damage = browser_damage;
-  browser_damage.count = 0;
+struct DamageRegions occlusion_take_retained_damage(void) {
+  struct DamageRegions damage = retained_damage;
+  retained_damage.count = 0;
   return damage;
 }
 

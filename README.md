@@ -12,8 +12,8 @@ AgenticOS 是以 AI 助理為主畫面的 Linux 作業系統。你可以按下�
 
 | 裝置 | 安裝媒體 | 大小 |
 | --- | --- | ---: |
-| Intel 或 AMD 的 x64 UEFI 電腦、x64 虛擬機 | [x64 標準 ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/X64/standard/AgenticOS-X64-standard.iso) | 361.3 MiB |
-| ARM64 UEFI 虛擬機 | [ARM64 標準 ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/ARM64/standard/AgenticOS-ARM64-standard.iso) | 384.7 MiB |
+| Intel 或 AMD 的 x64 UEFI 電腦、x64 虛擬機 | [x64 標準 ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/X64/standard/AgenticOS-X64-standard.iso) | 364.3 MiB |
+| ARM64 UEFI 虛擬機 | [ARM64 標準 ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/ARM64/standard/AgenticOS-ARM64-standard.iso) | 386.8 MiB |
 | Lenovo Tab P10（需 root、參考用） | [平板專用安裝、USB 救援與 OTA](ota/README.md) | 依板級套件而定 |
 
 兩份 ISO 均已在對應架構的 UEFI 虛擬機開機，驗證到安裝精靈的開發工具選擇頁。P10 使用專用核心與開機映像，從內部 eMMC 啟動。
@@ -34,6 +34,8 @@ x64 與 ARM64 使用 Linux LTS 核心。Chrome 和 WebView 在系統具備沙箱
 2. 儲存帳密後，精靈會開啟「AI 供應商」。選擇 OpenAI、Claude 或自訂 Responses API，輸入金鑰後選擇預設模型。也可以按「稍後設定」，安裝後從「系統設定 → 連線 → AI 供應商」補上。
 3. 選擇是否安裝 GCC、G++、Rust 與 Cargo，再核對目標磁碟，按下確認後開始寫入。開發工具日後也可從「系統設定 → 系統 → 開發工具」安裝。
 4. 安裝完成後，移除安裝媒體，從系統碟重新開機。日後由左上系統選單開啟「軟體更新」，檢視更新內容，確認後可看到下載與安裝進度。
+
+想在本機執行 Agent，可在安裝時略過線上供應商，於首次開機的「本地 AI」視窗選擇模型，也可從「系統設定 → 連線 → AI 供應商 → 本地 AI」開啟。可選 Qwen3、Qwen4-35B-A3B 或 Inkling 2 Mini。Inkling 的權重約 16.4 GiB，建議配備 24 GiB RAM。安裝精靈會顯示下載與驗證進度，確認所選模型可用後才啟用。[模型安裝與實測](TECHNICAL.md#linux-安裝媒體與套件來源)
 
 ## 桌面與應用程式
 

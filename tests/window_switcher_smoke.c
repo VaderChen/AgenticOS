@@ -140,6 +140,79 @@ static void show_from_menu(void) {
   assert(windows_switcher_active() && !switcher.hold_alt);
 }
 
+static void desktop_menu_item(void) {
+  linux_status_tap(16,WIDTH);
+  if (windows_desktop_showing()) draw(HEIGHT,getenv("AOS_RESTORE_WINDOWS_SCREENSHOT"));
+  tap(84,174);
+}
+
+static void verify_show_desktop(void) {
+  assert(!windows_desktop_available());
+  window_open(WIN_TERMINAL);
+  arrange_key(KEY_LEFT);
+  const struct Window *terminal = window_get(WIN_TERMINAL);
+  struct Window arrangement = *terminal;
+  window_open(WIN_TIME);
+  const struct Window *clock = window_get(WIN_TIME);
+  tap(clock->x+clock->w-56,clock->y+16);
+  assert(clock->open && clock->minimized);
+  window_open(WIN_SETTINGS);
+  const struct Window *settings = window_get(WIN_SETTINGS);
+  draw(HEIGHT,NULL);
+  size_t sample = (settings->y+LINUX_STATUS_HEIGHT+34)*WIDTH+settings->x+12;
+  uint32_t frame_color = pixels[sample];
+
+  on_key(KEY_LEFT_CTRL,true);
+  on_key(KEY_RIGHT_SUPER,true);
+  on_key(KEY_D,true);
+  on_key(KEY_D,true);
+  on_key(KEY_RIGHT_SUPER,false);
+  on_key(KEY_LEFT_CTRL,false);
+  on_key(KEY_D,false);
+  assert(windows_desktop_showing() && window_focus() == WIN_NONE);
+  assert(settings->open && !settings->minimized && !window_content_visible(WIN_SETTINGS));
+  assert(terminal->placement == WINDOW_LEFT && !window_content_visible(WIN_TERMINAL));
+  assert(!windows_press(settings->x+settings->w-23,settings->y+16,NULL));
+  draw(HEIGHT,getenv("AOS_SHOW_DESKTOP_SCREENSHOT"));
+  assert(pixels[sample] != frame_color);
+
+  arrange_key(KEY_D);
+  assert(!windows_desktop_showing() && window_focus() == WIN_SETTINGS && window_content_visible(WIN_SETTINGS));
+  assert(terminal->x == arrangement.x && terminal->y == arrangement.y &&
+         terminal->w == arrangement.w && terminal->h == arrangement.h &&
+         terminal->placement == arrangement.placement && clock->minimized);
+  draw(HEIGHT,NULL);
+  assert(pixels[sample] == frame_color);
+
+  desktop_menu_item();
+  assert(windows_desktop_showing() && window_focus() == WIN_NONE);
+  desktop_menu_item();
+  assert(!windows_desktop_showing() && window_focus() == WIN_SETTINGS);
+
+  arrange_key(KEY_D);
+  show_from_menu();
+  assert(selection() == WIN_SETTINGS);
+  key(KEY_DOWN);
+  assert(selection() == WIN_TIME);
+  key(KEY_ENTER);
+  assert(!windows_desktop_showing() && window_focus() == WIN_TIME);
+  assert(!clock->minimized && settings->open);
+
+  arrange_key(KEY_D);
+  assert(windows_desktop_showing());
+  draw(HEIGHT,NULL);
+  tap(182,BODY-39);
+  assert(!windows_desktop_showing() && window_focus() == WIN_TERMINAL && settings->open);
+
+  window_open(WIN_INSTALL);
+  arrange_key(KEY_D);
+  assert(!windows_desktop_available() && !windows_desktop_showing() && window_focus() == WIN_INSTALL);
+  window_close(WIN_INSTALL);
+  window_close(WIN_SETTINGS);
+  window_close(WIN_TIME);
+  window_close(WIN_TERMINAL);
+}
+
 static void verify_keyboard(void) {
   linux_open_panel(WIN_FILES);
   uint64_t deadline = hal.millis()+4000;
@@ -269,6 +342,7 @@ int main(int argc,char **argv) {
   key(KEY_TAB);
   on_key(KEY_LEFT_ALT,false);
   assert(!windows_switcher_active() && window_focus() == WIN_NONE);
+  verify_show_desktop();
   verify_snap();
   verify_keyboard();
   verify_touch();
@@ -279,5 +353,5 @@ int main(int argc,char **argv) {
   draw(SHORT_HEIGHT,getenv("AOS_WINDOW_SWITCHER_MENU_SCREENSHOT"));
   assert(linux_surface_tap(96,358,WIDTH,SHORT_BODY));
   assert(window_focus() == WIN_POWER_ACTIONS);
-  puts("視窗貼齊、預覽、還原、邊緣縮放及視窗切換均通過。");
+  puts("顯示桌面、視窗貼齊、預覽、還原、邊緣縮放及視窗切換均通過。");
 }

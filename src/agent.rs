@@ -1,8 +1,9 @@
 use crate::{
     apps, fault,
-    responses::{ContextExceeded, Model, OutputTruncated},
+    responses::{ContextExceeded, IncompleteToolBatch, Model, OutputTruncated},
     status_code,
     store::{Desktop, GuestOutcome, Message, Observation, Store},
+    tool_outcome,
     wire::{KernelRejected, Wire},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -16,6 +17,7 @@ use std::{
         Arc, LazyLock, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
+    time::Instant,
 };
 use uuid::Uuid;
 #[path = "cli.rs"]
@@ -130,12 +132,12 @@ fn desktop_tools() -> Vec<Tool> {
         ),
         make(
             "read_tool_result",
-            "Read a slice of a tool result. Pass the call ID from the current answer or the result_ref returned by list_tool_results in this conversation. Start at byte offset 0 or continue with next_offset. The chunk is part of the original JSON text.",
+            "Read a slice of a tool result. Pass a call ID from the current answer or a result_ref from the execution receipts, completion check, or list_tool_results in this conversation. Start at byte offset 0 or continue with next_offset. The chunk is part of the original JSON text.",
             &["call_id", "offset"],
         ),
         make(
             "list_tool_results",
-            "List previous tool results in the current saved conversation, newest first. Supply an exact tool name, a full tool ID such as cli.ip_route, or an empty string for all tools. Start with cursor 0 and use next_cursor for more rows. Use result_ref with read_tool_result to retrieve the original data. A not_dispatched call never ran. An outcome_unknown call may have run. Temporary conversations have no saved results.",
+            "List previous tool results in the current saved conversation, newest first. Supply an exact tool name, a full tool ID such as cli.ip_route, or an empty string for all tools. Start with cursor 0 for the entire conversation or latest:0 for all attempts of its latest saved user question. Use next_cursor for more rows and result_ref with read_tool_result for the original data. A not_dispatched call never ran. An outcome_unknown call may have run. Temporary conversations have no saved results.",
             &["tool", "cursor"],
         ),
         make(
@@ -265,6 +267,25 @@ fn rejects_guest_target(name: &str, reason: &str) -> bool {
         )
 }
 
+fn elapsed_ms(started: Instant) -> u32 {
+    u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX)
+}
+
+fn completed_duration(answer: &Result<Value>, started: Instant) -> Option<u32> {
+    let finished = match answer {
+        Ok(value) => !matches!(
+            value["execution_state"].as_str(),
+            Some("not_dispatched" | "outcome_unknown")
+        ),
+        Err(error) => status_code(error) != "stopped_before_dispatch",
+    };
+    finished.then(|| elapsed_ms(started))
+}
+
+fn undispatched(reason: &str) -> Value {
+    json!({"error":reason,"execution_state":"not_dispatched","dispatched":false})
+}
+
 fn guest_path_kind(reply: &str, path: &str) -> Option<&'static str> {
     ["file", "directory"].into_iter().find(|kind| {
         reply
@@ -304,17 +325,23 @@ impl Call {
         signature: String,
         answer: Result<Value>,
     ) -> Observation {
+        let result = answer.unwrap_or_else(|error| {
+            if status_code(&error) == "stopped_before_dispatch" {
+                undispatched("reply_stopped")
+            } else {
+                json!({"error":error.to_string()})
+            }
+        });
         Observation {
             thread: thread.into(),
             run: run.into(),
             call: self.call_id.clone(),
             name: self.name.clone(),
             arguments: signature,
-            result: answer
-                .unwrap_or_else(|e| json!({"error":e.to_string()}))
-                .to_string(),
+            not_dispatched: result["execution_state"] == "not_dispatched",
+            result: result.to_string(),
+            duration_ms: None,
             guest_outcome: None,
-            not_dispatched: false,
         }
     }
 
@@ -519,7 +546,9 @@ const TOOL_RESULT_PAGE_BYTES: usize = 8 * 1024;
 const TOOL_RETRY_FULL_BYTES: usize = 32 * 1024;
 const TOOL_RETRY_PREVIEW_BYTES: usize = 256;
 const TOOL_HISTORY_PAGE_ROWS: usize = 12;
-const DIALOGUE_WINDOW_BYTES: usize = 64 * 1024;
+const RESUMED_RECEIPTS: usize = 8;
+pub(crate) const DIALOGUE_WINDOW_BYTES: usize = 64 * 1024;
+pub(crate) const LOCAL_DIALOGUE_WINDOW_BYTES: usize = 12 * 1024;
 
 fn dialogue(message: &Message) -> bool {
     matches!(message.role.as_str(), "user" | "assistant")
@@ -555,14 +584,15 @@ fn remaining_dialogue_budget(messages: &[Message], budget: usize) -> Result<Opti
     Ok(Some(budget - size.0))
 }
 
-fn dialogue_window(
+fn dialogue_start(
     messages: &[Message],
-    question: &Message,
+    question: Option<&Message>,
     bytes: usize,
-) -> Result<(Vec<Value>, bool)> {
-    let mut budget =
-        remaining_dialogue_budget(std::slice::from_ref(question), bytes.saturating_sub(2))?
-            .unwrap_or(0);
+) -> Result<usize> {
+    let mut budget = bytes.saturating_sub(2);
+    if let Some(question) = question {
+        budget = remaining_dialogue_budget(std::slice::from_ref(question), budget)?.unwrap_or(0);
+    }
     let mut start = messages.len();
     while start > 0 {
         let end = start;
@@ -576,6 +606,50 @@ fn dialogue_window(
         start = first;
         budget = remaining;
     }
+    Ok(start)
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct ConversationContext {
+    pub history_messages: usize,
+    pub retained_history_messages: usize,
+    pub dialogue_bytes: usize,
+    pub budget_bytes: usize,
+    pub draft_included: bool,
+}
+
+pub(crate) fn conversation_context(
+    messages: &[Message],
+    draft: &str,
+    budget_bytes: usize,
+) -> Result<ConversationContext> {
+    let draft = (!draft.trim().is_empty()).then(|| Message {
+        role: "user".into(),
+        content: draft.into(),
+    });
+    let first = dialogue_start(messages, draft.as_ref(), budget_bytes)?;
+    let retained = messages[first..].iter().filter(|message| dialogue(message));
+    let retained_history_messages = retained.clone().count();
+    let count = retained_history_messages + usize::from(draft.is_some());
+    let mut size = JsonBytes(2 + count.saturating_sub(1));
+    for message in retained.chain(draft.iter()) {
+        serde_json::to_writer(&mut size, message)?;
+    }
+    Ok(ConversationContext {
+        history_messages: messages.iter().filter(|message| dialogue(message)).count(),
+        retained_history_messages,
+        dialogue_bytes: size.0,
+        budget_bytes,
+        draft_included: draft.is_some(),
+    })
+}
+
+fn dialogue_window(
+    messages: &[Message],
+    question: &Message,
+    bytes: usize,
+) -> Result<(Vec<Value>, bool)> {
+    let start = dialogue_start(messages, Some(question), bytes)?;
     let fixed = messages[..start]
         .iter()
         .filter(|message| !dialogue(message));
@@ -613,6 +687,7 @@ pub struct Agent<'a> {
     revealed: BTreeSet<ToolId<'a>>,
     run: String,
     thread: String,
+    resume_saved: bool,
     temporary: Option<std::time::Instant>,
     temporary_history: Option<&'a Mutex<Vec<Message>>>,
     stop: Option<&'a Arc<AtomicBool>>,
@@ -692,6 +767,7 @@ impl<'a> Agent<'a> {
             revealed: BTreeSet::new(),
             run: Uuid::new_v4().to_string(),
             thread,
+            resume_saved: false,
             temporary: None,
             temporary_history: None,
             stop: None,
@@ -710,6 +786,10 @@ impl<'a> Agent<'a> {
     }
     pub(crate) fn with_run(mut self, run: &str) -> Self {
         run.clone_into(&mut self.run);
+        self
+    }
+    pub(crate) fn resume_saved_question(mut self) -> Self {
+        self.resume_saved = true;
         self
     }
     pub(crate) fn with_stop(mut self, stop: &'a Arc<AtomicBool>) -> Self {
@@ -796,10 +876,58 @@ impl<'a> Agent<'a> {
         if self.temporary.is_some() {
             return &[];
         }
-        self.store
-            .desktop
-            .active()
-            .map_or(&[], |thread| thread.unanswered_runs())
+        self.store.desktop.active().map_or(&[], |thread| {
+            if self.resume_saved {
+                thread.question_attempts()
+            } else {
+                thread.unanswered_runs()
+            }
+        })
+    }
+
+    fn resumed_observations(&self) -> impl DoubleEndedIterator<Item = &Observation> {
+        let runs = if self.resume_saved {
+            self.unanswered_runs()
+        } else {
+            &[]
+        };
+        let records = if runs.is_empty() {
+            &[]
+        } else {
+            self.store.desktop.observations.as_slice()
+        };
+        records.iter().filter(|record| {
+            record.thread == self.thread
+                && runs.contains(&record.run)
+                && !record.not_dispatched
+                && !matches!(
+                    record.name.as_str(),
+                    "find_tools" | "list_tool_results" | "read_tool_result" | "read_conversation"
+                )
+        })
+    }
+
+    fn resume_receipts(&self) -> Option<String> {
+        let entries: Vec<_> = self
+            .resumed_observations()
+            .rev()
+            .filter_map(|record| {
+                let tool = tool_outcome::safe_identifier(&record.name)?;
+                Some(json!({
+                    "tool": tool,
+                    "namespace": record.namespace()?,
+                    "state": tool_outcome::ToolOutcome::of(record).status(),
+                    "result_ref": tool_outcome::safe_saved_ref(record)?,
+                }))
+            })
+            .take(RESUMED_RECEIPTS)
+            .collect();
+        (!entries.is_empty()).then(|| {
+            format!(
+                " Recent execution receipts for this question: {}.",
+                Value::Array(entries)
+            )
+        })
     }
 
     fn prior_observation(&self, call_id: &str) -> Option<&Observation> {
@@ -895,10 +1023,19 @@ impl<'a> Agent<'a> {
     }
 
     fn tool_history(&self, tool: &str, cursor: &str) -> Result<Value> {
-        let skip = cursor.parse::<usize>()?;
+        let latest = cursor.strip_prefix("latest:");
+        let skip = latest.unwrap_or(cursor).parse::<usize>()?;
         if self.temporary.is_some() {
             return Ok(json!({"entries": [], "next_cursor": null}));
         }
+        let runs = latest.map(|_| {
+            self.store
+                .desktop
+                .active()
+                .ok()
+                .filter(|thread| thread.id == self.thread)
+                .map_or(&[][..], |thread| thread.latest_question_runs())
+        });
         let tool = tool.trim();
         let qualified = retrieval::qualified(tool);
         let mut records = self
@@ -910,6 +1047,7 @@ impl<'a> Agent<'a> {
             .filter(|entry| {
                 entry.thread == self.thread
                     && entry.run != self.run
+                    && runs.is_none_or(|runs| runs.contains(&entry.run))
                     && !matches!(
                         entry.name.as_str(),
                         "list_tool_results" | "read_tool_result"
@@ -929,24 +1067,23 @@ impl<'a> Agent<'a> {
             .map(|entry| {
                 let mut row = json!({
                     "tool": entry.name,
-                    "result_ref": format!("history:{}:{}", entry.run, entry.call),
+                    "result_ref": entry.result_ref(),
                     "total_bytes": entry.result.len(),
+                    "execution_state": tool_outcome::ToolOutcome::of(entry).status(),
                 });
                 if let Some(scope) = entry.namespace() {
                     row["namespace"] = json!(scope);
                 }
-                if entry.not_dispatched {
-                    row["execution_state"] = json!("not_dispatched");
-                } else if let Some(state) = entry.guest_outcome {
-                    row["execution_state"] = json!(match state {
-                        GuestOutcome::Unconfirmed => "outcome_unknown",
-                        GuestOutcome::Verified => "state_verified",
-                    });
+                if let Some(duration) = entry.duration_ms {
+                    row["duration_ms"] = json!(duration);
                 }
                 row
             })
             .collect();
-        let next = records.next().map(|_| (skip + entries.len()).to_string());
+        let next = records.next().map(|_| {
+            let prefix = if latest.is_some() { "latest:" } else { "" };
+            format!("{prefix}{}", skip + entries.len())
+        });
         Ok(json!({"entries": entries, "next_cursor": next}))
     }
 
@@ -1024,6 +1161,17 @@ impl<'a> Agent<'a> {
     fn discard_provisional_reply(&mut self) -> Result<()> {
         self.wire
             .send(if self.temporary.is_some() { b'_' } else { 0x1d }, "")
+    }
+
+    fn unresolved_tools(&self, history: &[Value]) -> Vec<tool_outcome::Unresolved<'_>> {
+        let current = history.iter().filter_map(|item| {
+            if item["type"] != "function_call_output" {
+                return None;
+            }
+            self.prior_observation(item["call_id"].as_str()?)
+                .filter(|record| record.run == self.run && record.thread == self.thread)
+        });
+        tool_outcome::unresolved(self.resumed_observations().chain(current))
     }
 
     fn restore_tool_outputs(&self, history: &mut [Value]) {
@@ -1244,14 +1392,12 @@ impl<'a> Agent<'a> {
             &mut self.pending_observations
         };
         for call in calls {
-            let mut record = call.observation(
+            observations.push(call.observation(
                 &self.thread,
                 &self.run,
                 call.signature()?,
-                Ok(json!({"error":reason,"execution_state":"not_dispatched","dispatched":false})),
-            );
-            record.not_dispatched = true;
-            observations.push(record);
+                Ok(undispatched(reason)),
+            ));
         }
         Ok(())
     }
@@ -1311,18 +1457,22 @@ impl<'a> Agent<'a> {
             })
             .collect::<Result<Vec<_>>>()?;
         let run = |call: &Call| {
-            std::panic::catch_unwind(|| sample(call))
-                .unwrap_or_else(|_| Err(anyhow::anyhow!("取樣執行緒異常結束")))
+            let started = Instant::now();
+            let answer = std::panic::catch_unwind(|| sample(call))
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("取樣執行緒異常結束")));
+            let duration = completed_duration(&answer, started);
+            (answer, duration)
         };
         let mut progress = Ok(());
         if batch.workers.is_empty() {
             progress = self.checkpoint_samples(&rows);
         } else {
-            let mut complete = |index: usize, answer: Result<Value>| {
+            let mut complete = |index: usize, (answer, duration): (Result<Value>, Option<u32>)| {
                 let record = (|| {
                     let source = batch.workers[index];
                     let signature = signatures[index].take().context("收到重複的取樣結果")?;
-                    let original = source.observation(&self.thread, &self.run, signature, answer);
+                    let mut original = source.observation(&self.thread, &self.run, signature, answer);
+                    original.duration_ms = duration;
                     let mut original_slot = None;
                     for (slot, &(call, owner)) in batch.calls.iter().enumerate() {
                         if owner.call_id == source.call_id {
@@ -1505,7 +1655,9 @@ impl<'a> Agent<'a> {
         let path = call.arguments.get("path").map_or("", String::as_str);
         let content = call.arguments.get("content").map_or("", String::as_str);
         if let Err(error) = Wire::validate_kernel_call(path, content) {
-            let record = call.observation(&self.thread, &self.run, signature, Err(error));
+            let record = call.observation(
+                &self.thread, &self.run, signature, Ok(undispatched(&error.to_string())),
+            );
             let output = call.output(&record.result);
             if self.temporary.is_some() {
                 self.private_calls.push(record);
@@ -1570,13 +1722,16 @@ impl<'a> Agent<'a> {
                 .temporary
                 .is_none()
                 .then(|| format!("history:{}:{}", old.run, old.call));
+            let started = Instant::now();
             let verified = self.guest_state(&call.name, path, content) == GuestState::Matches;
+            let duration = elapsed_ms(started);
             let result = if verified {
                 json!({"execution_state":"state_verified", "path":path, "dispatched":false, "previous_result_ref":previous})
             } else {
                 json!({"error":"guest_outcome_unknown", "execution_state":"outcome_unknown", "path":path, "dispatched":false, "previous_result_ref":previous})
             };
             let mut record = call.observation(&self.thread, &self.run, signature, Ok(result));
+            record.duration_ms = verified.then_some(duration);
             let output = call.output(&record.result);
             record.guest_outcome = Some(if verified {
                 GuestOutcome::Verified
@@ -1633,6 +1788,7 @@ impl<'a> Agent<'a> {
             self.flush_observations()?;
         }
         let mut not_dispatched = false;
+        let started = Instant::now();
         let result = match self.wire.kernel_call(&call.name, path, content) {
             Ok(out) => {
                 // 一般工作區變更可能影響其他路徑，包括父目錄是否存在。
@@ -1641,7 +1797,7 @@ impl<'a> Agent<'a> {
             }
             Err(error) if status_code(&error) == "stopped_before_dispatch" => {
                 not_dispatched = true;
-                json!({"error":"reply_stopped","execution_state":"not_dispatched","dispatched":false})
+                undispatched("reply_stopped")
             }
             Err(error)
                 if error
@@ -1670,14 +1826,16 @@ impl<'a> Agent<'a> {
             }
         }
         .to_string();
+        let duration = (!not_dispatched).then(|| elapsed_ms(started));
         let output = call.output(&result);
         if temporary {
             let record = self.private_calls.last_mut().unwrap();
             record.result = result;
             record.guest_outcome = None;
             record.not_dispatched = not_dispatched;
+            record.duration_ms = duration;
         } else {
-            self.store.confirm_last_observation(result, not_dispatched)?;
+            self.store.confirm_last_observation(result, not_dispatched, duration)?;
         }
         Ok(output)
     }
@@ -1714,6 +1872,7 @@ impl<'a> Agent<'a> {
                 let output = self.reused_mutation(call, signature, result);
                 return Ok(self.reveal_result_pager(output));
             }
+            let read_started = Instant::now();
             let read_result = match tool {
                 None => {
                     let result = if let Some(definition) = definition {
@@ -1803,14 +1962,15 @@ impl<'a> Agent<'a> {
             if read_result.is_none() {
                 self.flush_observations()?;
             }
-            let record = |answer: Result<Value>| {
-                let observation = call.observation(&self.thread, &self.run, signature, answer);
+            let record = |answer: Result<Value>, started| {
+                let duration = tool.and_then(|_| completed_duration(&answer, started));
+                let mut observation = call.observation(&self.thread, &self.run, signature, answer);
+                observation.duration_ms = duration;
                 let output = call.output(&observation.result);
                 (observation, output)
             };
             if let Some(answer) = read_result {
-                let (mut observation, output) = record(answer);
-                observation.not_dispatched = tool.is_none();
+                let (observation, output) = record(answer, read_started);
                 if self.temporary.is_some()
                     || matches!(
                         tool,
@@ -1824,15 +1984,16 @@ impl<'a> Agent<'a> {
                 }
                 output
             } else if self.temporary.is_some() {
-                let answer = self
-                    .store
-                    .update(|d| Ok(change_desktop(&call.name, args, d)))?;
-                let (observation, output) = record(answer);
+                let (observation, output) = self.store.update(|d| {
+                    let started = Instant::now();
+                    Ok(record(change_desktop(&call.name, args, d), started))
+                })?;
                 self.private_calls.push(observation);
                 output
             } else {
                 self.store.update(|d| {
-                    let (observation, output) = record(change_desktop(&call.name, args, d));
+                    let started = Instant::now();
+                    let (observation, output) = record(change_desktop(&call.name, args, d), started);
                     d.observations.push(observation);
                     Ok(output)
                 })?
@@ -1857,7 +2018,15 @@ impl<'a> Agent<'a> {
         } else if self.temporary.is_some() {
             dialogue_window(&[], question, budget)?
         } else {
-            dialogue_window(&self.store.desktop.active()?.messages, question, budget)?
+            let messages = &self.store.desktop.active()?.messages;
+            let earlier = if self.resume_saved {
+                let (saved, earlier) = messages.split_last().context("找不到原提問")?;
+                ensure!(saved == question, "原提問已變更");
+                earlier
+            } else {
+                messages.as_slice()
+            };
+            dialogue_window(earlier, question, budget)?
         };
         self.answer_in_window(model, history, shortened)
     }
@@ -1891,6 +2060,10 @@ impl<'a> Agent<'a> {
         if prior_evidence {
             self.revealed.insert(("desktop", "list_tool_results"));
         }
+        let resume_receipts = self.resume_receipts();
+        if resume_receipts.is_some() {
+            self.revealed.insert(("desktop", "read_tool_result"));
+        }
         // 近期提問保留「再查一次」等追問的上下文，當前提問的命中優先。
         for (i, query) in history
             .iter()
@@ -1908,7 +2081,9 @@ impl<'a> Agent<'a> {
         let mut repairs = 0;
         let mut repair = None;
         let mut retried_length = false;
+        let mut retried_tool_batch = false;
         let mut retried_context = false;
+        let mut reviewing_tools = false;
         let mut cached_tool_count = None;
         let mut cached_schemas = Vec::new();
         let mut sample_limit = None;
@@ -1929,10 +2104,20 @@ impl<'a> Agent<'a> {
             } else {
                 None
             };
-            if prior_evidence && !final_only {
+            let receipts = if retried_context { None } else { resume_receipts.as_deref() };
+            if self.resume_saved && !final_only {
+                let resume = directive.get_or_insert_with(String::new);
+                resume.push_str(" The user chose to resume the last unanswered request. Continue that request and report the outcome.");
+                if prior_evidence {
+                    resume.push_str(" First inspect this question's recorded outcomes with list_tool_results (cursor latest:0) and read_tool_result as needed. Reuse completed work and verify unknown outcomes before reissuing any changes.");
+                }
+            } else if prior_evidence && !final_only {
                 directive.get_or_insert_with(String::new).push_str(
                     " One or more preceding questions were interrupted. If the user is continuing them, use list_tool_results to inspect recorded outcomes before repeating any work.",
                 );
+            }
+            if let Some(receipts) = receipts {
+                directive.get_or_insert_with(String::new).push_str(receipts);
             }
             if shortened || retried_context {
                 directive.get_or_insert_with(String::new).push_str(
@@ -1943,6 +2128,19 @@ impl<'a> Agent<'a> {
                 directive.get_or_insert_with(String::new).push_str(
                     " A tool output marked truncated is a preview. Use read_tool_result if the omitted evidence is needed.",
                 );
+            }
+            if reviewing_tools || final_only {
+                let pending = self.unresolved_tools(&history);
+                if !pending.is_empty() {
+                    let text = directive.get_or_insert_with(String::new);
+                    if !text.is_empty() {
+                        text.push(' ');
+                    }
+                    text.push_str(&tool_outcome::review_prompt(&pending, &self.run));
+                    if !final_only {
+                        self.revealed.insert(("desktop", "read_tool_result"));
+                    }
+                }
             }
             if let Some(reason) = repair.take() {
                 if let Some(text) = &mut directive {
@@ -1997,16 +2195,19 @@ impl<'a> Agent<'a> {
             for (index, page) in referenced_pages {
                 history[index]["output"] = page;
             }
-            let round = match outcome {
+            let mut round = match outcome {
                 Err(error) if error.is::<ContextExceeded>() && !retried_context => {
                     self.discard_provisional_reply()?;
                     let tool_budget = model
                         .dialogue_byte_budget()
                         .unwrap_or(TOOL_RETRY_FULL_BYTES)
                         .min(TOOL_RETRY_FULL_BYTES);
-                    if repairs == MAX_PROTOCOL_REPAIRS
-                        || !self.trim_context(&mut history, initial_history, final_only, tool_budget)?
-                    {
+                    if repairs == MAX_PROTOCOL_REPAIRS {
+                        return Err(error);
+                    }
+                    let trimmed =
+                        self.trim_context(&mut history, initial_history, final_only, tool_budget)?;
+                    if !trimmed && receipts.is_none() {
                         return Err(error);
                     }
                     retried_context = true;
@@ -2025,6 +2226,18 @@ impl<'a> Agent<'a> {
                     );
                     continue;
                 }
+                Err(error) if error.is::<IncompleteToolBatch>() => {
+                    self.discard_provisional_reply()?;
+                    if retried_tool_batch || repairs == MAX_PROTOCOL_REPAIRS {
+                        return Err(error);
+                    }
+                    retried_tool_batch = true;
+                    repairs += 1;
+                    repair = Some(
+                        "The last response ended with an incomplete tool batch. No calls in that batch ran. Keep earlier tool results and issue a new, complete batch with the required arguments, or answer using verified results.",
+                    );
+                    continue;
+                }
                 other => other?,
             };
             if !round
@@ -2034,6 +2247,18 @@ impl<'a> Agent<'a> {
             {
                 if round.text.trim().is_empty() {
                     return Err(fault("interrupted"));
+                }
+                let pending = self.unresolved_tools(&history);
+                if !pending.is_empty() {
+                    if !reviewing_tools && !final_only {
+                        self.discard_provisional_reply()?;
+                        reviewing_tools = true;
+                        continue;
+                    }
+                    let note = tool_outcome::review_note(&pending, &self.store.desktop.language);
+                    let kind = if until.is_some() { b')' } else { b'D' };
+                    self.wire.send_text(kind, kind, &note)?;
+                    round.text.push_str(&note);
                 }
                 return Ok(round.text);
             }
@@ -2131,6 +2356,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn latest_tool_history_keeps_its_scope_in_the_next_cursor() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let thread = store.desktop.current.clone();
+        let question = |content: &str| Message {
+            role: "user".into(),
+            content: content.into(),
+        };
+        let record = |run: &str, number| Observation {
+            thread: thread.clone(),
+            run: run.into(),
+            call: format!("call-{number}"),
+            name: "nproc".into(),
+            arguments: "cli {}".into(),
+            result: json!({"cores": number}).to_string(),
+            duration_ms: None,
+            guest_outcome: None,
+            not_dispatched: false,
+        };
+        let earlier = store.begin_reply(thread.clone(), question("先前的問題"))?;
+        store.append_observations([record(&earlier.run, 100)])?;
+        store.finish_reply(earlier, "完成".into())?;
+        let first = store.begin_reply(thread.clone(), question("接續原提問"))?;
+        store.append_observations((0..7).map(|number| record(&first.run, number)))?;
+        store.recover_reply()?;
+        let resumed = store.begin_reply_resume(&thread, &first.run)?.unwrap();
+        store.append_observations((7..14).map(|number| record(&resumed.run, number)))?;
+        let resumed_run = resumed.run.clone();
+        store.finish_reply(resumed, "完成".into())?;
+
+        let (host, _guest) = std::os::unix::net::UnixStream::pair()?;
+        let mut wire = Wire::new(host)?;
+        let agent = Agent::new(&mut store, &mut wire, &Value::Null, &[]);
+        let first_page = agent.tool_history("cli.nproc", "latest:0")?;
+        assert_eq!(first_page["entries"].as_array().unwrap().len(), 12);
+        assert_eq!(first_page["next_cursor"], "latest:12");
+        assert_eq!(first_page["entries"][0]["result_ref"], format!("history:{resumed_run}:call-13"));
+        let tail = agent.tool_history("cli.nproc", first_page["next_cursor"].as_str().unwrap())?;
+        assert_eq!(tail["entries"].as_array().unwrap().len(), 2);
+        assert_eq!(tail["entries"][1]["result_ref"], format!("history:{}:call-0", first.run));
+        assert!(tail["next_cursor"].is_null());
+        assert_eq!(agent.tool_history("cli.nproc", "12")?["entries"].as_array().unwrap().len(), 3);
+        assert!(agent.tool_history("", "latest:invalid").is_err());
+        let temporary = agent.temporary(Instant::now() + std::time::Duration::from_secs(5));
+        assert_eq!(temporary.tool_history("", "latest:0")?["entries"], json!([]));
+        Ok(())
+    }
+
+    #[test]
     fn restored_host_inspections_must_match_current_diagnostics() -> Result<()> {
         for request in [
             json!({"name":"nproc","arguments":{}}),
@@ -2146,6 +2420,25 @@ mod tests {
                 "invalid_host_inspection"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn background_package_inspection_reports_only_package_metadata() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("counter.aosapp");
+        let packaged = include_bytes!("../apps/counter.aosapp");
+        std::fs::write(&path, packaged)?;
+        let saved: HostInspection = serde_json::from_value(json!({
+            "name":"app_package_info","arguments":{"path":path}
+        }))?;
+        let reading = saved.read(&AtomicBool::new(false))?;
+        let output: Value = serde_json::from_str(&reading.output)?;
+        let fields: Value = serde_json::from_str(output["stdout"].as_str().unwrap())?;
+        assert_eq!(fields["revision"], 1);
+        assert_eq!(fields["size"], packaged.len());
+        assert_eq!(fields["file"], "counter.aosapp");
+        assert!(fields.get("fields").is_none() && fields.get("view").is_none());
         Ok(())
     }
 
@@ -2346,6 +2639,36 @@ mod tests {
     }
 
     #[test]
+    fn context_preview_matches_the_dialogue_sent_to_the_model() -> Result<()> {
+        let mut messages = vec![Message { role: "system".into(), content: "固定指示".into() }];
+        for turn in 0..4 {
+            let content = format!("第 {turn} 輪\n\t{}", "字\"\\".repeat(18));
+            messages.extend([
+                Message { role: "user".into(), content: content.clone() },
+                Message { role: "assistant".into(), content },
+            ]);
+        }
+        let draft = "保留這則使用者輸入\n\t";
+        let budget = 640;
+        let preview = conversation_context(&messages, draft, budget)?;
+        let question = Message { role: "user".into(), content: draft.into() };
+        let (mut input, shortened) = dialogue_window(&messages, &question, budget)?;
+        input.retain(|item| item["role"] == "user" || item["role"] == "assistant");
+        assert!(shortened && preview.draft_included);
+        assert_eq!(preview.history_messages, 8);
+        assert_eq!(preview.retained_history_messages + 1, input.len());
+        assert_eq!(preview.retained_history_messages % 2, 0);
+        assert_eq!(preview.dialogue_bytes, serde_json::to_vec(&input)?.len());
+        assert!(preview.dialogue_bytes <= preview.budget_bytes);
+        let empty = conversation_context(&[], " \n", budget)?;
+        assert!(!empty.draft_included && empty.dialogue_bytes == 2);
+        let oversized = conversation_context(&messages, &"\u{1}".repeat(200), 128)?;
+        assert!(oversized.draft_included && oversized.dialogue_bytes > oversized.budget_bytes);
+        assert_eq!(oversized.retained_history_messages, 0);
+        Ok(())
+    }
+
+    #[test]
     fn dialogue_window_accounts_for_escaped_text_and_keeps_complete_exchanges() -> Result<()> {
         let message = |role: &str, content: &str| Message {
             role: role.into(),
@@ -2508,6 +2831,128 @@ mod tests {
                 assert!(agent.prior_observation("earlier").is_some());
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn resume_receipts_are_scoped_bounded_and_can_be_omitted_on_context_retry() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let thread = store.desktop.current.clone();
+        let question = |content: &str| Message { role: "user".into(), content: content.into() };
+        let record = |run: &str, call: String, output: &str| Observation {
+            thread: thread.clone(),
+            run: run.into(),
+            call,
+            name: "system_info".into(),
+            arguments: "desktop {}".into(),
+            result: output.into(),
+            duration_ms: None,
+            guest_outcome: None,
+            not_dispatched: false,
+        };
+        let previous = store.begin_reply(thread.clone(), question("先前的問題"))?;
+        store.append_observations([record(
+            &previous.run,
+            "other-question".into(),
+            r#"{"error":"earlier_failure"}"#,
+        )])?;
+        store.recover_reply()?;
+        let pending = store.begin_reply(thread.clone(), question("目前的問題"))?;
+        store.append_observations((0..10).map(|i| {
+            record(&pending.run, format!("receipt-{i}"), "只在明確讀取結果後才應收到的內容")
+        }))?;
+        store.recover_reply()?;
+        let (socket, _peer) = UnixStream::pair()?;
+        let mut wire = Wire::new(socket)?;
+        let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[])
+            .resume_saved_question();
+        let mut rounds = 0;
+        let mut model = ContextFixture(|history: &[Value], tools: &[Value]| {
+            rounds += 1;
+            let input = serde_json::to_string(history)?;
+            assert!(!input.contains("other-question"));
+            assert!(!input.contains("只在明確讀取結果後才應收到的內容"));
+            assert!(tools.iter().any(|group| group["tools"].as_array().is_some_and(|tools|
+                tools.iter().any(|tool| tool["name"] == "read_tool_result"))));
+            if rounds == 1 {
+                assert_eq!(input.matches("result_ref").count(), RESUMED_RECEIPTS);
+                assert!(input.contains("receipt-9") && !input.contains("receipt-0"));
+                return Err(crate::responses::context_exceeded());
+            }
+            assert_eq!(rounds, 2);
+            assert!(!input.contains("Recent execution receipts") && input.contains("目前的問題"));
+            Ok(Round { text: "完成。".into(), items: vec![] })
+        });
+        assert_eq!(
+            agent.answer(&mut model, vec![json!({"role":"user","content":"目前的問題"})])?,
+            "完成。"
+        );
+        assert_eq!(rounds, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn resume_review_reads_failures_outside_the_receipt_window() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let thread = store.desktop.current.clone();
+        let question = Message { role: "user".into(), content: "檢查應用程式".into() };
+        let pending = store.begin_reply(thread.clone(), question.clone())?;
+        let record = |name: &str, call: String, arguments: &str, result: &str| Observation {
+            thread: thread.clone(),
+            run: pending.run.clone(),
+            call,
+            name: name.into(),
+            arguments: arguments.into(),
+            result: result.into(),
+            duration_ms: None,
+            guest_outcome: None,
+            not_dispatched: false,
+        };
+        store.append_observations(std::iter::once(record(
+            "install_app", "old-failure".into(), r#"desktop {"id":"absent.app"}"#,
+            r#"{"error":"unknown_package"}"#,
+        )).chain((0..RESUMED_RECEIPTS).map(|i| {
+            record("system_info", format!("recent-{i}"), "desktop {}", "{}")
+        })))?;
+        store.recover_reply()?;
+        let reference = format!("history:{}:old-failure", pending.run);
+        let (socket, _peer) = UnixStream::pair()?;
+        let mut wire = Wire::new(socket)?;
+        let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[])
+            .resume_saved_question();
+        let mut round = 0;
+        let mut model = ContextFixture(|history: &[Value], tools: &[Value]| {
+            round += 1;
+            let input = serde_json::to_string(history)?;
+            match round {
+                1 => {
+                    assert!(!input.contains(&reference));
+                    Ok(Round { text: "已安裝。".into(), items: vec![] })
+                }
+                2 => {
+                    assert!(input.contains("Completion check") && input.contains(&reference));
+                    assert!(!input.contains("unknown_package"));
+                    assert!(tools.iter().any(|group| group["tools"].as_array().is_some_and(|tools|
+                        tools.iter().any(|tool| tool["name"] == "read_tool_result"))));
+                    Ok(Round { text: String::new(), items: vec![json!({
+                        "namespace":"desktop","type":"function_call","name":"read_tool_result",
+                        "call_id":"retrieve-failure","arguments":json!({"call_id":reference,"offset":"0"}).to_string(),
+                    })] })
+                }
+                3 => {
+                    let output = history.iter().find(|item| item["type"] == "function_call_output"
+                        && item["call_id"] == "retrieve-failure").unwrap();
+                    let page: Value = serde_json::from_str(output["output"].as_str().unwrap())?;
+                    assert_eq!(page["chunk"], r#"{"error":"unknown_package"}"#);
+                    Ok(Round { text: "找不到應用程式。".into(), items: vec![] })
+                }
+                _ => panic!("執行結果核對重複請求模型"),
+            }
+        });
+        assert!(agent.answer_message(&mut model, &question)?.starts_with("找不到應用程式。"));
+        assert_eq!(round, 3);
         Ok(())
     }
 
@@ -2860,9 +3305,12 @@ mod tests {
     }
 
     #[test]
-    fn output_limit_retry_keeps_prior_actions_and_replaces_draft() -> Result<()> {
-        struct TruncatedReply(u8);
-        impl Model for TruncatedReply {
+    fn provider_terminal_repair_keeps_prior_actions_and_replaces_draft() -> Result<()> {
+        struct PartialReply {
+            turn: u8,
+            missing_tool: bool,
+        }
+        impl Model for PartialReply {
             fn round(
                 &mut self,
                 history: &[Value],
@@ -2870,25 +3318,39 @@ mod tests {
                 language: &str,
                 delta: &mut dyn FnMut(&str) -> Result<()>,
             ) -> Result<Round> {
-                self.0 += 1;
-                match self.0 {
+                self.turn += 1;
+                match self.turn {
                     1 => Ok(Round {
                         text: String::new(),
                         items: vec![language_call("done", r#"{"language":"zh-TW"}"#)],
                     }),
                     2 => {
                         assert_eq!(language, "zh-TW");
+                        if self.missing_tool {
+                            let call = language_call("unconfirmed", r#"{"language":"ko"}"#);
+                            let added = json!({"type":"response.output_item.added","output_index":0,"item":call});
+                            let draft =
+                                json!({"type":"response.output_text.delta","delta":"未完成的文字"});
+                            let done =
+                                json!({"type":"response.completed","response":{"output":[]}});
+                            return crate::responses::read_stream(
+                                format!("data: {draft}\n\ndata: {added}\n\ndata: {done}\n\n")
+                                    .as_bytes(),
+                                delta,
+                            );
+                        }
                         delta("未完成的文字")?;
                         Err(crate::responses::truncated_output())
                     }
                     3 => {
                         assert_eq!(history[1]["call_id"], "done");
-                        assert!(
-                            history[2]["content"]
-                                .as_str()
-                                .unwrap()
-                                .contains("output limit")
-                        );
+                        assert!(history[2]["content"].as_str().unwrap().contains(
+                            if self.missing_tool {
+                                "incomplete tool batch"
+                            } else {
+                                "output limit"
+                            }
+                        ));
                         delta("已更新")?;
                         Ok(Round {
                             text: "已更新".into(),
@@ -2899,25 +3361,32 @@ mod tests {
                 }
             }
         }
-        let dir = tempfile::tempdir()?;
-        let mut store = Store::open(dir.path())?;
-        let (socket, mut peer) = UnixStream::pair()?;
-        peer.set_read_timeout(Some(Duration::from_secs(1)))?;
-        let mut wire = Wire::new(socket)?;
-        let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[]);
-        assert_eq!(agent.answer(&mut TruncatedReply(0), Vec::new())?, "已更新");
-        assert_eq!(store.desktop.observations.len(), 1);
-        assert_eq!(store.desktop.observations[0].call, "done");
-        for (kind, text) in [
-            (TOOL_ACTIVITY_FRAME, "set_language"),
-            (b'G', "zh-TW"),
-            (TOOL_ACTIVITY_FRAME, ""),
-            (b'D', "未完成的文字"),
-            (0x1d, ""),
-            (b'D', "已更新"),
-        ] {
-            let frame = crate::wire::read_frame(&mut peer)?;
-            assert_eq!((frame.0, frame.1.as_str()), (kind, text));
+        for missing_tool in [false, true] {
+            let dir = tempfile::tempdir()?;
+            let mut store = Store::open(dir.path())?;
+            let (socket, mut peer) = UnixStream::pair()?;
+            peer.set_read_timeout(Some(Duration::from_secs(1)))?;
+            let mut wire = Wire::new(socket)?;
+            let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[]);
+            let mut model = PartialReply {
+                turn: 0,
+                missing_tool,
+            };
+            assert_eq!(agent.answer(&mut model, Vec::new())?, "已更新");
+            assert_eq!(store.desktop.language, "zh-TW");
+            assert_eq!(store.desktop.observations.len(), 1);
+            assert_eq!(store.desktop.observations[0].call, "done");
+            for (kind, text) in [
+                (TOOL_ACTIVITY_FRAME, "set_language"),
+                (b'G', "zh-TW"),
+                (TOOL_ACTIVITY_FRAME, ""),
+                (b'D', "未完成的文字"),
+                (0x1d, ""),
+                (b'D', "已更新"),
+            ] {
+                let frame = crate::wire::read_frame(&mut peer)?;
+                assert_eq!((frame.0, frame.1.as_str()), (kind, text));
+            }
         }
         Ok(())
     }
@@ -2987,6 +3456,131 @@ mod tests {
         assert_eq!(store.desktop.observations.len(), 2);
         assert_eq!(store.desktop.observations[0].call, "first");
         assert_eq!(store.desktop.observations[1].call, "corrected");
+        Ok(())
+    }
+
+    #[test]
+    fn completion_review_lets_the_model_recover_the_same_operation() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut store = Store::open(directory.path())?;
+        let (socket, _peer) = UnixStream::pair()?;
+        let mut wire = Wire::new(socket)?;
+        let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[]);
+        let id = "completion.counter";
+        let manifest = include_str!("../apps/counter.aosapp").replace("studio.counter", id);
+        let install = |call_id| {
+            json!({"type":"function_call","namespace":"desktop","name":"install_app",
+                   "call_id":call_id,"arguments":json!({"id":id}).to_string()})
+        };
+        let mut turn = 0;
+        let mut model = Script(|history: &[Value], _: &[Value], _: &str| {
+            turn += 1;
+            let calls = match turn {
+                1 => vec![install("initial-install")],
+                2 => {
+                    assert!(
+                        history.last().unwrap()["output"]
+                            .as_str()
+                            .unwrap()
+                            .contains("unknown_package")
+                    );
+                    return Round {
+                        text: "已安裝".into(),
+                        items: vec![],
+                    };
+                }
+                3 => {
+                    let prompt = history.last().unwrap()["content"].as_str().unwrap();
+                    assert!(
+                        prompt.contains("Completion check") && prompt.contains("initial-install")
+                    );
+                    assert!(!prompt.contains(id) && !prompt.contains("unknown_package"));
+                    vec![
+                        json!({"type":"function_call","namespace":"desktop","name":"design_app",
+                               "call_id":"create-app","arguments":json!({"manifest":manifest}).to_string()}),
+                        install("retry-install"),
+                    ]
+                }
+                4 => {
+                    assert!(history.iter().all(|item| item["role"] != "developer"));
+                    return Round {
+                        text: "已建立並安裝".into(),
+                        items: vec![],
+                    };
+                }
+                _ => panic!("重複進入收尾核對"),
+            };
+            Round {
+                text: String::new(),
+                items: calls,
+            }
+        });
+        assert_eq!(agent.answer(&mut model, Vec::new())?, "已建立並安裝");
+        assert!(store.desktop.apps[id].installed);
+        assert_eq!(store.desktop.observations.len(), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn completion_review_discloses_remaining_failures_in_desktop_language() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut store = Store::open(directory.path())?;
+        store.desktop.language = "zh-TW".into();
+        let (socket, mut peer) = UnixStream::pair()?;
+        peer.set_read_timeout(Some(Duration::from_secs(1)))?;
+        let mut wire = Wire::new(socket)?;
+        let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[]);
+        let mut turn = 0;
+        let mut model = Script(|history: &[Value], _: &[Value], _: &str| {
+            turn += 1;
+            match turn {
+                1 => Round {
+                    text: String::new(),
+                    items: vec![
+                        json!({"type":"function_call","namespace":"desktop","name":"install_app",
+                           "call_id":"missing","arguments":r#"{"id":"missing.app"}"#}),
+                        json!({"type":"function_call","namespace":"desktop","name":"list_apps",
+                           "call_id":"list","arguments":"{}"}),
+                    ],
+                },
+                2 => Round {
+                    text: "已處理".into(),
+                    items: vec![],
+                },
+                3 => {
+                    assert_eq!(history.last().unwrap()["role"], "developer");
+                    assert!(
+                        history.last().unwrap()["content"]
+                            .as_str()
+                            .unwrap()
+                            .contains("missing")
+                    );
+                    Round {
+                        text: "已檢查應用程式庫。".into(),
+                        items: vec![],
+                    }
+                }
+                _ => panic!("未完成的操作只需一次收尾核對"),
+            }
+        });
+        let note = "\n\n> 工具執行紀錄 · 未成功 1";
+        assert_eq!(
+            agent.answer(&mut model, Vec::new())?,
+            format!("已檢查應用程式庫。{note}")
+        );
+        agent.wire.send(b'Z', "")?;
+        let mut reset = false;
+        let mut shown = false;
+        loop {
+            let frame = crate::wire::read_frame(&mut peer)?;
+            match frame.0 {
+                0x1d => reset = true,
+                b'D' if frame.1 == note => shown = true,
+                b'Z' => break,
+                _ => {}
+            }
+        }
+        assert!(reset && shown);
         Ok(())
     }
 
@@ -3246,6 +3840,7 @@ mod tests {
                     name: "sysctl".into(),
                     arguments: "{}".into(),
                     result: json!({"stdout": format!("核心參數 {i}")}).to_string(),
+                    duration_ms: None,
                     guest_outcome: None,
                     not_dispatched: false,
                 });
@@ -3257,6 +3852,7 @@ mod tests {
                 name: "sysctl".into(),
                 arguments: "{}".into(),
                 result: json!({"stdout": "另一個對話"}).to_string(),
+                duration_ms: None,
                 guest_outcome: None,
                 not_dispatched: false,
             });
@@ -3313,6 +3909,7 @@ mod tests {
         let first_page: Value = serde_json::from_str(output["output"].as_str().unwrap())?;
         let entries = first_page["entries"].as_array().unwrap();
         assert_eq!(entries.len(), 12);
+        assert_eq!(entries[0]["execution_state"], "returned");
         assert!(agent.revealed.contains(&("desktop", "read_tool_result")));
         let result_ref = entries[0]["result_ref"].as_str().unwrap();
         assert_eq!(result_ref, "history:past:call-13");
@@ -3391,6 +3988,7 @@ mod tests {
                         std::thread::park();
                     }
                 }
+                std::thread::sleep(Duration::from_millis(12));
                 Ok(json!({"value":"已取得的讀值"}))
             })?;
             bail!("慢速取樣應由外部終止測試程序");
@@ -3421,6 +4019,8 @@ mod tests {
             rows.iter().map(|row| row.call.clone()).collect::<Vec<_>>()
         };
         assert_eq!(identifiers(&recorded), ["fast", "copy"]);
+        assert!(recorded[0].duration_ms.is_some_and(|ms| ms >= 12));
+        assert_eq!(recorded[1].duration_ms, None);
 
         let reopened = Store::open(dir.path())?;
         assert_eq!(identifiers(&reopened.desktop.observations), ["fast", "copy"]);
@@ -3443,6 +4043,8 @@ mod tests {
         let history = agent.tool_history("cli.process_gpu", "0")?;
         let entries = history["entries"].as_array().context("缺少復原後的工具清單")?;
         assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0]["duration_ms"], Value::Null);
+        assert_eq!(entries[1]["duration_ms"], json!(recorded[0].duration_ms));
         let reference = entries[0]["result_ref"]
             .as_str()
             .context("缺少復原後的結果參照")?;
@@ -3809,6 +4411,8 @@ mod tests {
                     desktop.observations.last().unwrap().guest_outcome
                         == Some(GuestOutcome::Unconfirmed)
                 );
+                assert_eq!(desktop.observations.last().unwrap().duration_ms, None);
+                std::thread::sleep(Duration::from_millis(12));
                 crate::wire::write_frame(&mut peer, b'r', "1\tok\twritten")?;
                 for name in ["", "local_time", ""] {
                     let frame = crate::wire::read_frame(&mut peer)?;
@@ -3843,6 +4447,9 @@ mod tests {
                     ["first", "change", "last"]
                 );
                 assert!(desktop.observations[1].guest_outcome.is_none());
+                assert!(desktop.observations[0].duration_ms.is_some());
+                assert!(desktop.observations[1].duration_ms.is_some_and(|ms| ms >= 12));
+                assert!(desktop.observations[2].duration_ms.is_some());
                 let output = &history[history.len() - expected.len()..];
                 for (item, id) in output.iter().zip(expected) {
                     assert_eq!(item["call_id"], id);
@@ -3975,7 +4582,8 @@ mod tests {
             };
             let mut hardware = crate::hardware::Pages::default();
             let (socket, mut guest) = UnixStream::pair()?;
-            guest.set_read_timeout(Some(Duration::from_secs(2)))?;
+            // 測試端先等主機同步執行紀錄，再開始服務客體封包。
+            guest.set_read_timeout(Some(crate::wire::KERNEL_REPLY_LIMIT * 2))?;
             let first = std::thread::spawn(move || -> Result<()> {
                 let request = crate::wire::read_frame(&mut guest)?;
                 assert_eq!(request.0, b'R');
@@ -3998,7 +4606,7 @@ mod tests {
             drop(store);
 
             let (socket, mut guest) = UnixStream::pair()?;
-            guest.set_read_timeout(Some(Duration::from_secs(2)))?;
+            guest.set_read_timeout(Some(crate::wire::KERNEL_REPLY_LIMIT * 2))?;
             let second = std::thread::spawn(move || -> Result<()> {
                 for (id, reply) in [("1", incomplete), ("2", verified), ("3", incomplete)] {
                     let request = crate::wire::read_frame(&mut guest)?;
@@ -4060,7 +4668,7 @@ mod tests {
                 let dir = tempfile::tempdir()?;
                 let mut store = Store::open(dir.path())?;
                 let (socket, mut guest) = UnixStream::pair()?;
-                guest.set_read_timeout(Some(Duration::from_secs(2)))?;
+                guest.set_read_timeout(Some(crate::wire::KERNEL_REPLY_LIMIT * 2))?;
                 let path = "/測試";
                 let content = if name == "write" { "新內容" } else { "" };
                 let peer = std::thread::spawn(move || -> Result<()> {
@@ -4106,7 +4714,8 @@ mod tests {
                     let output = agent.execute(&call(id), &mut hardware)?;
                     Ok(serde_json::from_str(output["output"].as_str().unwrap())?)
                 };
-                assert_eq!(run(&mut agent, "original")?["command"], name);
+                let original = run(&mut agent, "original")?;
+                assert_eq!(original["command"], name, "{original}");
                 let repeated = run(&mut agent, "repeated")?;
                 assert_eq!(repeated["execution_state"], "already_applied");
                 assert_eq!(repeated["dispatched"], false);
@@ -4115,7 +4724,8 @@ mod tests {
                 let unavailable = run(&mut agent, "unavailable")?;
                 assert_eq!(unavailable["execution_state"], "verification_unavailable");
                 assert_eq!(unavailable["dispatched"], false);
-                assert_eq!(run(&mut agent, "reapply")?["command"], name);
+                let reapplied = run(&mut agent, "reapply")?;
+                assert_eq!(reapplied["command"], name, "{reapplied}");
                 let repeated = run(&mut agent, "follow")?;
                 assert_eq!(repeated["execution_state"], "already_applied");
                 assert_eq!(repeated["previous_call_id"], "reapply");
@@ -4129,6 +4739,34 @@ mod tests {
                 peer.join().unwrap()?;
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn stopped_kernel_query_is_logged_as_not_dispatched() -> Result<()> {
+        let tools = kernel_tools("stat\tpath\tRead metadata")?;
+        let dir = tempfile::tempdir()?;
+        let (socket, mut peer) = UnixStream::pair()?;
+        peer.set_read_timeout(Some(Duration::from_secs(2)))?;
+        let mut wire = Wire::new(socket)?;
+        let stop = wire.begin_answer(false)?;
+        assert_eq!(crate::wire::read_frame(&mut peer)?.0, crate::wire::ANSWER_CONTROL);
+        stop.store(true, Ordering::Release);
+        let mut store = Store::open(dir.path())?;
+        let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &tools).with_stop(&stop);
+        let call = Call {
+            call_id: "query".into(),
+            namespace: "system".into(),
+            name: "stat".into(),
+            arguments: BTreeMap::from([("path".into(), "/".into())]),
+        };
+        let output = agent.execute(&call, &mut crate::hardware::Pages::default())?;
+        assert_eq!(output["output"], undispatched("reply_stopped").to_string());
+        agent.flush_observations()?;
+        assert!(agent.store.desktop.observations[0].not_dispatched);
+        assert!(agent.store.desktop.observations[0].duration_ms.is_none());
+        assert!(agent.wire.finish_answer()?);
+        assert_eq!(crate::wire::read_frame(&mut peer)?.0, crate::wire::ANSWER_CONTROL);
         Ok(())
     }
 

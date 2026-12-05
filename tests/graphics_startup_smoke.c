@@ -18,7 +18,8 @@ static int worker(const char *path, int sock) {
   assert(fd >= 0 && read(fd, &scenario, 1) == 1 && !close(fd));
   bool board = !strcmp(path, workers[0]), gnu = !strcmp(path, workers[1]);
   struct GraphicsReply reply = {.abi = GRAPHICS_ABI, .device = "Vulkan startup fixture"};
-  reply.device[GFX_CAPABILITIES_BYTE] = GFX_CAP_UI_BATCH;
+  reply.device[GFX_CAPABILITIES_BYTE] = GFX_CAP_UI_BATCH | GFX_CAP_DEVICE_KIND |
+    (GFX_DEVICE_VIRTUAL << GFX_DEVICE_KIND_SHIFT);
   if (scenario == 'R') {
     assert(board);
     fd = open(gate_path, O_RDONLY);
@@ -67,6 +68,7 @@ static void check_recovery(void) {
   assert(graphics_event_poll(10001, wait_reply(), true) && graphics_device());
   assert(graphics_event_poll(10002, disconnect(), true));
   assert(!graphics_device() && !shared && graphics_event_fd() < 0);
+  assert(graphics_state() == GFX_STATE_RETRY && graphics_device_kind() == GFX_DEVICE_UNKNOWN);
   assert(graphics_event_wait(11001, 80, true) == 1);
   assert(graphics_event_wait(11002, 80, false) == 80);
   assert(!graphics_event_poll(11002, 0, false) && !graphics_starting());
@@ -122,6 +124,7 @@ int main(int argc, char **argv) {
   uint64_t started = graphics_test_now();
   assert(graphics_start(32, 32, 64, 64, started));
   assert(!graphics_device() && graphics_starting());
+  assert(graphics_state() == GFX_STATE_STARTING);
   assert(graphics_event_wait(started, 9000, true) == STARTUP_TIMEOUT_MS);
   struct pollfd event = {graphics_event_fd(), POLLIN, 0};
   assert(poll(&event, 1, 40) == 0);
@@ -134,7 +137,9 @@ int main(int argc, char **argv) {
   short events = wait_reply();
   assert(graphics_event_poll(graphics_test_now(), events, true));
   assert(!graphics_starting() && graphics_device() && supports_tiles && supports_batch);
+  assert(graphics_state() == GFX_STATE_VULKAN && graphics_device_kind() == GFX_DEVICE_VIRTUAL);
   graphics_stop();
+  assert(graphics_state() == GFX_STATE_SOFTWARE && graphics_device_kind() == GFX_DEVICE_UNKNOWN);
   reap_all();
 
   mode('F');
@@ -145,6 +150,7 @@ int main(int argc, char **argv) {
   assert(!graphics_event_poll(6010, 0, true) && next_worker == 3);
   events = wait_reply();
   assert(graphics_event_poll(6020, events, true) && graphics_device() && !supports_tiles && !supports_batch);
+  assert(graphics_state() == GFX_STATE_VULKAN && graphics_device_kind() == GFX_DEVICE_UNKNOWN);
   graphics_stop();
   reap_all();
 

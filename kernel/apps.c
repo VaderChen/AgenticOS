@@ -1,5 +1,8 @@
 #include "ui.h"
 #include "strings.h"
+#ifdef AGENTICOS_LINUX
+#include "../linux/file-picker.h"
+#endif
 enum { CATALOG_WINDOW = 40, CATEGORY_COUNT = 7, CATALOG_TOP = 150, CATALOG_ROW = 54 };
 static struct {
     char id[56], title[180];
@@ -237,7 +240,7 @@ void app_pin_selected(void) {
 }
 static void app_status(int x, int y, int right, const char *status) {
 #ifdef AGENTICOS_LINUX
-    if ((!running && catalog.pending) || desktop_waiting("FILWZY\x18")) {
+    if ((!running && catalog.pending) || desktop_waiting("FILWZY\x18\x0f")) {
         linux_activity(x, y - 3, ACCENT);
         x += 27;
         status = tr(T_monitor_loading);
@@ -465,13 +468,22 @@ static void click_package(int index,int mx,int my,int left,int right,int y) {
     else if (mx >= right-182 && packages[i].installed) send_frame('Z',packages[i].id);
 }
 
+void app_pick_import(void) {
+#ifdef AGENTICOS_LINUX
+    window_open(WIN_APPS);
+    file_picker_open_app(WIN_APPS,".");
+#else
+    send_frame('Y',"");
+#endif
+}
+
 bool app_click(int mx, int my, int w, int h) {
     int x = SIDE + 26, end = w - 24;
     if (mx < x || mx > end)
         return false;
     if (!running) {
         if (my >= 80 && my < 112 && mx >= end - 136)
-            send_frame('Y', "");
+            app_pick_import();
         else if (catalog.modern) {
             if (mx < x+CATEGORY_WIDTH && my >= CATALOG_TOP && my < CATALOG_TOP+CATEGORY_COUNT*CATEGORY_ROW) {
                 select_category((my-CATALOG_TOP)/CATEGORY_ROW);

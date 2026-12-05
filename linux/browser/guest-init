@@ -46,6 +46,12 @@ if [ -n "$iface" ]; then
     lease=$!
 fi
 for port in /sys/class/virtio-ports/*; do
+    [ "$(cat "$port/name")" = agenticos.browser.open ] || continue
+    exec 5<>"/dev/${port##*/}"
+    export AGENTICOS_CHROME_OPEN_FD=5
+    break
+done
+for port in /sys/class/virtio-ports/*; do
     [ "$(cat "$port/name")" = agenticos.browser ] || continue
     exec 3<>"/dev/${port##*/}"
     HOME=/tmp/browser setpriv --reuid="$uid" --regid="$gid" --clear-groups dbus-run-session -- /usr/local/bin/agenticos-chrome-session <&3 >&3 3>&- || :

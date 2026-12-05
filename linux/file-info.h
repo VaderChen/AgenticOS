@@ -36,19 +36,48 @@ struct UsageRank {
   int count, top, selected;
   struct UsageRankItem items[USAGE_RANK_LIMIT];
 };
+enum { DIRECTORY_COMPARE_ROWS = 256 };
+struct DirectoryComparison {
+  struct { char *path; char kind; } rows[DIRECTORY_COMPARE_ROWS];
+  uint64_t differences, unchecked;
+  int count, top, visible;
+  bool limited;
+};
+struct FileComparison {
+  char *path, *label;
+  struct DirectoryComparison *tree;
+  uint64_t scanned, total, byte, line, left_size, right_size;
+  char outcome;
+  bool open, choose_focus;
+};
 struct FileInfo {
   char *path, *name, *data, *values[INFO_FIELDS];
   const char *permission_stamp;
   struct UsageRank *rank;
+  struct FileComparison comparison;
   uint64_t device, inode, usage[USAGE_FIELDS];
   unsigned mode, draft_mode;
   int top, visible, permission_focus;
   char kind;
   char checksum[65];
   unsigned checksum_progress;
-  bool checksum_supported, checksum_open, checksum_focus;
+  bool checksum_supported, checksum_open, checksum_focus, compare_supported;
   bool trashed, measured, show_rank, editing_mode;
 };
+
+static inline void directory_comparison_clear(struct DirectoryComparison *tree) {
+  if (!tree) return;
+  for (int i = 0; i < tree->count; ++i) free(tree->rows[i].path);
+  *tree = (struct DirectoryComparison){0};
+}
+
+static inline void file_comparison_clear(struct FileComparison *comparison) {
+  directory_comparison_clear(comparison->tree);
+  free(comparison->tree);
+  free(comparison->path);
+  free(comparison->label);
+  *comparison = (struct FileComparison){0};
+}
 
 static inline void usage_rank_free(struct UsageRank *rank) {
   if (!rank) return;
@@ -61,6 +90,7 @@ static inline void file_info_free(struct FileInfo *info) {
   free(info->path);
   free(info->name);
   free(info->data);
+  file_comparison_clear(&info->comparison);
   usage_rank_free(info->rank);
   free(info);
 }
@@ -74,13 +104,14 @@ static inline bool file_info_read(struct FileInfo *info, char *header, const cha
   if (!data) return false;
   char *values[INFO_FIELDS] = {0}, *cursor = data;
   const char *permission_stamp = NULL;
-  bool checksum_supported = false;
+  bool checksum_supported = false, compare_supported = false;
   uint64_t mode = 0;
   while (cursor && *cursor) {
     char *entry = strsep(&cursor,"\n");
     char *key = strsep(&entry,"\t");
     if (!entry) { free(data); return false; }
     if (!strcmp(key,"checksum")) { checksum_supported = !strcmp(entry,"1"); continue; }
+    if (!strcmp(key,"compare")) { compare_supported = !strcmp(entry,"1"); continue; }
     if (!strcmp(key,"edit-mode")) {
       char *value = strsep(&entry,"\t");
       uint64_t bits;
@@ -106,6 +137,7 @@ static inline bool file_info_read(struct FileInfo *info, char *header, const cha
   info->device = identity[0];
   info->inode = identity[1];
   info->checksum_supported = checksum_supported;
+  info->compare_supported = compare_supported;
   info->permission_stamp = permission_stamp;
   info->mode = (unsigned)mode;
   return true;

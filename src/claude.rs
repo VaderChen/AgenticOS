@@ -4,8 +4,8 @@ use crate::{
     fault,
     http::Http,
     responses::{
-        Model, Round, bad_model_request, instructions, model_body_error, model_request,
-        provider_tool_name, truncated_output,
+        Model, Round, bad_model_request, incomplete_tool_batch, instructions, model_body_error,
+        model_request, provider_tool_name, truncated_output,
     },
 };
 use anyhow::{Context, Result};
@@ -131,32 +131,42 @@ impl Model for Claude {
                 _ => Err(fault("api_error")),
             },
         )?;
-        let stop = value["stop_reason"].as_str();
-        if matches!(stop, Some("max_tokens" | "model_context_window_exceeded")) {
-            return Err(truncated_output());
-        }
-        let mut round = Round {
-            text: String::new(),
-            items: Vec::new(),
-        };
-        for part in value["content"].as_array().context("Claude 回覆缺少內容")? {
-            match part["type"].as_str() {
-                Some("text") => {
-                    let s = part["text"].as_str().context("回覆文字")?;
-                    delta(s)?;
-                    round.text.push_str(s);
-                    round.items.push(json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":s}]}));
-                }
-                Some("tool_use") if stop != Some("refusal") => {
-                    let name = part["name"].as_str().context("工具名稱格式不符")?;
-                    let (ns, name) = name.split_once("__").unwrap_or(("", name));
-                    round.items.push(json!({"type":"function_call","namespace":ns,"name":name,"arguments":part["input"].to_string(),"call_id":part["id"]}));
-                }
-                _ => {}
-            }
-        }
-        Ok(round)
+        finished_round(&value, delta)
     }
+}
+
+fn finished_round(value: &Value, delta: &mut dyn FnMut(&str) -> Result<()>) -> Result<Round> {
+    let stop = match value["stop_reason"].as_str() {
+        Some("max_tokens" | "model_context_window_exceeded") => return Err(truncated_output()),
+        Some(reason @ ("end_turn" | "tool_use" | "stop_sequence" | "refusal")) => reason,
+        _ => return Err(fault("interrupted").context("Claude 回覆尚未完成")),
+    };
+    let blocks = value["content"].as_array().context("Claude 回覆缺少內容")?;
+    let has_calls = blocks.iter().any(|part| part["type"] == "tool_use");
+    if stop != "refusal" && (stop == "tool_use") != has_calls {
+        return Err(incomplete_tool_batch());
+    }
+    let mut round = Round {
+        text: String::new(),
+        items: Vec::new(),
+    };
+    for part in blocks {
+        match part["type"].as_str() {
+            Some("text") => {
+                let s = part["text"].as_str().context("回覆文字")?;
+                delta(s)?;
+                round.text.push_str(s);
+                round.items.push(json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":s}]}));
+            }
+            Some("tool_use") if stop == "tool_use" => {
+                let name = part["name"].as_str().context("工具名稱格式不符")?;
+                let (ns, name) = name.split_once("__").unwrap_or(("", name));
+                round.items.push(json!({"type":"function_call","namespace":ns,"name":name,"arguments":part["input"].to_string(),"call_id":part["id"]}));
+            }
+            _ => {}
+        }
+    }
+    Ok(round)
 }
 
 #[cfg(test)]
@@ -168,6 +178,31 @@ mod tests {
         time::Duration,
     };
     use tiny_http::{Response, Server};
+    #[test]
+    fn only_a_tool_use_stop_releases_a_claude_tool_batch() -> Result<()> {
+        let tool =
+            json!({"type":"tool_use","id":"pending","name":"desktop__local_time","input":{}});
+        let text = json!({"type":"text","text":"尚未處理"});
+        for reason in ["end_turn", "pause_turn", "max_tokens"] {
+            let reply = json!({"stop_reason":reason,"content":[text,tool]});
+            let result = finished_round(&reply, &mut |_| panic!("發布了不完整的 Claude 回覆"));
+            assert!(result.is_err(), "{reason}");
+        }
+        let refusal = json!({"stop_reason":"refusal","content":[text,tool]});
+        let round = finished_round(&refusal, &mut |_| Ok(()))?;
+        assert_eq!(round.text, "尚未處理");
+        assert!(
+            round
+                .items
+                .iter()
+                .all(|item| item["type"] != "function_call")
+        );
+        let tool_batch = json!({"stop_reason":"tool_use","content":[tool]});
+        let round = finished_round(&tool_batch, &mut |_| Ok(()))?;
+        assert_eq!(round.items[0]["call_id"], "pending");
+        Ok(())
+    }
+
     #[test]
     fn chat_and_tools_follow_the_selected_provider() -> Result<()> {
         let server = Server::http("127.0.0.1:0").unwrap();

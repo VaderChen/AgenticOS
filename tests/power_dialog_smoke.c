@@ -2,8 +2,10 @@
 #undef NDEBUG
 #define SCREEN_ACCOUNT_DIR "."
 #define posix_spawn smoke_spawn
+#define getgrnam smoke_group
 #include "../linux/power.c"
 #undef posix_spawn
+#undef getgrnam
 #include <assert.h>
 
 static uint64_t clock_ms;
@@ -11,9 +13,23 @@ static char command[32];
 static int command_exit;
 static bool closed, blank_ok, vault_closed;
 static unsigned redraws;
+static char *administrator;
+static unsigned authorized, log_locks;
+struct group *smoke_group(const char *name) {
+    static char *members[2];
+    static struct group group = {.gr_gid=(gid_t)-1,.gr_mem=members};
+    assert(!strcmp(name,"agenticos-admin"));
+    members[0]=administrator;
+    return &group;
+}
+static void confirm_service(void) {
+    assert(!screen_guard_active() && !*secret);
+    ++authorized;
+}
 static uint64_t test_millis(void) { return clock_ms; }
 const Hardware hal = {.millis=test_millis};
 void desktop_invalidate(void) { ++redraws; }
+void monitor_session_locked(void) { ++log_locks; }
 void window_close(enum WinId id) {
     if (id == WIN_VAULT) { vault_closed = true; return; }
     assert(id == WIN_POWER_ACTIONS);
@@ -89,7 +105,7 @@ int main(int argc,char **argv) {
 
     FILE *f=fopen(OWNER_FILE,"w"); assert(f); fprintf(f,"%s\n",argv[1]); assert(!fclose(f));
     power_panel_tap(20,ROW_Y+2*ROW_H,340);
-    assert(screen_guard_active() && !strcmp(owner,argv[1]) && vault_closed);
+    assert(screen_guard_active() && !strcmp(owner,argv[1]) && vault_closed && log_locks==1);
     struct stat st;
     assert(!stat(LOCK_MARK,&st) && (st.st_mode&0777)==0600);
     locked=false;
@@ -117,10 +133,29 @@ int main(int argc,char **argv) {
     enter("123456"); assert(screen_guard_active());
     clock_ms=retry_at; enter(pass);
     assert(!screen_guard_active() && access(LEGACY_PIN,F_OK));
+    assert(!screen_guard_authorize(T_services_start,"test-daemon",confirm_service));
+    administrator=argv[1];
+    assert(screen_guard_authorize(T_services_start,"test-daemon",confirm_service));
+    assert(screen_guard_active() && !locked && access(LOCK_MARK,F_OK));
+    enter("incorrect");
+    uint64_t delay=retry_at;
+    screen_guard_key(KEY_ESCAPE,true);
+    assert(!screen_guard_active() && !authorized && !*secret);
+    assert(screen_guard_authorize(T_services_restart,"test-daemon",confirm_service));
+    enter(pass);
+    assert(screen_guard_active() && retry_at == delay && !authorized);
+    clock_ms=delay;
+    administrator=NULL;
+    enter(pass);
+    assert(screen_guard_active() && !authorized && !*secret);
+    administrator=argv[1];
+    clock_ms=retry_at;
+    enter(pass);
+    assert(!screen_guard_active() && authorized == 1 && access(LOCK_MARK,F_OK));
     assert(!unlink(OWNER_FILE));
     /* 既有裝置只有一個可登入使用者。 */
     start_lock(); assert(screen_guard_active() && !strcmp(owner,argv[1]));
     enter(pass); assert(!screen_guard_active());
     assert(!chdir("/") && !rmdir(dir));
-    puts("電源、系統密碼解鎖、錯誤重試、舊 PIN 遷移及舊帳號辨認通過");
+    puts("電源、密碼解鎖、管理員授權與撤銷、取消和重試延遲通過");
 }

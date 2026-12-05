@@ -1072,6 +1072,15 @@ struct Gpu *gpu_open(bool allow_cpu) {
   return g;
 }
 const char *gpu_name(struct Gpu *g) { return g->properties.deviceName; }
+enum GraphicsDeviceKind gpu_device_kind(const struct Gpu *g) {
+  switch (g->properties.deviceType) {
+  case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: return GFX_DEVICE_INTEGRATED;
+  case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU: return GFX_DEVICE_DISCRETE;
+  case VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU: return GFX_DEVICE_VIRTUAL;
+  case VK_PHYSICAL_DEVICE_TYPE_CPU: return GFX_DEVICE_CPU;
+  default: return GFX_DEVICE_UNKNOWN;
+  }
+}
 static void device_close(struct Gpu *g) {
   if (g->join_double) pthread_join(g->double_thread, NULL);
   if (g->device && !g->DestroyDevice)

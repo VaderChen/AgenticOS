@@ -18,7 +18,8 @@ enum WinId {
   WIN_PLANS, WIN_TERMINAL, WIN_BROWSER, WIN_MONITOR,
   WIN_VOLUME, WIN_DISPLAY, WIN_HARDWARE, WIN_BLUETOOTH,
   WIN_INSTALL, WIN_OTA, WIN_PROVIDER, WIN_DEVELOPMENT, WIN_POWER_ACTIONS, WIN_VAULT, WIN_FILES, WIN_TOOL_LOG,
-  WIN_SCREENSHOT, WIN_COUNT,
+  WIN_SCREENSHOT, WIN_VIDEO, WIN_FILE_PICKER, WIN_APP_REVIEW, WIN_TEXT_EDITOR, WIN_MEDIA,
+  WIN_QUICK_LAUNCH, WIN_NOTIFICATIONS, WIN_CLIPBOARD_HISTORY, WIN_THREAD_OPTIONS, WIN_COUNT,
   WIN_NONE
 };
 enum WindowPlacement { WINDOW_FLOATING, WINDOW_LEFT, WINDOW_RIGHT, WINDOW_MAXIMIZED };
@@ -30,12 +31,15 @@ struct Window {
   bool open, minimized;
 };
 void windows_size(int width, int height);
+int windows_height(void);
 void window_open(enum WinId id);
 void window_close(enum WinId id);
 enum WinId window_focus(void);
 enum WinId window_focus_excluding(enum WinId excluded);
 const struct Window *window_get(enum WinId id);
 bool window_content_visible(enum WinId id);
+enum WinId window_fullscreen_id(void);
+bool window_fullscreen_set(enum WinId id,bool enabled);
 const char *window_title(enum WinId id);
 void window_draw_loading(enum WinId id, const char *stage, uint64_t started, int width);
 void windows_refresh_loading(uint64_t now);
@@ -47,6 +51,9 @@ bool windows_context(int x, int y, bool (*content)(enum WinId, int, int, int, in
 bool windows_move(int x, int y, bool down);
 void windows_cancel_move(void);
 bool windows_place_key(unsigned key, bool down);
+bool windows_desktop_showing(void);
+bool windows_desktop_available(void);
+void windows_desktop_toggle(void);
 bool windows_switcher_available(void);
 bool windows_switcher_active(void);
 void windows_switcher_open(bool hold_alt, bool reverse);

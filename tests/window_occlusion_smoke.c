@@ -28,7 +28,7 @@ static uint64_t milliseconds(void) { return 10000; }
 const Hardware hal = {.millis = milliseconds};
 void occlusion_begin(uint32_t *panel, int w, int h);
 void occlusion_finish(uint32_t *out);
-struct DamageRegions occlusion_take_browser_damage(void);
+struct DamageRegions occlusion_take_retained_damage(void);
 uint64_t occlusion_edges_hash(void);
 void check_retained_layer(uint32_t *panel, int w, int h);
 
@@ -179,7 +179,7 @@ static void check_browser_damage(void) {
     }
     assert(linux_refresh_browser_frame(chrome_frame, width, height, &source));
     occlusion_finish(resolved);
-    struct DamageRegions damage = occlusion_take_browser_damage();
+    struct DamageRegions damage = occlusion_take_retained_damage();
     assert(damage.count >= 2);
     for (unsigned y = 0; y < H; y++)
       for (unsigned x = 0; x < W; x++)
@@ -197,7 +197,7 @@ static void check_browser_damage(void) {
     occlusion_finish(reference);
     assert(memcmp(resolved, reference, sizeof reference) == 0 && edges == occlusion_edges_hash());
     assert(!linux_refresh_browser_frame(chrome_frame, width + 1, height, &source));
-    linux_protect_browser_frame();
+    linux_protect_retained_regions();
     assert(!linux_refresh_browser_frame(chrome_frame, width, height, &source));
     title_press(WIN_BROWSER, 100);
   }

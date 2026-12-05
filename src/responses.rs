@@ -7,6 +7,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
     borrow::Cow,
+    collections::BTreeSet,
     io::{self, BufRead, BufReader, Read},
     time::Duration,
 };
@@ -152,6 +153,19 @@ pub(crate) fn truncated_output() -> anyhow::Error {
 }
 
 #[derive(Debug)]
+pub(crate) struct IncompleteToolBatch;
+
+impl std::fmt::Display for IncompleteToolBatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("模型終態缺少完整的工具批次")
+    }
+}
+
+pub(crate) fn incomplete_tool_batch() -> anyhow::Error {
+    fault("interrupted").context(IncompleteToolBatch)
+}
+
+#[derive(Debug)]
 pub(crate) struct ContextExceeded;
 
 impl std::fmt::Display for ContextExceeded {
@@ -201,7 +215,7 @@ mod tests {
                 (200, "data: {\"type\":\"response.created\"}\n\n"),
                 (
                     200,
-                    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"完成\"}\n\ndata: {\"type\":\"response.completed\"}\n\n",
+                    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"完成\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n",
                 ),
             ] {
                 let mut request = server
@@ -456,6 +470,87 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn terminal_requires_a_complete_event_and_response_object() {
+        let draft = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"暫存\"}\n\n";
+        for terminal in [
+            "data: [DONE]\n\n",
+            "data: {\"type\":\"response.completed\"}\n\n",
+            "data: {\"type\":\"response.completed\",\"response\":null}\n\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":{}}}\n\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"error\":{\"code\":\"server_error\"}}}\n\n",
+        ] {
+            let mut visible = String::new();
+            let error = read_stream(format!("{draft}{terminal}").as_bytes(), &mut |chunk| {
+                visible.push_str(chunk);
+                Ok(())
+            })
+            .err()
+            .unwrap();
+            assert_eq!(crate::status_code(&error), "interrupted", "{terminal}");
+            assert!(!error.is::<RetryModel>());
+            assert_eq!(visible, "暫存");
+        }
+    }
+
+    #[test]
+    fn terminal_must_confirm_each_streamed_tool_without_dispatching_a_partial_batch() -> Result<()>
+    {
+        let item = |id: &str| {
+            json!({
+                "type":"function_call","status":"completed","id":id,"name":"lookup",
+                "call_id":format!("call-{id}"),"arguments":"{}",
+            })
+        };
+        let first = item("fc1");
+        let second = item("fc2");
+        let added = json!({"type":"response.output_item.added","output_index":0,"item":first});
+        let arguments = json!({"type":"response.function_call_arguments.done","output_index":1,
+                              "item_id":"fc2","arguments":"{}"});
+        for output in [
+            json!([first]),
+            json!([first, item("different")]),
+            json!([second, first]),
+            json!([first, {
+                "type":"function_call","status":"incomplete","id":"fc2","name":"lookup",
+                "call_id":"call-fc2","arguments":"{}"
+            }]),
+        ] {
+            let done = json!({"type":"response.completed","response":{"output":output}});
+            let stream =
+                format!("data: {added}\r\n\r\ndata: {arguments}\r\n\r\ndata: {done}\r\n\r\n");
+            let error = read_stream(stream.as_bytes(), &mut |_| Ok(()))
+                .err()
+                .unwrap();
+            assert!(error.is::<IncompleteToolBatch>(), "{output}");
+        }
+        let done = json!({"type":"response.completed","response":{"output":[first,second]}});
+        let stream = format!("data: {added}\n\ndata: {arguments}\n\ndata: {done}\n\n");
+        assert_eq!(
+            read_stream(stream.as_bytes(), &mut |_| Ok(()))?.items.len(),
+            2
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn terminal_text_completes_the_displayed_prefix() -> Result<()> {
+        let partial = json!({"type":"response.output_text.delta","delta":"已完成"});
+        let done = json!({"type":"response.completed","response":{"output":[
+            {"type":"message","content":[{"type":"output_text","text":"已完成核對。"}]}
+        ]}});
+        let stream = format!("data: {partial}\n\ndata: {done}\n\n");
+        let mut visible = String::new();
+        let round = read_stream(stream.as_bytes(), &mut |text| {
+            visible.push_str(text);
+            Ok(())
+        })?;
+        assert_eq!(visible, "已完成核對。");
+        assert_eq!(round.text, visible);
+        Ok(())
+    }
 }
 
 pub trait Model: Send {
@@ -583,7 +678,7 @@ pub(crate) fn instructions(language: &str) -> String {
 impl Model for Responses {
     fn dialogue_byte_budget(&self) -> Option<usize> {
         // 隨附的 llama.cpp 在低記憶體裝置使用 8192 tokens，預留空間給指示、工具和回覆。
-        self.local.then_some(12 * 1024)
+        self.local.then_some(crate::agent::LOCAL_DIALOGUE_WINDOW_BYTES)
     }
 
     fn set_deadline(&mut self, deadline: Option<std::time::Instant>) {
@@ -631,10 +726,16 @@ impl Model for Responses {
         let mut round = model_request(
             &self.client,
             |c| {
-                c.post(format!("{}/responses", self.base))
+                let request = c
+                    .post(format!("{}/responses", self.base))
                     .bearer_auth(&self.token)
                     .header("Accept", "text/event-stream")
-                    .json(&body)
+                    .json(&body);
+                if self.local {
+                    request.timeout(Duration::from_secs(300))
+                } else {
+                    request
+                }
             },
             |res| {
                 if res.status().as_u16() == 400 {
@@ -659,6 +760,101 @@ impl Model for Responses {
         Ok(round)
     }
 }
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct StreamedTool {
+    index: Option<usize>,
+    item_id: Option<String>,
+    call_id: Option<String>,
+}
+
+impl StreamedTool {
+    fn from_event(event: &Value) -> Result<Self> {
+        let item = &event["item"];
+        let id = item["id"].as_str().or_else(|| event["item_id"].as_str());
+        let call = item["call_id"]
+            .as_str()
+            .or_else(|| event["call_id"].as_str());
+        let index = event["output_index"]
+            .as_u64()
+            .and_then(|n| n.try_into().ok());
+        let identifier = |value: Option<&str>| value.filter(|s| !s.is_empty()).map(str::to_owned);
+        let tool = Self {
+            index,
+            item_id: identifier(id),
+            call_id: identifier(call),
+        };
+        if tool.index.is_none() && tool.item_id.is_none() && tool.call_id.is_none() {
+            return Err(incomplete_tool_batch());
+        }
+        Ok(tool)
+    }
+
+    fn confirmed(&self, items: &[Value]) -> bool {
+        let matches = |item: &Value| {
+            item["type"] == "function_call"
+                && self.item_id.as_deref().is_none_or(|id| item["id"] == id)
+                && self
+                    .call_id
+                    .as_deref()
+                    .is_none_or(|id| item["call_id"] == id)
+        };
+        match self.index {
+            Some(index) => items.get(index).is_some_and(matches),
+            None => items.iter().any(matches),
+        }
+    }
+}
+
+fn finished_round(
+    response: &mut Value,
+    tools: &BTreeSet<StreamedTool>,
+    mut answer: String,
+    delta: &mut dyn FnMut(&str) -> Result<()>,
+) -> Result<Round> {
+    let output = response.get_mut("output").map(Value::take);
+    let items = match output {
+        Some(Value::Array(items)) => items,
+        None | Some(Value::Null) => Vec::new(),
+        Some(_) => return Err(fault("interrupted").context("Responses 終態輸出格式不符")),
+    };
+    if !tools.iter().all(|tool| tool.confirmed(&items))
+        || items.iter().any(|item| {
+            item["type"] == "function_call"
+                && !item["status"].is_null()
+                && item["status"] != "completed"
+        })
+    {
+        return Err(incomplete_tool_batch());
+    }
+    let complete: String = items
+        .iter()
+        .filter(|item| item["type"].is_null() || item["type"] == "message")
+        .filter_map(|item| item["content"].as_array())
+        .flatten()
+        .filter_map(|part| match part["type"].as_str() {
+            Some("output_text") => part["text"].as_str(),
+            Some("refusal") => part["refusal"].as_str(),
+            None if part["type"].is_null() => {
+                part["text"].as_str().or_else(|| part["refusal"].as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    if !complete.is_empty() {
+        let suffix = complete.strip_prefix(&answer).ok_or_else(|| {
+            fault("interrupted").context("Responses 終態文字與已收到的片段不一致")
+        })?;
+        if !suffix.is_empty() {
+            delta(suffix)?;
+        }
+        answer = complete;
+    }
+    Ok(Round {
+        text: answer,
+        items,
+    })
+}
+
 pub fn read_stream(body: impl Read, delta: &mut dyn FnMut(&str) -> Result<()>) -> Result<Round> {
     const MAX: usize = 8 << 20;
     let mut reader = BufReader::new(body);
@@ -666,6 +862,7 @@ pub fn read_stream(body: impl Read, delta: &mut dyn FnMut(&str) -> Result<()>) -
     let mut event = String::new();
     let mut answer = String::new();
     let mut observed = false;
+    let mut tools = BTreeSet::new();
     loop {
         line.clear();
         let n = (&mut reader)
@@ -679,6 +876,10 @@ pub fn read_stream(body: impl Read, delta: &mut dyn FnMut(&str) -> Result<()>) -
                     interrupted
                 }
             })?;
+        // SSE 必須收到空行才有一則完整事件。EOF 不會補上分隔符。
+        if n == 0 {
+            break;
+        }
         ensure!(
             n <= MAX && event.len() + n <= MAX,
             "Responses 事件超出大小限制"
@@ -693,9 +894,6 @@ pub fn read_stream(body: impl Read, delta: &mut dyn FnMut(&str) -> Result<()>) -
             continue;
         }
         if event.is_empty() {
-            if n == 0 {
-                break;
-            }
             continue;
         }
         if event.trim() == "[DONE]" {
@@ -704,7 +902,7 @@ pub fn read_stream(body: impl Read, delta: &mut dyn FnMut(&str) -> Result<()>) -
         let mut e: Value = serde_json::from_str(&event).context("無法解析 Responses 串流")?;
         event.clear();
         match e["type"].as_str() {
-            Some("response.output_text.delta") => {
+            Some("response.output_text.delta" | "response.refusal.delta") => {
                 let part = e["delta"].as_str().context("串流缺少文字")?;
                 observed |= !part.is_empty();
                 answer.push_str(part);
@@ -712,43 +910,30 @@ pub fn read_stream(body: impl Read, delta: &mut dyn FnMut(&str) -> Result<()>) -
             }
             Some(
                 "response.output_text.done"
-                | "response.refusal.delta"
                 | "response.refusal.done"
                 | "response.reasoning_text.delta"
-                | "response.reasoning_summary_text.delta"
-                | "response.function_call_arguments.delta"
-                | "response.function_call_arguments.done",
+                | "response.reasoning_summary_text.delta",
             ) => observed = true,
+            Some(
+                "response.function_call_arguments.delta" | "response.function_call_arguments.done",
+            ) => {
+                observed = true;
+                tools.insert(StreamedTool::from_event(&e)?);
+            }
             Some("response.output_item.added" | "response.output_item.done")
                 if e["item"]["type"] == "function_call" =>
             {
                 observed = true;
+                tools.insert(StreamedTool::from_event(&e)?);
             }
             Some("response.completed")
-                if matches!(e["response"]["status"].as_str(), None | Some("completed"))
-                    && e["response"]["incomplete_details"]["reason"].is_null() =>
+                if e["response"].is_object()
+                    && (e["response"]["status"].is_null()
+                        || e["response"]["status"] == "completed")
+                    && e["response"]["incomplete_details"].is_null()
+                    && e["response"]["error"].is_null() =>
             {
-                let items = match e.pointer_mut("/response/output").map(Value::take) {
-                    Some(Value::Array(items)) => items,
-                    _ => Vec::new(),
-                };
-                if answer.is_empty() {
-                    for part in items
-                        .iter()
-                        .filter_map(|v| v["content"].as_array())
-                        .flatten()
-                    {
-                        for name in ["text", "refusal"] {
-                            if let Some(t) = part[name].as_str() {
-                                answer.push_str(t);
-                            }
-                        }
-                    }
-                }
-                return Ok(Round {
-                    text: answer,
-                    items,
-                });
+                return finished_round(&mut e["response"], &tools, answer, delta);
             }
             Some("response.incomplete" | "response.completed")
                 if e["response"]["incomplete_details"]["reason"] == "max_output_tokens" =>
@@ -784,8 +969,8 @@ pub fn read_stream(body: impl Read, delta: &mut dyn FnMut(&str) -> Result<()>) -
             }
             _ => {}
         }
-        if n == 0 {
-            break;
+        if tools.len() > 64 {
+            return Err(incomplete_tool_batch());
         }
     }
     let error = fault("interrupted");

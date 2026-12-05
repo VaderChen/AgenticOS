@@ -11,10 +11,12 @@ export SOURCE_DATE_EPOCH=1796083200
 put() { install -D -m "$3" "$1" "$root/$2"; }
 link() { mkdir -p "$root/$(dirname "$2")"; ln -s "$1" "$root/$2"; }
 unpack() { mkdir -p "$root/$2"; tar -xzf "dist/AgenticOS-$1-$flavor.tar.gz" -C "$root/$2"; }
-while read -r component version; do
+while read -r component version package_arch; do
   case "$component" in ''|'#'*) continue;; esac
+  [ -z "$package_arch" ] || [ "$package_arch" = "$arch" ] || continue
   if [ "$version" = @build ]; then version=$build_version; fi
   name=agenticos-$component; deps=''; post=''; replaces=''; pkgarch=$arch
+  license=LicenseRef-AgenticOS
   case " $only " in "  "|*" $component "*) ;; *)
     test -f "$repo/$name-$version.apk" || { echo "缺少 $name-$version.apk，請完整建置套件庫" >&2; exit 1; }
     continue ;;
@@ -32,6 +34,8 @@ while read -r component version; do
       for n in agenticos agenticos-desktop agenticos-jail agenticos-wifi-profile sparse-image; do put "$a/$n" "opt/agenticos/$n" 755; done
       for n in agenticos-dhcp agenticos-wifi agenticos-time compact-system-images; do put "linux/$n" "opt/agenticos/$n" 755; done
       put linux/agenticos-dev usr/local/bin/agenticos-dev 755
+      put linux/agenticos-media usr/local/bin/agenticos-media 755
+      put linux/xdg-open usr/local/bin/xdg-open 755
       put linux/agenticos-kernel usr/local/sbin/agenticos-kernel 755
       put "$a/agenticos-monitor" usr/local/bin/agenticos-monitor 755
       put "$a/agenticos-bluetooth" usr/local/libexec/agenticos-bluetooth 755
@@ -93,6 +97,9 @@ while read -r component version; do
       link /usr/local/libexec/agenticos-net usr/local/libexec/agenticos-ipmi
       for n in curl ip ss ping ping6 traceroute dig nslookup host netstat wget ssh scp sftp ssh-keygen lsblk findmnt lscpu lspci jq free vmstat iostat mpstat pidstat lslocks namei getfacl pgrep sensors; do link /usr/local/libexec/agenticos-net "usr/local/bin/$n"; done ;;
     voice) unpack Voice opt/agenticos/voice ;;
+    media)
+      deps="$media_apk_dependencies"
+      put "$a/agenticos-media" usr/local/libexec/agenticos-media 755 ;;
     webview) unpack WebView-VM var/lib/agenticos-dev/webview-vm
       deps="$webview_apk_dependencies"
       test -x "$root/var/lib/agenticos-dev/webview-vm/host/usr/bin/slirp4netns" || {
@@ -106,9 +113,21 @@ while read -r component version; do
       grep -qx '9p2000.L' "$root/var/lib/agenticos-dev/browser/profile-9p" || {
         echo 'Chrome 套件須包含支援共用設定檔的客體。' >&2; exit 1;
       }
+      grep -qx 'http-v1' "$root/var/lib/agenticos-dev/browser/url-open-v1" || {
+        echo 'Chrome 套件須包含支援開啟網址的客體。' >&2; exit 1;
+      }
       image="$root/var/lib/agenticos-dev/browser/chrome.ext4"
       chown 0:0 "$image"; chmod 644 "$image"
       deps="agenticos-desktop agenticos-webview $chrome_apk_dependencies"; post=linux/installer/chrome.post ;;
+    local-runtime|local-runtime-avx2)
+      artifact="$a/local-ai-${component#local-}"
+      program=llama-server
+      if [ "$component" = local-runtime-avx2 ]; then program=llama-server-avx2; fi
+      grep -Fxq "${version%-r*}" "$artifact/version"
+      put "$artifact/llama-server" "opt/agenticos/local-ai/runtime/$program" 755
+      put "$artifact/LICENSE" "usr/share/licenses/$name/LICENSE" 644
+      deps='vulkan-loader'
+      license=MIT ;;
     toolchain) unpack Toolchain var/lib/agenticos-dev/toolchains/current
       sysroot="$root/var/lib/agenticos-dev/toolchains/current"
       mkdir -p "$sysroot/dev" "$sysroot/work" "$sysroot/tmp"
@@ -123,7 +142,7 @@ while read -r component version; do
     *) exit 2;;
   esac
   output="$repo/$name-$version.apk"
-  set -- --info "name:$name" --info "version:$version" --info "arch:$pkgarch" --info "description:AgenticOS $component" --info 'license:LicenseRef-AgenticOS'
+  set -- --info "name:$name" --info "version:$version" --info "arch:$pkgarch" --info "description:AgenticOS $component" --info "license:$license"
   [ -z "$deps" ] || set -- "$@" --info "depends:$deps"
   [ -z "$replaces" ] || set -- "$@" --info "replaces:$replaces"
   [ -z "$post" ] || set -- "$@" --script "post-install:$post" --script "post-upgrade:$post"
@@ -134,12 +153,15 @@ while read -r component version; do
   echo "$name $version"
 done < linux/installer/versions.tsv
 if [ -n "$only" ]; then
-  for one in $only; do awk -v component="$one" '$1 == component {found=1} END {exit !found}' linux/installer/versions.tsv; done
+  for one in $only; do
+    awk -v component="$one" -v arch="$arch" '$1 == component && (!$3 || $3 == arch) {found=1} END {exit !found}' linux/installer/versions.tsv
+  done
 fi
 # 保留舊 APK 供回復，索引只公告此版選定的元件。
 set --
-while read -r component version; do
+while read -r component version package_arch; do
   case "$component" in ''|'#'*) continue;; esac
+  [ -z "$package_arch" ] || [ "$package_arch" = "$arch" ] || continue
   [ "$version" != @build ] || version=$build_version
   set -- "$@" "$repo/agenticos-$component-$version.apk"
 done < linux/installer/versions.tsv

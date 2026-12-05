@@ -11,6 +11,20 @@ key=$(mktemp "$trust/.package.XXXXXX")
 lock="$out/.publish-$arch"
 mkdir "$lock" || { rm -f "$key"; exit 1; }
 trap 'rm -f "$key"; rmdir "$lock"' EXIT
+while read -r component version package_arch; do
+    [ -z "$package_arch" ] || [ "$package_arch" = "$arch" ] || continue
+    case "$component" in
+        local-runtime) target=portable ;;
+        local-runtime-avx2) target=avx2 ;;
+        *) continue ;;
+    esac
+    case " ${2:-} " in "  "|*" $component "*) ;; *) continue;; esac
+    runtime="dist/linux-$1/local-ai-${component#local-}"
+    if [ ! -x "$runtime/llama-server" ] || [ ! -s "$runtime/LICENSE" ] ||
+       ! grep -Fxq "${version%-r*}" "$runtime/version"; then
+        ./scripts/build-local-ai-runtime.sh "$1" "$PWD/$runtime" "$target"
+    fi
+done < linux/installer/versions.tsv
 openssl rsa -in "$sign/package.rsa" -pubout -out "$key"
 chmod 644 "$key"
 der=$(mktemp "$trust/.ota.XXXXXX")

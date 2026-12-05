@@ -29,6 +29,10 @@
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t reader, writer;
 static int linkfd = -1;
+static int url_fd = -1;
+enum { BROWSER_URL_LIMIT = 4095, BROWSER_URL_QUEUE = 16384, BROWSER_URL_FD = 5 };
+static char url_queue[BROWSER_URL_QUEUE];
+static size_t url_start, url_end;
 static int update_fd = -1;
 static int outgoing[2] = {-1, -1};
 static pid_t child;
@@ -530,6 +534,10 @@ static void disconnect_display(void) {
     close(linkfd);
     linkfd = -1;
   }
+  if (url_fd >= 0) {
+    close(url_fd);
+    url_fd = -1;
+  }
   free(pixels);
   pixels = NULL;
   width = height = 0;
@@ -539,9 +547,17 @@ static void disconnect_display(void) {
   shift = false;
   failed = changed = false;
 }
+static bool url_control_available(void) {
+  return access("/var/lib/agenticos-dev/browser/url-open-v1", R_OK) == 0;
+}
+static void clear_urls(void) {
+  explicit_bzero(url_queue+url_start,url_end-url_start);
+  url_start = url_end = 0;
+}
 void browser_close(void) {
   webview_defer_prewarm(false);
   reopen = false;
+  clear_urls();
   if (closing)
     return;
   if (child <= 0) {
@@ -583,13 +599,23 @@ void browser_open(void) {
     failed = true;
     return;
   }
+  int urls[2] = {-1,-1};
+  if (url_control_available() &&
+      socketpair(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0,urls))
+    urls[0] = urls[1] = -1;
   child = fork();
   if (!child) {
     close(s[0]);
+    if (urls[0] >= 0) close(urls[0]);
     if (setsid() < 0 || dup2(s[1], 0) < 0 || dup2(s[1], 1) < 0)
       _exit(126);
     if (s[1] > 2)
       close(s[1]);
+    if (urls[1] >= 0) {
+      if (dup2(urls[1],BROWSER_URL_FD) < 0 || fcntl(BROWSER_URL_FD,F_SETFD,0) < 0)
+        _exit(126);
+      if (urls[1] != BROWSER_URL_FD) close(urls[1]);
+    }
     const struct passwd *u =
         geteuid() ? getpwuid(geteuid()) : getpwnam("agenticos-browser");
     if (!u || !u->pw_uid)
@@ -602,12 +628,15 @@ void browser_open(void) {
     char home[512];
     snprintf(home, sizeof home, "HOME=%s", u->pw_dir);
     char *env[] = {home, "LANG=C.UTF-8", "PATH=/usr/local/bin:/usr/bin:/bin",
+                   urls[1] >= 0 ? "AGENTICOS_CHROME_OPEN_FD=5" : NULL,
                    NULL};
     execle("/usr/local/libexec/agenticos-chrome", "agenticos-chrome",
            (char *)NULL, env);
     _exit(127);
   }
   close(s[1]);
+  if (urls[1] >= 0) close(urls[1]);
+  url_fd = urls[0];
   linkfd = s[0];
   failed = false;
   update_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
@@ -616,6 +645,50 @@ void browser_open(void) {
     browser_close();
     failed = true;
     return;
+  }
+}
+unsigned char browser_open_url(const char *url) {
+  size_t length = strnlen(url,BROWSER_URL_LIMIT+1);
+  size_t prefix = !strncmp(url,"https://",8) ? 8 : !strncmp(url,"http://",7) ? 7 : 0;
+  if (!prefix || length <= prefix || length > BROWSER_URL_LIMIT ||
+      strchr("/?#",url[prefix])) return 4;
+  for (size_t i = prefix; i < length; ++i)
+    if ((unsigned char)url[i] <= 32 || (unsigned char)url[i] >= 127 || url[i] == '\\') return 4;
+  if (!url_control_available()) return 3;
+  pthread_mutex_lock(&lock);
+  bool broken = failed;
+  pthread_mutex_unlock(&lock);
+  if (broken && !closing) browser_close();
+  if (linkfd >= 0 && url_fd < 0 && !closing) return 3;
+  if (length+1 > sizeof url_queue-(url_end-url_start)) return 4;
+  window_open(WIN_BROWSER);
+  browser_open();
+  if (url_fd < 0 && !reopen) return 4;
+  if (length+1 > sizeof url_queue-url_end) {
+    size_t pending = url_end-url_start;
+    memmove(url_queue,url_queue+url_start,pending);
+    explicit_bzero(url_queue+pending,url_end-pending);
+    url_end = pending;
+    url_start = 0;
+  }
+  memcpy(url_queue+url_end,url,length);
+  url_end += length;
+  url_queue[url_end++] = '\n';
+  return 0;
+}
+static void send_urls(void) {
+  if (url_fd < 0 || url_start == url_end) return;
+  ssize_t length;
+  do length = send(url_fd,url_queue+url_start,url_end-url_start,MSG_DONTWAIT|MSG_NOSIGNAL);
+  while (length < 0 && errno == EINTR);
+  if (length > 0) {
+    explicit_bzero(url_queue+url_start,(size_t)length);
+    url_start += (size_t)length;
+    if (url_start == url_end) url_start = url_end = 0;
+  } else if (length >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) {
+    close(url_fd);
+    url_fd = -1;
+    clear_urls();
   }
 }
 void browser_screen_changed(bool awake) {
@@ -652,6 +725,7 @@ void browser_poll(void) {
   request_frame();
   /* 隱藏時保留一個通知。重新顯示時，即使客體沒有再送資料也能取得最新畫面。 */
   bool repaint = changed && visible;
+  bool url_ready = width && !failed && !closing;
   if (repaint) {
     if (update_fd >= 0) {
       eventfd_t count;
@@ -663,6 +737,7 @@ void browser_poll(void) {
     frame_damage.count = 0;
   }
   pthread_mutex_unlock(&lock);
+  if (url_ready) send_urls();
   if (repaint)
     desktop_invalidate();
 }

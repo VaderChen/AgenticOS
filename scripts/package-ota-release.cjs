@@ -6,9 +6,10 @@ const {execFileSync} = require('node:child_process');
 const path = require('node:path');
 
 const {current} = require('./release-version.cjs');
+const {packageAppDownloads, releaseAssets} = require('./package-app-downloads.cjs');
 const [kernels, boards, target, previous] = process.argv.slice(2);
 const {display: version, id, apk, sequence} = current();
-const safe = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/;
+const safe = /^[a-zA-Z0-9][a-zA-Z0-9_.+-]*$/;
 const keys = path.resolve(process.env.AGENTICOS_PACKAGE_KEYS || 'build/host/installer/sign');
 async function digest(file) {
     const h = createHash('sha256');
@@ -29,15 +30,13 @@ async function run() {
     if (previousCatalog.schema_version !== 1 || previousCatalog.releases.some(r => r.version === version || r.sequence >= sequence))
         throw Error('版本或序號未遞增');
     for(const r of previousCatalog.releases){
-        const entries=[...r.installers,...Object.values(r.packages).flat(),...Object.values(r.repositories)];
-        for(const entry of entries){
+        for(const entry of releaseAssets(r)){
             if(!entry.path.split('/').every(part=>safe.test(part)))throw Error('既有版本路徑不符');
             entry.url=origin+entry.path;
         }
     }
     const release = {version, id, sequence, installers:[], packages:{}, repositories:{}};
-    async function add(input, dir) {
-        const name = path.basename(input);
+    async function add(input, dir, name = path.basename(input)) {
         if (!safe.test(name)) throw Error('資源檔名無效');
         const folder = path.join(work,dir);
         await fs.mkdir(folder,{recursive:true});
@@ -49,13 +48,15 @@ async function run() {
         return {path:relative,url:origin+relative,size:(await fs.stat(dst)).size,sha256:await digest(dst)};
     }
     try {
+        release.applications = await packageAppDownloads(work,version,id,add);
         const versions=(await fs.readFile('linux/installer/versions.tsv','utf8')).split('\n').filter(s=>s && !s.startsWith('#')).map(s=>s.split(/\s+/));
         const admin=(await fs.readFile('linux/installer/admin/versions.tsv','utf8')).split('\n').filter(s=>s && !s.startsWith('#')).map(s=>s.split(/\s+/));
         for(const [arch,flavor] of [['aarch64','ARM64'],['x86_64','X64']]){
             const dir='repository/'+arch;
             const platform=arch==='aarch64'?'linux/arm64':'linux/amd64';
             const pkgs=release.packages[arch]=[];
-            for(const [component,pinned] of versions){
+            for(const [component,pinned,packageArch] of versions){
+                if(packageArch && packageArch!==arch) continue;
                 const v=pinned==='@build'?apk:pinned;
                 const name='agenticos-'+component;
                 const kind=['desktop','fonts'].includes(component)?'ui':component==='network'?'tools':'optional';
@@ -66,22 +67,39 @@ async function run() {
                 const input=path.join('dist/InstallerSource',dir,name+'-'+version+'.apk');
                 pkgs.push({kind:'tools',name,version,...await add(input,dir)});
             }
-            // 舊版 OTA 會在停用網路的單筆交易安裝套件，因此索引要列出瀏覽器的 Alpine 相依項。
+            // 共用的相依項隨瀏覽器更新。媒體專用相依項只在選裝播放器時安裝。
             const dependencies=await fs.mkdtemp(path.join(work,'.dependencies-'));
             try {
                 execFileSync('docker',['run','--rm','--platform',platform,
                     '-v',dependencies+':/deps',
                     '-v',path.resolve('linux/installer/browser-apk-dependencies')+':/browser-apk-dependencies:ro',
                     'alpine:3.24.4','sh','-ec',
-                    '. /browser-apk-dependencies; apk update; apk fetch -R -o /deps $webview_apk_dependencies $chrome_apk_dependencies'],
+                    '. /browser-apk-dependencies; apk update; mkdir /deps/media; '+
+                    'apk fetch -R -o /deps $webview_apk_dependencies $chrome_apk_dependencies; '+
+                    'apk fetch -R -o /deps/media $media_apk_dependencies'],
                     {stdio:'inherit'});
-                for(const file of (await fs.readdir(dependencies)).sort()){
-                    const match=/^(.+)-([0-9a-zA-Z._]+-r[0-9]+)\.apk$/.exec(file);
-                    if(!match)throw Error('相依套件檔名無效 '+file);
-                    const [,name,version]=match;
-                    // 這三個基底套件已由安裝媒體提供，瀏覽器更新沿用已安裝的版本。
-                    if(['busybox','busybox-binsh','musl'].includes(name))continue;
-                    pkgs.push({kind:'tools',name,version,...await add(path.join(dependencies,file),dir)});
+                const included=new Map();
+                for(const [folder,kind] of [[dependencies,'tools'],[path.join(dependencies,'media'),'optional']]){
+                    for(const file of (await fs.readdir(folder,{withFileTypes:true})).filter(entry=>entry.isFile()).map(entry=>entry.name).sort()){
+                        const match=/^(.+)-([0-9a-zA-Z._]+-r[0-9]+)\.apk$/.exec(file);
+                        if(!match)throw Error('相依套件檔名無效 '+file);
+                        const [,name,version]=match;
+                        // 開機媒體已提供基底套件。
+                        if(['busybox','busybox-binsh','musl'].includes(name))continue;
+                        if(included.has(name)){
+                            if(included.get(name)!==version)throw Error('相依套件版本不一致 '+name);
+                            continue;
+                        }
+                        included.set(name,version);
+                        const input=path.join(folder,file);
+                        let artifact=await add(input,dir);
+                        if(file.includes('+')){
+                            // APK 索引依原名下載。別名沿用既有 OTA 用戶端的路徑字元限制。
+                            (release.repository_assets ??= []).push(artifact);
+                            artifact=await add(input,dir+'/ota',artifact.sha256+'.apk');
+                        }
+                        pkgs.push({kind,name,version,...artifact});
+                    }
                 }
             } finally {
                 await fs.rm(dependencies,{recursive:true,force:true});
@@ -117,7 +135,9 @@ async function run() {
         const retained=previousCatalog.releases.toSorted((a,b)=>a.sequence-b.sequence).slice(-4);
         const catalog={schema_version:1,latest:version,releases:[...retained,release]};
         const json=path.join(work,'versions.json'),sig=json+'.sig';
-        await fs.writeFile(json,JSON.stringify(catalog,null,2)+'\n',{flag:'wx'});
+        const body=JSON.stringify(catalog)+'\n';
+        if(Buffer.byteLength(body)>1024*1024)throw Error('發行索引超過 OTA 用戶端的 1 MiB 限制');
+        await fs.writeFile(json,body,{flag:'wx'});
         execFileSync('openssl',['dgst','-sha256','-sign',path.join(keys,'package.rsa'),'-out',sig,json]);
         execFileSync('openssl',['dgst','-sha256','-verify','build/host/installer/trust/package.rsa.pub','-signature',sig,json],{stdio:'inherit'});
         await fs.chmod(work,0o755);

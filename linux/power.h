@@ -15,6 +15,7 @@ void power_poll(void);
 
 void screen_guard_restore(void);
 bool screen_guard_active(void);
+bool screen_guard_authorize(unsigned action, const char *target, void (*run)(void));
 void screen_guard_poll(uint64_t now);
 void screen_guard_draw(int width, int height);
 void screen_guard_tap(int x, int y, int width, int height);

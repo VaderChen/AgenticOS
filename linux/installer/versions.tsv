@@ -1,10 +1,13 @@
-# 套件名稱、上游版本與發行修訂
+# 套件名稱、上游版本與發行修訂、限定架構（選填）
 fonts	0.1.0-r1
 desktop	@build
 network	0.1.0-r6
 voice	0.1.0-r1
-webview	0.1.0-r9
-chrome	0.1.0-r4
+media	@build
+webview	0.1.0-r10
+chrome	0.1.0-r5
+local-runtime	1.1.1-r0
+local-runtime-avx2	1.1.1-r0	x86_64
 toolchain	0.1.0-r2
 standard	0.1.0-r2
 development	0.1.0-r1

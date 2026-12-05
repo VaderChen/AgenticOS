@@ -12,6 +12,9 @@ unsigned graphics_event_wait(uint64_t now_ms, unsigned idle_ms, bool active);
 /* 若繪圖狀態已改變，通知桌面重畫。 */
 bool graphics_event_poll(uint64_t now_ms, short events, bool active);
 const char *graphics_device(void);
+enum GraphicsState { GFX_STATE_SOFTWARE, GFX_STATE_STARTING, GFX_STATE_RETRY, GFX_STATE_VULKAN };
+enum GraphicsState graphics_state(void);
+enum GraphicsDeviceKind graphics_device_kind(void);
 bool graphics_supports_tiles(void);
 struct LayerRow;
 /* rows 可傳入本幀變更比對所得的圖層資訊，未建立時傳入 NULL。 */

@@ -2,6 +2,7 @@
 #undef NDEBUG
 #include "../linux/terminal.c"
 #include "../linux/clipboard.h"
+#include "../linux/desktop-open.h"
 #include "../linux/font.h"
 #include <assert.h>
 #include <poll.h>
@@ -228,6 +229,76 @@ static void check_find(void) {
   puts("終端機搜尋的跨折行、多語輸入、即時輸出、歷程淘汰與 PTY 輸入隔離均通過。");
 }
 
+static size_t fill_pty(int fd) {
+  char filler[1024];
+  memset(filler,'x',sizeof filler);
+  size_t filled = 0;
+  while (filled < 128*1024) {
+    ssize_t n = write(fd,filler,sizeof filler);
+    if (n < 0 && errno == EAGAIN) return filled;
+    assert(n > 0);
+    filled += (size_t)n;
+  }
+  assert(!"PTY 無法製造輸入背壓");
+  return 0;
+}
+
+static void check_bracketed_wire(struct Terminal *tty,int slave) {
+  assert(!fcntl(tty->master,F_SETFL,O_NONBLOCK));
+  assert(!fcntl(slave,F_SETFL,O_NONBLOCK));
+  feed_text(tty,"\033[?2004h");
+  assert(bracketed_input(tty));
+  pid_t group = tty->bracketed_group;
+  tty->bracketed_group = INT32_MAX;
+  assert(!bracketed_input(tty));
+  tty->bracketed_group = group;
+  size_t filler = fill_pty(tty->master);
+  char clipboard[CLIPBOARD_CAPACITY] = "甲\r\n\t乙\033[201~\003";
+  size_t repeated = sizeof clipboard-strlen(clipboard)-1;
+  memset(clipboard+strlen(clipboard),'z',repeated);
+  clipboard_copy(clipboard);
+  control(KEY_PASTE,false);
+  assert(tty->input && tty->paste_end);
+  terminal_bytes(false,"Q");
+  struct pollfd waiters[TERMINAL_POLL_FDS];
+  assert(terminal_waiters(waiters) == 1 && (waiters[0].events & POLLOUT));
+  char expected[CLIPBOARD_CAPACITY+32] = "\033[200~甲\r\t乙[201~";
+  size_t prefix = strlen(expected);
+  memset(expected+prefix,'z',repeated);
+  strcpy(expected+prefix+repeated,"\033[201~Q");
+  size_t received = 0, total = filler+strlen(expected);
+  uint64_t deadline = hal.millis()+4000;
+  while (received < total && hal.millis() < deadline) {
+    struct pollfd event = {slave,POLLIN,0};
+    if (poll(&event,1,10) > 0) {
+      char bytes[2048];
+      ssize_t n = read(slave,bytes,sizeof bytes);
+      assert(n >= 0 || errno == EAGAIN);
+      for (ssize_t i = 0; i < n; ++i, ++received) {
+        assert(received < total);
+        assert(bytes[i] == (received < filler ? 'x' : expected[received-filler]));
+      }
+    }
+    terminal_poll();
+  }
+  assert(received == total && !tty->input && !tty->paste_end);
+  assert(terminal_waiters(waiters) == 1 && !(waiters[0].events & POLLOUT));
+
+  assert(fill_pty(tty->master));
+  control(KEY_PASTE,false);
+  assert(tty->paste_end);
+  feed_text(tty,"\033[?2004l\033[?2004h");
+  terminal_poll();
+  assert(!tty->input && tty->input_notice == T_terminal_paste_interrupted && bracketed_input(tty));
+  struct termios settings;
+  assert(!tcgetattr(slave,&settings));
+  settings.c_lflag |= ICANON;
+  assert(!tcsetattr(slave,TCSANOW,&settings) && !bracketed_input(tty));
+  feed_text(tty,"\033c");
+  assert(!tty->bracketed_paste);
+  puts("括號貼上的換行、UTF-8、字元過濾、完整傳輸及模式切換均通過。");
+}
+
 static void check_raw_keys(struct Terminal *tty) {
   int slave;
   assert(openpty(&tty->master, &slave, NULL, NULL, NULL) == 0);
@@ -251,6 +322,7 @@ static void check_raw_keys(struct Terminal *tty) {
     assert(read(slave, &wire[i], 1) == 1);
   }
   assert(!memcmp(wire,expected,sizeof wire));
+  check_bracketed_wire(tty,slave);
   assert(close(slave) == 0 && close(tty->master) == 0);
   tty->master = -1;
   clipboard_clear();
@@ -354,10 +426,96 @@ static void check_vim(struct Terminal *tty) {
   while (tty->screen.line != 1 && hal.millis() < until) wait_io();
   assert(tty->screen.line == 1);
   render(getenv("AOS_TERMINAL_VIM_SCREENSHOT"));
+  assert(bracketed_input(tty));
+  terminal_bytes(false,"i");
+  clipboard_copy("新的一行\r\n\t保留縮排");
+  control(KEY_PASTE,false);
+  terminal_bytes(false,"\033:w! vim-paste-result\r");
+  const char *path = "/home/agenticos/vim-paste-result";
+  wait_file(path,"AgenticOS 終端機\n");
+  FILE *file = fopen(path,"r");
+  char line[96];
+  assert(file && fgets(line,sizeof line,file) && !strcmp(line,"AgenticOS 終端機\n"));
+  assert(fgets(line,sizeof line,file) && !strcmp(line,"新的一行\n"));
+  assert(fgets(line,sizeof line,file) && !strcmp(line,"\t保留縮排B 方向鍵測試\n"));
+  assert(!fclose(file));
   terminal_bytes(false,":q!\r");
   wait_fullscreen(tty,false);
   wait_cell(tty,0,0,'S');
-  puts("Vim 全螢幕、方向鍵、256 色能力與 Shell 畫面還原均通過。");
+  puts("Vim 全螢幕、方向鍵、多行貼上、256 色能力與 Shell 畫面還原均通過。");
+}
+
+static void check_bash_paste(struct Terminal *tty) {
+  terminal_bytes(false,"INPUTRC=/dev/null /bin/bash --noprofile --norc\r");
+  uint64_t until = hal.millis()+5000;
+  while (!bracketed_input(tty) && hal.millis() < until) wait_io();
+  assert(bracketed_input(tty));
+  clipboard_copy("printf '%s\\n' '甲\r\n乙' > bracketed-result");
+  control(KEY_PASTE,false);
+  for (int i = 0; i < 8; ++i) wait_io();
+  const char *path = "/home/agenticos/bracketed-result";
+  assert(access(path,F_OK) < 0);
+  key(KEY_ENTER);
+  wait_file(path,"甲\n");
+  char lines[32];
+  FILE *file = fopen(path,"r");
+  assert(file && fgets(lines,sizeof lines,file) && !strcmp(lines,"甲\n"));
+  assert(fgets(lines,sizeof lines,file) && !strcmp(lines,"乙\n") && !fclose(file));
+  until = hal.millis()+5000;
+  while (!bracketed_input(tty) && hal.millis() < until) wait_io();
+  assert(bracketed_input(tty));
+  terminal_bytes(false,"exit\r");
+  until = hal.millis()+5000;
+  while (tty->bracketed_paste && hal.millis() < until) wait_io();
+  assert(!tty->bracketed_paste);
+  puts("Bash 多行貼上保留內容，按 Enter 後才執行。");
+}
+
+static void check_history_scrollbar(struct Terminal *tty) {
+  const struct Window *window = window_get(WIN_TERMINAL);
+  int w = window->w-4, h = window->h-40;
+  int left = window->x+2, top = window->y+36;
+  struct ScrollBar bar = history_bar(tty,w,h);
+  assert(bar.last > 10 && !tty->screen.scrollback && !scroll_bar_visible(&tty->history_scroll));
+  assert(bar.track.x >= 12 + tty->cols*CELL_W);
+  int x = left+bar.track.x+bar.track.w/2, y = top+bar.thumb.y+bar.thumb.h/2;
+  linux_window_scroll_hover(x,y);
+  assert(scroll_bar_visible(&tty->history_scroll));
+  render(NULL);
+  size_t sample = (size_t)(y+LINUX_STATUS_HEIGHT)*WIDTH+x;
+  assert((resolved[sample]&0xffffff) == 0x828e9e);
+  terminal_scroll_tick(tty->history_scroll.expires);
+  assert(!scroll_bar_visible(&tty->history_scroll));
+  render(NULL);
+  assert((resolved[sample]&0xffffff) == TERM_BG);
+
+  terminal_select(12,8,h-TERMINAL_TAB_STRIP);
+  assert(terminal_select_motion(12+3*CELL_W,8,false) && terminal_has_selection());
+  assert(linux_surface_tap(x,y,WIDTH,HEIGHT) && tty->history_scroll.dragging);
+  assert(linux_window_motion(x,top+bar.track.y-4,true,WIDTH,HEIGHT));
+  assert(tty->screen.scrollback == (int)bar.last && terminal_has_selection());
+  terminal_scroll_tick(tty->history_scroll.expires);
+  assert(scroll_bar_visible(&tty->history_scroll));
+  render(getenv("AOS_TERMINAL_SCROLL_SCREENSHOT"));
+  assert(linux_window_motion(x,top+bar.track.y+bar.track.h+5,false,WIDTH,HEIGHT));
+  assert(!tty->history_scroll.dragging && !tty->screen.scrollback);
+
+  int middle = top+bar.track.y+bar.track.h/2;
+  assert(linux_surface_tap(x,middle,WIDTH,HEIGHT) && tty->history_scroll.dragging);
+  assert(tty->screen.scrollback > 0 && tty->screen.scrollback < (int)bar.last);
+  int saved = tty->screen.scrollback;
+  window_open(WIN_SETTINGS);
+  terminal_scroll_tick(hal.millis());
+  assert(!tty->history_scroll.dragging && tty->screen.scrollback == saved);
+  window_close(WIN_SETTINGS);
+  assert(window_focus() == WIN_TERMINAL);
+  feed_text(tty,"\033[?1049h");
+  assert(tty->primary && !history_bar(tty,w,h).last && !scroll_bar_visible(&tty->history_scroll));
+  feed_text(tty,"\033[?1049l");
+  assert(!tty->primary && tty->screen.scrollback == saved);
+  terminal_scroll(false,-(int)bar.last);
+  assert(!tty->screen.scrollback);
+  puts("終端機歷程捲軸的拖曳、跳轉、自動隱藏及全螢幕還原均通過。");
 }
 
 static void check_tabs(struct Terminal *first) {
@@ -388,6 +546,7 @@ static void check_tabs(struct Terminal *first) {
 
   control(KEY_PAGEUP,false);
   assert(terminal_current(false) == first && !first->unread);
+  check_history_scrollbar(first);
   terminal_scroll(false,5);
   int scrollback = first->screen.scrollback;
   assert(scrollback == 5);
@@ -428,10 +587,231 @@ static void check_tabs(struct Terminal *first) {
   assert(kill(second_pid,0) < 0 && errno == ESRCH);
 }
 
+static void check_directory_cli(bool allowed,const char *directory) {
+  const struct passwd *user = getpwnam("agenticos");
+  assert(user && user->pw_uid);
+  int output[2];
+  assert(!pipe2(output,O_CLOEXEC));
+  pid_t child = fork();
+  assert(child >= 0);
+  if (!child) {
+    assert(!setgid(user->pw_gid) && !setuid(user->pw_uid));
+    assert(dup2(output[1],STDOUT_FILENO) == STDOUT_FILENO);
+    execl("/opt/agenticos/agenticos","agenticos","--terminal-directory","--json",(char *)NULL);
+    _exit(127);
+  }
+  close(output[1]);
+  uint64_t deadline = hal.millis()+4000;
+  int status;
+  for (;;) {
+    struct pollfd events[DESKTOP_OPEN_FDS];
+    desktop_open_waiters(events);
+    assert(poll(events,DESKTOP_OPEN_FDS,10) >= 0 || errno == EINTR);
+    desktop_open_poll(events,hal.millis(),allowed);
+    if (waitpid(child,&status,WNOHANG) == child) break;
+    assert(hal.millis() < deadline);
+  }
+  assert(WIFEXITED(status) && WEXITSTATUS(status) == (allowed ? 0 : 1));
+  char result[512] = "";
+  ssize_t size = read(output[0],result,sizeof result-1);
+  close(output[0]);
+  if (allowed) assert(size > 0 && strstr(result,directory));
+  else assert(size == 0);
+}
+
+static void pump_files(void) {
+  struct pollfd files = {.fd=files_fd(),.events=POLLIN};
+  poll(&files,1,20);
+  files_poll();
+}
+
+static void check_working_directory(void) {
+  const char *directory = "/home/agenticos/操作 測試";
+  window_open(WIN_TERMINAL);
+  terminal_open(false,NULL);
+  struct Terminal *original = terminal_current(false);
+  wait_cell(original,0,0,'$');
+  terminal_bytes(false,"mkdir -- '操作 測試' && cd -- '操作 測試' && pwd > ~/terminal-cwd\r");
+  wait_file("/home/agenticos/terminal-cwd","/home/agenticos/操作 測試\n");
+  char path[PATH_MAX];
+  assert(terminal_working_directory(path,sizeof path) && !strcmp(path,directory));
+  assert(!terminal_working_directory(path,6));
+
+  desktop_open_start();
+  check_directory_cli(true,directory);
+  check_directory_cli(false,directory);
+
+  control(KEY_D,true);
+  struct Terminal *copy = terminal_current(false);
+  assert(copy != original && tab_count == 2 && copy->child != original->child);
+  wait_cell(copy,0,0,'$');
+  assert(terminal_working_directory(path,sizeof path) && !strcmp(path,directory));
+  terminal_bytes(false,"pwd > ~/terminal-cwd-copy\r");
+  wait_file("/home/agenticos/terminal-cwd-copy","/home/agenticos/操作 測試\n");
+
+  const struct Window *window = window_get(WIN_TERMINAL);
+  struct TabStrip strip = terminal_tabs_layout(window->w-4);
+  struct ControlRect first = tab_rect(strip,0);
+  assert(linux_context_menu(window->x+2+first.x+10,window->y+36+first.y+10,WIDTH,HEIGHT));
+  assert(terminal_current(false) == original);
+  key(KEY_UP);
+  key(KEY_UP);
+  key(KEY_UP);
+  key(KEY_ENTER);
+  assert(window_focus() == WIN_FILES);
+  uint64_t deadline = hal.millis()+4000;
+  while (!files_can_transfer(FILE_NEW_FILE) && hal.millis() < deadline) pump_files();
+  files_transfer(FILE_NEW_FILE);
+  char *name = files_editor();
+  assert(name);
+  strcpy(name,"file-view-proof");
+  files_accept();
+  const char *proof = "/home/agenticos/操作 測試/file-view-proof";
+  deadline = hal.millis()+4000;
+  while (access(proof,F_OK) && hal.millis() < deadline) pump_files();
+  assert(!unlink(proof));
+  window_close(WIN_FILES);
+
+  assert(!rmdir(directory));
+  assert(!terminal_working_directory(path,sizeof path));
+  terminal_directory_action(true);
+  assert(tab_count == 2 && original->input_notice == T_terminal_directory_unavailable);
+  control(KEY_T,true);
+  wait_cell(terminal_current(false),0,0,'$');
+  assert(terminal_working_directory(path,sizeof path) && !strcmp(path,"/home/agenticos"));
+  const char opaque[] = "/home/agenticos/folder-\xff";
+  const struct passwd *account = getpwnam("agenticos");
+  assert(account && !mkdir(opaque,0700) && !chown(opaque,account->pw_uid,account->pw_gid));
+  terminal_open_directory(opaque);
+  wait_cell(terminal_current(false),0,0,'$');
+  assert(terminal_working_directory(path,sizeof path) && !strcmp(path,opaque));
+  check_directory_cli(true,"\"path_hex\":\"2f686f6d652f6167656e7469636f732f666f6c6465722dff\"");
+  window_close(WIN_TERMINAL);
+  assert(!terminal_working_directory(path,sizeof path));
+  assert(!rmdir(opaque));
+  puts("終端機工作目錄、同目錄分頁、檔案管理器和 CLI 權限邊界均通過。");
+}
+
+static void pump_transcript(void) {
+  struct pollfd picker = {.fd=file_picker_fd(),.events=POLLIN};
+  poll(&picker,1,20);
+  terminal_poll();
+  file_picker_poll();
+}
+
+static void finish_transcript(struct Terminal *tty, const char *path, const char *expected) {
+  uint64_t deadline = hal.millis()+4000;
+  while (file_picker_fd() >= 0 || file_picker_reap_pending()) {
+    assert(hal.millis() < deadline);
+    pump_transcript();
+  }
+  file_picker_submit();
+  while (window_get(WIN_FILE_PICKER)->open || transcript.child) {
+    assert(hal.millis() < deadline);
+    pump_transcript();
+  }
+  assert(tty->export_notice == T_text_saved && !transcript.text);
+  struct stat meta;
+  const struct passwd *account = getpwnam("agenticos");
+  assert(account && !stat(path,&meta) && meta.st_uid == account->pw_uid);
+  assert((meta.st_mode & 0777) == 0600);
+  FILE *file = fopen(path,"r");
+  assert(file);
+  char content[128] = {0};
+  assert(fread(content,1,sizeof content-1,file) == strlen(expected));
+  assert(!fclose(file) && !strcmp(content,expected));
+}
+
+static void check_transcript(void) {
+  window_open(WIN_TERMINAL);
+  struct Terminal *tty = append_tab();
+  assert(tty);
+  tty->cols = 12;
+  tty->rows = 8;
+  tty->screen.cells = calloc(ROWS,sizeof *tty->screen.cells);
+  assert(tty->screen.cells);
+  int first = ROWS+3;
+  tty->screen.first = tty->screen.anchor = tty->screen.line = first;
+  feed_text(tty,"abcdefghij中X\r\n\033[8mx\033[28mY\r\nEND");
+  assert(tty->ended && terminal_can_export(false));
+  control(KEY_S,true);
+  assert(window_focus() == WIN_FILE_PICKER);
+  feed_text(tty,"\r\nLATE");
+  char full[PATH_MAX], selection[PATH_MAX];
+  snprintf(full,sizeof full,"/home/agenticos/terminal-%u.txt",tty->serial);
+  snprintf(selection,sizeof selection,"/home/agenticos/terminal-%u-selection.txt",tty->serial);
+  finish_transcript(tty,full,"abcdefghij中X\n Y\nEND\n");
+
+  tty->screen.selection_start = (int64_t)first*COLS+9;
+  tty->screen.selection_end = (int64_t)(first+1)*COLS+1;
+  assert(terminal_can_export(true));
+  linux_surface_key(KEY_LEFT_SUPER,true);
+  linux_surface_key(KEY_LEFT_SHIFT,true);
+  key(KEY_S);
+  linux_surface_key(KEY_LEFT_SHIFT,false);
+  linux_surface_key(KEY_LEFT_SUPER,false);
+  assert(window_focus() == WIN_FILE_PICKER && transcript.text);
+  window_close(WIN_FILE_PICKER);
+  terminal_poll();
+  assert(!transcript.text && access(selection,F_OK) < 0);
+  const struct Window *window = window_get(WIN_TERMINAL);
+  assert(linux_context_menu(window->x+26,window->y+TERMINAL_TAB_STRIP+46,WIDTH,HEIGHT));
+  key(KEY_UP);
+  key(KEY_ENTER);
+  finish_transcript(tty,selection,"j中X");
+
+  struct ControlRect button = export_button(window->w-4,window->h-38);
+  assert(linux_surface_tap(window->x+2+button.x+10,window->y+36+button.y+10,WIDTH,HEIGHT));
+  assert(window_focus() == WIN_FILE_PICKER);
+  export_picked(full,NULL);
+  window_close(WIN_FILE_PICKER);
+  uint64_t deadline = hal.millis()+4000;
+  while (transcript.child) {
+    assert(hal.millis() < deadline);
+    pump_transcript();
+  }
+  assert(tty->export_notice == T_files_exists);
+  assert(!unlink(full) && !unlink(selection));
+
+  int last = first+ROWS-1;
+  tty->screen.line = last;
+  tty->screen.anchor = last-tty->rows+1;
+  memset(tty->screen.wrapped,0,sizeof tty->screen.wrapped);
+  for (int row = 0; row < ROWS; ++row) {
+    if (tty->screen.styles) memset(tty->screen.styles[row],0,sizeof tty->screen.styles[row]);
+    for (int col = 0; col < COLS; ++col) tty->screen.cells[row][col] = 0x1f30a;
+  }
+  terminal_export(false);
+  assert(transcript.length == ROWS*(COLS*4+1));
+  export_picked(full,NULL);
+  int socket_buffer = 4096;
+  assert(!setsockopt(transcript.stream,SOL_SOCKET,SO_SNDBUF,&socket_buffer,sizeof socket_buffer));
+  window_close(WIN_FILE_PICKER);
+  poll_transcript();
+  assert(transcript.sent > 0 && transcript.sent < transcript.length);
+  deadline = hal.millis()+5000;
+  while (transcript.child) {
+    assert(hal.millis() < deadline);
+    pump_transcript();
+  }
+  struct stat meta;
+  assert(tty->export_notice == T_text_saved && !stat(full,&meta) && meta.st_size == ROWS*(COLS*4+1));
+  assert(!unlink(full));
+  window_close(WIN_TERMINAL);
+  puts("終端機匯出通過，保留折行與 UTF-8、固定當下內容、取消及同名保護均正確。");
+}
+
 int main(int argc, char **argv) {
   assert(argc == 2 && linux_font_load(argv[1]) >= 2);
+  for (unsigned locale = 0; locale < 4; ++locale) {
+    desktop_set_language(locale);
+    assert(text_width(tr(T_terminal_paste_first_line)) <= 84);
+    assert(text_width(tr(T_terminal_paste_failed)) <= 84);
+    assert(text_width(tr(T_terminal_paste_interrupted)) <= 84);
+  }
   desktop_set_language(1);
   windows_size(WIDTH, HEIGHT);
+  check_transcript();
   window_open(WIN_TERMINAL);
   check_find();
   struct Terminal *tty = append_tab();
@@ -504,6 +884,7 @@ int main(int argc, char **argv) {
   linux_surface_key(KEY_RIGHT_SUPER, false);
   key(KEY_ENTER);
   wait_file("/home/agenticos/command-result", "command\n");
+  if (getenv("AOS_TERMINAL_CHECK_BASH")) check_bash_paste(tty);
   if (getenv("AOS_TERMINAL_CHECK_VIM")) check_vim(tty);
 
   terminal_bytes(false, "exit\r");
@@ -514,5 +895,7 @@ int main(int argc, char **argv) {
   assert(linux_surface_tap(x, window->y + window->h - 20, WIDTH, HEIGHT));
   wait_cell(tty, 0, 0, '$');
   check_tabs(tty);
+  if (getenv("AOS_TERMINAL_DIRECTORY_SMOKE")) check_working_directory();
   puts("終端機互動、剪貼簿、獨立分頁、背景輸出、縮放與 Shell 回收均通過。");
+  return 0;
 }

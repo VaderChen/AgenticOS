@@ -174,6 +174,12 @@ fn sample(
     if cfg!(target_os = "linux") {
         writeln!(out, "P\tresources\t1")?;
         writeln!(out, "P\tlocations\t1")?;
+        writeln!(out, "P\tthreads\t1")?;
+        writeln!(out, "P\truntime\t1")?;
+    }
+    #[cfg(target_os = "linux")]
+    if agenticos::monitor::process_memory::available(procfs) {
+        writeln!(out, "P\tmemory\t1")?;
     }
     if let Some(available) = actions {
         writeln!(out, "P\tactions\t{}", u8::from(available))?;
@@ -581,13 +587,15 @@ mod tests {
         let mut buf = Vec::new();
         let last = sample(dir.path(), 100, 4, &last, Some(true), &mut buf)?;
         let resources = if cfg!(target_os = "linux") {
-            "P\tresources\t1\n"
+            "P\tresources\t1\nP\tlocations\t1\nP\tthreads\t1\nP\truntime\t1\n"
         } else {
             ""
         };
         assert_eq!(
             String::from_utf8(buf)?,
-            format!("BEGIN\n{resources}P\tactions\t1\nP\tsuspend\t1\nP\t431\t56\t2\tS\t3\t-2\t-1\t0\t8\t3\ta) b\nEND\n")
+            format!(
+                "BEGIN\n{resources}P\tactions\t1\nP\tsuspend\t1\nP\t431\t56\t2\tS\t3\t-2\t-1\t0\t8\t3\ta) b\nEND\n"
+            )
         );
         let mut buf = Vec::new();
         sample(dir.path(), 100, 4, &last, None, &mut buf)?;

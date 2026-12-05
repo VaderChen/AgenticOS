@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "id": "media.player",
+  "category": "media",
+  "name": {"en":"Media Player","zh-TW":"媒體播放","ja":"メディアプレーヤー","ko":"미디어 플레이어"},
+  "fields": [],
+  "actions": [],
+  "view": {"type":"system","panel":"player"}
+}

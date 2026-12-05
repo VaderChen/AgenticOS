@@ -129,7 +129,7 @@ const STATES: [[&str; 6]; 4] = [
     ],
 ];
 
-fn heading_text(text: &str) -> String {
+pub(crate) fn heading_text(text: &str) -> String {
     let mut out = String::new();
     for ch in text.chars() {
         if ch.is_control() {
@@ -254,8 +254,31 @@ pub fn render(plan: &Plan, language: &str) -> Result<String> {
         block(&mut out, reason)?;
     }
     let current = plan.completed();
+    let [question, answer, options, unanswered] = [
+        ["Question", "Answer", "Choices", "Unanswered"],
+        ["問題", "回答", "選項", "尚未回答"],
+        ["質問", "回答", "選択肢", "未回答"],
+        ["질문", "답변", "선택지", "미응답"],
+    ][lang];
     for (i, step) in plan.steps.iter().enumerate() {
         writeln!(out, "## {}. {}\n", i + 1, heading_text(&step.title))?;
+        for q in plan.questions.iter().filter(|q| q.step == i + 1) {
+            writeln!(out, "### {question}")?;
+            block(&mut out, &q.prompt)?;
+            if !q.options.is_empty() {
+                writeln!(out, "**{options}**\n")?;
+                for option in &q.options {
+                    writeln!(out, "- {}", heading_text(option))?;
+                }
+                writeln!(out)?;
+            }
+            if let Some((value, _)) = q.answer() {
+                writeln!(out, "**{answer}**")?;
+                block(&mut out, value)?;
+            } else {
+                writeln!(out, "{unanswered}\n")?;
+            }
+        }
         if let Some(text) = &step.result {
             writeln!(out, "### {result}")?;
             block(&mut out, text)?;
@@ -415,9 +438,9 @@ pub fn cli(mut args: impl Iterator<Item = String>) -> Result<()> {
 #[cfg(target_os = "linux")]
 mod local_file;
 #[cfg(target_os = "linux")]
-pub(crate) use local_file::export;
+pub(crate) use local_file::{LocalReport, REPORT_LIMIT, export, export_markdown};
 #[cfg(target_os = "linux")]
-pub use local_file::save_from_stdin;
+pub use local_file::{save_conversation_from_stdin, save_from_stdin, save_hardware_report};
 
 #[cfg(test)]
 mod tests {

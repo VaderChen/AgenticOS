@@ -7,6 +7,7 @@
 #include "strings.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,7 +20,13 @@ enum Page { CHOOSE, CREDENTIALS, MODEL, LOCAL_AI, SWITCH_PROVIDER };
 enum ProviderKind { OPENAI, CLAUDE, CUSTOM, LOCAL_LLM, KIND_COUNT };
 enum Field { NO_FIELD, BASE, SECRET, MANUAL };
 enum Operation { IDLE, STATUS, LIST, SAVE, ACTIVATE, INSTALL_LOCAL };
-enum { ROWS = 4, TOP = 68, PITCH = 38, GROUP_TITLE_HEIGHT = 21 };
+enum { ROWS = 4, TOP = 68, PITCH = 38, GROUP_TITLE_HEIGHT = 21,
+       LOCAL_TOP = 72, LOCAL_LIMIT = 16 };
+struct LocalChoice {
+  char id[48], alias[64];
+  uint64_t bytes;
+  unsigned ram_mib;
+};
 static enum Page page;
 static enum Field field;
 static enum Operation op;
@@ -29,6 +36,9 @@ static int choice_focus = -1;
 static char base[2048], key[4097], model[256], current[512], line[768];
 static size_t used, count, capacity, offset;
 static char **models;
+static struct LocalChoice local_models[LOCAL_LIMIT];
+static char saved_local[48];
+static int local_count, local_index, local_offset;
 static pid_t worker;
 static int channel = -1, kind = -1, active_kind = -1;
 static unsigned retained;
@@ -71,6 +81,8 @@ static void reset(void) {
   wipe(key, sizeof key);
   clear_models();
   base[0] = current[0] = 0;
+  saved_local[0] = 0;
+  local_count = local_index = local_offset = 0;
   kind = choice_focus = active_kind = -1;
   retained = 0;
   remove_current = false;
@@ -123,7 +135,8 @@ static void start(enum Operation task) {
     close(pair[1]);
     if (task == INSTALL_LOCAL) {
       execl("/usr/local/libexec/agenticos-local-ai", "agenticos-local-ai",
-            "installed", source, disposition, (char *)NULL);
+            "installed", local_models[local_index].id, source, disposition,
+            (char *)NULL);
       _exit(127);
     }
     const char *action = task == LIST ? "models" : task == SAVE ? "save-switch" :
@@ -167,6 +180,25 @@ static void provider_inventory(char *record) {
   char *part = strchr(record, '\t');
   if (!part) return;
   *part++ = 0;
+  if (!strcmp(record, "local-selected")) {
+    snprintf(saved_local, sizeof saved_local, "%s", part);
+    return;
+  }
+  if (!strcmp(record, "local-model")) {
+    if (local_count >= LOCAL_LIMIT) return;
+    struct LocalChoice choice;
+    char extra;
+    if (sscanf(part, "%47[a-z0-9.-]\t%63[A-Za-z0-9.-]\t%" SCNu64 "\t%u%c",
+               choice.id, choice.alias, &choice.bytes, &choice.ram_mib, &extra) != 4 ||
+        !choice.bytes || !choice.ram_mib)
+      return;
+    if (!strcmp(saved_local, choice.id)) {
+      local_index = local_count;
+      local_offset = local_index / ROWS * ROWS;
+    }
+    local_models[local_count++] = choice;
+    return;
+  }
   char *caption = strchr(part, '\t');
   if (caption) *caption++ = 0;
   for (int i = 0; i < KIND_COUNT; ++i) {
@@ -261,7 +293,8 @@ void provider_poll(void) {
   if (task == LIST && !error && (count || manual))
     page = MODEL;
   if (task == INSTALL_LOCAL) {
-    phase = error ? T_local_ai_failed : T_local_ai_ready;
+    if (!error) phase = T_local_ai_ready;
+    else if (phase != T_local_ai_disk) phase = T_local_ai_failed;
     percent = error ? -1 : 100;
     if (!error)
       send_frame('H', "provider-reload");
@@ -338,7 +371,7 @@ static void choose(int i) {
 }
 static void choose_retention(bool remove) {
   remove_current = remove;
-  if (retained & (1u << kind)) start(ACTIVATE);
+  if (kind != LOCAL_LLM && (retained & (1u << kind))) start(ACTIVATE);
   else enter_provider();
 }
 void provider_offer_local(void) {
@@ -346,6 +379,7 @@ void provider_offer_local(void) {
   live = false;
   first_boot = true;
   choose(LOCAL_LLM);
+  start(STATUS);
 }
 static int choice_count(void) { return live ? LOCAL_LLM : KIND_COUNT; }
 static void group_title(int first_choice, int w, unsigned title) {
@@ -365,7 +399,7 @@ static void entry(int x, int y, int w, const char *title, const char *value,
 }
 static bool primary(void) {
   return op == IDLE &&
-         (page == LOCAL_AI ||
+         ((page == LOCAL_AI && (local_count || phase == T_local_ai_ready)) ||
           (page == CREDENTIALS && key[0] && (kind != CUSTOM || base[0])) ||
           (page == MODEL && model[0]));
 }
@@ -442,10 +476,36 @@ void provider_draw(int w, int h) {
     control_action(20, 197, 190, IC_DELETE, tr(T_provider_remove), remove_current);
   } else if (page == LOCAL_AI) {
     label(22, 20, kind_label(kind), INK, 1, w - 24);
-    wrap(22, 55, w - 22, tr(T_local_ai_intro), 55, 115, INK);
-    wrap(22, 115, w - 22, tr(T_local_ai_install_hint), 115, 182, DIM);
-    if (phase)
-      local_ai_progress_draw(22, 188, w - 44, phase, percent);
+    if (op == INSTALL_LOCAL || phase == T_local_ai_ready) {
+      if (local_count)
+        label(22, 47, local_models[local_index].alias, DIM, 1, w - 22);
+      local_ai_progress_draw(22, 85, w - 44, phase, percent);
+    } else {
+      label(22, 45, tr(T_local_ai_intro), DIM, 1, w - 22);
+      for (int i = 0; i < ROWS && local_offset + i < local_count; ++i) {
+        int index = local_offset + i;
+        int y = LOCAL_TOP + i * PITCH;
+        const struct LocalChoice *choice = &local_models[index];
+        bool selected = index == local_index;
+        control_row(20, y, w - 40, PITCH - 3, selected);
+        label(32, y + 9, choice->alias, INK, 1, w - 54);
+        char size[96];
+        bool large = choice->bytes >= UINT64_C(1000000000);
+        snprintf(size, sizeof size, large ? "%.1f GB  ·  %s %u GiB"
+                                         : "%.0f MB  ·  %s %u GiB",
+                 (double)choice->bytes / (large ? 1000000000.0 : 1000000.0),
+                 tr(T_local_ai_ram), (choice->ram_mib + 1023) / 1024);
+        int size_x = w - 64 - text_width(size);
+        if (size_x > 44 + text_width(choice->alias))
+          label(size_x, y + 9, size, DIM, 1, w - 54);
+        else if (selected && footer >= 264)
+          label(22, LOCAL_TOP + ROWS * PITCH + 8, size, DIM, 1, w - 22);
+        if (selected)
+          linux_icon(IC_CHECK, w - 49, y + 8, 18, ACCENT, 0);
+      }
+      if (phase == T_local_ai_failed || phase == T_local_ai_disk)
+        wrap(22, footer - 40, w - 22, tr(phase), footer - 40, footer - 2, INK);
+    }
   } else if (page == CREDENTIALS) {
     label(22, 20, kind_label(kind), INK, 1, w - 25);
     if (kind == CUSTOM)
@@ -529,6 +589,13 @@ bool provider_tap(int x, int y, int w, int h) {
     } else if (page == SWITCH_PROVIDER && x < 210) {
       if (y >= 145 && y < 181) choose_retention(false);
       else if (y >= 197 && y < 233) choose_retention(true);
+    } else if (page == LOCAL_AI && phase != T_local_ai_ready &&
+               y >= LOCAL_TOP && y < LOCAL_TOP + ROWS * PITCH) {
+      int index = local_offset + (y - LOCAL_TOP) / PITCH;
+      if (index < local_count && (y - LOCAL_TOP) % PITCH < PITCH - 3) {
+        local_index = index;
+        phase = 0;
+      }
     } else if (page == MODEL && !manual) {
       if (y >= TOP && y < TOP + ROWS * PITCH) {
         size_t i = offset + (y - TOP) / PITCH;
@@ -598,6 +665,11 @@ bool provider_key(unsigned keycode, bool down) {
       --i;
     snprintf(model, sizeof model, "%s", models[i]);
     offset = i / ROWS * ROWS;
+  } else if (page == LOCAL_AI && phase != T_local_ai_ready && local_count &&
+             (keycode == KEY_TAB || keycode == KEY_UP || keycode == KEY_DOWN)) {
+    local_index = (local_index + (keycode == KEY_UP ? local_count - 1 : 1)) % local_count;
+    local_offset = local_index / ROWS * ROWS;
+    phase = 0;
   } else if ((keycode == KEY_ENTER || keycode == KEY_KP_ENTER) && primary())
     primary_action();
   desktop_invalidate();

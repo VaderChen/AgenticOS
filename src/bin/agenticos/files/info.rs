@@ -97,6 +97,9 @@ fn write_metadata(file: &File, allow_edit: bool, out: &mut impl Write) -> io::Re
     if kind == 'f' && allow_edit {
         writeln!(out, "checksum\t1")?;
     }
+    if matches!(kind, 'f' | 'd') && allow_edit {
+        writeln!(out, "compare\t1")?;
+    }
     writeln!(
         out,
         "size\t{}\nallocated\t{}",

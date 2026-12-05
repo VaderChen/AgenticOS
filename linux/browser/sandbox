@@ -40,7 +40,8 @@ if [ "${1:-}" = --mounted ]; then
         engine=/usr/local/bin/agenticos-chrome-session
         : > "$runtime/netns"
     fi
-    if ! wait_ready 40 "$fs" test -x "$root$engine"; then
+    # 冷快取下，大型 ext4 映像的首次 FUSE 掛載可能需要超過兩秒。
+    if ! wait_ready 200 "$fs" test -x "$root$engine"; then
         cat "$runtime/fuse.log" >&2
         exit 125
     fi
@@ -53,6 +54,10 @@ if [ "${1:-}" = --mounted ]; then
         set -- --bind "$profile" /tmp/browser \
             --ro-bind "$runtime/resolv.conf" /run/resolv.conf \
             --setenv HOME /tmp/browser -- /usr/bin/dbus-run-session -- "$engine"
+        if [ -p "$runtime/commands/open" ]; then
+            set -- --ro-bind "$runtime/commands" /run/agenticos-browser \
+                --setenv AGENTICOS_CHROME_OPEN_PIPE 1 "$@"
+        fi
     else
         set -- --unshare-net --perms 0700 --dir /tmp/webprofile \
             --setenv HOME /tmp/webprofile --setenv XDG_RUNTIME_DIR /tmp/webprofile \
@@ -106,15 +111,20 @@ fi
 
 umask 077
 runtime=$(mktemp -d /tmp/agenticos-native-browser.XXXXXX) || exit 125
-network=''
+network='' commands=''
 cleanup() {
     if [ -n "$network" ]; then
         kill "$network" 2>/dev/null || :
         wait "$network" 2>/dev/null || :
     fi
+    if [ -n "$commands" ]; then
+        kill "$commands" 2>/dev/null || :
+        wait "$commands" 2>/dev/null || :
+        rm -f "$runtime/commands/open"
+    fi
     rm -f "$runtime/started" "$runtime/fuse.log" "$runtime/netns" \
         "$runtime/network" "$runtime/slirp.log" "$runtime/resolv.conf"
-    rmdir "$runtime/root" "$runtime" 2>/dev/null || :
+    rmdir "$runtime/commands" "$runtime/root" "$runtime" 2>/dev/null || :
 }
 trap cleanup EXIT
 mkdir "$runtime/root" || exit 125
@@ -123,6 +133,12 @@ if [ "$mode" = chrome ]; then
     profile=$3
     printf '%s\n' 'nameserver 10.0.2.3' > "$runtime/resolv.conf"
     set -- --net
+    if [ "${AGENTICOS_CHROME_OPEN_FD:-}" = 5 ] && [ -e /proc/self/fd/5 ]; then
+        mkdir "$runtime/commands"
+        mkfifo "$runtime/commands/open"
+        cat <&5 5<&- > "$runtime/commands/open" & commands=$!
+        exec 5<&-
+    fi
 else
     profile=''
     set --

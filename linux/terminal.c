@@ -1,8 +1,12 @@
 #define _GNU_SOURCE
 #include "terminal.h"
+#include "clipboard.h"
 #include "collection.h"
+#include "file-picker.h"
+#include "files-view.h"
 #include "icons.h"
 #include "input-text.h"
+#include "monitor-view.h"
 #include "strings.h"
 #include "surface.h"
 #include "tab-strip.h"
@@ -10,6 +14,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
+#include <limits.h>
 #include <locale.h>
 #include <poll.h>
 #include <pty.h>
@@ -21,12 +26,16 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/prctl.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <termios.h>
 #include <unistd.h>
 #include <wctype.h>
 
 enum { COLS = 116, ROWS = 256, CELL_W = 9, CELL_H = 19 };
+enum { HISTORY_TRACK_WIDTH = 22, HISTORY_RIGHT_INSET = 7 };
+enum { TERMINAL_INPUT_LIMIT = 2 * CLIPBOARD_CAPACITY + 64 };
 #define WIDE_TRAIL UINT32_MAX
 enum { TERM_BG = 0x20262c, TERM_FG = 0xe7f1ee, RGB_SET = 0x1000000 };
 enum TextStyle { BOLD=1, FAINT=2, UNDERLINE=4, REVERSE=8, INVISIBLE=16, STRIKE=32 };
@@ -53,16 +62,20 @@ struct TerminalScreen {
 };
 struct Terminal {
   struct TerminalScreen screen, *primary;
+  struct ScrollBarInput history_scroll;
   struct TerminalFind *find;
   struct Terminal *closed_next;
+  char *input;
+  size_t input_offset, input_end, paste_end;
   int master, cols, rows;
-  pid_t child;
+  pid_t child, bracketed_group, paste_group;
+  uid_t owner;
   uint64_t close_deadline;
   uint64_t revision, editor_session;
-  bool starting, ended, unread, cursor_hidden, application_cursor, application_keypad, no_wrap;
+  bool starting, ended, unread, cursor_hidden, application_cursor, application_keypad, no_wrap, bracketed_paste;
   bool graphic[2], private_csi, invalid_csi, editor_finished;
   enum Escape escape;
-  unsigned serial, par[24], param, unicode, left, charset;
+  unsigned serial, par[24], param, unicode, left, charset, input_notice, export_notice;
 };
 
 /* 金庫有獨立的 PTY，保持一般終端機的工作階段與輸入不受影響。 */
@@ -71,13 +84,27 @@ static struct Terminal *tabs[TERMINAL_TABS], *closed_tabs;
 static int tab_count, active_tab, tab_start;
 static unsigned next_serial;
 static uint64_t next_editor_session;
+static struct {
+  struct Terminal *tab;
+  char *text;
+  size_t length, sent, received;
+  char reply[32];
+  int stream;
+  pid_t child;
+} transcript = {.stream=-1};
+static void set_bracketed_paste(struct Terminal *tty,bool enabled);
+static void poll_transcript(void);
+static void discard_transcript(void);
 
 static struct Terminal *terminal_current(bool vault) {
   return vault ? &vault_terminal : tab_count ? tabs[active_tab] : NULL;
 }
 static void select_tab(int index) {
   struct Terminal *old = terminal_current(false);
-  if (old) old->screen.selecting = false;
+  if (old) {
+    old->screen.selecting = false;
+    old->history_scroll.dragging = false;
+  }
   if (old && old != tabs[index] && ((old->find && old->find->open) ||
       (tabs[index]->find && tabs[index]->find->open))) desktop_discard_input();
   active_tab = index;
@@ -249,6 +276,7 @@ static void normal_screen(struct Terminal *tty) {
   free(tty->screen.cells);
   free(tty->screen.styles);
   tty->screen = *tty->primary;
+  tty->history_scroll = (struct ScrollBarInput){0};
   free(tty->primary);
   tty->primary = NULL;
 }
@@ -265,12 +293,14 @@ static void alternate_screen(struct Terminal *tty) {
   *main = tty->screen;
   tty->primary = main;
   tty->screen = (struct TerminalScreen){.cells=cells};
+  tty->history_scroll = (struct ScrollBarInput){0};
 }
 static void release_screen(struct Terminal *tty) {
   normal_screen(tty);
   free(tty->screen.cells);
   free(tty->screen.styles);
   tty->screen = (struct TerminalScreen){0};
+  tty->history_scroll = (struct ScrollBarInput){0};
 }
 static uint32_t palette(unsigned i) {
   static const uint32_t basic[] = {
@@ -331,6 +361,7 @@ static void private_mode(struct Terminal *tty, bool enable) {
     case 1: tty->application_cursor = enable; break;
     case 7: tty->no_wrap = !enable; break;
     case 25: tty->cursor_hidden = !enable; break;
+    case 2004: set_bracketed_paste(tty,enable); break;
     case 47: case 1047: case 1049:
       if (enable) alternate_screen(tty);
       else normal_screen(tty);
@@ -433,6 +464,7 @@ static void esc(struct Terminal *tty, unsigned c) {
   case ')': tty->escape = G1; break;
   case '=': tty->application_keypad = true; break;
   case '>': tty->application_keypad = false; break;
+  case 'c': set_bracketed_paste(tty,false); break;
   case '7': cursor_save(s); break;
   case '8': cursor_restore(tty); break;
   case 'E': s->col = 0; /* fall through */
@@ -514,20 +546,105 @@ int terminal_fd(bool vault) {
   const struct Terminal *tty = terminal_current(vault);
   return tty ? tty->master : -1;
 }
+static short terminal_events(const struct Terminal *tty) {
+  return POLLIN | (tty->input ? POLLOUT : 0);
+}
 size_t terminal_waiters(struct pollfd *waiters) {
   size_t count = 0;
   for (int i = 0; i < tab_count; ++i)
-    if (tabs[i]->master >= 0) waiters[count++] = (struct pollfd){tabs[i]->master,POLLIN,0};
-  if (vault_terminal.master >= 0) waiters[count++] = (struct pollfd){vault_terminal.master,POLLIN,0};
+    if (tabs[i]->master >= 0)
+      waiters[count++] = (struct pollfd){tabs[i]->master,terminal_events(tabs[i]),0};
+  if (vault_terminal.master >= 0)
+    waiters[count++] = (struct pollfd){vault_terminal.master,terminal_events(&vault_terminal),0};
+  if (transcript.stream >= 0)
+    waiters[count++] = (struct pollfd){transcript.stream,POLLIN | (transcript.text ? POLLOUT : 0),0};
   return count;
 }
 bool terminal_reap_pending(void) {
+  if (transcript.child > 0 && transcript.stream < 0) return true;
   if (closed_tabs || (vault_terminal.master < 0 && vault_terminal.child > 0)) return true;
   for (int i = 0; i < tab_count; ++i)
     if (tabs[i]->master < 0 && tabs[i]->child > 0) return true;
   return false;
 }
-static void start_terminal(bool vault, const char *request, const char *directory, const char *file) {
+static void clear_input(struct Terminal *tty) {
+  if (tty->input) explicit_bzero(tty->input,tty->input_end);
+  free(tty->input);
+  tty->input = NULL;
+  tty->input_offset = tty->input_end = tty->paste_end = 0;
+  tty->paste_group = 0;
+}
+static void input_notice(struct Terminal *tty,unsigned notice) {
+  if (tty->input_notice == notice) return;
+  tty->input_notice = notice;
+  if (tty == terminal_current(false)) desktop_invalidate();
+}
+static void set_bracketed_paste(struct Terminal *tty,bool enabled) {
+  tty->bracketed_paste = enabled;
+  tty->bracketed_group = enabled ? tcgetpgrp(tty->master) : 0;
+  if (!enabled && tty->paste_end) {
+    clear_input(tty);
+    input_notice(tty,T_terminal_paste_interrupted);
+  }
+}
+static bool bracketed_input(const struct Terminal *tty) {
+  struct termios settings;
+  // 避免程式意外結束後，把換行送進已恢復一般行輸入的 Shell。
+  if (!tty->bracketed_paste || tcgetattr(tty->master,&settings) || (settings.c_lflag & ICANON)) return false;
+  pid_t foreground = tcgetpgrp(tty->master);
+  return (tty->bracketed_group <= 0 || tty->bracketed_group == foreground) &&
+         (tty->paste_group <= 0 || tty->paste_group == foreground);
+}
+static ssize_t write_input(int fd,const char *text,size_t bytes) {
+  ssize_t written;
+  do written = write(fd,text,bytes); while (written < 0 && errno == EINTR);
+  if (written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
+  return written;
+}
+static bool flush_input(struct Terminal *tty) {
+  if (!tty->input) return true;
+  bool paste_active = !tty->paste_end || bracketed_input(tty);
+  ssize_t written = !paste_active ? -1 :
+     write_input(tty->master,tty->input+tty->input_offset,tty->input_end-tty->input_offset);
+  if (written < 0) {
+    if (tty->paste_end) input_notice(tty,T_terminal_paste_interrupted);
+    clear_input(tty);
+    return false;
+  }
+  if (written > 0) {
+    explicit_bzero(tty->input+tty->input_offset,(size_t)written);
+    tty->input_offset += (size_t)written;
+    if (tty->input_offset >= tty->paste_end) {
+      tty->paste_end = 0;
+      tty->paste_group = 0;
+    }
+    if (tty->input_offset == tty->input_end) clear_input(tty);
+  }
+  return true;
+}
+static bool queue_input(struct Terminal *tty,const char *text,size_t bytes,bool bracketed) {
+  size_t queued = tty->input_end-tty->input_offset;
+  if (bytes > TERMINAL_INPUT_LIMIT-queued || (bracketed && tty->paste_end)) return false;
+  if (!tty->input) {
+    tty->input = malloc(TERMINAL_INPUT_LIMIT);
+    if (!tty->input) return false;
+  }
+  if (tty->input_offset) {
+    memmove(tty->input,tty->input+tty->input_offset,queued);
+    explicit_bzero(tty->input+queued,tty->input_offset);
+    if (tty->paste_end) tty->paste_end -= tty->input_offset;
+    tty->input_offset = 0;
+    tty->input_end = queued;
+  }
+  memcpy(tty->input+tty->input_end,text,bytes);
+  tty->input_end += bytes;
+  if (bracketed) {
+    tty->paste_end = tty->input_end;
+    tty->paste_group = tcgetpgrp(tty->master);
+  }
+  return flush_input(tty);
+}
+static void start_terminal(bool vault, const char *request, const char *directory, const char *file, int working_fd) {
   struct Terminal *tty = terminal_current(vault);
   if (!tty) tty = append_tab();
   if (!tty || tty->master >= 0 || tty->child > 0)
@@ -539,6 +656,7 @@ static void start_terminal(bool vault, const char *request, const char *director
   tty->ended = true;
   if (!user || !user->pw_uid)
     return;
+  tty->owner = user->pw_uid;
   int slave;
   struct winsize size = {.ws_col = tty->cols, .ws_row = tty->rows};
   if (openpty(&tty->master, &slave, NULL, NULL, &size) < 0) {
@@ -564,10 +682,15 @@ static void start_terminal(bool vault, const char *request, const char *director
   ++tty->revision;
   free(tty->screen.styles);
   tty->screen = (struct TerminalScreen){.cells=tty->screen.cells};
+  if (tty->export_notice != T_terminal_exporting) tty->export_notice = 0;
+  tty->history_scroll = (struct ScrollBarInput){0};
   tty->escape = TEXT;
   tty->left = tty->charset = 0;
   tty->graphic[0] = tty->graphic[1] = false;
   tty->cursor_hidden = tty->application_cursor = tty->application_keypad = tty->no_wrap = false;
+  tty->bracketed_paste = false;
+  tty->bracketed_group = 0;
+  tty->input_notice = 0;
   tty->child = fork();
   if (!tty->child) {
     close(tty->master);
@@ -584,10 +707,12 @@ static void start_terminal(bool vault, const char *request, const char *director
       close(slave);
     if (prctl(PR_SET_PDEATHSIG, SIGHUP) || getppid() == 1)
       _exit(125);
-    if (chdir(directory ? directory : user->pw_dir)) {
-      if (directory) dprintf(STDERR_FILENO,"%s\n",tr(T_files_terminal_directory_error));
+    if (working_fd >= 0 ? fchdir(working_fd) : chdir(directory ? directory : user->pw_dir)) {
+      if (directory || working_fd >= 0)
+        dprintf(STDERR_FILENO,"%s\n",tr(T_files_terminal_directory_error));
       _exit(125);
     }
+    if (working_fd >= 0) close(working_fd);
     char home[512], logname[96];
     snprintf(home, sizeof home, "HOME=%s", user->pw_dir);
     snprintf(logname, sizeof logname, "USER=%s", user->pw_name);
@@ -631,19 +756,72 @@ static void start_terminal(bool vault, const char *request, const char *director
   tty->starting = true;
 }
 void terminal_open(bool vault, const char *request) {
-  start_terminal(vault,request,NULL,NULL);
+  start_terminal(vault,request,NULL,NULL,-1);
 }
 bool terminal_can_open_tab(void) { return tab_count < TERMINAL_TABS; }
 void terminal_open_directory(const char *directory) {
   if (!directory || directory[0] != '/' || !append_tab()) return;
-  start_terminal(false,NULL,directory,NULL);
+  start_terminal(false,NULL,directory,NULL,-1);
   window_open(WIN_TERMINAL);
+}
+bool terminal_can_use_directory(void) {
+  const struct Terminal *tab = terminal_current(false);
+  return tab && tab->child > 0 && tab->master >= 0 && !tab->ended &&
+         !tab->starting && !tab->editor_session;
+}
+static int open_working_directory(char *path, size_t capacity) {
+  if (capacity < 2 || !terminal_can_use_directory()) return -1;
+  char source[48];
+  const struct Terminal *tab = terminal_current(false);
+  snprintf(source,sizeof source,"/proc/%ld",(long)tab->child);
+  int process = open(source,O_PATH|O_DIRECTORY|O_CLOEXEC);
+  if (process < 0) return -1;
+  struct stat owner;
+  int fd = !fstat(process,&owner) && owner.st_uid == tab->owner ?
+    openat(process,"cwd",O_PATH|O_DIRECTORY|O_CLOEXEC) : -1;
+  ssize_t length = fd >= 0 ? readlinkat(process,"cwd",path,capacity) : -1;
+  close(process);
+  if (fd < 0) return -1;
+  if (length > 0 && (size_t)length < capacity && path[0] == '/') {
+    path[length] = 0;
+    struct stat original, visible;
+    // 目錄可能已刪除、改名、被換掉，或位於另一個掛載命名空間。
+    if (!fstat(fd,&original) && !stat(path,&visible) &&
+        original.st_dev == visible.st_dev && original.st_ino == visible.st_ino)
+      return fd;
+  }
+  close(fd);
+  return -1;
+}
+bool terminal_working_directory(char *path, size_t capacity) {
+  int fd = open_working_directory(path,capacity);
+  if (fd < 0) return false;
+  close(fd);
+  return true;
+}
+void terminal_directory_action(bool duplicate) {
+  struct Terminal *tab = terminal_current(false);
+  if (!tab) return;
+  char path[PATH_MAX];
+  int fd = open_working_directory(path,sizeof path);
+  tab->input_notice = 0;
+  if (fd < 0) tab->input_notice = T_terminal_directory_unavailable;
+  else {
+    if (duplicate) {
+      if (append_tab()) start_terminal(false,NULL,NULL,NULL,fd);
+      else tab->input_notice = T_files_tab_limit;
+    } else if (!files_open_target(path,true)) {
+      tab->input_notice = T_terminal_directory_unavailable;
+    }
+    close(fd);
+  }
+  desktop_invalidate();
 }
 uint64_t terminal_open_editor(const char *file) {
   if (!file || file[0] != '/') return 0;
   struct Terminal *tab = append_tab();
   if (!tab) return 0;
-  start_terminal(false,NULL,NULL,file);
+  start_terminal(false,NULL,NULL,file,-1);
   tab->editor_session = ++next_editor_session;
   window_open(WIN_TERMINAL);
   return tab->editor_session;
@@ -657,6 +835,7 @@ bool terminal_editor_running(uint64_t session) {
   return false;
 }
 static void hangup(struct Terminal *tty) {
+  clear_input(tty);
   if (tty->master >= 0) {
     close(tty->master);
     tty->master = -1;
@@ -669,6 +848,10 @@ static void hangup(struct Terminal *tty) {
   tty->ended = true;
 }
 static void retire_tab(struct Terminal *tty) {
+  if (transcript.tab == tty) {
+    transcript.tab = NULL;
+    if (!transcript.child) discard_transcript();
+  }
   hangup(tty);
   release_screen(tty);
   free(tty->find);
@@ -716,6 +899,7 @@ static bool poll_terminal(struct Terminal *tty, int burst) {
     if (got <= 0) {
       close(tty->master);
       tty->master = -1;
+      clear_input(tty);
       tty->ended = true;
       normal_screen(tty);
       changed = true;
@@ -733,13 +917,16 @@ static bool poll_terminal(struct Terminal *tty, int burst) {
       tty->editor_finished = tty->editor_session && result > 0 && WIFEXITED(status) && !WEXITSTATUS(status);
       tty->child = 0;
       tty->ended = true;
+      clear_input(tty);
       changed = true;
     }
   }
+  if (tty->master >= 0) flush_input(tty);
   if (changed) ++tty->revision;
   return changed;
 }
 void terminal_poll(void) {
+  poll_transcript();
   struct Terminal **next = &closed_tabs;
   while (*next) {
     struct Terminal *tty = *next;
@@ -776,24 +963,123 @@ void terminal_poll(void) {
 }
 
 static void send_input(struct Terminal *tty, const char *s, size_t bytes) {
-  if (!tty) return;
-  if (tty->master >= 0) {
-    ssize_t n = write(tty->master, s, bytes);
-    (void)n;
+  if (!tty || tty->master < 0 || !bytes) return;
+  if (tty->export_notice && tty->export_notice != T_terminal_exporting) {
+    tty->export_notice = 0;
+    desktop_invalidate();
   }
+  input_notice(tty,0);
+  ssize_t sent = tty->input ? 0 : write_input(tty->master,s,bytes);
+  if (sent >= 0 && (size_t)sent < bytes) queue_input(tty,s+sent,bytes-(size_t)sent,false);
   tty->screen.scrollback = 0;
 }
 void terminal_bytes(bool vault, const char *s) { send_input(terminal_current(vault),s,strlen(s)); }
 void terminal_interrupt(bool vault) { terminal_bytes(vault, "\003"); }
+
+void terminal_paste(const char *text) {
+  struct Terminal *tty = terminal_current(false);
+  if (!tty || tty->master < 0) return;
+  static const char begin[] = "\033[200~", end[] = "\033[201~";
+  bool bracketed = bracketed_input(tty);
+  char input[CLIPBOARD_CAPACITY+sizeof begin+sizeof end] = "";
+  size_t prefix = bracketed ? sizeof begin-1 : 0;
+  char *body = input+prefix;
+  *body = 0;
+  clipboard_append(body,CLIPBOARD_CAPACITY,text);
+  unsigned notice = 0;
+  if (!bracketed) {
+    char *newline = strchr(body,'\n');
+    if (newline) {
+      if (newline[1]) notice = T_terminal_paste_first_line;
+      *newline = 0;
+    }
+    for (char *p = body; *p; ++p) if (*p == '\t') *p = ' ';
+  }
+  size_t bytes = strlen(body);
+  if (bytes && bracketed) {
+    memcpy(input,begin,prefix);
+    for (char *p = body; *p; ++p) if (*p == '\n') *p = '\r';
+    memcpy(body+bytes,end,sizeof end-1);
+    bytes += prefix+sizeof end-1;
+  }
+  input_notice(tty,notice);
+  if (bytes) {
+    if (!queue_input(tty,input,bytes,bracketed)) input_notice(tty,T_terminal_paste_failed);
+    else tty->screen.scrollback = 0;
+  }
+  explicit_bzero(input,sizeof input);
+}
 static void scroll_session(struct Terminal *tty, int delta) {
   if (!tty) return;
-  int next = bound(tty->screen.scrollback + delta, 0, tty->screen.anchor - tty->screen.first);
-  if (next != tty->screen.scrollback) {
-    tty->screen.scrollback = next;
-    desktop_invalidate();
-  }
+  int last = tty->screen.anchor - tty->screen.first;
+  int next = (int)scroll_step((size_t)tty->screen.scrollback,(size_t)last,delta);
+  bool changed = next != tty->screen.scrollback;
+  tty->screen.scrollback = next;
+  if (last && !tty->primary && tty != &vault_terminal)
+    changed |= scroll_bar_show(&tty->history_scroll,hal.millis());
+  if (changed) desktop_invalidate();
 }
 void terminal_scroll(bool vault, int delta) { scroll_session(terminal_current(vault),delta); }
+
+static struct ScrollBar history_bar(const struct Terminal *tty, int w, int h) {
+  int top = TERMINAL_TAB_STRIP+7;
+  int height = bound(h-39-top,0,tty->rows*CELL_H);
+  int last = tty->primary ? 0 : tty->screen.anchor-tty->screen.first;
+  struct ControlRect track = {w-HISTORY_RIGHT_INSET-HISTORY_TRACK_WIDTH,top,HISTORY_TRACK_WIDTH,height};
+  return scroll_bar(track,(size_t)(last+tty->rows),(size_t)tty->rows,
+                    (size_t)bound(last-tty->screen.scrollback,0,last));
+}
+
+bool terminal_scroll_press(int x,int y,int w,int h) {
+  struct Terminal *tty = terminal_current(false);
+  if (!tty) return false;
+  struct ScrollBar bar = history_bar(tty,w,h);
+  size_t first = bar.last-(size_t)bound(tty->screen.scrollback,0,(int)bar.last);
+  if (!scroll_bar_press(bar,&tty->history_scroll,x,y,hal.millis(),&first)) return false;
+  tty->screen.scrollback = (int)(bar.last-first);
+  tty->screen.selecting = false;
+  desktop_invalidate();
+  return true;
+}
+
+bool terminal_scroll_motion(int y,int w,int h,bool down) {
+  struct Terminal *tty = terminal_current(false);
+  if (!tty || !tty->history_scroll.dragging) return false;
+  if (window_focus() != WIN_TERMINAL) {
+    terminal_scroll_cancel();
+    return false;
+  }
+  struct ScrollBar bar = history_bar(tty,w,h);
+  size_t first;
+  if (scroll_bar_motion(bar,&tty->history_scroll,y,down,hal.millis(),&first))
+    tty->screen.scrollback = (int)(bar.last-first);
+  return true;
+}
+
+void terminal_scroll_cancel(void) {
+  struct Terminal *tty = terminal_current(false);
+  if (!tty || !tty->history_scroll.dragging) return;
+  tty->history_scroll.dragging = false;
+  scroll_bar_show(&tty->history_scroll,hal.millis());
+  desktop_invalidate();
+}
+
+void terminal_scroll_hover(int x,int y,int w,int h) {
+  struct Terminal *tty = terminal_current(false);
+  if (tty && scroll_bar_hover(history_bar(tty,w,h),&tty->history_scroll,x,y,hal.millis()))
+    desktop_invalidate();
+}
+
+void terminal_scroll_tick(uint64_t now) {
+  struct Terminal *active = terminal_current(false);
+  if (active && active->history_scroll.dragging &&
+      (window_focus() != WIN_TERMINAL || windows_switcher_active()))
+    terminal_scroll_cancel();
+  for (int i = 0; i < tab_count; ++i)
+    if (scroll_bar_tick(&tabs[i]->history_scroll,now) && i == active_tab && window_content_visible(WIN_TERMINAL))
+      desktop_invalidate();
+}
+
 void terminal_key(unsigned key, bool shift, bool control, bool alt) {
   struct Terminal *tty = terminal_current(false);
   if (!tty) return;
@@ -953,7 +1239,7 @@ static void scan_find(struct Terminal *tty, struct FindOrder *order) {
   }
 }
 
-static void reveal_hit(struct Terminal *tty) {
+static void reveal_hit(struct Terminal *tty, bool show_position) {
   struct FindHit match = tty->find->active;
   if (!match.number) return;
   int first = (int)(match.start/COLS), last = (int)((match.end-1)/COLS);
@@ -961,6 +1247,7 @@ static void reveal_hit(struct Terminal *tty) {
   if (first >= top && last < top+tty->rows) return;
   int margin = bound(tty->rows-(last-first+1),0,tty->rows)/2;
   tty->screen.scrollback = bound(tty->screen.anchor-(first-margin),0,tty->screen.anchor-tty->screen.first);
+  if (show_position && !tty->primary) scroll_bar_show(&tty->history_scroll,hal.millis());
 }
 
 static void refresh_find(struct Terminal *tty, int direction) {
@@ -980,7 +1267,7 @@ static void refresh_find(struct Terminal *tty, int direction) {
   else if (direction < 0) find->active = order.older.number ? order.older : order.last;
   else if (direction > 0) find->active = order.newer.number ? order.newer : order.first;
   else find->active = order.current.number ? order.current : order.last;
-  if (direction || new_query || !old_match || !order.current.number) reveal_hit(tty);
+  if (direction || new_query || !old_match || !order.current.number) reveal_hit(tty,direction || new_query);
 }
 
 void terminal_find_open(void) {
@@ -994,7 +1281,7 @@ void terminal_find_open(void) {
     desktop_discard_input();
   }
   refresh_find(tty,0);
-  reveal_hit(tty);
+  reveal_hit(tty,true);
   input_caret_reset();
   desktop_invalidate();
 }
@@ -1027,24 +1314,27 @@ static void selected_row(const struct Terminal *tty, int row, int64_t start, int
   if (*left > 0 && *left < *right && cells[*left] == WIDE_TRAIL) --*left;
   if (*right > *left && *right < tty->cols && cells[*right] == WIDE_TRAIL) ++*right;
 }
-bool terminal_copy_selection(char *text, size_t capacity) {
-  const struct Terminal *tty = terminal_current(false);
-  if (!capacity || !terminal_has_selection()) return false;
-  int64_t start, end;
-  selection_bounds(tty, &start, &end);
+static size_t copy_cells(const struct Terminal *tty, int64_t start, int64_t end,
+                         char *text, size_t capacity, bool selection, bool export) {
   int last = (int)((end - 1) / COLS);
   size_t used = 0;
   for (int row = (int)(start / COLS); row <= last; ++row) {
     const uint32_t *cells = tty->screen.cells[row % ROWS];
-    int left, right;
-    selected_row(tty, row, start, end, &left, &right);
+    const struct TerminalStyle *styles = tty->screen.styles ? tty->screen.styles[row % ROWS] : NULL;
+    int left = 0, right = COLS;
+    if (selection) selected_row(tty, row, start, end, &left, &right);
     int wrap = tty->screen.wrapped[row % ROWS];
     if (wrap && right > wrap) right = wrap;
     while (right > left && !cells[right - 1]) --right;
     for (int col = left; col < right; ++col) {
       if (cells[col] == WIDE_TRAIL) continue;
       char glyph[5];
-      size_t size = encode_cell(cells[col] ? cells[col] : ' ', glyph);
+      uint32_t cp = cells[col];
+      /* 匯出可讀文字時遮蔽畫面刻意隱藏的字元，並略過內嵌控制碼。 */
+      if (export && ((styles && (styles[col].flags & INVISIBLE)) ||
+                     cp < 32 || (cp >= 127 && cp < 160) ||
+                     (cp >= 0xd800 && cp <= 0xdfff) || cp > 0x10ffff)) cp = 0;
+      size_t size = encode_cell(cp ? cp : ' ', glyph);
       if (size >= capacity - used) goto done;
       memcpy(text + used, glyph, size);
       used += size;
@@ -1056,7 +1346,151 @@ bool terminal_copy_selection(char *text, size_t capacity) {
   }
 done:
   text[used] = 0;
-  return used != 0;
+  return used;
+}
+
+bool terminal_copy_selection(char *text, size_t capacity) {
+  if (!capacity || !terminal_has_selection()) return false;
+  const struct Terminal *tty = terminal_current(false);
+  int64_t start, end;
+  selection_bounds(tty, &start, &end);
+  return copy_cells(tty,start,end,text,capacity,true,false) != 0;
+}
+
+bool terminal_can_export(bool selection) {
+  const struct Terminal *tab = terminal_current(false);
+  return tab && tab->screen.cells && !transcript.child &&
+         (!selection || terminal_has_selection());
+}
+
+static void discard_transcript(void) {
+  if (transcript.text) {
+    explicit_bzero(transcript.text,transcript.length);
+    free(transcript.text);
+    transcript.text = NULL;
+  }
+}
+static void export_status(unsigned notice) {
+  if (transcript.tab) transcript.tab->export_notice = notice;
+  desktop_invalidate();
+}
+static void close_transcript_stream(void) {
+  close(transcript.stream);
+  transcript.stream = -1;
+  discard_transcript();
+}
+static void poll_transcript(void) {
+  if (!transcript.child) {
+    if (transcript.text && !file_picker_belongs_to(WIN_TERMINAL)) {
+      discard_transcript();
+      transcript.tab = NULL;
+    }
+    return;
+  }
+  if (transcript.stream >= 0 && transcript.text) {
+    ssize_t n = send(transcript.stream,transcript.text+transcript.sent,
+                     transcript.length-transcript.sent,MSG_NOSIGNAL);
+    if (n > 0) {
+      transcript.sent += (size_t)n;
+      if (transcript.sent == transcript.length) {
+        shutdown(transcript.stream,SHUT_WR);
+        discard_transcript();
+      }
+    } else if (n < 0 && errno != EAGAIN && errno != EINTR) {
+      close_transcript_stream();
+    }
+  }
+  if (transcript.stream >= 0) {
+    char message[512];
+    ssize_t n = recv(transcript.stream,message,sizeof message,0);
+    if (n > 0) {
+      size_t room = sizeof transcript.reply-1-transcript.received;
+      size_t copy = (size_t)n < room ? (size_t)n : room;
+      memcpy(transcript.reply+transcript.received,message,copy);
+      transcript.received += copy;
+      transcript.reply[transcript.received] = 0;
+      return;
+    }
+    if (n < 0 && (errno == EAGAIN || errno == EINTR)) return;
+    close_transcript_stream();
+  }
+  int status;
+  pid_t result = waitpid(transcript.child,&status,WNOHANG);
+  if (!result || (result < 0 && errno == EINTR)) return;
+  transcript.child = 0;
+  unsigned notice = T_files_io;
+  if (result > 0 && WIFEXITED(status) && !WEXITSTATUS(status)) {
+    if (!strncmp(transcript.reply,"S\t",2)) notice = T_text_saved;
+    else if (!strncmp(transcript.reply,"U\t",2)) notice = T_text_saved_unconfirmed;
+    else if (!strcmp(transcript.reply,"E\texists\n")) notice = T_files_exists;
+    else if (!strcmp(transcript.reply,"E\tpermission\n")) notice = T_files_permission;
+  }
+  export_status(notice);
+  transcript.tab = NULL;
+}
+
+static void export_picked(const char *path,void *context) {
+  (void)context;
+  if (!transcript.text || !transcript.tab) return;
+  char length[24];
+  snprintf(length,sizeof length,"%zu",transcript.length);
+  char *args[] = {"agenticos","--files","--ui","document-copy",(char *)path,"0",length,NULL};
+  transcript.received = transcript.sent = 0;
+  transcript.reply[0] = 0;
+  transcript.child = desktop_start_helper("/opt/agenticos/agenticos",args,&transcript.stream,false);
+  if (transcript.child <= 0) {
+    transcript.child = 0;
+    transcript.stream = -1;
+    discard_transcript();
+    export_status(T_files_io);
+    transcript.tab = NULL;
+    return;
+  }
+  if (fcntl(transcript.stream,F_SETFL,O_NONBLOCK) < 0) close_transcript_stream();
+  export_status(T_terminal_exporting);
+}
+
+void terminal_export(bool selection) {
+  if (!terminal_can_export(selection)) return;
+  struct Terminal *tty = terminal_current(false);
+  discard_transcript();
+  transcript.tab = tty;
+  int64_t start = (int64_t)tty->screen.first*COLS, end;
+  if (selection) selection_bounds(tty,&start,&end);
+  else {
+    int last = bound(tty->screen.anchor+tty->rows-1,tty->screen.first,tty->screen.first+ROWS-1);
+    while (last > tty->screen.line) {
+      const uint32_t *cells = tty->screen.cells[last % ROWS];
+      int col = 0;
+      while (col < COLS && !cells[col]) ++col;
+      if (col < COLS) break;
+      --last;
+    }
+    end = ((int64_t)last+1)*COLS;
+  }
+  enum { CAPACITY = ROWS*(COLS*4+1)+2 };
+  transcript.text = malloc(CAPACITY);
+  if (!transcript.text) {
+    export_status(T_out_of_memory);
+    transcript.tab = NULL;
+    return;
+  }
+  transcript.length = copy_cells(tty,start,end,transcript.text,CAPACITY,selection,true);
+  if (!transcript.length) {
+    discard_transcript();
+    export_status(T_terminal_export_empty);
+    transcript.tab = NULL;
+    return;
+  }
+  if (!selection && transcript.text[transcript.length-1] != '\n') {
+    transcript.text[transcript.length++] = '\n';
+    transcript.text[transcript.length] = 0;
+  }
+  char name[64];
+  snprintf(name,sizeof name,"terminal-%u%s.txt",tty->serial,selection ? "-selection" : "");
+  export_status(0);
+  file_picker_save(WIN_TERMINAL,".",name,selection ? T_terminal_export_selection : T_terminal_export,
+                   export_picked,NULL);
 }
 bool terminal_tab_key(unsigned key, bool open_close, bool switch_tab) {
   if (open_close && key == KEY_T) { open_tab(); return true; }
@@ -1093,6 +1527,16 @@ bool terminal_tab_tap(int x, int y, int w) {
     break;
   }
   return true;
+}
+bool terminal_tab_context(int x, int y, int w) {
+  if (y < 0 || y >= TERMINAL_TAB_STRIP) return false;
+  struct TabStrip strip = terminal_tabs_layout(w);
+  for (int i = 0; i < strip.shown; ++i)
+    if (control_contains(tab_rect(strip,i),x,y)) {
+      select_tab(strip.first+i);
+      return true;
+    }
+  return false;
 }
 static void draw_terminal_tabs(int w) {
   struct TabStrip strip = terminal_tabs_layout(w);
@@ -1210,6 +1654,26 @@ static struct FindBar find_bar(int w, int h) {
   };
 }
 static struct ControlRect find_button(int w, int h) { return (struct ControlRect){w-235,h-35,30,31}; }
+static struct ControlRect directory_button(int w, int h, bool duplicate) {
+  return (struct ControlRect){w-(duplicate ? 267 : 299),h-35,30,31};
+}
+static struct ControlRect export_button(int w, int h) {
+  return (struct ControlRect){w-(terminal_can_use_directory() ? 331 : 267),h-35,30,31};
+}
+bool terminal_export_tap(int x, int y, int w, int h) {
+  if (terminal_find_editor() || !terminal_can_export(false) ||
+      !control_contains(export_button(w,h),x,y)) return false;
+  terminal_export(false);
+  return true;
+}
+
+bool terminal_directory_tap(int x, int y, int w, int h) {
+  if (!terminal_can_use_directory() || terminal_find_editor()) return false;
+  if (control_contains(directory_button(w,h,false),x,y)) terminal_directory_action(false);
+  else if (control_contains(directory_button(w,h,true),x,y)) terminal_directory_action(true);
+  else return false;
+  return true;
+}
 
 bool terminal_find_field(int x, int y, int w, int h) {
   struct Terminal *tty = terminal_current(false);
@@ -1276,7 +1740,8 @@ static void draw_find_bar(const struct TerminalFind *find, int w, int h) {
 void terminal_draw(bool vault, int w, int h) {
   struct Terminal *tty = terminal_current(vault);
   int top = vault ? 0 : TERMINAL_TAB_STRIP;
-  int cols = bound((w-24)/CELL_W,2,COLS), rows = bound((h-top-52)/CELL_H,2,ROWS);
+  int right = vault ? 12 : HISTORY_RIGHT_INSET+HISTORY_TRACK_WIDTH;
+  int cols = bound((w-12-right)/CELL_W,2,COLS), rows = bound((h-top-52)/CELL_H,2,ROWS);
   if (vault) resize_terminal(tty,cols,rows);
   else {
     for (int i = 0; i < tab_count; ++i) resize_terminal(tabs[i],cols,rows);
@@ -1305,13 +1770,28 @@ void terminal_draw(bool vault, int w, int h) {
       window_focus() == (vault ? WIN_VAULT : WIN_TERMINAL))
     input_caret(12+bound(tty->screen.col,0,cols-1)*CELL_W,top+22+(tty->screen.line-tty->screen.anchor)*CELL_H,
                 8, 2, 0x8cdeb5, "");
+  if (!vault) scroll_bar_draw(history_bar(tty,w,h),&tty->history_scroll);
   rect(0, h - 39, w, 39, 0x323a43);
   if (finding) { draw_find_bar(tty->find,w,h); return; }
   if (tty->starting && !tty->ended && tty->master >= 0) linux_activity(12, h - 31, ON_DARK_ACCENT);
-  if (tty->ended)
+  if (!vault && tty->export_notice)
+    label(12,h-28,tr(tty->export_notice),PAPER,1,export_button(w,h).x-4);
+  else if (tty->ended)
     label(12, h - 28, tr(tty->editor_session ? T_files_edit_unavailable : T_terminal_ended),
-          PAPER, 1, w - (vault ? 206 : 240));
+          PAPER, 1, vault ? w-206 : export_button(w,h).x-4);
+  else if (!vault && tty->input_notice)
+    label(12,h-28,tr(tty->input_notice),PAPER,1,export_button(w,h).x-4);
   if (!vault) {
+    if (terminal_can_use_directory()) {
+      struct ControlRect folder = directory_button(w,h,false), duplicate = directory_button(w,h,true);
+      linux_icon(IC_FOLDER,folder.x+5,folder.y+5,22,PAPER,0);
+      linux_icon(IC_COPY,duplicate.x+5,duplicate.y+5,22,terminal_can_open_tab() ? PAPER : DIM,0);
+    }
+    struct ControlRect save = export_button(w,h);
+    if (tty->export_notice == T_terminal_exporting)
+      linux_activity(save.x+5,save.y+5,ON_DARK_ACCENT);
+    else
+      linux_icon(IC_INSTALL,save.x+5,save.y+5,22,terminal_can_export(false) ? PAPER : DIM,0);
     struct ControlRect button = find_button(w,h);
     linux_icon(IC_SEARCH,button.x+5,button.y+5,22,PAPER,0);
   }

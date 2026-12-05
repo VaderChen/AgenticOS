@@ -1,0 +1,73 @@
+{
+  "games.gomoku": {
+    "source_files": [
+      "apps/games/game.html",
+      "apps/games/grid.js",
+      "apps/games/chess-rules.js",
+      "apps/games/chess-text.json",
+      "apps/games/chess.js",
+      "src/games.rs"
+    ]
+  },
+  "games.go": {
+    "source_files": [
+      "apps/games/game.html",
+      "apps/games/grid.js",
+      "apps/games/chess-rules.js",
+      "apps/games/chess-text.json",
+      "apps/games/chess.js",
+      "src/games.rs"
+    ]
+  },
+  "games.minesweeper": {
+    "source_files": [
+      "apps/games/game.html",
+      "apps/games/grid.js",
+      "apps/games/mines-rules.js",
+      "apps/games/mines.js",
+      "src/games.rs"
+    ]
+  },
+  "studio.document-editor": {
+    "source_files": [
+      "apps/document-editor/index.html",
+      "apps/document-editor/editor.js",
+      "src/document_editor.rs",
+      "src/bin/agenticos/files/text_editor.rs",
+      "linux/app-document.c",
+      "linux/app-document.h"
+    ]
+  },
+  "media.player": {
+    "source_files": [
+      "linux/media-view.c",
+      "linux/media-view.h",
+      "linux/media/engine.c",
+      "linux/media/protocol.h",
+      "linux/media/Containerfile",
+      "linux/agenticos-media",
+      "linux/installer/package-task.c",
+      "linux/installer/package-task.h",
+      "linux/installer/source",
+      "scripts/build-linux-media.sh"
+    ]
+  },
+  "media.h3-video": {
+    "source_files": [
+      "linux/h3/fetch-model",
+      "linux/h3/model-files",
+      "linux/video-view.c",
+      "linux/video-view.h",
+      "scripts/build-linux-h3.sh",
+      "src/bin/agenticos/video.rs",
+      "src/bin/agenticos/video/models.rs"
+    ],
+    "files": [
+      {"file": "AgenticOS-H3-20261201-ARM64.tar.gz", "arch": "arm64", "format": "tar.gz"},
+      {"file": "AgenticOS-H3-20261201-X64.tar.gz", "arch": "x64", "format": "tar.gz"}
+    ],
+    "sources": [
+      {"file": "AgenticOS-H3-20261201-Sources.tar.gz", "name": "h3-ncnn-vulkan"}
+    ]
+  }
+}

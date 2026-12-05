@@ -3,6 +3,7 @@
 #include "clipboard.h"
 #include "collection.h"
 #include "files-view.h"
+#include "input-text.h"
 #include "plan-view.h"
 #include "icons.h"
 #include "strings.h"
@@ -13,8 +14,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-enum { LIST, DETAIL, EDIT, BUDGET, RESULT, READINGS, READING, COMPARE };
+enum { LIST, DETAIL, EDIT, BUDGET, RESULT, READINGS, READING, COMPARE, QUESTION };
 enum { READINGS_MAX = 8, EVIDENCE_ROW = 36, EVIDENCE_TOP = 54, EVIDENCE_WAIT_MS = 15000 };
+enum { EVIDENCE_REFERENCE = 66 };
+enum { QUESTION_OPTIONS = 4, QUESTION_TOP = 49, QUESTION_FOOT = 101 };
 enum { COMPARE_STEPS = 12, COMPARE_ROWS_PER_STEP = 5, COMPARE_TOP = 88, COMPARE_ROW = 72 };
 static struct Row {
   char id[37], state[16], goal[512];
@@ -27,6 +30,14 @@ static int view, page, pages, count, steps, round_num, step_top, text_scroll;
 static int batch_done, batch_total;
 static bool activity, activity_reported, editing_feedback;
 static int result_step;
+static struct {
+  char id[37], prompt[385], options[QUESTION_OPTIONS][161], text[DESKTOP_EDIT_BYTES];
+  size_t top;
+  int count, selected;
+  uint64_t sent;
+  bool pending, failed;
+  struct ScrollBarInput scroll;
+} question;
 static struct {
   int limit, minimum, maximum;
   unsigned nonce, pending;
@@ -44,14 +55,18 @@ static struct {
   unsigned nonce;
   bool waiting, failed;
 } report;
+struct EvidenceRow {
+  char state, command[97], reference[EVIDENCE_REFERENCE];
+};
 static struct {
-  struct { char state, command[97]; } rows[READINGS_MAX];
+  struct EvidenceRow rows[READINGS_MAX];
+  char reference[EVIDENCE_REFERENCE];
   char command[97], body[13316];
   size_t output_at, count, top, selected, line, extent, reading, page, pages, requested;
   uint64_t sent;
   unsigned nonce;
   int measured_w;
-  bool waiting, failed;
+  bool waiting, failed, listed, dirty;
   struct ScrollBarInput scroll;
 } evidence;
 struct CompareRow {
@@ -71,6 +86,7 @@ static void request(const char *cmd, const char *arg) {
   char out[4150];
   snprintf(out, sizeof out, "%s\t%s", cmd, arg);
   send_frame('{', out);
+  explicit_bzero(out,sizeof out);
 }
 
 static bool report_selected(void) { return *current.id && !strcmp(report.id,current.id); }
@@ -79,7 +95,10 @@ static bool report_visible(void) { return *current.id && (!report.waiting || rep
 static bool outline_available(void) { return current.copy_supported && steps > 0; }
 
 static bool plan_editable(void) { return !strcmp(current.state,"ready") || !strcmp(current.state,"paused"); }
-static bool budget_editable(void) { return budget.limit && budget.minimum <= budget.maximum && plan_editable(); }
+static bool budget_editable(void) {
+  return budget.limit && budget.minimum <= budget.maximum &&
+         (plan_editable() || !strcmp(current.state,"question"));
+}
 static struct ControlRect budget_button(int w) {
   int width = text_width(tr(T_plan_round_budget))+47;
   return (struct ControlRect){w-18-width,44,width,36};
@@ -112,8 +131,11 @@ static void clear_comparison(void) {
 
 void plan_view_close(void) {
   clear_comparison();
+  explicit_bzero(&question,sizeof question);
   budget.pending = 0;
-  if (view == COMPARE || view == BUDGET) view = DETAIL;
+  evidence.waiting = evidence.dirty = evidence.scroll.dragging = false;
+  if (view == READINGS || view == READING) view = RESULT;
+  if (view == COMPARE || view == BUDGET || view == QUESTION) view = DETAIL;
 }
 
 static void request_comparison(void) {
@@ -266,6 +288,8 @@ static unsigned status(const char *key) {
     return T_plan_running;
   if (!strcmp(key, "paused"))
     return T_plan_paused;
+  if (!strcmp(key, "question"))
+    return T_plan_question_waiting;
   if (!strcmp(key, "done"))
     return T_plan_done;
   return T_plan_cancelled;
@@ -276,6 +300,7 @@ static bool running(const char *key) {
 bool plan_active(void) { return activity; }
 void plan_view_open(void) {
   clear_comparison();
+  explicit_bzero(&question,sizeof question);
   view = LIST;
   budget.pending = 0;
   evidence.waiting = evidence.scroll.dragging = false;
@@ -287,13 +312,39 @@ static void select_plan(const char *id) {
   clear_comparison();
   step_top = steps = round_num = batch_done = batch_total = 0;
   current = (struct Row){0};
+  explicit_bzero(&question,sizeof question);
   budget.limit = budget.pending = 0;
   note[0] = 0;
   plan_copy.pending[0] = 0;
   plan_copy.failed = false;
 }
-char *plan_editor(void) { return view == EDIT || (view == BUDGET && !budget.pending) ? goal : NULL; }
+bool plan_question_open(void) { return view == QUESTION; }
+char *plan_editor(void) {
+  if (view == QUESTION) return question.pending ? NULL : question.text;
+  return view == EDIT || (view == BUDGET && !budget.pending) ? goal : NULL;
+}
+static bool question_has_answer(void) {
+  return question.text[strspn(question.text," \r\n\t")] ||
+         (question.selected >= 0 && question.selected < question.count);
+}
+static void send_answer(void) {
+  if (question.pending || !*question.id || !question_has_answer()) return;
+  char fields[sizeof question.text+96];
+  if (question.text[strspn(question.text," \r\n\t")]) {
+    for (char *p = question.text; *p; ++p)
+      if (*p == '\r' || *p == '\n' || *p == '\t') *p = ' ';
+    snprintf(fields,sizeof fields,"%s\t%s\ttext\t%s",current.id,question.id,question.text);
+  } else
+    snprintf(fields,sizeof fields,"%s\t%s\tchoice\t%d",current.id,question.id,question.selected);
+  question.pending = true;
+  question.failed = false;
+  question.sent = hal.millis();
+  request("answer",fields);
+  explicit_bzero(fields,sizeof fields);
+  desktop_invalidate();
+}
 void plan_submit(void) {
+  if (view == QUESTION) { send_answer(); return; }
   if (view == BUDGET && !budget.pending) {
     unsigned long limit = strtoul(goal,NULL,10);
     budget.invalid = !*goal || strspn(goal,"0123456789") != strlen(goal) ||
@@ -345,12 +396,46 @@ static void budget_frame(const char *text) {
     budget.can_run = run != 0;
   }
 }
+static void question_frame(const char *text) {
+  char id[37], key[37];
+  int offset = 0;
+  if (sscanf(text+2,"%36[^\t]\t%36[^\n]%n",id,key,&offset) != 2 ||
+      strlen(id) != 36 || strlen(key) != 36 || strcmp(id,current.id) || strcmp(current.state,"question")) return;
+  const char *body = text+2+offset;
+  if (!strncmp(text,"e\t",2) && !*body && !strcmp(key,question.id) && question.pending) {
+    question.pending = false;
+    question.failed = true;
+    return;
+  }
+  if (strncmp(text,"q\t",2) || *body != '\n' || !strcmp(key,question.id)) return;
+  ++body;
+  char fields[sizeof question.prompt+QUESTION_OPTIONS*sizeof question.options[0]];
+  size_t length = strlen(body);
+  if (length >= sizeof fields) return;
+  memcpy(fields,body,length+1);
+  char *cursor = fields, *prompt = strsep(&cursor,"\n"), *opts[QUESTION_OPTIONS];
+  if (!*prompt || strlen(prompt) >= sizeof question.prompt || strpbrk(prompt,"\r\t")) return;
+  int count = 0;
+  while (cursor && count < QUESTION_OPTIONS) {
+    char *option = strsep(&cursor,"\n");
+    if (!*option || strlen(option) >= sizeof question.options[0] || strpbrk(option,"\r\t")) return;
+    opts[count++] = option;
+  }
+  if (cursor) return;
+  explicit_bzero(&question,sizeof question);
+  strcpy(question.id,key);
+  strcpy(question.prompt,prompt);
+  for (int i = 0; i < count; ++i) strcpy(question.options[i],opts[i]);
+  question.count = count;
+  question.selected = -1;
+}
+
 void plan_view_frame(char type, const char *s) {
   if (type == '{') {
     clear_comparison();
     view = DETAIL;
     budget.pending = 0;
-    evidence.waiting = evidence.scroll.dragging = false;
+    evidence.waiting = evidence.dirty = evidence.scroll.dragging = false;
     step_top = 0;
     window_open(WIN_PLANS);
   } else if (type == '[') {
@@ -379,7 +464,16 @@ void plan_view_frame(char type, const char *s) {
       if (changing) {
         budget.pending = 0;
         if (view == COMPARE) clear_comparison();
-        if (view == COMPARE || view == BUDGET) view = DETAIL;
+        if (view == READINGS || view == READING)
+          evidence.waiting = evidence.dirty = evidence.scroll.dragging = false;
+        if (view == COMPARE || view == BUDGET || view == READINGS || view == READING || view == RESULT)
+          view = DETAIL;
+      } else if (view == READINGS || view == READING) {
+        evidence.dirty = true;
+      }
+      if (changing || strcmp(current.state,"question")) {
+        explicit_bzero(&question,sizeof question);
+        if (view == QUESTION) view = DETAIL;
       }
       if (*plan_copy.pending && strcmp(current.id,plan_copy.pending)) {
         plan_copy.pending[0] = 0;
@@ -403,6 +497,8 @@ void plan_view_frame(char type, const char *s) {
     report_frame(s);
   } else if (type == PLAN_BUDGET_FRAME) {
     budget_frame(s);
+  } else if (type == PLAN_QUESTION_FRAME) {
+    if (s[0] && s[1] == '\t') question_frame(s);
   } else if (type == PLAN_BATCH_PROGRESS_FRAME) {
     char id[sizeof current.id];
     int done, total, used = 0;
@@ -411,6 +507,8 @@ void plan_view_frame(char type, const char *s) {
         total >= 2 && total <= 4 && done >= 0 && done <= total) {
       batch_done = done;
       batch_total = total;
+      if ((view == READINGS || view == READING) && result_step == current.done)
+        evidence.dirty = true;
     }
   } else if (type == PLAN_RETRY_FRAME) {
     const char *when = strchr(s,'\t');
@@ -425,7 +523,7 @@ void plan_view_frame(char type, const char *s) {
     snprintf(note, sizeof note, "%s", s);
   else if (type == '%') {
     view = RESULT;
-    evidence.waiting = evidence.scroll.dragging = false;
+    evidence.waiting = evidence.dirty = evidence.scroll.dragging = false;
     text_scroll = 0;
     snprintf(result, sizeof result, "%s", s);
   }
@@ -439,10 +537,56 @@ static void request_evidence(size_t reading, size_t page) {
   evidence.waiting = true;
   evidence.failed = false;
   evidence.scroll.dragging = false;
-  char request[128];
-  snprintf(request,sizeof request,"%u\t%s\t%d\t%zu\t%zu",evidence.nonce,current.id,result_step,reading,page);
+  if (!reading) evidence.dirty = false;
+  char request[160];
+  snprintf(request,sizeof request,"%u\t%s\t%d\t%s\t%zu",evidence.nonce,current.id,result_step,
+           reading ? evidence.reference : "list",page);
   send_frame(PLAN_EVIDENCE_FRAME,request);
   desktop_invalidate();
+}
+
+static bool receive_evidence_list(const char *text,bool live) {
+  struct EvidenceRow rows[READINGS_MAX] = {0};
+  size_t count = 0;
+  while (*text) {
+    struct EvidenceRow *row = &rows[count];
+    const char *end = strchr(text,'\n');
+    if (!end || end-text < 3 || text[1] != '\t' || !strchr("rvfup",*text)) return false;
+    row->state = *text;
+    const char *command = text+2;
+    if (live) {
+      const char *tab = memchr(command,'\t',(size_t)(end-command));
+      if (!tab) return false;
+      size_t size = (size_t)(tab-command);
+      bool valid = row->state == 'p' ? size == 1 && *command == '-' :
+        (size == 1 && *command >= '1' && *command <= '8') ||
+        (size == EVIDENCE_REFERENCE-1 && *command == 'r' &&
+         strspn(command+1,"0123456789abcdef") == EVIDENCE_REFERENCE-2);
+      if (!valid) return false;
+      memcpy(row->reference,command,size);
+      command = tab+1;
+    } else {
+      if (row->state == 'p') return false;
+      snprintf(row->reference,sizeof row->reference,"%zu",count+1);
+    }
+    size_t size = (size_t)(end-command);
+    if (!size || size >= sizeof row->command || memchr(command,'\t',size)) return false;
+    memcpy(row->command,command,size);
+    text = end+1;
+    if (++count == READINGS_MAX && *text) return false;
+  }
+  if (evidence.selected < evidence.count && evidence.rows[evidence.selected].state != 'p') {
+    for (size_t index = 0; index < count; ++index)
+      if (!strcmp(rows[index].reference,evidence.rows[evidence.selected].reference)) {
+        evidence.selected = index;
+        break;
+      }
+  }
+  if (evidence.selected >= count) evidence.selected = count ? count-1 : 0;
+  memcpy(evidence.rows,rows,sizeof rows);
+  evidence.count = count;
+  evidence.listed = true;
+  return true;
 }
 
 void plan_evidence_frame(const char *text) {
@@ -452,16 +596,8 @@ void plan_evidence_frame(const char *text) {
   int used = 0;
   if (sscanf(text,"%u\t%c%n",&nonce,&kind,&used) != 2 || nonce != evidence.nonce) return;
   text += used;
-  if (kind == 'l' && view == READINGS && *text == '\n') {
-    evidence.count = 0;
-    while (*++text && evidence.count < READINGS_MAX) {
-      const char *end = strchr(text,'\n');
-      if (!end || end-text < 2 || end-text > (int)sizeof evidence.rows[0].command+1 || text[1] != '\t') return;
-      size_t row = evidence.count++;
-      evidence.rows[row].state = *text;
-      snprintf(evidence.rows[row].command,sizeof evidence.rows[row].command,"%.*s",(int)(end-text-2),text+2);
-      text = end;
-    }
+  if ((kind == 'L' || kind == 'l') && view == READINGS && *text == '\n') {
+    if (!receive_evidence_list(text+1,kind == 'L')) return;
   } else if (kind == 'p' && view == READING) {
     size_t page, pages;
     used = 0;
@@ -486,6 +622,10 @@ void plan_evidence_frame(const char *text) {
   } else return;
   evidence.waiting = false;
   desktop_invalidate();
+}
+
+static bool evidence_loading(void) {
+  return evidence.waiting && (view != READINGS || !evidence.listed);
 }
 
 static struct ListView evidence_rows(int w,int h) {
@@ -569,12 +709,16 @@ static void comparison_scroll(int lines,int w,int h) {
 
 static void draw_evidence(int w,int h) {
   const char *title = view == READING && *evidence.command ? evidence.command : tr(T_plan_evidence);
-  row_label(51,5,w-67,42,title,INK,1,false);
+  bool collecting = view == READINGS && evidence.waiting && evidence.listed;
+  if (view == READINGS && running(current.state))
+    for (size_t i = 0; i < evidence.count; ++i) collecting |= evidence.rows[i].state == 'p';
+  row_label(51,5,w-(collecting ? 94 : 67),42,title,INK,1,false);
+  if (collecting) linux_activity(w-36,16,ACCENT);
   control_card(9,48,w-18,h-53);
-  if (evidence.waiting || evidence.failed) {
-    if (evidence.waiting) linux_activity(20,64,ACCENT);
+  if (evidence_loading() || evidence.failed) {
+    if (evidence_loading()) linux_activity(20,64,ACCENT);
     else control_action(19,105,145,IC_RELOAD,tr(T_hardware_refresh),false);
-    label(evidence.waiting ? 45 : 20,65,tr(evidence.waiting ? T_plan_evidence_loading : T_plan_evidence_error),DIM,1,w-22);
+    label(evidence_loading() ? 45 : 20,65,tr(evidence_loading() ? T_plan_evidence_loading : T_plan_evidence_error),DIM,1,w-22);
     return;
   }
   struct ScrollBar bar = evidence_bar(w,h);
@@ -586,13 +730,15 @@ static void draw_evidence(int w,int h) {
       size_t index = evidence.top+(size_t)row;
       struct ControlRect r = list_view_row(list,row);
       list_view_row_draw(r,index == evidence.selected,index%2 != 0);
-      bool failed = evidence.rows[index].state == 'f';
-      bool cited = evidence.rows[index].state == 'v';
-      linux_icon(failed ? IC_INFO : IC_CHECK,20,r.y+8,19,failed ? 0x9b302c : ACCENT,0);
-      row_label(48,r.y,r.w-231,r.h,evidence.rows[index].command,INK,1,false);
-      unsigned status = cited ? T_plan_evidence_used : failed ? T_tool_log_failed : T_tool_log_returned;
-      row_label(w-197,r.y,135,r.h,tr(status),cited ? ACCENT : DIM,1,false);
-      linux_icon(IC_FORWARD,w-59,r.y+9,17,ACCENT,0);
+      char state = evidence.rows[index].state;
+      bool pending = state == 'p';
+      linux_icon(pending ? IC_TIME : state == 'f' || state == 'u' ? IC_INFO : IC_CHECK,
+                 20,r.y+8,19,pending ? DIM : state == 'f' ? 0x9b302c : ACCENT,0);
+      row_label(48,r.y,r.w-231,r.h,evidence.rows[index].command,pending ? DIM : INK,1,false);
+      unsigned status = pending ? T_plan_reading_pending : state == 'v' ? T_plan_evidence_used :
+                        state == 'f' ? T_tool_log_failed : state == 'u' ? T_tool_log_unknown : T_tool_log_returned;
+      row_label(w-197,r.y,135,r.h,tr(status),state == 'v' ? ACCENT : DIM,1,false);
+      if (!pending) linux_icon(IC_FORWARD,w-59,r.y+9,17,ACCENT,0);
     }
   } else {
     if (evidence.line > bar.last) evidence.line = bar.last;
@@ -613,6 +759,7 @@ static void draw_evidence(int w,int h) {
 static void evidence_back(void) {
   evidence.waiting = evidence.failed = evidence.scroll.dragging = false;
   view = view == READING ? READINGS : RESULT;
+  if (view == RESULT) evidence.dirty = false;
   desktop_invalidate();
 }
 
@@ -624,13 +771,16 @@ static void reading_page(bool forward) {
 
 static void select_reading(size_t index) {
   evidence.selected = index;
+  if (evidence.rows[index].state == 'p') { desktop_invalidate(); return; }
+  if (evidence.waiting) evidence.dirty = true;
   view = READING;
   evidence.command[0] = 0;
+  strcpy(evidence.reference,evidence.rows[index].reference);
   request_evidence(index+1,0);
 }
 
 static void evidence_tap(int x,int y,int w,int h) {
-  if (evidence.waiting) return;
+  if (evidence_loading()) return;
   if (evidence.failed) {
     if (control_contains((struct ControlRect){19,105,145,36},x,y)) request_evidence(evidence.reading,evidence.requested);
     return;
@@ -648,23 +798,129 @@ static void evidence_tap(int x,int y,int w,int h) {
   else if (control_contains(reading_arrow(w,h,true),x,y)) reading_page(true);
 }
 
+static int question_prompt_height(int w) { return wrap(18,0,w-44,question.prompt,1,0,INK)+13; }
+static int question_option_height(int w,int row) {
+  int height = wrap(54,0,w-51,question.options[row],1,0,INK)+19;
+  return height > 39 ? height : 39;
+}
+static struct ScrollBar question_bar(int w,int h) {
+  int extent = question_prompt_height(w);
+  for (int row = 0; row < question.count; ++row) extent += question_option_height(w,row);
+  int height = h-QUESTION_TOP-QUESTION_FOOT;
+  return scroll_bar((struct ControlRect){w-31,QUESTION_TOP,20,height},(size_t)extent,
+                    height > 0 ? (size_t)height : 0,question.top);
+}
+static struct ControlRect answer_field(int w,int h) {
+  return (struct ControlRect){17,h-91,w-34,36};
+}
+bool plan_question_input_hit(int x,int y,int w,int h) {
+  return !question.pending && control_contains(answer_field(w,h),x,y);
+}
+static struct ControlRect answer_button(int w,int h) {
+  int width = text_width(tr(T_plan_question_submit))+48;
+  return (struct ControlRect){w-17-width,h-46,width,36};
+}
+static void question_back(void) {
+  desktop_discard_input();
+  question.scroll.dragging = false;
+  view = DETAIL;
+  desktop_invalidate();
+}
+static void question_select(int option) {
+  if (question.pending || option < 0 || option >= question.count) return;
+  desktop_discard_input();
+  explicit_bzero(question.text,sizeof question.text);
+  question.selected = option;
+  desktop_invalidate();
+}
+static void question_scroll(int lines,int w,int h) {
+  struct ScrollBar bar = question_bar(w,h);
+  question.top = scroll_step(question.top,bar.last,lines);
+  scroll_bar_show(&question.scroll,hal.millis());
+  desktop_invalidate();
+}
+static void question_view_draw(int w,int h) {
+  control_detail_title(13,w-44,tr(T_plan_question_answer),true);
+  if (question.pending) linux_activity(w-33,17,ACCENT);
+  int end = h-QUESTION_FOOT;
+  if (end <= QUESTION_TOP) return;
+  struct ScrollBar bar = question_bar(w,h);
+  if (question.top > bar.last) question.top = bar.last;
+  int y = QUESTION_TOP-(int)question.top;
+  wrap(18,y,w-44,question.prompt,QUESTION_TOP,end,INK);
+  y += question_prompt_height(w);
+  bool using_text = question.text[strspn(question.text," \r\n\t")] != 0;
+  for (int row = 0; row < question.count && y < end; ++row) {
+    int height = question_option_height(w,row);
+    int top = y > QUESTION_TOP ? y : QUESTION_TOP;
+    int bottom = y+height < end ? y+height : end;
+    bool selected = !using_text && row == question.selected;
+    if (bottom-top > 2) {
+      rounded(17,top+1,w-57,bottom-top-3,7,selected ? TINT : ROW_SURFACE);
+      int cy = y+(height-18)/2;
+      if (cy >= QUESTION_TOP && cy+18 <= end)
+        linux_icon(selected ? IC_CHECK : IC_FORWARD,27,cy,18,selected ? ACCENT : DIM,0);
+      wrap(54,y+9,w-51,question.options[row],QUESTION_TOP,end,INK);
+    }
+    y += height;
+  }
+  scroll_bar_draw(bar,&question.scroll);
+  struct ControlRect field = answer_field(w,h);
+  bool focus = !question.pending && window_focus() == WIN_PLANS;
+  control_field(field.x,field.y,field.w,field.h,focus);
+  input_draw_line(field.x+8,field.y+10,field.x+field.w-9,question.text,tr(T_plan_question_custom),focus);
+  struct ControlRect button = answer_button(w,h);
+  if (!question.pending && question_has_answer())
+    control_action(button.x,button.y,button.w,IC_CHECK,tr(T_plan_question_submit),true);
+  if (question.failed)
+    row_label(17,button.y,button.x-25,button.h,tr(T_plan_question_save_failed),DIM,1,false);
+}
+static void question_tap(int x,int y,int w,int h) {
+  if (question.pending) return;
+  if (control_contains(answer_button(w,h),x,y)) {
+    if (!desktop_commit_input()) send_answer();
+    return;
+  }
+  if (scroll_bar_press(question_bar(w,h),&question.scroll,x,y,hal.millis(),&question.top)) {
+    desktop_invalidate();
+    return;
+  }
+  if (x < 17 || x >= w-40 || y < QUESTION_TOP || y >= h-QUESTION_FOOT) return;
+  int first = QUESTION_TOP-(int)question.top+question_prompt_height(w);
+  for (int row = 0; row < question.count; ++row) {
+    int next = first+question_option_height(w,row);
+    if (y >= first && y < next) { question_select(row); return; }
+    first = next;
+  }
+}
+
 void plan_evidence_scroll(int lines,int w,int h) {
+  if (view == QUESTION) { question_scroll(lines*23,w,h); return; }
   if (view == COMPARE) { comparison_scroll(lines,w,h); return; }
-  if ((view != READINGS && view != READING) || evidence.waiting || evidence.failed) return;
+  if ((view != READINGS && view != READING) || evidence_loading() || evidence.failed) return;
   size_t *top = view == READINGS ? &evidence.top : &evidence.line;
   *top = scroll_step(*top,evidence_bar(w,h).last,view == READINGS ? lines : lines*19);
   scroll_bar_show(&evidence.scroll,hal.millis());
   desktop_invalidate();
 }
 void plan_evidence_hover(int x,int y,int w,int h) {
+  if (view == QUESTION) {
+    if (scroll_bar_hover(question_bar(w,h),&question.scroll,x,y,hal.millis())) desktop_invalidate();
+    return;
+  }
   if (view == COMPARE) {
     if (scroll_bar_hover(comparison_bar(w,h),&comparison.scroll,x,y,hal.millis())) desktop_invalidate();
     return;
   }
-  if ((view == READINGS || view == READING) && !evidence.waiting && !evidence.failed && x >= w-30 &&
+  if ((view == READINGS || view == READING) && !evidence_loading() && !evidence.failed && x >= w-30 &&
       scroll_bar_hover(evidence_bar(w,h),&evidence.scroll,x,y,hal.millis())) desktop_invalidate();
 }
 bool plan_evidence_motion(int y,bool down,int w,int h) {
+  if (view == QUESTION && question.scroll.dragging) {
+    if (scroll_bar_motion(question_bar(w,h),&question.scroll,y,down,hal.millis(),&question.top))
+      desktop_invalidate();
+    return true;
+  }
   if (view == COMPARE && comparison.scroll.dragging) {
     if (scroll_bar_motion(comparison_bar(w,h),&comparison.scroll,y,down,hal.millis(),&comparison.top))
       desktop_invalidate();
@@ -676,6 +932,35 @@ bool plan_evidence_motion(int y,bool down,int w,int h) {
   return true;
 }
 bool plan_evidence_key(unsigned key,bool down,int w,int h) {
+  if (view == QUESTION) {
+    if (key == KEY_ESCAPE) { if (down) question_back(); return true; }
+    if (key == KEY_ENTER || key == KEY_KP_ENTER) {
+      if (down && !desktop_commit_input()) send_answer();
+      return true;
+    }
+    if (key == KEY_PAGEUP || key == KEY_PAGEDOWN) {
+      if (down) question_scroll(key == KEY_PAGEUP ? QUESTION_TOP+QUESTION_FOOT-h : h-QUESTION_TOP-QUESTION_FOOT,w,h);
+      return true;
+    }
+    if (key == KEY_UP || key == KEY_DOWN) {
+      if (down && question.count) {
+        int row = question.selected < 0 ? (key == KEY_UP ? question.count-1 : 0) :
+                  question.selected + (key == KEY_UP ? -1 : 1);
+        question_select(row);
+        if (question.selected >= 0) {
+          int top = question_prompt_height(w);
+          for (int i = 0; i < question.selected; ++i) top += question_option_height(w,i);
+          int visible = h-QUESTION_TOP-QUESTION_FOOT;
+          if (visible > 0 && (size_t)top < question.top) question.top = (size_t)top;
+          else if (visible > 0 && top+question_option_height(w,question.selected) > (int)question.top+visible)
+            question.top = (size_t)(top+question_option_height(w,question.selected)-visible);
+          scroll_bar_show(&question.scroll,hal.millis());
+        }
+      }
+      return true;
+    }
+    return question.pending;
+  }
   if (view == BUDGET && key == KEY_ESCAPE) {
     if (down) {
       budget.pending = 0;
@@ -701,7 +986,7 @@ bool plan_evidence_key(unsigned key,bool down,int w,int h) {
   if (view != READINGS && view != READING) return false;
   if (view == READINGS && key != KEY_ESCAPE) {
     if (key != KEY_DOWN && key != KEY_UP && key != KEY_ENTER && key != KEY_KP_ENTER) return false;
-    if (!down || evidence.waiting || evidence.failed || !evidence.count) return true;
+    if (!down || evidence_loading() || evidence.failed || !evidence.count) return true;
     if (key == KEY_ENTER || key == KEY_KP_ENTER) {
       select_reading(evidence.selected);
     } else {
@@ -722,6 +1007,12 @@ bool plan_evidence_key(unsigned key,bool down,int w,int h) {
   }
 }
 void plan_evidence_tick(uint64_t now) {
+  if (question.pending && now-question.sent >= EVIDENCE_WAIT_MS) {
+    question.pending = false;
+    question.failed = true;
+    desktop_invalidate();
+  }
+  if (view == QUESTION && scroll_bar_tick(&question.scroll,now)) desktop_invalidate();
   if (budget.pending && now-budget.sent >= EVIDENCE_WAIT_MS) {
     budget.pending = 0;
     budget.failed = true;
@@ -748,6 +1039,7 @@ void plan_evidence_tick(uint64_t now) {
     evidence.failed = true;
     desktop_invalidate();
   }
+  if (view == READINGS && evidence.dirty && !evidence.waiting) request_evidence(0,0);
   if (scroll_bar_tick(&evidence.scroll,now)) desktop_invalidate();
 }
 static void pager(int w, int h) {
@@ -755,6 +1047,7 @@ static void pager(int w, int h) {
   linux_icon(IC_DOWN, w - 48, h - 38, 24, ACCENT, 0);
 }
 void plan_view_draw(int w, int h) {
+  if (view == QUESTION) { question_view_draw(w,h); return; }
   int bottom = h - 48;
   bool waiting = desktop_waiting("{");
   if (waiting || (view == LIST && activity) || (view == BUDGET && budget.pending) ||
@@ -930,7 +1223,9 @@ void plan_view_draw(int w, int h) {
                                                    : note;
     label(18, bottom - 28, s, DIM, 1, status_end);
   }
-  if (running(current.state))
+  if (*question.id)
+    control_action(15, bottom, 155, IC_CHAT, tr(T_plan_question_answer), true);
+  else if (running(current.state))
     control_action(15, bottom, 133, IC_PAUSE, tr(T_plan_pause), false);
   else if (plan_editable() && (!budget.limit || budget.can_run))
     control_action(15, bottom, 155, IC_PLAY, tr(T_plan_run), true);
@@ -965,7 +1260,9 @@ bool plan_view_tap(int x, int y, int w, int h) {
     return false;
   }
   if (x < 48 && y < 50) {
-    if (view == COMPARE) {
+    if (view == QUESTION) {
+      question_back();
+    } else if (view == COMPARE) {
       compare_back();
     } else if (view == READINGS || view == READING) {
       evidence_back();
@@ -977,6 +1274,10 @@ bool plan_view_tap(int x, int y, int w, int h) {
       view = DETAIL;
     } else
       plan_view_open();
+    return false;
+  }
+  if (view == QUESTION) {
+    question_tap(x,y,w,h);
     return false;
   }
   if (view == COMPARE) {
@@ -1004,7 +1305,8 @@ bool plan_view_tap(int x, int y, int w, int h) {
   if (view == RESULT) {
     if (control_contains((struct ControlRect){w-181,7,167,36},x,y)) {
       view = READINGS;
-      evidence.top = evidence.selected = 0;
+      evidence.count = evidence.top = evidence.selected = 0;
+      evidence.listed = false;
       request_evidence(0,0);
       return false;
     }
@@ -1045,7 +1347,10 @@ bool plan_view_tap(int x, int y, int w, int h) {
   if (shown < 1)
     shown = 1;
   if (y >= h - 48) {
-    if (x >= w - 110) {
+    if (x >= 15 && x <= 170 && *question.id) {
+      view = QUESTION;
+      input_caret_reset();
+    } else if (x >= w - 110) {
       step_top += x < w - 64 ? -1 : 1;
       if (step_top > steps - shown)
         step_top = steps - shown;

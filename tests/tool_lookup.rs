@@ -642,12 +642,14 @@ fn discover_kernel_parameter() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 #[test]
-#[ignore = "需要運作中的 OpenRC 或 systemd"]
+#[ignore = "需要運作中的 OpenRC、systemd 或 BusyBox init"]
 fn discover_system_service_status() -> Result<()> {
-    let expected = if std::path::Path::new("/run/openrc").is_dir() {
-        "Runlevel:"
-    } else {
-        ".service"
+    use agenticos::monitor::services::Manager;
+    use anyhow::Context;
+    let expected = match Manager::detect().context("需要系統服務管理器")? {
+        Manager::OpenRc => "Runlevel:",
+        Manager::Systemd => ".service",
+        Manager::Busybox => "configuration",
     };
     discover("查服務運作狀態", "service_status", json!({}), expected)
 }
@@ -1590,6 +1592,7 @@ fn discover_thermal_status() -> Result<()> {
         ("顯示核心回報的冷卻裝置狀態", "cooling"),
         ("list CPU thermal zone trip point and cooling device bindings", "bindings"),
         ("查 hwmon 溫度通道原始值與感測器故障", "hwmon"),
+        ("查風扇實際轉速、目標轉速和風扇警報", "fans"),
     ] {
         discover(
             query,
@@ -1611,6 +1614,16 @@ fn discover_storage_health() -> Result<()> {
         json!({"device":"all","cursor":"0"}),
         "\"devices\":",
     )
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "需要 Linux 與已安裝的 agenticos-monitor"]
+fn discover_battery_health() -> Result<()> {
+    for query in ["查電池健康、最大容量與循環次數", "check battery health and cycle count"] {
+        discover(query, "battery_health", json!({}), "[")?;
+    }
+    discover("電池電量", "power_status", json!({}), "CAPACITY")
 }
 
 #[cfg(target_os = "linux")]
@@ -1774,6 +1787,26 @@ fn discover_host_file_sha256() -> Result<()> {
         json!({"path":file}),
         "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n",
     )
+}
+
+#[test]
+fn discover_app_package_info_by_format_revision_or_tool_name() -> Result<()> {
+    use sha2::{Digest, Sha256};
+
+    let folder = tempfile::tempdir()?;
+    let file = folder.path().join("計算機.AOSAPP");
+    let raw = include_bytes!("../apps/calculator.aosapp");
+    std::fs::write(&file, raw)?;
+    let digest = format!("{:x}", Sha256::digest(raw));
+    for query in [
+        "這份 .aosapp 的套件版次與分類",
+        "Inspect application package manifest metadata",
+        "檢查應用程式套件是否有效",
+        "cli.app_package_info",
+    ] {
+        discover(query, "app_package_info", json!({"path":file}), &digest)?;
+    }
+    Ok(())
 }
 
 #[test]

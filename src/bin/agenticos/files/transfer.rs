@@ -9,7 +9,7 @@ use rustix::{
 use std::{
     ffi::{OsStr, OsString},
     fs::{DirBuilder, File, OpenOptions, read_link},
-    io::{self, ErrorKind},
+    io::{self, ErrorKind, Read},
     os::{
         fd::{AsRawFd, OwnedFd},
         unix::{
@@ -22,6 +22,25 @@ use std::{
 
 type FileId = (u64, u64);
 const ITEM_FLAGS: OFlags = OFlags::PATH.union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC);
+
+pub(super) enum Event {
+    Checkpoint,
+    RootSize(u64),
+    Copied(u64),
+}
+
+pub(super) trait Observer {
+    fn update(&mut self, event: Event) -> io::Result<()>;
+}
+
+type Watch<'a> = Option<&'a mut dyn Observer>;
+
+fn emit(watch: &mut Watch<'_>, event: Event) -> io::Result<()> {
+    if let Some(observer) = watch {
+        observer.update(event)?;
+    }
+    Ok(())
+}
 
 fn file_id(stat: &Stat) -> FileId {
     (stat.st_dev, stat.st_ino)
@@ -78,7 +97,13 @@ fn reject_descendant(folder: &OwnedFd, source: FileId) -> io::Result<()> {
     }
 }
 
-fn copy_entry(source: &OwnedFd, target: &Path, ancestors: &mut Vec<FileId>) -> io::Result<()> {
+fn copy_entry(
+    source: &OwnedFd,
+    target: &Path,
+    ancestors: &mut Vec<FileId>,
+    watch: &mut Watch<'_>,
+) -> io::Result<()> {
+    emit(watch, Event::Checkpoint)?;
     let stat = fstat(source)?;
     match FileType::from_raw_mode(stat.st_mode) {
         FileType::RegularFile => {
@@ -88,7 +113,18 @@ fn copy_entry(source: &OwnedFd, target: &Path, ancestors: &mut Vec<FileId>) -> i
                 .create_new(true)
                 .mode(stat.st_mode & 0o777)
                 .open(target)?;
-            io::copy(&mut input, &mut output)?;
+            if watch.is_none() {
+                io::copy(&mut input, &mut output)?;
+            } else {
+                const SEGMENT: u64 = 1024 * 1024;
+                loop {
+                    let copied = io::copy(&mut input.by_ref().take(SEGMENT), &mut output)?;
+                    emit(watch, Event::Copied(copied))?;
+                    if copied < SEGMENT {
+                        break;
+                    }
+                }
+            }
         }
         FileType::Symlink => {
             let link = readlinkat(source, "", Vec::new())?;
@@ -120,6 +156,7 @@ fn copy_entry(source: &OwnedFd, target: &Path, ancestors: &mut Vec<FileId>) -> i
                     &child,
                     &target.join(OsStr::from_bytes(name.to_bytes())),
                     ancestors,
+                    watch,
                 )?;
             }
             ancestors.pop();
@@ -133,9 +170,15 @@ fn stage_copy(
     entry: &OwnedFd,
     stat: &Stat,
     target: &OwnedFd,
+    watch: &mut Watch<'_>,
 ) -> io::Result<(tempfile::TempDir, OwnedFd)> {
-    if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
-        reject_descendant(target, file_id(stat))?;
+    match FileType::from_raw_mode(stat.st_mode) {
+        FileType::Directory => reject_descendant(target, file_id(stat))?,
+        FileType::RegularFile => emit(
+            watch,
+            Event::RootSize(u64::try_from(stat.st_size).unwrap_or(0)),
+        )?,
+        _ => (),
     }
     // 暫存目錄與目的地在同一掛載點，複製完成後以更名一次公開。
     let staged = tempfile::Builder::new()
@@ -143,14 +186,25 @@ fn stage_copy(
         .tempdir_in(fd_path(target))?;
     let staging_dir = open_dir(staged.path())?;
     let mut ancestors = vec![file_id(&fstat(&staging_dir)?)];
-    copy_entry(entry, &staged.path().join("item"), &mut ancestors)?;
+    copy_entry(entry, &staged.path().join("item"), &mut ancestors, watch)?;
     Ok((staged, staging_dir))
 }
 
 pub(super) fn transfer(source: &Path, folder: &Path, is_move: bool) -> io::Result<()> {
+    transfer_observed(source, folder, is_move, &mut None)
+}
+
+pub(super) fn transfer_observed(
+    source: &Path,
+    folder: &Path,
+    is_move: bool,
+    watch: &mut Watch<'_>,
+) -> io::Result<()> {
+    emit(watch, Event::Checkpoint)?;
     let name = source.file_name().ok_or(ErrorKind::InvalidInput)?;
     let target = open_dir(folder)?;
     if is_move {
+        emit(watch, Event::Checkpoint)?;
         return Ok(renameat_with(
             CWD,
             source,
@@ -166,7 +220,8 @@ pub(super) fn transfer(source: &Path, folder: &Path, is_move: bool) -> io::Resul
         Err(Errno::NOENT) => (),
         Err(error) => return Err(error.into()),
     }
-    let (_staged, staging_dir) = stage_copy(&entry, &fstat(&entry)?, &target)?;
+    let (_staged, staging_dir) = stage_copy(&entry, &fstat(&entry)?, &target, watch)?;
+    emit(watch, Event::Checkpoint)?;
     Ok(renameat_with(
         &staging_dir,
         "item",
@@ -204,13 +259,19 @@ fn sibling_name(
 }
 
 pub(super) fn duplicate(source: &Path) -> io::Result<PathBuf> {
+    duplicate_observed(source, &mut None)
+}
+
+pub(super) fn duplicate_observed(source: &Path, watch: &mut Watch<'_>) -> io::Result<PathBuf> {
+    emit(watch, Event::Checkpoint)?;
     let (parent, name) = open_parent(source)?;
     let entry = openat(&parent, name, ITEM_FLAGS, Mode::empty())?;
     let stat = fstat(&entry)?;
     let directory = FileType::from_raw_mode(stat.st_mode) == FileType::Directory;
     let limit = (fstatfs(&parent)?.f_namelen as usize).min(255);
-    let (_staged, from) = stage_copy(&entry, &stat, &parent)?;
+    let (_staged, from) = stage_copy(&entry, &stat, &parent, watch)?;
     for attempt in 1..=1000 {
+        emit(watch, Event::Checkpoint)?;
         let candidate = sibling_name(name, directory, "copy", attempt, limit)?;
         match renameat_with(&from, "item", &parent, &candidate, RenameFlags::NOREPLACE) {
             Ok(()) => return Ok(source.with_file_name(candidate)),
@@ -238,9 +299,15 @@ pub(super) fn make_symlink(source: &Path) -> io::Result<PathBuf> {
     Err(ErrorKind::AlreadyExists.into())
 }
 
-pub(super) fn drop_into_folder(source: &Path, folder: &Path) -> io::Result<()> {
-    match transfer(source, folder, true) {
-        Err(err) if err.kind() == ErrorKind::CrossesDevices => transfer(source, folder, false),
+pub(super) fn drop_into_folder(
+    source: &Path,
+    folder: &Path,
+    watch: &mut Watch<'_>,
+) -> io::Result<()> {
+    match transfer_observed(source, folder, true, watch) {
+        Err(err) if err.kind() == ErrorKind::CrossesDevices => {
+            transfer_observed(source, folder, false, watch)
+        }
         result => result,
     }
 }

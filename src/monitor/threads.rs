@@ -79,13 +79,17 @@ fn read_thread(dir: impl AsFd, name: &CStr, tid: u32, hz: f64) -> io::Result<Thr
 }
 
 pub fn read_page(pid: &str, cursor: &str) -> Result<Page> {
+    read_page_for(pid, cursor, None)
+}
+
+pub fn read_page_for(pid: &str, cursor: &str, expected_start: Option<u64>) -> Result<Page> {
     let ProcessDirectory {
         pid,
         mut dir,
         identity,
         mut offset,
         ..
-    } = ProcessDirectory::open(pid, "task", cursor)?;
+    } = ProcessDirectory::open_expected(pid, "task", cursor, expected_start)?;
     let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
     ensure!(hz > 0, "無法取得核心計時頻率");
     let mut page = Page {

@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "collection.h"
+#include "files-view.h"
 #include "hardware-view.h"
 #include "monitor-view.h"
 #include "strings.h"
@@ -7,6 +8,7 @@
 #include "windows.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,6 +36,9 @@ static size_t partial_size, partial_capacity;
 static int channel = -1, last_h, detail_offset, detail_height;
 static pid_t child;
 static bool visible, discard, failed, detail, sidebar_focus, explicit_choice;
+static bool exporting, export_failed;
+static char report_path[PATH_MAX];
+static size_t report_size;
 static size_t selected, active_bus, nav_top, device_top;
 enum HardwarePane { HW_NONE, HW_CATEGORIES, HW_DEVICES, HW_DETAILS, HW_PANES };
 static enum HardwarePane dragging;
@@ -231,21 +236,40 @@ static void finish_devices(void) {
     detail_offset = 0;
   }
 }
+static bool start_query(char *const args[]) {
+  child = monitor_start_cli(args, &channel);
+  if (child <= 0) return false;
+  int flags = fcntl(channel, F_GETFL);
+  if (flags < 0 || fcntl(channel, F_SETFL, flags | O_NONBLOCK) < 0 ||
+      shutdown(channel, SHUT_WR)) {
+    close_channel();
+    kill(child, SIGKILL);
+    return false;
+  }
+  return true;
+}
+
 static void refresh(void) {
   if (child > 0) return;
-  failed = false;
+  exporting = false;
   partial_size = 0;
   for (size_t i=0; i<shown.count; ++i) shown.rows[i].seen=false;
   char *args[] = {"agenticos-monitor", "hardware", "--ui-events", NULL};
-  child = monitor_start_cli(args, &channel);
-  if (child > 0) {
-    int flags = fcntl(channel, F_GETFL);
-    if (flags < 0 || fcntl(channel, F_SETFL, flags | O_NONBLOCK) < 0) {
-      failed = true;
-      close_channel();
-      kill(child, SIGKILL);
-    } else shutdown(channel, SHUT_WR);
-  } else failed = true;
+  failed = !start_query(args);
+  desktop_invalidate();
+}
+
+static void export_report(void) {
+  if (child > 0) return;
+  static const char *const locales[] = {"en", "zh-TW", "ja", "ko"};
+  unsigned lang = desktop_locale();
+  const char *tag = lang < UI_LANGUAGE_COUNT ? locales[lang] : locales[0];
+  report_path[0] = 0;
+  report_size = 0;
+  exporting = true;
+  char *args[] = {"agenticos-monitor", "hardware", "--save-report", (char *)tag, NULL};
+  export_failed = !start_query(args);
+  if (child <= 0) exporting = false;
   desktop_invalidate();
 }
 
@@ -272,6 +296,34 @@ void hardware_close(void) {
   memset(pane_input,0,sizeof pane_input);
   detail = sidebar_focus = explicit_choice = failed = false;
   detail_offset = detail_height = 0;
+  report_path[0] = 0;
+  report_size = 0;
+  export_failed = false;
+}
+
+static bool consume_report(const char *bytes,size_t count) {
+  if (count >= sizeof report_path-report_size || memchr(bytes,0,count)) return false;
+  memcpy(report_path+report_size,bytes,count);
+  report_size += count;
+  return true;
+}
+
+static bool finish_report(void) {
+  if (report_size < 6 || report_path[0] != '/' ||
+      memcmp(report_path+report_size-4,".md\n",4)) return false;
+  for (size_t i=0; i+1<report_size; ++i)
+    if ((unsigned char)report_path[i] < 32 || report_path[i] == 127) return false;
+  report_path[report_size-1] = 0;
+  return true;
+}
+
+static void open_report_folder(void) {
+  if (exporting || !report_path[0]) return;
+  char *name = strrchr(report_path,'/');
+  if (!name || name == report_path) return;
+  *name = 0;
+  files_open_directory(report_path);
+  *name = '/';
 }
 
 void hardware_poll(void) {
@@ -283,8 +335,9 @@ void hardware_poll(void) {
     if (n < 0 && errno == EINTR) continue;
     if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return;
     if (n == 0) { close_channel(); break; }
-    if (n < 0 || !consume(bytes, (size_t)n)) {
-      failed = true;
+    if (n < 0 || !(exporting ? consume_report(bytes,(size_t)n) : consume(bytes,(size_t)n))) {
+      if (exporting) export_failed = true;
+      else failed = true;
       close_channel();
       kill(child, SIGKILL);
       break;
@@ -296,11 +349,20 @@ void hardware_poll(void) {
   if (done == 0 || (done < 0 && errno == EINTR)) return;
   child = 0;
   if (discard) {
+    exporting = false;
     discard = false;
     if (visible) refresh();
     return;
   }
-  failed = failed || done < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0 || partial_size != 0;
+  bool error = done < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0;
+  if (exporting) {
+    export_failed = export_failed || error || !finish_report();
+    if (export_failed) report_path[0] = 0;
+    exporting = false;
+    desktop_invalidate();
+    return;
+  }
+  failed = failed || error || partial_size != 0;
   if (!failed) finish_devices();
   free(partial); partial=NULL; partial_size=partial_capacity=0;
   desktop_invalidate();
@@ -475,27 +537,37 @@ static void navigate(int direction, int h) {
   }
   desktop_invalidate();
 }
+static struct ControlRect report_button(int right) {
+  int width = text_width(tr(T_hardware_export_all))+24;
+  return (struct ControlRect){right-NAV_WIDTH-width-8,10,width,32};
+}
+static struct ControlRect report_folder_button(int right,int h) {
+  int width = text_width(tr(T_plan_report_folder))+42;
+  return (struct ControlRect){right-width,h-FOOT+4,width,34};
+}
+
 void hardware_draw(int w, int h) {
   last_h = h;
   int side = sidebar_width(w), left = side + 14, right = w - 12;
   draw_sidebar(w,h);
-  const char *state = child > 0 ? tr(T_monitor_loading) :
+  const char *state = child > 0 && !exporting ? tr(T_monitor_loading) :
       failed ? tr(shown.count ? T_monitor_stale : T_monitor_unavailable) : NULL;
   int refresh_x = right - NAV_WIDTH;
+  struct ControlRect report = report_button(right);
   if (detail) {
-    control_detail_title(left, refresh_x - 34, shown.rows[selected].field[IDENTIFIER], true);
+    control_detail_title(left, report.x - 34, shown.rows[selected].field[IDENTIFIER], true);
   } else if (shown.count) {
     char title[192];
     snprintf(title, sizeof title, "%s · %zu", bus_name(active_bus), list_count());
-    row_label(left, 4, refresh_x - left - 34, 42, title, INK, 2, false);
+    row_label(left, 4, report.x - left - 34, 42, title, INK, 2, false);
   }
+  control_face(report.x,report.y,report.w,report.h,false);
+  row_label(report.x,report.y,report.w,report.h,tr(T_hardware_export_all),child > 0 ? DIM : INK,1,true);
   button(refresh_x, 10, NAV_WIDTH, tr(T_hardware_refresh), false);
-  if (child > 0) linux_activity(refresh_x - 29, 16, ACCENT);
+  if (child > 0 && !exporting) linux_activity(report.x - 29,16,ACCENT);
   if (!shown.count) {
     label(left, TOP + 12, state ? state : tr(T_hardware_empty), DIM, 1, right);
-    return;
-  }
-  if (detail) {
+  } else if (detail) {
     draw_detail(left, w, h);
     int limit = detail_height - detail_page(h);
     if (limit < 0) limit = 0;
@@ -532,7 +604,16 @@ void hardware_draw(int w, int h) {
     }
     scroll_bar_draw(pane_bar(HW_DEVICES,w,h),&pane_input[HW_DEVICES]);
   }
-  if (state) label(left,h-FOOT+14,state,DIM,1,right);
+  int y = h-FOOT+14;
+  if (exporting) {
+    linux_activity(left,y-3,ACCENT);
+    label(left+26,y,tr(T_plan_report_saving),DIM,1,right);
+  } else if (export_failed) label(left,y,tr(T_plan_report_failed),DIM,1,right);
+  else if (report_path[0]) {
+    struct ControlRect folder = report_folder_button(right,h);
+    control_action(folder.x,folder.y,folder.w,IC_FOLDER,tr(T_plan_report_folder),false);
+    label(left,y,failed && shown.count ? tr(T_monitor_stale) : tr(T_conversation_export_saved),DIM,1,folder.x-8);
+  } else if (state && shown.count) label(left,y,state,DIM,1,right);
 }
 static void open_detail(void) {
   detail = true;
@@ -560,7 +641,10 @@ void hardware_tap(int x, int y, int w, int h) {
   } else if (x >= left && x < right) {
     if (y >= 5 && y < 48) {
       if (x >= right - NAV_WIDTH) refresh();
+      else if (control_contains(report_button(right),x,y)) export_report();
       else if (detail && x < left + 40) detail = false;
+    } else if (!exporting && report_path[0] && control_contains(report_folder_button(right,h),x,y)) {
+      open_report_folder();
     } else if (!detail && shown.count) {
       int row = list_view_hit(device_list(w,h),x,y);
       if (row >= 0 && device_top+(size_t)row < list_count()) {
@@ -580,6 +664,8 @@ bool hardware_key(unsigned key, bool down) {
     else if (sidebar_focus) sidebar_focus = false;
     else window_close(WIN_HARDWARE);
   } else if (key == KEY_F5) refresh();
+  else if (key == KEY_F6) export_report();
+  else if (key == KEY_F7) open_report_folder();
   else if (shown.count && key == KEY_TAB) {
     sidebar_focus = !sidebar_focus;
     if (sidebar_focus) reveal_category(last_h);

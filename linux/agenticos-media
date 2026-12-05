@@ -1,0 +1,42 @@
+#!/bin/sh
+# 媒體視窗與終端機共用的選用套件入口。
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+engine=/usr/local/libexec/agenticos-media
+
+usage() {
+    echo '用法  agenticos-media --status | --install | --remove' >&2
+    exit 2
+}
+admin() {
+    [ "$(id -u)" = 0 ] || { echo '請從媒體播放視窗安裝，或以系統管理員身分執行。' >&2; exit 1; }
+}
+status() {
+    if [ -x "$engine" ]; then echo '已安裝媒體播放元件'; return 0; fi
+    echo '尚未安裝媒體播放元件'
+    return 1
+}
+
+case "${1:-}" in
+    --status) [ "$#" -eq 1 ] || usage; status ;;
+    --install)
+        shift
+        case "$#:$*" in 0:|'2:--progress-fd 3') ;; *) usage ;; esac
+        if [ -x "$engine" ]; then status; exit 0; fi
+        admin
+        source=/usr/local/sbin/agenticos-source
+        index=$("$source" --index)
+        if ! apk --wait 60 --no-interactive --repository "$index" "$@" add agenticos-media; then
+            case "$index" in
+                /*) index=$("$source" --online-index)
+                    apk --wait 60 --no-interactive --repository "$index" "$@" add agenticos-media ;;
+                *) exit 1 ;;
+            esac
+        fi
+        status ;;
+    --remove)
+        [ "$#" -eq 1 ] || usage
+        admin
+        exec apk --wait 60 --no-interactive del agenticos-media ;;
+    *) usage ;;
+esac

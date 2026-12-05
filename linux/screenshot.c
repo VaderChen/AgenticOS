@@ -1,7 +1,9 @@
 #define _GNU_SOURCE
 #include "screenshot.h"
+#include "clipboard.h"
 #include "collection.h"
 #include "controls.h"
+#include "file-picker.h"
 #include "files-view.h"
 #include "icons.h"
 #include "monitor-view.h"
@@ -20,22 +22,30 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-enum CaptureState { READY, SELECTING, PENDING, SAVING, SAVED, FAILED };
+enum CaptureState { READY, SELECTING, COUNTDOWN, PENDING, SAVING, SAVED, FAILED, WINDOW_UNAVAILABLE };
 enum CaptureMode { FULL, CURRENT_WINDOW, AREA, CAPTURE_MODES };
-enum { CAPTURE_ROW = 42, OPEN_IMAGE = CAPTURE_MODES, PANEL_ACTIONS };
+static const unsigned delays[] = {0,3,5,10};
+enum { CAPTURE_ROW = 42, TIMER_Y = 167, FOLDER_Y = 216, RESULT_Y = 278,
+       TIMER_OPTIONS = sizeof delays/sizeof *delays, FIRST_TIMER = CAPTURE_MODES,
+       CHOOSE_FOLDER = FIRST_TIMER+TIMER_OPTIONS, DEFAULT_FOLDER, OPEN_IMAGE, OPEN_LOCATION, COPY_PATH, PANEL_ACTIONS };
 static enum CaptureState state;
 static struct Region target;
-static bool dragging, full_screen;
+static enum WinId capture_window = WIN_NONE;
+static bool dragging, full_screen, path_copied;
 static int start_x, start_y, end_x, end_y;
 static int focused_action = -1;
 static unsigned pressed_keys;
-static uint64_t started;
+static unsigned delay_option, armed_delay, countdown;
+static uint64_t started, capture_at;
 static pid_t child;
 static int channel = -1;
+static int capture_client = -1;
 static bool write_failed;
 static uint8_t *payload;
 static size_t payload_size, sent, received;
 static char result[PATH_MAX];
+static char folder[PATH_MAX], requested_output[PATH_MAX];
+static bool custom_result;
 
 static uint8_t unpack(uint32_t pixel, struct BootChannel channel) {
   uint32_t mask = (1u << channel.bits)-1;
@@ -78,23 +88,46 @@ bool screenshot_saving(void) { return state == SAVING; }
 int screenshot_fd(void) { return channel; }
 short screenshot_events(void) { return POLLIN | (payload ? POLLOUT : 0); }
 
+static void reply_capture(bool saved) {
+  if (capture_client < 0) return;
+  unsigned char response[1+PATH_MAX] = {saved ? 0 : 4};
+  size_t length = saved ? strlen(result)+1 : 0;
+  if (length) memcpy(response+1,result,length);
+  ssize_t n;
+  do n = send(capture_client,response,length+1,MSG_NOSIGNAL); while (n < 0 && errno == EINTR);
+  close(capture_client);
+  capture_client = -1;
+  requested_output[0] = 0;
+}
+
 void screenshot_cancel(void) {
   pressed_keys = 0;
-  if (state != SELECTING && state != PENDING) return;
+  if (state != SELECTING && state != COUNTDOWN && state != PENDING) return;
   dragging = false;
   state = READY;
+  reply_capture(false);
   desktop_invalidate();
 }
 
-static void start_capture(enum CaptureMode mode) {
-  if (state == SAVING || state == PENDING || power_waiting() || screen_guard_active() || !linux_screen_awake()) return;
+static bool capture_allowed(void) {
+  return linux_screen_awake() && !screen_guard_active() && !power_waiting();
+}
+
+static void arm_capture(void) {
+  if (armed_delay) {
+    countdown = armed_delay;
+    capture_at = hal.millis()+1000u*armed_delay;
+    state = COUNTDOWN;
+  } else state = PENDING;
+  desktop_invalidate();
+}
+
+static bool start_capture(enum CaptureMode mode, unsigned delay) {
+  if (state == SAVING || state == COUNTDOWN || state == PENDING || !capture_allowed()) return false;
+  enum WinId id = WIN_NONE;
   if (mode == CURRENT_WINDOW) {
-    enum WinId id = window_focus_excluding(WIN_SCREENSHOT);
-    if (id == WIN_NONE) return;
-    const struct Window *p = window_get(id);
-    int x = p->x < 0 ? 0 : p->x;
-    int y = p->y+LINUX_STATUS_HEIGHT;
-    target = (struct Region){(unsigned)x,(unsigned)y,(unsigned)(p->x+p->w-x),(unsigned)p->h};
+    id = window_focus_excluding(WIN_SCREENSHOT);
+    if (id == WIN_NONE) return false;
   }
   if (window_get(WIN_SCREENSHOT)->open) window_close(WIN_SCREENSHOT);
   shell_menu_close();
@@ -102,17 +135,87 @@ static void start_capture(enum CaptureMode mode) {
   windows_cancel_move();
   dragging = false;
   focused_action = -1;
+  capture_window = id;
   full_screen = mode == FULL;
-  state = mode == AREA ? SELECTING : PENDING;
+  armed_delay = delay;
+  if (mode == AREA) {
+    state = SELECTING;
+    desktop_invalidate();
+  } else arm_capture();
+  return true;
+}
+
+static bool command_region(const char *numbers, const char *end, struct Region *area) {
+  unsigned values[4];
+  for (unsigned i = 0; i < 4; ++i) {
+    if (*numbers < '0' || *numbers > '9') return false;
+    char *next;
+    unsigned long value = strtoul(numbers,&next,10);
+    if (value > UINT_MAX || (i < 3 ? *next != ',' : next != end)) return false;
+    values[i] = (unsigned)value;
+    numbers = next+1;
+  }
+  *area = (struct Region){values[0],values[1],values[2],values[3]};
+  return area->w && area->h;
+}
+
+bool screenshot_request(const char *command, int reply) {
+  if (state == SELECTING || file_picker_belongs_to(WIN_SCREENSHOT)) return false;
+  const char *separator = strchr(command,'\n');
+  if (!separator || separator == command) return false;
+  const char *output = separator+1;
+  if ((*output && *output != '/') || strlen(output) >= sizeof requested_output) return false;
+  enum CaptureMode mode;
+  struct Region area = {0};
+  if (*command == 'a' && command_region(command+1,separator,&area)) mode = AREA;
+  else if (separator == command+1 && *command == 'w') mode = CURRENT_WINDOW;
+  else if (separator == command+1 && *command == 'f') mode = FULL;
+  else return false;
+  if (!start_capture(mode,0)) return false;
+  if (mode == AREA) {
+    target = area;
+    arm_capture();
+  }
+  snprintf(requested_output,sizeof requested_output,"%s",output);
+  capture_client = reply;
+  return true;
+}
+
+static void cancel_countdown(void) {
+  screenshot_cancel();
+  if (capture_allowed()) linux_open_panel(WIN_SCREENSHOT);
+}
+
+unsigned screenshot_wait(uint64_t now, unsigned wait_ms) {
+  if (state != COUNTDOWN) return wait_ms;
+  uint64_t next = capture_at-1000u*(countdown-1);
+  if (now >= next) return 0;
+  return next-now < wait_ms ? (unsigned)(next-now) : wait_ms;
+}
+
+void screenshot_tick(uint64_t now) {
+  if (state != COUNTDOWN) return;
+  if (!capture_allowed()) { screenshot_cancel(); return; }
+  if (now >= capture_at) {
+    if (window_get(WIN_SCREENSHOT)->open) window_close(WIN_SCREENSHOT);
+    state = PENDING;
+  } else {
+    unsigned remaining = (unsigned)((capture_at-now+999)/1000);
+    if (remaining == countdown) return;
+    countdown = remaining;
+  }
   desktop_invalidate();
 }
 
 bool screenshot_key(unsigned key, bool down, bool command, bool shift, bool alt, bool ctrl) {
-  if (state == SELECTING && key == KEY_ESCAPE) {
-    if (down) screenshot_cancel();
+  if (key == KEY_ESCAPE && (state == SELECTING || state == COUNTDOWN)) {
+    if (down) {
+      if (state == COUNTDOWN) cancel_countdown();
+      else screenshot_cancel();
+    }
     return true;
   }
-  unsigned bit = key == KEY_PRINT_SCREEN ? 1u : key == KEY_3 ? 2u : key == KEY_4 ? 4u : 0u;
+  unsigned bit = key == KEY_PRINT_SCREEN ? 1u : key == KEY_3 ? 2u : key == KEY_4 ? 4u : key == KEY_5 ? 8u : 0u;
   if (!bit) return state == SELECTING;
   if (!down && (pressed_keys & bit)) {
     pressed_keys &= ~bit;
@@ -121,8 +224,15 @@ bool screenshot_key(unsigned key, bool down, bool command, bool shift, bool alt,
   bool match = key == KEY_PRINT_SCREEN || (command && shift && !alt && !ctrl);
   if (!match) return state == SELECTING;
   if (down && !(pressed_keys & bit)) {
+    if (key == KEY_5 && capture_allowed() && state != PENDING) {
+      if (state == SELECTING || state == COUNTDOWN) screenshot_cancel();
+      shell_menu_close();
+      windows_switcher_cancel();
+      linux_open_panel(WIN_SCREENSHOT);
+    }
     pressed_keys |= bit;
-    start_capture(key == KEY_4 ? AREA : key == KEY_PRINT_SCREEN && alt ? CURRENT_WINDOW : FULL);
+    if (key != KEY_5)
+      start_capture(key == KEY_4 ? AREA : key == KEY_PRINT_SCREEN && alt ? CURRENT_WINDOW : FULL,0);
   }
   return true;
 }
@@ -133,15 +243,38 @@ static struct ControlRect cancel_hint(int w) {
   return (struct ControlRect){hint.x+hint.w-96,hint.y+4,90,36};
 }
 
+static struct ControlRect countdown_hint(int w) { return (struct ControlRect){w-312,12,300,44}; }
+static struct ControlRect countdown_cancel(int w) {
+  struct ControlRect hint = countdown_hint(w);
+  return (struct ControlRect){hint.x+hint.w-96,hint.y+4,90,36};
+}
+
+bool screenshot_cancel_at(int x, int y, int w) {
+  if (state != COUNTDOWN || !capture_allowed() ||
+      !control_contains(countdown_cancel(w),x,y-(int)linux_desktop_bar_height())) return false;
+  cancel_countdown();
+  return true;
+}
+
 static struct Region dragged_region(void) {
   return (struct Region){(unsigned)(start_x < end_x ? start_x : end_x),
                          (unsigned)(start_y < end_y ? start_y : end_y),
                          (unsigned)abs(end_x-start_x)+1,(unsigned)abs(end_y-start_y)+1};
 }
 
-void screenshot_draw_selection(int w) {
-  if (state != SELECTING) return;
-  linux_protect_browser_frame();
+void screenshot_draw_overlay(int w) {
+  if (state != SELECTING && state != COUNTDOWN) return;
+  linux_protect_retained_regions();
+  if (state == COUNTDOWN) {
+    struct ControlRect hint = countdown_hint(w), cancel = countdown_cancel(w);
+    char text[96];
+    snprintf(text,sizeof text,tr(T_screenshot_countdown),countdown);
+    control_card(hint.x,hint.y,hint.w,hint.h);
+    linux_icon(IC_TIME,hint.x+12,hint.y+12,20,ACCENT,0);
+    row_label(hint.x+40,hint.y,hint.w-146,hint.h,text,INK,1,false);
+    control_action(cancel.x,cancel.y,cancel.w,IC_CLOSE,tr(T_cancel_action),false);
+    return;
+  }
   if (!dragging) {
     struct ControlRect hint = selection_hint(w), cancel = cancel_hint(w);
     control_card(hint.x,hint.y,hint.w,hint.h);
@@ -150,7 +283,7 @@ void screenshot_draw_selection(int w) {
     return;
   }
   struct Region r = dragged_region();
-  int x = (int)r.x, y = (int)r.y-LINUX_STATUS_HEIGHT;
+  int x = (int)r.x, y = (int)r.y-(int)linux_desktop_bar_height();
   rect(x,y,(int)r.w,2,ACCENT);
   rect(x,y+(int)r.h-1,(int)r.w,2,ACCENT);
   rect(x,y,2,(int)r.h,ACCENT);
@@ -160,7 +293,7 @@ void screenshot_draw_selection(int w) {
 void screenshot_pointer(int x, int y, bool down, int w) {
   if (!dragging) {
     if (!down) return;
-    if (control_contains(cancel_hint(w),x,y-LINUX_STATUS_HEIGHT)) {
+    if (control_contains(cancel_hint(w),x,y-(int)linux_desktop_bar_height())) {
       screenshot_cancel();
       return;
     }
@@ -173,27 +306,51 @@ void screenshot_pointer(int x, int y, bool down, int w) {
   if (!down) {
     target = dragged_region();
     dragging = false;
-    if (target.w > 2 && target.h > 2) state = PENDING;
+    if (target.w > 2 && target.h > 2) arm_capture();
   }
   desktop_invalidate();
 }
 
 static void capture_result(enum CaptureState outcome) {
+  if (capture_client >= 0) {
+    reply_capture(outcome == SAVED);
+    state = READY;
+    desktop_invalidate();
+    return;
+  }
   state = outcome;
+  path_copied = false;
   focused_action = -1;
-  if (linux_screen_awake() && !screen_guard_active() && !power_waiting()) window_open(WIN_SCREENSHOT);
+  if (capture_allowed()) window_open(WIN_SCREENSHOT);
   desktop_invalidate();
 }
 
 void screenshot_presented(int w, int h) {
   if (state != PENDING) return;
-  struct Region r = full_screen ? (struct Region){0,0,(unsigned)w,(unsigned)h} : target;
+  if (!capture_allowed()) { screenshot_cancel(); return; }
+  struct Region r = target;
+  if (full_screen || (capture_window != WIN_NONE && window_fullscreen_id() == capture_window)) {
+    r = (struct Region){0,0,(unsigned)w,(unsigned)h};
+  } else if (capture_window != WIN_NONE) {
+    if (!window_content_visible(capture_window)) { capture_result(WINDOW_UNAVAILABLE); return; }
+    const struct Window *p = window_get(capture_window);
+    int x = p->x < 0 ? 0 : p->x;
+    int right = p->x+p->w;
+    if (right <= x) { capture_result(WINDOW_UNAVAILABLE); return; }
+    r = (struct Region){(unsigned)x,(unsigned)(p->y+LINUX_STATUS_HEIGHT),(unsigned)(right-x),(unsigned)p->h};
+  } else if (capture_client >= 0 && (r.x >= (unsigned)w || r.y >= (unsigned)h ||
+             r.w > (unsigned)w-r.x || r.h > (unsigned)h-r.y)) {
+    capture_result(FAILED);
+    return;
+  }
   struct CaptureImage image = linux_capture_panel(r);
   if (!image.rgb) { capture_result(FAILED); return; }
   char columns[16], rows[16];
   snprintf(columns,sizeof columns,"%u",image.width);
   snprintf(rows,sizeof rows,"%u",image.height);
-  char *args[] = {"agenticos","--screenshot-encode",columns,rows,NULL};
+  char *destination = *requested_output ? requested_output : folder;
+  char *option = !*destination ? NULL : *requested_output ? "--output" : "--directory";
+  char *args[] = {"agenticos","--screenshot-encode",columns,rows,option,destination,NULL};
   child = desktop_start_helper("/opt/agenticos/agenticos",args,&channel,false);
   if (child < 0) {
     free(image.rgb);
@@ -205,6 +362,7 @@ void screenshot_presented(int w, int h) {
   started = hal.millis();
   sent = received = 0;
   result[0] = 0;
+  custom_result = option != NULL;
   write_failed = false;
   state = SAVING;
   desktop_invalidate();
@@ -259,18 +417,61 @@ static struct ControlRect action_row(int w, enum CaptureMode mode) {
   return (struct ControlRect){12,10+mode*CAPTURE_ROW,w-24,36};
 }
 
-static struct ControlRect open_button(int h) { return (struct ControlRect){12,h-42,150,36}; }
+static struct ControlRect timer_button(int w, unsigned option) {
+  const int space = w-24-(TIMER_OPTIONS-1)*6;
+  int left = (int)option*space/TIMER_OPTIONS, right = ((int)option+1)*space/TIMER_OPTIONS;
+  return (struct ControlRect){12+left+(int)option*6,TIMER_Y,right-left,36};
+}
+
+static struct ControlRect folder_button(int w, bool reset) {
+  return reset ? (struct ControlRect){w-112,FOLDER_Y,100,36} :
+                 (struct ControlRect){12,FOLDER_Y,w-(*folder ? 132 : 24),36};
+}
+
+static void choose_folder(const char *path, void *context) {
+  (void)context;
+  snprintf(folder,sizeof folder,"%s",path);
+  desktop_invalidate();
+}
+
+static struct ControlRect result_button(int w, int h, unsigned action) {
+  const int space = w-24-16;
+  int index = (int)action-OPEN_IMAGE;
+  int left = index*space/3, right = (index+1)*space/3;
+  return (struct ControlRect){12+left+index*8,h-42,right-left,36};
+}
 
 static bool action_enabled(int action) {
-  if (state == SAVING) return false;
-  if (action == OPEN_IMAGE) return state == SAVED;
+  if (state == SAVING || state == COUNTDOWN || state == PENDING || state == SELECTING) return false;
+  if (action >= OPEN_IMAGE) return state == SAVED;
+  if (action == DEFAULT_FOLDER) return *folder;
   return action != CURRENT_WINDOW || window_focus_excluding(WIN_SCREENSHOT) != WIN_NONE;
 }
 
 static void activate(int action) {
   if (!action_enabled(action)) return;
-  if (action == OPEN_IMAGE) files_open_image(result);
-  else start_capture((enum CaptureMode)action);
+  if (action < CAPTURE_MODES) start_capture((enum CaptureMode)action,delays[delay_option]);
+  else if (action < CHOOSE_FOLDER) {
+    focused_action = action;
+    delay_option = (unsigned)(action-FIRST_TIMER);
+    desktop_invalidate();
+  } else if (action == CHOOSE_FOLDER) {
+    file_picker_open(WIN_SCREENSHOT,folder,NULL,choose_folder,NULL);
+  } else if (action == DEFAULT_FOLDER) {
+    folder[0] = 0;
+    focused_action = CHOOSE_FOLDER;
+    desktop_invalidate();
+  } else if (action == OPEN_IMAGE) files_open_image(result);
+  else if (action == OPEN_LOCATION) {
+    const char *slash = strrchr(result,'/');
+    char folder[PATH_MAX];
+    snprintf(folder,sizeof folder,"%.*s",slash == result ? 1 : (int)(slash-result),result);
+    files_open_directory(folder);
+  } else if (action == COPY_PATH) {
+    clipboard_copy(result);
+    path_copied = true;
+    desktop_invalidate();
+  }
 }
 
 bool screenshot_panel_key(unsigned key, bool down, bool reverse) {
@@ -283,7 +484,7 @@ bool screenshot_panel_key(unsigned key, bool down, bool reverse) {
     return true;
   }
   if (key != KEY_UP && key != KEY_DOWN && key != KEY_TAB) return false;
-  if (!down || state == SAVING) return true;
+  if (!down || !action_enabled(FULL)) return true;
   int step = key == KEY_UP || (key == KEY_TAB && reverse) ? PANEL_ACTIONS-1 : 1;
   int action = focused_action >= 0 ? focused_action : step == 1 ? PANEL_ACTIONS-1 : 0;
   do { action = (action+step)%PANEL_ACTIONS; } while (!action_enabled(action));
@@ -307,12 +508,43 @@ void screenshot_draw(int w, int h) {
     }
     control_action(r.x,r.y,r.w,icons[mode],tr(captions[mode]),focused_action == (int)mode);
   }
+  label(14,143,tr(T_screenshot_delay),DIM,1,w-14);
+  for (unsigned option = 0; option < TIMER_OPTIONS; ++option) {
+    struct ControlRect r = timer_button(w,option);
+    char text[56];
+    if (delays[option]) snprintf(text,sizeof text,tr(T_screenshot_delay_seconds),delays[option]);
+    else snprintf(text,sizeof text,"%s",tr(T_screenshot_immediate));
+    if (focused_action == (int)(FIRST_TIMER+option)) {
+      rounded(r.x,r.y,r.w,r.h,CONTROL_RADIUS,ACCENT);
+      control_row(r.x+2,r.y+2,r.w-4,r.h-4,delay_option == option);
+    } else control_row(r.x,r.y,r.w,r.h,delay_option == option);
+    if (delay_option == option) linux_icon(IC_CHECK,r.x+8,r.y+10,16,ACCENT,0);
+    row_label(r.x+23,r.y,r.w-46,r.h,text,INK,1,true);
+  }
+  struct ControlRect location = folder_button(w,false);
+  control_action(location.x,location.y,location.w,IC_FOLDER,tr(T_screenshot_destination),
+                 focused_action == CHOOSE_FOLDER);
+  label(14,FOLDER_Y+39,*folder ? folder : "Pictures/Screenshots",DIM,1,w-14);
+  if (*folder) {
+    struct ControlRect reset = folder_button(w,true);
+    control_action(reset.x,reset.y,reset.w,IC_RESTORE,tr(T_screenshot_destination_default),
+                   focused_action == DEFAULT_FOLDER);
+  }
   if (state == SAVED) {
-    label(14,145,tr(T_screenshot_saved),INK,1,w-14);
-    label(14,169,strrchr(result,'/')+1,DIM,1,w-14);
-    struct ControlRect open = open_button(h);
-    control_action(open.x,open.y,open.w,IC_OPEN,tr(T_screenshot_open),focused_action < 0 || focused_action == OPEN_IMAGE);
-  } else if (state == FAILED) label(14,145,tr(T_screenshot_failed),INK,1,w-14);
+    unsigned label_id = custom_result ? T_screenshot_saved_custom : T_screenshot_saved;
+    label(14,RESULT_Y,tr(path_copied ? T_screenshot_path_copied : label_id),INK,1,w-14);
+    label(14,RESULT_Y+24,strrchr(result,'/')+1,DIM,1,w-14);
+    static const unsigned actions[] = {T_screenshot_open,T_files_search_locate,T_files_copy_path};
+    static const enum Icon action_icons[] = {IC_OPEN,IC_FOLDER,IC_COPY};
+    for (int action = OPEN_IMAGE; action < PANEL_ACTIONS; ++action) {
+      struct ControlRect r = result_button(w,h,(unsigned)action);
+      control_action(r.x,r.y,r.w,action_icons[action-OPEN_IMAGE],tr(actions[action-OPEN_IMAGE]),
+                     focused_action == action || (focused_action < 0 && action == OPEN_IMAGE));
+    }
+  } else if (state == FAILED || state == WINDOW_UNAVAILABLE) {
+    unsigned message = state == FAILED ? T_screenshot_failed : T_screenshot_window_unavailable;
+    label(14,RESULT_Y,tr(message),INK,1,w-14);
+  }
 }
 
 void screenshot_tap(int x, int y, int w, int h) {
@@ -321,5 +553,11 @@ void screenshot_tap(int x, int y, int w, int h) {
       activate((int)mode);
       return;
     }
-  if (control_contains(open_button(h),x,y)) activate(OPEN_IMAGE);
+  for (unsigned option = 0; option < TIMER_OPTIONS; ++option)
+    if (control_contains(timer_button(w,option),x,y)) { activate((int)(FIRST_TIMER+option)); return; }
+  if (control_contains(folder_button(w,false),x,y)) { activate(CHOOSE_FOLDER); return; }
+  if (*folder && control_contains(folder_button(w,true),x,y)) { activate(DEFAULT_FOLDER); return; }
+  if (state != SAVED) return;
+  for (unsigned action = OPEN_IMAGE; action < PANEL_ACTIONS; ++action)
+    if (control_contains(result_button(w,h,action),x,y)) { activate((int)action); return; }
 }

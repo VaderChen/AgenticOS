@@ -2,10 +2,10 @@
 ::sysinit:/sbin/tablet-data
 ::sysinit:/sbin/tablet-graphics
 ::sysinit:/sbin/tablet-audio
-::respawn:/sbin/tablet-session
-::respawn:/sbin/tablet-wifi
-::respawn:/opt/agenticos/agenticos-time
-::respawn:/sbin/tablet-bluetooth
-::respawn:/sbin/tablet-getty
+::respawn:/sbin/tablet-service tablet-session /sbin/tablet-session
+::respawn:/sbin/tablet-service tablet-wifi /sbin/tablet-wifi
+::respawn:/sbin/tablet-service agenticos-time /opt/agenticos/agenticos-time
+::respawn:/sbin/tablet-service tablet-bluetooth /sbin/tablet-bluetooth
+::respawn:/sbin/tablet-service tablet-getty /sbin/tablet-getty
 ::ctrlaltdel:/sbin/reboot
 ::shutdown:/bin/sync

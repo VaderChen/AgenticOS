@@ -66,6 +66,11 @@ int mock_unlink(const char *name) {
   ++dismissed;
   return 0;
 }
+static void inventory(const char *value) {
+  snprintf(line, sizeof line, "%s", value);
+  used = strlen(line);
+  result_line();
+}
 int main(void) {
   const int w = 556, h = 360;
   for (locale = 0; locale < UI_LANGUAGE_COUNT; ++locale) {
@@ -96,7 +101,21 @@ int main(void) {
       continue;
     }
     assert(navigation_label() == T_provider_back);
-    assert(page == LOCAL_AI && primary() && !provider_editing() && !worker);
+    assert(page == LOCAL_AI && !primary() && !provider_editing() && !worker);
+    op = STATUS;
+    inventory("local-selected\tqwen4-35b-a3b");
+    inventory("local-model\tqwen3-0.6b\tQwen3-0.6B\t428970080\t2048");
+    inventory("local-model\tqwen3-1.7b\tQwen3-1.7B\t1282439264\t4096");
+    inventory("local-model\tqwen4-35b-a3b\tQwen4-35B-A3B\t35184587040\t40960");
+    inventory("local-model\tinkling-2-mini\tInkling-2-Mini\t17627940768\t24576");
+    inventory("local-model\tbogus/path\tBogus\t45\t100");
+    op = IDLE;
+    assert(primary() && local_count == 4 && local_index == 2);
+    assert(local_models[2].bytes == UINT64_C(35184587040));
+    provider_key(KEY_DOWN, true);
+    assert(!strcmp(local_models[local_index].id, "inkling-2-mini"));
+    provider_tap(70, LOCAL_TOP + 8, w, h);
+    assert(local_index == 0);
     assert(!key[0]);
     op = INSTALL_LOCAL;
     strcpy(line, "packages-nvidia 24");
@@ -118,6 +137,8 @@ int main(void) {
     used = strlen(line);
     result_line();
     assert(percent == 61);
+    inventory("disk -1");
+    assert(phase == T_local_ai_disk && percent == -1);
     assert(!provider_close());
     assert(page == LOCAL_AI && op == INSTALL_LOCAL);
     op = IDLE;
@@ -145,6 +166,7 @@ int main(void) {
   assert(closed == 2);
   provider_offer_local();
   assert(page == LOCAL_AI && !live && first_boot && !dismissed);
+  assert(op == STATUS);
   provider_key(KEY_ESCAPE, true);
   assert(page == CHOOSE && choice_count() == 4 &&
          navigation_label() == T_provider_later);
@@ -152,6 +174,7 @@ int main(void) {
   assert(closed == 3 && !first_boot && dismissed == 1);
 
   provider_offer_local();
+  stop_worker();
   int pipe_fd[2];
   assert(pipe(pipe_fd) == 0);
   worker = fork();

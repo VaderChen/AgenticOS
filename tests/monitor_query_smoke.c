@@ -14,8 +14,40 @@ const Hardware hal = {.millis=test_clock};
 void desktop_invalidate(void) { ++redraws; }
 void desktop_discard_input(void) {}
 void input_caret_reset(void) {}
-const char *tr(unsigned id) { return id == T_proc_tree ? "Process tree" : ""; }
+void window_close(enum WinId id) { assert(id == WIN_MONITOR); monitor_close(); }
+static void (*approval)(void);
+static unsigned approval_action;
+const struct Window *window_get(enum WinId id) {
+  static const struct Window w = {.open=true};
+  assert(id == WIN_MONITOR);
+  return &w;
+}
+bool window_content_visible(enum WinId id) { return window_get(id)->open; }
+bool screen_guard_active(void) { return approval != NULL; }
+bool screen_guard_authorize(unsigned action,const char *target,void (*run)(void)) {
+  assert(!approval && !strcmp(target,action == T_kernel_log_admin ? "Kernel logs" : "sshd"));
+  approval_action = action;
+  approval = run;
+  return true;
+}
+const char *tr(unsigned id) {
+  if (id == T_proc_tree) return "Process tree";
+  if (id == T_unknown) return "Unknown";
+  if (id == T_battery_cold) return "Too cold";
+  if (id == T_thermal_fan) return "Fan";
+  if (id == T_thermal_flag_on) return "Yes";
+  if (id == T_monitor_unavailable) return "Unavailable";
+  if (id == T_kernel_log_permission) return "Permission denied";
+  if (id == T_kernel_logs) return "Kernel logs";
+  return "";
+}
 int text_width(const char *text) { return (int)strlen(text)*8; }
+int wrap(int x,int y,int right,const char *text,int lo,int hi,uint32_t ink) {
+  (void)x; (void)right; (void)lo; (void)hi; (void)ink;
+  int lines = 1;
+  for (; *text; ++text) if (*text == '\n') ++lines;
+  return y+20*lines;
+}
 
 static char mount_request[32];
 static bool mount_analyze;
@@ -37,7 +69,7 @@ static void verify_resource_stream(void) {
   const char second[] = "report\t\nR\t8\tTCP  LISTEN\t127.0.0.1:1234\n";
   assert(resource_bytes(first,sizeof first-1) && !resources.count);
   assert(resource_bytes(second,sizeof second-1) && resources.count == 2);
-  assert(resources.rows[0].fd == 7 && !strcmp(resources.rows[0].title,"/tmp/report"));
+  assert(resources.rows[0].id == 7 && !strcmp(resources.rows[0].title,"/tmp/report"));
   assert(!strcmp(resources.rows[1].address,"127.0.0.1:1234"));
   const char invalid[] = "R\t9\tbad\tvalue\textra\n";
   assert(!resource_bytes(invalid,sizeof invalid-1) && resources.count == 2);
@@ -100,6 +132,251 @@ static void verify_process_search(void) {
   assert(!visible_processes());
   assert(process_view_back());
   assert(visible_processes() == 2 && !filter.indices && !process_view_search_editor());
+  monitor_close();
+}
+
+static void verify_services(void) {
+  page = SERVICES;
+  deliver("M\tservice\tlate\tdefault\tlate\trunning\tOpenRC\tstarted");
+  assert(service_count() == 0);
+  deliver("BEGIN");
+  deliver("M\tservice\tsshd\tdefault\tid-ssh\trunning\tOpenRC\tstarted");
+  assert(querying && service_count() == 1);
+  deliver("M\tservice\tcron\t\tid-cron\tstopped\tOpenRC\tstopped");
+  deliver("END");
+  assert(!querying && service_count() == 2);
+  monitor_find();
+  assert(monitor_search_editor() == service_filter);
+  strcpy(service_filter,"SSH");
+  assert(service_count() == 1);
+  tap_services(CONTENT_X+20,110,900,600);
+  assert(!monitor_search_editor() && selected_service());
+  assert(!strcmp(monitor_copy_text(),"sshd"));
+  assert(!strcmp(selected_service()->value,"default"));
+  log_view.body = calloc(CLIPBOARD_CAPACITY,1);
+  assert(log_view.body);
+  log_view.open = true;
+  querying = true;
+  deliver("L\tERR\t內容只是日誌");
+  deliver("N");
+  deliver("L\t後半段");
+  assert(!monitor_copy_text());
+  deliver("N");
+  deliver("END\t1");
+  assert(log_view.done && log_view.limited && !querying);
+  assert(!strcmp(monitor_copy_text(),"ERR\t內容只是日誌\n後半段\n"));
+  deliver("L\t忽略完成後的資料");
+  assert(!strstr(monitor_copy_text(),"忽略"));
+  close_log_view();
+  assert(!log_view.body && !log_view.open && selected_service());
+  deliver("BEGIN");
+  deliver("M\tservice\tsshd\tdefault\tid-ssh\tfailed\tOpenRC\tcrashed");
+  assert(service_state(selected_service()->state) == T_services_running);
+  deliver("END");
+  assert(service_state(selected_service()->state) == T_services_failed);
+  deliver("BEGIN");
+  deliver("ERR\tservice_manager_unavailable");
+  assert(!receiving && !querying && selected_service());
+  struct ControlRect button = service_action_button(CONTENT_X,900,600,0);
+  tap_services(button.x+8,button.y+8,900,600);
+  assert(!approval); /* 舊版或僅供查詢的資料不會提供寫入操作。 */
+  deliver("BEGIN");
+  deliver("M\tservice\tsshd\tdefault\tid-ssh\tfailed\tOpenRC\tcrashed\tmanage");
+  deliver("END");
+  assert(monitor_key(KEY_TAB,true,true,900,600));
+  assert(monitor_key(KEY_ENTER,true,false,900,600));
+  assert(approval && approval_action == T_services_restart && !monitor_service_action_pending());
+  tap_services(button.x+8,button.y+8,900,600);
+  assert(service_control.choice == SERVICE_ACTIONS-1);
+  snprintf(service_detail,sizeof service_detail,"%s","another-entry");
+  approval();
+  approval = NULL;
+  assert(!monitor_service_action_pending() && service_control.notice == T_services_gone);
+  snprintf(service_detail,sizeof service_detail,"%s","id-ssh");
+  tap_services(CONTENT_X+5,12,900,600);
+  assert(!selected_service() && service_count() == 1);
+  assert(monitor_key(KEY_ESCAPE,true,false,900,600) && !*service_filter && !offset);
+  monitor_close();
+}
+
+static void verify_storage_health(void) {
+  int previous_samples = samples;
+  page = STORAGE;
+  io_detail[0] = 0;
+  io_top = offset = 0;
+  health_query.cursor = 0;
+  deliver("BEGIN");
+  deliver("M\titem\tnvme0\tNVMe\tnvme0\tquiet");
+  deliver("M\twear\t\t6%\t");
+  assert(io_layout(600).count == 1 && querying);
+  deliver("M\titem\tmmcblk0\teMMC\tmmcblk0\tworn");
+  deliver("M\twear_a\t\texceeded\t");
+  deliver("M\treserve_state\t\tok\t");
+  assert(io_layout(600).count == 2);
+  assert(monitor_key(KEY_DOWN,true,false,900,600));
+  assert(monitor_key(KEY_ENTER,true,false,900,600));
+  struct IoPageLayout selected = io_layout(600);
+  assert(selected.group && !strcmp(io_detail,"mmcblk0") && selected.count == 2);
+  assert(storage_label(selected.group->state) == T_storage_worn && !selected.actions);
+  deliver("LIMIT");
+  deliver("END");
+  assert(health_query.done && health_query.limited && !querying && samples == previous_samples);
+  assert(monitor_key(KEY_ESCAPE,true,false,900,600) && !*io_detail);
+
+  deliver("BEGIN");
+  deliver("M\titem\tnvme3\tNVMe\tnvme3\tpermission");
+  deliver("M\thealth_query\t\tpermission\t");
+  assert(io_layout(600).count == 1 && querying);
+  assert(monitor_key(KEY_ENTER,true,false,900,600));
+  selected = io_layout(600);
+  assert(selected.group && !strcmp(selected.group->state,"permission"));
+  assert(storage_label(selected.group->state) == T_storage_permission);
+  deliver("END");
+  int fds[2];
+  assert(!pipe(fds) && !close(fds[1]));
+  stream = fds[0];
+  health_query.reader = true;
+  monitor_poll();
+  assert(stream < 0 && !*error && health_query.done && !health_query.reader);
+  monitor_close();
+}
+
+static void verify_kernel_logs(void) {
+  page = KERNEL_LOGS;
+  start(false);
+  assert(log_view.open && log_view.body && kernel_level == 1);
+  monitor_find();
+  assert(monitor_search_editor() == kernel_filter);
+  strcpy(kernel_filter,"firmware");
+  monitor_accept_search();
+  assert(!monitor_search_editor() && !strcmp(applied_kernel_filter,"firmware"));
+  struct ControlRect severity = kernel_level_button(560,2);
+  tap_kernel_logs(severity.x+4,severity.y+4,560);
+  assert(kernel_level == 2);
+  assert(monitor_focus_input(CONTENT_X+10,60,575));
+  strcpy(kernel_filter,"draft");
+  assert(monitor_key(KEY_ESCAPE,true,false,575,375));
+  assert(!monitor_search_editor() && !strcmp(kernel_filter,"firmware"));
+  deliver("L\t4.200001 error firmware missing");
+  deliver("N");
+  assert(!monitor_copy_text() && querying);
+  deliver("END\t0");
+  assert(!querying && !strcmp(monitor_copy_text(),"4.200001 error firmware missing\n"));
+  monitor_key(KEY_F5,true,false,575,375);
+  assert(!monitor_copy_text() && log_view.open);
+  deliver("L\tUnexpected partial result");
+  deliver("ERR\tpermission");
+  assert(!monitor_copy_text() && log_view.permission && !strcmp(log_view.error,"Permission denied") && !querying);
+  assert(monitor_key(KEY_ENTER,true,false,575,375));
+  assert(approval && approval_action == T_kernel_log_admin && !kernel_admin);
+  void (*approved)(void) = approval;
+  approval = NULL;
+  page = DEVICE;
+  approved();
+  assert(!kernel_admin);
+  page = KERNEL_LOGS;
+  assert(monitor_key(KEY_ENTER,true,false,575,375) && approval);
+  approved = approval;
+  approval = NULL;
+  approved();
+  assert(kernel_admin && !log_view.permission);
+  monitor_session_locked();
+  assert(!kernel_admin && !log_view.body && !log_view.open && !*kernel_filter && kernel_level == 1);
+}
+
+static void verify_battery_health(void) {
+  page = BATTERY;
+  io_detail[0] = 0;
+  io_top = offset = 0;
+  health_query.cursor = 0;
+  deliver("BEGIN");
+  deliver("M\titem\tBAT0\t42%\t170\tok");
+  deliver("M\tbattery_level\t\t42%\t");
+  deliver("M\tbattery_maximum\t\t90.0%\t");
+  assert(io_layout(600).count == 1 && querying);
+  deliver("M\titem\tBAT1\t\t171\twarning");
+  deliver("M\tbattery_maximum\t\t\t");
+  deliver("M\tbattery_condition\t\tCold\t");
+  assert(monitor_key(KEY_DOWN,true,false,900,600));
+  assert(monitor_key(KEY_ENTER,true,false,900,600));
+  struct IoPageLayout layout = io_layout(600);
+  assert(layout.group && !strcmp(io_detail,"171") && layout.count == 2 && !layout.actions);
+  assert(!strcmp(io_value(&layout.records[layout.begin]),"Unknown"));
+  assert(!strcmp(io_value(&layout.records[layout.begin+1]),"Too cold"));
+  assert(monitor_battery_status_label("Discharging") == T_discharging);
+  deliver("END");
+  assert(!querying && health_query.done);
+  assert(monitor_key(KEY_ESCAPE,true,false,900,600));
+  assert(monitor_key(KEY_UP,true,false,900,600));
+  assert(monitor_key(KEY_ENTER,true,false,900,600));
+  layout = io_layout(600);
+  assert(layout.group && !strcmp(io_detail,"170") && layout.count == 2);
+  assert(!strcmp(io_value(&layout.records[layout.begin]),"42%"));
+  assert(!strcmp(io_value(&layout.records[layout.begin+1]),"90.0%"));
+  monitor_close();
+}
+
+static void verify_thermal_page(void) {
+  page = THERMALS;
+  io_detail[0] = 0;
+  io_top = offset = health_query.cursor = 0;
+  deliver("BEGIN");
+  deliver("M\titem\tcpu\t42 °C\tthermal_zone4\t\tzone");
+  deliver("M\tthermal_trip\t#5 · passive\t75 °C\t");
+  assert(querying && io_layout(600).count == 1);
+  deliver("M\titem\tSystem fan\t0 RPM\thwmon2/fan2\twarning\tfan");
+  deliver("M\tthermal_kind\t\tfan\t");
+  deliver("M\tthermal_rpm\t\t0 RPM\t");
+  deliver("M\tthermal_target_rpm\t\t1400 RPM\t");
+  deliver("M\tthermal_alarm\t\t1\t");
+  deliver("M\tthermal_fault\t\t\t");
+  assert(monitor_key(KEY_DOWN,true,false,900,600));
+  assert(monitor_key(KEY_ENTER,true,false,900,600));
+  struct IoPageLayout v = io_layout(600);
+  assert(v.group && !strcmp(io_detail,"hwmon2/fan2") && querying && v.count == 5);
+  assert(thermal_kind(v.group->limits[0]) == T_thermal_fan);
+  assert(!strcmp(io_value(&v.records[v.begin]),"Fan"));
+  assert(!strcmp(io_value(&v.records[v.begin+1]),"0 RPM"));
+  assert(!strcmp(io_value(&v.records[v.begin+2]),"1400 RPM"));
+  assert(!strcmp(io_value(&v.records[v.begin+3]),"Yes"));
+  assert(!strcmp(io_value(&v.records[v.begin+4]),"Unknown"));
+  deliver("END");
+  assert(health_query.done && !querying);
+  deliver("BEGIN");
+  deliver("M\titem\tcpu\t44 °C\tthermal_zone4\t\tzone");
+  assert(io_layout(600).group && !strcmp(io_layout(600).group->value,"0 RPM"));
+  deliver("END");
+  assert(!io_layout(600).group && monitor_key(KEY_ESCAPE,true,false,900,600));
+  assert(!*io_detail && io_layout(600).count == 1);
+  monitor_close();
+}
+
+static void verify_memory_metrics(void) {
+  page = MEMORY;
+  samples = count = 0;
+  deliver("BEGIN\tmemory");
+  deliver("R\t0\tmemory\t\t18.00\t%");
+  deliver("R\t1\tmemory_some\t\t2.05\t%");
+  deliver("R\t2\tmemory_full\t\t—\t");
+  deliver("R\t3\tmemory_total\t\t4294967296\tB");
+  assert(querying && view_count() == 1 && !strcmp(view_rows()[0].key,"memory_total"));
+  deliver("R\t4\tmemory_available\t\t3221225472\tB");
+  deliver("END");
+  assert(!querying && samples == 1 && view_count() == 2);
+  assert(charts[0][HISTORY-1] == 18 && charts[1][HISTORY-1] > 2 && charts[2][HISTORY-1] < 0);
+  assert(memory_pressure_scale() == 5);
+  char size[40];
+  memory_size(size,sizeof size,view_rows()[0].value);
+  assert(!strcmp(size,"4.00 GiB"));
+
+  deliver("BEGIN\tmemory");
+  deliver("R\t0\tmemory\t\t22.30\t%");
+  deliver("END");
+  assert(samples == 1 && view_count() == 2 && !receiving);
+  deliver("BEGIN");
+  deliver("R\t0\tcpu\t\t10.00\t%");
+  deliver("END");
+  assert(samples == 1 && !querying && view_count() == 2 && *error);
   monitor_close();
 }
 
@@ -225,5 +502,11 @@ int main(void) {
   monitor_close();
   assert(!current.rows && !incoming.rows);
   verify_process_search();
+  verify_services();
+  verify_kernel_logs();
+  verify_storage_health();
+  verify_battery_health();
+  verify_thermal_page();
+  verify_memory_metrics();
   puts("活動監視器已逐筆顯示數值、合併更新，並完成錯誤與快照相容性測試。");
 }

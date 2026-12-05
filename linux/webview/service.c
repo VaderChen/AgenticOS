@@ -8,6 +8,7 @@
 #include <glib-unix.h>
 #include <poll.h>
 #include <signal.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,6 +53,11 @@ static char *game_input;
 static WebKitScriptMessageReply *game_reply;
 static JSCContext *game_context;
 static guint game_timeout, game_id;
+static gboolean allow_editor, allow_editor_open, page_loaded, editor_open_waiting;
+static guint editor_id;
+static char *editor_input;
+static WebKitScriptMessageReply *editor_reply;
+static JSCContext *editor_context;
 static EGLDisplay egl_display = EGL_NO_DISPLAY;
 static EGLContext egl_context = EGL_NO_CONTEXT;
 static EGLSurface egl_surface = EGL_NO_SURFACE;
@@ -201,6 +207,12 @@ static gboolean send_game_input(void) {
   const struct WebPacket packet = {.type=WEB_GAME_REQUEST,.bytes=strlen(text)};
   return send_packet(packet,text,NULL);
 }
+static gboolean send_editor_input(void) {
+  if (!editor_input || output_source) return TRUE;
+  g_autofree char *text = g_steal_pointer(&editor_input);
+  const struct WebPacket packet = {.type=WEB_EDITOR_REQUEST,.x=editor_id,.bytes=strlen(text)};
+  return send_packet(packet,text,NULL);
+}
 
 static gboolean output_ready(gint fd, GIOCondition condition, gpointer unused) {
   (void)unused;
@@ -211,7 +223,7 @@ static gboolean output_ready(gint fd, GIOCondition condition, gpointer unused) {
     return G_SOURCE_CONTINUE;
   output_source = 0;
   g_clear_pointer(&output_storage, g_free);
-  if (result == WEB_IO_ERROR || !send_game_input())
+  if (result == WEB_IO_ERROR || !send_game_input() || !send_editor_input())
     g_main_loop_quit(loop);
   else
     emit_pending();
@@ -418,7 +430,8 @@ static void rendered(WPEView *v, WPEBuffer *b, gpointer data) {
   emit_frame(b);
 }
 static gboolean announce(unsigned features) {
-  const struct WebPacket ready = {.type = WEB_READY, .x = features | WEB_KEY_CONTROL_SUPPORT};
+  const struct WebPacket ready = {.type = WEB_READY, .x = features | WEB_KEY_CONTROL_SUPPORT |
+                                   WEB_EDITOR_SUPPORT | WEB_EDITOR_OPEN_SUPPORT};
   announced = send_packet(ready, NULL, NULL);
   return announced;
 }
@@ -435,13 +448,21 @@ static void cancel_warm_timer(void) {
     warm_timer = 0;
   }
 }
+static void notify_editor_open(void) {
+  const char *signal = "window.dispatchEvent(new Event('agenticos-editor-open'))";
+  editor_open_waiting = FALSE;
+  webkit_web_view_evaluate_javascript(web,signal,-1,NULL,NULL,NULL,NULL,NULL);
+}
 static void load_changed(WebKitWebView *wv, WebKitLoadEvent phase,
                          gpointer user) {
   (void)user;
-  if (phase != WEBKIT_LOAD_FINISHED || announced ||
-      g_strcmp0(webkit_web_view_get_uri(wv), WARM))
-    return;
-  if (!announce(WEB_RLE_SUPPORT | WEB_RLE_DELTA_SUPPORT | WEB_RAW_DELTA_SUPPORT))
+  if (phase != WEBKIT_LOAD_FINISHED) return;
+  const char *uri = webkit_web_view_get_uri(wv);
+  if (!g_strcmp0(uri,PAGE)) {
+    page_loaded = TRUE;
+    if (allow_editor_open && editor_open_waiting) notify_editor_open();
+  } else if (!announced && !g_strcmp0(uri,WARM) &&
+             !announce(WEB_RLE_SUPPORT | WEB_RLE_DELTA_SUPPORT | WEB_RAW_DELTA_SUPPORT))
     g_main_loop_quit(loop);
 }
 static void scheme(WebKitURISchemeRequest *req, gpointer data) {
@@ -480,7 +501,7 @@ static void scheme(WebKitURISchemeRequest *req, gpointer data) {
       headers, "Content-Security-Policy",
       "default-src 'none'; script-src agentic-app://app; style-src "
       "'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; "
-      "frame-ancestors 'none'");
+      "frame-src about:; frame-ancestors 'none'");
   soup_message_headers_append(headers, "X-Content-Type-Options", "nosniff");
   webkit_uri_scheme_response_set_http_headers(response, headers);
   webkit_uri_scheme_response_set_content_type(response, type);
@@ -498,7 +519,8 @@ static gboolean decide(WebKitWebView *wv, WebKitPolicyDecision *decision,
     const char *uri =
         webkit_uri_request_get_uri(webkit_navigation_action_get_request(a));
     if (type == WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION ||
-        (strcmp(uri, PAGE) && strcmp(uri, WARM))) {
+        (strcmp(uri, PAGE) && strcmp(uri, WARM) &&
+         (!allow_editor || strcmp(uri,"about:srcdoc")))) {
       webkit_policy_decision_ignore(decision);
       return TRUE;
     }
@@ -558,6 +580,31 @@ static gboolean game_message(WebKitUserContentManager *manager, JSCValue *value,
   if (!send_game_input()) finish_game(-2);
   return TRUE;
 }
+static void finish_editor(const char *text) {
+  if (!editor_reply) return;
+  g_clear_pointer(&editor_input,g_free);
+  g_autoptr(JSCValue) value = jsc_value_new_string(editor_context,text);
+  webkit_script_message_reply_return_value(editor_reply,value);
+  g_clear_pointer(&editor_reply,webkit_script_message_reply_unref);
+  g_clear_object(&editor_context);
+}
+static gboolean editor_message(WebKitUserContentManager *manager,JSCValue *value,
+                                WebKitScriptMessageReply *reply,gpointer unused) {
+  (void)manager;
+  (void)unused;
+  g_autofree char *text = jsc_value_is_string(value) ? jsc_value_to_string(value) : NULL;
+  if (!allow_editor || !html || g_strcmp0(webkit_web_view_get_uri(web),PAGE) ||
+      editor_reply || !text || !*text || strlen(text) > WEB_EDITOR_FILE_LIMIT+128) {
+    webkit_script_message_reply_return_error_message(reply,"Document request unavailable");
+    return TRUE;
+  }
+  if (++editor_id == 0) ++editor_id;
+  editor_input = g_steal_pointer(&text);
+  editor_reply = webkit_script_message_reply_ref(reply);
+  editor_context = g_object_ref(jsc_value_get_context(value));
+  if (!send_editor_input()) finish_editor("E\tio");
+  return TRUE;
+}
 static gboolean handle_input(struct WebPacket p, char *received) {
   g_autofree char *body = received;
   guint32 t = (guint32)(g_get_monotonic_time() / 1000);
@@ -566,6 +613,8 @@ static gboolean handle_input(struct WebPacket p, char *received) {
     allow_runs = !!(p.x & WEB_RLE_SUPPORT);
     allow_delta = allow_runs && (p.x & WEB_RLE_DELTA_SUPPORT);
     allow_raw_delta = !!(p.x & WEB_RAW_DELTA_SUPPORT);
+    allow_editor = !!(p.x & WEB_EDITOR_SUPPORT);
+    allow_editor_open = allow_editor && (p.x & WEB_EDITOR_OPEN_SUPPORT);
     g_clear_pointer(&last_runs, g_free);
     clear_raw_frame();
     dense_frame_pixels = 0;
@@ -593,6 +642,8 @@ static gboolean handle_input(struct WebPacket p, char *received) {
       return FALSE;
     cancel_warm_timer();
     finish_game(-2);
+    finish_editor("C");
+    page_loaded = editor_open_waiting = FALSE;
     clear_raw_frame();
     width = p.x;
     height = p.y;
@@ -627,8 +678,9 @@ static gboolean handle_input(struct WebPacket p, char *received) {
         p.type == WEB_KEY_DOWN ? WPE_EVENT_KEYBOARD_KEY_DOWN
                                : WPE_EVENT_KEYBOARD_KEY_UP,
         view, WPE_INPUT_SOURCE_KEYBOARD, t,
-        p.x & WEB_KEY_CONTROL ? WPE_MODIFIER_KEYBOARD_CONTROL : 0,
-        p.x & ~WEB_KEY_CONTROL, p.y));
+        (p.x & WEB_KEY_CONTROL ? WPE_MODIFIER_KEYBOARD_CONTROL : 0) |
+        (p.x & WEB_KEY_SHIFT ? WPE_MODIFIER_KEYBOARD_SHIFT : 0),
+        p.x & ~(WEB_KEY_CONTROL | WEB_KEY_SHIFT), p.y));
     break;
   case WEB_ACK:
     if (!output_source) {
@@ -643,6 +695,40 @@ static gboolean handle_input(struct WebPacket p, char *received) {
         id == game_id && move >= -2 && move <= WEB_GAME_MAX_INDEX) finish_game(move);
     break;
   }
+  case WEB_EDITOR_REPLY:
+    if (allow_editor && body && p.x == editor_id) finish_editor(body);
+    break;
+  case WEB_EDITOR_CHECK_CLOSE:
+    if (allow_editor && html && !g_strcmp0(webkit_web_view_get_uri(web),PAGE)) {
+      const char *signal = "window.dispatchEvent(new Event('agenticos-editor-close'))";
+      webkit_web_view_evaluate_javascript(web,signal,-1,NULL,NULL,NULL,NULL,NULL);
+    }
+    break;
+  case WEB_EDITOR_OPEN:
+    if (allow_editor_open && html) {
+      if (page_loaded) notify_editor_open();
+      else editor_open_waiting = TRUE;
+    }
+    break;
+  case WEB_EDITOR_POINTER_DOWN:
+  case WEB_EDITOR_POINTER_MOVE:
+  case WEB_EDITOR_POINTER_UP:
+  case WEB_EDITOR_WHEEL_UP:
+  case WEB_EDITOR_WHEEL_DOWN:
+    if (!allow_editor || p.x >= width || p.y >= height) break;
+    if (p.type == WEB_EDITOR_WHEEL_UP || p.type == WEB_EDITOR_WHEEL_DOWN) {
+      double delta = p.type == WEB_EDITOR_WHEEL_UP ? -1 : 1;
+      event(wpe_event_scroll_new(view,WPE_INPUT_SOURCE_MOUSE,t,0,0,delta,FALSE,FALSE,p.x,p.y));
+    } else if (p.type == WEB_EDITOR_POINTER_MOVE) {
+      event(wpe_event_pointer_move_new(WPE_EVENT_POINTER_MOVE,view,WPE_INPUT_SOURCE_MOUSE,t,
+                                       WPE_MODIFIER_POINTER_BUTTON1,p.x,p.y,0,0));
+    } else {
+      bool down = p.type == WEB_EDITOR_POINTER_DOWN;
+      event(wpe_event_pointer_button_new(down ? WPE_EVENT_POINTER_DOWN : WPE_EVENT_POINTER_UP,
+                                         view,WPE_INPUT_SOURCE_MOUSE,t,
+                                         down ? WPE_MODIFIER_POINTER_BUTTON1 : 0,1,p.x,p.y,down ? 1 : 0));
+    }
+    break;
   default:
     return FALSE;
   }
@@ -658,7 +744,8 @@ static gboolean input(gint fd, GIOCondition condition, gpointer unused) {
       enum WebIo result = web_read_part(fd, &input_packet, sizeof input_packet, &input_header_used);
       if (result == WEB_IO_WAIT)
         return G_SOURCE_CONTINUE;
-      if (result == WEB_IO_ERROR || input_packet.bytes > WEB_MAX_DOCUMENT)
+      if (result == WEB_IO_ERROR || input_packet.bytes >
+          (input_packet.type == WEB_EDITOR_REPLY ? WEB_EDITOR_REPLY_LIMIT : WEB_MAX_DOCUMENT))
         goto end;
       if (input_packet.bytes)
         input_body = g_malloc0(input_packet.bytes + 1);
@@ -712,6 +799,8 @@ int main(void) {
   WebKitUserContentManager *manager = webkit_web_view_get_user_content_manager(web);
   g_signal_connect(manager,"script-message-with-reply-received::gameAI",G_CALLBACK(game_message),NULL);
   webkit_user_content_manager_register_script_message_handler_with_reply(manager,"gameAI",NULL);
+  g_signal_connect(manager,"script-message-with-reply-received::documentEditor",G_CALLBACK(editor_message),NULL);
+  webkit_user_content_manager_register_script_message_handler_with_reply(manager,"documentEditor",NULL);
   const char *pages[] = {PAGE, NULL};
   WebKitUserStyleSheet *style = webkit_user_style_sheet_new(
       system_style, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME, WEBKIT_USER_STYLE_LEVEL_AUTHOR, pages, NULL);
@@ -751,6 +840,7 @@ int main(void) {
   }
   g_main_loop_run(loop);
   finish_game(-2);
+  finish_editor("C");
   if (output_source)
     g_source_remove(output_source);
   g_clear_pointer(&output_storage, g_free);

@@ -1,0 +1,10 @@
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+bool app_document_busy(void);
+void app_document_request(unsigned id,const char *request);
+void app_document_open_path(unsigned id,const char *path);
+void app_document_poll(void);
+void app_document_reset(void);
+int app_document_fd(void);
+short app_document_events(void);

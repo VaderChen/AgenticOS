@@ -89,7 +89,7 @@ fn aliases(name: &str) -> &'static str {
             "裝置溫度 硬體溫度 晶片溫度 平板溫度 處理器溫度 cpu時脈 gpu時脈 時脈 thermal thermals clocks"
         }
         "thermal_status" => {
-            "熱區門檻 溫度門檻 過熱門檻 散熱門檻 熱管理 冷卻狀態 散熱裝置 冷卻裝置 過熱降頻 溫控策略 熱區綁定 熱節流 溫度通道原始值 溫度感測器故障 thermal-status thermal trip point overheating trip_point thermal governor cooling device cur_state max_state thermal throttling headroom thermal_zone hwmon raw temp input temp fault 温度しきい値 冷却状態 발열 임계값 냉각 상태"
+            "熱區門檻 溫度門檻 過熱門檻 散熱門檻 熱管理 冷卻狀態 散熱裝置 冷卻裝置 過熱降頻 溫控策略 熱區綁定 熱節流 溫度通道原始值 溫度感測器故障 風扇實際轉速 風扇目標轉速 風扇警報 thermal-status thermal trip point overheating trip_point thermal governor cooling device cur_state max_state thermal throttling headroom thermal_zone hwmon raw temp input temp fault fan target rpm fan alarm 温度しきい値 冷却状態 ファン回転数 발열 임계값 냉각 상태 팬 속도"
         }
         "sensors" => {
             "主機板感測器 風扇轉速 主機板電壓 硬體警報 hwmon lm-sensors fan rpm voltage voltages"
@@ -108,6 +108,8 @@ fn aliases(name: &str) -> &'static str {
         "file_search" => {
             "工作區檔案搜尋 搜尋工作區檔案內容 搜尋檔案內容 在檔案中搜尋 目錄關鍵字搜尋 查找檔案內容 檔案命中行號 find text in files search files grep files file content agenticfs"
         }
+        "host_text_search" => "本機檔案 主機檔案 檔案內容搜尋 文字內容 搜尋文件 行號 host text search local file content grep",
+        "host_name_search" => "搜尋檔名 尋找檔名 按檔名找檔案 本機檔案名稱 本機資料夾名稱 本機目錄 快速搜尋 個人資料夾 find local filename search file names find directories quick launch home folder",
         "cut" => "擷取欄位 取出欄位 欄位擷取 分隔文字 分隔欄位 分割欄位 tabular delimiter columns",
         "lsmod" => "核心模組 已載入模組 核心模組清單 核心模組列表 模組使用次數 loaded modules",
         "lsusb" => "USB裝置 USB周邊 USB裝置清單 USB主機周邊 usb peripherals",
@@ -141,6 +143,24 @@ fn aliases(name: &str) -> &'static str {
         }
         "host_file_sha256" => {
             "檔案雜湊 檔案的雜湊 檔案校驗 檔案校驗碼 檔案摘要 檔案指紋 檔案的sha256 檔案的sha-256 檔案sha256 檔案sha-256 二進位檔案 file binary checksum sha256 sha 256 hash digest"
+        }
+        "host_file_compare" => {
+            "比較兩個檔案 檔案比較 比對檔案內容 檔案是否相同 第一個不同位元組 compare files identical binary cmp ファイル比較 파일 비교"
+        }
+        "host_directory_compare" => {
+            "資料夾差異 比較資料夾 比較目錄 比對兩個資料夾 目錄比較 遞迴比較 compare directories folders recursive diff diff -qr フォルダー比較 폴더 비교"
+        }
+        "desktop_display" => {
+            "螢幕輸出 顯示資訊 桌面解析度 目前解析度 合成器 繪圖後端 Vulkan 硬體加速 軟體合成 旋轉 輸出色深 framebuffer compositor display resolution GPU rendering backend desktop display rotation 画面解像度 디스플레이 해상도"
+        }
+        "terminal_directory" => {
+            "終端機工作資料夾 終端機目前工作目錄 終端機目前目錄 終端機工作目錄 終端機目前所在資料夾 終端機分頁位置 Shell目前目錄 terminal directory active tab shell cwd current working folder 端末作業ディレクトリ 터미널작업폴더"
+        }
+        "notification_mode" => {
+            "勿擾狀態 勿擾模式 勿擾到期 通知免打擾 桌面通知 do not disturb notification focus state silence notifications 通知停止 방해 금지"
+        }
+        "app_package_info" => {
+            "aosapp app-info 套件檢視 套件資訊 套件版次 套件版本 套件分類 驗證套件 檢查應用程式套件 application package manifest metadata アプリパッケージ 앱패키지"
         }
         "crc32" => "檔案完整性 檔案校驗 循環冗餘檢查 crc32 file integrity",
         "ip" | "netinfo" => "網路 網卡 介面 位址 ip address",
@@ -205,7 +225,11 @@ fn aliases(name: &str) -> &'static str {
         "system_pressure" => {
             "psi stall stalls pressure runnable blocked scheduler runqueue procs_running procs_blocked 資源壓力 核心資源壓力 記憶體壓力 處理器壓力 磁碟壓力 資源等待 可執行工作 等待io的工作 阻塞工作 排程負載"
         }
+        "memory_status" => {
+            "記憶體狀態 記憶體用量 可用記憶體 記憶體壓力 交換空間 RAM 用量 檔案快取 共享記憶體 核心快取 system memory usage memory pressure memory PSI memory swap usage file cache available RAM メモリ使用量 메모리 사용량"
+        }
         "power_status" => "電池電量 充電狀態 外部供電 電源 充電器 battery charger AC power supply",
+        "battery_health" => "電池健康 電池壽命 最大容量 充滿時容量 設計容量 循環次數 battery health wear maximum capacity cycle count",
         "df" | "lsblk" => "disk storage 磁碟 容量 空間 儲存",
         "ps" => "程序 行程 進程 process",
         "pgrep" => {
@@ -553,6 +577,30 @@ mod tests {
     }
 
     #[test]
+    fn file_comparison_queries_select_the_comparator() {
+        let catalog = [
+            Tool::new("cli", "host_file_sha256", "", &["path"]),
+            Tool::new("cli", "host_text_search", "", &["path", "query"]),
+            Tool::new("cli", "host_file_compare", "", &["left", "right"]),
+        ];
+        for query in ["比較兩個檔案", "compare two binary files", "cmp"] {
+            assert_eq!(search(&catalog, query, 1, |_| true)[0].name, "host_file_compare");
+        }
+    }
+
+    #[test]
+    fn filename_queries_discover_the_name_search() {
+        let catalog = [
+            Tool::new("cli", "host_text_search", "", &["path", "query"]),
+            Tool::new("system", "file_search", "", &["path", "query"]),
+            Tool::new("cli", "host_name_search", "", &["path", "query"]),
+        ];
+        for query in ["搜尋檔名", "find local filename", "cli.host_name_search"] {
+            assert_eq!(search(&catalog, query, 1, |_| true)[0].name, "host_name_search");
+        }
+    }
+
+    #[test]
     fn skips_unavailable_matches_before_applying_the_limit() {
         let catalog = ["pgrep", "process_status", "unused"]
             .map(|name| Tool::new("cli", name, "pgrep", &[]));
@@ -716,6 +764,32 @@ mod tests {
                 expected,
                 "{query}"
             );
+        }
+    }
+
+    #[test]
+    fn memory_status_queries_find_the_summary_without_displacing_general_pressure() {
+        let catalog = ["memory_status", "system_pressure", "swap_status", "kernel_memory"]
+            .map(|name| Tool::new("cli", name, "", &[]));
+        for (query, expected) in [
+            ("查看本機記憶體用量、檔案快取與交換空間", "memory_status"),
+            ("memory pressure and available RAM", "memory_status"),
+            ("查 CPU、記憶體和磁碟的資源壓力", "system_pressure"),
+        ] {
+            let matches = search(&catalog, query, 1, |_| true);
+            assert_eq!(matches.first().map(|item| item.name()), Some(expected), "{query}");
+        }
+    }
+
+    #[test]
+    fn desktop_focus_queries_find_the_notification_tool() {
+        let catalog = [
+            Tool::new("cli", "notification_mode", "Read the desktop Do Not Disturb status", &[]),
+            Tool::new("cli", "desktop_display", "Read the desktop display status", &[]),
+        ];
+        for query in ["查目前的勿擾狀態", "when does do not disturb end", "cli.notification_mode"] {
+            let found = search(&catalog, query, 1, |_| true);
+            assert_eq!(found.first().map(|tool| tool.name()), Some("notification_mode"), "{query}");
         }
     }
 

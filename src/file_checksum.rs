@@ -1,7 +1,7 @@
 //! 提供桌面與 Agent 共用的唯讀檔案校驗。
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{self, Metadata, OpenOptions},
+    fs::{self, File, Metadata, OpenOptions},
     io::{self, ErrorKind, Read},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
@@ -21,18 +21,18 @@ fn revision(meta: &Metadata) -> (u64, i64, i64, i64, i64) {
     )
 }
 
-fn changed() -> io::Error {
+pub(crate) fn changed() -> io::Error {
     io::Error::new(
         ErrorKind::StaleNetworkFileHandle,
         "校驗期間檔案已變更，請重試",
     )
 }
 
-pub fn sha256(
+pub(crate) fn read_unchanged<T>(
     path: &Path,
     expected: Option<(u64, u64)>,
-    mut progress: impl FnMut(u64, u64) -> io::Result<()>,
-) -> io::Result<String> {
+    read: impl FnOnce(&mut File, &Metadata) -> io::Result<T>,
+) -> io::Result<T> {
     // 先用非阻塞方式開啟，具名管線或裝置不會卡住檔案類型檢查。
     let flags = libc::O_NONBLOCK
         | libc::O_NOCTTY
@@ -59,24 +59,7 @@ pub fn sha256(
     if !before.is_file() {
         return Err(io::Error::new(ErrorKind::InvalidInput, "請指定一般檔案"));
     }
-    let mut hash = Sha256::new();
-    let mut buffer = [0; 64 * 1024];
-    let mut total = 0u64;
-    loop {
-        progress(total, before.len())?;
-        let read = match file.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(count) => count,
-            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error),
-        };
-        total += read as u64;
-        // procfs 可回報零長度。允許讀完穩定的檔案，持續增長的檔案及早退出。
-        if total > before.len() && file.metadata()?.len() != before.len() {
-            return Err(changed());
-        }
-        hash.update(&buffer[..read]);
-    }
+    let result = read(&mut file, &before)?;
     let after = if expected.is_some() {
         fs::symlink_metadata(path)
     } else {
@@ -95,7 +78,35 @@ pub fn sha256(
     {
         return Err(changed());
     }
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(result)
+}
+
+pub fn sha256(
+    path: &Path,
+    expected: Option<(u64, u64)>,
+    mut progress: impl FnMut(u64, u64) -> io::Result<()>,
+) -> io::Result<String> {
+    read_unchanged(path, expected, |file, before| {
+        let mut hash = Sha256::new();
+        let mut buffer = [0; 64 * 1024];
+        let mut total = 0u64;
+        loop {
+            progress(total, before.len())?;
+            let read = match file.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(count) => count,
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            };
+            total += read as u64;
+            // procfs 可回報零長度。允許讀完穩定的檔案，持續增長的檔案及早退出。
+            if total > before.len() && file.metadata()?.len() != before.len() {
+                return Err(changed());
+            }
+            hash.update(&buffer[..read]);
+        }
+        Ok(format!("{:x}", hash.finalize()))
+    })
 }
 
 #[cfg(test)]

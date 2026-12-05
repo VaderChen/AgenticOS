@@ -7,6 +7,7 @@ struct Region;
 struct BatchLayout;
 struct Gpu *gpu_open(bool allow_software);
 const char *gpu_name(struct Gpu *);
+enum GraphicsDeviceKind gpu_device_kind(const struct Gpu *);
 bool gpu_compose(struct Gpu *, const struct FrameSpec *, const uint32_t *pixels,
                  uint32_t *out);
 bool gpu_compose_tile(struct Gpu *, const struct FrameSpec *, const struct Region *,

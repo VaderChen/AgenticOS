@@ -261,5 +261,42 @@ int main(int argc,char **argv) {
   draw(getenv("AOS_PLAN_BUDGET_UPDATED_SCREENSHOT"));
   puts("回合上限的輸入範圍、過期回覆、重試及用量保留均通過。");
 
+  on_frame('=',"f638c53a-4ed4-4d21-9108-b75d2bd682d5\trunning\t0\t21\t即時診斷");
+  on_frame('+',"v\t核對實測讀值");
+  tap(80,113);
+  on_frame('%',"正在取樣。");
+  tap(w-92,22);
+  reply(evidence.nonce,"L\np\t-\tcli.cpu_activity\np\t-\tcli.disk_usage\n");
+  assert(view == READINGS && evidence.rows[0].state == 'p' && evidence.rows[1].state == 'p');
+  unsigned live_list = evidence.nonce;
+  tap(65,EVIDENCE_TOP+12);
+  assert(view == READINGS && evidence.nonce == live_list);
+  on_frame(PLAN_BATCH_PROGRESS_FRAME,"f638c53a-4ed4-4d21-9108-b75d2bd682d5\t1\t2");
+  assert(evidence.dirty);
+  plan_evidence_tick(hal.millis());
+  assert(evidence.waiting && !evidence_loading() && evidence.count == 2 && evidence.nonce != live_list);
+  const char *reference = "r"
+    "0123456789abcdef" "0123456789abcdef" "0123456789abcdef" "0123456789abcdef";
+  char live_rows[256];
+  snprintf(live_rows,sizeof live_rows,"L\np\t-\tcli.cpu_activity\nr\t%s\tcli.disk_usage\n",reference);
+  reply(evidence.nonce,live_rows);
+  assert(!evidence.waiting && evidence.rows[1].state == 'r');
+  draw(getenv("AOS_PLAN_LIVE_EVIDENCE_SCREENSHOT"));
+  tap(65,EVIDENCE_TOP+EVIDENCE_ROW+12);
+  assert(view == READING && !strcmp(reference,evidence.reference));
+  reply(evidence.nonce,"p\t0\t2\ncli.disk_usage\n\n前半段");
+  on_frame(PLAN_BATCH_PROGRESS_FRAME,"f638c53a-4ed4-4d21-9108-b75d2bd682d5\t2\t2");
+  plan_evidence_tick(hal.millis());
+  assert(view == READING && !evidence.waiting && evidence.dirty);
+  assert(linux_surface_key(KEY_RIGHT,true) && evidence.waiting && !strcmp(reference,evidence.reference));
+  reply(evidence.nonce,"p\t1\t2\ncli.disk_usage\n\n後半段");
+  assert(!strcmp(evidence.body,"後半段"));
+  assert(linux_surface_key(KEY_ESCAPE,true) && view == READINGS);
+  plan_evidence_tick(hal.millis());
+  assert(evidence.waiting && !evidence_loading());
+  reply(evidence.nonce,"L\nr\t1\tcli.cpu_activity\nv\t2\tcli.disk_usage\n");
+  assert(evidence.count == 2 && evidence.rows[1].state == 'v' && !evidence.waiting);
+  puts("工具證據即時列表能顯示等待項目、先開已回傳的讀值，並在整批完成後續讀。");
+
   puts("計畫證據的清單、原文捲動、複製、分頁、過期回覆及重試均通過。");
 }

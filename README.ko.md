@@ -12,8 +12,8 @@ AgenticOS는 홈 화면에서 AI 비서와 대화할 수 있는 Linux 운영 체
 
 | 기기 | 설치 미디어 | 크기 |
 | --- | --- | ---: |
-| Intel 또는 AMD x64 UEFI PC, x64 가상 머신 | [x64 표준 ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/X64/standard/AgenticOS-X64-standard.iso) | 361.3 MiB |
-| ARM64 UEFI 가상 머신 | [ARM64 표준 ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/ARM64/standard/AgenticOS-ARM64-standard.iso) | 384.7 MiB |
+| Intel 또는 AMD x64 UEFI PC, x64 가상 머신 | [x64 표준 ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/X64/standard/AgenticOS-X64-standard.iso) | 364.3 MiB |
+| ARM64 UEFI 가상 머신 | [ARM64 표준 ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/ARM64/standard/AgenticOS-ARM64-standard.iso) | 386.8 MiB |
 | Lenovo Tab P10(루트 권한 필요, 참고용) | [태블릿 설치, USB 복구 및 OTA](ota/README.md) | 보드 패키지에 따라 다름 |
 
 두 ISO 모두 해당 아키텍처의 UEFI 가상 머신에서 부팅하고 설치 마법사의 개발 도구 선택 화면까지 확인했습니다. P10은 전용 커널과 부팅 이미지를 사용해 내장 eMMC에서 부팅합니다.
@@ -34,6 +34,8 @@ x64와 ARM64는 Linux LTS 커널을 사용합니다. Chrome과 WebView는 샌드
 2. 계정을 저장한 후 OpenAI, Claude 또는 사용자 지정 Responses API를 선택합니다. API 키를 입력한 다음 기본 모델을 선택합니다. 이 단계를 건너뛰려면 ‘나중에 설정’을 선택하세요. 설치 후 ‘시스템 설정 → 연결 → AI 공급자’에서 설정할 수 있습니다.
 3. GCC, G++, Rust, Cargo 설치 여부를 선택합니다. 대상 디스크를 확인하고 쓰기를 시작합니다. 개발 도구는 나중에 ‘시스템 설정 → 시스템 → 개발 도구’에서도 설치할 수 있습니다.
 4. 설치 미디어를 제거하고 시스템 디스크에서 다시 부팅합니다. 이후에는 왼쪽 위 시스템 메뉴에서 소프트웨어 업데이트를 엽니다. 변경 사항을 확인하고 승인하면 다운로드 및 설치 진행률이 표시됩니다.
+
+Agent를 로컬에서 실행하려면 설치 중 온라인 공급자 설정을 건너뛰고 첫 부팅 시 ‘로컬 AI’ 창에서 모델을 선택하세요. ‘시스템 설정 → 연결 → AI 공급자 → 로컬 AI’에서도 열 수 있습니다. Qwen3, Qwen4-35B-A3B, Inkling 2 Mini를 지원합니다. Inkling 모델 가중치에는 약 16.4 GiB의 저장 공간이 필요하며 권장 RAM은 24 GiB입니다. 설정 창에서 다운로드와 검증 진행률을 확인할 수 있으며, 모델이 준비되면 활성화됩니다. [모델 설정 및 테스트 결과](TECHNICAL.md#linux-安裝媒體與套件來源)
 
 ## 데스크톱과 앱
 

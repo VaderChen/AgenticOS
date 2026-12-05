@@ -10,9 +10,16 @@ pid_t desktop_start_helper(const char *path, char *const args[], int *output, bo
 pid_t desktop_unmount_volume(const char *id, const char *path, int *output);
 
 void monitor_open(void);
+void monitor_open_battery(void);
+unsigned monitor_battery_status_label(const char *status);
 void monitor_close(void);
+void monitor_session_locked(void);
 int monitor_fd(void);
 void monitor_poll(void);
+bool monitor_service_action_pending(void);
+void monitor_poll_service_action(void);
+bool monitor_health_reap_pending(void);
+void monitor_poll_health_reap(void);
 bool monitor_local_snapshot(char *output, size_t capacity);
 void monitor_draw(int w, int h);
 bool monitor_tap(int x, int y, int w, int h);
@@ -25,6 +32,7 @@ bool monitor_editing(void);
 char *monitor_search_editor(void);
 void monitor_find(void);
 void monitor_end_search(void);
+void monitor_accept_search(void);
 bool monitor_focus_input(int x, int y, int width);
 const char *monitor_copy_text(void);
 bool monitor_next(void);

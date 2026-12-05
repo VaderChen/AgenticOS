@@ -26,6 +26,7 @@ static bool transfer_used, transfer_released;
 static int tmpfs_transfer = -1;
 static uint64_t transfer_deadline;
 static char name[256];
+static enum GraphicsDeviceKind device_kind;
 static bool supports_tiles, supports_batch;
 /* 板級啟動器由安裝流程依硬體選取並驗證。 */
 static const char *const workers[] = {"/opt/agenticos/graphics/board-vulkan",
@@ -170,6 +171,7 @@ static void close_service(void) {
   tmpfs_transfer = -1;
   transfer_released = false;
   name[0] = 0;
+  device_kind = GFX_DEVICE_UNKNOWN;
   supports_tiles = supports_batch = false;
   transfer_used = false;
   transfer_deadline = 0;
@@ -183,6 +185,13 @@ void graphics_stop(void) {
   recovery_attempts = 0;
 }
 const char *graphics_device(void) { return name[0] ? name : NULL; }
+enum GraphicsState graphics_state(void) {
+  if (graphics_device()) return GFX_STATE_VULKAN;
+  if (graphics_starting()) return GFX_STATE_STARTING;
+  if (worker_lost || recovery_at) return GFX_STATE_RETRY;
+  return GFX_STATE_SOFTWARE;
+}
+enum GraphicsDeviceKind graphics_device_kind(void) { return device_kind; }
 bool graphics_supports_tiles(void) { return connection >= 0 && supports_tiles; }
 static void launch(char *const args[], int socket, int memory) {
   if (prctl(PR_SET_PDEATHSIG, SIGTERM) || getppid() == 1)
@@ -225,7 +234,11 @@ static bool accept_worker(const struct GraphicsReply *reply) {
   if ((reply->abi != GRAPHICS_ABI && reply->abi != 6) || reply->status || !reply->device[0])
     return false;
   supports_tiles = reply->abi == GRAPHICS_ABI;
-  supports_batch = supports_tiles && (reply->device[GFX_CAPABILITIES_BYTE] & GFX_CAP_UI_BATCH);
+  unsigned caps = (unsigned char)reply->device[GFX_CAPABILITIES_BYTE];
+  supports_batch = supports_tiles && (caps & GFX_CAP_UI_BATCH);
+  unsigned kind = (caps >> GFX_DEVICE_KIND_SHIFT) & GFX_DEVICE_KIND_MASK;
+  device_kind = supports_tiles && (caps & GFX_CAP_DEVICE_KIND) && kind <= GFX_DEVICE_CPU ?
+                (enum GraphicsDeviceKind)kind : GFX_DEVICE_UNKNOWN;
   snprintf(name, sizeof name, "%.*s", (int)sizeof name - 1, reply->device);
   return true;
 }

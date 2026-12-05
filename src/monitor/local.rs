@@ -277,7 +277,7 @@ fn read_prefix(input: &mut impl Read, dst: &mut [u8]) -> Option<usize> {
         }
     }
 }
-fn memory_fields(raw: &str, complete: bool) -> Option<(u64, u64)> {
+pub(super) fn memory_fields(raw: &str, complete: bool) -> Option<(u64, u64)> {
     let (mut total, mut available) = (0u64, None);
     let (mut reclaimable, mut shared) = (0u64, 0u64);
     for line in raw.lines() {

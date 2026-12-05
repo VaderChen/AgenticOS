@@ -1,0 +1,436 @@
+//! 圖形桌面的 xdg-open 檔案入口。
+use super::files::{FileHandler, file_handlers, recents};
+use serde::Serialize;
+use std::{
+    ffi::{OsStr, OsString},
+    fs,
+    io::{self, Read, Write},
+    mem::{offset_of, size_of, zeroed},
+    net::Shutdown,
+    os::{
+        fd::{AsRawFd, FromRawFd, OwnedFd},
+        unix::{ffi::OsStrExt, net::UnixStream, process::CommandExt},
+    },
+    path::Path,
+    process::Command,
+    time::Duration,
+};
+use url::Url;
+
+const USAGE: &str = "用法  xdg-open 檔案、資料夾或 HTTP／HTTPS／file 網址\n      xdg-open --help | --manual | --version";
+const HANDLER_USAGE: &str = "用法  agenticos --open-with preview|text-editor|document-editor|media-player 檔案";
+
+fn connect(uid: libc::uid_t) -> io::Result<UnixStream> {
+    let name = format!("agenticos-open-v1-{uid}");
+    let mut address: libc::sockaddr_un = unsafe { zeroed() };
+    address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    for (target, source) in address.sun_path[1..].iter_mut().zip(name.bytes()) {
+        *target = source as libc::c_char;
+    }
+    let length = (offset_of!(libc::sockaddr_un, sun_path) + 1 + name.len()) as libc::socklen_t;
+    let raw = unsafe {
+        libc::socket(
+            libc::AF_UNIX,
+            libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
+            0,
+        )
+    };
+    if raw < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let socket = unsafe { OwnedFd::from_raw_fd(raw) };
+    let mut credentials: libc::ucred = unsafe { zeroed() };
+    let mut cred_size = size_of::<libc::ucred>() as libc::socklen_t;
+    unsafe {
+        if libc::connect(
+            socket.as_raw_fd(),
+            (&address as *const libc::sockaddr_un).cast(),
+            length,
+        ) != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        if libc::getsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut credentials as *mut libc::ucred).cast(),
+            &mut cred_size,
+        ) != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    if cred_size as usize != size_of::<libc::ucred>()
+        || (credentials.uid != 0 && credentials.uid != uid)
+    {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let stream = UnixStream::from(socket);
+    stream.set_nonblocking(false)?;
+    let timeout = Some(Duration::from_secs(3));
+    stream.set_read_timeout(timeout)?;
+    stream.set_write_timeout(timeout)?;
+    Ok(stream)
+}
+
+fn open_file(path: &Path) -> Result<(), (u8, String)> {
+    let path = fs::canonicalize(path).map_err(|error| {
+        let status = if error.kind() == io::ErrorKind::NotFound {
+            2
+        } else {
+            4
+        };
+        (status, format!("無法開啟檔案或資料夾：{error}"))
+    })?;
+    let kind = fs::metadata(&path).map_err(|error| (4, error.to_string()))?;
+    let action = if kind.is_dir() {
+        b'r'
+    } else if kind.is_file() {
+        super::files::preferred_app(&path).map_or_else(
+            || super::files::associated_app(&path).unwrap_or('f') as u8,
+            FileHandler::wire,
+        )
+    } else {
+        return Err((4, "請使用一般檔案或資料夾".into()));
+    };
+    desktop_request(action, path.as_os_str().as_bytes())?;
+    if kind.is_file() && action != b'f' {
+        let _ = recents::remember(&path);
+    }
+    Ok(())
+}
+
+fn desktop_channel(action: u8, bytes: &[u8]) -> Result<UnixStream, (u8, String)> {
+    if bytes.len() >= libc::PATH_MAX as usize {
+        return Err((4, "路徑或網址過長".into()));
+    }
+    let uid = unsafe { libc::geteuid() };
+    if uid == 0 {
+        return Err((4, "請從桌面的使用者帳號執行".into()));
+    }
+    let mut channel = connect(uid).map_err(|error| {
+        let status = match error.kind() {
+            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => 3,
+            _ => 4,
+        };
+        (status, format!("無法連線到圖形桌面：{error}"))
+    })?;
+    channel.write_all(&[action])
+        .and_then(|()| channel.write_all(bytes))
+        .and_then(|()| channel.shutdown(Shutdown::Write))
+        .map_err(|error| (4, format!("無法送出桌面要求：{error}")))?;
+    Ok(channel)
+}
+
+fn desktop_request(action: u8, bytes: &[u8]) -> Result<(), (u8, String)> {
+    let mut channel = desktop_channel(action, bytes)?;
+    let mut reply = [0u8; 1];
+    match channel.read_exact(&mut reply) {
+        Ok(()) if reply[0] == 0 => Ok(()),
+        Ok(()) if reply[0] == 3 => Err((
+            3,
+            if action == b'u' {
+                "目前的 Chrome 套件或工作階段尚未提供網址開啟功能"
+            } else {
+                "請先安裝媒體播放執行元件（agenticos-media）"
+            }
+            .into(),
+        )),
+        Ok(_) => Err((4, "桌面忙碌、已鎖定或無法開啟這個項目".into())),
+        Err(error) => Err((4, format!("桌面未確認開啟要求：{error}"))),
+    }
+}
+
+pub(super) fn terminal_directory(json: bool) -> anyhow::Result<()> {
+    use anyhow::{Context, ensure};
+    let mut socket = desktop_channel(b'w', &[])
+        .map_err(|(_, message)| anyhow::Error::msg(message))?;
+    let mut status = [0u8; 1];
+    socket.read_exact(&mut status).context("終端機未回報工作資料夾")?;
+    ensure!(status[0] == 0, "無法取得目前終端機分頁的工作資料夾");
+    let limit = libc::PATH_MAX as u64;
+    let mut bytes = Vec::new();
+    socket.take(limit + 1).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() as u64 <= limit, "工作資料夾回覆過長");
+    let bytes = bytes.strip_suffix(&[0]).context("工作資料夾回覆未完整")?;
+    ensure!(bytes.first() == Some(&b'/') && !bytes.contains(&0), "工作資料夾格式不符");
+    if json {
+        let path = Path::new(OsStr::from_bytes(bytes));
+        let path_hex = path.to_str().is_none().then(|| agenticos::monitor::process_location::hex_path(path));
+        println!("{}", serde_json::json!({"directory": path.to_string_lossy(), "path_hex": path_hex}));
+    } else {
+        let mut stdout = io::stdout().lock();
+        stdout.write_all(bytes)?;
+        stdout.write_all(b"\n")?;
+    }
+    Ok(())
+}
+
+pub(super) fn show_clipboard_history() -> anyhow::Result<()> {
+    desktop_request(b'c', &[]).map_err(|(_, error)| anyhow::Error::msg(error))
+}
+
+pub(super) fn capture(request: &[u8]) -> anyhow::Result<()> {
+    use anyhow::{Context, ensure};
+    let mut channel =
+        desktop_channel(b's', request).map_err(|(_, error)| anyhow::Error::msg(error))?;
+    channel.set_read_timeout(Some(Duration::from_secs(30)))?;
+    let mut status = [0u8; 1];
+    channel.read_exact(&mut status).context("桌面未回報截圖結果")?;
+    ensure!(status[0] == 0, "無法擷取畫面，請確認桌面狀態、擷取範圍與輸出路徑");
+    let limit = libc::PATH_MAX as u64;
+    let mut bytes = Vec::new();
+    channel.take(limit + 1).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() as u64 <= limit, "截圖路徑回覆過長");
+    let path = bytes.strip_suffix(&[0]).context("截圖路徑回覆未完整")?;
+    ensure!(path.first() == Some(&b'/') && !path.contains(&0), "截圖路徑格式不符");
+    let mut out = io::stdout().lock();
+    out.write_all(path)?;
+    out.write_all(b"\n")?;
+    Ok(())
+}
+
+pub(super) fn notification_mode(json: bool) -> anyhow::Result<()> {
+    use anyhow::{Context, ensure};
+    use chrono::{DateTime, Local, Utc};
+
+    let mut socket = desktop_channel(b'n', &[])
+        .map_err(|(_, error)| anyhow::Error::msg(error))?;
+    let mut status = [0u8; 1];
+    socket.read_exact(&mut status).context("桌面未回報通知模式")?;
+    ensure!(status[0] == 0, "目前無法取得桌面的通知模式");
+    let mut body = String::new();
+    socket.take(65).read_to_string(&mut body)?;
+    ensure!(body.len() <= 64, "通知模式回覆過長");
+    let line = body.strip_suffix('\n').context("通知模式回覆未完整")?;
+    let mut fields = line.split('\t');
+    let (mode, until) = match (fields.next(), fields.next(), fields.next(), fields.next()) {
+        (Some("v1"), Some("0"), Some("0"), None) => ("off", None),
+        (Some("v1"), Some("1"), Some("0"), None) => ("manual", None),
+        (Some("v1"), Some("2"), Some(stamp), None) => {
+            let time = stamp.parse::<i64>()?;
+            ensure!(time > 0, "通知模式的時間不符");
+            let date = DateTime::<Utc>::from_timestamp(time, 0).context("通知模式的時間不符")?;
+            ("until", Some(date))
+        }
+        _ => anyhow::bail!("通知模式回覆格式不符"),
+    };
+    if json {
+        println!("{}", serde_json::json!({
+            "enabled": mode != "off",
+            "mode": mode,
+            "until_unix_seconds": until.map(|date| date.timestamp()),
+        }));
+    } else if let Some(until) = until {
+        println!("勿擾至 {}", until.with_timezone(&Local).format("%Y-%m-%d %H:%M"));
+    } else {
+        println!("{}", if mode == "manual" { "勿擾" } else { "正常" });
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct DisplaySize {
+    width: u32,
+    height: u32,
+}
+
+#[derive(Serialize)]
+struct DisplayOutput<'a> {
+    resolution: DisplaySize,
+    bits_per_pixel: u32,
+    rotation_degrees: u32,
+    awake: bool,
+    interface: &'static str,
+    driver: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct Composition<'a> {
+    state: &'a str,
+    device_type: Option<&'a str>,
+    device_name: Option<&'a str>,
+    last_frame: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct DisplayStatus<'a> {
+    desktop_resolution: DisplaySize,
+    output: DisplayOutput<'a>,
+    composition: Composition<'a>,
+}
+
+fn parse_display_status(text: &str) -> anyhow::Result<DisplayStatus<'_>> {
+    use anyhow::{Context, ensure};
+    let line = text.strip_suffix('\n').context("畫面狀態回覆未完整")?;
+    let fields: Vec<_> = line.split('\t').collect();
+    let ["v1", w, h, dw, dh, bits, rotation, awake, state, kind, frame, device, driver] = fields.as_slice()
+    else {
+        anyhow::bail!("畫面狀態回覆格式不符");
+    };
+    ensure!(matches!(*state, "vulkan" | "software" | "starting" | "retrying")
+        && matches!(*kind, "integrated_gpu" | "discrete_gpu" | "virtual_gpu" | "cpu" | "unknown")
+        && matches!(*frame, "vulkan" | "software" | "none") && matches!(*awake, "0" | "1")
+        && !device.chars().any(char::is_control) && !driver.chars().any(char::is_control),
+        "畫面狀態回覆無效");
+    let desktop_resolution = DisplaySize { width: w.parse()?, height: h.parse()? };
+    let resolution = DisplaySize { width: dw.parse()?, height: dh.parse()? };
+    let rotation_degrees = rotation.parse()?;
+    let bits_per_pixel = bits.parse()?;
+    ensure!(desktop_resolution.width > 0 && desktop_resolution.height > 0
+        && resolution.width > 0 && resolution.height > 0 && bits_per_pixel > 0
+        && matches!(rotation_degrees, 0 | 90 | 180 | 270),
+        "桌面尚未取得有效的輸出資訊");
+    Ok(DisplayStatus {
+        desktop_resolution,
+        output: DisplayOutput {
+            resolution, bits_per_pixel, rotation_degrees, awake: *awake == "1",
+            interface: "fbdev", driver: (!driver.is_empty()).then_some(*driver),
+        },
+        composition: Composition {
+            state,
+            device_type: (*state == "vulkan").then_some(*kind),
+            device_name: (*state == "vulkan" && !device.is_empty()).then_some(*device),
+            last_frame: (*frame != "none").then_some(*frame),
+        },
+    })
+}
+
+pub(super) fn display_info(json: bool) -> anyhow::Result<()> {
+    use anyhow::{Context, ensure};
+    let mut channel = desktop_channel(b'i', &[]).map_err(|(_, error)| anyhow::Error::msg(error))?;
+    let mut reply = [0u8; 1];
+    channel.read_exact(&mut reply).context("桌面尚未回報顯示資訊")?;
+    ensure!(reply[0] == 0, "目前的桌面未提供顯示資訊");
+    let mut body = String::new();
+    channel.take(1025).read_to_string(&mut body)?;
+    ensure!(body.len() <= 1024, "顯示資訊超出回覆上限");
+    let status = parse_display_status(&body)?;
+    if json {
+        println!("{}", serde_json::to_string(&status)?);
+    } else {
+        let composition = match status.composition.state {
+            "starting" => "軟體合成，正在啟動 Vulkan",
+            "retrying" => "軟體合成，等待重新連線 Vulkan",
+            "vulkan" => match status.composition.device_type {
+                Some("integrated_gpu") => "Vulkan · 整合式 GPU",
+                Some("discrete_gpu") => "Vulkan · 獨立 GPU",
+                Some("virtual_gpu") => "Vulkan · 虛擬 GPU",
+                Some("cpu") => "Vulkan · CPU 驅動",
+                _ => "Vulkan · 裝置類型未知",
+            },
+            _ => "軟體合成",
+        };
+        println!("桌面解析度\t{} × {}", status.desktop_resolution.width, status.desktop_resolution.height);
+        println!("輸出解析度\t{} × {}\n色彩深度\t{} bpp\n旋轉\t{}°",
+            status.output.resolution.width, status.output.resolution.height, status.output.bits_per_pixel,
+            status.output.rotation_degrees);
+        println!("螢幕輸出\tfbdev {}", status.output.driver.unwrap_or(""));
+        println!("桌面合成器\t{composition}");
+        if let Some(device) = status.composition.device_name {
+            println!("Vulkan 裝置\t{device}");
+        }
+        if let Some(path) = status.composition.last_frame {
+            println!("上次畫面合成\t{}", if path == "vulkan" { "Vulkan" } else { "軟體合成" });
+        }
+    }
+    Ok(())
+}
+
+fn open(args: &[OsString]) -> Result<(), (u8, String)> {
+    let input = match args {
+        [option] if option == "--version" => {
+            println!(
+                "AgenticOS xdg-open {}",
+                include_str!("../../../VERSION").trim()
+            );
+            return Ok(());
+        }
+        [option] if option == "--help" || option == "--manual" => {
+            println!("{USAGE}");
+            return Ok(());
+        }
+        [input] if !input.as_bytes().starts_with(b"-") && !input.is_empty() => input,
+        [flag, input] if flag == "--" && !input.is_empty() => input,
+        _ => return Err((1, USAGE.into())),
+    };
+    if let Some(url) = input.to_str().and_then(|text| Url::parse(text).ok()) {
+        if url.scheme() != "file" {
+            if Path::new(input).exists() {
+                return open_file(Path::new(input));
+            }
+            let fallback = Path::new("/usr/bin/xdg-open");
+            if matches!(url.scheme(), "http" | "https") {
+                let result = desktop_request(b'u', url.as_str().as_bytes());
+                if !matches!(result, Err((3, _))) || !fallback.is_file() {
+                    return result;
+                }
+            }
+            // 若系統另有完整的 xdg-utils，將其他 URI 交給該工具。
+            let error = Command::new(fallback).arg(input).exec();
+            let status = if error.kind() == io::ErrorKind::NotFound {
+                3
+            } else {
+                4
+            };
+            return Err((status, format!("這個網址需要系統的網址處理程式：{error}")));
+        }
+        if url.query().is_some() || url.fragment().is_some() {
+            return Err((1, "file 網址不可帶查詢字串或片段".into()));
+        }
+        let path = url
+            .to_file_path()
+            .map_err(|_| (1, "請輸入本機的 file 網址".into()))?;
+        open_file(&path)
+    } else {
+        open_file(Path::new(input))
+    }
+}
+
+pub(super) fn run(args: Vec<OsString>) -> ! {
+    let status = match open(&args) {
+        Ok(()) => 0,
+        Err((status, error)) => {
+            eprintln!("xdg-open：{error}");
+            status
+        }
+    };
+    std::process::exit(i32::from(status));
+}
+
+pub(super) fn run_with(args: &[OsString]) -> ! {
+    let result = (|| {
+        let (handler, path) = match args {
+            [option] if option == "--help" => {
+                println!("{HANDLER_USAGE}");
+                return Ok(());
+            }
+            [handler, path] => (handler, Path::new(path)),
+            _ => return Err((1, HANDLER_USAGE.into())),
+        };
+        let handler = FileHandler::from_name(handler).ok_or_else(|| (1, HANDLER_USAGE.to_owned()))?;
+        let (path, choices) = file_handlers(path).map_err(|error| {
+            let status = if error.kind() == io::ErrorKind::NotFound {
+                2
+            } else {
+                4
+            };
+            (status, format!("無法讀取檔案：{error}"))
+        })?;
+        if !choices.contains(&handler) {
+            return Err((4, "這個應用程式無法開啟指定的檔案".into()));
+        }
+        desktop_request(handler.wire(), path.as_os_str().as_bytes())?;
+        let _ = recents::remember(&path);
+        Ok(())
+    })();
+    let status = match result {
+        Ok(()) => 0,
+        Err((status, error)) => {
+            eprintln!("agenticos --open-with：{error}");
+            status
+        }
+    };
+    std::process::exit(i32::from(status));
+}

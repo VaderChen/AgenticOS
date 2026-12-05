@@ -4,6 +4,7 @@
 void shell_draw_bar(int width, const char *clock, bool wireless, int network, int charge, int volume);
 void shell_bar_tap(int x, int width);
 bool shell_keyboard_hit(int x, int width);
+void shell_draw_locked_bar(int width);
 void shell_draw_menu(int height);
 void shell_menu_close(void);
 bool shell_menu_tap(int x, int y, int height);
@@ -11,6 +12,7 @@ bool shell_menu_key(unsigned key, bool down);
 void shell_settings_draw(enum WinId id, int width);
 void shell_settings_tap(enum WinId id, int x, int y, int width);
 void linux_open_panel(enum WinId id);
+void shell_launch_app(const char *id);
 enum { APP_DOCK_FRAME = 0x18 };
 void shell_dock_frame(const char *message);
 bool shell_dock_available(void);

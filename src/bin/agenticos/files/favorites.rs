@@ -10,10 +10,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const ITEM_LIMIT: usize = 32;
+pub(super) const ITEM_LIMIT: usize = 32;
 // 回覆連同每個捷徑的顯示名稱必須容納於桌面的檔案回覆緩衝區。
 const BYTE_LIMIT: usize = 60 * 1024;
-const PATH_LIMIT: usize = 4096;
+pub(super) const PATH_LIMIT: usize = 4096;
 
 pub(super) enum Change<'a> {
     Add(&'a Path),
@@ -21,11 +21,7 @@ pub(super) enum Change<'a> {
 }
 
 pub(super) fn run(change: Option<Change<'_>>, out: &mut impl Write, ui: bool) -> io::Result<()> {
-    let home = env::var_os("HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .ok_or(ErrorKind::NotFound)?;
-    let config = home.join(".config/agenticos");
+    let config = config_dir()?;
     let rows = match change {
         Some(change) => update(&config, change)?,
         None => load(&config.join("file-favorites"))?,
@@ -44,7 +40,15 @@ pub(super) fn run(change: Option<Change<'_>>, out: &mut impl Write, ui: bool) ->
     Ok(())
 }
 
-fn open_regular(path: &Path, create: bool) -> io::Result<File> {
+pub(super) fn config_dir() -> io::Result<PathBuf> {
+    env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .map(|home| home.join(".config/agenticos"))
+        .ok_or(ErrorKind::NotFound.into())
+}
+
+pub(super) fn open_regular(path: &Path, create: bool) -> io::Result<File> {
     let file = OpenOptions::new()
         .read(true)
         .write(create)
@@ -58,7 +62,7 @@ fn open_regular(path: &Path, create: bool) -> io::Result<File> {
     Ok(file)
 }
 
-fn decode(line: &str) -> Option<PathBuf> {
+pub(super) fn decode(line: &str) -> Option<PathBuf> {
     if line.len() % 2 != 0 || line.len() / 2 >= PATH_LIMIT {
         return None;
     }
@@ -76,7 +80,7 @@ fn decode(line: &str) -> Option<PathBuf> {
     path.is_absolute().then_some(path)
 }
 
-fn validate(rows: &[PathBuf]) -> io::Result<()> {
+pub(super) fn validate(rows: &[PathBuf]) -> io::Result<()> {
     let bytes = rows
         .iter()
         .map(|p| {
@@ -90,7 +94,7 @@ fn validate(rows: &[PathBuf]) -> io::Result<()> {
     Ok(())
 }
 
-fn load(path: &Path) -> io::Result<Vec<PathBuf>> {
+pub(super) fn load(path: &Path) -> io::Result<Vec<PathBuf>> {
     let file = match open_regular(path, false) {
         Ok(file) => file,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -116,12 +120,35 @@ fn load(path: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(rows)
 }
 
-fn update(dir: &Path, change: Change<'_>) -> io::Result<Vec<PathBuf>> {
+pub(super) fn with_lock<T>(
+    dir: &Path,
+    name: &str,
+    action: impl FnOnce(&Path) -> io::Result<T>,
+) -> io::Result<T> {
     fs::create_dir_all(dir)?;
-    let lock = open_regular(&dir.join("file-favorites.lock"), true)?;
+    let lock = open_regular(&dir.join(format!("{name}.lock")), true)?;
     flock(&lock, FlockOperation::LockExclusive)?;
-    let db = dir.join("file-favorites");
-    let mut rows = load(&db)?;
+    action(&dir.join(name))
+}
+
+pub(super) fn save(db: &Path, rows: &[PathBuf]) -> io::Result<()> {
+    validate(rows)?;
+    let dir = db.parent().ok_or(ErrorKind::InvalidInput)?;
+    let mut pending = tempfile::NamedTempFile::new_in(dir)?;
+    for path in rows {
+        writeln!(pending, "{}", hex(path.as_os_str()))?;
+    }
+    pending.as_file().sync_all()?;
+    pending.persist(db).map_err(|error| error.error)?;
+    File::open(dir)?.sync_all()
+}
+
+fn update(dir: &Path, change: Change<'_>) -> io::Result<Vec<PathBuf>> {
+    with_lock(dir, "file-favorites", |db| apply_change(db, change))
+}
+
+fn apply_change(db: &Path, change: Change<'_>) -> io::Result<Vec<PathBuf>> {
+    let mut rows = load(db)?;
     match change {
         Change::Add(path) => {
             let path = fs::canonicalize(path)?;
@@ -149,14 +176,7 @@ fn update(dir: &Path, change: Change<'_>) -> io::Result<Vec<PathBuf>> {
             }
         }
     }
-    validate(&rows)?;
-    let mut pending = tempfile::NamedTempFile::new_in(dir)?;
-    for path in &rows {
-        writeln!(pending, "{}", hex(path.as_os_str()))?;
-    }
-    pending.as_file().sync_all()?;
-    pending.persist(&db).map_err(|error| error.error)?;
-    File::open(dir)?.sync_all()?;
+    save(db, &rows)?;
     Ok(rows)
 }
 

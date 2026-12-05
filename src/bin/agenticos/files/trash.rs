@@ -9,6 +9,7 @@ use rustix::{
 };
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashMap,
     ffi::{OsStr, OsString},
     fs::{self, File},
     io::{self, ErrorKind, Read, Write},
@@ -477,6 +478,29 @@ pub(super) fn restore(key: &OsStr) -> io::Result<()> {
         .into_iter()
         .next()
         .ok_or(ErrorKind::NotFound)?;
+    restore_item(&trash, item)
+}
+
+pub(super) fn restore_batch(keys: &[OsString]) -> io::Result<Vec<(usize, ErrorKind)>> {
+    let trash = locations()?;
+    let mut items: HashMap<_, _> = collect(&trash, None)?
+        .into_iter()
+        .map(|item| (OsString::from(&item.key), item))
+        .collect();
+    let mut failures = Vec::new();
+    for (index, key) in keys.iter().enumerate() {
+        let result = items
+            .remove(key)
+            .ok_or_else(|| ErrorKind::NotFound.into())
+            .and_then(|item| restore_item(&trash, item));
+        if let Err(error) = result {
+            failures.push((index, error.kind()));
+        }
+    }
+    Ok(failures)
+}
+
+fn restore_item(trash: &[Trash], item: Item) -> io::Result<()> {
     let directory = &trash[item.trash];
     let _lock = directory.lock()?;
     let staging = if item.staged {

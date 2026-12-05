@@ -2,11 +2,37 @@ use crate::store::{Desktop, null_default};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+};
+pub mod inspection;
 
 type Labels = BTreeMap<String, String>;
 pub(crate) const DOCK_APP_LIMIT: usize = 6;
 pub(crate) const CATALOG_WINDOW: usize = 40;
+pub const MANIFEST_LIMIT: usize = 32768;
+
+pub fn bundled_apps(root: &Path) -> Result<Vec<(Manifest, Option<PathBuf>)>> {
+    let mut manifests: Vec<_> = crate::games::bundled()?
+        .into_iter()
+        .map(|manifest| (manifest, None))
+        .collect();
+    manifests.push((crate::document_editor::manifest()?, None));
+    for entry in fs::read_dir(root.join("apps"))? {
+        let path = Path::new("apps").join(entry?.file_name());
+        if path.extension().is_some_and(|ext| ext == "aosapp") {
+            manifests.push((parse(&fs::read_to_string(root.join(&path))?)?, Some(path)));
+        }
+    }
+    manifests.sort_unstable_by(|(first, _), (second, _)| first.id.cmp(&second.id));
+    ensure!(
+        manifests.windows(2).all(|pair| pair[0].0.id != pair[1].0.id),
+        "已有相同識別碼的內建應用程式"
+    );
+    Ok(manifests)
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -125,7 +151,29 @@ pub enum AppView {
     Vulkan {
         vertices: Vec<[f32; 6]>,
     },
+    System {
+        panel: SystemPanel,
+    },
 }
+#[derive(PartialEq, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SystemPanel {
+    Video,
+    Player,
+}
+
+pub(crate) const H3_VIDEO_ID: &str = "media.h3-video";
+pub(crate) const MEDIA_PLAYER_ID: &str = "media.player";
+
+impl SystemPanel {
+    pub(crate) fn app_id(&self) -> &'static str {
+        match self {
+            Self::Video => H3_VIDEO_ID,
+            Self::Player => MEDIA_PLAYER_ID,
+        }
+    }
+}
+
 impl AppView {
     pub fn validate(&self) -> Result<()> {
         match self {
@@ -147,6 +195,7 @@ impl AppView {
                     "invalid_scene"
                 );
             }
+            Self::System { .. } => {}
         }
         Ok(())
     }
@@ -194,7 +243,7 @@ fn number(s: &str) -> Result<i64> {
     Ok(s.parse()?)
 }
 pub fn parse(raw: &str) -> Result<Manifest> {
-    ensure!(raw.len() <= 32768, "invalid_manifest");
+    ensure!(raw.len() <= MANIFEST_LIMIT, "invalid_manifest");
     let m: Manifest = serde_json::from_str(raw).context("invalid_manifest")?;
     ensure!(
         m.format == 1
@@ -208,6 +257,12 @@ pub fn parse(raw: &str) -> Result<Manifest> {
     );
     if let Some(view) = &m.view {
         view.validate()?;
+        if let AppView::System { panel } = view {
+            ensure!(
+                m.id == panel.app_id() && m.fields.is_empty() && m.actions.is_empty(),
+                "invalid_manifest"
+            );
+        }
     }
     let mut fields = BTreeMap::new();
     for f in &m.fields {

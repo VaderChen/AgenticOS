@@ -1,4 +1,4 @@
-use super::proc_entries::parse_pid;
+use super::proc_entries::{parse_pid, start_ticks};
 use anyhow::{Context, Result, ensure};
 use rustix::fs::{Mode, OFlags, openat};
 use serde::Serialize;
@@ -29,6 +29,7 @@ const FIELDS: &[(&str, &str, &str)] = &[
 #[derive(Serialize)]
 pub struct Breakdown {
     pub pid: u32,
+    pub start_ticks: u64,
     pub source: &'static str,
     pub kib: BTreeMap<&'static str, u64>,
 }
@@ -39,6 +40,16 @@ impl Breakdown {
             .iter()
             .filter_map(|&(_, key, label)| self.kib.get(key).map(|&n| (label, n)))
     }
+
+    pub fn metrics(&self) -> impl Iterator<Item = (&'static str, u64)> + '_ {
+        FIELDS
+            .iter()
+            .filter_map(|&(_, key, _)| self.kib.get(key).map(|&n| (key, n)))
+    }
+}
+
+pub fn available(procfs: &std::path::Path) -> bool {
+    procfs.join("self/smaps_rollup").is_file() || procfs.join("self/smaps").is_file()
 }
 
 fn totals(mut reader: impl BufRead) -> Result<BTreeMap<&'static str, u64>> {
@@ -79,7 +90,7 @@ fn totals(mut reader: impl BufRead) -> Result<BTreeMap<&'static str, u64>> {
     Ok(values)
 }
 
-fn read_directory(pid: u32, dir: &File) -> Result<Breakdown> {
+fn read_directory(pid: u32, start_ticks: u64, dir: &File) -> Result<Breakdown> {
     let flags = OFlags::RDONLY | OFlags::CLOEXEC;
     let (source, file) = match openat(dir, c"smaps_rollup", flags, Mode::empty()) {
         Ok(file) => ("smaps_rollup", file),
@@ -88,16 +99,25 @@ fn read_directory(pid: u32, dir: &File) -> Result<Breakdown> {
     };
     Ok(Breakdown {
         pid,
+        start_ticks,
         source,
         kib: totals(BufReader::new(File::from(file)))?,
     })
 }
 
-pub fn read(raw: &str) -> Result<Breakdown> {
+pub fn read_for(raw: &str, expected: Option<u64>) -> Result<Breakdown> {
     let pid = parse_pid(raw)?;
     let dir = File::open(format!("/proc/{pid}"))
         .with_context(|| format!("無法開啟 PID {pid} 的程序目錄"))?;
-    read_directory(pid, &dir).with_context(|| format!("無法讀取 PID {pid} 的記憶體分類"))
+    let started = start_ticks(&dir, c"stat")?;
+    if expected.is_some_and(|expected| expected != started) {
+        return Err(rustix::io::Errno::STALE).context("程序啟動時間已變更");
+    }
+    let report = read_directory(pid, started, &dir);
+    if start_ticks(&dir, c"stat")? != started {
+        return Err(rustix::io::Errno::STALE).context("程序啟動時間已變更");
+    }
+    report.with_context(|| format!("無法讀取 PID {pid} 的記憶體分類"))
 }
 
 #[cfg(test)]
@@ -116,7 +136,7 @@ mod tests {
         );
         maps.extend_from_slice(b"2000-3000 rw-p 0 00:00 0\nRss: 14 kB\nPss: 10 kB\nPrivate_Clean: 3 kB\nPrivate_Dirty: 6 kB\nSwap: 3 kB\n");
         fs::write(temp.path().join("smaps"), maps)?;
-        let older = read_directory(91, &dir)?;
+        let older = read_directory(91, 42, &dir)?;
         assert_eq!(older.source, "smaps");
         assert_eq!(older.kib["mem"], 23);
         assert_eq!(older.kib["pss"], 17);
@@ -128,16 +148,16 @@ mod tests {
             temp.path().join("smaps_rollup"),
             b"Rss: 11 kB\nPss: 8 kB\nPss_Shmen: 5 kB\nPss_Shmem: 0 kB\n",
         )?;
-        let modern = read_directory(91, &dir)?;
+        let modern = read_directory(91, 42, &dir)?;
         assert_eq!(modern.source, "smaps_rollup");
         assert_eq!(modern.kib.len(), 3);
         assert_eq!(modern.kib["pss_shmem"], 0);
         assert_eq!(modern.kib["mem"], 11);
         fs::write(temp.path().join("smaps_rollup"), b"Rss: 6 pages\n")?;
-        assert!(read_directory(91, &dir).is_err());
+        assert!(read_directory(91, 42, &dir).is_err());
         fs::remove_file(temp.path().join("smaps_rollup"))?;
         fs::write(temp.path().join("smaps"), b"")?;
-        assert!(read_directory(91, &dir).is_err());
+        assert!(read_directory(91, 42, &dir).is_err());
         Ok(())
     }
 
@@ -147,7 +167,8 @@ mod tests {
         for at in (0..pages.len()).step_by(4096) {
             pages[at] = 1;
         }
-        let mem = read(&std::process::id().to_string())?;
+        let pid = std::process::id().to_string();
+        let mem = read_for(&pid, None)?;
         assert!(mem.kib["mem"] >= 4096 && mem.kib["private_dirty"] >= 4096);
         assert!(mem.kib["pss"] > 0 && mem.kib["pss"] <= mem.kib["mem"]);
         assert_eq!(
@@ -160,8 +181,14 @@ mod tests {
         );
         std::hint::black_box(pages);
         for pid in ["0", "../1", "-1", "+1", "2147483648"] {
-            assert!(read(pid).is_err());
+            assert!(read_for(pid, None).is_err());
         }
+        assert_eq!(read_for(&pid, Some(mem.start_ticks))?.start_ticks, mem.start_ticks);
+        let stale = match read_for(&pid, Some(mem.start_ticks+1)) {
+            Ok(_) => panic!("接受了舊的程序啟動時間"),
+            Err(error) => error,
+        };
+        assert_eq!(stale.downcast_ref::<rustix::io::Errno>(), Some(&rustix::io::Errno::STALE));
         Ok(())
     }
 }

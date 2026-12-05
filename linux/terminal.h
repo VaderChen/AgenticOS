@@ -2,7 +2,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-enum { TERMINAL_TAB_STRIP = 38, TERMINAL_TABS = 8, TERMINAL_POLL_FDS = TERMINAL_TABS+1 };
+enum { TERMINAL_TAB_STRIP = 38, TERMINAL_TABS = 8, TERMINAL_POLL_FDS = TERMINAL_TABS+2 };
 struct pollfd;
 int terminal_fd(bool vault);
 size_t terminal_waiters(struct pollfd *waiters);
@@ -15,15 +15,29 @@ bool terminal_editor_running(uint64_t session);
 void terminal_close(bool vault), terminal_poll(void);
 void terminal_draw(bool vault, int w, int h);
 void terminal_scroll(bool vault, int delta), terminal_interrupt(bool vault);
+bool terminal_scroll_press(int x,int y,int w,int h);
+bool terminal_scroll_motion(int y,int w,int h,bool down);
+void terminal_scroll_cancel(void);
+void terminal_scroll_hover(int x,int y,int w,int h);
+void terminal_scroll_tick(uint64_t now);
 void terminal_key(unsigned key, bool shift, bool control, bool alt);
 bool terminal_tab_key(unsigned key, bool open_close, bool switch_tab);
 bool terminal_tab_tap(int x, int y, int width);
+bool terminal_tab_context(int x, int y, int width);
+bool terminal_can_use_directory(void);
+bool terminal_working_directory(char *path, size_t capacity);
+void terminal_directory_action(bool duplicate);
+bool terminal_directory_tap(int x, int y, int width, int height);
 void terminal_find_open(void), terminal_find_close(void), terminal_find_move(int direction);
 char *terminal_find_editor(void);
 bool terminal_find_tap(int x, int y, int width, int height);
 bool terminal_find_field(int x, int y, int width, int height);
 void terminal_bytes(bool vault, const char *s);
+void terminal_paste(const char *text);
 void terminal_select(int x, int y, int height);
 bool terminal_select_motion(int x, int y, bool down);
 bool terminal_has_selection(void);
 bool terminal_copy_selection(char *text, size_t capacity);
+bool terminal_can_export(bool selection);
+void terminal_export(bool selection);
+bool terminal_export_tap(int x, int y, int width, int height);

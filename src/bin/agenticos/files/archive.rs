@@ -1,7 +1,9 @@
 //! ZIP 內容在同一掛載點準備完成，最後才公開檔名。
 use super::{
-    PAGE, hex, label,
-    transfer::{fd_path, name_with_suffix, open_dir, open_parent},
+    PAGE, SELECTION_LIMIT, hex, label,
+    transfer::{Event, fd_path, name_with_suffix, open_dir, open_parent},
+    transfer_progress::Progress,
+    validate_batch_names, validate_file_names,
 };
 use chrono::{Datelike, Local, TimeZone, Timelike};
 use rustix::{
@@ -165,10 +167,38 @@ struct Pack {
     writer: ZipWriter<File>,
     ancestors: Vec<FileId>,
     count: usize,
+    buffer: Option<Box<[u8]>>,
 }
 
 impl Pack {
-    fn add(&mut self, source: &OwnedFd, path: &Path) -> io::Result<()> {
+    fn copy_file(&mut self, mut input: File, progress: &mut Progress<'_>) -> io::Result<()> {
+        let Some(observer) = progress.observer() else {
+            io::copy(&mut input, &mut self.writer)?;
+            return Ok(());
+        };
+        let buffer = self
+            .buffer
+            .get_or_insert_with(|| vec![0; 64 * 1024].into_boxed_slice());
+        loop {
+            let count = match input.read(buffer) {
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                result => result?,
+            };
+            if count == 0 {
+                return Ok(());
+            }
+            self.writer.write_all(&buffer[..count])?;
+            observer.update(Event::Copied(count as u64))?;
+        }
+    }
+
+    fn add(
+        &mut self,
+        source: &OwnedFd,
+        path: &Path,
+        progress: &mut Progress<'_>,
+    ) -> io::Result<()> {
+        progress.observe(Event::Checkpoint)?;
         self.count += 1;
         if self.count > MAX_ENTRIES
             || self.ancestors.len() >= MAX_DEPTH
@@ -190,15 +220,17 @@ impl Pack {
         }
         let stat_result = match FileType::from_raw_mode(stat.st_mode) {
             FileType::RegularFile => {
-                let mut input = File::open(fd_path(source))?;
+                if self.ancestors.is_empty() {
+                    progress.observe(Event::RootSize(stat.st_size as u64))?;
+                }
+                let input = File::open(fd_path(source))?;
                 self.writer
                     .start_file(
                         name,
                         options.compression_method(CompressionMethod::Deflated),
                     )
                     .map_err(zip_error)?;
-                io::copy(&mut input, &mut self.writer)?;
-                Ok(())
+                self.copy_file(input, progress)
             }
             FileType::Directory => {
                 let id = (stat.st_dev, stat.st_ino);
@@ -222,7 +254,7 @@ impl Pack {
                         continue;
                     }
                     let fd = openat(source, child.file_name(), ENTRY_FLAGS, Mode::empty())?;
-                    self.add(&fd, &path.join(OsStr::from_bytes(bytes)))?;
+                    self.add(&fd, &path.join(OsStr::from_bytes(bytes)), progress)?;
                 }
                 self.ancestors.pop();
                 Ok(())
@@ -263,8 +295,7 @@ fn publish(
     dir: &OwnedFd,
     name: &OsStr,
     ext: &OsStr,
-    out: &mut impl Write,
-) -> io::Result<()> {
+) -> io::Result<(char, OsString)> {
     let stat = fs::statat(stage, from, AtFlags::SYMLINK_NOFOLLOW)?;
     let kind = if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
         'd'
@@ -274,7 +305,7 @@ fn publish(
     for attempt in 1..=1000 {
         let target = numbered(name, ext, attempt);
         match renameat_with(stage, from, dir, &target, RenameFlags::NOREPLACE) {
-            Ok(()) => return writeln!(out, "A\t{kind}\t{}\t{}", hex(&target), label(&target)),
+            Ok(()) => return Ok((kind, target)),
             Err(Errno::EXIST) => continue,
             Err(error) => return Err(error.into()),
         }
@@ -282,28 +313,92 @@ fn publish(
     Err(ErrorKind::AlreadyExists.into())
 }
 
-pub(super) fn pack(path: &Path, out: &mut impl Write) -> io::Result<()> {
-    let (dir, name) = open_parent(path)?;
-    let entry = openat(&dir, name, ENTRY_FLAGS, Mode::empty())?;
+fn report((kind, target): (char, OsString), out: &mut impl Write) -> io::Result<()> {
+    writeln!(out, "A\t{kind}\t{}\t{}", hex(&target), label(&target))
+}
+
+fn pack_entries(
+    dir: &OwnedFd,
+    names: &[impl AsRef<OsStr>],
+    progress: &mut Progress<'_>,
+) -> io::Result<(char, OsString)> {
+    progress.observe(Event::Checkpoint)?;
+    let base = match names {
+        [] => return Err(ErrorKind::InvalidInput.into()),
+        [name] => name.as_ref(),
+        _ => OsStr::new("Archive"),
+    };
     let stage = tempfile::Builder::new()
         .prefix(".agenticos-archive-")
-        .tempdir_in(fd_path(&dir))?;
+        .tempdir_in(fd_path(dir))?;
     let stage_fd = open_dir(stage.path())?;
     let mut pack = Pack {
         writer: ZipWriter::new(File::create(stage.path().join("item"))?),
         ancestors: Vec::new(),
         count: 0,
+        buffer: None,
     };
-    pack.add(&entry, Path::new(name))?;
+    for name in names {
+        let name = name.as_ref();
+        let entry = openat(dir, name, ENTRY_FLAGS, Mode::empty())?;
+        pack.add(&entry, Path::new(name), progress)?;
+        progress.completed += 1;
+        progress.observe(Event::Checkpoint)?;
+    }
     pack.writer.finish().map_err(zip_error)?.sync_all()?;
-    publish(
-        &stage_fd,
-        OsStr::new("item"),
-        &dir,
-        name,
-        OsStr::new(".zip"),
-        out,
-    )
+    progress.observe(Event::Checkpoint)?;
+    publish(&stage_fd, OsStr::new("item"), dir, base, OsStr::new(".zip"))
+}
+
+pub(super) fn pack(path: &Path, out: &mut impl Write) -> io::Result<()> {
+    let (dir, name) = open_parent(path)?;
+    let result = pack_entries(&dir, &[name], &mut Progress::start(out, true, 1)?)?;
+    report(result, out)
+}
+
+pub(super) fn pack_set(
+    directory: &Path,
+    names: &[OsString],
+    out: &mut impl Write,
+) -> io::Result<()> {
+    validate_batch_names(directory, names)?;
+    let dir = open_dir(directory)?;
+    let result = pack_entries(&dir, names, &mut Progress::start(out, true, names.len())?)?;
+    report(result, out)
+}
+
+pub(super) fn pack_cli(paths: &[OsString], out: &mut impl Write) -> io::Result<()> {
+    let Some((first, rest)) = paths
+        .split_first()
+        .filter(|_| paths.len() <= SELECTION_LIMIT)
+    else {
+        return Err(ErrorKind::InvalidInput.into());
+    };
+    let first = Path::new(first);
+    let (directory, name) = open_parent(first)?;
+    let stat = fstat(&directory)?;
+    let mut names = Vec::with_capacity(paths.len());
+    names.push(name);
+    for path in rest {
+        let (parent, name) = open_parent(Path::new(path))?;
+        let other = fstat(&parent)?;
+        if (other.st_dev, other.st_ino) != (stat.st_dev, stat.st_ino) {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "請指定同一資料夾中的項目",
+            ));
+        }
+        names.push(name);
+    }
+    validate_file_names(&names)?;
+    let (_, name) = pack_entries(
+        &directory,
+        &names,
+        &mut Progress::start(out, false, names.len())?,
+    )?;
+    let target = first.with_file_name(name);
+    out.write_all(target.as_os_str().as_bytes())?;
+    out.write_all(b"\n")
 }
 
 fn entry_path(name: &str) -> io::Result<PathBuf> {
@@ -438,15 +533,14 @@ pub(super) fn unpack(path: &Path, out: &mut impl Write) -> io::Result<()> {
             } else {
                 &name
             };
-            return publish(&open_dir(&root)?, &name, &dir, base, &extension, out);
+            return report(
+                publish(&open_dir(&root)?, &name, &dir, base, &extension)?,
+                out,
+            );
         }
     }
-    publish(
-        &stage_fd,
-        OsStr::new("item"),
-        &dir,
-        base,
-        OsStr::new(""),
+    report(
+        publish(&stage_fd, OsStr::new("item"), &dir, base, OsStr::new(""))?,
         out,
     )
 }
@@ -490,6 +584,53 @@ mod tests {
             PathBuf::from("../報告.txt")
         );
         assert_eq!(fs::read_to_string(source.join("報告.txt"))?, "測試資料");
+        Ok(())
+    }
+
+    #[test]
+    fn zip_selection_keeps_both_roots_and_discarded_work_is_private() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let first = root.join("筆記.txt");
+        let folder = root.join("資料");
+        fs::create_dir(&folder)?;
+        fs::write(&first, "筆記")?;
+        fs::write(folder.join("附件.txt"), "附件")?;
+        fs::write(root.join("Archive.zip"), "既有檔案")?;
+
+        let mut out = Vec::new();
+        pack_cli(
+            &[
+                first.clone().into_os_string(),
+                folder.join("../資料").into_os_string(),
+            ],
+            &mut out,
+        )?;
+        let zip = root.join("Archive 2.zip");
+        assert_eq!(out.strip_suffix(b"\n").unwrap(), zip.as_os_str().as_bytes());
+        assert_eq!(fs::read_to_string(root.join("Archive.zip"))?, "既有檔案");
+        unpack(&zip, &mut Vec::new())?;
+        assert_eq!(fs::read_to_string(root.join("Archive 2/筆記.txt"))?, "筆記");
+        assert_eq!(
+            fs::read_to_string(root.join("Archive 2/資料/附件.txt"))?,
+            "附件"
+        );
+
+        for selection in [
+            vec![
+                first.clone().into_os_string(),
+                folder.join("附件.txt").into_os_string(),
+            ],
+            vec![first.clone().into_os_string(), first.into_os_string()],
+            vec![
+                folder.into_os_string(),
+                root.join("遺失.txt").into_os_string(),
+            ],
+        ] {
+            let before = fs::read_dir(root)?.count();
+            assert!(pack_cli(&selection, &mut Vec::new()).is_err());
+            assert_eq!(before, fs::read_dir(root)?.count());
+        }
         Ok(())
     }
 

@@ -7,7 +7,11 @@
 #include <assert.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <pthread.h>
+#include <sched.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
 #include <time.h>
 
 enum { WIDTH = 960, HEIGHT = 600, DESKTOP_HEIGHT = HEIGHT-LINUX_STATUS_HEIGHT };
@@ -229,8 +233,180 @@ static void verify_locations(void) {
   finish();
 }
 
+enum { THREAD_COUNT = 36 };
+static pthread_barrier_t workers;
+static unsigned tids[THREAD_COUNT];
+static int worker_cpu, worker_nice;
+
+static void rendezvous(void) {
+  int result = pthread_barrier_wait(&workers);
+  assert(!result || result == PTHREAD_BARRIER_SERIAL_THREAD);
+}
+
+static void *worker(void *index) {
+  size_t i = *(size_t *)index;
+  char name[16];
+  snprintf(name,sizeof name,"worker-%02u",(unsigned)i);
+  assert(!prctl(PR_SET_NAME,i ? name : "a\tb",0,0,0));
+  tids[i] = (unsigned)syscall(SYS_gettid);
+  if (!i) {
+    cpu_set_t cpus;
+    assert(!sched_getaffinity(0,sizeof cpus,&cpus));
+    for (worker_cpu = 0; worker_cpu < CPU_SETSIZE && !CPU_ISSET(worker_cpu,&cpus); ++worker_cpu) {}
+    assert(worker_cpu < CPU_SETSIZE);
+    CPU_ZERO(&cpus);
+    CPU_SET(worker_cpu,&cpus);
+    assert(!sched_setaffinity(0,sizeof cpus,&cpus));
+    errno = 0;
+    worker_nice = getpriority(PRIO_PROCESS,0);
+    assert(!errno);
+    worker_nice = worker_nice < 15 ? worker_nice+4 : 19;
+    assert(!setpriority(PRIO_PROCESS,0,worker_nice));
+  }
+  rendezvous();
+  rendezvous();
+  return NULL;
+}
+
+static void verify_narrow_threads(int left) {
+  const struct Window *window = window_get(WIN_MONITOR);
+  int original = window->w, y = window->y+128;
+  assert(windows_press(window->x+original-1,y,NULL));
+  assert(windows_move(window->x+window->min_w-1,y,false));
+  assert(window->w == window->min_w);
+  int right = window->w-4-15;
+  const char *capture = getenv("AOS_PROC_NARROW_SCREENSHOT");
+  for (unsigned language = 0; language < UI_LANGUAGE_COUNT; ++language) {
+    desktop_set_language(language);
+    char name[PATH_MAX];
+    if (capture) snprintf(name,sizeof name,"%s-%u.ppm",capture,language);
+    draw(capture ? name : NULL);
+    struct ControlRect tab = resource_button(left,right,RESOURCE_THREADS);
+    assert(tab.x+tab.w <= right && text_width(tr(T_proc_threads))+10 <= tab.w);
+    tap(tab.x+tab.w/2,tab.y+tab.h/2);
+    assert(resources.page == RESOURCE_THREADS);
+  }
+  desktop_set_language(1);
+  assert(windows_press(window->x+window->w-1,y,NULL));
+  assert(windows_move(window->x+original-1,y,false) && window->w == original);
+}
+
+static void verify_threads(int left,int right) {
+  assert(resources.threads);
+  pthread_t pool[THREAD_COUNT];
+  size_t index[THREAD_COUNT];
+  assert(!pthread_barrier_init(&workers,NULL,THREAD_COUNT+1));
+  for (size_t i = 0; i < THREAD_COUNT; ++i) {
+    index[i] = i;
+    assert(!pthread_create(&pool[i],NULL,worker,&index[i]));
+  }
+  rendezvous();
+  struct ControlRect tab = resource_button(left,right,RESOURCE_THREADS);
+  tap(tab.x+18,tab.y+15);
+  assert(resources.page == RESOURCE_THREADS && process_view_resources_pending());
+  finish();
+  assert(resources.count == THREAD_COUNT+1 && !resources.notice);
+  for (size_t i = 0; i < THREAD_COUNT; ++i) {
+    char name[16];
+    snprintf(name,sizeof name,"worker-%02u",(unsigned)i);
+    bool present = false;
+    for (size_t j = 0; j < resources.count; ++j) {
+      const struct ResourceRow *row = &resources.rows[j];
+      if (row->id == tids[i] && !strcmp(row->title,i ? name : "a b")) {
+        assert(row->thread_state && *row->cpu_seconds && *row->last_cpu);
+        present = true;
+      }
+    }
+    assert(present);
+  }
+  assert(resources.runtime);
+  size_t selected = 0;
+  while (selected < resources.count && resources.rows[selected].id != tids[0]) ++selected;
+  assert(selected < resources.count && resources.rows[selected].stamped);
+  draw(NULL);
+  const struct Window *window = window_get(WIN_MONITOR);
+  int height = window->h-40;
+  process_view_scroll_to(selected,height);
+  struct ListView rows = resource_rows(left,right,height);
+  struct ControlRect entry = list_view_row(rows,(int)(selected-resources.first));
+  tap(entry.x+16,entry.y+16);
+  assert(resources.page == RESOURCE_RUNTIME && resources.thread == tids[0]);
+  finish();
+  char expected_cpu[16], expected_nice[16];
+  snprintf(expected_cpu,sizeof expected_cpu,"%d",worker_cpu);
+  snprintf(expected_nice,sizeof expected_nice,"%d",worker_nice);
+  bool cpu = false, nice = false;
+  for (size_t i = 0; i < resources.count; ++i) {
+    struct ResourceRow *row = &resources.rows[i];
+    assert(row->kind != 'Q');
+    if (!strcmp(row->title,"cpuset")) cpu = !strcmp(row->address,expected_cpu);
+    if (!strcmp(row->title,"nice")) nice = !strcmp(row->address,expected_nice);
+  }
+  assert(cpu && nice && !resources.notice);
+  key(KEY_F5);
+  finish();
+  assert(resources.thread == tids[0] && !resources.notice);
+  key(KEY_ESCAPE);
+  finish();
+  assert(resources.page == RESOURCE_THREADS && resources.selected < resources.count &&
+         resources.rows[resources.selected].id == tids[0]);
+
+  struct ControlRect runtime = resource_button(left,right,RESOURCE_RUNTIME);
+  tap(runtime.x+8,runtime.y+8);
+  finish();
+  assert(resources.page == RESOURCE_RUNTIME && !resources.thread && !resources.notice);
+  bool files_limit = false;
+  for (size_t i = 0; i < resources.count; ++i) {
+    struct ResourceRow *row = &resources.rows[i];
+    if (row->kind == 'Q' && !strcmp(row->title,"Max open files"))
+      files_limit = !strncmp(row->address,"512\t",4);
+  }
+  assert(files_limit);
+  draw(getenv("AOS_PROC_RUNTIME_SCREENSHOT"));
+  if (getenv("AOS_PROC_LIMITS_SCREENSHOT")) {
+    size_t row = 0;
+    while (row < resources.count && strcmp(resources.rows[row].title,"limits")) ++row;
+    assert(row < resources.count);
+    process_view_scroll_to(row,height);
+    draw(getenv("AOS_PROC_LIMITS_SCREENSHOT"));
+  }
+  key(KEY_LEFT);
+  finish();
+  assert(resources.page == RESOURCE_THREADS);
+  draw(getenv("AOS_PROC_THREADS_SCREENSHOT"));
+  verify_narrow_threads(left);
+  key(KEY_END);
+  assert(resources.first > 0);
+  selected = 0;
+  while (selected < resources.count && resources.rows[selected].id != tids[0]) ++selected;
+  assert(selected < resources.count);
+  open_thread_resource(selected);
+  finish();
+  assert(resources.thread == tids[0] && !resources.notice);
+  rendezvous();
+  for (size_t i = 0; i < THREAD_COUNT; ++i) assert(!pthread_join(pool[i],NULL));
+  assert(!pthread_barrier_destroy(&workers));
+  key(KEY_F5);
+  finish();
+  assert(resources.thread == tids[0] && resources.notice == T_proc_thread_gone && !resources.count);
+  key(KEY_ESCAPE);
+  assert(resources.page == RESOURCE_THREADS && process_view_resources_pending());
+  finish();
+  assert(resources.count == 1 && resources.rows[0].id == (unsigned)getpid());
+  key(KEY_LEFT);
+  assert(resources.page == RESOURCE_LOCATIONS);
+  finish();
+  key(KEY_LEFT);
+  assert(resources.page == RESOURCE_SOCKETS);
+  finish();
+}
+
 int main(int argc,char **argv) {
   assert(argc == 2 && getuid() != 0 && linux_font_load("/fonts") >= 2);
+  struct rlimit limit;
+  assert(!getrlimit(RLIMIT_NOFILE,&limit) && limit.rlim_max >= 512);
+  limit.rlim_cur = 512;
+  assert(!setrlimit(RLIMIT_NOFILE,&limit));
   assert(!prctl(PR_SET_NAME,"日 desktop",0,0,0));
   int handle[40];
   for (size_t i = 0; i < sizeof handle/sizeof *handle; ++i) {
@@ -284,7 +460,7 @@ int main(int argc,char **argv) {
   for (size_t i = 0; i < sizeof handle/sizeof *handle; ++i) {
     bool present = false;
     for (size_t j = 0; j < resources.count; ++j)
-      if (resources.rows[j].fd == (unsigned)handle[i] && !strcmp(resources.rows[j].title,argv[1]))
+      if (resources.rows[j].id == (unsigned)handle[i] && !strcmp(resources.rows[j].title,argv[1]))
         present = true;
     assert(present);
   }
@@ -296,11 +472,12 @@ int main(int argc,char **argv) {
   finish();
   bool present = false;
   for (size_t j = 0; j < resources.count; ++j)
-    if (resources.rows[j].fd == (unsigned)listener && !strcmp(resources.rows[j].title,"TCP  LISTEN") &&
+    if (resources.rows[j].id == (unsigned)listener && !strcmp(resources.rows[j].title,"TCP  LISTEN") &&
         !strcmp(resources.rows[j].address,address)) present = true;
   assert(present);
   draw(getenv("AOS_PROC_SOCKETS_SCREENSHOT"));
   verify_locations();
+  verify_threads(left,right);
 
   key(KEY_F5);
   assert(resources.page == RESOURCE_SOCKETS && process_view_resources_pending());
@@ -318,5 +495,5 @@ int main(int argc,char **argv) {
   window_close(WIN_MONITOR);
   assert(!tree.nodes && !tree.collapsed && !tree.enabled);
   assert(!process_view_resources_pending());
-  puts("程序搜尋、系統輸入法、剪貼簿、執行位置、檔案管理器、通訊端、捲動與返回詳情均通過。");
+  puts("程序搜尋、系統輸入法、剪貼簿、執行位置、檔案管理器、通訊端、執行緒分批載入、更新、捲動與返回詳情均通過。");
 }

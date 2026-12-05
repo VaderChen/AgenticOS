@@ -1,11 +1,15 @@
+#define _GNU_SOURCE
 #include "app-view.h"
+#include "app-document.h"
 #include "../kernel/kernel.h"
 #include "graphics/client.h"
 #include "strings.h"
 #include "surface.h"
+#include "text-editor.h"
 #include "webview/client.h"
 #include "webview/protocol.h"
 #include "windows.h"
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,8 +19,33 @@ static struct Vertex vertices[384];
 static unsigned count, width, height;
 static uint32_t *scene;
 static bool is_web, shift, next_game, game_enabled;
+static bool next_document, document_enabled, document_closing;
+static bool editor_drag;
+static char *pending_view;
+static char pending_kind;
+static struct DocumentOpen {
+  char path[PATH_MAX];
+  bool launching, notified;
+} document_open;
 static unsigned turn;
 static uint64_t opened;
+static void close_content(void);
+
+static void open_native_document(void) {
+  if (*document_open.path) text_editor_open(document_open.path);
+  document_open = (struct DocumentOpen){0};
+}
+bool app_view_open_document(const char *path) {
+  size_t length = strnlen(path,sizeof document_open.path);
+  if (path[0] != '/' || length >= sizeof document_open.path || document_open.notified) return false;
+  memcpy(document_open.path,path,length+1);
+  if (document_enabled) window_open(WIN_CONTENT);
+  else if (!document_open.launching) {
+    document_open.launching = true;
+    send_frame(APP_DOCUMENT_FRAME,"open");
+  }
+  return true;
+}
 /* 保留既有 WebView 記憶體上限，讓網頁畫格與點擊共用同一組座標。 */
 static void web_extent(unsigned w, unsigned h, unsigned *fw, unsigned *fh) {
   double scale = fmin(1., fmin((double)WEB_MAX_EDGE / w, (double)WEB_MAX_EDGE / h));
@@ -31,6 +60,44 @@ void app_view_poll(void) {
   unsigned w = 0, h = 0;
   const uint32_t *previous = visible ? webview_pixels(&w, &h) : NULL;
   bool changed = webview_poll_frame();
+  app_document_poll();
+  if (document_enabled && *document_open.path && !document_open.launching &&
+      !document_open.notified && !app_document_busy() && window_focus() == WIN_CONTENT) {
+    if (webview_editor_notify_open()) document_open.notified = true;
+    else if (webview_ready() || webview_failed()) open_native_document();
+  }
+  unsigned editor_id;
+  char *request = webview_editor_request(&editor_id);
+  if (request) {
+    if (!document_enabled || window_focus() != WIN_CONTENT) {
+      if (document_open.notified &&
+          (!strcmp(request,"selected") || !strcmp(request,"skip-selected")))
+        document_open = (struct DocumentOpen){0};
+      webview_editor_reply(editor_id,"E\tunavailable");
+    } else if (!strcmp(request,"selected") || !strcmp(request,"skip-selected")) {
+      if (document_open.notified && !strcmp(request,"selected"))
+        app_document_open_path(editor_id,document_open.path);
+      else webview_editor_reply(editor_id,"C");
+      document_open = (struct DocumentOpen){0};
+    } else if (!strcmp(request,"stay")) {
+      free(pending_view);
+      pending_view = NULL;
+      webview_editor_reply(editor_id,"OK");
+    } else if (!strcmp(request,"close") && !app_document_busy()) {
+      char *pending = pending_view;
+      char kind = pending_kind;
+      pending_view = NULL;
+      document_closing = true;
+      if (pending) {
+        app_view_close();
+        app_view_message(kind,pending);
+        free(pending);
+      } else window_close(WIN_CONTENT);
+      document_closing = false;
+    } else app_document_request(editor_id,request);
+    explicit_bzero(request,strlen(request));
+    free(request);
+  }
   const char *move = webview_game_request();
   if (move && game_enabled && visible && window_focus() == WIN_CONTENT)
     send_frame(APP_GAME_FRAME,move);
@@ -41,19 +108,35 @@ void app_view_poll(void) {
   if (w != next_w || h != next_h || !linux_refresh_image_layer(previous, pixels, w * h))
     desktop_invalidate();
 }
-void app_view_close(void) {
+static void close_content(void) {
+  app_document_reset();
+  free(pending_view);
+  pending_view = NULL;
   if (is_web)
     webview_close();
   free(scene);
   scene = NULL;
   count = width = height = turn = 0;
-  is_web = shift = game_enabled = false;
+  is_web = shift = game_enabled = document_enabled = false;
+  editor_drag = false;
+}
+void app_view_close(void) {
+  document_open = (struct DocumentOpen){0};
+  close_content();
+}
+bool app_view_can_close(void) {
+  if (!document_enabled || document_closing || !webview_editor_supported()) return true;
+  unsigned w, h;
+  if (!webview_pixels(&w,&h)) return true;
+  if (!app_document_busy()) webview_editor_check_close();
+  return false;
 }
 void app_view_message(char kind, const char *text) {
   if (kind == 'o') {
     snprintf(next_title, sizeof next_title, "%s", text);
     script[0] = 0;
     next_game = false;
+    next_document = false;
     return;
   }
   if (kind == APP_GAME_FRAME) {
@@ -61,11 +144,36 @@ void app_view_message(char kind, const char *text) {
     else if (game_enabled) webview_game_reply(text);
     return;
   }
+  if (kind == APP_DOCUMENT_FRAME) {
+    if (!strcmp(text,"!")) {
+      if (document_open.launching) open_native_document();
+      return;
+    }
+    next_document = !strcmp(text,"+");
+    return;
+  }
   if (kind == 'h') {
     snprintf(script, sizeof script, "%s", text);
     return;
   }
-  app_view_close();
+  if (kind == 'b' && next_document) {
+    document_open.launching = false;
+    if (document_enabled) {
+      window_open(WIN_CONTENT);
+      return;
+    }
+    close_content();
+  } else if (document_enabled && webview_editor_supported()) {
+    if (app_document_busy()) return;
+    char *pending = strdup(text);
+    if (!pending) return;
+    free(pending_view);
+    pending_view = pending;
+    pending_kind = kind;
+    window_open(WIN_CONTENT);
+    webview_editor_check_close();
+    return;
+  } else app_view_close();
   snprintf(title, sizeof title, "%s", next_title);
   window_open(WIN_CONTENT);
   opened = hal.millis();
@@ -74,6 +182,7 @@ void app_view_message(char kind, const char *text) {
     static const char *locales[] = {"en", "zh-TW", "ja", "ko"};
     is_web = true;
     game_enabled = next_game;
+    document_enabled = next_document;
     unsigned fw, fh;
     web_extent(win->w - 4, win->h - 40, &fw, &fh);
     webview_open(text, script, locales[desktop_locale()], fw, fh);
@@ -175,12 +284,36 @@ void app_view_tap(int x, int y, int w, int h) {
     /* 即使仍顯示上一幀，也先讓客體套用目前視窗的尺寸，再送對應座標。 */
     web_extent(w, h, &fw, &fh);
     webview_resize(fw, fh);
-    webview_tap((unsigned)x * fw / w, (unsigned)y * fh / h);
+    if (document_enabled && webview_editor_supported()) {
+      editor_drag = true;
+      webview_editor_pointer(WEB_EDITOR_POINTER_DOWN,(unsigned)x*fw/w,(unsigned)y*fh/h);
+    } else webview_tap((unsigned)x * fw / w, (unsigned)y * fh / h);
   } else {
     turn = (turn + (x < w / 2 ? 23 : 1)) % 24;
     width = 0;
     desktop_invalidate();
   }
+}
+bool app_view_motion(int x,int y,int w,int h,bool down) {
+  if (!editor_drag) return false;
+  editor_drag = down && window_focus() == WIN_CONTENT;
+  if (w > 0 && h > 0) {
+    unsigned fw, fh;
+    web_extent(w,h,&fw,&fh);
+    x = x < 0 ? 0 : x < w ? x : w-1;
+    y = y < 0 ? 0 : y < h ? y : h-1;
+    webview_editor_pointer(editor_drag ? WEB_EDITOR_POINTER_MOVE : WEB_EDITOR_POINTER_UP,
+                           (unsigned)x*fw/w,(unsigned)y*fh/h);
+  }
+  return true;
+}
+void app_view_scroll(int x,int y,int w,int h,int lines) {
+  if (!document_enabled || x < 0 || y < 0 || x >= w || y >= h) return;
+  unsigned fw, fh;
+  web_extent(w,h,&fw,&fh);
+  for (int i = 0, count = lines < 0 ? -lines : lines; i < count && i < 8; ++i)
+    webview_editor_pointer(lines < 0 ? WEB_EDITOR_WHEEL_UP : WEB_EDITOR_WHEEL_DOWN,
+                           (unsigned)x*fw/w,(unsigned)y*fh/h);
 }
 bool app_view_key(unsigned code, bool down, bool control) {
   if (window_focus() != WIN_CONTENT)
@@ -207,6 +340,11 @@ bool app_view_key(unsigned code, bool down, bool control) {
                  : code == KEY_TAB       ? 0xff09
                  : code == KEY_ESCAPE    ? 0xff1b
                  : code == KEY_BACKSPACE ? 0xff08
+                 : code == KEY_DELETE    ? 0xffff
+                 : code == KEY_HOME      ? 0xff50
+                 : code == KEY_END       ? 0xff57
+                 : code == KEY_PAGEUP    ? 0xff55
+                 : code == KEY_PAGEDOWN  ? 0xff56
                  : code == KEY_LEFT      ? 0xff51
                  : code == KEY_UP        ? 0xff52
                  : code == KEY_RIGHT     ? 0xff53
@@ -215,6 +353,6 @@ bool app_view_key(unsigned code, bool down, bool control) {
                      ? (unsigned char)(shift ? upper : plain)[code]
                      : 0;
   if (sym)
-    webview_key((code + 8) | (control ? WEB_KEY_CONTROL : 0), sym, down);
+    webview_key((code + 8) | (control ? WEB_KEY_CONTROL : 0) | (shift ? WEB_KEY_SHIFT : 0), sym, down);
   return true;
 }

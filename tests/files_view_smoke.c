@@ -1,11 +1,15 @@
 /* 用正式畫布和非特權子程序測試檔案視窗。測試容器需有自己的 agenticos 帳號及示範目錄。 */
 #undef NDEBUG
 #include "../linux/files-view.c"
+#include "../linux/app-view.h"
 #include "../linux/clipboard.h"
+#include "../linux/browser/client.h"
+#include "../linux/desktop-open.h"
 #include "../linux/font.h"
 #include "../linux/installer/development.h"
 #include "../linux/shell-menu.h"
 #include <assert.h>
+#include <dirent.h>
 #include <poll.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
@@ -56,7 +60,7 @@ static void render(const char *name) {
   save_frame(name);
 }
 
-static void select_name(const char *name) {
+static void pick_name(const char *name, bool additive) {
   const struct Window *w = window_get(WIN_FILES);
   for (int i = 0; i < files->count; i++) {
     if (strcmp(name, files->view == TRASH ? files->entries[i].label : files->entries[i].name)) continue;
@@ -68,12 +72,16 @@ static void select_name(const char *name) {
     }
     int width = w->w-4, height = w->h-40-FILES_TAB_STRIP;
     struct ListView list = file_rows(width,height);
-    files_tap(list.area.x+40,list.area.y+(i-files->top)*ROW+12,width,height);
+    int x = list.area.x+40, y = list.area.y+(i-files->top)*ROW+12;
+    if (additive) assert(files_selection_tap(x,y+FILES_TAB_STRIP,width,height+FILES_TAB_STRIP,true,false));
+    else files_tap(x,y,width,height);
     assert(files->selection == i);
     return;
   }
   assert(!"找不到測試檔案");
 }
+
+static void select_name(const char *name) { pick_name(name,false); }
 
 static void verify_streaming_search(void) {
   int pair[2], gate[2];
@@ -598,9 +606,9 @@ static void verify_zip_ui(const char *home) {
   select_name("ArchiveSource.zip");
   int selected = files->selection;
   files_key(KEY_ENTER,true);
-  assert(files->view==ZIP_CONTENT && files->request==ZIP_LIST && files->child>0);
+  assert(files->request==OPEN_ITEM && files->child>0);
   finish();
-  assert(!files->notice && files->zip->total==36 && files->zip->count==PAGE);
+  assert(files->view==ZIP_CONTENT && !files->notice && files->zip->total==36 && files->zip->count==PAGE);
   assert(files->zip->rows[0].kind=='d');
   render(getenv("AOS_FILES_ZIP_SCREENSHOT"));
   files_key(KEY_END,true);
@@ -632,6 +640,95 @@ static void verify_zip_ui(const char *home) {
   finish();
   assert(files->notice==T_files_zip_extracted && make_path("item-00 2.txt",path,sizeof path));
   assert(!stat(path,&entry) && S_ISREG(entry.st_mode));
+}
+
+static void verify_zip_selection(const char *home) {
+  char directory[PATH_MAX], path[PATH_MAX];
+  assert(path_in(home,"ZIPSelection",directory,sizeof directory) && !mkdir(directory,0755));
+  struct stat owner;
+  assert(!stat(home,&owner) && !chown(directory,owner.st_uid,owner.st_gid));
+  assert(path_in(directory,"資料夾",path,sizeof path) && !mkdir(path,0755));
+  assert(path_in(directory,"筆記.txt",path,sizeof path));
+  FILE *note = fopen(path,"w");
+  assert(note && fputs("保留原始檔案\n",note)>=0 && !fclose(note));
+  assert(path_in(directory,"Archive.zip",path,sizeof path));
+  int previous = open(path,O_WRONLY|O_CREAT|O_EXCL,0644);
+  assert(previous>=0 && write(previous,"原始 ZIP",strlen("原始 ZIP"))==(ssize_t)strlen("原始 ZIP") && !close(previous));
+  for (int i=0; i<PAGE; ++i) {
+    assert(snprintf(path,sizeof path,"%s/filler-%02d.txt",directory,i)<(int)sizeof path);
+    int file = open(path,O_WRONLY|O_CREAT|O_EXCL,0644);
+    assert(file>=0 && !close(file));
+  }
+
+  list(directory,0);
+  finish();
+  render(NULL);
+  select_name("資料夾");
+  files_scroll(PAGE*2);
+  finish();
+  render(NULL);
+  assert(files->start>0);
+  pick_name("筆記.txt",true);
+  assert(files->picked.count==2);
+  assert(files_can_transfer(FILE_ZIP_PACK) && !files_can_transfer(FILE_ZIP_UNPACK));
+  const struct Window *win = window_get(WIN_FILES);
+  int w = win->w-4, h = win->h-40-FILES_TAB_STRIP;
+  struct ListView rows = file_rows(w,h);
+  assert(files_context(rows.area.x+40,rows.area.y+(files->selection-files->top)*ROW+12,w,h));
+  assert(files->picked.count==2);
+  struct ControlRect action = zip_action_button(w,h);
+  files_tap(action.x+8,action.y+8,w,h);
+  assert(files->request==ZIP_PACK && files->child>0);
+  finish();
+  assert(files->notice==T_files_zip_created);
+  assert(path_in(directory,"Archive.zip",path,sizeof path));
+  char original[sizeof "原始 ZIP"] = {0};
+  previous = open(path,O_RDONLY);
+  assert(previous>=0 && read(previous,original,sizeof original)==sizeof "原始 ZIP"-1 &&
+         !strcmp(original,"原始 ZIP") && !close(previous));
+  files_scroll(-PAGE*2);
+  finish();
+  render(NULL);
+  select_name("Archive 2.zip");
+  files_key(KEY_ENTER,true);
+  finish();
+  assert(files->view==ZIP_CONTENT && files->zip->total==2);
+  assert(files->zip->rows[0].kind=='d' && !strcmp(files->zip->rows[0].name,"資料夾/"));
+  assert(files->zip->rows[1].kind=='f' && !strcmp(files->zip->rows[1].name,"筆記.txt"));
+  files_key(KEY_ESCAPE,true);
+
+  assert(path_in(directory,"取消測試.bin",path,sizeof path));
+  int large = open(path,O_WRONLY|O_CREAT|O_EXCL,0644);
+  assert(large>=0 && !ftruncate(large,96*1024*1024) && !close(large));
+  list(directory,0);
+  finish();
+  render(NULL);
+  files_scroll(PAGE*2);
+  finish();
+  render(NULL);
+  select_name("取消測試.bin");
+  pick_name("筆記.txt",true);
+  files_transfer(FILE_ZIP_PACK);
+  uint64_t deadline = milliseconds()+6000;
+  while (files->child > 0 && !transfer_active() && milliseconds() < deadline) {
+    struct pollfd event = {files_fd(),POLLIN,0};
+    poll(&event,1,20);
+    files_poll();
+  }
+  assert(transfer_active() && files->progress.total==2);
+  render(getenv("AOS_ZIP_PROGRESS_SCREENSHOT"));
+  struct ControlRect cancel = transfer_cancel_button(w,h);
+  files_tap(cancel.x+8,cancel.y+8,w,h);
+  assert(files->progress.stopping);
+  finish();
+  assert(files->notice==T_files_zip_cancelled);
+  assert(path_in(directory,"Archive 3.zip",path,sizeof path) && access(path,F_OK) && errno==ENOENT);
+  DIR *listing = opendir(directory);
+  assert(listing);
+  for (struct dirent *item; (item=readdir(listing));)
+    assert(strncmp(item->d_name,".agenticos-archive-",sizeof ".agenticos-archive-"-1));
+  assert(!closedir(listing));
+  puts("檔案管理器多選 ZIP、保留同名檔案、檢視內容和取消均通過。");
 }
 
 static void open_sidebar_menu(int index, int h) {
@@ -1077,7 +1174,7 @@ static void verify_create_and_edit(const char *home) {
   int shell = terminal_fd(false);
   assert(shell >= 0);
   window_open(WIN_FILES);
-  struct ControlRect edit = text_edit_button(w,h);
+  struct ControlRect edit = terminal_edit_button(w,h);
   files_tap(edit.x+6,edit.y+6,w,h);
   uint64_t session = files->editor_session;
   assert(session && terminal_editor_running(session) && window_focus() == WIN_TERMINAL);
@@ -1304,6 +1401,62 @@ static bool has_entry(const char *name) {
   for (int i = 0; i < files->count; ++i)
     if (!strcmp(files->entries[i].name,name)) return true;
   return false;
+}
+
+static void finish_picker(void) {
+  uint64_t until = milliseconds()+6000;
+  while (file_picker_reap_pending() || file_picker_fd() >= 0) {
+    assert(milliseconds() < until);
+    struct pollfd event = {file_picker_fd(),POLLIN,0};
+    poll(&event,1,15);
+    file_picker_poll();
+  }
+}
+
+static void verify_file_comparison(void) {
+  render(NULL);
+  select_name("01-first.bin");
+  files_show_info();
+  finish();
+  assert(files->view == PROPERTIES && can_compare());
+  const struct Window *window = window_get(WIN_FILES);
+  const int w = window->w-4, h = window->h-40-FILES_TAB_STRIP;
+  for (unsigned language = 0; language < UI_LANGUAGE_COUNT; ++language) {
+    desktop_set_language(language);
+    assert(compare_button(536,h).x > 12+copy_path_width());
+  }
+  desktop_set_language(1);
+  struct ControlRect compare = compare_button(w,h);
+  files_tap(compare.x+8,compare.y+8,w,h);
+  assert(window_focus() == WIN_FILE_PICKER);
+  finish_picker();
+  assert(file_picker_key(KEY_HOME,true,false));
+  assert(file_picker_key(KEY_DOWN,true,false));
+  assert(file_picker_key(KEY_ENTER,true,false));
+  finish_picker();
+  assert(window_focus() == WIN_FILES && files->info->comparison.open);
+  finish();
+  struct FileComparison *result = &files->info->comparison;
+  assert(result->outcome == 'd' && result->byte == 65538 && result->line == 3);
+  assert(result->left_size == 65539 && result->right_size == 65539);
+  render(getenv("AOS_FILE_COMPARE_SCREENSHOT"));
+
+  assert(files_key(KEY_TAB,true) && result->choose_focus);
+  assert(files_key(KEY_ENTER,true) && window_focus() == WIN_FILE_PICKER);
+  finish_picker();
+  assert(file_picker_key(KEY_END,true,false) && file_picker_key(KEY_ENTER,true,false));
+  finish_picker();
+  finish();
+  assert(result->outcome == 'e' && !result->byte && !result->line);
+
+  assert(files_key(KEY_F5,true) && files->child > 0);
+  struct ControlRect cancel = checksum_button(w,h);
+  files_tap(cancel.x+8,cancel.y+8,w,h);
+  finish();
+  assert(files->notice == T_files_compare_cancelled && !result->outcome);
+  assert(files_key(KEY_ESCAPE,true) && files->view == PROPERTIES && !result->open);
+  assert(files_key(KEY_ESCAPE,true) && files->view == BROWSER);
+  puts("比較入口、選擇檔案、二進位差異、相同與取消驗證通過。");
 }
 
 static void verify_file_checksum(void) {
@@ -2485,6 +2638,653 @@ static void verify_batch_rename(const char *home) {
   puts("批次更名的預覽捲動、同名保護、來源替換檢查及副檔名保留驗證通過。");
 }
 
+static void verify_trash_batch_restore(const char *home) {
+  char directory[PATH_MAX], conflict[PATH_MAX];
+  assert(path_in(home,"批次還原",directory,sizeof directory) && !mkdir(directory,0700));
+  for (int i = 0; i < PAGE+3; ++i) {
+    char name[40], path[PATH_MAX];
+    snprintf(name,sizeof name,"項目-%02d.txt",i);
+    assert(path_in(directory,name,path,sizeof path));
+    FILE *file = fopen(path,"wx");
+    assert(file && fputs("原始內容",file) >= 0 && !fclose(file));
+  }
+  assert(path_in(directory,"項目-07.txt",conflict,sizeof conflict));
+  list(directory,0);
+  finish();
+  render(NULL);
+  files_transfer(FILE_SELECT_ALL);
+  finish();
+  assert(files->picked.count == PAGE+3);
+  files_transfer(FILE_TRASH);
+  finish();
+  assert(!files->total && !files->notice && access(conflict,F_OK));
+
+  FILE *replacement = fopen(conflict,"wx");
+  assert(replacement && fputs("保留這份檔案",replacement) >= 0 && !fclose(replacement));
+  trash_page(0);
+  finish();
+  render(NULL);
+  assert(files_in_trash() && files->total == PAGE+3);
+  if (getenv("AOS_TRASH_RESTORE_LEGACY")) {
+    assert(workspace.trash_api == TRASH_SINGLE && !files_can_transfer(FILE_SELECT_ALL));
+    const char *sample = files->entries[!strcmp(files->entries[0].label,"項目-07.txt")].label;
+    char restored[PATH_MAX];
+    assert(path_in(directory,sample,restored,sizeof restored));
+    select_name(sample);
+    files_key(KEY_ENTER,true);
+    finish();
+    assert(files->total == PAGE+2 && !files->notice && !access(restored,R_OK));
+    return;
+  }
+  assert(workspace.trash_api == TRASH_MULTIPLE);
+
+  select_name(files->entries[0].label);
+  const struct Window *window = window_get(WIN_FILES);
+  int width = window->w-4, height = window->h-40-FILES_TAB_STRIP;
+  struct ListView rows = file_rows(width,height);
+  assert(files_selection_tap(rows.area.x+40,rows.area.y+ROW+12+FILES_TAB_STRIP,
+                             width,height+FILES_TAB_STRIP,true,false));
+  assert(files->picked.count == 2);
+  trash_page(PAGE);
+  finish();
+  render(NULL);
+  assert(files->picked.count == 2);
+  rows = file_rows(width,height);
+  assert(files_selection_tap(rows.area.x+40,rows.area.y+12+FILES_TAB_STRIP,
+                             width,height+FILES_TAB_STRIP,false,true));
+  finish();
+  assert(files->picked.count > 2);
+  on_key(KEY_LEFT_CTRL,true);
+  menu_key(KEY_A);
+  on_key(KEY_LEFT_CTRL,false);
+  finish();
+  assert(files->picked.count == PAGE+3);
+  assert(!files_can_transfer(FILE_INFO));
+  assert(linux_context_menu(window->x+2+rows.area.x+40,
+                            window->y+36+FILES_TAB_STRIP+rows.area.y+12,
+                            WIDTH,HEIGHT-LINUX_STATUS_HEIGHT));
+  menu_key(KEY_DOWN);
+  menu_key(KEY_ENTER);
+  finish();
+  assert(files->batch_report && files->batch_done == PAGE+2 && files->batch_failed == 1);
+  assert(files->total == 1 && files->picked.count == 1);
+  assert(files->batch_error == T_files_exists && strstr(files->entries[0].label,"項目-07"));
+  char contents[48];
+  replacement = fopen(conflict,"r");
+  assert(replacement && fgets(contents,sizeof contents,replacement) && !fclose(replacement));
+  assert(!strcmp(contents,"保留這份檔案"));
+  assert(!unlink(conflict));
+  files_key(KEY_ENTER,true);
+  finish();
+  assert(files->total == 0 && !files->notice && !files->batch_report);
+  replacement = fopen(conflict,"r");
+  assert(replacement && fgets(contents,sizeof contents,replacement) && !fclose(replacement));
+  assert(!strcmp(contents,"原始內容"));
+  puts("垃圾桶跨頁多選、右鍵批次還原、同名保護及重試通過。");
+}
+
+static void verify_content_search(const char *home) {
+  char folder[PATH_MAX], text[PATH_MAX], binary[PATH_MAX], names[PATH_MAX], hidden[PATH_MAX];
+  assert(path_in(home,"內容搜尋",folder,sizeof folder) && !mkdir(folder,0700));
+  assert(path_in(folder,"筆記.md",text,sizeof text));
+  assert(path_in(folder,"二進位",binary,sizeof binary));
+  assert(path_in(folder,"NeEdLe.txt",names,sizeof names));
+  assert(path_in(folder,".隱藏.txt",hidden,sizeof hidden));
+  FILE *file = fopen(text,"wx");
+  assert(file && fputs("第一行",file) >= 0);
+  for (int i = 0; i < 9000; ++i) assert(fputc('a',file) == 'a');
+  assert(fputs("\r\nNEEDLE 文字\r\nneedle 第二次出現",file) >= 0 && !fclose(file));
+  file = fopen(binary,"wx");
+  const char bytes[] = "needle\0binary";
+  assert(file && fwrite(bytes,1,sizeof bytes,file) == sizeof bytes && !fclose(file));
+  file = fopen(names,"wx");
+  assert(file && fputs("完全不同的文字",file) >= 0 && !fclose(file));
+  file = fopen(hidden,"wx");
+  assert(file && fputs("needle",file) >= 0 && !fclose(file));
+  list(folder,0);
+  finish();
+  render(NULL);
+
+  on_key(KEY_LEFT_CTRL,true);
+  on_key(KEY_LEFT_SHIFT,true);
+  menu_key(KEY_F);
+  on_key(KEY_LEFT_SHIFT,false);
+  on_key(KEY_LEFT_CTRL,false);
+  assert(files->view == SEARCH_FORM && files->search_content_choice);
+  snprintf(files_editor(),PATH_MAX,"needle");
+  files_accept();
+  finish();
+  assert(files->search_content_results && files->search_done && files->match_count == 1 && !files->notice);
+  assert(files->matches[0].line == 2 && !strcmp(files->matches[0].path,text));
+  render(NULL);
+  files_key(KEY_DOWN,true);
+  files_key(KEY_ENTER,true);
+  finish();
+  assert(files->view == TEXT && !strcmp(files->preview_path,text) && files->preview_line == 2);
+  assert(!strncmp(files->text,"NEEDLE 文字",strlen("NEEDLE 文字")) && !strstr(files->text,"第一行"));
+  files_key(KEY_ESCAPE,true);
+
+  file = fopen(text,"w");
+  assert(file && fputs("新開頭\n加一行\nNeedle 已移動\n",file) >= 0 && !fclose(file));
+  files_key(KEY_SPACE,true);
+  finish();
+  assert(files->view == TEXT && files->preview_line == 3 && files->matches[0].line == 3);
+  assert(!strcmp(files->text,"Needle 已移動\n"));
+  files_key(KEY_ESCAPE,true);
+
+  file = fopen(text,"w");
+  assert(file && fputs("這裡已經更新\n",file) >= 0 && !fclose(file));
+  files_key(KEY_ENTER,true);
+  finish();
+  assert(files->view == PREVIEW_ITEM && files->notice == T_files_search_match_gone);
+  files_key(KEY_ESCAPE,true);
+  files_find();
+  assert(files->view == SEARCH_FORM && files->search_content_choice);
+
+  const struct Window *window = window_get(WIN_FILES);
+  int width = window->w-4, height = window->h-40-FILES_TAB_STRIP;
+  struct ControlRect mode = search_mode_button(width,false);
+  files_tap(mode.x+10,mode.y+10,width,height);
+  assert(!files->search_content_choice);
+  files_accept();
+  finish();
+  assert(!files->search_content_results && files->search_done && files->match_count == 1 && !files->notice);
+  assert(!files->matches[0].line && !strcmp(files->matches[0].path,names));
+  puts("檔案內容搜尋的快捷鍵、UTF-8 行號、搜尋模式及開啟檔案通過。");
+}
+
+static void verify_file_associations(void) {
+  select_name("報告.MD");
+  files_key(KEY_SPACE,true);
+  finish();
+  assert(files->view == TEXT && strstr(files->text,"快速預覽"));
+  files_key(KEY_ESCAPE,true);
+  select_name("報告.MD");
+  files_key(KEY_ENTER,true);
+  finish();
+  assert(files->view == BROWSER && !files->notice);
+  app_view_message(APP_DOCUMENT_FRAME,"!");
+  assert(window_focus() == WIN_TEXT_EDITOR);
+  uint64_t until = milliseconds()+5000;
+  while (text_editor_pending() && milliseconds() < until) {
+    struct pollfd event = {text_editor_fd(),text_editor_events(),0};
+    poll(&event,1,20);
+    text_editor_poll();
+  }
+  assert(!text_editor_pending() && text_editor_editing());
+  window_close(WIN_TEXT_EDITOR);
+  window_open(WIN_FILES);
+  select_name("媒體連結");
+  files_key(KEY_ENTER,true);
+  finish();
+  assert(files->view == BROWSER && !files->notice && window_focus() == WIN_MEDIA);
+  puts("檔案視窗的空白鍵預覽、文件編輯器回落與媒體連結開啟通過。");
+}
+
+static int launch_desktop_open(const char *handler,const char *path,bool available) {
+  char *standard[] = {"xdg-open","--",(char *)path,NULL};
+  char *explicit[] = {"agenticos","--open-with",(char *)handler,(char *)path,NULL};
+  int output, status;
+  pid_t child = desktop_start_helper(handler ? "/opt/agenticos/agenticos" : "/usr/local/bin/xdg-open",
+                                     handler ? explicit : standard,&output,false);
+  assert(child > 0);
+  uint64_t until = milliseconds()+6000;
+  for (;;) {
+    pid_t finished = waitpid(child,&status,WNOHANG);
+    if (finished == child) break;
+    assert(!finished && milliseconds() < until);
+    struct pollfd waiters[DESKTOP_OPEN_FDS];
+    desktop_open_waiters(waiters);
+    if (poll(waiters,DESKTOP_OPEN_FDS,20) >= 0)
+      desktop_open_poll(waiters,milliseconds(),available);
+  }
+  close(output);
+  assert(WIFEXITED(status));
+  return WEXITSTATUS(status);
+}
+
+static int launch_xdg_open(const char *path,bool available) {
+  return launch_desktop_open(NULL,path,available);
+}
+
+static void verify_recent_files(const char *home) {
+  char first[PATH_MAX], second[PATH_MAX], preview[PATH_MAX];
+  assert(path_in(home,"01-筆記.txt",first,sizeof first));
+  assert(path_in(home,"02-預覽.txt",preview,sizeof preview));
+  assert(path_in(home,"03-終端機.txt",second,sizeof second));
+  const struct Window *window = window_get(WIN_FILES);
+  int w = window->w-4, h = window->h-40-FILES_TAB_STRIP;
+
+  render(NULL);
+  select_name("01-筆記.txt");
+  files_key(KEY_ENTER,true);
+  finish();
+  assert(files->view == TEXT);
+  files_key(KEY_ESCAPE,true);
+  select_name("02-預覽.txt");
+  files_key(KEY_SPACE,true);
+  finish();
+  assert(files->view == TEXT);
+  files_key(KEY_ESCAPE,true);
+
+  struct ControlRect shortcut = recent_navigation(w);
+  files_tap(shortcut.x+8,shortcut.y+8,w,h);
+  finish();
+  assert(files->recent_results && files->view == SEARCH_RESULTS && !files->notice);
+  assert(files->match_count == 1 && !strcmp(files->matches[0].path,first));
+  files_key(KEY_ESCAPE,true);
+  finish();
+  assert(files->view == BROWSER);
+
+  desktop_open_start();
+  assert(launch_desktop_open("preview",second,true) == 0);
+  finish();
+  assert(files->view == TEXT && !strcmp(files->preview_path,second));
+  files_key(KEY_ESCAPE,true);
+  on_key(KEY_LEFT_CTRL,true);
+  on_key(KEY_LEFT_SHIFT,true);
+  on_key(KEY_O,true);
+  on_key(KEY_O,false);
+  on_key(KEY_LEFT_SHIFT,false);
+  on_key(KEY_LEFT_CTRL,false);
+  finish();
+  assert(files->recent_results && !files->notice && files->match_count == 2);
+  assert(!strcmp(files->matches[0].path,second) && !strcmp(files->matches[1].path,first));
+  render(getenv("AOS_FILES_RECENTS_SCREENSHOT"));
+
+  char *args[] = {"agenticos","--files","recent",NULL};
+  int stream, status;
+  pid_t cli = desktop_start_helper("/opt/agenticos/agenticos",args,&stream,false);
+  assert(cli > 0 && !shutdown(stream,SHUT_WR));
+  char text[3*PATH_MAX];
+  ssize_t length;
+  size_t used = 0;
+  while ((length = read(stream,text+used,sizeof text-1-used)) > 0) used += (size_t)length;
+  close(stream);
+  assert(!length && waitpid(cli,&status,0) == cli && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+  text[used] = 0;
+  char expected[3*PATH_MAX];
+  snprintf(expected,sizeof expected,"%s\n%s\n",second,first);
+  assert(!strcmp(text,expected));
+
+  const int previous = active_tab, previous_count = tab_count;
+  new_tab(home);
+  finish();
+  files_recent();
+  finish();
+  assert(tab_count == previous_count+1 && files->match_count == 2);
+  int cleared = active_tab;
+  struct ControlRect clear = recent_clear_button(w);
+  files_tap(clear.x+8,clear.y+8,w,h);
+  finish();
+  select_tab(previous);
+  finish();
+  assert(files->recent_results && !files->notice && !files->match_count && !tabs[cleared]->match_count);
+  assert(!access(first,F_OK) && !access(second,F_OK) && !access(preview,F_OK));
+  puts("開啟與快速預覽、xdg-open、最近順序及跨分頁清除紀錄通過。");
+}
+
+static void open_with_menu(const char *name) {
+  select_name(name);
+  const struct Window *w = window_get(WIN_FILES);
+  const struct ListView list = file_rows(w->w-4,w->h-40-FILES_TAB_STRIP);
+  const struct ControlRect item = list_view_row(list,files->selection-files->top);
+  assert(linux_context_menu(w->x+2+item.x+40,w->y+36+FILES_TAB_STRIP+item.y+12,
+                            WIDTH,HEIGHT-LINUX_STATUS_HEIGHT));
+  menu_key(KEY_DOWN);
+  menu_key(KEY_ENTER);
+  assert(files->view == OPEN_WITH && files->request == OPEN_HANDLERS);
+}
+
+static void saved_search_keypress(unsigned key) {
+  on_key(KEY_LEFT_CTRL,true);
+  menu_key(key);
+  on_key(KEY_LEFT_CTRL,false);
+}
+
+static void write_search_sample(const char *path) {
+  FILE *file = fopen(path,"wx");
+  assert(file && fputs("開頭\n年度報告\n",file) >= 0 && !fclose(file));
+}
+
+static void verify_saved_searches(const char *home) {
+  const struct Window *window = window_get(WIN_FILES);
+  const int w = window->w-4, h = window->h-40-FILES_TAB_STRIP;
+  char first[PATH_MAX], second[PATH_MAX], third[PATH_MAX], hidden[PATH_MAX];
+  assert(path_in(home,"第一份.txt",first,sizeof first));
+  assert(path_in(home,"第二份.txt",second,sizeof second));
+  assert(path_in(home,"第三份.txt",third,sizeof third));
+  assert(path_in(home,".隱藏.txt",hidden,sizeof hidden));
+  write_search_sample(first);
+  write_search_sample(hidden);
+  desktop_select_input(0);
+  files_find_content();
+  assert(files->view == SEARCH_FORM && files->search_content_choice);
+  snprintf(files_editor(),PATH_MAX,"年度報告");
+  menu_key(KEY_ENTER);
+  finish();
+  assert(files->view == SEARCH_RESULTS && !files->notice && files->match_count == 1);
+  assert(files->search_content_results && !files->search_show_hidden);
+  assert(!strcmp(files->matches[0].path,first));
+
+  saved_search_keypress(KEY_S);
+  assert(files->view == SAVE_SEARCH_FORM && files_editor());
+  snprintf(files_editor(),PATH_MAX,"年度文件");
+  menu_key(KEY_ENTER);
+  finish();
+  assert(files->view == SEARCH_RESULTS && files->notice == T_files_saved_search_saved);
+  menu_key(KEY_ESCAPE);
+  finish();
+  assert(files->view == BROWSER);
+
+  saved_search_keypress(KEY_F);
+  saved_search_keypress(KEY_O);
+  finish();
+  assert(files->view == SAVED_SEARCHES && !files->notice && files->saved_searches->count == 1);
+  assert(!strcmp(files->saved_searches->entries[0].name,"年度文件"));
+  assert(files->saved_searches->entries[0].content);
+  render(getenv("AOS_SAVED_SEARCH_SCREENSHOT"));
+  write_search_sample(second);
+  menu_key(KEY_DOWN);
+  menu_key(KEY_ENTER);
+  finish();
+  assert(files->view == SEARCH_RESULTS && !files->notice && files->match_count == 2);
+  assert(!strcmp(files->saved_search_name,"年度文件") && !strcmp(files->search_path,home));
+  assert(files->search_content_results && !files->search_show_hidden);
+  assert(files->matches[0].line == 2 && files->matches[1].line == 2);
+  write_search_sample(third);
+  menu_key(KEY_F5);
+  finish();
+  assert(!files->notice && files->match_count == 3);
+
+  menu_key(KEY_ESCAPE);
+  finish();
+  saved_search_keypress(KEY_F);
+  const struct ControlRect saved = saved_searches_button();
+  files_tap(saved.x+8,saved.y+8,w,h);
+  finish();
+  assert(files->view == SAVED_SEARCHES && files->saved_searches->count == 1);
+  const struct ControlRect row = list_view_row(file_rows(w,h),0);
+  files_tap(row.x+42,row.y+10,w,h);
+  assert(files->saved_searches->selected == 0);
+  const struct ControlRect remove = saved_search_action(w,h,false);
+  files_tap(remove.x+8,remove.y+8,w,h);
+  finish();
+  assert(!files->notice && !files->saved_searches->count);
+  assert(!access(first,R_OK) && !access(second,R_OK) && !access(third,R_OK) && !access(hidden,R_OK));
+  puts("儲存名稱、重開即時查詢、隱藏檔設定、重新整理及移除搜尋通過。");
+}
+
+static void verify_open_with(const char *home) {
+  char document[PATH_MAX], binary[PATH_MAX], restricted[PATH_MAX];
+  assert(path_in(home,"報告.MD",document,sizeof document));
+  assert(path_in(home,"原始資料.bin",binary,sizeof binary));
+  assert(path_in(home,"只能通過/已知.txt",restricted,sizeof restricted));
+  open_with_menu("報告.MD");
+  files_key(KEY_ESCAPE,true);
+  finish();
+  assert(files->view == BROWSER && !files->chooser.path);
+  open_with_menu("報告.MD");
+  finish();
+  assert(!strcmp(files->chooser.path,document) && files->chooser.count == 3 &&
+         files->chooser.choices[0] == HANDLER_PREVIEW && files->chooser.choices[1] == HANDLER_TEXT &&
+         files->chooser.choices[2] == HANDLER_DOCUMENT);
+  render(NULL);
+  files_key(KEY_ENTER,true);
+  finish();
+  assert(files->view == TEXT && !strcmp(files->preview_path,document));
+  files_key(KEY_ESCAPE,true);
+  open_with_menu("原始資料.bin");
+  finish();
+  assert(files->view == OPEN_WITH && !files->chooser.count && !files->notice);
+  files_key(KEY_ESCAPE,true);
+  open_with_menu("媒體連結");
+  finish();
+  assert(files->chooser.count == 1 && files->chooser.choices[0] == HANDLER_MEDIA && !open_with_enabled(0));
+  files_key(KEY_ESCAPE,true);
+  open_with_menu("報告.MD");
+  finish();
+  files_key(KEY_DOWN,true);
+  files_key(KEY_ENTER,true);
+  assert(files->view == BROWSER && window_focus() == WIN_TEXT_EDITOR);
+  uint64_t until = milliseconds()+5000;
+  while (text_editor_pending() && milliseconds() < until) {
+    struct pollfd event = {text_editor_fd(),text_editor_events(),0};
+    poll(&event,1,20);
+    text_editor_poll();
+  }
+  assert(!text_editor_pending() && text_editor_editing());
+  window_close(WIN_TEXT_EDITOR);
+  desktop_open_start();
+  assert(launch_desktop_open("preview",document,false) == 4);
+  assert(launch_desktop_open("media-player",document,true) == 4);
+  assert(launch_desktop_open("text-editor",binary,true) == 4);
+  assert(launch_desktop_open("preview",restricted,true) == 0);
+  finish();
+  finish();
+  assert(files->view == TEXT && !strcmp(files->preview_path,restricted));
+  assert(launch_desktop_open("text-editor",document,true) == 0);
+  assert(window_focus() == WIN_TEXT_EDITOR && text_editor_pending());
+  assert(launch_desktop_open("text-editor",restricted,true) == 4);
+  until = milliseconds()+5000;
+  while (text_editor_pending() && milliseconds() < until) {
+    struct pollfd event = {text_editor_fd(),text_editor_events(),0};
+    poll(&event,1,20);
+    text_editor_poll();
+  }
+  assert(!text_editor_pending() && text_editor_editing());
+  puts("檔案開啟方式的右鍵、選擇與取消、格式限制、命令列及資料夾權限相容性通過。");
+}
+
+static void show_default_app(const char *name) {
+  select_name(name);
+  files_show_info();
+  finish();
+  assert(files->view == PROPERTIES);
+  const struct Window *w = window_get(WIN_FILES);
+  const int width = w->w-4, height = w->h-40-FILES_TAB_STRIP;
+  struct ControlRect button = default_app_button(width);
+  files_tap(button.x+8,button.y+8,width,height);
+  assert(files->view == OPEN_WITH && files->chooser.setting_default);
+  finish();
+  assert(!files->notice && !strcmp(files->chooser.extension,"md"));
+}
+
+static void save_default_app(enum FileHandler handler) {
+  const struct Window *w = window_get(WIN_FILES);
+  const int width = w->w-4, height = w->h-40-FILES_TAB_STRIP;
+  int row = 0;
+  while (row < files->chooser.count && files->chooser.choices[row] != handler) ++row;
+  assert(row < files->chooser.count);
+  const struct ControlRect option = open_with_row(width,height,row);
+  files_tap(option.x+10,option.y+10,width,height);
+  assert(files->child > 0 && files->request == SAVE_DEFAULT_APP);
+  finish();
+  assert(files->view == OPEN_WITH && files->notice == T_files_default_app_saved && files->chooser.current == handler);
+  files_key(KEY_ESCAPE,true);
+  files_key(KEY_ESCAPE,true);
+  assert(files->view == BROWSER);
+}
+
+static void finish_default_text_editor(void) {
+  const uint64_t until = milliseconds()+5000;
+  assert(window_focus() == WIN_TEXT_EDITOR);
+  while (text_editor_pending() && milliseconds() < until) {
+    struct pollfd event = {text_editor_fd(),text_editor_events(),0};
+    poll(&event,1,20);
+    text_editor_poll();
+  }
+  assert(!text_editor_pending() && text_editor_editing());
+  window_close(WIN_TEXT_EDITOR);
+  window_open(WIN_FILES);
+}
+
+static void verify_default_app(const char *home) {
+  char other[PATH_MAX];
+  assert(path_in(home,"另一份.md",other,sizeof other));
+  show_default_app("報告.MD");
+  assert(files->chooser.count == 4 && files->chooser.current == HANDLER_SYSTEM);
+  render(NULL);
+  save_default_app(HANDLER_TEXT);
+  select_name("另一份.md");
+  files_key(KEY_ENTER,true);
+  finish();
+  finish_default_text_editor();
+  desktop_open_start();
+  assert(launch_xdg_open(other,true) == 0);
+  finish_default_text_editor();
+  assert(launch_desktop_open("preview",other,true) == 0);
+  finish();
+  assert(files->view == TEXT && !strcmp(files->preview_path,other));
+  files_key(KEY_ESCAPE,true);
+  show_default_app("報告.MD");
+  assert(files->chooser.current == HANDLER_TEXT);
+  save_default_app(HANDLER_SYSTEM);
+  select_name("另一份.md");
+  files_key(KEY_ENTER,true);
+  finish();
+  app_view_message(APP_DOCUMENT_FRAME,"!");
+  finish_default_text_editor();
+  puts("檔案資訊的副檔名預設、跨檔案與 xdg-open 套用、單次覆寫及還原通過。");
+}
+
+static void verify_xdg_open(const char *home) {
+  char file[PATH_MAX], directory[PATH_MAX], restricted[PATH_MAX], uri[PATH_MAX];
+  char document[PATH_MAX], media[PATH_MAX];
+  assert(path_in(home,"開 啟.txt",file,sizeof file));
+  assert(path_in(home,"跨程式 資料夾",directory,sizeof directory));
+  assert(path_in(home,"只能通過/已知.txt",restricted,sizeof restricted));
+  assert(path_in(home,"報告.MD",document,sizeof document));
+  assert(path_in(home,"media.MP4",media,sizeof media));
+  int length = snprintf(uri,sizeof uri,"file://%s/%%E9%%96%%8B%%20%%E5%%95%%9F.txt",home);
+  assert(length > 0 && length < (int)sizeof uri);
+  assert(launch_xdg_open(file,true) == 3);
+  desktop_open_start();
+  assert(launch_xdg_open("/這個檔案不存在",true) == 2);
+  assert(launch_xdg_open("file://another-host/private",true) == 1);
+  assert(launch_xdg_open(file,false) == 4 && tab_count == 1);
+  assert(launch_xdg_open(uri,true) == 0);
+  finish();
+  finish();
+  assert(files->view == TEXT && strstr(files->text,"終端機開啟檔案"));
+  assert(!strcmp(files->preview_path,file));
+  assert(launch_xdg_open(directory,true) == 0);
+  finish();
+  assert(files->view == BROWSER && !strcmp(files->dir,directory));
+  assert(launch_xdg_open(restricted,true) == 0);
+  finish();
+  assert(files->view == TEXT && strstr(files->text,"已知檔名"));
+  assert(!strcmp(files->preview_path,restricted));
+  assert(!media_view_available() && launch_xdg_open(media,true) == 3);
+  assert(launch_xdg_open(document,true) == 0);
+  app_view_message(APP_DOCUMENT_FRAME,"!");
+  assert(window_focus() == WIN_TEXT_EDITOR);
+
+  struct pollfd waiters[DESKTOP_OPEN_FDS];
+  desktop_open_waiters(waiters);
+  int client = socket(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0);
+  struct sockaddr_storage address;
+  socklen_t size = sizeof address;
+  assert(client >= 0 && !getsockname(waiters[0].fd,(struct sockaddr *)&address,&size));
+  /* 以 root 行程直接連線仍不能代表桌面帳號送出任務。 */
+  assert(!connect(client,(struct sockaddr *)&address,size));
+  assert(write(client,"r/",2) == 2 && !shutdown(client,SHUT_WR));
+  assert(poll(waiters,DESKTOP_OPEN_FDS,1000) > 0);
+  desktop_open_poll(waiters,milliseconds(),true);
+  unsigned char reply;
+  assert(read(client,&reply,1) == 1 && reply == 4);
+  close(client);
+  puts("xdg-open 的檔案網址、資料夾、格式關聯、缺失項目、鎖定和帳號隔離通過。");
+}
+
+static void verify_chrome_open(const char *record) {
+  desktop_open_start();
+  const char expected[] =
+      "https://example.invalid/%E6%B8%AC%E8%A9%A6?x=1&y=2\n"
+      "http://example.invalid/second#tab\n";
+  assert(launch_xdg_open("https://example.invalid/測試?x=1&y=2",true) == 0);
+  assert(launch_xdg_open("http://example.invalid/locked",false) == 4);
+  assert(launch_xdg_open("http://example.invalid/second#tab",true) == 0);
+  assert(window_focus() == WIN_BROWSER);
+  uint64_t until = milliseconds()+6000;
+  while (milliseconds() < until) {
+    browser_poll();
+    FILE *received = fopen(record,"r");
+    if (received) {
+      char bytes[sizeof expected];
+      size_t length = fread(bytes,1,sizeof bytes,received);
+      fclose(received);
+      if (length >= sizeof expected-1) {
+        assert(length == sizeof expected-1 && !memcmp(bytes,expected,length));
+        browser_close();
+        puts("xdg-open 保留網址順序、編碼與桌面鎖定規則，並將網址送至 Chrome 的專用通道。");
+        return;
+      }
+    }
+    usleep(20000);
+  }
+  assert(!"Chrome 沒有收到預期的網址");
+}
+
+static void verify_transfer_progress(void) {
+  int ends[2];
+  assert(!socketpair(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0,ends));
+  files->child = getpid();
+  files->stream = ends[0];
+  assert(begin_request(BATCH_COPY));
+  char request;
+  assert(read(ends[1],&request,1) == 1 && request == 'p');
+  snprintf(files->output,sizeof files->output,"P\t0\t2\t0\t0\nP\t1\t2\t1048576");
+  files->bytes = strlen(files->output);
+  read_transfer_progress();
+  assert(files->progress.total == 2 && !files->progress.done && transfer_active());
+  const char rest[] = "\t0\nP\t0\t2\t0\t0\nB\t1\t1\n1\tcancelled\n";
+  memcpy(files->output+files->bytes,rest,sizeof rest);
+  files->bytes += sizeof rest-1;
+  read_transfer_progress();
+  assert(files->progress.done == 1 && files->progress.copied == 1048576);
+  files->output[files->bytes] = 0;
+  assert(!strcmp(files->output,"B\t1\t1\n1\tcancelled\n"));
+  struct ControlRect cancel = transfer_cancel_button(850,520);
+  files_tap(cancel.x+8,cancel.y+8,850,520);
+  assert(read(ends[1],&request,1) == 1 && request == 'c' && files->progress.stopping);
+  end_stream();
+  close(ends[1]);
+  files->child = 0;
+  puts("檔案視窗辨識逐段進度、捨棄倒退的數值、保留批次結果並送出取消。");
+}
+
+static void verify_live_transfer(const char *home) {
+  char source[PATH_MAX], target[PATH_MAX], published[PATH_MAX], aborted[PATH_MAX];
+  assert(snprintf(source,sizeof source,"%s/source",home) < (int)sizeof source);
+  assert(snprintf(target,sizeof target,"%s/target",home) < (int)sizeof target);
+  assert(path_in(target,"first",published,sizeof published) && path_in(target,"tree",aborted,sizeof aborted));
+  list(target,0);
+  finish();
+  assert(!strcmp(files->dir,target));
+  char *names[] = {"first","tree"};
+  struct Picked items = {.names=names,.count=2};
+  start_batch(BATCH_COPY,source,target,&items);
+  uint64_t deadline = milliseconds()+6000;
+  while (files->child > 0 && (files->progress.done != 1 || files->progress.copied <= 4) &&
+         milliseconds() < deadline) {
+    struct pollfd event = {files_fd(),POLLIN,0};
+    poll(&event,1,20);
+    files_poll();
+  }
+  assert(transfer_active() && files->progress.done == 1 && files->progress.copied > 4);
+  render(getenv("AOS_TRANSFER_PROGRESS_SCREENSHOT"));
+  struct ControlRect cancel = transfer_cancel_button(850,520);
+  files_tap(cancel.x+8,cancel.y+8,850,520);
+  assert(files->progress.stopping);
+  finish();
+  assert(!access(published,F_OK) && access(aborted,F_OK));
+  assert(files->count == 1 && !strcmp(files->entries[0].name,"first"));
+  assert(files->batch_report && files->batch_done == 1 && files->batch_failed == 1 &&
+         files->batch_error == T_files_transfer_cancelled);
+  puts("桌面取消實際批次複製後保留已完成檔案，未提交的目錄已清除。");
+}
+
 int main(int argc, char **argv) {
   assert(argc == 2);
   const char *home = argv[1];
@@ -2503,6 +3303,62 @@ int main(int argc, char **argv) {
   files_open();
   assert(files_fd() >= 0);
   finish();
+  if (getenv("AOS_TRANSFER_PROGRESS_SMOKE")) {
+    assert(!files->notice && !strcmp(files->dir,home));
+    verify_transfer_progress();
+    verify_live_transfer(home);
+    return 0;
+  }
+  if (getenv("AOS_FILE_ASSOCIATIONS_SMOKE")) {
+    verify_file_associations();
+    return 0;
+  }
+  if (getenv("AOS_OPEN_WITH_SMOKE")) {
+    verify_open_with(home);
+    return 0;
+  }
+  if (getenv("AOS_DEFAULT_APP_SMOKE")) {
+    verify_default_app(home);
+    return 0;
+  }
+  if (getenv("AOS_ZIP_SMOKE")) {
+    verify_zip_ui(home);
+    verify_zip_selection(home);
+    return 0;
+  }
+  if (getenv("AOS_FILE_COMPARE_SMOKE")) {
+    assert(!files->notice && !strcmp(files->dir,home));
+    verify_file_comparison();
+    return 0;
+  }
+  if (getenv("AOS_XDG_OPEN_SMOKE")) {
+    verify_xdg_open(home);
+    return 0;
+  }
+  if (getenv("AOS_RECENTS_SMOKE")) {
+    verify_recent_files(home);
+    return 0;
+  }
+  if (getenv("AOS_SAVED_SEARCH_SMOKE")) {
+    assert(!files->notice && !strcmp(files->dir,home));
+    verify_saved_searches(home);
+    return 0;
+  }
+  const char *chrome_open_record = getenv("AOS_XDG_CHROME_SMOKE");
+  if (chrome_open_record) {
+    verify_chrome_open(chrome_open_record);
+    return 0;
+  }
+  if (getenv("AOS_CONTENT_SEARCH_SMOKE")) {
+    assert(!files->notice && !strcmp(files->dir,home));
+    verify_content_search(home);
+    return 0;
+  }
+  if (getenv("AOS_TRASH_RESTORE_SMOKE")) {
+    assert(!files->notice && !strcmp(files->dir,home));
+    verify_trash_batch_restore(home);
+    return 0;
+  }
   assert(!files->notice && !strcmp(files->dir, home) && files->total > PAGE);
   bool legacy = getenv("AOS_FILES_LEGACY_SMOKE") != NULL;
   bool supports_visibility = !legacy && !getenv("AOS_FILES_SORTED_WITHOUT_HIDDEN");

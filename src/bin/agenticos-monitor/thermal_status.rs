@@ -2,7 +2,13 @@
 use agenticos::monitor::local::legacy_thermal_units;
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
-use std::{fmt, fs, io, path::Path, str::FromStr};
+use std::{
+    fmt, fs,
+    io::{self, Write},
+    ops::Range,
+    path::Path,
+    str::FromStr,
+};
 
 const PAGE_SIZE: usize = 16;
 const ZONE: &str = "thermal_zone";
@@ -16,6 +22,7 @@ enum Section {
     Cooling,
     Bindings,
     Hwmon,
+    Fans,
 }
 
 impl Section {
@@ -26,8 +33,17 @@ impl Section {
             "cooling" => Self::Cooling,
             "bindings" => Self::Bindings,
             "hwmon" => Self::Hwmon,
-            _ => anyhow::bail!("請指定 zones、trips、cooling、bindings 或 hwmon"),
+            "fans" => Self::Fans,
+            _ => anyhow::bail!("請指定 zones、trips、cooling、bindings、hwmon 或 fans"),
         })
+    }
+
+    fn root<'a>(self, thermal: &'a Path, hwmon: &'a Path) -> &'a Path {
+        if matches!(self, Self::Hwmon | Self::Fans) {
+            hwmon
+        } else {
+            thermal
+        }
     }
 }
 
@@ -142,6 +158,18 @@ enum Row {
         critical_alarm: Option<bool>,
         fault: Option<bool>,
     },
+    Fan {
+        chip: u32,
+        channel: u32,
+        name: Option<String>,
+        label: Option<String>,
+        rpm: Option<u32>,
+        min_rpm: Option<u32>,
+        max_rpm: Option<u32>,
+        target_rpm: Option<u32>,
+        alarm: Option<bool>,
+        fault: Option<bool>,
+    },
 }
 
 #[derive(Serialize)]
@@ -153,42 +181,74 @@ struct Report {
     rows: Vec<Row>,
 }
 
-fn read(root: &Path, section: Section, cursor: usize, legacy: bool) -> Result<Report> {
+fn trips(dir: &Path) -> io::Result<Option<Vec<u32>>> {
+    scan(dir, |name| {
+        let trip = name
+            .strip_suffix("_temp")
+            .or_else(|| name.strip_suffix("_type"))?;
+        id(trip, "trip_point_")
+    })
+}
+
+fn flag(dir: &Path, name: &str) -> Option<bool> {
+    match number::<u8>(dir, name) {
+        Some(0) => Some(false),
+        Some(1) => Some(true),
+        _ => None,
+    }
+}
+
+fn visit_rows(
+    root: &Path,
+    section: Section,
+    range: Range<usize>,
+    legacy: bool,
+    mut visit: impl FnMut(Row) -> Result<bool>,
+) -> Result<(bool, usize)> {
     let prefix = match section {
-        Section::Hwmon => "hwmon",
+        Section::Hwmon | Section::Fans => "hwmon",
         Section::Cooling => COOLING,
         _ => ZONE,
     };
     let devices = scan(root, |name| id(name, prefix)).context("無法列出 Linux 熱管理裝置")?;
-    let mut report = Report {
-        section,
-        available: devices.is_some(),
-        total: 0,
-        next_cursor: None,
-        rows: Vec::new(),
-    };
+    let available = devices.is_some();
+    let mut total = 0;
     let mut current = None;
     for element in devices.into_iter().flatten() {
         let dir = root.join(format!("{prefix}{element}"));
         let children = match section {
             Section::Zones | Section::Cooling => None,
-            Section::Trips => Some(
-                scan(&dir, |name| {
-                    let trip = name
-                        .strip_suffix("_temp")
-                        .or_else(|| name.strip_suffix("_type"))?;
-                    id(trip, "trip_point_")
-                })?
-                .unwrap_or_default(),
-            ),
+            Section::Trips => Some(trips(&dir)?.unwrap_or_default()),
             Section::Bindings => Some(scan(&dir, |name| id(name, "cdev"))?.unwrap_or_default()),
             Section::Hwmon => Some(
                 scan(&dir, |name| id(name.strip_suffix("_input")?, "temp"))?.unwrap_or_default(),
             ),
+            Section::Fans => Some(
+                scan(&dir, |name| {
+                    let (channel, attr) = name.split_once('_')?;
+                    if matches!(
+                        attr,
+                        "input"
+                            | "target"
+                            | "min"
+                            | "max"
+                            | "alarm"
+                            | "min_alarm"
+                            | "max_alarm"
+                            | "fault"
+                    ) {
+                        id(channel, "fan")
+                    } else {
+                        None
+                    }
+                })?
+                .unwrap_or_default(),
+            ),
         };
         for &index in children.as_deref().unwrap_or(&[0]) {
-            report.total += 1;
-            if report.total <= cursor || report.rows.len() >= PAGE_SIZE {
+            let position = total;
+            total += 1;
+            if !range.contains(&position) {
                 continue;
             }
             let row = match section {
@@ -238,11 +298,7 @@ fn read(root: &Path, section: Section, cursor: usize, legacy: bool) -> Result<Re
                     trip: number(&dir, &format!("cdev{index}_trip_point")),
                 },
                 Section::Hwmon => {
-                    let flag = |name| match number::<u8>(&dir, &format!("temp{index}_{name}")) {
-                        Some(0) => Some(false),
-                        Some(1) => Some(true),
-                        _ => None,
-                    };
+                    let status = |name| flag(&dir, &format!("temp{index}_{name}"));
                     // 部分晶片以電壓回報熱敏電阻。保留核心原始值及警報，不推測刻度。
                     Row::Hwmon {
                         chip: element,
@@ -252,18 +308,60 @@ fn read(root: &Path, section: Section, cursor: usize, legacy: bool) -> Result<Re
                         input_raw: number(&dir, &format!("temp{index}_input")),
                         max_raw: number(&dir, &format!("temp{index}_max")),
                         critical_raw: number(&dir, &format!("temp{index}_crit")),
-                        alarm: flag("alarm"),
-                        critical_alarm: flag("crit_alarm"),
-                        fault: flag("fault"),
+                        alarm: status("alarm"),
+                        critical_alarm: status("crit_alarm"),
+                        fault: status("fault"),
+                    }
+                }
+                Section::Fans => {
+                    let rpm = |attr| number(&dir, &format!("fan{index}_{attr}"));
+                    let status = |attr| flag(&dir, &format!("fan{index}_{attr}"));
+                    let alarm = ["alarm", "min_alarm", "max_alarm"]
+                        .into_iter()
+                        .filter_map(status)
+                        .max();
+                    Row::Fan {
+                        chip: element,
+                        channel: index,
+                        name: field(&dir, "name"),
+                        label: field(&dir, &format!("fan{index}_label")),
+                        rpm: rpm("input"),
+                        min_rpm: rpm("min"),
+                        max_rpm: rpm("max"),
+                        target_rpm: rpm("target"),
+                        alarm,
+                        fault: status("fault"),
                     }
                 }
             };
-            report.rows.push(row);
+            if !visit(row)? {
+                return Ok((available, total));
+            }
         }
     }
-    let end = cursor.saturating_add(report.rows.len());
-    report.next_cursor = (end < report.total).then_some(end);
-    Ok(report)
+    Ok((available, total))
+}
+
+fn read(root: &Path, section: Section, cursor: usize, legacy: bool) -> Result<Report> {
+    let mut rows = Vec::new();
+    let (available, total) = visit_rows(
+        root,
+        section,
+        cursor..cursor.saturating_add(PAGE_SIZE),
+        legacy,
+        |row| {
+            rows.push(row);
+            Ok(true)
+        },
+    )?;
+    let end = cursor.saturating_add(rows.len());
+    Ok(Report {
+        section,
+        available,
+        total,
+        next_cursor: (end < total).then_some(end),
+        rows,
+    })
 }
 
 fn show(value: Option<impl fmt::Display>) -> String {
@@ -274,12 +372,242 @@ fn label(value: &Option<String>) -> std::borrow::Cow<'_, str> {
     super::clean(value.as_deref().unwrap_or("—"))
 }
 
+fn ui_text(text: &str) -> std::borrow::Cow<'_, str> {
+    let mut end = text.len().min(100);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    super::clean(&text[..end])
+}
+
+fn ui_field(out: &mut impl Write, key: &str, value: &str) -> io::Result<()> {
+    writeln!(out, "M\t{key}\t\t{}\t", ui_text(value))
+}
+
+fn ui_number(value: Option<impl fmt::Display>, unit: &str) -> String {
+    value.map_or_else(String::new, |value| format!("{value}{unit}"))
+}
+
+fn ui_flag(value: Option<bool>) -> &'static str {
+    match value {
+        Some(true) => "1",
+        Some(false) => "0",
+        None => "",
+    }
+}
+
+fn ui_item(
+    out: &mut impl Write,
+    name: &str,
+    value: &str,
+    id: &str,
+    kind: &str,
+    state: &str,
+) -> io::Result<()> {
+    writeln!(
+        out,
+        "M\titem\t{}\t{value}\t{id}\t{state}\t{kind}",
+        ui_text(name)
+    )?;
+    ui_field(out, "thermal_device", id)?;
+    ui_field(out, "thermal_kind", kind)
+}
+
+fn sensor_state(
+    fault: Option<bool>,
+    warning: Option<bool>,
+    critical: Option<bool>,
+) -> &'static str {
+    match (fault, warning, critical) {
+        (Some(true), _, _) => "fault",
+        (_, _, Some(true)) => "critical",
+        (_, Some(true), _) => "warning",
+        _ => "",
+    }
+}
+
+fn ui_row(out: &mut impl Write, thermal: &Path, legacy: bool, row: Row) -> io::Result<()> {
+    match row {
+        Row::Zone {
+            zone,
+            kind,
+            mode,
+            policy,
+            temperature: measured,
+        } => {
+            let id = format!("{ZONE}{zone}");
+            let value = ui_number(measured, "");
+            ui_item(out, kind.as_deref().unwrap_or(&id), &value, &id, "zone", "")?;
+            ui_field(out, "temperature", &value)?;
+            ui_field(out, "thermal_mode", mode.as_deref().unwrap_or(""))?;
+            ui_field(out, "thermal_policy", policy.as_deref().unwrap_or(""))?;
+            let dir = thermal.join(&id);
+            for index in trips(&dir)?.into_iter().flatten() {
+                let reading = ui_number(
+                    temperature(&dir, &format!("trip_point_{index}_temp"), legacy),
+                    "",
+                );
+                let kind = field(&dir, &format!("trip_point_{index}_type"));
+                let suffix = kind.map_or_else(String::new, |kind| format!(" · {}", ui_text(&kind)));
+                writeln!(out, "M\tthermal_trip\t#{index}{suffix}\t{reading}\t")?;
+            }
+        }
+        Row::Cooling {
+            device,
+            kind,
+            current_state,
+            max_state,
+            total_transitions,
+        } => {
+            let id = format!("{COOLING}{device}");
+            let value = match (current_state, max_state) {
+                (Some(current), Some(maximum)) => format!("{current} / {maximum}"),
+                (current, _) => ui_number(current, ""),
+            };
+            ui_item(
+                out,
+                kind.as_deref().unwrap_or(&id),
+                &value,
+                &id,
+                "cooling",
+                "",
+            )?;
+            ui_field(out, "thermal_current", &ui_number(current_state, ""))?;
+            ui_field(out, "thermal_max_state", &ui_number(max_state, ""))?;
+            ui_field(
+                out,
+                "thermal_transitions",
+                &ui_number(total_transitions, ""),
+            )?;
+        }
+        Row::Hwmon {
+            chip,
+            channel,
+            name,
+            label,
+            input_raw,
+            max_raw,
+            critical_raw,
+            alarm,
+            critical_alarm,
+            fault,
+        } => {
+            let id = format!("hwmon{chip}/temp{channel}");
+            let title = label.as_deref().or(name.as_deref()).unwrap_or(&id);
+            let value = ui_number(input_raw, " raw");
+            ui_item(
+                out,
+                title,
+                &value,
+                &id,
+                "hwmon",
+                sensor_state(fault, alarm, critical_alarm),
+            )?;
+            ui_field(out, "thermal_chip", name.as_deref().unwrap_or(""))?;
+            ui_field(out, "thermal_input_raw", &value)?;
+            ui_field(out, "thermal_max_raw", &ui_number(max_raw, " raw"))?;
+            ui_field(out, "thermal_crit_raw", &ui_number(critical_raw, " raw"))?;
+            ui_field(out, "thermal_alarm", ui_flag(alarm))?;
+            ui_field(out, "thermal_crit_alarm", ui_flag(critical_alarm))?;
+            ui_field(out, "thermal_fault", ui_flag(fault))?;
+        }
+        Row::Fan {
+            chip,
+            channel,
+            name,
+            label,
+            rpm,
+            min_rpm,
+            max_rpm,
+            target_rpm,
+            alarm,
+            fault,
+        } => {
+            let id = format!("hwmon{chip}/fan{channel}");
+            let title = label.as_deref().or(name.as_deref()).unwrap_or(&id);
+            let value = ui_number(rpm, " RPM");
+            ui_item(
+                out,
+                title,
+                &value,
+                &id,
+                "fan",
+                sensor_state(fault, alarm, None),
+            )?;
+            ui_field(out, "thermal_chip", name.as_deref().unwrap_or(""))?;
+            ui_field(out, "thermal_rpm", &value)?;
+            ui_field(out, "thermal_min_rpm", &ui_number(min_rpm, " RPM"))?;
+            ui_field(out, "thermal_max_rpm", &ui_number(max_rpm, " RPM"))?;
+            ui_field(out, "thermal_target_rpm", &ui_number(target_rpm, " RPM"))?;
+            ui_field(out, "thermal_alarm", ui_flag(alarm))?;
+            ui_field(out, "thermal_fault", ui_flag(fault))?;
+        }
+        Row::Trip { .. } | Row::Binding { .. } => {}
+    }
+    Ok(())
+}
+
+fn ui_events(thermal: &Path, hwmon: &Path, legacy: bool, out: &mut impl Write) -> Result<()> {
+    const UI_ROWS: usize = 4096;
+    writeln!(out, "BEGIN")?;
+    out.flush()?;
+    let mut group = Vec::new();
+    let mut remaining = UI_ROWS;
+    let mut limited = false;
+    for section in [
+        Section::Zones,
+        Section::Fans,
+        Section::Cooling,
+        Section::Hwmon,
+    ] {
+        visit_rows(
+            section.root(thermal, hwmon),
+            section,
+            0..usize::MAX,
+            legacy,
+            |row| {
+                group.clear();
+                ui_row(&mut group, thermal, legacy, row)?;
+                let count = group.iter().filter(|&&byte| byte == b'\n').count();
+                if count > remaining {
+                    limited = true;
+                    return Ok(false);
+                }
+                remaining -= count;
+                out.write_all(&group)?;
+                out.flush()?;
+                Ok(true)
+            },
+        )?;
+        if limited {
+            break;
+        }
+    }
+    if limited {
+        writeln!(out, "LIMIT")?;
+    }
+    writeln!(out, "END")?;
+    out.flush()?;
+    Ok(())
+}
+
 pub fn print(args: &[String]) -> Result<()> {
+    let thermal = Path::new("/sys/class/thermal");
+    let hwmon = Path::new("/sys/class/hwmon");
+    let legacy = legacy_thermal_units();
+    if args == ["--ui-events"] {
+        return ui_events(
+            thermal,
+            hwmon,
+            legacy,
+            &mut io::BufWriter::new(io::stdout().lock()),
+        );
+    }
     let json = args.last().is_some_and(|s| s == "--json");
     let fields = &args[..args.len() - usize::from(json)];
     ensure!(
         fields.len() <= 2,
-        "用法：agenticos-monitor thermal-status [zones|trips|cooling|bindings|hwmon [分頁位置]] [--json]"
+        "用法：agenticos-monitor thermal-status [zones|trips|cooling|bindings|hwmon|fans [分頁位置]] [--json]"
     );
     let section = Section::parse(fields.first().map_or("zones", String::as_str))?;
     let cursor = fields
@@ -287,12 +615,7 @@ pub fn print(args: &[String]) -> Result<()> {
         .map(|s| s.parse::<u32>())
         .transpose()?
         .unwrap_or(0) as usize;
-    let root = if matches!(section, Section::Hwmon) {
-        "/sys/class/hwmon"
-    } else {
-        "/sys/class/thermal"
-    };
-    let report = read(Path::new(root), section, cursor, legacy_thermal_units())?;
+    let report = read(section.root(thermal, hwmon), section, cursor, legacy)?;
     if json {
         println!("{}", serde_json::to_string(&report)?);
         return Ok(());
@@ -375,6 +698,28 @@ pub fn print(args: &[String]) -> Result<()> {
                 show_flag(critical_alarm),
                 show_flag(fault)
             ),
+            Row::Fan {
+                chip,
+                channel,
+                name,
+                label: sensor,
+                rpm,
+                min_rpm,
+                max_rpm,
+                target_rpm,
+                alarm,
+                fault,
+            } => println!(
+                "hwmon{chip} fan{channel}\t{}\t{}\t轉速 {} RPM\t範圍 {} / {} RPM\t目標 {} RPM\t警報 {}\t感測器故障 {}",
+                label(&name),
+                label(&sensor),
+                show(rpm),
+                show(min_rpm),
+                show(max_rpm),
+                show(target_rpm),
+                show_flag(alarm),
+                show_flag(fault)
+            ),
         }
     }
     if let Some(next) = report.next_cursor {
@@ -394,6 +739,73 @@ fn show_flag(flag: Option<bool>) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_stream_and_fan_cli_use_the_same_kernel_measurements() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let thermal = root.path().join("thermal");
+        let hwmon = root.path().join("hwmon");
+        let zone = thermal.join("thermal_zone4");
+        let cooler = thermal.join("cooling_device3");
+        let chip = hwmon.join("hwmon2");
+        for dir in [&zone, &cooler, &chip] {
+            fs::create_dir_all(dir)?;
+        }
+        for (name, value) in [
+            ("type", "cpu\tthermal"),
+            ("temp", "42000"),
+            ("mode", "enabled"),
+            ("trip_point_5_temp", "75000"),
+            ("trip_point_5_type", "passive"),
+        ] {
+            fs::write(zone.join(name), value)?;
+        }
+        fs::write(cooler.join("type"), "Processor")?;
+        fs::write(cooler.join("cur_state"), "2")?;
+        fs::write(cooler.join("max_state"), "5")?;
+        for (name, value) in [
+            ("name", "controller"),
+            ("fan2_input", "0"),
+            ("fan2_label", "System fan"),
+            ("fan2_target", "1400"),
+            ("fan2_fault", "0"),
+            ("fan2_min_alarm", "1"),
+            ("fan9_target", "1800"),
+            ("fan9_fault", "1"),
+            ("fan+4_input", "899"),
+            ("temp1_input", "800"),
+            ("temp1_crit_alarm", "1"),
+        ] {
+            fs::write(chip.join(name), value)?;
+        }
+        let fans = serde_json::to_value(read(&hwmon, Section::Fans, 0, false)?)?;
+        assert_eq!(fans["total"], 2);
+        assert_eq!(fans["rows"][0]["rpm"], 0);
+        assert_eq!(fans["rows"][0]["target_rpm"], 1400);
+        assert_eq!(fans["rows"][0]["alarm"], true);
+        assert_eq!(fans["rows"][1]["fault"], true);
+        assert!(fans["rows"][1]["rpm"].is_null());
+
+        let mut stream = Vec::new();
+        ui_events(&thermal, &hwmon, true, &mut stream)?;
+        let text = std::str::from_utf8(&stream)?;
+        assert!(
+            text.starts_with("BEGIN\nM\titem\tcpu thermal\t42.000 °C\tthermal_zone4\t\tzone\n")
+        );
+        assert!(text.contains("M\tthermal_trip\t#5 · passive\t75.000 °C\t\n"));
+        assert!(text.contains("M\titem\tSystem fan\t0 RPM\thwmon2/fan2\twarning\tfan\n"));
+        assert!(text.contains("M\tthermal_target_rpm\t\t1400 RPM\t\n"));
+        assert!(text.contains("M\titem\tcontroller\t\thwmon2/fan9\tfault\tfan\n"));
+        assert!(text.contains("M\titem\tProcessor\t2 / 5\tcooling_device3\t\tcooling\n"));
+        assert!(text.contains("M\titem\tcontroller\t800 raw\thwmon2/temp1\tcritical\thwmon\n"));
+        assert!(text.ends_with("END\n"));
+
+        fs::write(zone.join("temp"), "310")?;
+        stream.clear();
+        ui_events(&thermal, &hwmon, true, &mut stream)?;
+        assert!(String::from_utf8(stream)?.contains("310 raw\tthermal_zone4"));
+        Ok(())
+    }
 
     #[test]
     fn thermal_thresholds_and_bindings_preserve_kernel_values() -> Result<()> {

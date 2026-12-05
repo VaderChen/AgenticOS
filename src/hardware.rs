@@ -8,7 +8,7 @@ use std::{
     collections::{BTreeMap, HashSet},
     ffi::{OsStr, OsString},
     fs::{self, File},
-    io::{self, Read},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -539,6 +539,89 @@ pub fn collect() -> Result<Vec<Device>> {
     visit(|_| Ok(()))
 }
 
+/// 匯出目前的硬體清單。擷取時間由呼叫端提供，便於比較兩份報告。
+pub fn write_report(
+    mut out: impl Write,
+    devices: &[Device],
+    language: &str,
+    captured: chrono::DateTime<chrono::Utc>,
+) -> Result<()> {
+    let locale = crate::LANGUAGES
+        .iter()
+        .position(|&tag| tag == language)
+        .context("硬體報告語言不符")?;
+    let (title, time, count, columns) = [
+        (
+            "Hardware report", "Captured (UTC)", "Devices",
+            "Device | Device ID | Hardware revision | Firmware | Driver | Driver version",
+        ),
+        (
+            "硬體報告", "擷取時間（UTC）", "裝置數量",
+            "裝置 | 裝置識別碼 | 硬體版本 | 韌體版本 | 驅動程式 | 驅動版本",
+        ),
+        (
+            "ハードウェアレポート", "取得日時（UTC）", "デバイス数",
+            "デバイス | デバイス ID | ハードウェアリビジョン | ファームウェア | ドライバー | ドライバーバージョン",
+        ),
+        (
+            "하드웨어 보고서", "수집 시각(UTC)", "장치 수",
+            "장치 | 장치 ID | 하드웨어 버전 | 펌웨어 | 드라이버 | 드라이버 버전",
+        ),
+    ][locale];
+    let captured = captured.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    writeln!(out, "# {title}\n\n{time} · {captured}\n\n{count} · {}", devices.len())?;
+    let mut groups = BTreeMap::<_, Vec<&Device>>::new();
+    for device in devices {
+        groups
+            .entry((device.bus != "system", device.bus.as_str()))
+            .or_default()
+            .push(device);
+    }
+    for ((_, bus), mut rows) in groups {
+        rows.sort_by(|a, b| a.id.cmp(&b.id));
+        writeln!(
+            out, "\n## {}\n\n| {columns} |\n| --- | --- | --- | --- | --- | --- |",
+            markdown_field(bus)
+        )?;
+        for row in rows {
+            write!(out, "|")?;
+            for value in [
+                &row.name,
+                &row.id,
+                &row.hardware_version,
+                &row.firmware_version,
+                &row.driver,
+                &row.driver_version,
+            ] {
+                write!(out, " {} |", markdown_field(value))?;
+            }
+            writeln!(out)?;
+        }
+    }
+    Ok(())
+}
+
+fn markdown_field(value: &str) -> String {
+    if value.is_empty() {
+        return "—".into();
+    }
+    let mut text = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '<' => text.push_str("&lt;"),
+            '>' => text.push_str("&gt;"),
+            '&' => text.push_str("&amp;"),
+            '\\' | '|' | '`' | '[' | ']' | '*' | '_' | '~' | '!' | '#' => {
+                text.push('\\');
+                text.push(ch);
+            }
+            _ if ch.is_control() => text.push(' '),
+            _ => text.push(ch),
+        }
+    }
+    text
+}
+
 pub fn visit(mut on_device: impl FnMut(&Device) -> Result<()>) -> Result<Vec<Device>> {
     let mut rows = visit_at(Path::new("/sys"), &mut on_device)?;
     if let Ok(file) = File::open("/proc/cpuinfo") {
@@ -557,6 +640,33 @@ fn collect_at(root: &Path) -> Result<Vec<Device>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hardware_report_groups_and_escapes_device_text() -> Result<()> {
+        let device = |bus: &str, id: &str, name: &str| Device {
+            bus: bus.into(), id: id.into(), name: name.into(), hardware_version: "r2".into(),
+            firmware_version: "".into(), driver: "drm_test".into(), driver_version: "1.2".into(),
+        };
+        let rows = [
+            device("usb", "z", "USB <tag> | [連結]\n`code`"),
+            device("system", "board", "主機板"),
+            device("usb", "a", "USB & 音訊"),
+        ];
+        let captured = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let mut bytes = Vec::new();
+        write_report(&mut bytes, &rows, "zh-TW", captured)?;
+        let md = String::from_utf8(bytes)?;
+        assert!(md.starts_with("# 硬體報告\n") && md.contains("裝置數量 · 3"));
+        assert!(md.find("## system").unwrap() < md.find("## usb").unwrap());
+        assert_eq!(md.matches("\n## usb\n").count(), 1);
+        let a = md.find("USB &amp; 音訊 | a").unwrap();
+        let z = md.find("USB &lt;tag&gt; \\| \\[連結\\] \\`code\\` | z").unwrap();
+        assert!(a < z && md.contains("| r2 | — | drm\\_test | 1.2 |"));
+        for language in crate::LANGUAGES {
+            write_report(io::sink(), &rows, language, captured)?;
+        }
+        Ok(())
+    }
     use std::os::unix::fs::symlink;
 
     fn directory(p: &Path) {

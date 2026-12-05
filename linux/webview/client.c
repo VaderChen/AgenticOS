@@ -24,7 +24,7 @@ static pid_t retiring = -1;
 static uint64_t retire_after;
 enum { OUTPUT_LIMIT = 32 * 1024, WEB_RETAIN_BYTES = 64 * 1024, WEB_SCRATCH_IDLE_MS = 2000 };
 static uint8_t *output;
-static size_t output_start, output_end;
+static size_t output_start, output_end, output_capacity;
 static uint32_t *front, *back;
 static size_t back_bytes;
 static uint64_t back_deadline;
@@ -34,6 +34,9 @@ static struct WebPacket header;
 static size_t offset;
 static char game_input[WEB_GAME_LIMIT+1], game_request[WEB_GAME_LIMIT+1];
 static bool game_request_ready;
+static char *editor_input, *editor_request;
+static unsigned editor_request_id;
+static bool allow_editor, allow_editor_open;
 static uint8_t partial_run[2 * sizeof(uint32_t)];
 static uint32_t decoded_pixels;
 static unsigned frame_width, frame_height, desired_width, desired_height;
@@ -103,12 +106,16 @@ static void disconnect(void) {
   last_run_words = last_run_capacity = 0;
   free(output);
   output = NULL;
-  output_start = output_end = 0;
+  output_start = output_end = output_capacity = 0;
+  free(editor_input);
+  free(editor_request);
+  editor_input = editor_request = NULL;
   offset = 0;
   game_request_ready = false;
   ready = false;
   allow_delta = false;
   allow_control_key = false;
+  allow_editor = allow_editor_open = false;
   allow_raw_delta = raw_base = false;
   frame_ack_pending = false;
 }
@@ -154,15 +161,21 @@ static bool flush_output(void) {
     return false;
   }
   output_start += (size_t)sent;
-  if (output_start == output_end)
+  if (output_start == output_end) {
     output_start = output_end = 0;
+    if (output_capacity > OUTPUT_LIMIT) {
+      free(output);
+      output = NULL;
+      output_capacity = 0;
+    }
+  }
   return true;
 }
 static bool command(unsigned kind, unsigned x, unsigned y, const char *data) {
   if (channel < 0 || !ready)
     return false;
   size_t bytes = data ? strlen(data) : 0;
-  if (bytes > WEB_MAX_DOCUMENT)
+  if (bytes > (kind == WEB_EDITOR_REPLY ? WEB_EDITOR_REPLY_LIMIT : WEB_MAX_DOCUMENT))
     return false;
   struct WebPacket packet = {kind, x, y, (unsigned)bytes};
   size_t total = sizeof packet + bytes, sent = 0;
@@ -183,16 +196,32 @@ static bool command(unsigned kind, unsigned x, unsigned y, const char *data) {
     }
   }
   size_t remaining = total - sent, queued = output_end - output_start;
-  if (remaining > OUTPUT_LIMIT - queued ||
-      (!output && !(output = malloc(OUTPUT_LIMIT)))) {
+  size_t needed = remaining + queued;
+  size_t limit = output_capacity > OUTPUT_LIMIT ? output_capacity : OUTPUT_LIMIT;
+  if (kind == WEB_EDITOR_REPLY && needed > limit &&
+      needed <= WEB_EDITOR_REPLY_LIMIT + OUTPUT_LIMIT) {
+    limit = needed + OUTPUT_LIMIT;
+    if (limit > WEB_EDITOR_REPLY_LIMIT + OUTPUT_LIMIT)
+      limit = WEB_EDITOR_REPLY_LIMIT + OUTPUT_LIMIT;
+  }
+  if (needed > limit) {
     /* 不能丟棄半個封包，也不能只遺失按下或放開其中一筆。 */
     failure();
     return false;
   }
-  if (remaining > OUTPUT_LIMIT - output_end) {
+  if (remaining > output_capacity - output_end && output_start) {
     memmove(output, output + output_start, queued);
     output_start = 0;
     output_end = queued;
+  }
+  if (remaining > output_capacity - output_end) {
+    uint8_t *next = realloc(output,limit);
+    if (!next) {
+      failure();
+      return false;
+    }
+    output = next;
+    output_capacity = limit;
   }
   if (sent < sizeof packet) {
     size_t header_bytes = sizeof packet - sent;
@@ -283,6 +312,7 @@ void webview_resize(unsigned w, unsigned h) {
 void webview_tap(unsigned x, unsigned y) { command(WEB_TAP, x, y, NULL); }
 void webview_key(unsigned code, unsigned symbol, bool down) {
   if ((code & WEB_KEY_CONTROL) && !allow_control_key) return;
+  if (!allow_editor) code &= ~WEB_KEY_SHIFT;
   command(down ? WEB_KEY_DOWN : WEB_KEY_UP, code, symbol, NULL);
 }
 const char *webview_game_request(void) {
@@ -292,6 +322,25 @@ const char *webview_game_request(void) {
 }
 void webview_game_reply(const char *reply) {
   if (attached) command(WEB_GAME_REPLY,0,0,reply);
+}
+bool webview_editor_supported(void) { return allow_editor && attached && !failed; }
+char *webview_editor_request(unsigned *id) {
+  char *request = editor_request;
+  editor_request = NULL;
+  *id = editor_request_id;
+  return request;
+}
+void webview_editor_reply(unsigned id,const char *reply) {
+  if (webview_editor_supported()) command(WEB_EDITOR_REPLY,id,0,reply);
+}
+void webview_editor_check_close(void) {
+  if (webview_editor_supported()) command(WEB_EDITOR_CHECK_CLOSE,0,0,NULL);
+}
+bool webview_editor_notify_open(void) {
+  return allow_editor_open && webview_editor_supported() && command(WEB_EDITOR_OPEN,0,0,NULL);
+}
+void webview_editor_pointer(unsigned kind,unsigned x,unsigned y) {
+  if (webview_editor_supported()) command(kind,x,y,NULL);
 }
 const uint32_t *webview_pixels(unsigned *w, unsigned *h) {
   *w = frame_width;
@@ -502,6 +551,8 @@ bool webview_poll_frame(void) {
       n = recv(channel, (uint8_t *)&header + have, sizeof header - have, MSG_DONTWAIT);
     else if (header.type == WEB_GAME_REQUEST)
       n = recv(channel, game_input + have, header.bytes - have, MSG_DONTWAIT);
+    else if (header.type == WEB_EDITOR_REQUEST)
+      n = recv(channel, editor_input + have, header.bytes - have, MSG_DONTWAIT);
     else if ((header.type & WEB_RLE_FLAG) && !compact_frame())
       n = receive_runs(have);
     else
@@ -520,10 +571,13 @@ bool webview_poll_frame(void) {
         offset = 0;
         ready = true;
         opened = hal.millis();
-        unsigned features = header.x & (WEB_RLE_SUPPORT | WEB_DIRECT_LOAD | WEB_RAW_DELTA_SUPPORT);
+        unsigned features = header.x & (WEB_RLE_SUPPORT | WEB_DIRECT_LOAD | WEB_RAW_DELTA_SUPPORT |
+                                        WEB_EDITOR_SUPPORT | WEB_EDITOR_OPEN_SUPPORT);
         allow_delta = (features & WEB_RLE_SUPPORT) && (header.x & WEB_RLE_DELTA_SUPPORT);
         allow_raw_delta = (features & WEB_RAW_DELTA_SUPPORT) != 0;
         allow_control_key = (header.x & WEB_KEY_CONTROL_SUPPORT) != 0;
+        allow_editor = (features & WEB_EDITOR_SUPPORT) != 0;
+        allow_editor_open = allow_editor && (features & WEB_EDITOR_OPEN_SUPPORT);
         if (allow_delta)
           features |= WEB_RLE_DELTA_SUPPORT;
         if (features && !command(WEB_FEATURES, features,
@@ -535,6 +589,12 @@ bool webview_poll_frame(void) {
       }
       if (header.type == WEB_GAME_REQUEST && ready && attached && header.bytes > 0 && header.bytes <= WEB_GAME_LIMIT)
         continue;
+      if (header.type == WEB_EDITOR_REQUEST && webview_editor_supported() &&
+          header.x && !header.y && header.bytes && header.bytes <= WEB_EDITOR_FILE_LIMIT+128 &&
+          !editor_input && !editor_request) {
+        editor_input = malloc((size_t)header.bytes+1);
+        if (editor_input) continue;
+      }
       bool raw_delta = (header.type & WEB_RAW_DELTA_FLAG) != 0;
       if (!web_valid_frame(&header) || ((header.type & WEB_RLE_DELTA_FLAG) && !allow_delta) ||
           (raw_delta && (!allow_raw_delta || !raw_base ||
@@ -560,6 +620,15 @@ bool webview_poll_frame(void) {
       }
       decoded_pixels = 0;
     } else if (!reading_header && offset == sizeof header + header.bytes) {
+      if (header.type == WEB_EDITOR_REQUEST) {
+        if (memchr(editor_input,0,header.bytes)) { failure(); return false; }
+        editor_input[header.bytes] = 0;
+        editor_request = editor_input;
+        editor_input = NULL;
+        editor_request_id = header.x;
+        offset = 0;
+        return false;
+      }
       if (header.type == WEB_GAME_REQUEST) {
         memcpy(game_request,game_input,header.bytes);
         game_request[header.bytes] = 0;

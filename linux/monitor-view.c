@@ -1,8 +1,10 @@
 #define _GNU_SOURCE
+#include "clipboard.h"
 #include "collection.h"
 #include "files-view.h"
 #include "input-text.h"
 #include "monitor-view.h"
+#include "power.h"
 #include "process-view.h"
 #include "icons.h"
 #include "strings.h"
@@ -35,17 +37,56 @@ static struct Row *rows, *batch, detail;
 static int rows_capacity, batch_capacity, batch_total, total;
 static bool receiving, querying;
 static bool inventory, sampled_inventory, showing_detail;
-enum LocalPage { DEVICE, PROCESSES, DISKS, NETWORK, LOCAL_PAGES };
+enum LocalPage { DEVICE, PROCESSES, DISKS, NETWORK, MEMORY, SERVICES, BATTERY, KERNEL_LOGS,
+                 THERMALS, LOCAL_PAGES, STORAGE = LOCAL_PAGES };
 static enum LocalPage page, sampled_page;
 static bool page_paused, io_analyze_selected;
 static char io_detail[32];
 static int io_top;
+static struct {
+  pid_t retired;
+  int cursor;
+  bool reader, queued, done, limited;
+} health_query;
+static char service_detail[32], service_filter[DESKTOP_EDIT_BYTES], applied_service_filter[DESKTOP_EDIT_BYTES];
+static bool service_focused;
+enum { KERNEL_LOG_LEVELS = 3 };
+static const char *const log_levels[KERNEL_LOG_LEVELS] = {"all","warning","error"};
+static const unsigned log_level_labels[KERNEL_LOG_LEVELS] = {T_kernel_log_all,T_kernel_log_warnings,T_kernel_log_errors};
+static char kernel_filter[DESKTOP_EDIT_BYTES], applied_kernel_filter[DESKTOP_EDIT_BYTES];
+static bool kernel_focused, kernel_admin;
+static unsigned kernel_level = 1;
+static void request_log(void);
+static const struct Row *selected_service(void);
+enum { SERVICE_ACTIONS = 3 };
+static const struct { const char *command; unsigned caption; } service_actions[SERVICE_ACTIONS] = {
+  {"start",T_services_start}, {"stop",T_services_stop}, {"restart",T_services_restart},
+};
+static struct {
+  pid_t child;
+  char id[32];
+  unsigned choice, notice;
+  int focus;
+} service_control = {.focus=-1};
+static struct {
+  char *body;
+  char error[256];
+  size_t used, top, extent;
+  int measured_right;
+  bool open, done, limited, follow_latest, permission;
+} log_view;
 enum MonitorPane { MONITOR_NONE, MONITOR_SOURCES_PANE, MONITOR_DATA_PANE, MONITOR_PANES };
 static enum MonitorPane scroll_capture;
 static struct ScrollBarInput monitor_scroll_input[MONITOR_PANES];
-static bool io_page(void) { return page == DISKS || page == NETWORK; }
-static const unsigned page_labels[] = {T_monitor_local, T_monitor_processes, T_monitor_disks, T_net_status};
-static const enum Icon page_icons[] = {IC_MONITOR, IC_USAGE, IC_DISK, IC_CABLE};
+static bool health_page(void) { return page == STORAGE || page == BATTERY || page == THERMALS; }
+static bool io_page(void) { return page == DISKS || page == NETWORK || health_page(); }
+static const unsigned page_labels[LOCAL_PAGES] = {
+  T_monitor_local, T_monitor_processes, T_monitor_disks, T_net_status, T_monitor_memory, T_monitor_services,
+  T_battery_health, T_kernel_logs, T_thermal_title
+};
+static const enum Icon page_icons[LOCAL_PAGES] = {
+  IC_MONITOR, IC_USAGE, IC_DISK, IC_CABLE, IC_USAGE, IC_SETTINGS, IC_BATTERY, IC_CONSOLE, IC_MONITOR
+};
 static char sampled_source[40], last_sample[16], detail_time[16];
 static char sources[SOURCES][40], selected[40] = "local";
 static char fields[5][514], linebuf[4096], error[256];
@@ -56,13 +97,21 @@ static bool form, ipmi, cipher3, saving, discarded;
 static pid_t pid;
 static float charts[3][HISTORY];
 static const char *const chart_keys[] = {"cpu", "gpu", "memory"};
+static const char *const memory_chart_keys[] = {"memory", "memory_some", "memory_full"};
 static const unsigned chart_ink[] = {0x256bb8, 0x386e61, 0x8159a5};
 static const unsigned captions[] = {T_monitor_name, T_monitor_endpoint,
                                     T_monitor_user, T_monitor_password,
                                     T_monitor_ca};
 
+bool monitor_health_reap_pending(void) { return health_query.retired > 0; }
+void monitor_poll_health_reap(void) {
+  if (!monitor_health_reap_pending()) return;
+  pid_t result = waitpid(health_query.retired,NULL,WNOHANG);
+  if (result > 0 || (result < 0 && errno == ECHILD)) health_query.retired = 0;
+}
 static void stop_reader(void) {
   querying = false;
+  health_query.queued = false;
   if (stream >= 0) {
     close(stream);
     stream = -1;
@@ -70,10 +119,15 @@ static void stop_reader(void) {
   if (pid > 0) {
     kill(-pid, SIGKILL);
     kill(pid, SIGKILL);
-    while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {
-    }
+    if (health_query.reader) {
+      // 裝置可能還在核心等待 I/O。由事件迴圈收尾，切換頁面時不用等待。
+      health_query.retired = pid;
+      monitor_poll_health_reap();
+    } else while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
     pid = 0;
   }
+  if (health_query.reader) receiving = false;
+  health_query.reader = false;
   line_size = 0;
   discarded = false;
 }
@@ -82,10 +136,21 @@ static void forget_form(void) {
   field = 0;
   form = false;
 }
+static void close_log_view(void) {
+  if (log_view.open) {
+    monitor_scroll_input[MONITOR_DATA_PANE] = (struct ScrollBarInput){0};
+    scroll_capture = MONITOR_NONE;
+  }
+  if (log_view.body) explicit_bzero(log_view.body,CLIPBOARD_CAPACITY);
+  free(log_view.body);
+  memset(&log_view,0,sizeof log_view);
+}
 void monitor_close(void) {
   stop_reader();
+  close_log_view();
   process_view_close();
   page_paused = false;
+  health_query.done = health_query.limited = false;
   forget_form();
   saving = false;
   receiving=false;
@@ -94,9 +159,18 @@ void monitor_close(void) {
   rows = batch = NULL;
   rows_capacity = batch_capacity = count = pending = 0;
   sampled_source[0] = 0;
+  service_detail[0] = service_filter[0] = applied_service_filter[0] = 0;
+  service_focused = false;
+  kernel_filter[0] = applied_kernel_filter[0] = 0;
+  kernel_focused = kernel_admin = false;
+  kernel_level = 1;
+  service_control.focus = -1;
   showing_detail = false;
   scroll_capture = MONITOR_NONE;
   memset(monitor_scroll_input,0,sizeof monitor_scroll_input);
+}
+void monitor_session_locked(void) {
+  if (kernel_admin) window_close(WIN_MONITOR);
 }
 static pid_t start_helper(const char *path, char *const args[], int *output,
                           bool merge_errors, bool system) {
@@ -175,12 +249,48 @@ bool monitor_local_snapshot(char *out, size_t cap) {
   return n == 0 && used && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 static bool start_reader(bool add) {
+  const bool health = !add && health_page();
+  if (health && (health_query.reader || health_query.queued) && querying) return true;
   stop_reader();
+  close_log_view();
+  if (add || page != KERNEL_LOGS) kernel_admin = false;
+  if (!add) {
+    receiving = false;
+    pending = batch_total = 0;
+    if (!health && page != KERNEL_LOGS) nsrc = 0;
+    if (strcmp(sampled_source, selected) || sampled_inventory != inventory || sampled_page != page) {
+      process_view_reset();
+      sampled_page = page;
+      io_detail[0] = 0; io_top = 0;
+      health_query.cursor = 0;
+      service_detail[0] = service_filter[0] = applied_service_filter[0] = 0;
+      service_focused = false;
+      snprintf(sampled_source, sizeof sampled_source, "%s", selected);
+      sampled_inventory = inventory;
+      count = total = offset = samples = 0;
+      error[0] = last_sample[0] = 0;
+      showing_detail = false;
+    }
+  }
+  if (!add && page == KERNEL_LOGS) {
+    request_log();
+    return true;
+  }
+  if (health) {
+    monitor_poll_health_reap();
+    health_query.done = health_query.limited = false;
+    if (monitor_health_reap_pending()) {
+      health_query.queued = querying = true;
+      return true;
+    }
+  }
   char *watch[] = {"agenticos-monitor",
                    "watch",
                    selected,
                    "--ui-events",
-                   page == PROCESSES ? "--processes" : page == DISKS ? "--disks" : page == NETWORK ? "--network" : inventory ? "--inventory" : NULL,
+                   page == PROCESSES ? "--processes" : page == DISKS ? "--disks" :
+                   page == NETWORK ? "--network" : page == MEMORY ? "--memory" :
+                   page == SERVICES ? "--services" : inventory ? "--inventory" : NULL,
                    NULL};
   char *create[] = {"agenticos-monitor", "add", "--form", NULL, NULL, NULL};
   if (ipmi && cipher3) {
@@ -190,9 +300,16 @@ static bool start_reader(bool add) {
     create[3] = "--ca";
     create[4] = fields[4];
   }
-  pid = monitor_start_cli(add ? create : watch, &stream);
+  char *health_args[] = {"agenticos-monitor","storage-health","--ui-events",NULL};
+  char *battery_args[] = {"agenticos-monitor","power","--health","--ui-events",NULL};
+  char *thermal_args[] = {"agenticos-monitor","thermal-status","--ui-events",NULL};
+  // 固定參數只讀 SMART 與 sysfs。Linux 的 NVMe 管理命令需要系統服務權限。
+  if (health && page == STORAGE) pid = start_helper(MONITOR_CLI_PATH,health_args,&stream,true,true);
+  else pid = monitor_start_cli(!add && page == THERMALS ? thermal_args :
+                               health ? battery_args : add ? create : watch,&stream);
   if (pid < 0)
     return false;
+  health_query.reader = health;
   querying = true;
   saving = add;
   if (add) {
@@ -209,22 +326,13 @@ static bool start_reader(bool add) {
       saving = false;
       return false;
     }
-  } else {
-    receiving=false; pending=batch_total=0;
-    nsrc = 0;
-    if (strcmp(sampled_source, selected) || sampled_inventory != inventory || sampled_page != page) {
-      process_view_reset();
-      sampled_page = page;
-      io_detail[0] = 0; io_top = 0;
-      snprintf(sampled_source, sizeof sampled_source, "%s", selected);
-      sampled_inventory = inventory;
-      count = total = offset = samples = 0;
-      error[0] = last_sample[0] = 0;
-      showing_detail = false;
-    }
   }
   shutdown(stream, SHUT_WR);
-  fcntl(stream, F_SETFL, fcntl(stream, F_GETFL) | O_NONBLOCK);
+  if (fcntl(stream,F_SETFL,O_NONBLOCK) < 0) {
+    stop_reader();
+    saving = false;
+    return false;
+  }
   return true;
 }
 static void start(bool add) {
@@ -232,31 +340,136 @@ static void start(bool add) {
     snprintf(error, sizeof error, "%s", tr(T_monitor_unavailable));
   desktop_invalidate();
 }
+bool monitor_service_action_pending(void) { return service_control.child > 0; }
+void monitor_poll_service_action(void) {
+  if (!monitor_service_action_pending()) return;
+  int status;
+  pid_t reaped = waitpid(service_control.child,&status,WNOHANG);
+  if (!reaped || (reaped < 0 && errno == EINTR)) return;
+  service_control.child = 0;
+  service_control.notice = reaped > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0 ?
+                           T_services_control_done : T_services_control_failed;
+  if (page == SERVICES && window_get(WIN_MONITOR)->open && !page_paused && !log_view.open && !form)
+    start(false);
+  desktop_invalidate();
+}
+static unsigned kernel_log_error(const char *code) {
+  if (!strcmp(code,"permission")) return T_kernel_log_permission;
+  if (!strcmp(code,"invalid_filter")) return T_kernel_log_invalid;
+  return T_kernel_log_error;
+}
+static void request_log(void) {
+  stop_reader();
+  close_log_view();
+  log_view.open = log_view.follow_latest = true;
+  log_view.body = calloc(CLIPBOARD_CAPACITY,1);
+  bool kernel = page == KERNEL_LOGS;
+  if (log_view.body && (kernel || *service_detail)) {
+    char *service_args[] = {"agenticos-monitor","service-log",service_detail,"--ui-events",NULL};
+    char *kernel_args[] = {"agenticos-monitor","kernel-log",applied_kernel_filter,
+                           (char *)log_levels[kernel_level],"100","--ui-events",NULL};
+    pid = start_helper(MONITOR_CLI_PATH,kernel ? kernel_args : service_args,&stream,true,kernel && kernel_admin);
+    if (pid > 0) {
+      shutdown(stream,SHUT_WR);
+      if (fcntl(stream,F_SETFL,fcntl(stream,F_GETFL) | O_NONBLOCK) >= 0) querying = true;
+      else stop_reader();
+    }
+  }
+  if (!querying) {
+    log_view.done = true;
+    snprintf(log_view.error,sizeof log_view.error,"%s",tr(kernel ? T_kernel_log_error : T_services_logs_error));
+  }
+  desktop_invalidate();
+}
+static void read_kernel_log_as_admin(void) {
+  if (page != KERNEL_LOGS || form || !log_view.permission || !window_content_visible(WIN_MONITOR)) return;
+  kernel_admin = true;
+  request_log();
+}
+static void authorize_kernel_log(void) {
+  if (!log_view.permission || screen_guard_active()) return;
+  monitor_end_search();
+  if (!screen_guard_authorize(T_kernel_log_admin,tr(T_kernel_logs),read_kernel_log_as_admin)) {
+    snprintf(log_view.error,sizeof log_view.error,"%s",tr(T_services_control_admin));
+    desktop_invalidate();
+  }
+}
 void monitor_open(void) {
   if (stream < 0 && !form) {
+    if (health_page() && health_query.done) return;
+    if (log_view.open) {
+      if (!log_view.done) request_log();
+      return;
+    }
     uint64_t now = hal.millis();
     scroll_bar_show(&monitor_scroll_input[MONITOR_SOURCES_PANE],now);
     scroll_bar_show(&monitor_scroll_input[MONITOR_DATA_PANE],now);
     start(false);
   }
 }
+void monitor_open_battery(void) {
+  window_open(WIN_MONITOR);
+  if (form && saving) return;
+  if (form) forget_form();
+  monitor_end_search();
+  page = BATTERY;
+  inventory = false;
+  snprintf(selected,sizeof selected,"local");
+  start(false);
+}
 bool monitor_editing(void) { return form && !saving; }
 char *monitor_search_editor(void) {
+  if (!form && page == SERVICES && service_focused) return service_filter;
+  if (!form && page == KERNEL_LOGS && kernel_focused) return kernel_filter;
   return !form && page == PROCESSES ? process_view_search_editor() : NULL;
 }
 void monitor_find(void) {
   if (!form && page == PROCESSES) process_view_find();
+  if (!form && page == KERNEL_LOGS) {
+    kernel_focused = true;
+    input_caret_reset();
+    desktop_invalidate();
+  }
+  if (!form && page == SERVICES && !log_view.open) {
+    service_detail[0] = 0;
+    service_focused = true;
+    input_caret_reset();
+    desktop_invalidate();
+  }
 }
 void monitor_end_search(void) {
-  if (monitor_search_editor()) process_view_end_search();
+  if (page == KERNEL_LOGS && kernel_focused) {
+    strcpy(kernel_filter,applied_kernel_filter);
+    kernel_focused = false;
+    desktop_discard_input();
+    desktop_invalidate();
+  } else if (page == SERVICES && service_focused) {
+    service_focused = false;
+    desktop_discard_input();
+    desktop_invalidate();
+  } else if (monitor_search_editor()) process_view_end_search();
+}
+void monitor_accept_search(void) {
+  if (!form && page == KERNEL_LOGS) {
+    strcpy(applied_kernel_filter,kernel_filter);
+    request_log();
+  }
+  monitor_end_search();
 }
 const char *monitor_copy_text(void) {
   if (monitor_editing()) return field != 3 ? fields[field] : NULL;
   const char *search = monitor_search_editor();
+  if (!search && !form && log_view.open) return log_view.done && log_view.used ? log_view.body : NULL;
+  if (!search && !form && page == SERVICES) {
+    const struct Row *service = selected_service();
+    return service ? service->label : NULL;
+  }
   return search ? search : !form && page == PROCESSES ? process_view_location_text() : NULL;
 }
 const char *monitor_caption(void) {
-  return tr(monitor_search_editor() ? T_proc_search : captions[field]);
+  if (monitor_search_editor())
+    return tr(page == KERNEL_LOGS ? T_kernel_log_filter : page == SERVICES ? T_services_search : T_proc_search);
+  return tr(captions[field]);
 }
 void monitor_character(char ch) {
   if (!monitor_editing())
@@ -289,7 +502,41 @@ bool monitor_next(void) {
   start(true);
   return false;
 }
+static void log_view_line(const char *line) {
+  if (log_view.done || !log_view.body) return;
+  if (!strcmp(line,"END\t0") || !strcmp(line,"END\t1")) {
+    log_view.limited |= line[4] == '1';
+    log_view.done = true;
+    querying = false;
+  } else if (!strncmp(line,"ERR\t",4)) {
+    log_view.body[0] = 0;
+    log_view.used = log_view.extent = log_view.top = 0;
+    log_view.measured_right = 0;
+    log_view.done = true;
+    querying = false;
+    if (page == KERNEL_LOGS) {
+      log_view.permission = !kernel_admin && !strcmp(line+4,"permission");
+      snprintf(log_view.error,sizeof log_view.error,"%s",tr(kernel_log_error(line+4)));
+    } else {
+      clipboard_append(log_view.error,sizeof log_view.error,line+4);
+      if (!*log_view.error) snprintf(log_view.error,sizeof log_view.error,"%s",tr(T_services_logs_error));
+    }
+  } else {
+    const char *part = !strncmp(line,"L\t",2) ? line+2 : !strcmp(line,"N") ? "\n" : NULL;
+    if (!part) return;
+    size_t len = strlen(part);
+    if (len >= CLIPBOARD_CAPACITY-log_view.used) log_view.limited = true;
+    else {
+      memcpy(log_view.body+log_view.used,part,len+1);
+      log_view.used += len;
+      log_view.measured_right = 0;
+    }
+  }
+  desktop_invalidate();
+}
+
 static void receive_line(char *s) {
+  if (log_view.open) { log_view_line(s); return; }
   if (saving) {
     if (!strcmp(s, "OK")) {
       snprintf(selected, sizeof selected, "%.36s", fields[0]);
@@ -305,12 +552,23 @@ static void receive_line(char *s) {
       snprintf(sources[nsrc++], sizeof sources[0], "%.36s", s + 2);
     return;
   }
-  if (!strcmp(s, "BEGIN")) {
+  if (page == MEMORY && !strcmp(s,"BEGIN")) {
+    stop_reader();
+    receiving = false;
+    snprintf(error,sizeof error,"%s",tr(T_monitor_unavailable));
+    desktop_invalidate();
+    return;
+  }
+  if (!strcmp(s,page == MEMORY ? "BEGIN\tmemory" : "BEGIN")) {
     receiving=true;
     querying = true;
     pending = batch_total = 0;
     if (page == PROCESSES) process_view_begin();
     desktop_invalidate();
+    return;
+  }
+  if (health_page() && !strcmp(s,"LIMIT")) {
+    if (receiving) health_query.limited = true;
     return;
   }
   if (page == PROCESSES && receiving && (s[0] == 'P' || s[0] == 'U') && s[1] == '\t') {
@@ -338,6 +596,8 @@ static void receive_line(char *s) {
          *value = strsep(&rest, "\t");
     if (!key || !name || !value || !rest)
       return;
+    if ((page == SERVICES && (!receiving || strcmp(key,"service"))) ||
+        ((page == MEMORY || health_page()) && !receiving)) return;
     if (strcmp(selected, "local") && !inventory && strcmp(key, "sensor") &&
         strcmp(key, "notice"))
       return;
@@ -369,6 +629,15 @@ static void receive_line(char *s) {
     return;
   }
   if (!strcmp(s, "END")) {
+    if ((page == MEMORY || health_page()) && !receiving) return;
+    if (page == MEMORY && (pending < 3 ||
+        strcmp(batch[0].key,memory_chart_keys[0]) || strcmp(batch[1].key,memory_chart_keys[1]) ||
+        strcmp(batch[2].key,memory_chart_keys[2]))) {
+      receiving = querying = false;
+      snprintf(error,sizeof error,"%s",tr(T_monitor_unavailable));
+      desktop_invalidate();
+      return;
+    }
     receiving=false;
     querying = false;
     struct Row *previous = rows;
@@ -384,22 +653,30 @@ static void receive_line(char *s) {
     if (localtime_r(&now, &local))
       strftime(last_sample, sizeof last_sample, "%H:%M:%S", &local);
     error[0] = 0;
-    for (int k = 0; k < 3; k++) {
+    if (health_page()) health_query.done = true;
+    for (int k = 0; (page == DEVICE || page == MEMORY) && k < 3; k++) {
       float value = -1;
+      const char *key = page == MEMORY ? memory_chart_keys[k] : chart_keys[k];
       for (int r = 0; r < count; r++)
-        if (!strcmp(rows[r].key, chart_keys[k])) {
-          value = strtof(rows[r].value, NULL);
+        if (!strcmp(rows[r].key, key)) {
+          char *end;
+          float reading = strtof(rows[r].value, &end);
+          if (end != rows[r].value && !*end && reading >= 0 && reading <= 100) value = reading;
           break;
         }
       memmove(charts[k], charts[k] + 1, (HISTORY - 1) * sizeof(float));
       charts[k][HISTORY - 1] = value;
     }
-    if (samples < HISTORY)
+    if ((page == DEVICE || page == MEMORY) && samples < HISTORY)
       samples++;
   } else if (*s) {
     querying = false;
-    snprintf(error, sizeof error, "%.240s",
-             !strncmp(s, "ERR\t", 4) ? s + 4 : s);
+    if (page == MEMORY || page == SERVICES || health_page()) receiving = false;
+    if (health_page()) health_query.done = true;
+    const char *message = !strncmp(s, "ERR\t", 4) ? s + 4 : s;
+    if (page == SERVICES && !strcmp(message,"service_manager_unavailable"))
+      message = tr(T_services_unavailable);
+    snprintf(error, sizeof error, "%.240s", message);
   }
   desktop_invalidate();
 }
@@ -411,7 +688,16 @@ void monitor_poll(void) {
       if (!page_paused) { stop_reader(); process_view_reset(); page_paused = true; }
       return;
     }
-    if (page_paused) { page_paused = false; start(false); }
+    if (page_paused) {
+      page_paused = false;
+      if (log_view.open) {
+        if (!log_view.done) request_log();
+      } else if (!health_page() || !health_query.done) start(false);
+    }
+    if (health_page() && health_query.queued && !monitor_health_reap_pending()) {
+      health_query.queued = false;
+      start(false);
+    }
   }
   if (stream < 0)
     return;
@@ -422,11 +708,15 @@ void monitor_poll(void) {
       return;
     if (n <= 0) {
       bool added = saving && !form;
+      bool health_done = health_query.reader && health_query.done;
+      if (health_query.reader) health_query.done = true;
       stop_reader();
       saving = false;
-      if (added)
+      if (log_view.open) {
+        if (!log_view.done) log_view_line("ERR\t");
+      } else if (added)
         start(false);
-      else if (!*error)
+      else if (!health_done && !*error)
         snprintf(error, sizeof error, "%s", tr(T_monitor_unavailable));
       desktop_invalidate();
       return;
@@ -436,6 +726,7 @@ void monitor_poll(void) {
         if (!discarded) {
           linebuf[line_size] = 0;
           receive_line(linebuf);
+          if (stream < 0) return;
         }
         line_size = 0;
         discarded = false;
@@ -482,32 +773,65 @@ static void draw_form(int w) {
   if (*error)
     wrap(18, 354, w - 15, error, 354, 430, 0xb14a43);
 }
-static void chart(int x, int y, int w, int k) {
+static void chart(int x, int y, int w, int k, float maximum) {
   static const char *names[] = {"CPU", "GPU", "RAM"};
+  static const unsigned memory_names[] = {T_monitor_ram_used, T_monitor_ram_some, T_monitor_ram_full};
   control_card(x, y, w, 105);
-  label(x + 12, y + 9, names[k], DIM, 1, x + w - 6);
+  label(x + 12, y + 9, page == MEMORY ? tr(memory_names[k]) : names[k], DIM, 1, x + w - 6);
   float v = samples ? charts[k][HISTORY - 1] : -1;
   char txt[24];
   if (v >= 0)
-    snprintf(txt, sizeof txt, "%.1f %%", (double)v);
+    snprintf(txt, sizeof txt, page == MEMORY && k > 0 ? "%.2f %%" : "%.1f %%", (double)v);
   else
     snprintf(txt, sizeof txt, "—");
   label(x + 12, y + 31, txt, INK, 2, x + w - 6);
   int cw = w - 24;
+  int height = 30;
+  if (page == MEMORY && k > 0) {
+    height = 23;
+    if (v >= 0) {
+      snprintf(txt,sizeof txt,"0–%.0f %%",(double)maximum);
+      int right = x+w-12;
+      label(right-text_width(txt),y+55,txt,DIM,1,right);
+    }
+  }
   rect(x + 12, y + 92, cw, 1, 0xc8d0d5);
   for (int j = HISTORY - samples; j < HISTORY; j++) {
     float pt = charts[k][j];
     if (pt < 0 || pt > 100)
       continue;
     int a = j * cw / HISTORY, b = (j + 1) * cw / HISTORY,
-        bar = (int)(pt * 0.30f) + 1;
+        bar = (int)(pt * height / maximum) + 1;
     rect(x + 12 + a, y + 92 - bar, b - a > 1 ? b - a - 1 : 1, bar,
          chart_ink[k]);
   }
 }
-static int view_count(void) { return receiving && pending ? pending : count; }
-static int view_total(void) { return receiving && pending ? batch_total : total; }
-static const struct Row *view_rows(void) { return receiving && pending ? batch : rows; }
+static float memory_pressure_scale(void) {
+  float peak = 0;
+  for (int k = 1; k < 3; ++k)
+    for (int i = HISTORY-samples; i < HISTORY; ++i)
+      if (charts[k][i] > peak) peak = charts[k][i];
+  static const float scales[] = {1,5,20,100};
+  for (size_t i = 0; i < sizeof scales / sizeof *scales; ++i)
+    if (peak <= scales[i]) return scales[i];
+  return 100;
+}
+static int skip_chart_rows(int length) {
+  return page == MEMORY ? (length < 3 ? length : 3) : 0;
+}
+static int view_count(void) {
+  int length = receiving && pending ? pending : count;
+  return length-skip_chart_rows(length);
+}
+static int view_total(void) {
+  int length = receiving && pending ? batch_total : total;
+  return length-skip_chart_rows(length);
+}
+static const struct Row *view_rows(void) {
+  const struct Row *data = receiving && pending ? batch : rows;
+  int length = receiving && pending ? pending : count;
+  return data ? data+skip_chart_rows(length) : NULL;
+}
 static struct ListView source_list(int h) {
   return list_view((struct ControlRect){7,47,SIDE_W-31,h-96},35);
 }
@@ -519,6 +843,31 @@ static struct ListView reading_list(int right, int h) {
   int top = list_y(!strcmp(selected,"local"));
   return list_view((struct ControlRect){CONTENT_X,top,right-SCROLL_ZONE-CONTENT_X,h-38-top},
                     monitor_row_height());
+}
+
+static const char *reading_label(const struct Row *row) {
+  static const struct { const char *key; unsigned caption; } labels[] = {
+    {"memory_used",T_monitor_ram_used}, {"memory_total",T_monitor_ram_total},
+    {"memory_available",T_monitor_ram_available}, {"memory_available_estimated",T_monitor_ram_estimated},
+    {"memory_free",T_monitor_ram_free}, {"memory_cache",T_monitor_ram_cache},
+    {"memory_shared",T_monitor_ram_shared}, {"memory_slab_reclaimable",T_monitor_ram_reclaimable},
+    {"memory_slab_unreclaimable",T_monitor_ram_unreclaimable}, {"memory_swap_used",T_monitor_swap_used},
+    {"memory_swap_total",T_monitor_swap_total},
+  };
+  for (size_t i = 0; i < sizeof labels / sizeof *labels; ++i)
+    if (!strcmp(row->key,labels[i].key)) return tr(labels[i].caption);
+  return row->label;
+}
+
+static void memory_size(char *out,size_t capacity,const char *value) {
+  static const char *const units[] = {"B","KiB","MiB","GiB","TiB","PiB","EiB"};
+  double bytes = (double)strtoull(value,NULL,10);
+  size_t unit = 0;
+  while (bytes >= 1024 && unit+1 < sizeof units / sizeof *units) {
+    bytes /= 1024;
+    ++unit;
+  }
+  snprintf(out,capacity,unit ? "%.2f %s" : "%.0f %s",bytes,units[unit]);
 }
 
 static unsigned state_label(const char *state) {
@@ -600,18 +949,48 @@ static struct ControlRect io_mount_button(int right, bool analyze) {
   if (width > 168) width = 168;
   return (struct ControlRect){CONTENT_X+(analyze ? width+8 : 0),76,width,36};
 }
+static struct ControlRect storage_button(int right) {
+  int width = text_width(tr(T_storage_health))+39;
+  return (struct ControlRect){right-width,40,width,36};
+}
 static int io_records(const struct Row **out) {
-  // 首次查詢逐筆顯示。後續更新保留上一份完整清單，避免點擊時項目位移。
-  if (count || !receiving) { *out = rows; return count; }
-  *out = batch;
-  return pending;
+  // 健康頁逐台更新；已開啟的裝置在該次讀值送達前沿用上一份快照。
+  if (receiving && pending) {
+    if (!count || (health_page() && !*io_detail)) { *out = batch; return pending; }
+    if (health_page())
+      for (int i = 0; i < pending; ++i)
+        if (!strcmp(batch[i].key,"item") && !strcmp(batch[i].unit,io_detail)) {
+          *out = batch;
+          return pending;
+        }
+  }
+  *out = rows;
+  return count;
 }
 static const char *io_label(const char *key) {
   static const struct { const char *key; unsigned label; } labels[] = {
     {"mount", T_io_mount}, {"device", T_io_device}, {"fs", T_io_fs}, {"access", T_io_access},
     {"size", T_io_size}, {"used", T_io_used}, {"avail", T_io_avail}, {"read", T_io_read},
     {"write", T_io_write}, {"link", T_io_link}, {"rxrate", T_io_rxrate}, {"txrate", T_io_txrate},
-    {"rx", T_io_rx}, {"tx", T_io_tx}, {"rxerr", T_io_rxerr}, {"txerr", T_io_txerr}
+    {"rx", T_io_rx}, {"tx", T_io_tx}, {"rxerr", T_io_rxerr}, {"txerr", T_io_txerr},
+    {"wear", T_storage_wear}, {"wear_a", T_storage_wear_a}, {"wear_b", T_storage_wear_b},
+    {"spare", T_storage_spare}, {"spare_limit", T_storage_spare_threshold},
+    {"temperature", T_storage_temperature}, {"smart_warning", T_storage_warning_bits},
+    {"media_errors", T_storage_media_errors}, {"power_hours", T_storage_power_hours},
+    {"power_cycles", T_storage_power_cycles}, {"unsafe_shutdowns", T_storage_unsafe_shutdowns},
+    {"reserve_state", T_storage_reserve}, {"health_query", T_storage_read},
+    {"battery_model", T_battery_model}, {"battery_level", T_power_level}, {"battery_status", T_power_state},
+    {"battery_maximum", T_battery_maximum}, {"battery_condition", T_battery_condition},
+    {"battery_cycles", T_battery_cycles}, {"battery_full", T_battery_full_capacity}, {"battery_design", T_battery_design_capacity},
+    {"thermal_device",T_io_device}, {"thermal_kind",T_thermal_kind}, {"thermal_mode",T_thermal_mode},
+    {"thermal_policy",T_thermal_policy}, {"thermal_current",T_thermal_current},
+    {"thermal_max_state",T_thermal_max_state}, {"thermal_transitions",T_thermal_transitions},
+    {"thermal_chip",T_thermal_chip}, {"thermal_input_raw",T_thermal_input_raw},
+    {"thermal_max_raw",T_thermal_max_raw}, {"thermal_crit_raw",T_thermal_crit_raw},
+    {"thermal_alarm",T_thermal_alarm}, {"thermal_crit_alarm",T_thermal_crit_alarm},
+    {"thermal_fault",T_thermal_fault}, {"thermal_rpm",T_thermal_rpm},
+    {"thermal_min_rpm",T_thermal_min_rpm}, {"thermal_max_rpm",T_thermal_max_rpm},
+    {"thermal_target_rpm",T_thermal_target_rpm}
   };
   for (size_t i = 0; i < sizeof labels / sizeof *labels; i++)
     if (!strcmp(key, labels[i].key)) return tr(labels[i].label);
@@ -620,7 +999,64 @@ static const char *io_label(const char *key) {
   if (!strcmp(key, "mac")) return "MAC";
   return key;
 }
+static unsigned storage_label(const char *state) {
+  if (!strcmp(state,"quiet")) return T_storage_no_warnings;
+  if (!strcmp(state,"permission")) return T_storage_permission;
+  if (!strcmp(state,"missing")) return T_storage_missing;
+  if (!strcmp(state,"exceeded")) return T_storage_exceeded;
+  if (!strcmp(state,"worn")) return T_storage_worn;
+  if (!strcmp(state,"unavailable")) return T_monitor_unavailable;
+  return state_label(state);
+}
+unsigned monitor_battery_status_label(const char *status) {
+  if (!strcmp(status,"Charging")) return T_charging;
+  if (!strcmp(status,"Discharging")) return T_discharging;
+  if (!strcmp(status,"Full")) return T_battery_full;
+  if (!strcmp(status,"Not charging")) return T_not_charging;
+  return T_unknown;
+}
+static const char *battery_condition(const char *value) {
+  static const struct { const char *value; unsigned caption; } labels[] = {
+    {"Good",T_monitor_ok}, {"Overheat",T_battery_overheat}, {"Hot",T_battery_overheat},
+    {"Dead",T_battery_dead}, {"Over voltage",T_battery_over_voltage}, {"Cold",T_battery_cold},
+    {"Over current",T_battery_over_current}, {"Unspecified failure",T_battery_fault},
+    {"Watchdog timer expire",T_battery_watchdog}, {"Safety timer expire",T_battery_safety_timer},
+    {"Calibration required",T_battery_calibration}, {"Warm",T_battery_warm}, {"Cool",T_battery_cool},
+    {"Unknown",T_unknown}
+  };
+  for (size_t i = 0; i < sizeof labels/sizeof *labels; ++i)
+    if (!strcmp(value,labels[i].value)) return tr(labels[i].caption);
+  return value;
+}
+static unsigned thermal_kind(const char *value) {
+  if (!strcmp(value,"zone")) return T_thermal_zone;
+  if (!strcmp(value,"hwmon")) return T_thermal_sensor;
+  if (!strcmp(value,"cooling")) return T_thermal_cooling;
+  if (!strcmp(value,"fan")) return T_thermal_fan;
+  return T_unknown;
+}
 static const char *io_value(const struct Row *r) {
+  if (page == STORAGE &&
+      (!strcmp(r->key,"health_query") || !strcmp(r->key,"reserve_state") ||
+       !strcmp(r->value,"unknown") || !strcmp(r->value,"exceeded")))
+    return tr(storage_label(r->value));
+  if (page == BATTERY) {
+    if (!*r->value) return tr(T_unknown);
+    if (!strcmp(r->key,"battery_status")) return tr(monitor_battery_status_label(r->value));
+    if (!strcmp(r->key,"battery_condition")) return battery_condition(r->value);
+  }
+  if (page == THERMALS) {
+    if (!*r->value) return tr(T_unknown);
+    if (!strcmp(r->key,"thermal_kind")) return tr(thermal_kind(r->value));
+    if (!strcmp(r->key,"thermal_alarm") || !strcmp(r->key,"thermal_crit_alarm") ||
+        !strcmp(r->key,"thermal_fault"))
+      return tr(!strcmp(r->value,"1") ? T_thermal_flag_on :
+                !strcmp(r->value,"0") ? T_thermal_flag_off : T_unknown);
+    if (!strcmp(r->key,"thermal_mode")) {
+      if (!strcmp(r->value,"enabled")) return tr(T_thermal_enabled);
+      if (!strcmp(r->value,"disabled")) return tr(T_thermal_disabled);
+    }
+  }
   if (!strcmp(r->key, "access")) return tr(!strcmp(r->value, "ro") ? T_io_ro : T_io_rw);
   if (!strcmp(r->key, "link")) {
     if (!strcmp(r->value, "up")) return tr(T_connected);
@@ -650,14 +1086,25 @@ static struct IoPageLayout io_layout(int h) {
   v.actions = page == DISKS && v.group && !strcmp(v.group->state,"mount_path");
   v.visible = io_list(0,h,v.height,v.actions).rows;
   io_top = (int)scroll_step((size_t)io_top,scroll_last((size_t)v.count,(size_t)v.visible),0);
+  if (health_page() && !*io_detail && health_query.cursor >= v.count)
+    health_query.cursor = v.count > 0 ? v.count-1 : 0;
   return v;
 }
 static void draw_io(int x, int right, int h) {
   struct IoPageLayout v = io_layout(h);
   struct ListView list = io_list(right,h,v.height,v.actions);
   int row_right = x+list.area.w;
-  control_detail_title(x, right - 38, v.group ? v.group->label : tr(page_labels[page]), *io_detail != 0);
-  label(x, 54, tr(*io_detail ? T_card_details : page == DISKS ? T_io_mounts : T_io_interfaces), DIM, 1, right);
+  const bool health = health_page(), health_button = page == DISKS && !*io_detail;
+  unsigned title = page == STORAGE ? T_storage_health : page_labels[page];
+  unsigned subtitle = *io_detail ? T_card_details : page == STORAGE ? T_storage_devices :
+                      page == BATTERY ? T_battery_sources :
+                      page == THERMALS ? T_thermal_sources :
+                      page == DISKS ? T_io_mounts : T_io_interfaces;
+  control_detail_title(x, right - 38, v.group ? v.group->label : tr(title), *io_detail || page == STORAGE);
+  struct ControlRect health_action = storage_button(right);
+  label(x,54,tr(subtitle),DIM,1,health_button ? health_action.x-8 : right);
+  if (health_button)
+    control_action(health_action.x,health_action.y,health_action.w,IC_MONITOR,tr(T_storage_health),false);
   if (querying) linux_activity(right - 26, 17, ACCENT);
   else linux_icon(IC_RELOAD, right - 26, 17, 21, ACCENT, 0);
   if (v.actions) {
@@ -667,7 +1114,8 @@ static void draw_io(int x, int right, int h) {
   }
   if (!v.count) {
     unsigned msg = *error ? T_monitor_unavailable : querying ? T_monitor_loading :
-                   *io_detail && !v.group ? T_io_gone : T_monitor_no_reading;
+                   *io_detail && !v.group ? T_io_gone : page == STORAGE ? T_storage_empty :
+                   page == BATTERY ? T_battery_empty : page == THERMALS ? T_thermal_empty : T_monitor_no_reading;
     label(x,list.area.y+8,tr(msg),DIM,1,right);
     return;
   }
@@ -679,15 +1127,39 @@ static void draw_io(int x, int right, int h) {
     struct ControlRect row = list_view_row(list,displayed++);
     int y = row.y;
     if (*io_detail) {
-      int middle = x+(row_right-x)/3;
+      int middle = x+(row_right-x)/(health ? 2 : 3);
       list_view_row_draw(row,false,(io_top+displayed-1)%2!=0);
-      label(x, y + 6, io_label(r->key), DIM, 1, middle - 4);
+      char threshold[164];
+      const char *caption = io_label(r->key);
+      if (page == THERMALS && !strcmp(r->key,"thermal_trip")) {
+        snprintf(threshold,sizeof threshold,"%s %s",tr(T_thermal_trip),r->label);
+        caption = threshold;
+      }
+      label(x,y+6,caption,DIM,1,middle-4);
       label(middle,y+6,io_value(r),INK,1,row_right);
     } else {
       struct ControlRect card = {x,y,list.area.w,v.height-4};
       control_card(card.x, card.y, card.w, card.h);
+      if (health && health_query.cursor == index-1)
+        control_row(card.x+1,card.y+1,card.w-2,card.h-2,true);
       label(x+12,y+7,r->label,INK,1,row_right-10);
-      label(x + 12, y + 34, r->value, DIM, 1, card_details_rect(card).x - 8);
+      if (page == THERMALS) {
+        char summary[200];
+        bool fault = !strcmp(r->state,"fault");
+        snprintf(summary,sizeof summary,"%s · %s",tr(thermal_kind(r->limits[0])),
+                 fault ? tr(T_thermal_fault) : *r->value ? r->value : tr(T_unknown));
+        if (*r->state && !fault) {
+          size_t used = strlen(summary);
+          snprintf(summary+used,sizeof summary-used," · %s",tr(state_label(r->state)));
+        }
+        label(x+12,y+34,summary,state_color(fault ? "critical" : r->state),1,card_details_rect(card).x-8);
+      } else if (health) {
+        char summary[160];
+        snprintf(summary,sizeof summary,"%s · %s",*r->value ? r->value : tr(T_unknown),
+                 tr(storage_label(r->state)));
+        label(x+12,y+34,summary,state_color(!strcmp(r->state,"worn") ? "warning" : r->state),
+              1,card_details_rect(card).x-8);
+      } else label(x+12,y+34,r->value,DIM,1,card_details_rect(card).x-8);
       control_details(card, tr(T_card_details));
     }
   }
@@ -697,15 +1169,42 @@ static void draw_io(int x, int right, int h) {
   char range[64];
   snprintf(range, sizeof range, "%d–%d / %d", io_top + 1, io_top + displayed, v.count);
   label(x, h - 30, range, DIM, 1, right - 94);
-  if (*error) label(x + 150, h - 30, tr(T_monitor_stale), DIM, 1, right - 90);
+  if (*error) label(x+150,h-30,tr(T_monitor_stale),DIM,1,right-12);
+  else if (health && !*io_detail && health_query.limited)
+    label(x+150,h-30,tr(page == THERMALS ? T_thermal_limited : T_storage_limited),DIM,1,right-12);
 }
 static bool io_back(void) {
-  if (!*io_detail) return false;
-  io_detail[0] = 0;
-  io_top = offset;
+  if (*io_detail) {
+    io_detail[0] = 0;
+    io_top = offset;
+    return true;
+  }
+  if (page != STORAGE) return false;
+  page = DISKS;
+  start(false);
   return true;
 }
+static void io_pick(const struct IoPageLayout *view, int index) {
+  for (int i = 0, n = index; i < view->end; i++) {
+    const struct Row *r = &view->records[i];
+    if (strcmp(r->key,"item") || n-- != 0) continue;
+    snprintf(io_detail,sizeof io_detail,"%s",r->unit);
+    health_query.cursor = index;
+    io_analyze_selected = false;
+    offset = io_top; io_top = 0;
+    scroll_bar_show(&monitor_scroll_input[MONITOR_DATA_PANE],hal.millis());
+    return;
+  }
+}
+static void open_storage(void) {
+  page = STORAGE;
+  start(false);
+}
 static void tap_io(int x, int y, int right, int h) {
+  if (page == DISKS && !*io_detail && control_contains(storage_button(right),x,y)) {
+    open_storage();
+    return;
+  }
   struct IoPageLayout v = io_layout(h);
   if (y < 48 && x < SIDE_W+64 && io_back()) return;
   if (v.actions) {
@@ -717,18 +1216,330 @@ static void tap_io(int x, int y, int right, int h) {
     }
   }
   int row = list_view_hit(io_list(right,h,v.height,v.actions),x,y);
-  if (*io_detail || row < 0) return;
-  int n = io_top+row;
-  for (int i = 0; i < v.end; i++) {
-    const struct Row *r = &v.records[i];
-    if (!strcmp(r->key, "item") && n-- == 0) {
-      snprintf(io_detail, sizeof io_detail, "%s", r->unit);
-      io_analyze_selected = false;
-      offset = io_top; io_top = 0;
-      scroll_bar_show(&monitor_scroll_input[MONITOR_DATA_PANE],hal.millis());
-      return;
+  if (!*io_detail && row >= 0) io_pick(&v,io_top+row);
+}
+
+static struct ListView service_list(int right,int h) {
+  return list_view((struct ControlRect){CONTENT_X,96,right-SCROLL_ZONE-CONTENT_X,h-136},58);
+}
+static struct ControlRect service_search_field(int right) {
+  return (struct ControlRect){CONTENT_X,52,right-CONTENT_X,34};
+}
+static struct ControlRect service_clear_search(struct ControlRect field) {
+  return (struct ControlRect){field.x+field.w-34,field.y,34,field.h};
+}
+static bool service_matches(const struct Row *service) {
+  return !strcmp(service->key,"service") && (!*service_filter || strcasestr(service->label,service_filter));
+}
+static size_t service_count(void) {
+  const struct Row *records;
+  int length = io_records(&records);
+  size_t matched = 0;
+  for (int i = 0; i < length; ++i)
+    if (service_matches(&records[i])) ++matched;
+  return matched;
+}
+static const struct Row *selected_service(void) {
+  if (!*service_detail) return NULL;
+  const struct Row *records;
+  int length = io_records(&records);
+  for (int i = 0; i < length; ++i)
+    if (!strcmp(records[i].key,"service") && !strcmp(records[i].unit,service_detail)) return &records[i];
+  return NULL;
+}
+static bool service_manageable(const struct Row *r) { return r && !strcmp(r->limits[2],"manage"); }
+static void perform_service_action(void) {
+  if (!service_manageable(selected_service()) || strcmp(service_detail,service_control.id) ||
+      !window_get(WIN_MONITOR)->open || page != SERVICES || form || log_view.open) {
+    service_control.notice = T_services_gone;
+    return;
+  }
+  char *args[] = {"agenticos-monitor","service-control",(char *)service_actions[service_control.choice].command,
+                  service_control.id,"--id",NULL};
+  int reply = -1;
+  service_control.child = start_helper(MONITOR_CLI_PATH,args,&reply,false,true);
+  if (reply >= 0) close(reply);
+  service_control.notice = service_control.child > 0 ? 0 : T_services_control_failed;
+}
+static void authorize_service_action(const struct Row *r,unsigned choice) {
+  if (!service_manageable(r) || monitor_service_action_pending() || screen_guard_active()) return;
+  snprintf(service_control.id,sizeof service_control.id,"%s",r->unit);
+  service_control.choice = choice;
+  service_control.notice = screen_guard_authorize(service_actions[choice].caption,r->label,perform_service_action) ?
+                           0 : T_services_control_admin;
+  desktop_invalidate();
+}
+static struct ControlRect service_action_button(int x,int right,int h,unsigned choice) {
+  int width = (right-x-16)/SERVICE_ACTIONS;
+  if (width > 148) width = 148;
+  return (struct ControlRect){x+(int)choice*(width+8),h-81,width,36};
+}
+static void draw_service_actions(const struct Row *r,int x,int right,int h) {
+  if (!service_manageable(r)) {
+    label(x,h-68,tr(T_services_control_unsupported),DIM,1,right);
+    return;
+  }
+  if (monitor_service_action_pending()) {
+    linux_activity(x+4,h-75,ACCENT);
+    label(x+28,h-68,tr(T_services_control_working),DIM,1,right);
+    return;
+  }
+  for (unsigned i = 0; i < SERVICE_ACTIONS; ++i) {
+    struct ControlRect b = service_action_button(x,right,h,i);
+    bool focused = service_control.focus == (int)i && window_focus() == WIN_MONITOR;
+    control_face(b.x,b.y,b.w,b.h,focused);
+    row_label(b.x+6,b.y,b.w-12,b.h,tr(service_actions[i].caption),focused ? PAPER : INK,1,true);
+  }
+}
+static unsigned service_state(const char *state) {
+  if (!strcmp(state,"running")) return T_services_running;
+  if (!strcmp(state,"stopped")) return T_services_stopped;
+  if (!strcmp(state,"failed")) return T_services_failed;
+  if (!strcmp(state,"changing")) return T_services_changing;
+  return T_unknown;
+}
+static unsigned service_color(unsigned state) {
+  if (state == T_services_running) return state_color("ok");
+  if (state == T_services_failed) return state_color("critical");
+  if (state == T_services_changing) return state_color("warning");
+  return DIM;
+}
+static const char *service_configuration(const struct Row *r) {
+  if (!strcmp(r->value,"?")) return tr(T_unknown);
+  if (!*r->value) return tr(T_services_unassigned);
+  if (!strcmp(r->limits[0],"BusyBox init")) {
+    if (!strcmp(r->value,"sysinit")) return tr(T_services_init);
+    if (!strcmp(r->value,"wait")) return tr(T_services_wait);
+    if (!strcmp(r->value,"once")) return tr(T_services_once);
+    if (!strcmp(r->value,"respawn")) return tr(T_services_respawn);
+    if (!strcmp(r->value,"askfirst")) return tr(T_services_askfirst);
+  }
+  return r->value;
+}
+static void draw_service_detail(const struct Row *r,int x,int right,int h) {
+  if (!r) {
+    label(x,66,tr(querying ? T_monitor_loading : T_services_gone),DIM,1,right);
+    return;
+  }
+  const int split = x+(right-x)/3;
+  const unsigned state = service_state(r->state);
+  const unsigned labels[] = {T_services_manager,T_proc_state,T_services_state_detail,T_services_activation};
+  const char *raw_state = r->limits[1];
+  bool show_pid = false;
+  if (!strcmp(r->limits[0],"BusyBox init")) {
+    if (!strncmp(raw_state,"PID ",4)) { raw_state += 4; show_pid = true; }
+    else if (!strcmp(raw_state,"not_observed")) raw_state = tr(T_services_not_observed);
+    else if (!strcmp(raw_state,"prior_process_ended")) raw_state = tr(T_services_prior_process_ended);
+  }
+  const char *values[] = {r->limits[0],tr(state),raw_state,service_configuration(r)};
+  int value_width = right-14-split;
+  if (value_width < 1) return;
+  int bottom = 207+20*(text_width(values[3])/value_width);
+  if (bottom > h-91) bottom = h-91;
+  control_card(x,57,right-x,bottom-57);
+  for (int i = 0; i < 4; ++i) {
+    int y = 68+i*35;
+    if (y+22 >= bottom) break;
+    label(x+11,y+6,i == 2 && show_pid ? "PID" : tr(labels[i]),DIM,1,split-6);
+    if (i < 3) {
+      label(split,y+6,*values[i] ? values[i] : "—",i == 1 ? service_color(state) : INK,1,right-10);
+      rect(x+9,y+28,right-x-18,1,LINE);
+    } else wrap(split,y+6,right-10,values[i],y,bottom-5,INK);
+  }
+}
+
+enum { LOG_FOOT = 43 };
+static int log_body_top(void) { return page == KERNEL_LOGS ? 163 : 87; }
+static struct ControlRect log_copy_button(int right) {
+  return (struct ControlRect){right-185,8,139,36};
+}
+static struct ScrollBar log_view_bar(int right,int h) {
+  if (log_view.measured_right != right) {
+    log_view.measured_right = right;
+    log_view.extent = log_view.used ? (size_t)wrap(CONTENT_X+10,0,right-33,log_view.body,1,0,INK) : 0;
+  }
+  int top = log_body_top(), visible = h-top-LOG_FOOT;
+  if (visible < 0) visible = 0;
+  return scroll_bar((struct ControlRect){right-22,top,20,visible},
+                    log_view.extent,(size_t)visible,log_view.top);
+}
+static void draw_log_body(int x,int right,int h) {
+  int top = log_body_top();
+  bool kernel = page == KERNEL_LOGS;
+  label(x,kernel ? 138 : 56,tr(kernel ? T_kernel_log_columns : T_services_logs),DIM,1,right);
+  control_card(x,top-8,right-x,h-top-25);
+  const int bottom = h-LOG_FOOT;
+  if (log_view.used) {
+    struct ScrollBar bar = log_view_bar(right,h);
+    if (log_view.follow_latest || log_view.top > bar.last) log_view.top = bar.last;
+    wrap(x+10,top-(int)log_view.top,right-33,log_view.body,top,bottom,INK);
+    scroll_bar_draw(log_view_bar(right,h),&monitor_scroll_input[MONITOR_DATA_PANE]);
+  } else {
+    const char *message = *log_view.error ? log_view.error :
+      tr(querying ? T_monitor_loading : kernel ? T_kernel_log_empty : T_services_logs_empty);
+    wrap(x+10,top+8,right-13,message,top,bottom,DIM);
+  }
+  if (log_view.limited) label(x,h-27,tr(T_services_logs_limited),DIM,1,right);
+}
+
+static struct ControlRect kernel_search_field(int right) { return service_search_field(right-116); }
+static struct ControlRect kernel_search_button(int right) {
+  return (struct ControlRect){right-106,52,106,34};
+}
+static struct ControlRect kernel_level_button(int right,unsigned level) {
+  int width = (right-CONTENT_X-16)/KERNEL_LOG_LEVELS;
+  return (struct ControlRect){CONTENT_X+(width+8)*(int)level,93,width,34};
+}
+static void draw_kernel_logs(int x,int right,int h) {
+  struct ControlRect copy = log_copy_button(right);
+  bool can_copy = log_view.done && log_view.used;
+  control_detail_title(x,can_copy || log_view.permission ? copy.x-10 : right-38,tr(T_kernel_logs),false);
+  if (can_copy) control_action(copy.x,copy.y,copy.w,IC_COPY,tr(T_clipboard_copy),false);
+  if (log_view.permission) control_action(copy.x,copy.y,copy.w,IC_LOCK,tr(T_kernel_log_admin),false);
+  if (querying) linux_activity(right-26,17,ACCENT);
+  else linux_icon(IC_RELOAD,right-26,17,21,ACCENT,0);
+  struct ControlRect field = kernel_search_field(right), search = kernel_search_button(right);
+  bool focused = kernel_focused && window_focus() == WIN_MONITOR;
+  control_field(field.x,field.y,field.w,field.h,focused);
+  input_draw_line(field.x+10,field.y+9,field.x+field.w-9,kernel_filter,tr(T_kernel_log_filter),focused);
+  control_action(search.x,search.y,search.w,IC_SEARCH,tr(T_files_search),false);
+  for (unsigned i = 0; i < KERNEL_LOG_LEVELS; ++i) {
+    struct ControlRect level = kernel_level_button(right,i);
+    button(level.x,level.y,level.w,tr(log_level_labels[i]),kernel_level == i);
+  }
+  if (kernel_admin)
+    label(right-140,138,tr(T_kernel_log_admin_active),DIM,1,right);
+  draw_log_body(x,right,h);
+}
+static void tap_kernel_logs(int x,int y,int right) {
+  if (y < 46 && x >= right-38) request_log();
+  else if (log_view.permission && control_contains(log_copy_button(right),x,y)) authorize_kernel_log();
+  else if (log_view.done && log_view.used && control_contains(log_copy_button(right),x,y)) {
+    monitor_end_search();
+    clipboard_copy(log_view.body);
+  } else if (control_contains(kernel_search_field(right),x,y)) monitor_find();
+  else if (control_contains(kernel_search_button(right),x,y)) monitor_accept_search();
+  else {
+    for (unsigned i = 0; i < KERNEL_LOG_LEVELS; ++i) {
+      if (!control_contains(kernel_level_button(right,i),x,y)) continue;
+      kernel_level = i;
+      monitor_accept_search();
+      break;
     }
   }
+}
+
+static void draw_services(int x,int right,int h) {
+  const struct Row *current = selected_service();
+  bool action = log_view.open ? log_view.done && log_view.used : current != NULL;
+  struct ControlRect action_box = log_copy_button(right);
+  control_detail_title(x,action ? action_box.x-10 : right-38,current ? current->label : tr(T_monitor_services),*service_detail != 0);
+  if (action) control_action(action_box.x,action_box.y,action_box.w,
+                             log_view.open ? IC_COPY : IC_CONSOLE,
+                             tr(log_view.open ? T_clipboard_copy : T_services_logs),false);
+  if (querying) linux_activity(right-26,17,ACCENT);
+  else linux_icon(IC_RELOAD,right-26,17,21,ACCENT,0);
+  if (log_view.open) { draw_log_body(x,right,h); return; }
+  if (*service_detail) {
+    draw_service_detail(current,x,right,h);
+    if (current) draw_service_actions(current,x,right,h);
+    if (service_control.notice && !strcmp(service_detail,service_control.id))
+      label(x,h-29,tr(service_control.notice),INK,1,right);
+    else if (*error) label(x,h-29,tr(T_monitor_stale),DIM,1,right);
+    else updated_at(x,h-29,right,last_sample);
+    return;
+  }
+  if (strcmp(applied_service_filter,service_filter)) {
+    snprintf(applied_service_filter,sizeof applied_service_filter,"%s",service_filter);
+    offset = 0;
+  }
+  struct ControlRect field = service_search_field(right);
+  bool focused = service_focused && window_focus() == WIN_MONITOR;
+  control_field(field.x,field.y,field.w,field.h,focused);
+  linux_icon(IC_SEARCH,field.x+9,field.y+9,16,DIM,0);
+  int text_end = field.x+field.w-8;
+  if (*service_filter) {
+    struct ControlRect clear = service_clear_search(field);
+    linux_icon(IC_CLOSE,clear.x+7,clear.y+9,16,DIM,0);
+    text_end = clear.x;
+  }
+  input_draw_line(field.x+33,field.y+9,text_end,service_filter,tr(T_services_search),focused);
+  const struct ListView list = service_list(right,h);
+  size_t total_services = service_count();
+  if (!total_services) {
+    const char *message = *error && !view_count() ? error : querying && !view_count() ?
+      tr(T_monitor_loading) : tr(*service_filter ? T_services_no_matches : T_monitor_no_reading);
+    wrap(x,list.area.y+8,right,message,list.area.y,h-42,DIM);
+    if (*error && view_count()) label(x,h-29,tr(T_monitor_stale),DIM,1,right);
+    return;
+  }
+  offset = (int)scroll_step((size_t)offset,scroll_last(total_services,(size_t)list.rows),0);
+  const struct Row *records;
+  int length = io_records(&records), visited = 0, shown = 0;
+  for (int i = 0; i < length && shown < list.rows; ++i) {
+    const struct Row *r = &records[i];
+    if (!service_matches(r) || visited++ < offset) continue;
+    struct ControlRect card = list_view_row(list,shown++);
+    card.h -= 4;
+    control_card(card.x,card.y,card.w,card.h);
+    control_details(card,tr(T_card_details));
+    label(card.x+11,card.y+6,r->label,INK,1,card.x+card.w-9);
+    unsigned state = service_state(r->state);
+    label(card.x+11,card.y+30,tr(state),service_color(state),1,card_details_rect(card).x-8);
+  }
+  scroll_bar_draw(scroll_bar((struct ControlRect){right-22,list.area.y,22,list.area.h},
+                  total_services,(size_t)list.rows,(size_t)offset),&monitor_scroll_input[MONITOR_DATA_PANE]);
+  if (*error) label(x,h-29,tr(T_monitor_stale),DIM,1,right);
+  else {
+    char range[64];
+    snprintf(range,sizeof range,"%d–%d / %zu",offset+1,offset+shown,total_services);
+    label(x,h-29,range,DIM,1,right);
+  }
+}
+static void tap_services(int x,int y,int right,int h) {
+  if (log_view.open) {
+    if (y < 46 && x >= right-38) request_log();
+    else if (y < 48 && x < SIDE_W+62) start(false);
+    else if (log_view.done && log_view.used && control_contains(log_copy_button(right),x,y))
+      clipboard_copy(log_view.body);
+    return;
+  }
+  if (y < 46 && x >= right-38) { start(false); return; }
+  if (*service_detail) {
+    const struct Row *r = selected_service();
+    if (y < 48 && x < SIDE_W+62) {
+      service_detail[0] = 0;
+      service_control.focus = -1;
+    } else if (r && control_contains(log_copy_button(right),x,y)) request_log();
+    else if (service_manageable(r) && !monitor_service_action_pending())
+      for (unsigned i = 0; i < SERVICE_ACTIONS; ++i)
+        if (control_contains(service_action_button(CONTENT_X,right,h,i),x,y)) {
+          service_control.focus = (int)i;
+          authorize_service_action(r,i);
+          break;
+        }
+    return;
+  }
+  struct ControlRect search = service_search_field(right);
+  if (*service_filter && control_contains(service_clear_search(search),x,y)) {
+    desktop_discard_input();
+    service_filter[0] = 0;
+    offset = 0;
+    monitor_find();
+    return;
+  }
+  if (control_contains(search,x,y)) { monitor_find(); return; }
+  int row = list_view_hit(service_list(right,h),x,y);
+  if (row < 0) return;
+  const struct Row *records;
+  int length = io_records(&records), target = offset+row;
+  for (int i = 0; i < length; ++i)
+    if (service_matches(&records[i]) && target-- == 0) {
+      monitor_end_search();
+      snprintf(service_detail,sizeof service_detail,"%s",records[i].unit);
+      service_control.focus = -1;
+      break;
+    }
 }
 
 static struct ScrollBar monitor_bar(enum MonitorPane pane, int w, int h) {
@@ -739,6 +1550,7 @@ static struct ScrollBar monitor_bar(enum MonitorPane pane, int w, int h) {
   }
   int right = w-15;
   if (page == PROCESSES) return process_view_bar(CONTENT_X,right,h);
+  if (log_view.open) return log_view_bar(right,h);
   struct ListView list;
   size_t count, first;
   if (io_page()) {
@@ -746,6 +1558,10 @@ static struct ScrollBar monitor_bar(enum MonitorPane pane, int w, int h) {
     list = io_list(right,h,layout.height,layout.actions);
     count = (size_t)layout.count;
     first = (size_t)io_top;
+  } else if (page == SERVICES) {
+    list = service_list(right,h);
+    count = *service_detail ? 0 : service_count();
+    first = (size_t)offset;
   } else {
     list = reading_list(right,h);
     count = showing_detail ? 0 : (size_t)view_count();
@@ -756,11 +1572,13 @@ static struct ScrollBar monitor_bar(enum MonitorPane pane, int w, int h) {
 }
 static size_t monitor_scroll_position(enum MonitorPane pane) {
   if (pane == MONITOR_SOURCES_PANE) return (size_t)top_source;
+  if (log_view.open) return log_view.top;
   if (page == PROCESSES) return process_view_position();
   return (size_t)(io_page() ? io_top : offset);
 }
 static void monitor_scroll_to(enum MonitorPane pane, size_t first, int h) {
   if (pane == MONITOR_SOURCES_PANE) top_source = (int)first;
+  else if (log_view.open) { log_view.follow_latest = false; log_view.top = first; }
   else if (page == PROCESSES) process_view_scroll_to(first,h);
   else if (io_page()) io_top = (int)first;
   else offset = (int)first;
@@ -776,6 +1594,8 @@ void monitor_scroll(int x, int y, int w, int h, int lines) {
   enum MonitorPane pane = monitor_scroll_pane(x);
   struct ScrollBar bar = monitor_bar(pane,w,h);
   if (!bar.last) return;
+  if (log_view.open && pane == MONITOR_DATA_PANE)
+    lines = lines < -32768 ? -655360 : lines > 32768 ? 655360 : lines*20;
   monitor_scroll_to(pane,scroll_step(monitor_scroll_position(pane),bar.last,lines),h);
   scroll_bar_show(&monitor_scroll_input[pane],hal.millis());
   desktop_invalidate();
@@ -808,6 +1628,39 @@ void monitor_scroll_tick(uint64_t now) {
 bool monitor_key(unsigned key, bool down, bool reverse, int w, int h) {
   if (!down || form) return true;
   if (page == PROCESSES && process_view_key(key,reverse,h)) return true;
+  if (page == DISKS && !*io_detail && key == KEY_F6) {
+    open_storage();
+    return true;
+  }
+  if (health_page() && !*io_detail &&
+      (key == KEY_UP || key == KEY_DOWN || key == KEY_ENTER || key == KEY_KP_ENTER)) {
+    struct IoPageLayout layout = io_layout(h);
+    if (!layout.count) return true;
+    if (key == KEY_ENTER || key == KEY_KP_ENTER) io_pick(&layout,health_query.cursor);
+    else {
+      health_query.cursor = (int)scroll_step((size_t)health_query.cursor,(size_t)layout.count-1,key == KEY_UP ? -1 : 1);
+      if (health_query.cursor < io_top) io_top = health_query.cursor;
+      else if (layout.visible && health_query.cursor >= io_top+layout.visible)
+        io_top = health_query.cursor-layout.visible+1;
+      scroll_bar_show(&monitor_scroll_input[MONITOR_DATA_PANE],hal.millis());
+    }
+    desktop_invalidate();
+    return true;
+  }
+  if (page == SERVICES && !log_view.open && service_manageable(selected_service()) &&
+      !monitor_service_action_pending()) {
+    if (key == KEY_TAB) {
+      int current = service_control.focus;
+      service_control.focus = current < 0 ? (reverse ? SERVICE_ACTIONS-1 : 0) :
+                              (current+(reverse ? SERVICE_ACTIONS-1 : 1))%SERVICE_ACTIONS;
+      desktop_invalidate();
+      return true;
+    }
+    if ((key == KEY_ENTER || key == KEY_KP_ENTER) && service_control.focus >= 0) {
+      authorize_service_action(selected_service(),(unsigned)service_control.focus);
+      return true;
+    }
+  }
   if (page == DISKS && *io_detail &&
       (key == KEY_TAB || key == KEY_LEFT || key == KEY_RIGHT || key == KEY_ENTER || key == KEY_KP_ENTER)) {
     struct IoPageLayout layout = io_layout(h);
@@ -821,16 +1674,39 @@ bool monitor_key(unsigned key, bool down, bool reverse, int w, int h) {
     }
   }
   if (key == KEY_ESCAPE || key == KEY_BACKSPACE) {
+    if (page == KERNEL_LOGS) {
+      if (kernel_focused) monitor_end_search();
+      else window_close(WIN_MONITOR);
+      return true;
+    }
+    if (log_view.open) { start(false); return true; }
+    if (page == SERVICES && (*service_detail || service_focused || *service_filter)) {
+      if (*service_detail) { service_detail[0] = 0; service_control.focus = -1; }
+      else {
+        monitor_end_search();
+        service_filter[0] = 0;
+        offset = 0;
+      }
+      desktop_invalidate();
+      return true;
+    }
     bool back = io_page() ? io_back() : page == PROCESSES ? process_view_back() : showing_detail;
     if (back) showing_detail = false;
     else window_close(WIN_MONITOR);
+  } else if (page == KERNEL_LOGS && !kernel_focused && (key == KEY_LEFT || key == KEY_RIGHT)) {
+    kernel_level = (kernel_level+(key == KEY_LEFT ? KERNEL_LOG_LEVELS-1 : 1))%KERNEL_LOG_LEVELS;
+    monitor_accept_search();
+  } else if (page == KERNEL_LOGS && !kernel_focused && (key == KEY_ENTER || key == KEY_KP_ENTER) && log_view.permission) {
+    authorize_kernel_log();
   } else if (key == KEY_F5) {
-    if (page != PROCESSES || !process_view_reload_resources()) start(false);
+    if (log_view.open) request_log();
+    else if (page != PROCESSES || !process_view_reload_resources()) start(false);
   } else {
     enum MonitorPane pane = MONITOR_DATA_PANE;
     struct ScrollBar bar = monitor_bar(pane,w,h);
     int lines = key == KEY_UP ? -1 : key == KEY_DOWN ? 1 : key == KEY_PAGEUP ? -(int)bar.visible :
                 key == KEY_PAGEDOWN ? (int)bar.visible : 0;
+    if (log_view.open && (key == KEY_UP || key == KEY_DOWN)) lines *= 20;
     if (lines || key == KEY_HOME || key == KEY_END) {
       size_t first = key == KEY_HOME ? 0 : key == KEY_END ? bar.last :
                      scroll_step(monitor_scroll_position(pane),bar.last,lines);
@@ -861,7 +1737,7 @@ void monitor_draw(int w, int h) {
     struct ControlRect row = list_view_row(sources_list,i-top_source);
     int y = row.y;
     const char *source = i < LOCAL_PAGES ? "local" : sources[i - LOCAL_PAGES];
-    bool active = !strcmp(selected, source) && (i >= LOCAL_PAGES || (int)page == i);
+    bool active = !strcmp(selected, source) && (i >= LOCAL_PAGES || (page == STORAGE ? DISKS : (int)page) == i);
     list_view_row_draw(row,active,false);
     linux_icon(i < LOCAL_PAGES ? page_icons[i] : IC_MONITOR, 14, y + 6, 19, active ? ACCENT : DIM, 0);
     label(42, y + 7,
@@ -877,6 +1753,8 @@ void monitor_draw(int w, int h) {
     return;
   }
   if (io_page()) { draw_io(x, right, h); return; }
+  if (page == SERVICES) { draw_services(x,right,h); return; }
+  if (page == KERNEL_LOGS) { draw_kernel_logs(x,right,h); return; }
   if (showing_detail) {
     draw_detail(x, right, h);
     if (querying) linux_activity(w - 42, 16, ACCENT);
@@ -884,13 +1762,14 @@ void monitor_draw(int w, int h) {
   }
   bool local = !strcmp(selected, "local");
   int item_y = list_y(local);
-  label(x, 14, local ? tr(T_monitor_local) : selected, INK, 2, right - 45);
+  label(x, 14, local ? tr(page_labels[page]) : selected, INK, 2, right - 45);
   if (querying) linux_activity(right - 26, 17, ACCENT);
   else linux_icon(IC_RELOAD, right - 26, 17, 21, ACCENT, 0);
   if (local) {
     int cell = (right - x - 16) / 3;
+    float pressure_scale = page == MEMORY ? memory_pressure_scale() : 100;
     for (int k = 0; k < 3; k++)
-      chart(x + k * (cell + 8), 54, cell, k);
+      chart(x + k * (cell + 8), 54, cell, k, k ? pressure_scale : 100);
   } else {
     control_action(x, 51, 128, IC_MONITOR, tr(T_monitor_sensors), !inventory);
     control_action(x + 138, 51, 144, IC_INFO, tr(T_monitor_inventory), inventory);
@@ -917,11 +1796,7 @@ void monitor_draw(int w, int h) {
     const struct Row *r = &view_rows()[i];
     struct ControlRect row = list_view_row(list,i-offset);
     int y = row.y;
-    const char *name = r->label;
-    if (!strcmp(r->key, "memory_used"))
-      name = tr(T_monitor_ram_used);
-    if (!strcmp(r->key, "memory_total"))
-      name = tr(T_monitor_ram_total);
+    const char *name = local ? reading_label(r) : r->label;
     bool more = !local && !inventory && !strcmp(r->key, "sensor");
     int value_right = more ? row_right-136 : row_right;
     int split = x + (value_right - x) * 3 / 5;
@@ -945,7 +1820,8 @@ void monitor_draw(int w, int h) {
     }
     label(name_x, y + 6, name, DIM, 1, split - 4);
     char value[166];
-    snprintf(value, sizeof value, "%s %s", r->value, display_unit(r->unit));
+    if (page == MEMORY && !strcmp(r->unit,"B")) memory_size(value,sizeof value,r->value);
+    else snprintf(value, sizeof value, "%s %s", r->value, display_unit(r->unit));
     label(split, y + 6, value, INK, 1, value_right);
   }
   updated_at(x, h - 28, right - 100, last_sample);
@@ -957,6 +1833,10 @@ void monitor_draw(int w, int h) {
   scroll_bar_draw(monitor_bar(MONITOR_DATA_PANE,w,h),&monitor_scroll_input[MONITOR_DATA_PANE]);
 }
 bool monitor_focus_input(int x, int y, int w) {
+  if (!form && page == KERNEL_LOGS && control_contains(kernel_search_field(w-15),x,y)) {
+    monitor_find();
+    return true;
+  }
   if (!form) return page == PROCESSES && process_view_focus_search(x,y,CONTENT_X,w-15);
   if (!monitor_editing() || y < 130 || (y - 130) % 62 >= 34) return false;
   int middle = w / 2;
@@ -1024,6 +1904,8 @@ bool monitor_tap(int x, int y, int w, int h) {
     if (y >= h - 45) {
       monitor_end_search();
       stop_reader();
+      close_log_view();
+      kernel_admin = false;
       forget_form();
       form = true;
       ipmi = false;
@@ -1032,6 +1914,7 @@ bool monitor_tap(int x, int y, int w, int h) {
     } else {
       int row = list_view_hit(source_list(h),x,y), n = top_source+row;
       if (row >= 0 && n < nsrc+LOCAL_PAGES) {
+        monitor_end_search();
         page = n < LOCAL_PAGES ? (enum LocalPage)n : DEVICE;
         snprintf(selected, sizeof selected, "%s", n < LOCAL_PAGES ? "local" : sources[n - LOCAL_PAGES]);
         inventory = showing_detail = false;
@@ -1047,6 +1930,10 @@ bool monitor_tap(int x, int y, int w, int h) {
   } else if (io_page()) {
     if (y < 46 && x > w - 65) start(false);
     else tap_io(x, y, w - 15, h);
+  } else if (page == SERVICES) {
+    tap_services(x,y,w-15,h);
+  } else if (page == KERNEL_LOGS) {
+    tap_kernel_logs(x,y,w-15);
   } else if (showing_detail) {
     if (y < 47 && x < SIDE_W + 62)
       showing_detail = false;

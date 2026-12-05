@@ -18,7 +18,60 @@ typedef struct vmmdev_hgcm_function_parameter64 Param;
 static char *local;
 static int guest = -1;
 static uint32_t client;
-static bool host_text, guest_offer;
+static bool host_text, guest_offer, recalled;
+static char *history[CLIPBOARD_HISTORY_LIMIT];
+static size_t history_count;
+static uint64_t history_revision;
+static bool history_enabled;
+
+bool clipboard_history_enabled(void) { return history_enabled; }
+uint64_t clipboard_history_revision(void) { return history_revision; }
+size_t clipboard_history_count(void) { return history_count; }
+const char *clipboard_history_text(size_t index) { return index < history_count ? history[index] : NULL; }
+
+static void discard_history(char *text) {
+  explicit_bzero(text, strlen(text)+1);
+  free(text);
+}
+void clipboard_history_remove(size_t index) {
+  if (index >= history_count) return;
+  discard_history(history[index]);
+  --history_count;
+  memmove(history+index,history+index+1,(history_count-index)*sizeof history[0]);
+  history[history_count] = NULL;
+  ++history_revision;
+}
+void clipboard_history_clear(void) {
+  if (!history_count) return;
+  for (size_t i = 0; i < history_count; ++i) discard_history(history[i]);
+  memset(history,0,sizeof history);
+  history_count = 0;
+  ++history_revision;
+}
+void clipboard_history_enable(bool enabled) {
+  if (enabled == history_enabled) return;
+  history_enabled = enabled;
+  if (!enabled) clipboard_history_clear();
+  ++history_revision;
+}
+static void remember(const char *text) {
+  if (!history_enabled || !*text) return;
+  size_t index = 0;
+  while (index < history_count && strcmp(history[index],text)) ++index;
+  if (index == 0 && history_count) return;
+  char *entry = index < history_count ? history[index] : strdup(text);
+  if (!entry) return;
+  if (index == history_count) {
+    if (history_count < CLIPBOARD_HISTORY_LIMIT) ++history_count;
+    else {
+      --index;
+      discard_history(history[index]);
+    }
+  }
+  memmove(history+1,history,index*sizeof history[0]);
+  history[0] = entry;
+  ++history_revision;
+}
 
 static Param number(uint32_t value) {
   return (Param){.type = VMMDEV_HGCM_PARM_TYPE_32BIT, .u.value32 = value};
@@ -106,7 +159,10 @@ static void poll_guest(void) {
     }
     Param data[] = {number(message), number(0)};
     if (call(GET, data, 2) < 0) break;
-    if (message == HOST_FORMATS) host_text = (data[1].u.value32 & FORMAT_TEXT) != 0;
+    if (message == HOST_FORMATS) {
+      host_text = (data[1].u.value32 & FORMAT_TEXT) != 0;
+      recalled = false;
+    }
     if (message == HOST_READ) serve_text(data[1].u.value32);
   }
 }
@@ -124,12 +180,21 @@ void clipboard_copy(const char *text) {
   if (!local) return;
   explicit_bzero(local, CLIPBOARD_CAPACITY);
   clipboard_append(local, CLIPBOARD_CAPACITY, text);
+  recalled = false;
+  remember(local);
   if (!*local || !connect_guest()) return;
   poll_guest();
   if (guest < 0) return;
   host_text = false;
   Param format = number(FORMAT_TEXT);
   guest_offer = call(REPORT_FORMATS, &format, 1) >= 0;
+}
+bool clipboard_history_restore(size_t index) {
+  const char *text = clipboard_history_text(index);
+  if (!text) return false;
+  clipboard_copy(text);
+  recalled = local != NULL;
+  return recalled;
 }
 static bool paste_host(char text[CLIPBOARD_CAPACITY]) {
   char wide[CLIPBOARD_CAPACITY * 2];
@@ -146,7 +211,8 @@ bool clipboard_paste(char text[CLIPBOARD_CAPACITY]) {
   bool first = guest < 0;
   if (connect_guest()) {
     poll_guest();
-    if (guest >= 0 && (first || host_text || !guest_offer || !local) && paste_host(text)) return true;
+    if (guest >= 0 && !recalled && (first || host_text || !guest_offer || !local) && paste_host(text))
+      return true;
   }
   if (!local || !*local) return false;
   memcpy(text, local, strlen(local) + 1);
@@ -166,7 +232,8 @@ void clipboard_clear(void) {
     free(local);
     local = NULL;
   }
-  host_text = guest_offer = false;
+  clipboard_history_clear();
+  recalled = host_text = guest_offer = false;
 }
 void clipboard_append(char *dst, size_t capacity, const char *text) {
   size_t used = strlen(dst);

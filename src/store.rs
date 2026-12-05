@@ -20,7 +20,7 @@ where
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
     pub role: String,
     pub content: String,
@@ -31,14 +31,22 @@ pub struct Thread {
     #[serde(rename = "ID")]
     pub id: String,
     pub title: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
     #[serde(deserialize_with = "null_default")]
     pub messages: Vec<Message>,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_saved_run: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     unanswered_runs: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    question_attempts: Vec<String>,
 }
 impl Thread {
+    pub(crate) fn resumable_run(&self) -> Option<&str> {
+        self.unanswered_runs().last().map(String::as_str)
+    }
+
     pub(crate) fn unanswered_runs(&self) -> &[String] {
         if !self
             .messages
@@ -53,12 +61,40 @@ impl Thread {
         }
         &self.unanswered_runs
     }
+
+    pub(crate) fn question_attempts(&self) -> &[String] {
+        if self.unanswered_runs().is_empty() {
+            return &[];
+        }
+        self.latest_question_runs()
+    }
+
+    pub(crate) fn latest_question_runs(&self) -> &[String] {
+        if self.question_attempts.is_empty() {
+            // 舊檔只有前一次已保存的執行，可確認它屬於最後一則提問。
+            return self.last_saved_run.as_slice();
+        }
+        &self.question_attempts
+    }
 }
 #[derive(Serialize, Deserialize)]
 pub(crate) struct PendingReply {
     thread: String,
     pub(crate) run: String,
     pub(crate) question: Message,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resumes: Option<String>,
+}
+impl PendingReply {
+    pub(crate) fn is_resume(&self) -> bool {
+        self.resumes.is_some()
+    }
+
+    fn matches_thread(&self, thread: &Thread) -> bool {
+        self.resumes.as_deref().is_none_or(|run| {
+            thread.resumable_run() == Some(run) && thread.messages.last() == Some(&self.question)
+        })
+    }
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -70,6 +106,8 @@ pub struct Observation {
     pub arguments: String,
     pub result: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) duration_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) guest_outcome: Option<GuestOutcome>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) not_dispatched: bool,
@@ -78,6 +116,10 @@ impl Observation {
     pub(crate) fn namespace(&self) -> Option<&str> {
         let (namespace, _) = self.arguments.split_once(' ')?;
         matches!(namespace, "cli" | "desktop" | "system").then_some(namespace)
+    }
+
+    pub(crate) fn result_ref(&self) -> String {
+        format!("history:{}:{}", self.run, self.call)
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,6 +146,8 @@ pub struct Desktop {
     pub observations: Vec<Observation>,
     #[serde(default)]
     pub plans: Vec<crate::plans::Plan>,
+    #[serde(skip_serializing_if = "crate::session::notifications::History::is_empty")]
+    pub(crate) notifications: crate::session::notifications::History,
     #[serde(skip_serializing_if = "Option::is_none")]
     observation_checkpoint: Option<String>,
 }
@@ -120,6 +164,7 @@ impl Default for Desktop {
             dock_apps: Vec::new(),
             observations: vec![],
             plans: vec![],
+            notifications: Default::default(),
             observation_checkpoint: None,
         }
     }
@@ -139,6 +184,10 @@ impl Desktop {
             .iter()
             .find(|t| t.id == self.current)
             .context("找不到目前的對話")
+    }
+    pub(crate) fn sidebar_threads(&self) -> impl Iterator<Item = &Thread> {
+        self.threads.iter().rev().filter(|thread| thread.pinned)
+            .chain(self.threads.iter().rev().filter(|thread| !thread.pinned))
     }
     pub fn delete_thread(&mut self, id: &str) {
         let Some(index) = self.threads.iter().position(|t| t.id == id) else {
@@ -371,6 +420,20 @@ impl Store {
         self.finish_checkpoint(checkpoint)?;
         Ok(value)
     }
+    pub(crate) fn update_background_plan<T>(
+        &mut self,
+        id: &str,
+        change: impl FnOnce(&mut Desktop) -> Result<T>,
+    ) -> Result<(T, bool)> {
+        let before = self.desktop.plans.iter().find(|p| p.id == id).map(|p| p.state);
+        self.update(|next| {
+            let value = change(next)?;
+            let added = next.plans.iter().find(|p| p.id == id).is_some_and(|plan| {
+                next.notifications.record_plan(before, plan)
+            });
+            Ok((value, added))
+        })
+    }
     pub(crate) fn append_observations(
         &mut self,
         observations: impl IntoIterator<Item = Observation>,
@@ -414,6 +477,7 @@ impl Store {
         &mut self,
         result: String,
         not_dispatched: bool,
+        duration_ms: Option<u32>,
     ) -> Result<()> {
         let last = self
             .desktop
@@ -425,15 +489,17 @@ impl Store {
             "最後一筆工具紀錄已確認"
         );
         let previous = std::mem::replace(&mut last.result, result);
+        let previous_duration = std::mem::replace(&mut last.duration_ms, duration_ms);
+        let previous_dispatch = std::mem::replace(&mut last.not_dispatched, not_dispatched);
         last.guest_outcome = None;
-        last.not_dispatched = not_dispatched;
         let checkpoint = match replace_desktop(&self.dir, &mut self.desktop) {
             Ok(checkpoint) => checkpoint,
             Err(error) => {
                 let last = self.desktop.observations.last_mut().unwrap();
                 last.result = previous;
+                last.duration_ms = previous_duration;
                 last.guest_outcome = Some(GuestOutcome::Unconfirmed);
-                last.not_dispatched = false;
+                last.not_dispatched = previous_dispatch;
                 return Err(error);
             }
         };
@@ -445,10 +511,35 @@ impl Store {
             self.desktop.threads.iter().any(|t| t.id == thread),
             "找不到對話"
         );
+        self.journal_reply(thread, question, None)
+    }
+
+    pub(crate) fn begin_reply_resume(
+        &mut self,
+        thread_id: &str,
+        run: &str,
+    ) -> Result<Option<PendingReply>> {
+        self.recover_reply()?;
+        let thread = self.desktop.active()?;
+        if thread.id != thread_id || thread.resumable_run() != Some(run) {
+            return Ok(None);
+        }
+        let question = thread.messages.last().context("找不到原提問")?.clone();
+        self.journal_reply(thread.id.clone(), question, Some(run.to_owned()))
+            .map(Some)
+    }
+
+    fn journal_reply(
+        &self,
+        thread: String,
+        question: Message,
+        resumes: Option<String>,
+    ) -> Result<PendingReply> {
         let pending = PendingReply {
             thread,
             run: Uuid::new_v4().to_string(),
             question,
+            resumes,
         };
         // 提問小檔可獨立同步。工具變更桌面時也不會把尚未完成的提問提前寫入模型歷史。
         replace_snapshot(&self.dir, PENDING_REPLY, &pending)?.sync_all()?;
@@ -514,9 +605,10 @@ impl Store {
         if self.desktop.threads.iter().any(|thread| {
             thread.id == pending.thread
                 && thread.last_saved_run.as_deref() != Some(pending.run.as_str())
+                && pending.matches_thread(thread)
         }) {
             self.recover_reply_tools(&pending)?;
-            // 原對話仍在，且原本的問答交易尚未保存。復原時只加入使用者的原始提問。
+            // 接續既有提問時，只需要將這次嘗試連到原本的訊息。
             self.save_reply(pending, None)?;
         }
         self.discard_reply()
@@ -529,6 +621,7 @@ impl Store {
             .position(|thread| thread.id == pending.thread)
             .context("找不到對話")?;
         let thread = &mut self.desktop.threads[index];
+        ensure!(pending.matches_thread(thread), "原提問已變更");
         let previous_len = thread.messages.len();
         let new_title = thread.title.is_empty();
         if new_title {
@@ -541,9 +634,18 @@ impl Store {
         } else {
             Vec::new()
         };
+        let mut attempts = if pending.is_resume() {
+            thread.question_attempts().to_vec()
+        } else {
+            Vec::new()
+        };
+        attempts.push(pending.run.clone());
+        let previous_attempts = std::mem::replace(&mut thread.question_attempts, attempts);
         let previous_unanswered = std::mem::replace(&mut thread.unanswered_runs, next_unanswered);
+        if !pending.is_resume() {
+            thread.messages.push(pending.question);
+        }
         let previous_run = thread.last_saved_run.replace(pending.run);
-        thread.messages.push(pending.question);
         if let Some(answer) = answer {
             thread.messages.push(Message {
                 role: "assistant".into(),
@@ -557,6 +659,7 @@ impl Store {
                 thread.messages.truncate(previous_len);
                 thread.last_saved_run = previous_run;
                 thread.unanswered_runs = previous_unanswered;
+                thread.question_attempts = previous_attempts;
                 if new_title {
                     thread.title.clear();
                 }
@@ -575,14 +678,8 @@ impl Store {
         Ok(())
     }
     pub fn seed(&mut self, root: &Path) -> Result<()> {
-        let mut manifests = crate::games::bundled()?;
-        for entry in fs::read_dir(root.join("apps"))? {
-            let path = entry?.path();
-            if path.extension().is_some_and(|x| x == "aosapp") {
-                manifests.push(crate::apps::parse(&fs::read_to_string(path)?)?);
-            }
-        }
-        if manifests.iter().all(|m| {
+        let apps = crate::apps::bundled_apps(root)?;
+        if apps.iter().all(|(m, _)| {
             self.desktop
                 .apps
                 .get(&m.id)
@@ -591,7 +688,7 @@ impl Store {
             return Ok(());
         }
         self.update(|d| {
-            for m in manifests {
+            for (m, _) in apps {
                 if d.apps
                     .get(&m.id)
                     .is_some_and(|p| p.manifest.revision > m.revision)
@@ -642,6 +739,7 @@ mod tests {
             name: "system_info".into(),
             arguments: "{}".into(),
             result: call.into(),
+            duration_ms: None,
             guest_outcome: None,
             not_dispatched: false,
         }
@@ -717,6 +815,7 @@ mod tests {
         // 舊版只有最後一次執行的識別碼，升級後仍可沿用。
         reopened.update(|desktop| {
             desktop.threads[0].unanswered_runs.clear();
+            desktop.threads[0].question_attempts.clear();
             Ok(())
         })?;
         assert_eq!(
@@ -727,8 +826,9 @@ mod tests {
         reopened.recover_reply()?;
         assert_eq!(
             reopened.desktop.active()?.unanswered_runs(),
-            &[pending.run, interrupted.run]
+            &[pending.run, interrupted.run.clone()]
         );
+        assert_eq!(reopened.desktop.active()?.question_attempts(), &[interrupted.run]);
         let next = reopened.begin_reply(thread, question("再次接續"))?;
         let staged = fs::read(&path)?;
         reopened.finish_reply(next, "新回覆".into())?;
@@ -744,6 +844,53 @@ mod tests {
         assert_eq!(messages[3].content, "新回覆");
         assert!(completed.desktop.active()?.unanswered_runs().is_empty());
         assert!(!path.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn interrupted_resume_links_its_tool_checkpoint_to_the_same_question() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let thread = store.desktop.current.clone();
+        let previous = store.begin_reply(thread.clone(), Message {
+            role: "user".into(),
+            content: "上個問題".into(),
+        })?;
+        store.recover_reply()?;
+        let first = store.begin_reply(thread.clone(), Message {
+            role: "user".into(),
+            content: "原提問".into(),
+        })?;
+        store.recover_reply()?;
+
+        let retry = store.begin_reply_resume(&thread, &first.run)?.unwrap();
+        let mut tool = observation(&thread, "continued");
+        tool.run = retry.run.clone();
+        store.checkpoint_reply_tools(&[&tool])?;
+        drop(store);
+
+        let mut store = Store::open(dir.path())?;
+        assert_eq!(store.desktop.active()?.messages.len(), 2);
+        assert_eq!(store.desktop.active()?.unanswered_runs(), &[previous.run, first.run.clone(), retry.run.clone()]);
+        assert_eq!(store.desktop.active()?.question_attempts(), &[first.run.clone(), retry.run.clone()]);
+        assert_eq!(store.desktop.observations[0].run, retry.run);
+        assert!(store.begin_reply_resume(&thread, &first.run)?.is_none());
+        let final_reply = store.begin_reply_resume(&thread, &retry.run)?.unwrap();
+        let staged = fs::read(dir.path().join(PENDING_REPLY))?;
+        store.finish_reply(final_reply, "完成".into())?;
+        drop(store);
+
+        // 保存問答後、清理暫存檔前中斷，也只能留下同一組問答。
+        fs::write(dir.path().join(PENDING_REPLY), staged)?;
+        let store = Store::open(dir.path())?;
+        let thread = store.desktop.active()?;
+        assert_eq!(thread.messages.len(), 3);
+        assert_eq!(thread.messages[0].content, "上個問題");
+        assert_eq!(thread.messages[1].content, "原提問");
+        assert_eq!(thread.messages[2].content, "完成");
+        assert!(thread.resumable_run().is_none());
+        assert!(thread.question_attempts().is_empty());
+        assert_eq!(store.desktop.observations.len(), 1);
         Ok(())
     }
 
@@ -912,6 +1059,7 @@ mod tests {
             name: "write".into(),
             arguments: "system {}".into(),
             result: "結果未知".into(),
+            duration_ms: None,
             guest_outcome: Some(GuestOutcome::Unconfirmed),
             not_dispatched: false,
         }])?;
@@ -919,10 +1067,16 @@ mod tests {
         fs::create_dir(&path)?;
         assert!(
             store
-                .confirm_last_observation("客體尚未收到請求".into(), true)
+                .confirm_last_observation("客體尚未收到請求".into(), true, None)
+                .is_err()
+        );
+        assert!(
+            store
+                .confirm_last_observation("已回覆".into(), false, Some(12))
                 .is_err()
         );
         assert_eq!(store.desktop.observations[0].result, "結果未知");
+        assert_eq!(store.desktop.observations[0].duration_ms, None);
         assert!(!store.desktop.observations[0].not_dispatched);
         assert!(store.desktop.observations[0].guest_outcome == Some(GuestOutcome::Unconfirmed));
         fs::remove_dir(&path)?;

@@ -77,7 +77,7 @@ int main() { return agenticos_present(R"({"type":"web","html":"<p>SDK WebView</p
     Ok(())
 }
 
-fn conversation_on_device(prompt: &str) -> Result<(String, Desktop)> {
+fn conversation_on_device(prompt: &str, timeout_seconds: u64) -> Result<(String, Desktop)> {
     use agenticos::{
         auth::Api,
         session::Session,
@@ -91,15 +91,14 @@ fn conversation_on_device(prompt: &str) -> Result<(String, Desktop)> {
         path::Path,
         time::{Duration, Instant},
     };
-    let state = std::fs::read_to_string("/run/agenticos-wifi/status")?;
-    ensure!(state.starts_with("online "), "平板 Wi-Fi 尚未連線");
     let temp = tempfile::tempdir()?;
     let mut store = Store::open(temp.path())?;
     store.seed(Path::new("/opt/agenticos"))?;
     let api = Api::new()?;
     let stop = api.stop.clone();
     let (host, mut client) = UnixStream::pair()?;
-    client.set_read_timeout(Some(Duration::from_secs(150)))?;
+    let timeout = Duration::from_secs(timeout_seconds);
+    client.set_read_timeout(Some(timeout))?;
     let mut sess = Session::new(
         store,
         api,
@@ -111,7 +110,7 @@ fn conversation_on_device(prompt: &str) -> Result<(String, Desktop)> {
     let thread = std::thread::spawn(move || sess.serve());
     write_frame(&mut client, b'H', "1")?;
     write_frame(&mut client, b'Q', prompt)?;
-    let end = Instant::now() + Duration::from_secs(150);
+    let end = Instant::now() + timeout;
     let mut reply = String::new();
     while Instant::now() < end {
         let f = read_frame(&mut client)?;
@@ -130,9 +129,49 @@ fn conversation_on_device(prompt: &str) -> Result<(String, Desktop)> {
 #[test]
 #[ignore = "會透過已設定的 Wi-Fi 和供應商進行一次實際對話"]
 fn wifi_responses_on_device() -> Result<()> {
-    let (reply, _) = conversation_on_device("Please reply with only P10-WIFI-OK.")?;
+    let state = std::fs::read_to_string("/run/agenticos-wifi/status")?;
+    ensure!(state.starts_with("online "), "平板 Wi-Fi 尚未連線");
+    let (reply, _) = conversation_on_device("Please reply with only P10-WIFI-OK.", 150)?;
     ensure!(reply.contains("P10-WIFI-OK"), "沒有收到指定驗收回覆");
     println!("Wi-Fi 已取得位址，平板的 Rust Agent 經 Responses API 收到 P10-WIFI-OK。");
+    Ok(())
+}
+
+#[test]
+#[ignore = "需要已啟動的本地推論服務及測試專用供應商設定"]
+fn local_ai_responses_on_device() -> Result<()> {
+    use agenticos::provider::{self, Kind, Provider};
+    use anyhow::Context;
+
+    let profile = Provider::load(&provider::path())?.context("缺少本地供應商設定")?;
+    ensure!(profile.provider == Kind::Local, "驗證需使用本地 AI");
+    let (reply, _) = conversation_on_device("Reply with only AGENTICOS-LOCAL-OK.", 330)?;
+    ensure!(reply.contains("AGENTICOS-LOCAL-OK"), "沒有收到指定驗收回覆");
+    println!("{} 已透過 AgenticOS 完成串流文字對話。", profile.model);
+    Ok(())
+}
+
+#[test]
+#[ignore = "需要已啟動的本地推論服務及測試專用供應商設定"]
+fn local_ai_tool_on_device() -> Result<()> {
+    use agenticos::provider::{self, Kind, Provider};
+    use anyhow::Context;
+
+    let profile = Provider::load(&provider::path())?.context("缺少本地供應商設定")?;
+    ensure!(profile.provider == Kind::Local, "驗證需使用本地 AI");
+    let (reply, desktop) = conversation_on_device(
+        "請實際使用系統工具 local_time 讀取這台裝置的日期與 UTC 時差，再用繁體中文回答。",
+        330,
+    )?;
+    ensure!(
+        desktop
+            .observations
+            .iter()
+            .any(|entry| entry.name == "local_time"),
+        "本地模型未透過 Agent 執行日期查詢"
+    );
+    ensure!(!reply.is_empty(), "缺少日期查詢的回覆");
+    println!("{} 已執行 Agent 系統工具並回覆。", profile.model);
     Ok(())
 }
 
@@ -142,6 +181,7 @@ fn agent_designs_native_app_on_device() -> Result<()> {
     let id = "smoke.agent-square";
     let (_, mut desktop) = conversation_on_device(
         "請幫我在這台裝置上用 C++ 設計、編譯並安裝一個 App，套件 ID 為 smoke.agent-square。從標準輸入讀取一個整數，只輸出它的平方。請用系統工具完成。",
+        150,
     )?;
     for name in ["build_native_app", "install_app"] {
         ensure!(

@@ -3,7 +3,8 @@
 #include <stdint.h>
 
 enum FileAction { FILE_COPY, FILE_CUT, FILE_PASTE, FILE_DUPLICATE, FILE_SYMLINK, FILE_INFO, FILE_ZIP_PACK, FILE_ZIP_UNPACK,
-                  FILE_TRASH, FILE_SELECT_ALL, FILE_RENAME, FILE_NEW_FILE, FILE_FAVORITE, FILE_ACTIONS };
+                  FILE_TRASH, FILE_SELECT_ALL, FILE_RENAME, FILE_NEW_FILE, FILE_FAVORITE, FILE_RESTORE, FILE_OPEN_WITH,
+                  FILE_ACTIONS };
 enum FolderAction { FOLDER_OPEN, FOLDER_TAB, FOLDER_PARENT, FOLDER_TERMINAL, FOLDER_SEARCH, FOLDER_TOGGLE, FOLDER_REFRESH,
                     FOLDER_NEW, FOLDER_NEW_FILE, FOLDER_RENAME, FOLDER_CUT, FOLDER_COPY, FOLDER_PASTE, FOLDER_DUPLICATE, FOLDER_SYMLINK, FOLDER_COPY_PATH,
                     FOLDER_INFO, FOLDER_ZIP_PACK, FOLDER_FAVORITE, FOLDER_TRASH, FOLDER_EMPTY_TRASH, FOLDER_UNMOUNT,
@@ -18,6 +19,8 @@ struct FolderMenu {
 };
 enum { FILES_TAB_STRIP = 38 };
 void files_open(void);
+bool files_open_target(const char *path,bool folder);
+bool files_open_preview(const char *path);
 void files_open_directory(const char *path);
 void files_open_image(const char *path);
 void files_open_mount(const char *id, bool analyze);
@@ -46,6 +49,7 @@ bool files_focus_input(int x, int y, int w);
 bool files_editor_tab(bool down);
 void files_accept(void);
 bool files_context(int x, int y, int w, int h);
+bool files_in_trash(void);
 bool files_folder_context(int x, int y, int w, int h, int *sidebar_right);
 bool files_folder_offered(enum FolderAction action);
 void files_folder_menu(struct FolderMenu *menu);
@@ -59,6 +63,11 @@ bool files_can_transfer(enum FileAction action);
 void files_transfer(enum FileAction action);
 void files_clear_transfer(void);
 void files_find(void);
+bool files_search_shortcut(unsigned key,bool down);
+void files_find_content(void);
+void files_recent(void);
 void files_toggle_hidden(void);
 void files_location_open(void);
 void files_show_info(void);
+void files_text_saved(const char *path);
+void files_text_created(const char *path);

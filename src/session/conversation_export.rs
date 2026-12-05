@@ -1,0 +1,275 @@
+use crate::{
+    plans::report::heading_text,
+    store::{Message, Thread, null_default},
+};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    env,
+    fs::OpenOptions,
+    io::{self, BufReader, Read, Write},
+    os::unix::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
+};
+
+fn messages(thread: &Thread) -> impl Iterator<Item = &Message> {
+    thread
+        .messages
+        .iter()
+        .filter(|message| matches!(message.role.as_str(), "user" | "assistant"))
+}
+
+fn markdown(out: &mut impl Write, thread: &Thread, language: &str) -> io::Result<()> {
+    let (title, user, assistant) = match language {
+        "zh-TW" => ("對話紀錄", "使用者", "助理"),
+        "ja" => ("会話履歴", "ユーザー", "アシスタント"),
+        "ko" => ("대화 기록", "사용자", "어시스턴트"),
+        _ => ("Conversation", "User", "Assistant"),
+    };
+    let name = heading_text(&thread.title);
+    writeln!(
+        out,
+        "# {}\n",
+        if name.trim().is_empty() {
+            title
+        } else {
+            name.trim()
+        }
+    )?;
+    for message in messages(thread) {
+        let speaker = if message.role == "user" {
+            user
+        } else {
+            assistant
+        };
+        writeln!(out, "## {speaker}\n\n{}\n", message.content)?;
+    }
+    Ok(())
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "PascalCase")]
+pub(super) struct Snapshot {
+    current: String,
+    language: String,
+    #[serde(deserialize_with = "null_default")]
+    pub(super) threads: Vec<Thread>,
+}
+
+pub(super) fn snapshot(directory: &Path) -> Result<Snapshot> {
+    // 服務以原子更名提交對話，直接讀取目前檔案可與正在執行的服務並用。
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(directory.join("desktop.json"))
+        .context("無法開啟對話存檔")?;
+    ensure!(file.metadata()?.is_file(), "對話存檔須為一般檔案");
+    Ok(serde_json::from_reader(BufReader::new(file))?)
+}
+
+pub fn context_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
+    use crate::agent::{DIALOGUE_WINDOW_BYTES, LOCAL_DIALOGUE_WINDOW_BYTES, conversation_context};
+
+    const USAGE: &str = "用法  agenticos --conversation-context [--json] [--local] [--stdin-draft] [--data-dir 目錄]";
+    let mut json = false;
+    let mut local = false;
+    let mut draft_input = false;
+    let mut directory = None;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--json" if !json => json = true,
+            "--local" if !local => local = true,
+            "--stdin-draft" if !draft_input => draft_input = true,
+            "--data-dir" if directory.is_none() => directory = Some(PathBuf::from(args.next().context(USAGE)?)),
+            "--help" | "-h" => {
+                println!("{USAGE}");
+                return Ok(());
+            }
+            _ => anyhow::bail!("{USAGE}"),
+        }
+    }
+    let directory = match directory {
+        Some(path) => path,
+        None => default_data_directory()?,
+    };
+    let data = snapshot(&directory)?;
+    let thread = data.threads.iter().find(|thread| thread.id == data.current).context("找不到目前對話")?;
+    let mut draft = String::new();
+    if draft_input {
+        io::stdin().lock().take(16 * 1024 + 1).read_to_string(&mut draft)?;
+        ensure!(draft.len() <= 16 * 1024, "草稿超出 16 KiB");
+    }
+    let budget = if local { LOCAL_DIALOGUE_WINDOW_BYTES } else { DIALOGUE_WINDOW_BYTES };
+    let context = conversation_context(&thread.messages, &draft, budget)?;
+    let mut out = io::stdout().lock();
+    if json {
+        serde_json::to_writer(&mut out, &context)?;
+        writeln!(out)?;
+    } else {
+        writeln!(out, "歷史訊息  {} / {}", context.retained_history_messages, context.history_messages)?;
+        writeln!(out, "對話預算  {} / {} 位元組", context.dialogue_bytes, context.budget_bytes)?;
+        if context.draft_included { writeln!(out, "已計入標準輸入的草稿")?; }
+    }
+    Ok(())
+}
+
+pub(super) fn default_data_directory() -> Result<PathBuf> {
+    Ok(PathBuf::from(env::var_os("HOME").context("找不到個人資料夾")?).join(".local/share/agenticos"))
+}
+
+#[derive(Serialize)]
+struct Entry<'a> {
+    id: &'a str,
+    title: &'a str,
+    message_count: usize,
+}
+
+fn summary(thread: &Thread) -> Entry<'_> {
+    Entry {
+        id: &thread.id,
+        title: &thread.title,
+        message_count: messages(thread).count(),
+    }
+}
+
+fn output(out: &mut impl Write, data: &Snapshot, id: &str, json: bool) -> Result<()> {
+    if id == "--list" {
+        let entries = data.threads.iter().rev().map(summary);
+        if json {
+            serde_json::to_writer(&mut *out, &entries.collect::<Vec<_>>())?;
+            writeln!(out)?;
+        } else {
+            for entry in entries {
+                let title = entry.title.replace(char::is_control, " ");
+                writeln!(out, "{}\t{}\t{title}", entry.id, entry.message_count)?;
+            }
+        }
+        return Ok(());
+    }
+    let id = if id == "--current" { &data.current } else { id };
+    let thread = data
+        .threads
+        .iter()
+        .find(|thread| thread.id == id)
+        .context("找不到對話")?;
+    if json {
+        #[derive(Serialize)]
+        struct Conversation<'a> {
+            id: &'a str,
+            title: &'a str,
+            messages: Vec<&'a Message>,
+        }
+        let body = Conversation {
+            id: &thread.id,
+            title: &thread.title,
+            messages: messages(thread).collect(),
+        };
+        serde_json::to_writer(&mut *out, &body)?;
+        writeln!(out)?;
+    } else {
+        markdown(out, thread, &data.language)?;
+    }
+    Ok(())
+}
+
+pub fn cli(mut args: impl Iterator<Item = String>) -> Result<()> {
+    const USAGE: &str =
+        "用法  agenticos --conversation-export [--json] --list|--current|對話識別碼 [資料目錄]";
+    let action = args.next().context(USAGE)?;
+    if matches!(action.as_str(), "-h" | "--help") {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    let json = action == "--json";
+    let id = if json {
+        args.next().context(USAGE)?
+    } else {
+        action
+    };
+    ensure!(
+        !id.starts_with('-') || matches!(id.as_str(), "--list" | "--current"),
+        "{USAGE}"
+    );
+    let directory = match args.next() {
+        Some(path) => PathBuf::from(path),
+        None => default_data_directory()?,
+    };
+    ensure!(args.next().is_none(), "{USAGE}");
+    output(&mut io::stdout().lock(), &snapshot(&directory)?, &id, json)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn fits(thread: &Thread) -> bool {
+    // 上限涵蓋標題及段落標記，避免為大型對話配置一份無法儲存的複本。
+    messages(thread)
+        .map(|message| message.content.len().saturating_add(64))
+        .try_fold(
+            thread.title.len().saturating_mul(2).saturating_add(64),
+            |sum, bytes| {
+                sum.checked_add(bytes)
+                    .filter(|total| *total <= crate::plans::report::REPORT_LIMIT)
+            },
+        )
+        .is_some_and(|size| size <= crate::plans::report::REPORT_LIMIT)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn save(
+    thread: &Thread,
+    language: &str,
+    stop: &std::sync::atomic::AtomicBool,
+) -> Result<String> {
+    use crate::plans::report::{LocalReport, export_markdown};
+    let mut data = Vec::new();
+    markdown(&mut data, thread, language)?;
+    export_markdown(LocalReport::Conversation, &thread.id, &data, stop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn conversation_exports_visible_messages_from_one_saved_snapshot() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let store = crate::store::Store::open(home.path())?;
+        let text = json!({
+            "Current": "selected", "Language": "zh-TW",
+            "Threads": [
+                {"ID": "previous", "Title": "其他對話\n名稱", "Messages": null},
+                {"ID": "selected", "Title": "查詢 [系統]", "Messages": [
+                    {"role": "user", "content": "先查看 2 TB"},
+                    {"role": "assistant", "content": "結果\n\n```sh\ndf -h\n```"},
+                    {"role": "tool", "content": "工具私密輸出"}
+                ], "last_saved_run": "內部識別"}
+            ],
+            "Observations": [{"Result": "金庫內容"}]
+        });
+        std::fs::write(home.path().join("desktop.json"), serde_json::to_vec(&text)?)?;
+        let data = snapshot(home.path())?;
+        let mut out = Vec::new();
+        output(&mut out, &data, "--current", false)?;
+        let rendered = std::str::from_utf8(&out)?;
+        assert!(rendered.starts_with("# 查詢 \\[系統\\]\n\n## 使用者"));
+        assert!(rendered.contains("## 助理\n\n結果\n\n```sh\ndf -h\n```"));
+        assert!(!rendered.contains("工具私密輸出"));
+        out.clear();
+        output(&mut out, &data, "selected", true)?;
+        let value: serde_json::Value = serde_json::from_slice(&out)?;
+        assert_eq!(
+            value,
+            json!({"id": "selected", "title": "查詢 [系統]",
+             "messages": &text["Threads"][1]["Messages"].as_array().unwrap()[..2]})
+        );
+        out.clear();
+        output(&mut out, &data, "--list", false)?;
+        assert_eq!(
+            std::str::from_utf8(&out)?,
+            "selected\t2\t查詢 [系統]\nprevious\t0\t其他對話 名稱\n"
+        );
+        assert!(output(&mut out, &data, "missing", false).is_err());
+        drop(store);
+        Ok(())
+    }
+}

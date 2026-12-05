@@ -12,6 +12,8 @@ pub mod kernel_log;
 mod ipmi;
 pub mod local;
 #[cfg(target_os = "linux")]
+pub mod memory;
+#[cfg(target_os = "linux")]
 pub mod namespaces;
 #[cfg(target_os = "linux")]
 mod proc_entries;
@@ -20,10 +22,14 @@ pub mod process_gpu;
 #[cfg(target_os = "linux")]
 pub mod process_identity;
 #[cfg(target_os = "linux")]
+pub mod process_limits;
+#[cfg(target_os = "linux")]
 pub mod process_location;
 #[cfg(target_os = "linux")]
 pub mod process_memory;
 mod redfish;
+pub mod service_log;
+pub mod services;
 #[cfg(target_os = "linux")]
 pub mod sockets;
 #[cfg(target_os = "linux")]

@@ -231,6 +231,62 @@ fn stop(ui: UnixStream, s: thread::JoinHandle<Result<()>>) -> Result<()> {
 }
 
 #[test]
+fn notifications_follow_saved_background_states_and_keep_the_read_boundary() -> Result<()> {
+    const NOTICE: u8 = 0x24;
+    let dir = tempfile::tempdir()?;
+    let (mut ui, service) = start(dir.path(), false)?;
+    write_frame(&mut ui, NOTICE, "list")?;
+    assert_eq!(wait(&mut ui, NOTICE, "list")?, "list");
+
+    write_frame(&mut ui, b'{', "create\t通知測試：準備報告")?;
+    assert!(wait(&mut ui, NOTICE, "\tready\t")?.contains("\n1\t0\tready\t"));
+    let ready = wait(&mut ui, b'=', "\tready\t")?;
+    let id = ready.split('\t').next().unwrap();
+    write_frame(&mut ui, b'{', &format!("run\t{id}"))?;
+    assert!(wait(&mut ui, NOTICE, "\tdone\t")?.contains("\n2\t0\tdone\t"));
+
+    write_frame(&mut ui, NOTICE, "read-through\t1")?;
+    let rows = wait(&mut ui, NOTICE, "\n1\t1\tready\t")?;
+    assert!(rows.contains("\n2\t0\tdone\t"));
+    write_frame(&mut ui, b'{', "start\t分段整理驗收報告")?;
+    assert!(wait(&mut ui, NOTICE, "\tpaused\t")?.contains("\n3\t0\tpaused\t"));
+
+    let cli = |unread| -> Result<Vec<Value>> {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_agenticos"));
+        command.args(["--notifications", "--json", "--data-dir"]).arg(dir.path());
+        if unread { command.arg("--unread"); }
+        let result = command.output()?;
+        ensure!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        Ok(serde_json::from_slice(&result.stdout)?)
+    };
+    let unread = cli(true)?;
+    assert_eq!(unread.len(), 2);
+    assert_eq!(unread[0]["kind"], "paused");
+    assert_eq!(unread[1]["plan_id"], id);
+    assert_eq!(unread[0]["title"], "分段整理驗收報告");
+
+    write_frame(&mut ui, NOTICE, "open\t3")?;
+    wait(&mut ui, NOTICE, "\n3\t1\tpaused\t")?;
+    wait(&mut ui, b'{', "open")?;
+    let opened = wait(&mut ui, b'=', "\tpaused\t")?;
+    assert_eq!(opened.split('\t').next().unwrap(), unread[0]["plan_id"]);
+    write_frame(&mut ui, NOTICE, "dismiss\t2")?;
+    let rows = wait(&mut ui, NOTICE, "list")?;
+    assert!(!rows.contains("\n2\t"));
+    stop(ui, service)?;
+
+    let (mut ui, service) = start(dir.path(), false)?;
+    write_frame(&mut ui, b'H', "")?;
+    wait(&mut ui, NOTICE, "badge\t0")?;
+    write_frame(&mut ui, NOTICE, "list")?;
+    let rows = wait(&mut ui, NOTICE, "\n3\t1\tpaused\t")?;
+    assert_eq!(rows.lines().count(), 3);
+    assert!(cli(true)?.is_empty());
+    assert_eq!(cli(false)?.len(), 2);
+    stop(ui, service)
+}
+
+#[test]
 fn copied_plan_keeps_its_outline_but_requires_fresh_verification() -> Result<()> {
     use std::sync::{
         Arc,
@@ -1224,6 +1280,7 @@ fn verify_saved_batch_resume(paused: bool) -> Result<()> {
     drop(restored);
     let (mut ui, service) =
         start_with_provider(temp.path(), false, |_| Box::new(BatchDiagnostics(4)))?;
+    let mut live_reference = None;
     if paused {
         write_frame(&mut ui, b'{', &format!("select\t{id}"))?;
         wait(&mut ui, b'=', &format!("{id}\tpaused\t"))?;
@@ -1236,9 +1293,23 @@ fn verify_saved_batch_resume(paused: bool) -> Result<()> {
         );
         write_frame(&mut ui, 0x17, &format!("2\t{id}\t0\t1\t0"))?;
         assert!(wait(&mut ui, 0x17, "2\tp\t0\t1\n")?.ends_with(&saved));
+        write_frame(&mut ui, 0x17, &format!("3\t{id}\t0\tlist\t0"))?;
+        let list = wait(&mut ui, 0x17, "3\tL\n")?;
+        let lines: Vec<_> = list.lines().skip(1).collect();
+        assert_eq!(lines.len(), requests.len());
+        assert_eq!(lines[0], "p\t-\tcli.current_identity");
+        let reference = lines[1].strip_prefix("r\t").unwrap()
+            .strip_suffix("\tcli.system_load").unwrap();
+        assert!(reference.starts_with('r') && reference.len() == 65);
+        assert_eq!(lines[2], "p\t-\tcli.filesystem_usage");
+        live_reference = Some(reference.to_owned());
         write_frame(&mut ui, b'{', &format!("run\t{id}"))?;
     }
     wait(&mut ui, b']', "\tdone\t1\t1")?;
+    if let Some(reference) = live_reference {
+        write_frame(&mut ui, 0x17, &format!("4\t{id}\t0\t{reference}\t0"))?;
+        assert!(wait(&mut ui, 0x17, "4\tp\t0\t1\n")?.ends_with(&saved));
+    }
     stop(ui, service)?;
     let store = Store::open(temp.path())?;
     let plan = &store.desktop.plans[0];

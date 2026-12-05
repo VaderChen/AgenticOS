@@ -1,0 +1,26 @@
+#!/bin/sh
+# 登錄 init 監督的程序身分，再以同一個 PID 執行原本的服務。
+set -eu
+[ "$#" -ge 2 ] || { echo '用法：tablet-service 服務名稱 指令 [參數]' >&2; exit 2; }
+name=$1
+shift
+case "$name" in [a-zA-Z0-9]*) ;; *) echo '服務名稱無效' >&2; exit 2;; esac
+case "$name" in *[!a-zA-Z0-9._-]*) echo '服務名稱無效' >&2; exit 2;; esac
+
+register() (
+    set -f
+    directory=/run/agenticos-init
+    program=$1
+    IFS= read -r statline < "/proc/$$/stat" || exit 1
+    # comm 是括號包住的名稱，可能包含空白和右括號。
+    set -- ${statline##*) }
+    [ "${2:-}" = 1 ] && [ -n "${20:-}" ] || exit 1
+    umask 022
+    mkdir -p "$directory" || exit 1
+    temp=$(mktemp "$directory/.$name.XXXXXX") || exit 1
+    trap 'rm -f "$temp"' EXIT
+    printf '%s %s %s\n' "$$" "${20}" "$program" > "$temp" &&
+        chmod 644 "$temp" && mv -f "$temp" "$directory/$name"
+)
+register "$1" || echo "無法登錄服務 $name 的程序身分" >&2
+exec "$@"

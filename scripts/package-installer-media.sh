@@ -12,8 +12,9 @@ stage=$(mktemp -d "$TMPDIR/package-media.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 repo="$stage/disc/repository/$cpu"; mkdir -p "$repo"
 build_version=$(node scripts/release-version.cjs apk)
-while read -r name revision; do
+while read -r name revision package_cpu; do
     case "$name" in ''|'#'*) continue;; esac
+    [ -z "$package_cpu" ] || [ "$package_cpu" = "$cpu" ] || continue
     if [ "$revision" = @build ]; then revision=$build_version; fi
     file="agenticos-$name-$revision.apk"
     ln "$source_dir/repository/$cpu/$file" "$repo/$file" 2>/dev/null || cp "$source_dir/repository/$cpu/$file" "$repo/$file"

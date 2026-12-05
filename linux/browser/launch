@@ -108,6 +108,10 @@ set -- "$vm/host/lib/ld-musl-$arch.so.1" --library-path "$vm/host/usr/lib:$vm/ho
     -netdev user,id=internet,ipv6=off -device "virtio-net-$bus,netdev=internet" \
     -device "virtio-serial-$bus" -chardev socket,id=ui,fd=0 -device virtserialport,chardev=ui,name=agenticos.browser \
     -object rng-random,filename=/dev/urandom,id=rng -device "virtio-rng-$bus,rng=rng"
+if [ "${AGENTICOS_CHROME_OPEN_FD:-}" = 5 ] && [ -e /proc/self/fd/5 ] &&
+   [ -f "$base/url-open-v1" ]; then
+    set -- "$@" -chardev socket,id=openurl,fd=5 -device virtserialport,chardev=openurl,name=agenticos.browser.open
+fi
 if [ -z "$shared" ]; then exec "$@"; fi
 # 即使 QEMU 關閉額外的檔案描述符，啟動器也保留共用設定檔鎖直到客體退出。
 exec 4<&0

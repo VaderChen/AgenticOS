@@ -13,6 +13,8 @@ static unsigned layer_refreshes;
 static bool gpu_pending, gpu_online, scene_fails;
 static unsigned scene_renders;
 static unsigned game_requests;
+static unsigned document_requests, document_launches, native_documents;
+static char opened_document[PATH_MAX];
 static const uint32_t triangle_frame[16] = {0x12345678};
 static const char unavailable[] = "web_unavailable";
 static const char graphics_unavailable[] = "graphics_unavailable";
@@ -22,7 +24,30 @@ static uint64_t now(void) { return timestamp; }
 const Hardware hal = {.millis = now};
 uint64_t memory_pages(bool available) { (void)available; return 0; }
 void desktop_invalidate(void) { invalidations++; }
+void app_document_poll(void) {}
+void app_document_reset(void) {}
+bool app_document_busy(void) { return false; }
+void app_document_request(unsigned id,const char *request) {
+  assert(id == 7 && !strcmp(request,"open"));
+  document_requests++;
+  webview_editor_reply(id,"D\tExample.md\n# Markdown");
+}
+void app_document_open_path(unsigned id,const char *path) {
+  assert(id == 7);
+  snprintf(opened_document,sizeof opened_document,"%s",path);
+  webview_editor_reply(id,"D\tExample.md\n# Markdown");
+}
+bool text_editor_open(const char *path) {
+  assert(!strcmp(path,"/fallback.md"));
+  native_documents++;
+  return true;
+}
 void send_frame(char kind, const char *text) {
+  if (kind == APP_DOCUMENT_FRAME) {
+    assert(!strcmp(text,"open"));
+    document_launches++;
+    return;
+  }
   assert(kind == APP_GAME_FRAME && !strcmp(text,"1|000|2"));
   game_requests++;
 }
@@ -130,11 +155,69 @@ static int open_app(unsigned features) {
   app_view_message('b', "<button>OK</button>");
   struct WebPacket hello = {.type = WEB_READY, .x = features};
   deliver(sockets[1], &hello, sizeof hello);
+  if (features & WEB_EDITOR_SUPPORT) expect(sockets[1], WEB_FEATURES);
   expect(sockets[1], WEB_LANG);
   expect(sockets[1], WEB_SCRIPT);
   struct WebPacket load = expect(sockets[1], WEB_LOAD);
   assert(load.x == 4 && load.y == 4);
   return sockets[1];
+}
+
+static void check_editor(void) {
+  assert(app_view_open_document("/fallback.md"));
+  assert(document_launches == 1);
+  app_view_message(APP_DOCUMENT_FRAME,"!");
+  assert(native_documents == 1);
+  assert(app_view_open_document("/first.md"));
+  assert(document_launches == 2);
+  app_view_message('o',"Document Editor");
+  app_view_message(APP_DOCUMENT_FRAME,"+");
+  int peer = open_app(WEB_KEY_CONTROL_SUPPORT|WEB_EDITOR_SUPPORT|WEB_EDITOR_OPEN_SUPPORT);
+  expect(peer,WEB_EDITOR_OPEN);
+  assert(!app_view_open_document("/busy.md"));
+  const struct WebPacket selected = {WEB_EDITOR_REQUEST,7,0,8};
+  deliver(peer,&selected,sizeof selected);
+  deliver(peer,"selected",8);
+  assert(!strcmp(opened_document,"/first.md") && expect(peer,WEB_EDITOR_REPLY).x == 7);
+  const uint32_t pixels[16] = {0};
+  const struct WebPacket frame = {WEB_FRAME,4,4,sizeof pixels};
+  deliver(peer,&frame,sizeof frame);
+  deliver(peer,pixels,sizeof pixels);
+  expect(peer,WEB_ACK);
+  app_view_tap(1,1,4,4);
+  expect(peer,WEB_EDITOR_POINTER_DOWN);
+  assert(app_view_motion(3,2,4,4,true));
+  expect(peer,WEB_EDITOR_POINTER_MOVE);
+  assert(app_view_motion(4,2,4,4,false));
+  assert(expect(peer,WEB_EDITOR_POINTER_UP).x == 3);
+  app_view_scroll(3,2,4,4,1);
+  expect(peer,WEB_EDITOR_WHEEL_DOWN);
+  const struct WebPacket request = {WEB_EDITOR_REQUEST,7,0,4};
+  deliver(peer,&request,sizeof request);
+  deliver(peer,"open",2);
+  assert(!document_requests);
+  deliver(peer,"en",2);
+  assert(document_requests == 1 && expect(peer,WEB_EDITOR_REPLY).x == 7);
+  app_view_open_document("/cancelled.md");
+  app_view_poll();
+  expect(peer,WEB_EDITOR_OPEN);
+  const struct WebPacket skipped = {WEB_EDITOR_REQUEST,7,0,13};
+  deliver(peer,&skipped,sizeof skipped);
+  deliver(peer,"skip-selected",13);
+  assert(!strcmp(opened_document,"/first.md"));
+  expect(peer,WEB_EDITOR_REPLY);
+  deliver(peer,&selected,sizeof selected);
+  deliver(peer,"selected",8);
+  assert(!strcmp(opened_document,"/first.md"));
+  expect(peer,WEB_EDITOR_REPLY);
+  app_view_message('o',"Document Editor");
+  app_view_message(APP_DOCUMENT_FRAME,"+");
+  app_view_message('b',"<button>OK</button>");
+  expect_quiet(peer);
+  assert(!app_view_can_close());
+  expect(peer,WEB_EDITOR_CHECK_CLOSE);
+  app_view_close();
+  close(peer);
 }
 
 static void check_layer_refresh(void) {
@@ -434,6 +517,7 @@ int main(void) {
   check_worker_cleanup();
   check_3d_startup();
   check_layer_refresh();
+  check_editor();
   puts("WebView 輸入、背景畫格、重開、預熱、引擎回收、圖層更新與 3D 視窗繪圖復原通過。");
   return 0;
 }

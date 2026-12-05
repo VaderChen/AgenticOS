@@ -15,6 +15,7 @@ static inline bool local_ai_progress_parse(const char *value, unsigned *phase,
       {"packages-nvidia", T_local_ai_nvidia}, {"model", T_local_ai_model},
       {"verify", T_local_ai_verify}, {"service", T_local_ai_service},
       {"ready", T_local_ai_ready}, {"failed", T_local_ai_failed},
+      {"disk", T_local_ai_disk},
   };
   char code[24], extra;
   int n;

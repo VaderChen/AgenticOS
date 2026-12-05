@@ -2,6 +2,8 @@
 #include "../kernel/ui.h"
 void linux_surface_draw(int width, int height);
 bool linux_surface_tap(int x, int y, int width, int height);
+void linux_fullscreen_draw(int width,int height);
+void linux_fullscreen_tap(int x,int y,int width,int height);
 bool linux_surface_key(unsigned key, bool down);
 void linux_surface_frame(bool animation_only);
 void linux_surface_sync(void);
@@ -27,9 +29,15 @@ void linux_orb_frame(struct OrbSpec *out);
 void linux_blit_rgb(int x,int y,int w,int h,const uint32_t *pixels,unsigned sw,unsigned sh);
 void linux_image_blit(int x, int y, int w, int h, const unsigned *pixels,
                       unsigned stride, bool rgba);
+void linux_image_blit_scaled(int x,int y,int w,int h,const uint32_t *pixels,unsigned sw,unsigned sh);
+void linux_image_detach(const uint32_t *pixels);
 void linux_draw_browser_frame(int w, int h, const uint32_t *pixels, unsigned sw, unsigned sh);
-/* 後畫的系統浮層可能覆蓋或借用 Chrome 的底色。 */
-void linux_protect_browser_frame(void);
+/* 後畫的系統浮層可能覆蓋或借用可局部重畫的底色。 */
+void linux_protect_retained_regions(void);
+/* 矩形內的繪圖回呼必須完整覆蓋底色，且僅在原視窗還在最上層時重用。 */
+typedef void (*LinuxRegionPaint)(int x,int y,int w,int h);
+void linux_retain_opaque_region(int x,int y,int w,int h,LinuxRegionPaint paint);
+bool linux_refresh_opaque_region(LinuxRegionPaint paint);
 bool linux_refresh_browser_frame(const uint32_t *pixels, unsigned sw, unsigned sh,
                                  const struct DamageRegions *changed);
 /* 同一個非零版本表示圖層內容未變。沒有圖層時回傳版本零。 */
@@ -45,10 +53,22 @@ void desktop_invalidate(void);
 void linux_activity(int x, int y, unsigned tint);
 bool desktop_waiting(const char *operations);
 char *desktop_editor(void);
+const char *desktop_conversation_draft(void);
+void linux_usage_resync(void);
+void linux_open_conversation_search(void);
+bool desktop_conversation_search_allowed(void);
+char *thread_options_editor(void);
+void thread_options_draw(int width, int height);
+void thread_options_tap(int x,int y,int width);
+bool thread_options_key(unsigned key,bool down,bool reverse);
+bool thread_options_field_hit(int x,int y,int width);
+void thread_options_accept(void);
+void thread_options_close(void);
 bool desktop_edit_hit(int x, int y);
 const char *linux_system_value(const char *command, char *output);
 
 enum { LINUX_STATUS_HEIGHT = 28 };
+unsigned linux_desktop_bar_height(void);
 void linux_status_draw(int width);
 void linux_status_background(unsigned rgb, uint8_t alpha);
 void linux_status_poll(void);

@@ -1,11 +1,20 @@
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
-enum { CLIPBOARD_CAPACITY = 16385 };
+enum { CLIPBOARD_CAPACITY = 16385, CLIPBOARD_HISTORY_LIMIT = 20 };
 bool clipboard_has_text(void);
 void clipboard_copy(const char *text);
 bool clipboard_paste(char text[CLIPBOARD_CAPACITY]);
 void clipboard_poll(void);
 void clipboard_clear(void);
 void clipboard_append(char *dst, size_t capacity, const char *text);
+bool clipboard_history_enabled(void);
+void clipboard_history_enable(bool enabled);
+uint64_t clipboard_history_revision(void);
+size_t clipboard_history_count(void);
+const char *clipboard_history_text(size_t index);
+bool clipboard_history_restore(size_t index);
+void clipboard_history_remove(size_t index);
+void clipboard_history_clear(void);

@@ -1,0 +1,26 @@
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+bool text_editor_open(const char *path);
+void text_editor_open_match(const char *path,const char *query);
+void text_editor_show(void);
+bool text_editor_close(void);
+bool text_editor_editing(void);
+void text_editor_insert(const char *text);
+void text_editor_delete(bool backward);
+bool text_editor_has_selection(void);
+void text_editor_copy(bool cut);
+bool text_editor_key(unsigned key,bool down,bool shift,bool shortcut);
+void text_editor_tap(int x,int y,int w,int h,bool extend);
+bool text_editor_text_hit(int x,int y,int w,int h);
+void text_editor_draw(int w,int h);
+void text_editor_scroll(int lines,int h);
+bool text_editor_motion(int x,int y,int w,int h,bool down);
+void text_editor_hover(int x,int y,int w,int h);
+void text_editor_tick(uint64_t now);
+int text_editor_fd(void);
+short text_editor_events(void);
+bool text_editor_pending(void);
+void text_editor_poll(void);

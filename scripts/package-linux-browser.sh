@@ -19,6 +19,7 @@ if ! sh linux/browser/font-cache/package "$machine" "$stage/out"; then
 fi
 echo "$machine" > "$stage/out/architecture"
 printf '%s\n' 9p2000.L > "$stage/out/profile-9p"
-(cd "$stage/out" && shasum -a 256 architecture kernel initramfs chrome.ext4 profile-9p > SHA256SUMS)
+printf '%s\n' http-v1 > "$stage/out/url-open-v1"
+(cd "$stage/out" && shasum -a 256 architecture kernel initramfs chrome.ext4 profile-9p url-open-v1 > SHA256SUMS)
 COPYFILE_DISABLE=1 tar -cf - -C "$stage/out" . | gzip -1 > "$output/AgenticOS-Chrome-$1.tar.gz.new"
 mv "$output/AgenticOS-Chrome-$1.tar.gz.new" "$output/AgenticOS-Chrome-$1.tar.gz"

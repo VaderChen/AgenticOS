@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Document Editor</title>
+<style>
+  :root{color-scheme:light;accent-color:var(--aos-accent,#0964c6)}
+  body{margin:0;min-block-size:100dvh;display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+  header,footer{padding:8px 12px;background:var(--aos-nav,#e8ebef)}
+  header{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;border-block-end:1px solid var(--aos-line,#c7ccd4)}
+  .actions{display:flex;gap:4px;flex-wrap:wrap}
+  button,select{min-block-size:32px}
+  :is(button,select,textarea):focus-visible{outline:2px solid var(--aos-accent,#0964c6);outline-offset:1px}
+  #file{min-inline-size:0;overflow-wrap:anywhere;font-weight:600}
+  main{min-block-size:0;display:grid;grid-template-columns:minmax(0,1fr);padding:8px;gap:8px}
+  main.split{grid-template-columns:repeat(2,minmax(0,1fr))}
+  textarea,pre,iframe{box-sizing:border-box;width:100%;height:100%;margin:0}
+  textarea,pre{padding:10px 12px;font:14px/1.55 ui-monospace,monospace;tab-size:4}
+  textarea{resize:vertical;min-block-size:100%;max-block-size:100%;white-space:pre;overflow:auto}
+  #preview{min-width:0;min-height:0;border:1px solid var(--aos-line,#c7ccd4);border-radius:8px;overflow:hidden;background:#fff}
+  pre{overflow:auto;white-space:pre}
+  iframe{display:block;border:0}
+  .comment{color:#476757}.literal{color:#a33341}.keyword{color:#1754a0}.number{color:#705228}
+  ::selection{background:var(--aos-selection,#c4ddfb);color:#17202b}
+  footer{display:flex;gap:12px;align-items:center;justify-content:space-between;border-block-start:1px solid var(--aos-line,#c7ccd4)}
+  #status{overflow-wrap:anywhere}
+  progress{width:93px}
+  dialog{max-inline-size:min(360px,calc(100vw - 32px));border-radius:12px}
+  dialog:modal{overscroll-behavior:contain}
+  dialog::backdrop{background:#17202b66;overflow:hidden;overscroll-behavior:contain}
+  dialog .actions{justify-content:flex-end}
+  .visually-hidden{position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+  [hidden]{display:none!important}
+  @media(max-width:580px){main.split{grid-template-columns:minmax(0,1fr);grid-template-rows:repeat(2,minmax(0,1fr))}}
+  @media(pointer:coarse){button,select{min-block-size:40px}}
+</style>
+<header>
+  <div class="actions">
+    <button type="button" id="new">New</button>
+    <button type="button" id="open">Open</button>
+    <button type="button" id="save" class="aos-primary">Save</button>
+    <button type="button" id="copy">Save As</button>
+  </div>
+  <label for="mode" id="mode-label" class="visually-hidden">File format</label>
+  <select id="mode">
+    <option value="text" id="mode-text">Plain text</option>
+    <option value="html">HTML</option>
+    <option value="md">Markdown</option>
+    <option value="json">JSON</option>
+    <option value="code" id="mode-code">Source code</option>
+  </select>
+  <button type="button" id="render" aria-controls="preview" aria-pressed="false">Preview</button>
+  <span id="file"></span>
+</header>
+<main id="panes">
+  <label for="editor" id="editor-label" class="visually-hidden">Document text</label>
+  <textarea id="editor" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+  <div id="preview" hidden>
+    <iframe id="page" sandbox="" title="Document preview" hidden></iframe>
+    <pre id="source" tabindex="0"></pre>
+  </div>
+</main>
+<footer>
+  <output id="status" aria-live="polite"></output>
+  <progress id="working" aria-label="Working" hidden></progress>
+  <span id="position" aria-live="off"></span>
+</footer>
+<dialog id="changes" aria-labelledby="changes-title">
+  <h2 id="changes-title">Unsaved changes</h2>
+  <div class="actions">
+    <button type="button" id="cancel" autofocus>Cancel</button>
+    <button type="button" id="discard">Discard</button>
+  </div>
+</dialog>
+<script src="/app.js"></script>
+</html>

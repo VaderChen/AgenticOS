@@ -41,7 +41,13 @@ struct GraphicsReply {
   char device[256];
 };
 /* 舊服務以 NUL 結尾，舊桌面至多讀取前 255 位元組。新版保留最後一位元組公告功能。 */
-enum { GFX_CAPABILITIES_BYTE = 255, GFX_CAP_UI_BATCH = 1 };
+enum {
+  GFX_CAPABILITIES_BYTE = 255, GFX_CAP_UI_BATCH = 1, GFX_CAP_DEVICE_KIND = 2,
+  GFX_DEVICE_KIND_SHIFT = 2, GFX_DEVICE_KIND_MASK = 7
+};
+enum GraphicsDeviceKind {
+  GFX_DEVICE_UNKNOWN, GFX_DEVICE_INTEGRATED, GFX_DEVICE_DISCRETE, GFX_DEVICE_VIRTUAL, GFX_DEVICE_CPU,
+};
 enum { GFX_OK = 0, GFX_ERROR = 1, GFX_RETRY_TILES = 2 };
 static inline int graphics_extent(uint32_t w, uint32_t h) {
   return w && h && w <= GFX_MAX_EDGE && h <= GFX_MAX_EDGE &&

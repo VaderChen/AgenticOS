@@ -18,13 +18,26 @@ static bool attribute(int dir, const char *name, char *out, size_t cap) {
   return *out != 0;
 }
 
+static bool charge_level(int dir, char *out, size_t cap) {
+  char value[40];
+  if (!attribute(dir,"capacity",value,sizeof value)) return false;
+  unsigned number = 0;
+  for (const char *p = value; *p; ++p) {
+    if (*p < '0' || *p > '9') return false;
+    number = number*10+(unsigned)(*p-'0');
+    if (number > 100) return false;
+  }
+  snprintf(out,cap,"%u",number);
+  return true;
+}
+
 void linux_battery_sample(uint64_t now, char *level, size_t cap, char *status, size_t status_cap) {
   static int battery = -1;
   static uint64_t rescan_at;
   *level = 0;
   if (status) *status = 0;
   if (battery >= 0) {
-    if (now < rescan_at && attribute(battery, "capacity", level, cap)) {
+    if (now < rescan_at && charge_level(battery,level,cap)) {
       if (status) attribute(battery, "status", status, status_cap);
       return;
     }
@@ -40,9 +53,10 @@ void linux_battery_sample(uint64_t now, char *level, size_t cap, char *status, s
     if (fd < 0) continue;
     char value[40];
     if (attribute(fd, "type", value, sizeof value) && !strcmp(value, "Battery") &&
-        !(attribute(fd, "scope", value, sizeof value) && !strcmp(value, "Device"))) {
+        !(attribute(fd, "scope", value, sizeof value) && !strcmp(value, "Device")) &&
+        !(attribute(fd, "present", value, sizeof value) && !strcmp(value, "0"))) {
       char capacity[40], charging[64] = "";
-      bool found = attribute(fd, "capacity", capacity, sizeof capacity);
+      bool found = charge_level(fd,capacity,sizeof capacity);
       bool has_status = attribute(fd, "status", charging, sizeof charging);
       if (found && (battery < 0 || has_status)) {
         // 有些系統同時提供單純的電量計與完整的電池供電裝置。兩個值取自同一裝置。

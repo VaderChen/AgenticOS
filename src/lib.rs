@@ -1,10 +1,18 @@
 //! AgenticOS 的主機服務及客體通訊。
 pub mod agent;
 pub mod apps;
+mod document_editor;
 pub mod auth;
 mod claude;
+#[cfg(target_os = "linux")]
+mod desktop_account;
+#[cfg(target_os = "linux")]
+pub mod directory_compare;
 pub mod file_checksum;
+pub mod file_bytes;
+pub mod file_compare;
 mod games;
+mod local_ai;
 pub mod provider;
 pub mod hardware;
 pub mod http;
@@ -15,6 +23,7 @@ mod process;
 pub mod responses;
 pub mod session;
 pub mod store;
+mod tool_outcome;
 #[cfg(target_os = "linux")]
 pub mod vault;
 pub mod voice;

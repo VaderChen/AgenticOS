@@ -1,13 +1,20 @@
 #!/bin/sh
 # 安裝與更新共用固定掛載點。來源磁碟一律以唯讀模式掛載。
 set -eu
+online_index() {
+    IFS= read -r origin < /etc/agenticos/release-url
+    printf '%sstable/repository/%s/Packages.adb\n' "$origin" "$1"
+}
+if [ "${1:-}" = --online-index ]; then
+    online_index "$(apk --print-arch)"
+    exit 0
+fi
 if [ "${1:-}" = --index ]; then
     arch=$(apk --print-arch)
     if "$0" >/dev/null 2>&1; then
         printf '/media/agenticos-packages/repository/%s/Packages.adb\n' "$arch"
     else
-        IFS= read -r origin < /etc/agenticos/release-url
-        printf '%sstable/repository/%s/Packages.adb\n' "$origin" "$arch"
+        online_index "$arch"
     fi
     exit 0
 fi

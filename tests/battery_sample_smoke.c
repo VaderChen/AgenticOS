@@ -34,6 +34,9 @@ int main(void) {
   char dir[] = "/tmp/power-sample.XXXXXX";
   assert(mkdtemp(dir) && !chdir(dir));
   assert(!mkdir("mouse", 0700) && !mkdir("gauge", 0700) && !mkdir("battery", 0700));
+  assert(!mkdir("absent",0700));
+  put("absent/type","Battery\n"); put("absent/present","0\n");
+  put("absent/capacity","97\n"); put("absent/status","Full\n");
   put("mouse/type", "Battery\n"); put("mouse/scope", "Device\n");
   put("mouse/status", "Full\n"); put("mouse/capacity", "100\n");
   put("gauge/type", "Battery\n"); put("gauge/capacity", "24\n");
@@ -42,16 +45,16 @@ int main(void) {
   sample(0, "25", "Charging");
   put("battery/capacity", "26\n"); put("battery/status", "Discharging\n");
   sample(1000, "26", "Discharging"); assert(scans == 1);
-  assert(!unlink("battery/capacity"));
+  put("battery/capacity","101\n");
   sample(2000, "24", ""); assert(scans == 2);
   put("battery/capacity", "27\n");
   sample(12000, "27", "Discharging"); assert(scans == 3);
   assert(!unlink("battery/capacity") && !unlink("gauge/capacity"));
   sample(13000, "", "Discharging");
   const char *files[] = {"mouse/type", "mouse/scope", "mouse/status", "mouse/capacity",
-      "gauge/type", "battery/type", "battery/status"};
+      "gauge/type", "battery/type", "battery/status", "absent/type", "absent/present", "absent/capacity", "absent/status"};
   for (size_t i=0; i<sizeof files/sizeof *files; ++i) assert(!unlink(files[i]));
   sample(14000, "", "");
-  assert(!rmdir("mouse") && !rmdir("gauge") && !rmdir("battery") && !chdir("/") && !rmdir(dir));
+  assert(!rmdir("mouse") && !rmdir("gauge") && !rmdir("battery") && !rmdir("absent") && !chdir("/") && !rmdir(dir));
   puts("電池切換、即時取樣、外接周邊排除與狀態回復通過");
 }

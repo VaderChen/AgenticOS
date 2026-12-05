@@ -5,7 +5,9 @@
 #include "strings.h"
 #include "input-text.h"
 #include "keyboard.h"
+#include "monitor-view.h"
 #include <crypt.h>
+#include <grp.h>
 #include <pwd.h>
 #include <shadow.h>
 #include <time.h>
@@ -34,6 +36,11 @@ static pid_t power_child;
 static char owner[33], secret[256];
 static unsigned hint, failures;
 static uint64_t retry_at;
+static struct {
+    void (*run)(void);
+    char target[120];
+    unsigned action;
+} authorization;
 
 #ifndef SCREEN_ACCOUNT_DIR
 #define SCREEN_ACCOUNT_DIR "/etc/agenticos"
@@ -80,6 +87,17 @@ static bool resolve_owner(void) {
     endpwent();
     return *owner && account_verifier(owner);
 }
+static bool owner_is_admin(void) {
+    const struct passwd *pw=getpwnam(owner);
+    if (!human(pw)) return false;
+    gid_t primary=pw->pw_gid;
+    const struct group *group=getgrnam("agenticos-admin");
+    if (!group) return false;
+    if (primary == group->gr_gid) return true;
+    for (char **member=group->gr_mem; member && *member; ++member)
+        if (!strcmp(*member,owner)) return true;
+    return false;
+}
 static void clear_input(void) {
     explicit_bzero(secret,sizeof secret);
     left_shift=right_shift=caps=false;
@@ -102,9 +120,26 @@ void screen_guard_restore(void) {
     }
     clear_input();
 }
-bool screen_guard_active(void) { return locked; }
+bool screen_guard_active(void) { return locked || authorization.run; }
+bool screen_guard_authorize(unsigned action,const char *target,void (*run)(void)) {
+    if (!run || geteuid() || screen_guard_active() || power_waiting() ||
+        !resolve_owner() || !owner_is_admin()) return false;
+    authorization.run=run;
+    authorization.action=action;
+    snprintf(authorization.target,sizeof authorization.target,"%s",target);
+    hint=hal.millis()<retry_at ? T_lock_retry : 0;
+    clear_input();
+    desktop_invalidate();
+    return true;
+}
+static void end_authorization(void) {
+    authorization.run=NULL;
+    hint=0;
+    clear_input();
+    desktop_invalidate();
+}
 void screen_guard_poll(uint64_t now) {
-    if (locked && retry_at && now >= retry_at) {
+    if (screen_guard_active() && retry_at && now >= retry_at) {
         retry_at = 0;
         desktop_invalidate();
     }
@@ -124,13 +159,15 @@ static void start_lock(void) {
     if (dir>=0) { fsync(dir); close(dir); }
     screen_guard_restore();
     if (locked) {
+        monitor_session_locked();
         window_close(WIN_VAULT);
         window_close(WIN_POWER_ACTIONS);
     }
 }
 static void unlock(void) {
-    if (!locked || hal.millis()<retry_at) return;
-    const char *stored=account_verifier(owner);
+    if (!screen_guard_active() || hal.millis()<retry_at) return;
+    const bool admin=authorization.run != NULL;
+    const char *stored=!admin || owner_is_admin() ? account_verifier(owner) : NULL;
     const char *digest=stored && *secret ? crypt(secret,stored) : NULL;
     bool ok=digest && digest[0]!='*' && strlen(digest)==strlen(stored);
     if (ok) {
@@ -139,6 +176,13 @@ static void unlock(void) {
         ok=diff==0;
     }
     explicit_bzero(secret,sizeof secret);
+    if (ok && admin) {
+        void (*run)(void)=authorization.run;
+        failures=0; retry_at=0;
+        end_authorization();
+        run();
+        return;
+    }
     if (ok && unlink(LOCK_MARK)==0) {
         unlink(LEGACY_PIN);
         locked=false; hint=failures=0; retry_at=0;
@@ -161,6 +205,7 @@ void screen_guard_key(unsigned key,bool down) {
     if (key==KEY_LEFT_SHIFT) { left_shift=down; return; }
     if (key==KEY_RIGHT_SHIFT) { right_shift=down; return; }
     if (!down) return;
+    if (authorization.run && key==KEY_ESCAPE) { end_authorization(); return; }
     if (key==KEY_CAPSLOCK) { caps=!caps; return; }
     if (key==KEY_ENTER || key==KEY_KP_ENTER) { unlock(); return; }
     char c=text_key(key,left_shift || right_shift);
@@ -168,12 +213,23 @@ void screen_guard_key(unsigned key,bool down) {
     if (key>=71 && key<=83) c="789-456+1230."[key-71];
     if (c) password_char(c);
 }
+static int guard_top(int h) {
+    return (h-(keyboard_visible()?KEYBOARD_HEIGHT:0)-188-(authorization.run ? 28 : 0))/2;
+}
 void screen_guard_draw(int w,int h) {
-    int y=(h-(keyboard_visible()?KEYBOARD_HEIGHT:0)-188)/2, x=(w-368)/2;
+    const bool admin=authorization.run != NULL;
+    unsigned button=admin ? T_admin_authorize : T_unlock;
+    int y=guard_top(h), x=(w-368)/2;
     rect(0,0,w,h,NAV);
-    control_card(x,y,368,188);
-    row_label(x+12,y+8,344,32,tr(T_unlock_password),INK,1,true);
-    row_label(x+12,y+40,344,27,owner,DIM,1,true);
+    control_card(x,y,368,188+(admin ? 28 : 0));
+    row_label(x+12,y+8,344,32,tr(admin ? authorization.action : T_unlock_password),INK,1,true);
+    if (admin) {
+        row_label(x+12,y+39,344,25,authorization.target,INK,1,true);
+        y+=28;
+    }
+    char account[128];
+    if (admin) snprintf(account,sizeof account,"%s · %s",tr(T_password),owner);
+    row_label(x+12,y+40,344,27,admin ? account : owner,DIM,1,true);
     bool ready = hal.millis() >= retry_at;
     control_field(x+28,y+70,312,36,ready);
     char mask[30]; size_t len=strlen(secret); if(len>=sizeof mask)len=sizeof mask-1;
@@ -182,17 +238,22 @@ void screen_guard_draw(int w,int h) {
     if (ready)
         input_caret(x+184+text_width(mask)/2,y+76,2,22,ACCENT,NULL);
     if (hint) row_label(x+8,y+110,352,32,tr(hint),DIM,1,true);
-    control_action(x+110,y+143,148,IC_LOCK,tr(T_unlock),true);
-    if (keyboard_visible()) keyboard_draw(w,h,tr(T_unlock));
+    if (admin) control_action(x+28,y+143,148,IC_CLOSE,tr(T_cancel_action),false);
+    control_action(x+(admin ? 192 : 110),y+143,148,IC_LOCK,tr(button),true);
+    if (keyboard_visible()) keyboard_draw(w,h,tr(button));
 }
 void screen_guard_tap(int x,int y,int w,int h) {
     if (keyboard_visible() && keyboard_tap(x,y,w,h,password_char,unlock)) {
         desktop_invalidate();
         return;
     }
-    int top=(h-(keyboard_visible()?KEYBOARD_HEIGHT:0)-188)/2, left=(w-368)/2+110;
-    if (x>=left && x<left+148 && y>=top+143 && y<top+179) unlock();
-    else input_caret_reset();
+    bool admin=authorization.run != NULL;
+    int top=guard_top(h)+(admin ? 28 : 0), left=(w-368)/2;
+    if (y>=top+143 && y<top+179) {
+        int confirm=left+(admin ? 192 : 110);
+        if (x>=confirm && x<confirm+148) unlock();
+        else if (admin && x>=left+28 && x<left+176) end_authorization();
+    } else input_caret_reset();
     desktop_invalidate();
 }
 

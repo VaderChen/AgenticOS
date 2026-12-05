@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "id": "media.h3-video",
+  "category": "media",
+  "name": {"en":"Video Generation","zh-TW":"影片生成","ja":"動画生成","ko":"동영상 생성"},
+  "fields": [],
+  "actions": [],
+  "view": {"type":"system","panel":"video"}
+}

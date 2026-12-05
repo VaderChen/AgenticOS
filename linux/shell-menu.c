@@ -1,9 +1,12 @@
 #include "controls.h"
 #include "strings.h"
 #include "shell-menu.h"
+#include "video-view.h"
+#include "media-view.h"
 #include "../kernel/system.h"
 #include "font.h"
 #include "plan-view.h"
+#include "notification-view.h"
 #include "bluetooth-view.h"
 #include "graphics/client.h"
 #include "icons.h"
@@ -21,14 +24,18 @@ static const struct Panel indicators[] = {
     {WIN_MONITOR, IC_MONITOR}, {WIN_PLANS, IC_PLAN}, {WIN_LANGUAGE, IC_LANG_EN}, {WIN_INPUT, IC_KEYBOARD},
     {WIN_VOICE, IC_VOICE},       {WIN_ACCOUNT, IC_ACCOUNT},
     {WIN_USAGE, IC_USAGE},       {WIN_BLUETOOTH, IC_BLUETOOTH}, {WIN_WIFI, IC_WIFI},
-    {WIN_VOLUME, IC_VOLUME}, {WIN_DISPLAY, IC_DISPLAY}, {WIN_POWER, IC_BATTERY}};
-enum { KEYBOARD_INDICATOR = 3, MENU_CONVERSATION=2, MENU_DESKTOP, MENU_SWITCHER };
+    {WIN_VOLUME, IC_VOLUME}, {WIN_DISPLAY, IC_DISPLAY}, {WIN_POWER, IC_BATTERY},
+    {WIN_NOTIFICATIONS, IC_BELL}};
+enum { KEYBOARD_INDICATOR = 3, MENU_CONVERSATION=2, MENU_DESKTOP, MENU_SWITCHER, MENU_SHOW_DESKTOP };
 static const struct Panel system_items[] = {{WIN_ABOUT, IC_INFO},
                                             {WIN_SETTINGS, IC_SETTINGS},
                                             [MENU_CONVERSATION] = {WIN_NONE, IC_CHAT},
                                             [MENU_DESKTOP] = {WIN_NONE, IC_DISPLAY},
                                             [MENU_SWITCHER] = {WIN_NONE, IC_RESTORE},
-                                            {WIN_FILES, IC_FOLDER}, {WIN_APPS, IC_APPS},
+                                            [MENU_SHOW_DESKTOP] = {WIN_NONE, IC_VISIBILITY},
+                                            {WIN_QUICK_LAUNCH, IC_SEARCH}, {WIN_NOTIFICATIONS, IC_BELL},
+                                            {WIN_CLIPBOARD_HISTORY, IC_PASTE},
+                                            {WIN_FILES, IC_FOLDER}, {WIN_TEXT_EDITOR, IC_FILE}, {WIN_APPS, IC_APPS},
                                             {WIN_PLANS, IC_PLAN}, {WIN_BROWSER, IC_BROWSER},
                                             {WIN_TERMINAL, IC_CONSOLE}, {WIN_MONITOR, IC_MONITOR}, {WIN_HARDWARE, IC_INFO}, {WIN_CONSOLE, IC_CONSOLE}, {WIN_OTA, IC_RELOAD},
                                             {WIN_SCREENSHOT, IC_DISPLAY}, {WIN_POWER_ACTIONS, IC_POWER}};
@@ -47,7 +54,7 @@ static const struct {
 #define LENGTH(list) ((int)(sizeof(list) / sizeof((list)[0])))
 enum {
   SYSTEM_BUTTON = 48,
-  ITEM_PITCH = 40,
+  MAX_INDICATOR_PITCH = 40,
   CLOCK_WIDTH = 64,
   MENU_X = 7,
   MENU_Y = 4,
@@ -58,12 +65,21 @@ enum {
 static bool menu_open;
 static int keyboard_item = -1;
 
-static int first_indicator(int w) {
-  return w - CLOCK_WIDTH - LENGTH(indicators) * ITEM_PITCH;
+static int indicator_pitch(int w) {
+  int pitch = (w-SYSTEM_BUTTON-CLOCK_WIDTH)/LENGTH(indicators);
+  return pitch < 22 ? 22 : pitch > MAX_INDICATOR_PITCH ? MAX_INDICATOR_PITCH : pitch;
 }
+static int first_indicator(int w) { return w-CLOCK_WIDTH-LENGTH(indicators)*indicator_pitch(w); }
+static int keyboard_left(int w) { return first_indicator(w)+KEYBOARD_INDICATOR*indicator_pitch(w); }
 bool shell_keyboard_hit(int x, int w) {
-  int left = first_indicator(w) + KEYBOARD_INDICATOR * ITEM_PITCH;
-  return x >= left && x < left + ITEM_PITCH;
+  int left = keyboard_left(w);
+  return x >= left && x < left + indicator_pitch(w);
+}
+void shell_draw_locked_bar(int w) {
+  int left = keyboard_left(w), pitch = indicator_pitch(w);
+  linux_status_background(NAV,255);
+  if (keyboard_visible()) rounded(left+3,2,pitch-6,LINUX_STATUS_HEIGHT-4,8,0x55616c);
+  linux_icon(IC_KEYBOARD,left+(pitch-22)/2,3,22,INK,0);
 }
 static void toggle_menu(void) {
   menu_open = !menu_open;
@@ -75,12 +91,14 @@ void shell_draw_bar(int w, const char *clock, bool wireless, int network, int ch
   if (menu_open)
     rounded(6, 2, 36, LINUX_STATUS_HEIGHT - 4, 8, 0x586571);
   linux_icon(IC_MARK, 13, 2, 24, PAPER, 0);
+  int pitch = indicator_pitch(w);
   for (int i = 0; i < LENGTH(indicators); ++i) {
     struct Panel p = indicators[i];
     if (p.id == WIN_LANGUAGE) p.icon = linux_locale_icon(desktop_locale());
-    int left = first_indicator(w) + i * ITEM_PITCH;
+    int left = first_indicator(w)+i*pitch;
+    if (left < SYSTEM_BUTTON) continue;
     if (p.id == WIN_INPUT ? keyboard_visible() : window_focus() == p.id)
-      rounded(left + 3, 2, ITEM_PITCH - 6, LINUX_STATUS_HEIGHT - 4, 8,
+      rounded(left + 3, 2, pitch - 6, LINUX_STATUS_HEIGHT - 4, 8,
               0x55616c);
     int value = p.id == WIN_WIFI ? network : p.id == WIN_POWER ? charge : p.id == WIN_VOLUME ? volume : 0;
     unsigned color = 0xf6f7fa;
@@ -96,10 +114,13 @@ void shell_draw_bar(int w, const char *clock, bool wireless, int network, int ch
     if (p.id == WIN_VOICE && desktop_recording())color=0x74efe1;
     if (p.id == WIN_POWER && charge >= 0 && charge < 16)
       color = 0xffc489;
-    linux_icon(p.id == WIN_WIFI && !wireless ? IC_CABLE : p.icon, left + (ITEM_PITCH - 22) / 2, 3, 22, color, value);
+    if (p.id == WIN_NOTIFICATIONS && notification_quiet()) value = -1;
+    linux_icon(p.id == WIN_WIFI && !wireless ? IC_CABLE : p.icon, left + (pitch - 22) / 2, 3, 22, color, value);
     if ((p.id == WIN_PLANS && plan_active()) || (p.id == WIN_INPUT && desktop_input_option()) ||
         (p.id == WIN_VOICE && desktop_voice_locale() != 0))
-      rounded(left + ITEM_PITCH - 8, 19, 4, 4, 2, 0xb5f2cf);
+      rounded(left+pitch-8,19,4,4,2,0xb5f2cf);
+    if (p.id == WIN_NOTIFICATIONS && notification_unread())
+      rounded(left+pitch-9,4,6,6,3,0x8bd8ff);
   }
   label(w - CLOCK_WIDTH + 9, 5, clock, PAPER, 1, w - 4);
 }
@@ -112,7 +133,9 @@ void shell_bar_tap(int x, int w) {
   if (x >= w - CLOCK_WIDTH)
     linux_open_panel(WIN_TIME);
   else if (x >= first_indicator(w)) {
-    enum WinId id = indicators[(x - first_indicator(w)) / ITEM_PITCH].id;
+    int pitch = indicator_pitch(w), index = (x-first_indicator(w))/pitch;
+    if (first_indicator(w)+index*pitch < SYSTEM_BUTTON) return;
+    enum WinId id = indicators[index].id;
     if (id == WIN_INPUT)
       keyboard_toggle();
     else
@@ -130,7 +153,7 @@ static int menu_row_height(int height) {
 void shell_draw_menu(int height) {
   if (!menu_open)
     return;
-  linux_protect_browser_frame();
+  linux_protect_retained_regions();
   int row = menu_row_height(height);
   int h = 2 * MENU_PAD + LENGTH(system_items) * row;
   rounded(MENU_X - 1, MENU_Y + 3, MENU_WIDTH + 2, h + 1, 12, 0xb1b8c0);
@@ -139,18 +162,22 @@ void shell_draw_menu(int height) {
   for (int i = 0; i < LENGTH(system_items); ++i) {
     int y = MENU_Y + MENU_PAD + i * row;
     bool selected = i == keyboard_item;
-    bool enabled = i != MENU_SWITCHER || windows_switcher_available();
+    bool enabled = i == MENU_SWITCHER ? windows_switcher_available() :
+                   i == MENU_SHOW_DESKTOP ? windows_desktop_available() : true;
     if (selected)
       rounded(MENU_X + 5, y + 2, MENU_WIDTH - 10, row - 4, 7, enabled ? ACCENT : TINT);
     unsigned color = enabled ? (selected ? PAPER : INK) : DIM;
     int icon = row < 26 ? row-6 : 20;
-    linux_icon(system_items[i].icon, MENU_X + 25-icon/2, y+(row-icon)/2, icon, color, 0);
+    bool restoring = i == MENU_SHOW_DESKTOP && windows_desktop_showing();
+    linux_icon(system_items[i].icon, MENU_X + 25-icon/2, y+(row-icon)/2, icon, color, restoring);
     const char *title;
     if (i == MENU_CONVERSATION || i == MENU_DESKTOP) {
       title=tr(i==MENU_DESKTOP ? T_home_advanced : T_home_simple);
       if ((i==MENU_CONVERSATION) == desktop_simple())
         linux_icon(IC_CHECK,MENU_X+MENU_WIDTH-30,y+(row-16)/2,16,color,0);
-    } else title = i == MENU_SWITCHER ? tr(T_window_switcher) : window_title(system_items[i].id);
+    } else if (i == MENU_SWITCHER) title = tr(T_window_switcher);
+    else if (i == MENU_SHOW_DESKTOP) title = tr(restoring ? T_windows_restore : T_show_desktop);
+    else title = window_title(system_items[i].id);
     row_label(MENU_X+46,y,MENU_WIDTH-76,row,title,color,1,false);
     if (i == 1 || i == MENU_DESKTOP)
       rect(MENU_X + 13, y + row - 1, MENU_WIDTH - 26, 1, LINE);
@@ -161,6 +188,7 @@ static void select_menu(int index) {
   if (index >= 0 && index < LENGTH(system_items)) {
     if (index==MENU_CONVERSATION || index==MENU_DESKTOP) desktop_set_mode(index==MENU_DESKTOP);
     else if (index == MENU_SWITCHER) windows_switcher_open(false,false);
+    else if (index == MENU_SHOW_DESKTOP) windows_desktop_toggle();
     else linux_open_panel(system_items[index].id);
   }
   desktop_invalidate();
@@ -290,8 +318,12 @@ void shell_dock_pin_request(const char *id) {
 void shell_dock_frame(const char *text) {
   if (!strncmp(text,"view\t",5)) {
     char target = text[5];
-    if ((target != 'a' && target != 'c') || text[6] != '\t' || !text[7] ||
+    if ((target != 'a' && target != 'c' && target != 's') || text[6] != '\t' || !text[7] ||
         strlen(text+7) >= sizeof dock_library) return;
+    if (target == 's') {
+      if (!strcmp(dock_launch,text+7)) dock_launch[0] = 0;
+      return;
+    }
     snprintf(dock_library,sizeof dock_library,"%s",text+7);
     dock_library_content = target == 'c';
     if (dock_library_content) snprintf(dock_content,sizeof dock_content,"%s",dock_library);
@@ -318,7 +350,6 @@ void shell_dock_frame(const char *text) {
   dock_available = true;
   dock_count = count;
   dock_hover = -1;
-  if (*dock_launch && !shell_dock_pinned(dock_launch)) dock_launch[0] = 0;
 }
 
 static int dock_pitch(int width) {
@@ -336,12 +367,16 @@ static int dock_hit(int x,int y,int w,int h) {
   return slot < LENGTH(dock)+dock_count ? slot : -1;
 }
 static enum WinId dock_window(const char *id) {
+  if (!strcmp(id,H3_VIDEO_APP_ID) && window_get(WIN_VIDEO)->open) return WIN_VIDEO;
+  if (!strcmp(id,MEDIA_APP_ID) && window_get(WIN_MEDIA)->open) return WIN_MEDIA;
   if (!strcmp(id,dock_content) && window_get(WIN_CONTENT)->open) return WIN_CONTENT;
   if (!dock_library_content && !strcmp(id,dock_library) && window_get(WIN_APPS)->open &&
       app_opened() && !desktop_waiting("F")) return WIN_APPS;
   return WIN_NONE;
 }
 bool shell_dock_restores(enum WinId id) {
+  if (id == WIN_VIDEO) return shell_dock_pinned(H3_VIDEO_APP_ID);
+  if (id == WIN_MEDIA) return shell_dock_pinned(MEDIA_APP_ID);
   if (id == WIN_CONTENT) return shell_dock_pinned(dock_content);
   return id == WIN_APPS && !dock_library_content && app_opened() && shell_dock_pinned(dock_library);
 }
@@ -400,20 +435,20 @@ void shell_draw_dock(int w,int h) {
     row_label(left+6,h-102,bubble-12,32,title,INK,1,true);
   }
 }
+void shell_launch_app(const char *id) {
+  enum WinId target = dock_window(id);
+  if (target != WIN_NONE) {
+    dock_launch[0] = 0;
+    window_open(target);
+  } else if (strcmp(dock_launch,id) || !desktop_waiting("L")) {
+    snprintf(dock_launch,sizeof dock_launch,"%s",id);
+    app_open_id(id);
+  }
+}
 bool shell_dock_tap(int x,int y,int w,int h) {
   int slot = dock_hit(x,y,w,h);
   if (slot < 0 || dock_pitch(w) < 18) return false;
   if (slot < LENGTH(dock)) linux_open_panel(dock[slot].id);
-  else {
-    const char *id = dock_apps[slot-LENGTH(dock)].id;
-    enum WinId target = dock_window(id);
-    if (target != WIN_NONE) {
-      dock_launch[0] = 0;
-      window_open(target);
-    } else if (strcmp(dock_launch,id) || !desktop_waiting("L")) {
-      snprintf(dock_launch,sizeof dock_launch,"%s",id);
-      app_open_id(id);
-    }
-  }
+  else shell_launch_app(dock_apps[slot-LENGTH(dock)].id);
   return true;
 }

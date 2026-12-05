@@ -42,6 +42,21 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
         &["pid"],
     ),
     (
+        "desktop_display",
+        "Read the running AgenticOS desktop's logical and framebuffer resolutions, rotation, output pixel depth, compositor state, reported Vulkan device type and last desktop composition path. The Vulkan device type distinguishes physical GPUs, virtual GPUs and CPU devices. This measures desktop composition. Requires an available Linux desktop session.",
+        &[],
+    ),
+    (
+        "terminal_directory",
+        "Read the local working directory of the shell in the active AgenticOS Terminal tab. Takes no arguments. Requires an unlocked Linux desktop with a running shell. Returns the host path even if the shell is running an SSH client. If path_hex is present, it encodes the exact bytes of a non-UTF-8 path.",
+        &[],
+    ),
+    (
+        "notification_mode",
+        "Read the running AgenticOS desktop's Do Not Disturb status. Returns whether it is enabled, the mode (off, manual, or until), and the expiration as Unix seconds when timed. Requires an unlocked Linux desktop.",
+        &[],
+    ),
+    (
         "process_identity",
         "Read a visible Linux PID's real, effective, saved and filesystem UID/GID, supplementary groups, kernel capability masks, NoNewPrivs, and seccomp mode and filter count when reported. Supply a positive decimal PID. Includes process start ticks to distinguish reused PIDs. Null means Linux did not expose the field.",
         &["pid"],
@@ -107,6 +122,11 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
         &[],
     ),
     (
+        "memory_status",
+        "Read Linux system-wide RAM totals, available and used RAM, file cache, shared memory, kernel slab and swap usage. Reports memory PSI some and full stall percentages for 10, 60 and 300 seconds and cumulative microseconds when available. An estimated available value uses the older-kernel fallback. Byte fields are integer counts.",
+        &[],
+    ),
+    (
         "clock_status",
         "Read the Linux system clock and its kernel synchronization status. Reports UTC and local time for the same instant, active clocksource when visible, and kernel time state, flags, offset (ns), frequency correction (ppm), and estimated errors (µs). A null kernel report means the synchronization state is unknown. Server reachability and independently measured accuracy require separate observations.",
         &[],
@@ -134,6 +154,32 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
     (
         "host_file_sha256",
         "Return the lowercase SHA-256 digest of a local regular file's actual bytes. Supply an absolute path. A symbolic link is followed to its target.",
+        &["path"],
+    ),
+    (
+        "host_file_compare",
+        "Compare two local regular files byte for byte, like cmp. Supply both absolute host paths. Reports equality, file sizes and the first differing byte and line without returning the contents. A shorter matching file is reported as EOF.",
+        &["left", "right"],
+    ),
+    #[cfg(target_os = "linux")]
+    (
+        "host_directory_compare",
+        "Recursively compare two local folders by relative path and file content. Supply two absolute Linux paths. Reports left-only, right-only, mismatched entries, symbolic link targets that differ and unchecked items without reading link targets or returning file contents. A directory present on only one side is reported once. Uses desktop account permissions and returns counts, up to 16 rows, and flags for limits or omitted rows.",
+        &["left", "right"],
+    ),
+    (
+        "host_name_search",
+        "Find local file, folder or symbolic link names containing a case-insensitive literal fragment. Set path to ~ to search the desktop user's home with Quick Launch (up to 16 matches), or give an absolute Linux directory to search it (up to 64 matches). Uses the desktop account permissions, excludes hidden items and does not read contents or traverse symbolic links. Reports paths, kinds and partial-result flags.",
+        &["path", "query"],
+    ),
+    (
+        "host_text_search",
+        "Find a literal text fragment in UTF-8 files under an explicitly requested absolute Linux folder. Uses the desktop user's permissions. Returns matching paths and first line numbers, without file contents. Does not follow symbolic links or search hidden items. Files over 2 MiB and unreadable paths may be skipped; limited or timed_out indicates partial results.",
+        &["path", "query"],
+    ),
+    (
+        "app_package_info",
+        "Validate a local .aosapp application package and return its identifier, localized names, revision, category, byte size and SHA-256 as JSON. Supply an absolute path to a regular package file of at most 32 KiB. The inspection is read-only and checks the manifest's structure.",
         &["path"],
     ),
     (
@@ -221,7 +267,7 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "thermal_status",
-        "Inspect Linux thermal controls. Select zones for temperature, mode, and policy; trips for thresholds and degrees remaining (a negative margin means the measured temperature is above the threshold); cooling for controller state and transition counters; bindings for links between thermal zones, trip points, and cooling devices; or hwmon for raw chip temperature inputs, limits, and alarm or fault flags. Hwmon units require driver interpretation. Cooling state alone does not prove CPU throttling. Start with cursor 0 and follow next_cursor without changing section.",
+        "Inspect Linux thermal controls. Select zones for temperature, mode, and policy; trips for thresholds and degrees remaining (a negative margin means the measured temperature is above the threshold); cooling for controller state and transition counters; bindings for links between thermal zones, trip points, and cooling devices; hwmon for raw chip temperature inputs, limits, and alarm or fault flags; or fans for measured and target RPM, limits and hardware alerts. Hwmon temperature units require driver interpretation. Cooling state alone does not prove CPU throttling or indicate RPM. Start with cursor 0 and follow next_cursor without changing section.",
         &["section", "cursor"],
     ),
     (
@@ -302,6 +348,11 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
     (
         "power_status",
         "Read the Linux power supply list, including battery percentage, charging state and external power when reported.",
+        &[],
+    ),
+    (
+        "battery_health",
+        "Read Linux system battery health. Report current charge, charging status, maximum capacity relative to design capacity, full and design values with the same unit, cycle count, temperature, and the driver-reported condition. Missing values are null.",
         &[],
     ),
     (
@@ -406,12 +457,12 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "service_status",
-        "List the status of system services on a Linux host running OpenRC or systemd. Reports the runlevels and service states in OpenRC or loaded service units and their active/sub states in systemd. Use it to check whether a service such as sshd is active.",
+        "List Linux service status from OpenRC, systemd or BusyBox init. Reports OpenRC runlevels, systemd unit states or BusyBox startup actions and verified supervised PIDs. Use it to check whether a service such as sshd is active.",
         &[],
     ),
     (
         "service_logs",
-        "Read recent log lines from one Linux service. Supply a service name such as sshd or systemd-journald.service and a line count from 1 to 100. Uses the systemd journal or matches an exact program tag in the recent system syslog file. Log visibility depends on the current account.",
+        "Read recent log lines from one Linux service. Supply a service name such as sshd or systemd-journald.service and a line count from 1 to 100. Uses the systemd journal or matches an exact program tag in syslog. Log visibility depends on the current account.",
         &["service", "lines"],
     ),
     (
@@ -551,6 +602,7 @@ pub(super) fn plan_diagnostic(name: &str) -> bool {
             "current_identity"
                 | "system_load"
                 | "system_pressure"
+                | "memory_status"
                 | "clock_status"
                 | "dns_config"
                 | "lscpu"
@@ -562,13 +614,16 @@ pub(super) fn plan_diagnostic(name: &str) -> bool {
                 | "filesystem_usage"
                 | "mounted_volumes"
                 | "filesystem_capacity_for_path"
+                | "app_package_info"
                 | "directory_disk_usage"
                 | "storage_health"
                 | "list_block_devices"
                 | "mount_for_path"
                 | "hardware_sensors"
+                | "desktop_display"
                 | "thermal_status"
                 | "power_status"
+                | "battery_health"
                 | "kernel_log"
                 | "lsmod"
                 | "lsusb"
@@ -595,6 +650,8 @@ fn platform_program(name: &str) -> Option<&str> {
         "current_identity" => cfg!(any(target_os = "linux", target_os = "macos")).then_some("id"),
         "resolve_host" if linux => Some("getent"),
         "resolve_host" => cfg!(target_os = "macos").then_some("dscacheutil"),
+        "host_name_search" | "host_text_search" | "desktop_display" | "terminal_directory"
+        | "notification_mode" => linux.then_some(name),
         "dns_query" => linux.then_some("dig"),
         "process_threads"
         | "process_namespaces"
@@ -605,6 +662,7 @@ fn platform_program(name: &str) -> Option<&str> {
         | "process_sockets"
         | "process_deleted_files"
         | "system_pressure"
+        | "memory_status"
         | "clock_status"
         | "dns_config"
         | "system_file_handles"
@@ -635,16 +693,9 @@ fn platform_program(name: &str) -> Option<&str> {
         "list_block_devices" => Some("lsblk"),
         "filesystem_usage" => Some("df"),
         "system_load" => Some("uptime"),
-        "service_status" if linux && Path::new("/run/openrc").is_dir() => Some("rc-status"),
-        "service_status" => {
-            (linux && Path::new("/run/systemd/system").is_dir()).then_some("systemctl")
-        }
-        "service_logs" if linux && Path::new("/run/systemd/system").is_dir() => Some("journalctl"),
-        "service_logs" => (linux
-            && ["/var/log/messages", "/var/log/syslog"]
-                .iter()
-                .any(|p| Path::new(p).is_file()))
-        .then_some("service_logs"),
+        "service_status" => crate::monitor::services::Manager::detect()
+            .map(|manager| manager.command().unwrap_or("service_status")),
+        "service_logs" => crate::monitor::service_log::available().then_some("service_logs"),
         "hardware_sensors"
         | "thermal_status"
         | "cpu_activity"
@@ -671,6 +722,7 @@ fn platform_program(name: &str) -> Option<&str> {
         | "top_io_processes"
         | "top_cpu_processes"
         | "power_status"
+        | "battery_health"
         | "network_counters"
         | "network_link_status"
         | "network_receive"
@@ -700,10 +752,8 @@ fn program(name: &str) -> Option<&str> {
             .any(|p| Path::new(p).is_file()),
         "process_gpu" => Path::new("/proc/self/fd").is_dir() && Path::new("/proc/self/fdinfo").is_dir(),
         "process_tree" => Path::new("/proc/self/stat").is_file(),
-        "process_memory" => {
-            Path::new("/proc/self/smaps_rollup").is_file()
-                || Path::new("/proc/self/smaps").is_file()
-        }
+        #[cfg(target_os = "linux")]
+        "process_memory" => crate::monitor::process_memory::available(Path::new("/proc")),
         "process_threads" => Path::new("/proc/self/task").is_dir(),
         "process_namespaces" => Path::new("/proc/self/ns").is_dir(),
         "process_identity" => Path::new("/proc/self/status").is_file(),
@@ -729,7 +779,7 @@ fn program(name: &str) -> Option<&str> {
         "lspci" => Path::new("/sys/bus/pci/devices").is_dir(),
         "lslocks" => Path::new("/proc/locks").is_file(),
         "lsmod" => Path::new("/proc/modules").exists(),
-        "kernel_memory" => Path::new("/proc/meminfo").is_file(),
+        "kernel_memory" | "memory_status" => Path::new("/proc/meminfo").is_file(),
         "swap_devices" | "swap_status" => Path::new("/proc/swaps").is_file(),
         _ => true,
     };
@@ -755,7 +805,7 @@ impl Availability {
         }
         let name = tool.name.as_str();
         let Some(p) = program(name) else { return false };
-        if p == "service_logs" {
+        if matches!(p,"service_logs" | "service_status") {
             return true;
         }
         if let Some(&present) = self.executables.get(p) {
@@ -796,7 +846,7 @@ pub(super) fn tools() -> impl Iterator<Item = &'static Tool> {
             if *n == "thermal_status" {
                 tool.params.insert(
                     "section".into(),
-                    ["zones", "trips", "cooling", "bindings", "hwmon"]
+                    ["zones", "trips", "cooling", "bindings", "hwmon", "fans"]
                         .map(String::from)
                         .into(),
                 );
@@ -1155,6 +1205,54 @@ fn host_file_sha256(
     }
 }
 
+fn host_file_compare(
+    left: &str,
+    right: &str,
+    until: Option<Instant>,
+    stop: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<Value> {
+    let (left, right) = (Path::new(left), Path::new(right));
+    ensure!(left.is_absolute() && right.is_absolute(), "請提供兩個主機檔案的絕對路徑");
+    #[cfg(target_os = "linux")]
+    let result: crate::file_compare::Comparison = {
+        let (mut command, _) = crate::desktop_account::command()?;
+        command.args(["--files", "--ui", "compare-json"]).arg(left).arg(right);
+        let (status, reply) = crate::process::bounded_output(&mut command, &[], stop, 4096, until)?;
+        ensure!(status.success(), "檔案比較程序未完成");
+        if let Some(error) = reply.strip_prefix(b"E\t") {
+            anyhow::bail!(
+                "{}",
+                match error {
+                    b"changed\n" => "比較期間檔案已變更，請重試",
+                    b"permission\n" => "桌面帳號沒有讀取其中一個檔案的權限",
+                    b"missing\n" => "找不到其中一個檔案",
+                    b"invalid\n" => "請指定兩個一般檔案",
+                    _ => "無法讀取其中一個檔案",
+                }
+            );
+        }
+        serde_json::from_slice(&reply).context("檔案比較結果格式錯誤")?
+    };
+    #[cfg(not(target_os = "linux"))]
+    let result = {
+        match crate::file_compare::compare(left, right, None, |_, _| {
+            if stop.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire)) {
+                return Err(ErrorKind::Interrupted.into());
+            }
+            if until.is_some_and(|deadline| Instant::now() >= deadline) {
+                return Err(io::Error::new(ErrorKind::TimedOut, "工具執行逾時"));
+            }
+            Ok(())
+        }) {
+            Err(error) if error.kind() == ErrorKind::Interrupted => {
+                return Err(crate::fault("interrupted"));
+            }
+            result => result?,
+        }
+    };
+    Ok(json!({"stdout":serde_json::to_string(&result)?,"exit_code":0}))
+}
+
 #[cfg(target_os = "linux")]
 fn sysctl_value(name: &str) -> Result<String> {
     use std::borrow::Cow;
@@ -1196,113 +1294,6 @@ fn sysctl_value(name: &str) -> Result<String> {
         .read_to_string(&mut value)?;
     ensure!(value.len() <= MAX_TEXT_BYTES, "參數值超過 32 KiB");
     Ok(value)
-}
-
-fn service_log_request(args: &BTreeMap<String, String>) -> Result<(&str, usize)> {
-    let service = args["service"].as_str();
-    ensure!(
-        service.len() <= 240
-            && service
-                .as_bytes()
-                .first()
-                .is_some_and(u8::is_ascii_alphanumeric)
-            && service
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._@-".contains(&b)),
-        "請指定一個服務名稱，例如 sshd 或 systemd-journald.service"
-    );
-    let lines = args["lines"].parse::<usize>()?;
-    ensure!((1..=100).contains(&lines), "行數須介於 1 到 100");
-    Ok((service, lines))
-}
-
-#[cfg(target_os = "linux")]
-fn syslog_tag(line: &str) -> Option<&str> {
-    let mut words = line.split_ascii_whitespace();
-    let date = words.next()?;
-    match date {
-        "Jan" | "Feb" | "Mar" | "Apr" | "May" | "Jun" | "Jul" | "Aug" | "Sep" | "Oct" | "Nov"
-        | "Dec" => {
-            words.nth(1)?;
-        }
-        _ if date.as_bytes().get(4) == Some(&b'-') && date.len() == 10 => {
-            words.next()?;
-        }
-        _ if date.as_bytes().get(10) == Some(&b'T') => {}
-        _ => return None,
-    }
-    let mut field = words.next()?;
-    // syslogd 可省略主機名稱，也可在主機名稱後列出 facility.priority。
-    if !field.ends_with(':') {
-        field = words.next()?;
-    }
-    if !field.ends_with(':') && field.contains('.') {
-        field = words.next()?;
-    }
-    let tag = field.strip_suffix(':')?;
-    match tag.strip_suffix(']').and_then(|text| text.rsplit_once('[')) {
-        Some((name, pid)) if !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()) => {
-            Some(name)
-        }
-        _ => Some(tag),
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn service_syslog_at(path: &Path, service: &str, lines: usize) -> Result<Value> {
-    use std::io::{Seek, SeekFrom};
-
-    const SCAN_BYTES: u64 = 256 * 1024;
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(path)
-        .map_err(|e| anyhow::anyhow!("無法讀取 {}：{e}", path.display()))?;
-    let metadata = file.metadata()?;
-    ensure!(metadata.is_file(), "系統日誌須為一般檔案");
-    let start = metadata.len().saturating_sub(SCAN_BYTES);
-    let offset = start.saturating_sub(1);
-    file.seek(SeekFrom::Start(offset))?;
-    let mut data = Vec::new();
-    file.take(metadata.len() - offset).read_to_end(&mut data)?;
-    // 中途開始的記錄和仍在寫入的最後一行都不是完整記錄。
-    let data = if start > 0 {
-        data.iter()
-            .position(|&byte| byte == b'\n')
-            .map_or(&[][..], |index| &data[index + 1..])
-    } else {
-        &data
-    };
-    let end = data
-        .iter()
-        .rposition(|&byte| byte == b'\n')
-        .map_or(0, |n| n + 1);
-    let text = String::from_utf8_lossy(&data[..end]);
-    let tag = service.strip_suffix(".service").unwrap_or(service);
-    let mut selected = Vec::with_capacity(lines);
-    let mut bytes = 0;
-    let mut size_limited = false;
-    for line in text
-        .lines()
-        .rev()
-        .filter(|line| syslog_tag(line) == Some(tag))
-        .take(lines)
-    {
-        if bytes + line.len() + 1 > MAX_TEXT_BYTES {
-            size_limited = true;
-            break;
-        }
-        bytes += line.len() + 1;
-        selected.push(line);
-    }
-    let mut stdout = String::with_capacity(bytes);
-    for line in selected.into_iter().rev() {
-        stdout.push_str(line);
-        stdout.push('\n');
-    }
-    Ok(
-        json!({"stdout":stdout,"source":path,"scan_limited":start > 0 || size_limited,"exit_code":0}),
-    )
 }
 
 #[cfg(test)]
@@ -1389,6 +1380,11 @@ pub(super) fn run_with_stop(
             return Ok(json!({"stdout":crate::monitor::local::system_pressure()?,"exit_code":0}));
         }
         #[cfg(target_os = "linux")]
+        "memory_status" => {
+            let status = crate::monitor::memory::read()?;
+            return Ok(json!({"stdout":serde_json::to_string(&status)?,"exit_code":0}));
+        }
+        #[cfg(target_os = "linux")]
         "clock_status" => {
             let status = crate::monitor::clock::read();
             return Ok(json!({"stdout":serde_json::to_string(&status)?,"exit_code":0}));
@@ -1419,14 +1415,48 @@ pub(super) fn run_with_stop(
             )?;
             return Ok(json!({"stdout":serde_json::to_string(&report)?,"exit_code":0}));
         }
+        "service_logs" => {
+            let lines = args["lines"].parse()?;
+            let report = crate::monitor::service_log::read(&args["service"], lines, until, stop)?;
+            return Ok(serde_json::to_value(report)?);
+        }
+        "service_status" if matches!(crate::monitor::services::Manager::detect(),
+                                     Some(crate::monitor::services::Manager::Busybox)) => {
+            let rows = crate::monitor::services::snapshot(crate::monitor::services::Manager::Busybox)?;
+            return Ok(json!({"stdout":serde_json::to_string(&rows)?,"manager":"busybox","exit_code":0}));
+        }
         #[cfg(target_os = "linux")]
         "kernel_memory" => return proc_text(Path::new("/proc/meminfo")),
         #[cfg(target_os = "linux")]
         "swap_devices" => return proc_text(Path::new("/proc/swaps")),
         #[cfg(target_os = "linux")]
         "process_limits" => {
-            let pid = positive_pid(&args["pid"])?;
-            return proc_text(Path::new(&format!("/proc/{pid}/limits")));
+            let raw = crate::monitor::process_limits::read_raw(&args["pid"], None)?;
+            return Ok(json!({"stdout":raw.text,"exit_code":0}));
+        }
+        #[cfg(target_os = "linux")]
+        "desktop_display" => {
+            let (mut command, _) = crate::desktop_account::command()?;
+            command.args(["--display-info", "--json"]);
+            let (status, reply) = crate::process::bounded_output(&mut command, &[], stop, 4096, until)?;
+            ensure!(status.success(), "目前的桌面未提供顯示資訊");
+            return serde_json::from_slice(&reply).context("顯示資訊格式錯誤");
+        }
+        #[cfg(target_os = "linux")]
+        "notification_mode" => {
+            let (mut command, _) = crate::desktop_account::command()?;
+            command.args(["--notification-mode", "--json"]);
+            let (status, reply) = crate::process::bounded_output(&mut command, &[], stop, 1024, until)?;
+            ensure!(status.success(), "目前無法取得桌面的通知模式");
+            return serde_json::from_slice(&reply).context("通知模式回覆格式錯誤");
+        }
+        #[cfg(target_os = "linux")]
+        "terminal_directory" => {
+            let (mut command, _) = crate::desktop_account::command()?;
+            command.args(["--terminal-directory", "--json"]);
+            let (status, reply) = crate::process::bounded_output(&mut command, &[], stop, 34 * 1024, until)?;
+            ensure!(status.success(), "無法取得目前終端機分頁的工作資料夾");
+            return serde_json::from_slice(&reply).context("工作資料夾回覆格式錯誤");
         }
         #[cfg(target_os = "linux")]
         "process_identity" => {
@@ -1483,6 +1513,80 @@ pub(super) fn run_with_stop(
             let out = host_file_sha256(&args["path"], until, stop)?;
             return Ok(json!({"stdout":out,"exit_code":0}));
         }
+        "host_file_compare" => return host_file_compare(&args["left"], &args["right"], until, stop),
+        #[cfg(target_os = "linux")]
+        "host_directory_compare" => {
+            let (left, right) = (Path::new(&args["left"]), Path::new(&args["right"]));
+            ensure!(left.is_absolute() && right.is_absolute(), "請提供兩個資料夾的絕對路徑");
+            let (mut command, _) = crate::desktop_account::command()?;
+            command.args(["--files", "--ui", "compare-tree-json"])
+                .arg(left).arg(right).arg("16");
+            let deadline = Instant::now() + Duration::from_secs(25);
+            let (status, reply) = crate::process::bounded_output(
+                &mut command, &[], stop, 512 * 1024,
+                Some(until.map_or(deadline, |end| end.min(deadline))),
+            )?;
+            ensure!(status.success(), "資料夾比較程序未完成");
+            if let Some(error) = reply.strip_prefix(b"E\t") {
+                anyhow::bail!("{}", match error {
+                    b"changed\n" => "比較期間有項目已變更，請重試",
+                    b"permission\n" => "桌面帳號沒有讀取其中一個資料夾的權限",
+                    b"missing\n" => "找不到其中一個資料夾",
+                    b"not_directory\n" => "請指定兩個資料夾",
+                    _ => "無法讀取其中一個資料夾",
+                });
+            }
+            return serde_json::from_slice(&reply).context("資料夾比較結果格式錯誤");
+        }
+        #[cfg(target_os = "linux")]
+        "host_name_search" | "host_text_search" => {
+            let location = &args["path"];
+            let path = Path::new(location);
+            let home = name == "host_name_search" && location == "~";
+            let query = args["query"].trim();
+            ensure!(home || path.is_absolute(), "請指定主機上的絕對資料夾路徑");
+            ensure!(
+                !query.is_empty()
+                    && query.len() <= MAX_TEXT_BYTES
+                    && !query.contains(['\0', '\r', '\n']),
+                "請輸入單行搜尋文字"
+            );
+            let (mut command, _) = crate::desktop_account::command()?;
+            command.arg("--files");
+            if home {
+                command.arg("search-home-json");
+            } else {
+                let operation = if name == "host_name_search" {
+                    "search-name-json"
+                } else {
+                    "search-content-json"
+                };
+                command.arg(operation).arg(path);
+            }
+            command.arg(query);
+            let deadline = Instant::now() + Duration::from_secs(16);
+            let (status, result) = crate::process::bounded_output(
+                &mut command,
+                &[],
+                stop,
+                1024 * 1024,
+                Some(until.map_or(deadline, |end| end.min(deadline))),
+            )?;
+            ensure!(status.success(), "搜尋失敗，請確認資料夾存在且可讀取");
+            return Ok(serde_json::from_slice(&result)?);
+        }
+        "app_package_info" => {
+            let path = Path::new(&args["path"]);
+            ensure!(path.is_absolute(), "請提供應用程式套件的絕對路徑");
+            let mut summary = crate::apps::inspection::inspect(path)?.summary;
+            ensure!(
+                !stop.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire)),
+                crate::fault("interrupted")
+            );
+            ensure!(until.is_none_or(|t| Instant::now() < t), "工具執行逾時");
+            summary.name.retain(|language, _| crate::valid_language(language));
+            return Ok(json!({"stdout":serde_json::to_string(&summary)?,"exit_code":0}));
+        }
         "readlink" | "realpath" => {
             let path = Path::new(&args["path"]);
             ensure!(path.is_absolute(), "請提供主機上的絕對路徑");
@@ -1501,16 +1605,6 @@ pub(super) fn run_with_stop(
         _ => {}
     }
     let command = program(name).context("裝置上找不到指令")?;
-    #[cfg(target_os = "linux")]
-    if command == "service_logs" {
-        let (service, lines) = service_log_request(args)?;
-        let path = ["/var/log/messages", "/var/log/syslog"]
-            .into_iter()
-            .map(Path::new)
-            .find(|path| path.is_file())
-            .context("找不到系統日誌檔案")?;
-        return service_syslog_at(path, service, lines);
-    }
     let mut cmd = Command::new(executable(command).context("裝置上找不到指令")?);
     cmd.env_clear()
         .env("PATH", "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
@@ -1800,14 +1894,17 @@ pub(super) fn run_with_stop(
         "power_status" => {
             cmd.arg("power");
         }
+        "battery_health" => {
+            cmd.args(["power", "--health", "--json"]);
+        }
         "hardware_sensors" => {
             cmd.arg("sensors");
         }
         "thermal_status" => {
             let section = &args["section"];
             ensure!(
-                matches!(section.as_str(), "zones" | "trips" | "cooling" | "bindings" | "hwmon"),
-                "請指定 zones、trips、cooling、bindings 或 hwmon"
+                matches!(section.as_str(), "zones" | "trips" | "cooling" | "bindings" | "hwmon" | "fans"),
+                "請指定 zones、trips、cooling、bindings、hwmon 或 fans"
             );
             let cursor = args["cursor"]
                 .parse::<u32>()
@@ -1886,25 +1983,7 @@ pub(super) fn run_with_stop(
             cmd.args(["--all", "--nocolor"]);
         }
         "service_status" => {
-            cmd.args([
-                "--no-pager",
-                "--no-legend",
-                "--plain",
-                "--type=service",
-                "--all",
-                "list-units",
-            ]);
-        }
-        "service_logs" => {
-            let (service, lines) = service_log_request(args)?;
-            let unit = if service.ends_with(".service") {
-                std::borrow::Cow::Borrowed(service)
-            } else {
-                std::borrow::Cow::Owned(format!("{service}.service"))
-            };
-            cmd.args(["--no-pager", "--quiet", "--output=short-iso"])
-                .arg(format!("--unit={unit}"))
-                .arg(format!("--lines={lines}"));
+            cmd.args(crate::monitor::services::SYSTEMD_ACTIVE);
         }
         "lscpu" | "lsmod" | "lsusb" | "nproc" | "system_load" | "sensors" => {}
         "lspci" => {
@@ -2001,9 +2080,6 @@ pub(super) fn run_with_stop(
     }
     if name == "service_status" {
         return Ok(json!({"stdout":text,"manager":command,"exit_code":0}));
-    }
-    if name == "service_logs" {
-        return Ok(json!({"stdout":text,"source":"journal","exit_code":0}));
     }
     if name == "curl" {
         let (body, code) = text.rsplit_once('\n').context("缺少 HTTP 狀態碼")?;
@@ -2102,27 +2178,30 @@ mod tests {
         Ok(())
     }
 
+
     #[cfg(target_os = "linux")]
     #[test]
-    fn service_log_filters_exact_tags_and_omits_unfinished_lines() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("messages");
-        let old = "Dec  3 16:15:00 dev sshd[1]: old";
-        let newest = "2026-12-03T16:15:04+08:00 dev auth.info sshd[2]: newest";
-        let entries = [
-            old,
-            "Dec  3 16:15:01 dev sshd-helper[5]: sshd: keep this out",
-            "Dec  3 16:15:02 dev cron[5]: sshd[2]: keep this out too",
-            newest,
-            "Dec  3 16:15:05 dev sshd[3]: unfinished",
-        ];
-        std::fs::write(&path, entries.join("\n"))?;
-        let report = service_syslog_at(&path, "sshd.service", 2)?;
-        assert_eq!(report["stdout"], format!("{old}\n{newest}\n"));
-        assert_eq!(
-            service_syslog_at(&path, "sshd", 1)?["stdout"],
-            format!("{newest}\n")
-        );
+    fn memory_status_matches_linux_total_and_reports_pressure_capability() -> Result<()> {
+        assert!(plan_diagnostic("memory_status"));
+        let reply = run("memory_status", &BTreeMap::new(), None)?;
+        let value: Value = serde_json::from_str(reply["stdout"].as_str().unwrap())?;
+        let meminfo = std::fs::read_to_string("/proc/meminfo")?;
+        let total = meminfo
+            .lines()
+            .find_map(|line| line.strip_prefix("MemTotal:"))
+            .unwrap()
+            .split_ascii_whitespace()
+            .next()
+            .unwrap()
+            .parse::<u64>()? * 1024;
+        assert_eq!(reply["exit_code"], 0);
+        assert_eq!(value["total_bytes"], total);
+        assert_eq!(value["used_bytes"].as_u64().unwrap() + value["available_bytes"].as_u64().unwrap(), total);
+        if let Ok(psi) = std::fs::read_to_string("/proc/pressure/memory") {
+            assert_eq!(value["pressure"]["some"]["avg10"].is_number(), psi.contains("some avg10="));
+        } else {
+            assert!(value["pressure"].is_null());
+        }
         Ok(())
     }
 
@@ -2303,6 +2382,29 @@ mod tests {
             run("sha256sum", &args, None)?["stdout"],
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  -\n"
         );
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn compare_tool_reports_difference_without_returning_file_contents() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let left = dir.path().join("first");
+        let right = dir.path().join("second");
+        std::fs::write(&left, b"same\nprivate value")?;
+        std::fs::write(&right, b"same\ndifferent value")?;
+        let args = BTreeMap::from([
+            ("left".into(), left.to_str().unwrap().into()),
+            ("right".into(), right.to_str().unwrap().into()),
+        ]);
+        let result = run("host_file_compare", &args, None)?;
+        assert_eq!(result["exit_code"], 0);
+        let json = result["stdout"].as_str().unwrap();
+        assert!(!json.contains("private") && !json.contains("different value"));
+        let comparison: crate::file_compare::Comparison = serde_json::from_str(json)?;
+        assert!(!comparison.equal);
+        let difference = comparison.first_difference.unwrap();
+        assert_eq!((difference.byte, difference.line), (6, 2));
         Ok(())
     }
 

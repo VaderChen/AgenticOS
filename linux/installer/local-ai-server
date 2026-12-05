@@ -1,13 +1,69 @@
 #!/bin/sh
 set -eu
+supports_avx2() {
+    [ "$(uname -m)" = x86_64 ] || return 1
+    awk '/^flags[[:space:]]*:/ {
+        seen=1
+        for (i=1; i<=NF; i++) present[$i]=1
+        exit !(present["avx"] && present["avx2"] && present["f16c"] &&
+               present["fma"] && present["bmi2"] && present["sse4_2"])
+    } END {if (!seen) exit 1}' /proc/cpuinfo
+}
+case "${1:-}" in
+    "") ;;
+    --runtime-package)
+        if supports_avx2; then
+            printf '%s\n' agenticos-local-runtime-avx2
+        else
+            printf '%s\n' agenticos-local-runtime
+        fi
+        exit 0 ;;
+    *) exit 2 ;;
+esac
 data=/var/lib/agenticos-local-ai
-memory=$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo)
-context=8192
-if [ "${memory:-0}" -ge 4194304 ]; then context=16384; fi
-set -- --model "$data/Qwen3-0.6B-Q4_0.gguf" --alias Qwen3-0.6B \
+model_id=qwen3-0.6b
+if [ -r "$data/model-id" ]; then
+    IFS= read -r model_id < "$data/model-id"
+fi
+manifest=$(/opt/agenticos/agenticos --provider-setup local-model installed "$model_id")
+IFS=' ' read -r alias runtime directory context batch ubatch lazy_tensors host_ops_cpu <<META
+${manifest%%'
+'*}
+META
+IFS=' ' read -r bytes digest file url <<GGUF
+$(printf '%s\n' "$manifest" | sed -n '2p')
+GGUF
+binary=/usr/bin/llama-server
+if [ "$runtime" = modern ]; then
+    binary=/opt/agenticos/local-ai/runtime/llama-server
+    if [ -x "$binary-avx2" ] && supports_avx2; then binary="$binary-avx2"; fi
+elif [ "$model_id" = qwen3-0.6b ]; then
+    memory=$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo)
+    if [ "${memory:-0}" -ge 4194304 ]; then context=16384; fi
+fi
+set -- --model "$data/$directory/$file" --alias "$alias" \
     --host 127.0.0.1 --port 17865 --api-key-file "$data/api-key" \
-    --ctx-size "$context" --parallel 1 --jinja --no-ui --cache-ram 128 \
-    --sleep-idle-seconds 180
+    --ctx-size "$context" --batch-size "$batch" --ubatch-size "$ubatch" \
+    --parallel 1 --jinja --no-ui --cache-ram 128 --sleep-idle-seconds 180
+if [ "$runtime" = modern ]; then
+    set -- "$@" --load-mode mmap
+    if [ "$lazy_tensors" = 1 ]; then
+        # 由引擎按需讀取模型詞嵌入資料，同時保留顯示記憶體的自動配置。
+        set -- "$@" --lazy-mode on
+    fi
+    if [ "$host_ops_cpu" = 1 ]; then
+        set -- "$@" --no-op-offload
+    fi
+fi
+run_vulkan() {
+    "$binary" "$@" &
+    child=$!
+    trap 'kill "$child" 2>/dev/null || :; wait "$child" 2>/dev/null || :; exit 0' HUP INT TERM
+    result=0
+    wait "$child" || result=$?
+    trap - HUP INT TERM
+    return "$result"
+}
 for card in /sys/class/drm/renderD*; do
     [ -r "$card/device/vendor" ] && [ "$(cat "$card/device/vendor")" = 0x10de ] || continue
     driver=$(readlink "$card/device/driver" || :)
@@ -17,12 +73,19 @@ for card in /sys/class/drm/renderD*; do
     for icd in /usr/share/vulkan/icd.d/nouveau_icd*.json; do
         [ -r "$icd" ] || continue
         export VK_DRIVER_FILES="$icd"
-        device=$(/usr/bin/llama-server --list-devices 2>&1 |
-            awk '/^[[:space:]]+Vulkan[0-9]+:.*NVIDIA/ {sub(/:$/, "", $1); print $1; exit}')
+        device=$("$binary" --list-devices 2>&1 |
+            awk '/^[[:space:]]+Vulkan[0-9]+:.*(NVIDIA|GeForce)/ {sub(/:$/, "", $1); print $1; exit}')
         if [ -n "$device" ]; then
-            exec /usr/bin/llama-server "$@" --device "$device" --n-gpu-layers 99
+            if [ "$runtime" = modern ]; then
+                run_vulkan "$@" --device "$device" --fit on --fit-target 1024 --n-gpu-layers auto && exit 0
+            else
+                run_vulkan "$@" --device "$device" --n-gpu-layers 99 && exit 0
+            fi
+            printf '%s\n' 'Vulkan 推論程序已結束，改用 CPU。' >&2
+            unset VK_DRIVER_FILES
+            break 2
         fi
         unset VK_DRIVER_FILES
     done
 done
-exec /usr/bin/llama-server "$@" --device none --n-gpu-layers 0
+exec "$binary" "$@" --device none --n-gpu-layers 0
