@@ -26,7 +26,7 @@
 
 enum { PAGE = 24, ROW = 32, TOP = 76, DIRECTORY_TOP = 106, OUTPUT_BYTES = 64 * 1024, NAME = 256 };
 enum { PREVIEW_TOP = 52, PREVIEW_EDGE = 18, PREVIEW_FOOT = 56, IMAGE_W = 1600, IMAGE_H = 1200 };
-enum Request { LIST, MOUNT_LOCATION, UNMOUNT_VOLUME, FOLDERS, PREVIEW, OPEN_LINK, ADJACENT_PAGE, CHANGE, COPY_ITEM, MOVE_ITEM, TRASH_LIST,
+enum Request { LIST, MOUNT_LOCATION, UNMOUNT_VOLUME, FOLDERS, PREVIEW, OPEN_LINK, ADJACENT_PAGE, CHANGE, CREATE_FILE, COPY_ITEM, MOVE_ITEM, TRASH_LIST,
                TRASH_LIST_FOR_EMPTY, TRASH_ITEM, TRASH_EMPTY, RESTORE_ITEM, SEARCH_FILES, INFO_ITEM, INFO_MODE_CHANGE, INFO_USAGE, ZIP_LIST, ZIP_PACK, ZIP_UNPACK,
                FAVORITES, SELECT_NAMES, BATCH_COPY, BATCH_MOVE, BATCH_TRASH, BATCH_DROP, BATCH_DUPLICATE, BATCH_SYMLINK,
                RENAME_PLAN, BATCH_RENAME };
@@ -37,7 +37,7 @@ static bool batch_request(enum Request request) {
   return request == BATCH_COPY || request == BATCH_MOVE || request == BATCH_TRASH ||
          request == BATCH_DROP || batch_creates_sibling(request) || request == BATCH_RENAME;
 }
-enum View { BROWSER, TEXT, IMAGE, PREVIEW_ITEM, NEW_FOLDER, RENAME, LOCATION_FORM, TRASH, SEARCH_FORM, SEARCH_RESULTS,
+enum View { BROWSER, TEXT, IMAGE, PREVIEW_ITEM, NEW_FOLDER, NEW_FILE, RENAME, LOCATION_FORM, TRASH, SEARCH_FORM, SEARCH_RESULTS,
             PROPERTIES, ZIP_CONTENT, RENAME_FORM, RENAME_RESULTS };
 enum FileConfirmation { CONFIRM_NONE, CONFIRM_TRASH, CONFIRM_UNMOUNT };
 enum SearchAction { SEARCH_STAY, SEARCH_BACK, SEARCH_EDIT, SEARCH_OPEN, SEARCH_PEEK, SEARCH_LOCATE, SEARCH_INFO };
@@ -121,7 +121,7 @@ struct Files {
   struct ImagePreview image;
   size_t bytes, start, total;
   size_t list_offset, search_return_top;
-  uint64_t last_pick, transfer_revision, trash_revision, trash_removed, trash_errors;
+  uint64_t last_pick, transfer_revision, trash_revision, trash_removed, trash_errors, editor_session;
   int count, selection, top, visible, text_scroll, text_end, preview_w, preview_h;
   unsigned notice, list_notice;
   bool finished, truncated, request_cancelled, home_request, mount_scan;
@@ -136,9 +136,9 @@ struct Files {
   enum ScrollTarget scroll_target;
   size_t scroll_goal;
   bool scroll_pending;
-  char search_kind;
+  char search_kind, preview_kind;
   enum SearchAction after_search;
-  char *text, *list_path, *search_path, *pending_image, *lost_volume;
+  char *text, *preview_path, *list_path, *search_path, *pending_image, *lost_volume;
   enum Request request;
   enum View view, info_return, zip_return, form_return;
   struct FileOrder order;
@@ -274,6 +274,9 @@ static void clear_preview(void) {
   clear_image();
   free(files->text);
   files->text = NULL;
+  free(files->preview_path);
+  files->preview_path = NULL;
+  files->editor_session = 0;
 }
 static void clear_zip(void) {
   if (!files->zip) return;
@@ -643,14 +646,15 @@ static void dispose_tab(void) {
     case FAVORITES:
       workspace.favorites_checked = false;
       break;
-    case TRASH_EMPTY: case INFO_MODE_CHANGE: case UNMOUNT_VOLUME: case BATCH_SYMLINK:
+    case TRASH_EMPTY: case INFO_MODE_CHANGE: case UNMOUNT_VOLUME: case BATCH_SYMLINK: case CREATE_FILE:
       break;
     default:
       workspace.tree_dirty = true;
       break;
     }
   }
-  if (files->child <= 0 || (files->request != FAVORITES && !batch_request(files->request))) end_stream();
+  if (files->child <= 0 || (files->request != FAVORITES && files->request != CREATE_FILE && !batch_request(files->request)))
+    end_stream();
   clear_matches();
   free_picks(&files->picked);
   free_picks(&files->pending_picks);
@@ -1376,6 +1380,7 @@ static void response(void) {
     if (batch_request(files->request)) invalidate_batch_paths(false);
     if (files->request == BATCH_RENAME && files->rename_draft) files->rename_draft->ready = false;
     if (files->request == LIST) free(take_pending_image());
+    if (decoding_preview()) clear_preview();
     files->mount_scan = false;
     unsigned message = error_message(header+2);
     if (files->request == INFO_MODE_CHANGE && message == T_files_info_changed) {
@@ -1459,6 +1464,7 @@ static void response(void) {
     }
     notify(T_files_io);
   } else if ((files->request == LIST || files->request == OPEN_LINK) && directory_listing(header,body)) {
+    if (files->request == OPEN_LINK) clear_preview();
     if (files->request == LIST) {
       files->order = files->list_options.order;
       files->show_hidden = files->list_options.show_hidden;
@@ -1499,6 +1505,11 @@ static void response(void) {
     files->text_scroll = 0;
     files->text_end = 0;
     files->truncated = header[2] == '1';
+    notify(0);
+  } else if (files->request == CREATE_FILE && !strcmp(header,"D")) {
+    if (!files->disposed) files->view = files->form_return;
+    for (int i = 0; i < tab_count; ++i)
+      if (!strcmp(tabs[i]->dir,files->selected_path)) tabs[i]->refresh_listing = true;
     notify(0);
   } else if ((files->request == CHANGE || files->request == COPY_ITEM || files->request == MOVE_ITEM) &&
              !strcmp(header, "D")) {
@@ -1799,7 +1810,7 @@ void files_poll(void) {
   struct Files **next = &closed_tabs;
   while (*next) {
     struct Files *tab = *next;
-    if (batch_request(tab->request)) {
+    if (batch_request(tab->request) || tab->request == CREATE_FILE) {
       files = tab;
       poll_tab();
       if (tab->child > 0) next = &tab->closed_next;
@@ -1824,6 +1835,11 @@ void files_poll(void) {
   for (int i = 0; i < tab_count; i++) {
     files = tabs[i];
     poll_tab();
+    if (files->view == TEXT && files->child <= 0 && files->editor_session &&
+        !terminal_editor_running(files->editor_session)) {
+      files->editor_session = 0;
+      start_preview(files->preview_path,files->preview_label,files->preview_kind,true);
+    }
     if (files->child <= 0 && files->lost_volume && files->view == BROWSER) {
       bool inside = within_location(files->dir,files->lost_volume);
       free(files->lost_volume);
@@ -2033,6 +2049,8 @@ static void measure_folder(void) {
 }
 
 static bool start_preview(const char *path, const char *label, char kind, bool preview_only) {
+  char *target = strdup(path);
+  if (!target) { notify(T_files_io); return false; }
   char fit[32];
   snprintf(fit, sizeof fit, "%dx%d", files->preview_w > 0 ? files->preview_w : 800,
            files->preview_h > 0 ? files->preview_h : 480);
@@ -2040,14 +2058,15 @@ static bool start_preview(const char *path, const char *label, char kind, bool p
   const char *operation = open_link ? "open" : kind == 'l' ? "preview-link" : "preview";
   bool started = open_link ? start_ordered(OPEN_LINK,operation,path,fit,NULL,listing_options(files->order)) :
                              start(PREVIEW,operation,path,fit);
-  if (!started) return false;
+  if (!started) { free(target); return false; }
   if (label != files->preview_label)
     snprintf(files->preview_label, sizeof files->preview_label, "%s", label);
-  if (!preview_view()) files->search_preview = files->view == SEARCH_RESULTS;
-  if (preview_only || preview_view()) {
-    clear_preview();
-    files->view = PREVIEW_ITEM;
-  }
+  bool replacing = preview_view();
+  if (!replacing) files->search_preview = files->view == SEARCH_RESULTS;
+  clear_preview();
+  if (preview_only || replacing) files->view = PREVIEW_ITEM;
+  files->preview_kind = kind;
+  files->preview_path = target;
   return true;
 }
 
@@ -2238,7 +2257,7 @@ static void begin_form(enum View view) {
     const struct Entry *entry = &files->entries[files->selection];
     if (!make_path(entry->name, files->selected_path, sizeof files->selected_path)) return;
     snprintf(files->input, sizeof files->input, "%s", entry->label);
-  } else if (view == NEW_FOLDER) {
+  } else if (view == NEW_FOLDER || view == NEW_FILE) {
     snprintf(files->selected_path,sizeof files->selected_path,"%s",files->dir);
   }
   files->form_return = files->view;
@@ -2314,7 +2333,7 @@ static void back_from_rename(void) {
 char *files_editor(void) {
   if (files && files->child <= 0 && files->view == RENAME_FORM)
     return files->rename_draft->input[files->rename_draft->focus];
-  return files && files->child <= 0 && (files->view == NEW_FOLDER || files->view == RENAME ||
+  return files && files->child <= 0 && (files->view == NEW_FOLDER || files->view == NEW_FILE || files->view == RENAME ||
                                  files->view == SEARCH_FORM || files->view == LOCATION_FORM) ? files->input : NULL;
 }
 
@@ -2393,7 +2412,10 @@ void files_accept(void) {
     start(CHANGE, "rename", files->selected_path, name);
   } else {
     char path[PATH_MAX];
-    if (path_in(files->selected_path,name,path,sizeof path)) start(CHANGE,"mkdir",path,NULL);
+    if (path_in(files->selected_path,name,path,sizeof path)) {
+      if (files->view == NEW_FILE) start(CREATE_FILE,"create-file",path,NULL);
+      else start(CHANGE,"mkdir",path,NULL);
+    }
   }
 }
 
@@ -2405,6 +2427,15 @@ static struct ControlRect text_page_button(int w, int h, int step) {
   int next = label_button_width(tr(T_next),88);
   int width = step < 0 ? label_button_width(tr(T_previous),88) : next;
   return (struct ControlRect){w-12-width-(step<0 ? next+8 : 0),h-45,width,36};
+}
+static struct ControlRect text_edit_button(int w, int h) {
+  int width = label_button_width(tr(T_files_edit_terminal),126);
+  int available = text_page_button(w,h,-1).x-20;
+  return (struct ControlRect){12,h-45,width < available ? width : available,36};
+}
+static bool can_edit_preview(void) {
+  return files->view == TEXT && files->child <= 0 && files->preview_path && !files->editor_session &&
+         terminal_can_open_tab();
 }
 static struct ControlRect info_button(int w, int h) {
   int width = label_button_width(tr(T_files_info),106);
@@ -2662,7 +2693,7 @@ bool files_context(int x, int y, int w, int h) {
   else files->selection = index;
   files->last_pick = 0;
   notify(0);
-  return picked || (browser && (*workspace.transfer_path || files->total));
+  return picked || (browser && *files->dir);
 }
 
 bool files_selection_tap(int x, int y, int w, int h, bool toggle, bool range) {
@@ -2772,7 +2803,7 @@ bool files_folder_offered(enum FolderAction action) {
   if (action == FOLDER_PARENT) return workspace.menu_path[0] == '/' && workspace.menu_path[1];
   if (workspace.menu_shortcut) {
     return action == FOLDER_OPEN || action == FOLDER_TAB || action == FOLDER_TERMINAL || action == FOLDER_SEARCH ||
-           action == FOLDER_NEW || (action == FOLDER_COPY && !workspace.menu_protected) ||
+           action == FOLDER_NEW || action == FOLDER_NEW_FILE || (action == FOLDER_COPY && !workspace.menu_protected) ||
            action == FOLDER_COPY_PATH || action == FOLDER_PASTE ||
            action == FOLDER_INFO || action == FOLDER_FAVORITE;
   }
@@ -2824,7 +2855,8 @@ bool files_folder_can(enum FolderAction action) {
   case FOLDER_RENAME: case FOLDER_ZIP_PACK: case FOLDER_TRASH: case FOLDER_DUPLICATE: case FOLDER_SYMLINK:
     return files->child<=0;
   case FOLDER_PASTE: return folder_can_paste();
-  case FOLDER_OPEN: case FOLDER_PARENT: case FOLDER_SEARCH: case FOLDER_NEW: case FOLDER_INFO: return files->child<=0;
+  case FOLDER_OPEN: case FOLDER_PARENT: case FOLDER_SEARCH: case FOLDER_NEW: case FOLDER_NEW_FILE:
+  case FOLDER_INFO: return files->child<=0;
   default: return false;
   }
 }
@@ -2935,11 +2967,11 @@ void files_folder_action(enum FolderAction action) {
     break;
   case FOLDER_ZIP_PACK: zip_change(path,false); break;
   case FOLDER_COPY_PATH: clipboard_copy(path); break;
-  case FOLDER_NEW: case FOLDER_RENAME:
+  case FOLDER_NEW: case FOLDER_NEW_FILE: case FOLDER_RENAME:
     snprintf(files->selected_path,sizeof files->selected_path,"%s",path);
-    snprintf(files->input,sizeof files->input,"%s",action==FOLDER_NEW ? "" : workspace.menu_label);
+    snprintf(files->input,sizeof files->input,"%s",action==FOLDER_RENAME ? workspace.menu_label : "");
     files->form_return = files->view;
-    files->view = action==FOLDER_NEW ? NEW_FOLDER : RENAME;
+    files->view = action==FOLDER_RENAME ? RENAME : action==FOLDER_NEW_FILE ? NEW_FILE : NEW_FOLDER;
     desktop_discard_input();
     notify(0);
     break;
@@ -2958,6 +2990,7 @@ void files_folder_action(enum FolderAction action) {
 
 bool files_can_transfer(enum FileAction action) {
   if (!files || files->confirmation) return false;
+  if (action == FILE_NEW_FILE) return files->view == BROWSER && files->child <= 0 && *files->dir;
   if (action == FILE_SELECT_ALL)
     return files->view == BROWSER && files->child <= 0 && files->total;
   if (action == FILE_RENAME)
@@ -2998,6 +3031,7 @@ void files_clear_transfer(void) {
 
 void files_transfer(enum FileAction action) {
   if (!files_can_transfer(action)) return;
+  if (action == FILE_NEW_FILE) { begin_form(NEW_FILE); return; }
   if (action == FILE_SELECT_ALL) { select_names(NULL,NULL); return; }
   if (action == FILE_RENAME) {
     if (files->picked.count > 1) begin_batch_rename();
@@ -3420,6 +3454,8 @@ void files_tap(int x, int y, int w, int h) {
     else if (files->child > 0) return;
     else if (hit(x,y,preview_button_x(w,-1),8,preview_button_width(w),36)) step_preview(-1);
     else if (hit(x,y,preview_button_x(w,1),8,preview_button_width(w),36)) step_preview(1);
+    else if (can_edit_preview() && control_contains(text_edit_button(w,h),x,y))
+      files->editor_session = terminal_open_editor(files->preview_path);
     else if (files->view == TEXT && files->text_scroll && control_contains(text_page_button(w,h,-1),x,y))
       files_key(KEY_PAGEUP,true);
     else if (files->view == TEXT && files->text_scroll < files->text_end && control_contains(text_page_button(w,h,1),x,y))
@@ -3494,6 +3530,8 @@ void files_tap(int x, int y, int w, int h) {
     if (trash || *files->dir) page(files->start); else list(".",0);
   }
   else if (trash && hit(x,y,left,footer,118,36)) restore_entry();
+  else if (!trash && files->selection < 0 && !files->picked.count &&
+           hit(x,y,left,footer,label_button_width(tr(T_files_new_file),116),36)) files_transfer(FILE_NEW_FILE);
   else if (!trash && hit(x,y,left,footer,88,36)) {
     if (one_selected()) open_entry_at(files->selection,false);
   }
@@ -3726,10 +3764,15 @@ static void draw_preview(int w, int h) {
     control_card(12,52,w-24,h-103);
     if (files->view == TEXT) {
       int bottom = h - 58;
-      int height = wrap(22,62-files->text_scroll,w-22,files->text,62,bottom,INK) + files->text_scroll;
+      int top = files->truncated ? 88 : 62;
+      if (files->truncated) label(22,60,tr(T_files_truncated),DIM,1,w-22);
+      int height = wrap(22,top-files->text_scroll,w-22,files->text,top,bottom,INK) + files->text_scroll;
       files->text_end = height > bottom ? height-bottom : 0;
       struct ControlRect previous = text_page_button(w,h,-1), next = text_page_button(w,h,1);
-      if (files->truncated && !files->notice) label(18,h-32,tr(T_files_truncated),DIM,1,previous.x-8);
+      if (can_edit_preview()) {
+        struct ControlRect edit = text_edit_button(w,h);
+        control_action(edit.x,edit.y,edit.w,IC_CONSOLE,tr(T_files_edit_terminal),false);
+      }
       if (files->text_scroll) control_action(previous.x,previous.y,previous.w,IC_UP,tr(T_previous),false);
       if (files->text_scroll < files->text_end) control_action(next.x,next.y,next.w,IC_DOWN,tr(T_next),false);
     }
@@ -4171,7 +4214,8 @@ static void files_draw_body(int w, int h, bool folder_menu) {
   if (files->view != BROWSER && files->view != TRASH) {
     bool search = files->view == SEARCH_FORM;
     bool location = files->view == LOCATION_FORM;
-    unsigned caption = location ? T_files_go_to_folder : files->view == NEW_FOLDER ? T_files_new : T_files_rename;
+    unsigned caption = location ? T_files_go_to_folder : files->view == NEW_FOLDER ? T_files_new :
+                       files->view == NEW_FILE ? T_files_new_file : T_files_rename;
     unsigned placeholder = location ? T_files_folder_path : search ? T_files_search_name : T_files_name;
     const char *title = search ? (files->search_path ? files->search_folder : files->path_label) : tr(caption);
     row_label(18,16,w-36,34,title,INK,1,false);
@@ -4277,6 +4321,8 @@ static void files_draw_body(int w, int h, bool folder_menu) {
       }
       if (!trash && files->picked.count > 1)
         control_action(left,footer,170,IC_NEW,tr(T_files_batch_rename),false);
+      if (!trash && *files->dir && files->selection < 0 && !files->picked.count)
+        control_action(left,footer,label_button_width(tr(T_files_new_file),116),IC_FILE,tr(T_files_new_file),false);
       if (!trash && *files->dir) control_action(left+194,footer,116,IC_FOLDER,tr(T_files_new),false);
       draw_info_button(w,h);
       draw_zip_button(w,h);

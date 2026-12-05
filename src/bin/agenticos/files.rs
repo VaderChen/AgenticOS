@@ -33,7 +33,7 @@ const PAGE: usize = 24;
 const SELECTION_LIMIT: usize = 1024;
 const PREVIEW: usize = 8192;
 const USAGE: &str = "請執行 agenticos --files --help 查看檔案與垃圾桶指令";
-const HELP: &str = "一般 Linux 檔案操作\n  ls 目錄                         列出內容\n  find 目錄 -iname '*關鍵字*'       搜尋檔名\n  head -c 8192 檔案                預覽檔案開頭\n  mkdir 目錄                       新增資料夾\n  cp -Rn 來源 目的目錄              複製並保留同名項目\n  mv -n 來源 目的路徑               移動或更名並保留同名項目\n  ln -s 來源 連結名稱               指定名稱建立符號連結\n\nAgenticOS 檔案副本與連結\n  agenticos --files duplicate 路徑    在同一資料夾建立副本並輸出路徑\n  agenticos --files symlink 路徑      在同一資料夾自動命名並建立符號連結\n\nAgenticOS 批次更名\n  agenticos --files rename-preview 目錄 規則 檔名…\n  agenticos --files rename-apply 目錄 預覽識別碼 規則 檔名…\n  規則為 prefix 文字、suffix 文字或 replace 尋找文字 替換文字。\n\nAgenticOS 垃圾桶\n  agenticos --files trash 路徑\n  agenticos --files trash-list [起始項目]\n  agenticos --files restore 項目識別碼\n  agenticos --files trash-empty --yes   永久移除垃圾桶內容\n\nAgenticOS 常用資料夾\n  agenticos --files favorites\n  agenticos --files favorite-add 目錄\n  agenticos --files favorite-remove 路徑";
+const HELP: &str = "一般 Linux 檔案操作\n  ls 目錄                         列出內容\n  find 目錄 -iname '*關鍵字*'       搜尋檔名\n  head -c 8192 檔案                預覽檔案開頭\n  vi 檔案                          編輯文字\n  mkdir 目錄                       新增資料夾\n  cp -Rn 來源 目的目錄              複製並保留同名項目\n  mv -n 來源 目的路徑               移動或更名並保留同名項目\n  ln -s 來源 連結名稱               指定名稱建立符號連結\n\nAgenticOS 檔案建立、副本與連結\n  agenticos --files create-file 路徑  新增空白檔案並保留同名項目\n  agenticos --files duplicate 路徑    在同一資料夾建立副本並輸出路徑\n  agenticos --files symlink 路徑      在同一資料夾自動命名並建立符號連結\n\nAgenticOS 批次更名\n  agenticos --files rename-preview 目錄 規則 檔名…\n  agenticos --files rename-apply 目錄 預覽識別碼 規則 檔名…\n  規則為 prefix 文字、suffix 文字或 replace 尋找文字 替換文字。\n\nAgenticOS 垃圾桶\n  agenticos --files trash 路徑\n  agenticos --files trash-list [起始項目]\n  agenticos --files restore 項目識別碼\n  agenticos --files trash-empty --yes   永久移除垃圾桶內容\n\nAgenticOS 常用資料夾\n  agenticos --files favorites\n  agenticos --files favorite-add 目錄\n  agenticos --files favorite-remove 路徑";
 
 struct Entry {
     name: OsString,
@@ -689,8 +689,12 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool) -> io::Result<()> 
                 preview(Path::new(path), out, ui, fit)
             }
         }
-        [cmd, path] if cmd == "mkdir" => {
-            fs::create_dir(path)?;
+        [cmd, path] if cmd == "mkdir" || cmd == "create-file" => {
+            if cmd == "mkdir" {
+                fs::create_dir(path)?;
+            } else {
+                OpenOptions::new().write(true).create_new(true).open(path)?;
+            }
             if ui {
                 writeln!(out, "D")?;
             }
@@ -817,6 +821,36 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn create_file_preserves_existing_entries() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("空白 檔案.txt");
+        let mut args = ["create-file".into(), path.clone().into_os_string()];
+        let mut reply = Vec::new();
+        execute(&args, &mut reply, true)?;
+        assert_eq!(reply, b"D\n");
+        assert!(fs::read(&path)?.is_empty());
+
+        fs::write(&path, "原有內容")?;
+        assert_eq!(
+            execute(&args, &mut Vec::new(), false).unwrap_err().kind(),
+            ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read_to_string(path)?, "原有內容");
+
+        let link = directory.path().join("連結");
+        let missing = directory.path().join("不存在");
+        std::os::unix::fs::symlink(&missing, &link)?;
+        args[1] = link.clone().into_os_string();
+        assert_eq!(
+            execute(&args, &mut Vec::new(), true).unwrap_err().kind(),
+            ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read_link(link)?, missing);
+        assert!(!missing.exists());
+        Ok(())
+    }
     use std::os::unix::ffi::OsStringExt;
 
     #[test]

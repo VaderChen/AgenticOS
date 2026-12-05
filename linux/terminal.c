@@ -21,6 +21,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/prctl.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <wctype.h>
@@ -57,9 +58,9 @@ struct Terminal {
   int master, cols, rows;
   pid_t child;
   uint64_t close_deadline;
-  uint64_t revision;
+  uint64_t revision, editor_session;
   bool starting, ended, unread, cursor_hidden, application_cursor, application_keypad, no_wrap;
-  bool graphic[2], private_csi, invalid_csi;
+  bool graphic[2], private_csi, invalid_csi, editor_finished;
   enum Escape escape;
   unsigned serial, par[24], param, unicode, left, charset;
 };
@@ -69,6 +70,7 @@ static struct Terminal vault_terminal = {.master=-1,.cols=80,.rows=20};
 static struct Terminal *tabs[TERMINAL_TABS], *closed_tabs;
 static int tab_count, active_tab, tab_start;
 static unsigned next_serial;
+static uint64_t next_editor_session;
 
 static struct Terminal *terminal_current(bool vault) {
   return vault ? &vault_terminal : tab_count ? tabs[active_tab] : NULL;
@@ -525,11 +527,13 @@ bool terminal_reap_pending(void) {
     if (tabs[i]->master < 0 && tabs[i]->child > 0) return true;
   return false;
 }
-static void start_terminal(bool vault, const char *request, const char *directory) {
+static void start_terminal(bool vault, const char *request, const char *directory, const char *file) {
   struct Terminal *tty = terminal_current(vault);
   if (!tty) tty = append_tab();
   if (!tty || tty->master >= 0 || tty->child > 0)
     return;
+  tty->editor_session = 0;
+  tty->editor_finished = false;
   const struct passwd *user =
       geteuid() ? getpwuid(geteuid()) : getpwnam("agenticos");
   tty->ended = true;
@@ -603,6 +607,16 @@ static void start_terminal(bool vault, const char *request, const char *director
         execle(bin, bin, "--vault", (char *)NULL, env);
       _exit(126);
     }
+    if (file) {
+      struct stat info;
+      if (stat(file,&info) || !S_ISREG(info.st_mode)) {
+        dprintf(STDERR_FILENO,"%s\n",tr(T_files_edit_unavailable));
+        _exit(125);
+      }
+      execle("/bin/busybox", "busybox", "vi", file, (char *)NULL, env);
+      dprintf(STDERR_FILENO,"%s\n",tr(T_files_edit_unavailable));
+      _exit(126);
+    }
     execle("/bin/sh", "sh", "-i", (char *)NULL, env);
     _exit(126);
   }
@@ -617,13 +631,30 @@ static void start_terminal(bool vault, const char *request, const char *director
   tty->starting = true;
 }
 void terminal_open(bool vault, const char *request) {
-  start_terminal(vault,request,NULL);
+  start_terminal(vault,request,NULL,NULL);
 }
 bool terminal_can_open_tab(void) { return tab_count < TERMINAL_TABS; }
 void terminal_open_directory(const char *directory) {
   if (!directory || directory[0] != '/' || !append_tab()) return;
-  start_terminal(false,NULL,directory);
+  start_terminal(false,NULL,directory,NULL);
   window_open(WIN_TERMINAL);
+}
+uint64_t terminal_open_editor(const char *file) {
+  if (!file || file[0] != '/') return 0;
+  struct Terminal *tab = append_tab();
+  if (!tab) return 0;
+  start_terminal(false,NULL,NULL,file);
+  tab->editor_session = ++next_editor_session;
+  window_open(WIN_TERMINAL);
+  return tab->editor_session;
+}
+bool terminal_editor_running(uint64_t session) {
+  if (!session) return false;
+  for (int i = 0; i < tab_count; ++i)
+    if (tabs[i]->editor_session == session) return tabs[i]->child > 0;
+  for (const struct Terminal *tab = closed_tabs; tab; tab = tab->closed_next)
+    if (tab->editor_session == session) return tab->child > 0;
+  return false;
 }
 static void hangup(struct Terminal *tty) {
   if (tty->master >= 0) {
@@ -696,8 +727,10 @@ static bool poll_terminal(struct Terminal *tty, int burst) {
     changed = true;
   }
   if (tty->child > 0) {
-    pid_t result = waitpid(tty->child,NULL,WNOHANG);
+    int status;
+    pid_t result = waitpid(tty->child,&status,WNOHANG);
     if (result == tty->child || (result < 0 && errno == ECHILD)) {
+      tty->editor_finished = tty->editor_session && result > 0 && WIFEXITED(status) && !WEXITSTATUS(status);
       tty->child = 0;
       tty->ended = true;
       changed = true;
@@ -727,6 +760,14 @@ void terminal_poll(void) {
     struct Terminal *tty = tabs[i];
     bool active = i == active_tab;
     if (!poll_terminal(tty,active ? 8 : 2)) continue;
+    if (tty->editor_finished) {
+      const struct Window *files_window = window_get(WIN_FILES);
+      bool return_to_files = active && window_focus() == WIN_TERMINAL && files_window->open &&
+                             !files_window->minimized && !windows_switcher_active();
+      close_tab(i--);
+      if (return_to_files) window_open(WIN_FILES);
+      continue;
+    }
     if (visible && (active || !tty->unread)) redraw = true;
     if (!active) tty->unread = true;
   }
@@ -1268,7 +1309,8 @@ void terminal_draw(bool vault, int w, int h) {
   if (finding) { draw_find_bar(tty->find,w,h); return; }
   if (tty->starting && !tty->ended && tty->master >= 0) linux_activity(12, h - 31, ON_DARK_ACCENT);
   if (tty->ended)
-    label(12, h - 28, tr(T_terminal_ended), PAPER, 1, w - (vault ? 206 : 240));
+    label(12, h - 28, tr(tty->editor_session ? T_files_edit_unavailable : T_terminal_ended),
+          PAPER, 1, w - (vault ? 206 : 240));
   if (!vault) {
     struct ControlRect button = find_button(w,h);
     linux_icon(IC_SEARCH,button.x+5,button.y+5,22,PAPER,0);

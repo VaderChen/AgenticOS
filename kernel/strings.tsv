@@ -326,6 +326,9 @@ files_root	File system	檔案系統	ファイルシステム	파일 시스템
 files_go_to_folder	Go to Folder	前往資料夾	フォルダへ移動	폴더로 이동
 files_folder_path	Folder path	資料夾路徑	フォルダのパス	폴더 경로
 files_new	New folder	新增資料夾	新規フォルダ	새 폴더
+files_new_file	New file	新增檔案	新規ファイル	새 파일
+files_edit_terminal	Edit in Terminal	在終端機編輯	ターミナルで編集	터미널에서 편집
+files_edit_unavailable	The text editor could not open the file.	文字編輯器無法開啟檔案。	テキストエディタでファイルを開けませんでした。	텍스트 편집기에서 파일을 열 수 없습니다.
 files_rename	Rename	更名	名前を変更	이름 변경
 files_batch_rename	Rename Items	批次更名	名前を一括変更	일괄 이름 변경
 files_batch_preview	Preview Names	預覽名稱	名前をプレビュー	이름 미리보기

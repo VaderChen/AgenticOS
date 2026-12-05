@@ -1,6 +1,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 enum { TERMINAL_TAB_STRIP = 38, TERMINAL_TABS = 8, TERMINAL_POLL_FDS = TERMINAL_TABS+1 };
 struct pollfd;
 int terminal_fd(bool vault);
@@ -9,6 +10,8 @@ bool terminal_reap_pending(void);
 void terminal_open(bool vault, const char *request);
 bool terminal_can_open_tab(void);
 void terminal_open_directory(const char *directory);
+uint64_t terminal_open_editor(const char *file);
+bool terminal_editor_running(uint64_t session);
 void terminal_close(bool vault), terminal_poll(void);
 void terminal_draw(bool vault, int w, int h);
 void terminal_scroll(bool vault, int delta), terminal_interrupt(bool vault);

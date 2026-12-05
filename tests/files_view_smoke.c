@@ -969,6 +969,90 @@ static void verify_tabs_and_folder_menu(const char *home) {
   assert(tab_count == 1 && files == initial && files->start+(size_t)files->top == location);
 }
 
+static void verify_create_and_edit(const char *home) {
+  char downloads[PATH_MAX], path[PATH_MAX];
+  const char name[] = "!筆記 $(pwd).txt";
+  assert(path_in(home,"Downloads",downloads,sizeof downloads));
+  assert(path_in(downloads,name,path,sizeof path));
+  list(home,0);
+  finish();
+  struct Files *home_tab = files;
+  new_tab(downloads);
+  finish();
+  struct Files *directory_tab = files;
+  select_tab(0);
+  assert(files == home_tab);
+  render(NULL);
+  const struct Window *window = window_get(WIN_FILES);
+  int w = window->w-4, h = window->h-40-FILES_TAB_STRIP;
+  if (!workspace.tree[0].expanded) {
+    pick_folder(0,true,w,h);
+    finish();
+  }
+  open_tree_menu(folder_index("Downloads"),h);
+  choose_tree_action(FOLDER_NEW_FILE);
+  assert(files->view == NEW_FILE && !strcmp(files->selected_path,downloads));
+  snprintf(files_editor(),PATH_MAX,"%s",name);
+  files_accept();
+  finish();
+  assert(files == home_tab && files->view == BROWSER && !strcmp(files->dir,home));
+  struct stat info;
+  assert(!stat(path,&info) && S_ISREG(info.st_mode) && info.st_size == 0);
+
+  select_tab(1);
+  finish();
+  assert(files == directory_tab && !strcmp(files->dir,downloads));
+  render(NULL);
+  select_name(name);
+  files_key(KEY_ENTER,true);
+  finish();
+  assert(files->view == TEXT && !*files->text && !strcmp(files->preview_path,path));
+  render(getenv("AOS_FILES_EDIT_SCREENSHOT"));
+  terminal_open(false,NULL);
+  int shell = terminal_fd(false);
+  assert(shell >= 0);
+  window_open(WIN_FILES);
+  struct ControlRect edit = text_edit_button(w,h);
+  files_tap(edit.x+6,edit.y+6,w,h);
+  uint64_t session = files->editor_session;
+  assert(session && terminal_editor_running(session) && window_focus() == WIN_TERMINAL);
+  struct pollfd event = {terminal_fd(false),POLLIN,0};
+  assert(event.fd >= 0 && poll(&event,1,5000) > 0 && (event.revents & POLLIN));
+  terminal_poll();
+  terminal_bytes(false,"iEdited in vi 中文\x1b");
+  /* 比照實際輸入，讓 vi 先辨識單獨的 Esc，再送出儲存命令。 */
+  const struct timespec escape_delay = {.tv_nsec=170000000};
+  assert(!nanosleep(&escape_delay,NULL));
+  terminal_bytes(false,":wq\r");
+  uint64_t deadline = milliseconds()+6500;
+  while (terminal_editor_running(session) && milliseconds() < deadline) {
+    poll(&event,1,20);
+    terminal_poll();
+  }
+  assert(!terminal_editor_running(session) && window_focus() == WIN_FILES && terminal_fd(false) == shell);
+  files_poll();
+  finish();
+  assert(files->view == TEXT && strstr(files->text,"Edited in vi 中文"));
+  window_close(WIN_TERMINAL);
+  files_key(KEY_ESCAPE,true);
+  files_transfer(FILE_NEW_FILE);
+  assert(files->view == NEW_FILE);
+  snprintf(files_editor(),PATH_MAX,"%s",name);
+  files_accept();
+  finish();
+  assert(files->view == NEW_FILE && files->notice == T_files_exists);
+  FILE *saved = fopen(path,"r");
+  char text[64];
+  assert(saved && fgets(text,sizeof text,saved) && !strcmp(text,"Edited in vi 中文\n") && !fclose(saved));
+  files_key(KEY_ESCAPE,true);
+  assert(!unlink(path));
+  close_tab(1);
+  assert(files == home_tab && tab_count == 1);
+  tree_changed();
+  render(NULL);
+  puts("目錄樹新增檔案、跨分頁整理、終端機編輯與同名保護驗證通過。");
+}
+
 static void verify_favorites(const char *home) {
   const struct Window *window = window_get(WIN_FILES);
   if (window->placement != WINDOW_MAXIMIZED)
@@ -2449,6 +2533,7 @@ int main(int argc, char **argv) {
   verify_properties(home);
   verify_zip_ui(home);
   verify_tabs_and_folder_menu(home);
+  if (!legacy) verify_create_and_edit(home);
   verify_collections(home);
   if (!legacy) verify_file_order(home);
   if (getenv("AOS_FILES_NO_FAVORITES")) assert(!workspace.favorites_usable);
