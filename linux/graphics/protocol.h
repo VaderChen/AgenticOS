@@ -10,7 +10,8 @@ enum {
   GFX_UI_BATCH,
   GFX_MAX_EDGE = 4096,
   GFX_MAX_PIXELS = 4096 * 2160,
-  GFX_MAX_VERTICES = 1536
+  GFX_MAX_VERTICES = 1536,
+  GFX_MAX_EDGE_PATCHES = 32768
 };
 struct PixelFormat {
   uint32_t red, green, blue, alpha;
@@ -32,8 +33,15 @@ struct Vertex {
   float x, y, z;
   uint8_t color[4];
 };
+/* 四個邏輯象限的 RGB 色值。座標低 16 位元為 x，高 16 位元為 y。 */
+struct GraphicsEdgePatch {
+  uint32_t position, rgb[4];
+};
+_Static_assert(sizeof(struct GraphicsEdgePatch) == 20, "Vulkan edge patch ABI");
 struct GraphicsRequest {
-  uint32_t op, count;
+  uint32_t op;
+  /* 3D 頂點數、批次區塊數，或在公告能力後的單區塊輪廓數。 */
+  uint32_t count;
   struct FrameSpec frame;
 };
 struct GraphicsReply {
@@ -43,7 +51,7 @@ struct GraphicsReply {
 /* 舊服務以 NUL 結尾，舊桌面至多讀取前 255 位元組。新版保留最後一位元組公告功能。 */
 enum {
   GFX_CAPABILITIES_BYTE = 255, GFX_CAP_UI_BATCH = 1, GFX_CAP_DEVICE_KIND = 2,
-  GFX_DEVICE_KIND_SHIFT = 2, GFX_DEVICE_KIND_MASK = 7
+  GFX_DEVICE_KIND_SHIFT = 2, GFX_DEVICE_KIND_MASK = 7, GFX_CAP_EDGE_PATCHES = 32
 };
 enum GraphicsDeviceKind {
   GFX_DEVICE_UNKNOWN, GFX_DEVICE_INTEGRATED, GFX_DEVICE_DISCRETE, GFX_DEVICE_VIRTUAL, GFX_DEVICE_CPU,
@@ -57,4 +65,16 @@ static inline int graphics_extent(uint32_t w, uint32_t h) {
 static inline int graphics_region(const struct FrameSpec *f) {
   return f->w && f->h && f->x < f->dw && f->y < f->dh &&
          f->w <= f->dw-f->x && f->h <= f->dh-f->y;
+}
+
+static inline int graphics_edge_scale(const struct FrameSpec *f, unsigned *sx, unsigned *sy) {
+  if (!f->sw || !f->sh || (f->rotation != 0 && f->rotation != 90 &&
+                            f->rotation != 180 && f->rotation != 270))
+    return 0;
+  unsigned w = f->rotation % 180 ? f->dh : f->dw;
+  unsigned h = f->rotation % 180 ? f->dw : f->dh;
+  if (w % f->sw || h % f->sh) return 0;
+  *sx = w / f->sw;
+  *sy = h / f->sh;
+  return *sx >= 2 && *sy >= 2 && !(*sx & 1) && !(*sy & 1);
 }

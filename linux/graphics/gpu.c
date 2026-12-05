@@ -709,15 +709,34 @@ static bool prepare_double(struct Gpu *g, const struct FrameSpec *f, bool compac
   }
   return double_scale && g->active_double;
 }
+static void record_edges(struct Gpu *g, VkCommandBuffer commands, unsigned begin,
+                         unsigned count, bool double_scale) {
+  if (!count) return;
+  VkMemoryBarrier ready = {INFO(MEMORY_BARRIER), .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
+                           .dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT};
+  g->CmdPipelineBarrier(commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &ready, 0, NULL, 0, NULL);
+  struct Region entries = {begin, count, 0, 0};
+  g->CmdPushConstants(commands, g->compute_layout, VK_SHADER_STAGE_COMPUTE_BIT,
+                      offsetof(struct ComposeConstants, raster), sizeof entries, &entries);
+  unsigned lanes = COMPUTE_GROUP * (double_scale ? g->active_double->height : COMPUTE_GROUP);
+  g->CmdDispatch(commands, (count + lanes - 1) / lanes, 1, 1);
+}
 static bool compose(struct Gpu *g, const struct FrameSpec *f, const struct OrbRaster *raster,
-                    const struct Region *tile, const uint32_t *input, uint32_t *out) {
+                    const struct Region *tile, const uint32_t *input, uint32_t *out,
+                    unsigned edges) {
   if (!graphics_extent(f->sw, f->sh) || !graphics_extent(f->dw, f->dh))
     return false;
   if (!graphics_region(f) || f->layer_pixels > f->sw * f->sh || f->bar_height >= f->sh)
     return false;
+  unsigned sx, sy;
+  if (edges && (raster || edges > GFX_MAX_EDGE_PATCHES ||
+                !graphics_edge_scale(f, &sx, &sy) || sx > 4 || sy > 4))
+    return false;
   /* 光球專用的 shader 分支只讀 push constants 與霧帶取樣結果。 */
   size_t source_pixels = tile ? (size_t)tile->w * tile->h : (size_t)f->sw * f->sh;
-  size_t in = raster ? sizeof(uint32_t) : (source_pixels + f->layer_pixels) * 4,
+  size_t first_edge = source_pixels + f->layer_pixels;
+  size_t in = raster ? sizeof(uint32_t) : first_edge * 4 + edges * sizeof(struct GraphicsEdgePatch),
          bytes = (raster ? graphics_orb_samples(raster) : (size_t)f->w * f->h) * 4;
   VkDeviceSize range_limit = g->properties.limits.maxStorageBufferRange;
   if (in > range_limit || bytes > range_limit)
@@ -752,8 +771,10 @@ static bool compose(struct Gpu *g, const struct FrameSpec *f, const struct OrbRa
     bind_compose_pipeline(g, g->band.commands, true);
     infos[1].range = split;
     record_compose(g, g->commands, &g->compose_set, &upper, NULL, tile, true, infos);
+    record_edges(g, g->commands, (unsigned)first_edge, edges, true);
     infos[1] = (VkDescriptorBufferInfo){dst->handle, split, bytes - split};
     record_compose(g, g->band.commands, &g->band.set, &lower, NULL, tile, true, infos);
+    record_edges(g, g->band.commands, (unsigned)first_edge, edges, true);
     /* 兩塊先依序提交；主機讀取上方的同時，裝置可繼續合成下方。 */
     if (!submit(g, g->commands, g->fence, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT) ||
         !submit(g, g->band.commands, g->band.fence, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT) ||
@@ -761,17 +782,22 @@ static bool compose(struct Gpu *g, const struct FrameSpec *f, const struct OrbRa
         !readback(g, g->band.fence, dst, out, split, bytes-split)) return false;
   } else {
     record_compose(g, g->commands, &g->compose_set, f, raster, tile, double_scale, infos);
+    record_edges(g, g->commands, (unsigned)first_edge, edges, double_scale);
     if (!finish(g, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, dst, out, bytes))
       return false;
   }
   return true;
 }
 bool gpu_compose(struct Gpu *g,const struct FrameSpec *f,const uint32_t *input,uint32_t *out) {
-  return compose(g,f,NULL,NULL,input,out);
+  return compose(g,f,NULL,NULL,input,out,0);
 }
 bool gpu_compose_tile(struct Gpu *g,const struct FrameSpec *f,const struct Region *tile,
                       const uint32_t *input,uint32_t *out) {
-  return compose(g,f,NULL,tile,input,out);
+  return compose(g,f,NULL,tile,input,out,0);
+}
+bool gpu_compose_edges(struct Gpu *g, const struct FrameSpec *f, const struct Region *tile,
+                       const uint32_t *input, uint32_t *out, unsigned edges) {
+  return compose(g,f,NULL,tile,input,out,edges);
 }
 uint32_t gpu_compose_batch(struct Gpu *g, const struct FrameSpec *base, const struct Region *areas,
                            unsigned count, const struct BatchLayout *layout,
@@ -815,7 +841,7 @@ uint32_t gpu_compose_batch(struct Gpu *g, const struct FrameSpec *base, const st
 }
 bool gpu_orb_raster(struct Gpu *g,const struct FrameSpec *f,uint32_t *out) {
   struct OrbRaster raster;
-  return graphics_orb_layout(f,&raster) && compose(g,f,&raster,NULL,NULL,out);
+  return graphics_orb_layout(f,&raster) && compose(g,f,&raster,NULL,NULL,out,0);
 }
 static bool scene_setup(struct Gpu *g) {
   VkAttachmentDescription attachments[2] = {

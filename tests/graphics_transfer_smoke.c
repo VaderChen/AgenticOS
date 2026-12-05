@@ -100,6 +100,27 @@ static void check_window_interruption(struct FrameSpec whole) {
   }
 }
 
+static unsigned edge_calls;
+static unsigned write_edge(const struct FrameSpec *f, struct GraphicsEdgePatch *patches, unsigned capacity) {
+  assert(f->rotation == 90 && capacity);
+  ++edge_calls;
+  patches[0] = (struct GraphicsEdgePatch){60u | 90u << 16, {0x123456,0x234567,0x345678,0x456789}};
+  return 1;
+}
+
+static void check_edge_transport(struct FrameSpec f) {
+  bool legacy = getenv("AOS_GFX_EDGE_LEGACY") != NULL, applied = true;
+  f.x = DW - 2*91 + 1; f.y = 60*2; f.w = 17; f.h = 12;
+  const uint32_t *pixels = graphics_frame_edges(&f,source,layer,NULL,write_edge,&applied);
+  assert(pixels && applied == !legacy && edge_calls == (legacy ? 0 : 1));
+  for (unsigned y = 0; y < f.h; ++y) for (unsigned x = 0; x < f.w; ++x) {
+    uint32_t rgb = reference[(f.y+y)*DW+f.x+x];
+    if (applied && !x && y < 2) rgb = y ? 0xff234567u : 0xff123456u;
+    assert(rgb == pixels[y*f.w+x]);
+  }
+  puts("已核對 Vulkan 輪廓能力協商、局部輸入偏移與旋轉後的裁切。");
+}
+
 int main(void) {
   graphics_test_start(W, H, DW, DH);
   struct FrameSpec f = {.sw = W, .sh = H, .dw = DW, .dh = DH,
@@ -112,6 +133,11 @@ int main(void) {
   const uint32_t *full = graphics_frame(&f, source, layer, NULL, false);
   assert(full);
   memcpy(reference, full, sizeof reference);
+  if (getenv("AOS_GFX_EDGE_LEGACY")) {
+    check_edge_transport(f);
+    graphics_stop();
+    return 0;
+  }
   size_t active = resident_bytes(full);
   assert(active >= sizeof reference);
   graphics_idle(1000);
@@ -169,6 +195,7 @@ int main(void) {
   check_continuous_updates(f, false);
   check_continuous_updates(f, true);
   check_window_interruption(f);
+  check_edge_transport(f);
   graphics_stop();
   graphics_idle(8000);
   graphics_release_transfer();

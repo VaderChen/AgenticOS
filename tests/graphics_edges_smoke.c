@@ -94,6 +94,25 @@ static void check(unsigned rotation, unsigned w, unsigned h, unsigned bytes,
   free(wanted); free(panel);
 }
 
+static void check_patch_collection(void) {
+  struct GraphicsEdgePatch patches[SW*SH];
+  struct FrameSpec frame = {.sw=SW,.sh=SH,.dw=2*SH,.dh=2*SW,.rotation=90,.w=2*SH,.h=2*SW};
+  unsigned count = collect_gpu_edges(&frame,patches,SW*SH), slot = 0;
+  for (unsigned i=0; i<entry_count; ++i) {
+    const struct EdgePixel *edge = &entries[i];
+    if (!lookup[edge->y][edge->x]) continue;
+    assert(slot < count && patches[slot].position == ((uint32_t)edge->x | (uint32_t)edge->y<<16));
+    uint32_t colors[4];
+    linux_edge_colors(edge,colors);
+    assert(!memcmp(colors,patches[slot].rgb,sizeof colors));
+    ++slot;
+  }
+  assert(slot == count && count >= 2);
+  assert(!collect_gpu_edges(&frame,patches,count-1));
+  frame.w = frame.h = 16;
+  assert(!collect_gpu_edges(&frame,patches,SW*SH));
+}
+
 int main(void) {
   for (unsigned y=0; y<SH; ++y) for (unsigned x=0; x<SW; ++x) {
     if ((x+2*y)%3) continue;
@@ -101,6 +120,7 @@ int main(void) {
     *edge = (struct EdgePixel){x,y,0,{0x3979c7,0xfc2764,0x318f49,0x1c2778}};
     if ((x+y)%11) lookup[y][x] = entry_count;
   }
+  check_patch_collection();
   const unsigned sizes[][2] = {{SW,SH},{SW*2,SH*2},{SW*2,SH*4},{SW*4,SH*2},
     {SW*3,SH*2},{SW*2-1,SH*2},{SW*2,SH},{SW,SH*2},{SW/2,SH/2},{SW+7,SH+14}};
   unsigned frames=0;

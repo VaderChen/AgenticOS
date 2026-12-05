@@ -21,6 +21,11 @@ struct LayerRow;
 const uint32_t *graphics_frame(const struct FrameSpec *frame,
                                const uint32_t *src, const uint32_t *layer,
                                const struct LayerRow *rows, bool compact_orb);
+/* 回呼直接填寫共享輸入。容量不足時傳回零，由桌面沿用面板補畫。 */
+typedef unsigned (*GraphicsEdgeWriter)(const struct FrameSpec *, struct GraphicsEdgePatch *, unsigned);
+const uint32_t *graphics_frame_edges(const struct FrameSpec *, const uint32_t *src,
+                                     const uint32_t *layer, const struct LayerRow *,
+                                     GraphicsEdgeWriter, bool *applied);
 struct Region;
 /* 傳回本批完成的區域數，將這些區域移到陣列開頭。回傳零時保留原順序。
    呼叫端必須在下次繪圖提交前使用 pixels 中的像素。 */

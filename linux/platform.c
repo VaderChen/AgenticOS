@@ -618,12 +618,12 @@ static void present_edge(const struct FrameSpec *f, const struct EdgePixel *e,
   static const uint8_t order[4][4] = {{0, 1, 2, 3}, {2, 0, 3, 1}, {3, 2, 1, 0}, {1, 3, 0, 2}};
   unsigned u = e->x * sx, v = e->y * sy;
   unsigned left = u, top = v, w = sx, h = sy;
-  if (angle == 90 || angle == 270) {
-    left = angle == 90 ? f->dw - v - sy : v;
-    top = angle == 90 ? u : f->dh - u - sx;
+  if (f->rotation == 90 || f->rotation == 270) {
+    left = f->rotation == 90 ? f->dw - v - sy : v;
+    top = f->rotation == 90 ? u : f->dh - u - sx;
     w = sy;
     h = sx;
-  } else if (angle == 180) {
+  } else if (f->rotation == 180) {
     left = f->dw - u - sx;
     top = f->dh - v - sy;
   }
@@ -631,7 +631,7 @@ static void present_edge(const struct FrameSpec *f, const struct EdgePixel *e,
   if (left >= right || top >= bottom || left + w <= f->x || top + h <= f->y) return;
   uint32_t rgb[4], value[4], alpha = channel(255, var.transp);
   linux_edge_colors(e, rgb);
-  const uint8_t *quadrants = order[angle / 90];
+  const uint8_t *quadrants = order[f->rotation / 90];
   for (unsigned i = 0; i < 4; i++) {
     uint32_t c = rgb[quadrants[i]];
     value[i] = channel(c >> 16, var.red) | channel((c >> 8) & 255, var.green) |
@@ -651,15 +651,27 @@ static void present_edge(const struct FrameSpec *f, const struct EdgePixel *e,
     }
   }
 }
-/* 將向量輪廓的四象限取樣對到面板，沿用合成器的裁切與旋轉。 */
-static void present_edges(const struct FrameSpec *f, unsigned bytes) {
-  unsigned w=angle%180?f->dh:f->dw,h=angle%180?f->dw:f->dh;
-  if(w%f->sw || h%f->sh)return;
-  unsigned sx=w/f->sw,sy=h/f->sh;
-  if(!sx || !sy || (sx&1) || (sy&1))return;
+struct EdgeTarget {
+  unsigned sx, sy, bytes;
+  struct GraphicsEdgePatch *patches;
+  unsigned used, capacity;
+};
+static bool draw_edge(const struct FrameSpec *f, const struct EdgePixel *edge, struct EdgeTarget *target) {
+  if (!target->patches) {
+    present_edge(f, edge, target->sx, target->sy, target->bytes);
+    return true;
+  }
+  if (target->used == target->capacity) return false;
+  struct GraphicsEdgePatch *patch = &target->patches[target->used++];
+  patch->position = (uint32_t)edge->x | (uint32_t)edge->y << 16;
+  linux_edge_colors(edge, patch->rgb);
+  return true;
+}
+/* GPU 和面板回退共用裁切範圍及可見性規則。 */
+static bool draw_visible_edges(const struct FrameSpec *f, struct EdgeTarget *target) {
   unsigned count;
   const struct EdgePixel *edges=linux_edges(&count);
-  if(!count)return;
+  if(!count)return true;
   bool partial=f->w<f->dw || f->h<f->dh;
   struct Region tile = partial ? graphics_source_bounds(f) : (struct Region){0, 0, f->sw, f->sh};
   /* 小區域直接查桌面的輪廓索引。整頁或輪廓稀疏時，走現有清單。 */
@@ -667,16 +679,32 @@ static void present_edges(const struct FrameSpec *f, unsigned bytes) {
     for (unsigned y = tile.y; y < tile.y + tile.h; ++y) {
       for (unsigned x = tile.x; x < tile.x + tile.w; ++x) {
         const struct EdgePixel *edge = linux_edge_at(x, y);
-        if (edge) present_edge(f, edge, sx, sy, bytes);
+        if (edge && !draw_edge(f, edge, target)) return false;
       }
     }
   } else {
     for (unsigned i = 0; i < count; ++i) {
       const struct EdgePixel *edge = &edges[i];
       if (partial && ((unsigned)edge->x-tile.x >= tile.w || (unsigned)edge->y-tile.y >= tile.h)) continue;
-      if (linux_edge_visible(i)) present_edge(f, edge, sx, sy, bytes);
+      if (linux_edge_visible(i) && !draw_edge(f, edge, target)) return false;
     }
   }
+  return true;
+}
+static void present_edges(const struct FrameSpec *f, unsigned bytes) {
+  struct EdgeTarget target = {.bytes = bytes};
+  if (graphics_edge_scale(f, &target.sx, &target.sy)) draw_visible_edges(f, &target);
+}
+static unsigned collect_gpu_edges(const struct FrameSpec *f, struct GraphicsEdgePatch *patches,
+                                  unsigned capacity) {
+  enum { MIN_PATCHES = 384 };
+  unsigned count;
+  linux_edges(&count);
+  if (count < MIN_PATCHES || capacity < MIN_PATCHES || (size_t)f->w * f->h < 64 * 64)
+    return 0;
+  struct EdgeTarget target = {.patches = patches, .capacity = capacity};
+  if (!draw_visible_edges(f, &target) || target.used < MIN_PATCHES) return 0;
+  return target.used;
 }
 static char backlight[256];
 static int max_brightness, saved_brightness;
@@ -998,7 +1026,7 @@ static void blit_scaled_software(const struct FrameSpec *frame, unsigned size, b
   }
 }
 
-static void blit_region(const struct FrameSpec *frame, const uint32_t *pixels, unsigned size) {
+static void blit_pixels(const struct FrameSpec *frame, const uint32_t *pixels, unsigned size) {
   if (pixels && size == 4) {
     uint8_t *dest = panel + (size_t)(var.yoffset + frame->y) * fix.line_length +
                     (size_t)(var.xoffset + frame->x) * size;
@@ -1020,14 +1048,12 @@ static void blit_region(const struct FrameSpec *frame, const uint32_t *pixels, u
     } else {
       copy_panel_rows(rows);
     }
-    present_edges(frame, size);
     return;
   }
   bool rotated = angle % 180 != 0;
   if (!pixels && (frame->dw > (rotated ? frame->sh : frame->sw) ||
                   frame->dh > (rotated ? frame->sw : frame->sh))) {
     blit_scaled_software(frame, size, rotated);
-    present_edges(frame, size);
     return;
   }
   uint32_t alpha = channel(255, var.transp);
@@ -1048,6 +1074,9 @@ static void blit_region(const struct FrameSpec *frame, const uint32_t *pixels, u
       write_panel_pixel(dest + (x - frame->x) * size, v, size);
     }
   }
+}
+static void blit_region(const struct FrameSpec *frame, const uint32_t *pixels, unsigned size) {
+  blit_pixels(frame, pixels, size);
   present_edges(frame, size);
 }
 
@@ -1128,10 +1157,12 @@ static void surface_frame(bool animation_only, const struct DamageRegions *sourc
       mask_ready = graphics_orb_mask(&mask, &frame, screen.pixels, map_x, map_y);
     compact = compact && mask_ready;
     const uint32_t *pixels = batch[i];
+    bool gpu_edges = false;
     if (gpu && i >= batched) {
       /* gpu_ms 是工作程序往返時間，包含畫素複製、IPC 與 Vulkan 完成等待。 */
       uint64_t before_gpu = profile_frames ? now() : 0;
-      pixels = graphics_frame(&frame, screen.pixels, layer, rows, compact);
+      if (animation_only) pixels = graphics_frame(&frame, screen.pixels, layer, rows, compact);
+      else pixels = graphics_frame_edges(&frame, screen.pixels, layer, rows, collect_gpu_edges, &gpu_edges);
       if (profile_frames) gpu_ms += now() - before_gpu;
     }
     if (i == 0) {
@@ -1151,6 +1182,8 @@ static void surface_frame(bool animation_only, const struct DamageRegions *sourc
     if (compact && pixels) {
       graphics_orb_blit(&mask, &frame, &raster, pixels,
                         panel+(size_t)var.yoffset*fix.line_length+var.xoffset*size,fix.line_length);
+    } else if (gpu_edges) {
+      blit_pixels(&frame, pixels, size);
     } else {
       blit_region(&frame, pixels, size);
     }

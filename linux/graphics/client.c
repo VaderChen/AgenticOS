@@ -27,7 +27,7 @@ static int tmpfs_transfer = -1;
 static uint64_t transfer_deadline;
 static char name[256];
 static enum GraphicsDeviceKind device_kind;
-static bool supports_tiles, supports_batch;
+static bool supports_tiles, supports_batch, supports_edges;
 /* 板級啟動器由安裝流程依硬體選取並驗證。 */
 static const char *const workers[] = {"/opt/agenticos/graphics/board-vulkan",
                                     "/opt/agenticos/graphics/vulkan-gnu",
@@ -172,7 +172,7 @@ static void close_service(void) {
   transfer_released = false;
   name[0] = 0;
   device_kind = GFX_DEVICE_UNKNOWN;
-  supports_tiles = supports_batch = false;
+  supports_tiles = supports_batch = supports_edges = false;
   transfer_used = false;
   transfer_deadline = 0;
   retained = recent = keep = (struct ByteRange){0};
@@ -236,6 +236,7 @@ static bool accept_worker(const struct GraphicsReply *reply) {
   supports_tiles = reply->abi == GRAPHICS_ABI;
   unsigned caps = (unsigned char)reply->device[GFX_CAPABILITIES_BYTE];
   supports_batch = supports_tiles && (caps & GFX_CAP_UI_BATCH);
+  supports_edges = supports_tiles && (caps & GFX_CAP_EDGE_PATCHES);
   unsigned kind = (caps >> GFX_DEVICE_KIND_SHIFT) & GFX_DEVICE_KIND_MASK;
   device_kind = supports_tiles && (caps & GFX_CAP_DEVICE_KIND) && kind <= GFX_DEVICE_CPU ?
                 (enum GraphicsDeviceKind)kind : GFX_DEVICE_UNKNOWN;
@@ -542,11 +543,13 @@ unsigned graphics_frame_batch(const struct FrameSpec *base, struct Region *areas
 }
 static const uint32_t *submit(struct GraphicsRequest r, const void *data,
                               size_t size, const uint32_t *layer, const struct Region *tile,
-                              const struct LayerRow *rows, bool resolve_layer) {
+                              const struct LayerRow *rows, bool resolve_layer,
+                              GraphicsEdgeWriter edges, bool *applied) {
   size_t extra = (size_t)r.frame.layer_pixels * 4;
+  size_t panel_bytes = (size_t)r.frame.dw * r.frame.dh * 4;
   if ((extra && !layer) || connection < 0 || startup_memory >= 0 ||
       !graphics_extent(r.frame.dw, r.frame.dh) ||
-      size + extra + (size_t)r.frame.dw * r.frame.dh * 4 > capacity)
+      size + extra + panel_bytes > capacity)
     return NULL;
   if(r.op!=GFX_ORB_RASTER) {
     if (resolve_layer) {
@@ -578,6 +581,24 @@ static const uint32_t *submit(struct GraphicsRequest r, const void *data,
       if (extra) memcpy(shared + size, layer, extra);
     }
   }
+  if (edges && supports_edges) {
+    unsigned sx, sy;
+    if (graphics_edge_scale(&r.frame, &sx, &sy) && sx <= 4 && sy <= 4) {
+      size_t available = capacity - size - extra - panel_bytes;
+      size_t update_bytes = (size_t)r.frame.w * r.frame.h * sizeof(uint32_t);
+      // 回呼放棄時，已填入的內容仍在下一次輸出會覆寫的範圍內。
+      if (available > update_bytes) available = update_bytes;
+      available /= sizeof(struct GraphicsEdgePatch);
+      unsigned limit = available > GFX_MAX_EDGE_PATCHES ? GFX_MAX_EDGE_PATCHES : (unsigned)available;
+      if (limit) {
+        unsigned count = edges(&r.frame, (struct GraphicsEdgePatch *)(shared + size + extra), limit);
+        if (count <= limit) {
+          r.count = count;
+          extra += count * sizeof(struct GraphicsEdgePatch);
+        }
+      }
+    }
+  }
   uint32_t status = 1;
   bool sent = send(connection, &r, sizeof r, MSG_NOSIGNAL) == sizeof r;
   if (sent && transfer_released) {
@@ -594,10 +615,12 @@ static const uint32_t *submit(struct GraphicsRequest r, const void *data,
     return NULL;
   }
   record_transfer(&r, size + extra);
+  if (applied) *applied = r.count != 0;
   return (const uint32_t *)(shared + size + extra);
 }
-const uint32_t *graphics_frame(const struct FrameSpec *f, const uint32_t *src,
-                               const uint32_t *layer, const struct LayerRow *rows, bool compact_orb) {
+static const uint32_t *frame(const struct FrameSpec *f, const uint32_t *src, const uint32_t *layer,
+                             const struct LayerRow *rows, bool compact_orb,
+                             GraphicsEdgeWriter edges, bool *applied) {
   if (!graphics_extent(f->sw, f->sh) || !graphics_extent(f->dw, f->dh) ||
       f->layer_pixels > f->sw * f->sh || (f->layer_pixels && !layer) ||
       (!compact_orb && !src))
@@ -615,10 +638,20 @@ const uint32_t *graphics_frame(const struct FrameSpec *f, const uint32_t *src,
     if (small || resolve || contiguous) {
       r.op = GFX_UI_TILE;
       if (!uses_layer) r.frame.layer_pixels = 0;
-      return submit(r, src, count * sizeof *src, layer, &tile, rows, resolve);
+      return submit(r, src, count * sizeof *src, layer, &tile, rows, resolve, edges, applied);
     }
   }
-  return submit(r, src, (size_t)r.frame.sw * r.frame.sh * 4, layer, NULL, NULL, false);
+  return submit(r, src, (size_t)r.frame.sw * r.frame.sh * 4, layer, NULL, NULL, false, edges, applied);
+}
+const uint32_t *graphics_frame(const struct FrameSpec *f, const uint32_t *src,
+                               const uint32_t *layer, const struct LayerRow *rows, bool compact_orb) {
+  return frame(f, src, layer, rows, compact_orb, NULL, NULL);
+}
+const uint32_t *graphics_frame_edges(const struct FrameSpec *f, const uint32_t *src,
+                                     const uint32_t *layer, const struct LayerRow *rows,
+                                     GraphicsEdgeWriter edges, bool *applied) {
+  *applied = false;
+  return frame(f, src, layer, rows, false, edges, applied);
 }
 const uint32_t *graphics_scene(unsigned w, unsigned h, const struct Vertex *v,
                                unsigned n) {
@@ -626,5 +659,5 @@ const uint32_t *graphics_scene(unsigned w, unsigned h, const struct Vertex *v,
     return NULL;
   struct GraphicsRequest r = {
       .op = GFX_SCENE, .count = n, .frame = {.dw = w, .dh = h}};
-  return submit(r, v, n * sizeof *v, NULL, NULL, NULL, false);
+  return submit(r, v, n * sizeof *v, NULL, NULL, NULL, false, NULL, NULL);
 }

@@ -12,6 +12,8 @@ bool gpu_compose(struct Gpu *, const struct FrameSpec *, const uint32_t *pixels,
                  uint32_t *out);
 bool gpu_compose_tile(struct Gpu *, const struct FrameSpec *, const struct Region *,
                       const uint32_t *pixels, uint32_t *out);
+bool gpu_compose_edges(struct Gpu *, const struct FrameSpec *, const struct Region *,
+                       const uint32_t *pixels, uint32_t *out, unsigned edge_count);
 uint32_t gpu_compose_batch(struct Gpu *, const struct FrameSpec *, const struct Region *,
                            unsigned count, const struct BatchLayout *,
                            const uint8_t *input, uint8_t *output);

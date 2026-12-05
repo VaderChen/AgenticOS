@@ -88,7 +88,7 @@ static int serve(struct Gpu *g, int sock, int memfd) {
   close(memfd);
   struct GraphicsReply reply = {.abi = GRAPHICS_ABI};
   snprintf(reply.device, GFX_CAPABILITIES_BYTE, "%s", gpu_name(g));
-  reply.device[GFX_CAPABILITIES_BYTE] = GFX_CAP_UI_BATCH | GFX_CAP_DEVICE_KIND |
+  reply.device[GFX_CAPABILITIES_BYTE] = GFX_CAP_UI_BATCH | GFX_CAP_DEVICE_KIND | GFX_CAP_EDGE_PATCHES |
                                       (gpu_device_kind(g) << GFX_DEVICE_KIND_SHIFT);
   if (send(sock, &reply, sizeof reply, MSG_NOSIGNAL) != sizeof reply)
     return 2;
@@ -144,7 +144,11 @@ static int serve(struct Gpu *g, int sock, int memfd) {
         tile = graphics_source_tile(f);
         source = (size_t)tile.w * tile.h;
       }
-      in = (source + f->layer_pixels) * 4;
+      unsigned sx, sy;
+      if (r.count && (raster || r.count > GFX_MAX_EDGE_PATCHES ||
+                      !graphics_edge_scale(f, &sx, &sy) || sx > 4 || sy > 4))
+        return 2;
+      in = (source + f->layer_pixels) * 4 + r.count * sizeof(struct GraphicsEdgePatch);
     }
     else if (r.op == GFX_SCENE && r.count && r.count <= GFX_MAX_VERTICES)
       in = r.count * sizeof(struct Vertex);
@@ -156,6 +160,8 @@ static int serve(struct Gpu *g, int sock, int memfd) {
     bool ok;
     if (raster) ok = gpu_orb_raster(g,f,out);
     else if (r.op == GFX_SCENE) ok = gpu_scene(g,f->dw,f->dh,(struct Vertex *)shared,r.count,out);
+    else if (r.count) ok = gpu_compose_edges(g,f,r.op == GFX_UI_TILE ? &tile : NULL,
+                                             (uint32_t *)shared,out,r.count);
     else if (r.op == GFX_UI_TILE) ok = gpu_compose_tile(g,f,&tile,(uint32_t *)shared,out);
     else ok = gpu_compose(g,f,(uint32_t *)shared,out);
     uint32_t status = ok ? GFX_OK : GFX_ERROR;

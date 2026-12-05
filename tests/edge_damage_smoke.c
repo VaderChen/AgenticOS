@@ -25,6 +25,15 @@ static int test_ioctl(int fd,unsigned long request,...) {
 void webview_desktop_ready(void){}
 bool power_waiting(void){return false;}
 void linux_font_release_bitmaps(void){}
+void linux_reset_input_modifiers(void){}
+void notification_banner_clear(void){}
+void browser_screen_changed(bool awake){(void)awake;}
+void screen_idle_woke(uint64_t now){(void)now;}
+void windows_cancel_move(void){}
+bool files_drag_cancel(void){return false;}
+bool screenshot_selecting(void){return false;}
+void screenshot_cancel(void){}
+bool window_content_visible(enum WinId id){(void)id;return false;}
 bool linux_window_motion(int x,int y,bool down,int w,int h){
     (void)x;(void)y;(void)down;(void)w;(void)h;return false;
 }
@@ -45,6 +54,13 @@ const uint32_t *graphics_frame(const struct FrameSpec *f,const uint32_t *src,con
     for(unsigned y=0;y<f->h;y++)for(unsigned x=0;x<f->w;x++)
         output[y*f->w+x]=0xff000000u|linux_display_pixel((x+f->x)/(f->dw/W),(y+f->y)/(f->dh/H));
     return output;
+}
+const uint32_t *graphics_frame_edges(const struct FrameSpec *f, const uint32_t *src,
+                                     const uint32_t *layer, const struct LayerRow *rows,
+                                     GraphicsEdgeWriter writer, bool *applied) {
+    (void)writer;
+    *applied = false;
+    return graphics_frame(f, src, layer, rows, false);
 }
 static unsigned scale;
 static bool reverse_edges;

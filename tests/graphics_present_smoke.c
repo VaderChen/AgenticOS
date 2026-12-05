@@ -93,6 +93,8 @@ void linux_reset_input_modifiers(void) {}
 bool power_waiting(void) { return false; }
 void graphics_release_transfer(void) { transfer_releases++; }
 void linux_font_release_bitmaps(void) {}
+void notification_banner_clear(void) {}
+void screen_idle_woke(uint64_t now) { (void)now; }
 void linux_orb_frame(struct OrbSpec *orb) { *orb = (struct OrbSpec){0}; }
 unsigned linux_desktop_bar_height(void) { return shown_bar; }
 const uint32_t *linux_layer_info(unsigned *count, unsigned *rgba, uint64_t *revision) {
@@ -154,6 +156,13 @@ const uint32_t *graphics_frame(const struct FrameSpec *f, const uint32_t *src,
     for (unsigned x = 0; x < f->w; x++)
       result[y * f->w + x] = expected(f->x + x, f->y + y, true);
   return result;
+}
+const uint32_t *graphics_frame_edges(const struct FrameSpec *f, const uint32_t *src,
+                                     const uint32_t *layer, const struct LayerRow *rows,
+                                     GraphicsEdgeWriter writer, bool *applied) {
+  (void)writer;
+  *applied = false;
+  return graphics_frame(f, src, layer, rows, false);
 }
 
 static void check_profile(FILE *log, const char *renderer, unsigned async_pan, bool waited) {
