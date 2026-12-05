@@ -37,6 +37,7 @@ static uint32_t decoded_pixels;
 static unsigned frame_width, frame_height, desired_width, desired_height;
 static bool failed;
 static bool ready, attached, allow_delta, allow_raw_delta, raw_base;
+static bool allow_control_key;
 static bool frames_visible = true, frame_ack_pending;
 static uint64_t next_warm;
 static bool prewarm_enabled, defer_prewarm;
@@ -104,6 +105,7 @@ static void disconnect(void) {
   offset = 0;
   ready = false;
   allow_delta = false;
+  allow_control_key = false;
   allow_raw_delta = raw_base = false;
   frame_ack_pending = false;
 }
@@ -277,6 +279,7 @@ void webview_resize(unsigned w, unsigned h) {
 }
 void webview_tap(unsigned x, unsigned y) { command(WEB_TAP, x, y, NULL); }
 void webview_key(unsigned code, unsigned symbol, bool down) {
+  if ((code & WEB_KEY_CONTROL) && !allow_control_key) return;
   command(down ? WEB_KEY_DOWN : WEB_KEY_UP, code, symbol, NULL);
 }
 const uint32_t *webview_pixels(unsigned *w, unsigned *h) {
@@ -507,6 +510,7 @@ bool webview_poll_frame(void) {
         unsigned features = header.x & (WEB_RLE_SUPPORT | WEB_DIRECT_LOAD | WEB_RAW_DELTA_SUPPORT);
         allow_delta = (features & WEB_RLE_SUPPORT) && (header.x & WEB_RLE_DELTA_SUPPORT);
         allow_raw_delta = (features & WEB_RAW_DELTA_SUPPORT) != 0;
+        allow_control_key = (header.x & WEB_KEY_CONTROL_SUPPORT) != 0;
         if (allow_delta)
           features |= WEB_RLE_DELTA_SUPPORT;
         if (features && !command(WEB_FEATURES, features,

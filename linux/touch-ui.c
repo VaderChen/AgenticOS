@@ -64,6 +64,7 @@ static struct {
   int parent, folder_edge, width, height;
 } context;
 static bool context_active(void);
+static void clipboard_action(bool paste);
 enum { CONTEXT_WIDTH = 156, CONTEXT_ROW = 34, CONTEXT_PAD = 5,
        FOLDER_MENU_ROW = 32, FOLDER_MENU_HEADER = 29, CONTEXT_SCROLL_WIDTH = 20 };
 static const unsigned folder_captions[FOLDER_ACTIONS] = {
@@ -755,7 +756,10 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
     if(y<h-39) terminal_select(x,y-TERMINAL_TAB_STRIP,h-TERMINAL_TAB_STRIP);
     else if(x<w-240 && terminal_fd(false)<0) terminal_open(false, NULL);
     else if(x>=w-78)terminal_scroll(false, x<w-43?5:-5);
-    else if(x>=w-144)terminal_interrupt(false);
+    else if (x >= w-144) {
+      if (terminal_has_selection()) clipboard_action(false);
+      else terminal_interrupt(false);
+    }
     else if(x>=w-202)keyboard_toggle();
     return;
   }
@@ -1080,6 +1084,12 @@ static void context_close_group(void) {
   context.root.selected = context.parent;
   desktop_invalidate();
 }
+static void context_folder_action(enum FolderAction action) {
+  context.open = false;
+  files_folder_action(action);
+  keyboard_hide();
+  desktop_invalidate();
+}
 static void context_activate(struct ContextPanel *panel, int row) {
   if (!context_enabled(panel,row)) return;
   if (context.folder) {
@@ -1089,8 +1099,8 @@ static void context_activate(struct ContextPanel *panel, int row) {
       else context_enter_group(row,entry.group);
       return;
     }
-    files_folder_action(entry.action);
-    keyboard_hide();
+    context_folder_action(entry.action);
+    return;
   } else if (context.files) files_transfer((enum FileAction)row);
   else clipboard_action(row == 1);
   context.open = false;
@@ -1118,6 +1128,16 @@ static bool context_tap(int x, int y) {
 }
 static bool context_key(unsigned key, bool down) {
   if (!context_active()) { context.open = false; return false; }
+  if (context.folder) {
+    if (key == KEY_LEFT_CTRL || key == KEY_RIGHT_CTRL || key == KEY_LEFT_SUPER || key == KEY_RIGHT_SUPER)
+      return true;
+    if ((key_modifiers & (MOD_CTRL|MOD_COMMAND)) && !(key_modifiers & (MOD_SHIFT|MOD_ALT)) &&
+        (key == KEY_COPY || key == KEY_CUT || key == KEY_PASTE)) {
+      enum FolderAction action = key == KEY_COPY ? FOLDER_COPY : key == KEY_CUT ? FOLDER_CUT : FOLDER_PASTE;
+      if (down && files_folder_can(action)) context_folder_action(action);
+      return true;
+    }
+  }
   struct ContextPanel *panel = context.group ? &context.child : &context.root;
   if (key == KEY_UP || key == KEY_DOWN) {
     if (down) {
@@ -1485,7 +1505,7 @@ bool linux_surface_tap(int x, int y, int w, int h) {
 }
 bool linux_surface_key(unsigned key, bool down) {
   static bool duplicate_held;
-  /* Ctrl/Command 作系統剪貼簿捷徑。終端機的 Ctrl+C 保留給前景程序。 */
+  /* Ctrl/Command 作系統剪貼簿捷徑。沒有選取文字時，終端機的 Ctrl+C 仍可中斷程序。 */
   unsigned mod = key == KEY_LEFT_CTRL ? 1 : key == KEY_RIGHT_CTRL ? 2 :
                  key == KEY_LEFT_SUPER ? 4 : key == KEY_RIGHT_SUPER ? 8 :
                  key == KEY_LEFT_SHIFT ? 16 : key == KEY_RIGHT_SHIFT ? 32 :
@@ -1525,8 +1545,10 @@ bool linux_surface_key(unsigned key, bool down) {
     if (!down || mod) return true;
     if (terminal_tab_key(key,(ctrl && shift) || command,ctrl && !shift)) keyboard_hide();
     else if (key == KEY_F && !alt && (command || (ctrl && shift))) terminal_find_open();
-    else if ((command || (ctrl && (shift || terminal_find_editor()))) && (key == KEY_COPY || key == KEY_PASTE))
-      clipboard_action(key == KEY_PASTE);
+    else if (key == KEY_PASTE && clipboard_modifiers && !alt) clipboard_action(true);
+    else if (key == KEY_COPY && !alt &&
+             (command || (ctrl && (shift || terminal_find_editor() || terminal_has_selection()))))
+      clipboard_action(false);
     else if (shift && key == KEY_INSERT) clipboard_action(true);
     else if (terminal_find_editor()) {
       if (key == KEY_ESCAPE) {
@@ -1697,7 +1719,7 @@ bool linux_surface_key(unsigned key, bool down) {
     if (!desktop_commit_input()) { plan_submit(); keyboard_hide(); }
     return true;
   }
-  if (app_view_key(key, down))
+  if (app_view_key(key,down,ctrl))
     return true;
   bool monitor_input=window_focus()==WIN_MONITOR && monitor_editing();
   if(window_focus()==WIN_MONITOR && !monitor_input) {

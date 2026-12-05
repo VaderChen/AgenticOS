@@ -235,7 +235,7 @@ static void check_raw_keys(struct Terminal *tty) {
   assert(tcgetattr(slave, &settings) == 0);
   cfmakeraw(&settings);
   assert(tcsetattr(slave, TCSANOW, &settings) == 0);
-  clipboard_copy("不應寫入 PTY");
+  clipboard_copy("貼入 PTY");
   control(KEY_PASTE, false);
   control(KEY_F, false);
   control(KEY_SPACE, false);
@@ -243,7 +243,7 @@ static void check_raw_keys(struct Terminal *tty) {
   key(KEY_UP);
   feed_text(tty,"\033[?1l");
   key(KEY_UP);
-  const char expected[] = "\026\006\0\033OA\033[A";
+  const char expected[] = "貼入 PTY\006\0\033OA\033[A";
   char wire[sizeof expected-1];
   struct pollfd event = {slave, POLLIN, 0};
   for (size_t i = 0; i < sizeof wire; ++i) {
@@ -453,7 +453,7 @@ int main(int argc, char **argv) {
   render(getenv("AOS_TERMINAL_SCREENSHOT"));
   assert((resolved[(y + LINUX_STATUS_HEIGHT + 12) * WIDTH + x] & 0xffffff) == 0x315c80);
 
-  control(KEY_COPY, true);
+  control(KEY_COPY, false);
   char text[CLIPBOARD_CAPACITY];
   assert(clipboard_paste(text) && !strcmp(text, "輸出甲🌊\n輸出乙"));
   clipboard_clear();
@@ -466,10 +466,12 @@ int main(int argc, char **argv) {
   linux_surface_key(KEY_LEFT_SUPER, false);
   assert(clipboard_paste(text) && !strcmp(text, "輸出甲🌊\n輸出乙"));
 
+  assert(linux_surface_tap(x, y, WIDTH, HEIGHT));
+  assert(linux_window_motion(x, y, false, WIDTH, HEIGHT) && !terminal_has_selection());
   control(KEY_COPY, false);
   wait_cell(tty, 3, 0, '$');
   clipboard_copy("printf '%s\\n' 貼上完成 > paste-result\n: > extra-result");
-  control(KEY_PASTE, true);
+  control(KEY_PASTE, false);
   assert(access("/home/agenticos/paste-result", F_OK) < 0);
   key(KEY_KP_ENTER);
   wait_file("/home/agenticos/paste-result", "貼上完成\n");

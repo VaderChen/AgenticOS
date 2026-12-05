@@ -170,7 +170,7 @@ void app_view_tap(int x, int y, int w, int h) {
     desktop_invalidate();
   }
 }
-bool app_view_key(unsigned code, bool down) {
+bool app_view_key(unsigned code, bool down, bool control) {
   if (window_focus() != WIN_CONTENT)
     return false;
   if (!is_web || webview_failed()) {
@@ -203,6 +203,6 @@ bool app_view_key(unsigned code, bool down) {
                      ? (unsigned char)(shift ? upper : plain)[code]
                      : 0;
   if (sym)
-    webview_key(code + 8, sym, down);
+    webview_key((code + 8) | (control ? WEB_KEY_CONTROL : 0), sym, down);
   return true;
 }

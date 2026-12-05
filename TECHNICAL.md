@@ -419,7 +419,7 @@ TB-X705F 在第一個 DNS 無回應的 Wi-Fi 上完成了觸控測試。正式�
 
 ### 文字輸入與剪貼簿
 
-取得焦點的欄位顯示閃爍的插入游標。持續編輯長文字時，欄位會保留末端在可視範圍內。點狀態列的鍵盤圖示可顯示或收起螢幕鍵盤，切換時保留目前輸入欄位。若鍵盤蓋住正在編輯的欄位，文字末端與游標會顯示在鍵盤上方，密碼與金鑰沿用欄位的遮蔽顯示。系統欄位共用右鍵選單與四語標籤。可用 Ctrl+C、Ctrl+V 或 Command+C、Command+V 複製整個一般文字欄位或貼上純文字。觸控可使用螢幕鍵盤上方的剪貼簿按鈕。API 金鑰、密碼及金庫的敏感輸入只提供貼上。終端機沿用 Ctrl+C 中斷，以 Ctrl+Shift+V 貼入一行，按 Enter 才會送出。
+取得焦點的欄位顯示閃爍的插入游標。持續編輯長文字時，欄位會保留末端在可視範圍內。點狀態列的鍵盤圖示可顯示或收起螢幕鍵盤，切換時保留目前輸入欄位。若鍵盤蓋住正在編輯的欄位，文字末端與游標會顯示在鍵盤上方，密碼與金鑰沿用欄位的遮蔽顯示。系統欄位共用右鍵選單與四語標籤。可用 Ctrl+C、Ctrl+V 或 Command+C、Command+V 複製整個一般文字欄位或貼上純文字。觸控可使用螢幕鍵盤上方的剪貼簿按鈕。API 金鑰、密碼及金庫的敏感輸入只提供貼上。
 
 一般欄位的插入游標每次閃爍最多改寫 44 個邏輯像素。游標出現在新位置時立即點亮，超出視窗內容範圍時保留可見部分。局部更新會合併滑鼠、插入游標與等待動畫的區域，並沿用既有的 Vulkan 或軟體輸出。被上層視窗完全覆蓋的區域會停止更新。游標跨越圖層索引或抗鋸齒輪廓時沿用完整繪製。
 
@@ -497,7 +497,7 @@ HTTPS 執行 HEAD 並回報狀態碼。SSH 驗證主機公鑰及登入，SFTP �
 
 桌面以終端機使用的 Linux 帳號執行檔案操作。終端機直接執行原生的 `ls`、`cat`、`head`、`mkdir` 或 `mv`。AgenticFS 工作區可使用主控台的 `ls`、`cat` 與 `mkdir`。[BusyBox 指令手冊](https://busybox.net/BusyBox.html)
 
-選取檔案或資料夾後，可用工具列、右鍵選單或 Ctrl+C、Ctrl+X 複製或剪下。切換到目的地後按「貼上」或 Ctrl+V。Command 鍵也可使用同樣的捷徑。複製完成後可貼到另一個資料夾，移動完成後會清除待移動狀態。複製會保留符號連結的原始指向。檔案或目錄同名時，貼上會保留目的地原有項目。
+選取檔案或資料夾後，可用工具列、右鍵選單或 Ctrl+C、Ctrl+X 複製或剪下。切換到目的地後按「貼上」或 Ctrl+V。目錄樹右鍵選單開著時，快捷鍵會直接作用在反白的資料夾。Command 鍵也可使用同樣的捷徑。複製完成後可貼到另一個資料夾，移動完成後會清除待移動狀態。複製會保留符號連結的原始指向。檔案或目錄同名時，貼上會保留目的地原有項目。內嵌 WebView 的網頁欄位也使用 Ctrl+C 與 Ctrl+V。
 
 在資料夾的檔案清單可按 Ctrl 或 Command 點選多個項目，也可按住 Shift 點選一段範圍。Ctrl+A、Command+A 或右鍵的「全選」會選取當前清單中符合隱藏項目設定的所有項目。每次最多選取 1,024 項，捲動或切換分頁會保留各分頁的選取。右鍵點已選項目可對整組複製、剪下或移入垃圾桶。批次操作結束會顯示成功與失敗的數量，並更新受影響的目錄分頁。剪下後貼上若有部分失敗，可將尚未搬移的項目貼到其他位置。[Finder 選取操作](https://support.apple.com/en-euro/guide/mac-help/mchlp1378/27/mac/27)
 
@@ -525,7 +525,7 @@ CLI 可用 `agenticos --files trash 路徑` 移入垃圾桶，透過 `agenticos 
 
 終端機使用 `TERM=xterm-256color` 與 `COLORTERM=truecolor`，可顯示 256 色、RGB 前景與背景、粗體、底線及反相。Vim 等程式可使用獨立的全螢幕畫面。結束後會回到原本的 Shell 畫面與捲動紀錄。[XTerm 控制序列](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html)
 
-拖曳可選取終端機輸出，按 Ctrl+Shift+C 或右鍵選「複製」可送到系統剪貼簿。按 Ctrl+Shift+V、Shift+Insert 或右鍵選「貼上」。也可以用 Command+C 或 Command+V。Ctrl+C 會中斷前景程序，Ctrl+V 交給終端機程序。貼上只送出第一行，按 Enter 才會送出命令。用滾輪或 Shift+PageUp、Shift+PageDown 可翻看先前輸出。Shell 結束後仍可複製輸出，點視窗底部的提示可重開工作階段。[GNOME 終端機剪貼簿操作](https://help.gnome.org/gnome-terminal/txt-copy-paste.html)
+拖曳選取終端機輸出後，按 Ctrl+C 或右鍵選「複製」可送到系統剪貼簿。沒有選取文字時，Ctrl+C 會中斷前景程序。按 Ctrl+V 或右鍵選「貼上」，貼上只送出第一行，按 Enter 才會送出命令。Ctrl+Shift+C、Ctrl+Shift+V、Shift+Insert 與 Command 剪貼簿捷徑也可使用。用滾輪或 Shift+PageUp、Shift+PageDown 可翻看先前輸出。Shell 結束後仍可複製輸出，點視窗底部的提示可重開工作階段。
 
 點終端機底部的放大鏡，或按 Ctrl+Shift+F、Command+F，可依目前欄寬搜尋該分頁保留的輸出。搜尋會標示命中，支援跨自動折行，並在欄位旁顯示目前位置和總數。Enter 跳到較早的命中，Shift+Enter 跳到較新的命中，也可點上下箭頭。點 Aa 可切換是否區分大小寫，按 Esc 可關閉搜尋列。搜尋欄可用系統輸入法及剪貼簿輸入單行文字。全螢幕程式使用獨立畫面時，搜尋範圍為該畫面。[Windows 終端機搜尋](https://learn.microsoft.com/windows/terminal/search)
 

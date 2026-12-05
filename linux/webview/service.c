@@ -405,7 +405,7 @@ static void rendered(WPEView *v, WPEBuffer *b, gpointer data) {
   emit_frame(b);
 }
 static gboolean announce(unsigned features) {
-  const struct WebPacket ready = {.type = WEB_READY, .x = features};
+  const struct WebPacket ready = {.type = WEB_READY, .x = features | WEB_KEY_CONTROL_SUPPORT};
   announced = send_packet(ready, NULL, NULL);
   return announced;
 }
@@ -578,7 +578,9 @@ static gboolean handle_input(struct WebPacket p, char *received) {
     event(wpe_event_keyboard_new(
         p.type == WEB_KEY_DOWN ? WPE_EVENT_KEYBOARD_KEY_DOWN
                                : WPE_EVENT_KEYBOARD_KEY_UP,
-        view, WPE_INPUT_SOURCE_KEYBOARD, t, 0, p.x, p.y));
+        view, WPE_INPUT_SOURCE_KEYBOARD, t,
+        p.x & WEB_KEY_CONTROL ? WPE_MODIFIER_KEYBOARD_CONTROL : 0,
+        p.x & ~WEB_KEY_CONTROL, p.y));
     break;
   case WEB_ACK:
     if (!output_source) {

@@ -116,14 +116,14 @@ static void expect_quiet(int peer) {
   char data;
   assert(recv(peer, &data, 1, MSG_DONTWAIT) == -1 && errno == EAGAIN);
 }
-static int open_app(void) {
+static int open_app(unsigned features) {
   int sockets[2];
   assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
   channel = sockets[0];
   content.w = 8;
   content.h = 44;
   app_view_message('b', "<button>OK</button>");
-  struct WebPacket hello = {.type = WEB_READY};
+  struct WebPacket hello = {.type = WEB_READY, .x = features};
   deliver(sockets[1], &hello, sizeof hello);
   expect(sockets[1], WEB_LANG);
   expect(sockets[1], WEB_SCRIPT);
@@ -133,7 +133,7 @@ static int open_app(void) {
 }
 
 static void check_layer_refresh(void) {
-  int peer = open_app();
+  int peer = open_app(0);
   const struct WebPacket packet = {WEB_FRAME_DMA, 4, 4, 16 * sizeof(uint32_t)};
   uint32_t pixels[16] = {0x102030};
   unsigned redraws = invalidations, updates = layer_refreshes;
@@ -166,7 +166,7 @@ static void check_layer_refresh(void) {
 }
 
 static void check_hidden(void) {
-  int peer = open_app();
+  int peer = open_app(0);
   visible = false;
   const struct WebPacket packet = {WEB_FRAME_DMA | WEB_RLE_FLAG, 4, 4, 8};
   unsigned before = invalidations;
@@ -346,7 +346,7 @@ static void check_worker_cleanup(void) {
 }
 
 int main(void) {
-  int peer = open_app();
+  int peer = open_app(0);
   app_view_draw(4, 4);
   app_view_tap(2, 2, 4, 4);
   expect_quiet(peer);
@@ -372,8 +372,10 @@ int main(void) {
   resize = expect(peer, WEB_RESIZE);
   tap = expect(peer, WEB_TAP);
   assert(resize.x == 1024 && resize.y == 768 && tap.x == 1023 && tap.y == 767);
-  assert(app_view_key(KEY_ENTER, true));
+  assert(app_view_key(KEY_ENTER,true,false));
   expect(peer, WEB_KEY_DOWN);
+  assert(app_view_key(KEY_PASTE,true,true));
+  expect_quiet(peer);
 
   /* 收到一部分下一幀後斷線。保留指標但停用舊內容，錯誤頁可按 Escape 關閉。 */
   deliver(peer, &frame, sizeof frame);
@@ -385,13 +387,18 @@ int main(void) {
   app_view_draw(4, 4);
   assert(errors == 1 && images == 2);
   app_view_tap(1, 1, 4, 4);
-  assert(app_view_key(KEY_LEFT_SHIFT, true) && !shift);
-  assert(app_view_key(KEY_ENTER, true) && !closed);
-  assert(app_view_key(KEY_ESCAPE, true) && closed == 1);
+  assert(app_view_key(KEY_LEFT_SHIFT,true,false) && !shift);
+  assert(app_view_key(KEY_ENTER,true,false) && !closed);
+  assert(app_view_key(KEY_ESCAPE,true,false) && closed == 1);
   assert(!webview_pixels(&fw, &fh) && !webview_failed());
   close(peer);
 
-  peer = open_app();
+  peer = open_app(WEB_KEY_CONTROL_SUPPORT);
+  assert(app_view_key(KEY_PASTE,true,true));
+  struct WebPacket paste = expect(peer,WEB_KEY_DOWN);
+  assert(paste.x == ((KEY_PASTE + 8) | WEB_KEY_CONTROL) && paste.y == 'v');
+  assert(app_view_key(KEY_PASTE,false,true));
+  expect(peer,WEB_KEY_UP);
   app_view_draw(4, 4);
   assert(waiting_indicators == 2);
   deliver(peer, &frame, sizeof frame);

@@ -48,16 +48,17 @@ static int send_packet(int fd, unsigned type, unsigned x, unsigned y,
          (!p.bytes || transfer(fd, (void *)body, p.bytes, 1));
 }
 
-static int negotiate(int fd, uint64_t start) {
+static int negotiate(int fd, uint64_t start, int clipboard) {
   struct WebPacket p;
   if (!transfer(fd, &p, sizeof p, 0) || p.type != WEB_READY || p.bytes)
     return 0;
+  if (clipboard && !(p.x & WEB_KEY_CONTROL_SUPPORT)) return 0;
   printf("WebKit 已就緒，耗時 %llu ms\n", (unsigned long long)(monotonic_ms() - start));
   unsigned features = p.x & (WEB_RLE_SUPPORT | WEB_DIRECT_LOAD);
   return !features || send_packet(fd, WEB_FEATURES, features, 0, NULL);
 }
 
-enum Scene { SIMPLE, SYSTEM_THEME, GRAPHICS, TRAIN_CARD, TRAIN_CONTROLS, TRAIN_SURFACE, TRAIN_CHOICES };
+enum Scene { SIMPLE, CLIPBOARD, SYSTEM_THEME, GRAPHICS, TRAIN_CARD, TRAIN_CONTROLS, TRAIN_SURFACE, TRAIN_CHOICES };
 /* --graphics tests/webview_graphics/controls.html tests/webview_graphics/controls.js 啟動器 [參數...] */
 static char graphics_page[WEB_MAX_DOCUMENT + 1], graphics_script[WEB_MAX_DOCUMENT + 1];
 
@@ -114,9 +115,20 @@ static int verify(int fd, enum Scene scene, uint64_t start, int wide) {
       "</style><button></button><script src='/app.js'></script>";
   const char *script = theme ? theme_script : tap_script;
   unsigned ready_color = 0x339966, clicked_color = 0x174ca2;
+  int clipboard = scene == CLIPBOARD;
   char training_page[sizeof shader_style + sizeof shader_controls + sizeof shader_card];
   char training_script[sizeof shader_paint + sizeof shader_script];
-  if (scene == GRAPHICS) {
+  if (clipboard) {
+    page = "<!doctype html><meta charset=utf-8><style>html,body{height:100%;margin:0}</style>"
+           "<body style='background:#339966'>"
+           "<input id='source' value='繁體中文'><input id='target'><script src='/app.js'></script>";
+    script = "const src=document.querySelector('#source'),dst=document.querySelector('#target');"
+             "src.focus();src.select();"
+             "src.addEventListener('keydown',e=>{if(e.ctrlKey&&e.key==='c')"
+             "setTimeout(()=>{dst.focus();document.body.style.background='#6699ff'},150)});"
+             "dst.addEventListener('input',()=>{document.body.style.background="
+             "dst.value==='繁體中文'?'#174ca2':'#ff0000'});";
+  } else if (scene == GRAPHICS) {
     page = graphics_page;
     script = graphics_script;
     ready_color = 0xae00ff;
@@ -196,10 +208,20 @@ static int verify(int fd, enum Scene scene, uint64_t start, int wide) {
       clicked = 1;
       tap_at = monotonic_ms();
       printf("可操作首幀 %llu ms\n", (unsigned long long)(frame_at - start));
-      if (!send_packet(fd, WEB_TAP, tap_x, tap_y, NULL))
+      if (clipboard) {
+        if (!send_packet(fd,WEB_KEY_DOWN,54|WEB_KEY_CONTROL,'c',NULL) ||
+            !send_packet(fd,WEB_KEY_UP,54|WEB_KEY_CONTROL,'c',NULL)) return 0;
+      } else if (!send_packet(fd, WEB_TAP, tap_x, tap_y, NULL))
         return 0;
+    } else if (clipboard && clicked == 1 && color == 0x6699ff) {
+      clicked = 2;
+      if (!send_packet(fd,WEB_KEY_DOWN,55|WEB_KEY_CONTROL,'v',NULL) ||
+          !send_packet(fd,WEB_KEY_UP,55|WEB_KEY_CONTROL,'v',NULL)) return 0;
+    } else if (clipboard && color == 0xff0000) {
+      return 0;
     } else if (clicked && color == clicked_color) {
-      printf("單次點擊到畫面更新 %llu ms\n", (unsigned long long)(frame_at - tap_at));
+      printf("%s %llu ms\n", clipboard ? "WebView 複製貼上驗證通過" : "單次點擊到畫面更新",
+             (unsigned long long)(frame_at - tap_at));
       return 1;
     }
   }
@@ -209,6 +231,8 @@ static int verify(int fd, enum Scene scene, uint64_t start, int wide) {
 int main(int argc, char **argv) {
   int sockets[2];
   const char *output = NULL;
+  int clipboard = argc > 2 && !strcmp(argv[1],"--clipboard");
+  if (clipboard) { argc--; argv++; }
   int graphics = argc > 1 && !strcmp(argv[1], "--graphics");
   if (graphics) {
     if (argc < 5 || !read_document(argv[2], graphics_page) || !read_document(argv[3], graphics_script))
@@ -248,8 +272,8 @@ int main(int argc, char **argv) {
   close(sockets[1]);
   if (output) close(cache_channel[1]);
   uint64_t start = monotonic_ms();
-  enum Scene first = output ? TRAIN_CARD : graphics ? GRAPHICS : theme ? SYSTEM_THEME : SIMPLE;
-  int ok = negotiate(sockets[0], start) && verify(sockets[0], first, start, desktop_theme);
+  enum Scene first = output ? TRAIN_CARD : graphics ? GRAPHICS : theme ? SYSTEM_THEME : clipboard ? CLIPBOARD : SIMPLE;
+  int ok = negotiate(sockets[0],start,clipboard) && verify(sockets[0],first,start,desktop_theme);
   if (output) {
     /* 同一個 Mesa 寫入快取依序累積各場景；已存在的卡片著色器會直接命中。 */
     if (ok) ok = verify(sockets[0], TRAIN_CONTROLS, monotonic_ms(), 0);

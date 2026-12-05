@@ -650,6 +650,7 @@ static void menu_key(unsigned key) {
   assert(linux_surface_key(key,true));
   linux_surface_key(key,false);
 }
+static void files_shortcut(unsigned modifier,unsigned key);
 
 static int menu_y(int anchor, int screen_height, int height) {
   int bottom = screen_height-height-2;
@@ -993,7 +994,7 @@ static void verify_tabs_and_folder_menu(const char *home) {
   pick_folder(folder_index("Downloads"),true,w,h);
   finish();
   open_tree_menu(folder_index("重新命名"),h);
-  choose_tree_action(FOLDER_COPY);
+  files_shortcut(KEY_LEFT_CTRL,KEY_COPY);
   assert(!strcmp(workspace.transfer_path,renamed) && !workspace.cut);
   char nested[PATH_MAX];
   assert(path_in(renamed,"子資料夾",nested,sizeof nested) && !mkdir(nested,0755));
@@ -1005,7 +1006,7 @@ static void verify_tabs_and_folder_menu(const char *home) {
   assert(!strcmp(files_folder_path(),nested) && !files_folder_can(FOLDER_PASTE));
   menu_key(KEY_ESCAPE);
   open_tree_menu(folder_index("Documents"),h);
-  choose_tree_action(FOLDER_PASTE);
+  files_shortcut(KEY_LEFT_CTRL,KEY_PASTE);
   finish();
   assert(snprintf(created,sizeof created,"%s/Documents/重新命名",home)>0 && !stat(created,&status));
   render(NULL);

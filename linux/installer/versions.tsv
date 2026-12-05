@@ -3,7 +3,7 @@ fonts	0.1.0-r1
 desktop	@build
 network	0.1.0-r6
 voice	0.1.0-r1
-webview	0.1.0-r7
+webview	0.1.0-r8
 chrome	0.1.0-r4
 toolchain	0.1.0-r2
 standard	0.1.0-r2
