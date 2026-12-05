@@ -923,7 +923,7 @@ mod tests {
             dir: dir.path().into(),
             owner: unsafe { libc::geteuid() },
         };
-        let entries = BTreeMap::from([(
+        let entries = Entries::from([(
             "demo".into(),
             Entry::Https {
                 url: "https://example.test/status".into(),
