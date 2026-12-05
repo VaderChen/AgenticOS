@@ -765,10 +765,10 @@ fn open_ui_file(
     if app_package::matches(path) {
         return app_package::inspect(path, out, true);
     }
-    let archive = [original, path].iter().any(|p| {
-        p.extension()
-            .is_some_and(|extension| extension.as_bytes().eq_ignore_ascii_case(b"zip"))
-    });
+    let archive = archive::matches(path)
+        || original
+            .extension()
+            .is_some_and(|extension| extension.as_bytes().eq_ignore_ascii_case(b"zip"));
     if let Some(app) = if archive { Some('z') } else { associated_app(path) } {
         return writeln!(out, "H\t{app}\t{}", hex(path.as_os_str()));
     }
@@ -1157,9 +1157,14 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
                     open_ui_file(original, &resolved, fit, out)?;
                     *opened = Some(resolved);
                     Ok(())
+                } else if ui && metadata.is_file() && archive::matches(&resolved) {
+                    writeln!(out, "H\tz\t{}", hex(resolved.as_os_str()))
                 } else {
                     preview(&resolved, out, ui, fit)
                 }
+            } else if ui && archive::matches(Path::new(path)) && fs::symlink_metadata(path)?.is_file() {
+                let resolved = fs::canonicalize(path)?;
+                writeln!(out, "H\tz\t{}", hex(resolved.as_os_str()))
             } else {
                 preview(Path::new(path), out, ui, fit)
             }

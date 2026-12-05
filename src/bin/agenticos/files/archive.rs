@@ -1,4 +1,7 @@
-//! ZIP 內容在同一掛載點準備完成，最後才公開檔名。
+//! 封存內容在同一掛載點準備完成，最後才公開檔名。
+#[path = "archive/tar_format.rs"]
+mod tar_format;
+
 use super::{
     PAGE, SELECTION_LIMIT, hex, label,
     transfer::{Event, fd_path, name_with_suffix, open_dir, open_parent},
@@ -12,7 +15,7 @@ use rustix::{
 };
 use std::{
     ffi::{OsStr, OsString},
-    fs::{File, FileTimes, OpenOptions, create_dir, create_dir_all},
+    fs::{File, FileTimes, OpenOptions, create_dir, create_dir_all, hard_link},
     io::{self, ErrorKind, Read, Write},
     os::{
         fd::OwnedFd,
@@ -40,19 +43,51 @@ fn zip_error(error: ZipError) -> io::Error {
     }
 }
 
-fn zip_reader(dir: &OwnedFd, name: &OsStr) -> io::Result<ZipArchive<File>> {
+#[derive(Clone, Copy)]
+enum Format {
+    Zip,
+    Tar,
+    TarGzip,
+}
+
+fn format_and_suffix(name: &OsStr) -> Option<(Format, usize)> {
+    let name = name.as_bytes();
+    [
+        (Format::Zip, b".zip".as_slice()),
+        (Format::Tar, b".tar"),
+        (Format::TarGzip, b".tar.gz"),
+        (Format::TarGzip, b".tgz"),
+    ]
+    .into_iter()
+    .find_map(|(format, suffix)| {
+        let start = name.len().checked_sub(suffix.len())?;
+        name[start..]
+            .eq_ignore_ascii_case(suffix)
+            .then_some((format, start))
+    })
+}
+
+pub(super) fn matches(path: &Path) -> bool {
+    path.file_name().and_then(format_and_suffix).is_some()
+}
+
+fn open_archive(dir: &OwnedFd, name: &OsStr) -> io::Result<File> {
     let entry = openat(dir, name, ENTRY_FLAGS, Mode::empty())?;
     if FileType::from_raw_mode(fstat(&entry)?.st_mode) != FileType::RegularFile {
         return Err(ErrorKind::Unsupported.into());
     }
-    let archive = ZipArchive::new(File::open(fd_path(&entry))?).map_err(zip_error)?;
+    File::open(fd_path(&entry))
+}
+
+fn zip_reader(file: File) -> io::Result<ZipArchive<File>> {
+    let archive = ZipArchive::new(file).map_err(zip_error)?;
     if archive.len() > MAX_ENTRIES {
         return Err(ErrorKind::FileTooLarge.into());
     }
     Ok(archive)
 }
 
-// ZIP 中央目錄由函式庫整批解析。僅限制處理 ZIP 的獨立桌面子程序。
+// 封存索引與延伸標頭由函式庫解析。僅限制處理封存的獨立子程序。
 pub(super) fn bound_worker_memory() -> io::Result<()> {
     let mut limits = libc::rlimit {
         rlim_cur: 0,
@@ -82,7 +117,37 @@ pub(super) fn bound_worker_memory() -> io::Result<()> {
 
 pub(super) fn listing(path: &Path, first: usize, out: &mut impl Write) -> io::Result<()> {
     let (dir, name) = open_parent(path)?;
-    let mut archive = zip_reader(&dir, name)?;
+    let file = open_archive(&dir, name)?;
+    let (format, _) = format_and_suffix(name).unwrap_or((Format::Zip, name.len()));
+    match format {
+        Format::Zip => zip_listing(file, first, out),
+        Format::Tar => tar_format::listing(file, first, out),
+        Format::TarGzip => tar_format::listing_gzip(file, first, out),
+    }
+}
+
+fn listing_row(
+    kind: char,
+    name: &OsStr,
+    size: u64,
+    compressed: u64,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let name = label(name);
+    let mut end = name.len().min(768);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    let suffix = if end == name.len() { "" } else { "…" };
+    writeln!(
+        out,
+        "{kind}\t{size}\t{compressed}\t{}{suffix}",
+        &name[..end]
+    )
+}
+
+fn zip_listing(file: File, first: usize, out: &mut impl Write) -> io::Result<()> {
+    let mut archive = zip_reader(file)?;
     let total = archive.len();
     let first = first.min(total.saturating_sub(1));
     writeln!(out, "Z\t{first}\t{total}")?;
@@ -95,18 +160,12 @@ pub(super) fn listing(path: &Path, first: usize, out: &mut impl Write) -> io::Re
         } else {
             'f'
         };
-        let name = label(OsStr::new(item.name()));
-        let mut end = name.len().min(768);
-        while !name.is_char_boundary(end) {
-            end -= 1;
-        }
-        let suffix = if end == name.len() { "" } else { "…" };
-        writeln!(
-            out,
-            "{kind}\t{}\t{}\t{}{suffix}",
+        listing_row(
+            kind,
+            OsStr::new(item.name()),
             item.size(),
             item.compressed_size(),
-            &name[..end]
+            out,
         )?;
     }
     Ok(())
@@ -401,13 +460,12 @@ pub(super) fn pack_cli(paths: &[OsString], out: &mut impl Write) -> io::Result<(
     out.write_all(b"\n")
 }
 
-fn entry_path(name: &str) -> io::Result<PathBuf> {
-    let path = Path::new(name);
+fn entry_path(name: &OsStr) -> io::Result<PathBuf> {
     if !portable(name.as_bytes()) || name.len() > MAX_PATH {
         return Err(ErrorKind::InvalidData.into());
     }
     let mut safe = PathBuf::new();
-    for component in path.components() {
+    for component in Path::new(name).components() {
         match component {
             Component::Normal(item) => safe.push(item),
             Component::CurDir => (),
@@ -420,22 +478,185 @@ fn entry_path(name: &str) -> io::Result<PathBuf> {
     Ok(safe)
 }
 
+struct Extraction {
+    root: PathBuf,
+    remaining: u64,
+    links: Vec<(PathBuf, OsString)>,
+    hard_links: Vec<(PathBuf, PathBuf)>,
+    directory_times: Vec<(PathBuf, SystemTime)>,
+}
+
+impl Extraction {
+    fn directory(&mut self, name: &Path, modified: Option<SystemTime>) -> io::Result<()> {
+        let target = self.root.join(name);
+        create_dir_all(&target)?;
+        if let Some(time) = modified {
+            self.directory_times.push((target, time));
+        }
+        Ok(())
+    }
+
+    fn symlink(&mut self, name: &Path, link: OsString) -> io::Result<()> {
+        if name.as_os_str().is_empty() || link.len() > MAX_PATH || !safe_link(name, &link) {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        let target = self.root.join(name);
+        create_dir_all(target.parent().ok_or(ErrorKind::InvalidData)?)?;
+        self.links.push((target, link));
+        Ok(())
+    }
+
+    fn hard_link(&mut self, name: &Path, link: &OsStr) -> io::Result<()> {
+        let link = entry_path(link)?;
+        if name.as_os_str().is_empty() || link.as_os_str().is_empty() {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        let target = self.root.join(name);
+        create_dir_all(target.parent().ok_or(ErrorKind::InvalidData)?)?;
+        self.hard_links.push((target, self.root.join(link)));
+        Ok(())
+    }
+
+    fn file(
+        &mut self,
+        name: &Path,
+        size: u64,
+        mode: u32,
+        modified: Option<SystemTime>,
+        input: impl Read,
+    ) -> io::Result<()> {
+        if name.as_os_str().is_empty() {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        self.remaining = self
+            .remaining
+            .checked_sub(size)
+            .ok_or(ErrorKind::StorageFull)?;
+        let target = self.root.join(name);
+        create_dir_all(target.parent().ok_or(ErrorKind::InvalidData)?)?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode & 0o777)
+            .open(&target)?;
+        if io::copy(&mut input.take(size.saturating_add(1)), &mut file)? != size {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        if let Some(time) = modified {
+            file.set_times(FileTimes::new().set_modified(time))?;
+        }
+        Ok(())
+    }
+
+    fn publish(
+        self,
+        stage: &OwnedFd,
+        dir: &OwnedFd,
+        base: &OsStr,
+        out: &mut impl Write,
+    ) -> io::Result<()> {
+        // 解析封存檔時永遠不經過封存內的符號連結。硬連結也只能指向已寫入的檔案。
+        for (path, source) in &self.hard_links {
+            if !std::fs::symlink_metadata(source)?.is_file() {
+                return Err(ErrorKind::InvalidData.into());
+            }
+            hard_link(source, path)?;
+        }
+        for (path, target) in &self.links {
+            symlink(target, path)?;
+        }
+        for (path, time) in self.directory_times {
+            File::open(path)?.set_times(FileTimes::new().set_modified(time))?;
+        }
+        let mut entries = std::fs::read_dir(&self.root)?;
+        let first = entries.next().transpose()?;
+        if let Some(single) = first.filter(|_| entries.next().is_none()) {
+            let single_path = single.path();
+            let kind = single.file_type()?;
+            if kind.is_file()
+                || (kind.is_dir()
+                    && self.links.iter().all(|(path, target)| {
+                        path.strip_prefix(&single_path)
+                            .is_ok_and(|path| safe_link(path, target))
+                    }))
+            {
+                let name = single.file_name();
+                let mut extension = OsString::new();
+                let base = if kind.is_file() {
+                    let path = Path::new(&name);
+                    if let Some(ext) = path.extension().filter(|ext| ext.len() <= 240) {
+                        extension.push(".");
+                        extension.push(ext);
+                    }
+                    if extension.is_empty() {
+                        &name
+                    } else {
+                        path.file_stem().unwrap_or(&name)
+                    }
+                } else {
+                    &name
+                };
+                return report(
+                    publish(&open_dir(&self.root)?, &name, dir, base, &extension)?,
+                    out,
+                );
+            }
+        }
+        report(
+            publish(stage, OsStr::new("item"), dir, base, OsStr::new(""))?,
+            out,
+        )
+    }
+}
+
+fn unpack_zip(file: File, result: &mut Extraction) -> io::Result<()> {
+    let mut archive = zip_reader(file)?;
+    for i in 0..archive.len() {
+        let mut item = archive.by_index(i).map_err(zip_error)?;
+        let safe = entry_path(OsStr::new(item.name()))?;
+        if item.is_dir() && !item.is_symlink() {
+            result.directory(&safe, unpack_time(item.last_modified()))?;
+        } else if item.is_symlink() {
+            if item.size() > MAX_PATH as u64 {
+                return Err(ErrorKind::FileTooLarge.into());
+            }
+            let mut data = Vec::new();
+            (&mut item)
+                .take(MAX_PATH as u64 + 1)
+                .read_to_end(&mut data)?;
+            if data.len() as u64 != item.size() {
+                return Err(ErrorKind::InvalidData.into());
+            }
+            result.symlink(&safe, OsString::from_vec(data))?;
+        } else {
+            let mode = item.unix_mode().unwrap_or(0o644);
+            if mode & 0o170000 != 0 && mode & 0o170000 != 0o100000 {
+                return Err(ErrorKind::Unsupported.into());
+            }
+            result.file(
+                &safe,
+                item.size(),
+                mode,
+                unpack_time(item.last_modified()),
+                item,
+            )?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn unpack(path: &Path, out: &mut impl Write) -> io::Result<()> {
     let (dir, name) = open_parent(path)?;
-    let base = name.as_bytes();
-    let base = if base.len() > 4 && base[base.len() - 4..].eq_ignore_ascii_case(b".zip") {
-        OsStr::from_bytes(&base[..base.len() - 4])
-    } else {
-        name
-    };
+    let (format, suffix) = format_and_suffix(name).unwrap_or((Format::Zip, name.len()));
+    let base = OsStr::from_bytes(&name.as_bytes()[..if suffix == 0 { name.len() } else { suffix }]);
     let base = if matches!(base.as_bytes(), b"." | b"..") {
         OsStr::new("Archive")
     } else {
         base
     };
-    let mut archive = zip_reader(&dir, name)?;
+    let file = open_archive(&dir, name)?;
     let available = fs::fstatvfs(&dir)?;
-    let mut remaining = if available.f_blocks == 0 || available.f_frsize == 0 {
+    let remaining = if available.f_blocks == 0 || available.f_frsize == 0 {
         u64::MAX
     } else {
         available.f_bavail.saturating_mul(available.f_frsize)
@@ -444,105 +665,20 @@ pub(super) fn unpack(path: &Path, out: &mut impl Write) -> io::Result<()> {
         .prefix(".agenticos-archive-")
         .tempdir_in(fd_path(&dir))?;
     let stage_fd = open_dir(stage.path())?;
-    let root = stage.path().join("item");
-    create_dir(&root)?;
-    let mut links = Vec::new();
-    let mut directory_times = Vec::new();
-    for i in 0..archive.len() {
-        let mut item = archive.by_index(i).map_err(zip_error)?;
-        let safe = entry_path(item.name())?;
-        let target = root.join(&safe);
-        if item.is_dir() && !item.is_symlink() {
-            create_dir_all(&target)?;
-            if let Some(time) = unpack_time(item.last_modified()) {
-                directory_times.push((target, time));
-            }
-            continue;
-        }
-        if safe.as_os_str().is_empty() {
-            return Err(ErrorKind::InvalidData.into());
-        }
-        if item.is_symlink() {
-            if item.size() > MAX_PATH as u64 {
-                return Err(ErrorKind::FileTooLarge.into());
-            }
-            let mut data = Vec::new();
-            (&mut item)
-                .take(MAX_PATH as u64 + 1)
-                .read_to_end(&mut data)?;
-            let value = OsString::from_vec(data);
-            if value.len() as u64 != item.size() || !safe_link(&safe, &value) {
-                return Err(ErrorKind::InvalidData.into());
-            }
-            create_dir_all(target.parent().ok_or(ErrorKind::InvalidData)?)?;
-            links.push((target, value));
-            continue;
-        }
-        let mode = item.unix_mode().unwrap_or(0);
-        if mode & 0o170000 != 0 && mode & 0o170000 != 0o100000 {
-            return Err(ErrorKind::Unsupported.into());
-        }
-        let size = item.size();
-        let modified = unpack_time(item.last_modified());
-        remaining = remaining.checked_sub(size).ok_or(ErrorKind::StorageFull)?;
-        create_dir_all(target.parent().ok_or(ErrorKind::InvalidData)?)?;
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(item.unix_mode().unwrap_or(0o644) & 0o777)
-            .open(&target)?;
-        if io::copy(&mut item.take(size.saturating_add(1)), &mut file)? != size {
-            return Err(ErrorKind::InvalidData.into());
-        }
-        if let Some(time) = modified {
-            file.set_times(FileTimes::new().set_modified(time))?;
-        }
+    let mut result = Extraction {
+        root: stage.path().join("item"),
+        remaining,
+        links: Vec::new(),
+        hard_links: Vec::new(),
+        directory_times: Vec::new(),
+    };
+    create_dir(&result.root)?;
+    match format {
+        Format::Zip => unpack_zip(file, &mut result)?,
+        Format::Tar => tar_format::unpack(file, &mut result)?,
+        Format::TarGzip => tar_format::unpack_gzip(file, &mut result)?,
     }
-    // 先完成一般檔案與目錄；解析壓縮檔時永遠不經過封存內的符號連結。
-    for (path, target) in &links {
-        symlink(target, path)?;
-    }
-    for (path, time) in directory_times {
-        File::open(path)?.set_times(FileTimes::new().set_modified(time))?;
-    }
-    let mut entries = std::fs::read_dir(&root)?;
-    let first = entries.next().transpose()?;
-    if let Some(single) = first.filter(|_| entries.next().is_none()) {
-        let single_path = single.path();
-        let kind = single.file_type()?;
-        if kind.is_file()
-            || (kind.is_dir()
-                && links.iter().all(|(path, target)| {
-                    path.strip_prefix(&single_path)
-                        .is_ok_and(|path| safe_link(path, target))
-                }))
-        {
-            let name = single.file_name();
-            let mut extension = OsString::new();
-            let base = if kind.is_file() {
-                let path = Path::new(&name);
-                if let Some(ext) = path.extension().filter(|ext| ext.len() <= 240) {
-                    extension.push(".");
-                    extension.push(ext);
-                }
-                if extension.is_empty() {
-                    &name
-                } else {
-                    path.file_stem().unwrap_or(&name)
-                }
-            } else {
-                &name
-            };
-            return report(
-                publish(&open_dir(&root)?, &name, &dir, base, &extension)?,
-                out,
-            );
-        }
-    }
-    report(
-        publish(&stage_fd, OsStr::new("item"), &dir, base, OsStr::new(""))?,
-        out,
-    )
+    result.publish(&stage_fd, &dir, base, out)
 }
 
 #[cfg(test)]

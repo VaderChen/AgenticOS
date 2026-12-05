@@ -731,6 +731,63 @@ static void verify_zip_selection(const char *home) {
   puts("檔案管理器多選 ZIP、保留同名檔案、檢視內容和取消均通過。");
 }
 
+static void verify_tar_ui(const char *home) {
+  char projects[PATH_MAX], source[PATH_MAX], path[PATH_MAX];
+  assert(path_in(home,"Projects",projects,sizeof projects));
+  assert(path_in(projects,"TarSource",source,sizeof source) && !mkdir(source,0755));
+  for (int i = 0; i < 35; ++i) {
+    assert(snprintf(path,sizeof path,"%s/項目-%02d.txt",source,i)>0);
+    FILE *item = fopen(path,"w");
+    assert(item && fputs("TAR 測試內容\n",item)>=0 && !fclose(item));
+  }
+  static const char *const names[] = {"來源.TAR","下載.TAR.GZ","套件.TGZ"};
+  for (size_t i = 0; i < sizeof names/sizeof *names; ++i) {
+    assert(path_in(projects,names[i],path,sizeof path));
+    pid_t child = fork();
+    assert(child>=0);
+    if (!child) {
+      execlp("tar","tar",i ? "-czf" : "-cf",path,"-C",projects,"TarSource",(char *)NULL);
+      _exit(127);
+    }
+    int status;
+    assert(waitpid(child,&status,0)==child && WIFEXITED(status) && WEXITSTATUS(status)==0);
+    list(projects,0);
+    finish();
+    render(NULL);
+    select_name(names[i]);
+    assert(files_can_transfer(FILE_ZIP_UNPACK));
+    files_key(i == 1 ? KEY_SPACE : KEY_ENTER,true);
+    finish();
+    assert(files->view==ZIP_CONTENT && !files->notice && files->zip->total==36 && files->zip->count==PAGE);
+    assert(tar_name(files->zip->path) && files->zip->rows[0].kind=='d');
+    render(i == 1 ? getenv("AOS_FILES_TAR_SCREENSHOT") : NULL);
+    files_key(KEY_END,true);
+    finish();
+    assert(files->zip->first+(size_t)files->zip->top==36-(size_t)files->zip->visible);
+    if (i == 1) {
+      files_key(KEY_SPACE,true);
+      assert(files->view==BROWSER && !files->zip);
+      files_key(KEY_ENTER,true);
+      finish();
+      assert(files->view==ZIP_CONTENT && files->zip->total==36);
+    }
+    const struct Window *window = window_get(WIN_FILES);
+    int w = window->w-4, h = window->h-40-FILES_TAB_STRIP;
+    struct ControlRect button = zip_unpack_button(w,h);
+    files_tap(button.x+8,button.y+8,w,h);
+    finish();
+    assert(files->view==BROWSER && files->notice==T_files_zip_extracted);
+    char extracted[PATH_MAX], expected[PATH_MAX];
+    assert(snprintf(extracted,sizeof extracted,"TarSource %zu",i+2)>0);
+    assert(path_in(projects,extracted,expected,sizeof expected) && !strcmp(files->dir,expected));
+    assert(make_path("項目-00.txt",path,sizeof path));
+    FILE *copied = fopen(path,"r");
+    char line[64];
+    assert(copied && fgets(line,sizeof line,copied) && !strcmp(line,"TAR 測試內容\n") && !fclose(copied));
+  }
+  puts("桌面開啟與快速預覽 TAR、TAR.GZ、TGZ，跨頁檢視與解壓縮通過。");
+}
+
 static void open_sidebar_menu(int index, int h) {
   const struct Window *window = window_get(WIN_FILES);
   struct ControlRect position = visible_sidebar_row(index,window->w-4,h);
@@ -3324,6 +3381,10 @@ int main(int argc, char **argv) {
   if (getenv("AOS_ZIP_SMOKE")) {
     verify_zip_ui(home);
     verify_zip_selection(home);
+    return 0;
+  }
+  if (getenv("AOS_TAR_SMOKE")) {
+    verify_tar_ui(home);
     return 0;
   }
   if (getenv("AOS_FILE_COMPARE_SMOKE")) {
