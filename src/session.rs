@@ -55,6 +55,28 @@ struct PlanGuestRead {
     path: String,
     until: Instant,
 }
+#[derive(Clone, Copy)]
+struct CatalogRequest {
+    serial: u32,
+    category: usize,
+    offset: usize,
+    visible: usize,
+}
+
+impl CatalogRequest {
+    fn parse(value: &str) -> Option<Self> {
+        let mut args = value.split('\t');
+        let serial = args.next()?.parse().ok().filter(|serial| *serial != 0)?;
+        let category = args.next()?.parse().ok().filter(|category| *category <= apps::Category::ALL.len())?;
+        let offset = args.next()?.parse().ok()?;
+        let visible = args.next()?.parse().ok().filter(|n| (1..=apps::CATALOG_WINDOW).contains(n))?;
+        if args.next().is_some() {
+            return None;
+        }
+        Some(Self { serial, category, offset, visible })
+    }
+}
+
 const TEMP_LIFETIME: Duration = Duration::from_secs(30 * 60);
 struct TemporaryChat {
     until: Instant,
@@ -143,6 +165,7 @@ pub struct Session {
     game_reply: Option<(u64, u32, std::sync::mpsc::Receiver<Option<i16>>)>,
     dock_snapshot: String,
     page: usize,
+    catalog_request: Option<CatalogRequest>,
     record_until: Option<Instant>,
     simple_recording: bool,
     temporary: Option<TemporaryChat>,
@@ -176,6 +199,7 @@ impl Session {
             game_reply: None,
             dock_snapshot: String::new(),
             page: 0,
+            catalog_request: None,
             record_until: None,
             simple_recording: false,
             temporary: None,
@@ -362,6 +386,22 @@ impl Session {
     fn catalog(&mut self, page: usize) -> Result<()> {
         self.app.clear();
         let d = &self.store.desktop;
+        if let Some(request) = self.catalog_request {
+            use std::fmt::Write as _;
+            let category = request.category.checked_sub(1).map(|i| apps::Category::ALL[i]);
+            let visible = d.apps.iter().filter(|(_, app)| category.is_none_or(|kind| app.manifest.category() == kind));
+            let total = visible.clone().count();
+            let offset = request.offset.min(total.saturating_sub(request.visible));
+            let start = offset.saturating_sub((apps::CATALOG_WINDOW - request.visible) / 2);
+            let mut frame = format!("C\t{}\t{}\t{offset}\t{start}\t{total}\n",
+                                    request.serial, request.category);
+            for (id, app) in visible.skip(start).take(apps::CATALOG_WINDOW) {
+                let name = apps::localized(&app.manifest.name, &d.language);
+                writeln!(frame, "{id}\t{}\t{name}", u8::from(app.installed))?;
+            }
+            self.wire.send(b'f', &frame)?;
+            return self.sync_dock();
+        }
         let pages = d.apps.len().div_ceil(5).max(1);
         self.page = page.min(pages - 1);
         self.wire
@@ -1403,7 +1443,13 @@ impl Session {
                 self.sync_dock()?;
                 result?;
             }
-            b'F' => self.catalog(v.parse().unwrap_or_default())?,
+            b'F' => {
+                self.catalog_request = match v.strip_prefix("C\t") {
+                    Some(query) => Some(CatalogRequest::parse(query).context("invalid_app_catalog")?),
+                    None => None,
+                };
+                self.catalog(v.parse().unwrap_or_default())?;
+            }
             b'I' | b'Z' => {
                 self.store
                     .update(|d| d.install(v, *k == b'I'))

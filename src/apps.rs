@@ -6,6 +6,24 @@ use std::collections::{BTreeMap, BTreeSet};
 
 type Labels = BTreeMap<String, String>;
 pub(crate) const DOCK_APP_LIMIT: usize = 6;
+pub(crate) const CATALOG_WINDOW: usize = 40;
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Category {
+    Productivity,
+    Utilities,
+    Development,
+    Media,
+    Games,
+    Other,
+}
+
+impl Category {
+    pub(crate) const ALL: [Self; 6] = [
+        Self::Productivity, Self::Utilities, Self::Development, Self::Media, Self::Games, Self::Other,
+    ];
+}
 pub fn localized<'a>(labels: &'a BTreeMap<String, String>, language: &str) -> &'a str {
     labels
         .get(language)
@@ -14,6 +32,16 @@ pub fn localized<'a>(labels: &'a BTreeMap<String, String>, language: &str) -> &'
         .unwrap_or_default()
 }
 impl Manifest {
+    pub fn category(&self) -> Category {
+        self.category.unwrap_or(match self.id.as_str() {
+            "studio.notebook" => Category::Productivity,
+            "system.calculator" => Category::Utilities,
+            "system.solid" | "studio.counter" | "samples.system-ai" | "samples.hello-web" => Category::Development,
+            "games.gomoku" | "games.go" | "games.minesweeper" => Category::Games,
+            _ => Category::Other,
+        })
+    }
+
     pub(crate) fn updates_bundled_view(&self, old: &Self) -> Result<bool> {
         let (Some(previous), Some(next)) = (&old.view, &self.view) else {
             return Ok(false);
@@ -74,6 +102,8 @@ pub struct Manifest {
     pub revision: u32,
     pub id: String,
     pub name: Labels,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<Category>,
     pub fields: Vec<Field>,
     pub actions: Vec<Action>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

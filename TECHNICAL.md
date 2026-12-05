@@ -104,7 +104,9 @@ Wi-Fi 設定頁開啟時訂閱 `wpa_supplicant` 的基地台新增、移除與�
 
 原生桌面與 WebView 共用按鈕強調色、選取底色、焦點框、圓角和圓環尺寸。系統的色彩與尺寸定義在 `linux/theme.def`，內建計算機也使用這些設定。Web App 使用一般 HTML 控制項即可取得預設樣式。主要按鈕可加上 `aos-primary`。時間未知的作業可放置 `<progress aria-label="正在載入"></progress>`，有進度數值時則指定 `value` 和 `max`。等待說明應跟隨 App 語言。WebKit 在本機 App 的頂層文件套用樣式，App 可覆寫內容區的外觀。[WebKit 樣式表介面](https://webkitgtk.org/reference/webkit2gtk/2.36.6/webkit2gtk-4.0-WebKitUserContent.html)
 
-「應用程式」收錄五子棋、圍棋和踩地雷。五子棋可選 11×11、13×13、15×15，五顆以上連線獲勝。圍棋可選 9×9、13×13、19×19，支援提子、禁止自殺與重複局面。連續兩次停一手後按面積計分，白棋貼 6.5 目。踩地雷可選 9×9、12×12、16×16，難度決定地雷密度。第一格與周圍安全，可切換標記模式。變更尺寸會開始新局。三款都可用滑鼠、觸控或鍵盤方向鍵和 Enter 操作。[Gomocup 規則](https://gomocup.org/detail-information/) · [圍棋面積與重複局面規則](https://tromp.github.io/go.html)
+「應用程式庫」左側可選生產力、工具程式、開發工具、影音、遊戲、其他，或瀏覽全部應用程式。用 ←／→ 切換分類，↑／↓ 選取應用程式，Enter 安裝或開啟。右側清單支援滾輪、Page Up／Page Down 和自動隱藏的捲軸。匯入、安裝、卸載與固定到 Dock 都沿用目前分類。
+
+「遊戲」收錄五子棋、圍棋和踩地雷。五子棋可選 11×11、13×13、15×15，五顆以上連線獲勝。圍棋可選 9×9、13×13、19×19，支援提子、禁止自殺與重複局面。連續兩次停一手後按面積計分，白棋貼 6.5 目。踩地雷可選 9×9、12×12、16×16，難度決定地雷密度。第一格與周圍安全，可切換標記模式。變更尺寸會開始新局。三款都可用滑鼠、觸控或鍵盤方向鍵和 Enter 操作。[Gomocup 規則](https://gomocup.org/detail-information/) · [圍棋面積與重複局面規則](https://tromp.github.io/go.html)
 
 五子棋和圍棋提供「入門」「進階」與「系統 AI」。系統 AI 模式會把棋盤和合法候選點送到目前設定的供應商。桌面在背景等候數字落點，回覆無效或逾時時改用本機棋力。模型請求不帶工具，也不寫入 Agent 對話紀錄。WebView 使用帶回覆的訊息通道，主機只接受內建棋類與原版 SDK 範例的落子請求。[WebKit 訊息處理介面](https://github.com/WebKit/WebKit/blob/main/Source/WebKit/UIProcess/API/glib/WebKitUserContentManager.h.in)
 
@@ -1071,6 +1073,8 @@ Flatpak 與 AppImage 列入後續階段。這裡的 APK 使用 Alpine 套件格�
 ### 宣告式 App
 
 `.aosapp` 是 UTF-8 JSON。`format: 1` 指檔案結構，正整數 `revision` 則是同一個 App 的發行版號。既有檔案省略版號時視為第 1 版。更新保留安裝狀態與已儲存的欄位資料，有資料的欄位必須沿用原 ID 與型別。卸載後重新安裝也可沿用原資料。範例見 [計數器](apps/counter.aosapp) 與 [記事本](apps/notebook.aosapp)。
+
+套件可宣告 `category`，值為 `productivity`、`utilities`、`development`、`media`、`games` 或 `other`。既有內建套件會使用系統設定的分類，其他未宣告分類的套件會列在「其他」。
 
 | 欄位 | 可用動作 |
 | --- | --- |

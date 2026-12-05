@@ -1238,6 +1238,8 @@ bool linux_window_motion(int x, int y, bool down, int w, int h) {
   const struct Window *monitor = window_get(WIN_MONITOR);
   if (monitor_scroll_motion(y-monitor->y-36,down,focus==WIN_MONITOR,
                             monitor->w-4,monitor->h-40)) return true;
+  const struct Window *apps = window_get(WIN_APPS);
+  if (app_scroll_motion(y-apps->y-36+65,down,apps->w-4+SIDE,apps->h-40+65)) return true;
   return windows_move(x, y, down);
 }
 void linux_window_scroll_hover(int x, int y) {
@@ -1260,7 +1262,7 @@ void linux_window_scroll_hover(int x, int y) {
   }
   if (!desktop_simple()) shell_dock_hover(x,y);
   enum WinId id = window_focus();
-  if (id != WIN_FILES && id != WIN_HARDWARE && id != WIN_MONITOR && id != WIN_TOOL_LOG && id != WIN_PLANS) return;
+  if (id != WIN_FILES && id != WIN_HARDWARE && id != WIN_MONITOR && id != WIN_TOOL_LOG && id != WIN_PLANS && id != WIN_APPS) return;
   const struct Window *p = window_get(id);
   x -= p->x+2;
   y -= p->y+36;
@@ -1268,6 +1270,7 @@ void linux_window_scroll_hover(int x, int y) {
   else if (id == WIN_HARDWARE) hardware_scroll_hover(x,y,p->w-4,p->h-40);
   else if (id == WIN_TOOL_LOG) tool_log_hover(x,y,p->w-4,p->h-40);
   else if (id == WIN_PLANS) plan_evidence_hover(x,y,p->w-4,p->h-40);
+  else if (id == WIN_APPS) app_scroll_hover(x+SIDE,y+65,p->w-4+SIDE,p->h-40+65);
   else monitor_scroll_hover(x,y,p->w-4,p->h-40);
 }
 void linux_window_scroll(int x, int y, int lines) {
@@ -1292,7 +1295,7 @@ void linux_window_scroll(int x, int y, int lines) {
   enum WinId id = window_focus();
   if (id == WIN_TERMINAL) {
     terminal_scroll(false,-lines);
-  } else if (id == WIN_FILES || id == WIN_HARDWARE || id == WIN_MONITOR || id == WIN_TOOL_LOG || id == WIN_PLANS) {
+  } else if (id == WIN_FILES || id == WIN_HARDWARE || id == WIN_MONITOR || id == WIN_TOOL_LOG || id == WIN_PLANS || id == WIN_APPS) {
     const struct Window *p = window_get(id);
     x -= p->x+2;
     y -= p->y+36;
@@ -1308,7 +1311,7 @@ void linux_window_scroll(int x, int y, int lines) {
     }
     else if (id == WIN_PLANS) {
       if (inside(x,y,0,0,p->w-4,p->h-40)) plan_evidence_scroll(lines,p->w-4,p->h-40);
-    }
+    } else if (id == WIN_APPS) app_scroll(x+SIDE,y+65,p->w-4+SIDE,p->h-40+65,lines);
     else monitor_scroll(x,y,p->w-4,p->h-40,lines);
   }
 }
@@ -1800,6 +1803,7 @@ void linux_status_poll(void) {
   plan_evidence_tick(t);
   hardware_scroll_tick(t);
   monitor_scroll_tick(t);
+  app_scroll_tick(t);
   development_poll();
   ota_view_poll(t);
   const struct Window *panel = window_get(WIN_WIFI);

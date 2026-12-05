@@ -111,6 +111,45 @@ fn web_game_uses_the_configured_model_without_creating_a_conversation() -> Resul
 }
 
 #[test]
+fn app_catalog_filters_packages_and_retains_category_after_installing() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    store.seed(std::path::Path::new("."))?;
+    store.update(|desktop| {
+        let mut sample = apps::parse(include_str!("../../apps/notebook.aosapp"))?;
+        assert_eq!(sample.category(), apps::Category::Productivity);
+        sample.category = Some(apps::Category::Media);
+        for index in 0..55 {
+            sample.id = format!("studio.media-{index:02}");
+            desktop.design(sample.clone())?;
+        }
+        Ok(())
+    })?;
+    let (socket, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(3)))?;
+    let mut session = Session::new(
+        store,
+        Api::new()?,
+        Wire::new(socket)?,
+        Box::new(Speech(Default::default())),
+    );
+    session.handle(&Frame(b'F', "C\t1\t4\t80\t6".into()))?;
+    let response = wait_frame(&mut peer, |frame| frame.0 == b'f')?.1;
+    assert!(response.starts_with("C\t1\t4\t49\t32\t55\n"));
+    assert!(response.contains("studio.media-54\t0\t") && !response.contains("games."));
+    session.handle(&Frame(b'F', "C\t2\t5\t0\t6".into()))?;
+    let response = wait_frame(&mut peer, |frame| frame.0 == b'f')?.1;
+    assert!(response.starts_with("C\t2\t5\t0\t0\t3\n"));
+    assert!(response.contains("games.go\t0\t") && !response.contains("studio.media-"));
+    session.handle(&Frame(b'I', "games.go".into()))?;
+    let response = wait_frame(&mut peer, |frame| frame.0 == b'f')?.1;
+    assert!(response.starts_with("C\t2\t5\t0\t0\t3\n") && response.contains("games.go\t1\t"));
+    session.handle(&Frame(b'F', "0".into()))?;
+    assert_eq!(wait_frame(&mut peer, |frame| frame.0 == b'f')?.1, "1/13");
+    Ok(())
+}
+
+#[test]
 fn dock_shortcuts_are_ordered_localized_and_persist_until_unpinned_or_uninstalled() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut store = Store::open(dir.path())?;

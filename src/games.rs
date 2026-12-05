@@ -103,6 +103,7 @@ impl Game {
                 .zip(names)
                 .map(|(locale, name)| (locale.into(), name.into()))
                 .collect(),
+            category: None,
             fields: vec![],
             actions: vec![],
             view: Some(view),

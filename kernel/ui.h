@@ -33,6 +33,12 @@ bool desktop_mode_menu(void);
 void app_draw(int width, int height, const char *status, const char *candidates);
 bool app_click(int x, int y, int width, int height);
 bool app_key(unsigned key);
+#ifdef AGENTICOS_LINUX
+void app_scroll(int x,int y,int w,int h,int lines);
+void app_scroll_hover(int x,int y,int w,int h);
+bool app_scroll_motion(int y,bool down,int w,int h);
+void app_scroll_tick(uint64_t now);
+#endif
 void app_frame(char kind, const char *text);
 void app_catalog(void);
 void app_open_id(const char *id);
