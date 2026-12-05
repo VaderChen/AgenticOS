@@ -294,11 +294,21 @@ static int folder_index(const char *name) {
   return -1;
 }
 
-static void pick_folder(int index, bool disclosure, int w, int h) {
+static struct ControlRect visible_sidebar_row(int index, int w, int h) {
   struct ListView rows = folder_rows(h);
-  int row = index+tree_start()-workspace.tree_top;
+  int row = index-workspace.tree_top;
+  if (row < 0 || row >= rows.rows) {
+    int lines = row < 0 ? row : row-rows.rows+1;
+    files_scroll_at(rows.area.x+8,rows.area.y+8,w,h,lines);
+    row = index-workspace.tree_top;
+  }
   assert(index >= 0 && row >= 0 && row < rows.rows);
-  struct ControlRect r = list_view_row(rows,row);
+  return list_view_row(rows,row);
+}
+
+static void pick_folder(int index, bool disclosure, int w, int h) {
+  assert(index >= 0);
+  struct ControlRect r = visible_sidebar_row(index+tree_start(),w,h);
   int x = r.x+tree_view_indent(r,workspace.tree[index].depth)+(disclosure ? 10 : 56);
   files_tap(x,r.y+ROW/2,w,h);
 }
@@ -624,11 +634,8 @@ static void verify_zip_ui(const char *home) {
 }
 
 static void open_sidebar_menu(int index, int h) {
-  struct ListView list = folder_rows(h);
-  int row = index-workspace.tree_top;
-  assert(index >= 0 && row >= 0 && row < list.rows);
-  struct ControlRect position = list_view_row(list,row);
   const struct Window *window = window_get(WIN_FILES);
+  struct ControlRect position = visible_sidebar_row(index,window->w-4,h);
   linux_pointer(window->x+2+position.x+55,
                 LINUX_STATUS_HEIGHT+window->y+36+FILES_TAB_STRIP+position.y+12,false,true);
   linux_pointer_context();
@@ -758,6 +765,31 @@ static void verify_tabs_and_folder_menu(const char *home) {
   assert(files->start+(size_t)files->top == location);
 
   int documents = folder_index("Documents");
+  char pending_child[PATH_MAX];
+  assert(snprintf(pending_child,sizeof pending_child,"%s/Documents/背景載入的子目錄",home) > 0);
+  assert(!mkdir(pending_child,0755));
+  assert(files_tab_key(KEY_TAB,true,false) && files == second);
+  folder_toggle(documents);
+  assert(workspace.tree_reader == second);
+  assert(files_tab_key(KEY_TAB,true,false) && files == initial);
+  int downloads = folder_index("Downloads");
+  open_tree_menu(downloads,h);
+  assert(!files_folder_can(FOLDER_TOGGLE));
+  uint64_t tree_deadline = milliseconds()+6000;
+  while (workspace.tree_reader && milliseconds() < tree_deadline) {
+    struct pollfd event = {second->stream,POLLIN,0};
+    poll(&event,1,20);
+    files_poll();
+  }
+  assert(!workspace.tree_reader && folder_index("Downloads") > downloads);
+  assert(strstr(files_folder_path(),"/Downloads") && files_folder_can(FOLDER_REFRESH));
+  choose_tree_action(FOLDER_TOGGLE);
+  finish();
+  assert(workspace.tree[folder_index("Downloads")].expanded && workspace.tree[documents].expanded);
+  folder_toggle(folder_index("Downloads"));
+  folder_toggle(documents);
+  assert(!rmdir(pending_child));
+
   open_tree_menu(documents,h);
   assert(strstr(files_folder_path(),"/Documents") && files_folder_can(FOLDER_COPY_PATH));
   assert(!strcmp(files_folder_label(),"Documents"));

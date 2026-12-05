@@ -164,11 +164,11 @@ static struct {
   char transfer_path[PATH_MAX], transfer_label[NAME * 3];
   char menu_path[PATH_MAX], menu_label[NAME * 3];
   uint64_t transfer_revision, trash_revision, menu_volume;
-  int tree_count, tree_top, menu_index, favorite_count;
+  int tree_count, tree_top, menu_tree_index, favorite_count;
   struct ScrollBarInput tree_scroll;
   enum ListingAPI listing_api;
   bool cut, tree_dirty, tree_show_hidden, menu_protected, menu_shortcut, menu_trash, favorites_checked, favorites_usable;
-} workspace;
+} workspace = {.menu_tree_index=-1};
 static struct {
   struct Volume items[VOLUME_LIMIT];
   int count, watch, stream;
@@ -284,14 +284,25 @@ static void clear_zip(void) {
   files->zip = NULL;
 }
 
-static void tree_remove(int first, int end) {
+static void tree_replace(int first, int end, const struct FolderNode *nodes, int count) {
+  if (workspace.menu_tree_index >= end) {
+    workspace.menu_tree_index += count-(end-first);
+  } else if (workspace.menu_tree_index >= first) {
+    workspace.menu_tree_index = -1;
+    for (int i = 0; i < count; ++i) {
+      if (!nodes[i].path || strcmp(nodes[i].path,workspace.menu_path)) continue;
+      workspace.menu_tree_index = first+i;
+      break;
+    }
+  }
   for (int i = first; i < end; i++) free(workspace.tree[i].path);
-  memmove(workspace.tree+first,workspace.tree+end,(size_t)(workspace.tree_count-end)*sizeof *workspace.tree);
-  workspace.tree_count -= end-first;
+  memmove(workspace.tree+first+count,workspace.tree+end,(size_t)(workspace.tree_count-end)*sizeof *workspace.tree);
+  if (count) memcpy(workspace.tree+first,nodes,(size_t)count*sizeof *nodes);
+  workspace.tree_count += count-(end-first);
 }
 
 static void clear_tree(void) {
-  if (workspace.tree_count) tree_remove(0,workspace.tree_count);
+  if (workspace.tree_count) tree_replace(0,workspace.tree_count,NULL,0);
   free(workspace.tree);
   workspace.tree = NULL;
   workspace.tree_top = 0;
@@ -946,10 +957,7 @@ static unsigned folders_received(const char *offset, char *body) {
     for (int i = 0; i < count; i++) free(nodes[i].path);
     return error;
   }
-  for (int i = first; i < end; i++) free(workspace.tree[i].path);
-  memmove(workspace.tree+first+count,workspace.tree+end,(size_t)(workspace.tree_count-end)*sizeof *workspace.tree);
-  memcpy(workspace.tree+first,nodes,(size_t)count*sizeof *nodes);
-  workspace.tree_count = total;
+  tree_replace(first,end,nodes,count);
   workspace.tree[parent].expanded = true;
   scroll_bar_show(&workspace.tree_scroll,hal.millis());
   return 0;
@@ -2546,7 +2554,7 @@ static void folder_toggle(int index) {
   if (node->expanded) {
     int end = index+1;
     while (end < workspace.tree_count && workspace.tree[end].depth > node->depth) end++;
-    tree_remove(index+1,end);
+    tree_replace(index+1,end,NULL,0);
     node->expanded = false;
     notify(0);
     return;
@@ -2673,6 +2681,7 @@ bool files_selection_tap(int x, int y, int w, int h, bool toggle, bool range) {
 
 bool files_folder_context(int x, int y, int w, int h, int *sidebar_right) {
   workspace.menu_path[0] = 0;
+  workspace.menu_tree_index = -1;
   workspace.menu_shortcut = workspace.menu_trash = false;
   workspace.menu_volume = 0;
   if (!files || files->confirmation || (files->view != BROWSER && files->view != TRASH)) return false;
@@ -2695,7 +2704,6 @@ bool files_folder_context(int x, int y, int w, int h, int *sidebar_right) {
     const struct Favorite *pin = &workspace.favorites[favorite];
     snprintf(workspace.menu_path,sizeof workspace.menu_path,"%s",pin->path);
     snprintf(workspace.menu_label,sizeof workspace.menu_label,"%s",pin->label);
-    workspace.menu_index = favorite;
     workspace.menu_protected = !strcmp(pin->path,"/") || (workspace.home && !strcmp(pin->path,workspace.home));
     workspace.menu_shortcut = true;
     return true;
@@ -2714,15 +2722,14 @@ bool files_folder_context(int x, int y, int w, int h, int *sidebar_right) {
   if (!path || node->next) return false;
   snprintf(workspace.menu_path,sizeof workspace.menu_path,"%s",path);
   snprintf(workspace.menu_label,sizeof workspace.menu_label,"%s",node->title ? tr(node->title) : node->name);
-  workspace.menu_index = index;
+  workspace.menu_tree_index = index;
   workspace.menu_protected = node->title || (workspace.home && !strcmp(path,workspace.home));
   return true;
 }
 
 static const struct FolderNode *folder_menu_node(void) {
-  if (workspace.menu_shortcut || workspace.menu_volume || !*workspace.menu_path ||
-      workspace.menu_index >= workspace.tree_count) return NULL;
-  const struct FolderNode *node = &workspace.tree[workspace.menu_index];
+  if (workspace.menu_tree_index < 0 || workspace.menu_tree_index >= workspace.tree_count) return NULL;
+  const struct FolderNode *node = &workspace.tree[workspace.menu_tree_index];
   const char *path = tree_path(node);
   return path && !node->next && !strcmp(path,workspace.menu_path) ? node : NULL;
 }
@@ -2919,8 +2926,8 @@ void files_folder_action(enum FolderAction action) {
   case FOLDER_PARENT: open_parent(path); break;
   case FOLDER_TERMINAL: terminal_open_directory(path); break;
   case FOLDER_SEARCH: search_form(path,workspace.menu_label); break;
-  case FOLDER_TOGGLE: folder_toggle(workspace.menu_index); break;
-  case FOLDER_REFRESH: folder_load(workspace.menu_index,workspace.menu_index+1,0,true); break;
+  case FOLDER_TOGGLE: folder_toggle(workspace.menu_tree_index); break;
+  case FOLDER_REFRESH: folder_load(workspace.menu_tree_index,workspace.menu_tree_index+1,0,true); break;
   case FOLDER_FAVORITE: change_favorite(path); break;
   case FOLDER_INFO: open_properties(path,workspace.menu_label,false); break;
   case FOLDER_DUPLICATE: case FOLDER_SYMLINK:
