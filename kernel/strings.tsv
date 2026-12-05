@@ -756,6 +756,22 @@ proc_parent	Parent PID	父程序 PID	親 PID	부모 PID
 proc_state	State	狀態	状態	상태
 proc_threads	Threads	執行緒	スレッド	스레드
 proc_rss	Resident memory	常駐記憶體	常駐メモリ	상주 메모리
+proc_memory_resident	Resident (MEM)	常駐記憶體（MEM）	常駐メモリ（MEM）	상주 메모리 (MEM)
+proc_memory_pss	Proportional (PSS)	按比例分攤（PSS）	比例配分（PSS）	비례 배분 (PSS)
+proc_memory_private_clean	Private clean	私有乾淨頁	プライベートのクリーンページ	비공유 클린 페이지
+proc_memory_private_dirty	Private dirty	私有髒頁	プライベートのダーティページ	비공유 더티 페이지
+proc_memory_shared_clean	Shared clean	共享乾淨頁	共有クリーンページ	공유 클린 페이지
+proc_memory_shared_dirty	Shared dirty	共享髒頁	共有ダーティページ	공유 더티 페이지
+proc_memory_anonymous	Anonymous memory	匿名記憶體	匿名メモリ	익명 메모리
+proc_memory_pss_anon	Anonymous PSS	匿名 PSS	匿名 PSS	익명 PSS
+proc_memory_pss_file	File-backed PSS	檔案 PSS	ファイルの PSS	파일 기반 PSS
+proc_memory_pss_shmem	Shared memory PSS	共享記憶體 PSS	共有メモリの PSS	공유 메모리 PSS
+proc_memory_swap	Swap used	已用交換空間	スワップ使用量	스왑 사용량
+proc_memory_swap_pss	Proportional swap	按比例分攤的交換空間	比例配分スワップ	비례 배분 스왑
+proc_memory_private_hugetlb	Private HugeTLB	私有 HugeTLB 頁	プライベート HugeTLB	비공유 HugeTLB
+proc_memory_shared_hugetlb	Shared HugeTLB	共享 HugeTLB 頁	共有 HugeTLB	공유 HugeTLB
+proc_memory_rollup	Kernel totals · smaps_rollup	核心彙總 · smaps_rollup	カーネル集計 · smaps_rollup	커널 집계 · smaps_rollup
+proc_memory_maps	Mapping totals · smaps	逐映射加總 · smaps	マッピングの合計 · smaps	매핑별 합계 · smaps
 proc_virtual	Virtual memory	虛擬記憶體	仮想メモリ	가상 메모리
 proc_time	CPU time	累計 CPU 時間	累積 CPU 時間	누적 CPU 시간
 proc_running	Running	執行中	実行中	실행 중

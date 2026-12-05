@@ -71,7 +71,7 @@ static void select_sleeper(pid_t target,int right,int h) {
   int row;
   while ((row=find_sleeper(target)) < 0 && hal.millis()<deadline) poll_desktop();
   assert(row >= 0 && actions_available && !detail_pid);
-  process_view_scroll_to((size_t)row,h);
+  process_view_scroll_to((size_t)row,right-CONTENT_X,h);
   tap(list_view_row(process_rows(CONTENT_X,right,h),row-first));
   assert(detail_process() && detail_pid == (unsigned)target);
 }

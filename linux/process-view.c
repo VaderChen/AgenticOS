@@ -76,13 +76,35 @@ static struct {
   size_t used;
   char reply[64];
 } action = {.fd=-1};
-enum ResourcePage { RESOURCE_NONE, RESOURCE_FILES, RESOURCE_SOCKETS, RESOURCE_LOCATIONS, RESOURCE_THREADS, RESOURCE_RUNTIME };
+enum ResourcePage {
+  RESOURCE_NONE, RESOURCE_FILES, RESOURCE_SOCKETS, RESOURCE_LOCATIONS, RESOURCE_THREADS,
+  RESOURCE_RUNTIME, RESOURCE_MEMORY, RESOURCE_END
+};
 enum LocationSlot { LOC_EXE, LOC_CWD, LOC_COUNT };
 enum LocationState { LOC_EMPTY, LOC_OK, LOC_UNREACHABLE, LOC_PERMISSION, LOC_UNAVAILABLE, LOC_IO };
 enum LocationAction { LOC_COPY, LOC_OPEN, LOC_ACTIONS };
-enum { LOCATION_HEIGHT = 92, LOCATION_STEP = 100 };
+enum { LOCATION_HEIGHT = 84, LOCATION_STEP = 90 };
 struct ProcessLocation { char *path; enum LocationState state; bool text_path; };
-enum { RESOURCE_ROWS = 256, RESOURCE_TOP = 100, RESOURCE_STEP = 43, RESOURCE_CELL = 400 };
+enum { RESOURCE_ROWS = 256, RESOURCE_TOP = 100, RESOURCE_STEP = 43, RESOURCE_CELL = 400,
+       RESOURCE_TAB_TOP = 52, RESOURCE_TAB_STEP = 42, MEMORY_HEADER = 74 };
+enum MemorySource { MEMORY_NONE, MEMORY_ROLLUP, MEMORY_SMAPS };
+enum { MEMORY_RESIDENT, MEMORY_PSS, MEMORY_DETAILS };
+static const struct { const char *key; unsigned label; } memory_fields[] = {
+  {"mem",T_proc_memory_resident}, {"pss",T_proc_memory_pss},
+  {"private_clean",T_proc_memory_private_clean}, {"private_dirty",T_proc_memory_private_dirty},
+  {"shared_clean",T_proc_memory_shared_clean}, {"shared_dirty",T_proc_memory_shared_dirty},
+  {"anonymous",T_proc_memory_anonymous}, {"pss_anon",T_proc_memory_pss_anon},
+  {"pss_file",T_proc_memory_pss_file}, {"pss_shmem",T_proc_memory_pss_shmem},
+  {"swap",T_proc_memory_swap}, {"swap_pss",T_proc_memory_swap_pss},
+  {"private_hugetlb",T_proc_memory_private_hugetlb}, {"shared_hugetlb",T_proc_memory_shared_hugetlb},
+};
+enum { MEMORY_FIELDS = sizeof memory_fields / sizeof *memory_fields };
+_Static_assert(MEMORY_FIELDS <= 32,"memory field mask");
+struct ProcessMemory {
+  enum MemorySource source;
+  uint32_t present;
+  uint64_t kib[MEMORY_FIELDS];
+};
 struct ResourceRow {
   unsigned id;
   uint64_t thread_start;
@@ -92,7 +114,7 @@ struct ResourceRow {
 };
 static struct {
   enum ResourcePage page, choice;
-  bool available, locations, threads, runtime, queued, ended;
+  bool available, locations, threads, runtime, memory, queued, ended;
   int fd, location_focus;
   pid_t child;
   uint64_t deadline;
@@ -105,6 +127,7 @@ static struct {
   char line[2*PATH_MAX+32];
   struct ResourceRow *rows;
   struct ProcessLocation places[LOC_COUNT];
+  struct ProcessMemory breakdown;
 } resources = {.fd=-1};
 
 static void close_resource_stream(void) {
@@ -128,6 +151,7 @@ static void stop_resources(void) {
   resources.rows = NULL;
   resources.used = resources.count = resources.capacity = resources.first = 0;
   resources.queued = resources.ended = false;
+  resources.breakdown = (struct ProcessMemory){0};
   resources.notice = 0;
   resources.page = resources.choice = RESOURCE_NONE;
   resources.selected = SIZE_MAX;
@@ -173,6 +197,7 @@ void process_view_reset(void) {
   resources.locations = false;
   resources.threads = false;
   resources.runtime = false;
+  resources.memory = false;
   process_view_end_search();
   free_filter_index();
   free_tree_projection();
@@ -244,6 +269,10 @@ bool process_view_append(char *record) {
   }
   if (!strcmp(record,"P\truntime\t1")) {
     resources.runtime = true;
+    return true;
+  }
+  if (!strcmp(record,"P\tmemory\t1")) {
+    resources.memory = true;
     return true;
   }
   if (!strcmp(record,"P\tactions\t1") || !strcmp(record,"P\tactions\t0")) {
@@ -607,13 +636,40 @@ static bool has_resource_tab(enum ResourcePage page) {
   return page == RESOURCE_FILES || page == RESOURCE_SOCKETS ||
          (page == RESOURCE_LOCATIONS && resources.locations) ||
          (page == RESOURCE_THREADS && resources.threads) ||
-         (page == RESOURCE_RUNTIME && resources.runtime);
+         (page == RESOURCE_RUNTIME && resources.runtime) ||
+         (page == RESOURCE_MEMORY && resources.memory);
+}
+
+static const struct { unsigned name, short_name; enum Icon icon; } resource_labels[] = {
+  [RESOURCE_FILES] = {T_proc_resource_files,T_proc_resource_files_short,IC_FILE},
+  [RESOURCE_SOCKETS] = {T_proc_resource_sockets,0,IC_CABLE},
+  [RESOURCE_LOCATIONS] = {T_proc_resource_locations,0,IC_FOLDER},
+  [RESOURCE_THREADS] = {T_proc_threads,0,IC_TREE},
+  [RESOURCE_RUNTIME] = {T_proc_runtime,T_proc_runtime_short,IC_SETTINGS},
+  [RESOURCE_MEMORY] = {T_monitor_memory,0,IC_USAGE},
+};
+struct ResourceTabs { int columns, width, body; };
+
+static struct ResourceTabs resource_tabs(int width) {
+  int count = 0, min_width = 0;
+  for (enum ResourcePage page = RESOURCE_FILES; page < RESOURCE_END; ++page) {
+    if (!has_resource_tab(page)) continue;
+    unsigned caption = resource_labels[page].short_name;
+    int needed = text_width(tr(caption ? caption : resource_labels[page].name))+10;
+    if (min_width < needed) min_width = needed;
+    ++count;
+  }
+  bool wrap = width < count*min_width+8*(count-1);
+  int columns = wrap ? (count+1)/2 : count;
+  int button_width = (width-8*(columns-1))/columns;
+  return (struct ResourceTabs){columns,button_width > 170 ? 170 : button_width,
+                               RESOURCE_TOP+(wrap ? RESOURCE_TAB_STEP : 0)};
 }
 
 static enum ResourcePage adjacent_resource(enum ResourcePage page,bool reverse) {
   do {
-    if (reverse) page = page <= RESOURCE_FILES ? RESOURCE_RUNTIME : page-1;
-    else page = page == RESOURCE_RUNTIME ? RESOURCE_FILES : page+1;
+    if (reverse) page = page <= RESOURCE_FILES ? RESOURCE_END-1 : page-1;
+    else page = page == RESOURCE_END-1 ? RESOURCE_FILES : page+1;
   } while (!has_resource_tab(page));
   return page;
 }
@@ -630,6 +686,7 @@ static void start_resources(void) {
   static char *const modes[] = {
     [RESOURCE_FILES]="files", [RESOURCE_SOCKETS]="sockets",
     [RESOURCE_LOCATIONS]="locations", [RESOURCE_THREADS]="threads", [RESOURCE_RUNTIME]="runtime",
+    [RESOURCE_MEMORY]="memory",
   };
   char *mode = resources.page == RESOURCE_THREADS && resources.runtime ? "threads-stamped" : modes[resources.page];
   char *args[] = {"agenticos-monitor","process-resources",pid,start,mode,"--ui",NULL,NULL,NULL};
@@ -771,12 +828,38 @@ static bool runtime_record(char *line) {
   return append_resource(&row);
 }
 
+static bool memory_record(char *line) {
+  struct ProcessMemory *memory = &resources.breakdown;
+  if (!memory->source) {
+    if (!strcmp(line,"S\tsmaps_rollup")) memory->source = MEMORY_ROLLUP;
+    else if (!strcmp(line,"S\tsmaps")) memory->source = MEMORY_SMAPS;
+    return memory->source != MEMORY_NONE;
+  }
+  if (strncmp(line,"M\t",2)) return false;
+  char *name = line+2, *fields = strchr(name,'\t');
+  if (!fields) return false;
+  *fields++ = 0;
+  const char *value = fields;
+  for (unsigned i = 0; i < MEMORY_FIELDS; ++i) {
+    if (strcmp(memory_fields[i].key,name)) continue;
+    uint32_t bit = UINT32_C(1)<<i;
+    if ((memory->present & bit) || !decimal(&value,'\0',UINT64_MAX,&memory->kib[i])) return false;
+    memory->present |= bit;
+    return true;
+  }
+  return false;
+}
+
 static bool resource_record(char *line) {
   if (resources.ended) return false;
   if (!strncmp(line,"END\t",4)) {
     const char *state = line+4;
     if (resources.page == RESOURCE_LOCATIONS &&
         (strcmp(state,"ok") || !resources.places[LOC_EXE].state || !resources.places[LOC_CWD].state))
+      return false;
+    if (resources.page == RESOURCE_MEMORY &&
+        (strcmp(state,"ok") || !resources.breakdown.source ||
+         !(resources.breakdown.present & (UINT32_C(1)<<MEMORY_RESIDENT))))
       return false;
     if (!strcmp(state,"partial")) resources.notice = resources.page == RESOURCE_RUNTIME ?
                                                    T_proc_runtime_partial : T_proc_resource_partial;
@@ -798,6 +881,7 @@ static bool resource_record(char *line) {
   }
   if (!strncmp(line,"E\t",2)) {
     clear_locations();
+    resources.breakdown = (struct ProcessMemory){0};
     if (!strcmp(line+2,"changed") || !strcmp(line+2,"gone")) {
       resources.count = resources.first = 0;
       bool changed = !strcmp(line+2,"changed");
@@ -809,6 +893,7 @@ static bool resource_record(char *line) {
   }
   if (resources.page == RESOURCE_LOCATIONS) return !strncmp(line,"L\t",2) && location_record(line);
   if (resources.page == RESOURCE_RUNTIME) return runtime_record(line);
+  if (resources.page == RESOURCE_MEMORY) return memory_record(line);
   bool thread = resources.page == RESOURCE_THREADS;
   if (strncmp(line,thread ? "T\t" : "R\t",2) || resources.count >= RESOURCE_ROWS) return false;
   struct ResourceRow row = {0};
@@ -877,7 +962,10 @@ void process_view_poll_resources(void) {
   else if (resources.page != RESOURCE_NONE &&
            (!resources.ended || reaped < 0 || !WIFEXITED(status) || WEXITSTATUS(status))) {
     clear_locations();
+    resources.breakdown = (struct ProcessMemory){0};
     resources.notice = T_monitor_unavailable;
+  } else if (resources.page == RESOURCE_MEMORY && resources.breakdown.source) {
+    resources.count = MEMORY_FIELDS-MEMORY_DETAILS;
   }
   desktop_invalidate();
 }
@@ -1003,7 +1091,9 @@ static struct ListView process_rows(int left, int right, int h) {
   return list_view((struct ControlRect){left,LIST_Y,right-left-24,h-LIST_Y-FOOT},STEP);
 }
 static struct ListView resource_rows(int left,int right,int h) {
-  return list_view((struct ControlRect){left,RESOURCE_TOP,right-left-24,h-RESOURCE_TOP-FOOT},RESOURCE_STEP);
+  int top = resource_tabs(right-left).body;
+  if (resources.page == RESOURCE_MEMORY) top += MEMORY_HEADER;
+  return list_view((struct ControlRect){left,top,right-left-24,h-top-FOOT},RESOURCE_STEP);
 }
 static void clamp_first(int n, int h) {
   first = (int)scroll_step((size_t)first,scroll_last((size_t)n,(size_t)process_rows(0,0,h).rows),0);
@@ -1011,7 +1101,7 @@ static void clamp_first(int n, int h) {
 struct ScrollBar process_view_bar(int x, int right, int h) {
   if (resources.page != RESOURCE_NONE) {
     struct ListView list = resource_rows(x,right,h);
-    return scroll_bar((struct ControlRect){right-22,RESOURCE_TOP,22,list.area.h},
+    return scroll_bar((struct ControlRect){right-22,list.area.y,22,list.area.h},
                       resources.count,(size_t)list.rows,resources.first);
   }
   struct ListView list = process_rows(x,right,h);
@@ -1020,9 +1110,9 @@ struct ScrollBar process_view_bar(int x, int right, int h) {
                     count,(size_t)list.rows,(size_t)first);
 }
 size_t process_view_position(void) { return resources.page != RESOURCE_NONE ? resources.first : (size_t)first; }
-void process_view_scroll_to(size_t position, int h) {
+void process_view_scroll_to(size_t position, int width, int h) {
   if (resources.page != RESOURCE_NONE) {
-    size_t last = scroll_last(resources.count,(size_t)resource_rows(0,0,h).rows);
+    size_t last = scroll_last(resources.count,(size_t)resource_rows(0,width,h).rows);
     resources.first = position < last ? position : last;
   } else if (!detail_pid) {
     size_t last = scroll_last((size_t)visible_processes(),(size_t)process_rows(0,0,h).rows);
@@ -1179,7 +1269,7 @@ static void open_thread_resource(size_t index) {
   resources.return_offset = offset;
 }
 
-static bool thread_resource_key(unsigned key,int h) {
+static bool thread_resource_key(unsigned key,int width,int h) {
   if (!resources.runtime || !resources.count) return false;
   size_t chosen = resources.selected < resources.count ? resources.selected : resources.first;
   if (key == KEY_ENTER || key == KEY_KP_ENTER) {
@@ -1190,7 +1280,7 @@ static bool thread_resource_key(unsigned key,int h) {
   if (resources.selected < resources.count)
     chosen = scroll_step(chosen,resources.count-1,key == KEY_UP ? -1 : 1);
   resources.selected = chosen;
-  int visible = resource_rows(0,0,h).rows;
+  int visible = resource_rows(0,width,h).rows;
   if (chosen < resources.first) resources.first = chosen;
   else if (visible > 0 && chosen-resources.first >= (size_t)visible)
     resources.first = chosen-(size_t)visible+1;
@@ -1198,7 +1288,7 @@ static bool thread_resource_key(unsigned key,int h) {
   return true;
 }
 
-bool process_view_key(unsigned key,bool reverse,int h) {
+bool process_view_key(unsigned key,bool reverse,int width,int h) {
   if (signal_choice < 0) {
     if (resources.page != RESOURCE_NONE) {
       if (key == KEY_TAB || key == KEY_LEFT || key == KEY_RIGHT) {
@@ -1206,7 +1296,7 @@ bool process_view_key(unsigned key,bool reverse,int h) {
           open_resources(adjacent_resource(resources.page,key == KEY_LEFT || (key == KEY_TAB && reverse)));
         return true;
       }
-      if (resources.page == RESOURCE_THREADS) return thread_resource_key(key,h);
+      if (resources.page == RESOURCE_THREADS) return thread_resource_key(key,width,h);
       return resources.page == RESOURCE_LOCATIONS && location_key(key);
     }
     if (!detail_pid && key == KEY_F6) {
@@ -1295,31 +1385,25 @@ static void draw_signal_status(int x,int right,int h,const struct Process *p) {
     label(x+(allowed ? 158 : 0),h-31,tr(action.notice),DIM,1,right);
   }
 }
-static struct ControlRect resource_button(int left,int right,enum ResourcePage page) {
-  int tabs = 2+resources.locations+resources.threads+resources.runtime;
-  int column = 0;
+static struct ControlRect resource_button(int left,struct ResourceTabs tabs,enum ResourcePage page) {
+  int index = 0;
   for (enum ResourcePage before = RESOURCE_FILES; before < page; ++before)
-    if (has_resource_tab(before)) ++column;
-  int width = (right-left-8*(tabs-1))/tabs;
-  if (width > 170) width = 170;
-  return (struct ControlRect){left+column*(width+8),52,width,36};
+    if (has_resource_tab(before)) ++index;
+  return (struct ControlRect){left+(index%tabs.columns)*(tabs.width+8),
+                              RESOURCE_TAB_TOP+(index/tabs.columns)*RESOURCE_TAB_STEP,tabs.width,36};
 }
 
-static void draw_resource_buttons(int x,int right) {
+static void draw_resource_buttons(int x,struct ResourceTabs tabs) {
   enum ResourcePage focused = resources.page != RESOURCE_NONE ? resources.page : resources.choice;
-  static const unsigned names[] = {
-    T_proc_resource_files,T_proc_resource_sockets,T_proc_resource_locations,T_proc_threads,T_proc_runtime
-  };
-  static const enum Icon icons[] = {IC_FILE,IC_CABLE,IC_FOLDER,IC_TREE,IC_SETTINGS};
-  for (enum ResourcePage page = RESOURCE_FILES; page <= RESOURCE_RUNTIME; ++page) {
+  for (enum ResourcePage page = RESOURCE_FILES; page < RESOURCE_END; ++page) {
     if (!has_resource_tab(page)) continue;
-    int i = page-RESOURCE_FILES;
-    struct ControlRect r = resource_button(x,right,page);
-    const char *name = tr(names[i]);
-    if (text_width(name)+36 <= r.w) control_action(r.x,r.y,r.w,icons[i],name,focused == page);
+    struct ControlRect r = resource_button(x,tabs,page);
+    const char *name = tr(resource_labels[page].name);
+    int width = text_width(name);
+    if (width+36 <= r.w) control_action(r.x,r.y,r.w,resource_labels[page].icon,name,focused == page);
     else {
-      if (page == RESOURCE_FILES && text_width(name)+10 > r.w) name = tr(T_proc_resource_files_short);
-      if (page == RESOURCE_RUNTIME && text_width(name)+10 > r.w) name = tr(T_proc_runtime_short);
+      unsigned short_name = resource_labels[page].short_name;
+      if (short_name && width+10 > r.w) name = tr(short_name);
       control_face(r.x,r.y,r.w,r.h,focused == page);
       row_label(r.x+5,r.y,r.w-10,r.h,name,focused == page ? PAPER : INK,1,true);
     }
@@ -1330,7 +1414,7 @@ static struct ControlRect location_button(int x,int right,int focus) {
   int width = (right-x-30)/2;
   if (width > 158) width = 158;
   int col = focus%LOC_ACTIONS == LOC_COPY ? 1 : 0;
-  int y = RESOURCE_TOP+focus/LOC_ACTIONS*LOCATION_STEP+48;
+  int y = resource_tabs(right-x).body+focus/LOC_ACTIONS*LOCATION_STEP+45;
   return (struct ControlRect){right-10-(2-col)*width-(1-col)*8,y,width,36};
 }
 
@@ -1339,9 +1423,10 @@ static void draw_locations(int x,int right,bool busy) {
     [LOC_UNREACHABLE]=T_proc_location_unreachable, [LOC_PERMISSION]=T_files_permission,
     [LOC_UNAVAILABLE]=T_monitor_no_reading, [LOC_IO]=T_monitor_unavailable,
   };
+  int body = resource_tabs(right-x).body;
   for (int i = 0; i < LOC_COUNT; ++i) {
     const struct ProcessLocation *place = &resources.places[i];
-    int top = RESOURCE_TOP+i*LOCATION_STEP;
+    int top = body+i*LOCATION_STEP;
     control_card(x,top,right-x,LOCATION_HEIGHT);
     label(x+12,top+9,tr(i == LOC_EXE ? T_proc_location_exe : T_proc_location_cwd),INK,1,right-12);
     unsigned status = place->state == LOC_EMPTY ? (busy ? T_monitor_loading : T_monitor_no_reading) :
@@ -1358,7 +1443,7 @@ static void draw_locations(int x,int right,bool busy) {
       row_label(x+12,top+26,right-x-24,23,line,INK,1,false);
     }
     if (status)
-      label(x+12,top+(place->path ? 55 : 34),tr(status),DIM,1,
+      label(x+12,top+(place->path ? 52 : 34),tr(status),DIM,1,
             place->text_path ? location_button(x,right,i*LOC_ACTIONS).x-8 : right-12);
     for (int action = 0; action < LOC_ACTIONS; ++action) {
       int focus = i*LOC_ACTIONS+action;
@@ -1459,14 +1544,45 @@ static void draw_runtime(const struct ResourceRow *entry,struct ControlRect row,
   row_label(values+column,row.y,column-8,row.h,runtime_value("",hard),INK,1,false);
 }
 
+static void memory_value(unsigned field,char *value,size_t size) {
+  if (resources.breakdown.present & (UINT32_C(1)<<field))
+    memory_text(value,size,resources.breakdown.kib[field]);
+  else snprintf(value,size,"—");
+}
+
+static void draw_memory_summary(int x,int right,int top) {
+  int width = (right-x-8)/2;
+  for (unsigned field = MEMORY_RESIDENT; field < MEMORY_DETAILS; ++field) {
+    int left = x+(int)field*(width+8);
+    char value[48];
+    memory_value(field,value,sizeof value);
+    control_card(left,top,width,51);
+    detail_cell(left+10,top+7,left+width-8,tr(memory_fields[field].label),value);
+  }
+  unsigned source = resources.breakdown.source == MEMORY_ROLLUP ?
+                    T_proc_memory_rollup : T_proc_memory_maps;
+  label(x+8,top+56,tr(source),DIM,1,right);
+}
+
+static void draw_memory_metric(struct ControlRect row,size_t index) {
+  unsigned field = (unsigned)index+MEMORY_DETAILS;
+  char value[48];
+  memory_value(field,value,sizeof value);
+  int left = row.x+9, values = row.x+row.w*64/100;
+  list_view_row_draw(row,false,index%2 != 0);
+  row_label(left,row.y,values-left-6,row.h,tr(memory_fields[field].label),DIM,1,false);
+  row_label(values,row.y,row.x+row.w-values-8,row.h,value,INK,1,false);
+}
+
 static void draw_resources(int x,int right,int h,const struct Process *p,const struct ScrollBarInput *input) {
   draw_process_title(x,right,p);
-  draw_resource_buttons(x,right);
+  struct ResourceTabs tabs = resource_tabs(right-x);
+  draw_resource_buttons(x,tabs);
   bool busy = resources.child > 0 || resources.queued;
   if (busy) linux_activity(right-26,17,ACCENT);
   else linux_icon(IC_RELOAD,right-26,17,21,ACCENT,0);
   if (!p || !p->state) {
-    label(x,RESOURCE_TOP+7,tr(p ? T_proc_private : T_proc_gone),DIM,1,right);
+    label(x,tabs.body+7,tr(p ? T_proc_private : T_proc_gone),DIM,1,right);
     return;
   }
   if (resources.page == RESOURCE_LOCATIONS) {
@@ -1474,12 +1590,18 @@ static void draw_resources(int x,int right,int h,const struct Process *p,const s
     if (resources.notice) label(x,h-29,tr(resources.notice),DIM,1,right);
     return;
   }
+  if (resources.page == RESOURCE_MEMORY && resources.count)
+    draw_memory_summary(x,right,tabs.body);
   struct ListView list = resource_rows(x,right,h);
-  process_view_scroll_to(resources.first,h);
+  process_view_scroll_to(resources.first,right-x,h);
   for (int i = 0; i < list.rows && resources.first+(size_t)i < resources.count; ++i) {
     size_t index = resources.first+(size_t)i;
-    const struct ResourceRow *entry = &resources.rows[index];
     struct ControlRect row = list_view_row(list,i);
+    if (resources.page == RESOURCE_MEMORY) {
+      draw_memory_metric(row,index);
+      continue;
+    }
+    const struct ResourceRow *entry = &resources.rows[index];
     if (resources.page == RESOURCE_RUNTIME) {
       draw_runtime(entry,row,index);
       continue;
@@ -1501,7 +1623,7 @@ static void draw_resources(int x,int right,int h,const struct Process *p,const s
   }
   scroll_bar_draw(process_view_bar(x,right,h),input);
   if (!resources.count && !resources.notice)
-    label(x,RESOURCE_TOP+7,tr(busy ? T_monitor_loading : T_monitor_no_reading),DIM,1,right);
+    label(x,tabs.body+7,tr(busy ? T_monitor_loading : T_monitor_no_reading),DIM,1,right);
   if (resources.notice)
     label(x,h-29,tr(resources.notice),DIM,1,right);
   else if (resources.count) {
@@ -1521,11 +1643,15 @@ static void draw_process_detail(int x, int right, int h, const struct Process *p
     label(x, 75, tr(p ? T_proc_private : T_proc_gone), DIM, 1, right);
     return;
   }
-  int top = can_inspect(p) ? 102 : 56;
-  if (can_inspect(p)) draw_resource_buttons(x,right);
-  int step = (h - top - 89) / 4;
+  int top = 56;
+  if (can_inspect(p)) {
+    struct ResourceTabs tabs = resource_tabs(right-x);
+    draw_resource_buttons(x,tabs);
+    top = tabs.body+2;
+  }
+  int step = (h - top - 64) / 4;
   if (step > 65) step = 65;
-  if (step < 44) step = 44;
+  if (step < 38) step = 38;
   control_card(x, top, right - x, 4 * step + 12);
   top += 11;
   int left = x + 14, mid = x + (right - x) / 2;
@@ -1661,8 +1787,9 @@ void process_view_tap(int x, int y, int left, int right, int h) {
       }
       return;
     } else if (can_inspect(detail_process())) {
-      for (enum ResourcePage page = RESOURCE_FILES; page <= RESOURCE_RUNTIME; ++page) {
-        if (!has_resource_tab(page) || !control_contains(resource_button(left,right,page),x,y)) continue;
+      struct ResourceTabs tabs = resource_tabs(right-left);
+      for (enum ResourcePage page = RESOURCE_FILES; page < RESOURCE_END; ++page) {
+        if (!has_resource_tab(page) || !control_contains(resource_button(left,tabs,page),x,y)) continue;
         if (resources.page != page || resources.thread) open_resources(page);
         return;
       }

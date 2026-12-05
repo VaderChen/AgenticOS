@@ -665,6 +665,8 @@ Agent 可透過 `cli.host_name_search` 或 `cli.host_text_search` 搜尋指定�
 
 程序詳情的「排程與限制」顯示主執行緒的排程策略、Nice、即時優先序、允許使用的邏輯核心及 I/O 優先序，並逐列顯示整個程序的軟上限和硬上限，例如開啟檔案數、堆疊大小和位址空間。在「執行緒」點一列，或用方向鍵選取後按 Enter，可以查看該 TID 的排程，按 Esc 返回原執行緒。查詢在背景進行，會核對 PID 和 TID 的啟動時間。F5 可重新讀取。[Linux CPU 親和性](https://docs.kernel.org/admin-guide/cgroup-v1/cpusets.html) · [Linux 排程欄位](https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html)
 
+程序詳情的「記憶體」上方並列 MEM 與 PSS，下方列出私有及共享頁、匿名記憶體、PSS 分類、交換空間和 HugeTLB。MEM 是程序的常駐記憶體，PSS 將共享頁按比例分攤。進入分頁或按 F5 時才在背景讀取，並在查詢前後核對 PID 的啟動時間。核心有 `smaps_rollup` 時直接使用彙總，否則加總 `smaps` 的逐映射計數。核心未提供的細項顯示「—」，數值為零時顯示「0 KiB」。[Linux procfs 記憶體欄位](https://docs.kernel.org/filesystems/proc.html#process-specific-subdirectories)
+
 終端機可用 `taskset -pc TID` 查 CPU 親和性，或用 `cat /proc/PID/limits` 查原始限制。需要結構化讀值時，可執行 `agenticos-monitor scheduling PID或TID [START_TICKS] --json` 或 `agenticos-monitor process-limits PID [START_TICKS] --json`。Agent 的 `cli.task_scheduling` 和 `cli.process_limits` 讀取同一資料來源。[util-linux taskset](https://github.com/util-linux/util-linux/blob/master/schedutils/taskset.1.adoc) · [Linux procfs](https://docs.kernel.org/filesystems/proc.html)
 
 「執行位置」會顯示執行檔與工作目錄。可複製路徑，或直接在檔案管理器開啟工作目錄或執行檔所在的資料夾。用方向鍵選取操作後，可按 Enter 或 Ctrl+C。系統從同一個 procfs 程序目錄核對 PID 與啟動時間，並比對本機可見路徑的裝置與 inode。終端機可用 `agenticos-monitor process-locations PID [START_TICKS] [--json]`，Agent 可查找 `cli.process_locations`。JSON 會對無法表示成 UTF-8 的路徑提供原始位元組的十六進位值。[Linux procfs](https://docs.kernel.org/filesystems/proc.html)
@@ -969,7 +971,7 @@ Local_NVidia 的 Linux 6.18.66 實測同一 AMD 客戶端複製成兩個描述�
 
 要追查哪個程式啟動了某個 PID，可問 Agent「查 PID 123 的父程序」，或執行 `agenticos-monitor process-tree 123 ancestors`。把方向改為 `descendants` 可列出子孫程序。每頁最多 32 筆，顯示 PID、父 PID、名稱與深度。加上 `--json` 可取得下一頁游標。每次翻頁都會重新讀取目前可見的程序。
 
-需要知道某個程序實際佔用多少 RAM 時，可問 Agent「分析 PID 123 的記憶體」，或在終端機執行 `agenticos-monitor process-memory 123 --json`。MEM 是常駐頁面總量，PSS 會依各程序共享的比例分攤。報告也會列出核心提供的私有頁、共享頁及交換空間。系統優先讀取核心的 `smaps_rollup`，P10 等較舊核心則逐行加總該程序的 `smaps`。
+可問 Agent「分析 PID 123 的記憶體」，或執行 `agenticos-monitor process-memory 123 --json`，取得與活動監視器「記憶體」分頁相同的 Linux 計數。重複查詢特定程序時，可在 PID 後帶入先前回傳的 `start_ticks`，讓命令在 PID 已重新分配時停止。JSON 中的記憶體單位為 KiB。
 
 要查看同一程序裡哪條執行緒在運作，可問「列出 PID 123 的執行緒」，或執行 `agenticos-monitor threads 123`。每頁最多列出 32 條執行緒，包含 TID、名稱、狀態、累計的使用者與核心 CPU 秒數、最近使用的 CPU 核心，以及系統允許讀取的睡眠等待位置。加上 `--json` 可取得結構化資料。比較兩次查詢中同一 TID 與啟動時間的 CPU 秒數，可找出量測期間正在耗用 CPU 的執行緒。
 

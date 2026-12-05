@@ -1576,10 +1576,10 @@ static size_t monitor_scroll_position(enum MonitorPane pane) {
   if (page == PROCESSES) return process_view_position();
   return (size_t)(io_page() ? io_top : offset);
 }
-static void monitor_scroll_to(enum MonitorPane pane, size_t first, int h) {
+static void monitor_scroll_to(enum MonitorPane pane, size_t first, int w, int h) {
   if (pane == MONITOR_SOURCES_PANE) top_source = (int)first;
   else if (log_view.open) { log_view.follow_latest = false; log_view.top = first; }
-  else if (page == PROCESSES) process_view_scroll_to(first,h);
+  else if (page == PROCESSES) process_view_scroll_to(first,w-15-CONTENT_X,h);
   else if (io_page()) io_top = (int)first;
   else offset = (int)first;
 }
@@ -1596,7 +1596,7 @@ void monitor_scroll(int x, int y, int w, int h, int lines) {
   if (!bar.last) return;
   if (log_view.open && pane == MONITOR_DATA_PANE)
     lines = lines < -32768 ? -655360 : lines > 32768 ? 655360 : lines*20;
-  monitor_scroll_to(pane,scroll_step(monitor_scroll_position(pane),bar.last,lines),h);
+  monitor_scroll_to(pane,scroll_step(monitor_scroll_position(pane),bar.last,lines),w,h);
   scroll_bar_show(&monitor_scroll_input[pane],hal.millis());
   desktop_invalidate();
 }
@@ -1616,7 +1616,7 @@ bool monitor_scroll_motion(int y, bool down, bool focused, int w, int h) {
   }
   size_t goal = monitor_scroll_position(scroll_capture);
   if (scroll_bar_motion(monitor_bar(scroll_capture,w,h),input,y,down,hal.millis(),&goal))
-    monitor_scroll_to(scroll_capture,goal,h);
+    monitor_scroll_to(scroll_capture,goal,w,h);
   if (!down) scroll_capture = MONITOR_NONE;
   return true;
 }
@@ -1627,7 +1627,7 @@ void monitor_scroll_tick(uint64_t now) {
 }
 bool monitor_key(unsigned key, bool down, bool reverse, int w, int h) {
   if (!down || form) return true;
-  if (page == PROCESSES && process_view_key(key,reverse,h)) return true;
+  if (page == PROCESSES && process_view_key(key,reverse,w-15-CONTENT_X,h)) return true;
   if (page == DISKS && !*io_detail && key == KEY_F6) {
     open_storage();
     return true;
@@ -1711,7 +1711,7 @@ bool monitor_key(unsigned key, bool down, bool reverse, int w, int h) {
       size_t first = key == KEY_HOME ? 0 : key == KEY_END ? bar.last :
                      scroll_step(monitor_scroll_position(pane),bar.last,lines);
       if (bar.last) {
-        monitor_scroll_to(pane,first,h);
+        monitor_scroll_to(pane,first,w,h);
         scroll_bar_show(&monitor_scroll_input[pane],hal.millis());
       }
     }
@@ -1895,7 +1895,7 @@ bool monitor_tap(int x, int y, int w, int h) {
     size_t goal = monitor_scroll_position(pane);
     if (scroll_bar_press(monitor_bar(pane,w,h),&monitor_scroll_input[pane],x,y,hal.millis(),&goal)) {
       scroll_capture = pane;
-      monitor_scroll_to(pane,goal,h);
+      monitor_scroll_to(pane,goal,w,h);
       desktop_invalidate();
       return false;
     }

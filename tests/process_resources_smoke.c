@@ -9,6 +9,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <sched.h>
+#include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
@@ -281,8 +282,15 @@ static void verify_narrow_threads(int left) {
     char name[PATH_MAX];
     if (capture) snprintf(name,sizeof name,"%s-%u.ppm",capture,language);
     draw(capture ? name : NULL);
-    struct ControlRect tab = resource_button(left,right,RESOURCE_THREADS);
-    assert(tab.x+tab.w <= right && text_width(tr(T_proc_threads))+10 <= tab.w);
+    struct ResourceTabs tabs = resource_tabs(right-left);
+    for (enum ResourcePage page = RESOURCE_FILES; page < RESOURCE_END; ++page) {
+      unsigned name = resource_labels[page].short_name;
+      if (!name) name = resource_labels[page].name;
+      struct ControlRect button = resource_button(left,tabs,page);
+      assert(button.x+button.w <= right && button.y+button.h <= tabs.body);
+      assert(text_width(tr(name))+10 <= button.w);
+    }
+    struct ControlRect tab = resource_button(left,tabs,RESOURCE_THREADS);
     tap(tab.x+tab.w/2,tab.y+tab.h/2);
     assert(resources.page == RESOURCE_THREADS);
   }
@@ -301,7 +309,8 @@ static void verify_threads(int left,int right) {
     assert(!pthread_create(&pool[i],NULL,worker,&index[i]));
   }
   rendezvous();
-  struct ControlRect tab = resource_button(left,right,RESOURCE_THREADS);
+  struct ResourceTabs tabs = resource_tabs(right-left);
+  struct ControlRect tab = resource_button(left,tabs,RESOURCE_THREADS);
   tap(tab.x+18,tab.y+15);
   assert(resources.page == RESOURCE_THREADS && process_view_resources_pending());
   finish();
@@ -326,7 +335,7 @@ static void verify_threads(int left,int right) {
   draw(NULL);
   const struct Window *window = window_get(WIN_MONITOR);
   int height = window->h-40;
-  process_view_scroll_to(selected,height);
+  process_view_scroll_to(selected,right-left,height);
   struct ListView rows = resource_rows(left,right,height);
   struct ControlRect entry = list_view_row(rows,(int)(selected-resources.first));
   tap(entry.x+16,entry.y+16);
@@ -351,7 +360,7 @@ static void verify_threads(int left,int right) {
   assert(resources.page == RESOURCE_THREADS && resources.selected < resources.count &&
          resources.rows[resources.selected].id == tids[0]);
 
-  struct ControlRect runtime = resource_button(left,right,RESOURCE_RUNTIME);
+  struct ControlRect runtime = resource_button(left,tabs,RESOURCE_RUNTIME);
   tap(runtime.x+8,runtime.y+8);
   finish();
   assert(resources.page == RESOURCE_RUNTIME && !resources.thread && !resources.notice);
@@ -367,7 +376,7 @@ static void verify_threads(int left,int right) {
     size_t row = 0;
     while (row < resources.count && strcmp(resources.rows[row].title,"limits")) ++row;
     assert(row < resources.count);
-    process_view_scroll_to(row,height);
+    process_view_scroll_to(row,right-left,height);
     draw(getenv("AOS_PROC_LIMITS_SCREENSHOT"));
   }
   key(KEY_LEFT);
@@ -401,8 +410,77 @@ static void verify_threads(int left,int right) {
   finish();
 }
 
+static unsigned memory_field(const char *name) {
+  for (unsigned i = 0; i < MEMORY_FIELDS; ++i)
+    if (!strcmp(memory_fields[i].key,name)) return i;
+  assert(!"unknown memory metric");
+  return 0;
+}
+
+static void verify_memory_wire(void) {
+  resources.page = RESOURCE_MEMORY;
+  static const char legacy[] = "S\tsmaps\nM\tmem\t123\nM\tswap\t0\n";
+  assert(resource_bytes(legacy,sizeof legacy-1));
+  assert(resources.breakdown.source == MEMORY_SMAPS && !resources.count);
+  char value[32];
+  memory_value(memory_field("pss_anon"),value,sizeof value);
+  assert(!strcmp(value,"—"));
+  memory_value(memory_field("swap"),value,sizeof value);
+  assert(!strcmp(value,"0 KiB"));
+  assert(!resource_bytes("M\tswap\t5\n",9));
+  assert(!resource_bytes("M\tpss\t-1\n",9));
+  assert(resource_bytes("END\tok\n",7));
+  assert(!resource_bytes("M\tpss\t1\n",8));
+  stop_resources();
+  resources.page = RESOURCE_MEMORY;
+  assert(resource_bytes("S\tsmaps_rollup\n",15));
+  assert(!resource_bytes("END\tok\n",7));
+  stop_resources();
+}
+
+static void verify_memory(int left,int right) {
+  enum { ALLOCATION = 8*1024*1024 };
+  long page_size = sysconf(_SC_PAGESIZE);
+  assert(page_size > 0);
+  volatile unsigned char *pages = mmap(NULL,ALLOCATION,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+  assert(pages != MAP_FAILED);
+  for (size_t offset = 0; offset < ALLOCATION; offset += (size_t)page_size) pages[offset] = 1;
+
+  assert(resources.memory);
+  struct ControlRect tab = resource_button(left,resource_tabs(right-left),RESOURCE_MEMORY);
+  tap(tab.x+tab.w/2,tab.y+tab.h/2);
+  assert(resources.page == RESOURCE_MEMORY && process_view_resources_pending() && !resources.count);
+  finish();
+  assert(!resources.notice && resources.count == MEMORY_FIELDS-MEMORY_DETAILS && !resources.rows);
+  assert(resources.breakdown.source == MEMORY_ROLLUP || resources.breakdown.source == MEMORY_SMAPS);
+  uint64_t mem = resources.breakdown.kib[MEMORY_RESIDENT], pss = resources.breakdown.kib[MEMORY_PSS];
+  unsigned dirty = memory_field("private_dirty");
+  uint64_t private_dirty = resources.breakdown.kib[dirty];
+  assert(mem >= pss && pss >= ALLOCATION/1024 && private_dirty >= ALLOCATION/1024);
+  draw(getenv("AOS_PROC_MEMORY_SCREENSHOT"));
+
+  key(KEY_END);
+  assert(resources.first > 0);
+  key(KEY_HOME);
+  assert(!resources.first);
+  assert(!munmap((void *)pages,ALLOCATION));
+  key(KEY_F5);
+  assert(process_view_resources_pending() && !resources.count);
+  finish();
+  assert(!resources.notice && resources.breakdown.kib[dirty]+ALLOCATION/2048 < private_dirty);
+  key(KEY_TAB);
+  assert(resources.page == RESOURCE_FILES);
+  finish();
+  key(KEY_LEFT);
+  assert(resources.page == RESOURCE_MEMORY);
+  finish();
+  key(KEY_ESCAPE);
+  assert(resources.page == RESOURCE_NONE && detail_pid == (unsigned)getpid() && !resources.breakdown.present);
+}
+
 int main(int argc,char **argv) {
   assert(argc == 2 && getuid() != 0 && linux_font_load("/fonts") >= 2);
+  verify_memory_wire();
   struct rlimit limit;
   assert(!getrlimit(RLIMIT_NOFILE,&limit) && limit.rlim_max >= 512);
   limit.rlim_cur = 512;
@@ -452,7 +530,8 @@ int main(int argc,char **argv) {
   key(KEY_F6);
   verify_process_search(left,right);
   assert(detail_pid == (unsigned)getpid() && detail_process());
-  struct ControlRect files = resource_button(left,right,RESOURCE_FILES);
+  verify_memory(left,right);
+  struct ControlRect files = resource_button(left,resource_tabs(right-left),RESOURCE_FILES);
   tap(files.x+18,files.y+15);
   assert(resources.page == RESOURCE_FILES && process_view_resources_pending());
   finish();
@@ -495,5 +574,5 @@ int main(int argc,char **argv) {
   window_close(WIN_MONITOR);
   assert(!tree.nodes && !tree.collapsed && !tree.enabled);
   assert(!process_view_resources_pending());
-  puts("程序搜尋、系統輸入法、剪貼簿、執行位置、檔案管理器、通訊端、執行緒分批載入、更新、捲動與返回詳情均通過。");
+  puts("程序記憶體、搜尋、系統輸入法、剪貼簿、執行位置、檔案、通訊端、執行緒、更新與捲動均通過。");
 }
