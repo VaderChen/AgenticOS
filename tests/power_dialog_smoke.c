@@ -6,13 +6,15 @@
 #include "../linux/power.c"
 #undef posix_spawn
 #undef getgrnam
+#define SCREEN_IDLE_DIR "."
+#include "../linux/screen-idle.c"
 #include <assert.h>
 
 static uint64_t clock_ms;
 static char command[32];
 static int command_exit;
 static bool closed, blank_ok, vault_closed;
-static unsigned redraws;
+static unsigned redraws, blank_calls;
 static char *administrator;
 static unsigned authorized, log_locks;
 struct group *smoke_group(const char *name) {
@@ -36,7 +38,8 @@ void window_close(enum WinId id) {
     closed = true;
 }
 void window_open(enum WinId id) { assert(id == WIN_POWER_ACTIONS); closed = false; }
-bool linux_set_screen(bool awake) { assert(!awake); return blank_ok; }
+bool linux_set_screen(bool awake) { assert(!awake); ++blank_calls; return blank_ok; }
+bool window_content_visible(enum WinId id) { assert(id == WIN_DISPLAY); return false; }
 int smoke_spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *io,
                 const posix_spawnattr_t *attr, char *const args[], char *const env[]) {
     assert(io && !attr && !strcmp(path,args[0]) && !args[1] && env);
@@ -55,6 +58,45 @@ void input_caret_reset(void) {}
 static void enter(const char *word) {
     while (*word) password_char(*word++);
     screen_guard_key(KEY_ENTER,true);
+}
+static void test_idle(const char *user,const char *password) {
+    char report[80];
+    unsigned initial = blank_calls;
+    screen_idle_start(clock_ms=1000);
+    assert(screen_idle_line(report,sizeof report) && !strcmp(report,"v1\t0\t0\t0\tnone\n"));
+    screen_idle_poll(clock_ms+=60000,false);
+    assert(blank_calls == initial);
+    assert(!screen_idle_set_request("999\t1"));
+    assert(!screen_idle_set_request("1\t1\t0"));
+    assert(screen_idle_set_request("1\t1"));
+    screen_idle_start(clock_ms);
+    assert(screen_idle_line(report,sizeof report) && !strcmp(report,"v1\t1\t1\t0\tnone\n"));
+    assert(screen_idle_wait(clock_ms+59999,80) == 1);
+    screen_idle_poll(clock_ms+=60000,true);
+    assert(blank_calls == initial && !screen_guard_active());
+    screen_idle_poll(clock_ms+=60000,false);
+    screen_idle_activity(clock_ms+=59000);
+    screen_idle_poll(clock_ms+=59999,false);
+    assert(blank_calls == initial && !screen_guard_active());
+    screen_idle_poll(++clock_ms,false);
+    assert(blank_calls == initial+1 && screen_guard_active() && screen_idle_was_automatic());
+    assert(!strcmp(owner,user));
+    screen_idle_woke(++clock_ms);
+    assert(!screen_idle_was_automatic() && screen_guard_active());
+    enter(password);
+    assert(!screen_guard_active());
+
+    FILE *account = fopen(OWNER_FILE,"w");
+    assert(account && fputs("invalid-idle-test-user\n",account) >= 0 && !fclose(account));
+    screen_idle_poll(clock_ms+=60000,false);
+    assert(blank_calls == initial+1 && !screen_guard_active());
+    assert(screen_idle_line(report,sizeof report) && strstr(report,"\tno_account\n"));
+    screen_idle_poll(clock_ms+=120000,false);
+    assert(blank_calls == initial+1);
+    assert(screen_idle_set_request("1\t0"));
+    screen_idle_poll(clock_ms+=60000,false);
+    assert(blank_calls == initial+2 && !screen_guard_active() && screen_idle_was_automatic());
+    assert(!unlink(OWNER_FILE) && !unlink(IDLE_CONFIG));
 }
 int main(int argc,char **argv) {
     assert(argc==2);
@@ -154,8 +196,9 @@ int main(int argc,char **argv) {
     assert(!screen_guard_active() && authorized == 1 && access(LOCK_MARK,F_OK));
     assert(!unlink(OWNER_FILE));
     /* 既有裝置只有一個可登入使用者。 */
-    start_lock(); assert(screen_guard_active() && !strcmp(owner,argv[1]));
+    assert(screen_lock_session() == SCREEN_LOCK_OK && screen_guard_active() && !strcmp(owner,argv[1]));
     enter(pass); assert(!screen_guard_active());
+    test_idle(argv[1],pass);
     assert(!chdir("/") && !rmdir(dir));
-    puts("電源、密碼解鎖、管理員授權與撤銷、取消和重試延遲通過");
+    puts("電源、密碼解鎖、管理員授權、閒置熄屏及鎖定失敗保護通過");
 }

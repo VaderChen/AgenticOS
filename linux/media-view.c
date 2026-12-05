@@ -186,6 +186,10 @@ static void start_installation(void) {
 }
 
 static bool can_fullscreen(void) { return player.status & MEDIA_READY; }
+bool media_view_keep_screen_awake(void) {
+  unsigned mask = MEDIA_READY|MEDIA_PAUSED|MEDIA_ENDED|MEDIA_AUDIO_ONLY;
+  return (player.status & mask) == MEDIA_READY && window_content_visible(WIN_MEDIA);
+}
 static bool visual_idle(void) { return player.status & (MEDIA_PAUSED|MEDIA_ENDED|MEDIA_BUFFERING); }
 static bool cycle_visual_colors(void) { return player.colors && player.visual != MEDIA_WAVEFORM; }
 bool media_view_fullscreen_controls(uint64_t now) {

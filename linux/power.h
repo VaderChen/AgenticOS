@@ -15,6 +15,9 @@ void power_poll(void);
 
 void screen_guard_restore(void);
 bool screen_guard_active(void);
+bool screen_guard_authorizing(void);
+enum ScreenLockResult { SCREEN_LOCK_OK, SCREEN_LOCK_NEEDS_ACCOUNT, SCREEN_LOCK_FAILED };
+enum ScreenLockResult screen_lock_session(void);
 bool screen_guard_authorize(unsigned action, const char *target, void (*run)(void));
 void screen_guard_poll(uint64_t now);
 void screen_guard_draw(int width, int height);

@@ -9,6 +9,7 @@
 #include "../linux/surface.h"
 #include "../linux/screenshot.h"
 #include "../linux/power.h"
+#include "../linux/screen-idle.h"
 #include "../linux/activity.h"
 #include "../linux/font.h"
 #include "../linux/coverage.h"
@@ -1267,6 +1268,7 @@ unsigned desktop_animation_wait(uint64_t now, unsigned idle_ms) {
     idle_ms = activity_wait(now, idle_ms);
     idle_ms = input_caret_wait(now, idle_ms);
     idle_ms = screenshot_wait(now, idle_ms);
+    idle_ms = screen_idle_wait(now, idle_ms);
     if (!orb_at || !orb_visible()) return idle_ms;
     if (now>=orb_at) return 0;
     return orb_at-now<idle_ms ? (unsigned)(orb_at-now) : idle_ms;
@@ -2381,12 +2383,14 @@ void linux_pointer_context(void) {
     if (window_fullscreen_id() != WIN_NONE || pointer_y < LINUX_STATUS_HEIGHT || power_waiting() || screen_guard_active() ||
         *deleting_id || mode_menu || held || screenshot_selecting())
         return;
+    screen_idle_activity(hal.millis());
     if (desktop_conversation_search_allowed() &&
         open_thread_options(thread_row_at(pointer_x,pointer_y-LINUX_STATUS_HEIGHT))) return;
     linux_context_menu(pointer_x, pointer_y - LINUX_STATUS_HEIGHT, width, height);
     dirty = true;
 }
 void linux_pointer_wheel(int lines) {
+    if (lines) screen_idle_activity(hal.millis());
     if (window_fullscreen_id() != WIN_NONE) {
         if (windows_switcher_active()) windows_switcher_scroll(pointer_x,pointer_y,-lines);
         return;
@@ -2439,6 +2443,7 @@ void desktop_release_pointer(void){
 }
 void linux_pointer(int x, int y, bool down, bool show_cursor) {
     bool hover = show_cursor && (!pointer_visible || x != pointer_x || y != pointer_y);
+    if (hover || down) screen_idle_activity(hal.millis());
     if (pointer_visible != show_cursor || hover)
         moved = true;
     pointer_visible = show_cursor;
@@ -2682,6 +2687,7 @@ static void type_input(char c, unsigned scan) {
 }
 void on_key(unsigned scan, bool down) {
 #ifdef AGENTICOS_LINUX
+    if (down) screen_idle_activity(hal.millis());
     if (power_waiting()) return;
     if (screen_guard_active()) { screen_guard_key(scan,down); return; }
     unsigned guard = scan == KEY_LEFT_CTRL ? 1 : scan == KEY_RIGHT_CTRL ? 2 :
@@ -3162,6 +3168,9 @@ static void present_screen(void) {
     else {
         screen_guard_poll(now);
         linux_status_poll();
+        screen_idle_poll(now,recording || screen_guard_authorizing() || screenshot_pending() ||
+                         (!screen_guard_active() && media_view_keep_screen_awake()));
+        if (!linux_screen_awake()) return;
     }
     bool caret_changed = input_caret_tick(now);
     bool animation_only=false;

@@ -21,6 +21,7 @@ void media_view_scroll(int x,int y,int w,int h,int lines);
 void media_view_hover(int x,int y,int w,int h);
 bool media_view_motion(int y,bool down,int w,int h);
 void media_view_tick(uint64_t now);
+bool media_view_keep_screen_awake(void);
 bool media_view_key(unsigned key,bool down,bool control);
 char *media_view_editor(void);
 bool media_view_focus_input(int x,int y,int w);

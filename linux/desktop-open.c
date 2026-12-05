@@ -7,6 +7,7 @@
 #include "media-view.h"
 #include "notification-view.h"
 #include "screenshot.h"
+#include "screen-idle.h"
 #include "shell-menu.h"
 #include "terminal.h"
 #include "text-editor.h"
@@ -125,6 +126,13 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
       } else if (count == 0 && can_dispatch && received == 1 && request[0] == 'n') {
         char payload[80] = {0};
         size_t length = notification_focus_line(payload+1,sizeof payload-1);
+        if (length) send_reply(payload,length+1);
+        else reply(4);
+      } else if (count == 0 && can_dispatch && received && received < sizeof request && request[0] == 'e') {
+        char payload[80] = {0};
+        request[received] = 0;
+        bool valid = received == 1 || (!memchr(request+1,0,received-1) && screen_idle_set_request(request+1));
+        size_t length = valid ? screen_idle_line(payload+1,sizeof payload-1) : 0;
         if (length) send_reply(payload,length+1);
         else reply(4);
       } else if (count == 0 && can_dispatch && request[0] == 's' &&

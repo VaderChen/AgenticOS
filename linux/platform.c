@@ -24,6 +24,7 @@
 #include "file-picker.h"
 #include "text-editor.h"
 #include "power.h"
+#include "screen-idle.h"
 #include "webview/client.h"
 #include "app-document.h"
 #include "terminal.h"
@@ -73,7 +74,7 @@ struct DesktopInput {
   ino_t inode;
   struct input_absinfo ax, ay;
   bool down, context_pending, absolute, multitouch, show_cursor, updated, valid_x, valid_y, power_key;
-  bool readable, keys[128];
+  bool readable, discard_wake_report, keys[128];
 };
 static struct DesktopInput inputs[32];
 static unsigned input_count;
@@ -290,6 +291,10 @@ static void poll_inputs(void) {
     while ((bytes = read(inputs[i].fd, batch, sizeof batch)) > 0)
       for (unsigned j = 0; j < (size_t)bytes / sizeof *batch; j++) {
         struct input_event e = batch[j];
+        if (inputs[i].discard_wake_report) {
+          if (e.type == EV_SYN && e.code == SYN_REPORT) inputs[i].discard_wake_report = false;
+          continue;
+        }
         if(e.type==EV_KEY){
           if(e.code==KEY_POWER || e.code==KEY_SLEEP || e.code==KEY_WAKEUP){
             if(e.code==KEY_POWER){
@@ -300,6 +305,7 @@ static void poll_inputs(void) {
           }
           if(e.code==KEY_VOLUMEUP||e.code==KEY_VOLUMEDOWN||e.code==KEY_MUTE){
             if(e.value==1 || (e.value==2 && e.code!=KEY_MUTE)){
+              if (screen_awake) screen_idle_activity(now());
               if(e.code==KEY_MUTE)linux_volume_mute();
               else linux_volume_step(e.code==KEY_VOLUMEUP?1:-1);
               linux_volume_feedback();
@@ -308,8 +314,13 @@ static void poll_inputs(void) {
           }
         }
         if(!screen_awake){
-          /* 實體鍵盤也可能宣告 KEY_POWER。一般按鍵與滑鼠按下仍可喚醒桌面。 */
-          if(e.type==EV_KEY && e.value==1)linux_set_screen(true);
+          /* 自動熄屏可由滑鼠移動或觸控喚醒。喚醒事件不送進原先的視窗。 */
+          bool auto_wake = screen_idle_was_automatic() &&
+            ((e.type == EV_REL && e.value && (e.code == REL_X || e.code == REL_Y || e.code == REL_WHEEL)) ||
+             (e.type == EV_ABS && ((e.code == ABS_MT_TRACKING_ID && e.value >= 0) ||
+              (inputs[i].show_cursor && (e.code == ABS_X || e.code == ABS_Y)))));
+          if (((e.type == EV_KEY && e.value == 1) || auto_wake) && linux_set_screen(true))
+            inputs[i].discard_wake_report = true;
           continue;
         }
         if (e.type == EV_ABS) {
@@ -872,7 +883,7 @@ bool linux_set_screen(bool awake) {
     previous = (struct DamageHistory){0};
     pending_edges.count = 0;
   }
-  if(awake){force_present=true;desktop_release_pointer();desktop_invalidate();}
+  if(awake){screen_idle_woke(now());force_present=true;desktop_release_pointer();desktop_invalidate();}
   for(unsigned i=0;i<input_count;i++){
     inputs[i].down=inputs[i].updated=inputs[i].valid_x=inputs[i].valid_y=false;
     inputs[i].dx=inputs[i].dy=0;
@@ -1271,6 +1282,7 @@ int main(int argc, char **argv) {
   if (started_player)
     pthread_join(player, NULL);
   screen_guard_restore();
+  screen_idle_start(now());
   desktop_open_start();
   desktop(&screen);
 }

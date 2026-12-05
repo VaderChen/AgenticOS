@@ -297,6 +297,68 @@ fn parse_display_status(text: &str) -> anyhow::Result<DisplayStatus<'_>> {
     })
 }
 
+#[derive(Serialize)]
+struct IdleDisplay<'a> {
+    timeout_minutes: Option<u32>,
+    lock_on_timeout: bool,
+    inhibited: bool,
+    last_error: Option<&'a str>,
+}
+
+fn parse_idle_display(text: &str) -> anyhow::Result<IdleDisplay<'_>> {
+    use anyhow::{Context, ensure};
+    let mut fields = text.strip_suffix('\n').context("閒置設定回覆未完整")?.split('\t');
+    let (Some("v1"), Some(minutes), Some(lock), Some(inhibited), Some(error), None) =
+        (fields.next(), fields.next(), fields.next(), fields.next(), fields.next(), fields.next())
+    else { anyhow::bail!("閒置設定回覆格式不符"); };
+    ensure!(matches!(minutes,"0" | "1" | "5" | "10" | "15" | "30") &&
+        matches!(lock,"0" | "1") && matches!(inhibited,"0" | "1") &&
+        matches!(error,"none" | "no_account" | "lock_failed" | "blank_failed"), "閒置設定回覆無效");
+    Ok(IdleDisplay {
+        timeout_minutes: if minutes == "0" { None } else { Some(minutes.parse()?) },
+        lock_on_timeout: lock == "1", inhibited: inhibited == "1",
+        last_error: (error != "none").then_some(error),
+    })
+}
+
+pub(super) fn screen_idle(args: &[String]) -> anyhow::Result<()> {
+    use anyhow::{Context, ensure};
+    const USAGE: &str = "用法  agenticos --screen-idle [--json | set off|1|5|10|15|30 [--lock]]";
+    let request = match args {
+        [] => String::new(),
+        [flag] if flag == "--json" => String::new(),
+        [flag] if flag == "--help" => { println!("{USAGE}"); return Ok(()); }
+        [op, minutes, rest @ ..] if op == "set" && (rest.is_empty() || rest == ["--lock"]) => {
+            ensure!(matches!(minutes.as_str(),"off" | "1" | "5" | "10" | "15" | "30"),"{USAGE}");
+            format!("{}\t{}",if minutes == "off" {"0"} else {minutes},u8::from(!rest.is_empty()))
+        }
+        _ => anyhow::bail!("{USAGE}"),
+    };
+    let mut channel = desktop_channel(b'e', request.as_bytes()).map_err(|(_, error)| anyhow::Error::msg(error))?;
+    let mut reply = [0u8;1];
+    channel.read_exact(&mut reply).context("桌面尚未回報閒置設定")?;
+    ensure!(reply[0] == 0,"桌面無法讀取或確認閒置設定");
+    let mut text = String::new();
+    channel.take(81).read_to_string(&mut text)?;
+    ensure!(text.len() <= 80,"閒置設定超出回覆上限");
+    let status = parse_idle_display(&text)?;
+    if args == ["--json"] {
+        println!("{}",serde_json::to_string(&status)?);
+    } else {
+        let timeout = status.timeout_minutes.map_or_else(|| "永不".into(),|n| format!("{n} 分鐘"));
+        println!("閒置熄屏\t{timeout}\n自動鎖定\t{}",if status.lock_on_timeout {"開啟"} else {"關閉"});
+        if status.inhibited { println!("閒置計時已暫停"); }
+        if let Some(error) = status.last_error {
+            println!("最近的錯誤\t{}",match error {
+                "no_account" => "缺少可解鎖的本機帳號",
+                "lock_failed" => "無法鎖定螢幕",
+                _ => "無法關閉螢幕",
+            });
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn display_info(json: bool) -> anyhow::Result<()> {
     use anyhow::{Context, ensure};
     let mut channel = desktop_channel(b'i', &[]).map_err(|(_, error)| anyhow::Error::msg(error))?;

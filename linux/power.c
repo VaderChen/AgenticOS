@@ -121,6 +121,7 @@ void screen_guard_restore(void) {
     clear_input();
 }
 bool screen_guard_active(void) { return locked || authorization.run; }
+bool screen_guard_authorizing(void) { return authorization.run != NULL; }
 bool screen_guard_authorize(unsigned action,const char *target,void (*run)(void)) {
     if (!run || geteuid() || screen_guard_active() || power_waiting() ||
         !resolve_owner() || !owner_is_admin()) return false;
@@ -144,17 +145,18 @@ void screen_guard_poll(uint64_t now) {
         desktop_invalidate();
     }
 }
-static void start_lock(void) {
-    failed=false; hint=0;
-    if (!resolve_owner()) { failed=true; hint=T_lock_need_account; return; }
+enum ScreenLockResult screen_lock_session(void) {
+    if (locked) return SCREEN_LOCK_OK;
+    if (authorization.run) return SCREEN_LOCK_FAILED;
+    if (!resolve_owner()) return SCREEN_LOCK_NEEDS_ACCOUNT;
     char tmp[]=SCREEN_ACCOUNT_DIR "/.lock.XXXXXX";
     int fd=mkstemp(tmp);
-    if (fd<0) { failed=true; return; }
+    if (fd<0) return SCREEN_LOCK_FAILED;
     bool ok=dprintf(fd,"user=%s\n",owner)>0 && fsync(fd)==0;
     if (close(fd)) ok=false;
     if (ok) ok=link(tmp,LOCK_MARK)==0 || errno==EEXIST;
     unlink(tmp);
-    if (!ok) { failed=true; return; }
+    if (!ok) return SCREEN_LOCK_FAILED;
     int dir=open(SCREEN_ACCOUNT_DIR,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
     if (dir>=0) { fsync(dir); close(dir); }
     screen_guard_restore();
@@ -163,6 +165,7 @@ static void start_lock(void) {
         window_close(WIN_VAULT);
         window_close(WIN_POWER_ACTIONS);
     }
+    return locked ? SCREEN_LOCK_OK : SCREEN_LOCK_FAILED;
 }
 static void unlock(void) {
     if (!screen_guard_active() || hal.millis()<retry_at) return;
@@ -288,7 +291,11 @@ void power_restart(void) {
 static void activate(enum Action action) {
     if (power_waiting()) return;
     failed = false; hint=0;
-    if (action == LOCK) start_lock();
+    if (action == LOCK) {
+        enum ScreenLockResult result = screen_lock_session();
+        failed = result != SCREEN_LOCK_OK;
+        if (result == SCREEN_LOCK_NEEDS_ACCOUNT) hint = T_lock_need_account;
+    }
     else if (action == DISPLAY_OFF) {
         if (linux_set_screen(false)) window_close(WIN_POWER_ACTIONS);
         else failed = true;

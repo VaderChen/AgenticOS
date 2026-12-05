@@ -1,0 +1,67 @@
+/* 操作原生螢幕設定，並提供實際桌面 socket 給 CLI 查詢。 */
+#include "window_occlusion_raster.c"
+#include "../linux/desktop-open.h"
+#include <poll.h>
+#include <stdio.h>
+#include <unistd.h>
+
+enum { WIDTH = 960, HEIGHT = 600 };
+static uint32_t panel[WIDTH*HEIGHT], pixels[WIDTH*HEIGHT];
+
+static void render(const char *path) {
+    occlusion_begin(panel,WIDTH,HEIGHT);
+    occlusion_draw_scene();
+    occlusion_finish(pixels);
+    if (!path) return;
+    FILE *out = fopen(path,"wb");
+    assert(out);
+    fprintf(out,"P6\n%d %d\n255\n",WIDTH,HEIGHT);
+    for (size_t i = 0; i < WIDTH*HEIGHT; ++i) {
+        fputc(pixels[i]>>16&255,out);
+        fputc(pixels[i]>>8&255,out);
+        fputc(pixels[i]&255,out);
+    }
+    assert(!fclose(out));
+}
+
+static void tap(int x,int y) {
+    const struct Window *window = window_get(WIN_DISPLAY);
+    x += window->x+2;
+    y += window->y+36+LINUX_STATUS_HEIGHT;
+    linux_pointer(x,y,false,true);
+    linux_pointer(x,y,true,true);
+    linux_pointer(x,y,false,true);
+}
+
+int main(int argc,char **argv) {
+    assert(argc == 2 && linux_font_load("/fonts") >= 2);
+    screen_idle_start(hal.millis());
+    desktop_set_language(1);
+    render(NULL);
+    if (window_get(WIN_WIFI)->open) window_close(WIN_WIFI);
+    linux_open_panel(WIN_DISPLAY);
+    tap(window_get(WIN_DISPLAY)->w-50,100);
+    tap(60,167);
+    tap(72,213);
+    char status[80];
+    assert(screen_idle_line(status,sizeof status) && !strcmp(status,"v1\t10\t1\t0\tnone\n"));
+    for (unsigned lang = 0; lang < UI_LANGUAGE_COUNT; ++lang) {
+        desktop_set_language(lang);
+        assert(text_width(tr(T_screen_idle_lock))+36 < window_get(WIN_DISPLAY)->w-48);
+        render(NULL);
+    }
+    desktop_set_language(1);
+    render(argv[1]);
+    desktop_open_start();
+    FILE *ready = fopen("/tmp/idle-ready","w");
+    assert(ready && !fclose(ready));
+    uint64_t end = hal.millis()+12000;
+    while (hal.millis() < end && access("/tmp/idle-done",F_OK)) {
+        struct pollfd waiters[DESKTOP_OPEN_FDS];
+        desktop_open_waiters(waiters);
+        poll(waiters,DESKTOP_OPEN_FDS,20);
+        desktop_open_poll(waiters,hal.millis(),true);
+    }
+    assert(!access("/tmp/idle-done",F_OK));
+    puts("Screen idle settings panel and desktop socket passed.");
+}

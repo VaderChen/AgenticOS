@@ -386,6 +386,19 @@ display_vulkan_unknown	Vulkan · Unknown device type	Vulkan · 裝置類型未�
 display_graphics_starting	Starting Vulkan…	正在啟動 Vulkan…	Vulkan を起動中…	Vulkan 시작 중…
 display_graphics_retry	Waiting to reconnect Vulkan	等待重新連線 Vulkan	Vulkan の再接続を待機中	Vulkan 재연결 대기 중
 display_previous_frame	Last composition	上次畫面合成	前回の合成	최근 합성
+screen_idle_settings	Idle settings	閒置設定	アイドル設定	유휴 설정
+screen_idle_title	Turn off display when idle	閒置後關閉螢幕	アイドル時に画面を消す	유휴 시 화면 끄기
+screen_idle_never	Never	永不	しない	안 함
+screen_idle_1	1 min	1 分鐘	1 分	1분
+screen_idle_5	5 min	5 分鐘	5 分	5분
+screen_idle_10	10 min	10 分鐘	10 分	10분
+screen_idle_15	15 min	15 分鐘	15 分	15분
+screen_idle_30	30 min	30 分鐘	30 分	30분
+screen_idle_lock	Lock when the timer turns off the display	自動熄屏時鎖定螢幕	自動消灯時に画面をロック	자동으로 화면을 끌 때 잠금
+screen_idle_wait	The idle timer is paused.	閒置計時已暫停。	アイドルタイマーを一時停止しています。	유휴 타이머가 일시 정지되었습니다.
+screen_idle_lock_failed	Screen lock failed. The display stayed on.	無法鎖定螢幕，畫面保持開啟。	画面をロックできませんでした。画面は点灯したままです。	화면을 잠글 수 없어 켜진 상태를 유지했습니다.
+screen_idle_blank_failed	Could not turn off the display.	無法關閉螢幕。	画面を消せませんでした。	화면을 끌 수 없습니다.
+screen_idle_save_failed	Could not confirm the idle settings were saved.	未能確認閒置設定已儲存。	アイドル設定の保存を確認できませんでした。	유휴 설정이 저장되었는지 확인할 수 없습니다.
 screen_off	Turn display off	關閉螢幕	画面を消す	화면 끄기
 wake_key	Press the power button to wake.	短按電源鍵即可喚醒。	電源ボタンで復帰します。	전원 버튼을 눌러 깨우세요.
 wake_input	Tap the screen or press a key to wake.	輕觸螢幕或按鍵即可喚醒。	画面をタップするかキーを押すと復帰します。	화면을 터치하거나 키를 눌러 깨우세요.

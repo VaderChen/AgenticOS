@@ -159,6 +159,9 @@ fn aliases(name: &str) -> &'static str {
         "notification_mode" => {
             "勿擾狀態 勿擾模式 勿擾到期 通知免打擾 桌面通知 do not disturb notification focus state silence notifications 通知停止 방해 금지"
         }
+        "screen_idle" => {
+            "閒置熄屏 螢幕閒置 螢幕逾時 自動鎖定 關閉螢幕等待時間 idle screen timeout lock screen display power タイムアウト 유휴 화면"
+        }
         "app_package_info" => {
             "aosapp app-info 套件檢視 套件資訊 套件版次 套件版本 套件分類 驗證套件 檢查應用程式套件 application package manifest metadata アプリパッケージ 앱패키지"
         }
@@ -786,10 +789,15 @@ mod tests {
         let catalog = [
             Tool::new("cli", "notification_mode", "Read the desktop Do Not Disturb status", &[]),
             Tool::new("cli", "desktop_display", "Read the desktop display status", &[]),
+            Tool::new("cli", "screen_idle", "Read the idle display timeout and auto-lock status", &[]),
         ];
         for query in ["查目前的勿擾狀態", "when does do not disturb end", "cli.notification_mode"] {
             let found = search(&catalog, query, 1, |_| true);
             assert_eq!(found.first().map(|tool| tool.name()), Some("notification_mode"), "{query}");
+        }
+        for query in ["查閒置熄屏與自動鎖定設定", "what is the screen idle timeout", "cli.screen_idle"] {
+            let found = search(&catalog, query, 1, |_| true);
+            assert_eq!(found.first().map(|tool| tool.name()), Some("screen_idle"), "{query}");
         }
     }
 

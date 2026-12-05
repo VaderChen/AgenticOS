@@ -6,6 +6,7 @@
 #include "collection.h"
 #include "controls.h"
 #include "power.h"
+#include "screen-idle.h"
 #include "input-text.h"
 #include "strings.h"
 #include "app-view.h"
@@ -180,6 +181,7 @@ static int netpage;
 static bool first_wifi;
 static int nnet;
 static int display_brightness = -1, brightness_offset = -1, pending_brightness = -1;
+static bool display_idle_options;
 static int speech_rate = 100, speech_offset = -1;
 static unsigned long usage[3];
 
@@ -576,8 +578,10 @@ void linux_open_panel(enum WinId id) {
   if (id == WIN_USAGE) {
     usage_request(desktop_conversation_draft());
   }
-  if (id == WIN_DISPLAY)
+  if (id == WIN_DISPLAY) {
+    if (!window_get(id)->open) display_idle_options = false;
     display_brightness = linux_brightness();
+  }
   window_open(id);
 }
 static bool option_panel(enum WinId id) {
@@ -896,8 +900,10 @@ static void window_content(enum WinId id, int w, int h) {
     rounded(knob-8,55,16,16,8,ACCENT);
     label(16,103,tr(T_volume_hint),DIM,1,w-12);
   } else if(id==WIN_DISPLAY){
+    if (display_idle_options) { screen_idle_panel_draw(w); return; }
     draw_brightness(w);
-    boxed(16, SCREEN_OFF_Y, w - 32, SCREEN_OFF_HEIGHT, tr(T_screen_off), false);
+    boxed(16,SCREEN_OFF_Y,w/2-20,SCREEN_OFF_HEIGHT,tr(T_screen_off),false);
+    boxed(w/2+4,SCREEN_OFF_Y,w-w/2-20,SCREEN_OFF_HEIGHT,tr(T_screen_idle_settings),false);
     label(16, 132, tr(linux_has_power_key() ? T_wake_key : T_wake_input), DIM, 1, w - 12);
     display_info_draw(w,160);
   } else if (id == WIN_POWER) {
@@ -1090,11 +1096,18 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
     }
     desktop_invalidate();
   } else if(id==WIN_DISPLAY){
-    if (display_brightness >= 0 && inside(x, y, 12, BRIGHTNESS_Y - 22, w - 24, 44)) {
+    if (display_idle_options) {
+      display_idle_options = screen_idle_panel_tap(x,y,w);
+      desktop_invalidate();
+    } else if (display_brightness >= 0 && inside(x, y, 12, BRIGHTNESS_Y - 22, w - 24, 44)) {
       drag_brightness_to(x, w);
-    } else if (inside(x, y, 16, SCREEN_OFF_Y, w - 32, SCREEN_OFF_HEIGHT)) {
+    } else if (inside(x,y,16,SCREEN_OFF_Y,w/2-20,SCREEN_OFF_HEIGHT)) {
       window_close(WIN_DISPLAY);
       linux_set_screen(false);
+    } else if (inside(x,y,w/2+4,SCREEN_OFF_Y,w-w/2-20,SCREEN_OFF_HEIGHT)) {
+      display_idle_options = true;
+      screen_idle_panel_open();
+      desktop_invalidate();
     }
   } else if (id == WIN_POWER) {
     if (inside(x,y,16,h-45,w-32,36)) monitor_open_battery();
@@ -2199,6 +2212,18 @@ bool linux_surface_key(unsigned key, bool down) {
   }
   if (shell_menu_key(key, down))
     return true;
+  if (target == WIN_DISPLAY && !ctrl && !command && !alt) {
+    if (down && display_idle_options) {
+      display_idle_options = screen_idle_panel_key(key,shift);
+      desktop_invalidate();
+    } else if (down && key == KEY_ESCAPE) window_close(WIN_DISPLAY);
+    else if (down && (key == KEY_TAB || key == KEY_ENTER || key == KEY_KP_ENTER)) {
+      display_idle_options = true;
+      screen_idle_panel_open();
+      desktop_invalidate();
+    } else if (!down && !display_idle_options) return false;
+    return true;
+  }
   if (target == WIN_TOOL_LOG) {
     if (clipboard_modifiers && !shift && !alt && key == KEY_F) {
       if (down) tool_log_find();
