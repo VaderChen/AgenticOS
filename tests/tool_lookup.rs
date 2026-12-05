@@ -2060,6 +2060,19 @@ fn discover_process_threads() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn discover_process_locations() -> Result<()> {
+    let pid = std::process::id().to_string();
+    for query in [
+        "查這個程序的執行檔路徑和工作目錄",
+        "show the current working directory and executable path for a PID",
+    ] {
+        discover(query, "process_locations", json!({"pid":pid}), "\"working_directory\"")?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 #[ignore = "需要本版 agenticos-monitor 與可讀的 Linux procfs 記憶體統計"]
 fn discover_process_memory() -> Result<()> {
     for query in [

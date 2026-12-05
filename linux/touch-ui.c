@@ -867,7 +867,7 @@ static bool clipboard_can_copy(enum WinId id) {
 }
 static void clipboard_action(bool paste) {
   enum WinId id = window_focus();
-  if (!editable(id)) return;
+  if (paste && !editable(id)) return;
   if (!paste) {
     if (id == WIN_TERMINAL && terminal_has_selection()) {
       char text[CLIPBOARD_CAPACITY];
@@ -1616,7 +1616,8 @@ bool linux_surface_key(unsigned key, bool down) {
     if (down) files_transfer(key == KEY_COPY ? FILE_COPY : key == KEY_CUT ? FILE_CUT : FILE_PASTE);
     return true;
   }
-  if (clipboard_modifiers && (key == KEY_COPY || key == KEY_PASTE) && editable(target)) {
+  if (clipboard_modifiers && (key == KEY_COPY || key == KEY_PASTE) &&
+      (editable(target) || (key == KEY_COPY && target == WIN_MONITOR && clipboard_can_copy(target)))) {
     if (down) clipboard_action(key == KEY_PASTE);
     return true;
   }

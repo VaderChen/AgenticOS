@@ -511,6 +511,13 @@ proc_search_empty	No matching processes.	沒有符合的程序。	一致する�
 proc_tree	Process tree	程序樹	プロセスツリー	프로세스 트리
 proc_resource_files	Open files	開啟的檔案	開いているファイル	열린 파일
 proc_resource_sockets	Sockets	通訊端	ソケット	소켓
+proc_resource_locations	Locations	執行位置	実行場所	실행 위치
+proc_location_exe	Executable	執行檔	実行ファイル	실행 파일
+proc_location_cwd	Working folder	工作目錄	作業フォルダ	작업 폴더
+proc_location_open	Open folder	開啟資料夾	フォルダを開く	폴더 열기
+proc_location_copied	Path copied.	已複製路徑。	パスをコピーしました。	경로를 복사했습니다.
+proc_location_unreachable	Path unavailable on this system.	此系統無法開啟此路徑。	このシステムではパスを開けません。	이 시스템에서 경로를 열 수 없습니다.
+proc_location_nontext	Path contains non-text bytes.	路徑含有非文字位元組。	パスに文字以外のバイトがあります。	경로에 텍스트가 아닌 바이트가 있습니다.
 proc_resource_partial	Some socket details could not be read.	部分通訊端詳細資料無法讀取。	一部のソケット情報を読み取れませんでした。	일부 소켓 정보를 읽을 수 없습니다.
 proc_resource_limit	List limit reached. More data is available in the CLI.	已達清單上限，可在 CLI 查閱後續資料。	表示上限に達しました。続きは CLI で確認できます。	목록 한도에 도달했습니다. CLI에서 더 볼 수 있습니다.
 proc_signal_dialog	End process…	結束程序…	プロセスを終了…	프로세스 종료…

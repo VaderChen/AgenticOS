@@ -1,8 +1,11 @@
 //! 活動監視器的逐頁輸出。每頁沿用 CLI 的讀值和程序身分核對。
-use agenticos::monitor::{descriptors, sockets};
-use anyhow::{Context, Result, bail};
+use agenticos::monitor::{descriptors, process_location, sockets};
+use anyhow::{Context, Result, bail, ensure};
 use rustix::io::Errno;
-use std::io::{self, Write};
+use std::{
+    io::{self, Write},
+    path::Path,
+};
 
 const MAX_ROWS: usize = 256;
 const MAX_PAGES: usize = 64;
@@ -100,18 +103,70 @@ fn failure(error: &anyhow::Error) -> &'static str {
     }
 }
 
+fn write_locations(pid: &str, start: u64, out: &mut impl Write) -> Result<()> {
+    let report = process_location::read(pid, Some(start))?;
+    for (entry, place) in [
+        ("exe", report.executable),
+        ("cwd", report.working_directory),
+    ] {
+        let encoded = place
+            .path
+            .as_deref()
+            .map(process_location::hex_path)
+            .unwrap_or_default();
+        writeln!(out, "L\t{entry}\t{}\t{encoded}", place.status)?;
+    }
+    writeln!(out, "END\tok")?;
+    Ok(())
+}
+
+pub(super) fn print_locations(args: &[String]) -> Result<()> {
+    let json = args.last().is_some_and(|flag| flag == "--json");
+    let fields = &args[..args.len() - usize::from(json)];
+    ensure!(
+        (1..=2).contains(&fields.len()),
+        "用法：agenticos-monitor process-locations PID [START_TICKS] [--json]"
+    );
+    let expected = fields
+        .get(1)
+        .map(|ticks| ticks.parse::<u64>())
+        .transpose()
+        .context("無效的程序啟動時間")?;
+    let report = process_location::read(&fields[0], expected)?;
+    if json {
+        println!("{}", report.json());
+    } else {
+        println!("PID {}，啟動計數 {}", report.pid, report.start_ticks);
+        for (label, place) in [
+            ("執行檔", report.executable),
+            ("工作目錄", report.working_directory),
+        ] {
+            let shown = place
+                .path
+                .as_deref()
+                .map(Path::to_string_lossy)
+                .unwrap_or_default();
+            println!("{label}\t{}\t{}", place.status, super::clean(&shown));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn print(args: &[String]) -> Result<()> {
     let [pid, start, mode, flag] = args else {
-        bail!("用法：agenticos-monitor process-resources PID START_TICKS files|sockets --ui");
+        bail!(
+            "用法：agenticos-monitor process-resources PID START_TICKS files|sockets|locations --ui"
+        );
     };
-    let files = match (mode.as_str(), flag.as_str()) {
-        ("files", "--ui") => true,
-        ("sockets", "--ui") => false,
-        _ => bail!("無效的程序資源查詢參數"),
-    };
+    ensure!(flag == "--ui", "無效的程序資源查詢參數");
     let start = start.parse::<u64>().context("無效的程序啟動時間")?;
     let mut out = io::BufWriter::new(io::stdout().lock());
-    if let Err(error) = scan(pid, start, files, &mut out) {
+    let result = match mode.as_str() {
+        "files" | "sockets" => scan(pid, start, mode == "files", &mut out),
+        "locations" => write_locations(pid, start, &mut out),
+        _ => bail!("無效的程序資源查詢參數"),
+    };
+    if let Err(error) = result {
         writeln!(out, "E\t{}", failure(&error))?;
     }
     out.flush()?;

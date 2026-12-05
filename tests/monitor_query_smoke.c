@@ -19,6 +19,7 @@ int text_width(const char *text) { return (int)strlen(text)*8; }
 
 static char mount_request[32];
 static bool mount_analyze;
+void files_open_directory(const char *path) { (void)path; }
 void files_open_mount(const char *id, bool analyze) {
   snprintf(mount_request,sizeof mount_request,"%s",id);
   mount_analyze = analyze;
@@ -46,6 +47,27 @@ static void verify_resource_stream(void) {
   assert(!resource_bytes(second,sizeof second-1));
   stop_resources();
   assert(!resources.rows && !resources.ended);
+}
+
+static void verify_location_stream(void) {
+  resources.page = RESOURCE_LOCATIONS;
+  const char first[] = "L\texe\tok\t2f6269";
+  const char second[] = "6e2f7368\nL\tcwd\tpermission\t\nEND\tok\n";
+  assert(resource_bytes(first,sizeof first-1) && !resources.places[LOC_EXE].state);
+  assert(resource_bytes(second,sizeof second-1) && resources.ended);
+  assert(!strcmp(resources.places[LOC_EXE].path,"/bin/sh") && location_enabled(LOC_COPY));
+  assert(resources.places[LOC_CWD].state == LOC_PERMISSION && !location_enabled(LOC_ACTIONS+LOC_OPEN));
+  stop_resources();
+  resources.page = RESOURCE_LOCATIONS;
+  char invalid[] = "L\texe\tok\t2f00";
+  assert(!resource_record(invalid) && !resources.places[LOC_EXE].state);
+  char deleted[] = "L\texe\tunreachable\t2f61";
+  char nontext[] = "L\tcwd\tok\t2fff";
+  char end[] = "END\tok";
+  assert(resource_record(deleted) && resource_record(nontext) && resource_record(end));
+  assert(location_enabled(LOC_COPY) && !location_enabled(LOC_OPEN));
+  assert(!location_enabled(LOC_ACTIONS+LOC_COPY));
+  stop_resources();
 }
 
 static void verify_process_search(void) {
@@ -83,6 +105,7 @@ static void verify_process_search(void) {
 
 int main(void) {
   verify_resource_stream();
+  verify_location_stream();
   deliver("BEGIN");
   deliver("R\t0\tmemory\tRAM\t21\t%\tok");
   assert(receiving && querying && samples == 0 && redraws > 0);

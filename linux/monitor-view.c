@@ -252,7 +252,8 @@ void monitor_end_search(void) {
 }
 const char *monitor_copy_text(void) {
   if (monitor_editing()) return field != 3 ? fields[field] : NULL;
-  return monitor_search_editor();
+  const char *search = monitor_search_editor();
+  return search ? search : !form && page == PROCESSES ? process_view_location_text() : NULL;
 }
 const char *monitor_caption(void) {
   return tr(monitor_search_editor() ? T_proc_search : captions[field]);

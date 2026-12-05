@@ -217,6 +217,9 @@ fn aliases(name: &str) -> &'static str {
         "process_open_files" => {
             "程序開啟的檔案 程序開啟的文件 行程開啟的檔案 開啟哪些檔案 開啟的檔案描述元 程序描述元 lsof lsfd descriptors handles"
         }
+        "process_locations" => {
+            "程序執行檔路徑 行程執行檔路徑 程序工作目錄 行程工作目錄 執行檔位置 工作目錄 目前目錄 調查程序從哪裡啟動 process executable path binary location current working directory proc exe cwd"
+        }
         "process_sockets" => {
             "程序通訊端 程序網路連線 行程網路連線 pid通訊端 pid的tcp連線 pid的udp連線 pid的連線 pid目前連到 程序連到哪裡 程序socket 程序連線目的地 通訊端端點 本機端點 遠端端點 通訊端佇列 tcp通訊端 udp通訊端 unix通訊端 通訊端路徑 process sockets per-process tcp udp connections endpoints"
         }

@@ -20,6 +20,8 @@ pub mod process_gpu;
 #[cfg(target_os = "linux")]
 pub mod process_identity;
 #[cfg(target_os = "linux")]
+pub mod process_location;
+#[cfg(target_os = "linux")]
 pub mod process_memory;
 mod redfish;
 #[cfg(target_os = "linux")]

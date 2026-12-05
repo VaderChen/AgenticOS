@@ -579,6 +579,10 @@ fn main_result() -> Result<()> {
         return process_resources::print(&args[1..]);
     }
     #[cfg(target_os = "linux")]
+    if op == "process-locations" {
+        return process_resources::print_locations(&args[1..]);
+    }
+    #[cfg(target_os = "linux")]
     if op == "process-sockets" {
         let json = args.last().is_some_and(|s| s == "--json");
         let fields = &args[1..args.len() - usize::from(json)];
@@ -1265,6 +1269,8 @@ fn main_result() -> Result<()> {
             println!("agenticos-monitor storage-health [all|nvmeN|mmcblkN [CURSOR]] [--json]");
             #[cfg(target_os = "linux")]
             println!("agenticos-monitor process-signal PID START_TICKS term|kill|stop|cont");
+            #[cfg(target_os = "linux")]
+            println!("agenticos-monitor process-locations PID [START_TICKS] [--json]");
             #[cfg(target_os = "linux")]
             println!("agenticos-monitor mount-path MOUNT_ID\nagenticos-monitor volumes [--json]\nagenticos-monitor unmount-volume MOUNT_ID PATH");
             #[cfg(target_os = "linux")]

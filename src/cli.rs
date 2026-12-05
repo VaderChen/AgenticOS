@@ -46,6 +46,11 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
         &["pid"],
     ),
     (
+        "process_locations",
+        "Read the executable path and current working directory of one visible Linux process. Supply a positive decimal PID. Includes process start ticks and reports when a path is unknown, hidden by permissions, or unreachable from the current filesystem view.",
+        &["pid"],
+    ),
+    (
         "wireless_blocks",
         "Read the Linux rfkill list for Wi-Fi, Bluetooth and other radios in this host. Reports separate software and physical/firmware block states. Null means unavailable; an empty list means the kernel has registered no radios.",
         &[],
@@ -571,6 +576,7 @@ pub(super) fn plan_diagnostic(name: &str) -> bool {
                 | "top_memory_processes"
                 | "process_status"
                 | "process_identity"
+                | "process_locations"
                 | "process_memory"
                 | "process_tree"
                 | "process_threads"
@@ -592,6 +598,7 @@ fn platform_program(name: &str) -> Option<&str> {
         "process_threads"
         | "process_namespaces"
         | "process_identity"
+        | "process_locations"
         | "process_cgroups"
         | "process_open_files"
         | "process_sockets"
@@ -699,6 +706,7 @@ fn program(name: &str) -> Option<&str> {
         "process_threads" => Path::new("/proc/self/task").is_dir(),
         "process_namespaces" => Path::new("/proc/self/ns").is_dir(),
         "process_identity" => Path::new("/proc/self/status").is_file(),
+        "process_locations" => Path::new("/proc/self/stat").is_file(),
         "process_cgroups"
         | "process_memory_cgroup"
         | "cpu_cgroup"
@@ -1441,6 +1449,11 @@ pub(super) fn run_with_stop(
         "process_identity" => {
             let report = crate::monitor::process_identity::read(&args["pid"])?;
             return Ok(json!({"stdout":serde_json::to_string(&report)?,"exit_code":0}));
+        }
+        #[cfg(target_os = "linux")]
+        "process_locations" => {
+            let report = crate::monitor::process_location::read(&args["pid"], None)?;
+            return Ok(json!({"stdout":report.json().to_string(),"exit_code":0}));
         }
         #[cfg(target_os = "linux")]
         "process_threads" => {

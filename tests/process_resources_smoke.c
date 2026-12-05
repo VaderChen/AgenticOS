@@ -193,6 +193,42 @@ static void finish(void) {
   assert(!process_view_resources_pending() && resources.ended);
 }
 
+static void verify_locations(void) {
+  assert(resources.locations);
+  key(KEY_TAB);
+  assert(resources.page == RESOURCE_LOCATIONS && process_view_resources_pending());
+  finish();
+  char exe[PATH_MAX], cwd[PATH_MAX];
+  ssize_t length = readlink("/proc/self/exe",exe,sizeof exe-1);
+  assert(length>0 && getcwd(cwd,sizeof cwd));
+  exe[length] = 0;
+  assert(resources.places[LOC_EXE].state == LOC_OK && !strcmp(resources.places[LOC_EXE].path,exe));
+  assert(resources.places[LOC_CWD].state == LOC_OK && !strcmp(resources.places[LOC_CWD].path,cwd));
+  key(KEY_DOWN);
+  assert(resources.location_focus == LOC_EXE*LOC_ACTIONS+LOC_COPY);
+  shortcut(KEY_LEFT_CTRL,KEY_COPY);
+  char text[CLIPBOARD_CAPACITY];
+  assert(clipboard_paste(text) && !strcmp(text,exe));
+  draw(getenv("AOS_PROC_LOCATIONS_SCREENSHOT"));
+  key(KEY_UP);
+  assert(resources.location_focus == LOC_CWD*LOC_ACTIONS+LOC_OPEN);
+  key(KEY_ENTER);
+  assert(window_focus() == WIN_FILES);
+  uint64_t deadline = hal.millis()+5000;
+  while (!files_can_transfer(FILE_SELECT_ALL) && hal.millis()<deadline) {
+    struct pollfd listing = {files_fd(),POLLIN,0};
+    poll(&listing,1,20);
+    files_poll();
+  }
+  assert(files_can_transfer(FILE_SELECT_ALL));
+  draw(getenv("AOS_PROC_LOCATIONS_FILES_SCREENSHOT"));
+  window_close(WIN_FILES);
+  assert(window_focus() == WIN_MONITOR);
+  key(KEY_LEFT);
+  assert(resources.page == RESOURCE_SOCKETS);
+  finish();
+}
+
 int main(int argc,char **argv) {
   assert(argc == 2 && getuid() != 0 && linux_font_load("/fonts") >= 2);
   assert(!prctl(PR_SET_NAME,"日 desktop",0,0,0));
@@ -264,10 +300,11 @@ int main(int argc,char **argv) {
         !strcmp(resources.rows[j].address,address)) present = true;
   assert(present);
   draw(getenv("AOS_PROC_SOCKETS_SCREENSHOT"));
+  verify_locations();
 
   key(KEY_F5);
   assert(resources.page == RESOURCE_SOCKETS && process_view_resources_pending());
-  key(KEY_TAB);
+  key(KEY_LEFT);
   assert(resources.page == RESOURCE_FILES && resources.queued);
   finish();
   assert(resources.count >= 40 && !resources.notice);
@@ -281,5 +318,5 @@ int main(int argc,char **argv) {
   window_close(WIN_MONITOR);
   assert(!tree.nodes && !tree.collapsed && !tree.enabled);
   assert(!process_view_resources_pending());
-  puts("程序搜尋、系統輸入法、剪貼簿、開啟檔案、通訊端、捲動與返回詳情均通過。");
+  puts("程序搜尋、系統輸入法、剪貼簿、執行位置、檔案管理器、通訊端、捲動與返回詳情均通過。");
 }

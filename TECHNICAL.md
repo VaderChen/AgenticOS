@@ -551,6 +551,8 @@ CLI 可用 `agenticos --files trash 路徑` 移入垃圾桶，透過 `agenticos 
 
 程序詳情可點「開啟的檔案」或「通訊端」。清單會逐批顯示描述元與路徑，通訊端也會列出可辨識的協定、狀態及端點。可用滑鼠、Tab 切換清單，按 F5 重新查詢，按 Esc 返回程序詳情。每批讀取前會核對 PID 與啟動時間，並依執行帳號的 procfs 權限讀取。桌面最多顯示 256 筆，遇到清單上限可用終端機的 `open-files` 或 `process-sockets` 繼續分頁查詢。[Linux procfs](https://docs.kernel.org/filesystems/proc.html)
 
+「執行位置」會顯示執行檔與工作目錄。可複製路徑，或直接在檔案管理器開啟工作目錄或執行檔所在的資料夾。用方向鍵選取操作後，可按 Enter 或 Ctrl+C。系統從同一個 procfs 程序目錄核對 PID 與啟動時間，並比對本機可見路徑的裝置與 inode。終端機可用 `agenticos-monitor process-locations PID [START_TICKS] [--json]`，Agent 可查找 `cli.process_locations`。JSON 會對無法表示成 UTF-8 的路徑提供原始位元組的十六進位值。[Linux procfs](https://docs.kernel.org/filesystems/proc.html)
+
 在程序詳情點「程序操作」或按 F7，可暫停、繼續或結束程序。執行中的程序顯示「暫停程序」，收到停止訊號而停止的程序顯示「繼續程序」。按 Delete 會直接開啟結束確認，可選「要求結束」或「強制結束」。對話框預設選取「取消」，可用方向鍵或 Tab 切換。畫面會回報訊號是否已送出，程序狀態由後續取樣更新。[macOS 活動監視器](https://support.apple.com/guide/activity-monitor/quit-a-process-actmntr1002/mac) · [Linux 程序狀態](https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html)
 
 終端機可用 `agenticos-monitor process-signal PID START_TICKS term|kill|stop|cont`，其中 `START_TICKS` 來自 `agenticos-monitor process PID --json`。`stop` 及 `cont` 分別使用 Linux 的 `SIGSTOP` 及 `SIGCONT`。桌面以一般帳號執行，在送訊前核對目標 UID 與啟動時間，並以同一個程序描述元送出訊號。程序描述元送訊需要 Linux 5.1 或有對應功能的核心，P10 現有的 3.18.120 板級核心提供程序檢視。[Linux pidfd_send_signal 手冊](https://man7.org/linux/man-pages/man2/pidfd_send_signal.2.html) · [POSIX 訊號定義](https://man7.org/linux/man-pages/man0/signal.h.0p.html)

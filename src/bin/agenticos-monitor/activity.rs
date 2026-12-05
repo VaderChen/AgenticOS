@@ -173,6 +173,7 @@ fn sample(
     writeln!(out, "BEGIN")?;
     if cfg!(target_os = "linux") {
         writeln!(out, "P\tresources\t1")?;
+        writeln!(out, "P\tlocations\t1")?;
     }
     if let Some(available) = actions {
         writeln!(out, "P\tactions\t{}", u8::from(available))?;
