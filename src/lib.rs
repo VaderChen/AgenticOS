@@ -16,6 +16,7 @@ mod games;
 mod local_ai;
 pub mod provider;
 pub mod hardware;
+pub mod host_lookup;
 pub mod http;
 pub mod machine;
 pub mod native_apps;

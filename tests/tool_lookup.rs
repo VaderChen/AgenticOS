@@ -174,6 +174,16 @@ fn discover_system_file_handles() -> Result<()> {
 #[test]
 #[ignore = "需要系統解析器 getent 或 dscacheutil 及本機 localhost 紀錄"]
 fn discover_host_resolution() -> Result<()> {
+    let command = env!("CARGO_BIN_EXE_agenticos-monitor");
+    let output = std::process::Command::new(command)
+        .args(["resolve-host", "localhost", "--json"])
+        .output()?;
+    ensure!(output.status.success());
+    let report: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(report["hostname"], "localhost");
+    let addresses = report["addresses"].as_array().unwrap();
+    assert!(addresses.iter().any(|address| address == "127.0.0.1"));
+    let expected = addresses.iter().map(|address| address.as_str().unwrap()).collect::<Vec<_>>().join("\n") + "\n";
     for query in [
         "查詢主機名稱解析",
         "resolve a hostname with the system DNS resolver",
@@ -182,7 +192,7 @@ fn discover_host_resolution() -> Result<()> {
             query,
             "resolve_host",
             json!({"hostname":"localhost"}),
-            "127.0.0.1",
+            &expected,
         )?;
     }
     Ok(())

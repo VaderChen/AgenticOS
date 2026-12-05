@@ -567,6 +567,45 @@ fn read_service_log(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+fn resolve_host(args: &[String]) -> Result<()> {
+    use agenticos::host_lookup::{LookupError, lookup};
+    let (hostname, mode) = match args {
+        [hostname] if !hostname.starts_with("--") => (hostname, ""),
+        [hostname, mode] if matches!(mode.as_str(), "--json" | "--ui-events") => {
+            (hostname, mode.as_str())
+        }
+        _ => bail!("用法：agenticos-monitor resolve-host 主機名稱 [--json]"),
+    };
+    let result = lookup(hostname, None, None);
+    if mode == "--ui-events" {
+        let mut out = io::stdout().lock();
+        match result {
+            Ok(report) => {
+                for address in report.addresses.iter().take(64) {
+                    writeln!(out, "ADDR\t{address}")?;
+                }
+                writeln!(out, "END\t{}", u8::from(report.addresses.len() > 64))?;
+            }
+            Err(error) => {
+                let code = match error.downcast_ref::<LookupError>() {
+                    Some(LookupError::InvalidHost) => "invalid",
+                    Some(LookupError::NoAddresses) => "empty",
+                    None => "failed",
+                };
+                writeln!(out, "ERR\t{code}")?;
+            }
+        }
+        return Ok(());
+    }
+    let report = result?;
+    if mode == "--json" {
+        println!("{}", serde_json::to_string(&report)?);
+    } else {
+        print!("{}", report.text());
+    }
+    Ok(())
+}
+
 fn main_result() -> Result<()> {
     #[cfg(target_os = "linux")]
     {
@@ -638,6 +677,9 @@ fn main_result() -> Result<()> {
     }
     if op == "service-log" {
         return read_service_log(&args[1..]);
+    }
+    if op == "resolve-host" {
+        return resolve_host(&args[1..]);
     }
     #[cfg(target_os = "linux")]
     if op == "service-control" {
@@ -1417,7 +1459,7 @@ fn main_result() -> Result<()> {
             println!(
                 "agenticos-monitor net-counters [--json]\nagenticos-monitor sensors [--json]\nagenticos-monitor pressure\nagenticos-monitor power [--health] [--json]\nagenticos-monitor process PID [--json]\nagenticos-monitor processes [--cpu] [--json]\nagenticos-monitor hardware [--json|--ui|--ui-events|--markdown [語言]|--save-report [語言]]\nagenticos-monitor read|watch [local|NAME] [--json|--ui-events]\nagenticos-monitor read|watch local --processes|--disks|--network --ui-events\nagenticos-monitor inventory NAME [--json|--ui-events]\nagenticos-monitor watch NAME --inventory [--json|--ui-events]\nagenticos-monitor list\nagenticos-monitor add redfish NAME HTTPS_ORIGIN USER [--ca PEM]\nagenticos-monitor add ipmi NAME HOST[:PORT] USER [--cipher 17|3]\nagenticos-monitor remove NAME"
             );
-            println!("agenticos-monitor services [SERVICE] [--json]\nagenticos-monitor service-log SERVICE [LINES] [--json]\nagenticos-monitor read|watch local --services --ui-events");
+            println!("agenticos-monitor resolve-host HOST [--json]\nagenticos-monitor services [SERVICE] [--json]\nagenticos-monitor service-log SERVICE [LINES] [--json]\nagenticos-monitor read|watch local --services --ui-events");
             #[cfg(target_os = "linux")]
             println!("agenticos-monitor service-control start|stop|restart SERVICE");
             #[cfg(target_os = "linux")]

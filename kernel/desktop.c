@@ -1330,6 +1330,7 @@ static char *editor(void) {
     if (window_focus()==WIN_FILE_PICKER && file_picker_editor()) return file_picker_editor();
     if (window_focus()==WIN_PLANS && plan_editor()) return plan_editor();
     if (window_focus()==WIN_MONITOR && monitor_search_editor()) return monitor_search_editor();
+    if (window_focus()==WIN_WIFI && linux_network_name_editor()) return linux_network_name_editor();
     if (window_focus()==WIN_TOOL_LOG && tool_log_editor()) return tool_log_editor();
     if (window_focus()==WIN_TERMINAL && terminal_find_editor()) return terminal_find_editor();
 #endif
@@ -2127,6 +2128,7 @@ char *desktop_clipboard_editor(void) {
     if (target == WIN_FILE_PICKER) return file_picker_editor();
     if (target == WIN_PLANS) return plan_editor();
     if (target == WIN_MONITOR) return monitor_search_editor();
+    if (target == WIN_WIFI) return linux_network_name_editor();
     if (target == WIN_TOOL_LOG) return tool_log_editor();
     if (target == WIN_TERMINAL) return terminal_find_editor();
     if (target == WIN_CONSOLE || (target == WIN_APPS && app_opened())) return editor();
@@ -2617,6 +2619,7 @@ void on_key(unsigned scan, bool down) {
     }
 #ifdef AGENTICOS_LINUX
     if (down && (window_focus() == WIN_QUICK_LAUNCH || window_focus() == WIN_CLIPBOARD_HISTORY ||
+                 (window_focus() == WIN_WIFI && linux_network_name_editor()) ||
                  (window_focus() == WIN_THREAD_OPTIONS && thread_options_editor()) ||
                  (window_focus() == WIN_PLANS && plan_question_open())) &&
         composing[0] && !shortcut_modifiers &&
@@ -2674,6 +2677,7 @@ void on_key(unsigned scan, bool down) {
                  (window_focus() == WIN_MEDIA && media_view_editor()) ||
                  (window_focus() == WIN_FILE_PICKER && file_picker_editor()) ||
                  (window_focus() == WIN_MONITOR && monitor_search_editor()) ||
+                 (window_focus() == WIN_WIFI && linux_network_name_editor()) ||
                  (window_focus() == WIN_TOOL_LOG && tool_log_editor()) ||
                  (window_focus() == WIN_TERMINAL && terminal_find_editor());
     if (window_focus() == WIN_QUICK_LAUNCH || window_focus() == WIN_CLIPBOARD_HISTORY) mode_menu = false;

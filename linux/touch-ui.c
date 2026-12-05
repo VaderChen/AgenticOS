@@ -31,6 +31,7 @@
 #include "installer/provider-view.h"
 #include "installer/ota-view.h"
 #include "network-status.h"
+#include "network-lookup.h"
 #include "plan-view.h"
 #include "files-view.h"
 #include "tool-log.h"
@@ -164,7 +165,7 @@ static bool wifi_ready, wifi_joining;
 static int signal_db, signal_bars;
 static struct NetworkStatus network;
 static bool wifi_setup;
-enum NetworkPage { NET_OVERVIEW, NET_WIFI, NET_CABLE, NET_SAVED };
+enum NetworkPage { NET_OVERVIEW, NET_WIFI, NET_CABLE, NET_SAVED, NET_LOOKUP };
 static enum NetworkPage net_page;
 static int network_focus = -1;
 static bool refresh_network(bool details) {
@@ -319,6 +320,7 @@ static void draw_usage(int w) {
 
 void linux_wifi_open(void) {
   wifi_saved_close();
+  network_lookup_close();
   net_page = NET_OVERVIEW;
   network_focus = -1;
   wifi_setup = first_wifi;
@@ -479,6 +481,8 @@ static void keyboard_accept(void) {
     tool_log_end_search();
   } else if (focus == WIN_MONITOR && monitor_editing()) {
     if (monitor_next()) return;
+  } else if (focus == WIN_WIFI && net_page == NET_LOOKUP) {
+    if (!network_lookup_accept()) return;
   } else if (focus == WIN_WIFI && wifi_field != WIFI_NO_FIELD) {
     if (wifi_field == WIFI_PASSWORD)
       join_wifi();
@@ -718,6 +722,21 @@ static void show_saved_networks(void) {
   net_page = NET_SAVED;
   wifi_saved_open();
 }
+static struct ControlRect dns_card(int w) { return (struct ControlRect){8,210,w-16,95}; }
+static void show_network_lookup(void) {
+  net_page = NET_LOOKUP;
+  network_lookup_open();
+}
+static void hide_network_lookup(void) {
+  network_lookup_close();
+  desktop_discard_input();
+  keyboard_hide();
+  net_page = NET_OVERVIEW;
+  network_focus = 4;
+}
+char *linux_network_name_editor(void) {
+  return !wifi_setup && net_page == NET_LOOKUP ? network_lookup_editor() : NULL;
+}
 static const char *link_state(const struct NetLink *link, bool wireless) {
   if (!*link->name) return tr(T_net_no_adapter);
   if (wireless && *wifi_state) return wifi_state;
@@ -789,6 +808,7 @@ static void window_content(enum WinId id, int w, int h) {
   if (id == WIN_WIFI) {
     int half = w / 2;
     if (!wifi_setup && net_page == NET_SAVED) { wifi_saved_draw(w,h); return; }
+    if (!wifi_setup && net_page == NET_LOOKUP) { network_lookup_draw(w,keyboard_content_height(id,h)); return; }
     if (!wifi_setup && net_page != NET_OVERVIEW) {
       bool wireless = net_page == NET_WIFI;
       boxed(8, 4, 114, 34, tr(T_back), false);
@@ -802,9 +822,14 @@ static void window_content(enum WinId id, int w, int h) {
       label(16, 12, tr(T_net_status), INK, 1, w - 192);
       network_summary(&network.wifi, true, w);
       network_summary(&network.cable, false, w);
-      control_card(8, 210, w - 16, 95);
+      struct ControlRect dns = dns_card(w), details = network_lookup_link(dns);
+      control_card(dns.x,dns.y,dns.w,dns.h);
       label(20, 224, "DNS", DIM, 1, w - 20);
-      wrap(20, 250, w - 20, *network.dns ? network.dns : "—", 250, 302, INK);
+      wrap(20,250,details.x-10,*network.dns ? network.dns : "—",250,302,INK);
+      if (network_focus == 4)
+        rounded(details.x-2,details.y-2,details.w+4,details.h+4,CONTROL_RADIUS,ACCENT);
+      control_row(details.x,details.y,details.w,details.h,false);
+      row_label(details.x+4,details.y,details.w-8,details.h,tr(T_net_lookup),ACCENT,1,true);
       struct ControlRect saved = saved_network_button();
       boxed(saved.x,saved.y,saved.w,saved.h,tr(T_wifi_saved),network_focus == 3);
       return;
@@ -1006,6 +1031,12 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
       desktop_invalidate();
       return;
     }
+    if (!wifi_setup && net_page == NET_LOOKUP) {
+      if (!network_lookup_tap(x,y,w,keyboard_content_height(id,h))) hide_network_lookup();
+      else if (!network_lookup_editor()) keyboard_hide();
+      desktop_invalidate();
+      return;
+    }
     if (!wifi_setup && net_page != NET_OVERVIEW) {
       if (inside(x, y, 8, 4, 114, 34)) net_page = NET_OVERVIEW;
       return;
@@ -1020,6 +1051,9 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
     }
     if (!wifi_setup) {
       if (control_contains(saved_network_button(),x,y)) { show_saved_networks(); desktop_invalidate(); return; }
+      if (control_contains(network_lookup_link(dns_card(w)),x,y)) {
+        show_network_lookup(); desktop_invalidate(); return;
+      }
       bool wireless = x < w / 2;
       const struct NetLink *link = wireless ? &network.wifi : &network.cable;
       struct ControlRect r = card_details_rect(network_card(w, wireless));
@@ -1081,7 +1115,7 @@ static bool editable(enum WinId id) {
   switch (id) {
   case WIN_PROVIDER: return provider_editing();
   case WIN_INSTALL: return install_view_editing();
-  case WIN_WIFI: return wifi_setup && wifi_field != WIFI_NO_FIELD;
+  case WIN_WIFI: return linux_network_name_editor() || (wifi_setup && wifi_field != WIFI_NO_FIELD);
   case WIN_BLUETOOTH: return bluetooth_editing();
   case WIN_MONITOR: return monitor_editing() || monitor_search_editor();
   case WIN_TERMINAL: return true;
@@ -1095,7 +1129,7 @@ static const char *copy_value(enum WinId id) {
   case WIN_VAULT: return vault_view_copy_text();
   case WIN_PROVIDER: return provider_copy_text();
   case WIN_INSTALL: return install_view_copy_text();
-  case WIN_WIFI: return wifi_field == WIFI_SSID ? ssid : NULL;
+  case WIN_WIFI: return net_page == NET_LOOKUP ? network_lookup_copy_text() : wifi_field == WIFI_SSID ? ssid : NULL;
   case WIN_MONITOR: return monitor_copy_text();
   default: return desktop_clipboard_editor();
   }
@@ -1139,6 +1173,7 @@ static void clipboard_action(bool paste) {
       text_editor_insert(clean);
       explicit_bzero(clean,sizeof clean);
     } else if (desktop_clipboard_editor()) {
+      if (id == WIN_WIFI && net_page == NET_LOOKUP) text[strcspn(text,"\r\n\t")] = 0;
       desktop_clipboard_paste(text);
     } else if (id == WIN_WIFI && wifi_field == WIFI_SSID) {
       text[strcspn(text, "\r\n\t")] = 0;
@@ -1167,6 +1202,7 @@ static bool context_field(enum WinId id, int x, int y, int w, int h) {
   case WIN_TOOL_LOG: return tool_log_input_hit(x,y,w);
   case WIN_BLUETOOTH: return bluetooth_input_hit(x, y);
   case WIN_WIFI:
+    if (!wifi_setup && net_page == NET_LOOKUP) return network_lookup_focus_input(x,y,w);
     if (!wifi_setup || x < 16 || x >= w / 2 - 12) return false;
     if (y >= 71 && y < 106) wifi_field = WIFI_SSID;
     else if (y >= 145 && y < 180) wifi_field = WIFI_PASSWORD;
@@ -1513,6 +1549,11 @@ bool linux_window_motion(int x, int y, bool down, int w, int h) {
     const struct Window *wifi = window_get(WIN_WIFI);
     if (wifi_saved_motion(y-wifi->y-36,down && focus == WIN_WIFI,wifi->w-4,wifi->h-40)) return true;
   }
+  if (net_page == NET_LOOKUP) {
+    const struct Window *wifi = window_get(WIN_WIFI);
+    if (network_lookup_motion(y-wifi->y-36,down && focus == WIN_WIFI,wifi->w-4,
+                              keyboard_content_height(WIN_WIFI,wifi->h-40))) return true;
+  }
   const struct Window *content = window_get(WIN_CONTENT);
   if (app_view_motion(x-content->x-2,y-content->y-36,content->w-4,content->h-40,down)) return true;
   const struct Window *editor = window_get(WIN_TEXT_EDITOR);
@@ -1567,6 +1608,11 @@ void linux_window_scroll_hover(int x, int y) {
   }
   if (!desktop_simple()) shell_dock_hover(x,y);
   enum WinId id = window_focus();
+  if (id == WIN_WIFI && net_page == NET_LOOKUP) {
+    const struct Window *p = window_get(id);
+    network_lookup_hover(x-p->x-2,y-p->y-36,p->w-4,keyboard_content_height(id,p->h-40));
+    return;
+  }
   if (id != WIN_FILES && id != WIN_FILE_PICKER && id != WIN_MEDIA && id != WIN_HARDWARE && id != WIN_MONITOR && id != WIN_TEXT_EDITOR &&
       id != WIN_TOOL_LOG && id != WIN_PLANS && id != WIN_APPS && id != WIN_TERMINAL &&
       id != WIN_QUICK_LAUNCH && id != WIN_NOTIFICATIONS && id != WIN_CLIPBOARD_HISTORY) return;
@@ -1610,6 +1656,9 @@ void linux_window_scroll(int x, int y, int lines) {
   if (id == WIN_WIFI && net_page == NET_SAVED) {
     const struct Window *p = window_get(WIN_WIFI);
     if (inside(x,y,p->x,p->y,p->w,p->h)) wifi_saved_scroll(lines,p->h-40);
+  } else if (id == WIN_WIFI && net_page == NET_LOOKUP) {
+    const struct Window *p = window_get(id);
+    if (inside(x,y,p->x,p->y,p->w,p->h)) network_lookup_scroll(lines,keyboard_content_height(id,p->h-40));
   } else if (id == WIN_CONTENT) {
     const struct Window *p = window_get(id);
     app_view_scroll(x-p->x-2,y-p->y-36,p->w-4,p->h-40,lines);
@@ -1739,6 +1788,7 @@ void keyboard_reset(void) {
   keyboard_hide();
   wifi_field = WIFI_NO_FIELD;
   wifi_saved_close();
+  if (net_page == NET_LOOKUP) hide_network_lookup();
   context.open = false;
   linux_reset_input_modifiers();
   clipboard_clear();
@@ -1803,6 +1853,7 @@ void linux_surface_draw(int w, int h) {
   if (!input_caret_preview(12, bar + 8, right)) {
     const char *caption = "";
     if (wifi_input) caption = notice;
+    else if (focus == WIN_WIFI && net_page == NET_LOOKUP) caption = tr(T_net_lookup_host);
     else if (focus == WIN_INSTALL && install_view_editing()) caption = install_view_caption();
     else if (focus == WIN_PROVIDER && provider_editing()) caption = provider_caption();
     else if (focus == WIN_BLUETOOTH && bluetooth_editing()) caption = bluetooth_caption();
@@ -1880,6 +1931,7 @@ bool linux_surface_tap(int x, int y, int w, int h) {
       keyboard_hide();
     }
     if (wifi_was_open && !window_get(WIN_WIFI)->open) {
+      if (net_page == NET_LOOKUP) hide_network_lookup();
       memset(pass, 0, sizeof pass);
       wifi_field = WIFI_NO_FIELD;
       remember_setup();
@@ -2087,7 +2139,8 @@ bool linux_surface_key(unsigned key, bool down) {
     return true;
   }
   if (clipboard_modifiers && (key == KEY_COPY || key == KEY_PASTE) &&
-      (editable(target) || (key == KEY_COPY && target == WIN_MONITOR && clipboard_can_copy(target)))) {
+      (editable(target) || (key == KEY_COPY &&
+       (target == WIN_MONITOR || (target == WIN_WIFI && net_page == NET_LOOKUP)) && clipboard_can_copy(target)))) {
     if (down) clipboard_action(key == KEY_PASTE);
     return true;
   }
@@ -2243,6 +2296,15 @@ bool linux_surface_key(unsigned key, bool down) {
   }
   if (window_focus() == WIN_WIFI && !wifi_setup) {
     if (!down) return true;
+    if (net_page == NET_LOOKUP) {
+      if (network_lookup_back_key(key)) { hide_network_lookup(); desktop_invalidate(); return true; }
+      if (key == KEY_ENTER || key == KEY_KP_ENTER) { keyboard_accept(); return true; }
+      if (ctrl || command || alt) return true;
+      const struct Window *p = window_get(WIN_WIFI);
+      bool handled = network_lookup_key(key,shift,keyboard_content_height(WIN_WIFI,p->h-40));
+      if (key == KEY_TAB && !network_lookup_editor()) keyboard_hide();
+      return handled;
+    }
     if (net_page == NET_SAVED) {
       const struct Window *p = window_get(WIN_WIFI);
       if (!wifi_saved_key(key,p->h-40)) { wifi_saved_close(); net_page = NET_OVERVIEW; desktop_invalidate(); }
@@ -2255,8 +2317,8 @@ bool linux_surface_key(unsigned key, bool down) {
       if (key == KEY_ENTER || key == KEY_KP_ENTER) net_page = NET_OVERVIEW;
     } else if (key == KEY_TAB || key == KEY_RIGHT || key == KEY_LEFT) {
       do {
-        if (network_focus < 0) network_focus = key == KEY_LEFT ? 3 : 0;
-        else network_focus = (network_focus + (key == KEY_LEFT ? 3 : 1)) % 4;
+        if (network_focus < 0) network_focus = key == KEY_LEFT ? 4 : 0;
+        else network_focus = (network_focus + (key == KEY_LEFT || (key == KEY_TAB && shift) ? 4 : 1)) % 5;
       } while ((network_focus == 0 && !*network.wifi.name) ||
                (network_focus == 1 && !*network.cable.name));
     } else if (key == KEY_ENTER || key == KEY_KP_ENTER) {
@@ -2267,6 +2329,7 @@ bool linux_surface_key(unsigned key, bool down) {
         wifi_field = WIFI_SSID;
       }
       if (network_focus == 3) show_saved_networks();
+      if (network_focus == 4) show_network_lookup();
     }
     desktop_invalidate();
     return true;
@@ -2377,6 +2440,8 @@ void linux_status_poll(void) {
   ota_view_poll(t);
   const struct Window *panel = window_get(WIN_WIFI);
   bool visible = panel->open && !panel->minimized;
+  if (!panel->open && net_page == NET_LOOKUP) hide_network_lookup();
+  network_lookup_poll(panel->open && net_page == NET_LOOKUP && !screen_guard_active(),t);
   wifi_saved_poll(visible && net_page == NET_SAVED && !screen_guard_active(),t);
   bool scan = visible && wifi_setup;
   bool wifi_live = wifi_query_poll(scan,t,wifi_event);

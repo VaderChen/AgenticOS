@@ -719,6 +719,17 @@ net_no_adapter	No adapter detected	未偵測到介面	アダプター未検出	�
 net_interface	Interface	介面	インターフェース	인터페이스
 net_gateway	Gateway	閘道	ゲートウェイ	게이트웨이
 net_signal	Signal	訊號	信号	신호
+net_lookup	Name resolution	名稱解析	名前解決	이름 확인
+net_lookup_host	Hostname or IP address	主機名稱或 IP 位址	ホスト名または IP アドレス	호스트 이름 또는 IP 주소
+net_lookup_run	Resolve	查詢	検索	조회
+net_lookup_wait	Resolving hostname…	正在解析主機名稱…	ホスト名を解決中…	호스트 이름을 확인하는 중…
+net_lookup_copy	Copy addresses	複製位址	アドレスをコピー	주소 복사
+net_lookup_copied	Addresses copied	已複製位址	アドレスをコピーしました	주소를 복사했습니다
+net_lookup_limited	Showing the first 64 addresses	顯示前 64 個位址	最初の 64 件を表示	처음 64개 주소 표시
+net_lookup_invalid	Enter one valid hostname or IP address.	請輸入一個有效的主機名稱或 IP 位址。	有効なホスト名または IP アドレスを 1 件入力してください。	유효한 호스트 이름이나 IP 주소를 하나 입력하세요.
+net_lookup_empty	The system resolver returned no addresses.	系統解析器未回傳位址。	システムリゾルバーがアドレスを返しませんでした。	시스템 확인자에서 주소를 반환하지 않았습니다.
+net_lookup_failed	Name resolution failed. Check the network and try again.	名稱解析失敗。請檢查網路後重試。	名前解決に失敗しました。ネットワークを確認して再試行してください。	이름 확인에 실패했습니다. 네트워크를 확인하고 다시 시도하세요.
+net_lookup_cancelled	Lookup cancelled	已取消查詢	検索をキャンセルしました	조회를 취소했습니다
 card_details	Details	詳細內容	詳細	자세히
 settings_connectivity	Connections	連線	接続	연결
 settings_interaction	Language and input	語言與輸入	言語と入力	언어 및 입력

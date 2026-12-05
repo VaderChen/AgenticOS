@@ -1,0 +1,20 @@
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+
+struct ControlRect;
+struct ControlRect network_lookup_link(struct ControlRect card);
+void network_lookup_open(void);
+void network_lookup_close(void);
+void network_lookup_draw(int w, int h);
+void network_lookup_poll(bool visible, uint64_t now);
+bool network_lookup_tap(int x, int y, int w, int h);
+bool network_lookup_focus_input(int x, int y, int w);
+bool network_lookup_key(unsigned key, bool shift, int h);
+bool network_lookup_back_key(unsigned key);
+bool network_lookup_accept(void);
+char *network_lookup_editor(void);
+const char *network_lookup_copy_text(void);
+void network_lookup_scroll(int lines, int h);
+void network_lookup_hover(int x, int y, int w, int h);
+bool network_lookup_motion(int y, bool down, int w, int h);

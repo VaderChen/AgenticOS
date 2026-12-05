@@ -1,13 +1,13 @@
 use super::Tool;
+use crate::{host_lookup, process::executable};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     io::{self, ErrorKind},
     net::{IpAddr, ToSocketAddrs},
-    os::unix::fs::PermissionsExt,
-    path::{Path, PathBuf},
+    path::Path,
     process::Command,
     sync::LazyLock,
     time::{Duration, Instant},
@@ -785,15 +785,6 @@ fn program(name: &str) -> Option<&str> {
     };
     supported.then_some(program)
 }
-fn executable(name: &str) -> Option<PathBuf> {
-    ["/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
-        .iter()
-        .map(|dir| PathBuf::from(dir).join(name))
-        .find(|p| {
-            p.metadata()
-                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        })
-}
 #[derive(Default)]
 pub(super) struct Availability {
     executables: BTreeMap<String, bool>,
@@ -963,41 +954,6 @@ fn configure_curl(cmd: &mut Command, raw: &str) -> Result<()> {
 }
 const MAX_TEXT_BYTES: usize = 32768;
 
-fn resolver_hostname(raw: &str) -> Result<String> {
-    if let Ok(ip) = raw.parse::<IpAddr>() {
-        return Ok(ip.to_string());
-    }
-    ensure!(
-        !raw.is_empty()
-            && raw.len() <= 1024
-            && raw.chars().all(|c| {
-                if c.is_ascii() {
-                    c.is_ascii_alphanumeric() || matches!(c, '.' | '-')
-                } else {
-                    !c.is_control() && !c.is_whitespace()
-                }
-            }),
-        "請提供單一主機名稱或 IP 位址"
-    );
-    let url::Host::Domain(host) = url::Host::parse(raw).context("無效的主機名稱")? else {
-        anyhow::bail!("請提供完整的主機名稱或 IP 位址")
-    };
-    let name = host.strip_suffix('.').unwrap_or(&host);
-    ensure!(
-        name.len() <= 253
-            && name.split('.').all(|label| {
-                (1..=63).contains(&label.len())
-                    && !label.starts_with('-')
-                    && !label.ends_with('-')
-                    && label
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || c == b'-')
-            }),
-        "無效的主機名稱"
-    );
-    Ok(host)
-}
-
 #[cfg(target_os = "linux")]
 struct DnsQuery {
     hostname: String,
@@ -1008,7 +964,7 @@ struct DnsQuery {
 #[cfg(target_os = "linux")]
 impl DnsQuery {
     fn configure(cmd: &mut Command, args: &BTreeMap<String, String>) -> Result<Self> {
-        let host = resolver_hostname(&args["hostname"])?;
+        let host = host_lookup::resolver_hostname(&args["hostname"])?;
         let hostname = format!("{}.", host.trim_end_matches('.'));
         ensure!(host.parse::<IpAddr>().is_err(), "請提供 DNS 網域名稱");
         let record = args["record"].to_ascii_uppercase();
@@ -1060,39 +1016,6 @@ impl DnsQuery {
             "dns_status":dns_status, "query_ms":query_ms, "exit_code":code, "stdout":stdout
         }))
     }
-}
-
-fn resolver_addresses(text: &str) -> Result<String> {
-    let mut seen = BTreeSet::new();
-    let mut output = String::new();
-    for line in text.lines().map(str::trim) {
-        let (first, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
-        // macOS 每個欄位可含多個值，getent 的位址只出現在第一欄。
-        let values = if matches!(first, "ip_address:" | "ipv6_address:") {
-            rest
-        } else {
-            first
-        };
-        for value in values.split_ascii_whitespace() {
-            let (ip, zone) = value
-                .split_once('%')
-                .map_or((value, None), |(ip, z)| (ip, Some(z)));
-            let Ok(ip) = ip.parse::<IpAddr>() else {
-                continue;
-            };
-            if zone
-                .is_some_and(|z| !ip.is_ipv6() || z.is_empty() || z.chars().any(char::is_control))
-            {
-                continue;
-            }
-            if seen.insert((ip, zone)) {
-                output.push_str(value);
-                output.push('\n');
-            }
-        }
-    }
-    ensure!(!output.is_empty(), "系統名稱解析器未回傳位址");
-    Ok(output)
 }
 
 fn positive_pid(value: &str) -> Result<&str> {
@@ -1319,6 +1242,10 @@ pub(super) fn run_with_stop(
     );
     ensure!(until.is_none_or(|t| Instant::now() < t), "工具執行逾時");
     match name {
+        "resolve_host" => {
+            let report = host_lookup::lookup(&args["hostname"], until, stop)?;
+            return Ok(json!({"stdout":report.text(), "exit_code":0}));
+        }
         "head" | "tail" => {
             let lines = args["lines"].parse::<usize>()?;
             ensure!((1..=200).contains(&lines), "行數須介於 1 到 200");
@@ -1612,15 +1539,6 @@ pub(super) fn run_with_stop(
     #[cfg(target_os = "linux")]
     let mut dns_query = None;
     match name {
-        "resolve_host" => {
-            let host = resolver_hostname(&args["hostname"])?;
-            if cfg!(target_os = "macos") {
-                cmd.args(["-q", "host", "-a", "name"]);
-            } else {
-                cmd.arg("ahosts");
-            }
-            cmd.arg(host);
-        }
         #[cfg(target_os = "linux")]
         "dns_query" => {
             dns_query = Some(DnsQuery::configure(&mut cmd, args)?);
@@ -2050,9 +1968,6 @@ pub(super) fn run_with_stop(
             status.code()
         );
     }
-    if name == "resolve_host" && !status.success() {
-        anyhow::bail!("系統名稱解析器查詢失敗（結束碼 {:?}）", status.code());
-    }
     if name == "listening_ports" && !status.success() {
         anyhow::bail!(
             "無法讀取目前網路命名空間的監聽埠，ss 結束碼 {:?}",
@@ -2075,9 +1990,6 @@ pub(super) fn run_with_stop(
         status.code()
     );
     let text = String::from_utf8(out).context("指令回傳非 UTF-8 資料")?;
-    if name == "resolve_host" {
-        return Ok(json!({"stdout":resolver_addresses(&text)?,"exit_code":0}));
-    }
     if name == "service_status" {
         return Ok(json!({"stdout":text,"manager":command,"exit_code":0}));
     }
@@ -2266,9 +2178,9 @@ mod tests {
 
     #[test]
     fn lookup_accepts_hostnames_and_preserves_resolver_order() -> Result<()> {
-        assert_eq!(resolver_hostname("LocalHost.")?, "localhost.");
-        assert_eq!(resolver_hostname("::1")?, "::1");
-        assert_eq!(resolver_hostname("測試.example")?, "xn--g6w251d.example");
+        assert_eq!(host_lookup::resolver_hostname("LocalHost.")?, "localhost.");
+        assert_eq!(host_lookup::resolver_hostname("::1")?, "::1");
+        assert_eq!(host_lookup::resolver_hostname("測試.example")?, "xn--g6w251d.example");
         for bad in [
             "",
             "-h",
@@ -2279,23 +2191,23 @@ mod tests {
             "https://host",
             "%2e",
         ] {
-            assert!(resolver_hostname(bad).is_err(), "{bad:?}");
+            assert!(host_lookup::resolver_hostname(bad).is_err(), "{bad:?}");
         }
-        assert!(resolver_hostname(&"a".repeat(64)).is_err());
-        assert!(resolver_hostname(&vec!["x".repeat(63); 4].join(".")).is_err());
+        assert!(host_lookup::resolver_hostname(&"a".repeat(64)).is_err());
+        assert!(host_lookup::resolver_hostname(&vec!["x".repeat(63); 4].join(".")).is_err());
         assert_eq!(
-            resolver_addresses(
+            host_lookup::resolver_addresses(
                 "::1 STREAM localhost\n0:0:0:0:0:0:0:1 DGRAM localhost\n127.0.0.1 STREAM localhost"
             )?,
-            "::1\n127.0.0.1\n"
+            ["::1", "127.0.0.1"]
         );
         assert_eq!(
-            resolver_addresses(
+            host_lookup::resolver_addresses(
                 "name: localhost\nip_address: 127.0.0.2 127.0.0.1\nipv6_address: fe80::1%en0"
             )?,
-            "127.0.0.2\n127.0.0.1\nfe80::1%en0\n"
+            ["127.0.0.2", "127.0.0.1", "fe80::1%en0"]
         );
-        assert!(resolver_addresses("name: missing\n").is_err());
+        assert!(host_lookup::resolver_addresses("name: missing\n").is_err());
         Ok(())
     }
 

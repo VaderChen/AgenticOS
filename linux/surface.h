@@ -77,6 +77,7 @@ void linux_status_tap(int x, int width);
 void linux_locked_status_tap(int x, int width);
 bool linux_context_menu(int x, int y, int width, int height);
 char *desktop_clipboard_editor(void);
+char *linux_network_name_editor(void);
 void desktop_clipboard_paste(const char *text);
 void desktop_wrap_input(int x, int y, int right, const char *text, int top, int bottom, bool focused);
 int linux_edit_target(void);
