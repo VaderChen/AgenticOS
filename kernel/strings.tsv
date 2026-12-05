@@ -469,6 +469,12 @@ setup_source_wait	Connect to the network or attach a package volume, then refres
 dev_tools	Developer tools	開發工具	開発ツール	개발 도구
 dev_choice	Install developer tools?	要安裝開發工具嗎？	開発ツールをインストールしますか？	개발 도구를 설치할까요?
 dev_compilers	GCC, G++, Rust and Cargo	GCC、G++、Rust 與 Cargo	GCC、G++、Rust、Cargo	GCC, G++, Rust 및 Cargo
+dev_toolchain	Compilers	編譯器	コンパイラー	컴파일러
+dev_samples	Samples	範例	サンプル	예제
+dev_sample_webview	WebView interface	WebView 介面	WebView インターフェース	WebView 인터페이스
+dev_sample_ai	System AI	系統 AI	システム AI	시스템 AI
+dev_sample_cli	CLI skill	CLI 技能	CLI スキル	CLI 스킬
+dev_sample_missing	Sample files are missing.	找不到範例檔案。	サンプルファイルが見つかりません。	예제 파일을 찾을 수 없습니다.
 dev_later	You can install these later in System Settings → System → Developer tools.	可稍後在「系統設定 → 系統 → 開發工具」安裝。	後から「システム設定 → システム → 開発ツール」で追加できます。	나중에 시스템 설정 → 시스템 → 개발 도구에서 설치할 수 있습니다.
 dev_skipped	Developer tools: skipped	開發工具：略過	開発ツール：スキップ	개발 도구: 건너뜀
 dev_selected	Developer tools: included	開發工具：將會安裝	開発ツール：インストール	개발 도구: 설치

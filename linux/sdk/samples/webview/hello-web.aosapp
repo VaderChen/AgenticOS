@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "id": "samples.hello-web",
+  "name": {
+    "en": "Hello WebView",
+    "zh-TW": "WebView 範例",
+    "ja": "WebView サンプル",
+    "ko": "WebView 예제"
+  },
+  "fields": [],
+  "actions": [],
+  "view": {
+    "type": "web",
+    "html": "<!doctype html><html><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><body><main class=\"aos-card\"><h1>Hello, WebView!</h1><button type=\"button\" class=\"aos-primary\">按一下 / Click</button><p role=\"status\"></p></main><script src=\"/app.js\"></script></body></html>",
+    "script": "const status = document.querySelector('p');\ndocument.querySelector('button').addEventListener('click', () => {\n  status.textContent = 'Hello, AgenticOS!';\n});"
+  }
+}

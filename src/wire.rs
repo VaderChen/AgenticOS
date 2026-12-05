@@ -15,6 +15,7 @@ use std::{
 
 const LIMIT: usize = 16384;
 const QUEUE_CAPACITY: usize = 64;
+pub(crate) const APP_GAME: u8 = 0x11;
 pub(crate) const KERNEL_REPLY_LIMIT: Duration = Duration::from_secs(8);
 pub(crate) const PLAN_COMPARE: u8 = 0x12;
 pub(crate) const PLAN_ORIGIN: u8 = 0x13;

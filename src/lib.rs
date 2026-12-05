@@ -3,6 +3,7 @@ pub mod agent;
 pub mod apps;
 pub mod auth;
 mod claude;
+mod games;
 pub mod provider;
 pub mod hardware;
 pub mod http;

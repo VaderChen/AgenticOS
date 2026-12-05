@@ -575,7 +575,7 @@ impl Store {
         Ok(())
     }
     pub fn seed(&mut self, root: &Path) -> Result<()> {
-        let mut manifests = Vec::new();
+        let mut manifests = crate::games::bundled()?;
         for entry in fs::read_dir(root.join("apps"))? {
             let path = entry?.path();
             if path.extension().is_some_and(|x| x == "aosapp") {

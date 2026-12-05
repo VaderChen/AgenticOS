@@ -2335,7 +2335,7 @@ void on_frame(char type, const char *text) {
         app_frame(type,text);
         app_view_message(type,text);
         break;
-    case 'b': case 'h': case 'v':
+    case 'b': case 'h': case 'v': case APP_GAME_FRAME:
         app_view_message(type,text);
         break;
     case PLAN_COMPARE_FRAME: case PLAN_ORIGIN_FRAME: case PLAN_REPORT_FRAME:

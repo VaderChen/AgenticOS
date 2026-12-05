@@ -139,6 +139,8 @@ pub struct Session {
     kernel: Vec<Tool>,
     kernel_catalog_received: bool,
     app: String,
+    app_generation: u64,
+    game_reply: Option<(u64, u32, std::sync::mpsc::Receiver<Option<i16>>)>,
     dock_snapshot: String,
     page: usize,
     record_until: Option<Instant>,
@@ -170,6 +172,8 @@ impl Session {
             kernel: vec![],
             kernel_catalog_received: false,
             app: String::new(),
+            app_generation: 0,
+            game_reply: None,
             dock_snapshot: String::new(),
             page: 0,
             record_until: None,
@@ -290,6 +294,71 @@ impl Session {
         }
         Ok(())
     }
+    fn request_game_move(&mut self, input: &str) -> Result<()> {
+        let Some(game) = self
+            .store
+            .desktop
+            .apps
+            .get(&self.app)
+            .and_then(crate::games::Game::trusted)
+        else {
+            return Ok(());
+        };
+        let Some(request) = crate::games::MoveRequest::parse(game, input) else {
+            return Ok(());
+        };
+        let id = request.id;
+        if self.game_reply.is_some() {
+            return self.wire.send(crate::wire::APP_GAME, &format!("{id}|-2"));
+        }
+        let model = match &self.provider {
+            Some((_, model)) => model.background(),
+            None if self.native_provider => None,
+            None => self
+                .api
+                .model(&mut self.store)
+                .ok()
+                .map(|model| Box::new(model) as Box<dyn Model>),
+        };
+        let Some(mut model) = model else {
+            return self.wire.send(crate::wire::APP_GAME, &format!("{id}|-2"));
+        };
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let language = self.store.desktop.language.clone();
+        if std::thread::Builder::new()
+            .name("webview-game-ai".into())
+            .spawn(move || {
+                let _ = tx.send(request.play(model.as_mut(), &language));
+            })
+            .is_err()
+        {
+            return self.wire.send(crate::wire::APP_GAME, &format!("{id}|-2"));
+        }
+        self.game_reply = Some((self.app_generation, id, rx));
+        Ok(())
+    }
+
+    fn game_tick(&mut self) -> Result<()> {
+        let Some((generation, id, reply)) = self.game_reply.as_ref() else {
+            return Ok(());
+        };
+        let played = match reply.try_recv() {
+            Ok(played) => played,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return Ok(()),
+        };
+        let send = *generation == self.app_generation && !self.app.is_empty();
+        let id = *id;
+        self.game_reply = None;
+        if send {
+            self.wire.send(
+                crate::wire::APP_GAME,
+                &format!("{id}|{}", played.unwrap_or(-2)),
+            )?;
+        }
+        Ok(())
+    }
+
     fn catalog(&mut self, page: usize) -> Result<()> {
         self.app.clear();
         let d = &self.store.desktop;
@@ -312,10 +381,14 @@ impl Session {
             .filter(|p| p.installed)
             .ok_or_else(|| fault("app_error"))?;
         self.app = id.into();
+        self.app_generation = self.app_generation.wrapping_add(1);
         let label = |labels: &std::collections::BTreeMap<String, String>| {
             apps::localized(labels, &d.language).to_owned()
         };
         self.wire.send(b'o', &label(&p.manifest.name))?;
+        if crate::games::Game::trusted(p).is_some() {
+            self.wire.send(crate::wire::APP_GAME, "+")?;
+        }
         let view = p.rendered_view.as_ref().or(p.manifest.view.as_ref());
         if let Some(view) = view {
             view.validate()?;
@@ -1338,6 +1411,7 @@ impl Session {
                 self.catalog(self.page)?;
             }
             b'L' => self.render(v)?,
+            crate::wire::APP_GAME => self.request_game_move(v)?,
             APP_DOCK => {
                 let (op, id) = v.split_once('\t').ok_or_else(|| fault("app_error"))?;
                 ensure!(matches!(op, "pin" | "unpin"), fault("app_error"));
@@ -1408,6 +1482,7 @@ impl Session {
                 self.wire.send(b'S', "playback_error")?;
             }
             self.plan_tick()?;
+            self.game_tick()?;
             let metering = self.simple_recording && self.record_until.is_some();
             if metering && now >= self.meter_at {
                 self.wire.send(b',', &self.mic.level().to_string())?;
@@ -1422,6 +1497,7 @@ impl Session {
                     .map(|chat| now + chat.remaining(now).min(Duration::from_secs(1))),
                 self.plan_guest_read.as_ref().map(|read| read.until),
                 self.plan_deadline(),
+                self.game_reply.as_ref().map(|_| now + Duration::from_millis(65)),
                 self.mic
                     .playback_pending()
                     .then_some(now + Duration::from_millis(120)),

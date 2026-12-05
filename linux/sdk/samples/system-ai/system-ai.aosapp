@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "id": "samples.system-ai",
+  "name": {
+    "en": "System AI sample",
+    "zh-TW": "系統 AI 範例",
+    "ja": "システム AI のサンプル",
+    "ko": "시스템 AI 예제"
+  },
+  "fields": [],
+  "actions": [],
+  "view": {
+    "type": "web",
+    "html": "<!doctype html><html><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><body><main class=\"aos-card\"><h1></h1><p></p><button type=\"button\" class=\"aos-primary\"></button><p role=\"status\"></p></main><script src=\"/app.js\"></script></body></html>",
+    "script": "\"use strict\";\nconst zh=(navigator.language||\"en\").toLowerCase().startsWith(\"zh\");\nconst heading=document.querySelector(\"h1\"),pars=document.querySelectorAll(\"p\"), button=document.querySelector(\"button\");\nheading.textContent=zh?\"系統 AI 落子範例\":\"System AI move sample\";\npars[0].textContent=zh?\"讓目前設定的 AI 供應商從兩個候選位置選一個。\":\"Ask the configured AI provider to choose one of two candidate points.\";\nbutton.textContent=zh?\"請 AI 選擇\":\"Ask AI\";\nconst cells=Array(225).fill(0); cells[112]=1; cells[111]=2;\nbutton.addEventListener(\"click\",async()=>{\n    button.disabled=true;\n    pars[1].textContent=zh?\"等待 AI…\":\"Waiting for AI…\";\n    const bridge=window.webkit?.messageHandlers?.gameAI;\n    try {\n        const move=await bridge?.postMessage(cells.join(\"\")+\"|97,113\");\n        if (move!==97 && move!==113) throw new Error(\"unavailable\");\n        pars[1].textContent=(zh?\"模型選擇 \":\"Provider selected \") + move;\n    } catch {\n        pars[1].textContent=zh?\"無法取得有效回覆。請確認 AI 供應商與引擎版本。\":\"No valid move. Check your AI provider and WebView version.\";\n    } finally { button.disabled=false; }\n});"
+  }
+}

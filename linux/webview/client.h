@@ -20,3 +20,5 @@ const uint32_t *webview_pixels(unsigned *w, unsigned *h);
 void webview_resize(unsigned w, unsigned h);
 void webview_tap(unsigned x, unsigned y);
 void webview_key(unsigned code, unsigned symbol, bool down);
+const char *webview_game_request(void);
+void webview_game_reply(const char *reply);

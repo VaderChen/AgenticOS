@@ -32,7 +32,11 @@ put sparse-image /opt/agenticos/sparse-image 755
 put compact-system-images /opt/agenticos/compact-system-images 755
 put install-toolchain /opt/agenticos/install-toolchain 755
 put agenticos-boot.gif /opt/agenticos/agenticos-boot.gif 644
-for f in sdk/*; do put "$f" "/opt/agenticos/$f" 644; done
+find sdk -type f -print | while IFS= read -r f; do
+    case "$f" in *.sh) mode=755;; *) mode=644;; esac
+    mkdir -p "/opt/agenticos/${f%/*}"
+    put "$f" "/opt/agenticos/$f" "$mode"
+done
 for f in agenticos agenticos-desktop agenticos-jail agenticos-wifi-profile; do put "$f" "/opt/agenticos/$f" 755; done
 for f in agenticos-wifi agenticos-dhcp agenticos-time; do put "$f" "/opt/agenticos/$f" 755; done
 for f in apps/*.aosapp licenses/*; do put "$f" "/opt/agenticos/$f" 644; done

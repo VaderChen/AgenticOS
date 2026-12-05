@@ -48,6 +48,10 @@ static guint output_source;
 static struct WebPacket input_packet;
 static size_t input_header_used, input_body_used;
 static char *input_body;
+static char *game_input;
+static WebKitScriptMessageReply *game_reply;
+static JSCContext *game_context;
+static guint game_timeout, game_id;
 static EGLDisplay egl_display = EGL_NO_DISPLAY;
 static EGLContext egl_context = EGL_NO_CONTEXT;
 static EGLSurface egl_surface = EGL_NO_SURFACE;
@@ -189,6 +193,15 @@ static void emit_pending(void) {
   }
 }
 
+static gboolean send_packet(struct WebPacket packet, const void *bytes, guint32 **owned);
+
+static gboolean send_game_input(void) {
+  if (!game_input || output_source) return TRUE;
+  g_autofree char *text = g_steal_pointer(&game_input);
+  const struct WebPacket packet = {.type=WEB_GAME_REQUEST,.bytes=strlen(text)};
+  return send_packet(packet,text,NULL);
+}
+
 static gboolean output_ready(gint fd, GIOCondition condition, gpointer unused) {
   (void)unused;
   enum WebIo result = condition & (G_IO_HUP | G_IO_ERR | G_IO_NVAL)
@@ -198,7 +211,7 @@ static gboolean output_ready(gint fd, GIOCondition condition, gpointer unused) {
     return G_SOURCE_CONTINUE;
   output_source = 0;
   g_clear_pointer(&output_storage, g_free);
-  if (result == WEB_IO_ERROR)
+  if (result == WEB_IO_ERROR || !send_game_input())
     g_main_loop_quit(loop);
   else
     emit_pending();
@@ -511,6 +524,40 @@ static void event(WPEEvent *e) {
   wpe_view_event(view, e);
   wpe_event_unref(e);
 }
+static void finish_game(int move) {
+  if (!game_reply) return;
+  if (game_timeout) g_source_remove(game_timeout);
+  game_timeout = 0;
+  g_clear_pointer(&game_input,g_free);
+  g_autoptr(JSCValue) value = jsc_value_new_number(game_context,move);
+  webkit_script_message_reply_return_value(game_reply,value);
+  g_clear_pointer(&game_reply,webkit_script_message_reply_unref);
+  g_clear_object(&game_context);
+}
+static gboolean expire_game(gpointer unused) {
+  (void)unused;
+  game_timeout = 0;
+  finish_game(-2);
+  return G_SOURCE_REMOVE;
+}
+static gboolean game_message(WebKitUserContentManager *manager, JSCValue *value,
+                             WebKitScriptMessageReply *reply, gpointer unused) {
+  (void)manager;
+  (void)unused;
+  g_autofree char *text = jsc_value_is_string(value) ? jsc_value_to_string(value) : NULL;
+  if (!html || g_strcmp0(webkit_web_view_get_uri(web),PAGE) || game_reply || !text ||
+      strlen(text) > WEB_GAME_LIMIT-12 || text[strspn(text,"0123456789|,-")]) {
+    webkit_script_message_reply_return_error_message(reply,"Invalid or busy game request");
+    return TRUE;
+  }
+  if (++game_id == 0) ++game_id;
+  game_input = g_strdup_printf("%u|%s",game_id,text);
+  game_reply = webkit_script_message_reply_ref(reply);
+  game_context = g_object_ref(jsc_value_get_context(value));
+  game_timeout = g_timeout_add_seconds(13,expire_game,NULL);
+  if (!send_game_input()) finish_game(-2);
+  return TRUE;
+}
 static gboolean handle_input(struct WebPacket p, char *received) {
   g_autofree char *body = received;
   guint32 t = (guint32)(g_get_monotonic_time() / 1000);
@@ -545,6 +592,7 @@ static gboolean handle_input(struct WebPacket p, char *received) {
     if (!body || !web_size(p.x, p.y))
       return FALSE;
     cancel_warm_timer();
+    finish_game(-2);
     clear_raw_frame();
     width = p.x;
     height = p.y;
@@ -588,6 +636,13 @@ static gboolean handle_input(struct WebPacket p, char *received) {
       emit_pending();
     }
     break;
+  case WEB_GAME_REPLY: {
+    unsigned id;
+    int move, end = 0;
+    if (body && sscanf(body,"%u|%d%n",&id,&move,&end) == 2 && !body[end] &&
+        id == game_id && move >= -2 && move <= WEB_GAME_MAX_INDEX) finish_game(move);
+    break;
+  }
   default:
     return FALSE;
   }
@@ -654,6 +709,9 @@ int main(void) {
                                                         "agentic-app");
   web = g_object_new(WEBKIT_TYPE_WEB_VIEW, "web-context", context,
                      "network-session", session, "display", display, NULL);
+  WebKitUserContentManager *manager = webkit_web_view_get_user_content_manager(web);
+  g_signal_connect(manager,"script-message-with-reply-received::gameAI",G_CALLBACK(game_message),NULL);
+  webkit_user_content_manager_register_script_message_handler_with_reply(manager,"gameAI",NULL);
   const char *pages[] = {PAGE, NULL};
   WebKitUserStyleSheet *style = webkit_user_style_sheet_new(
       system_style, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME, WEBKIT_USER_STYLE_LEVEL_AUTHOR, pages, NULL);
@@ -692,6 +750,7 @@ int main(void) {
     warm_timer = g_timeout_add_seconds(3, warm_if_unused, NULL);
   }
   g_main_loop_run(loop);
+  finish_game(-2);
   if (output_source)
     g_source_remove(output_source);
   g_clear_pointer(&output_storage, g_free);

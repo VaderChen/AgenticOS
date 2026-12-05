@@ -12,6 +12,7 @@ static bool accept_layer_refresh, indexed_layer;
 static unsigned layer_refreshes;
 static bool gpu_pending, gpu_online, scene_fails;
 static unsigned scene_renders;
+static unsigned game_requests;
 static const uint32_t triangle_frame[16] = {0x12345678};
 static const char unavailable[] = "web_unavailable";
 static const char graphics_unavailable[] = "graphics_unavailable";
@@ -21,6 +22,10 @@ static uint64_t now(void) { return timestamp; }
 const Hardware hal = {.millis = now};
 uint64_t memory_pages(bool available) { (void)available; return 0; }
 void desktop_invalidate(void) { invalidations++; }
+void send_frame(char kind, const char *text) {
+  assert(kind == APP_GAME_FRAME && !strcmp(text,"1|000|2"));
+  game_requests++;
+}
 unsigned desktop_locale(void) { return 0; }
 enum WinId window_focus(void) { return WIN_CONTENT; }
 void window_open(enum WinId id) { assert(id == WIN_CONTENT); }
@@ -353,6 +358,11 @@ int main(void) {
   assert(waiting_indicators == 1);
 
   const uint32_t raw[16] = {1, 2, 3, 4};
+  const char request[] = "1|000|2";
+  struct WebPacket move = {WEB_GAME_REQUEST,0,0,sizeof request-1};
+  deliver(peer,&move,sizeof move);
+  deliver(peer,request,sizeof request-1);
+  assert(game_requests == 0);
   struct WebPacket frame = {WEB_FRAME, 4, 4, sizeof raw};
   deliver(peer, &frame, sizeof frame);
   deliver(peer, raw, sizeof raw);
@@ -393,7 +403,17 @@ int main(void) {
   assert(!webview_pixels(&fw, &fh) && !webview_failed());
   close(peer);
 
+  app_view_message('o',"Game");
+  app_view_message(APP_GAME_FRAME,"+");
   peer = open_app(WEB_KEY_CONTROL_SUPPORT);
+  deliver(peer,&move,sizeof move);
+  deliver(peer,request,3);
+  assert(game_requests == 0);
+  deliver(peer,request+3,sizeof request-4);
+  assert(game_requests == 1);
+  app_view_message(APP_GAME_FRAME,"1|2");
+  struct WebPacket answer = expect(peer,WEB_GAME_REPLY);
+  assert(answer.bytes == 3);
   assert(app_view_key(KEY_PASTE,true,true));
   struct WebPacket paste = expect(peer,WEB_KEY_DOWN);
   assert(paste.x == ((KEY_PASTE + 8) | WEB_KEY_CONTROL) && paste.y == 'v');

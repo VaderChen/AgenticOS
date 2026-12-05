@@ -1,0 +1,128 @@
+{
+  "difficulty": [
+    "Difficulty",
+    "難度",
+    "難易度",
+    "난이도"
+  ],
+  "reset": [
+    "New game",
+    "重新開始",
+    "新しい対局",
+    "새 게임"
+  ],
+  "turn": [
+    "Your turn · Black",
+    "輪到你 · 黑棋",
+    "あなたの番・黒",
+    "내 차례 · 흑"
+  ],
+  "thinking": [
+    "Thinking…",
+    "思考中…",
+    "思考中…",
+    "생각 중…"
+  ],
+  "pass": [
+    "Pass",
+    "停一手",
+    "パス",
+    "패스"
+  ],
+  "illegal": [
+    "Choose a legal point.",
+    "請選擇可落子的交叉點。",
+    "着手できる交点を選んでください。",
+    "착수할 수 있는 교점을 선택하세요."
+  ],
+  "won": [
+    "You win",
+    "你贏了",
+    "あなたの勝ち",
+    "내가 이겼습니다"
+  ],
+  "lost": [
+    "White wins",
+    "白棋獲勝",
+    "白の勝ち",
+    "백 승리"
+  ],
+  "draw": [
+    "Draw",
+    "平手",
+    "引き分け",
+    "무승부"
+  ],
+  "black": [
+    "Black",
+    "黑棋",
+    "黒",
+    "흑"
+  ],
+  "white": [
+    "White",
+    "白棋",
+    "白",
+    "백"
+  ],
+  "empty": [
+    "Empty",
+    "空點",
+    "空点",
+    "빈 점"
+  ],
+  "fallback": [
+    "System AI unavailable · Local difficulty used",
+    "系統 AI 暫時無法使用 · 已採用本機難度",
+    "システム AI を利用できないため、ローカルで着手しました",
+    "시스템 AI를 이용할 수 없어 로컬 난이도로 진행했습니다"
+  ],
+  "connected": [
+    "System AI uses the configured provider for each board position.",
+    "系統 AI 會把棋局送到目前設定的供應商。",
+    "システム AI は現在のプロバイダーに盤面を送信します。",
+    "시스템 AI는 설정된 공급자에 판 상태를 보냅니다."
+  ],
+  "go": [
+    "Go",
+    "圍棋",
+    "囲碁",
+    "바둑"
+  ],
+  "gomoku": [
+    "Gomoku",
+    "五子棋",
+    "五目並べ",
+    "오목"
+  ],
+  "easy": [
+    "Beginner",
+    "入門",
+    "初級",
+    "초급"
+  ],
+  "normal": [
+    "Advanced",
+    "進階",
+    "上級",
+    "상급"
+  ],
+  "system": [
+    "System AI",
+    "系統 AI",
+    "システム AI",
+    "시스템 AI"
+  ],
+  "gomokuRules": [
+    "Five or more in a line wins.",
+    "先連成五顆或以上即獲勝。",
+    "五つ以上を連ねると勝ちです。",
+    "다섯 개 이상을 이으면 승리합니다."
+  ],
+  "goRules": [
+    "Area scoring · White komi 6.5 · Two passes end the game",
+    "面積計分 · 白貼 6.5 目 · 雙方連續停一手結束",
+    "面積計算・白コミ6.5・連続パスで終局",
+    "면적 계산 · 백 덤 6.5집 · 연속 패스로 종료"
+  ]
+}

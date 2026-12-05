@@ -32,6 +32,8 @@ static uint32_t *last_runs;
 static unsigned last_run_words, last_run_capacity;
 static struct WebPacket header;
 static size_t offset;
+static char game_input[WEB_GAME_LIMIT+1], game_request[WEB_GAME_LIMIT+1];
+static bool game_request_ready;
 static uint8_t partial_run[2 * sizeof(uint32_t)];
 static uint32_t decoded_pixels;
 static unsigned frame_width, frame_height, desired_width, desired_height;
@@ -103,6 +105,7 @@ static void disconnect(void) {
   output = NULL;
   output_start = output_end = 0;
   offset = 0;
+  game_request_ready = false;
   ready = false;
   allow_delta = false;
   allow_control_key = false;
@@ -281,6 +284,14 @@ void webview_tap(unsigned x, unsigned y) { command(WEB_TAP, x, y, NULL); }
 void webview_key(unsigned code, unsigned symbol, bool down) {
   if ((code & WEB_KEY_CONTROL) && !allow_control_key) return;
   command(down ? WEB_KEY_DOWN : WEB_KEY_UP, code, symbol, NULL);
+}
+const char *webview_game_request(void) {
+  if (!game_request_ready) return NULL;
+  game_request_ready = false;
+  return game_request;
+}
+void webview_game_reply(const char *reply) {
+  if (attached) command(WEB_GAME_REPLY,0,0,reply);
 }
 const uint32_t *webview_pixels(unsigned *w, unsigned *h) {
   *w = frame_width;
@@ -489,6 +500,8 @@ bool webview_poll_frame(void) {
     ssize_t n;
     if (reading_header)
       n = recv(channel, (uint8_t *)&header + have, sizeof header - have, MSG_DONTWAIT);
+    else if (header.type == WEB_GAME_REQUEST)
+      n = recv(channel, game_input + have, header.bytes - have, MSG_DONTWAIT);
     else if ((header.type & WEB_RLE_FLAG) && !compact_frame())
       n = receive_runs(have);
     else
@@ -520,6 +533,8 @@ bool webview_poll_frame(void) {
           return false;
         continue;
       }
+      if (header.type == WEB_GAME_REQUEST && ready && attached && header.bytes > 0 && header.bytes <= WEB_GAME_LIMIT)
+        continue;
       bool raw_delta = (header.type & WEB_RAW_DELTA_FLAG) != 0;
       if (!web_valid_frame(&header) || ((header.type & WEB_RLE_DELTA_FLAG) && !allow_delta) ||
           (raw_delta && (!allow_raw_delta || !raw_base ||
@@ -545,6 +560,13 @@ bool webview_poll_frame(void) {
       }
       decoded_pixels = 0;
     } else if (!reading_header && offset == sizeof header + header.bytes) {
+      if (header.type == WEB_GAME_REQUEST) {
+        memcpy(game_request,game_input,header.bytes);
+        game_request[header.bytes] = 0;
+        game_request_ready = true;
+        offset = 0;
+        return false;
+      }
       bool changed;
       if (header.type & WEB_RAW_DELTA_FLAG) {
         if (!apply_raw_delta(&changed)) {

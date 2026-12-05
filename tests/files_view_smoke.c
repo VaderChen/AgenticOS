@@ -3,6 +3,7 @@
 #include "../linux/files-view.c"
 #include "../linux/clipboard.h"
 #include "../linux/font.h"
+#include "../linux/installer/development.h"
 #include "../linux/shell-menu.h"
 #include <assert.h>
 #include <poll.h>
@@ -2655,6 +2656,23 @@ int main(int argc, char **argv) {
   }
   if (getenv("AOS_FILES_VOLUME_SMOKE")) verify_sidebar_volumes(home);
   if (getenv("AOS_FILES_RENAME_SMOKE")) verify_batch_rename(home);
+  if (getenv("AOS_SDK_SAMPLE_SMOKE")) {
+    static const char *const samples[] = {"hello-world","webview","system-ai","cli-skill"};
+    window_close(WIN_FILES);
+    window_open(WIN_DEVELOPMENT);
+    development_key(KEY_RIGHT,true);
+    for (int i = 0; i < 4; ++i) {
+      window_open(WIN_DEVELOPMENT);
+      if (i) development_key(KEY_DOWN,true);
+      development_key(KEY_ENTER,true);
+      assert(files && window_focus() == WIN_FILES);
+      finish();
+      assert(!files->notice && files->count && !strcmp(strrchr(files->dir,'/')+1,samples[i]));
+    }
+    window_close(WIN_FILES);
+    window_close(WIN_DEVELOPMENT);
+    puts("開發工具的四組範例可直接開啟檔案資料夾。");
+  }
   puts(legacy ? "舊版檔案服務相容性及檔案視窗煙霧測試通過。" :
                  "檔案視窗的路徑與歷程、常用資料夾、排序、右鍵操作、ZIP、資訊、分頁、搜尋、預覽與縮放驗證通過。");
 }

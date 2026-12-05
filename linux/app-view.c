@@ -1,4 +1,5 @@
 #include "app-view.h"
+#include "../kernel/kernel.h"
 #include "graphics/client.h"
 #include "strings.h"
 #include "surface.h"
@@ -13,7 +14,7 @@ static char title[180], next_title[180], script[12001];
 static struct Vertex vertices[384];
 static unsigned count, width, height;
 static uint32_t *scene;
-static bool is_web, shift;
+static bool is_web, shift, next_game, game_enabled;
 static unsigned turn;
 static uint64_t opened;
 /* 保留既有 WebView 記憶體上限，讓網頁畫格與點擊共用同一組座標。 */
@@ -29,7 +30,11 @@ void app_view_poll(void) {
   webview_set_visible(!is_web || visible);
   unsigned w = 0, h = 0;
   const uint32_t *previous = visible ? webview_pixels(&w, &h) : NULL;
-  if (!webview_poll_frame() || !visible)
+  bool changed = webview_poll_frame();
+  const char *move = webview_game_request();
+  if (move && game_enabled && visible && window_focus() == WIN_CONTENT)
+    send_frame(APP_GAME_FRAME,move);
+  if (!changed || !visible)
     return;
   unsigned next_w, next_h;
   const uint32_t *pixels = webview_pixels(&next_w, &next_h);
@@ -42,12 +47,18 @@ void app_view_close(void) {
   free(scene);
   scene = NULL;
   count = width = height = turn = 0;
-  is_web = shift = false;
+  is_web = shift = game_enabled = false;
 }
 void app_view_message(char kind, const char *text) {
   if (kind == 'o') {
     snprintf(next_title, sizeof next_title, "%s", text);
     script[0] = 0;
+    next_game = false;
+    return;
+  }
+  if (kind == APP_GAME_FRAME) {
+    if (!strcmp(text,"+")) next_game = true;
+    else if (game_enabled) webview_game_reply(text);
     return;
   }
   if (kind == 'h') {
@@ -62,6 +73,7 @@ void app_view_message(char kind, const char *text) {
   if (kind == 'b') {
     static const char *locales[] = {"en", "zh-TW", "ja", "ko"};
     is_web = true;
+    game_enabled = next_game;
     unsigned fw, fh;
     web_extent(win->w - 4, win->h - 40, &fw, &fh);
     webview_open(text, script, locales[desktop_locale()], fw, fh);

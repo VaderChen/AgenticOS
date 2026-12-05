@@ -47,7 +47,10 @@ while read -r component version; do
           put "$f" "opt/agenticos/vbox/${f#"$a/vbox/"}" 644
         done
       fi
-      for f in linux/sdk/*; do put "$f" "opt/agenticos/sdk/${f##*/}" 644; done
+      find linux/sdk -type f -print | while IFS= read -r f; do
+        case "$f" in *.sh) mode=755;; *) mode=644;; esac
+        put "$f" "opt/agenticos/${f#linux/}" "$mode"
+      done
       for f in apps/*.aosapp; do put "$f" "opt/agenticos/$f" 644; done
       put assets/boot/agenticos.gif opt/agenticos/agenticos-boot.gif 644
       for f in assets/NOTICE.txt assets/GPL-2.0.txt assets/OFL.txt assets/Apache-2.0.txt assets/McBopomofo-MIT.txt linux/third_party/STB-LICENSE kernel/third_party/md4c/LICENSE.md; do put "$f" "usr/share/licenses/agenticos/${f##*/}" 644; done

@@ -44,6 +44,73 @@ impl Model for Echo {
 }
 
 #[test]
+fn web_game_uses_the_configured_model_without_creating_a_conversation() -> Result<()> {
+    struct Player;
+    impl Model for Player {
+        fn background(&self) -> Option<Box<dyn Model>> {
+            Some(Box::new(Self))
+        }
+        fn round(
+            &mut self,
+            input: &[Value],
+            tools: &[Value],
+            _: &str,
+            _: &mut dyn FnMut(&str) -> Result<()>,
+        ) -> Result<Round> {
+            assert!(tools.is_empty());
+            assert_eq!(input.len(), 1);
+            let prompt = input[0]["content"].as_str().unwrap();
+            assert!(prompt.contains("19x19 Go"));
+            assert!(prompt.contains("[1, 360, -1]"));
+            Ok(Round {
+                text: "360".into(),
+                items: vec![],
+            })
+        }
+    }
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    store.seed(std::path::Path::new("."))?;
+    store.update(|desktop| desktop.install("games.go", true))?;
+    let messages = store.desktop.active()?.messages.len();
+    let (socket, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(3)))?;
+    let (frames, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        while let Ok(frame) = crate::wire::read_frame(&mut peer) {
+            if frame.0 == crate::wire::APP_GAME && frames.send(frame.1).is_err() {
+                break;
+            }
+        }
+    });
+    let mut session = Session::new(
+        store,
+        Api::new()?,
+        Wire::new(socket)?,
+        Box::new(Speech(Default::default())),
+    );
+    session.provider = Some(("Test".into(), Box::new(Player)));
+    session.handle(&Frame(b'L', "games.go".into()))?;
+    assert_eq!(received.recv_timeout(Duration::from_secs(2))?, "+");
+    let request = format!("29|1{}|1,360,-1", "0".repeat(360));
+    session.handle(&Frame(crate::wire::APP_GAME, request.clone()))?;
+    let wait = Instant::now() + Duration::from_secs(2);
+    while session.game_reply.is_some() && Instant::now() < wait {
+        std::thread::sleep(Duration::from_millis(5));
+        session.game_tick()?;
+    }
+    assert_eq!(received.recv_timeout(Duration::from_secs(2))?, "29|360");
+    assert_eq!(session.store.desktop.active()?.messages.len(), messages);
+    session.store.update(|desktop| {
+        desktop.apps.get_mut("games.go").unwrap().manifest.revision += 1;
+        Ok(())
+    })?;
+    session.handle(&Frame(crate::wire::APP_GAME, request))?;
+    assert!(session.game_reply.is_none());
+    Ok(())
+}
+
+#[test]
 fn dock_shortcuts_are_ordered_localized_and_persist_until_unpinned_or_uninstalled() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut store = Store::open(dir.path())?;

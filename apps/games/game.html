@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root { color-scheme: light; font: 100% system-ui, sans-serif; color: var(--aos-text,#232730); background: var(--aos-canvas,#fbfbfc); }
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { margin: auto; max-inline-size: 55rem; padding: clamp(.625rem,2vw,1.25rem); display: grid; gap: .7rem; }
+header, .controls { display: flex; flex-wrap: wrap; gap: .5rem .8rem; align-items: center; }
+header h1 { margin: 0 auto 0 0; font-size: clamp(1.125rem,1rem + 1vw,1.625rem); }
+label { display: flex; align-items: center; gap: .45rem; }
+.control { font: inherit; min-block-size: 2.75rem; padding: .4rem .85rem; }
+p { margin: 0; }
+#status { min-block-size: 1.6em; color: var(--aos-muted,#475569); }
+.game-status { display: flex; align-items: center; gap: .5rem; }
+#detail { font-size: .875rem; color: var(--aos-muted,#475569); }
+#board { inline-size: min(100%, max(21rem, calc(100dvh - 13rem)), 42rem); justify-self: center; }
+.game-grid { --cell-ink: #312b24; display: grid; border: 1px solid #a08051; border-radius: .6rem; background: #e6c690; overflow: hidden; }
+.game-grid [role=row] { display: grid; grid-template-columns: repeat(var(--cols), minmax(0,1fr)); }
+.game-grid [role=gridcell] { min-inline-size: 0; }
+.game-grid .point { display: grid; place-items: center; appearance: none; inline-size: 100%; min-block-size: 0; aspect-ratio: 1; padding: 0; border: 0; border-radius: 0; box-shadow: none; color: var(--cell-ink); cursor: pointer; position: relative; background: transparent; }
+.game-grid .point:focus-visible { outline: 2px solid #075398; outline-offset: -2px; z-index: 1; }
+.game-grid .point:hover { background-color: #fff5; }
+.game-grid .stone { position: absolute; inset: 11%; border-radius: 50%; pointer-events: none; }
+.game-grid .point[data-side="1"] .stone { background: radial-gradient(at 35% 30%,#4f535a,#17191c 72%); }
+.game-grid .point[data-side="2"] .stone { background: radial-gradient(at 35% 25%,#fff,#eee5d8 80%); border: 1px solid #a59680; }
+.game-grid .point[data-last="true"] .stone::after { position: absolute; content: ""; inset: 36%; background: #d26451; border-radius: 50%; }
+.game-grid:not(.minefield) .point::before, .game-grid:not(.minefield) .point::after { content: ""; position: absolute; background: #987746; pointer-events: none; }
+.game-grid:not(.minefield) .point::before { inset: 50% 0 auto; height: 1px; }
+.game-grid:not(.minefield) .point::after { inset: 0 auto 0 50%; width: 1px; }
+.game-grid:not(.minefield) .stone { z-index: 1; }
+.minefield { background: #e1e9f1; border-color: #9eb3c7; gap: 1px; }
+.minefield [role=row] { gap: 1px; }
+.minefield .point { background: #d3e1ee; color: #1c3650; font: 700 clamp(.7rem,1vw + .35rem,1.35rem) system-ui,sans-serif; }
+.minefield .point[data-open="true"] { background: #f8fbff; }
+.minefield .point[data-hit="true"] { background: #b6404e; color: #fff; }
+.minefield .point[data-flag="true"] { color: #924038; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body data-game="__GAME__">
+<main>
+<header><h1></h1><button id="reset" class="control aos-button" type="button"></button></header>
+<div class="controls">
+  <label><span id="level-label"></span><select id="level" class="control"></select></label>
+  <label><span id="board-size-label"></span><select id="board-size" class="control">__BOARD_SIZES__</select></label>
+  <button id="pass" class="control aos-button" type="button" hidden></button>
+  <button id="flag" class="control aos-button" type="button" aria-pressed="false" hidden></button>
+</div>
+<div class="game-status"><progress id="working" aria-labelledby="status" hidden></progress><p id="status" role="status" aria-live="polite"></p></div>
+<div id="board" class="game-grid" role="grid"></div>
+<p id="detail"></p>
+</main>
+<template id="translations">__LABELS__</template>
+<script src="/app.js"></script>
+</body>
+</html>
