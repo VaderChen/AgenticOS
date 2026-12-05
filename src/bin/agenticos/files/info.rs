@@ -94,6 +94,9 @@ fn write_metadata(file: &File, allow_edit: bool, out: &mut impl Write) -> io::Re
     let meta = file.metadata()?;
     let kind = kind(meta.file_type());
     writeln!(out, "I\t{kind}\t{}\t{}", meta.dev(), meta.ino())?;
+    if kind == 'f' && allow_edit {
+        writeln!(out, "checksum\t1")?;
+    }
     writeln!(
         out,
         "size\t{}\nallocated\t{}",

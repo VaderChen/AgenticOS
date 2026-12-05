@@ -1,0 +1,129 @@
+//! 提供桌面與 Agent 共用的唯讀檔案校驗。
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{self, Metadata, OpenOptions},
+    io::{self, ErrorKind, Read},
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::Path,
+};
+
+fn identity(meta: &Metadata) -> (u64, u64) {
+    (meta.dev(), meta.ino())
+}
+
+fn revision(meta: &Metadata) -> (u64, i64, i64, i64, i64) {
+    (
+        meta.len(),
+        meta.mtime(),
+        meta.mtime_nsec(),
+        meta.ctime(),
+        meta.ctime_nsec(),
+    )
+}
+
+fn changed() -> io::Error {
+    io::Error::new(
+        ErrorKind::StaleNetworkFileHandle,
+        "校驗期間檔案已變更，請重試",
+    )
+}
+
+pub fn sha256(
+    path: &Path,
+    expected: Option<(u64, u64)>,
+    mut progress: impl FnMut(u64, u64) -> io::Result<()>,
+) -> io::Result<String> {
+    // 先用非阻塞方式開啟，具名管線或裝置不會卡住檔案類型檢查。
+    let flags = libc::O_NONBLOCK
+        | libc::O_NOCTTY
+        | if expected.is_some() {
+            libc::O_NOFOLLOW
+        } else {
+            0
+        };
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(flags)
+        .open(path)
+        .map_err(|error| {
+            if expected.is_some() && error.raw_os_error() == Some(libc::ELOOP) {
+                changed()
+            } else {
+                error
+            }
+        })?;
+    let before = file.metadata()?;
+    if expected.is_some_and(|id| id != identity(&before)) {
+        return Err(changed());
+    }
+    if !before.is_file() {
+        return Err(io::Error::new(ErrorKind::InvalidInput, "請指定一般檔案"));
+    }
+    let mut hash = Sha256::new();
+    let mut buffer = [0; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        progress(total, before.len())?;
+        let read = match file.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) => count,
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        total += read as u64;
+        // procfs 可回報零長度。允許讀完穩定的檔案，持續增長的檔案及早退出。
+        if total > before.len() && file.metadata()?.len() != before.len() {
+            return Err(changed());
+        }
+        hash.update(&buffer[..read]);
+    }
+    let after = if expected.is_some() {
+        fs::symlink_metadata(path)
+    } else {
+        fs::metadata(path)
+    }
+    .map_err(|error| {
+        if error.kind() == ErrorKind::NotFound {
+            changed()
+        } else {
+            error
+        }
+    })?;
+    if identity(&before) != identity(&after)
+        || revision(&before) != revision(&after)
+        || revision(&before) != revision(&file.metadata()?)
+    {
+        return Err(changed());
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn digest_rejects_a_file_replaced_during_reading() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("image.iso");
+        let replacement = dir.path().join("replacement.iso");
+        fs::write(&path, [b'a'; 128 * 1024])?;
+        fs::write(&replacement, [b'b'; 128 * 1024])?;
+        let expected = identity(&fs::metadata(&path)?);
+        let error = sha256(&path, Some(expected), |read, _| {
+            if read == 64 * 1024 {
+                fs::rename(&replacement, &path)?;
+            }
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::StaleNetworkFileHandle);
+        assert_eq!(
+            sha256(&path, Some(expected), |_, _| Ok(()))
+                .unwrap_err()
+                .kind(),
+            ErrorKind::StaleNetworkFileHandle
+        );
+        Ok(())
+    }
+}

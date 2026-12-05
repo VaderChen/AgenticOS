@@ -44,6 +44,9 @@ struct FileInfo {
   unsigned mode, draft_mode;
   int top, visible, permission_focus;
   char kind;
+  char checksum[65];
+  unsigned checksum_progress;
+  bool checksum_supported, checksum_open, checksum_focus;
   bool trashed, measured, show_rank, editing_mode;
 };
 
@@ -71,11 +74,13 @@ static inline bool file_info_read(struct FileInfo *info, char *header, const cha
   if (!data) return false;
   char *values[INFO_FIELDS] = {0}, *cursor = data;
   const char *permission_stamp = NULL;
+  bool checksum_supported = false;
   uint64_t mode = 0;
   while (cursor && *cursor) {
     char *entry = strsep(&cursor,"\n");
     char *key = strsep(&entry,"\t");
     if (!entry) { free(data); return false; }
+    if (!strcmp(key,"checksum")) { checksum_supported = !strcmp(entry,"1"); continue; }
     if (!strcmp(key,"edit-mode")) {
       char *value = strsep(&entry,"\t");
       uint64_t bits;
@@ -100,6 +105,7 @@ static inline bool file_info_read(struct FileInfo *info, char *header, const cha
   info->kind = *header;
   info->device = identity[0];
   info->inode = identity[1];
+  info->checksum_supported = checksum_supported;
   info->permission_stamp = permission_stamp;
   info->mode = (unsigned)mode;
   return true;

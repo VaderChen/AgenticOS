@@ -27,7 +27,7 @@
 enum { PAGE = 24, ROW = 32, TOP = 76, DIRECTORY_TOP = 106, OUTPUT_BYTES = 64 * 1024, NAME = 256 };
 enum { PREVIEW_TOP = 52, PREVIEW_EDGE = 18, PREVIEW_FOOT = 56, IMAGE_W = 1600, IMAGE_H = 1200 };
 enum Request { LIST, MOUNT_LOCATION, UNMOUNT_VOLUME, FOLDERS, PREVIEW, OPEN_LINK, ADJACENT_PAGE, CHANGE, CREATE_FILE, COPY_ITEM, MOVE_ITEM, TRASH_LIST,
-               TRASH_LIST_FOR_EMPTY, TRASH_ITEM, TRASH_EMPTY, RESTORE_ITEM, SEARCH_FILES, INFO_ITEM, INFO_MODE_CHANGE, INFO_USAGE, ZIP_LIST, ZIP_PACK, ZIP_UNPACK,
+               TRASH_LIST_FOR_EMPTY, TRASH_ITEM, TRASH_EMPTY, RESTORE_ITEM, SEARCH_FILES, INFO_ITEM, INFO_MODE_CHANGE, INFO_USAGE, INFO_CHECKSUM, ZIP_LIST, ZIP_PACK, ZIP_UNPACK,
                FAVORITES, SELECT_NAMES, BATCH_COPY, BATCH_MOVE, BATCH_TRASH, BATCH_DROP, BATCH_DUPLICATE, BATCH_SYMLINK,
                RENAME_PLAN, BATCH_RENAME };
 static bool batch_creates_sibling(enum Request request) {
@@ -653,7 +653,7 @@ static void dispose_tab(void) {
     switch (files->request) {
     case LIST: case MOUNT_LOCATION: case TRASH_LIST: case TRASH_LIST_FOR_EMPTY: case SEARCH_FILES: case SELECT_NAMES:
     case PREVIEW: case OPEN_LINK: case RENAME_PLAN:
-    case ADJACENT_PAGE: case FOLDERS: case INFO_ITEM: case INFO_USAGE: case ZIP_LIST:
+    case ADJACENT_PAGE: case FOLDERS: case INFO_ITEM: case INFO_USAGE: case INFO_CHECKSUM: case ZIP_LIST:
       kill(files->child,SIGTERM);
       break;
     case FAVORITES:
@@ -1634,6 +1634,27 @@ static bool rename_record(char *line) {
   return true;
 }
 
+static bool checksum_record(char *line) {
+  struct FileInfo *info = files->info;
+  if (files->notice || *info->checksum) return false;
+  if (!strncmp(line,"E\t",2)) {
+    notify(!strcmp(line+2,"changed") ? T_files_checksum_changed : error_message(line+2));
+    return true;
+  }
+  uint64_t progress;
+  if (!strncmp(line,"H\t",2) && file_wire_numbers(line+2,&progress,1) &&
+      progress >= info->checksum_progress && progress < 100) {
+    info->checksum_progress = (unsigned)progress;
+    return true;
+  }
+  if (!strncmp(line,"D\t",2) && strlen(line+2) == 64 && strspn(line+2,"0123456789abcdef") == 64) {
+    memcpy(info->checksum,line+2,sizeof info->checksum);
+    info->checksum_progress = 100;
+    return true;
+  }
+  return false;
+}
+
 static void read_records(bool (*consume)(char *)) {
   size_t limit = sizeof files->output - 1;
   ssize_t got;
@@ -1723,7 +1744,10 @@ static bool image_header(void) {
 
 static void poll_tab(void) {
   if (files->child <= 0) return;
-  if (files->stream >= 0 && (files->request == SEARCH_FILES || files->request == SELECT_NAMES || files->request == RENAME_PLAN)) {
+  if (files->stream >= 0 && files->request == INFO_CHECKSUM) {
+    read_records(checksum_record);
+    if (files->stream >= 0) return;
+  } else if (files->stream >= 0 && (files->request == SEARCH_FILES || files->request == SELECT_NAMES || files->request == RENAME_PLAN)) {
     read_records(files->request == SEARCH_FILES ? search_record :
                  files->request == SELECT_NAMES ? selection_record : rename_record);
     if (files->stream >= 0) return;
@@ -1793,6 +1817,13 @@ static void poll_tab(void) {
       find_picked_row();
     } else if (!files->notice) notify(T_files_io);
     free_picks(&files->pending_picks);
+    desktop_invalidate();
+  } else if (files->request == INFO_CHECKSUM) {
+    if (files->notice || result < 0 || !WIFEXITED(status) || WEXITSTATUS(status) ||
+        !files->finished || !*files->info->checksum) {
+      files->info->checksum[0] = 0;
+      if (!files->notice) notify(T_files_io);
+    }
     desktop_invalidate();
   } else if (result > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0 && files->finished) {
     response();
@@ -2006,6 +2037,13 @@ static void show_usage_rank(bool show) {
 }
 
 static void back_from_properties(void) {
+  if (files->info->checksum_open) {
+    cancel_properties_request();
+    files->info->checksum_open = files->info->checksum_focus = false;
+    desktop_discard_input();
+    notify(0);
+    return;
+  }
   if (!files->info->show_rank) { close_properties(); return; }
   cancel_properties_request();
   show_usage_rank(false);
@@ -2055,6 +2093,34 @@ static void measure_folder(void) {
   snprintf(identity,sizeof identity,"%" PRIu64 ":%" PRIu64,files->info->device,files->info->inode);
   char *args[] = {"agenticos-monitor","disk-usage",files->info->path,"--ui-summary",identity,NULL};
   run_request(INFO_USAGE,MONITOR_CLI_PATH,args);
+}
+
+static bool can_checksum(void) {
+  return files->info->checksum_supported && files->info->kind == 'f' &&
+         !files->info->trashed && files->child <= 0;
+}
+
+static bool checksum_ready(void) {
+  return files->view == PROPERTIES && files->info->checksum_open &&
+         files->child <= 0 && *files->info->checksum;
+}
+
+static void start_checksum(void) {
+  if (!can_checksum()) return;
+  struct FileInfo *info = files->info;
+  if (!info->checksum_open) files->input[0] = 0;
+  info->checksum_open = true;
+  info->checksum_focus = false;
+  info->checksum[0] = 0;
+  info->checksum_progress = 0;
+  char identity[48];
+  snprintf(identity,sizeof identity,"%" PRIu64 ":%" PRIu64,info->device,info->inode);
+  char *args[] = {"agenticos","--files","--ui","checksum",info->path,identity,NULL};
+  run_request(INFO_CHECKSUM,"/opt/agenticos/agenticos",args);
+}
+
+static struct ControlRect checksum_field(int w) {
+  return (struct ControlRect){24,165,w-48,38};
 }
 
 static bool start_preview(const char *path, const char *label, char kind, bool preview_only) {
@@ -2340,6 +2406,7 @@ static void back_from_rename(void) {
 }
 
 char *files_editor(void) {
+  if (files && checksum_ready() && files->info->checksum_focus) return files->input;
   if (files && files->child <= 0 && files->view == RENAME_FORM)
     return files->rename_draft->input[files->rename_draft->focus];
   return files && files->child <= 0 && (files->view == NEW_FOLDER || files->view == NEW_FILE || files->view == RENAME ||
@@ -2358,6 +2425,11 @@ static void focus_rename_field(int field) {
 }
 
 bool files_focus_input(int x,int y,int w) {
+  if (files && checksum_ready() && control_contains(checksum_field(w),x,y-FILES_TAB_STRIP)) {
+    files->info->checksum_focus = true;
+    input_caret_reset();
+    return true;
+  }
   if (!files_editor()) return false;
   y -= FILES_TAB_STRIP;
   if (files->view != RENAME_FORM) return control_contains((struct ControlRect){18,64,w-36,38},x,y);
@@ -2371,6 +2443,14 @@ bool files_focus_input(int x,int y,int w) {
 }
 
 bool files_editor_tab(bool down) {
+  if (files && checksum_ready()) {
+    if (down) {
+      files->info->checksum_focus = !files->info->checksum_focus;
+      input_caret_reset();
+      desktop_invalidate();
+    }
+    return true;
+  }
   if (!files_editor() || files->view != RENAME_FORM || files->rename_draft->mode != RENAME_REPLACE) return false;
   if (down) focus_rename_field(1-files->rename_draft->focus);
   return true;
@@ -2385,6 +2465,11 @@ void files_location_open(void) {
 void files_accept(void) {
   char *name = files_editor();
   if (!name || desktop_commit_input()) return;
+  if (checksum_ready()) {
+    files->info->checksum_focus = false;
+    desktop_invalidate();
+    return;
+  }
   if (files->view == RENAME_FORM) { start_rename_batch(false); return; }
   if (files->view == LOCATION_FORM) {
     char path[PATH_MAX];
@@ -2465,6 +2550,13 @@ static unsigned measure_caption(void) {
 static struct ControlRect measure_button(int w, int h) {
   int width = label_button_width(tr(measure_caption()),108);
   return (struct ControlRect){w-12-width,h-45,width,36};
+}
+static struct ControlRect checksum_button(int w,int h) {
+  int width = label_button_width(tr(T_files_checksum),114);
+  return (struct ControlRect){w-12-width,h-45,width,36};
+}
+static struct ControlRect checksum_copy_button(int h) {
+  return (struct ControlRect){12,h-45,label_button_width(tr(T_files_checksum_copy),114),36};
 }
 static int copy_path_width(void) { return label_button_width(tr(T_files_copy_path),114); }
 
@@ -3038,6 +3130,7 @@ void files_folder_action(enum FolderAction action) {
 
 bool files_can_transfer(enum FileAction action) {
   if (!files || files->confirmation) return false;
+  if (files->view == PROPERTIES && files->info->checksum_open) return action == FILE_COPY && checksum_ready();
   if (action == FILE_NEW_FILE) return files->view == BROWSER && files->child <= 0 && *files->dir;
   if (action == FILE_SELECT_ALL)
     return files->view == BROWSER && files->child <= 0 && files->total;
@@ -3079,6 +3172,11 @@ void files_clear_transfer(void) {
 
 void files_transfer(enum FileAction action) {
   if (!files_can_transfer(action)) return;
+  if (files->view == PROPERTIES && files->info->checksum_open) {
+    clipboard_copy(files->info->checksum);
+    notify(T_files_checksum_copied);
+    return;
+  }
   if (action == FILE_NEW_FILE) { begin_form(NEW_FILE); return; }
   if (action == FILE_SELECT_ALL) { select_names(NULL,NULL); return; }
   if (action == FILE_RENAME) {
@@ -3208,7 +3306,8 @@ static void scroll_to(size_t goal) {
 static bool file_pane(void) {
   if (files->confirmation) return false;
   return files->view == BROWSER || files->view == TRASH || files->view == SEARCH_RESULTS ||
-         (files->view == PROPERTIES && !files->info->editing_mode) || files->view == ZIP_CONTENT || files->view == RENAME_RESULTS;
+         (files->view == PROPERTIES && !files->info->editing_mode && !files->info->checksum_open) ||
+         files->view == ZIP_CONTENT || files->view == RENAME_RESULTS;
 }
 static bool tree_pane(int w) { return content_left(w) > 12 && (files->view == BROWSER || files->view == TRASH); }
 
@@ -3302,7 +3401,7 @@ void files_scroll(int lines) {
     if (files->text_scroll > files->text_end) files->text_scroll = files->text_end;
     if (files->text_scroll < 0) files->text_scroll = 0;
     desktop_invalidate();
-  } else if (files->view == PROPERTIES && !files->info->editing_mode) {
+  } else if (files->view == PROPERTIES && !files->info->editing_mode && !files->info->checksum_open) {
     size_t last = scroll_last((size_t)file_info_count(files->info),(size_t)files->info->visible);
     scroll_to(scroll_step((size_t)*file_info_top(files->info),last,lines));
   } else if (files->view == ZIP_CONTENT) {
@@ -3483,14 +3582,26 @@ void files_tap(int x, int y, int w, int h) {
   if (files->view == PROPERTIES) {
     if (files->info->editing_mode) tap_permissions(x,y,w,h);
     else if (hit(x,y,12,4,34,44)) back_from_properties();
-    else if (can_edit_info_mode() && control_contains(info_edit_button(w),x,y)) begin_mode_edit();
+    else if (files->info->checksum_open) {
+      files->info->checksum_focus = checksum_ready() && control_contains(checksum_field(w),x,y);
+      if (files->info->checksum_focus) input_caret_reset();
+      else if (checksum_ready() && control_contains(checksum_copy_button(h),x,y)) files_transfer(FILE_COPY);
+      else if (!files->request_cancelled && control_contains(checksum_button(w,h),x,y)) {
+        if (files->child > 0) {
+          cancel_properties_request();
+          notify(T_files_checksum_cancelled);
+        } else start_checksum();
+      }
+      desktop_invalidate();
+    } else if (can_edit_info_mode() && control_contains(info_edit_button(w),x,y)) begin_mode_edit();
     else if (!files->info->trashed && hit(x,y,12,h-45,copy_path_width(),36))
       clipboard_copy(files->info->path);
     else if (can_measure_folder() && control_contains(measure_button(w,h),x,y)) {
       if (files->child > 0) cancel_properties_request();
       else if (files->info->rank && !files->info->show_rank) show_usage_rank(true);
       else measure_folder();
-    } else if (files->info->show_rank && files->child <= 0) tap_usage_rank(x,y,w,h);
+    } else if (can_checksum() && control_contains(checksum_button(w,h),x,y)) start_checksum();
+    else if (files->info->show_rank && files->child <= 0) tap_usage_rank(x,y,w,h);
     return;
   }
   if (files->view == SEARCH_RESULTS && (files->child <= 0 || files->request == SEARCH_FILES)) {
@@ -3664,7 +3775,11 @@ bool files_key(unsigned key, bool down) {
   if (files && files->view == PROPERTIES && down) {
     if (files->info->editing_mode) key_permissions(key);
     else if (key == KEY_ESCAPE || key == KEY_BACKSPACE) back_from_properties();
-    else if (files->info->show_rank && (key == KEY_ENTER || key == KEY_KP_ENTER)) {
+    else if (files->info->checksum_open) {
+      if (key == KEY_F5) start_checksum();
+    } else if ((key == KEY_ENTER || key == KEY_KP_ENTER) && can_checksum()) {
+      start_checksum();
+    } else if (files->info->show_rank && (key == KEY_ENTER || key == KEY_KP_ENTER)) {
       const struct UsageRank *rank = files->info->rank;
       if (rank->selected >= rank->top && rank->selected-rank->top < files->info->visible)
         activate_usage_item(&rank->items[rank->selected]);
@@ -4075,8 +4190,65 @@ static void draw_permissions(int w,int h) {
   }
 }
 
+static unsigned checksum_comparison(const char *expected,const char *actual) {
+  expected += strspn(expected," \t");
+  if (!*expected) return 0;
+  const char *hex = "0123456789abcdefABCDEF";
+  if (strspn(expected,hex) != 64 || expected[64+strspn(expected+64," \t")])
+    return T_files_checksum_invalid;
+  for (int i = 0; i < 64; ++i)
+    if (tolower((unsigned char)expected[i]) != actual[i]) return T_files_checksum_mismatch;
+  return T_files_checksum_match;
+}
+
+static void draw_checksum(int w,int h) {
+  const struct FileInfo *info = files->info;
+  bool busy = files->child > 0 && !files->request_cancelled;
+  bool ready = checksum_ready();
+  control_detail_title(12,w-42,tr(T_files_checksum),true);
+  if (busy) linux_activity(w-36,17,ACCENT);
+  row_label(24,42,w-48,24,info->name,DIM,1,false);
+  control_card(12,69,w-24,67);
+  if (ready) {
+    char first[33];
+    memcpy(first,info->checksum,32);
+    first[32] = 0;
+    row_label(24,77,w-48,25,first,INK,1,false);
+    row_label(24,101,w-48,25,info->checksum+32,INK,1,false);
+  } else if (busy) {
+    char percent[12];
+    snprintf(percent,sizeof percent,"%u%%",info->checksum_progress);
+    label(24,80,tr(T_files_checksum_progress),INK,1,w-76);
+    row_label(w-77,75,54,30,percent,DIM,1,true);
+    int width = w-48;
+    int fill = width*(int)info->checksum_progress/100;
+    rounded(24,114,width,8,4,LINE);
+    if (fill) rounded(24,114,fill,8,fill < 8 ? fill/2 : 4,ACCENT);
+  } else {
+    row_label(24,77,w-48,50,tr(files->notice ? files->notice : T_files_io),DIM,1,false);
+  }
+  if (ready) {
+    struct ControlRect field = checksum_field(w);
+    bool focused = info->checksum_focus && window_focus() == WIN_FILES;
+    label(24,145,tr(T_files_checksum_expected),DIM,1,w-24);
+    control_field(field.x,field.y,field.w,field.h,focused);
+    input_draw_line(field.x+10,field.y+10,field.x+field.w-10,files->input,NULL,focused);
+    unsigned status = checksum_comparison(files->input,info->checksum);
+    if (status || files->notice)
+      row_label(24,207,w-48,24,tr(status ? status : files->notice),
+                status == T_files_checksum_mismatch ? 0xb14a43 : status == T_files_checksum_match ? ACCENT : DIM,1,false);
+    struct ControlRect copy = checksum_copy_button(h);
+    control_action(copy.x,copy.y,copy.w,IC_COPY,tr(T_files_checksum_copy),false);
+  }
+  struct ControlRect button = checksum_button(w,h);
+  if (!files->request_cancelled)
+    control_action(button.x,button.y,button.w,busy ? IC_CLOSE : IC_RELOAD,
+                   tr(busy ? T_cancel_action : T_hardware_refresh),false);
+}
+
 static void draw_properties(int w, int h) {
   struct FileInfo *info = files->info;
+  if (info->checksum_open) { draw_checksum(w,h); return; }
   if (info->editing_mode) { draw_permissions(w,h); return; }
   int right = w-(files->child > 0 ? 48 : 12);
   if (can_edit_info_mode()) {
@@ -4128,6 +4300,9 @@ static void draw_properties(int w, int h) {
     unsigned caption = measure_caption();
     enum Icon icon = caption == T_cancel_action ? IC_CLOSE : caption == T_hardware_refresh ? IC_RELOAD : IC_USAGE;
     control_action(button.x,button.y,button.w,icon,tr(caption),false);
+  } else if (can_checksum()) {
+    struct ControlRect button = checksum_button(w,h);
+    control_action(button.x,button.y,button.w,IC_CHECK,tr(T_files_checksum),false);
   }
 }
 

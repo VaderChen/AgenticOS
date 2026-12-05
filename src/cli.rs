@@ -4,15 +4,16 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::OpenOptions,
-    io::{ErrorKind, Read},
+    io::{self, ErrorKind},
     net::{IpAddr, ToSocketAddrs},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
     sync::LazyLock,
     time::{Duration, Instant},
 };
+#[cfg(target_os = "linux")]
+use std::{fs::OpenOptions, io::Read, os::unix::fs::OpenOptionsExt};
 
 const BUILTINS: &[(&str, &str, &[&str])] = &[
     (
@@ -1133,43 +1134,25 @@ fn cut_text(input: &str, delimiter: &str, fields: &str) -> Result<String> {
     Ok(out)
 }
 
-fn host_file_sha256(path: &str, until: Option<Instant>) -> Result<String> {
+fn host_file_sha256(
+    path: &str,
+    until: Option<Instant>,
+    stop: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<String> {
     ensure!(Path::new(path).is_absolute(), "請提供主機檔案的絕對路徑");
-    // 在檢查已開啟的檔案之前，若路徑指向具名管線，不能等候另一端開啟。
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(path)
-        .context("無法開啟待校驗檔案")?;
-    let before = file.metadata()?;
-    ensure!(before.is_file(), "請指定一般檔案");
-    let mut hasher = Sha256::new();
-    let mut buffer = [0; 64 * 1024];
-    let mut total = 0u64;
-    loop {
-        ensure!(until.is_none_or(|t| Instant::now() < t), "工具執行逾時");
-        let n = match file.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(n) => n,
-            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e).context("讀取待校驗檔案失敗"),
-        };
-        total += n as u64;
-        if total > before.len() {
-            // procfs 的一般檔案可能回報零長度；仍須讀到 EOF。持續增長的實體檔案則及早回報。
-            ensure!(
-                file.metadata()?.len() == before.len(),
-                "校驗期間檔案已變更，請重試"
-            );
+    let digest = crate::file_checksum::sha256(Path::new(path), None, |_, _| {
+        if stop.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire)) {
+            return Err(io::Error::new(ErrorKind::Interrupted, "校驗已中止"));
         }
-        hasher.update(&buffer[..n]);
+        if until.is_some_and(|deadline| Instant::now() >= deadline) {
+            return Err(io::Error::new(ErrorKind::TimedOut, "工具執行逾時"));
+        }
+        Ok(())
+    });
+    match digest {
+        Err(error) if error.kind() == ErrorKind::Interrupted => Err(crate::fault("interrupted")),
+        result => Ok(format!("{}\n", result?)),
     }
-    let after = file.metadata()?;
-    ensure!(
-        before.len() == after.len() && before.modified()? == after.modified()?,
-        "校驗期間檔案已變更，請重試"
-    );
-    Ok(format!("{:x}\n", hasher.finalize()))
 }
 
 #[cfg(target_os = "linux")]
@@ -1497,7 +1480,7 @@ pub(super) fn run_with_stop(
             return Ok(json!({"stdout":out,"exit_code":0}));
         }
         "host_file_sha256" => {
-            let out = host_file_sha256(&args["path"], until)?;
+            let out = host_file_sha256(&args["path"], until, stop)?;
             return Ok(json!({"stdout":out,"exit_code":0}));
         }
         "readlink" | "realpath" => {
@@ -2263,18 +2246,18 @@ mod tests {
         assert!(status.success());
         for path in [dir.path(), &fifo, Path::new("/dev/null")] {
             assert_eq!(
-                host_file_sha256(path.to_str().unwrap(), None)
+                host_file_sha256(path.to_str().unwrap(), None, None)
                     .unwrap_err()
                     .to_string(),
                 "請指定一般檔案"
             );
         }
-        assert!(host_file_sha256("relative", None).is_err());
+        assert!(host_file_sha256("relative", None, None).is_err());
         let empty = dir.path().join("空檔案");
-        assert!(host_file_sha256(empty.to_str().unwrap(), None).is_err());
+        assert!(host_file_sha256(empty.to_str().unwrap(), None, None).is_err());
         std::fs::write(&empty, [])?;
         assert_eq!(
-            host_file_sha256(empty.to_str().unwrap(), Some(Instant::now()))
+            host_file_sha256(empty.to_str().unwrap(), Some(Instant::now()), None)
                 .unwrap_err()
                 .to_string(),
             "工具執行逾時"

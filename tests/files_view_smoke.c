@@ -1306,6 +1306,57 @@ static bool has_entry(const char *name) {
   return false;
 }
 
+static void verify_file_checksum(void) {
+  static const char hash[] = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+  char path[PATH_MAX], previous[PATH_MAX];
+  assert(make_path("校驗 sample.iso",path,sizeof path) && make_path("校驗 previous.iso",previous,sizeof previous));
+  int fd = open(path,O_CREAT|O_WRONLY|O_EXCL,0644);
+  assert(fd >= 0 && write(fd,"abc",3) == 3 && !close(fd));
+  open_properties(path,"校驗 sample.iso",false);
+  finish();
+  assert(can_checksum());
+  const struct Window *window = window_get(WIN_FILES);
+  struct ControlRect button = checksum_button(window->w-4,window->h-40-FILES_TAB_STRIP);
+  tap_browser(button);
+  assert(files->info->checksum_open && files->request == INFO_CHECKSUM && files->child > 0);
+  tap_browser(button);
+  finish();
+  assert(!checksum_ready() && files->notice == T_files_checksum_cancelled);
+  tap_browser(button);
+  finish();
+  assert(checksum_ready() && files->info->checksum_progress == 100 && !strcmp(files->info->checksum,hash));
+  files_shortcut(KEY_LEFT_CTRL,KEY_COPY);
+  char copied[CLIPBOARD_CAPACITY];
+  assert(clipboard_paste(copied) && !strcmp(copied,hash));
+  struct ControlRect field = checksum_field(window->w-4);
+  tap_browser(field);
+  assert(files_editor() == files->input);
+  const char *uppercase = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD";
+  clipboard_copy(uppercase);
+  files_shortcut(KEY_LEFT_CTRL,KEY_PASTE);
+  assert(!strcmp(files_editor(),uppercase));
+  assert(checksum_comparison(files->input,hash) == T_files_checksum_match);
+  files->input[0] = '1';
+  assert(checksum_comparison(files->input,hash) == T_files_checksum_mismatch);
+  assert(checksum_comparison("bad value",hash) == T_files_checksum_invalid);
+  files->input[0] = 'B';
+  render(getenv("AOS_FILES_CHECKSUM_SCREENSHOT"));
+  menu_key(KEY_ENTER);
+  assert(!files_editor() && files->info->checksum_open);
+  assert(!rename(path,previous));
+  fd = open(path,O_CREAT|O_WRONLY|O_EXCL,0644);
+  assert(fd >= 0 && write(fd,"abc",3) == 3 && !close(fd));
+  tap_browser(button);
+  finish();
+  assert(!checksum_ready() && files->notice == T_files_checksum_changed);
+  menu_key(KEY_ESCAPE);
+  assert(files->view == PROPERTIES && !files->info->checksum_open);
+  menu_key(KEY_ESCAPE);
+  assert(files->view == BROWSER && !files->info);
+  assert(!unlink(path) && !unlink(previous));
+  puts("檔案校驗的進度、取消、Ctrl+C/V、比對與過期項目保護均通過。");
+}
+
 static void find_dotfile(int matches) {
   files_find();
   assert(files_editor());
@@ -2459,6 +2510,7 @@ int main(int argc, char **argv) {
                                   supports_visibility ? LISTING_VISIBILITY : LISTING_SORTED));
   assert(files->entries[0].kind == 'd');
   render(getenv("AOS_FILES_SCREENSHOT"));
+  if (getenv("AOS_FILES_CHECKSUM_SMOKE")) verify_file_checksum();
 
   select_name("Documents");
   files_key(KEY_ENTER, true);

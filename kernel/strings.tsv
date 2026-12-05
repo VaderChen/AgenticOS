@@ -317,6 +317,16 @@ files_info_group	Group (GID)	群組 (GID)	グループ (GID)	그룹 (GID)
 files_info_links	Hard links	硬連結數	ハードリンク数	하드 링크 수
 files_info_inode	Inode	索引節點	アイノード	아이노드
 files_info_calculate	Calculate folder size	計算目錄用量	フォルダの使用量を計算	폴더 사용량 계산
+files_checksum	Verify SHA-256	SHA-256 校驗	SHA-256 の検証	SHA-256 검증
+files_checksum_progress	Reading file…	正在讀取檔案…	ファイルを読み込み中…	파일을 읽는 중…
+files_checksum_expected	Expected SHA-256	預期 SHA-256	照合する SHA-256	예상 SHA-256
+files_checksum_match	Checksums match.	校驗值相符。	チェックサムが一致しました。	체크섬이 일치합니다.
+files_checksum_mismatch	Checksums differ.	校驗值不相符。	チェックサムが一致しません。	체크섬이 일치하지 않습니다.
+files_checksum_invalid	Enter 64 hexadecimal characters.	請輸入 64 個十六進位字元。	16 進数で 64 文字を入力してください。	16진수 64자를 입력하세요.
+files_checksum_copy	Copy checksum	複製校驗值	チェックサムをコピー	체크섬 복사
+files_checksum_copied	Checksum copied.	已複製校驗值。	チェックサムをコピーしました。	체크섬을 복사했습니다.
+files_checksum_cancelled	Verification cancelled.	已取消校驗。	検証をキャンセルしました。	검증을 취소했습니다.
+files_checksum_changed	File changed. Reopen Get Info or retry.	檔案已變更，請重試或重新開啟取得資訊。	ファイルが変わりました。再試行するか、情報を開き直してください。	파일이 변경되었습니다. 다시 시도하거나 정보를 다시 여세요.
 files_info_largest	Largest items	用量排行	容量の大きい項目	사용량이 큰 항목
 files_info_total	Folder allocated space	目錄總配置空間	フォルダの割り当て済み領域	폴더 전체 할당 공간
 files_info_children	Direct items	直屬項目	直下の項目	바로 아래 항목

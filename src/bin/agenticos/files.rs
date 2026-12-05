@@ -639,6 +639,9 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool) -> io::Result<()> 
         [cmd, path] if ui && cmd == "archive-pack" => archive::pack(Path::new(path), out),
         [cmd, path] if ui && cmd == "archive-unpack" => archive::unpack(Path::new(path), out),
         [cmd, path] if ui && cmd == "info" => info::path(Path::new(path), out),
+        [cmd, path, expected] if ui && cmd == "checksum" => {
+            checksum(Path::new(path), expected, out)
+        }
         [cmd, path, expected, mode] if ui && cmd == "chmod" => {
             info::change_mode(Path::new(path), expected, mode, out)
         }
@@ -758,6 +761,33 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool) -> io::Result<()> 
         }
         _ => Err(invalid()),
     }
+}
+
+fn checksum(path: &Path, expected: &OsStr, out: &mut impl Write) -> io::Result<()> {
+    let invalid = || io::Error::new(ErrorKind::InvalidInput, "無效的檔案身分");
+    let (device, inode) = expected
+        .to_str()
+        .and_then(|value| value.split_once(':'))
+        .ok_or_else(invalid)?;
+    let identity = (
+        device.parse().map_err(|_| invalid())?,
+        inode.parse().map_err(|_| invalid())?,
+    );
+    let mut previous = None;
+    let hash = agenticos::file_checksum::sha256(path, Some(identity), |read, length| {
+        let percent = if length == 0 {
+            0
+        } else {
+            (u128::from(read) * 100 / u128::from(length)).min(99)
+        };
+        if previous != Some(percent) {
+            previous = Some(percent);
+            writeln!(out, "H\t{percent}")?;
+            out.flush()?;
+        }
+        Ok(())
+    })?;
+    writeln!(out, "D\t{hash}")
 }
 
 fn file_error(kind: ErrorKind) -> &'static str {
