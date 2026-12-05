@@ -50,14 +50,18 @@ void input_paste_line(const char *text, void (*put)(char)) {
     if (*p >= 32 && *p < 127) put((char)*p);
 }
 
+struct ContextPanel {
+  struct ControlRect box;
+  int selected, first, visible;
+  struct ScrollBarInput scroll;
+};
 static struct {
   bool open, files, folder, favorite;
   enum WinId target;
-  struct ControlRect box;
-  int selected, first, visible;
-  enum FolderAction folder_actions[FOLDER_ACTIONS];
-  int folder_count, folder_edge;
-  struct ScrollBarInput scroll;
+  struct ContextPanel root, child;
+  struct FolderMenu menu;
+  enum FolderMenuGroup group;
+  int parent, folder_edge, width, height;
 } context;
 static bool context_active(void);
 enum { CONTEXT_WIDTH = 156, CONTEXT_ROW = 34, CONTEXT_PAD = 5,
@@ -80,6 +84,14 @@ static const enum Icon folder_icons[FOLDER_ACTIONS] = {
   [FOLDER_RENAME]=IC_NEW,[FOLDER_INFO]=IC_INFO,[FOLDER_ZIP_PACK]=IC_FILE,[FOLDER_TRASH]=IC_DELETE,
   [FOLDER_EMPTY_TRASH]=IC_DELETE,[FOLDER_UNMOUNT]=IC_EJECT,
 };
+static const unsigned group_captions[FOLDER_MENU_GROUPS] = {
+  [FOLDER_MENU_NAVIGATE]=T_files_menu_navigate,[FOLDER_MENU_CREATE]=T_files_menu_create,
+  [FOLDER_MENU_CLIPBOARD]=T_files_menu_clipboard,[FOLDER_MENU_MORE]=T_files_menu_more,
+};
+static const enum Icon group_icons[FOLDER_MENU_GROUPS] = {
+  [FOLDER_MENU_NAVIGATE]=IC_OPEN,[FOLDER_MENU_CREATE]=IC_ADD,
+  [FOLDER_MENU_CLIPBOARD]=IC_PASTE,[FOLDER_MENU_MORE]=IC_APPS,
+};
 static unsigned folder_caption(enum FolderAction action) {
   if (action == FOLDER_TOGGLE) return files_folder_expanded() ? T_files_collapse_folder : T_files_expand_folder;
   if (action == FOLDER_FAVORITE) return files_favorite_caption(true);
@@ -98,25 +110,27 @@ static const unsigned file_captions[FILE_ACTIONS] = {
   [FILE_SELECT_ALL]=T_files_select_all,[FILE_DUPLICATE]=T_files_duplicate,[FILE_RENAME]=T_files_rename,
   [FILE_NEW_FILE]=T_files_new_file,
 };
-static int context_rows(void) {
-  if (context.folder) return context.folder_count;
+static int context_rows(const struct ContextPanel *panel) {
+  if (panel == &context.child) return context.menu.group_count[context.group];
+  if (context.folder) return context.menu.count;
   return context.files ? FILE_ACTIONS-!context.favorite : 2;
 }
-static int context_header(void) {
-  return CONTEXT_PAD+(context.folder ? FOLDER_MENU_HEADER : 0);
+static int context_header(const struct ContextPanel *panel) {
+  return CONTEXT_PAD+(context.folder && panel == &context.root ? FOLDER_MENU_HEADER : 0);
 }
 static int context_row_height(void) { return context.folder ? FOLDER_MENU_ROW : CONTEXT_ROW; }
-static struct ListView context_list(void) {
-  struct ControlRect box = context.box;
-  int gutter = context.visible < context_rows() ? CONTEXT_SCROLL_WIDTH : 0;
+static struct ListView context_list(const struct ContextPanel *panel) {
+  struct ControlRect box = panel->box;
+  int gutter = panel->visible < context_rows(panel) ? CONTEXT_SCROLL_WIDTH : 0;
   int row_height = context_row_height();
-  return list_view((struct ControlRect){box.x+CONTEXT_PAD,box.y+context_header(),
-                   box.w-2*CONTEXT_PAD-gutter,context.visible*row_height},row_height);
+  return list_view((struct ControlRect){box.x+CONTEXT_PAD,box.y+context_header(panel),
+                   box.w-2*CONTEXT_PAD-gutter,panel->visible*row_height},row_height);
 }
-static struct ScrollBar context_bar(struct ListView list) {
+static struct ScrollBar context_bar(const struct ContextPanel *panel) {
+  struct ListView list = context_list(panel);
   struct ControlRect r = list.area;
   return scroll_bar((struct ControlRect){r.x+r.w,r.y,CONTEXT_SCROLL_WIDTH,r.h},
-                    (size_t)context_rows(),(size_t)list.rows,(size_t)context.first);
+                    (size_t)context_rows(panel),(size_t)list.rows,(size_t)panel->first);
 }
 static char wifi_state[96], battery[24], clock_value[32];
 static char battery_status[40];
@@ -915,6 +929,53 @@ static bool focus_context(enum WinId id, int x, int y, int w, int h) {
   context_hit = context.folder || context.files || context_field(id,x,y,w,h);
   return context_hit;
 }
+static struct FolderMenuEntry context_folder_entry(const struct ContextPanel *panel, int row) {
+  if (panel == &context.child)
+    return (struct FolderMenuEntry){context.menu.actions[context.group][row],FOLDER_MENU_DIRECT};
+  return context.menu.rows[row];
+}
+static unsigned context_caption(const struct ContextPanel *panel, int row) {
+  if (context.folder) {
+    struct FolderMenuEntry entry = context_folder_entry(panel,row);
+    return entry.group ? group_captions[entry.group] : folder_caption(entry.action);
+  }
+  if (context.files) return row == FILE_FAVORITE ? files_favorite_caption(false) : file_captions[row];
+  return row == 0 ? T_clipboard_copy : T_clipboard_paste;
+}
+static bool context_layout(struct ContextPanel *panel, int x, int y) {
+  *panel = (struct ContextPanel){.selected=-1};
+  int rows = context_rows(panel), width = CONTEXT_WIDTH, header = context_header(panel);
+  panel->visible = (context.height-header-CONTEXT_PAD-4)/context_row_height();
+  if (panel->visible <= 0 || !rows) return false;
+  if (panel->visible > rows) panel->visible = rows;
+  if (context.folder || context.files) {
+    for (int i = 0; i < rows; ++i) {
+      int inset = context.folder ? 50 : 24;
+      if (context.folder && context_folder_entry(panel,i).group) inset += 16;
+      int needed = text_width(tr(context_caption(panel,i)))+inset;
+      if (needed > width) width = needed;
+    }
+  }
+  if (context.folder && panel == &context.root) {
+    int title = text_width(files_folder_label())+24;
+    if (title > context.width/2) title = context.width/2;
+    if (title > width) width = title;
+  }
+  if (panel->visible < rows) {
+    width += CONTEXT_SCROLL_WIDTH;
+    scroll_bar_show(&panel->scroll,hal.millis());
+  }
+  if (width > context.width-4) width = context.width-4;
+  if (panel == &context.child) {
+    int left = context.root.box.x;
+    int right = context.width-x;
+    if (right < width+2 && (left >= width+2 || left > right)) x = left-width;
+  }
+  int height = header+panel->visible*context_row_height()+CONTEXT_PAD;
+  panel->box = (struct ControlRect){bound(x,2,context.width-width-2),
+                                  bound(y,2,context.height-height-2),width,height};
+  return true;
+}
 bool linux_context_menu(int x, int y, int w, int h) {
   windows_size(w, h);
   if (windows_switcher_active()) return true;
@@ -925,112 +986,129 @@ bool linux_context_menu(int x, int y, int w, int h) {
     return false;
   }
   context.target = window_focus();
-  context.selected = -1;
-  context.first = 0;
-  context.scroll = (struct ScrollBarInput){0};
-  int width = CONTEXT_WIDTH;
+  context.group = FOLDER_MENU_DIRECT;
+  context.width = w;
+  context.height = h;
   if (context.folder) {
-    context.folder_count = 0;
-    for (enum FolderAction action = FOLDER_OPEN; action < FOLDER_ACTIONS; ++action)
-      if (files_folder_offered(action))
-        context.folder_actions[context.folder_count++] = action;
-    for (int i = 0; i < context_rows(); ++i) {
-      int needed = text_width(tr(folder_caption(context.folder_actions[i])))+50;
-      if (needed > width) width = needed;
-    }
-    int title_width = text_width(files_folder_label())+24;
-    if (title_width > w/2) title_width = w/2;
-    if (title_width > width) width = title_width;
+    files_folder_menu(&context.menu);
+    x = window_get(WIN_FILES)->x+2+context.folder_edge;
   } else if (context.files) {
     context.favorite = files_can_transfer(FILE_FAVORITE);
-    for (int i = 0; i < context_rows(); ++i) {
-      int needed = text_width(tr(i == FILE_FAVORITE ? files_favorite_caption(false) : file_captions[i]))+24;
-      if (needed > width) width = needed;
-    }
   }
-  int row_height = context_row_height();
-  context.visible = (h-context_header()-CONTEXT_PAD-4)/row_height;
-  if (context.visible <= 0) return false;
-  if (context.visible < context_rows()) {
-    width += CONTEXT_SCROLL_WIDTH;
-    scroll_bar_show(&context.scroll,hal.millis());
-  } else context.visible = context_rows();
-  if (width > w-4) width = w-4;
-  int height = context_header()+context.visible*row_height+CONTEXT_PAD;
-  if (context.folder) x = window_get(WIN_FILES)->x+2+context.folder_edge;
-  context.box = (struct ControlRect){bound(x,2,w-width-2),bound(y,2,h-height-2),width,height};
+  if (!context_layout(&context.root,x,y)) return false;
   context.open = true;
   input_caret_reset();
   return true;
 }
-static bool context_enabled(int row) {
-  if (row < 0 || row >= context_rows()) return false;
-  if (context.folder) return files_folder_can(context.folder_actions[row]);
+static bool context_enabled(const struct ContextPanel *panel, int row) {
+  if (row < 0 || row >= context_rows(panel)) return false;
+  if (context.folder) {
+    struct FolderMenuEntry entry = context_folder_entry(panel,row);
+    if (!entry.group) return files_folder_can(entry.action);
+    for (int i = 0; i < context.menu.group_count[entry.group]; ++i)
+      if (files_folder_can(context.menu.actions[entry.group][i])) return true;
+    return false;
+  }
   if (context.files) return files_can_transfer((enum FileAction)row);
   return row == 0 ? clipboard_can_copy(context.target) : clipboard_has_text();
 }
 static bool context_active(void) {
   return context.open && window_focus() == context.target;
 }
-static int context_row_hit(int x, int y) {
-  int row = list_view_hit(context_list(),x,y);
-  return row < 0 ? -1 : context.first+row;
+static struct ContextPanel *context_panel_at(int x, int y) {
+  if (context.group && control_contains(context.child.box,x,y)) return &context.child;
+  return control_contains(context.root.box,x,y) ? &context.root : NULL;
 }
-static void context_draw(void) {
-  if (!context_active()) return;
-  linux_protect_browser_frame();
-  struct ControlRect box = context.box;
-  struct ListView list = context_list();
+static int context_row_hit(const struct ContextPanel *panel, int x, int y) {
+  int row = list_view_hit(context_list(panel),x,y);
+  return row < 0 ? -1 : panel->first+row;
+}
+static void context_draw_panel(const struct ContextPanel *panel) {
+  struct ControlRect box = panel->box;
+  struct ListView list = context_list(panel);
   control_card(box.x,box.y,box.w,box.h);
-  if (context.folder) {
+  if (context.folder && panel == &context.root) {
     row_label(box.x+12,box.y+CONTEXT_PAD,box.w-24,FOLDER_MENU_HEADER,
               files_folder_label(),DIM,1,false);
     rect(box.x+12,list.area.y-1,box.w-24,1,LINE);
   }
   for (int i = 0; i < list.rows; ++i) {
-    int row = context.first+i;
+    int row = panel->first+i;
     struct ControlRect r = list_view_row(list,i);
-    bool enabled = context_enabled(row);
-    list_view_row_draw(r,enabled && context.selected == row,false);
-    unsigned caption;
+    bool enabled = context_enabled(panel,row);
+    bool parent = panel == &context.root && context.group && context.parent == row;
+    list_view_row_draw(r,enabled && (panel->selected == row || parent),false);
+    int left = 7, right = 7;
     if (context.folder) {
-      enum FolderAction action = context.folder_actions[row];
-      if (i && folder_action_group(action) != folder_action_group(context.folder_actions[row-1]))
+      struct FolderMenuEntry entry = context_folder_entry(panel,row);
+      if (panel == &context.root && i &&
+          folder_action_group(entry.action) != folder_action_group(context.menu.rows[row-1].action))
         rect(r.x+7,r.y,r.w-14,1,LINE);
-      enum Icon icon = folder_icons[action];
-      if (action == FOLDER_TOGGLE) icon = files_folder_expanded() ? IC_UP : IC_DOWN;
-      if (action == FOLDER_FAVORITE) icon = IC_BOOKMARK;
+      enum Icon icon = entry.group ? group_icons[entry.group] : folder_icons[entry.action];
+      if (!entry.group && entry.action == FOLDER_TOGGLE) icon = files_folder_expanded() ? IC_UP : IC_DOWN;
+      if (!entry.group && entry.action == FOLDER_FAVORITE) icon = IC_BOOKMARK;
       linux_icon(icon,r.x+7,r.y+(r.h-18)/2,18,enabled ? ACCENT : DIM,0);
-      caption = folder_caption(action);
-    } else if (context.files) caption = row == FILE_FAVORITE ? files_favorite_caption(false) : file_captions[row];
-    else caption = row == 0 ? T_clipboard_copy : T_clipboard_paste;
-    int left = context.folder ? 32 : 7;
-    row_label(r.x+left,r.y,r.w-left-7,r.h,tr(caption),enabled ? INK : DIM,1,false);
+      left = 32;
+      if (entry.group) {
+        linux_icon(IC_FORWARD,r.x+r.w-21,r.y+(r.h-14)/2,14,enabled ? ACCENT : DIM,0);
+        right = 24;
+      }
+    }
+    row_label(r.x+left,r.y,r.w-left-right,r.h,tr(context_caption(panel,row)),enabled ? INK : DIM,1,false);
   }
-  scroll_bar_draw(context_bar(list),&context.scroll);
+  scroll_bar_draw(context_bar(panel),&panel->scroll);
 }
-static void context_activate(int row) {
+static void context_draw(void) {
+  if (!context_active()) return;
+  linux_protect_browser_frame();
+  context_draw_panel(&context.root);
+  if (context.group) context_draw_panel(&context.child);
+}
+static void context_enter_group(int row, enum FolderMenuGroup group) {
+  struct ControlRect root = context.root.box;
+  struct ListView list = context_list(&context.root);
+  struct ControlRect anchor = list_view_row(list,row-context.root.first);
+  context.parent = context.root.selected = row;
+  context.group = group;
+  if (!context_layout(&context.child,root.x+root.w,anchor.y-CONTEXT_PAD))
+    context.group = FOLDER_MENU_DIRECT;
+  desktop_invalidate();
+}
+static void context_close_group(void) {
+  if (!context.group) return;
+  context.group = FOLDER_MENU_DIRECT;
+  context.root.selected = context.parent;
+  desktop_invalidate();
+}
+static void context_activate(struct ContextPanel *panel, int row) {
+  if (!context_enabled(panel,row)) return;
+  if (context.folder) {
+    struct FolderMenuEntry entry = context_folder_entry(panel,row);
+    if (entry.group) {
+      if (context.group == entry.group) context_close_group();
+      else context_enter_group(row,entry.group);
+      return;
+    }
+    files_folder_action(entry.action);
+    keyboard_hide();
+  } else if (context.files) files_transfer((enum FileAction)row);
+  else clipboard_action(row == 1);
   context.open = false;
-  if (context_enabled(row)) {
-    if (context.folder) {
-      files_folder_action(context.folder_actions[row]);
-      keyboard_hide();
-    } else if (context.files) files_transfer((enum FileAction)row);
-    else clipboard_action(row == 1);
-  }
   desktop_invalidate();
 }
 static bool context_tap(int x, int y) {
   if (!context_active()) { context.open = false; return false; }
-  if (control_contains(context.box,x,y)) {
-    size_t first = (size_t)context.first;
-    if (scroll_bar_press(context_bar(context_list()),&context.scroll,x,y,hal.millis(),&first)) {
-      context.first = (int)first;
-      context.selected = -1;
+  struct ContextPanel *panel = context_panel_at(x,y);
+  if (panel) {
+    size_t first = (size_t)panel->first;
+    if (scroll_bar_press(context_bar(panel),&panel->scroll,x,y,hal.millis(),&first)) {
+      if (panel == &context.root) context_close_group();
+      panel->first = (int)first;
+      panel->selected = -1;
       desktop_invalidate();
     } else {
-      int row = context_row_hit(x,y);
-      if (context_enabled(row)) context_activate(row);
+      int row = context_row_hit(panel,x,y);
+      context_activate(panel,row);
     }
     return true;
   }
@@ -1040,19 +1118,20 @@ static bool context_tap(int x, int y) {
 }
 static bool context_key(unsigned key, bool down) {
   if (!context_active()) { context.open = false; return false; }
+  struct ContextPanel *panel = context.group ? &context.child : &context.root;
   if (key == KEY_UP || key == KEY_DOWN) {
     if (down) {
-      int count = context_rows();
+      int count = context_rows(panel);
       int step = key == KEY_UP ? count-1 : 1;
-      int row = context.selected < 0 ? key == KEY_UP ? 0 : count-1 : context.selected;
+      int row = panel->selected < 0 ? key == KEY_UP ? 0 : count-1 : panel->selected;
       for (int i = 0; i < count; ++i) {
         row = (row + step) % count;
-        if (!context_enabled(row)) continue;
-        context.selected = row;
-        int first = bound(context.first,row-context.visible+1,row);
-        if (first != context.first) {
-          context.first = first;
-          scroll_bar_show(&context.scroll,hal.millis());
+        if (!context_enabled(panel,row)) continue;
+        panel->selected = row;
+        int first = bound(panel->first,row-panel->visible+1,row);
+        if (first != panel->first) {
+          panel->first = first;
+          scroll_bar_show(&panel->scroll,hal.millis());
         }
         desktop_invalidate();
         break;
@@ -1061,7 +1140,17 @@ static bool context_key(unsigned key, bool down) {
     return true;
   }
   if (key == KEY_ENTER || key == KEY_KP_ENTER) {
-    if (down && context_enabled(context.selected)) context_activate(context.selected);
+    if (down) context_activate(panel,panel->selected);
+    return true;
+  }
+  if (context.group && (key == KEY_ESCAPE || key == KEY_LEFT)) {
+    if (down) context_close_group();
+    return true;
+  }
+  if (context.folder && key == KEY_RIGHT) {
+    int row = panel->selected;
+    if (down && panel == &context.root && row >= 0 && context.menu.rows[row].group)
+      context_activate(panel,row);
     return true;
   }
   if (down) {
@@ -1078,12 +1167,15 @@ bool linux_window_motion(int x, int y, bool down, int w, int h) {
   (void)w;
   (void)h;
   if (windows_switcher_active()) return windows_switcher_motion(y,down);
-  if (context_active() && context.scroll.dragging) {
-    size_t first = (size_t)context.first;
-    scroll_bar_motion(context_bar(context_list()),&context.scroll,y,down,hal.millis(),&first);
-    context.first = (int)first;
-    desktop_invalidate();
-    return true;
+  if (context_active()) {
+    struct ContextPanel *panel = context.group ? &context.child : &context.root;
+    if (panel->scroll.dragging) {
+      size_t first = (size_t)panel->first;
+      scroll_bar_motion(context_bar(panel),&panel->scroll,y,down,hal.millis(),&first);
+      panel->first = (int)first;
+      desktop_invalidate();
+      return true;
+    }
   }
   if (speech_offset >= 0) {
     bool focused = window_focus() == WIN_VOICE;
@@ -1134,11 +1226,16 @@ void linux_window_scroll_hover(int x, int y) {
     return;
   }
   if (context_active()) {
-    bool redraw = scroll_bar_hover(context_bar(context_list()),&context.scroll,x,y,hal.millis());
-    int row = context_row_hit(x,y);
-    if (!context_enabled(row)) row = -1;
-    if (redraw || context.selected != row) desktop_invalidate();
-    context.selected = row;
+    struct ContextPanel *hit = context_panel_at(x,y);
+    struct ContextPanel *panels[] = {&context.root,&context.child};
+    for (int i = 0; i < (context.group ? 2 : 1); ++i) {
+      struct ContextPanel *panel = panels[i];
+      bool redraw = scroll_bar_hover(context_bar(panel),&panel->scroll,x,y,hal.millis());
+      int row = panel == hit ? context_row_hit(panel,x,y) : -1;
+      if (!context_enabled(panel,row)) row = -1;
+      if (redraw || panel->selected != row) desktop_invalidate();
+      panel->selected = row;
+    }
     return;
   }
   if (!desktop_simple()) shell_dock_hover(x,y);
@@ -1159,12 +1256,16 @@ void linux_window_scroll(int x, int y, int lines) {
     return;
   }
   if (context_active()) {
-    struct ScrollBar bar = context_bar(context_list());
-    if (bar.last && control_contains(context.box,x,y)) {
-      context.first = (int)scroll_step((size_t)context.first,bar.last,lines);
-      context.selected = context_row_hit(x,y);
-      scroll_bar_show(&context.scroll,hal.millis());
-      desktop_invalidate();
+    struct ContextPanel *panel = context_panel_at(x,y);
+    if (panel) {
+      struct ScrollBar bar = context_bar(panel);
+      if (bar.last) {
+        if (panel == &context.root) context_close_group();
+        panel->first = (int)scroll_step((size_t)panel->first,bar.last,lines);
+        panel->selected = context_row_hit(panel,x,y);
+        scroll_bar_show(&panel->scroll,hal.millis());
+        desktop_invalidate();
+      }
     }
     return;
   }
@@ -1665,7 +1766,11 @@ void linux_status_poll(void) {
   app_view_poll();
   static uint64_t next;
   uint64_t t = hal.millis();
-  if (context_active() && scroll_bar_tick(&context.scroll,t)) desktop_invalidate();
+  if (context_active()) {
+    bool redraw = scroll_bar_tick(&context.root.scroll,t);
+    if (context.group && scroll_bar_tick(&context.child.scroll,t)) redraw = true;
+    if (redraw) desktop_invalidate();
+  }
   windows_switcher_tick(t);
   files_scroll_tick(t);
   tool_log_tick(t);

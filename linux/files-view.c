@@ -195,6 +195,19 @@ static void notify(unsigned message) {
   desktop_invalidate();
 }
 
+static bool tab_lists_folder(const struct Files *tab, const char *directory) {
+  return tab->view == BROWSER && !strcmp(tab->dir,directory) &&
+         (!tab->list_path || !strcmp(tab->list_path,directory));
+}
+
+static void queue_folder_refresh(const char *directory, const struct Files *except) {
+  for (int i = 0; i < tab_count; ++i) {
+    struct Files *tab = tabs[i];
+    if (tab != except && tab_lists_folder(tab,directory)) tab->refresh_listing = true;
+  }
+  desktop_invalidate();
+}
+
 static void end_stream(void) {
   if (files->stream >= 0) close(files->stream);
   files->stream = -1;
@@ -1439,11 +1452,7 @@ static void response(void) {
     notify(message);
     if (!message && files->tree_refresh) {
       const char *directory = tree_path(&workspace.tree[files->tree_parent]);
-      for (int i = 0; i < tab_count; ++i) {
-        struct Files *tab = tabs[i];
-        if (tab != files && tab->view == BROWSER && !strcmp(tab->dir,directory) &&
-            (!tab->list_path || !strcmp(tab->list_path,directory))) tab->refresh_listing = true;
-      }
+      queue_folder_refresh(directory,files);
       if (files->view == BROWSER && !strcmp(files->dir,directory)) page(files->start+(size_t)files->top);
     }
   } else if (files->request == ADJACENT_PAGE) {
@@ -2797,13 +2806,14 @@ bool files_folder_offered(enum FolderAction action) {
     return action == (files->view == TRASH ? FOLDER_REFRESH : FOLDER_OPEN) || action == FOLDER_EMPTY_TRASH;
   if (!*workspace.menu_path || action == FOLDER_EMPTY_TRASH) return false;
   if (workspace.menu_volume)
-    return action == FOLDER_OPEN || action == FOLDER_TAB || action == FOLDER_COPY_PATH ||
+    return action == FOLDER_OPEN || action == FOLDER_TAB || action == FOLDER_REFRESH || action == FOLDER_COPY_PATH ||
            (action == FOLDER_UNMOUNT && removable_location(workspace.menu_path));
   if (action == FOLDER_UNMOUNT) return false;
   if (action == FOLDER_PARENT) return workspace.menu_path[0] == '/' && workspace.menu_path[1];
   if (workspace.menu_shortcut) {
     return action == FOLDER_OPEN || action == FOLDER_TAB || action == FOLDER_TERMINAL || action == FOLDER_SEARCH ||
-           action == FOLDER_NEW || action == FOLDER_NEW_FILE || (action == FOLDER_COPY && !workspace.menu_protected) ||
+           action == FOLDER_REFRESH || action == FOLDER_NEW || action == FOLDER_NEW_FILE ||
+           (action == FOLDER_COPY && !workspace.menu_protected) ||
            action == FOLDER_COPY_PATH || action == FOLDER_PASTE ||
            action == FOLDER_INFO || action == FOLDER_FAVORITE;
   }
@@ -2813,6 +2823,36 @@ bool files_folder_offered(enum FolderAction action) {
            action != FOLDER_DUPLICATE && action != FOLDER_SYMLINK && action != FOLDER_ZIP_PACK && action != FOLDER_TRASH;
   }
   return true;
+}
+
+void files_folder_menu(struct FolderMenu *menu) {
+  static const enum FolderMenuGroup groups[FOLDER_ACTIONS] = {
+    [FOLDER_PARENT]=FOLDER_MENU_NAVIGATE,[FOLDER_TERMINAL]=FOLDER_MENU_NAVIGATE,
+    [FOLDER_SEARCH]=FOLDER_MENU_NAVIGATE,[FOLDER_TOGGLE]=FOLDER_MENU_NAVIGATE,
+    [FOLDER_NEW]=FOLDER_MENU_CREATE,[FOLDER_NEW_FILE]=FOLDER_MENU_CREATE,
+    [FOLDER_CUT]=FOLDER_MENU_CLIPBOARD,[FOLDER_COPY]=FOLDER_MENU_CLIPBOARD,
+    [FOLDER_PASTE]=FOLDER_MENU_CLIPBOARD,[FOLDER_COPY_PATH]=FOLDER_MENU_CLIPBOARD,
+    [FOLDER_DUPLICATE]=FOLDER_MENU_MORE,[FOLDER_SYMLINK]=FOLDER_MENU_MORE,
+    [FOLDER_ZIP_PACK]=FOLDER_MENU_MORE,[FOLDER_FAVORITE]=FOLDER_MENU_MORE,
+  };
+  enum { DIRECT_MENU_LIMIT = 10 };
+  *menu = (struct FolderMenu){0};
+  struct FolderMenuEntry offered[FOLDER_ACTIONS];
+  int count = 0;
+  for (enum FolderAction action = FOLDER_OPEN; action < FOLDER_ACTIONS; ++action) {
+    if (!files_folder_offered(action)) continue;
+    enum FolderMenuGroup group = groups[action];
+    offered[count++] = (struct FolderMenuEntry){action,group};
+    if (group) menu->actions[group][menu->group_count[group]++] = action;
+  }
+  bool added[FOLDER_MENU_GROUPS] = {0};
+  for (int i = 0; i < count; ++i) {
+    enum FolderMenuGroup group = offered[i].group;
+    if (count <= DIRECT_MENU_LIMIT || menu->group_count[group] < 2) group = FOLDER_MENU_DIRECT;
+    if (group && added[group]) continue;
+    added[group] = true;
+    menu->rows[menu->count++] = (struct FolderMenuEntry){offered[i].action,group};
+  }
 }
 
 static bool clipboard_ready(void) {
@@ -2839,24 +2879,28 @@ bool files_folder_can(enum FolderAction action) {
   if (!files_folder_offered(action)) return false;
   if (workspace.menu_trash)
     return files->child <= 0 && (action != FOLDER_EMPTY_TRASH || files->view != TRASH || can_empty_trash());
-  if (workspace.menu_volume) {
-    bool present = find_volume(volumes.items,volumes.count,workspace.menu_volume,workspace.menu_path) != NULL;
-    return present && (action == FOLDER_TAB ? tab_count < FILE_TABS :
-                       action == FOLDER_COPY_PATH || files->child <= 0);
+  bool alias = workspace.menu_volume || workspace.menu_shortcut;
+  if (workspace.menu_volume && !find_volume(volumes.items,volumes.count,workspace.menu_volume,workspace.menu_path))
+    return false;
+  if (workspace.menu_shortcut && favorite_index(workspace.menu_path) < 0) return false;
+  if (!alias && !folder_menu_node()) return false;
+  if (alias && action == FOLDER_REFRESH) {
+    for (int i = 0; i < tab_count; ++i)
+      if (tab_lists_folder(tabs[i],workspace.menu_path)) return true;
+    return false;
   }
   switch (action) {
   case FOLDER_TAB: return tab_count < FILE_TABS;
   case FOLDER_TERMINAL: return terminal_can_open_tab();
   case FOLDER_TOGGLE: case FOLDER_REFRESH:
-    return files->child <= 0 && !workspace.tree_reader && folder_menu_node();
-  case FOLDER_FAVORITE:
-    return favorite_available() && (!workspace.menu_shortcut || favorite_index(workspace.menu_path) >= 0);
+    return files->child <= 0 && !workspace.tree_reader;
+  case FOLDER_FAVORITE: return favorite_available();
   case FOLDER_COPY_PATH: case FOLDER_COPY: case FOLDER_CUT: return true;
   case FOLDER_RENAME: case FOLDER_ZIP_PACK: case FOLDER_TRASH: case FOLDER_DUPLICATE: case FOLDER_SYMLINK:
     return files->child<=0;
   case FOLDER_PASTE: return folder_can_paste();
   case FOLDER_OPEN: case FOLDER_PARENT: case FOLDER_SEARCH: case FOLDER_NEW: case FOLDER_NEW_FILE:
-  case FOLDER_INFO: return files->child<=0;
+  case FOLDER_INFO: case FOLDER_UNMOUNT: return files->child<=0;
   default: return false;
   }
 }
@@ -2947,6 +2991,10 @@ void files_folder_action(enum FolderAction action) {
     return;
   }
   const char *path = workspace.menu_path;
+  if (action == FOLDER_REFRESH && (workspace.menu_shortcut || workspace.menu_volume)) {
+    queue_folder_refresh(path,NULL);
+    return;
+  }
   if (workspace.menu_volume && action != FOLDER_COPY_PATH) {
     if (action == FOLDER_UNMOUNT) ask_unmount(find_volume(volumes.items,volumes.count,workspace.menu_volume,path));
     else open_volume(workspace.menu_volume,path,action == FOLDER_TAB);

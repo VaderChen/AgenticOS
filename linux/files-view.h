@@ -8,6 +8,14 @@ enum FolderAction { FOLDER_OPEN, FOLDER_TAB, FOLDER_PARENT, FOLDER_TERMINAL, FOL
                     FOLDER_NEW, FOLDER_NEW_FILE, FOLDER_RENAME, FOLDER_CUT, FOLDER_COPY, FOLDER_PASTE, FOLDER_DUPLICATE, FOLDER_SYMLINK, FOLDER_COPY_PATH,
                     FOLDER_INFO, FOLDER_ZIP_PACK, FOLDER_FAVORITE, FOLDER_TRASH, FOLDER_EMPTY_TRASH, FOLDER_UNMOUNT,
                     FOLDER_ACTIONS };
+enum FolderMenuGroup { FOLDER_MENU_DIRECT, FOLDER_MENU_NAVIGATE, FOLDER_MENU_CREATE,
+                       FOLDER_MENU_CLIPBOARD, FOLDER_MENU_MORE, FOLDER_MENU_GROUPS };
+struct FolderMenuEntry { enum FolderAction action; enum FolderMenuGroup group; };
+struct FolderMenu {
+  struct FolderMenuEntry rows[FOLDER_ACTIONS];
+  enum FolderAction actions[FOLDER_MENU_GROUPS][FOLDER_ACTIONS];
+  int count, group_count[FOLDER_MENU_GROUPS];
+};
 enum { FILES_TAB_STRIP = 38 };
 void files_open(void);
 void files_open_directory(const char *path);
@@ -40,6 +48,7 @@ void files_accept(void);
 bool files_context(int x, int y, int w, int h);
 bool files_folder_context(int x, int y, int w, int h, int *sidebar_right);
 bool files_folder_offered(enum FolderAction action);
+void files_folder_menu(struct FolderMenu *menu);
 bool files_folder_can(enum FolderAction action);
 void files_folder_action(enum FolderAction action);
 const char *files_folder_label(void);

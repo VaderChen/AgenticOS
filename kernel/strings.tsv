@@ -331,6 +331,10 @@ files_go_to_folder	Go to Folder	前往資料夾	フォルダへ移動	폴더로 
 files_folder_path	Folder path	資料夾路徑	フォルダのパス	폴더 경로
 files_new	New folder	新增資料夾	新規フォルダ	새 폴더
 files_new_file	New file	新增檔案	新規ファイル	새 파일
+files_menu_navigate	Navigate	導覽	移動	이동
+files_menu_create	New	新增	新規作成	새로 만들기
+files_menu_clipboard	Clipboard	剪貼簿	クリップボード	클립보드
+files_menu_more	More actions	更多操作	その他の操作	기타 작업
 files_edit_terminal	Edit in Terminal	在終端機編輯	ターミナルで編集	터미널에서 편집
 files_edit_unavailable	The text editor could not open the file.	文字編輯器無法開啟檔案。	テキストエディタでファイルを開けませんでした。	텍스트 편집기에서 파일을 열 수 없습니다.
 files_rename	Rename	更名	名前を変更	이름 변경

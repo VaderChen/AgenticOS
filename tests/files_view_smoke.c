@@ -651,11 +651,40 @@ static void menu_key(unsigned key) {
   linux_surface_key(key,false);
 }
 
+static int menu_y(int anchor, int screen_height, int height) {
+  int bottom = screen_height-height-2;
+  return anchor < 2 ? 2 : anchor > bottom ? bottom : anchor;
+}
+
 static void choose_tree_action(enum FolderAction action) {
   assert(files_folder_can(action));
-  for (enum FolderAction row = FOLDER_OPEN; row <= action; ++row)
-    if (files_folder_can(row)) menu_key(KEY_DOWN);
-  menu_key(KEY_ENTER);
+  struct FolderMenu menu;
+  files_folder_menu(&menu);
+  for (int row = 0; row < menu.count; ++row) {
+    struct FolderMenuEntry entry = menu.rows[row];
+    if (!entry.group) {
+      if (!files_folder_can(entry.action)) continue;
+      menu_key(KEY_DOWN);
+      if (entry.action != action) continue;
+      menu_key(KEY_ENTER);
+      return;
+    }
+    int step = 0, select = 0;
+    for (int i = 0; i < menu.group_count[entry.group]; ++i) {
+      enum FolderAction child = menu.actions[entry.group][i];
+      if (!files_folder_can(child)) continue;
+      ++step;
+      if (child == action) select = step;
+    }
+    if (!step) continue;
+    menu_key(KEY_DOWN);
+    if (!select) continue;
+    menu_key(KEY_RIGHT);
+    while (select--) menu_key(KEY_DOWN);
+    menu_key(KEY_ENTER);
+    return;
+  }
+  assert(!"右鍵選單未提供操作");
 }
 
 static void pick_sort_header(enum SortColumn column) {
@@ -812,7 +841,29 @@ static void verify_tabs_and_folder_menu(const char *home) {
   /* 選單開啟後，目標列的右側也保留反白。 */
   assert(resolved[screen_y*WIDTH+window->x+2+target.x+target.w-12] == TINT);
   char clipboard_value[CLIPBOARD_CAPACITY];
-  choose_tree_action(FOLDER_COPY_PATH);
+  struct FolderMenu menu;
+  files_folder_menu(&menu);
+  int clipboard_row = 0;
+  while (clipboard_row < menu.count && menu.rows[clipboard_row].group != FOLDER_MENU_CLIPBOARD) ++clipboard_row;
+  assert(clipboard_row < menu.count && menu.count <= 10);
+  enum { MENU_PAD = 5, MENU_TITLE = 29, MENU_ROW = 32 };
+  int screen_height = HEIGHT-LINUX_STATUS_HEIGHT;
+  int root_height = MENU_PAD*2+MENU_TITLE+MENU_ROW*menu.count;
+  int y = menu_y(screen_y-LINUX_STATUS_HEIGHT,screen_height,root_height);
+  int x = window->x+2+content_left(w);
+  int anchor = y+MENU_PAD+MENU_TITLE+clipboard_row*MENU_ROW;
+  assert(linux_surface_tap(x+24,anchor+MENU_ROW/2,WIDTH,screen_height));
+  menu_key(KEY_ESCAPE);
+  assert(linux_surface_tap(x+24,anchor+MENU_ROW/2,WIDTH,screen_height));
+  occlusion_begin(screen,WIDTH,HEIGHT);
+  linux_surface_draw(WIDTH,screen_height);
+  save_frame(getenv("AOS_FILES_SUBMENU_SCREENSHOT"));
+  int clipboard_rows = menu.group_count[FOLDER_MENU_CLIPBOARD];
+  int copy_row = 0;
+  while (copy_row < clipboard_rows && menu.actions[FOLDER_MENU_CLIPBOARD][copy_row] != FOLDER_COPY_PATH) ++copy_row;
+  assert(copy_row < clipboard_rows);
+  int child_y = menu_y(anchor-MENU_PAD,screen_height,MENU_PAD*2+MENU_ROW*clipboard_rows);
+  assert(linux_surface_tap(x+235,child_y+MENU_PAD+copy_row*MENU_ROW+MENU_ROW/2,WIDTH,screen_height));
   assert(clipboard_paste(clipboard_value) && !strcmp(clipboard_value,files_folder_path()));
   assert(files == initial && !strcmp(files->dir,home));
   occlusion_begin(screen,WIDTH,HEIGHT);
@@ -850,9 +901,21 @@ static void verify_tabs_and_folder_menu(const char *home) {
   finish();
   assert(workspace.tree[documents].expanded && folder_index("右鍵重新整理") > documents);
   assert(files == initial && !strcmp(files->dir,home) && !rmdir(new_child));
-  open_tree_menu(documents,h);
-  choose_tree_action(FOLDER_REFRESH);
-  finish();
+  assert(files_tab_key(KEY_TAB,true,false) && files == second);
+  folder_load(documents,documents+1,0,true);
+  assert(workspace.tree_reader == second);
+  assert(files_tab_key(KEY_TAB,true,false) && files == initial);
+  open_tree_menu(folder_index("右鍵重新整理"),h);
+  assert(files_folder_can(FOLDER_COPY_PATH));
+  tree_deadline = milliseconds()+6000;
+  while (workspace.tree_reader && milliseconds() < tree_deadline) {
+    struct pollfd event = {second->stream,POLLIN,0};
+    poll(&event,1,20);
+    files_poll();
+  }
+  assert(!workspace.tree_reader);
+  assert(!files_folder_can(FOLDER_OPEN) && !files_folder_can(FOLDER_COPY_PATH) && !files_folder_can(FOLDER_TRASH));
+  menu_key(KEY_ESCAPE);
   for (int node = 0; node < workspace.tree_count; ++node)
     assert(!workspace.tree[node].name || strcmp(workspace.tree[node].name,"右鍵重新整理"));
 
@@ -1106,13 +1169,29 @@ static void verify_favorites(const char *home) {
   open_sidebar_menu(2,h);
   assert(workspace.menu_shortcut && !files_folder_can(FOLDER_TRASH) &&
          files_favorite_caption(true)==T_files_favorites_remove);
-  assert(files_folder_offered(FOLDER_SEARCH) && !files_folder_offered(FOLDER_REFRESH));
+  assert(files_folder_offered(FOLDER_SEARCH) && !files_folder_can(FOLDER_REFRESH));
   assert(files_folder_can(FOLDER_NEW) && files_folder_offered(FOLDER_PASTE));
   choose_tree_action(FOLDER_TAB);
   finish();
   assert(tab_count==2 && !strcmp(files->dir,downloads));
+  struct Files *downloads_tab = files;
+  files_tab_key(KEY_TAB,true,false);
+  int history = files->history_count;
+  int previous_count = downloads_tab->count;
+  char added[PATH_MAX];
+  assert(path_in(downloads,"捷徑刷新.txt",added,sizeof added));
+  FILE *created = fopen(added,"w");
+  assert(created && !fclose(created));
+  open_sidebar_menu(2,h);
+  choose_tree_action(FOLDER_REFRESH);
+  assert(downloads_tab->refresh_listing && !files->refresh_listing);
+  files_poll();
+  files_tab_key(KEY_TAB,true,false);
+  finish();
+  assert(files == downloads_tab && files->count == previous_count+1);
+  assert(!unlink(added));
   files_tab_key(KEY_W,true,false);
-  assert(tab_count==1 && !strcmp(files->dir,docs));
+  assert(tab_count == 1 && !strcmp(files->dir,docs) && files->history_count == history);
 
   open_sidebar_menu(2,h);
   choose_tree_action(FOLDER_COPY);
@@ -1583,6 +1662,16 @@ static void verify_sidebar_volumes(const char *home) {
   choose_tree_action(FOLDER_TAB);
   finish();
   assert(tab_count == tabs_before+1 && !strcmp(files->dir,path));
+  char second_payload[PATH_MAX];
+  assert(path_in(path,"磁碟區刷新.txt",second_payload,sizeof second_payload));
+  entry = fopen(second_payload,"w");
+  assert(entry && !fclose(entry));
+  open_sidebar_menu(sidebar,h);
+  choose_tree_action(FOLDER_REFRESH);
+  assert(files->refresh_listing && original->refresh_listing);
+  files_poll();
+  finish();
+  assert(files->count == 2 && !unlink(second_payload));
   int open_payload = open(payload,O_RDONLY|O_CLOEXEC);
   assert(open_payload >= 0);
   open_sidebar_menu(sidebar,h);
@@ -1623,7 +1712,7 @@ static void verify_sidebar_volumes(const char *home) {
   open_sidebar_menu(sidebar,h);
   assert(!umount(path));
   wait_for_volume(path,false);
-  assert(!files_folder_can(FOLDER_OPEN) && !files_folder_can(FOLDER_COPY_PATH));
+  assert(!files_folder_can(FOLDER_OPEN) && !files_folder_can(FOLDER_COPY_PATH) && !files_folder_can(FOLDER_REFRESH));
   menu_key(KEY_ESCAPE);
   open_volume(id,path,false);
   finish();
