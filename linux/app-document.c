@@ -21,17 +21,27 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-enum Operation { IDLE, PICK_OPEN, PICK_COPY, READ_TEXT, WRITE_TEXT, COPY_TEXT, MARKDOWN };
+enum Operation { IDLE, PICK_OPEN, PICK_COPY, READ_TEXT, WRITE_TEXT, COPY_TEXT, MARKDOWN,
+                 PICK_IMAGE, PICK_IMAGE_SAVE, READ_IMAGE, SAVE_IMAGE, MAIL };
 static struct {
   char path[PATH_MAX], target[PATH_MAX], name[768], version[160], format;
   char *input, *output;
   size_t length, sent, received, capacity;
   int fd;
   pid_t worker, retiring;
+  uint64_t deadline;
   unsigned request;
   enum Operation operation;
   bool eof;
 } doc = {.fd=-1,.format='0'};
+static struct { char *data; size_t size, used; } image_input;
+static char mail_phrase[513];
+
+static void clear_image_input(void) {
+  free(image_input.data);
+  image_input.data = NULL;
+  image_input.size = image_input.used = 0;
+}
 
 bool app_document_busy(void) { return doc.operation != IDLE; }
 int app_document_fd(void) { return doc.fd; }
@@ -68,6 +78,8 @@ void app_document_reset(void) {
   }
   close_fd();
   release_buffers();
+  clear_image_input();
+  explicit_bzero(mail_phrase,sizeof mail_phrase);
   doc.operation = IDLE;
   doc.request = 0;
   forget_file();
@@ -81,10 +93,22 @@ static void begin(enum Operation operation) {
   case WRITE_TEXT: args[3] = "document-save"; args[5] = doc.version; break;
   case COPY_TEXT: args[3] = "document-copy"; args[5] = format; break;
   case MARKDOWN: args[3] = "document-markdown"; args[4] = length; break;
+  case READ_IMAGE: case SAVE_IMAGE:
+    args[1] = "--paint-file";
+    args[2] = operation == READ_IMAGE ? "open" : "save";
+    args[3] = doc.target;
+    args[4] = operation == SAVE_IMAGE ? length : NULL;
+    args[5] = NULL;
+    break;
+  case MAIL:
+    args[1] = "--mail-ui";
+    args[2] = NULL;
+    break;
   default: return;
   }
   doc.operation = operation;
   doc.eof = false;
+  if (operation == MAIL) doc.deadline = hal.millis()+45000;
   doc.worker = desktop_start_helper("/opt/agenticos/agenticos",args,&doc.fd,false);
   if (doc.worker <= 0) reply("E\tio");
   else if (fcntl(doc.fd,F_SETFL,O_NONBLOCK) < 0) {
@@ -101,7 +125,10 @@ static void chosen(const char *path,void *unused) {
     return;
   }
   strcpy(doc.target,path);
-  begin(doc.operation == PICK_OPEN ? READ_TEXT : COPY_TEXT);
+  enum Operation operation = doc.operation == PICK_OPEN ? READ_TEXT :
+                             doc.operation == PICK_IMAGE ? READ_IMAGE :
+                             doc.operation == PICK_IMAGE_SAVE ? SAVE_IMAGE : COPY_TEXT;
+  begin(operation);
 }
 void app_document_open_path(unsigned id,const char *path) {
   if (app_document_busy()) { webview_editor_reply(id,"E\tio"); return; }
@@ -177,11 +204,101 @@ void app_document_request(unsigned id,const char *request) {
     explicit_bzero(text,sizeof text);
   } else reply("E\tinvalid");
 }
+
+void app_document_image_request(unsigned id,const char *request) {
+  if (app_document_busy() || screen_guard_active() || power_waiting()) {
+    webview_editor_reply(id,"E\tunavailable");
+    return;
+  }
+  if (!strncmp(request,"image-begin\n",12)) {
+    const char *value = request+12;
+    char *end;
+    unsigned long length = strtoul(value,&end,10);
+    clear_image_input();
+    if (length && !*end && length <= WEB_EDITOR_REPLY_LIMIT-2048)
+      image_input.data = malloc(length);
+    if (image_input.data) image_input.size = length;
+    webview_editor_reply(id,image_input.data ? "OK" : "E\tinvalid_image");
+    return;
+  }
+  if (!strncmp(request,"image-part\n",11)) {
+    const char *part = request+11;
+    size_t length = strlen(part);
+    bool valid = length && length <= image_input.size-image_input.used;
+    if (valid) {
+      memcpy(image_input.data+image_input.used,part,length);
+      image_input.used += length;
+    } else clear_image_input();
+    webview_editor_reply(id,valid ? "OK" : "E\tinvalid_image");
+    return;
+  }
+  doc.request = id;
+  if (!strcmp(request,"image-open")) {
+    clear_image_input();
+    doc.operation = PICK_IMAGE;
+    file_picker_open(WIN_CONTENT,".","png,jpg,jpeg,bmp,gif,webp",chosen,NULL);
+  } else if (!strcmp(request,"image-save") && image_input.size && image_input.used == image_input.size) {
+    doc.input = image_input.data;
+    doc.length = image_input.size;
+    image_input.data = NULL;
+    clear_image_input();
+    char suggestion[256];
+    snprintf(suggestion,sizeof suggestion,"%s.png",tr(T_text_untitled));
+    doc.operation = PICK_IMAGE_SAVE;
+    file_picker_save(WIN_CONTENT,".",suggestion,T_picker_save_document,chosen,NULL);
+  } else {
+    clear_image_input();
+    reply("E\tinvalid_image");
+  }
+}
+
+void app_document_mail_request(unsigned id,const char *request) {
+  if (app_document_busy() || screen_guard_active() || power_waiting()) {
+    webview_editor_reply(id,"E\tunavailable");
+    return;
+  }
+  if (!strcmp(request,"mail-lock")) {
+    explicit_bzero(mail_phrase,sizeof mail_phrase);
+    webview_editor_reply(id,"{\"ok\":true}");
+    return;
+  }
+  const char *command;
+  if (!strncmp(request,"mail-unlock\n",12)) {
+    const char *phrase = request+12;
+    size_t length = strlen(phrase);
+    if (!length || length >= sizeof mail_phrase || strpbrk(phrase,"\r\n")) {
+      webview_editor_reply(id,"E\tlocked");
+      return;
+    }
+    explicit_bzero(mail_phrase,sizeof mail_phrase);
+    memcpy(mail_phrase,phrase,length);
+    command = "{\"op\":\"unlock\"}";
+  } else if (*mail_phrase && !strncmp(request,"mail\n",5)) command = request+5;
+  else {
+    webview_editor_reply(id,"E\tlocked");
+    return;
+  }
+  doc.request = id;
+  int length = asprintf(&doc.input,"%s\n%s",mail_phrase,command);
+  if (length < 0) {
+    doc.input = NULL;
+    reply("E\tio");
+    return;
+  }
+  doc.length = (size_t)length;
+  begin(MAIL);
+}
 static bool valid_version(const char *value) {
   return value && *value && strlen(value) < sizeof doc.version &&
          value[strspn(value,"0123456789abcdef:")] == 0;
 }
 static void result(void) {
+  if (doc.operation == READ_IMAGE || doc.operation == SAVE_IMAGE || doc.operation == MAIL) {
+    if (doc.operation == MAIL && strstr(doc.output,"\"code\":\"locked\""))
+      explicit_bzero(mail_phrase,sizeof mail_phrase);
+    reply(doc.output);
+    return;
+  }
   char *body = doc.output, *header = strsep(&body,"\n");
   if (!strncmp(header,"E\t",2) && strspn(header+2,"abcdefghijklmnopqrstuvwxyz_") == strlen(header+2)) {
     reply(header);
@@ -240,15 +357,24 @@ static void receive(void) {
   }
 }
 void app_document_poll(void) {
+  if (screen_guard_active() || power_waiting()) explicit_bzero(mail_phrase,sizeof mail_phrase);
   if (doc.retiring > 0) {
     pid_t waited = waitpid(doc.retiring,NULL,WNOHANG);
     if (waited > 0 || (waited < 0 && errno == ECHILD)) doc.retiring = 0;
   }
-  if ((doc.operation == PICK_OPEN || doc.operation == PICK_COPY) && !file_picker_belongs_to(WIN_CONTENT)) {
+  if ((doc.operation == PICK_OPEN || doc.operation == PICK_COPY || doc.operation == PICK_IMAGE ||
+       doc.operation == PICK_IMAGE_SAVE) && !file_picker_belongs_to(WIN_CONTENT)) {
     reply("C");
     return;
   }
   if (doc.worker <= 0) return;
+  if (doc.operation == MAIL && (!*mail_phrase || hal.millis() >= doc.deadline)) {
+    kill(doc.worker,SIGTERM);
+    doc.retiring = doc.worker;
+    doc.worker = 0;
+    reply("E\tunavailable");
+    return;
+  }
   if (doc.fd >= 0 && doc.sent < doc.length) {
     size_t pending = doc.length-doc.sent;
     ssize_t n = send(doc.fd,doc.input+doc.sent,pending,MSG_NOSIGNAL);

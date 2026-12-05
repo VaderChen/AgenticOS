@@ -221,7 +221,8 @@ fn app_catalog_filters_packages_and_retains_category_after_installing() -> Resul
     );
     session.handle(&Frame(b'F', "C\t1\t4\t80\t6".into()))?;
     let response = wait_frame(&mut peer, |frame| frame.0 == b'f')?.1;
-    assert!(response.starts_with("C\t1\t4\t51\t34\t57\n"));
+    assert!(response.starts_with("C\t1\t4\t52\t35\t58\n"));
+    assert!(response.contains("studio.paint\t1\t"));
     assert!(response.contains("studio.media-54\t0\t") && !response.contains("games."));
     session.handle(&Frame(b'F', "C\t2\t5\t0\t6".into()))?;
     let response = wait_frame(&mut peer, |frame| frame.0 == b'f')?.1;
@@ -231,8 +232,41 @@ fn app_catalog_filters_packages_and_retains_category_after_installing() -> Resul
     let response = wait_frame(&mut peer, |frame| frame.0 == b'f')?.1;
     assert!(response.starts_with("C\t2\t5\t0\t0\t3\n") && response.contains("games.go\t1\t"));
     session.handle(&Frame(b'F', "0".into()))?;
-    assert_eq!(wait_frame(&mut peer, |frame| frame.0 == b'f')?.1, "1/13");
+    assert_eq!(wait_frame(&mut peer, |frame| frame.0 == b'f')?.1, "1/14");
     Ok(())
+}
+
+#[test]
+fn paint_and_mail_bind_their_native_permissions_and_settings() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    store.seed(std::path::Path::new("."))?;
+    let (socket, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(3)))?;
+    socket.set_write_timeout(Some(Duration::from_secs(3)))?;
+    let mut session = Session::new(
+        store, Api::new()?, Wire::new(socket)?, Box::new(Speech(Default::default())),
+    );
+    session.native_provider = true;
+    std::thread::scope(|scope| -> Result<()> {
+        let desktop = scope.spawn(move || -> Result<()> {
+            for role in ["paint", "mail", "mail-settings"] {
+                let panel = wait_frame(&mut peer, |frame| frame.0 == crate::wire::APP_DOCUMENT)?;
+                assert_eq!(panel.1, role);
+                let html = wait_frame(&mut peer, |frame| frame.0 == b'b')?;
+                if role == "mail-settings" {
+                    assert!(html.1.contains("accounts-pane"));
+                }
+            }
+            Ok(())
+        });
+        for id in [crate::workbench_apps::PAINT, crate::workbench_apps::MAIL] {
+            session.handle(&Frame(b'L', id.into()))?;
+        }
+        session.store.update(|desktop| desktop.install(crate::workbench_apps::MAIL, false))?;
+        session.handle(&Frame(crate::wire::APP_DOCUMENT, "mail-settings".into()))?;
+        desktop.join().expect("桌面測試執行緒異常")
+    })
 }
 
 #[test]

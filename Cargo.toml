@@ -44,6 +44,10 @@ argon2 = { version = "0.5.3", default-features = false, features = ["zeroize"] }
 linux-raw-sys = { version = "0.12", features = ["ioctl"] }
 dbus = { version = "0.9", features = ["vendored"] }
 image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
+imap = { version = "2.4.1", default-features = false }
+mail-parser = "0.11"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
 ssh2 = { version = "0.9.7", features = ["vendored-openssl"] }
 zeroize = "1.9.0"
 

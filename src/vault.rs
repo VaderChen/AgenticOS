@@ -1,6 +1,8 @@
 //! 本機憑證金庫。Agent 通道只傳送項目名稱與驗證結果。
 mod gui;
+mod mail;
 mod transport;
+pub use mail::run as mail_ui;
 
 use anyhow::{Context, Result, bail, ensure};
 use argon2::{Algorithm, Argon2, Block, Params, Version};
@@ -222,7 +224,7 @@ fn key(passphrase: &[u8], salt: &[u8]) -> Result<LessSafeKey> {
     ))
 }
 
-fn seal(entries: &Entries, passphrase: &[u8]) -> Result<Vec<u8>> {
+fn seal(entries: &impl Serialize, passphrase: &[u8]) -> Result<Vec<u8>> {
     let mut salt = [0; 16];
     let mut nonce = [0; 12];
     let random = SystemRandom::new();
@@ -243,7 +245,7 @@ fn seal(entries: &Entries, passphrase: &[u8]) -> Result<Vec<u8>> {
     Ok([header.as_slice(), data.as_slice(), tag.as_ref()].concat())
 }
 
-fn unseal(input: &[u8], passphrase: &[u8]) -> Result<Entries> {
+fn unseal<T: serde::de::DeserializeOwned>(input: &[u8], passphrase: &[u8]) -> Result<T> {
     ensure!(
         (52..=MAX_STORE as usize).contains(&input.len()) && input.starts_with(MAGIC),
         "金庫格式無效"
@@ -267,10 +269,14 @@ struct Vault {
 
 impl Vault {
     fn local() -> Result<Self> {
+        Self::local_store("vault")
+    }
+
+    fn local_store(name: &str) -> Result<Self> {
         let owner = unsafe { libc::geteuid() };
         ensure!(owner != 0, "請以桌面的一般 Linux 帳號開啟憑證金庫");
         let home = PathBuf::from(env::var_os("HOME").context("找不到本機家目錄")?);
-        let dir = home.join(".local/share/agenticos/vault");
+        let dir = home.join(".local/share/agenticos").join(name);
         DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
         let metadata = fs::symlink_metadata(&dir)?;
         ensure!(
@@ -281,13 +287,19 @@ impl Vault {
     }
 
     fn open(&self, passphrase: &[u8]) -> Result<(Entries, Option<(u64, u64)>)> {
+        self.open_records(passphrase)
+    }
+
+    fn open_records<T: serde::de::DeserializeOwned + Default>(
+        &self, passphrase: &[u8],
+    ) -> Result<(T, Option<(u64, u64)>)> {
         let file = match OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(self.dir.join("vault.aos"))
         {
             Ok(file) => file,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((Entries::new(), None)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((T::default(), None)),
             Err(e) => return Err(e.into()),
         };
         let metadata = file.metadata()?;
@@ -323,7 +335,7 @@ impl Vault {
         Ok(file)
     }
 
-    fn save(&self, entries: &Entries, passphrase: &[u8]) -> Result<()> {
+    fn save(&self, entries: &impl Serialize, passphrase: &[u8]) -> Result<()> {
         let mut file = NamedTempFile::new_in(&self.dir)?;
         file.write_all(&seal(entries, passphrase)?)?;
         file.as_file().sync_all()?;
@@ -934,11 +946,11 @@ mod tests {
             );
         }
         assert_eq!(fs::metadata(&stored)?.mode() & 0o777, 0o600);
-        assert!(unseal(&bytes, b"wrong password").is_err());
+        assert!(unseal::<Entries>(&bytes, b"wrong password").is_err());
         vault.save(&entries, master)?;
         assert!(!vault.still_current(version.unwrap()));
         bytes[39] ^= 1;
-        assert!(unseal(&bytes, master).is_err());
+        assert!(unseal::<Entries>(&bytes, master).is_err());
         Ok(())
     }
 }

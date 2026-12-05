@@ -192,6 +192,7 @@ voice_language	Voice language	語音辨識語言	音声認識の言語	음성 �
 follow_system	Use system language	跟隨系統語言	システム言語を使用	시스템 언어 사용
 sys_language	System language	系統語言	システム言語	시스템 언어
 account_title	System account	系統帳號	システムアカウント	시스템 계정
+mail_account_settings	Mail accounts	郵件帳號	メールアカウント	메일 계정
 usage_title	Usage	使用量	使用状況	사용량
 charging	Charging	充電中	充電中	충전 중
 discharging	On battery	使用電池	バッテリー使用中	배터리 사용 중

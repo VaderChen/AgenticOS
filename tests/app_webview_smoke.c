@@ -14,6 +14,7 @@ static bool gpu_pending, gpu_online, scene_fails;
 static unsigned scene_renders;
 static unsigned game_requests;
 static unsigned document_requests, document_launches, native_documents;
+static unsigned image_requests, mail_requests;
 static char opened_document[PATH_MAX];
 static const uint32_t triangle_frame[16] = {0x12345678};
 static const char unavailable[] = "web_unavailable";
@@ -31,6 +32,16 @@ void app_document_request(unsigned id,const char *request) {
   assert(id == 7 && !strcmp(request,"open"));
   document_requests++;
   webview_editor_reply(id,"D\tExample.md\n# Markdown");
+}
+void app_document_image_request(unsigned id,const char *request) {
+  assert(id == 7 && !strcmp(request,"image-open"));
+  ++image_requests;
+  webview_editor_reply(id,"C");
+}
+void app_document_mail_request(unsigned id,const char *request) {
+  assert(id == 7 && !strcmp(request,"mail-lock"));
+  ++mail_requests;
+  webview_editor_reply(id,"{\"ok\":true}");
 }
 void app_document_open_path(unsigned id,const char *path) {
   assert(id == 7);
@@ -218,6 +229,24 @@ static void check_editor(void) {
   expect(peer,WEB_EDITOR_CHECK_CLOSE);
   app_view_close();
   close(peer);
+}
+
+static void check_app_permissions(void) {
+  struct { const char *role, *request; } pages[] = {
+    {"","mail-lock"}, {"paint","image-open"}, {"mail","mail-lock"},
+  };
+  for (size_t i = 0; i < sizeof pages/sizeof *pages; ++i) {
+    app_view_message('o',"Workbench");
+    if (*pages[i].role) app_view_message(APP_DOCUMENT_FRAME,pages[i].role);
+    int peer = open_app(WEB_EDITOR_SUPPORT);
+    struct WebPacket request = {WEB_EDITOR_REQUEST,7,0,strlen(pages[i].request)};
+    deliver(peer,&request,sizeof request);
+    deliver(peer,pages[i].request,request.bytes);
+    assert(expect(peer,WEB_EDITOR_REPLY).x == 7);
+    assert(image_requests == (i >= 1) && mail_requests == (i >= 2));
+    app_view_close();
+    close(peer);
+  }
 }
 
 static void check_layer_refresh(void) {
@@ -518,6 +547,7 @@ int main(void) {
   check_3d_startup();
   check_layer_refresh();
   check_editor();
+  check_app_permissions();
   puts("WebView 輸入、背景畫格、重開、預熱、引擎回收、圖層更新與 3D 視窗繪圖復原通過。");
   return 0;
 }

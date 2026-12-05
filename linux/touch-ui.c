@@ -847,6 +847,7 @@ static void window_content(enum WinId id, int w, int h) {
       label(56,18,tr(T_setup_local_admin),DIM,1,w-18);
       label(56,47,local_admin,INK,1,w-18);
     } else row_label(56,12,w-78,66,tr(T_not_supported_yet),INK,1,false);
+    control_action(10,91,w-20,IC_ACCOUNT,tr(T_mail_account_settings),false);
   } else if (id == WIN_USAGE) {
     draw_usage(w);
   } else if (id == WIN_APPS || id == WIN_CONSOLE) {
@@ -912,6 +913,10 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
   }
   if (id == WIN_POWER_ACTIONS) { power_panel_tap(x,y,w); return; }
   if (id == WIN_PROVIDER) { provider_tap(x,y,w,h); return; }
+  if (id == WIN_ACCOUNT) {
+    if (inside(x,y,10,91,w-20,36)) app_view_open_mail_settings();
+    return;
+  }
   if (id == WIN_DEVELOPMENT) { development_tap(x,y,w,h); return; }
   if (id == WIN_OTA) { ota_view_tap(x,y,w,h); return; }
   if (id == WIN_INSTALL) { install_view_tap(x,y,w,h); return; }
@@ -2123,6 +2128,7 @@ bool linux_surface_key(unsigned key, bool down) {
   if (key==KEY_F4) { if(down)linux_open_panel(WIN_ACCOUNT); return true; }
   if (window_focus()==WIN_ACCOUNT) {
     if(down && key==KEY_ESCAPE)window_close(WIN_ACCOUNT);
+    else if (down && (key == KEY_ENTER || key == KEY_KP_ENTER)) app_view_open_mail_settings();
     return true;
   }
   bool provider_input = window_focus()==WIN_PROVIDER;

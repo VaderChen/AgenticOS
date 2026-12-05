@@ -80,6 +80,10 @@ P10 可用實體音量鍵調整喇叭音量。按鍵時會短暫顯示音量條�
 
 左上系統選單可開啟設定、終端機、計畫與活動監視器。左下 Dock 可用觸控開啟 Apps、Google Chrome、終端機及計畫。右側半透明狀態列以圖示呈現網路、電量、帳號、用量與輸入狀態，時鐘顯示時、分。點圖示可查詢詳細資料。在視窗右上角可最大化、縮小或關閉，縮小的視窗可從畫面底部還原。Apps 頁支援安裝、開啟和卸載套件。
 
+「小畫家」位於媒體類別，可用滑鼠或觸控畫筆、擦除、畫形狀及填色，也可復原和重做。透過系統檔案選擇器開啟 PNG、JPEG、BMP、GIF 或 WebP，再儲存成 PNG。超過 1,024 × 768 的圖片會等比例縮入畫布。
+
+「郵件」位於生產力類別，帳號可從應用程式或「系統設定 → 帳號 → 郵件帳號」管理。收件匣以純文字呈現郵件，並可撰寫與回覆。確認收件者後才送出。郵件密語與憑證由系統專用管道交給 Rust 處理，其他 WebView 和 Agent 無法使用這個管道。 [郵件帳號與服務授權](docs/accounts.md)
+
 從左上系統選單選「快速搜尋」，或按 Alt+Space、Super+Space 開啟。可依檔名、App 名稱與識別碼，或系統工具的常用詞搜尋。用方向鍵或 Tab 選擇，按 Enter 或點選開啟。檔案結果顯示所在資料夾，按 Shift+Enter 或點結果右側的資料夾圖示可前往該位置。按 Esc 關閉。輸入沿用目前的系統輸入法及 Ctrl+C、Ctrl+V。[Apple Spotlight](https://support.apple.com/en-gb/guide/mac-help/-mchlp1008/mac) · [Windows 搜尋](https://support.microsoft.com/en-gb/windows/experience/storage-filemanagement/find-your-files-and-apps-in-windows?nochrome=true)
 
 系統工具在桌面即時比對，已安裝的 App 由本機套件服務比對。檔名查詢在背景逐筆回傳個人資料夾內的可見項目，最多顯示十六筆，查詢時間上限為八秒。等待時顯示動畫，輸入變動或關閉後會取消舊檔案查詢。搜尋限定檔名，略過隱藏項目，符號連結可列為結果。搜尋詞只供本機查詢。終端機用 `agenticos --files search-home 關鍵字` 或 `--files search-home-json 關鍵字` 取得相同範圍的結果，Agent 可在 `cli.host_name_search` 將 `path` 設為 `~`。這個唯讀工具沿用桌面帳號及檔案管理員的搜尋服務，並回報結果是否截斷或逾時。

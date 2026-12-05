@@ -20,6 +20,9 @@ pub fn bundled_apps(root: &Path) -> Result<Vec<(Manifest, Option<PathBuf>)>> {
         .map(|manifest| (manifest, None))
         .collect();
     manifests.push((crate::document_editor::manifest()?, None));
+    for id in [crate::workbench_apps::PAINT, crate::workbench_apps::MAIL] {
+        manifests.push((crate::workbench_apps::manifest(id)?, None));
+    }
     for entry in fs::read_dir(root.join("apps"))? {
         let path = Path::new("apps").join(entry?.file_name());
         if path.extension().is_some_and(|ext| ext == "aosapp") {

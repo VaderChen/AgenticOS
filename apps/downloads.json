@@ -69,5 +69,26 @@
     "sources": [
       {"file": "AgenticOS-H3-20261201-Sources.tar.gz", "name": "h3-ncnn-vulkan"}
     ]
+  },
+  "studio.paint": {
+    "source_files": [
+      "apps/paint/index.html",
+      "apps/paint/paint.js",
+      "src/workbench_apps.rs",
+      "src/bin/agenticos/paint_file.rs",
+      "linux/app-document.c",
+      "linux/app-view.c"
+    ]
+  },
+  "office.mail": {
+    "source_files": [
+      "apps/mail/index.html",
+      "apps/mail/mail.js",
+      "src/workbench_apps.rs",
+      "src/vault/mail.rs",
+      "src/vault.rs",
+      "linux/app-document.c",
+      "linux/app-view.c"
+    ]
   }
 }

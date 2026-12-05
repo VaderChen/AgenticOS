@@ -4,6 +4,9 @@ mod ota;
 #[path = "agenticos/files.rs"]
 mod files;
 #[cfg(target_os = "linux")]
+#[path = "agenticos/paint_file.rs"]
+mod paint_file;
+#[cfg(target_os = "linux")]
 #[path = "agenticos/open.rs"]
 mod open;
 #[cfg(target_os = "linux")]
@@ -39,6 +42,8 @@ fn launch() -> Result<()> {
     #[cfg(target_os = "linux")]
     match env::args_os().nth(1).as_deref().and_then(std::ffi::OsStr::to_str) {
         Some("--files") => return files::run(env::args_os().skip(2).collect()),
+        Some("--paint-file") => return paint_file::run(&env::args_os().skip(2).collect::<Vec<_>>()),
+        Some("--mail-ui") => return agenticos::vault::mail_ui(),
         Some("--open") => open::run(env::args_os().skip(2).collect()),
         Some("--open-with") => open::run_with(&env::args_os().skip(2).collect::<Vec<_>>()),
         Some("--video") => return video::run(env::args_os().skip(2).collect()),

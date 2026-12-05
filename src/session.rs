@@ -556,6 +556,10 @@ impl Session {
         if crate::document_editor::trusted(p) {
             self.wire.send(crate::wire::APP_DOCUMENT, "+")?;
         }
+        if crate::workbench_apps::trusted(p) {
+            self.wire.send(crate::wire::APP_DOCUMENT,
+                if id == crate::workbench_apps::PAINT { "paint" } else { "mail" })?;
+        }
         if let Some(view) = view {
             view.validate()?;
             match view {
@@ -1718,6 +1722,15 @@ impl Session {
                     }
                 } else if let Some(results) = quick_launch::search(&self.store.desktop, v) {
                     self.wire.send(crate::wire::APP_LAUNCHER, &results)?;
+                }
+            }
+            crate::wire::APP_DOCUMENT if v == "mail-settings" && self.native_provider => {
+                let mail = crate::workbench_apps::manifest(crate::workbench_apps::MAIL)?;
+                if let Some(apps::AppView::Web { html, script }) = mail.view {
+                    self.wire.send(b'o',apps::localized(&mail.name,&self.store.desktop.language))?;
+                    self.wire.send(crate::wire::APP_DOCUMENT,"mail-settings")?;
+                    self.wire.send(b'h',&script)?;
+                    self.wire.send(b'b',&html)?;
                 }
             }
             crate::wire::APP_DOCUMENT if v == "open" => {

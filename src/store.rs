@@ -701,7 +701,11 @@ impl Store {
                 {
                     old.manifest = m;
                 } else {
+                    let install = matches!(m.id.as_str(),crate::workbench_apps::PAINT | crate::workbench_apps::MAIL)
+                        && !d.apps.contains_key(&m.id);
+                    let id = m.id.clone();
                     d.design(m)?;
+                    if install { d.install(&id,true)?; }
                 }
             }
             Ok(())
