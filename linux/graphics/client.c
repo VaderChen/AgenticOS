@@ -439,6 +439,22 @@ static bool prefer_large_layer_tile(const struct FrameSpec *f, const struct Regi
   }
   return pairs >= tile->w / 2;
 }
+
+/* 只用列索引排除確定不相交的圖層。狀態列本身是帶透明度的像素，
+   它取樣的背景列已由 graphics_source_tile 包含在區塊內。 */
+static bool tile_uses_layer(const struct FrameSpec *f, const struct Region *tile,
+                            const struct LayerRow *rows) {
+  if (!f->layer_pixels) return false;
+  if (!rows) return true;
+  unsigned top = tile->y > f->bar_height ? tile->y : f->bar_height;
+  for (unsigned y = top; y < tile->y + tile->h; ++y) {
+    const struct LayerRow *row = &rows[y];
+    if (tile->x < row->right && tile->x + tile->w > row->left && row->first_index < f->layer_pixels)
+      return true;
+  }
+  return false;
+}
+
 static void select_areas(const struct Region *areas, unsigned count, unsigned bits,
                          struct Region selected[]) {
   unsigned used = 0;
@@ -579,11 +595,13 @@ const uint32_t *graphics_frame(const struct FrameSpec *f, const uint32_t *src,
     struct Region tile = graphics_source_tile(f);
     size_t count = (size_t)tile.w * tile.h;
     bool small = count <= (size_t)f->sw * f->sh / 2;
-    bool resolve = small ? count <= f->layer_pixels : prefer_large_layer_tile(f, &tile, src);
+    bool uses_layer = tile_uses_layer(f, &tile, rows);
+    bool resolve = uses_layer && (small ? count <= f->layer_pixels : prefer_large_layer_tile(f, &tile, src));
     /* 橫跨畫布的更新可直接複製連續來源。即使超過半張，只要省下至少四分之一就使用區塊。 */
-    bool contiguous = !f->layer_pixels && tile.w == f->sw && tile.h <= f->sh * 3 / 4;
+    bool contiguous = !uses_layer && tile.w == f->sw && tile.h <= f->sh * 3 / 4;
     if (small || resolve || contiguous) {
       r.op = GFX_UI_TILE;
+      if (!uses_layer) r.frame.layer_pixels = 0;
       return submit(r, src, count * sizeof *src, layer, &tile, rows, resolve);
     }
   }

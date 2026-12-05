@@ -1,14 +1,17 @@
 #define _POSIX_C_SOURCE 200809L
 #include "../linux/graphics/damage.h"
+#include "../linux/graphics/pixels.h"
 #undef NDEBUG
 #include "graphics_start_fixture.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 enum { DOUBLE_W = 307, DOUBLE_H = 261 };
 
 static void check_desktop_scale(unsigned scale);
 static void check_window_border(void);
+static void check_outside_layer(void);
 
 /* 在已安裝 Vulkan 合成器的 Linux 比對局部更新與完整畫面，涵蓋狀態列、圖層與光球。 */
 int main(void) {
@@ -71,6 +74,7 @@ int main(void) {
     check_desktop_scale(1);
     check_desktop_scale(2);
     check_window_border();
+    check_outside_layer();
     puts("原尺寸與兩倍縮放對通用 Vulkan 參照，四個旋轉與三種色彩格式共 336 次逐像素比對通過。");
 }
 
@@ -115,6 +119,55 @@ static void check_window_border(void) {
                            f.w * sizeof *part));
     }
     puts("大型視窗邊界、兩種圖層格式及稀疏引用均通過畫素與傳輸量核對。");
+}
+
+/* 跨整列的原生重繪可略過視窗圖層，但仍須涵蓋插值取樣的相鄰列。 */
+static void check_outside_layer(void) {
+    enum { W = 181, H = 117, LINE = 77, LAYER_Y = 100 };
+    static uint32_t src[W * H], layer[W * (H - LAYER_Y)], reference[4 * W * H];
+    for (unsigned i = 0; i < W * H; ++i) src[i] = i * 719u & 0xffffffu;
+    for (unsigned i = 0; i < sizeof layer / sizeof *layer; ++i) {
+        src[W * LAYER_Y + i] = GFX_LAYER_TAG + i;
+        layer[i] = 0xff000000u | (i * 3977u & 0xffffffu);
+    }
+    /* 狀態列的透明度可以和圖層標記相同，正文也可能有越界的索引。 */
+    src[4] = GFX_LAYER_TAG + 8;
+    src[5 * W + 4] = GFX_LAYER_TAG + sizeof layer / sizeof *layer;
+    unsigned neighbor = LINE * W + W / 2;
+    uint32_t native = src[neighbor];
+    for (unsigned rotation = 0; rotation < 360; rotation += 90) {
+        struct FrameSpec f = {
+            .sw = W, .sh = H, .dw = 2 * (rotation % 180 ? H : W), .dh = 2 * (rotation % 180 ? W : H),
+            .rotation = rotation, .bar_height = 4, .format = {264, 136, 8, 392},
+            .layer_pixels = sizeof layer / sizeof *layer, .layer_rgba = rotation % 180 != 0,
+        };
+        struct DamageHistory history = {0};
+        struct Region area = graphics_project(&f, 0, 0, W, LINE);
+        for (unsigned overlap = 0; overlap < 2; ++overlap) {
+            src[neighbor] = overlap ? GFX_LAYER_TAG + 12 : native;
+            f.x = f.y = 0; f.w = f.dw; f.h = f.dh;
+            graphics_damage(&history, &f, src, layer);
+            const struct LayerRow *rows = graphics_layer_rows(&history, &f);
+            const uint32_t *full = graphics_frame(&f, src, layer, rows, false);
+            assert(rows && full);
+            memcpy(reference, full, sizeof reference);
+            f.x = area.x; f.y = area.y; f.w = area.w; f.h = area.h;
+            struct Region tile = graphics_source_tile(&f);
+            assert(tile.w == W && tile.h > H / 2 && tile.h <= H * 3 / 4 && tile.y + tile.h > LINE);
+            const uint32_t *part = graphics_frame(&f, src, layer, rows, false);
+            assert(part);
+            size_t full_input = (W * H + f.layer_pixels) * sizeof *part;
+            size_t tile_input = (size_t)tile.w * tile.h * sizeof *part;
+            assert((uintptr_t)full - (uintptr_t)part ==
+                   (!overlap && graphics_supports_tiles() ? full_input - tile_input : 0));
+            for (unsigned y = 0; y < f.h; ++y)
+                assert(!memcmp(part + (size_t)y * f.w, reference + (size_t)(f.y + y) * f.dw + f.x,
+                               f.w * sizeof *part));
+        }
+        free(history.layer);
+        free(history.screen);
+    }
+    puts("跨列重繪避開無關圖層，四個旋轉方向與相鄰列取樣驗證通過。");
 }
 
 static void check_desktop_scale(unsigned scale) {
