@@ -1,9 +1,8 @@
 //! 終端機、Agent 與網路面板共用的單一主機連通測試。
-use crate::host_lookup::{self, LookupError};
+use crate::host_lookup;
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::{
-    net::IpAddr,
     process::Command,
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
@@ -87,31 +86,12 @@ pub fn run(
     stop: Option<&AtomicBool>,
     mut event: impl FnMut(Event<'_>) -> Result<()>,
 ) -> Result<Report> {
-    let host = host_lookup::resolver_hostname(host).map_err(|_| LookupError::InvalidHost)?;
     let now = Instant::now();
     let limit = now + Duration::from_secs(11);
     let deadline = until.map_or(limit, |other| limit.min(other));
     check(deadline, stop)?;
     let ping = crate::process::executable("ping").context("找不到系統 Ping 指令")?;
-    let address = if host.parse::<IpAddr>().is_ok() {
-        host.clone()
-    } else {
-        let lookup_deadline = deadline.min(now + Duration::from_secs(4));
-        host_lookup::lookup(&host, Some(lookup_deadline), stop)?
-            .addresses
-            .into_iter()
-            .find(|address| {
-                address.parse::<IpAddr>().is_ok()
-                    || address.split_once('%').is_some_and(|(ip, zone)| {
-                        ip.parse::<std::net::Ipv6Addr>().is_ok()
-                            && !zone.is_empty()
-                            && zone.bytes().all(|c| {
-                                c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-')
-                            })
-                    })
-            })
-            .ok_or(LookupError::NoAddresses)?
-    };
+    let (host, address) = host_lookup::probe_target(host,deadline,stop)?;
     event(Event::Address(&address))?;
     let mut command = Command::new(ping);
     command

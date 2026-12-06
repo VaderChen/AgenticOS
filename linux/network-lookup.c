@@ -12,32 +12,42 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
-enum { MAX_ROWS = 64, ADDRESS_BYTES = 80, PING_PROBES = 4, RESULT_Y = 200, ROW_H = 34 };
-enum Focus { HOST, LOOKUP, COPY, BACK, DNS_TAB, PING_TAB, FOCUS_COUNT };
+enum { MAX_ROWS = 64, ADDRESS_BYTES = 80, PING_PROBES = 4, TRACE_HOPS = 24, RESULT_Y = 200, ROW_H = 34 };
+enum Mode { DNS_MODE, PING_MODE, TRACE_MODE, MODES };
+enum Focus { HOST, LOOKUP, COPY, BACK, DNS_TAB, PING_TAB, TRACE_TAB, FOCUS_COUNT };
+static const struct { const char *command; unsigned tab, run, failure; } modes[MODES] = {
+  [DNS_MODE] = {"resolve-host",T_net_lookup,T_net_lookup_run,T_net_lookup_failed},
+  [PING_MODE] = {"ping",T_net_ping,T_net_ping_run,T_net_ping_failed},
+  [TRACE_MODE] = {"trace-route",T_net_trace,T_net_trace_run,T_net_trace_failed},
+};
 
 static struct {
   char host[DESKTOP_EDIT_BYTES], submitted[DESKTOP_EDIT_BYTES];
   char rows[MAX_ROWS][ADDRESS_BYTES], copied[MAX_ROWS*ADDRESS_BYTES+1];
+  char latency[TRACE_HOPS][32];
   char target[ADDRESS_BYTES];
-  char line[ADDRESS_BYTES+6];
-  size_t used, count, replies, top, copied_bytes;
-  bool pending, limited, copied_notice, ping;
+  char line[ADDRESS_BYTES+48];
+  size_t used, count, replies, top, copied_bytes, last_hop_offset;
+  bool pending, limited, copied_notice, reached;
   unsigned error;
   enum Focus focus;
+  enum Mode mode;
   struct ScrollBarInput scroll;
   pid_t child;
   int fd;
 } lookup = {.fd = -1};
 
 static struct ControlRect back_button(void) { return (struct ControlRect){12,7,40,36}; }
-static struct ControlRect mode_button(int w,bool ping) {
-  int width = (w-32)/2;
-  return (struct ControlRect){14+(ping ? width+4 : 0),51,width,35};
+static struct ControlRect mode_button(int w,enum Mode mode) {
+  int space = w-28-(MODES-1)*4;
+  int start = (int)mode*space/MODES, right = ((int)mode+1)*space/MODES;
+  return (struct ControlRect){14+start+(int)mode*4,51,right-start,35};
 }
 static struct ControlRect host_field(int w) { return (struct ControlRect){14,123,w-165,36}; }
 static struct ControlRect lookup_button(int w) { return (struct ControlRect){w-140,123,126,36}; }
@@ -66,8 +76,9 @@ const char *network_lookup_copy_text(void) {
 }
 static void clear_results(void) {
   lookup.count = lookup.replies = lookup.top = lookup.copied_bytes = 0;
+  lookup.last_hop_offset = 0;
   lookup.target[0] = lookup.copied[0] = 0;
-  lookup.limited = lookup.copied_notice = false;
+  lookup.limited = lookup.copied_notice = lookup.reached = false;
   lookup.scroll = (struct ScrollBarInput){0};
 }
 static void finish(unsigned error, bool terminate) {
@@ -77,13 +88,13 @@ static void finish(unsigned error, bool terminate) {
   lookup.pending = false;
   lookup.error = error;
   lookup.used = 0;
-  if (error && !lookup.ping) clear_results();
+  if (error && lookup.mode == DNS_MODE) clear_results();
 }
 void network_lookup_close(void) {
   finish(0,true);
   clear_results();
   lookup.host[0] = lookup.submitted[0] = 0;
-  lookup.ping = false;
+  lookup.mode = DNS_MODE;
   lookup.focus = HOST;
 }
 void network_lookup_open(void) { network_lookup_close(); }
@@ -93,10 +104,10 @@ static void submit(void) {
   clear_results();
   strcpy(lookup.submitted,lookup.host);
   lookup.error = 0;
-  char *args[] = {"agenticos-monitor",lookup.ping ? "ping" : "resolve-host",lookup.submitted,"--ui-events",NULL};
+  char *args[] = {"agenticos-monitor",(char *)modes[lookup.mode].command,lookup.submitted,"--ui-events",NULL};
   lookup.child = desktop_start_helper(MONITOR_CLI_PATH,args,&lookup.fd,false);
   if (lookup.child <= 0 || fcntl(lookup.fd,F_SETFL,O_NONBLOCK) < 0) {
-    finish(lookup.ping ? T_net_ping_failed : T_net_lookup_failed,true);
+    finish(modes[lookup.mode].failure,true);
     return;
   }
   shutdown(lookup.fd,SHUT_WR);
@@ -107,19 +118,19 @@ static void copy_results(void) {
   clipboard_copy(lookup.copied);
   lookup.copied_notice = true;
 }
-static void switch_mode(bool ping) {
+static void switch_mode(enum Mode mode) {
   desktop_commit_input();
-  if (ping != lookup.ping) {
+  if (mode != lookup.mode) {
     finish(0,true);
     clear_results();
-    lookup.ping = ping;
+    lookup.mode = mode;
   }
   lookup.focus = HOST;
   input_caret_reset();
 }
 static void accept_action(void) {
   if (lookup.focus == COPY) copy_results();
-  else if (lookup.focus == DNS_TAB || lookup.focus == PING_TAB) switch_mode(lookup.focus == PING_TAB);
+  else if (lookup.focus >= DNS_TAB) switch_mode((enum Mode)(lookup.focus-DNS_TAB));
   else if (lookup.focus == LOOKUP && lookup.pending) finish(T_net_lookup_cancelled,true);
   else submit();
 }
@@ -153,28 +164,76 @@ static bool ping_reply(const char *reply) {
   append_copy(copied);
   return true;
 }
+static bool route_hop(char *reply) {
+  if (!*lookup.target) return false;
+  char *cursor = NULL, *number = strtok_r(reply,"\t",&cursor);
+  char *address = strtok_r(NULL,"\t",&cursor), *time = strtok_r(NULL,"\t",&cursor);
+  char *note = strtok_r(NULL,"\t",&cursor);
+  if (!number || !address || !time || !note || strtok_r(NULL,"\t",&cursor) ||
+      strlen(number) > 2 || strspn(number,"0123456789") != strlen(number) ||
+      strlen(address) >= ADDRESS_BYTES) return false;
+  size_t index = strtoul(number,NULL,10);
+  if (!index || index > TRACE_HOPS || index < lookup.count || index > lookup.count+1) return false;
+  bool lost = !strcmp(address,"-");
+  bool annotated = strcmp(note,"-") != 0;
+  if (lost ? strcmp(time,"-") || annotated :
+      strlen(time) >= 12 || strspn(time,"0123456789.") != strlen(time)) return false;
+  if (annotated && (note[0] != '!' || strlen(note) > 13)) return false;
+  char *row = lookup.rows[index-1], *latency = lookup.latency[index-1];
+  if (index == lookup.count) {
+    if (*row) lookup.replies--;
+    lookup.copied_bytes = lookup.last_hop_offset;
+  } else {
+    lookup.count = index;
+    lookup.last_hop_offset = lookup.copied_bytes;
+  }
+  if (!lost) {
+    strcpy(row,address);
+    snprintf(latency,sizeof lookup.latency[0],"%s ms%s%s",time,annotated ? " " : "",annotated ? note : "");
+    lookup.replies++;
+  } else row[0] = latency[0] = 0;
+  char copied[ADDRESS_BYTES+48];
+  snprintf(copied,sizeof copied,"%zu\t%s\t%s",index,
+           lost ? tr(T_net_ping_no_reply) : row,latency);
+  append_copy(copied);
+  return true;
+}
 static void read_event(void) {
   const char *line = lookup.line;
   if (!strcmp(line,"END\t0") || !strcmp(line,"END\t1")) {
-    lookup.limited = line[4] == '1';
-    if (lookup.ping) finish(lookup.count == PING_PROBES && !lookup.limited ? 0 : T_net_ping_failed,false);
-    else finish(lookup.count ? 0 : T_net_lookup_empty,false);
+    bool flag = line[4] == '1';
+    switch (lookup.mode) {
+    case DNS_MODE:
+      lookup.limited = flag;
+      finish(lookup.count ? 0 : T_net_lookup_empty,false);
+      break;
+    case PING_MODE:
+      finish(lookup.count == PING_PROBES && !flag ? 0 : T_net_ping_failed,false);
+      break;
+    case TRACE_MODE:
+      lookup.reached = flag;
+      finish(lookup.count ? 0 : T_net_trace_failed,false);
+      break;
+    default: break;
+    }
   } else if (!strncmp(line,"ERR\t",4)) {
     unsigned error = !strcmp(line+4,"invalid") ? T_net_lookup_invalid :
                      !strcmp(line+4,"empty") ? T_net_lookup_empty :
-                     lookup.ping ? T_net_ping_failed : T_net_lookup_failed;
+                     modes[lookup.mode].failure;
     finish(error,false);
-  } else if (lookup.ping && !strncmp(line,"TARGET\t",7) && line[7] && !*lookup.target && strlen(line+7) < ADDRESS_BYTES) {
+  } else if (lookup.mode != DNS_MODE && !strncmp(line,"TARGET\t",7) && line[7] && !*lookup.target && strlen(line+7) < ADDRESS_BYTES) {
     strcpy(lookup.target,line+7);
     append_copy(lookup.target);
-  } else if (lookup.ping && !strncmp(line,"PING\t",5) && ping_reply(line+5)) {
+  } else if (lookup.mode == PING_MODE && !strncmp(line,"PING\t",5) && ping_reply(line+5)) {
     return;
-  } else if (!lookup.ping && !strncmp(line,"ADDR\t",5) && line[5] && lookup.count < MAX_ROWS) {
+  } else if (lookup.mode == TRACE_MODE && !strncmp(line,"HOP\t",4) && route_hop(lookup.line+4)) {
+    return;
+  } else if (lookup.mode == DNS_MODE && !strncmp(line,"ADDR\t",5) && line[5] && lookup.count < MAX_ROWS) {
     size_t length = strlen(line+5);
     if (length >= ADDRESS_BYTES) { finish(T_net_lookup_failed,true); return; }
     memcpy(lookup.rows[lookup.count++],line+5,length+1);
     append_copy(line+5);
-  } else finish(lookup.ping ? T_net_ping_failed : T_net_lookup_failed,true);
+  } else finish(modes[lookup.mode].failure,true);
 }
 void network_lookup_poll(bool visible, uint64_t now) {
   if (lookup.child > 0) {
@@ -183,7 +242,7 @@ void network_lookup_poll(bool visible, uint64_t now) {
   }
   if (!visible) return;
   bool changed = scroll_bar_tick(&lookup.scroll,now);
-  unsigned failure = lookup.ping ? T_net_ping_failed : T_net_lookup_failed;
+  unsigned failure = modes[lookup.mode].failure;
   char buffer[512];
   for (int chunk = 0; lookup.pending && chunk < 8; ++chunk) {
     ssize_t count = read(lookup.fd,buffer,sizeof buffer);
@@ -213,13 +272,13 @@ static void action(struct ControlRect at, enum Focus focus, enum Icon icon, unsi
 void network_lookup_draw(int w, int h) {
   action(back_button(),BACK,IC_BACK,T_back,true);
   label(64,14,tr(T_net_diagnostics),INK,1,w-16);
-  for (int mode = 0; mode <= 1; ++mode) {
-    struct ControlRect button = mode_button(w,mode != 0);
-    bool focused = lookup.focus == (mode ? PING_TAB : DNS_TAB) && window_focus() == WIN_WIFI;
+  for (enum Mode mode = DNS_MODE; mode < MODES; ++mode) {
+    struct ControlRect button = mode_button(w,mode);
+    bool focused = lookup.focus == (enum Focus)(DNS_TAB+mode) && window_focus() == WIN_WIFI;
     if (focused) rounded(button.x-2,button.y-2,button.w+4,button.h+4,CONTROL_RADIUS,ACCENT);
-    bool selected = lookup.ping == (mode != 0);
+    bool selected = lookup.mode == mode;
     control_face(button.x,button.y,button.w,button.h,selected);
-    row_label(button.x,button.y,button.w,button.h,tr(mode ? T_net_ping : T_net_lookup),selected ? PAPER : INK,1,true);
+    row_label(button.x,button.y,button.w,button.h,tr(modes[mode].tab),selected ? PAPER : INK,1,true);
   }
   label(14,100,tr(T_net_lookup_host),DIM,1,w-16);
   struct ControlRect field = host_field(w);
@@ -227,33 +286,45 @@ void network_lookup_draw(int w, int h) {
   control_field(field.x,field.y,field.w,field.h,focused);
   input_draw_line(field.x+10,field.y+10,field.x+field.w-10,lookup.host,"",focused);
   action(lookup_button(w),LOOKUP,lookup.pending ? IC_CLOSE : IC_SEARCH,
-         lookup.pending ? T_cancel_action : lookup.ping ? T_net_ping_run : T_net_lookup_run,
+         lookup.pending ? T_cancel_action : modes[lookup.mode].run,
          lookup.pending || *lookup.host);
   struct ControlRect copy = copy_button(w);
   int status_right = lookup.count && !lookup.pending ? copy.x-8 : w-14;
   if (lookup.pending) {
     linux_activity(14,166,ACCENT);
-    if (lookup.ping && *lookup.target) {
+    if (lookup.mode == PING_MODE && *lookup.target) {
       char progress[128];
       snprintf(progress,sizeof progress,"%s   %zu/%d",lookup.target,lookup.count,PING_PROBES);
       label(41,171,progress,DIM,1,w-14);
-    } else label(41,171,tr(T_net_lookup_wait),DIM,1,w-14);
+    } else if (lookup.mode == TRACE_MODE && *lookup.target) {
+      char progress[128];
+      snprintf(progress,sizeof progress,tr(T_net_trace_progress),(unsigned)lookup.count,lookup.target);
+      label(41,171,progress,DIM,1,w-14);
+    } else label(41,171,tr(lookup.mode == TRACE_MODE ? T_net_trace_wait : T_net_lookup_wait),DIM,1,w-14);
+  } else if (lookup.copied_notice) {
+    unsigned message = lookup.mode == TRACE_MODE ? T_net_trace_copied :
+                       lookup.mode == PING_MODE ? T_net_ping_copied : T_net_lookup_copied;
+    label(14,171,tr(message),DIM,1,status_right);
   } else if (lookup.error) {
     label(14,171,tr(lookup.error),DIM,1,status_right);
   } else if (lookup.count) {
     char summary[128];
     const char *text = lookup.submitted;
-    if (lookup.ping) {
+    if (lookup.mode == PING_MODE) {
       char replies[48];
       snprintf(replies,sizeof replies,tr(T_net_ping_received),(unsigned)lookup.replies,(unsigned)lookup.count);
       snprintf(summary,sizeof summary,"%s   %s",replies,lookup.target);
       text = summary;
+    } else if (lookup.mode == TRACE_MODE) {
+      snprintf(summary,sizeof summary,tr(lookup.reached ? T_net_trace_reached : T_net_trace_unreached),lookup.target);
+      text = summary;
     }
-    if (lookup.copied_notice) text = tr(lookup.ping ? T_net_ping_copied : T_net_lookup_copied);
-    else if (lookup.limited) text = tr(T_net_lookup_limited);
+    if (lookup.limited) text = tr(T_net_lookup_limited);
     label(14,171,text,DIM,1,status_right);
   }
-  if (lookup.count && !lookup.pending) action(copy,COPY,IC_COPY,lookup.ping ? T_clipboard_copy : T_net_lookup_copy,true);
+  if (lookup.count && !lookup.pending)
+    action(copy,COPY,IC_COPY,lookup.mode == TRACE_MODE ? T_net_trace_copy :
+           lookup.mode == PING_MODE ? T_clipboard_copy : T_net_lookup_copy,true);
   struct ListView view = results(w,h);
   struct ScrollBar bar = result_bar(w,h);
   if (lookup.top > bar.last) lookup.top = bar.last;
@@ -264,13 +335,20 @@ void network_lookup_draw(int w, int h) {
     list_view_row_draw(row,false,false);
     char ordinal[16];
     const char *left = strchr(value,':') ? "IPv6" : "IPv4";
-    if (lookup.ping) {
+    if (lookup.mode != DNS_MODE) {
       snprintf(ordinal,sizeof ordinal,"%u",(unsigned)index+1);
       left = ordinal;
       if (!*value) value = tr(T_net_ping_no_reply);
     }
-    row_label(row.x+8,row.y,58,row.h,left,DIM,1,false);
-    row_label(row.x+72,row.y,row.w-78,row.h,value,INK,1,false);
+    if (lookup.mode == TRACE_MODE) {
+      int address_x = row.x+48, time_x = row.x+row.w-114;
+      row_label(row.x+8,row.y,34,row.h,left,DIM,1,false);
+      row_label(address_x,row.y,time_x-address_x-8,row.h,value,INK,1,false);
+      row_label(time_x,row.y,106,row.h,lookup.latency[index],DIM,1,false);
+    } else {
+      row_label(row.x+8,row.y,58,row.h,left,DIM,1,false);
+      row_label(row.x+72,row.y,row.w-78,row.h,value,INK,1,false);
+    }
   }
   scroll_bar_draw(bar,&lookup.scroll);
 }
@@ -283,9 +361,9 @@ bool network_lookup_focus_input(int x, int y, int w) {
 bool network_lookup_tap(int x, int y, int w, int h) {
   if (control_contains(back_button(),x,y)) return false;
   if (network_lookup_focus_input(x,y,w)) return true;
-  for (int mode = 0; mode <= 1; ++mode) {
-    if (!control_contains(mode_button(w,mode != 0),x,y)) continue;
-    switch_mode(mode != 0);
+  for (enum Mode mode = DNS_MODE; mode < MODES; ++mode) {
+    if (!control_contains(mode_button(w,mode),x,y)) continue;
+    switch_mode(mode);
     return true;
   }
   if (control_contains(lookup_button(w),x,y)) {

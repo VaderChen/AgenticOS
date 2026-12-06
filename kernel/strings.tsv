@@ -953,6 +953,15 @@ net_ping_failed	Ping failed. Check the route and ICMP permissions.	Ping 測試�
 net_ping_no_reply	No reply	未回覆	応答なし	응답 없음
 net_ping_received	%u/%u replies	收到 %u/%u 筆回覆	応答 %u/%u 件	응답 %u/%u개
 net_ping_copied	Test results copied	已複製測試結果	テスト結果をコピーしました	테스트 결과를 복사했습니다
+net_trace	Route trace	路由追蹤	経路追跡	경로 추적
+net_trace_run	Trace	追蹤	追跡	추적
+net_trace_failed	Route trace could not finish.	無法完成路由追蹤。	経路追跡を完了できませんでした。	경로 추적을 완료하지 못했습니다.
+net_trace_wait	Preparing route trace…	正在準備路由追蹤…	経路追跡を準備中…	경로 추적 준비 중…
+net_trace_progress	%u hops · %s	%u 跳 · %s	%u ホップ · %s	%u 홉 · %s
+net_trace_reached	Destination reached · %s	已到達目的位址 · %s	宛先に到達 · %s	목적지에 도달함 · %s
+net_trace_unreached	Destination unconfirmed · %s	未確認到達目的位址 · %s	宛先への到達を確認できず · %s	목적지 도달 여부 미확인 · %s
+net_trace_copy	Copy route results	複製追蹤結果	追跡結果をコピー	경로 추적 결과 복사
+net_trace_copied	Route results copied	已複製追蹤結果	追跡結果をコピーしました	경로 추적 결과 복사됨
 net_lookup	Name resolution	名稱解析	名前解決	이름 확인
 net_lookup_host	Hostname or IP address	主機名稱或 IP 位址	ホスト名または IP アドレス	호스트 이름 또는 IP 주소
 net_lookup_run	Resolve	查詢	検索	조회

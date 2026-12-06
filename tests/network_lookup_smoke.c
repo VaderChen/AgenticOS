@@ -66,9 +66,9 @@ static void wait_for_reply(void) {
 }
 
 static void test_ping(int w) {
-  struct ControlRect ping = mode_button(w,true);
+  struct ControlRect ping = mode_button(w,PING_MODE);
   tap(ping.x+12,ping.y+13);
-  assert(lookup.ping && network_lookup_editor());
+  assert(lookup.mode == PING_MODE && network_lookup_editor());
   paste_and_resolve("-c100");
   settle();
   assert(lookup.error == T_net_lookup_invalid && !lookup.count && !*lookup.target);
@@ -99,6 +99,56 @@ static void test_ping(int w) {
   press(KEY_ESCAPE);
   assert(!linux_network_name_editor());
   puts("Ping 的 IPv4、IPv6、逐筆回覆、無回覆、部分結果保留與剪貼簿通過。");
+}
+
+static void test_trace(int w) {
+  struct ControlRect trace = mode_button(w,TRACE_MODE);
+  tap(trace.x+12,trace.y+13);
+  assert(lookup.mode == TRACE_MODE && network_lookup_editor());
+  paste_and_resolve("https://invalid.test");
+  settle();
+  assert(lookup.error == T_net_lookup_invalid && !lookup.count);
+  const char *hosts[] = {"127.0.0.1","::1"};
+  for (unsigned i = 0; i < sizeof hosts/sizeof *hosts; ++i) {
+    paste_and_resolve(hosts[i]);
+    settle();
+    assert(!lookup.error && lookup.reached && lookup.count == 1 &&
+           !strcmp(lookup.rows[0],hosts[i]) && strstr(lookup.latency[0]," ms"));
+  }
+  paste_and_resolve("192.0.2.41");
+  uint64_t deadline = hal.millis()+2000;
+  while (!lookup.count && lookup.pending && hal.millis()<deadline) {
+    linux_status_poll();
+    nanosleep(&(struct timespec){.tv_nsec=5000000},NULL);
+  }
+  assert(lookup.pending && lookup.count == 1 && !strcmp(lookup.rows[0],"192.0.2.1"));
+  draw(getenv("AOS_TRACE_PENDING_SCREENSHOT"));
+  press(KEY_ESCAPE);
+  settle();
+  assert(lookup.error == T_net_lookup_cancelled && lookup.count == 1);
+  struct ControlRect copy = copy_button(w);
+  tap(copy.x+8,copy.y+8);
+  char paste[CLIPBOARD_CAPACITY];
+  assert(clipboard_paste(paste) && strstr(paste,"1\t192.0.2.1\t") && lookup.copied_notice);
+
+  struct ControlRect field = host_field(w);
+  tap(field.x+10,field.y+10);
+  paste_and_resolve("192.0.2.42");
+  settle();
+  assert(!lookup.error && !lookup.reached && lookup.count == TRACE_HOPS && lookup.replies == 2);
+  assert(!*lookup.rows[1] && strstr(lookup.latency[2],"!X"));
+  for (unsigned lang = 0; lang < UI_LANGUAGE_COUNT; ++lang) {
+    desktop_set_language(lang);
+    for (enum Mode mode = DNS_MODE; mode < MODES; ++mode)
+      assert(text_width(tr(modes[mode].tab)) <= mode_button(w,mode).w);
+    draw(NULL);
+    assert(occlusion_hint_box(WIN_WIFI,T_net_trace_copy).w == 40);
+  }
+  desktop_set_language(1);
+  draw(getenv("AOS_TRACE_SCREENSHOT"));
+  press(KEY_PAGEDOWN);
+  assert(lookup.top > 0);
+  puts("路由追蹤的 IPv4、IPv6、逐跳顯示、取消、未回覆、捲動與複製通過。");
 }
 
 int main(void) {
@@ -158,4 +208,6 @@ int main(void) {
   puts("Network panel, input, clipboard, IPv4/IPv6 and cancellation passed.");
   tap(dns.x+12,dns.y+14);
   test_ping(w);
+  tap(dns.x+12,dns.y+14);
+  test_trace(w);
 }

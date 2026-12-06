@@ -21,6 +21,8 @@ pub mod hardware;
 pub mod host_lookup;
 #[cfg(target_os = "linux")]
 pub mod network_ping;
+#[cfg(target_os = "linux")]
+pub mod network_trace;
 pub mod http;
 pub mod machine;
 pub mod native_apps;

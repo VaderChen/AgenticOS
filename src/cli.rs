@@ -282,6 +282,11 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &["hostname"],
     ),
     (
+        "network_trace",
+        "Trace the route to a single Linux diagnostic target by hostname or IPv4 or IPv6 address. Returns up to 24 hops with the responding address, round-trip microseconds and any ICMP annotation. Missing replies have null address and time. Reports whether the destination responded.",
+        &["hostname"],
+    ),
+    (
         "current_identity",
         "Show the user ID (UID), primary group ID (GID) and group memberships of the process executing Agent tools on this host. Runs id with no arguments and includes names or separate effective IDs when reported by the OS.",
         &[],
@@ -729,6 +734,7 @@ fn platform_program(name: &str) -> Option<&str> {
         "resolve_host" if linux => Some("getent"),
         "resolve_host" => cfg!(target_os = "macos").then_some("dscacheutil"),
         "network_ping" => linux.then_some("ping"),
+        "network_trace" => linux.then_some("traceroute"),
         "host_name_search" | "host_text_search" | "host_archive_list" | "host_font_info" | "desktop_display" | "terminal_directory"
         | "notification_mode" | "screen_idle" | "desktop_timers" | "desktop_stopwatch" | "desktop_windows"
         | "display_color_filter" | "display_magnifier" | "host_file_tags" | "host_tag_search"
@@ -1330,6 +1336,11 @@ pub(super) fn run_with_stop(
         "network_ping" => {
             let result = crate::network_ping::run(&args["hostname"], until, stop, |_| Ok(()))?;
             return Ok(serde_json::to_value(result)?);
+        }
+        #[cfg(target_os = "linux")]
+        "network_trace" => {
+            let report = crate::network_trace::run(&args["hostname"],until,stop,|_| Ok(()))?;
+            return Ok(serde_json::to_value(report)?);
         }
         "resolve_host" => {
             let report = host_lookup::lookup(&args["hostname"], until, stop)?;

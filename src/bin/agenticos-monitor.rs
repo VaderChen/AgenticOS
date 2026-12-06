@@ -656,6 +656,61 @@ fn ping_host(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+fn trace_host(args: &[String]) -> Result<()> {
+    use agenticos::{host_lookup::LookupError, network_trace::{Event, run}};
+    const USAGE: &str = "用法  agenticos-monitor trace-route HOST [--json]";
+    let (host, mode) = match args {
+        [option] if option == "--help" || option == "-h" => { println!("{USAGE}"); return Ok(()); }
+        [host] if !host.starts_with("--") => (host, ""),
+        [host, mode] if matches!(mode.as_str(), "--json" | "--ui-events") => (host, mode.as_str()),
+        _ => bail!("{USAGE}"),
+    };
+    let mut out = io::stdout().lock();
+    let report = run(host,None,None,|event| {
+        if mode == "--json" { return Ok(()); }
+        match event {
+            Event::Target(address) if mode == "--ui-events" => writeln!(out,"TARGET\t{address}")?,
+            Event::Target(address) => writeln!(out,"追蹤至 {address}")?,
+            Event::Progress(_) if mode != "--ui-events" => return Ok(()),
+            Event::Hop(hop) | Event::Progress(hop) => {
+                let address = hop.address.as_deref().unwrap_or("-");
+                let latency = hop.milliseconds();
+                let note = hop.annotation.as_deref().unwrap_or("-");
+                if mode == "--ui-events" {
+                    writeln!(out,"HOP\t{}\t{address}\t{}\t{note}",hop.number,latency.as_deref().unwrap_or("-"))?;
+                } else if let Some(latency) = latency {
+                    write!(out,"{:>2}  {address}\t{latency} ms",hop.number)?;
+                    if let Some(note) = hop.annotation.as_deref() { write!(out,"  {note}")?; }
+                    writeln!(out)?;
+                } else {
+                    writeln!(out,"{:>2}  未回覆",hop.number)?;
+                }
+            }
+        }
+        out.flush()?;
+        Ok(())
+    });
+    match (mode,report) {
+        ("--ui-events",Ok(report)) => writeln!(out,"END\t{}",u8::from(report.reached_destination))?,
+        ("--ui-events",Err(error)) => {
+            let code = match error.downcast_ref::<LookupError>() {
+                Some(LookupError::InvalidHost) => "invalid",
+                Some(LookupError::NoAddresses) => "empty",
+                None => "failed",
+            };
+            writeln!(out,"ERR\t{code}")?;
+        }
+        ("--json",report) => writeln!(out,"{}",serde_json::to_string(&report?)?)?,
+        (_,report) => writeln!(out,"{}",if report?.reached_destination {
+            "已到達目的位址"
+        } else {
+            "未確認到達目的位址"
+        })?,
+    }
+    Ok(())
+}
+
 fn main_result() -> Result<()> {
     #[cfg(target_os = "linux")]
     {
@@ -749,6 +804,10 @@ fn main_result() -> Result<()> {
     #[cfg(target_os = "linux")]
     if op == "ping" {
         return ping_host(&args[1..]);
+    }
+    #[cfg(target_os = "linux")]
+    if op == "trace-route" {
+        return trace_host(&args[1..]);
     }
     #[cfg(target_os = "linux")]
     if op == "service-control" {
@@ -1544,7 +1603,7 @@ fn main_result() -> Result<()> {
             println!(
                 "agenticos-monitor net-counters [--json]\nagenticos-monitor sensors [--json]\nagenticos-monitor pressure\nagenticos-monitor power [--health] [--json]\nagenticos-monitor process PID [--json]\nagenticos-monitor processes [--cpu] [--json]\nagenticos-monitor hardware [--json|--ui|--ui-events|--markdown [語言]|--save-report [語言]]\nagenticos-monitor read|watch [local|NAME] [--json|--ui-events]\nagenticos-monitor read|watch local --processes|--disks|--network --ui-events\nagenticos-monitor inventory NAME [--json|--ui-events]\nagenticos-monitor watch NAME --inventory [--json|--ui-events]\nagenticos-monitor list\nagenticos-monitor add redfish NAME HTTPS_ORIGIN USER [--ca PEM]\nagenticos-monitor add ipmi NAME HOST[:PORT] USER [--cipher 17|3]\nagenticos-monitor remove NAME"
             );
-            println!("agenticos-monitor resolve-host HOST [--json]\nagenticos-monitor ping HOST [--json]\nagenticos-monitor services [SERVICE] [--json]\nagenticos-monitor service-log SERVICE [LINES] [--json]\nagenticos-monitor read|watch local --services --ui-events");
+            println!("agenticos-monitor resolve-host HOST [--json]\nagenticos-monitor ping HOST [--json]\nagenticos-monitor trace-route HOST [--json]\nagenticos-monitor services [SERVICE] [--json]\nagenticos-monitor service-log SERVICE [LINES] [--json]\nagenticos-monitor read|watch local --services --ui-events");
             #[cfg(target_os = "linux")]
             println!("agenticos-monitor service-control start|stop|restart SERVICE");
             #[cfg(target_os = "linux")]

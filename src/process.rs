@@ -111,14 +111,15 @@ fn communicate(
     mut input: &[u8],
     limit: u64,
     wait: &Wait<'_>,
-) -> Result<(Vec<u8>, Option<io::Error>)> {
+    mut observe: impl FnMut(&[u8]) -> Result<()>,
+) -> Result<Option<io::Error>> {
     let mut reader = child.stdout.take();
     nonblocking(reader.as_ref().context("無法取得子程序輸出")?)?;
     let mut writer = child.stdin.take();
     if let Some(pipe) = &writer {
         nonblocking(pipe)?;
     }
-    let mut bytes = Vec::new();
+    let mut received = 0u64;
     let mut chunk = [0; 8192];
     let mut broken = None;
     while reader.is_some() || writer.is_some() {
@@ -137,10 +138,11 @@ fn communicate(
                 Ok(0) => reader = None,
                 Ok(n) => {
                     ensure!(
-                        n as u64 <= limit - bytes.len() as u64,
+                        n as u64 <= limit - received,
                         "指令輸出超過大小限制"
                     );
-                    bytes.extend_from_slice(&chunk[..n]);
+                    received += n as u64;
+                    observe(&chunk[..n])?;
                 }
                 Err(e) if retry(&e) => {}
                 Err(e) => return Err(e.into()),
@@ -166,7 +168,7 @@ fn communicate(
             }
         }
     }
-    Ok((bytes, broken))
+    Ok(broken)
 }
 
 fn wait_exit(child: &mut Child, wait: &Wait<'_>) -> Result<ExitStatus> {
@@ -219,6 +221,22 @@ pub(crate) fn bounded_output(
     limit: u64,
     deadline: Option<Instant>,
 ) -> Result<(ExitStatus, Vec<u8>)> {
+    let mut bytes = Vec::new();
+    let status = observe_output(command, input, stop, limit, deadline, |chunk| {
+        bytes.extend_from_slice(chunk);
+        Ok(())
+    })?;
+    Ok((status, bytes))
+}
+
+pub(crate) fn observe_output(
+    command: &mut Command,
+    input: &[u8],
+    stop: Option<&AtomicBool>,
+    limit: u64,
+    deadline: Option<Instant>,
+    observe: impl FnMut(&[u8]) -> Result<()>,
+) -> Result<ExitStatus> {
     let wait = Wait { stop, deadline };
     wait.remaining()?;
     let mut child = command
@@ -231,8 +249,8 @@ pub(crate) fn bounded_output(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
-    let result = communicate(&mut child, input, limit, &wait)
-        .and_then(|(bytes, broken)| Ok((wait_exit(&mut child, &wait)?, bytes, broken)));
+    let result = communicate(&mut child, input, limit, &wait, observe)
+        .and_then(|broken| Ok((wait_exit(&mut child, &wait)?, broken)));
     if result.is_err() {
         // 在回收前終止整個工具程序群組，包括仍持有管線的子孫程序。
         unsafe {
@@ -241,13 +259,13 @@ pub(crate) fn bounded_output(
         let _ = child.kill();
         let _ = child.wait();
     }
-    let (status, bytes, broken) = result?;
+    let (status, broken) = result?;
     if !status.success()
         && let Some(err) = broken
     {
         return Err(err.into());
     }
-    Ok((status, bytes))
+    Ok(status)
 }
 
 #[cfg(test)]
@@ -284,6 +302,26 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err.to_string(), "指令輸出超過大小限制");
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn observer_can_stop_a_child_before_output_closes() {
+        let start = Instant::now();
+        let mut received = Vec::new();
+        let error = observe_output(
+            Command::new("sh").args(["-c", "printf 'hop\\n'; sleep 3"]),
+            &[],
+            None,
+            128,
+            Some(start + Duration::from_secs(2)),
+            |chunk| {
+                received.extend_from_slice(chunk);
+                anyhow::bail!("停止讀取")
+            },
+        ).unwrap_err();
+        assert_eq!(error.to_string(), "停止讀取");
+        assert_eq!(received, b"hop\n");
         assert!(start.elapsed() < Duration::from_secs(2));
     }
 

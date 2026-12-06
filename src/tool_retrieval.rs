@@ -102,6 +102,7 @@ fn aliases(name: &str) -> &'static str {
             "主機名稱解析 名稱解析 網域解析 網域名稱查詢 解析主機名稱 查詢網域IP DNS解析 DNS查詢 dns hostname resolver getent ahosts dscacheutil"
         }
         "network_ping" => "ping ICMP echo 網路連通性 連線測試 主機回覆 封包延遲 封包遺失 往返時間 reachable round trip latency packet loss 疎通確認 연결 테스트",
+        "network_trace" => "路由追蹤 路徑追蹤 封包經過哪些節點 逐跳 網路跳數 traceroute tracert trace route intermediate hops 経路追跡 경로 추적",
         "dns_config" => {
             "dns設定 dns伺服器設定 系統dns設定 dns伺服器清單 解析器設定 搜尋網域 搜尋後綴 resolv.conf nameserver nameservers configuration configured ndots resolv search suffix stub"
         }

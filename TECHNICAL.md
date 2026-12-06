@@ -1279,6 +1279,10 @@ Responses 必須收到已分隔的 `response.completed` 事件與回應本體，
 
 在同一面板切到「Ping 連線測試」可輸入一個 IPv4、IPv6 位址或主機名稱。主機名稱使用系統解析順序中的第一個可用位址。測試沿用 Linux 的 Ping 權限，約每秒送出一個 ICMP 封包，共四個，逐筆顯示往返延遲或「未回覆」。取消後可複製已完成的結果。未回覆也可能是對方未開放 ICMP。終端機可用 `agenticos-monitor ping 127.0.0.1 --json`，Agent 可透過 `cli.network_ping` 查相同資料，結構化延遲以微秒表示。[Windows Ping 說明](https://learn.microsoft.com/en-gb/windows-server/administration/windows-commands/ping)
 
+在「網路診斷 → 路由追蹤」可逐跳查看路由位址、往返時間與路由器回傳的註記。追蹤沿用 Linux `traceroute` 的 UDP 探測模式，每跳送出一個探測封包，最多 24 跳。等待時繼續顯示已回傳的跳數，按 Esc 或「取消」會停止並保留可複製的結果。路由器沒有回應時，該跳顯示「未回覆」。工具接受單一主機名稱、IPv4 或 IPv6，主機名稱使用系統解析順序中的第一個可用位址。[Linux traceroute 手冊](https://man7.org/linux/man-pages/man8/traceroute.8.html)
+
+終端機可用 `agenticos-monitor trace-route 127.0.0.1` 逐跳查看，或加上 `--json` 取得完整結構化結果。Agent 可查找「路由追蹤」並呼叫 `cli.network_trace`。JSON 以微秒表示往返時間，未回覆的位址與時間為 `null`。當最後一跳為目的位址且回覆無錯誤註記時，`reached_destination` 為 `true`。
+
 可執行 `agenticos-monitor dns-config --json`，或問 Agent「查系統 DNS 伺服器設定與搜尋網域」。它按 `/etc/resolv.conf` 的順序列出 IPv4、IPv6 及回送伺服器，並顯示檔案中的搜尋網域與選項。這份結果描述設定檔，適合在背景計畫中收集。系統解析器實際查得的位址可另外用 `resolve_host` 核對。[解析器設定手冊](https://man7.org/linux/man-pages/man5/resolv.conf.5.html)
 
 前景 Agent 使用 `dns_query` 向其中一個已配置的伺服器查指定網域的 A 或 AAAA 紀錄。伺服器欄留空時使用設定檔中第一個有效位址。工具沿用系統隨附的 `dig`，回報 DNS 狀態、查詢耗時及應答內容。伺服器回覆 `NXDOMAIN` 或 `SERVFAIL` 會保留原狀態，沒有收到回應則回報 `no_response`。查詢使用絕對網域名稱，無須套用本機的搜尋後綴。[BIND 的 dig 使用手冊](https://bind9.readthedocs.io/en/latest/manpages.html#dig-dns-lookup-utility)

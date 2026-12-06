@@ -116,6 +116,32 @@ pub(crate) fn resolver_hostname(raw: &str) -> Result<String> {
     Ok(host)
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn probe_address(value: &str) -> Option<IpAddr> {
+    let (raw, scope) = value.split_once('%').map_or((value, None), |(ip, scope)| (ip, Some(scope)));
+    let ip: IpAddr = raw.parse().ok()?;
+    scope.is_none_or(|scope| {
+        ip.is_ipv6() && (1..=32).contains(&scope.len())
+            && scope.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'))
+    }).then_some(ip)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn probe_target(
+    host: &str, until: Instant, stop: Option<&AtomicBool>,
+) -> Result<(String, String)> {
+    if let Some(ip) = probe_address(host) {
+        let address = host.split_once('%').map_or_else(|| ip.to_string(), |(_, scope)| format!("{ip}%{scope}"));
+        return Ok((address.clone(), address));
+    }
+    let host = resolver_hostname(host).map_err(|_| LookupError::InvalidHost)?;
+    let deadline = until.min(Instant::now() + Duration::from_secs(4));
+    let address = lookup(&host, Some(deadline), stop)?.addresses.into_iter()
+        .find(|address| probe_address(address).is_some())
+        .ok_or(LookupError::NoAddresses)?;
+    Ok((host, address))
+}
+
 pub(crate) fn resolver_addresses(text: &str) -> Result<Vec<String>> {
     let mut seen = BTreeSet::new();
     let mut output = Vec::new();
