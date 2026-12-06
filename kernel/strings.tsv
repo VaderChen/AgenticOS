@@ -80,6 +80,7 @@ calculator_range	Result is out of range.	超出可表示的數值範圍。	結�
 calculator_limit	Expression is too long or nested too deeply.	算式過長或巢狀層數過多。	式が長すぎるか、入れ子が深すぎます。	수식이 너무 길거나 중첩이 너무 깊습니다.
 calculator_unavailable	Could not complete the calculation.	無法完成計算。	計算を完了できませんでした。	계산을 완료할 수 없습니다.
 hint_address	Focus the address bar	移至網址列	アドレスバーに移動	주소 표시줄로 이동
+hint_system_menu	System menu	系統選單	システムメニュー	시스템 메뉴
 hint_forward	Forward	前進	進む	앞으로
 hint_close_tab	Close tab	關閉分頁	タブを閉じる	탭 닫기
 hint_next_tab	Next tab	下一個分頁	次のタブ	다음 탭

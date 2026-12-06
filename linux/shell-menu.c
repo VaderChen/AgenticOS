@@ -26,12 +26,17 @@ struct Panel {
   enum WinId id;
   enum Icon icon;
 };
-static const struct Panel indicators[] = {
-    {WIN_MONITOR, IC_MONITOR}, {WIN_PLANS, IC_PLAN}, {WIN_LANGUAGE, IC_LANG_EN}, {WIN_INPUT, IC_KEYBOARD},
-    {WIN_VOICE, IC_VOICE},       {WIN_ACCOUNT, IC_ACCOUNT},
-    {WIN_USAGE, IC_USAGE},       {WIN_BLUETOOTH, IC_BLUETOOTH}, {WIN_WIFI, IC_WIFI},
-    {WIN_VOLUME, IC_VOLUME}, {WIN_DISPLAY, IC_DISPLAY}, {WIN_POWER, IC_BATTERY},
-    {WIN_NOTIFICATIONS, IC_BELL}};
+static const struct {
+  struct Panel panel;
+  unsigned hint;
+} indicators[] = {
+    {{WIN_MONITOR, IC_MONITOR}, T_monitor}, {{WIN_PLANS, IC_PLAN}, T_plans},
+    {{WIN_LANGUAGE, IC_LANG_EN}, T_sys_language}, {{WIN_INPUT, IC_KEYBOARD}, T_show_keyboard},
+    {{WIN_VOICE, IC_VOICE}, T_voice_settings}, {{WIN_ACCOUNT, IC_ACCOUNT}, T_account_title},
+    {{WIN_USAGE, IC_USAGE}, T_usage_title}, {{WIN_BLUETOOTH, IC_BLUETOOTH}, T_bt_title},
+    {{WIN_WIFI, IC_WIFI}, T_net_title}, {{WIN_VOLUME, IC_VOLUME}, T_volume},
+    {{WIN_DISPLAY, IC_DISPLAY}, T_display_panel}, {{WIN_POWER, IC_BATTERY}, T_battery},
+    {{WIN_NOTIFICATIONS, IC_BELL}, T_notifications}};
 enum { KEYBOARD_INDICATOR = 3, MENU_CONVERSATION=2, MENU_DESKTOP, MENU_SWITCHER, MENU_SHOW_DESKTOP };
 static const struct Panel system_items[] = {{WIN_ABOUT, IC_INFO},
                                             {WIN_SETTINGS, IC_SETTINGS},
@@ -120,6 +125,28 @@ static int indicator_pitch(int w) {
   return pitch < 22 ? 22 : pitch > MAX_INDICATOR_PITCH ? MAX_INDICATOR_PITCH : pitch;
 }
 static int first_indicator(int w) { return w-CLOCK_WIDTH-LENGTH(indicators)*indicator_pitch(w); }
+static int indicator_at(int x,int w) {
+  int first = first_indicator(w), pitch = indicator_pitch(w);
+  if (x < SYSTEM_BUTTON || x < first || x >= w-CLOCK_WIDTH) return -1;
+  int index = (x-first)/pitch;
+  return first+index*pitch >= SYSTEM_BUTTON ? index : -1;
+}
+unsigned shell_bar_hint(int x,int w,struct ControlRect *hit) {
+  int top = -LINUX_STATUS_HEIGHT;
+  if (x < SYSTEM_BUTTON) {
+    *hit = (struct ControlRect){0,top,SYSTEM_BUTTON,LINUX_STATUS_HEIGHT};
+    return T_hint_system_menu;
+  }
+  if (x >= w-CLOCK_WIDTH) {
+    *hit = (struct ControlRect){w-CLOCK_WIDTH,top,CLOCK_WIDTH,LINUX_STATUS_HEIGHT};
+    return T_date_time;
+  }
+  int index = indicator_at(x,w);
+  if (index < 0) return 0;
+  int pitch = indicator_pitch(w);
+  *hit = (struct ControlRect){first_indicator(w)+index*pitch,top,pitch,LINUX_STATUS_HEIGHT};
+  return index == KEYBOARD_INDICATOR && keyboard_visible() ? T_hint_hide_keyboard : indicators[index].hint;
+}
 static int keyboard_left(int w) { return first_indicator(w)+KEYBOARD_INDICATOR*indicator_pitch(w); }
 bool shell_keyboard_hit(int x, int w) {
   int left = keyboard_left(w);
@@ -146,7 +173,7 @@ void shell_draw_bar(int w, const char *clock, bool wireless, int network, int ch
   linux_icon(IC_MARK, 13, 2, 24, PAPER, 0);
   int pitch = indicator_pitch(w);
   for (int i = 0; i < LENGTH(indicators); ++i) {
-    struct Panel p = indicators[i];
+    struct Panel p = indicators[i].panel;
     if (p.id == WIN_LANGUAGE) p.icon = linux_locale_icon(desktop_locale());
     int left = first_indicator(w)+i*pitch;
     if (left < SYSTEM_BUTTON) continue;
@@ -186,10 +213,10 @@ void shell_bar_tap(int x, int w) {
   shell_menu_close();
   if (x >= w - CLOCK_WIDTH)
     linux_open_panel(WIN_TIME);
-  else if (x >= first_indicator(w)) {
-    int pitch = indicator_pitch(w), index = (x-first_indicator(w))/pitch;
-    if (first_indicator(w)+index*pitch < SYSTEM_BUTTON) return;
-    enum WinId id = indicators[index].id;
+  else {
+    int index = indicator_at(x,w);
+    if (index < 0) return;
+    enum WinId id = indicators[index].panel.id;
     if (id == WIN_INPUT)
       keyboard_toggle();
     else
@@ -668,8 +695,12 @@ void shell_dock_hover(int x,int y) {
 bool shell_dock_contains(int x,int y,int w,int h) {
   return control_contains(dock_layout(w,h).box,x,y);
 }
-static const char *dock_title(int item) {
+static const char *dock_title(int item,struct DockLayout layout) {
   if (item == DOCK_SETTINGS_ITEM) return tr(T_dock_settings);
+  if (item == DOCK_PREVIOUS && dock_first > 0)
+    return tr(layout.vertical ? T_hint_scroll_up : T_previous);
+  if (item == DOCK_NEXT && dock_first+layout.visible < LENGTH(dock)+dock_count)
+    return tr(layout.vertical ? T_hint_scroll_down : T_next);
   if (item < 0) return NULL;
   return item < LENGTH(dock) ? window_title(dock[item].id) : dock_apps[item-LENGTH(dock)].title;
 }
@@ -689,7 +720,7 @@ static void dock_draw_title(struct DockLayout layout,struct ControlRect cell,con
   linux_protect_retained_rect(x,y,width,30);
   control_hint_label(x,y,width,title);
 }
-void shell_draw_dock(int w,int h) {
+void shell_draw_dock(int w,int h,bool show_hint) {
   const unsigned colors[]={0x43709f,0x2763a8,0x176f79,0x354149,0x695895};
   const unsigned app_colors[]={0x285e69,0x635285,0x785386,0x4d6689,0x386956,0x854f55};
   dock_w = w;
@@ -706,7 +737,7 @@ void shell_draw_dock(int w,int h) {
   for (int slot = 0; slot < slots; ++slot) {
     int i = dock_item(layout,slot);
     struct ControlRect cell = dock_cell(layout,slot);
-    if (i == dock_hover) {
+    if (show_hint && i == dock_hover) {
       hovered = cell;
       rounded(cell.x,cell.y,cell.w,cell.h,10,TINT);
     }
@@ -754,7 +785,7 @@ void shell_draw_dock(int w,int h) {
         rounded(cell.x+(pitch-7)/2,cell.y+(dock_position == DOCK_TOP ? 1 : pitch-4),7,3,1,color);
     }
   }
-  const char *title = dock_title(dock_hover);
+  const char *title = dock_title(dock_hover,layout);
   if (hovered.w && title && *title) dock_draw_title(layout,hovered,title,w,h);
 }
 void shell_launch_app(const char *id) {

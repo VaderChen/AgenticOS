@@ -55,6 +55,11 @@ static void check_window_hints(void) {
             if (control_hints[i].owner!=id) continue;
             struct ControlRect box=control_hints[i].target;
             assert(box.x>=tool->x && box.y>=tool->y && box.x+box.w<=tool->x+tool->w && box.y+box.h<=tool->y+tool->h);
+            hover_at(box,false,true);
+            if (hovered_control().title != control_hints[i].title)
+                fprintf(stderr,"視窗提示無法命中，視窗 %s，提示 %s，位置 %d,%d\n",
+                        window_title(id),tr(control_hints[i].title),box.x,box.y);
+            assert(hovered_control().title == control_hints[i].title);
         }
         if (id==WIN_USAGE || id==WIN_HARDWARE || id==WIN_MONITOR)
             find_hint(id,T_hardware_refresh);
@@ -91,6 +96,88 @@ static void check_window_hints(void) {
         assert(!window_get(id)->open);
     }
     printf("已繪製並驗證 %u 種原生視窗的標題操作及提示，畫面為 %d × %d\n",(unsigned)WIN_COUNT,W,H+LINUX_STATUS_HEIGHT);
+}
+static void check_status_hints(void) {
+    const unsigned titles[] = {
+        T_monitor,T_plans,T_sys_language,T_show_keyboard,T_voice_settings,T_account_title,T_usage_title,
+        T_bt_title,T_net_title,T_volume,T_display_panel,T_battery,T_notifications,
+    };
+    enum { INDICATORS=sizeof titles/sizeof *titles, PITCH=40, CLOCK=64 };
+    for (unsigned locale=0; locale<UI_LANGUAGE_COUNT; ++locale) {
+        desktop_set_language(locale);
+        for (unsigned i=0; i<INDICATORS; ++i) {
+            linux_pointer(W-CLOCK-PITCH*(INDICATORS-i)+PITCH/2,12,false,true);
+            assert(hovered_control().title==titles[i] && *tr(titles[i]));
+        }
+        linux_pointer(18,12,false,true);
+        draw();
+        assert(visible_hint.title==T_hint_system_menu && *tr(visible_hint.title));
+        linux_pointer(W-CLOCK/2,12,false,true);
+        draw();
+        assert(visible_hint.title==T_date_time);
+    }
+    desktop_set_language(1);
+    int x=W-CLOCK-PITCH*(INDICATORS-3)+PITCH/2;
+    for (unsigned i=0; i<2; ++i) {
+        linux_pointer(x,12,true,true);
+        linux_pointer(x,12,false,true);
+        draw();
+        assert(visible_hint.title==(i ? T_show_keyboard : T_hint_hide_keyboard));
+    }
+    linux_pointer(x,12,false,false);
+    draw();
+    assert(!visible_hint.title);
+}
+static void unexpected_picker_choice(const char *path,void *context) {
+    (void)path;
+    (void)context;
+    assert(!"關閉視窗時不應選取檔案");
+}
+static void check_modal_and_restoration_hints(void) {
+    window_open(WIN_TEXT_EDITOR);
+    assert(window_place(WIN_TEXT_EDITOR,WINDOW_MAXIMIZED));
+    draw();
+    struct ControlRect old_minimize=find_hint(WIN_TEXT_EDITOR,T_window_minimize);
+    file_picker_open(WIN_TEXT_EDITOR,"/","*",unexpected_picker_choice,NULL);
+    assert(window_focus()==WIN_FILE_PICKER && file_picker_belongs_to(WIN_TEXT_EDITOR));
+    draw();
+    hover_at(old_minimize,false,true);
+    assert(hovered_control().owner!=WIN_TEXT_EDITOR);
+    struct ControlRect close=find_hint(WIN_TEXT_EDITOR,T_window_close);
+    hover_at(close,false,true);
+    assert(hovered_control().title==T_window_close && hovered_control().owner==WIN_TEXT_EDITOR);
+    hover_at(close,true,true);
+    hover_at(close,false,true);
+    assert(!window_get(WIN_TEXT_EDITOR)->open && !window_get(WIN_FILE_PICKER)->open);
+
+    window_open(WIN_TIME);
+    windows_title_action(WIN_TIME,WINDOW_ACTION_MINIMIZE);
+    window_open(WIN_FILES);
+    assert(window_place(WIN_FILES,WINDOW_MAXIMIZED));
+    draw();
+    struct DockWorkspace area=shell_dock_workspace(W,H);
+    linux_pointer(area.x+20,area.y+area.h-20+LINUX_STATUS_HEIGHT,false,true);
+    assert(hovered_control().title==T_window_restore && hovered_control().owner==WIN_TIME);
+    hover_at(hovered_control().target,true,true);
+    linux_pointer(pointer_x,pointer_y,false,true);
+    assert(window_focus()==WIN_TIME && !window_get(WIN_TIME)->minimized);
+    window_close(WIN_TIME);
+    window_close(WIN_FILES);
+}
+static void check_hint_capacity(void) {
+    window_open(WIN_CALCULATOR);
+    draw();
+    struct ControlRect close=find_hint(WIN_CALCULATOR,T_window_close);
+    collecting_hints=true;
+    for (unsigned i=0; i<320; ++i)
+        control_hint((struct ControlRect){2,2,8,8},T_open);
+    control_hint_owner(WIN_CALCULATOR);
+    control_hint(close,T_window_close);
+    collecting_hints=false;
+    assert(control_hint_count>320);
+    hover_at(close,false,true);
+    assert(hovered_control().title==T_window_close && hovered_control().owner==WIN_CALCULATOR);
+    window_close(WIN_CALCULATOR);
 }
 static void check_toolbar_hints(void) {
     const unsigned titles[] = {T_conversation,T_apps,T_console,T_tool_log_title};
@@ -249,9 +336,13 @@ int main(int argc,char **argv) {
     assert(outgoing_kind==0 && status_id==T_reply_stopped && !busy && !strcmp(draft,"應保留的草稿"));
     check_toolbar_hints();
     check_window_hints();
+    check_status_hints();
+    check_modal_and_restoration_hints();
+    check_hint_capacity();
     puts("流光字幕預設、三種外觀切換、保留回答及停止朗讀與重播訊號通過");
     puts("繁中回覆超過 16 KiB，可觸控和滾輪捲動、翻頁到底、保留結尾與到期清除");
     puts("簡易模式與桌面模式可送出當前回覆的停止訊號，桌面保留草稿");
     puts("快捷圖示、視窗標題提示、滑鼠離開與視窗遮擋通過");
+    puts("狀態列四語提示、檔案選擇器、最小化還原及大量控制項提示通過");
     return 0;
 }

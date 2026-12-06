@@ -1,7 +1,9 @@
 #pragma once
 #include "windows.h"
 
+struct ControlRect;
 void shell_draw_bar(int width, const char *clock, bool wireless, int network, int charge, int volume);
+unsigned shell_bar_hint(int x,int width,struct ControlRect *hit);
 void shell_bar_tap(int x, int width);
 bool shell_keyboard_hit(int x, int width);
 void shell_draw_locked_bar(int width);
@@ -24,7 +26,7 @@ bool shell_dock_available(void);
 bool shell_dock_full(void);
 bool shell_dock_pinned(const char *id);
 void shell_dock_pin_request(const char *id);
-void shell_draw_dock(int width,int height);
+void shell_draw_dock(int width,int height,bool show_hint);
 bool shell_dock_contains(int x,int y,int w,int h);
 bool shell_dock_tap(int x,int y,int width,int height);
 struct DockWorkspace { int x, y, w, h; };

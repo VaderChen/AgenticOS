@@ -952,7 +952,8 @@ static void draw_frame(enum WinId id, const struct Window *p, unsigned title_fil
   rect(p->x, p->y + 34, p->w, 1, LINE);
   bool modal_child = file_picker_belongs_to(id);
   bool pin_icon = controls && window_can_pin(id) && !modal_child;
-  label(p->x+14,p->y+10,window_title(id),INK,1,p->x+p->w-(pin_icon ? 154 : controls ? 120 : 14));
+  int title_inset = pin_icon ? 154 : !controls ? 14 : modal_child ? 48 : 120;
+  label(p->x+14,p->y+10,window_title(id),INK,1,p->x+p->w-title_inset);
   if (!controls) return;
   if (pin_icon) {
     struct ControlRect button = pin_button(p);
@@ -964,13 +965,13 @@ static void draw_frame(enum WinId id, const struct Window *p, unsigned title_fil
   if (!modal_child) {
     title_hint(p,WINDOW_ACTION_ZOOM,p->placement != WINDOW_FLOATING ? T_window_restore : T_window_maximize);
     title_hint(p,WINDOW_ACTION_MINIMIZE,T_window_minimize);
+    rounded(p->x + p->w - 113, p->y + 4, 32, 27, 7, 0xaacfb4);
+    linux_icon(p->placement != WINDOW_FLOATING ? IC_RESTORE : IC_MAXIMIZE, p->x + p->w - 106,
+               p->y + 8, 18, 0x31553b, 0);
+    rounded(p->x + p->w - 76, p->y + 4, 32, 27, 7, 0xf1ce76);
+    linux_icon(IC_MINIMIZE, p->x + p->w - 69, p->y + 8, 18, 0x594b2a, 0);
   }
   title_hint(p,WINDOW_ACTION_CLOSE,T_window_close);
-  rounded(p->x + p->w - 113, p->y + 4, 32, 27, 7, 0xaacfb4);
-  linux_icon(p->placement != WINDOW_FLOATING ? IC_RESTORE : IC_MAXIMIZE, p->x + p->w - 106,
-             p->y + 8, 18, 0x31553b, 0);
-  rounded(p->x + p->w - 76, p->y + 4, 32, 27, 7, 0xf1ce76);
-  linux_icon(IC_MINIMIZE, p->x + p->w - 69, p->y + 8, 18, 0x594b2a, 0);
   rounded(p->x + p->w - 39, p->y + 4, 32, 27, 7, 0xef9d96);
   linux_icon(IC_CLOSE, p->x + p->w - 32, p->y + 8, 18, 0x603532, 0);
   if (drag == id && resize_edges) {
@@ -994,12 +995,23 @@ static bool minimized_tile_visible(enum WinId id) {
          ((sw == workspace.w && sh == workspace.h) || !shell_dock_restores(id));
 }
 
-static struct RectBounds minimized_tile(int index) {
+static struct ControlRect minimized_tile(int index) {
   int columns = (workspace.w-22+4)/116;
   if (columns < 1) columns = 1;
   int left = workspace.x+14+(index%columns)*116;
   int y = workspace.y+workspace.h-36-(index/columns)*35;
-  return (struct RectBounds){left,y,left+112,y+32};
+  return (struct ControlRect){left,y,112,32};
+}
+enum WinId windows_minimized_at(int x,int y,struct ControlRect *target) {
+  int index = 0;
+  for (enum WinId id = 0; id < WIN_COUNT; ++id) {
+    if (!minimized_tile_visible(id)) continue;
+    struct ControlRect box = minimized_tile(index++);
+    if (!control_contains(box,x,y)) continue;
+    if (target) *target = box;
+    return id;
+  }
+  return WIN_NONE;
 }
 
 static void draw_geometry_outline(struct RectBounds r) {
@@ -1059,10 +1071,10 @@ void windows_draw(void (*content)(enum WinId, int, int)) {
   int index = 0;
   for (int i = 0; i < WIN_COUNT; i++)
     if (minimized_tile_visible(i)) {
-      struct RectBounds r = minimized_tile(index++);
+      struct ControlRect r = minimized_tile(index++);
       linux_protect_retained_regions();
-      rounded(r.left,r.top,112,32,8,0xd2d9d5);
-      label(r.left+8,r.top+8,window_title(i),INK,1,r.right-4);
+      rounded(r.x,r.y,r.w,r.h,8,0xd2d9d5);
+      label(r.x+8,r.y+8,window_title(i),INK,1,r.x+r.w-4);
     }
   draw_split_handles();
   if (windows_adjusting()) draw_keyboard_adjustment();
@@ -1073,15 +1085,11 @@ void windows_draw(void (*content)(enum WinId, int, int)) {
 }
 bool windows_press(int x, int y,
                    void (*content)(enum WinId, int, int, int, int)) {
-  int index = 0;
-  for (int i = 0; i < WIN_COUNT; i++)
-    if (minimized_tile_visible(i)) {
-      struct RectBounds r = minimized_tile(index++);
-      if (has(x,y,r.left,r.top,112,32)) {
-        window_open(i);
-        return true;
-      }
-    }
+  enum WinId minimized = windows_minimized_at(x,y,NULL);
+  if (minimized != WIN_NONE) {
+    window_open(minimized);
+    return true;
+  }
   if (grab_split(x,y)) return true;
   enum WinId id = window_at(x,y);
   if (id != WIN_NONE) {

@@ -38,6 +38,7 @@ struct Window {
   enum WindowPlacement placement;
   bool open, minimized, pinned;
 };
+struct ControlRect;
 enum { WINDOWS_REPLY_LIMIT = 1024 };
 void windows_size(int width, int height);
 int windows_width(void);
@@ -49,6 +50,7 @@ enum WinId window_focus_excluding(enum WinId excluded);
 const struct Window *window_get(enum WinId id);
 bool window_can_pin(enum WinId id);
 enum WinId window_at(int x,int y);
+enum WinId windows_minimized_at(int x,int y,struct ControlRect *target);
 size_t windows_request(const char *request,char *reply,size_t capacity);
 bool window_can_place(enum WinId id,enum WindowPlacement placement);
 bool window_place(enum WinId id,enum WindowPlacement placement);

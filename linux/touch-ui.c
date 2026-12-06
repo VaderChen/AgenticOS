@@ -2158,7 +2158,9 @@ void linux_surface_draw(int w, int h) {
     }
   }
   windows_draw(window_content);
-  if (!desktop_simple()) shell_draw_dock(w,h);
+  if (!desktop_simple())
+    shell_draw_dock(w,h,!shell_menu_active() && !context_active() && !windows_switcher_active() &&
+                    !windows_adjusting() && !windows_splitting() && !keyboard_shown);
   notification_banner_draw(w);
   if (windows_switcher_active()) {
     windows_switcher_draw();

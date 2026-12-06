@@ -8,7 +8,6 @@
 #include "icons.h"
 #include "strings.h"
 #include "surface.h"
-#include "tab-strip.h"
 #include "windows.h"
 #include <limits.h>
 #include <stdio.h>
@@ -879,8 +878,8 @@ static void draw_evidence(int w,int h) {
       char page[48];
       snprintf(page,sizeof page,"%zu / %zu",evidence.page+1,evidence.pages);
       row_label(w-113,h-44,57,34,page,DIM,1,true);
-      if (evidence.page > 0) tab_icon(reading_arrow(w,h,false),IC_BACK);
-      if (evidence.page+1 < evidence.pages) tab_icon(reading_arrow(w,h,true),IC_FORWARD);
+      if (evidence.page > 0) control_icon_action(reading_arrow(w,h,false),IC_BACK,T_previous,false);
+      if (evidence.page+1 < evidence.pages) control_icon_action(reading_arrow(w,h,true),IC_FORWARD,T_next,false);
     }
   }
   scroll_bar_draw(bar,&evidence.scroll);

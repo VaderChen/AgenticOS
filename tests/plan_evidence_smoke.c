@@ -156,10 +156,14 @@ int main(int argc,char **argv) {
   char copied[CLIPBOARD_CAPACITY];
   assert(clipboard_paste(copied) && !strncmp(copied,"根目錄磁碟容量\n",sizeof "根目錄磁碟容量\n"-1));
   assert(!strstr(copied,"{\"path\""));
-  assert(linux_surface_key(KEY_RIGHT,true) && evidence.waiting && evidence.requested == 1);
+  struct ControlRect forward = reading_arrow(w,h,true);
+  tap(forward.x+forward.w/2,forward.y+forward.h/2);
+  assert(evidence.waiting && evidence.requested == 1);
   reply(evidence.nonce,"p\t1\t2\ncli.disk_usage\n\n最後一頁");
   assert(evidence.page == 1 && evidence.line == 0 && !evidence.waiting);
-  assert(linux_surface_key(KEY_LEFT,true) && evidence.waiting && evidence.requested == 0);
+  struct ControlRect back = reading_arrow(w,h,false);
+  tap(back.x+back.w/2,back.y+back.h/2);
+  assert(evidence.waiting && evidence.requested == 0);
   unsigned pending = evidence.nonce;
   assert(linux_surface_key(KEY_ESCAPE,true) && view == READINGS && !evidence.waiting);
   reply(pending,"p\t1\t2\ncli.disk_usage\n\n不應顯示");

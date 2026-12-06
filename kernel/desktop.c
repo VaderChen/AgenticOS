@@ -1757,8 +1757,7 @@ static void chat_export_draw(int height) {
         row_label(49,y,w-42,32,tr(T_plan_report_saving),DIM,1,false);
     } else button(14,y,w,tr(T_conversation_export),false);
     if (current && *chat_export.folder) {
-        control_face(14+w+7,y,36,32,false);
-        linux_icon(IC_FOLDER,14+w+15,y+6,20,INK,0);
+        control_icon_action((struct ControlRect){14+w+7,y,36,32},IC_FOLDER,T_plan_report_folder,false);
         label(16,y+41,tr(T_conversation_export_saved),DIM,1,SIDE-12);
     } else if (current && chat_export.failed) {
         label(16,y+41,tr(T_conversation_export_failed),DIM,1,SIDE-12);
@@ -1886,8 +1885,10 @@ void thread_options_draw(int w,int h) {
         control_field(field.x,field.y,field.w,field.h,focused);
         input_draw_line(field.x+9,field.y+10,*thread_options.input ? clear.x : field.x+field.w-8,
                         thread_options.input,tr(T_thread_title),focused);
-        if (*thread_options.input && !thread_options.pending)
+        if (*thread_options.input && !thread_options.pending) {
             linux_icon(IC_CLOSE,clear.x+10,clear.y+10,16,DIM,0);
+            control_hint(clear,T_hint_reset_field);
+        }
         struct ControlRect back = thread_title_action(w,false), save = thread_title_action(w,true);
         button(back.x,back.y,back.w,tr(T_cancel_action),false);
         if (!thread_options.pending) button(save.x,save.y,save.w,tr(T_files_confirm),true);
@@ -2022,15 +2023,15 @@ static void chat_edit_frame(const char *text) {
 #endif
 #ifdef AGENTICOS_LINUX
 struct ControlHint { struct ControlRect target; unsigned title; enum WinId owner; };
-static struct ControlHint control_hints[256], visible_hint;
-static size_t control_hint_count;
+static struct ControlHint *control_hints, visible_hint;
+static size_t control_hint_count, control_hint_capacity;
 static int hint_surface_height;
 static enum WinId hint_owner = WIN_NONE;
 static bool collecting_hints;
 
 void control_hint_owner(enum WinId owner) { hint_owner = owner; }
 void control_hint(struct ControlRect target,unsigned title) {
-    if (!collecting_hints || control_hint_count == sizeof control_hints / sizeof *control_hints) return;
+    if (!collecting_hints) return;
     int left = target.x+tx, top = target.y+ty;
     int right = left+target.w, bottom = top+target.h;
     int limit_x = cw > 0 ? clamp(cx+cw,0,width) : width;
@@ -2039,17 +2040,35 @@ void control_hint(struct ControlRect target,unsigned title) {
                               clamp(top,ch > 0 ? clamp(cy,0,limit_y) : 0,limit_y),0,0};
     hit.w = clamp(right,hit.x,limit_x)-hit.x;
     hit.h = clamp(bottom,hit.y,limit_y)-hit.y;
-    if (hit.w > 0 && hit.h > 0)
-        control_hints[control_hint_count++] = (struct ControlHint){hit,title,hint_owner};
+    if (hit.w <= 0 || hit.h <= 0) return;
+    if (control_hint_count == control_hint_capacity) {
+        if (control_hint_capacity > SIZE_MAX/2/sizeof *control_hints) return;
+        size_t capacity = control_hint_capacity ? control_hint_capacity*2 : 128;
+        struct ControlHint *next = realloc(control_hints,capacity*sizeof *next);
+        if (!next) return;
+        control_hints = next;
+        control_hint_capacity = capacity;
+    }
+    control_hints[control_hint_count++] = (struct ControlHint){hit,title,hint_owner};
 }
 static struct ControlHint hovered_control(void) {
     int x = pointer_x, y = pointer_y-(int)desktop_bar_height;
-    if (control_hint_count && pointer_visible && !held && y >= 0 && y < hint_surface_height &&
+    if (pointer_visible && !held && y < hint_surface_height &&
         !mode_menu && !*deleting_id && !power_waiting() && !screen_guard_active() &&
         !screenshot_pending() && !screenshot_selecting() && !color_meter_selecting() &&
         !linux_control_hints_blocked(x,y,width,hint_surface_height)) {
+        if (y < 0) {
+            struct ControlRect target = {0};
+            unsigned title = shell_bar_hint(x,width,&target);
+            return (struct ControlHint){target,title,WIN_NONE};
+        }
         enum WinId owner = window_fullscreen_id();
-        if (owner == WIN_NONE) owner = window_at(x,y);
+        if (owner == WIN_NONE) {
+            struct ControlRect target;
+            enum WinId minimized = windows_minimized_at(x,y,&target);
+            if (minimized != WIN_NONE) return (struct ControlHint){target,T_window_restore,minimized};
+            owner = window_at(x,y);
+        }
         bool modal_child = file_picker_belongs_to(owner);
         for (size_t i = control_hint_count; i > 0; --i)
             if (control_hints[i-1].owner == owner && (!modal_child || control_hints[i-1].title == T_window_close) &&
@@ -2876,15 +2895,17 @@ void desktop_release_pointer(void){
 }
 void linux_pointer(int x, int y, bool down, bool show_cursor) {
     bool hover = show_cursor && (!pointer_visible || x != pointer_x || y != pointer_y);
+    bool released = held && !down;
     if (hover || down) screen_idle_activity(hal.millis());
     if (magnifier_follow(x,y) || pointer_visible != show_cursor || hover)
         moved = true;
     pointer_visible = show_cursor;
     pointer_event(x, y, down);
+    if (!show_cursor || down) shell_dock_hover(-1,-1);
     struct ControlHint hint = hovered_control();
     if (hint.title != visible_hint.title || hint.owner != visible_hint.owner ||
         hint.target.x != visible_hint.target.x || hint.target.y != visible_hint.target.y) dirty = true;
-    if (hover && !down && !power_waiting() && !screen_guard_active() && !*deleting_id &&
+    if (show_cursor && (hover || released) && !down && !power_waiting() && !screen_guard_active() && !*deleting_id &&
         !mode_menu && !screenshot_selecting() && !color_meter_selecting()) {
         if (window_fullscreen_id() == WIN_MEDIA) {
             if (windows_switcher_active()) windows_switcher_hover(pointer_x,pointer_y);
