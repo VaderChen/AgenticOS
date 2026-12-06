@@ -78,6 +78,11 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
         &[],
     ),
     (
+        "desktop_stopwatch",
+        "Read the AgenticOS desktop stopwatch. Returns idle, running or paused state, elapsed milliseconds, and each lap's split and total milliseconds. Requires an unlocked Linux desktop. Takes no arguments.",
+        &[],
+    ),
+    (
         "desktop_windows",
         "Read the open AgenticOS application windows that can be pinned. Returns stable window IDs and whether each is pinned on top, minimized, or active. Requires an unlocked Linux desktop. Takes no arguments.",
         &[],
@@ -696,7 +701,7 @@ fn platform_program(name: &str) -> Option<&str> {
         "resolve_host" if linux => Some("getent"),
         "resolve_host" => cfg!(target_os = "macos").then_some("dscacheutil"),
         "host_name_search" | "host_text_search" | "desktop_display" | "terminal_directory"
-        | "notification_mode" | "screen_idle" | "desktop_timers" | "desktop_windows"
+        | "notification_mode" | "screen_idle" | "desktop_timers" | "desktop_stopwatch" | "desktop_windows"
         | "display_color_filter" | "display_magnifier" | "host_file_tags" | "host_tag_search"
         | "host_rename_undo_status" => linux.then_some(name),
         "dns_query" => linux.then_some("dig"),
@@ -1450,6 +1455,14 @@ pub(super) fn run_with_stop(
             let (status, reply) = crate::process::bounded_output(&mut command, &[], stop, 4096, until)?;
             ensure!(status.success(), "目前無法取得桌面的計時器");
             return serde_json::from_slice(&reply).context("計時器回覆格式不符");
+        }
+        #[cfg(target_os = "linux")]
+        "desktop_stopwatch" => {
+            let (mut command, _) = crate::desktop_account::command()?;
+            command.args(["--stopwatch", "status", "--json"]);
+            let (status, reply) = crate::process::bounded_output(&mut command, &[], stop, 8192, until)?;
+            ensure!(status.success(), "目前無法取得桌面的碼表");
+            return serde_json::from_slice(&reply).context("碼表回覆格式不符");
         }
         #[cfg(target_os = "linux")]
         "desktop_windows" => {

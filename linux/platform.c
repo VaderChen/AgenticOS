@@ -194,9 +194,10 @@ static int get(void) {
 }
 static void idle(void) {
   sync_wire();
-  clock_timer_poll();
   /* 傳輸工作每輪有讀取上限。已進入使用者空間的後續資料不會再次觸發 POLLIN。 */
   bool desktop_active = screen_awake && !power_waiting();
+  bool clock_visible = desktop_active && !screen_guard_active();
+  clock_timer_poll(clock_visible);
   int webview_fd = desktop_active ? webview_descriptor() : -1;
   enum { INPUT_WATCH = 2, GRAPHICS = 6, SCREENSHOT = 10,
          OPENER = 16, BASE_WAITERS = OPENER + DESKTOP_OPEN_FDS };
@@ -226,7 +227,7 @@ static void idle(void) {
                        monitor_health_reap_pending())) wait_ms = 80;
   wait_ms = webview_idle_wait(current, wait_ms);
   wait_ms = desktop_open_wait(current,wait_ms);
-  wait_ms = clock_timer_wait(wait_ms);
+  wait_ms = clock_timer_wait(wait_ms,clock_visible);
   unsigned graphics_ms = graphics_event_wait(current, UINT_MAX, desktop_active);
   if (graphics_ms < wait_ms) wait_ms = graphics_ms;
   if (input_watch < 0 && retry_inputs <= current + wait_ms)

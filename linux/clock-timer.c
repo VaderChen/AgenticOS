@@ -18,9 +18,16 @@
 #define CLOCK_TIMER_DIR "/etc/agenticos"
 #endif
 #define TIMER_FILE CLOCK_TIMER_DIR "/timers.state"
-enum { MAX_TIMERS = 8, MAX_SECONDS = 86400, TITLE_BYTES = 80, ROW_Y = 209, ROW_HEIGHT = 51 };
+enum {
+  MAX_TIMERS = 8, MAX_SECONDS = 86400, TITLE_BYTES = 80, ROW_Y = 233, ROW_HEIGHT = 51,
+  TAB_Y = 58, TAB_HEIGHT = 30, MAX_LAPS = 64, LAP_Y = 232, LAP_HEIGHT = 34,
+  STOPWATCH_REFRESH_MS = 100
+};
 enum TimerAction { TIMER_START, TIMER_PAUSE, TIMER_RESUME, TIMER_REMOVE };
 enum TimerError { TIMER_OK, TIMER_INVALID, TIMER_FULL, TIMER_STATE, TIMER_IO };
+enum StopwatchState { STOPWATCH_IDLE, STOPWATCH_RUNNING, STOPWATCH_PAUSED };
+enum StopwatchAction { STOPWATCH_STATUS, STOPWATCH_START, STOPWATCH_PAUSE,
+                       STOPWATCH_RESUME, STOPWATCH_LAP, STOPWATCH_RESET };
 enum { START_BUTTON = 6, TIMER_LIST, TIMER_FOCUS_COUNT };
 struct Timer {
   uint64_t id, ends, wall_end, paused;
@@ -40,6 +47,75 @@ static unsigned duration = 300;
 static enum TimerError error;
 static uint64_t last_draw;
 static struct ScrollBarInput scroll;
+static bool stopwatch_tab;
+static struct {
+  uint64_t started, elapsed, laps[MAX_LAPS];
+  size_t count;
+  enum StopwatchState state;
+} stopwatch;
+static size_t lap_top;
+static bool lap_focus;
+static uint64_t last_stopwatch_draw;
+static struct ScrollBarInput lap_scroll;
+
+static uint64_t stopwatch_elapsed(uint64_t now) {
+  return stopwatch.elapsed+(stopwatch.state == STOPWATCH_RUNNING ? now-stopwatch.started : 0);
+}
+
+static enum TimerError stopwatch_change(enum StopwatchAction action, uint64_t now) {
+  switch (action) {
+  case STOPWATCH_STATUS: return TIMER_OK;
+  case STOPWATCH_START:
+  case STOPWATCH_RESUME:
+    if (stopwatch.state != (action == STOPWATCH_START ? STOPWATCH_IDLE : STOPWATCH_PAUSED))
+      return TIMER_STATE;
+    stopwatch.started = now;
+    stopwatch.state = STOPWATCH_RUNNING;
+    break;
+  case STOPWATCH_PAUSE:
+    if (stopwatch.state != STOPWATCH_RUNNING) return TIMER_STATE;
+    stopwatch.elapsed = stopwatch_elapsed(now);
+    stopwatch.state = STOPWATCH_PAUSED;
+    break;
+  case STOPWATCH_LAP:
+    if (stopwatch.state != STOPWATCH_RUNNING) return TIMER_STATE;
+    if (stopwatch.count == MAX_LAPS) return TIMER_FULL;
+    stopwatch.laps[stopwatch.count++] = stopwatch_elapsed(now);
+    if (lap_top && !lap_scroll.dragging) ++lap_top;
+    if (stopwatch.count == MAX_LAPS) lap_focus = false;
+    break;
+  case STOPWATCH_RESET:
+    if (stopwatch.state == STOPWATCH_RUNNING) return TIMER_STATE;
+    stopwatch.state = STOPWATCH_IDLE;
+    stopwatch.elapsed = stopwatch.count = lap_top = 0;
+    lap_focus = false;
+    lap_scroll = (struct ScrollBarInput){0};
+    break;
+  }
+  if (stopwatch_tab && window_content_visible(WIN_TIME)) desktop_invalidate();
+  return TIMER_OK;
+}
+
+size_t stopwatch_request(const char *request, char *out, size_t capacity) {
+  static const char *const actions[] = {"status","start","pause","resume","lap","reset"};
+  unsigned action = 0;
+  while (action < sizeof actions/sizeof *actions && strcmp(request,actions[action])) ++action;
+  if (action == sizeof actions/sizeof *actions) return 0;
+  uint64_t now = linux_retention_ms();
+  enum TimerError result = stopwatch_change((enum StopwatchAction)action,now);
+  static const char *const names[] = {"idle","running","paused"};
+  int first = result ? snprintf(out,capacity,"E\t%s\n",result == TIMER_FULL ? "full" : "state") :
+      snprintf(out,capacity,"v1\t%s\t%" PRIu64 "\n",names[stopwatch.state],stopwatch_elapsed(now));
+  if (first < 0 || (size_t)first >= capacity) return 0;
+  size_t length = (size_t)first;
+  if (result) return length;
+  for (size_t i = 0; i < stopwatch.count; ++i) {
+    int size = snprintf(out+length,capacity-length,"%" PRIu64 "\n",stopwatch.laps[i]);
+    if (size < 0 || (size_t)size >= capacity-length) return 0;
+    length += (size_t)size;
+  }
+  return length;
+}
 
 static uint64_t wall_ms(void) {
   struct timespec t;
@@ -183,8 +259,8 @@ bool clock_timer_finished(void) {
   for (size_t i = 0; i < state.count; ++i) if (!remaining(&state.timers[i],now)) return true;
   return false;
 }
-void clock_timer_poll(void) {
-  bool visible = window_content_visible(WIN_TIME);
+void clock_timer_poll(bool can_draw) {
+  bool visible = can_draw && window_content_visible(WIN_TIME);
   if (!visible && !state.count) return;
   uint64_t now = linux_retention_ms();
   const struct Timer *finished = NULL;
@@ -200,15 +276,25 @@ void clock_timer_poll(void) {
     notification_timer_banner(finished->title);
     desktop_invalidate();
   }
-  bool scrolled = scroll_bar_tick(&scroll,hal.millis());
-  if (visible && (now/1000 != last_draw || scrolled)) {
+  if (!visible) return;
+  bool scrolled = scroll_bar_tick(stopwatch_tab ? &lap_scroll : &scroll,hal.millis());
+  uint64_t sample = stopwatch_elapsed(now)/STOPWATCH_REFRESH_MS;
+  bool refresh = stopwatch_tab && stopwatch.state == STOPWATCH_RUNNING && sample != last_stopwatch_draw;
+  if (now/1000 != last_draw || refresh || scrolled) {
     last_draw = now/1000;
+    last_stopwatch_draw = sample;
     desktop_invalidate();
   }
 }
-unsigned clock_timer_wait(unsigned wait_ms) {
-  if (!state.count) return wait_ms;
+unsigned clock_timer_wait(unsigned wait_ms, bool can_draw) {
+  bool live_stopwatch = can_draw && stopwatch_tab && stopwatch.state == STOPWATCH_RUNNING &&
+      window_content_visible(WIN_TIME);
+  if (!live_stopwatch && !state.count) return wait_ms;
   uint64_t now = linux_retention_ms();
+  if (live_stopwatch) {
+    unsigned next = STOPWATCH_REFRESH_MS-(unsigned)(stopwatch_elapsed(now)%STOPWATCH_REFRESH_MS);
+    if (next < wait_ms) wait_ms = next;
+  }
   for (size_t i = 0; i < state.count; ++i) {
     const struct Timer *t = &state.timers[i];
     if (t->paused || t->signaled) continue;
@@ -254,12 +340,12 @@ size_t clock_timer_request(const char *request, char *out, size_t capacity) {
 }
 
 static struct ControlRect control(int i, int w) {
-  if (i == START_BUTTON) return (struct ControlRect){20,151,w-40,36};
+  if (i == START_BUTTON) return (struct ControlRect){20,175,w-40,36};
   int column = (w-40)/3;
-  return (struct ControlRect){20+i/2*column+(i%2 ? column-37 : 0),106,34,36};
+  return (struct ControlRect){20+i/2*column+(i%2 ? column-37 : 0),130,34,36};
 }
 static struct ListView list(int w, int h) {
-  struct ListView result = list_view((struct ControlRect){12,ROW_Y,w-36,h-ROW_Y-32},ROW_HEIGHT);
+  struct ListView result = list_view((struct ControlRect){12,ROW_Y,w-36,h-ROW_Y-28},ROW_HEIGHT);
   size_t last = scroll_last(state.count,(size_t)result.rows);
   if (top > last) top = last;
   return result;
@@ -278,24 +364,120 @@ static void frame_for(struct ControlRect box, bool selected_control) {
     rounded(box.x-2,box.y-2,box.w+4,box.h+4,CONTROL_RADIUS,ACCENT);
 }
 
+static struct ControlRect tab_box(int index, int w) {
+  int column = (w-30)/2;
+  return (struct ControlRect){12+index*(column+6),TAB_Y,column,TAB_HEIGHT};
+}
+static void switch_tab(bool show_stopwatch) {
+  if (stopwatch_tab == show_stopwatch) return;
+  scroll.dragging = lap_scroll.dragging = false;
+  stopwatch_tab = show_stopwatch;
+  desktop_invalidate();
+}
+void clock_timer_select_countdown(void) {
+  switch_tab(false);
+}
+static struct ControlRect stopwatch_button(bool secondary, int w) {
+  int column = (w-54)/2;
+  return (struct ControlRect){20+(secondary ? column+14 : 0),157,column,36};
+}
+static struct ListView lap_list(int w, int h) {
+  struct ListView rows = list_view((struct ControlRect){12,LAP_Y,w-36,h-LAP_Y-12},LAP_HEIGHT);
+  size_t last = scroll_last(stopwatch.count,(size_t)rows.rows);
+  if (lap_top > last) lap_top = last;
+  return rows;
+}
+static struct ScrollBar lap_bar(int w, struct ListView rows) {
+  return scroll_bar((struct ControlRect){w-22,LAP_Y,18,rows.area.h},
+                    stopwatch.count,(size_t)rows.rows,lap_top);
+}
+static void format_stopwatch(char text[32], uint64_t ms, bool precision) {
+  snprintf(text,32,"%02" PRIu64 ":%02u:%02u.%0*u",ms/3600000,
+           (unsigned)(ms/60000%60),(unsigned)(ms/1000%60),
+           precision ? 3 : 1,(unsigned)(precision ? ms%1000 : ms/100%10));
+}
+static bool lap_button_enabled(void) {
+  return stopwatch.state == STOPWATCH_PAUSED ||
+      (stopwatch.state == STOPWATCH_RUNNING && stopwatch.count < MAX_LAPS);
+}
+static void stopwatch_use(bool secondary) {
+  enum StopwatchAction action;
+  switch (stopwatch.state) {
+  case STOPWATCH_RUNNING: action = secondary ? STOPWATCH_LAP : STOPWATCH_PAUSE; break;
+  case STOPWATCH_PAUSED: action = secondary ? STOPWATCH_RESET : STOPWATCH_RESUME; break;
+  default:
+    if (secondary) return;
+    action = STOPWATCH_START;
+  }
+  stopwatch_change(action,linux_retention_ms());
+}
+static void stopwatch_draw(int w, int h) {
+  control_card(12,94,w-24,108);
+  char text[32];
+  format_stopwatch(text,stopwatch_elapsed(linux_retention_ms()),false);
+  row_label(20,100,w-40,50,text,INK,3,true);
+  bool running = stopwatch.state == STOPWATCH_RUNNING;
+  bool paused = stopwatch.state == STOPWATCH_PAUSED;
+  struct ControlRect primary = stopwatch_button(false,w), secondary = stopwatch_button(true,w);
+  frame_for(primary,!lap_focus || !lap_button_enabled());
+  control_action(primary.x,primary.y,primary.w,running ? IC_PAUSE : IC_PLAY,
+      tr(running ? T_stopwatch_pause : paused ? T_stopwatch_resume : T_stopwatch_start),true);
+  if (lap_button_enabled()) {
+    frame_for(secondary,lap_focus);
+    control_action(secondary.x,secondary.y,secondary.w,
+        paused ? IC_RELOAD : IC_TIME,tr(paused ? T_stopwatch_reset : T_stopwatch_lap),false);
+  } else {
+    control_face(secondary.x,secondary.y,secondary.w,secondary.h,false);
+    row_label(secondary.x,secondary.y,secondary.w,secondary.h,
+              tr(running ? T_stopwatch_full : T_stopwatch_lap),DIM,1,true);
+  }
+  struct ListView rows = lap_list(w,h);
+  int col = (rows.area.w-60)/2;
+  row_label(21,206,44,26,tr(T_stopwatch_lap_number),DIM,1,false);
+  row_label(64,206,col,26,tr(T_stopwatch_split),DIM,1,true);
+  row_label(64+col,206,col,26,tr(T_stopwatch_total),DIM,1,true);
+  if (!stopwatch.count && rows.rows)
+    row_label(21,LAP_Y,w-36,LAP_HEIGHT,tr(T_stopwatch_empty),DIM,1,false);
+  for (int i = 0; i < rows.rows && lap_top+(size_t)i < stopwatch.count; ++i) {
+    size_t lap = stopwatch.count-1-lap_top-(size_t)i;
+    struct ControlRect row = list_view_row(rows,i);
+    list_view_row_draw(row,false,true);
+    snprintf(text,sizeof text,"%zu",lap+1);
+    row_label(21,row.y,42,row.h,text,INK,1,false);
+    format_stopwatch(text,stopwatch.laps[lap]-(lap ? stopwatch.laps[lap-1] : 0),true);
+    row_label(64,row.y,col,row.h,text,INK,1,true);
+    format_stopwatch(text,stopwatch.laps[lap],true);
+    row_label(64+col,row.y,col,row.h,text,INK,1,true);
+  }
+  scroll_bar_draw(lap_bar(w,rows),&lap_scroll);
+}
+
 void clock_timer_draw(int w, int h) {
   time_t now = time(NULL);
   struct tm local;
   if (localtime_r(&now,&local)) {
     char text[80];
-    if (strftime(text,sizeof text,"%Y-%m-%d  %H:%M:%S",&local)) label(18,14,text,INK,2,w-16);
-    if (strftime(text,sizeof text,"%Z  UTC%z",&local)) label(18,46,text,DIM,1,w-16);
+    if (strftime(text,sizeof text,"%Y-%m-%d  %H:%M:%S",&local)) label(18,10,text,INK,2,w-16);
+    if (strftime(text,sizeof text,"%Z  UTC%z",&local)) label(18,38,text,DIM,1,w-16);
   }
-  control_card(12,68,w-24,128);
+  for (int i = 0; i < 2; ++i) {
+    struct ControlRect box = tab_box(i,w);
+    bool active = (bool)i == stopwatch_tab;
+    control_face(box.x,box.y,box.w,box.h,active);
+    row_label(box.x,box.y,box.w,box.h,tr(i ? T_stopwatch : T_countdown_timer),
+              active ? PAPER : INK,1,true);
+  }
+  if (stopwatch_tab) { stopwatch_draw(w,h); return; }
+  control_card(12,92,w-24,128);
   static const unsigned captions[] = {T_timer_hours,T_timer_minutes,T_timer_seconds};
   unsigned values[] = {duration/3600,duration/60%60,duration%60};
   int column = (w-40)/3;
   for (int i = 0; i < 3; ++i) {
     int x = 20+i*column;
-    row_label(x,77,column,23,tr(captions[i]),DIM,1,true);
+    row_label(x,101,column,23,tr(captions[i]),DIM,1,true);
     char digits[4];
     snprintf(digits,sizeof digits,"%02u",values[i]);
-    row_label(x+35,106,column-72,36,digits,INK,1,true);
+    row_label(x+35,130,column-72,36,digits,INK,1,true);
     for (int choice = 0; choice < 2; ++choice) {
       int index = i*2+choice;
       struct ControlRect box = control(index,w);
@@ -356,6 +538,21 @@ static void use_timer(size_t index, bool remove) {
   desktop_invalidate();
 }
 void clock_timer_tap(int x, int y, int w, int h) {
+  for (int i = 0; i < 2; ++i) {
+    if (control_contains(tab_box(i,w),x,y)) { switch_tab((bool)i); return; }
+  }
+  if (stopwatch_tab) {
+    if (control_contains(stopwatch_button(false,w),x,y)) {
+      lap_focus = false;
+      stopwatch_use(false);
+    } else if (lap_button_enabled() && control_contains(stopwatch_button(true,w),x,y)) {
+      lap_focus = true;
+      stopwatch_use(true);
+    } else if (scroll_bar_press(lap_bar(w,lap_list(w,h)),&lap_scroll,x,y,hal.millis(),&lap_top)) {
+      desktop_invalidate();
+    }
+    return;
+  }
   for (int i = 0; i <= START_BUTTON; ++i) {
     if (control_contains(control(i,w),x,y)) { focus = i; use_control(i); return; }
   }
@@ -373,11 +570,36 @@ void clock_timer_tap(int x, int y, int w, int h) {
   else if (control_contains(row_action(row,false),x,y)) use_timer(selected,false);
   desktop_invalidate();
 }
-bool clock_timer_key(unsigned key, bool down, bool reverse, int h) {
+static bool stopwatch_key(unsigned key, bool down, int h) {
   switch (key) {
-  case KEY_ESCAPE:
+  case KEY_TAB: case KEY_LEFT: case KEY_RIGHT:
+    if (down && lap_button_enabled()) lap_focus = !lap_focus;
+    break;
+  case KEY_ENTER: case KEY_KP_ENTER: case KEY_SPACE:
+    if (down) stopwatch_use(lap_focus && lap_button_enabled());
+    break;
+  case KEY_UP: case KEY_DOWN: case KEY_PAGEUP: case KEY_PAGEDOWN:
+    if (down) {
+      int page = key == KEY_PAGEUP || key == KEY_PAGEDOWN ? lap_list(0,h).rows : 1;
+      clock_timer_scroll(key == KEY_UP || key == KEY_PAGEUP ? -page : page,h);
+    }
+    return true;
+  default: return false;
+  }
+  if (down) desktop_invalidate();
+  return true;
+}
+bool clock_timer_key(unsigned key, bool down, bool reverse, int h) {
+  if (key == KEY_ESCAPE) {
     if (down) window_close(WIN_TIME);
     return true;
+  }
+  if (key == KEY_F6) {
+    if (down) switch_tab(!stopwatch_tab);
+    return true;
+  }
+  if (stopwatch_tab) return stopwatch_key(key,down,h);
+  switch (key) {
   case KEY_TAB: case KEY_LEFT: case KEY_RIGHT:
     if (down) {
       int count = state.count ? TIMER_FOCUS_COUNT : START_BUTTON+1;
@@ -413,6 +635,14 @@ bool clock_timer_key(unsigned key, bool down, bool reverse, int h) {
   return true;
 }
 void clock_timer_scroll(int lines, int h) {
+  if (stopwatch_tab) {
+    size_t next = scroll_step(lap_top,scroll_last(stopwatch.count,(size_t)lap_list(0,h).rows),lines);
+    if (next == lap_top) return;
+    lap_top = next;
+    scroll_bar_show(&lap_scroll,hal.millis());
+    desktop_invalidate();
+    return;
+  }
   size_t next = scroll_step(top,scroll_last(state.count,(size_t)list(0,h).rows),lines);
   if (next == top) return;
   top = next;
@@ -420,9 +650,16 @@ void clock_timer_scroll(int lines, int h) {
   desktop_invalidate();
 }
 void clock_timer_hover(int x, int y, int w, int h) {
-  if (scroll_bar_hover(bar(w,list(w,h)),&scroll,x,y,hal.millis())) desktop_invalidate();
+  struct ScrollBar track = stopwatch_tab ? lap_bar(w,lap_list(w,h)) : bar(w,list(w,h));
+  if (scroll_bar_hover(track,stopwatch_tab ? &lap_scroll : &scroll,x,y,hal.millis())) desktop_invalidate();
 }
 bool clock_timer_motion(int y, bool down, int w, int h) {
+  if (stopwatch_tab) {
+    if (!lap_scroll.dragging) return false;
+    if (scroll_bar_motion(lap_bar(w,lap_list(w,h)),&lap_scroll,y,down,hal.millis(),&lap_top))
+      desktop_invalidate();
+    return true;
+  }
   if (!scroll.dragging) return false;
   if (scroll_bar_motion(bar(w,list(w,h)),&scroll,y,down,hal.millis(),&top)) desktop_invalidate();
   return true;

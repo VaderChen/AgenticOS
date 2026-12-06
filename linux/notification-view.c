@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "notification-view.h"
+#include "clock-timer.h"
 #include "collection.h"
 #include "icons.h"
 #include "power.h"
@@ -334,7 +335,10 @@ bool notification_banner_tap(int x,int y,int w) {
       !control_contains(box,x,y)) return false;
   if (x < box.x+box.w-38 || y >= box.y+36) {
     if (banner.id) command("open",banner.id);
-    else linux_open_panel(WIN_TIME);
+    else {
+      clock_timer_select_countdown();
+      linux_open_panel(WIN_TIME);
+    }
   }
   notification_banner_clear();
   return true;

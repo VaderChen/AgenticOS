@@ -2,6 +2,7 @@
 #include "window_occlusion_raster.c"
 #include "../linux/clock-timer.h"
 #include "../linux/desktop-open.h"
+#include <inttypes.h>
 #include <poll.h>
 #include <unistd.h>
 
@@ -17,6 +18,18 @@ static void expect(const char *word) {
   assert(clock_timer_request("list",reply,sizeof reply));
   assert(strstr(reply,word));
 }
+static void stopwatch_expect(const char *expected) {
+  char reply[STOPWATCH_REPLY];
+  assert(stopwatch_request("status",reply,sizeof reply));
+  assert(!strncmp(reply,expected,strlen(expected)));
+}
+static void tap_time(const struct Window *w, int x, int y) {
+  assert(linux_surface_tap(w->x+2+x,w->y+36+y,WIDTH,HEIGHT-LINUX_STATUS_HEIGHT));
+}
+static void key_time(unsigned key) {
+  assert(linux_surface_key(key,true));
+  linux_surface_key(key,false);
+}
 
 int main(int argc, char **argv) {
   assert(argc == 2 && linux_font_load("/fonts") >= 2);
@@ -29,7 +42,7 @@ int main(int argc, char **argv) {
     linux_status_tap(WIDTH-32,WIDTH);
     assert(window_focus() == WIN_TIME);
     const struct Window *w = window_get(WIN_TIME);
-    assert(linux_surface_tap(w->x+2+60,w->y+36+165,WIDTH,HEIGHT-LINUX_STATUS_HEIGHT));
+    tap_time(w,60,191);
     expect("\t300\t");
     assert(linux_surface_key(KEY_DOWN,true));
     assert(linux_surface_key(KEY_SPACE,true));
@@ -39,6 +52,44 @@ int main(int argc, char **argv) {
       desktop_set_language(language);
       render();
     }
+    tap_time(w,3*w->w/4,73);
+    stopwatch_expect("v1\tidle\t0\n");
+    tap_time(w,60,174);
+    stopwatch_expect("v1\trunning\t");
+    assert(clock_timer_wait(30000,true) <= 100);
+    assert(clock_timer_wait(30000,false) == 30000);
+    poll(NULL,0,25);
+    tap_time(w,3*w->w/4,174);
+    key_time(KEY_F6);
+    expect("\tpaused\t");
+    assert(clock_timer_wait(30000,true) == 30000);
+    key_time(KEY_F6);
+    key_time(KEY_TAB);
+    key_time(KEY_SPACE);
+    stopwatch_expect("v1\tpaused\t");
+    char before[STOPWATCH_REPLY], after[STOPWATCH_REPLY];
+    assert(stopwatch_request("status",before,sizeof before));
+    poll(NULL,0,25);
+    assert(stopwatch_request("status",after,sizeof after));
+    assert(!strcmp(before,after));
+    uint64_t elapsed, lap;
+    assert(sscanf(after,"v1\tpaused\t%" SCNu64 "\n%" SCNu64,&elapsed,&lap) == 2 &&
+           lap >= 25 && elapsed >= lap);
+    for (unsigned language = 0; language < UI_LANGUAGE_COUNT; ++language) {
+      desktop_set_language(language);
+      render();
+    }
+    tap_time(w,3*w->w/4,174);
+    stopwatch_expect("v1\tidle\t0\n");
+    tap_time(w,60,174);
+    for (unsigned lap_number = 0; lap_number < 64; ++lap_number)
+      assert(stopwatch_request("lap",after,sizeof after) && !strncmp(after,"v1\trunning\t",11));
+    assert(stopwatch_request("lap",after,sizeof after) && !strcmp(after,"E\tfull\n"));
+    tap_time(w,60,174);
+    key_time(KEY_PAGEDOWN);
+    render();
+    tap_time(w,3*w->w/4,174);
+    stopwatch_expect("v1\tidle\t0\n");
     linux_surface_key(KEY_ESCAPE,true);
     linux_surface_key(KEY_ESCAPE,false);
     assert(!window_get(WIN_TIME)->open);
@@ -46,6 +97,7 @@ int main(int argc, char **argv) {
     expect("\tpaused\t耐心測試\n");
     expect("\tfinished\t到期測試\n");
     assert(clock_timer_finished());
+    stopwatch_expect("v1\tidle\t0\n");
   }
   desktop_open_start();
   FILE *ready = fopen("/tmp/clock-timer-ready","w");
@@ -54,16 +106,17 @@ int main(int argc, char **argv) {
   while (hal.millis() < end && access("/tmp/clock-timer-done",F_OK)) {
     struct pollfd waiters[DESKTOP_OPEN_FDS];
     desktop_open_waiters(waiters);
-    poll(waiters,DESKTOP_OPEN_FDS,clock_timer_wait(20));
+    poll(waiters,DESKTOP_OPEN_FDS,clock_timer_wait(20,true));
     desktop_open_poll(waiters,hal.millis(),true);
-    clock_timer_poll();
+    clock_timer_poll(true);
     if (clock_timer_finished() && !window_get(WIN_TIME)->open &&
         notification_banner_tap(WIDTH-140,36,WIDTH)) {
       assert(window_focus() == WIN_TIME);
+      assert(clock_timer_wait(30000,true) > 100);
       FILE *clicked = fopen("/tmp/clock-timer-banner","w");
       assert(clicked && !fclose(clicked));
     }
   }
   assert(!access("/tmp/clock-timer-done",F_OK));
-  puts("日期與時間、計時器狀態、通知橫幅及原生桌面通道通過。");
+  puts("日期與時間、倒數、碼表分圈、通知橫幅及原生桌面通道通過。");
 }

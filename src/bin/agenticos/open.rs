@@ -448,6 +448,93 @@ pub(super) fn timer(args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[derive(serde::Serialize)]
+struct StopwatchLap {
+    lap: usize,
+    split_ms: u64,
+    total_ms: u64,
+}
+
+#[derive(serde::Serialize)]
+struct StopwatchReading<'a> {
+    state: &'a str,
+    elapsed_ms: u64,
+    laps: Vec<StopwatchLap>,
+}
+
+pub(super) fn stopwatch(args: &[String]) -> anyhow::Result<()> {
+    use anyhow::{Context, bail, ensure};
+    const USAGE: &str = "用法  agenticos --stopwatch [status|start|pause|resume|lap|reset] [--json]";
+    if matches!(args, [help] if help == "--help") {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    let json = args.last().is_some_and(|option| option == "--json");
+    let action = match &args[..args.len() - usize::from(json)] {
+        [] => "status",
+        [verb] if matches!(verb.as_str(), "status" | "start" | "pause" | "resume" | "lap" | "reset") => {
+            verb.as_str()
+        }
+        _ => bail!("{USAGE}"),
+    };
+    let mut channel = desktop_channel(b'Z', action.as_bytes())
+        .map_err(|(_, message)| anyhow::Error::msg(message))?;
+    let mut status = [0];
+    channel
+        .read_exact(&mut status)
+        .context("桌面未回報碼表狀態")?;
+    ensure!(status[0] == 0, "桌面已鎖定或未提供碼表服務");
+    let mut body = String::new();
+    channel.take(4097).read_to_string(&mut body)?;
+    ensure!(body.len() <= 4096 && body.ends_with('\n'), "碼表回覆未完整");
+    let mut lines = body.lines();
+    let head = lines.next().context("缺少碼表狀態")?;
+    if head == "E\tstate" {
+        bail!("碼表目前無法執行這個操作");
+    }
+    if head == "E\tfull" {
+        bail!("碼表最多可記錄 64 圈");
+    }
+    let mut fields = head.split('\t');
+    let (Some("v1"), Some(state @ ("idle" | "running" | "paused")), Some(elapsed), None) =
+        (fields.next(), fields.next(), fields.next(), fields.next())
+    else {
+        bail!("碼表回覆格式不符");
+    };
+    let elapsed_ms = elapsed.parse()?;
+    let mut reading = StopwatchReading {
+        state,
+        elapsed_ms,
+        laps: Vec::new(),
+    };
+    let mut previous = 0;
+    for (index, line) in lines.enumerate() {
+        let total_ms: u64 = line.parse()?;
+        ensure!(
+            index < 64 && total_ms >= previous && total_ms <= elapsed_ms,
+            "碼表分圈資料不符"
+        );
+        reading.laps.push(StopwatchLap {
+            lap: index + 1,
+            split_ms: total_ms - previous,
+            total_ms,
+        });
+        previous = total_ms;
+    }
+    if json {
+        println!("{}", serde_json::to_string(&reading)?);
+    } else {
+        println!("STATE\tELAPSED_MS\n{state}\t{elapsed_ms}");
+        if !reading.laps.is_empty() {
+            println!("LAP\tSPLIT_MS\tTOTAL_MS");
+            for lap in reading.laps {
+                println!("{}\t{}\t{}", lap.lap, lap.split_ms, lap.total_ms);
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn capture(request: &[u8]) -> anyhow::Result<()> {
     use anyhow::{Context, ensure};
     let mut channel =

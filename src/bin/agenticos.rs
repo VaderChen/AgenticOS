@@ -81,6 +81,8 @@ fn launch() -> Result<()> {
             #[cfg(target_os = "linux")]
             "--timer" => return open::timer(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
+            "--stopwatch" => return open::stopwatch(&args.collect::<Vec<_>>()),
+            #[cfg(target_os = "linux")]
             "--windows" => return open::windows(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
             "--terminal-directory" => {
@@ -192,6 +194,7 @@ fn launch() -> Result<()> {
                     println!("  --display-color     查閱、設定或切換色彩濾鏡");
                     println!("  --magnifier        查閱、設定或切換桌面放大鏡");
                     println!("  --timer              列出、建立、暫停、繼續或移除倒數計時器");
+                    println!("  --stopwatch --help   查看碼表、開始、暫停、繼續、分圈或歸零");
                     println!("  --windows --help     查閱視窗、設定置頂或排列位置");
                     println!("  --video --help     Vulkan 影片生成");
                 }

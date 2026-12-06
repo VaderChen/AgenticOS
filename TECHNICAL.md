@@ -685,6 +685,12 @@ Agent 可透過 `cli.host_name_search` 或 `cli.host_text_search` 搜尋指定�
 
 終端機可用 `agenticos --timer start 300 '泡茶' --json` 新增有名稱的計時器，也可用 `list`、`pause ID`、`resume ID` 或 `cancel ID`。Agent 透過 `cli.desktop_timers` 查詢相同清單。設定隨桌面保存在本機。同一次開機以 Linux 開機時計算剩餘時間，跨開機時依已保存的截止時間恢復，暫停的項目保留原剩餘時間。x64 與 ARM64 Linux Smoke 測試涵蓋原生面板、CLI、到期橫幅、服務重啟與模擬跨開機讀取。[Linux CLOCK_BOOTTIME](https://man7.org/linux/man-pages/man3/clock_gettime.3.html)
 
+### 碼表
+
+在「日期與時間」點「碼表」，或按 F6 切換頁籤。碼表可開始、暫停、繼續與歸零。計時中可記錄最多 64 圈，每圈顯示單圈與累計時間，最新一圈置頂。可用滑鼠滾輪、捲軸或 Page Up、Page Down 瀏覽。碼表在關閉視窗、鎖定螢幕及系統休眠時持續計時，重新啟動桌面服務會清除。計時採 Linux 開機時鐘，避免手動校時改變經過時間。[macOS 時鐘的碼表](https://support.apple.com/guide/clock-mac/use-a-stopwatch-apdwf3f9543b/mac)
+
+`agenticos --stopwatch status --json` 回傳狀態、經過毫秒數和依紀錄順序排列的分圈。桌面帳號也可執行 `start`、`pause`、`resume`、`lap` 或 `reset`。Agent 可透過 `cli.desktop_stopwatch` 查詢同一份狀態。
+
 ### 終端機常用命令
 
 「終端機」啟動 Linux `/bin/sh`。日常診斷使用 `ps`、`top`、`free -h`、`df -h`、`lsblk`、`ip addr`、`ss -lnt`、`lspci`、`lsusb` 等原生工具。需要分頁、結構化資料或 Agent 專用量測時，可另用 `agenticos-monitor --help`。網路與診斷套件把上游執行檔安裝到一般帳號可進入的系統目錄，以原程式接收參數並回傳結果。[BusyBox 指令手冊](https://busybox.net/BusyBox.html)

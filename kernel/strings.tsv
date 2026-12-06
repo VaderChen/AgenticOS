@@ -218,6 +218,18 @@ timer_invalid	Set a duration between one second and 24 hours.	請設定 1 秒到
 timer_full	Remove a timer before adding another.	請先移除一個計時器。	タイマーを追加するには、先に一つ削除してください。	타이머를 추가하려면 먼저 하나를 제거하세요.
 timer_state	This timer has changed.	計時器狀態已變更。	タイマーの状態が変わりました。	타이머 상태가 변경되었습니다.
 timer_io	Could not save the timer.	無法儲存計時器。	タイマーを保存できませんでした。	타이머를 저장할 수 없습니다.
+countdown_timer	Timer	倒數計時器	タイマー	타이머
+stopwatch	Stopwatch	碼表	ストップウォッチ	스톱워치
+stopwatch_start	Start	開始	開始	시작
+stopwatch_pause	Pause	暫停	一時停止	일시 정지
+stopwatch_resume	Resume	繼續	再開	계속
+stopwatch_reset	Reset	歸零	リセット	초기화
+stopwatch_lap	Record lap	記錄分圈	ラップを記録	랩 기록
+stopwatch_full	64 lap limit	已達 64 圈	上限は64ラップ	최대 64랩
+stopwatch_lap_number	Lap	圈次	ラップ	랩
+stopwatch_split	Lap time	單圈時間	ラップタイム	랩 시간
+stopwatch_total	Total	累計時間	合計時間	누적 시간
+stopwatch_empty	No laps recorded	還沒有分圈紀錄	ラップ記録がありません	랩 기록 없음
 input_method	Input method	輸入方式	入力方式	입력 방식
 voice_language	Voice language	語音辨識語言	音声認識の言語	음성 인식 언어
 follow_system	Use system language	跟隨系統語言	システム言語を使用	시스템 언어 사용
