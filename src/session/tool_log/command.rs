@@ -13,8 +13,8 @@ use std::{
     path::PathBuf,
 };
 
-const USAGE: &str = "+用法
-  agenticos --tool-log [--thread 識別碼] [--latest-question] [--name 名稱] [--state 狀態]
+const USAGE: &str = "用法
+  agenticos --tool-log [--thread 識別碼] [--latest-question | --question 訊息索引] [--name 名稱] [--state 狀態]
     [--offset 筆數] [--limit 1–250] [--json] [--data-dir 目錄]
   agenticos --tool-log --result 參照 [--thread 識別碼] [--page 頁碼] [--json] [--data-dir 目錄]
   預設查閱目前對話，最新紀錄在前。頁碼從 1 起算。
@@ -24,6 +24,7 @@ const USAGE: &str = "+用法
 struct Options {
     thread: Option<String>,
     latest: bool,
+    question: Option<usize>,
     name: Option<String>,
     state: Option<ToolOutcome>,
     offset: Option<usize>,
@@ -54,6 +55,11 @@ impl Options {
             match arg.as_str() {
                 "--thread" if options.thread.is_none() => options.thread = Some(value()?),
                 "--latest-question" if !options.latest => options.latest = true,
+                "--question" if options.question.is_none() => {
+                    let index: usize = value()?.parse().context("訊息索引須為正整數")?;
+                    ensure!(index > 0, "訊息索引從 1 起算");
+                    options.question = Some(index);
+                }
                 "--name" if options.name.is_none() => {
                     let filter = value()?;
                     ensure!(
@@ -89,6 +95,7 @@ impl Options {
         if options.result.is_some() {
             ensure!(
                 !options.latest
+                    && options.question.is_none()
                     && options.name.is_none()
                     && options.state.is_none()
                     && options.offset.is_none()
@@ -97,6 +104,7 @@ impl Options {
             );
         } else {
             ensure!(options.page.is_none(), "--page 須搭配 --result");
+            ensure!(!options.latest || options.question.is_none(), "請選擇一個提問範圍");
         }
         Ok(Some(options))
     }
@@ -138,7 +146,11 @@ fn write_list(
     thread: &str,
     options: &Options,
 ) -> Result<()> {
-    let runs = options.latest.then(|| snapshot.latest_runs(thread));
+    let runs = if let Some(message) = options.question {
+        Some(snapshot.message_runs(thread, message).context("這則訊息沒有關聯的工具執行紀錄")?)
+    } else {
+        options.latest.then(|| snapshot.latest_runs(thread))
+    };
     let offset = options.offset.unwrap_or(0);
     let limit = options.limit.unwrap_or(ROWS);
     let query = options.name.as_deref().unwrap_or("");
@@ -186,6 +198,8 @@ fn write_list(
         #[derive(Serialize)]
         struct Listing<'a> {
             thread_id: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            message_index: Option<usize>,
             offset: usize,
             limit: usize,
             total: usize,
@@ -195,6 +209,7 @@ fn write_list(
             &mut *out,
             &Listing {
                 thread_id: thread,
+                message_index: options.question,
                 offset,
                 limit,
                 total,
@@ -346,6 +361,52 @@ mod tests {
         let mut out = Vec::new();
         write_list(&mut out, snapshot, thread, &options)?;
         Ok(serde_json::from_slice(&out)?)
+    }
+
+    #[test]
+    fn message_tool_log_includes_only_the_selected_question_and_its_checkpoint() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let thread = store.desktop.current.clone();
+        let question = |content: &str| Message { role: "user".into(), content: content.into() };
+        let first = store.begin_reply(thread.clone(), question("第一次"))?;
+        store.append_observations([record(&thread,&first.run,"earlier","{}".into())])?;
+        store.finish_reply(first,"完成".into())?;
+        let stopped = store.begin_reply(thread.clone(), question("接續這題"))?;
+        store.append_observations([record(&thread,&stopped.run,"unfinished","{}".into())])?;
+        store.recover_reply()?;
+        let retry = store.begin_reply_resume(&thread,&stopped.run)?.unwrap();
+        let sample = record(&thread,&retry.run,"retry","{}".into());
+        store.checkpoint_reply_tools(&[&sample])?;
+        let snapshot = ToolLogSnapshot::read(dir.path())?;
+        let opts = |index| Options { question: Some(index), ..Default::default() };
+        let first_page = list(&snapshot,&thread,opts(2))?;
+        assert_eq!(first_page["message_index"],2);
+        assert_eq!(first_page["total"],1);
+        assert_eq!(first_page["entries"][0]["name"],"earlier");
+        let second_page = list(&snapshot,&thread,opts(3))?;
+        assert_eq!(second_page["total"],2);
+        assert_eq!(second_page["entries"][0]["name"],"retry");
+        assert_eq!(second_page["entries"][0]["checkpoint"],true);
+        assert_eq!(second_page["entries"][1]["name"],"unfinished");
+        assert!(list(&snapshot,&thread,opts(4)).is_err());
+
+        store.recover_reply()?;
+        let next = store.begin_reply_resume(&thread,&retry.run)?.unwrap();
+        store.finish_reply(next,"完成".into())?;
+        let branch = store.update(|d| {
+            d.branch_thread(&thread,2,"分支".into())?;
+            Ok(d.current.clone())
+        })?;
+        let snapshot = ToolLogSnapshot::read(dir.path())?;
+        let committed = list(&snapshot,&thread,opts(4))?;
+        assert_eq!(committed["total"],2);
+        assert_eq!(committed["entries"][0]["checkpoint"],false);
+        assert!(list(&snapshot,&branch,opts(2)).is_err());
+        for args in [["--question","0","--json"],["--question","1","--latest-question"]] {
+            assert!(Options::parse(args.into_iter().map(str::to_owned)).is_err());
+        }
+        Ok(())
     }
 
     #[test]

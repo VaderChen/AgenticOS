@@ -4,8 +4,8 @@
 
 enum { WIDTH = 960, HEIGHT = 600 };
 static uint32_t panel[WIDTH*HEIGHT], pixels[WIDTH*HEIGHT];
-static char selection[128];
-static unsigned requests, submitted;
+static char selection[128], trace_request[128];
+static unsigned requests, submitted, traces;
 
 void send_frame(char kind,const char *text) {
     if (kind == CONVERSATION_EDIT_FRAME) {
@@ -13,6 +13,10 @@ void send_frame(char kind,const char *text) {
         copy(selection,sizeof selection,text);
     }
     if (kind == 'Q') ++submitted;
+    if (kind == TOOL_LOG_FRAME) {
+        ++traces;
+        copy(trace_request,sizeof trace_request,text);
+    }
 }
 void serial_poll(void) {}
 
@@ -71,6 +75,28 @@ int main(int argc,char **argv) {
     assert(chat_branch_available() && chat_branch.hit[1].w > 0);
     assert(chat_branch.hit[1].x > SIDE);
     copy(draft,sizeof draft,"未送出的草稿");
+    on_frame(CONVERSATION_EDIT_FRAME,"trace-page\tsource\t5\t110");
+    render(NULL);
+    assert(!chat_branch.trace_hit[1].w);
+    on_frame(CONVERSATION_EDIT_FRAME,"trace-page\tsource\t6\t110");
+    for (unsigned locale = 0; locale < UI_LANGUAGE_COUNT; ++locale) {
+        desktop_set_language(locale);
+        render(NULL);
+        assert(chat_branch.trace_hit[1].w && !chat_branch.trace_hit[2].w);
+    }
+    desktop_set_language(1);
+    render(NULL);
+    tap(chat_branch.trace_hit[1]);
+    assert(traces == 1 && window_focus() == WIN_TOOL_LOG && !strncmp(trace_request,"m\t",2));
+    assert(ends_with(trace_request,"\tsource\t7\ta\t") && same(draft,"未送出的草稿"));
+    window_close(WIN_TOOL_LOG);
+    shortcut(KEY_T);
+    assert(traces == 1);
+    on_frame(CONVERSATION_EDIT_FRAME,"trace-page\tsource\t6\t111");
+    shortcut(KEY_T);
+    assert(traces == 2 && ends_with(trace_request,"\tsource\t8\ta\t"));
+    window_close(WIN_TOOL_LOG);
+    render(NULL);
     struct ControlRect selected = chat_branch.hit[1];
     tap(selected);
     assert(requests == 1 && chat_branch.pending && ends_with(selection,"\tsource\tbranch\t6:7"));
@@ -113,5 +139,5 @@ int main(int argc,char **argv) {
     assert(requests == 3);
     on_frame('@',"simple");
     assert(!chat_branch_available());
-    puts("Conversation branch buttons, shortcuts, draft, and stale replies passed.");
+    puts("訊息分支、單輪工具紀錄、按鍵、草稿與過期回覆驗證通過。");
 }

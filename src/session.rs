@@ -396,6 +396,14 @@ impl Session {
             let mut page = format!("branch-page\t{}\t{}\t{}",t.id,self.conversation_revision,u8::from(t.origin.is_some()));
             for index in &self.conversation_messages { write!(page, "\t{index}")?; }
             self.wire.send(CONVERSATION_EDIT, &page)?;
+            let traced: String = self.conversation_messages.iter()
+                .map(|index| if t.question_runs(*index).is_some() { '1' } else { '0' })
+                .collect();
+            if traced.contains('1') {
+                self.wire.send(CONVERSATION_EDIT, &format!(
+                    "trace-page\t{}\t{}\t{traced}", t.id, self.conversation_revision
+                ))?;
+            }
         }
         if end < total {
             self.wire.send(REPLY_RESUME, "")?;

@@ -40,6 +40,20 @@ pub struct BranchOrigin {
     pub message_index: usize,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+struct QuestionTrace {
+    first: usize,
+    last: usize,
+    runs: Vec<String>,
+}
+
+fn trace_runs(traces: &[QuestionTrace], message: usize) -> Option<&[String]> {
+    traces
+        .get(traces.partition_point(|trace| trace.last < message))
+        .filter(|trace| trace.first <= message && message <= trace.last)
+        .map(|trace| trace.runs.as_slice())
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct Thread {
@@ -58,6 +72,8 @@ pub struct Thread {
     unanswered_runs: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     question_attempts: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    question_traces: Vec<QuestionTrace>,
 }
 impl Thread {
     pub(crate) fn resumable_run(&self) -> Option<&str> {
@@ -88,6 +104,10 @@ impl Thread {
 
     pub(crate) fn latest_question_runs(&self) -> &[String] {
         latest_question_runs(&self.question_attempts, &self.last_saved_run)
+    }
+
+    pub(crate) fn question_runs(&self, message: usize) -> Option<&[String]> {
+        trace_runs(&self.question_traces, message)
     }
 }
 
@@ -698,6 +718,7 @@ impl Store {
         let thread = &mut self.desktop.threads[index];
         ensure!(pending.matches_thread(thread), "原提問已變更");
         let previous_len = thread.messages.len();
+        let resumed = pending.is_resume();
         let new_title = thread.title.is_empty();
         if new_title {
             thread.title = pending.question.content.chars().take(28).collect();
@@ -709,7 +730,7 @@ impl Store {
         } else {
             Vec::new()
         };
-        let mut attempts = if pending.is_resume() {
+        let mut attempts = if resumed {
             thread.question_attempts().to_vec()
         } else {
             Vec::new()
@@ -717,7 +738,7 @@ impl Store {
         attempts.push(pending.run.clone());
         let previous_attempts = std::mem::replace(&mut thread.question_attempts, attempts);
         let previous_unanswered = std::mem::replace(&mut thread.unanswered_runs, next_unanswered);
-        if !pending.is_resume() {
+        if !resumed {
             thread.messages.push(pending.question);
         }
         if let Some(content) = pending.instruction {
@@ -730,6 +751,20 @@ impl Store {
                 content: answer,
             });
         }
+        // 接續和補充指示使用同一段訊息範圍。舊存檔從已知的最後一則提問開始關聯。
+        let previous_trace = if resumed
+            && thread.question_traces.last().is_some_and(|trace| trace.last == previous_len)
+        {
+            thread.question_traces.pop()
+        } else {
+            None
+        };
+        let first = previous_trace.as_ref().map_or(previous_len + usize::from(!resumed), |trace| trace.first);
+        thread.question_traces.push(QuestionTrace {
+            first,
+            last: thread.messages.len(),
+            runs: thread.question_attempts.clone(),
+        });
         let checkpoint = match replace_desktop(&self.dir, &mut self.desktop) {
             Ok(checkpoint) => checkpoint,
             Err(error) => {
@@ -738,6 +773,8 @@ impl Store {
                 thread.last_saved_run = previous_run;
                 thread.unanswered_runs = previous_unanswered;
                 thread.question_attempts = previous_attempts;
+                thread.question_traces.pop();
+                thread.question_traces.extend(previous_trace);
                 if new_title {
                     thread.title.clear();
                 }
@@ -845,6 +882,7 @@ mod tests {
         assert_eq!(store.desktop.active()?.title, "");
         assert!(store.desktop.active()?.messages.is_empty());
         assert!(store.desktop.active()?.last_saved_run.is_none());
+        assert!(store.desktop.active()?.question_runs(1).is_none());
         assert!(dir.path().join(PENDING_REPLY).is_file());
         fs::remove_dir(&path)?;
         fs::rename(preserved, &path)?;
@@ -859,6 +897,9 @@ mod tests {
         assert_eq!(thread.messages.len(), 4);
         assert_eq!(thread.messages[3].role, "assistant");
         assert_eq!(thread.messages[3].content, "第二個回答");
+        assert_eq!(thread.question_runs(1),thread.question_runs(2));
+        assert_eq!(thread.question_runs(3),thread.question_runs(4));
+        assert_ne!(thread.question_runs(1),thread.question_runs(3));
         assert!(!dir.path().join(PENDING_REPLY).exists());
         Ok(())
     }
@@ -949,11 +990,15 @@ mod tests {
         assert_eq!(store.desktop.active()?.messages[1].content,"請增加中文摘要");
         assert_eq!(store.desktop.observations[0].run,pending.run);
         let resumed = store.begin_reply_resume(&thread,&pending.run)?.unwrap();
+        let runs = [pending.run,resumed.run.clone()];
         store.finish_reply(resumed,"已完成".into())?;
         drop(store);
         let store = Store::open(dir.path())?;
         assert_eq!(store.desktop.active()?.messages.iter().map(|msg| msg.content.as_str()).collect::<Vec<_>>(),
                    ["原提問","請增加中文摘要","已完成"]);
+        for index in 1..=3 {
+            assert_eq!(store.desktop.active()?.question_runs(index),Some(runs.as_slice()));
+        }
         Ok(())
     }
 

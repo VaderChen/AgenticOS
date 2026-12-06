@@ -137,7 +137,7 @@ fn desktop_tools() -> Vec<Tool> {
         ),
         make(
             "list_tool_results",
-            "List previous tool results in the current saved conversation, newest first. Supply an exact tool name, a full tool ID such as cli.ip_route, or an empty string for all tools. Start with cursor 0 for the entire conversation or latest:0 for all attempts of its latest saved user question. Use next_cursor for more rows and result_ref with read_tool_result for the original data. A not_dispatched call never ran. An outcome_unknown call may have run. Temporary conversations have no saved results.",
+            "List previous tool results in the current saved conversation, newest first. Supply an exact tool name, a full tool ID such as cli.ip_route, or an empty string for all tools. Start with cursor 0 for the entire conversation, latest:0 for the latest saved question, or question:MESSAGE_INDEX:0 for a specified saved message (indices start at 1). Use next_cursor for more rows and result_ref with read_tool_result for the original data. A not_dispatched call never ran. An outcome_unknown call may have run. Temporary conversations have no saved results.",
             &["tool", "cursor"],
         ),
         make(
@@ -1071,19 +1071,22 @@ impl<'a> Agent<'a> {
     }
 
     fn tool_history(&self, tool: &str, cursor: &str) -> Result<Value> {
-        let latest = cursor.strip_prefix("latest:");
-        let skip = latest.unwrap_or(cursor).parse::<usize>()?;
+        let (scope, offset) = cursor.rsplit_once(':').unwrap_or(("", cursor));
+        let skip = offset.parse::<usize>()?;
         if self.temporary.is_some() {
             return Ok(json!({"entries": [], "next_cursor": null}));
         }
-        let runs = latest.map(|_| {
-            self.store
-                .desktop
-                .active()
-                .ok()
-                .filter(|thread| thread.id == self.thread)
-                .map_or(&[][..], |thread| thread.latest_question_runs())
-        });
+        let thread = self.store.desktop.active().ok().filter(|thread| thread.id == self.thread);
+        let runs = match scope {
+            "" => None,
+            "latest" => Some(thread.map_or(&[][..], |thread| thread.latest_question_runs())),
+            _ => {
+                let message = scope.strip_prefix("question:").context("工具紀錄查詢範圍無效")?;
+                let message = message.parse::<usize>().context("訊息索引須為正整數")?;
+                Some(thread.and_then(|thread| thread.question_runs(message))
+                    .context("這則訊息沒有關聯的工具執行紀錄")?)
+            }
+        };
         let tool = tool.trim();
         let qualified = retrieval::qualified(tool);
         let mut records = self
@@ -1129,8 +1132,8 @@ impl<'a> Agent<'a> {
             })
             .collect();
         let next = records.next().map(|_| {
-            let prefix = if latest.is_some() { "latest:" } else { "" };
-            format!("{prefix}{}", skip + entries.len())
+            let offset = skip + entries.len();
+            if scope.is_empty() { offset.to_string() } else { format!("{scope}:{offset}") }
         });
         Ok(json!({"entries": entries, "next_cursor": next}))
     }
@@ -2538,6 +2541,12 @@ mod tests {
         assert_eq!(tail["entries"].as_array().unwrap().len(), 2);
         assert_eq!(tail["entries"][1]["result_ref"], format!("history:{}:call-0", first.run));
         assert!(tail["next_cursor"].is_null());
+        let message_page = agent.tool_history("cli.nproc", "question:3:0")?;
+        assert_eq!(message_page["entries"], first_page["entries"]);
+        assert_eq!(message_page["next_cursor"], "question:3:12");
+        assert_eq!(agent.tool_history("cli.nproc", "question:3:12")?["entries"], tail["entries"]);
+        assert_eq!(agent.tool_history("cli.nproc", "question:2:0")?["entries"].as_array().unwrap().len(),1);
+        assert!(agent.tool_history("", "question:0:0").is_err());
         assert_eq!(agent.tool_history("cli.nproc", "12")?["entries"].as_array().unwrap().len(), 3);
         assert!(agent.tool_history("", "latest:invalid").is_err());
         let temporary = agent.temporary(Instant::now() + std::time::Duration::from_secs(5));

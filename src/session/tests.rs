@@ -956,6 +956,36 @@ fn tool_activity_scopes_the_latest_question_and_its_saved_attempts() -> Result<(
     store.finish_reply(quiet, "完成".into())?;
     assert_eq!(request(&store, scoped, 0, &active, "a", ""), format!("q\t{scoped}\t0\t0\n"));
     assert!(request(&store, all, 0, &active, "a", "").contains("\tprobe_retry\t"));
+    let by_message = |index, start, state, name| {
+        super::tool_log::page(&store.desktop,
+            &format!("m\t{all}\t{start}\t{active}\t{index}\t{state}\t{name}"))
+            .unwrap()
+    };
+    let first = by_message(1,0,"a","");
+    assert!(first.starts_with(&format!("m\t{all}\t0\t1\nr\tcli\tearlier\t")));
+    assert_eq!(by_message(2,0,"a",""),by_message(3,0,"a",""));
+    assert!(by_message(3,48,"a","probe").contains("\tprobe_00\t"));
+    assert!(by_message(3,0,"f","probe").contains("\tprobe_retry\t"));
+    assert_eq!(by_message(4,0,"a",""),format!("m\t{all}\t0\t0\n"));
+    assert_eq!(by_message(200,0,"a",""),format!("m\t{all}\t0\t0\n"));
+    assert!(super::tool_log::page(&store.desktop,
+        &format!("m\t{scoped}\t0\t{active}\t1\ta\t")).is_none());
+
+    let (host, mut guest) = UnixStream::pair()?;
+    guest.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut session = Session::new(store,Api::new()?,Wire::new(host)?,Box::new(Speech(SpeechLog::default())));
+    session.native_provider = true;
+    session.open_thread_through(Some(3))?;
+    let mut traced = false;
+    for _ in 0..8 {
+        let Frame(kind, text) = crate::wire::read_frame(&mut guest)?;
+        if kind == CONVERSATION_EDIT && text.starts_with("trace-page\t") {
+            assert_eq!(text,format!("trace-page\t{active}\t1\t111"));
+            traced = true;
+            break;
+        }
+    }
+    assert!(traced);
     Ok(())
 }
 

@@ -3,6 +3,7 @@
 #include "../linux/tool-log.c"
 #include "../linux/font.h"
 #include "../linux/keyboard.h"
+#include "../linux/shell-menu.h"
 #include <assert.h>
 #include <stdlib.h>
 
@@ -85,7 +86,8 @@ int main(int argc, char **argv) {
   on_frame('C',"first-conversation");
   assert(!linux_surface_tap(LOG_BUTTON_X+10,LOG_BUTTON_Y+10,WIDTH,height));
   on_frame('@',"advanced");
-  assert(linux_surface_tap(LOG_BUTTON_X+10,LOG_BUTTON_Y+10,WIDTH,height));
+  struct DockWorkspace workspace = shell_dock_workspace(WIDTH,height);
+  assert(linux_surface_tap(workspace.x+LOG_BUTTON_X+10,workspace.y+LOG_BUTTON_Y+10,WIDTH,height));
   assert(window_focus() == WIN_TOOL_LOG && log_view.waiting && !log_view.total);
   unsigned first = log_view.nonce;
   assert((first & (TOOL_LOG_TIMING|TOOL_LOG_REFERENCES)) == (TOOL_LOG_TIMING|TOOL_LOG_REFERENCES));
@@ -243,6 +245,19 @@ int main(int argc, char **argv) {
   assert(tool_log_key(KEY_ENTER,true,false,client_w,client_h));
   assert(!filter.latest && !(log_view.nonce & TOOL_LOG_LATEST_QUESTION));
   page_wire(log_view.nonce,0,60,true,true,"q\t");
+  tool_log_open_message(7);
+  unsigned message_nonce = log_view.nonce;
+  assert(filter.message == 7 && !filter.latest && log_view.waiting);
+  page_wire(message_nonce,0,60,true,true,"q\t");
+  page_wire(message_nonce+1,0,60,true,true,"m\t");
+  assert(log_view.waiting && !log_view.loaded);
+  page_wire(message_nonce,0,2,true,true,"m\t");
+  assert(filter.question_scope && log_view.total == 2 && log_view.loaded);
+  save_picture(getenv("AOS_TOOL_LOG_MESSAGE_SCREENSHOT"));
+  tap_body(latest.x+4,latest.y+4);
+  assert(!filter.message && !filter.latest && log_view.waiting);
+  page_wire(log_view.nonce,0,60,true,true,"q\t");
+  assert(log_view.total == 60);
   tap_body(latest.x+4,latest.y+4);
   assert(filter.latest);
   unsigned stale = log_view.nonce;
@@ -259,6 +274,6 @@ int main(int argc, char **argv) {
   assert(!tool_log_editor());
   on_frame('@',"simple");
   assert(!window_get(WIN_TOOL_LOG)->open && !log_view.loaded);
-  puts("工具名稱與狀態篩選、延遲查詢、當頁複製、舊版相容、過期回覆及私密結果驗證通過。");
+  puts("工具紀錄的名稱、狀態與訊息範圍、當頁複製、舊版及私密結果驗證通過。");
   puts("最近提問可用觸控與鍵盤切換，重新載入同一對話時保留範圍，切換對話時重設。");
 }

@@ -64,6 +64,8 @@ tool_log_result_private	Credential Vault records show tool status and duration o
 tool_log_result_error	This result could not load.	無法載入這筆工具結果。	このツールの結果を読み込めませんでした。	이 도구 결과를 불러오지 못했습니다.
 tool_log_filter_name	Find by tool name	搜尋工具名稱	ツール名で検索	도구 이름 검색
 tool_log_latest_question	Latest question	最近提問	直近の質問	최근 질문
+tool_log_message_action	Tool activity	工具紀錄	ツール履歴	도구 기록
+tool_log_message_scope	Message %zu	訊息 %zu	メッセージ %zu	메시지 %zu
 tool_log_no_matches	No tool activity matches these filters.	找不到符合條件的工具紀錄。	条件に一致するツール履歴はありません。	조건에 맞는 도구 실행 기록이 없습니다.
 tool_log_result_copy	Copy page	複製當頁	ページをコピー	페이지 복사
 tool_log_result_copied	Page copied	已複製當頁	ページをコピーしました	페이지를 복사했습니다

@@ -136,15 +136,28 @@ pub(super) fn page(desktop: &Desktop, request: &str) -> Option<String> {
     if let Some(tail) = request.strip_prefix("d\t") {
         return result_page(desktop, tail);
     }
+    let scoped_request = request.strip_prefix("m\t");
+    let request = scoped_request.unwrap_or(request);
     let (nonce, tail) = request.split_once('\t')?;
     let (start, thread) = tail.split_once('\t')?;
     let nonce = nonce.parse::<u32>().ok()?;
     let timings = nonce & TIMED_LOG_NONCE != 0;
     let references = timings && nonce & LOG_REFERENCES != 0;
     let question_scope = references && nonce & QUESTION_SCOPE != 0;
+    let message_scope = scoped_request.is_some();
+    if message_scope && (!question_scope || nonce & LATEST_QUESTION != 0) {
+        return None;
+    }
     let start = start.parse::<usize>().ok()?;
     // 舊版服務把附加欄位視為對話識別的一部分，回傳原格式的空白頁。
-    let (thread, prefix, state, query) = if let Some((thread, tail)) = thread.split_once('\t') {
+    let (thread, prefix, message, state, query) = if let Some((thread, tail)) = thread.split_once('\t') {
+        let (message, tail) = if message_scope {
+            let (message, tail) = tail.split_once('\t')?;
+            let message = message.parse::<usize>().ok().filter(|index| *index > 0)?;
+            (Some(message), tail)
+        } else {
+            (None, tail)
+        };
         let (state, query) = tail.split_once('\t')?;
         let state = match state {
             "a" => None,
@@ -157,20 +170,22 @@ pub(super) fn page(desktop: &Desktop, request: &str) -> Option<String> {
             return None;
         }
         // 只向宣告支援的桌面回傳提問範圍協定。
-        let prefix = if question_scope { "q\t" } else { "f\t" };
-        (thread, prefix, state, query.trim().to_ascii_lowercase())
+        let prefix = if message_scope { "m\t" } else if question_scope { "q\t" } else { "f\t" };
+        (thread, prefix, message, state, query.trim().to_ascii_lowercase())
     } else {
-        (thread, "", None, String::new())
+        if message_scope { return None; }
+        (thread, "", None, None, String::new())
     };
     if !desktop.advanced_home || thread != desktop.current {
         return Some(format!("{prefix}{nonce}\t{start}\t0\n"));
     }
-    let runs = (question_scope && !prefix.is_empty() && nonce & LATEST_QUESTION != 0).then(|| {
-        desktop
-            .active()
-            .ok()
-            .map_or(&[][..], |t| t.latest_question_runs())
-    });
+    let runs = if let Some(message) = message {
+        Some(desktop.active().ok().and_then(|thread| thread.question_runs(message)).unwrap_or_default())
+    } else if question_scope && !prefix.is_empty() && nonce & LATEST_QUESTION != 0 {
+        Some(desktop.active().ok().map_or(&[][..], |thread| thread.latest_question_runs()))
+    } else {
+        None
+    };
     let mut rows = String::new();
     let mut total = 0;
     for (index, record) in desktop

@@ -231,11 +231,12 @@ static struct {
     bool waiting, failed;
 } chat_export;
 static struct {
-    struct ControlRect hit[HISTORY];
+    struct ControlRect hit[HISTORY], trace_hit[HISTORY];
     size_t index[HISTORY];
     unsigned revision, pending;
     uint64_t sent;
     bool origin;
+    bool trace[HISTORY];
 } chat_branch;
 #endif
 static char resume_run[37];
@@ -1644,6 +1645,8 @@ static void draw_history(int left, int top, int right, int bottom) {
     bool branch_links = chat_branch_available();
     const char *branch_title = tr(T_chat_branch_action);
     int branch_width = branch_links ? text_width(branch_title)+27 : 0;
+    const char *trace_title = tr(T_tool_log_message_action);
+    int trace_width = branch_links ? text_width(trace_title)+27 : 0;
 #endif
     int total = 0;
     for (int i = 0; i < count; i++) {
@@ -1687,6 +1690,12 @@ static void draw_history(int left, int top, int right, int bottom) {
                 chat_branch.hit[i] = (struct ControlRect){x,y,branch_width,ROLE_HEIGHT};
                 linux_icon(IC_BRANCH,x+3,y+2,16,DIM,0);
                 label(x+23,y,branch_title,DIM,1,x+branch_width);
+                int trace_x = user ? x-8-trace_width : x+branch_width+8;
+                if (chat_branch.trace[i] && trace_x >= left && trace_x+trace_width <= right) {
+                    chat_branch.trace_hit[i] = (struct ControlRect){trace_x,y,trace_width,ROLE_HEIGHT};
+                    linux_icon(IC_CONSOLE,trace_x+3,y+2,16,DIM,0);
+                    label(trace_x+23,y,trace_title,DIM,1,trace_x+trace_width);
+                }
             }
 #endif
             if (user)
@@ -1959,6 +1968,17 @@ static void thread_options_frame(const char *text) {
                                  same(result,"missing") ? T_chat_search_missing : T_thread_save_failed;
 }
 static void chat_edit_frame(const char *text) {
+    if (!strncmp(text,"trace-page\t",11)) {
+        char id[sizeof active];
+        unsigned revision;
+        int used = 0;
+        if (sscanf(text+11,"%23[^\t]\t%u\t%n",id,&revision,&used) != 2 || !used ||
+            !same(id,active) || !revision || revision != chat_branch.revision) return;
+        const char *flags = text+11+used;
+        if (strlen(flags) != (size_t)count || strspn(flags,"01") != (size_t)count) return;
+        for (int i=0; i<count; ++i) chat_branch.trace[i] = flags[i] == '1';
+        return;
+    }
     if (!strncmp(text,"branch-page\t",12)) {
         char id[sizeof active];
         unsigned revision, origin;
@@ -1975,6 +1995,7 @@ static void chat_edit_frame(const char *text) {
         }
         if (*rest) return;
         memset(chat_branch.hit,0,sizeof chat_branch.hit);
+        memset(chat_branch.trace,0,sizeof chat_branch.trace);
         memcpy(chat_branch.index,indices,sizeof indices);
         chat_branch.revision = revision;
         chat_branch.origin = origin;
@@ -2002,6 +2023,7 @@ static void draw(void) {
     desktop_bar_height = fullscreen ? 0 : LINUX_STATUS_HEIGHT;
     input_caret_frame();
     memset(chat_branch.hit,0,sizeof chat_branch.hit);
+    memset(chat_branch.trace_hit,0,sizeof chat_branch.trace_hit);
     activity_begin(hal.millis());
     begin_edges();
     layer=NULL;layer_count=layer_rgba=0;
@@ -2910,9 +2932,15 @@ void on_mouse(int dx, int dy, bool pressed) {
             chat_branch_request(0);
             return;
         }
-        for (int i = 0; i < count; ++i) if (control_contains(chat_branch.hit[i],mx,my)) {
-            chat_branch_request(chat_branch.index[i]);
-            return;
+        for (int i = 0; i < count; ++i) {
+            if (control_contains(chat_branch.trace_hit[i],mx,my)) {
+                tool_log_open_message(chat_branch.index[i]);
+                return;
+            }
+            if (control_contains(chat_branch.hit[i],mx,my)) {
+                chat_branch_request(chat_branch.index[i]);
+                return;
+            }
         }
     }
     if (chat_history_page && desktop_conversation_search_allowed() && mx >= end - RESUME_WIDTH && mx < end &&
@@ -3083,6 +3111,12 @@ void on_key(unsigned scan, bool down) {
     if (scan==KEY_F10 && (shortcut_modifiers & (4u|8u)) && !(shortcut_modifiers & (1u|2u|16u|32u)) &&
         !shifts && home_visible() && !shell_menu_active() && !screenshot_selecting()) {
         if (down) home_toggle_menu();
+        return;
+    }
+    if (desktop_conversation_search_allowed() && (shortcut_modifiers & (4u|8u)) && shifts &&
+        !(shortcut_modifiers & (1u|2u|16u|32u)) && scan == KEY_T) {
+        if (down && count && chat_branch_available() && chat_branch.trace[count-1])
+            tool_log_open_message(chat_branch.index[count-1]);
         return;
     }
     if (desktop_conversation_search_allowed() && (shortcut_modifiers & (4u|8u)) && shifts &&

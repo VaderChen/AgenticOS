@@ -30,6 +30,7 @@ static struct {
   char draft[DESKTOP_EDIT_BYTES], query[DESKTOP_EDIT_BYTES];
   char thread[24];
   uint64_t due;
+  size_t message;
   enum { PROBE, FILTERABLE, LEGACY } protocol;
   unsigned mode;
   int focused;
@@ -63,7 +64,8 @@ static struct {
 static unsigned last_nonce;
 
 static int header_shift(void) { return filter.protocol == FILTERABLE ? FILTER_HEIGHT : 0; }
-static int list_top(void) { return LIST_TOP+header_shift(); }
+static int table_top(void) { return header_shift()+(filter.message ? 0 : 36); }
+static int list_top(void) { return table_top()+LIST_TOP-36; }
 static struct ListView layout(int w, int h) {
   return list_view((struct ControlRect){12,list_top(),w-42,h-list_top()-12},ROW_HEIGHT);
 }
@@ -90,6 +92,9 @@ static void request(size_t first) {
   char message[DESKTOP_EDIT_BYTES+96];
   if (filter.protocol == LEGACY)
     snprintf(message,sizeof message,"%u\t%zu\t%s",log_view.nonce,first,thread);
+  else if (filter.message)
+    snprintf(message,sizeof message,"m\t%u\t%zu\t%s\t%zu\t%c\t%s",log_view.nonce,first,thread,
+             filter.message,filters[filter.mode].code,filter.query);
   else
     snprintf(message,sizeof message,"%u\t%zu\t%s\t%c\t%s",log_view.nonce,first,thread,
              filters[filter.mode].code,filter.query);
@@ -104,8 +109,22 @@ bool tool_log_button_hit(int x, int y) {
   if (!control_contains(bounds,x,y)) return false;
   bool already_open = window_get(WIN_TOOL_LOG)->open;
   window_open(WIN_TOOL_LOG);
+  if (filter.message) {
+    tool_log_clear();
+    already_open = false;
+  }
   if (!already_open) tool_log_sync();
   return true;
+}
+void tool_log_open_message(size_t index) {
+  const char *thread = desktop_thread_id();
+  if (!index || !*thread) return;
+  tool_log_clear();
+  snprintf(filter.thread,sizeof filter.thread,"%s",thread);
+  filter.message = index;
+  window_open(WIN_TOOL_LOG);
+  request(0);
+  desktop_invalidate();
 }
 void tool_log_hide_result(void) {
   filter.editing = false;
@@ -198,7 +217,8 @@ static void select_filter(unsigned mode) {
 
 static void toggle_latest(void) {
   end_filter_input();
-  filter.latest = !filter.latest;
+  if (filter.message) filter.message = 0;
+  else filter.latest = !filter.latest;
   filter.due = 0;
   reset_list();
   request(0);
@@ -273,7 +293,9 @@ static void result_frame(const char *text) {
 void tool_log_frame(const char *text) {
   if (text[0] == 'd' && text[1] == '\t') { result_frame(text+2); return; }
   if (!log_view.waiting) return;
-  bool question_scope = text[0] == 'q' && text[1] == '\t';
+  bool message_scope = text[0] == 'm' && text[1] == '\t';
+  if (message_scope != (filter.message != 0)) return;
+  bool question_scope = message_scope || (text[0] == 'q' && text[1] == '\t');
   bool filtered = question_scope || (text[0] == 'f' && text[1] == '\t');
   if (filtered) text += 2;
   if ((filter.protocol == FILTERABLE && !filtered) || (filter.protocol == LEGACY && filtered)) return;
@@ -487,12 +509,20 @@ static void draw_filters(int w) {
   input_draw_line(field.x+35,field.y+8,right,filter.draft,tr(T_tool_log_filter_name),focused);
   if (filter.question_scope) {
     struct ControlRect scope = latest_button(w);
+    bool scoped = filter.latest || filter.message;
     if (filter.focused == FILTER_COUNT && window_focus() == WIN_TOOL_LOG) {
       rounded(scope.x,scope.y,scope.w,scope.h,CONTROL_RADIUS,ACCENT);
-      control_row(scope.x+2,scope.y+2,scope.w-4,scope.h-4,filter.latest);
-    } else control_row(scope.x,scope.y,scope.w,scope.h,filter.latest);
-    row_label(scope.x+4,scope.y,scope.w-8,scope.h,tr(T_tool_log_latest_question),
-              filter.latest ? ACCENT : INK,1,true);
+      control_row(scope.x+2,scope.y+2,scope.w-4,scope.h-4,scoped);
+    } else control_row(scope.x,scope.y,scope.w,scope.h,scoped);
+    if (filter.message) {
+      char title[64];
+      snprintf(title,sizeof title,tr(T_tool_log_message_scope),filter.message);
+      row_label(scope.x+5,scope.y,scope.w-34,scope.h,title,ACCENT,1,true);
+      linux_icon(IC_CLOSE,scope.x+scope.w-25,scope.y+9,16,ACCENT,0);
+    } else {
+      row_label(scope.x+4,scope.y,scope.w-8,scope.h,tr(T_tool_log_latest_question),
+                scoped ? ACCENT : INK,1,true);
+    }
   }
   for (unsigned index = 0; index < FILTER_COUNT; ++index) {
     struct ControlRect r = filter_button(w,index);
@@ -513,7 +543,7 @@ void tool_log_draw(int w, int h) {
   int offset = header_shift();
   if (offset) draw_filters(w);
   const char *running = desktop_running_tools();
-  if (*running) {
+  if (*running && !filter.message) {
     linux_activity(16,9+offset,ACCENT);
     char status[232];
     snprintf(status,sizeof status,"%s · %s",tr(T_tools_running),running);
@@ -521,11 +551,12 @@ void tool_log_draw(int w, int h) {
   }
   int duration_x = w-151;
   int state_x = duration_x-154;
-  control_card(10,36+offset,w-20,h-44-offset);
-  row_label(22,40+offset,state_x-28,28,tr(T_tool_log_name),DIM,1,false);
-  row_label(state_x,40+offset,duration_x-state_x-8,28,tr(T_tool_log_state),DIM,1,false);
-  row_label(duration_x,40+offset,w-duration_x-55,28,tr(T_tool_log_duration),DIM,1,true);
-  rect(18,69+offset,w-36,1,LINE);
+  int table_y = table_top();
+  control_card(10,table_y,w-20,h-8-table_y);
+  row_label(22,table_y+4,state_x-28,28,tr(T_tool_log_name),DIM,1,false);
+  row_label(state_x,table_y+4,duration_x-state_x-8,28,tr(T_tool_log_state),DIM,1,false);
+  row_label(duration_x,table_y+4,w-duration_x-55,28,tr(T_tool_log_duration),DIM,1,true);
+  rect(18,table_y+33,w-36,1,LINE);
 
   size_t end = log_view.top + (size_t)list.rows;
   if (end > log_view.total) end = log_view.total;
@@ -539,7 +570,8 @@ void tool_log_draw(int w, int h) {
     row_label(22,top,w-44,36,tr(T_tool_log_timeout),DIM,1,false);
     button(22,top+39,142,tr(T_hardware_refresh),false);
   } else if (!log_view.total) {
-    unsigned caption = filter.mode || filter.latest || *filter.query ? T_tool_log_no_matches : T_tool_log_empty;
+    unsigned caption = filter.mode || filter.latest || filter.message || *filter.query ?
+        T_tool_log_no_matches : T_tool_log_empty;
     row_label(22,top,w-44,40,tr(caption),DIM,1,false);
   } else if (!missing) {
     for (size_t index = log_view.top; index < end; ++index) {

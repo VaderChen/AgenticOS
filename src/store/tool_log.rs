@@ -1,7 +1,7 @@
 //! 讀取執行中的服務所提交的工具紀錄，沿用現有存檔與檢查點。
 use super::{
-    Observation, PENDING_REPLY, REPLY_TOOL_PROGRESS, journal_name, latest_question_runs,
-    null_default, observations_fit_journal, valid_checkpoint,
+    Observation, PENDING_REPLY, QuestionTrace, REPLY_TOOL_PROGRESS, journal_name, latest_question_runs,
+    null_default, observations_fit_journal, trace_runs, valid_checkpoint,
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, de::DeserializeOwned};
@@ -20,6 +20,7 @@ struct ThreadScope {
     id: String,
     last_saved_run: Option<String>,
     question_attempts: Vec<String>,
+    question_traces: Vec<QuestionTrace>,
 }
 
 #[derive(Deserialize)]
@@ -154,6 +155,20 @@ impl ToolLogSnapshot {
 
     pub(crate) fn has_thread(&self, id: &str) -> bool {
         self.threads.iter().any(|thread| thread.id == id)
+    }
+
+    pub(crate) fn message_runs(&self, id: &str, message: usize) -> Option<Vec<&str>> {
+        let thread = self.threads.iter().find(|thread| thread.id == id)?;
+        let mut runs: Vec<_> = trace_runs(&thread.question_traces, message)?
+            .iter().map(String::as_str).collect();
+        if let Some(reply) = &self.pending_reply
+            && reply.thread == id
+            && reply.resumes.as_deref().is_some_and(|previous| runs.contains(&previous))
+            && !runs.contains(&reply.run.as_str())
+        {
+            runs.push(&reply.run);
+        }
+        Some(runs)
     }
 
     pub(crate) fn latest_runs(&self, id: &str) -> Vec<&str> {
