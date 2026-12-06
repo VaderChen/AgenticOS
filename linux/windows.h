@@ -39,7 +39,7 @@ struct Window {
   bool open, minimized, pinned;
 };
 struct ControlRect;
-enum { WINDOWS_REPLY_LIMIT = 1024 };
+enum { WINDOWS_REPLY_LIMIT = 2048 };
 void windows_size(int width, int height);
 int windows_width(void);
 int windows_height(void);

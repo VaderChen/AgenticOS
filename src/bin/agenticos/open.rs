@@ -403,7 +403,8 @@ struct WindowGeometry<'a> {
 
 pub(super) fn windows(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
-    const USAGE: &str = "用法  agenticos --windows list [--json]\n      agenticos --windows pin|unpin 視窗ID\n      agenticos --windows geometry 視窗ID [--json]\n      agenticos --windows tile 視窗ID 位置 [--json]\n      agenticos --windows split columns|rows 百分比 [--json]\n  位置可用 left、right、top-left、top-right、bottom-left、bottom-right、maximized、floating。";
+    const USAGE: &str = "用法  agenticos --windows list [--all] [--json]\n      agenticos --windows pin|unpin 視窗ID\n      agenticos --windows geometry 視窗ID [--json]\n      agenticos --windows tile 視窗ID 位置 [--json]\n      agenticos --windows split columns|rows 百分比 [--json]\n  加上 --all 可列出設定與對話框。\n  位置可用 left、right、top-left、top-right、bottom-left、bottom-right、maximized、floating。";
+    const REPLY_LIMIT: usize = 2048;
     if matches!(args, [help] if help == "--help") {
         println!("{USAGE}");
         return Ok(());
@@ -417,6 +418,7 @@ pub(super) fn windows(args: &[String]) -> anyhow::Result<()> {
     let request = match command {
         [] if !json => "list".into(),
         [op] if op == "list" => "list".into(),
+        [op, flag] if op == "list" && flag == "--all" => "list-all".into(),
         [op, id] if op == "geometry" || (!json && matches!(op.as_str(), "pin" | "unpin")) => {
             ensure!(valid(id), "視窗 ID 格式不符");
             format!("{op}\t{id}")
@@ -439,8 +441,11 @@ pub(super) fn windows(args: &[String]) -> anyhow::Result<()> {
     channel.read_exact(&mut status).context("桌面未回報視窗狀態")?;
     ensure!(status[0] == 0, "桌面已鎖定或未提供視窗管理服務");
     let mut body = String::new();
-    channel.take(1025).read_to_string(&mut body)?;
-    ensure!(body.len() <= 1024 && body.ends_with('\n'), "視窗回覆未完整");
+    channel.take((REPLY_LIMIT + 1) as u64).read_to_string(&mut body)?;
+    ensure!(
+        body.len() <= REPLY_LIMIT && body.ends_with('\n'),
+        "視窗回覆未完整"
+    );
     let mut lines = body.lines();
     match lines.next() {
         Some(line) if line.starts_with("g\t") => {
@@ -495,6 +500,7 @@ pub(super) fn windows(args: &[String]) -> anyhow::Result<()> {
         ) else {
             bail!("視窗欄位格式不符");
         };
+        ensure!(valid(id), "視窗 ID 格式不符");
         rows.push(WindowReading {
             id,
             pinned: bit(pinned)?,
@@ -505,7 +511,12 @@ pub(super) fn windows(args: &[String]) -> anyhow::Result<()> {
     if json {
         println!("{}", serde_json::to_string(&rows)?);
     } else if rows.is_empty() {
-        println!("目前沒有可置頂的視窗");
+        let message = if request == "list-all" {
+            "目前沒有開啟的視窗"
+        } else {
+            "目前沒有可置頂的視窗"
+        };
+        println!("{message}");
     } else {
         println!("視窗 ID\t置頂\t最小化\t作用中");
         let label = |value| if value { "是" } else { "否" };

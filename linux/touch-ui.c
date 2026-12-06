@@ -90,7 +90,6 @@ static struct {
   unsigned group;
   int parent, folder_edge, width, height;
 } context;
-static bool context_active(void);
 static void open_terminal_font_menu(int x,int y,int w,int h);
 static void clipboard_action(bool paste);
 enum { CONTEXT_WIDTH = 156, CONTEXT_ROW = 34, CONTEXT_PAD = 5,
@@ -909,7 +908,7 @@ static void window_content(enum WinId id, int w, int h) {
   if (id == WIN_DOCK) { shell_dock_settings_draw(w,h); return; }
   if (id == WIN_SCREENSHOT) { screenshot_draw(w,h); return; }
   if (id == WIN_COLOR_METER) { color_meter_draw(w,h); return; }
-  if (id == WIN_FILES) { files_draw(w,h,context.folder && context_active()); return; }
+  if (id == WIN_FILES) { files_draw(w,h,context.folder && linux_context_menu_active()); return; }
   if (id == WIN_VIDEO) { video_view_draw(w,h); return; }
   if (id == WIN_MEDIA) { media_view_draw(w,h); return; }
   if (id == WIN_FILE_PICKER) { file_picker_draw(w,h); return; }
@@ -1552,6 +1551,26 @@ static void open_terminal_font_menu(int x,int y,int w,int h) {
   input_caret_reset();
   desktop_invalidate();
 }
+static void open_window_title_menu(enum WinId id) {
+  if (file_picker_belongs_to(id)) {
+    window_open(WIN_FILE_PICKER);
+    id = WIN_FILE_PICKER;
+  }
+  const struct Window *p = window_get(id);
+  shell_menu_close();
+  files_drag_cancel();
+  terminal_scroll_cancel();
+  keyboard_hide();
+  memset(&context,0,sizeof context);
+  context.title = true;
+  context.target = id;
+  context.width = windows_width();
+  context.height = windows_height();
+  context.open = context_layout(&context.root,p->x+14,p->y+35);
+  if (context.open) context.root.selected = 0;
+  input_caret_reset();
+  desktop_invalidate();
+}
 static bool context_enabled(const struct ContextPanel *panel, int row) {
   if (row < 0 || row >= context_rows(panel)) return false;
   if (context.terminal_font) return terminal_font_can((enum TerminalFontAction)row);
@@ -1577,7 +1596,7 @@ static bool context_enabled(const struct ContextPanel *panel, int row) {
     return terminal_can_use_directory() && (row == 2 || terminal_can_open_tab());
   return row == 0 ? clipboard_can_copy(context.target) : clipboard_has_text();
 }
-static bool context_active(void) {
+bool linux_context_menu_active(void) {
   return context.open && window_focus() == context.target;
 }
 static struct ContextPanel *context_panel_at(int x, int y) {
@@ -1651,7 +1670,7 @@ static void context_draw_panel(const struct ContextPanel *panel) {
   scroll_bar_draw(context_bar(panel),&panel->scroll);
 }
 static void context_draw(void) {
-  if (!context_active()) return;
+  if (!linux_context_menu_active()) return;
   linux_protect_retained_regions();
   context_draw_panel(&context.root);
   if (context.group) context_draw_panel(&context.child);
@@ -1721,7 +1740,7 @@ static void context_activate(struct ContextPanel *panel, int row) {
   desktop_invalidate();
 }
 static bool context_tap(int x, int y) {
-  if (!context_active()) { context.open = false; return false; }
+  if (!linux_context_menu_active()) { context.open = false; return false; }
   struct ContextPanel *panel = context_panel_at(x,y);
   if (panel) {
     size_t first = (size_t)panel->first;
@@ -1741,7 +1760,8 @@ static bool context_tap(int x, int y) {
   return false;
 }
 static bool context_key(unsigned key, bool down) {
-  if (!context_active()) { context.open = false; return false; }
+  if (!linux_context_menu_active()) { context.open = false; return false; }
+  if (context.title && (key == KEY_LEFT_SHIFT || key == KEY_RIGHT_SHIFT)) return true;
   if (context.folder) {
     if (key == KEY_LEFT_CTRL || key == KEY_RIGHT_CTRL || key == KEY_LEFT_SUPER || key == KEY_RIGHT_SUPER)
       return true;
@@ -1778,7 +1798,7 @@ static bool context_key(unsigned key, bool down) {
   if (key == KEY_ENTER || key == KEY_KP_ENTER) {
     if (down) {
       context_activate(panel,panel->selected);
-      if (windows_adjusting()) panel_activation_key = key;
+      if (!linux_context_menu_active() || windows_adjusting()) panel_activation_key = key;
     }
     return true;
   }
@@ -1797,6 +1817,7 @@ static bool context_key(unsigned key, bool down) {
   if (down) {
     context.open = false;
     desktop_invalidate();
+    if (key == KEY_ESCAPE) panel_activation_key = key;
   }
   return key == KEY_ESCAPE;
 }
@@ -1845,7 +1866,7 @@ static bool desktop_toolbar_tap(int x,int y) {
 }
 bool linux_control_hints_blocked(int x,int y,int w,int h) {
   if (window_fullscreen_id() != WIN_NONE) return windows_switcher_active();
-  return shell_menu_active() || context_active() || windows_switcher_active() ||
+  return shell_menu_active() || linux_context_menu_active() || windows_switcher_active() ||
          windows_adjusting() || windows_splitting() ||
          notification_banner_contains(x,y,w) ||
          (keyboard_shown && y >= h-KEYBOARD_HEIGHT-KEYBOARD_BAR_HEIGHT) ||
@@ -1853,7 +1874,7 @@ bool linux_control_hints_blocked(int x,int y,int w,int h) {
 }
 static bool browser_drag_allowed(void) {
   return window_focus() == WIN_BROWSER && !windows_switcher_active() && !windows_adjusting() &&
-         !windows_splitting() && !shell_menu_active() && !context_active() && !power_waiting() &&
+         !windows_splitting() && !shell_menu_active() && !linux_context_menu_active() && !power_waiting() &&
          !screen_guard_active() && !screenshot_selecting() && !color_meter_selecting();
 }
 bool linux_browser_drag(int x,int y,bool down) {
@@ -1875,7 +1896,7 @@ bool linux_window_motion(int x, int y, bool down, int w, int h) {
   if (shell_menu_active()) return shell_menu_motion(x,y,down,h);
   const struct Window *dock = window_get(WIN_DOCK);
   if (shell_dock_settings_motion(x-dock->x-2,down && window_focus() == WIN_DOCK,dock->w-4)) return true;
-  if (context_active()) {
+  if (linux_context_menu_active()) {
     struct ContextPanel *panel = context.group ? &context.child : &context.root;
     if (panel->scroll.dragging) {
       size_t first = (size_t)panel->first;
@@ -1976,7 +1997,7 @@ void linux_window_scroll_hover(int x, int y) {
     return;
   }
   if (shell_menu_hover(x,y,windows_height())) return;
-  if (context_active()) {
+  if (linux_context_menu_active()) {
     struct ContextPanel *hit = context_panel_at(x,y);
     struct ContextPanel *panels[] = {&context.root,&context.child};
     for (int i = 0; i < (context.group ? 2 : 1); ++i) {
@@ -2034,7 +2055,7 @@ void linux_window_scroll(int x, int y, int lines) {
   }
   if (windows_adjusting()) return;
   if (shell_menu_scroll(x,y,lines,windows_height())) return;
-  if (context_active()) {
+  if (linux_context_menu_active()) {
     struct ContextPanel *panel = context_panel_at(x,y);
     if (panel) {
       struct ScrollBar bar = context_bar(panel);
@@ -2251,7 +2272,7 @@ void linux_surface_draw(int w, int h) {
   }
   windows_draw(window_content);
   if (!desktop_simple())
-    shell_draw_dock(w,h,!shell_menu_active() && !context_active() && !windows_switcher_active() &&
+    shell_draw_dock(w,h,!shell_menu_active() && !linux_context_menu_active() && !windows_switcher_active() &&
                     !windows_adjusting() && !windows_splitting() && !keyboard_shown);
   notification_banner_draw(w);
   if (windows_switcher_active()) {
@@ -2485,6 +2506,17 @@ bool linux_surface_key(unsigned key, bool down) {
       context.open = false;
       shell_menu_close();
       windows_switcher_open(!ctrl,shift);
+    }
+    return true;
+  }
+  if (key == KEY_F10 && shift && !ctrl && !command && !alt && window_focus() != WIN_NONE &&
+      window_fullscreen_id() == WIN_NONE && !desktop_mode_menu() && !screenshot_selecting()) {
+    if (down) {
+      if (linux_context_menu_active() && context.title) {
+        context.open = false;
+        desktop_invalidate();
+      } else open_window_title_menu(window_focus());
+      panel_activation_key = key;
     }
     return true;
   }
@@ -2985,7 +3017,7 @@ void linux_status_poll(void) {
   app_view_poll();
   static uint64_t next;
   uint64_t t = hal.millis();
-  if (context_active()) {
+  if (linux_context_menu_active()) {
     bool redraw = scroll_bar_tick(&context.root.scroll,t);
     if (context.group && scroll_bar_tick(&context.child.scroll,t)) redraw = true;
     if (redraw) desktop_invalidate();

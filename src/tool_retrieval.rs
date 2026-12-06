@@ -195,7 +195,7 @@ fn aliases(name: &str) -> &'static str {
             "計時器 倒數計時 倒數還有多久 剩餘計時 幾個倒數 倒數時間 timer timers countdown countdowns remaining countdown time タイマー カウントダウン 타이머 카운트다운"
         }
         "desktop_windows" => {
-            "視窗清單 視窗置頂 永遠置頂 哪些視窗置頂 視窗最小化 作用中視窗 桌面視窗 pinned windows always on top active window minimized window ウィンドウ最前面 常に手前 열린 창 항상 위"
+            "視窗清單 開啟的對話框 已開啟的設定視窗 列出所有視窗 視窗置頂 永遠置頂 哪些視窗置頂 視窗最小化 作用中視窗 桌面視窗 open dialog settings windows pinned windows always on top active window minimized window ウィンドウ最前面 常に手前 열린 창 항상 위"
         }
         "screen_idle" => {
             "閒置熄屏 螢幕閒置 螢幕逾時 自動鎖定 關閉螢幕等待時間 idle screen timeout lock screen display power タイムアウト 유휴 화면"
@@ -257,7 +257,7 @@ fn aliases(name: &str) -> &'static str {
             "路徑剩餘空間 路徑可用空間 指定路徑容量 路徑索引節點 一般使用者可用空間 保留區塊 可用檔案節點 statvfs unprivileged reserved blocks available inodes for path"
         }
         "system_load" => "平均負載 系統負載 load averages uptime",
-        "boot_status" => "開機耗時 開機多久 開機進桌面 開機至桌面 冷啟動速度 桌面啟動時間 桌面首幀 開機動畫時序 運作時間 核心清醒時間 休眠多久 boot time boot timing startup first frame bootstatus uptime suspend Vulkan 起動時間 가동 시간",
+        "boot_status" => "開機耗時 開機多久 開機進桌面 開機至桌面 冷啟動速度 桌面啟動時間 桌面首幀 開機動畫時序 運作時間 核心清醒時間 休眠多久 boot time timing first frame bootstatus uptime suspend Vulkan 起動時間 가동 시간|desktop startup|system startup|startup time",
         "clock_status" => {
             "時鐘同步 校時狀態 網路校時 時鐘偏移 時間誤差 時鐘飄移 時鐘漂移 時鐘來源 系統時間不準 clock synchronization clock drift clock offset NTP time sync clocksource adjtimex sta_unsync time_error 時刻同期 시간동기화"
         }
@@ -414,6 +414,16 @@ fn description_matches(terms: &str, keywords: &BTreeSet<&str>) -> usize {
         .count()
 }
 
+fn contains_phrase(query: &str, phrase: &str) -> bool {
+    query.match_indices(phrase).any(|(start, _)| {
+        let bytes = query.as_bytes();
+        (start == 0 || !bytes[start - 1].is_ascii_alphanumeric())
+            && bytes
+                .get(start + phrase.len())
+                .is_none_or(|byte| !byte.is_ascii_alphanumeric())
+    })
+}
+
 pub(super) fn search<'a>(
     tools: impl IntoIterator<Item = &'a Tool>,
     query: &str,
@@ -484,7 +494,9 @@ pub(super) fn search<'a>(
         }
         spans.clear();
         matched_ascii.clear();
-        for alias in aliases(&t.name).split_whitespace() {
+        // 詞組用「|」區隔，保留完整語意。只計一次最具體的詞組命中。
+        let mut entries = aliases(&t.name).split('|');
+        for alias in entries.next().unwrap_or_default().split_whitespace() {
             if alias.is_ascii() {
                 // 重複列出的英文別名只計一次，避免一般術語蓋過具體用途。
                 if (words.contains(alias) || names.contains(alias))
@@ -509,6 +521,13 @@ pub(super) fn search<'a>(
                     longest_alias = longest_alias.max(alias.chars().count());
                 }
             }
+        }
+        if let Some(phrase) = entries
+            .filter(|phrase| contains_phrase(&q, phrase))
+            .max_by_key(|phrase| phrase.len())
+        {
+            score += 10 * phrase.split_ascii_whitespace().count();
+            longest_alias = longest_alias.max(phrase.len());
         }
         score += 10 * spans.len();
         let description_matches = if keywords.is_empty() {
@@ -882,6 +901,7 @@ mod tests {
                 "total minor and major page faults since startup",
                 "process_status",
             ),
+            ("how long did desktop startup take", "boot_status"),
             ("這個 PID 的每秒缺頁率", "pidstat"),
             ("sample the page fault rate for this PID", "pidstat"),
             ("disk latency by major:minor device number", "disk_latency"),
@@ -960,8 +980,10 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn pinned_window_queries_find_desktop_windows() {
+    fn window_inventory_queries_find_desktop_windows() {
         for query in [
+            "列出所有視窗，包括開啟的對話框",
+            "list open dialog and settings windows",
             "現在有哪些視窗置頂",
             "which window is always on top",
             "ウィンドウ最前面",

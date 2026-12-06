@@ -84,7 +84,7 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "desktop_windows",
-        "Read the open AgenticOS application windows that can be pinned. Returns stable window IDs and whether each is pinned on top, minimized, or active. Requires an unlocked Linux desktop. Takes no arguments.",
+        "List all open AgenticOS desktop windows, including system settings and dialogs. Returns stable window IDs and whether each is pinned on top, minimized, or active. Requires an unlocked Linux desktop. Takes no arguments.",
         &[],
     ),
     (
@@ -1580,7 +1580,7 @@ pub(super) fn run_with_stop(
         #[cfg(target_os = "linux")]
         "desktop_windows" => {
             let (mut command, _) = crate::desktop_account::command()?;
-            command.args(["--windows", "list", "--json"]);
+            command.args(["--windows", "list", "--all", "--json"]);
             let (status, reply) = crate::process::bounded_output(&mut command, &[], stop, 4096, until)?;
             ensure!(status.success(), "目前無法取得桌面視窗清單");
             return serde_json::from_slice(&reply).context("桌面視窗清單格式不符");

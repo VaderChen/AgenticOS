@@ -134,11 +134,13 @@ P10 可用實體音量鍵調整喇叭音量。按鍵時會短暫顯示音量條�
 
 對視窗標題列按右鍵，可移動、縮放、最大化或還原、最小化與關閉。鍵盤按 Alt+F7 移動、Alt+F8 縮放。方向鍵每次調整 16 個桌面像素，按住 Shift 可逐像素微調。縮放時每個軸的第一個方向鍵會選擇該軸的邊，再用同軸的方向鍵調整。外框和尺寸提示會更新，按 Enter 才提交位置或尺寸，按 Esc 或點一下畫面可取消。貼齊或最大化的視窗以還原尺寸預覽，提交後才改為浮動視窗。[GNOME 視窗移動與縮放快捷鍵](https://help.gnome.org/gnome-help/shell-windows-states.html)
 
-點終端機、檔案管理員、活動監視器等應用程式視窗標題列上的圖釘，即可切換「永遠置頂」。也可按右鍵打開標題列選單，或按 Ctrl+Super+T，Super 為 Windows 鍵或 Command。置頂時圖釘會變藍，視窗切換器也會加上圖示。鍵盤焦點可切換至其他視窗。多個置頂視窗重疊時，最近操作的置頂視窗在最上方。檔案選擇器與系統對話框仍可顯示在置頂視窗上方。最小化後還原會保留設定，關閉視窗後清除。[Microsoft Windows PowerToys 永遠置頂](https://learn.microsoft.com/en-us/windows/powertoys/always-on-top)
+按 Shift+F10 可開啟目前原生視窗的標題列選單。用上下方向鍵選擇、Enter 執行，或按 Esc 關閉。選到「排列視窗」時，可按右方向鍵開啟子選單。此快捷鍵沿用標題列右鍵選單的操作，F10 仍可開啟系統選單。[Windows 鍵盤快捷鍵](https://support.microsoft.com/en-us/accessibility/windows/keyboard-shortcuts-in-windows)
 
-從桌面帳號執行 `agenticos --windows list` 可取得已開啟且可置頂的視窗 ID，`list --json` 會附上 `pinned`、`minimized` 和 `active` 狀態。用 `agenticos --windows pin terminal` 或 `agenticos --windows unpin terminal` 可直接操作指定視窗。Agent 可使用唯讀工具 `cli.desktop_windows` 查詢相同狀態。
+點終端機、檔案管理員、活動監視器等應用程式視窗標題列上的圖釘，即可切換「永遠置頂」。也可從標題列選單操作，或按 Ctrl+Super+T，Super 為 Windows 鍵或 Command。置頂時圖釘會變藍，視窗切換器也會加上圖示。鍵盤焦點可切換至其他視窗。多個置頂視窗重疊時，最近操作的置頂視窗在最上方。檔案選擇器與系統對話框仍可顯示在置頂視窗上方。最小化後還原會保留設定，關閉視窗後清除。[Microsoft Windows PowerToys 永遠置頂](https://learn.microsoft.com/en-us/windows/powertoys/always-on-top)
 
-`agenticos --windows geometry terminal --json` 可取得視窗目前的位置、寬高和排列方式。執行 `agenticos --windows tile terminal top-left` 可將終端機貼齊左上角。支援左右半部、四角、最大化及還原浮動。CLI 調整指定視窗時，鍵盤焦點維持在原視窗。
+從桌面帳號執行 `agenticos --windows list` 可取得已開啟且可置頂的視窗 ID。執行 `agenticos --windows list --all --json` 可查到所有開啟的原生視窗，包括設定與對話框，並取得 `pinned`、`minimized` 和 `active` 狀態。Agent 可透過 `cli.desktop_windows` 唯讀查詢同一份完整清單。用 `agenticos --windows pin terminal` 或 `agenticos --windows unpin terminal` 可操作可置頂的視窗。
+
+`agenticos --windows geometry settings --json` 可取得已開啟的系統設定視窗的位置、寬高和排列方式。執行 `agenticos --windows tile terminal top-left` 可將終端機貼齊左上角。支援左右半部、四角、最大化及還原浮動。CLI 調整指定視窗時，鍵盤焦點維持在原視窗。
 
 `agenticos --windows split columns 60 --json` 可將左右欄的分隔線移至可用工作區的 60% 位置，`rows` 則調整上下列。回傳的 `position` 是調整後在桌面工作區座標中的邏輯像素，實際位置會受視窗最小尺寸限制。
 

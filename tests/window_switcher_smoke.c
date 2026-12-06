@@ -5,6 +5,7 @@
 #include "../linux/shell-menu.c"
 #include "../linux/desktop-open.h"
 #include "../linux/font.h"
+#include "../linux/quick-launch.h"
 #include <assert.h>
 #include <poll.h>
 #include <unistd.h>
@@ -791,7 +792,7 @@ static void verify_pinned_windows(void) {
   char reply[WINDOWS_REPLY_LIMIT];
   assert(windows_request("pin\tterminal",reply,sizeof reply));
   assert(strstr(reply,"terminal\t1\t0\t0\n") && window_focus() == WIN_CONSOLE);
-  assert(windows_request("pin\tfile-picker",reply,sizeof reply) && !strcmp(reply,"E\tunknown\n"));
+  assert(windows_request("pin\tfile-picker",reply,sizeof reply) && !strcmp(reply,"E\tclosed\n"));
   window_close(WIN_TERMINAL);
   assert(windows_request("unpin\tterminal",reply,sizeof reply) && !strcmp(reply,"E\tclosed\n"));
   window_open(WIN_TERMINAL);
@@ -800,8 +801,80 @@ static void verify_pinned_windows(void) {
   window_close(WIN_CONSOLE);
 }
 
+static void title_menu_shortcut(void) {
+  on_key(KEY_LEFT_SHIFT,true);
+  key(KEY_F10);
+  on_key(KEY_LEFT_SHIFT,false);
+}
+
+static void verify_window_inventory_and_title_menu(void) {
+  char reply[WINDOWS_REPLY_LIMIT], request[64], row[64];
+  for (enum WinId id = 0; id < WIN_COUNT; ++id) {
+    window_open(id);
+    const struct Window *p = window_get(id);
+    const char *name = window_specs[id].key;
+    assert(name && window_focus() == id);
+    for (enum WinId older = 0; older < id; ++older)
+      assert(strcmp(name,window_specs[older].key));
+    snprintf(row,sizeof row,"\n%s\t0\t0\t1\n",name);
+    assert(windows_request("list-all",reply,sizeof reply) && strstr(reply,row));
+    assert(windows_request("list",reply,sizeof reply) && (strstr(reply,row) != NULL) == window_specs[id].pinnable);
+    snprintf(request,sizeof request,"geometry\t%s",name);
+    snprintf(row,sizeof row,"g\t%s\tfloating\t%d\t%d\t%d\t%d\n",name,p->x,p->y,p->w,p->h);
+    assert(windows_request(request,reply,sizeof reply) && !strcmp(reply,row));
+
+    title_menu_shortcut();
+    assert(linux_context_menu_active() && !shell_menu_active());
+    assert(window_focus() == id);
+    on_key(KEY_ESCAPE,true);
+    on_key(KEY_ESCAPE,true);
+    on_key(KEY_ESCAPE,false);
+    assert(p->open && !linux_context_menu_active());
+    window_close(id);
+  }
+
+  /* 驗證桌面回覆可容納所有視窗，同時保留單一鍵盤焦點。 */
+  for (enum WinId id = 0; id < WIN_COUNT; ++id) windows[id].open = true;
+  assert(windows_request("list-all",reply,sizeof reply));
+  unsigned lines = 0;
+  for (const char *p = reply; *p; ++p) lines += *p == '\n';
+  assert(lines == WIN_COUNT+1);
+  for (enum WinId id = 0; id < WIN_COUNT; ++id) windows[id].open = false;
+
+  window_open(WIN_SETTINGS);
+  assert(windows_request("pin\tsettings",reply,sizeof reply) && !strcmp(reply,"E\tunavailable\n"));
+  title_menu_shortcut();
+  title_menu_shortcut();
+  assert(!linux_context_menu_active());
+  title_menu_shortcut();
+  key(KEY_DOWN);
+  key(KEY_DOWN);
+  key(KEY_DOWN);
+  key(KEY_ENTER);
+  assert(window_get(WIN_SETTINGS)->minimized);
+  window_close(WIN_SETTINGS);
+
+  quick_launch_open();
+  desktop_select_input(2);
+  key(KEY_1);
+  char reading[128], after[128];
+  desktop_input_preview(reading,sizeof reading);
+  assert(*reading);
+  title_menu_shortcut();
+  key(KEY_DOWN);
+  key(KEY_ENTER);
+  assert(windows_adjusting() && adjust.resize && adjust.window == WIN_QUICK_LAUNCH);
+  key(KEY_ESCAPE);
+  desktop_input_preview(after,sizeof after);
+  assert(!strcmp(reading,after) && window_get(WIN_QUICK_LAUNCH)->open);
+  window_close(WIN_QUICK_LAUNCH);
+  desktop_select_input(0);
+  puts("所有原生視窗的 ID、幾何資訊與鍵盤標題選單均已驗證。");
+}
+
 static void verify_windows_ipc(bool divider) {
   window_open(WIN_TERMINAL);
+  window_open(WIN_SETTINGS);
   enum WinId other = divider ? WIN_TIME : WIN_CONSOLE;
   if (divider) window_open(WIN_BROWSER);
   window_open(other);
@@ -837,6 +910,7 @@ int main(int argc,char **argv) {
     puts("視窗配置、視窗置頂、焦點與終端機通道驗證通過。");
     return 0;
   }
+  verify_window_inventory_and_title_menu();
   verify_show_desktop();
   verify_snap();
   verify_workspace_fit();

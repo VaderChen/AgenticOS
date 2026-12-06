@@ -3223,7 +3223,7 @@ void on_key(unsigned scan, bool down) {
     if (shift) {
         if (down && !(shifts & shift)) {
             shift_tap = !shifts && !shortcut_modifiers && !*deleting_id && input_active &&
-                        !windows_adjusting() && !shell_menu_active();
+                        !windows_adjusting() && !shell_menu_active() && !linux_context_menu_active();
             shifts |= shift;
         } else if (!down) {
             bool toggle = shift_tap && shifts == shift && input_active;
@@ -3262,7 +3262,7 @@ void on_key(unsigned scan, bool down) {
             chat_branch_request(scan == KEY_B ? chat_branch.index[count-1] : 0);
         return;
     }
-    if (down && !windows_adjusting() && !shell_menu_active() &&
+    if (down && !windows_adjusting() && !shell_menu_active() && !linux_context_menu_active() &&
         (window_focus() == WIN_QUICK_LAUNCH || window_focus() == WIN_CLIPBOARD_HISTORY ||
                  (window_focus() == WIN_TEXT_EDITOR && text_editor_find_focused()) ||
                  (window_focus() == WIN_WIFI && linux_network_name_editor()) ||

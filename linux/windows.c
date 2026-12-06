@@ -37,16 +37,23 @@ static struct Window windows[WIN_COUNT];
 static enum WinId order[WIN_COUNT], drag = WIN_NONE, fullscreen = WIN_NONE;
 static enum WinId visual_order[WIN_COUNT];
 static bool layers_dirty = true;
-static const char *const window_keys[WIN_COUNT] = {
-  [WIN_APPS]="apps", [WIN_BROWSER]="browser", [WIN_CONSOLE]="console",
-  [WIN_CONTENT]="app", [WIN_FILES]="files", [WIN_HARDWARE]="hardware",
-  [WIN_MEDIA]="media", [WIN_MONITOR]="monitor", [WIN_PLANS]="plans",
-  [WIN_TERMINAL]="terminal", [WIN_TEXT_EDITOR]="text-editor", [WIN_TIME]="clock",
-  [WIN_TOOL_LOG]="tool-log", [WIN_USAGE]="usage", [WIN_VIDEO]="video",
-  [WIN_CHARACTERS]="characters",
-  [WIN_CALCULATOR]="calculator",
-  [WIN_COLOR_METER]="color-meter",
-  [WIN_GIT_STATUS]="git-status",
+static const struct { const char *key; bool pinnable; } window_specs[WIN_COUNT] = {
+  [WIN_WIFI]={"wifi",false}, [WIN_POWER]={"battery",false}, [WIN_TIME]={"clock",true},
+  [WIN_APPS]={"apps",true}, [WIN_CONSOLE]={"console",true}, [WIN_INPUT]={"input",false},
+  [WIN_VOICE]={"voice",false}, [WIN_LANGUAGE]={"language",false}, [WIN_ACCOUNT]={"account",false},
+  [WIN_USAGE]={"usage",true}, [WIN_SETTINGS]={"settings",false}, [WIN_ABOUT]={"about",false},
+  [WIN_CONTENT]={"app",true}, [WIN_PLANS]={"plans",true}, [WIN_TERMINAL]={"terminal",true},
+  [WIN_BROWSER]={"browser",true}, [WIN_MONITOR]={"monitor",true}, [WIN_VOLUME]={"volume",false},
+  [WIN_DISPLAY]={"display",false}, [WIN_HARDWARE]={"hardware",true}, [WIN_BLUETOOTH]={"bluetooth",false},
+  [WIN_INSTALL]={"installer",false}, [WIN_OTA]={"software-update",false}, [WIN_PROVIDER]={"ai-provider",false},
+  [WIN_DEVELOPMENT]={"development",false}, [WIN_POWER_ACTIONS]={"power-actions",false}, [WIN_VAULT]={"vault",false},
+  [WIN_FILES]={"files",true}, [WIN_TOOL_LOG]={"tool-log",true}, [WIN_SCREENSHOT]={"screenshot",false},
+  [WIN_VIDEO]={"video",true}, [WIN_FILE_PICKER]={"file-picker",false}, [WIN_APP_REVIEW]={"app-review",false},
+  [WIN_TEXT_EDITOR]={"text-editor",true}, [WIN_MEDIA]={"media",true}, [WIN_QUICK_LAUNCH]={"quick-launch",false},
+  [WIN_NOTIFICATIONS]={"notifications",false}, [WIN_CLIPBOARD_HISTORY]={"clipboard-history",false},
+  [WIN_THREAD_OPTIONS]={"thread-options",false}, [WIN_DOCK]={"dock-settings",false},
+  [WIN_REPLY_QUESTION]={"reply-question",false}, [WIN_CHARACTERS]={"characters",true},
+  [WIN_CALCULATOR]={"calculator",true}, [WIN_COLOR_METER]={"color-meter",true}, [WIN_GIT_STATUS]={"git-status",true},
 };
 static const char *const placement_keys[WINDOW_PLACEMENTS] = {
   [WINDOW_FLOATING]="floating", [WINDOW_LEFT]="left", [WINDOW_RIGHT]="right",
@@ -419,7 +426,7 @@ enum WinId window_focus_excluding(enum WinId excluded) {
 enum WinId window_focus(void) { return window_focus_excluding(WIN_NONE); }
 
 bool window_can_pin(enum WinId id) {
-  return (unsigned)id < WIN_COUNT && window_keys[id] && windows[id].open;
+  return (unsigned)id < WIN_COUNT && window_specs[id].pinnable && windows[id].open;
 }
 
 static bool window_set_pinned(enum WinId id,bool pinned) {
@@ -446,7 +453,7 @@ static const enum WinId *window_layers(void) {
     for (int tier = 0; tier < 3; ++tier) {
       for (int i = 0; i < WIN_COUNT; ++i) {
         enum WinId id = order[i];
-        bool dialog = !window_keys[id] && (id == focus || id == WIN_FILE_PICKER || id == WIN_INSTALL);
+        bool dialog = !window_specs[id].pinnable && (id == focus || id == WIN_FILE_PICKER || id == WIN_INSTALL);
         int layer = dialog ? 2 : windows[id].pinned ? 1 : 0;
         if (layer == tier) visual_order[next++] = id;
       }
@@ -458,6 +465,7 @@ static const enum WinId *window_layers(void) {
 
 size_t windows_request(const char *request,char *reply,size_t capacity) {
   if (!strncmp(request,"split\t",6)) return split_request(request+6,reply,capacity);
+  bool all = !strcmp(request,"list-all");
   const char *error = NULL;
   const char *args = strchr(request,'\t');
   if (args) {
@@ -465,15 +473,18 @@ size_t windows_request(const char *request,char *reply,size_t capacity) {
     size_t key_length = tile ? (size_t)(tile-key) : strlen(key);
     size_t op_length = (size_t)(args-request);
     enum WinId id = WIN_NONE;
-    for (int i = 0; i < WIN_COUNT; ++i)
-      if (window_keys[i] && strlen(window_keys[i]) == key_length && !memcmp(window_keys[i],key,key_length)) {
+    for (int i = 0; i < WIN_COUNT; ++i) {
+      const char *candidate = window_specs[i].key;
+      if (candidate && strlen(candidate) == key_length && !memcmp(candidate,key,key_length)) {
         id = (enum WinId)i;
         break;
       }
+    }
+    bool geometry = !tile && op_length == 8 && !memcmp(request,"geometry",8);
     if (id == WIN_NONE) error = "unknown";
-    else if (!window_can_pin(id)) error = "closed";
-    else if ((!tile && op_length == 8 && !memcmp(request,"geometry",8)) ||
-             (tile && op_length == 4 && !memcmp(request,"tile",4))) {
+    else if (!windows[id].open) error = "closed";
+    else if (!geometry && !window_can_pin(id)) error = "unavailable";
+    else if (geometry || (tile && op_length == 4 && !memcmp(request,"tile",4))) {
       if (tile) {
         enum WindowPlacement placement = WINDOW_PLACEMENTS;
         for (int i = 0; i < WINDOW_PLACEMENTS; ++i)
@@ -485,7 +496,7 @@ size_t windows_request(const char *request,char *reply,size_t capacity) {
       if (!error) {
         const struct Window *p = &windows[id];
         int written = snprintf(reply,capacity,"g\t%s\t%s\t%d\t%d\t%d\t%d\n",
-                               window_keys[id],placement_keys[p->placement],p->x,p->y,p->w,p->h);
+                               window_specs[id].key,placement_keys[p->placement],p->x,p->y,p->w,p->h);
         return written > 0 && (size_t)written < capacity ? (size_t)written : 0;
       }
     } else if (!tile && op_length == 3 && !memcmp(request,"pin",3)) {
@@ -493,7 +504,7 @@ size_t windows_request(const char *request,char *reply,size_t capacity) {
     } else if (!tile && op_length == 5 && !memcmp(request,"unpin",5)) {
       if (!window_set_pinned(id,false)) error = "unavailable";
     } else error = "unknown";
-  } else if (strcmp(request,"list")) error = "unknown";
+  } else if (!all && strcmp(request,"list")) error = "unknown";
   int written = error ? snprintf(reply,capacity,"E\t%s\n",error) : snprintf(reply,capacity,"v1\n");
   if (written < 0 || (size_t)written >= capacity) return 0;
   size_t length = (size_t)written;
@@ -501,10 +512,10 @@ size_t windows_request(const char *request,char *reply,size_t capacity) {
   enum WinId focus = window_focus();
   for (int i = WIN_COUNT-1; i >= 0; --i) {
     enum WinId id = order[i];
-    if (!window_can_pin(id)) continue;
+    if (!windows[id].open || !window_specs[id].key || (!all && !window_can_pin(id))) continue;
     const struct Window *p = &windows[id];
     written = snprintf(reply+length,capacity-length,"%s\t%d\t%d\t%d\n",
-                       window_keys[id],p->pinned,p->minimized,id == focus);
+                       window_specs[id].key,p->pinned,p->minimized,id == focus);
     if (written < 0 || (size_t)written >= capacity-length) return 0;
     length += (size_t)written;
   }
