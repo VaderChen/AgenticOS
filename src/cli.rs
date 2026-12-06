@@ -67,6 +67,11 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
         &[],
     ),
     (
+        "desktop_windows",
+        "Read the open AgenticOS application windows that can be pinned. Returns stable window IDs and whether each is pinned on top, minimized, or active. Requires an unlocked Linux desktop. Takes no arguments.",
+        &[],
+    ),
+    (
         "process_identity",
         "Read a visible Linux PID's real, effective, saved and filesystem UID/GID, supplementary groups, kernel capability masks, NoNewPrivs, and seccomp mode and filter count when reported. Supply a positive decimal PID. Includes process start ticks to distinguish reused PIDs. Null means Linux did not expose the field.",
         &["pid"],
@@ -662,7 +667,7 @@ fn platform_program(name: &str) -> Option<&str> {
         "resolve_host" if linux => Some("getent"),
         "resolve_host" => cfg!(target_os = "macos").then_some("dscacheutil"),
         "host_name_search" | "host_text_search" | "desktop_display" | "terminal_directory"
-        | "notification_mode" | "screen_idle" | "desktop_timers" => linux.then_some(name),
+        | "notification_mode" | "screen_idle" | "desktop_timers" | "desktop_windows" => linux.then_some(name),
         "dns_query" => linux.then_some("dig"),
         "process_threads"
         | "process_namespaces"
@@ -1395,6 +1400,14 @@ pub(super) fn run_with_stop(
             let (status, reply) = crate::process::bounded_output(&mut command, &[], stop, 4096, until)?;
             ensure!(status.success(), "目前無法取得桌面的計時器");
             return serde_json::from_slice(&reply).context("計時器回覆格式不符");
+        }
+        #[cfg(target_os = "linux")]
+        "desktop_windows" => {
+            let (mut command, _) = crate::desktop_account::command()?;
+            command.args(["--windows", "list", "--json"]);
+            let (status, reply) = crate::process::bounded_output(&mut command, &[], stop, 4096, until)?;
+            ensure!(status.success(), "目前無法取得桌面視窗清單");
+            return serde_json::from_slice(&reply).context("桌面視窗清單格式不符");
         }
         #[cfg(target_os = "linux")]
         "screen_idle" => {

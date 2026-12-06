@@ -162,6 +162,9 @@ fn aliases(name: &str) -> &'static str {
         "desktop_timers" => {
             "計時器 倒數計時 倒數還有多久 剩餘計時 幾個倒數 倒數時間 timer timers countdown countdowns remaining countdown time タイマー カウントダウン 타이머 카운트다운"
         }
+        "desktop_windows" => {
+            "視窗清單 視窗置頂 永遠置頂 哪些視窗置頂 視窗最小化 作用中視窗 桌面視窗 pinned windows always on top active window minimized window ウィンドウ最前面 常に手前 열린 창 항상 위"
+        }
         "screen_idle" => {
             "閒置熄屏 螢幕閒置 螢幕逾時 自動鎖定 關閉螢幕等待時間 idle screen timeout lock screen display power タイムアウト 유휴 화면"
         }
@@ -820,6 +823,24 @@ mod tests {
             "cli.desktop_timers",
         ] {
             assert_eq!(search(&catalog, query, 1, |_| true)[0].name(), "desktop_timers", "{query}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pinned_window_queries_find_desktop_windows() {
+        for query in [
+            "現在有哪些視窗置頂",
+            "which window is always on top",
+            "ウィンドウ最前面",
+            "항상 위 창",
+            "cli.desktop_windows",
+        ] {
+            assert_eq!(
+                search(super::super::cli::tools(), query, 1, |_| true).first().map(|tool| tool.name()),
+                Some("desktop_windows"),
+                "{query}"
+            );
         }
     }
 

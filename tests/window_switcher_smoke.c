@@ -1,10 +1,13 @@
 /* 從原生桌面事件驗證視窗焦點、最小化還原及觸控切換。 */
+#define _GNU_SOURCE
 #undef NDEBUG
 #include "../linux/windows.c"
 #include "../linux/shell-menu.c"
+#include "../linux/desktop-open.h"
 #include "../linux/font.h"
 #include <assert.h>
 #include <poll.h>
+#include <unistd.h>
 
 enum { WIDTH = 960, HEIGHT = 600, BODY = HEIGHT-LINUX_STATUS_HEIGHT };
 static uint32_t canvas[WIDTH*HEIGHT], pixels[WIDTH*HEIGHT];
@@ -65,6 +68,10 @@ static void adjust_shortcut(unsigned scan) {
 
 static void verify_keyboard_adjustment(void) {
   window_open(WIN_TERMINAL);
+  struct DockWorkspace area = shell_dock_workspace(WIDTH,BODY);
+  set_window_bounds(&windows[WIN_TERMINAL],(struct RectBounds){
+    area.x+46,area.y+50,area.x+566,area.y+395
+  });
   const struct Window *terminal = window_get(WIN_TERMINAL);
   struct Window original = *terminal;
   adjust_shortcut(KEY_F7);
@@ -143,16 +150,18 @@ static void verify_keyboard_adjustment(void) {
 
 static void verify_snap(void) {
   window_open(WIN_TERMINAL);
+  struct DockWorkspace area = shell_dock_workspace(WIDTH,BODY);
+  int half_width = area.w/2-6;
   const struct Window *left = window_get(WIN_TERMINAL);
   struct Window original = *left;
   grab_title(left,true);
   pointer(1,220,true,true);
   assert(left->placement == WINDOW_FLOATING && snap_preview == WINDOW_LEFT);
   draw(HEIGHT,getenv("AOS_WINDOW_SNAP_PREVIEW"));
-  assert(pixels[(220+LINUX_STATUS_HEIGHT)*WIDTH+3] == ACCENT);
+  assert(pixels[(220+LINUX_STATUS_HEIGHT)*WIDTH+area.x+3] == ACCENT);
   pointer(1,220,false,true);
-  assert(left->placement == WINDOW_LEFT && left->x == 3 && left->w == WIDTH/2-6);
-  assert(left->y+left->h == BODY-SNAP_BOTTOM_INSET && drag == WIN_NONE);
+  assert(left->placement == WINDOW_LEFT && left->x == area.x+3 && left->w == half_width);
+  assert(left->y+left->h == area.y+area.h-SNAP_BOTTOM_INSET && drag == WIN_NONE);
 
   window_open(WIN_TIME);
   const struct Window *right = window_get(WIN_TIME);
@@ -160,7 +169,7 @@ static void verify_snap(void) {
   pointer(WIDTH-1,210,true,false);
   assert(snap_preview == WINDOW_RIGHT);
   pointer(WIDTH-1,210,false,false);
-  assert(right->placement == WINDOW_RIGHT && right->x == WIDTH/2+3);
+  assert(right->placement == WINDOW_RIGHT && right->x == area.x+area.w/2+3);
   assert(left->x+left->w < right->x && left->h == right->h);
   draw(HEIGHT,getenv("AOS_WINDOW_SNAP_SCREENSHOT"));
 
@@ -170,7 +179,7 @@ static void verify_snap(void) {
   arrange_key(KEY_RIGHT);
   assert(left->placement == WINDOW_RIGHT);
   arrange_key(KEY_UP);
-  assert(left->placement == WINDOW_MAXIMIZED && left->w == WIDTH-6);
+  assert(left->placement == WINDOW_MAXIMIZED && left->w == area.w-6);
   arrange_key(KEY_DOWN);
   assert(left->placement == WINDOW_FLOATING && left->x == original.x && left->y == original.y &&
          left->w == original.w && left->h == original.h);
@@ -197,7 +206,7 @@ static void verify_snap(void) {
   pointer(edge_x,edge_y,true,true);
   pointer(edge_x+26,edge_y,true,true);
   pointer(edge_x+26,edge_y,false,true);
-  assert(left->placement == WINDOW_FLOATING && left->w == WIDTH/2-6+26);
+  assert(left->placement == WINDOW_FLOATING && left->w == half_width+26);
   window_close(WIN_TIME);
   window_close(WIN_TERMINAL);
 
@@ -207,8 +216,9 @@ static void verify_snap(void) {
   arrange_key(KEY_LEFT);
   assert(file_window->placement == WINDOW_FLOATING && file_window->w == original_width);
   windows_size(1280,BODY);
+  struct DockWorkspace wide = shell_dock_workspace(1280,BODY);
   arrange_key(KEY_LEFT);
-  assert(file_window->placement == WINDOW_LEFT && file_window->w == 634);
+  assert(file_window->placement == WINDOW_LEFT && file_window->w == wide.w/2-6);
   windows_size(WIDTH,BODY);
   assert(file_window->placement == WINDOW_FLOATING && file_window->w == original_width);
   window_close(WIN_FILES);
@@ -288,7 +298,13 @@ static void verify_show_desktop(void) {
   arrange_key(KEY_D);
   assert(windows_desktop_showing());
   draw(HEIGHT,NULL);
-  tap(182,BODY-39);
+  struct DockLayout layout = dock_layout(WIDTH,BODY);
+  int terminal_slot = 0;
+  while (terminal_slot < layout.visible && dock[dock_item(layout,terminal_slot)].id != WIN_TERMINAL)
+    ++terminal_slot;
+  assert(!layout.paged && terminal_slot < layout.visible);
+  struct ControlRect cell = dock_cell(layout,terminal_slot);
+  tap(cell.x+cell.w/2,cell.y+cell.h/2);
   assert(!windows_desktop_showing() && window_focus() == WIN_TERMINAL && settings->open);
 
   window_open(WIN_INSTALL);
@@ -523,6 +539,93 @@ static void verify_system_menu_scroll(void) {
   window_close(WIN_TERMINAL);
 }
 
+static void verify_pinned_windows(void) {
+  window_open(WIN_TERMINAL);
+  struct Window *terminal = &windows[WIN_TERMINAL];
+  set_window_bounds(terminal,(struct RectBounds){270,76,642,363});
+  on_key(KEY_LEFT_CTRL,true);
+  on_key(KEY_RIGHT_SUPER,true);
+  on_key(KEY_T,true);
+  on_key(KEY_T,true);
+  on_key(KEY_RIGHT_SUPER,false);
+  on_key(KEY_LEFT_CTRL,false);
+  on_key(KEY_T,false);
+  assert(terminal->pinned);
+
+  window_open(WIN_CONSOLE);
+  struct Window *console = &windows[WIN_CONSOLE];
+  set_window_bounds(console,(struct RectBounds){100,76,729,450});
+  assert(window_focus() == WIN_CONSOLE && window_at(330,100) == WIN_TERMINAL);
+  assert(window_at(190,100) == WIN_CONSOLE);
+  draw(HEIGHT,getenv("AOS_WINDOW_PIN_SCREENSHOT"));
+  assert(pixels[(76+31+LINUX_STATUS_HEIGHT)*WIDTH+330] == ROW_SURFACE);
+  assert(pixels[(76+31+LINUX_STATUS_HEIGHT)*WIDTH+190] == NAV);
+
+  arrange_key(KEY_T);
+  assert(console->pinned && window_at(330,100) == WIN_CONSOLE);
+  arrange_key(KEY_T);
+  assert(!console->pinned && window_at(330,100) == WIN_TERMINAL);
+  window_open(WIN_FILE_PICKER);
+  assert(window_focus() == WIN_FILE_PICKER && window_at(390,160) == WIN_FILE_PICKER);
+  window_close(WIN_FILE_PICKER);
+  assert(window_focus() == WIN_CONSOLE && window_at(390,160) == WIN_TERMINAL);
+  assert(window_fullscreen_set(WIN_CONSOLE,true) && !window_content_visible(WIN_TERMINAL));
+  assert(window_fullscreen_set(WIN_CONSOLE,false) && window_content_visible(WIN_TERMINAL));
+
+  tap(terminal->x+terminal->w-56,terminal->y+16);
+  assert(terminal->minimized && terminal->pinned && window_at(330,100) == WIN_CONSOLE);
+  window_open(WIN_TERMINAL);
+  assert(!terminal->minimized && terminal->pinned && window_at(330,100) == WIN_TERMINAL);
+  arrange_key(KEY_D);
+  assert(window_at(330,100) == WIN_NONE && terminal->pinned);
+  arrange_key(KEY_D);
+  assert(window_at(330,100) == WIN_TERMINAL && terminal->pinned);
+
+  pointer(330,95,false,true);
+  linux_pointer_context();
+  for (int row = 0; row <= WINDOW_ACTION_PIN; ++row) key(KEY_DOWN);
+  key(KEY_ENTER);
+  assert(!terminal->pinned);
+  struct ControlRect pin = pin_button(terminal);
+  int x = terminal->x+pin.x+pin.w/2, y = terminal->y+pin.y+pin.h/2;
+  for (int press = 0; press < 2; ++press) {
+    pointer(x,y,false,false);
+    pointer(x,y,true,false);
+    pointer(x,y,false,false);
+    assert(terminal->pinned == (press == 0));
+  }
+  window_open(WIN_CONSOLE);
+  assert(window_at(330,100) == WIN_CONSOLE);
+
+  char reply[WINDOWS_REPLY_LIMIT];
+  assert(windows_pin_request("pin\tterminal",reply,sizeof reply));
+  assert(strstr(reply,"terminal\t1\t0\t0\n") && window_focus() == WIN_CONSOLE);
+  assert(windows_pin_request("pin\tfile-picker",reply,sizeof reply) && !strcmp(reply,"E\tunknown\n"));
+  window_close(WIN_TERMINAL);
+  assert(windows_pin_request("unpin\tterminal",reply,sizeof reply) && !strcmp(reply,"E\tclosed\n"));
+  window_open(WIN_TERMINAL);
+  assert(!terminal->pinned);
+  window_close(WIN_TERMINAL);
+  window_close(WIN_CONSOLE);
+}
+
+static void verify_windows_ipc(void) {
+  window_open(WIN_TERMINAL);
+  window_open(WIN_CONSOLE);
+  desktop_open_start();
+  FILE *ready = fopen("/tmp/window-pin-ready","w");
+  assert(ready && !fclose(ready));
+  uint64_t end = hal.millis()+18000;
+  while (hal.millis() < end && access("/tmp/window-pin-done",F_OK)) {
+    struct pollfd waiters[DESKTOP_OPEN_FDS];
+    desktop_open_waiters(waiters);
+    poll(waiters,DESKTOP_OPEN_FDS,20);
+    desktop_open_poll(waiters,hal.millis(),access("/tmp/window-pin-lock",F_OK) != 0);
+  }
+  assert(!access("/tmp/window-pin-done",F_OK));
+  assert(!window_get(WIN_TERMINAL)->pinned && window_focus() == WIN_CONSOLE);
+}
+
 int main(int argc,char **argv) {
   assert(argc == 2 && linux_font_load(argv[1]) >= 2);
   desktop_set_language(1);
@@ -534,6 +637,12 @@ int main(int argc,char **argv) {
   key(KEY_TAB);
   on_key(KEY_LEFT_ALT,false);
   assert(!windows_switcher_active() && window_focus() == WIN_NONE);
+  verify_pinned_windows();
+  if (getenv("AOS_WINDOW_PIN_IPC")) {
+    verify_windows_ipc();
+    puts("視窗置頂、繪圖順序、焦點與終端機通道驗證通過。");
+    return 0;
+  }
   verify_show_desktop();
   verify_snap();
   verify_keyboard_adjustment();

@@ -172,6 +172,85 @@ pub(super) fn show_clipboard_history() -> anyhow::Result<()> {
 }
 
 #[derive(Serialize)]
+struct WindowReading<'a> {
+    id: &'a str,
+    pinned: bool,
+    minimized: bool,
+    active: bool,
+}
+
+pub(super) fn windows(args: &[String]) -> anyhow::Result<()> {
+    use anyhow::{Context, bail, ensure};
+    const USAGE: &str = "用法  agenticos --windows list [--json]\n      agenticos --windows pin|unpin 視窗ID";
+    if matches!(args, [help] if help == "--help") {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    let (request, json) = match args {
+        [] => ("list".into(), false),
+        [op] if op == "list" => ("list".into(), false),
+        [op, flag] if op == "list" && flag == "--json" => ("list".into(), true),
+        [op, id] if matches!(op.as_str(), "pin" | "unpin") => {
+            ensure!(
+                !id.is_empty() && id.len() <= 32
+                    && id.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'),
+                "視窗 ID 格式不符"
+            );
+            (format!("{op}\t{id}"), false)
+        }
+        _ => bail!("{USAGE}"),
+    };
+    let mut channel = desktop_channel(b'W', request.as_bytes())
+        .map_err(|(_, message)| anyhow::Error::msg(message))?;
+    let mut status = [0u8; 1];
+    channel.read_exact(&mut status).context("桌面未回報視窗狀態")?;
+    ensure!(status[0] == 0, "桌面已鎖定或未提供視窗管理服務");
+    let mut body = String::new();
+    channel.take(1025).read_to_string(&mut body)?;
+    ensure!(body.len() <= 1024 && body.ends_with('\n'), "視窗回覆未完整");
+    let mut lines = body.lines();
+    match lines.next() {
+        Some("v1") => {}
+        Some("E\tunknown") => bail!("無法識別這個視窗 ID"),
+        Some("E\tclosed") => bail!("指定的視窗目前已關閉"),
+        Some("E\tunavailable") => bail!("桌面暫時無法調整置頂狀態"),
+        _ => bail!("視窗回覆格式不符"),
+    }
+    let bit = |value| match value {
+        "0" => Ok(false),
+        "1" => Ok(true),
+        _ => bail!("視窗狀態格式不符"),
+    };
+    let mut rows = Vec::new();
+    for line in lines {
+        let mut fields = line.split('\t');
+        let (Some(id), Some(pinned), Some(minimized), Some(active), None) = (
+            fields.next(), fields.next(), fields.next(), fields.next(), fields.next(),
+        ) else {
+            bail!("視窗欄位格式不符");
+        };
+        rows.push(WindowReading {
+            id,
+            pinned: bit(pinned)?,
+            minimized: bit(minimized)?,
+            active: bit(active)?,
+        });
+    }
+    if json {
+        println!("{}", serde_json::to_string(&rows)?);
+    } else if rows.is_empty() {
+        println!("目前沒有可置頂的視窗");
+    } else {
+        println!("視窗 ID\t置頂\t最小化\t作用中");
+        let label = |value| if value { "是" } else { "否" };
+        for row in rows {
+            println!("{}\t{}\t{}\t{}",row.id,label(row.pinned),label(row.minimized),label(row.active));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
 struct TimerReading<'a> {
     id: u64,
     duration_seconds: u32,

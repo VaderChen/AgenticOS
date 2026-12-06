@@ -28,8 +28,18 @@
 #include "shell-menu.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 static struct Window windows[WIN_COUNT];
 static enum WinId order[WIN_COUNT], drag = WIN_NONE, fullscreen = WIN_NONE;
+static enum WinId visual_order[WIN_COUNT];
+static bool layers_dirty = true;
+static const char *const window_keys[WIN_COUNT] = {
+  [WIN_APPS]="apps", [WIN_BROWSER]="browser", [WIN_CONSOLE]="console",
+  [WIN_CONTENT]="app", [WIN_FILES]="files", [WIN_HARDWARE]="hardware",
+  [WIN_MEDIA]="media", [WIN_MONITOR]="monitor", [WIN_PLANS]="plans",
+  [WIN_TERMINAL]="terminal", [WIN_TEXT_EDITOR]="text-editor", [WIN_TIME]="clock",
+  [WIN_TOOL_LOG]="tool-log", [WIN_USAGE]="usage", [WIN_VIDEO]="video",
+};
 static int sw, sh, dx, dy;
 static struct DockWorkspace workspace;
 static unsigned resize_edges;
@@ -252,6 +262,7 @@ void windows_size(int w, int h) {
   if (!initialized) {
     for (int i = 0; i < WIN_COUNT; i++)
       order[i] = (enum WinId)i;
+    layers_dirty = true;
     initialized = true;
   }
   struct DockWorkspace area = shell_dock_workspace(w,h);
@@ -284,6 +295,7 @@ static void raise(enum WinId id) {
     j++;
   }
   order[WIN_COUNT - 1] = id;
+  layers_dirty = true;
 }
 static bool window_visible(const struct Window *p) {
   return !showing_desktop && p->open && !p->minimized;
@@ -295,6 +307,76 @@ enum WinId window_focus_excluding(enum WinId excluded) {
   return WIN_NONE;
 }
 enum WinId window_focus(void) { return window_focus_excluding(WIN_NONE); }
+
+bool window_can_pin(enum WinId id) {
+  return (unsigned)id < WIN_COUNT && window_keys[id] && windows[id].open;
+}
+
+static bool window_set_pinned(enum WinId id,bool pinned) {
+  if (!window_can_pin(id) || windows[WIN_INSTALL].open || power_waiting() || screen_guard_active())
+    return false;
+  if (windows[id].pinned != pinned) {
+    windows[id].pinned = pinned;
+    layers_dirty = true;
+    desktop_invalidate();
+  }
+  return true;
+}
+
+/* 焦點順序供鍵盤及視窗切換器使用。視覺順序另保留置頂與系統對話框的圖層。 */
+static const enum WinId *window_layers(void) {
+  if (!layers_dirty) return visual_order;
+  bool pinned = false;
+  for (int i = 0; i < WIN_COUNT; ++i)
+    if (windows[i].pinned && !windows[i].minimized) { pinned = true; break; }
+  if (!pinned) memcpy(visual_order,order,sizeof visual_order);
+  else {
+    enum WinId focus = window_focus();
+    int next = 0;
+    for (int tier = 0; tier < 3; ++tier) {
+      for (int i = 0; i < WIN_COUNT; ++i) {
+        enum WinId id = order[i];
+        bool dialog = !window_keys[id] && (id == focus || id == WIN_FILE_PICKER || id == WIN_INSTALL);
+        int layer = dialog ? 2 : windows[id].pinned ? 1 : 0;
+        if (layer == tier) visual_order[next++] = id;
+      }
+    }
+  }
+  layers_dirty = false;
+  return visual_order;
+}
+
+size_t windows_pin_request(const char *request,char *reply,size_t capacity) {
+  const char *error = NULL;
+  if (strcmp(request,"list")) {
+    const char *key = strchr(request,'\t');
+    bool pin = key && key-request == 3 && !memcmp(request,"pin",3);
+    bool unpin = key && key-request == 5 && !memcmp(request,"unpin",5);
+    enum WinId id = WIN_NONE;
+    if (pin || unpin)
+      for (int i = 0; i < WIN_COUNT; ++i)
+        if (window_keys[i] && !strcmp(window_keys[i],key+1)) { id = (enum WinId)i; break; }
+    if (id == WIN_NONE) error = "unknown";
+    else if (!window_can_pin(id)) error = "closed";
+    else if (!window_set_pinned(id,pin)) error = "unavailable";
+  }
+  int written = error ? snprintf(reply,capacity,"E\t%s\n",error) : snprintf(reply,capacity,"v1\n");
+  if (written < 0 || (size_t)written >= capacity) return 0;
+  size_t length = (size_t)written;
+  if (error) return length;
+  enum WinId focus = window_focus();
+  for (int i = WIN_COUNT-1; i >= 0; --i) {
+    enum WinId id = order[i];
+    if (!window_can_pin(id)) continue;
+    const struct Window *p = &windows[id];
+    written = snprintf(reply+length,capacity-length,"%s\t%d\t%d\t%d\n",
+                       window_keys[id],p->pinned,p->minimized,id == focus);
+    if (written < 0 || (size_t)written >= capacity-length) return 0;
+    length += (size_t)written;
+  }
+  return length;
+}
+
 enum WinId window_fullscreen_id(void) {
   if (fullscreen == WIN_NONE || screen_guard_active() || power_waiting()) return WIN_NONE;
   return fullscreen == window_focus() ? fullscreen : WIN_NONE;
@@ -328,6 +410,7 @@ void windows_desktop_toggle(void) {
   }
   fullscreen = WIN_NONE;
   showing_desktop = !showing_desktop;
+  layers_dirty = true;
   desktop_invalidate();
 }
 
@@ -433,6 +516,8 @@ void window_close(enum WinId id) {
   if (id == WIN_MEDIA) media_view_close();
   if (id == fullscreen) fullscreen = WIN_NONE;
   windows[id].open = windows[id].minimized = false;
+  windows[id].pinned = false;
+  layers_dirty = true;
   windows[id].placement = WINDOW_FLOATING;
   for (int i = 0; i < switcher.count; ++i) {
     if (switcher.ids[i] != id) continue;
@@ -460,6 +545,14 @@ void window_close(enum WinId id) {
 static bool has(int x, int y, int a, int b, int w, int h) {
   return x >= a && x < a + w && y >= b && y < b + h;
 }
+enum WinId window_at(int x,int y) {
+  const enum WinId *layers = window_layers();
+  for (int i = WIN_COUNT-1; i >= 0; --i) {
+    const struct Window *p = &windows[layers[i]];
+    if (window_visible(p) && has(x,y,p->x,p->y,p->w,p->h)) return layers[i];
+  }
+  return WIN_NONE;
+}
 static unsigned edge_at(const struct Window *p, int x, int y) {
   if (p->placement == WINDOW_MAXIMIZED || (y >= 4 && y < 33 && x >= p->w - 117 && x < p->w - 6))
     return 0;
@@ -478,13 +571,13 @@ static void grab_window(enum WinId id, const struct Window *p, int x, int y, uns
   title_dragged = false;
 }
 /* 內容矩形的四角都須落在同一個上層視窗完全不透明的視窗底色內。 */
-static bool content_covered(int index) {
-  const struct Window *p = &windows[order[index]];
+static bool content_covered(const enum WinId *layers,int index) {
+  const struct Window *p = &windows[layers[index]];
   int x = p->x + 2, y = p->y + 36, w = p->w - 4, h = p->h - 40;
   if (w <= 0 || h <= 0)
     return false;
   for (int i = index + 1; i < WIN_COUNT; ++i) {
-    const struct Window *front = &windows[order[i]];
+    const struct Window *front = &windows[layers[i]];
     if (!front->open || front->minimized)
       continue;
     int left = x - front->x, right = front->x + front->w - (x + w);
@@ -502,18 +595,19 @@ bool window_content_visible(enum WinId id) {
   if ((unsigned)id >= WIN_COUNT || !window_visible(&windows[id]))
     return false;
   if (fullscreen != WIN_NONE && fullscreen == window_focus()) return id == fullscreen;
+  const enum WinId *layers = window_layers();
   for (int i = WIN_COUNT - 1; i >= 0; i--)
-    if (order[i] == id)
-      return !content_covered(i);
+    if (layers[i] == id)
+      return !content_covered(layers,i);
   return false;
 }
 int windows_width(void) { return sw; }
 int windows_height(void) { return sh; }
-static void cover_window_image(int index, int x, int y, int w, int h) {
+static void cover_window_image(const enum WinId *layers,int index,int x,int y,int w,int h) {
   struct RectBounds largest = {0};
   int largest_area = 0;
   for (int i = index + 1; i < WIN_COUNT; ++i) {
-    const struct Window *front = &windows[order[i]];
+    const struct Window *front = &windows[layers[i]];
     if (!front->open || front->minimized)
       continue;
     /* 窗框上下緣可能會混入下層色彩。只取實心視窗底色的中央帶。 */
@@ -531,6 +625,9 @@ static void cover_window_image(int index, int x, int y, int w, int h) {
   }
   linux_image_occlusion(largest.left, largest.top, largest.right, largest.bottom);
 }
+static struct ControlRect pin_button(const struct Window *p) {
+  return (struct ControlRect){p->w-150,4,32,27};
+}
 static void draw_frame(enum WinId id, const struct Window *p, unsigned title_fill, bool controls) {
   struct RectBounds body = {p->x, p->y + WINDOW_RADIUS, p->x + p->w,
                             p->y + p->h - WINDOW_RADIUS};
@@ -544,8 +641,15 @@ static void draw_frame(enum WinId id, const struct Window *p, unsigned title_fil
   rounded(p->x, p->y, p->w, 35, 10, title_fill);
   rect(p->x, p->y + 23, p->w, 12, title_fill);
   rect(p->x, p->y + 34, p->w, 1, LINE);
-  label(p->x + 14, p->y + 10, window_title(id), INK, 1, p->x + p->w - (controls ? 120 : 14));
+  bool pin_icon = controls && window_can_pin(id);
+  label(p->x+14,p->y+10,window_title(id),INK,1,p->x+p->w-(pin_icon ? 154 : controls ? 120 : 14));
   if (!controls) return;
+  if (pin_icon) {
+    struct ControlRect button = pin_button(p);
+    int x = p->x+button.x, y = p->y+button.y;
+    rounded(x,y,button.w,button.h,7,p->pinned ? TINT : PAPER);
+    linux_icon(IC_PIN,x+8,y+5,16,p->pinned ? ACCENT : DIM,0);
+  }
   rounded(p->x + p->w - 113, p->y + 4, 32, 27, 7, 0xaacfb4);
   linux_icon(p->placement != WINDOW_FLOATING ? IC_RESTORE : IC_MAXIMIZE, p->x + p->w - 106,
              p->y + 8, 18, 0x31553b, 0);
@@ -611,22 +715,24 @@ static void draw_keyboard_adjustment(void) {
 
 void windows_draw(void (*content)(enum WinId, int, int)) {
   enum WinId focus = window_focus();
+  const enum WinId *layers = window_layers();
   for (int i = 0; i < WIN_COUNT; i++) {
-    enum WinId id = order[i];
+    enum WinId id = layers[i];
     const struct Window *p = &windows[id];
     if (!window_visible(p))
       continue;
+    linux_protect_retained_rect(p->x-2,p->y-1,p->w+4,p->h+7);
     draw_frame(id, p, id == focus ? NAV : ROW_SURFACE, true);
     int x = p->x + 2, y = p->y + 36, w = p->w - 4, h = p->h - 40;
     bool draws_image = id == WIN_BROWSER || id == WIN_CONTENT || (id == WIN_FILES && files_image_visible());
-    if (draws_image && content_covered(i)) {
+    if (draws_image && content_covered(layers,i)) {
       /* 客體仍接收新尺寸與畫格。3D 場景則保留原本的渲染回呼。 */
       if (id != WIN_CONTENT || app_view_prepare_web(w, h))
         continue;
     }
     linux_viewport(x, y, x, y, w, h);
     if (draws_image && i < WIN_COUNT - 1)
-      cover_window_image(i, x, y, w, h);
+      cover_window_image(layers,i,x,y,w,h);
     content(id, w, h);
     if (draws_image && i < WIN_COUNT - 1)
       linux_image_occlusion(0, 0, 0, 0);
@@ -657,11 +763,9 @@ bool windows_press(int x, int y,
         return true;
       }
     }
-  for (int i = WIN_COUNT - 1; i >= 0; i--) {
-    enum WinId id = order[i];
-    struct Window *p = &windows[id];
-    if (!window_visible(p) || !has(x, y, p->x, p->y, p->w, p->h))
-      continue;
+  enum WinId id = window_at(x,y);
+  if (id != WIN_NONE) {
+    const struct Window *p = &windows[id];
     int xx = x - p->x, yy = y - p->y;
     if (file_picker_belongs_to(id)) {
       if (yy < 35 && xx >= p->w-42) window_close(id);
@@ -669,6 +773,10 @@ bool windows_press(int x, int y,
       return true;
     }
     raise(id);
+    if (window_can_pin(id) && control_contains(pin_button(p),xx,yy)) {
+      windows_title_action(id,WINDOW_ACTION_PIN);
+      return true;
+    }
     unsigned edges = edge_at(p, xx, yy);
     if (edges) {
       grab_window(id, p, x, y, edges);
@@ -685,11 +793,9 @@ bool windows_press(int x, int y,
   return false;
 }
 enum WindowContext windows_context(int x, int y, bool (*content)(enum WinId, int, int, int, int)) {
-  for (int i = WIN_COUNT - 1; i >= 0; --i) {
-    enum WinId id = order[i];
+  enum WinId id = window_at(x,y);
+  if (id != WIN_NONE) {
     const struct Window *p = &windows[id];
-    if (!window_visible(p) || !has(x, y, p->x, p->y, p->w, p->h))
-      continue;
     if (file_picker_belongs_to(id)) { window_open(WIN_FILE_PICKER); return WINDOW_CONTEXT_CONTENT; }
     if (y-p->y < 35) {
       raise(id);
@@ -750,8 +856,10 @@ void windows_title_action(enum WinId id, enum WindowAction action) {
   case WINDOW_ACTION_MINIMIZE:
     if (id == WIN_QUICK_LAUNCH || id == WIN_CLIPBOARD_HISTORY) desktop_discard_input();
     p->minimized = true;
+    layers_dirty = true;
     desktop_invalidate();
     break;
+  case WINDOW_ACTION_PIN: window_set_pinned(id,!p->pinned); break;
   case WINDOW_ACTION_CLOSE: window_close(id); break;
   case WINDOW_ACTION_COUNT: break;
   }
@@ -978,6 +1086,11 @@ void windows_switcher_draw(void) {
     list_view_row_draw(row,index == switcher.selected,index%2 != 0);
     linux_icon(switcher_icon(id),row.x+10,row.y+10,20,ACCENT,0);
     int end = row.x+row.w-10;
+    if (windows[id].pinned) {
+      end -= 18;
+      linux_icon(IC_PIN,end,row.y+12,16,ACCENT,0);
+      end -= 6;
+    }
     if (windows[id].minimized) {
       const char *state = tr(T_window_minimized);
       int width = text_width(state);

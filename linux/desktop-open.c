@@ -12,6 +12,7 @@
 #include "shell-menu.h"
 #include "terminal.h"
 #include "text-editor.h"
+#include "windows.h"
 #include <errno.h>
 #include <limits.h>
 #include <pwd.h>
@@ -134,6 +135,13 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
         char payload[1+CLOCK_TIMER_REPLY] = {0};
         request[received] = 0;
         size_t length = clock_timer_request(request+1,payload+1,sizeof payload-1);
+        if (length) send_reply(payload,length+1);
+        else reply(4);
+      } else if (count == 0 && can_dispatch && received > 1 && received < sizeof request &&
+                 request[0] == 'W' && !memchr(request+1,0,received-1)) {
+        char payload[1+WINDOWS_REPLY_LIMIT] = {0};
+        request[received] = 0;
+        size_t length = windows_pin_request(request+1,payload+1,sizeof payload-1);
         if (length) send_reply(payload,length+1);
         else reply(4);
       } else if (count == 0 && can_dispatch && received && received < sizeof request && request[0] == 'e') {

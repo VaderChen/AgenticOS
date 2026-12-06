@@ -1,5 +1,6 @@
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 enum WinId {
   WIN_WIFI,
@@ -25,14 +26,16 @@ enum WinId {
 enum WindowPlacement { WINDOW_FLOATING, WINDOW_LEFT, WINDOW_RIGHT, WINDOW_MAXIMIZED };
 enum WindowContext { WINDOW_CONTEXT_NONE, WINDOW_CONTEXT_CONTENT, WINDOW_CONTEXT_TITLE };
 enum WindowAction { WINDOW_ACTION_MOVE, WINDOW_ACTION_RESIZE, WINDOW_ACTION_ZOOM,
-                    WINDOW_ACTION_MINIMIZE, WINDOW_ACTION_CLOSE, WINDOW_ACTION_COUNT };
+                    WINDOW_ACTION_MINIMIZE, WINDOW_ACTION_PIN, WINDOW_ACTION_CLOSE,
+                    WINDOW_ACTION_COUNT };
 struct Window {
   int x, y, w, h;
   int old_x, old_y, old_w, old_h;
   int min_w, min_h;
   enum WindowPlacement placement;
-  bool open, minimized;
+  bool open, minimized, pinned;
 };
+enum { WINDOWS_REPLY_LIMIT = 1024 };
 void windows_size(int width, int height);
 int windows_width(void);
 int windows_height(void);
@@ -41,6 +44,9 @@ void window_close(enum WinId id);
 enum WinId window_focus(void);
 enum WinId window_focus_excluding(enum WinId excluded);
 const struct Window *window_get(enum WinId id);
+bool window_can_pin(enum WinId id);
+enum WinId window_at(int x,int y);
+size_t windows_pin_request(const char *request,char *reply,size_t capacity);
 bool window_content_visible(enum WinId id);
 enum WinId window_fullscreen_id(void);
 bool window_fullscreen_set(enum WinId id,bool enabled);

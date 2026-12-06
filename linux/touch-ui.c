@@ -138,11 +138,15 @@ static enum FileAction context_file_action(int row) {
 }
 static int context_rows(const struct ContextPanel *panel) {
   if (panel == &context.child) return context.menu.group_count[context.group];
-  if (context.title) return WINDOW_ACTION_COUNT;
+  if (context.title) return WINDOW_ACTION_COUNT - !window_can_pin(context.target);
   if (context.folder) return context.menu.count;
   if (context.trash) return (int)(sizeof trash_actions/sizeof trash_actions[0]);
   return context.files ? FILE_RESTORE-!context.favorite+context.open_with :
                          context.target == WIN_TERMINAL ? 6 : 2;
+}
+static enum WindowAction context_window_action(int row) {
+  if (row == WINDOW_ACTION_PIN && !window_can_pin(context.target)) return WINDOW_ACTION_CLOSE;
+  return (enum WindowAction)row;
 }
 static int context_header(const struct ContextPanel *panel) {
   return CONTEXT_PAD+(context.folder && panel == &context.root ? FOLDER_MENU_HEADER : 0);
@@ -1243,10 +1247,12 @@ static struct FolderMenuEntry context_folder_entry(const struct ContextPanel *pa
 static unsigned context_caption(const struct ContextPanel *panel, int row) {
   if (context.title) {
     static const unsigned captions[] = {T_window_move,T_window_resize,T_window_maximize,
-                                        T_window_minimize,T_window_close};
-    if (row == WINDOW_ACTION_ZOOM && window_get(context.target)->placement != WINDOW_FLOATING)
+                                        T_window_minimize,T_window_pin,T_window_close};
+    enum WindowAction action = context_window_action(row);
+    if (action == WINDOW_ACTION_ZOOM && window_get(context.target)->placement != WINDOW_FLOATING)
       return T_window_restore;
-    return captions[row];
+    if (action == WINDOW_ACTION_PIN && window_get(context.target)->pinned) return T_window_unpin;
+    return captions[action];
   }
   if (context.folder) {
     struct FolderMenuEntry entry = context_folder_entry(panel,row);
@@ -1265,8 +1271,12 @@ static unsigned context_caption(const struct ContextPanel *panel, int row) {
 }
 static const char *context_shortcut(int row) {
   if (!context.title) return "";
-  if (row == WINDOW_ACTION_MOVE) return "Alt+F7";
-  if (row == WINDOW_ACTION_RESIZE) return "Alt+F8";
+  switch (context_window_action(row)) {
+  case WINDOW_ACTION_MOVE: return "Alt+F7";
+  case WINDOW_ACTION_RESIZE: return "Alt+F8";
+  case WINDOW_ACTION_PIN: return "Ctrl+Super+T";
+  default: break;
+  }
   return "";
 }
 static bool context_layout(struct ContextPanel *panel, int x, int y) {
@@ -1435,7 +1445,7 @@ static void context_folder_action(enum FolderAction action) {
 static void context_activate(struct ContextPanel *panel, int row) {
   if (!context_enabled(panel,row)) return;
   if (context.title) {
-    windows_title_action(context.target,(enum WindowAction)row);
+    windows_title_action(context.target,context_window_action(row));
     if (windows_adjusting()) keyboard_hide();
   } else if (context.folder) {
     struct FolderMenuEntry entry = context_folder_entry(panel,row);
@@ -1652,6 +1662,7 @@ void linux_window_scroll_hover(int x, int y) {
   }
   if (!desktop_simple()) shell_dock_hover(x,y);
   enum WinId id = window_focus();
+  if (id != WIN_NONE && window_at(x,y) != id) x = y = -1;
   if (id == WIN_WIFI && net_page == NET_LOOKUP) {
     const struct Window *p = window_get(id);
     network_lookup_hover(x-p->x-2,y-p->y-36,p->w-4,keyboard_content_height(id,p->h-40));
@@ -1700,7 +1711,8 @@ void linux_window_scroll(int x, int y, int lines) {
     return;
   }
   if (shell_dock_scroll(x,y,lines,windows_width(),windows_height())) return;
-  enum WinId id = window_focus();
+  enum WinId id = window_at(x,y);
+  if (id == WIN_NONE || file_picker_belongs_to(id)) return;
   if (id == WIN_WIFI && net_page == NET_SAVED) {
     const struct Window *p = window_get(WIN_WIFI);
     if (inside(x,y,p->x,p->y,p->w,p->h)) wifi_saved_scroll(lines,p->h-40);
@@ -2126,6 +2138,15 @@ bool linux_surface_key(unsigned key, bool down) {
     }
   }
   if (context_key(key,down)) return true;
+  if (key == KEY_T && ctrl && command && !alt && !shift &&
+      window_can_pin(window_focus()) && window_fullscreen_id() == WIN_NONE &&
+      !desktop_mode_menu() && !screenshot_selecting()) {
+    if (down) {
+      windows_title_action(window_focus(),WINDOW_ACTION_PIN);
+      panel_activation_key = key;
+    }
+    return true;
+  }
   if (ctrl && command && !alt && !shift && windows_place_key(key,down)) {
     if (down) shell_menu_close();
     return true;
