@@ -393,8 +393,8 @@ static struct ScrollBar detail_bar(int w,int h) {
 static struct ControlRect detail_arrow(int w,int h,bool next) {
   return (struct ControlRect){w-(next ? 54 : 167),h-46,40,32};
 }
-static struct ControlRect copy_button(int h) { return (struct ControlRect){17,h-46,148,36}; }
-static struct ControlRect command_button(int w) { return (struct ControlRect){w-202,7,190,34}; }
+static struct ControlRect copy_button(int h) { return (struct ControlRect){17,h-46,40,36}; }
+static struct ControlRect command_button(int w) { return (struct ControlRect){w-52,7,40,34}; }
 static bool command_available(void) {
   const char *thread = desktop_thread_id();
   const char *id_chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_-";
@@ -453,8 +453,8 @@ static void draw_detail(int w,int h) {
   bool command = command_available();
   struct ControlRect action = command_button(w);
   draw_name(&detail.row,(struct ControlRect){58,8,command ? action.x-66 : w-76,32});
-  if (command) control_action(action.x,action.y,action.w,detail.command_copied ? IC_CHECK : IC_CONSOLE,
-      tr(detail.command_copied ? T_tool_log_command_copied : T_tool_log_command_copy),false);
+  if (command) control_icon_action(action,detail.command_copied ? IC_CHECK : IC_CONSOLE,
+      detail.command_copied ? T_tool_log_command_copied : T_tool_log_command_copy,false);
   draw_state(&detail.row,(struct ControlRect){22,46,w-150,31});
   char duration[24];
   format_duration(&detail.row,duration);
@@ -469,7 +469,7 @@ static void draw_detail(int w,int h) {
     unsigned message = detail.status == 'p' ? T_tool_log_result_private :
                        detail.status == 'r' ? T_tool_log_result_empty : T_tool_log_result_error;
     wrap(22,RESULT_TOP+8,w-22,tr(message),RESULT_TOP,h-RESULT_FOOT,DIM);
-    if (detail.status == 't') control_action(17,h-46,148,IC_RELOAD,tr(T_hardware_refresh),false);
+    if (detail.status == 't') control_icon_action(copy_button(h),IC_RELOAD,T_hardware_refresh,false);
     return;
   }
   struct ScrollBar scroll = detail_bar(w,h);
@@ -478,8 +478,8 @@ static void draw_detail(int w,int h) {
   scroll_bar_draw(scroll,&detail.scroll);
   rect(20,h-RESULT_FOOT,w-40,1,LINE);
   struct ControlRect copy = copy_button(h);
-  control_action(copy.x,copy.y,copy.w,detail.copied ? IC_CHECK : IC_COPY,
-                 tr(detail.copied ? T_tool_log_result_copied : T_tool_log_result_copy),false);
+  control_icon_action(copy,detail.copied ? IC_CHECK : IC_COPY,
+                      detail.copied ? T_tool_log_result_copied : T_tool_log_result_copy,false);
   if (detail.pages > 1) {
     char page[48];
     snprintf(page,sizeof page,"%zu / %zu",detail.page+1,detail.pages);

@@ -34,7 +34,7 @@ static struct {
   int fd;
 } lookup = {.fd = -1};
 
-static struct ControlRect back_button(void) { return (struct ControlRect){12,7,112,36}; }
+static struct ControlRect back_button(void) { return (struct ControlRect){12,7,40,36}; }
 static struct ControlRect mode_button(int w,bool ping) {
   int width = (w-32)/2;
   return (struct ControlRect){14+(ping ? width+4 : 0),51,width,35};
@@ -42,9 +42,7 @@ static struct ControlRect mode_button(int w,bool ping) {
 static struct ControlRect host_field(int w) { return (struct ControlRect){14,123,w-165,36}; }
 static struct ControlRect lookup_button(int w) { return (struct ControlRect){w-140,123,126,36}; }
 static struct ControlRect copy_button(int w) {
-  int width = text_width(tr(lookup.ping ? T_clipboard_copy : T_net_lookup_copy))+40;
-  if (width < 154) width = 154;
-  return (struct ControlRect){w-width-14,161,width,36};
+  return (struct ControlRect){w-54,161,40,36};
 }
 struct ControlRect network_lookup_link(struct ControlRect card) {
   struct ControlRect button = card_details_rect(card);
@@ -209,11 +207,12 @@ void network_lookup_poll(bool visible, uint64_t now) {
 static void action(struct ControlRect at, enum Focus focus, enum Icon icon, unsigned title, bool active) {
   if (lookup.focus == focus && active && window_focus() == WIN_WIFI)
     rounded(at.x-2,at.y-2,at.w+4,at.h+4,CONTROL_RADIUS,ACCENT);
-  control_action(at.x,at.y,at.w,icon,tr(title),false);
+  if (focus == LOOKUP) control_action(at.x,at.y,at.w,icon,tr(title),false);
+  else control_icon_action(at,icon,title,false);
 }
 void network_lookup_draw(int w, int h) {
   action(back_button(),BACK,IC_BACK,T_back,true);
-  label(139,14,tr(T_net_diagnostics),INK,1,w-16);
+  label(64,14,tr(T_net_diagnostics),INK,1,w-16);
   for (int mode = 0; mode <= 1; ++mode) {
     struct ControlRect button = mode_button(w,mode != 0);
     bool focused = lookup.focus == (mode ? PING_TAB : DNS_TAB) && window_focus() == WIN_WIFI;

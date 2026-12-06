@@ -1,7 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "provider-view.h"
 #include "local-ai-progress.h"
-#include "../controls.h"
+#include "../collection.h"
 #include "../input-text.h"
 #include "../surface.h"
 #include "strings.h"
@@ -447,6 +447,9 @@ static void navigate_back(void) {
   }
   desktop_invalidate();
 }
+static struct ControlRect model_page_button(int w,bool next) {
+  return (struct ControlRect){next ? w-60 : 20,TOP+ROWS*PITCH,40,36};
+}
 void provider_draw(int w, int h) {
   int footer = h - 46;
   control_card(8, 8, w - 16, footer - 16);
@@ -534,11 +537,9 @@ void provider_draw(int w, int h) {
           linux_icon(IC_CHECK, w - 50, y + 8, 20, ACCENT, 0);
       }
       if (offset)
-        control_action(20, TOP + ROWS * PITCH, 120, IC_BACK, tr(T_previous),
-                       false);
+        control_icon_action(model_page_button(w,false),IC_BACK,T_previous,false);
       if (offset + ROWS < count)
-        control_action(w - 140, TOP + ROWS * PITCH, 120, IC_OPEN, tr(T_next),
-                       false);
+        control_icon_action(model_page_button(w,true),IC_FORWARD,T_next,false);
     }
   }
   if (error)
@@ -601,12 +602,10 @@ bool provider_tap(int x, int y, int w, int h) {
         size_t i = offset + (y - TOP) / PITCH;
         if (i < count)
           snprintf(model, sizeof model, "%s", models[i]);
-      } else if (y >= TOP + ROWS * PITCH && y < TOP + ROWS * PITCH + 36) {
-        if (x < 140 && offset)
-          offset -= ROWS;
-        if (x >= w - 140 && offset + ROWS < count)
-          offset += ROWS;
-      }
+      } else if (offset && control_contains(model_page_button(w,false),x,y))
+        offset -= ROWS;
+      else if (offset + ROWS < count && control_contains(model_page_button(w,true),x,y))
+        offset += ROWS;
     }
   }
   desktop_invalidate();

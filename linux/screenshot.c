@@ -508,7 +508,7 @@ static struct ControlRect clipboard_button(int w) {
 
 static struct ControlRect folder_button(int w, bool reset) {
   int right = clipboard_button(w).x-6;
-  int reset_width = *folder ? 80 : 0;
+  int reset_width = *folder ? 40 : 0;
   return reset ? (struct ControlRect){right-reset_width,FOLDER_Y,reset_width,36} :
                  (struct ControlRect){12,FOLDER_Y,right-12-(reset_width ? reset_width+6 : 0),36};
 }
@@ -520,10 +520,8 @@ static void choose_folder(const char *path, void *context) {
 }
 
 static struct ControlRect result_button(int w, int h, unsigned action) {
-  const int space = w-24-16;
-  int index = (int)action-OPEN_IMAGE;
-  int left = index*space/3, right = (index+1)*space/3;
-  return (struct ControlRect){12+left+index*8,h-42,right-left,36};
+  if (action == OPEN_IMAGE) return (struct ControlRect){12,h-42,144,36};
+  return (struct ControlRect){w-(action == OPEN_LOCATION ? 100 : 52),h-42,40,36};
 }
 
 static bool action_enabled(int action) {
@@ -623,19 +621,19 @@ void screenshot_draw(int w, int h) {
         *folder ? folder : "Pictures/Screenshots",DIM,1,w-14);
   if (*folder) {
     struct ControlRect reset = folder_button(w,true);
-    control_action(reset.x,reset.y,reset.w,IC_RESTORE,tr(T_screenshot_destination_default),
-                   focused_action == DEFAULT_FOLDER);
+    control_icon_action(reset,IC_RESTORE,T_screenshot_destination_default,focused_action == DEFAULT_FOLDER);
   }
   if (state == SAVED) {
     unsigned label_id = custom_result ? T_screenshot_saved_custom : T_screenshot_saved;
     label(14,RESULT_Y,tr(path_copied ? T_screenshot_path_copied : label_id),INK,1,w-14);
     label(14,RESULT_Y+24,strrchr(result,'/')+1,DIM,1,w-14);
-    static const unsigned actions[] = {T_screenshot_open,T_files_search_locate,T_files_copy_path};
-    static const enum Icon action_icons[] = {IC_OPEN,IC_FOLDER,IC_COPY};
     for (int action = OPEN_IMAGE; action < PANEL_ACTIONS; ++action) {
       struct ControlRect r = result_button(w,h,(unsigned)action);
-      control_action(r.x,r.y,r.w,action_icons[action-OPEN_IMAGE],tr(actions[action-OPEN_IMAGE]),
-                     focused_action == action || (focused_action < 0 && action == OPEN_IMAGE));
+      if (action == OPEN_IMAGE)
+        control_action(r.x,r.y,r.w,IC_OPEN,tr(T_screenshot_open),focused_action < 0 || focused_action == action);
+      else control_icon_action(r,action == OPEN_LOCATION ? IC_FOLDER : IC_COPY,
+                               action == OPEN_LOCATION ? T_files_search_locate : T_files_copy_path,
+                               focused_action == action);
     }
   } else {
     unsigned message = 0;

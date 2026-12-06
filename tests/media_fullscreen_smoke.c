@@ -9,6 +9,7 @@ static uint32_t panel[WIDTH*HEIGHT];
 void occlusion_begin(uint32_t *,int,int);
 void occlusion_draw_scene(void);
 bool occlusion_retained_update(void);
+struct ControlRect occlusion_hint_box(enum WinId,unsigned);
 
 static void press(unsigned key) {
   on_key(key,true);
@@ -59,12 +60,15 @@ int main(int argc,char **argv) {
   occlusion_draw_scene();
   check_window(normal);
   assert(linux_desktop_bar_height() == 0 && linux_display_pixel(50,0) == video_pixel(50,0));
+  struct ControlRect toggle = occlusion_hint_box(WIN_MEDIA,T_plan_pause);
+  assert(toggle.w == 40 && toggle.h == 36);
 
   for (unsigned lang = 0; lang < UI_LANGUAGE_COUNT; ++lang) {
     desktop_set_language(lang);
     assert(text_width(tr(T_media_fullscreen_exit))+31 <= fullscreen_exit(fullscreen_panel(WIDTH,HEIGHT)).w);
     struct ControlRect file = source_button(false), stream = source_button(true);
-    assert(file.w >= text_width(tr(T_media_open_file))+36 && stream.w >= text_width(tr(T_media_open_stream))+36);
+    assert(file.w == 40 && stream.w == 40 && queue_toggle(506).w == 40);
+    assert(*tr(T_media_open_file) && *tr(T_media_open_stream) && *tr(T_media_queue));
     assert(file.x+file.w < stream.x && stream.x+stream.w < queue_toggle(506).x);
   }
   desktop_set_language(1);

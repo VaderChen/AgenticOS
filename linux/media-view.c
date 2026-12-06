@@ -450,14 +450,9 @@ static bool hit(int x,int y,struct ControlRect r) {
   return x >= r.x && y >= r.y && x < r.x+r.w && y < r.y+r.h;
 }
 static struct ControlRect source_button(bool stream) {
-  int file_width = text_width(tr(T_media_open_file))+40;
-  if (file_width < 120) file_width = 120;
-  if (!stream) return (struct ControlRect){12,10,file_width,36};
-  int stream_width = text_width(tr(T_media_open_stream))+40;
-  if (stream_width < 144) stream_width = 144;
-  return (struct ControlRect){20+file_width,10,stream_width,36};
+  return (struct ControlRect){stream ? 60 : 12,10,40,36};
 }
-static struct ControlRect queue_toggle(int w) { return (struct ControlRect){w-130,10,118,36}; }
+static struct ControlRect queue_toggle(int w) { return (struct ControlRect){w-52,10,40,36}; }
 static struct ControlRect queue_add(void) { return (struct ControlRect){18,58,145,36}; }
 static struct ListView queue_rows(int w,int h) {
   return list_view((struct ControlRect){18,100,w-55,h-210},34);
@@ -572,6 +567,9 @@ enum PlaybackControl { PLAYBACK_TOGGLE, PLAYBACK_PREVIOUS, PLAYBACK_NEXT, PLAYBA
 static struct ControlRect playback_button(enum PlaybackControl action,int h) {
   return (struct ControlRect){12+46*action,h-36,38,36};
 }
+static struct ControlRect fullscreen_playback_button(struct ControlRect panel,enum PlaybackControl action) {
+  return (struct ControlRect){panel.x+18+48*action,panel.y+53,40,36};
+}
 static bool show_visual(void) {
   return (player.status & MEDIA_AUDIO_ONLY) && (player.have_signal || !player.front);
 }
@@ -634,12 +632,13 @@ static void draw_fullscreen(int w,int h) {
   time_label(end,sizeof end,player.duration);
   snprintf(time,sizeof time,"%s / %s",at,player.duration ? end : "–");
   bool paused = (player.status & (MEDIA_PAUSED|MEDIA_ENDED)) || !(player.status & MEDIA_READY);
-  control_action(panel.x+18,panel.y+53,100,paused ? IC_PLAY : IC_PAUSE,tr(paused ? T_media_play : T_plan_pause),false);
-  if (has_previous()) linux_icon(IC_BACK,panel.x+132,panel.y+60,21,0xe7eef9,0);
-  if (has_next()) linux_icon(IC_FORWARD,panel.x+169,panel.y+60,21,0xe7eef9,0);
-  if (has_previous()) control_hint((struct ControlRect){panel.x+123,panel.y+53,36,36},T_media_previous);
-  if (has_next()) control_hint((struct ControlRect){panel.x+160,panel.y+53,36,36},T_media_next);
-  label(panel.x+205,panel.y+62,time,0xe7eef9,1,exit.x-12);
+  control_icon_action(fullscreen_playback_button(panel,PLAYBACK_TOGGLE),paused ? IC_PLAY : IC_PAUSE,
+                      paused ? T_media_play : T_plan_pause,false);
+  if (has_previous())
+    control_icon_action(fullscreen_playback_button(panel,PLAYBACK_PREVIOUS),IC_BACK,T_media_previous,false);
+  if (has_next())
+    control_icon_action(fullscreen_playback_button(panel,PLAYBACK_NEXT),IC_FORWARD,T_media_next,false);
+  label(panel.x+164,panel.y+62,time,0xe7eef9,1,exit.x-12);
   control_action(exit.x,exit.y,exit.w,IC_EXIT_FULLSCREEN,tr(T_media_fullscreen_exit),false);
   if (player.message) {
     bool waiting = player.message == T_media_loading || player.message == T_media_buffering;
@@ -656,9 +655,9 @@ static void fullscreen_tap(int x,int y,int w,int h) {
   if (hit(x,y,fullscreen_exit(panel))) media_view_toggle_fullscreen();
   else if (hit(x,y,seek) && (player.status & MEDIA_SEEKABLE) && player.duration)
     command(MEDIA_SEEK,(unsigned)((uint64_t)(x-seek.x)*player.duration/seek.w));
-  else if (hit(x,y,(struct ControlRect){panel.x+18,panel.y+53,100,36})) command(MEDIA_TOGGLE,0);
-  else if (hit(x,y,(struct ControlRect){panel.x+123,panel.y+53,36,36})) previous_item();
-  else if (hit(x,y,(struct ControlRect){panel.x+160,panel.y+53,36,36})) next_item();
+  else if (hit(x,y,fullscreen_playback_button(panel,PLAYBACK_TOGGLE))) command(MEDIA_TOGGLE,0);
+  else if (has_previous() && hit(x,y,fullscreen_playback_button(panel,PLAYBACK_PREVIOUS))) previous_item();
+  else if (has_next() && hit(x,y,fullscreen_playback_button(panel,PLAYBACK_NEXT))) next_item();
 }
 static unsigned mix_rgb(unsigned from,unsigned to,unsigned amount) {
   unsigned out = 0;
@@ -829,10 +828,10 @@ void media_view_draw(int w,int h) {
   int view_h = h-top-104;
   if (view_h < 36) return;
   struct ControlRect file = source_button(false), stream = source_button(true);
-  control_action(file.x,file.y,file.w,IC_FOLDER,tr(T_media_open_file),false);
-  control_action(stream.x,stream.y,stream.w,IC_LINK,tr(T_media_open_stream),player.stream_field);
+  control_icon_action(file,IC_FOLDER,T_media_open_file,false);
+  control_icon_action(stream,IC_LINK,T_media_open_stream,player.stream_field);
   struct ControlRect tab = queue_toggle(w);
-  control_action(tab.x,tab.y,tab.w,IC_PLAN,tr(T_media_queue),queue.open);
+  control_icon_action(tab,IC_PLAN,T_media_queue,queue.open);
   if (*player.name && stream.x+stream.w+18 < tab.x)
     label(stream.x+stream.w+10,19,player.name,DIM,1,tab.x-8);
   if (audio && !queue.open) draw_visual_toolbar(visual_toolbar(w));

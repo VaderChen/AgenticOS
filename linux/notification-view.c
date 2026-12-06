@@ -185,8 +185,7 @@ static struct ScrollBar bar(int w, struct ListView list) {
 }
 
 static struct ControlRect read_button(int w) {
-  int width = text_width(tr(T_notification_read_all))+44;
-  return (struct ControlRect){w-width-12,focus_known ? 48 : 9,width,34};
+  return (struct ControlRect){w-52,focus_known ? 48 : 9,40,34};
 }
 
 static struct ControlRect dismiss_button(struct ControlRect row) {
@@ -260,7 +259,7 @@ void notification_view_draw(int w, int h) {
     return;
   }
   struct ControlRect all = read_button(w);
-  control_action(all.x,all.y,all.w,IC_CHECK,tr(T_notification_read_all),false);
+  control_icon_action(all,IC_CHECK,T_notification_read_all,false);
   struct ListView list = layout(w,h);
   for (int i = 0; i < list.rows && top+(size_t)i < count; ++i) {
     size_t n = top+(size_t)i;

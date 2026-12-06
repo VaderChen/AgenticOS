@@ -52,6 +52,7 @@ void rect(int x, int y, int w, int h, uint32_t color) {
   ++rules;
 }
 void desktop_invalidate(void) {}
+void control_hint(struct ControlRect box,unsigned title) { (void)box; (void)title; }
 void window_close(enum WinId id) {
   assert(id == WIN_PROVIDER);
   if (provider_close())
@@ -221,5 +222,23 @@ int main(void) {
   provider_tap(60, 156, w, h);
   assert(page == CREDENTIALS && !remove_current && !*key);
   provider_close();
-  puts("線上與本地分類、Local AI 進度、完成確認與略過測試通過");
+  page = MODEL;
+  op = LIST;
+  for (unsigned i = 0; i < ROWS+1; ++i) {
+    used = (size_t)snprintf(line,sizeof line,"+fixture-%u",i);
+    result_line();
+  }
+  op = IDLE;
+  assert(count == ROWS+1);
+  struct ControlRect next = model_page_button(w,true), previous = model_page_button(w,false);
+  provider_tap(next.x-1,next.y+10,w,h);
+  assert(offset == 0);
+  provider_tap(next.x+10,next.y+10,w,h);
+  assert(offset == ROWS);
+  provider_tap(32,TOP+10,w,h);
+  assert(!strcmp(model,"fixture-4"));
+  provider_tap(previous.x+10,previous.y+10,w,h);
+  assert(offset == 0);
+  provider_close();
+  puts("線上與本地分類、模型翻頁、Local AI 進度、完成確認與略過測試通過");
 }

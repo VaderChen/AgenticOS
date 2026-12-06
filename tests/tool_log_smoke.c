@@ -140,10 +140,14 @@ int main(int argc, char **argv) {
       "sudo /opt/agenticos/agenticos --tool-log --data-dir /var/lib/agenticos-dev/home/.local/share/agenticos"
       " --thread first-conversation --result %s",selected);
   struct ControlRect command_area = command_button(client_w);
+  struct ControlRect command_hint = occlusion_hint_box(WIN_TOOL_LOG,T_tool_log_command_copy);
+  assert(command_hint.w == command_area.w && command_hint.h == command_area.h);
   tap_body(command_area.x+8,command_area.y+8);
   assert(detail.command_copied && clipboard_paste(copied) && !strcmp(copied,command));
   save_picture(getenv("AOS_TOOL_LOG_COMMAND_SCREENSHOT"));
   struct ControlRect copy = copy_button(client_h);
+  struct ControlRect copy_hint = occlusion_hint_box(WIN_TOOL_LOG,T_tool_log_result_copy);
+  assert(copy_hint.w == copy.w && copy_hint.h == copy.h);
   tap_body(copy.x+8,copy.y+8);
   assert(detail.copied && clipboard_paste(copied) && !strcmp(copied,initial));
   struct ControlRect next = detail_arrow(client_w,client_h,true);

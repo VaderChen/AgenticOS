@@ -44,6 +44,21 @@ static struct ControlRect find_hint(enum WinId owner,unsigned title) {
 static void hover_at(struct ControlRect target,bool down,bool mouse) {
     linux_pointer(target.x+target.w/2,target.y+target.h/2+LINUX_STATUS_HEIGHT,down,mouse);
 }
+static void check_visible_window_hints(enum WinId id) {
+    const struct Window *tool=window_get(id);
+    for (size_t i=0; i<control_hint_count; ++i) {
+        if (control_hints[i].owner!=id) continue;
+        struct ControlRect box=control_hints[i].target;
+        assert(box.x>=tool->x && box.y>=tool->y && box.x+box.w<=tool->x+tool->w && box.y+box.h<=tool->y+tool->h);
+        hover_at(box,false,true);
+        struct ControlHint hit=hovered_control();
+        if (hit.owner!=id || hit.title!=control_hints[i].title)
+            fprintf(stderr,"%d × %d，工具視窗 %s（%d × %d），無法命中提示 %s，位置 %d,%d\n",
+                    width,height+LINUX_STATUS_HEIGHT,window_title(id),tool->w,tool->h,
+                    tr(control_hints[i].title),box.x,box.y);
+        assert(hit.owner==id && hit.title==control_hints[i].title && *tr(hit.title));
+    }
+}
 static void check_window_hints(void) {
     struct DockWorkspace area=shell_dock_workspace(W,H);
     for (enum WinId id=0; id<WIN_COUNT; ++id) {
@@ -51,16 +66,7 @@ static void check_window_hints(void) {
         draw();
         const struct Window *tool=window_get(id);
         assert(tool->x>=area.x && tool->y>=area.y && tool->x+tool->w<=area.x+area.w && tool->y+tool->h<=area.y+area.h);
-        for (size_t i=0; i<control_hint_count; ++i) {
-            if (control_hints[i].owner!=id) continue;
-            struct ControlRect box=control_hints[i].target;
-            assert(box.x>=tool->x && box.y>=tool->y && box.x+box.w<=tool->x+tool->w && box.y+box.h<=tool->y+tool->h);
-            hover_at(box,false,true);
-            if (hovered_control().title != control_hints[i].title)
-                fprintf(stderr,"視窗提示無法命中，視窗 %s，提示 %s，位置 %d,%d\n",
-                        window_title(id),tr(control_hints[i].title),box.x,box.y);
-            assert(hovered_control().title == control_hints[i].title);
-        }
+        check_visible_window_hints(id);
         if (id==WIN_USAGE || id==WIN_HARDWARE || id==WIN_MONITOR)
             find_hint(id,T_hardware_refresh);
         struct ControlRect maximize=find_hint(id,T_window_maximize);
@@ -96,6 +102,50 @@ static void check_window_hints(void) {
         assert(!window_get(id)->open);
     }
     printf("已繪製並驗證 %u 種原生視窗的標題操作及提示，畫面為 %d × %d\n",(unsigned)WIN_COUNT,W,H+LINUX_STATUS_HEIGHT);
+}
+static void check_window_sizes(void) {
+    const int sizes[][2]={{960,600},{1280,720},{1280,800},{1920,1200}};
+    for (unsigned size=0; size<sizeof sizes/sizeof *sizes; ++size) {
+        panel.width=panel.stride=width=sizes[size][0];
+        panel.height=sizes[size][1];
+        height=(int)panel.height-LINUX_STATUS_HEIGHT;
+        uint32_t *pixels=calloc((size_t)panel.width*panel.height,sizeof *pixels);
+        assert(pixels);
+        panel.pixels=pixels;
+        canvas=desktop_pixels=pixels+width*LINUX_STATUS_HEIGHT;
+        windows_size(width,height);
+        for (unsigned locale=0; locale<UI_LANGUAGE_COUNT; ++locale) {
+            desktop_set_language(locale);
+            for (enum WinId id=0; id<WIN_COUNT; ++id) {
+                window_open(id);
+                draw();
+                check_visible_window_hints(id);
+                struct Window tool=*window_get(id);
+                if (tool.w!=tool.min_w || tool.h!=tool.min_h) {
+                    int x=tool.x+tool.w-1, y=tool.y+tool.h-1+LINUX_STATUS_HEIGHT;
+                    linux_pointer(x,y,false,true);
+                    linux_pointer(x,y,true,true);
+                    linux_pointer(x-tool.w+tool.min_w,y-tool.h+tool.min_h,true,true);
+                    linux_pointer(x-tool.w+tool.min_w,y-tool.h+tool.min_h,false,true);
+                    assert(window_get(id)->w==tool.min_w && window_get(id)->h==tool.min_h);
+                    draw();
+                    check_visible_window_hints(id);
+                }
+                find_hint(id,T_window_close);
+                window_close(id);
+            }
+        }
+        printf("四語系與最小尺寸的 %u 種原生視窗提示通過，畫面為 %d × %d\n",
+               (unsigned)WIN_COUNT,sizes[size][0],sizes[size][1]);
+        free(pixels);
+    }
+    panel.width=panel.stride=width=W;
+    panel.height=H+LINUX_STATUS_HEIGHT;
+    height=H;
+    panel.pixels=buffer;
+    canvas=desktop_pixels=buffer+W*LINUX_STATUS_HEIGHT;
+    windows_size(W,H);
+    desktop_set_language(1);
 }
 static void check_status_hints(void) {
     const unsigned titles[] = {
@@ -339,6 +389,7 @@ int main(int argc,char **argv) {
     check_status_hints();
     check_modal_and_restoration_hints();
     check_hint_capacity();
+    check_window_sizes();
     puts("流光字幕預設、三種外觀切換、保留回答及停止朗讀與重播訊號通過");
     puts("繁中回覆超過 16 KiB，可觸控和滾輪捲動、翻頁到底、保留結尾與到期清除");
     puts("簡易模式與桌面模式可送出當前回覆的停止訊號，桌面保留草稿");

@@ -1,7 +1,7 @@
 #define _GNU_SOURCE
 #include "vault-view.h"
 #include "clipboard.h"
-#include "controls.h"
+#include "collection.h"
 #include "input-text.h"
 #include "surface.h"
 #include "strings.h"
@@ -19,6 +19,18 @@
 
 enum { ROWS = 8, ROW_TOP = 17, ROW_HEIGHT = 38, FIELD_TOP = 112,
        ACTION_WIDTH = 118, ACTION_STEP = 126, ACTION_HEIGHT = 36, MAX_INPUT = 16384 };
+enum VaultAction { VAULT_ADD, VAULT_DETAILS, VAULT_EDIT, VAULT_REMOVE, VAULT_AUTHORIZE, VAULT_ACTIONS };
+static const struct {
+  enum Icon icon;
+  unsigned hint;
+  const char *command;
+} list_actions[] = {
+  [VAULT_ADD] = {IC_NEW,T_vault_add,"add"},
+  [VAULT_DETAILS] = {IC_INFO,T_card_details,"details"},
+  [VAULT_EDIT] = {IC_SETTINGS,T_vault_edit,"edit"},
+  [VAULT_REMOVE] = {IC_DELETE,T_delete_action,"delete"},
+  [VAULT_AUTHORIZE] = {IC_LOCK,T_vault_authorize,"grant"},
+};
 enum Mode { CLOSED, WAITING, LIST, INPUT, CHOICE, CONFIRM, DETAIL, LEASE, DONE };
 enum Field { ALIAS, IP, URL, HOST, PORT, HOST_KEY, KEY_FILE, USERNAME, PASSWORD, TOKEN,
              KEY_PHRASE, UNLOCK, NEW_PHRASE, REPEAT_PHRASE, KIND, HTTPS_AUTH, SSH_AUTH,
@@ -298,6 +310,16 @@ static void destination(int w) {
 static void action(int x, int y, enum Icon icon, unsigned label_id, bool primary) {
   control_action(x, y, ACTION_WIDTH, icon, tr(label_id), primary);
 }
+static struct ControlRect list_action_box(enum VaultAction button,int y) {
+  return (struct ControlRect){16+48*button,y,40,ACTION_HEIGHT};
+}
+static bool list_action_enabled(enum VaultAction button) {
+  return button == VAULT_ADD || (active_row >= 0 &&
+         (button != VAULT_AUTHORIZE || strcmp(rows[active_row].kind,"ip")));
+}
+static struct ControlRect page_button(int w,int y,bool next) {
+  return (struct ControlRect){w-(next ? 56 : 104),y,40,ACTION_HEIGHT};
+}
 void vault_view_draw(int w, int h) {
   const int bottom = h - 50;
   if (status) label(16, h - 73, tr(status), DIM, 1, w - 16);
@@ -312,21 +334,11 @@ void vault_view_draw(int w, int h) {
       label(28, y + 10, rows[i].name, INK, 1, w - 125);
       label(w - 104, y + 10, rows[i].kind, DIM, 1, w - 28);
     }
-    action(16, bottom, IC_NEW, T_vault_add, true);
-    if (active_row >= 0) {
-      action(16 + ACTION_STEP, bottom, IC_INFO, T_card_details, false);
-      action(16 + 2 * ACTION_STEP, bottom, IC_SETTINGS, T_vault_edit, false);
-      action(16 + 3 * ACTION_STEP, bottom, IC_DELETE, T_delete_action, false);
-      if (strcmp(rows[active_row].kind, "ip")) action(16 + 4 * ACTION_STEP, bottom, IC_LOCK, T_vault_authorize, false);
-    }
-    if (prev_page) {
-      linux_icon(IC_UP,w-81,bottom+6,24,ACCENT,0);
-      control_hint((struct ControlRect){w-88,bottom,36,36},T_previous);
-    }
-    if (next_page) {
-      linux_icon(IC_DOWN,w-45,bottom+6,24,ACCENT,0);
-      control_hint((struct ControlRect){w-52,bottom,36,36},T_next);
-    }
+    for (enum VaultAction i = VAULT_ADD; i < VAULT_ACTIONS; ++i)
+      if (list_action_enabled(i))
+        control_icon_action(list_action_box(i,bottom),list_actions[i].icon,list_actions[i].hint,i == VAULT_ADD);
+    if (prev_page) control_icon_action(page_button(w,bottom,false),IC_BACK,T_previous,false);
+    if (next_page) control_icon_action(page_button(w,bottom,true),IC_FORWARD,T_next,false);
     if (*pending) action(w - 134, 8, IC_CHECK, T_vault_review_request, true);
   } else if (mode == INPUT || mode == CHOICE || mode == CONFIRM || mode == DETAIL) {
     label(16, 18, tr(fields[field].label), INK, 1, w - 16);
@@ -387,25 +399,32 @@ void vault_view_tap(int x, int y, int w, int h) {
     return;
   }
   if (y < bottom || y >= bottom + ACTION_HEIGHT || x < 16) return;
-  if (mode == LIST && x >= w - 87) {
-    if (x < w - 49 && prev_page) send_value("prev", false);
-    else if (x >= w - 49 && next_page) send_value("next", false);
+  if (mode == LIST) {
+    if (prev_page && control_contains(page_button(w,bottom,false),x,y)) {
+      send_value("prev",false);
+      return;
+    }
+    if (next_page && control_contains(page_button(w,bottom,true),x,y)) {
+      send_value("next",false);
+      return;
+    }
+    for (enum VaultAction i = VAULT_ADD; i < VAULT_ACTIONS; ++i) {
+      if (!list_action_enabled(i) || !control_contains(list_action_box(i,bottom),x,y)) continue;
+      if (i == VAULT_ADD) send_value(list_actions[i].command,false);
+      else {
+        char request[72];
+        snprintf(request,sizeof request,"%s\t%s",list_actions[i].command,rows[active_row].name);
+        target = (struct Row){0};
+        status = 0;
+        send_value(request,false);
+      }
+      break;
+    }
     return;
   }
   int button = (x - 16) / ACTION_STEP;
   if ((x - 16) % ACTION_STEP >= ACTION_WIDTH) return;
-  if (mode == LIST) {
-    if (!button) send_value("add", false);
-    else if (active_row >= 0 && button < 5) {
-      const char *const commands[] = {"add", "details", "edit", "delete", "grant"};
-      if (button == 4 && !strcmp(rows[active_row].kind, "ip")) return;
-      char request[72];
-      snprintf(request, sizeof request, "%s\t%s", commands[button], rows[active_row].name);
-      target = (struct Row){0};
-      status = 0;
-      send_value(request, false);
-    }
-  } else if ((mode == INPUT || mode == CONFIRM || mode == CHOICE || mode == DETAIL) && !button) {
+  if ((mode == INPUT || mode == CONFIRM || mode == CHOICE || mode == DETAIL) && !button) {
     send_value("", mode != DETAIL);
   } else if (mode == INPUT && button == 1) {
     send_value(entry, false);

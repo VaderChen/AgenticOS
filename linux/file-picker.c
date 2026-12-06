@@ -500,6 +500,7 @@ static void activate(bool navigate) {
 
 static struct ControlRect cancel_box(int w,int h) { return (struct ControlRect){w-263,h-45,116,36}; }
 static struct ControlRect choose_box(int w,int h) { return (struct ControlRect){w-139,h-45,125,36}; }
+static struct ControlRect hidden_box(int h) { return (struct ControlRect){14,h-45,40,36}; }
 static struct ControlRect browse_button(bool parent) {
   return (struct ControlRect){parent ? 60 : 14,9,38,36};
 }
@@ -521,7 +522,7 @@ void file_picker_tap(int x,int y,int w,int h) {
   if (control_contains(browse_button(false),x,y)) change_directory(".");
   else if (*picker.directory && strcmp(picker.directory,"/") && control_contains(browse_button(true),x,y))
     parent_folder();
-  else if (control_contains((struct ControlRect){14,h-45,190,36},x,y)) {
+  else if (control_contains(hidden_box(h),x,y)) {
     picker.hidden = !picker.hidden;
     change_directory(*picker.directory ? picker.directory : ".");
   } else if (control_contains(choose_box(w,h),x,y)) activate(false);
@@ -647,7 +648,7 @@ void file_picker_draw(int w,int h) {
     snprintf(count,sizeof count,tr(T_files_selected_count),(unsigned)picker.selected);
     label(22,notice,count,DIM,1,w-25);
   }
-  control_action(14,h-45,190,IC_VISIBILITY,tr(T_picker_hidden),picker.hidden);
+  control_icon_action(hidden_box(h),IC_VISIBILITY,T_picker_hidden,picker.hidden);
   control_action(cancel.x,cancel.y,cancel.w,IC_CLOSE,tr(T_cancel_action),false);
   if (can_choose())
     control_action(choose.x,choose.y,choose.w,IC_CHECK,

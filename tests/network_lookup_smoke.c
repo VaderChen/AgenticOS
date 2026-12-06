@@ -10,11 +10,13 @@
 enum { WIDTH = 960, HEIGHT = 600, DESKTOP_HEIGHT = HEIGHT-LINUX_STATUS_HEIGHT };
 static uint32_t frame[WIDTH*HEIGHT], pixels[WIDTH*HEIGHT];
 void occlusion_begin(uint32_t *,int,int);
+void occlusion_draw_scene(void);
 void occlusion_finish(uint32_t *);
+struct ControlRect occlusion_hint_box(enum WinId,unsigned);
 
 static void draw(const char *path) {
   occlusion_begin(frame,WIDTH,HEIGHT);
-  linux_surface_draw(WIDTH,DESKTOP_HEIGHT);
+  occlusion_draw_scene();
   occlusion_finish(pixels);
   if (!path) return;
   FILE *file = fopen(path,"wb");
@@ -127,8 +129,9 @@ int main(void) {
     desktop_set_language(lang);
     dns = network_lookup_link(dns_card);
     assert(dns.x >= w/2 && text_width(tr(T_net_diagnostics))+8 <= dns.w);
-    assert(text_width(tr(T_net_lookup_copy))+36 <= copy_button(w).w);
     draw(NULL);
+    struct ControlRect copy_hint = occlusion_hint_box(WIN_WIFI,T_net_lookup_copy);
+    assert(copy_hint.w == 40 && copy_hint.h == 36 && *tr(T_net_lookup_copy));
   }
   desktop_set_language(1);
   draw(getenv("AOS_LOOKUP_SCREENSHOT"));

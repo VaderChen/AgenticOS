@@ -7,6 +7,7 @@
 #include "../linux/file-picker.h"
 #include "../linux/keyboard.h"
 #include "../linux/shell-menu.h"
+#include "strings.h"
 #include <assert.h>
 #include <sys/wait.h>
 
@@ -17,6 +18,8 @@ static unsigned columns[H*SCALE], rows[W*SCALE];
 static char captures[6][PATH_MAX];
 void occlusion_begin(uint32_t *, int, int);
 void occlusion_present(void);
+void occlusion_draw_scene(void);
+struct ControlRect occlusion_hint_box(enum WinId,unsigned);
 
 static void check_pixels(void) {
   /* RGB565 含列尾留白，轉向後以有方向性的圖案檢查裁切。 */
@@ -162,6 +165,12 @@ static void panel_tap(int x,int y) {
   const struct Window *window = window_get(WIN_SCREENSHOT);
   tap(window->x+2+x,window->y+36+LINUX_STATUS_HEIGHT+y);
 }
+static void tap_panel_icon(unsigned hint) {
+  occlusion_draw_scene();
+  struct ControlRect target = occlusion_hint_box(WIN_SCREENSHOT,hint);
+  assert(target.w == 40 && target.h == 36);
+  tap(target.x+target.w/2,target.y+target.h/2+LINUX_STATUS_HEIGHT);
+}
 
 static void save_timer_preview(void) {
   const char *name = getenv("AOS_TIMER_PREVIEW");
@@ -222,13 +231,11 @@ static void check_countdown(const char *folder) {
   assert(panel_color(30,LINUX_STATUS_HEIGHT+17) == menu);
   shell_menu_close();
 
-  const struct Window *window = window_get(WIN_SCREENSHOT);
-  int actions = window->h-40-24;
-  panel_tap(window->w-80,actions);
+  tap_panel_icon(T_files_copy_path);
   char copied[CLIPBOARD_CAPACITY];
   assert(clipboard_paste(copied) && !strcmp(copied,captures[3]));
   save_timer_preview();
-  panel_tap(window->w/2,actions);
+  tap_panel_icon(T_files_search_locate);
   assert(window_focus() == WIN_FILES && !files_image_visible());
   window_close(WIN_FILES);
 
@@ -302,7 +309,7 @@ static void check_destination(const char *home) {
     }
   }
   assert(!closedir(directory) && count == 1);
-  panel_tap(window_get(WIN_SCREENSHOT)->w-205,234);
+  tap_panel_icon(T_screenshot_destination_default);
   window_close(WIN_SCREENSHOT);
   puts("截圖面板可透過檔案選擇器切換儲存目錄。");
 }
