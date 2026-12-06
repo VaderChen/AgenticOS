@@ -58,6 +58,12 @@ Linux 7.3.7 保留在內部測試。Alpine Edge 的 `7.3.7-1-virt` 已在 x64 �
 
 可設定 `AGENTICOS_INSTALLER_APK_MIRROR`，以本機套件鏡像重建核心。目錄保留 Alpine 套件庫的 `main/<架構>` 及 `community/<架構>` 結構，含官方簽章的 `APKINDEX.tar.gz` 與所需 APK。建置工具使用目標架構的 Alpine 公鑰，並在關閉網路的容器內安裝核心套件。交叉建置仍可用主機原生工具執行壓縮。
 
+### x64 Windows 相容性試驗
+
+以 AgenticOS 的 `6.18.66-0-lts` 核心與 Alpine 3.24.4 啟動 x64 虛擬機，在無網路的 Bubblewrap 工作階段執行 GE-Proton 11-16。Steam Linux Runtime 4 提供 32 位元和 64 位元 glibc，以及上游啟動器使用的 Python。測試帳號以唯讀方式掛入程式，將 Windows 設定及輸出寫到獨立資料夾。32 位元和 64 位元測試程式均寫出成功標記並結束。64 位元 Win32 測試視窗也在私有的 Xvfb 工作階段顯示，收到滑鼠點擊後寫出另一筆標記並結束。[GE-Proton 11-16](https://github.com/GloriousEggroll/proton-ge-custom/releases/tag/GE-Proton11-16) · [Steam Linux Runtime 4 測試套件](https://repo.steampowered.com/steamrt4/images/4.0.20261007.263973/)
+
+這組相容套件的下載量約 871 MiB，解壓後約 2.46 GiB。試驗使用軟體顯示，重跑時均可開啟視窗，但自動點擊的結果仍不穩定。原生桌面整合先擱置，部署仍需接上一般 Windows 視窗的輸入與生命週期，並在實機驗證容器內的 Vulkan 驅動和 DirectX 相容性。[Valve 圖形驅動整合設計](https://github.com/ValveSoftware/steam-runtime/blob/master/doc/possible-designs.md) · [DXVK 驅動需求](https://github.com/doitsujin/dxvk/wiki/Driver-support)
+
 ## 從原始碼開始
 
 首次簽出後，先執行 `./scripts/prepare-source-assets.sh`，再依下方步驟建置。準備資源需要 Node.js、C 編譯器、pkg-config、Cairo、FreeType、FFmpeg、curl、shasum 與 patch。腳本會依固定版本和 SHA-256 下載字型、碼表與第三方依賴，並產生提示音、開機動畫和測試映像。
