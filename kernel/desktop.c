@@ -35,6 +35,7 @@
 #include "../linux/clipboard-view.h"
 #include "../linux/character-view.h"
 #include "../linux/calculator-view.h"
+#include "../linux/color-meter.h"
 #include "../linux/notification-view.h"
 #include "../linux/shell-menu.h"
 #include "../linux/graphics/damage.h"
@@ -2045,7 +2046,8 @@ static struct ControlHint hovered_control(void) {
     int x = pointer_x, y = pointer_y-(int)desktop_bar_height;
     if (control_hint_count && pointer_visible && !held && y >= 0 && y < hint_surface_height &&
         !mode_menu && !*deleting_id && !power_waiting() && !screen_guard_active() &&
-        !screenshot_pending() && !screenshot_selecting() && !linux_control_hints_blocked(x,y,width,hint_surface_height)) {
+        !screenshot_pending() && !screenshot_selecting() && !color_meter_selecting() &&
+        !linux_control_hints_blocked(x,y,width,hint_surface_height)) {
         enum WinId owner = window_fullscreen_id();
         if (owner == WIN_NONE) owner = window_at(x,y);
         bool modal_child = file_picker_belongs_to(owner);
@@ -2283,7 +2285,10 @@ finish_linux:
     collecting_hints = false;
     draw_control_hint();
     input_caret_finish();
-    if (!screen_guard_active() && !power_waiting()) screenshot_draw_overlay(width);
+    if (!screen_guard_active() && !power_waiting()) {
+        screenshot_draw_overlay(width);
+        color_meter_overlay(width,height);
+    }
     activity_finish(canvas, width);
 #endif
     if (canvas != destination) {
@@ -2798,6 +2803,7 @@ bool desktop_edit_hit(int x, int y) {
     return hit;
 }
 void linux_pointer_context(void) {
+    if (color_meter_selecting()) { color_meter_cancel(true); return; }
     if (window_fullscreen_id() != WIN_NONE || pointer_y < LINUX_STATUS_HEIGHT || power_waiting() || screen_guard_active() ||
         *deleting_id || mode_menu || held || screenshot_selecting())
         return;
@@ -2816,12 +2822,17 @@ void linux_pointer_wheel(int lines) {
         return;
     }
     if (pointer_y < LINUX_STATUS_HEIGHT || power_waiting() || screen_guard_active() ||
-        *deleting_id || mode_menu || screenshot_selecting()) return;
+        *deleting_id || mode_menu || screenshot_selecting() || color_meter_selecting()) return;
     linux_window_scroll(pointer_x,pointer_y-LINUX_STATUS_HEIGHT,-lines);
 }
 static void pointer_event(int x, int y, bool pressed) {
     pointer_x = clamp(x, 0, width - 1);
     pointer_y = clamp(y, 0, height + LINUX_STATUS_HEIGHT - 1);
+    if (color_meter_selecting() && !screen_guard_active() && !power_waiting()) {
+        color_meter_pointer(pointer_x,pointer_y,pressed && !held,width,height+LINUX_STATUS_HEIGHT);
+        held = pressed;
+        return;
+    }
     if (pressed && !held && screenshot_cancel_at(pointer_x,pointer_y,width)) {
         held = true;
         return;
@@ -2860,6 +2871,7 @@ void desktop_release_pointer(void){
     windows_cancel_move();
     files_drag_cancel();
     if (screenshot_selecting()) screenshot_cancel();
+    color_meter_cancel(true);
     linux_window_motion(pointer_x,pointer_y-LINUX_STATUS_HEIGHT,false,width,height);
 }
 void linux_pointer(int x, int y, bool down, bool show_cursor) {
@@ -2872,7 +2884,8 @@ void linux_pointer(int x, int y, bool down, bool show_cursor) {
     struct ControlHint hint = hovered_control();
     if (hint.title != visible_hint.title || hint.owner != visible_hint.owner ||
         hint.target.x != visible_hint.target.x || hint.target.y != visible_hint.target.y) dirty = true;
-    if (hover && !down && !power_waiting() && !screen_guard_active() && !*deleting_id && !mode_menu && !screenshot_selecting()) {
+    if (hover && !down && !power_waiting() && !screen_guard_active() && !*deleting_id &&
+        !mode_menu && !screenshot_selecting() && !color_meter_selecting()) {
         if (window_fullscreen_id() == WIN_MEDIA) {
             if (windows_switcher_active()) windows_switcher_hover(pointer_x,pointer_y);
             else media_view_fullscreen_reveal();
@@ -3675,15 +3688,17 @@ static void present_screen(void) {
         chat_branch.revision = 0;
         set_status("chat_branch_unconfirmed");
     }
-    if(!linux_screen_awake())return;
-    if (power_waiting()) { screenshot_cancel(); power_poll(); }
+    if(!linux_screen_awake()){ color_meter_cancel(false); return; }
+    if (power_waiting()) { screenshot_cancel(); color_meter_cancel(false); power_poll(); }
     else {
         screen_guard_poll(now);
         linux_status_poll();
         screen_idle_poll(now,recording || screen_guard_authorizing() || screenshot_pending() ||
                          (!screen_guard_active() && media_view_keep_screen_awake()));
-        if (!linux_screen_awake()) return;
+        if (!linux_screen_awake()) { color_meter_cancel(false); return; }
     }
+    if (screen_guard_active()) color_meter_cancel(false);
+    color_meter_prepare(pointer_x,pointer_y,width,height+LINUX_STATUS_HEIGHT);
     bool caret_changed = input_caret_tick(now);
     bool animation_only=false;
 #endif
@@ -3712,7 +3727,7 @@ static void present_screen(void) {
     bool changed = dirty || moved || animation_only || activity_changed || caret_changed || image_changed;
     bool drawing=dirty;
     bool capture=screenshot_pending() && !screen_guard_active() && !power_waiting();
-    bool draw_pointer=pointer_visible && !capture &&
+    bool draw_pointer=pointer_visible && !capture && !color_meter_selecting() &&
         (window_fullscreen_id() != WIN_MEDIA || windows_switcher_active() || screenshot_selecting() ||
          media_view_fullscreen_controls(now));
     static struct Region last_pointer;
@@ -3759,6 +3774,7 @@ static void present_screen(void) {
         layer_refresh_pending = false;
         retained_damage.count = 0;
         if (capture) screenshot_presented(width,height+LINUX_STATUS_HEIGHT);
+        color_meter_presented();
         if (drawing && power_needs_frame()) {
             linux_surface_sync();
             power_frame_presented();

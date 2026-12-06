@@ -374,6 +374,11 @@ static void raster(Pen p, enum Icon id, int val) {
     PATH(8,12,10,12); PATH(14,12,16,12);
     PATH(8,17,10,17); PATH(14,17,16,17);
     break;
+  case IC_COLOR_METER:
+    PATH(12,7,16,3,19,3,22,6,22,9,18,13);
+    PATH(11,6,19,14);
+    PATH(12,9,4,17,3,21,7,20,15,12);
+    break;
   case IC_TIME:
     oval(p, 12, 12, 9, 9);
     PATH(12, 6, 12, 12, 16, 14);

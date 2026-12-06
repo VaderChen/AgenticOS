@@ -144,6 +144,8 @@ P10 可用實體音量鍵調整喇叭音量。按鍵時會短暫顯示音量條�
 
 在左上系統選單或按 Shift+Command+5 開啟「螢幕擷取」。可立即擷取，或設定 3、5、10 秒倒數，再選全螢幕、目前視窗或區域。區域擷取在拖曳完成後開始倒數。倒數時仍可操作其他視窗或展開選單，可按 Esc 或點「取消」。Print Screen、Shift+Command+3 和 Alt+Print Screen 可立即擷取，Shift+Command+4 可直接選取區域。鎖定、熄屏或關機會取消尚未擷取的請求。[macOS 螢幕擷取](https://support.apple.com/en-euro/guide/mac-help/mh26782/27/mac/27) · [Windows 剪取工具](https://support.microsoft.com/en-us/windows/apps/use-snipping-tool-to-capture-screenshots)
 
+從系統選單或「快速搜尋」開啟「螢幕取色器」，按「開始取色」會顯示指標附近 7 × 7 個放大的桌面像素。點選螢幕或按 Enter 確認中心色值。方向鍵可移動一個桌面像素，按住 Shift 可移動十個。Esc 或右鍵可取消。結果視窗顯示 HEX、RGB 和桌面座標，複製圖示可選格式，Ctrl+C 複製 HEX。取樣讀自已合成的面板，包含顯示濾鏡的效果，取樣時會隱藏滑鼠游標。終端機可用 `agenticos --color-meter --open` 開啟視窗，或用 `agenticos --color-meter --json` 讀取最後一次確認的色值。色值在桌面程序的記憶體保存。[macOS 數位測色計](https://support.apple.com/en-ca/guide/digital-color-meter/welcome/mac) · [Windows PowerToys 取色器](https://learn.microsoft.com/windows/powertoys/color-picker)
+
 截圖依面板方向及解析度存成 PNG，預設放在桌面帳號的 `~/Pictures/Screenshots`。在面板選「儲存位置」可改用其他資料夾，選「預設」即可復原。位置設定適用本次圖形工作階段。完成後可開啟圖片、開啟所在位置或複製檔案路徑。
 
 在面板啟用「複製圖片」後，可把全螢幕、視窗或區域截圖直接送到剪貼簿，支援原有倒數。按 Ctrl+Print Screen 可直接複製全螢幕，Ctrl+Alt+Print Screen 可複製目前視窗，Ctrl+Shift+Command+4 可選取區域後複製。選取「儲存位置」可切回 PNG 檔案。剪貼簿截圖不會建立檔案，可在小畫家貼上，或在檔案管理員以原始像素尺寸貼成 PNG。圖片超過剪貼簿上限時會保留既有剪貼簿內容。[macOS 的剪貼簿截圖](https://support.apple.com/en-euro/guide/mac-help/mh26782/mac)

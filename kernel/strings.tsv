@@ -61,6 +61,14 @@ characters_failed	Could not look up characters.	無法查找字元。	文字を�
 characters_unnamed	Unnamed character	沒有標準名稱	標準名なし	표준 이름 없음
 characters_copied	Character copied	已複製字元	文字をコピーしました	문자를 복사했습니다
 calculator_title	Calculator	計算機	電卓	계산기
+color_meter_title	Screen Color Picker	螢幕取色器	画面カラーピッカー	화면 색상 선택기
+color_meter_start	Pick a color	開始取色	色を選ぶ	색상 선택
+color_meter_select	Click or press Enter	點選或按 Enter	クリックするか Enter キー	클릭하거나 Enter 키를 누르세요
+color_meter_empty	Pick a pixel on the screen.	選取螢幕上的像素。	画面上のピクセルを選択します。	화면에서 픽셀을 선택하세요.
+color_meter_copy_hex	Copy HEX	複製 HEX	HEX をコピー	HEX 복사
+color_meter_copy_rgb	Copy RGB	複製 RGB	RGB をコピー	RGB 복사
+color_meter_copied	Color copied	已複製色值	色の値をコピーしました	색상 값을 복사했습니다
+color_meter_unavailable	The screen could not be sampled.	無法讀取螢幕的色值。	画面の色を取得できませんでした。	화면 색상 값을 읽지 못했습니다.
 calculator_expression	Enter an expression	輸入算式	式を入力	수식 입력
 calculator_clear	Clear all	全部清除	すべて消去	모두 지우기
 calculator_equals	Calculate	計算	計算する	계산

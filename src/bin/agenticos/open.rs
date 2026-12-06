@@ -183,6 +183,52 @@ pub(super) fn calculator() -> anyhow::Result<()> {
     desktop_request(b'C', &[]).map_err(|(_, error)| anyhow::Error::msg(error))
 }
 
+pub(super) fn color_meter(args: &[String]) -> anyhow::Result<()> {
+    use anyhow::{Context, bail, ensure};
+    const USAGE: &str = "用法  agenticos --color-meter [--json | --open]\n  --open 開啟原生取色器。省略參數會讀取已確認的 HEX 色值。";
+    let json = match args {
+        [] => false,
+        [mode] if mode == "--json" => true,
+        [mode] if mode == "--open" => {
+            return desktop_request(b'q', &[]).map_err(|(_, error)| anyhow::Error::msg(error));
+        }
+        [mode] if mode == "--help" || mode == "-h" => {
+            println!("{USAGE}");
+            return Ok(());
+        }
+        _ => bail!("{USAGE}"),
+    };
+    let channel = desktop_channel(b'Q', &[]).map_err(|(_, error)| anyhow::Error::msg(error))?;
+    let mut reply = String::new();
+    channel.take(73).read_to_string(&mut reply)?;
+    let reply = reply.strip_prefix('\0').context("桌面目前無法提供色值")?;
+    const INVALID: &str = "桌面的色值回覆格式不符";
+    let line = reply.strip_suffix('\n').context(INVALID)?;
+    if line == "E\tempty" {
+        bail!("目前沒有已選取的色值。請從螢幕取色器確認取色。");
+    }
+    let mut fields = line.split('\t');
+    let (Some("v1"), Some(x), Some(y), Some(hex), None) = (
+        fields.next(), fields.next(), fields.next(), fields.next(), fields.next()
+    ) else {
+        bail!("{INVALID}");
+    };
+    ensure!(hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()), "{INVALID}");
+    let color = u32::from_str_radix(hex,16).context(INVALID)?;
+    let hex = format!("#{color:06X}");
+    let x = x.parse::<u32>().context(INVALID)?;
+    let y = y.parse::<u32>().context(INVALID)?;
+    if json {
+        println!("{}", serde_json::json!({
+            "x":x, "y":y, "hex":hex,
+            "rgb":{"r":color>>16, "g":(color>>8)&255, "b":color&255}
+        }));
+    } else {
+        println!("{hex}");
+    }
+    Ok(())
+}
+
 fn read_plan_text(value: &str) -> anyhow::Result<String> {
     use agenticos::plans::{PLAN_TEXT_LIMIT, plan_text};
     use anyhow::{Context, ensure};

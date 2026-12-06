@@ -3,6 +3,7 @@
 #include "clipboard.h"
 #include "clipboard-view.h"
 #include "calculator-view.h"
+#include "color-meter.h"
 #include "display-info.h"
 #include "collection.h"
 #include "controls.h"
@@ -589,6 +590,7 @@ void linux_open_conversation_search(void) {
   quick_launch_open_conversations();
 }
 void linux_open_panel(enum WinId id) {
+  if (id == WIN_COLOR_METER) { color_meter_open(); return; }
   if (id == WIN_CHARACTERS) {
     prepare_search_panel();
     character_view_open();
@@ -866,6 +868,7 @@ static struct ControlRect volume_mute_button(void) {
 static void window_content(enum WinId id, int w, int h) {
   if (id == WIN_DOCK) { shell_dock_settings_draw(w,h); return; }
   if (id == WIN_SCREENSHOT) { screenshot_draw(w,h); return; }
+  if (id == WIN_COLOR_METER) { color_meter_draw(w,h); return; }
   if (id == WIN_FILES) { files_draw(w,h,context.folder && context_active()); return; }
   if (id == WIN_VIDEO) { video_view_draw(w,h); return; }
   if (id == WIN_MEDIA) { media_view_draw(w,h); return; }
@@ -1019,6 +1022,7 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
   if (id == WIN_DOCK) { shell_dock_settings_tap(x,y,w); return; }
   if (id == WIN_TIME) { clock_timer_tap(x,y,w,h); return; }
   if (id == WIN_SCREENSHOT) { screenshot_tap(x,y,w,h); return; }
+  if (id == WIN_COLOR_METER) { color_meter_tap(x,y,w,h); return; }
   if (id == WIN_TOOL_LOG) {
     bool editing = tool_log_editor() != NULL;
     tool_log_tap(x,y,w,h);
@@ -2103,6 +2107,7 @@ void linux_reset_input_modifiers(void) {
   panel_activation_key = 0;
   desktop_reset_input_keys();
   screenshot_cancel();
+  color_meter_cancel(false);
   files_drag_cancel();
   terminal_scroll_cancel();
   windows_cancel_move();
@@ -2303,6 +2308,7 @@ bool linux_surface_key(unsigned key, bool down) {
   }
   bool ctrl = key_modifiers & MOD_CTRL, shift = key_modifiers & MOD_SHIFT;
   bool command = key_modifiers & MOD_COMMAND, alt = key_modifiers & MOD_ALT;
+  if (color_meter_selection_key(key,down,shift,windows_width(),windows_height()+LINUX_STATUS_HEIGHT)) return true;
   if (windows_splitting()) {
     if (down && key == KEY_ESCAPE) {
       windows_cancel_move();
@@ -2558,6 +2564,8 @@ bool linux_surface_key(unsigned key, bool down) {
   }
   if (target == WIN_CALCULATOR && !mod && !ctrl && !command && !alt)
     return calculator_key(key,down,shift);
+  if (target == WIN_COLOR_METER && !alt)
+    return color_meter_key(key,down,shift,clipboard_modifiers);
   if (target == WIN_NOTIFICATIONS && !alt) {
     bool read_all = clipboard_modifiers && shift && key == KEY_A;
     if ((read_all || (!ctrl && !command)) &&

@@ -44,6 +44,7 @@ static const char *const window_keys[WIN_COUNT] = {
   [WIN_TOOL_LOG]="tool-log", [WIN_USAGE]="usage", [WIN_VIDEO]="video",
   [WIN_CHARACTERS]="characters",
   [WIN_CALCULATOR]="calculator",
+  [WIN_COLOR_METER]="color-meter",
 };
 static const char *const placement_keys[WINDOW_PLACEMENTS] = {
   [WINDOW_FLOATING]="floating", [WINDOW_LEFT]="left", [WINDOW_RIGHT]="right",
@@ -126,6 +127,7 @@ const char *window_title(enum WinId id) {
   case WIN_CLIPBOARD_HISTORY: return tr(T_clipboard_history);
   case WIN_CHARACTERS: return tr(T_characters_title);
   case WIN_CALCULATOR: return tr(T_calculator_title);
+  case WIN_COLOR_METER: return tr(T_color_meter_title);
   case WIN_FILE_PICKER: return file_picker_title();
   case WIN_APP_REVIEW: return tr(T_app_review_title);
   case WIN_TEXT_EDITOR: return tr(T_text_title);
@@ -578,6 +580,7 @@ void window_open(enum WinId id) {
     if (id == WIN_CLIPBOARD_HISTORY) { p->w = sw > 524 ? 500 : sw - 24; p->h = sh > 444 ? 420 : sh - 24; }
     if (id == WIN_CHARACTERS) { p->w = sw > 634 ? 610 : sw - 24; p->h = sh > 424 ? 400 : sh - 24; }
     if (id == WIN_CALCULATOR) { p->w = 380; p->h = 448; }
+    if (id == WIN_COLOR_METER) { p->w = 430; p->h = 292; }
     if (id == WIN_THREAD_OPTIONS) { p->w = sw > 464 ? 440 : sw-24; p->h = 258; }
     if (id == WIN_FILE_PICKER) { p->w = sw > 684 ? 660 : sw-24; p->h = sh > 474 ? 450 : sh-24; }
     if (id == WIN_APP_REVIEW) { p->w = sw > 696 ? 672 : sw-24; p->h = 346; }
@@ -596,6 +599,7 @@ void window_open(enum WinId id) {
     case WIN_CLIPBOARD_HISTORY: min_w = 398; min_h = 275; break;
     case WIN_CHARACTERS: min_w = 484; min_h = 276; break;
     case WIN_CALCULATOR: min_w = 330; min_h = 406; break;
+    case WIN_COLOR_METER: min_w = 365; min_h = 268; break;
     case WIN_FILE_PICKER: min_w = 496; min_h = 340; break;
     case WIN_APP_REVIEW: min_w = 584; min_h = 342; break;
     case WIN_TEXT_EDITOR: min_w = 423; min_h = 296; break;
@@ -622,7 +626,7 @@ void window_open(enum WinId id) {
     if (id == WIN_QUICK_LAUNCH) { p->x = (sw-p->w)/2; p->y = 12; }
     if (id == WIN_CLIPBOARD_HISTORY) { p->x = (sw-p->w)/2; p->y = 40; }
     if (id == WIN_CHARACTERS) { p->x = (sw-p->w)/2; p->y = 28; }
-    if (id == WIN_CALCULATOR) { p->x = (sw-p->w)/2; p->y = (sh-p->h)/2; }
+    if (id == WIN_CALCULATOR || id == WIN_COLOR_METER) { p->x = (sw-p->w)/2; p->y = (sh-p->h)/2; }
     if (id == WIN_THREAD_OPTIONS) { p->x = (sw-p->w)/2; p->y = 40; }
     if (id == WIN_NOTIFICATIONS) p->x = sw-p->w-12;
     p->x = bound(p->x,workspace.x,workspace.x+workspace.w-p->w);
@@ -1430,6 +1434,7 @@ static enum Icon switcher_icon(enum WinId id) {
   case WIN_CLIPBOARD_HISTORY: return IC_PASTE;
   case WIN_CHARACTERS: return IC_CHARACTERS;
   case WIN_CALCULATOR: return IC_CALCULATOR;
+  case WIN_COLOR_METER: return IC_COLOR_METER;
   case WIN_SETTINGS: return IC_SETTINGS;
   case WIN_VAULT: return IC_LOCK;
   default: return IC_RESTORE;

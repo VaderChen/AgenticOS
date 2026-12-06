@@ -3,6 +3,7 @@
 #include "app-view.h"
 #include "browser/client.h"
 #include "clock-timer.h"
+#include "color-meter.h"
 #include "display-info.h"
 #include "display-color.h"
 #include "magnifier.h"
@@ -122,6 +123,7 @@ unsigned char desktop_open_file(unsigned char action,const char *path) {
 }
 static unsigned char dispatch(void) {
   if (received == 1 && request[0] == 'C') { linux_open_panel(WIN_CALCULATOR); return 0; }
+  if (received == 1 && request[0] == 'q') { color_meter_open(); return 0; }
   if (received == 1 && (request[0] == 'c' || request[0] == 'G')) {
     linux_open_panel(request[0] == 'c' ? WIN_CLIPBOARD_HISTORY : WIN_CHARACTERS);
     return 0;
@@ -165,6 +167,11 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
       if (count == 0 && can_dispatch && received == 1 && request[0] == 'i') {
         char payload[640] = {0};
         size_t length = display_info_line(payload+1,sizeof payload-1);
+        if (length) send_reply(payload,length+1);
+        else reply(4);
+      } else if (count == 0 && can_dispatch && received == 1 && request[0] == 'Q') {
+        char payload[72] = {0};
+        size_t length = color_meter_reading(payload+1,sizeof payload-1);
         if (length) send_reply(payload,length+1);
         else reply(4);
       } else if (count == 0 && can_dispatch && received == 1 && request[0] == 'w') {

@@ -57,6 +57,7 @@ static const struct {
   {WIN_CONSOLE, IC_CONSOLE, "agent console 主控台"},
   {WIN_USAGE, IC_USAGE, "usage quota 使用量"},
   {WIN_SCREENSHOT, IC_DISPLAY, "screenshot capture 截圖"},
+  {WIN_COLOR_METER, IC_COLOR_METER, "color meter color picker rgb hex 取色 測色 色碼 カラーピッカー 색상 선택"},
   {WIN_ABOUT, IC_INFO, "about version operating system 關於 版本"},
 };
 enum { TOOL_COUNT = sizeof tools/sizeof *tools };

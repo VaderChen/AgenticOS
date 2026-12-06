@@ -1,5 +1,7 @@
 #define _GNU_SOURCE
 #include "screenshot.h"
+#include "color-meter.h"
+#include "panel-pixels.h"
 #include "app-document.h"
 #include "clipboard.h"
 #include "collection.h"
@@ -55,28 +57,18 @@ static char result[PATH_MAX];
 static char folder[PATH_MAX], requested_output[PATH_MAX];
 static bool custom_result;
 
-static uint8_t unpack(uint32_t pixel, struct BootChannel channel) {
-  uint32_t mask = (1u << channel.bits)-1;
-  return (uint8_t)((((pixel >> channel.offset) & mask)*255u + mask/2)/mask);
-}
-
 struct CaptureImage screenshot_pixels(const struct BootPanel *p, struct Region r) {
   const struct CaptureImage empty = {0};
-  if (!p->pixels || p->bytes < 2 || p->bytes > 4 || p->stride < (size_t)p->width*p->bytes ||
+  if (!panel_pixels_readable(p) ||
       !r.w || !r.h || r.x >= p->width || r.y >= p->height || r.w > p->width-r.x || r.h > p->height-r.y ||
       (uint64_t)r.w*r.h > 4096u*4096u) return empty;
-  struct BootChannel channels[] = {p->red,p->green,p->blue};
-  for (unsigned i = 0; i < sizeof channels/sizeof *channels; ++i)
-    if (!channels[i].bits || channels[i].bits > 16 || channels[i].offset > p->bytes*8-channels[i].bits)
-      return empty;
   bool quarter = p->rotation == 90 || p->rotation == 270;
   struct CaptureImage out = {malloc((size_t)r.w*r.h*3),quarter ? r.h : r.w,quarter ? r.w : r.h};
   if (!out.rgb) return empty;
   for (unsigned y = 0; y < r.h; ++y) {
     const uint8_t *in = p->pixels+(size_t)(r.y+y)*p->stride+(size_t)r.x*p->bytes;
     for (unsigned x = 0; x < r.w; ++x, in += p->bytes) {
-      uint32_t native = 0;
-      memcpy(&native,in,p->bytes);
+      uint32_t pixel = panel_pixel_rgb(p,in);
       unsigned dx = x, dy = y;
       switch (p->rotation) {
       case 90:  dx = y; dy = r.w-1-x; break;
@@ -84,7 +76,9 @@ struct CaptureImage screenshot_pixels(const struct BootPanel *p, struct Region r
       case 270: dx = r.h-1-y; dy = x; break;
       }
       uint8_t *rgb = out.rgb+((size_t)dy*out.width+dx)*3;
-      for (unsigned c = 0; c < 3; ++c) rgb[c] = unpack(native,channels[c]);
+      rgb[0] = (uint8_t)(pixel>>16);
+      rgb[1] = (uint8_t)(pixel>>8);
+      rgb[2] = (uint8_t)pixel;
     }
   }
   return out;
@@ -154,7 +148,8 @@ static void arm_capture(void) {
 }
 
 static bool start_capture(enum CaptureMode mode, unsigned delay, bool to_clipboard) {
-  if (state == SAVING || state == COUNTDOWN || state == PENDING || !capture_allowed()) return false;
+  if (state == SAVING || state == COUNTDOWN || state == PENDING || !capture_allowed() ||
+      color_meter_selecting()) return false;
   enum WinId id = WIN_NONE;
   if (mode == CURRENT_WINDOW) {
     id = window_focus_excluding(WIN_SCREENSHOT);
@@ -233,6 +228,7 @@ void screenshot_tick(uint64_t now) {
   if (state != COUNTDOWN) return;
   if (!capture_allowed()) { screenshot_cancel(); return; }
   if (now >= capture_at) {
+    color_meter_cancel(false);
     if (window_get(WIN_SCREENSHOT)->open) window_close(WIN_SCREENSHOT);
     state = PENDING;
   } else {

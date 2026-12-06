@@ -41,6 +41,15 @@ static void check_pixels(void) {
   assert(image.rgb && !memcmp(image.rgb+3,red,3) && !memcmp(image.rgb+6,white,3));
   free(image.rgb);
   assert(!screenshot_pixels(&p,(struct Region){1,0,3,2}).rgb);
+  const uint32_t corners[] = {0xff0000,0x0000ff,0xffff00,0x000000};
+  for (unsigned i = 0; i < 4; ++i) {
+    p.rotation = i*90;
+    struct FrameSpec frame = {.sw=i%2 ? 2 : 3,.sh=i%2 ? 3 : 2,.dw=3,.dh=2,.rotation=p.rotation};
+    struct ColorSample sample = {0};
+    assert(color_meter_sample(&p,&frame,0,0,&sample) && sample.valid);
+    assert(sample.colors[COLOR_SAMPLES/2] == corners[i] && sample.colors[0] == corners[i]);
+    assert(!color_meter_sample(&p,&frame,frame.sw,0,&sample));
+  }
   uint8_t rgb24[] = {0,0,255,0,255,0,0,0};
   p = (struct BootPanel){rgb24,8,2,1,3,0,{16,8},{8,8},{0,8},{0,0},NULL};
   image = screenshot_pixels(&p,(struct Region){0,0,2,1});
@@ -479,6 +488,78 @@ static void check_clipboard_capture(const char *home,const char *folder) {
   puts("直接複製截圖、終端機、原始尺寸貼上與鎖定期間取消通過。");
 }
 
+static void check_color_meter(void) {
+  window_close(WIN_SCREENSHOT);
+  window_close(WIN_FILES);
+  window_close(WIN_ABOUT);
+  char output[PATH_MAX];
+  char *sample[] = {"agenticos","--color-meter",NULL};
+  char *json[] = {"agenticos","--color-meter","--json",NULL};
+  char *open[] = {"agenticos","--color-meter","--open",NULL};
+  assert(terminal_capture(sample,DESKTOP_ACTIVE,output) != 0 && !*output);
+  assert(!terminal_capture(open,DESKTOP_ACTIVE,output) && window_focus() == WIN_COLOR_METER);
+  key(KEY_ENTER);
+  assert(color_meter_selecting() && !window_get(WIN_COLOR_METER)->open);
+
+  const unsigned x = 318, y = 226;
+  linux_pointer(x,y,false,true);
+  occlusion_present();
+  unsigned expected = panel_color(x,y);
+  // 預覽已繪製，中心仍是面板原色，命令列也尚未取得確認值。
+  occlusion_present();
+  assert(panel_color(x,y) == expected);
+  assert(terminal_capture(sample,DESKTOP_ACTIVE,output) != 0 && !*output);
+  tap(x,y);
+  occlusion_present();
+  assert(!color_meter_selecting() && window_focus() == WIN_COLOR_METER);
+  char hex[24], rgb[32], coordinate[32];
+  snprintf(hex,sizeof hex,"#%06X",expected);
+  snprintf(rgb,sizeof rgb,"rgb(%u, %u, %u)",expected>>16,(expected>>8)&255,expected&255);
+  assert(!terminal_capture(json,DESKTOP_ACTIVE,output) && strstr(output,hex));
+  snprintf(coordinate,sizeof coordinate,"\"x\":%u",x);
+  assert(strstr(output,coordinate));
+  snprintf(coordinate,sizeof coordinate,"\"y\":%u",y);
+  assert(strstr(output,coordinate));
+  assert(terminal_capture(json,DESKTOP_LOCKED,output) != 0 && !*output);
+  on_key(KEY_LEFT_CTRL,true);
+  key(KEY_C);
+  on_key(KEY_LEFT_CTRL,false);
+  char copied[CLIPBOARD_CAPACITY];
+  assert(clipboard_paste(copied) && !strcmp(copied,hex));
+
+  const struct Window *window = window_get(WIN_COLOR_METER);
+  tap(window->x+window->w-36,window->y+LINUX_STATUS_HEIGHT+36+94);
+  assert(clipboard_paste(copied) && !strcmp(copied,rgb));
+
+  tap(window->x+70,window->y+LINUX_STATUS_HEIGHT+window->h-40);
+  assert(color_meter_selecting());
+  tap(W/2,LINUX_STATUS_HEIGHT+30);
+  assert(!color_meter_selecting() && window_focus() == WIN_COLOR_METER);
+  assert(!terminal_capture(sample,DESKTOP_ACTIVE,output) && !strncmp(output,hex,strlen(hex)));
+
+  assert(display_color_request("set\tinvert",output,sizeof output) && !strncmp(output,"v1\tinvert",9));
+  key(KEY_ENTER);
+  assert(color_meter_selecting());
+  linux_pointer(x,y,false,false);
+  key(KEY_RIGHT);
+  occlusion_present();
+  unsigned inverted = panel_color(x+1,y);
+  key(KEY_ENTER);
+  occlusion_present();
+  assert(!terminal_capture(json,DESKTOP_ACTIVE,output));
+  snprintf(hex,sizeof hex,"#%06X",inverted);
+  assert(strstr(output,hex));
+  snprintf(coordinate,sizeof coordinate,"\"x\":%u",x+1);
+  assert(strstr(output,coordinate));
+  assert(display_color_request("set\toff",output,sizeof output) && !strncmp(output,"v1\toff",6));
+  char *preview = getenv("AOS_COLOR_METER_PREVIEW");
+  if (preview) {
+    char *capture[] = {"agenticos","--screenshot","--window","--output",preview,NULL};
+    assert(!terminal_capture(capture,DESKTOP_ACTIVE,output));
+  }
+  puts("實際面板取色、反相、游標排除、放大預覽、鍵盤定位、剪貼簿與終端機確認值通過。");
+}
+
 int main(int argc, char **argv) {
   assert(argc == 2 && linux_font_load("/usr/share/fonts/agenticos") >= 2);
   check_pixels();
@@ -537,5 +618,6 @@ int main(int argc, char **argv) {
   check_destination(argv[1]);
   check_terminal_capture(argv[1]);
   check_clipboard_capture(argv[1],folder);
+  check_color_meter();
   for (int i = 0; i < 6; ++i) puts(captures[i]);
 }

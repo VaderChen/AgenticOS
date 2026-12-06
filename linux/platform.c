@@ -5,6 +5,7 @@
 #include "display-size.h"
 #include "display-info.h"
 #include "display-color.h"
+#include "color-meter.h"
 #include "magnifier.h"
 #include "coverage.h"
 #include "audio-control.h"
@@ -1382,21 +1383,37 @@ void linux_surface_frame(bool animation_only) { surface_frame(animation_only, NU
 void linux_surface_sync(void) { wait_for_panel(); }
 void linux_surface_changed(const struct DamageRegions *source) { surface_frame(false, source); }
 
-struct CaptureImage linux_capture_panel(struct Region area) {
-  if (!screen_awake || !panel || area.x >= screen.width || area.y >= screen.height)
-    return (struct CaptureImage){0};
-  unsigned right = area.w > screen.width-area.x ? screen.width : area.x+area.w;
-  unsigned bottom = area.h > screen.height-area.y ? screen.height : area.y+area.h;
-  const struct FrameSpec frame = {.sw=screen.width,.sh=screen.height,.dw=var.xres,.dh=var.yres,.rotation=(unsigned)angle};
+static struct FrameSpec panel_frame(void) {
+  return (struct FrameSpec){.sw=screen.width,.sh=screen.height,.dw=var.xres,.dh=var.yres,.rotation=(unsigned)angle};
+}
+
+static struct BootPanel front_panel(void) {
   const unsigned bytes = var.bits_per_pixel/8;
-  const struct BootPanel display = {
+  return (struct BootPanel){
     panel+(size_t)var.yoffset*fix.line_length+(size_t)var.xoffset*bytes,
     fix.line_length,var.xres,var.yres,bytes,(unsigned)angle,
     {var.red.offset,var.red.length},{var.green.offset,var.green.length},{var.blue.offset,var.blue.length},
     {var.transp.offset,var.transp.length},NULL
   };
+}
+
+struct CaptureImage linux_capture_panel(struct Region area) {
+  if (!screen_awake || !panel || area.x >= screen.width || area.y >= screen.height)
+    return (struct CaptureImage){0};
+  unsigned right = area.w > screen.width-area.x ? screen.width : area.x+area.w;
+  unsigned bottom = area.h > screen.height-area.y ? screen.height : area.y+area.h;
+  const struct FrameSpec frame = panel_frame();
+  const struct BootPanel display = front_panel();
   wait_for_panel();
   return screenshot_pixels(&display,graphics_project(&frame,area.x,area.y,right,bottom));
+}
+
+bool linux_color_meter_sample(unsigned x,unsigned y,struct ColorSample *sample) {
+  if (!screen_awake || !panel) return false;
+  const struct FrameSpec frame = panel_frame();
+  const struct BootPanel display = front_panel();
+  wait_for_panel();
+  return color_meter_sample(&display,&frame,x,y,sample);
 }
 
 int main(int argc, char **argv) {
