@@ -2661,6 +2661,169 @@ static void verify_drag_and_drop(const char *home) {
   puts("資料夾、目錄樹、常用資料夾和分頁的拖放、取消、同名保護與跨磁碟複製驗證通過。");
 }
 
+static struct ControlRect drag_edge(struct ListView rows,bool bottom) {
+  int y = rows.area.y+(bottom ? rows.area.h-4 : 0);
+  return (struct ControlRect){rows.area.x,y,rows.area.w,4};
+}
+
+static void drag_until_loading(struct ControlRect row,struct ControlRect edge) {
+  file_pointer(row,false,true);
+  file_pointer(edge,false,true);
+  assert(transfer_drag.active && transfer_drag.scroll_pane == SCROLL_FILES && transfer_drag.scroll_at);
+  int top = files->top;
+  files_scroll_tick(transfer_drag.scroll_at-1);
+  assert(files->top == top && !files->child);
+  for (int step = 0; step < PAGE && !files->child; ++step) {
+    assert(transfer_drag.scroll_at);
+    files_scroll_tick(transfer_drag.scroll_at);
+    render(NULL);
+  }
+  assert(transfer_drag.paging && !transfer_drag.target.w && files->child > 0 && files->request == LIST);
+}
+
+static void verify_drag_scroll(const char *home) {
+  struct stat owner;
+  assert(!stat(home,&owner));
+  char folder[PATH_MAX], source[PATH_MAX], item[PATH_MAX];
+  assert(path_in(home,"drag-scroll",folder,sizeof folder));
+  assert(!mkdir(folder,0755) && !chown(folder,owner.st_uid,owner.st_gid));
+  for (int i = 0; i < PAGE+12; ++i) {
+    char name[32], directory[PATH_MAX];
+    snprintf(name,sizeof name,"%02d-folder",i);
+    assert(path_in(folder,name,directory,sizeof directory));
+    assert(!mkdir(directory,0755) && !chown(directory,owner.st_uid,owner.st_gid));
+  }
+  assert(path_in(folder,"00-folder",source,sizeof source));
+  assert(path_in(source,"proof.txt",item,sizeof item));
+  group_fixture(source,"proof.txt","跨頁拖放",&owner);
+  list(folder,0);
+  finish();
+  render(NULL);
+  const struct Window *window = window_get(WIN_FILES);
+  int w = window->w-4, h = window->h-40-FILES_TAB_STRIP;
+  assert(tree_pane(w) && folder_rows(h).rows > 2);
+  folder_toggle(0);
+  finish();
+  int parent = folder_index("drag-scroll");
+  assert(parent >= 0);
+  folder_toggle(parent);
+  finish();
+  render(NULL);
+  struct ListView sidebar = folder_rows(h);
+  int first = workspace.tree_top;
+  file_pointer(group_row("00-folder"),false,true);
+  file_pointer(drag_edge(sidebar,true),false,true);
+  assert(transfer_drag.scroll_pane == SCROLL_TREE);
+  files_scroll_tick(transfer_drag.scroll_at);
+  assert(workspace.tree_top == first+1 && !files->top && files->picked.count == 1);
+  render(NULL);
+  file_pointer(drag_edge(sidebar,false),false,true);
+  files_scroll_tick(transfer_drag.scroll_at);
+  assert(workspace.tree_top == first && !files->top);
+  menu_key(KEY_ESCAPE);
+  file_pointer(drag_edge(sidebar,false),false,false);
+  assert(!transfer_drag.active && !files->child && !access(item,F_OK));
+
+  struct ControlRect edge = drag_edge(file_rows(w,h),true);
+  drag_until_loading(group_row("00-folder"),edge);
+  file_pointer(edge,false,false);
+  finish();
+  assert(!transfer_drag.active && files->start > 0 && !access(item,F_OK));
+
+  list(folder,0);
+  finish();
+  render(NULL);
+  drag_until_loading(group_row("00-folder"),edge);
+  finish();
+  files_scroll_tick(transfer_drag.scroll_at);
+  assert(transfer_drag.active && !transfer_drag.paging && files->start > 0 &&
+         files->picked.count == 1 && !strcmp(files->picked.names[0],"00-folder"));
+  render(NULL);
+  int target_row = file_rows(w,h).rows/2;
+  struct ControlRect target = list_view_row(file_rows(w,h),target_row);
+  char dest[PATH_MAX], moved[PATH_MAX];
+  assert(path_in(folder,files->entries[target_row].name,dest,sizeof dest));
+  assert(path_in(dest,"00-folder/proof.txt",moved,sizeof moved));
+  file_pointer(target,false,true);
+  assert(!transfer_drag.scroll_at && !strcmp(transfer_drag.destination,dest));
+  size_t start = files->start;
+  files_scroll_tick(hal.millis()+DROP_SCROLL_DELAY_MS+DROP_SCROLL_STEP_MS);
+  assert(files->start == start && !files->top && !files->child);
+  render(getenv("AOS_FILES_DRAG_SCROLL_SCREENSHOT"));
+  file_pointer(target,false,false);
+  finish();
+  assert(files->batch_done == 1 && access(item,F_OK)<0 && !access(moved,F_OK));
+  puts("拖放會捲動左右清單，保持跨頁選取，並在換頁未完成時安全取消。");
+}
+
+static void verify_drag_volume(const char *home) {
+  const char mount_path[] = "/media/AgenticOS 拖放";
+  struct stat owner;
+  assert(!stat(home,&owner) && !mkdir(mount_path,0755));
+  group_fixture(home,"volume-drop.txt","跨磁碟保留來源",&owner);
+  char original[PATH_MAX], copy[PATH_MAX];
+  assert(path_in(home,"volume-drop.txt",original,sizeof original));
+  assert(path_in(mount_path,"volume-drop.txt",copy,sizeof copy));
+  list(home,0);
+  finish();
+  render(NULL);
+  int h = window_get(WIN_FILES)->h-40-FILES_TAB_STRIP;
+  struct ListView sidebar = folder_rows(h);
+  for (int attempt = 0; attempt < 3; ++attempt) {
+    assert(!mount("agenticos-drag",mount_path,"tmpfs",MS_NOSUID | MS_NODEV,"size=64k"));
+    assert(!chown(mount_path,owner.st_uid,owner.st_gid));
+    int index = wait_for_volume(mount_path,true);
+    int row = shortcut_rows()+1+index;
+    workspace.tree_top = row >= sidebar.rows ? row-sidebar.rows+1 : 0;
+    render(NULL);
+    struct ControlRect volume = list_view_row(sidebar,row-workspace.tree_top);
+    file_pointer(group_row("volume-drop.txt"),false,true);
+    file_pointer(volume_eject(volume),false,true);
+    assert(transfer_drag.active && !transfer_drag.target.w);
+    file_pointer(volume,false,true);
+    assert(transfer_drag.active && !strcmp(transfer_drag.destination,mount_path));
+    if (attempt < 2) assert(!umount(mount_path));
+    if (!attempt) {
+      wait_for_volume(mount_path,false);
+      assert(!transfer_drag.active);
+    }
+    file_pointer(volume,false,false);
+    if (attempt == 1) assert(files->child > 0 && files->request == BATCH_DROP);
+    finish();
+    assert(!access(original,F_OK));
+    if (attempt < 2) assert(access(copy,F_OK)<0 && errno==ENOENT);
+    if (attempt == 1) {
+      assert(!files->batch_done && files->batch_error == T_io_gone);
+      wait_for_volume(mount_path,false);
+    }
+  }
+  assert(files->batch_done == 1 && !access(copy,F_OK));
+  char inside[PATH_MAX], inside_file[PATH_MAX], root_file[PATH_MAX];
+  assert(path_in(mount_path,"測試來源",inside,sizeof inside));
+  assert(!mkdir(inside,0755) && !chown(inside,owner.st_uid,owner.st_gid));
+  assert(path_in(inside,"用 Alt 複製.txt",inside_file,sizeof inside_file));
+  assert(path_in(mount_path,"用 Alt 複製.txt",root_file,sizeof root_file));
+  group_fixture(inside,"用 Alt 複製.txt","同磁碟複製",&owner);
+  list(inside,0);
+  finish();
+  render(NULL);
+  int index = volume_index(mount_path);
+  assert(index >= 0);
+  int row = shortcut_rows()+1+index-workspace.tree_top;
+  assert(row >= 0 && row < sidebar.rows);
+  struct ControlRect volume = list_view_row(sidebar,row);
+  file_pointer(group_row("用 Alt 複製.txt"),false,true);
+  file_pointer(volume,false,true);
+  linux_surface_key(KEY_LEFT_ALT,true);
+  file_pointer(volume,false,false);
+  linux_surface_key(KEY_LEFT_ALT,false);
+  assert(files->request == BATCH_COPY);
+  finish();
+  assert(files->batch_done == 1 && !access(inside_file,F_OK) && !access(root_file,F_OK));
+  assert(!umount(mount_path) && !rmdir(mount_path));
+  puts("側欄磁碟跨碟複製、Alt 同碟複製與卸載後的目的地保護通過。");
+}
+
 static void verify_batch_rename(const char *home) {
   const int reports = 30;
   char dir[PATH_MAX], source[PATH_MAX], target[PATH_MAX], parked[PATH_MAX];
@@ -3536,6 +3699,16 @@ int main(int argc, char **argv) {
   }
   if (getenv("AOS_FILE_MEDIA_CLIPBOARD_SMOKE")) {
     verify_media_clipboard(home);
+    return 0;
+  }
+  if (getenv("AOS_FILES_DRAG_SCROLL_SMOKE")) {
+    verify_drag_scroll(home);
+    window_close(WIN_FILES);
+    verify_drag_and_drop(home);
+    return 0;
+  }
+  if (getenv("AOS_FILES_DRAG_VOLUME_SMOKE")) {
+    verify_drag_volume(home);
     return 0;
   }
   const char *external_volume = getenv("AOS_FILES_EXTERNAL_SMOKE");

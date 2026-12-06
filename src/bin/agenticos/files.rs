@@ -460,6 +460,42 @@ fn write_batch(out: &mut impl Write, count: usize, failures: &[(usize, ErrorKind
     Ok(())
 }
 
+fn batch_to_mounted_folder(
+    directory: &Path,
+    target: &Path,
+    expected_mount: u64,
+    names: &[OsString],
+    copy: bool,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let opened = transfer::open_dir(target).and_then(|fd| {
+        if transfer::mount_id(&fd)? != expected_mount {
+            return Err(ErrorKind::StaleNetworkFileHandle.into());
+        }
+        Ok(fd)
+    });
+    match opened {
+        Ok(fd) => {
+            // 整批沿用同一個掛載的描述元。路徑被卸載或重掛時不會落到其他磁碟。
+            let destination = transfer::fd_path(&fd);
+            let op = if copy {
+                Batch::Copy(&destination)
+            } else {
+                Batch::Drop(&destination)
+            };
+            batch_files(directory, names, op, out)
+        }
+        Err(error) => {
+            validate_batch_names(directory, names)?;
+            transfer_progress::Progress::start(out, true, names.len())?;
+            let failures: Vec<_> = (0..names.len())
+                .map(|index| (index, error.kind()))
+                .collect();
+            write_batch(out, names.len(), &failures)
+        }
+    }
+}
+
 fn folders(path: &Path, start: usize, hide_dotfiles: bool, out: &mut impl Write) -> io::Result<()> {
     let mut names = Vec::new();
     for entry in fs::read_dir(path)? {
@@ -1012,6 +1048,23 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
                 _ => Batch::Drop(target),
             };
             batch_files(Path::new(dir), names, op, out)
+        }
+        [cmd, dir, target, id, names @ ..]
+            if ui && matches!(cmd.to_str(), Some("copy-mounted-set" | "drop-mounted-set")) =>
+        {
+            let id = id
+                .to_str()
+                .and_then(|value| value.parse::<u64>().ok())
+                .filter(|id| *id > 0)
+                .ok_or_else(invalid)?;
+            batch_to_mounted_folder(
+                Path::new(dir),
+                Path::new(target),
+                id,
+                names,
+                cmd == "copy-mounted-set",
+                out,
+            )
         }
         [cmd, dir, names @ ..] if ui && cmd == "trash-set" => {
             batch_files(Path::new(dir), names, Batch::Trash, out)

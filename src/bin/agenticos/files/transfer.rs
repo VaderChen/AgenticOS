@@ -8,7 +8,7 @@ use rustix::{
 };
 use std::{
     ffi::{OsStr, OsString},
-    fs::{DirBuilder, File, OpenOptions, read_link},
+    fs::{DirBuilder, File, OpenOptions, read_link, read_to_string},
     io::{self, ErrorKind, Read},
     os::{
         fd::{AsRawFd, OwnedFd},
@@ -48,6 +48,14 @@ fn file_id(stat: &Stat) -> FileId {
 
 pub(super) fn fd_path(fd: &impl AsRawFd) -> PathBuf {
     Path::new("/proc/self/fd").join(fd.as_raw_fd().to_string())
+}
+
+pub(super) fn mount_id(fd: &impl AsRawFd) -> io::Result<u64> {
+    read_to_string(format!("/proc/self/fdinfo/{}", fd.as_raw_fd()))?
+        .lines()
+        .find_map(|line| line.strip_prefix("mnt_id:"))
+        .and_then(|id| id.trim().parse().ok())
+        .ok_or(ErrorKind::Unsupported.into())
 }
 
 pub(super) fn open_dir(path: &Path) -> io::Result<OwnedFd> {

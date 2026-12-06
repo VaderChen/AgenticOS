@@ -57,6 +57,7 @@ enum View { BROWSER, TEXT, IMAGE, PREVIEW_ITEM, OPEN_WITH, NEW_FOLDER, NEW_FILE,
 enum FileConfirmation { CONFIRM_NONE, CONFIRM_TRASH, CONFIRM_UNMOUNT, CONFIRM_MOUNT, CONFIRM_RENAME_UNDO };
 enum SearchAction { SEARCH_STAY, SEARCH_BACK, SEARCH_EDIT, SEARCH_EDIT_CONTENT, SEARCH_OPEN, SEARCH_OPEN_WITH, SEARCH_PEEK, SEARCH_LOCATE, SEARCH_INFO };
 enum ScrollTarget { SCROLL_NONE, SCROLL_FILES, SCROLL_TREE };
+enum { DROP_SCROLL_EDGE = ROW/3, DROP_SCROLL_DELAY_MS = 280, DROP_SCROLL_STEP_MS = 100 };
 enum SortColumn { SORT_NAME, SORT_SIZE, SORT_MODIFIED, SORT_COLUMNS };
 enum NavigationButton { NAV_BACK, NAV_FORWARD, NAV_PARENT, NAV_BUTTONS };
 enum ListFormat { LIST_LEGACY, LIST_DETAILS, LIST_BADGES, LIST_TRASH };
@@ -184,7 +185,7 @@ struct Files {
   char anchor[NAME];
   int expected_picks, batch_count, batch_done, batch_failed, rename_skipped;
   unsigned batch_error;
-  bool batch_report, batch_selection, refresh_listing, disposed;
+  bool batch_report, batch_selection, batch_on_mount, refresh_listing, disposed;
   char undo_rename_id[33];
   unsigned undo_rename_count;
   bool undo_rename_report;
@@ -231,9 +232,13 @@ static int tab_count, active_tab, tab_start;
 static struct {
   struct Files *tab;
   char name[NAME];
+  char destination[PATH_MAX];
   int origin_x, origin_y, x, y;
   struct ControlRect target;
-  bool active, copy;
+  enum ScrollTarget scroll_pane;
+  int scroll_direction;
+  uint64_t scroll_at, mount;
+  bool active, copy, paging, needs_frame;
 } transfer_drag;
 static struct {
   struct FolderNode *tree;
@@ -907,6 +912,7 @@ static void mount_location_lost(const char *path) {
   for (int i = 0; i < tab_count; ++i)
     if (!tabs[i]->lost_volume && within_location(tabs[i]->dir,path)) tabs[i]->lost_volume = strdup(path);
   if (within_location(clipboard_files.path,path)) files_clear_transfer();
+  if (transfer_drag.active && within_location(transfer_drag.destination,path)) files_drag_cancel();
 }
 
 static bool volumes_received(char *body) {
@@ -1227,6 +1233,8 @@ static unsigned error_message(const char *code) {
   if (files->request == SAVE_DEFAULT_APP && !strcmp(code,"unsupported")) return T_files_open_with_none;
   if (files->request == SAVE_DEFAULT_APP && !strcmp(code,"changed")) return T_files_permissions_stale;
   if (files->request == BATCH_RENAME && !strcmp(code,"changed")) return T_files_rename_stale;
+  if (files->batch_on_mount && (files->request == BATCH_COPY || files->request == BATCH_DROP) && !strcmp(code,"changed"))
+    return T_io_gone;
   if (files->request == RENAME_UNDO_STATUS || files->request == RENAME_UNDO) {
     if (!strcmp(code,"changed")) return T_files_undo_rename_changed;
     if (!strcmp(code,"exists")) return T_files_undo_rename_conflict;
@@ -2256,6 +2264,7 @@ static void read_records(bool (*consume)(char *)) {
 
 static void search_action(enum SearchAction action);
 static void scroll_to(size_t goal);
+static void drag_scroll_tick(uint64_t now);
 
 static void image_read(void) {
   struct ImagePreview *image = &files->image;
@@ -4198,20 +4207,26 @@ static void prepare_group(bool cut) {
   clipboard_files.group = group;
 }
 
-static void start_batch(enum Request request, const char *directory, const char *target, const struct Picked *items) {
+static void start_batch_at_mount(enum Request request,const char *directory,const char *target,
+                                 const struct Picked *items,uint64_t mount) {
   const char *op;
   switch (request) {
-  case BATCH_COPY: op = "copy-set"; break;
+  case BATCH_COPY: op = mount ? "copy-mounted-set" : "copy-set"; break;
   case BATCH_MOVE: op = "move-set"; break;
-  case BATCH_DROP: op = "drop-set"; break;
+  case BATCH_DROP: op = mount ? "drop-mounted-set" : "drop-set"; break;
   case BATCH_DUPLICATE: op = "duplicate-set"; break;
   case BATCH_SYMLINK: op = "symlink-set"; break;
   case BATCH_TRASH: op = "trash-set"; break;
   default: return;
   }
-  char *args[SELECTION_LIMIT+7] = {"agenticos","--files","--ui",(char *)op,(char *)directory};
+  char mount_id[24];
+  char *args[SELECTION_LIMIT+8] = {"agenticos","--files","--ui",(char *)op,(char *)directory};
   int count = 5;
   if (target) args[count++] = (char *)target;
+  if (mount) {
+    snprintf(mount_id,sizeof mount_id,"%" PRIu64,mount);
+    args[count++] = mount_id;
+  }
   memcpy(args+count,items->names,(size_t)items->count*sizeof *args);
   args[count+items->count] = NULL;
   char *source = request != BATCH_COPY ? strdup(directory) : NULL;
@@ -4223,11 +4238,16 @@ static void start_batch(enum Request request, const char *directory, const char 
     files->batch_target = destination;
     files->batch_count = items->count;
     files->batch_selection = items == &files->picked;
+    files->batch_on_mount = mount != 0;
     files->batch_report = false;
     return;
   }
   free(source);
   free(destination);
+}
+
+static void start_batch(enum Request request,const char *directory,const char *target,const struct Picked *items) {
+  start_batch_at_mount(request,directory,target,items,0);
 }
 
 static void paste_picture(const char *target,const void *image,size_t length,bool bitmap) {
@@ -4681,6 +4701,7 @@ void files_scroll_tick(uint64_t now) {
   bool tree = scroll_bar_tick(&workspace.tree_scroll,now);
   bool main = scroll_bar_tick(&files->main_scroll,now);
   if ((tree || main) && file_pane() && window_content_visible(WIN_FILES)) desktop_invalidate();
+  drag_scroll_tick(now);
 }
 
 void files_scroll_at(int x, int y, int w, int h, int lines) {
@@ -6593,7 +6614,8 @@ void files_drag_copy(bool copy) {
   desktop_invalidate();
 }
 
-static const char *drag_destination(int x,int y,int w,int h,struct ControlRect *target,char path[PATH_MAX]) {
+static const char *drag_destination(int x,int y,int w,int h,struct ControlRect *target,
+                                    char path[PATH_MAX],uint64_t *mount) {
   if (y < 0) return NULL;
   if (y < FILES_TAB_STRIP) {
     struct TabStrip strip = tabs_layout(w);
@@ -6616,6 +6638,13 @@ static const char *drag_destination(int x,int y,int w,int h,struct ControlRect *
     *target = list_view_row(list,row);
     target->y += FILES_TAB_STRIP;
     if (index < pinned) return index ? workspace.favorites[index-1].path : NULL;
+    const struct Volume *volume = sidebar_volume(index);
+    if (volume) {
+      if (volume->token || (removable_location(volume->path) &&
+          control_contains(volume_eject(*target),x,y))) return NULL;
+      *mount = volume->id;
+      return volume->path;
+    }
     index -= tree_start();
     if (index < 0 || index >= workspace.tree_count || workspace.tree[index].next) return NULL;
     return tree_path(&workspace.tree[index]);
@@ -6629,9 +6658,90 @@ static const char *drag_destination(int x,int y,int w,int h,struct ControlRect *
   return path;
 }
 
+static const char *drag_target(int x,int y,int w,int h,struct ControlRect *rect,char path[PATH_MAX],uint64_t *mount) {
+  *mount = 0;
+  const char *target = drag_destination(x,y,w,h,rect,path,mount);
+  if (target && strcmp(target,files->dir)) return target;
+  *rect = (struct ControlRect){0};
+  *mount = 0;
+  return NULL;
+}
+
+static void drag_remember_target(const char *path,struct ControlRect target,uint64_t mount) {
+  transfer_drag.target = target;
+  transfer_drag.mount = mount;
+  snprintf(transfer_drag.destination,sizeof transfer_drag.destination,"%s",path ? path : "");
+}
+
+static void drag_update_edge(int w,int h,uint64_t now) {
+  int y = transfer_drag.y-FILES_TAB_STRIP;
+  bool sidebar = tree_pane(w) && transfer_drag.x < content_left(w);
+  enum ScrollTarget pane = SCROLL_NONE;
+  int direction = 0;
+  struct ListView list = sidebar ? folder_rows(h-FILES_TAB_STRIP) : file_rows(w,h-FILES_TAB_STRIP);
+  if (list.rows && control_contains(list.area,transfer_drag.x,y)) {
+    if (y-list.area.y < DROP_SCROLL_EDGE) direction = -1;
+    else if (list.area.y+list.area.h-y <= DROP_SCROLL_EDGE) direction = 1;
+    if (direction) pane = sidebar ? SCROLL_TREE : SCROLL_FILES;
+  }
+  if (pane == transfer_drag.scroll_pane && direction == transfer_drag.scroll_direction) return;
+  transfer_drag.scroll_pane = pane;
+  transfer_drag.scroll_direction = direction;
+  transfer_drag.scroll_at = direction ? now+DROP_SCROLL_DELAY_MS : 0;
+}
+
+static bool drag_current(void) {
+  return files && files == transfer_drag.tab && window_focus() == WIN_FILES &&
+         files->view == BROWSER && !files->confirmation;
+}
+
+static void drag_scroll_tick(uint64_t now) {
+  if (!transfer_drag.active) return;
+  if (!drag_current() || !files->picked.count || (files->child > 0 && !transfer_drag.paging)) {
+    files_drag_cancel();
+    return;
+  }
+  const struct Window *window = window_get(WIN_FILES);
+  int w = window->w-4, h = window->h-40;
+  if (transfer_drag.paging) {
+    if (files->child > 0) return;
+    if (files->notice) { files_drag_cancel(); return; }
+    transfer_drag.paging = false;
+  } else {
+    if (transfer_drag.needs_frame || !transfer_drag.scroll_at || now < transfer_drag.scroll_at) return;
+    drag_update_edge(w,h,now);
+    if (!transfer_drag.scroll_at || now < transfer_drag.scroll_at) return;
+    bool sidebar = transfer_drag.scroll_pane == SCROLL_TREE;
+    struct ListView list = sidebar ? folder_rows(h-FILES_TAB_STRIP) : file_rows(w,h-FILES_TAB_STRIP);
+    size_t first = sidebar ? (size_t)workspace.tree_top : files->start+(size_t)files->top;
+    size_t total = sidebar ? (size_t)sidebar_count() : files->total;
+    size_t goal = scroll_step(first,scroll_last(total,(size_t)list.rows),transfer_drag.scroll_direction);
+    if (goal == first) { transfer_drag.scroll_at = 0; return; }
+    transfer_drag.scroll_at = now+DROP_SCROLL_STEP_MS;
+    transfer_drag.needs_frame = true;
+    if (sidebar) {
+      workspace.tree_top = (int)goal;
+      scroll_bar_show(&workspace.tree_scroll,now);
+    } else {
+      scroll_to(goal);
+    }
+    if (files->child > 0) {
+      transfer_drag.paging = true;
+      drag_remember_target(NULL,(struct ControlRect){0},0);
+      return;
+    }
+  }
+  char path[PATH_MAX];
+  struct ControlRect rect;
+  uint64_t mount;
+  const char *target = drag_target(transfer_drag.x,transfer_drag.y,w,h,&rect,path,&mount);
+  drag_remember_target(target,rect,mount);
+  desktop_invalidate();
+}
+
 bool files_drag_motion(int x,int y,int w,int h,bool down,bool copy) {
   if (!transfer_drag.tab) return false;
-  if (files != transfer_drag.tab || window_focus() != WIN_FILES || files->view != BROWSER || files->child > 0) {
+  if (!drag_current() || (files->child > 0 && !transfer_drag.paging)) {
     files_drag_cancel();
     return true;
   }
@@ -6654,27 +6764,43 @@ bool files_drag_motion(int x,int y,int w,int h,bool down,bool copy) {
     files->last_pick = 0;
     transfer_drag.active = true;
   }
-  struct ControlRect rect = {0};
-  char path[PATH_MAX];
-  const char *target = drag_destination(x,y,w,h,&rect,path);
-  if (target && !strcmp(target,files->dir)) target = NULL;
-  if (!down) {
-    files_drag_cancel();
-    if (target) start_batch(copy ? BATCH_COPY : BATCH_DROP,files->dir,target,&files->picked);
-    return true;
-  }
-  transfer_drag.target = target ? rect : (struct ControlRect){0};
+  bool stationary = transfer_drag.x == x && transfer_drag.y == y;
   transfer_drag.x = x;
   transfer_drag.y = y;
   transfer_drag.copy = copy;
+  if (transfer_drag.paging || (!down && transfer_drag.needs_frame)) {
+    if (!down) files_drag_cancel();
+    return true;
+  }
+  char path[PATH_MAX];
+  struct ControlRect rect;
+  uint64_t mount;
+  const char *target = drag_target(x,y,w,h,&rect,path,&mount);
+  if (!down) {
+    if (stationary && target && (mount != transfer_drag.mount ||
+        strcmp(target,transfer_drag.destination))) target = NULL;
+    files_drag_cancel();
+    if (target) start_batch_at_mount(copy ? BATCH_COPY : BATCH_DROP,files->dir,target,&files->picked,mount);
+    return true;
+  }
+  drag_remember_target(target,rect,mount);
+  drag_update_edge(w,h,hal.millis());
   desktop_invalidate();
   return true;
 }
 
 static void draw_drag(int w,int h) {
-  if (!transfer_drag.active || window_focus() != WIN_FILES) return;
+  if (!transfer_drag.active || transfer_drag.paging || window_focus() != WIN_FILES) return;
+  transfer_drag.needs_frame = false;
   struct ControlRect r = transfer_drag.target;
   if (r.w <= 0) return;
+  char path[PATH_MAX];
+  uint64_t mount;
+  const char *target = drag_target(transfer_drag.x,transfer_drag.y,w,h,&r,path,&mount);
+  if (!target || mount != transfer_drag.mount || strcmp(transfer_drag.destination,target)) {
+    drag_remember_target(NULL,(struct ControlRect){0},0);
+    return;
+  }
   rect(r.x+2,r.y+1,r.w-4,2,ACCENT);
   rect(r.x+2,r.y+r.h-3,r.w-4,2,ACCENT);
   const char *action = tr(transfer_drag.copy ? T_clipboard_copy : T_files_drop_move);

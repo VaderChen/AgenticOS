@@ -1,4 +1,5 @@
 //! Linux 垃圾桶。檔案與原始位置分開保存，移入及還原皆用同磁碟更名。
+use super::transfer::mount_id;
 use chrono::Local;
 use rustix::{
     fs::{
@@ -14,7 +15,7 @@ use std::{
     fs::{self, File},
     io::{self, ErrorKind, Read, Write},
     os::{
-        fd::{AsFd, AsRawFd},
+        fd::AsFd,
         unix::ffi::{OsStrExt, OsStringExt},
     },
     path::{Component, Path, PathBuf},
@@ -74,14 +75,6 @@ fn home_base() -> io::Result<PathBuf> {
         .filter(|dir| dir.is_absolute())
         .ok_or(ErrorKind::NotFound)?;
     Ok(home.join(".local/share"))
-}
-
-fn mount_id(fd: &impl AsRawFd) -> io::Result<u64> {
-    fs::read_to_string(format!("/proc/self/fdinfo/{}", fd.as_raw_fd()))?
-        .lines()
-        .find_map(|line| line.strip_prefix("mnt_id:"))
-        .and_then(|id| id.trim().parse().ok())
-        .ok_or(ErrorKind::Unsupported.into())
 }
 
 fn mounts() -> io::Result<Vec<(u64, PathBuf)>> {
