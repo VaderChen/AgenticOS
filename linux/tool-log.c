@@ -426,9 +426,10 @@ bool tool_log_copy_result(bool down) {
   }
   return true;
 }
-static void detail_icon(struct ControlRect r,enum Icon icon) {
+static void detail_icon(struct ControlRect r,enum Icon icon,unsigned hint) {
   rounded(r.x,r.y,r.w,r.h,8,ROW_SURFACE);
   linux_icon(icon,r.x+(r.w-18)/2,r.y+(r.h-18)/2,18,ACCENT,0);
+  control_hint(r,hint);
 }
 static bool detail_can_page(bool next) {
   return !detail.waiting && detail.status == 'r' &&
@@ -448,7 +449,7 @@ static void open_detail(size_t index) {
   request_detail(0);
 }
 static void draw_detail(int w,int h) {
-  detail_icon((struct ControlRect){12,8,36,32},IC_BACK);
+  detail_icon((struct ControlRect){12,8,36,32},IC_BACK,T_back);
   bool command = command_available();
   struct ControlRect action = command_button(w);
   draw_name(&detail.row,(struct ControlRect){58,8,command ? action.x-66 : w-76,32});
@@ -483,8 +484,8 @@ static void draw_detail(int w,int h) {
     char page[48];
     snprintf(page,sizeof page,"%zu / %zu",detail.page+1,detail.pages);
     row_label(w-124,h-46,67,32,page,DIM,1,true);
-    if (detail_can_page(false)) detail_icon(detail_arrow(w,h,false),IC_BACK);
-    if (detail_can_page(true)) detail_icon(detail_arrow(w,h,true),IC_FORWARD);
+    if (detail_can_page(false)) detail_icon(detail_arrow(w,h,false),IC_BACK,T_previous);
+    if (detail_can_page(true)) detail_icon(detail_arrow(w,h,true),IC_FORWARD,T_next);
   }
 }
 
@@ -513,6 +514,7 @@ static void draw_filters(int w) {
       snprintf(title,sizeof title,tr(T_tool_log_message_scope),filter.message);
       row_label(scope.x+5,scope.y,scope.w-34,scope.h,title,ACCENT,1,true);
       linux_icon(IC_CLOSE,scope.x+scope.w-25,scope.y+9,16,ACCENT,0);
+      control_hint(scope,T_hint_clear_message_scope);
     } else {
       row_label(scope.x+4,scope.y,scope.w-8,scope.h,tr(T_tool_log_latest_question),
                 scoped ? ACCENT : INK,1,true);

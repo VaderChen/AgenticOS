@@ -840,7 +840,7 @@ static void question_scroll(int lines,int w,int h) {
   desktop_invalidate();
 }
 static void question_view_draw(int w,int h) {
-  control_detail_title(13,w-44,tr(T_plan_question_answer),true);
+  control_detail_title(13,w-44,tr(T_plan_question_answer), T_back);
   if (question.pending) linux_activity(w-33,17,ACCENT);
   int end = h-QUESTION_FOOT;
   if (end <= QUESTION_TOP) return;

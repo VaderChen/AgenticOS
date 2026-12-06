@@ -750,6 +750,7 @@ void monitor_poll(void) {
 }
 static void draw_form(int w) {
   linux_icon(IC_BACK, 14, 13, 24, ACCENT, 0);
+  if (!saving) control_hint((struct ControlRect){8,4,38,38},T_back);
   label(55, 17, tr(T_monitor_add), INK, 1, w - 10);
   int left = 18, middle = w / 2;
   control_action(left, 54, 145, IC_MONITOR, "Redfish", !ipmi);
@@ -919,7 +920,7 @@ static const char *display_unit(const char *unit) {
   return unit;
 }
 static void draw_detail(int x, int right, int h) {
-  control_detail_title(x, right, detail.label, true);
+  control_detail_title(x, right, detail.label, T_back);
   label(x, 67, tr(T_monitor_value), DIM, 1, right);
   char text[170];
   snprintf(text, sizeof text, "%s %s", detail.value, display_unit(detail.unit));
@@ -1111,7 +1112,7 @@ static void draw_io(int x, int right, int h) {
                       page == BATTERY ? T_battery_sources :
                       page == THERMALS ? T_thermal_sources :
                       page == DISKS ? T_io_mounts : T_io_interfaces;
-  control_detail_title(x, right - 38, v.group ? v.group->label : tr(title), *io_detail || page == STORAGE);
+  control_detail_title(x, right - 38, v.group ? v.group->label : tr(title), *io_detail || page == STORAGE ? T_back : 0);
   struct ControlRect health_action = storage_button(right);
   label(x,54,tr(subtitle),DIM,1,health_button ? health_action.x-8 : right);
   if (health_button)
@@ -1404,7 +1405,7 @@ static struct ControlRect kernel_level_button(int right,unsigned level) {
 static void draw_kernel_logs(int x,int right,int h) {
   struct ControlRect copy = log_copy_button(right);
   bool can_copy = log_view.done && log_view.used;
-  control_detail_title(x,can_copy || log_view.permission ? copy.x-10 : right-38,tr(T_kernel_logs),false);
+  control_detail_title(x,can_copy || log_view.permission ? copy.x-10 : right-38,tr(T_kernel_logs), 0);
   if (can_copy) control_action(copy.x,copy.y,copy.w,IC_COPY,tr(T_clipboard_copy),false);
   if (log_view.permission) control_action(copy.x,copy.y,copy.w,IC_LOCK,tr(T_kernel_log_admin),false);
   if (querying) linux_activity(right-26,17,ACCENT);
@@ -1444,7 +1445,7 @@ static void draw_services(int x,int right,int h) {
   const struct Row *current = selected_service();
   bool action = log_view.open ? log_view.done && log_view.used : current != NULL;
   struct ControlRect action_box = log_copy_button(right);
-  control_detail_title(x,action ? action_box.x-10 : right-38,current ? current->label : tr(T_monitor_services),*service_detail != 0);
+  control_detail_title(x,action ? action_box.x-10 : right-38,current ? current->label : tr(T_monitor_services), *service_detail != 0 ? T_back : 0);
   if (action) control_action(action_box.x,action_box.y,action_box.w,
                              log_view.open ? IC_COPY : IC_CONSOLE,
                              tr(log_view.open ? T_clipboard_copy : T_services_logs),false);
@@ -1472,6 +1473,7 @@ static void draw_services(int x,int right,int h) {
   if (*service_filter) {
     struct ControlRect clear = service_clear_search(field);
     linux_icon(IC_CLOSE,clear.x+7,clear.y+9,16,DIM,0);
+    control_hint(clear,T_hint_clear_search);
     text_end = clear.x;
   }
   input_draw_line(field.x+33,field.y+9,text_end,service_filter,tr(T_services_search),focused);

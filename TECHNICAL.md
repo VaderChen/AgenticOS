@@ -98,7 +98,7 @@ P10 可用實體音量鍵調整喇叭音量。按鍵時會短暫顯示音量條�
 
 左上系統選單可開啟設定、終端機、計畫與活動監視器。桌面模式的 Dock 預設靠左，可用滑鼠或觸控開啟檔案、應用程式庫、Google Chrome、終端機及計畫。右側半透明狀態列以圖示呈現網路、電量、帳號、用量與輸入狀態，時鐘顯示時、分。點圖示可查詢詳細資料。在視窗右上角可最大化、縮小或關閉，縮小的視窗可從畫面底部還原。Apps 頁支援安裝、開啟和卸載套件。
 
-桌面上方的圖示可開啟對話、應用程式、主控台及工具執行紀錄。將滑鼠停在快捷圖示上，可依系統語言查看操作名稱。工具視窗的工具列和右上角視窗控制使用同一套提示樣式。
+桌面上方的圖示可開啟對話、應用程式、主控台及工具執行紀錄。將滑鼠停在快捷圖示上，可依系統語言查看操作名稱。工具視窗中的返回、重新整理、清除欄位、音量切換及右上角視窗控制使用同一套提示樣式。檔案選擇器開啟時，原視窗仍可關閉，其他操作由選擇器接收。
 
 從左上系統選單或「快速搜尋」開啟「字元檢視器」，也可按 Ctrl+Super+Space，Super 為 Windows 鍵或 Command。可瀏覽數學、箭頭、貨幣、標點、圖形和字母。點選字元可查看 Unicode 碼位與標準名稱。按 Enter 或點複製圖示，再到需要的輸入欄按 Ctrl+V。Tab 可在搜尋欄、分類及結果間切換，方向鍵可選擇項目。搜尋查找常用符號的名稱與別名，例如「根號」，也能依完整 Unicode 名稱、單一字元或 `U+221A` 直接查詢。字形預覽依已安裝的系統字型顯示。 [Apple 特殊字元操作](https://support.apple.com/en-in/guide/pages/tanec2c2fdfd/mac) · [Windows 字元對應表](https://support.microsoft.com/en-us/word/insert-ascii-or-unicode-latin-based-symbols-and-characters)
 
@@ -116,7 +116,7 @@ P10 可用實體音量鍵調整喇叭音量。按鍵時會短暫顯示音量條�
 
 在「應用程式庫」可把已安裝的程式「釘選到 Dock」，最多六個。捷徑按釘選順序保存，重啟後仍可使用。按程式圖示可直接開啟，或把已開啟的視窗帶到前方。滑鼠移到圖示上會顯示程式名稱。在程式庫按「從 Dock 移除」可解除釘選，卸載程式時也會清掉捷徑。鍵盤可用方向鍵選擇程式，再按 Ctrl+D 或 Command+D 切換釘選。操作參考 macOS 的 Dock。[Apple Dock 使用手冊](https://support.apple.com/en-mt/guide/mac-help/mh35859/mac)
 
-點 Dock 的齒輪，或從「系統設定 → 裝置 → Dock」選擇畫面上、下、左、右四邊。拖曳大小滑桿可即時預覽 28 至 64 個桌面像素的圖示，位置與大小在重新開機後保留。邊緣空間不足時，可按箭頭或使用滾輪看其餘捷徑。視窗貼齊和最大化會避開 Dock。[macOS Dock 設定](https://support.apple.com/en-gb/guide/mac-help/mchlp1119/mac)
+點 Dock 的齒輪，或從「系統設定 → 裝置 → Dock」選擇畫面上、下、左、右四邊。拖曳大小滑桿可即時預覽 28 至 64 個桌面像素的圖示，位置與大小在重新開機後保留。邊緣空間不足時，可按箭頭或使用滾輪看其餘捷徑。浮動、還原、貼齊及最大化的視窗都會留出 Dock 的空間。變更解析度或 Dock 位置時，系統會將已開啟的視窗調整到目前的工作區。[macOS Dock 設定](https://support.apple.com/en-gb/guide/mac-help/mchlp1119/mac)
 
 按住 Alt 並連按 Tab，可依最近使用順序選擇開啟的視窗，放開 Alt 時切換。加按 Shift 可反向選擇，按 Esc 可取消。左上系統選單的「切換視窗」或 Ctrl+Alt+Tab 可開啟常駐選單，使用滑鼠、觸控或方向鍵與 Enter 選擇。選取已最小化的項目會還原原視窗。切換器顯示視窗名稱與圖示，由桌面既有的繪圖流程合成。[Windows 視窗切換快捷鍵](https://support.microsoft.com/en-us/windows/hardware/input-devices/windows-keyboard-tips-and-tricks)
 

@@ -2021,6 +2021,7 @@ static void chat_edit_frame(const char *text) {
 struct ControlHint { struct ControlRect target; unsigned title; enum WinId owner; };
 static struct ControlHint control_hints[256], visible_hint;
 static size_t control_hint_count;
+static int hint_surface_height;
 static enum WinId hint_owner = WIN_NONE;
 static bool collecting_hints;
 
@@ -2040,13 +2041,15 @@ void control_hint(struct ControlRect target,unsigned title) {
 }
 static struct ControlHint hovered_control(void) {
     int x = pointer_x, y = pointer_y-(int)desktop_bar_height;
-    if (control_hint_count && pointer_visible && !held && y >= 0 && y < height &&
+    if (control_hint_count && pointer_visible && !held && y >= 0 && y < hint_surface_height &&
         !mode_menu && !*deleting_id && !power_waiting() && !screen_guard_active() &&
-        !screenshot_pending() && !screenshot_selecting() && !linux_control_hints_blocked(x,y,width,height)) {
+        !screenshot_pending() && !screenshot_selecting() && !linux_control_hints_blocked(x,y,width,hint_surface_height)) {
         enum WinId owner = window_fullscreen_id();
         if (owner == WIN_NONE) owner = window_at(x,y);
+        bool modal_child = file_picker_belongs_to(owner);
         for (size_t i = control_hint_count; i > 0; --i)
-            if (control_hints[i-1].owner == owner && control_contains(control_hints[i-1].target,x,y))
+            if (control_hints[i-1].owner == owner && (!modal_child || control_hints[i-1].title == T_window_close) &&
+                control_contains(control_hints[i-1].target,x,y))
                 return control_hints[i-1];
     }
     return (struct ControlHint){0};
@@ -2071,6 +2074,7 @@ static void draw(void) {
     uint32_t *normal_canvas = canvas;
     if (fullscreen) destination = display->pixels;
     desktop_bar_height = fullscreen ? 0 : LINUX_STATUS_HEIGHT;
+    hint_surface_height = height+(fullscreen ? LINUX_STATUS_HEIGHT : 0);
     control_hint_count = 0;
     collecting_hints = true;
     control_hint_owner(WIN_NONE);

@@ -265,6 +265,7 @@ static void draw_package(int i,int index,int x,int end,int y) {
         else {
             control_row(pin.x,pin.y,pin.w,pin.h,pinned);
             linux_icon(IC_BOOKMARK,pin.x+11,pin.y+8,20,available ? ACCENT : DIM,0);
+            if (available) control_hint(pin,caption);
             if (pin.w > 42) row_label(pin.x+35,pin.y,pin.w-40,pin.h,tr(caption),DIM,1,false);
         }
     }

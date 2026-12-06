@@ -1463,7 +1463,7 @@ static void draw_process_title(int x,int right,const struct Process *p) {
     snprintf(title,sizeof title,"PID %u · TID %u",detail_pid,resources.thread);
   else
     snprintf(title, sizeof title, "PID %u  %s", detail_pid, p ? p->name : "");
-  control_detail_title(x, right - 36, title, true);
+  control_detail_title(x, right - 36, title, T_back);
 }
 
 static void draw_thread(const struct ResourceRow *entry,int x,int y,int w) {
@@ -1580,7 +1580,7 @@ static void draw_resources(int x,int right,int h,const struct Process *p,const s
   draw_resource_buttons(x,tabs);
   bool busy = resources.child > 0 || resources.queued;
   if (busy) linux_activity(right-26,17,ACCENT);
-  else linux_icon(IC_RELOAD,right-26,17,21,ACCENT,0);
+  else control_icon_action((struct ControlRect){right-34,10,34,34},IC_RELOAD,T_hardware_refresh,false);
   if (!p || !p->state) {
     label(x,tabs.body+7,tr(p ? T_proc_private : T_proc_gone),DIM,1,right);
     return;
@@ -1685,6 +1685,7 @@ static void draw_search(struct ControlRect field) {
   if (*filter.text) {
     struct ControlRect clear = clear_search_button(field);
     linux_icon(IC_CLOSE,clear.x+7,clear.y+9,16,DIM,0);
+    control_hint(clear,T_hint_clear_search);
     right = clear.x;
   }
   input_draw_line(field.x+33,field.y+9,right,filter.text,tr(T_proc_search),focused);
@@ -1706,10 +1707,8 @@ void process_view_draw(int x, int right, int h, bool waiting, const char *error,
     int title_width = toggle.x-x-8;
     int scale = 2*text_width(title) <= title_width ? 2 : 1;
     row_label(x,4,title_width,44,title,INK,scale,false);
-    if (toggle.w == 36) {
-      control_face(toggle.x,toggle.y,toggle.w,toggle.h,tree.enabled);
-      linux_icon(IC_TREE,toggle.x+8,toggle.y+8,20,tree.enabled ? PAPER : INK,0);
-    } else control_action(toggle.x,toggle.y,toggle.w,IC_TREE,tr(T_proc_tree),tree.enabled);
+    if (toggle.w == 36) control_icon_action(toggle,IC_TREE,T_proc_tree,tree.enabled);
+    else control_action(toggle.x,toggle.y,toggle.w,IC_TREE,tr(T_proc_tree),tree.enabled);
     draw_search(field);
     struct ListView list = process_rows(x,right,h);
     int row_right = x+list.area.w;
@@ -1769,7 +1768,7 @@ void process_view_draw(int x, int right, int h, bool waiting, const char *error,
   if (*error || incomplete)
     label(detail_pid ? x : x + 166, h-(detail_pid ? 62 : 30), tr(T_monitor_unavailable), 0xb14a43, 1, right);
   if (waiting) linux_activity(right - 26, 17, ACCENT);
-  else linux_icon(IC_RELOAD, right - 26, 17, 21, ACCENT, 0);
+  else control_icon_action((struct ControlRect){right-34,10,34,34},IC_RELOAD,T_hardware_refresh,false);
 }
 void process_view_tap(int x, int y, int left, int right, int h) {
   if (detail_pid) {

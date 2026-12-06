@@ -3,7 +3,6 @@
 #include "../linux/tool-log.c"
 #include "../linux/font.h"
 #include "../linux/keyboard.h"
-#include "../linux/shell-menu.h"
 #include <assert.h>
 #include <stdlib.h>
 
@@ -11,10 +10,12 @@ enum { WIDTH = 960, HEIGHT = 600 };
 static uint32_t canvas[WIDTH*HEIGHT], pixels[WIDTH*HEIGHT];
 void occlusion_begin(uint32_t *, int, int);
 void occlusion_finish(uint32_t *);
+void occlusion_draw_scene(void);
+struct ControlRect occlusion_hint_box(enum WinId owner,unsigned title);
 
 static void paint(void) {
   occlusion_begin(canvas,WIDTH,HEIGHT);
-  linux_surface_draw(WIDTH,HEIGHT-LINUX_STATUS_HEIGHT);
+  occlusion_draw_scene();
   occlusion_finish(pixels);
 }
 
@@ -84,10 +85,12 @@ int main(int argc, char **argv) {
   paint();
   if (window_get(WIN_WIFI)->open) window_close(WIN_WIFI);
   on_frame('C',"first-conversation");
-  assert(!linux_surface_tap(LOG_BUTTON_X+10,LOG_BUTTON_Y+10,WIDTH,height));
+  paint();
+  assert(!occlusion_hint_box(WIN_NONE,T_tool_log_title).w);
   on_frame('@',"advanced");
-  struct DockWorkspace workspace = shell_dock_workspace(WIDTH,height);
-  assert(linux_surface_tap(workspace.x+LOG_BUTTON_X+10,workspace.y+LOG_BUTTON_Y+10,WIDTH,height));
+  paint();
+  struct ControlRect log_button = occlusion_hint_box(WIN_NONE,T_tool_log_title);
+  assert(log_button.w && linux_surface_tap(log_button.x+log_button.w/2,log_button.y+log_button.h/2,WIDTH,height));
   assert(window_focus() == WIN_TOOL_LOG && log_view.waiting && !log_view.total);
   unsigned first = log_view.nonce;
   assert((first & (TOOL_LOG_TIMING|TOOL_LOG_REFERENCES)) == (TOOL_LOG_TIMING|TOOL_LOG_REFERENCES));
@@ -144,7 +147,11 @@ int main(int argc, char **argv) {
   tap_body(copy.x+8,copy.y+8);
   assert(detail.copied && clipboard_paste(copied) && !strcmp(copied,initial));
   struct ControlRect next = detail_arrow(client_w,client_h,true);
-  tap_body(next.x+3,next.y+3);
+  struct ControlRect next_hint = occlusion_hint_box(WIN_TOOL_LOG,T_next);
+  const struct Window *log = window_get(WIN_TOOL_LOG);
+  assert(next_hint.x == log->x+2+next.x && next_hint.y == log->y+36+next.y);
+  assert(occlusion_hint_box(WIN_TOOL_LOG,T_back).w);
+  assert(linux_surface_tap(next_hint.x+3,next_hint.y+3,WIDTH,height));
   assert(detail.waiting && detail.requested == 1 && !*detail.body && !detail.copied);
   result(nonce,0,2,selected,'r',initial);
   assert(detail.waiting && !*detail.body);

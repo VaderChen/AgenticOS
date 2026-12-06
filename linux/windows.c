@@ -243,11 +243,16 @@ static void set_window_bounds(struct Window *p, struct RectBounds rect) {
   p->h = rect.bottom-rect.top;
 }
 
+static void fit_workspace(struct Window *p) {
+  p->w = bound(p->w,bound(p->min_w,1,workspace.w),workspace.w);
+  p->h = bound(p->h,bound(p->min_h,1,workspace.h),workspace.h);
+  p->x = bound(p->x,workspace.x,workspace.x+workspace.w-p->w);
+  p->y = bound(p->y,workspace.y,workspace.y+workspace.h-p->h);
+}
+
 static void restore_window(struct Window *p) {
-  p->w = bound(p->old_w,1,sw);
-  p->h = bound(p->old_h,1,sh);
-  p->x = bound(p->old_x,0,sw-p->w);
-  p->y = bound(p->old_y,0,sh-40);
+  set_window_bounds(p,restore_bounds(p));
+  fit_workspace(p);
   p->placement = WINDOW_FLOATING;
 }
 
@@ -355,8 +360,7 @@ void windows_size(int w, int h) {
     struct Window *p = &windows[i];
     if (!p->open) continue;
     if (p->placement == WINDOW_FLOATING) {
-      if (p->w <= area.w) p->x = bound(p->x,area.x,area.x+area.w-p->w);
-      if (p->h <= area.h) p->y = bound(p->y,area.y,area.y+area.h-p->h);
+      fit_workspace(p);
       continue;
     }
     struct RectBounds rect;
@@ -838,8 +842,7 @@ static void draw_split_handles(void) {
 }
 
 static unsigned edge_at(const struct Window *p, int x, int y) {
-  if (p->placement == WINDOW_MAXIMIZED || (y >= 4 && y < 33 && x >= p->w - 117 && x < p->w - 6))
-    return 0;
+  if (p->placement == WINDOW_MAXIMIZED) return 0;
   unsigned edges = x < EDGE_GRAB ? EDGE_LEFT : x >= p->w - EDGE_GRAB ? EDGE_RIGHT : 0;
   if (y < EDGE_GRAB) edges |= EDGE_TOP;
   if (y >= p->h - EDGE_GRAB) edges |= EDGE_BOTTOM;
@@ -912,6 +915,17 @@ static void cover_window_image(const enum WinId *layers,int index,int x,int y,in
 static struct ControlRect pin_button(const struct Window *p) {
   return (struct ControlRect){p->w-150,4,32,27};
 }
+static struct ControlRect title_button(const struct Window *p,enum WindowAction action) {
+  if (action == WINDOW_ACTION_ZOOM) return (struct ControlRect){p->w-117,4,37,27};
+  if (action == WINDOW_ACTION_MINIMIZE) return (struct ControlRect){p->w-80,4,38,27};
+  return (struct ControlRect){p->w-42,4,36,27};
+}
+static void title_hint(const struct Window *p,enum WindowAction action,unsigned hint) {
+  struct ControlRect box = title_button(p,action);
+  box.x += p->x;
+  box.y += p->y;
+  control_hint(box,hint);
+}
 static void draw_frame(enum WinId id, const struct Window *p, unsigned title_fill, bool controls) {
   struct RectBounds body = {p->x, p->y + WINDOW_RADIUS, p->x + p->w,
                             p->y + p->h - WINDOW_RADIUS};
@@ -925,7 +939,8 @@ static void draw_frame(enum WinId id, const struct Window *p, unsigned title_fil
   rounded(p->x, p->y, p->w, 35, 10, title_fill);
   rect(p->x, p->y + 23, p->w, 12, title_fill);
   rect(p->x, p->y + 34, p->w, 1, LINE);
-  bool pin_icon = controls && window_can_pin(id);
+  bool modal_child = file_picker_belongs_to(id);
+  bool pin_icon = controls && window_can_pin(id) && !modal_child;
   label(p->x+14,p->y+10,window_title(id),INK,1,p->x+p->w-(pin_icon ? 154 : controls ? 120 : 14));
   if (!controls) return;
   if (pin_icon) {
@@ -935,10 +950,11 @@ static void draw_frame(enum WinId id, const struct Window *p, unsigned title_fil
     linux_icon(IC_PIN,x+8,y+5,16,p->pinned ? ACCENT : DIM,0);
     control_hint((struct ControlRect){x,y,button.w,button.h},p->pinned ? T_window_unpin : T_window_pin);
   }
-  control_hint((struct ControlRect){p->x+p->w-117,p->y+4,37,27},
-               p->placement != WINDOW_FLOATING ? T_window_restore : T_window_maximize);
-  control_hint((struct ControlRect){p->x+p->w-80,p->y+4,38,27},T_window_minimize);
-  control_hint((struct ControlRect){p->x+p->w-42,p->y+4,36,27},T_window_close);
+  if (!modal_child) {
+    title_hint(p,WINDOW_ACTION_ZOOM,p->placement != WINDOW_FLOATING ? T_window_restore : T_window_maximize);
+    title_hint(p,WINDOW_ACTION_MINIMIZE,T_window_minimize);
+  }
+  title_hint(p,WINDOW_ACTION_CLOSE,T_window_close);
   rounded(p->x + p->w - 113, p->y + 4, 32, 27, 7, 0xaacfb4);
   linux_icon(p->placement != WINDOW_FLOATING ? IC_RESTORE : IC_MAXIMIZE, p->x + p->w - 106,
              p->y + 8, 18, 0x31553b, 0);
@@ -1061,7 +1077,7 @@ bool windows_press(int x, int y,
     const struct Window *p = &windows[id];
     int xx = x - p->x, yy = y - p->y;
     if (file_picker_belongs_to(id)) {
-      if (yy < 35 && xx >= p->w-42) window_close(id);
+      if (control_contains(title_button(p,WINDOW_ACTION_CLOSE),xx,yy)) window_close(id);
       else window_open(WIN_FILE_PICKER);
       return true;
     }
@@ -1070,16 +1086,17 @@ bool windows_press(int x, int y,
       windows_title_action(id,WINDOW_ACTION_PIN);
       return true;
     }
+    const enum WindowAction actions[] = {WINDOW_ACTION_CLOSE,WINDOW_ACTION_MINIMIZE,WINDOW_ACTION_ZOOM};
+    for (size_t i=0; i<sizeof actions/sizeof *actions; ++i) {
+      if (!control_contains(title_button(p,actions[i]),xx,yy)) continue;
+      windows_title_action(id,actions[i]);
+      return true;
+    }
     unsigned edges = edge_at(p, xx, yy);
     if (edges) {
       grab_window(id, p, x, y, edges);
-    } else if (yy < 35) {
-      if (xx >= p->w - 42) windows_title_action(id,WINDOW_ACTION_CLOSE);
-      else if (xx >= p->w - 80) windows_title_action(id,WINDOW_ACTION_MINIMIZE);
-      else if (xx >= p->w - 117) windows_title_action(id,WINDOW_ACTION_ZOOM);
-      else
-        grab_window(id, p, x, y, 0);
-    } else
+    } else if (yy < 35) grab_window(id,p,x,y,0);
+    else
       content(id, xx - 2, yy - 36, p->w - 4, p->h - 40);
     return true;
   }
@@ -1143,10 +1160,7 @@ void windows_title_action(enum WinId id, enum WindowAction action) {
     windows_cancel_move();
     struct Window preview = *p;
     if (p->placement != WINDOW_FLOATING) restore_window(&preview);
-    preview.w = bound(preview.w,bound(p->min_w,1,sw),sw);
-    preview.h = bound(preview.h,bound(p->min_h,1,sh),sh);
-    preview.x = bound(preview.x,0,sw-preview.w);
-    preview.y = bound(preview.y,0,sh-preview.h);
+    fit_workspace(&preview);
     adjust.window = id;
     adjust.initial = adjust.preview = window_bounds(&preview);
     adjust.edges = 0;
@@ -1171,18 +1185,19 @@ void windows_title_action(enum WinId id, enum WindowAction action) {
   }
 }
 
-static void adjust_axis(int *start, int *end, int limit, int minimum, int delta,
+static void adjust_axis(int *start, int *end, int lower, int size, int minimum, int delta,
                         unsigned near, unsigned far) {
+  int upper = lower+size;
   if (!adjust.resize) {
     int width = *end-*start;
-    *start = bound(*start+delta,0,limit-width);
+    *start = bound(*start+delta,lower,upper-width);
     *end = *start+width;
     return;
   }
   if (!(adjust.edges & (near|far))) adjust.edges |= delta < 0 ? near : far;
-  if (minimum > limit) minimum = limit;
-  if (adjust.edges & near) *start = bound(*start+delta,0,*end-minimum);
-  else *end = bound(*end+delta,*start+minimum,limit);
+  if (minimum > size) minimum = size;
+  if (adjust.edges & near) *start = bound(*start+delta,lower,*end-minimum);
+  else *end = bound(*end+delta,*start+minimum,upper);
 }
 
 void windows_adjust_key(unsigned key, bool down, bool fine) {
@@ -1200,10 +1215,10 @@ void windows_adjust_key(unsigned key, bool down, bool fine) {
   }
   int step = fine ? 1 : 16;
   if (key == KEY_LEFT || key == KEY_RIGHT)
-    adjust_axis(&adjust.preview.left,&adjust.preview.right,sw,p->min_w,
+    adjust_axis(&adjust.preview.left,&adjust.preview.right,workspace.x,workspace.w,p->min_w,
                 key == KEY_LEFT ? -step : step,EDGE_LEFT,EDGE_RIGHT);
   else if (key == KEY_UP || key == KEY_DOWN)
-    adjust_axis(&adjust.preview.top,&adjust.preview.bottom,sh,p->min_h,
+    adjust_axis(&adjust.preview.top,&adjust.preview.bottom,workspace.y,workspace.h,p->min_h,
                 key == KEY_UP ? -step : step,EDGE_TOP,EDGE_BOTTOM);
   else return;
   desktop_invalidate();
@@ -1275,12 +1290,13 @@ bool windows_move(int x, int y, bool down) {
   int delta_x = x - dx, delta_y = y - dy;
   if (resize_edges) {
     int left = grabbed.left, top = grabbed.top, right = grabbed.right, bottom = grabbed.bottom;
-    if (resize_edges & EDGE_LEFT) left = bound(left + delta_x, 0, right - p->min_w);
-    if (resize_edges & EDGE_TOP) top = bound(top + delta_y, 0, bottom - p->min_h);
+    int min_w = bound(p->min_w,1,right-left), min_h = bound(p->min_h,1,bottom-top);
+    if (resize_edges & EDGE_LEFT) left = bound(left + delta_x, workspace.x, right - min_w);
+    if (resize_edges & EDGE_TOP) top = bound(top + delta_y, workspace.y, bottom - min_h);
     if (resize_edges & EDGE_RIGHT)
-      right = bound(right + delta_x, left + p->min_w, right > sw ? right : sw);
+      right = bound(right + delta_x, left + min_w, workspace.x+workspace.w);
     if (resize_edges & EDGE_BOTTOM)
-      bottom = bound(bottom + delta_y, top + p->min_h, bottom > sh ? bottom : sh);
+      bottom = bound(bottom + delta_y, top + min_h, workspace.y+workspace.h);
     struct RectBounds current = window_bounds(p);
     if (left != current.left || top != current.top || right != current.right || bottom != current.bottom) {
       p->placement = WINDOW_FLOATING;
@@ -1292,15 +1308,16 @@ bool windows_move(int x, int y, bool down) {
       if (!title_dragged) return true;
       restore_window(p);
       int anchor = (dx-grabbed.left)*p->w/(grabbed.right-grabbed.left);
-      p->x = bound(x-anchor,0,sw-p->w);
-      p->y = bound(y-(dy-grabbed.top),0,sh-40);
+      p->x = x-anchor;
+      p->y = y-(dy-grabbed.top);
+      fit_workspace(p);
       dx = x;
       dy = y;
       grabbed = window_bounds(p);
       delta_x = delta_y = 0;
     }
-    p->x = bound(grabbed.left + delta_x, 0, sw - p->w);
-    p->y = bound(grabbed.top + delta_y, 0, sh - 40);
+    p->x = bound(grabbed.left+delta_x,workspace.x,workspace.x+workspace.w-p->w);
+    p->y = bound(grabbed.top+delta_y,workspace.y,workspace.y+workspace.h-p->h);
     if (title_dragged) snap_preview = placement_at(p,x,y);
   } else if (title_dragged) {
     enum WindowPlacement placement = placement_at(p,x,y);

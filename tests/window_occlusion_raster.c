@@ -32,6 +32,12 @@ void occlusion_begin(uint32_t *panel, int w, int h) {
 void occlusion_present(void) { present_screen(); }
 void occlusion_draw_scene(void) { draw(); }
 bool occlusion_retained_update(void) { return !dirty && layer_refresh_pending; }
+struct ControlRect occlusion_hint_box(enum WinId owner,unsigned title) {
+  for (size_t i=0; i<control_hint_count; ++i)
+    if (control_hints[i].owner == owner && control_hints[i].title == title)
+      return control_hints[i].target;
+  return (struct ControlRect){0};
+}
 
 void check_retained_layer(uint32_t *panel, int w, int h) {
   const uint32_t before[] = {0x102030, 0x142434, 0x182838, 0x1c2c3c};

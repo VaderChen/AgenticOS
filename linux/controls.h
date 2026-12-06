@@ -50,8 +50,11 @@ static inline void control_details(struct ControlRect card, const char *text) {
   control_row(r.x, r.y, r.w, r.h, false);
   row_label(r.x + 4, r.y, r.w - 8, r.h, text, ACCENT, 1, true);
 }
-static inline void control_detail_title(int x, int right, const char *text, bool back) {
-  if (back) linux_icon(IC_BACK, x, 14, 24, ACCENT, 0);
-  int start = x + (back ? 36 : 0);
+static inline void control_detail_title(int x, int right, const char *text, unsigned back_hint) {
+  if (back_hint) {
+    linux_icon(IC_BACK, x, 14, 24, ACCENT, 0);
+    control_hint((struct ControlRect){x-4,4,36,42},back_hint);
+  }
+  int start = x + (back_hint ? 36 : 0);
   row_label(start, 4, right - start, 44, text, INK, 2, false);
 }

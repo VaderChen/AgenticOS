@@ -327,8 +327,7 @@ static void draw_usage(int w) {
   control_card(10,124,w-20,166);
   struct ControlRect refresh = usage_refresh_button(w);
   label(22,136,tr(T_context_title),INK,1,refresh.x-27);
-  control_face(refresh.x,refresh.y,refresh.w,refresh.h,false);
-  linux_icon(IC_RELOAD,refresh.x+8,refresh.y+6,18,INK,0);
+  control_icon_action(refresh,IC_RELOAD,T_hardware_refresh,false);
   if (conversation_context.deadline) {
     linux_activity(refresh.x-25,135,ACCENT);
     label(22,171,tr(T_monitor_loading),DIM,1,w-24);
@@ -854,6 +853,12 @@ static void network_column(const struct NetLink *link, bool wireless, int x, int
     label(x, 149 + i*45, *values[i] ? values[i] : "—", INK, 1, right);
   }
 }
+static struct ControlRect wifi_page_button(int w, bool next) {
+  return (struct ControlRect){w/2+(next ? 84 : 12),282,65,28};
+}
+static struct ControlRect volume_mute_button(void) {
+  return (struct ControlRect){12,40,44,44};
+}
 static void window_content(enum WinId id, int w, int h) {
   if (id == WIN_DOCK) { shell_dock_settings_draw(w,h); return; }
   if (id == WIN_SCREENSHOT) { screenshot_draw(w,h); return; }
@@ -938,10 +943,8 @@ static void window_content(enum WinId id, int w, int h) {
       snprintf(drawn_networks[i],sizeof drawn_networks[i],"%s",networks[base+i]);
       boxed(half + 12, 71 + i * 34, half - 30, 30, drawn_networks[i], false);
     }
-    if (nnet > 6) {
-      boxed(half + 12, 282, 65, 28, "<", false);
-      boxed(half + 84, 282, 65, 28, ">", false);
-    }
+    if (netpage > 0) control_icon_action(wifi_page_button(w,false),IC_BACK,T_previous,false);
+    if (base + 6 < nnet) control_icon_action(wifi_page_button(w,true),IC_FORWARD,T_next,false);
   } else if (id == WIN_SETTINGS || id == WIN_ABOUT) {
     shell_settings_draw(id, w);
   } else if (option_panel(id)) {
@@ -970,7 +973,10 @@ static void window_content(enum WinId id, int w, int h) {
     if(volume<0){label(16,25,tr(T_audio_missing),DIM,1,w-12);return;}
     char percent[12];snprintf(percent,sizeof percent,"%d%%",volume);
     label(w-72,13,percent,INK,1,w-12);
-    rounded(12,40,44,44,12,TINT);linux_icon(IC_VOLUME,20,48,27,INK,volume);
+    struct ControlRect mute = volume_mute_button();
+    rounded(mute.x,mute.y,mute.w,mute.h,12,TINT);
+    linux_icon(IC_VOLUME,mute.x+8,mute.y+8,27,INK,volume);
+    control_hint(mute,volume ? T_volume_mute : T_volume_unmute);
     int left=70,track=w-left-26,knob=left+track*volume/100;
     rounded(left,60,track,6,3,LINE);
     if(knob>left)rounded(left,60,knob-left,6,3,ACCENT);
@@ -1172,12 +1178,12 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
         wifi_field = WIFI_PASSWORD;
         notice[0] = 0;
       }
-    } else if (inside(x, y, half + 12, 282, 65, 28) && netpage > 0)
+    } else if (control_contains(wifi_page_button(w,false),x,y) && netpage > 0)
       netpage--;
-    else if (inside(x, y, half + 84, 282, 65, 28) && (netpage + 1) * 6 < nnet)
+    else if (control_contains(wifi_page_button(w,true),x,y) && (netpage + 1) * 6 < nnet)
       netpage++;
   } else if(id==WIN_VOLUME){
-    if(inside(x,y,12,40,44,44)) {
+    if(control_contains(volume_mute_button(),x,y)) {
       if (linux_volume_mute()) display_volume = linux_volume();
     }
     else if(inside(x,y,62,40,w-78,44)){
@@ -1758,6 +1764,7 @@ static bool desktop_toolbar_tap(int x,int y) {
   return false;
 }
 bool linux_control_hints_blocked(int x,int y,int w,int h) {
+  if (window_fullscreen_id() != WIN_NONE) return windows_switcher_active();
   return shell_menu_active() || context_active() || windows_switcher_active() ||
          windows_adjusting() || windows_splitting() ||
          notification_banner_contains(x,y,w) ||

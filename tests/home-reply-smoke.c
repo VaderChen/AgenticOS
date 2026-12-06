@@ -44,28 +44,53 @@ static struct ControlRect find_hint(enum WinId owner,unsigned title) {
 static void hover_at(struct ControlRect target,bool down,bool mouse) {
     linux_pointer(target.x+target.w/2,target.y+target.h/2+LINUX_STATUS_HEIGHT,down,mouse);
 }
-static void skip_tool_content(enum WinId id,int w,int h) {
-    (void)id;
-    (void)w;
-    (void)h;
-}
-static void check_window_chrome_hints(void) {
+static void check_window_hints(void) {
+    struct DockWorkspace area=shell_dock_workspace(W,H);
     for (enum WinId id=0; id<WIN_COUNT; ++id) {
         window_open(id);
-        control_hint_count=0;
-        collecting_hints=true;
-        windows_draw(skip_tool_content);
-        collecting_hints=false;
+        draw();
+        const struct Window *tool=window_get(id);
+        assert(tool->x>=area.x && tool->y>=area.y && tool->x+tool->w<=area.x+area.w && tool->y+tool->h<=area.y+area.h);
+        for (size_t i=0; i<control_hint_count; ++i) {
+            if (control_hints[i].owner!=id) continue;
+            struct ControlRect box=control_hints[i].target;
+            assert(box.x>=tool->x && box.y>=tool->y && box.x+box.w<=tool->x+tool->w && box.y+box.h<=tool->y+tool->h);
+        }
+        if (id==WIN_USAGE || id==WIN_HARDWARE || id==WIN_MONITOR)
+            find_hint(id,T_hardware_refresh);
+        struct ControlRect maximize=find_hint(id,T_window_maximize);
+        struct ControlRect minimize=find_hint(id,T_window_minimize);
         struct ControlRect close=find_hint(id,T_window_close);
-        hover_at(close,false,true);
-        assert(hovered_control().title==T_window_close);
-        find_hint(id,T_window_maximize);
-        find_hint(id,T_window_minimize);
         if (window_can_pin(id)) find_hint(id,T_window_pin);
-        window_close(id);
+        hover_at(maximize,false,true);
+        assert(hovered_control().title==T_window_maximize);
+        hover_at(maximize,true,true);
+        hover_at(maximize,false,true);
+        assert(tool->placement==WINDOW_MAXIMIZED);
+        draw();
+        struct ControlRect restore=find_hint(id,T_window_restore);
+        hover_at(restore,true,true);
+        hover_at(restore,false,true);
+        assert(tool->placement==WINDOW_FLOATING);
+        hover_at(minimize,true,true);
+        hover_at(minimize,false,true);
+        assert(tool->minimized);
+        window_open(id);
+        draw();
+        int below=close.y+close.h+LINUX_STATUS_HEIGHT;
+        linux_pointer(close.x+12,below,false,true);
+        assert(!hovered_control().title);
+        linux_pointer(close.x+12,below,true,true);
+        linux_pointer(close.x+12,below,false,true);
+        assert(tool->open);
+        /* 上緣與右緣同時落在縮放拖曳範圍內時，關閉圖示優先。 */
+        linux_pointer(close.x+close.w-1,close.y+LINUX_STATUS_HEIGHT,false,true);
+        assert(hovered_control().title==T_window_close);
+        linux_pointer(close.x+close.w-1,close.y+LINUX_STATUS_HEIGHT,true,true);
+        linux_pointer(close.x+close.w-1,close.y+LINUX_STATUS_HEIGHT,false,true);
         assert(!window_get(id)->open);
     }
-    printf("已驗證 %u 種原生視窗的標題列提示\n",(unsigned)WIN_COUNT);
+    printf("已繪製並驗證 %u 種原生視窗的標題操作及提示，畫面為 %d × %d\n",(unsigned)WIN_COUNT,W,H+LINUX_STATUS_HEIGHT);
 }
 static void check_toolbar_hints(void) {
     const unsigned titles[] = {T_conversation,T_apps,T_console,T_tool_log_title};
@@ -223,7 +248,7 @@ int main(int argc,char **argv) {
     on_key(KEY_ESCAPE,true);
     assert(outgoing_kind==0 && status_id==T_reply_stopped && !busy && !strcmp(draft,"應保留的草稿"));
     check_toolbar_hints();
-    check_window_chrome_hints();
+    check_window_hints();
     puts("流光字幕預設、三種外觀切換、保留回答及停止朗讀與重播訊號通過");
     puts("繁中回覆超過 16 KiB，可觸控和滾輪捲動、翻頁到底、保留結尾與到期清除");
     puts("簡易模式與桌面模式可送出當前回覆的停止訊號，桌面保留草稿");

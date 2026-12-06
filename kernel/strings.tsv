@@ -72,6 +72,7 @@ hint_previous_match	Previous match	上一筆符合項目	前の一致項目	이�
 hint_next_match	Next match	下一筆符合項目	次の一致項目	다음 일치 항목
 hint_close_search	Close search	關閉搜尋	検索を閉じる	검색 닫기
 hint_clear_search	Clear search	清除搜尋文字	検索語句を消去	검색어 지우기
+hint_clear_message_scope	Show tools for the whole conversation	顯示整段對話的工具紀錄	会話全体のツール履歴を表示	전체 대화의 도구 기록 표시
 hint_fullscreen	Full screen	全螢幕	全画面表示	전체 화면
 hint_hide_keyboard	Hide on-screen keyboard	隱藏螢幕鍵盤	画面キーボードを隠す	화면 키보드 숨기기
 hint_remove_item	Remove item	移除項目	項目を削除	항목 제거
@@ -81,6 +82,8 @@ hint_focus_pane	Switch pane	切換窗格	ペインを切り替え	창 영역 전
 hint_close_pane	Close pane	關閉窗格	ペインを閉じる	창 영역 닫기
 hint_reset_field	Clear field	清除欄位	入力欄をクリア	입력란 지우기
 hint_cancel_command	Interrupt command	中斷指令	コマンドを中断	명령 중단
+volume_mute	Mute	靜音	消音	음소거
+volume_unmute	Unmute	取消靜音	消音を解除	음소거 해제
 tool_log_name	Tool	工具	ツール	도구
 tool_log_state	State	狀態	状態	상태
 tool_log_duration	Duration	耗時	所要時間	소요 시간

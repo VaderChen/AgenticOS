@@ -224,6 +224,31 @@ static void verify_snap(void) {
   window_close(WIN_FILES);
 }
 
+static void verify_workspace_fit(void) {
+  enum DockPosition saved = dock_position;
+  dock_position = DOCK_BOTTOM;
+  windows_size(1280,772);
+  window_open(WIN_TERMINAL);
+  const struct Window *p = window_get(WIN_TERMINAL);
+  assert(window_place(WIN_TERMINAL,WINDOW_MAXIMIZED));
+  windows_size(WIDTH,BODY);
+  assert(window_place(WIN_TERMINAL,WINDOW_FLOATING));
+  for (int side=0; side<DOCK_POSITIONS; ++side) {
+    dock_position = (enum DockPosition)side;
+    windows_size(WIDTH,BODY);
+    struct DockWorkspace area = shell_dock_workspace(WIDTH,BODY);
+    assert(p->x >= area.x && p->x+p->w <= area.x+area.w);
+    assert(p->y >= area.y && p->y+p->h <= area.y+area.h);
+    int x = p->x+p->w-2, y = p->y+p->h-2;
+    assert(windows_press(x,y,NULL));
+    assert(windows_move(WIDTH-1,BODY-1,false));
+    assert(p->x+p->w <= area.x+area.w && p->y+p->h <= area.y+area.h);
+  }
+  window_close(WIN_TERMINAL);
+  dock_position = saved;
+  windows_size(WIDTH,BODY);
+}
+
 static void verify_corner_tiles(void) {
   window_open(WIN_TERMINAL);
   const struct Window *p = window_get(WIN_TERMINAL);
@@ -814,6 +839,7 @@ int main(int argc,char **argv) {
   }
   verify_show_desktop();
   verify_snap();
+  verify_workspace_fit();
   verify_corner_tiles();
   verify_tile_dividers();
   verify_keyboard_adjustment();

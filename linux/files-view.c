@@ -2934,7 +2934,7 @@ static struct ControlRect open_with_row(int w,int h,int row) {
 
 static void draw_open_with(int w,int h) {
   const struct FileChooser *chooser = &files->chooser;
-  control_detail_title(12,w-12,tr(chooser->setting_default ? T_files_default_app : T_files_open_with),true);
+  control_detail_title(12,w-12,tr(chooser->setting_default ? T_files_default_app : T_files_open_with), T_back);
   char scope[NAME*3+128];
   const char *subtitle = files->preview_label;
   if (*chooser->extension) {
@@ -4744,7 +4744,7 @@ static bool path_bar_tap(int x,int y,int w,int left,bool pinned) {
 }
 
 static void draw_path_levels(int w,int h) {
-  control_detail_title(12,w-12,tr(T_files_path_levels),true);
+  control_detail_title(12,w-12,tr(T_files_path_levels), T_back);
   draw_path_label((struct ControlRect){18,44,w-36,26},files->path_label,DIM);
   struct ListView list = file_rows(w,h);
   files->levels.visible = (size_t)list.rows;
@@ -5747,7 +5747,10 @@ static void draw_hex_page(int w,int h) {
     bool focused = window_focus() == WIN_FILES;
     control_field(18,65,w-150,36,focused);
     input_draw_line(28,75,*files->input ? clear.x : w-140,files->input,tr(T_files_hex_offset),focused);
-    if (*files->input) linux_icon(IC_CLOSE,clear.x+9,clear.y+10,16,DIM,0);
+    if (*files->input) {
+      linux_icon(IC_CLOSE,clear.x+9,clear.y+10,16,DIM,0);
+      control_hint(clear,T_hint_reset_field);
+    }
     control_action(jump.x,jump.y,jump.w,IC_FORWARD,tr(T_files_hex_jump),true);
   } else if (hex->ready) {
     char range[120];
@@ -6023,7 +6026,7 @@ static void draw_sort_entry(int w, int y, const struct Entry *entry) {
 
 static void draw_zip(int w, int h) {
   struct ZipView *zip = files->zip;
-  control_detail_title(12,w-(files->child > 0 ? 48 : 12),zip->name,true);
+  control_detail_title(12,w-(files->child > 0 ? 48 : 12),zip->name, T_back);
   if (files->child > 0) linux_activity(w-36,17,ACCENT);
   struct ListView list = file_rows(w,h);
   zip->visible = list.rows;
@@ -6114,7 +6117,7 @@ static void draw_permissions(int w,int h) {
   const struct FileInfo *info = files->info;
   const struct ControlRect grid = permission_grid(w);
   bool waiting = files->child > 0;
-  control_detail_title(12,w-48,tr(T_files_permissions_edit),!waiting);
+  control_detail_title(12,w-48,tr(T_files_permissions_edit), !waiting ? T_back : 0);
   if (waiting) linux_activity(w-36,17,ACCENT);
   row_label(18,44,w-104,22,info->name,DIM,1,false);
   char bits[8];
@@ -6169,7 +6172,7 @@ static void draw_checksum(int w,int h) {
   const struct FileInfo *info = files->info;
   bool busy = files->child > 0 && !files->request_cancelled;
   bool ready = checksum_ready();
-  control_detail_title(12,w-42,tr(T_files_checksum),true);
+  control_detail_title(12,w-42,tr(T_files_checksum), T_back);
   if (busy) linux_activity(w-36,17,ACCENT);
   row_label(24,42,w-48,24,info->name,DIM,1,false);
   control_card(12,69,w-24,67);
@@ -6320,7 +6323,7 @@ static void draw_comparison(int w,int h) {
   const struct FileComparison *comparison = &info->comparison;
   bool busy = files->child > 0 && !files->request_cancelled;
   bool ready = comparison->outcome && !busy && !files->notice;
-  control_detail_title(12,w-48,tr(compare_caption()),true);
+  control_detail_title(12,w-48,tr(compare_caption()), T_back);
   if (busy) linux_activity(w-36,17,ACCENT);
   const char *first = info->values[INFO_LOCATION] ? info->values[INFO_LOCATION] : info->name;
   if (comparison->tree) draw_directory_comparison(w,h,first,busy,ready);
@@ -6361,7 +6364,7 @@ static void draw_properties(int w, int h) {
     }
     right = tags.x-8;
   }
-  control_detail_title(12,right,info->name,true);
+  control_detail_title(12,right,info->name, T_back);
   if (files->child > 0) linux_activity(w-36,17,ACCENT);
   struct ListView list = info_list(w,h);
   info->visible = list.rows;
@@ -6488,7 +6491,7 @@ static void draw_batch_rename(int w,int h) {
 static void draw_saved_searches(int w,int h) {
   struct SavedSearchList *saved = files->saved_searches;
   bool busy = files->child > 0;
-  control_detail_title(12,w-120,tr(T_files_saved_searches),!busy);
+  control_detail_title(12,w-120,tr(T_files_saved_searches), !busy ? T_back : 0);
   if (busy) linux_activity(w-42,15,ACCENT);
   else control_icon_action(refresh_button(w),IC_RELOAD,T_hardware_refresh,false);
   struct ListView list = file_rows(w,h);
@@ -6523,7 +6526,7 @@ static void draw_tags(int w) {
   bool editing = files->view == TAG_EDITOR;
   bool busy = files->child > 0;
   bool ready = !busy && (!editing || *files->tag_token);
-  control_detail_title(12,w-(busy ? 48 : 12),tr(editing ? T_files_tags : T_files_tag_search),true);
+  control_detail_title(12,w-(busy ? 48 : 12),tr(editing ? T_files_tags : T_files_tag_search), T_back);
   const char *item = editing ? files->preview_label : files->search_path ? files->search_folder : files->path_label;
   row_label(18,46,w-36,26,item,DIM,1,false);
   if (busy) linux_activity(w-36,17,ACCENT);
