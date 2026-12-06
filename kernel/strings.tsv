@@ -286,6 +286,10 @@ terminal_export	Export output	匯出文字	出力を書き出す	출력 내보�
 terminal_export_selection	Export selection	匯出選取文字	選択範囲を書き出す	선택 영역 내보내기
 terminal_exporting	Saving output…	正在儲存輸出…	出力を保存中…	출력 저장 중…
 terminal_export_empty	Nothing to export	沒有可匯出的文字	書き出すテキストがありません	내보낼 텍스트가 없습니다
+terminal_font_size	Text size	文字大小	文字サイズ	글자 크기
+terminal_font_smaller	Decrease text size	縮小文字	文字を小さく	글자 축소
+terminal_font_reset	Restore text size	還原文字大小	文字サイズを元に戻す	글자 크기 복원
+terminal_font_larger	Increase text size	放大文字	文字を大きく	글자 확대
 plan_empty	No plans yet	目前沒有計畫	まだ計画がありません	아직 계획이 없습니다
 plan_add	New plan	新增計畫	新しい計画	새 계획
 plan_copy	Copy plan	複製計畫	計画をコピー	계획 복사

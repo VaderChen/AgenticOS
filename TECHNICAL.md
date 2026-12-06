@@ -683,6 +683,8 @@ Agent 可透過 `cli.host_name_search` 或 `cli.host_text_search` 搜尋指定�
 
 在分頁列右側可將目前分頁左右或上下分割，也可按 Alt+Shift+加號或 Alt+Shift+減號。每個分頁最多兩個窗格，各有獨立的 Shell、PTY、捲動歷史和搜尋。新增窗格時會沿用可取得的本機工作資料夾。點窗格或用 Alt 加方向鍵可切換焦點，鍵盤輸入、剪貼簿、搜尋及工作資料夾查詢都會跟著切換。移動分隔線會調整兩個 PTY 的欄列數，切換分割方向會保留正在執行的 Shell。視窗過小時先顯示目前窗格，可用分頁列右側的切換圖示查看另一個。點分割工具區的關閉圖示或按 Alt+Shift+W 可關閉目前窗格。[Windows Terminal 窗格操作](https://learn.microsoft.com/en-us/windows/terminal/panes)
 
+按 Ctrl 或 Command 搭配加號、減號或 0，可放大、縮小或還原目前窗格的文字。按 Ctrl 捲動可調整指標下方窗格，也可點底列的百分比或在輸出區右鍵開啟「文字大小」。新分頁或分割窗格會沿用建立當下的字級，之後可各自調整。縮放會通知目前 Shell 新的欄列數。捲動歷程會保留目前閱讀位置，既有輸出依原來的終端機行保留。[Windows Terminal 字級快捷鍵](https://learn.microsoft.com/en-us/windows/terminal/customize-settings/actions#adjust-font-size) · [macOS 終端機快速鍵](https://support.apple.com/guide/terminal/trmlshtcts/mac)
+
 終端機使用 `TERM=xterm-256color` 與 `COLORTERM=truecolor`，可顯示 256 色、RGB 前景與背景、粗體、底線及反相。Vim 等程式可使用獨立的全螢幕畫面。結束後會回到原本的 Shell 畫面與捲動紀錄。[XTerm 控制序列](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html)
 
 在終端機分頁或輸出區按右鍵，可選「開啟工作資料夾」或「在此資料夾新增分頁」。兩項操作也可用底列圖示或 Ctrl+Shift+O、Ctrl+Shift+D。新增分頁會啟動獨立的 Shell，位置取自原分頁的本機 Shell。即使在該 Shell 中連線到 SSH，工作資料夾仍以本機為準。一般加號與 Ctrl+Shift+T 從個人資料夾開始。若工作資料夾已移除，終端機會顯示原因。[Windows Terminal 的同目錄分頁](https://learn.microsoft.com/windows/terminal/tutorials/new-tab-same-directory)

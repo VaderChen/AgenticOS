@@ -78,7 +78,7 @@ struct ContextPanel {
   struct ScrollBarInput scroll;
 };
 static struct {
-  bool open, title, files, folder, favorite, trash, open_with;
+  bool open, title, files, folder, favorite, trash, open_with, terminal_font;
   enum WinId target;
   struct ContextPanel root, child;
   struct FolderMenu menu;
@@ -86,9 +86,11 @@ static struct {
   int parent, folder_edge, width, height;
 } context;
 static bool context_active(void);
+static void open_terminal_font_menu(int x,int y,int w,int h);
 static void clipboard_action(bool paste);
 enum { CONTEXT_WIDTH = 156, CONTEXT_ROW = 34, CONTEXT_PAD = 5,
        FOLDER_MENU_ROW = 32, FOLDER_MENU_HEADER = 29, CONTEXT_SCROLL_WIDTH = 20 };
+enum { TERMINAL_CONTEXT_FONT = 4, TERMINAL_CONTEXT_EXPORT, TERMINAL_CONTEXT_EXPORT_SELECTION };
 static const unsigned folder_captions[FOLDER_ACTIONS] = {
   [FOLDER_OPEN]=T_open,[FOLDER_TAB]=T_files_open_tab,[FOLDER_PARENT]=T_files_open_parent,[FOLDER_NEW]=T_files_new,
   [FOLDER_TERMINAL]=T_files_open_terminal,[FOLDER_SEARCH]=T_files_search_folder,[FOLDER_REFRESH]=T_hardware_refresh,
@@ -141,12 +143,13 @@ static enum FileAction context_file_action(int row) {
   return row ? (enum FileAction)(row-1) : FILE_OPEN_WITH;
 }
 static int context_rows(const struct ContextPanel *panel) {
+  if (context.terminal_font) return TERMINAL_FONT_ACTIONS;
   if (panel == &context.child) return context.menu.group_count[context.group];
   if (context.title) return WINDOW_ACTION_COUNT - !window_can_pin(context.target);
   if (context.folder) return context.menu.count;
   if (context.trash) return (int)(sizeof trash_actions/sizeof trash_actions[0]);
   return context.files ? FILE_RESTORE-!context.favorite+context.open_with :
-                         context.target == WIN_TERMINAL ? 6 : 2;
+                         context.target == WIN_TERMINAL ? TERMINAL_CONTEXT_EXPORT_SELECTION+1 : 2;
 }
 static enum WindowAction context_window_action(int row) {
   if (row == WINDOW_ACTION_PIN && !window_can_pin(context.target)) return WINDOW_ACTION_CLOSE;
@@ -1057,6 +1060,12 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
       if (!terminal_find_editor()) keyboard_hide();
       return;
     }
+    if (terminal_font_hit(x,y,w,h)) {
+      const struct Window *p = window_get(id);
+      open_terminal_font_menu(p->x+2+x-24,p->y+36+y-TERMINAL_FONT_ACTIONS*CONTEXT_ROW-2*CONTEXT_PAD,
+                              windows_width(),windows_height());
+      return;
+    }
     if (terminal_directory_tap(x,y,w,h) || terminal_export_tap(x,y,w,h)) {
       keyboard_hide();
       return;
@@ -1295,6 +1304,10 @@ static struct FolderMenuEntry context_folder_entry(const struct ContextPanel *pa
   return context.menu.rows[row];
 }
 static unsigned context_caption(const struct ContextPanel *panel, int row) {
+  if (context.terminal_font) {
+    static const unsigned captions[] = {T_terminal_font_smaller,T_terminal_font_reset,T_terminal_font_larger};
+    return captions[row];
+  }
   if (context.title) {
     static const unsigned captions[] = {T_window_move,T_window_resize,T_window_maximize,
                                         T_window_minimize,T_window_pin,T_window_close};
@@ -1314,7 +1327,7 @@ static unsigned context_caption(const struct ContextPanel *panel, int row) {
   }
   if (context.target == WIN_TERMINAL && row >= 2) {
     static const unsigned captions[] = {T_terminal_show_directory,T_terminal_duplicate_directory,
-                                        T_terminal_export,T_terminal_export_selection};
+                                        T_terminal_font_size,T_terminal_export,T_terminal_export_selection};
     return captions[row-2];
   }
   return row == 0 ? T_clipboard_copy : T_clipboard_paste;
@@ -1370,6 +1383,7 @@ bool linux_context_menu(int x, int y, int w, int h) {
   if (windows_switcher_active()) return true;
   if (windows_adjusting()) { windows_cancel_move(); return true; }
   context.open = context.files = context.folder = context_hit = false;
+  context.terminal_font = false;
   context.trash = false;
   enum WindowContext hit = windows_context(x,y,focus_context);
   context.title = hit == WINDOW_CONTEXT_TITLE;
@@ -1394,8 +1408,19 @@ bool linux_context_menu(int x, int y, int w, int h) {
   input_caret_reset();
   return true;
 }
+static void open_terminal_font_menu(int x,int y,int w,int h) {
+  memset(&context,0,sizeof context);
+  context.target = WIN_TERMINAL;
+  context.width = w;
+  context.height = h;
+  context.terminal_font = true;
+  context.open = context_layout(&context.root,x,y);
+  input_caret_reset();
+  desktop_invalidate();
+}
 static bool context_enabled(const struct ContextPanel *panel, int row) {
   if (row < 0 || row >= context_rows(panel)) return false;
+  if (context.terminal_font) return terminal_font_can((enum TerminalFontAction)row);
   if (context.title) return true;
   if (context.folder) {
     struct FolderMenuEntry entry = context_folder_entry(panel,row);
@@ -1405,7 +1430,9 @@ static bool context_enabled(const struct ContextPanel *panel, int row) {
     return false;
   }
   if (context.files) return files_can_transfer(context_file_action(row));
-  if (context.target == WIN_TERMINAL && row >= 4) return terminal_can_export(row == 5);
+  if (context.target == WIN_TERMINAL && row == TERMINAL_CONTEXT_FONT) return true;
+  if (context.target == WIN_TERMINAL && row >= TERMINAL_CONTEXT_EXPORT)
+    return terminal_can_export(row == TERMINAL_CONTEXT_EXPORT_SELECTION);
   if (context.target == WIN_TERMINAL && row >= 2)
     return terminal_can_use_directory() && (row == 2 || terminal_can_open_tab());
   return row == 0 ? clipboard_can_copy(context.target) : clipboard_has_text();
@@ -1494,7 +1521,8 @@ static void context_folder_action(enum FolderAction action) {
 }
 static void context_activate(struct ContextPanel *panel, int row) {
   if (!context_enabled(panel,row)) return;
-  if (context.title) {
+  if (context.terminal_font) terminal_font_change((enum TerminalFontAction)row);
+  else if (context.title) {
     windows_title_action(context.target,context_window_action(row));
     if (windows_adjusting()) keyboard_hide();
   } else if (context.folder) {
@@ -1508,7 +1536,11 @@ static void context_activate(struct ContextPanel *panel, int row) {
     return;
   } else if (context.files) files_transfer(context_file_action(row));
   else if (context.target == WIN_TERMINAL && row >= 2) {
-    if (row >= 4) terminal_export(row == 5);
+    if (row == TERMINAL_CONTEXT_FONT) {
+      open_terminal_font_menu(panel->box.x,panel->box.y,context.width,context.height);
+      return;
+    }
+    if (row >= TERMINAL_CONTEXT_EXPORT) terminal_export(row == TERMINAL_CONTEXT_EXPORT_SELECTION);
     else terminal_directory_action(row == 3);
     keyboard_hide();
   } else clipboard_action(row == 1);
@@ -1779,7 +1811,10 @@ void linux_window_scroll(int x, int y, int lines) {
     app_view_scroll(x-p->x-2,y-p->y-36,p->w-4,p->h-40,lines);
   } else if (id == WIN_TERMINAL) {
     const struct Window *p = window_get(id);
-    terminal_scroll_at(x-p->x-2,y-p->y-36,p->w-4,p->h-40,-lines);
+    int local_x = x-p->x-2, local_y = y-p->y-36;
+    if (!((key_modifiers&MOD_CTRL) && !(key_modifiers&(MOD_SHIFT|MOD_COMMAND|MOD_ALT)) &&
+          terminal_font_wheel(local_x,local_y,p->w-4,p->h-40,lines)))
+      terminal_scroll_at(local_x,local_y,p->w-4,p->h-40,-lines);
   } else if (id == WIN_TEXT_EDITOR) {
     const struct Window *p = window_get(id);
     if (inside(x,y,p->x,p->y,p->w,p->h)) text_editor_scroll(lines,p->h-40);
@@ -2230,6 +2265,7 @@ bool linux_surface_key(unsigned key, bool down) {
   if (target == WIN_SCREENSHOT) return screenshot_panel_key(key,down,shift);
   if (target == WIN_TERMINAL) {
     if (!down || mod) return true;
+    if (!alt && (ctrl != command) && terminal_font_key(key,shift)) return true;
     if (alt && !ctrl && !command && terminal_pane_key(key,shift)) keyboard_hide();
     else if (shift && !alt && (ctrl || command) && (key == KEY_D || key == KEY_O)) {
       terminal_directory_action(key == KEY_D);

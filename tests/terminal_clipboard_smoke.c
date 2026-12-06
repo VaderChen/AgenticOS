@@ -517,6 +517,12 @@ static void check_history_scrollbar(struct Terminal *tty) {
   assert(!tty->history_scroll.dragging && tty->screen.scrollback == saved);
   window_close(WIN_SETTINGS);
   assert(window_focus() == WIN_TERMINAL);
+  int visible = tty->screen.anchor-tty->screen.scrollback;
+  control(KEY_EQUAL,true);
+  assert(tty->font_step == 1 && tty->screen.anchor-tty->screen.scrollback == visible);
+  control(KEY_0,false);
+  assert(!tty->font_step && tty->screen.anchor-tty->screen.scrollback == visible);
+  saved = tty->screen.scrollback;
   feed_text(tty,"\033[?1049h");
   assert(tty->primary && !history_bar(tty,w,h).last && !scroll_bar_visible(&tty->history_scroll));
   feed_text(tty,"\033[?1049l");
@@ -854,11 +860,54 @@ static void check_split_panes(void) {
   assert(first.ws_row == second.ws_row && abs((int)first.ws_col-(int)second.ws_col) <= 1);
 
   int hit_x = x+layout.area[1].x+12, hit_y = y+layout.area[1].y+9;
+  control(KEY_EQUAL,true);
+  struct winsize zoomed;
+  assert(!ioctl(left->master,TIOCGWINSZ,&zoomed));
+  assert(left->font_step == 1 && zoomed.ws_col < first.ws_col && zoomed.ws_row < first.ws_row);
+  assert(!right->font_step && right->cols == second.ws_col && left->child == left_pid);
+
+  linux_surface_key(KEY_LEFT_CTRL,true);
+  linux_window_scroll(hit_x,hit_y,-3);
+  linux_surface_key(KEY_LEFT_CTRL,false);
+  assert(right->font_step == 1 && right->child == right_pid && terminal_current(false) == left);
+  assert(linux_surface_tap(hit_x,hit_y,WIDTH,HEIGHT) && terminal_current(false) == right);
+  int selection_end = hit_x+8*terminal_font(right)->width;
+  assert(linux_window_motion(selection_end,hit_y,true,WIDTH,HEIGHT));
+  assert(linux_window_motion(selection_end,hit_y,false,WIDTH,HEIGHT));
+  control(KEY_COPY,false);
+  char copied[CLIPBOARD_CAPACITY];
+  assert(clipboard_paste(copied) && !strcmp(copied,"右側結果"));
+  render(getenv("AOS_TERMINAL_FONT_SCREENSHOT"));
+
+  struct ControlRect size_button = font_button(width,height);
+  assert(size_button.w && linux_surface_tap(x+size_button.x+15,y+size_button.y+10,WIDTH,HEIGHT));
+  key(KEY_DOWN);
+  key(KEY_DOWN);
+  key(KEY_ENTER);
+  assert(!right->font_step && left->font_step == 1);
+  control(KEY_KP_PLUS,false);
+  assert(right->font_step == 1);
+  for (int i = 0; i <= MAX_FONT_STEP; ++i) control(KEY_KP_PLUS,false);
+  assert(right->font_step == MAX_FONT_STEP && !terminal_font_can(TERMINAL_FONT_LARGER));
+  for (int i = MIN_FONT_STEP; i <= MAX_FONT_STEP; ++i) control(KEY_KP_MINUS,false);
+  assert(right->font_step == MIN_FONT_STEP && !terminal_font_can(TERMINAL_FONT_SMALLER));
+  control(KEY_KP_0,false);
+  assert(!right->font_step);
+
+  int left_x = x+layout.area[0].x+32;
+  assert(linux_context_menu(left_x,hit_y,WIDTH,HEIGHT));
+  assert(terminal_current(false) == left && !terminal_has_selection());
+  key(KEY_UP);
+  key(KEY_UP);
+  key(KEY_ENTER);
+  key(KEY_DOWN);
+  key(KEY_ENTER);
+  assert(!left->font_step && !right->font_step);
+
   assert(linux_surface_tap(hit_x,hit_y,WIDTH,HEIGHT) && terminal_current(false) == right);
   assert(linux_window_motion(hit_x+8*CELL_W,hit_y,true,WIDTH,HEIGHT));
   assert(linux_window_motion(hit_x+8*CELL_W,hit_y,false,WIDTH,HEIGHT));
   control(KEY_COPY,false);
-  char copied[CLIPBOARD_CAPACITY];
   assert(clipboard_paste(copied) && !strcmp(copied,"右側結果"));
   control(KEY_F,true);
   set_query(right,"右側結果");

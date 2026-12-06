@@ -7,6 +7,7 @@
 #include "icons.h"
 #include "input-text.h"
 #include "monitor-view.h"
+#include "../kernel/richtext.h"
 #include "strings.h"
 #include "surface.h"
 #include "tab-strip.h"
@@ -34,6 +35,12 @@
 #include <wctype.h>
 
 enum { COLS = 116, ROWS = 256, CELL_W = 9, CELL_H = 19 };
+enum { MIN_FONT_STEP = -2, MAX_FONT_STEP = 4 };
+struct TerminalFont { int width, height, pixels; };
+static const struct TerminalFont terminal_fonts[] = {
+  {7,14,11}, {8,16,13}, {CELL_W,CELL_H,RICH_BODY}, {11,23,18},
+  {13,27,21}, {15,31,24}, {18,37,29},
+};
 enum { HISTORY_TRACK_WIDTH = 22, HISTORY_RIGHT_INSET = 7 };
 enum { TERMINAL_FOOT = 39, DIVIDER_WIDTH = 7, PANE_MIN_W = 175, PANE_MIN_H = 76,
        DIVIDER_SCALE = 1000, PANE_TOOLS_WIDTH = 76 };
@@ -69,7 +76,7 @@ struct Terminal {
   struct Terminal *closed_next;
   char *input;
   size_t input_offset, input_end, paste_end;
-  int master, cols, rows;
+  int master, cols, rows, font_step;
   pid_t child, bracketed_group, paste_group;
   uid_t owner;
   uint64_t close_deadline;
@@ -112,12 +119,20 @@ static void resize_terminal(struct Terminal *tty, int cols, int rows);
 static int bound(int value, int min, int max) {
   return value < min ? min : value > max ? max : value;
 }
+static const struct TerminalFont *terminal_font(const struct Terminal *tty) {
+  return &terminal_fonts[tty->font_step-MIN_FONT_STEP];
+}
 
 static struct PaneLayout pane_layout(const struct TerminalTab *tab, int w, int h) {
   struct PaneLayout layout = {0};
   struct ControlRect body = {0,TERMINAL_TAB_STRIP,w,h-TERMINAL_TAB_STRIP-TERMINAL_FOOT};
   int axis = tab->below ? body.h : body.w;
   int limit = tab->below ? PANE_MIN_H : PANE_MIN_W;
+  if (tab->below && tab->panes[1])
+    for (unsigned i = 0; i < TERMINAL_PANES; ++i) {
+      int min = 2*terminal_font(tab->panes[i])->height+13;
+      if (min > limit) limit = min;
+    }
   int free_space = axis-DIVIDER_WIDTH;
   if (!tab->panes[1] || free_space < 2*limit) {
     layout.area[tab->focus] = body;
@@ -137,9 +152,16 @@ static struct PaneLayout pane_layout(const struct TerminalTab *tab, int w, int h
 }
 static void resize_pane(struct Terminal *tty, struct ControlRect area, int inset) {
   if (!tty || !area.w || !area.h) return;
-  int cols = bound((area.w-12-inset)/CELL_W,2,COLS);
-  int rows = bound((area.h-13)/CELL_H,2,ROWS);
+  const struct TerminalFont *font = terminal_font(tty);
+  int cols = bound((area.w-12-inset)/font->width,2,COLS);
+  int rows = bound((area.h-13)/font->height,2,ROWS);
   resize_terminal(tty,cols,rows);
+}
+static struct PaneLayout resize_tab(struct TerminalTab *tab,int w,int h) {
+  struct PaneLayout layout = pane_layout(tab,w,h);
+  for (unsigned i = 0; i < TERMINAL_PANES; ++i)
+    resize_pane(tab->panes[i],layout.area[i],HISTORY_RIGHT_INSET+HISTORY_TRACK_WIDTH);
+  return layout;
 }
 
 static struct Terminal *terminal_current(bool vault) {
@@ -173,6 +195,7 @@ static struct Terminal *new_pane(void) {
   tty->master = -1;
   tty->cols = old ? old->cols : 80;
   tty->rows = old ? old->rows : 20;
+  tty->font_step = old ? old->font_step : 0;
   tty->serial = ++next_serial;
   tty->ended = true;
   return tty;
@@ -1137,6 +1160,45 @@ static int pane_at(struct PaneLayout layout, int x, int y) {
     if (control_contains(layout.area[i],x,y)) return (int)i;
   return -1;
 }
+static int font_step_for(const struct Terminal *tty,enum TerminalFontAction action) {
+  if (action == TERMINAL_FONT_NORMAL) return 0;
+  return bound(tty->font_step+(action == TERMINAL_FONT_LARGER ? 1 : -1),MIN_FONT_STEP,MAX_FONT_STEP);
+}
+bool terminal_font_can(enum TerminalFontAction action) {
+  const struct Terminal *tty = terminal_current(false);
+  return tty && tty->font_step != font_step_for(tty,action);
+}
+static void change_font(struct Terminal *tty,enum TerminalFontAction action,int w,int h) {
+  int next = font_step_for(tty,action);
+  if (next == tty->font_step) return;
+  tty->font_step = next;
+  tty->screen.selecting = false;
+  tty->history_scroll.dragging = false;
+  tabs[active_tab].dragging = false;
+  resize_tab(&tabs[active_tab],w,h);
+  input_caret_reset();
+  desktop_invalidate();
+}
+void terminal_font_change(enum TerminalFontAction action) {
+  struct Terminal *tty = terminal_current(false);
+  const struct Window *window = window_get(WIN_TERMINAL);
+  if (tty && window->open) change_font(tty,action,window->w-4,window->h-40);
+}
+bool terminal_font_key(unsigned key,bool shift) {
+  if (key == KEY_EQUAL || key == KEY_KP_PLUS) terminal_font_change(TERMINAL_FONT_LARGER);
+  else if ((key == KEY_MINUS && !shift) || key == KEY_KP_MINUS) terminal_font_change(TERMINAL_FONT_SMALLER);
+  else if ((key == KEY_0 && !shift) || key == KEY_KP_0) terminal_font_change(TERMINAL_FONT_NORMAL);
+  else return false;
+  return true;
+}
+bool terminal_font_wheel(int x,int y,int w,int h,int lines) {
+  if (!tab_count || !lines) return false;
+  struct TerminalTab *tab = &tabs[active_tab];
+  int pane = pane_at(pane_layout(tab,w,h),x,y);
+  if (pane < 0) return false;
+  change_font(tab->panes[pane],lines < 0 ? TERMINAL_FONT_LARGER : TERMINAL_FONT_SMALLER,w,h);
+  return true;
+}
 bool terminal_pane_focus_at(int x, int y, int w, int h) {
   if (!tab_count) return false;
   const struct TerminalTab *tab = &tabs[active_tab];
@@ -1154,7 +1216,7 @@ void terminal_scroll_at(int x, int y, int w, int h, int delta) {
 }
 
 static struct ScrollBar pane_history_bar(const struct Terminal *tty, struct ControlRect area) {
-  int top = area.y+7, height = bound(area.h-7,0,tty->rows*CELL_H);
+  int top = area.y+7, height = bound(area.h-7,0,tty->rows*terminal_font(tty)->height);
   int last = tty->primary ? 0 : tty->screen.anchor-tty->screen.first;
   struct ControlRect track = {area.x+area.w-HISTORY_RIGHT_INSET-HISTORY_TRACK_WIDTH,top,
                               HISTORY_TRACK_WIDTH,height};
@@ -1275,8 +1337,9 @@ void terminal_key(unsigned key, bool shift, bool control, bool alt) {
   }
 }
 static int64_t selection_point(const struct Terminal *tty, int x, int y) {
-  int row = tty->screen.anchor - tty->screen.scrollback + bound((y - 7) / CELL_H, 0, tty->rows - 1);
-  int col = bound((x - 12 + CELL_W / 2) / CELL_W, 0, tty->cols);
+  const struct TerminalFont *font = terminal_font(tty);
+  int row = tty->screen.anchor - tty->screen.scrollback + bound((y-7)/font->height,0,tty->rows-1);
+  int col = bound((x-12+font->width/2)/font->width,0,tty->cols);
   return (int64_t)row * COLS + col;
 }
 void terminal_select(int x, int y, int height) {
@@ -1796,6 +1859,7 @@ static void draw_terminal_tabs(int w) {
   }
 }
 static void resize_screen(struct TerminalScreen *s, int cols, int rows, int old_rows, bool alt) {
+  int first_visible = s->anchor-s->scrollback;
   s->selecting = false;
   s->selection_end = s->selection_start;
   s->col = bound(s->col,0,cols-1);
@@ -1805,7 +1869,7 @@ static void resize_screen(struct TerminalScreen *s, int cols, int rows, int old_
     else if (rows > old_rows) s->anchor = bound(s->anchor+old_rows-rows,s->first,s->anchor);
     else if (s->line >= s->anchor+rows) s->anchor = s->line-rows+1;
   }
-  s->scrollback = bound(s->scrollback,0,s->anchor-s->first);
+  if (s->scrollback) s->scrollback = bound(s->anchor-first_visible,0,s->anchor-s->first);
 }
 static void resize_terminal(struct Terminal *tty, int cols, int rows) {
   if (cols == tty->cols && rows == tty->rows) return;
@@ -1825,37 +1889,40 @@ static uint32_t rgb(uint32_t color, uint32_t fallback) {
 static uint32_t cell_background(struct TerminalStyle style) {
   return style.flags&REVERSE ? rgb(style.fg,TERM_FG) : rgb(style.bg,TERM_BG);
 }
-static void draw_cell_backgrounds(const struct TerminalStyle *styles, int cols, int base, int y) {
+static void draw_cell_backgrounds(const struct TerminalStyle *styles,int cols,int base,int y,
+                                  const struct TerminalFont *font) {
   if (!styles) return;
   int left = 0;
   while (left < cols) {
     uint32_t color = cell_background(styles[left]);
     int right = left+1;
     while (right < cols && cell_background(styles[right]) == color) ++right;
-    if (color != TERM_BG) rect(base+left*CELL_W,y,(right-left)*CELL_W,CELL_H,color);
+    if (color != TERM_BG) rect(base+left*font->width,y,(right-left)*font->width,font->height,color);
     left = right;
   }
 }
 static void draw_cells(const uint32_t *cells, const struct TerminalStyle *styles, int cols,
-                       int base, int y, int right) {
+                       int base, int y, int right,const struct TerminalFont *font) {
   if (!cells) return;
   for (int col = 0; col < cols; ++col) {
     uint32_t cp = cells[col];
     if (cp == WIDE_TRAIL || (cp <= 32 && !styles)) continue;
     struct TerminalStyle style = styles ? styles[col] : (struct TerminalStyle){0};
     if (style.flags&INVISIBLE) continue;
-    int x = base+col*CELL_W;
+    int x = base+col*font->width;
     uint32_t fg = style.flags&REVERSE ? rgb(style.bg,TERM_BG) : rgb(style.fg,TERM_FG);
     if (style.flags&FAINT) fg = ((fg&0xfefefe)>>1)+((cell_background(style)&0xfefefe)>>1);
-    if (cp > 32) {
+    if (cp > 32 && font->pixels == RICH_BODY) {
       char out[5];
       encode_cell(cp,out);
       label(x,y,out,fg,1,right);
       if (style.flags&BOLD) label(x+1,y,out,fg,1,right);
+    } else if (cp > 32 && x+rich_advance(cp,font->pixels) <= right) {
+      rich_glyph(x,y+font->pixels*13/15,cp,font->pixels,style.flags&BOLD ? RT_BOLD : 0,fg);
     }
-    int width = CELL_W*(1+(col+1 < cols && cells[col+1] == WIDE_TRAIL));
-    if (style.flags&UNDERLINE) rect(x,y+16,width,1,fg);
-    if (style.flags&STRIKE) rect(x,y+9,width,1,fg);
+    int width = font->width*(1+(col+1 < cols && cells[col+1] == WIDE_TRAIL));
+    if (style.flags&UNDERLINE) rect(x,y+font->height-3,width,1,fg);
+    if (style.flags&STRIKE) rect(x,y+font->height/2,width,1,fg);
   }
 }
 
@@ -1866,7 +1933,7 @@ static uint32_t find_color(const struct TerminalFind *find, int row, int col) {
   return find->matches[slot/8] & (1u << (slot%8)) ? FIND_BG : 0;
 }
 
-static void draw_find_matches(const struct Terminal *tty, int row, int base, int pixel) {
+static void draw_find_matches(const struct Terminal *tty,int row,int base,int pixel,const struct TerminalFont *font) {
   const struct TerminalFind *find = tty->find;
   if (!find || !find->open || !find->count) return;
   int wrap = tty->screen.wrapped[row%ROWS];
@@ -1875,7 +1942,7 @@ static void draw_find_matches(const struct Terminal *tty, int row, int base, int
     uint32_t color = find_color(find,row,col);
     int end = col+1;
     while (end < limit && find_color(find,row,end) == color) ++end;
-    if (color) rect(base+col*CELL_W,pixel,(end-col)*CELL_W,CELL_H,color);
+    if (color) rect(base+col*font->width,pixel,(end-col)*font->width,font->height,color);
     col = end;
   }
 }
@@ -1894,6 +1961,14 @@ static struct ControlRect directory_button(int w, int h, bool duplicate) {
 }
 static struct ControlRect export_button(int w, int h) {
   return (struct ControlRect){w-(terminal_can_use_directory() ? 331 : 267),h-35,30,31};
+}
+static struct ControlRect font_button(int w,int h) {
+  struct ControlRect save = export_button(w,h);
+  return save.x >= 94 && !terminal_find_editor() ? (struct ControlRect){save.x-59,h-35,54,31}
+                                                  : (struct ControlRect){0};
+}
+bool terminal_font_hit(int x,int y,int w,int h) {
+  return terminal_current(false) && control_contains(font_button(w,h),x,y);
 }
 bool terminal_export_tap(int x, int y, int w, int h) {
   if (terminal_find_editor() || !terminal_can_export(false) ||
@@ -1974,29 +2049,30 @@ static void draw_find_bar(const struct TerminalFind *find, int w, int h) {
 
 static void draw_pane(struct Terminal *tty, struct ControlRect area, bool vault, bool focused) {
   if (!tty || !area.w || !area.h) return;
+  const struct TerminalFont *font = terminal_font(tty);
   int base = area.x+12;
   if (!vault) refresh_find(tty,0);
   int64_t start, end;
   selection_bounds(tty, &start, &end);
   for (int y = 0; y < tty->rows; y++) {
     int row = tty->screen.anchor - tty->screen.scrollback + y;
-    int pixel = area.y+7+y*CELL_H;
+    int pixel = area.y+7+y*font->height;
     const struct TerminalStyle *styles = tty->screen.styles ? tty->screen.styles[row % ROWS] : NULL;
-    draw_cell_backgrounds(styles,tty->cols,base,pixel);
-    if (!vault) draw_find_matches(tty,row,base,pixel);
+    draw_cell_backgrounds(styles,tty->cols,base,pixel,font);
+    if (!vault) draw_find_matches(tty,row,base,pixel,font);
     if (start < end) {
       int left, right;
       selected_row(tty, row, start, end, &left, &right);
-      if (right > left) rect(base+left*CELL_W,pixel,(right-left)*CELL_W,CELL_H,0x315c80);
+      if (right > left) rect(base+left*font->width,pixel,(right-left)*font->width,font->height,0x315c80);
     }
     draw_cells(tty->screen.cells ? tty->screen.cells[row % ROWS] : NULL,styles,tty->cols,
-               base,pixel,area.x+area.w-4);
+               base,pixel,area.x+area.w-4,font);
   }
   bool finding = !vault && tty->find && tty->find->open;
   if (focused && !finding && !tty->cursor_hidden && !tty->screen.scrollback && !tty->ended)
-    input_caret(base+bound(tty->screen.col,0,tty->cols-1)*CELL_W,
-                area.y+22+(tty->screen.line-tty->screen.anchor)*CELL_H,
-                8, 2, 0x8cdeb5, "");
+    input_caret(base+bound(tty->screen.col,0,tty->cols-1)*font->width,
+                area.y+7+font->height-4+(tty->screen.line-tty->screen.anchor)*font->height,
+                font->width-1, 2, 0x8cdeb5, "");
   if (!vault) scroll_bar_draw(pane_history_bar(tty,area),&tty->history_scroll);
 }
 
@@ -2011,10 +2087,7 @@ void terminal_draw(bool vault, int w, int h) {
   } else {
     struct PaneLayout shown = {0};
     for (int i = 0; i < tab_count; ++i) {
-      struct TerminalTab *tab = &tabs[i];
-      struct PaneLayout layout = pane_layout(tab,w,h);
-      for (unsigned j = 0; j < TERMINAL_PANES; ++j)
-        resize_pane(tab->panes[j],layout.area[j],HISTORY_RIGHT_INSET+HISTORY_TRACK_WIDTH);
+      struct PaneLayout layout = resize_tab(&tabs[i],w,h);
       if (i == active_tab) shown = layout;
     }
     draw_terminal_tabs(w);
@@ -2034,15 +2107,23 @@ void terminal_draw(bool vault, int w, int h) {
   bool finding = !vault && tty->find && tty->find->open;
   rect(0,h-TERMINAL_FOOT,w,TERMINAL_FOOT,0x323a43);
   if (finding) { draw_find_bar(tty->find,w,h); return; }
+  struct ControlRect zoom = vault ? (struct ControlRect){0} : font_button(w,h);
+  int notice_right = vault ? w-206 : zoom.w ? zoom.x-4 : export_button(w,h).x-4;
   if (tty->starting && !tty->ended && tty->master >= 0) linux_activity(12, h - 31, ON_DARK_ACCENT);
   if (!vault && tty->export_notice)
-    label(12,h-28,tr(tty->export_notice),PAPER,1,export_button(w,h).x-4);
+    label(12,h-28,tr(tty->export_notice),PAPER,1,notice_right);
   else if (tty->ended)
     label(12, h - 28, tr(tty->editor_session ? T_files_edit_unavailable : T_terminal_ended),
-          PAPER, 1, vault ? w-206 : export_button(w,h).x-4);
+          PAPER, 1, notice_right);
   else if (!vault && tty->input_notice)
-    label(12,h-28,tr(tty->input_notice),PAPER,1,export_button(w,h).x-4);
+    label(12,h-28,tr(tty->input_notice),PAPER,1,notice_right);
   if (!vault) {
+    if (zoom.w) {
+      char percent[12];
+      snprintf(percent,sizeof percent,"%d%%",(terminal_font(tty)->pixels*100+RICH_BODY/2)/RICH_BODY);
+      control_row(zoom.x,zoom.y,zoom.w,zoom.h,false);
+      row_label(zoom.x,zoom.y,zoom.w,zoom.h,percent,INK,1,true);
+    }
     if (terminal_can_use_directory()) {
       struct ControlRect folder = directory_button(w,h,false), duplicate = directory_button(w,h,true);
       linux_icon(IC_FOLDER,folder.x+5,folder.y+5,22,PAPER,0);
