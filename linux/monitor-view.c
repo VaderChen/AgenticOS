@@ -38,7 +38,7 @@ static int rows_capacity, batch_capacity, batch_total, total;
 static bool receiving, querying;
 static bool inventory, sampled_inventory, showing_detail;
 enum LocalPage { DEVICE, PROCESSES, DISKS, NETWORK, MEMORY, SERVICES, BATTERY, KERNEL_LOGS,
-                 THERMALS, LOCAL_PAGES, STORAGE = LOCAL_PAGES };
+                 THERMALS, GPU_DEVICES, LOCAL_PAGES, STORAGE = LOCAL_PAGES };
 static enum LocalPage page, sampled_page;
 static bool page_paused, io_analyze_selected;
 static char io_detail[32];
@@ -78,14 +78,16 @@ static struct {
 enum MonitorPane { MONITOR_NONE, MONITOR_SOURCES_PANE, MONITOR_DATA_PANE, MONITOR_PANES };
 static enum MonitorPane scroll_capture;
 static struct ScrollBarInput monitor_scroll_input[MONITOR_PANES];
-static bool health_page(void) { return page == STORAGE || page == BATTERY || page == THERMALS; }
+static bool health_page(void) {
+  return page == STORAGE || page == BATTERY || page == THERMALS || page == GPU_DEVICES;
+}
 static bool io_page(void) { return page == DISKS || page == NETWORK || health_page(); }
 static const unsigned page_labels[LOCAL_PAGES] = {
   T_monitor_local, T_monitor_processes, T_monitor_disks, T_net_status, T_monitor_memory, T_monitor_services,
-  T_battery_health, T_kernel_logs, T_thermal_title
+  T_battery_health, T_kernel_logs, T_thermal_title, T_gpu_devices
 };
 static const enum Icon page_icons[LOCAL_PAGES] = {
-  IC_MONITOR, IC_USAGE, IC_DISK, IC_CABLE, IC_USAGE, IC_SETTINGS, IC_BATTERY, IC_CONSOLE, IC_MONITOR
+  IC_MONITOR, IC_USAGE, IC_DISK, IC_CABLE, IC_USAGE, IC_SETTINGS, IC_BATTERY, IC_CONSOLE, IC_MONITOR, IC_DISPLAY
 };
 static char sampled_source[40], last_sample[16], detail_time[16];
 static char sources[SOURCES][40], selected[40] = "local";
@@ -261,7 +263,7 @@ bool monitor_local_snapshot(char *out, size_t cap) {
 }
 static bool start_reader(bool add) {
   const bool health = !add && health_page();
-  if (health && (health_query.reader || health_query.queued) && querying) return true;
+  if (health && sampled_page == page && (health_query.reader || health_query.queued) && querying) return true;
   stop_reader();
   close_log_view();
   if (add || page != KERNEL_LOGS) kernel_admin = false;
@@ -314,9 +316,11 @@ static bool start_reader(bool add) {
   char *health_args[] = {"agenticos-monitor","storage-health","--ui-events",NULL};
   char *battery_args[] = {"agenticos-monitor","power","--health","--ui-events",NULL};
   char *thermal_args[] = {"agenticos-monitor","thermal-status","--ui-events",NULL};
+  char *gpu_args[] = {"agenticos-monitor","gpu-status","--ui-events",NULL};
   // 固定參數只讀 SMART 與 sysfs。Linux 的 NVMe 管理命令需要系統服務權限。
   if (health && page == STORAGE) pid = start_helper(MONITOR_CLI_PATH,health_args,&stream,true,true,-1);
   else pid = monitor_start_cli(!add && page == THERMALS ? thermal_args :
+                               !add && page == GPU_DEVICES ? gpu_args :
                                health ? battery_args : add ? create : watch,&stream);
   if (pid < 0)
     return false;
@@ -574,6 +578,7 @@ static void receive_line(char *s) {
     receiving=true;
     querying = true;
     pending = batch_total = 0;
+    if (page == GPU_DEVICES) health_query.limited = false;
     if (page == PROCESSES) process_view_begin();
     desktop_invalidate();
     return;
@@ -695,7 +700,9 @@ int monitor_fd(void) { return stream; }
 
 void monitor_poll(void) {
   if (page != DEVICE && !form && window_get(WIN_MONITOR)->open) {
-    if (window_get(WIN_MONITOR)->minimized) {
+    if (window_get(WIN_MONITOR)->minimized ||
+        (page == GPU_DEVICES && (!linux_screen_awake() || screen_guard_active() ||
+                                !window_content_visible(WIN_MONITOR)))) {
       if (!page_paused) { stop_reader(); process_view_reset(); page_paused = true; }
       return;
     }
@@ -703,7 +710,7 @@ void monitor_poll(void) {
       page_paused = false;
       if (log_view.open) {
         if (!log_view.done) request_log();
-      } else if (!health_page() || !health_query.done) start(false);
+      } else if (page == GPU_DEVICES || !health_page() || !health_query.done) start(false);
     }
     if (health_page() && health_query.queued && !monitor_health_reap_pending()) {
       health_query.queued = false;
@@ -968,7 +975,7 @@ static struct ControlRect storage_button(int right) {
 static int io_records(const struct Row **out) {
   // 健康頁逐台更新；已開啟的裝置在該次讀值送達前沿用上一份快照。
   if (receiving && pending) {
-    if (!count || (health_page() && !*io_detail)) { *out = batch; return pending; }
+    if (!count || (health_page() && page != GPU_DEVICES && !*io_detail)) { *out = batch; return pending; }
     if (health_page())
       for (int i = 0; i < pending; ++i)
         if (!strcmp(batch[i].key,"item") && !strcmp(batch[i].unit,io_detail)) {
@@ -1002,7 +1009,14 @@ static const char *io_label(const char *key) {
     {"thermal_alarm",T_thermal_alarm}, {"thermal_crit_alarm",T_thermal_crit_alarm},
     {"thermal_fault",T_thermal_fault}, {"thermal_rpm",T_thermal_rpm},
     {"thermal_min_rpm",T_thermal_min_rpm}, {"thermal_max_rpm",T_thermal_max_rpm},
-    {"thermal_target_rpm",T_thermal_target_rpm}
+    {"thermal_target_rpm",T_thermal_target_rpm},
+    {"gpu_identifier",T_gpu_identifier}, {"gpu_driver",T_hardware_driver},
+    {"gpu_pci",T_gpu_pci}, {"gpu_ids",T_gpu_ids}, {"gpu_nodes",T_gpu_nodes},
+    {"gpu_source",T_gpu_source}, {"gpu_runtime",T_gpu_runtime},
+    {"gpu_utilization",T_gpu_utilization}, {"gpu_memory_busy",T_gpu_memory_busy},
+    {"gpu_vram",T_gpu_vram}, {"gpu_gtt",T_gpu_gtt},
+    {"gpu_clock",T_gpu_clock}, {"gpu_requested_clock",T_gpu_requested_clock},
+    {"gpu_temperature_source",T_gpu_temperature_source}
   };
   for (size_t i = 0; i < sizeof labels / sizeof *labels; i++)
     if (!strcmp(key, labels[i].key)) return tr(labels[i].label);
@@ -1047,6 +1061,12 @@ static unsigned thermal_kind(const char *value) {
   if (!strcmp(value,"fan")) return T_thermal_fan;
   return T_unknown;
 }
+static unsigned gpu_power_label(const char *state) {
+  if (!strcmp(state,"active")) return T_proc_gpu_active;
+  if (!strcmp(state,"suspended") || !strcmp(state,"suspending")) return T_gpu_suspended;
+  if (!strcmp(state,"resuming")) return T_gpu_resuming;
+  return T_unknown;
+}
 static const char *io_value(const struct Row *r) {
   if (page == STORAGE &&
       (!strcmp(r->key,"health_query") || !strcmp(r->key,"reserve_state") ||
@@ -1068,6 +1088,10 @@ static const char *io_value(const struct Row *r) {
       if (!strcmp(r->value,"enabled")) return tr(T_thermal_enabled);
       if (!strcmp(r->value,"disabled")) return tr(T_thermal_disabled);
     }
+  }
+  if (page == GPU_DEVICES) {
+    if (!*r->value) return tr(T_unknown);
+    if (!strcmp(r->key,"gpu_runtime")) return tr(gpu_power_label(r->value));
   }
   if (!strcmp(r->key, "access")) return tr(!strcmp(r->value, "ro") ? T_io_ro : T_io_rw);
   if (!strcmp(r->key, "link")) {
@@ -1111,6 +1135,7 @@ static void draw_io(int x, int right, int h) {
   unsigned subtitle = *io_detail ? T_card_details : page == STORAGE ? T_storage_devices :
                       page == BATTERY ? T_battery_sources :
                       page == THERMALS ? T_thermal_sources :
+                      page == GPU_DEVICES ? T_gpu_utilization :
                       page == DISKS ? T_io_mounts : T_io_interfaces;
   control_detail_title(x, right - 38, v.group ? v.group->label : tr(title), *io_detail || page == STORAGE ? T_back : 0);
   struct ControlRect health_action = storage_button(right);
@@ -1127,7 +1152,8 @@ static void draw_io(int x, int right, int h) {
   if (!v.count) {
     unsigned msg = *error ? T_monitor_unavailable : querying ? T_monitor_loading :
                    *io_detail && !v.group ? T_io_gone : page == STORAGE ? T_storage_empty :
-                   page == BATTERY ? T_battery_empty : page == THERMALS ? T_thermal_empty : T_monitor_no_reading;
+                   page == BATTERY ? T_battery_empty : page == THERMALS ? T_thermal_empty :
+                   page == GPU_DEVICES ? T_gpu_empty : T_monitor_no_reading;
     label(x,list.area.y+8,tr(msg),DIM,1,right);
     return;
   }
@@ -1165,6 +1191,10 @@ static void draw_io(int x, int right, int h) {
           snprintf(summary+used,sizeof summary-used," · %s",tr(state_label(r->state)));
         }
         label(x+12,y+34,summary,state_color(fault ? "critical" : r->state),1,card_details_rect(card).x-8);
+      } else if (page == GPU_DEVICES) {
+        unsigned power = gpu_power_label(r->state);
+        const char *summary = *r->value ? r->value : tr(power == T_proc_gpu_active ? T_unknown : power);
+        label(x+12,y+34,summary,DIM,1,card_details_rect(card).x-8);
       } else if (health) {
         char summary[160];
         snprintf(summary,sizeof summary,"%s · %s",*r->value ? r->value : tr(T_unknown),
@@ -1183,7 +1213,8 @@ static void draw_io(int x, int right, int h) {
   label(x, h - 30, range, DIM, 1, right - 94);
   if (*error) label(x+150,h-30,tr(T_monitor_stale),DIM,1,right-12);
   else if (health && !*io_detail && health_query.limited)
-    label(x+150,h-30,tr(page == THERMALS ? T_thermal_limited : T_storage_limited),DIM,1,right-12);
+    label(x+150,h-30,tr(page == THERMALS ? T_thermal_limited :
+                        page == GPU_DEVICES ? T_gpu_limit : T_storage_limited),DIM,1,right-12);
 }
 static bool io_back(void) {
   if (*io_detail) {

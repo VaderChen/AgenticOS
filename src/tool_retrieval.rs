@@ -321,6 +321,9 @@ fn aliases(name: &str) -> &'static str {
         "process_gpu" => {
             "程序GPU 行程GPU 程序顯示卡 程序顯卡 GPU用量 顯示卡使用率 顯卡使用率 顯示記憶體 顯存 每程序GPU 程序顯存 硬體加速 繪圖引擎 Vulkan GPU engine process gpu per-process vram drm fdinfo kgsl hardware acceleration graphics engine"
         }
+        "gpu_status" => {
+            "整機 GPU 主機 GPU 顯示卡清單 GPU 裝置 顯示卡型號 顯卡使用率 VRAM 顯存用量 GPU 溫度 顯示卡時脈 host GPU adapters system graphics cards device utilization dedicated memory VRAM GTT GPU temperature graphics driver GPU全体 그래픽 카드 목록"
+        }
         "process_tree" => {
             "程序樹 行程樹 祖先程序 祖先行程 子孫程序 子孫行程 子程序樹 子行程樹 所有子程序 所有子行程 子程序 子行程 父程序鏈 父行程鏈 子孫 祖先 descendants descendant ancestors ancestor children grandchildren ancestry lineage pstree tree"
         }
@@ -632,6 +635,21 @@ mod tests {
         ];
         for query in ["搜尋檔名", "find local filename", "cli.host_name_search"] {
             assert_eq!(search(&catalog, query, 1, |_| true)[0].name, "host_name_search");
+        }
+    }
+
+    #[test]
+    fn host_gpu_queries_prefer_adapters_over_process_counters() {
+        let catalog = [
+            Tool::new("cli", "process_gpu", "Inspect GPU counters for a PID", &["pid"]),
+            Tool::new("cli", "gpu_status", "Read graphics adapter utilization for the host", &["cursor"]),
+        ];
+        for (query, expected) in [
+            ("整機 GPU 裝置與顯存用量", "gpu_status"),
+            ("list host GPU adapters", "gpu_status"),
+            ("PID 123 的程序 GPU", "process_gpu"),
+        ] {
+            assert_eq!(search(&catalog, query, 1, |_| true)[0].name, expected, "{query}");
         }
     }
 

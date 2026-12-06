@@ -347,6 +347,11 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &[],
     ),
     (
+        "gpu_status",
+        "Read Linux GPU adapters for the whole host, with nodes, driver, runtime power state, and supported utilization, VRAM, GTT, temperature and clock measurements. Null means the measurement is unavailable. Use cursor 0 for the first page and follow next_cursor. For an individual process use process_gpu.",
+        &["cursor"],
+    ),
+    (
         "thermal_status",
         "Inspect Linux thermal controls. Select zones for temperature, mode, and policy; trips for thresholds and degrees remaining (a negative margin means the measured temperature is above the threshold); cooling for controller state and transition counters; bindings for links between thermal zones, trip points, and cooling devices; hwmon for raw chip temperature inputs, limits, and alarm or fault flags; or fans for measured and target RPM, limits and hardware alerts. Hwmon temperature units require driver interpretation. Cooling state alone does not prove CPU throttling or indicate RPM. Start with cursor 0 and follow next_cursor without changing section.",
         &["section", "cursor"],
@@ -702,6 +707,7 @@ pub(super) fn plan_diagnostic(name: &str) -> bool {
                 | "list_block_devices"
                 | "mount_for_path"
                 | "hardware_sensors"
+                | "gpu_status"
                 | "desktop_display"
                 | "screen_idle"
                 | "thermal_status"
@@ -784,6 +790,7 @@ fn platform_program(name: &str) -> Option<&str> {
             .map(|manager| manager.command().unwrap_or("service_status")),
         "service_logs" => crate::monitor::service_log::available().then_some("service_logs"),
         "hardware_sensors"
+        | "gpu_status"
         | "thermal_status"
         | "cpu_activity"
         | "mount_policy"
@@ -829,6 +836,7 @@ fn program(name: &str) -> Option<&str> {
         "memory_reclaim" => Path::new("/proc/vmstat").is_file(),
         "network_receive" => Path::new("/proc/net/softnet_stat").is_file(),
         "network_link_status" => Path::new("/sys/class/net").is_dir(),
+        "gpu_status" => Path::new("/sys/class").is_dir(),
         "tcp_activity" => Path::new("/proc/net/snmp").is_file(),
         "udp_activity" => ["/proc/net/snmp", "/proc/net/snmp6"]
             .iter()
@@ -2046,6 +2054,10 @@ pub(super) fn run_with_stop(
         "hardware_sensors" => {
             cmd.arg("sensors");
         }
+        "gpu_status" => {
+            let cursor = args["cursor"].parse::<usize>().context("GPU 分頁位置無效")?;
+            cmd.args(["gpu-status", &cursor.to_string(), "--json"]);
+        }
         "thermal_status" => {
             let section = &args["section"];
             ensure!(
@@ -2195,6 +2207,10 @@ pub(super) fn run_with_stop(
             "sensors 未能取得 hwmon 讀值（結束碼 {:?}）。可用 hardware_sensors 查詢核心熱區與時脈。",
             status.code()
         );
+    }
+    if name == "gpu_status" {
+        ensure!(status.success(), "無法讀取 GPU 資料，請核對驅動與分頁位置");
+        return Ok(serde_json::from_slice(&out)?);
     }
     if name == "listening_ports" && !status.success() {
         anyhow::bail!(

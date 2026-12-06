@@ -437,6 +437,9 @@ impl Sampler {
             .enumerate()
         {
             let name = read(path.join("gpu_model")).unwrap_or_else(|| "GPU".into());
+            #[cfg(target_os = "linux")]
+            let usage = super::gpu_devices::kgsl_utilization(&path);
+            #[cfg(not(target_os = "linux"))]
             let usage = scalar(path.join("gpu_busy_percentage")).or_else(|| {
                 let s = read(path.join("gpubusy"))?;
                 let mut numbers = s.split_whitespace().filter_map(|n| n.parse::<f64>().ok());

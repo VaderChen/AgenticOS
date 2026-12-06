@@ -1121,6 +1121,24 @@ proc_signal_unknown	Signal delivery could not be confirmed.	無法確認是否�
 monitor_disks	Disk status	磁碟狀態	ディスクの状態	디스크 상태
 monitor_services	Services	系統服務	サービス	시스템 서비스
 thermal_title	Thermal	溫度與散熱	温度と冷却	온도 및 냉각
+gpu_devices	GPU adapters	GPU 裝置	GPU デバイス	GPU 장치
+gpu_empty	No graphics adapters detected.	未偵測到 GPU 裝置。	GPU デバイスが見つかりません。	GPU 장치를 찾을 수 없습니다.
+gpu_limit	GPU device limit reached.	已達 GPU 裝置讀取上限。	GPU デバイスの取得上限に達しました。	GPU 장치 읽기 한도에 도달했습니다.
+gpu_identifier	Adapter ID	裝置識別碼	アダプター ID	어댑터 ID
+gpu_pci	PCI address	PCI 位址	PCI アドレス	PCI 주소
+gpu_ids	PCI vendor and device ID	PCI 廠商及裝置 ID	PCI ベンダーとデバイス ID	PCI 공급업체 및 장치 ID
+gpu_nodes	Device nodes	裝置節點	デバイスノード	장치 노드
+gpu_source	Data source	資料來源	データソース	데이터 소스
+gpu_runtime	Power state	電源狀態	電源状態	전원 상태
+gpu_suspended	Suspended	已暫停供電	一時停止	일시 중단
+gpu_resuming	Resuming	正在喚醒	復帰中	다시 활성화 중
+gpu_utilization	GPU usage	GPU 使用率	GPU 使用率	GPU 사용률
+gpu_memory_busy	Memory activity	記憶體忙碌率	メモリー稼働率	메모리 활동률
+gpu_vram	VRAM used / total	VRAM 已用／總量	VRAM 使用量／合計	VRAM 사용량 / 전체
+gpu_gtt	GTT used / total	GTT 已用／總量	GTT 使用量／合計	GTT 사용량 / 전체
+gpu_clock	Reported clock	回報時脈	報告クロック	보고된 클록
+gpu_requested_clock	Requested clock	要求時脈	要求クロック	요청 클록
+gpu_temperature_source	Temperature source	溫度來源	温度の取得元	온도 소스
 thermal_sources	Thermal zones, fans and cooling devices	熱區、風扇與冷卻裝置	温度ゾーン、ファン、冷却デバイス	열 영역, 팬 및 냉각 장치
 thermal_empty	No thermal devices detected.	未偵測到熱管理裝置。	温度・冷却デバイスが見つかりません。	온도 및 냉각 장치를 찾을 수 없습니다.
 thermal_limited	Additional readings are available in Terminal	更多讀值可在終端機查看	残りの測定値はターミナルで確認できます	추가 측정값은 터미널에서 볼 수 있습니다

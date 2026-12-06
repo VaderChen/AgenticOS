@@ -25,6 +25,9 @@ mod disk_usage;
 #[path = "agenticos-monitor/external_volumes.rs"]
 mod external_volumes;
 #[cfg(target_os = "linux")]
+#[path = "agenticos-monitor/gpu_view.rs"]
+mod gpu_view;
+#[cfg(target_os = "linux")]
 #[path = "agenticos-monitor/io_cgroup.rs"]
 mod io_cgroup;
 #[cfg(target_os = "linux")]
@@ -856,6 +859,10 @@ fn main_result() -> Result<()> {
         return thermal_status::print(&args[1..]);
     }
     #[cfg(target_os = "linux")]
+    if op == "gpu-status" {
+        return gpu_view::print(&args[1..]);
+    }
+    #[cfg(target_os = "linux")]
     if op == "network-link" {
         return network_link::print(&args[1..]);
     }
@@ -1577,7 +1584,7 @@ fn main_result() -> Result<()> {
         "--help" | "-h" => {
             #[cfg(target_os = "linux")]
             println!(
-                "agenticos-monitor dns-config [--json]\nagenticos-monitor thermal-status [zones|trips|cooling|bindings|hwmon|fans [CURSOR]] [--json]\nagenticos-monitor network-link [--interface IFACE | --cursor N] [--json]"
+                "agenticos-monitor dns-config [--json]\nagenticos-monitor thermal-status [zones|trips|cooling|bindings|hwmon|fans [CURSOR]] [--json]\nagenticos-monitor gpu-status [CURSOR] [--json]\nagenticos-monitor network-link [--interface IFACE | --cursor N] [--json]"
             );
             println!("agenticos-monitor storage-health [all|nvmeN|mmcblkN [CURSOR]] [--json]");
             #[cfg(target_os = "linux")]

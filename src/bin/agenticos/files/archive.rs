@@ -852,7 +852,7 @@ mod tests {
         pack(&source, &mut Vec::new())?;
         assert!(directory.path().join("資料夾 2.zip").is_file());
         let mut response = Vec::new();
-        listing(&zip, 0, &mut response)?;
+        listing(&zip, 0, None, Listing::Legacy, &mut response)?;
         let text = String::from_utf8_lossy(&response);
         assert!(text.starts_with("Z\t0\t4\n") && text.contains("資料夾/子資料夾/連結"));
         unpack(&zip, &mut Vec::new())?;

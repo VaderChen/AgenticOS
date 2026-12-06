@@ -777,6 +777,10 @@ Agent 可透過 `cli.host_name_search` 或 `cli.host_text_search` 搜尋指定�
 
 在活動監視器左側選「溫度與散熱」。熱區、風扇、冷卻裝置和硬體溫度感測器會逐筆顯示。點卡片可看熱區門檻、風扇實測與目標轉速、冷卻級數及驅動程式回報的警報。按 F5 或點重新整理可重新取樣。風扇轉速以 RPM 顯示，冷卻級數依裝置定義。刻度未確認的溫度感測器保留 `raw`，缺少的讀值顯示未知。終端機可用 `agenticos-monitor thermal-status fans --json` 查風扇，Agent 可在 `cli.thermal_status` 將 `section` 設為 `fans`、`cursor` 設為 `0`。[Linux 熱管理 sysfs](https://docs.kernel.org/driver-api/thermal/sysfs-api.html) · [Linux hwmon 介面](https://docs.kernel.org/hwmon/sysfs-interface.html)
 
+「GPU 裝置」合併同一張顯示卡的 DRM 顯示節點與渲染節點，也辨識尚未掛載 DRM 的 PCI 顯示控制器及 P10 的 KGSL 裝置。點卡片可查看驅動、裝置節點、電源狀態，以及驅動提供的使用率、VRAM、GTT、溫度與時脈。KGSL 的時脈是驅動要求的時脈。裝有 NVIDIA 專用驅動與 `nvidia-smi` 時，依 PCI 位址查詢對應的裝置。睡眠中的 GPU 會顯示電源狀態，略過感測器取樣。視窗可見時約每三秒更新，縮小、遮蔽、鎖定或熄屏時暫停。[AMDGPU 記憶體統計](https://docs.kernel.org/6.18/gpu/amdgpu/driver-misc.html) · [AMDGPU 使用率](https://docs.kernel.org/gpu/amdgpu/thermal.html) · [Qualcomm KGSL 時脈欄位](https://android.googlesource.com/kernel/msm/+/android-msm-flo-3.4-kitkat-mr1/Documentation/arm/msm/kgsl-sysfs.txt) · [NVIDIA 查詢欄位](https://docs.nvidia.com/deploy/nvidia-smi/)
+
+終端機可用 `agenticos-monitor gpu-status` 查看讀值，或以 `agenticos-monitor gpu-status 0 --json` 取得結構化資料。Agent 使用 `cli.gpu_status`，從 `cursor=0` 起依 `next_cursor` 續讀。記憶體以位元組、時脈以 Hz、溫度以千分之一攝氏度表示。未提供的欄位為 `null`，零使用率回報 `0`。
+
 在程序列表點搜尋欄，或按 Ctrl+F、Command+F、Alt+F，可依程序名稱或完整 PID 即時篩選。名稱可輸入部分文字，支援系統輸入法和貼上，英文字母不區分大小寫。按 Enter 結束輸入，若只剩一筆結果，再按 Enter 可開啟詳情。排序、取樣更新和從詳情返回都保留篩選條件。按 Esc 或點搜尋欄的清除圖示可恢復完整列表。[macOS 活動監視器](https://support.apple.com/en-lamr/guide/activity-monitor/-actmntr1001/mac) · [Windows 工作管理員](https://blogs.windows.com/windows-insider/2023/01/05/announcing-windows-11-insider-preview-build-25272/)
 
 點「程序樹」或按 F6 可在一般清單與階層檢視之間切換。點程序前的箭頭可展開或收合子程序，同層程序沿用 PID、CPU 或 MEM 排序。也可用 ↑／↓ 選取程序、←／→ 收合、展開或移到相鄰層級，按 Enter 開啟詳情。搜尋時會顯示命中項目及其上層程序。收合狀態依 PID 與啟動時間更新，PID 被重用時會重新展開。終端機可用 `agenticos-monitor process-tree PID ancestors` 或 `descendants` 查詢對應的程序關係。[macOS 階層式程序列表](https://support.apple.com/guide/activity-monitor/view-information-about-processes-actmntr1001/mac)

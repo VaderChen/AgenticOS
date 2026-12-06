@@ -24,6 +24,7 @@ const struct Window *window_get(enum WinId id) {
 }
 bool window_content_visible(enum WinId id) { return window_get(id)->open; }
 bool screen_guard_active(void) { return approval != NULL; }
+bool linux_screen_awake(void) { return true; }
 bool screen_guard_authorize(unsigned action,const char *target,void (*run)(void)) {
   assert(!approval && !strcmp(target,action == T_kernel_log_admin ? "Kernel logs" : "sshd"));
   approval_action = action;
@@ -36,6 +37,7 @@ const char *tr(unsigned id) {
   if (id == T_battery_cold) return "Too cold";
   if (id == T_thermal_fan) return "Fan";
   if (id == T_thermal_flag_on) return "Yes";
+  if (id == T_gpu_suspended) return "Suspended";
   if (id == T_monitor_unavailable) return "Unavailable";
   if (id == T_kernel_log_permission) return "Permission denied";
   if (id == T_kernel_logs) return "Kernel logs";
@@ -351,6 +353,34 @@ static void verify_thermal_page(void) {
   monitor_close();
 }
 
+static void verify_gpu_devices(void) {
+  page = GPU_DEVICES;
+  deliver("BEGIN");
+  deliver("M\titem\tAMD\t0%\t0000:01:00.0\tactive");
+  deliver("M\tgpu_utilization\t\t0%\t");
+  deliver("M\tgpu_vram\t\t1.00 GiB / 8.00 GiB\t");
+  assert(querying && io_layout(600).count == 1);
+  deliver("M\titem\tNVIDIA\t\t0000:02:00.0\tsuspended");
+  deliver("M\tgpu_runtime\t\tsuspended\t");
+  assert(querying && io_layout(600).count == 2);
+  deliver("END");
+  assert(health_query.done && !querying);
+  assert(monitor_key(KEY_DOWN,true,false,900,600));
+  assert(monitor_key(KEY_ENTER,true,false,900,600));
+  struct IoPageLayout layout = io_layout(600);
+  assert(layout.group && !strcmp(io_detail,"0000:02:00.0") && layout.count == 1);
+  assert(!strcmp(io_value(&layout.records[layout.begin]),"Suspended"));
+  deliver("BEGIN");
+  deliver("M\titem\tAMD\t66%\t0000:01:00.0\tactive");
+  assert(io_layout(600).group);
+  deliver("END");
+  assert(!io_layout(600).group);
+  assert(monitor_key(KEY_ESCAPE,true,false,900,600));
+  assert(!*io_detail && io_layout(600).count == 1);
+  monitor_close();
+  page = DEVICE;
+}
+
 static void verify_memory_metrics(void) {
   page = MEMORY;
   samples = count = 0;
@@ -383,6 +413,7 @@ static void verify_memory_metrics(void) {
 int main(void) {
   verify_resource_stream();
   verify_location_stream();
+  verify_gpu_devices();
   deliver("BEGIN");
   deliver("R\t0\tmemory\tRAM\t21\t%\tok");
   assert(receiving && querying && samples == 0 && redraws > 0);
