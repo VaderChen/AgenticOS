@@ -77,6 +77,8 @@ fn launch() -> Result<()> {
             #[cfg(target_os = "linux")]
             "--display-color" => return open::display_color(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
+            "--magnifier" => return open::magnifier(&args.collect::<Vec<_>>()),
+            #[cfg(target_os = "linux")]
             "--timer" => return open::timer(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
             "--windows" => return open::windows(&args.collect::<Vec<_>>()),
@@ -183,6 +185,7 @@ fn launch() -> Result<()> {
                     println!("  --notification-mode 查閱桌面目前的勿擾模式");
                     println!("  --screen-idle        查閱或調整閒置熄屏時間與鎖定");
                     println!("  --display-color     查閱、設定或切換色彩濾鏡");
+                    println!("  --magnifier        查閱、設定或切換桌面放大鏡");
                     println!("  --timer              列出、建立、暫停、繼續或移除倒數計時器");
                     println!("  --windows            查閱開啟中的視窗，設定或取消置頂");
                     println!("  --video --help     Vulkan 影片生成");

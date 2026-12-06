@@ -6,6 +6,7 @@
 #include "../linux/input-text.h"
 #include "../linux/keyboard.h"
 #include "../linux/display-size.h"
+#include "../linux/magnifier.h"
 #include "../linux/surface.h"
 #include "../linux/screenshot.h"
 #include "../linux/power.h"
@@ -2534,7 +2535,7 @@ void desktop_release_pointer(void){
 void linux_pointer(int x, int y, bool down, bool show_cursor) {
     bool hover = show_cursor && (!pointer_visible || x != pointer_x || y != pointer_y);
     if (hover || down) screen_idle_activity(hal.millis());
-    if (pointer_visible != show_cursor || hover)
+    if (magnifier_follow(x,y) || pointer_visible != show_cursor || hover)
         moved = true;
     pointer_visible = show_cursor;
     pointer_event(x, y, down);

@@ -162,6 +162,9 @@ fn aliases(name: &str) -> &'static str {
         "display_color_filter" => {
             "色彩濾鏡 灰階反相 色彩反相 螢幕變成黑白 黑白畫面 灰階模式 display color filter inverted color invert grayscale black and white screen カラーフィルタ グレイスケール 화면 색상 필터 회색조 색 반전"
         }
+        "display_magnifier" => {
+            "桌面放大鏡 螢幕放大 放大倍率 放大鏡狀態 局部放大 screen magnifier zoom lens magnification 拡大鏡の状態 화면 돋보기 상태"
+        }
         "terminal_directory" => {
             "終端機工作資料夾 終端機目前工作目錄 終端機目前目錄 終端機工作目錄 終端機目前所在資料夾 終端機分頁位置 Shell目前目錄 terminal directory active tab shell cwd current working folder 端末作業ディレクトリ 터미널작업폴더"
         }
@@ -902,6 +905,21 @@ mod tests {
             search(&catalog, "查 PID 的父程序", 1, |_| true)[0].name,
             "process_status"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn magnifier_queries_find_the_desktop_status_tool() {
+        let mut availability = super::super::cli::Availability::default();
+        for query in [
+            "查螢幕放大鏡狀態",
+            "screen magnifier zoom lens",
+            "拡大鏡の状態",
+            "화면 돋보기 상태",
+        ] {
+            let found = search(super::super::cli::tools(), query, 1, |tool| availability.includes(tool));
+            assert_eq!(found.first().map(|tool| tool.name()), Some("display_magnifier"), "{query}");
+        }
     }
 
     #[test]

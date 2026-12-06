@@ -5,6 +5,7 @@
 #include "display-size.h"
 #include "display-info.h"
 #include "display-color.h"
+#include "magnifier.h"
 #include "coverage.h"
 #include "audio-control.h"
 #include "activity.h"
@@ -66,6 +67,9 @@ static uint8_t *panel;
 static Display screen;
 static struct DamageHistory previous;
 static struct DamageRegions pending_edges;
+static struct MagnifierView previous_magnifier;
+static uint32_t *magnifier_samples;
+static size_t magnifier_capacity;
 
 static int fb, angle, volume;
 static unsigned panel_w, panel_h, *map_x, *map_y;
@@ -894,6 +898,11 @@ static void wait_for_panel(void) {
   while(present_pending)pthread_cond_wait(&present_signal,&present_lock);
   pthread_mutex_unlock(&present_lock);
 }
+static void release_magnifier_samples(void) {
+  free(magnifier_samples);
+  magnifier_samples = NULL;
+  magnifier_capacity = 0;
+}
 bool linux_set_screen(bool awake) {
   static bool hardware_blanked;
   if (!awake && power_waiting()) return false;
@@ -930,6 +939,8 @@ bool linux_set_screen(bool awake) {
     free(previous.layer);
     previous = (struct DamageHistory){0};
     pending_edges.count = 0;
+    previous_magnifier = (struct MagnifierView){0};
+    release_magnifier_samples();
   }
   if(awake){screen_idle_woke(now());force_present=true;desktop_release_pointer();desktop_invalidate();}
   for(unsigned i=0;i<input_count;i++){
@@ -998,7 +1009,7 @@ static void present_activity_pixel(unsigned x, unsigned y, void *data) {
   }
 }
 bool linux_surface_activity_frame(void) {
-  if (graphics_device()) {
+  if (graphics_device() || magnifier_zoom() > 1) {
     struct DamageRegions source = activity_regions();
     if (!source.count) return false;
     const unsigned bar = linux_desktop_bar_height();
@@ -1106,6 +1117,112 @@ static void blit_region(const struct FrameSpec *frame, const uint32_t *pixels, u
   present_edges(frame, size);
 }
 
+static bool same_region(struct Region a,struct Region b) {
+  return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h;
+}
+static bool overlaps_region(struct Region a,struct Region b) {
+  return a.w && a.h && b.w && b.h && a.x < b.x+b.w && b.x < a.x+a.w &&
+         a.y < b.y+b.h && b.y < a.y+a.h;
+}
+
+static bool magnifier_damage(struct MagnifierView next,struct DamageRegions *updates) {
+  bool moved = !same_region(previous_magnifier.lens,next.lens);
+  if (moved) graphics_add_region(updates,previous_magnifier.lens);
+  if (!next.lens.w) return false;
+  if (moved || !same_region(previous_magnifier.source,next.source)) return true;
+  for (unsigned i = 0; i < updates->count; ++i) {
+    if (overlaps_region(updates->areas[i],next.lens) ||
+        overlaps_region(updates->areas[i],next.source)) return true;
+  }
+  return false;
+}
+
+static uint8_t *panel_at(unsigned x,unsigned y,unsigned size) {
+  return panel+(size_t)(var.yoffset+y)*fix.line_length+(size_t)(var.xoffset+x)*size;
+}
+static uint32_t panel_sample(const uint8_t *address,unsigned size) {
+  uint32_t value = 0;
+  memcpy(&value,address,size);
+  return value;
+}
+static unsigned unpack_channel(uint32_t native,struct fb_bitfield field) {
+  if (!field.length) return 0;
+  const uint32_t maximum = (1u<<field.length)-1;
+  return (((native>>field.offset)&maximum)*255u+maximum/2)/maximum;
+}
+
+static const uint32_t *capture_magnifier(struct Region source,unsigned size,bool rgb) {
+  size_t count = (size_t)source.w*source.h;
+  if (count > magnifier_capacity) {
+    uint32_t *larger = realloc(magnifier_samples,count*sizeof *larger);
+    if (!larger) return NULL;
+    magnifier_samples = larger;
+    magnifier_capacity = count;
+  }
+  for (unsigned y = 0; y < source.h; ++y) {
+    const uint8_t *row = panel_at(source.x,source.y+y,size);
+    for (unsigned x = 0; x < source.w; ++x) {
+      uint32_t native = panel_sample(row+x*size,size);
+      if (rgb) native = (unpack_channel(native,var.red)<<16) |
+          (unpack_channel(native,var.green)<<8) | unpack_channel(native,var.blue);
+      magnifier_samples[(size_t)y*source.w+x] = native;
+    }
+  }
+  return magnifier_samples;
+}
+
+static const uint32_t *scale_magnifier(const struct FrameSpec *base,struct MagnifierView view,unsigned size) {
+  struct Region source = view.source, lens = view.lens;
+  const uint32_t *samples = capture_magnifier(source,size,true);
+  if (!samples) return NULL;
+  /* 來源已由主合成器解析並上色，放大窗只需以畫面座標取樣。 */
+  struct FrameSpec patch = {.sw=source.w,.sh=source.h,.dw=lens.w,.dh=lens.h,
+    .format=base->format,.w=lens.w,.h=lens.h};
+  return graphics_frame(&patch,samples,NULL,NULL,false);
+}
+
+static void magnifier_outline(struct Region lens,unsigned size,unsigned inset,uint32_t color) {
+  unsigned left = lens.x+inset, right = lens.x+lens.w-1-inset;
+  unsigned top = lens.y+inset, bottom = lens.y+lens.h-1-inset;
+  uint32_t native = channel(color>>16,var.red) | channel((color>>8)&255,var.green) |
+                    channel(color&255,var.blue) | channel(255,var.transp);
+  uint8_t *first = panel_at(left,top,size), *last = panel_at(left,bottom,size);
+  for (unsigned x = 0; x <= right-left; ++x) {
+    write_panel_pixel(first+x*size,native,size);
+    write_panel_pixel(last+x*size,native,size);
+  }
+  for (unsigned y = top+1; y < bottom; ++y) {
+    write_panel_pixel(panel_at(left,y,size),native,size);
+    write_panel_pixel(panel_at(right,y,size),native,size);
+  }
+}
+
+static bool blit_magnifier(const struct FrameSpec *base,struct MagnifierView view,unsigned size,bool gpu) {
+  struct Region lens = view.lens, source = view.source;
+  const uint32_t *pixels = gpu ? scale_magnifier(base,view,size) : NULL;
+  if (pixels) {
+    struct FrameSpec target = {.format=base->format,.x=lens.x,.y=lens.y,.w=lens.w,.h=lens.h};
+    blit_pixels(&target,pixels,size);
+  } else {
+    const uint32_t *samples = capture_magnifier(source,size,false);
+    for (unsigned y = 0; y < lens.h; ++y) {
+      unsigned sample_y = y*source.h/lens.h;
+      const uint8_t *from = panel_at(source.x,source.y+sample_y,size);
+      uint8_t *dest = panel_at(lens.x,lens.y+y,size);
+      for (unsigned x = 0; x < lens.w; ++x) {
+        unsigned sample_x = x*source.w/lens.w;
+        uint32_t native = samples ? samples[(size_t)sample_y*source.w+sample_x] :
+                                    panel_sample(from+sample_x*size,size);
+        write_panel_pixel(dest+x*size,native,size);
+      }
+    }
+  }
+  enum DisplayColorFilter filter = graphics_color_filter(base);
+  magnifier_outline(lens,size,0,graphics_filter_rgb(0x162235,filter));
+  magnifier_outline(lens,size,1,graphics_filter_rgb(0xf5f9ff,filter));
+  return pixels != NULL;
+}
+
 static void surface_frame(bool animation_only, const struct DamageRegions *source) {
   static bool first = true, last_gpu_frame;
   static enum DisplayColorFilter last_filter;
@@ -1159,14 +1276,22 @@ static void surface_frame(bool animation_only, const struct DamageRegions *sourc
       graphics_add_region(&updates,graphics_project(&frame,p.x,p.y,p.x+p.w,p.y+p.h));
     }
     pending_edges.count=0;
-    if (gpu && !graphics_supports_tiles() && updates.count>1) {
-      for (unsigned i=1;i<updates.count;i++)
-        updates.areas[0]=graphics_bounds(updates.areas[0],updates.areas[i]);
-      updates.count=1;
-    }
+  }
+  if (updates.count && (!updates.areas[0].w || !updates.areas[0].h)) updates.count = 0;
+  struct MagnifierView lens = magnifier_view(&frame,screen_awake && !screen_guard_active() && !power_waiting());
+  bool draw_lens = magnifier_damage(lens,&updates);
+  if (!same_region(lens.lens,previous_magnifier.lens)) animation_only = false;
+  previous_magnifier = lens;
+  if (!lens.lens.w && magnifier_capacity) release_magnifier_samples();
+  if (gpu && !graphics_supports_tiles() && updates.count > 1) {
+    for (unsigned i = 1; i < updates.count; ++i)
+      updates.areas[0] = graphics_bounds(updates.areas[0],updates.areas[i]);
+    updates.count = 1;
+    /* 合併後可能會覆畫原本位於兩個更新區域之間的放大窗。 */
+    draw_lens |= overlaps_region(lens.lens,updates.areas[0]) || overlaps_region(lens.source,updates.areas[0]);
   }
   if (!animation_only) mask_ready=false;
-  if (!updates.count || !updates.areas[0].w || !updates.areas[0].h) return;
+  if (!updates.count && !draw_lens) return;
   uint64_t submit_ms = profile_frames ? now() : 0, gpu_ms = 0;
   uint64_t panel_wait_ms = 0, blit_work_ms = 0;
   const char *renderer = gpu ? "vulkan" : "software";
@@ -1208,6 +1333,7 @@ static void surface_frame(bool animation_only, const struct DamageRegions *sourc
       renderer = i ? "vulkan_then_software" : "software_after_vulkan_error";
       updates.count = i + 1;
       frame.x=0; frame.y=0; frame.w=frame.dw; frame.h=frame.dh;
+      draw_lens = lens.lens.w != 0;
     }
     if (!pixels && frame.orb.span) desktop_invalidate();
     uint64_t before_blit = profile_frames ? now() : 0;
@@ -1221,11 +1347,16 @@ static void surface_frame(bool animation_only, const struct DamageRegions *sourc
     }
     if (profile_frames) blit_work_ms += now() - before_blit;
   }
+  bool lens_gpu = false;
+  if (draw_lens) {
+    if (!updates.count) wait_for_panel();
+    lens_gpu = blit_magnifier(&frame,lens,size,gpu);
+  }
   last_gpu_frame = gpu;
   last_filter = filter;
   uint64_t pan_ms = profile_frames ? now() : 0;
   bool async_pan = commit_panel(gpu && !first && !waking);
-  record_display_frame(gpu ? DISPLAY_VULKAN_FRAME : DISPLAY_SOFTWARE_FRAME);
+  record_display_frame((updates.count ? gpu : lens_gpu) ? DISPLAY_VULKAN_FRAME : DISPLAY_SOFTWARE_FRAME);
   uint64_t pan_submit_ms = profile_frames ? now() - pan_ms : 0;
   if(first || waking)light_panel();
   if (first) {

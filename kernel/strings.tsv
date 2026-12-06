@@ -412,6 +412,8 @@ display_graphics_starting	Starting Vulkan…	正在啟動 Vulkan…	Vulkan を�
 display_graphics_retry	Waiting to reconnect Vulkan	等待重新連線 Vulkan	Vulkan の再接続を待機中	Vulkan 재연결 대기 중
 display_previous_frame	Last composition	上次畫面合成	前回の合成	최근 합성
 display_color_filters	Color filters	色彩濾鏡	カラーフィルタ	색상 필터
+display_magnifier	Magnifier	放大鏡	拡大鏡	돋보기
+display_magnifier_hint	Point or touch to magnify an area.	移動指標或觸碰螢幕，即可放大該處。	ポインタを移動するか、タッチして拡大します。	가리키거나 터치한 영역을 확대합니다.
 display_color_off	Off	關閉	オフ	끔
 display_color_grayscale	Grayscale	灰階	グレイスケール	회색조
 display_color_invert	Inverted	色彩反相	色を反転	색 반전

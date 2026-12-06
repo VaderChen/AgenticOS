@@ -2,6 +2,7 @@
 #include "window_occlusion_raster.c"
 #include "../linux/desktop-open.h"
 #include "../linux/display-color.h"
+#include "../linux/magnifier.h"
 #include <poll.h>
 #include <stdio.h>
 #include <unistd.h>
@@ -41,7 +42,7 @@ int main(int argc,char **argv) {
     render(NULL);
     if (window_get(WIN_WIFI)->open) window_close(WIN_WIFI);
     linux_open_panel(WIN_DISPLAY);
-    tap(window_get(WIN_DISPLAY)->w-50,100);
+    tap(345,100);
     tap(60,167);
     tap(72,213);
     char status[80];
@@ -56,7 +57,7 @@ int main(int argc,char **argv) {
         display_color_load();
         assert(display_color_mode() == COLOR_FILTER_OFF);
         tap(60,25);
-        tap(window_get(WIN_DISPLAY)->w/2,100);
+        tap(205,100);
         tap(85,141);
         assert(display_color_mode() == COLOR_FILTER_GRAYSCALE);
         tap(85,183);
@@ -72,6 +73,35 @@ int main(int argc,char **argv) {
         display_color_load();
         assert(display_color_request("status",status,sizeof status) && !strcmp(status,"v1\toff\tinvert\n"));
         assert(display_color_request("set\tunknown",status,sizeof status) && !strcmp(status,"E\tinvalid\n"));
+        for (unsigned lang = 0; lang < UI_LANGUAGE_COUNT; ++lang) {
+            desktop_set_language(lang);
+            render(NULL);
+        }
+        desktop_set_language(1);
+    }
+    if (getenv("AOS_MAGNIFIER_SMOKE")) {
+        assert(magnifier_zoom() == 1);
+        tap(60,25);
+        tap(485,100);
+        tap(88,176);
+        assert(magnifier_zoom() == 3);
+        on_key(KEY_LEFT_CTRL,true);
+        on_key(KEY_LEFT_SUPER,true);
+        on_key(KEY_M,true);
+        on_key(KEY_M,true);
+        on_key(KEY_M,false);
+        assert(magnifier_zoom() == 1);
+        on_key(KEY_M,true);
+        on_key(KEY_M,false);
+        assert(magnifier_zoom() == 3);
+        on_key(KEY_EQUAL,true);
+        on_key(KEY_EQUAL,false);
+        assert(magnifier_zoom() == 4);
+        on_key(KEY_MINUS,true);
+        on_key(KEY_MINUS,false);
+        on_key(KEY_LEFT_SUPER,false);
+        on_key(KEY_LEFT_CTRL,false);
+        assert(magnifier_zoom() == 3);
         for (unsigned lang = 0; lang < UI_LANGUAGE_COUNT; ++lang) {
             desktop_set_language(lang);
             render(NULL);

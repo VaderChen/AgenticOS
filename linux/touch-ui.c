@@ -8,6 +8,7 @@
 #include "power.h"
 #include "screen-idle.h"
 #include "display-color.h"
+#include "magnifier.h"
 #include "clock-timer.h"
 #include "input-text.h"
 #include "strings.h"
@@ -188,8 +189,8 @@ static int netpage;
 static bool first_wifi;
 static int nnet;
 static int display_brightness = -1, brightness_offset = -1, pending_brightness = -1;
-enum DisplayPage { DISPLAY_MAIN, DISPLAY_IDLE_SETTINGS, DISPLAY_COLORS };
-enum DisplayAction { DISPLAY_SLEEP, DISPLAY_FILTERS, DISPLAY_IDLE, DISPLAY_ACTION_COUNT };
+enum DisplayPage { DISPLAY_MAIN, DISPLAY_IDLE_SETTINGS, DISPLAY_COLORS, DISPLAY_MAGNIFIER_PAGE };
+enum DisplayAction { DISPLAY_SLEEP, DISPLAY_FILTERS, DISPLAY_IDLE, DISPLAY_MAGNIFIER, DISPLAY_ACTION_COUNT };
 static enum DisplayPage display_page;
 static unsigned display_focus = DISPLAY_IDLE;
 static int speech_rate = 100, speech_offset = -1;
@@ -706,9 +707,12 @@ static void display_action(unsigned choice) {
   } else if (choice == DISPLAY_IDLE) {
     display_page = DISPLAY_IDLE_SETTINGS;
     screen_idle_panel_open();
-  } else {
+  } else if (choice == DISPLAY_FILTERS) {
     display_page = DISPLAY_COLORS;
     display_color_panel_open();
+  } else {
+    display_page = DISPLAY_MAGNIFIER_PAGE;
+    magnifier_panel_open();
   }
   desktop_invalidate();
 }
@@ -936,13 +940,14 @@ static void window_content(enum WinId id, int w, int h) {
   } else if(id==WIN_DISPLAY){
     if (display_page == DISPLAY_IDLE_SETTINGS) { screen_idle_panel_draw(w); return; }
     if (display_page == DISPLAY_COLORS) { display_color_panel_draw(w); return; }
+    if (display_page == DISPLAY_MAGNIFIER_PAGE) { magnifier_panel_draw(w); return; }
     draw_brightness(w);
-    static const unsigned captions[] = {T_screen_off,T_display_color_filters,T_screen_idle_settings};
+    static const unsigned captions[] = {T_screen_off,T_display_color_filters,T_screen_idle_settings,T_display_magnifier};
     for (unsigned i = 0; i < DISPLAY_ACTION_COUNT; ++i) {
       struct ControlRect r = display_button(i,w);
       if (i == display_focus && window_focus() == WIN_DISPLAY)
         rounded(r.x-2,r.y-2,r.w+4,r.h+4,CONTROL_RADIUS,ACCENT);
-      boxed(r.x,r.y,r.w,r.h,tr(captions[i]),false);
+      boxed(r.x,r.y,r.w,r.h,tr(captions[i]),i == DISPLAY_MAGNIFIER && magnifier_zoom() > 1);
     }
     label(16, 132, tr(linux_has_power_key() ? T_wake_key : T_wake_input), DIM, 1, w - 12);
     display_info_draw(w,160);
@@ -1132,6 +1137,9 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
       desktop_invalidate();
     } else if (display_page == DISPLAY_COLORS) {
       if (!display_color_panel_tap(x,y,w)) display_page = DISPLAY_MAIN;
+      desktop_invalidate();
+    } else if (display_page == DISPLAY_MAGNIFIER_PAGE) {
+      if (!magnifier_panel_tap(x,y,w)) display_page = DISPLAY_MAIN;
       desktop_invalidate();
     } else if (display_brightness >= 0 && inside(x, y, 12, BRIGHTNESS_Y - 22, w - 24, 44)) {
       drag_brightness_to(x, w);
@@ -2176,6 +2184,14 @@ bool linux_surface_key(unsigned key, bool down) {
     }
     return true;
   }
+  if (ctrl && command && !alt && (key == KEY_EQUAL || (!shift && (key == KEY_M || key == KEY_MINUS)))) {
+    if (down) {
+      if (key == KEY_M) magnifier_toggle();
+      else magnifier_step(key == KEY_EQUAL);
+      panel_activation_key = key;
+    }
+    return true;
+  }
   if (key == KEY_T && ctrl && command && !alt && !shift &&
       window_can_pin(window_focus()) && window_fullscreen_id() == WIN_NONE &&
       !desktop_mode_menu() && !screenshot_selecting()) {
@@ -2356,6 +2372,9 @@ bool linux_surface_key(unsigned key, bool down) {
       desktop_invalidate();
     } else if (display_page == DISPLAY_COLORS) {
       if (!display_color_panel_key(key,shift)) display_page = DISPLAY_MAIN;
+      desktop_invalidate();
+    } else if (display_page == DISPLAY_MAGNIFIER_PAGE) {
+      if (!magnifier_panel_key(key,shift)) display_page = DISPLAY_MAIN;
       desktop_invalidate();
     } else if (key == KEY_ESCAPE) window_close(WIN_DISPLAY);
     else if (key == KEY_ENTER || key == KEY_KP_ENTER || key == KEY_SPACE) {

@@ -32,6 +32,7 @@ enum {
     KEY_PASTE = 47,
     KEY_B = 48,
     KEY_N = 49,
+    KEY_M = 50,
     KEY_PERIOD = 52,
     KEY_RIGHT_SHIFT = 54,
     KEY_LEFT_ALT = 56,

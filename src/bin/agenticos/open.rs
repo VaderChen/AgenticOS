@@ -578,6 +578,43 @@ pub(super) fn display_color(args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub(super) fn magnifier(args: &[String]) -> anyhow::Result<()> {
+    use anyhow::{Context, bail, ensure};
+    const USAGE: &str = "用法  agenticos --magnifier [--json | toggle | set off|2|3|4]";
+    let request = match args {
+        [] => "status".into(),
+        [flag] if flag == "--json" => "status".into(),
+        [flag] if flag == "--help" => {
+            println!("{USAGE}");
+            return Ok(());
+        }
+        [op] if op == "toggle" => "toggle".into(),
+        [op, value] if op == "set" && matches!(value.as_str(), "off" | "2" | "3" | "4") => {
+            format!("set\t{value}")
+        }
+        _ => bail!("{USAGE}"),
+    };
+    let mut socket = desktop_channel(b'J', request.as_bytes())
+        .map_err(|(_, error)| anyhow::Error::msg(error))?;
+    let mut status = [0u8; 1];
+    socket.read_exact(&mut status).context("桌面尚未回報放大鏡狀態")?;
+    ensure!(status[0] == 0, "桌面已鎖定或未提供放大鏡");
+    let mut reply = String::new();
+    socket.take(48).read_to_string(&mut reply)?;
+    let (zoom, preferred) = reply.strip_prefix("v1\t").and_then(|value| value.strip_suffix('\n'))
+        .and_then(|value| value.split_once('\t')).context("放大鏡回覆格式不符")?;
+    let (zoom, preferred): (u8, u8) = (zoom.parse()?, preferred.parse()?);
+    ensure!((2..=4).contains(&preferred) && (zoom == 1 || zoom == preferred), "放大鏡倍率不符");
+    if args == ["--json"] {
+        println!("{}", serde_json::json!({"active": zoom > 1, "zoom": zoom, "preferred": preferred}));
+    } else if zoom == 1 {
+        println!("放大鏡\t關閉\n偏好倍率\t{preferred}×");
+    } else {
+        println!("放大鏡\t{zoom}×\n偏好倍率\t{preferred}×");
+    }
+    Ok(())
+}
+
 pub(super) fn display_info(json: bool) -> anyhow::Result<()> {
     use anyhow::{Context, ensure};
     let mut channel = desktop_channel(b'i', &[]).map_err(|(_, error)| anyhow::Error::msg(error))?;

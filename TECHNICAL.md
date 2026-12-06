@@ -90,6 +90,10 @@ P10 可用實體音量鍵調整喇叭音量。按鍵時會短暫顯示音量條�
 
 從桌面帳號執行 `agenticos --display-color set grayscale`、`set invert`、`set grayscale-invert` 或 `set off` 可調整模式，`toggle` 可切換，`--json` 可讀取目前模式及快捷鍵偏好。Agent 可使用唯讀工具 `cli.display_color_filter` 取得相同資料。新版繪圖服務在 Vulkan 取樣後套用濾鏡，保留面板格式與反鋸齒。較舊的服務在每色頻 8 位元的面板上沿用 Vulkan 合成，再由桌面轉換色彩。其他色深可使用軟體合成。
 
+在「系統設定 → 螢幕 → 放大鏡」可選擇 2×、3× 或 4×。用滑鼠指向或觸碰想看的位置，放大的畫面會顯示在另一側，輸入位置維持原本的桌面座標。Ctrl+Super+M 切換放大鏡，Ctrl+Super+= 與 Ctrl+Super+− 調整倍率。設定在當次桌面工作階段保留，螢幕鎖定時暫時隱藏。[Windows 放大鏡檢視方式](https://support.microsoft.com/en-us/accessibility/windows/magnifier/chapter-2-choosing-view) · [macOS 螢幕縮放](https://support.apple.com/en-ae/guide/mac-help/mchl779716b8/mac)
+
+放大鏡取樣已合成的面板像素，因此瀏覽器、原生視窗、光球和色彩濾鏡都會出現在放大窗。相容的 Vulkan 工作者執行雙線性放大，軟體路徑採最近鄰取樣。移動或關閉放大窗時，只補畫受影響的面板區域。終端機支援 `agenticos --magnifier set 3`、`set off`、`toggle` 和 `--json`。Agent 可透過唯讀工具 `cli.display_magnifier` 查詢狀態與倍率。
+
 在電源視窗選擇「立即關機」或「重新啟動」後，桌面會立即顯示置中的等待動畫和動作說明。桌面確認等待畫面已提交至面板後，再交由系統關閉服務與卸載磁碟。等待期間會保留畫面並防止重複操作。若命令失敗，桌面會回到電源選項並顯示錯誤。安裝精靈完成後的重新啟動也使用同一流程。
 
 左上系統選單可開啟設定、終端機、計畫與活動監視器。桌面模式的 Dock 預設靠左，可用滑鼠或觸控開啟檔案、應用程式庫、Google Chrome、終端機及計畫。右側半透明狀態列以圖示呈現網路、電量、帳號、用量與輸入狀態，時鐘顯示時、分。點圖示可查詢詳細資料。在視窗右上角可最大化、縮小或關閉，縮小的視窗可從畫面底部還原。Apps 頁支援安裝、開啟和卸載套件。
