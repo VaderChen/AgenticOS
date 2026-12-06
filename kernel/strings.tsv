@@ -88,6 +88,11 @@ browser_upload	Prepare files for upload	準備上傳檔案	アップロードす
 browser_upload_progress	Preparing files for upload…	正在準備上傳檔案…	アップロードするファイルを準備中…	업로드할 파일 준비 중…
 browser_upload_ready	Choose files from Uploads in Chrome.	請從 Chrome 的 Uploads 選檔。	Chrome の Uploads から選択。	Chrome의 Uploads에서 선택하세요.
 browser_upload_failed	Some files could not be copied to Uploads.	有檔案無法複製到 Uploads。	Uploads へのコピーに失敗。	Uploads에 복사하지 못한 파일이 있습니다.
+browser_image_import	Import copied image	匯入 Chrome 已複製的圖片	コピー済みの画像を取り込む	복사한 이미지 가져오기
+browser_image_working	Transferring image…	正在傳輸圖片…	画像を転送中…	이미지 전송 중…
+browser_image_copied	Image copied to the system clipboard	圖片已複製到系統剪貼簿	画像をシステムのクリップボードにコピーしました	시스템 클립보드에 이미지를 복사했습니다
+browser_image_empty	Copy an image in Chrome first (PNG, up to 3 MiB).	請先在 Chrome 複製圖片（PNG，上限約 3 MiB）。	先に Chrome で画像をコピーしてください（PNG、約 3 MiB まで）。	Chrome에서 먼저 이미지를 복사하세요(PNG, 약 3 MiB 이하).
+browser_image_paste_failed	Could not paste the image in Chrome.	無法將圖片貼到 Chrome。	Chrome に画像を貼り付けられませんでした。	Chrome에 이미지를 붙여넣지 못했습니다.
 hint_system_menu	System menu	系統選單	システムメニュー	시스템 메뉴
 hint_forward	Forward	前進	進む	앞으로
 hint_close_tab	Close tab	關閉分頁	タブを閉じる	탭 닫기

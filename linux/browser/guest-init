@@ -59,6 +59,12 @@ for port in /sys/class/virtio-ports/*; do
     break
 done
 for port in /sys/class/virtio-ports/*; do
+    [ "$(cat "$port/name")" = agenticos.browser.clipboard ] || continue
+    exec 7<>"/dev/${port##*/}"
+    export AGENTICOS_CHROME_IMAGE_FD=7
+    break
+done
+for port in /sys/class/virtio-ports/*; do
     [ "$(cat "$port/name")" = agenticos.browser ] || continue
     exec 3<>"/dev/${port##*/}"
     HOME=/tmp/browser setpriv --reuid="$uid" --regid="$gid" --clear-groups dbus-run-session -- /usr/local/bin/agenticos-chrome-session <&3 >&3 3>&- || :

@@ -1,10 +1,12 @@
 FROM debian:trixie-slim AS dri3
 RUN apt-get -o APT::Update::Error-Mode=any update && \
-    apt-get install -y --no-install-recommends gcc libc6-dev libxcb-dri3-dev
+    apt-get install -y --no-install-recommends gcc libc6-dev libxcb-dri3-dev libx11-dev
 COPY dri3.c /tmp/dri3.c
 RUN cc -std=c11 -O2 -Wall -Wextra -Werror /tmp/dri3.c -lxcb -lxcb-dri3 -o /tmp/agenticos-x11-dri3
 COPY downloads.c /tmp/downloads.c
 RUN cc -std=c11 -Os -Wall -Wextra -Werror /tmp/downloads.c -o /tmp/agenticos-chrome-downloads
+COPY x11-image-clipboard.c image-wire.h /tmp/browser/
+RUN cc -std=c11 -Os -Wall -Wextra -Werror /tmp/browser/x11-image-clipboard.c -lX11 -o /tmp/agenticos-chrome-image-clipboard
 
 FROM debian:trixie-slim AS dependencies
 ENV DEBIAN_FRONTEND=noninteractive
@@ -27,6 +29,7 @@ RUN apt-get -o APT::Update::Error-Mode=any update && \
 FROM chrome AS runtime
 COPY --from=dri3 /tmp/agenticos-x11-dri3 /usr/local/bin/
 COPY --from=dri3 /tmp/agenticos-chrome-downloads /usr/local/bin/
+COPY --from=dri3 /tmp/agenticos-chrome-image-clipboard /usr/local/bin/
 COPY session /usr/local/bin/agenticos-chrome-session
 COPY guest-init /sbin/agenticos-web-init
 COPY dhcp /usr/local/bin/chrome-dhcp

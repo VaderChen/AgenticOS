@@ -101,6 +101,17 @@ download_channel
 grep -Fqx socket,id=downloads,fd=6 "$RESULT"
 grep -Fqx 'virtserialport,chardev=downloads,name=agenticos.browser.downloads' "$RESULT"
 
+# 支援圖片的桌面與客體都備妥時，才建立獨立通道。
+image_channel() { AGENTICOS_CHROME_IMAGE_FD=7 sh launch 7<> "$work/clipboard"; }
+image_channel
+if grep -Fqx socket,id=clipimage,fd=7 "$RESULT"; then exit 1; fi
+printf '%s\n' aosi1 > "$browser/clipboard-image-v1"
+sh launch
+if grep -Fqx socket,id=clipimage,fd=7 "$RESULT"; then exit 1; fi
+image_channel
+grep -Fqx socket,id=clipimage,fd=7 "$RESULT"
+grep -Fqx 'virtserialport,chardev=clipimage,name=agenticos.browser.clipboard' "$RESULT"
+
 # 能以原生啟動的主機會先移轉，沙箱未建立時改由客體讀取同一份資料。
 cat > sandbox <<'SH'
 #!/bin/sh

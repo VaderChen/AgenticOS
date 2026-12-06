@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "client.h"
 #include "clipboard-wire.h"
+#include "image-clipboard.h"
 #include "../activity.h"
 #include "../file-picker.h"
 #include "../files-view.h"
@@ -40,7 +41,7 @@ static pthread_t reader, writer;
 static int linkfd = -1;
 static int url_fd = -1;
 enum { BROWSER_URL_LIMIT = 4095, BROWSER_URL_QUEUE = 16384, BROWSER_URL_FD = 5 };
-enum { BROWSER_DOWNLOAD_FD = 6 };
+enum { BROWSER_DOWNLOAD_FD = 6, BROWSER_IMAGE_FD = 7 };
 static const char download_helper[] = "/usr/local/libexec/agenticos-chrome-downloads";
 static int download_fd = -1;
 static struct {
@@ -57,7 +58,7 @@ static int outgoing[2] = {-1, -1};
 static pid_t child;
 static uint64_t close_time, opened;
 static bool closing, reopen;
-static bool joined = true, writer_running, failed, changed, shift;
+static bool joined = true, writer_running, failed, changed, shift, control_down;
 static bool first_content;
 static bool refresh_visible, refresh_inflight, refresh_incremental;
 enum { BROWSER_TOOLBAR_HEIGHT = 38 };
@@ -86,6 +87,7 @@ static size_t input_start, input_end;
 static bool preview_pending;
 static uint64_t preview_after;
 static void key_event(unsigned key, bool down);
+static void clipboard_key(bool paste,bool ctrl);
 int browser_update_fd(void) {
   return update_fd >= 0 && window_content_visible(WIN_BROWSER) ? update_fd : -1;
 }
@@ -461,6 +463,7 @@ bool browser_pointer_drag(int x,int y,int w,int h,bool down) {
   return captured;
 }
 bool browser_pointer_context(int x,int y,int w,int h) {
+  if (browser_image_pasting()) browser_image_invalidate(monotonic_ms());
   pthread_mutex_lock(&lock);
   struct BrowserPoint at;
   bool hit = !pointer.left && pointer_position(x,y,w,h,false,&at);
@@ -758,6 +761,7 @@ static bool start_transport(void) {
   return true;
 }
 static void disconnect_display(void) {
+  browser_image_close();
   if (linkfd >= 0)
     shutdown(linkfd, SHUT_RDWR);
   if (outgoing[0] >= 0)
@@ -804,7 +808,7 @@ static void disconnect_display(void) {
   memset(&pointer,0,sizeof pointer);
   cancel_clipboard_transfer();
   shared_clipboard.enabled = false;
-  shift = false;
+  shift = control_down = false;
   failed = changed = false;
 }
 static bool url_control_available(void) {
@@ -828,6 +832,7 @@ void browser_close(void) {
   webview_defer_prewarm(false);
   reopen = false;
   clear_urls();
+  browser_image_close();
   if (closing)
     return;
   if (child <= 0) {
@@ -879,16 +884,22 @@ void browser_open(void) {
   if (download_control_available() &&
       socketpair(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0,files))
     files[0] = files[1] = -1;
+  int images[2] = {-1,-1};
+  if (access("/var/lib/agenticos-dev/browser/clipboard-image-v1",R_OK) == 0 &&
+      socketpair(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0,images))
+    images[0] = images[1] = -1;
   child = fork();
   if (!child) {
     close(s[0]);
     if (urls[0] >= 0) close(urls[0]);
     if (files[0] >= 0) close(files[0]);
+    if (images[0] >= 0) close(images[0]);
     if (setsid() < 0 || dup2(s[1], 0) < 0 || dup2(s[1], 1) < 0)
       _exit(126);
     if (s[1] > 2)
       close(s[1]);
-    if (!inherit_endpoint(urls[1],BROWSER_URL_FD) || !inherit_endpoint(files[1],BROWSER_DOWNLOAD_FD))
+    if (!inherit_endpoint(urls[1],BROWSER_URL_FD) || !inherit_endpoint(files[1],BROWSER_DOWNLOAD_FD) ||
+        !inherit_endpoint(images[1],BROWSER_IMAGE_FD))
       _exit(126);
     const struct passwd *u =
         geteuid() ? getpwuid(geteuid()) : getpwnam("agenticos-browser");
@@ -901,10 +912,11 @@ void browser_open(void) {
       _exit(126);
     char home[512];
     snprintf(home, sizeof home, "HOME=%s", u->pw_dir);
-    char *env[6] = {home,"LANG=C.UTF-8","PATH=/usr/local/bin:/usr/bin:/bin"};
+    char *env[7] = {home,"LANG=C.UTF-8","PATH=/usr/local/bin:/usr/bin:/bin"};
     unsigned next = 3;
     if (urls[1] >= 0) env[next++] = "AGENTICOS_CHROME_OPEN_FD=5";
-    if (files[1] >= 0) env[next] = "AGENTICOS_CHROME_DOWNLOAD_FD=6";
+    if (files[1] >= 0) env[next++] = "AGENTICOS_CHROME_DOWNLOAD_FD=6";
+    if (images[1] >= 0) env[next] = "AGENTICOS_CHROME_IMAGE_FD=7";
     execle("/usr/local/libexec/agenticos-chrome", "agenticos-chrome",
            (char *)NULL, env);
     _exit(127);
@@ -912,8 +924,10 @@ void browser_open(void) {
   close(s[1]);
   if (urls[1] >= 0) close(urls[1]);
   if (files[1] >= 0) close(files[1]);
+  if (images[1] >= 0) close(images[1]);
   url_fd = urls[0];
   download_fd = files[0];
+  browser_image_attach(images[0]);
   file_transfer.can_upload = download_fd >= 0 &&
       access("/var/lib/agenticos-dev/browser/upload-stage-v1",R_OK) == 0;
   linkfd = s[0];
@@ -980,6 +994,7 @@ void browser_screen_changed(bool awake) {
   refresh_visible = visible && !closing;
   request_frame();
   pthread_mutex_unlock(&lock);
+  if (!awake) browser_image_revoke(monotonic_ms());
 }
 static void transfer_notice(unsigned message) {
   file_transfer.notice = message;
@@ -1109,6 +1124,23 @@ void browser_poll(void) {
     frame_damage.count = 0;
   }
   pthread_mutex_unlock(&lock);
+  bool available = active && !power_waiting() && url_ready;
+  bool pending = browser_image_importing() || browser_image_pasting();
+  if (!active || power_waiting()) browser_image_revoke(now);
+  enum BrowserImageResult image = browser_image_poll(now,available && window_focus() == WIN_BROWSER);
+  if (pending && image == BROWSER_IMAGE_UNCHANGED &&
+      !browser_image_importing() && !browser_image_pasting()) desktop_invalidate();
+  switch (image) {
+    case BROWSER_IMAGE_READY: desktop_invalidate(); break;
+    case BROWSER_IMAGE_IMPORTED: transfer_notice(T_browser_image_copied); break;
+    case BROWSER_IMAGE_PASTE_READY:
+      clipboard_key(true,control_down);
+      desktop_invalidate();
+      break;
+    case BROWSER_IMAGE_IMPORT_FAILED: transfer_notice(T_browser_image_empty); break;
+    case BROWSER_IMAGE_PASTE_FAILED: transfer_notice(T_browser_image_paste_failed); break;
+    case BROWSER_IMAGE_UNCHANGED: break;
+  }
   if (copied) {
     if (revision == clipboard_files.revision) clipboard_copy(copied);
     explicit_bzero(copied,strlen(copied));
@@ -1120,13 +1152,18 @@ void browser_poll(void) {
 }
 enum BrowserAction {
   BROWSER_BACK, BROWSER_REFRESH, BROWSER_ADDRESS, BROWSER_COPY, BROWSER_PASTE, BROWSER_DOWNLOADS,
-  BROWSER_UPLOAD, BROWSER_KEYBOARD, BROWSER_ACTIONS
+  BROWSER_UPLOAD, BROWSER_IMAGE, BROWSER_KEYBOARD, BROWSER_ACTIONS
 };
 static struct ControlRect browser_control(enum BrowserAction action,int w,int h) {
-  if (action == BROWSER_UPLOAD && !can_stage_files()) return (struct ControlRect){0};
-  int spacing = can_stage_files() && w < 376 ? 41 : 46;
-  int left = action == BROWSER_KEYBOARD ? w-44 : 5+spacing*action;
-  return (struct ControlRect){left,h-BROWSER_TOOLBAR_HEIGHT+2,40,34};
+  bool upload = can_stage_files(), image = browser_image_available();
+  if ((action == BROWSER_UPLOAD && !upload) || (action == BROWSER_IMAGE && !image))
+    return (struct ControlRect){0};
+  int slots = BROWSER_UPLOAD+upload+image;
+  int pitch = (w-51)/slots;
+  if (pitch > 46) pitch = 46;
+  int index = action-(action == BROWSER_IMAGE && !upload);
+  if (action == BROWSER_KEYBOARD) return (struct ControlRect){w-44,h-BROWSER_TOOLBAR_HEIGHT+2,40,34};
+  return (struct ControlRect){5+pitch*index,h-BROWSER_TOOLBAR_HEIGHT+2,pitch < 43 ? pitch-3 : 40,34};
 }
 void browser_draw(int w, int h) {
   pthread_mutex_lock(&lock);
@@ -1144,11 +1181,11 @@ void browser_draw(int w, int h) {
   pthread_mutex_unlock(&lock);
   rect(0,h-BROWSER_TOOLBAR_HEIGHT,w,BROWSER_TOOLBAR_HEIGHT,0xe9edf2);
   bool keyboard = keyboard_visible();
-  const enum Icon icons[] = {IC_BACK,IC_RELOAD,IC_GLOBE,IC_COPY,IC_PASTE,IC_FOLDER,IC_UPLOAD,IC_KEYBOARD};
+  const enum Icon icons[] = {IC_BACK,IC_RELOAD,IC_GLOBE,IC_COPY,IC_PASTE,IC_FOLDER,IC_UPLOAD,IC_IMAGE,IC_KEYBOARD};
   const unsigned titles[] = {T_back,T_hardware_refresh,T_hint_address,
                              T_clipboard_copy,T_clipboard_paste,
                              download_fd >= 0 ? T_browser_import_downloads : T_browser_downloads,
-                             T_browser_upload,
+                             T_browser_upload,T_browser_image_import,
                              keyboard ? T_hint_hide_keyboard : T_show_keyboard};
   for (enum BrowserAction action = BROWSER_BACK; action < BROWSER_ACTIONS; ++action) {
     struct ControlRect box = browser_control(action,w,h);
@@ -1158,6 +1195,11 @@ void browser_draw(int w, int h) {
       control_face(box.x,box.y,box.w,box.h,false);
       linux_activity(box.x+(box.w-ACTIVITY_SIZE)/2,box.y+(box.h-ACTIVITY_SIZE)/2,ACCENT);
       control_hint(box,file_transfer.uploading ? T_browser_upload_progress : T_browser_import_progress);
+    } else if ((action == BROWSER_IMAGE && browser_image_importing()) ||
+               (action == BROWSER_PASTE && browser_image_pasting())) {
+      control_face(box.x,box.y,box.w,box.h,false);
+      linux_activity(box.x+(box.w-ACTIVITY_SIZE)/2,box.y+(box.h-ACTIVITY_SIZE)/2,ACCENT);
+      control_hint(box,T_browser_image_working);
     } else control_icon_action(box,icons[action],titles[action],action == BROWSER_KEYBOARD && keyboard);
   }
   if (file_transfer.notice) {
@@ -1177,9 +1219,26 @@ static void key_event(unsigned key, bool down) {
   unsigned char b[8] = {4, down, 0, 0, key >> 24, key >> 16, key >> 8, key};
   send_message(b, sizeof b);
 }
+static void clipboard_key(bool paste,bool ctrl) {
+  if (!ctrl) key_event(0xffe3,true);
+  key_event(paste ? 'v' : 'c',true);
+  key_event(paste ? 'v' : 'c',false);
+  if (!ctrl) key_event(0xffe3,false);
+}
 void browser_clipboard_shortcut(bool paste,bool ctrl) {
-  if (closing) return;
+  if (closing || !linux_screen_awake() || screen_guard_active() || power_waiting()) return;
   uint64_t now = monotonic_ms();
+  if (paste && clipboard_image(NULL)) {
+    if (browser_image_pasting()) return;
+    if (browser_image_paste(now)) {
+      pthread_mutex_lock(&lock);
+      cancel_clipboard_transfer();
+      pthread_mutex_unlock(&lock);
+      desktop_invalidate();
+    } else transfer_notice(T_browser_image_paste_failed);
+    return;
+  }
+  browser_image_invalidate(now);
   pthread_mutex_lock(&lock);
   bool shared = shared_clipboard.enabled && !failed;
   if (shared && !paste) {
@@ -1211,10 +1270,7 @@ void browser_clipboard_shortcut(bool paste,bool ctrl) {
     }
     explicit_bzero(text,sizeof text);
   }
-  if (!ctrl) key_event(0xffe3,true);
-  key_event(paste ? 'v' : 'c',true);
-  key_event(paste ? 'v' : 'c',false);
-  if (!ctrl) key_event(0xffe3,false);
+  clipboard_key(paste,ctrl);
 }
 void browser_enter(void) {
   key_event(0xff0d, true);
@@ -1242,6 +1298,17 @@ bool browser_press(int x,int y,int w,int h) {
       }
       if (action == BROWSER_DOWNLOADS) { import_downloads(); break; }
       if (action == BROWSER_UPLOAD) { pick_upload_files(); break; }
+      if (action == BROWSER_IMAGE) {
+        if (!screen_guard_active() && !power_waiting() && linux_screen_awake() &&
+            browser_image_import(monotonic_ms())) {
+          pthread_mutex_lock(&lock);
+          cancel_clipboard_transfer();
+          pthread_mutex_unlock(&lock);
+          desktop_invalidate();
+        }
+        break;
+      }
+      browser_image_invalidate(monotonic_ms());
       if (mods[action]) key_event(mods[action],true);
       key_event(keys[action],true);
       key_event(keys[action],false);
@@ -1250,6 +1317,7 @@ bool browser_press(int x,int y,int w,int h) {
     }
     return false;
   }
+  if (browser_image_pasting()) browser_image_invalidate(monotonic_ms());
   pthread_mutex_lock(&lock);
   struct BrowserPoint at;
   if (!pointer.left && pointer_position(x,y,w,h,false,&at)) send_left_button(at,true);
@@ -1281,6 +1349,7 @@ bool browser_key(unsigned key, bool down) {
     break;
   case 29:
   case 97:
+    control_down = down;
     sym = 0xffe3;
     break;
   case 42:
@@ -1307,6 +1376,8 @@ bool browser_key(unsigned key, bool down) {
     if (key < sizeof lower - 1)
       sym = (unsigned char)(shift ? upper : lower)[key];
   }
+  if (sym && down && sym != 0xffe3 && browser_image_pasting())
+    browser_image_invalidate(monotonic_ms());
   if (sym)
     key_event(sym, down);
   return true;

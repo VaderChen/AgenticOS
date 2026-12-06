@@ -7,6 +7,7 @@ static void track_free(void *ptr);
 #define free track_free
 #include "../linux/browser/client.c"
 #undef free
+#include "../linux/browser/image-wire.h"
 #include <assert.h>
 
 enum { W = 192, H = 96 };
@@ -31,6 +32,7 @@ static unsigned redraws;
 static bool retain_frame;
 static struct DamageRegions refreshed;
 bool window_content_visible(enum WinId id) { assert(id == WIN_BROWSER); return visible; }
+enum WinId window_focus(void) { return visible ? WIN_BROWSER : WIN_NONE; }
 bool linux_screen_awake(void) { return screen_awake; }
 bool screen_guard_active(void) { return locked; }
 bool power_waiting(void) { return false; }
@@ -121,7 +123,8 @@ static void check_download_button(void) {
   assert(!browser_control(BROWSER_UPLOAD,w,h).w);
   file_transfer.can_upload = true;
   struct ControlRect upload = browser_control(BROWSER_UPLOAD,w,h);
-  assert(browser_control(BROWSER_DOWNLOADS,w,h).x+box.w < upload.x);
+  box = browser_control(BROWSER_DOWNLOADS,w,h);
+  assert(box.x+box.w < upload.x);
   assert(upload.x+upload.w <= browser_control(BROWSER_KEYBOARD,w,h).x);
   browser_press(upload.x+upload.w/2,upload.y+upload.h/2,w,h);
   assert(confirm_picker && !file_transfer.worker && !upload_requests);
@@ -557,6 +560,82 @@ static void check_clipboard(void) {
   puts("瀏覽器剪貼簿通過四語文字、換行、使用者授權、覆寫保護與鎖定測試。");
 }
 
+static const char sample_png[] =
+  "iVBORw0KGgoAAAANSUhEUgAAAEgAAAA4CAIAAADRrSnRAAAAXElEQVR4nO3PAQkAIBDAwC9iLrPbxhgyOViA"
+  "3Zy1v2yeH4CBgSUDqwVWC6wWWC2wWmC1wGqB1QKrBVYLrBZYLbBaYLXAaoHVAqsFVgusFlgtsFpgtcBqgdUC"
+  "q3UBi+N97ePdIbQAAAAASUVORK5CYII=";
+
+static size_t expect_image_command(int fd,unsigned opcode) {
+  uint8_t data[IMAGE_HEADER_BYTES];
+  assert(recv(fd,data,sizeof data,MSG_WAITALL) == sizeof data && data[0] == opcode);
+  return image_wire_u32(data+1);
+}
+static void image_reply(int fd,unsigned opcode,const uint8_t *data,size_t bytes) {
+  uint8_t header[IMAGE_HEADER_BYTES];
+  image_wire_header(header,opcode,(uint32_t)bytes);
+  assert(write(fd,header,sizeof header) == sizeof header);
+  if (bytes) assert(write(fd,data,bytes) == (ssize_t)bytes);
+  browser_poll();
+}
+static void check_image_clipboard(void) {
+  int images[2];
+  assert(!socketpair(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0,images));
+  browser_image_attach(images[0]);
+  assert(!browser_control(BROWSER_IMAGE,336,270).w);
+  image_reply(images[1],IMAGE_READY,NULL,0);
+
+  file_transfer.can_upload = true;
+  int downloads[2];
+  assert(!socketpair(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0,downloads));
+  download_fd = downloads[0];
+  int right = 0;
+  for (enum BrowserAction action = BROWSER_BACK; action < BROWSER_ACTIONS; ++action) {
+    struct ControlRect box = browser_control(action,336,270);
+    assert(box.x >= right && box.w >= 28);
+    right = box.x+box.w;
+  }
+  close(downloads[0]);
+  close(downloads[1]);
+  download_fd = -1;
+  file_transfer.can_upload = false;
+  struct ControlRect button = browser_control(BROWSER_IMAGE,336,270);
+  assert(button.w >= 28);
+
+  assert(clipboard_take_image(strdup(sample_png),sizeof sample_png-1));
+  browser_clipboard_shortcut(true,false);
+  assert(browser_image_pasting());
+  browser_poll();
+  uint8_t png[256];
+  size_t bytes = expect_image_command(images[1],IMAGE_PUT);
+  assert(bytes && bytes <= sizeof png && recv(images[1],png,bytes,MSG_WAITALL) == (ssize_t)bytes);
+  struct pollfd input_ready = {peer,POLLIN,0};
+  assert(poll(&input_ready,1,25) == 0); /* 未確認 X11 擁有選取資料前，不可先送貼上。 */
+  image_reply(images[1],IMAGE_ACK,NULL,0);
+  uint8_t keys[32];
+  assert(recv(peer,keys,sizeof keys,MSG_WAITALL) == sizeof keys && keys[15] == 'v' && !keys[17]);
+  assert(!browser_image_pasting());
+  browser_image_invalidate(monotonic_ms());
+  assert(!expect_image_command(images[1],IMAGE_CLEAR));
+
+  for (unsigned i = 0; i < 3; ++i) {
+    clipboard_copy("保留原剪貼簿");
+    browser_press(button.x+button.w/2,button.y+button.h/2,336,270);
+    browser_poll();
+    assert(browser_image_importing() && !expect_image_command(images[1],IMAGE_GET));
+    if (i == 1) clipboard_copy("較新的剪貼簿");
+    if (i == 2) locked = true;
+    image_reply(images[1],IMAGE_DATA,png,bytes);
+    locked = false;
+    assert(!browser_image_importing());
+    if (i == 0) assert(clipboard_image(NULL) && !strcmp(clipboard_image(NULL),sample_png));
+    else expect_clipboard_text(i == 1 ? "較新的剪貼簿" : "保留原剪貼簿");
+  }
+  browser_image_close();
+  close(images[1]);
+  clipboard_clear();
+  puts("圖片剪貼簿在 X11 確認後貼上，匯入受使用者選擇、鎖定及剪貼簿版本保護。");
+}
+
 static void check_close_under_backpressure(void) {
   int pair[2];
   assert(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
@@ -668,19 +747,121 @@ static void check_real_chrome_mouse(void) {
   puts("Google Chrome 實際頁面的滾輪、右鍵選單與拖曳選字通過。");
 }
 
-static void check_real_chrome(const char *session_path) {
+static void check_chrome_png(int w,int h) {
+  const unsigned color = 0xd91d57;
+  char path[] = "/tmp/agenticos-chrome-image-XXXXXX.html", url[128];
+  int fd = mkstemps(path,5);
+  assert(fd >= 0);
+  assert(dprintf(fd,"<!DOCTYPE html><title>Clipboard</title>"
+                    "<img style='position:absolute;left:24px;top:24px' src='data:image/png;base64,%s'>"
+                    "<div contenteditable style='position:absolute;left:216px;top:24px;width:400px;"
+                    "height:210px;padding:16px;background:#e0f6ed'></div>",sample_png) > 0);
+  assert(!close(fd));
+  snprintf(url,sizeof url,"file://%s",path);
+  uint32_t *snapshot = malloc((size_t)w*h*sizeof *snapshot);
+  assert(snapshot);
+  copy_chrome_frame(snapshot,(unsigned)w,(unsigned)h);
+  chrome_address_paste(url);
+  browser_enter();
+  wait_chrome_change(snapshot,(unsigned)w,(unsigned)h,2000);
+  uint64_t deadline = monotonic_ms()+3500;
+  unsigned source = 0;
+  int source_y = 0;
+  do {
+    copy_chrome_frame(snapshot,(unsigned)w,(unsigned)h);
+    source = 0;
+    for (int y = 0; y < h; ++y)
+      for (int x = 0; x < 180; ++x) {
+        if ((snapshot[(size_t)y*w+x]&0xffffff) != color) continue;
+        if (!source) source_y = y;
+        ++source;
+      }
+    if (source >= 72*56) break;
+    poll(NULL,0,20);
+  } while (monotonic_ms() < deadline);
+  assert(source >= 72*56);
+  int view = h+BROWSER_TOOLBAR_HEIGHT;
+  browser_press(280,source_y+48,w,view);
+  assert(browser_pointer_drag(280,source_y+48,w,view,false));
+  assert(clipboard_take_image(strdup(sample_png),sizeof sample_png-1));
+  browser_clipboard_shortcut(true,false);
+  deadline = monotonic_ms()+6000;
+  unsigned pasted = 0;
+  do {
+    browser_poll();
+    copy_chrome_frame(snapshot,(unsigned)w,(unsigned)h);
+    pasted = 0;
+    for (int y = 0; y < h; ++y)
+      for (int x = 216; x < w; ++x) pasted += (snapshot[(size_t)y*w+x]&0xffffff) == color;
+    if (pasted >= 72*56) break;
+    poll(NULL,0,20);
+  } while (monotonic_ms() < deadline);
+  if (pasted < 72*56) {
+    const char *capture = getenv("AOS_CHROME_IMAGE_DEBUG");
+    if (capture) {
+      FILE *out = fopen(capture,"wb");
+      assert(out && fprintf(out,"P6\n%d %d\n255\n",w,h) > 0);
+      for (int i = 0; i < w*h; ++i) {
+        unsigned rgb = snapshot[i];
+        uint8_t pixel[] = {rgb>>16,rgb>>8,rgb};
+        assert(fwrite(pixel,1,sizeof pixel,out) == sizeof pixel);
+      }
+      assert(!fclose(out));
+    }
+    fprintf(stderr,"圖片像素：來源 %u，貼上 %u，傳輸 %s，提示 %u\n",
+            source,pasted,browser_image_pasting() ? "等候" : "結束",file_transfer.notice);
+  }
+  assert(pasted >= 72*56);
+  clipboard_copy("等待匯入 Chrome 的圖片");
+  browser_poll();
+  assert(browser_pointer_context(42,source_y+12,w,view));
+  wait_chrome_change(snapshot,(unsigned)w,(unsigned)h,1200);
+  poll(NULL,0,150);
+  /* 測試瀏覽器映像的「複製圖片」位於「在新分頁開啟」與「另存圖片」之後。 */
+  const unsigned menu_keys[] = {0xff50,0xff54,0xff54,0xff0d};
+  for (size_t i = 0; i < sizeof menu_keys/sizeof *menu_keys; ++i) {
+    key_event(menu_keys[i],true);
+    key_event(menu_keys[i],false);
+  }
+  poll(NULL,0,250);
+  struct ControlRect import = browser_control(BROWSER_IMAGE,w,view);
+  browser_press(import.x+import.w/2,import.y+import.h/2,w,view);
+  deadline = monotonic_ms()+4000;
+  while (browser_image_importing() && monotonic_ms() < deadline) {
+    browser_poll();
+    poll(NULL,0,20);
+  }
+  const char *imported = clipboard_image(NULL);
+  assert(imported && !strncmp(imported,sample_png,32)); /* PNG 標頭、寬度與高度。 */
+  puts("Google Chrome 可貼入系統 PNG，並可從「複製圖片」匯回桌面。");
+  assert(!unlink(path));
+  free(snapshot);
+}
+
+static void check_real_chrome(const char *session_path,bool images_enabled) {
   int pair[2];
+  int images[2] = {-1,-1};
   assert(!socketpair(AF_UNIX,SOCK_STREAM,0,pair));
+  if (images_enabled) assert(!socketpair(AF_UNIX,SOCK_STREAM,0,images));
   pid_t session_pid = fork();
   assert(session_pid >= 0);
   if (!session_pid) {
     close(pair[0]);
     if (dup2(pair[1],0) < 0 || dup2(pair[1],1) < 0) _exit(126);
     close(pair[1]);
+    if (images_enabled) {
+      close(images[0]);
+      if (!inherit_endpoint(images[1],BROWSER_IMAGE_FD) ||
+          setenv("AGENTICOS_CHROME_IMAGE_FD","7",1)) _exit(126);
+    }
     execl("/bin/bash","bash",session_path,(char *)NULL);
     _exit(127);
   }
   close(pair[1]);
+  if (images_enabled) {
+    close(images[1]);
+    browser_image_attach(images[0]);
+  }
   real_chrome = true;
   linkfd = pair[0];
   update_fd = eventfd(0,EFD_CLOEXEC|EFD_NONBLOCK);
@@ -719,6 +900,11 @@ static void check_real_chrome(const char *session_path) {
   assert(!strcmp(actual,phrase));
   puts("Google Chrome 網址列與 AgenticOS 剪貼簿的四語文字往返通過。");
   check_real_chrome_mouse();
+  if (images_enabled) {
+    browser_poll();
+    assert(browser_image_available());
+    check_chrome_png((int)width,(int)height);
+  }
   disconnect_display();
   kill(session_pid,SIGTERM);
   deadline = monotonic_ms()+3000;
@@ -736,9 +922,9 @@ static void check_real_chrome(const char *session_path) {
 
 int main(int argc,char **argv) {
   signal(SIGALRM, timed_out);
-  if (argc == 3 && !strcmp(argv[1],"--chrome")) {
+  if (argc == 3 && (!strcmp(argv[1],"--chrome") || !strcmp(argv[1],"--chrome-image"))) {
     alarm(60);
-    check_real_chrome(argv[2]);
+    check_real_chrome(argv[2],!strcmp(argv[1],"--chrome-image"));
     return 0;
   }
   assert(argc == 1);
@@ -810,6 +996,7 @@ int main(int argc,char **argv) {
   check_hidden_updates();
   check_damage_updates();
   check_clipboard();
+  check_image_clipboard();
   struct ControlRect legacy_download = browser_control(BROWSER_DOWNLOADS,336,270);
   assert(!browser_press(legacy_download.x+20,legacy_download.y+17,336,270));
   const uint8_t download_keys[] = {4,1,0,0,0,0,0xff,0xe3, 4,1,0,0,0,0,0,'j',

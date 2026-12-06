@@ -116,6 +116,10 @@ if [ "${AGENTICOS_CHROME_DOWNLOAD_FD:-}" = 6 ] && [ -e /proc/self/fd/6 ] &&
    [ -f "$base/download-export-v1" ]; then
     set -- "$@" -chardev socket,id=downloads,fd=6 -device virtserialport,chardev=downloads,name=agenticos.browser.downloads
 fi
+if [ "${AGENTICOS_CHROME_IMAGE_FD:-}" = 7 ] && [ -e /proc/self/fd/7 ] &&
+   [ -f "$base/clipboard-image-v1" ]; then
+    set -- "$@" -chardev socket,id=clipimage,fd=7 -device virtserialport,chardev=clipimage,name=agenticos.browser.clipboard
+fi
 if [ -z "$shared" ]; then exec "$@"; fi
 # 即使 QEMU 關閉額外的檔案描述符，啟動器也保留共用設定檔鎖直到客體退出。
 exec 4<&0

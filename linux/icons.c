@@ -226,6 +226,11 @@ static void raster(Pen p, enum Icon id, int val) {
     PATH(3,14,6,5,18,5,21,14,21,19,3,19,3,14,21,14);
     PATH(15,17,18,17);
     break;
+  case IC_IMAGE:
+    box(p,3,5,18,14);
+    oval(p,8,9,1.2f,1.2f);
+    PATH(4,16,9,12,12,15,16,10,20,14);
+    break;
   case IC_EJECT:
     PATH(5,14,12,5,19,14,5,14); PATH(5,19,19,19);
     break;

@@ -541,6 +541,8 @@ VirtualBox 透過 Linux 的 `vboxguest` 驅動交換 UTF-8 文字及點陣圖片
 
 Chrome 與原生工具視窗可用 Ctrl+C、Ctrl+V 互相複製純文字，也能點 Chrome 底部的複製與貼上圖示。系統會在使用者發出貼上指令時，透過 Chrome 的本機顯示通道提供這次要貼上的文字。Chrome 完成複製後，文字進入系統剪貼簿，可貼到對話、文字編輯器和終端機。文字支援四種系統語言，沿用 16 KiB 的容量限制。[RFB 剪貼簿協定](https://github.com/rfbproto/rfbproto/blob/master/rfbproto.rst#extended-clipboard-pseudo-encoding)
 
+使用支援圖片剪貼簿的 Chrome 套件時，從小畫家或截圖工具複製圖片後，可按 Ctrl+V 或點 Chrome 的貼上圖示，把圖片貼到可接收圖片的網頁欄位。若要把網頁圖片帶回桌面，先在 Chrome 選「複製圖片」，再點底部的圖片圖示匯入系統剪貼簿。匯入後可貼到小畫家或檔案管理員。圖片使用 PNG，上限約 3 MiB。系統只在操作時傳輸圖片，螢幕鎖定、操作取消或剪貼簿更新時會捨棄過期的結果。[X11 選取資料與分段傳輸](https://xorg.freedesktop.org/archive/X11R7.6/doc/xorg-docs/specs/ICCCM/icccm.html#INCR_Properties)
+
 使用支援匯入的 Chrome 套件時，點視窗底部的資料夾圖示，可把預設下載資料夾內已完成的檔案匯入桌面帳號的 `~/Downloads/Chrome`，並在檔案管理員開啟。匯入時會顯示等待動畫。同名檔案會加上編號，已匯入的版本可以重複辨識。Chrome 的原始下載可繼續從 Ctrl+J 管理。使用較早的瀏覽器套件時，底部圖示會開啟 Chrome 的下載頁。
 
 支援上傳準備的 Chrome 套件會在底部顯示向上箭頭。點選後由系統檔案選擇器選取一或多個檔案，系統將副本放在 Chrome 私有的 `Uploads` 資料夾。開啟網頁的上傳欄位時，可從 Chrome 家目錄內的 `Uploads` 選取檔案，再由使用者送出。傳輸沿用 Chrome 的本機通道，檔案只在選取確認後開始複製。同名檔案會自動加編號。

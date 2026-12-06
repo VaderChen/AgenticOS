@@ -11,6 +11,7 @@
 #include "audio-control.h"
 #include "activity.h"
 #include "browser/client.h"
+#include "browser/image-clipboard.h"
 #include <glob.h>
 #include "graphics/client.h"
 #include "graphics/damage.h"
@@ -201,7 +202,7 @@ static void idle(void) {
   clock_timer_poll(clock_visible);
   int webview_fd = desktop_active ? webview_descriptor() : -1;
   enum { INPUT_WATCH = 2, GRAPHICS = 6, SCREENSHOT = 10,
-         OPENER = 16, BASE_WAITERS = OPENER + DESKTOP_OPEN_FDS };
+         OPENER = 17, BASE_WAITERS = OPENER + DESKTOP_OPEN_FDS };
   struct pollfd waiters[BASE_WAITERS + TERMINAL_POLL_FDS + sizeof inputs / sizeof inputs[0]] = {
       {STDIN_FILENO, POLLIN, 0}, {webview_fd, webview_events(), 0},
       {input_watch, POLLIN, 0},
@@ -213,7 +214,8 @@ static void idle(void) {
       {screenshot_fd(), screenshot_events(), 0}, {video_view_fd(), POLLIN, 0}, {file_picker_fd(), POLLIN, 0},
       {text_editor_fd(), text_editor_events(), 0},
       {app_document_fd(), app_document_events(), 0},
-      {media_view_fd(), media_view_events(), 0}};
+      {media_view_fd(), media_view_events(), 0},
+      {desktop_active ? browser_image_fd() : -1, browser_image_events(), 0}};
   desktop_open_waiters(waiters+OPENER);
   size_t first_input = BASE_WAITERS+terminal_waiters(waiters+BASE_WAITERS);
   for (unsigned i = 0; i < input_count; i++)

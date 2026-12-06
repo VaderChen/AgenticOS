@@ -54,9 +54,11 @@ if [ "${1:-}" = --mounted ]; then
         set -- --bind "$profile" /tmp/browser \
             --ro-bind "$runtime/resolv.conf" /run/resolv.conf \
             --setenv HOME /tmp/browser -- /usr/bin/dbus-run-session -- "$engine"
+        if [ -d "$runtime/commands" ]; then
+            set -- --ro-bind "$runtime/commands" /run/agenticos-browser "$@"
+        fi
         if [ -p "$runtime/commands/open" ]; then
-            set -- --ro-bind "$runtime/commands" /run/agenticos-browser \
-                --setenv AGENTICOS_CHROME_OPEN_PIPE 1 "$@"
+            set -- --setenv AGENTICOS_CHROME_OPEN_PIPE 1 "$@"
         fi
     else
         set -- --unshare-net --perms 0700 --dir /tmp/webprofile \
@@ -111,7 +113,7 @@ fi
 
 umask 077
 runtime=$(mktemp -d /tmp/agenticos-native-browser.XXXXXX) || exit 125
-network='' commands='' downloads=''
+network='' commands='' downloads='' image_relay=''
 cleanup() {
     if [ -n "$network" ]; then
         kill "$network" 2>/dev/null || :
@@ -125,6 +127,11 @@ cleanup() {
     if [ -n "$downloads" ]; then
         kill "$downloads" 2>/dev/null || :
         wait "$downloads" 2>/dev/null || :
+    fi
+    if [ -n "$image_relay" ]; then
+        kill "$image_relay" 2>/dev/null || :
+        wait "$image_relay" 2>/dev/null || :
+        rm -f "$runtime/commands/clipboard"
     fi
     rm -f "$runtime/started" "$runtime/fuse.log" "$runtime/netns" \
         "$runtime/network" "$runtime/slirp.log" "$runtime/resolv.conf"
@@ -140,8 +147,14 @@ if [ "$mode" = chrome ]; then
     if [ "${AGENTICOS_CHROME_OPEN_FD:-}" = 5 ] && [ -e /proc/self/fd/5 ]; then
         mkdir "$runtime/commands"
         mkfifo "$runtime/commands/open"
-        cat <&5 5<&- 6<&- > "$runtime/commands/open" & commands=$!
+        cat <&5 5<&- 6<&- 7<&- > "$runtime/commands/open" & commands=$!
         exec 5<&-
+    fi
+    if [ "${AGENTICOS_CHROME_IMAGE_FD:-}" = 7 ] && [ -e /proc/self/fd/7 ] && command -v socat >/dev/null; then
+        mkdir -p "$runtime/commands"
+        socat FD:7 "UNIX-LISTEN:$runtime/commands/clipboard,mode=0600" </dev/null >&2 6<&- & image_relay=$!
+        wait_ready 10 "$image_relay" test -S "$runtime/commands/clipboard" || :
+        exec 7<&-
     fi
 else
     profile=''
@@ -149,7 +162,7 @@ else
 fi
 exec 4<&0
 setpriv --no-new-privs unshare --map-root-user --mount-proc --pid --fork --kill-child "$@" \
-    "$0" --mounted "$mode" "$image" "$runtime" "$profile" <&4 4<&- 6<&- &
+    "$0" --mounted "$mode" "$image" "$runtime" "$profile" <&4 4<&- 6<&- 7<&- &
 child=$!
 trap 'kill "$child" 2>/dev/null || :; wait "$child" 2>/dev/null || :; exit 1' HUP INT TERM
 if [ "$mode" = chrome ]; then
@@ -165,12 +178,12 @@ if [ "$mode" = chrome ]; then
     fi
     # 保留客體原有的 10.0.2.2 與 DNS 閘道配置，瀏覽器只接觸本次的網路命名空間。
     "$@" --configure --mtu=1500 --enable-sandbox --enable-seccomp --ready-fd=3 "$child" tap0 \
-        3> "$runtime/network" </dev/null > "$runtime/slirp.log" 2>&1 4<&- 6<&- &
+        3> "$runtime/network" </dev/null > "$runtime/slirp.log" 2>&1 4<&- 6<&- 7<&- &
     network=$!
     # 沙箱完成後才接管。同一個連線也能交給客體啟動的回退路徑。
     if [ "${AGENTICOS_CHROME_DOWNLOAD_FD:-}" = 6 ] && [ -e /proc/self/fd/6 ] &&
        wait_ready 200 "$child" test -s "$runtime/started"; then
-        /usr/local/libexec/agenticos-chrome-downloads serve "$profile/Downloads" "$profile/Uploads" <&6 >&6 6>&- 4<&- &
+        /usr/local/libexec/agenticos-chrome-downloads serve "$profile/Downloads" "$profile/Uploads" <&6 >&6 6>&- 4<&- 7<&- &
         downloads=$!
         exec 6<&-
     fi
