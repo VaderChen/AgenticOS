@@ -29,7 +29,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 0' HUP INT TERM
 start_display() {
-    Xtigervnc "$DISPLAY" -geometry 960x520 -depth 24 -s 0 -nolisten tcp -auth "$XAUTHORITY" -rfbport -1 -rfbunixpath "$runtime/rfb" -rfbunixmode 0600 -SecurityTypes None "$@" 5<&- >&2 &
+    Xtigervnc "$DISPLAY" -geometry 960x520 -depth 24 -s 0 -nolisten tcp -auth "$XAUTHORITY" -rfbport -1 -rfbunixpath "$runtime/rfb" -rfbunixmode 0600 -SecurityTypes None -SendPrimary=0 -SetPrimary=0 "$@" 5<&- >&2 &
     server=$!
     local i=0
     until [ -S "$runtime/rfb" ]; do

@@ -1,10 +1,12 @@
 #define _GNU_SOURCE
 #include "client.h"
+#include "clipboard-wire.h"
 #include "../graphics/damage.h"
 #include "../graphics/pixels.h"
 #include "../collection.h"
 #include "../keyboard.h"
 #include "../icons.h"
+#include "../power.h"
 #include "../surface.h"
 #include "../webview/client.h"
 #include "../windows.h"
@@ -27,7 +29,7 @@
 #include <time.h>
 #include <unistd.h>
 
-/* 私有 RFB 3.8 連線，僅接受已啟動之本機程序在 socketpair 傳回的原色矩形。 */
+/* 私有 RFB 3.8 連線，僅在本機程序的 socketpair 上交換畫面、輸入和剪貼簿。 */
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t reader, writer;
 static int linkfd = -1;
@@ -43,6 +45,15 @@ static bool closing, reopen;
 static bool joined = true, writer_running, failed, changed, shift;
 static bool first_content;
 static bool refresh_visible, refresh_inflight, refresh_incremental;
+/* 接收執行緒只傳送已授權的資料，桌面執行緒負責讀寫系統剪貼簿。 */
+static struct {
+  bool enabled, announced;
+  uint64_t gesture, requested, copy_until, revision, offer_until;
+  uint8_t *offer;
+  size_t offer_bytes;
+  char *received;
+} shared_clipboard;
+enum { RFB_CLIPBOARD_TIMEOUT_MS = 3000 };
 static unsigned width, height;
 static uint32_t *pixels;
 static struct DamageRegions frame_damage;
@@ -200,7 +211,7 @@ static bool send_to_guest(const void *buf, size_t n) {
   }
   return true;
 }
-enum { RFB_MESSAGE_MAX = 64 };
+enum { RFB_MESSAGE_MAX = RFB_CLIPBOARD_WIRE_MAX };
 /* 由同一個工作執行緒送出畫面請求和輸入。客體暫停讀取時，桌面也能立刻處理其他操作。 */
 static bool send_message(const void *buf, size_t n) {
   if (outgoing[0] < 0 || !n || n > RFB_MESSAGE_MAX)
@@ -233,7 +244,11 @@ static void *transmit(void *unused) {
     ssize_t size = recv(outgoing[1], message, sizeof message, 0);
     if (size < 0 && errno == EINTR)
       continue;
-    if (size <= 0 || !send_to_guest(message, (size_t)size))
+    if (size <= 0)
+      break;
+    bool sent = send_to_guest(message,(size_t)size);
+    if (message[0] == 6) explicit_bzero(message,(size_t)size);
+    if (!sent)
       break;
   }
   shutdown(linkfd, SHUT_RDWR);
@@ -255,6 +270,93 @@ static bool skip(unsigned n) {
       return false;
     n -= part;
   }
+  return true;
+}
+static void clear_clipboard_offer(void) {
+  if (shared_clipboard.offer) {
+    explicit_bzero(shared_clipboard.offer,shared_clipboard.offer_bytes);
+    free(shared_clipboard.offer);
+    shared_clipboard.offer = NULL;
+  }
+  shared_clipboard.offer_bytes = shared_clipboard.offer_until = 0;
+}
+static void clear_clipboard_receive(void) {
+  if (!shared_clipboard.received) return;
+  explicit_bzero(shared_clipboard.received,strlen(shared_clipboard.received));
+  free(shared_clipboard.received);
+  shared_clipboard.received = NULL;
+}
+static void cancel_clipboard_transfer(void) {
+  clear_clipboard_offer();
+  clear_clipboard_receive();
+  shared_clipboard.requested = shared_clipboard.copy_until = 0;
+  shared_clipboard.announced = false;
+}
+static bool clipboard_message(unsigned action) {
+  uint8_t message[RFB_CLIPBOARD_HEADER];
+  rfb_clipboard_header(message,6,action|RFB_CLIPBOARD_UTF8,0);
+  return send_message(message,sizeof message);
+}
+static void request_browser_clipboard(uint64_t now) {
+  if (shared_clipboard.enabled && shared_clipboard.announced && !shared_clipboard.requested &&
+      now < shared_clipboard.copy_until && clipboard_message(RFB_CLIPBOARD_REQUEST)) {
+    shared_clipboard.requested = shared_clipboard.gesture;
+    shared_clipboard.announced = false;
+  }
+}
+static bool read_clipboard(void) {
+  uint8_t header[7], flags_bytes[4];
+  if (!readall(header,sizeof header)) return false;
+  unsigned size = be32(header+3);
+  if (!(size & 0x80000000u)) return skip(size);
+  size = 0u-size;
+  if (size < 4 || size > RFB_CLIPBOARD_WIRE_MAX) return skip(size);
+  if (!readall(flags_bytes,sizeof flags_bytes)) return false;
+  size -= 4;
+  unsigned flags = be32(flags_bytes), formats = flags & 0xffff, action = flags & 0xff000000u;
+  if (action == RFB_CLIPBOARD_PROVIDE && formats == RFB_CLIPBOARD_UTF8) {
+    uint8_t data[RFB_CLIPBOARD_WIRE_MAX];
+    if (!readall(data,size)) return false;
+    pthread_mutex_lock(&lock);
+    uint64_t now = monotonic_ms();
+    if (shared_clipboard.requested && shared_clipboard.requested == shared_clipboard.gesture &&
+        now < shared_clipboard.copy_until) {
+      char text[CLIPBOARD_CAPACITY];
+      if (rfb_clipboard_decode(data,size,text)) {
+        shared_clipboard.received = strdup(text);
+        shared_clipboard.copy_until = 0;
+        notify_display();
+      }
+      explicit_bzero(text,sizeof text);
+    }
+    shared_clipboard.requested = 0;
+    request_browser_clipboard(now);
+    pthread_mutex_unlock(&lock);
+    explicit_bzero(data,size);
+    return true;
+  }
+  if (!skip(size)) return false;
+  pthread_mutex_lock(&lock);
+  uint64_t now = monotonic_ms();
+  if ((action & RFB_CLIPBOARD_CAPS) && size == (unsigned)__builtin_popcount(formats)*4) {
+    unsigned required = RFB_CLIPBOARD_ACTIONS|RFB_CLIPBOARD_UTF8;
+    shared_clipboard.enabled = (flags & required) == required;
+    if (shared_clipboard.enabled) {
+      uint8_t caps[RFB_CLIPBOARD_HEADER+4] = {0};
+      rfb_clipboard_header(caps,6,RFB_CLIPBOARD_CAPS|required,4);
+      send_message(caps,sizeof caps);
+    }
+  } else if (!size && shared_clipboard.enabled && (formats & RFB_CLIPBOARD_UTF8)) {
+    if (action == RFB_CLIPBOARD_REQUEST && shared_clipboard.offer) {
+      if (now < shared_clipboard.offer_until)
+        send_message(shared_clipboard.offer,shared_clipboard.offer_bytes);
+      clear_clipboard_offer();
+    } else if (action == RFB_CLIPBOARD_NOTIFY && now < shared_clipboard.copy_until) {
+      shared_clipboard.announced = true;
+      request_browser_clipboard(now);
+    }
+  }
+  pthread_mutex_unlock(&lock);
   return true;
 }
 static bool span_differs(const uint32_t *a, const uint32_t *b, unsigned count) {
@@ -346,8 +448,8 @@ static bool session(void) {
   unsigned char format[20] = {0, 0,   0, 0,   32, 24, 0, 1, 0, 255,
                               0, 255, 0, 255, 16, 8,  0, 0, 0, 0};
   /* TigerVNC 可用 RRE 表示純色區域，複雜圖樣仍優先使用 Hextile。 */
-  unsigned char enc[] = {2, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0, 5,
-                         0, 0, 0, 2, 0, 0, 0, 0};
+  unsigned char enc[] = {2, 0, 0, 5, 0, 0, 0, 1, 0, 0, 0, 5,
+                         0, 0, 0, 2, 0, 0, 0, 0, 0xc0, 0xa1, 0xe5, 0xce};
   if (!send_message(format, sizeof format) || !send_message(enc, sizeof enc))
     return false;
   uint32_t *display = calloc((size_t)w * h, sizeof *display);
@@ -372,7 +474,7 @@ static bool session(void) {
     if (b[0] == 2)
       continue;
     if (b[0] == 3) {
-      if (!readall(b, 7) || !skip(be32(b + 3)))
+      if (!read_clipboard())
         break;
       continue;
     }
@@ -495,6 +597,8 @@ static void *receive(void *unused) {
   shutdown(outgoing[0], SHUT_RDWR);
   shutdown(linkfd, SHUT_RDWR);
   pthread_mutex_lock(&lock);
+  cancel_clipboard_transfer();
+  shared_clipboard.enabled = false;
   failed = true;
   notify_display();
   pthread_mutex_unlock(&lock);
@@ -546,6 +650,8 @@ static void disconnect_display(void) {
   frame_damage.count = 0;
   first_content = false;
   refresh_visible = refresh_inflight = refresh_incremental = false;
+  cancel_clipboard_transfer();
+  shared_clipboard.enabled = false;
   shift = false;
   failed = changed = false;
 }
@@ -569,6 +675,7 @@ void browser_close(void) {
   closing = true;
   close_time = hal.millis();
   pthread_mutex_lock(&lock);
+  cancel_clipboard_transfer();
   refresh_visible = false;
   bool ready = first_content && !failed;
   pthread_mutex_unlock(&lock);
@@ -696,6 +803,7 @@ static void send_urls(void) {
 void browser_screen_changed(bool awake) {
   bool visible = awake && window_content_visible(WIN_BROWSER);
   pthread_mutex_lock(&lock);
+  if (!awake) cancel_clipboard_transfer();
   refresh_visible = visible && !closing;
   request_frame();
   pthread_mutex_unlock(&lock);
@@ -721,8 +829,16 @@ void browser_poll(void) {
       }
     }
   }
-  bool visible = linux_screen_awake() && window_content_visible(WIN_BROWSER);
+  bool active = linux_screen_awake() && !screen_guard_active() && !closing;
+  bool visible = active && window_content_visible(WIN_BROWSER);
   pthread_mutex_lock(&lock);
+  if (!active) cancel_clipboard_transfer();
+  uint64_t now = monotonic_ms();
+  if (shared_clipboard.offer && now >= shared_clipboard.offer_until)
+    clear_clipboard_offer();
+  char *copied = shared_clipboard.received;
+  uint64_t revision = shared_clipboard.revision;
+  shared_clipboard.received = NULL;
   refresh_visible = visible && !closing;
   request_frame();
   /* 隱藏時保留一個通知。重新顯示時，即使客體沒有再送資料也能取得最新畫面。 */
@@ -739,13 +855,20 @@ void browser_poll(void) {
     frame_damage.count = 0;
   }
   pthread_mutex_unlock(&lock);
+  if (copied) {
+    if (revision == clipboard_files.revision) clipboard_copy(copied);
+    explicit_bzero(copied,strlen(copied));
+    free(copied);
+  }
   if (url_ready) send_urls();
   if (repaint)
     desktop_invalidate();
 }
-enum BrowserAction { BROWSER_BACK, BROWSER_REFRESH, BROWSER_ADDRESS, BROWSER_KEYBOARD, BROWSER_ACTIONS };
+enum BrowserAction {
+  BROWSER_BACK, BROWSER_REFRESH, BROWSER_ADDRESS, BROWSER_COPY, BROWSER_PASTE, BROWSER_KEYBOARD, BROWSER_ACTIONS
+};
 static struct ControlRect browser_control(enum BrowserAction action,int w,int h) {
-  const int offsets[] = {5,55,110,w-58};
+  const int offsets[] = {5,55,105,155,205,w-58};
   return (struct ControlRect){offsets[action],h-36,40,34};
 }
 void browser_draw(int w, int h) {
@@ -764,8 +887,9 @@ void browser_draw(int w, int h) {
   pthread_mutex_unlock(&lock);
   rect(0, h - 38, w, 38, 0xe9edf2);
   bool keyboard = keyboard_visible();
-  const enum Icon icons[] = {IC_BACK,IC_RELOAD,IC_GLOBE,IC_KEYBOARD};
+  const enum Icon icons[] = {IC_BACK,IC_RELOAD,IC_GLOBE,IC_COPY,IC_PASTE,IC_KEYBOARD};
   const unsigned titles[] = {T_back,T_hardware_refresh,T_hint_address,
+                             T_clipboard_copy,T_clipboard_paste,
                              keyboard ? T_hint_hide_keyboard : T_show_keyboard};
   for (enum BrowserAction action = BROWSER_BACK; action < BROWSER_ACTIONS; ++action)
     control_icon_action(browser_control(action,w,h),icons[action],titles[action],
@@ -779,6 +903,45 @@ static void key_event(unsigned key, bool down) {
     return;
   unsigned char b[8] = {4, down, 0, 0, key >> 24, key >> 16, key >> 8, key};
   send_message(b, sizeof b);
+}
+void browser_clipboard_shortcut(bool paste,bool ctrl) {
+  if (closing) return;
+  uint64_t now = monotonic_ms();
+  pthread_mutex_lock(&lock);
+  bool shared = shared_clipboard.enabled && !failed;
+  if (shared && !paste) {
+    if (now >= shared_clipboard.copy_until) shared_clipboard.requested = 0;
+    clear_clipboard_receive();
+    clear_clipboard_offer();
+    if (!++shared_clipboard.gesture) ++shared_clipboard.gesture;
+    shared_clipboard.copy_until = now+RFB_CLIPBOARD_TIMEOUT_MS;
+    shared_clipboard.revision = clipboard_files.revision;
+    shared_clipboard.announced = false;
+  }
+  pthread_mutex_unlock(&lock);
+  if (shared && paste) {
+    char text[CLIPBOARD_CAPACITY];
+    if (clipboard_paste(text)) {
+      uint8_t *message = malloc(RFB_CLIPBOARD_WIRE_MAX);
+      size_t bytes = message ? rfb_clipboard_encode(message,text) : 0;
+      pthread_mutex_lock(&lock);
+      clear_clipboard_offer();
+      if (bytes && shared_clipboard.enabled && clipboard_message(RFB_CLIPBOARD_NOTIFY)) {
+        shared_clipboard.offer = message;
+        shared_clipboard.offer_bytes = bytes;
+        shared_clipboard.offer_until = monotonic_ms()+RFB_CLIPBOARD_TIMEOUT_MS;
+        message = NULL;
+      }
+      pthread_mutex_unlock(&lock);
+      if (message) explicit_bzero(message,bytes);
+      free(message);
+    }
+    explicit_bzero(text,sizeof text);
+  }
+  if (!ctrl) key_event(0xffe3,true);
+  key_event(paste ? 'v' : 'c',true);
+  key_event(paste ? 'v' : 'c',false);
+  if (!ctrl) key_event(0xffe3,false);
 }
 void browser_enter(void) {
   key_event(0xff0d, true);
@@ -799,8 +962,12 @@ bool browser_tap(int x, int y, int w, int h) {
   if (y >= h - 38) {
     if (control_contains(browser_control(BROWSER_KEYBOARD,w,h),x,y)) return true;
     const unsigned mods[] = {0xffe9,0,0xffe3}, keys[] = {0xff51,0xffc2,'l'};
-    for (enum BrowserAction action = BROWSER_BACK; action < BROWSER_KEYBOARD; ++action) {
+    for (enum BrowserAction action = BROWSER_BACK; action < BROWSER_ACTIONS; ++action) {
       if (!control_contains(browser_control(action,w,h),x,y)) continue;
+      if (action == BROWSER_COPY || action == BROWSER_PASTE) {
+        browser_clipboard_shortcut(action == BROWSER_PASTE,false);
+        break;
+      }
       if (mods[action]) key_event(mods[action],true);
       key_event(keys[action],true);
       key_event(keys[action],false);

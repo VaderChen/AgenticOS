@@ -2811,7 +2811,13 @@ bool linux_surface_key(unsigned key, bool down) {
   if (window_focus() == WIN_BLUETOOTH && (!bluetooth_input || key == KEY_ESCAPE))
     return bluetooth_key(key, down);
   if(window_focus()==WIN_VAULT)return vault_view_key(key,down);
-  if(window_focus()==WIN_BROWSER)return browser_key(key,down);
+  if (window_focus() == WIN_BROWSER) {
+    if ((ctrl || command) && !shift && !alt && (key == KEY_COPY || key == KEY_PASTE)) {
+      if (down) browser_clipboard_shortcut(key == KEY_PASTE,ctrl);
+      return true;
+    }
+    return browser_key(key,down);
+  }
   if (window_focus() == WIN_PLANS && plan_editor() && down && (key == KEY_ENTER || key == KEY_KP_ENTER)) {
     if (!desktop_commit_input()) { plan_submit(); keyboard_hide(); }
     return true;

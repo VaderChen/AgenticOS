@@ -24,14 +24,18 @@ const Hardware hal = {0};
 void webview_defer_prewarm(bool defer) { (void)defer; }
 static bool visible = true;
 static bool screen_awake = true;
+static bool locked;
+static bool real_chrome;
 static unsigned redraws;
 static bool retain_frame;
 static struct DamageRegions refreshed;
 bool window_content_visible(enum WinId id) { assert(id == WIN_BROWSER); return visible; }
 bool linux_screen_awake(void) { return screen_awake; }
+bool screen_guard_active(void) { return locked; }
 void desktop_invalidate(void) { redraws++; }
 bool linux_refresh_browser_frame(const uint32_t *frame, unsigned w, unsigned h,
                                  const struct DamageRegions *damage) {
+  if (real_chrome) return false;
   assert(frame == pixels && w == W && h == H);
   refreshed = *damage;
   return retain_frame;
@@ -333,6 +337,93 @@ static void check_input_under_backpressure(void) {
   assert(memcmp(messages, expected_messages, sizeof messages) == 0);
 }
 
+static void clipboard_signal(unsigned action) {
+  uint8_t message[RFB_CLIPBOARD_HEADER];
+  rfb_clipboard_header(message,3,RFB_CLIPBOARD_UTF8|action,0);
+  put(message,sizeof message);
+}
+static void expect_clipboard_message(unsigned action) {
+  uint8_t response[RFB_CLIPBOARD_HEADER];
+  assert(recv(peer,response,sizeof response,MSG_WAITALL) == sizeof response);
+  assert(response[0] == 6 && be32(response+8) == (action|RFB_CLIPBOARD_UTF8));
+}
+static void expect_clipboard_text(const char *expected) {
+  char current[CLIPBOARD_CAPACITY];
+  assert(clipboard_paste(current) && !strcmp(current,expected));
+}
+static void receive_clipboard_text(const uint8_t *message,size_t bytes) {
+  struct pollfd ready = {update_fd,POLLIN,0};
+  put(message,bytes);
+  assert(poll(&ready,1,1500) == 1);
+  browser_poll();
+}
+static void check_clipboard(void) {
+  struct pollfd requests = {peer,POLLIN,0};
+  struct pollfd updates = {update_fd,POLLIN,0};
+  uint8_t caps[RFB_CLIPBOARD_HEADER+4] = {0};
+  unsigned features = RFB_CLIPBOARD_CAPS|RFB_CLIPBOARD_ACTIONS;
+  rfb_clipboard_header(caps,3,features|RFB_CLIPBOARD_UTF8,4);
+  put(caps,sizeof caps);
+  expect_clipboard_message(features);
+  take(4);
+
+  const char *phrase = "AgenticOS\n繁體中文\t日本語\n한국어";
+  uint8_t packet[RFB_CLIPBOARD_WIRE_MAX];
+  size_t bytes = rfb_clipboard_encode(packet,phrase);
+  assert(bytes);
+  packet[0] = 3;
+  clipboard_copy("請保留此文字");
+  clipboard_signal(RFB_CLIPBOARD_NOTIFY);
+  put(packet,bytes);
+  assert(poll(&requests,1,30) == 0 && poll(&updates,1,0) == 0);
+  expect_clipboard_text("請保留此文字");
+
+  struct ControlRect copy = browser_control(BROWSER_COPY,384,270);
+  assert(!browser_tap(copy.x+copy.w/2,copy.y+copy.h/2,384,270));
+  take(32); /* 由視窗工具列送出的 Ctrl+C。 */
+  clipboard_signal(RFB_CLIPBOARD_NOTIFY);
+  expect_clipboard_message(RFB_CLIPBOARD_REQUEST);
+  receive_clipboard_text(packet,bytes);
+  expect_clipboard_text(phrase);
+
+  browser_clipboard_shortcut(false,true);
+  take(16);
+  clipboard_signal(RFB_CLIPBOARD_NOTIFY);
+  expect_clipboard_message(RFB_CLIPBOARD_REQUEST);
+  clipboard_copy("較新的系統內容");
+  receive_clipboard_text(packet,bytes);
+  expect_clipboard_text("較新的系統內容");
+
+  browser_clipboard_shortcut(false,true);
+  take(16);
+  clipboard_signal(RFB_CLIPBOARD_NOTIFY);
+  expect_clipboard_message(RFB_CLIPBOARD_REQUEST);
+  locked = true;
+  receive_clipboard_text(packet,bytes);
+  locked = false;
+  browser_poll();
+  expect_clipboard_text("較新的系統內容");
+
+  clipboard_copy(phrase);
+  struct ControlRect paste = browser_control(BROWSER_PASTE,384,270);
+  assert(!browser_tap(paste.x+paste.w/2,paste.y+paste.h/2,384,270));
+  expect_clipboard_message(RFB_CLIPBOARD_NOTIFY);
+  take(32);
+  clipboard_signal(RFB_CLIPBOARD_REQUEST);
+  uint8_t response[RFB_CLIPBOARD_HEADER];
+  assert(recv(peer,response,sizeof response,MSG_WAITALL) == sizeof response);
+  assert(response[0] == 6 && be32(response+8) == (RFB_CLIPBOARD_PROVIDE|RFB_CLIPBOARD_UTF8));
+  unsigned size = 0u-be32(response+4)-4u;
+  assert(size && size <= sizeof packet && recv(peer,packet,size,MSG_WAITALL) == (ssize_t)size);
+  char decoded[CLIPBOARD_CAPACITY];
+  assert(rfb_clipboard_decode(packet,size,decoded) && !strcmp(decoded,phrase));
+  assert(!rfb_clipboard_decode(packet,size-1,decoded));
+  clipboard_signal(RFB_CLIPBOARD_REQUEST);
+  assert(poll(&requests,1,30) == 0);
+
+  puts("瀏覽器剪貼簿通過四語文字、換行、使用者授權、覆寫保護與鎖定測試。");
+}
+
 static void check_close_under_backpressure(void) {
   int pair[2];
   assert(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
@@ -346,8 +437,97 @@ static void check_close_under_backpressure(void) {
   close(pair[1]);
 }
 
-int main(void) {
+static void check_real_chrome(const char *session_path) {
+  int pair[2];
+  assert(!socketpair(AF_UNIX,SOCK_STREAM,0,pair));
+  pid_t session_pid = fork();
+  assert(session_pid >= 0);
+  if (!session_pid) {
+    close(pair[0]);
+    if (dup2(pair[1],0) < 0 || dup2(pair[1],1) < 0) _exit(126);
+    close(pair[1]);
+    execl("/bin/bash","bash",session_path,(char *)NULL);
+    _exit(127);
+  }
+  close(pair[1]);
+  real_chrome = true;
+  linkfd = pair[0];
+  update_fd = eventfd(0,EFD_CLOEXEC|EFD_NONBLOCK);
+  refresh_visible = true;
+  assert(update_fd >= 0 && start_transport());
+  uint64_t deadline = monotonic_ms()+45000;
+  bool ready = false;
+  do {
+    pthread_mutex_lock(&lock);
+    ready = first_content && shared_clipboard.enabled;
+    bool broken = failed;
+    pthread_mutex_unlock(&lock);
+    if (ready || broken) break;
+    poll(NULL,0,30);
+  } while (monotonic_ms() < deadline);
+  assert(ready);
+
+  const char *phrase = "AgenticOS 繁體中文 日本語 한국어";
+  clipboard_copy(phrase);
+  key_event(0xffe3,true);
+  key_event('l',true);
+  key_event('l',false);
+  key_event(0xffe3,false);
+  poll(NULL,0,150);
+  browser_clipboard_shortcut(true,false);
+
+  deadline = monotonic_ms()+2700;
+  bool transferred = false;
+  do {
+    pthread_mutex_lock(&lock);
+    transferred = shared_clipboard.offer == NULL;
+    pthread_mutex_unlock(&lock);
+    if (!transferred) poll(NULL,0,20);
+  } while (!transferred && monotonic_ms() < deadline);
+  assert(transferred);
+  /* X11 的選取請求和 Chrome 的貼上處理分別在不同事件迴圈。 */
+  poll(NULL,0,250);
+  clipboard_copy("請由 Chrome 複製新的文字");
+  key_event(0xffe3,true);
+  key_event('a',true);
+  key_event('a',false);
+  browser_clipboard_shortcut(false,true);
+  key_event(0xffe3,false);
+  char actual[CLIPBOARD_CAPACITY];
+  deadline = monotonic_ms()+2700;
+  do {
+    browser_poll();
+    assert(clipboard_paste(actual));
+    if (!strcmp(actual,phrase)) break;
+    poll(NULL,0,20);
+  } while (monotonic_ms() < deadline);
+  disconnect_display();
+  kill(session_pid,SIGTERM);
+  deadline = monotonic_ms()+3000;
+  pid_t reaped;
+  do {
+    reaped = waitpid(session_pid,NULL,WNOHANG);
+    if (!reaped) poll(NULL,0,20);
+  } while (!reaped && monotonic_ms() < deadline);
+  if (!reaped) {
+    kill(session_pid,SIGKILL);
+    reaped = waitpid(session_pid,NULL,0);
+  }
+  assert(reaped == session_pid);
+  if (strcmp(actual,phrase))
+    fprintf(stderr,"Chrome 剪貼簿往返未取得測試文字，收到 %zu 位元組\n",strlen(actual));
+  assert(!strcmp(actual,phrase));
+  puts("Google Chrome 網址列與 AgenticOS 剪貼簿的四語文字往返通過。");
+}
+
+int main(int argc,char **argv) {
   signal(SIGALRM, timed_out);
+  if (argc == 3 && !strcmp(argv[1],"--chrome")) {
+    alarm(60);
+    check_real_chrome(argv[2]);
+    return 0;
+  }
+  assert(argc == 1);
   alarm(15);
   int pair[2];
   assert(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
@@ -366,8 +546,9 @@ int main(void) {
   const uint8_t init[24] = {0, W, 0, H};
   put(init, sizeof init);
   take(12 + 1 + 1 + 20);
-  uint8_t enc[20];
-  const uint8_t expected_enc[] = {2, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0, 2, 0, 0, 0, 0};
+  const uint8_t expected_enc[] = {2, 0, 0, 5, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0, 2, 0, 0, 0, 0,
+                                  0xc0, 0xa1, 0xe5, 0xce};
+  uint8_t enc[sizeof expected_enc];
   assert(recv(peer, enc, sizeof enc, MSG_WAITALL) == sizeof enc);
   assert(memcmp(enc, expected_enc, sizeof enc) == 0);
   struct pollfd requests = {.fd = peer, .events = POLLIN};
@@ -414,6 +595,7 @@ int main(void) {
   check_duplicate_updates();
   check_hidden_updates();
   check_damage_updates();
+  check_clipboard();
   check_input_under_backpressure();
 
   /* 零個子矩形的 RRE 更新只改動指定的區域。 */
