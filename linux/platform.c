@@ -99,6 +99,11 @@ static BlockDevice disk;
 static bool profile_frames;
 static unsigned splash_frames;
 static atomic_bool preparing;
+static struct {
+  char boot_id[37];
+  uint64_t launch, splash, desktop, vulkan;
+  enum DisplayFrame first_renderer;
+} startup;
 const uint32_t *linux_surface_edge_baseline(void) {
   unsigned w=angle%180?var.yres:var.xres, h=angle%180?var.xres:var.yres;
   if (force_present || !previous.screen || previous.width!=screen.width ||
@@ -122,6 +127,38 @@ uint64_t linux_retention_ms(void) {
   struct timespec t;
   if (clock_gettime(CLOCK_BOOTTIME, &t)) return now();
   return (uint64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+static void startup_begin(void) {
+  startup.launch = linux_retention_ms();
+  FILE *file = fopen("/proc/sys/kernel/random/boot_id","r");
+  if (!file) return;
+  char boot_id[38] = "";
+  if (fgets(boot_id,sizeof boot_id,file) && boot_id[36] == '\n') {
+    memcpy(startup.boot_id,boot_id,36);
+    startup.boot_id[36] = 0;
+  }
+  fclose(file);
+}
+static void startup_present(enum DisplayFrame renderer) {
+  if (!startup.boot_id[0] || (startup.desktop && (startup.vulkan || renderer != DISPLAY_VULKAN_FRAME)))
+    return;
+  uint64_t presented = linux_retention_ms();
+  if (!startup.desktop) {
+    startup.desktop = presented;
+    startup.first_renderer = renderer;
+  }
+  if (renderer == DISPLAY_VULKAN_FRAME) startup.vulkan = presented;
+  // 只記錄首幀與第一次 Vulkan 提交。讀者可在重新啟動時取用完整快照。
+  char temp[] = "/run/.agenticos-boot-timing.XXXXXX";
+  int fd = mkstemp(temp);
+  if (fd < 0) return;
+  bool written = dprintf(fd,"v1\t%s\t%llu\t%llu\t%llu\t%llu\t%u\t%s\n",startup.boot_id,
+                         (unsigned long long)startup.launch,(unsigned long long)startup.splash,
+                         (unsigned long long)startup.desktop,(unsigned long long)startup.vulkan,
+                         splash_frames,startup.first_renderer == DISPLAY_VULKAN_FRAME ? "vulkan" : "software") > 0 &&
+                 fchmod(fd,0644) == 0;
+  bool closed = close(fd) == 0;
+  if (!written || !closed || rename(temp,"/run/agenticos-boot-timing")) unlink(temp);
 }
 uint32_t linux_orb_seed(uint32_t fallback) {
   uint32_t seed;
@@ -990,8 +1027,10 @@ static void present_splash(void) {
   /* 有些線性 framebuffer 在寫入後立即顯示，沒有平移 ioctl。 */
   if (pan_panel(&splash_mode) < 0 && errno != ENOTTY && errno != EINVAL)
     return;
-  if (!splash_frames++)
+  if (!splash_frames++) {
+    if (startup.boot_id[0]) startup.splash = linux_retention_ms();
     fprintf(stderr, "boot_splash_start_ms=%llu\n", (unsigned long long)now());
+  }
 }
 /* GPU 與字型初始化期間繼續翻幀。交回主迴圈前先會合，面板始終只有一個寫入者。 */
 static void *animate_during_setup(void *unused) {
@@ -1366,12 +1405,15 @@ static void surface_frame(bool animation_only, const struct DamageRegions *sourc
   last_filter = filter;
   uint64_t pan_ms = profile_frames ? now() : 0;
   bool async_pan = commit_panel(gpu && !first && !waking);
-  record_display_frame((updates.count ? gpu : lens_gpu) ? DISPLAY_VULKAN_FRAME : DISPLAY_SOFTWARE_FRAME);
+  enum DisplayFrame presented = (updates.count ? gpu : lens_gpu) ? DISPLAY_VULKAN_FRAME : DISPLAY_SOFTWARE_FRAME;
+  record_display_frame(presented);
   uint64_t pan_submit_ms = profile_frames ? now() - pan_ms : 0;
   if(first || waking)light_panel();
+  uint64_t first_log_ms = first ? now() : 0;
+  startup_present(presented);
   if (first) {
     fprintf(stderr, "boot_splash_frames=%u\n", splash_frames);
-    fprintf(stderr, "desktop_first_present_ms=%llu\n", (unsigned long long)now());
+    fprintf(stderr, "desktop_first_present_ms=%llu\n", (unsigned long long)first_log_ms);
     first = false;
     webview_desktop_ready();
   }
@@ -1427,6 +1469,7 @@ bool linux_color_meter_sample(unsigned x,unsigned y,struct ColorSample *sample) 
 int main(int argc, char **argv) {
   if (argc != 2)
     return 2;
+  startup_begin();
   profile_frames = access("/run/agenticos-profile-frames", F_OK) == 0 ||
                    access("/etc/agenticos/profile-frames", F_OK) == 0;
   struct stat st;

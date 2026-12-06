@@ -42,6 +42,7 @@ const char *tr(unsigned id) {
   if (id == T_monitor_unavailable) return "Unavailable";
   if (id == T_kernel_log_permission) return "Permission denied";
   if (id == T_kernel_logs) return "Kernel logs";
+  if (id == T_boot_first) return "Boot to first desktop frame";
   return "";
 }
 int text_width(const char *text) { return (int)strlen(text)*8; }
@@ -454,6 +455,28 @@ static void verify_memory_metrics(void) {
   monitor_close();
 }
 
+static void verify_boot_timing(void) {
+  page = BOOT;
+  deliver("BEGIN\tboot");
+  deliver("R\t0\tboot_uptime\tUptime\t00:02:05\t");
+  deliver("R\t1\tboot_first\tFirst frame\t12.134\ts");
+  deliver("R\t2\tboot_renderer\tRenderer\tsoftware\t");
+  deliver("END");
+  assert(!querying && view_count() == 3 && reading_list(850,360).area.y == 55);
+  assert(!strcmp(reading_label(&view_rows()[1]),"Boot to first desktop frame"));
+  assert(!strcmp(view_rows()[2].value,"software"));
+  deliver("BEGIN");
+  deliver("R\t0\tcpu\tCPU\t25.0\t%");
+  deliver("END");
+  assert(!receiving && !querying && *error && view_count() == 3);
+  deliver("BEGIN\tboot");
+  deliver("R\t0\tboot_uptime\tUptime\t00:02:10\t");
+  deliver("END");
+  assert(!*error && view_count() == 1 && !strcmp(view_rows()[0].value,"00:02:10"));
+  monitor_close();
+  page = DEVICE;
+}
+
 int main(void) {
   verify_resource_stream();
   verify_location_stream();
@@ -584,5 +607,6 @@ int main(void) {
   verify_battery_health();
   verify_thermal_page();
   verify_memory_metrics();
+  verify_boot_timing();
   puts("活動監視器已逐筆顯示數值、合併更新，並完成錯誤與快照相容性測試。");
 }

@@ -759,6 +759,8 @@ Agent 可透過 `cli.host_name_search` 或 `cli.host_text_search` 搜尋指定�
 
 ### 活動監視器
 
+「活動監視器 → 開機診斷」顯示系統運作時間、核心清醒和休眠時間，以及本次 Linux 開機內最近一次成功呈現桌面的啟動時間。桌面里程碑包含程序進入、開機動畫、首次桌面畫格及首次 Vulkan 畫格提交。開機至桌面首幀從 Linux 核心時間起算，桌面程序至首幀從程序進入起算。頁面開啟時每五秒更新。終端機可執行 `agenticos-monitor boot-status --json`，Agent 可查詢 `cli.boot_status`。尚未記錄的桌面里程碑會留空。[Linux clock_gettime 手冊](https://www.man7.org/linux/man-pages/man2/clock_gettime.2.html)
+
 點「這台裝置」CPU 卡片右上角的圖示，或選左欄「邏輯 CPU」，可查看各核心的使用率條。點卡片或用方向鍵選取後按 Enter，可查看上線狀態、忙碌、閒置、I/O 等待和宿主占用比例。CPUFreq 有讀值時，詳情會分開顯示共用政策、調頻策略、驅動回報時脈、實測時脈及上下限。使用率約每秒更新，調頻政策約每五秒重讀，核心上線或離線時也會重查。視窗縮小、完全遮蔽、鎖定或熄屏時暫停。GUI 與 `agenticos-monitor cpu-activity --sample --json`、Agent 的 `cli.cpu_activity` 共用計數和換算方式。桌面可顯示最多 2,048 個邏輯 CPU，CLI 可依 `next_cursor` 續讀。[Linux CPU 核心計數](https://docs.kernel.org/filesystems/proc.html#miscellaneous-kernel-statistics-in-proc-stat) · [Linux CPUFreq 政策](https://docs.kernel.org/admin-guide/pm/cpufreq.html#policy-interface-in-sysfs)
 
 左欄「記憶體」每秒取樣，顯示已用與可用 RAM、檔案快取、共享記憶體、核心快取及交換空間。壓力圖使用 Linux PSI 的 10 秒平均值。「部分停等」是至少一項工作因記憶體停等的時間占比，「全體停等」是所有活躍工作同時停等的時間占比。兩張壓力圖共用縱軸。核心缺少 PSI 時顯示「—」。缺少 `MemAvailable` 的舊核心會將可用容量標為估計，沿用系統總覽的算法。縮小或關閉視窗時會暫停取樣。[macOS 活動監視器](https://support.apple.com/guide/activity-monitor/view-memory-usage-actmntr1004/mac) · [Linux /proc](https://docs.kernel.org/filesystems/proc.html) · [Linux PSI](https://docs.kernel.org/accounting/psi.html)

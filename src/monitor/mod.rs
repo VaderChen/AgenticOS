@@ -1,5 +1,7 @@
 //! 本機與明確登錄的管理控制器皆回傳相同的唯讀感測資料。
 #[cfg(target_os = "linux")]
+pub mod boot;
+#[cfg(target_os = "linux")]
 pub mod cgroups;
 #[cfg(target_os = "linux")]
 pub mod clock;

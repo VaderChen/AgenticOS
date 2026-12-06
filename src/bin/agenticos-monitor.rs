@@ -1411,6 +1411,17 @@ fn main_result() -> Result<()> {
         return Ok(());
     }
     #[cfg(target_os = "linux")]
+    if op == "boot-status" {
+        let json = args.get(1).is_some_and(|flag| flag == "--json");
+        ensure!(args.len() == 1 + usize::from(json), "用法：agenticos-monitor boot-status [--json]");
+        let status = monitor::boot::read()?;
+        if json {
+            println!("{}", serde_json::to_string(&status)?);
+            return Ok(());
+        }
+        return display(&status.metrics(), "");
+    }
+    #[cfg(target_os = "linux")]
     if op == "clock-status" {
         let json = args.get(1).is_some_and(|s| s == "--json");
         ensure!(
@@ -1614,7 +1625,7 @@ fn main_result() -> Result<()> {
             #[cfg(target_os = "linux")]
             println!("agenticos-monitor service-control start|stop|restart SERVICE");
             #[cfg(target_os = "linux")]
-            println!("agenticos-monitor memory-status [--json]\nagenticos-monitor read|watch local --memory --ui-events");
+            println!("agenticos-monitor memory-status [--json]\nagenticos-monitor boot-status [--json]\nagenticos-monitor read|watch local --memory|--boot --ui-events");
             return Ok(());
         }
         _ => bail!("未知指令，請使用 --help"),
@@ -1633,13 +1644,13 @@ fn main_result() -> Result<()> {
     let inventory = op == "inventory" || args.iter().any(|v| v == "--inventory");
     let pages: Vec<_> = args
         .iter()
-        .filter(|s| matches!(s.as_str(), "--processes" | "--disks" | "--network" | "--services" | "--memory"))
+        .filter(|s| matches!(s.as_str(), "--processes" | "--disks" | "--network" | "--services" | "--memory" | "--boot"))
         .collect();
     let page = pages.first().map(|s| s.as_str());
     ensure!(
         pages.len() <= 1
             && (page.is_none() || (name == "local" && !inventory && format == "--ui-events")),
-        "用法  agenticos-monitor read|watch local --processes|--disks|--network|--services|--memory --ui-events"
+        "用法  agenticos-monitor read|watch local --processes|--disks|--network|--services|--memory|--boot --ui-events"
     );
     ensure!(
         !inventory || name != "local",
@@ -1671,10 +1682,26 @@ fn main_result() -> Result<()> {
     loop {
         let streaming = format == "--ui-events";
         let rows = if streaming {
-            println!("{}", if page == Some("--memory") { "BEGIN\tmemory" } else { "BEGIN" });
+            println!("{}", match page {
+                Some("--memory") => "BEGIN\tmemory",
+                Some("--boot") => "BEGIN\tboot",
+                _ => "BEGIN",
+            });
             let mut callback = |index, row: &Metric| ui_metric(row, true, Some(index));
             if let Some(t) = &t {
                 t.visit(inventory, &mut callback)
+            } else if page == Some("--boot") {
+                #[cfg(target_os = "linux")]
+                {
+                    monitor::boot::read().map(|status| {
+                        for (index, row) in status.metrics().iter().enumerate() {
+                            callback(index, row);
+                        }
+                        Vec::new()
+                    }).map_err(anyhow::Error::from)
+                }
+                #[cfg(not(target_os = "linux"))]
+                bail!("開機診斷需要 Linux");
             } else if page == Some("--memory") {
                 #[cfg(target_os = "linux")]
                 {
@@ -1715,7 +1742,7 @@ fn main_result() -> Result<()> {
         if op != "watch" {
             return Ok(());
         }
-        std::thread::sleep(Duration::from_secs(if t.is_some() { 15 } else { 1 }));
+        std::thread::sleep(Duration::from_secs(if t.is_some() { 15 } else if page == Some("--boot") { 5 } else { 1 }));
     }
 }
 fn main() {

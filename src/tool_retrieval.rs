@@ -254,6 +254,7 @@ fn aliases(name: &str) -> &'static str {
             "路徑剩餘空間 路徑可用空間 指定路徑容量 路徑索引節點 一般使用者可用空間 保留區塊 可用檔案節點 statvfs unprivileged reserved blocks available inodes for path"
         }
         "system_load" => "平均負載 系統負載 load averages uptime",
+        "boot_status" => "開機耗時 開機多久 開機進桌面 開機至桌面 冷啟動速度 桌面啟動時間 桌面首幀 開機動畫時序 運作時間 核心清醒時間 休眠多久 boot time boot timing startup first frame bootstatus uptime suspend Vulkan 起動時間 가동 시간",
         "clock_status" => {
             "時鐘同步 校時狀態 網路校時 時鐘偏移 時間誤差 時鐘飄移 時鐘漂移 時鐘來源 系統時間不準 clock synchronization clock drift clock offset NTP time sync clocksource adjtimex sta_unsync time_error 時刻同期 시간동기화"
         }

@@ -448,6 +448,17 @@ plan_evidence_error	Evidence could not load.	無法載入證據。	記録を読�
 plan_copy_evidence_page	Copy page	複製本頁	このページをコピー	이 페이지 복사
 monitor	Activity Monitor	活動監視器	アクティビティモニタ	활동 모니터
 monitor_local	This device	這台裝置	このデバイス	이 기기
+boot_monitor	Startup & uptime	開機與運作時間	起動と稼働時間	시작 및 가동 시간
+boot_monitor_nav	Startup	開機診斷	起動診断	시작 진단
+boot_uptime	System uptime	系統運作時間	システム稼働時間	시스템 가동 시간
+boot_awake	Awake time	核心清醒時間	実稼働時間	활성 시간
+boot_suspended	Suspended time	核心休眠時間	スリープ時間	절전 시간
+boot_launch	Boot to desktop launch	開機至桌面程序	起動からデスクトップ起動	부팅부터 데스크톱 실행
+boot_splash	Launch to splash	桌面啟動至動畫	実行から起動画面	실행부터 시작 화면
+boot_first	Boot to first desktop frame	開機至桌面首幀	起動から最初のフレーム	부팅부터 첫 데스크톱 프레임
+boot_desktop	Launch to first desktop frame	桌面程序至首幀	実行から最初のフレーム	실행부터 첫 데스크톱 프레임
+boot_vulkan	Launch to first Vulkan frame	桌面啟動至 Vulkan 首幀	実行から最初の Vulkan フレーム	실행부터 첫 Vulkan 프레임
+boot_renderer	First-frame compositor	首幀合成器	最初のフレームの合成方式	첫 프레임 합성기
 monitor_sources	Sources	資料來源	データソース	데이터 원본
 monitor_add	Add controller	加入控制器	コントローラを追加	컨트롤러 추가
 monitor_name	Name	名稱	名前	이름

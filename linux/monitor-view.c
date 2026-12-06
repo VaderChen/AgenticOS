@@ -38,7 +38,7 @@ static int rows_capacity, batch_capacity, batch_total, total;
 static bool receiving, querying;
 static bool inventory, sampled_inventory, showing_detail;
 enum LocalPage { DEVICE, PROCESSES, DISKS, NETWORK, MEMORY, CPU_CORES, SERVICES, BATTERY, KERNEL_LOGS,
-                 THERMALS, GPU_DEVICES, LOCAL_PAGES, STORAGE = LOCAL_PAGES };
+                 THERMALS, GPU_DEVICES, BOOT, LOCAL_PAGES, STORAGE = LOCAL_PAGES };
 static enum LocalPage page, sampled_page;
 static bool page_paused, io_analyze_selected;
 static char io_detail[32];
@@ -83,10 +83,11 @@ static bool health_page(void) { return page == STORAGE || page == BATTERY || pag
 static bool io_page(void) { return page == DISKS || page == NETWORK || health_page(); }
 static const unsigned page_labels[LOCAL_PAGES] = {
   T_monitor_local, T_monitor_processes, T_monitor_disks, T_net_status, T_monitor_memory, T_cpu_cores, T_monitor_services,
-  T_battery_health, T_kernel_logs, T_thermal_title, T_gpu_devices
+  T_battery_health, T_kernel_logs, T_thermal_title, T_gpu_devices, T_boot_monitor_nav
 };
 static const enum Icon page_icons[LOCAL_PAGES] = {
-  IC_MONITOR, IC_USAGE, IC_DISK, IC_CABLE, IC_USAGE, IC_MONITOR, IC_SETTINGS, IC_BATTERY, IC_CONSOLE, IC_MONITOR, IC_DISPLAY
+  IC_MONITOR, IC_USAGE, IC_DISK, IC_CABLE, IC_USAGE, IC_MONITOR, IC_SETTINGS, IC_BATTERY, IC_CONSOLE,
+  IC_MONITOR, IC_DISPLAY, IC_TIME
 };
 static char sampled_source[40], last_sample[16], detail_time[16];
 static char sources[SOURCES][40], selected[40] = "local";
@@ -302,7 +303,7 @@ static bool start_reader(bool add) {
                    "--ui-events",
                    page == PROCESSES ? "--processes" : page == DISKS ? "--disks" :
                    page == NETWORK ? "--network" : page == MEMORY ? "--memory" :
-                   page == SERVICES ? "--services" : inventory ? "--inventory" : NULL,
+                   page == SERVICES ? "--services" : page == BOOT ? "--boot" : inventory ? "--inventory" : NULL,
                    NULL};
   char *create[] = {"agenticos-monitor", "add", "--form", NULL, NULL, NULL};
   if (ipmi && cipher3) {
@@ -568,14 +569,14 @@ static void receive_line(char *s) {
       snprintf(sources[nsrc++], sizeof sources[0], "%.36s", s + 2);
     return;
   }
-  if (page == MEMORY && !strcmp(s,"BEGIN")) {
+  if ((page == MEMORY || page == BOOT) && !strcmp(s,"BEGIN")) {
     stop_reader();
     receiving = false;
     snprintf(error,sizeof error,"%s",tr(T_monitor_unavailable));
     desktop_invalidate();
     return;
   }
-  if (!strcmp(s,page == MEMORY ? "BEGIN\tmemory" : "BEGIN")) {
+  if (!strcmp(s,page == MEMORY ? "BEGIN\tmemory" : page == BOOT ? "BEGIN\tboot" : "BEGIN")) {
     receiving=true;
     querying = true;
     pending = batch_total = 0;
@@ -614,7 +615,7 @@ static void receive_line(char *s) {
     if (!key || !name || !value || !rest)
       return;
     if ((page == SERVICES && (!receiving || strcmp(key,"service"))) ||
-        ((page == MEMORY || health_page()) && !receiving)) return;
+        ((page == MEMORY || page == BOOT || health_page()) && !receiving)) return;
     if (strcmp(selected, "local") && !inventory && strcmp(key, "sensor") &&
         strcmp(key, "notice"))
       return;
@@ -646,7 +647,7 @@ static void receive_line(char *s) {
     return;
   }
   if (!strcmp(s, "END")) {
-    if ((page == MEMORY || health_page()) && !receiving) return;
+    if ((page == MEMORY || page == BOOT || health_page()) && !receiving) return;
     if (page == MEMORY && (pending < 3 ||
         strcmp(batch[0].key,memory_chart_keys[0]) || strcmp(batch[1].key,memory_chart_keys[1]) ||
         strcmp(batch[2].key,memory_chart_keys[2]))) {
@@ -688,7 +689,7 @@ static void receive_line(char *s) {
       samples++;
   } else if (*s) {
     querying = false;
-    if (page == MEMORY || page == SERVICES || health_page()) receiving = false;
+    if (page == MEMORY || page == BOOT || page == SERVICES || health_page()) receiving = false;
     if (health_page()) health_query.done = true;
     const char *message = !strncmp(s, "ERR\t", 4) ? s + 4 : s;
     if (page == SERVICES && !strcmp(message,"service_manager_unavailable"))
@@ -702,8 +703,8 @@ int monitor_fd(void) { return stream; }
 void monitor_poll(void) {
   if (page != DEVICE && !form && window_get(WIN_MONITOR)->open) {
     if (window_get(WIN_MONITOR)->minimized ||
-        (live_device_page() && (!linux_screen_awake() || screen_guard_active() ||
-                                !window_content_visible(WIN_MONITOR)))) {
+        ((live_device_page() || page == BOOT) && (!linux_screen_awake() || screen_guard_active() ||
+                                                 !window_content_visible(WIN_MONITOR)))) {
       if (!page_paused) { stop_reader(); process_view_reset(); page_paused = true; }
       return;
     }
@@ -862,7 +863,8 @@ static struct ListView source_list(int h) {
 }
 static int monitor_row_height(void) { return strcmp(selected, "local") && !inventory ? 46 : ROW_H; }
 static int list_y(bool local) {
-  return (local ? 173 : 101) + (*error && view_count() ? 43 : 0);
+  int top = local ? (page == BOOT ? 55 : 173) : 101;
+  return top + (*error && view_count() ? 43 : 0);
 }
 static struct ListView reading_list(int right, int h) {
   int top = list_y(!strcmp(selected,"local"));
@@ -878,6 +880,9 @@ static const char *reading_label(const struct Row *row) {
     {"memory_shared",T_monitor_ram_shared}, {"memory_slab_reclaimable",T_monitor_ram_reclaimable},
     {"memory_slab_unreclaimable",T_monitor_ram_unreclaimable}, {"memory_swap_used",T_monitor_swap_used},
     {"memory_swap_total",T_monitor_swap_total},
+    {"boot_uptime",T_boot_uptime}, {"boot_awake",T_boot_awake}, {"boot_suspended",T_boot_suspended},
+    {"boot_launch",T_boot_launch}, {"boot_splash",T_boot_splash}, {"boot_first",T_boot_first},
+    {"boot_desktop",T_boot_desktop}, {"boot_vulkan",T_boot_vulkan}, {"boot_renderer",T_boot_renderer},
   };
   for (size_t i = 0; i < sizeof labels / sizeof *labels; ++i)
     if (!strcmp(row->key,labels[i].key)) return tr(labels[i].caption);
@@ -1873,20 +1878,20 @@ void monitor_draw(int w, int h) {
   }
   bool local = !strcmp(selected, "local");
   int item_y = list_y(local);
-  label(x, 14, local ? tr(page_labels[page]) : selected, INK, 2, right - 45);
+  label(x, 14, local ? tr(page == BOOT ? T_boot_monitor : page_labels[page]) : selected, INK, 2, right - 45);
   if (querying) linux_activity(right - 26, 17, ACCENT);
   else control_icon_action((struct ControlRect){right-34,10,34,34},IC_RELOAD,T_hardware_refresh,false);
-  if (local) {
+  if (local && page != BOOT) {
     int cell = (right - x - 16) / 3;
     float pressure_scale = page == MEMORY ? memory_pressure_scale() : 100;
     for (int k = 0; k < 3; k++)
       chart(x + k * (cell + 8), 54, cell, k, k ? pressure_scale : 100);
-  } else {
+  } else if (!local) {
     control_action(x, 51, 128, IC_MONITOR, tr(T_monitor_sensors), !inventory);
     control_action(x + 138, 51, 144, IC_INFO, tr(T_monitor_inventory), inventory);
   }
   if (*error) {
-    int y = local ? 173 : 101;
+    int y = item_y-(view_count() ? 43 : 0);
     label(x, y, tr(view_count() ? T_monitor_stale : T_monitor_unavailable), 0xb14a43,
           1, right);
     if (strcmp(error, tr(T_monitor_unavailable)))
@@ -1931,7 +1936,9 @@ void monitor_draw(int w, int h) {
     }
     label(name_x, y + 6, name, DIM, 1, split - 4);
     char value[166];
-    if (page == MEMORY && !strcmp(r->unit,"B")) monitor_format_bytes(value,sizeof value,strtoull(r->value,NULL,10));
+    if (page == BOOT && !strcmp(r->key,"boot_renderer"))
+      snprintf(value,sizeof value,"%s",!strcmp(r->value,"vulkan") ? "Vulkan" : tr(T_software_renderer));
+    else if (page == MEMORY && !strcmp(r->unit,"B")) monitor_format_bytes(value,sizeof value,strtoull(r->value,NULL,10));
     else snprintf(value, sizeof value, "%s %s", r->value, display_unit(r->unit));
     label(split, y + 6, value, INK, 1, value_right);
   }

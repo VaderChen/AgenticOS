@@ -163,6 +163,11 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
         &[],
     ),
     (
+        "boot_status",
+        "Read Linux uptime including suspend and awake time in milliseconds. Returns the latest AgenticOS desktop startup during this kernel boot when recorded, including boot-to-launch, launch-to-splash, first desktop frame and first Vulkan submission, and first-frame renderer. A missing desktop measurement is null.",
+        &[],
+    ),
+    (
         "head",
         "Return the first 1 to 200 lines of input text.",
         &["text", "lines"],
@@ -697,6 +702,7 @@ pub(super) fn plan_diagnostic(name: &str) -> bool {
                 | "system_pressure"
                 | "memory_status"
                 | "clock_status"
+                | "boot_status"
                 | "dns_config"
                 | "lscpu"
                 | "host_memory"
@@ -763,6 +769,7 @@ fn platform_program(name: &str) -> Option<&str> {
         | "system_pressure"
         | "memory_status"
         | "clock_status"
+        | "boot_status"
         | "dns_config"
         | "system_file_handles"
         | "wireless_blocks"
@@ -1463,6 +1470,8 @@ pub(super) fn run_with_stop(
             let status = crate::monitor::clock::read();
             return Ok(json!({"stdout":serde_json::to_string(&status)?,"exit_code":0}));
         }
+        #[cfg(target_os = "linux")]
+        "boot_status" => return Ok(serde_json::to_value(crate::monitor::boot::read()?)?),
         #[cfg(target_os = "linux")]
         "dns_config" => {
             let config = crate::monitor::dns::read()?;
