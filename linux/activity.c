@@ -4,8 +4,8 @@
 #include <stddef.h>
 
 /* 每個可見視窗及桌面最多各一個等待圖示。紀錄背景，動畫只更新圓環佔用的像素。 */
-enum { AREA = ACTIVITY_SIZE * ACTIVITY_SIZE, FIRST_TAG = 0xd0 };
-_Static_assert(FIRST_TAG + WIN_COUNT < 0xfd, "保留圖層與光球的像素代碼");
+enum { AREA = ACTIVITY_SIZE * ACTIVITY_SIZE, FIRST_TAG = 0x80 };
+_Static_assert(FIRST_TAG + WIN_COUNT < 0xcf, "保留插入游標、圖層與光球的像素代碼");
 struct Indicator {
   int x, y;
   uint32_t tint, background[AREA];

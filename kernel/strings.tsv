@@ -621,6 +621,28 @@ screenshot_window_unavailable	The capture window is no longer visible.	擷取的
 screenshot_path_copied	Screenshot path copied	已複製截圖路徑	画像のパスをコピーしました	캡처 경로를 복사했습니다
 window_minimized	Minimized	已最小化	最小化済み	최소화됨
 files_title	Files	檔案	ファイル	파일
+git_status	Git Status	Git 狀態	Git の状態	Git 상태
+git_open_root	Open repository folder	開啟儲存庫目錄	リポジトリのフォルダを開く	저장소 폴더 열기
+git_loading	Reading the Git working tree…	正在讀取 Git 工作樹…	Git の作業ツリーを読み取り中…	Git 작업 트리 읽는 중…
+git_failed	Could not read the Git working tree.	無法讀取 Git 工作樹。	Git の作業ツリーを読み取れませんでした。	Git 작업 트리를 읽지 못했습니다.
+git_staged	Staged	已暫存	ステージ済み	스테이징됨
+git_unstaged	Unstaged	未暫存	未ステージ	스테이징 안 됨
+git_untracked	Untracked	未追蹤	未追跡	추적 안 됨
+git_conflicts	Conflicts	衝突	競合	충돌
+git_paths	Changed paths	變更路徑	変更されたパス	변경 경로
+git_index	Index	暫存區	インデックス	인덱스
+git_worktree	Working tree	工作樹	作業ツリー	작업 트리
+git_clean	No changes reported.	工作樹沒有變更。	変更はありません。	변경 사항이 없습니다.
+git_detached	Detached HEAD	分離 HEAD	分離 HEAD	분리된 HEAD
+git_unborn	No commits	尚未提交	コミットなし	커밋 없음
+git_omitted	%llu more paths	另有 %llu 個路徑	ほか %llu 件のパス	경로 %llu개 더 있음
+git_filters	External filters are disabled for this check.	這次查詢停用外部轉換。	この確認では外部フィルターを無効にしています。	이 확인에서는 외부 필터가 비활성화됩니다.
+git_added	Added	新增	追加	추가
+git_modified	Modified	修改	変更	수정
+git_deleted	Deleted	刪除	削除	삭제
+git_renamed	Renamed	更名	名前変更	이름 변경
+git_copied	Copied	複製	コピー	복사
+git_type_changed	Type changed	類型變更	種類変更	유형 변경
 files_recent	Recent Files	最近開啟	最近使ったファイル	최근 파일
 files_recent_clear	Clear History	清除紀錄	履歴を消去	기록 지우기
 files_recent_empty	No recently opened files.	沒有最近開啟的檔案。	最近使ったファイルはありません。	최근에 연 파일이 없습니다.

@@ -940,7 +940,7 @@ void label(int x, int y, const char *s, uint32_t rgb, int scale, int right) {
 enum { CARET_WIDTH = 2, CARET_HEIGHT = 22, CARET_PIXELS = CARET_WIDTH * CARET_HEIGHT,
        CARET_INTERVAL_MS = 500 };
 _Static_assert(CARET_PIXELS <= 64, "插入游標像素遮罩容量");
-/* 內容畫布的 0xcf 保留給插入游標，等待動畫從 0xd0 開始。 */
+/* 內容畫布的 0xcf 保留給插入游標，等待動畫使用較低的像素代碼。 */
 static const uint32_t caret_marker = 0xcf000000u;
 static struct Region caret_rect;
 static int caret_last_x, caret_last_y;

@@ -41,6 +41,7 @@
 #include "plan-view.h"
 #include "reply-question.h"
 #include "files-view.h"
+#include "git-view.h"
 #include "tool-log.h"
 #include "quick-launch.h"
 #include "character-view.h"
@@ -82,7 +83,7 @@ struct ContextPanel {
   struct ScrollBarInput scroll;
 };
 static struct {
-  bool open, title, files, folder, favorite, trash, open_with, terminal_font;
+  bool open, title, files, folder, favorite, trash, open_with, terminal_font, git_status;
   enum WinId target;
   struct ContextPanel root, child;
   struct FolderMenu menu;
@@ -110,6 +111,7 @@ static const unsigned folder_captions[FOLDER_ACTIONS] = {
   [FOLDER_COPY_PATH]=T_files_copy_path,[FOLDER_COPY]=T_clipboard_copy,[FOLDER_CUT]=T_clipboard_cut,
   [FOLDER_PASTE]=T_clipboard_paste,[FOLDER_DUPLICATE]=T_files_duplicate,[FOLDER_RENAME]=T_files_rename,[FOLDER_INFO]=T_files_info,
   [FOLDER_PASTE_KEEP_BOTH]=T_files_paste_keep_both,
+  [FOLDER_GIT_STATUS]=T_git_status,
   [FOLDER_SYMLINK]=T_files_create_symlink,
   [FOLDER_ZIP_PACK]=T_files_zip_pack,
   [FOLDER_TRASH]=T_files_send_to_trash,[FOLDER_EMPTY_TRASH]=T_files_empty_trash,[FOLDER_UNMOUNT]=T_files_unmount,
@@ -121,6 +123,7 @@ static const enum Icon folder_icons[FOLDER_ACTIONS] = {
   [FOLDER_PASTE_KEEP_BOTH]=IC_PASTE,
   [FOLDER_SYMLINK]=IC_LINK,
   [FOLDER_RENAME]=IC_NEW,[FOLDER_INFO]=IC_INFO,[FOLDER_ZIP_PACK]=IC_FILE,[FOLDER_TRASH]=IC_DELETE,
+  [FOLDER_GIT_STATUS]=IC_BRANCH,
   [FOLDER_EMPTY_TRASH]=IC_DELETE,[FOLDER_UNMOUNT]=IC_EJECT,
 };
 static const unsigned group_captions[FOLDER_MENU_GROUPS] = {
@@ -150,10 +153,13 @@ static const unsigned file_captions[FILE_ACTIONS] = {
   [FILE_SELECT_ALL]=T_files_select_all,[FILE_DUPLICATE]=T_files_duplicate,[FILE_RENAME]=T_files_rename,
   [FILE_NEW_FILE]=T_files_new_file,[FILE_TAGS]=T_files_tags,[FILE_UNDO_RENAME]=T_files_undo_rename,
   [FILE_RESTORE]=T_files_restore,[FILE_OPEN_WITH]=T_files_open_with,
+  [FILE_GIT_STATUS]=T_git_status,
 };
 static const enum FileAction trash_actions[] = {FILE_RESTORE, FILE_INFO, FILE_SELECT_ALL};
+static int file_context_rows(void) { return FILE_RESTORE-!context.favorite+context.open_with; }
 static enum FileAction context_file_action(int row) {
   if (context.trash) return trash_actions[row];
+  if (context.git_status && row == file_context_rows()) return FILE_GIT_STATUS;
   if (!context.open_with) return (enum FileAction)row;
   return row ? (enum FileAction)(row-1) : FILE_OPEN_WITH;
 }
@@ -172,7 +178,7 @@ static int context_rows(const struct ContextPanel *panel) {
   if (context.title) return WINDOW_ACTION_COUNT - !window_can_pin(context.target);
   if (context.folder) return context.menu.count;
   if (context.trash) return (int)(sizeof trash_actions/sizeof trash_actions[0]);
-  return context.files ? FILE_RESTORE-!context.favorite+context.open_with :
+  return context.files ? file_context_rows()+context.git_status :
                          context.target == WIN_TERMINAL ? TERMINAL_CONTEXT_EXPORT_SELECTION+1 : 2;
 }
 static enum WindowAction context_window_action(int row) {
@@ -923,6 +929,7 @@ static void window_content(enum WinId id, int w, int h) {
   if (id == WIN_INSTALL) { install_view_draw(w,h); return; }
   if (id == WIN_BLUETOOTH) { bluetooth_draw(w, h); return; }
   if (id == WIN_HARDWARE) { hardware_draw(w, h); return; }
+  if (id == WIN_GIT_STATUS) { git_view_draw(w,h); return; }
   if(id==WIN_MONITOR){monitor_draw(w,h);return;}
   if(id==WIN_TERMINAL){terminal_draw(false,w,h);return;}
   if(id==WIN_VAULT){vault_view_draw(w,h);return;}
@@ -1096,6 +1103,7 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
   if (id == WIN_INSTALL) { install_view_tap(x,y,w,h); return; }
   if (id == WIN_BLUETOOTH) { bluetooth_tap(x, y); return; }
   if (id == WIN_HARDWARE) { hardware_tap(x, y, w, h); return; }
+  if (id == WIN_GIT_STATUS) { git_view_tap(x,y,w,h); return; }
   if (id == WIN_VIDEO) {
     video_view_tap(x,y,w,h);
     if (!video_view_editor()) keyboard_hide();
@@ -1471,6 +1479,7 @@ static bool context_layout(struct ContextPanel *panel, int x, int y) {
   if (context.title || context.folder || context.files || context.target == WIN_TERMINAL) {
     for (int i = 0; i < rows; ++i) {
       int inset = context.folder ? 50 : 24;
+      if (context.files && context_file_action(i) == FILE_GIT_STATUS) inset += 22;
       if (context.folder && context_folder_entry(panel,i).group) inset += 16;
       if (context.title && (panel == &context.child || context_window_action(i) == WINDOW_ACTION_TILE))
         inset += 23;
@@ -1526,6 +1535,7 @@ bool linux_context_menu(int x, int y, int w, int h) {
     context.trash = files_in_trash();
     context.favorite = files_can_transfer(FILE_FAVORITE);
     context.open_with = !context.trash && files_can_transfer(FILE_OPEN_WITH);
+    context.git_status = !context.trash && files_can_transfer(FILE_GIT_STATUS);
   }
   if (!context_layout(&context.root,x,y)) return false;
   context.open = true;
@@ -1608,6 +1618,10 @@ static void context_draw_panel(const struct ContextPanel *panel) {
         linux_icon(IC_FORWARD,r.x+r.w-21,r.y+(r.h-14)/2,14,enabled ? ACCENT : DIM,0);
         right = 24;
       }
+    }
+    if (context.files && context_file_action(row) == FILE_GIT_STATUS) {
+      linux_icon(IC_BRANCH,r.x+7,r.y+(r.h-18)/2,18,enabled ? ACCENT : DIM,0);
+      left = 32;
     }
     if (context.title && panel == &context.child) {
       enum WindowPlacement tile = window_tiles[row].placement;
@@ -1946,6 +1960,9 @@ bool linux_window_motion(int x, int y, bool down, int w, int h) {
   const struct Window *hardware = window_get(WIN_HARDWARE);
   if (hardware_scroll_motion(y-hardware->y-36,down,focus==WIN_HARDWARE,
                              hardware->w-4,hardware->h-40)) return true;
+  const struct Window *git_status = window_get(WIN_GIT_STATUS);
+  if (git_view_motion(y-git_status->y-36,down && focus == WIN_GIT_STATUS,
+                      git_status->w-4,git_status->h-40)) return true;
   const struct Window *monitor = window_get(WIN_MONITOR);
   if (monitor_scroll_motion(y-monitor->y-36,down,focus==WIN_MONITOR,
                             monitor->w-4,monitor->h-40)) return true;
@@ -1988,7 +2005,7 @@ void linux_window_scroll_hover(int x, int y) {
   if (id != WIN_FILES && id != WIN_FILE_PICKER && id != WIN_MEDIA && id != WIN_HARDWARE && id != WIN_MONITOR && id != WIN_TEXT_EDITOR &&
       id != WIN_TOOL_LOG && id != WIN_PLANS && id != WIN_REPLY_QUESTION && id != WIN_APPS && id != WIN_TERMINAL &&
       id != WIN_QUICK_LAUNCH && id != WIN_NOTIFICATIONS && id != WIN_CLIPBOARD_HISTORY &&
-      id != WIN_CHARACTERS && id != WIN_TIME) return;
+      id != WIN_CHARACTERS && id != WIN_TIME && id != WIN_GIT_STATUS) return;
   const struct Window *p = window_get(id);
   x -= p->x+2;
   y -= p->y+36;
@@ -1997,6 +2014,7 @@ void linux_window_scroll_hover(int x, int y) {
   else if (id == WIN_MEDIA) media_view_hover(x,y,p->w-4,p->h-40);
   else if (id == WIN_TEXT_EDITOR) text_editor_hover(x,y,p->w-4,p->h-40);
   else if (id == WIN_HARDWARE) hardware_scroll_hover(x,y,p->w-4,p->h-40);
+  else if (id == WIN_GIT_STATUS) git_view_hover(x,y,p->w-4,p->h-40);
   else if (id == WIN_TOOL_LOG) tool_log_hover(x,y,p->w-4,p->h-40);
   else if (id == WIN_QUICK_LAUNCH) quick_launch_hover(x,y,p->w-4,keyboard_content_height(id,p->h-40));
   else if (id == WIN_CLIPBOARD_HISTORY) clipboard_view_hover(x,y,p->w-4,keyboard_content_height(id,p->h-40));
@@ -2060,7 +2078,7 @@ void linux_window_scroll(int x, int y, int lines) {
     if (inside(x,y,p->x,p->y,p->w,p->h)) clock_timer_scroll(lines,p->h-40);
   } else if (id == WIN_FILES || id == WIN_FILE_PICKER || id == WIN_MEDIA || id == WIN_HARDWARE || id == WIN_MONITOR ||
              id == WIN_TOOL_LOG || id == WIN_PLANS || id == WIN_REPLY_QUESTION || id == WIN_APPS || id == WIN_QUICK_LAUNCH ||
-             id == WIN_NOTIFICATIONS || id == WIN_CLIPBOARD_HISTORY || id == WIN_CHARACTERS) {
+             id == WIN_NOTIFICATIONS || id == WIN_CLIPBOARD_HISTORY || id == WIN_CHARACTERS || id == WIN_GIT_STATUS) {
     const struct Window *p = window_get(id);
     x -= p->x+2;
     y -= p->y+36;
@@ -2073,6 +2091,7 @@ void linux_window_scroll(int x, int y, int lines) {
     else if (id == WIN_FILE_PICKER) file_picker_scroll(x,y,p->w-4,p->h-40,lines);
     else if (id == WIN_MEDIA) media_view_scroll(x,y,p->w-4,p->h-40,lines);
     else if (id == WIN_HARDWARE) hardware_scroll(x,y,p->w-4,p->h-40,lines);
+    else if (id == WIN_GIT_STATUS) git_view_scroll(x,y,p->w-4,p->h-40,lines);
     else if (id == WIN_TOOL_LOG) {
       if (inside(x,y,0,0,p->w-4,p->h-40)) tool_log_scroll(lines,p->w-4,p->h-40);
     }
@@ -2880,6 +2899,7 @@ bool linux_surface_key(unsigned key, bool down) {
     return true;
   }
   if (window_focus() == WIN_HARDWARE) return hardware_key(key, down);
+  if (window_focus() == WIN_GIT_STATUS) return git_view_key(key,down);
   bool bluetooth_input = window_focus() == WIN_BLUETOOTH && bluetooth_editing();
   if (window_focus() == WIN_BLUETOOTH && (!bluetooth_input || key == KEY_ESCAPE))
     return bluetooth_key(key, down);
@@ -2990,6 +3010,7 @@ void linux_status_poll(void) {
   plan_evidence_tick(t);
   reply_question_tick(t);
   hardware_scroll_tick(t);
+  git_view_tick(t);
   monitor_scroll_tick(t);
   app_scroll_tick(t);
   development_poll();

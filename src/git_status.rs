@@ -6,6 +6,7 @@ use std::{
     collections::BTreeSet,
     env,
     ffi::OsStr,
+    io::Write,
     os::unix::ffi::OsStrExt,
     path::Path,
     process::Command,
@@ -14,6 +15,7 @@ use std::{
 };
 
 const MAX_ENTRIES: usize = 24;
+const MAX_VIEW_ENTRIES: usize = 256;
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Serialize)]
@@ -73,7 +75,7 @@ pub struct Status {
     changes: Vec<Change>,
 }
 
-fn parse(root: &[u8], data: &[u8], filters_disabled: bool) -> Result<Status> {
+fn parse(root: &[u8], data: &[u8], filters_disabled: bool, limit: usize) -> Result<Status> {
     let mut status = Status {
         repository: FileName::new(root),
         branch: None,
@@ -124,7 +126,7 @@ fn parse(root: &[u8], data: &[u8], filters_disabled: bool) -> Result<Status> {
         }
         let change = parse_change(record, &mut records, &mut status.counts)?;
         status.counts.changed_paths += 1;
-        if status.changes.len() < MAX_ENTRIES {
+        if status.changes.len() < limit {
             status.changes.push(change);
         } else {
             status.omitted += 1;
@@ -204,7 +206,87 @@ fn parse_change<'a>(
 }
 
 pub fn inspect(path: &Path) -> Result<Status> {
-    read(path, false, None, None)
+    read(path, false, None, None, MAX_ENTRIES)
+}
+
+pub fn write_view(path: &Path, out: &mut impl Write) -> Result<()> {
+    let status = read(path, false, None, None, MAX_VIEW_ENTRIES)?;
+    let counts = &status.counts;
+    let flags = (if status.detached {
+        1
+    } else if status.unborn {
+        2
+    } else {
+        0
+    }) | (if status.filters_disabled { 4 } else { 0 })
+        | (if status.ahead.is_some() && status.behind.is_some() {
+            8
+        } else {
+            0
+        });
+    writeln!(
+        out,
+        "v1\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+        counts.staged,
+        counts.unstaged,
+        counts.untracked_paths,
+        counts.conflicts,
+        status.omitted,
+        flags,
+        status.ahead.unwrap_or(0),
+        status.behind.unwrap_or(0)
+    )?;
+    let root = status.repository.path_hex.unwrap_or_else(|| {
+        crate::monitor::process_location::hex_path(Path::new(&status.repository.path))
+    });
+    writeln!(out, "{}\t{}", root, view_label(&status.repository.path))?;
+    writeln!(
+        out,
+        "{}\t{}\t{}",
+        view_label(status.branch.as_deref().unwrap_or("")),
+        status
+            .head
+            .as_deref()
+            .unwrap_or("")
+            .chars()
+            .take(12)
+            .collect::<String>(),
+        view_label(status.upstream.as_deref().unwrap_or(""))
+    )?;
+    for change in status.changes {
+        let (index, worktree) = if change.kind == "untracked" {
+            ('.', '?')
+        } else {
+            (
+                change.index_status.unwrap_or('.'),
+                change.worktree_status.unwrap_or('.'),
+            )
+        };
+        let conflict = if change.kind == "conflict" { '!' } else { '.' };
+        writeln!(
+            out,
+            "{index}{worktree}{conflict}\t{}\t{}",
+            view_label(&change.name.path),
+            change
+                .original
+                .as_ref()
+                .map_or_else(String::new, |name| view_label(&name.path))
+        )?;
+    }
+    Ok(())
+}
+
+fn view_label(text: &str) -> String {
+    let mut chars = text.chars();
+    let mut label: String = chars
+        .by_ref()
+        .take(160)
+        .map(|c| if c.is_control() { '�' } else { c })
+        .collect();
+    if chars.next().is_some() {
+        label.push('…');
+    }
+    label
 }
 
 pub(crate) fn inspect_as_desktop(
@@ -212,7 +294,7 @@ pub(crate) fn inspect_as_desktop(
     until: Option<Instant>,
     stop: Option<&AtomicBool>,
 ) -> Result<Status> {
-    read(path, true, until, stop)
+    read(path, true, until, stop, MAX_ENTRIES)
 }
 
 fn read(
@@ -220,6 +302,7 @@ fn read(
     desktop: bool,
     until: Option<Instant>,
     stop: Option<&AtomicBool>,
+    limit: usize,
 ) -> Result<Status> {
     ensure!(path.is_absolute(), "請指定 Git 工作樹中的絕對目錄路徑");
     let git = executable("git").context("系統未安裝 Git")?;
@@ -311,7 +394,7 @@ fn read(
     ]);
     let (code, output) = bounded_output(&mut status, &[], stop, 8 * 1024 * 1024, deadline)?;
     ensure!(code.success(), "無法取得 Git 工作樹狀態");
-    parse(root, &output, !drivers.is_empty())
+    parse(root, &output, !drivers.is_empty(), limit)
 }
 
 #[cfg(test)]
@@ -327,6 +410,7 @@ mod tests {
               2 R. N... 100644 100644 100644 abc abc R100 renamed\nfile\0original\tfile\0\
               u UU N... 100644 100644 100644 100644 abc def cab collision\0? \xfffile\0",
             false,
+            MAX_ENTRIES,
         )?;
         assert_eq!(
             report.repository.path_hex.as_deref(),
@@ -359,7 +443,7 @@ mod tests {
         for i in 0..MAX_ENTRIES + 6 {
             data.extend_from_slice(format!("? new {i}\0").as_bytes());
         }
-        let report = parse(b"/work", &data, false)?;
+        let report = parse(b"/work", &data, false, MAX_ENTRIES)?;
         assert!(report.unborn && !report.detached && report.head.is_none());
         assert_eq!(report.counts.changed_paths, MAX_ENTRIES + 6);
         assert_eq!(report.changes.len(), MAX_ENTRIES);
@@ -368,10 +452,19 @@ mod tests {
             b"/work",
             b"# branch.oid abc\0# branch.head (detached)\0",
             false,
+            MAX_ENTRIES,
         )?;
         assert!(report.detached && !report.unborn && report.branch.is_none());
         assert_eq!(report.counts.changed_paths, 0);
-        assert!(parse(b"/work", b"# branch.head main\0? missing terminator", false).is_err());
+        assert!(
+            parse(
+                b"/work",
+                b"# branch.head main\0? missing terminator",
+                false,
+                MAX_ENTRIES
+            )
+            .is_err()
+        );
         Ok(())
     }
 }

@@ -20,6 +20,7 @@
 #include "notification-view.h"
 #include "process-view.h"
 #include "files-view.h"
+#include "git-view.h"
 #include "desktop-open.h"
 #include "surface.h"
 #include "screenshot.h"
@@ -239,7 +240,7 @@ static void idle(void) {
   clock_timer_poll(clock_visible);
   int webview_fd = desktop_active ? webview_descriptor() : -1;
   enum { INPUT_WATCH = 2, GRAPHICS = 6, SCREENSHOT = 10,
-         OPENER = 17, BASE_WAITERS = OPENER + DESKTOP_OPEN_FDS };
+         OPENER = 18, BASE_WAITERS = OPENER + DESKTOP_OPEN_FDS };
   struct pollfd waiters[BASE_WAITERS + TERMINAL_POLL_FDS + sizeof inputs / sizeof inputs[0]] = {
       {STDIN_FILENO, POLLIN, 0}, {webview_fd, webview_events(), 0},
       {input_watch, POLLIN, 0},
@@ -252,7 +253,8 @@ static void idle(void) {
       {text_editor_fd(), text_editor_events(), 0},
       {app_document_fd(), app_document_events(), 0},
       {media_view_fd(), media_view_events(), 0},
-      {desktop_active ? browser_image_fd() : -1, browser_image_events(), 0}};
+      {desktop_active ? browser_image_fd() : -1, browser_image_events(), 0},
+      {git_view_fd(), POLLIN, 0}};
   desktop_open_waiters(waiters+OPENER);
   size_t first_input = BASE_WAITERS+terminal_waiters(waiters+BASE_WAITERS);
   for (unsigned i = 0; i < input_count; i++)
@@ -264,7 +266,7 @@ static void idle(void) {
   if (wait_ms > 80 && (screenshot_saving() || terminal_reap_pending() || process_view_action_pending() ||
                        process_view_resources_pending() || video_view_reap_pending() || media_view_reap_pending() ||
                        file_picker_reap_pending() || text_editor_pending() || monitor_service_action_pending() ||
-                       monitor_health_reap_pending())) wait_ms = 80;
+                       monitor_health_reap_pending() || git_view_reaping())) wait_ms = 80;
   wait_ms = webview_idle_wait(current, wait_ms);
   wait_ms = desktop_open_wait(current,wait_ms);
   wait_ms = clock_timer_wait(wait_ms,clock_visible);
@@ -296,6 +298,7 @@ static void idle(void) {
     desktop_open_poll(waiters+OPENER,now(),desktop_active && !screen_guard_active());
   file_picker_poll();
   text_editor_poll();
+  git_view_poll();
 }
 static unsigned axis(int v, struct input_absinfo a, unsigned size) {
   if (v <= a.minimum)

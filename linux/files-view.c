@@ -10,6 +10,7 @@
 #include "file-info.h"
 #include "file-picker.h"
 #include "file-wire.h"
+#include "git-view.h"
 #include "input-text.h"
 #include "keyboard.h"
 #include "monitor-view.h"
@@ -4355,6 +4356,7 @@ bool files_folder_offered(enum FolderAction action) {
   if (workspace.menu_trash)
     return action == (files->view == TRASH ? FOLDER_REFRESH : FOLDER_OPEN) || action == FOLDER_EMPTY_TRASH;
   if (!*workspace.menu_path || action == FOLDER_EMPTY_TRASH) return false;
+  if (action == FOLDER_GIT_STATUS) return workspace.menu_path[0] == '/';
   if (workspace.menu_volume)
     return action == FOLDER_OPEN || action == FOLDER_TAB || action == FOLDER_REFRESH || action == FOLDER_COPY_PATH ||
            (action == FOLDER_UNMOUNT && removable_location(workspace.menu_path));
@@ -4458,6 +4460,7 @@ bool files_folder_can(enum FolderAction action) {
   case FOLDER_PASTE: case FOLDER_PASTE_KEEP_BOTH:
     return folder_can_paste(action == FOLDER_PASTE_KEEP_BOTH);
   case FOLDER_OPEN: case FOLDER_PARENT: case FOLDER_SEARCH: case FOLDER_NEW: case FOLDER_NEW_FILE:
+  case FOLDER_GIT_STATUS:
   case FOLDER_INFO: case FOLDER_UNMOUNT: return files->child<=0;
   default: return false;
   }
@@ -4607,6 +4610,7 @@ void files_folder_action(enum FolderAction action) {
     return;
   }
   const char *path = workspace.menu_path;
+  if (action == FOLDER_GIT_STATUS) { git_view_open(path); return; }
   if (action == FOLDER_REFRESH && (workspace.menu_shortcut || workspace.menu_volume)) {
     queue_folder_refresh(path,NULL);
     return;
@@ -4654,8 +4658,21 @@ void files_folder_action(enum FolderAction action) {
   }
 }
 
+static const char *git_folder(char path[PATH_MAX]) {
+  if (files->view == BROWSER && files->selection < 0 && !files->picked.count && *files->dir)
+    return files->dir;
+  if (selected_folder_path(path)) return path;
+  if (files->view == SEARCH_RESULTS && one_selected() && files->selection < files->match_count &&
+      files->matches[files->selection].kind == 'd') return files->matches[files->selection].path;
+  return NULL;
+}
+
 bool files_can_transfer(enum FileAction action) {
   if (!files || files->confirmation || files->view == OPEN_WITH) return false;
+  if (action == FILE_GIT_STATUS) {
+    char path[PATH_MAX];
+    return git_folder(path) != NULL;
+  }
   if (action == FILE_UNDO_RENAME) return files->view == BROWSER && files->child <= 0 && *files->dir;
   if (files->view == IMAGE)
     return action == FILE_COPY && files->child <= 0 && files->preview_path && *files->preview_path;
@@ -4729,6 +4746,12 @@ void files_clear_transfer(void) {
 
 void files_transfer(enum FileAction action) {
   if (!files_can_transfer(action)) return;
+  if (action == FILE_GIT_STATUS) {
+    char path[PATH_MAX];
+    const char *directory = git_folder(path);
+    if (directory) git_view_open(directory);
+    return;
+  }
   if (action == FILE_UNDO_RENAME) {
     start(RENAME_UNDO_STATUS,"rename-undo-status",files->dir,NULL);
     return;

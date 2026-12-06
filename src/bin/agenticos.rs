@@ -42,12 +42,23 @@ fn launch() -> Result<()> {
     #[cfg(target_os = "linux")]
     match env::args_os().nth(1).as_deref().and_then(std::ffi::OsStr::to_str) {
         Some("--files") => return files::run(env::args_os().skip(2).collect()),
-        Some("--git-status") => {
+        Some(mode @ ("--git-status" | "--git-status-ui")) => {
             let mut args = env::args_os().skip(2);
             let directory = args.next().context("請指定 Git 工作樹中的絕對目錄路徑")?;
-            ensure!(args.next().is_none(), "用法 agenticos --git-status 絕對目錄路徑");
-            let report = agenticos::git_status::inspect(std::path::Path::new(&directory))?;
-            println!("{}", serde_json::to_string(&report)?);
+            ensure!(
+                args.next().is_none(),
+                "用法 agenticos --git-status 絕對目錄路徑"
+            );
+            let directory = std::path::Path::new(&directory);
+            if mode == "--git-status-ui" {
+                use std::io::{BufWriter, Write};
+                let mut output = BufWriter::new(std::io::stdout().lock());
+                agenticos::git_status::write_view(directory, &mut output)?;
+                output.flush()?;
+            } else {
+                let report = agenticos::git_status::inspect(directory)?;
+                println!("{}", serde_json::to_string(&report)?);
+            }
             return Ok(());
         }
         Some("--paint-file") => return paint_file::run(&env::args_os().skip(2).collect::<Vec<_>>()),
