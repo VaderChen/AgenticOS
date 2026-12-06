@@ -35,26 +35,40 @@ bool linux_screen_awake(void) { return screen_awake; }
 bool screen_guard_active(void) { return locked; }
 bool power_waiting(void) { return false; }
 static const char imported_directory[] = "/home/desktop/Downloads/Chrome";
-static unsigned download_requests, opened_directories;
+static unsigned download_requests, upload_requests, opened_directories;
+static FilePickerChoices confirm_picker;
+void file_picker_open_many(enum WinId owner,const char *directory,const char *extensions,
+                           size_t limit,FilePickerChoices chosen,void *context) {
+  assert(owner == WIN_BROWSER && !strcmp(directory,".") && !strcmp(extensions,"*"));
+  assert(limit == FILE_PICKER_CHOICE_LIMIT && chosen && !context);
+  confirm_picker = chosen;
+}
 void files_open_directory(const char *path) {
   assert(!strcmp(path,imported_directory));
   opened_directories++;
 }
 pid_t desktop_start_file_input(const char *path,char *const args[],int input,int *output) {
-  assert(!strcmp(path,download_helper) && !strcmp(args[1],"import") && !args[2]);
+  assert(!strcmp(path,download_helper));
   assert(input == download_fd && input >= 0);
+  bool upload = !strcmp(args[1],"stage");
+  if (upload) {
+    assert(!strcmp(args[2],"/home/desktop/selected") && !strcmp(args[3],"資料.txt") && !args[4]);
+    upload_requests++;
+  } else {
+    assert(!strcmp(args[1],"import") && !args[2]);
+    download_requests++;
+  }
   int pair[2];
   assert(!socketpair(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0,pair));
   pid_t pid = fork();
   assert(pid >= 0);
   if (!pid) {
     close(pair[0]);
-    dprintf(pair[1],"%s\n",imported_directory);
+    if (!upload) dprintf(pair[1],"%s\n",imported_directory);
     _exit(0);
   }
   close(pair[1]);
   *output = pair[0];
-  download_requests++;
   return pid;
 }
 void desktop_invalidate(void) { redraws++; }
@@ -96,18 +110,38 @@ static void check_download_button(void) {
   assert(box.x+box.w < browser_control(BROWSER_KEYBOARD,w,h).x);
   for (unsigned i=0; i<2; ++i) {
     browser_press(box.x+box.w/2,box.y+box.h/2,w,h);
-    assert(downloads.worker > 0);
+    assert(file_transfer.worker > 0);
     browser_press(box.x+box.w/2,box.y+box.h/2,w,h);
     assert(download_requests == i+1);
     siginfo_t info;
-    assert(!waitid(P_PID,(id_t)downloads.worker,&info,WEXITED|WNOWAIT));
-    poll_downloads(i == 0);
-    assert(opened_directories == 1 && downloads.output == -1 && !downloads.worker);
+    assert(!waitid(P_PID,(id_t)file_transfer.worker,&info,WEXITED|WNOWAIT));
+    poll_file_transfer(i == 0);
+    assert(opened_directories == 1 && file_transfer.output == -1 && !file_transfer.worker);
   }
+  assert(!browser_control(BROWSER_UPLOAD,w,h).w);
+  file_transfer.can_upload = true;
+  struct ControlRect upload = browser_control(BROWSER_UPLOAD,w,h);
+  assert(browser_control(BROWSER_DOWNLOADS,w,h).x+box.w < upload.x);
+  assert(upload.x+upload.w <= browser_control(BROWSER_KEYBOARD,w,h).x);
+  browser_press(upload.x+upload.w/2,upload.y+upload.h/2,w,h);
+  assert(confirm_picker && !file_transfer.worker && !upload_requests);
+  const char *selection[] = {"資料.txt"};
+  locked = true;
+  confirm_picker("/home/desktop/selected",selection,1,NULL);
+  assert(!upload_requests);
+  locked = false;
+  confirm_picker("/home/desktop/selected",selection,1,NULL);
+  confirm_picker("/home/desktop/selected",selection,1,NULL);
+  assert(upload_requests == 1 && file_transfer.worker > 0 && file_transfer.uploading);
+  siginfo_t info;
+  assert(!waitid(P_PID,(id_t)file_transfer.worker,&info,WEXITED|WNOWAIT));
+  poll_file_transfer(true);
+  assert(file_transfer.notice == T_browser_upload_ready && opened_directories == 1);
   close(download_fd);
   close(pair[1]);
   download_fd = -1;
-  puts("Chrome 匯入圖示、重複點擊及鎖定時的視窗切換防護通過。");
+  file_transfer.can_upload = false;
+  puts("Chrome 檔案圖示、選檔確認、重複點擊及鎖定時的操作防護通過。");
 }
 
 static void update(unsigned x, unsigned y, unsigned w, unsigned h,

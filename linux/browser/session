@@ -35,7 +35,7 @@ trap 'exit 0' HUP INT TERM
 if [ "${AGENTICOS_CHROME_DOWNLOAD_FD:-}" = 6 ] && [ -e /proc/self/fd/6 ]; then
     downloader=/usr/local/bin/agenticos-chrome-downloads
     if [ ! -x "$downloader" ]; then downloader=/usr/local/libexec/agenticos-chrome-downloads; fi
-    "$downloader" serve "$HOME/Downloads" <&6 >&6 6>&- 5<&- & downloads=$!
+    "$downloader" serve "$HOME/Downloads" "$HOME/Uploads" <&6 >&6 6>&- 5<&- & downloads=$!
     exec 6<&-
 fi
 start_display() {

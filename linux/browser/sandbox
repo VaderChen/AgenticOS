@@ -170,7 +170,7 @@ if [ "$mode" = chrome ]; then
     # 沙箱完成後才接管。同一個連線也能交給客體啟動的回退路徑。
     if [ "${AGENTICOS_CHROME_DOWNLOAD_FD:-}" = 6 ] && [ -e /proc/self/fd/6 ] &&
        wait_ready 200 "$child" test -s "$runtime/started"; then
-        /usr/local/libexec/agenticos-chrome-downloads serve "$profile/Downloads" <&6 >&6 6>&- 4<&- &
+        /usr/local/libexec/agenticos-chrome-downloads serve "$profile/Downloads" "$profile/Uploads" <&6 >&6 6>&- 4<&- &
         downloads=$!
         exec 6<&-
     fi

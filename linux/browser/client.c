@@ -2,6 +2,7 @@
 #include "client.h"
 #include "clipboard-wire.h"
 #include "../activity.h"
+#include "../file-picker.h"
 #include "../files-view.h"
 #include "../graphics/damage.h"
 #include "../graphics/pixels.h"
@@ -45,9 +46,10 @@ static int download_fd = -1;
 static struct {
   int output;
   pid_t worker;
-  uint64_t failed_until;
-  bool abandoned;
-} downloads = {.output=-1};
+  uint64_t notice_until;
+  unsigned notice;
+  bool abandoned, uploading, can_upload;
+} file_transfer = {.output=-1};
 static char url_queue[BROWSER_URL_QUEUE];
 static size_t url_start, url_end;
 static int update_fd = -1;
@@ -790,8 +792,9 @@ static void disconnect_display(void) {
     close(download_fd);
     download_fd = -1;
   }
-  if (downloads.worker > 0) downloads.abandoned = true;
-  downloads.failed_until = 0;
+  if (file_transfer.worker > 0) file_transfer.abandoned = true;
+  file_transfer.notice = 0;
+  file_transfer.can_upload = false;
   free(pixels);
   pixels = NULL;
   width = height = 0;
@@ -911,6 +914,8 @@ void browser_open(void) {
   if (files[1] >= 0) close(files[1]);
   url_fd = urls[0];
   download_fd = files[0];
+  file_transfer.can_upload = download_fd >= 0 &&
+      access("/var/lib/agenticos-dev/browser/upload-stage-v1",R_OK) == 0;
   linkfd = s[0];
   failed = false;
   update_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
@@ -976,9 +981,23 @@ void browser_screen_changed(bool awake) {
   request_frame();
   pthread_mutex_unlock(&lock);
 }
+static void transfer_notice(unsigned message) {
+  file_transfer.notice = message;
+  file_transfer.notice_until = hal.millis()+8000;
+  desktop_invalidate();
+}
+static void start_file_transfer(char *const args[],bool uploading) {
+  file_transfer.notice = 0;
+  file_transfer.worker = desktop_start_file_input(download_helper,args,download_fd,&file_transfer.output);
+  file_transfer.uploading = uploading;
+  file_transfer.abandoned = false;
+  if (file_transfer.worker < 0)
+    transfer_notice(uploading ? T_browser_upload_failed : T_browser_import_failed);
+  else desktop_invalidate();
+}
 static void import_downloads(void) {
-  if (downloads.worker > 0) return;
-  downloads.failed_until = 0;
+  if (file_transfer.worker > 0) return;
+  file_transfer.notice = 0;
   if (download_fd < 0) {
     key_event(0xffe3,true);
     key_event('j',true);
@@ -987,41 +1006,55 @@ static void import_downloads(void) {
     return;
   }
   char *args[] = {"agenticos-chrome-downloads","import",NULL};
-  downloads.worker = desktop_start_file_input(download_helper,args,download_fd,&downloads.output);
-  downloads.abandoned = false;
-  if (downloads.worker < 0) downloads.failed_until = hal.millis()+5000;
-  desktop_invalidate();
+  start_file_transfer(args,false);
 }
-static void poll_downloads(bool active) {
-  if (downloads.failed_until && hal.millis() >= downloads.failed_until) {
-    downloads.failed_until = 0;
+static bool can_stage_files(void) {
+  return download_fd >= 0 && file_transfer.can_upload;
+}
+static void stage_files(const char *directory,const char *const *names,size_t count,void *context) {
+  (void)context;
+  if (!count || count > FILE_PICKER_CHOICE_LIMIT || closing || screen_guard_active() ||
+      !can_stage_files() || file_transfer.worker > 0) return;
+  char *args[4+FILE_PICKER_CHOICE_LIMIT] = {"agenticos-chrome-downloads","stage",(char *)directory};
+  for (size_t i=0; i<count; ++i) args[3+i] = (char *)names[i];
+  start_file_transfer(args,true);
+}
+static void pick_upload_files(void) {
+  if (can_stage_files() && file_transfer.worker <= 0 && !screen_guard_active())
+    file_picker_open_many(WIN_BROWSER,".","*",FILE_PICKER_CHOICE_LIMIT,stage_files,NULL);
+}
+static void poll_file_transfer(bool active) {
+  if (file_transfer.notice && hal.millis() >= file_transfer.notice_until) {
+    file_transfer.notice = 0;
     desktop_invalidate();
   }
-  if (downloads.worker <= 0) return;
+  if (file_transfer.worker <= 0) return;
   int status;
-  pid_t done = waitpid(downloads.worker,&status,WNOHANG);
+  pid_t done = waitpid(file_transfer.worker,&status,WNOHANG);
   if (!done || (done < 0 && errno == EINTR)) return;
-  downloads.worker = 0;
+  file_transfer.worker = 0;
   char path[PATH_MAX+1];
   size_t bytes = 0;
   while (bytes+1 < sizeof path) {
-    ssize_t part = recv(downloads.output,path+bytes,sizeof path-1-bytes,MSG_DONTWAIT);
+    ssize_t part = recv(file_transfer.output,path+bytes,sizeof path-1-bytes,MSG_DONTWAIT);
     if (part < 0 && errno == EINTR) continue;
     if (part <= 0) break;
     bytes += (size_t)part;
   }
-  close(downloads.output);
-  downloads.output = -1;
-  if (downloads.abandoned) return;
+  close(file_transfer.output);
+  file_transfer.output = -1;
+  if (file_transfer.abandoned) return;
   bool success = done > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
   if (!success && (done < 0 || !WIFEXITED(status) || WEXITSTATUS(status) == 2) && download_fd >= 0) {
     close(download_fd);
     download_fd = -1;
   }
-  if (success && bytes > 1 && path[0] == '/' && path[bytes-1] == '\n') {
+  if (file_transfer.uploading) {
+    if (active) transfer_notice(success ? T_browser_upload_ready : T_browser_upload_failed);
+  } else if (success && bytes > 1 && path[0] == '/' && path[bytes-1] == '\n') {
     path[bytes-1] = 0;
     if (active) files_open_directory(path);
-  } else downloads.failed_until = hal.millis()+5000;
+  } else transfer_notice(T_browser_import_failed);
   desktop_invalidate();
 }
 void browser_poll(void) {
@@ -1046,7 +1079,7 @@ void browser_poll(void) {
     }
   }
   bool active = linux_screen_awake() && !screen_guard_active() && !closing;
-  poll_downloads(active && !power_waiting());
+  poll_file_transfer(active && !power_waiting());
   bool visible = active && window_content_visible(WIN_BROWSER);
   pthread_mutex_lock(&lock);
   if (!active) {
@@ -1087,11 +1120,13 @@ void browser_poll(void) {
 }
 enum BrowserAction {
   BROWSER_BACK, BROWSER_REFRESH, BROWSER_ADDRESS, BROWSER_COPY, BROWSER_PASTE, BROWSER_DOWNLOADS,
-  BROWSER_KEYBOARD, BROWSER_ACTIONS
+  BROWSER_UPLOAD, BROWSER_KEYBOARD, BROWSER_ACTIONS
 };
 static struct ControlRect browser_control(enum BrowserAction action,int w,int h) {
-  const int offsets[] = {5,51,97,143,189,235,w-48};
-  return (struct ControlRect){offsets[action],h-BROWSER_TOOLBAR_HEIGHT+2,40,34};
+  if (action == BROWSER_UPLOAD && !can_stage_files()) return (struct ControlRect){0};
+  int spacing = can_stage_files() && w < 376 ? 41 : 46;
+  int left = action == BROWSER_KEYBOARD ? w-44 : 5+spacing*action;
+  return (struct ControlRect){left,h-BROWSER_TOOLBAR_HEIGHT+2,40,34};
 }
 void browser_draw(int w, int h) {
   pthread_mutex_lock(&lock);
@@ -1109,24 +1144,28 @@ void browser_draw(int w, int h) {
   pthread_mutex_unlock(&lock);
   rect(0,h-BROWSER_TOOLBAR_HEIGHT,w,BROWSER_TOOLBAR_HEIGHT,0xe9edf2);
   bool keyboard = keyboard_visible();
-  const enum Icon icons[] = {IC_BACK,IC_RELOAD,IC_GLOBE,IC_COPY,IC_PASTE,IC_FOLDER,IC_KEYBOARD};
+  const enum Icon icons[] = {IC_BACK,IC_RELOAD,IC_GLOBE,IC_COPY,IC_PASTE,IC_FOLDER,IC_UPLOAD,IC_KEYBOARD};
   const unsigned titles[] = {T_back,T_hardware_refresh,T_hint_address,
                              T_clipboard_copy,T_clipboard_paste,
                              download_fd >= 0 ? T_browser_import_downloads : T_browser_downloads,
+                             T_browser_upload,
                              keyboard ? T_hint_hide_keyboard : T_show_keyboard};
   for (enum BrowserAction action = BROWSER_BACK; action < BROWSER_ACTIONS; ++action) {
     struct ControlRect box = browser_control(action,w,h);
-    if (action == BROWSER_DOWNLOADS && downloads.worker > 0 && !downloads.abandoned) {
+    if (!box.w) continue;
+    enum BrowserAction pending = file_transfer.uploading ? BROWSER_UPLOAD : BROWSER_DOWNLOADS;
+    if (action == pending && file_transfer.worker > 0 && !file_transfer.abandoned) {
       control_face(box.x,box.y,box.w,box.h,false);
       linux_activity(box.x+(box.w-ACTIVITY_SIZE)/2,box.y+(box.h-ACTIVITY_SIZE)/2,ACCENT);
-      control_hint(box,T_browser_import_progress);
+      control_hint(box,file_transfer.uploading ? T_browser_upload_progress : T_browser_import_progress);
     } else control_icon_action(box,icons[action],titles[action],action == BROWSER_KEYBOARD && keyboard);
   }
-  if (downloads.failed_until) {
+  if (file_transfer.notice) {
     linux_protect_retained_regions();
-    int notice_width = text_width(tr(T_browser_import_failed))+24;
+    const char *message = tr(file_transfer.notice);
+    int notice_width = text_width(message)+24;
     if (notice_width > w-24) notice_width = w-24;
-    control_hint_label(12,h-BROWSER_TOOLBAR_HEIGHT-38,notice_width,tr(T_browser_import_failed));
+    control_hint_label(12,h-BROWSER_TOOLBAR_HEIGHT-38,notice_width,message);
   }
 }
 static void key_event(unsigned key, bool down) {
@@ -1202,6 +1241,7 @@ bool browser_press(int x,int y,int w,int h) {
         break;
       }
       if (action == BROWSER_DOWNLOADS) { import_downloads(); break; }
+      if (action == BROWSER_UPLOAD) { pick_upload_files(); break; }
       if (mods[action]) key_event(mods[action],true);
       key_event(keys[action],true);
       key_event(keys[action],false);

@@ -284,6 +284,11 @@ static void raster(Pen p, enum Icon id, int val) {
     PATH(7, 10, 12, 15, 17, 10);
     PATH(3, 16, 3, 20, 21, 20, 21, 16);
     break;
+  case IC_UPLOAD:
+    PATH(12, 15, 12, 3);
+    PATH(7, 8, 12, 3, 17, 8);
+    PATH(3, 16, 3, 20, 21, 20, 21, 16);
+    break;
   case IC_DELETE:
     PATH(4, 6, 20, 6);
     PATH(8, 6, 9, 3, 15, 3, 16, 6);

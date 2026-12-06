@@ -84,6 +84,10 @@ browser_downloads	Chrome downloads	Chrome 下載	Chrome のダウンロード	Ch
 browser_import_downloads	Import downloads	匯入下載	ダウンロードを取り込む	다운로드 가져오기
 browser_import_progress	Importing downloads…	正在匯入下載…	ダウンロードを取り込み中…	다운로드 가져오는 중…
 browser_import_failed	Some downloads could not be imported.	無法完成下載檔案匯入。	ダウンロードを取り込めませんでした。	다운로드를 가져오지 못했습니다.
+browser_upload	Prepare files for upload	準備上傳檔案	アップロードするファイルを準備	업로드할 파일 준비
+browser_upload_progress	Preparing files for upload…	正在準備上傳檔案…	アップロードするファイルを準備中…	업로드할 파일 준비 중…
+browser_upload_ready	Choose files from Uploads in Chrome.	請從 Chrome 的 Uploads 選檔。	Chrome の Uploads から選択。	Chrome의 Uploads에서 선택하세요.
+browser_upload_failed	Some files could not be copied to Uploads.	有檔案無法複製到 Uploads。	Uploads へのコピーに失敗。	Uploads에 복사하지 못한 파일이 있습니다.
 hint_system_menu	System menu	系統選單	システムメニュー	시스템 메뉴
 hint_forward	Forward	前進	進む	앞으로
 hint_close_tab	Close tab	關閉分頁	タブを閉じる	탭 닫기

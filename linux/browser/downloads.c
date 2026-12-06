@@ -1,4 +1,4 @@
-/* Chrome 與桌面各用自己的帳號。客體只在桌面要求時傳送已完成的下載。 */
+/* Chrome 與桌面各用自己的帳號。傳輸只在桌面發出請求時進行。 */
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <endian.h>
@@ -49,15 +49,18 @@ static bool write_full(int fd,const void *input,size_t size) {
   }
   return true;
 }
-static bool complete_name(const char *name,size_t size) {
-  if (!size || size > NAME_MAX || name[0] == '.') return false;
-  static const char partial[] = ".crdownload";
-  if (size >= sizeof partial-1 &&
-      !memcmp(name+size-(sizeof partial-1),partial,sizeof partial-1)) return false;
+static bool file_name(const char *name,size_t size) {
+  if (!size || size > NAME_MAX || (size == 1 && name[0] == '.') ||
+      (size == 2 && !memcmp(name,"..",2))) return false;
   for (size_t i=0; i<size; ++i)
     if ((unsigned char)name[i] < 32 || name[i] == 127 || name[i] == '/' || name[i] == '\\')
       return false;
   return true;
+}
+static bool download_name(const char *name,size_t size) {
+  static const char partial[] = ".crdownload";
+  return file_name(name,size) && name[0] != '.' &&
+         (size < sizeof partial-1 || memcmp(name+size-(sizeof partial-1),partial,sizeof partial-1));
 }
 static bool copy_bytes(int source,int sink,uint64_t remaining,bool *saved) {
   char block[64*1024];
@@ -69,31 +72,35 @@ static bool copy_bytes(int source,int sink,uint64_t remaining,bool *saved) {
   }
   return true;
 }
-static bool offer_download(int directory,const char *name,size_t length) {
+static int open_regular(int directory,const char *name,struct stat *info) {
   int fd = openat(directory,name,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
-  if (fd < 0) return true;
-  struct stat before;
-  bool ok = true;
-  if (!fstat(fd,&before) && S_ISREG(before.st_mode) && before.st_size >= 0) {
-    struct Download offer = {
-      htole64((uint64_t)before.st_size),htole64((uint64_t)before.st_mtim.tv_sec),
-      htole64((uint64_t)before.st_mtim.tv_nsec),htole64((uint64_t)before.st_ino),
-      htole32((uint32_t)length),0,
-    };
-    char response;
-    ok = write_full(1,&offer,sizeof offer) && write_full(1,name,length) && read_full(0,&response,1);
-    if (ok && response == '1') {
-      bool saved = true;
-      struct stat after;
-      ok = copy_bytes(fd,1,(uint64_t)before.st_size,&saved) && saved;
-      char valid = !fstat(fd,&after) && after.st_size == before.st_size &&
-                   after.st_mtim.tv_sec == before.st_mtim.tv_sec &&
-                   after.st_mtim.tv_nsec == before.st_mtim.tv_nsec ? '1' : '0';
-      ok = ok && write_full(1,&valid,1);
-    } else if (ok && response != '0') ok = false;
+  if (fd >= 0 && (fstat(fd,info) || !S_ISREG(info->st_mode) || info->st_size < 0)) {
+    close(fd);
+    return -1;
   }
-  close(fd);
-  return ok;
+  return fd;
+}
+static bool offer_file(int fd,const struct stat *before,const char *name,size_t length,int wire) {
+  struct Download offer = {
+    htole64((uint64_t)before->st_size),htole64((uint64_t)before->st_mtim.tv_sec),
+    htole64((uint64_t)before->st_mtim.tv_nsec),htole64((uint64_t)before->st_ino),
+    htole32((uint32_t)length),0,
+  };
+  char response;
+  if (!write_full(wire,&offer,sizeof offer) || !write_full(wire,name,length) || !read_full(0,&response,1))
+    return false;
+  if (response != '1') return response == '0';
+  bool saved = true;
+  if (!copy_bytes(fd,wire,(uint64_t)before->st_size,&saved) || !saved) return false;
+  struct stat after;
+  char valid = !fstat(fd,&after) && after.st_size == before->st_size &&
+               after.st_mtim.tv_sec == before->st_mtim.tv_sec &&
+               after.st_mtim.tv_nsec == before->st_mtim.tv_nsec ? '1' : '0';
+  return write_full(wire,&valid,1);
+}
+static bool finish_offers(int wire) {
+  struct Download end = {0};
+  return write_full(wire,&end,sizeof end);
 }
 static bool offer_downloads(const char *path) {
   int fd = open(path,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
@@ -106,12 +113,15 @@ static bool offer_downloads(const char *path) {
     while (ok && (entry = readdir(list))) {
       const char *name = entry->d_name;
       size_t length = strlen(name);
-      if (complete_name(name,length)) ok = offer_download(fd,name,length);
+      struct stat info;
+      int source = download_name(name,length) ? open_regular(fd,name,&info) : -1;
+      if (source < 0) continue;
+      ok = offer_file(source,&info,name,length,1);
+      close(source);
     }
     closedir(list);
   }
-  struct Download end = {0};
-  return ok && write_full(1,&end,sizeof end);
+  return ok && finish_offers(1);
 }
 
 static int open_child_directory(int parent,const char *name) {
@@ -169,7 +179,7 @@ static bool space_available(int directory,uint64_t size) {
   return !fstatvfs(directory,&storage) && storage.f_frsize &&
          size/storage.f_frsize+(size%storage.f_frsize!=0) <= storage.f_bavail;
 }
-static bool import_download(int directory,const char *name,const struct Download *offer,bool *complete) {
+static bool receive_file(int directory,const char *name,const struct Download *offer,int wire,bool *complete) {
   char output[NAME_MAX+1], temporary[64];
   int choice = destination(directory,name,offer,output);
   uint64_t size = le64toh(offer->size);
@@ -180,11 +190,11 @@ static bool import_download(int directory,const char *name,const struct Download
   }
   if (fd < 0) {
     if (choice) *complete = false;
-    return write_full(0,"0",1);
+    return write_full(wire,"0",1);
   }
   bool saved = true;
   char valid;
-  bool exchange = write_full(0,"1",1) && copy_bytes(0,fd,size,&saved) && read_full(0,&valid,1);
+  bool exchange = write_full(wire,"1",1) && copy_bytes(0,fd,size,&saved) && read_full(0,&valid,1);
   if (exchange && saved && valid == '1') {
     struct timespec stamp[2] = {{.tv_nsec=UTIME_OMIT},
       {.tv_sec=(time_t)le64toh(offer->seconds),.tv_nsec=(long)le64toh(offer->nanos)}};
@@ -196,42 +206,84 @@ static bool import_download(int directory,const char *name,const struct Download
   if (!saved) *complete = false;
   return exchange;
 }
-static int import_downloads(const char *home) {
-  struct timeval timeout = {.tv_sec=40};
-  if (setsockopt(0,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof timeout) ||
-      setsockopt(0,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof timeout)) return 2;
-  int directory = import_directory(home);
-  if (directory < 0) return 1;
-  char magic[sizeof signature-1];
-  bool ok = write_full(0,"D",1) && read_full(0,magic,sizeof magic) && !memcmp(magic,signature,sizeof magic);
+static int receive_files(int directory,int wire,bool downloading) {
   bool complete = true;
-  while (ok) {
+  for (;;) {
     struct Download offer;
-    if (!(ok = read_full(0,&offer,sizeof offer))) break;
+    if (!read_full(0,&offer,sizeof offer)) return 2;
     size_t length = le32toh(offer.name_length);
     if (!length) break;
     char name[NAME_MAX+1];
-    ok = length <= NAME_MAX && !offer.reserved && le64toh(offer.nanos) < 1000000000 &&
-         read_full(0,name,length) && complete_name(name,length);
-    if (!ok) break;
+    if (length > NAME_MAX || offer.reserved || le64toh(offer.nanos) >= 1000000000 ||
+        !read_full(0,name,length) || !(downloading ? download_name(name,length) : file_name(name,length)))
+      return 2;
     name[length] = 0;
-    ok = import_download(directory,name,&offer,&complete);
+    if (!receive_file(directory,name,&offer,wire,&complete)) return 2;
   }
-  if (ok && complete && fsync(directory)) complete = false;
+  return fsync(directory) || !complete ? 1 : 0;
+}
+static int import_downloads(const char *home) {
+  int directory = import_directory(home);
+  if (directory < 0) return 1;
+  char magic[sizeof signature-1];
+  bool connected = write_full(0,"D",1) && read_full(0,magic,sizeof magic) && !memcmp(magic,signature,sizeof magic);
+  int result = connected ? receive_files(directory,0,true) : 2;
   close(directory);
-  if (ok && complete) printf("%s/Downloads/Chrome\n",home);
-  return !ok ? 2 : !complete ? 1 : 0;
+  if (!result) printf("%s/Downloads/Chrome\n",home);
+  return result;
+}
+
+static bool accept_uploads(const char *path) {
+  if (!path || (mkdir(path,0700) && errno != EEXIST)) return write_full(1,"0",1);
+  int directory = open(path,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+  if (directory < 0) return write_full(1,"0",1);
+  int result = write_full(1,"1",1) ? receive_files(directory,1,false) : 2;
+  close(directory);
+  return result < 2 && write_full(1,result ? "0" : "1",1);
+}
+static int stage_files(const char *path,char **names) {
+  int directory = open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+  if (directory < 0) return 1;
+  char response;
+  if (!write_full(0,"U",1) || !read_full(0,&response,1)) {
+    close(directory);
+    return 2;
+  }
+  if (response != '1') {
+    close(directory);
+    return response == '0' ? 1 : 2;
+  }
+  bool complete = true, connected = true;
+  for (; *names && connected; ++names) {
+    size_t length = strlen(*names);
+    struct stat info;
+    int source = file_name(*names,length) ? open_regular(directory,*names,&info) : -1;
+    if (source < 0) { complete = false; continue; }
+    connected = offer_file(source,&info,*names,length,0);
+    close(source);
+  }
+  close(directory);
+  if (!connected || !finish_offers(0) || !read_full(0,&response,1)) return 2;
+  if (response == '1') return complete ? 0 : 1;
+  return response == '0' ? 1 : 2;
 }
 int main(int argc,char **argv) {
   signal(SIGPIPE,SIG_IGN);
-  if (argc == 3 && !strcmp(argv[1],"serve")) {
+  if ((argc == 3 || argc == 4) && !strcmp(argv[1],"serve")) {
     char request;
     while (read_full(0,&request,1))
-      if (request != 'D' || !offer_downloads(argv[2])) return 2;
+      if (!(request == 'D' ? offer_downloads(argv[2]) :
+            request == 'U' && accept_uploads(argc == 4 ? argv[3] : NULL))) return 2;
     return 0;
   }
-  const char *home = getenv("HOME");
-  if (argc == 2 && !strcmp(argv[1],"import") && home && *home == '/' && getuid())
-    return import_downloads(home);
+  if (argc < 2 || !getuid()) return 1;
+  struct timeval timeout = {.tv_sec=40};
+  if (setsockopt(0,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof timeout) ||
+      setsockopt(0,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof timeout)) return 2;
+  if (argc == 2 && !strcmp(argv[1],"import")) {
+    const char *home = getenv("HOME");
+    if (home && *home == '/') return import_downloads(home);
+  }
+  if (argc >= 4 && !strcmp(argv[1],"stage") && *argv[2] == '/') return stage_files(argv[2],argv+3);
   return 1;
 }
