@@ -215,6 +215,14 @@ pid_t desktop_unmount_volume(const char *id, const char *path, int *output) {
   char *args[] = {"agenticos-monitor","unmount-volume",(char *)id,(char *)path,"--ui",NULL};
   return start_helper(MONITOR_CLI_PATH,args,output,false,true);
 }
+pid_t desktop_list_volumes(int *output, bool external) {
+  char *args[] = {"agenticos-monitor","volumes",external ? "--ui-external" : "--ui",NULL};
+  return start_helper(MONITOR_CLI_PATH,args,output,false,external);
+}
+pid_t desktop_mount_volume(const char *path, const char *token, int *output) {
+  char *args[] = {"agenticos-monitor","mount-volume",(char *)path,(char *)token,"--ui",NULL};
+  return start_helper(MONITOR_CLI_PATH,args,output,false,true);
+}
 pid_t monitor_start_cli(char *const args[], int *output) {
   return desktop_start_helper(MONITOR_CLI_PATH, args, output, true);
 }

@@ -473,6 +473,10 @@ files_collapse_folder	Collapse folder	收合資料夾	フォルダを折りた�
 files_favorites	Favorites	常用資料夾	よく使うフォルダ	즐겨찾는 폴더
 files_locations	Locations	掛載位置	マウント場所	마운트 위치
 files_more_volumes	More volumes in Terminal	另有其他磁碟區	続きはターミナルで表示	나머지 볼륨은 터미널에서 확인
+files_mount	Mount Volume	掛載磁碟區	ボリュームをマウント	볼륨 마운트
+files_mount_prompt	Mount this volume and open it in Files?	要掛載並在檔案管理員開啟此磁碟區嗎？	このボリュームをマウントしてファイルで開きますか？	이 볼륨을 마운트하고 파일에서 열겠습니까?
+files_mounting	Mounting volume…	正在掛載磁碟區…	ボリュームをマウント中…	볼륨 마운트 중…
+files_mount_unsupported	This volume or its filesystem driver is unavailable.	此磁碟區或其檔案系統目前無法使用。	このボリュームまたはファイルシステムのドライバーを利用できません。	이 볼륨 또는 파일 시스템 드라이버를 사용할 수 없습니다.
 files_unmount	Unmount Volume	卸載磁碟區	ボリュームを取り外す	볼륨 마운트 해제
 files_unmount_prompt	Close files on this volume before unmounting.	卸載前請先關閉此磁碟區上的檔案。	このボリューム上のファイルを閉じてから取り外してください。	마운트를 해제하기 전에 이 볼륨의 파일을 닫으세요.
 files_unmounting	Unmounting volume…	正在卸載磁碟區…	ボリュームの取り外し中…	볼륨 마운트 해제 중…

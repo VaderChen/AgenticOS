@@ -20,6 +20,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <linux/netlink.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
@@ -33,7 +34,7 @@
 enum { PAGE = 24, ROW = 32, TOP = 76, DIRECTORY_TOP = 106, OUTPUT_BYTES = 64 * 1024, NAME = 256 };
 enum { PREVIEW_TOP = 52, PREVIEW_EDGE = 18, PREVIEW_FOOT = 56, IMAGE_W = 1600, IMAGE_H = 1200 };
 enum { HEX_BYTES = 256, HEX_ROW = 22, HEX_TOP = 112 };
-enum Request { LIST, MOUNT_LOCATION, UNMOUNT_VOLUME, FOLDERS, PREVIEW, PREVIEW_MATCH, OPEN_ITEM, OPEN_HANDLERS, SAVE_DEFAULT_APP, ADJACENT_PAGE, CHANGE, CREATE_FILE, COPY_ITEM, MOVE_ITEM, TRASH_LIST,
+enum Request { LIST, MOUNT_LOCATION, MOUNT_VOLUME, UNMOUNT_VOLUME, FOLDERS, PREVIEW, PREVIEW_MATCH, OPEN_ITEM, OPEN_HANDLERS, SAVE_DEFAULT_APP, ADJACENT_PAGE, CHANGE, CREATE_FILE, COPY_ITEM, MOVE_ITEM, TRASH_LIST,
                TRASH_LIST_FOR_EMPTY, TRASH_ITEM, TRASH_EMPTY, RESTORE_ITEM, SEARCH_FILES, INFO_ITEM, INFO_MODE_CHANGE, INFO_USAGE, INFO_CHECKSUM, INFO_COMPARE, ZIP_LIST, ZIP_PACK, ZIP_UNPACK,
                FAVORITES, RECENT_TOUCH, RECENT_CLEAR, SAVED_SEARCH_LIST, SAVED_SEARCH_ADD, SAVED_SEARCH_REMOVE,
                SELECT_NAMES, BATCH_COPY, BATCH_MOVE, BATCH_TRASH, BATCH_RESTORE, BATCH_DROP, BATCH_DUPLICATE, BATCH_SYMLINK,
@@ -52,7 +53,7 @@ static bool batch_request(enum Request request) {
 }
 enum View { BROWSER, TEXT, IMAGE, PREVIEW_ITEM, OPEN_WITH, NEW_FOLDER, NEW_FILE, RENAME, LOCATION_FORM, TRASH, SEARCH_FORM, SEARCH_RESULTS, SAVED_SEARCHES, SAVE_SEARCH_FORM,
             PROPERTIES, ZIP_CONTENT, RENAME_FORM, RENAME_RESULTS, HEX_PREVIEW };
-enum FileConfirmation { CONFIRM_NONE, CONFIRM_TRASH, CONFIRM_UNMOUNT };
+enum FileConfirmation { CONFIRM_NONE, CONFIRM_TRASH, CONFIRM_UNMOUNT, CONFIRM_MOUNT };
 enum SearchAction { SEARCH_STAY, SEARCH_BACK, SEARCH_EDIT, SEARCH_EDIT_CONTENT, SEARCH_OPEN, SEARCH_OPEN_WITH, SEARCH_PEEK, SEARCH_LOCATE, SEARCH_INFO };
 enum ScrollTarget { SCROLL_NONE, SCROLL_FILES, SCROLL_TREE };
 enum SortColumn { SORT_NAME, SORT_SIZE, SORT_MODIFIED, SORT_COLUMNS };
@@ -110,7 +111,7 @@ struct SavedSearchList {
   struct SavedSearch entries[SAVED_SEARCH_LIMIT];
   int count, selected, top, visible;
 };
-struct Volume { uint64_t id; char *path, *label; bool network; };
+struct Volume { uint64_t id; char *path, *label, *token; bool network; };
 struct ZipEntry {
   uint64_t size, compressed;
   char *name;
@@ -190,6 +191,7 @@ struct Files {
   bool search_from_trash, tree_refresh, show_hidden;
   bool trash_empty_supported, trash_multiple_request, picked_from_trash, confirm_accept, trash_report;
   uint64_t unmount_id;
+  char mount_token[65];
   enum FileConfirmation confirmation;
   int match_count, match_capacity;
   int tree_parent, tree_after;
@@ -234,12 +236,12 @@ static struct {
 } workspace = {.menu_tree_index=-1};
 static struct {
   struct Volume items[VOLUME_LIMIT];
-  int count, watch, stream;
+  int count, watch, hotplug, stream;
   pid_t child;
   char *snapshot;
   size_t bytes;
-  bool more, watching, refresh, complete;
-} volumes = {.watch=-1,.stream=-1};
+  bool more, watching, refresh, complete, legacy;
+} volumes = {.watch=-1,.hotplug=-1,.stream=-1};
 enum { SEARCH_LIMIT = 512 };
 
 int files_fd(void) { return files ? files->stream : -1; }
@@ -757,7 +759,7 @@ static void dispose_tab(void) {
     case FAVORITES:
       workspace.favorites_checked = false;
       break;
-    case TRASH_EMPTY: case INFO_MODE_CHANGE: case UNMOUNT_VOLUME: case BATCH_SYMLINK: case CREATE_FILE:
+    case TRASH_EMPTY: case INFO_MODE_CHANGE: case MOUNT_VOLUME: case UNMOUNT_VOLUME: case BATCH_SYMLINK: case CREATE_FILE:
     case SAVE_DEFAULT_APP: case RECENT_TOUCH: case RECENT_CLEAR: case SAVED_SEARCH_ADD: case SAVED_SEARCH_REMOVE:
       break;
     default:
@@ -816,9 +818,10 @@ void files_close(void) {
   clear_favorites();
   clear_volumes();
   if (volumes.watch >= 0) close(volumes.watch);
+  if (volumes.hotplug >= 0) close(volumes.hotplug);
   if (volumes.stream >= 0) close(volumes.stream);
   if (volumes.child > 0) kill(volumes.child,SIGTERM);
-  volumes.watch = volumes.stream = -1;
+  volumes.watch = volumes.hotplug = volumes.stream = -1;
   volumes.watching = volumes.complete = false;
   free(volumes.snapshot);
   volumes.snapshot = NULL;
@@ -901,19 +904,24 @@ static bool volumes_received(char *body) {
     char *line = strsep(&body,"\n");
     if (body && !*body && !strcmp(line,"+")) { more = true; break; }
     char *id_text = strsep(&line,"\t"), *kind = strsep(&line,"\t"), *raw = strsep(&line,"\t");
+    bool external = kind && !strcmp(kind,"e");
+    char *token = external ? strsep(&line,"\t") : NULL;
     char path[PATH_MAX];
     uint64_t id;
-    if (!body || !line || !*line || !kind || (strcmp(kind,"d") && strcmp(kind,"n")) ||
-        count == VOLUME_LIMIT || !file_wire_numbers(id_text,&id,1) || !id ||
+    if (!body || !line || !*line || !kind || (!external && strcmp(kind,"d") && strcmp(kind,"n")) ||
+        count == VOLUME_LIMIT || !file_wire_numbers(id_text,&id,1) || external != (id == 0) ||
+        (external && (!token || strlen(token) != 64 || strspn(token,"0123456789abcdef") != 64)) ||
         !file_wire_decode_path(raw,path,sizeof path) || path[0] != '/') {
       valid = false;
       break;
     }
     size_t offset = strlen(path)+1;
-    char *data = malloc(offset+strlen(line)+1);
+    size_t label_end = offset+strlen(line)+1;
+    char *data = malloc(label_end+(external ? 65 : 0));
     if (!data) { valid = false; break; }
     memcpy(data,path,offset);
-    next[count++] = (struct Volume){id,data,strcpy(data+offset,line),*kind == 'n'};
+    next[count++] = (struct Volume){id,data,strcpy(data+offset,line),
+                                   external ? strcpy(data+label_end,token) : NULL,*kind == 'n'};
   }
   if (!valid) {
     for (int i = 0; i < count; ++i) free(next[i].path);
@@ -923,7 +931,7 @@ static bool volumes_received(char *body) {
   if (!more)
     for (int i = 0; i < volumes.count; ++i) {
       const struct Volume *old = &volumes.items[i];
-      if (!find_volume(next,count,old->id,old->path)) mount_location_lost(old->path);
+      if (old->id && !find_volume(next,count,old->id,old->path)) mount_location_lost(old->path);
     }
   clear_volumes();
   memcpy(volumes.items,next,(size_t)count*sizeof *next);
@@ -932,6 +940,38 @@ static bool volumes_received(char *body) {
   if (workspace.tree_top > 0 && workspace.tree_top >= shortcut_rows()+previous)
     workspace.tree_top += volume_rows()-previous;
   return true;
+}
+
+static int watch_external_volumes(void) {
+  int fd = socket(AF_NETLINK,SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK,NETLINK_KOBJECT_UEVENT);
+  if (fd < 0) return -1;
+  struct sockaddr_nl address = {.nl_family=AF_NETLINK,.nl_groups=1};
+  if (!bind(fd,(const struct sockaddr *)&address,sizeof address)) return fd;
+  close(fd);
+  return -1;
+}
+
+static bool block_hotplug(int fd) {
+  bool changed = false;
+  for (int attempt = 0; attempt < 32; ++attempt) {
+    char message[4096];
+    struct sockaddr_nl source = {0};
+    socklen_t length = sizeof source;
+    ssize_t bytes = recvfrom(fd,message,sizeof message,MSG_DONTWAIT,(struct sockaddr *)&source,&length);
+    if (bytes < 0) return changed || errno == ENOBUFS;
+    if (!bytes || source.nl_pid) continue;
+    const char subsystem[] = "SUBSYSTEM=block";
+    for (char *entry = message, *end = message+bytes; entry < end;) {
+      char *next = memchr(entry,0,(size_t)(end-entry));
+      if (!next) break;
+      if (next-entry == sizeof subsystem-1 && !memcmp(entry,subsystem,sizeof subsystem)) {
+        changed = true;
+        break;
+      }
+      entry = next+1;
+    }
+  }
+  return changed;
 }
 
 static void poll_volumes(bool visible) {
@@ -959,6 +999,9 @@ static void poll_volumes(bool visible) {
       if (done > 0 && volumes.complete && WIFEXITED(status) && !WEXITSTATUS(status)) {
         volumes.snapshot[volumes.bytes] = 0;
         volumes_received(volumes.snapshot);
+      } else if (done > 0 && visible && !volumes.legacy && WIFEXITED(status) && WEXITSTATUS(status) != 0) {
+        // 救援 USB 可單獨換桌面，舊版工具仍可列出已掛載的位置。
+        volumes.legacy = volumes.refresh = true;
       }
       free(volumes.snapshot);
       volumes.snapshot = NULL;
@@ -969,17 +1012,18 @@ static void poll_volumes(bool visible) {
   if (!visible) return;
   if (!volumes.watching) {
     volumes.watch = open("/proc/self/mounts",O_RDONLY|O_CLOEXEC);
+    volumes.hotplug = watch_external_volumes();
     volumes.watching = volumes.refresh = true;
   }
   struct pollfd watch = {volumes.watch,POLLPRI,0};
   if (volumes.watch >= 0 && poll(&watch,1,0) > 0 && (watch.revents & POLLPRI)) volumes.refresh = true;
+  if (volumes.hotplug >= 0 && block_hotplug(volumes.hotplug)) volumes.refresh = true;
   if (volumes.child > 0 || !volumes.refresh) return;
   volumes.refresh = volumes.complete = false;
   volumes.bytes = 0;
   volumes.snapshot = malloc(OUTPUT_BYTES);
   if (!volumes.snapshot) return;
-  char *args[] = {"agenticos-monitor","volumes","--ui",NULL};
-  volumes.child = desktop_start_helper(MONITOR_CLI_PATH,args,&volumes.stream,false);
+  volumes.child = desktop_list_volumes(&volumes.stream,!volumes.legacy);
   if (volumes.child <= 0) {
     free(volumes.snapshot);
     volumes.snapshot = NULL;
@@ -1155,8 +1199,13 @@ static unsigned error_message(const char *code) {
   if (files->request == SAVE_DEFAULT_APP && !strcmp(code,"changed")) return T_files_permissions_stale;
   if (files->request == BATCH_RENAME && !strcmp(code,"changed")) return T_files_rename_stale;
   if (files->request == PREVIEW_MATCH && !strcmp(code,"preview_limits")) return T_files_search_match_limit;
-  if ((files->request == MOUNT_LOCATION || files->request == UNMOUNT_VOLUME) && !strcmp(code,"mount_gone"))
+  if ((files->request == MOUNT_LOCATION || files->request == MOUNT_VOLUME ||
+       files->request == UNMOUNT_VOLUME) && !strcmp(code,"mount_gone"))
     return T_io_gone;
+  if (files->request == MOUNT_VOLUME) {
+    if (!strcmp(code,"mount_busy")) return T_files_mount_busy;
+    if (!strcmp(code,"mount_unsupported")) return T_files_mount_unsupported;
+  }
   if (files->request == UNMOUNT_VOLUME) {
     if (!strcmp(code,"mount_busy")) return T_files_mount_busy;
     if (!strcmp(code,"mount_protected")) return T_files_mount_protected;
@@ -1673,13 +1722,14 @@ static void response(void) {
       files->chooser.current = files->chooser.pending;
       notify(T_files_default_app_saved);
     } else notify(T_files_io);
-  } else if (files->request == MOUNT_LOCATION) {
+  } else if (files->request == MOUNT_LOCATION || files->request == MOUNT_VOLUME) {
     char path[PATH_MAX];
     if (strncmp(header,"V\t",2) || !file_wire_decode_path(header+2,path,sizeof path) || *path != '/') {
       files->mount_scan = false;
       notify(T_files_io);
       return;
     }
+    if (files->request == MOUNT_VOLUME) volumes.refresh = true;
     list(path,0);
     if (files->child <= 0 || files->request_cancelled) files->mount_scan = false;
   } else if (files->request == UNMOUNT_VOLUME) {
@@ -3443,6 +3493,14 @@ static void ask_unmount(const struct Volume *volume) {
   files->confirm_accept = false;
   desktop_invalidate();
 }
+static void ask_mount(const struct Volume *volume) {
+  if (!volume || !volume->token || files->child > 0) return;
+  snprintf(files->selected_path,sizeof files->selected_path,"%s",volume->path);
+  snprintf(files->mount_token,sizeof files->mount_token,"%s",volume->token);
+  files->confirmation = CONFIRM_MOUNT;
+  files->confirm_accept = false;
+  desktop_invalidate();
+}
 static struct ListView info_list(int w, int h) {
   if (files->info->show_rank)
     return list_view((struct ControlRect){12,105,w-48,h-178},44);
@@ -3588,7 +3646,8 @@ static void folder_tap(int x, int y, int h) {
   }
   const struct Volume *volume = sidebar_volume(sidebar);
   if (volume) {
-    if (removable_location(volume->path) && control_contains(volume_eject(list_view_row(rows,row)),x,y))
+    if (volume->token) ask_mount(volume);
+    else if (removable_location(volume->path) && control_contains(volume_eject(list_view_row(rows,row)),x,y))
       ask_unmount(volume);
     else open_volume(volume->id,volume->path,false);
     return;
@@ -3645,6 +3704,14 @@ static void finish_confirmation(bool accept) {
       snprintf(id,sizeof id,"%" PRIu64,files->unmount_id);
       files->child = desktop_unmount_volume(id,path,&files->stream);
       begin_request(UNMOUNT_VOLUME);
+    }
+  } else if (accept && pending == CONFIRM_MOUNT && files->child <= 0) {
+    const struct Volume *volume = find_volume(volumes.items,volumes.count,0,files->selected_path);
+    if (!volume || !volume->token || strcmp(volume->token,files->mount_token)) {
+      notify(T_io_gone);
+    } else {
+      files->child = desktop_mount_volume(volume->path,volume->token,&files->stream);
+      begin_request(MOUNT_VOLUME);
     }
   } else if (accept && pending == CONFIRM_TRASH && can_empty_trash()) {
     if (start(TRASH_EMPTY,"trash-empty","--yes",NULL)) {
@@ -3738,6 +3805,7 @@ bool files_folder_context(int x, int y, int w, int h, int *sidebar_right) {
   }
   const struct Volume *volume = sidebar_volume(sidebar);
   if (volume) {
+    if (volume->token) return false;
     workspace.menu_volume = volume->id;
     snprintf(workspace.menu_path,sizeof workspace.menu_path,"%s",volume->path);
     snprintf(workspace.menu_label,sizeof workspace.menu_label,"%s",volume->label);
@@ -4563,7 +4631,8 @@ static struct ControlRect confirmation_box(int w,int h) {
 
 static struct ControlRect confirmation_choice(int w,int h,bool accept) {
   struct ControlRect box = confirmation_box(w,h);
-  int action_width = files->confirmation == CONFIRM_UNMOUNT ? label_button_width(tr(T_files_unmount),132) : empty_trash_width();
+  int action_width = files->confirmation == CONFIRM_UNMOUNT ? label_button_width(tr(T_files_unmount),132) :
+                     files->confirmation == CONFIRM_MOUNT ? label_button_width(tr(T_files_mount),132) : empty_trash_width();
   int width = accept ? action_width : 106;
   int right = box.x+box.w-16;
   return (struct ControlRect){right-width-(accept ? 0 : action_width+8),box.y+120,width,36};
@@ -5245,12 +5314,12 @@ static void draw_folders(int h, bool trash, bool folder_menu) {
       bool selected = folder_menu ? workspace.menu_volume == volume->id && !strcmp(workspace.menu_path,volume->path) :
                       active_volume && !active_pin && !strcmp(files->dir,volume->path);
       list_view_row_draw(r,selected,false);
-      linux_icon(volume->network ? IC_CABLE : IC_DISK,r.x+10,r.y+(r.h-18)/2,18,ACCENT,0);
+      linux_icon(volume->network ? IC_CABLE : IC_DISK,r.x+10,r.y+(r.h-18)/2,18,volume->token ? DIM : ACCENT,0);
       int right = r.x+r.w-3;
-      if (removable_location(volume->path)) {
+      if (volume->token || removable_location(volume->path)) {
         struct ControlRect button = volume_eject(r);
         right = button.x-3;
-        linux_icon(IC_EJECT,button.x+6,button.y+(button.h-16)/2,16,ACCENT,0);
+        linux_icon(volume->token ? IC_ADD : IC_EJECT,button.x+6,button.y+(button.h-16)/2,16,ACCENT,0);
       }
       row_label(r.x+35,r.y,right-r.x-35,r.h,volume->label,INK,1,false);
       continue;
@@ -6069,8 +6138,9 @@ static void files_draw_body(int w, int h, bool folder_menu) {
     if ((files->request == FOLDERS || files->request == FAVORITES) && content_left(w) > 12)
       linux_activity(151,20,ACCENT);
     else linux_activity(w-38,15,ACCENT);
-    if (files->request == UNMOUNT_VOLUME)
-      label(content_left(w)+2,h-footer_space(w)+6,tr(T_files_unmounting),DIM,1,w-18);
+    if (files->request == UNMOUNT_VOLUME || files->request == MOUNT_VOLUME)
+      label(content_left(w)+2,h-footer_space(w)+6,
+            tr(files->request == MOUNT_VOLUME ? T_files_mounting : T_files_unmounting),DIM,1,w-18);
     if (transfer_active()) draw_transfer_progress(w,h);
   } else if (files->notice) {
     bool listing = files->view == BROWSER || files->view == TRASH;
@@ -6115,19 +6185,21 @@ static void files_draw_body(int w, int h, bool folder_menu) {
   }
   if (files->confirmation) {
     bool unmount = files->confirmation == CONFIRM_UNMOUNT;
-    const char *title = tr(unmount ? T_files_unmount : T_files_empty_trash);
+    bool mount = files->confirmation == CONFIRM_MOUNT;
+    const char *title = tr(mount ? T_files_mount : unmount ? T_files_unmount : T_files_empty_trash);
     struct ControlRect box = confirmation_box(w,h);
     struct ControlRect cancel = confirmation_choice(w,h,false), accept = confirmation_choice(w,h,true);
     control_card(box.x,box.y,box.w,box.h);
     label(box.x+16,box.y+17,title,INK,2,box.x+box.w-16);
-    if (unmount) {
-      row_label(box.x+16,box.y+52,box.w-32,26,files->selected_path,INK,1,false);
-      row_label(box.x+16,box.y+78,box.w-32,26,tr(T_files_unmount_prompt),DIM,1,false);
+    if (unmount || mount) {
+      const struct Volume *volume = mount ? find_volume(volumes.items,volumes.count,0,files->selected_path) : NULL;
+      row_label(box.x+16,box.y+52,box.w-32,26,volume ? volume->label : files->selected_path,INK,1,false);
+      row_label(box.x+16,box.y+78,box.w-32,26,tr(mount ? T_files_mount_prompt : T_files_unmount_prompt),DIM,1,false);
     } else {
       wrap(box.x+16,box.y+60,box.x+box.w-16,tr(T_files_trash_warning),box.y+57,box.y+113,DIM);
     }
     control_action(cancel.x,cancel.y,cancel.w,IC_CLOSE,tr(T_cancel_action),!files->confirm_accept);
-    control_action(accept.x,accept.y,accept.w,unmount ? IC_EJECT : IC_DELETE,title,files->confirm_accept);
+    control_action(accept.x,accept.y,accept.w,mount ? IC_ADD : unmount ? IC_EJECT : IC_DELETE,title,files->confirm_accept);
   }
 }
 

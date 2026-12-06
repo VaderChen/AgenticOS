@@ -533,6 +533,10 @@ HTTPS 執行 HEAD 並回報狀態碼。SSH 驗證主機公鑰及登入，SFTP �
 
 側欄「掛載位置」顯示已掛載的磁碟區、虛擬機共享資料夾與 SMB、NFS 等網路磁碟。點選項目可開啟，右鍵可在新分頁開啟或複製路徑。掛載或卸載時清單會自動更新，開啟前會核對掛載 ID 和路徑。終端機可用 `agenticos-monitor volumes` 或 `agenticos-monitor volumes --json` 取回完整清單，Agent 也可查詢同一份資料。[Finder 裝置與位置](https://support.apple.com/en-euro/guide/mac-help/mchlp1039/27/mac/27)
 
+外接 USB 磁碟及讀卡機出現在側欄時，可以點磁碟區或右側加號，確認後掛載並開啟。插拔通知由 Linux 提供，探測和掛載期間會顯示等待動畫。目前辨識 ext2／ext3／ext4、FAT、exFAT 與 NTFS，需有相應的核心檔案系統驅動。掛載位置為 `/run/media/agenticos-volumes/裝置名稱`。終端機可用管理員權限執行 `agenticos-monitor external-volumes --json`，再將同一列的 `path` 與 `token` 傳給 `agenticos-monitor mount-volume`。掛載前會重驗裝置身分，寫入受媒體的唯讀狀態及檔案權限限制。[Linux sysfs](https://docs.kernel.org/admin-guide/sysfs-rules.html) · [Linux blkid](https://man7.org/linux/man-pages/man8/blkid.8.html) · [Linux 掛載介面](https://man7.org/linux/man-pages/man2/mount.2.html)
+
+以 Linux 6.18.66 在 x64 與 ARM64 虛擬機驗證了 USB 熱插拔通知、ext4 分割區掛載與卸載、舊識別碼拒絕和 FAT 唯讀掛載。
+
 掛載於 `/media`、`/mnt` 或 `/run/media` 的一般磁碟區可從側欄圖示或右鍵選單卸載。確認視窗顯示掛載路徑，預設選項為「取消」。卸載時會核對掛載 ID，遇到使用中的磁碟區會顯示提示，已卸載的位置會從側欄移除，正在瀏覽該位置的分頁會回到個人資料夾。安裝套件媒體與平板韌體掛載位置受保護。管理員也可使用 `agenticos-monitor unmount-volume MOUNT_ID PATH` 卸載。[Linux 卸載介面](https://man7.org/linux/man-pages/man2/umount2.2.html)
 
 右側分頁列可同時開啟最多八個分頁。點新增圖示或按 Ctrl+T 可在新分頁開啟目前的資料夾。按 Ctrl+Tab 切換分頁，搭配 Shift 可反向切換。按 Ctrl+W 或點分頁的關閉圖示可關閉分頁。每個分頁各自保留資料夾、捲動位置、搜尋結果和預覽，並共用左側目錄樹與檔案剪貼簿。資料夾讀取和搜尋可在分頁切換後繼續。

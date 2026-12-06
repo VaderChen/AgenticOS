@@ -22,6 +22,9 @@ mod disk_latency;
 #[path = "agenticos-monitor/disk_usage.rs"]
 mod disk_usage;
 #[cfg(target_os = "linux")]
+#[path = "agenticos-monitor/external_volumes.rs"]
+mod external_volumes;
+#[cfg(target_os = "linux")]
 #[path = "agenticos-monitor/io_cgroup.rs"]
 mod io_cgroup;
 #[cfg(target_os = "linux")]
@@ -615,6 +618,21 @@ fn main_result() -> Result<()> {
         if command == Some("disk-usage") {
             return disk_usage::run(args);
         }
+        if command == Some("mount-volume") {
+            let usage = "用法：agenticos-monitor mount-volume /dev/裝置 掛載識別碼";
+            let path = args
+                .next()
+                .and_then(|s| s.into_string().ok())
+                .context(usage)?;
+            let token = args
+                .next()
+                .and_then(|s| s.into_string().ok())
+                .context(usage)?;
+            let flag = args.next();
+            let ui = flag.as_deref() == Some(std::ffi::OsStr::new("--ui"));
+            ensure!((flag.is_none() || ui) && args.next().is_none(), usage);
+            return external_volumes::print_mount(&path, &token, ui);
+        }
         if let Some(name @ ("mount-path" | "unmount-volume")) = command {
             let usage = if name == "mount-path" {
                 "用法：agenticos-monitor mount-path 掛載ID [--ui [預期掛載路徑]]"
@@ -691,14 +709,24 @@ fn main_result() -> Result<()> {
         return services::control(action, target, by_id);
     }
     #[cfg(target_os = "linux")]
+    if op == "external-volumes" {
+        let json = args.get(1).is_some_and(|s| s == "--json");
+        ensure!(
+            args.len() == 1 + usize::from(json),
+            "用法：agenticos-monitor external-volumes [--json]"
+        );
+        return external_volumes::print_list(json);
+    }
+    #[cfg(target_os = "linux")]
     if op == "volumes" {
         let json = args.get(1).is_some_and(|s| s == "--json");
-        let ui = args.get(1).is_some_and(|s| s == "--ui");
+        let external = args.get(1).is_some_and(|s| s == "--ui-external");
+        let ui = external || args.get(1).is_some_and(|s| s == "--ui");
         ensure!(
             args.len() == 1 + usize::from(ui || json),
             "用法：agenticos-monitor volumes [--json]"
         );
-        return system_io::print_volumes(ui, json);
+        return system_io::print_volumes(ui, json, external);
     }
     #[cfg(target_os = "linux")]
     if op == "disk-latency" {
@@ -1447,7 +1475,13 @@ fn main_result() -> Result<()> {
             #[cfg(target_os = "linux")]
             println!("agenticos-monitor process-locations PID [START_TICKS] [--json]\nagenticos-monitor process-limits PID [START_TICKS] [--json]");
             #[cfg(target_os = "linux")]
-            println!("agenticos-monitor mount-path MOUNT_ID\nagenticos-monitor volumes [--json]\nagenticos-monitor unmount-volume MOUNT_ID PATH");
+            println!(
+                "agenticos-monitor mount-path MOUNT_ID\nagenticos-monitor volumes [--json]\nagenticos-monitor unmount-volume MOUNT_ID PATH"
+            );
+            #[cfg(target_os = "linux")]
+            println!(
+                "agenticos-monitor external-volumes [--json]\nagenticos-monitor mount-volume /dev/DEVICE TOKEN"
+            );
             #[cfg(target_os = "linux")]
             println!(
                 "agenticos-monitor rfkill [--json]\nagenticos-monitor disk-usage PATH [LIMIT] [--json]\nagenticos-monitor net-rx [CURSOR] [--sample] [--json]\nagenticos-monitor tcp-activity [--json]\nagenticos-monitor udp-activity [--json]\nagenticos-monitor cpu-activity [CURSOR] [--sample] [--json]\nagenticos-monitor irq-load hard|soft [FILTER] [CPU|all] [--sample] [--json]\nagenticos-monitor kernel-log [FILTER] [all|warning|error] [LINES] [--json]\nagenticos-monitor process-gpu PID [CURSOR] [--sample] [--json]\nagenticos-monitor clock-status [--json]\nagenticos-monitor swap-status [CURSOR] [--sample] [--json]"

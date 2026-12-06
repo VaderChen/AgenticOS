@@ -1887,6 +1887,47 @@ static int wait_for_volume(const char *path,bool present) {
   return -1;
 }
 
+static void verify_external_volume(const char *device,const char *home) {
+  if (getenv("AOS_FILES_EXTERNAL_HOTPLUG")) {
+    wait_for_volume(device,false);
+    puts("EXTERNAL_VOLUME_HOTPLUG_READY");
+    fflush(stdout);
+  }
+  int index = wait_for_volume(device,true);
+  assert(!volumes.items[index].id && strlen(volumes.items[index].token) == 64);
+  const struct Window *window = window_get(WIN_FILES);
+  int w = window->w-4, h = window->h-40-FILES_TAB_STRIP;
+  int sidebar = shortcut_rows()+1+index;
+  struct ControlRect row = list_view_row(folder_rows(h),sidebar-workspace.tree_top);
+  files_tap(row.x+22,row.y+12,w,h);
+  assert(files->confirmation == CONFIRM_MOUNT && !files->confirm_accept);
+  render(getenv("AOS_FILES_EXTERNAL_SCREENSHOT"));
+  menu_key(KEY_ENTER);
+  assert(!files->confirmation && !files->child && !strcmp(files->dir,home));
+
+  files_tap(row.x+22,row.y+12,w,h);
+  files->mount_token[0] = files->mount_token[0] == 'a' ? 'b' : 'a';
+  finish_confirmation(true);
+  assert(files->notice == T_io_gone && !files->child);
+  files_tap(row.x+22,row.y+12,w,h);
+  finish_confirmation(true);
+  assert(files->child > 0 && files->request == MOUNT_VOLUME);
+  finish();
+  assert(!files->notice && within_location(files->dir,"/run/media/agenticos-volumes"));
+  bool found = false;
+  for (int i = 0; i < files->count; ++i)
+    if (!strcmp(files->entries[i].name,"marker.txt")) found = true;
+  assert(found);
+  wait_for_volume(device,false);
+  index = wait_for_volume(files->dir,true);
+  ask_unmount(&volumes.items[index]);
+  finish_confirmation(true);
+  finish();
+  wait_for_volume(device,true);
+  assert(!strcmp(files->dir,home));
+  puts("外接磁碟區確認、取消、過期識別保護、掛載、讀取、卸載與側欄更新通過。");
+}
+
 static void verify_sidebar_volumes(const char *home) {
   const char path[] = "/media/AgenticOS 磁碟區";
   char payload[PATH_MAX];
@@ -3360,6 +3401,11 @@ int main(int argc, char **argv) {
   files_open();
   assert(files_fd() >= 0);
   finish();
+  const char *external_volume = getenv("AOS_FILES_EXTERNAL_SMOKE");
+  if (external_volume) {
+    verify_external_volume(external_volume,home);
+    return 0;
+  }
   if (getenv("AOS_TRANSFER_PROGRESS_SMOKE")) {
     assert(!files->notice && !strcmp(files->dir,home));
     verify_transfer_progress();

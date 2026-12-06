@@ -253,7 +253,7 @@ pub(super) fn print_volume_unmount(id: u64, path: &Path, ui: bool) -> Result<()>
 }
 
 #[cfg(target_os = "linux")]
-fn write_hex(out: &mut impl Write, path: &[u8]) -> io::Result<()> {
+pub(super) fn write_hex(out: &mut impl Write, path: &[u8]) -> io::Result<()> {
     for byte in path {
         write!(out, "{byte:02x}")?;
     }
@@ -504,7 +504,31 @@ fn volume_entries(table: &[u8]) -> Vec<(MountEntry<'_>, Vec<u8>, bool)> {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn print_volumes(ui: bool, json: bool) -> Result<()> {
+pub(super) fn block_in_use(table: &[u8], device: &str, disk: &str) -> bool {
+    if device.is_empty() || disk.is_empty() {
+        return true;
+    }
+    let sys = Path::new("/sys/dev/block");
+    let physical = fs::canonicalize(sys.join(disk)).ok();
+    mount_entries(table).any(|entry| {
+        if entry.device == device.as_bytes() || entry.device == disk.as_bytes() {
+            return true;
+        }
+        let path = Path::new(OsStr::from_bytes(entry.path));
+        let protected = path == Path::new("/")
+            || ["/boot", "/media/agenticos-packages", "/mnt/vendor"]
+                .iter()
+                .any(|base| path.starts_with(base));
+        protected
+            && physical.as_ref().is_some_and(|physical| {
+                fs::canonicalize(sys.join(OsStr::from_bytes(entry.device)))
+                    .is_ok_and(|node| node.starts_with(physical))
+            })
+    })
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn print_volumes(ui: bool, json: bool, external: bool) -> Result<()> {
     // 桌面讀取上限為 64 KiB，末列可用來提示尚有其他位置。
     const UI_BYTES: usize = 60 * 1024;
     const UI_ROWS: usize = 128;
@@ -534,7 +558,7 @@ pub(super) fn print_volumes(ui: bool, json: bool) -> Result<()> {
             writeln!(line, "\t{label}")?;
             if displayed == UI_ROWS || bytes + line.len() > UI_BYTES {
                 writeln!(out, "+")?;
-                break;
+                return Ok(());
             }
             bytes += line.len();
             displayed += 1;
@@ -562,6 +586,21 @@ pub(super) fn print_volumes(ui: bool, json: bool) -> Result<()> {
                     path.escape_debug()
                 )?;
             }
+        }
+    }
+    if external && unsafe { libc::geteuid() } == 0 {
+        for volume in super::external_volumes::scan(&table).unwrap_or_default() {
+            let mut line = Vec::new();
+            write!(line, "0\te\t")?;
+            write_hex(&mut line, volume.path.as_bytes())?;
+            writeln!(line, "\t{}\t{}", volume.token, volume.label)?;
+            if displayed == UI_ROWS || bytes + line.len() > UI_BYTES {
+                writeln!(out, "+")?;
+                break;
+            }
+            bytes += line.len();
+            displayed += 1;
+            out.write_all(&line)?;
         }
     }
     if json {
