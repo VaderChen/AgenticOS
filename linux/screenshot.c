@@ -520,8 +520,7 @@ static void choose_folder(const char *path, void *context) {
 }
 
 static struct ControlRect result_button(int w, int h, unsigned action) {
-  if (action == OPEN_IMAGE) return (struct ControlRect){12,h-42,144,36};
-  return (struct ControlRect){w-(action == OPEN_LOCATION ? 100 : 52),h-42,40,36};
+  return (struct ControlRect){w-52-48*(int)(COPY_PATH-action),h-42,40,36};
 }
 
 static bool action_enabled(int action) {
@@ -627,13 +626,12 @@ void screenshot_draw(int w, int h) {
     unsigned label_id = custom_result ? T_screenshot_saved_custom : T_screenshot_saved;
     label(14,RESULT_Y,tr(path_copied ? T_screenshot_path_copied : label_id),INK,1,w-14);
     label(14,RESULT_Y+24,strrchr(result,'/')+1,DIM,1,w-14);
+    static const enum Icon icons[] = {IC_IMAGE,IC_FOLDER,IC_COPY};
+    static const unsigned hints[] = {T_screenshot_open,T_files_search_locate,T_files_copy_path};
     for (int action = OPEN_IMAGE; action < PANEL_ACTIONS; ++action) {
       struct ControlRect r = result_button(w,h,(unsigned)action);
-      if (action == OPEN_IMAGE)
-        control_action(r.x,r.y,r.w,IC_OPEN,tr(T_screenshot_open),focused_action < 0 || focused_action == action);
-      else control_icon_action(r,action == OPEN_LOCATION ? IC_FOLDER : IC_COPY,
-                               action == OPEN_LOCATION ? T_files_search_locate : T_files_copy_path,
-                               focused_action == action);
+      bool selected = focused_action == action || (action == OPEN_IMAGE && focused_action < 0);
+      control_icon_action(r,icons[action-OPEN_IMAGE],hints[action-OPEN_IMAGE],selected);
     }
   } else {
     unsigned message = 0;

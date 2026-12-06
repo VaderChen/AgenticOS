@@ -188,6 +188,12 @@ static struct ControlRect read_button(int w) {
   return (struct ControlRect){w-52,focus_known ? 48 : 9,40,34};
 }
 
+static int empty_label_y(void) { return focus_known ? list_top()+10 : 29; }
+
+static struct ControlRect retry_button(void) {
+  return (struct ControlRect){16,empty_label_y()+33,40,34};
+}
+
 static struct ControlRect dismiss_button(struct ControlRect row) {
   return (struct ControlRect){row.x+row.w-41,row.y+10,36,34};
 }
@@ -253,9 +259,8 @@ void notification_view_draw(int w, int h) {
   }
   if (focus_known) focus_draw(w);
   if (failed || !count) {
-    int y = focus_known ? list_top()+10 : 29;
-    label(16,y,tr(failed ? T_notification_unavailable : T_notification_empty),DIM,1,w-12);
-    if (failed) control_action(16,y+33,140,IC_RELOAD,tr(T_notification_retry),false);
+    label(16,empty_label_y(),tr(failed ? T_notification_unavailable : T_notification_empty),DIM,1,w-12);
+    if (failed) control_icon_action(retry_button(),IC_RELOAD,T_notification_retry,false);
     return;
   }
   struct ControlRect all = read_button(w);
@@ -279,6 +284,7 @@ void notification_view_draw(int w, int h) {
     label(row.x+19,row.y+27,notice->title,INK,1,dismiss.x-7);
     linux_icon(IC_CLOSE,dismiss.x+8,dismiss.y+7,20,DIM,0);
     control_hint(dismiss,T_hint_remove_item);
+    control_hint(dismiss,T_hint_remove_item);
   }
   scroll_bar_draw(bar(w,list),&scroll);
 }
@@ -293,7 +299,7 @@ void notification_view_tap(int x, int y, int w, int h) {
         return;
       }
   }
-  if (failed && control_contains((struct ControlRect){16,focus_known ? list_top()+43 : 62,140,34},x,y)) {
+  if (failed && control_contains(retry_button(),x,y)) {
     notification_view_open();
     return;
   }

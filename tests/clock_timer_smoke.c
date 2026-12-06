@@ -26,6 +26,13 @@ static void stopwatch_expect(const char *expected) {
 static void tap_time(const struct Window *w, int x, int y) {
   assert(linux_surface_tap(w->x+2+x,w->y+36+y,WIDTH,HEIGHT-LINUX_STATUS_HEIGHT));
 }
+static void tap_time_icon(unsigned title) {
+  render();
+  struct ControlRect target = occlusion_hint_box(WIN_TIME,title);
+  assert(target.w == 44 && target.h == 36);
+  const struct Window *w = window_get(WIN_TIME);
+  tap_time(w,target.x+target.w/2-w->x-2,target.y+target.h/2-w->y-36);
+}
 static void key_time(unsigned key) {
   assert(linux_surface_key(key,true));
   linux_surface_key(key,false);
@@ -42,7 +49,7 @@ int main(int argc, char **argv) {
     linux_status_tap(WIDTH-32,WIDTH);
     assert(window_focus() == WIN_TIME);
     const struct Window *w = window_get(WIN_TIME);
-    tap_time(w,60,191);
+    tap_time_icon(T_timer_start);
     expect("\t300\t");
     assert(linux_surface_key(KEY_DOWN,true));
     assert(linux_surface_key(KEY_SPACE,true));
@@ -54,12 +61,12 @@ int main(int argc, char **argv) {
     }
     tap_time(w,3*w->w/4,73);
     stopwatch_expect("v1\tidle\t0\n");
-    tap_time(w,60,174);
+    tap_time_icon(T_stopwatch_start);
     stopwatch_expect("v1\trunning\t");
     assert(clock_timer_wait(30000,true) <= 100);
     assert(clock_timer_wait(30000,false) == 30000);
     poll(NULL,0,25);
-    tap_time(w,3*w->w/4,174);
+    tap_time_icon(T_stopwatch_lap);
     key_time(KEY_F6);
     expect("\tpaused\t");
     assert(clock_timer_wait(30000,true) == 30000);
@@ -79,16 +86,20 @@ int main(int argc, char **argv) {
       desktop_set_language(language);
       render();
     }
-    tap_time(w,3*w->w/4,174);
+    tap_time_icon(T_stopwatch_reset);
     stopwatch_expect("v1\tidle\t0\n");
-    tap_time(w,60,174);
+    tap_time_icon(T_stopwatch_start);
     for (unsigned lap_number = 0; lap_number < 64; ++lap_number)
       assert(stopwatch_request("lap",after,sizeof after) && !strncmp(after,"v1\trunning\t",11));
     assert(stopwatch_request("lap",after,sizeof after) && !strcmp(after,"E\tfull\n"));
-    tap_time(w,60,174);
-    key_time(KEY_PAGEDOWN);
     render();
-    tap_time(w,3*w->w/4,174);
+    assert(!occlusion_hint_box(WIN_TIME,T_stopwatch_lap).w);
+    tap_time_icon(T_stopwatch_pause);
+    tap_time_icon(T_stopwatch_resume);
+    stopwatch_expect("v1\trunning\t");
+    tap_time_icon(T_stopwatch_pause);
+    key_time(KEY_PAGEDOWN);
+    tap_time_icon(T_stopwatch_reset);
     stopwatch_expect("v1\tidle\t0\n");
     linux_surface_key(KEY_ESCAPE,true);
     linux_surface_key(KEY_ESCAPE,false);

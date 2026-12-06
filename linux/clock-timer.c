@@ -340,7 +340,7 @@ size_t clock_timer_request(const char *request, char *out, size_t capacity) {
 }
 
 static struct ControlRect control(int i, int w) {
-  if (i == START_BUTTON) return (struct ControlRect){20,175,w-40,36};
+  if (i == START_BUTTON) return (struct ControlRect){w/2-22,175,44,36};
   int column = (w-40)/3;
   return (struct ControlRect){20+i/2*column+(i%2 ? column-37 : 0),130,34,36};
 }
@@ -378,8 +378,7 @@ void clock_timer_select_countdown(void) {
   switch_tab(false);
 }
 static struct ControlRect stopwatch_button(bool secondary, int w) {
-  int column = (w-54)/2;
-  return (struct ControlRect){20+(secondary ? column+14 : 0),157,column,36};
+  return (struct ControlRect){w/2+(secondary ? 4 : -48),157,44,36};
 }
 static struct ListView lap_list(int w, int h) {
   struct ListView rows = list_view((struct ControlRect){12,LAP_Y,w-36,h-LAP_Y-12},LAP_HEIGHT);
@@ -418,18 +417,18 @@ static void stopwatch_draw(int w, int h) {
   row_label(20,100,w-40,50,text,INK,3,true);
   bool running = stopwatch.state == STOPWATCH_RUNNING;
   bool paused = stopwatch.state == STOPWATCH_PAUSED;
+  bool secondary_enabled = lap_button_enabled();
   struct ControlRect primary = stopwatch_button(false,w), secondary = stopwatch_button(true,w);
-  frame_for(primary,!lap_focus || !lap_button_enabled());
-  control_action(primary.x,primary.y,primary.w,running ? IC_PAUSE : IC_PLAY,
-      tr(running ? T_stopwatch_pause : paused ? T_stopwatch_resume : T_stopwatch_start),true);
-  if (lap_button_enabled()) {
+  frame_for(primary,!lap_focus || !secondary_enabled);
+  control_icon_action(primary,running ? IC_PAUSE : IC_PLAY,
+      running ? T_stopwatch_pause : paused ? T_stopwatch_resume : T_stopwatch_start,true);
+  if (secondary_enabled) {
     frame_for(secondary,lap_focus);
-    control_action(secondary.x,secondary.y,secondary.w,
-        paused ? IC_RELOAD : IC_TIME,tr(paused ? T_stopwatch_reset : T_stopwatch_lap),false);
-  } else {
-    control_face(secondary.x,secondary.y,secondary.w,secondary.h,false);
-    row_label(secondary.x,secondary.y,secondary.w,secondary.h,
-              tr(running ? T_stopwatch_full : T_stopwatch_lap),DIM,1,true);
+    control_icon_action(secondary,paused ? IC_RELOAD : IC_TIME,
+                        paused ? T_stopwatch_reset : T_stopwatch_lap,false);
+  } else if (running) {
+    row_label(secondary.x,secondary.y,w-20-secondary.x,secondary.h,
+              tr(T_stopwatch_full),DIM,1,false);
   }
   struct ListView rows = lap_list(w,h);
   int col = (rows.area.w-60)/2;
@@ -488,7 +487,7 @@ void clock_timer_draw(int w, int h) {
   }
   struct ControlRect start = control(START_BUTTON,w);
   frame_for(start,focus == START_BUTTON);
-  control_action(start.x,start.y,start.w,IC_PLAY,tr(T_timer_start),true);
+  control_icon_action(start,IC_PLAY,T_timer_start,true);
   struct ListView rows = list(w,h);
   uint64_t sample = linux_retention_ms();
   if (!state.count && rows.rows) row_label(21,ROW_Y,w-36,42,tr(T_timer_empty),DIM,1,false);

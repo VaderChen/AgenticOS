@@ -17,10 +17,12 @@ static char sent[64];
 void occlusion_begin(uint32_t *, int, int);
 void occlusion_draw_scene(void);
 void occlusion_finish(uint32_t *);
+struct ControlRect occlusion_hint_box(enum WinId,unsigned);
 
 void send_frame(char type, const char *text) {
   if (type == NOTIFICATIONS_FRAME) snprintf(sent,sizeof sent,"%s",text);
 }
+void serial_poll(void) {}
 
 static void draw(const char *path) {
   occlusion_begin(canvas,WIDTH,HEIGHT);
@@ -110,6 +112,8 @@ int main(int argc, char **argv) {
   key(KEY_ENTER);
   assert(selected == 1 && !strcmp(sent,"open\t2"));
   struct ControlRect dismiss = dismiss_button(list_view_row(layout(p->w-4,p->h-40),0));
+  struct ControlRect dismiss_hint = occlusion_hint_box(WIN_NOTIFICATIONS,T_hint_remove_item);
+  assert(dismiss_hint.x == p->x+2+dismiss.x && dismiss_hint.y == p->y+36+dismiss.y);
   tap(dismiss.x+10,dismiss.y+10);
   assert(!strcmp(sent,"dismiss\t3"));
   struct ControlRect all = read_button(p->w-4);
@@ -144,7 +148,10 @@ int main(int argc, char **argv) {
   key(KEY_F5);
   notification_view_tick(opened+LOAD_MS);
   assert(failed && !waiting);
-  tap(26,74);
+  draw(NULL);
+  struct ControlRect retry = occlusion_hint_box(WIN_NOTIFICATIONS,T_notification_retry);
+  assert(retry.w == 40 && retry.h == 34);
+  tap(retry.x+retry.w/2-p->x-2,retry.y+retry.h/2-p->y-36);
   assert(waiting && !failed && !strcmp(sent,"list"));
   key(KEY_ESCAPE);
   assert(!p->open && !strcmp(sent,"close"));

@@ -172,6 +172,17 @@ static void tap_panel_icon(unsigned hint) {
   tap(target.x+target.w/2,target.y+target.h/2+LINUX_STATUS_HEIGHT);
 }
 
+static void expect_image_preview(void) {
+  assert(window_focus() == WIN_FILES);
+  uint64_t deadline = now()+7000;
+  while (!files_image_visible() && now() < deadline) {
+    struct pollfd p = {files_fd(),POLLIN,0};
+    poll(&p,1,10);
+    files_poll();
+  }
+  assert(files_image_visible());
+}
+
 static void save_timer_preview(void) {
   const char *name = getenv("AOS_TIMER_PREVIEW");
   if (!name) return;
@@ -237,6 +248,9 @@ static void check_countdown(const char *folder) {
   save_timer_preview();
   tap_panel_icon(T_files_search_locate);
   assert(window_focus() == WIN_FILES && !files_image_visible());
+  window_close(WIN_FILES);
+  tap_panel_icon(T_screenshot_open);
+  expect_image_preview();
   window_close(WIN_FILES);
 
   open_capture_panel();
@@ -611,14 +625,7 @@ int main(int argc, char **argv) {
   finish_capture(folder,2,288*SCALE,147*SCALE);
 
   key(KEY_ENTER);
-  assert(window_focus() == WIN_FILES);
-  uint64_t deadline = now()+7000;
-  while (!files_image_visible() && now() < deadline) {
-    struct pollfd p = {files_fd(),POLLIN,0};
-    poll(&p,1,10);
-    files_poll();
-  }
-  assert(files_image_visible());
+  expect_image_preview();
   key(KEY_ESCAPE);
   assert(!files_image_visible() && window_focus() == WIN_FILES);
   check_countdown(folder);
