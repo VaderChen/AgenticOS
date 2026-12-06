@@ -349,6 +349,7 @@ terminal_font_smaller	Decrease text size	縮小文字	文字を小さく	글자 
 terminal_font_reset	Restore text size	還原文字大小	文字サイズを元に戻す	글자 크기 복원
 terminal_font_larger	Increase text size	放大文字	文字を大きく	글자 확대
 plan_empty	No plans yet	目前沒有計畫	まだ計画がありません	아직 계획이 없습니다
+plan_list_failed	Could not load plans.	無法載入計畫。	計画を読み込めませんでした。	계획을 불러올 수 없습니다.
 plan_add	New plan	新增計畫	新しい計画	새 계획
 plan_copy	Copy plan	複製計畫	計画をコピー	계획 복사
 plan_copying	Copying plan…	正在複製計畫…	計画をコピー中…	계획 복사 중…

@@ -44,6 +44,53 @@ impl Model for Echo {
 }
 
 #[test]
+fn plan_list_ranges_keep_order_and_fit_the_wire() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    store.update(|desktop| {
+        for index in 0..127 {
+            let goal = format!("計畫 {index:03}\t跨行\n{}", "讀值".repeat(70));
+            let plan = crate::plans::Plan::new(&goal, &desktop.current, "zh-TW", false)?;
+            desktop.plans.push(plan);
+        }
+        Ok(())
+    })?;
+    let (host,mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut session = Session::new(store,Api::new()?,Wire::new(host)?,Box::new(Speech(Default::default())));
+    session.handle(&Frame(b'{',"list\t0".into()))?;
+    let header = wait_frame(&mut peer, |frame| frame.0 == b'[')?;
+    assert!(header.1.starts_with("1\t22\t") && header.1.ends_with("\t127"));
+    for index in (121..=126).rev() {
+        let row = crate::wire::read_frame(&mut peer)?;
+        assert_eq!(row.0,b']');
+        assert!(row.1.contains(&format!("\t計畫 {index:03} 跨行 ")));
+    }
+    for (offset,first) in [(0,0),(51,51),(126,79)] {
+        let page = std::thread::scope(|scope| -> Result<Frame> {
+            let read = scope.spawn(|| crate::wire::read_frame(&mut peer));
+            session.handle(&Frame(b'{',format!("range\t9\t{offset}")))?;
+            Ok(read.join().expect("讀取計畫清單的執行緒")?)
+        })?;
+        assert_eq!(page.0,b'[');
+        let mut lines = page.1.lines();
+        assert_eq!(lines.next().unwrap(),format!("r\t9\t{first}\t127"));
+        let rows: Vec<_> = lines.collect();
+        assert_eq!(rows.len(),48);
+        for (i,row) in rows.iter().enumerate() {
+            let index = 126-first-i;
+            let fields: Vec<_> = row.split('\t').collect();
+            assert_eq!(fields.len(),7);
+            assert_eq!(fields[0],session.store.desktop.plans[index].id);
+            assert!(fields[6].starts_with(&format!("計畫 {index:03} 跨行 ")) && fields[6].ends_with('…'));
+        }
+    }
+    assert_eq!(session.store.desktop.plans.len(),127);
+    assert!(session.plan_selected.is_empty());
+    Ok(())
+}
+
+#[test]
 fn searching_an_old_message_opens_its_page_and_can_return_to_latest() -> Result<()> {
     use crate::wire::APP_LAUNCHER;
     let dir = tempfile::tempdir()?;

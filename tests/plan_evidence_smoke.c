@@ -44,6 +44,79 @@ static void compare_reply(unsigned nonce,const char *text) {
   on_frame(PLAN_COMPARE_FRAME,frame);
 }
 
+static void plan_range_reply(unsigned nonce,size_t first,size_t total,bool completed) {
+  char frame[16385];
+  int bytes = snprintf(frame,sizeof frame,"r\t%u\t%zu\t%zu\n",nonce,first,total);
+  for (size_t i=first; i<total && i-first<PLAN_LIST_ROWS; ++i) {
+    bool done = completed && i+1 == total;
+    int size = snprintf(frame+bytes,sizeof frame-(size_t)bytes,
+        "f638c53a-4ed4-4d21-9108-%012zu\t%s\t%d\t2\t%s\t\t測試計畫 %zu\n",
+        i,done ? "done" : i%2 ? "running" : "paused",done ? 2 : 1,i%2 ? "10:30:23" : "",i);
+    assert(size > 0 && (size_t)(bytes+size) < sizeof frame);
+    bytes += size;
+  }
+  on_frame('[',frame);
+}
+
+static void verify_plan_list(void) {
+  plan_view_open();
+  on_frame('[',"1\t22\t1\t127");
+  draw(NULL);
+  assert(view == LIST && plan_list.supported && plan_list.waiting && !plan_list.loaded);
+  unsigned request = plan_list.nonce;
+  plan_range_reply(request+1,0,127,false);
+  assert(plan_list.waiting && !plan_list.loaded);
+  plan_range_reply(request,0,127,false);
+  assert(!plan_list.waiting && plan_list.count == PLAN_LIST_ROWS && plan_list.total == 127 && plan_active());
+
+  const struct Window *p = window_get(WIN_PLANS);
+  int w = p->w-4, h = p->h-40;
+  struct ListView list = plan_list_rows(w,h);
+  assert(list.rows > 6);
+  linux_window_scroll(p->x+45,p->y+36+PLAN_LIST_TOP+28,5);
+  assert(plan_list.top == 5 && scroll_bar_visible(&plan_list.scroll));
+  plan_evidence_tick(plan_list.scroll.expires);
+  assert(!scroll_bar_visible(&plan_list.scroll));
+  assert(linux_surface_key(KEY_PAGEDOWN,true) && plan_list.top == 5+(size_t)list.rows);
+
+  struct ScrollBar bar = plan_list_bar(w,h);
+  tap(bar.track.x+8,bar.thumb.y+5);
+  assert(plan_list.scroll.dragging);
+  assert(plan_evidence_motion(bar.track.y+bar.track.h,false,w,h));
+  assert(!plan_list.scroll.dragging && plan_list.top == bar.last);
+  assert(linux_surface_key(KEY_END,true) && plan_list.cursor == 126);
+  draw(NULL);
+  assert(plan_list.waiting && plan_list.nonce != request);
+  plan_range_reply(plan_list.nonce,79,127,false);
+  assert(!plan_list.waiting && plan_list_row(126) && !strcmp(plan_list_row(126)->goal,"測試計畫 126"));
+  on_frame('[',"1\t22\t0\t127");
+  draw(NULL);
+  assert(plan_list.waiting && plan_list.cursor == 126 && plan_list_row(126)->done == 1);
+  plan_range_reply(plan_list.nonce,79,127,true);
+  assert(!plan_list.waiting && plan_list.top == bar.last && plan_list.cursor == 126 && plan_list_row(126)->done == 2);
+  draw(getenv("AOS_PLAN_LIST_SCREENSHOT"));
+  assert(linux_surface_key(KEY_ENTER,true) && view == DETAIL);
+  on_frame('=',"f638c53a-4ed4-4d21-9108-000000000126\tdone\t2\t2\t測試計畫 126");
+  tap(23,18);
+  assert(view == LIST && plan_list.top == bar.last && plan_list.cursor == 126);
+  assert(linux_surface_key(KEY_HOME,true) && !plan_list.top && !plan_list.cursor);
+  draw(NULL);
+  plan_evidence_tick(plan_list.sent+EVIDENCE_WAIT_MS);
+  assert(!plan_list.waiting && plan_list.failed);
+  assert(linux_surface_key(KEY_F5,true));
+  draw(NULL);
+  assert(plan_list.waiting && !plan_list.failed);
+  plan_range_reply(plan_list.nonce,0,127,false);
+  assert(plan_list_row(0) && !strcmp(plan_list_row(0)->goal,"測試計畫 0"));
+  on_frame('[',"1\t2\t0");
+  on_frame(']',"f638c53a-4ed4-4d21-9108-000000000126\tready\t0\t2\t早期服務的計畫");
+  assert(!plan_list.supported && !plan_list.rows && count == 1 && !strcmp(rows[0].goal,"早期服務的計畫"));
+  draw(NULL);
+  window_close(WIN_PLANS);
+  assert(!plan_list.rows && !plan_list.waiting);
+  puts("計畫清單通過長列表、即時狀態、滑鼠捲輪、捲軸、鍵盤、返回位置與讀取重試。");
+}
+
 int main(int argc,char **argv) {
   assert(argc == 2 && linux_font_load(argv[1]) >= 2);
   desktop_set_language(1);
@@ -299,4 +372,5 @@ int main(int argc,char **argv) {
   puts("工具證據即時列表能顯示等待項目、先開已回傳的讀值，並在整批完成後續讀。");
 
   puts("計畫證據的清單、原文捲動、複製、分頁、過期回覆及重試均通過。");
+  verify_plan_list();
 }

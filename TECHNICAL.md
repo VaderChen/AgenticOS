@@ -810,6 +810,8 @@ agenticos-monitor remove rack
 
 ### 計畫與長任務
 
+計畫清單依建立時間由新到舊排列。可用滾輪、捲軸或 Page Up／Page Down 瀏覽，用方向鍵選取，再按 Enter 查看詳情。Home 和 End 可移到清單首尾，返回清單時會保留捲動位置。可見區域超出已載入的範圍時，桌面會在背景取得其餘列。計畫狀態更新時會重新取得目前的清單範圍。清單與單份計畫詳情沿用 NR-Intern 計畫介面的設計。
+
 在狀態列點鈴鐺，或按 Super／Command+Shift+N，可開啟「通知中心」。計畫產生待審閱步驟、需要使用者處理或完成時，狀態列會顯示未讀標記。點通知或用方向鍵選取後按 Enter，可開啟對應的計畫並標為已讀。點右側關閉圖示或按 Delete 可移除單筆通知。按「全部標為已讀」或 Ctrl／Command+Shift+A 會標記當時清單內的項目，稍後抵達的通知仍維持未讀。鎖定螢幕時會隱藏通知入口。[macOS 通知中心](https://support.apple.com/guide/mac-help/get-notifications-mchl2fb1258f/mac) · [Windows 通知中心](https://support.microsoft.com/en-us/windows/experience/notifications-and-do-not-disturb-in-windows)
 
 背景計畫狀態和通知在同一次存檔提交，重新啟動後可繼續查閱最近 64 筆。手動暫停或取消計畫由計畫視窗直接回報。通知清單只顯示計畫標題和狀態，完整成果與等待原因可在計畫詳細頁查閱。可用 `agenticos --notifications --unread --json` 列出未讀通知，也可省略 `--unread` 讀取完整紀錄。CLI 從原子提交的桌面快照讀取，桌面服務執行期間也可查詢。

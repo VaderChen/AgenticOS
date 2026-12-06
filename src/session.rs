@@ -20,6 +20,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::{
+    fmt::Write as _,
     fs::File,
     io::{self, Read},
     path::PathBuf,
@@ -711,13 +712,14 @@ impl Session {
         self.wire.send(
             b'[',
             &format!(
-                "{}\t{}\t{}",
+                "{}\t{}\t{}\t{}",
                 self.plan_page + 1,
                 pages,
                 u8::from(
                     all.iter()
                         .any(|p| p.runnable() && p.retry_at(now).is_none())
-                )
+                ),
+                all.len(),
             ),
         )?;
         for p in all.iter().rev().skip(self.plan_page * 6).take(6) {
@@ -809,6 +811,37 @@ impl Session {
             )
         });
         wire.send(PLAN_ORIGIN, &format!("{}\t{source}\t{copied_at}", plan.id))
+    }
+
+    fn plan_range(&mut self, arg: &str) -> Result<()> {
+        const ROWS: usize = 48;
+        const GOAL_BYTES: usize = 224;
+        let Some((nonce, offset)) = arg.split_once('\t') else { return Ok(()) };
+        let (Ok(nonce @ 1..=u32::MAX), Ok(offset)) = (nonce.parse::<u32>(), offset.parse::<usize>()) else {
+            return Ok(());
+        };
+        let plans = &self.store.desktop.plans;
+        let first = offset.min(plans.len().saturating_sub(ROWS));
+        let now = chrono::Utc::now().timestamp_millis();
+        // 以單一訊框提交，避免桌面的可捲動清單讀到混合了不同快照的列。
+        let mut payload = format!("r\t{nonce}\t{first}\t{}\n", plans.len());
+        for plan in plans.iter().rev().skip(first).take(ROWS) {
+            let retry = plan.retry_at(now)
+                .and_then(chrono::DateTime::from_timestamp_millis)
+                .map(|time| time.with_timezone(&chrono::Local).format("%H:%M:%S").to_string());
+            let copied = plan.origin.as_ref().and_then(|origin| origin.copied_at())
+                .map(|time| time.format("%Y-%m-%d %H:%M").to_string());
+            let goal = plan.goal.replace(char::is_control, " ");
+            let mut end = goal.len().min(GOAL_BYTES);
+            while !goal.is_char_boundary(end) {
+                end -= 1;
+            }
+            let ellipsis = if end < goal.len() { "…" } else { "" };
+            writeln!(payload, "{}\t{}\t{}\t{}\t{}\t{}\t{}{ellipsis}",
+                plan.id, plan.key(), plan.completed(), plan.steps.len(), retry.as_deref().unwrap_or(""),
+                copied.as_deref().unwrap_or(""), &goal[..end])?;
+        }
+        self.wire.send(b'[', &payload)
     }
 
     fn plan_progress_frame(wire: &mut Wire, id: &str, (done, total): (usize, usize)) -> Result<()> {
@@ -976,6 +1009,7 @@ impl Session {
             "answer" => return self.plan_answer(arg),
             "compare" => return self.plan_compare(arg),
             "export" => return self.export_plan(arg),
+            "range" => return self.plan_range(arg),
             "list" => {
                 self.plan_page = arg.parse().unwrap_or(0);
                 self.plan_selected.clear();
