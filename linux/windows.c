@@ -41,11 +41,16 @@ static const char *const window_keys[WIN_COUNT] = {
   [WIN_TERMINAL]="terminal", [WIN_TEXT_EDITOR]="text-editor", [WIN_TIME]="clock",
   [WIN_TOOL_LOG]="tool-log", [WIN_USAGE]="usage", [WIN_VIDEO]="video",
 };
+static const char *const placement_keys[WINDOW_PLACEMENTS] = {
+  [WINDOW_FLOATING]="floating", [WINDOW_LEFT]="left", [WINDOW_RIGHT]="right",
+  [WINDOW_MAXIMIZED]="maximized", [WINDOW_TOP_LEFT]="top-left", [WINDOW_TOP_RIGHT]="top-right",
+  [WINDOW_BOTTOM_LEFT]="bottom-left", [WINDOW_BOTTOM_RIGHT]="bottom-right",
+};
 static int sw, sh, dx, dy;
 static struct DockWorkspace workspace;
 static unsigned resize_edges;
 static uint64_t next_loading_refresh;
-enum { WINDOW_RADIUS = 10, EDGE_GRAB = 9, SNAP_DISTANCE = 14, DRAG_THRESHOLD = 8,
+enum { WINDOW_RADIUS = 10, EDGE_GRAB = 9, SNAP_DISTANCE = 14, SNAP_CORNER = 36, DRAG_THRESHOLD = 8,
        SNAP_BOTTOM_INSET = 68 };
 enum { EDGE_LEFT = 1, EDGE_RIGHT = 2, EDGE_TOP = 4, EDGE_BOTTOM = 8 };
 struct RectBounds { int left, top, right, bottom; };
@@ -237,8 +242,14 @@ static bool placement_bounds(const struct Window *p, enum WindowPlacement placem
   if (placement == WINDOW_MAXIMIZED) return true;
   result->bottom = workspace.y+workspace.h-SNAP_BOTTOM_INSET;
   int middle = workspace.x+workspace.w/2;
-  if (placement == WINDOW_LEFT) result->right = middle-3;
+  if (placement == WINDOW_LEFT || placement == WINDOW_TOP_LEFT || placement == WINDOW_BOTTOM_LEFT)
+    result->right = middle-3;
   else result->left = middle+3;
+  int middle_y = result->top+(result->bottom-result->top)/2;
+  if (placement == WINDOW_TOP_LEFT || placement == WINDOW_TOP_RIGHT)
+    result->bottom = middle_y-3;
+  else if (placement == WINDOW_BOTTOM_LEFT || placement == WINDOW_BOTTOM_RIGHT)
+    result->top = middle_y+3;
   return result->right-result->left >= p->min_w && result->bottom-result->top >= p->min_h;
 }
 
@@ -302,6 +313,25 @@ static void raise(enum WinId id) {
 static bool window_visible(const struct Window *p) {
   return !showing_desktop && p->open && !p->minimized;
 }
+static bool placement_allowed(enum WinId id) {
+  return (unsigned)id < WIN_COUNT && window_visible(&windows[id]) &&
+         !windows[WIN_INSTALL].open && !power_waiting() && !screen_guard_active() &&
+         !file_picker_belongs_to(id);
+}
+bool window_can_place(enum WinId id,enum WindowPlacement placement) {
+  struct RectBounds rect;
+  return (unsigned)placement < WINDOW_PLACEMENTS && placement_allowed(id) &&
+         (placement == WINDOW_FLOATING || placement_bounds(&windows[id],placement,&rect));
+}
+bool window_place(enum WinId id,enum WindowPlacement placement) {
+  if (!window_can_place(id,placement)) return false;
+  struct Window *p = &windows[id];
+  window_fullscreen_set(id,false);
+  windows_cancel_move();
+  struct RectBounds restore = p->placement == WINDOW_FLOATING ? window_bounds(p) : restore_bounds(p);
+  if (place_window(p,placement,restore)) desktop_invalidate();
+  return true;
+}
 enum WinId window_focus_excluding(enum WinId excluded) {
   for (int i = WIN_COUNT - 1; i >= 0; i--)
     if (order[i] != excluded && window_visible(&windows[order[i]]))
@@ -348,20 +378,43 @@ static const enum WinId *window_layers(void) {
   return visual_order;
 }
 
-size_t windows_pin_request(const char *request,char *reply,size_t capacity) {
+size_t windows_request(const char *request,char *reply,size_t capacity) {
   const char *error = NULL;
-  if (strcmp(request,"list")) {
-    const char *key = strchr(request,'\t');
-    bool pin = key && key-request == 3 && !memcmp(request,"pin",3);
-    bool unpin = key && key-request == 5 && !memcmp(request,"unpin",5);
+  const char *args = strchr(request,'\t');
+  if (args) {
+    const char *key = args+1, *tile = strchr(key,'\t');
+    size_t key_length = tile ? (size_t)(tile-key) : strlen(key);
+    size_t op_length = (size_t)(args-request);
     enum WinId id = WIN_NONE;
-    if (pin || unpin)
-      for (int i = 0; i < WIN_COUNT; ++i)
-        if (window_keys[i] && !strcmp(window_keys[i],key+1)) { id = (enum WinId)i; break; }
+    for (int i = 0; i < WIN_COUNT; ++i)
+      if (window_keys[i] && strlen(window_keys[i]) == key_length && !memcmp(window_keys[i],key,key_length)) {
+        id = (enum WinId)i;
+        break;
+      }
     if (id == WIN_NONE) error = "unknown";
     else if (!window_can_pin(id)) error = "closed";
-    else if (!window_set_pinned(id,pin)) error = "unavailable";
-  }
+    else if ((!tile && op_length == 8 && !memcmp(request,"geometry",8)) ||
+             (tile && op_length == 4 && !memcmp(request,"tile",4))) {
+      if (tile) {
+        enum WindowPlacement placement = WINDOW_PLACEMENTS;
+        for (int i = 0; i < WINDOW_PLACEMENTS; ++i)
+          if (!strcmp(tile+1,placement_keys[i])) { placement = (enum WindowPlacement)i; break; }
+        if (placement == WINDOW_PLACEMENTS) error = "placement";
+        else if (!placement_allowed(id)) error = "unavailable";
+        else if (!window_place(id,placement)) error = "size";
+      }
+      if (!error) {
+        const struct Window *p = &windows[id];
+        int written = snprintf(reply,capacity,"g\t%s\t%s\t%d\t%d\t%d\t%d\n",
+                               window_keys[id],placement_keys[p->placement],p->x,p->y,p->w,p->h);
+        return written > 0 && (size_t)written < capacity ? (size_t)written : 0;
+      }
+    } else if (!tile && op_length == 3 && !memcmp(request,"pin",3)) {
+      if (!window_set_pinned(id,true)) error = "unavailable";
+    } else if (!tile && op_length == 5 && !memcmp(request,"unpin",5)) {
+      if (!window_set_pinned(id,false)) error = "unavailable";
+    } else error = "unknown";
+  } else if (strcmp(request,"list")) error = "unknown";
   int written = error ? snprintf(reply,capacity,"E\t%s\n",error) : snprintf(reply,capacity,"v1\n");
   if (written < 0 || (size_t)written >= capacity) return 0;
   size_t length = (size_t)written;
@@ -823,10 +876,20 @@ enum WindowContext windows_context(int x, int y, bool (*content)(enum WinId, int
 
 static enum WindowPlacement placement_at(const struct Window *p, int x, int y) {
   enum WindowPlacement placement = WINDOW_FLOATING;
-  if (y < SNAP_DISTANCE) placement = WINDOW_MAXIMIZED;
-  else if (x < SNAP_DISTANCE) placement = WINDOW_LEFT;
-  else if (x >= sw-SNAP_DISTANCE) placement = WINDOW_RIGHT;
+  bool left = x < SNAP_DISTANCE, right = x >= sw-SNAP_DISTANCE;
+  bool top = y < SNAP_DISTANCE, bottom = y >= sh-SNAP_DISTANCE;
+  bool near_left = x < SNAP_CORNER, near_right = x >= sw-SNAP_CORNER;
+  bool near_top = y < SNAP_CORNER, near_bottom = y >= sh-SNAP_CORNER;
+  enum WindowPlacement corner = WINDOW_FLOATING;
+  if ((left && near_top) || (top && near_left)) corner = WINDOW_TOP_LEFT;
+  else if ((right && near_top) || (top && near_right)) corner = WINDOW_TOP_RIGHT;
+  else if ((left && near_bottom) || (bottom && near_left)) corner = WINDOW_BOTTOM_LEFT;
+  else if ((right && near_bottom) || (bottom && near_right)) corner = WINDOW_BOTTOM_RIGHT;
   struct RectBounds rect;
+  if (corner != WINDOW_FLOATING && placement_bounds(p,corner,&rect)) return corner;
+  if (y < SNAP_DISTANCE) placement = WINDOW_MAXIMIZED;
+  else if (left) placement = WINDOW_LEFT;
+  else if (right) placement = WINDOW_RIGHT;
   if (placement != WINDOW_FLOATING && placement_bounds(p,placement,&rect)) return placement;
   return WINDOW_FLOATING;
 }
@@ -873,6 +936,7 @@ void windows_title_action(enum WinId id, enum WindowAction action) {
     break;
   case WINDOW_ACTION_PIN: window_set_pinned(id,!p->pinned); break;
   case WINDOW_ACTION_CLOSE: window_close(id); break;
+  case WINDOW_ACTION_TILE:
   case WINDOW_ACTION_COUNT: break;
   }
 }
@@ -924,15 +988,13 @@ bool windows_place_key(unsigned key, bool down) {
     case KEY_RIGHT: placement = WINDOW_RIGHT; break;
     case KEY_UP: placement = WINDOW_MAXIMIZED; break;
     case KEY_DOWN: placement = WINDOW_FLOATING; break;
+    case KEY_1: placement = WINDOW_TOP_LEFT; break;
+    case KEY_2: placement = WINDOW_TOP_RIGHT; break;
+    case KEY_3: placement = WINDOW_BOTTOM_LEFT; break;
+    case KEY_4: placement = WINDOW_BOTTOM_RIGHT; break;
     default: return false;
   }
-  if (down) {
-    struct Window *p = &windows[id];
-    window_fullscreen_set(id,false);
-    windows_cancel_move();
-    struct RectBounds restore = p->placement == WINDOW_FLOATING ? window_bounds(p) : restore_bounds(p);
-    if (place_window(p,placement,restore)) desktop_invalidate();
-  }
+  if (down) window_place(id,placement);
   return true;
 }
 

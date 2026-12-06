@@ -229,24 +229,40 @@ struct WindowReading<'a> {
     active: bool,
 }
 
+#[derive(Serialize)]
+struct WindowGeometry<'a> {
+    id: &'a str,
+    placement: &'a str,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+}
+
 pub(super) fn windows(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
-    const USAGE: &str = "用法  agenticos --windows list [--json]\n      agenticos --windows pin|unpin 視窗ID";
+    const USAGE: &str = "用法  agenticos --windows list [--json]\n      agenticos --windows pin|unpin 視窗ID\n      agenticos --windows geometry 視窗ID [--json]\n      agenticos --windows tile 視窗ID 位置 [--json]\n  位置可用 left、right、top-left、top-right、bottom-left、bottom-right、maximized、floating。";
     if matches!(args, [help] if help == "--help") {
         println!("{USAGE}");
         return Ok(());
     }
-    let (request, json) = match args {
-        [] => ("list".into(), false),
-        [op] if op == "list" => ("list".into(), false),
-        [op, flag] if op == "list" && flag == "--json" => ("list".into(), true),
-        [op, id] if matches!(op.as_str(), "pin" | "unpin") => {
-            ensure!(
-                !id.is_empty() && id.len() <= 32
-                    && id.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'),
-                "視窗 ID 格式不符"
-            );
-            (format!("{op}\t{id}"), false)
+    let json = args.last().is_some_and(|flag| flag == "--json");
+    let command = &args[..args.len() - usize::from(json)];
+    let valid = |word: &str| {
+        !word.is_empty() && word.len() <= 32
+            && word.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+    };
+    let request = match command {
+        [] if !json => "list".into(),
+        [op] if op == "list" => "list".into(),
+        [op, id] if op == "geometry" || (!json && matches!(op.as_str(), "pin" | "unpin")) => {
+            ensure!(valid(id), "視窗 ID 格式不符");
+            format!("{op}\t{id}")
+        }
+        [op, id, placement] if op == "tile" => {
+            ensure!(valid(id), "視窗 ID 格式不符");
+            ensure!(valid(placement), "視窗位置格式不符");
+            format!("tile\t{id}\t{placement}")
         }
         _ => bail!("{USAGE}"),
     };
@@ -260,10 +276,30 @@ pub(super) fn windows(args: &[String]) -> anyhow::Result<()> {
     ensure!(body.len() <= 1024 && body.ends_with('\n'), "視窗回覆未完整");
     let mut lines = body.lines();
     match lines.next() {
+        Some(line) if line.starts_with("g\t") => {
+            let fields: Vec<_> = line[2..].split('\t').collect();
+            let [id, placement, x, y, width, height] = fields.as_slice() else {
+                bail!("視窗位置欄位格式不符");
+            };
+            ensure!(lines.next().is_none() && valid(id) && valid(placement), "視窗位置回覆格式不符");
+            let geometry = WindowGeometry {
+                id, placement, x: x.parse()?, y: y.parse()?,
+                width: width.parse()?, height: height.parse()?,
+            };
+            ensure!(geometry.width > 0 && geometry.height > 0, "視窗尺寸格式不符");
+            if json {
+                println!("{}", serde_json::to_string(&geometry)?);
+            } else {
+                println!("{id}\t{placement}\t{x}\t{y}\t{width}\t{height}");
+            }
+            return Ok(());
+        }
         Some("v1") => {}
         Some("E\tunknown") => bail!("無法識別這個視窗 ID"),
         Some("E\tclosed") => bail!("指定的視窗目前已關閉"),
-        Some("E\tunavailable") => bail!("桌面暫時無法調整置頂狀態"),
+        Some("E\tplacement") => bail!("無法識別指定的排列位置"),
+        Some("E\tsize") => bail!("目前的工作區無法容納這個視窗的最小尺寸"),
+        Some("E\tunavailable") => bail!("桌面暫時無法執行這項視窗操作"),
         _ => bail!("視窗回覆格式不符"),
     }
     let bit = |value| match value {

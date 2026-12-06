@@ -192,7 +192,7 @@ fn launch() -> Result<()> {
                     println!("  --display-color     查閱、設定或切換色彩濾鏡");
                     println!("  --magnifier        查閱、設定或切換桌面放大鏡");
                     println!("  --timer              列出、建立、暫停、繼續或移除倒數計時器");
-                    println!("  --windows            查閱開啟中的視窗，設定或取消置頂");
+                    println!("  --windows --help     查閱視窗、設定置頂或排列位置");
                     println!("  --video --help     Vulkan 影片生成");
                 }
                 println!("  --plan-report --list|計畫識別碼 [資料目錄]    列出計畫或輸出 Markdown 報告");

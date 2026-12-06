@@ -224,6 +224,74 @@ static void verify_snap(void) {
   window_close(WIN_FILES);
 }
 
+static void verify_corner_tiles(void) {
+  window_open(WIN_TERMINAL);
+  const struct Window *p = window_get(WIN_TERMINAL);
+  struct Window original = *p;
+  struct DockWorkspace area = shell_dock_workspace(WIDTH,BODY);
+  int middle_x = area.x+area.w/2, top = area.y+2, bottom = area.y+area.h-SNAP_BOTTOM_INSET;
+  int middle_y = top+(bottom-top)/2;
+  static const enum WindowPlacement corners[] = {
+    WINDOW_TOP_LEFT,WINDOW_TOP_RIGHT,WINDOW_BOTTOM_LEFT,WINDOW_BOTTOM_RIGHT,
+  };
+  for (int i=0;i<4;i++) {
+    bool right = i%2, lower = i>=2;
+    bool mouse = i%2;
+    int x = right ? WIDTH-1 : 1, y = lower ? BODY-1 : 1;
+    grab_title(p,mouse);
+    pointer(x,y,true,mouse);
+    assert(p->placement == WINDOW_FLOATING && snap_preview == corners[i]);
+    if (!i) draw(HEIGHT,getenv("AOS_WINDOW_CORNER_PREVIEW"));
+    pointer(x,y,false,mouse);
+    assert(p->placement == corners[i] && drag == WIN_NONE);
+    assert(p->x == (right ? middle_x+3 : area.x+3));
+    assert(p->x+p->w == (right ? area.x+area.w-3 : middle_x-3));
+    assert(p->y == (lower ? middle_y+3 : top) && p->y+p->h == (lower ? bottom : middle_y-3));
+    assert(p->old_x == original.x && p->old_y == original.y && p->old_w == original.w && p->old_h == original.h);
+  }
+  arrange_key(KEY_2);
+  assert(p->placement == WINDOW_TOP_RIGHT);
+  arrange_key(KEY_3);
+  assert(p->placement == WINDOW_BOTTOM_LEFT);
+  arrange_key(KEY_DOWN);
+  assert(p->placement == WINDOW_FLOATING && p->x == original.x && p->y == original.y &&
+         p->w == original.w && p->h == original.h);
+
+  pointer(p->x+35,p->y+16,false,true);
+  linux_pointer_context();
+  for (int row=0;row<=WINDOW_ACTION_TILE;row++) key(KEY_DOWN);
+  key(KEY_RIGHT);
+  draw(HEIGHT,getenv("AOS_WINDOW_TILE_MENU"));
+  for (int row=0;row<6;row++) key(KEY_DOWN);
+  key(KEY_ENTER);
+  assert(p->placement == WINDOW_BOTTOM_RIGHT);
+
+  enum DockPosition saved = dock_position;
+  for (int dock=0;dock<DOCK_POSITIONS;dock++) {
+    dock_position = (enum DockPosition)dock;
+    windows_size(1280,772);
+    area = shell_dock_workspace(1280,772);
+    assert(p->placement == WINDOW_BOTTOM_RIGHT);
+    assert(p->x == area.x+area.w/2+3 && p->x+p->w == area.x+area.w-3);
+    assert(p->y > area.y+area.h/2-40 && p->y+p->h == area.y+area.h-SNAP_BOTTOM_INSET);
+  }
+  dock_position = saved;
+  windows_size(WIDTH,BODY);
+  arrange_key(KEY_DOWN);
+  assert(p->placement == WINDOW_FLOATING && p->w == original.w && p->h == original.h);
+  window_close(WIN_TERMINAL);
+
+  window_open(WIN_FILES);
+  const struct Window *files = window_get(WIN_FILES);
+  assert(!window_can_place(WIN_FILES,WINDOW_TOP_LEFT));
+  arrange_key(KEY_1);
+  assert(files->placement == WINDOW_FLOATING);
+  char reply[WINDOWS_REPLY_LIMIT];
+  assert(windows_request("tile\tfiles\ttop-left",reply,sizeof reply) && !strcmp(reply,"E\tsize\n"));
+  window_close(WIN_FILES);
+  assert(windows_request("geometry\tfiles",reply,sizeof reply) && !strcmp(reply,"E\tclosed\n"));
+}
+
 static enum WinId selection(void) {
   assert(windows_switcher_active());
   return switcher.ids[switcher.selected];
@@ -598,11 +666,11 @@ static void verify_pinned_windows(void) {
   assert(window_at(330,100) == WIN_CONSOLE);
 
   char reply[WINDOWS_REPLY_LIMIT];
-  assert(windows_pin_request("pin\tterminal",reply,sizeof reply));
+  assert(windows_request("pin\tterminal",reply,sizeof reply));
   assert(strstr(reply,"terminal\t1\t0\t0\n") && window_focus() == WIN_CONSOLE);
-  assert(windows_pin_request("pin\tfile-picker",reply,sizeof reply) && !strcmp(reply,"E\tunknown\n"));
+  assert(windows_request("pin\tfile-picker",reply,sizeof reply) && !strcmp(reply,"E\tunknown\n"));
   window_close(WIN_TERMINAL);
-  assert(windows_pin_request("unpin\tterminal",reply,sizeof reply) && !strcmp(reply,"E\tclosed\n"));
+  assert(windows_request("unpin\tterminal",reply,sizeof reply) && !strcmp(reply,"E\tclosed\n"));
   window_open(WIN_TERMINAL);
   assert(!terminal->pinned);
   window_close(WIN_TERMINAL);
@@ -645,6 +713,7 @@ int main(int argc,char **argv) {
   }
   verify_show_desktop();
   verify_snap();
+  verify_corner_tiles();
   verify_keyboard_adjustment();
   verify_keyboard();
   verify_touch();

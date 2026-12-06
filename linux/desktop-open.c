@@ -185,7 +185,7 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
                  request[0] == 'W' && !memchr(request+1,0,received-1)) {
         char payload[1+WINDOWS_REPLY_LIMIT] = {0};
         request[received] = 0;
-        size_t length = windows_pin_request(request+1,payload+1,sizeof payload-1);
+        size_t length = windows_request(request+1,payload+1,sizeof payload-1);
         if (length) send_reply(payload,length+1);
         else reply(4);
       } else if (count == 0 && can_dispatch && received > 1 && received <= 64 &&

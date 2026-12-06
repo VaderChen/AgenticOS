@@ -459,6 +459,13 @@ window_move	Move Window	移動視窗	ウィンドウを移動	창 이동
 window_resize	Resize Window	調整視窗大小	ウィンドウのサイズを変更	창 크기 조정
 window_maximize	Maximize	最大化	最大化	최대화
 window_restore	Restore	還原	元に戻す	복원
+window_tile	Tile Window	排列視窗	ウィンドウをタイル表示	창 배치
+window_tile_left	Left Half	左半部	左半分	왼쪽 절반
+window_tile_right	Right Half	右半部	右半分	오른쪽 절반
+window_tile_top_left	Top Left	左上角	左上	왼쪽 위
+window_tile_top_right	Top Right	右上角	右上	오른쪽 위
+window_tile_bottom_left	Bottom Left	左下角	左下	왼쪽 아래
+window_tile_bottom_right	Bottom Right	右下角	右下	오른쪽 아래
 window_minimize	Minimize	最小化	最小化	최소화
 window_pin	Always on Top	永遠置頂	常に手前に表示	항상 위에 표시
 window_unpin	Stop Keeping on Top	取消置頂	常に手前に表示を解除	항상 위에 표시 해제

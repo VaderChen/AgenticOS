@@ -3,6 +3,8 @@
 /* 實體鍵採 Linux input-event-codes 的編號，與目前鍵盤配置及 CPU 無關。 */
 enum {
     KEY_ESCAPE = 1,
+    KEY_1 = 2,
+    KEY_2 = 3,
     KEY_3 = 4,
     KEY_4 = 5,
     KEY_5 = 6,

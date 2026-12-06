@@ -82,14 +82,21 @@ static struct {
   enum WinId target;
   struct ContextPanel root, child;
   struct FolderMenu menu;
-  enum FolderMenuGroup group;
+  unsigned group;
   int parent, folder_edge, width, height;
 } context;
 static bool context_active(void);
 static void open_terminal_font_menu(int x,int y,int w,int h);
 static void clipboard_action(bool paste);
 enum { CONTEXT_WIDTH = 156, CONTEXT_ROW = 34, CONTEXT_PAD = 5,
-       FOLDER_MENU_ROW = 32, FOLDER_MENU_HEADER = 29, CONTEXT_SCROLL_WIDTH = 20 };
+       FOLDER_MENU_ROW = 32, FOLDER_MENU_HEADER = 29, CONTEXT_SCROLL_WIDTH = 20,
+       WINDOW_TILE_SUBMENU = FOLDER_MENU_GROUPS };
+static const struct { enum WindowPlacement placement; unsigned title; const char *shortcut; } window_tiles[] = {
+  {WINDOW_LEFT,T_window_tile_left,"Ctrl+Super+←"}, {WINDOW_RIGHT,T_window_tile_right,"Ctrl+Super+→"},
+  {WINDOW_TOP_LEFT,T_window_tile_top_left,"Ctrl+Super+1"}, {WINDOW_TOP_RIGHT,T_window_tile_top_right,"Ctrl+Super+2"},
+  {WINDOW_BOTTOM_LEFT,T_window_tile_bottom_left,"Ctrl+Super+3"},
+  {WINDOW_BOTTOM_RIGHT,T_window_tile_bottom_right,"Ctrl+Super+4"},
+};
 enum { TERMINAL_CONTEXT_FONT = 4, TERMINAL_CONTEXT_EXPORT, TERMINAL_CONTEXT_EXPORT_SELECTION };
 static const unsigned folder_captions[FOLDER_ACTIONS] = {
   [FOLDER_OPEN]=T_open,[FOLDER_TAB]=T_files_open_tab,[FOLDER_PARENT]=T_files_open_parent,[FOLDER_NEW]=T_files_new,
@@ -147,7 +154,8 @@ static enum FileAction context_file_action(int row) {
 }
 static int context_rows(const struct ContextPanel *panel) {
   if (context.terminal_font) return TERMINAL_FONT_ACTIONS;
-  if (panel == &context.child) return context.menu.group_count[context.group];
+  if (panel == &context.child) return context.title ? (int)(sizeof window_tiles/sizeof *window_tiles)
+                                                   : context.menu.group_count[context.group];
   if (context.title) return WINDOW_ACTION_COUNT - !window_can_pin(context.target);
   if (context.folder) return context.menu.count;
   if (context.trash) return (int)(sizeof trash_actions/sizeof trash_actions[0]);
@@ -155,7 +163,7 @@ static int context_rows(const struct ContextPanel *panel) {
                          context.target == WIN_TERMINAL ? TERMINAL_CONTEXT_EXPORT_SELECTION+1 : 2;
 }
 static enum WindowAction context_window_action(int row) {
-  if (row == WINDOW_ACTION_PIN && !window_can_pin(context.target)) return WINDOW_ACTION_CLOSE;
+  if (row >= WINDOW_ACTION_PIN && !window_can_pin(context.target)) ++row;
   return (enum WindowAction)row;
 }
 static int context_header(const struct ContextPanel *panel) {
@@ -1312,8 +1320,9 @@ static unsigned context_caption(const struct ContextPanel *panel, int row) {
     return captions[row];
   }
   if (context.title) {
+    if (panel == &context.child) return window_tiles[row].title;
     static const unsigned captions[] = {T_window_move,T_window_resize,T_window_maximize,
-                                        T_window_minimize,T_window_pin,T_window_close};
+                                        T_window_minimize,T_window_pin,T_window_tile,T_window_close};
     enum WindowAction action = context_window_action(row);
     if (action == WINDOW_ACTION_ZOOM && window_get(context.target)->placement != WINDOW_FLOATING)
       return T_window_restore;
@@ -1335,8 +1344,9 @@ static unsigned context_caption(const struct ContextPanel *panel, int row) {
   }
   return row == 0 ? T_clipboard_copy : T_clipboard_paste;
 }
-static const char *context_shortcut(int row) {
+static const char *context_shortcut(const struct ContextPanel *panel,int row) {
   if (!context.title) return "";
+  if (panel == &context.child) return window_tiles[row].shortcut;
   switch (context_window_action(row)) {
   case WINDOW_ACTION_MOVE: return "Alt+F7";
   case WINDOW_ACTION_RESIZE: return "Alt+F8";
@@ -1355,7 +1365,9 @@ static bool context_layout(struct ContextPanel *panel, int x, int y) {
     for (int i = 0; i < rows; ++i) {
       int inset = context.folder ? 50 : 24;
       if (context.folder && context_folder_entry(panel,i).group) inset += 16;
-      const char *shortcut = context_shortcut(i);
+      if (context.title && (panel == &context.child || context_window_action(i) == WINDOW_ACTION_TILE))
+        inset += 23;
+      const char *shortcut = context_shortcut(panel,i);
       if (*shortcut) inset += text_width(shortcut)+14;
       int needed = text_width(tr(context_caption(panel,i)))+inset;
       if (needed > width) width = needed;
@@ -1424,7 +1436,11 @@ static void open_terminal_font_menu(int x,int y,int w,int h) {
 static bool context_enabled(const struct ContextPanel *panel, int row) {
   if (row < 0 || row >= context_rows(panel)) return false;
   if (context.terminal_font) return terminal_font_can((enum TerminalFontAction)row);
-  if (context.title) return true;
+  if (context.title) {
+    if (panel == &context.child) return window_can_place(context.target,window_tiles[row].placement);
+    return context_window_action(row) != WINDOW_ACTION_TILE || window_can_place(context.target,WINDOW_LEFT) ||
+           window_can_place(context.target,WINDOW_RIGHT);
+  }
   if (context.folder) {
     struct FolderMenuEntry entry = context_folder_entry(panel,row);
     if (!entry.group) return files_folder_can(entry.action);
@@ -1482,7 +1498,21 @@ static void context_draw_panel(const struct ContextPanel *panel) {
         right = 24;
       }
     }
-    const char *shortcut = context_shortcut(row);
+    if (context.title && panel == &context.child) {
+      enum WindowPlacement tile = window_tiles[row].placement;
+      bool left_side = tile == WINDOW_LEFT || tile == WINDOW_TOP_LEFT || tile == WINDOW_BOTTOM_LEFT;
+      bool bottom = tile == WINDOW_BOTTOM_LEFT || tile == WINDOW_BOTTOM_RIGHT;
+      int x = r.x+7, y = r.y+(r.h-16)/2;
+      rounded(x,y,20,16,3,enabled ? ACCENT : DIM);
+      rounded(x+1,y+1,18,14,2,ROW_SURFACE);
+      rect(x+(left_side ? 2 : 11),y+(bottom ? 9 : 2),7,row < 2 ? 12 : 5,enabled ? ACCENT : DIM);
+      if (row == 2 && i) rect(r.x+7,r.y,r.w-14,1,LINE);
+      left = 34;
+    } else if (context.title && context_window_action(row) == WINDOW_ACTION_TILE) {
+      linux_icon(IC_FORWARD,r.x+r.w-21,r.y+(r.h-14)/2,14,enabled ? ACCENT : DIM,0);
+      right = 24;
+    }
+    const char *shortcut = context_shortcut(panel,row);
     if (*shortcut) {
       int width = text_width(shortcut);
       if (r.w > left+right+width+20) {
@@ -1500,7 +1530,7 @@ static void context_draw(void) {
   context_draw_panel(&context.root);
   if (context.group) context_draw_panel(&context.child);
 }
-static void context_enter_group(int row, enum FolderMenuGroup group) {
+static void context_enter_group(int row,unsigned group) {
   struct ControlRect root = context.root.box;
   struct ListView list = context_list(&context.root);
   struct ControlRect anchor = list_view_row(list,row-context.root.first);
@@ -1526,8 +1556,17 @@ static void context_activate(struct ContextPanel *panel, int row) {
   if (!context_enabled(panel,row)) return;
   if (context.terminal_font) terminal_font_change((enum TerminalFontAction)row);
   else if (context.title) {
-    windows_title_action(context.target,context_window_action(row));
-    if (windows_adjusting()) keyboard_hide();
+    if (panel == &context.child) window_place(context.target,window_tiles[row].placement);
+    else {
+      enum WindowAction action = context_window_action(row);
+      if (action == WINDOW_ACTION_TILE) {
+        if (context.group) context_close_group();
+        else context_enter_group(row,WINDOW_TILE_SUBMENU);
+        return;
+      }
+      windows_title_action(context.target,action);
+      if (windows_adjusting()) keyboard_hide();
+    }
   } else if (context.folder) {
     struct FolderMenuEntry entry = context_folder_entry(panel,row);
     if (entry.group) {
@@ -1616,9 +1655,10 @@ static bool context_key(unsigned key, bool down) {
     if (down) context_close_group();
     return true;
   }
-  if (context.folder && key == KEY_RIGHT) {
+  if ((context.folder || context.title) && key == KEY_RIGHT) {
     int row = panel->selected;
-    if (down && panel == &context.root && row >= 0 && context.menu.rows[row].group)
+    if (down && panel == &context.root && row >= 0 &&
+        (context.title ? context_window_action(row) == WINDOW_ACTION_TILE : context.menu.rows[row].group))
       context_activate(panel,row);
     return true;
   }

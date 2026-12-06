@@ -23,10 +23,12 @@ enum WinId {
   WIN_QUICK_LAUNCH, WIN_NOTIFICATIONS, WIN_CLIPBOARD_HISTORY, WIN_THREAD_OPTIONS, WIN_DOCK, WIN_REPLY_QUESTION, WIN_COUNT,
   WIN_NONE
 };
-enum WindowPlacement { WINDOW_FLOATING, WINDOW_LEFT, WINDOW_RIGHT, WINDOW_MAXIMIZED };
+enum WindowPlacement { WINDOW_FLOATING, WINDOW_LEFT, WINDOW_RIGHT, WINDOW_MAXIMIZED,
+                       WINDOW_TOP_LEFT, WINDOW_TOP_RIGHT, WINDOW_BOTTOM_LEFT, WINDOW_BOTTOM_RIGHT,
+                       WINDOW_PLACEMENTS };
 enum WindowContext { WINDOW_CONTEXT_NONE, WINDOW_CONTEXT_CONTENT, WINDOW_CONTEXT_TITLE };
 enum WindowAction { WINDOW_ACTION_MOVE, WINDOW_ACTION_RESIZE, WINDOW_ACTION_ZOOM,
-                    WINDOW_ACTION_MINIMIZE, WINDOW_ACTION_PIN, WINDOW_ACTION_CLOSE,
+                    WINDOW_ACTION_MINIMIZE, WINDOW_ACTION_PIN, WINDOW_ACTION_TILE, WINDOW_ACTION_CLOSE,
                     WINDOW_ACTION_COUNT };
 struct Window {
   int x, y, w, h;
@@ -46,7 +48,9 @@ enum WinId window_focus_excluding(enum WinId excluded);
 const struct Window *window_get(enum WinId id);
 bool window_can_pin(enum WinId id);
 enum WinId window_at(int x,int y);
-size_t windows_pin_request(const char *request,char *reply,size_t capacity);
+size_t windows_request(const char *request,char *reply,size_t capacity);
+bool window_can_place(enum WinId id,enum WindowPlacement placement);
+bool window_place(enum WinId id,enum WindowPlacement placement);
 bool window_content_visible(enum WinId id);
 enum WinId window_fullscreen_id(void);
 bool window_fullscreen_set(enum WinId id,bool enabled);
