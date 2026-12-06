@@ -48,6 +48,15 @@ const DEFAULT_ROUND_LIMIT: u8 = 20;
 const MIN_ROUND_LIMIT: u8 = 2;
 pub(crate) const MAX_ROUND_LIMIT: u8 = 100;
 pub const PLAN_ANSWER_LIMIT: usize = 2048;
+pub const PLAN_TEXT_LIMIT: usize = 4096;
+
+pub fn plan_text(text: &str) -> Option<&str> {
+    let text = text.trim();
+    (!text.is_empty()
+        && text.len() <= PLAN_TEXT_LIMIT
+        && text.chars().all(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t')))
+    .then_some(text)
+}
 
 const fn default_round_limit() -> u8 {
     DEFAULT_ROUND_LIMIT
@@ -844,8 +853,7 @@ pub struct Plan {
 }
 impl Plan {
     pub fn new(goal: &str, thread: &str, language: &str, autorun: bool) -> Result<Self> {
-        let goal = goal.trim();
-        ensure!(!goal.is_empty() && goal.len() <= 4096, "invalid_goal");
+        let goal = plan_text(goal).ok_or_else(|| anyhow::anyhow!("invalid_goal"))?;
         Ok(Self {
             id: Uuid::new_v4().to_string(),
             thread: thread.into(),
@@ -999,8 +1007,8 @@ impl Plan {
     }
 
     pub(crate) fn set_feedback(&mut self, text: &str) -> Result<()> {
-        let trimmed = text.trim();
-        ensure!(!trimmed.is_empty() && text.len() <= 4096, "invalid_feedback");
+        ensure!(text.len() <= PLAN_TEXT_LIMIT, "invalid_feedback");
+        let trimmed = plan_text(text).ok_or_else(|| anyhow::anyhow!("invalid_feedback"))?;
         ensure!(
             matches!(self.state, State::Ready | State::Paused),
             "invalid_transition"

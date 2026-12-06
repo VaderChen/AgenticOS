@@ -19,6 +19,8 @@ use url::Url;
 
 const USAGE: &str = "用法  xdg-open 檔案、資料夾或 HTTP／HTTPS／file 網址\n      xdg-open --help | --manual | --version";
 const HANDLER_USAGE: &str = "用法  agenticos --open-with preview|text-editor|document-editor|media-player 檔案";
+// 文字上限外另留操作、識別碼及欄位分隔字元。
+const PLAN_CONTROL_REQUEST_MAX: usize = agenticos::plans::PLAN_TEXT_LIMIT + 104;
 
 fn connect(uid: libc::uid_t) -> io::Result<UnixStream> {
     let name = format!("agenticos-open-v1-{uid}");
@@ -102,7 +104,11 @@ fn open_file(path: &Path) -> Result<(), (u8, String)> {
 }
 
 fn desktop_channel(action: u8, bytes: &[u8]) -> Result<UnixStream, (u8, String)> {
-    if bytes.len() >= libc::PATH_MAX as usize {
+    if action == b'P' {
+        if bytes.len() > PLAN_CONTROL_REQUEST_MAX {
+            return Err((4, "計畫要求過長".into()));
+        }
+    } else if bytes.len() >= libc::PATH_MAX as usize {
         return Err((4, "路徑或網址過長".into()));
     }
     let uid = unsafe { libc::geteuid() };
@@ -177,15 +183,38 @@ pub(super) fn calculator() -> anyhow::Result<()> {
     desktop_request(b'C', &[]).map_err(|(_, error)| anyhow::Error::msg(error))
 }
 
+fn read_plan_text(value: &str) -> anyhow::Result<String> {
+    use agenticos::plans::{PLAN_TEXT_LIMIT, plan_text};
+    use anyhow::{Context, ensure};
+    let mut input = String::new();
+    let value = if value == "--stdin" {
+        io::stdin()
+            .take((PLAN_TEXT_LIMIT + 3) as u64)
+            .read_to_string(&mut input)
+            .context("無法讀取 UTF-8 計畫文字")?;
+        ensure!(input.len() <= PLAN_TEXT_LIMIT + 2, "計畫文字過長");
+        input.as_str()
+    } else {
+        value
+    };
+    Ok(plan_text(value)
+        .with_context(|| format!("計畫文字須有效且非空白，最多 {PLAN_TEXT_LIMIT} 個 UTF-8 位元組"))?
+        .to_owned())
+}
+
 pub(super) fn plan_control(args: &[String]) -> anyhow::Result<()> {
     use agenticos::plans::PLAN_ANSWER_LIMIT;
     use anyhow::{Context, bail, ensure};
-    const USAGE: &str = "用法  agenticos --plan-control pause|run|resume|cancel 計畫識別碼 [--json]\n\
+    const USAGE: &str = "用法  agenticos --plan-control create [--id 計畫識別碼] 目標|--stdin [--json]\n\
+      agenticos --plan-control show|pause|run|resume|cancel 計畫識別碼 [--json]\n\
+      agenticos --plan-control feedback 計畫識別碼 指示|--stdin [--json]\n\
       agenticos --plan-control answer 計畫識別碼 問題識別碼 --choice 序號 [--json]\n\
       agenticos --plan-control answer 計畫識別碼 問題識別碼 --stdin [--json]\n\
       agenticos --plan-control budget 計畫識別碼 回合上限 [--json]\n\
   以 --plan-status 計畫識別碼 --json 查問題識別碼及選項。選項序號從 1 起算。\n\
-  --stdin 從標準輸入讀取一行文字。run 或 resume 開始或接續計畫。";
+  --stdin 從標準輸入讀取文字。問題回答限單行。\n\
+  create 草擬步驟，show 在桌面開啟計畫，run 或 resume 開始或接續執行。\n\
+  建立結果尚未確認時，用同一識別碼與目標重送可避免重複建立。";
     if matches!(args, [help] if help == "--help" || help == "-h") {
         println!("{USAGE}");
         return Ok(());
@@ -194,17 +223,25 @@ pub(super) fn plan_control(args: &[String]) -> anyhow::Result<()> {
         Some((flag, rest)) if flag == "--json" => (rest, true),
         _ => (args, false),
     };
-    let [action, id, options @ ..] = args else {
+    let [action, arguments @ ..] = args else {
         bail!("{USAGE}");
     };
-    let id = uuid::Uuid::parse_str(id).context("計畫識別碼格式不符")?;
     let action = match action.as_str() {
         "run" | "resume" => "run",
         other => other,
     };
+    let parse_id = |text: &str| uuid::Uuid::parse_str(text).context("計畫識別碼格式不符");
+    let (id, options) = match (action, arguments) {
+        ("create", [goal]) => (uuid::Uuid::new_v4(), std::slice::from_ref(goal)),
+        ("create", [flag, id, goal]) if flag == "--id" => (parse_id(id)?, std::slice::from_ref(goal)),
+        ("create", _) => bail!("{USAGE}"),
+        (_, [id, options @ ..]) => (parse_id(id)?, options),
+        _ => bail!("{USAGE}"),
+    };
     let mut limit = None;
     let request = match (action, options) {
-        ("run" | "pause" | "cancel", []) => format!("{action}\t{id}"),
+        ("create" | "feedback", [text]) => format!("{action}\t{id}\t{}", read_plan_text(text)?),
+        ("show" | "run" | "pause" | "cancel", []) => format!("{action}\t{id}"),
         ("budget", [rounds]) => {
             let rounds = rounds.parse::<u8>().context("回合上限必須是整數")?;
             limit = Some(rounds);
@@ -245,20 +282,29 @@ pub(super) fn plan_control(args: &[String]) -> anyhow::Result<()> {
         _ => bail!("{USAGE}"),
     };
     let channel = desktop_channel(b'P', request.as_bytes())
-        .map_err(|(_, message)| anyhow::Error::msg(message))?;
+        .map_err(|(_, message)| {
+            if action == "create" {
+                anyhow::anyhow!("{message}（計畫識別碼 {id}）")
+            } else {
+                anyhow::Error::msg(message)
+            }
+        })?;
+    let unconfirmed = format!("服務未確認結果，請使用 --plan-status {id} 查詢");
     let mut reply = String::new();
     channel.take(33).read_to_string(&mut reply)
-        .context("服務未確認結果，請使用 --plan-status 查詢")?;
+        .with_context(|| unconfirmed.clone())?;
     if let Some(payload) = reply.strip_prefix("s\t") {
         let (state, confirmed) = payload
             .split_once('\t')
             .map_or((payload, None), |(state, value)| (state, Some(value)));
         ensure!(
             matches!((action, state),
+                ("create" | "show", "drafting" | "ready" | "running" | "paused" | "question" | "done" | "cancelled") |
                 ("run", "running" | "drafting") | ("pause", "paused") | ("cancel", "cancelled")
-                | ("answer", "running" | "drafting" | "paused") | ("budget", "ready" | "paused" | "question"))
+                | ("answer", "running" | "drafting" | "paused")
+                | ("budget" | "feedback", "ready" | "paused" | "question"))
                 && limit.map(|number| number.to_string()).as_deref() == confirmed,
-            "服務回覆的狀態不符，請使用 --plan-status 查詢"
+            "服務回覆的狀態不符，請使用 --plan-status {id} 查詢"
         );
         if json {
             let mut result = serde_json::json!({"id": id.to_string(), "state": state});
@@ -281,10 +327,12 @@ pub(super) fn plan_control(args: &[String]) -> anyhow::Result<()> {
         "j" => "這個問題已經回答或已失效，請使用 --plan-status 查詢",
         "a" => "回答格式不符或選項不存在",
         "l" => "回合上限須大於已使用回合數，且介於 2 到 100",
+        "g" => "計畫文字格式不符或超過大小上限",
+        "d" => "計畫識別碼已用於不同目標",
         "x" => "要求已到期，請重新執行",
         "\x04" => "桌面已鎖定、正在關機或未提供計畫控制",
         "b" => "桌面正在處理另一個計畫控制要求",
-        _ => "服務未確認結果，請使用 --plan-status 查詢",
+        _ => &unconfirmed,
     };
     bail!("{message}")
 }

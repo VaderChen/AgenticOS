@@ -199,7 +199,7 @@ fn launch() -> Result<()> {
                 println!("  --characters --help 查閱字元、特殊符號及 Unicode 碼位");
                 #[cfg(target_os = "linux")]
                 {
-                    println!("  --plan-control --help 控制背景計畫、回答問題或調整回合上限");
+                    println!("  --plan-control --help 建立、開啟及控制背景計畫");
                     println!("  --screenshot        擷取圖形桌面，儲存 PNG 或使用 --clipboard");
                     println!("  --files --help     垃圾桶與 Linux 檔案操作說明");
                     println!("  --open 路徑        用桌面應用程式開啟本機檔案");

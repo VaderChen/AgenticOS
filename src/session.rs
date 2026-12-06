@@ -860,17 +860,36 @@ impl Session {
         }
         Ok(())
     }
-    fn plan_create(&mut self, goal: &str, run: bool) -> Result<()> {
+    fn save_plan(&mut self, goal: &str, run: bool, requested_id: Option<&str>) -> Result<(String, &'static str)> {
         let d = &self.store.desktop;
-        let p = crate::plans::Plan::new(goal, &d.current, &d.language, run)?;
-        self.plan_selected = p.id.clone();
-        self.plan_page = 0;
+        if let Some(id) = requested_id
+            && let Some(existing) = d.plans.iter().find(|plan| plan.id == id)
+        {
+            ensure!(crate::plans::plan_text(goal) == Some(existing.goal.as_str()), "plan_id_conflict");
+            return Ok((existing.id.clone(), existing.key()));
+        }
+        let mut plan = crate::plans::Plan::new(goal, &d.current, &d.language, run)?;
+        if let Some(id) = requested_id {
+            plan.id = id.to_owned();
+        }
+        let saved = (plan.id.clone(), plan.key());
         self.store.update(|d| {
-            d.plans.push(p);
+            d.plans.push(plan);
             Ok(())
         })?;
+        Ok(saved)
+    }
+
+    fn show_plan(&mut self, id: String) -> Result<()> {
+        self.plan_selected = id;
+        self.plan_page = 0;
         self.wire.send(b'{', "open")?;
         self.plan_view()
+    }
+
+    fn plan_create(&mut self, goal: &str, run: bool) -> Result<()> {
+        let (id, _) = self.save_plan(goal, run, None)?;
+        self.show_plan(id)
     }
 
     fn plan_copy(&mut self, id: &str) -> Result<()> {
@@ -893,10 +912,7 @@ impl Session {
         if saved.is_err() {
             return reply_failed(&mut self.wire);
         }
-        self.plan_selected = new_id;
-        self.plan_page = 0;
-        self.wire.send(b'{', "open")?;
-        self.plan_view()
+        self.show_plan(new_id)
     }
 
     fn update_plan<T>(
@@ -943,15 +959,24 @@ impl Session {
         else {
             return reply(&mut self.wire, "e");
         };
-        if id.len() != 36 || uuid::Uuid::parse_str(id).is_err() {
+        let Ok(parsed_id) = uuid::Uuid::parse_str(id) else {
             return reply(&mut self.wire, "e");
-        }
+        };
+        let canonical_id = parsed_id.to_string();
+        let id = canonical_id.as_str();
         // 本機桌面的開機時鐘包含休眠。逾期要求可能滯留在前景回覆的佇列中。
         let now = retention_clock().as_millis();
         if !deadline.parse::<u128>().is_ok_and(|end| end > now && end - now <= 2500) {
             return reply(&mut self.wire, "x");
         }
         let result = match (action, detail) {
+            ("create", Some(goal)) => self.save_plan(goal, false, Some(id)).map(|(_, state)| state.to_owned()),
+            ("show", None) => self.store.desktop.plans.iter().find(|plan| plan.id == id)
+                .map(|plan| plan.key().to_owned()).context("plan_not_found"),
+            ("feedback", Some(text)) => self.update_plan(id, |plan| {
+                plan.set_feedback(text)?;
+                Ok(plan.key().to_owned())
+            }),
             ("pause" | "run" | "cancel", None) => {
                 self.control_plan(action, id).map(str::to_owned)
             }
@@ -983,6 +1008,10 @@ impl Session {
         };
         let status = match result {
             Ok(state) => {
+                if action == "show" {
+                    self.show_plan(id.into())?;
+                    return reply(&mut self.wire, &format!("s\t{state}"));
+                }
                 reply(&mut self.wire, &format!("s\t{state}"))?;
                 return self.plan_view();
             }
@@ -994,6 +1023,8 @@ impl Session {
                 "stale_plan_question" => "j",
                 "invalid_plan_answer" | "invalid_plan_question_text" => "a",
                 "invalid_round_limit" => "l",
+                "invalid_goal" | "invalid_feedback" => "g",
+                "plan_id_conflict" => "d",
                 _ => "e",
             },
         };
@@ -1017,14 +1048,7 @@ impl Session {
             "select" => self.plan_selected = arg.into(),
             "feedback" => {
                 let (id, text) = arg.split_once('\t').context("缺少補充指示")?;
-                self.store.update(|d| {
-                    let p = d
-                        .plans
-                        .iter_mut()
-                        .find(|p| p.id == id)
-                        .context("找不到計畫")?;
-                    p.set_feedback(text)
-                })?;
+                self.update_plan(id, |plan| plan.set_feedback(text))?;
             }
             "result" => {
                 let (id, index) = arg.split_once('\t').context("缺少步驟")?;

@@ -32,11 +32,11 @@ static uid_t owner;
 static uint64_t deadline;
 static size_t received;
 static bool can_dispatch;
-static char request[1+PATH_MAX];
+enum { PLAN_WAIT_MS = 2500, PLAN_CONTROL_REQUEST_MAX = 4200 };
+static char request[PLAN_CONTROL_REQUEST_MAX+2];
 static int plan_client = -1;
 static unsigned plan_serial;
 static uint64_t plan_until;
-enum { PLAN_WAIT_MS = 2500, PLAN_CONTROL_REQUEST_MAX = 2200 };
 
 void desktop_open_start(void) {
   const uid_t euid = geteuid();
@@ -161,6 +161,7 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
     if (count < 0 && errno == EINTR) continue;
     if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return;
     if (count <= 0) {
+      if (received > PATH_MAX && request[0] != 'P') { reply(4); return; }
       if (count == 0 && can_dispatch && received == 1 && request[0] == 'i') {
         char payload[640] = {0};
         size_t length = display_info_line(payload+1,sizeof payload-1);

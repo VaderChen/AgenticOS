@@ -270,11 +270,21 @@ fn plan_control_cli_uses_desktop_and_confirms_committed_status() -> Result<()> {
         }
         fn round(
             &mut self,
-            _: &[Value],
+            messages: &[Value],
             _: &[Value],
             _: &str,
             _: &mut dyn FnMut(&str) -> Result<()>,
         ) -> Result<Round> {
+            if let Some(context) = messages.get(1).and_then(|message| message["content"].as_str())
+                .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                && context["goal"].as_str().is_some_and(|goal| goal.starts_with("從終端機草擬"))
+                && context["steps"].as_array().is_some_and(Vec::is_empty)
+            {
+                return Ok(Round {
+                    text: json!({"steps":["等使用者核對再執行"]}).to_string(),
+                    items: vec![],
+                });
+            }
             let stop = self.stop.as_ref().context("背景模型缺少停止訊號")?;
             let end = Instant::now() + Duration::from_secs(8);
             while !stop.load(Ordering::Acquire) && Instant::now() < end {
@@ -289,12 +299,14 @@ fn plan_control_cli_uses_desktop_and_confirms_committed_status() -> Result<()> {
 
     let Some(desktop) = std::env::var_os("AOS_PLAN_CONTROL_DESKTOP") else { return Ok(()) };
     let dir = tempfile::tempdir()?;
-    let (ready, locked, delayed) = (
+    let (ready, locked, delayed, shown) = (
         dir.path().join("ready"),
         dir.path().join("locked"),
         dir.path().join("delayed"),
+        dir.path().join("shown"),
     );
     let mut store = Store::open(dir.path())?;
+    let thread = store.desktop.current.clone();
     let mut plan = Plan::new("由命令列控制背景計畫", "", "zh-TW", false)?;
     let id = plan.id.clone();
     plan.state = State::Ready;
@@ -340,7 +352,7 @@ fn plan_control_cli_uses_desktop_and_confirms_committed_status() -> Result<()> {
     let (host, screen) = UnixStream::pair()?;
     let mut desk = DesktopProcess(
         Command::new(desktop)
-            .args([&ready, &locked, &delayed])
+            .args([&ready, &locked, &delayed, &shown])
             .stdin(Stdio::from(OwnedFd::from(screen.try_clone()?)))
             .stdout(Stdio::from(OwnedFd::from(screen)))
             .spawn()?,
@@ -480,6 +492,65 @@ fn plan_control_cli_uses_desktop_and_confirms_committed_status() -> Result<()> {
     assert_eq!(stored(&text_id)?.round_limit(), next);
     assert_eq!(saved_state(request("run", &text_id)?)?["state"], "running");
     assert_eq!(saved_state(request("cancel", &text_id)?)?["state"], "cancelled");
+    assert!(!shown.exists());
+
+    let create_id = uuid::Uuid::new_v4().to_string();
+    let create = |id: &str, goal: &str| {
+        agenticos_cli().args(["--plan-control", "create", "--id", id, goal, "--json"]).output()
+    };
+    let mut goal = String::from("從終端機草擬計畫\n保留完整的 UTF-8 文字\n");
+    goal.push_str(&"x".repeat(agenticos::plans::PLAN_TEXT_LIMIT - goal.len()));
+    std::fs::write(&locked, [])?;
+    reject(create(&create_id, &goal)?, "桌面已鎖定")?;
+    assert!(stored(&create_id).is_err());
+    std::fs::remove_file(&locked)?;
+    std::fs::write(&delayed, [])?;
+    reject(create(&create_id, &goal)?, &create_id)?;
+    assert!(stored(&create_id).is_err());
+    std::fs::remove_file(&delayed)?;
+
+    let mut child = agenticos_cli()
+        .args(["--plan-control", "create", "--id", &create_id, "--stdin", "--json"])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    child.stdin.take().context("缺少標準輸入")?.write_all(format!("{goal}\r\n").as_bytes())?;
+    assert_eq!(saved_state(child.wait_with_output()?)?, json!({"id":create_id, "state":"drafting"}));
+    let end = Instant::now() + Duration::from_secs(3);
+    loop {
+        let plan = stored(&create_id)?;
+        if plan.state == State::Ready {
+            assert_eq!(plan.goal, goal);
+            assert_eq!(plan.thread, thread);
+            assert!(!plan.autorun && !plan.steps.is_empty() && plan.completed() == 0);
+            break;
+        }
+        ensure!(Instant::now() < end, "未產生待執行的草稿");
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(saved_state(create(&create_id, &goal)?)?, json!({"id":create_id, "state":"ready"}));
+    reject(create(&create_id, "不同目標")?, "已用於不同目標")?;
+    let snapshot: agenticos::store::Desktop =
+        serde_json::from_reader(std::fs::File::open(dir.path().join("desktop.json"))?)?;
+    assert_eq!(snapshot.plans.iter().filter(|p| p.id == create_id).count(), 1);
+    let note = "先核對資料來源\n保留測試記錄";
+    assert_eq!(
+        saved_state(agenticos_cli().args(["--plan-control","feedback",&create_id,note,"--json"]).output()?)?,
+        json!({"id":create_id,"state":"ready"}),
+    );
+    assert_eq!(stored(&create_id)?.feedback, note);
+    assert!(!shown.exists());
+    assert_eq!(saved_state(request("show",&create_id)?)?, json!({"id":create_id,"state":"ready"}));
+    let end = Instant::now() + Duration::from_secs(2);
+    while !shown.exists() {
+        ensure!(Instant::now() < end, "指定計畫未在桌面開啟");
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(stored(&create_id)?.state, State::Ready);
+    let auto = saved_state(agenticos_cli()
+        .args(["--plan-control","create","另一份需要新識別碼的計畫","--json"]).output()?)?;
+    let auto_id = auto["id"].as_str().context("建立回覆缺少識別碼")?;
+    assert!(uuid::Uuid::parse_str(auto_id).is_ok() && auto_id != create_id);
+    assert_eq!(stored(auto_id)?.goal, "另一份需要新識別碼的計畫");
+    assert_eq!(saved_state(request("cancel", auto_id)?)?["state"], "cancelled");
     drop(desk);
     service.join().unwrap()
 }

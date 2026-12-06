@@ -864,7 +864,9 @@ agenticos-monitor remove rack
 
 執行 `agenticos --plan-status --json` 可列出最新計畫、目前步驟、回合用量、取樣進度及待回答問題。指定識別碼可查詢單一計畫。加上 `--watch --json` 可在終端機或腳本接收逐行 JSON 快照。指令先輸出目前已保存的狀態，之後在狀態變更時輸出。指定單一計畫時會在完成或取消後自動結束。若要查看系統服務的計畫，可用 `--data-dir` 指定上述資料目錄。Linux 使用 inotify，macOS 使用 kqueue，桌面服務重啟後仍可持續等候同一資料目錄的新快照。通知可能合併，輸出反映讀取時最新的已提交狀態。一般對話的 Agent 可用 `desktop.plan_status` 讀取同一份欄位，範圍限於該對話的計畫。完整步驟成果與證據可從計畫報告查閱。[Linux inotify](https://man7.org/linux/man-pages/man7/inotify.7.html) · [Apple kqueue](https://developer.apple.com/library/archive/documentation/Darwin/Conceptual/FSEvents_ProgGuide/KernelQueues/KernelQueues.html)
 
-Linux 原生桌面的使用者帳號可執行 `agenticos --plan-control pause|run|cancel 計畫識別碼 [--json]`。用 `run` 開始待執行的計畫或接續已暫停的進度，`resume` 也可用來接續。控制操作經由已解鎖的桌面送給同一個計畫服務，儲存後回傳計畫識別碼和當時的狀態。暫停會保留已保存的檢查點與工具讀值。到期後才送達的要求會失效。若服務尚未確認結果，可用 `--plan-status` 核對。
+Linux 原生桌面的使用者帳號可執行 `agenticos --plan-control create '檢查開機後的網路服務' --json`。計畫會接到目前對話，沿用桌面語言。服務先儲存目標並回傳識別碼，再草擬步驟，供使用者核對後開始執行。可從標準輸入提供多行目標，例如 `agenticos --plan-control create --stdin --json < 目標.txt`。若建立結果尚未確認，用回報的識別碼執行 `create --id 計畫識別碼` 並提供相同目標，可取得既有計畫狀態。相同識別碼已用於不同目標時會拒絕建立。建立與執行分開的流程參考 NR-Intern 的計畫管理。
+
+用 `agenticos --plan-control show 計畫識別碼` 可在桌面打開指定計畫的詳細頁。在計畫等待執行或已暫停時，可執行 `agenticos --plan-control feedback 計畫識別碼 '先核對資料來源'` 更新補充指示，或用 `--stdin` 讀入多行文字。目標與補充指示最多 4,096 個 UTF-8 位元組。同一計畫可接著用 `agenticos --plan-control pause|run|cancel 計畫識別碼 [--json]` 控制。`run` 可開始或接續執行，`resume` 也可用來接續。命令透過已解鎖的桌面送到共用計畫服務。暫停會保留已保存的檢查點與工具讀值。到期後才送達的要求會失效。用 `--plan-status` 可核對保存結果。
 
 等待回覆時，`agenticos --plan-status 計畫識別碼 --json` 顯示 `question.id` 和 `question.options`。用 `agenticos --plan-control answer 計畫識別碼 問題識別碼 --choice 2 --json` 選第二個選項，或改用 `--stdin` 從標準輸入提供一行自訂回答，最多 2,048 個 UTF-8 位元組。服務核對計畫與當前問題，保存後會接續同一步驟。已回答的問題再次送出時會回報失效。若回合已用完，回答會先保存，計畫會維持暫停。
 
