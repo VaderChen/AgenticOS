@@ -152,10 +152,34 @@ pub(crate) enum GuestOutcome {
     Unconfirmed,
     Verified,
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum ConversationAppearance {
+    ClassicOrb,
+    #[default]
+    #[serde(other)]
+    LargeText,
+}
+impl ConversationAppearance {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::LargeText => "large-text",
+            Self::ClassicOrb => "classic-orb",
+        }
+    }
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "large-text" => Some(Self::LargeText),
+            "classic-orb" => Some(Self::ClassicOrb),
+            _ => None,
+        }
+    }
+}
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct Desktop {
     pub advanced_home: bool,
+    pub(crate) conversation_appearance: ConversationAppearance,
     pub language: String,
     pub voice: String,
     pub speech_rate: u16,
@@ -179,6 +203,7 @@ impl Default for Desktop {
     fn default() -> Self {
         Self {
             advanced_home: false,
+            conversation_appearance: Default::default(),
             language: "en".into(),
             voice: "system".into(),
             speech_rate: 100,

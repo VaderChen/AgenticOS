@@ -40,7 +40,7 @@ void rich_glyph(int x, int baseline, unsigned c, int size, unsigned flags, uint3
     }
 }
 
-enum { MAX_OPS = 24000, INPUT_MAX = 16384, LEVELS = 32, BODY = 15 };
+enum { MAX_OPS = 24000, INPUT_MAX = 16384, LEVELS = 32 };
 enum Shade { FOREGROUND, SECONDARY, LINK, CODE_BG, RULE };
 typedef struct {
     int x, y, w, h;
@@ -50,7 +50,7 @@ typedef struct {
 typedef struct {
     const char *source;
     unsigned hash, language, age;
-    int width, height, count;
+    int width, font, height, count;
     bool fallback;
     Op ops[MAX_OPS];
 } Page;
@@ -67,6 +67,9 @@ typedef struct {
     bool display_math, error, has_line;
     size_t math_used;
 } Layout;
+static int text_scale(const Layout *l, int units) {
+    return (units * l->page->font + RICH_BODY / 2) / RICH_BODY;
+}
 static Op *op(Layout *l, int x, int y, int w, int h, unsigned cp, int size, unsigned style,
               enum Shade shade) {
     if (l->page->count >= MAX_OPS) {
@@ -78,7 +81,7 @@ static Op *op(Layout *l, int x, int y, int w, int h, unsigned cp, int size, unsi
     return o;
 }
 static void margins(Layout *l) {
-    int indent = min(l->page->width / 3, l->quote * 14 + l->depth * 20);
+    int indent = min(l->page->width / 3, text_scale(l, l->quote * 14 + l->depth * 20));
     l->left = l->in_cell ? l->cell_left : indent + (l->code ? 6 : 0);
     l->right = l->in_cell ? l->cell_right : l->page->width - (l->code ? 5 : 0);
     l->x = l->left;
@@ -88,7 +91,8 @@ static void line(Layout *l, bool force) {
         margins(l);
         return;
     }
-    int up = max(13, l->up), down = max(4, l->down), h = up + down + 3;
+    int up = max(text_scale(l,13), l->up), down = max(text_scale(l,4), l->down);
+    int h = up + down + text_scale(l,3);
     for (int i = l->line_start; i < l->page->count; i++)
         l->page->ops[i].y += l->y + up;
     if (l->quote)
@@ -100,7 +104,8 @@ static void line(Layout *l, bool force) {
     margins(l);
 }
 static unsigned style(const Layout *l) {
-    return (l->bold || l->header ? RT_BOLD : 0) | (l->italic ? RT_ITALIC : 0) |
+    bool prominent = l->page->font > RICH_BODY && !(l->code || l->mono || l->in_cell);
+    return (l->bold || l->header || prominent ? RT_BOLD : 0) | (l->italic ? RT_ITALIC : 0) |
            (l->link ? RT_LINK : 0) | (l->strike ? RT_STRIKE : 0) |
            ((l->code || l->mono) ? RT_CODE : 0);
 }
@@ -143,7 +148,7 @@ static void equation(Layout *l) {
     if (!l->math_used)
         return;
     MathBox b;
-    int size = l->display_math ? 19 : 16;
+    int size = text_scale(l, l->display_math ? 19 : 16);
     int width = max(1, l->right - l->left);
     while (size >= 11 && math_layout(formula, l->math_used, l->display_math, size, &b, NULL) &&
            b.width + 4 > width)
@@ -175,7 +180,7 @@ static int enter_block(MD_BLOCKTYPE type, void *d, void *ctx) {
     switch (type) {
     case MD_BLOCK_H:
         line(l, false);
-        l->size = max(16, 25 - (int)((MD_BLOCK_H_DETAIL *)d)->level * 2);
+        l->size = text_scale(l, max(16, 25 - (int)((MD_BLOCK_H_DETAIL *)d)->level * 2));
         l->bold++;
         break;
     case MD_BLOCK_QUOTE:
@@ -207,7 +212,7 @@ static int enter_block(MD_BLOCKTYPE type, void *d, void *ctx) {
             append(mark, sizeof mark, ".");
         } else
             append_unicode(mark, sizeof mark, 0x2022);
-        l->x = max(0, l->left - 18);
+        l->x = max(0, l->left - text_scale(l,18));
         text_run(l, mark, length(mark));
         l->x = max(l->left, l->x + 3);
         break;
@@ -235,7 +240,7 @@ static int enter_block(MD_BLOCKTYPE type, void *d, void *ctx) {
     case MD_BLOCK_TD:
     case MD_BLOCK_TH: {
         int left = l->left, span = l->right - left;
-        l->plain_cell = l->cols > max(1, span / 48);
+        l->plain_cell = l->cols > max(1, span / text_scale(l,48));
         l->cell_left = left + (l->plain_cell ? 0 : span * l->col / l->cols) + 3;
         l->cell_right = left + (l->plain_cell ? span : span * (l->col + 1) / l->cols) - 3;
         l->y = l->plain_cell ? l->row_bottom : l->row_y;
@@ -255,7 +260,7 @@ static int leave_block(MD_BLOCKTYPE type, void *d, void *ctx) {
     switch (type) {
     case MD_BLOCK_H:
         line(l, false);
-        l->size = BODY;
+        l->size = l->page->font;
         l->bold--;
         l->y += 4;
         break;
@@ -448,7 +453,7 @@ static unsigned normalize(const char *s, unsigned n) {
     normalized[j] = 0;
     return j;
 }
-static Page *layout(const char *s, int w, unsigned language) {
+static Page *layout(const char *s, int w, unsigned language, int font) {
     unsigned hash = 2166136261u, n = 0;
     while (n < INPUT_MAX && s[n]) {
         hash = (hash ^ (unsigned char)s[n]) * 16777619u;
@@ -457,7 +462,7 @@ static Page *layout(const char *s, int w, unsigned language) {
     Page *p = &pages[0];
     for (unsigned i = 0; i < 3; i++) {
         Page *q = &pages[i];
-        if (q->source == s && q->hash == hash && q->width == w && q->language == language) {
+        if (q->source == s && q->hash == hash && q->width == w && q->language == language && q->font == font) {
             q->age = ++age;
             return q;
         }
@@ -467,11 +472,12 @@ static Page *layout(const char *s, int w, unsigned language) {
     p->source = s;
     p->hash = hash;
     p->width = w;
+    p->font = font;
     p->language = language;
     p->age = ++age;
     p->count = 0;
     p->fallback = false;
-    Layout l = {.page = p, .right = w, .size = BODY};
+    Layout l = {.page = p, .right = w, .size = font};
     unsigned len = normalize(s, n);
     const MD_PARSER parser = {.flags = MD_DIALECT_GITHUB | MD_FLAG_NOHTML | MD_FLAG_LATEXMATHSPANS,
                               .enter_block = enter_block,
@@ -480,20 +486,20 @@ static Page *layout(const char *s, int w, unsigned language) {
                               .leave_span = leave_span,
                               .text = token};
     if (rich_parse(normalized, len, &parser, &l) != 0) {
-        l = (Layout){.page = p, .right = w, .size = BODY};
+        l = (Layout){.page = p, .right = w, .size = font};
         p->count = 0;
         p->fallback = true;
         text_run(&l, s, n);
     }
     line(&l, false);
-    p->height = max(20, l.y);
+    p->height = max(text_scale(&l,20), l.y);
     return p;
 }
-int rich_height(const char *s, int w, unsigned lang) {
-    return layout(s, w, lang)->height;
+int rich_height(const char *s, int w, unsigned lang, int font) {
+    return layout(s, w, lang, font)->height;
 }
-void rich_draw(const char *s, int x, int y, int w, int top, int bottom, unsigned lang, bool dark) {
-    Page *p = layout(s, w, lang);
+void rich_draw(const char *s, int x, int y, int w, int top, int bottom, unsigned lang, int font, bool dark) {
+    Page *p = layout(s, w, lang, font);
     const uint32_t shades[] = {dark ? 0xe4ecf5 : INK, dark ? 0xa4b3c2 : DIM,
                                dark ? 0x91caff : ACCENT, dark ? 0x213045 : 0xe9edf2,
                                dark ? 0x607084 : LINE};

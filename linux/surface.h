@@ -85,6 +85,7 @@ int linux_edit_target(void);
 bool linux_window_motion(int x, int y, bool down, int width, int height);
 void linux_window_scroll_hover(int x, int y);
 void linux_window_scroll(int x, int y, int lines);
+void desktop_home_scroll(int x, int y, int lines);
 void linux_reset_input_modifiers(void);
 void linux_viewport(int offset_x, int offset_y, int clip_x, int clip_y,
                     int clip_w, int clip_h);

@@ -1766,7 +1766,8 @@ void linux_window_scroll(int x, int y, int lines) {
   }
   if (shell_dock_scroll(x,y,lines,windows_width(),windows_height())) return;
   enum WinId id = window_at(x,y);
-  if (id == WIN_NONE || file_picker_belongs_to(id)) return;
+  if (id == WIN_NONE) { desktop_home_scroll(x,y,lines); return; }
+  if (file_picker_belongs_to(id)) return;
   if (id == WIN_WIFI && net_page == NET_SAVED) {
     const struct Window *p = window_get(WIN_WIFI);
     if (inside(x,y,p->x,p->y,p->w,p->h)) wifi_saved_scroll(lines,p->h-40);

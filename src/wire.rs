@@ -15,6 +15,8 @@ use std::{
 
 const LIMIT: usize = 16384;
 const QUEUE_CAPACITY: usize = 64;
+pub(crate) const HOME_APPEARANCE: u8 = 0x06;
+pub(crate) const HOME_PLAYBACK: u8 = 0x07;
 pub(crate) const REPLY_QUESTION: u8 = 0x08;
 pub(crate) const REPLY_INSTRUCTION: u8 = 0x0e;
 pub(crate) const APP_IMPORT: u8 = 0x0f;

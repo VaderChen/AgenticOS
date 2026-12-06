@@ -2727,3 +2727,46 @@ fn speech_rate_persists_and_legacy_profiles_use_normal_speed() -> Result<()> {
     assert_eq!(Store::open(dir.path())?.desktop.speech_rate, 115);
     Ok(())
 }
+
+#[test]
+fn conversation_appearance_persists_and_replay_respects_temporary_retention() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("desktop.json"), r#"{"Language":"zh-TW"}"#)?;
+    let (socket, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let log = SpeechLog::default();
+    let mut session = Session::new(
+        Store::open(dir.path())?,
+        Api::new()?,
+        Wire::new(socket)?,
+        Box::new(Speech(log.clone())),
+    );
+    assert_eq!(session.store.desktop.conversation_appearance, ConversationAppearance::LargeText);
+    let newer: crate::store::Desktop = serde_json::from_str(
+        r#"{"ConversationAppearance":"future-style","Language":"zh-TW"}"#,
+    )?;
+    assert_eq!(newer.conversation_appearance, ConversationAppearance::LargeText);
+    assert_eq!(newer.language, "zh-TW");
+    for choice in ["classic-orb", "unknown"] {
+        session.handle(&Frame(HOME_APPEARANCE, choice.into()))?;
+        let Frame(kind, value) = crate::wire::read_frame(&mut peer)?;
+        assert_eq!((kind, value.as_str()), (HOME_APPEARANCE, "classic-orb"));
+    }
+    session.handle(&Frame(HOME_PLAYBACK, "replay".into()))?;
+    assert!(log.lock().unwrap().is_empty());
+
+    let chat = TemporaryChat::new(TEMP_LIFETIME)?;
+    chat.messages.lock().unwrap().push(Message {
+        role: "assistant".into(),
+        content: "這是暫存回答".into(),
+    });
+    session.temporary = Some(chat);
+    session.handle(&Frame(HOME_PLAYBACK, "replay".into()))?;
+    session.handle(&Frame(b';', String::new()))?;
+    session.handle(&Frame(HOME_PLAYBACK, "replay".into()))?;
+    assert_eq!(log.lock().unwrap().as_slice(), &[("zh-TW".into(), "這是暫存回答".into())]);
+    assert!(!fs::read_to_string(dir.path().join("desktop.json"))?.contains("這是暫存回答"));
+    drop(session);
+    assert_eq!(Store::open(dir.path())?.desktop.conversation_appearance, ConversationAppearance::ClassicOrb);
+    Ok(())
+}

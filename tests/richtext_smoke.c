@@ -40,7 +40,7 @@ int main(int argc, char **argv) {
     assert(argc >= 2 && linux_font_load(argv[1]) >= 2);
 #endif
     char raw[4096];
-    Page *p = layout("**粗體** 與 `a*b`\n\n- 清單\n\n[來源](https://example.com)", 650, 1);
+    Page *p = layout("**粗體** 與 `a*b`\n\n- 清單\n\n[來源](https://example.com)", 650, 1, RICH_BODY);
     glyphs(p, raw, sizeof raw);
     assert(!p->fallback && strstr(raw, "粗體") && strstr(raw, "a*b") && strstr(raw, "來源") &&
            !strstr(raw, "**"));
@@ -56,7 +56,7 @@ int main(int argc, char **argv) {
         "### 累加與平均\n\n- 行內分數 $\\frac{1}{2}$，以及上標 $x^2$ 和下標 $a_i$。\n"
         "- 前 $n$ 個正整數的和為\n\n$$\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}$$\n\n"
         "| 符號 | 意義 |\n|---|---|\n| $\\pi$ | 圓周率 |\n| $\\sqrt{x}$ | 平方根 |";
-    p = layout(sample, 660, 1);
+    p = layout(sample, 660, 1, RICH_BODY);
     glyphs(p, raw, sizeof raw);
     assert(!p->fallback && strstr(raw, "∑") && strstr(raw, "π") && !strstr(raw, "frac") &&
            !strstr(raw, "sqrt"));
@@ -65,14 +65,18 @@ int main(int argc, char **argv) {
     assert(math_layout("\\frac{1}{2}", strlen("\\frac{1}{2}"), false, 16, &f, NULL));
     assert(math_layout("x^2", 3, false, 16, &s, NULL));
     assert(f.up + f.down > 20 && s.up > 13);
-    p = layout("```tex\n\\[\\frac{1}{2}\\]\n```", 650, 1);
+    p = layout("```tex\n\\[\\frac{1}{2}\\]\n```", 650, 1, RICH_BODY);
     glyphs(p, raw, sizeof raw);
     assert(strstr(raw, "\\[\\frac"));
     assert(!math_layout("\\frac{1}", 8, false, 16, &f, NULL));
-    p = layout("x $$\\frac{1}{2", 120, 1);
+    p = layout("x $$\\frac{1}{2", 120, 1, RICH_BODY);
     assert(p->height > 0);
     rect(0, 0, W, H, 0xfbfbfc);
-    rich_draw(sample, 44, 25, 660, 0, H, 1, false);
+    rich_draw(sample, 44, 25, 660, 0, H, 1, RICH_BODY, false);
+    const char *sized = "一行文字與 \\(\\frac{1}{2}\\)\n\n第二段";
+    int regular = rich_height(sized, 380, 1, RICH_BODY);
+    assert(rich_height(sized,380,1,30) > regular);
+    assert(rich_height(sized,380,1,RICH_BODY) == regular);
     if (argc > 2) {
         FILE *out = fopen(argv[2], "wb");
         assert(out);

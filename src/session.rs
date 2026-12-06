@@ -7,11 +7,12 @@ use crate::{
     process,
     responses::Model,
     status_code,
-    store::{Message, PendingReply, Store},
+    store::{ConversationAppearance, Message, PendingReply, Store},
     valid_language,
     voice::Microphone,
     wire::{
-        APP_DOCK, APP_IMPORT, CONVERSATION_EDIT, CONVERSATION_EXPORT, Frame, Input, NOTIFICATIONS, PLAN_BATCH_PROGRESS, PLAN_BUDGET, PLAN_COMPARE,
+        APP_DOCK, APP_IMPORT, CONVERSATION_EDIT, CONVERSATION_EXPORT, Frame, HOME_APPEARANCE,
+        HOME_PLAYBACK, Input, NOTIFICATIONS, PLAN_BATCH_PROGRESS, PLAN_BUDGET, PLAN_COMPARE,
         PLAN_EVIDENCE, PLAN_ORIGIN, PLAN_QUESTION, PLAN_REPORT, PLAN_RETRY, REPLY_INSTRUCTION,
         REPLY_RESUME, ReplyInstruction, TOOL_LOG, Wire,
     },
@@ -460,6 +461,10 @@ impl Session {
             &self.store.desktop.speech_rate.clamp(50, 150).to_string(),
         )?;
         self.wire.send(b'm', &self.provider_model)?;
+        self.wire.send(
+            HOME_APPEARANCE,
+            self.store.desktop.conversation_appearance.name(),
+        )?;
         self.wire.send(
             b'@',
             if self.store.desktop.advanced_home {
@@ -1536,6 +1541,30 @@ impl Session {
         }
         Ok(())
     }
+    fn temporary_playback(&mut self, action: &str) -> Result<()> {
+        if self.store.desktop.advanced_home || self.record_until.is_some() {
+            return Ok(());
+        }
+        match action {
+            "stop" => self.mic.silence(),
+            "replay" if !self.mic.playback_pending() => {
+                self.expire(Instant::now())?;
+                let Some(chat) = &self.temporary else {
+                    return Ok(());
+                };
+                let messages = chat.messages.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(reply) = messages.last().filter(|message| message.role == "assistant") {
+                    self.mic.speak(
+                        &reply.content,
+                        &self.store.desktop.language,
+                        self.store.desktop.speech_rate.clamp(50, 150),
+                    )?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
     fn cancel_recording(&mut self) -> Result<()> {
         self.mic.silence();
         if self.record_until.take().is_some() {
@@ -1602,6 +1631,23 @@ impl Session {
 
     fn handle(&mut self, Frame(k, v): &Frame) -> Result<()> {
         match *k {
+            HOME_APPEARANCE => {
+                let saved = match ConversationAppearance::parse(v) {
+                    Some(choice) if choice != self.store.desktop.conversation_appearance => {
+                        self.store.update(|desktop| {
+                            desktop.conversation_appearance = choice;
+                            Ok(())
+                        })
+                    }
+                    _ => Ok(()),
+                };
+                self.wire.send(
+                    HOME_APPEARANCE,
+                    self.store.desktop.conversation_appearance.name(),
+                )?;
+                saved?;
+            }
+            HOME_PLAYBACK => self.temporary_playback(v)?,
             CONVERSATION_EDIT => self.edit_thread(v)?,
             CONVERSATION_EXPORT => self.export_conversation(v)?,
             NOTIFICATIONS => self.notification_command(v)?,
@@ -1904,11 +1950,17 @@ impl Session {
         }
     }
     fn serve_loop(mut self) -> Result<()> {
+        let mut reported_playback = false;
         loop {
             let now = Instant::now();
             self.expire(now)?;
             if self.mic.playback_status().is_err() {
                 self.wire.send(b'S', "playback_error")?;
+            }
+            let playing = self.mic.playback_pending();
+            if playing != reported_playback {
+                self.wire.send(HOME_PLAYBACK, if playing { "playing" } else { "idle" })?;
+                reported_playback = playing;
             }
             self.plan_tick()?;
             self.game_tick()?;
@@ -1927,9 +1979,7 @@ impl Session {
                 self.plan_guest_read.as_ref().map(|read| read.until),
                 self.plan_deadline(),
                 self.game_reply.as_ref().map(|_| now + Duration::from_millis(65)),
-                self.mic
-                    .playback_pending()
-                    .then_some(now + Duration::from_millis(120)),
+                playing.then_some(now + Duration::from_millis(120)),
                 metering.then_some(self.meter_at),
             ]
             .into_iter()

@@ -393,6 +393,11 @@ monitor_stale	Update failed. Showing the last reading.	更新失敗，顯示上�
 home_mode	Home screen	主畫面	ホーム画面	홈 화면
 home_simple	Conversation mode	對話模式	会話モード	대화 모드
 home_advanced	Desktop mode	桌面模式	デスクトップモード	데스크톱 모드
+home_appearance	Conversation appearance	對話外觀	会話の外観	대화 화면 스타일
+home_large_text	Large text	大字對話	大きな文字	큰 글자
+home_classic_orb	Classic orb	經典光球	クラシックオーブ	기본 빛 구체
+home_start	Tap the microphone to start	點麥克風開始對話	マイクを押して会話を開始	마이크를 눌러 대화 시작
+home_playing	Reading aloud	朗讀中	読み上げ中	읽는 중
 home_listening	Listening · Tap to finish	收音中 · 點麥克風可結束	録音中 · タップで終了	듣는 중 · 눌러서 종료
 mic_unavailable	Microphone unavailable	無法使用麥克風	マイクを使用できません	마이크를 사용할 수 없습니다
 playback_error	Could not play the reply.	無法播放語音回覆。	返答を読み上げられませんでした。	답변을 음성으로 재생할 수 없습니다.

@@ -8,7 +8,11 @@
 #define send_frame record_frame
 #include "../kernel/desktop.c"
 #undef send_frame
-enum { W=960,H=572 };
+#ifndef AOS_HOME_WIDTH
+#define AOS_HOME_WIDTH 960
+#define AOS_HOME_HEIGHT 572
+#endif
+enum { W=AOS_HOME_WIDTH,H=AOS_HOME_HEIGHT };
 static uint32_t buffer[W*(H+LINUX_STATUS_HEIGHT)];
 static Display panel={.pixels=buffer,.width=W,.height=H+LINUX_STATUS_HEIGHT,.stride=W,.rgb=true};
 static char outgoing_kind, outgoing_answer[24];
@@ -19,12 +23,15 @@ void record_frame(char kind, const char *value) {
 static void snapshot(const char *path) {
     FILE *out=fopen(path,"wb");
     assert(out);
-    fprintf(out,"P6\n%d %d\n255\n",W,H);
-    for (int i=0;i<W*H;i++) {
-        unsigned v=canvas[i];
-        unsigned char rgb[]={v>>16,v>>8,v};
-        assert(fwrite(rgb,1,3,out)==3);
-    }
+    draw();
+    draw_status_bar();
+    fprintf(out,"P6\n%d %d\n255\n",W,H+LINUX_STATUS_HEIGHT);
+    for (unsigned y=0;y<panel.height;y++)
+        for (unsigned x=0;x<panel.width;x++) {
+            unsigned v=color(linux_display_pixel(x,y));
+            unsigned char rgb[]={v>>16,v>>8,v};
+            assert(fwrite(rgb,1,3,out)==3);
+        }
     assert(fclose(out)==0);
 }
 int main(int argc,char **argv) {
@@ -33,6 +40,39 @@ int main(int argc,char **argv) {
     display=&panel; canvas=desktop_pixels=buffer+W*LINUX_STATUS_HEIGHT; width=W; height=H; lang=1;
     windows_size(width,height);
     set_status("ready");
+    assert(home_appearance==HOME_LARGE_TEXT && !home_animating());
+    on_frame(';',"1800000");
+    on_frame('(',"幫我整理出門清單");
+    on_frame('_',"鑰匙、手機、錢包。\n出門前確認門窗已關好。");
+    on_frame(HOME_PLAYBACK,"playing");
+    assert(home_can_play());
+    home_draw();
+    home_icon(HOME_SETTINGS);
+    if (getenv("AOS_HOME_APPEARANCE_SCREENSHOT")) snapshot(getenv("AOS_HOME_APPEARANCE_SCREENSHOT"));
+    online=true;
+    on_mouse(home_button_x(HOME_SPEAKER)+20-mx,home_button_y()+20-my,true);
+    assert(outgoing_kind==HOME_PLAYBACK && !strcmp(outgoing_answer,"stop"));
+    on_mouse(0,0,false);
+    on_frame(HOME_PLAYBACK,"idle");
+    on_mouse(0,0,true);
+    assert(outgoing_kind==HOME_PLAYBACK && !strcmp(outgoing_answer,"replay"));
+    on_mouse(0,0,false);
+    on_key(KEY_LEFT_ALT,true);
+    on_key(KEY_F10,true);
+    on_key(KEY_F10,false);
+    on_key(KEY_LEFT_ALT,false);
+    assert(mode_menu && mode_choice==2);
+    on_key(KEY_DOWN,true);
+    on_key(KEY_ENTER,true);
+    assert(home_classic() && !mode_menu && home_animating() && home_reading());
+    assert(outgoing_kind==HOME_APPEARANCE && !strcmp(outgoing_answer,"classic-orb"));
+    on_mouse(home_button_x(HOME_SETTINGS)+21-mx,home_button_y()+21-my,true);
+    assert(mode_menu);
+    on_mouse(0,0,false);
+    on_mouse(home_menu_x()+20-mx,home_menu_row(2)+12-my,true);
+    assert(!home_classic() && !mode_menu && home_reading());
+    assert(outgoing_kind==HOME_APPEARANCE && !strcmp(outgoing_answer,"large-text"));
+    on_mouse(0,0,false);
     on_frame(';',"1800000");
     on_frame('(',"請告訴我，這台平板如何在沒有網路時朗讀繁體中文？");
     on_frame('_',"## 離線語音如何運作\n\n系統使用台灣華語朗讀。你可以在右上角的語音設定中調整語速。\n\n");
@@ -53,6 +93,8 @@ int main(int argc,char **argv) {
     on_mouse(0,0,false);
     home_draw();
     assert(response_scroll==180);
+    linux_window_scroll(W/2,hi-15,1);
+    assert(response_scroll==216);
     for(int i=0;i<100;i++) on_key(KEY_PAGEDOWN,true);
     home_draw();
     int old=response_scroll;
@@ -61,7 +103,7 @@ int main(int argc,char **argv) {
     snapshot(argv[3]);
     online=true;
     on_frame(ANSWER_CONTROL,"41");
-    on_mouse(home_button_x(true)+20-mx,height-HOME_PAD-20-my,true);
+    on_mouse(home_button_x(HOME_MIC)+20-mx,home_button_y()+20-my,true);
     assert(outgoing_kind==ANSWER_CONTROL && !strcmp(outgoing_answer,"41"));
     on_mouse(0,0,false);
     on_mouse(home_clear_x()+20-mx,home_read_top()+22-my,true);
@@ -97,7 +139,8 @@ int main(int argc,char **argv) {
     outgoing_kind=0;
     on_key(KEY_ESCAPE,true);
     assert(outgoing_kind==0 && status_id==T_reply_stopped && !busy && !strcmp(draft,"應保留的草稿"));
-    puts("繁中回覆超過 16 KiB，可觸控捲動、翻頁到底、保留結尾與到期清除");
+    puts("大字對話預設、齒輪和快捷鍵切換、保留回答及停止朗讀與重播訊號通過");
+    puts("繁中回覆超過 16 KiB，可觸控和滾輪捲動、翻頁到底、保留結尾與到期清除");
     puts("簡易模式與桌面模式可送出當前回覆的停止訊號，桌面保留草稿");
     return 0;
 }
