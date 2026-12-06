@@ -460,6 +460,22 @@ monitor_unavailable	Could not read this source	無法讀取此來源	読み込�
 monitor_ram_used	Memory in use	已用記憶體	使用中のメモリ	사용 중인 메모리
 monitor_ram_total	Total memory	總記憶體	メモリ合計	총 메모리
 monitor_memory	Memory	記憶體	メモリ	메모리
+cpu_cores	Logical CPUs	邏輯 CPU	論理 CPU	논리 CPU
+cpu_busy	CPU busy time	CPU 忙碌率	CPU 稼働率	CPU 사용률
+cpu_idle	Idle time	閒置率	アイドル時間	유휴 시간
+cpu_iowait	I/O wait	I/O 等待	I/O 待ち	I/O 대기
+cpu_steal	Steal time	宿主占用	スチール時間	스틸 시간
+cpu_online	Online	上線	オンライン	온라인
+cpu_offline	Offline	離線	オフライン	오프라인
+cpu_policy	Frequency policy	調頻政策	周波数ポリシー	주파수 정책
+cpu_governor	Frequency governor	調頻策略	周波数ガバナー	주파수 거버너
+cpu_scaling_clock	Driver-reported clock	驅動回報時脈	ドライバー報告クロック	드라이버 보고 클록
+cpu_hardware_clock	Measured clock	實測時脈	実測クロック	실측 클록
+cpu_scaling_min	Configured minimum	設定下限	設定下限	설정 최솟값
+cpu_scaling_max	Configured maximum	設定上限	設定上限	설정 최댓값
+cpu_hardware_min	Hardware minimum	硬體下限	ハードウェア下限	하드웨어 최솟값
+cpu_hardware_max	Hardware maximum	硬體上限	ハードウェア上限	하드웨어 최댓값
+cpu_cores_limited	Use cpu-activity for more CPUs.	可用 cpu-activity 查詢其餘核心。	残りの CPU は cpu-activity で確認できます。	나머지 CPU는 cpu-activity로 확인할 수 있습니다.
 monitor_ram_available	Available memory	可用記憶體	利用可能メモリ	사용 가능 메모리
 monitor_ram_estimated	Available (estimate)	可用記憶體（估計）	利用可能（推定）	사용 가능(추정)
 monitor_ram_free	Free memory	未使用記憶體	空きメモリ	여유 메모리

@@ -37,7 +37,7 @@ static struct Row *rows, *batch, detail;
 static int rows_capacity, batch_capacity, batch_total, total;
 static bool receiving, querying;
 static bool inventory, sampled_inventory, showing_detail;
-enum LocalPage { DEVICE, PROCESSES, DISKS, NETWORK, MEMORY, SERVICES, BATTERY, KERNEL_LOGS,
+enum LocalPage { DEVICE, PROCESSES, DISKS, NETWORK, MEMORY, CPU_CORES, SERVICES, BATTERY, KERNEL_LOGS,
                  THERMALS, GPU_DEVICES, LOCAL_PAGES, STORAGE = LOCAL_PAGES };
 static enum LocalPage page, sampled_page;
 static bool page_paused, io_analyze_selected;
@@ -78,16 +78,15 @@ static struct {
 enum MonitorPane { MONITOR_NONE, MONITOR_SOURCES_PANE, MONITOR_DATA_PANE, MONITOR_PANES };
 static enum MonitorPane scroll_capture;
 static struct ScrollBarInput monitor_scroll_input[MONITOR_PANES];
-static bool health_page(void) {
-  return page == STORAGE || page == BATTERY || page == THERMALS || page == GPU_DEVICES;
-}
+static bool live_device_page(void) { return page == GPU_DEVICES || page == CPU_CORES; }
+static bool health_page(void) { return page == STORAGE || page == BATTERY || page == THERMALS || live_device_page(); }
 static bool io_page(void) { return page == DISKS || page == NETWORK || health_page(); }
 static const unsigned page_labels[LOCAL_PAGES] = {
-  T_monitor_local, T_monitor_processes, T_monitor_disks, T_net_status, T_monitor_memory, T_monitor_services,
+  T_monitor_local, T_monitor_processes, T_monitor_disks, T_net_status, T_monitor_memory, T_cpu_cores, T_monitor_services,
   T_battery_health, T_kernel_logs, T_thermal_title, T_gpu_devices
 };
 static const enum Icon page_icons[LOCAL_PAGES] = {
-  IC_MONITOR, IC_USAGE, IC_DISK, IC_CABLE, IC_USAGE, IC_SETTINGS, IC_BATTERY, IC_CONSOLE, IC_MONITOR, IC_DISPLAY
+  IC_MONITOR, IC_USAGE, IC_DISK, IC_CABLE, IC_USAGE, IC_MONITOR, IC_SETTINGS, IC_BATTERY, IC_CONSOLE, IC_MONITOR, IC_DISPLAY
 };
 static char sampled_source[40], last_sample[16], detail_time[16];
 static char sources[SOURCES][40], selected[40] = "local";
@@ -317,10 +316,12 @@ static bool start_reader(bool add) {
   char *battery_args[] = {"agenticos-monitor","power","--health","--ui-events",NULL};
   char *thermal_args[] = {"agenticos-monitor","thermal-status","--ui-events",NULL};
   char *gpu_args[] = {"agenticos-monitor","gpu-status","--ui-events",NULL};
+  char *cpu_args[] = {"agenticos-monitor","cpu-activity","--ui-events",NULL};
   // 固定參數只讀 SMART 與 sysfs。Linux 的 NVMe 管理命令需要系統服務權限。
   if (health && page == STORAGE) pid = start_helper(MONITOR_CLI_PATH,health_args,&stream,true,true,-1);
   else pid = monitor_start_cli(!add && page == THERMALS ? thermal_args :
                                !add && page == GPU_DEVICES ? gpu_args :
+                               !add && page == CPU_CORES ? cpu_args :
                                health ? battery_args : add ? create : watch,&stream);
   if (pid < 0)
     return false;
@@ -578,7 +579,7 @@ static void receive_line(char *s) {
     receiving=true;
     querying = true;
     pending = batch_total = 0;
-    if (page == GPU_DEVICES) health_query.limited = false;
+    if (live_device_page()) health_query.limited = false;
     if (page == PROCESSES) process_view_begin();
     desktop_invalidate();
     return;
@@ -701,7 +702,7 @@ int monitor_fd(void) { return stream; }
 void monitor_poll(void) {
   if (page != DEVICE && !form && window_get(WIN_MONITOR)->open) {
     if (window_get(WIN_MONITOR)->minimized ||
-        (page == GPU_DEVICES && (!linux_screen_awake() || screen_guard_active() ||
+        (live_device_page() && (!linux_screen_awake() || screen_guard_active() ||
                                 !window_content_visible(WIN_MONITOR)))) {
       if (!page_paused) { stop_reader(); process_view_reset(); page_paused = true; }
       return;
@@ -710,7 +711,7 @@ void monitor_poll(void) {
       page_paused = false;
       if (log_view.open) {
         if (!log_view.done) request_log();
-      } else if (page == GPU_DEVICES || !health_page() || !health_query.done) start(false);
+      } else if (live_device_page() || !health_page() || !health_query.done) start(false);
     }
     if (health_page() && health_query.queued && !monitor_health_reap_pending()) {
       health_query.queued = false;
@@ -726,7 +727,7 @@ void monitor_poll(void) {
       return;
     if (n <= 0) {
       bool added = saving && !form;
-      bool health_done = health_query.reader && health_query.done;
+      bool health_done = health_query.reader && health_query.done && !live_device_page();
       if (health_query.reader) health_query.done = true;
       stop_reader();
       saving = false;
@@ -792,11 +793,16 @@ static void draw_form(int w) {
   if (*error)
     wrap(18, 354, w - 15, error, 354, 430, 0xb14a43);
 }
+static struct ControlRect cpu_chart_shortcut(int x,int y,int w) {
+  return (struct ControlRect){x+w-39,y+6,32,28};
+}
 static void chart(int x, int y, int w, int k, float maximum) {
   static const char *names[] = {"CPU", "GPU", "RAM"};
   static const unsigned memory_names[] = {T_monitor_ram_used, T_monitor_ram_some, T_monitor_ram_full};
   control_card(x, y, w, 105);
   label(x + 12, y + 9, page == MEMORY ? tr(memory_names[k]) : names[k], DIM, 1, x + w - 6);
+  if (page == DEVICE && k == 0)
+    control_icon_action(cpu_chart_shortcut(x,y,w),IC_MONITOR,T_cpu_cores,false);
   float v = samples ? charts[k][HISTORY - 1] : -1;
   char txt[24];
   if (v >= 0)
@@ -975,8 +981,8 @@ static struct ControlRect storage_button(int right) {
 static int io_records(const struct Row **out) {
   // 健康頁逐台更新；已開啟的裝置在該次讀值送達前沿用上一份快照。
   if (receiving && pending) {
-    if (!count || (health_page() && page != GPU_DEVICES && !*io_detail)) { *out = batch; return pending; }
-    if (health_page())
+    if (!count || (health_page() && !live_device_page() && !*io_detail)) { *out = batch; return pending; }
+    if (health_page() && page != CPU_CORES)
       for (int i = 0; i < pending; ++i)
         if (!strcmp(batch[i].key,"item") && !strcmp(batch[i].unit,io_detail)) {
           *out = batch;
@@ -1101,8 +1107,33 @@ static const char *io_value(const struct Row *r) {
   }
   return r->value;
 }
+enum { CPU_DETAIL_FIELDS = 14, CPU_POLICY_INDEX = 3 };
+struct CpuField { unsigned title; const char *value; };
+static unsigned cpu_state_label(const char *state) {
+  if (!strcmp(state,"online")) return T_cpu_online;
+  if (!strcmp(state,"offline")) return T_cpu_offline;
+  return T_unknown;
+}
+static int cpu_fields(const struct Row *core,const struct Row *policy,struct CpuField *out) {
+  const struct CpuField usage[] = {
+    {T_proc_state,tr(cpu_state_label(core->state))}, {T_cpu_busy,core->value},
+    {T_cpu_idle,core->limits[0]}, {T_cpu_iowait,core->limits[1]}, {T_cpu_steal,core->limits[2]},
+    {T_cpu_policy,core->limits[CPU_POLICY_INDEX]},
+  };
+  int used = sizeof usage/sizeof *usage;
+  if (out) memcpy(out,usage,sizeof usage);
+  if (!policy) return used;
+  const struct CpuField clocks[] = {
+    {T_hardware_driver,policy->value}, {T_cpu_governor,policy->unit},
+    {T_cpu_scaling_clock,policy->limits[0]}, {T_cpu_hardware_clock,policy->limits[1]},
+    {T_cpu_scaling_min,policy->limits[2]}, {T_cpu_scaling_max,policy->limits[3]},
+    {T_cpu_hardware_min,policy->limits[4]}, {T_cpu_hardware_max,policy->limits[5]},
+  };
+  if (out) memcpy(out+used,clocks,sizeof clocks);
+  return used+(int)(sizeof clocks/sizeof *clocks);
+}
 struct IoPageLayout {
-  const struct Row *records, *group;
+  const struct Row *records, *group, *policy;
   int begin, end, count, height, visible;
   bool actions;
 };
@@ -1118,13 +1149,37 @@ static struct IoPageLayout io_layout(int h) {
     if (v.group) { v.end = i; break; }
     if (!strcmp(io_detail, r->unit)) { v.group = r; v.begin = i + 1; }
   }
-  if (*io_detail && v.group) v.count = v.end - v.begin;
+  if (*io_detail && v.group) {
+    if (page == CPU_CORES) {
+      const char *policy_id = v.group->limits[CPU_POLICY_INDEX];
+      for (int i = 0; *policy_id && i < length; ++i) {
+        const struct Row *r = &v.records[i];
+        if (!strcmp(r->key,"cpu_policy") && !strcmp(r->label,policy_id)) { v.policy = r; break; }
+      }
+      v.begin = 0;
+      v.end = v.count = cpu_fields(v.group,v.policy,NULL);
+    } else v.count = v.end-v.begin;
+  }
   v.actions = page == DISKS && v.group && !strcmp(v.group->state,"mount_path");
   v.visible = io_list(0,h,v.height,v.actions).rows;
   io_top = (int)scroll_step((size_t)io_top,scroll_last((size_t)v.count,(size_t)v.visible),0);
   if (health_page() && !*io_detail && health_query.cursor >= v.count)
     health_query.cursor = v.count > 0 ? v.count-1 : 0;
   return v;
+}
+static void draw_cpu_usage(struct ControlRect card,const struct Row *r) {
+  int right = card_details_rect(card).x-10;
+  unsigned state = cpu_state_label(r->state);
+  const char *summary = *r->value ? r->value : tr(state == T_cpu_offline ? state : T_unknown);
+  label(card.x+12,card.y+33,summary,DIM,1,right);
+  int left = card.x+98;
+  if (!*r->value || right-left < 34) return;
+  char *end;
+  float reading = strtof(r->value,&end);
+  if (end == r->value || strcmp(end,"%") || !(reading >= 0 && reading <= 100)) return;
+  rounded(left,card.y+39,right-left,6,3,LINE);
+  int filled = (int)((right-left)*reading/100.0f+0.5f);
+  if (filled > 0) rounded(left,card.y+39,filled,6,filled < 6 ? filled/2 : 3,ACCENT);
 }
 static void draw_io(int x, int right, int h) {
   struct IoPageLayout v = io_layout(h);
@@ -1136,6 +1191,7 @@ static void draw_io(int x, int right, int h) {
                       page == BATTERY ? T_battery_sources :
                       page == THERMALS ? T_thermal_sources :
                       page == GPU_DEVICES ? T_gpu_utilization :
+                      page == CPU_CORES ? T_cpu_busy :
                       page == DISKS ? T_io_mounts : T_io_interfaces;
   control_detail_title(x, right - 38, v.group ? v.group->label : tr(title), *io_detail || page == STORAGE ? T_back : 0);
   struct ControlRect health_action = storage_button(right);
@@ -1158,8 +1214,11 @@ static void draw_io(int x, int right, int h) {
     return;
   }
   int displayed = 0, index = 0;
+  bool cpu_detail = page == CPU_CORES && v.group;
+  struct CpuField fields[CPU_DETAIL_FIELDS];
+  if (cpu_detail) cpu_fields(v.group,v.policy,fields);
   for (int i = v.begin; i < v.end && displayed < v.visible; i++) {
-    const struct Row *r = &v.records[i];
+    const struct Row *r = cpu_detail ? NULL : &v.records[i];
     if (!*io_detail && strcmp(r->key, "item")) continue;
     if (index++ < io_top) continue;
     struct ControlRect row = list_view_row(list,displayed++);
@@ -1167,6 +1226,11 @@ static void draw_io(int x, int right, int h) {
     if (*io_detail) {
       int middle = x+(row_right-x)/(health ? 2 : 3);
       list_view_row_draw(row,false,(io_top+displayed-1)%2!=0);
+      if (cpu_detail) {
+        label(x,y+6,tr(fields[i].title),DIM,1,middle-4);
+        label(middle,y+6,*fields[i].value ? fields[i].value : tr(T_unknown),INK,1,row_right);
+        continue;
+      }
       char threshold[164];
       const char *caption = io_label(r->key);
       if (page == THERMALS && !strcmp(r->key,"thermal_trip")) {
@@ -1195,6 +1259,8 @@ static void draw_io(int x, int right, int h) {
         unsigned power = gpu_power_label(r->state);
         const char *summary = *r->value ? r->value : tr(power == T_proc_gpu_active ? T_unknown : power);
         label(x+12,y+34,summary,DIM,1,card_details_rect(card).x-8);
+      } else if (page == CPU_CORES) {
+        draw_cpu_usage(card,r);
       } else if (health) {
         char summary[160];
         snprintf(summary,sizeof summary,"%s · %s",*r->value ? r->value : tr(T_unknown),
@@ -1214,7 +1280,8 @@ static void draw_io(int x, int right, int h) {
   if (*error) label(x+150,h-30,tr(T_monitor_stale),DIM,1,right-12);
   else if (health && !*io_detail && health_query.limited)
     label(x+150,h-30,tr(page == THERMALS ? T_thermal_limited :
-                        page == GPU_DEVICES ? T_gpu_limit : T_storage_limited),DIM,1,right-12);
+                        page == GPU_DEVICES ? T_gpu_limit :
+                        page == CPU_CORES ? T_cpu_cores_limited : T_storage_limited),DIM,1,right-12);
 }
 static bool io_back(void) {
   if (*io_detail) {
@@ -1983,6 +2050,11 @@ bool monitor_tap(int x, int y, int w, int h) {
       showing_detail = false;
   } else if (y < 46 && x > w - 65)
     start(false);
+  else if (page == DEVICE && !strcmp(selected,"local") &&
+           control_contains(cpu_chart_shortcut(CONTENT_X,54,(w-15-CONTENT_X-16)/3),x,y)) {
+    page = CPU_CORES;
+    start(false);
+  }
   else if (strcmp(selected, "local") && y >= 51 && y < 87) {
     int left = SIDE_W + 16;
     if ((x >= left && x < left + 128) || (x >= left + 138 && x < left + 282)) {

@@ -121,7 +121,7 @@ fn aliases(name: &str) -> &'static str {
         "lspci" => "PCI裝置 PCI裝置清單 PCI驅動 PCIe裝置 PCI控制器 pcie pci",
         "nproc" => "可用處理器數 程序可用核心數 平行工作數 available parallelism",
         "cpu_activity" => {
-            "每核心時脈 各核心時脈 各核心頻率 cpu上線 cpu離線 cpu調頻 調頻策略 p-state cpufreq scaling governor cpu frequency per-core clocks offline logical cpus cpu周波数 cpuガバナー cpu클럭 주파수 조정"
+            "邏輯CPU 邏輯核心負載 邏輯核心使用率 各核心即時負載 每核心忙碌率 CPU活動監視 每核心時脈 各核心時脈 各核心頻率 cpu上線 cpu離線 cpu調頻 調頻策略 p-state cpufreq scaling governor cpu frequency per-core clocks offline logical cpus logical processor utilization cpu周波数 cpuガバナー cpu클럭 주파수 조정"
         }
         "getconf" => {
             "記憶體分頁大小 每秒時脈刻度 檔案描述元上限 參數長度上限 POSIX系統參數 pagesize clk_tck open_max arg_max long_bit"
@@ -650,6 +650,17 @@ mod tests {
             ("PID 123 的程序 GPU", "process_gpu"),
         ] {
             assert_eq!(search(&catalog, query, 1, |_| true)[0].name, expected, "{query}");
+        }
+    }
+
+    #[test]
+    fn logical_cpu_activity_queries_find_the_shared_sampler() {
+        let catalog = [
+            Tool::new("cli", "mpstat", "Sample per-core CPU utilization", &[]),
+            Tool::new("cli", "cpu_activity", "Read per-core utilization and CPUFreq policies", &["cursor","mode"]),
+        ];
+        for query in ["各個邏輯核心使用率與調頻策略", "logical processor utilization and scaling governor"] {
+            assert_eq!(search(&catalog, query, 1, |_| true)[0].name, "cpu_activity", "{query}");
         }
     }
 

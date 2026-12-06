@@ -38,6 +38,7 @@ const char *tr(unsigned id) {
   if (id == T_thermal_fan) return "Fan";
   if (id == T_thermal_flag_on) return "Yes";
   if (id == T_gpu_suspended) return "Suspended";
+  if (id == T_cpu_offline) return "Offline";
   if (id == T_monitor_unavailable) return "Unavailable";
   if (id == T_kernel_log_permission) return "Permission denied";
   if (id == T_kernel_logs) return "Kernel logs";
@@ -381,6 +382,49 @@ static void verify_gpu_devices(void) {
   page = DEVICE;
 }
 
+static void verify_cpu_cores(void) {
+  page = CPU_CORES;
+  deliver("BEGIN");
+  deliver("M\titem\tCPU 0\t0.0%\t0\tonline\t98.0%\t2.0%\t0.0%\tpolicy0");
+  assert(querying && io_layout(600).count == 1);
+  deliver("M\titem\tCPU 7\t\t7\toffline\t\t\t\tpolicy0");
+  deliver("M\tcpu_policy\tpolicy0\tdriver\tschedutil\t\t1250.0 MHz\t\t800.0 MHz\t1600.0 MHz\t600.0 MHz\t1800.0 MHz");
+  deliver("END");
+  assert(health_query.done && !querying && io_layout(600).count == 2);
+  assert(monitor_key(KEY_DOWN,true,false,900,600));
+  assert(monitor_key(KEY_ENTER,true,false,900,600));
+  struct IoPageLayout layout = io_layout(600);
+  assert(layout.group && layout.policy && !strcmp(io_detail,"7") && layout.count == CPU_DETAIL_FIELDS);
+  struct CpuField fields[CPU_DETAIL_FIELDS];
+  assert(cpu_fields(layout.group,layout.policy,fields) == CPU_DETAIL_FIELDS);
+  assert(!strcmp(fields[0].value,"Offline") && !*fields[1].value);
+  assert(fields[7].title == T_cpu_governor && !strcmp(fields[7].value,"schedutil"));
+  assert(fields[8].title == T_cpu_scaling_clock && !strcmp(fields[8].value,"1250.0 MHz"));
+  assert(fields[9].title == T_cpu_hardware_clock && !*fields[9].value);
+  deliver("BEGIN");
+  deliver("M\titem\tCPU 0\t55.0%\t0\tonline\t45.0%\t0.0%\t0.0%\t");
+  assert(io_layout(600).group && io_layout(600).policy);
+  deliver("END");
+  assert(!io_layout(600).group);
+  assert(monitor_key(KEY_ESCAPE,true,false,900,600));
+  assert(!*io_detail && io_layout(600).count == 1);
+  assert(monitor_key(KEY_ENTER,true,false,900,600));
+  layout = io_layout(600);
+  assert(layout.group && !layout.policy && layout.count == 6);
+  assert(cpu_fields(layout.group,NULL,fields) == 6 && !strcmp(fields[1].value,"55.0%"));
+  int channel[2];
+  assert(!socketpair(AF_UNIX,SOCK_STREAM,0,channel));
+  stream = channel[0];
+  health_query.reader = true;
+  close(channel[1]);
+  monitor_poll();
+  assert(stream < 0 && !strcmp(error,"Unavailable") && io_layout(600).group);
+  assert(monitor_key(KEY_ESCAPE,true,false,900,600));
+  monitor_close();
+  page = DEVICE;
+  error[0] = 0;
+}
+
 static void verify_memory_metrics(void) {
   page = MEMORY;
   samples = count = 0;
@@ -414,6 +458,7 @@ int main(void) {
   verify_resource_stream();
   verify_location_stream();
   verify_gpu_devices();
+  verify_cpu_cores();
   deliver("BEGIN");
   deliver("R\t0\tmemory\tRAM\t21\t%\tok");
   assert(receiving && querying && samples == 0 && redraws > 0);

@@ -1,6 +1,7 @@
 //! 解析 Linux sysfs 的 CPU 編號清單，查詢時才展開所需範圍。
 use std::ops::RangeInclusive;
 
+#[derive(PartialEq, Eq)]
 pub(super) struct CpuList(Vec<RangeInclusive<u32>>);
 
 impl CpuList {

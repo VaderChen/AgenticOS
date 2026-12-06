@@ -5,12 +5,18 @@ use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    io::{self, Write},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
 const PAGE_SIZE: usize = 16;
+// 桌面最多接收 4096 列，每個邏輯 CPU 至多有一列及一份調頻政策。
+const DESKTOP_LIMIT: usize = 2048;
 const CPU_SYSFS: &str = "/sys/devices/system/cpu";
+const PROC_STAT: &str = "/proc/stat";
+const SAMPLE_PERIOD: Duration = Duration::from_secs(1);
+const POLICY_PERIOD: Duration = Duration::from_secs(5);
 
 struct CpuTicks {
     values: [u64; 8],
@@ -88,8 +94,8 @@ struct Snapshot {
 }
 
 impl Snapshot {
-    fn read(sys: &Path) -> Result<Self> {
-        let ticks = fs::read_to_string("/proc/stat").context("無法讀取 /proc/stat")?;
+    fn read(sys: &Path, stat: &Path) -> Result<Self> {
+        let ticks = fs::read_to_string(stat).context("無法讀取 /proc/stat")?;
         Ok(Self {
             ticks: parse_ticks(&ticks)?,
             online: cpu_list(sys, "online"),
@@ -105,6 +111,10 @@ impl Snapshot {
             return None;
         }
         compare(previous.ticks.get(&cpu)?, self.ticks.get(&cpu)?)
+    }
+
+    fn topology_changed(&self, previous: &Self) -> bool {
+        self.online != previous.online || !self.ticks.keys().eq(previous.ticks.keys())
     }
 }
 
@@ -176,28 +186,34 @@ struct Report {
     next_cursor: Option<u32>,
 }
 
-fn page(sys: &Path, current: &Snapshot, previous: Option<&Snapshot>, cursor: u32) -> Report {
+fn page(
+    sys: &Path,
+    current: &Snapshot,
+    previous: Option<&Snapshot>,
+    cursor: u32,
+    limit: usize,
+) -> Report {
     let present = cpu_list(sys, "present");
     let mut ids = BTreeSet::new();
     for list in [present.as_ref(), current.online.as_ref()]
         .into_iter()
         .flatten()
     {
-        ids.extend(list.ids_from(cursor).take(PAGE_SIZE + 1));
+        ids.extend(list.ids_from(cursor).take(limit + 1));
     }
     ids.extend(
         current
             .ticks
             .range(cursor..)
             .map(|(&cpu, _)| cpu)
-            .take(PAGE_SIZE + 1),
+            .take(limit + 1),
     );
     let mut ids = ids.into_iter();
     let mut paths = BTreeMap::<PathBuf, usize>::new();
     let mut frequency_policies = Vec::<Policy>::new();
     let cpus = ids
         .by_ref()
-        .take(PAGE_SIZE)
+        .take(limit)
         .map(|cpu| {
             // 新版核心使用每核心連結，舊版也可能直接在 cpuN 下建立目錄。
             // 同一政策即使被多個核心引用，每頁只讀一次屬性。
@@ -228,7 +244,98 @@ fn page(sys: &Path, current: &Snapshot, previous: Option<&Snapshot>, cursor: u32
     }
 }
 
+fn write_ui_frame(out: &mut impl Write, report: &Report) -> io::Result<()> {
+    let percent =
+        |value: Option<f64>| value.map_or_else(String::new, |value| format!("{value:.1}%"));
+    let mhz = |value: Option<u64>| {
+        value.map_or_else(String::new, |value| {
+            format!("{:.1} MHz", value as f64 / 1000.0)
+        })
+    };
+    for cpu in &report.cpus {
+        let usage = cpu.usage.as_ref();
+        let state = cpu
+            .online
+            .map_or("", |online| if online { "online" } else { "offline" });
+        writeln!(
+            out,
+            "M\titem\tCPU {}\t{}\t{}\t{state}\t{}\t{}\t{}\t{}",
+            cpu.cpu,
+            percent(usage.map(|usage| usage.busy_percent)),
+            cpu.cpu,
+            percent(usage.map(|usage| usage.idle_percent)),
+            percent(usage.and_then(|usage| usage.iowait_percent)),
+            percent(usage.and_then(|usage| usage.steal_percent)),
+            cpu.frequency_policy.as_deref().unwrap_or_default(),
+        )?;
+    }
+    for policy in &report.frequency_policies {
+        writeln!(
+            out,
+            "M\tcpu_policy\t{}\t{}\t{}\t\t{}\t{}\t{}\t{}\t{}\t{}",
+            policy.id,
+            policy.driver.as_deref().unwrap_or_default(),
+            policy.governor.as_deref().unwrap_or_default(),
+            mhz(policy.scaling_current_khz),
+            mhz(policy.hardware_current_khz),
+            mhz(policy.scaling_min_khz),
+            mhz(policy.scaling_max_khz),
+            mhz(policy.hardware_min_khz),
+            mhz(policy.hardware_max_khz),
+        )?;
+    }
+    if report.next_cursor.is_some() {
+        writeln!(out, "LIMIT")?;
+    }
+    writeln!(out, "END")?;
+    out.flush()
+}
+
+fn refresh_usages(report: &mut Report, current: &Snapshot, previous: &Snapshot) {
+    for cpu in &mut report.cpus {
+        cpu.online = current.online(cpu.cpu);
+        cpu.usage = current.usage(previous, cpu.cpu);
+    }
+}
+
+fn watch(sys: &Path, stat: &Path, out: &mut impl Write) -> Result<()> {
+    let mut previous: Option<Snapshot> = None;
+    let mut report = None;
+    let mut refresh_at = Instant::now();
+    loop {
+        let started = Instant::now();
+        writeln!(out, "BEGIN")?;
+        out.flush()?;
+        let current = Snapshot::read(sys, stat)?;
+        match (&mut report, previous.as_ref()) {
+            (Some(report), Some(previous))
+                if started < refresh_at && !current.topology_changed(previous) =>
+            {
+                refresh_usages(report, &current, previous);
+            }
+            _ => {
+                report = Some(page(sys, &current, previous.as_ref(), 0, DESKTOP_LIMIT));
+                refresh_at = started + POLICY_PERIOD;
+            }
+        }
+        if let Some(report) = &report {
+            write_ui_frame(out, report)?;
+        }
+        previous = Some(current);
+        std::thread::sleep(
+            SAMPLE_PERIOD
+                .saturating_sub(started.elapsed())
+                .max(Duration::from_millis(200)),
+        );
+    }
+}
+
 pub(super) fn print(args: &[String]) -> Result<()> {
+    let sys = Path::new(CPU_SYSFS);
+    let stat = Path::new(PROC_STAT);
+    if args == ["--ui-events"] {
+        return watch(sys, stat, &mut io::BufWriter::new(io::stdout().lock()));
+    }
     let mut cursor = None;
     let mut sample = false;
     let mut json = false;
@@ -244,15 +351,20 @@ pub(super) fn print(args: &[String]) -> Result<()> {
             }
         }
     }
-    let sys = Path::new(CPU_SYSFS);
-    let previous = sample.then(|| Snapshot::read(sys)).transpose()?;
+    let previous = sample.then(|| Snapshot::read(sys, stat)).transpose()?;
     let started = Instant::now();
     if sample {
-        std::thread::sleep(Duration::from_secs(1));
+        std::thread::sleep(SAMPLE_PERIOD);
     }
-    let current = Snapshot::read(sys)?;
+    let current = Snapshot::read(sys, stat)?;
     let sample_ms = sample.then(|| started.elapsed().as_millis());
-    let mut report = page(sys, &current, previous.as_ref(), cursor.unwrap_or_default());
+    let mut report = page(
+        sys,
+        &current,
+        previous.as_ref(),
+        cursor.unwrap_or_default(),
+        PAGE_SIZE,
+    );
     report.sample_ms = sample_ms;
     if json {
         println!("{}", serde_json::to_string(&report)?);
@@ -371,7 +483,7 @@ mod tests {
             ticks: parse_ticks("cpu0 0 0 0 10\ncpu1 1 0 0 10")?,
             online: CpuList::parse("0-2,4-19"),
         };
-        let first = page(sys, &current, None, 0);
+        let first = page(sys, &current, None, 0, PAGE_SIZE);
         assert_eq!(first.cpus.len(), PAGE_SIZE);
         assert_eq!(first.next_cursor, Some(16));
         assert_eq!(first.cpus[3].online, Some(false));
@@ -385,7 +497,7 @@ mod tests {
         assert_eq!(policy.scaling_max_khz, Some(1_800_000));
         assert_eq!(policy.hardware_max_khz, Some(2_000_000));
         assert_eq!(policy.hardware_current_khz, None);
-        let next = page(sys, &current, None, 16);
+        let next = page(sys, &current, None, 16, PAGE_SIZE);
         assert_eq!(
             next.cpus.iter().map(|cpu| cpu.cpu).collect::<Vec<_>>(),
             [16, 17, 18, 19]
@@ -396,6 +508,52 @@ mod tests {
             next.frequency_policies[0].hardware_current_khz,
             Some(750_000)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn desktop_frame_has_one_row_per_core_and_shared_policy() -> Result<()> {
+        let sandbox = tempfile::tempdir()?;
+        let sys = sandbox.path();
+        fs::write(sys.join("present"), "0-2048\n")?;
+        let policy = sys.join("cpufreq/policy0");
+        fs::create_dir_all(&policy)?;
+        fs::write(policy.join("scaling_cur_freq"), "1250000\n")?;
+        for cpu in [0, 1] {
+            let core = sys.join(format!("cpu{cpu}"));
+            fs::create_dir(&core)?;
+            symlink("../cpufreq/policy0", core.join("cpufreq"))?;
+        }
+        let previous = Snapshot {
+            ticks: parse_ticks("cpu0 100 0 0 100\ncpu1 0 0 0 100")?,
+            online: CpuList::parse("0-1"),
+        };
+        let current = Snapshot {
+            ticks: parse_ticks("cpu0 100 0 0 200\ncpu1 50 0 0 150")?,
+            online: CpuList::parse("0-1"),
+        };
+        let mut report = page(sys, &previous, None, 0, DESKTOP_LIMIT);
+        assert!(!current.topology_changed(&previous));
+        refresh_usages(&mut report, &current, &previous);
+        let mut wire = Vec::new();
+        write_ui_frame(&mut wire, &report)?;
+        let text = String::from_utf8(wire)?;
+        assert_eq!(
+            text.lines()
+                .filter(|line| line.starts_with("M\titem\t"))
+                .count(),
+            DESKTOP_LIMIT
+        );
+        assert_eq!(
+            text.lines()
+                .filter(|line| line.starts_with("M\tcpu_policy\t"))
+                .count(),
+            1
+        );
+        assert!(text.contains("M\titem\tCPU 0\t0.0%\t0\tonline\t100.0%\t\t\tpolicy0\n"));
+        assert!(text.contains("M\titem\tCPU 1\t50.0%\t1\tonline\t50.0%\t\t\tpolicy0\n"));
+        assert!(text.contains("CPU 2\t\t2\toffline\t"));
+        assert!(text.ends_with("LIMIT\nEND\n"));
         Ok(())
     }
 }
