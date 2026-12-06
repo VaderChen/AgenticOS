@@ -95,6 +95,11 @@ struct ImagePreview {
   uint32_t *pixels;
   size_t used, length;
   unsigned width, height, source_width, source_height;
+  struct {
+    unsigned index, count, glyphs;
+    char family[129], style[129];
+    bool outlines;
+  } font;
 };
 struct HexPreview {
   uint64_t offset, total;
@@ -2327,19 +2332,46 @@ static void image_read(void) {
   }
 }
 
+static bool font_header(char *fields, struct ImagePreview *image) {
+  char *style = strrchr(fields,'\t');
+  if (!style) return false;
+  *style++ = 0;
+  char *family = strrchr(fields,'\t');
+  if (!family) return false;
+  *family++ = 0;
+  uint64_t values[6];
+  if (!file_wire_numbers(fields,values,6) || !values[0] || values[0] > IMAGE_W ||
+      !values[1] || values[1] > IMAGE_H || !values[3] || values[3] > UINT_MAX ||
+      values[2] >= values[3] || values[4] > UINT16_MAX || values[5] > 1 ||
+      (*family && !file_wire_decode_path(family,image->font.family,sizeof image->font.family)) ||
+      (*style && !file_wire_decode_path(style,image->font.style,sizeof image->font.style))) return false;
+  image->source_width = image->width = (unsigned)values[0];
+  image->source_height = image->height = (unsigned)values[1];
+  image->font.index = (unsigned)values[2];
+  image->font.count = (unsigned)values[3];
+  image->font.glyphs = (unsigned)values[4];
+  image->font.outlines = values[5] != 0;
+  return true;
+}
+
 static bool image_header(void) {
-  if (files->bytes < 2 || memcmp(files->output, "I\t", 2)) return false;
+  if (files->bytes < 2) return false;
+  bool font = !memcmp(files->output,"F\t",2);
+  if (!font && memcmp(files->output,"I\t",2)) return false;
   char *end = memchr(files->output, '\n', files->bytes);
-  if (!end && files->bytes <= 63) return false;
+  size_t limit = font ? 640 : 63;
+  if (!end && files->bytes <= limit) return false;
   struct ImagePreview image = {0};
-  if (end && end - files->output <= 63) {
+  if (end && (size_t)(end-files->output) <= limit) {
     *end++ = 0;
     int consumed = 0;
-    if (sscanf(files->output, "I\t%u\t%u\t%u\t%u%n", &image.width, &image.height,
-               &image.source_width, &image.source_height, &consumed) == 4 &&
-        !files->output[consumed] && image.width && image.width <= IMAGE_W &&
-        image.height && image.height <= IMAGE_H && image.source_width >= image.width &&
-        image.source_height >= image.height && image.source_width <= 8192 && image.source_height <= 8192) {
+    bool valid = font ? font_header(files->output+2,&image) :
+      sscanf(files->output, "I\t%u\t%u\t%u\t%u%n", &image.width, &image.height,
+             &image.source_width, &image.source_height, &consumed) == 4 &&
+      !files->output[consumed] && image.width && image.width <= IMAGE_W &&
+      image.height && image.height <= IMAGE_H && image.source_width >= image.width &&
+      image.source_height >= image.height && image.source_width <= 8192 && image.source_height <= 8192;
+    if (valid) {
       image.length = (size_t)image.width * image.height * sizeof *image.pixels;
       image.used = files->bytes - (size_t)(end - files->output);
       if (image.used <= image.length && (image.pixels = malloc(image.length))) {
@@ -2912,6 +2944,25 @@ static bool start_hex_page(uint64_t offset,bool reload) {
   char *args[] = {"agenticos","--files","--ui","hex-page",files->preview_path,position,
                   reload ? "" : files->hex.revision,NULL};
   return run_request(HEX_PAGE,"/opt/agenticos/agenticos",args);
+}
+
+static bool can_change_font_face(int step) {
+  const struct ImagePreview *image = &files->image;
+  return files->view == IMAGE && files->child <= 0 && files->preview_path && image->font.count > 1 &&
+         (step < 0 ? image->font.index > 0 : image->font.index+1 < image->font.count);
+}
+
+static void change_font_face(int step) {
+  if (!can_change_font_face(step)) return;
+  unsigned index = files->image.font.index;
+  char fit[32], position[16];
+  snprintf(position,sizeof position,"%u",step < 0 ? index-1 : index+1);
+  snprintf(fit,sizeof fit,"%dx%d",files->preview_w > 0 ? files->preview_w : 800,
+           files->preview_h > 0 ? files->preview_h : 480);
+  char *args[] = {"agenticos","--files","--ui","font-preview",files->preview_path,position,fit,NULL};
+  if (!run_request(PREVIEW,"/opt/agenticos/agenticos",args)) return;
+  clear_image();
+  files->view = PREVIEW_ITEM;
 }
 
 static void begin_hex_offset(void) {
@@ -3679,9 +3730,13 @@ static struct ControlRect terminal_edit_button(int w,int h) {
   struct ControlRect edit = text_edit_button(w,h);
   return (struct ControlRect){edit.x+edit.w+8,edit.y,43,36};
 }
+static struct ControlRect font_face_button(int h,int step) {
+  return (struct ControlRect){step < 0 ? 16 : 62,h-45,40,36};
+}
 static struct ControlRect hex_switch_button(int w,int h) {
   int x = files->view == TEXT ? terminal_edit_button(w,h).x+52 : 12;
   int right = files->view == TEXT ? text_page_button(w,h,-1).x-8 : w-12;
+  if (files->view == IMAGE && files->image.font.count) return (struct ControlRect){w-52,h-45,40,36};
   int available = right-x, preferred = label_button_width(tr(T_files_hex_preview),126);
   int width = preferred < available ? preferred : available;
   return (struct ControlRect){x,h-45,width,36};
@@ -5395,6 +5450,10 @@ void files_tap(int x, int y, int w, int h) {
       else if (control_contains(hex_copy_button(h),x,y)) files_transfer(FILE_COPY);
       else if (files->hex.editing) input_caret_reset();
     }
+    else if (files->view == IMAGE && files->image.font.count &&
+             control_contains(font_face_button(h,-1),x,y)) change_font_face(-1);
+    else if (files->view == IMAGE && files->image.font.count &&
+             control_contains(font_face_button(h,1),x,y)) change_font_face(1);
     else if (can_switch_hex(w,h) && control_contains(hex_switch_button(w,h),x,y)) start_hex_page(0,true);
     else if (can_edit_preview() && control_contains(text_edit_button(w,h),x,y)) {
       if (files->preview_line) text_editor_open_match(files->preview_path,files->search_query);
@@ -5719,6 +5778,8 @@ bool files_key(unsigned key, bool down) {
     if (key == KEY_SPACE || key == KEY_ESCAPE || key == KEY_BACKSPACE) back_from_preview();
     else if (preview_view() && (key == KEY_LEFT || key == KEY_RIGHT))
       step_preview(key == KEY_LEFT ? -1 : 1);
+    else if (files->view == IMAGE && files->image.font.count && (key == KEY_PAGEUP || key == KEY_PAGEDOWN))
+      change_font_face(key == KEY_PAGEUP ? -1 : 1);
     else if (files->view == TEXT) {
       if (key == KEY_UP || key == KEY_PAGEUP) files_scroll(key == KEY_UP ? -1 : -11);
       if (key == KEY_DOWN || key == KEY_PAGEDOWN) files_scroll(key == KEY_DOWN ? 1 : 11);
@@ -5790,20 +5851,31 @@ bool files_key(unsigned key, bool down) {
 
 static void draw_image(int w, int h) {
   const struct ImagePreview *image = &files->image;
+  bool font = image->font.count != 0;
+  int inset = font ? 36 : 0;
+  int room = files->preview_h-inset;
   control_card(12,PREVIEW_TOP,w-24,h-PREVIEW_TOP-PREVIEW_FOOT);
-  if (files->preview_w > 0 && files->preview_h > 0) {
+  if (font) {
+    char title[sizeof files->preview_label+sizeof image->font.style+8];
+    const char *family = *image->font.family ? image->font.family : files->preview_label;
+    snprintf(title,sizeof title,"%s%s%s",family,*image->font.style ? "  ·  " : "",image->font.style);
+    row_label(24,PREVIEW_TOP+4,w-48,30,title,INK,1,false);
+    if (!image->font.outlines)
+      row_label(24,PREVIEW_TOP+inset,w-48,36,tr(T_files_font_no_outline),DIM,1,false);
+  }
+  if (files->preview_w > 0 && room > 0 && (!font || image->font.outlines)) {
     int dw = (int)image->width, dh = (int)image->height;
     if (dw > files->preview_w) {
       dh = dh * files->preview_w / dw;
       dw = files->preview_w;
     }
-    if (dh > files->preview_h) {
-      dw = dw * files->preview_h / dh;
-      dh = files->preview_h;
+    if (dh > room) {
+      dw = dw * room / dh;
+      dh = room;
     }
     if (!dw) dw = 1;
     if (!dh) dh = 1;
-    int x = (w - dw) / 2, y = PREVIEW_TOP + PREVIEW_EDGE / 3 + (files->preview_h - dh) / 2;
+    int x = (w - dw) / 2, y = PREVIEW_TOP + inset + PREVIEW_EDGE / 3 + (room - dh) / 2;
     unsigned count, alpha;
     uint64_t revision;
     if (dw == (int)image->width && dh == (int)image->height &&
@@ -5813,7 +5885,22 @@ static void draw_image(int w, int h) {
       linux_blit_rgb(x,y,dw,dh,image->pixels,image->width,image->height);
     }
   }
-  if (!files->notice) {
+  if (font && !files->notice) {
+    char glyphs[64];
+    snprintf(glyphs,sizeof glyphs,tr(T_files_font_glyphs),image->font.glyphs);
+    int x = 18;
+    if (image->font.count > 1) {
+      for (int step = -1; step <= 1; step += 2)
+        if (can_change_font_face(step))
+          control_icon_action(font_face_button(h,step),step < 0 ? IC_BACK : IC_FORWARD,
+                              step < 0 ? T_files_font_previous : T_files_font_next,false);
+      char count[48];
+      snprintf(count,sizeof count,"%u / %u",image->font.index+1,image->font.count);
+      row_label(114,h-45,96,36,count,DIM,1,false);
+      x = 216;
+    }
+    row_label(x,h-45,w-x-62,36,glyphs,DIM,1,false);
+  } else if (!files->notice) {
     char dimensions[40];
     snprintf(dimensions,sizeof dimensions,"%u × %u",image->source_width,image->source_height);
     const char *caption = tr(T_files_image_dimensions);

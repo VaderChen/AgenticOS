@@ -210,6 +210,12 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
     ),
     #[cfg(target_os = "linux")]
     (
+        "host_font_info",
+        "Read a local TrueType or OpenType font's name, style, version, glyph count and sample language coverage without installing the font. Supply an absolute font path and a zero-based face index, normally 0. Reports the number of faces in a font collection. Reads with desktop account permissions.",
+        &["path", "face_index"],
+    ),
+    #[cfg(target_os = "linux")]
+    (
         "host_directory_compare",
         "Recursively compare two local folders by relative path and file content. Supply two absolute Linux paths. Reports left-only, right-only, mismatched entries, symbolic link targets that differ and unchecked items without reading link targets or returning file contents. A directory present on only one side is reported once. Uses desktop account permissions and returns counts, up to 16 rows, and flags for limits or omitted rows.",
         &["left", "right"],
@@ -723,7 +729,7 @@ fn platform_program(name: &str) -> Option<&str> {
         "resolve_host" if linux => Some("getent"),
         "resolve_host" => cfg!(target_os = "macos").then_some("dscacheutil"),
         "network_ping" => linux.then_some("ping"),
-        "host_name_search" | "host_text_search" | "host_archive_list" | "desktop_display" | "terminal_directory"
+        "host_name_search" | "host_text_search" | "host_archive_list" | "host_font_info" | "desktop_display" | "terminal_directory"
         | "notification_mode" | "screen_idle" | "desktop_timers" | "desktop_stopwatch" | "desktop_windows"
         | "display_color_filter" | "display_magnifier" | "host_file_tags" | "host_tag_search"
         | "host_rename_undo_status" => linux.then_some(name),
@@ -1626,6 +1632,29 @@ pub(super) fn run_with_stop(
                     b"archive_unsupported\n" => "封存格式不支援",
                     b"archive_limit\n" => "封存檔超過大小或項目上限",
                     _ => "無法讀取封存清單",
+                });
+            }
+            return Ok(serde_json::from_slice(&result)?);
+        }
+        #[cfg(target_os = "linux")]
+        "host_font_info" => {
+            let path = Path::new(&args["path"]);
+            ensure!(path.is_absolute(), "請指定主機上的絕對字型檔路徑");
+            let index = args["face_index"].parse::<u32>().context("字型索引須為非負整數")?;
+            let (mut command, _) = crate::desktop_account::command()?;
+            command.args(["--files", "--ui", "font-info"]).arg(path).arg(index.to_string());
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let (status, result) = crate::process::bounded_output(
+                &mut command, &[], stop, 4096, Some(until.map_or(deadline, |end| end.min(deadline))),
+            )?;
+            ensure!(status.success(), "字型查詢程序未完成");
+            if let Some(error) = result.strip_prefix(b"E\t") {
+                anyhow::bail!("{}", match error {
+                    b"permission\n" => "桌面帳號沒有讀取字型檔的權限",
+                    b"missing\n" => "找不到字型檔",
+                    b"invalid\n" => "字型索引超出集合範圍",
+                    b"preview_limits\n" => "字型檔超過大小上限",
+                    _ => "無法解析字型檔",
                 });
             }
             return Ok(serde_json::from_slice(&result)?);

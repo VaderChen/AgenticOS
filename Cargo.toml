@@ -52,6 +52,8 @@ rustls-native-certs = "0.8"
 ssh2 = { version = "0.9.7", features = ["vendored-openssl"] }
 zeroize = "1.9.0"
 tar = { version = "0.4.46", default-features = false }
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
+ttf-parser = { version = "0.25.1", default-features = false, features = ["std", "variable-fonts"] }
 
 [dev-dependencies]
 rsa = "0.9"

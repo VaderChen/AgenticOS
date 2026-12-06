@@ -573,6 +573,10 @@ HTTPS 執行 HEAD 並回報狀態碼。SSH 驗證主機公鑰及登入，SFTP �
 
 ### 檔案管理
 
+在檔案管理員選取 TTF、OTF、TTC 或 OTC 後，按空白鍵或 Enter 可預覽字型。預覽顯示名稱、樣式、字形數與實際字樣。字型有對應的字形時，會顯示英文、繁中、日文或韓文樣本。字型集合可按字型切換圖示，或用 Page Up／Page Down 瀏覽。預覽上限為 64 MiB。字形外框在背景程序反鋸齒點陣化，再交由桌面的既有圖層流程顯示。字型也有獨立的「十六進位」檢視。[ttf-parser](https://docs.rs/ttf-parser/0.25.1/ttf_parser/) · [tiny-skia](https://docs.rs/tiny-skia/0.12.0/tiny_skia/)
+
+在 Linux 終端機執行 `agenticos --files font-info 字型檔 [字型索引]` 可取得 JSON 格式的名稱、樣式、字型版本與字形數。索引從 0 開始。Agent 可查詢「字型檔資訊」，使用桌面帳號讀取相同資料。`sample_languages` 代表字型包含對應的試排字形。
+
 從左上角系統選單或 Dock 開啟「檔案」。拖曳視窗邊緣或四角可調整尺寸。「檔案」在寬視窗左側顯示個人資料夾和檔案系統，點箭頭可展開子資料夾，點名稱可定位，點「更多資料夾」可載入同層後續項目。縮到窄視窗時會收起左欄，讓主清單保有足夠寬度。
 
 在資料夾的右鍵選單按「加入常用資料夾」，或點路徑列右側的書籤圖示，即可將目錄存成左欄捷徑。可直接開啟捷徑或用右鍵在新分頁開啟。移除捷徑只會修改檔案帳號的本機設定。若資料夾移動或暫時找不到，原捷徑仍可移除。常用資料夾最多 32 項，也可用 `agenticos --files favorites` 列出，或用 `favorite-add`、`favorite-remove` 加入與移除。側欄捷徑參考 Finder 的常用項目。[Finder 側欄](https://support.apple.com/guide/mac-help/mchl83c9e8b8/mac)

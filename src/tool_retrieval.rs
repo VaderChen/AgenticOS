@@ -154,6 +154,9 @@ fn aliases(name: &str) -> &'static str {
         "host_archive_list" => {
             "列出壓縮檔內容 封存檔清單 預覽壓縮檔裡面有哪些檔案 不解壓縮 tar -tf unzip -l list archive contents inspect ZIP TAR TGZ アーカイブの一覧 압축 파일 목록"
         }
+        "host_font_info" => {
+            "查字型檔資訊 字型名稱 字型樣式 TTF OTF TTC 字型集合 字形數量 字體資料 font file information font metadata inspect typeface fc-scan フォント情報 글꼴 정보"
+        }
         "host_file_tags" => {
             "讀取單一檔案標籤 檔案有哪些色標 資料夾的彩色標籤 read file color tags ファイルのタグを読む 파일 태그 조회"
         }

@@ -583,6 +583,75 @@ static void verify_properties(const char *home) {
   assert(!rmdir(original));
 }
 
+static void verify_font_preview(const char *home) {
+  char directory[PATH_MAX];
+  assert(path_in(home,"Projects",directory,sizeof directory));
+  list(directory,0);
+  finish();
+  render(NULL);
+  select_name("Preview.ttf");
+  files_key(KEY_SPACE,true);
+  finish();
+  assert(files->view == IMAGE && files->image.font.count == 1 &&
+         files->image.font.glyphs > 100 && files->image.font.family[0] && files->image.font.outlines);
+  size_t dark = 0, edge = 0;
+  for (size_t i = 0; i < files->image.length/sizeof *files->image.pixels; ++i) {
+    unsigned pixel = files->image.pixels[i];
+    dark += pixel == 0x212834;
+    edge += pixel != 0x212834 && pixel != 0xffffff;
+  }
+  assert(dark > 100 && edge > 100);
+  render(getenv("AOS_FONT_PREVIEW_SCREENSHOT"));
+  unsigned pixels, alpha;
+  uint64_t revision;
+  assert(linux_layer_info(&pixels,&alpha,&revision) == files->image.pixels);
+  assert(pixels*sizeof(uint32_t) == files->image.length && !alpha && revision);
+  files_key(KEY_SPACE,true);
+  assert(files->view == BROWSER);
+
+  select_name("Preview.otf");
+  files_key(KEY_ENTER,true);
+  finish();
+  assert(files->view == IMAGE && files->image.font.count == 1 && files->image.font.outlines);
+  files_key(KEY_ESCAPE,true);
+  select_name("Preview.ttc");
+  files_key(KEY_ENTER,true);
+  finish();
+  assert(files->view == IMAGE && files->image.font.count > 1 && !can_change_font_face(-1));
+  unsigned faces = files->image.font.count;
+  char style[sizeof files->image.font.style];
+  snprintf(style,sizeof style,"%s",files->image.font.style);
+  files_key(KEY_PAGEDOWN,true);
+  assert(files->child > 0 && files->view == PREVIEW_ITEM);
+  finish();
+  assert(files->view == IMAGE && files->image.font.index == 1 &&
+         files->image.font.count == faces && files->image.font.family[0] && strcmp(style,files->image.font.style));
+  const struct Window *window = window_get(WIN_FILES);
+  int w = window->w-4, h = window->h-40-FILES_TAB_STRIP;
+  struct ControlRect previous = font_face_button(h,-1);
+  files_tap(previous.x+12,previous.y+12,w,h);
+  finish();
+  assert(files->image.font.index == 0 && !strcmp(style,files->image.font.style));
+  struct ControlRect hex = hex_switch_button(w,h);
+  files_tap(hex.x+12,hex.y+12,w,h);
+  finish();
+  assert(files->view == HEX_PREVIEW && files->hex.data[0] == 't');
+  files_key(KEY_ESCAPE,true);
+
+  select_name("Text.txt");
+  files_key(KEY_SPACE,true);
+  finish();
+  assert(files->view == TEXT && strstr(files->text,"true or false"));
+  files_key(KEY_SPACE,true);
+  select_name("Broken.ttf");
+  files_key(KEY_SPACE,true);
+  finish();
+  assert(files->view == HEX_PREVIEW && files->hex.count);
+  files_key(KEY_ESCAPE,true);
+  verify_image_preview();
+  puts("字型預覽、CFF 點陣化、字型集合切換、十六進位與文字辨識均通過。");
+}
+
 static void verify_zip_ui(const char *home) {
   char projects[PATH_MAX], folder[PATH_MAX], path[PATH_MAX];
   assert(snprintf(projects,sizeof projects,"%s/Projects",home)>0);
@@ -3943,6 +4012,10 @@ int main(int argc, char **argv) {
   files_open();
   assert(files_fd() >= 0);
   finish();
+  if (getenv("AOS_FONT_PREVIEW_SMOKE")) {
+    verify_font_preview(home);
+    return 0;
+  }
   if (getenv("AOS_FILES_PATH_BAR_SMOKE")) {
     verify_path_bar(home);
     verify_directory_navigation(home);

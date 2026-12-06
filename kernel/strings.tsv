@@ -870,11 +870,15 @@ files_tag_blue	Blue	藍色	青	파랑
 files_tag_purple	Purple	紫色	紫	보라
 files_tag_gray	Gray	灰色	グレー	회색
 files_unsupported	A preview is unavailable for this item.	無法預覽這個項目。	この項目のプレビューは利用できません。	이 항목의 미리 보기를 사용할 수 없습니다.
-files_preview_limits	The image is too large to preview.	圖片超出可預覽的大小。	画像が大きすぎるためプレビューできません。	이미지가 너무 커서 미리 볼 수 없습니다.
+files_preview_limits	The file is too large to preview.	檔案超出可預覽的大小。	ファイルが大きすぎるためプレビューできません。	파일이 너무 커서 미리 볼 수 없습니다.
 files_preview_previous	Previous item	上一個	前の項目	이전 항목
 files_preview_next	Next item	下一個	次の項目	다음 항목
 files_preview_end	No more files in this direction.	這個方向沒有其他檔案。	この方向に別のファイルはありません。	이 방향에 다른 파일이 없습니다.
 files_image_dimensions	Image size	圖片尺寸	画像サイズ	이미지 크기
+files_font_glyphs	%u glyphs	%u 個字形	%u グリフ	글리프 %u개
+files_font_previous	Previous face	上一個字型	前のフォント	이전 글꼴
+files_font_next	Next face	下一個字型	次のフォント	다음 글꼴
+files_font_no_outline	No previewable outlines in this face.	此字型沒有可預覽的外框。	このフォントにプレビュー可能なアウトラインがありません。	이 글꼴에 미리 볼 수 있는 윤곽선이 없습니다.
 files_change_unsupported	The file system does not support this operation.	檔案系統不支援此操作。	ファイルシステムはこの操作に対応していません。	파일 시스템이 이 작업을 지원하지 않습니다.
 files_invalid	Enter a valid name or path.	請輸入有效的名稱或路徑。	有効な名前またはパスを入力してください。	유효한 이름이나 경로를 입력하세요.
 files_io	The file operation could not finish.	無法完成檔案操作。	ファイル操作を完了できませんでした。	파일 작업을 완료할 수 없습니다.

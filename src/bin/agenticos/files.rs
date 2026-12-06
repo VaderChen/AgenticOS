@@ -11,6 +11,8 @@ mod archive;
 mod favorites;
 #[path = "files/image_preview.rs"]
 mod image_preview;
+#[path = "files/font_preview.rs"]
+mod font_preview;
 #[path = "files/info.rs"]
 mod info;
 #[path = "files/picker.rs"]
@@ -660,7 +662,7 @@ pub(super) fn file_handlers(path: &Path) -> io::Result<(PathBuf, Vec<FileHandler
     let sample = reader.fill_buf()?;
     let text = preview_text(sample, (sample.len() as u64) < meta.len()).is_ok();
     let mut choices = Vec::with_capacity(4);
-    if text || image_preview::format(sample).is_some() {
+    if text || image_preview::format(sample).is_some() || font_preview::matches(sample) {
         choices.push(FileHandler::Preview);
     }
     if text && meta.len() <= text_editor::DOCUMENT_LIMIT as u64 {
@@ -769,6 +771,12 @@ fn preview(path: &Path, out: &mut impl Write, ui: bool, fit: Option<(u32, u32)>)
         return Err(ErrorKind::Unsupported.into());
     }
     let mut file = BufReader::new(file);
+    if ui && font_preview::matches(file.fill_buf()?) {
+        match font_preview::draw(&mut file, 0, fit, out) {
+            Err(err) if err.kind() == ErrorKind::InvalidData => file.rewind()?,
+            result => return result,
+        }
+    }
     if ui && let Some(format) = image_preview::format(file.fill_buf()?) {
         match image_preview::write(&mut file, format, fit, out) {
             // 部分檔案簽章是 ASCII 開頭。解碼失敗時仍可檢查是否為既有的文字預覽。
@@ -1271,6 +1279,19 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
             let anchor = Entry::preview_anchor(name, fields).ok_or_else(invalid)?;
             preview_page(Path::new(dir), &anchor, cmd == "preview-next", view, out)
         }
+        [cmd, path, index, size] if ui && cmd == "font-preview" => {
+            let index = index.to_str().and_then(|index| index.parse().ok()).ok_or_else(invalid)?;
+            let fit = image_preview::viewport(size)?;
+            font_preview::draw(font_preview::open(Path::new(path))?, index, Some(fit), out)
+        }
+        [cmd, path, extra @ ..] if cmd == "font-info" => {
+            let index = match extra {
+                [] => 0,
+                [index] => index.to_str().and_then(|index| index.parse().ok()).ok_or_else(invalid)?,
+                _ => return Err(invalid()),
+            };
+            font_preview::info(font_preview::open(Path::new(path))?, index, out)
+        }
         [cmd, path, extra @ ..]
             if cmd == "preview" || cmd == "open" || (ui && cmd == "preview-link") =>
         {
@@ -1542,6 +1563,7 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
         writeln!(out, "\nAgenticOS 貼上同名項目\n  agenticos --files copy --keep-both 來源 目的目錄\n  agenticos --files move --keep-both 來源 目的目錄")?;
         writeln!(out, "\nAgenticOS 復原更名\n  agenticos --files rename-undo-status 目錄 [--json]\n  agenticos --files rename-undo 目錄 紀錄識別碼")?;
         writeln!(out, "\nAgenticOS 十六進位檢視\n  agenticos --files hex 檔案 [偏移量 [位元組數]]\n  偏移量可用十進位或 0x 開頭的十六進位。預設讀取 256 位元組，上限 4096。")?;
+        writeln!(out, "\nAgenticOS 字型資訊\n  agenticos --files font-info 字型檔 [字型索引]\n  支援 TTF、OTF 與 OpenType 字型集合。字型索引從 0 開始，輸出 JSON。")?;
         writeln!(out, "\nAgenticOS ZIP 壓縮\n  agenticos --files zip 路徑 [路徑…]\n  將同一資料夾中的項目打包，輸出新 ZIP 的路徑。")?;
         writeln!(out, "\nAgenticOS 封存檔\n  agenticos --files archive-list-json 封存檔 [起始索引 [版本識別碼]]\n  agenticos --files archive-extract 封存檔 項目索引 版本識別碼\n  項目索引從 0 起算。版本識別碼由清單的 revision 欄位取得。")?;
         writeln!(out, "\nAgenticOS 資料夾比較\n  diff -qr -- 目錄一 目錄二\n  agenticos --files compare-tree-json 目錄一 目錄二 [結果筆數]")?;
