@@ -633,6 +633,8 @@ HTTPS 執行 HEAD 並回報狀態碼。SSH 驗證主機公鑰及登入，SFTP �
 
 選取檔案或資料夾後，可用工具列、右鍵選單或 Ctrl+C、Ctrl+X 複製或剪下。切換到目的地後按「貼上」或 Ctrl+V。目錄樹右鍵選單開著時，快捷鍵會直接作用在反白的資料夾。Command 鍵也可使用同樣的捷徑。複製完成後可貼到另一個資料夾，移動完成後會清除待移動狀態。複製會保留符號連結的原始指向。檔案或目錄同名時，貼上會保留目的地原有項目。內嵌 WebView 的網頁欄位也使用 Ctrl+C 與 Ctrl+V。
 
+右鍵選「貼上並保留兩份」，或按 Ctrl+Shift+V／Command+Shift+V，可在同名時將這次貼上的項目存成另一個名稱。例如 `報告.txt` 可貼成 `報告 (copy).txt`，該名稱已存在時會繼續編號。可一次貼上多個檔案、資料夾或符號連結，也可從目錄樹的剪貼簿子選單執行。無衝突的項目沿用原名。目的地若在提交的瞬間被其他程序使用，會再找下一個名稱。CLI 可用 `agenticos --files copy --keep-both 來源 目的目錄` 或 `agenticos --files move --keep-both 來源 目的目錄`，沿用桌面轉移規則。
+
 在資料夾的檔案清單可按 Ctrl 或 Command 點選多個項目，也可按住 Shift 點選一段範圍。Ctrl+A、Command+A 或右鍵的「全選」會選取當前清單中符合隱藏項目設定的所有項目。每次最多選取 1,024 項，捲動或切換分頁會保留各分頁的選取。右鍵點已選項目可對整組複製、剪下或移入垃圾桶。批次操作結束會顯示成功與失敗的數量，並更新受影響的目錄分頁。剪下後貼上若有部分失敗，可將尚未搬移的項目貼到其他位置。[Finder 選取操作](https://support.apple.com/en-euro/guide/mac-help/mchlp1378/27/mac/27)
 
 選取多個項目後，按 F2、點「批次更名」，或在右鍵選單選「更名」。可加入前綴、加入後綴或取代檔名中的文字。檔案副檔名會保留，資料夾則使用完整名稱。預覽表可捲動查看所有項目，名稱被占用或來源變更時，請調整規則並重新預覽。套用時，檔案系統若在操作期間拒絕個別項目，畫面會統計結果並保留失敗項目的選取。終端機可先執行 `agenticos --files rename-preview . suffix -備份 a.txt b.txt`，再以首列的預覽識別碼執行 `agenticos --files rename-apply . 識別碼 suffix -備份 a.txt b.txt`。[Finder 批次更名](https://support.apple.com/en-gb/guide/mac-help/mchlp1144/27/mac/27)

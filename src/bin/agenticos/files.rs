@@ -384,8 +384,8 @@ fn restore_batch(keys: &[OsString], out: &mut impl Write, ui: bool) -> io::Resul
 
 #[derive(Clone, Copy)]
 enum Batch<'a> {
-    Copy(&'a Path),
-    Move(&'a Path),
+    Copy(&'a Path, bool),
+    Move(&'a Path, bool),
     Drop(&'a Path),
     Duplicate,
     Symlink,
@@ -422,14 +422,18 @@ fn batch_files(
 ) -> io::Result<()> {
     validate_batch_names(directory, names)?;
     let mut failures = Vec::new();
-    let live = matches!(op, Batch::Copy(_) | Batch::Move(_) | Batch::Drop(_) | Batch::Duplicate);
+    let live = matches!(op, Batch::Copy(..) | Batch::Move(..) | Batch::Drop(_) | Batch::Duplicate);
     let mut progress = transfer_progress::Progress::start(out,live,names.len())?;
     for (index, name) in names.iter().enumerate() {
         let path = directory.join(name);
         let mut observer = progress.observer();
         let result = match op {
-            Batch::Copy(target) => transfer::transfer_observed(&path, target, false, &mut observer),
-            Batch::Move(target) => transfer::transfer_observed(&path, target, true, &mut observer),
+            Batch::Copy(target, keep_both) => {
+                transfer::transfer_observed(&path, target, false, keep_both, &mut observer)
+            }
+            Batch::Move(target, keep_both) => {
+                transfer::transfer_observed(&path, target, true, keep_both, &mut observer)
+            }
             Batch::Drop(target) => transfer::drop_into_folder(&path, target, &mut observer),
             Batch::Duplicate => transfer::duplicate_observed(&path, &mut observer).map(|_| ()),
             Batch::Symlink => transfer::make_symlink(&path).map(|_| ()),
@@ -479,7 +483,7 @@ fn batch_to_mounted_folder(
             // 整批沿用同一個掛載的描述元。路徑被卸載或重掛時不會落到其他磁碟。
             let destination = transfer::fd_path(&fd);
             let op = if copy {
-                Batch::Copy(&destination)
+                Batch::Copy(&destination, false)
             } else {
                 Batch::Drop(&destination)
             };
@@ -1039,12 +1043,13 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
             restore_batch(keys, out, ui)
         }
         [cmd, dir, target, names @ ..]
-            if ui && matches!(cmd.to_str(), Some("copy-set" | "move-set" | "drop-set")) =>
+            if ui && matches!(cmd.to_str(),
+                Some("copy-set" | "move-set" | "drop-set" | "copy-keep-both-set" | "move-keep-both-set")) =>
         {
             let target = Path::new(target);
             let op = match cmd.to_str() {
-                Some("copy-set") => Batch::Copy(target),
-                Some("move-set") => Batch::Move(target),
+                Some("copy-set" | "copy-keep-both-set") => Batch::Copy(target, cmd == "copy-keep-both-set"),
+                Some("move-set" | "move-keep-both-set") => Batch::Move(target, cmd == "move-keep-both-set"),
                 _ => Batch::Drop(target),
             };
             batch_files(Path::new(dir), names, op, out)
@@ -1302,13 +1307,20 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
             }
             Ok(())
         }
-        [cmd, from, to] if cmd == "copy" || cmd == "move" => {
+        [cmd, arguments @ ..] if cmd == "copy" || cmd == "move" => {
+            let (keep_both, from, to) = match arguments {
+                [from, to] => (false, Path::new(from), Path::new(to)),
+                [flag, from, to] if flag == "--keep-both" => (true, Path::new(from), Path::new(to)),
+                _ => return Err(invalid()),
+            };
             if ui {
                 let mut progress = transfer_progress::Progress::start(out,true,1)?;
-                transfer::transfer_observed(Path::new(from),Path::new(to),cmd == "move",&mut progress.observer())?;
+                transfer::transfer_observed(from, to, cmd == "move", keep_both, &mut progress.observer())?;
                 writeln!(out, "D")?;
+            } else if keep_both {
+                transfer::transfer_observed(from, to, cmd == "move", true, &mut None)?;
             } else {
-                transfer::transfer(Path::new(from), Path::new(to), cmd == "move")?;
+                transfer::transfer(from, to, cmd == "move")?;
             }
             Ok(())
         }
@@ -1513,6 +1525,7 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
     let mut out = io::BufWriter::new(io::stdout().lock());
     if args.is_empty() || (args.len() == 1 && (args[0] == "--help" || args[0] == "-h")) {
         writeln!(out, "{HELP}")?;
+        writeln!(out, "\nAgenticOS 貼上同名項目\n  agenticos --files copy --keep-both 來源 目的目錄\n  agenticos --files move --keep-both 來源 目的目錄")?;
         writeln!(out, "\nAgenticOS 復原更名\n  agenticos --files rename-undo-status 目錄 [--json]\n  agenticos --files rename-undo 目錄 紀錄識別碼")?;
         writeln!(out, "\nAgenticOS 十六進位檢視\n  agenticos --files hex 檔案 [偏移量 [位元組數]]\n  偏移量可用十進位或 0x 開頭的十六進位。預設讀取 256 位元組，上限 4096。")?;
         writeln!(out, "\nAgenticOS ZIP 壓縮\n  agenticos --files zip 路徑 [路徑…]\n  將同一資料夾中的項目打包，輸出新 ZIP 的路徑。")?;
@@ -1892,7 +1905,7 @@ mod tests {
         let source = folder.join("large.txt");
         fs::File::create(&source)?.set_len(3 * 1024 * 1024)?;
         let mut stop = StopAfterChunk(0);
-        let error = transfer::transfer_observed(&folder,&target,false,&mut Some(&mut stop)).unwrap_err();
+        let error = transfer::transfer_observed(&folder,&target,false,false,&mut Some(&mut stop)).unwrap_err();
         assert_eq!(error.kind(),ErrorKind::Interrupted);
         assert_eq!(stop.0,1024 * 1024);
         assert_eq!(fs::metadata(&source)?.len(),3 * 1024 * 1024);
@@ -1940,6 +1953,73 @@ mod tests {
         transfer::transfer(&movable, &target, true)?;
         assert!(!movable.exists());
         assert_eq!(fs::read_to_string(target.join("檔案"))?, "內容");
+        Ok(())
+    }
+
+    #[test]
+    fn keeping_both_preserves_names_under_concurrent_copy_and_move() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let target = root.path().join("目的");
+        let source = root.path().join("來源");
+        let another = root.path().join("另一份");
+        for dir in [&target, &source, &another] {
+            fs::create_dir(dir)?;
+        }
+        let name = "報告.txt";
+        let from = source.join(name);
+        let moved = another.join(name);
+        fs::write(&from, "複製")?;
+        fs::write(&moved, "移動")?;
+        fs::write(target.join(name), "原檔")?;
+        fs::write(target.join("報告 (copy).txt"), "先前的副本")?;
+
+        let run = |operation: &str, path: &Path, directory: &Path| {
+            execute(
+                &[
+                    operation.into(),
+                    "--keep-both".into(),
+                    path.as_os_str().into(),
+                    directory.as_os_str().into(),
+                ],
+                &mut Vec::new(),
+                false,
+            )
+        };
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| -> io::Result<()> {
+            let copy = scope.spawn(|| {
+                start.wait();
+                run("copy", &from, &target)
+            });
+            start.wait();
+            run("move", &moved, &target)?;
+            copy.join().unwrap()
+        })?;
+        assert_eq!(fs::read_to_string(target.join(name))?, "原檔");
+        assert_eq!(fs::read_to_string(target.join("報告 (copy).txt"))?, "先前的副本");
+        let mut created = [
+            fs::read_to_string(target.join("報告 (copy 2).txt"))?,
+            fs::read_to_string(target.join("報告 (copy 3).txt"))?,
+        ];
+        created.sort();
+        assert_eq!(created, ["移動", "複製"]);
+        assert!(from.exists() && !moved.exists());
+
+        let directory = source.join("資料.v1");
+        fs::create_dir(&directory)?;
+        fs::create_dir(target.join("資料.v1"))?;
+        std::os::unix::fs::symlink("../報告.txt", directory.join("連結"))?;
+        run("copy", &directory, &target)?;
+        assert_eq!(fs::read_link(target.join("資料.v1 (copy)/連結"))?, Path::new("../報告.txt"));
+        let unique = source.join("新檔");
+        fs::write(&unique, b"hello")?;
+        run("copy", &unique, &target)?;
+        run("move", &target.join("新檔"), &target)?;
+        assert_eq!(fs::read(target.join("新檔"))?, b"hello");
+        assert!(!target.join("新檔 (copy)").exists());
+        assert!(!fs::read_dir(&target)?.any(|entry| {
+            entry.unwrap().file_name().as_bytes().starts_with(b".agenticos-copy-")
+        }));
         Ok(())
     }
 

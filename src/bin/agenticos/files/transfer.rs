@@ -11,7 +11,7 @@ use std::{
     fs::{DirBuilder, File, OpenOptions, read_link, read_to_string},
     io::{self, ErrorKind, Read},
     os::{
-        fd::{AsRawFd, OwnedFd},
+        fd::{AsFd, AsRawFd, OwnedFd},
         unix::{
             ffi::OsStrExt,
             fs::{DirBuilderExt, OpenOptionsExt, symlink},
@@ -201,44 +201,60 @@ fn stage_copy(
 }
 
 pub(super) fn transfer(source: &Path, folder: &Path, is_move: bool) -> io::Result<()> {
-    transfer_observed(source, folder, is_move, &mut None)
+    transfer_observed(source, folder, is_move, false, &mut None)
 }
 
 pub(super) fn transfer_observed(
     source: &Path,
     folder: &Path,
     is_move: bool,
+    keep_both: bool,
     watch: &mut Watch<'_>,
 ) -> io::Result<()> {
     emit(watch, Event::Checkpoint)?;
     let name = source.file_name().ok_or(ErrorKind::InvalidInput)?;
     let target = open_dir(folder)?;
     if is_move {
-        emit(watch, Event::Checkpoint)?;
-        return Ok(renameat_with(
-            CWD,
-            source,
-            &target,
-            name,
-            RenameFlags::NOREPLACE,
-        )?);
+        if keep_both {
+            let (parent, name) = open_parent(source)?;
+            if file_id(&fstat(&parent)?) == file_id(&fstat(&target)?) {
+                openat(&parent, name, ITEM_FLAGS, Mode::empty())?;
+                return Ok(());
+            }
+            return publish(&parent, name, &target, name, true, watch);
+        }
+        return publish(&CWD, source.as_os_str(), &target, name, keep_both, watch);
     }
 
     let entry = openat(CWD, source, ITEM_FLAGS, Mode::empty())?;
-    match openat(&target, name, ITEM_FLAGS, Mode::empty()) {
-        Ok(_) => return Err(ErrorKind::AlreadyExists.into()),
-        Err(Errno::NOENT) => (),
-        Err(error) => return Err(error.into()),
+    if !keep_both {
+        match openat(&target, name, ITEM_FLAGS, Mode::empty()) {
+            Ok(_) => return Err(ErrorKind::AlreadyExists.into()),
+            Err(Errno::NOENT) => (),
+            Err(error) => return Err(error.into()),
+        }
     }
     let (_staged, staging_dir) = stage_copy(&entry, &fstat(&entry)?, &target, watch)?;
+    publish(&staging_dir, OsStr::new("item"), &target, name, keep_both, watch)
+}
+
+fn publish(
+    from: &impl AsFd,
+    entry: &OsStr,
+    target: &OwnedFd,
+    name: &OsStr,
+    keep_both: bool,
+    watch: &mut Watch<'_>,
+) -> io::Result<()> {
     emit(watch, Event::Checkpoint)?;
-    Ok(renameat_with(
-        &staging_dir,
-        "item",
-        &target,
-        name,
-        RenameFlags::NOREPLACE,
-    )?)
+    match renameat_with(from, entry, target, name, RenameFlags::NOREPLACE) {
+        Err(Errno::EXIST) if keep_both => {
+            let source = openat(from, entry, ITEM_FLAGS, Mode::empty())?;
+            let directory = FileType::from_raw_mode(fstat(&source)?.st_mode) == FileType::Directory;
+            publish_sibling(from, entry, target, name, directory, watch).map(|_| ())
+        }
+        result => Ok(result?),
+    }
 }
 
 fn sibling_name(
@@ -278,13 +294,25 @@ pub(super) fn duplicate_observed(source: &Path, watch: &mut Watch<'_>) -> io::Re
     let entry = openat(&parent, name, ITEM_FLAGS, Mode::empty())?;
     let stat = fstat(&entry)?;
     let directory = FileType::from_raw_mode(stat.st_mode) == FileType::Directory;
-    let limit = (fstatfs(&parent)?.f_namelen as usize).min(255);
     let (_staged, from) = stage_copy(&entry, &stat, &parent, watch)?;
+    let name = publish_sibling(&from, OsStr::new("item"), &parent, name, directory, watch)?;
+    Ok(source.with_file_name(name))
+}
+
+fn publish_sibling(
+    from: &impl AsFd,
+    entry: &OsStr,
+    target: &OwnedFd,
+    name: &OsStr,
+    directory: bool,
+    watch: &mut Watch<'_>,
+) -> io::Result<OsString> {
+    let limit = (fstatfs(target)?.f_namelen as usize).min(255);
     for attempt in 1..=1000 {
         emit(watch, Event::Checkpoint)?;
         let candidate = sibling_name(name, directory, "copy", attempt, limit)?;
-        match renameat_with(&from, "item", &parent, &candidate, RenameFlags::NOREPLACE) {
-            Ok(()) => return Ok(source.with_file_name(candidate)),
+        match renameat_with(from, entry, target, &candidate, RenameFlags::NOREPLACE) {
+            Ok(()) => return Ok(candidate),
             Err(Errno::EXIST) => continue,
             Err(error) => return Err(error.into()),
         }
@@ -314,9 +342,9 @@ pub(super) fn drop_into_folder(
     folder: &Path,
     watch: &mut Watch<'_>,
 ) -> io::Result<()> {
-    match transfer_observed(source, folder, true, watch) {
+    match transfer_observed(source, folder, true, false, watch) {
         Err(err) if err.kind() == ErrorKind::CrossesDevices => {
-            transfer_observed(source, folder, false, watch)
+            transfer_observed(source, folder, false, false, watch)
         }
         result => result,
     }

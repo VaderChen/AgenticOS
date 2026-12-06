@@ -2145,6 +2145,95 @@ static void group_fixture(const char *directory, const char *name, const char *t
   assert(!chown(path,owner->st_uid,owner->st_gid));
 }
 
+static void verify_keep_both(const char *home) {
+  struct stat owner;
+  assert(!stat(home,&owner));
+  char source[PATH_MAX], target[PATH_MAX], path[PATH_MAX];
+  assert(path_in(home,"來源",source,sizeof source) && path_in(home,"目的",target,sizeof target));
+  const char *dirs[] = {source, target};
+  for (size_t i=0;i<sizeof dirs/sizeof *dirs;i++) {
+    const char *dir=dirs[i];
+    assert(!mkdir(dir,0755) && !chown(dir,owner.st_uid,owner.st_gid));
+    assert(path_in(dir,"資料.v1",path,sizeof path) && !mkdir(path,0755) && !chown(path,owner.st_uid,owner.st_gid));
+    group_fixture(path,"說明.txt",i == 0 ? "source" : "existing",&owner);
+  }
+  group_fixture(source,"報告.txt","source",&owner);
+  group_fixture(source,"會消失.txt","missing",&owner);
+  group_fixture(target,"報告.txt","existing",&owner);
+  list(source,0);
+  finish();
+  render(NULL);
+  group_click("報告.txt",0,false);
+  files_shortcut(KEY_LEFT_CTRL,KEY_COPY);
+  new_tab(target);
+  finish();
+  files_shortcut(KEY_LEFT_CTRL,KEY_PASTE);
+  finish();
+  assert(files->notice == T_files_exists);
+  assert(path_in(target,"報告 (copy).txt",path,sizeof path) && access(path,F_OK) && errno == ENOENT);
+  linux_surface_key(KEY_LEFT_SHIFT,true);
+  files_shortcut(KEY_LEFT_CTRL,KEY_PASTE);
+  linux_surface_key(KEY_LEFT_SHIFT,false);
+  finish();
+  assert(files->batch_report && files->batch_done == 1 && !files->batch_failed);
+  FILE *saved=fopen(path,"r");
+  assert(saved && fgetc(saved) == 's' && !fclose(saved));
+
+  render(NULL);
+  group_click("報告.txt",0,true);
+  if (files_can_transfer(FILE_OPEN_WITH)) menu_key(KEY_DOWN);
+  for (enum FileAction row=FILE_COPY;row<=FILE_PASTE_KEEP_BOTH;row++)
+    if (files_can_transfer(row)) menu_key(KEY_DOWN);
+  menu_key(KEY_ENTER);
+  finish();
+  assert(files->batch_done == 1 && !files->batch_failed);
+  assert(path_in(target,"報告 (copy 2).txt",path,sizeof path) && !access(path,F_OK));
+
+  select_tab(0);
+  finish();
+  render(NULL);
+  group_click("會消失.txt",0,false);
+  files_shortcut(KEY_LEFT_CTRL,KEY_CUT);
+  assert(path_in(source,"會消失.txt",path,sizeof path) && !unlink(path));
+  select_tab(1);
+  files_transfer(FILE_PASTE_KEEP_BOTH);
+  finish();
+  assert(!files->batch_done && files->batch_failed == 1 && files->batch_error == T_files_missing);
+  assert(clipboard_files.cut && !strcmp(clipboard_files.path,path));
+
+  select_tab(0);
+  render(NULL);
+  group_click("報告.txt",0,false);
+  group_click("資料.v1",KEY_LEFT_CTRL,false);
+  files_shortcut(KEY_LEFT_CTRL,KEY_CUT);
+  assert(clipboard_files.cut && clipboard_files.group.count == 2);
+  const struct Window *window=window_get(WIN_FILES);
+  int h=window->h-40-FILES_TAB_STRIP;
+  render(NULL);
+  if (folder_index("目的") < 0) {
+    open_tree_menu(0,h);
+    choose_tree_action(FOLDER_TOGGLE);
+    finish();
+  }
+  open_tree_menu(folder_index("目的"),h);
+  choose_tree_action(FOLDER_PASTE_KEEP_BOTH);
+  finish();
+  assert(files->batch_done == 2 && !files->batch_failed && !*clipboard_files.path);
+  assert(path_in(source,"報告.txt",path,sizeof path) && access(path,F_OK) && errno == ENOENT);
+  assert(path_in(source,"資料.v1",path,sizeof path) && access(path,F_OK) && errno == ENOENT);
+  const char *names[] = {"報告.txt","報告 (copy 3).txt","資料.v1/說明.txt","資料.v1 (copy)/說明.txt"};
+  for (size_t i=0;i<sizeof names/sizeof *names;i++) {
+    assert(path_in(target,names[i],path,sizeof path));
+    saved=fopen(path,"r");
+    assert(saved && fgetc(saved) == (i % 2 ? 's' : 'e') && !fclose(saved));
+  }
+  select_tab(1);
+  files_poll();
+  finish();
+  assert(files->total == 6);
+  puts("一般貼上保留原檔，快捷鍵與右鍵可另存，目錄樹可搬移多選項目，失敗後保留剪貼簿。");
+}
+
 static void verify_duplicate(const char *home) {
   window_open(WIN_FILES);
   files_open();
@@ -3699,6 +3788,10 @@ int main(int argc, char **argv) {
   }
   if (getenv("AOS_FILE_MEDIA_CLIPBOARD_SMOKE")) {
     verify_media_clipboard(home);
+    return 0;
+  }
+  if (getenv("AOS_FILE_KEEP_BOTH_SMOKE")) {
+    verify_keep_both(home);
     return 0;
   }
   if (getenv("AOS_FILES_DRAG_SCROLL_SMOKE")) {

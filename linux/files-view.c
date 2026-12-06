@@ -1367,8 +1367,10 @@ static bool finish_batch(char *header, char *body) {
   if (*body) return false;
   if (files->request == BATCH_MOVE && files->transfer_revision == clipboard_files.revision) {
     keep_failed(&clipboard_files.group,failed);
-    if (clipboard_files.group.count == 0) files_clear_transfer();
-    else if (totals[0]) ++clipboard_files.revision;
+    if (totals[0]) {
+      if (clipboard_files.group.count == 0) files_clear_transfer();
+      else ++clipboard_files.revision;
+    }
   }
   if (files->request == BATCH_TRASH) {
     keep_failed(&files->picked,failed);
@@ -4087,7 +4089,7 @@ bool files_folder_offered(enum FolderAction action) {
     return action == FOLDER_OPEN || action == FOLDER_TAB || action == FOLDER_TERMINAL || action == FOLDER_SEARCH ||
            action == FOLDER_REFRESH || action == FOLDER_NEW || action == FOLDER_NEW_FILE ||
            (action == FOLDER_COPY && !workspace.menu_protected) ||
-           action == FOLDER_COPY_PATH || action == FOLDER_PASTE ||
+           action == FOLDER_COPY_PATH || action == FOLDER_PASTE || action == FOLDER_PASTE_KEEP_BOTH ||
            action == FOLDER_INFO || action == FOLDER_FAVORITE;
   }
   if (action == FOLDER_FAVORITE) return !workspace.menu_protected && workspace.favorites_usable;
@@ -4104,7 +4106,8 @@ void files_folder_menu(struct FolderMenu *menu) {
     [FOLDER_SEARCH]=FOLDER_MENU_NAVIGATE,[FOLDER_TOGGLE]=FOLDER_MENU_NAVIGATE,
     [FOLDER_NEW]=FOLDER_MENU_CREATE,[FOLDER_NEW_FILE]=FOLDER_MENU_CREATE,
     [FOLDER_CUT]=FOLDER_MENU_CLIPBOARD,[FOLDER_COPY]=FOLDER_MENU_CLIPBOARD,
-    [FOLDER_PASTE]=FOLDER_MENU_CLIPBOARD,[FOLDER_COPY_PATH]=FOLDER_MENU_CLIPBOARD,
+    [FOLDER_PASTE]=FOLDER_MENU_CLIPBOARD,[FOLDER_PASTE_KEEP_BOTH]=FOLDER_MENU_CLIPBOARD,
+    [FOLDER_COPY_PATH]=FOLDER_MENU_CLIPBOARD,
     [FOLDER_DUPLICATE]=FOLDER_MENU_MORE,[FOLDER_SYMLINK]=FOLDER_MENU_MORE,
     [FOLDER_ZIP_PACK]=FOLDER_MENU_MORE,[FOLDER_FAVORITE]=FOLDER_MENU_MORE,
   };
@@ -4128,8 +4131,7 @@ void files_folder_menu(struct FolderMenu *menu) {
   }
 }
 
-static bool clipboard_ready(void) {
-  if (clipboard_image(NULL) || clipboard_host_has_image()) return true;
+static bool clipboard_files_ready(void) {
   if (!*clipboard_files.path) return false;
   if (!clipboard_files.cut) return true;
   for (int i = 0; i < tab_count; ++i)
@@ -4141,9 +4143,14 @@ static bool clipboard_ready(void) {
   return true;
 }
 
-static bool folder_can_paste(void) {
-  if (files->child > 0 || !clipboard_ready()) return false;
-  if (clipboard_image(NULL) || clipboard_host_has_image()) return true;
+static bool clipboard_ready(void) {
+  return clipboard_image(NULL) || clipboard_host_has_image() || clipboard_files_ready();
+}
+
+static bool folder_can_paste(bool keep_both) {
+  if (files->child > 0) return false;
+  if (!keep_both && (clipboard_image(NULL) || clipboard_host_has_image())) return true;
+  if (!clipboard_files_ready()) return false;
   if (clipboard_files.group.count) return true;
   const char *source = clipboard_files.path, *target = workspace.menu_path;
   size_t length = strlen(source);
@@ -4173,7 +4180,8 @@ bool files_folder_can(enum FolderAction action) {
   case FOLDER_COPY_PATH: case FOLDER_COPY: case FOLDER_CUT: return true;
   case FOLDER_RENAME: case FOLDER_ZIP_PACK: case FOLDER_TRASH: case FOLDER_DUPLICATE: case FOLDER_SYMLINK:
     return files->child<=0;
-  case FOLDER_PASTE: return folder_can_paste();
+  case FOLDER_PASTE: case FOLDER_PASTE_KEEP_BOTH:
+    return folder_can_paste(action == FOLDER_PASTE_KEEP_BOTH);
   case FOLDER_OPEN: case FOLDER_PARENT: case FOLDER_SEARCH: case FOLDER_NEW: case FOLDER_NEW_FILE:
   case FOLDER_INFO: case FOLDER_UNMOUNT: return files->child<=0;
   default: return false;
@@ -4208,11 +4216,11 @@ static void prepare_group(bool cut) {
 }
 
 static void start_batch_at_mount(enum Request request,const char *directory,const char *target,
-                                 const struct Picked *items,uint64_t mount) {
+                                 const struct Picked *items,uint64_t mount,bool keep_both) {
   const char *op;
   switch (request) {
-  case BATCH_COPY: op = mount ? "copy-mounted-set" : "copy-set"; break;
-  case BATCH_MOVE: op = "move-set"; break;
+  case BATCH_COPY: op = mount ? "copy-mounted-set" : keep_both ? "copy-keep-both-set" : "copy-set"; break;
+  case BATCH_MOVE: op = keep_both ? "move-keep-both-set" : "move-set"; break;
   case BATCH_DROP: op = mount ? "drop-mounted-set" : "drop-set"; break;
   case BATCH_DUPLICATE: op = "duplicate-set"; break;
   case BATCH_SYMLINK: op = "symlink-set"; break;
@@ -4247,7 +4255,7 @@ static void start_batch_at_mount(enum Request request,const char *directory,cons
 }
 
 static void start_batch(enum Request request,const char *directory,const char *target,const struct Picked *items) {
-  start_batch_at_mount(request,directory,target,items,0);
+  start_batch_at_mount(request,directory,target,items,0,false);
 }
 
 static void paste_picture(const char *target,const void *image,size_t length,bool bitmap) {
@@ -4271,25 +4279,38 @@ static void paste_picture(const char *target,const void *image,size_t length,boo
   close(input);
 }
 
-static void paste_into(const char *target) {
-  size_t length;
-  if (clipboard_host_has_image()) {
-    void *bitmap = clipboard_read_host_image(&length);
-    if (bitmap) {
-      paste_picture(target,bitmap,length,true);
-      explicit_bzero(bitmap,length);
-      free(bitmap);
-    } else notify(T_files_invalid_image);
-    return;
+static void paste_into(const char *target,bool keep_both) {
+  if (!keep_both) {
+    size_t length;
+    if (clipboard_host_has_image()) {
+      void *bitmap = clipboard_read_host_image(&length);
+      if (bitmap) {
+        paste_picture(target,bitmap,length,true);
+        explicit_bzero(bitmap,length);
+        free(bitmap);
+      } else notify(T_files_invalid_image);
+      return;
+    }
+    const char *encoded = clipboard_image(&length);
+    if (encoded) { paste_picture(target,encoded,length,false); return; }
   }
-  const char *encoded = clipboard_image(&length);
-  if (encoded) { paste_picture(target,encoded,length,false); return; }
-  if (!*clipboard_files.path) return;
+  if (!clipboard_files_ready()) return;
   files->transfer_revision = clipboard_files.revision;
-  if (clipboard_files.group.count)
-    start_batch(clipboard_files.cut ? BATCH_MOVE : BATCH_COPY,clipboard_files.path,target,&clipboard_files.group);
-  else
-    start(clipboard_files.cut ? MOVE_ITEM : COPY_ITEM,clipboard_files.cut ? "move" : "copy",clipboard_files.path,target);
+  if (clipboard_files.group.count) {
+    start_batch_at_mount(clipboard_files.cut ? BATCH_MOVE : BATCH_COPY,clipboard_files.path,target,
+                         &clipboard_files.group,0,keep_both);
+  } else if (keep_both) {
+    const char *path = clipboard_files.path, *slash = strrchr(path,'/');
+    if (!slash || !slash[1]) { notify(T_files_io); return; }
+    char directory[PATH_MAX];
+    snprintf(directory,sizeof directory,"%.*s",slash == path ? 1 : (int)(slash-path),path);
+    char *name = clipboard_files.path+(slash-path)+1;
+    const struct Picked item = {.names=&name,.count=1};
+    start_batch_at_mount(clipboard_files.cut ? BATCH_MOVE : BATCH_COPY,directory,target,&item,0,true);
+  } else {
+    enum Request request = clipboard_files.cut ? MOVE_ITEM : COPY_ITEM;
+    start(request,clipboard_files.cut ? "move" : "copy",clipboard_files.path,target);
+  }
 }
 
 static void create_folder_sibling(const char *path, enum Request request) {
@@ -4346,7 +4367,9 @@ void files_folder_action(enum FolderAction action) {
   case FOLDER_COPY: case FOLDER_CUT:
     prepare_transfer(path,workspace.menu_label,action==FOLDER_CUT);
     break;
-  case FOLDER_PASTE: paste_into(path); break;
+  case FOLDER_PASTE: case FOLDER_PASTE_KEEP_BOTH:
+    paste_into(path,action == FOLDER_PASTE_KEEP_BOTH);
+    break;
   case FOLDER_TRASH:
     snprintf(files->selected_path,sizeof files->selected_path,"%s",path);
     files->transfer_revision = clipboard_files.revision;
@@ -4416,8 +4439,10 @@ bool files_can_transfer(enum FileAction action) {
     char kind = search ? item->kind : files->entries[files->selection].kind;
     return action == FILE_ZIP_UNPACK ? kind=='f' && archive_name(name) : kind && strchr("dfl",kind);
   }
-  return files->view == BROWSER && files->child <= 0 && *files->dir &&
-         (action == FILE_PASTE ? clipboard_ready() : files->picked.count || files->selection >= 0);
+  if (files->view != BROWSER || files->child > 0 || !*files->dir) return false;
+  if (action == FILE_PASTE) return clipboard_ready();
+  if (action == FILE_PASTE_KEEP_BOTH) return clipboard_files_ready();
+  return files->picked.count || files->selection >= 0;
 }
 
 void files_clear_transfer(void) {
@@ -4502,8 +4527,8 @@ void files_transfer(enum FileAction action) {
     }
     return;
   }
-  if (action == FILE_PASTE) {
-    paste_into(files->dir);
+  if (action == FILE_PASTE || action == FILE_PASTE_KEEP_BOTH) {
+    paste_into(files->dir,action == FILE_PASTE_KEEP_BOTH);
     return;
   }
   if (action == FILE_DUPLICATE || action == FILE_SYMLINK) {
@@ -6780,7 +6805,7 @@ bool files_drag_motion(int x,int y,int w,int h,bool down,bool copy) {
     if (stationary && target && (mount != transfer_drag.mount ||
         strcmp(target,transfer_drag.destination))) target = NULL;
     files_drag_cancel();
-    if (target) start_batch_at_mount(copy ? BATCH_COPY : BATCH_DROP,files->dir,target,&files->picked,mount);
+    if (target) start_batch_at_mount(copy ? BATCH_COPY : BATCH_DROP,files->dir,target,&files->picked,mount,false);
     return true;
   }
   drag_remember_target(target,rect,mount);

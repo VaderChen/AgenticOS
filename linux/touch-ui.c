@@ -97,6 +97,7 @@ static const unsigned folder_captions[FOLDER_ACTIONS] = {
   [FOLDER_NEW_FILE]=T_files_new_file,
   [FOLDER_COPY_PATH]=T_files_copy_path,[FOLDER_COPY]=T_clipboard_copy,[FOLDER_CUT]=T_clipboard_cut,
   [FOLDER_PASTE]=T_clipboard_paste,[FOLDER_DUPLICATE]=T_files_duplicate,[FOLDER_RENAME]=T_files_rename,[FOLDER_INFO]=T_files_info,
+  [FOLDER_PASTE_KEEP_BOTH]=T_files_paste_keep_both,
   [FOLDER_SYMLINK]=T_files_create_symlink,
   [FOLDER_ZIP_PACK]=T_files_zip_pack,
   [FOLDER_TRASH]=T_files_send_to_trash,[FOLDER_EMPTY_TRASH]=T_files_empty_trash,[FOLDER_UNMOUNT]=T_files_unmount,
@@ -105,6 +106,7 @@ static const enum Icon folder_icons[FOLDER_ACTIONS] = {
   [FOLDER_OPEN]=IC_OPEN,[FOLDER_TAB]=IC_ADD,[FOLDER_PARENT]=IC_UP,[FOLDER_NEW]=IC_FOLDER,[FOLDER_COPY_PATH]=IC_COPY,
   [FOLDER_TERMINAL]=IC_CONSOLE,[FOLDER_SEARCH]=IC_SEARCH,[FOLDER_REFRESH]=IC_RELOAD,[FOLDER_NEW_FILE]=IC_FILE,
   [FOLDER_COPY]=IC_COPY,[FOLDER_CUT]=IC_CUT,[FOLDER_PASTE]=IC_PASTE,[FOLDER_DUPLICATE]=IC_COPY,
+  [FOLDER_PASTE_KEEP_BOTH]=IC_PASTE,
   [FOLDER_SYMLINK]=IC_LINK,
   [FOLDER_RENAME]=IC_NEW,[FOLDER_INFO]=IC_INFO,[FOLDER_ZIP_PACK]=IC_FILE,[FOLDER_TRASH]=IC_DELETE,
   [FOLDER_EMPTY_TRASH]=IC_DELETE,[FOLDER_UNMOUNT]=IC_EJECT,
@@ -130,6 +132,7 @@ static int folder_action_group(enum FolderAction action) {
 }
 static const unsigned file_captions[FILE_ACTIONS] = {
   [FILE_COPY]=T_clipboard_copy,[FILE_CUT]=T_clipboard_cut,[FILE_PASTE]=T_clipboard_paste,
+  [FILE_PASTE_KEEP_BOTH]=T_files_paste_keep_both,
   [FILE_INFO]=T_files_info,[FILE_ZIP_PACK]=T_files_zip_pack,[FILE_ZIP_UNPACK]=T_files_zip_unpack,
   [FILE_TRASH]=T_files_send_to_trash,[FILE_SYMLINK]=T_files_create_symlink,
   [FILE_SELECT_ALL]=T_files_select_all,[FILE_DUPLICATE]=T_files_duplicate,[FILE_RENAME]=T_files_rename,
@@ -1572,9 +1575,11 @@ static bool context_key(unsigned key, bool down) {
   if (context.folder) {
     if (key == KEY_LEFT_CTRL || key == KEY_RIGHT_CTRL || key == KEY_LEFT_SUPER || key == KEY_RIGHT_SUPER)
       return true;
-    if ((key_modifiers & (MOD_CTRL|MOD_COMMAND)) && !(key_modifiers & (MOD_SHIFT|MOD_ALT)) &&
-        (key == KEY_COPY || key == KEY_CUT || key == KEY_PASTE)) {
+    if ((key_modifiers & (MOD_CTRL|MOD_COMMAND)) && !(key_modifiers & MOD_ALT) &&
+        (key == KEY_PASTE || (!(key_modifiers & MOD_SHIFT) && (key == KEY_COPY || key == KEY_CUT)))) {
       enum FolderAction action = key == KEY_COPY ? FOLDER_COPY : key == KEY_CUT ? FOLDER_CUT : FOLDER_PASTE;
+      if (action == FOLDER_PASTE && (key_modifiers & MOD_SHIFT) && files_folder_can(FOLDER_PASTE_KEEP_BOTH))
+        action = FOLDER_PASTE_KEEP_BOTH;
       if (down && files_folder_can(action)) context_folder_action(action);
       return true;
     }
@@ -2352,7 +2357,11 @@ bool linux_surface_key(unsigned key, bool down) {
   }
   if (target == WIN_FILES && !files_editor() && clipboard_modifiers &&
       (key == KEY_COPY || key == KEY_CUT || key == KEY_PASTE)) {
-    if (down) files_transfer(key == KEY_COPY ? FILE_COPY : key == KEY_CUT ? FILE_CUT : FILE_PASTE);
+    if (down) {
+      enum FileAction action = key == KEY_COPY ? FILE_COPY : key == KEY_CUT ? FILE_CUT : FILE_PASTE;
+      if (action == FILE_PASTE && shift && files_can_transfer(FILE_PASTE_KEEP_BOTH)) action = FILE_PASTE_KEEP_BOTH;
+      files_transfer(action);
+    }
     return true;
   }
   if (target == WIN_FILES && !files_editor() && clipboard_modifiers && !shift && !alt && key == KEY_Z) {
