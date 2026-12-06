@@ -25,6 +25,10 @@ bool graphics_orb_layout(const struct FrameSpec *f, struct OrbRaster *r) {
   if((quarter?f->dh:f->dw)<f->sw||(quarter?f->dw:f->dh)<f->sh)return false;
   unsigned step=ORB_GRID_STEP, gx=f->x-f->x%step, gy=f->y-f->y%step;
   r->grid=(struct Region){gx,gy,(f->x+f->w-1-gx)/step+2,(f->y+f->h-1-gy)/step+2};
+  if (f->orb.level & ORB_RIBBON) {
+    r->core=(struct Region){0};
+    return graphics_orb_samples(r)<=(size_t)f->dw*f->dh;
+  }
   /* 光暈已在霧帶格點內，原生區域只需涵蓋當前的球緣與亮環。 */
   unsigned level=minimum(f->orb.level,100);
   unsigned dx=(f->orb.span*(70+(level+8)/9)+239)/240+11;
@@ -53,7 +57,8 @@ bool graphics_orb_mask(struct OrbMask *m,const struct FrameSpec *f,const uint32_
     m->rows=rows; m->height=f->dh;
   }
   memset(m->rows,0,m->height*sizeof *m->rows); m->count=0;
-  struct Region box=orb_box(f,f->orb.span+1,f->orb.span*92/240+2);
+  unsigned radius = f->orb.level & ORB_RIBBON ? 64 : 92;
+  struct Region box=orb_box(f,f->orb.span+1,f->orb.span*radius/240+2);
   bool quarter=f->rotation==90||f->rotation==270;
   for(unsigned y=box.y;y<box.y+box.h;y++){
     if(y>box.y&&map_y[y]==map_y[y-1]){m->rows[y]=m->rows[y-1];continue;}

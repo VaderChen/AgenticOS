@@ -156,19 +156,22 @@ pub(crate) enum GuestOutcome {
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum ConversationAppearance {
     ClassicOrb,
+    LargeText,
     #[default]
     #[serde(other)]
-    LargeText,
+    LightRibbon,
 }
 impl ConversationAppearance {
     pub(crate) fn name(self) -> &'static str {
         match self {
+            Self::LightRibbon => "light-ribbon",
             Self::LargeText => "large-text",
             Self::ClassicOrb => "classic-orb",
         }
     }
     pub(crate) fn parse(value: &str) -> Option<Self> {
         match value {
+            "light-ribbon" => Some(Self::LightRibbon),
             "large-text" => Some(Self::LargeText),
             "classic-orb" => Some(Self::ClassicOrb),
             _ => None,

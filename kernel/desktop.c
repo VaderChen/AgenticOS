@@ -1247,33 +1247,46 @@ static void rounded_box(int x,int y,int w,int h,int r,unsigned c) {
 #endif
 }
 enum HomeButton { HOME_MIC, HOME_SPEAKER, HOME_SETTINGS };
-enum HomeAppearance { HOME_LARGE_TEXT, HOME_CLASSIC_ORB, HOME_APPEARANCES };
+enum HomeAppearance { HOME_LIGHT_RIBBON, HOME_LARGE_TEXT, HOME_CLASSIC_ORB, HOME_APPEARANCES };
 static const struct { const char *name; unsigned label; } home_appearances[] = {
+    [HOME_LIGHT_RIBBON] = {"light-ribbon",T_home_light_ribbon},
     [HOME_LARGE_TEXT] = {"large-text",T_home_large_text},
     [HOME_CLASSIC_ORB] = {"classic-orb",T_home_classic_orb},
 };
-static enum HomeAppearance home_appearance;
+static enum HomeAppearance home_appearance=HOME_LIGHT_RIBBON;
 enum { HOME_BUTTON = 48, HOME_PAD = 18, HOME_GAP = 12, MODE_W = 246, MODE_ROW = 38,
        MODE_STYLE_TOP = 130, MODE_H = MODE_STYLE_TOP + HOME_APPEARANCES * MODE_ROW + 7 };
 static bool home_classic(void) { return home_appearance == HOME_CLASSIC_ORB; }
+static bool home_ribbon(void) { return home_appearance == HOME_LIGHT_RIBBON; }
+static bool home_dark(void) { return home_classic() || home_ribbon(); }
+static int home_ribbon_margin(void) { return clamp(width/56,12,32); }
+static int home_ribbon_bottom(void) { return height-HOME_PAD-HOME_BUTTON-16; }
 static int home_button_x(enum HomeButton button) {
-    if (home_classic())
+    if (home_ribbon() && button == HOME_SPEAKER)
+        return width-home_ribbon_margin()-2*HOME_BUTTON-12;
+    if (home_dark())
         return width-HOME_PAD-HOME_BUTTON-(button == HOME_MIC ? HOME_BUTTON+HOME_GAP : 0);
     return (width-HOME_BUTTON)/2 + ((int)button-1)*(HOME_BUTTON+HOME_GAP);
 }
 static int home_button_y(void) { return height-HOME_PAD-HOME_BUTTON; }
+static int home_icon_y(enum HomeButton button) {
+    return home_ribbon() && button == HOME_SPEAKER ? home_ribbon_bottom()-HOME_BUTTON-4 : home_button_y();
+}
 static bool home_can_play(void) { return home_playing || (online && !busy && response.first); }
 static void home_icon(enum HomeButton button) {
-    bool classic=home_classic(), mic=button == HOME_MIC;
-    if (classic && button == HOME_SPEAKER) return;
-    int x=home_button_x(button), y=home_button_y();
-    unsigned rim=classic ? 0x465571 : 0xe7ebf3, fill=classic ? 0x182538 : 0xf0f3f9;
-    unsigned ink=classic ? 0xd9e9f9 : 0x28313e;
-    if (mic && !classic) {rim=0x1649e8;fill=0x1649e8;ink=0xffffff;}
-    if (mic && recording) {rim=classic ? 0x78dedd : 0x0c56ce;fill=classic ? 0x20444e : 0x0c56ce;ink=0xffffff;}
+    bool dark=home_dark(), ribbon=home_ribbon(), mic=button == HOME_MIC;
+    if (home_classic() && button == HOME_SPEAKER) return;
+    int x=home_button_x(button), y=home_icon_y(button);
+    unsigned rim=dark ? 0x465571 : 0xe7ebf3, fill=dark ? 0x182538 : 0xf0f3f9;
+    unsigned ink=dark ? 0xd9e9f9 : 0x28313e;
+    if (mic && !dark) {rim=0x1649e8;fill=0x1649e8;ink=0xffffff;}
+    if (mic && ribbon) {rim=0x518bf5;fill=0x111e36;ink=0xffffff;}
+    if (mic && recording) {rim=dark ? 0x78dedd : 0x0c56ce;fill=dark ? 0x20444e : 0x0c56ce;ink=0xffffff;}
     if (button == HOME_SPEAKER && !home_can_play()) ink=0x687384;
-    rounded_box(x,y,HOME_BUTTON,HOME_BUTTON,24,rim);
-    rounded_box(x+1,y+1,HOME_BUTTON-2,HOME_BUTTON-2,23,fill);
+    if (!(ribbon && button == HOME_SPEAKER)) {
+        rounded_box(x,y,HOME_BUTTON,HOME_BUTTON,24,rim);
+        rounded_box(x+1,y+1,HOME_BUTTON-2,HOME_BUTTON-2,23,fill);
+    }
     if ((mic && (*answer_id || recording)) || (button == HOME_SPEAKER && home_playing)) {
         rounded_box(x+17,y+17,14,14,3,ink);
         return;
@@ -1303,17 +1316,17 @@ static int home_menu_row(unsigned item) {
 }
 static void home_menu(void) {
     int x=home_menu_x(), y=home_menu_y();
-    bool classic=home_classic();
-    unsigned line=classic ? 0x485671 : 0xcdd5e1, text=classic ? 0xeff6fc : 0x202832;
-    unsigned dim=classic ? 0xa6b9ce : 0x515d70, accent=classic ? 0x8de7dd : 0x1649e8;
+    bool dark=home_dark();
+    unsigned line=dark ? 0x485671 : 0xcdd5e1, text=dark ? 0xeff6fc : 0x202832;
+    unsigned dim=dark ? 0xa6b9ce : 0x515d70, accent=dark ? 0x8de7dd : 0x1649e8;
     rounded_box(x,y,MODE_W,MODE_H,14,line);
-    rounded_box(x+1,y+1,MODE_W-2,MODE_H-2,13,classic ? 0x172235 : 0xfbfcff);
+    rounded_box(x+1,y+1,MODE_W-2,MODE_H-2,13,dark ? 0x172235 : 0xfbfcff);
     label(x+15,y+7,tr(T_home_mode),dim,1,x+MODE_W-12);
     rect(x+13,y+103,MODE_W-26,1,line);
     label(x+15,y+110,tr(T_home_appearance),dim,1,x+MODE_W-12);
     for (unsigned i=0;i<2+HOME_APPEARANCES;i++) {
         int row=home_menu_row(i);
-        if (i==mode_choice) rounded_box(x+7,row,MODE_W-14,MODE_ROW-2,8,classic ? 0x2c4059 : 0xe4ecfc);
+        if (i==mode_choice) rounded_box(x+7,row,MODE_W-14,MODE_ROW-2,8,dark ? 0x2c4059 : 0xe4ecfc);
         unsigned title = i < 2 ? (i ? T_home_advanced : T_home_simple) : home_appearances[i-2].label;
         label(x+17,row+10,tr(title),text,1,x+MODE_W-30);
         if (i==advanced || i==2u+home_appearance)
@@ -1321,17 +1334,22 @@ static void home_menu(void) {
     }
 }
 static bool home_reading(void) { return *heard || response.first; }
-static int home_read_top(void) { return home_classic() ? height/4 : clamp(height/8,25,84); }
+static int home_read_top(void) {
+    if (home_ribbon()) return height/2 + height/20;
+    return home_classic() ? height/4 : clamp(height/8,25,84);
+}
 static int home_read_bottom(void) { return home_button_y()-(home_classic() ? 10 : 16); }
 enum { HOME_CLEAR_SIZE=44 };
-static int home_read_left(void) { return clamp((width-932)/2,width/9,width/4); }
+static int home_read_left(void) { return home_ribbon() ? home_ribbon_margin() : clamp((width-932)/2,width/9,width/4); }
 static int home_clear_x(void) {
+    if (home_ribbon()) return width-home_ribbon_margin()-HOME_CLEAR_SIZE-9;
     return width-(home_classic() ? clamp(width/24,12,40)+4 : home_read_left())-HOME_CLEAR_SIZE;
 }
+static int home_clear_y(void) { return home_ribbon() ? home_ribbon_bottom()-HOME_CLEAR_SIZE-6 : home_read_top(); }
 static void home_clear_icon(void) {
-    int x=home_clear_x()+8,y=home_read_top()+8;
+    int x=home_clear_x()+8,y=home_clear_y()+7;
     if (home_classic()) rounded_box(x,y,30,30,10,0x243348);
-    unsigned ink = home_classic() ? 0xc5d3e1 : 0x28313e;
+    unsigned ink = home_dark() ? 0xc5d3e1 : 0x28313e;
 #ifdef AGENTICOS_LINUX
     linux_icon(IC_DELETE,x+6,y+6,18,ink,0);
 #else
@@ -1352,10 +1370,13 @@ static void home_scroll_bar(int x,int y,int track,int total,bool dark) {
     rounded_box(x,y,3,track,1,dark ? 0x28384b : 0xdce4ee);
     rounded_box(x-1,y+pos,5,thumb,2,dark ? 0x8499ab : 0x6c7e98);
 }
-static int home_orb_y(void) { return home_reading() ? home_read_top()/2 : height/2; }
-static int home_orb_span(void) {
-    int cy = home_orb_y();
-    return clamp(width*37/100, 1, (cy-2)*240/92);
+static int home_glow_y(void) {
+    if (home_ribbon()) return home_reading() ? home_read_top()/2+1 : height*43/100;
+    return home_reading() ? home_read_top()/2 : height/2;
+}
+static int home_glow_span(void) {
+    int cy = home_glow_y(), radius=home_ribbon() ? VOICE_RIBBON_HEIGHT : 92;
+    return clamp(width*(home_ribbon() ? 49 : 37)/100,1,(cy-2)*240/radius);
 }
 static bool home_visible(void) {
     return !advanced && !apps && !console
@@ -1364,7 +1385,7 @@ static bool home_visible(void) {
 #endif
         ;
 }
-static bool home_animating(void) { return home_visible() && (home_classic() || recording); }
+static bool home_animating(void) { return home_visible() && (home_dark() || recording); }
 #ifdef AGENTICOS_LINUX
 unsigned desktop_animation_wait(uint64_t now, unsigned idle_ms) {
     if (!linux_screen_awake()) {
@@ -1381,23 +1402,30 @@ unsigned desktop_animation_wait(uint64_t now, unsigned idle_ms) {
     if (now>=orb_at) return 0;
     return orb_at-now<idle_ms ? (unsigned)(orb_at-now) : idle_ms;
 }
-static void update_gpu_orb(void) {
+static void update_gpu_glow(void) {
     struct VoicePalette colors=voice_palette(orb_sample,orb_seed);
-    gpu_orb=(struct OrbSpec){(unsigned)width/2,(unsigned)home_orb_y()+LINUX_STATUS_HEIGHT,
-        (unsigned)home_orb_span(),(unsigned)(orb_sample%28160),envelope,colors.left,colors.middle,colors.right};
+    gpu_orb=(struct OrbSpec){(unsigned)width/2,(unsigned)home_glow_y()+LINUX_STATUS_HEIGHT,
+        (unsigned)home_glow_span(),(unsigned)(orb_sample%28160),
+        envelope | (home_ribbon() ? ORB_RIBBON : 0),colors.left,colors.middle,colors.right};
 }
 #endif
-static void home_draw_classic(void) {
+static void home_draw_glow(void) {
     rect(0,0,width,height,ORB_SKY);
-    int span=home_orb_span(), cy=home_orb_y();
+    bool ribbon=home_ribbon();
+    int span=home_glow_span(), cy=home_glow_y();
 #ifdef AGENTICOS_LINUX
-    if(linux_orb_available()) {
-        update_gpu_orb();
-        for(int y=cy-span*92/240;y<=cy+span*92/240;y++)
+    if(linux_orb_available(ribbon)) {
+        update_gpu_glow();
+        int radius=span*(ribbon ? VOICE_RIBBON_HEIGHT : 92)/240;
+        for(int y=cy-radius;y<=cy+radius;y++)
             for(int x=width/2-span;x<=width/2+span;x++)canvas[y*width+x]=GFX_ORB_PIXEL;
-    } else
+        return;
+    }
 #endif
-        voice_orb(canvas,width,width/2,cy,span,orb_sample,envelope,orb_seed,display->rgb);
+    voice_glow(canvas,width,width/2,cy,span,orb_sample,envelope,orb_seed,display->rgb,ribbon);
+}
+static void home_draw_classic(void) {
+    home_draw_glow();
     int margin=clamp(width/24,12,40), left=margin+16, right=width-left;
     if (home_reading()) {
         int top=home_read_top(), bottom=home_read_bottom();
@@ -1429,12 +1457,62 @@ static void home_draw_classic(void) {
               work_status(progress, sizeof progress),0xb7d5dc,1,home_button_x(HOME_MIC)-15);
     }
 }
-static void home_wave(int x,int y,unsigned level) {
+static void home_wave(int x,int y,unsigned level,unsigned ink) {
     static const int shape[] = {6,14,22,17,9};
     for (unsigned i=0;i<5;i++) {
         int h=shape[i]+shape[i]*(int)level/180;
-        rounded_box(x+(int)i*7,y-h/2,3,h,1,0x1649e8);
+        rounded_box(x+(int)i*7,y-h/2,3,h,1,ink);
     }
+}
+static void home_draw_ribbon(void) {
+    home_draw_glow();
+    int margin=home_ribbon_margin(), right=width-margin, bottom=home_ribbon_bottom();
+    int left=margin+clamp(width/42,14,28), status_x=left;
+    int status_y=home_icon_y(HOME_SPEAKER)+14;
+    int status_limit=home_button_x(HOME_SPEAKER)-8;
+    if (home_reading()) {
+        int top=home_read_top(), lo=top+14, hi=home_icon_y(HOME_SPEAKER)-4;
+        int font=clamp(width/38,20,36), question_font=clamp(width/58,16,23);
+        int text_width=right-left-24;
+        int question_height=*heard ? wrapped_text_size(0,0,text_width,heard,1,0,0,question_font).height+10 : 0;
+        int total=question_height+rich_message(&response,0,0,text_width,0,0,font,true);
+        home_position(total,hi-lo);
+        rounded_box(margin,top,right-margin,bottom-top,16,0x42516e);
+        rounded_box(margin+1,top+1,right-margin-2,bottom-top-2,15,0x121a2c);
+        canvas_viewport(0,0,left,lo,text_width,hi-lo);
+        int y=lo-response_scroll;
+        if (*heard) wrapped_text_size(left,y,text_width,heard,lo-question_font,hi+question_font,
+                                      0xb2bfd4,question_font);
+        rich_message(&response,left,y+question_height,text_width,lo,hi,font,true);
+        canvas_viewport(0,0,0,0,0,0);
+        home_scroll_bar(right-14,lo,hi-lo,total,true);
+        home_clear_icon();
+        rect(home_clear_x()-6,home_clear_y()+9,1,HOME_CLEAR_SIZE-16,0x42516e);
+        home_icon(HOME_SPEAKER);
+    } else {
+        status_y=home_glow_y()+home_glow_span()*VOICE_RIBBON_HEIGHT/240+8;
+        status_limit=right;
+    }
+    char progress[192];
+    const char *status=NULL;
+    if (recording) status=tr(T_home_listening);
+    else if (busy || *tool_activity || status_id != T_ready) status=work_status(progress,sizeof progress);
+    else if (home_playing) status=tr(T_home_playing);
+    else if (!home_reading()) status=tr(T_home_start);
+    if (!status) return;
+    bool wave=home_reading() && (home_playing || recording);
+    if (!home_reading()) status_x=clamp((width-text_width(status))/2,left,right);
+    if (wave) {
+        home_wave(status_x,status_y+8,recording ? envelope : 0,0x99d0ff);
+        status_x+=43;
+    }
+#ifdef AGENTICOS_LINUX
+    if (busy && !recording) {
+        linux_activity(status_x,status_y-2,ON_DARK_ACCENT);
+        status_x+=ACTIVITY_SIZE+ACTIVITY_GAP;
+    }
+#endif
+    label(status_x,status_y,status,0xc6d3e7,1,status_limit);
 }
 static void home_draw_large_text(void) {
     int left=home_read_left(), right=width-left, bottom=home_read_bottom();
@@ -1478,7 +1556,7 @@ static void home_draw_large_text(void) {
         status_y=clamp(y+reply_height+10,lo,bottom-23);
     } else {
         status_y=height/2+12;
-        home_wave(width/2-15,status_y-26,recording ? envelope : 0);
+        home_wave(width/2-15,status_y-26,recording ? envelope : 0,0x1649e8);
     }
     char progress[192];
     const char *status=NULL;
@@ -1489,7 +1567,7 @@ static void home_draw_large_text(void) {
     if (status) {
         if (!home_reading()) status_x=clamp((width-text_width(status))/2,left,right);
         else if (home_playing || recording) {
-            home_wave(status_x,status_y+8,recording ? envelope : 0);
+            home_wave(status_x,status_y+8,recording ? envelope : 0,0x1649e8);
             status_x+=44;
         }
 #ifdef AGENTICOS_LINUX
@@ -1505,9 +1583,10 @@ static void home_draw_large_text(void) {
 }
 static void home_draw(void) {
     if (home_classic()) home_draw_classic();
+    else if (home_ribbon()) home_draw_ribbon();
     else home_draw_large_text();
     home_icon(HOME_MIC);
-    home_icon(HOME_SPEAKER);
+    if (!home_dark()) home_icon(HOME_SPEAKER);
 }
 static char *editor(void) {
 #ifdef AGENTICOS_LINUX
@@ -2790,7 +2869,7 @@ void on_mouse(int dx, int dy, bool pressed) {
         }
         if(!advanced) {
             if(home_reading() && mx>=home_clear_x() && mx<home_clear_x()+HOME_CLEAR_SIZE &&
-               my>=home_read_top() && my<home_read_top()+HOME_CLEAR_SIZE) {
+               my>=home_clear_y() && my<home_clear_y()+HOME_CLEAR_SIZE) {
                 clear_temporary();
                 clearing_temporary=online;
                 if(online) send_frame(';',"");
@@ -2799,7 +2878,8 @@ void on_mouse(int dx, int dy, bool pressed) {
             bx=home_button_x(HOME_MIC);
             if(my>=by && my<by+HOME_BUTTON && mx>=bx && mx<bx+HOME_BUTTON) {
                 if (!stop_reply()) action('?',recording ? "stop" : voice_tag());
-            } else if (!home_classic() && my>=by && my<by+HOME_BUTTON &&
+            } else if (!home_classic() && (!home_ribbon() || home_reading()) &&
+                       my>=home_icon_y(HOME_SPEAKER) && my<home_icon_y(HOME_SPEAKER)+HOME_BUTTON &&
                        mx>=home_button_x(HOME_SPEAKER) && mx<home_button_x(HOME_SPEAKER)+HOME_BUTTON) {
                 if (home_can_play()) action(HOME_PLAYBACK,home_playing ? "stop" : "replay");
             }
@@ -3091,7 +3171,7 @@ void on_key(unsigned scan, bool down) {
     if (scan == KEY_ESCAPE && stop_reply())
         return;
     if (!list_input && !advanced && !apps && !console && home_reading()) {
-        int step=home_read_bottom()-home_read_top()-70;
+        int step=clamp(home_read_bottom()-home_read_top()-(home_ribbon() ? 82 : 70),20,height);
         switch (scan) {
         case KEY_PAGEUP: response_scroll=clamp(response_scroll-step,0,response_scroll_max); return;
         case KEY_PAGEDOWN: response_scroll=clamp(response_scroll+step,0,response_scroll_max); return;
@@ -3509,8 +3589,9 @@ static void present_screen(void) {
         orb_at=((now*30/1000+1)*1000+29)/30;
         envelope=(envelope+(recording?mic_level:0)*2)/3;
 #ifdef AGENTICOS_LINUX
-        if(home_classic() && !dirty && !moved && gpu_orb.span && linux_orb_available()) {
-            update_gpu_orb();
+        if(home_dark() && !dirty && !moved && gpu_orb.span && linux_orb_available(home_ribbon()) &&
+           !(home_ribbon() && recording && home_reading())) {
+            update_gpu_glow();
             animation_only=true;
         } else
 #endif

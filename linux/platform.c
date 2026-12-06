@@ -126,8 +126,8 @@ uint32_t linux_orb_seed(uint32_t fallback) {
   /* 僅供光球配色。冷開機時亂數池仍在初始化，也要能立即顯示桌面。 */
   return getrandom(&seed, sizeof seed, GRND_NONBLOCK) == (ssize_t)sizeof seed ? seed : fallback;
 }
-bool linux_orb_available(void) {
-  return graphics_device()!=NULL;
+bool linux_orb_available(bool ribbon) {
+  return graphics_device()!=NULL && (!ribbon || graphics_supports_voice_ribbon());
 }
 
 struct DisplayInfo linux_display_info(void) {

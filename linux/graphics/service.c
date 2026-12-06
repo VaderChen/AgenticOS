@@ -26,6 +26,13 @@ static int orb_smoke(struct Gpu *g,struct PixelFormat format) {
   if(!gpu_compose(g,&f,src,pixels) || !memcmp(first,pixels,sizeof pixels))return 10;
   src[7*16+7]=src[7*16+8]=src[8*16+7]=src[8*16+8]=0x184682;
   if(!gpu_compose(g,&f,src,pixels) || pixels[9*16+9]!=0xff184682)return 11;
+  memcpy(first,pixels,sizeof first);
+  f.orb.level=ORB_RIBBON | 90;
+  if (!gpu_compose(g,&f,src,pixels) || !memcmp(first,pixels,sizeof first) || pixels[9*16+9]!=0xff184682) return 16;
+  memcpy(first,pixels,sizeof first);
+  f.orb.level=ORB_RIBBON;
+  if (!gpu_compose(g,&f,src,pixels) || !memcmp(first,pixels,sizeof first)) return 17;
+  if (!gpu_orb_raster(g,&f,pixels)) return 18;
   printf("orb_native_aa=%d/64 samples_at_edge=4\n",varied);
   return 0;
 }
@@ -88,7 +95,8 @@ static int serve(struct Gpu *g, int sock, int memfd) {
   close(memfd);
   struct GraphicsReply reply = {.abi = GRAPHICS_ABI};
   snprintf(reply.device, GFX_CAPABILITIES_BYTE, "%s", gpu_name(g));
-  reply.device[GFX_CAPABILITIES_BYTE] = GFX_CAP_UI_BATCH | GFX_CAP_DEVICE_KIND | GFX_CAP_EDGE_PATCHES | GFX_CAP_COLOR_FILTERS |
+  reply.device[GFX_CAPABILITIES_BYTE] = GFX_CAP_UI_BATCH | GFX_CAP_DEVICE_KIND | GFX_CAP_EDGE_PATCHES |
+                                      GFX_CAP_COLOR_FILTERS | GFX_CAP_VOICE_RIBBON |
                                       (gpu_device_kind(g) << GFX_DEVICE_KIND_SHIFT);
   if (send(sock, &reply, sizeof reply, MSG_NOSIGNAL) != sizeof reply)
     return 2;

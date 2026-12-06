@@ -150,8 +150,10 @@ uvec2 sourcePixel(uvec2 p,uvec2 extent) {
 vec3 animatedColor(vec2 panel,vec2 footprint) {
     float scale=240.0/float(f.orb_span);
     vec2 p=(oriented(panel+0.5)*footprint-vec2(f.orb_cx,f.orb_cy))*scale;
-    float loud=float(f.orb_level),time=float(f.orb_tick)*(6.28318530718/14080.0);
+    float loud=float(f.orb_level&255u),time=float(f.orb_tick)*(6.28318530718/14080.0);
     vec3 a=orbColor(f.orb_left),b=orbColor(f.orb_middle),c=orbColor(f.orb_right);
+    if ((f.orb_level&256u)!=0u)
+        return 255.0*voiceRibbon(vec2(p.x,p.y*(92.0/64.0)),loud,time,a,b,c);
     vec3 mist=orbMist(p,loud,time,a,b,c);
     return 255.0*orbSurface(p,footprint*scale,mist,loud,time,a,b,c);
 }

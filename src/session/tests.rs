@@ -2741,16 +2741,22 @@ fn conversation_appearance_persists_and_replay_respects_temporary_retention() ->
         Wire::new(socket)?,
         Box::new(Speech(log.clone())),
     );
-    assert_eq!(session.store.desktop.conversation_appearance, ConversationAppearance::LargeText);
+    assert_eq!(session.store.desktop.conversation_appearance, ConversationAppearance::LightRibbon);
     let newer: crate::store::Desktop = serde_json::from_str(
         r#"{"ConversationAppearance":"future-style","Language":"zh-TW"}"#,
     )?;
-    assert_eq!(newer.conversation_appearance, ConversationAppearance::LargeText);
+    assert_eq!(newer.conversation_appearance, ConversationAppearance::LightRibbon);
     assert_eq!(newer.language, "zh-TW");
-    for choice in ["classic-orb", "unknown"] {
+    for (choice, expected) in [
+        ("large-text", "large-text"),
+        ("classic-orb", "classic-orb"),
+        ("light-ribbon", "light-ribbon"),
+        ("unknown", "light-ribbon"),
+        ("large-text", "large-text"),
+    ] {
         session.handle(&Frame(HOME_APPEARANCE, choice.into()))?;
         let Frame(kind, value) = crate::wire::read_frame(&mut peer)?;
-        assert_eq!((kind, value.as_str()), (HOME_APPEARANCE, "classic-orb"));
+        assert_eq!((kind, value.as_str()), (HOME_APPEARANCE, expected));
     }
     session.handle(&Frame(HOME_PLAYBACK, "replay".into()))?;
     assert!(log.lock().unwrap().is_empty());
@@ -2767,6 +2773,6 @@ fn conversation_appearance_persists_and_replay_respects_temporary_retention() ->
     assert_eq!(log.lock().unwrap().as_slice(), &[("zh-TW".into(), "這是暫存回答".into())]);
     assert!(!fs::read_to_string(dir.path().join("desktop.json"))?.contains("這是暫存回答"));
     drop(session);
-    assert_eq!(Store::open(dir.path())?.desktop.conversation_appearance, ConversationAppearance::ClassicOrb);
+    assert_eq!(Store::open(dir.path())?.desktop.conversation_appearance, ConversationAppearance::LargeText);
     Ok(())
 }

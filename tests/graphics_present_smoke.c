@@ -32,7 +32,7 @@ static int test_affinity(pid_t pid, size_t size, cpu_set_t *set);
 enum { W = 960, H = 600 };
 static uint32_t source[W * H], result[W * H];
 static bool gpu_online = true, tile_service = true;
-static bool filter_service;
+static bool filter_service, ribbon_service;
 static enum DisplayColorFilter filter_mode;
 static unsigned shown_bar = LINUX_STATUS_HEIGHT;
 static bool batch_service;
@@ -117,6 +117,7 @@ enum GraphicsState graphics_state(void) { return gpu_online ? GFX_STATE_VULKAN :
 enum GraphicsDeviceKind graphics_device_kind(void) { return gpu_online ? GFX_DEVICE_VIRTUAL : GFX_DEVICE_UNKNOWN; }
 bool graphics_supports_tiles(void) { return tile_service; }
 bool graphics_supports_color_filters(void) { return filter_service; }
+bool graphics_supports_voice_ribbon(void) { return ribbon_service; }
 enum DisplayColorFilter display_color_mode(void) { return filter_mode; }
 
 static uint32_t expect_color(unsigned x,unsigned y,bool gpu,enum DisplayColorFilter filter) {
@@ -306,6 +307,12 @@ static void large_panel(bool contiguous) {
 }
 int main(int argc, char **argv) {
   assert(argc == 3 || (argc == 4 && !strcmp(argv[3], "startup")));
+  assert(linux_orb_available(false) && !linux_orb_available(true));
+  ribbon_service=true;
+  assert(linux_orb_available(true));
+  gpu_online=false;
+  assert(!linux_orb_available(true));
+  gpu_online=true;
   var.bits_per_pixel = (unsigned)atoi(argv[1]);
   angle = atoi(argv[2]);
   assert((angle == 0 || angle == 90) &&

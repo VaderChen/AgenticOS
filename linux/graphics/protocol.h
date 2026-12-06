@@ -18,6 +18,7 @@ struct PixelFormat {
 };
 /* 光球使用邏輯座標，在最終面板的實體畫素中心取樣。 */
 #define GFX_ORB_PIXEL 0xfd070c19u
+enum { ORB_LEVEL_MASK = 0xff, ORB_RIBBON = 0x100 };
 struct OrbSpec {
   uint32_t cx, cy, span, tick, level, left, middle, right;
 };
@@ -67,7 +68,7 @@ struct GraphicsReply {
 enum {
   GFX_CAPABILITIES_BYTE = 255, GFX_CAP_UI_BATCH = 1, GFX_CAP_DEVICE_KIND = 2,
   GFX_DEVICE_KIND_SHIFT = 2, GFX_DEVICE_KIND_MASK = 7, GFX_CAP_EDGE_PATCHES = 32,
-  GFX_CAP_COLOR_FILTERS = 64
+  GFX_CAP_COLOR_FILTERS = 64, GFX_CAP_VOICE_RIBBON = 128
 };
 enum GraphicsDeviceKind {
   GFX_DEVICE_UNKNOWN, GFX_DEVICE_INTEGRATED, GFX_DEVICE_DISCRETE, GFX_DEVICE_VIRTUAL, GFX_DEVICE_CPU,

@@ -27,7 +27,7 @@ static int tmpfs_transfer = -1;
 static uint64_t transfer_deadline;
 static char name[256];
 static enum GraphicsDeviceKind device_kind;
-static bool supports_tiles, supports_batch, supports_edges, supports_color_filters;
+static bool supports_tiles, supports_batch, supports_edges, supports_color_filters, supports_voice_ribbon;
 /* 板級啟動器由安裝流程依硬體選取並驗證。 */
 static const char *const workers[] = {"/opt/agenticos/graphics/board-vulkan",
                                     "/opt/agenticos/graphics/vulkan-gnu",
@@ -173,6 +173,7 @@ static void close_service(void) {
   name[0] = 0;
   device_kind = GFX_DEVICE_UNKNOWN;
   supports_tiles = supports_batch = supports_edges = supports_color_filters = false;
+  supports_voice_ribbon = false;
   transfer_used = false;
   transfer_deadline = 0;
   retained = recent = keep = (struct ByteRange){0};
@@ -194,6 +195,7 @@ enum GraphicsState graphics_state(void) {
 enum GraphicsDeviceKind graphics_device_kind(void) { return device_kind; }
 bool graphics_supports_tiles(void) { return connection >= 0 && supports_tiles; }
 bool graphics_supports_color_filters(void) { return connection >= 0 && supports_color_filters; }
+bool graphics_supports_voice_ribbon(void) { return connection >= 0 && supports_voice_ribbon; }
 static void launch(char *const args[], int socket, int memory) {
   if (prctl(PR_SET_PDEATHSIG, SIGTERM) || getppid() == 1)
     _exit(2);
@@ -239,6 +241,7 @@ static bool accept_worker(const struct GraphicsReply *reply) {
   supports_batch = supports_tiles && (caps & GFX_CAP_UI_BATCH);
   supports_edges = supports_tiles && (caps & GFX_CAP_EDGE_PATCHES);
   supports_color_filters = (caps & GFX_CAP_COLOR_FILTERS) != 0;
+  supports_voice_ribbon = supports_tiles && (caps & GFX_CAP_VOICE_RIBBON);
   unsigned kind = (caps >> GFX_DEVICE_KIND_SHIFT) & GFX_DEVICE_KIND_MASK;
   device_kind = supports_tiles && (caps & GFX_CAP_DEVICE_KIND) && kind <= GFX_DEVICE_CPU ?
                 (enum GraphicsDeviceKind)kind : GFX_DEVICE_UNKNOWN;

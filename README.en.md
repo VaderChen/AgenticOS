@@ -41,7 +41,7 @@ To run the Agent locally, skip online provider setup during installation and cho
 
 | Task | Where to start |
 | --- | --- |
-| Ask a question by voice | In conversation mode, tap the microphone at the bottom. Large text is the default appearance. Use the gear to change it. It is off at startup. Temporary conversations are kept for 30 minutes and do not appear in desktop conversation history. |
+| Ask a question by voice | In conversation mode, tap the microphone in the lower-right corner. Light ribbon is the default appearance. Use the gear to change it. The microphone is off at startup. Temporary conversations are kept for 30 minutes and do not appear in desktop conversation history. |
 | Resume your work | Choose Desktop mode in the top-left system menu to open conversation history, read Markdown and mathematical formulas, or open another window. |
 | Check the device | Select the network icon for Wi-Fi and Ethernet details. Open Activity monitor in the system menu to inspect CPU, memory and I/O activity by PID. |
 | Copy or paste text | Right-click a system text field or use Ctrl+C and Ctrl+V. Toggle the on-screen keyboard from the status bar. In VirtualBox, enable Shared Clipboard in the Devices menu. |

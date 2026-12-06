@@ -23,7 +23,7 @@ void linux_draw_volume_feedback(int width);
 unsigned desktop_animation_wait(uint64_t now, unsigned idle_ms);
 uint64_t linux_retention_ms(void);
 uint32_t linux_orb_seed(uint32_t fallback);
-bool linux_orb_available(void);
+bool linux_orb_available(bool ribbon);
 struct OrbSpec;
 void linux_orb_frame(struct OrbSpec *out);
 void linux_blit_rgb(int x,int y,int w,int h,const uint32_t *pixels,unsigned sw,unsigned sh);

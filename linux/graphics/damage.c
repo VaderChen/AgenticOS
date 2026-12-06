@@ -79,11 +79,13 @@ struct Region graphics_project(const struct FrameSpec *f, unsigned x, unsigned y
 }
 struct Region graphics_orb_damage(struct DamageHistory *d, const struct FrameSpec *f) {
   const struct OrbSpec *orb=&f->orb;
-  unsigned level=orb->level>d->orb.level?orb->level:d->orb.level;
+  unsigned level=orb->level & ORB_LEVEL_MASK, previous=d->orb.level & ORB_LEVEL_MASK;
+  if (previous>level) level=previous;
   d->orb=*orb;
   /* 霧帶中心的最大偏移與淡出寬度。縮小時也要涵蓋上一幀。 */
   unsigned ry=72+(level*2+6)/7;
   if(ry>92)ry=92;
+  if (orb->level & ORB_RIBBON) ry=64;
   unsigned dx=(orb->span*236+239)/240+1, dy=(orb->span*ry+239)/240+1;
   unsigned x=orb->cx>dx?orb->cx-dx:0, y=orb->cy>dy?orb->cy-dy:0;
   unsigned r=orb->cx+dx+1, b=orb->cy+dy+1;
@@ -171,7 +173,7 @@ static bool pixel_changed(uint32_t pixel, uint32_t old, bool orb_row, struct Spa
 }
 
 static bool orb_covers_row(const struct OrbSpec *orb, unsigned y) {
-  unsigned radius = orb->span * 92 / 240 + 1;
+  unsigned radius = orb->span * (orb->level & ORB_RIBBON ? 64 : 92) / 240 + 1;
   return orb->span && y + radius >= orb->cy && y <= orb->cy + radius;
 }
 struct Region graphics_bounds(struct Region a, struct Region b) {

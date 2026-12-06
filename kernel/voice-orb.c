@@ -9,6 +9,12 @@ static int wave(int phase) {
   int v = (x * (2048 - x) + 8192) >> 14;
   return p < 2048 ? v : -v;
 }
+static int ribbon_wave(int phase) {
+  unsigned p = (unsigned)phase & 4095;
+  int x = (int)(p & 2047);
+  int v = (x * (2048 - x) + 512) >> 10;
+  return p < 2048 ? v : -v;
+}
 static int root(unsigned n) {
   unsigned r = 0, bit = 1u << 16;
   while (bit > n)
@@ -81,16 +87,31 @@ struct VoicePalette voice_palette(uint64_t elapsed_ms, uint32_t seed) {
       left, blend(blend(left, right, 128), accent, mix(a.third, b.third, t)),
       right};
 }
-void voice_orb(uint32_t *dst, int stride, int cx, int cy, int span,
-               uint64_t elapsed_ms, unsigned level, uint32_t seed, bool rgb) {
+static unsigned ribbon_light(int y, int center, int fold, int width, int fade,
+                             unsigned tint, struct VoicePalette colors) {
+  enum { UNIT = 16 };
+  struct Light p = {7, 12, 25};
+  int distance = y * UNIT - center;
+  int gain = fade * limit((92 - absolute(y)) * 10, 255) / 255;
+  glow(&p, haze(distance, 52 * UNIT) * gain / 410, tint);
+  glow(&p, haze(distance - fold, width) * gain / 295, tint);
+  glow(&p, haze(distance - fold + width / 4, 4 * UNIT) * gain / 220, blend(tint, 0xffffff, 72));
+  glow(&p, haze(distance + fold, width + 8 * UNIT) * gain / 490, blend(tint, colors.left, 80));
+  glow(&p, haze(distance + fold + width / 3, 5 * UNIT) * gain / 445, blend(tint, colors.right, 90));
+  return (unsigned)limit(p.r, 255) << 16 | (unsigned)limit(p.g, 255) << 8 |
+         (unsigned)limit(p.b, 255);
+}
+void voice_glow(uint32_t *dst, int stride, int cx, int cy, int span,
+                uint64_t elapsed_ms, unsigned level, uint32_t seed, bool rgb, bool is_ribbon) {
   struct VoicePalette colors = voice_palette(elapsed_ms, seed);
   unsigned ice = blend(colors.left, 0xe7f4ff, 110);
   unsigned pearl = blend(colors.middle, 0xcee8f4, 125);
   unsigned rim_color = blend(colors.right, 0xffffff, 60);
   int t = (int)(elapsed_ms % 28160) * 16 / 55, loud = (int)level;
   int radius = 34 + loud / 12;
-  int half_height = span * 92 / 240;
   enum { RX = 240, RY = 92 };
+  int vertical = is_ribbon ? VOICE_RIBBON_HEIGHT : RY;
+  int half_height = span * vertical / RX;
   static uint32_t field[2 * RY + 1][2 * RX + 1];
   for (int x = -RX; x <= RX; x++) {
     int ax = absolute(x);
@@ -108,6 +129,15 @@ void voice_orb(uint32_t *dst, int stride, int cx, int cy, int span,
     int pos = limit((x + 210) * 510 / 420 + wave(t + x*4) / 2, 510);
     unsigned tint = pos < 255 ? blend(colors.left, colors.middle, pos)
                               : blend(colors.middle, colors.right, pos - 255);
+    if (is_ribbon) {
+      center = ribbon_wave(x*14 + t) * (22 + loud / 5) / 64 +
+               ribbon_wave(x*23 - t / 2 + 880) / 8;
+      fold = ribbon_wave(x*16 - t + 1230) * (12 + loud / 8) / 64;
+      int fine_width = 192 + (1024 + ribbon_wave(x*16 + t)) / 10 + loud * 16 / 10;
+      for (int y = -RY; y <= RY; y++)
+        field[y + RY][x + RX] = ribbon_light(y,center,fold,fine_width,fade,tint,colors);
+      continue;
+    }
     int ember = haze(x + 55 - wave(t) / 3, 38),
         aurora = haze(x - 113 + wave(t + 30*16) / 3, 69);
     int tilt = x / 11;
@@ -164,7 +194,7 @@ void voice_orb(uint32_t *dst, int stride, int cx, int cy, int span,
   }
   /* 無 Vulkan 時以次畫素覆蓋率和平滑取樣消除整數放大的階梯。 */
   for (int j = -half_height; j <= half_height; j++) {
-    int fy = RY * 256 + j * RX * 256 / span, y = fy / 256,
+    int fy = RY * 256 + (int)((int64_t)j * (RX * RY * 256) / (span * vertical)), y = fy / 256,
         y1 = y < 2 * RY ? y + 1 : y;
     for (int i = -span; i <= span; i++) {
       int fx = RX * 256 + i * RX * 256 / span, x = fx / 256,
