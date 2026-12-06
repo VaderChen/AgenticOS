@@ -504,6 +504,7 @@ files_mount	Mount Volume	掛載磁碟區	ボリュームをマウント	볼륨 �
 files_mount_prompt	Mount this volume and open it in Files?	要掛載並在檔案管理員開啟此磁碟區嗎？	このボリュームをマウントしてファイルで開きますか？	이 볼륨을 마운트하고 파일에서 열겠습니까?
 files_mounting	Mounting volume…	正在掛載磁碟區…	ボリュームをマウント中…	볼륨 마운트 중…
 files_image_pasted	Clipboard image saved as PNG.	已將剪貼簿圖片儲存為 PNG。	クリップボード画像を PNG として保存しました。	클립보드 이미지를 PNG로 저장했습니다.
+files_invalid_image	Could not read the clipboard image.	無法讀取剪貼簿圖片。	クリップボード画像を読み取れませんでした。	클립보드 이미지를 읽을 수 없습니다.
 files_mount_unsupported	This volume or its filesystem driver is unavailable.	此磁碟區或其檔案系統目前無法使用。	このボリュームまたはファイルシステムのドライバーを利用できません。	이 볼륨 또는 파일 시스템 드라이버를 사용할 수 없습니다.
 files_unmount	Unmount Volume	卸載磁碟區	ボリュームを取り外す	볼륨 마운트 해제
 files_unmount_prompt	Close files on this volume before unmounting.	卸載前請先關閉此磁碟區上的檔案。	このボリューム上のファイルを閉じてから取り外してください。	마운트를 해제하기 전에 이 볼륨의 파일을 닫으세요.

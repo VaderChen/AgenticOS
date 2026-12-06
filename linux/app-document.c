@@ -22,7 +22,7 @@
 #include <unistd.h>
 
 enum Operation { IDLE, PICK_OPEN, PICK_COPY, READ_TEXT, WRITE_TEXT, COPY_TEXT, MARKDOWN,
-                 PICK_IMAGE, PICK_IMAGE_SAVE, READ_IMAGE, SAVE_IMAGE, MAIL };
+                 PICK_IMAGE, PICK_IMAGE_SAVE, READ_IMAGE, SAVE_IMAGE, IMPORT_BITMAP, EXPORT_BITMAP, MAIL };
 static struct {
   char path[PATH_MAX], target[PATH_MAX], name[768], version[160], format;
   char *input, *output;
@@ -30,6 +30,7 @@ static struct {
   int fd;
   pid_t worker, retiring;
   uint64_t deadline;
+  uint64_t clipboard_revision;
   unsigned request;
   enum Operation operation;
   bool eof;
@@ -38,6 +39,7 @@ static struct { char *data; size_t size, used; } image_input;
 static char mail_phrase[513];
 
 static void clear_image_input(void) {
+  if (image_input.data) explicit_bzero(image_input.data,image_input.used);
   free(image_input.data);
   image_input.data = NULL;
   image_input.size = image_input.used = 0;
@@ -100,6 +102,12 @@ static void begin(enum Operation operation) {
     args[4] = operation == SAVE_IMAGE ? length : NULL;
     args[5] = NULL;
     break;
+  case IMPORT_BITMAP: case EXPORT_BITMAP:
+    args[1] = "--paint-file";
+    args[2] = operation == IMPORT_BITMAP ? "from-bitmap" : "to-bitmap";
+    args[3] = length;
+    args[4] = NULL;
+    break;
   case MAIL:
     args[1] = "--mail-ui";
     args[2] = NULL;
@@ -109,13 +117,14 @@ static void begin(enum Operation operation) {
   doc.operation = operation;
   doc.eof = false;
   if (operation == MAIL) doc.deadline = hal.millis()+45000;
+  const char *failure = operation == EXPORT_BITMAP ? "OK" : "E\tio";
   doc.worker = desktop_start_helper("/opt/agenticos/agenticos",args,&doc.fd,false);
-  if (doc.worker <= 0) reply("E\tio");
+  if (doc.worker <= 0) reply(failure);
   else if (fcntl(doc.fd,F_SETFL,O_NONBLOCK) < 0) {
     kill(doc.worker,SIGTERM);
     doc.retiring = doc.worker;
     doc.worker = 0;
-    reply("E\tio");
+    reply(failure);
   } else if (!doc.length) shutdown(doc.fd,SHUT_WR);
 }
 static void chosen(const char *path,void *unused) {
@@ -235,6 +244,12 @@ void app_document_image_request(unsigned id,const char *request) {
   doc.request = id;
   if (!strcmp(request,"image-paste")) {
     clear_image_input();
+    if (clipboard_host_has_image()) {
+      doc.input = clipboard_read_host_image(&doc.length);
+      if (doc.input) begin(IMPORT_BITMAP);
+      else reply("E\tinvalid_image");
+      return;
+    }
     const char *encoded = clipboard_image(NULL);
     if (encoded) {
       char *message = NULL;
@@ -257,6 +272,15 @@ void app_document_image_request(unsigned id,const char *request) {
     bool copied = clipboard_take_image(image_input.data,image_input.used);
     if (copied) image_input.data = NULL;
     clear_image_input();
+    if (copied && clipboard_guest_available()) {
+      const char *encoded = clipboard_image(&doc.length);
+      doc.input = strdup(encoded);
+      if (doc.input) {
+        doc.clipboard_revision = clipboard_files.revision;
+        begin(EXPORT_BITMAP);
+        return;
+      }
+    }
     reply(copied ? "OK" : "E\tinvalid_image");
   } else if (!strcmp(request,"image-open")) {
     clear_image_input();
@@ -318,7 +342,8 @@ static bool valid_version(const char *value) {
          value[strspn(value,"0123456789abcdef:")] == 0;
 }
 static void result(void) {
-  if (doc.operation == READ_IMAGE || doc.operation == SAVE_IMAGE || doc.operation == MAIL) {
+  if (doc.operation == READ_IMAGE || doc.operation == SAVE_IMAGE ||
+      doc.operation == IMPORT_BITMAP || doc.operation == MAIL) {
     if (doc.operation == MAIL && strstr(doc.output,"\"code\":\"locked\""))
       explicit_bzero(mail_phrase,sizeof mail_phrase);
     reply(doc.output);
@@ -382,7 +407,11 @@ static void receive(void) {
   }
 }
 void app_document_poll(void) {
-  if (screen_guard_active() || power_waiting()) explicit_bzero(mail_phrase,sizeof mail_phrase);
+  bool guarded = screen_guard_active() || power_waiting();
+  if (guarded) {
+    explicit_bzero(mail_phrase,sizeof mail_phrase);
+    clear_image_input();
+  }
   if (doc.retiring > 0) {
     pid_t waited = waitpid(doc.retiring,NULL,WNOHANG);
     if (waited > 0 || (waited < 0 && errno == ECHILD)) doc.retiring = 0;
@@ -393,7 +422,9 @@ void app_document_poll(void) {
     return;
   }
   if (doc.worker <= 0) return;
-  if (doc.operation == MAIL && (!*mail_phrase || hal.millis() >= doc.deadline)) {
+  if ((doc.operation == MAIL && (!*mail_phrase || hal.millis() >= doc.deadline)) ||
+      (guarded && (doc.operation == READ_IMAGE || doc.operation == IMPORT_BITMAP ||
+                   doc.operation == EXPORT_BITMAP))) {
     kill(doc.worker,SIGTERM);
     doc.retiring = doc.worker;
     doc.worker = 0;
@@ -413,8 +444,13 @@ void app_document_poll(void) {
   pid_t waited = waitpid(doc.worker,&status,WNOHANG);
   if (!waited || (waited < 0 && errno == EINTR)) return;
   doc.worker = 0;
-  if (waited > 0 && WIFEXITED(status) && !WEXITSTATUS(status) && doc.eof &&
-      doc.received && !memchr(doc.output,0,doc.received)) {
+  bool completed = waited > 0 && WIFEXITED(status) && !WEXITSTATUS(status) && doc.eof;
+  if (doc.operation == EXPORT_BITMAP) {
+    if (completed && doc.received > 40 && !memcmp(doc.output,"\x28\0\0\0",4) &&
+        clipboard_offer_bitmap(doc.output,doc.received,doc.clipboard_revision))
+      doc.output = NULL;
+    reply("OK");
+  } else if (completed && doc.received && !memchr(doc.output,0,doc.received)) {
     doc.output[doc.received] = 0;
     result();
   } else reply("E\tio");

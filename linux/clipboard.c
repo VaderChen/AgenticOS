@@ -9,19 +9,23 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 
-/* VirtualBox 共用剪貼簿 HGCM 協定。只交換純文字。 */
+/* VirtualBox 共用剪貼簿 HGCM 協定。 */
 enum {
-  HOST_READ = 2, HOST_FORMATS = 3, FORMAT_TEXT = 1,
-  REPORT_FORMATS = 2, READ_TEXT = 3, WRITE_TEXT = 4, PEEK = 8, GET = 10
+  HOST_READ = 2, HOST_FORMATS = 3, FORMAT_TEXT = 1, FORMAT_BITMAP = 2,
+  REPORT_FORMATS = 2, READ_DATA = 3, WRITE_DATA = 4, PEEK = 8, GET = 10,
+  BITMAP_LIMIT = 32*1024*1024
 };
 typedef struct vmmdev_hgcm_function_parameter64 Param;
 static char *local;
 struct ClipboardFiles clipboard_files;
 static char *image;
 static size_t image_bytes;
+static void *bitmap;
+static size_t bitmap_bytes;
 static int guest = -1;
 static uint32_t client;
-static bool host_text, guest_offer, recalled;
+static unsigned host_formats, guest_formats;
+static bool recalled;
 static char *history[CLIPBOARD_HISTORY_LIMIT];
 static size_t history_count;
 static uint64_t history_revision;
@@ -118,6 +122,9 @@ static bool connect_guest(void) {
   guest = -1;
   return false;
 }
+bool clipboard_guest_available(void) {
+  return guest >= 0 || access("/dev/vboxuser",F_OK) == 0;
+}
 static size_t convert(char *dest, size_t capacity, const void *src, size_t length,
                       const char *to, const char *from) {
   iconv_t cd = iconv_open(to, from);
@@ -128,10 +135,15 @@ static size_t convert(char *dest, size_t capacity, const void *src, size_t lengt
   iconv_close(cd);
   return result == (size_t)-1 ? 0 : capacity - left;
 }
-static void serve_text(unsigned format) {
-  if (format != FORMAT_TEXT || !guest_offer || !local) {
+static void serve_data(unsigned format) {
+  if (format == FORMAT_BITMAP && (guest_formats & FORMAT_BITMAP) && bitmap) {
+    Param args[] = {number(format), buffer(bitmap, bitmap_bytes, false)};
+    call(WRITE_DATA,args,2);
+    return;
+  }
+  if (format != FORMAT_TEXT || !(guest_formats & FORMAT_TEXT) || !local) {
     Param args[] = {number(format), buffer(NULL, 0, false)};
-    call(WRITE_TEXT, args, 2);
+    call(WRITE_DATA, args, 2);
     return;
   }
   char lines[CLIPBOARD_CAPACITY * 2];
@@ -144,7 +156,7 @@ static void serve_text(unsigned format) {
   char wide[CLIPBOARD_CAPACITY * 4];
   size_t bytes = convert(wide, sizeof wide, lines, used, "UTF-16LE", "UTF-8");
   Param args[] = {number(format), buffer(bytes ? wide : NULL, bytes, false)};
-  call(WRITE_TEXT, args, 2);
+  call(WRITE_DATA, args, 2);
   explicit_bzero(lines, used);
   explicit_bzero(wide, bytes);
 }
@@ -157,20 +169,20 @@ static void poll_guest(void) {
     if (count != 2) {
       close(guest);
       guest = -1;
-      host_text = guest_offer = false;
+      host_formats = guest_formats = 0;
       break;
     }
     Param data[] = {number(message), number(0)};
     if (call(GET, data, 2) < 0) break;
     if (message == HOST_FORMATS) {
-      host_text = (data[1].u.value32 & FORMAT_TEXT) != 0;
+      host_formats = data[1].u.value32 & (FORMAT_TEXT | FORMAT_BITMAP);
       recalled = false;
     }
-    if (message == HOST_READ) serve_text(data[1].u.value32);
+    if (message == HOST_READ) serve_data(data[1].u.value32);
   }
 }
 void clipboard_poll(void) {
-  if (guest_offer || (guest >= 0 && (image || *clipboard_files.path))) poll_guest();
+  if (guest_formats || (guest >= 0 && (image || *clipboard_files.path))) poll_guest();
 }
 void clipboard_clear_files(void) {
   uint64_t revision = clipboard_files.revision+1;
@@ -187,18 +199,28 @@ static void clear_image(void) {
   }
   image = NULL;
   image_bytes = 0;
+  if (bitmap) {
+    explicit_bzero(bitmap,bitmap_bytes);
+    free(bitmap);
+  }
+  bitmap = NULL;
+  bitmap_bytes = 0;
 }
-static void clear_text(void) {
-  if (guest >= 0 && guest_offer) {
+static void withdraw(void) {
+  if (guest >= 0 && guest_formats && !host_formats) {
     Param empty = number(0);
     call(REPORT_FORMATS,&empty,1);
   }
+  host_formats = guest_formats = 0;
+}
+static void clear_text(void) {
+  withdraw();
   if (local) {
     explicit_bzero(local,CLIPBOARD_CAPACITY);
     free(local);
     local = NULL;
   }
-  host_text = guest_offer = recalled = false;
+  recalled = false;
 }
 void clipboard_begin_files(void) {
   clear_text();
@@ -210,6 +232,7 @@ bool clipboard_take_image(char *encoded,size_t bytes) {
       strncmp(encoded,"iVBORw0KGgo",11) || strlen(encoded) != bytes) return false;
   size_t body = strspn(encoded,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/");
   if (bytes-body > 2 || strspn(encoded+body,"=") != bytes-body) return false;
+  if (clipboard_guest_available() && connect_guest()) poll_guest();
   clear_text();
   clear_image();
   clipboard_clear_files();
@@ -221,11 +244,47 @@ const char *clipboard_image(size_t *bytes) {
   if (bytes) *bytes = image_bytes;
   return image;
 }
+bool clipboard_host_has_image(void) {
+  if (!clipboard_guest_available() || !connect_guest()) return false;
+  poll_guest();
+  return (host_formats & FORMAT_BITMAP) != 0;
+}
+void *clipboard_read_host_image(size_t *bytes) {
+  *bytes = 0;
+  if (!clipboard_host_has_image()) return NULL;
+  char header[40];
+  Param args[] = {number(FORMAT_BITMAP), buffer(header,sizeof header,true), number(0)};
+  if (call(READ_DATA,args,3) < 0) return NULL;
+  size_t length = args[2].u.value32;
+  if (length <= sizeof header || length > BITMAP_LIMIT) return NULL;
+  void *data = malloc(length);
+  if (!data) return NULL;
+  args[1] = buffer(data,length,true);
+  args[2] = number(0);
+  if (call(READ_DATA,args,3) < 0 || args[2].u.value32 != length) {
+    explicit_bzero(data,length);
+    free(data);
+    return NULL;
+  }
+  *bytes = length;
+  return data;
+}
+bool clipboard_offer_bitmap(void *data,size_t bytes,uint64_t revision) {
+  if (!data || bytes < 40 || bytes > BITMAP_LIMIT || bitmap || !image ||
+      revision != clipboard_files.revision || !connect_guest()) return false;
+  poll_guest();
+  if (guest < 0 || host_formats) return false;
+  Param format = number(FORMAT_BITMAP);
+  if (call(REPORT_FORMATS,&format,1) < 0) return false;
+  guest_formats = FORMAT_BITMAP;
+  bitmap = data;
+  bitmap_bytes = bytes;
+  return true;
+}
 bool clipboard_has_text(void) {
-  if (image || *clipboard_files.path) return host_text;
+  if (image || *clipboard_files.path) return (host_formats & FORMAT_TEXT) != 0;
   /* 主機是否有文字由 VirtualBox 當下的分享模式及剪貼簿決定。 */
-  return local || host_text || guest >= 0 ||
-         access("/dev/vboxuser", F_OK) == 0;
+  return local || (host_formats & FORMAT_TEXT) || clipboard_guest_available();
 }
 void clipboard_copy(const char *text) {
   if (!text || !*text) return;
@@ -240,9 +299,9 @@ void clipboard_copy(const char *text) {
   if (!*local || !connect_guest()) return;
   poll_guest();
   if (guest < 0) return;
-  host_text = false;
+  host_formats = 0;
   Param format = number(FORMAT_TEXT);
-  guest_offer = call(REPORT_FORMATS, &format, 1) >= 0;
+  guest_formats = call(REPORT_FORMATS, &format, 1) >= 0 ? FORMAT_TEXT : 0;
 }
 bool clipboard_history_restore(size_t index) {
   const char *text = clipboard_history_text(index);
@@ -254,7 +313,7 @@ bool clipboard_history_restore(size_t index) {
 static bool paste_host(char text[CLIPBOARD_CAPACITY]) {
   char wide[CLIPBOARD_CAPACITY * 2];
   Param args[] = {number(FORMAT_TEXT), buffer(wide, sizeof wide, true), number(0)};
-  if (call(READ_TEXT, args, 3) < 0) return false;
+  if (call(READ_DATA, args, 3) < 0) return false;
   size_t bytes = args[2].u.value32;
   if (bytes < 2 || bytes > sizeof wide || bytes % 2) return false;
   size_t n = convert(text, CLIPBOARD_CAPACITY - 1, wide, bytes, "UTF-8", "UTF-16LE");
@@ -267,7 +326,8 @@ bool clipboard_paste(char text[CLIPBOARD_CAPACITY]) {
   bool first = guest < 0;
   if (connect_guest()) {
     poll_guest();
-    bool new_text = media ? host_text : first || host_text || !guest_offer || !local;
+    bool host_text = (host_formats & FORMAT_TEXT) != 0;
+    bool new_text = media ? host_text : first || host_text || !guest_formats || !local;
     if (guest >= 0 && !recalled && new_text && paste_host(text)) {
       if (media) {
         clear_image();

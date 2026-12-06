@@ -1219,6 +1219,7 @@ static unsigned error_message(const char *code) {
     {"cross_device", T_files_cross_device},
     {"cancelled", T_files_transfer_cancelled},
     {"preview_limits", T_files_preview_limits},
+    {"invalid_image", T_files_invalid_image},
     {"match_gone", T_files_search_match_gone},
     {"app_manifest_limit", T_app_review_limit}, {"app_manifest_invalid", T_app_error},
     {"app_manifest_changed", T_app_review_changed},
@@ -3911,7 +3912,7 @@ void files_folder_menu(struct FolderMenu *menu) {
 }
 
 static bool clipboard_ready(void) {
-  if (clipboard_image(NULL)) return true;
+  if (clipboard_image(NULL) || clipboard_host_has_image()) return true;
   if (!*clipboard_files.path) return false;
   if (!clipboard_files.cut) return true;
   for (int i = 0; i < tab_count; ++i)
@@ -3925,7 +3926,7 @@ static bool clipboard_ready(void) {
 
 static bool folder_can_paste(void) {
   if (files->child > 0 || !clipboard_ready()) return false;
-  if (clipboard_image(NULL)) return true;
+  if (clipboard_image(NULL) || clipboard_host_has_image()) return true;
   if (clipboard_files.group.count) return true;
   const char *source = clipboard_files.path, *target = workspace.menu_path;
   size_t length = strlen(source);
@@ -4021,12 +4022,12 @@ static void start_batch(enum Request request, const char *directory, const char 
   free(destination);
 }
 
-static void paste_picture(const char *target,const char *encoded,size_t length) {
+static void paste_picture(const char *target,const void *image,size_t length,bool bitmap) {
   int input = memfd_create("agenticos-clipboard-image",MFD_CLOEXEC);
   if (input < 0) { notify(T_files_io); return; }
   size_t sent = 0;
   while (sent < length) {
-    ssize_t count = write(input,encoded+sent,length-sent);
+    ssize_t count = write(input,(const char *)image+sent,length-sent);
     if (count > 0) sent += (size_t)count;
     else if (count < 0 && errno == EINTR) continue;
     else break;
@@ -4035,7 +4036,7 @@ static void paste_picture(const char *target,const char *encoded,size_t length) 
     snprintf(files->selected_path,sizeof files->selected_path,"%s",target);
     char amount[24];
     snprintf(amount,sizeof amount,"%zu",length);
-    char *args[] = {"agenticos","--paint-file","paste",files->selected_path,amount,NULL};
+    char *args[] = {"agenticos","--paint-file",bitmap ? "paste-bitmap" : "paste",files->selected_path,amount,NULL};
     files->child = desktop_start_file_input("/opt/agenticos/agenticos",args,input,&files->stream);
     begin_request(PASTE_IMAGE);
   } else notify(T_files_io);
@@ -4044,8 +4045,18 @@ static void paste_picture(const char *target,const char *encoded,size_t length) 
 
 static void paste_into(const char *target) {
   size_t length;
+  if (clipboard_host_has_image()) {
+    void *bitmap = clipboard_read_host_image(&length);
+    if (bitmap) {
+      paste_picture(target,bitmap,length,true);
+      explicit_bzero(bitmap,length);
+      free(bitmap);
+    } else notify(T_files_invalid_image);
+    return;
+  }
   const char *encoded = clipboard_image(&length);
-  if (encoded) { paste_picture(target,encoded,length); return; }
+  if (encoded) { paste_picture(target,encoded,length,false); return; }
+  if (!*clipboard_files.path) return;
   files->transfer_revision = clipboard_files.revision;
   if (clipboard_files.group.count)
     start_batch(clipboard_files.cut ? BATCH_MOVE : BATCH_COPY,clipboard_files.path,target,&clipboard_files.group);
@@ -4126,6 +4137,9 @@ bool files_can_transfer(enum FileAction action) {
   if (files->view == PROPERTIES && files->info->comparison.open) return false;
   if (action == FILE_RESTORE) return can_restore();
   if (files->view == PROPERTIES && files->info->checksum_open) return action == FILE_COPY && checksum_ready();
+  if (files->view == SEARCH_RESULTS && (action == FILE_COPY || action == FILE_CUT))
+    return one_selected() && files->selection < files->match_count &&
+           (files->child <= 0 || files->request == SEARCH_FILES);
   if (action == FILE_NEW_FILE) return files->view == BROWSER && files->child <= 0 && *files->dir;
   if (action == FILE_SELECT_ALL)
     return files->child <= 0 && files->total &&
@@ -4176,6 +4190,11 @@ void files_transfer(enum FileAction action) {
   if (!files_can_transfer(action)) return;
   if (files->view == IMAGE) {
     prepare_transfer(files->preview_path,files->preview_label,false);
+    return;
+  }
+  if (files->view == SEARCH_RESULTS && (action == FILE_COPY || action == FILE_CUT)) {
+    const struct Found *item = &files->matches[files->selection];
+    prepare_transfer(item->path,item->name,action == FILE_CUT);
     return;
   }
   if (files->view == HEX_PREVIEW) {

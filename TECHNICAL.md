@@ -511,9 +511,9 @@ TB-X705F 在第一個 DNS 無回應的 Wi-Fi 上完成了觸控測試。正式�
 
 一般欄位的插入游標每次閃爍最多改寫 44 個邏輯像素。游標出現在新位置時立即點亮，超出視窗內容範圍時保留可見部分。局部更新會合併滑鼠、插入游標與等待動畫的區域，並沿用既有的 Vulkan 或軟體輸出。被上層視窗完全覆蓋的區域會停止更新。游標跨越圖層索引或抗鋸齒輪廓時沿用完整繪製。
 
-剪貼文字保留在桌面程序記憶體，鎖定螢幕時清除。VirtualBox 以 Linux 的 `vboxguest` 驅動和純文字剪貼簿服務交換 UTF-8 文字，可從 VirtualBox 的「裝置 → 共用剪貼簿」設定方向。x64 使用核心套件內的驅動，ARM64 附上與隨附 Linux 核心 ABI 相符的模組。[Oracle VirtualBox 共用剪貼簿](https://docs.oracle.com/en/virtualization/virtualbox/7.2/user/guestadditions.html)
+VirtualBox 透過 Linux 的 `vboxguest` 驅動交換 UTF-8 文字及點陣圖片。可從 VirtualBox 的「裝置 → 共用剪貼簿」設定方向。從宿主機複製圖片後，可在檔案管理員貼上並儲存為 PNG，也可貼到小畫家。從小畫家複製畫布時，也會提供點陣圖片給宿主機。宿主機傳入的點陣資料上限為 32 MiB。x64 使用核心套件內的驅動，ARM64 附上與隨附 Linux 核心 ABI 相符的模組。[Oracle VirtualBox 共用剪貼簿](https://docs.oracle.com/en/virtualization/virtualbox/7.2/user/guestadditions.html)
 
-檔案管理員與小畫家共用 AgenticOS 桌面剪貼簿。在檔案管理員選取檔案或資料夾後按 Ctrl+C，可到其他分頁或視窗按 Ctrl+V 貼上。複製單張圖片檔後，可直接在小畫家貼到畫布。在小畫家複製畫布後，可貼到另一張畫布，或貼到檔案管理員另存 PNG。目的資料夾有同名檔案時，系統會自動加編號。剪貼簿以最近一次複製的文字、檔案或圖像為準，鎖定螢幕時清除。VirtualBox 與宿主機之間的同步範圍為純文字。
+檔案管理員與小畫家共用 AgenticOS 桌面剪貼簿。在檔案管理員選取檔案或資料夾後按 Ctrl+C，可到其他分頁或視窗按 Ctrl+V 貼上。搜尋結果也能使用 Ctrl+C、Ctrl+X 或右鍵選單。複製單張圖片檔後，可在小畫家貼到畫布。在小畫家複製畫布後，可貼到另一張畫布，或貼到檔案管理員另存 PNG。目的資料夾已有同名的剪貼簿圖片時，系統會自動加編號。鎖定螢幕時會清除 AgenticOS 工作階段內的剪貼簿。檔案與資料夾可在 AgenticOS 內複製或移動。
 
 從左上系統選單或螢幕鍵盤上方的記錄圖示開啟「剪貼簿記錄」，也可按 Ctrl+Super+V，或在桌面帳號執行 `agenticos --clipboard-history`。啟用後，記錄會保留本次桌面工作階段最近 20 筆不同的複製文字。輸入關鍵字可搜尋全部文字，點選結果或按 Enter 可重新複製整筆內容，再用 Ctrl+V 貼上。可以移除單筆、清除全部或關閉記錄。記錄儲存在記憶體，鎖定螢幕或結束桌面工作階段時會清除。VirtualBox 主機傳入的貼上文字沿用一般貼上流程。CLI 只開啟桌面視窗，剪貼簿記錄不透過 IPC 回傳。[macOS 剪貼簿記錄](https://support.apple.com/en-hk/guide/mac-help/mchl40d5b86b/mac) · [Windows 剪貼簿記錄](https://support.microsoft.com/en-us/windows/apps/using-the-clipboard)
 

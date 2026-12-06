@@ -3386,7 +3386,7 @@ static void verify_live_transfer(const char *home) {
 
 static void verify_media_clipboard(const char *home) {
   const char png[] = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGPgr//4HwAEnwJ/Buc6WAAAAABJRU5ErkJggg==";
-  char request[256], first[PATH_MAX], second[PATH_MAX];
+  char request[256], first[PATH_MAX], second[PATH_MAX], target[PATH_MAX], pasted[PATH_MAX];
   assert(!strcmp(files->dir,home));
   snprintf(request,sizeof request,"image-begin\n%zu",strlen(png));
   app_document_image_request(1,request);
@@ -3397,14 +3397,21 @@ static void verify_media_clipboard(const char *home) {
   assert(!clipboard_has_text() && files_can_transfer(FILE_PASTE));
   assert(path_in(home,"Clipboard.png",first,sizeof first));
   assert(path_in(home,"Clipboard 2.png",second,sizeof second));
-  files_transfer(FILE_PASTE);
+  files_shortcut(KEY_LEFT_CTRL,KEY_PASTE);
   assert(files->child > 0 && files->request == PASTE_IMAGE);
   finish();
   assert(!access(first,F_OK));
   files_transfer(FILE_PASTE);
   finish();
   assert(!access(second,F_OK));
-  prepare_transfer(first,"Clipboard.png",false);
+  files_find();
+  assert(files_editor());
+  snprintf(files_editor(),PATH_MAX,"Clipboard.png");
+  files_accept();
+  finish();
+  assert(files->view == SEARCH_RESULTS && files->match_count == 1);
+  files->selection = 0;
+  files_shortcut(KEY_LEFT_CTRL,KEY_COPY);
   assert(!clipboard_image(NULL) && !strcmp(clipboard_files.path,first));
   window_close(WIN_FILES);
   assert(!strcmp(clipboard_files.path,first));
@@ -3412,11 +3419,19 @@ static void verify_media_clipboard(const char *home) {
   files_open();
   finish();
   assert(files_can_transfer(FILE_PASTE));
+  struct stat owner;
+  assert(!stat(home,&owner) && path_in(home,"接收資料夾",target,sizeof target));
+  assert(!mkdir(target,0700) && !chown(target,owner.st_uid,owner.st_gid));
+  list(target,0);
+  finish();
+  files_shortcut(KEY_LEFT_CTRL,KEY_PASTE);
+  finish();
+  assert(path_in(target,"Clipboard.png",pasted,sizeof pasted) && !access(pasted,F_OK) && !access(first,F_OK));
   clipboard_copy("文字覆蓋檔案剪貼簿");
   assert(!files_can_transfer(FILE_PASTE) && clipboard_has_text());
   clipboard_clear();
   assert(!clipboard_has_text() && !clipboard_image(NULL) && !*clipboard_files.path);
-  puts("小畫家圖片橋接、PNG 儲存與同名保護、檔案剪貼簿跨視窗保留及格式取代通過。");
+  puts("小畫家圖片橋接、Ctrl+V 另存 PNG、同名保護、搜尋結果 Ctrl+C、跨視窗貼上與格式取代通過。");
 }
 
 int main(int argc, char **argv) {
