@@ -1,5 +1,6 @@
 #pragma once
 #include <stdbool.h>
+#include <stdint.h>
 #include <net/if.h>
 #include <netinet/in.h>
 
@@ -15,5 +16,12 @@ struct NetworkStatus {
   char dns[256];
 };
 
+struct WifiRadio {
+  unsigned frequency, channel, tx_rate;
+  int signal, noise;
+  char band[4], width[6], auth[33];
+};
+
 bool network_changed(void);
 bool network_sample(struct NetworkStatus *out, bool details);
+bool network_wifi_radio(const char *interface,uint64_t boot_seconds,struct WifiRadio *out);

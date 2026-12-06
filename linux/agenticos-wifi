@@ -1,11 +1,15 @@
 #!/bin/sh
 set -eu
 state=/run/agenticos-wifi
+link_state=/run/agenticos-wifi-link
 mkdir -p "$state" /etc/agenticos
 chmod 700 "$state" /etc/agenticos
 umask 077
 last_status=
 last_signal=unset
+last_link=
+link_stamp=0
+rm -f "$link_state" || :
 publish_status() {
     if [ "$1" != "$last_status" ]; then
         printf '%s\n' "$1" > "$state/status.$$"
@@ -39,6 +43,69 @@ dhcp_network=
 selected_id=
 resume_networks=
 cli() { wpa_cli -p /run/wpa_supplicant -i "$interface" "$@"; }
+radio_uint() {
+    case "$1" in ''|0[0-9]*|*[!0-9]*) return 1;; esac
+    [ "${#1}" -le 5 ] && [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]
+}
+radio_dbm() { [ "${1#-}" != "$1" ] && radio_uint "${1#-}" 1 127; }
+radio_channel() {
+    band=- channel=0
+    if [ "$frequency" -eq 2484 ]; then band=2.4 channel=14
+    elif [ "$frequency" -ge 2412 ] && [ "$frequency" -le 2472 ]; then
+        band=2.4; offset=$((frequency-2407)); [ $((offset % 5)) -ne 0 ] || channel=$((offset/5))
+    elif [ "$frequency" -ge 4910 ] && [ "$frequency" -le 4980 ]; then
+        band=4.9; offset=$((frequency-4000)); [ $((offset % 5)) -ne 0 ] || channel=$((offset/5))
+    elif [ "$frequency" -gt 5000 ] && [ "$frequency" -lt 5925 ]; then
+        band=5; offset=$((frequency-5000)); [ $((offset % 5)) -ne 0 ] || channel=$((offset/5))
+    elif [ "$frequency" -eq 5935 ]; then band=6 channel=2
+    elif [ "$frequency" -ge 5955 ] && [ "$frequency" -le 7115 ]; then
+        band=6; offset=$((frequency-5950)); [ $((offset % 5)) -ne 0 ] || channel=$((offset/5))
+    elif [ "$frequency" -ge 58320 ] && [ "$frequency" -le 69120 ]; then
+        band=60; offset=$((frequency-56160)); [ $((offset % 2160)) -ne 0 ] || channel=$((offset/2160))
+    fi
+}
+sample_link() {
+    signal= noise=0 rate=0 width=- frequency=$status_freq poll_freq=
+    poll=$(cli signal_poll 2>/dev/null) || poll=
+    while IFS= read -r field; do
+        case "$field" in
+            RSSI=*) signal=${field#RSSI=};;
+            NOISE=*) noise=${field#NOISE=};;
+            LINKSPEED=*) rate=${field#LINKSPEED=};;
+            FREQUENCY=*) poll_freq=${field#FREQUENCY=};;
+            WIDTH=*) width=${field#WIDTH=};;
+        esac
+    done <<EOF
+$poll
+EOF
+    radio_uint "$frequency" 1 99999 || frequency=0
+    if radio_uint "$poll_freq" 1 99999; then
+        if [ "$frequency" = 0 ]; then frequency=$poll_freq
+        elif [ "$frequency" != "$poll_freq" ]; then signal= noise=0 rate=0 width=-; fi
+    fi
+    radio_dbm "$signal" || signal=
+    radio_dbm "$noise" || noise=0
+    radio_uint "$rate" 1 99999 || rate=0
+    case "$width" in
+        '20 MHz'|'20 MHz (no HT)'|'20 MHz (HT)'|'40 MHz'|'80 MHz'|'80+80 MHz'|'160 MHz'|'320 MHz') width=${width%% *};;
+        *) width=-;;
+    esac
+    case "$auth" in ''|*[!A-Z0-9_+/.-]*) auth=-;; esac
+    [ "${#auth}" -le 32 ] || auth=-
+    radio_channel
+    # 這份快照只含射頻量測及金鑰管理類型，可供一般帳號閱讀。
+    if [ -r /proc/uptime ] && read -r uptime _ < /proc/uptime; then
+        stamp=${uptime%%.*}
+        radio=$(printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' "$interface" \
+            "$frequency" "$band" "$channel" "$width" "${signal:-0}" "$noise" "$rate" "$auth")
+        if [ "$radio" != "$last_link" ] || [ $((stamp-link_stamp)) -ge 4 ]; then
+            if (umask 022; printf 'v1\t%s\t%s\n' "$stamp" "$radio" > "$state/link.new") &&
+                mv -f "$state/link.new" "$link_state"; then
+                last_link=$radio link_stamp=$stamp
+            else rm -f "$state/link.new" || :; fi
+        fi
+    fi
+}
 profiles=/opt/agenticos/agenticos-wifi-profile
 publish_saved() {
     if "$profiles" --list-from "$config" > "$state/saved.new"; then
@@ -132,12 +199,14 @@ while :; do
     fi
     # 從同一份快照取連線狀態與 SSID，換基地台時兩個欄位也會屬於同一次查詢。
     snapshot=$(cli status 2>/dev/null) || snapshot=
-    status= joined= joined_id=
+    status= joined= joined_id= status_freq= auth=
     while IFS= read -r field; do
         case "$field" in
             wpa_state=*) status=${field#wpa_state=};;
             ssid=*) joined=${field#ssid=};;
             id=*) joined_id=${field#id=};;
+            freq=*) status_freq=${field#freq=};;
+            key_mgmt=*) auth=${field#key_mgmt=};;
         esac
     done <<EOF
 $snapshot
@@ -154,6 +223,7 @@ EOF
         fi
     fi
     if [ "$status" = COMPLETED ]; then
+        sample_link
         if [ -n "$dhcp_pid" ] && [ "$dhcp_network" != "$joined" ]; then stop_dhcp; fi
         if [ -z "$dhcp_pid" ] || ! kill -0 "$dhcp_pid" 2>/dev/null; then
             dhcp_network=$joined
@@ -167,7 +237,6 @@ EOF
             END { exit !found }
         '; then
             error=; attempt=-1
-            signal=$(cli signal_poll | sed -n 's/^RSSI=//p')
             if [ "$signal" != "$last_signal" ] || [ ! -f "$state/signal" ]; then
                 if [ -n "$signal" ]; then printf '%s\n' "$signal"; fi > "$state/signal.new"
                 mv -f "$state/signal.new" "$state/signal"
@@ -179,6 +248,7 @@ EOF
         else publish_status dhcp; fi
         if [ $((count % 60)) -eq 0 ] && [ "$(date +%s)" -ge 1735689600 ]; then date +%s > /var/lib/agenticos-dev/last-clock; fi
     else
+        if [ -n "$last_link" ] && rm -f "$link_state"; then last_link=; fi
         stop_dhcp
         case "$status" in
             ASSOCIATING|ASSOCIATED|4WAY_HANDSHAKE|GROUP_HANDSHAKE) publish_status joining;;

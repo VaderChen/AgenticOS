@@ -7,6 +7,7 @@ use serde::Serialize;
 use std::{fs, io::Read, path::Path, str::FromStr};
 
 const PAGE_SIZE: usize = 12;
+const WIFI_LINK_STATE: &str = "/run/agenticos-wifi-link";
 const USAGE: &str =
     "用法：agenticos-monitor network-link [--interface IFACE | --cursor N] [--json]";
 
@@ -24,6 +25,20 @@ struct Link {
     carrier_changes: Option<u32>,
     carrier_up_count: Option<u32>,
     carrier_down_count: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wifi_radio: Option<WifiRadio>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct WifiRadio {
+    frequency_mhz: Option<u32>,
+    band_ghz: Option<String>,
+    channel: Option<u32>,
+    channel_width_mhz: Option<String>,
+    signal_dbm: Option<i32>,
+    noise_dbm: Option<i32>,
+    tx_rate_mbps: Option<u32>,
+    key_management: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -41,6 +56,87 @@ fn valid_name(name: &str) -> bool {
         && !name
             .bytes()
             .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+}
+
+fn parse_wifi_radio(record: &str, boot_seconds: u64) -> Option<(&str, WifiRadio)> {
+    let fields: Vec<_> = record.strip_suffix('\n')?.splitn(12, '\t').collect();
+    let [
+        "v1",
+        stamp,
+        interface,
+        frequency,
+        band,
+        channel,
+        width,
+        signal,
+        noise,
+        rate,
+        key_mgmt,
+    ] = fields.as_slice()
+    else {
+        return None;
+    };
+    if !valid_name(interface) || boot_seconds.checked_sub(stamp.parse().ok()?)? > 8 {
+        return None;
+    }
+    let number = |s: &str, max: u32| s.parse::<u32>().ok().filter(|n| *n > 0 && *n <= max);
+    let dbm = |s: &str| s.parse::<i32>().ok().filter(|n| (-127..=-1).contains(n));
+    let band = matches!(*band, "2.4" | "4.9" | "5" | "6" | "60").then(|| (*band).to_owned());
+    let width =
+        matches!(*width, "20" | "40" | "80" | "80+80" | "160" | "320").then(|| (*width).to_owned());
+    let key_management = (*key_mgmt != "-"
+        && !key_mgmt.is_empty()
+        && key_mgmt.len() <= 32
+        && key_mgmt
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b"_+/.-".contains(&b)))
+    .then(|| (*key_mgmt).to_owned());
+    Some((
+        interface,
+        WifiRadio {
+            frequency_mhz: number(frequency, 99_999),
+            band_ghz: band,
+            channel: number(channel, 233),
+            channel_width_mhz: width,
+            signal_dbm: dbm(signal),
+            noise_dbm: dbm(noise),
+            tx_rate_mbps: number(rate, 99_999),
+            key_management,
+        },
+    ))
+}
+
+fn add_wifi_radio(report: &mut Report) {
+    if !report
+        .interfaces
+        .iter()
+        .any(|row| row.wireless && row.carrier != Some(false))
+    {
+        return;
+    }
+    let Ok(mut file) = fs::File::open(WIFI_LINK_STATE) else {
+        return;
+    };
+    let mut record = String::new();
+    if (&mut file).take(257).read_to_string(&mut record).is_err() || record.len() > 256 {
+        return;
+    }
+    let mut clock = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // 使用和 /proc/uptime 相同、包含休眠時間的時基。
+    if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut clock) } != 0 || clock.tv_sec < 0 {
+        return;
+    }
+    if let Some((name, radio)) = parse_wifi_radio(&record, clock.tv_sec as u64)
+        && let Some(device) = report
+            .interfaces
+            .iter_mut()
+            .find(|row| row.interface == name && row.wireless && row.carrier != Some(false))
+    {
+        device.wifi_radio = Some(radio);
+    }
 }
 
 fn attribute(dir: &OwnedFd, name: &str) -> Option<String> {
@@ -107,6 +203,7 @@ fn link(root: &Path, name: &str) -> Result<Option<Link>> {
         carrier_changes: number(&dir, "carrier_changes"),
         carrier_up_count: number(&dir, "carrier_up_count"),
         carrier_down_count: number(&dir, "carrier_down_count"),
+        wifi_radio: None,
     }))
 }
 
@@ -166,14 +263,15 @@ pub(super) fn print(args: &[String]) -> Result<()> {
         [flag, value] if flag == "--cursor" => (None, value.parse().context("分頁位置無效")?),
         _ => bail!("{USAGE}"),
     };
-    let report = read(Path::new("/sys/class/net"), interface, cursor)?;
+    let mut report = read(Path::new("/sys/class/net"), interface, cursor)?;
+    add_wifi_radio(&mut report);
     if json {
         println!("{}", serde_json::to_string(&report)?);
         return Ok(());
     }
     let count = |value: Option<u32>| value.map_or_else(|| "—".into(), |value| value.to_string());
     println!("介面\t編號\t無線\t啟用\t運作狀態\t載波\t速率（Mbit/s）\t雙工\tMTU\t切換\t上線\t斷線");
-    for row in report.interfaces {
+    for row in &report.interfaces {
         let duplex = match row.duplex {
             Some("full") => "全雙工",
             Some("half") => "半雙工",
@@ -194,6 +292,26 @@ pub(super) fn print(args: &[String]) -> Result<()> {
             count(row.carrier_down_count)
         );
     }
+    for row in &report.interfaces {
+        if let Some(radio) = &row.wifi_radio {
+            let dbm = |value: Option<i32>| value.map_or_else(|| "—".into(), |v| v.to_string());
+            println!("\n{} Wi-Fi 射頻資料", row.interface);
+            println!(
+                "頻段（GHz）\t頻道\t工作頻率（MHz）\t頻寬（MHz）\t訊號（dBm）\t雜訊（dBm）\t傳送速率（Mbit/s）\t金鑰管理"
+            );
+            println!(
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                radio.band_ghz.as_deref().unwrap_or("—"),
+                count(radio.channel),
+                count(radio.frequency_mhz),
+                radio.channel_width_mhz.as_deref().unwrap_or("—"),
+                dbm(radio.signal_dbm),
+                dbm(radio.noise_dbm),
+                count(radio.tx_rate_mbps),
+                radio.key_management.as_deref().unwrap_or("—")
+            );
+        }
+    }
     if let Some(next) = report.next_cursor {
         println!("下一頁  agenticos-monitor network-link --cursor {next}");
     }
@@ -203,6 +321,25 @@ pub(super) fn print(args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn radio_snapshot_handles_missing_measurements_and_expiry() {
+        let record = "v1\t100\twlan0\t5955\t6\t1\t80+80\t-54\t0\t1200\tSAE\n";
+        let (interface, radio) = parse_wifi_radio(record, 108).unwrap();
+        assert_eq!(interface, "wlan0");
+        assert_eq!(radio.frequency_mhz, Some(5955));
+        assert_eq!(radio.band_ghz.as_deref(), Some("6"));
+        assert_eq!(radio.channel, Some(1));
+        assert_eq!(radio.channel_width_mhz.as_deref(), Some("80+80"));
+        assert_eq!(radio.signal_dbm, Some(-54));
+        assert_eq!(radio.noise_dbm, None);
+        assert_eq!(radio.tx_rate_mbps, Some(1200));
+        assert_eq!(radio.key_management.as_deref(), Some("SAE"));
+        assert!(parse_wifi_radio(record, 109).is_none());
+        assert!(parse_wifi_radio(record, 99).is_none());
+        assert!(parse_wifi_radio(&record.replace("wlan0", "../wlan0"), 100).is_none());
+        assert!(parse_wifi_radio(&record.replace("SAE", "SAE\tEXTRA"), 100).is_none());
+    }
 
     #[test]
     fn preserves_legacy_carrier_counts_and_unknown_wifi_speed() -> Result<()> {

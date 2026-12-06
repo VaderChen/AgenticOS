@@ -970,6 +970,14 @@ net_no_adapter	No adapter detected	未偵測到介面	アダプター未検出	�
 net_interface	Interface	介面	インターフェース	인터페이스
 net_gateway	Gateway	閘道	ゲートウェイ	게이트웨이
 net_signal	Signal	訊號	信号	신호
+net_wifi_radio	Wi-Fi link	無線鏈路	Wi-Fi リンク	Wi-Fi 링크
+net_wifi_radio_unavailable	Radio data is unavailable	目前沒有射頻資料	無線情報を取得できません	무선 정보를 가져올 수 없음
+net_wifi_channel	Channel and band	頻道與頻段	チャネルと帯域	채널 및 대역
+net_wifi_frequency	Frequency	工作頻率	周波数	주파수
+net_wifi_width	Channel width	頻道寬度	チャネル幅	채널 폭
+net_wifi_tx_rate	Transmit link rate	傳送鏈路速率	送信リンク速度	송신 링크 속도
+net_wifi_noise	Noise	雜訊	ノイズ	잡음
+net_wifi_key_mgmt	Key management	金鑰管理	鍵管理	키 관리
 net_diagnostics	Network diagnostics	網路診斷	ネットワーク診断	네트워크 진단
 net_ping	Ping test	Ping 連線測試	Ping テスト	Ping 연결 테스트
 net_ping_run	Test	測試	テスト	테스트

@@ -3,6 +3,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <ifaddrs.h>
+#include <inttypes.h>
 #include <limits.h>
 #include <linux/rtnetlink.h>
 #include <net/if_arp.h>
@@ -11,6 +12,25 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
+
+bool network_wifi_radio(const char *interface,uint64_t boot_seconds,struct WifiRadio *out) {
+  if (!*interface) return false;
+  FILE *file = fopen("/run/agenticos-wifi-link","r");
+  if (!file) return false;
+  char version[3], name[16], extra[2];
+  uint64_t stamp;
+  struct WifiRadio sample;
+  memset(&sample,0,sizeof sample);
+  int n = fscanf(file,"%2s %20" SCNu64 " %15s %5u %3s %3u %5s %4d %4d %5u %32s %1s",
+                 version,&stamp,name,&sample.frequency,sample.band,&sample.channel,sample.width,
+                 &sample.signal,&sample.noise,&sample.tx_rate,sample.auth,extra);
+  fclose(file);
+  if (n != 11 || strcmp(version,"v1") || strcmp(name,interface) || stamp > boot_seconds ||
+      boot_seconds-stamp > 8 || sample.signal > 0 || sample.signal < -127 ||
+      sample.noise > 0 || sample.noise < -127) return false;
+  memcpy(out,&sample,sizeof sample);
+  return true;
+}
 
 /* 路由與介面通知只用來標記快照過期，一批事件只需重讀一次。 */
 bool network_changed(void) {

@@ -202,6 +202,8 @@ static int display_volume = -1;
 static bool wifi_ready, wifi_joining;
 static int signal_db, signal_bars;
 static struct NetworkStatus network;
+static struct WifiRadio wifi_radio;
+static bool wifi_radio_ready;
 static bool wifi_setup;
 enum NetworkPage { NET_OVERVIEW, NET_WIFI, NET_CABLE, NET_SAVED, NET_LOOKUP };
 static enum NetworkPage net_page;
@@ -842,21 +844,53 @@ static void network_summary(const struct NetLink *link, bool wireless, int w) {
     control_details(r, tr(T_card_details));
   }
 }
-static void network_column(const struct NetLink *link, bool wireless, int x, int right) {
+static void network_column(const struct NetLink *link, bool wireless, int x, int right, int bottom) {
   enum Icon icon = wireless ? IC_WIFI : IC_CABLE;
   linux_icon(icon, x, 58, 24, link->carrier ? ACCENT : DIM, link->carrier ? 3 : -1);
   label(x + 33, 60, wireless ? "Wi-Fi" : tr(T_net_cable), INK, 1, right);
   label(x, 94, link_state(link, wireless), INK, 1, right);
   if (!*link->name) return;
   char signal[24] = "";
-  if (wireless && link->carrier && signal_db) snprintf(signal, sizeof signal, "%d dBm", signal_db);
+  int db = wifi_radio_ready && wifi_radio.signal ? wifi_radio.signal : signal_db;
+  if (wireless && link->carrier && db) snprintf(signal, sizeof signal, "%d dBm", db);
   const char *keys[] = {tr(T_net_interface), "IPv4", "IPv6", NULL, NULL, tr(T_net_signal)};
   const char *values[] = {link->name, link->ipv4, link->ipv6, link->gateway4, link->gateway6, signal};
-  for (int i = 0; i < (wireless ? 6 : 5); ++i) {
+  int rows = wireless ? 6 : 5;
+  int spacing = (bottom-124)/rows;
+  if (spacing > 45) spacing = 45;
+  for (int i = 0; i < rows; ++i) {
+    int y = 124+i*spacing;
     char key[80];
     if (!keys[i]) snprintf(key, sizeof key, "%s IPv%d", tr(T_net_gateway), i == 3 ? 4 : 6);
-    label(x, 130 + i*45, keys[i] ? keys[i] : key, DIM, 1, right);
-    label(x, 149 + i*45, *values[i] ? values[i] : "—", INK, 1, right);
+    label(x,y,keys[i] ? keys[i] : key,DIM,1,right);
+    label(x,y+17,*values[i] ? values[i] : "—",INK,1,right);
+  }
+}
+static void wifi_radio_column(int x,int right,int bottom) {
+  linux_icon(IC_WIFI,x,58,24,wifi_radio_ready ? ACCENT : DIM,wifi_radio_ready ? signal_bars : -1);
+  label(x+33,60,tr(T_net_wifi_radio),INK,1,right);
+  if (!wifi_radio_ready) {
+    label(x,94,tr(T_net_wifi_radio_unavailable),DIM,1,right);
+    return;
+  }
+  char channel[32]="", frequency[24]="", width[20]="", rate[24]="", noise[24]="";
+  if (wifi_radio.channel)
+    snprintf(channel,sizeof channel,"%u · %s GHz",wifi_radio.channel,wifi_radio.band);
+  else if (strcmp(wifi_radio.band,"-")) snprintf(channel,sizeof channel,"%s GHz",wifi_radio.band);
+  if (wifi_radio.frequency) snprintf(frequency,sizeof frequency,"%u MHz",wifi_radio.frequency);
+  if (strcmp(wifi_radio.width,"-")) snprintf(width,sizeof width,"%s MHz",wifi_radio.width);
+  if (wifi_radio.tx_rate) snprintf(rate,sizeof rate,"%u Mbit/s",wifi_radio.tx_rate);
+  if (wifi_radio.noise) snprintf(noise,sizeof noise,"%d dBm",wifi_radio.noise);
+  const unsigned keys[] = {T_net_wifi_channel,T_net_wifi_frequency,T_net_wifi_width,
+                           T_net_wifi_tx_rate,T_net_wifi_noise,T_net_wifi_key_mgmt};
+  const char *values[] = {channel,frequency,width,rate,noise,
+                          strcmp(wifi_radio.auth,"-") ? wifi_radio.auth : ""};
+  int spacing = (bottom-124)/6;
+  if (spacing > 45) spacing = 45;
+  for (int i=0; i<6; ++i) {
+    int y = 124+i*spacing;
+    label(x,y,tr(keys[i]),DIM,1,right);
+    label(x,y+17,*values[i] ? values[i] : "—",INK,1,right);
   }
 }
 static struct ControlRect wifi_page_button(int w, bool next) {
@@ -905,9 +939,17 @@ static void window_content(enum WinId id, int w, int h) {
     if (!wifi_setup && net_page == NET_LOOKUP) { network_lookup_draw(w,keyboard_content_height(id,h)); return; }
     if (!wifi_setup && net_page != NET_OVERVIEW) {
       bool wireless = net_page == NET_WIFI;
+      int bottom = wireless ? 404 : 364;
+      if (bottom > h-8) bottom = h-8;
       boxed(8, 4, 114, 34, tr(T_back), false);
-      control_card(8, 44, w - 16, wireless ? 360 : 320);
-      network_column(wireless ? &network.wifi : &network.cable, wireless, 24, w - 24);
+      bool radio = wireless && *network.wifi.name;
+      int left_width = radio ? half-12 : w-16;
+      control_card(8,44,left_width,bottom-44);
+      network_column(wireless ? &network.wifi : &network.cable,wireless,24,left_width-8,bottom-8);
+      if (radio) {
+        control_card(half+4,44,w-half-12,bottom-44);
+        wifi_radio_column(half+20,w-24,bottom-8);
+      }
       return;
     }
     if (!wifi_setup && network_focus == 2) rounded(w-186, 2, 172, 36, CONTROL_RADIUS, ACCENT);
@@ -2984,6 +3026,16 @@ void linux_status_poll(void) {
     change = refresh_network(details);
     sample_at = t + (details ? 2000 : 15000);
   }
+  struct WifiRadio radio;
+  bool radio_ready = details && net_page == NET_WIFI && network.wifi.carrier &&
+      linux_screen_awake() && !screen_guard_active() && window_content_visible(WIN_WIFI) &&
+      network_wifi_radio(network.wifi.name,linux_retention_ms()/1000,&radio);
+  if (radio_ready && memcmp(&wifi_radio,&radio,sizeof radio)) {
+    memcpy(&wifi_radio,&radio,sizeof radio);
+    change = true;
+  }
+  change |= wifi_radio_ready != radio_ready;
+  wifi_radio_ready = radio_ready;
   status_line(raw, sizeof raw);
   wifi_service_scanning = !wifi_live && !strcmp(raw, "scanning");
   wifi_ready = network.wifi.carrier && !strncmp(raw, "online ", 7);

@@ -4,8 +4,9 @@ set -eu
 src=$(dirname "$0")/../linux/agenticos-wifi
 work=$(mktemp -d)
 trap 'rm -r "$work"' EXIT
-mkdir -p "$work"/bin "$work"/lib "$work"/fake "$work"/run "$work"/dev "$work"/etc "$work"/sys/class/net/lo "$work"/var/lib/agenticos-dev
+mkdir -p "$work"/bin "$work"/lib "$work"/fake "$work"/run "$work"/dev "$work"/etc "$work"/proc "$work"/sys/class/net/lo "$work"/var/lib/agenticos-dev
 : > "$work/dev/null"
+printf '100.00 0.00\n' > "$work/proc/uptime"
 cp /bin/busybox "$work/bin/"
 cp /lib/ld-musl-*.so.1 "$work/lib/"
 for b in sh mkdir chmod mv rm grep sed tail head awk date touch cat stat; do ln -s busybox "$work/bin/$b"; done
@@ -24,8 +25,20 @@ case "${0##*/}" in
  wpa_cli)
     echo "$5" >> /wpa-calls
     case "$5" in
-     status) if [ "$i" = 10 ]; then echo wpa_state=DISCONNECTED; else printf 'bssid=00:00:00:00:00:00\nssid=%s\nid=0\nwpa_state=COMPLETED\n' "$ssid"; fi;;
-     signal_poll) case "$i" in 8) echo RSSI=-72;; 9) echo FAIL;; *) echo RSSI=-54;; esac;;
+     status)
+       if [ "$i" = 10 ]; then echo wpa_state=DISCONNECTED
+       else
+         printf 'bssid=00:00:00:00:00:00\nssid=%s\nid=0\nwpa_state=COMPLETED\nkey_mgmt=WPA2-PSK\n' "$ssid"
+         case "$i" in 8|9) echo freq=5180;; 11) :;; 12) echo freq=5935;; 13) echo freq=2484;; *) echo freq=2412;; esac
+       fi;;
+     signal_poll)
+       case "$i" in
+         8) printf 'RSSI=-72\nLINKSPEED=433\nNOISE=-94\nFREQUENCY=5180\nWIDTH=80 MHz\n';;
+         9) printf 'RSSI=-65\nLINKSPEED=999\nNOISE=-90\nFREQUENCY=2412\nWIDTH=40 MHz\n';;
+         11) printf 'RSSI=-54\nLINKSPEED=1200\nNOISE=999\nFREQUENCY=5955\nWIDTH=80+80 MHz\n';;
+         12|13) echo RSSI=-54;;
+         *) printf 'RSSI=-54\nLINKSPEED=72\nNOISE=-93\nFREQUENCY=2412\nWIDTH=20 MHz\n';;
+       esac;;
      scan_results) printf 'a\t1\t-54\t[WPA]\tLab\n';;
     esac;;
  sleep)
@@ -41,11 +54,29 @@ case "${0##*/}" in
      9|10) [ ! -s "$s" ];;
      *) [ "$sig" = -54 ];;
     esac
+    radio=/run/agenticos-wifi-link
+    case "$i" in
+      8) expected='5180 5 36 80 -72 -94 433 WPA2-PSK';;
+      9) expected='5180 5 36 - 0 0 0 WPA2-PSK';;
+      10) [ ! -e "$radio" ]; expected=;;
+      11) expected='5955 6 1 80+80 -54 0 1200 WPA2-PSK';;
+      12) expected='5935 6 2 - -54 0 0 WPA2-PSK';;
+      13) expected='2484 2.4 14 - -54 0 0 WPA2-PSK';;
+      *) expected='2412 2.4 1 20 -54 -93 72 WPA2-PSK';;
+    esac
+    if [ -n "$expected" ]; then
+      [ "$(stat -c %a "$radio")" = 644 ]
+      IFS=$(printf '\t') read -r ver stamp nic frequency band channel width signal noise rate auth extra < "$radio"
+      [ "$ver" = v1 ] && [ "$nic" = lo ] && [ -z "$extra" ]
+      [ "$frequency $band $channel $width $signal $noise $rate $auth" = "$expected" ]
+      [ "$stamp" -le "$((100+2*i))" ] && [ "$stamp" -ge "$((98+2*i))" ]
+    fi
     stat -c '%i' "$s" >> /signal-inodes
     if [ "$i" = 0 ]; then /bin/busybox touch -t 200001010000 /etc/agenticos/wifi-ready; fi
     stat -c %Y /etc/agenticos/wifi-ready >> /ready-times
     if [ "$i" = 13 ]; then echo DONE > /finished; exit 25; fi
-    echo $((i+1)) > /seq;;
+    echo $((i+1)) > /seq
+    printf '%s.00 0.00\n' "$((102+2*i))" > /proc/uptime;;
  *) exit 3;;
 esac
 SCENARIO
@@ -55,8 +86,9 @@ rc=0
 env PATH=/fake:/bin /usr/sbin/chroot "$work" /bin/sh /daemon lo || rc=$?
 [ "$rc" = 25 ] && [ "$(cat "$work/finished")" = DONE ] || { echo "無法完成模擬 rc=$rc" >&2; exit 1; }
 n=$(grep -cx status "$work/wpa-calls")
+polls=$(grep -cx signal_poll "$work/wpa-calls")
 writes=$(awk 'NR>1 && $1!=p {c++} {p=$1} END{print c+0}' "$work/signal-inodes")
 persist=$(head -1 "$work/ready-times")
 changed=$(awk -v first="$persist" '$1!=first{n++} END{print n+0}' "$work/ready-times")
-echo "14 輪查詢  status=$n  signal更換=$writes  首次設定標記時間遭更新的後續輪數=$changed"
-[ "$n" = 14 ] && [ "$writes" = 3 ] && [ "$changed" = 0 ] && [ ! -e "$work/ntp-starts" ]
+echo "14 輪查詢  status=$n  signal_poll=$polls  signal更換=$writes  首次設定標記時間遭更新的後續輪數=$changed"
+[ "$n" = 14 ] && [ "$polls" = 13 ] && [ "$writes" = 3 ] && [ "$changed" = 0 ] && [ ! -e "$work/ntp-starts" ]

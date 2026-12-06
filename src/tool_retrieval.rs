@@ -206,7 +206,7 @@ fn aliases(name: &str) -> &'static str {
             "鏈路詳情 網卡鏈路 介面旗標 網卡旗標 網卡mtu 介面mtu 網卡佇列 網卡硬體位址 mtu qdisc txqueuelen"
         }
         "network_link_status" => {
-            "網卡速率 網卡協商速率 乙太網路協商速率 網卡雙工 乙太網路雙工 網路雙工 載波切換 網卡載波 網線反覆斷線 實體連線速率 carrier carrier_changes ethtool duplex ethernet link speed link flaps 링크 속도 リンク速度"
+            "網卡速率 網卡協商速率 乙太網路協商速率 網卡雙工 乙太網路雙工 網路雙工 載波切換 網卡載波 網線反覆斷線 實體連線速率 無線頻道 無線頻段 無線雜訊 wi-fi頻道 wi-fi頻段 wi-fi協商速率 wi-fi雜訊 wi-fi噪音 無線鏈路速率 wi-fi射頻 carrier carrier_changes ethtool duplex ethernet link speed link flaps wi-fi channel band wifi radio noise transmit link rate 무선 채널 チャネル"
         }
         "network_counters" => {
             "網卡計數 網路計數 網卡錯誤 收發封包 封包丟棄 丟包 累計流量 rx tx drops packets"
@@ -680,6 +680,22 @@ mod tests {
             assert_eq!(
                 search(&catalog, query, 1, |_| true).first().map(|tool| tool.name.as_str()),
                 Some("network_ping"),
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn wifi_radio_queries_find_link_status() {
+        let catalog: Vec<_> = super::super::cli::tools().cloned()
+            .chain((!cfg!(target_os = "linux")).then(|| {
+                Tool::new("cli", "network_link_status", "", &["interface", "cursor"])
+            }))
+            .collect();
+        for query in ["查 Wi-Fi 頻段和無線頻道", "Wi-Fi 協商速率和雜訊", "wifi channel bandwidth and radio noise"] {
+            assert_eq!(
+                search(&catalog, query, 1, |_| true).first().map(|tool| tool.name.as_str()),
+                Some("network_link_status"),
                 "{query}"
             );
         }

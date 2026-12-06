@@ -1319,7 +1319,9 @@ UDP 通訊中斷或丟包時，可問 Agent「取樣 UDP 接收緩衝區丟包�
 
 要查單一介面的鏈路設定，可問 Agent「查 wlan0 的網卡 MTU」，或執行 `ip -details link show dev wlan0`。結果包含介面編號、狀態旗標、最大傳輸單元（MTU）、佇列規則與硬體位址。執行 `ip -details link show` 可列出全部介面。[ip link 使用手冊](https://man7.org/linux/man-pages/man8/ip-link.8.html)
 
-要查網線反覆斷線或網卡協商速率，可問 Agent「查乙太網路協商速率、雙工與載波切換」，或執行 `agenticos-monitor network-link --interface eth0 --json`。結果分列管理啟用狀態、運作狀態、載波、MTU、鏈路速率（Mbit/s）及雙工，並保留核心提供的載波切換、上線與斷線累計值。列出所有介面時可省略介面名稱，依 `next_cursor` 使用 `--cursor` 取得下一頁。每頁最多 12 筆，分頁反映當下裝置。查詢只讀取 sysfs。Wi-Fi、虛擬介面或較舊核心缺少的欄位顯示為 `null`，速率代表驅動回報的鏈路數值。[Linux 網卡 sysfs ABI](https://docs.kernel.org/6.18/admin-guide/abi-testing-files.html#abi-file-testing-sysfs-class-net)
+要查網線反覆斷線或網卡協商速率，可問 Agent「查乙太網路協商速率、雙工與載波切換」，或執行 `agenticos-monitor network-link --interface eth0 --json`。結果分列管理啟用狀態、運作狀態、載波、MTU、鏈路速率（Mbit/s）及雙工，並保留核心提供的載波切換、上線與斷線累計值。列出所有介面時可省略介面名稱，依 `next_cursor` 使用 `--cursor` 取得下一頁。每頁最多 12 筆，分頁反映當下裝置。一般鏈路資料來自 sysfs，虛擬介面或較舊核心缺少的欄位顯示為 `null`。[Linux 網卡 sysfs ABI](https://docs.kernel.org/6.18/admin-guide/abi-testing-files.html#abi-file-testing-sysfs-class-net)
+
+「網路 → Wi-Fi → 詳細內容」會並排顯示 IP 設定與無線鏈路。無線卡片列出頻段、頻道、工作頻率、頻寬、傳送鏈路速率、雜訊及金鑰管理類型。資訊由系統 Wi-Fi 服務共用既有的 `STATUS` 和 `SIGNAL_POLL` 取樣，斷線或取樣超過八秒就會移除顯示。`agenticos-monitor network-link --interface wlan0 --json` 及 Agent 的 `cli.network_link_status` 也可取得 `wifi_radio` 欄位。公開給本機一般帳號的取樣只包含介面、射頻資料及金鑰管理類型。[wpa_supplicant 控制介面](https://w1.fi/wpa_supplicant/devel/ctrl_iface_page.html) · [Linux 無線頻道表](https://wireless.docs.kernel.org/en/latest/en/developers/documentation/channellist.html)
 
 兩種架構的隔離測試均將虛擬網卡的對端斷開再恢復。查詢回報的載波切換次數依序為 2、3、4，與核心的總次數、斷線次數和上線次數一致。Local_NVidia 的實體 `eth0` 回報 1000 Mbit/s 全雙工。ARM64 VirtualBox 的 `eth0` 回報載波已連線，速率和雙工皆留空。兩台使用的 Linux 核心均為 6.18.66。
 

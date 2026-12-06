@@ -414,7 +414,7 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "network_link_status",
-        "Read Linux interface link status, including administrative and operational state, carrier, driver-reported link speed in Mbit/s, duplex, MTU, and cumulative carrier changes when exposed. Use an exact interface name, or leave interface empty and start with cursor 0 to list all. Follow next_cursor even if a page is empty. Missing fields are null.",
+        "Read Linux interface link status, including administrative and operational state, carrier, driver-reported link speed, duplex, MTU, and cumulative carrier changes. A fresh AgenticOS Wi-Fi association adds wifi_radio with band, frequency, channel, channel width, signal, noise, transmit link rate and key management type where available. Use an exact interface name, or leave interface empty and start with cursor 0. Follow next_cursor even if a page is empty. Unavailable measurements are null.",
         &["interface", "cursor"],
     ),
     (
