@@ -3,6 +3,7 @@
 #include "collection.h"
 #include "icons.h"
 #include "power.h"
+#include "shell-menu.h"
 #include "strings.h"
 #include "surface.h"
 #include "windows.h"
@@ -78,6 +79,14 @@ void notification_banner_clear(void) {
 static bool banner_allowed(void) {
   return !notification_quiet() && linux_screen_awake() && !screen_guard_active() &&
          !power_waiting() && window_fullscreen_id() == WIN_NONE && !window_content_visible(WIN_NOTIFICATIONS);
+}
+
+void notification_timer_banner(const char *title) {
+  if (!banner_allowed()) return;
+  banner = (struct Notice){.kind=T_timer_finished};
+  snprintf(banner.title,sizeof banner.title,"%s",*title ? title : tr(T_date_time));
+  banner_expires = hal.millis()+BANNER_MS;
+  desktop_invalidate();
 }
 
 static bool decode_notice(struct Notice *notice, const char *line, size_t length) {
@@ -313,7 +322,7 @@ void notification_banner_draw(int w) {
   int right = box.x+box.w;
   linux_protect_retained_regions();
   control_card(box.x,box.y,box.w,box.h);
-  linux_icon(IC_BELL,box.x+13,box.y+11,22,ACCENT,0);
+  linux_icon(banner.id ? IC_BELL : IC_TIME,box.x+13,box.y+11,22,ACCENT,0);
   label(box.x+46,box.y+10,tr(banner.kind),INK,1,right-45);
   label(box.x+46,box.y+35,banner.title,DIM,1,right-45);
   linux_icon(IC_CLOSE,right-28,box.y+9,18,DIM,0);
@@ -323,7 +332,10 @@ bool notification_banner_tap(int x,int y,int w) {
   struct ControlRect box = banner_box(w);
   if (!banner_expires || !banner_allowed() || hal.millis() >= banner_expires ||
       !control_contains(box,x,y)) return false;
-  if (x < box.x+box.w-38 || y >= box.y+36) command("open",banner.id);
+  if (x < box.x+box.w-38 || y >= box.y+36) {
+    if (banner.id) command("open",banner.id);
+    else linux_open_panel(WIN_TIME);
+  }
   notification_banner_clear();
   return true;
 }

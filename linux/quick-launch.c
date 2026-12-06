@@ -48,7 +48,7 @@ static const struct {
   {WIN_VOICE, IC_VOICE, "voice speech microphone tts 語音 麥克風"},
   {WIN_INPUT, IC_KEYBOARD, "keyboard ime input 輸入法 注音"},
   {WIN_CLIPBOARD_HISTORY, IC_PASTE, "clipboard copy paste history 剪貼簿 複製 貼上 クリップボード 클립보드"},
-  {WIN_TIME, IC_TIME, "date time clock timezone 日期 時間 時區"},
+  {WIN_TIME, IC_TIME, "date time clock timezone timer countdown 日期 時間 時區 計時器 倒數 タイマー 타이머"},
   {WIN_DEVELOPMENT, IC_CONSOLE, "developer gcc rust sdk 開發工具"},
   {WIN_OTA, IC_RELOAD, "update software ota 更新"},
   {WIN_CONSOLE, IC_CONSOLE, "agent console 主控台"},

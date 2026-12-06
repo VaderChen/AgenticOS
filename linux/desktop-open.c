@@ -2,6 +2,7 @@
 #include "desktop-open.h"
 #include "app-view.h"
 #include "browser/client.h"
+#include "clock-timer.h"
 #include "display-info.h"
 #include "files-view.h"
 #include "media-view.h"
@@ -126,6 +127,13 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
       } else if (count == 0 && can_dispatch && received == 1 && request[0] == 'n') {
         char payload[80] = {0};
         size_t length = notification_focus_line(payload+1,sizeof payload-1);
+        if (length) send_reply(payload,length+1);
+        else reply(4);
+      } else if (count == 0 && can_dispatch && received > 1 && received < sizeof request &&
+                 request[0] == 'z' && !memchr(request+1,0,received-1)) {
+        char payload[1+CLOCK_TIMER_REPLY] = {0};
+        request[received] = 0;
+        size_t length = clock_timer_request(request+1,payload+1,sizeof payload-1);
         if (length) send_reply(payload,length+1);
         else reply(4);
       } else if (count == 0 && can_dispatch && received && received < sizeof request && request[0] == 'e') {

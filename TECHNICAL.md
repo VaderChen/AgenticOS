@@ -643,6 +643,12 @@ Agent 可透過 `cli.host_name_search` 或 `cli.host_text_search` 搜尋指定�
 
 終端機可執行 `agenticos-monitor hardware --markdown zh-TW`，把同格式的報告寫到標準輸出。`agenticos-monitor hardware --save-report zh-TW` 會儲存檔案並印出路徑。報告支援 `en`、`zh-TW`、`ja` 和 `ko`。自動化可用 `hardware --json` 讀取結構化資料，Agent 可用 `desktop.list_hardware` 依條件查詢。
 
+### 倒數計時器
+
+點狀態列時鐘，或在快速啟動搜尋「計時器」，即可從「日期與時間」同時執行最多八個倒數。用加減按鈕設定 1 秒至 24 小時，按「開始計時」。每筆可暫停、繼續或移除。到期時會顯示通知橫幅，狀態列時鐘會加上提醒點，直到移除已結束的項目。橫幅沿用系統的勿擾與鎖定畫面規則。[macOS 時鐘的計時器](https://support.apple.com/guide/clock-mac/set-timers-apdw3d5aebf9/mac)
+
+終端機可用 `agenticos --timer start 300 '泡茶' --json` 新增有名稱的計時器，也可用 `list`、`pause ID`、`resume ID` 或 `cancel ID`。Agent 透過 `cli.desktop_timers` 查詢相同清單。設定隨桌面保存在本機。同一次開機以 Linux 開機時計算剩餘時間，跨開機時依已保存的截止時間恢復，暫停的項目保留原剩餘時間。x64 與 ARM64 Linux Smoke 測試涵蓋原生面板、CLI、到期橫幅、服務重啟與模擬跨開機讀取。[Linux CLOCK_BOOTTIME](https://man7.org/linux/man-pages/man3/clock_gettime.3.html)
+
 ### 終端機常用命令
 
 「終端機」啟動 Linux `/bin/sh`。日常診斷使用 `ps`、`top`、`free -h`、`df -h`、`lsblk`、`ip addr`、`ss -lnt`、`lspci`、`lsusb` 等原生工具。需要分頁、結構化資料或 Agent 專用量測時，可另用 `agenticos-monitor --help`。網路與診斷套件把上游執行檔安裝到一般帳號可進入的系統目錄，以原程式接收參數並回傳結果。[BusyBox 指令手冊](https://busybox.net/BusyBox.html)

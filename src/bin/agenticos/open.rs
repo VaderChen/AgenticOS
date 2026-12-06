@@ -171,6 +171,100 @@ pub(super) fn show_clipboard_history() -> anyhow::Result<()> {
     desktop_request(b'c', &[]).map_err(|(_, error)| anyhow::Error::msg(error))
 }
 
+#[derive(Serialize)]
+struct TimerReading<'a> {
+    id: u64,
+    duration_seconds: u32,
+    remaining_ms: u64,
+    state: &'a str,
+    title: &'a str,
+}
+
+pub(super) fn timer(args: &[String]) -> anyhow::Result<()> {
+    use anyhow::{Context, bail, ensure};
+    const USAGE: &str = "用法  agenticos --timer list [--json]\n      agenticos --timer start 秒數 [名稱] [--json]\n      agenticos --timer pause|resume|cancel ID [--json]";
+    if matches!(args, [help] if help == "--help") {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    let json = args.last().is_some_and(|option| option == "--json");
+    let command = &args[..args.len() - usize::from(json)];
+    let request = match command {
+        [verb] if verb == "list" => "list".into(),
+        [verb, value] | [verb, value, _] if verb == "start" => {
+            let seconds: u32 = value.parse().context(USAGE)?;
+            ensure!(
+                (1..=86400).contains(&seconds),
+                "請設定 1 秒到 24 小時的時間"
+            );
+            let title = command.get(2).map_or("", String::as_str);
+            ensure!(
+                title.len() <= 80 && !title.chars().any(char::is_control),
+                "名稱須在 80 個位元組以內"
+            );
+            format!("start\t{seconds}\t{title}")
+        }
+        [verb, id] if matches!(verb.as_str(), "pause" | "resume" | "cancel") => {
+            let id: u64 = id.parse().context(USAGE)?;
+            ensure!(id > 0, "{USAGE}");
+            format!("{verb}\t{id}")
+        }
+        _ => bail!("{USAGE}"),
+    };
+    let mut channel = desktop_channel(b'z', request.as_bytes())
+        .map_err(|(_, message)| anyhow::Error::msg(message))?;
+    let mut status = [0u8; 1];
+    channel
+        .read_exact(&mut status)
+        .context("桌面未回報計時器狀態")?;
+    ensure!(status[0] == 0, "桌面已鎖定或未提供計時器服務");
+    let mut body = String::new();
+    channel.take(1201).read_to_string(&mut body)?;
+    ensure!(
+        body.len() <= 1200 && body.ends_with('\n'),
+        "計時器回覆未完整"
+    );
+    let mut lines = body.lines();
+    match lines.next() {
+        Some("v1") => {}
+        Some("E\tfull") => bail!("請先移除一個計時器"),
+        Some("E\tinvalid") => bail!("計時器參數無效"),
+        Some("E\tstate") => bail!("指定的計時器不存在或狀態已變更"),
+        Some("E\tio") => bail!("無法儲存計時器"),
+        _ => bail!("計時器回覆格式不符"),
+    }
+    let mut timers = Vec::new();
+    for line in lines {
+        let fields: Vec<_> = line.split('\t').collect();
+        let [id, duration, left, state, title] = fields.as_slice() else {
+            bail!("計時器欄位不符");
+        };
+        ensure!(
+            matches!(*state, "running" | "paused" | "finished"),
+            "計時器狀態不符"
+        );
+        timers.push(TimerReading {
+            id: id.parse()?,
+            duration_seconds: duration.parse()?,
+            remaining_ms: left.parse()?,
+            state,
+            title,
+        });
+    }
+    if json {
+        println!("{}", serde_json::to_string(&timers)?);
+    } else {
+        println!("ID\tSTATE\tREMAINING_MS\tDURATION_S\tTITLE");
+        for timer in timers {
+            println!(
+                "{}\t{}\t{}\t{}\t{}",
+                timer.id, timer.state, timer.remaining_ms, timer.duration_seconds, timer.title
+            );
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn capture(request: &[u8]) -> anyhow::Result<()> {
     use anyhow::{Context, ensure};
     let mut channel =

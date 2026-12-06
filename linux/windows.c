@@ -343,6 +343,7 @@ void window_open(enum WinId id) {
     if (id == WIN_SCREENSHOT) { p->w = 468; p->h = 412; }
     if (id == WIN_USAGE) { p->w = 456; p->h = 340; }
     if (id == WIN_DISPLAY) { p->w = 562; p->h = 384; }
+    if (id == WIN_TIME) { p->w = 460; p->h = 506; }
     if (id == WIN_VIDEO) { p->w = sw > 784 ? 760 : sw - 24; p->h = sh > 492 ? 468 : sh - 24; }
     if (id == WIN_MEDIA) { p->w = sw > 784 ? 760 : sw - 24; p->h = sh > 512 ? 488 : sh - 24; }
     if (id == WIN_QUICK_LAUNCH) { p->w = sw > 616 ? 592 : sw - 24; p->h = sh > 450 ? 426 : sh - 24; }
@@ -358,6 +359,7 @@ void window_open(enum WinId id) {
     switch (id) {
     case WIN_BROWSER: case WIN_CONTENT: case WIN_TERMINAL: min_w = 340; min_h = 240; break;
     case WIN_FILES: min_w = 540; min_h = 358; break;
+    case WIN_TIME: min_w = 342; min_h = 354; break;
     case WIN_VIDEO: min_w = 510; min_h = 430; break;
     case WIN_MEDIA: min_w = 510; min_h = 340; break;
     case WIN_QUICK_LAUNCH: min_w = 430; min_h = 300; break;

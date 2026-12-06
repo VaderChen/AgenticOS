@@ -75,6 +75,8 @@ fn launch() -> Result<()> {
             #[cfg(target_os = "linux")]
             "--screen-idle" => return open::screen_idle(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
+            "--timer" => return open::timer(&args.collect::<Vec<_>>()),
+            #[cfg(target_os = "linux")]
             "--terminal-directory" => {
                 const USAGE: &str = "用法  agenticos --terminal-directory [--json | --help]";
                 let option = args.next();
@@ -176,6 +178,7 @@ fn launch() -> Result<()> {
                     println!("  --terminal-directory 查閱目前終端機分頁的本機工作資料夾");
                     println!("  --notification-mode 查閱桌面目前的勿擾模式");
                     println!("  --screen-idle        查閱或調整閒置熄屏時間與鎖定");
+                    println!("  --timer              列出、建立、暫停、繼續或移除倒數計時器");
                     println!("  --video --help     Vulkan 影片生成");
                 }
                 println!("  --plan-report --list|計畫識別碼 [資料目錄]    列出計畫或輸出 Markdown 報告");

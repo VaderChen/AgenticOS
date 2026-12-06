@@ -25,6 +25,7 @@
 #include "text-editor.h"
 #include "power.h"
 #include "screen-idle.h"
+#include "clock-timer.h"
 #include "webview/client.h"
 #include "app-document.h"
 #include "terminal.h"
@@ -188,6 +189,7 @@ static int get(void) {
 }
 static void idle(void) {
   sync_wire();
+  clock_timer_poll();
   /* 傳輸工作每輪有讀取上限。已進入使用者空間的後續資料不會再次觸發 POLLIN。 */
   bool desktop_active = screen_awake && !power_waiting();
   int webview_fd = desktop_active ? webview_descriptor() : -1;
@@ -219,6 +221,7 @@ static void idle(void) {
                        monitor_health_reap_pending())) wait_ms = 80;
   wait_ms = webview_idle_wait(current, wait_ms);
   wait_ms = desktop_open_wait(current,wait_ms);
+  wait_ms = clock_timer_wait(wait_ms);
   unsigned graphics_ms = graphics_event_wait(current, UINT_MAX, desktop_active);
   if (graphics_ms < wait_ms) wait_ms = graphics_ms;
   if (input_watch < 0 && retry_inputs <= current + wait_ms)
@@ -1316,6 +1319,7 @@ int main(int argc, char **argv) {
     pthread_join(player, NULL);
   screen_guard_restore();
   screen_idle_start(now());
+  clock_timer_init();
   desktop_open_start();
   desktop(&screen);
 }

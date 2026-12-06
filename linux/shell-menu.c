@@ -1,5 +1,6 @@
 #include "controls.h"
 #include "collection.h"
+#include "clock-timer.h"
 #include "strings.h"
 #include "shell-menu.h"
 #include "video-view.h"
@@ -169,6 +170,7 @@ void shell_draw_bar(int w, const char *clock, bool wireless, int network, int ch
       rounded(left+pitch-9,4,6,6,3,0x8bd8ff);
   }
   label(w - CLOCK_WIDTH + 9, 5, clock, PAPER, 1, w - 4);
+  if (clock_timer_finished()) rounded(w-10,4,6,6,3,0xffd187);
 }
 void shell_bar_tap(int x, int w) {
   if (x < SYSTEM_BUTTON) {

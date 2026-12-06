@@ -159,6 +159,9 @@ fn aliases(name: &str) -> &'static str {
         "notification_mode" => {
             "勿擾狀態 勿擾模式 勿擾到期 通知免打擾 桌面通知 do not disturb notification focus state silence notifications 通知停止 방해 금지"
         }
+        "desktop_timers" => {
+            "計時器 倒數計時 倒數還有多久 剩餘計時 幾個倒數 倒數時間 timer timers countdown countdowns remaining countdown time タイマー カウントダウン 타이머 카운트다운"
+        }
         "screen_idle" => {
             "閒置熄屏 螢幕閒置 螢幕逾時 自動鎖定 關閉螢幕等待時間 idle screen timeout lock screen display power タイムアウト 유휴 화면"
         }
@@ -798,6 +801,25 @@ mod tests {
         for query in ["查閒置熄屏與自動鎖定設定", "what is the screen idle timeout", "cli.screen_idle"] {
             let found = search(&catalog, query, 1, |_| true);
             assert_eq!(found.first().map(|tool| tool.name()), Some("screen_idle"), "{query}");
+        }
+    }
+
+    #[test]
+    fn timer_queries_find_countdowns_among_similar_clock_tools() {
+        let catalog = [
+            Tool::new("cli", "desktop_timers", "Read running, paused or finished countdown timers", &[]),
+            Tool::new("cli", "system_clock", "Read Linux clock synchronization status", &[]),
+            Tool::new("cli", "screen_idle", "Read the idle display timer", &[]),
+            Tool::new("cli", "notification_mode", "Read desktop notification mode", &[]),
+        ];
+        for query in [
+            "幫我查倒數還有多久",
+            "show remaining countdown time",
+            "タイマーの残り時間",
+            "카운트다운 남은 시간",
+            "cli.desktop_timers",
+        ] {
+            assert_eq!(search(&catalog, query, 1, |_| true)[0].name(), "desktop_timers", "{query}");
         }
     }
 

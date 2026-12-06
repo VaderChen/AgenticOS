@@ -7,6 +7,7 @@
 #include "controls.h"
 #include "power.h"
 #include "screen-idle.h"
+#include "clock-timer.h"
 #include "input-text.h"
 #include "strings.h"
 #include "app-view.h"
@@ -913,19 +914,10 @@ static void window_content(enum WinId id, int w, int h) {
     label(16, 68, tr(T_power_state), DIM, 1, w - 12);
     label(178,68,tr(monitor_battery_status_label(battery_status)),INK,1,w-8);
     control_action(16,h-45,w-32,IC_BATTERY,tr(T_battery_health),false);
-  } else if (id == WIN_TIME) {
-    time_t t = time(NULL);
-    struct tm tm;
-    char a[80] = "";
-    if (localtime_r(&t, &tm))
-      strftime(a, sizeof a, "%Y-%m-%d  %H:%M:%S", &tm);
-    label(16, 20, a, INK, 2, w - 8);
-    if (localtime_r(&t, &tm))
-      strftime(a, sizeof a, "%Z  UTC%z", &tm);
-    label(16, 76, a, DIM, 1, w - 8);
-  }
+  } else if (id == WIN_TIME) clock_timer_draw(w,h);
 }
 static void window_hit(enum WinId id, int x, int y, int w, int h) {
+  if (id == WIN_TIME) { clock_timer_tap(x,y,w,h); return; }
   if (id == WIN_SCREENSHOT) { screenshot_tap(x,y,w,h); return; }
   if (id == WIN_TOOL_LOG) {
     bool editing = tool_log_editor() != NULL;
@@ -1623,6 +1615,8 @@ bool linux_window_motion(int x, int y, bool down, int w, int h) {
   const struct Window *notices = window_get(WIN_NOTIFICATIONS);
   if (notification_view_motion(y-notices->y-36,down && focus == WIN_NOTIFICATIONS,
                                notices->w-4,notices->h-40)) return true;
+  const struct Window *timer = window_get(WIN_TIME);
+  if (clock_timer_motion(y-timer->y-36,down && focus == WIN_TIME,timer->w-4,timer->h-40)) return true;
   const struct Window *hardware = window_get(WIN_HARDWARE);
   if (hardware_scroll_motion(y-hardware->y-36,down,focus==WIN_HARDWARE,
                              hardware->w-4,hardware->h-40)) return true;
@@ -1661,7 +1655,7 @@ void linux_window_scroll_hover(int x, int y) {
   }
   if (id != WIN_FILES && id != WIN_FILE_PICKER && id != WIN_MEDIA && id != WIN_HARDWARE && id != WIN_MONITOR && id != WIN_TEXT_EDITOR &&
       id != WIN_TOOL_LOG && id != WIN_PLANS && id != WIN_APPS && id != WIN_TERMINAL &&
-      id != WIN_QUICK_LAUNCH && id != WIN_NOTIFICATIONS && id != WIN_CLIPBOARD_HISTORY) return;
+      id != WIN_QUICK_LAUNCH && id != WIN_NOTIFICATIONS && id != WIN_CLIPBOARD_HISTORY && id != WIN_TIME) return;
   const struct Window *p = window_get(id);
   x -= p->x+2;
   y -= p->y+36;
@@ -1674,6 +1668,7 @@ void linux_window_scroll_hover(int x, int y) {
   else if (id == WIN_QUICK_LAUNCH) quick_launch_hover(x,y,p->w-4,keyboard_content_height(id,p->h-40));
   else if (id == WIN_CLIPBOARD_HISTORY) clipboard_view_hover(x,y,p->w-4,keyboard_content_height(id,p->h-40));
   else if (id == WIN_NOTIFICATIONS) notification_view_hover(x,y,p->w-4,p->h-40);
+  else if (id == WIN_TIME) clock_timer_hover(x,y,p->w-4,p->h-40);
   else if (id == WIN_PLANS) plan_evidence_hover(x,y,p->w-4,plan_visible_height(p->h-40));
   else if (id == WIN_APPS) app_scroll_hover(x+SIDE,y+65,p->w-4+SIDE,p->h-40+65);
   else if (id == WIN_TERMINAL) terminal_scroll_hover(x,y,p->w-4,p->h-40);
@@ -1716,6 +1711,9 @@ void linux_window_scroll(int x, int y, int lines) {
   } else if (id == WIN_TEXT_EDITOR) {
     const struct Window *p = window_get(id);
     if (inside(x,y,p->x,p->y,p->w,p->h)) text_editor_scroll(lines,p->h-40);
+  } else if (id == WIN_TIME) {
+    const struct Window *p = window_get(id);
+    if (inside(x,y,p->x,p->y,p->w,p->h)) clock_timer_scroll(lines,p->h-40);
   } else if (id == WIN_FILES || id == WIN_FILE_PICKER || id == WIN_MEDIA || id == WIN_HARDWARE || id == WIN_MONITOR ||
              id == WIN_TOOL_LOG || id == WIN_PLANS || id == WIN_APPS || id == WIN_QUICK_LAUNCH ||
              id == WIN_NOTIFICATIONS || id == WIN_CLIPBOARD_HISTORY) {
@@ -2230,6 +2228,11 @@ bool linux_surface_key(unsigned key, bool down) {
     if ((read_all || (!ctrl && !command)) &&
         notification_view_key(key,down,read_all,window_get(target)->h-40)) return true;
   }
+  if (target == WIN_TIME && !ctrl && !command && !alt &&
+      clock_timer_key(key,down,shift,window_get(target)->h-40)) {
+    if (down && key == KEY_ESCAPE) panel_activation_key = key;
+    return true;
+  }
   if (target == WIN_USAGE && !mod && key == KEY_F5) {
     if (down) usage_request(desktop_conversation_draft());
     return true;
@@ -2647,7 +2650,7 @@ void linux_status_poll(void) {
     remember_setup();
     change = true;
   }
-  if (change || window_focus() == WIN_TIME)
+  if (change)
     desktop_invalidate();
 }
 void linux_status_draw(int w) {

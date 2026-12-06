@@ -11,6 +11,7 @@ bool notification_unread(void);
 bool notification_quiet(void);
 size_t notification_focus_line(char *output,size_t capacity);
 void notification_banner_clear(void);
+void notification_timer_banner(const char *title);
 void notification_banner_draw(int width);
 bool notification_banner_tap(int x,int y,int width);
 void notification_view_draw(int w, int h);

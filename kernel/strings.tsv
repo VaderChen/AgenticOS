@@ -199,6 +199,17 @@ sys_settings	System Settings	系統設定	システム設定	시스템 설정
 about	About AgenticOS	關於 AgenticOS	AgenticOS について	AgenticOS 정보
 battery	Battery	電池	バッテリー	배터리
 date_time	Date & time	日期與時間	日付と時刻	날짜 및 시간
+timer_hours	Hours	小時	時間	시간
+timer_minutes	Minutes	分鐘	分	분
+timer_seconds	Seconds	秒	秒	초
+timer_start	Start timer	開始計時	タイマーを開始	타이머 시작
+timer_running	Counting down	倒數中	カウントダウン中	카운트다운 중
+timer_finished	Timer finished	計時結束	タイマー終了	타이머 종료
+timer_empty	No timers	沒有計時器	タイマーがありません	타이머 없음
+timer_invalid	Set a duration between one second and 24 hours.	請設定 1 秒到 24 小時的時間。	1秒から24時間の範囲で設定してください。	1초에서 24시간 사이로 설정하세요.
+timer_full	Remove a timer before adding another.	請先移除一個計時器。	タイマーを追加するには、先に一つ削除してください。	타이머를 추가하려면 먼저 하나를 제거하세요.
+timer_state	This timer has changed.	計時器狀態已變更。	タイマーの状態が変わりました。	타이머 상태가 변경되었습니다.
+timer_io	Could not save the timer.	無法儲存計時器。	タイマーを保存できませんでした。	타이머를 저장할 수 없습니다.
 input_method	Input method	輸入方式	入力方式	입력 방식
 voice_language	Voice language	語音辨識語言	音声認識の言語	음성 인식 언어
 follow_system	Use system language	跟隨系統語言	システム言語を使用	시스템 언어 사용
