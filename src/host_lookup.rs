@@ -57,22 +57,7 @@ pub fn lookup(hostname: &str, until: Option<Instant>, stop: Option<&AtomicBool>)
         .args(args)
         .arg(&hostname);
     #[cfg(target_os = "linux")]
-    {
-        use std::{io, os::unix::process::CommandExt};
-        let parent = std::process::id() as libc::pid_t;
-        // 關閉桌面視窗時一併停止解析器，包含仍在等候 DNS 回應的 getent。
-        unsafe {
-            command.pre_exec(move || {
-                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) < 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                if libc::getppid() != parent {
-                    return Err(io::Error::from(io::ErrorKind::Interrupted));
-                }
-                Ok(())
-            });
-        }
-    }
+    crate::process::stop_with_parent(&mut command);
     let deadline = Instant::now() + Duration::from_secs(12);
     let (status, bytes) = crate::process::bounded_output(
         &mut command,

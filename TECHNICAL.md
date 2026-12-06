@@ -1249,7 +1249,9 @@ Responses 必須收到已分隔的 `response.completed` 事件與回應本體，
 
 在 macOS 外接 SSD，以最佳化建置交錯量測七輪。既有桌面資料為 12.7 MiB，每輪新增六批共 48 筆工具結果。批次存檔的中位數從 524.8 降至 206.5 毫秒，六批序列化寫入的資料量從 76.7 MiB 降至 693 KiB。計入回答完成後的完整存檔，總存檔時間從 611.7 降至 313.9 毫秒。量測涵蓋序列化、檔案替換與同步，使用固定的工具結果資料。
 
-從狀態列開啟「網路 → DNS → 名稱解析」，輸入主機名稱或 IP 位址並按「查詢」。查詢時可繼續操作桌面，並按「取消」或 Esc 停止。完成後可捲動查看最多 64 個 IPv4、IPv6 位址，並按「複製位址」複製這批結果。透過 Linux 終端機執行 `getent ahosts localhost`，或用 `agenticos-monitor resolve-host localhost --json` 取得結構化結果。Agent 的 `cli.resolve_host` 使用同一實作，可問「用系統解析器查詢 localhost 的 IP 位址」。查詢包含 `/etc/hosts`，支援國際化網域名稱，並依系統回傳的順序去除重複位址。需要直接比對 DNS 伺服器回應時，可使用 Agent 的 `dns_query`。[Linux getent 手冊](https://man7.org/linux/man-pages/man1/getent.1.html)
+從狀態列開啟「網路 → 網路診斷 → 名稱解析」，輸入主機名稱或 IP 位址並按「查詢」。查詢時可繼續操作桌面，並按「取消」或 Esc 停止。完成後可捲動查看最多 64 個 IPv4、IPv6 位址，並按「複製位址」複製這批結果。透過 Linux 終端機執行 `getent ahosts localhost`，或用 `agenticos-monitor resolve-host localhost --json` 取得結構化結果。Agent 的 `cli.resolve_host` 使用同一實作，可問「用系統解析器查詢 localhost 的 IP 位址」。查詢包含 `/etc/hosts`，支援國際化網域名稱，並依系統回傳的順序去除重複位址。需要直接比對 DNS 伺服器回應時，可使用 Agent 的 `dns_query`。[Linux getent 手冊](https://man7.org/linux/man-pages/man1/getent.1.html)
+
+在同一面板切到「Ping 連線測試」可輸入一個 IPv4、IPv6 位址或主機名稱。主機名稱使用系統解析順序中的第一個可用位址。測試沿用 Linux 的 Ping 權限，約每秒送出一個 ICMP 封包，共四個，逐筆顯示往返延遲或「未回覆」。取消後可複製已完成的結果。未回覆也可能是對方未開放 ICMP。終端機可用 `agenticos-monitor ping 127.0.0.1 --json`，Agent 可透過 `cli.network_ping` 查相同資料，結構化延遲以微秒表示。[Windows Ping 說明](https://learn.microsoft.com/en-gb/windows-server/administration/windows-commands/ping)
 
 可執行 `agenticos-monitor dns-config --json`，或問 Agent「查系統 DNS 伺服器設定與搜尋網域」。它按 `/etc/resolv.conf` 的順序列出 IPv4、IPv6 及回送伺服器，並顯示檔案中的搜尋網域與選項。這份結果描述設定檔，適合在背景計畫中收集。系統解析器實際查得的位址可另外用 `resolve_host` 核對。[解析器設定手冊](https://man7.org/linux/man-pages/man5/resolv.conf.5.html)
 

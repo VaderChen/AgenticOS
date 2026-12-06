@@ -19,6 +19,8 @@ mod local_ai;
 pub mod provider;
 pub mod hardware;
 pub mod host_lookup;
+#[cfg(target_os = "linux")]
+pub mod network_ping;
 pub mod http;
 pub mod machine;
 pub mod native_apps;

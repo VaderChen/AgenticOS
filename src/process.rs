@@ -22,6 +22,23 @@ pub(crate) fn executable(name: &str) -> Option<PathBuf> {
         })
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn stop_with_parent(command: &mut Command) {
+    let parent = std::process::id() as libc::pid_t;
+    // 同時處理父程序在 fork 和設定死亡訊號之間退出的情況。
+    unsafe {
+        command.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::getppid() != parent {
+                return Err(io::Error::from(io::ErrorKind::Interrupted));
+            }
+            Ok(())
+        });
+    }
+}
+
 struct Wait<'a> {
     stop: Option<&'a AtomicBool>,
     deadline: Option<Instant>,

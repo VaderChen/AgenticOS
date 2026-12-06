@@ -101,6 +101,7 @@ fn aliases(name: &str) -> &'static str {
         "resolve_host" => {
             "主機名稱解析 名稱解析 網域解析 網域名稱查詢 解析主機名稱 查詢網域IP DNS解析 DNS查詢 dns hostname resolver getent ahosts dscacheutil"
         }
+        "network_ping" => "ping ICMP echo 網路連通性 連線測試 主機回覆 封包延遲 封包遺失 往返時間 reachable round trip latency packet loss 疎通確認 연결 테스트",
         "dns_config" => {
             "dns設定 dns伺服器設定 系統dns設定 dns伺服器清單 解析器設定 搜尋網域 搜尋後綴 resolv.conf nameserver nameservers configuration configured ndots resolv search suffix stub"
         }
@@ -624,6 +625,20 @@ mod tests {
         ];
         for query in ["搜尋檔名", "find local filename", "cli.host_name_search"] {
             assert_eq!(search(&catalog, query, 1, |_| true)[0].name, "host_name_search");
+        }
+    }
+
+    #[test]
+    fn connectivity_queries_discover_the_ping_tool() {
+        let catalog: Vec<_> = super::super::cli::tools().cloned()
+            .chain((!cfg!(target_os = "linux")).then(|| Tool::new("cli","network_ping","",&["hostname"])))
+            .collect();
+        for query in ["Ping 封包延遲", "ICMP echo round trip latency", "cli.network_ping"] {
+            assert_eq!(
+                search(&catalog, query, 1, |_| true).first().map(|tool| tool.name.as_str()),
+                Some("network_ping"),
+                "{query}"
+            );
         }
     }
 

@@ -265,6 +265,11 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
 ];
 const COMMANDS: &[(&str, &str, &[&str])] = &[
     (
+        "network_ping",
+        "Send four rate-limited ICMP echo requests to one Linux hostname or IP address. Returns the resolved address, sent and received counts, and each round-trip time in microseconds. A null round-trip time indicates no reply. The current account must have permission to use ping.",
+        &["hostname"],
+    ),
+    (
         "current_identity",
         "Show the user ID (UID), primary group ID (GID) and group memberships of the process executing Agent tools on this host. Runs id with no arguments and includes names or separate effective IDs when reported by the OS.",
         &[],
@@ -711,6 +716,7 @@ fn platform_program(name: &str) -> Option<&str> {
         "current_identity" => cfg!(any(target_os = "linux", target_os = "macos")).then_some("id"),
         "resolve_host" if linux => Some("getent"),
         "resolve_host" => cfg!(target_os = "macos").then_some("dscacheutil"),
+        "network_ping" => linux.then_some("ping"),
         "host_name_search" | "host_text_search" | "desktop_display" | "terminal_directory"
         | "notification_mode" | "screen_idle" | "desktop_timers" | "desktop_stopwatch" | "desktop_windows"
         | "display_color_filter" | "display_magnifier" | "host_file_tags" | "host_tag_search"
@@ -1308,6 +1314,11 @@ pub(super) fn run_with_stop(
     );
     ensure!(until.is_none_or(|t| Instant::now() < t), "工具執行逾時");
     match name {
+        #[cfg(target_os = "linux")]
+        "network_ping" => {
+            let result = crate::network_ping::run(&args["hostname"], until, stop, |_| Ok(()))?;
+            return Ok(serde_json::to_value(result)?);
+        }
         "resolve_host" => {
             let report = host_lookup::lookup(&args["hostname"], until, stop)?;
             return Ok(json!({"stdout":report.text(), "exit_code":0}));

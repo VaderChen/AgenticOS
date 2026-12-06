@@ -609,6 +609,53 @@ fn resolve_host(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+fn ping_host(args: &[String]) -> Result<()> {
+    use agenticos::{host_lookup::LookupError, network_ping::{Event, run}};
+    let (host, mode) = match args {
+        [host] if !host.starts_with("--") => (host, ""),
+        [host, mode] if matches!(mode.as_str(), "--json" | "--ui-events") => (host, mode.as_str()),
+        _ => bail!("用法  agenticos-monitor ping HOST [--json]"),
+    };
+    let mut out = io::stdout().lock();
+    let report = run(host, None, None, |event| {
+        if mode == "--json" { return Ok(()); }
+        match event {
+            Event::Address(addr) if mode == "--ui-events" => writeln!(out, "TARGET\t{addr}")?,
+            Event::Probe(probe) if mode == "--ui-events" => {
+                writeln!(out, "PING\t{}", probe.milliseconds().as_deref().unwrap_or("-"))?;
+            }
+            Event::Address(addr) => writeln!(out, "Ping {addr}")?,
+            Event::Probe(probe) => {
+                if let Some(ms) = probe.milliseconds() {
+                    writeln!(out, "{ms} ms")?;
+                } else {
+                    writeln!(out, "未回覆")?;
+                }
+            }
+        }
+        out.flush()?;
+        Ok(())
+    });
+    match (mode, report) {
+        ("--ui-events", Ok(_)) => writeln!(out, "END\t0")?,
+        ("--ui-events", Err(error)) => {
+            let code = match error.downcast_ref::<LookupError>() {
+                Some(LookupError::InvalidHost) => "invalid",
+                Some(LookupError::NoAddresses) => "empty",
+                None => "failed",
+            };
+            writeln!(out, "ERR\t{code}")?;
+        }
+        ("--json", report) => writeln!(out, "{}", serde_json::to_string(&report?)?)?,
+        (_, report) => {
+            let report = report?;
+            writeln!(out, "已傳送 {} 份，收到 {} 份回覆", report.sent, report.received)?;
+        }
+    }
+    Ok(())
+}
+
 fn main_result() -> Result<()> {
     #[cfg(target_os = "linux")]
     {
@@ -698,6 +745,10 @@ fn main_result() -> Result<()> {
     }
     if op == "resolve-host" {
         return resolve_host(&args[1..]);
+    }
+    #[cfg(target_os = "linux")]
+    if op == "ping" {
+        return ping_host(&args[1..]);
     }
     #[cfg(target_os = "linux")]
     if op == "service-control" {
@@ -1493,7 +1544,7 @@ fn main_result() -> Result<()> {
             println!(
                 "agenticos-monitor net-counters [--json]\nagenticos-monitor sensors [--json]\nagenticos-monitor pressure\nagenticos-monitor power [--health] [--json]\nagenticos-monitor process PID [--json]\nagenticos-monitor processes [--cpu] [--json]\nagenticos-monitor hardware [--json|--ui|--ui-events|--markdown [語言]|--save-report [語言]]\nagenticos-monitor read|watch [local|NAME] [--json|--ui-events]\nagenticos-monitor read|watch local --processes|--disks|--network --ui-events\nagenticos-monitor inventory NAME [--json|--ui-events]\nagenticos-monitor watch NAME --inventory [--json|--ui-events]\nagenticos-monitor list\nagenticos-monitor add redfish NAME HTTPS_ORIGIN USER [--ca PEM]\nagenticos-monitor add ipmi NAME HOST[:PORT] USER [--cipher 17|3]\nagenticos-monitor remove NAME"
             );
-            println!("agenticos-monitor resolve-host HOST [--json]\nagenticos-monitor services [SERVICE] [--json]\nagenticos-monitor service-log SERVICE [LINES] [--json]\nagenticos-monitor read|watch local --services --ui-events");
+            println!("agenticos-monitor resolve-host HOST [--json]\nagenticos-monitor ping HOST [--json]\nagenticos-monitor services [SERVICE] [--json]\nagenticos-monitor service-log SERVICE [LINES] [--json]\nagenticos-monitor read|watch local --services --ui-events");
             #[cfg(target_os = "linux")]
             println!("agenticos-monitor service-control start|stop|restart SERVICE");
             #[cfg(target_os = "linux")]

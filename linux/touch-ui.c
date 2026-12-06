@@ -920,7 +920,7 @@ static void window_content(enum WinId id, int w, int h) {
       if (network_focus == 4)
         rounded(details.x-2,details.y-2,details.w+4,details.h+4,CONTROL_RADIUS,ACCENT);
       control_row(details.x,details.y,details.w,details.h,false);
-      row_label(details.x+4,details.y,details.w-8,details.h,tr(T_net_lookup),ACCENT,1,true);
+      row_label(details.x+4,details.y,details.w-8,details.h,tr(T_net_diagnostics),ACCENT,1,true);
       struct ControlRect saved = saved_network_button();
       boxed(saved.x,saved.y,saved.w,saved.h,tr(T_wifi_saved),network_focus == 3);
       return;

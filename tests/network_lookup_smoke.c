@@ -1,4 +1,4 @@
-/* 使用原生桌面、鍵盤、剪貼簿與實際解析程序，測試兩種架構的網路面板。 */
+/* 經原生桌面及系統指令驗證 DNS、連通測試與取消。 */
 #undef NDEBUG
 #include "../linux/network-lookup.c"
 #include "../linux/font.h"
@@ -54,6 +54,51 @@ static void paste_and_resolve(const char *host) {
   assert(lookup.pending);
 }
 
+static void wait_for_reply(void) {
+  uint64_t deadline = hal.millis()+3000;
+  while (!lookup.count && lookup.pending && hal.millis() < deadline) {
+    linux_status_poll();
+    nanosleep(&(struct timespec){.tv_nsec=5000000},NULL);
+  }
+  assert(lookup.pending && lookup.count && lookup.count < PING_PROBES && lookup.replies == lookup.count);
+}
+
+static void test_ping(int w) {
+  struct ControlRect ping = mode_button(w,true);
+  tap(ping.x+12,ping.y+13);
+  assert(lookup.ping && network_lookup_editor());
+  paste_and_resolve("-c100");
+  settle();
+  assert(lookup.error == T_net_lookup_invalid && !lookup.count && !*lookup.target);
+  paste_and_resolve("127.0.0.1");
+  wait_for_reply();
+  assert(!strcmp(lookup.target,"127.0.0.1"));
+  draw(getenv("AOS_PING_PENDING_SCREENSHOT"));
+  settle();
+  assert(!lookup.error && lookup.count == PING_PROBES && lookup.replies == PING_PROBES);
+  draw(getenv("AOS_PING_SCREENSHOT"));
+  struct ControlRect copy = copy_button(w);
+  tap(copy.x+8,copy.y+8);
+  char paste[CLIPBOARD_CAPACITY];
+  assert(clipboard_paste(paste) && strstr(paste,"127.0.0.1\n1\t") && strstr(paste,"\n4\t"));
+
+  struct ControlRect field = host_field(w);
+  tap(field.x+10,field.y+10);
+  paste_and_resolve("::1");
+  wait_for_reply();
+  size_t partial = lookup.count;
+  press(KEY_ESCAPE);
+  settle();
+  assert(lookup.error == T_net_lookup_cancelled && lookup.count == partial && !strcmp(lookup.target,"::1"));
+
+  paste_and_resolve("192.0.2.99");
+  settle();
+  assert(!lookup.error && lookup.count == PING_PROBES && !lookup.replies && !lookup.rows[0][0]);
+  press(KEY_ESCAPE);
+  assert(!linux_network_name_editor());
+  puts("Ping 的 IPv4、IPv6、逐筆回覆、無回覆、部分結果保留與剪貼簿通過。");
+}
+
 int main(void) {
   assert(getuid() != 0 && linux_font_load("/fonts") >= 2);
   desktop_set_language(1);
@@ -81,7 +126,7 @@ int main(void) {
   for (unsigned lang = 0; lang < UI_LANGUAGE_COUNT; ++lang) {
     desktop_set_language(lang);
     dns = network_lookup_link(dns_card);
-    assert(dns.x >= w/2 && text_width(tr(T_net_lookup))+8 <= dns.w);
+    assert(dns.x >= w/2 && text_width(tr(T_net_diagnostics))+8 <= dns.w);
     assert(text_width(tr(T_net_lookup_copy))+36 <= copy_button(w).w);
     draw(NULL);
   }
@@ -92,7 +137,8 @@ int main(void) {
   char paste[CLIPBOARD_CAPACITY];
   assert(clipboard_paste(paste) && !strcmp(paste,lookup.copied));
 
-  tap(20,90);
+  struct ControlRect field = host_field(w);
+  tap(field.x+10,field.y+10);
   paste_and_resolve("https://invalid.test");
   settle();
   assert(lookup.error == T_net_lookup_invalid && !lookup.count);
@@ -107,4 +153,6 @@ int main(void) {
   settle();
   assert(window_get(WIN_WIFI)->open && !linux_network_name_editor() && !lookup.error && lookup.fd < 0);
   puts("Network panel, input, clipboard, IPv4/IPv6 and cancellation passed.");
+  tap(dns.x+12,dns.y+14);
+  test_ping(w);
 }

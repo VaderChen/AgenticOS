@@ -912,6 +912,13 @@ net_no_adapter	No adapter detected	未偵測到介面	アダプター未検出	�
 net_interface	Interface	介面	インターフェース	인터페이스
 net_gateway	Gateway	閘道	ゲートウェイ	게이트웨이
 net_signal	Signal	訊號	信号	신호
+net_diagnostics	Network diagnostics	網路診斷	ネットワーク診断	네트워크 진단
+net_ping	Ping test	Ping 連線測試	Ping テスト	Ping 연결 테스트
+net_ping_run	Test	測試	テスト	테스트
+net_ping_failed	Ping failed. Check the route and ICMP permissions.	Ping 測試失敗。請檢查路由與 ICMP 權限。	Ping に失敗しました。経路と ICMP の権限を確認してください。	Ping 테스트에 실패했습니다. 경로와 ICMP 권한을 확인하세요.
+net_ping_no_reply	No reply	未回覆	応答なし	응답 없음
+net_ping_received	%u/%u replies	收到 %u/%u 筆回覆	応答 %u/%u 件	응답 %u/%u개
+net_ping_copied	Test results copied	已複製測試結果	テスト結果をコピーしました	테스트 결과를 복사했습니다
 net_lookup	Name resolution	名稱解析	名前解決	이름 확인
 net_lookup_host	Hostname or IP address	主機名稱或 IP 位址	ホスト名または IP アドレス	호스트 이름 또는 IP 주소
 net_lookup_run	Resolve	查詢	検索	조회
