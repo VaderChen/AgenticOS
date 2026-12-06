@@ -120,6 +120,7 @@ fn launch() -> Result<()> {
             #[cfg(target_os = "linux")]
             "--video" => return video::run(args.map(Into::into).collect()),
             "--plan-report" => return agenticos::plans::report::cli(args),
+            "--plan-status" => return agenticos::plans::status::cli(args),
             "--conversation-export" => return agenticos::session::export_conversation_cli(args),
             "--conversation-context" => return agenticos::session::conversation_context_cli(args),
             "--conversation-search" => return agenticos::session::conversation_search_cli(args),
@@ -173,6 +174,7 @@ fn launch() -> Result<()> {
                     "AgenticOS\n  --linux-desktop   啟動 Linux 原生桌面\n  --arch X64|ARM64    選擇客體架構，預設 {}",
                     Arch::native().name()
                 );
+                println!("  --plan-status --help 查閱計畫進度與持續追蹤");
                 #[cfg(target_os = "linux")]
                 {
                     println!("  --screenshot        擷取圖形桌面，輸出 PNG 路徑");

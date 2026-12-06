@@ -161,6 +161,11 @@ fn desktop_tools() -> Vec<Tool> {
             "Create a durable multi-step plan when the user asks to plan or start a long task. The user can review and run it in Plans.",
             &["goal"],
         ),
+        make(
+            "plan_status",
+            "Read the saved progress, state, wait reason, and active question of a plan in this conversation. Pass its plan ID or an empty string for the newest plan.",
+            &["plan_id"],
+        ),
         make("design_app", DESIGN, &["manifest"]),
         make("install_app", "Install a package when requested.", &["id"]),
         make(
@@ -1964,6 +1969,16 @@ impl<'a> Agent<'a> {
                 Some(("desktop", "read_conversation")) => {
                     Some(self.conversation_page(&args["query"], &args["cursor"]))
                 }
+                Some(("desktop", "plan_status")) => {
+                    let id = args["plan_id"].trim();
+                    Some(if self.temporary.is_some() {
+                        Err(fault("plan_not_found"))
+                    } else {
+                        crate::plans::status::for_conversation(
+                            &self.store.desktop.plans, &self.thread, id,
+                        )
+                    })
+                }
                 Some(("desktop", "ask_user")) => Some(self.ask_user(args)),
                 Some(("desktop", "local_time")) => Some(Ok(json!(
                     Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
@@ -3184,6 +3199,51 @@ mod tests {
                 if temporary { 0 } else { ids.len() }
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn plan_status_tool_only_reads_plans_from_the_current_conversation() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let mut foreign = String::new();
+        store.update(|desktop| {
+            let mut current = crate::plans::Plan::new("整理目前讀值", &desktop.current, "zh-TW", false)?;
+            current.state = crate::plans::State::Paused;
+            current.note = "等待使用者確認".into();
+            let other = crate::plans::Plan::new("另一段對話的計畫", "another-thread", "zh-TW", false)?;
+            foreign.clone_from(&other.id);
+            desktop.plans.extend([current, other]);
+            Ok(())
+        })?;
+        let (socket, _peer) = UnixStream::pair()?;
+        let mut wire = Wire::new(socket)?;
+        let device = json!({});
+        let mut hardware = crate::hardware::Pages::default();
+        let call = |call_id: &str, id: &str| Call {
+            call_id: call_id.into(),
+            name: "plan_status".into(),
+            namespace: "desktop".into(),
+            arguments: BTreeMap::from([("plan_id".into(), id.into())]),
+        };
+        let result = |value: Value| -> Result<Value> {
+            Ok(serde_json::from_str(value["output"].as_str().unwrap())?)
+        };
+        {
+            let mut agent = Agent::new(&mut store, &mut wire, &device, &[]);
+            assert!(agent.reveal("計畫進度", 5).iter().any(|tool| tool.id() == ("desktop", "plan_status")));
+            let status = result(agent.execute(&call("current", ""), &mut hardware)?)?;
+            assert_eq!(status["goal"], "整理目前讀值");
+            assert_eq!(status["state"], "paused");
+            assert_eq!(status["waiting_reason"], "等待使用者確認");
+            let denied = result(agent.execute(&call("foreign", &foreign), &mut hardware)?)?;
+            assert_eq!(denied["error"], "plan_not_found");
+        }
+        let mut voice = Agent::new(&mut store, &mut wire, &device, &[])
+            .temporary(Instant::now() + std::time::Duration::from_secs(3));
+        voice.reveal("desktop.plan_status", 5);
+        let denied = result(voice.execute(&call("voice", ""), &mut hardware)?)?;
+        assert_eq!(denied["error"], "plan_not_found");
         Ok(())
     }
 

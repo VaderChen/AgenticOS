@@ -42,6 +42,7 @@ pub(super) fn scope(query: &str) -> (Option<&'static str>, &str) {
 
 fn aliases(name: &str) -> &'static str {
     match name {
+        "plan_status" => "計畫進度 計畫狀態 背景任務進度 長任務進度 計畫等待原因 計画の進捗 계획 진행 상황 plan status background task progress",
         "current_identity" => {
             "執行身分 執行身份 使用者身分 使用者身份 目前使用者 目前帳號 有效使用者 所屬群組 主要群組 補充群組 群組成員 身分識別 id uid gid euid egid groups whoami identity"
         }

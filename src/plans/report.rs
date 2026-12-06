@@ -1,13 +1,10 @@
 //! 本機計畫報告保留正式證據與尚在收集的讀值。
 use super::comparison::Comparison;
-use super::{Inspection, Plan, Reading, State};
+use super::{Inspection, Plan, PlanSnapshot, Reading, State};
 use anyhow::{Context, Result, ensure};
 use std::{
-    env,
     fmt::Write as _,
-    fs::OpenOptions,
-    io::{self, BufReader, Write as _},
-    os::unix::fs::OpenOptionsExt,
+    io::{self, Write as _},
     path::PathBuf,
 };
 
@@ -389,25 +386,10 @@ pub fn cli(mut args: impl Iterator<Item = String>) -> Result<()> {
     let directory = if let Some(path) = args.next() {
         PathBuf::from(path)
     } else {
-        PathBuf::from(env::var_os("HOME").context("找不到個人資料夾")?)
-            .join(".local/share/agenticos")
+        PlanSnapshot::default_directory()?
     };
     ensure!(args.next().is_none(), "{USAGE}");
-    #[derive(serde::Deserialize)]
-    #[serde(rename_all = "PascalCase")]
-    struct Snapshot {
-        #[serde(default)]
-        plans: Vec<Plan>,
-        #[serde(default)]
-        language: String,
-    }
-    // 桌面以原子更名提交狀態。唯讀匯出可直接讀取完整快照。
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(directory.join("desktop.json"))?;
-    ensure!(file.metadata()?.is_file(), "桌面快照須為一般檔案");
-    let desktop: Snapshot = serde_json::from_reader(BufReader::new(file))?;
+    let desktop = PlanSnapshot::read(&directory)?;
     let mut out = io::stdout().lock();
     if !compare && id == "--list" {
         for p in desktop.plans.iter().rev() {

@@ -13,6 +13,36 @@ use std::{cmp::Ordering, collections::BTreeMap, time::Duration};
 use uuid::Uuid;
 pub(crate) mod comparison;
 pub mod report;
+pub mod status;
+
+const SNAPSHOT_NAME: &str = "desktop.json";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct PlanSnapshot {
+    #[serde(default)]
+    plans: Vec<Plan>,
+    #[serde(default)]
+    language: String,
+}
+
+impl PlanSnapshot {
+    fn read(directory: &std::path::Path) -> Result<Self> {
+        use std::{fs::OpenOptions, io::BufReader, os::unix::fs::OpenOptionsExt};
+        // 桌面以原子更名提交，唯讀用戶端可直接開啟一份完整快照。
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+            .open(directory.join(SNAPSHOT_NAME))?;
+        ensure!(file.metadata()?.is_file(), "桌面快照須為一般檔案");
+        Ok(serde_json::from_reader(BufReader::new(file))?)
+    }
+
+    fn default_directory() -> Result<std::path::PathBuf> {
+        let home = std::env::var_os("HOME").ok_or_else(|| anyhow::anyhow!("找不到個人資料夾"))?;
+        Ok(std::path::PathBuf::from(home).join(".local/share/agenticos"))
+    }
+}
 
 const DEFAULT_ROUND_LIMIT: u8 = 20;
 const MIN_ROUND_LIMIT: u8 = 2;

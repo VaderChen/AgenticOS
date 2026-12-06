@@ -231,6 +231,121 @@ fn stop(ui: UnixStream, s: thread::JoinHandle<Result<()>>) -> Result<()> {
 }
 
 #[test]
+fn plan_status_cli_follows_atomic_snapshots_through_final_state() -> Result<()> {
+    use std::process::{Child, Command, Stdio};
+
+    struct WatchProcess(Child);
+    impl Drop for WatchProcess {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    let mut plan = Plan::new("盤點硬體\t並整理報告", "", "zh-TW", true)?;
+    let id = plan.id.clone();
+    plan.steps.push(agenticos::plans::Step {
+        title: "讀取硬體".into(),
+        readings: vec![],
+        result: None,
+        checkpoint: None,
+        verification: None,
+    });
+    let other = Plan::new("另一份計畫", "", "zh-TW", false)?;
+    store.update(|desktop| {
+        desktop.plans.extend([plan, other]);
+        Ok(())
+    })?;
+
+    let command = || {
+        let binary = std::env::var_os("AOS_TEST_AGENTICOS")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_agenticos").into());
+        let mut cli = Command::new(binary);
+        cli.args(["--plan-status", "--data-dir"]).arg(dir.path());
+        cli
+    };
+    let list = command().arg("--json").output()?;
+    ensure!(list.status.success(), "{}", String::from_utf8_lossy(&list.stderr));
+    let plans: Vec<Value> = serde_json::from_slice(&list.stdout)?;
+    assert_eq!(plans.len(), 2);
+    assert_eq!(plans[0]["goal"], "另一份計畫");
+    assert_eq!(plans[1]["id"], id);
+    let text = command().arg(&id).output()?;
+    assert!(text.status.success());
+    assert!(String::from_utf8(text.stdout)?.ends_with("\t盤點硬體 並整理報告\n"));
+    assert!(!command().arg("不存在").output()?.status.success());
+
+    let mut watch = WatchProcess(
+        command().args([id.as_str(), "--watch", "--json"])
+            .stdout(Stdio::piped()).spawn()?,
+    );
+    let reader = BufReader::new(watch.0.stdout.take().context("缺少追蹤輸出")?);
+    let (lines, next) = mpsc::channel();
+    let reader = thread::spawn(move || {
+        for line in reader.lines() {
+            if lines.send(line).is_err() {
+                return;
+            }
+        }
+    });
+    let read = || -> Result<Value> {
+        let line = next.recv_timeout(Duration::from_secs(5))??;
+        Ok(serde_json::from_str(&line)?)
+    };
+    assert_eq!(read()?["state"], "drafting");
+    store.update(|desktop| {
+        desktop.plans[1].state = State::Cancelled;
+        Ok(())
+    })?;
+    assert!(matches!(next.recv_timeout(Duration::from_millis(180)), Err(mpsc::RecvTimeoutError::Timeout)));
+
+    // 重啟寫入者後，原追蹤程序仍能讀到經原子更名發布的快照。
+    drop(store);
+    let mut store = Store::open(dir.path())?;
+    store.update(|desktop| {
+        let plan = &mut desktop.plans[0];
+        plan.state = State::Running;
+        plan.rounds = 2;
+        Ok(())
+    })?;
+    let running = read()?;
+    assert_eq!(running["state"], "running");
+    assert_eq!(running["rounds_used"], 2);
+    assert_eq!(running["current_step"], "讀取硬體");
+
+    store.update(|desktop| {
+        let mut value = serde_json::to_value(&desktop.plans[0])?;
+        value["state"] = json!("paused");
+        value["questions"] = json!([{
+            "id":"fixture", "step":1, "prompt":"要包含 USB 嗎？", "options":["包含", "略過"]
+        }]);
+        desktop.plans[0] = serde_json::from_value(value)?;
+        Ok(())
+    })?;
+    let question = read()?;
+    assert_eq!(question["state"], "question");
+    assert_eq!(question["question"]["options"], json!(["包含", "略過"]));
+
+    store.update(|desktop| {
+        let plan = &mut desktop.plans[0];
+        plan.steps[0].result = Some("僅用於測試的完整成果".into());
+        plan.state = State::Done;
+        Ok(())
+    })?;
+    let done = read()?;
+    assert_eq!(done["state"], "done");
+    assert_eq!(done["steps_complete"], 1);
+    assert!(done["question"].is_null());
+    assert!(!done.to_string().contains("僅用於測試的完整成果"));
+    assert!(matches!(next.recv_timeout(Duration::from_secs(5)), Err(mpsc::RecvTimeoutError::Disconnected)));
+    assert!(watch.0.wait()?.success());
+    reader.join().unwrap();
+    Ok(())
+}
+
+#[test]
 fn notifications_follow_saved_background_states_and_keep_the_read_boundary() -> Result<()> {
     const NOTICE: u8 = 0x24;
     let dir = tempfile::tempdir()?;
