@@ -1021,6 +1021,17 @@ proc_deleted_short	Deleted	已刪除	削除済み	삭제됨
 proc_deleted_summary	Files shown %zu · Allocated %s	已列出 %zu 個檔案 · 已配置 %s	表示中 %zu 件 · 割り当て済み %s	표시된 파일 %zu개 · 할당된 공간 %s
 proc_deleted_empty	No deleted files held open.	沒有仍被開啟的已刪除檔案。	開いたままの削除済みファイルはありません。	열려 있는 삭제된 파일이 없습니다.
 proc_deleted_partial	Some descriptors closed or could not be read.	部分描述元已關閉或無法讀取。	一部のファイル記述子が閉じられたか、読み取れませんでした。	일부 파일 디스크립터가 닫혔거나 읽을 수 없습니다.
+proc_gpu	GPU	GPU	GPU	GPU
+proc_gpu_empty	No GPU devices identified for this process.	此程序沒有可辨識的 GPU 裝置。	このプロセスで識別できる GPU デバイスはありません。	이 프로세스에서 식별 가능한 GPU 장치가 없습니다.
+proc_gpu_device_only	Driver reports the device only.	驅動僅回報裝置資訊。	ドライバーはデバイス情報のみを報告します。	드라이버가 장치 정보만 보고합니다.
+proc_gpu_limit	GPU scan or display limit reached.	GPU 取樣或顯示已達上限。	GPU の取得または表示の上限に達しました。	GPU 샘플링 또는 표시 한도에 도달했습니다.
+proc_gpu_resident	Resident	常駐	常駐	상주
+proc_gpu_requested	Requested	配置要求	割り当て要求	할당 요청
+proc_gpu_shared	Shared	共享	共有	공유
+proc_gpu_active	Active	使用中	使用中	사용 중
+proc_gpu_purgeable	Purgeable	可清除	解放可能	해제 가능
+proc_gpu_engine	Engine	引擎	エンジン	엔진
+proc_gpu_busy_time	Busy time %s	累計忙碌 %s	累積稼働時間 %s	누적 사용 시간 %s
 proc_resource_sockets	Sockets	通訊端	ソケット	소켓
 proc_resource_locations	Locations	執行位置	実行場所	실행 위치
 proc_runtime	Scheduling & limits	排程與限制	スケジュールと上限	스케줄링과 제한

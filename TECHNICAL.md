@@ -781,6 +781,8 @@ Agent 可透過 `cli.host_name_search` 或 `cli.host_text_search` 搜尋指定�
 
 程序詳情的「記憶體」上方並列 MEM 與 PSS，下方列出私有及共享頁、匿名記憶體、PSS 分類、交換空間和 HugeTLB。MEM 是程序的常駐記憶體，PSS 將共享頁按比例分攤。進入分頁或按 F5 時才在背景讀取，並在查詢前後核對 PID 的啟動時間。核心有 `smaps_rollup` 時直接使用彙總，否則加總 `smaps` 的逐映射計數。核心未提供的細項顯示「—」，數值為零時顯示「0 KiB」。[Linux procfs 記憶體欄位](https://docs.kernel.org/filesystems/proc.html#process-specific-subdirectories)
 
+程序詳情的「GPU」依裝置與 DRM 客戶端列出驅動、描述元及各記憶體區域。常駐、配置要求、共享、使用中與可清除容量各自顯示，使用率按引擎取樣。共享容量可能出現在多個客戶端，介面按客戶端顯示。進入分頁或按 F5 時在背景取樣，兩次讀值約間隔一秒。缺少可比較的引擎計數時顯示「—」，僅回報裝置資訊的驅動會標示該狀態。可用方向鍵選取並按 Ctrl+C 複製，或執行 `agenticos-monitor process-gpu PID --sample --json` 查閱原始讀值與分頁游標。[Linux DRM 客戶端統計](https://docs.kernel.org/gpu/drm-usage-stats.html) · [Windows 工作管理員的 GPU 統計](https://devblogs.microsoft.com/directx/gpus-in-the-task-manager/)
+
 終端機可用 `taskset -pc TID` 查 CPU 親和性，或用 `cat /proc/PID/limits` 查原始限制。需要結構化讀值時，可執行 `agenticos-monitor scheduling PID或TID [START_TICKS] --json` 或 `agenticos-monitor process-limits PID [START_TICKS] --json`。Agent 的 `cli.task_scheduling` 和 `cli.process_limits` 讀取同一資料來源。[util-linux taskset](https://github.com/util-linux/util-linux/blob/master/schedutils/taskset.1.adoc) · [Linux procfs](https://docs.kernel.org/filesystems/proc.html)
 
 「執行位置」會顯示執行檔與工作目錄。可複製路徑，或直接在檔案管理器開啟工作目錄或執行檔所在的資料夾。用方向鍵選取操作後，可按 Enter 或 Ctrl+C。系統從同一個 procfs 程序目錄核對 PID 與啟動時間，並比對本機可見路徑的裝置與 inode。終端機可用 `agenticos-monitor process-locations PID [START_TICKS] [--json]`，Agent 可查找 `cli.process_locations`。JSON 會對無法表示成 UTF-8 的路徑提供原始位元組的十六進位值。[Linux procfs](https://docs.kernel.org/filesystems/proc.html)

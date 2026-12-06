@@ -177,6 +177,7 @@ fn sample(
         writeln!(out, "P\tthreads\t1")?;
         writeln!(out, "P\truntime\t1")?;
         writeln!(out, "P\tdeleted_files\t1")?;
+        writeln!(out, "P\tgpu\t1")?;
     }
     #[cfg(target_os = "linux")]
     if agenticos::monitor::process_memory::available(procfs) {
@@ -588,7 +589,7 @@ mod tests {
         let mut buf = Vec::new();
         let last = sample(dir.path(), 100, 4, &last, Some(true), &mut buf)?;
         let resources = if cfg!(target_os = "linux") {
-            "P\tresources\t1\nP\tlocations\t1\nP\tthreads\t1\nP\truntime\t1\nP\tdeleted_files\t1\n"
+            "P\tresources\t1\nP\tlocations\t1\nP\tthreads\t1\nP\truntime\t1\nP\tdeleted_files\t1\nP\tgpu\t1\n"
         } else {
             ""
         };

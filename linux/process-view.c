@@ -78,7 +78,7 @@ static struct {
 } action = {.fd=-1};
 enum ResourcePage {
   RESOURCE_NONE, RESOURCE_FILES, RESOURCE_SOCKETS, RESOURCE_LOCATIONS, RESOURCE_THREADS,
-  RESOURCE_RUNTIME, RESOURCE_MEMORY, RESOURCE_DELETED_FILES, RESOURCE_END
+  RESOURCE_RUNTIME, RESOURCE_MEMORY, RESOURCE_DELETED_FILES, RESOURCE_GPU, RESOURCE_END
 };
 enum LocationSlot { LOC_EXE, LOC_CWD, LOC_COUNT };
 enum LocationState { LOC_EMPTY, LOC_OK, LOC_UNREACHABLE, LOC_PERMISSION, LOC_UNAVAILABLE, LOC_IO };
@@ -87,7 +87,7 @@ enum { LOCATION_HEIGHT = 84, LOCATION_STEP = 90 };
 struct ProcessLocation { char *path; enum LocationState state; bool text_path; };
 enum { RESOURCE_ROWS = 256, RESOURCE_TOP = 100, RESOURCE_STEP = 43, RESOURCE_CELL = 400,
        RESOURCE_TAB_TOP = 52, RESOURCE_TAB_STEP = 42, MEMORY_HEADER = 74,
-       DELETED_FILE_HEADER = 42, DELETED_FILE_STEP = 65 };
+       DELETED_FILE_HEADER = 42, DELETED_FILE_STEP = 65, GPU_STEP = 70, GPU_NARROW_STEP = 104 };
 enum MemorySource { MEMORY_NONE, MEMORY_ROLLUP, MEMORY_SMAPS };
 enum { MEMORY_RESIDENT, MEMORY_PSS, MEMORY_DETAILS };
 static const struct { const char *key; unsigned label; } memory_fields[] = {
@@ -112,6 +112,15 @@ struct DeletedFile {
   bool has_allocation;
 };
 struct DeletedSummary { uint64_t allocated; size_t files; bool incomplete; };
+static const unsigned gpu_memory_labels[] = {
+  T_proc_gpu_resident, T_proc_gpu_requested, T_proc_gpu_shared, T_proc_gpu_active, T_proc_gpu_purgeable,
+};
+enum { GPU_MEMORY_FIELDS = sizeof gpu_memory_labels/sizeof *gpu_memory_labels };
+struct GpuResource {
+  union { uint64_t bytes[GPU_MEMORY_FIELDS], busy_ns; };
+  unsigned rate, present;
+  bool has_rate, device_only;
+};
 struct ResourceRow {
   unsigned id;
   char title[RESOURCE_CELL], address[RESOURCE_CELL];
@@ -123,11 +132,12 @@ struct ResourceRow {
       bool stamped;
     };
     struct DeletedFile deleted;
+    struct GpuResource gpu;
   };
 };
 static struct {
   enum ResourcePage page, choice;
-  bool available, locations, threads, runtime, memory, deleted_files, queued, ended;
+  bool available, locations, threads, runtime, memory, deleted_files, gpu, queued, ended;
   int fd, location_focus;
   pid_t child;
   uint64_t deadline;
@@ -214,6 +224,7 @@ void process_view_reset(void) {
   resources.runtime = false;
   resources.memory = false;
   resources.deleted_files = false;
+  resources.gpu = false;
   process_view_end_search();
   free_filter_index();
   free_tree_projection();
@@ -293,6 +304,10 @@ bool process_view_append(char *record) {
   }
   if (!strcmp(record,"P\tdeleted_files\t1")) {
     resources.deleted_files = true;
+    return true;
+  }
+  if (!strcmp(record,"P\tgpu\t1")) {
+    resources.gpu = true;
     return true;
   }
   if (!strcmp(record,"P\tactions\t1") || !strcmp(record,"P\tactions\t0")) {
@@ -658,7 +673,8 @@ static bool has_resource_tab(enum ResourcePage page) {
          (page == RESOURCE_THREADS && resources.threads) ||
          (page == RESOURCE_RUNTIME && resources.runtime) ||
          (page == RESOURCE_MEMORY && resources.memory) ||
-         (page == RESOURCE_DELETED_FILES && resources.deleted_files);
+         (page == RESOURCE_DELETED_FILES && resources.deleted_files) ||
+         (page == RESOURCE_GPU && resources.gpu);
 }
 
 static const struct { unsigned name, short_name; enum Icon icon; } resource_labels[] = {
@@ -669,6 +685,7 @@ static const struct { unsigned name, short_name; enum Icon icon; } resource_labe
   [RESOURCE_RUNTIME] = {T_proc_runtime,T_proc_runtime_short,IC_SETTINGS},
   [RESOURCE_MEMORY] = {T_monitor_memory,0,IC_USAGE},
   [RESOURCE_DELETED_FILES] = {T_proc_deleted_files,T_proc_deleted_short,IC_DELETE},
+  [RESOURCE_GPU] = {T_proc_gpu,0,IC_DISPLAY},
 };
 struct ResourceTabs { int columns, width, body; };
 
@@ -708,7 +725,7 @@ static void start_resources(void) {
   static char *const modes[] = {
     [RESOURCE_FILES]="files", [RESOURCE_SOCKETS]="sockets",
     [RESOURCE_LOCATIONS]="locations", [RESOURCE_THREADS]="threads", [RESOURCE_RUNTIME]="runtime",
-    [RESOURCE_MEMORY]="memory", [RESOURCE_DELETED_FILES]="deleted-files",
+    [RESOURCE_MEMORY]="memory", [RESOURCE_DELETED_FILES]="deleted-files", [RESOURCE_GPU]="gpu",
   };
   char *mode = resources.page == RESOURCE_THREADS && resources.runtime ? "threads-stamped" : modes[resources.page];
   char *args[] = {"agenticos-monitor","process-resources",pid,start,mode,"--ui",NULL,NULL,NULL};
@@ -901,6 +918,54 @@ static bool memory_record(char *line) {
   return false;
 }
 
+static bool gpu_record(char *line) {
+  if (!line[0] || line[1] != '\t') return false;
+  struct ResourceRow row = {.kind=line[0]};
+  char *rest = line+2;
+  const char *name = strsep(&rest,"\t");
+  const char *field = strsep(&rest,"\t");
+  if (!field || !rest || !*name || strlen(name)>48 || strlen(field)>48) return false;
+  struct GpuResource *gpu = &row.gpu;
+  if (row.kind == 'G') {
+    const char *device = strsep(&rest,"\t");
+    const char *numbers = rest;
+    unsigned copies;
+    if ((strcmp(name,"DRM") && strcmp(name,"KGSL")) || !*device || strlen(device)>48 ||
+        !numbers || !unsigned_field(&numbers,'\t',&row.id) ||
+        !unsigned_field(&numbers,'\t',&copies) || !copies ||
+        (strcmp(numbers,"0") && strcmp(numbers,"1"))) return false;
+    snprintf(row.title,sizeof row.title,"%s%s%s",name,*field ? " · " : "",field);
+    snprintf(row.address,sizeof row.address,"%s · FD %u × %u",device,row.id,copies);
+    gpu->device_only = *numbers == '0';
+  } else {
+    strcpy(row.title,name);
+    const char *amount = rest;
+    if (row.kind == 'M') {
+      for (unsigned i=0; i<GPU_MEMORY_FIELDS; ++i) {
+        if (!field) return false;
+        if (*field) {
+          if (!decimal(&field,'\0',UINT64_MAX,&gpu->bytes[i])) return false;
+          gpu->present |= 1u<<i;
+        }
+        field = strsep(&rest,"\t");
+      }
+      if (field || !gpu->present) return false;
+    } else if (row.kind == 'N') {
+      if (*field) {
+        uint64_t rate;
+        if (!decimal(&field,'\0',1000,&rate)) return false;
+        gpu->rate = (unsigned)rate;
+        gpu->has_rate = true;
+      }
+      if (*amount) {
+        if (!decimal(&amount,'\0',UINT64_MAX,&gpu->busy_ns)) return false;
+        gpu->present = 1;
+      }
+    } else return false;
+  }
+  return append_resource(&row);
+}
+
 static bool resource_record(char *line) {
   if (resources.ended) return false;
   if (!strncmp(line,"END\t",4)) {
@@ -913,8 +978,10 @@ static bool resource_record(char *line) {
          !(resources.breakdown.present & (UINT32_C(1)<<MEMORY_RESIDENT))))
       return false;
     if (!strcmp(state,"partial")) resources.notice = resources.page == RESOURCE_RUNTIME ? T_proc_runtime_partial :
-        resources.page == RESOURCE_DELETED_FILES ? T_proc_deleted_partial : T_proc_resource_partial;
-    else if (!strcmp(state,"limit")) resources.notice = T_proc_resource_limit;
+        resources.page == RESOURCE_DELETED_FILES || resources.page == RESOURCE_GPU ?
+        T_proc_deleted_partial : T_proc_resource_partial;
+    else if (!strcmp(state,"limit"))
+      resources.notice = resources.page == RESOURCE_GPU ? T_proc_gpu_limit : T_proc_resource_limit;
     else if (strcmp(state,"ok")) return false;
     if (resources.page == RESOURCE_THREADS && resources.restore_thread.pid) {
       for (size_t i = 0; i < resources.count; ++i) {
@@ -947,6 +1014,7 @@ static bool resource_record(char *line) {
   if (resources.page == RESOURCE_RUNTIME) return runtime_record(line);
   if (resources.page == RESOURCE_MEMORY) return memory_record(line);
   if (resources.page == RESOURCE_DELETED_FILES) return deleted_file_record(line);
+  if (resources.page == RESOURCE_GPU) return gpu_record(line);
   bool thread = resources.page == RESOURCE_THREADS;
   if (strncmp(line,thread ? "T\t" : "R\t",2) || resources.count >= RESOURCE_ROWS) return false;
   struct ResourceRow row = {0};
@@ -1143,6 +1211,8 @@ static const char *state_text(char code) {
 static struct ListView process_rows(int left, int right, int h) {
   return list_view((struct ControlRect){left,LIST_Y,right-left-24,h-LIST_Y-FOOT},STEP);
 }
+static int gpu_columns(int row_width) { return row_width >= 500 ? GPU_MEMORY_FIELDS : 3; }
+
 static struct ListView resource_rows(int left,int right,int h) {
   int top = resource_tabs(right-left).body;
   int step = RESOURCE_STEP;
@@ -1151,6 +1221,8 @@ static struct ListView resource_rows(int left,int right,int h) {
     top += DELETED_FILE_HEADER;
     step = DELETED_FILE_STEP;
   }
+  if (resources.page == RESOURCE_GPU)
+    step = gpu_columns(right-left-24) == GPU_MEMORY_FIELDS ? GPU_STEP : GPU_NARROW_STEP;
   return list_view((struct ControlRect){left,top,right-left-24,h-top-FOOT},step);
 }
 static void clamp_first(int n, int h) {
@@ -1311,6 +1383,28 @@ static bool location_key(unsigned key) {
   return true;
 }
 
+struct GpuText { char title[RESOURCE_CELL], detail[RESOURCE_CELL], value[64]; };
+
+static struct GpuText gpu_text(const struct ResourceRow *row) {
+  struct GpuText text = {0};
+  const struct GpuResource *gpu = &row->gpu;
+  if (row->kind == 'G') {
+    snprintf(text.title,sizeof text.title,"%s",row->title);
+    snprintf(text.detail,sizeof text.detail,"%s",row->address);
+    return text;
+  }
+  snprintf(text.title,sizeof text.title,"%.48s · %s",row->title,tr(T_proc_gpu_engine));
+  if (gpu->has_rate)
+    snprintf(text.value,sizeof text.value,"%u.%u %%",gpu->rate/10,gpu->rate%10);
+  else snprintf(text.value,sizeof text.value,"—");
+  if (gpu->present) {
+    char duration[46];
+    snprintf(duration,sizeof duration,"%.3f s",(double)gpu->busy_ns/1e9);
+    snprintf(text.detail,sizeof text.detail,tr(T_proc_gpu_busy_time),duration);
+  }
+  return text;
+}
+
 const char *process_view_copy_text(void) {
   if (!can_inspect(detail_process())) return NULL;
   if (resources.page == RESOURCE_DELETED_FILES && resources.selected < resources.count) {
@@ -1324,6 +1418,25 @@ const char *process_view_copy_text(void) {
              row->id,row->title,tr(T_io_device),file->major,file->minor,tr(T_files_info_inode),file->inode,
              tr(T_files_info_size),file->size,tr(T_files_info_allocated),allocated);
     return text;
+  }
+  if (resources.page == RESOURCE_GPU && resources.selected < resources.count) {
+    static char copied[2*RESOURCE_CELL+140];
+    const struct ResourceRow *row = &resources.rows[resources.selected];
+    if (row->kind == 'M') {
+      size_t used = (size_t)snprintf(copied,sizeof copied,"%s",row->title);
+      for (unsigned i=0; i<GPU_MEMORY_FIELDS && used<sizeof copied; ++i)
+        if (row->gpu.present & (1u<<i))
+          used += (size_t)snprintf(copied+used,sizeof copied-used,"\n%s %" PRIu64 " B",
+                                   tr(gpu_memory_labels[i]),row->gpu.bytes[i]);
+      return copied;
+    }
+    struct GpuText text = gpu_text(row);
+    if (row->kind == 'G')
+      snprintf(copied,sizeof copied,"%s\n%s%s%s",text.title,text.detail,
+               row->gpu.device_only ? "\n" : "",row->gpu.device_only ? tr(T_proc_gpu_device_only) : "");
+    else snprintf(copied,sizeof copied,"%s\n%s%s%s",text.title,text.value,
+                  *text.detail ? "\n" : "",text.detail);
+    return copied;
   }
   if (resources.page != RESOURCE_LOCATIONS || resources.location_focus < 0) return NULL;
   int slot = resources.location_focus/LOC_ACTIONS;
@@ -1358,6 +1471,11 @@ static bool resource_selection_key(unsigned key,int width,int h) {
   return true;
 }
 
+static bool selectable_resource_rows(void) {
+  return resources.page == RESOURCE_DELETED_FILES || resources.page == RESOURCE_GPU ||
+         (resources.page == RESOURCE_THREADS && resources.runtime);
+}
+
 bool process_view_key(unsigned key,bool reverse,int width,int h) {
   if (signal_choice < 0) {
     if (resources.page != RESOURCE_NONE) {
@@ -1366,8 +1484,7 @@ bool process_view_key(unsigned key,bool reverse,int width,int h) {
           open_resources(adjacent_resource(resources.page,key == KEY_LEFT || (key == KEY_TAB && reverse)));
         return true;
       }
-      if (resources.page == RESOURCE_DELETED_FILES || (resources.page == RESOURCE_THREADS && resources.runtime))
-        return resource_selection_key(key,width,h);
+      if (selectable_resource_rows()) return resource_selection_key(key,width,h);
       return resources.page == RESOURCE_LOCATIONS && location_key(key);
     }
     if (!detail_pid && key == KEY_F6) {
@@ -1668,6 +1785,41 @@ static void draw_deleted_file(const struct ResourceRow *entry,struct ControlRect
   row_label(left,row.y+42,width,21,metadata,DIM,1,false);
 }
 
+static void draw_gpu_resource(const struct ResourceRow *entry,struct ControlRect row) {
+  int left = row.x+10, width = row.w-20;
+  if (entry->kind == 'M') {
+    int columns = gpu_columns(row.w), column = width/columns;
+    row_label(left,row.y,width,22,entry->title,INK,1,false);
+    for (int i=0; i<GPU_MEMORY_FIELDS; ++i) {
+      char amount[32] = "—";
+      if (entry->gpu.present & (1u<<i)) monitor_format_bytes(amount,sizeof amount,entry->gpu.bytes[i]);
+      int x = left+(i%columns)*column, y = row.y+21+(i/columns)*38;
+      row_label(x,y,column-6,18,tr(gpu_memory_labels[i]),DIM,1,false);
+      row_label(x,y+18,column-6,20,amount,INK,1,false);
+    }
+    return;
+  }
+  struct GpuText text = gpu_text(entry);
+  if (entry->kind == 'G') {
+    row_label(left,row.y,width,19,text.title,ACCENT,1,false);
+    row_label(left,row.y+19,width,19,text.detail,DIM,1,false);
+    if (entry->gpu.device_only)
+      row_label(left,row.y+38,width,19,tr(T_proc_gpu_device_only),DIM,1,false);
+    return;
+  }
+  int value_width = text_width(text.value)+14;
+  row_label(left,row.y+3,width-value_width,24,text.title,INK,1,false);
+  row_label(left+width-value_width,row.y+3,value_width,24,text.value,INK,1,true);
+  int track = entry->kind == 'N' && entry->gpu.has_rate ? width/4 : 0;
+  if (*text.detail)
+    row_label(left,row.y+31,width-(track ? track+8 : 0),23,text.detail,DIM,1,false);
+  if (track) {
+    int fill = track*(int)entry->gpu.rate/1000;
+    rounded(left+width-track,row.y+39,track,6,3,LINE);
+    if (fill) rounded(left+width-track,row.y+39,fill,6,fill < 6 ? fill/2 : 3,ACCENT);
+  }
+}
+
 static void draw_resources(int x,int right,int h,const struct Process *p,const struct ScrollBarInput *input) {
   draw_process_title(x,right,p);
   struct ResourceTabs tabs = resource_tabs(right-x);
@@ -1703,6 +1855,10 @@ static void draw_resources(int x,int right,int h,const struct Process *p,const s
       continue;
     }
     list_view_row_draw(row,resources.selected == index,index%2 != 0);
+    if (resources.page == RESOURCE_GPU) {
+      draw_gpu_resource(entry,row);
+      continue;
+    }
     bool thread = resources.page == RESOURCE_THREADS;
     char id[24];
     snprintf(id,sizeof id,"%s %u",thread ? "TID" : "FD",entry->id);
@@ -1720,7 +1876,8 @@ static void draw_resources(int x,int right,int h,const struct Process *p,const s
   }
   scroll_bar_draw(process_view_bar(x,right,h),input);
   if (!resources.count && !resources.notice) {
-    unsigned empty = resources.page == RESOURCE_DELETED_FILES ? T_proc_deleted_empty : T_monitor_no_reading;
+    unsigned empty = resources.page == RESOURCE_DELETED_FILES ? T_proc_deleted_empty :
+                     resources.page == RESOURCE_GPU ? T_proc_gpu_empty : T_monitor_no_reading;
     label(x,tabs.body+7,tr(busy ? T_monitor_loading : empty),DIM,1,right);
   }
   if (resources.notice)
@@ -1899,7 +2056,7 @@ void process_view_tap(int x, int y, int left, int right, int h) {
         location_action(i);
         break;
       }
-    } else if (resources.page == RESOURCE_DELETED_FILES || (resources.page == RESOURCE_THREADS && resources.runtime)) {
+    } else if (selectable_resource_rows()) {
       int row = list_view_hit(resource_rows(left,right,h),x,y);
       if (row < 0) return;
       size_t index = resources.first+(size_t)row;

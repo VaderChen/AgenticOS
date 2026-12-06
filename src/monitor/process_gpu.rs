@@ -1,12 +1,12 @@
 //! 讀取單一程序的 GPU 描述元及 Linux DRM 客戶端統計。
 use super::proc_entries::{parse_pid, start_ticks};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use rustix::fs::{self, AtFlags, Dir, FileType, Mode, OFlags, openat, statat};
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, btree_map::Entry},
     fs::File,
-    io::{ErrorKind, Read},
+    io::{ErrorKind, Read, Write},
     path::Path,
     time::{Duration, Instant},
 };
@@ -25,6 +25,18 @@ struct Region {
     shared_bytes: Option<u64>,
     active_bytes: Option<u64>,
     purgeable_bytes: Option<u64>,
+}
+
+impl Region {
+    fn amounts(&self) -> [Option<u64>; 5] {
+        [
+            self.resident_bytes,
+            self.total_bytes,
+            self.shared_bytes,
+            self.active_bytes,
+            self.purgeable_bytes,
+        ]
+    }
 }
 
 #[derive(Default, Serialize)]
@@ -215,6 +227,15 @@ impl FdInfo {
 enum Interface {
     Drm,
     Kgsl,
+}
+
+impl Interface {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Drm => "DRM",
+            Self::Kgsl => "KGSL",
+        }
+    }
 }
 
 struct Device {
@@ -466,11 +487,42 @@ impl Snapshot {
     }
 }
 
-pub fn read(pid: &str, cursor: &str, sample: bool) -> Result<Report> {
-    let pid = parse_pid(pid)?;
+fn open_process(pid: u32, expected: Option<u64>) -> Result<(File, u64)> {
     let directory = File::open(format!("/proc/{pid}"))
         .with_context(|| format!("無法開啟 PID {pid} 的程序目錄"))?;
     let start = start_ticks(&directory, c"stat")?;
+    if expected.is_some_and(|ticks| ticks != start) {
+        return Err(rustix::io::Errno::STALE).context("程序啟動時間已變更");
+    }
+    Ok((directory, start))
+}
+
+fn sample_process(directory: &File, start: u64, sample: bool) -> Result<(Snapshot, Option<f64>)> {
+    let sysfs = Path::new("/sys");
+    let mut current = Snapshot::read(directory, sysfs)?;
+    let elapsed_seconds = if sample
+        && current.clients.iter().any(|(key, client)| {
+            matches!(key, Key::Client(..)) && client.engines.values().any(Engine::can_sample)
+        }) {
+        std::thread::sleep(Duration::from_secs(1));
+        let mut after = Snapshot::read(directory, sysfs)?;
+        after.compare(&current);
+        let elapsed = after.at.duration_since(current.at).as_secs_f64();
+        current = after;
+        Some(elapsed)
+    } else {
+        None
+    };
+    // 兩次讀取皆由同一個開啟的程序目錄進行，結束後勿將樣本視為該 PID 的目前程序。
+    if start_ticks(directory, c"stat")? != start {
+        return Err(rustix::io::Errno::STALE).context("程序啟動時間已變更");
+    }
+    Ok((current, elapsed_seconds))
+}
+
+pub fn read(pid: &str, cursor: &str, sample: bool) -> Result<Report> {
+    let pid = parse_pid(pid)?;
+    let (directory, start) = open_process(pid, None)?;
     let prefix = format!("gpu:{pid}:{start}:");
     let offset = if cursor.is_empty() || cursor == "0" {
         0
@@ -481,26 +533,7 @@ pub fn read(pid: &str, cursor: &str, sample: bool) -> Result<Report> {
             .filter(|&offset| offset > 0 && offset <= MAX_DESCRIPTORS)
             .context("GPU 分頁位置無效或 PID 已變更，請從第一頁重新查詢")?
     };
-    let sysfs = Path::new("/sys");
-    let mut current = Snapshot::read(&directory, sysfs)?;
-    let elapsed_seconds = if sample
-        && current.clients.iter().any(|(key, client)| {
-            matches!(key, Key::Client(..)) && client.engines.values().any(Engine::can_sample)
-        }) {
-        std::thread::sleep(Duration::from_secs(1));
-        let mut after = Snapshot::read(&directory, sysfs)?;
-        after.compare(&current);
-        let elapsed = after.at.duration_since(current.at).as_secs_f64();
-        current = after;
-        Some(elapsed)
-    } else {
-        None
-    };
-    // 兩次讀取皆由同一個開啟的程序目錄進行，結束後勿將樣本視為該 PID 的目前程序。
-    ensure!(
-        start_ticks(&directory, c"stat")? == start,
-        "PID {pid} 已變更"
-    );
+    let (current, elapsed_seconds) = sample_process(&directory, start, sample)?;
     let mut entries = current.clients.into_values().skip(offset);
     let clients = entries.by_ref().take(PAGE_SIZE).collect::<Vec<_>>();
     let next_cursor = entries
@@ -516,6 +549,63 @@ pub fn read(pid: &str, cursor: &str, sample: bool) -> Result<Report> {
     })
 }
 
+fn write_ui_snapshot(snapshot: &Snapshot, mut remaining: usize, out: &mut impl Write) -> Result<()> {
+    let coverage = &snapshot.coverage;
+    let mut limited = coverage.scan_limited || coverage.clients_limited;
+    for client in snapshot.clients.values() {
+        let rows = 1 + client.engines.len() + client.memory.len();
+        if rows > remaining {
+            limited = true;
+            break;
+        }
+        remaining -= rows;
+        limited |= client.fields_limited;
+        let interface = client.interface.label();
+        let driver = client.driver.as_deref().unwrap_or_default();
+        let device = client.pci_device.as_deref().map_or_else(
+            || format!("{}:{}", client.device_major, client.device_minor),
+            str::to_owned,
+        );
+        writeln!(
+            out, "G\t{interface}\t{driver}\t{device}\t{}\t{}\t{}",
+            client.fd, client.fd_count, u8::from(client.status == "metrics"),
+        )?;
+        for (name, region) in &client.memory {
+            write!(out, "M\t{name}")?;
+            for bytes in region.amounts() {
+                write!(out, "\t")?;
+                if let Some(n) = bytes {
+                    write!(out, "{n}")?;
+                }
+            }
+            writeln!(out)?;
+        }
+        for (name, engine) in &client.engines {
+            let rate = engine.utilization_percent.map_or_else(String::new, |pct| {
+                ((pct * 10.0).round() as u16).to_string()
+            });
+            let busy = engine.busy_ns.map_or_else(String::new, |ns| ns.to_string());
+            writeln!(out, "N\t{name}\t{rate}\t{busy}")?;
+        }
+        out.flush()?;
+    }
+    let state = if limited {
+        "limit"
+    } else if coverage.vanished_fds != 0 || coverage.unreadable_fds != 0 {
+        "partial"
+    } else {
+        "ok"
+    };
+    writeln!(out, "END\t{state}")?;
+    Ok(())
+}
+
+pub fn write_ui(pid: &str, start: u64, limit: usize, out: &mut impl Write) -> Result<()> {
+    let (directory, start) = open_process(parse_pid(pid)?, Some(start))?;
+    let (snapshot, _) = sample_process(&directory, start, true)?;
+    write_ui_snapshot(&snapshot, limit, out)
+}
+
 pub fn print_table(report: &Report) {
     println!("PID {}，啟動計數 {}", report.pid, report.start_ticks);
     if let Some(seconds) = report.elapsed_seconds {
@@ -525,11 +615,7 @@ pub fn print_table(report: &Report) {
         println!("掃描結果沒有可辨識的 GPU 描述元。");
     }
     for row in &report.clients {
-        let interface = if row.interface == Interface::Drm {
-            "DRM"
-        } else {
-            "KGSL"
-        };
+        let interface = row.interface.label();
         let id = row
             .client_id
             .map_or_else(|| "—".into(), |id| id.to_string());
@@ -683,6 +769,60 @@ mod tests {
         assert_eq!(row.fd_count, 2);
         assert_eq!(row.client_id, None);
         assert!(row.memory.is_empty() && row.engines.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn gpu_ui_stream_preserves_zero_missing_counters_and_complete_client_groups() -> Result<()> {
+        let now = Instant::now();
+        let mut drm = FdInfo::parse(concat!(
+            "drm-resident-vram: 12 KiB\n",
+            "drm-shared-vram: 0\n",
+            "drm-engine-gfx: 250000000 ns\n",
+            "drm-engine-decode: 0 ns\n",
+        ));
+        drm.engines.get_mut("gfx").unwrap().utilization_percent = Some(25.0);
+        let amd = Client {
+            interface: Interface::Drm, driver: Some("amdgpu".into()),
+            pci_device: Some("0000:74:00.0".into()), client_id: Some(17),
+            fd: 10, fd_count: 2, device_major: 226, device_minor: 128, status: "metrics",
+            memory: drm.memory, engines: drm.engines, fields_limited: false, at: now,
+        };
+        let kgsl = Client {
+            interface: Interface::Kgsl, driver: None, pci_device: None, client_id: None,
+            fd: 20, fd_count: 1, device_major: 240, device_minor: 0, status: "device_only",
+            memory: BTreeMap::new(), engines: BTreeMap::new(), fields_limited: false, at: now,
+        };
+        let snapshot = Snapshot {
+            clients: BTreeMap::from([(Key::Descriptor(10), amd), (Key::Device(240, 0), kgsl)]),
+            at: now,
+            coverage: Coverage { unreadable_fds: 1, ..Coverage::default() },
+        };
+        let mut output = Vec::new();
+        write_ui_snapshot(&snapshot, 5, &mut output)?;
+        let report = String::from_utf8(output)?;
+        let drm = concat!(
+            "G\tDRM\tamdgpu\t0000:74:00.0\t10\t2\t1\n",
+            "M\tvram\t12288\t\t0\t\t\n",
+            "N\tdecode\t\t0\n",
+            "N\tgfx\t250\t250000000\n",
+        );
+        assert_eq!(report, format!("{drm}G\tKGSL\t\t240:0\t20\t1\t0\nEND\tpartial\n"));
+
+        let mut limited = Vec::new();
+        write_ui_snapshot(&snapshot, 4, &mut limited)?;
+        assert_eq!(String::from_utf8(limited)?, format!("{drm}END\tlimit\n"));
+        Ok(())
+    }
+
+    #[test]
+    fn gpu_ui_stops_before_sampling_if_the_pid_stamp_changed() -> Result<()> {
+        let pid = std::process::id();
+        let (_, start) = open_process(pid, None)?;
+        let mut out = Vec::new();
+        let error = write_ui(&pid.to_string(), start ^ 1, 256, &mut out).unwrap_err();
+        assert_eq!(error.downcast_ref::<rustix::io::Errno>(), Some(&rustix::io::Errno::STALE));
+        assert!(out.is_empty());
         Ok(())
     }
 }

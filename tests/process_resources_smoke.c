@@ -472,8 +472,12 @@ static void verify_memory(int left,int right) {
   key(KEY_TAB);
   assert(resources.page == RESOURCE_DELETED_FILES);
   key(KEY_TAB);
+  assert(resources.page == RESOURCE_GPU);
+  key(KEY_TAB);
   assert(resources.page == RESOURCE_FILES);
   finish();
+  key(KEY_LEFT);
+  assert(resources.page == RESOURCE_GPU);
   key(KEY_LEFT);
   assert(resources.page == RESOURCE_DELETED_FILES);
   key(KEY_LEFT);
@@ -551,6 +555,60 @@ static void verify_deleted_files(const char *fixture,int left,int right) {
   puts("已刪除檔案逐批載入、重複 FD 去重、稀疏檔案、複製與重新整理均通過。");
 }
 
+static void verify_gpu(int left,int right) {
+  assert(resources.gpu);
+  struct ControlRect tab = resource_button(left,resource_tabs(right-left),RESOURCE_GPU);
+  tap(tab.x+tab.w/2,tab.y+tab.h/2);
+  assert(resources.page == RESOURCE_GPU && process_view_resources_pending());
+  finish();
+  assert(!resources.count && !resources.notice && resources.ended);
+  draw(NULL);
+
+  /* 正式查詢核對無裝置狀態，以下只注入有 GPU 時的桌面封包。 */
+  resources.ended = false;
+  const char report[] =
+    "G\tDRM\tamdgpu\t0000:74:00.0\t10\t2\t1\n"
+    "M\tvram\t12288\t\t0\t\t\n"
+    "N\tgfx\t250\t250000000\n"
+    "N\tdecode\t\t\n"
+    "G\tKGSL\t\t240:0\t20\t1\t0\n"
+    "END\tpartial\n";
+  for (size_t i=0; i<sizeof report-1; ++i) assert(resource_bytes(report+i,1));
+  assert(resources.count == 5 && resources.ended && resources.notice == T_proc_deleted_partial);
+  assert(strstr(resources.rows[0].address,"0000:74:00.0") && resources.rows[1].gpu.bytes[0] == 12288);
+  assert(resources.rows[1].gpu.present == 5 && resources.rows[1].gpu.bytes[2] == 0);
+  assert(resources.rows[2].gpu.has_rate && resources.rows[2].gpu.rate == 250);
+  assert(!resources.rows[3].gpu.has_rate && !resources.rows[3].gpu.present);
+  assert(resources.rows[4].gpu.device_only);
+  int h=window_get(WIN_MONITOR)->h-40;
+  struct ControlRect row=list_view_row(resource_rows(left,right,h),1);
+  tap(row.x+15,row.y+12);
+  assert(resources.selected == 1);
+  shortcut(KEY_LEFT_CTRL,KEY_COPY);
+  char value[CLIPBOARD_CAPACITY];
+  assert(clipboard_paste(value) && strstr(value,"12288 B") && strstr(value,"vram"));
+  for (unsigned lang=0; lang<UI_LANGUAGE_COUNT; ++lang) {
+    desktop_set_language(lang);
+    assert(text_width(tr(T_proc_gpu))+10 <= resource_tabs(right-left).width);
+    struct ListView narrow=resource_rows(left,left+385,h);
+    assert(narrow.row_height == GPU_NARROW_STEP && gpu_columns(narrow.area.w) == 3);
+    int column=(narrow.area.w-20)/3;
+    for (unsigned i=0; i<GPU_MEMORY_FIELDS; ++i)
+      assert(text_width(tr(gpu_memory_labels[i])) <= column-6);
+    draw(NULL);
+  }
+  desktop_set_language(1);
+  draw(getenv("AOS_PROCESS_GPU_SCREENSHOT"));
+  assert(!resource_bytes("END\tok\n",7));
+  key(KEY_F5);
+  assert(process_view_resources_pending() && !resources.count);
+  finish();
+  assert(resources.ended && !resources.notice && !resources.count);
+  key(KEY_ESCAPE);
+  assert(resources.page == RESOURCE_NONE && detail_pid == (unsigned)getpid());
+  puts("程序 GPU 的背景查詢、裝置與引擎資料、未知值、複製及重新整理通過。");
+}
+
 int main(int argc,char **argv) {
   assert(argc == 2 && getuid() != 0 && linux_font_load("/fonts") >= 2);
   verify_memory_wire();
@@ -605,6 +663,7 @@ int main(int argc,char **argv) {
   assert(detail_pid == (unsigned)getpid() && detail_process());
   verify_memory(left,right);
   verify_deleted_files(argv[1],left,right);
+  verify_gpu(left,right);
   struct ControlRect files = resource_button(left,resource_tabs(right-left),RESOURCE_FILES);
   tap(files.x+18,files.y+15);
   assert(resources.page == RESOURCE_FILES && process_view_resources_pending());
