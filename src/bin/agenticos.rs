@@ -132,6 +132,8 @@ fn launch() -> Result<()> {
                 };
             }
             #[cfg(target_os = "linux")]
+            "--terminal-tabs" => return open::terminal_tabs(&args.collect::<Vec<_>>()),
+            #[cfg(target_os = "linux")]
             "--display-info" => {
                 const USAGE: &str = "用法  agenticos --display-info [--json | --help]";
                 let option = args.next();
@@ -237,6 +239,7 @@ fn launch() -> Result<()> {
                     println!("  --timer              列出、建立、暫停、繼續或移除倒數計時器");
                     println!("  --stopwatch --help   查看碼表、開始、暫停、繼續、分圈或歸零");
                     println!("  --windows --help     查閱視窗、設定置頂或排列位置");
+                    println!("  --terminal-tabs [--json] 查閱終端機分頁與窗格");
                     println!("  --video --help     Vulkan 影片生成");
                 }
                 println!("  --plan-report --list|計畫識別碼 [資料目錄]    列出計畫或輸出 Markdown 報告");

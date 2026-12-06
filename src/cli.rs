@@ -82,6 +82,12 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
         "Read the AgenticOS desktop stopwatch. Returns idle, running or paused state, elapsed milliseconds, and each lap's split and total milliseconds. Requires an unlocked Linux desktop. Takes no arguments.",
         &[],
     ),
+    #[cfg(target_os = "linux")]
+    (
+        "terminal_tabs",
+        "List current AgenticOS terminal tabs. Returns tab IDs, optional user-chosen names, active tab and pane, number of panes, and whether all shells in a tab ended. Requires an unlocked Linux desktop. Takes no arguments.",
+        &[],
+    ),
     (
         "desktop_windows",
         "List all open AgenticOS desktop windows, including system settings and dialogs. Returns stable window IDs and whether each is pinned on top, minimized, or active. Requires an unlocked Linux desktop. Takes no arguments.",
@@ -761,7 +767,7 @@ fn platform_program(name: &str) -> Option<&str> {
         "network_ping" => linux.then_some("ping"),
         "network_trace" => linux.then_some("traceroute"),
         "host_name_search" | "host_text_search" | "host_archive_list" | "host_font_info" | "desktop_display" | "terminal_directory"
-        | "notification_mode" | "screen_idle" | "desktop_timers" | "desktop_stopwatch" | "desktop_windows"
+        | "notification_mode" | "screen_idle" | "desktop_timers" | "desktop_stopwatch" | "desktop_windows" | "terminal_tabs"
         | "display_color_filter" | "display_magnifier" | "host_file_tags" | "host_tag_search"
         | "host_rename_undo_status" => linux.then_some(name),
         "dns_query" => linux.then_some("dig"),
@@ -1584,6 +1590,14 @@ pub(super) fn run_with_stop(
             let (status, reply) = crate::process::bounded_output(&mut command, &[], stop, 4096, until)?;
             ensure!(status.success(), "目前無法取得桌面視窗清單");
             return serde_json::from_slice(&reply).context("桌面視窗清單格式不符");
+        }
+        #[cfg(target_os = "linux")]
+        "terminal_tabs" => {
+            let (mut command, _) = crate::desktop_account::command()?;
+            command.args(["--terminal-tabs", "--json"]);
+            let (status, reply) = crate::process::bounded_output(&mut command, &[], stop, 4096, until)?;
+            ensure!(status.success(), "目前無法取得終端機分頁");
+            return serde_json::from_slice(&reply).context("終端機分頁格式不符");
         }
         #[cfg(target_os = "linux")]
         "screen_idle" => {

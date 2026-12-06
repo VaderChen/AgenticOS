@@ -14,6 +14,7 @@ enum {
     KEY_BACKSPACE = 14,
     KEY_TAB = 15,
     KEY_W = 17,
+    KEY_R = 19,
     KEY_T = 20,
     KEY_I = 23,
     KEY_O = 24,

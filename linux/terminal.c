@@ -48,6 +48,7 @@ enum { MARK_MANUAL = 1, MARK_PROMPT = 2, MARK_LANE_WIDTH = 9, MARK_TICK_HEIGHT =
 enum { TERMINAL_FOOT = 39, DIVIDER_WIDTH = 7, PANE_MIN_W = 175, PANE_MIN_H = 76,
        DIVIDER_SCALE = 1000, PANE_TOOLS_WIDTH = 76 };
 enum { TERMINAL_INPUT_LIMIT = 2 * CLIPBOARD_CAPACITY + 64 };
+enum { TAB_TITLE_BYTES = 97 };
 #define WIDE_TRAIL UINT32_MAX
 enum { TERM_BG = 0x20262c, TERM_FG = 0xe7f1ee, RGB_SET = 0x1000000 };
 enum TextStyle { BOLD=1, FAINT=2, UNDERLINE=4, REVERSE=8, INVISIBLE=16, STRIKE=32 };
@@ -97,6 +98,7 @@ struct Terminal {
 static struct Terminal vault_terminal = {.master=-1,.cols=80,.rows=20};
 struct TerminalTab {
   struct Terminal *panes[TERMINAL_PANES];
+  char title[TAB_TITLE_BYTES];
   unsigned serial, focus;
   int split_at;
   bool below, dragging;
@@ -109,6 +111,11 @@ static struct Terminal *closed_tabs;
 static int tab_count, active_tab, tab_start;
 static unsigned next_serial;
 static uint64_t next_editor_session;
+static struct {
+  bool open;
+  unsigned error;
+  char draft[DESKTOP_EDIT_BYTES];
+} rename_tab;
 static struct {
   struct Terminal *tab;
   char *text;
@@ -178,6 +185,7 @@ static struct Terminal *terminal_current(bool vault) {
 static void select_pane(int index, unsigned slot) {
   struct Terminal *old = terminal_current(false);
   struct Terminal *next = tabs[index].panes[slot];
+  if (index != active_tab) terminal_rename_cancel();
   if (old) {
     old->screen.selecting = false;
     old->history_scroll.dragging = false;
@@ -988,7 +996,10 @@ static void retire_pane(struct Terminal *tty) {
 }
 static void close_tab(int index) {
   if (tab_count == 1) { window_close(WIN_TERMINAL); return; }
-  if (index == active_tab && terminal_find_editor()) desktop_discard_input();
+  if (index == active_tab) {
+    terminal_rename_cancel();
+    if (terminal_find_editor()) desktop_discard_input();
+  }
   terminal_current(false)->screen.selecting = false;
   tabs[active_tab].dragging = false;
   for (unsigned j = 0; j < TERMINAL_PANES; ++j) retire_pane(tabs[index].panes[j]);
@@ -1050,6 +1061,7 @@ void terminal_close(bool vault) {
     release_screen(&vault_terminal);
     return;
   }
+  terminal_rename_cancel();
   if (terminal_find_editor()) desktop_discard_input();
   for (int i = 0; i < tab_count; ++i) {
     for (unsigned j = 0; j < TERMINAL_PANES; ++j) retire_pane(tabs[i].panes[j]);
@@ -1699,6 +1711,50 @@ char *terminal_find_editor(void) {
   return tty && tty->find && tty->find->open ? tty->find->query : NULL;
 }
 
+char *terminal_rename_editor(void) { return rename_tab.open ? rename_tab.draft : NULL; }
+char *terminal_input_editor(void) {
+  return rename_tab.open ? rename_tab.draft : terminal_find_editor();
+}
+
+void terminal_rename_open(void) {
+  if (rename_tab.open || !tab_count) return;
+  desktop_discard_input();
+  clear_selection(terminal_current(false));
+  strcpy(rename_tab.draft,tabs[active_tab].title);
+  rename_tab.error = 0;
+  rename_tab.open = true;
+  input_caret_reset();
+  desktop_invalidate();
+}
+
+void terminal_rename_cancel(void) {
+  if (!rename_tab.open) return;
+  if (window_focus() == WIN_TERMINAL) desktop_discard_input();
+  rename_tab.open = false;
+  rename_tab.draft[0] = 0;
+  desktop_invalidate();
+}
+
+bool terminal_rename_accept(void) {
+  if (!rename_tab.open || !tab_count || desktop_commit_input()) return false;
+  const char *input = rename_tab.draft;
+  char title[TAB_TITLE_BYTES] = "";
+  clipboard_append(title,sizeof title,input);
+  bool valid = !strcmp(title,input) && !strpbrk(title,"\n\t");
+  for (const char *p = title; valid && *p;) {
+    unsigned cp = next_unicode(&p);
+    valid = cp < 0x80 || cp >= 0xa0;
+  }
+  if (!valid) {
+    rename_tab.error = strlen(input) >= TAB_TITLE_BYTES ? T_terminal_tab_name_limit : T_terminal_tab_name_invalid;
+    desktop_invalidate();
+    return false;
+  }
+  strcpy(tabs[active_tab].title,title);
+  terminal_rename_cancel();
+  return true;
+}
+
 void terminal_find_close(void) {
   struct Terminal *tty = terminal_current(false);
   if (!tty || !tty->find || !tty->find->open) return;
@@ -1986,6 +2042,23 @@ bool terminal_tab_context(int x, int y, int w) {
     }
   return false;
 }
+size_t terminal_tabs_status(char *reply,size_t capacity) {
+  int written = snprintf(reply,capacity,"v1\n");
+  if (written < 0 || (size_t)written >= capacity) return 0;
+  size_t used = (size_t)written;
+  if (!window_get(WIN_TERMINAL)->open) return used;
+  for (int i = 0; i < tab_count; ++i) {
+    const struct TerminalTab *tab = &tabs[i];
+    const struct Terminal *second = tab->panes[1];
+    bool ended = tab->panes[0]->ended && (!second || second->ended);
+    written = snprintf(reply+used,capacity-used,"%u\t%d\t%u\t%u\t%d\t%s\n",
+                       tab->serial,i == active_tab,second ? 2u : 1u,tab->focus+1,ended,tab->title);
+    if (written < 0 || (size_t)written >= capacity-used) return 0;
+    used += (size_t)written;
+  }
+  return used;
+}
+
 static void draw_terminal_tabs(int w) {
   struct TabStrip strip = terminal_tabs_layout(w);
   rect(0,0,w,TERMINAL_TAB_STRIP,NAV);
@@ -2007,8 +2080,9 @@ static void draw_terminal_tabs(int w) {
       rounded(left,r.y+12,6,6,3,ACCENT);
       left += 12;
     }
-    char title[96];
-    snprintf(title,sizeof title,"%s %u",tr(T_terminal),tab->serial);
+    char title[TAB_TITLE_BYTES];
+    if (*tab->title) strcpy(title,tab->title);
+    else snprintf(title,sizeof title,"%s %u",tr(T_terminal),tab->serial);
     row_label(left,r.y,end-left,r.h,title,primary->ended && (!paired || paired->ended) ? DIM : INK,1,false);
     if (tab_count > 1) {
       linux_icon(IC_CLOSE,r.x+r.w-24,r.y+7,16,DIM,0);
@@ -2189,21 +2263,50 @@ static void draw_find_icon(struct ControlRect button, enum Icon icon, bool enabl
   linux_icon(icon,button.x+6,button.y+6,18,enabled ? ACCENT : DIM,0);
 }
 
+static void draw_editor_line(struct ControlRect field,int inset,const char *text,unsigned title) {
+  bool focused = window_focus() == WIN_TERMINAL;
+  char pending[160] = "";
+  char preview[DESKTOP_EDIT_BYTES+sizeof pending+2];
+  if (focused) desktop_input_preview(pending,sizeof pending);
+  if (*pending) {
+    snprintf(preview,sizeof preview,"%s  %s",text,pending);
+    text = preview;
+  }
+  input_draw_line(field.x+inset,field.y+7,field.x+field.w-5,text,tr(title),focused);
+}
+
+struct RenameBar { struct ControlRect field, apply, cancel; };
+static struct RenameBar rename_bar(int w,int h) {
+  const int y = h-34;
+  return (struct RenameBar){{8,y,w-84,30},{w-70,y,30,30},{w-36,y,30,30}};
+}
+bool terminal_rename_field(int x,int y,int w,int h) {
+  return rename_tab.open && control_contains(rename_bar(w,h).field,x,y);
+}
+bool terminal_rename_tap(int x,int y,int w,int h) {
+  if (!rename_tab.open) return false;
+  struct RenameBar bar = rename_bar(w,h);
+  if (control_contains(bar.apply,x,y)) terminal_rename_accept();
+  else if (control_contains(bar.cancel,x,y)) terminal_rename_cancel();
+  return true;
+}
+
+static void draw_rename_bar(int w,int h) {
+  struct RenameBar bar = rename_bar(w,h);
+  struct ControlRect field = bar.field;
+  control_field(field.x,field.y,field.w,field.h,window_focus() == WIN_TERMINAL);
+  draw_editor_line(field,8,rename_tab.draft,T_terminal_rename_tab);
+  control_icon_action(bar.apply,IC_CHECK,T_done,true);
+  control_icon_action(bar.cancel,IC_CLOSE,T_cancel_action,false);
+  if (rename_tab.error) control_hint_label(8,h-TERMINAL_FOOT-32,w-16,tr(rename_tab.error));
+}
+
 static void draw_find_bar(const struct TerminalFind *find, int w, int h) {
   struct FindBar bar = find_bar(w,h);
   bool focused = window_focus() == WIN_TERMINAL;
   control_field(bar.field.x,bar.field.y,bar.field.w,bar.field.h,focused);
   linux_icon(IC_SEARCH,bar.field.x+6,bar.field.y+7,17,DIM,0);
-  char pending[160] = "";
-  char preview[DESKTOP_EDIT_BYTES+sizeof pending+2];
-  const char *value = find->query;
-  if (focused) desktop_input_preview(pending,sizeof pending);
-  if (*pending) {
-    snprintf(preview,sizeof preview,"%s  %s",find->query,pending);
-    value = preview;
-  }
-  input_draw_line(bar.field.x+27,bar.field.y+7,bar.field.x+bar.field.w-5,
-                  value,tr(T_terminal_find),focused);
+  draw_editor_line(bar.field,27,find->query,T_terminal_find);
   char count[40];
   const char *caption = *find->query ? tr(T_terminal_find_empty) : "";
   if (find->count) {
@@ -2299,6 +2402,7 @@ void terminal_draw(bool vault, int w, int h) {
   }
   bool finding = !vault && tty->find && tty->find->open;
   rect(0,h-TERMINAL_FOOT,w,TERMINAL_FOOT,0x323a43);
+  if (!vault && rename_tab.open) { draw_rename_bar(w,h); return; }
   if (finding) { draw_find_bar(tty->find,w,h); return; }
   struct ControlRect zoom = vault ? (struct ControlRect){0} : font_button(w,h);
   int notice_right = vault ? w-206 : zoom.w ? zoom.x-4 : export_button(w,h).x-4;

@@ -179,6 +179,11 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
         if (terminal_working_directory(payload+1,sizeof payload-1))
           send_reply(payload,strlen(payload+1)+2);
         else reply(4);
+      } else if (count == 0 && can_dispatch && received == 1 && request[0] == 'T') {
+        char payload[1+TERMINAL_TABS_REPLY] = {0};
+        size_t length = terminal_tabs_status(payload+1,sizeof payload-1);
+        if (length) send_reply(payload,length+1);
+        else reply(4);
       } else if (count == 0 && can_dispatch && received == 1 && request[0] == 'n') {
         char payload[80] = {0};
         size_t length = notification_focus_line(payload+1,sizeof payload-1);

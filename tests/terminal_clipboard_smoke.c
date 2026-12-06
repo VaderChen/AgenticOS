@@ -56,6 +56,7 @@ static void wait_file(const char *path, const char *text) {
     }
     wait_io();
   }
+  fprintf(stderr,"終端機命令未產生預期檔案 %s\n",path);
   assert(!"終端機命令未產生預期的檔案");
 }
 
@@ -671,7 +672,7 @@ static void check_tabs(struct Terminal *first) {
   assert(kill(second_pid,0) < 0 && errno == ESRCH);
 }
 
-static void check_directory_cli(bool allowed,const char *directory) {
+static void check_terminal_cli(const char *option,bool allowed,const char *expected) {
   const struct passwd *user = getpwnam("agenticos");
   assert(user && user->pw_uid);
   int output[2];
@@ -681,7 +682,7 @@ static void check_directory_cli(bool allowed,const char *directory) {
   if (!child) {
     assert(!setgid(user->pw_gid) && !setuid(user->pw_uid));
     assert(dup2(output[1],STDOUT_FILENO) == STDOUT_FILENO);
-    execl("/opt/agenticos/agenticos","agenticos","--terminal-directory","--json",(char *)NULL);
+    execl("/opt/agenticos/agenticos","agenticos",option,"--json",(char *)NULL);
     _exit(127);
   }
   close(output[1]);
@@ -696,10 +697,10 @@ static void check_directory_cli(bool allowed,const char *directory) {
     assert(hal.millis() < deadline);
   }
   assert(WIFEXITED(status) && WEXITSTATUS(status) == (allowed ? 0 : 1));
-  char result[512] = "";
+  char result[2048] = "";
   ssize_t size = read(output[0],result,sizeof result-1);
   close(output[0]);
-  if (allowed) assert(size > 0 && strstr(result,directory));
+  if (allowed) assert(size > 0 && strstr(result,expected));
   else assert(size == 0);
 }
 
@@ -722,8 +723,8 @@ static void check_working_directory(void) {
   assert(!terminal_working_directory(path,6));
 
   desktop_open_start();
-  check_directory_cli(true,directory);
-  check_directory_cli(false,directory);
+  check_terminal_cli("--terminal-directory",true,directory);
+  check_terminal_cli("--terminal-directory",false,directory);
 
   control(KEY_D,true);
   struct Terminal *copy = terminal_current(false);
@@ -736,11 +737,11 @@ static void check_working_directory(void) {
   const struct Window *window = window_get(WIN_TERMINAL);
   struct TabStrip strip = terminal_tabs_layout(window->w-4);
   struct ControlRect first = tab_rect(strip,0);
+  clear_selection(original);
+  clipboard_clear();
   assert(linux_context_menu(window->x+2+first.x+10,window->y+36+first.y+10,WIDTH,HEIGHT));
   assert(terminal_current(false) == original);
-  key(KEY_UP);
-  key(KEY_UP);
-  key(KEY_UP);
+  key(KEY_DOWN);
   key(KEY_ENTER);
   assert(window_focus() == WIN_FILES);
   uint64_t deadline = hal.millis()+4000;
@@ -769,11 +770,83 @@ static void check_working_directory(void) {
   terminal_open_directory(opaque);
   wait_cell(terminal_current(false),0,0,'$');
   assert(terminal_working_directory(path,sizeof path) && !strcmp(path,opaque));
-  check_directory_cli(true,"\"path_hex\":\"2f686f6d652f6167656e7469636f732f666f6c6465722dff\"");
+  check_terminal_cli("--terminal-directory",true,"\"path_hex\":\"2f686f6d652f6167656e7469636f732f666f6c6465722dff\"");
   window_close(WIN_TERMINAL);
   assert(!terminal_working_directory(path,sizeof path));
   assert(!rmdir(opaque));
   puts("終端機工作目錄、同目錄分頁、檔案管理器和 CLI 權限邊界均通過。");
+}
+
+static void check_tab_names(void) {
+  desktop_open_start();
+  check_terminal_cli("--terminal-tabs",true,"[]");
+  window_open(WIN_TERMINAL);
+  terminal_open(false,NULL);
+  struct Terminal *first = terminal_current(false);
+  wait_cell(first,0,0,'$');
+  pid_t original = first->child;
+  control(KEY_R,true);
+  assert(terminal_rename_editor() && !*terminal_rename_editor());
+  render(NULL);
+  clipboard_copy("維運 🌊\n第二行");
+  const struct Window *window = window_get(WIN_TERMINAL);
+  struct ControlRect field = rename_bar(window->w-4,window->h-40).field;
+  assert(linux_context_menu(window->x+2+field.x+7,window->y+36+field.y+10,WIDTH,HEIGHT));
+  key(KEY_DOWN);
+  key(KEY_ENTER);
+  assert(!strcmp(terminal_rename_editor(),"維運 🌊"));
+  on_key(KEY_ENTER,true);
+  on_key(KEY_ENTER,true);
+  on_key(KEY_ENTER,false);
+  assert(first->child == original && !terminal_rename_editor() && !strcmp(tabs[0].title,"維運 🌊"));
+  for (int i = 0; i < 4; ++i) wait_io();
+  assert(first->screen.line == 0);
+  check_terminal_cli("--terminal-tabs",true,"\"title\":\"維運 🌊\",\"active\":true,\"panes\":1");
+  check_terminal_cli("--terminal-tabs",false,NULL);
+
+  control(KEY_R,true);
+  memset(terminal_rename_editor(),'x',TAB_TITLE_BYTES);
+  terminal_rename_editor()[TAB_TITLE_BYTES] = 0;
+  key(KEY_ENTER);
+  assert(rename_tab.error == T_terminal_tab_name_limit && terminal_rename_editor());
+  key(KEY_ESCAPE);
+  assert(!terminal_rename_editor() && !strcmp(tabs[0].title,"維運 🌊"));
+
+  control(KEY_T,true);
+  assert(tab_count == 2 && active_tab == 1);
+  struct Terminal *second = terminal_current(false);
+  wait_cell(second,0,0,'$');
+  control(KEY_R,true);
+  desktop_set_language(2);
+  desktop_select_input(1);
+  on_key(KEY_H,true); on_key(KEY_H,false);
+  on_key(KEY_A,true); on_key(KEY_A,false);
+  key(KEY_ENTER);
+  assert(terminal_rename_editor() && !strcmp(terminal_rename_editor(),"は"));
+  key(KEY_ENTER);
+  assert(!strcmp(tabs[1].title,"は") && second->screen.line == 0);
+  desktop_set_language(1);
+  desktop_select_input(0);
+  split_pane(false);
+  assert(tabs[1].panes[1] && tabs[1].focus == 1);
+  check_terminal_cli("--terminal-tabs",true,"\"title\":\"は\",\"active\":true,\"panes\":2,\"active_pane\":2");
+
+  struct ControlRect tab = tab_rect(terminal_tabs_layout(window->w-4),0);
+  assert(linux_context_menu(window->x+2+tab.x+10,window->y+36+tab.y+10,WIDTH,HEIGHT));
+  key(KEY_UP);
+  key(KEY_ENTER);
+  assert(terminal_rename_editor() && active_tab == 0);
+  for (int i = 0; *terminal_rename_editor() && i < TAB_TITLE_BYTES; ++i) {
+    on_key(KEY_BACKSPACE,true);
+    on_key(KEY_BACKSPACE,false);
+  }
+  assert(!*terminal_rename_editor());
+  key(KEY_ENTER);
+  assert(!*tabs[0].title && !strcmp(tabs[1].title,"は"));
+  check_terminal_cli("--terminal-tabs",true,"\"title\":null,\"active\":true");
+  window_close(WIN_TERMINAL);
+  check_terminal_cli("--terminal-tabs",true,"[]");
+  puts("終端機分頁重命名、輸入法、預設名稱、PTY 隔離與 CLI 查詢通過。");
 }
 
 static void pump_transcript(void) {
@@ -1034,6 +1107,10 @@ int main(int argc, char **argv) {
   }
   desktop_set_language(1);
   windows_size(WIDTH, HEIGHT);
+  if (getenv("AOS_TERMINAL_TAB_NAMES")) {
+    check_tab_names();
+    return 0;
+  }
   if (getenv("AOS_TERMINAL_MARKS")) {
     check_marks();
     return 0;
@@ -1053,6 +1130,8 @@ int main(int argc, char **argv) {
   check_raw_keys(tty);
   terminal_open(false, NULL);
   wait_cell(tty, 0, 0, '$');
+  pid_t shell_group = tcgetpgrp(tty->master);
+  assert(shell_group > 0);
 
   terminal_bytes(false, "printf '\\033[2J\\033[H%s\\n%s\\n' '輸出甲🌊' '輸出乙'; sleep 60\r");
   wait_cell(tty, 1, 4, 0x4e59);
@@ -1079,6 +1158,13 @@ int main(int argc, char **argv) {
 
   assert(linux_surface_tap(x, y, WIDTH, HEIGHT));
   assert(linux_window_motion(x, y, false, WIDTH, HEIGHT) && !terminal_has_selection());
+  uint64_t foreground_deadline = hal.millis() + 4000;
+  for (;;) {
+    pid_t foreground = tcgetpgrp(tty->master);
+    if (foreground > 0 && foreground != shell_group) break;
+    assert(hal.millis() < foreground_deadline);
+    wait_io();
+  }
   control(KEY_COPY, false);
   wait_cell(tty, 3, 0, '$');
   clipboard_copy("printf '%s\\n' 貼上完成 > paste-result\n: > extra-result");

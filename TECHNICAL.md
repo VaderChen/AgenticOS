@@ -747,6 +747,10 @@ Agent 可透過 `cli.host_name_search` 或 `cli.host_text_search` 搜尋指定�
 
 點分頁列的加號或按 Ctrl+Shift+T，可開啟新的 Shell，最多八個分頁。Ctrl+Page Up／Page Down 可切換分頁，Ctrl+Shift+W 關閉目前分頁。Command+T／W 也可新增或關閉分頁。各分頁從一般帳號的家目錄啟動，分別保留 Shell、輸出紀錄和選取範圍。背景分頁仍可執行，收到新輸出時會顯示圓點。關閉分頁會結束其中所有 Shell，關閉終端機視窗會結束其中所有分頁。
 
+對分頁按右鍵選「重新命名分頁」，或在目前分頁按 Ctrl+Shift+R，可編輯單行名稱。按 Enter 或確認圖示套用，清空名稱可回到原來的編號，按 Esc 取消。名稱可使用系統輸入法，最多 96 個 UTF-8 位元組，在分頁開啟期間有效。[Windows Terminal 分頁重新命名](https://learn.microsoft.com/en-us/windows/terminal/customize-settings/actions#rename-tab)
+
+從已解鎖桌面的使用者帳號執行 `agenticos --terminal-tabs --json`，可查詢分頁編號、自訂名稱、目前分頁與窗格，以及該分頁的 Shell 是否都已結束。Agent 可用唯讀工具 `cli.terminal_tabs` 查詢同樣的資料。
+
 在分頁列右側可將目前分頁左右或上下分割，也可按 Alt+Shift+加號或 Alt+Shift+減號。每個分頁最多兩個窗格，各有獨立的 Shell、PTY、捲動歷史和搜尋。新增窗格時會沿用可取得的本機工作資料夾。點窗格或用 Alt 加方向鍵可切換焦點，鍵盤輸入、剪貼簿、搜尋及工作資料夾查詢都會跟著切換。移動分隔線會調整兩個 PTY 的欄列數，切換分割方向會保留正在執行的 Shell。視窗過小時先顯示目前窗格，可用分頁列右側的切換圖示查看另一個。點分割工具區的關閉圖示或按 Alt+Shift+W 可關閉目前窗格。[Windows Terminal 窗格操作](https://learn.microsoft.com/en-us/windows/terminal/panes)
 
 按 Ctrl 或 Command 搭配加號、減號或 0，可放大、縮小或還原目前窗格的文字。按 Ctrl 捲動可調整指標下方窗格，也可點底列的百分比或在輸出區右鍵開啟「文字大小」。新分頁或分割窗格會沿用建立當下的字級，之後可各自調整。縮放會通知目前 Shell 新的欄列數。捲動歷程會保留目前閱讀位置，既有輸出依原來的終端機行保留。[Windows Terminal 字級快捷鍵](https://learn.microsoft.com/en-us/windows/terminal/customize-settings/actions#adjust-font-size) · [macOS 終端機快速鍵](https://support.apple.com/guide/terminal/trmlshtcts/mac)

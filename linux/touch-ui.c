@@ -84,6 +84,7 @@ struct ContextPanel {
 };
 static struct {
   bool open, title, files, folder, favorite, trash, open_with, terminal_font, git_status;
+  bool terminal_tab;
   enum WinId target;
   struct ContextPanel root, child;
   struct FolderMenu menu;
@@ -102,7 +103,7 @@ static const struct { enum WindowPlacement placement; unsigned title; const char
   {WINDOW_BOTTOM_RIGHT,T_window_tile_bottom_right,"Ctrl+Super+4"},
 };
 enum { TERMINAL_CONTEXT_MARKS = 4, TERMINAL_CONTEXT_FONT, TERMINAL_CONTEXT_EXPORT,
-       TERMINAL_CONTEXT_EXPORT_SELECTION };
+       TERMINAL_CONTEXT_EXPORT_SELECTION, TERMINAL_CONTEXT_RENAME_TAB };
 static const unsigned folder_captions[FOLDER_ACTIONS] = {
   [FOLDER_OPEN]=T_open,[FOLDER_TAB]=T_files_open_tab,[FOLDER_PARENT]=T_files_open_parent,[FOLDER_NEW]=T_files_new,
   [FOLDER_TERMINAL]=T_files_open_terminal,[FOLDER_SEARCH]=T_files_search_folder,[FOLDER_REFRESH]=T_hardware_refresh,
@@ -178,7 +179,7 @@ static int context_rows(const struct ContextPanel *panel) {
   if (context.folder) return context.menu.count;
   if (context.trash) return (int)(sizeof trash_actions/sizeof trash_actions[0]);
   return context.files ? file_context_rows()+context.git_status :
-                         context.target == WIN_TERMINAL ? TERMINAL_CONTEXT_EXPORT_SELECTION+1 : 2;
+                         context.target == WIN_TERMINAL ? TERMINAL_CONTEXT_RENAME_TAB+context.terminal_tab : 2;
 }
 static enum WindowAction context_window_action(int row) {
   if (row >= WINDOW_ACTION_PIN && !window_can_pin(context.target)) ++row;
@@ -546,7 +547,9 @@ static void keyboard_accept(void) {
     }
     return;
   } else if (focus == WIN_TERMINAL) {
-    if (terminal_find_editor()) {
+    if (terminal_rename_editor()) {
+      if (!terminal_rename_accept()) return;
+    } else if (terminal_find_editor()) {
       if (desktop_commit_input()) return;
       terminal_find_move(-1);
     } else terminal_bytes(false, "\r");
@@ -1170,6 +1173,10 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
   if(id==WIN_VAULT){vault_view_tap(x,y,w,h);return;}
   if(id==WIN_TERMINAL){
     if (terminal_tab_tap(x,y,w)) { keyboard_hide(); return; }
+    if (terminal_rename_tap(x,y,w,h)) {
+      if (!terminal_rename_editor()) keyboard_hide();
+      return;
+    }
     if (terminal_find_tap(x,y,w,h)) {
       if (!terminal_find_editor()) keyboard_hide();
       return;
@@ -1330,7 +1337,7 @@ static void clipboard_action(bool paste) {
   enum WinId id = window_focus();
   if (paste && !editable(id)) return;
   if (!paste) {
-    if (id == WIN_TERMINAL && terminal_has_selection()) {
+    if (id == WIN_TERMINAL && !terminal_rename_editor() && terminal_has_selection()) {
       char text[CLIPBOARD_CAPACITY];
       if (terminal_copy_selection(text, sizeof text)) clipboard_copy(text);
       explicit_bzero(text, sizeof text);
@@ -1344,7 +1351,7 @@ static void clipboard_action(bool paste) {
       calculator_paste(text);
     } else if (id == WIN_VAULT) {
       vault_view_paste(text);
-    } else if (id == WIN_TERMINAL && terminal_find_editor()) {
+    } else if (id == WIN_TERMINAL && terminal_input_editor()) {
       char *end = text + strcspn(text, "\r\n");
       *end = 0;
       char line[CLIPBOARD_CAPACITY] = "";
@@ -1403,8 +1410,7 @@ static bool context_field(enum WinId id, int x, int y, int w, int h) {
     else return false;
     return true;
   case WIN_TERMINAL:
-    return terminal_pane_focus_at(x,y,w,h) || terminal_find_field(x,y,w,h) ||
-           terminal_tab_context(x,y,w);
+    return terminal_rename_field(x,y,w,h) || terminal_pane_focus_at(x,y,w,h) || terminal_find_field(x,y,w,h);
   case WIN_VAULT: return vault_view_input_hit(x, y, w);
   case WIN_CONSOLE: return x > 20 && x < w - 45 && y >= h - 90 && y < h - 48;
   case WIN_APPS: return app_opened() && x > 20 && x < w - 24 && y >= h - 150 && y < h - 80;
@@ -1427,7 +1433,8 @@ static bool focus_context(enum WinId id, int x, int y, int w, int h) {
   context.folder = id == WIN_FILES && files_folder_context(x,y-FILES_TAB_STRIP,w,h-FILES_TAB_STRIP,
                                                            &context.folder_edge);
   context.files = id == WIN_FILES && !context.folder && files_context(x,y-FILES_TAB_STRIP,w,h-FILES_TAB_STRIP);
-  context_hit = context.folder || context.files || context_field(id,x,y,w,h);
+  context.terminal_tab = id == WIN_TERMINAL && terminal_tab_context(x,y,w);
+  context_hit = context.folder || context.files || context.terminal_tab || context_field(id,x,y,w,h);
   return context_hit;
 }
 static struct FolderMenuEntry context_folder_entry(const struct ContextPanel *panel, int row) {
@@ -1467,13 +1474,15 @@ static unsigned context_caption(const struct ContextPanel *panel, int row) {
   if (context.target == WIN_TERMINAL && row >= 2) {
     static const unsigned captions[] = {T_terminal_show_directory,T_terminal_duplicate_directory,
                                         T_terminal_marks,T_terminal_font_size,T_terminal_export,
-                                        T_terminal_export_selection};
+                                        T_terminal_export_selection,T_terminal_rename_tab};
     return captions[row-2];
   }
   return row == 0 ? T_clipboard_copy : T_clipboard_paste;
 }
 static const char *context_shortcut(const struct ContextPanel *panel,int row) {
-  if (!context.title) return "";
+  if (!context.title)
+    return panel == &context.root && context.target == WIN_TERMINAL &&
+           !context.terminal_font && row == TERMINAL_CONTEXT_RENAME_TAB ? "Ctrl+Shift+R" : "";
   if (panel == &context.child) return window_tiles[row].shortcut;
   switch (context_window_action(row)) {
   case WINDOW_ACTION_MOVE: return "Alt+F7";
@@ -1529,7 +1538,7 @@ bool linux_context_menu(int x, int y, int w, int h) {
   if (windows_switcher_active()) return true;
   if (windows_adjusting() || windows_splitting()) { windows_cancel_move(); return true; }
   context.open = context.files = context.folder = context_hit = false;
-  context.terminal_font = false;
+  context.terminal_font = context.terminal_tab = false;
   context.trash = false;
   enum WindowContext hit = windows_context(x,y,focus_context);
   context.title = hit == WINDOW_CONTEXT_TITLE;
@@ -1604,7 +1613,7 @@ static bool context_enabled(const struct ContextPanel *panel, int row) {
     return false;
   }
   if (context.files) return files_can_transfer(context_file_action(row));
-  if (context.target == WIN_TERMINAL && row == TERMINAL_CONTEXT_FONT) return true;
+  if (context.target == WIN_TERMINAL && (row == TERMINAL_CONTEXT_FONT || row == TERMINAL_CONTEXT_RENAME_TAB)) return true;
   if (context.target == WIN_TERMINAL && row >= TERMINAL_CONTEXT_EXPORT)
     return terminal_can_export(row == TERMINAL_CONTEXT_EXPORT_SELECTION);
   if (context.target == WIN_TERMINAL && row >= 2)
@@ -1747,7 +1756,8 @@ static void context_activate(struct ContextPanel *panel, int row) {
       open_terminal_font_menu(panel->box.x,panel->box.y,context.width,context.height);
       return;
     }
-    if (row >= TERMINAL_CONTEXT_EXPORT) terminal_export(row == TERMINAL_CONTEXT_EXPORT_SELECTION);
+    if (row == TERMINAL_CONTEXT_RENAME_TAB) terminal_rename_open();
+    else if (row >= TERMINAL_CONTEXT_EXPORT) terminal_export(row == TERMINAL_CONTEXT_EXPORT_SELECTION);
     else terminal_directory_action(row == 3);
     keyboard_hide();
   } else clipboard_action(row == 1);
@@ -2320,6 +2330,7 @@ void linux_surface_draw(int w, int h) {
     else if (focus == WIN_BLUETOOTH && bluetooth_editing()) caption = bluetooth_caption();
     else if (focus == WIN_MONITOR && (monitor_editing() || monitor_search_editor())) caption = monitor_caption();
     else if (focus == WIN_VAULT && vault_view_editing()) caption = vault_view_caption();
+    else if (focus == WIN_TERMINAL && terminal_rename_editor()) caption = tr(T_terminal_rename_tab);
     else if (focus == WIN_TERMINAL && terminal_find_editor()) caption = tr(T_terminal_find);
     else if (focus == WIN_TERMINAL || focus == WIN_BROWSER) caption = window_title(focus);
     else if (focus == WIN_QUICK_LAUNCH) caption = window_title(WIN_QUICK_LAUNCH);
@@ -2599,6 +2610,27 @@ bool linux_surface_key(unsigned key, bool down) {
   if (target == WIN_SCREENSHOT) return screenshot_panel_key(key,down,shift);
   if (target == WIN_TERMINAL) {
     if (!down || mod) return true;
+    if (key == KEY_R && ctrl && shift && !command && !alt) {
+      terminal_rename_open();
+      return true;
+    }
+    if (terminal_rename_editor()) {
+      if (key == KEY_ESCAPE) terminal_rename_cancel();
+      else if (key == KEY_ENTER || key == KEY_KP_ENTER) terminal_rename_accept();
+      else if (clipboard_modifiers && !alt && (key == KEY_COPY || key == KEY_PASTE))
+        clipboard_action(key == KEY_PASTE);
+      else if (key == KEY_INSERT && shift && !alt && !clipboard_modifiers) clipboard_action(true);
+      else if (!clipboard_modifiers && !alt &&
+               (key == KEY_BACKSPACE || key == KEY_TAB || text_key(key,shift) >= 32)) {
+        input_caret_reset();
+        return false;
+      }
+      if (!terminal_rename_editor()) {
+        panel_activation_key = key;
+        keyboard_hide();
+      }
+      return true;
+    }
     if (!alt && (ctrl != command) && terminal_font_key(key,shift)) return true;
     if (alt && !ctrl && !command && terminal_pane_key(key,shift)) keyboard_hide();
     else if (shift && !alt && clipboard_modifiers && terminal_mark_key(key)) keyboard_hide();

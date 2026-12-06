@@ -3,7 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 enum { TERMINAL_TAB_STRIP = 38, TERMINAL_TABS = 8, TERMINAL_PANES = 2,
-       TERMINAL_POLL_FDS = TERMINAL_TABS * TERMINAL_PANES + 2 };
+       TERMINAL_POLL_FDS = TERMINAL_TABS * TERMINAL_PANES + 2, TERMINAL_TABS_REPLY = 1280 };
 struct pollfd;
 int terminal_fd(bool vault);
 size_t terminal_waiters(struct pollfd *waiters);
@@ -38,6 +38,12 @@ bool terminal_font_hit(int x,int y,int w,int h);
 bool terminal_tab_key(unsigned key, bool open_close, bool switch_tab);
 bool terminal_tab_tap(int x, int y, int width);
 bool terminal_tab_context(int x, int y, int width);
+size_t terminal_tabs_status(char *reply,size_t capacity);
+void terminal_rename_open(void), terminal_rename_cancel(void);
+bool terminal_rename_accept(void);
+char *terminal_rename_editor(void), *terminal_input_editor(void);
+bool terminal_rename_tap(int x,int y,int width,int height);
+bool terminal_rename_field(int x,int y,int width,int height);
 bool terminal_pane_key(unsigned key, bool shift);
 bool terminal_pane_focus_at(int x, int y, int width, int height);
 bool terminal_body_tap(int x, int y, int width, int height);

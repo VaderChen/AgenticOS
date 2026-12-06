@@ -366,6 +366,9 @@ terminal_paste_failed	Paste failed	無法貼上	貼付け失敗	붙임 실패
 terminal_paste_interrupted	Interrupted	貼上已中斷	貼付け中断	붙임 중단
 terminal_find	Find output	搜尋輸出	出力を検索	출력 검색
 terminal_find_empty	No matches	未找到	一致なし	일치 없음
+terminal_rename_tab	Rename tab	重新命名分頁	タブ名を変更	탭 이름 바꾸기
+terminal_tab_name_limit	Tab name is limited to 96 bytes.	分頁名稱最多 96 個位元組。	タブ名は 96 バイトまでです。	탭 이름은 96바이트까지 입력할 수 있습니다.
+terminal_tab_name_invalid	Enter a name on one line.	請輸入單行名稱。	名前は 1 行で入力してください。	이름을 한 줄로 입력하세요.
 terminal_marks	Output Marks	輸出標記	出力マーク	출력 표시
 terminal_mark_add	Add Mark	新增標記	マークを追加	표시 추가
 terminal_mark_remove	Remove Mark	移除標記	マークを削除	표시 삭제

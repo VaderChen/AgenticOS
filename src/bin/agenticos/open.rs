@@ -173,6 +173,83 @@ pub(super) fn terminal_directory(json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub(super) fn terminal_tabs(args: &[String]) -> anyhow::Result<()> {
+    use anyhow::{Context, bail, ensure};
+    const LIMIT: u64 = 1280;
+    let json = match args {
+        [] => false,
+        [flag] if flag == "--json" => true,
+        [flag] if flag == "--help" => {
+            println!("用法  agenticos --terminal-tabs [--json]");
+            return Ok(());
+        }
+        _ => bail!("用法  agenticos --terminal-tabs [--json]"),
+    };
+    let mut socket = desktop_channel(b'T', &[])
+        .map_err(|(_, message)| anyhow::Error::msg(message))?;
+    let mut status = [0];
+    socket.read_exact(&mut status).context("終端機未回報分頁")?;
+    ensure!(status[0] == 0, "桌面已鎖定或未提供終端機分頁查詢");
+    let mut body = String::new();
+    socket.take(LIMIT + 1).read_to_string(&mut body)?;
+    ensure!(body.len() as u64 <= LIMIT && body.ends_with('\n'), "分頁回覆未完整");
+    let mut lines = body.lines();
+    ensure!(lines.next() == Some("v1"), "分頁回覆格式不符");
+    #[derive(Serialize)]
+    struct Tab<'a> {
+        id: u32,
+        title: Option<&'a str>,
+        active: bool,
+        panes: u8,
+        active_pane: u8,
+        ended: bool,
+    }
+    let bit = |value| match value {
+        "0" => Ok(false),
+        "1" => Ok(true),
+        _ => bail!("分頁狀態格式不符"),
+    };
+    let mut tabs = Vec::<Tab>::new();
+    for line in lines {
+        let fields: Vec<_> = line.split('\t').collect();
+        let [id, active, panes, active_pane, ended, title] = fields.as_slice() else {
+            bail!("分頁欄位格式不符");
+        };
+        let tab = Tab {
+            id: id.parse()?,
+            title: (!title.is_empty()).then_some(*title),
+            active: bit(active)?,
+            panes: panes.parse()?,
+            active_pane: active_pane.parse()?,
+            ended: bit(ended)?,
+        };
+        ensure!(
+            tab.id > 0 && !tabs.iter().any(|other| other.id == tab.id)
+                && tabs.len() < 8 && (1..=2).contains(&tab.panes)
+                && (1..=tab.panes).contains(&tab.active_pane)
+                && title.len() <= 96 && !title.chars().any(char::is_control),
+            "分頁資料格式不符"
+        );
+        tabs.push(tab);
+    }
+    ensure!(tabs.is_empty() || tabs.iter().filter(|tab| tab.active).count() == 1, "分頁焦點格式不符");
+    if json {
+        println!("{}", serde_json::to_string(&tabs)?);
+    } else if tabs.is_empty() {
+        println!("目前沒有終端機分頁");
+    } else {
+        println!("編號\t分頁\t窗格\t目前\t已結束");
+        let flag = |value| if value { "是" } else { "否" };
+        for tab in tabs {
+            print!("{}\t", tab.id);
+            if let Some(title) = tab.title { print!("{title}"); }
+            else { print!("終端機 {}", tab.id); }
+            println!("\t{}/{}\t{}\t{}", tab.active_pane, tab.panes, flag(tab.active), flag(tab.ended));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn show_clipboard_history() -> anyhow::Result<()> {
     desktop_request(b'c', &[]).map_err(|(_, error)| anyhow::Error::msg(error))
 }

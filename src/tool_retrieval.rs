@@ -186,7 +186,7 @@ fn aliases(name: &str) -> &'static str {
             "桌面放大鏡 螢幕放大 放大倍率 放大鏡狀態 局部放大 screen magnifier zoom lens magnification 拡大鏡の状態 화면 돋보기 상태"
         }
         "terminal_directory" => {
-            "終端機工作資料夾 終端機目前工作目錄 終端機目前目錄 終端機工作目錄 終端機目前所在資料夾 終端機分頁位置 Shell目前目錄 terminal directory active tab shell cwd current working folder 端末作業ディレクトリ 터미널작업폴더"
+            "終端機工作資料夾 終端機目前的工作資料夾 目前終端機的工作資料夾 終端機目前工作目錄 終端機目前目錄 終端機工作目錄 終端機目前所在資料夾 終端機分頁位置 Shell目前目錄 terminal directory active tab shell cwd current working folder 端末作業ディレクトリ 터미널작업폴더"
         }
         "notification_mode" => {
             "勿擾狀態 勿擾模式 勿擾到期 通知免打擾 桌面通知 do not disturb notification focus state silence notifications 通知停止 방해 금지"
@@ -197,6 +197,7 @@ fn aliases(name: &str) -> &'static str {
         "desktop_windows" => {
             "視窗清單 開啟的對話框 已開啟的設定視窗 列出所有視窗 視窗置頂 永遠置頂 哪些視窗置頂 視窗最小化 作用中視窗 桌面視窗 open dialog settings windows pinned windows always on top active window minimized window ウィンドウ最前面 常に手前 열린 창 항상 위"
         }
+        "terminal_tabs" => "終端機分頁 分頁名稱 終端機標籤 終端機窗格 終端機頁籤 터미널탭 ターミナルのタブ|terminal tabs|terminal panes",
         "screen_idle" => {
             "閒置熄屏 螢幕閒置 螢幕逾時 自動鎖定 關閉螢幕等待時間 idle screen timeout lock screen display power タイムアウト 유휴 화면"
         }
@@ -993,6 +994,23 @@ mod tests {
             assert_eq!(
                 search(super::super::cli::tools(), query, 1, |_| true).first().map(|tool| tool.name()),
                 Some("desktop_windows"),
+                "{query}"
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn terminal_tab_and_directory_queries_find_their_respective_tools() {
+        for (query, expected) in [
+            ("列出終端機分頁的名稱", "terminal_tabs"),
+            ("which terminal panes are open", "terminal_tabs"),
+            ("查終端機目前的工作資料夾", "terminal_directory"),
+        ] {
+            assert_eq!(
+                search(super::super::cli::tools(), query, 1, |_| true)
+                    .first().map(|tool| tool.name()),
+                Some(expected),
                 "{query}"
             );
         }
