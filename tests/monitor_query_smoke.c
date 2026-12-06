@@ -366,7 +366,7 @@ static void verify_memory_metrics(void) {
   assert(charts[0][HISTORY-1] == 18 && charts[1][HISTORY-1] > 2 && charts[2][HISTORY-1] < 0);
   assert(memory_pressure_scale() == 5);
   char size[40];
-  memory_size(size,sizeof size,view_rows()[0].value);
+  monitor_format_bytes(size,sizeof size,strtoull(view_rows()[0].value,NULL,10));
   assert(!strcmp(size,"4.00 GiB"));
 
   deliver("BEGIN\tmemory");

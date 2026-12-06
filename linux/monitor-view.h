@@ -38,6 +38,7 @@ void monitor_end_search(void);
 void monitor_accept_search(void);
 bool monitor_focus_input(int x, int y, int width);
 const char *monitor_copy_text(void);
+void monitor_format_bytes(char *out,size_t capacity,uint64_t bytes);
 bool monitor_next(void);
 void monitor_character(char ch);
 const char *monitor_caption(void);

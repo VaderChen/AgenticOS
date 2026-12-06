@@ -475,7 +475,7 @@ const char *monitor_copy_text(void) {
     const struct Row *service = selected_service();
     return service ? service->label : NULL;
   }
-  return search ? search : !form && page == PROCESSES ? process_view_location_text() : NULL;
+  return search ? search : !form && page == PROCESSES ? process_view_copy_text() : NULL;
 }
 const char *monitor_caption(void) {
   if (monitor_search_editor())
@@ -871,9 +871,9 @@ static const char *reading_label(const struct Row *row) {
   return row->label;
 }
 
-static void memory_size(char *out,size_t capacity,const char *value) {
+void monitor_format_bytes(char *out,size_t capacity,uint64_t value) {
   static const char *const units[] = {"B","KiB","MiB","GiB","TiB","PiB","EiB"};
-  double bytes = (double)strtoull(value,NULL,10);
+  double bytes = (double)value;
   size_t unit = 0;
   while (bytes >= 1024 && unit+1 < sizeof units / sizeof *units) {
     bytes /= 1024;
@@ -1833,7 +1833,7 @@ void monitor_draw(int w, int h) {
     }
     label(name_x, y + 6, name, DIM, 1, split - 4);
     char value[166];
-    if (page == MEMORY && !strcmp(r->unit,"B")) memory_size(value,sizeof value,r->value);
+    if (page == MEMORY && !strcmp(r->unit,"B")) monitor_format_bytes(value,sizeof value,strtoull(r->value,NULL,10));
     else snprintf(value, sizeof value, "%s %s", r->value, display_unit(r->unit));
     label(split, y + 6, value, INK, 1, value_right);
   }

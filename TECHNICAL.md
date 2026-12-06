@@ -757,6 +757,8 @@ Agent 可透過 `cli.host_name_search` 或 `cli.host_text_search` 搜尋指定�
 
 程序詳情可點「開啟的檔案」或「通訊端」。清單會逐批顯示描述元與路徑，通訊端也會列出可辨識的協定、狀態及端點。可用滑鼠、Tab 切換清單，按 F5 重新查詢，按 Esc 返回程序詳情。每批讀取前會核對 PID 與啟動時間，並依執行帳號的 procfs 權限讀取。桌面最多顯示 256 筆，遇到清單上限可用終端機的 `open-files` 或 `process-sockets` 繼續分頁查詢。[Linux procfs](https://docs.kernel.org/filesystems/proc.html)
 
+程序詳情的「已刪除檔案」逐批顯示連結數為零、仍由該程序持有的普通檔案，包含 FD、裝置主次編號、inode、邏輯大小與配置空間。摘要依裝置和 inode 去重，配置量也可能包含記憶體檔案系統或由其他程序持有的檔案。選取一列後可按 Ctrl+C 複製資料與精確位元組數，按 F5 可重新查詢。部分描述元無法讀取或達到清單上限時，視窗會顯示原因。[Linux unlink 文件](https://man7.org/linux/man-pages/man2/unlink.2.html)
+
 同一頁的「執行緒」逐批列出 TID、名稱、狀態、累計 CPU 秒數、最近執行的邏輯核心及核心允許讀取的等待位置。用 F5 或重新整理圖示可重取快照，清單依目前可讀的執行緒更新。終端機可執行 `agenticos-monitor threads PID --json`，分別取得使用者與核心 CPU 秒數及續讀游標。Agent 可透過 `cli.process_threads` 取得同一來源的資料。[Windows Process Explorer 的執行緒頁](https://learn.microsoft.com/en-us/troubleshoot/windows-server/support-tools/troubleshoot-issues-process-explorer) · [Linux procfs](https://docs.kernel.org/filesystems/proc.html)
 
 程序詳情的「排程與限制」顯示主執行緒的排程策略、Nice、即時優先序、允許使用的邏輯核心及 I/O 優先序，並逐列顯示整個程序的軟上限和硬上限，例如開啟檔案數、堆疊大小和位址空間。在「執行緒」點一列，或用方向鍵選取後按 Enter，可以查看該 TID 的排程，按 Esc 返回原執行緒。查詢在背景進行，會核對 PID 和 TID 的啟動時間。F5 可重新讀取。[Linux CPU 親和性](https://docs.kernel.org/admin-guide/cgroup-v1/cpusets.html) · [Linux 排程欄位](https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html)
@@ -1079,7 +1081,7 @@ Local_NVidia 的 Linux 6.18.66 實測同一 AMD 客戶端複製成兩個描述�
 
 要查某個程序正在監聽或連線的端點，可問 Agent「列出 PID 123 的 TCP 與 UDP 通訊端」，或執行 `agenticos-monitor process-sockets 123 --json`。工具以 FD 的 inode 比對該程序網路命名空間的唯讀核心表格，列出 IPv4／IPv6 端點、狀態、核心佇列原始值，以及 Unix socket 的類型與路徑（若核心有回報）。佇列值的意義依協定與狀態而異。不同 FD 可能共用同一 inode。核心表格無法讀取、達到掃描上限，或 socket 屬於其他命名空間時，未解析的項目仍保留 FD 與 inode。每頁檢查最多 128 個 FD、列出最多 12 筆。只要有 `next_cursor`，即使當頁沒有項目也能續查。Agent 透過 `find_tools` 取得同一項查詢的參數，沿用 NR-Intern 的按需提供工具定義方式。[Linux procfs 網路命名空間](https://man7.org/linux/man-pages/man5/proc_pid_net.5.html) · [Linux TCP 核心表格](https://docs.kernel.org/networking/proc_net_tcp.html)
 
-檔案刪除後空間仍未釋放時，可問 Agent「PID 123 還開著哪些已刪除的檔案？」或執行 `agenticos-monitor deleted-files 123 --json`。結果列出連結數為零、仍由該程序持有的普通檔案，含 FD、裝置、inode、檔案長度與實際配置的位元組。相同裝置與 inode 的多個 FD 共用同一份空間。裝置欄位可用來區分磁碟與記憶體檔案系統。
+可問 Agent「PID 123 還開著哪些已刪除的檔案？」或執行 `agenticos-monitor deleted-files 123 --json`。兩者與活動監視器共用查詢，讀取 FD、裝置、inode、邏輯大小與配置位元組數。若有 `next_cursor`，可加在 PID 後方續查。
 
 要追查哪個程式啟動了某個 PID，可問 Agent「查 PID 123 的父程序」，或執行 `agenticos-monitor process-tree 123 ancestors`。把方向改為 `descendants` 可列出子孫程序。每頁最多 32 筆，顯示 PID、父 PID、名稱與深度。加上 `--json` 可取得下一頁游標。每次翻頁都會重新讀取目前可見的程序。
 

@@ -78,7 +78,7 @@ static struct {
 } action = {.fd=-1};
 enum ResourcePage {
   RESOURCE_NONE, RESOURCE_FILES, RESOURCE_SOCKETS, RESOURCE_LOCATIONS, RESOURCE_THREADS,
-  RESOURCE_RUNTIME, RESOURCE_MEMORY, RESOURCE_END
+  RESOURCE_RUNTIME, RESOURCE_MEMORY, RESOURCE_DELETED_FILES, RESOURCE_END
 };
 enum LocationSlot { LOC_EXE, LOC_CWD, LOC_COUNT };
 enum LocationState { LOC_EMPTY, LOC_OK, LOC_UNREACHABLE, LOC_PERMISSION, LOC_UNAVAILABLE, LOC_IO };
@@ -86,7 +86,8 @@ enum LocationAction { LOC_COPY, LOC_OPEN, LOC_ACTIONS };
 enum { LOCATION_HEIGHT = 84, LOCATION_STEP = 90 };
 struct ProcessLocation { char *path; enum LocationState state; bool text_path; };
 enum { RESOURCE_ROWS = 256, RESOURCE_TOP = 100, RESOURCE_STEP = 43, RESOURCE_CELL = 400,
-       RESOURCE_TAB_TOP = 52, RESOURCE_TAB_STEP = 42, MEMORY_HEADER = 74 };
+       RESOURCE_TAB_TOP = 52, RESOURCE_TAB_STEP = 42, MEMORY_HEADER = 74,
+       DELETED_FILE_HEADER = 42, DELETED_FILE_STEP = 65 };
 enum MemorySource { MEMORY_NONE, MEMORY_ROLLUP, MEMORY_SMAPS };
 enum { MEMORY_RESIDENT, MEMORY_PSS, MEMORY_DETAILS };
 static const struct { const char *key; unsigned label; } memory_fields[] = {
@@ -105,16 +106,28 @@ struct ProcessMemory {
   uint32_t present;
   uint64_t kib[MEMORY_FIELDS];
 };
+struct DeletedFile {
+  uint64_t inode, size, allocated;
+  unsigned major, minor;
+  bool has_allocation;
+};
+struct DeletedSummary { uint64_t allocated; size_t files; bool incomplete; };
 struct ResourceRow {
   unsigned id;
-  uint64_t thread_start;
   char title[RESOURCE_CELL], address[RESOURCE_CELL];
-  char kind, thread_state, last_cpu[11], cpu_seconds[32];
-  bool stamped;
+  char kind;
+  union {
+    struct {
+      uint64_t thread_start;
+      char thread_state, last_cpu[11], cpu_seconds[32];
+      bool stamped;
+    };
+    struct DeletedFile deleted;
+  };
 };
 static struct {
   enum ResourcePage page, choice;
-  bool available, locations, threads, runtime, memory, queued, ended;
+  bool available, locations, threads, runtime, memory, deleted_files, queued, ended;
   int fd, location_focus;
   pid_t child;
   uint64_t deadline;
@@ -128,6 +141,7 @@ static struct {
   struct ResourceRow *rows;
   struct ProcessLocation places[LOC_COUNT];
   struct ProcessMemory breakdown;
+  struct DeletedSummary deleted;
 } resources = {.fd=-1};
 
 static void close_resource_stream(void) {
@@ -152,6 +166,7 @@ static void stop_resources(void) {
   resources.used = resources.count = resources.capacity = resources.first = 0;
   resources.queued = resources.ended = false;
   resources.breakdown = (struct ProcessMemory){0};
+  resources.deleted = (struct DeletedSummary){0};
   resources.notice = 0;
   resources.page = resources.choice = RESOURCE_NONE;
   resources.selected = SIZE_MAX;
@@ -198,6 +213,7 @@ void process_view_reset(void) {
   resources.threads = false;
   resources.runtime = false;
   resources.memory = false;
+  resources.deleted_files = false;
   process_view_end_search();
   free_filter_index();
   free_tree_projection();
@@ -273,6 +289,10 @@ bool process_view_append(char *record) {
   }
   if (!strcmp(record,"P\tmemory\t1")) {
     resources.memory = true;
+    return true;
+  }
+  if (!strcmp(record,"P\tdeleted_files\t1")) {
+    resources.deleted_files = true;
     return true;
   }
   if (!strcmp(record,"P\tactions\t1") || !strcmp(record,"P\tactions\t0")) {
@@ -637,7 +657,8 @@ static bool has_resource_tab(enum ResourcePage page) {
          (page == RESOURCE_LOCATIONS && resources.locations) ||
          (page == RESOURCE_THREADS && resources.threads) ||
          (page == RESOURCE_RUNTIME && resources.runtime) ||
-         (page == RESOURCE_MEMORY && resources.memory);
+         (page == RESOURCE_MEMORY && resources.memory) ||
+         (page == RESOURCE_DELETED_FILES && resources.deleted_files);
 }
 
 static const struct { unsigned name, short_name; enum Icon icon; } resource_labels[] = {
@@ -647,6 +668,7 @@ static const struct { unsigned name, short_name; enum Icon icon; } resource_labe
   [RESOURCE_THREADS] = {T_proc_threads,0,IC_TREE},
   [RESOURCE_RUNTIME] = {T_proc_runtime,T_proc_runtime_short,IC_SETTINGS},
   [RESOURCE_MEMORY] = {T_monitor_memory,0,IC_USAGE},
+  [RESOURCE_DELETED_FILES] = {T_proc_deleted_files,T_proc_deleted_short,IC_DELETE},
 };
 struct ResourceTabs { int columns, width, body; };
 
@@ -686,7 +708,7 @@ static void start_resources(void) {
   static char *const modes[] = {
     [RESOURCE_FILES]="files", [RESOURCE_SOCKETS]="sockets",
     [RESOURCE_LOCATIONS]="locations", [RESOURCE_THREADS]="threads", [RESOURCE_RUNTIME]="runtime",
-    [RESOURCE_MEMORY]="memory",
+    [RESOURCE_MEMORY]="memory", [RESOURCE_DELETED_FILES]="deleted-files",
   };
   char *mode = resources.page == RESOURCE_THREADS && resources.runtime ? "threads-stamped" : modes[resources.page];
   char *args[] = {"agenticos-monitor","process-resources",pid,start,mode,"--ui",NULL,NULL,NULL};
@@ -802,6 +824,35 @@ static bool append_resource(const struct ResourceRow *row) {
   return true;
 }
 
+static bool deleted_file_record(const char *line) {
+  if (strncmp(line,"D\t",2)) return false;
+  struct ResourceRow row = {0};
+  struct DeletedFile *file = &row.deleted;
+  const char *field = line+2;
+  if (!unsigned_field(&field,'\t',&row.id) || !unsigned_field(&field,':',&file->major) ||
+      !unsigned_field(&field,'\t',&file->minor) || !decimal(&field,'\t',UINT64_MAX,&file->inode) ||
+      !decimal(&field,'\t',UINT64_MAX,&file->size)) return false;
+  if (*field == '\t') ++field;
+  else {
+    if (!decimal(&field,'\t',UINT64_MAX,&file->allocated)) return false;
+    file->has_allocation = true;
+  }
+  if (!*field || strlen(field) >= sizeof row.title || strchr(field,'\t')) return false;
+  strcpy(row.title,field);
+  size_t index = resources.count;
+  if (!append_resource(&row)) return false;
+  for (size_t i = 0; i < index; ++i) {
+    const struct DeletedFile *prior = &resources.rows[i].deleted;
+    if (prior->major == file->major && prior->minor == file->minor && prior->inode == file->inode)
+      return true;
+  }
+  ++resources.deleted.files;
+  if (file->has_allocation && file->allocated <= UINT64_MAX-resources.deleted.allocated)
+    resources.deleted.allocated += file->allocated;
+  else resources.deleted.incomplete = true;
+  return true;
+}
+
 static bool valid_limit(const char *text) {
   uint64_t value;
   return !strcmp(text,"unlimited") || decimal(&text,'\0',UINT64_MAX,&value);
@@ -861,8 +912,8 @@ static bool resource_record(char *line) {
         (strcmp(state,"ok") || !resources.breakdown.source ||
          !(resources.breakdown.present & (UINT32_C(1)<<MEMORY_RESIDENT))))
       return false;
-    if (!strcmp(state,"partial")) resources.notice = resources.page == RESOURCE_RUNTIME ?
-                                                   T_proc_runtime_partial : T_proc_resource_partial;
+    if (!strcmp(state,"partial")) resources.notice = resources.page == RESOURCE_RUNTIME ? T_proc_runtime_partial :
+        resources.page == RESOURCE_DELETED_FILES ? T_proc_deleted_partial : T_proc_resource_partial;
     else if (!strcmp(state,"limit")) resources.notice = T_proc_resource_limit;
     else if (strcmp(state,"ok")) return false;
     if (resources.page == RESOURCE_THREADS && resources.restore_thread.pid) {
@@ -884,6 +935,7 @@ static bool resource_record(char *line) {
     resources.breakdown = (struct ProcessMemory){0};
     if (!strcmp(line+2,"changed") || !strcmp(line+2,"gone")) {
       resources.count = resources.first = 0;
+      resources.deleted = (struct DeletedSummary){0};
       bool changed = !strcmp(line+2,"changed");
       resources.notice = resources.thread ? (changed ? T_proc_thread_changed : T_proc_thread_gone) :
                                            (changed ? T_proc_signal_changed : T_proc_gone);
@@ -894,6 +946,7 @@ static bool resource_record(char *line) {
   if (resources.page == RESOURCE_LOCATIONS) return !strncmp(line,"L\t",2) && location_record(line);
   if (resources.page == RESOURCE_RUNTIME) return runtime_record(line);
   if (resources.page == RESOURCE_MEMORY) return memory_record(line);
+  if (resources.page == RESOURCE_DELETED_FILES) return deleted_file_record(line);
   bool thread = resources.page == RESOURCE_THREADS;
   if (strncmp(line,thread ? "T\t" : "R\t",2) || resources.count >= RESOURCE_ROWS) return false;
   struct ResourceRow row = {0};
@@ -1092,8 +1145,13 @@ static struct ListView process_rows(int left, int right, int h) {
 }
 static struct ListView resource_rows(int left,int right,int h) {
   int top = resource_tabs(right-left).body;
+  int step = RESOURCE_STEP;
   if (resources.page == RESOURCE_MEMORY) top += MEMORY_HEADER;
-  return list_view((struct ControlRect){left,top,right-left-24,h-top-FOOT},RESOURCE_STEP);
+  if (resources.page == RESOURCE_DELETED_FILES) {
+    top += DELETED_FILE_HEADER;
+    step = DELETED_FILE_STEP;
+  }
+  return list_view((struct ControlRect){left,top,right-left-24,h-top-FOOT},step);
 }
 static void clamp_first(int n, int h) {
   first = (int)scroll_step((size_t)first,scroll_last((size_t)n,(size_t)process_rows(0,0,h).rows),0);
@@ -1253,11 +1311,23 @@ static bool location_key(unsigned key) {
   return true;
 }
 
-const char *process_view_location_text(void) {
+const char *process_view_copy_text(void) {
+  if (!can_inspect(detail_process())) return NULL;
+  if (resources.page == RESOURCE_DELETED_FILES && resources.selected < resources.count) {
+    static char text[RESOURCE_CELL+320];
+    const struct ResourceRow *row = &resources.rows[resources.selected];
+    const struct DeletedFile *file = &row->deleted;
+    char allocated[32] = "—";
+    if (file->has_allocation) snprintf(allocated,sizeof allocated,"%" PRIu64 " B",file->allocated);
+    snprintf(text,sizeof text,
+             "FD %u\n%s\n%s %u:%u · %s %" PRIu64 "\n%s %" PRIu64 " B\n%s %s",
+             row->id,row->title,tr(T_io_device),file->major,file->minor,tr(T_files_info_inode),file->inode,
+             tr(T_files_info_size),file->size,tr(T_files_info_allocated),allocated);
+    return text;
+  }
   if (resources.page != RESOURCE_LOCATIONS || resources.location_focus < 0) return NULL;
   int slot = resources.location_focus/LOC_ACTIONS;
-  return location_enabled(slot*LOC_ACTIONS+LOC_COPY) && can_inspect(detail_process()) ?
-         resources.places[slot].path : NULL;
+  return location_enabled(slot*LOC_ACTIONS+LOC_COPY) ? resources.places[slot].path : NULL;
 }
 
 static void open_thread_resource(size_t index) {
@@ -1269,10 +1339,10 @@ static void open_thread_resource(size_t index) {
   resources.return_offset = offset;
 }
 
-static bool thread_resource_key(unsigned key,int width,int h) {
-  if (!resources.runtime || !resources.count) return false;
+static bool resource_selection_key(unsigned key,int width,int h) {
+  if (!resources.count) return false;
   size_t chosen = resources.selected < resources.count ? resources.selected : resources.first;
-  if (key == KEY_ENTER || key == KEY_KP_ENTER) {
+  if (resources.page == RESOURCE_THREADS && (key == KEY_ENTER || key == KEY_KP_ENTER)) {
     open_thread_resource(chosen);
     return true;
   }
@@ -1296,7 +1366,8 @@ bool process_view_key(unsigned key,bool reverse,int width,int h) {
           open_resources(adjacent_resource(resources.page,key == KEY_LEFT || (key == KEY_TAB && reverse)));
         return true;
       }
-      if (resources.page == RESOURCE_THREADS) return thread_resource_key(key,width,h);
+      if (resources.page == RESOURCE_DELETED_FILES || (resources.page == RESOURCE_THREADS && resources.runtime))
+        return resource_selection_key(key,width,h);
       return resources.page == RESOURCE_LOCATIONS && location_key(key);
     }
     if (!detail_pid && key == KEY_F6) {
@@ -1574,6 +1645,29 @@ static void draw_memory_metric(struct ControlRect row,size_t index) {
   row_label(values,row.y,row.x+row.w-values-8,row.h,value,INK,1,false);
 }
 
+static void draw_deleted_summary(int x,int right,int top) {
+  char allocated[32] = "—", summary[160];
+  if (!resources.deleted.incomplete)
+    monitor_format_bytes(allocated,sizeof allocated,resources.deleted.allocated);
+  snprintf(summary,sizeof summary,tr(T_proc_deleted_summary),resources.deleted.files,allocated);
+  control_card(x,top,right-x,DELETED_FILE_HEADER-8);
+  row_label(x+10,top,right-x-20,DELETED_FILE_HEADER-8,summary,INK,1,false);
+}
+
+static void draw_deleted_file(const struct ResourceRow *entry,struct ControlRect row) {
+  const struct DeletedFile *file = &entry->deleted;
+  char size[32], allocated[32] = "—", metadata[176];
+  monitor_format_bytes(size,sizeof size,file->size);
+  if (file->has_allocation) monitor_format_bytes(allocated,sizeof allocated,file->allocated);
+  int left = row.x+93, width = row.w-103;
+  row_label(left,row.y,width,21,entry->title,INK,1,false);
+  snprintf(metadata,sizeof metadata,"%s %s · %s %s",tr(T_files_info_allocated),allocated,tr(T_files_info_size),size);
+  row_label(left,row.y+21,width,21,metadata,DIM,1,false);
+  snprintf(metadata,sizeof metadata,"%s %u:%u · %s %" PRIu64,tr(T_io_device),file->major,file->minor,
+           tr(T_files_info_inode),file->inode);
+  row_label(left,row.y+42,width,21,metadata,DIM,1,false);
+}
+
 static void draw_resources(int x,int right,int h,const struct Process *p,const struct ScrollBarInput *input) {
   draw_process_title(x,right,p);
   struct ResourceTabs tabs = resource_tabs(right-x);
@@ -1592,6 +1686,8 @@ static void draw_resources(int x,int right,int h,const struct Process *p,const s
   }
   if (resources.page == RESOURCE_MEMORY && resources.count)
     draw_memory_summary(x,right,tabs.body);
+  if (resources.page == RESOURCE_DELETED_FILES && resources.count)
+    draw_deleted_summary(x,right,tabs.body);
   struct ListView list = resource_rows(x,right,h);
   process_view_scroll_to(resources.first,right-x,h);
   for (int i = 0; i < list.rows && resources.first+(size_t)i < resources.count; ++i) {
@@ -1611,7 +1707,8 @@ static void draw_resources(int x,int right,int h,const struct Process *p,const s
     char id[24];
     snprintf(id,sizeof id,"%s %u",thread ? "TID" : "FD",entry->id);
     row_label(x+9,row.y,78,row.h,id,DIM,1,false);
-    if (thread) {
+    if (resources.page == RESOURCE_DELETED_FILES) draw_deleted_file(entry,row);
+    else if (thread) {
       int arrow = entry->stamped ? 23 : 0;
       draw_thread(entry,x+93,row.y,row.w-103-arrow);
       if (arrow) linux_icon(IC_FORWARD,row.x+row.w-21,row.y+14,14,ACCENT,0);
@@ -1622,8 +1719,10 @@ static void draw_resources(int x,int right,int h,const struct Process *p,const s
     } else row_label(x+93,row.y,row.w-103,row.h,entry->title,INK,1,false);
   }
   scroll_bar_draw(process_view_bar(x,right,h),input);
-  if (!resources.count && !resources.notice)
-    label(x,tabs.body+7,tr(busy ? T_monitor_loading : T_monitor_no_reading),DIM,1,right);
+  if (!resources.count && !resources.notice) {
+    unsigned empty = resources.page == RESOURCE_DELETED_FILES ? T_proc_deleted_empty : T_monitor_no_reading;
+    label(x,tabs.body+7,tr(busy ? T_monitor_loading : empty),DIM,1,right);
+  }
   if (resources.notice)
     label(x,h-29,tr(resources.notice),DIM,1,right);
   else if (resources.count) {
@@ -1800,9 +1899,17 @@ void process_view_tap(int x, int y, int left, int right, int h) {
         location_action(i);
         break;
       }
-    } else if (resources.page == RESOURCE_THREADS && resources.runtime) {
+    } else if (resources.page == RESOURCE_DELETED_FILES || (resources.page == RESOURCE_THREADS && resources.runtime)) {
       int row = list_view_hit(resource_rows(left,right,h),x,y);
-      if (row >= 0) open_thread_resource(resources.first+(size_t)row);
+      if (row < 0) return;
+      size_t index = resources.first+(size_t)row;
+      if (index < resources.count) {
+        if (resources.page == RESOURCE_THREADS) open_thread_resource(index);
+        else {
+          resources.selected = index;
+          desktop_invalidate();
+        }
+      }
     } else if (resources.page == RESOURCE_NONE && control_contains(signal_button(left,h),x,y)) open_signal_dialog(true);
     return;
   }

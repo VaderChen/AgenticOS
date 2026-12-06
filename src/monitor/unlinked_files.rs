@@ -70,6 +70,10 @@ fn inspect(dir: impl AsFd, name: &CStr, fd: u32) -> io::Result<Option<Entry>> {
 }
 
 pub fn read_page(pid: &str, cursor: &str) -> Result<Page> {
+    read_page_for(pid, cursor, None)
+}
+
+pub fn read_page_for(pid: &str, cursor: &str, start_ticks: Option<u64>) -> Result<Page> {
     let cursor = match cursor {
         "" | "0" => "0",
         value => value
@@ -83,7 +87,7 @@ pub fn read_page(pid: &str, cursor: &str) -> Result<Page> {
         identity,
         mut offset,
         ..
-    } = ProcessDirectory::open(pid, "fd", cursor)?;
+    } = ProcessDirectory::open_expected(pid, "fd", cursor, start_ticks)?;
     let own_directory = (pid == std::process::id()).then_some(dir.fd()?.as_raw_fd() as u32);
     let mut page = Page {
         pid,

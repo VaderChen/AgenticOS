@@ -12,6 +12,7 @@
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <time.h>
 
@@ -469,13 +470,85 @@ static void verify_memory(int left,int right) {
   finish();
   assert(!resources.notice && resources.breakdown.kib[dirty]+ALLOCATION/2048 < private_dirty);
   key(KEY_TAB);
+  assert(resources.page == RESOURCE_DELETED_FILES);
+  key(KEY_TAB);
   assert(resources.page == RESOURCE_FILES);
   finish();
+  key(KEY_LEFT);
+  assert(resources.page == RESOURCE_DELETED_FILES);
   key(KEY_LEFT);
   assert(resources.page == RESOURCE_MEMORY);
   finish();
   key(KEY_ESCAPE);
   assert(resources.page == RESOURCE_NONE && detail_pid == (unsigned)getpid() && !resources.breakdown.present);
+}
+
+static void verify_deleted_files(const char *fixture,int left,int right) {
+  assert(resources.deleted_files);
+  char allocated_path[PATH_MAX], sparse_path[PATH_MAX];
+  assert(snprintf(allocated_path,sizeof allocated_path,"%s-deleted-XXXXXX",fixture) < (int)sizeof allocated_path);
+  assert(snprintf(sparse_path,sizeof sparse_path,"%s-sparse-XXXXXX",fixture) < (int)sizeof sparse_path);
+  int handles[19];
+  handles[0] = mkstemp(allocated_path);
+  assert(handles[0] >= 0 && write(handles[0],"filled",6) == 6 && !fsync(handles[0]));
+  for (size_t i=1; i<sizeof handles/sizeof *handles; ++i) {
+    handles[i] = fcntl(handles[0],F_DUPFD_CLOEXEC,0);
+    assert(handles[i] >= 0);
+  }
+  int sparse = mkstemp(sparse_path);
+  assert(sparse >= 0 && !ftruncate(sparse,1024*1024));
+  assert(!unlink(allocated_path) && !unlink(sparse_path));
+  struct stat allocated_info,sparse_info;
+  assert(!fstat(handles[0],&allocated_info) && !fstat(sparse,&sparse_info));
+  assert(allocated_info.st_blocks > 0 && sparse_info.st_blocks == 0);
+
+  struct ControlRect tab = resource_button(left,resource_tabs(right-left),RESOURCE_DELETED_FILES);
+  tap(tab.x+18,tab.y+15);
+  assert(resources.page == RESOURCE_DELETED_FILES && process_view_resources_pending());
+  finish();
+  assert(resources.count == 20 && !resources.notice && resources.deleted.files == 2);
+  assert(!resources.deleted.incomplete && resources.deleted.allocated == (uint64_t)allocated_info.st_blocks*512);
+  size_t allocated_rows = 0;
+  for (size_t i=0; i<resources.count; ++i) {
+    const struct ResourceRow *row = &resources.rows[i];
+    const struct DeletedFile *file = &row->deleted;
+    if (row->id == (unsigned)sparse) {
+      assert(strstr(row->title,sparse_path) && file->inode == sparse_info.st_ino &&
+             file->size == (uint64_t)sparse_info.st_size && file->has_allocation && file->allocated == 0);
+    } else {
+      assert(strstr(row->title,allocated_path) && file->inode == allocated_info.st_ino && file->size == 6 &&
+             file->has_allocation && file->allocated == (uint64_t)allocated_info.st_blocks*512);
+      ++allocated_rows;
+    }
+  }
+  assert(allocated_rows == sizeof handles/sizeof *handles);
+  const int h = window_get(WIN_MONITOR)->h-40;
+  struct ListView list = resource_rows(left,right,h);
+  tap(list.area.x+20,list.area.y+14);
+  assert(resources.selected == 0);
+  key(KEY_DOWN);
+  assert(resources.selected == 1);
+  on_key(KEY_LEFT_CTRL,true);
+  key(KEY_COPY);
+  on_key(KEY_LEFT_CTRL,false);
+  char report[CLIPBOARD_CAPACITY];
+  assert(clipboard_paste(report) && strstr(report,tr(T_files_info_allocated)) && strstr(report,allocated_path));
+  key(KEY_END);
+  assert(resources.first > 0);
+  draw(getenv("AOS_PROC_DELETED_SCREENSHOT"));
+
+  for (size_t i=0; i<sizeof handles/sizeof *handles; ++i) assert(!close(handles[i]));
+  key(KEY_F5);
+  finish();
+  assert(resources.count == 1 && resources.rows[0].id == (unsigned)sparse && resources.deleted.files == 1 &&
+         resources.deleted.allocated == 0 && !resources.notice && !process_view_copy_text());
+  assert(!close(sparse));
+  key(KEY_F5);
+  finish();
+  assert(!resources.count && !resources.deleted.files && !resources.notice);
+  key(KEY_ESCAPE);
+  assert(resources.page == RESOURCE_NONE);
+  puts("已刪除檔案逐批載入、重複 FD 去重、稀疏檔案、複製與重新整理均通過。");
 }
 
 int main(int argc,char **argv) {
@@ -531,6 +604,7 @@ int main(int argc,char **argv) {
   verify_process_search(left,right);
   assert(detail_pid == (unsigned)getpid() && detail_process());
   verify_memory(left,right);
+  verify_deleted_files(argv[1],left,right);
   struct ControlRect files = resource_button(left,resource_tabs(right-left),RESOURCE_FILES);
   tap(files.x+18,files.y+15);
   assert(resources.page == RESOURCE_FILES && process_view_resources_pending());

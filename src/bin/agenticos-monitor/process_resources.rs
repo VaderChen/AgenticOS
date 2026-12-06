@@ -1,6 +1,8 @@
 //! 活動監視器的逐頁輸出。每頁沿用 CLI 的讀值和程序身分核對。
 use super::{activity::positive_pid, scheduling};
-use agenticos::monitor::{descriptors, process_limits, process_location, process_memory, sockets, threads};
+use agenticos::monitor::{
+    descriptors, process_limits, process_location, process_memory, sockets, threads, unlinked_files,
+};
 use anyhow::{Context, Result, bail, ensure};
 use rustix::io::Errno;
 use std::{
@@ -26,8 +28,17 @@ fn cell(value: &str) -> String {
 
 enum ResourceList {
     Files,
+    DeletedFiles,
     Sockets,
     Threads { stamped: bool },
+}
+
+fn target_cell(target: &str, truncated: bool) -> String {
+    let mut target = cell(target);
+    if truncated && !target.ends_with('…') {
+        target.push('…');
+    }
+    target
 }
 
 fn scan(pid: &str, start: u64, list: ResourceList, out: &mut impl Write) -> Result<()> {
@@ -41,13 +52,23 @@ fn scan(pid: &str, start: u64, list: ResourceList, out: &mut impl Write) -> Resu
                 let page = descriptors::read_page_for(pid, &cursor, Some(start))?;
                 limited |= page.entries.len() > MAX_ROWS - count;
                 for row in page.entries.iter().take(MAX_ROWS - count) {
-                    let target = cell(&row.target);
-                    let suffix = if row.truncated && !target.ends_with('…') {
-                        "…"
-                    } else {
-                        ""
-                    };
-                    writeln!(out, "R\t{}\t{target}{suffix}\t", row.fd)?;
+                    let target = target_cell(&row.target, row.truncated);
+                    writeln!(out, "R\t{}\t{target}\t", row.fd)?;
+                    count += 1;
+                }
+                page.next_cursor
+            }
+            ResourceList::DeletedFiles => {
+                let page = unlinked_files::read_page_for(pid, &cursor, Some(start))?;
+                partial |= page.vanished_fds > 0 || page.denied_fds > 0;
+                limited |= page.entries.len() > MAX_ROWS - count;
+                for row in page.entries.iter().take(MAX_ROWS - count) {
+                    let target = target_cell(row.target.as_deref().unwrap_or("—"), row.truncated);
+                    write!(out, "D\t{}\t{}\t{}\t{}\t", row.fd, row.device, row.inode, row.size_bytes)?;
+                    if let Some(bytes) = row.allocated_bytes {
+                        write!(out, "{bytes}")?;
+                    }
+                    writeln!(out, "\t{target}")?;
                     count += 1;
                 }
                 page.next_cursor
@@ -295,7 +316,7 @@ fn write_runtime(pid: &str, start: u64, thread: Option<(u32, u64)>, out: &mut im
 pub(super) fn print(args: &[String]) -> Result<()> {
     let [pid, start, mode, flag, rest @ ..] = args else {
         bail!(
-            "用法：agenticos-monitor process-resources PID START_TICKS files|sockets|locations|threads|runtime|memory --ui"
+            "用法：agenticos-monitor process-resources PID START_TICKS files|deleted-files|sockets|locations|threads|runtime|memory --ui"
         );
     };
     ensure!(flag == "--ui", "無效的程序資源查詢參數");
@@ -308,6 +329,7 @@ pub(super) fn print(args: &[String]) -> Result<()> {
     let mut out = io::BufWriter::new(io::stdout().lock());
     let result = match mode.as_str() {
         "files" => scan(pid, start, ResourceList::Files, &mut out),
+        "deleted-files" => scan(pid, start, ResourceList::DeletedFiles, &mut out),
         "sockets" => scan(pid, start, ResourceList::Sockets, &mut out),
         "threads" | "threads-stamped" => scan(pid, start, ResourceList::Threads {
             stamped: mode == "threads-stamped",
@@ -398,6 +420,7 @@ mod tests {
 
         for list in [
             ResourceList::Files,
+            ResourceList::DeletedFiles,
             ResourceList::Sockets,
             ResourceList::Threads { stamped: false },
         ] {
