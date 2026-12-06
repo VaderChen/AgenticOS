@@ -1,6 +1,6 @@
-use super::{hex, label, validate_batch_names, write_batch};
+use super::{hex, label, rename_undo, validate_batch_names, write_batch};
 use rustix::{
-    fs::{self, AtFlags, FileType, Mode, OFlags, RenameFlags, Stat},
+    fs::{self, AtFlags, FileType, RenameFlags, Stat},
     io::Errno,
 };
 use sha2::{Digest, Sha256};
@@ -140,13 +140,8 @@ pub(super) fn run(
         (None, args)
     };
     let (rule, names) = Rule::parse(rules)?;
-    let dir = std::fs::canonicalize(dir)?;
+    let (dir, fd, folder) = rename_undo::open_folder(dir)?;
     validate_batch_names(&dir, names)?;
-    let fd = fs::open(
-        &dir,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-        Mode::empty(),
-    )?;
     let mut plan = Vec::with_capacity(names.len());
     let mut targets = HashMap::new();
     for old in names {
@@ -180,7 +175,6 @@ pub(super) fn run(
     let mut hash = Sha256::new();
     hash.update(dir.as_os_str().as_bytes());
     hash.update([0]);
-    let folder = fs::fstat(&fd)?;
     hash.update(folder.st_dev.to_le_bytes());
     hash.update(folder.st_ino.to_le_bytes());
     for row in &mut plan {
@@ -223,6 +217,7 @@ pub(super) fn run(
             ));
         }
         let mut failures = Vec::new();
+        let mut done = Vec::with_capacity(changes);
         for (index, row) in plan
             .iter()
             .enumerate()
@@ -243,8 +238,17 @@ pub(super) fn run(
             });
             if let Err(error) = result {
                 failures.push((index, io::Error::from(error).kind()));
+            } else {
+                done.push((row.old, row.new.as_deref().unwrap(), expected));
             }
         }
+        rename_undo::remember(
+            &dir,
+            &folder,
+            done.into_iter()
+                .filter_map(|(old, new, expected)| rename_undo::changed(&fd, old, new, expected))
+                .collect(),
+        );
         if ui {
             return write_batch(out, plan.len(), &failures);
         }

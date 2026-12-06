@@ -130,7 +130,8 @@ static const unsigned file_captions[FILE_ACTIONS] = {
   [FILE_INFO]=T_files_info,[FILE_ZIP_PACK]=T_files_zip_pack,[FILE_ZIP_UNPACK]=T_files_zip_unpack,
   [FILE_TRASH]=T_files_send_to_trash,[FILE_SYMLINK]=T_files_create_symlink,
   [FILE_SELECT_ALL]=T_files_select_all,[FILE_DUPLICATE]=T_files_duplicate,[FILE_RENAME]=T_files_rename,
-  [FILE_NEW_FILE]=T_files_new_file,[FILE_TAGS]=T_files_tags,[FILE_RESTORE]=T_files_restore,[FILE_OPEN_WITH]=T_files_open_with,
+  [FILE_NEW_FILE]=T_files_new_file,[FILE_TAGS]=T_files_tags,[FILE_UNDO_RENAME]=T_files_undo_rename,
+  [FILE_RESTORE]=T_files_restore,[FILE_OPEN_WITH]=T_files_open_with,
 };
 static const enum FileAction trash_actions[] = {FILE_RESTORE, FILE_INFO, FILE_SELECT_ALL};
 static enum FileAction context_file_action(int row) {
@@ -2297,6 +2298,10 @@ bool linux_surface_key(unsigned key, bool down) {
   if (target == WIN_FILES && !files_editor() && clipboard_modifiers &&
       (key == KEY_COPY || key == KEY_CUT || key == KEY_PASTE)) {
     if (down) files_transfer(key == KEY_COPY ? FILE_COPY : key == KEY_CUT ? FILE_CUT : FILE_PASTE);
+    return true;
+  }
+  if (target == WIN_FILES && !files_editor() && clipboard_modifiers && !shift && !alt && key == KEY_Z) {
+    if (down) files_transfer(FILE_UNDO_RENAME);
     return true;
   }
   if (clipboard_modifiers && (key == KEY_COPY || key == KEY_PASTE) &&

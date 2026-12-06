@@ -62,7 +62,7 @@ pub(super) fn open_regular(path: &Path, create: bool) -> io::Result<File> {
     Ok(file)
 }
 
-pub(super) fn decode(line: &str) -> Option<PathBuf> {
+pub(super) fn decode_raw(line: &str) -> Option<OsString> {
     if line.len() % 2 != 0 || line.len() / 2 >= PATH_LIMIT {
         return None;
     }
@@ -76,7 +76,11 @@ pub(super) fn decode(line: &str) -> Option<PathBuf> {
             (byte != 0).then_some(byte)
         })
         .collect::<Option<Vec<_>>>()?;
-    let path = PathBuf::from(OsString::from_vec(data));
+    Some(OsString::from_vec(data))
+}
+
+pub(super) fn decode(line: &str) -> Option<PathBuf> {
+    let path = PathBuf::from(decode_raw(line)?);
     path.is_absolute().then_some(path)
 }
 

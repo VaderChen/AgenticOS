@@ -215,6 +215,12 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
         "Find files and folders with a color tag under an absolute Linux directory. Pass color as red, orange, yellow, green, blue, purple, or gray. Uses desktop account permissions, skips hidden items and does not read file contents or traverse links. Returns up to 64 paths and partial-result flags.",
         &["path", "color"],
     ),
+    #[cfg(target_os = "linux")]
+    (
+        "host_rename_undo_status",
+        "Read the latest recorded rename for an absolute Linux directory and count which items can be restored, have changed, or have an occupied original name. Uses the desktop account. It does not rename any file.",
+        &["path"],
+    ),
     (
         "app_package_info",
         "Validate a local .aosapp application package and return its identifier, localized names, revision, category, byte size and SHA-256 as JSON. Supply an absolute path to a regular package file of at most 32 KiB. The inspection is read-only and checks the manifest's structure.",
@@ -691,7 +697,8 @@ fn platform_program(name: &str) -> Option<&str> {
         "resolve_host" => cfg!(target_os = "macos").then_some("dscacheutil"),
         "host_name_search" | "host_text_search" | "desktop_display" | "terminal_directory"
         | "notification_mode" | "screen_idle" | "desktop_timers" | "desktop_windows"
-        | "display_color_filter" | "display_magnifier" | "host_file_tags" | "host_tag_search" => linux.then_some(name),
+        | "display_color_filter" | "display_magnifier" | "host_file_tags" | "host_tag_search"
+        | "host_rename_undo_status" => linux.then_some(name),
         "dns_query" => linux.then_some("dig"),
         "process_threads"
         | "process_namespaces"
@@ -1547,6 +1554,16 @@ pub(super) fn run_with_stop(
                 });
             }
             return serde_json::from_slice(&reply).context("資料夾比較結果格式錯誤");
+        }
+        #[cfg(target_os = "linux")]
+        "host_rename_undo_status" => {
+            let path = Path::new(&args["path"]);
+            ensure!(path.is_absolute(), "請指定主機上的絕對資料夾路徑");
+            let (mut command, _) = crate::desktop_account::command()?;
+            command.args(["--files", "rename-undo-status"]).arg(path).arg("--json");
+            let (status, result) = crate::process::bounded_output(&mut command, &[], stop, 4096, until)?;
+            ensure!(status.success(), "無法讀取這個資料夾的更名復原狀態");
+            return Ok(serde_json::from_slice(&result)?);
         }
         #[cfg(target_os = "linux")]
         "host_file_tags" => {

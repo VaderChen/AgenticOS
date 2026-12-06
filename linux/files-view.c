@@ -39,7 +39,7 @@ enum Request { LIST, TAG_READ, TAG_CHANGE, MOUNT_LOCATION, MOUNT_VOLUME, UNMOUNT
                TRASH_LIST_FOR_EMPTY, TRASH_ITEM, TRASH_EMPTY, RESTORE_ITEM, SEARCH_FILES, INFO_ITEM, INFO_MODE_CHANGE, INFO_USAGE, INFO_CHECKSUM, INFO_COMPARE, ZIP_LIST, ZIP_PACK, ZIP_UNPACK,
                FAVORITES, RECENT_TOUCH, RECENT_CLEAR, SAVED_SEARCH_LIST, SAVED_SEARCH_ADD, SAVED_SEARCH_REMOVE,
                SELECT_NAMES, BATCH_COPY, BATCH_MOVE, BATCH_TRASH, BATCH_RESTORE, BATCH_DROP, BATCH_DUPLICATE, BATCH_SYMLINK,
-               RENAME_PLAN, BATCH_RENAME, HEX_PAGE };
+               RENAME_PLAN, BATCH_RENAME, RENAME_UNDO_STATUS, RENAME_UNDO, HEX_PAGE };
 static bool batch_creates_sibling(enum Request request) {
   return request == BATCH_DUPLICATE || request == BATCH_SYMLINK;
 }
@@ -54,7 +54,7 @@ static bool batch_request(enum Request request) {
 }
 enum View { BROWSER, TEXT, IMAGE, PREVIEW_ITEM, OPEN_WITH, NEW_FOLDER, NEW_FILE, RENAME, LOCATION_FORM, TRASH, SEARCH_FORM, SEARCH_RESULTS, SAVED_SEARCHES, SAVE_SEARCH_FORM,
             PROPERTIES, ZIP_CONTENT, RENAME_FORM, RENAME_RESULTS, HEX_PREVIEW, TAG_EDITOR, TAG_SEARCH };
-enum FileConfirmation { CONFIRM_NONE, CONFIRM_TRASH, CONFIRM_UNMOUNT, CONFIRM_MOUNT };
+enum FileConfirmation { CONFIRM_NONE, CONFIRM_TRASH, CONFIRM_UNMOUNT, CONFIRM_MOUNT, CONFIRM_RENAME_UNDO };
 enum SearchAction { SEARCH_STAY, SEARCH_BACK, SEARCH_EDIT, SEARCH_EDIT_CONTENT, SEARCH_OPEN, SEARCH_OPEN_WITH, SEARCH_PEEK, SEARCH_LOCATE, SEARCH_INFO };
 enum ScrollTarget { SCROLL_NONE, SCROLL_FILES, SCROLL_TREE };
 enum SortColumn { SORT_NAME, SORT_SIZE, SORT_MODIFIED, SORT_COLUMNS };
@@ -185,6 +185,9 @@ struct Files {
   int expected_picks, batch_count, batch_done, batch_failed, rename_skipped;
   unsigned batch_error;
   bool batch_report, batch_selection, refresh_listing, disposed;
+  char undo_rename_id[33];
+  unsigned undo_rename_count;
+  bool undo_rename_report;
   struct ImagePreview image;
   struct HexPreview hex;
   size_t bytes, start, total;
@@ -765,7 +768,7 @@ static void dispose_tab(void) {
     case LIST: case MOUNT_LOCATION: case TRASH_LIST: case TRASH_LIST_FOR_EMPTY: case SEARCH_FILES: case SELECT_NAMES:
     case PREVIEW: case OPEN_ITEM: case OPEN_HANDLERS: case RENAME_PLAN:
     case ADJACENT_PAGE: case FOLDERS: case INFO_ITEM: case INFO_USAGE: case INFO_CHECKSUM: case INFO_COMPARE: case ZIP_LIST:
-    case SAVED_SEARCH_LIST: case HEX_PAGE:
+    case SAVED_SEARCH_LIST: case HEX_PAGE: case RENAME_UNDO_STATUS:
       kill(files->child,SIGTERM);
       break;
     case FAVORITES:
@@ -773,6 +776,7 @@ static void dispose_tab(void) {
       break;
     case TRASH_EMPTY: case INFO_MODE_CHANGE: case MOUNT_VOLUME: case UNMOUNT_VOLUME: case BATCH_SYMLINK: case CREATE_FILE: case PASTE_IMAGE:
     case SAVE_DEFAULT_APP: case RECENT_TOUCH: case RECENT_CLEAR: case SAVED_SEARCH_ADD: case SAVED_SEARCH_REMOVE:
+    case RENAME_UNDO:
       break;
     default:
       workspace.tree_dirty = true;
@@ -781,6 +785,7 @@ static void dispose_tab(void) {
   }
   if (files->child <= 0 || (files->request != FAVORITES && files->request != CREATE_FILE &&
       files->request != RECENT_CLEAR && files->request != PASTE_IMAGE &&
+      files->request != RENAME_UNDO &&
       !batch_request(files->request) && !transfer_request(files->request)))
     end_stream();
   clear_matches();
@@ -1222,6 +1227,11 @@ static unsigned error_message(const char *code) {
   if (files->request == SAVE_DEFAULT_APP && !strcmp(code,"unsupported")) return T_files_open_with_none;
   if (files->request == SAVE_DEFAULT_APP && !strcmp(code,"changed")) return T_files_permissions_stale;
   if (files->request == BATCH_RENAME && !strcmp(code,"changed")) return T_files_rename_stale;
+  if (files->request == RENAME_UNDO_STATUS || files->request == RENAME_UNDO) {
+    if (!strcmp(code,"changed")) return T_files_undo_rename_changed;
+    if (!strcmp(code,"exists")) return T_files_undo_rename_conflict;
+    if (!strcmp(code,"invalid")) return T_files_undo_rename_unavailable;
+  }
   if (files->request == PREVIEW_MATCH && !strcmp(code,"preview_limits")) return T_files_search_match_limit;
   if ((files->request == MOUNT_LOCATION || files->request == MOUNT_VOLUME ||
        files->request == UNMOUNT_VOLUME) && !strcmp(code,"mount_gone"))
@@ -1375,6 +1385,7 @@ static bool finish_batch(char *header, char *body) {
   files->batch_failed = (int)totals[1];
   files->batch_error = first_error;
   files->batch_report = true;
+  files->undo_rename_report = false;
   if (files->request == BATCH_RENAME) {
     files->batch_done -= files->rename_skipped;
     free_rename();
@@ -1669,6 +1680,58 @@ static void tag_response(char *header) {
   notify(0);
 }
 
+static void rename_undo_status(char *header) {
+  if (!strncmp(header,"E\t",2)) { notify(error_message(header+2)); return; }
+  if (strncmp(header,"G\t",2)) { notify(T_files_io); return; }
+  char *fields = header+2, *id = strsep(&fields,"\t");
+  uint64_t counts[3];
+  if (!fields || !file_wire_numbers(fields,counts,3) || counts[0] > SELECTION_LIMIT ||
+      counts[1] > SELECTION_LIMIT-counts[0] || counts[2] > SELECTION_LIMIT-counts[0]-counts[1]) {
+    notify(T_files_io);
+    return;
+  }
+  if (counts[2]) notify(T_files_undo_rename_changed);
+  else if (counts[1]) notify(T_files_undo_rename_conflict);
+  else if (!counts[0]) notify(T_files_undo_rename_empty);
+  else if (strlen(id) != 32 || id[strspn(id,"0123456789abcdef")]) notify(T_files_io);
+  else if (!files->disposed) {
+    strcpy(files->undo_rename_id,id);
+    files->undo_rename_count = (unsigned)counts[0];
+    files->confirmation = CONFIRM_RENAME_UNDO;
+    files->confirm_accept = false;
+    notify(0);
+  }
+}
+
+static void rename_undo_result(char *header) {
+  bool valid = !strncmp(header,"U\t",2);
+  uint64_t completed = 0, remaining = 0;
+  char *error = NULL;
+  unsigned message = T_files_io;
+  if (valid) {
+    char *fields = header+2, *done = strsep(&fields,"\t"), *left = strsep(&fields,"\t");
+    error = fields;
+    valid = done && left && error && *error && !strchr(error,'\t') &&
+            file_wire_numbers(done,&completed,1) && file_wire_numbers(left,&remaining,1) &&
+            completed <= SELECTION_LIMIT && remaining <= SELECTION_LIMIT-completed;
+  } else if (!strncmp(header,"E\t",2)) message = error_message(header+2);
+  if (valid) {
+    files->batch_done = (int)completed;
+    files->batch_failed = (int)remaining;
+    files->batch_error = strcmp(error,"-") ? error_message(error) : 0;
+    files->batch_report = files->undo_rename_report = true;
+  }
+  invalidate_batch_paths(true);
+  tree_changed();
+  if (!files->disposed) {
+    list(files->dir,files->start);
+    if (!valid) {
+      if (files->child > 0) files->list_notice = message;
+      else notify(message);
+    }
+  }
+}
+
 static void response(void) {
   if (decoding_preview() && files->image.pixels) {
     if (!preview_view()) files->search_preview = files->view == SEARCH_RESULTS;
@@ -1682,6 +1745,8 @@ static void response(void) {
     tag_response(header);
     return;
   }
+  if (files->request == RENAME_UNDO_STATUS) { rename_undo_status(header); return; }
+  if (files->request == RENAME_UNDO) { rename_undo_result(header); return; }
   if (files->request == TRASH_EMPTY) {
     uint64_t counts[2];
     if (!strncmp(header,"X\t",2) && file_wire_numbers(header+2,counts,2))
@@ -2361,6 +2426,9 @@ static void poll_tab(void) {
     response();
   } else if (files->request == TRASH_EMPTY) {
     finish_empty_trash(NULL,T_files_io);
+  } else if (files->request == RENAME_UNDO) {
+    char error[] = "E\tio";
+    rename_undo_result(error);
   } else if (batch_request(files->request)) {
     report_batch_failure();
   } else {
@@ -2383,7 +2451,8 @@ void files_poll(void) {
   while (*next) {
     struct Files *tab = *next;
     if (batch_request(tab->request) || transfer_request(tab->request) ||
-        tab->request == CREATE_FILE || tab->request == RECENT_CLEAR || tab->request == PASTE_IMAGE) {
+        tab->request == CREATE_FILE || tab->request == RECENT_CLEAR || tab->request == PASTE_IMAGE ||
+        tab->request == RENAME_UNDO) {
       files = tab;
       poll_tab();
       if (tab->child > 0) next = &tab->closed_next;
@@ -3851,6 +3920,13 @@ static void finish_confirmation(bool accept) {
       for (int i = 0; i < tab_count; ++i)
         if (tabs[i]->confirmation == CONFIRM_TRASH) tabs[i]->confirmation = CONFIRM_NONE;
     }
+  } else if (accept && pending == CONFIRM_RENAME_UNDO && files->child <= 0) {
+    char *directory = strdup(files->dir);
+    if (!directory) notify(T_files_io);
+    else if (start(RENAME_UNDO,"rename-undo",directory,files->undo_rename_id)) {
+      files->batch_source = directory;
+      files->batch_report = false;
+    } else free(directory);
   }
   desktop_invalidate();
 }
@@ -4262,6 +4338,7 @@ void files_folder_action(enum FolderAction action) {
 
 bool files_can_transfer(enum FileAction action) {
   if (!files || files->confirmation || files->view == OPEN_WITH) return false;
+  if (action == FILE_UNDO_RENAME) return files->view == BROWSER && files->child <= 0 && *files->dir;
   if (files->view == IMAGE)
     return action == FILE_COPY && files->child <= 0 && files->preview_path && *files->preview_path;
   if (files->view == HEX_PREVIEW)
@@ -4329,6 +4406,10 @@ void files_clear_transfer(void) {
 
 void files_transfer(enum FileAction action) {
   if (!files_can_transfer(action)) return;
+  if (action == FILE_UNDO_RENAME) {
+    start(RENAME_UNDO_STATUS,"rename-undo-status",files->dir,NULL);
+    return;
+  }
   if (files->view == IMAGE) {
     prepare_transfer(files->preview_path,files->preview_label,false);
     return;
@@ -4829,7 +4910,8 @@ static struct ControlRect confirmation_box(int w,int h) {
 static struct ControlRect confirmation_choice(int w,int h,bool accept) {
   struct ControlRect box = confirmation_box(w,h);
   int action_width = files->confirmation == CONFIRM_UNMOUNT ? label_button_width(tr(T_files_unmount),132) :
-                     files->confirmation == CONFIRM_MOUNT ? label_button_width(tr(T_files_mount),132) : empty_trash_width();
+                     files->confirmation == CONFIRM_MOUNT ? label_button_width(tr(T_files_mount),132) :
+                     files->confirmation == CONFIRM_RENAME_UNDO ? label_button_width(tr(T_files_undo_rename),140) : empty_trash_width();
   int width = accept ? action_width : 106;
   int right = box.x+box.w-16;
   return (struct ControlRect){right-width-(accept ? 0 : action_width+8),box.y+120,width,36};
@@ -6412,7 +6494,8 @@ static void files_draw_body(int w, int h, bool folder_menu) {
     label(listing?content_left(w)+2:18,h-(listing?footer_space(w)-6:64),tr(files->notice),INK,1,w-18);
   } else if (files->batch_report) {
     char report[192];
-    unsigned caption = files->batch_error == T_files_transfer_cancelled ? T_files_batch_stopped : T_files_batch_result;
+    unsigned caption = files->undo_rename_report ? T_files_undo_rename_result :
+                       files->batch_error == T_files_transfer_cancelled ? T_files_batch_stopped : T_files_batch_result;
     snprintf(report,sizeof report,tr(caption),(unsigned)files->batch_done,(unsigned)files->batch_failed);
     int x = content_left(w)+2, y = h-footer_space(w)+6;
     label(x,y,report,INK,1,w-18);
@@ -6451,7 +6534,9 @@ static void files_draw_body(int w, int h, bool folder_menu) {
   if (files->confirmation) {
     bool unmount = files->confirmation == CONFIRM_UNMOUNT;
     bool mount = files->confirmation == CONFIRM_MOUNT;
-    const char *title = tr(mount ? T_files_mount : unmount ? T_files_unmount : T_files_empty_trash);
+    bool undo_rename = files->confirmation == CONFIRM_RENAME_UNDO;
+    const char *title = tr(mount ? T_files_mount : unmount ? T_files_unmount :
+                          undo_rename ? T_files_undo_rename : T_files_empty_trash);
     struct ControlRect box = confirmation_box(w,h);
     struct ControlRect cancel = confirmation_choice(w,h,false), accept = confirmation_choice(w,h,true);
     control_card(box.x,box.y,box.w,box.h);
@@ -6460,11 +6545,17 @@ static void files_draw_body(int w, int h, bool folder_menu) {
       const struct Volume *volume = mount ? find_volume(volumes.items,volumes.count,0,files->selected_path) : NULL;
       row_label(box.x+16,box.y+52,box.w-32,26,volume ? volume->label : files->selected_path,INK,1,false);
       row_label(box.x+16,box.y+78,box.w-32,26,tr(mount ? T_files_mount_prompt : T_files_unmount_prompt),DIM,1,false);
+    } else if (undo_rename) {
+      char detail[180];
+      snprintf(detail,sizeof detail,tr(T_files_undo_rename_prompt),files->undo_rename_count);
+      row_label(box.x+16,box.y+52,box.w-32,26,files->path_label,INK,1,false);
+      row_label(box.x+16,box.y+78,box.w-32,26,detail,DIM,1,false);
     } else {
       wrap(box.x+16,box.y+60,box.x+box.w-16,tr(T_files_trash_warning),box.y+57,box.y+113,DIM);
     }
     control_action(cancel.x,cancel.y,cancel.w,IC_CLOSE,tr(T_cancel_action),!files->confirm_accept);
-    control_action(accept.x,accept.y,accept.w,mount ? IC_ADD : unmount ? IC_EJECT : IC_DELETE,title,files->confirm_accept);
+    control_action(accept.x,accept.y,accept.w,mount ? IC_ADD : unmount ? IC_EJECT :
+                   undo_rename ? IC_RESTORE : IC_DELETE,title,files->confirm_accept);
   }
 }
 

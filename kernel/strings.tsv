@@ -646,6 +646,13 @@ text_clipboard_limit	Select up to 16 KiB to copy or cut.	請選取 16 KiB 以下
 files_edit_unavailable	The text editor could not open the file.	文字編輯器無法開啟檔案。	テキストエディタでファイルを開けませんでした。	텍스트 편집기에서 파일을 열 수 없습니다.
 files_rename	Rename	更名	名前を変更	이름 변경
 files_batch_rename	Rename Items	批次更名	名前を一括変更	일괄 이름 변경
+files_undo_rename	Undo Rename	復原更名	名前の変更を取り消す	이름 변경 실행 취소
+files_undo_rename_prompt	Restore the previous names of %u items?	要將 %u 個項目復原為原本的名稱嗎？	%u 項目を以前の名前に戻しますか？	항목 %u개의 이름을 이전 이름으로 되돌릴까요?
+files_undo_rename_empty	No recorded rename to undo in this folder.	這個資料夾目前沒有可復原的更名紀錄。	このフォルダに取り消せる名前の変更はありません。	이 폴더에는 취소할 수 있는 이름 변경 기록이 없습니다.
+files_undo_rename_unavailable	This file service does not offer rename undo.	目前的檔案服務尚未提供復原更名。	現在のファイルサービスは名前の変更の取り消しに対応していません。	현재 파일 서비스는 이름 변경 실행 취소를 지원하지 않습니다.
+files_undo_rename_conflict	A previous name is already in use.	至少有一個原名已被使用。	以前の名前のいずれかが既に使われています。	이전 이름 중 하나가 이미 사용 중입니다.
+files_undo_rename_changed	The rename record or an item has changed.	更名紀錄或項目已變更。	名前の変更履歴または項目が変更されました。	이름 변경 기록이나 항목이 변경되었습니다.
+files_undo_rename_result	Restored %u · Remaining %u	已復原 %u 項 · 剩餘 %u 項	復元 %u 件 · 残り %u 件	복원 %u개 · 남은 항목 %u개
 files_batch_preview	Preview Names	預覽名稱	名前をプレビュー	이름 미리보기
 files_rename_prefix	Add Prefix	加入前綴	先頭に追加	앞에 추가
 files_rename_suffix	Add Suffix	加入後綴	末尾に追加	뒤에 추가

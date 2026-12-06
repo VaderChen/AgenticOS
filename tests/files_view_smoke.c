@@ -2733,8 +2733,37 @@ static void verify_batch_rename(const char *home) {
   assert(files->view == BROWSER && !files->rename_draft && files->batch_report);
   assert(files->batch_done == reports && !files->batch_failed && access(source,F_OK) != 0);
   assert(path_in(dir,"備份-29.txt",target,sizeof target) && !access(target,F_OK));
+  files_shortcut(KEY_LEFT_CTRL,KEY_Z);
+  finish();
+  assert(files->confirmation == CONFIRM_RENAME_UNDO && files->undo_rename_count == reports);
+  FILE *conflict = fopen(source,"wx");
+  assert(conflict && !fclose(conflict));
+  menu_key(KEY_TAB);
+  menu_key(KEY_ENTER);
+  finish();
+  assert(files->notice == T_files_undo_rename_conflict && !access(target,F_OK));
+  assert(!unlink(source));
+
+  files_shortcut(KEY_LEFT_CTRL,KEY_Z);
+  finish();
+  assert(files->confirmation == CONFIRM_RENAME_UNDO && !files->confirm_accept);
+  menu_key(KEY_ESCAPE);
+  assert(!files->confirmation && !access(target,F_OK));
+  files_shortcut(KEY_LEFT_CTRL,KEY_Z);
+  finish();
+  assert(files->confirmation == CONFIRM_RENAME_UNDO);
+  render(getenv("AOS_FILES_UNDO_RENAME_SCREENSHOT"));
+  struct ControlRect undo = confirmation_choice(w,h,true);
+  files_tap(undo.x+8,undo.y+8,w,h);
+  finish();
+  assert(files->view == BROWSER && files->batch_report && files->undo_rename_report &&
+         files->batch_done == reports && !files->batch_failed);
+  assert(!access(source,F_OK) && access(target,F_OK) != 0);
+  files_shortcut(KEY_LEFT_CTRL,KEY_Z);
+  finish();
+  assert(!files->confirmation && files->notice == T_files_undo_rename_empty);
   assert(path_in(dir,"保留.log",target,sizeof target) && !access(target,F_OK));
-  puts("批次更名的預覽捲動、同名保護、來源替換檢查及副檔名保留驗證通過。");
+  puts("批次更名、Ctrl+Z 確認、衝突後重試、整批復原及重複復原保護通過。");
 }
 
 static void verify_trash_batch_restore(const char *home) {
@@ -3499,6 +3528,10 @@ int main(int argc, char **argv) {
   finish();
   if (getenv("AOS_FILE_TAGS_SMOKE")) {
     verify_tags(home);
+    return 0;
+  }
+  if (getenv("AOS_FILE_UNDO_RENAME_SMOKE")) {
+    verify_batch_rename(home);
     return 0;
   }
   if (getenv("AOS_FILE_MEDIA_CLIPBOARD_SMOKE")) {

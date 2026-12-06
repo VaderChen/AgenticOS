@@ -581,6 +581,10 @@ HTTPS 執行 HEAD 並回報狀態碼。SSH 驗證主機公鑰及登入，SFTP �
 
 終端機可執行 `agenticos --files tags 項目`、`agenticos --files tag-add 項目 blue`、`agenticos --files tag-remove 項目 blue` 和 `agenticos --files search-tag 目錄 blue`。`tags-json` 和 `search-tag-json` 會輸出 JSON。Agent 可透過 `cli.host_file_tags` 查閱單一項目，或透過 `cli.host_tag_search` 依顏色查詢資料夾。查詢沿用桌面帳號權限。
 
+在檔案清單按 Ctrl+Z／Command+Z，或在右鍵選單選「復原更名」，即可預覽並確認復原目前資料夾最近一筆已記錄的單檔或批次更名。只有成功更名的項目會列入。如果更名後的檔案已變更或被替換，或原名已由其他項目占用，復原會在寫入前停止。執行途中遇到新衝突時，已完成的復原保留，剩餘項目可以在排除衝突後重試。紀錄存於桌面帳號，最多保留 16 個資料夾的最近一筆更名，總大小上限為 4 MiB。[Windows 復原捷徑](https://support.microsoft.com/en-us/accessibility/windows/keyboard-shortcuts-in-windows)
+
+終端機可用 `agenticos --files rename-undo-status 目錄 --json` 查閱紀錄識別碼及可復原、原名被占用和已變更的數量，再執行 `agenticos --files rename-undo 目錄 紀錄識別碼`。Agent 可用 `cli.host_rename_undo_status` 查閱同一份狀態。紀錄只涵蓋 AgenticOS 檔案操作所做且成功保存紀錄的更名。
+
 使用滑鼠或方向鍵選擇，按 Enter 執行，按 Esc 關閉。畫面較矮時可用滾輪、拖曳選單捲軸，或讓方向鍵帶動選單捲動。
 
 選取一般檔案或資料夾後，可用右鍵選單的「壓縮成 ZIP」或底部的 ZIP 按鈕建立壓縮檔。同一資料夾中的多選項目會合併為一份 `Archive.zip`，包含跨列表頁面選取的項目。選取單一項目時沿用來源名稱。有同名項目時會加上流水號。壓縮期間可查看已完成項目數與已讀取的資料量，並在公開結果前取消。終端機執行 `agenticos --files zip 路徑 [路徑…]` 可使用相同的打包規則，並輸出新 ZIP 的路徑。[macOS 壓縮與解壓縮](https://support.apple.com/guide/mac-help/zip-and-unzip-files-and-folders-on-mac-mchlp2528/mac)

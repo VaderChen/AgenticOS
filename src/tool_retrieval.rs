@@ -153,6 +153,9 @@ fn aliases(name: &str) -> &'static str {
         "host_tag_search" => {
             "依標籤搜尋 依顏色找檔案 找紅色標籤的檔案 搜尋彩色標籤 find files by color tag タグでファイルを検索 색상 태그 파일 검색"
         }
+        "host_rename_undo_status" => {
+            "查更名復原狀態 批次更名復原 撤銷重新命名 查詢原檔名是否被占用 undo rename status restore original filenames 名前の変更を取り消せるか 이름 변경 취소 상태"
+        }
         "host_directory_compare" => {
             "資料夾差異 比較資料夾 比較目錄 比對兩個資料夾 目錄比較 遞迴比較 compare directories folders recursive diff diff -qr フォルダー比較 폴더 비교"
         }
@@ -633,6 +636,16 @@ mod tests {
             ("파일 태그 조회", "host_file_tags"),
         ] {
             assert_eq!(search(&catalog, query, 1, |_| true)[0].name, expected, "{query}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn undo_rename_queries_discover_the_read_only_status_tool() {
+        let mut available = super::super::cli::Availability::default();
+        for query in ["查更名復原狀態", "undo rename status", "名前の変更を取り消せるか", "이름 변경 취소 상태"] {
+            let found = search(super::super::cli::tools(), query, 1, |tool| available.includes(tool));
+            assert_eq!(found.first().map(|tool| tool.name()), Some("host_rename_undo_status"), "{query}");
         }
     }
 

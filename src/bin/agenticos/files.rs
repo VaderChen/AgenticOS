@@ -19,6 +19,8 @@ mod picker;
 pub(super) mod recents;
 #[path = "files/rename_batch.rs"]
 mod rename_batch;
+#[path = "files/rename_undo.rs"]
+mod rename_undo;
 #[path = "files/saved_searches.rs"]
 mod saved_searches;
 #[path = "files/search.rs"]
@@ -787,7 +789,7 @@ fn open_ui_file(
     preview(path, out, true, fit)
 }
 
-fn rename(path: &Path, name: &OsStr) -> io::Result<()> {
+fn rename(path: &Path, name: &OsStr) -> io::Result<Option<(PathBuf, rustix::fs::Stat, rename_undo::Entry)>> {
     let mut parts = Path::new(name).components();
     if parts.next() != Some(Component::Normal(name))
         || parts.next().is_some()
@@ -796,11 +798,21 @@ fn rename(path: &Path, name: &OsStr) -> io::Result<()> {
         return Err(ErrorKind::InvalidInput.into());
     }
     if path.file_name() == Some(name) {
-        return fs::symlink_metadata(path).map(|_| ());
+        return fs::symlink_metadata(path).map(|_| None);
     }
+    let before = path.file_name().unwrap();
+    let parent = path.parent().filter(|part| !part.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let folder = rename_undo::open_folder(parent).ok().and_then(|(dir, fd, folder)| {
+        let stat = rustix::fs::statat(&fd, before, rustix::fs::AtFlags::SYMLINK_NOFOLLOW).ok()?;
+        Some((dir, fd, folder, stat))
+    });
     // 由核心在同一個操作檢查名稱衝突，避免更名覆蓋同時新建的檔案。
     let destination: PathBuf = path.with_file_name(name);
-    renameat_with(CWD, path, CWD, &destination, RenameFlags::NOREPLACE).map_err(io::Error::from)
+    renameat_with(CWD, path, CWD, &destination, RenameFlags::NOREPLACE)?;
+    Ok(folder.and_then(|(dir, fd, folder, stat)| {
+        let entry = rename_undo::changed(&fd, before, name, &stat)?;
+        Some((dir, folder, entry))
+    }))
 }
 
 fn list_trash(start: usize, out: &mut impl Write, ui: bool) -> io::Result<()> {
@@ -1015,6 +1027,11 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
         [cmd, dir, rules @ ..] if cmd == "rename-preview" || cmd == "rename-apply" => {
             rename_batch::run(Path::new(dir), rules, cmd == "rename-apply", out, ui)
         }
+        [cmd, dir] if cmd == "rename-undo-status" => rename_undo::status(Path::new(dir), ui, false, out),
+        [cmd, dir, flag] if !ui && cmd == "rename-undo-status" && flag == "--json" => {
+            rename_undo::status(Path::new(dir), false, true, out)
+        }
+        [cmd, dir, id] if cmd == "rename-undo" => rename_undo::undo(Path::new(dir), id, ui, out),
         [cmd] if cmd == "favorites" => favorites::run(None, out, ui),
         [cmd, path] if cmd == "favorite-add" => {
             favorites::run(Some(favorites::Change::Add(Path::new(path))), out, ui)
@@ -1224,7 +1241,9 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
             Ok(())
         }
         [cmd, path, name] if cmd == "rename" => {
-            rename(Path::new(path), name)?;
+            if let Some((directory, folder, entry)) = rename(Path::new(path), name)? {
+                rename_undo::remember(&directory, &folder, vec![entry]);
+            }
             if ui {
                 writeln!(out, "D")?;
             }
@@ -1441,6 +1460,7 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
     let mut out = io::BufWriter::new(io::stdout().lock());
     if args.is_empty() || (args.len() == 1 && (args[0] == "--help" || args[0] == "-h")) {
         writeln!(out, "{HELP}")?;
+        writeln!(out, "\nAgenticOS 復原更名\n  agenticos --files rename-undo-status 目錄 [--json]\n  agenticos --files rename-undo 目錄 紀錄識別碼")?;
         writeln!(out, "\nAgenticOS 十六進位檢視\n  agenticos --files hex 檔案 [偏移量 [位元組數]]\n  偏移量可用十進位或 0x 開頭的十六進位。預設讀取 256 位元組，上限 4096。")?;
         writeln!(out, "\nAgenticOS ZIP 壓縮\n  agenticos --files zip 路徑 [路徑…]\n  將同一資料夾中的項目打包，輸出新 ZIP 的路徑。")?;
         writeln!(out, "\nAgenticOS 資料夾比較\n  diff -qr -- 目錄一 目錄二\n  agenticos --files compare-tree-json 目錄一 目錄二 [結果筆數]")?;
