@@ -41,6 +41,7 @@
 #include "files-view.h"
 #include "tool-log.h"
 #include "quick-launch.h"
+#include "character-view.h"
 #include "notification-view.h"
 #include "browser/client.h"
 #include "surface.h"
@@ -66,6 +67,7 @@ static bool show_desktop_key_held;
 static bool launch_shortcut_held;
 static bool chat_search_shortcut_held;
 static bool clipboard_shortcut_held;
+static bool characters_shortcut_held;
 static unsigned panel_activation_key;
 void input_paste_line(const char *text, void (*put)(char)) {
   for (const unsigned char *p = (const unsigned char *)text; *p && *p != '\r' && *p != '\n'; ++p)
@@ -484,7 +486,10 @@ static void join_wifi(void) {
 }
 static void keyboard_accept(void) {
   enum WinId focus = window_focus();
-  if (focus == WIN_QUICK_LAUNCH || focus == WIN_CLIPBOARD_HISTORY) {
+  if (focus == WIN_CHARACTERS) {
+    const struct Window *w = window_get(focus);
+    character_view_key(KEY_ENTER,true,false,w->w-4,keyboard_content_height(focus,w->h-40));
+  } else if (focus == WIN_QUICK_LAUNCH || focus == WIN_CLIPBOARD_HISTORY) {
     if (!desktop_commit_input()) {
       const struct Window *w = window_get(focus);
       int h = keyboard_content_height(focus,w->h-40);
@@ -581,6 +586,11 @@ void linux_open_conversation_search(void) {
   quick_launch_open_conversations();
 }
 void linux_open_panel(enum WinId id) {
+  if (id == WIN_CHARACTERS) {
+    prepare_search_panel();
+    character_view_open();
+    return;
+  }
   if (id == WIN_QUICK_LAUNCH || id == WIN_CLIPBOARD_HISTORY) {
     prepare_search_panel();
     if (id == WIN_QUICK_LAUNCH) quick_launch_open();
@@ -856,6 +866,7 @@ static void window_content(enum WinId id, int w, int h) {
   if (id == WIN_TOOL_LOG) { tool_log_draw(w,h); return; }
   if (id == WIN_QUICK_LAUNCH) { quick_launch_draw(w,keyboard_content_height(id,h)); return; }
   if (id == WIN_CLIPBOARD_HISTORY) { clipboard_view_draw(w,keyboard_content_height(id,h)); return; }
+  if (id == WIN_CHARACTERS) { character_view_draw(w,keyboard_content_height(id,h)); return; }
   if (id == WIN_THREAD_OPTIONS) { thread_options_draw(w,h); return; }
   if (id == WIN_NOTIFICATIONS) { notification_view_draw(w,h); return; }
   if (id == WIN_POWER_ACTIONS) { power_panel_draw(w); return; }
@@ -1010,6 +1021,10 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
   if (id == WIN_CLIPBOARD_HISTORY) {
     clipboard_view_tap(x,y,w,keyboard_content_height(id,h));
     if (!window_get(id)->open) keyboard_hide();
+    return;
+  }
+  if (id == WIN_CHARACTERS) {
+    character_view_tap(x,y,w,keyboard_content_height(id,h));
     return;
   }
   if (id == WIN_POWER_ACTIONS) { power_panel_tap(x,y,w); return; }
@@ -1215,6 +1230,7 @@ static bool editable(enum WinId id) {
 }
 static const char *copy_value(enum WinId id) {
   switch (id) {
+  case WIN_CHARACTERS: return character_view_copy_text();
   case WIN_VAULT: return vault_view_copy_text();
   case WIN_PROVIDER: return provider_copy_text();
   case WIN_INSTALL: return install_view_copy_text();
@@ -1279,6 +1295,10 @@ static bool context_field(enum WinId id, int x, int y, int w, int h) {
   switch (id) {
   case WIN_QUICK_LAUNCH: return quick_launch_input_hit(x,y,w);
   case WIN_CLIPBOARD_HISTORY: return clipboard_view_input_hit(x,y,w);
+  case WIN_CHARACTERS:
+    if (!character_view_input_hit(x,y,w)) return false;
+    character_view_tap(x,y,w,h);
+    return true;
   case WIN_REPLY_QUESTION: return reply_question_input_hit(x,y,w,keyboard_content_height(id,h));
   case WIN_THREAD_OPTIONS: return thread_options_field_hit(x,y,w);
   case WIN_FILES: return files_focus_input(x,y,w);
@@ -1823,6 +1843,9 @@ bool linux_window_motion(int x, int y, bool down, int w, int h) {
   const struct Window *clips = window_get(WIN_CLIPBOARD_HISTORY);
   if (clipboard_view_motion(y-clips->y-36,down && focus == WIN_CLIPBOARD_HISTORY,clips->w-4,
                             keyboard_content_height(WIN_CLIPBOARD_HISTORY,clips->h-40))) return true;
+  const struct Window *characters = window_get(WIN_CHARACTERS);
+  if (character_view_motion(y-characters->y-36,down && focus == WIN_CHARACTERS,characters->w-4,
+                            keyboard_content_height(WIN_CHARACTERS,characters->h-40))) return true;
   const struct Window *plans = window_get(WIN_PLANS);
   if (plan_evidence_motion(y-plans->y-36,down && focus == WIN_PLANS,plans->w-4,
                            plan_visible_height(plans->h-40))) return true;
@@ -1873,7 +1896,8 @@ void linux_window_scroll_hover(int x, int y) {
   }
   if (id != WIN_FILES && id != WIN_FILE_PICKER && id != WIN_MEDIA && id != WIN_HARDWARE && id != WIN_MONITOR && id != WIN_TEXT_EDITOR &&
       id != WIN_TOOL_LOG && id != WIN_PLANS && id != WIN_REPLY_QUESTION && id != WIN_APPS && id != WIN_TERMINAL &&
-      id != WIN_QUICK_LAUNCH && id != WIN_NOTIFICATIONS && id != WIN_CLIPBOARD_HISTORY && id != WIN_TIME) return;
+      id != WIN_QUICK_LAUNCH && id != WIN_NOTIFICATIONS && id != WIN_CLIPBOARD_HISTORY &&
+      id != WIN_CHARACTERS && id != WIN_TIME) return;
   const struct Window *p = window_get(id);
   x -= p->x+2;
   y -= p->y+36;
@@ -1885,6 +1909,7 @@ void linux_window_scroll_hover(int x, int y) {
   else if (id == WIN_TOOL_LOG) tool_log_hover(x,y,p->w-4,p->h-40);
   else if (id == WIN_QUICK_LAUNCH) quick_launch_hover(x,y,p->w-4,keyboard_content_height(id,p->h-40));
   else if (id == WIN_CLIPBOARD_HISTORY) clipboard_view_hover(x,y,p->w-4,keyboard_content_height(id,p->h-40));
+  else if (id == WIN_CHARACTERS) character_view_hover(x,y,p->w-4,keyboard_content_height(id,p->h-40));
   else if (id == WIN_NOTIFICATIONS) notification_view_hover(x,y,p->w-4,p->h-40);
   else if (id == WIN_TIME) clock_timer_hover(x,y,p->w-4,p->h-40);
   else if (id == WIN_PLANS) plan_evidence_hover(x,y,p->w-4,plan_visible_height(p->h-40));
@@ -1941,7 +1966,7 @@ void linux_window_scroll(int x, int y, int lines) {
     if (inside(x,y,p->x,p->y,p->w,p->h)) clock_timer_scroll(lines,p->h-40);
   } else if (id == WIN_FILES || id == WIN_FILE_PICKER || id == WIN_MEDIA || id == WIN_HARDWARE || id == WIN_MONITOR ||
              id == WIN_TOOL_LOG || id == WIN_PLANS || id == WIN_REPLY_QUESTION || id == WIN_APPS || id == WIN_QUICK_LAUNCH ||
-             id == WIN_NOTIFICATIONS || id == WIN_CLIPBOARD_HISTORY) {
+             id == WIN_NOTIFICATIONS || id == WIN_CLIPBOARD_HISTORY || id == WIN_CHARACTERS) {
     const struct Window *p = window_get(id);
     x -= p->x+2;
     y -= p->y+36;
@@ -1963,6 +1988,10 @@ void linux_window_scroll(int x, int y, int lines) {
         if (id == WIN_QUICK_LAUNCH) quick_launch_scroll(lines,h);
         else clipboard_view_scroll(lines,h);
       }
+    }
+    else if (id == WIN_CHARACTERS) {
+      int h = keyboard_content_height(id,p->h-40);
+      if (inside(x,y,0,0,p->w-4,h)) character_view_scroll(lines,p->w-4,h);
     }
     else if (id == WIN_NOTIFICATIONS) {
       if (inside(x,y,0,0,p->w-4,p->h-40)) notification_view_scroll(lines,p->h-40);
@@ -2052,6 +2081,7 @@ void linux_reset_input_modifiers(void) {
   launch_shortcut_held = false;
   chat_search_shortcut_held = false;
   clipboard_shortcut_held = false;
+  characters_shortcut_held = false;
   panel_activation_key = 0;
   desktop_reset_input_keys();
   screenshot_cancel();
@@ -2072,6 +2102,7 @@ void keyboard_reset(void) {
   notification_banner_clear();
   if (window_get(WIN_QUICK_LAUNCH)->open) window_close(WIN_QUICK_LAUNCH);
   if (window_get(WIN_CLIPBOARD_HISTORY)->open) window_close(WIN_CLIPBOARD_HISTORY);
+  if (window_get(WIN_CHARACTERS)->open) window_close(WIN_CHARACTERS);
   if (window_get(WIN_THREAD_OPTIONS)->open) window_close(WIN_THREAD_OPTIONS);
   tool_log_hide_result();
   files_clear_transfer();
@@ -2141,6 +2172,7 @@ void linux_surface_draw(int w, int h) {
     else if (focus == WIN_QUICK_LAUNCH) caption = window_title(WIN_QUICK_LAUNCH);
     else if (focus == WIN_THREAD_OPTIONS) caption = tr(T_thread_title);
     else if (focus == WIN_CLIPBOARD_HISTORY) caption = tr(T_clipboard_history_search);
+    else if (focus == WIN_CHARACTERS) caption = tr(T_characters_search);
     else if (focus == WIN_REPLY_QUESTION) caption = tr(T_plan_question_custom);
     else if (focus == WIN_VIDEO && video_view_editor()) caption = video_view_editor();
     else if (focus == WIN_MEDIA && media_view_editor()) caption = tr(T_media_open_stream);
@@ -2205,7 +2237,8 @@ bool linux_surface_tap(int x, int y, int w, int h) {
   enum WinId focused = window_focus();
   bool log_editing = window_focus() == WIN_TOOL_LOG && tool_log_editor();
   if (windows_press(x, y, window_hit)) {
-    if ((focused == WIN_QUICK_LAUNCH || focused == WIN_CLIPBOARD_HISTORY || focused == WIN_THREAD_OPTIONS) &&
+    if ((focused == WIN_QUICK_LAUNCH || focused == WIN_CLIPBOARD_HISTORY ||
+         focused == WIN_CHARACTERS || focused == WIN_THREAD_OPTIONS) &&
         focused != window_focus())
       keyboard_hide();
     if (log_editing && window_focus() != WIN_TOOL_LOG) {
@@ -2279,6 +2312,16 @@ bool linux_surface_key(unsigned key, bool down) {
       else linux_open_panel(WIN_NOTIFICATIONS);
     }
     notification_shortcut_held = down;
+    return true;
+  }
+  if (key == KEY_SPACE && (characters_shortcut_held || (ctrl && command && !shift && !alt))) {
+    if (down && !characters_shortcut_held) {
+      if (window_focus() == WIN_CHARACTERS) {
+        window_close(WIN_CHARACTERS);
+        keyboard_hide();
+      } else linux_open_panel(WIN_CHARACTERS);
+    }
+    characters_shortcut_held = down;
     return true;
   }
   if (key == KEY_SPACE && (launch_shortcut_held || ((alt != command) && !ctrl && !shift))) {
@@ -2520,6 +2563,17 @@ bool linux_surface_key(unsigned key, bool down) {
     int h = keyboard_content_height(target,p->h-40);
     bool handled = target == WIN_QUICK_LAUNCH ? quick_launch_key(key,down,shift,h)
                                             : clipboard_view_key(key,down,shift,h);
+    if (!p->open) {
+      keyboard_hide();
+      if (down) panel_activation_key = key;
+    }
+    return handled;
+  }
+  if (target == WIN_CHARACTERS) {
+    if (mod) return false;
+    if (ctrl || command || alt) return true;
+    const struct Window *p = window_get(target);
+    bool handled = character_view_key(key,down,shift,p->w-4,keyboard_content_height(target,p->h-40));
     if (!p->open) {
       keyboard_hide();
       if (down) panel_activation_key = key;
@@ -2815,6 +2869,7 @@ void linux_status_poll(void) {
   tool_log_tick(t);
   quick_launch_tick(t);
   clipboard_view_tick(t);
+  character_view_tick(t);
   notification_view_tick(t);
   if (conversation_context.deadline && t >= conversation_context.deadline) {
     conversation_context.deadline = 0;

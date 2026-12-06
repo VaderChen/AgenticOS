@@ -33,6 +33,7 @@
 #include "../linux/tool-log.h"
 #include "../linux/quick-launch.h"
 #include "../linux/clipboard-view.h"
+#include "../linux/character-view.h"
 #include "../linux/notification-view.h"
 #include "../linux/shell-menu.h"
 #include "../linux/graphics/damage.h"
@@ -1399,6 +1400,7 @@ unsigned desktop_animation_wait(uint64_t now, unsigned idle_ms) {
     idle_ms = activity_wait(now, idle_ms);
     idle_ms = input_caret_wait(now, idle_ms);
     idle_ms = screenshot_wait(now, idle_ms);
+    idle_ms = character_view_wait(now, idle_ms);
     idle_ms = screen_idle_wait(now, idle_ms);
     if (!orb_at || !home_animating()) return idle_ms;
     if (now>=orb_at) return 0;
@@ -1595,6 +1597,7 @@ static char *editor(void) {
     if (window_focus()==WIN_THREAD_OPTIONS && thread_options_editor()) return thread_options_editor();
     if (window_focus()==WIN_QUICK_LAUNCH) return quick_launch_editor();
     if (window_focus()==WIN_CLIPBOARD_HISTORY && clipboard_view_editor()) return clipboard_view_editor();
+    if (window_focus()==WIN_CHARACTERS) return character_view_query();
     if (window_focus()==WIN_FILES && files_editor()) return files_editor();
     if (window_focus()==WIN_VIDEO && video_view_editor()) return video_view_editor();
     if (window_focus()==WIN_MEDIA && media_view_editor()) return media_view_editor();
@@ -2605,6 +2608,7 @@ char *desktop_clipboard_editor(void) {
     if (target == WIN_THREAD_OPTIONS) return thread_options_editor();
     if (target == WIN_QUICK_LAUNCH) return quick_launch_editor();
     if (target == WIN_CLIPBOARD_HISTORY) return clipboard_view_editor();
+    if (target == WIN_CHARACTERS) return character_view_editor();
     if (target == WIN_FILES) return files_editor();
     if (target == WIN_VIDEO) return video_view_editor();
     if (target == WIN_MEDIA) return media_view_editor();
@@ -2627,7 +2631,8 @@ void desktop_clipboard_paste(const char *text) {
     composing[0] = 0;
     clipboard_append(out, DRAFT, text);
     if (window_focus() == WIN_QUICK_LAUNCH || window_focus() == WIN_TOOL_LOG ||
-        window_focus() == WIN_CLIPBOARD_HISTORY || window_focus() == WIN_THREAD_OPTIONS)
+        window_focus() == WIN_CLIPBOARD_HISTORY || window_focus() == WIN_THREAD_OPTIONS ||
+        window_focus() == WIN_CHARACTERS)
         for (char *p = out; *p; ++p) if (*p == '\n' || *p == '\t') *p = ' ';
     draft_focused = true;
     dirty = true;
@@ -3234,6 +3239,7 @@ void on_key(unsigned scan, bool down) {
                  (window_focus() == WIN_THREAD_OPTIONS && thread_options_editor()) ||
                  window_focus() == WIN_QUICK_LAUNCH ||
                  window_focus() == WIN_CLIPBOARD_HISTORY ||
+                 window_focus() == WIN_CHARACTERS ||
                  (window_focus() == WIN_PLANS && plan_question_open()) ||
                  (window_focus() == WIN_REPLY_QUESTION && reply_question_editor()) ||
                  (window_focus() == WIN_VIDEO && video_view_editor()) ||
@@ -3243,7 +3249,8 @@ void on_key(unsigned scan, bool down) {
                  (window_focus() == WIN_WIFI && linux_network_name_editor()) ||
                  (window_focus() == WIN_TOOL_LOG && tool_log_editor()) ||
                  (window_focus() == WIN_TERMINAL && terminal_find_editor());
-    if (window_focus() == WIN_QUICK_LAUNCH || window_focus() == WIN_CLIPBOARD_HISTORY) mode_menu = false;
+    if (window_focus() == WIN_QUICK_LAUNCH || window_focus() == WIN_CLIPBOARD_HISTORY ||
+        window_focus() == WIN_CHARACTERS) mode_menu = false;
 #endif
     debug("input:key");
     dirty = true;
@@ -3624,7 +3631,8 @@ void on_frame(char type, const char *text) {
         break;
     case 'V':
 #ifdef AGENTICOS_LINUX
-        if (window_focus() == WIN_QUICK_LAUNCH || window_focus() == WIN_CLIPBOARD_HISTORY) {
+        if (window_focus() == WIN_QUICK_LAUNCH || window_focus() == WIN_CLIPBOARD_HISTORY ||
+            window_focus() == WIN_CHARACTERS) {
             append(draft, DRAFT, text);
             break;
         }

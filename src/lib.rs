@@ -4,6 +4,7 @@ pub mod apps;
 mod document_editor;
 mod workbench_apps;
 pub mod auth;
+pub mod characters;
 mod claude;
 #[cfg(target_os = "linux")]
 mod desktop_account;

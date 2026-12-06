@@ -1,6 +1,7 @@
 #include "windows.h"
 #include "quick-launch.h"
 #include "clipboard-view.h"
+#include "character-view.h"
 #include "notification-view.h"
 #include "video-view.h"
 #include "media-view.h"
@@ -40,6 +41,7 @@ static const char *const window_keys[WIN_COUNT] = {
   [WIN_MEDIA]="media", [WIN_MONITOR]="monitor", [WIN_PLANS]="plans",
   [WIN_TERMINAL]="terminal", [WIN_TEXT_EDITOR]="text-editor", [WIN_TIME]="clock",
   [WIN_TOOL_LOG]="tool-log", [WIN_USAGE]="usage", [WIN_VIDEO]="video",
+  [WIN_CHARACTERS]="characters",
 };
 static const char *const placement_keys[WINDOW_PLACEMENTS] = {
   [WINDOW_FLOATING]="floating", [WINDOW_LEFT]="left", [WINDOW_RIGHT]="right",
@@ -120,6 +122,7 @@ const char *window_title(enum WinId id) {
   case WIN_THREAD_OPTIONS: return tr(T_thread_options);
   case WIN_NOTIFICATIONS: return tr(T_notifications);
   case WIN_CLIPBOARD_HISTORY: return tr(T_clipboard_history);
+  case WIN_CHARACTERS: return tr(T_characters_title);
   case WIN_FILE_PICKER: return file_picker_title();
   case WIN_APP_REVIEW: return tr(T_app_review_title);
   case WIN_TEXT_EDITOR: return tr(T_text_title);
@@ -566,6 +569,7 @@ void window_open(enum WinId id) {
     if (id == WIN_QUICK_LAUNCH) { p->w = sw > 616 ? 592 : sw - 24; p->h = sh > 450 ? 426 : sh - 24; }
     if (id == WIN_NOTIFICATIONS) { p->w = sw > 454 ? 430 : sw - 24; p->h = sh > 466 ? 442 : sh - 24; }
     if (id == WIN_CLIPBOARD_HISTORY) { p->w = sw > 524 ? 500 : sw - 24; p->h = sh > 444 ? 420 : sh - 24; }
+    if (id == WIN_CHARACTERS) { p->w = sw > 634 ? 610 : sw - 24; p->h = sh > 424 ? 400 : sh - 24; }
     if (id == WIN_THREAD_OPTIONS) { p->w = sw > 464 ? 440 : sw-24; p->h = 258; }
     if (id == WIN_FILE_PICKER) { p->w = sw > 684 ? 660 : sw-24; p->h = sh > 474 ? 450 : sh-24; }
     if (id == WIN_APP_REVIEW) { p->w = sw > 696 ? 672 : sw-24; p->h = 346; }
@@ -582,6 +586,7 @@ void window_open(enum WinId id) {
     case WIN_QUICK_LAUNCH: min_w = 430; min_h = 300; break;
     case WIN_NOTIFICATIONS: min_w = 325; min_h = 225; break;
     case WIN_CLIPBOARD_HISTORY: min_w = 398; min_h = 275; break;
+    case WIN_CHARACTERS: min_w = 484; min_h = 276; break;
     case WIN_FILE_PICKER: min_w = 496; min_h = 340; break;
     case WIN_APP_REVIEW: min_w = 584; min_h = 342; break;
     case WIN_TEXT_EDITOR: min_w = 423; min_h = 296; break;
@@ -607,6 +612,7 @@ void window_open(enum WinId id) {
     }
     if (id == WIN_QUICK_LAUNCH) { p->x = (sw-p->w)/2; p->y = 12; }
     if (id == WIN_CLIPBOARD_HISTORY) { p->x = (sw-p->w)/2; p->y = 40; }
+    if (id == WIN_CHARACTERS) { p->x = (sw-p->w)/2; p->y = 28; }
     if (id == WIN_THREAD_OPTIONS) { p->x = (sw-p->w)/2; p->y = 40; }
     if (id == WIN_NOTIFICATIONS) p->x = sw-p->w-12;
     p->x = bound(p->x,workspace.x,workspace.x+workspace.w-p->w);
@@ -628,7 +634,8 @@ void window_close(enum WinId id) {
   if (id == WIN_TEXT_EDITOR && !text_editor_close()) return;
   file_picker_window_closed(id);
   if (id == drag || id == adjust.window || windows_splitting()) windows_cancel_move();
-  if ((id == WIN_QUICK_LAUNCH || id == WIN_CLIPBOARD_HISTORY || id == WIN_THREAD_OPTIONS) && window_focus() == id)
+  if ((id == WIN_QUICK_LAUNCH || id == WIN_CLIPBOARD_HISTORY || id == WIN_THREAD_OPTIONS ||
+       id == WIN_CHARACTERS) && window_focus() == id)
     desktop_discard_input();
   if (id == WIN_FILES) {
     if (window_focus() == id && files_editor()) desktop_discard_input();
@@ -662,6 +669,7 @@ void window_close(enum WinId id) {
   if (id == WIN_TOOL_LOG) tool_log_clear();
   if (id == WIN_QUICK_LAUNCH) quick_launch_close();
   if (id == WIN_CLIPBOARD_HISTORY) clipboard_view_close();
+  if (id == WIN_CHARACTERS) character_view_close();
   if (id == WIN_THREAD_OPTIONS) thread_options_close();
   if (id == WIN_NOTIFICATIONS) notification_view_close();
   if (id == WIN_BLUETOOTH) bluetooth_close();
@@ -1151,7 +1159,7 @@ void windows_title_action(enum WinId id, enum WindowAction action) {
       desktop_invalidate();
     break;
   case WINDOW_ACTION_MINIMIZE:
-    if (id == WIN_QUICK_LAUNCH || id == WIN_CLIPBOARD_HISTORY) desktop_discard_input();
+    if (id == WIN_QUICK_LAUNCH || id == WIN_CLIPBOARD_HISTORY || id == WIN_CHARACTERS) desktop_discard_input();
     p->minimized = true;
     layers_dirty = true;
     desktop_invalidate();
@@ -1396,6 +1404,7 @@ static enum Icon switcher_icon(enum WinId id) {
   case WIN_THREAD_OPTIONS: case WIN_REPLY_QUESTION: return IC_CHAT;
   case WIN_DOCK: return IC_SETTINGS;
   case WIN_CLIPBOARD_HISTORY: return IC_PASTE;
+  case WIN_CHARACTERS: return IC_CHARACTERS;
   case WIN_SETTINGS: return IC_SETTINGS;
   case WIN_VAULT: return IC_LOCK;
   default: return IC_RESTORE;

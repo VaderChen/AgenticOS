@@ -121,8 +121,8 @@ unsigned char desktop_open_file(unsigned char action,const char *path) {
   }
 }
 static unsigned char dispatch(void) {
-  if (received == 1 && request[0] == 'c') {
-    linux_open_panel(WIN_CLIPBOARD_HISTORY);
+  if (received == 1 && (request[0] == 'c' || request[0] == 'G')) {
+    linux_open_panel(request[0] == 'c' ? WIN_CLIPBOARD_HISTORY : WIN_CHARACTERS);
     return 0;
   }
   const char *path = request+1;

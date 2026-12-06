@@ -170,6 +170,9 @@ pub(super) fn terminal_directory(json: bool) -> anyhow::Result<()> {
 pub(super) fn show_clipboard_history() -> anyhow::Result<()> {
     desktop_request(b'c', &[]).map_err(|(_, error)| anyhow::Error::msg(error))
 }
+pub(super) fn character_view() -> anyhow::Result<()> {
+    desktop_request(b'G', &[]).map_err(|(_, error)| anyhow::Error::msg(error))
+}
 
 pub(super) fn plan_control(args: &[String]) -> anyhow::Result<()> {
     use agenticos::plans::PLAN_ANSWER_LIMIT;

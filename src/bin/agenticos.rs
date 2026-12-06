@@ -57,6 +57,14 @@ fn launch() -> Result<()> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--linux-desktop" => linux = true,
+            "--characters" => {
+                let options: Vec<_> = args.collect();
+                #[cfg(target_os = "linux")]
+                if matches!(options.as_slice(), [option] if option == "--open") {
+                    return open::character_view();
+                }
+                return agenticos::characters::cli(options.into_iter());
+            }
             #[cfg(target_os = "linux")]
             "--notification-mode" => {
                 const USAGE: &str = "用法  agenticos --notification-mode [--json | --help]";
@@ -179,6 +187,7 @@ fn launch() -> Result<()> {
                     Arch::native().name()
                 );
                 println!("  --plan-status --help 查閱計畫進度與持續追蹤");
+                println!("  --characters --help 查閱字元、特殊符號及 Unicode 碼位");
                 #[cfg(target_os = "linux")]
                 {
                     println!("  --plan-control --help 控制背景計畫、回答問題或調整回合上限");

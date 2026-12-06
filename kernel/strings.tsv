@@ -46,6 +46,20 @@ login	Finish sign-in in the host browser.	請在主機瀏覽器完成授權。	�
 working	Waiting for the agent...	正在等待助理回覆…	アシスタントの応答を待っています…	도우미의 응답을 기다리는 중…
 tools_running	Running tools	正在執行工具	ツールを実行中	도구 실행 중
 tool_log_title	Tool activity	工具執行紀錄	ツール実行履歴	도구 실행 기록
+characters_title	Character Viewer	字元檢視器	文字ビューア	문자 뷰어
+characters_common	Common	常用	定番	기본
+characters_math	Math	數學	数学	수학
+characters_arrows	Arrows	箭頭	矢印	화살표
+characters_currency	Currency	貨幣	通貨	통화
+characters_punctuation	Punct.	標點	句読点	구두점
+characters_shapes	Shapes	圖形	図形	도형
+characters_letters	Letters	字母	文字	글자
+characters_search	Name, symbol or U+221A	名稱、符號或 U+221A	文字名、記号、U+221A	이름, 기호 또는 U+221A
+characters_loading	Looking up characters…	正在查找字元…	文字を検索中…	문자 검색 중…
+characters_empty	No matching characters	找不到相符的字元	一致する文字がありません	일치하는 문자가 없습니다
+characters_failed	Could not look up characters.	無法查找字元。	文字を検索できませんでした。	문자를 검색할 수 없습니다.
+characters_unnamed	Unnamed character	沒有標準名稱	標準名なし	표준 이름 없음
+characters_copied	Character copied	已複製字元	文字をコピーしました	문자를 복사했습니다
 hint_address	Focus the address bar	移至網址列	アドレスバーに移動	주소 표시줄로 이동
 hint_forward	Forward	前進	進む	앞으로
 hint_close_tab	Close tab	關閉分頁	タブを閉じる	탭 닫기

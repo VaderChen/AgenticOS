@@ -183,6 +183,11 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
         &["text"],
     ),
     (
+        "unicode_character",
+        "Look up an exact Unicode character name, a code point such as U+221A, a single character, or a short search term for common symbols. Returns glyphs, code points and standard Unicode names, up to 16 results. Uses the local character catalog.",
+        &["query"],
+    ),
+    (
         "host_file_sha256",
         "Return the lowercase SHA-256 digest of a local regular file's actual bytes. Supply an absolute path. A symbolic link is followed to its target.",
         &["path"],
@@ -1539,6 +1544,10 @@ pub(super) fn run_with_stop(
             let out = format!("{:x}  -\n", Sha256::digest(input.as_bytes()));
             return Ok(json!({"stdout":out,"exit_code":0}));
         }
+        "unicode_character" => {
+            ensure!(!args["query"].trim().is_empty(), "請提供字元、名稱或 Unicode 碼位");
+            return Ok(serde_json::to_value(crate::characters::search(&args["query"], "common", 16)?)?);
+        }
         "host_file_sha256" => {
             let out = host_file_sha256(&args["path"], until, stop)?;
             return Ok(json!({"stdout":out,"exit_code":0}));
@@ -2129,6 +2138,18 @@ pub(super) fn run_with_stop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unicode_character_tool_reads_the_common_catalog() -> Result<()> {
+        let args = BTreeMap::from([("query".into(), "根號".into())]);
+        let answer = run("unicode_character", &args, None)?;
+        assert_eq!(answer["characters"][0]["codepoint"], "U+221A");
+        assert_eq!(answer["characters"][0]["character"], "√");
+        assert_eq!(answer["characters"][0]["name"], "SQUARE ROOT");
+        let tool = tools().find(|tool| tool.name == "unicode_character").unwrap();
+        assert!(Availability::default().includes(tool));
+        Ok(())
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

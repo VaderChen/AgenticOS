@@ -100,6 +100,10 @@ P10 可用實體音量鍵調整喇叭音量。按鍵時會短暫顯示音量條�
 
 桌面上方的圖示可開啟對話、應用程式、主控台及工具執行紀錄。將滑鼠停在快捷圖示上，可依系統語言查看操作名稱。工具視窗的工具列和右上角視窗控制使用同一套提示樣式。
 
+從左上系統選單或「快速搜尋」開啟「字元檢視器」，也可按 Ctrl+Super+Space，Super 為 Windows 鍵或 Command。可瀏覽數學、箭頭、貨幣、標點、圖形和字母。點選字元可查看 Unicode 碼位與標準名稱。按 Enter 或點複製圖示，再到需要的輸入欄按 Ctrl+V。Tab 可在搜尋欄、分類及結果間切換，方向鍵可選擇項目。搜尋查找常用符號的名稱與別名，例如「根號」，也能依完整 Unicode 名稱、單一字元或 `U+221A` 直接查詢。字形預覽依已安裝的系統字型顯示。 [Apple 特殊字元操作](https://support.apple.com/en-in/guide/pages/tanec2c2fdfd/mac) · [Windows 字元對應表](https://support.microsoft.com/en-us/word/insert-ascii-or-unicode-latin-based-symbols-and-characters)
+
+終端機可使用 `agenticos --characters --category math` 列出數學符號，或以 `agenticos --characters U+221A --json` 查指定碼位。`agenticos --characters --open` 會開啟 Linux 桌面的字元檢視器。Agent 可用唯讀工具 `cli.unicode_character`，傳入同樣的 `query` 查詢。桌面與命令列的字元名稱使用內嵌 Unicode 17.0 資料，可離線查詢。 [Unicode 字元資料庫](https://www.unicode.org/ucd/) · [Unicode 名稱索引實作](https://docs.rs/unicode_names2/4.0.0/unicode_names2/)
+
 系統選單超過畫面高度時，可用滾輪、觸控滑動或拖曳右側滑塊查看後續項目。停在捲軸區或捲動時會顯示滑塊，閒置約 1.5 秒後隱藏。F10 可開關選單。方向鍵可逐項選擇，Page Up／Page Down 可換頁，Home／End 可跳到首尾，Enter 執行選取的項目，Esc 或點選單外側可以關閉。鍵盤焦點會自動捲入畫面。[Microsoft 鍵盤操作指南](https://learn.microsoft.com/en-us/windows/apps/design/input/keyboard-interactions) · [Apple 捲動檢視指南](https://developer.apple.com/design/human-interface-guidelines/scroll-views)
 
 「小畫家」位於媒體類別，可用滑鼠或觸控畫筆、擦除、畫形狀及填色，也可復原和重做。透過系統檔案選擇器開啟 PNG、JPEG、BMP、GIF 或 WebP，再儲存成 PNG。超過 1,024 × 768 的圖片會等比例縮入畫布。
