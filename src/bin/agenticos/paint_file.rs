@@ -14,8 +14,8 @@ use std::{
 use tempfile::NamedTempFile;
 
 const MAX_SOURCE: usize = 16 * 1024 * 1024;
-const MAX_BITMAP: usize = 32 * 1024 * 1024;
-const MAX_TRANSFER: usize = 4 * 1024 * 1024 - 2048;
+pub(super) const MAX_BITMAP: usize = 32 * 1024 * 1024;
+pub(super) const MAX_TRANSFER: usize = 4 * 1024 * 1024 - 2048;
 const MAX_WIDTH: u32 = 1024;
 const MAX_HEIGHT: u32 = 768;
 
@@ -96,14 +96,18 @@ fn read_bitmap(length: usize) -> Result<DynamicImage> {
     Ok(DynamicImage::from_decoder(decoder)?)
 }
 
-fn read_canvas(length: usize) -> Result<DynamicImage> {
+fn read_clipboard_png(length: usize) -> Result<DynamicImage> {
     let payload = read_payload(length, MAX_TRANSFER)?;
     let bytes = STANDARD.decode(payload)?;
     ensure!(
         image::guess_format(&bytes)? == ImageFormat::Png,
         "輸出必須是 PNG"
     );
-    let bitmap = decode(&bytes)?;
+    decode(&bytes)
+}
+
+fn read_canvas(length: usize) -> Result<DynamicImage> {
+    let bitmap = read_clipboard_png(length)?;
     ensure!(
         bitmap.width() <= MAX_WIDTH && bitmap.height() <= MAX_HEIGHT,
         "畫布尺寸無效"
@@ -183,7 +187,7 @@ pub(super) fn run(args: &[OsString]) -> Result<()> {
         (Some("open"), []) => image_reply(path, &mut out),
         (Some("save"), [size]) => save(path, length(size)?, &mut out),
         (Some("paste"), [size]) => {
-            read_canvas(length(size)?).and_then(|bitmap| paste(path, bitmap, &mut out))
+            read_clipboard_png(length(size)?).and_then(|bitmap| paste(path, bitmap, &mut out))
         }
         (Some("paste-bitmap"), [size]) => {
             read_bitmap(length(size)?).and_then(|bitmap| paste(path, bitmap, &mut out))
@@ -192,7 +196,7 @@ pub(super) fn run(args: &[OsString]) -> Result<()> {
             read_bitmap(length(value)?).and_then(|bitmap| canvas_reply(bitmap, "", &mut out))
         }
         (Some("to-bitmap"), []) => {
-            let bitmap = flatten_image(read_canvas(length(value)?)?);
+            let bitmap = flatten_image(read_clipboard_png(length(value)?)?);
             let mut bmp = Cursor::new(Vec::new());
             bitmap.write_to(&mut bmp, ImageFormat::Bmp)?;
             const FILE_HEADER: usize = 14;

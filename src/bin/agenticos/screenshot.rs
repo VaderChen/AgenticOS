@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, bail, ensure};
+use base64::{engine::general_purpose::STANDARD, write::EncoderWriter};
 use std::{
     env,
     ffi::{OsStr, OsString},
@@ -67,25 +68,20 @@ fn destination(args: &mut impl Iterator<Item = OsString>) -> Result<PathBuf> {
     Ok(folder.join(name))
 }
 
-pub fn encode(mut args: impl Iterator<Item = OsString>) -> Result<()> {
-    let width = dimension(args.next())?;
-    let height = dimension(args.next())?;
-    let pixels = u64::from(width) * u64::from(height);
-    ensure!(pixels > 0 && pixels <= 4096 * 4096, "圖片尺寸無效");
-
-    let path = destination(&mut args)?;
-
-    let mut staged = tempfile::Builder::new()
-        .prefix(".screenshot-")
-        .tempfile_in(path.parent().context("缺少儲存目錄")?)?;
-    let mut encoder = png::Encoder::new(staged.as_file_mut(), width, height);
+fn write_png(
+    output: impl Write,
+    width: u32,
+    height: u32,
+    compression: png::Compression,
+) -> Result<()> {
+    let mut encoder = png::Encoder::new(output, width, height);
     encoder.set_color(png::ColorType::Rgb);
     encoder.set_depth(png::BitDepth::Eight);
-    encoder.set_compression(png::Compression::Fast);
+    encoder.set_compression(compression);
     let mut png = encoder.write_header()?;
     let mut rows = png.stream_writer()?;
     let mut input = io::stdin().lock();
-    let expected = pixels * 3;
+    let expected = u64::from(width) * u64::from(height) * 3;
     ensure!(
         io::copy(&mut (&mut input).take(expected), &mut rows)? == expected,
         "畫面資料不完整"
@@ -93,6 +89,74 @@ pub fn encode(mut args: impl Iterator<Item = OsString>) -> Result<()> {
     ensure!(input.read(&mut [0])? == 0, "畫面資料長度不符");
     rows.finish()?;
     png.finish()?;
+    Ok(())
+}
+
+#[derive(Default)]
+struct ClipboardPng {
+    data: Vec<u8>,
+    limit_reached: bool,
+}
+
+impl Write for ClipboardPng {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        const MAX_PNG: usize = super::paint_file::MAX_TRANSFER / 4 * 3;
+        if bytes.len() > MAX_PNG - self.data.len() {
+            self.limit_reached = true;
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        self.data.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn encode_clipboard(width: u32, height: u32) -> Result<()> {
+    let mut out = io::stdout().lock();
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels > super::paint_file::MAX_BITMAP as u64 / 4 {
+        io::copy(
+            &mut io::stdin().lock().take(pixels * 3 + 1),
+            &mut io::sink(),
+        )?;
+        out.write_all(b"E\tlimit")?;
+        return Ok(());
+    }
+    let mut png = ClipboardPng::default();
+    let encoded = write_png(&mut png, width, height, png::Compression::Balanced);
+    if png.limit_reached {
+        io::copy(
+            &mut io::stdin().lock().take(pixels * 3 + 1),
+            &mut io::sink(),
+        )?;
+        out.write_all(b"E\tlimit")?;
+        return Ok(());
+    }
+    encoded?;
+    let mut base64 = EncoderWriter::new(&mut out, &STANDARD);
+    base64.write_all(&png.data)?;
+    base64.finish()?;
+    Ok(())
+}
+
+pub fn encode(mut args: impl Iterator<Item = OsString>) -> Result<()> {
+    let width = dimension(args.next())?;
+    let height = dimension(args.next())?;
+    let pixels = u64::from(width) * u64::from(height);
+    ensure!(pixels > 0 && pixels <= 4096 * 4096, "圖片尺寸無效");
+    let mut options = args.peekable();
+    if options.peek().is_some_and(|flag| flag == "--clipboard") {
+        options.next();
+        ensure!(options.next().is_none(), "截圖輸出參數無效");
+        return encode_clipboard(width, height);
+    }
+    let path = destination(&mut options)?;
+    let mut staged = tempfile::Builder::new()
+        .prefix(".screenshot-")
+        .tempfile_in(path.parent().context("缺少儲存目錄")?)?;
+    write_png(staged.as_file_mut(), width, height, png::Compression::Fast)?;
     staged.as_file().sync_all()?;
 
     staged
@@ -104,15 +168,19 @@ pub fn encode(mut args: impl Iterator<Item = OsString>) -> Result<()> {
 }
 
 pub fn request(mut args: impl Iterator<Item = OsString>) -> Result<()> {
-    const USAGE: &str =
-        "用法  agenticos --screenshot [--window | --area X,Y,寬,高] [--output 檔案.png]";
+    const USAGE: &str = "用法  agenticos --screenshot [--window | --area X,Y,寬,高] [--output 檔案.png | --clipboard]";
     let mut region = None;
     let mut window = false;
     let mut output = None;
+    let mut clipboard = false;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--help")
-                if region.is_none() && !window && output.is_none() && args.next().is_none() =>
+                if region.is_none()
+                    && !window
+                    && !clipboard
+                    && output.is_none()
+                    && args.next().is_none() =>
             {
                 println!("{USAGE}");
                 return Ok(());
@@ -135,15 +203,20 @@ pub fn request(mut args: impl Iterator<Item = OsString>) -> Result<()> {
                 ensure!(png_path(&path), "請指定 PNG 檔案路徑");
                 output = Some(path);
             }
+            Some("--clipboard") if !clipboard => clipboard = true,
             _ => bail!("{USAGE}"),
         }
     }
-    let mut message = region
-        .unwrap_or_else(|| if window { "w" } else { "f" }.into())
-        .into_bytes();
+    ensure!(!clipboard || output.is_none(), "{USAGE}");
+    let mode = region.unwrap_or_else(|| if window { "w" } else { "f" }.into());
+    let mut message = Vec::new();
+    if clipboard {
+        message.push(b'c');
+    }
+    message.extend_from_slice(mode.as_bytes());
     message.push(b'\n');
     if let Some(path) = output {
         message.extend_from_slice(path.as_os_str().as_bytes());
     }
-    super::open::capture(&message)
+    super::open::capture(&message, clipboard)
 }

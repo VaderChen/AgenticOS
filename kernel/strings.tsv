@@ -505,6 +505,12 @@ screenshot_saved_custom	Screenshot saved	已儲存截圖	スクリーンショ�
 screenshot_destination	Save location	儲存位置	保存先	저장 위치
 screenshot_destination_default	Default	預設	既定値	기본값
 screenshot_failed	Could not save the screenshot.	無法儲存截圖。	スクリーンショットを保存できませんでした。	스크린샷을 저장하지 못했습니다.
+screenshot_copy_image	Copy Image	複製圖片	画像をコピー	이미지 복사
+screenshot_copying	Copying screenshot	正在複製截圖	スクリーンショットをコピー中	스크린샷 복사 중
+screenshot_clipboard_destination	Destination: Clipboard	目的地為剪貼簿	保存先はクリップボード	대상은 클립보드
+screenshot_copied	Screenshot copied to clipboard.	截圖已複製到剪貼簿。	スクリーンショットをクリップボードにコピーしました。	스크린샷을 클립보드에 복사했습니다.
+screenshot_clipboard_limit	Image exceeds the clipboard limit.	截圖超過圖片剪貼簿上限。	画像がクリップボードの上限を超えています。	이미지가 클립보드 한도를 초과했습니다.
+screenshot_copy_failed	Could not copy the screenshot.	無法複製截圖。	スクリーンショットをコピーできませんでした。	스크린샷을 복사하지 못했습니다.
 screenshot_open	Open image	開啟圖片	画像を開く	이미지 열기
 screenshot_delay	Capture delay	擷取延遲	撮影タイマー	캡처 지연
 screenshot_immediate	None	立即	なし	없음

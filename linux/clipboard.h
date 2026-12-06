@@ -3,7 +3,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-enum { CLIPBOARD_CAPACITY = 16385, CLIPBOARD_HISTORY_LIMIT = 20, CLIPBOARD_PATH_CAPACITY = 4096 };
+enum { CLIPBOARD_CAPACITY = 16385, CLIPBOARD_HISTORY_LIMIT = 20, CLIPBOARD_PATH_CAPACITY = 4096,
+       CLIPBOARD_IMAGE_LIMIT = 4*1024*1024-2048, CLIPBOARD_BITMAP_LIMIT = 32*1024*1024 };
 struct Picked { char **names; int count, capacity; };
 struct ClipboardFiles {
   struct Picked group;

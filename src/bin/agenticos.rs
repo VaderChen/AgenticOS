@@ -182,7 +182,7 @@ fn launch() -> Result<()> {
                 #[cfg(target_os = "linux")]
                 {
                     println!("  --plan-control --help 開始、繼續、暫停或取消背景計畫");
-                    println!("  --screenshot        擷取圖形桌面，輸出 PNG 路徑");
+                    println!("  --screenshot        擷取圖形桌面，儲存 PNG 或使用 --clipboard");
                     println!("  --files --help     垃圾桶與 Linux 檔案操作說明");
                     println!("  --open 路徑        用桌面應用程式開啟本機檔案");
                     println!("  --open-with --help 選擇這次開啟檔案的桌面應用程式");

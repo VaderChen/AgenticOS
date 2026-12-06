@@ -535,14 +535,21 @@ pub(super) fn stopwatch(args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub(super) fn capture(request: &[u8]) -> anyhow::Result<()> {
-    use anyhow::{Context, ensure};
+pub(super) fn capture(request: &[u8], clipboard: bool) -> anyhow::Result<()> {
+    use anyhow::{Context, bail, ensure};
     let mut channel =
         desktop_channel(b's', request).map_err(|(_, error)| anyhow::Error::msg(error))?;
     channel.set_read_timeout(Some(Duration::from_secs(30)))?;
     let mut status = [0u8; 1];
     channel.read_exact(&mut status).context("桌面未回報截圖結果")?;
+    if clipboard && status[0] == 5 {
+        bail!("截圖超過圖片剪貼簿上限，請擷取較小的區域");
+    }
     ensure!(status[0] == 0, "無法擷取畫面，請確認桌面狀態、擷取範圍與輸出路徑");
+    if clipboard {
+        ensure!(channel.read(&mut [0])? == 0, "剪貼簿回覆格式不符");
+        return Ok(());
+    }
     let limit = libc::PATH_MAX as u64;
     let mut bytes = Vec::new();
     channel.take(limit + 1).read_to_end(&mut bytes)?;

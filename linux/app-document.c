@@ -37,6 +37,7 @@ static struct {
 } doc = {.fd=-1,.format='0'};
 static struct { char *data; size_t size, used; } image_input;
 static char mail_phrase[513];
+static uint64_t mirror_revision;
 
 static void clear_image_input(void) {
   if (image_input.data) explicit_bzero(image_input.data,image_input.used);
@@ -62,7 +63,7 @@ static void close_fd(void) {
   doc.fd = -1;
 }
 static void reply(const char *message) {
-  webview_editor_reply(doc.request,message);
+  if (doc.request) webview_editor_reply(doc.request,message);
   close_fd();
   release_buffers();
   doc.operation = IDLE;
@@ -85,6 +86,9 @@ void app_document_reset(void) {
   doc.operation = IDLE;
   doc.request = 0;
   forget_file();
+}
+void app_document_mirror_clipboard(void) {
+  if (clipboard_guest_available()) mirror_revision = clipboard_files.revision;
 }
 static void begin(enum Operation operation) {
   char length[24], format[] = {doc.format,0};
@@ -272,15 +276,7 @@ void app_document_image_request(unsigned id,const char *request) {
     bool copied = clipboard_take_image(image_input.data,image_input.used);
     if (copied) image_input.data = NULL;
     clear_image_input();
-    if (copied && clipboard_guest_available()) {
-      const char *encoded = clipboard_image(&doc.length);
-      doc.input = strdup(encoded);
-      if (doc.input) {
-        doc.clipboard_revision = clipboard_files.revision;
-        begin(EXPORT_BITMAP);
-        return;
-      }
-    }
+    if (copied) app_document_mirror_clipboard();
     reply(copied ? "OK" : "E\tinvalid_image");
   } else if (!strcmp(request,"image-open")) {
     clear_image_input();
@@ -394,9 +390,11 @@ static void receive(void) {
     if (n < 0 && (errno == EAGAIN || errno == EINTR)) return;
     if (n <= 0) { doc.eof = n == 0; close_fd(); return; }
     size_t needed = doc.received+(size_t)n+1;
-    if (needed > WEB_EDITOR_REPLY_LIMIT-64) { close_fd(); kill(doc.worker,SIGTERM); return; }
+    size_t limit = doc.operation == EXPORT_BITMAP ? CLIPBOARD_BITMAP_LIMIT+1 : WEB_EDITOR_REPLY_LIMIT-64;
+    if (needed > limit) { close_fd(); kill(doc.worker,SIGTERM); return; }
     if (needed > doc.capacity) {
       size_t capacity = (needed+16383)&~(size_t)16383;
+      if (capacity > limit) capacity = limit;
       char *next = realloc(doc.output,capacity);
       if (!next) { close_fd(); kill(doc.worker,SIGTERM); return; }
       doc.output = next;
@@ -409,6 +407,7 @@ static void receive(void) {
 void app_document_poll(void) {
   bool guarded = screen_guard_active() || power_waiting();
   if (guarded) {
+    mirror_revision = 0;
     explicit_bzero(mail_phrase,sizeof mail_phrase);
     clear_image_input();
   }
@@ -420,6 +419,19 @@ void app_document_poll(void) {
        doc.operation == PICK_IMAGE_SAVE) && !file_picker_belongs_to(WIN_CONTENT)) {
     reply("C");
     return;
+  }
+  if (mirror_revision && doc.operation == IDLE && !doc.retiring) {
+    size_t length;
+    const char *encoded = clipboard_image(&length);
+    if (encoded && mirror_revision == clipboard_files.revision) {
+      doc.input = strdup(encoded);
+      if (doc.input) {
+        doc.clipboard_revision = mirror_revision;
+        doc.length = length;
+        begin(EXPORT_BITMAP);
+      }
+    }
+    mirror_revision = 0;
   }
   if (doc.worker <= 0) return;
   if ((doc.operation == MAIL && (!*mail_phrase || hal.millis() >= doc.deadline)) ||

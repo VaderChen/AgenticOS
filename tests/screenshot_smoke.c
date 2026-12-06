@@ -5,6 +5,7 @@
 #undef main
 #include "../linux/clipboard.h"
 #include "../linux/file-picker.h"
+#include "../linux/keyboard.h"
 #include "../linux/shell-menu.h"
 #include <assert.h>
 #include <sys/wait.h>
@@ -292,7 +293,7 @@ static void check_destination(const char *home) {
     }
   }
   assert(!closedir(directory) && count == 1);
-  panel_tap(window_get(WIN_SCREENSHOT)->w-70,234);
+  panel_tap(window_get(WIN_SCREENSHOT)->w-205,234);
   window_close(WIN_SCREENSHOT);
   puts("截圖面板可透過檔案選擇器切換儲存目錄。");
 }
@@ -370,6 +371,114 @@ static void check_terminal_capture(const char *home) {
   puts("終端機擷取、選取區域、視窗、同名防護及鎖定與熄屏限制通過。");
 }
 
+static void verify_clipboard_png(unsigned width,unsigned height) {
+  const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  size_t length;
+  const char *encoded = clipboard_image(&length);
+  assert(encoded && length >= 32);
+  uint8_t header[24];
+  for (size_t i = 0; i < 8; ++i) {
+    unsigned group = 0;
+    for (size_t j = 0; j < 4; ++j) {
+      const char *value = strchr(alphabet,encoded[i*4+j]);
+      assert(value && *value);
+      group = (group<<6)|(unsigned)(value-alphabet);
+    }
+    header[i*3] = (uint8_t)(group>>16);
+    header[i*3+1] = (uint8_t)(group>>8);
+    header[i*3+2] = (uint8_t)group;
+  }
+  assert(!memcmp(header,"\x89PNG\r\n\x1a\n",8));
+  assert(((unsigned)header[18]<<8 | header[19]) == width);
+  assert(((unsigned)header[22]<<8 | header[23]) == height);
+}
+
+static void paste_clipboard_png(const char *directory) {
+  size_t bytes;
+  const char *encoded = clipboard_image(&bytes);
+  assert(encoded && bytes);
+  char length[24];
+  snprintf(length,sizeof length,"%zu",bytes);
+  char *args[] = {"agenticos","--paint-file","paste",(char *)directory,length,NULL};
+  int stream;
+  pid_t worker = desktop_start_helper("/opt/agenticos/agenticos",args,&stream,false);
+  assert(worker > 0);
+  size_t sent = 0;
+  while (sent < bytes) {
+    ssize_t n = send(stream,encoded+sent,bytes-sent,MSG_NOSIGNAL);
+    assert(n > 0);
+    sent += (size_t)n;
+  }
+  assert(!shutdown(stream,SHUT_WR));
+  char reply[128] = {0};
+  size_t received = 0;
+  while (received < sizeof reply-1) {
+    ssize_t n = read(stream,reply+received,sizeof reply-1-received);
+    assert(n >= 0);
+    if (!n) break;
+    received += (size_t)n;
+  }
+  int status;
+  assert(!close(stream) && waitpid(worker,&status,0) == worker && WIFEXITED(status) && !WEXITSTATUS(status));
+  assert(!strcmp(reply,"S\tClipboard.png\n") || !strcmp(reply,"U\tClipboard.png\n"));
+  char path[PATH_MAX];
+  assert(snprintf(path,sizeof path,"%s/Clipboard.png",directory) > 0);
+  verify_png(path,W*SCALE,H*SCALE);
+}
+
+static unsigned count_png_files(const char *folder) {
+  DIR *dir = opendir(folder);
+  assert(dir);
+  unsigned count = 0;
+  for (struct dirent *entry; (entry = readdir(dir));)
+    if (!strncmp(entry->d_name,"Screenshot_",11)) ++count;
+  assert(!closedir(dir));
+  return count;
+}
+
+static void check_clipboard_capture(const char *home,const char *folder) {
+  unsigned saved = count_png_files(folder);
+  open_capture_panel();
+  panel_tap(window_get(WIN_SCREENSHOT)->w-70,234);
+  panel_tap(75,26);
+  wait_for_capture();
+  verify_clipboard_png(W*SCALE,H*SCALE);
+  paste_clipboard_png(home);
+  assert(count_png_files(folder) == saved);
+
+  char output[PATH_MAX];
+  char *area[] = {"agenticos","--screenshot","--area","37,62,180,90","--clipboard",NULL};
+  assert(!terminal_capture(area,DESKTOP_ACTIVE,output) && !*output);
+  verify_clipboard_png(180*SCALE,90*SCALE);
+  char *conflict[] = {"agenticos","--screenshot","--clipboard","--output","should-not-exist.png",NULL};
+  assert(terminal_capture(conflict,DESKTOP_ACTIVE,output) != 0 && !*output);
+  assert(terminal_capture(area,DESKTOP_LOCKED,output) != 0 && !*output);
+  assert(terminal_capture(area,DESKTOP_BLANKING,output) != 0 && !*output);
+  verify_clipboard_png(180*SCALE,90*SCALE);
+  assert(count_png_files(folder) == saved);
+
+  /* 畫面已送交編碼後就鎖定再解鎖，舊畫面不可回寫至新的剪貼簿。 */
+  on_key(KEY_LEFT_CTRL,true);
+  key(KEY_PRINT_SCREEN);
+  on_key(KEY_LEFT_CTRL,false);
+  assert(screenshot_pending());
+  occlusion_present();
+  assert(screenshot_saving());
+  keyboard_reset();
+  clipboard_copy("解鎖後的新內容");
+  uint64_t deadline = now()+10000;
+  while (screenshot_saving() && now() < deadline) {
+    struct pollfd p = {screenshot_fd(),screenshot_events(),0};
+    poll(&p,1,10);
+    screenshot_poll(p.revents);
+  }
+  char text[CLIPBOARD_CAPACITY];
+  assert(!screenshot_saving() && !clipboard_image(NULL));
+  assert(clipboard_paste(text) && !strcmp(text,"解鎖後的新內容"));
+  assert(count_png_files(folder) == saved);
+  puts("直接複製截圖、終端機、原始尺寸貼上與鎖定期間取消通過。");
+}
+
 int main(int argc, char **argv) {
   assert(argc == 2 && linux_font_load("/usr/share/fonts/agenticos") >= 2);
   check_pixels();
@@ -427,5 +536,6 @@ int main(int argc, char **argv) {
   check_countdown(folder);
   check_destination(argv[1]);
   check_terminal_capture(argv[1]);
+  check_clipboard_capture(argv[1],folder);
   for (int i = 0; i < 6; ++i) puts(captures[i]);
 }

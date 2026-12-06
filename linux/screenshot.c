@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "screenshot.h"
+#include "app-document.h"
 #include "clipboard.h"
 #include "collection.h"
 #include "controls.h"
@@ -15,6 +16,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,16 +24,19 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-enum CaptureState { READY, SELECTING, COUNTDOWN, PENDING, SAVING, SAVED, FAILED, WINDOW_UNAVAILABLE };
+enum CaptureState { READY, SELECTING, COUNTDOWN, PENDING, SAVING, SAVED, COPIED,
+                    CLIPBOARD_TOO_LARGE, FAILED, WINDOW_UNAVAILABLE };
 enum CaptureMode { FULL, CURRENT_WINDOW, AREA, CAPTURE_MODES };
 static const unsigned delays[] = {0,3,5,10};
 enum { CAPTURE_ROW = 42, TIMER_Y = 167, FOLDER_Y = 216, RESULT_Y = 278,
        TIMER_OPTIONS = sizeof delays/sizeof *delays, FIRST_TIMER = CAPTURE_MODES,
-       CHOOSE_FOLDER = FIRST_TIMER+TIMER_OPTIONS, DEFAULT_FOLDER, OPEN_IMAGE, OPEN_LOCATION, COPY_PATH, PANEL_ACTIONS };
+       CHOOSE_FOLDER = FIRST_TIMER+TIMER_OPTIONS, DEFAULT_FOLDER, COPY_DESTINATION,
+       OPEN_IMAGE, OPEN_LOCATION, COPY_PATH, PANEL_ACTIONS };
 static enum CaptureState state;
 static struct Region target;
 static enum WinId capture_window = WIN_NONE;
 static bool dragging, full_screen, path_copied;
+static bool clipboard_option, capture_to_clipboard, clipboard_aborted;
 static int start_x, start_y, end_x, end_y;
 static int focused_action = -1;
 static unsigned pressed_keys;
@@ -43,6 +48,9 @@ static int capture_client = -1;
 static bool write_failed;
 static uint8_t *payload;
 static size_t payload_size, sent, received;
+static char *encoded;
+static size_t encoded_capacity;
+static uint64_t clipboard_revision;
 static char result[PATH_MAX];
 static char folder[PATH_MAX], requested_output[PATH_MAX];
 static bool custom_result;
@@ -88,9 +96,10 @@ bool screenshot_saving(void) { return state == SAVING; }
 int screenshot_fd(void) { return channel; }
 short screenshot_events(void) { return POLLIN | (payload ? POLLOUT : 0); }
 
-static void reply_capture(bool saved) {
+static void reply_capture(enum CaptureState outcome) {
   if (capture_client < 0) return;
-  unsigned char response[1+PATH_MAX] = {saved ? 0 : 4};
+  bool copied = outcome == COPIED, saved = outcome == SAVED;
+  unsigned char response[1+PATH_MAX] = {saved || copied ? 0 : outcome == CLIPBOARD_TOO_LARGE ? 5 : 4};
   size_t length = saved ? strlen(result)+1 : 0;
   if (length) memcpy(response+1,result,length);
   ssize_t n;
@@ -100,12 +109,34 @@ static void reply_capture(bool saved) {
   requested_output[0] = 0;
 }
 
+static void release_encoded(void) {
+  if (encoded) explicit_bzero(encoded,received);
+  free(encoded);
+  encoded = NULL;
+  encoded_capacity = 0;
+}
+
+static void abort_clipboard_capture(void) {
+  if (clipboard_aborted) return;
+  clipboard_aborted = true;
+  if (child > 0) kill(child,SIGTERM);
+  if (channel >= 0) close(channel);
+  channel = -1;
+  if (payload) explicit_bzero(payload,payload_size);
+  free(payload);
+  payload = NULL;
+  release_encoded();
+  reply_capture(FAILED);
+  desktop_invalidate();
+}
+
 void screenshot_cancel(void) {
   pressed_keys = 0;
+  if (state == SAVING && capture_to_clipboard) abort_clipboard_capture();
   if (state != SELECTING && state != COUNTDOWN && state != PENDING) return;
   dragging = false;
   state = READY;
-  reply_capture(false);
+  reply_capture(FAILED);
   desktop_invalidate();
 }
 
@@ -122,7 +153,7 @@ static void arm_capture(void) {
   desktop_invalidate();
 }
 
-static bool start_capture(enum CaptureMode mode, unsigned delay) {
+static bool start_capture(enum CaptureMode mode, unsigned delay, bool to_clipboard) {
   if (state == SAVING || state == COUNTDOWN || state == PENDING || !capture_allowed()) return false;
   enum WinId id = WIN_NONE;
   if (mode == CURRENT_WINDOW) {
@@ -137,6 +168,9 @@ static bool start_capture(enum CaptureMode mode, unsigned delay) {
   focused_action = -1;
   capture_window = id;
   full_screen = mode == FULL;
+  capture_to_clipboard = to_clipboard;
+  clipboard_aborted = false;
+  requested_output[0] = 0;
   armed_delay = delay;
   if (mode == AREA) {
     state = SELECTING;
@@ -161,17 +195,19 @@ static bool command_region(const char *numbers, const char *end, struct Region *
 
 bool screenshot_request(const char *command, int reply) {
   if (state == SELECTING || file_picker_belongs_to(WIN_SCREENSHOT)) return false;
+  bool to_clipboard = *command == 'c';
+  if (to_clipboard) ++command;
   const char *separator = strchr(command,'\n');
   if (!separator || separator == command) return false;
   const char *output = separator+1;
-  if ((*output && *output != '/') || strlen(output) >= sizeof requested_output) return false;
+  if ((*output && (to_clipboard || *output != '/')) || strlen(output) >= sizeof requested_output) return false;
   enum CaptureMode mode;
   struct Region area = {0};
   if (*command == 'a' && command_region(command+1,separator,&area)) mode = AREA;
   else if (separator == command+1 && *command == 'w') mode = CURRENT_WINDOW;
   else if (separator == command+1 && *command == 'f') mode = FULL;
   else return false;
-  if (!start_capture(mode,0)) return false;
+  if (!start_capture(mode,0,to_clipboard)) return false;
   if (mode == AREA) {
     target = area;
     arm_capture();
@@ -221,7 +257,7 @@ bool screenshot_key(unsigned key, bool down, bool command, bool shift, bool alt,
     pressed_keys &= ~bit;
     return true;
   }
-  bool match = key == KEY_PRINT_SCREEN || (command && shift && !alt && !ctrl);
+  bool match = key == KEY_PRINT_SCREEN || (command && shift && !alt && (key != KEY_5 || !ctrl));
   if (!match) return state == SELECTING;
   if (down && !(pressed_keys & bit)) {
     if (key == KEY_5 && capture_allowed() && state != PENDING) {
@@ -232,7 +268,7 @@ bool screenshot_key(unsigned key, bool down, bool command, bool shift, bool alt,
     }
     pressed_keys |= bit;
     if (key != KEY_5)
-      start_capture(key == KEY_4 ? AREA : key == KEY_PRINT_SCREEN && alt ? CURRENT_WINDOW : FULL,0);
+      start_capture(key == KEY_4 ? AREA : key == KEY_PRINT_SCREEN && alt ? CURRENT_WINDOW : FULL,0,ctrl);
   }
   return true;
 }
@@ -313,7 +349,12 @@ void screenshot_pointer(int x, int y, bool down, int w) {
 
 static void capture_result(enum CaptureState outcome) {
   if (capture_client >= 0) {
-    reply_capture(outcome == SAVED);
+    reply_capture(outcome);
+    state = READY;
+    desktop_invalidate();
+    return;
+  }
+  if (clipboard_aborted) {
     state = READY;
     desktop_invalidate();
     return;
@@ -349,8 +390,10 @@ void screenshot_presented(int w, int h) {
   snprintf(columns,sizeof columns,"%u",image.width);
   snprintf(rows,sizeof rows,"%u",image.height);
   char *destination = *requested_output ? requested_output : folder;
-  char *option = !*destination ? NULL : *requested_output ? "--output" : "--directory";
-  char *args[] = {"agenticos","--screenshot-encode",columns,rows,option,destination,NULL};
+  char *option = capture_to_clipboard ? "--clipboard" :
+                 !*destination ? NULL : *requested_output ? "--output" : "--directory";
+  char *args[] = {"agenticos","--screenshot-encode",columns,rows,option,
+                  capture_to_clipboard ? NULL : destination,NULL};
   child = desktop_start_helper("/opt/agenticos/agenticos",args,&channel,false);
   if (child < 0) {
     free(image.rgb);
@@ -361,6 +404,7 @@ void screenshot_presented(int w, int h) {
   payload_size = (size_t)image.width*image.height*3;
   started = hal.millis();
   sent = received = 0;
+  clipboard_revision = clipboard_files.revision;
   result[0] = 0;
   custom_result = option != NULL;
   write_failed = false;
@@ -383,14 +427,35 @@ static void send_pixels(void) {
   }
 }
 
-static void receive_path(void) {
-  char extra;
-  size_t room = sizeof result-1-received;
-  ssize_t n = recv(channel,room ? result+received : &extra,room ? room : 1,MSG_DONTWAIT);
-  if (n > 0 && room) {
-    received += (size_t)n;
+static bool append_output(const char *data, size_t length) {
+  size_t total = received+length;
+  if (capture_to_clipboard) {
+    if (total > CLIPBOARD_IMAGE_LIMIT) return false;
+    if (total+1 > encoded_capacity) {
+      size_t capacity = (total+1+16383)&~(size_t)16383;
+      if (capacity > CLIPBOARD_IMAGE_LIMIT+1) capacity = CLIPBOARD_IMAGE_LIMIT+1;
+      char *next = realloc(encoded,capacity);
+      if (!next) return false;
+      encoded = next;
+      encoded_capacity = capacity;
+    }
+    memcpy(encoded+received,data,length);
+  } else {
+    if (total >= sizeof result) return false;
+    memcpy(result+received,data,length);
+  }
+  received = total;
+  return true;
+}
+
+static void receive_output(void) {
+  char chunk[16384];
+  ssize_t n = recv(channel,chunk,sizeof chunk,MSG_DONTWAIT);
+  if (n > 0 && append_output(chunk,(size_t)n)) {
+    if (capture_to_clipboard) explicit_bzero(chunk,(size_t)n);
     return;
   }
+  if (n > 0 && capture_to_clipboard) explicit_bzero(chunk,(size_t)n);
   if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return;
   if (n != 0 || payload) write_failed = true;
   close(channel);
@@ -401,16 +466,33 @@ static void receive_path(void) {
 
 void screenshot_poll(short events) {
   if (state != SAVING) return;
+  if (capture_to_clipboard && !capture_allowed()) abort_clipboard_capture();
   if (channel >= 0 && (events & POLLOUT)) send_pixels();
-  if (channel >= 0 && (events & (POLLIN|POLLHUP|POLLERR))) receive_path();
+  if (channel >= 0 && (events & (POLLIN|POLLHUP|POLLERR))) receive_output();
   if (channel >= 0) return;
   int status;
   pid_t done = waitpid(child,&status,WNOHANG);
   if (done == 0 || (done < 0 && errno == EINTR)) return;
-  result[received] = 0;
   bool valid = done == child && WIFEXITED(status) && WEXITSTATUS(status) == 0 &&
-               !write_failed && received && result[0] == '/' && !memchr(result,0,received);
-  capture_result(valid ? SAVED : FAILED);
+               !write_failed && received && !clipboard_aborted;
+  enum CaptureState outcome = FAILED;
+  if (capture_to_clipboard) {
+    if (valid && encoded) {
+      encoded[received] = 0;
+      if (received == sizeof "E\tlimit"-1 && !memcmp(encoded,"E\tlimit",received))
+        outcome = CLIPBOARD_TOO_LARGE;
+      else if (clipboard_files.revision == clipboard_revision && clipboard_take_image(encoded,received)) {
+        encoded = NULL;
+        app_document_mirror_clipboard();
+        outcome = COPIED;
+      }
+    }
+    release_encoded();
+  } else {
+    result[received] = 0;
+    if (valid && result[0] == '/' && !memchr(result,0,received)) outcome = SAVED;
+  }
+  capture_result(outcome);
 }
 
 static struct ControlRect action_row(int w, enum CaptureMode mode) {
@@ -423,9 +505,16 @@ static struct ControlRect timer_button(int w, unsigned option) {
   return (struct ControlRect){12+left+(int)option*6,TIMER_Y,right-left,36};
 }
 
+static struct ControlRect clipboard_button(int w) {
+  int width = w >= 400 ? 142 : 110;
+  return (struct ControlRect){w-width-12,FOLDER_Y,width,36};
+}
+
 static struct ControlRect folder_button(int w, bool reset) {
-  return reset ? (struct ControlRect){w-112,FOLDER_Y,100,36} :
-                 (struct ControlRect){12,FOLDER_Y,w-(*folder ? 132 : 24),36};
+  int right = clipboard_button(w).x-6;
+  int reset_width = *folder ? 80 : 0;
+  return reset ? (struct ControlRect){right-reset_width,FOLDER_Y,reset_width,36} :
+                 (struct ControlRect){12,FOLDER_Y,right-12-(reset_width ? reset_width+6 : 0),36};
 }
 
 static void choose_folder(const char *path, void *context) {
@@ -450,16 +539,22 @@ static bool action_enabled(int action) {
 
 static void activate(int action) {
   if (!action_enabled(action)) return;
-  if (action < CAPTURE_MODES) start_capture((enum CaptureMode)action,delays[delay_option]);
+  if (action < CAPTURE_MODES) start_capture((enum CaptureMode)action,delays[delay_option],clipboard_option);
   else if (action < CHOOSE_FOLDER) {
     focused_action = action;
     delay_option = (unsigned)(action-FIRST_TIMER);
     desktop_invalidate();
   } else if (action == CHOOSE_FOLDER) {
+    clipboard_option = false;
     file_picker_open(WIN_SCREENSHOT,folder,NULL,choose_folder,NULL);
   } else if (action == DEFAULT_FOLDER) {
     folder[0] = 0;
+    clipboard_option = false;
     focused_action = CHOOSE_FOLDER;
+    desktop_invalidate();
+  } else if (action == COPY_DESTINATION) {
+    clipboard_option = !clipboard_option;
+    focused_action = COPY_DESTINATION;
     desktop_invalidate();
   } else if (action == OPEN_IMAGE) files_open_image(result);
   else if (action == OPEN_LOCATION) {
@@ -497,7 +592,7 @@ void screenshot_draw(int w, int h) {
   static const unsigned captions[] = {T_screenshot_full,T_screenshot_window,T_screenshot_area};
   static const enum Icon icons[] = {IC_DISPLAY,IC_RESTORE,IC_SEARCH};
   if (state == SAVING) {
-    window_draw_loading(WIN_SCREENSHOT,tr(T_screenshot_saving),started,w);
+    window_draw_loading(WIN_SCREENSHOT,tr(capture_to_clipboard ? T_screenshot_copying : T_screenshot_saving),started,w);
     return;
   }
   for (enum CaptureMode mode = FULL; mode < CAPTURE_MODES; ++mode) {
@@ -524,7 +619,12 @@ void screenshot_draw(int w, int h) {
   struct ControlRect location = folder_button(w,false);
   control_action(location.x,location.y,location.w,IC_FOLDER,tr(T_screenshot_destination),
                  focused_action == CHOOSE_FOLDER);
-  label(14,FOLDER_Y+39,*folder ? folder : "Pictures/Screenshots",DIM,1,w-14);
+  struct ControlRect clip = clipboard_button(w);
+  if (focused_action == COPY_DESTINATION)
+    rounded(clip.x-2,clip.y-2,clip.w+4,clip.h+4,CONTROL_RADIUS,ACCENT);
+  control_action(clip.x,clip.y,clip.w,IC_COPY,tr(T_screenshot_copy_image),clipboard_option);
+  label(14,FOLDER_Y+39,clipboard_option ? tr(T_screenshot_clipboard_destination) :
+        *folder ? folder : "Pictures/Screenshots",DIM,1,w-14);
   if (*folder) {
     struct ControlRect reset = folder_button(w,true);
     control_action(reset.x,reset.y,reset.w,IC_RESTORE,tr(T_screenshot_destination_default),
@@ -541,9 +641,16 @@ void screenshot_draw(int w, int h) {
       control_action(r.x,r.y,r.w,action_icons[action-OPEN_IMAGE],tr(actions[action-OPEN_IMAGE]),
                      focused_action == action || (focused_action < 0 && action == OPEN_IMAGE));
     }
-  } else if (state == FAILED || state == WINDOW_UNAVAILABLE) {
-    unsigned message = state == FAILED ? T_screenshot_failed : T_screenshot_window_unavailable;
-    label(14,RESULT_Y,tr(message),INK,1,w-14);
+  } else {
+    unsigned message = 0;
+    switch (state) {
+    case COPIED: message = T_screenshot_copied; break;
+    case CLIPBOARD_TOO_LARGE: message = T_screenshot_clipboard_limit; break;
+    case FAILED: message = capture_to_clipboard ? T_screenshot_copy_failed : T_screenshot_failed; break;
+    case WINDOW_UNAVAILABLE: message = T_screenshot_window_unavailable; break;
+    default: break;
+    }
+    if (message) label(14,RESULT_Y,tr(message),INK,1,w-14);
   }
 }
 
@@ -557,6 +664,7 @@ void screenshot_tap(int x, int y, int w, int h) {
     if (control_contains(timer_button(w,option),x,y)) { activate((int)(FIRST_TIMER+option)); return; }
   if (control_contains(folder_button(w,false),x,y)) { activate(CHOOSE_FOLDER); return; }
   if (*folder && control_contains(folder_button(w,true),x,y)) { activate(DEFAULT_FOLDER); return; }
+  if (control_contains(clipboard_button(w),x,y)) { activate(COPY_DESTINATION); return; }
   if (state != SAVED) return;
   for (unsigned action = OPEN_IMAGE; action < PANEL_ACTIONS; ++action)
     if (control_contains(result_button(w,h,action),x,y)) { activate((int)action); return; }

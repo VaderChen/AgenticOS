@@ -13,7 +13,6 @@
 enum {
   HOST_READ = 2, HOST_FORMATS = 3, FORMAT_TEXT = 1, FORMAT_BITMAP = 2,
   REPORT_FORMATS = 2, READ_DATA = 3, WRITE_DATA = 4, PEEK = 8, GET = 10,
-  BITMAP_LIMIT = 32*1024*1024
 };
 typedef struct vmmdev_hgcm_function_parameter64 Param;
 static char *local;
@@ -228,7 +227,7 @@ void clipboard_begin_files(void) {
   clipboard_clear_files();
 }
 bool clipboard_take_image(char *encoded,size_t bytes) {
-  if (!encoded || bytes < 16 || bytes > 4*1024*1024-2048 || bytes%4 ||
+  if (!encoded || bytes < 16 || bytes > CLIPBOARD_IMAGE_LIMIT || bytes%4 ||
       strncmp(encoded,"iVBORw0KGgo",11) || strlen(encoded) != bytes) return false;
   size_t body = strspn(encoded,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/");
   if (bytes-body > 2 || strspn(encoded+body,"=") != bytes-body) return false;
@@ -256,7 +255,7 @@ void *clipboard_read_host_image(size_t *bytes) {
   Param args[] = {number(FORMAT_BITMAP), buffer(header,sizeof header,true), number(0)};
   if (call(READ_DATA,args,3) < 0) return NULL;
   size_t length = args[2].u.value32;
-  if (length <= sizeof header || length > BITMAP_LIMIT) return NULL;
+  if (length <= sizeof header || length > CLIPBOARD_BITMAP_LIMIT) return NULL;
   void *data = malloc(length);
   if (!data) return NULL;
   args[1] = buffer(data,length,true);
@@ -270,7 +269,7 @@ void *clipboard_read_host_image(size_t *bytes) {
   return data;
 }
 bool clipboard_offer_bitmap(void *data,size_t bytes,uint64_t revision) {
-  if (!data || bytes < 40 || bytes > BITMAP_LIMIT || bitmap || !image ||
+  if (!data || bytes < 40 || bytes > CLIPBOARD_BITMAP_LIMIT || bitmap || !image ||
       revision != clipboard_files.revision || !connect_guest()) return false;
   poll_guest();
   if (guest < 0 || host_formats) return false;
