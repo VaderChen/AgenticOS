@@ -20,7 +20,8 @@ static void track_free(void *ptr) {
     atomic_fetch_add(&released, 1);
   }
 }
-const Hardware hal = {0};
+static uint64_t test_millis(void) { return 1; }
+const Hardware hal = {.millis=test_millis};
 void webview_defer_prewarm(bool defer) { (void)defer; }
 static bool visible = true;
 static bool screen_awake = true;
@@ -32,6 +33,30 @@ static struct DamageRegions refreshed;
 bool window_content_visible(enum WinId id) { assert(id == WIN_BROWSER); return visible; }
 bool linux_screen_awake(void) { return screen_awake; }
 bool screen_guard_active(void) { return locked; }
+bool power_waiting(void) { return false; }
+static const char imported_directory[] = "/home/desktop/Downloads/Chrome";
+static unsigned download_requests, opened_directories;
+void files_open_directory(const char *path) {
+  assert(!strcmp(path,imported_directory));
+  opened_directories++;
+}
+pid_t desktop_start_file_input(const char *path,char *const args[],int input,int *output) {
+  assert(!strcmp(path,download_helper) && !strcmp(args[1],"import") && !args[2]);
+  assert(input == download_fd && input >= 0);
+  int pair[2];
+  assert(!socketpair(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0,pair));
+  pid_t pid = fork();
+  assert(pid >= 0);
+  if (!pid) {
+    close(pair[0]);
+    dprintf(pair[1],"%s\n",imported_directory);
+    _exit(0);
+  }
+  close(pair[1]);
+  *output = pair[0];
+  download_requests++;
+  return pid;
+}
 void desktop_invalidate(void) { redraws++; }
 bool linux_refresh_browser_frame(const uint32_t *frame, unsigned w, unsigned h,
                                  const struct DamageRegions *damage) {
@@ -60,6 +85,29 @@ static void take(size_t bytes) {
     assert(n > 0);
     bytes -= (size_t)n;
   }
+}
+
+static void check_download_button(void) {
+  int pair[2];
+  assert(!socketpair(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0,pair));
+  download_fd = pair[0];
+  int w = 336, h = 270;
+  struct ControlRect box = browser_control(BROWSER_DOWNLOADS,w,h);
+  assert(box.x+box.w < browser_control(BROWSER_KEYBOARD,w,h).x);
+  for (unsigned i=0; i<2; ++i) {
+    browser_press(box.x+box.w/2,box.y+box.h/2,w,h);
+    assert(downloads.worker > 0);
+    browser_press(box.x+box.w/2,box.y+box.h/2,w,h);
+    assert(download_requests == i+1);
+    siginfo_t info;
+    assert(!waitid(P_PID,(id_t)downloads.worker,&info,WEXITED|WNOWAIT));
+    poll_downloads(i == 0);
+    assert(opened_directories == 1 && downloads.output == -1 && !downloads.worker);
+  }
+  close(download_fd);
+  close(pair[1]);
+  download_fd = -1;
+  puts("Chrome 匯入圖示、重複點擊及鎖定時的視窗切換防護通過。");
 }
 
 static void update(unsigned x, unsigned y, unsigned w, unsigned h,
@@ -728,6 +776,13 @@ int main(int argc,char **argv) {
   check_hidden_updates();
   check_damage_updates();
   check_clipboard();
+  struct ControlRect legacy_download = browser_control(BROWSER_DOWNLOADS,336,270);
+  assert(!browser_press(legacy_download.x+20,legacy_download.y+17,336,270));
+  const uint8_t download_keys[] = {4,1,0,0,0,0,0xff,0xe3, 4,1,0,0,0,0,0,'j',
+                                   4,0,0,0,0,0,0,'j', 4,0,0,0,0,0,0xff,0xe3};
+  uint8_t key_events[sizeof download_keys];
+  assert(recv(peer,key_events,sizeof key_events,MSG_WAITALL) == sizeof key_events);
+  assert(!memcmp(key_events,download_keys,sizeof download_keys));
   check_mouse();
   check_input_under_backpressure();
 
@@ -827,6 +882,8 @@ int main(int argc,char **argv) {
   assert(shutdown(peer, SHUT_WR) == 0);
   assert(!copy_rectangle(&expected[0][0], W, H, 0, 0, 2, 2));
   close(linkfd); close(peer);
+  failed = false;
+  check_download_button();
   check_close_under_backpressure();
   puts("Chrome 輸入回壓、空批次、首幀、重複畫面、隱藏與熄屏暫停、子程序收尾及像素回歸通過。");
   return 0;

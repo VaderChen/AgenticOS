@@ -111,7 +111,7 @@ fi
 
 umask 077
 runtime=$(mktemp -d /tmp/agenticos-native-browser.XXXXXX) || exit 125
-network='' commands=''
+network='' commands='' downloads=''
 cleanup() {
     if [ -n "$network" ]; then
         kill "$network" 2>/dev/null || :
@@ -121,6 +121,10 @@ cleanup() {
         kill "$commands" 2>/dev/null || :
         wait "$commands" 2>/dev/null || :
         rm -f "$runtime/commands/open"
+    fi
+    if [ -n "$downloads" ]; then
+        kill "$downloads" 2>/dev/null || :
+        wait "$downloads" 2>/dev/null || :
     fi
     rm -f "$runtime/started" "$runtime/fuse.log" "$runtime/netns" \
         "$runtime/network" "$runtime/slirp.log" "$runtime/resolv.conf"
@@ -136,7 +140,7 @@ if [ "$mode" = chrome ]; then
     if [ "${AGENTICOS_CHROME_OPEN_FD:-}" = 5 ] && [ -e /proc/self/fd/5 ]; then
         mkdir "$runtime/commands"
         mkfifo "$runtime/commands/open"
-        cat <&5 5<&- > "$runtime/commands/open" & commands=$!
+        cat <&5 5<&- 6<&- > "$runtime/commands/open" & commands=$!
         exec 5<&-
     fi
 else
@@ -145,7 +149,7 @@ else
 fi
 exec 4<&0
 setpriv --no-new-privs unshare --map-root-user --mount-proc --pid --fork --kill-child "$@" \
-    "$0" --mounted "$mode" "$image" "$runtime" "$profile" <&4 4<&- &
+    "$0" --mounted "$mode" "$image" "$runtime" "$profile" <&4 4<&- 6<&- &
 child=$!
 trap 'kill "$child" 2>/dev/null || :; wait "$child" 2>/dev/null || :; exit 1' HUP INT TERM
 if [ "$mode" = chrome ]; then
@@ -161,8 +165,15 @@ if [ "$mode" = chrome ]; then
     fi
     # 保留客體原有的 10.0.2.2 與 DNS 閘道配置，瀏覽器只接觸本次的網路命名空間。
     "$@" --configure --mtu=1500 --enable-sandbox --enable-seccomp --ready-fd=3 "$child" tap0 \
-        3> "$runtime/network" </dev/null > "$runtime/slirp.log" 2>&1 4<&- &
+        3> "$runtime/network" </dev/null > "$runtime/slirp.log" 2>&1 4<&- 6<&- &
     network=$!
+    # 沙箱完成後才接管。同一個連線也能交給客體啟動的回退路徑。
+    if [ "${AGENTICOS_CHROME_DOWNLOAD_FD:-}" = 6 ] && [ -e /proc/self/fd/6 ] &&
+       wait_ready 200 "$child" test -s "$runtime/started"; then
+        /usr/local/libexec/agenticos-chrome-downloads serve "$profile/Downloads" <&6 >&6 6>&- 4<&- &
+        downloads=$!
+        exec 6<&-
+    fi
 fi
 exit_code=0
 wait "$child" || exit_code=$?

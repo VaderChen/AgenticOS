@@ -541,6 +541,8 @@ VirtualBox 透過 Linux 的 `vboxguest` 驅動交換 UTF-8 文字及點陣圖片
 
 Chrome 與原生工具視窗可用 Ctrl+C、Ctrl+V 互相複製純文字，也能點 Chrome 底部的複製與貼上圖示。系統會在使用者發出貼上指令時，透過 Chrome 的本機顯示通道提供這次要貼上的文字。Chrome 完成複製後，文字進入系統剪貼簿，可貼到對話、文字編輯器和終端機。文字支援四種系統語言，沿用 16 KiB 的容量限制。[RFB 剪貼簿協定](https://github.com/rfbproto/rfbproto/blob/master/rfbproto.rst#extended-clipboard-pseudo-encoding)
 
+使用支援匯入的 Chrome 套件時，點視窗底部的資料夾圖示，可把預設下載資料夾內已完成的檔案匯入桌面帳號的 `~/Downloads/Chrome`，並在檔案管理員開啟。匯入時會顯示等待動畫。同名檔案會加上編號，已匯入的版本可以重複辨識。Chrome 的原始下載可繼續從 Ctrl+J 管理。使用較早的瀏覽器套件時，底部圖示會開啟 Chrome 的下載頁。
+
 在 Chrome 視窗內可用滑鼠拖曳選取文字或移動網頁的捲軸，也可使用滾輪與右鍵選單。拖曳時即使指標移出視窗，放開按鍵也能結束操作。在標題列按右鍵可開啟系統視窗選單。滑鼠指標由桌面繪製，可獨立於 Chrome 畫格更新。顯示通道忙碌時會合併連續的指標移動，按鍵及滾輪事件依序傳送。[RFB 指標事件](https://github.com/rfbproto/rfbproto/blob/master/rfbproto.rst#pointerevent)
 
 檔案管理員與小畫家共用 AgenticOS 桌面剪貼簿。在檔案管理員選取檔案或資料夾後按 Ctrl+C，可到其他分頁或視窗按 Ctrl+V 貼上。搜尋結果也能使用 Ctrl+C、Ctrl+X 或右鍵選單。複製單張圖片檔後，可在小畫家貼到畫布。在小畫家複製畫布後，可貼到另一張畫布，或貼到檔案管理員另存 PNG。目的資料夾已有同名的剪貼簿圖片時，系統會自動加編號。鎖定螢幕時會清除 AgenticOS 工作階段內的剪貼簿。檔案與資料夾可在 AgenticOS 內複製或移動。

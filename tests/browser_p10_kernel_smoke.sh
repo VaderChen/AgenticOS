@@ -90,6 +90,17 @@ touch ns/pid
 check "$browser/kernel" "$browser/initramfs" tcg max 2
 rm ns/pid
 
+# 只有本次工作階段備妥通道，而且客體宣告支援時，才接上下載傳輸。
+download_channel() { AGENTICOS_CHROME_DOWNLOAD_FD=6 sh launch 6<> "$work/downloads"; }
+download_channel
+if grep -Fqx socket,id=downloads,fd=6 "$RESULT"; then exit 1; fi
+printf '%s\n' aosd1 > "$browser/download-export-v1"
+sh launch
+if grep -Fqx socket,id=downloads,fd=6 "$RESULT"; then exit 1; fi
+download_channel
+grep -Fqx socket,id=downloads,fd=6 "$RESULT"
+grep -Fqx 'virtserialport,chardev=downloads,name=agenticos.browser.downloads' "$RESULT"
+
 # 能以原生啟動的主機會先移轉，沙箱未建立時改由客體讀取同一份資料。
 cat > sandbox <<'SH'
 #!/bin/sh

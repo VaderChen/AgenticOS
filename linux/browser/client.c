@@ -1,11 +1,14 @@
 #define _GNU_SOURCE
 #include "client.h"
 #include "clipboard-wire.h"
+#include "../activity.h"
+#include "../files-view.h"
 #include "../graphics/damage.h"
 #include "../graphics/pixels.h"
 #include "../collection.h"
 #include "../keyboard.h"
 #include "../icons.h"
+#include "../monitor-view.h"
 #include "../power.h"
 #include "../surface.h"
 #include "../webview/client.h"
@@ -15,6 +18,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
+#include <limits.h>
 #include <poll.h>
 #include <pthread.h>
 #include <pwd.h>
@@ -35,6 +39,15 @@ static pthread_t reader, writer;
 static int linkfd = -1;
 static int url_fd = -1;
 enum { BROWSER_URL_LIMIT = 4095, BROWSER_URL_QUEUE = 16384, BROWSER_URL_FD = 5 };
+enum { BROWSER_DOWNLOAD_FD = 6 };
+static const char download_helper[] = "/usr/local/libexec/agenticos-chrome-downloads";
+static int download_fd = -1;
+static struct {
+  int output;
+  pid_t worker;
+  uint64_t failed_until;
+  bool abandoned;
+} downloads = {.output=-1};
 static char url_queue[BROWSER_URL_QUEUE];
 static size_t url_start, url_end;
 static int update_fd = -1;
@@ -772,6 +785,13 @@ static void disconnect_display(void) {
     close(url_fd);
     url_fd = -1;
   }
+  if (download_fd >= 0) {
+    shutdown(download_fd,SHUT_RDWR);
+    close(download_fd);
+    download_fd = -1;
+  }
+  if (downloads.worker > 0) downloads.abandoned = true;
+  downloads.failed_until = 0;
   free(pixels);
   pixels = NULL;
   width = height = 0;
@@ -786,6 +806,16 @@ static void disconnect_display(void) {
 }
 static bool url_control_available(void) {
   return access("/var/lib/agenticos-dev/browser/url-open-v1", R_OK) == 0;
+}
+static bool download_control_available(void) {
+  return access(download_helper,X_OK) == 0 &&
+         access("/var/lib/agenticos-dev/browser/download-export-v1",R_OK) == 0;
+}
+static bool inherit_endpoint(int fd,int target) {
+  if (fd < 0) return true;
+  if (dup2(fd,target) < 0 || fcntl(target,F_SETFD,0) < 0) return false;
+  if (fd != target) close(fd);
+  return true;
 }
 static void clear_urls(void) {
   explicit_bzero(url_queue+url_start,url_end-url_start);
@@ -842,19 +872,21 @@ void browser_open(void) {
   if (url_control_available() &&
       socketpair(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0,urls))
     urls[0] = urls[1] = -1;
+  int files[2] = {-1,-1};
+  if (download_control_available() &&
+      socketpair(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0,files))
+    files[0] = files[1] = -1;
   child = fork();
   if (!child) {
     close(s[0]);
     if (urls[0] >= 0) close(urls[0]);
+    if (files[0] >= 0) close(files[0]);
     if (setsid() < 0 || dup2(s[1], 0) < 0 || dup2(s[1], 1) < 0)
       _exit(126);
     if (s[1] > 2)
       close(s[1]);
-    if (urls[1] >= 0) {
-      if (dup2(urls[1],BROWSER_URL_FD) < 0 || fcntl(BROWSER_URL_FD,F_SETFD,0) < 0)
-        _exit(126);
-      if (urls[1] != BROWSER_URL_FD) close(urls[1]);
-    }
+    if (!inherit_endpoint(urls[1],BROWSER_URL_FD) || !inherit_endpoint(files[1],BROWSER_DOWNLOAD_FD))
+      _exit(126);
     const struct passwd *u =
         geteuid() ? getpwuid(geteuid()) : getpwnam("agenticos-browser");
     if (!u || !u->pw_uid)
@@ -866,16 +898,19 @@ void browser_open(void) {
       _exit(126);
     char home[512];
     snprintf(home, sizeof home, "HOME=%s", u->pw_dir);
-    char *env[] = {home, "LANG=C.UTF-8", "PATH=/usr/local/bin:/usr/bin:/bin",
-                   urls[1] >= 0 ? "AGENTICOS_CHROME_OPEN_FD=5" : NULL,
-                   NULL};
+    char *env[6] = {home,"LANG=C.UTF-8","PATH=/usr/local/bin:/usr/bin:/bin"};
+    unsigned next = 3;
+    if (urls[1] >= 0) env[next++] = "AGENTICOS_CHROME_OPEN_FD=5";
+    if (files[1] >= 0) env[next] = "AGENTICOS_CHROME_DOWNLOAD_FD=6";
     execle("/usr/local/libexec/agenticos-chrome", "agenticos-chrome",
            (char *)NULL, env);
     _exit(127);
   }
   close(s[1]);
   if (urls[1] >= 0) close(urls[1]);
+  if (files[1] >= 0) close(files[1]);
   url_fd = urls[0];
+  download_fd = files[0];
   linkfd = s[0];
   failed = false;
   update_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
@@ -941,6 +976,54 @@ void browser_screen_changed(bool awake) {
   request_frame();
   pthread_mutex_unlock(&lock);
 }
+static void import_downloads(void) {
+  if (downloads.worker > 0) return;
+  downloads.failed_until = 0;
+  if (download_fd < 0) {
+    key_event(0xffe3,true);
+    key_event('j',true);
+    key_event('j',false);
+    key_event(0xffe3,false);
+    return;
+  }
+  char *args[] = {"agenticos-chrome-downloads","import",NULL};
+  downloads.worker = desktop_start_file_input(download_helper,args,download_fd,&downloads.output);
+  downloads.abandoned = false;
+  if (downloads.worker < 0) downloads.failed_until = hal.millis()+5000;
+  desktop_invalidate();
+}
+static void poll_downloads(bool active) {
+  if (downloads.failed_until && hal.millis() >= downloads.failed_until) {
+    downloads.failed_until = 0;
+    desktop_invalidate();
+  }
+  if (downloads.worker <= 0) return;
+  int status;
+  pid_t done = waitpid(downloads.worker,&status,WNOHANG);
+  if (!done || (done < 0 && errno == EINTR)) return;
+  downloads.worker = 0;
+  char path[PATH_MAX+1];
+  size_t bytes = 0;
+  while (bytes+1 < sizeof path) {
+    ssize_t part = recv(downloads.output,path+bytes,sizeof path-1-bytes,MSG_DONTWAIT);
+    if (part < 0 && errno == EINTR) continue;
+    if (part <= 0) break;
+    bytes += (size_t)part;
+  }
+  close(downloads.output);
+  downloads.output = -1;
+  if (downloads.abandoned) return;
+  bool success = done > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+  if (!success && (done < 0 || !WIFEXITED(status) || WEXITSTATUS(status) == 2) && download_fd >= 0) {
+    close(download_fd);
+    download_fd = -1;
+  }
+  if (success && bytes > 1 && path[0] == '/' && path[bytes-1] == '\n') {
+    path[bytes-1] = 0;
+    if (active) files_open_directory(path);
+  } else downloads.failed_until = hal.millis()+5000;
+  desktop_invalidate();
+}
 void browser_poll(void) {
   if (closing) {
     if (waitpid(child, NULL, WNOHANG) == child) {
@@ -963,6 +1046,7 @@ void browser_poll(void) {
     }
   }
   bool active = linux_screen_awake() && !screen_guard_active() && !closing;
+  poll_downloads(active && !power_waiting());
   bool visible = active && window_content_visible(WIN_BROWSER);
   pthread_mutex_lock(&lock);
   if (!active) {
@@ -1002,10 +1086,11 @@ void browser_poll(void) {
     desktop_invalidate();
 }
 enum BrowserAction {
-  BROWSER_BACK, BROWSER_REFRESH, BROWSER_ADDRESS, BROWSER_COPY, BROWSER_PASTE, BROWSER_KEYBOARD, BROWSER_ACTIONS
+  BROWSER_BACK, BROWSER_REFRESH, BROWSER_ADDRESS, BROWSER_COPY, BROWSER_PASTE, BROWSER_DOWNLOADS,
+  BROWSER_KEYBOARD, BROWSER_ACTIONS
 };
 static struct ControlRect browser_control(enum BrowserAction action,int w,int h) {
-  const int offsets[] = {5,55,105,155,205,w-58};
+  const int offsets[] = {5,51,97,143,189,235,w-48};
   return (struct ControlRect){offsets[action],h-BROWSER_TOOLBAR_HEIGHT+2,40,34};
 }
 void browser_draw(int w, int h) {
@@ -1024,13 +1109,25 @@ void browser_draw(int w, int h) {
   pthread_mutex_unlock(&lock);
   rect(0,h-BROWSER_TOOLBAR_HEIGHT,w,BROWSER_TOOLBAR_HEIGHT,0xe9edf2);
   bool keyboard = keyboard_visible();
-  const enum Icon icons[] = {IC_BACK,IC_RELOAD,IC_GLOBE,IC_COPY,IC_PASTE,IC_KEYBOARD};
+  const enum Icon icons[] = {IC_BACK,IC_RELOAD,IC_GLOBE,IC_COPY,IC_PASTE,IC_FOLDER,IC_KEYBOARD};
   const unsigned titles[] = {T_back,T_hardware_refresh,T_hint_address,
                              T_clipboard_copy,T_clipboard_paste,
+                             download_fd >= 0 ? T_browser_import_downloads : T_browser_downloads,
                              keyboard ? T_hint_hide_keyboard : T_show_keyboard};
-  for (enum BrowserAction action = BROWSER_BACK; action < BROWSER_ACTIONS; ++action)
-    control_icon_action(browser_control(action,w,h),icons[action],titles[action],
-                        action == BROWSER_KEYBOARD && keyboard);
+  for (enum BrowserAction action = BROWSER_BACK; action < BROWSER_ACTIONS; ++action) {
+    struct ControlRect box = browser_control(action,w,h);
+    if (action == BROWSER_DOWNLOADS && downloads.worker > 0 && !downloads.abandoned) {
+      control_face(box.x,box.y,box.w,box.h,false);
+      linux_activity(box.x+(box.w-ACTIVITY_SIZE)/2,box.y+(box.h-ACTIVITY_SIZE)/2,ACCENT);
+      control_hint(box,T_browser_import_progress);
+    } else control_icon_action(box,icons[action],titles[action],action == BROWSER_KEYBOARD && keyboard);
+  }
+  if (downloads.failed_until) {
+    linux_protect_retained_regions();
+    int notice_width = text_width(tr(T_browser_import_failed))+24;
+    if (notice_width > w-24) notice_width = w-24;
+    control_hint_label(12,h-BROWSER_TOOLBAR_HEIGHT-38,notice_width,tr(T_browser_import_failed));
+  }
 }
 static void key_event(unsigned key, bool down) {
   pthread_mutex_lock(&lock);
@@ -1104,6 +1201,7 @@ bool browser_press(int x,int y,int w,int h) {
         browser_clipboard_shortcut(action == BROWSER_PASTE,false);
         break;
       }
+      if (action == BROWSER_DOWNLOADS) { import_downloads(); break; }
       if (mods[action]) key_event(mods[action],true);
       key_event(keys[action],true);
       key_event(keys[action],false);

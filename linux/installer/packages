@@ -44,6 +44,7 @@ while read -r component version package_arch; do
       put linux/browser/migrate-profile usr/local/libexec/agenticos-browser-migrate-profile 755
       put linux/browser/launch usr/local/libexec/agenticos-chrome 755
       put linux/browser/session usr/local/libexec/agenticos-chrome-session 755
+      put "$a/agenticos-chrome-downloads" usr/local/libexec/agenticos-chrome-downloads 755
       for f in "$a"/graphics/vulkan-*; do put "$f" "opt/agenticos/graphics/${f##*/}" 755; done
       if [ "$arch" = aarch64 ]; then
         sh linux/graphics/tb-x705f/payload stage "$a/graphics" "$root/opt/agenticos/graphics/boards/TB-X705F"
