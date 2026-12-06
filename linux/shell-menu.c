@@ -1,4 +1,5 @@
 #include "controls.h"
+#include "collection.h"
 #include "strings.h"
 #include "shell-menu.h"
 #include "video-view.h"
@@ -14,6 +15,7 @@
 #include "surface.h"
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 #include <sys/utsname.h>
 
 struct Panel {
@@ -59,11 +61,52 @@ enum {
   MENU_X = 7,
   MENU_Y = 4,
   MENU_WIDTH = 216,
-  MENU_ROW = 38,
-  MENU_PAD = 6
+  MENU_MIN_ROW = 32,
+  MENU_MAX_ROW = 38,
+  MENU_PAD = 6,
+  MENU_SCROLL_GUTTER = 20,
+  MENU_DRAG_THRESHOLD = 7
 };
-static bool menu_open;
-static int keyboard_item = -1;
+static struct {
+  size_t first;
+  int selection;
+  bool open;
+  struct ScrollBarInput scroll;
+  struct {
+    size_t first;
+    int row, x, y;
+    bool active, moved;
+  } press;
+} menu = {.selection=-1};
+
+struct MenuLayout {
+  struct ControlRect box;
+  struct ListView list;
+  struct ScrollBar bar;
+};
+
+static struct MenuLayout menu_layout(int height) {
+  const int count = LENGTH(system_items);
+  int available = height-MENU_Y-2*MENU_PAD-4;
+  int row = available/count;
+  if (row < MENU_MIN_ROW) row = MENU_MIN_ROW;
+  if (row > MENU_MAX_ROW) row = MENU_MAX_ROW;
+  int visible = available > 0 ? available/row : 0;
+  if (visible > count) visible = count;
+  struct ControlRect box = {MENU_X,MENU_Y,MENU_WIDTH,2*MENU_PAD+visible*row};
+  int gutter = visible < count ? MENU_SCROLL_GUTTER : 0;
+  struct ListView list = list_view((struct ControlRect){box.x+5,box.y+MENU_PAD,
+                                   box.w-10-gutter,visible*row},row);
+  size_t last = scroll_last((size_t)count,(size_t)visible);
+  menu.first = scroll_step(menu.first,last,0);
+  if (visible && menu.selection >= 0) {
+    size_t selected = (size_t)menu.selection;
+    if (selected < menu.first) menu.first = selected;
+    else if (selected >= menu.first+(size_t)visible) menu.first = selected-(size_t)visible+1;
+  }
+  struct ControlRect track = {list.area.x+list.area.w,list.area.y,gutter,list.area.h};
+  return (struct MenuLayout){box,list,scroll_bar(track,(size_t)count,(size_t)visible,menu.first)};
+}
 
 static int indicator_pitch(int w) {
   int pitch = (w-SYSTEM_BUTTON-CLOCK_WIDTH)/LENGTH(indicators);
@@ -81,14 +124,17 @@ void shell_draw_locked_bar(int w) {
   if (keyboard_visible()) rounded(left+3,2,pitch-6,LINUX_STATUS_HEIGHT-4,8,0x55616c);
   linux_icon(IC_KEYBOARD,left+(pitch-22)/2,3,22,INK,0);
 }
+bool shell_menu_active(void) { return menu.open; }
+
 static void toggle_menu(void) {
-  menu_open = !menu_open;
-  keyboard_item = -1;
+  if (menu.open) { shell_menu_close(); return; }
+  menu.open = true;
+  if (menu_layout(windows_height()).bar.last) scroll_bar_show(&menu.scroll,hal.millis());
   desktop_invalidate();
 }
 void shell_draw_bar(int w, const char *clock, bool wireless, int network, int charge, int volume) {
   linux_status_background(0x17202b, 168);
-  if (menu_open)
+  if (menu.open)
     rounded(6, 2, 36, LINUX_STATUS_HEIGHT - 4, 8, 0x586571);
   linux_icon(IC_MARK, 13, 2, 24, PAPER, 0);
   int pitch = indicator_pitch(w);
@@ -129,7 +175,7 @@ void shell_bar_tap(int x, int w) {
     toggle_menu();
     return;
   }
-  menu_open = false;
+  shell_menu_close();
   if (x >= w - CLOCK_WIDTH)
     linux_open_panel(WIN_TIME);
   else if (x >= first_indicator(w)) {
@@ -144,84 +190,195 @@ void shell_bar_tap(int x, int w) {
   desktop_invalidate();
 }
 void shell_menu_close(void) {
-  if (menu_open) toggle_menu();
+  if (!menu.open) return;
+  memset(&menu,0,sizeof menu);
+  menu.selection = -1;
+  desktop_invalidate();
 }
-static int menu_row_height(int height) {
-  int fit = (height-MENU_Y-2*MENU_PAD-4)/LENGTH(system_items);
-  return fit < 20 ? 20 : fit > MENU_ROW ? MENU_ROW : fit;
+
+static bool menu_item_enabled(int index) {
+  if (index == MENU_SWITCHER) return windows_switcher_available();
+  if (index == MENU_SHOW_DESKTOP) return windows_desktop_available();
+  return true;
 }
 void shell_draw_menu(int height) {
-  if (!menu_open)
-    return;
+  if (!menu.open) return;
+  struct MenuLayout layout = menu_layout(height);
+  if (!layout.list.rows) return;
   linux_protect_retained_regions();
-  int row = menu_row_height(height);
-  int h = 2 * MENU_PAD + LENGTH(system_items) * row;
-  rounded(MENU_X - 1, MENU_Y + 3, MENU_WIDTH + 2, h + 1, 12, 0xb1b8c0);
-  rounded(MENU_X - 1, MENU_Y - 1, MENU_WIDTH + 2, h + 2, 12, 0xbcc1c8);
-  rounded(MENU_X, MENU_Y, MENU_WIDTH, h, 11, 0xf7f8fb);
-  for (int i = 0; i < LENGTH(system_items); ++i) {
-    int y = MENU_Y + MENU_PAD + i * row;
-    bool selected = i == keyboard_item;
-    bool enabled = i == MENU_SWITCHER ? windows_switcher_available() :
-                   i == MENU_SHOW_DESKTOP ? windows_desktop_available() : true;
+  struct ControlRect box = layout.box;
+  rounded(box.x-1,box.y+3,box.w+2,box.h+1,12,0xb1b8c0);
+  rounded(box.x-1,box.y-1,box.w+2,box.h+2,12,0xbcc1c8);
+  rounded(box.x,box.y,box.w,box.h,11,0xf7f8fb);
+  for (int offset = 0; offset < layout.list.rows; ++offset) {
+    int i = (int)menu.first+offset;
+    struct ControlRect row = list_view_row(layout.list,offset);
+    bool selected = i == menu.selection;
+    bool enabled = menu_item_enabled(i);
     if (selected)
-      rounded(MENU_X + 5, y + 2, MENU_WIDTH - 10, row - 4, 7, enabled ? ACCENT : TINT);
+      rounded(row.x,row.y+2,row.w,row.h-4,7,enabled ? ACCENT : TINT);
     unsigned color = enabled ? (selected ? PAPER : INK) : DIM;
-    int icon = row < 26 ? row-6 : 20;
+    int icon = 20;
     bool restoring = i == MENU_SHOW_DESKTOP && windows_desktop_showing();
-    linux_icon(system_items[i].icon, MENU_X + 25-icon/2, y+(row-icon)/2, icon, color, restoring);
+    linux_icon(system_items[i].icon,row.x+20-icon/2,row.y+(row.h-icon)/2,icon,color,restoring);
+    int label_width = row.w-49;
     const char *title;
     if (i == MENU_CONVERSATION || i == MENU_DESKTOP) {
       title=tr(i==MENU_DESKTOP ? T_home_advanced : T_home_simple);
+      label_width -= 24;
       if ((i==MENU_CONVERSATION) == desktop_simple())
-        linux_icon(IC_CHECK,MENU_X+MENU_WIDTH-30,y+(row-16)/2,16,color,0);
+        linux_icon(IC_CHECK,row.x+row.w-25,row.y+(row.h-16)/2,16,color,0);
     } else if (i == MENU_SWITCHER) title = tr(T_window_switcher);
     else if (i == MENU_SHOW_DESKTOP) title = tr(restoring ? T_windows_restore : T_show_desktop);
     else title = window_title(system_items[i].id);
-    row_label(MENU_X+46,y,MENU_WIDTH-76,row,title,color,1,false);
+    row_label(row.x+41,row.y,label_width,row.h,title,color,1,false);
     if (i == 1 || i == MENU_DESKTOP)
-      rect(MENU_X + 13, y + row - 1, MENU_WIDTH - 26, 1, LINE);
+      rect(row.x+8,row.y+row.h-1,row.w-16,1,LINE);
   }
+  scroll_bar_draw(layout.bar,&menu.scroll);
 }
 static void select_menu(int index) {
-  menu_open = false;
+  if (index >= 0 && index < LENGTH(system_items) && !menu_item_enabled(index)) return;
+  shell_menu_close();
   if (index >= 0 && index < LENGTH(system_items)) {
     if (index==MENU_CONVERSATION || index==MENU_DESKTOP) desktop_set_mode(index==MENU_DESKTOP);
     else if (index == MENU_SWITCHER) windows_switcher_open(false,false);
     else if (index == MENU_SHOW_DESKTOP) windows_desktop_toggle();
     else linux_open_panel(system_items[index].id);
   }
-  desktop_invalidate();
 }
+
+static int menu_hit(struct MenuLayout layout,int x,int y) {
+  int row = list_view_hit(layout.list,x,y);
+  return row < 0 ? -1 : (int)menu.first+row;
+}
+
 bool shell_menu_tap(int x, int y, int height) {
-  if (!menu_open)
-    return false;
-  int top = MENU_Y + MENU_PAD;
-  int index = x >= MENU_X && x < MENU_X + MENU_WIDTH && y >= top
-                  ? (y - top) / menu_row_height(height)
-                  : -1;
-  select_menu(index);
+  if (!menu.open) return false;
+  struct MenuLayout layout = menu_layout(height);
+  int index = menu_hit(layout,x,y);
+  if (index >= 0 || !control_contains(layout.box,x,y)) select_menu(index);
   return true;
 }
+
+bool shell_menu_motion(int x,int y,bool down,int height) {
+  if (!menu.open) return false;
+  if (!down && !menu.press.active && !menu.scroll.dragging) return false;
+  struct MenuLayout layout = menu_layout(height);
+  uint64_t now = hal.millis();
+  if (menu.scroll.dragging) {
+    if (scroll_bar_motion(layout.bar,&menu.scroll,y,down,now,&menu.first) || !down)
+      desktop_invalidate();
+    return true;
+  }
+  if (!menu.press.active) {
+    if (!control_contains(layout.box,x,y)) select_menu(-1);
+    else if (scroll_bar_press(layout.bar,&menu.scroll,x,y,now,&menu.first)) {
+      menu.selection = -1;
+      desktop_invalidate();
+    } else {
+      menu.selection = menu.press.row = menu_hit(layout,x,y);
+      menu.press.x = x;
+      menu.press.y = y;
+      menu.press.first = menu.first;
+      menu.press.active = true;
+      menu.press.moved = false;
+      desktop_invalidate();
+    }
+    return true;
+  }
+  int travel = menu.press.y-y;
+  if (abs(travel) >= MENU_DRAG_THRESHOLD || abs(menu.press.x-x) >= MENU_DRAG_THRESHOLD)
+    menu.press.moved = true;
+  if (menu.press.moved) {
+    bool redraw = menu.selection >= 0;
+    menu.selection = -1;
+    if (layout.bar.last) {
+      size_t first = scroll_step(menu.press.first,layout.bar.last,travel/layout.list.row_height);
+      if (first != menu.first || abs(travel) >= MENU_DRAG_THRESHOLD) {
+        if (scroll_bar_show(&menu.scroll,now) || first != menu.first) redraw = true;
+        menu.first = first;
+      }
+    }
+    if (redraw) desktop_invalidate();
+  }
+  if (!down) {
+    menu.press.active = false;
+    int row = menu_hit(layout,x,y);
+    if (!menu.press.moved && row >= 0 && row == menu.press.row) select_menu(row);
+  }
+  return true;
+}
+
+bool shell_menu_scroll(int x,int y,int lines,int height) {
+  if (!menu.open) return false;
+  struct MenuLayout layout = menu_layout(height);
+  if (!menu.press.active && !menu.scroll.dragging && layout.bar.last && lines &&
+      control_contains(layout.box,x,y)) {
+    menu.first = scroll_step(menu.first,layout.bar.last,lines);
+    menu.selection = menu_hit(layout,x,y);
+    scroll_bar_show(&menu.scroll,hal.millis());
+    desktop_invalidate();
+  }
+  return true;
+}
+
+bool shell_menu_hover(int x,int y,int height) {
+  if (!menu.open) return false;
+  struct MenuLayout layout = menu_layout(height);
+  int row = menu_hit(layout,x,y);
+  bool redraw = scroll_bar_hover(layout.bar,&menu.scroll,x,y,hal.millis());
+  if (redraw || row != menu.selection) desktop_invalidate();
+  menu.selection = row;
+  return true;
+}
+
+void shell_menu_tick(uint64_t now) {
+  if (menu.open && scroll_bar_tick(&menu.scroll,now)) desktop_invalidate();
+}
+
 bool shell_menu_key(unsigned key, bool down) {
   if (key == KEY_F10) {
     if (down)
       toggle_menu();
     return true;
   }
-  if (!menu_open)
+  if (!menu.open)
     return false;
   if (!down)
     return true;
-  if (key == KEY_ESCAPE)
-    select_menu(-1);
-  else if (key == KEY_ENTER || key == KEY_KP_ENTER)
-    select_menu(keyboard_item < 0 ? 0 : keyboard_item);
-  else if (key == KEY_DOWN || key == KEY_TAB)
-    keyboard_item = (keyboard_item + 1) % LENGTH(system_items);
-  else if (key == KEY_UP)
-    keyboard_item =
-        keyboard_item <= 0 ? LENGTH(system_items) - 1 : keyboard_item - 1;
+  struct MenuLayout layout = menu_layout(windows_height());
+  if (key == KEY_ESCAPE) { shell_menu_close(); return true; }
+  if (key == KEY_ENTER || key == KEY_KP_ENTER) {
+    if (!menu.press.active && !menu.scroll.dragging && layout.list.rows)
+      select_menu(menu.selection < 0 ? (int)menu.first : menu.selection);
+    return true;
+  }
+  if (!layout.list.rows || menu.press.active || menu.scroll.dragging) return true;
+  int selected = menu.selection;
+  const int count = LENGTH(system_items);
+  switch (key) {
+  case KEY_HOME: selected = 0; break;
+  case KEY_END: selected = count-1; break;
+  case KEY_DOWN: case KEY_TAB:
+    selected = selected < 0 ? (int)menu.first : (selected+1)%count;
+    break;
+  case KEY_UP:
+    if (selected < 0 && menu.first) selected = (int)menu.first-1;
+    else selected = selected > 0 ? selected-1 : count-1;
+    break;
+  case KEY_PAGEUP:
+    selected = selected < 0 ? (int)menu.first : selected-layout.list.rows;
+    break;
+  case KEY_PAGEDOWN:
+    selected = selected < 0 ? (int)menu.first+layout.list.rows-1 : selected+layout.list.rows;
+    break;
+  default: return true;
+  }
+  menu.selection = selected < 0 ? 0 : selected >= count ? count-1 : selected;
+  size_t previous = menu.first;
+  menu_layout(windows_height());
+  if (menu.first != previous) scroll_bar_show(&menu.scroll,hal.millis());
   desktop_invalidate();
   return true;
 }

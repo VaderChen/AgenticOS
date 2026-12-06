@@ -1,6 +1,7 @@
 /* 從原生桌面事件驗證視窗焦點、最小化還原及觸控切換。 */
 #undef NDEBUG
 #include "../linux/windows.c"
+#include "../linux/shell-menu.c"
 #include "../linux/font.h"
 #include <assert.h>
 #include <poll.h>
@@ -220,7 +221,7 @@ static enum WinId selection(void) {
 
 static void show_from_menu(void) {
   linux_status_tap(16,WIDTH);
-  for (int i = 0; i < 5; ++i) key(KEY_DOWN);
+  for (int i = 0; i <= MENU_SWITCHER; ++i) key(KEY_DOWN);
   key(KEY_ENTER);
   assert(windows_switcher_active() && !switcher.hold_alt);
 }
@@ -228,7 +229,7 @@ static void show_from_menu(void) {
 static void desktop_menu_item(void) {
   linux_status_tap(16,WIDTH);
   if (windows_desktop_showing()) draw(HEIGHT,getenv("AOS_RESTORE_WINDOWS_SCREENSHOT"));
-  for (int i = 0; i < 6; ++i) key(KEY_DOWN);
+  for (int i = 0; i <= MENU_SHOW_DESKTOP; ++i) key(KEY_DOWN);
   key(KEY_ENTER);
 }
 
@@ -417,6 +418,111 @@ static void verify_touch(void) {
   assert(!windows_switcher_active());
 }
 
+static void open_system_menu(void) {
+  linux_pointer(16,8,false,true);
+  linux_pointer(16,8,true,true);
+  linux_pointer(16,8,false,true);
+  assert(shell_menu_active() && menu.first == 0 && !menu.press.active);
+}
+
+static void verify_system_menu_scroll(void) {
+  enum { SHORT_HEIGHT = 420, SHORT_BODY = SHORT_HEIGHT-LINUX_STATUS_HEIGHT };
+  draw(SHORT_HEIGHT,NULL);
+  window_open(WIN_TERMINAL);
+  enum WinId original = window_focus();
+  struct MenuLayout tall = menu_layout(900);
+  assert(tall.list.rows == LENGTH(system_items) && !tall.bar.last);
+
+  open_system_menu();
+  struct MenuLayout layout = menu_layout(SHORT_BODY);
+  assert(layout.box.y+layout.box.h+4 <= SHORT_BODY && layout.list.rows >= 8 && layout.bar.last);
+  assert(layout.list.row_height >= MENU_MIN_ROW && menu.scroll.expires);
+  draw(SHORT_HEIGHT,getenv("AOS_WINDOW_SWITCHER_MENU_SCREENSHOT"));
+  struct ControlRect row = list_view_row(layout.list,2);
+  pointer(row.x+22,row.y+15,false,true);
+  linux_pointer_wheel(-3);
+  assert(menu.first == 3 && menu.selection == 5);
+  pointer(WIDTH-10,row.y+15,false,true);
+  linux_pointer_wheel(-4);
+  assert(menu.first == 3 && window_focus() == original);
+  shell_menu_tick(menu.scroll.expires);
+  assert(!scroll_bar_visible(&menu.scroll));
+  pointer(layout.bar.track.x+7,layout.bar.track.y+6,false,true);
+  assert(scroll_bar_visible(&menu.scroll));
+  linux_pointer_wheel(-LENGTH(system_items));
+  assert(menu.first == layout.bar.last);
+  row = list_view_row(layout.list,layout.list.rows-1);
+  tap(row.x+24,row.y+row.h/2);
+  assert(!shell_menu_active() && window_focus() == WIN_POWER_ACTIONS);
+  window_close(WIN_POWER_ACTIONS);
+
+  open_system_menu();
+  row = list_view_row(layout.list,8);
+  int x = row.x+22, y = row.y+row.h/2;
+  pointer(x,y,false,false);
+  pointer(x,y,true,false);
+  assert(menu.press.active && menu.first == 0 && window_focus() == original);
+  y -= layout.list.row_height*5;
+  pointer(x,y,true,false);
+  assert(menu.first == 5);
+  pointer(x,y+layout.list.row_height*5,true,false);
+  assert(menu.first == 0);
+  pointer(x,y,true,false);
+  pointer(x,y,false,false);
+  assert(shell_menu_active() && !menu.press.active && menu.first == 5 && window_focus() == original);
+
+  layout = menu_layout(SHORT_BODY);
+  x = layout.bar.track.x+8;
+  y = layout.bar.thumb.y+layout.bar.thumb.h/2;
+  pointer(x,y,false,true);
+  pointer(x,y,true,true);
+  assert(menu.scroll.dragging);
+  pointer(x,SHORT_BODY-1,true,true);
+  pointer(x,SHORT_BODY-1,false,true);
+  assert(shell_menu_active() && menu.first == layout.bar.last && !menu.scroll.dragging);
+  tap(layout.list.area.x+18,SHORT_BODY-1);
+  assert(!shell_menu_active() && window_focus() == original);
+
+  open_system_menu();
+  row = list_view_row(layout.list,0);
+  pointer(row.x+24,row.y+row.h/2,false,false);
+  pointer(row.x+24,row.y+row.h/2,true,false);
+  pointer(row.x+70,row.y+row.h/2,true,false);
+  pointer(row.x+70,row.y+row.h/2,false,false);
+  assert(shell_menu_active() && !menu.press.active && menu.selection == -1 && window_focus() == original);
+  pointer(row.x+24,row.y+row.h/2,false,true);
+  pointer(row.x+24,row.y+row.h/2,true,true);
+  assert(menu.press.active);
+  desktop_release_pointer();
+  assert(!shell_menu_active() && window_focus() == original);
+
+  on_key(KEY_F10,true);
+  on_key(KEY_F10,true);
+  on_key(KEY_F10,false);
+  assert(shell_menu_active());
+  key(KEY_PAGEDOWN);
+  assert(menu.selection == layout.list.rows-1 && menu.first == 0);
+  key(KEY_PAGEDOWN);
+  int next_page = 2*layout.list.rows-1;
+  if (next_page >= LENGTH(system_items)) next_page = LENGTH(system_items)-1;
+  assert(menu.selection == next_page && menu.first == (size_t)(next_page-layout.list.rows+1));
+  key(KEY_PAGEUP);
+  assert(menu.selection < layout.list.rows && menu.first == (size_t)menu.selection);
+  key(KEY_HOME);
+  assert(menu.selection == 0 && menu.first == 0);
+  key(KEY_UP);
+  assert(menu.selection == LENGTH(system_items)-1 && menu.first == layout.bar.last);
+  key(KEY_END);
+  assert(menu.selection == LENGTH(system_items)-1 && menu.first == layout.bar.last);
+  draw(SHORT_HEIGHT,getenv("AOS_SYSTEM_MENU_LAST_SCREENSHOT"));
+  on_key(KEY_ENTER,true);
+  on_key(KEY_ENTER,true);
+  on_key(KEY_ENTER,false);
+  assert(!shell_menu_active() && window_focus() == WIN_POWER_ACTIONS);
+  window_close(WIN_POWER_ACTIONS);
+  window_close(WIN_TERMINAL);
+}
+
 int main(int argc,char **argv) {
   assert(argc == 2 && linux_font_load(argv[1]) >= 2);
   desktop_set_language(1);
@@ -433,13 +539,6 @@ int main(int argc,char **argv) {
   verify_keyboard_adjustment();
   verify_keyboard();
   verify_touch();
-
-  enum { SHORT_HEIGHT = 420 };
-  draw(SHORT_HEIGHT,NULL);
-  linux_status_tap(16,WIDTH);
-  draw(SHORT_HEIGHT,getenv("AOS_WINDOW_SWITCHER_MENU_SCREENSHOT"));
-  key(KEY_UP);
-  key(KEY_ENTER);
-  assert(window_focus() == WIN_POWER_ACTIONS);
-  puts("視窗切換、貼齊、邊緣縮放、標題列選單與鍵盤調整均通過。");
+  verify_system_menu_scroll();
+  puts("系統選單的滾輪、觸控、滑塊與鍵盤捲動均通過，視窗操作回歸測試通過。");
 }

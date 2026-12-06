@@ -1543,12 +1543,12 @@ int linux_edit_target(void) {
 }
 bool linux_window_motion(int x, int y, bool down, int w, int h) {
   (void)w;
-  (void)h;
   if (windows_switcher_active()) {
     terminal_scroll_cancel();
     return windows_switcher_motion(y,down);
   }
   if (windows_adjusting()) return false;
+  if (shell_menu_active()) return shell_menu_motion(x,y,down,h);
   if (context_active()) {
     struct ContextPanel *panel = context.group ? &context.child : &context.root;
     if (panel->scroll.dragging) {
@@ -1638,6 +1638,7 @@ void linux_window_scroll_hover(int x, int y) {
     windows_switcher_hover(x,y);
     return;
   }
+  if (shell_menu_hover(x,y,windows_height())) return;
   if (context_active()) {
     struct ContextPanel *hit = context_panel_at(x,y);
     struct ContextPanel *panels[] = {&context.root,&context.child};
@@ -1684,6 +1685,7 @@ void linux_window_scroll(int x, int y, int lines) {
     return;
   }
   if (windows_adjusting()) return;
+  if (shell_menu_scroll(x,y,lines,windows_height())) return;
   if (context_active()) {
     struct ContextPanel *panel = context_panel_at(x,y);
     if (panel) {
@@ -1831,6 +1833,7 @@ void linux_reset_input_modifiers(void) {
   terminal_scroll_cancel();
   windows_cancel_move();
   windows_switcher_cancel();
+  shell_menu_close();
 }
 void keyboard_reset(void) {
   keyboard_hide();
@@ -1948,10 +1951,9 @@ bool linux_surface_tap(int x, int y, int w, int h) {
     return true;
   }
   if (windows_adjusting()) { windows_cancel_move(); return true; }
+  if (shell_menu_tap(x,y,h)) return true;
   if (context_tap(x, y)) return true;
   input_caret_reset();
-  if (shell_menu_tap(x,y,h))
-    return true;
   if (notification_banner_tap(x,y,w))
     return true;
   if (keyboard_shown && y >= h - KEYBOARD_HEIGHT - KEYBOARD_BAR_HEIGHT && y < h - KEYBOARD_HEIGHT) {
@@ -2106,6 +2108,18 @@ bool linux_surface_key(unsigned key, bool down) {
     }
     return true;
   }
+  if (shell_menu_active() || (key == KEY_F10 && window_fullscreen_id() == WIN_NONE)) {
+    if (down && key == KEY_F10 && !shell_menu_active()) {
+      context.open = false;
+      files_drag_cancel();
+      terminal_scroll_cancel();
+      windows_cancel_move();
+    }
+    if (shell_menu_key(key,down)) {
+      if (down && (key == KEY_F10 || !shell_menu_active())) panel_activation_key = key;
+      return true;
+    }
+  }
   if (context_key(key,down)) return true;
   if (ctrl && command && !alt && !shift && windows_place_key(key,down)) {
     if (down) shell_menu_close();
@@ -2113,9 +2127,8 @@ bool linux_surface_key(unsigned key, bool down) {
   }
   enum WinId target = window_focus();
   bool clipboard_modifiers = ctrl || command;
-  if (target == WIN_SCREENSHOT) return shell_menu_key(key,down) || screenshot_panel_key(key,down,shift);
+  if (target == WIN_SCREENSHOT) return screenshot_panel_key(key,down,shift);
   if (target == WIN_TERMINAL) {
-    if (shell_menu_key(key, down)) return true;
     if (!down || mod) return true;
     if (alt && !ctrl && !command && terminal_pane_key(key,shift)) keyboard_hide();
     else if (shift && !alt && (ctrl || command) && (key == KEY_D || key == KEY_O)) {
@@ -2222,7 +2235,6 @@ bool linux_surface_key(unsigned key, bool down) {
     return true;
   }
   if (target == WIN_QUICK_LAUNCH || target == WIN_CLIPBOARD_HISTORY) {
-    if (shell_menu_key(key,down)) return true;
     if (mod) return false;
     if (ctrl || command || alt) return true;
     if (down) input_caret_reset();
@@ -2236,10 +2248,9 @@ bool linux_surface_key(unsigned key, bool down) {
     }
     return handled;
   }
-  if (target == WIN_TEXT_EDITOR) return shell_menu_key(key,down) || alt ||
-    text_editor_key(key,down,shift,clipboard_modifiers);
+  if (target == WIN_TEXT_EDITOR) return alt || text_editor_key(key,down,shift,clipboard_modifiers);
   if (target == WIN_THREAD_OPTIONS) {
-    if (shell_menu_key(key,down) || mod || ctrl || command || alt) return true;
+    if (mod || ctrl || command || alt) return true;
     if (down) input_caret_reset();
     bool handled = thread_options_key(key,down,shift);
     if (down && !thread_options_editor()) keyboard_hide();
@@ -2265,8 +2276,6 @@ bool linux_surface_key(unsigned key, bool down) {
     }
     return true;
   }
-  if (shell_menu_key(key, down))
-    return true;
   if (target == WIN_DISPLAY && !ctrl && !command && !alt) {
     if (down && display_idle_options) {
       display_idle_options = screen_idle_panel_key(key,shift);
@@ -2498,6 +2507,7 @@ void linux_status_poll(void) {
     if (context.group && scroll_bar_tick(&context.child.scroll,t)) redraw = true;
     if (redraw) desktop_invalidate();
   }
+  shell_menu_tick(t);
   windows_switcher_tick(t);
   files_scroll_tick(t);
   file_picker_tick(t);

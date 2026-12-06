@@ -90,6 +90,8 @@ P10 可用實體音量鍵調整喇叭音量。按鍵時會短暫顯示音量條�
 
 左上系統選單可開啟設定、終端機、計畫與活動監視器。左下 Dock 可用觸控開啟 Apps、Google Chrome、終端機及計畫。右側半透明狀態列以圖示呈現網路、電量、帳號、用量與輸入狀態，時鐘顯示時、分。點圖示可查詢詳細資料。在視窗右上角可最大化、縮小或關閉，縮小的視窗可從畫面底部還原。Apps 頁支援安裝、開啟和卸載套件。
 
+系統選單超過畫面高度時，可用滾輪、觸控滑動或拖曳右側滑塊查看後續項目。停在捲軸區或捲動時會顯示滑塊，閒置約 1.5 秒後隱藏。F10 可開關選單。方向鍵可逐項選擇，Page Up／Page Down 可換頁，Home／End 可跳到首尾，Enter 執行選取的項目，Esc 或點選單外側可以關閉。鍵盤焦點會自動捲入畫面。[Microsoft 鍵盤操作指南](https://learn.microsoft.com/en-us/windows/apps/design/input/keyboard-interactions) · [Apple 捲動檢視指南](https://developer.apple.com/design/human-interface-guidelines/scroll-views)
+
 「小畫家」位於媒體類別，可用滑鼠或觸控畫筆、擦除、畫形狀及填色，也可復原和重做。透過系統檔案選擇器開啟 PNG、JPEG、BMP、GIF 或 WebP，再儲存成 PNG。超過 1,024 × 768 的圖片會等比例縮入畫布。
 
 「郵件」位於生產力類別，帳號可從應用程式或「系統設定 → 帳號 → 郵件帳號」管理。收件匣以純文字呈現郵件，並可撰寫與回覆。確認收件者後才送出。郵件密語與憑證由系統專用管道交給 Rust 處理，其他 WebView 和 Agent 無法使用這個管道。 [郵件帳號與服務授權](docs/accounts.md)

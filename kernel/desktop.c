@@ -2384,6 +2384,7 @@ void linux_pointer_context(void) {
         *deleting_id || mode_menu || held || screenshot_selecting())
         return;
     screen_idle_activity(hal.millis());
+    if (shell_menu_active()) { shell_menu_close(); return; }
     if (desktop_conversation_search_allowed() &&
         open_thread_options(thread_row_at(pointer_x,pointer_y-LINUX_STATUS_HEIGHT))) return;
     linux_context_menu(pointer_x, pointer_y - LINUX_STATUS_HEIGHT, width, height);
@@ -2436,6 +2437,7 @@ static void pointer_event(int x, int y, bool pressed) {
 }
 void desktop_release_pointer(void){
     held=false;
+    shell_menu_close();
     windows_cancel_move();
     files_drag_cancel();
     if (screenshot_selecting()) screenshot_cancel();
@@ -2699,7 +2701,8 @@ void on_key(unsigned scan, bool down) {
     unsigned shift = scan == KEY_LEFT_SHIFT ? 1 : scan == KEY_RIGHT_SHIFT ? 2 : 0;
     if (shift) {
         if (down && !(shifts & shift)) {
-            shift_tap = !shifts && !shortcut_modifiers && !*deleting_id && input_active && !windows_adjusting();
+            shift_tap = !shifts && !shortcut_modifiers && !*deleting_id && input_active &&
+                        !windows_adjusting() && !shell_menu_active();
             shifts |= shift;
         } else if (!down) {
             bool toggle = shift_tap && shifts == shift && input_active;
@@ -2727,7 +2730,8 @@ void on_key(unsigned scan, bool down) {
             chat_branch_request(scan == KEY_B ? chat_branch.index[count-1] : 0);
         return;
     }
-    if (down && !windows_adjusting() && (window_focus() == WIN_QUICK_LAUNCH || window_focus() == WIN_CLIPBOARD_HISTORY ||
+    if (down && !windows_adjusting() && !shell_menu_active() &&
+        (window_focus() == WIN_QUICK_LAUNCH || window_focus() == WIN_CLIPBOARD_HISTORY ||
                  (window_focus() == WIN_WIFI && linux_network_name_editor()) ||
                  (window_focus() == WIN_THREAD_OPTIONS && thread_options_editor()) ||
                  (window_focus() == WIN_PLANS && plan_question_open())) &&
