@@ -90,14 +90,15 @@ static void open_terminal_font_menu(int x,int y,int w,int h);
 static void clipboard_action(bool paste);
 enum { CONTEXT_WIDTH = 156, CONTEXT_ROW = 34, CONTEXT_PAD = 5,
        FOLDER_MENU_ROW = 32, FOLDER_MENU_HEADER = 29, CONTEXT_SCROLL_WIDTH = 20,
-       WINDOW_TILE_SUBMENU = FOLDER_MENU_GROUPS };
+       WINDOW_TILE_SUBMENU = FOLDER_MENU_GROUPS, TERMINAL_MARK_SUBMENU };
 static const struct { enum WindowPlacement placement; unsigned title; const char *shortcut; } window_tiles[] = {
   {WINDOW_LEFT,T_window_tile_left,"Ctrl+Super+←"}, {WINDOW_RIGHT,T_window_tile_right,"Ctrl+Super+→"},
   {WINDOW_TOP_LEFT,T_window_tile_top_left,"Ctrl+Super+1"}, {WINDOW_TOP_RIGHT,T_window_tile_top_right,"Ctrl+Super+2"},
   {WINDOW_BOTTOM_LEFT,T_window_tile_bottom_left,"Ctrl+Super+3"},
   {WINDOW_BOTTOM_RIGHT,T_window_tile_bottom_right,"Ctrl+Super+4"},
 };
-enum { TERMINAL_CONTEXT_FONT = 4, TERMINAL_CONTEXT_EXPORT, TERMINAL_CONTEXT_EXPORT_SELECTION };
+enum { TERMINAL_CONTEXT_MARKS = 4, TERMINAL_CONTEXT_FONT, TERMINAL_CONTEXT_EXPORT,
+       TERMINAL_CONTEXT_EXPORT_SELECTION };
 static const unsigned folder_captions[FOLDER_ACTIONS] = {
   [FOLDER_OPEN]=T_open,[FOLDER_TAB]=T_files_open_tab,[FOLDER_PARENT]=T_files_open_parent,[FOLDER_NEW]=T_files_new,
   [FOLDER_TERMINAL]=T_files_open_terminal,[FOLDER_SEARCH]=T_files_search_folder,[FOLDER_REFRESH]=T_hardware_refresh,
@@ -152,8 +153,16 @@ static enum FileAction context_file_action(int row) {
   if (!context.open_with) return (enum FileAction)row;
   return row ? (enum FileAction)(row-1) : FILE_OPEN_WITH;
 }
+static bool terminal_mark_child(const struct ContextPanel *panel) {
+  return panel == &context.child && context.group == TERMINAL_MARK_SUBMENU;
+}
+static bool terminal_mark_parent(const struct ContextPanel *panel,int row) {
+  return panel == &context.root && !context.title && !context.terminal_font &&
+      context.target == WIN_TERMINAL && row == TERMINAL_CONTEXT_MARKS;
+}
 static int context_rows(const struct ContextPanel *panel) {
   if (context.terminal_font) return TERMINAL_FONT_ACTIONS;
+  if (terminal_mark_child(panel)) return TERMINAL_MARK_ACTIONS;
   if (panel == &context.child) return context.title ? (int)(sizeof window_tiles/sizeof *window_tiles)
                                                    : context.menu.group_count[context.group];
   if (context.title) return WINDOW_ACTION_COUNT - !window_can_pin(context.target);
@@ -1337,9 +1346,16 @@ static unsigned context_caption(const struct ContextPanel *panel, int row) {
     enum FileAction action = context_file_action(row);
     return action == FILE_FAVORITE ? files_favorite_caption(false) : file_captions[action];
   }
+  if (terminal_mark_child(panel)) {
+    static const unsigned captions[] = {T_terminal_mark_add,T_terminal_mark_previous,
+                                        T_terminal_mark_next,T_terminal_mark_clear};
+    if (row == TERMINAL_MARK_TOGGLE && terminal_mark_is_manual()) return T_terminal_mark_remove;
+    return captions[row];
+  }
   if (context.target == WIN_TERMINAL && row >= 2) {
     static const unsigned captions[] = {T_terminal_show_directory,T_terminal_duplicate_directory,
-                                        T_terminal_font_size,T_terminal_export,T_terminal_export_selection};
+                                        T_terminal_marks,T_terminal_font_size,T_terminal_export,
+                                        T_terminal_export_selection};
     return captions[row-2];
   }
   return row == 0 ? T_clipboard_copy : T_clipboard_paste;
@@ -1367,6 +1383,7 @@ static bool context_layout(struct ContextPanel *panel, int x, int y) {
       if (context.folder && context_folder_entry(panel,i).group) inset += 16;
       if (context.title && (panel == &context.child || context_window_action(i) == WINDOW_ACTION_TILE))
         inset += 23;
+      if (terminal_mark_parent(panel,i)) inset += 23;
       const char *shortcut = context_shortcut(panel,i);
       if (*shortcut) inset += text_width(shortcut)+14;
       int needed = text_width(tr(context_caption(panel,i)))+inset;
@@ -1436,6 +1453,8 @@ static void open_terminal_font_menu(int x,int y,int w,int h) {
 static bool context_enabled(const struct ContextPanel *panel, int row) {
   if (row < 0 || row >= context_rows(panel)) return false;
   if (context.terminal_font) return terminal_font_can((enum TerminalFontAction)row);
+  if (terminal_mark_child(panel)) return terminal_mark_can((enum TerminalMarkAction)row);
+  if (terminal_mark_parent(panel,row)) return terminal_mark_can(TERMINAL_MARK_TOGGLE);
   if (context.title) {
     if (panel == &context.child) return window_can_place(context.target,window_tiles[row].placement);
     return context_window_action(row) != WINDOW_ACTION_TILE || window_can_place(context.target,WINDOW_LEFT) ||
@@ -1508,7 +1527,8 @@ static void context_draw_panel(const struct ContextPanel *panel) {
       rect(x+(left_side ? 2 : 11),y+(bottom ? 9 : 2),7,row < 2 ? 12 : 5,enabled ? ACCENT : DIM);
       if (row == 2 && i) rect(r.x+7,r.y,r.w-14,1,LINE);
       left = 34;
-    } else if (context.title && context_window_action(row) == WINDOW_ACTION_TILE) {
+    } else if ((context.title && context_window_action(row) == WINDOW_ACTION_TILE) ||
+               terminal_mark_parent(panel,row)) {
       linux_icon(IC_FORWARD,r.x+r.w-21,r.y+(r.h-14)/2,14,enabled ? ACCENT : DIM,0);
       right = 24;
     }
@@ -1555,7 +1575,12 @@ static void context_folder_action(enum FolderAction action) {
 static void context_activate(struct ContextPanel *panel, int row) {
   if (!context_enabled(panel,row)) return;
   if (context.terminal_font) terminal_font_change((enum TerminalFontAction)row);
-  else if (context.title) {
+  else if (terminal_mark_child(panel)) terminal_mark_action((enum TerminalMarkAction)row);
+  else if (terminal_mark_parent(panel,row)) {
+    if (context.group) context_close_group();
+    else context_enter_group(row,TERMINAL_MARK_SUBMENU);
+    return;
+  } else if (context.title) {
     if (panel == &context.child) window_place(context.target,window_tiles[row].placement);
     else {
       enum WindowAction action = context_window_action(row);
@@ -1655,10 +1680,11 @@ static bool context_key(unsigned key, bool down) {
     if (down) context_close_group();
     return true;
   }
-  if ((context.folder || context.title) && key == KEY_RIGHT) {
+  if ((context.folder || context.title || context.target == WIN_TERMINAL) && key == KEY_RIGHT) {
     int row = panel->selected;
     if (down && panel == &context.root && row >= 0 &&
-        (context.title ? context_window_action(row) == WINDOW_ACTION_TILE : context.menu.rows[row].group))
+        ((context.title && context_window_action(row) == WINDOW_ACTION_TILE) ||
+         (context.folder && context.menu.rows[row].group) || terminal_mark_parent(panel,row)))
       context_activate(panel,row);
     return true;
   }
@@ -2324,6 +2350,7 @@ bool linux_surface_key(unsigned key, bool down) {
     if (!down || mod) return true;
     if (!alt && (ctrl != command) && terminal_font_key(key,shift)) return true;
     if (alt && !ctrl && !command && terminal_pane_key(key,shift)) keyboard_hide();
+    else if (shift && !alt && clipboard_modifiers && terminal_mark_key(key)) keyboard_hide();
     else if (shift && !alt && (ctrl || command) && (key == KEY_D || key == KEY_O)) {
       terminal_directory_action(key == KEY_D);
       keyboard_hide();

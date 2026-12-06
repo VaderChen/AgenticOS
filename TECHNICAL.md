@@ -713,6 +713,10 @@ Agent 可透過 `cli.host_name_search` 或 `cli.host_text_search` 搜尋指定�
 
 內容超過一個畫面時，可在終端機右側點按捲軸軌道或拖曳滑塊，跳到該分頁保留的較早輸出。捲動或將游標移到右側時會顯示滑塊，停止操作後會自動隱藏。查看較早輸出時，背景新增內容仍會保留目前閱讀位置，直到該段輸出被歷程循環覆蓋。
 
+終端機可用右鍵選單的「輸出標記」，或按 Ctrl+Shift+M／Command+Shift+M，切換選取文字首行的手動標記。未選取時，回看歷程會標記可視區的第一行，正在看即時輸出則標記游標所在行。點捲軸旁的短線可直接跳到標記，按 Ctrl／Command+Shift+↑ 或 ↓ 可前往上一個或下一個標記。每個窗格各自保留標記，可從同一選單清除。內容被清除或被歷程覆蓋時，相應標記也會移除。重開 Shell 會清除該窗格的輸出歷程與標記。
+
+支援 Shell 整合的程式可送出 `OSC 133;A` 標記提示符號。可在 Shell 用 `printf '\033]133;A\007'` 發出一個提示標記。全螢幕程式切換至獨立畫面時，原有的輸出標記會隨主畫面保留。[Windows Terminal 的標記與 Shell 整合](https://learn.microsoft.com/en-us/windows/terminal/tutorials/shell-integration)
+
 點終端機底部的放大鏡，或按 Ctrl+Shift+F、Command+F，可依目前欄寬搜尋該分頁保留的輸出。搜尋會標示命中，支援跨自動折行，並在欄位旁顯示目前位置和總數。Enter 跳到較早的命中，Shift+Enter 跳到較新的命中，也可點上下箭頭。點 Aa 可切換是否區分大小寫，按 Esc 可關閉搜尋列。搜尋欄可用系統輸入法及剪貼簿輸入單行文字。全螢幕程式使用獨立畫面時，搜尋範圍為該畫面。[Windows 終端機搜尋](https://learn.microsoft.com/windows/terminal/search)
 
 在終端機底列點匯出圖示、按 Ctrl+Shift+S 或 Command+S，可將目前分頁保留的文字匯出為 UTF-8 檔案。右鍵選「匯出選取文字」或按 Shift+Command+S 可只儲存選取範圍。開啟儲存對話框時會擷取當下文字，接合自動折行並省略顏色及不可見控制字元。全螢幕程式開啟時匯出該畫面。完成的檔案屬於桌面帳號，同名檔案會保留。Shell 已結束時仍可匯出。只需紀錄某個指令時，可在 Shell 使用 `指令 2>&1 | tee 輸出.txt`。[macOS 終端機快速鍵](https://support.apple.com/guide/terminal/trmlshtcts/mac) · [Windows 終端機匯出](https://learn.microsoft.com/windows/terminal/customize-settings/actions#buffer-exporting)

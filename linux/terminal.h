@@ -22,6 +22,12 @@ bool terminal_scroll_motion(int y,int w,int h,bool down);
 void terminal_scroll_cancel(void);
 void terminal_scroll_hover(int x,int y,int w,int h);
 void terminal_scroll_tick(uint64_t now);
+enum TerminalMarkAction { TERMINAL_MARK_TOGGLE, TERMINAL_MARK_PREVIOUS, TERMINAL_MARK_NEXT,
+                          TERMINAL_MARK_CLEAR, TERMINAL_MARK_ACTIONS };
+bool terminal_mark_can(enum TerminalMarkAction action);
+bool terminal_mark_is_manual(void);
+void terminal_mark_action(enum TerminalMarkAction action);
+bool terminal_mark_key(unsigned key);
 void terminal_key(unsigned key, bool shift, bool control, bool alt);
 enum TerminalFontAction { TERMINAL_FONT_SMALLER, TERMINAL_FONT_NORMAL, TERMINAL_FONT_LARGER, TERMINAL_FONT_ACTIONS };
 bool terminal_font_can(enum TerminalFontAction action);

@@ -360,6 +360,76 @@ static void check_history(struct Terminal *tty) {
   assert(!terminal_has_selection());
 }
 
+static void check_marks(void) {
+  window_open(WIN_TERMINAL);
+  struct Terminal *tty = append_tab();
+  assert(tty && (tty->screen.cells = calloc(ROWS,sizeof tty->screen.cells[0])));
+  render(NULL);
+  feed_text(tty,"手動標記");
+  control(KEY_M,true);
+  assert(tty->screen.marks[0] == MARK_MANUAL && terminal_mark_is_manual());
+  feed_text(tty,"\r\n\033P133;A\033\\\033]133;A!\007\033]133;A\030");
+  assert(!tty->screen.marks[1]);
+  for (int row = 0; row < 40; ++row) feed_text(tty,"模擬輸出\r\n");
+  int prompt_row = tty->screen.line;
+  feed_text(tty,"\033]133;A\033\\提示符號\r\n");
+  assert(tty->screen.marks[prompt_row] == MARK_PROMPT);
+  for (int row = 0; row < 45; ++row) feed_text(tty,"背景輸出\r\n");
+
+  control(KEY_UP,true);
+  assert(tty->screen.marked_row == prompt_row+1 && tty->screen.scrollback > 0);
+  control(KEY_UP,true);
+  assert(tty->screen.marked_row == 1 && !terminal_mark_can(TERMINAL_MARK_PREVIOUS));
+  control(KEY_DOWN,true);
+  assert(tty->screen.marked_row == prompt_row+1 && !terminal_mark_can(TERMINAL_MARK_NEXT));
+  const struct Window *w = window_get(WIN_TERMINAL);
+  render(getenv("AOS_TERMINAL_MARKS_SCREENSHOT"));
+  struct ControlRect track = history_bar(tty,w->w-4,w->h-40).track;
+  int x = w->x+2+track.x+3, y = w->y+36+mark_tick_y(tty,track,0)+1;
+  assert(linux_surface_tap(x,y,WIDTH,HEIGHT) && tty->screen.marked_row == 1);
+
+  x = w->x+2+16;
+  y = w->y+36+TERMINAL_TAB_STRIP+15;
+  assert(linux_context_menu(x,y,WIDTH,HEIGHT));
+  key(KEY_UP);
+  key(KEY_UP);
+  key(KEY_UP);
+  key(KEY_RIGHT);
+  key(KEY_DOWN);
+  key(KEY_ENTER);
+  assert(!tty->screen.marks[0] && terminal_mark_can(TERMINAL_MARK_CLEAR));
+  struct Terminal *other = append_tab();
+  assert(other && (other->screen.cells = calloc(ROWS,sizeof other->screen.cells[0])));
+  assert(!terminal_mark_can(TERMINAL_MARK_CLEAR));
+  select_tab(0);
+  close_tab(1);
+  feed_text(tty,"\033[?1049h\033]133;A\007");
+  assert(tty->primary && !tty->screen.marks[0] && !terminal_mark_can(TERMINAL_MARK_TOGGLE));
+  feed_text(tty,"\033[?1049l");
+  assert(tty->screen.marks[prompt_row] == MARK_PROMPT);
+  for (int row = 0; row < ROWS; ++row) feed_text(tty,"循環日誌\r\n");
+  assert(!terminal_mark_can(TERMINAL_MARK_CLEAR));
+
+  feed_text(tty,"\033[2J\033[H\033]133;A\007已標記\033[1S");
+  assert(!terminal_mark_can(TERMINAL_MARK_CLEAR));
+  feed_text(tty,"\033[2;1H\033]133;A\007已標記\033[1S");
+  assert(tty->screen.marks[tty->screen.anchor % ROWS] == MARK_PROMPT);
+  feed_text(tty,"\033[2J");
+  assert(!terminal_mark_can(TERMINAL_MARK_CLEAR));
+
+  terminal_open(false,NULL);
+  wait_cell(tty,0,0,'$');
+  terminal_bytes(false,"printf '\\033]133;A\\007%s\\n' '提示標記完成'\r");
+  uint64_t until = hal.millis()+4000;
+  while (!terminal_mark_can(TERMINAL_MARK_CLEAR) && hal.millis() < until) wait_io();
+  assert(terminal_mark_can(TERMINAL_MARK_CLEAR));
+  assert(!terminal_mark_is_manual());
+  terminal_mark_action(TERMINAL_MARK_CLEAR);
+  assert(!terminal_mark_can(TERMINAL_MARK_CLEAR));
+  window_close(WIN_TERMINAL);
+  puts("終端機輸出標記、右鍵選單、捲軸定位、OSC 提示及歷程回收通過。");
+}
+
 static void check_control_stream(struct Terminal *tty) {
   release_screen(tty);
   tty->cols = 12;
@@ -823,6 +893,8 @@ static void check_split_panes(void) {
   wait_cell(left,0,0,'$');
   terminal_bytes(false,"mkdir -p pane-smoke && cd pane-smoke; pane_value=left; pwd > ../pane-left-path\r");
   wait_file("/home/agenticos/pane-left-path","/home/agenticos/pane-smoke\n");
+  control(KEY_M,true);
+  assert(terminal_mark_is_manual());
   const struct Window *window = window_get(WIN_TERMINAL);
   render(NULL);
   int width = window->w-4, height = window->h-40;
@@ -831,6 +903,7 @@ static void check_split_panes(void) {
   alt_key(KEY_EQUAL,true);
   struct Terminal *right = terminal_current(false);
   assert(right && right != left && tab_count == 1 && !tabs[0].below);
+  assert(!terminal_mark_can(TERMINAL_MARK_CLEAR));
   const pid_t left_pid = left->child, right_pid = right->child;
   assert(left_pid > 0 && right_pid > 0 && left_pid != right_pid && left->master != right->master);
   wait_cell(right,0,0,'$');
@@ -961,6 +1034,10 @@ int main(int argc, char **argv) {
   }
   desktop_set_language(1);
   windows_size(WIDTH, HEIGHT);
+  if (getenv("AOS_TERMINAL_MARKS")) {
+    check_marks();
+    return 0;
+  }
   if (getenv("AOS_TERMINAL_PANES")) {
     check_split_panes();
     return 0;

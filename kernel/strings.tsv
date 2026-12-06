@@ -293,6 +293,12 @@ terminal_paste_failed	Paste failed	無法貼上	貼付け失敗	붙임 실패
 terminal_paste_interrupted	Interrupted	貼上已中斷	貼付け中断	붙임 중단
 terminal_find	Find output	搜尋輸出	出力を検索	출력 검색
 terminal_find_empty	No matches	未找到	一致なし	일치 없음
+terminal_marks	Output Marks	輸出標記	出力マーク	출력 표시
+terminal_mark_add	Add Mark	新增標記	マークを追加	표시 추가
+terminal_mark_remove	Remove Mark	移除標記	マークを削除	표시 삭제
+terminal_mark_previous	Previous Mark	上一個標記	前のマーク	이전 표시
+terminal_mark_next	Next Mark	下一個標記	次のマーク	다음 표시
+terminal_mark_clear	Clear All Marks	清除所有標記	すべてのマークを消去	모든 표시 지우기
 terminal_show_directory	Open working folder	開啟工作資料夾	作業フォルダを開く	작업 폴더 열기
 terminal_duplicate_directory	New tab in this folder	在此資料夾新增分頁	このフォルダで新規タブ	이 폴더에서 새 탭
 terminal_directory_unavailable	Working folder unavailable	無法取得工作資料夾	作業フォルダを取得できません	작업 폴더를 읽을 수 없습니다

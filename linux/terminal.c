@@ -42,6 +42,8 @@ static const struct TerminalFont terminal_fonts[] = {
   {13,27,21}, {15,31,24}, {18,37,29},
 };
 enum { HISTORY_TRACK_WIDTH = 22, HISTORY_RIGHT_INSET = 7 };
+enum { MARK_MANUAL = 1, MARK_PROMPT = 2, MARK_LANE_WIDTH = 9, MARK_TICK_HEIGHT = 3,
+       MARK_COLOR = 0xf3c575, PROMPT_COLOR = 0x82aabb, MARK_FOCUS_COLOR = 0x8cdeb5 };
 enum { TERMINAL_FOOT = 39, DIVIDER_WIDTH = 7, PANE_MIN_W = 175, PANE_MIN_H = 76,
        DIVIDER_SCALE = 1000, PANE_TOOLS_WIDTH = 76 };
 enum { TERMINAL_INPUT_LIMIT = 2 * CLIPBOARD_CAPACITY + 64 };
@@ -64,7 +66,9 @@ struct TerminalScreen {
   uint32_t (*cells)[COLS];
   struct TerminalStyle (*styles)[COLS];
   unsigned char wrapped[ROWS];
+  uint8_t marks[ROWS];
   int col, line, first, scrollback, anchor, save_col, save_line, margin_top, margin_end;
+  int marked_row; /* 列號加一，零表示目前沒有定位的標記。 */
   int64_t selection_start, selection_end;
   struct TerminalStyle pen, saved_pen;
   bool selecting;
@@ -84,6 +88,7 @@ struct Terminal {
   bool starting, ended, unread, cursor_hidden, application_cursor, application_keypad, no_wrap, bracketed_paste;
   bool graphic[2], private_csi, invalid_csi, editor_finished;
   enum Escape escape;
+  uint8_t prompt_prefix;
   unsigned serial, par[24], param, unicode, left, charset, input_notice, export_notice;
 };
 
@@ -244,6 +249,10 @@ static void fill_cells(struct Terminal *tty, int row, int from, int to) {
   if (styles)
     for (int x = from; x < to; ++x) styles[x] = fill;
   s->wrapped[row % ROWS] = 0;
+  if (!from && to >= tty->cols) {
+    s->marks[row % ROWS] = 0;
+    if (s->marked_row == row+1) s->marked_row = 0;
+  }
 }
 static void erase_cells(struct Terminal *tty, int row, int from, int to) {
   if (from >= to) return;
@@ -259,6 +268,7 @@ static void scroll_region(struct Terminal *tty, int first, int end, int delta) {
   struct TerminalScreen *s = &tty->screen;
   int count = bound(delta < 0 ? -delta : delta,0,end-first);
   if (!count) return;
+  if (s->marked_row > first && s->marked_row <= end) s->marked_row = 0;
   int step = delta < 0 ? -1 : 1;
   int dst = delta < 0 ? end-1 : first;
   for (int done = 0; done < end-first; ++done, dst += step) {
@@ -271,6 +281,7 @@ static void scroll_region(struct Terminal *tty, int first, int end, int delta) {
     memcpy(s->cells[to],s->cells[from],sizeof s->cells[0]);
     if (s->styles) memcpy(s->styles[to],s->styles[from],sizeof s->styles[0]);
     s->wrapped[to] = s->wrapped[from];
+    s->marks[to] = s->marks[from];
   }
 }
 static void newline(struct Terminal *tty) {
@@ -469,6 +480,8 @@ static void erase_display(struct Terminal *tty, unsigned mode) {
     break;
   case 3:
     clear_selection(tty);
+    for (int row = s->first; row < s->anchor; ++row) s->marks[row % ROWS] = 0;
+    s->marked_row = 0;
     s->first = s->anchor;
     s->scrollback = 0;
     break;
@@ -537,12 +550,19 @@ static void esc(struct Terminal *tty, unsigned c) {
     tty->param = 0;
     tty->private_csi = tty->invalid_csi = false;
     break;
-  case ']': case 'P': case 'X': case '^': case '_': tty->escape = STRING; break;
+  case ']': case 'P': case 'X': case '^': case '_':
+    tty->prompt_prefix = c == ']';
+    tty->escape = STRING;
+    break;
   case '(': tty->escape = G0; break;
   case ')': tty->escape = G1; break;
   case '=': tty->application_keypad = true; break;
   case '>': tty->application_keypad = false; break;
-  case 'c': set_bracketed_paste(tty,false); break;
+  case 'c':
+    set_bracketed_paste(tty,false);
+    memset(s->marks,0,sizeof s->marks);
+    s->marked_row = 0;
+    break;
   case '7': cursor_save(s); break;
   case '8': cursor_restore(tty); break;
   case 'E': s->col = 0; /* fall through */
@@ -568,8 +588,24 @@ static unsigned dec_graphic(unsigned c) {
 static void feed(struct Terminal *tty, unsigned c) {
   if (c == 24 || c == 26) { tty->escape = TEXT; tty->left = 0; return; }
   if (tty->escape == STRING || tty->escape == STRING_ESC) {
-    /* OSC 等控制字串保留在 PTY 內，不能改變系統剪貼簿。 */
-    tty->escape = c == 7 || (tty->escape == STRING_ESC && c == '\\') ? TEXT : c == 27 ? STRING_ESC : STRING;
+    /* 只辨識 OSC 133;A，其他控制字串不產生桌面動作。 */
+    static const char prompt[] = "133;A";
+    bool embedded_escape = tty->escape == STRING_ESC;
+    if (c == 7 || (embedded_escape && c == '\\')) {
+      if (tty->prompt_prefix == sizeof prompt && (!embedded_escape || c == '\\') &&
+          !tty->primary && tty != &vault_terminal)
+        tty->screen.marks[tty->screen.line % ROWS] |= MARK_PROMPT;
+      tty->prompt_prefix = 0;
+      tty->escape = TEXT;
+    } else {
+      if (embedded_escape) tty->prompt_prefix = 0;
+      if (c != 27 && tty->prompt_prefix) {
+        if (tty->prompt_prefix < sizeof prompt && prompt[tty->prompt_prefix-1] == (char)c)
+          ++tty->prompt_prefix;
+        else tty->prompt_prefix = 0;
+      }
+      tty->escape = c == 27 ? STRING_ESC : STRING;
+    }
     return;
   }
   if (c == 27) { tty->escape = ESC; tty->left = 0; return; }
@@ -1105,6 +1141,8 @@ static void send_input(struct Terminal *tty, const char *s, size_t bytes) {
   input_notice(tty,0);
   ssize_t sent = tty->input ? 0 : write_input(tty->master,s,bytes);
   if (sent >= 0 && (size_t)sent < bytes) queue_input(tty,s+sent,bytes-(size_t)sent,false);
+  if (tty->screen.marked_row) desktop_invalidate();
+  tty->screen.marked_row = 0;
   tty->screen.scrollback = 0;
 }
 void terminal_bytes(bool vault, const char *s) { send_input(terminal_current(vault),s,strlen(s)); }
@@ -1139,7 +1177,11 @@ void terminal_paste(const char *text) {
   input_notice(tty,notice);
   if (bytes) {
     if (!queue_input(tty,input,bytes,bracketed)) input_notice(tty,T_terminal_paste_failed);
-    else tty->screen.scrollback = 0;
+    else {
+      tty->screen.marked_row = 0;
+      tty->screen.scrollback = 0;
+      desktop_invalidate();
+    }
   }
   explicit_bzero(input,sizeof input);
 }
@@ -1147,7 +1189,8 @@ static void scroll_session(struct Terminal *tty, int delta) {
   if (!tty) return;
   int last = tty->screen.anchor - tty->screen.first;
   int next = (int)scroll_step((size_t)tty->screen.scrollback,(size_t)last,delta);
-  bool changed = next != tty->screen.scrollback;
+  bool changed = next != tty->screen.scrollback || tty->screen.marked_row;
+  tty->screen.marked_row = 0;
   tty->screen.scrollback = next;
   if (last && !tty->primary && tty != &vault_terminal)
     changed |= scroll_bar_show(&tty->history_scroll,hal.millis());
@@ -1228,13 +1271,129 @@ static struct ScrollBar history_bar(const struct Terminal *tty, int w, int h) {
   return pane_history_bar(tty,pane_layout(tab,w,h).area[tab->focus]);
 }
 
+static int last_mark_row(const struct Terminal *tty) {
+  const struct TerminalScreen *screen = &tty->screen;
+  return bound(screen->anchor+tty->rows-1,screen->first,screen->first+ROWS-1);
+}
+
+static bool marks_available(const struct Terminal *tty) {
+  return tty && tty->screen.cells && !tty->primary && (!tty->find || !tty->find->open);
+}
+
+static int manual_mark_row(const struct Terminal *tty) {
+  const struct TerminalScreen *screen = &tty->screen;
+  int64_t first, last;
+  selection_bounds(tty,&first,&last);
+  int row = first < last ? (int)(first/COLS) :
+      screen->scrollback ? screen->anchor-screen->scrollback : screen->line;
+  return bound(row,screen->first,last_mark_row(tty));
+}
+
+static int next_mark_row(const struct Terminal *tty, int direction) {
+  const struct TerminalScreen *screen = &tty->screen;
+  int last = last_mark_row(tty);
+  int start = screen->marked_row-1;
+  if (start < screen->first || start > last || !screen->marks[start % ROWS])
+    start = screen->scrollback ? screen->anchor-screen->scrollback : last+1;
+  for (int row = start+direction; row >= screen->first && row <= last; row += direction)
+    if (screen->marks[row % ROWS]) return row;
+  return -1;
+}
+
+static void reveal_mark(struct Terminal *tty,int row) {
+  struct TerminalScreen *screen = &tty->screen;
+  screen->marked_row = row+1;
+  screen->scrollback = bound(screen->anchor-(row-tty->rows/3),0,screen->anchor-screen->first);
+  screen->selecting = false;
+  scroll_bar_show(&tty->history_scroll,hal.millis());
+  desktop_invalidate();
+}
+
+bool terminal_mark_is_manual(void) {
+  const struct Terminal *tty = terminal_current(false);
+  return marks_available(tty) && (tty->screen.marks[manual_mark_row(tty) % ROWS] & MARK_MANUAL);
+}
+
+bool terminal_mark_can(enum TerminalMarkAction action) {
+  const struct Terminal *tty = terminal_current(false);
+  if (!marks_available(tty)) return false;
+  switch (action) {
+  case TERMINAL_MARK_TOGGLE: return true;
+  case TERMINAL_MARK_PREVIOUS: return next_mark_row(tty,-1) >= 0;
+  case TERMINAL_MARK_NEXT: return next_mark_row(tty,1) >= 0;
+  case TERMINAL_MARK_CLEAR:
+    for (size_t i = 0; i < ROWS; ++i) if (tty->screen.marks[i]) return true;
+    break;
+  default: break;
+  }
+  return false;
+}
+
+void terminal_mark_action(enum TerminalMarkAction action) {
+  struct Terminal *tty = terminal_current(false);
+  if (!marks_available(tty)) return;
+  struct TerminalScreen *screen = &tty->screen;
+  switch (action) {
+  case TERMINAL_MARK_TOGGLE: {
+    int row = manual_mark_row(tty);
+    screen->marks[row % ROWS] ^= MARK_MANUAL;
+    if (!screen->marks[row % ROWS] && screen->marked_row == row+1) screen->marked_row = 0;
+    break;
+  }
+  case TERMINAL_MARK_PREVIOUS: case TERMINAL_MARK_NEXT: {
+    int row = next_mark_row(tty,action == TERMINAL_MARK_PREVIOUS ? -1 : 1);
+    if (row >= 0) reveal_mark(tty,row);
+    return;
+  }
+  case TERMINAL_MARK_CLEAR:
+    memset(screen->marks,0,sizeof screen->marks);
+    screen->marked_row = 0;
+    break;
+  default: return;
+  }
+  desktop_invalidate();
+}
+
+bool terminal_mark_key(unsigned key) {
+  if (!marks_available(terminal_current(false))) return false;
+  switch (key) {
+  case KEY_M: terminal_mark_action(TERMINAL_MARK_TOGGLE); return true;
+  case KEY_UP: terminal_mark_action(TERMINAL_MARK_PREVIOUS); return true;
+  case KEY_DOWN: terminal_mark_action(TERMINAL_MARK_NEXT); return true;
+  default: return false;
+  }
+}
+
+static int mark_tick_y(const struct Terminal *tty,struct ControlRect track,int row) {
+  int span = last_mark_row(tty)-tty->screen.first;
+  return track.y+(row-tty->screen.first)*(track.h-MARK_TICK_HEIGHT)/(span > 0 ? span : 1);
+}
+
+static bool mark_lane_press(struct Terminal *tty,struct ControlRect track,int x,int y) {
+  if (!marks_available(tty) || track.h < MARK_TICK_HEIGHT ||
+      !control_contains((struct ControlRect){track.x,track.y,MARK_LANE_WIDTH,track.h},x,y))
+    return false;
+  int chosen = -1, distance = 6;
+  int last = last_mark_row(tty);
+  for (int row = tty->screen.first; row <= last; ++row) {
+    if (!tty->screen.marks[row % ROWS]) continue;
+    int gap = abs(y-mark_tick_y(tty,track,row)-MARK_TICK_HEIGHT/2);
+    if (gap < distance) { chosen = row; distance = gap; }
+  }
+  if (chosen < 0) return false;
+  reveal_mark(tty,chosen);
+  return true;
+}
+
 bool terminal_scroll_press(int x,int y,int w,int h) {
   struct Terminal *tty = terminal_current(false);
   if (!tty) return false;
   struct ScrollBar bar = history_bar(tty,w,h);
+  if (mark_lane_press(tty,bar.track,x,y)) return true;
   size_t first = bar.last-(size_t)bound(tty->screen.scrollback,0,(int)bar.last);
   if (!scroll_bar_press(bar,&tty->history_scroll,x,y,hal.millis(),&first)) return false;
   tty->screen.scrollback = (int)(bar.last-first);
+  tty->screen.marked_row = 0;
   tty->screen.selecting = false;
   desktop_invalidate();
   return true;
@@ -1489,6 +1648,7 @@ static void scan_find(struct Terminal *tty, struct FindOrder *order) {
 static void reveal_hit(struct Terminal *tty, bool show_position) {
   struct FindHit match = tty->find->active;
   if (!match.number) return;
+  tty->screen.marked_row = 0;
   int first = (int)(match.start/COLS), last = (int)((match.end-1)/COLS);
   int top = tty->screen.anchor-tty->screen.scrollback;
   if (first >= top && last < top+tty->rows) return;
@@ -2047,6 +2207,18 @@ static void draw_find_bar(const struct TerminalFind *find, int w, int h) {
   draw_find_icon(bar.close,IC_CLOSE,true);
 }
 
+static void draw_mark_ticks(const struct Terminal *tty,struct ControlRect track) {
+  if (tty->primary || !tty->screen.cells || track.h < MARK_TICK_HEIGHT) return;
+  int last = last_mark_row(tty);
+  for (int row = tty->screen.first; row <= last; ++row) {
+    unsigned mark = tty->screen.marks[row % ROWS];
+    if (!mark) continue;
+    bool active = tty->screen.marked_row == row+1;
+    unsigned color = active ? MARK_FOCUS_COLOR : (mark & MARK_MANUAL) ? MARK_COLOR : PROMPT_COLOR;
+    rect(track.x+2,mark_tick_y(tty,track,row),MARK_LANE_WIDTH-3,MARK_TICK_HEIGHT,color);
+  }
+}
+
 static void draw_pane(struct Terminal *tty, struct ControlRect area, bool vault, bool focused) {
   if (!tty || !area.w || !area.h) return;
   const struct TerminalFont *font = terminal_font(tty);
@@ -2057,6 +2229,8 @@ static void draw_pane(struct Terminal *tty, struct ControlRect area, bool vault,
   for (int y = 0; y < tty->rows; y++) {
     int row = tty->screen.anchor - tty->screen.scrollback + y;
     int pixel = area.y+7+y*font->height;
+    if (!vault && tty->screen.marked_row == row+1)
+      rect(area.x+5,pixel+2,3,font->height-4,MARK_FOCUS_COLOR);
     const struct TerminalStyle *styles = tty->screen.styles ? tty->screen.styles[row % ROWS] : NULL;
     draw_cell_backgrounds(styles,tty->cols,base,pixel,font);
     if (!vault) draw_find_matches(tty,row,base,pixel,font);
@@ -2073,7 +2247,11 @@ static void draw_pane(struct Terminal *tty, struct ControlRect area, bool vault,
     input_caret(base+bound(tty->screen.col,0,tty->cols-1)*font->width,
                 area.y+7+font->height-4+(tty->screen.line-tty->screen.anchor)*font->height,
                 font->width-1, 2, 0x8cdeb5, "");
-  if (!vault) scroll_bar_draw(pane_history_bar(tty,area),&tty->history_scroll);
+  if (!vault) {
+    struct ScrollBar bar = pane_history_bar(tty,area);
+    draw_mark_ticks(tty,bar.track);
+    scroll_bar_draw(bar,&tty->history_scroll);
+  }
 }
 
 void terminal_draw(bool vault, int w, int h) {
