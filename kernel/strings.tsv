@@ -32,6 +32,9 @@ voice	Dictate	語音輸入	音声入力	음성 입력
 stop	Stop	停止錄音	録音を停止	녹음 중지
 stop_reply	Stop response	停止回覆	応答を停止	응답 중지
 resume_reply	Resume response	繼續回覆	応答を再開	응답 계속
+reply_instruction_draft	Add instructions for this response…	輸入這次回覆的補充指示…	この応答への追加指示を入力…	이 응답에 추가 지시 입력…
+reply_instruction_send	Add note	補充指示	指示を追加	지시 추가
+reply_instruction_wait	Sending…	送出中…	送信中…	전송 중…
 voice_en	Voice: English	語音：英文	音声：英語	음성: 영어
 voice_zh	Voice: Chinese	語音：中文	音声：中国語	음성: 중국어
 ime_en	Input: ABC	字碼：英數	入力：英数字	입력: 영문

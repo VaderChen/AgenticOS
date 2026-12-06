@@ -4765,7 +4765,7 @@ mod tests {
         agent.flush_observations()?;
         assert!(agent.store.desktop.observations[0].not_dispatched);
         assert!(agent.store.desktop.observations[0].duration_ms.is_none());
-        assert!(agent.wire.finish_answer()?);
+        assert!(agent.wire.finish_answer()?.stopped);
         assert_eq!(crate::wire::read_frame(&mut peer)?.0, crate::wire::ANSWER_CONTROL);
         Ok(())
     }

@@ -12,7 +12,8 @@ use crate::{
     voice::Microphone,
     wire::{
         APP_DOCK, APP_IMPORT, CONVERSATION_EDIT, CONVERSATION_EXPORT, Frame, Input, NOTIFICATIONS, PLAN_BATCH_PROGRESS, PLAN_BUDGET, PLAN_COMPARE,
-        PLAN_EVIDENCE, PLAN_ORIGIN, PLAN_QUESTION, PLAN_REPORT, PLAN_RETRY, REPLY_RESUME, TOOL_LOG, Wire,
+        PLAN_EVIDENCE, PLAN_ORIGIN, PLAN_QUESTION, PLAN_REPORT, PLAN_RETRY, REPLY_INSTRUCTION,
+        REPLY_RESUME, ReplyInstruction, TOOL_LOG, Wire,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -1354,14 +1355,28 @@ impl Session {
         };
         self.reply(pending)
     }
-    fn reply(&mut self, pending: PendingReply) -> Result<()> {
+    fn reply(&mut self, mut pending: PendingReply) -> Result<()> {
         let resumed = pending.is_resume();
         self.wire.send(b'S', "working")?;
         if !resumed {
             self.wire.send(b'u', &pending.question.content)?;
         }
         let plans_before = self.store.desktop.plans.len();
-        let answer = self.answer(&pending.question, None, Some(&pending));
+        let answer = loop {
+            let (answer, instruction) = self.answer(&pending.question, None, Some(&pending));
+            let Some(instruction) = instruction else { break answer; };
+            self.wire.send(b'E', "")?;
+            let (thread, run) = match self.store.steer_reply(pending,instruction.text) {
+                Ok(saved) => saved,
+                Err(error) => {
+                    self.open_thread()?;
+                    return Err(error);
+                }
+            };
+            self.wire.send(REPLY_INSTRUCTION,&format!("saved\t{}",instruction.answer_id))?;
+            self.open_thread()?;
+            pending = self.store.begin_reply_resume(&thread,&run)?.context("找不到待接續的回覆")?;
+        };
         let recovered_tools = if answer.is_err() {
             self.store.recover_reply_tools(&pending)
         } else {
@@ -1370,7 +1385,7 @@ impl Session {
         let failed = answer.is_err() && !self.api.stop.load(Ordering::Acquire);
         let preserve = failed
             && recovered_tools.is_ok()
-            && (resumed || self.store.desktop.observations.iter().rev()
+            && (resumed || self.wire.reply_instructions_enabled() || self.store.desktop.observations.iter().rev()
                 .take_while(|record| record.run == pending.run)
                 .any(|record| !record.not_dispatched));
         let saved = match answer {
@@ -1403,9 +1418,15 @@ impl Session {
         question: &Message,
         until: Option<Instant>,
         pending: Option<&PendingReply>,
-    ) -> Result<String> {
-        let stop = self.wire.begin_answer(until.is_some())?;
+    ) -> (Result<String>,Option<ReplyInstruction>) {
+        let stop = match self.wire.begin_answer(until.is_some()) {
+            Ok(stop) => stop,
+            Err(error) => return (Err(error),None),
+        };
         let result = (|| {
+            if let Some(pending) = pending {
+                self.wire.offer_reply_instruction(!pending.is_resume())?;
+            }
             if stop.load(Ordering::Acquire) {
                 return Err(fault("reply_stopped"));
             }
@@ -1443,10 +1464,10 @@ impl Session {
             model.clear_cancel();
             result
         })();
-        if self.wire.finish_answer()? {
-            Err(fault("reply_stopped"))
-        } else {
-            result
+        match self.wire.finish_answer() {
+            Ok(end) if end.stopped => (Err(fault("reply_stopped")),end.instruction),
+            Ok(_) => (result,None),
+            Err(error) => (Err(error),None),
         }
     }
     fn expire(&mut self, now: Instant) -> Result<()> {
@@ -1485,7 +1506,7 @@ impl Session {
         )?;
         self.wire.send(b'(', &question.content)?;
         self.wire.send(b'S', "working")?;
-        let answer = self.answer(&question, Some(until), None);
+        let (answer, _) = self.answer(&question, Some(until), None);
         if self.wire.clear_requested() {
             self.mic.silence();
             self.temporary = None;

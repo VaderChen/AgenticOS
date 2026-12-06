@@ -54,6 +54,7 @@ enum { MAX_W = 1024, MAX_H = 768 };
 #endif
 enum { DRAFT = DESKTOP_EDIT_BYTES, HISTORY = 24, ROWS = 10 };
 enum { ANSWER_CONTROL = 0x1f, SEND_WIDTH = 78, STOP_REPLY_WIDTH = 124 };
+enum { REPLY_INSTRUCTION = 0x0e };
 enum { REPLY_RESUME = 0x22, RESUME_WIDTH = 146 };
 static Display *display;
 static uint32_t *canvas, *desktop_pixels;
@@ -92,6 +93,8 @@ static bool dirty = true, moved = true, held, online, bound, busy, recording, de
 static unsigned shifts;
 static unsigned status_id = T_offline;
 static char tool_activity[128], answer_id[24], account[96], draft[DRAFT], composing[49];
+static char reply_instruction_pending[sizeof answer_id];
+static bool reply_instruction_ready, preserve_reply_draft;
 static unsigned ime;
 #ifdef AGENTICOS_LINUX
 static unsigned preferred_ime[UI_LANGUAGE_COUNT], shortcut_modifiers;
@@ -214,6 +217,13 @@ static bool advanced, mode_menu;
 static bool resume_available(void) {
     return advanced && !apps && !console && !details && online && !busy && *active && *resume_run && !chat_history_page;
 }
+static bool reply_instruction_editable(void) {
+#ifdef AGENTICOS_LINUX
+    if (window_focus() != WIN_NONE) return false;
+#endif
+    return online && reply_instruction_ready && *answer_id && !*reply_instruction_pending &&
+           advanced && !apps && !console && !details && !recording && !chat_history_page;
+}
 static unsigned mode_choice, mic_level, envelope;
 static uint64_t orb_at, orb_sample, temp_until;
 static uint32_t orb_seed;
@@ -242,6 +252,11 @@ static bool same(const char *a, const char *b) {
         b++;
     }
     return *a == *b;
+}
+
+static const char *skip_prefix(const char *text,const char *prefix) {
+    while (*prefix) if (*text++ != *prefix++) return NULL;
+    return text;
 }
 static void copy(char *dest, size_t n, const char *s) {
     dest[0] = 0;
@@ -1866,7 +1881,7 @@ static void draw(void) {
     if (resume || latest)
         button(end - RESUME_WIDTH, bottom - 2, RESUME_WIDTH, tr(latest ? T_chat_search_latest : T_resume_reply), false);
 #ifdef AGENTICOS_LINUX
-    bool focused = draft_focused && !busy && !*deleting_id && window_focus() == WIN_NONE;
+    bool focused = draft_focused && (!busy || reply_instruction_editable()) && !*deleting_id && window_focus() == WIN_NONE;
     control_field(x, bottom + 31, end - x, 99, focused);
 #else
     rect(x, bottom + 31, end - x, 99, LINE);
@@ -1882,7 +1897,8 @@ static void draw(void) {
 #endif
     } else {
 #ifdef AGENTICOS_LINUX
-        input_draw_line(x + 12, bottom + 42, end - 10, draft, tr(T_draft), focused);
+        input_draw_line(x + 12, bottom + 42, end - 10, draft,
+                        tr(reply_instruction_editable() ? T_reply_instruction_draft : T_draft), focused);
 #else
         label(x + 12, bottom + 44, tr(T_draft), DIM, 1, end - 8);
 #endif
@@ -1898,7 +1914,10 @@ static void draw(void) {
     button(x + 117, y, 140, desktop_voice_follows_system() ? tr(T_follow_system) : desktop_locale_name(voice_lang), false);
 #endif
     int send_width = *answer_id ? STOP_REPLY_WIDTH : SEND_WIDTH;
-    button(end - send_width - 106, y, 99, tr(recording ? T_stop : T_voice), false);
+    unsigned secondary = *reply_instruction_pending ? T_reply_instruction_wait :
+                         reply_instruction_editable() ? T_reply_instruction_send :
+                         recording ? T_stop : T_voice;
+    button(end - send_width - 106, y, 99, tr(secondary), false);
     button(end - send_width, y, send_width, tr(*answer_id ? T_stop_reply : T_send), true);
 present:
     if (!advanced && !apps && !console) { home_icon(false); if(mode_menu)home_menu(); }
@@ -2142,6 +2161,18 @@ static bool stop_reply(void) {
     send_frame(ANSWER_CONTROL, answer_id);
     return true;
 }
+
+static void send_reply_instruction(void) {
+    const char *text = draft;
+    while (*text == ' ' || *text == '\t' || *text == '\n' || *text == '\r') ++text;
+    if (!*text) return;
+    char frame[sizeof answer_id+DRAFT];
+    copy(frame,sizeof frame,answer_id);
+    append(frame,sizeof frame,"\t");
+    append(frame,sizeof frame,draft);
+    copy(reply_instruction_pending,sizeof reply_instruction_pending,answer_id);
+    send_frame(REPLY_INSTRUCTION,frame);
+}
 void desktop_set_mode(bool desktop_mode) {
     mode_menu=false;
     if (desktop_mode!=advanced) action('@',desktop_mode?"advanced":"simple");
@@ -2190,6 +2221,10 @@ static void submit(void) {
         commit_choice(0);
         return;
     }
+    if (reply_instruction_editable()) {
+        send_reply_instruction();
+        return;
+    }
     if (console
 #ifdef AGENTICOS_LINUX
         || linux_edit_target() == 2
@@ -2221,7 +2256,8 @@ char *desktop_clipboard_editor(void) {
     if (target == WIN_TOOL_LOG) return tool_log_editor();
     if (target == WIN_TERMINAL) return terminal_find_editor();
     if (target == WIN_CONSOLE || (target == WIN_APPS && app_opened())) return editor();
-    if (target == WIN_NONE && !busy && (advanced || console || (apps && app_opened())))
+    if (target == WIN_NONE && (!busy || reply_instruction_editable()) &&
+        (advanced || console || (apps && app_opened())))
         return editor();
     return NULL;
 }
@@ -2540,6 +2576,11 @@ void on_mouse(int dx, int dy, bool pressed) {
     if (!apps && !console && mx >= width - 24 - STOP_REPLY_WIDTH && mx < width - 24 &&
         my >= height - 42 && my < height - 10 && stop_reply())
         return;
+    if (reply_instruction_editable() && mx >= width-24-STOP_REPLY_WIDTH-106 &&
+        mx < width-24-STOP_REPLY_WIDTH-7 && my >= height-42 && my < height-10) {
+        submit();
+        return;
+    }
     if (busy && !(recording && !apps && mx >= width - 208 && mx < width - 109 &&
                   my >= height - 42 && my < height - 10)) {
         set_status(recording ? "recording" : "busy");
@@ -2816,8 +2857,10 @@ void on_key(unsigned scan, bool down) {
         case KEY_DOWN: response_scroll+=20; return;
         }
     }
-    if (busy && !list_input && !(recording && scan == KEY_F3))
+    if (busy && !list_input && !(recording && scan == KEY_F3)) {
+        if (reply_instruction_editable()) goto edit_draft;
         return;
+    }
     if (scan == KEY_F9) {
         console = !console;
         apps = false;
@@ -2906,6 +2949,7 @@ void on_key(unsigned scan, bool down) {
     ) return;
     if (!list_input && apps && !app_opened())
         return;
+edit_draft:
     if (scan == KEY_ENTER) {
         submit();
         return;
@@ -3008,8 +3052,11 @@ void on_frame(char type, const char *text) {
         if (window_get(WIN_THREAD_OPTIONS)->open) window_close(WIN_THREAD_OPTIONS);
 #endif
         answer_id[0] = 0;
+        reply_instruction_pending[0] = 0;
+        reply_instruction_ready = preserve_reply_draft = false;
         resume_run[0] = 0;
         tool_activity[0] = 0;
+        send_frame(REPLY_INSTRUCTION,"enable");
         set_status("ready");
         break;
     case 'B':
@@ -3038,14 +3085,35 @@ void on_frame(char type, const char *text) {
         if (!busy) {
             tool_activity[0] = 0;
             answer_id[0] = 0;
+            reply_instruction_pending[0] = 0;
+            reply_instruction_ready = preserve_reply_draft = false;
             send_frame('p', "idle");
         }
         debug(recording ? "operation:recording" : (busy ? "operation:busy" : "operation:idle"));
         break;
     case ANSWER_CONTROL:
+        reply_instruction_ready = false;
         copy(answer_id, sizeof answer_id, text);
         if (*answer_id) busy = true;
         break;
+    case REPLY_INSTRUCTION: {
+        const char *id = skip_prefix(text,"ready\t");
+        if (id && *answer_id) {
+            const char *flag = skip_prefix(id,answer_id);
+            if (flag && (same(flag,"\t0") || same(flag,"\t1"))) {
+                reply_instruction_ready = true;
+                if (flag[1] == '1') {
+                    draft[0] = composing[0] = 0;
+                    preserve_reply_draft = true;
+                }
+            }
+        } else if ((id = skip_prefix(text,"saved\t")) && *reply_instruction_pending &&
+                   same(id,reply_instruction_pending)) {
+            reply_instruction_pending[0] = 0;
+            draft[0] = composing[0] = 0;
+        }
+        break;
+    }
     case REPLY_RESUME: {
         if (!*text) {
             resume_run[0] = 0;
@@ -3127,7 +3195,8 @@ void on_frame(char type, const char *text) {
         stream = false;
         break;
     case 'K':
-        draft[0] = composing[0] = 0;
+        if (!preserve_reply_draft) draft[0] = composing[0] = 0;
+        preserve_reply_draft = false;
         break;
     case 'V':
 #ifdef AGENTICOS_LINUX

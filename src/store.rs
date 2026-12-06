@@ -106,6 +106,8 @@ pub(crate) struct PendingReply {
     pub(crate) question: Message,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     resumes: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    instruction: Option<String>,
 }
 impl PendingReply {
     pub(crate) fn is_resume(&self) -> bool {
@@ -575,10 +577,19 @@ impl Store {
             run: Uuid::new_v4().to_string(),
             question,
             resumes,
+            instruction: None,
         };
         // 提問小檔可獨立同步。工具變更桌面時也不會把尚未完成的提問提前寫入模型歷史。
         replace_snapshot(&self.dir, PENDING_REPLY, &pending)?.sync_all()?;
         Ok(pending)
+    }
+    pub(crate) fn steer_reply(&mut self, mut pending: PendingReply, instruction: String) -> Result<(String,String)> {
+        ensure!(crate::wire::valid_reply_instruction(&instruction), "補充指示格式無效");
+        pending.instruction = Some(instruction);
+        replace_snapshot(&self.dir, PENDING_REPLY, &pending)?.sync_all()?;
+        // 與斷線復原共用同一個提交，將舊嘗試的工具紀錄連到補充指示。
+        self.recover_reply()?;
+        Ok((pending.thread,pending.run))
     }
     pub(crate) fn finish_reply(&mut self, pending: PendingReply, answer: String) -> Result<()> {
         self.save_reply(pending, Some(answer))?;
@@ -634,7 +645,8 @@ impl Store {
             return self.clear_reply_tool_checkpoint();
         };
         ensure!(
-            Uuid::parse_str(&pending.run).is_ok() && pending.question.role == "user",
+            Uuid::parse_str(&pending.run).is_ok() && pending.question.role == "user"
+                && pending.instruction.as_deref().is_none_or(crate::wire::valid_reply_instruction),
             "待回覆提問格式無效"
         );
         if self.desktop.threads.iter().any(|thread| {
@@ -679,6 +691,9 @@ impl Store {
         let previous_unanswered = std::mem::replace(&mut thread.unanswered_runs, next_unanswered);
         if !pending.is_resume() {
             thread.messages.push(pending.question);
+        }
+        if let Some(content) = pending.instruction {
+            thread.messages.push(Message { role: "user".into(), content });
         }
         let previous_run = thread.last_saved_run.replace(pending.run);
         if let Some(answer) = answer {
@@ -883,6 +898,34 @@ mod tests {
         assert_eq!(messages[3].content, "新回覆");
         assert!(completed.desktop.active()?.unanswered_runs().is_empty());
         assert!(!path.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn reply_instruction_survives_recovery_without_repeating_the_original_message() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let thread = store.desktop.current.clone();
+        let mut pending = store.begin_reply(thread.clone(), Message {
+            role: "user".into(), content: "原提問".into(),
+        })?;
+        pending.instruction = Some("請增加中文摘要".into());
+        replace_snapshot(&store.dir,PENDING_REPLY,&pending)?.sync_all()?;
+        let mut tool = observation(&thread,"prepared");
+        tool.run = pending.run.clone();
+        store.checkpoint_reply_tools(&[&tool])?;
+        drop(store);
+
+        let mut store = Store::open(dir.path())?;
+        assert_eq!(store.desktop.active()?.resumable_run(),Some(pending.run.as_str()));
+        assert_eq!(store.desktop.active()?.messages[1].content,"請增加中文摘要");
+        assert_eq!(store.desktop.observations[0].run,pending.run);
+        let resumed = store.begin_reply_resume(&thread,&pending.run)?.unwrap();
+        store.finish_reply(resumed,"已完成".into())?;
+        drop(store);
+        let store = Store::open(dir.path())?;
+        assert_eq!(store.desktop.active()?.messages.iter().map(|msg| msg.content.as_str()).collect::<Vec<_>>(),
+                   ["原提問","請增加中文摘要","已完成"]);
         Ok(())
     }
 

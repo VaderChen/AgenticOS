@@ -6,11 +6,18 @@ enum { SCREEN_W = 960, SCREEN_H = 600 };
 static uint32_t panel[SCREEN_W*SCREEN_H];
 static char sent_selection[sizeof active+sizeof resume_run];
 static unsigned resume_requests;
+static char instruction_frame[sizeof answer_id+DRAFT];
+static unsigned instruction_requests;
 
 void send_frame(char kind,const char *text) {
     if (kind == REPLY_RESUME) {
         resume_requests++;
         copy(sent_selection, sizeof sent_selection, text);
+    }
+    if (kind == REPLY_INSTRUCTION) {
+        if (same(text,"enable")) return;
+        instruction_requests++;
+        copy(instruction_frame,sizeof instruction_frame,text);
     }
 }
 
@@ -22,6 +29,69 @@ static void tap_resume(void) {
     linux_pointer(x,y,false,true);
     linux_pointer(x,y,true,true);
     linux_pointer(x,y,false,true);
+}
+
+static void verify_reply_instruction(void) {
+    desktop_set_language(1);
+    on_frame('@',"advanced");
+    on_frame('C',"conversation-one");
+    copy(draft,sizeof draft,"原始提問");
+    on_frame(ANSWER_CONTROL,"17");
+    on_frame(REPLY_INSTRUCTION,"ready\t16\t1");
+    assert(!reply_instruction_editable() && same(draft,"原始提問"));
+    on_frame(REPLY_INSTRUCTION,"ready\t17\t1");
+    assert(reply_instruction_editable() && !*draft);
+    on_frame('u',"原始提問");
+    on_frame('D',"尚未完成的回覆");
+    desktop_clipboard_paste("請加入繁體中文摘要");
+    assert(same(draft,"請加入繁體中文摘要"));
+    for (unsigned i = 0; i < UI_LANGUAGE_COUNT; ++i) {
+        assert(text_width(catalog[i][T_reply_instruction_send])+16 <= 99);
+        assert(text_width(catalog[i][T_reply_instruction_wait])+16 <= 99);
+    }
+    const char *preview = getenv("AOS_REPLY_INSTRUCTION_SCREENSHOT");
+    if (preview) {
+        occlusion_draw_scene();
+        FILE *out = fopen(preview,"wb");
+        assert(out);
+        fprintf(out,"P6\n%d %d\n255\n",SCREEN_W,SCREEN_H);
+        for (int y = 0; y < SCREEN_H; ++y) for (int x = 0; x < SCREEN_W; ++x) {
+            uint32_t pixel = linux_display_pixel((unsigned)x,(unsigned)y);
+            fputc(pixel>>16&255,out);
+            fputc(pixel>>8&255,out);
+            fputc(pixel&255,out);
+        }
+        assert(!fclose(out));
+    }
+    on_key(KEY_ENTER,true);
+    on_key(KEY_ENTER,true);
+    on_key(KEY_ENTER,false);
+    assert(instruction_requests == 1 && same(instruction_frame,"17\t請加入繁體中文摘要"));
+    assert(!reply_instruction_editable() && same(draft,"請加入繁體中文摘要"));
+    on_frame(REPLY_INSTRUCTION,"saved\t16");
+    assert(same(draft,"請加入繁體中文摘要"));
+    on_frame(ANSWER_CONTROL,"");
+    on_frame(REPLY_INSTRUCTION,"saved\t17");
+    assert(!*draft && !*reply_instruction_pending);
+    on_frame('E',"");
+    on_frame('C',"conversation-one");
+    on_frame('u',"原始提問");
+    on_frame('u',"請加入繁體中文摘要");
+    on_frame(ANSWER_CONTROL,"18");
+    on_frame(REPLY_INSTRUCTION,"ready\t18\t0");
+    assert(reply_instruction_editable() && count == 2);
+    on_key(KEY_A,true);
+    on_key(KEY_A,false);
+    assert(same(draft,"a"));
+    const int x = SCREEN_W-24-STOP_REPLY_WIDTH-52, y = SCREEN_H-26;
+    linux_pointer(x,y,false,true);
+    linux_pointer(x,y,true,true);
+    linux_pointer(x,y,false,true);
+    assert(instruction_requests == 2 && same(instruction_frame,"18\ta"));
+    on_frame(ANSWER_CONTROL,"");
+    on_frame('K',"");
+    on_frame('P',"0");
+    assert(same(draft,"a") && !*reply_instruction_pending && !reply_instruction_editable());
 }
 
 int main(int argc,char **argv) {
@@ -71,6 +141,7 @@ int main(int argc,char **argv) {
     assert(resume_available());
     on_frame('H',"");
     assert(!resume_available());
-    puts("繼續回覆按鈕、指標操作、防止重複送出、草稿及語系檢查通過。");
+    verify_reply_instruction();
+    puts("接續回覆與補充指示的指標、鍵盤、回合核對、草稿與語系檢查通過。");
     return 0;
 }

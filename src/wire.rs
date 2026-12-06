@@ -15,6 +15,7 @@ use std::{
 
 const LIMIT: usize = 16384;
 const QUEUE_CAPACITY: usize = 64;
+pub(crate) const REPLY_INSTRUCTION: u8 = 0x0e;
 pub(crate) const APP_IMPORT: u8 = 0x0f;
 pub(crate) const APP_VIDEO: u8 = 0x10;
 pub(crate) const APP_GAME: u8 = 0x11;
@@ -146,12 +147,30 @@ struct ActiveAnswer {
     id: String,
     temporary: bool,
     stop: Arc<AtomicBool>,
+    instruction: Option<String>,
+    accepts_instruction: bool,
+}
+
+pub(crate) struct ReplyInstruction {
+    pub(crate) answer_id: String,
+    pub(crate) text: String,
+}
+
+pub(crate) struct AnswerEnd {
+    pub(crate) stopped: bool,
+    pub(crate) instruction: Option<ReplyInstruction>,
+}
+
+pub(crate) fn valid_reply_instruction(text: &str) -> bool {
+    text.len() <= 2048 && !text.trim().is_empty()
+        && !text.chars().any(|ch| ch.is_control() && !matches!(ch, '\t' | '\n' | '\r'))
 }
 
 #[derive(Default)]
 struct Answers {
     active: Option<ActiveAnswer>,
     clears: usize,
+    instructions_enabled: bool,
 }
 
 impl Wire {
@@ -169,13 +188,36 @@ impl Wire {
                     let frame = read_frame(&mut reader);
                     match &frame {
                         Ok(Frame(ANSWER_CONTROL, id)) => {
-                            let state = reader_answers.lock().unwrap_or_else(|e| e.into_inner());
-                            if let Some(active) = &state.active
+                            let mut state = reader_answers.lock().unwrap_or_else(|e| e.into_inner());
+                            if let Some(active) = &mut state.active
                                 && active.id == *id
                             {
+                                active.instruction = None;
                                 active.stop.store(true, Ordering::Release);
                                 // 喚醒等候客體結果的前景工作。佇列滿時已有事件能喚醒它。
                                 let _ = sender.try_send(frame.map(Input::Guest));
+                            }
+                            continue;
+                        }
+                        Ok(Frame(REPLY_INSTRUCTION, value)) if value == "enable" => {
+                            reader_answers.lock().unwrap_or_else(|e| e.into_inner())
+                                .instructions_enabled = true;
+                            continue;
+                        }
+                        Ok(Frame(REPLY_INSTRUCTION, value)) => {
+                            if let Some((id, text)) = value.split_once('\t')
+                                && valid_reply_instruction(text)
+                            {
+                                let mut state = reader_answers.lock().unwrap_or_else(|e| e.into_inner());
+                                if let Some(active) = &mut state.active
+                                    && active.accepts_instruction && active.id == id
+                                    && !active.stop.load(Ordering::Acquire)
+                                {
+                                    active.instruction = Some(text.to_owned());
+                                    active.stop.store(true, Ordering::Release);
+                                    let wake = Frame(ANSWER_CONTROL, id.to_owned());
+                                    let _ = sender.try_send(Ok(Input::Guest(wake)));
+                                }
                             }
                             continue;
                         }
@@ -235,6 +277,8 @@ impl Wire {
                 id: id.clone(),
                 temporary,
                 stop: stop.clone(),
+                instruction: None,
+                accepts_instruction: false,
             });
             stop
         };
@@ -247,7 +291,21 @@ impl Wire {
         }
         Ok(stop)
     }
-    pub(crate) fn finish_answer(&mut self) -> Result<bool> {
+    pub(crate) fn offer_reply_instruction(&mut self, first: bool) -> Result<()> {
+        let payload = {
+            let mut state = self.answers.lock().unwrap_or_else(|e| e.into_inner());
+            if !state.instructions_enabled { return Ok(()); }
+            let active = state.active.as_mut().context("找不到目前的前景回覆")?;
+            ensure!(!active.temporary,"臨時對話無法補充前景回覆");
+            active.accepts_instruction = true;
+            format!("ready\t{}\t{}",active.id,u8::from(first))
+        };
+        self.send(REPLY_INSTRUCTION,&payload)
+    }
+    pub(crate) fn reply_instructions_enabled(&self) -> bool {
+        self.answers.lock().unwrap_or_else(|e| e.into_inner()).instructions_enabled
+    }
+    pub(crate) fn finish_answer(&mut self) -> Result<AnswerEnd> {
         let active = self
             .answers
             .lock()
@@ -256,7 +314,10 @@ impl Wire {
             .take()
             .context("找不到目前的前景回覆")?;
         self.send(ANSWER_CONTROL, "")?;
-        Ok(active.stop.load(Ordering::Acquire))
+        Ok(AnswerEnd {
+            stopped: active.stop.load(Ordering::Acquire),
+            instruction: active.instruction.map(|text| ReplyInstruction { answer_id: active.id,text }),
+        })
     }
     pub fn send(&mut self, kind: u8, text: &str) -> Result<()> {
         Ok(write_frame(&mut self.writer, kind, text)?)

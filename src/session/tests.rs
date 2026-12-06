@@ -1547,6 +1547,104 @@ fn wait_frame(peer: &mut UnixStream, wanted: impl Fn(&Frame) -> bool) -> Result<
 }
 
 #[test]
+fn steering_an_active_reply_appends_to_the_question_and_reuses_tool_results() -> Result<()> {
+    use crate::wire::{ANSWER_CONTROL, write_frame};
+    use serde_json::json;
+    const QUESTION: &str = "查詢系統資訊並整理報告";
+    const INSTRUCTION: &str = "報告改為兩句，採用剛才的讀值";
+    const RESULT: &str = "已確認的系統資訊";
+
+    #[derive(Default)]
+    struct GuidanceModel {
+        round: u8,
+        stop: Option<Arc<AtomicBool>>,
+    }
+    impl Model for GuidanceModel {
+        fn set_cancel(&mut self, stop: Arc<AtomicBool>) { self.stop = Some(stop); }
+
+        fn round(&mut self, input: &[Value], _: &[Value], _: &str,
+                 delta: &mut dyn FnMut(&str) -> Result<()>) -> Result<Round> {
+            let users: Vec<_> = input.iter().filter(|item| item["role"] == "user")
+                .filter_map(|item| item["content"].as_str()).collect();
+            self.round += 1;
+            let items = match self.round {
+                1 => {
+                    assert_eq!(users,[QUESTION]);
+                    vec![json!({"namespace":"desktop","type":"function_call",
+                        "name":"system_info","call_id":"inspected","arguments":"{}"})]
+                }
+                2 => {
+                    assert_eq!(users,[QUESTION]);
+                    assert!(input.iter().any(|item| item["call_id"] == "inspected" &&
+                        item["output"].as_str().is_some_and(|text| text.contains(RESULT))));
+                    delta("改寫前的串流")?;
+                    let stop = self.stop.as_ref().unwrap();
+                    let deadline = Instant::now()+Duration::from_secs(4);
+                    while !stop.load(Ordering::Acquire) && Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    assert!(stop.load(Ordering::Acquire));
+                    return Err(fault("reply_stopped"));
+                }
+                3 => {
+                    assert_eq!(users,[QUESTION,INSTRUCTION]);
+                    let text = input.iter().filter_map(|item| item["content"].as_str())
+                        .find_map(|text| text.split_once("Recent execution receipts for this question: "))
+                        .unwrap().1;
+                    let receipts: Value = serde_json::from_str(text.trim_end_matches('.'))?;
+                    let reference = receipts[0]["result_ref"].as_str().unwrap();
+                    assert!(reference.ends_with(":inspected"));
+                    vec![json!({"namespace":"desktop","type":"function_call","name":"read_tool_result",
+                        "call_id":"reuse","arguments":json!({"call_id":reference,"offset":"0"}).to_string()})]
+                }
+                4 => {
+                    assert_eq!(users,[QUESTION,INSTRUCTION]);
+                    assert!(input.iter().any(|item| item["call_id"] == "reuse" &&
+                        item["output"].as_str().is_some_and(|text| text.contains(RESULT))));
+                    return Ok(Round { text: "已依補充指示整理。".into(), items: vec![] });
+                }
+                _ => panic!("重複啟動了前景回覆"),
+            };
+            Ok(Round { text: String::new(), items })
+        }
+    }
+
+    let dir = tempfile::tempdir()?;
+    let (host,mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(6)))?;
+    let mut session = Session::new(Store::open(dir.path())?,Api::new()?,Wire::new(host)?,
+                                   Box::new(Speech(Default::default())));
+    session.device = json!({"fixture":RESULT});
+    session.provider = Some(("測試".into(),Box::new(GuidanceModel::default())));
+    let worker = std::thread::spawn(move || session.serve());
+    write_frame(&mut peer,REPLY_INSTRUCTION,"enable")?;
+    write_frame(&mut peer,b'Q',QUESTION)?;
+    let id = wait_frame(&mut peer,|f| f.0 == ANSWER_CONTROL)?.1;
+    assert_eq!(wait_frame(&mut peer,|f| f.0 == REPLY_INSTRUCTION)?.1,format!("ready\t{id}\t1"));
+    assert_eq!(wait_frame(&mut peer,|f| f.0 == b'D')?.1,"改寫前的串流");
+    write_frame(&mut peer,REPLY_INSTRUCTION,"stale\t過期內容")?;
+    write_frame(&mut peer,REPLY_INSTRUCTION,&format!("{id}\t{INSTRUCTION}"))?;
+    assert_eq!(wait_frame(&mut peer,|f| f.0 == REPLY_INSTRUCTION)?.1,format!("saved\t{id}"));
+    let next = wait_frame(&mut peer,|f| f.0 == ANSWER_CONTROL && !f.1.is_empty())?.1;
+    assert_ne!(next,id);
+    assert_eq!(wait_frame(&mut peer,|f| f.0 == REPLY_INSTRUCTION)?.1,format!("ready\t{next}\t0"));
+    wait_frame(&mut peer,|f| f.0 == b'P' && f.1 == "0")?;
+    drop(peer);
+    worker.join().unwrap()?;
+
+    let store = Store::open(dir.path())?;
+    let thread = store.desktop.active()?;
+    assert_eq!(thread.messages.iter().map(|item| (item.role.as_str(),item.content.as_str())).collect::<Vec<_>>(),
+               [("user",QUESTION),("user",INSTRUCTION),("assistant","已依補充指示整理。")]);
+    assert!(thread.resumable_run().is_none());
+    let tools = &store.desktop.observations;
+    let first: Vec<_> = tools.iter().filter(|item| item.name == "system_info").collect();
+    assert_eq!(first.len(),1);
+    assert!(thread.latest_question_runs().contains(&first[0].run));
+    Ok(())
+}
+
+#[test]
 fn disconnected_foreground_reply_restores_the_question_and_links_tool_evidence() -> Result<()> {
     use crate::wire::write_frame;
     use serde_json::json;
