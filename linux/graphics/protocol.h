@@ -24,11 +24,26 @@ struct OrbSpec {
 struct FrameSpec {
   uint32_t sw, sh, dw, dh, rotation;
   struct PixelFormat format;
-  uint32_t bar_height, layer_pixels, layer_rgba;
+  uint32_t bar_height, layer_pixels, layer_rgba; /* 位元 0 為圖層色序，高位元記錄面板濾鏡。 */
   uint32_t x, y, w, h;
   struct OrbSpec orb;
 };
 _Static_assert(sizeof(struct FrameSpec)==96, "Vulkan push constants ABI");
+enum DisplayColorFilter { COLOR_FILTER_OFF, COLOR_FILTER_GRAYSCALE, COLOR_FILTER_INVERT,
+                          COLOR_FILTER_GRAYSCALE_INVERT, COLOR_FILTER_COUNT };
+enum { GFX_LAYER_RGBA = 1, GFX_COLOR_FILTER_SHIFT = 8 };
+static inline enum DisplayColorFilter graphics_color_filter(const struct FrameSpec *frame) {
+  return (enum DisplayColorFilter)(frame->layer_rgba >> GFX_COLOR_FILTER_SHIFT);
+}
+static inline uint32_t graphics_filter_rgb(uint32_t rgb,enum DisplayColorFilter mode) {
+  if (mode == COLOR_FILTER_GRAYSCALE || mode == COLOR_FILTER_GRAYSCALE_INVERT) {
+    /* Rec.709 權重以整數近似，CPU 與 GLSL 使用同一個捨入方式。 */
+    uint32_t y = (54*((rgb>>16)&255) + 183*((rgb>>8)&255) + 19*(rgb&255) + 128) >> 8;
+    rgb = y * 0x010101u;
+  }
+  if (mode == COLOR_FILTER_INVERT || mode == COLOR_FILTER_GRAYSCALE_INVERT) rgb ^= 0xffffffu;
+  return rgb;
+}
 struct Vertex {
   float x, y, z;
   uint8_t color[4];
@@ -51,7 +66,8 @@ struct GraphicsReply {
 /* 舊服務以 NUL 結尾，舊桌面至多讀取前 255 位元組。新版保留最後一位元組公告功能。 */
 enum {
   GFX_CAPABILITIES_BYTE = 255, GFX_CAP_UI_BATCH = 1, GFX_CAP_DEVICE_KIND = 2,
-  GFX_DEVICE_KIND_SHIFT = 2, GFX_DEVICE_KIND_MASK = 7, GFX_CAP_EDGE_PATCHES = 32
+  GFX_DEVICE_KIND_SHIFT = 2, GFX_DEVICE_KIND_MASK = 7, GFX_CAP_EDGE_PATCHES = 32,
+  GFX_CAP_COLOR_FILTERS = 64
 };
 enum GraphicsDeviceKind {
   GFX_DEVICE_UNKNOWN, GFX_DEVICE_INTEGRATED, GFX_DEVICE_DISCRETE, GFX_DEVICE_VIRTUAL, GFX_DEVICE_CPU,

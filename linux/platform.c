@@ -4,6 +4,7 @@
 #include "font.h"
 #include "display-size.h"
 #include "display-info.h"
+#include "display-color.h"
 #include "coverage.h"
 #include "audio-control.h"
 #include "activity.h"
@@ -610,10 +611,25 @@ static inline void write_panel_pair(uint8_t *dest, uint32_t value, unsigned byte
     __builtin_memcpy(dest, &pair, 4);
   }
 }
-static inline uint32_t software_panel_color(unsigned x, unsigned y, bool rotated, uint32_t alpha) {
+static inline uint32_t software_panel_color(unsigned x,unsigned y,bool rotated,uint32_t alpha,
+                                            enum DisplayColorFilter filter) {
   uint32_t c = rotated ? linux_display_pixel(y, x) : linux_display_pixel(x, y);
+  c = graphics_filter_rgb(c,filter);
   return channel(c >> 16, var.red) | channel((c >> 8) & 255, var.green) |
          channel(c & 255, var.blue) | alpha;
+}
+
+static bool panel_full_rgb(void) {
+  return var.red.length == 8 && var.green.length == 8 && var.blue.length == 8;
+}
+
+static inline uint32_t filter_legacy_pixel(uint32_t value,enum DisplayColorFilter filter) {
+  uint32_t rgb = (((value>>var.red.offset)&255)<<16) |
+                 (((value>>var.green.offset)&255)<<8) | ((value>>var.blue.offset)&255);
+  rgb = graphics_filter_rgb(rgb,filter);
+  uint32_t rgb_mask = (255u<<var.red.offset) | (255u<<var.green.offset) | (255u<<var.blue.offset);
+  return (value&~rgb_mask) | channel(rgb>>16,var.red) | channel((rgb>>8)&255,var.green) |
+         channel(rgb&255,var.blue);
 }
 static void present_edge(const struct FrameSpec *f, const struct EdgePixel *e,
                          unsigned sx, unsigned sy, unsigned bytes) {
@@ -635,8 +651,9 @@ static void present_edge(const struct FrameSpec *f, const struct EdgePixel *e,
   uint32_t rgb[4], value[4], alpha = channel(255, var.transp);
   linux_edge_colors(e, rgb);
   const uint8_t *quadrants = order[f->rotation / 90];
+  enum DisplayColorFilter filter = graphics_color_filter(f);
   for (unsigned i = 0; i < 4; i++) {
-    uint32_t c = rgb[quadrants[i]];
+    uint32_t c = graphics_filter_rgb(rgb[quadrants[i]],filter);
     value[i] = channel(c >> 16, var.red) | channel((c >> 8) & 255, var.green) |
                channel(c & 255, var.blue) | alpha;
   }
@@ -967,7 +984,7 @@ static void present_activity_pixel(unsigned x, unsigned y, void *data) {
   const struct ActivityScale *scale = data;
   y += scale->bar;
   size_t offset = (size_t)y * screen.stride + x;
-  uint32_t rgb = linux_display_pixel(x, y);
+  uint32_t rgb = graphics_filter_rgb(linux_display_pixel(x,y),display_color_mode());
   uint32_t native = channel(rgb >> 16, var.red) | channel((rgb >> 8) & 255, var.green)
                     | channel(rgb & 255, var.blue) | channel(255, var.transp);
   previous.screen[(size_t)y * screen.width + x] = screen.pixels[offset];
@@ -1002,6 +1019,7 @@ bool linux_surface_activity_frame(void) {
 }
 
 static void blit_scaled_software(const struct FrameSpec *frame, unsigned size, bool rotated) {
+  enum DisplayColorFilter filter = graphics_color_filter(frame);
   unsigned right = frame->x + frame->w, bottom = frame->y + frame->h;
   uint32_t alpha = channel(255, var.transp);
   /* 兩個面板像素映射到同一來源時，只解析及轉色一次。直接寫入兩列，避免讀回面板。 */
@@ -1013,7 +1031,7 @@ static void blit_scaled_software(const struct FrameSpec *frame, unsigned size, b
     for (unsigned x = frame->x; x < right;) {
       unsigned sample_x = map_x[x];
       bool two_columns = x + 1 < right && map_x[x + 1] == sample_x;
-      uint32_t value = software_panel_color(sample_x, sample_y, rotated, alpha);
+      uint32_t value = software_panel_color(sample_x,sample_y,rotated,alpha,filter);
       if (two_columns) {
         write_panel_pair(dest, value, size);
         if (two_rows) write_panel_pair(dest + fix.line_length, value, size);
@@ -1030,7 +1048,9 @@ static void blit_scaled_software(const struct FrameSpec *frame, unsigned size, b
 }
 
 static void blit_pixels(const struct FrameSpec *frame, const uint32_t *pixels, unsigned size) {
-  if (pixels && size == 4) {
+  enum DisplayColorFilter filter = graphics_color_filter(frame);
+  bool legacy_filter = pixels && filter != COLOR_FILTER_OFF && !graphics_supports_color_filters();
+  if (pixels && size == 4 && !legacy_filter) {
     uint8_t *dest = panel + (size_t)(var.yoffset + frame->y) * fix.line_length +
                     (size_t)(var.xoffset + frame->x) * size;
     struct PanelRows rows = {dest, pixels, frame->w, frame->h};
@@ -1065,7 +1085,10 @@ static void blit_pixels(const struct FrameSpec *frame, const uint32_t *pixels, u
                     (var.xoffset + frame->x) * size;
     if (pixels) {
       const uint32_t *row = pixels + (size_t)(y - frame->y) * frame->w;
-      if (size == 2) {
+      if (legacy_filter) {
+        for (unsigned x = 0; x < frame->w; ++x)
+          write_panel_pixel(dest+x*size,filter_legacy_pixel(row[x],filter),size);
+      } else if (size == 2) {
         pack_panel_16(dest, row, frame->w);
       } else {
         pack_panel_24(dest, row, frame->w);
@@ -1073,7 +1096,7 @@ static void blit_pixels(const struct FrameSpec *frame, const uint32_t *pixels, u
       continue;
     }
     for (unsigned x = frame->x; x < frame->x + frame->w; x++) {
-      uint32_t v = software_panel_color(map_x[x], map_y[y], rotated, alpha);
+      uint32_t v = software_panel_color(map_x[x],map_y[y],rotated,alpha,filter);
       write_panel_pixel(dest + (x - frame->x) * size, v, size);
     }
   }
@@ -1085,6 +1108,7 @@ static void blit_region(const struct FrameSpec *frame, const uint32_t *pixels, u
 
 static void surface_frame(bool animation_only, const struct DamageRegions *source) {
   static bool first = true, last_gpu_frame;
+  static enum DisplayColorFilter last_filter;
   static struct OrbMask mask;
   static bool mask_ready;
   uint64_t started = profile_frames ? now() : 0;
@@ -1105,9 +1129,12 @@ static void surface_frame(bool animation_only, const struct DamageRegions *sourc
   uint64_t layer_revision;
   const uint32_t *layer =
       linux_layer_info(&frame.layer_pixels, &frame.layer_rgba, &layer_revision);
+  enum DisplayColorFilter filter = display_color_mode();
+  frame.layer_rgba |= (uint32_t)filter << GFX_COLOR_FILTER_SHIFT;
   bool waking = force_present;
-  bool gpu = graphics_device() != NULL;
-  bool refresh = waking || gpu != last_gpu_frame;
+  bool gpu = graphics_device() &&
+             (filter == COLOR_FILTER_OFF || graphics_supports_color_filters() || panel_full_rgb());
+  bool refresh = waking || gpu != last_gpu_frame || filter != last_filter;
   if (refresh || pending_edges.count) animation_only = false;
   struct DamageRegions updates = {0};
   if (animation_only) {
@@ -1155,7 +1182,9 @@ static void surface_frame(bool animation_only, const struct DamageRegions *sourc
     struct Region area = updates.areas[i];
     frame.x=area.x; frame.y=area.y; frame.w=area.w; frame.h=area.h;
     struct OrbRaster raster;
-    bool compact = animation_only && gpu && size == 4 && graphics_orb_layout(&frame, &raster);
+    /* 壓縮光球會先量化色階再插值。濾鏡啟用時使用原生像素的 Vulkan 合成。 */
+    bool compact = animation_only && gpu && size == 4 && filter == COLOR_FILTER_OFF &&
+                   graphics_orb_layout(&frame, &raster);
     if (compact && !mask_ready)
       mask_ready = graphics_orb_mask(&mask, &frame, screen.pixels, map_x, map_y);
     compact = compact && mask_ready;
@@ -1193,6 +1222,7 @@ static void surface_frame(bool animation_only, const struct DamageRegions *sourc
     if (profile_frames) blit_work_ms += now() - before_blit;
   }
   last_gpu_frame = gpu;
+  last_filter = filter;
   uint64_t pan_ms = profile_frames ? now() : 0;
   bool async_pan = commit_panel(gpu && !first && !waking);
   record_display_frame(gpu ? DISPLAY_VULKAN_FRAME : DISPLAY_SOFTWARE_FRAME);
@@ -1319,6 +1349,7 @@ int main(int argc, char **argv) {
     pthread_join(player, NULL);
   screen_guard_restore();
   screen_idle_start(now());
+  display_color_load();
   clock_timer_init();
   desktop_open_start();
   desktop(&screen);

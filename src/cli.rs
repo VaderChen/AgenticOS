@@ -57,6 +57,11 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
         &[],
     ),
     (
+        "display_color_filter",
+        "Read the active desktop color filter and the mode remembered by its on/off shortcut. Modes are off, grayscale, invert, or grayscale-invert. Requires an unlocked Linux desktop. Takes no arguments.",
+        &[],
+    ),
+    (
         "notification_mode",
         "Read the running AgenticOS desktop's Do Not Disturb status. Returns whether it is enabled, the mode (off, manual, or until), and the expiration as Unix seconds when timed. Requires an unlocked Linux desktop.",
         &[],
@@ -667,7 +672,8 @@ fn platform_program(name: &str) -> Option<&str> {
         "resolve_host" if linux => Some("getent"),
         "resolve_host" => cfg!(target_os = "macos").then_some("dscacheutil"),
         "host_name_search" | "host_text_search" | "desktop_display" | "terminal_directory"
-        | "notification_mode" | "screen_idle" | "desktop_timers" | "desktop_windows" => linux.then_some(name),
+        | "notification_mode" | "screen_idle" | "desktop_timers" | "desktop_windows"
+        | "display_color_filter" => linux.then_some(name),
         "dns_query" => linux.then_some("dig"),
         "process_threads"
         | "process_namespaces"
@@ -1384,6 +1390,14 @@ pub(super) fn run_with_stop(
             let (status, reply) = crate::process::bounded_output(&mut command, &[], stop, 4096, until)?;
             ensure!(status.success(), "目前的桌面未提供顯示資訊");
             return serde_json::from_slice(&reply).context("顯示資訊格式錯誤");
+        }
+        #[cfg(target_os = "linux")]
+        "display_color_filter" => {
+            let (mut command, _) = crate::desktop_account::command()?;
+            command.args(["--display-color", "--json"]);
+            let (status, reply) = crate::process::bounded_output(&mut command, &[], stop, 1024, until)?;
+            ensure!(status.success(), "目前無法取得桌面的色彩濾鏡");
+            return serde_json::from_slice(&reply).context("色彩濾鏡回覆格式錯誤");
         }
         #[cfg(target_os = "linux")]
         "notification_mode" => {

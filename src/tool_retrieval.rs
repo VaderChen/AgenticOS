@@ -153,6 +153,9 @@ fn aliases(name: &str) -> &'static str {
         "desktop_display" => {
             "螢幕輸出 顯示資訊 桌面解析度 目前解析度 合成器 繪圖後端 Vulkan 硬體加速 軟體合成 旋轉 輸出色深 framebuffer compositor display resolution GPU rendering backend desktop display rotation 画面解像度 디스플레이 해상도"
         }
+        "display_color_filter" => {
+            "色彩濾鏡 灰階反相 色彩反相 螢幕變成黑白 黑白畫面 灰階模式 display color filter inverted color invert grayscale black and white screen カラーフィルタ グレイスケール 화면 색상 필터 회색조 색 반전"
+        }
         "terminal_directory" => {
             "終端機工作資料夾 終端機目前工作目錄 終端機目前目錄 終端機工作目錄 終端機目前所在資料夾 終端機分頁位置 Shell目前目錄 terminal directory active tab shell cwd current working folder 端末作業ディレクトリ 터미널작업폴더"
         }
@@ -841,6 +844,21 @@ mod tests {
                 Some("desktop_windows"),
                 "{query}"
             );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn color_queries_find_the_display_filter_in_the_complete_catalog() {
+        for query in [
+            "螢幕變成黑白，查目前的色彩濾鏡",
+            "which color filter is active, inverted or grayscale",
+            "カラーフィルタ グレイスケール",
+            "화면 색상 필터 회색조",
+            "cli.display_color_filter",
+        ] {
+            let found = search(super::super::cli::tools(), query, 1, |_| true);
+            assert_eq!(found.first().map(|tool| tool.name()), Some("display_color_filter"), "{query}");
         }
     }
 

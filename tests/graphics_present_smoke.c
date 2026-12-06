@@ -32,6 +32,8 @@ static int test_affinity(pid_t pid, size_t size, cpu_set_t *set);
 enum { W = 960, H = 600 };
 static uint32_t source[W * H], result[W * H];
 static bool gpu_online = true, tile_service = true;
+static bool filter_service;
+static enum DisplayColorFilter filter_mode;
 static unsigned shown_bar = LINUX_STATUS_HEIGHT;
 static bool batch_service;
 static unsigned batch_calls;
@@ -114,13 +116,15 @@ const char *graphics_device(void) { return gpu_online ? "測試繪圖服務" : N
 enum GraphicsState graphics_state(void) { return gpu_online ? GFX_STATE_VULKAN : GFX_STATE_SOFTWARE; }
 enum GraphicsDeviceKind graphics_device_kind(void) { return gpu_online ? GFX_DEVICE_VIRTUAL : GFX_DEVICE_UNKNOWN; }
 bool graphics_supports_tiles(void) { return tile_service; }
+bool graphics_supports_color_filters(void) { return filter_service; }
+enum DisplayColorFilter display_color_mode(void) { return filter_mode; }
 
-static uint32_t expected(unsigned x, unsigned y, bool gpu) {
+static uint32_t expect_color(unsigned x,unsigned y,bool gpu,enum DisplayColorFilter filter) {
   unsigned sx = angle == 90 ? y : x, sy = angle == 90 ? H - 1 - x : y;
-  uint32_t c = source[sy * W + sx];
+  uint32_t c = graphics_filter_rgb(source[sy * W + sx],filter);
   /* 以最低位區別繪圖服務與軟體輸出，以便查出部分更新中途失敗時的混用。 */
   return (channel(c >> 16, var.red) | channel((c >> 8) & 255, var.green) |
-          channel(c & 255, var.blue) | channel(255, var.transp)) ^ (unsigned)gpu;
+          channel(c & 255, var.blue) | channel(255, var.transp)) ^ (unsigned)(gpu && !filter_mode);
 }
 unsigned graphics_frame_batch(const struct FrameSpec *f, struct Region *areas, unsigned count,
                               const uint32_t *src, const uint32_t *layer,
@@ -139,7 +143,7 @@ unsigned graphics_frame_batch(const struct FrameSpec *f, struct Region *areas, u
     assert(area->w * area->h <= sizeof batch_result[i] / sizeof *batch_result[i]);
     for (unsigned y = 0; y < area->h; ++y)
       for (unsigned x = 0; x < area->w; ++x)
-        batch_result[i][y * area->w + x] = expected(area->x + x, area->y + y, true);
+        batch_result[i][y * area->w + x] = expect_color(area->x+x,area->y+y,true,filter_service ? filter_mode : 0);
     pixels[i] = batch_result[i];
   }
   return 2;
@@ -154,7 +158,7 @@ const uint32_t *graphics_frame(const struct FrameSpec *f, const uint32_t *src,
   }
   for (unsigned y = 0; y < f->h; y++)
     for (unsigned x = 0; x < f->w; x++)
-      result[y * f->w + x] = expected(f->x + x, f->y + y, true);
+      result[y * f->w + x] = expect_color(f->x+x,f->y+y,true,filter_service ? filter_mode : 0);
   return result;
 }
 const uint32_t *graphics_frame_edges(const struct FrameSpec *f, const uint32_t *src,
@@ -220,7 +224,7 @@ static void show(unsigned expected_pans, const char *renderer, unsigned async_pa
     const uint8_t *row = panel + (size_t)(y + var.yoffset) * fix.line_length;
     assert(row[0] == 0xa5 && row[fix.line_length - 1] == 0xa5);
     for (unsigned x = 0; x < var.xres; x++) {
-      uint32_t value = expected(x, y, gpu_online);
+      uint32_t value = expect_color(x,y,gpu_online,filter_mode);
       assert(!memcmp(row + (var.xoffset + x) * bytes, &value, bytes));
     }
   }
@@ -419,6 +423,24 @@ int main(int argc, char **argv) {
   assert(linux_set_screen(true));
   show(1, NULL, 0);
   assert(!calls && previous.screen);
+  filter_mode = COLOR_FILTER_GRAYSCALE;
+  show(1,NULL,0);
+  assert(calls == 0 && last_display_frame == DISPLAY_SOFTWARE_FRAME);
+  show(0,NULL,0);
+  gpu_online = true;
+  filter_mode = COLOR_FILTER_INVERT;
+  show(1,NULL,0);
+  assert(calls == (unsigned)(var.bits_per_pixel != 16));
+  filter_service = true;
+  filter_mode = COLOR_FILTER_GRAYSCALE_INVERT;
+  show(1,NULL,0);
+  assert(calls == 1 && last_display_frame == DISPLAY_VULKAN_FRAME);
+  change_apart(0x476de0);
+  show(1,NULL,0);
+  assert(calls == 2);
+  filter_mode = COLOR_FILTER_OFF;
+  show(1,NULL,0);
+  assert(calls == 1);
   free(previous.screen); free(map_x); free(map_y); free(panel);
   printf("面板 %u 位元、旋轉 %d 度，局部繪圖、相容服務、失敗回復與喚醒通過。\n",
          var.bits_per_pixel, angle);

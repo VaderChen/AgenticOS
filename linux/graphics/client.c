@@ -27,7 +27,7 @@ static int tmpfs_transfer = -1;
 static uint64_t transfer_deadline;
 static char name[256];
 static enum GraphicsDeviceKind device_kind;
-static bool supports_tiles, supports_batch, supports_edges;
+static bool supports_tiles, supports_batch, supports_edges, supports_color_filters;
 /* 板級啟動器由安裝流程依硬體選取並驗證。 */
 static const char *const workers[] = {"/opt/agenticos/graphics/board-vulkan",
                                     "/opt/agenticos/graphics/vulkan-gnu",
@@ -172,7 +172,7 @@ static void close_service(void) {
   transfer_released = false;
   name[0] = 0;
   device_kind = GFX_DEVICE_UNKNOWN;
-  supports_tiles = supports_batch = supports_edges = false;
+  supports_tiles = supports_batch = supports_edges = supports_color_filters = false;
   transfer_used = false;
   transfer_deadline = 0;
   retained = recent = keep = (struct ByteRange){0};
@@ -193,6 +193,7 @@ enum GraphicsState graphics_state(void) {
 }
 enum GraphicsDeviceKind graphics_device_kind(void) { return device_kind; }
 bool graphics_supports_tiles(void) { return connection >= 0 && supports_tiles; }
+bool graphics_supports_color_filters(void) { return connection >= 0 && supports_color_filters; }
 static void launch(char *const args[], int socket, int memory) {
   if (prctl(PR_SET_PDEATHSIG, SIGTERM) || getppid() == 1)
     _exit(2);
@@ -237,6 +238,7 @@ static bool accept_worker(const struct GraphicsReply *reply) {
   unsigned caps = (unsigned char)reply->device[GFX_CAPABILITIES_BYTE];
   supports_batch = supports_tiles && (caps & GFX_CAP_UI_BATCH);
   supports_edges = supports_tiles && (caps & GFX_CAP_EDGE_PATCHES);
+  supports_color_filters = (caps & GFX_CAP_COLOR_FILTERS) != 0;
   unsigned kind = (caps >> GFX_DEVICE_KIND_SHIFT) & GFX_DEVICE_KIND_MASK;
   device_kind = supports_tiles && (caps & GFX_CAP_DEVICE_KIND) && kind <= GFX_DEVICE_CPU ?
                 (enum GraphicsDeviceKind)kind : GFX_DEVICE_UNKNOWN;
@@ -366,7 +368,7 @@ static void copy_layer_span(const struct FrameSpec *f, const uint32_t *row, unsi
                             unsigned left, unsigned right, const uint32_t *colors, uint32_t *dest) {
   if (left) memcpy(dest, row, left * sizeof *dest);
   if (right < width) memcpy(dest + right, row + right, (width - right) * sizeof *dest);
-  if (f->layer_rgba) {
+  if (f->layer_rgba & GFX_LAYER_RGBA) {
     for (unsigned x = left; x < right; ++x) dest[x] = __builtin_bswap32(colors[x - left]) >> 8;
   } else {
     for (unsigned x = left; x < right; ++x) dest[x] = colors[x - left] & 0xffffffu;
@@ -427,7 +429,7 @@ static void copy_layer_tile(const struct FrameSpec *f, const struct Region *tile
         uint32_t pixel = row[x], index = pixel - GFX_LAYER_TAG;
         if (index < f->layer_pixels) {
           uint32_t color = layer[index];
-          pixel = f->layer_rgba ? __builtin_bswap32(color) >> 8 : color & 0xffffffu;
+          pixel = (f->layer_rgba & GFX_LAYER_RGBA) ? __builtin_bswap32(color) >> 8 : color & 0xffffffu;
         }
         dest[x] = pixel;
       }
@@ -520,6 +522,7 @@ unsigned graphics_frame_batch(const struct FrameSpec *base, struct Region *areas
   }
   struct GraphicsRequest request = {.op = GFX_UI_BATCH, .count = batched, .frame = *base};
   request.frame.layer_pixels = 0;  /* 圖層索引已在來源小區塊解析。 */
+  if (!supports_color_filters) request.frame.layer_rgba &= GFX_LAYER_RGBA;
   uint32_t status;
   if (send(connection, &request, sizeof request, MSG_NOSIGNAL) != sizeof request ||
       !receive(&status, sizeof status, 4000) ||
@@ -600,6 +603,7 @@ static const uint32_t *submit(struct GraphicsRequest r, const void *data,
     }
   }
   uint32_t status = 1;
+  if (!supports_color_filters) r.frame.layer_rgba &= GFX_LAYER_RGBA;
   bool sent = send(connection, &r, sizeof r, MSG_NOSIGNAL) == sizeof r;
   if (sent && transfer_released) {
     size_t output = (size_t)r.frame.w * r.frame.h * sizeof(uint32_t);

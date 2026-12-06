@@ -532,6 +532,52 @@ pub(super) fn screen_idle(args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub(super) fn display_color(args: &[String]) -> anyhow::Result<()> {
+    use anyhow::{Context, bail, ensure};
+    const USAGE: &str = "用法  agenticos --display-color [--json | toggle | set off|grayscale|invert|grayscale-invert]";
+    let caption = |mode: &str| match mode {
+        "off" => Some("關閉"),
+        "grayscale" => Some("灰階"),
+        "invert" => Some("色彩反相"),
+        "grayscale-invert" => Some("灰階反相"),
+        _ => None,
+    };
+    let request = match args {
+        [] => "status".into(),
+        [flag] if flag == "--json" => "status".into(),
+        [flag] if flag == "--help" => {
+            println!("{USAGE}");
+            return Ok(());
+        }
+        [op] if op == "toggle" => "toggle".into(),
+        [op, mode] if op == "set" && caption(mode).is_some() => format!("set\t{mode}"),
+        _ => bail!("{USAGE}"),
+    };
+    let mut socket = desktop_channel(b'F', request.as_bytes())
+        .map_err(|(_, error)| anyhow::Error::msg(error))?;
+    let mut status = [0u8; 1];
+    socket.read_exact(&mut status).context("桌面尚未回報色彩濾鏡")?;
+    ensure!(status[0] == 0, "桌面已鎖定或未提供色彩濾鏡設定");
+    let mut reply = String::new();
+    socket.take(80).read_to_string(&mut reply)?;
+    let body = reply.strip_suffix('\n').context("色彩濾鏡回覆未完整")?;
+    if body == "E\tsave" {
+        bail!("未能確認色彩濾鏡已儲存");
+    }
+    let (mode, preferred) = body.strip_prefix("v1\t")
+        .and_then(|value| value.split_once('\t'))
+        .context("色彩濾鏡回覆格式不符")?;
+    let active = caption(mode).context("色彩濾鏡模式無效")?;
+    let next = caption(preferred).context("偏好的色彩濾鏡無效")?;
+    ensure!(preferred != "off" && (mode == "off" || mode == preferred), "色彩濾鏡狀態不符");
+    if args == ["--json"] {
+        println!("{}", serde_json::json!({"mode": mode, "preferred": preferred}));
+    } else {
+        println!("色彩濾鏡\t{active}\n快捷鍵偏好\t{next}");
+    }
+    Ok(())
+}
+
 pub(super) fn display_info(json: bool) -> anyhow::Result<()> {
     use anyhow::{Context, ensure};
     let mut channel = desktop_channel(b'i', &[]).map_err(|(_, error)| anyhow::Error::msg(error))?;

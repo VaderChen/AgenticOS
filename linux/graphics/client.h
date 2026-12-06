@@ -16,6 +16,7 @@ enum GraphicsState { GFX_STATE_SOFTWARE, GFX_STATE_STARTING, GFX_STATE_RETRY, GF
 enum GraphicsState graphics_state(void);
 enum GraphicsDeviceKind graphics_device_kind(void);
 bool graphics_supports_tiles(void);
+bool graphics_supports_color_filters(void);
 struct LayerRow;
 /* rows 可傳入本幀變更比對所得的圖層資訊，未建立時傳入 NULL。 */
 const uint32_t *graphics_frame(const struct FrameSpec *frame,

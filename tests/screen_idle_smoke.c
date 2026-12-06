@@ -1,6 +1,7 @@
 /* 操作原生螢幕設定，並提供實際桌面 socket 給 CLI 查詢。 */
 #include "window_occlusion_raster.c"
 #include "../linux/desktop-open.h"
+#include "../linux/display-color.h"
 #include <poll.h>
 #include <stdio.h>
 #include <unistd.h>
@@ -51,6 +52,32 @@ int main(int argc,char **argv) {
         render(NULL);
     }
     desktop_set_language(1);
+    if (getenv("AOS_DISPLAY_COLOR_SMOKE")) {
+        display_color_load();
+        assert(display_color_mode() == COLOR_FILTER_OFF);
+        tap(60,25);
+        tap(window_get(WIN_DISPLAY)->w/2,100);
+        tap(85,141);
+        assert(display_color_mode() == COLOR_FILTER_GRAYSCALE);
+        tap(85,183);
+        assert(display_color_mode() == COLOR_FILTER_INVERT);
+        on_key(KEY_LEFT_CTRL,true);
+        on_key(KEY_RIGHT_SUPER,true);
+        on_key(KEY_COPY,true);
+        on_key(KEY_COPY,true);
+        on_key(KEY_COPY,false);
+        on_key(KEY_RIGHT_SUPER,false);
+        on_key(KEY_LEFT_CTRL,false);
+        assert(display_color_mode() == COLOR_FILTER_OFF);
+        display_color_load();
+        assert(display_color_request("status",status,sizeof status) && !strcmp(status,"v1\toff\tinvert\n"));
+        assert(display_color_request("set\tunknown",status,sizeof status) && !strcmp(status,"E\tinvalid\n"));
+        for (unsigned lang = 0; lang < UI_LANGUAGE_COUNT; ++lang) {
+            desktop_set_language(lang);
+            render(NULL);
+        }
+        desktop_set_language(1);
+    }
     render(argv[1]);
     desktop_open_start();
     FILE *ready = fopen("/tmp/idle-ready","w");

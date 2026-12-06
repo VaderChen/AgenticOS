@@ -411,6 +411,12 @@ display_vulkan_unknown	Vulkan · Unknown device type	Vulkan · 裝置類型未�
 display_graphics_starting	Starting Vulkan…	正在啟動 Vulkan…	Vulkan を起動中…	Vulkan 시작 중…
 display_graphics_retry	Waiting to reconnect Vulkan	等待重新連線 Vulkan	Vulkan の再接続を待機中	Vulkan 재연결 대기 중
 display_previous_frame	Last composition	上次畫面合成	前回の合成	최근 합성
+display_color_filters	Color filters	色彩濾鏡	カラーフィルタ	색상 필터
+display_color_off	Off	關閉	オフ	끔
+display_color_grayscale	Grayscale	灰階	グレイスケール	회색조
+display_color_invert	Inverted	色彩反相	色を反転	색 반전
+display_color_grayscale_invert	Grayscale inverted	灰階反相	グレイスケール反転	회색조 반전
+display_color_save_failed	Could not confirm the color filter was saved.	未能確認色彩濾鏡已儲存。	カラーフィルタの保存を確認できませんでした。	색상 필터가 저장되었는지 확인할 수 없습니다.
 screen_idle_settings	Idle settings	閒置設定	アイドル設定	유휴 설정
 screen_idle_title	Turn off display when idle	閒置後關閉螢幕	アイドル時に画面を消す	유휴 시 화면 끄기
 screen_idle_never	Never	永不	しない	안 함

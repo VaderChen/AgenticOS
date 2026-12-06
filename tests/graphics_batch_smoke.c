@@ -32,7 +32,7 @@ static void check_layer_copy(void) {
       }
       for (unsigned rgba = 0; rgba < 2; ++rgba) {
         struct FrameSpec frame = {.sw = size, .sh = 1, .dw = size, .dh = 1,
-                                  .layer_pixels = 128, .layer_rgba = rgba};
+                                  .layer_pixels = 128, .layer_rgba = rgba | (COLOR_FILTER_INVERT<<GFX_COLOR_FILTER_SHIFT)};
         struct Region tile = {0, 0, size, 1};
         for (unsigned i = 0; i < size; ++i) {
           uint32_t pixel = row[i], index = pixel & 0xffffffu;
@@ -247,6 +247,25 @@ int main(int argc, char **argv) {
     }
   }
   printf("%u 組旋轉、縮放、狀態列及圖層的更新和全幅逐像素一致。\n", cases);
+  if (supports_color_filters) {
+    struct FrameSpec frame = spec(270,true,2);
+    struct DamageRegions update = regions(&frame,4);
+    for (unsigned filter = 1; filter < COLOR_FILTER_COUNT; ++filter) {
+      frame.layer_rgba = GFX_LAYER_RGBA | (filter<<GFX_COLOR_FILTER_SHIFT);
+      compare(&frame,&update,batch ? 1 : update.count);
+    }
+    frame.layer_rgba = GFX_LAYER_RGBA;
+    const uint32_t *unfiltered = graphics_frame(&frame,source,layer,NULL,false);
+    assert(unfiltered);
+    memcpy(full,unfiltered,(size_t)frame.dw*frame.dh*sizeof *full);
+    frame.layer_rgba |= COLOR_FILTER_GRAYSCALE_INVERT<<GFX_COLOR_FILTER_SHIFT;
+    supports_color_filters = false;
+    unsigned checksum = 0;
+    assert(draw(frame,update,batch,NULL,full,0,&checksum) == (batch ? 1 : update.count));
+    assert(draw(frame,update,false,NULL,full,0,&checksum) == update.count);
+    supports_color_filters = true;
+    puts("濾鏡批次畫格與相容服務的旗標隔離通過。");
+  }
   if (batch) {
     struct FrameSpec frame = spec(90, true, 1);
     struct DamageRegions update = regions(&frame, 4);

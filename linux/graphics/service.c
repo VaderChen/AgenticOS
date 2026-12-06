@@ -88,7 +88,7 @@ static int serve(struct Gpu *g, int sock, int memfd) {
   close(memfd);
   struct GraphicsReply reply = {.abi = GRAPHICS_ABI};
   snprintf(reply.device, GFX_CAPABILITIES_BYTE, "%s", gpu_name(g));
-  reply.device[GFX_CAPABILITIES_BYTE] = GFX_CAP_UI_BATCH | GFX_CAP_DEVICE_KIND | GFX_CAP_EDGE_PATCHES |
+  reply.device[GFX_CAPABILITIES_BYTE] = GFX_CAP_UI_BATCH | GFX_CAP_DEVICE_KIND | GFX_CAP_EDGE_PATCHES | GFX_CAP_COLOR_FILTERS |
                                       (gpu_device_kind(g) << GFX_DEVICE_KIND_SHIFT);
   if (send(sock, &reply, sizeof reply, MSG_NOSIGNAL) != sizeof reply)
     return 2;

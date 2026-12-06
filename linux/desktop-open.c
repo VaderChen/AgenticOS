@@ -4,6 +4,7 @@
 #include "browser/client.h"
 #include "clock-timer.h"
 #include "display-info.h"
+#include "display-color.h"
 #include "files-view.h"
 #include "media-view.h"
 #include "notification-view.h"
@@ -142,6 +143,13 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
         char payload[1+WINDOWS_REPLY_LIMIT] = {0};
         request[received] = 0;
         size_t length = windows_pin_request(request+1,payload+1,sizeof payload-1);
+        if (length) send_reply(payload,length+1);
+        else reply(4);
+      } else if (count == 0 && can_dispatch && received > 1 && received < sizeof request &&
+                 request[0] == 'F' && !memchr(request+1,0,received-1)) {
+        char payload[80] = {0};
+        request[received] = 0;
+        size_t length = display_color_request(request+1,payload+1,sizeof payload-1);
         if (length) send_reply(payload,length+1);
         else reply(4);
       } else if (count == 0 && can_dispatch && received && received < sizeof request && request[0] == 'e') {
