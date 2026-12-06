@@ -15,6 +15,7 @@ use std::{
 
 const LIMIT: usize = 16384;
 const QUEUE_CAPACITY: usize = 64;
+pub(crate) const REPLY_QUESTION: u8 = 0x08;
 pub(crate) const REPLY_INSTRUCTION: u8 = 0x0e;
 pub(crate) const APP_IMPORT: u8 = 0x0f;
 pub(crate) const APP_VIDEO: u8 = 0x10;
@@ -149,6 +150,42 @@ struct ActiveAnswer {
     stop: Arc<AtomicBool>,
     instruction: Option<String>,
     accepts_instruction: bool,
+    question: Option<PendingQuestion>,
+}
+
+struct PendingQuestion {
+    id: String,
+    options: usize,
+    decision: Option<ReplyDecision>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ReplyDecision {
+    Choice(usize),
+    Text(String),
+    Skipped,
+    Expired,
+}
+
+impl PendingQuestion {
+    fn receive(&mut self, value: &str) -> bool {
+        let mut fields = value.splitn(3, '\t');
+        let (Some(id), Some(kind)) = (fields.next(), fields.next()) else { return false; };
+        if self.id != id || self.decision.is_some() {
+            return false;
+        }
+        let decision = match (kind, fields.next()) {
+            ("choice", Some(index)) => index.parse::<usize>().ok()
+                .filter(|index| *index < self.options).map(ReplyDecision::Choice),
+            ("text", Some(text)) if valid_reply_instruction(text) => {
+                Some(ReplyDecision::Text(text.trim().to_owned()))
+            }
+            ("skip", None) => Some(ReplyDecision::Skipped),
+            _ => None,
+        };
+        self.decision = decision;
+        self.decision.is_some()
+    }
 }
 
 pub(crate) struct ReplyInstruction {
@@ -171,6 +208,7 @@ struct Answers {
     active: Option<ActiveAnswer>,
     clears: usize,
     instructions_enabled: bool,
+    questions_enabled: bool,
 }
 
 impl Wire {
@@ -218,6 +256,19 @@ impl Wire {
                                     let wake = Frame(ANSWER_CONTROL, id.to_owned());
                                     let _ = sender.try_send(Ok(Input::Guest(wake)));
                                 }
+                            }
+                            continue;
+                        }
+                        Ok(Frame(REPLY_QUESTION, value)) => {
+                            let mut state = reader_answers.lock().unwrap_or_else(|e| e.into_inner());
+                            if value == "enable" {
+                                state.questions_enabled = true;
+                            } else if let Some(active) = &mut state.active
+                                && !active.stop.load(Ordering::Acquire)
+                                && let Some(question) = &mut active.question
+                                && question.receive(value)
+                            {
+                                let _ = sender.try_send(Ok(Input::Guest(Frame(ANSWER_CONTROL, String::new()))));
                             }
                             continue;
                         }
@@ -279,6 +330,7 @@ impl Wire {
                 stop: stop.clone(),
                 instruction: None,
                 accepts_instruction: false,
+                question: None,
             });
             stop
         };
@@ -304,6 +356,68 @@ impl Wire {
     }
     pub(crate) fn reply_instructions_enabled(&self) -> bool {
         self.answers.lock().unwrap_or_else(|e| e.into_inner()).instructions_enabled
+    }
+
+    pub(crate) fn reply_questions_available(&self) -> bool {
+        let state = self.answers.lock().unwrap_or_else(|e| e.into_inner());
+        state.questions_enabled && state.active.as_ref().is_some_and(|active| !active.temporary)
+    }
+
+    pub(crate) fn ask_reply_question(
+        &mut self,
+        prompt: &str,
+        options: &[String],
+        timeout: Duration,
+    ) -> Result<ReplyDecision> {
+        ensure!(self.reply_questions_available(), "reply_question_unavailable");
+        self.sequence += 1;
+        let id = self.sequence.to_string();
+        {
+            let mut state = self.answers.lock().unwrap_or_else(|e| e.into_inner());
+            let active = state.active.as_mut().context("reply_question_unavailable")?;
+            if active.stop.load(Ordering::Acquire) {
+                return Err(crate::fault("reply_stopped"));
+            }
+            ensure!(active.question.is_none(), "reply_question_pending");
+            active.question = Some(PendingQuestion { id: id.clone(), options: options.len(), decision: None });
+        }
+        let mut payload = format!("show\t{id}\t{prompt}");
+        for option in options {
+            payload.push('\t');
+            payload.push_str(option);
+        }
+        let decision = self.send(REPLY_QUESTION, &payload)
+            .and_then(|()| self.wait_reply_question(Instant::now() + timeout));
+        if let Some(active) = &mut self.answers.lock().unwrap_or_else(|e| e.into_inner()).active {
+            active.question = None;
+        }
+        let closed = self.send(REPLY_QUESTION, &format!("close\t{id}"));
+        decision.and_then(|value| { closed?; Ok(value) })
+    }
+
+    fn wait_reply_question(&mut self, deadline: Instant) -> Result<ReplyDecision> {
+        loop {
+            {
+                let mut state = self.answers.lock().unwrap_or_else(|e| e.into_inner());
+                let active = state.active.as_mut().context("reply_question_unavailable")?;
+                if active.stop.load(Ordering::Acquire) {
+                    return Err(crate::fault("reply_stopped"));
+                }
+                let question = active.question.as_mut().context("reply_question_unavailable")?;
+                if let Some(decision) = question.decision.take() {
+                    return Ok(decision);
+                }
+            }
+            match self.receive(Some(deadline)) {
+                Ok(Input::Guest(Frame(ANSWER_CONTROL, _))) => (),
+                Ok(input) => {
+                    ensure!(self.pending.len() < QUEUE_CAPACITY, "reply_question_queue_full");
+                    self.pending.push_back(input);
+                }
+                Err(error) if error.kind() == io::ErrorKind::TimedOut => return Ok(ReplyDecision::Expired),
+                Err(error) => return Err(error.into()),
+            }
+        }
     }
     pub(crate) fn finish_answer(&mut self) -> Result<AnswerEnd> {
         let active = self
@@ -520,6 +634,97 @@ impl Drop for Wire {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reply_question_rejects_stale_answers_and_preserves_queued_commands() -> Result<()> {
+        let (host, mut guest) = UnixStream::pair()?;
+        let mut wire = Wire::new(host)?;
+        guest.set_read_timeout(Some(Duration::from_secs(2)))?;
+        write_frame(&mut guest, REPLY_QUESTION, "enable")?;
+        write_frame(&mut guest, b'G', "zh-TW")?;
+        assert_eq!(wire.next_frame(Some(Instant::now() + Duration::from_secs(2)))?.0, b'G');
+        wire.begin_answer(false)?;
+        let peer = thread::spawn(move || -> Result<()> {
+            assert_eq!(read_frame(&mut guest)?.0, ANSWER_CONTROL);
+            let Frame(kind, payload) = read_frame(&mut guest)?;
+            assert_eq!(kind, REPLY_QUESTION);
+            let id = payload.split('\t').nth(1).unwrap();
+            assert!(payload.ends_with("\t選格式\tPDF\tMarkdown"));
+            write_frame(&mut guest, REPLY_QUESTION, "91\ttext\t過期回答")?;
+            write_frame(&mut guest, REPLY_QUESTION, &format!("{id}\tchoice\t4"))?;
+            write_frame(&mut guest, b'G', "ja")?;
+            write_frame(&mut guest, REPLY_QUESTION, &format!("{id}\tchoice\t1"))?;
+            write_frame(&mut guest, REPLY_QUESTION, &format!("{id}\tskip"))?;
+            assert_eq!(read_frame(&mut guest)?.1, format!("close\t{id}"));
+            Ok(())
+        });
+        let result = wire.ask_reply_question("選格式", &["PDF".into(), "Markdown".into()], Duration::from_secs(2))?;
+        assert_eq!(result, ReplyDecision::Choice(1));
+        let Frame(kind, value) = wire.next_frame(Some(Instant::now() + Duration::from_secs(2)))?;
+        assert_eq!((kind, value.as_str()), (b'G', "ja"));
+        peer.join().unwrap()?;
+        Ok(())
+    }
+
+    #[test]
+    fn reply_question_expires_or_stops_without_leaving_a_waiter() -> Result<()> {
+        let (host, mut guest) = UnixStream::pair()?;
+        guest.set_read_timeout(Some(Duration::from_secs(2)))?;
+        let mut wire = Wire::new(host)?;
+        write_frame(&mut guest, REPLY_QUESTION, "enable")?;
+        write_frame(&mut guest, b'G', "zh-TW")?;
+        wire.next_frame(Some(Instant::now() + Duration::from_secs(2)))?;
+        wire.begin_answer(false)?;
+        let peer = thread::spawn(move || -> Result<()> {
+            let Frame(kind, turn) = read_frame(&mut guest)?;
+            assert_eq!(kind, ANSWER_CONTROL);
+            let Frame(_, first) = read_frame(&mut guest)?;
+            let old_id = first.split('\t').nth(1).unwrap();
+            assert_eq!(read_frame(&mut guest)?.1, format!("close\t{old_id}"));
+            let Frame(_, second) = read_frame(&mut guest)?;
+            let id = second.split('\t').nth(1).unwrap();
+            assert_ne!(old_id, id);
+            write_frame(&mut guest, REPLY_QUESTION, &format!("{old_id}\ttext\t已過期"))?;
+            write_frame(&mut guest, ANSWER_CONTROL, &turn)?;
+            assert_eq!(read_frame(&mut guest)?.1, format!("close\t{id}"));
+            Ok(())
+        });
+        assert_eq!(wire.ask_reply_question("未回答", &[], Duration::from_millis(30))?, ReplyDecision::Expired);
+        let error = wire.ask_reply_question("等待時停止", &[], Duration::from_secs(2)).unwrap_err();
+        assert_eq!(crate::status_code(&error), "reply_stopped");
+        peer.join().unwrap()?;
+        Ok(())
+    }
+
+    #[test]
+    fn reply_instruction_can_interrupt_a_waiting_question() -> Result<()> {
+        let (host, mut guest) = UnixStream::pair()?;
+        guest.set_read_timeout(Some(Duration::from_secs(3)))?;
+        let mut wire = Wire::new(host)?;
+        write_frame(&mut guest, REPLY_QUESTION, "enable")?;
+        write_frame(&mut guest, REPLY_INSTRUCTION, "enable")?;
+        write_frame(&mut guest, b'G', "zh-TW")?;
+        wire.next_frame(Some(Instant::now() + Duration::from_secs(2)))?;
+        wire.begin_answer(false)?;
+        wire.offer_reply_instruction(true)?;
+        let peer = thread::spawn(move || -> Result<()> {
+            let Frame(kind, turn) = read_frame(&mut guest)?;
+            assert_eq!(kind, ANSWER_CONTROL);
+            assert_eq!(read_frame(&mut guest)?.0, REPLY_INSTRUCTION);
+            assert_eq!(read_frame(&mut guest)?.0, REPLY_QUESTION);
+            write_frame(&mut guest, REPLY_INSTRUCTION, &format!("{turn}\t請直接使用 Markdown"))?;
+            assert!(read_frame(&mut guest)?.1.starts_with("close\t"));
+            assert_eq!(read_frame(&mut guest)?.0, ANSWER_CONTROL);
+            Ok(())
+        });
+        let error = wire.ask_reply_question("選擇格式", &[], Duration::from_secs(2)).unwrap_err();
+        assert_eq!(crate::status_code(&error), "reply_stopped");
+        let end = wire.finish_answer()?;
+        assert!(end.stopped);
+        assert_eq!(end.instruction.unwrap().text, "請直接使用 Markdown");
+        peer.join().unwrap()?;
+        Ok(())
+    }
 
     #[test]
     fn foreground_call_preserves_a_background_reply() -> Result<()> {

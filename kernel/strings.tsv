@@ -334,6 +334,8 @@ plan_question_answer	Answer question	回覆問題	質問に回答	질문에 답�
 plan_question_custom	Type your own answer	輸入自訂回答	回答を入力	직접 답변 입력
 plan_question_submit	Send answer	送出回答	回答を送信	답변 보내기
 plan_question_save_failed	Could not save the answer.	無法儲存回答，請重試。	回答を保存できませんでした。	답변을 저장하지 못했습니다.
+reply_question_title	Agent question	Agent 詢問	エージェントからの質問	에이전트 질문
+reply_question_skip	Skip	略過	スキップ	건너뛰기
 plan_stalled	No new evidence in two rounds	連續兩個回合未取得新證據	2 ラウンド続けて新しい根拠がありません	두 라운드 동안 새 근거가 없습니다
 plan_evidence	Tool evidence	工具證據	ツールの記録	도구 증거
 plan_verifying	Verifying	驗證中	確認中	검증 중

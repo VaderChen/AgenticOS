@@ -5,7 +5,7 @@ pub(super) fn core(namespace: &str, name: &str) -> bool {
     matches!(
         (namespace, name),
         ("system", "ls" | "cat" | "write")
-            | ("desktop", "find_tools" | "system_info" | "create_plan")
+            | ("desktop", "find_tools" | "system_info" | "create_plan" | "ask_user")
     )
 }
 

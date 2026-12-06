@@ -25,6 +25,7 @@
 #include "../linux/file-picker.h"
 #include "../linux/text-editor.h"
 #include "../linux/plan-view.h"
+#include "../linux/reply-question.h"
 #include "../linux/files-view.h"
 #include "../linux/monitor-view.h"
 #include "../linux/terminal.h"
@@ -1385,6 +1386,7 @@ static char *editor(void) {
     if (window_focus()==WIN_MEDIA && media_view_editor()) return media_view_editor();
     if (window_focus()==WIN_FILE_PICKER && file_picker_editor()) return file_picker_editor();
     if (window_focus()==WIN_PLANS && plan_editor()) return plan_editor();
+    if (window_focus()==WIN_REPLY_QUESTION && reply_question_editor()) return reply_question_editor();
     if (window_focus()==WIN_MONITOR && monitor_search_editor()) return monitor_search_editor();
     if (window_focus()==WIN_WIFI && linux_network_name_editor()) return linux_network_name_editor();
     if (window_focus()==WIN_TOOL_LOG && tool_log_editor()) return tool_log_editor();
@@ -2299,6 +2301,7 @@ char *desktop_clipboard_editor(void) {
     if (target == WIN_MEDIA) return media_view_editor();
     if (target == WIN_FILE_PICKER) return file_picker_editor();
     if (target == WIN_PLANS) return plan_editor();
+    if (target == WIN_REPLY_QUESTION) return reply_question_editor();
     if (target == WIN_MONITOR) return monitor_search_editor();
     if (target == WIN_WIFI) return linux_network_name_editor();
     if (target == WIN_TOOL_LOG) return tool_log_editor();
@@ -2832,7 +2835,8 @@ void on_key(unsigned scan, bool down) {
         (window_focus() == WIN_QUICK_LAUNCH || window_focus() == WIN_CLIPBOARD_HISTORY ||
                  (window_focus() == WIN_WIFI && linux_network_name_editor()) ||
                  (window_focus() == WIN_THREAD_OPTIONS && thread_options_editor()) ||
-                 (window_focus() == WIN_PLANS && plan_question_open())) &&
+                 (window_focus() == WIN_PLANS && plan_question_open()) ||
+                 window_focus() == WIN_REPLY_QUESTION) &&
         composing[0] && !shortcut_modifiers &&
         ((scan == KEY_TAB && (ime == IME_CANGJIE || ime == IME_ZHUYIN || ime == IME_JAPANESE)) ||
          (ime == IME_ZHUYIN && (scan == KEY_UP || scan == KEY_DOWN)))) {
@@ -2884,6 +2888,7 @@ void on_key(unsigned scan, bool down) {
                  window_focus() == WIN_QUICK_LAUNCH ||
                  window_focus() == WIN_CLIPBOARD_HISTORY ||
                  (window_focus() == WIN_PLANS && plan_question_open()) ||
+                 (window_focus() == WIN_REPLY_QUESTION && reply_question_editor()) ||
                  (window_focus() == WIN_VIDEO && video_view_editor()) ||
                  (window_focus() == WIN_MEDIA && media_view_editor()) ||
                  (window_focus() == WIN_FILE_PICKER && file_picker_editor()) ||
@@ -3065,6 +3070,7 @@ void on_frame(char type, const char *text) {
 #ifdef AGENTICOS_LINUX
     case '&': host_operation = *text; break;
     case 0x1b: linux_vault_frame(text); break;
+    case REPLY_QUESTION_FRAME: reply_question_frame(text); break;
     case CONVERSATION_EDIT_FRAME: chat_edit_frame(text); break;
     case CONVERSATION_EXPORT_FRAME: chat_export_frame(text); break;
     case TOOL_LOG_FRAME: tool_log_frame(text); break;
@@ -3107,6 +3113,8 @@ void on_frame(char type, const char *text) {
         chat_branch.revision = chat_branch.pending = 0;
         chat_branch.origin = false;
         if (window_get(WIN_THREAD_OPTIONS)->open) window_close(WIN_THREAD_OPTIONS);
+        reply_question_reset();
+        send_frame(REPLY_QUESTION_FRAME,"enable");
 #endif
         answer_id[0] = 0;
         reply_instruction_pending[0] = 0;
@@ -3149,6 +3157,9 @@ void on_frame(char type, const char *text) {
         debug(recording ? "operation:recording" : (busy ? "operation:busy" : "operation:idle"));
         break;
     case ANSWER_CONTROL:
+#ifdef AGENTICOS_LINUX
+        if (!*text) reply_question_reset();
+#endif
         reply_instruction_ready = false;
         copy(answer_id, sizeof answer_id, text);
         if (*answer_id) busy = true;

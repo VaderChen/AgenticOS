@@ -4,7 +4,7 @@ use crate::{
     status_code,
     store::{Desktop, GuestOutcome, Message, Observation, Store},
     tool_outcome,
-    wire::{KernelRejected, Wire},
+    wire::{KernelRejected, ReplyDecision, Wire},
 };
 use anyhow::{Context, Result, bail, ensure};
 use chrono::Local;
@@ -17,7 +17,7 @@ use std::{
         Arc, LazyLock, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 use uuid::Uuid;
 #[path = "cli.rs"]
@@ -171,6 +171,27 @@ fn desktop_tools() -> Vec<Tool> {
     ]
 }
 static DESKTOP_TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(desktop_tools);
+
+fn reply_question(prompt: &str, choices: &str) -> Result<(String, Vec<String>)> {
+    let clean = |text: &str, limit| -> Result<String> {
+        let text = text.trim();
+        ensure!(!text.is_empty() && text.len() <= limit && !text.chars().any(char::is_control),
+                "invalid_reply_question");
+        Ok(text.to_owned())
+    };
+    let prompt = clean(prompt, 384)?;
+    let mut options = Vec::<String>::new();
+    if !choices.trim().is_empty() {
+        for line in choices.trim().lines() {
+            ensure!(options.len() < 4, "invalid_reply_question");
+            let option = clean(line, 160)?;
+            ensure!(!options.iter().any(|item| item.eq_ignore_ascii_case(&option)),
+                    "invalid_reply_question");
+            options.push(option);
+        }
+    }
+    Ok((prompt, options))
+}
 fn change_desktop(name: &str, args: &BTreeMap<String, String>, d: &mut Desktop) -> Result<Value> {
     let result = match name {
         "create_plan" => {
@@ -750,6 +771,14 @@ impl<'a> Agent<'a> {
             }
         }
         let desktop: &'a [Tool] = &DESKTOP_TOOLS;
+        if wire.reply_questions_available() {
+            static ASK_USER: LazyLock<Tool> = LazyLock::new(|| Tool::new(
+                "desktop", "ask_user",
+                "Ask one consequential question with up to four choices and wait for the user's answer in the desktop. Supply one choice per line in options, or use an empty string for free text. Call this tool alone. Ask only for a decision, never for secrets or privileged approval. A skipped or expired question is not consent. Do not repeat an answered or skipped question.",
+                &["prompt", "options"],
+            ));
+            register(&ASK_USER);
+        }
         for t in desktop
             .iter()
             .chain(kernel)
@@ -1006,7 +1035,21 @@ impl<'a> Agent<'a> {
                 "All these tool calls were already completed. Use the existing results or submit a new call with a distinct ID.",
             );
         }
+        if calls.len() > 1 && calls.iter().any(|call| call.namespace == "desktop" && call.name == "ask_user") {
+            return Err("Call ask_user by itself. Wait for the decision before issuing other tool calls.");
+        }
         Ok((items_for_history, calls))
+    }
+
+    fn ask_user(&mut self, args: &BTreeMap<String, String>) -> Result<Value> {
+        let (prompt, options) = reply_question(&args["prompt"], &args["options"])?;
+        let decision = self.wire.ask_reply_question(&prompt, &options, Duration::from_secs(120))?;
+        Ok(match decision {
+            ReplyDecision::Choice(index) => json!({"question":prompt,"answered":true,"source":"choice","answer":options[index]}),
+            ReplyDecision::Text(text) => json!({"question":prompt,"answered":true,"source":"text","answer":text}),
+            ReplyDecision::Skipped => json!({"question":prompt,"answered":false,"reason":"skipped"}),
+            ReplyDecision::Expired => json!({"question":prompt,"answered":false,"reason":"expired"}),
+        })
     }
 
     fn saved_observation(&self, result_ref: &str) -> Option<&Observation> {
@@ -1921,6 +1964,7 @@ impl<'a> Agent<'a> {
                 Some(("desktop", "read_conversation")) => {
                     Some(self.conversation_page(&args["query"], &args["cursor"]))
                 }
+                Some(("desktop", "ask_user")) => Some(self.ask_user(args)),
                 Some(("desktop", "local_time")) => Some(Ok(json!(
                     Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
                 ))),
@@ -1981,6 +2025,9 @@ impl<'a> Agent<'a> {
                     self.private_calls.push(observation);
                 } else {
                     self.pending_observations.push(observation);
+                    if tool == Some(("desktop", "ask_user")) {
+                        self.flush_observations()?;
+                    }
                 }
                 output
             } else if self.temporary.is_some() {
@@ -2354,6 +2401,85 @@ impl<'a> Agent<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn foreground_question_delivers_a_custom_answer_back_to_the_same_turn() -> Result<()> {
+        use crate::wire::{ANSWER_CONTROL, REPLY_QUESTION, read_frame, write_frame};
+
+        let directory = tempfile::tempdir()?;
+        let mut store = Store::open(directory.path())?;
+        let thread = store.desktop.current.clone();
+        let pending = store.begin_reply(thread, Message { role: "user".into(), content: "整理測試報告".into() })?;
+        let (host, mut guest) = UnixStream::pair()?;
+        guest.set_read_timeout(Some(Duration::from_secs(15)))?;
+        let mut wire = Wire::new(host)?;
+        write_frame(&mut guest, REPLY_QUESTION, "enable")?;
+        write_frame(&mut guest, b'G', "zh-TW")?;
+        wire.next_frame(Some(Instant::now()+Duration::from_secs(2)))?;
+        let stop = wire.begin_answer(false)?;
+        let peer = std::thread::spawn(move || -> Result<()> {
+            assert_eq!(read_frame(&mut guest)?.0, ANSWER_CONTROL);
+            loop {
+                let frame = read_frame(&mut guest)?;
+                if frame.0 == REPLY_QUESTION {
+                    let id = frame.1.split('\t').nth(1).context("缺少問題識別碼")?;
+                    assert!(frame.1.ends_with("\t你要哪種格式？\tPDF\tMarkdown"));
+                    write_frame(&mut guest, REPLY_QUESTION, &format!("{id}\ttext\t純文字就好"))?;
+                    assert_eq!(read_frame(&mut guest)?.1, format!("close\t{id}"));
+                    break;
+                }
+            }
+            loop {
+                let frame = read_frame(&mut guest)?;
+                if frame.0 == ANSWER_CONTROL && frame.1.is_empty() { return Ok(()); }
+            }
+        });
+
+        let call = json!({"type":"function_call","namespace":"desktop","name":"ask_user",
+            "call_id":"format","arguments":json!({"prompt":"你要哪種格式？","options":"PDF\nMarkdown"}).to_string()});
+        let mut rounds = 0;
+        let mut model = ContextFixture(|history: &[Value], tools: &[Value]| {
+            rounds += 1;
+            assert!(tools.iter().any(|entry| entry["tools"].as_array().is_some_and(|tools| {
+                tools.iter().any(|tool| tool["name"] == "ask_user")
+            })));
+            let mut result = Round { text: String::new(), items: Vec::new() };
+            match rounds {
+                1 => {
+                    result.items.push(call.clone());
+                    result.items.push(json!({"type":"function_call","namespace":"desktop",
+                        "name":"local_time","arguments":"{}","call_id":"early"}));
+                }
+                2 => {
+                    assert!(history.iter().any(|item| item["content"].as_str()
+                        .is_some_and(|text| text.contains("Call ask_user by itself"))));
+                    result.items.push(call.clone());
+                }
+                3 => {
+                    let output = history.iter().find(|item| item["type"] == "function_call_output" &&
+                        item["call_id"] == "format").context("未收到回答結果")?;
+                    let response: Value = serde_json::from_str(output["output"].as_str().unwrap())?;
+                    assert_eq!(response["answer"], "純文字就好");
+                    assert_eq!(response["source"], "text");
+                    result.text = "已選擇純文字。".into();
+                }
+                _ => panic!("多送了一個模型回合"),
+            }
+            Ok(result)
+        });
+        let reply = Agent::new(&mut store, &mut wire, &Value::Null, &[])
+            .with_run(&pending.run).with_stop(&stop).answer_message(&mut model, &pending.question)?;
+        assert_eq!(reply, "已選擇純文字。");
+        assert_eq!(rounds, 3);
+        assert!(!wire.finish_answer()?.stopped);
+        peer.join().unwrap()?;
+        store.finish_reply(pending, reply)?;
+        drop(store);
+        let saved = Store::open(directory.path())?;
+        assert_eq!(saved.desktop.observations.len(), 1);
+        assert!(saved.desktop.observations[0].result.contains("純文字就好"));
+        Ok(())
+    }
 
     #[test]
     fn latest_tool_history_keeps_its_scope_in_the_next_cursor() -> Result<()> {

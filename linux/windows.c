@@ -9,6 +9,7 @@
 #include "text-editor.h"
 #include "files-view.h"
 #include "plan-view.h"
+#include "reply-question.h"
 #include "tool-log.h"
 #include "installer/provider-view.h"
 #include "monitor-view.h"
@@ -114,6 +115,7 @@ const char *window_title(enum WinId id) {
   case WIN_HARDWARE: return tr(T_hardware_info);
   case WIN_BLUETOOTH: return tr(T_bt_title);
   case WIN_PLANS: return tr(T_plans);
+  case WIN_REPLY_QUESTION: return tr(T_reply_question_title);
   case WIN_TERMINAL: return tr(T_terminal);
   case WIN_VAULT: return tr(T_credential_vault);
   case WIN_BROWSER: return tr(T_browser);
@@ -441,6 +443,7 @@ void window_open(enum WinId id) {
     if (id == WIN_DISPLAY) { p->w = 562; p->h = 384; }
     if (id == WIN_TIME) { p->w = 460; p->h = 506; }
     if (id == WIN_DOCK) { p->w = 398; p->h = 324; }
+    if (id == WIN_REPLY_QUESTION) { p->w = sw > 584 ? 560 : sw-24; p->h = sh > 454 ? 430 : sh-24; }
     if (id == WIN_VIDEO) { p->w = sw > 784 ? 760 : sw - 24; p->h = sh > 492 ? 468 : sh - 24; }
     if (id == WIN_MEDIA) { p->w = sw > 784 ? 760 : sw - 24; p->h = sh > 512 ? 488 : sh - 24; }
     if (id == WIN_QUICK_LAUNCH) { p->w = sw > 616 ? 592 : sw - 24; p->h = sh > 450 ? 426 : sh - 24; }
@@ -466,6 +469,7 @@ void window_open(enum WinId id) {
     case WIN_APP_REVIEW: min_w = 584; min_h = 342; break;
     case WIN_TEXT_EDITOR: min_w = 423; min_h = 296; break;
     case WIN_TOOL_LOG: min_w = 460; min_h = 270; break;
+    case WIN_REPLY_QUESTION: min_w = 420; min_h = 280; break;
     case WIN_INSTALL: min_w = 624; min_h = 474; break;
     case WIN_VAULT: min_w = 864; min_h = 474; break;
     default: break;
@@ -480,7 +484,8 @@ void window_open(enum WinId id) {
     if (id == WIN_OTA || id == WIN_DEVELOPMENT || id == WIN_PROVIDER || id == WIN_POWER_ACTIONS || id == WIN_TOOL_LOG || id == WIN_DOCK) {
       p->x = (sw-p->w)/2; p->y = (sh-p->h)/2;
     }
-    if (id == WIN_SCREENSHOT || id == WIN_VIDEO || id == WIN_MEDIA || id == WIN_FILE_PICKER || id == WIN_APP_REVIEW) {
+    if (id == WIN_SCREENSHOT || id == WIN_VIDEO || id == WIN_MEDIA || id == WIN_FILE_PICKER ||
+        id == WIN_APP_REVIEW || id == WIN_REPLY_QUESTION) {
       p->x = (sw-p->w)/2; p->y = (sh-p->h)/2;
     }
     if (id == WIN_QUICK_LAUNCH) { p->x = (sw-p->w)/2; p->y = 12; }
@@ -514,6 +519,13 @@ void window_close(enum WinId id) {
   }
   if (id == WIN_VIDEO && window_focus() == id && video_view_editor()) video_view_end_edit();
   if (id == WIN_MEDIA) media_view_close();
+  if (id == WIN_REPLY_QUESTION) {
+    if (window_focus() == id) {
+      desktop_discard_input();
+      if (keyboard_visible()) keyboard_toggle();
+    }
+    reply_question_close();
+  }
   if (id == fullscreen) fullscreen = WIN_NONE;
   windows[id].open = windows[id].minimized = false;
   windows[id].pinned = false;
@@ -1061,7 +1073,7 @@ static enum Icon switcher_icon(enum WinId id) {
   case WIN_MONITOR: return IC_MONITOR;
   case WIN_PLANS: return IC_PLAN;
   case WIN_NOTIFICATIONS: return IC_BELL;
-  case WIN_THREAD_OPTIONS: return IC_CHAT;
+  case WIN_THREAD_OPTIONS: case WIN_REPLY_QUESTION: return IC_CHAT;
   case WIN_DOCK: return IC_SETTINGS;
   case WIN_CLIPBOARD_HISTORY: return IC_PASTE;
   case WIN_SETTINGS: return IC_SETTINGS;

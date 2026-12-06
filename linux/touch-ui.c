@@ -37,6 +37,7 @@
 #include "network-status.h"
 #include "network-lookup.h"
 #include "plan-view.h"
+#include "reply-question.h"
 #include "files-view.h"
 #include "tool-log.h"
 #include "quick-launch.h"
@@ -519,6 +520,8 @@ static void keyboard_accept(void) {
     browser_enter();
   } else if (focus == WIN_PLANS && plan_editor()) {
     if (!desktop_commit_input()) plan_submit();
+  } else if (focus == WIN_REPLY_QUESTION && reply_question_editor()) {
+    if (!desktop_commit_input()) reply_question_submit();
   } else {
     desktop_commit_input();
   }
@@ -844,6 +847,7 @@ static void window_content(enum WinId id, int w, int h) {
   if(id==WIN_VAULT){vault_view_draw(w,h);return;}
   if(id==WIN_BROWSER){browser_draw(w,h);return;}
   if(id==WIN_PLANS){plan_view_draw(w,plan_visible_height(h));return;}
+  if (id == WIN_REPLY_QUESTION) { reply_question_draw(w,keyboard_content_height(id,h)); return; }
   if (id == WIN_CONTENT) {
     app_view_draw(w, h);
     return;
@@ -961,6 +965,11 @@ static void window_content(enum WinId id, int w, int h) {
   } else if (id == WIN_TIME) clock_timer_draw(w,h);
 }
 static void window_hit(enum WinId id, int x, int y, int w, int h) {
+  if (id == WIN_REPLY_QUESTION) {
+    reply_question_tap(x,y,w,keyboard_content_height(id,h));
+    if (!reply_question_editor()) keyboard_hide();
+    return;
+  }
   if (id == WIN_DOCK) { shell_dock_settings_tap(x,y,w); return; }
   if (id == WIN_TIME) { clock_timer_tap(x,y,w,h); return; }
   if (id == WIN_SCREENSHOT) { screenshot_tap(x,y,w,h); return; }
@@ -1241,6 +1250,7 @@ static bool context_field(enum WinId id, int x, int y, int w, int h) {
   switch (id) {
   case WIN_QUICK_LAUNCH: return quick_launch_input_hit(x,y,w);
   case WIN_CLIPBOARD_HISTORY: return clipboard_view_input_hit(x,y,w);
+  case WIN_REPLY_QUESTION: return reply_question_input_hit(x,y,w,keyboard_content_height(id,h));
   case WIN_THREAD_OPTIONS: return thread_options_field_hit(x,y,w);
   case WIN_FILES: return files_focus_input(x,y,w);
   case WIN_VIDEO: return video_view_focus_input(x,y,w);
@@ -1666,6 +1676,9 @@ bool linux_window_motion(int x, int y, bool down, int w, int h) {
   const struct Window *plans = window_get(WIN_PLANS);
   if (plan_evidence_motion(y-plans->y-36,down && focus == WIN_PLANS,plans->w-4,
                            plan_visible_height(plans->h-40))) return true;
+  const struct Window *question = window_get(WIN_REPLY_QUESTION);
+  if (reply_question_motion(y-question->y-36,down && focus == WIN_REPLY_QUESTION,question->w-4,
+                            keyboard_content_height(WIN_REPLY_QUESTION,question->h-40))) return true;
   const struct Window *notices = window_get(WIN_NOTIFICATIONS);
   if (notification_view_motion(y-notices->y-36,down && focus == WIN_NOTIFICATIONS,
                                notices->w-4,notices->h-40)) return true;
@@ -1709,7 +1722,7 @@ void linux_window_scroll_hover(int x, int y) {
     return;
   }
   if (id != WIN_FILES && id != WIN_FILE_PICKER && id != WIN_MEDIA && id != WIN_HARDWARE && id != WIN_MONITOR && id != WIN_TEXT_EDITOR &&
-      id != WIN_TOOL_LOG && id != WIN_PLANS && id != WIN_APPS && id != WIN_TERMINAL &&
+      id != WIN_TOOL_LOG && id != WIN_PLANS && id != WIN_REPLY_QUESTION && id != WIN_APPS && id != WIN_TERMINAL &&
       id != WIN_QUICK_LAUNCH && id != WIN_NOTIFICATIONS && id != WIN_CLIPBOARD_HISTORY && id != WIN_TIME) return;
   const struct Window *p = window_get(id);
   x -= p->x+2;
@@ -1725,6 +1738,7 @@ void linux_window_scroll_hover(int x, int y) {
   else if (id == WIN_NOTIFICATIONS) notification_view_hover(x,y,p->w-4,p->h-40);
   else if (id == WIN_TIME) clock_timer_hover(x,y,p->w-4,p->h-40);
   else if (id == WIN_PLANS) plan_evidence_hover(x,y,p->w-4,plan_visible_height(p->h-40));
+  else if (id == WIN_REPLY_QUESTION) reply_question_hover(x,y,p->w-4,keyboard_content_height(id,p->h-40));
   else if (id == WIN_APPS) app_scroll_hover(x+SIDE,y+65,p->w-4+SIDE,p->h-40+65);
   else if (id == WIN_TERMINAL) terminal_scroll_hover(x,y,p->w-4,p->h-40);
   else monitor_scroll_hover(x,y,p->w-4,p->h-40);
@@ -1772,7 +1786,7 @@ void linux_window_scroll(int x, int y, int lines) {
     const struct Window *p = window_get(id);
     if (inside(x,y,p->x,p->y,p->w,p->h)) clock_timer_scroll(lines,p->h-40);
   } else if (id == WIN_FILES || id == WIN_FILE_PICKER || id == WIN_MEDIA || id == WIN_HARDWARE || id == WIN_MONITOR ||
-             id == WIN_TOOL_LOG || id == WIN_PLANS || id == WIN_APPS || id == WIN_QUICK_LAUNCH ||
+             id == WIN_TOOL_LOG || id == WIN_PLANS || id == WIN_REPLY_QUESTION || id == WIN_APPS || id == WIN_QUICK_LAUNCH ||
              id == WIN_NOTIFICATIONS || id == WIN_CLIPBOARD_HISTORY) {
     const struct Window *p = window_get(id);
     x -= p->x+2;
@@ -1802,6 +1816,9 @@ void linux_window_scroll(int x, int y, int lines) {
     else if (id == WIN_PLANS) {
       int h = plan_visible_height(p->h-40);
       if (inside(x,y,0,0,p->w-4,h)) plan_evidence_scroll(lines,p->w-4,h);
+    } else if (id == WIN_REPLY_QUESTION) {
+      int h = keyboard_content_height(id,p->h-40);
+      if (inside(x,y,0,0,p->w-4,h)) reply_question_scroll(lines,p->w-4,h);
     } else if (id == WIN_APPS) app_scroll(x+SIDE,y+65,p->w-4+SIDE,p->h-40+65,lines);
     else monitor_scroll(x,y,p->w-4,p->h-40,lines);
   }
@@ -1970,6 +1987,7 @@ void linux_surface_draw(int w, int h) {
     else if (focus == WIN_QUICK_LAUNCH) caption = window_title(WIN_QUICK_LAUNCH);
     else if (focus == WIN_THREAD_OPTIONS) caption = tr(T_thread_title);
     else if (focus == WIN_CLIPBOARD_HISTORY) caption = tr(T_clipboard_history_search);
+    else if (focus == WIN_REPLY_QUESTION) caption = tr(T_plan_question_custom);
     else if (focus == WIN_VIDEO && video_view_editor()) caption = video_view_editor();
     else if (focus == WIN_MEDIA && media_view_editor()) caption = tr(T_media_open_stream);
     else if (focus == WIN_FILE_PICKER && file_picker_editor()) caption = file_picker_editor();
@@ -2420,6 +2438,16 @@ bool linux_surface_key(unsigned key, bool down) {
       return true;
     }
   }
+  if (target == WIN_REPLY_QUESTION) {
+    if (mod) return false;
+    if (ctrl || command || alt) return true;
+    if (key == KEY_ENTER || key == KEY_KP_ENTER) {
+      if (down) keyboard_accept();
+      return true;
+    }
+    const struct Window *p = window_get(target);
+    return reply_question_key(key,down,p->w-4,keyboard_content_height(target,p->h-40));
+  }
   if (target == WIN_FILES) {
     if (key == KEY_TAB && !clipboard_modifiers && files_editor_tab(down)) return true;
     if (files_editor() && (key == KEY_ENTER || key == KEY_KP_ENTER)) {
@@ -2627,6 +2655,7 @@ void linux_status_poll(void) {
     if (window_content_visible(WIN_USAGE)) desktop_invalidate();
   }
   plan_evidence_tick(t);
+  reply_question_tick(t);
   hardware_scroll_tick(t);
   monitor_scroll_tick(t);
   app_scroll_tick(t);
