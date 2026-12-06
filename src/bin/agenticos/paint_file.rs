@@ -67,13 +67,8 @@ fn display_name(path: &Path) -> String {
         .collect()
 }
 
-fn save(path: &Path, length: usize, out: &mut impl Write) -> Result<()> {
+fn read_canvas(length: usize) -> Result<DynamicImage> {
     ensure!(length > 0 && length <= MAX_TRANSFER, "輸出長度無效");
-    ensure!(
-        path.extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("png")),
-        "請使用 PNG 副檔名"
-    );
     let mut payload = vec![0; length];
     io::stdin().lock().read_exact(&mut payload)?;
     let bytes = STANDARD.decode(payload)?;
@@ -86,13 +81,18 @@ fn save(path: &Path, length: usize, out: &mut impl Write) -> Result<()> {
         bitmap.width() <= MAX_WIDTH && bitmap.height() <= MAX_HEIGHT,
         "畫布尺寸無效"
     );
-    let parent = path
-        .parent()
-        .ok_or_else(|| anyhow::anyhow!("缺少輸出目錄"))?;
+    Ok(bitmap)
+}
+
+fn stage_png(parent: &Path, length: usize) -> Result<NamedTempFile> {
+    let bitmap = read_canvas(length)?;
     let mut file = NamedTempFile::new_in(parent)?;
     bitmap.write_to(file.as_file_mut(), ImageFormat::Png)?;
     file.as_file().sync_all()?;
-    file.persist_noclobber(path).map_err(|error| error.error)?;
+    Ok(file)
+}
+
+fn saved(parent: &Path, path: &Path, out: &mut impl Write) -> Result<()> {
     let synced = std::fs::File::open(parent)
         .and_then(|dir| dir.sync_all())
         .is_ok();
@@ -103,6 +103,42 @@ fn save(path: &Path, length: usize, out: &mut impl Write) -> Result<()> {
         display_name(path)
     )?;
     Ok(())
+}
+
+fn save(path: &Path, length: usize, out: &mut impl Write) -> Result<()> {
+    ensure!(
+        path.extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("png")),
+        "請使用 PNG 副檔名"
+    );
+    let parent = path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("缺少輸出目錄"))?;
+    stage_png(parent, length)?
+        .persist_noclobber(path)
+        .map_err(|error| error.error)?;
+    saved(parent, path, out)
+}
+
+fn paste(directory: &Path, length: usize, out: &mut impl Write) -> Result<()> {
+    let mut file = stage_png(directory, length)?;
+    for index in 1..=1000 {
+        let path = directory.join(if index == 1 {
+            "Clipboard.png".into()
+        } else {
+            format!("Clipboard {index}.png")
+        });
+        match file.persist_noclobber(&path) {
+            Ok(_) => return saved(directory, &path, out),
+            Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => file = error.file,
+            Err(error) => return Err(error.error.into()),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "已用完剪貼簿圖片的自動命名範圍",
+    )
+    .into())
 }
 
 pub(super) fn run(args: &[OsString]) -> Result<()> {
@@ -116,6 +152,7 @@ pub(super) fn run(args: &[OsString]) -> Result<()> {
     let result = match (operation.to_str(), extra) {
         (Some("open"), []) => image_reply(path, &mut out),
         (Some("save"), [length]) => save(path, length.to_string_lossy().parse()?, &mut out),
+        (Some("paste"), [length]) => paste(path, length.to_string_lossy().parse()?, &mut out),
         _ => anyhow::bail!("圖片檔案操作參數不符"),
     };
     if let Err(error) = result {

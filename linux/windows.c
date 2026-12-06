@@ -31,6 +31,7 @@
 static struct Window windows[WIN_COUNT];
 static enum WinId order[WIN_COUNT], drag = WIN_NONE, fullscreen = WIN_NONE;
 static int sw, sh, dx, dy;
+static struct DockWorkspace workspace;
 static unsigned resize_edges;
 static uint64_t next_loading_refresh;
 enum { WINDOW_RADIUS = 10, EDGE_GRAB = 9, SNAP_DISTANCE = 14, DRAG_THRESHOLD = 8,
@@ -115,6 +116,8 @@ const char *window_title(enum WinId id) {
     return tr(T_battery);
   case WIN_TIME:
     return tr(T_date_time);
+  case WIN_DOCK:
+    return tr(T_dock_settings);
   case WIN_APPS:
     return tr(T_apps);
   case WIN_CONSOLE:
@@ -217,11 +220,13 @@ static void restore_window(struct Window *p) {
 
 static bool placement_bounds(const struct Window *p, enum WindowPlacement placement,
                              struct RectBounds *result) {
-  *result = (struct RectBounds){3,2,sw-3,sh-4};
+  *result = (struct RectBounds){workspace.x+3,workspace.y+2,
+                               workspace.x+workspace.w-3,workspace.y+workspace.h-4};
   if (placement == WINDOW_MAXIMIZED) return true;
-  result->bottom = sh-SNAP_BOTTOM_INSET;
-  if (placement == WINDOW_LEFT) result->right = sw/2-3;
-  else result->left = sw/2+3;
+  result->bottom = workspace.y+workspace.h-SNAP_BOTTOM_INSET;
+  int middle = workspace.x+workspace.w/2;
+  if (placement == WINDOW_LEFT) result->right = middle-3;
+  else result->left = middle+3;
   return result->right-result->left >= p->min_w && result->bottom-result->top >= p->min_h;
 }
 
@@ -249,13 +254,21 @@ void windows_size(int w, int h) {
       order[i] = (enum WinId)i;
     initialized = true;
   }
-  if (w == sw && h == sh) return;
+  struct DockWorkspace area = shell_dock_workspace(w,h);
+  if (w == sw && h == sh && area.x == workspace.x && area.y == workspace.y &&
+      area.w == workspace.w && area.h == workspace.h) return;
   windows_cancel_move();
   sw = w;
   sh = h;
+  workspace = area;
   for (int i = 0; i < WIN_COUNT; ++i) {
     struct Window *p = &windows[i];
-    if (!p->open || p->placement == WINDOW_FLOATING) continue;
+    if (!p->open) continue;
+    if (p->placement == WINDOW_FLOATING) {
+      if (p->w <= area.w) p->x = bound(p->x,area.x,area.x+area.w-p->w);
+      if (p->h <= area.h) p->y = bound(p->y,area.y,area.y+area.h-p->h);
+      continue;
+    }
     struct RectBounds rect;
     if (placement_bounds(p,p->placement,&rect)) set_window_bounds(p,rect);
     else restore_window(p);
@@ -344,6 +357,7 @@ void window_open(enum WinId id) {
     if (id == WIN_USAGE) { p->w = 456; p->h = 340; }
     if (id == WIN_DISPLAY) { p->w = 562; p->h = 384; }
     if (id == WIN_TIME) { p->w = 460; p->h = 506; }
+    if (id == WIN_DOCK) { p->w = 398; p->h = 324; }
     if (id == WIN_VIDEO) { p->w = sw > 784 ? 760 : sw - 24; p->h = sh > 492 ? 468 : sh - 24; }
     if (id == WIN_MEDIA) { p->w = sw > 784 ? 760 : sw - 24; p->h = sh > 512 ? 488 : sh - 24; }
     if (id == WIN_QUICK_LAUNCH) { p->w = sw > 616 ? 592 : sw - 24; p->h = sh > 450 ? 426 : sh - 24; }
@@ -352,8 +366,8 @@ void window_open(enum WinId id) {
     if (id == WIN_THREAD_OPTIONS) { p->w = sw > 464 ? 440 : sw-24; p->h = 258; }
     if (id == WIN_FILE_PICKER) { p->w = sw > 684 ? 660 : sw-24; p->h = sh > 474 ? 450 : sh-24; }
     if (id == WIN_APP_REVIEW) { p->w = sw > 696 ? 672 : sw-24; p->h = 346; }
-    p->w = bound(p->w, 1, sw);
-    p->h = bound(p->h, 1, sh);
+    p->w = bound(p->w, 1, workspace.w);
+    p->h = bound(p->h, 1, workspace.h);
     /* 使用各視窗內容可用的最小範圍。固定配置面板保留初始內容空間。 */
     int min_w = large ? 590 : p->w, min_h = large ? 398 : p->h;
     switch (id) {
@@ -380,7 +394,9 @@ void window_open(enum WinId id) {
                     : id == WIN_TIME                      ? sw - p->w - 12
                                                           : sw - p->w - 72);
     p->y = large ? 24 : 12;
-    if (id == WIN_OTA || id == WIN_DEVELOPMENT || id == WIN_PROVIDER || id == WIN_POWER_ACTIONS || id == WIN_TOOL_LOG) { p->x = (sw-p->w)/2; p->y = (sh-p->h)/2; }
+    if (id == WIN_OTA || id == WIN_DEVELOPMENT || id == WIN_PROVIDER || id == WIN_POWER_ACTIONS || id == WIN_TOOL_LOG || id == WIN_DOCK) {
+      p->x = (sw-p->w)/2; p->y = (sh-p->h)/2;
+    }
     if (id == WIN_SCREENSHOT || id == WIN_VIDEO || id == WIN_MEDIA || id == WIN_FILE_PICKER || id == WIN_APP_REVIEW) {
       p->x = (sw-p->w)/2; p->y = (sh-p->h)/2;
     }
@@ -388,6 +404,8 @@ void window_open(enum WinId id) {
     if (id == WIN_CLIPBOARD_HISTORY) { p->x = (sw-p->w)/2; p->y = 40; }
     if (id == WIN_THREAD_OPTIONS) { p->x = (sw-p->w)/2; p->y = 40; }
     if (id == WIN_NOTIFICATIONS) p->x = sw-p->w-12;
+    p->x = bound(p->x,workspace.x,workspace.x+workspace.w-p->w);
+    p->y = bound(p->y,workspace.y,workspace.y+workspace.h-p->h);
   }
   p->open = true;
   p->minimized = false;
@@ -489,6 +507,7 @@ bool window_content_visible(enum WinId id) {
       return !content_covered(i);
   return false;
 }
+int windows_width(void) { return sw; }
 int windows_height(void) { return sh; }
 static void cover_window_image(int index, int x, int y, int w, int h) {
   struct RectBounds largest = {0};
@@ -552,22 +571,14 @@ void windows_draw_power_wait(int width, int height) {
 }
 static bool minimized_tile_visible(enum WinId id) {
   return windows[id].open && windows[id].minimized &&
-         (desktop_simple() || !shell_dock_right(sw) || !shell_dock_restores(id));
+         ((sw == workspace.w && sh == workspace.h) || !shell_dock_restores(id));
 }
 
 static struct RectBounds minimized_tile(int index) {
-  int right = desktop_simple() ? 0 : shell_dock_right(sw);
-  int left = right ? right+8 : 14;
-  int first_row = sw > left+8 ? (sw-left-8+4)/116 : 0;
-  int y = sh-36;
-  if (index < first_row) left += index*116;
-  else {
-    int columns = (sw-22+4)/116;
-    if (columns < 1) columns = 1;
-    index -= first_row;
-    left = 14+(index%columns)*116;
-    y -= (right ? 65 : 35)+(index/columns)*35;
-  }
+  int columns = (workspace.w-22+4)/116;
+  if (columns < 1) columns = 1;
+  int left = workspace.x+14+(index%columns)*116;
+  int y = workspace.y+workspace.h-36-(index/columns)*35;
   return (struct RectBounds){left,y,left+112,y+32};
 }
 
@@ -943,6 +954,7 @@ static enum Icon switcher_icon(enum WinId id) {
   case WIN_PLANS: return IC_PLAN;
   case WIN_NOTIFICATIONS: return IC_BELL;
   case WIN_THREAD_OPTIONS: return IC_CHAT;
+  case WIN_DOCK: return IC_SETTINGS;
   case WIN_CLIPBOARD_HISTORY: return IC_PASTE;
   case WIN_SETTINGS: return IC_SETTINGS;
   case WIN_VAULT: return IC_LOCK;

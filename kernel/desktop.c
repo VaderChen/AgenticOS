@@ -60,7 +60,31 @@ static Display *display;
 static uint32_t *canvas, *desktop_pixels;
 static int width, height, mx, my, scroll;
 static int tx, ty, cx, cy, cw, ch;
+#ifdef AGENTICOS_LINUX
+static struct DockWorkspace chat_viewport;
+static bool chat_viewport_active;
+#endif
 static void canvas_viewport(int ox, int oy, int x, int y, int w, int h) {
+#ifdef AGENTICOS_LINUX
+    if (chat_viewport_active) {
+        struct DockWorkspace area = chat_viewport;
+        ox += area.x;
+        oy += area.y;
+        if (w > 0 && h > 0) {
+            int right = x+w < area.w ? x+w : area.w;
+            int bottom = y+h < area.h ? y+h : area.h;
+            if (x < 0) x = 0;
+            if (y < 0) y = 0;
+            w = right-x;
+            h = bottom-y;
+            x += area.x;
+            y += area.y;
+            if (w <= 0 || h <= 0) { x = width; y = height; w = h = 1; }
+        } else {
+            x = area.x; y = area.y; w = area.w; h = area.h;
+        }
+    }
+#endif
     tx = ox;
     ty = oy;
     cx = x;
@@ -645,6 +669,13 @@ void linux_draw_browser_frame(int w, int h, const uint32_t *pixels, unsigned sw,
 void linux_protect_retained_regions(void) {
     browser_frame.w = 0;
     opaque_region.paint = NULL;
+}
+static bool overlaps_retained(struct ImageClip clip,int x,int y,int w,int h) {
+    return x < clip.right && x+w > clip.left && y < clip.bottom && y+h > clip.top;
+}
+void linux_protect_retained_rect(int x,int y,int w,int h) {
+    if (browser_frame.w && overlaps_retained(browser_frame.clip,x,y,w,h)) browser_frame.w = 0;
+    if (opaque_region.paint && overlaps_retained(opaque_region.clip,x,y,w,h)) opaque_region.paint = NULL;
 }
 /* floor(桌面座標 × 來源寬 / 桌面寬) 落在變更區間時，才要重取樣。 */
 static int image_boundary(unsigned source, unsigned span, unsigned samples) {
@@ -1485,7 +1516,7 @@ static int chat_export_width(void) {
     return SIDE-28-(chat_export_current() && *chat_export.folder ? 43 : 0);
 }
 
-static void chat_export_draw(void) {
+static void chat_export_draw(int height) {
     if (!chat_export_visible()) return;
     int y = height-CONVERSATION_EXPORT_BOTTOM, w = chat_export_width();
     bool current = chat_export_current();
@@ -1503,7 +1534,7 @@ static void chat_export_draw(void) {
     }
 }
 
-static bool chat_export_tap(int x,int y) {
+static bool chat_export_tap(int x,int y,int height) {
     const int top = height-CONVERSATION_EXPORT_BOTTOM;
     if (!chat_export_visible() || y < top || y >= top+32 || x < 14 || x >= SIDE-14)
         return false;
@@ -1545,7 +1576,7 @@ static void chat_export_frame(const char *text) {
     chat_export.failed = false;
 }
 
-static int thread_row_at(int x,int y) {
+static int thread_row_at(int x,int y,int height) {
     if (x < 10 || x >= SIDE-10 || y < THREAD_LIST_Y || y >= height-SIDE_BOTTOM) return -1;
     int row = (y-THREAD_LIST_Y)/32;
     return row < thread_count && THREAD_LIST_Y+32*(row+1) <= height-SIDE_BOTTOM ? row : -1;
@@ -1778,6 +1809,17 @@ static void draw(void) {
     if (screen_guard_active()) { screen_guard_draw(width, height); goto finish_linux; }
 #endif
     if (!advanced && !apps && !console) { home_draw(); goto present; }
+#ifdef AGENTICOS_LINUX
+    chat_viewport = shell_dock_workspace(width,height);
+    if (chat_viewport.x) rect(0,0,chat_viewport.x,height,BG);
+    else if (chat_viewport.w < width) rect(chat_viewport.w,0,width-chat_viewport.w,height,BG);
+    if (chat_viewport.y) rect(0,0,width,chat_viewport.y,BG);
+    else if (chat_viewport.h < height) rect(0,chat_viewport.h,width,height-chat_viewport.h,BG);
+    chat_viewport_active = true;
+    canvas_viewport(0,0,0,0,0,0);
+    {
+    int width = chat_viewport.w, height = chat_viewport.h;
+#endif
     rect(0, 0, width, height, BG);
     rect(0, 0, SIDE, height, NAV);
 #ifndef AGENTICOS_LINUX
@@ -1813,7 +1855,7 @@ static void draw(void) {
 #endif
     }
 #ifdef AGENTICOS_LINUX
-    chat_export_draw();
+    chat_export_draw(height);
 #endif
 #ifndef AGENTICOS_LINUX
     rect(14, height - 178, SIDE - 28, 1, LINE);
@@ -1919,9 +1961,14 @@ static void draw(void) {
                          recording ? T_stop : T_voice;
     button(end - send_width - 106, y, 99, tr(secondary), false);
     button(end - send_width, y, send_width, tr(*answer_id ? T_stop_reply : T_send), true);
+#ifdef AGENTICOS_LINUX
+    }
+#endif
 present:
     if (!advanced && !apps && !console) { home_icon(false); if(mode_menu)home_menu(); }
 #ifdef AGENTICOS_LINUX
+    chat_viewport_active = false;
+    canvas_viewport(0,0,0,0,0,0);
     linux_surface_draw(width, height);
     linux_draw_volume_feedback(width);
 #endif
@@ -2405,6 +2452,10 @@ const char *desktop_thread_id(void) { return active; }
 const char *desktop_running_tools(void) { return tool_activity; }
 bool desktop_edit_hit(int x, int y) {
     if(!advanced && !apps && !console) return false;
+    struct DockWorkspace area = shell_dock_workspace(width,height);
+    x -= area.x;
+    y -= area.y;
+    int width = area.w, height = area.h;
     if (x <= SIDE + 20)
         return false;
     if (console)
@@ -2421,8 +2472,9 @@ void linux_pointer_context(void) {
         return;
     screen_idle_activity(hal.millis());
     if (shell_menu_active()) { shell_menu_close(); return; }
+    struct DockWorkspace area = shell_dock_workspace(width,height);
     if (desktop_conversation_search_allowed() &&
-        open_thread_options(thread_row_at(pointer_x,pointer_y-LINUX_STATUS_HEIGHT))) return;
+        open_thread_options(thread_row_at(pointer_x-area.x,pointer_y-LINUX_STATUS_HEIGHT-area.y,area.h))) return;
     linux_context_menu(pointer_x, pointer_y - LINUX_STATUS_HEIGHT, width, height);
     dirty = true;
 }
@@ -2544,6 +2596,10 @@ void on_mouse(int dx, int dy, bool pressed) {
         return;
     }
     if (window_focus() == WIN_NONE) draft_focused = false;
+    struct DockWorkspace area = shell_dock_workspace(width,height);
+    int local_x = mx-area.x, local_y = my-area.y;
+    if (local_x < 0 || local_y < 0 || local_x >= area.w || local_y >= area.h) return;
+    int mx = local_x, my = local_y, width = area.w, height = area.h;
 #endif
     if (!apps && !console) {
         int bottom=height-HOME_PAD, bx=home_button_x(false);
@@ -2634,7 +2690,7 @@ void on_mouse(int dx, int dy, bool pressed) {
     }
     if (mx < SIDE) {
 #ifdef AGENTICOS_LINUX
-        if (chat_export_tap(mx,my)) return;
+        if (chat_export_tap(mx,my,height)) return;
         if (my >= THREAD_LABEL_Y-8 && my < THREAD_LABEL_Y+24 && mx >= SIDE-110 && mx < SIDE-80) {
             linux_open_conversation_search();
             return;
@@ -2662,7 +2718,7 @@ void on_mouse(int dx, int dy, bool pressed) {
             int row=(my-THREAD_LIST_Y)/32;
 #ifdef AGENTICOS_LINUX
             if (thread_edit_available && mx >= SIDE-50 && mx < SIDE-10) {
-                open_thread_options(thread_row_at(mx,my));
+                open_thread_options(thread_row_at(mx,my,height));
                 return;
             }
 #endif

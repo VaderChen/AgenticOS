@@ -34,6 +34,7 @@ void linux_image_detach(const uint32_t *pixels);
 void linux_draw_browser_frame(int w, int h, const uint32_t *pixels, unsigned sw, unsigned sh);
 /* 後畫的系統浮層可能覆蓋或借用可局部重畫的底色。 */
 void linux_protect_retained_regions(void);
+void linux_protect_retained_rect(int x,int y,int w,int h);
 /* 矩形內的繪圖回呼必須完整覆蓋底色，且僅在原視窗還在最上層時重用。 */
 typedef void (*LinuxRegionPaint)(int x,int y,int w,int h);
 void linux_retain_opaque_region(int x,int y,int w,int h,LinuxRegionPaint paint);

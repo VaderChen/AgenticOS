@@ -33,7 +33,8 @@ static void render(const char *path) {
 }
 static void tap(struct ControlRect box) {
     assert(box.w > 0 && box.h > 0);
-    int x = box.x+box.w/2, y = box.y+box.h/2+LINUX_STATUS_HEIGHT;
+    struct DockWorkspace area = shell_dock_workspace(WIDTH,HEIGHT-LINUX_STATUS_HEIGHT);
+    int x = area.x+box.x+box.w/2, y = area.y+box.y+box.h/2+LINUX_STATUS_HEIGHT;
     linux_pointer(x,y,false,true);
     linux_pointer(x,y,true,true);
     linux_pointer(x,y,false,true);

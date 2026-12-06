@@ -3,7 +3,19 @@
 #include <stddef.h>
 #include <stdint.h>
 
-enum { CLIPBOARD_CAPACITY = 16385, CLIPBOARD_HISTORY_LIMIT = 20 };
+enum { CLIPBOARD_CAPACITY = 16385, CLIPBOARD_HISTORY_LIMIT = 20, CLIPBOARD_PATH_CAPACITY = 4096 };
+struct Picked { char **names; int count, capacity; };
+struct ClipboardFiles {
+  struct Picked group;
+  char path[CLIPBOARD_PATH_CAPACITY], label[768];
+  uint64_t revision;
+  bool cut;
+};
+extern struct ClipboardFiles clipboard_files;
+void clipboard_begin_files(void);
+void clipboard_clear_files(void);
+bool clipboard_take_image(char *encoded,size_t bytes);
+const char *clipboard_image(size_t *bytes);
 bool clipboard_has_text(void);
 void clipboard_copy(const char *text);
 bool clipboard_paste(char text[CLIPBOARD_CAPACITY]);

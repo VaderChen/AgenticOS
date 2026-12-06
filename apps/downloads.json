@@ -77,7 +77,9 @@
       "src/workbench_apps.rs",
       "src/bin/agenticos/paint_file.rs",
       "linux/app-document.c",
-      "linux/app-view.c"
+      "linux/app-view.c",
+      "linux/clipboard.c",
+      "linux/clipboard.h"
     ]
   },
   "office.mail": {

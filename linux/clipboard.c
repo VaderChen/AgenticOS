@@ -16,6 +16,9 @@ enum {
 };
 typedef struct vmmdev_hgcm_function_parameter64 Param;
 static char *local;
+struct ClipboardFiles clipboard_files;
+static char *image;
+static size_t image_bytes;
 static int guest = -1;
 static uint32_t client;
 static bool host_text, guest_offer, recalled;
@@ -167,9 +170,59 @@ static void poll_guest(void) {
   }
 }
 void clipboard_poll(void) {
-  if (guest_offer) poll_guest();
+  if (guest_offer || (guest >= 0 && (image || *clipboard_files.path))) poll_guest();
+}
+void clipboard_clear_files(void) {
+  uint64_t revision = clipboard_files.revision+1;
+  for (int i = 0; i < clipboard_files.group.count; ++i)
+    discard_history(clipboard_files.group.names[i]);
+  free(clipboard_files.group.names);
+  explicit_bzero(&clipboard_files,sizeof clipboard_files);
+  clipboard_files.revision = revision;
+}
+static void clear_image(void) {
+  if (image) {
+    explicit_bzero(image,image_bytes);
+    free(image);
+  }
+  image = NULL;
+  image_bytes = 0;
+}
+static void clear_text(void) {
+  if (guest >= 0 && guest_offer) {
+    Param empty = number(0);
+    call(REPORT_FORMATS,&empty,1);
+  }
+  if (local) {
+    explicit_bzero(local,CLIPBOARD_CAPACITY);
+    free(local);
+    local = NULL;
+  }
+  host_text = guest_offer = recalled = false;
+}
+void clipboard_begin_files(void) {
+  clear_text();
+  clear_image();
+  clipboard_clear_files();
+}
+bool clipboard_take_image(char *encoded,size_t bytes) {
+  if (!encoded || bytes < 16 || bytes > 4*1024*1024-2048 || bytes%4 ||
+      strncmp(encoded,"iVBORw0KGgo",11) || strlen(encoded) != bytes) return false;
+  size_t body = strspn(encoded,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/");
+  if (bytes-body > 2 || strspn(encoded+body,"=") != bytes-body) return false;
+  clear_text();
+  clear_image();
+  clipboard_clear_files();
+  image = encoded;
+  image_bytes = bytes;
+  return true;
+}
+const char *clipboard_image(size_t *bytes) {
+  if (bytes) *bytes = image_bytes;
+  return image;
 }
 bool clipboard_has_text(void) {
+  if (image || *clipboard_files.path) return host_text;
   /* 主機是否有文字由 VirtualBox 當下的分享模式及剪貼簿決定。 */
   return local || host_text || guest >= 0 ||
          access("/dev/vboxuser", F_OK) == 0;
@@ -178,6 +231,8 @@ void clipboard_copy(const char *text) {
   if (!text || !*text) return;
   if (!local) local = malloc(CLIPBOARD_CAPACITY);
   if (!local) return;
+  clear_image();
+  clipboard_clear_files();
   explicit_bzero(local, CLIPBOARD_CAPACITY);
   clipboard_append(local, CLIPBOARD_CAPACITY, text);
   recalled = false;
@@ -208,32 +263,30 @@ static bool paste_host(char text[CLIPBOARD_CAPACITY]) {
   return n && *text;
 }
 bool clipboard_paste(char text[CLIPBOARD_CAPACITY]) {
+  bool media = image || *clipboard_files.path;
   bool first = guest < 0;
   if (connect_guest()) {
     poll_guest();
-    if (guest >= 0 && !recalled && (first || host_text || !guest_offer || !local) && paste_host(text))
+    bool new_text = media ? host_text : first || host_text || !guest_offer || !local;
+    if (guest >= 0 && !recalled && new_text && paste_host(text)) {
+      if (media) {
+        clear_image();
+        clipboard_clear_files();
+      }
       return true;
+    }
   }
   if (!local || !*local) return false;
   memcpy(text, local, strlen(local) + 1);
   return true;
 }
 void clipboard_clear(void) {
-  if (guest >= 0) {
-    if (guest_offer) {
-      Param empty = number(0);
-      call(REPORT_FORMATS, &empty, 1);
-    }
-    close(guest);
-    guest = -1;
-  }
-  if (local) {
-    explicit_bzero(local, CLIPBOARD_CAPACITY);
-    free(local);
-    local = NULL;
-  }
+  clear_text();
+  if (guest >= 0) close(guest);
+  guest = -1;
+  clear_image();
+  clipboard_clear_files();
   clipboard_history_clear();
-  recalled = host_text = guest_offer = false;
 }
 void clipboard_append(char *dst, size_t capacity, const char *text) {
   size_t used = strlen(dst);

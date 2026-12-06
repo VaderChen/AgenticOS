@@ -26,6 +26,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -34,7 +35,7 @@
 enum { PAGE = 24, ROW = 32, TOP = 76, DIRECTORY_TOP = 106, OUTPUT_BYTES = 64 * 1024, NAME = 256 };
 enum { PREVIEW_TOP = 52, PREVIEW_EDGE = 18, PREVIEW_FOOT = 56, IMAGE_W = 1600, IMAGE_H = 1200 };
 enum { HEX_BYTES = 256, HEX_ROW = 22, HEX_TOP = 112 };
-enum Request { LIST, MOUNT_LOCATION, MOUNT_VOLUME, UNMOUNT_VOLUME, FOLDERS, PREVIEW, PREVIEW_MATCH, OPEN_ITEM, OPEN_HANDLERS, SAVE_DEFAULT_APP, ADJACENT_PAGE, CHANGE, CREATE_FILE, COPY_ITEM, MOVE_ITEM, TRASH_LIST,
+enum Request { LIST, MOUNT_LOCATION, MOUNT_VOLUME, UNMOUNT_VOLUME, FOLDERS, PREVIEW, PREVIEW_MATCH, OPEN_ITEM, OPEN_HANDLERS, SAVE_DEFAULT_APP, ADJACENT_PAGE, CHANGE, CREATE_FILE, PASTE_IMAGE, COPY_ITEM, MOVE_ITEM, TRASH_LIST,
                TRASH_LIST_FOR_EMPTY, TRASH_ITEM, TRASH_EMPTY, RESTORE_ITEM, SEARCH_FILES, INFO_ITEM, INFO_MODE_CHANGE, INFO_USAGE, INFO_CHECKSUM, INFO_COMPARE, ZIP_LIST, ZIP_PACK, ZIP_UNPACK,
                FAVORITES, RECENT_TOUCH, RECENT_CLEAR, SAVED_SEARCH_LIST, SAVED_SEARCH_ADD, SAVED_SEARCH_REMOVE,
                SELECT_NAMES, BATCH_COPY, BATCH_MOVE, BATCH_TRASH, BATCH_RESTORE, BATCH_DROP, BATCH_DUPLICATE, BATCH_SYMLINK,
@@ -64,7 +65,6 @@ enum TrashAPI { TRASH_UNCHECKED, TRASH_SINGLE, TRASH_MULTIPLE };
 enum { TREE_LIMIT = 512, FILE_TABS = 8, FAVORITES_LIMIT = 32, HISTORY_LIMIT = 32 };
 enum { VOLUME_LIMIT = 128 };
 enum { SELECTION_LIMIT = 1024 };
-struct Picked { char **names; int count, capacity; };
 struct FileOrder { enum SortColumn column; bool descending; };
 struct ListingOptions { struct FileOrder order; enum ListingAPI api; bool show_hidden; };
 struct DirectoryVisit { char *path; size_t top; };
@@ -224,15 +224,13 @@ static struct {
   struct Files *tree_reader;
   char *home;
   struct Favorite favorites[FAVORITES_LIMIT];
-  struct Picked transfer_group;
-  char transfer_path[PATH_MAX], transfer_label[NAME * 3];
   char menu_path[PATH_MAX], menu_label[NAME * 3];
-  uint64_t transfer_revision, trash_revision, recent_revision, menu_volume;
+  uint64_t trash_revision, recent_revision, menu_volume;
   int tree_count, tree_top, menu_tree_index, favorite_count;
   struct ScrollBarInput tree_scroll;
   enum ListingAPI listing_api;
   enum TrashAPI trash_api;
-  bool cut, tree_dirty, tree_show_hidden, menu_protected, menu_shortcut, menu_trash, favorites_checked, favorites_usable;
+  bool tree_dirty, tree_show_hidden, menu_protected, menu_shortcut, menu_trash, favorites_checked, favorites_usable;
 } workspace = {.menu_tree_index=-1};
 static struct {
   struct Volume items[VOLUME_LIMIT];
@@ -759,7 +757,7 @@ static void dispose_tab(void) {
     case FAVORITES:
       workspace.favorites_checked = false;
       break;
-    case TRASH_EMPTY: case INFO_MODE_CHANGE: case MOUNT_VOLUME: case UNMOUNT_VOLUME: case BATCH_SYMLINK: case CREATE_FILE:
+    case TRASH_EMPTY: case INFO_MODE_CHANGE: case MOUNT_VOLUME: case UNMOUNT_VOLUME: case BATCH_SYMLINK: case CREATE_FILE: case PASTE_IMAGE:
     case SAVE_DEFAULT_APP: case RECENT_TOUCH: case RECENT_CLEAR: case SAVED_SEARCH_ADD: case SAVED_SEARCH_REMOVE:
       break;
     default:
@@ -768,7 +766,8 @@ static void dispose_tab(void) {
     }
   }
   if (files->child <= 0 || (files->request != FAVORITES && files->request != CREATE_FILE &&
-      files->request != RECENT_CLEAR && !batch_request(files->request) && !transfer_request(files->request)))
+      files->request != RECENT_CLEAR && files->request != PASTE_IMAGE &&
+      !batch_request(files->request) && !transfer_request(files->request)))
     end_stream();
   clear_matches();
   free_picks(&files->picked);
@@ -825,11 +824,8 @@ void files_close(void) {
   volumes.watching = volumes.complete = false;
   free(volumes.snapshot);
   volumes.snapshot = NULL;
-  free_picks(&workspace.transfer_group);
   free(workspace.home);
-  uint64_t revision = workspace.transfer_revision+1;
   memset(&workspace,0,sizeof workspace);
-  workspace.transfer_revision = revision;
   memset(tabs,0,sizeof tabs);
   tab_count = active_tab = tab_start = 0;
   files = NULL;
@@ -891,7 +887,7 @@ static const struct Volume *find_volume(const struct Volume *list,int count,uint
 static void mount_location_lost(const char *path) {
   for (int i = 0; i < tab_count; ++i)
     if (!tabs[i]->lost_volume && within_location(tabs[i]->dir,path)) tabs[i]->lost_volume = strdup(path);
-  if (within_location(workspace.transfer_path,path)) files_clear_transfer();
+  if (within_location(clipboard_files.path,path)) files_clear_transfer();
 }
 
 static bool volumes_received(char *body) {
@@ -1321,10 +1317,10 @@ static bool finish_batch(char *header, char *body) {
     if (!first_error || !strcmp(line,"cancelled")) first_error = error_message(line);
   }
   if (*body) return false;
-  if (files->request == BATCH_MOVE && files->transfer_revision == workspace.transfer_revision) {
-    keep_failed(&workspace.transfer_group,failed);
-    if (workspace.transfer_group.count == 0) files_clear_transfer();
-    else if (totals[0]) ++workspace.transfer_revision;
+  if (files->request == BATCH_MOVE && files->transfer_revision == clipboard_files.revision) {
+    keep_failed(&clipboard_files.group,failed);
+    if (clipboard_files.group.count == 0) files_clear_transfer();
+    else if (totals[0]) ++clipboard_files.revision;
   }
   if (files->request == BATCH_TRASH) {
     keep_failed(&files->picked,failed);
@@ -1859,6 +1855,9 @@ static void response(void) {
       if (!strcmp(item->path,files->preview_path)) item->line = files->preview_line;
     }
     notify(0);
+  } else if (files->request == PASTE_IMAGE && (header[0] == 'S' || header[0] == 'U') && header[1] == '\t') {
+    queue_folder_refresh(files->selected_path,NULL);
+    if (!files->disposed) notify(T_files_image_pasted);
   } else if (files->request == CREATE_FILE && !strcmp(header,"D")) {
     if (!files->disposed) files->view = files->form_return;
     for (int i = 0; i < tab_count; ++i)
@@ -1867,14 +1866,14 @@ static void response(void) {
   } else if ((files->request == CHANGE || files->request == COPY_ITEM || files->request == MOVE_ITEM) &&
              !strcmp(header, "D")) {
     tree_changed();
-    if (files->request == MOVE_ITEM && files->transfer_revision == workspace.transfer_revision)
+    if (files->request == MOVE_ITEM && files->transfer_revision == clipboard_files.revision)
       files_clear_transfer();
     if (files->view == RENAME) clear_selection();
     if (!files->disposed) reload_after_change(false);
   } else if (files->request == TRASH_ITEM && !strcmp(header, "D")) {
     tree_changed();
     clear_selection();
-    if (files->transfer_revision == workspace.transfer_revision) files_clear_transfer();
+    if (files->transfer_revision == clipboard_files.revision) files_clear_transfer();
     reload_after_change(true);
   } else if (files->request == RESTORE_ITEM && !strcmp(header, "D")) {
     refresh_after_restore();
@@ -2313,7 +2312,7 @@ void files_poll(void) {
   while (*next) {
     struct Files *tab = *next;
     if (batch_request(tab->request) || transfer_request(tab->request) ||
-        tab->request == CREATE_FILE || tab->request == RECENT_CLEAR) {
+        tab->request == CREATE_FILE || tab->request == RECENT_CLEAR || tab->request == PASTE_IMAGE) {
       files = tab;
       poll_tab();
       if (tab->child > 0) next = &tab->closed_next;
@@ -3912,21 +3911,23 @@ void files_folder_menu(struct FolderMenu *menu) {
 }
 
 static bool clipboard_ready(void) {
-  if (!*workspace.transfer_path) return false;
-  if (!workspace.cut) return true;
+  if (clipboard_image(NULL)) return true;
+  if (!*clipboard_files.path) return false;
+  if (!clipboard_files.cut) return true;
   for (int i = 0; i < tab_count; ++i)
     if (tabs[i]->child > 0 && (tabs[i]->request == MOVE_ITEM || tabs[i]->request == BATCH_MOVE) &&
-        tabs[i]->transfer_revision == workspace.transfer_revision) return false;
+        tabs[i]->transfer_revision == clipboard_files.revision) return false;
   for (const struct Files *tab = closed_tabs; tab; tab = tab->closed_next)
     if ((tab->request == MOVE_ITEM || tab->request == BATCH_MOVE) &&
-        tab->transfer_revision == workspace.transfer_revision) return false;
+        tab->transfer_revision == clipboard_files.revision) return false;
   return true;
 }
 
 static bool folder_can_paste(void) {
   if (files->child > 0 || !clipboard_ready()) return false;
-  if (workspace.transfer_group.count) return true;
-  const char *source = workspace.transfer_path, *target = workspace.menu_path;
+  if (clipboard_image(NULL)) return true;
+  if (clipboard_files.group.count) return true;
+  const char *source = clipboard_files.path, *target = workspace.menu_path;
   size_t length = strlen(source);
   return strncmp(target,source,length) || (target[length] && target[length] != '/');
 }
@@ -3968,10 +3969,10 @@ bool files_folder_expanded(void) {
   return node && node->expanded;
 }
 static void prepare_transfer(const char *path, const char *label, bool cut) {
-  files_clear_transfer();
-  snprintf(workspace.transfer_path,sizeof workspace.transfer_path,"%s",path);
-  snprintf(workspace.transfer_label,sizeof workspace.transfer_label,"%s",label);
-  workspace.cut = cut;
+  clipboard_begin_files();
+  snprintf(clipboard_files.path,sizeof clipboard_files.path,"%s",path);
+  snprintf(clipboard_files.label,sizeof clipboard_files.label,"%s",label);
+  clipboard_files.cut = cut;
   files->batch_report = false;
   notify(0);
 }
@@ -3985,7 +3986,7 @@ static void prepare_group(bool cut) {
     return;
   }
   prepare_transfer(files->dir,"",cut);
-  workspace.transfer_group = group;
+  clipboard_files.group = group;
 }
 
 static void start_batch(enum Request request, const char *directory, const char *target, const struct Picked *items) {
@@ -4020,12 +4021,36 @@ static void start_batch(enum Request request, const char *directory, const char 
   free(destination);
 }
 
+static void paste_picture(const char *target,const char *encoded,size_t length) {
+  int input = memfd_create("agenticos-clipboard-image",MFD_CLOEXEC);
+  if (input < 0) { notify(T_files_io); return; }
+  size_t sent = 0;
+  while (sent < length) {
+    ssize_t count = write(input,encoded+sent,length-sent);
+    if (count > 0) sent += (size_t)count;
+    else if (count < 0 && errno == EINTR) continue;
+    else break;
+  }
+  if (sent == length && lseek(input,0,SEEK_SET) == 0) {
+    snprintf(files->selected_path,sizeof files->selected_path,"%s",target);
+    char amount[24];
+    snprintf(amount,sizeof amount,"%zu",length);
+    char *args[] = {"agenticos","--paint-file","paste",files->selected_path,amount,NULL};
+    files->child = desktop_start_file_input("/opt/agenticos/agenticos",args,input,&files->stream);
+    begin_request(PASTE_IMAGE);
+  } else notify(T_files_io);
+  close(input);
+}
+
 static void paste_into(const char *target) {
-  files->transfer_revision = workspace.transfer_revision;
-  if (workspace.transfer_group.count)
-    start_batch(workspace.cut ? BATCH_MOVE : BATCH_COPY,workspace.transfer_path,target,&workspace.transfer_group);
+  size_t length;
+  const char *encoded = clipboard_image(&length);
+  if (encoded) { paste_picture(target,encoded,length); return; }
+  files->transfer_revision = clipboard_files.revision;
+  if (clipboard_files.group.count)
+    start_batch(clipboard_files.cut ? BATCH_MOVE : BATCH_COPY,clipboard_files.path,target,&clipboard_files.group);
   else
-    start(workspace.cut ? MOVE_ITEM : COPY_ITEM,workspace.cut ? "move" : "copy",workspace.transfer_path,target);
+    start(clipboard_files.cut ? MOVE_ITEM : COPY_ITEM,clipboard_files.cut ? "move" : "copy",clipboard_files.path,target);
 }
 
 static void create_folder_sibling(const char *path, enum Request request) {
@@ -4085,7 +4110,7 @@ void files_folder_action(enum FolderAction action) {
   case FOLDER_PASTE: paste_into(path); break;
   case FOLDER_TRASH:
     snprintf(files->selected_path,sizeof files->selected_path,"%s",path);
-    files->transfer_revision = workspace.transfer_revision;
+    files->transfer_revision = clipboard_files.revision;
     start(TRASH_ITEM,"trash",path,NULL);
     break;
   default: break;
@@ -4094,6 +4119,8 @@ void files_folder_action(enum FolderAction action) {
 
 bool files_can_transfer(enum FileAction action) {
   if (!files || files->confirmation || files->view == OPEN_WITH) return false;
+  if (files->view == IMAGE)
+    return action == FILE_COPY && files->child <= 0 && files->preview_path && *files->preview_path;
   if (files->view == HEX_PREVIEW)
     return action == FILE_COPY && files->child <= 0 && files->hex.ready && files->hex.count && !files->hex.editing;
   if (files->view == PROPERTIES && files->info->comparison.open) return false;
@@ -4142,16 +4169,15 @@ bool files_can_transfer(enum FileAction action) {
 }
 
 void files_clear_transfer(void) {
-  if (!files) return;
-  free_picks(&workspace.transfer_group);
-  explicit_bzero(workspace.transfer_path, sizeof workspace.transfer_path);
-  explicit_bzero(workspace.transfer_label, sizeof workspace.transfer_label);
-  workspace.cut = false;
-  workspace.transfer_revision++;
+  clipboard_clear_files();
 }
 
 void files_transfer(enum FileAction action) {
   if (!files_can_transfer(action)) return;
+  if (files->view == IMAGE) {
+    prepare_transfer(files->preview_path,files->preview_label,false);
+    return;
+  }
   if (files->view == HEX_PREVIEW) {
     static const char digits[] = "0123456789abcdef";
     char text[3*HEX_BYTES], *out = text;
@@ -4225,7 +4251,7 @@ void files_transfer(enum FileAction action) {
   if (!make_path(entry->name,path,sizeof path)) return;
   if (action == FILE_TRASH) {
     snprintf(files->selected_path,sizeof files->selected_path,"%s",path);
-    files->transfer_revision = workspace.transfer_revision;
+    files->transfer_revision = clipboard_files.revision;
     start(TRASH_ITEM, "trash", path, NULL);
     return;
   }
@@ -6172,11 +6198,11 @@ static void files_draw_body(int w, int h, bool folder_menu) {
       label(x,y,count,INK,1,w-18);
       x += text_width(count)+16;
     }
-    if (*workspace.transfer_path) {
-      const char *verb = tr(workspace.cut ? T_files_pending_move : T_files_pending_copy);
-      const char *caption = workspace.transfer_label;
-      if (workspace.transfer_group.count) {
-        snprintf(count,sizeof count,tr(T_files_selected_count),(unsigned)workspace.transfer_group.count);
+    if (*clipboard_files.path) {
+      const char *verb = tr(clipboard_files.cut ? T_files_pending_move : T_files_pending_copy);
+      const char *caption = clipboard_files.label;
+      if (clipboard_files.group.count) {
+        snprintf(count,sizeof count,tr(T_files_selected_count),(unsigned)clipboard_files.group.count);
         caption = count;
       }
       label(x,y,verb,ACCENT,1,w-18);

@@ -8,6 +8,12 @@ const labels = {
   ko:["새 그림","열기","PNG 저장","붓","지우개","직선","사각형","타원","채우기","색상","굵기","실행 취소","다시 실행","제목 없음","저장하지 않은 그림을 버릴까요?","취소","버리기","저장됨","처리 중…","이미지를 열거나 저장할 수 없습니다.","새 파일 이름을 선택하세요.","새 WebView가 필요합니다.","그림 캔버스","저장했습니다. 디스크 동기화는 미확인 상태입니다."],
 };
 const t = labels[locale] || labels.en;
+const imageActions = {
+  en:["Copy image","Paste image","Image copied.","No image on the clipboard."],
+  zh:["複製圖片","貼上圖片","已複製圖片。","剪貼簿沒有圖片。"],
+  ja:["画像をコピー","画像を貼り付け","画像をコピーしました。","クリップボードに画像がありません。"],
+  ko:["이미지 복사","이미지 붙여넣기","이미지를 복사했습니다.","클립보드에 이미지가 없습니다."],
+}[locale] || ["Copy image","Paste image","Image copied.","No image on the clipboard."];
 const $ = id => document.getElementById(id);
 const canvas = $("canvas"), overlay = $("overlay"), dialog = $("discard");
 const ctx = canvas.getContext("2d");
@@ -142,25 +148,39 @@ async function call(request) {
 }
 async function run(command) {
   if (!host) { $("status").textContent = t[21]; return; }
-  if (busy || gesture || (command !== "save" && !(await discard()))) return;
+  if (busy || gesture || (["open","new"].includes(command) && !(await discard()))) return;
   busy = true; refresh(); $("status").textContent = t[18];
   try {
-    if (command === "save") {
+    if (command === "save" || command === "copy-image") {
       const encoded = canvas.toDataURL("image/png").split(",")[1];
       await call("image-begin\n"+encoded.length);
       for (let i = 0; i < encoded.length; i += 200000) await call("image-part\n"+encoded.slice(i,i+200000));
+      if (command === "copy-image") {
+        await call("image-copy");
+        $("status").textContent = imageActions[2];
+        return;
+      }
       const reply = await call("image-save");
       if (reply === "C") { $("status").textContent = ""; return; }
       name = reply.slice(2).trimEnd(); saved = mark; $("status").textContent = t[reply[0] === "U" ? 23 : 17];
       return;
     }
-    if (command === "open") {
-      const reply = await call("image-open"), split = reply.indexOf("\n");
-      if (reply === "C") { $("status").textContent = ""; return; }
+    if (command === "open" || command === "paste-image") {
+      const paste = command === "paste-image";
+      const reply = await call(paste ? "image-paste" : "image-open"), split = reply.indexOf("\n");
+      if (reply === "C") { $("status").textContent = paste ? imageActions[3] : ""; return; }
       if (split < 0 || !reply.startsWith("D\t")) throw Error("invalid_image");
       const image = new Image();
       image.src = "data:image/png;base64,"+reply.slice(split+1).trim();
       await image.decode();
+      if (paste) {
+        const before = snapshot();
+        const scale = Math.min(1,canvas.width/image.width,canvas.height/image.height);
+        ctx.drawImage(image,0,0,image.width*scale,image.height*scale);
+        changed(before);
+        $("status").textContent = "";
+        return;
+      }
       size(image.width,image.height); ctx.drawImage(image,0,0); name = reply.slice(2,split);
     } else { size(960,640); white(); name = ""; }
     undo.length = redo.length = 0; mark = saved = ++serial; $("status").textContent = "";
@@ -168,15 +188,21 @@ async function run(command) {
   finally { busy = false; refresh(); }
 }
 ["new","open","save"].forEach(id => { $(id).onclick = () => run(id); });
+["copy-image","paste-image"].forEach((id,index) => {
+  $(id).textContent = imageActions[index];
+  $(id).onclick = () => run(id);
+});
 window.addEventListener("agenticos-editor-close",async () => {
   if (!busy && host) await call((await discard()) ? "close" : "stay").catch(() => {});
 });
 window.addEventListener("keydown", event => {
   if (!(event.ctrlKey || event.metaKey) || event.isComposing || event.target === $("color")) return;
   const key = event.key.toLowerCase();
-  if (key === "s" || key === "o" || key === "z") event.preventDefault();
+  if (["s","o","z","c","v"].includes(key)) event.preventDefault();
   if (key === "s") run("save");
   if (key === "o") run("open");
   if (key === "z") event.shiftKey ? history(redo,undo) : history(undo,redo);
+  if (key === "c") run("copy-image");
+  if (key === "v") run("paste-image");
 });
 setTool(tool); white(); refresh();

@@ -1,3 +1,4 @@
+#define _POSIX_C_SOURCE 200809L
 #include "controls.h"
 #include "collection.h"
 #include "clock-timer.h"
@@ -17,6 +18,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include <sys/utsname.h>
 
 struct Panel {
@@ -50,7 +53,8 @@ static const struct {
   {T_settings_connectivity, {{WIN_WIFI, IC_WIFI}, {WIN_BLUETOOTH, IC_BLUETOOTH},
     {WIN_PROVIDER, IC_CHAT}}, 3},
   {T_settings_interaction, {{WIN_LANGUAGE, IC_LANG_EN}, {WIN_INPUT, IC_KEYBOARD}, {WIN_VOICE, IC_VOICE}}, 3},
-  {T_settings_device, {{WIN_DISPLAY, IC_DISPLAY}, {WIN_VOLUME, IC_VOLUME}, {WIN_POWER, IC_BATTERY}, {WIN_POWER_ACTIONS, IC_POWER}}, 4},
+  {T_settings_device, {{WIN_DISPLAY, IC_DISPLAY}, {WIN_VOLUME, IC_VOLUME},
+    {WIN_POWER, IC_BATTERY}, {WIN_POWER_ACTIONS, IC_POWER}, {WIN_DOCK, IC_SETTINGS}}, 5},
   {T_settings_system, {{WIN_ACCOUNT, IC_ACCOUNT}, {WIN_VAULT, IC_LOCK},
     {WIN_USAGE, IC_USAGE}, {WIN_TIME, IC_TIME}, {WIN_DEVELOPMENT, IC_CONSOLE}}, 5}
 };
@@ -453,11 +457,67 @@ void shell_settings_tap(enum WinId id, int x, int y, int w) {
 }
 
 static const struct Panel dock[]={{WIN_FILES,IC_FOLDER},{WIN_APPS,IC_APPS},{WIN_BROWSER,IC_BROWSER},{WIN_TERMINAL,IC_CONSOLE},{WIN_PLANS,IC_PLAN}};
-enum { DOCK_APP_LIMIT = 6, DOCK_APP_ID = 49, DOCK_PITCH = 47 };
+enum { DOCK_APP_LIMIT = 6, DOCK_APP_ID = 49, DOCK_DEFAULT_SIZE = 44,
+       DOCK_MIN_SIZE = 28, DOCK_MAX_SIZE = 64, DOCK_MIN_PITCH = 34, DOCK_MARGIN = 8, DOCK_PAD = 5 };
+enum DockPosition { DOCK_LEFT, DOCK_TOP, DOCK_RIGHT, DOCK_BOTTOM, DOCK_POSITIONS };
+enum { DOCK_NO_HIT = -1, DOCK_PREVIOUS = -2, DOCK_NEXT = -3, DOCK_SETTINGS_ITEM = -4 };
+#ifndef DOCK_CONFIG_DIR
+#define DOCK_CONFIG_DIR "/etc/agenticos"
+#endif
+#define DOCK_CONFIG DOCK_CONFIG_DIR "/dock.conf"
+static const struct { const char *name; unsigned caption; enum Icon icon; } dock_sides[] = {
+  [DOCK_LEFT] = {"left",T_dock_left,IC_BACK}, [DOCK_TOP] = {"top",T_dock_top,IC_UP},
+  [DOCK_RIGHT] = {"right",T_dock_right,IC_FORWARD}, [DOCK_BOTTOM] = {"bottom",T_dock_bottom,IC_DOWN},
+};
+static enum DockPosition dock_position;
+static int dock_size = DOCK_DEFAULT_SIZE;
+static bool dock_loaded, dock_save_error, dock_resizing;
+static int dock_size_before, dock_input = DOCK_POSITIONS;
 static struct DockApp { char id[DOCK_APP_ID], title[161]; } dock_apps[DOCK_APP_LIMIT];
 static char dock_content[DOCK_APP_ID], dock_library[DOCK_APP_ID], dock_launch[DOCK_APP_ID];
 static bool dock_available, dock_library_content;
-static int dock_count, dock_hover = -1, dock_w, dock_h;
+static int dock_count, dock_hover = DOCK_NO_HIT, dock_w, dock_h, dock_first;
+
+static void dock_load(void) {
+  if (dock_loaded) return;
+  dock_loaded = true;
+  int fd = open(DOCK_CONFIG,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+  if (fd < 0) return;
+  char text[40], side[8];
+  ssize_t bytes = read(fd,text,sizeof text-1);
+  close(fd);
+  if (bytes <= 0 || bytes >= (ssize_t)sizeof text-1) return;
+  text[bytes] = 0;
+  int size, end = 0;
+  if (sscanf(text,"v1\t%7[^\t]\t%d\n%n",side,&size,&end) != 2 || end != bytes ||
+      size < DOCK_MIN_SIZE || size > DOCK_MAX_SIZE) return;
+  for (int i = 0; i < DOCK_POSITIONS; ++i) {
+    if (!strcmp(side,dock_sides[i].name)) {
+      dock_position = (enum DockPosition)i;
+      dock_size = size;
+      return;
+    }
+  }
+}
+static bool dock_save(void) {
+  int dir = open(DOCK_CONFIG_DIR,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+  if (dir < 0) return false;
+  char staging[] = DOCK_CONFIG_DIR "/.dock.XXXXXX";
+  int fd = mkstemp(staging);
+  bool renamed = false;
+  if (fd >= 0) {
+    bool synced = dprintf(fd,"v1\t%s\t%d\n",dock_sides[dock_position].name,dock_size) > 0 && !fsync(fd);
+    renamed = !close(fd) && synced && !rename(staging,DOCK_CONFIG);
+    if (!renamed) unlink(staging);
+  }
+  if (renamed && fsync(dir)) perror("dock config directory");
+  close(dir);
+  return renamed;
+}
+static void dock_changed(void) {
+  dock_hover = DOCK_NO_HIT;
+  desktop_invalidate();
+}
 
 bool shell_dock_available(void) { return dock_available; }
 bool shell_dock_full(void) { return dock_count >= DOCK_APP_LIMIT; }
@@ -511,19 +571,77 @@ void shell_dock_frame(const char *text) {
   dock_hover = -1;
 }
 
-static int dock_pitch(int width) {
-  int pitch = (width-36)/(LENGTH(dock)+dock_count);
-  return pitch < DOCK_PITCH ? pitch : DOCK_PITCH;
+struct DockLayout {
+  struct ControlRect box;
+  int pitch, visible;
+  bool vertical, paged;
+};
+static struct DockLayout dock_layout(int w,int h) {
+  dock_load();
+  struct DockLayout layout = {.vertical=dock_position == DOCK_LEFT || dock_position == DOCK_RIGHT};
+  int along = layout.vertical ? h : w;
+  int across = layout.vertical ? w : h;
+  int room = along-2*(DOCK_MARGIN+DOCK_PAD);
+  int count = LENGTH(dock)+dock_count;
+  if (room < 4*18 || across < 2*(DOCK_MARGIN+DOCK_PAD)+18) return layout;
+  int pitch = dock_size+10;
+  int fit = room/(count+1);
+  if (fit < DOCK_MIN_PITCH) {
+    int pages = room/4;
+    pitch = pages < DOCK_MIN_PITCH ? pages : DOCK_MIN_PITCH;
+  } else if (fit < pitch) pitch = fit;
+  int limit = across-2*(DOCK_MARGIN+DOCK_PAD);
+  if (pitch > limit) pitch = limit;
+  int slots = room/pitch;
+  layout.paged = slots < count+1;
+  layout.visible = layout.paged ? slots-3 : count;
+  layout.pitch = pitch;
+  int length = (layout.visible+(layout.paged ? 3 : 1))*pitch+2*DOCK_PAD;
+  int depth = pitch+2*DOCK_PAD;
+  if (layout.vertical)
+    layout.box = (struct ControlRect){dock_position == DOCK_LEFT ? DOCK_MARGIN : w-depth-DOCK_MARGIN,
+                                      (h-length)/2,depth,length};
+  else
+    layout.box = (struct ControlRect){(w-length)/2,
+                                      dock_position == DOCK_TOP ? DOCK_MARGIN : h-depth-DOCK_MARGIN,length,depth};
+  int last = count-layout.visible;
+  if (dock_first > last) dock_first = last;
+  return layout;
 }
-int shell_dock_right(int w) {
-  int pitch = dock_pitch(w);
-  return pitch >= 18 ? 24+pitch*(LENGTH(dock)+dock_count) : 0;
+struct DockWorkspace shell_dock_workspace(int w,int h) {
+  struct DockWorkspace area = {0,0,w,h};
+  if (desktop_simple()) return area;
+  struct DockLayout layout = dock_layout(w,h);
+  if (!layout.pitch) return area;
+  int reserved = layout.pitch+2*(DOCK_MARGIN+DOCK_PAD);
+  if (layout.vertical) {
+    area.w -= reserved;
+    if (dock_position == DOCK_LEFT) area.x = reserved;
+  } else {
+    area.h -= reserved;
+    if (dock_position == DOCK_TOP) area.y = reserved;
+  }
+  return area;
 }
-static int dock_hit(int x,int y,int w,int h) {
-  int pitch = dock_pitch(w);
-  if (pitch <= 0 || x < 18 || y < h-64 || y > h-8) return -1;
-  int slot = (x-18)/pitch;
-  return slot < LENGTH(dock)+dock_count ? slot : -1;
+static int dock_item(struct DockLayout layout,int slot) {
+  if (layout.paged && slot == 0) return DOCK_PREVIOUS;
+  slot -= layout.paged;
+  if (slot < layout.visible) return dock_first+slot;
+  if (layout.paged && slot == layout.visible) return DOCK_NEXT;
+  return DOCK_SETTINGS_ITEM;
+}
+static struct ControlRect dock_cell(struct DockLayout layout,int slot) {
+  int pitch = layout.pitch;
+  int x = layout.box.x+DOCK_PAD+(layout.vertical ? 0 : slot*pitch);
+  int y = layout.box.y+DOCK_PAD+(layout.vertical ? slot*pitch : 0);
+  return (struct ControlRect){x,y,pitch,pitch};
+}
+static int dock_hit(struct DockLayout layout,int x,int y) {
+  if (!layout.pitch || !control_contains(layout.box,x,y)) return DOCK_NO_HIT;
+  int offset = layout.vertical ? y-layout.box.y : x-layout.box.x;
+  int slots = layout.visible+(layout.paged ? 3 : 1);
+  if (offset < DOCK_PAD || offset >= DOCK_PAD+slots*layout.pitch) return DOCK_NO_HIT;
+  return dock_item(layout,(offset-DOCK_PAD)/layout.pitch);
 }
 static enum WinId dock_window(const char *id) {
   if (!strcmp(id,H3_VIDEO_APP_ID) && window_get(WIN_VIDEO)->open) return WIN_VIDEO;
@@ -534,30 +652,75 @@ static enum WinId dock_window(const char *id) {
   return WIN_NONE;
 }
 bool shell_dock_restores(enum WinId id) {
+  for (int i = 0; i < LENGTH(dock); ++i)
+    if (id != WIN_APPS && id == dock[i].id) return true;
   if (id == WIN_VIDEO) return shell_dock_pinned(H3_VIDEO_APP_ID);
   if (id == WIN_MEDIA) return shell_dock_pinned(MEDIA_APP_ID);
   if (id == WIN_CONTENT) return shell_dock_pinned(dock_content);
   return id == WIN_APPS && !dock_library_content && app_opened() && shell_dock_pinned(dock_library);
 }
 void shell_dock_hover(int x,int y) {
-  int slot = dock_hit(x,y,dock_w,dock_h);
-  int hover = slot >= LENGTH(dock) ? slot-LENGTH(dock) : -1;
+  int hover = dock_hit(dock_layout(dock_w,dock_h),x,y);
   if (hover != dock_hover) { dock_hover = hover; desktop_invalidate(); }
+}
+static const char *dock_title(int item) {
+  if (item == DOCK_SETTINGS_ITEM) return tr(T_dock_settings);
+  if (item < 0) return NULL;
+  return item < LENGTH(dock) ? window_title(dock[item].id) : dock_apps[item-LENGTH(dock)].title;
+}
+static void dock_draw_title(struct DockLayout layout,struct ControlRect cell,const char *title,int w,int h) {
+  int width = text_width(title)+22;
+  int room = layout.vertical ? w-layout.box.w-3*DOCK_MARGIN : w-2*DOCK_MARGIN;
+  if (width > room) width = room;
+  if (width <= 12) return;
+  int x = cell.x+(cell.w-width)/2, y = cell.y+(cell.h-30)/2;
+  if (layout.vertical)
+    x = dock_position == DOCK_LEFT ? layout.box.x+layout.box.w+6 : layout.box.x-width-6;
+  else y = dock_position == DOCK_TOP ? layout.box.y+layout.box.h+6 : layout.box.y-36;
+  if (x < DOCK_MARGIN) x = DOCK_MARGIN;
+  if (x+width > w-DOCK_MARGIN) x = w-width-DOCK_MARGIN;
+  if (y < 0) y = 0;
+  if (y+30 > h) y = h-30;
+  linux_protect_retained_rect(x,y,width,30);
+  control_card(x,y,width,30);
+  row_label(x+6,y,width-12,30,title,INK,1,true);
 }
 void shell_draw_dock(int w,int h) {
   const unsigned colors[]={0x43709f,0x2763a8,0x176f79,0x354149,0x695895};
   const unsigned app_colors[]={0x285e69,0x635285,0x785386,0x4d6689,0x386956,0x854f55};
   dock_w = w;
   dock_h = h;
-  int pitch = dock_pitch(w);
-  if (pitch < 18) return;
-  int size = pitch-10, width = 12+pitch*(LENGTH(dock)+dock_count);
-  rounded(12,h-61,width,51,14,0xcad0d8);
-  rounded(12,h-63,width,51,14,0xf6f8fb);
-  if (dock_count) rect(17+LENGTH(dock)*pitch,h-54,1,30,LINE);
-  for (int i = 0; i < LENGTH(dock)+dock_count; ++i) {
-    int x = 23+i*pitch, y = h-39-size/2;
+  struct DockLayout layout = dock_layout(w,h);
+  if (!layout.pitch) return;
+  struct ControlRect box = layout.box, hovered = {0};
+  linux_protect_retained_rect(box.x,box.y,box.w,box.h+2);
+  rounded(box.x,box.y+2,box.w,box.h,14,0xbfc9d8);
+  rounded(box.x,box.y,box.w,box.h,14,0xd9e1ec);
+  rounded(box.x+1,box.y+1,box.w-2,box.h-2,13,0xeff3f9);
+  int pitch = layout.pitch, slots = layout.visible+(layout.paged ? 3 : 1);
+  int size = pitch-10, inset = (pitch-size)/2;
+  for (int slot = 0; slot < slots; ++slot) {
+    int i = dock_item(layout,slot);
+    struct ControlRect cell = dock_cell(layout,slot);
+    if (i == dock_hover) {
+      hovered = cell;
+      rounded(cell.x,cell.y,cell.w,cell.h,10,TINT);
+    }
+    int x = cell.x+inset, y = cell.y+inset;
+    if (i < 0) {
+      bool enabled = i == DOCK_SETTINGS_ITEM || (i == DOCK_PREVIOUS ? dock_first > 0 :
+                     dock_first+layout.visible < LENGTH(dock)+dock_count);
+      enum Icon icon = i == DOCK_SETTINGS_ITEM ? IC_SETTINGS :
+          i == DOCK_PREVIOUS ? (layout.vertical ? IC_UP : IC_BACK) : (layout.vertical ? IC_DOWN : IC_FORWARD);
+      int span = pitch > 36 ? 20 : pitch-12;
+      linux_icon(icon,cell.x+(pitch-span)/2,cell.y+(pitch-span)/2,span,enabled ? ACCENT : DIM,0);
+      continue;
+    }
     bool builtin = i < LENGTH(dock);
+    if (!builtin && i == LENGTH(dock) && i != dock_first) {
+      if (layout.vertical) rect(cell.x+6,cell.y,cell.w-12,1,LINE);
+      else rect(cell.x,cell.y+6,1,cell.h-12,LINE);
+    }
     unsigned color = builtin ? colors[i] : app_colors[i-LENGTH(dock)];
     rounded(x,y,size,size,8,color);
     enum WinId id;
@@ -577,22 +740,18 @@ void shell_draw_dock(int w,int h) {
         row_label(x,y,size,size,mark,PAPER,1,true);
       } else linux_icon(IC_APPS,x+4,y+4,size-8,PAPER,0);
       id = dock_window(app->id);
-      if (!strcmp(dock_launch,app->id) && desktop_waiting("L"))
+      if (size >= 24 && !strcmp(dock_launch,app->id) && desktop_waiting("L"))
         linux_activity(x+(size-22)/2,y+(size-22)/2,PAPER);
     }
-    if (id != WIN_NONE && window_get(id)->open)
-      rounded(x+(size-7)/2,h-19,7,3,1,color);
+    if (id != WIN_NONE && window_get(id)->open) {
+      if (layout.vertical)
+        rounded(cell.x+(dock_position == DOCK_LEFT ? 1 : pitch-4),cell.y+(pitch-7)/2,3,7,1,color);
+      else
+        rounded(cell.x+(pitch-7)/2,cell.y+(dock_position == DOCK_TOP ? 1 : pitch-4),7,3,1,color);
+    }
   }
-  if (dock_hover >= 0 && dock_hover < dock_count) {
-    const char *title = dock_apps[dock_hover].title;
-    int bubble = text_width(title)+22;
-    if (bubble > w-24) bubble = w-24;
-    int left = 23+(LENGTH(dock)+dock_hover)*pitch+size/2-bubble/2;
-    if (left < 12) left = 12;
-    if (left+bubble > w-12) left = w-12-bubble;
-    control_card(left,h-102,bubble,32);
-    row_label(left+6,h-102,bubble-12,32,title,INK,1,true);
-  }
+  const char *title = dock_title(dock_hover);
+  if (hovered.w && title && *title) dock_draw_title(layout,hovered,title,w,h);
 }
 void shell_launch_app(const char *id) {
   enum WinId target = dock_window(id);
@@ -605,9 +764,147 @@ void shell_launch_app(const char *id) {
   }
 }
 bool shell_dock_tap(int x,int y,int w,int h) {
-  int slot = dock_hit(x,y,w,h);
-  if (slot < 0 || dock_pitch(w) < 18) return false;
-  if (slot < LENGTH(dock)) linux_open_panel(dock[slot].id);
-  else shell_launch_app(dock_apps[slot-LENGTH(dock)].id);
+  if (desktop_simple()) return false;
+  struct DockLayout layout = dock_layout(w,h);
+  if (!layout.pitch || !control_contains(layout.box,x,y)) return false;
+  int item = dock_hit(layout,x,y);
+  if (item == DOCK_PREVIOUS || item == DOCK_NEXT) {
+    int last = LENGTH(dock)+dock_count-layout.visible;
+    dock_first = (int)scroll_step((size_t)dock_first,(size_t)last,item == DOCK_NEXT ? layout.visible : -layout.visible);
+    dock_changed();
+  } else if (item == DOCK_SETTINGS_ITEM) linux_open_panel(WIN_DOCK);
+  else if (item >= LENGTH(dock)) shell_launch_app(dock_apps[item-LENGTH(dock)].id);
+  else if (item >= 0) {
+    enum WinId id = dock[item].id;
+    if (id != WIN_APPS && window_get(id)->open) window_open(id);
+    else linux_open_panel(id);
+  }
+  return true;
+}
+bool shell_dock_scroll(int x,int y,int lines,int w,int h) {
+  if (desktop_simple()) return false;
+  struct DockLayout layout = dock_layout(w,h);
+  if (!layout.pitch || !control_contains(layout.box,x,y)) return false;
+  if (layout.paged) {
+    int last = LENGTH(dock)+dock_count-layout.visible;
+    dock_first = (int)scroll_step((size_t)dock_first,(size_t)last,lines);
+    dock_changed();
+  }
+  return true;
+}
+
+static struct ControlRect dock_position_button(int i,int w) {
+  int width = (w-50)/2;
+  return (struct ControlRect){20+(width+10)*(i%2),42+42*(i/2),width,36};
+}
+static struct ControlRect dock_slider(int w) {
+  return (struct ControlRect){25,198,w-50,36};
+}
+static void select_dock_side(int choice) {
+  enum DockPosition before = dock_position;
+  dock_position = (enum DockPosition)choice;
+  if (dock_position != before) {
+    dock_save_error = !dock_save();
+    if (dock_save_error) dock_position = before;
+    dock_first = 0;
+  }
+  dock_changed();
+}
+static void change_dock_size(int size) {
+  if (size < DOCK_MIN_SIZE) size = DOCK_MIN_SIZE;
+  if (size > DOCK_MAX_SIZE) size = DOCK_MAX_SIZE;
+  if (size == dock_size) return;
+  dock_size = size;
+  dock_changed();
+}
+static void save_dock_size(int before) {
+  if (dock_size == before) return;
+  dock_save_error = !dock_save();
+  if (dock_save_error) dock_size = before;
+  dock_changed();
+}
+void shell_dock_settings_draw(int w,int h) {
+  dock_load();
+  control_card(10,10,w-20,124);
+  label(20,20,tr(T_dock_position),DIM,1,w-18);
+  for (int i = 0; i < DOCK_POSITIONS; ++i) {
+    struct ControlRect box = dock_position_button(i,w);
+    if (dock_input == i) rounded(box.x-2,box.y-2,box.w+4,box.h+4,8,ACCENT);
+    control_action(box.x,box.y,box.w,dock_sides[i].icon,tr(dock_sides[i].caption),dock_position == (enum DockPosition)i);
+  }
+  control_card(10,148,w-20,103);
+  label(20,162,tr(T_dock_size),DIM,1,w-85);
+  char pixels[12];
+  snprintf(pixels,sizeof pixels,"%d px",dock_size);
+  row_label(w-84,154,61,32,pixels,INK,1,true);
+  struct ControlRect slider = dock_slider(w);
+  int left = slider.x+8, length = slider.w-16;
+  int at = left+length*(dock_size-DOCK_MIN_SIZE)/(DOCK_MAX_SIZE-DOCK_MIN_SIZE);
+  int y = slider.y+16;
+  rounded(left,y,length,5,2,LINE);
+  if (at > left) rounded(left,y,at-left,5,2,ACCENT);
+  if (dock_input == DOCK_POSITIONS) rounded(at-10,y-8,20,20,10,TINT);
+  rounded(at-7,y-5,14,14,7,ACCENT);
+  if (dock_save_error) label(20,h-23,tr(T_dock_save_error),INK,1,w-18);
+}
+static void resize_dock_at(int x,int w) {
+  struct ControlRect slider = dock_slider(w);
+  int length = slider.w-16;
+  if (length <= 0) return;
+  int delta = x-slider.x-8;
+  if (delta < 0) delta = 0;
+  if (delta > length) delta = length;
+  change_dock_size(DOCK_MIN_SIZE+(delta*(DOCK_MAX_SIZE-DOCK_MIN_SIZE)+length/2)/length);
+}
+void shell_dock_settings_tap(int x,int y,int w) {
+  dock_load();
+  for (int i = 0; i < DOCK_POSITIONS; ++i) {
+    if (!control_contains(dock_position_button(i,w),x,y)) continue;
+    dock_input = i;
+    select_dock_side(i);
+    return;
+  }
+  if (control_contains(dock_slider(w),x,y)) {
+    dock_input = DOCK_POSITIONS;
+    dock_size_before = dock_size;
+    dock_resizing = true;
+    resize_dock_at(x,w);
+    desktop_invalidate();
+  }
+}
+bool shell_dock_settings_motion(int x,bool down,int w) {
+  if (!dock_resizing) return false;
+  if (down) resize_dock_at(x,w);
+  else {
+    dock_resizing = false;
+    save_dock_size(dock_size_before);
+  }
+  return true;
+}
+bool shell_dock_settings_key(unsigned key,bool down,bool reverse) {
+  dock_load();
+  switch (key) {
+  case KEY_ESCAPE:
+    if (down) window_close(WIN_DOCK);
+    break;
+  case KEY_TAB:
+    if (down) dock_input = (dock_input+(reverse ? DOCK_POSITIONS : 1))%(DOCK_POSITIONS+1);
+    break;
+  case KEY_ENTER: case KEY_KP_ENTER:
+    if (down && dock_input < DOCK_POSITIONS) select_dock_side(dock_input);
+    break;
+  case KEY_LEFT: case KEY_RIGHT: case KEY_UP: case KEY_DOWN:
+    if (down && dock_input == DOCK_POSITIONS) {
+      int before = dock_size;
+      change_dock_size(before+(key == KEY_LEFT || key == KEY_DOWN ? -2 : 2));
+      save_dock_size(before);
+    } else if (down) {
+      int delta = key == KEY_UP || key == KEY_DOWN ? 2 : 1;
+      dock_input = (dock_input+delta)%DOCK_POSITIONS;
+    }
+    break;
+  default: return false;
+  }
+  if (down) desktop_invalidate();
   return true;
 }

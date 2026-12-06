@@ -2,6 +2,7 @@
 #undef NDEBUG
 #include "../linux/files-view.c"
 #include "../linux/app-view.h"
+#include "../linux/app-document.h"
 #include "../linux/clipboard.h"
 #include "../linux/browser/client.h"
 #include "../linux/desktop-open.h"
@@ -1150,7 +1151,7 @@ static void verify_tabs_and_folder_menu(const char *home) {
   finish();
   open_tree_menu(folder_index("重新命名"),h);
   files_shortcut(KEY_LEFT_CTRL,KEY_COPY);
-  assert(!strcmp(workspace.transfer_path,renamed) && !workspace.cut);
+  assert(!strcmp(clipboard_files.path,renamed) && !clipboard_files.cut);
   char nested[PATH_MAX];
   assert(path_in(renamed,"子資料夾",nested,sizeof nested) && !mkdir(nested,0755));
   open_tree_menu(folder_index("重新命名"),h);
@@ -1351,7 +1352,7 @@ static void verify_favorites(const char *home) {
 
   open_sidebar_menu(2,h);
   choose_tree_action(FOLDER_COPY);
-  assert(!strcmp(workspace.transfer_path,downloads) && !workspace.cut && !strcmp(files->dir,docs));
+  assert(!strcmp(clipboard_files.path,downloads) && !clipboard_files.cut && !strcmp(files->dir,docs));
   open_sidebar_menu(2,h);
   assert(!files_folder_can(FOLDER_PASTE));
   open_sidebar_menu(1,h);
@@ -2180,7 +2181,7 @@ static void verify_duplicate(const char *home) {
   assert(path_in(folder,"筆記 (copy).md",copy,sizeof copy));
   saved = fopen(copy,"r");
   assert(saved && fgetc(saved) == 'e' && !fclose(saved));
-  assert(!strcmp(workspace.transfer_path,original));
+  assert(!strcmp(clipboard_files.path,original));
 
   linux_surface_key(KEY_LEFT_CTRL,true);
   assert(linux_surface_key(KEY_D,true));
@@ -2218,7 +2219,7 @@ static void verify_duplicate(const char *home) {
   finish();
   assert(files->batch_done == 1 && !files->batch_failed && !strcmp(files->dir,folder));
   assert(path_in(home,"副本測試.資料 (copy)/筆記.md",copy,sizeof copy) && !access(copy,F_OK));
-  assert(!strcmp(workspace.transfer_path,original));
+  assert(!strcmp(clipboard_files.path,original));
   window_close(WIN_FILES);
   puts("右鍵、快捷鍵、批次失敗重試、同名保護及目錄樹副本驗證通過。");
 }
@@ -2252,7 +2253,7 @@ static void verify_symlink(const char *home) {
   finish();
   assert(files->batch_done == 1 && files->batch_failed == 1 && files->batch_error == T_files_missing);
   assert(files->picked.count == 1 && !strcmp(files->picked.names[0],"稍後移除.txt"));
-  assert(!strcmp(workspace.transfer_path,source));
+  assert(!strcmp(clipboard_files.path,source));
   assert(path_in(folder,"原文 (link).txt",link,sizeof link) && !lstat(link,&status) && S_ISREG(status.st_mode));
   assert(path_in(folder,"原文 (link 2).txt",link,sizeof link));
   ssize_t length = readlink(link,target,sizeof target-1);
@@ -2443,13 +2444,13 @@ static void verify_group_operations(const char *home) {
   group_click("03-group.txt",KEY_RIGHT_CTRL,false);
   render(getenv("AOS_FILES_GROUP_SCREENSHOT"));
   files_shortcut(KEY_LEFT_CTRL,KEY_COPY);
-  assert(workspace.transfer_group.count == 2 && !workspace.cut);
+  assert(clipboard_files.group.count == 2 && !clipboard_files.cut);
 
   new_tab(destination);
   finish();
   files_shortcut(KEY_LEFT_CTRL,KEY_PASTE);
   finish();
-  assert(files->batch_report && files->batch_done == 2 && !files->batch_failed && workspace.transfer_group.count == 2);
+  assert(files->batch_report && files->batch_done == 2 && !files->batch_failed && clipboard_files.group.count == 2);
   char from[PATH_MAX], conflict[PATH_MAX], moved[PATH_MAX];
   assert(path_in(source,"02-group.txt",from,sizeof from) && path_in(destination,"02-group.txt",conflict,sizeof conflict) &&
          path_in(destination,"03-group.txt",moved,sizeof moved));
@@ -2463,7 +2464,7 @@ static void verify_group_operations(const char *home) {
   files_shortcut(KEY_LEFT_CTRL,KEY_PASTE);
   finish();
   assert(files->batch_report && files->batch_done == 1 && files->batch_failed == 1 && files->batch_error == T_files_exists);
-  assert(workspace.cut && workspace.transfer_group.count == 1 && !strcmp(workspace.transfer_group.names[0],"02-group.txt"));
+  assert(clipboard_files.cut && clipboard_files.group.count == 1 && !strcmp(clipboard_files.group.names[0],"02-group.txt"));
   FILE *file = fopen(conflict,"r");
   assert(file && fgetc(file) == 'e' && !fclose(file));
   assert(!access(from,F_OK) && !access(moved,F_OK));
@@ -2483,7 +2484,7 @@ static void verify_group_operations(const char *home) {
     usleep(20000);
     files_poll();
   }
-  assert(!closed_tabs && !workspace.cut && !files_can_transfer(FILE_PASTE));
+  assert(!closed_tabs && !clipboard_files.cut && !files_can_transfer(FILE_PASTE));
   assert(path_in(retry,"02-group.txt",moved,sizeof moved) && !access(moved,F_OK) && access(from,F_OK) < 0);
 
   select_tab(0);
@@ -2553,7 +2554,7 @@ static void verify_drag_and_drop(const char *home) {
   group_click("b.txt",KEY_LEFT_CTRL,false);
   assert(files->picked.count == 2);
   files_transfer(FILE_COPY);
-  uint64_t clipboard_revision = workspace.transfer_revision;
+  uint64_t clipboard_revision = clipboard_files.revision;
 
   struct ControlRect a = group_row("a.txt"), subdirectory = group_row("目的資料夾");
   file_pointer(a,false,true);
@@ -2581,7 +2582,7 @@ static void verify_drag_and_drop(const char *home) {
   finish();
   assert(files->batch_done == 1 && files->batch_failed == 1 && files->batch_error == T_files_exists);
   assert(files->picked.count == 1 && !strcmp(files->picked.names[0],"b.txt"));
-  assert(workspace.transfer_revision == clipboard_revision && workspace.transfer_group.count == 2);
+  assert(clipboard_files.revision == clipboard_revision && clipboard_files.group.count == 2);
   assert(path_in(source,"a.txt",from,sizeof from) && path_in(folder,"a.txt",to,sizeof to));
   assert(access(from,F_OK)<0 && errno==ENOENT && !access(to,F_OK));
   assert(path_in(folder,"b.txt",to,sizeof to));
@@ -3383,6 +3384,41 @@ static void verify_live_transfer(const char *home) {
   puts("桌面取消實際批次複製後保留已完成檔案，未提交的目錄已清除。");
 }
 
+static void verify_media_clipboard(const char *home) {
+  const char png[] = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGPgr//4HwAEnwJ/Buc6WAAAAABJRU5ErkJggg==";
+  char request[256], first[PATH_MAX], second[PATH_MAX];
+  assert(!strcmp(files->dir,home));
+  snprintf(request,sizeof request,"image-begin\n%zu",strlen(png));
+  app_document_image_request(1,request);
+  snprintf(request,sizeof request,"image-part\n%s",png);
+  app_document_image_request(2,request);
+  app_document_image_request(3,"image-copy");
+  assert(clipboard_image(NULL) && !strcmp(clipboard_image(NULL),png));
+  assert(!clipboard_has_text() && files_can_transfer(FILE_PASTE));
+  assert(path_in(home,"Clipboard.png",first,sizeof first));
+  assert(path_in(home,"Clipboard 2.png",second,sizeof second));
+  files_transfer(FILE_PASTE);
+  assert(files->child > 0 && files->request == PASTE_IMAGE);
+  finish();
+  assert(!access(first,F_OK));
+  files_transfer(FILE_PASTE);
+  finish();
+  assert(!access(second,F_OK));
+  prepare_transfer(first,"Clipboard.png",false);
+  assert(!clipboard_image(NULL) && !strcmp(clipboard_files.path,first));
+  window_close(WIN_FILES);
+  assert(!strcmp(clipboard_files.path,first));
+  window_open(WIN_FILES);
+  files_open();
+  finish();
+  assert(files_can_transfer(FILE_PASTE));
+  clipboard_copy("文字覆蓋檔案剪貼簿");
+  assert(!files_can_transfer(FILE_PASTE) && clipboard_has_text());
+  clipboard_clear();
+  assert(!clipboard_has_text() && !clipboard_image(NULL) && !*clipboard_files.path);
+  puts("小畫家圖片橋接、PNG 儲存與同名保護、檔案剪貼簿跨視窗保留及格式取代通過。");
+}
+
 int main(int argc, char **argv) {
   assert(argc == 2);
   const char *home = argv[1];
@@ -3401,6 +3437,10 @@ int main(int argc, char **argv) {
   files_open();
   assert(files_fd() >= 0);
   finish();
+  if (getenv("AOS_FILE_MEDIA_CLIPBOARD_SMOKE")) {
+    verify_media_clipboard(home);
+    return 0;
+  }
   const char *external_volume = getenv("AOS_FILES_EXTERNAL_SMOKE");
   if (external_volume) {
     verify_external_volume(external_volume,home);
@@ -3529,7 +3569,7 @@ int main(int argc, char **argv) {
   int top = file_rows(w->w-4,w->h-40-FILES_TAB_STRIP).area.y;
   assert(files_context(200,top+row*ROW+12,w->w-4,w->h-40-FILES_TAB_STRIP));
   files_transfer(FILE_COPY);
-  assert(files_can_transfer(FILE_PASTE) && !workspace.cut);
+  assert(files_can_transfer(FILE_PASTE) && !clipboard_files.cut);
   render(getenv("AOS_FILES_TRANSFER_SCREENSHOT"));
   select_name("新資料夾");
   files_key(KEY_ENTER, true);
@@ -3551,7 +3591,7 @@ int main(int argc, char **argv) {
   finish();
   files_transfer(FILE_PASTE);
   finish();
-  assert(files->notice == T_files_exists && workspace.cut && !stat(original, &entry) && !stat(copied, &entry));
+  assert(files->notice == T_files_exists && clipboard_files.cut && !stat(original, &entry) && !stat(copied, &entry));
   render(NULL);
   select_name("中文檔名.txt");
   files_key(KEY_F2, true);

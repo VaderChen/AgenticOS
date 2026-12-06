@@ -88,7 +88,7 @@ P10 可用實體音量鍵調整喇叭音量。按鍵時會短暫顯示音量條�
 
 在電源視窗選擇「立即關機」或「重新啟動」後，桌面會立即顯示置中的等待動畫和動作說明。桌面確認等待畫面已提交至面板後，再交由系統關閉服務與卸載磁碟。等待期間會保留畫面並防止重複操作。若命令失敗，桌面會回到電源選項並顯示錯誤。安裝精靈完成後的重新啟動也使用同一流程。
 
-左上系統選單可開啟設定、終端機、計畫與活動監視器。左下 Dock 可用觸控開啟 Apps、Google Chrome、終端機及計畫。右側半透明狀態列以圖示呈現網路、電量、帳號、用量與輸入狀態，時鐘顯示時、分。點圖示可查詢詳細資料。在視窗右上角可最大化、縮小或關閉，縮小的視窗可從畫面底部還原。Apps 頁支援安裝、開啟和卸載套件。
+左上系統選單可開啟設定、終端機、計畫與活動監視器。桌面模式的 Dock 預設靠左，可用滑鼠或觸控開啟檔案、應用程式庫、Google Chrome、終端機及計畫。右側半透明狀態列以圖示呈現網路、電量、帳號、用量與輸入狀態，時鐘顯示時、分。點圖示可查詢詳細資料。在視窗右上角可最大化、縮小或關閉，縮小的視窗可從畫面底部還原。Apps 頁支援安裝、開啟和卸載套件。
 
 系統選單超過畫面高度時，可用滾輪、觸控滑動或拖曳右側滑塊查看後續項目。停在捲軸區或捲動時會顯示滑塊，閒置約 1.5 秒後隱藏。F10 可開關選單。方向鍵可逐項選擇，Page Up／Page Down 可換頁，Home／End 可跳到首尾，Enter 執行選取的項目，Esc 或點選單外側可以關閉。鍵盤焦點會自動捲入畫面。[Microsoft 鍵盤操作指南](https://learn.microsoft.com/en-us/windows/apps/design/input/keyboard-interactions) · [Apple 捲動檢視指南](https://developer.apple.com/design/human-interface-guidelines/scroll-views)
 
@@ -102,11 +102,13 @@ P10 可用實體音量鍵調整喇叭音量。按鍵時會短暫顯示音量條�
 
 在「應用程式庫」可把已安裝的程式「釘選到 Dock」，最多六個。捷徑按釘選順序保存，重啟後仍可使用。按程式圖示可直接開啟，或把已開啟的視窗帶到前方。滑鼠移到圖示上會顯示程式名稱。在程式庫按「從 Dock 移除」可解除釘選，卸載程式時也會清掉捷徑。鍵盤可用方向鍵選擇程式，再按 Ctrl+D 或 Command+D 切換釘選。操作參考 macOS 的 Dock。[Apple Dock 使用手冊](https://support.apple.com/en-mt/guide/mac-help/mh35859/mac)
 
+點 Dock 的齒輪，或從「系統設定 → 裝置 → Dock」選擇畫面上、下、左、右四邊。拖曳大小滑桿可即時預覽 28 至 64 個桌面像素的圖示，位置與大小在重新開機後保留。邊緣空間不足時，可按箭頭或使用滾輪看其餘捷徑。視窗貼齊和最大化會避開 Dock。[macOS Dock 設定](https://support.apple.com/en-gb/guide/mac-help/mchlp1119/mac)
+
 按住 Alt 並連按 Tab，可依最近使用順序選擇開啟的視窗，放開 Alt 時切換。加按 Shift 可反向選擇，按 Esc 可取消。左上系統選單的「切換視窗」或 Ctrl+Alt+Tab 可開啟常駐選單，使用滑鼠、觸控或方向鍵與 Enter 選擇。選取已最小化的項目會還原原視窗。切換器顯示視窗名稱與圖示，由桌面既有的繪圖流程合成。[Windows 視窗切換快捷鍵](https://support.microsoft.com/en-us/windows/hardware/input-devices/windows-keyboard-tips-and-tricks)
 
 從左上系統選單選「顯示桌面」，或按 Ctrl+Super+D（Super 為 Windows 鍵或 Command），可以暫時移開所有可見視窗。選「還原視窗」或再按一次快捷鍵，可回到原本的排列與焦點。已最小化的視窗依原狀保留。從 Dock 或視窗切換器選取程式時，會回到視窗並將該程式帶到前方。[Apple 顯示桌面的操作](https://support.apple.com/guide/mac-help/view-open-windows-spaces-mission-control-mh35798/mac)
 
-用滑鼠或觸控拖曳標題列到螢幕左、右邊緣，看到外框後放開，即可把視窗並排。拖到頂端可最大化。也可按 Ctrl+Super（Windows 鍵或 Command）加左、右方向鍵貼齊，加上方向鍵最大化，加下方向鍵還原。點視窗的還原按鈕可回到原尺寸與位置。左右貼齊會保留底部 Dock 的操作空間，視窗的最小尺寸須能放入半屏。[Windows 視窗貼齊](https://support.microsoft.com/en-us/windows/experience/snap-your-windows)
+用滑鼠或觸控拖曳標題列到螢幕左、右邊緣，看到外框後放開，即可把視窗並排。拖到頂端可最大化。也可按 Ctrl+Super（Windows 鍵或 Command）加左、右方向鍵貼齊，加上方向鍵最大化，加下方向鍵還原。點視窗的還原按鈕可回到原尺寸與位置。左右貼齊使用 Dock 之外的工作區，視窗的最小尺寸須能放入半屏。[Windows 視窗貼齊](https://support.microsoft.com/en-us/windows/experience/snap-your-windows)
 
 對視窗標題列按右鍵，可移動、縮放、最大化或還原、最小化與關閉。鍵盤按 Alt+F7 移動、Alt+F8 縮放。方向鍵每次調整 16 個桌面像素，按住 Shift 可逐像素微調。縮放時每個軸的第一個方向鍵會選擇該軸的邊，再用同軸的方向鍵調整。外框和尺寸提示會更新，按 Enter 才提交位置或尺寸，按 Esc 或點一下畫面可取消。貼齊或最大化的視窗以還原尺寸預覽，提交後才改為浮動視窗。[GNOME 視窗移動與縮放快捷鍵](https://help.gnome.org/gnome-help/shell-windows-states.html)
 
@@ -502,6 +504,8 @@ TB-X705F 在第一個 DNS 無回應的 Wi-Fi 上完成了觸控測試。正式�
 一般欄位的插入游標每次閃爍最多改寫 44 個邏輯像素。游標出現在新位置時立即點亮，超出視窗內容範圍時保留可見部分。局部更新會合併滑鼠、插入游標與等待動畫的區域，並沿用既有的 Vulkan 或軟體輸出。被上層視窗完全覆蓋的區域會停止更新。游標跨越圖層索引或抗鋸齒輪廓時沿用完整繪製。
 
 剪貼文字保留在桌面程序記憶體，鎖定螢幕時清除。VirtualBox 以 Linux 的 `vboxguest` 驅動和純文字剪貼簿服務交換 UTF-8 文字，可從 VirtualBox 的「裝置 → 共用剪貼簿」設定方向。x64 使用核心套件內的驅動，ARM64 附上與隨附 Linux 核心 ABI 相符的模組。[Oracle VirtualBox 共用剪貼簿](https://docs.oracle.com/en/virtualization/virtualbox/7.2/user/guestadditions.html)
+
+檔案管理員與小畫家共用 AgenticOS 桌面剪貼簿。在檔案管理員選取檔案或資料夾後按 Ctrl+C，可到其他分頁或視窗按 Ctrl+V 貼上。複製單張圖片檔後，可直接在小畫家貼到畫布。在小畫家複製畫布後，可貼到另一張畫布，或貼到檔案管理員另存 PNG。目的資料夾有同名檔案時，系統會自動加編號。剪貼簿以最近一次複製的文字、檔案或圖像為準，鎖定螢幕時清除。VirtualBox 與宿主機之間的同步範圍為純文字。
 
 從左上系統選單或螢幕鍵盤上方的記錄圖示開啟「剪貼簿記錄」，也可按 Ctrl+Super+V，或在桌面帳號執行 `agenticos --clipboard-history`。啟用後，記錄會保留本次桌面工作階段最近 20 筆不同的複製文字。輸入關鍵字可搜尋全部文字，點選結果或按 Enter 可重新複製整筆內容，再用 Ctrl+V 貼上。可以移除單筆、清除全部或關閉記錄。記錄儲存在記憶體，鎖定螢幕或結束桌面工作階段時會清除。VirtualBox 主機傳入的貼上文字沿用一般貼上流程。CLI 只開啟桌面視窗，剪貼簿記錄不透過 IPC 回傳。[macOS 剪貼簿記錄](https://support.apple.com/en-hk/guide/mac-help/mchl40d5b86b/mac) · [Windows 剪貼簿記錄](https://support.microsoft.com/en-us/windows/apps/using-the-clipboard)
 

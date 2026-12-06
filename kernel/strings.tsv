@@ -114,6 +114,14 @@ app_category_empty	No apps in this category.	這個分類還沒有應用程式�
 app_dock_pin	Pin to Dock	釘選到 Dock	Dock に固定	Dock에 고정
 app_dock_unpin	Remove from Dock	從 Dock 移除	Dock から削除	Dock에서 제거
 dock_full	Dock is full. Remove a shortcut to make room.	Dock 已滿，請先移除一個捷徑。	Dock に空きがありません。項目を外してください。	Dock이 가득 찼습니다. 바로 가기를 하나 제거하세요.
+dock_settings	Dock	Dock	Dock	Dock
+dock_position	Position on screen	螢幕位置	画面上の位置	화면에서의 위치
+dock_size	Icon size	圖示大小	アイコンサイズ	아이콘 크기
+dock_left	Left	左側	左	왼쪽
+dock_top	Top	上方	上	위쪽
+dock_right	Right	右側	右	오른쪽
+dock_bottom	Bottom	下方	下	아래쪽
+dock_save_error	Could not save Dock settings.	無法儲存 Dock 設定。	Dock の設定を保存できませんでした。	Dock 설정을 저장할 수 없습니다.
 install	Install	安裝	インストール	설치
 uninstall	Uninstall	卸載	アンインストール	제거
 open	Open	開啟	開く	열기
@@ -487,6 +495,7 @@ files_more_volumes	More volumes in Terminal	另有其他磁碟區	続きはタ�
 files_mount	Mount Volume	掛載磁碟區	ボリュームをマウント	볼륨 마운트
 files_mount_prompt	Mount this volume and open it in Files?	要掛載並在檔案管理員開啟此磁碟區嗎？	このボリュームをマウントしてファイルで開きますか？	이 볼륨을 마운트하고 파일에서 열겠습니까?
 files_mounting	Mounting volume…	正在掛載磁碟區…	ボリュームをマウント中…	볼륨 마운트 중…
+files_image_pasted	Clipboard image saved as PNG.	已將剪貼簿圖片儲存為 PNG。	クリップボード画像を PNG として保存しました。	클립보드 이미지를 PNG로 저장했습니다.
 files_mount_unsupported	This volume or its filesystem driver is unavailable.	此磁碟區或其檔案系統目前無法使用。	このボリュームまたはファイルシステムのドライバーを利用できません。	이 볼륨 또는 파일 시스템 드라이버를 사용할 수 없습니다.
 files_unmount	Unmount Volume	卸載磁碟區	ボリュームを取り外す	볼륨 마운트 해제
 files_unmount_prompt	Close files on this volume before unmounting.	卸載前請先關閉此磁碟區上的檔案。	このボリューム上のファイルを閉じてから取り外してください。	마운트를 해제하기 전에 이 볼륨의 파일을 닫으세요.

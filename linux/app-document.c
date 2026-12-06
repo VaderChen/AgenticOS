@@ -216,7 +216,7 @@ void app_document_image_request(unsigned id,const char *request) {
     unsigned long length = strtoul(value,&end,10);
     clear_image_input();
     if (length && !*end && length <= WEB_EDITOR_REPLY_LIMIT-2048)
-      image_input.data = malloc(length);
+      image_input.data = malloc(length+1);
     if (image_input.data) image_input.size = length;
     webview_editor_reply(id,image_input.data ? "OK" : "E\tinvalid_image");
     return;
@@ -233,7 +233,32 @@ void app_document_image_request(unsigned id,const char *request) {
     return;
   }
   doc.request = id;
-  if (!strcmp(request,"image-open")) {
+  if (!strcmp(request,"image-paste")) {
+    clear_image_input();
+    const char *encoded = clipboard_image(NULL);
+    if (encoded) {
+      char *message = NULL;
+      if (asprintf(&message,"D\t\n%s",encoded) >= 0) {
+        reply(message);
+        explicit_bzero(message,strlen(message));
+        free(message);
+      } else reply("E\tio");
+      return;
+    }
+    if (*clipboard_files.path && clipboard_files.group.count <= 1) {
+      int written = snprintf(doc.target,sizeof doc.target,"%s%s%s",clipboard_files.path,
+                             clipboard_files.group.count && strcmp(clipboard_files.path,"/") ? "/" : "",
+                             clipboard_files.group.count ? clipboard_files.group.names[0] : "");
+      if (written > 0 && (size_t)written < sizeof doc.target) { begin(READ_IMAGE); return; }
+    }
+    reply("C");
+  } else if (!strcmp(request,"image-copy") && image_input.size && image_input.used == image_input.size) {
+    image_input.data[image_input.used] = 0;
+    bool copied = clipboard_take_image(image_input.data,image_input.used);
+    if (copied) image_input.data = NULL;
+    clear_image_input();
+    reply(copied ? "OK" : "E\tinvalid_image");
+  } else if (!strcmp(request,"image-open")) {
     clear_image_input();
     doc.operation = PICK_IMAGE;
     file_picker_open(WIN_CONTENT,".","png,jpg,jpeg,bmp,gif,webp",chosen,NULL);

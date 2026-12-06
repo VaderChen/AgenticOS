@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 enum { WIDTH = 960, HEIGHT = 600, BODY = HEIGHT-LINUX_STATUS_HEIGHT };
 static uint32_t canvas[WIDTH*HEIGHT], pixels[WIDTH*HEIGHT];
@@ -39,14 +40,55 @@ static void draw(const char *path) {
 }
 
 static void tap_app(unsigned index) {
-  int x = 18+(5+(int)index)*47+23;
-  assert(linux_surface_tap(x,BODY-40,WIDTH,BODY));
+  int pitch = 54, start = (BODY-8*pitch-10)/2+5;
+  assert(linux_surface_tap(34,start+(5+(int)index)*pitch+pitch/2,WIDTH,BODY));
 }
 
 static void minimize(enum WinId id) {
   const struct Window *w = window_get(id);
   assert(linux_surface_tap(w->x+w->w-60,w->y+16,WIDTH,BODY));
   assert(w->minimized);
+}
+
+static void settings_side(unsigned side) {
+  const struct Window *panel = window_get(WIN_DOCK);
+  int cell = (panel->w-4-50)/2;
+  assert(linux_surface_tap(panel->x+2+30+(int)(side%2)*(cell+10),
+                           panel->y+36+55+(int)(side/2)*42,WIDTH,BODY));
+}
+
+static void check_dock_placement(void) {
+  struct DockWorkspace area = shell_dock_workspace(WIDTH,BODY);
+  assert(area.x > 0 && area.y == 0 && area.x+area.w == WIDTH && area.h == BODY);
+  linux_open_panel(WIN_DOCK);
+  for (unsigned side = 0; side < 4; ++side) {
+    settings_side(side);
+    draw(NULL);
+    area = shell_dock_workspace(WIDTH,BODY);
+    assert((area.x > 0) == (side == 0));
+    assert((area.y > 0) == (side == 1));
+    assert((area.x+area.w < WIDTH) == (side == 2));
+    assert((area.y+area.h < BODY) == (side == 3));
+  }
+  struct DockWorkspace old = area;
+  const struct Window *w = window_get(WIN_DOCK);
+  int x = w->x+30, y = w->y+36+215, right = w->x+w->w-32;
+  assert(linux_surface_tap(x,y,WIDTH,BODY));
+  assert(linux_window_motion(right,y,true,WIDTH,BODY));
+  assert(linux_window_motion(right,y,false,WIDTH,BODY));
+  area = shell_dock_workspace(WIDTH,BODY);
+  assert(area.h < old.h);
+  FILE *settings = fopen("/etc/agenticos/dock.conf","r");
+  char state[40];
+  assert(settings && fgets(state,sizeof state,settings) && !strcmp(state,"v1\tbottom\t64\n"));
+  fclose(settings);
+  window_close(WIN_DOCK);
+  draw(NULL);
+  window_open(WIN_CONSOLE);
+  assert(windows_place_key(KEY_UP,true));
+  w = window_get(WIN_CONSOLE);
+  assert(w->y+w->h <= area.h);
+  window_close(WIN_CONSOLE);
 }
 
 int main(int argc,char **argv) {
@@ -76,7 +118,7 @@ int main(int argc,char **argv) {
   assert(sent_kind == APP_DOCK_FRAME && !strcmp(sent_text,"unpin\tstudio.counter"));
   on_frame(APP_DOCK_FRAME,"list\nstudio.counter\t計數器\nsystem.solid\t3D 檢視器\n");
   window_close(WIN_APPS);
-  linux_window_scroll_hover(270,BODY-40);
+  linux_window_scroll_hover(34,(BODY-8*54-10)/2+5+5*54+27);
   draw(getenv("AOS_DOCK_SCREENSHOT"));
   tap_app(0);
   assert(sent_kind == 'L' && !strcmp(sent_text,"studio.counter"));
@@ -100,11 +142,20 @@ int main(int argc,char **argv) {
   assert(window_focus() == WIN_CONTENT && messages == before);
   window_open(WIN_TIME);
   minimize(WIN_TIME);
-  assert(linux_surface_tap(shell_dock_right(WIDTH)+20,BODY-20,WIDTH,BODY));
+  assert(linux_surface_tap(shell_dock_workspace(WIDTH,BODY).x+20,BODY-20,WIDTH,BODY));
   assert(window_focus() == WIN_TIME && !window_get(WIN_TIME)->minimized);
 
   on_frame(APP_DOCK_FRAME,"list\nsystem.solid\t3D 檢視器\n");
   assert(!shell_dock_pinned("studio.counter"));
-  assert(shell_dock_pinned("system.solid") && shell_dock_right(360) <= 360);
+  assert(shell_dock_pinned("system.solid"));
+  check_dock_placement();
+  shell_dock_frame("list\na\t測試 A\nb\t測試 B\nc\t測試 C\nd\t測試 D\ne\t測試 E\nf\t測試 F\n");
+  int short_w = 320, short_h = 240;
+  struct DockWorkspace small = shell_dock_workspace(short_w,short_h);
+  assert(small.w == short_w && small.h < short_h);
+  assert(shell_dock_scroll(short_w/2,short_h-24,100,short_w,short_h));
+  // 六個捷徑加上翻頁，最後一個捷徑仍能從短邊開啟。
+  assert(shell_dock_tap(211,short_h-30,short_w,short_h));
+  assert(sent_kind == 'L' && !strcmp(sent_text,"f"));
   puts("Dock 釘選、移除、開啟、視窗還原與縮窄排版的 Smoke 測試通過。");
 }

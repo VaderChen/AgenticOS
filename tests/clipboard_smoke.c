@@ -41,6 +41,11 @@ int main(void) {
   assert(clipboard_paste(pasted));
   clipboard_history_enable(true);
   clipboard_copy("記錄只在記憶體");
+  clipboard_begin_files();
+  strcpy(clipboard_files.path,"/tmp/clipboard-file");
+  assert(!clipboard_has_text() && !clipboard_paste(pasted));
+  clipboard_copy("最後一筆文字");
+  assert(!*clipboard_files.path && clipboard_paste(pasted) && !strcmp(pasted,"最後一筆文字"));
   clipboard_clear();
   assert(clipboard_history_count() == 0);
   assert(!clipboard_has_text());

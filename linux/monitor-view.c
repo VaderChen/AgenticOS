@@ -173,14 +173,14 @@ void monitor_session_locked(void) {
   if (kernel_admin) window_close(WIN_MONITOR);
 }
 static pid_t start_helper(const char *path, char *const args[], int *output,
-                          bool merge_errors, bool system) {
+                          bool merge_errors, bool system,int input) {
   int fds[2];
   if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds))
     return -1;
   pid_t child = fork();
   if (child == 0) {
     close(fds[0]);
-    if (setsid() < 0 || dup2(fds[1], 0) < 0 || dup2(fds[1], 1) < 0 ||
+    if (setsid() < 0 || dup2(input < 0 ? fds[1] : input, 0) < 0 || dup2(fds[1], 1) < 0 ||
         (merge_errors && dup2(fds[1], 2) < 0))
       _exit(126);
     if (fds[1] > 2)
@@ -209,19 +209,22 @@ static pid_t start_helper(const char *path, char *const args[], int *output,
   return child;
 }
 pid_t desktop_start_helper(const char *path, char *const args[], int *output, bool merge_errors) {
-  return start_helper(path,args,output,merge_errors,false);
+  return start_helper(path,args,output,merge_errors,false,-1);
+}
+pid_t desktop_start_file_input(const char *path,char *const args[],int input,int *output) {
+  return start_helper(path,args,output,false,false,input);
 }
 pid_t desktop_unmount_volume(const char *id, const char *path, int *output) {
   char *args[] = {"agenticos-monitor","unmount-volume",(char *)id,(char *)path,"--ui",NULL};
-  return start_helper(MONITOR_CLI_PATH,args,output,false,true);
+  return start_helper(MONITOR_CLI_PATH,args,output,false,true,-1);
 }
 pid_t desktop_list_volumes(int *output, bool external) {
   char *args[] = {"agenticos-monitor","volumes",external ? "--ui-external" : "--ui",NULL};
-  return start_helper(MONITOR_CLI_PATH,args,output,false,external);
+  return start_helper(MONITOR_CLI_PATH,args,output,false,external,-1);
 }
 pid_t desktop_mount_volume(const char *path, const char *token, int *output) {
   char *args[] = {"agenticos-monitor","mount-volume",(char *)path,(char *)token,"--ui",NULL};
-  return start_helper(MONITOR_CLI_PATH,args,output,false,true);
+  return start_helper(MONITOR_CLI_PATH,args,output,false,true,-1);
 }
 pid_t monitor_start_cli(char *const args[], int *output) {
   return desktop_start_helper(MONITOR_CLI_PATH, args, output, true);
@@ -312,7 +315,7 @@ static bool start_reader(bool add) {
   char *battery_args[] = {"agenticos-monitor","power","--health","--ui-events",NULL};
   char *thermal_args[] = {"agenticos-monitor","thermal-status","--ui-events",NULL};
   // 固定參數只讀 SMART 與 sysfs。Linux 的 NVMe 管理命令需要系統服務權限。
-  if (health && page == STORAGE) pid = start_helper(MONITOR_CLI_PATH,health_args,&stream,true,true);
+  if (health && page == STORAGE) pid = start_helper(MONITOR_CLI_PATH,health_args,&stream,true,true,-1);
   else pid = monitor_start_cli(!add && page == THERMALS ? thermal_args :
                                health ? battery_args : add ? create : watch,&stream);
   if (pid < 0)
@@ -376,7 +379,7 @@ static void request_log(void) {
     char *service_args[] = {"agenticos-monitor","service-log",service_detail,"--ui-events",NULL};
     char *kernel_args[] = {"agenticos-monitor","kernel-log",applied_kernel_filter,
                            (char *)log_levels[kernel_level],"100","--ui-events",NULL};
-    pid = start_helper(MONITOR_CLI_PATH,kernel ? kernel_args : service_args,&stream,true,kernel && kernel_admin);
+    pid = start_helper(MONITOR_CLI_PATH,kernel ? kernel_args : service_args,&stream,true,kernel && kernel_admin,-1);
     if (pid > 0) {
       shutdown(stream,SHUT_WR);
       if (fcntl(stream,F_SETFL,fcntl(stream,F_GETFL) | O_NONBLOCK) >= 0) querying = true;
@@ -1265,7 +1268,7 @@ static void perform_service_action(void) {
   char *args[] = {"agenticos-monitor","service-control",(char *)service_actions[service_control.choice].command,
                   service_control.id,"--id",NULL};
   int reply = -1;
-  service_control.child = start_helper(MONITOR_CLI_PATH,args,&reply,false,true);
+  service_control.child = start_helper(MONITOR_CLI_PATH,args,&reply,false,true,-1);
   if (reply >= 0) close(reply);
   service_control.notice = service_control.child > 0 ? 0 : T_services_control_failed;
 }

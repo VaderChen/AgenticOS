@@ -75,7 +75,7 @@ void vault_view_close(void) {}
 void files_close(void) {}
 bool files_image_visible(void) { return false; }
 void tool_log_clear(void) {}
-int shell_dock_right(int w) { (void)w; return 0; }
+struct DockWorkspace shell_dock_workspace(int w,int h) { return (struct DockWorkspace){0,0,w,h}; }
 bool shell_dock_restores(enum WinId id) { (void)id; return false; }
 char *files_editor(void) { return NULL; }
 

@@ -783,6 +783,7 @@ static void network_column(const struct NetLink *link, bool wireless, int x, int
   }
 }
 static void window_content(enum WinId id, int w, int h) {
+  if (id == WIN_DOCK) { shell_dock_settings_draw(w,h); return; }
   if (id == WIN_SCREENSHOT) { screenshot_draw(w,h); return; }
   if (id == WIN_FILES) { files_draw(w,h,context.folder && context_active()); return; }
   if (id == WIN_VIDEO) { video_view_draw(w,h); return; }
@@ -917,6 +918,7 @@ static void window_content(enum WinId id, int w, int h) {
   } else if (id == WIN_TIME) clock_timer_draw(w,h);
 }
 static void window_hit(enum WinId id, int x, int y, int w, int h) {
+  if (id == WIN_DOCK) { shell_dock_settings_tap(x,y,w); return; }
   if (id == WIN_TIME) { clock_timer_tap(x,y,w,h); return; }
   if (id == WIN_SCREENSHOT) { screenshot_tap(x,y,w,h); return; }
   if (id == WIN_TOOL_LOG) {
@@ -1541,6 +1543,8 @@ bool linux_window_motion(int x, int y, bool down, int w, int h) {
   }
   if (windows_adjusting()) return false;
   if (shell_menu_active()) return shell_menu_motion(x,y,down,h);
+  const struct Window *dock = window_get(WIN_DOCK);
+  if (shell_dock_settings_motion(x-dock->x-2,down && window_focus() == WIN_DOCK,dock->w-4)) return true;
   if (context_active()) {
     struct ContextPanel *panel = context.group ? &context.child : &context.root;
     if (panel->scroll.dragging) {
@@ -1695,6 +1699,7 @@ void linux_window_scroll(int x, int y, int lines) {
     }
     return;
   }
+  if (shell_dock_scroll(x,y,lines,windows_width(),windows_height())) return;
   enum WinId id = window_focus();
   if (id == WIN_WIFI && net_page == NET_SAVED) {
     const struct Window *p = window_get(WIN_WIFI);
@@ -1875,8 +1880,8 @@ void linux_surface_draw(int w, int h) {
       unlink(LOCAL_AI_OFFER);
     }
   }
-  if (!desktop_simple()) shell_draw_dock(w,h);
   windows_draw(window_content);
+  if (!desktop_simple()) shell_draw_dock(w,h);
   notification_banner_draw(w);
   if (windows_switcher_active()) {
     windows_switcher_draw();
@@ -1967,6 +1972,7 @@ bool linux_surface_tap(int x, int y, int w, int h) {
     return true;
   }
   if (keyboard_shown && keyboard_tap(x,y,w,h,character,keyboard_accept)) return true;
+  if (shell_dock_tap(x,y,w,h)) return true;
   bool wifi_was_open = window_get(WIN_WIFI)->open;
   enum WinId focused = window_focus();
   bool log_editing = window_focus() == WIN_TOOL_LOG && tool_log_editor();
@@ -1989,14 +1995,15 @@ bool linux_surface_tap(int x, int y, int w, int h) {
     return true;
   }
   if (desktop_simple() || desktop_mode_menu()) return false;
-  if(shell_dock_tap(x,y,w,h))return true;
-  if (tool_log_button_hit(x,y)) { keyboard_hide(); return true; }
-  if (inside(x, y, SIDE + 26 + 136, 12, 96, 32)) {
+  struct DockWorkspace area = shell_dock_workspace(w,h);
+  int base_x = x-area.x, base_y = y-area.y;
+  if (tool_log_button_hit(base_x,base_y)) { keyboard_hide(); return true; }
+  if (inside(base_x,base_y,SIDE + 26 + 136,12,96,32)) {
     window_open(WIN_APPS);
     app_catalog();
     return true;
   }
-  if (inside(x, y, SIDE + 26 + 239, 12, 100, 32)) {
+  if (inside(base_x,base_y,SIDE + 26 + 239,12,100,32)) {
     window_open(WIN_CONSOLE);
     return true;
   }
@@ -2230,6 +2237,10 @@ bool linux_surface_key(unsigned key, bool down) {
   }
   if (target == WIN_TIME && !ctrl && !command && !alt &&
       clock_timer_key(key,down,shift,window_get(target)->h-40)) {
+    if (down && key == KEY_ESCAPE) panel_activation_key = key;
+    return true;
+  }
+  if (target == WIN_DOCK && !ctrl && !command && !alt && shell_dock_settings_key(key,down,shift)) {
     if (down && key == KEY_ESCAPE) panel_activation_key = key;
     return true;
   }
