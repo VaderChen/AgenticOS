@@ -18,7 +18,7 @@
 #include <unistd.h>
 
 enum { BUS, IDENTIFIER, NAME, REVISION, FIRMWARE, DRIVER, DRIVER_VERSION, FIELDS };
-enum { TOP = 78, ROW = 46, FOOT = 46, NAV_WIDTH = 86, READ_CHUNK = 8192 };
+enum { TOP = 78, ROW = 46, FOOT = 46, NAV_WIDTH = 38, READ_CHUNK = 8192 };
 struct Device { char *field[FIELDS]; bool seen; };
 struct BusGroup {
   size_t first, count;
@@ -563,7 +563,8 @@ void hardware_draw(int w, int h) {
   }
   control_face(report.x,report.y,report.w,report.h,false);
   row_label(report.x,report.y,report.w,report.h,tr(T_hardware_export_all),child > 0 ? DIM : INK,1,true);
-  button(refresh_x, 10, NAV_WIDTH, tr(T_hardware_refresh), false);
+  control_icon_action((struct ControlRect){refresh_x,10,NAV_WIDTH,32},IC_RELOAD,T_hardware_refresh,false);
+  if (detail) control_hint((struct ControlRect){left-4,4,36,42},T_back);
   if (child > 0 && !exporting) linux_activity(report.x - 29,16,ACCENT);
   if (!shown.count) {
     label(left, TOP + 12, state ? state : tr(T_hardware_empty), DIM, 1, right);

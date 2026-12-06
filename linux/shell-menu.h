@@ -25,6 +25,7 @@ bool shell_dock_full(void);
 bool shell_dock_pinned(const char *id);
 void shell_dock_pin_request(const char *id);
 void shell_draw_dock(int width,int height);
+bool shell_dock_contains(int x,int y,int w,int h);
 bool shell_dock_tap(int x,int y,int width,int height);
 struct DockWorkspace { int x, y, w, h; };
 struct DockWorkspace shell_dock_workspace(int width,int height);

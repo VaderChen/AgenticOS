@@ -6,6 +6,7 @@
 #include "files-view.h"
 #include "icons.h"
 #include "input-text.h"
+#include "keyboard.h"
 #include "monitor-view.h"
 #include "../kernel/richtext.h"
 #include "strings.h"
@@ -1989,9 +1990,12 @@ static void draw_terminal_tabs(int w) {
   struct TabStrip strip = terminal_tabs_layout(w);
   rect(0,0,w,TERMINAL_TAB_STRIP,NAV);
   rect(0,TERMINAL_TAB_STRIP-1,w,1,LINE);
-  if (strip.first) tab_icon(strip.back,IC_BACK);
-  if (strip.first+strip.shown < tab_count) tab_icon(strip.forward,IC_FORWARD);
-  if (tab_count < TERMINAL_TABS) tab_icon(strip.add,IC_ADD);
+  if (strip.first) { tab_icon(strip.back,IC_BACK); control_hint(strip.back,T_hint_previous_tab); }
+  if (strip.first+strip.shown < tab_count) {
+    tab_icon(strip.forward,IC_FORWARD);
+    control_hint(strip.forward,T_hint_next_tab);
+  }
+  if (tab_count < TERMINAL_TABS) { tab_icon(strip.add,IC_ADD); control_hint(strip.add,T_files_new_tab); }
   for (int i = 0; i < strip.shown; ++i) {
     int index = strip.first+i;
     const struct TerminalTab *tab = &tabs[index];
@@ -2006,16 +2010,23 @@ static void draw_terminal_tabs(int w) {
     char title[96];
     snprintf(title,sizeof title,"%s %u",tr(T_terminal),tab->serial);
     row_label(left,r.y,end-left,r.h,title,primary->ended && (!paired || paired->ended) ? DIM : INK,1,false);
-    if (tab_count > 1) linux_icon(IC_CLOSE,r.x+r.w-24,r.y+7,16,DIM,0);
+    if (tab_count > 1) {
+      linux_icon(IC_CLOSE,r.x+r.w-24,r.y+7,16,DIM,0);
+      control_hint((struct ControlRect){r.x+r.w-28,r.y,28,r.h},T_hint_close_tab);
+    }
   }
   struct PaneTools tools = pane_tools(w);
   if (tools.columns.w) {
     tab_icon(tools.columns,IC_SPLIT_COLUMNS);
     tab_icon(tools.rows,IC_SPLIT_ROWS);
+    control_hint(tools.columns,T_hint_split_columns);
+    control_hint(tools.rows,T_hint_split_rows);
   }
   if (tools.focus.w) {
     tab_icon(tools.focus,IC_PANE_FOCUS);
     tab_icon(tools.close,IC_CLOSE);
+    control_hint(tools.focus,T_hint_focus_pane);
+    control_hint(tools.close,T_hint_close_pane);
   }
 }
 static void resize_screen(struct TerminalScreen *s, int cols, int rows, int old_rows, bool alt) {
@@ -2205,6 +2216,10 @@ static void draw_find_bar(const struct TerminalFind *find, int w, int h) {
   draw_find_icon(bar.older,IC_UP,find->count > 0);
   draw_find_icon(bar.newer,IC_DOWN,find->count > 0);
   draw_find_icon(bar.close,IC_CLOSE,true);
+  control_hint(bar.mode,T_hint_case_sensitive);
+  control_hint(bar.older,T_hint_previous_match);
+  control_hint(bar.newer,T_hint_next_match);
+  control_hint(bar.close,T_hint_close_search);
 }
 
 static void draw_mark_ticks(const struct Terminal *tty,struct ControlRect track) {
@@ -2301,11 +2316,14 @@ void terminal_draw(bool vault, int w, int h) {
       snprintf(percent,sizeof percent,"%d%%",(terminal_font(tty)->pixels*100+RICH_BODY/2)/RICH_BODY);
       control_row(zoom.x,zoom.y,zoom.w,zoom.h,false);
       row_label(zoom.x,zoom.y,zoom.w,zoom.h,percent,INK,1,true);
+      control_hint(zoom,T_terminal_font_size);
     }
     if (terminal_can_use_directory()) {
       struct ControlRect folder = directory_button(w,h,false), duplicate = directory_button(w,h,true);
       linux_icon(IC_FOLDER,folder.x+5,folder.y+5,22,PAPER,0);
       linux_icon(IC_COPY,duplicate.x+5,duplicate.y+5,22,terminal_can_open_tab() ? PAPER : DIM,0);
+      control_hint(folder,T_terminal_show_directory);
+      control_hint(duplicate,T_terminal_duplicate_directory);
     }
     struct ControlRect save = export_button(w,h);
     if (tty->export_notice == T_terminal_exporting)
@@ -2314,9 +2332,18 @@ void terminal_draw(bool vault, int w, int h) {
       linux_icon(IC_INSTALL,save.x+5,save.y+5,22,terminal_can_export(false) ? PAPER : DIM,0);
     struct ControlRect button = find_button(w,h);
     linux_icon(IC_SEARCH,button.x+5,button.y+5,22,PAPER,0);
+    control_hint(save,T_terminal_export);
+    control_hint(button,T_terminal_find);
   }
   linux_icon(IC_KEYBOARD, w - 187, h - 33, 25, PAPER, 0);
-  label(w - 135, h - 28, "Ctrl+C", PAPER, 1, w - 68);
+  bool selection = terminal_has_selection();
+  linux_icon(selection ? IC_COPY : IC_CLOSE,w-124,h-31,22,PAPER,0);
   linux_icon(IC_UP, w - 69, h - 32, 22, PAPER, 0);
   linux_icon(IC_DOWN, w - 36, h - 32, 22, PAPER, 0);
+  control_hint((struct ControlRect){w-202,h-TERMINAL_FOOT,58,TERMINAL_FOOT},
+               keyboard_visible() ? T_hint_hide_keyboard : T_show_keyboard);
+  control_hint((struct ControlRect){w-144,h-TERMINAL_FOOT,66,TERMINAL_FOOT},
+               selection ? T_clipboard_copy : T_hint_cancel_command);
+  control_hint((struct ControlRect){w-78,h-TERMINAL_FOOT,35,TERMINAL_FOOT},T_hint_scroll_up);
+  control_hint((struct ControlRect){w-43,h-TERMINAL_FOOT,43,TERMINAL_FOOT},T_hint_scroll_down);
 }

@@ -501,6 +501,7 @@ static void draw_queue(int w,int h) {
     const char *name = strrchr(queue.paths[entry],'/')+1;
     row_label(row.x+34,row.y,row.w-72,row.h,name,INK,1,false);
     linux_icon(IC_CLOSE,row.x+row.w-29,row.y+8,18,DIM,0);
+    control_hint((struct ControlRect){row.x+row.w-34,row.y,34,row.h},T_hint_remove_item);
   }
   scroll_bar_draw(queue_bar(w,h),&queue.scroll);
 }
@@ -567,7 +568,10 @@ static struct ControlRect fullscreen_visual_toolbar(struct ControlRect panel) {
   const int width = panel.w < limit ? panel.w : limit;
   return (struct ControlRect){panel.x+(panel.w-width)/2,panel.y-VISUAL_FULL_TOOLBAR,width,VISUAL_FULL_TOOLBAR-6};
 }
-static struct ControlRect fullscreen_button(int h) { return (struct ControlRect){346,h-36,36,36}; }
+enum PlaybackControl { PLAYBACK_TOGGLE, PLAYBACK_PREVIOUS, PLAYBACK_NEXT, PLAYBACK_FULLSCREEN };
+static struct ControlRect playback_button(enum PlaybackControl action,int h) {
+  return (struct ControlRect){12+46*action,h-36,38,36};
+}
 static bool show_visual(void) {
   return (player.status & MEDIA_AUDIO_ONLY) && (player.have_signal || !player.front);
 }
@@ -633,6 +637,8 @@ static void draw_fullscreen(int w,int h) {
   control_action(panel.x+18,panel.y+53,100,paused ? IC_PLAY : IC_PAUSE,tr(paused ? T_media_play : T_plan_pause),false);
   if (has_previous()) linux_icon(IC_BACK,panel.x+132,panel.y+60,21,0xe7eef9,0);
   if (has_next()) linux_icon(IC_FORWARD,panel.x+169,panel.y+60,21,0xe7eef9,0);
+  if (has_previous()) control_hint((struct ControlRect){panel.x+123,panel.y+53,36,36},T_media_previous);
+  if (has_next()) control_hint((struct ControlRect){panel.x+160,panel.y+53,36,36},T_media_next);
   label(panel.x+205,panel.y+62,time,0xe7eef9,1,exit.x-12);
   control_action(exit.x,exit.y,exit.w,IC_EXIT_FULLSCREEN,tr(T_media_fullscreen_exit),false);
   if (player.message) {
@@ -865,14 +871,11 @@ void media_view_draw(int w,int h) {
   snprintf(time,sizeof time,"%s / %s",position,player.duration ? duration : "–");
   label(14,h-60,time,DIM,1,w-12);
   bool paused = (player.status & (MEDIA_PAUSED|MEDIA_ENDED)) || !(player.status & MEDIA_READY);
-  control_action(12,h-36,100,paused ? IC_PLAY : IC_PAUSE,tr(paused ? T_media_play : T_plan_pause),false);
-  if (has_previous()) control_action(120,h-36,106,IC_BACK,tr(T_media_previous),false);
-  if (has_next()) control_action(234,h-36,106,IC_FORWARD,tr(T_media_next),false);
-  if (can_fullscreen()) {
-    struct ControlRect full = fullscreen_button(h);
-    control_face(full.x,full.y,full.w,full.h,false);
-    linux_icon(IC_FULLSCREEN,full.x+8,full.y+8,20,INK,0);
-  }
+  control_icon_action(playback_button(PLAYBACK_TOGGLE,h),paused ? IC_PLAY : IC_PAUSE,
+                      paused ? T_media_play : T_plan_pause,false);
+  if (has_previous()) control_icon_action(playback_button(PLAYBACK_PREVIOUS,h),IC_BACK,T_media_previous,false);
+  if (has_next()) control_icon_action(playback_button(PLAYBACK_NEXT,h),IC_FORWARD,T_media_next,false);
+  if (can_fullscreen()) control_icon_action(playback_button(PLAYBACK_FULLSCREEN,h),IC_FULLSCREEN,T_hint_fullscreen,false);
   int volume = w-96;
   linux_icon(IC_VOLUME,volume-23,h-29,16,DIM,0);
   rounded(volume,h-22,76,5,2,LINE);
@@ -884,7 +887,10 @@ void media_view_tap(int x,int y,int w,int h) {
     if (hit(x,y,install_button(w,h))) start_installation();
     return;
   }
-  if (can_fullscreen() && hit(x,y,fullscreen_button(h))) { media_view_toggle_fullscreen(); return; }
+  if (can_fullscreen() && hit(x,y,playback_button(PLAYBACK_FULLSCREEN,h))) {
+    media_view_toggle_fullscreen();
+    return;
+  }
   if (hit(x,y,queue_toggle(w))) { toggle_queue(); return; }
   if (queue.open && y >= 52 && y < h-104) {
     if (hit(x,y,queue_add())) pick_files(true);
@@ -913,11 +919,11 @@ void media_view_tap(int x,int y,int w,int h) {
     media_view_submit();
   } else if (y >= h-80 && y < h-61 && x >= 14 && x < w-14 && (player.status & MEDIA_SEEKABLE)) {
     command(MEDIA_SEEK,(unsigned)((uint64_t)(x-14)*player.duration/(w-28)));
-  } else if (y >= h-36 && x >= 12 && x < 112) {
+  } else if (hit(x,y,playback_button(PLAYBACK_TOGGLE,h))) {
     command(MEDIA_TOGGLE,0);
-  } else if (y >= h-36 && x >= 120 && x < 226) {
+  } else if (has_previous() && hit(x,y,playback_button(PLAYBACK_PREVIOUS,h))) {
     previous_item();
-  } else if (y >= h-36 && x >= 234 && x < 340) {
+  } else if (has_next() && hit(x,y,playback_button(PLAYBACK_NEXT,h))) {
     next_item();
   } else if (y >= h-36 && x >= w-96 && x < w-20) {
     player.volume = (unsigned)(x-(w-96))*100/75;

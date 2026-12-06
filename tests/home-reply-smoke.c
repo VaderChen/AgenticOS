@@ -34,6 +34,83 @@ static void snapshot(const char *path) {
         }
     assert(fclose(out)==0);
 }
+static struct ControlRect find_hint(enum WinId owner,unsigned title) {
+    for (size_t i=0; i<control_hint_count; ++i)
+        if (control_hints[i].owner==owner && control_hints[i].title==title)
+            return control_hints[i].target;
+    assert(!"缺少快捷操作提示");
+    return (struct ControlRect){0};
+}
+static void hover_at(struct ControlRect target,bool down,bool mouse) {
+    linux_pointer(target.x+target.w/2,target.y+target.h/2+LINUX_STATUS_HEIGHT,down,mouse);
+}
+static void skip_tool_content(enum WinId id,int w,int h) {
+    (void)id;
+    (void)w;
+    (void)h;
+}
+static void check_window_chrome_hints(void) {
+    for (enum WinId id=0; id<WIN_COUNT; ++id) {
+        window_open(id);
+        control_hint_count=0;
+        collecting_hints=true;
+        windows_draw(skip_tool_content);
+        collecting_hints=false;
+        struct ControlRect close=find_hint(id,T_window_close);
+        hover_at(close,false,true);
+        assert(hovered_control().title==T_window_close);
+        find_hint(id,T_window_maximize);
+        find_hint(id,T_window_minimize);
+        if (window_can_pin(id)) find_hint(id,T_window_pin);
+        window_close(id);
+        assert(!window_get(id)->open);
+    }
+    printf("已驗證 %u 種原生視窗的標題列提示\n",(unsigned)WIN_COUNT);
+}
+static void check_toolbar_hints(void) {
+    const unsigned titles[] = {T_conversation,T_apps,T_console,T_tool_log_title};
+    const enum WinId tools[] = {WIN_NONE,WIN_APPS,WIN_CONSOLE,WIN_TOOL_LOG};
+    draw();
+    for (unsigned i=0; i<sizeof titles/sizeof *titles; ++i) {
+        struct ControlRect target=find_hint(WIN_NONE,titles[i]);
+        assert(target.w==40 && target.h==38);
+        hover_at(target,false,true);
+        draw();
+        assert(visible_hint.title==titles[i] && visible_hint.owner==WIN_NONE);
+        hover_at(target,true,true);
+        draw();
+        assert(!visible_hint.title && window_focus()==tools[i]);
+        hover_at(target,false,true);
+        if (tools[i]!=WIN_NONE) window_close(tools[i]);
+        draw();
+    }
+    struct ControlRect history=find_hint(WIN_NONE,T_tool_log_title);
+    hover_at(history,false,true);
+    const char *preview=getenv("AOS_TOOLBAR_SCREENSHOT");
+    if (preview) snapshot(preview);
+    hover_at(history,false,false);
+    draw();
+    assert(!visible_hint.title);
+
+    window_open(WIN_TEXT_EDITOR);
+    draw();
+    struct ControlRect edit=find_hint(WIN_TEXT_EDITOR,T_open);
+    hover_at(edit,false,true);
+    draw();
+    assert(visible_hint.owner==WIN_TEXT_EDITOR && visible_hint.title==T_open);
+    window_open(WIN_FILES);
+    assert(window_place(WIN_FILES,WINDOW_MAXIMIZED));
+    draw();
+    assert(visible_hint.owner!=WIN_TEXT_EDITOR);
+    struct ControlRect close=find_hint(WIN_FILES,T_window_close);
+    hover_at(close,false,true);
+    draw();
+    assert(visible_hint.owner==WIN_FILES && visible_hint.title==T_window_close);
+    window_close(WIN_FILES);
+    window_close(WIN_TEXT_EDITOR);
+    draw();
+    assert(visible_hint.title!=T_window_close);
+}
 int main(int argc,char **argv) {
     assert(argc==4);
     assert(linux_font_load(argv[1])>=2);
@@ -145,8 +222,11 @@ int main(int argc,char **argv) {
     outgoing_kind=0;
     on_key(KEY_ESCAPE,true);
     assert(outgoing_kind==0 && status_id==T_reply_stopped && !busy && !strcmp(draft,"應保留的草稿"));
+    check_toolbar_hints();
+    check_window_chrome_hints();
     puts("流光字幕預設、三種外觀切換、保留回答及停止朗讀與重播訊號通過");
     puts("繁中回覆超過 16 KiB，可觸控和滾輪捲動、翻頁到底、保留結尾與到期清除");
     puts("簡易模式與桌面模式可送出當前回覆的停止訊號，桌面保留草稿");
+    puts("快捷圖示、視窗標題提示、滑鼠離開與視窗遮擋通過");
     return 0;
 }

@@ -10,8 +10,7 @@ enum { TOOL_LOG_FRAME = 0x19 };
 #define TOOL_LOG_LATEST_QUESTION UINT32_C(0x10000000)
 const char *desktop_thread_id(void);
 const char *desktop_running_tools(void);
-void tool_log_button(void);
-bool tool_log_button_hit(int x, int y);
+void tool_log_open(void);
 void tool_log_open_message(size_t index);
 char *tool_log_editor(void);
 bool tool_log_find(void);

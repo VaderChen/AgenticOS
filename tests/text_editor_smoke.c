@@ -1,6 +1,7 @@
 /* 以一般 Linux 帳號經原生桌面編輯檔案，並核對衝突與磁碟格式。 */
 #undef NDEBUG
 #include "../linux/text-editor.c"
+#include "../linux/shell-menu.c"
 #include "../linux/font.h"
 #include <assert.h>
 #include <sys/stat.h>
@@ -99,7 +100,11 @@ static void verify_open_picker(const char *directory,const char *expected) {
 
 static void launch_from_menu(void) {
   press(KEY_F10);
-  for (int i = 0; i < 7; ++i) press(KEY_DOWN);
+  for (int i=0; i<LENGTH(system_items); ++i) {
+    if (menu.selection >= 0 && system_items[menu.selection].id == WIN_TEXT_EDITOR) break;
+    press(KEY_DOWN);
+  }
+  assert(menu.selection >= 0 && system_items[menu.selection].id == WIN_TEXT_EDITOR);
   press(KEY_ENTER);
   assert(window_focus() == WIN_TEXT_EDITOR);
 }
@@ -198,7 +203,8 @@ static void verify_independent_editor(const char *path,const char *directory) {
     right = box.x+box.w;
     for (unsigned language = 0; language < UI_LANGUAGE_COUNT; ++language) {
       desktop_set_language(language);
-      assert(text_width(tr(labels[action]))+8 <= box.w);
+      if (action == TOOL_NEW || action == TOOL_OPEN) assert(box.w==38);
+      else assert(text_width(tr(labels[action]))+8 <= box.w);
       draw(NULL);
     }
   }

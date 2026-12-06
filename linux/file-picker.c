@@ -500,6 +500,9 @@ static void activate(bool navigate) {
 
 static struct ControlRect cancel_box(int w,int h) { return (struct ControlRect){w-263,h-45,116,36}; }
 static struct ControlRect choose_box(int w,int h) { return (struct ControlRect){w-139,h-45,125,36}; }
+static struct ControlRect browse_button(bool parent) {
+  return (struct ControlRect){parent ? 60 : 14,9,38,36};
+}
 void file_picker_tap(int x,int y,int w,int h) {
   if (control_contains(cancel_box(w,h),x,y)) { window_close(WIN_FILE_PICKER); return; }
   if (busy() || file_picker_focus_input(x,y,w)) return;
@@ -515,8 +518,9 @@ void file_picker_tap(int x,int y,int w,int h) {
     show_top(next,picker.cursor,rows(w,h).rows);
     return;
   }
-  if (control_contains((struct ControlRect){14,9,142,36},x,y)) change_directory(".");
-  else if (control_contains((struct ControlRect){164,9,154,36},x,y)) parent_folder();
+  if (control_contains(browse_button(false),x,y)) change_directory(".");
+  else if (*picker.directory && strcmp(picker.directory,"/") && control_contains(browse_button(true),x,y))
+    parent_folder();
   else if (control_contains((struct ControlRect){14,h-45,190,36},x,y)) {
     picker.hidden = !picker.hidden;
     change_directory(*picker.directory ? picker.directory : ".");
@@ -592,9 +596,9 @@ bool file_picker_key(unsigned key,bool down,bool location_shortcut) {
 }
 
 void file_picker_draw(int w,int h) {
-  control_action(14,9,142,IC_FOLDER,tr(T_files_home),false);
+  control_icon_action(browse_button(false),IC_FOLDER,T_files_home,false);
   if (*picker.directory && strcmp(picker.directory,"/"))
-    control_action(164,9,154,IC_UP,tr(T_picker_parent),false);
+    control_icon_action(browse_button(true),IC_UP,T_picker_parent,false);
   struct ControlRect path = address(w), cancel = cancel_box(w,h), choose = choose_box(w,h);
   bool address_focused = picker.field == ADDRESS_FIELD;
   control_field(path.x,path.y,path.w,path.h,address_focused);

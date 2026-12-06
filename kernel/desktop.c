@@ -2014,6 +2014,53 @@ static void chat_edit_frame(const char *text) {
     thread_options_frame(text);
 }
 #endif
+#ifdef AGENTICOS_LINUX
+struct ControlHint { struct ControlRect target; unsigned title; enum WinId owner; };
+static struct ControlHint control_hints[256], visible_hint;
+static size_t control_hint_count;
+static enum WinId hint_owner = WIN_NONE;
+static bool collecting_hints;
+
+void control_hint_owner(enum WinId owner) { hint_owner = owner; }
+void control_hint(struct ControlRect target,unsigned title) {
+    if (!collecting_hints || control_hint_count == sizeof control_hints / sizeof *control_hints) return;
+    int left = target.x+tx, top = target.y+ty;
+    int right = left+target.w, bottom = top+target.h;
+    int limit_x = cw > 0 ? clamp(cx+cw,0,width) : width;
+    int limit_y = ch > 0 ? clamp(cy+ch,0,height) : height;
+    struct ControlRect hit = {clamp(left,cw > 0 ? clamp(cx,0,limit_x) : 0,limit_x),
+                              clamp(top,ch > 0 ? clamp(cy,0,limit_y) : 0,limit_y),0,0};
+    hit.w = clamp(right,hit.x,limit_x)-hit.x;
+    hit.h = clamp(bottom,hit.y,limit_y)-hit.y;
+    if (hit.w > 0 && hit.h > 0)
+        control_hints[control_hint_count++] = (struct ControlHint){hit,title,hint_owner};
+}
+static struct ControlHint hovered_control(void) {
+    int x = pointer_x, y = pointer_y-(int)desktop_bar_height;
+    if (control_hint_count && pointer_visible && !held && y >= 0 && y < height &&
+        !mode_menu && !*deleting_id && !power_waiting() && !screen_guard_active() &&
+        !screenshot_pending() && !screenshot_selecting() && !linux_control_hints_blocked(x,y,width,height)) {
+        enum WinId owner = window_fullscreen_id();
+        if (owner == WIN_NONE) owner = window_at(x,y);
+        for (size_t i = control_hint_count; i > 0; --i)
+            if (control_hints[i-1].owner == owner && control_contains(control_hints[i-1].target,x,y))
+                return control_hints[i-1];
+    }
+    return (struct ControlHint){0};
+}
+static void draw_control_hint(void) {
+    visible_hint = hovered_control();
+    if (!visible_hint.title) return;
+    const char *title = tr(visible_hint.title);
+    struct ControlRect target = visible_hint.target;
+    int w = clamp(text_width(title)+22,30,width-12);
+    int x = clamp(target.x+(target.w-w)/2,6,width-w-6), y = target.y+target.h+5;
+    if (y+30 > height-4) y = target.y-35;
+    y = clamp(y,4,height-34);
+    linux_protect_retained_rect(x,y,w,30);
+    control_hint_label(x,y,w,title);
+}
+#endif
 static void draw(void) {
     uint32_t *destination = desktop_pixels;
 #ifdef AGENTICOS_LINUX
@@ -2021,6 +2068,9 @@ static void draw(void) {
     uint32_t *normal_canvas = canvas;
     if (fullscreen) destination = display->pixels;
     desktop_bar_height = fullscreen ? 0 : LINUX_STATUS_HEIGHT;
+    control_hint_count = 0;
+    collecting_hints = true;
+    control_hint_owner(WIN_NONE);
     input_caret_frame();
     memset(chat_branch.hit,0,sizeof chat_branch.hit);
     memset(chat_branch.trace_hit,0,sizeof chat_branch.trace_hit);
@@ -2105,11 +2155,7 @@ static void draw(void) {
 #endif
     int x = SIDE + 26, end = width - 24;
 #ifdef AGENTICOS_LINUX
-    int selected = linux_edit_target();
-    button(x, 12, 129, tr(T_conversation), selected == 0);
-    button(x + 136, 12, 96, tr(T_apps), selected == 1);
-    button(x + 239, 12, 100, tr(T_console), selected == 2);
-    if (advanced) tool_log_button();
+    linux_draw_desktop_toolbar();
 #else
     button(x, 12, 129, tr(T_conversation), !apps && !console);
     button(x + 136, 12, 96, tr(T_apps), apps);
@@ -2225,6 +2271,8 @@ present:
     }
 #ifdef AGENTICOS_LINUX
 finish_linux:
+    collecting_hints = false;
+    draw_control_hint();
     input_caret_finish();
     if (!screen_guard_active() && !power_waiting()) screenshot_draw_overlay(width);
     activity_finish(canvas, width);
@@ -2810,6 +2858,9 @@ void linux_pointer(int x, int y, bool down, bool show_cursor) {
         moved = true;
     pointer_visible = show_cursor;
     pointer_event(x, y, down);
+    struct ControlHint hint = hovered_control();
+    if (hint.title != visible_hint.title || hint.owner != visible_hint.owner ||
+        hint.target.x != visible_hint.target.x || hint.target.y != visible_hint.target.y) dirty = true;
     if (hover && !down && !power_waiting() && !screen_guard_active() && !*deleting_id && !mode_menu && !screenshot_selecting()) {
         if (window_fullscreen_id() == WIN_MEDIA) {
             if (windows_switcher_active()) windows_switcher_hover(pointer_x,pointer_y);
@@ -2958,6 +3009,7 @@ void on_mouse(int dx, int dy, bool pressed) {
         action(REPLY_RESUME, selection);
         return;
     }
+#ifndef AGENTICOS_LINUX
     if (mx >= x && mx < x + 339 && my >= 12 && my < 44) {
         console = mx >= x + 239;
         apps = !console && mx >= x + 136;
@@ -2966,6 +3018,7 @@ void on_mouse(int dx, int dy, bool pressed) {
             app_catalog();
         return;
     }
+#endif
     if (mx >= SIDE && console) {
         if (mx >= end - 100 && mx < end && my >= height - 49 && my < height - 17)
             submit();

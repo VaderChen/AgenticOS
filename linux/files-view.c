@@ -4709,6 +4709,7 @@ static void draw_path_bar(int w,int left,bool pinned,bool busy) {
   }
   if (bar.more.w) {
     linux_icon(IC_MORE,bar.more.x+7,bar.more.y+4,18,busy ? DIM : ACCENT,0);
+    control_hint(bar.more,T_files_path_levels);
     linux_icon(IC_FORWARD,bar.more.x+bar.more.w,bar.more.y+7,PATH_SEPARATOR,DIM,0);
   }
   for (size_t i = 0; i < bar.count; ++i) {
@@ -4723,6 +4724,7 @@ static void draw_path_bar(int w,int left,bool pinned,bool busy) {
   }
   rect(bar.editor.x,field.y+6,1,field.h-12,LINE);
   linux_icon(IC_NEW,bar.editor.x+8,bar.editor.y+6,18,busy ? DIM : ACCENT,0);
+  control_hint(bar.editor,T_files_go_to_folder);
 }
 
 static bool path_bar_tap(int x,int y,int w,int left,bool pinned) {
@@ -4762,14 +4764,17 @@ static void draw_path_levels(int w,int h) {
   }
   scroll_bar_draw(file_bar(w,h),&files->main_scroll);
 }
-static int transfer_x(int left, enum FileAction action) { return left+94*action; }
-static int transfer_width(enum FileAction action) { return action == FILE_PASTE ? 96 : 88; }
+static int transfer_x(int left, enum FileAction action) { return left+46*action; }
+static struct ControlRect transfer_button(int left,enum FileAction action) {
+  return (struct ControlRect){transfer_x(left,action),8,38,36};
+}
+static struct ControlRect refresh_button(int w) {
+  return (struct ControlRect){w-50,8,38,36};
+}
 static struct ControlRect recent_navigation(int w) {
-  int right = w-114;
-  int available = right-transfer_x(content_left(w),FILE_PASTE)-transfer_width(FILE_PASTE)-8;
-  int label_width = label_button_width(tr(T_files_recent),102);
-  int width = label_width <= available ? label_width : available >= 36 ? 36 : 0;
-  return (struct ControlRect){right-width,8,width,36};
+  int x = refresh_button(w).x-46;
+  int first = transfer_x(content_left(w),FILE_PASTE)+46;
+  return (struct ControlRect){x,8,x >= first ? 38 : 0,36};
 }
 
 static int last_row(void) {
@@ -5014,7 +5019,7 @@ static void search_tap(int x, int y, int w, int h) {
 static void saved_search_tap(int x,int y,int w,int h) {
   if (hit(x,y,12,4,34,44)) { close_saved_searches(); return; }
   if (files->child > 0) return;
-  if (hit(x,y,w-104,8,92,36)) {
+  if (control_contains(refresh_button(w),x,y)) {
     start(SAVED_SEARCH_LIST,"saved-search-list",NULL,NULL);
     return;
   }
@@ -5389,14 +5394,14 @@ void files_tap(int x, int y, int w, int h) {
     return;
   }
   for (enum FileAction action = FILE_COPY; action <= FILE_PASTE; action++) {
-    if (files_can_transfer(action) && hit(x,y,transfer_x(left,action),8,transfer_width(action),36)) {
+    if (files_can_transfer(action) && control_contains(transfer_button(left,action),x,y)) {
       files_transfer(action);
       return;
     }
   }
   if (left > 12 && hit(x,y,12,100,148,folder_rows(h).area.h)) folder_tap(x,y,h);
   else if (trash && hit(x,y,left,8,108,36)) list(*files->dir ? files->dir : ".", 0);
-  else if (hit(x,y,w-104,8,92,36)) {
+  else if (control_contains(refresh_button(w),x,y)) {
     workspace.favorites_checked = false;
     tree_changed();
     if (trash || *files->dir) page(files->start); else list(".",0);
@@ -5726,8 +5731,8 @@ static void draw_preview_button(int w, int step) {
   int x = preview_button_x(w, step), width = preview_button_width(w);
   enum Icon icon = step < 0 ? IC_BACK : IC_FORWARD;
   if (width < 80) {
-    control_face(x, 8, width, 36, false);
-    linux_icon(icon, x + (width - 20) / 2, 16, 20, INK, 0);
+    control_icon_action((struct ControlRect){x,8,width,36},icon,
+                        step < 0 ? T_files_preview_previous : T_files_preview_next,false);
   } else {
     control_action(x,8,width,icon,tr(step < 0 ? T_files_preview_previous : T_files_preview_next),false);
   }
@@ -5799,8 +5804,7 @@ static void draw_hex_page(int w,int h) {
   for (int step=-1;step<=1;step+=2) {
     if (!can_change_hex_page(step)) continue;
     struct ControlRect button = hex_change_button(w,h,step);
-    control_face(button.x,button.y,button.w,button.h,false);
-    linux_icon(step < 0 ? IC_UP : IC_DOWN,button.x+13,button.y+8,20,INK,0);
+    control_icon_action(button,step < 0 ? IC_UP : IC_DOWN,step < 0 ? T_previous : T_next,false);
   }
   if (files->notice) {
     int x = hex->stale ? 172 : hex->editing ? 18 : 252;
@@ -6486,7 +6490,7 @@ static void draw_saved_searches(int w,int h) {
   bool busy = files->child > 0;
   control_detail_title(12,w-120,tr(T_files_saved_searches),!busy);
   if (busy) linux_activity(w-42,15,ACCENT);
-  else control_action(w-104,8,92,IC_RELOAD,tr(T_hardware_refresh),false);
+  else control_icon_action(refresh_button(w),IC_RELOAD,T_hardware_refresh,false);
   struct ListView list = file_rows(w,h);
   saved->visible = list.rows;
   int last = max_top(saved->count,list.rows);
@@ -6669,14 +6673,10 @@ static void files_draw_body(int w, int h, bool folder_menu) {
     if (files_can_transfer(FILE_TRASH))
       control_action(left>12?12:146,left>12?footer:trash_y,128,IC_DELETE,tr(T_files_send_to_trash),false);
     if (trash && !busy) control_action(left,8,108,IC_BACK,tr(T_back),false);
-    if (!busy) control_action(w-104,8,92,IC_RELOAD,tr(T_hardware_refresh),false);
+    if (!busy) control_icon_action(refresh_button(w),IC_RELOAD,T_hardware_refresh,false);
     if (!trash && !busy) {
       struct ControlRect recent = recent_navigation(w);
-      if (recent.w > 36) control_action(recent.x,recent.y,recent.w,IC_TIME,tr(T_files_recent),false);
-      else if (recent.w) {
-        control_face(recent.x,recent.y,recent.w,recent.h,false);
-        linux_icon(IC_TIME,recent.x+8,recent.y+8,20,ACCENT,0);
-      }
+      if (recent.w) control_icon_action(recent,IC_TIME,T_files_recent,false);
     }
     if (can_empty_trash()) {
       struct ControlRect button = empty_trash_button(w);
@@ -6686,7 +6686,7 @@ static void files_draw_body(int w, int h, bool folder_menu) {
     const unsigned captions[] = {T_clipboard_copy, T_clipboard_cut, T_clipboard_paste};
     for (enum FileAction action = FILE_COPY; action <= FILE_PASTE; action++) {
       if (files_can_transfer(action))
-        control_action(transfer_x(left,action),8,transfer_width(action),icons[action],tr(captions[action]),false);
+        control_icon_action(transfer_button(left,action),icons[action],captions[action],false);
     }
     if (trash) {
       label(left+38,52,tr(T_files_name),DIM,1,w-194);
@@ -6694,11 +6694,13 @@ static void files_draw_body(int w, int h, bool folder_menu) {
     } else {
       bool pin = favorite_current();
       const enum Icon icons[] = {IC_BACK,IC_FORWARD,IC_UP};
+      const unsigned titles[] = {T_back,T_hint_forward,T_picker_parent};
       const bool enabled[] = {can_visit(-1),can_visit(1),!busy && files->dir[1]};
       for (enum NavigationButton button = NAV_BACK; button < NAV_BUTTONS; ++button) {
         struct ControlRect r = navigation_button(left,button);
         if (enabled[button]) control_row(r.x,r.y,r.w,r.h,false);
         linux_icon(icons[button],r.x+8,r.y+6,18,enabled[button] ? ACCENT : DIM,0);
+        control_hint(r,titles[button]);
       }
       draw_path_bar(w,left,pin,busy);
       if (pin) {
@@ -6706,11 +6708,13 @@ static void files_draw_body(int w, int h, bool folder_menu) {
         bool saved = favorite_index(files->dir) >= 0;
         control_row(r.x,r.y,r.w,r.h,saved);
         linux_icon(IC_BOOKMARK,r.x+8,r.y+6,18,saved ? ACCENT : DIM,0);
+        control_hint(r,saved ? T_files_favorites_remove : T_files_favorites_add);
       }
       if (workspace.listing_api >= LISTING_VISIBILITY) {
         struct ControlRect r = hidden_button(w,pin);
         control_row(r.x,r.y,r.w,r.h,files->show_hidden);
         linux_icon(IC_VISIBILITY,r.x+8,r.y+6,18,busy ? DIM : ACCENT,files->show_hidden);
+        control_hint(r,T_picker_hidden);
       }
       if (workspace.listing_api >= LISTING_SORTED) draw_sort_headers(w);
     }
@@ -7090,8 +7094,11 @@ static void draw_tabs(int w) {
   struct TabStrip strip = tabs_layout(w);
   int left = content_left(w);
   rect(left,FILES_TAB_STRIP-1,w-left-10,1,LINE);
-  if (strip.first) tab_icon(strip.back,IC_BACK);
-  if (strip.first+strip.shown < tab_count) tab_icon(strip.forward,IC_FORWARD);
+  if (strip.first) { tab_icon(strip.back,IC_BACK); control_hint(strip.back,T_hint_previous_tab); }
+  if (strip.first+strip.shown < tab_count) {
+    tab_icon(strip.forward,IC_FORWARD);
+    control_hint(strip.forward,T_hint_next_tab);
+  }
   for (int i = 0; i < strip.shown; i++) {
     int index = strip.first+i;
     struct ControlRect r = tab_rect(strip,i);
@@ -7103,9 +7110,12 @@ static void draw_tabs(int w) {
     } else {
       row_label(r.x+8,r.y,end-r.x-8,r.h,tab_label(tabs[index]),INK,1,false);
     }
-    if (tab_count>1) linux_icon(IC_CLOSE,r.x+r.w-24,r.y+7,16,DIM,0);
+    if (tab_count>1) {
+      linux_icon(IC_CLOSE,r.x+r.w-24,r.y+7,16,DIM,0);
+      control_hint((struct ControlRect){r.x+r.w-28,r.y,28,r.h},T_hint_close_tab);
+    }
   }
-  if (tab_count < FILE_TABS) tab_icon(strip.add,IC_ADD);
+  if (tab_count < FILE_TABS) { tab_icon(strip.add,IC_ADD); control_hint(strip.add,T_files_new_tab); }
 }
 
 void files_draw(int w, int h, bool folder_menu) {

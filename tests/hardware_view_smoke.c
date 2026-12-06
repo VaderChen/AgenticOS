@@ -82,6 +82,10 @@ void rect(int x,int y,int w,int h,uint32_t c) { assert(w>0 && h>0); (void)x;(voi
 void linux_icon(enum Icon icon,int x,int y,int size,uint32_t color,int value) {
   (void)icon;(void)x;(void)y;(void)size;(void)color;(void)value;
 }
+void control_hint(struct ControlRect target,unsigned title) {
+  assert(target.w > 0 && target.h > 0);
+  if (title == T_hardware_refresh) assert(target.x+target.w == width-12);
+}
 int text_width(const char *s) { return (int)strlen(s)*8; }
 void rounded(int x,int y,int w,int h,int r,unsigned c) { (void)x;(void)y;(void)w;(void)h;(void)r;(void)c; }
 void desktop_invalidate(void) {}

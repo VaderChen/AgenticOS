@@ -53,7 +53,7 @@ int main(int argc,char **argv) {
   ready(argv[1],false);
 
   struct Window normal = *window_get(WIN_MEDIA);
-  struct ControlRect button = fullscreen_button(normal.h-40);
+  struct ControlRect button = playback_button(PLAYBACK_FULLSCREEN,normal.h-40);
   click(normal.x+2+button.x+10,normal.y+36+LINUX_STATUS_HEIGHT+button.y+10,false);
   assert(window_fullscreen_id() == WIN_MEDIA);
   occlusion_draw_scene();

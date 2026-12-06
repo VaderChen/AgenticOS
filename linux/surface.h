@@ -2,6 +2,8 @@
 #include "../kernel/ui.h"
 void linux_surface_draw(int width, int height);
 bool linux_surface_tap(int x, int y, int width, int height);
+void linux_draw_desktop_toolbar(void);
+bool linux_control_hints_blocked(int x,int y,int w,int h);
 void linux_fullscreen_draw(int width,int height);
 void linux_fullscreen_tap(int x,int y,int width,int height);
 bool linux_surface_key(unsigned key, bool down);

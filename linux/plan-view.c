@@ -1045,6 +1045,8 @@ void plan_evidence_tick(uint64_t now) {
 static void pager(int w, int h) {
   linux_icon(IC_UP, w - 96, h - 38, 24, ACCENT, 0);
   linux_icon(IC_DOWN, w - 48, h - 38, 24, ACCENT, 0);
+  control_hint((struct ControlRect){w-106,h-46,44,40},T_previous);
+  control_hint((struct ControlRect){w-59,h-46,44,40},T_next);
 }
 void plan_view_draw(int w, int h) {
   if (view == QUESTION) { question_view_draw(w,h); return; }
@@ -1086,6 +1088,7 @@ void plan_view_draw(int w, int h) {
     return;
   }
   linux_icon(IC_BACK, 13, 13, 24, ACCENT, 0);
+  control_hint((struct ControlRect){8,7,38,36},T_back);
   if (view == COMPARE) { draw_comparison(w,h); return; }
   if (view == READINGS || view == READING) {
     draw_evidence(w,h);

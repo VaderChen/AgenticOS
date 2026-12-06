@@ -128,6 +128,7 @@ void clipboard_view_draw(int w,int h) {
     list_view_row_draw(r,index == view.selected,index%2 != 0);
     linux_icon(IC_COPY,r.x+9,r.y+13,18,ACCENT,0);
     linux_icon(IC_DELETE,r.x+r.w-29,r.y+13,18,DIM,0);
+    control_hint((struct ControlRect){r.x+r.w-38,r.y,38,r.h},T_hint_remove_item);
     char text[384];
     preview(text,clipboard_history_text(view.matches[index].index),view.matches[index].offset);
     int x = r.x+36, width = r.w-79;

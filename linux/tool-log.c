@@ -12,7 +12,6 @@
 
 enum { ROWS = 48, ROW_HEIGHT = 34, LIST_TOP = 72, FILTER_HEIGHT = 77, FILTER_MS = 160, WAIT_MS = 30000,
        RESULT_TOP = 86, RESULT_FOOT = 54, RESULT_BYTES = 4096*3 };
-enum { LOG_BUTTON_X = SIDE + 372, LOG_BUTTON_Y = 12, LOG_BUTTON_W = 156, LOG_BUTTON_H = 32 };
 
 static const struct {
   char code;
@@ -101,12 +100,7 @@ static void request(size_t first) {
   send_frame(TOOL_LOG_FRAME,message);
 }
 
-void tool_log_button(void) {
-  button(LOG_BUTTON_X,LOG_BUTTON_Y,LOG_BUTTON_W,tr(T_tool_log_title),window_focus()==WIN_TOOL_LOG);
-}
-bool tool_log_button_hit(int x, int y) {
-  struct ControlRect bounds = {LOG_BUTTON_X,LOG_BUTTON_Y,LOG_BUTTON_W,LOG_BUTTON_H};
-  if (!control_contains(bounds,x,y)) return false;
+void tool_log_open(void) {
   bool already_open = window_get(WIN_TOOL_LOG)->open;
   window_open(WIN_TOOL_LOG);
   if (filter.message) {
@@ -114,7 +108,6 @@ bool tool_log_button_hit(int x, int y) {
     already_open = false;
   }
   if (!already_open) tool_log_sync();
-  return true;
 }
 void tool_log_open_message(size_t index) {
   const char *thread = desktop_thread_id();
@@ -504,6 +497,7 @@ static void draw_filters(int w) {
   if (*filter.draft) {
     struct ControlRect clear = query_clear(w);
     linux_icon(IC_CLOSE,clear.x+8,clear.y+7,16,DIM,0);
+    control_hint(clear,T_hint_clear_search);
     right = clear.x-2;
   }
   input_draw_line(field.x+35,field.y+8,right,filter.draft,tr(T_tool_log_filter_name),focused);

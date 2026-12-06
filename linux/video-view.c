@@ -387,8 +387,7 @@ static void draw_field(enum Field field,int w) {
     struct ControlRect browse = browse_box(field,w), clear = clear_box(field,w);
     control_action(browse.x,browse.y,browse.w,IC_FOLDER,tr(T_picker_browse),false);
     if (*fields[field]) {
-      control_face(clear.x,clear.y,clear.w,clear.h,false);
-      linux_icon(IC_CLOSE,clear.x+5,clear.y+6,20,DIM,0);
+      control_icon_action(clear,IC_CLOSE,T_hint_reset_field,false);
     }
   }
 }

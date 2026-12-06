@@ -319,8 +319,14 @@ void vault_view_draw(int w, int h) {
       action(16 + 3 * ACTION_STEP, bottom, IC_DELETE, T_delete_action, false);
       if (strcmp(rows[active_row].kind, "ip")) action(16 + 4 * ACTION_STEP, bottom, IC_LOCK, T_vault_authorize, false);
     }
-    if (prev_page) linux_icon(IC_UP, w - 81, bottom + 6, 24, ACCENT, 0);
-    if (next_page) linux_icon(IC_DOWN, w - 45, bottom + 6, 24, ACCENT, 0);
+    if (prev_page) {
+      linux_icon(IC_UP,w-81,bottom+6,24,ACCENT,0);
+      control_hint((struct ControlRect){w-88,bottom,36,36},T_previous);
+    }
+    if (next_page) {
+      linux_icon(IC_DOWN,w-45,bottom+6,24,ACCENT,0);
+      control_hint((struct ControlRect){w-52,bottom,36,36},T_next);
+    }
     if (*pending) action(w - 134, 8, IC_CHECK, T_vault_review_request, true);
   } else if (mode == INPUT || mode == CHOICE || mode == CONFIRM || mode == DETAIL) {
     label(16, 18, tr(fields[field].label), INK, 1, w - 16);

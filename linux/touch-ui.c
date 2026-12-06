@@ -1698,6 +1698,52 @@ int linux_edit_target(void) {
   enum WinId id = window_focus();
   return id == WIN_APPS ? 1 : id == WIN_CONSOLE ? 2 : 0;
 }
+static const struct {
+  enum WinId window;
+  enum Icon icon;
+  unsigned title;
+} desktop_tools[] = {
+  {WIN_NONE, IC_CHAT, T_conversation},
+  {WIN_APPS, IC_APPS, T_apps},
+  {WIN_CONSOLE, IC_CONSOLE, T_console},
+  {WIN_TOOL_LOG, IC_TOOL_LOG, T_tool_log_title},
+};
+enum { DESKTOP_TOOL_COUNT = sizeof desktop_tools / sizeof *desktop_tools };
+static struct ControlRect desktop_tool_box(int index) {
+  return (struct ControlRect){SIDE+26+index*47,10,40,38};
+}
+void linux_draw_desktop_toolbar(void) {
+  enum WinId selected = window_focus();
+  if (selected != WIN_APPS && selected != WIN_CONSOLE && selected != WIN_TOOL_LOG) selected = WIN_NONE;
+  for (int i = 0; i < DESKTOP_TOOL_COUNT; ++i)
+    control_icon_action(desktop_tool_box(i),desktop_tools[i].icon,desktop_tools[i].title,
+                        desktop_tools[i].window == selected);
+}
+static bool desktop_toolbar_tap(int x,int y) {
+  for (int i = 0; i < DESKTOP_TOOL_COUNT; ++i) {
+    if (!control_contains(desktop_tool_box(i),x,y)) continue;
+    enum WinId selected = desktop_tools[i].window;
+    if (selected == WIN_NONE) {
+      enum WinId focus = window_focus();
+      if (focus == WIN_APPS || focus == WIN_CONSOLE || focus == WIN_TOOL_LOG)
+        windows_title_action(focus,WINDOW_ACTION_MINIMIZE);
+    } else if (selected == WIN_TOOL_LOG) tool_log_open();
+    else {
+      window_open(selected);
+      if (selected == WIN_APPS) app_catalog();
+    }
+    keyboard_hide();
+    return true;
+  }
+  return false;
+}
+bool linux_control_hints_blocked(int x,int y,int w,int h) {
+  return shell_menu_active() || context_active() || windows_switcher_active() ||
+         windows_adjusting() || windows_splitting() ||
+         notification_banner_contains(x,y,w) ||
+         (keyboard_shown && y >= h-KEYBOARD_HEIGHT-KEYBOARD_BAR_HEIGHT) ||
+         (!desktop_simple() && shell_dock_contains(x,y,w,h));
+}
 bool linux_window_motion(int x, int y, bool down, int w, int h) {
   (void)w;
   if (windows_splitting()) return windows_move(x,y,down);
@@ -2115,7 +2161,11 @@ void linux_surface_draw(int w, int h) {
 }
 void linux_fullscreen_draw(int w,int h) {
   enum WinId id = window_fullscreen_id();
-  if (id != WIN_NONE) window_content(id,w,h);
+  if (id != WIN_NONE) {
+    control_hint_owner(id);
+    window_content(id,w,h);
+    control_hint_owner(WIN_NONE);
+  }
   if (windows_switcher_active()) windows_switcher_draw();
 }
 void linux_fullscreen_tap(int x,int y,int w,int h) {
@@ -2175,16 +2225,7 @@ bool linux_surface_tap(int x, int y, int w, int h) {
   if (desktop_simple() || desktop_mode_menu()) return false;
   struct DockWorkspace area = shell_dock_workspace(w,h);
   int base_x = x-area.x, base_y = y-area.y;
-  if (tool_log_button_hit(base_x,base_y)) { keyboard_hide(); return true; }
-  if (inside(base_x,base_y,SIDE + 26 + 136,12,96,32)) {
-    window_open(WIN_APPS);
-    app_catalog();
-    return true;
-  }
-  if (inside(base_x,base_y,SIDE + 26 + 239,12,100,32)) {
-    window_open(WIN_CONSOLE);
-    return true;
-  }
+  if (desktop_toolbar_tap(base_x,base_y)) return true;
   return desktop_edit_hit(x, y);
 }
 bool linux_surface_key(unsigned key, bool down) {

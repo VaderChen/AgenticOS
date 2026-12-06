@@ -925,7 +925,12 @@ static void draw_frame(enum WinId id, const struct Window *p, unsigned title_fil
     int x = p->x+button.x, y = p->y+button.y;
     rounded(x,y,button.w,button.h,7,p->pinned ? TINT : PAPER);
     linux_icon(IC_PIN,x+8,y+5,16,p->pinned ? ACCENT : DIM,0);
+    control_hint((struct ControlRect){x,y,button.w,button.h},p->pinned ? T_window_unpin : T_window_pin);
   }
+  control_hint((struct ControlRect){p->x+p->w-117,p->y+4,37,27},
+               p->placement != WINDOW_FLOATING ? T_window_restore : T_window_maximize);
+  control_hint((struct ControlRect){p->x+p->w-80,p->y+4,38,27},T_window_minimize);
+  control_hint((struct ControlRect){p->x+p->w-42,p->y+4,36,27},T_window_close);
   rounded(p->x + p->w - 113, p->y + 4, 32, 27, 7, 0xaacfb4);
   linux_icon(p->placement != WINDOW_FLOATING ? IC_RESTORE : IC_MAXIMIZE, p->x + p->w - 106,
              p->y + 8, 18, 0x31553b, 0);
@@ -997,6 +1002,7 @@ void windows_draw(void (*content)(enum WinId, int, int)) {
     const struct Window *p = &windows[id];
     if (!window_visible(p))
       continue;
+    control_hint_owner(id);
     linux_protect_retained_rect(p->x-2,p->y-1,p->w+4,p->h+7);
     draw_frame(id, p, id == focus ? NAV : ROW_SURFACE, true);
     int x = p->x + 2, y = p->y + 36, w = p->w - 4, h = p->h - 40;
@@ -1014,6 +1020,7 @@ void windows_draw(void (*content)(enum WinId, int, int)) {
       linux_image_occlusion(0, 0, 0, 0);
     linux_viewport(0, 0, 0, 0, 0, 0);
   }
+  control_hint_owner(WIN_NONE);
   int index = 0;
   for (int i = 0; i < WIN_COUNT; i++)
     if (minimized_tile_visible(i)) {

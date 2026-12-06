@@ -1117,7 +1117,7 @@ static void draw_io(int x, int right, int h) {
   if (health_button)
     control_action(health_action.x,health_action.y,health_action.w,IC_MONITOR,tr(T_storage_health),false);
   if (querying) linux_activity(right - 26, 17, ACCENT);
-  else linux_icon(IC_RELOAD, right - 26, 17, 21, ACCENT, 0);
+  else control_icon_action((struct ControlRect){right-34,10,34,34},IC_RELOAD,T_hardware_refresh,false);
   if (v.actions) {
     struct ControlRect open = io_mount_button(right,false), analyze = io_mount_button(right,true);
     control_action(open.x,open.y,open.w,IC_FOLDER,tr(T_io_open_mount),!io_analyze_selected);
@@ -1408,7 +1408,7 @@ static void draw_kernel_logs(int x,int right,int h) {
   if (can_copy) control_action(copy.x,copy.y,copy.w,IC_COPY,tr(T_clipboard_copy),false);
   if (log_view.permission) control_action(copy.x,copy.y,copy.w,IC_LOCK,tr(T_kernel_log_admin),false);
   if (querying) linux_activity(right-26,17,ACCENT);
-  else linux_icon(IC_RELOAD,right-26,17,21,ACCENT,0);
+  else control_icon_action((struct ControlRect){right-34,10,34,34},IC_RELOAD,T_hardware_refresh,false);
   struct ControlRect field = kernel_search_field(right), search = kernel_search_button(right);
   bool focused = kernel_focused && window_focus() == WIN_MONITOR;
   control_field(field.x,field.y,field.w,field.h,focused);
@@ -1449,7 +1449,7 @@ static void draw_services(int x,int right,int h) {
                              log_view.open ? IC_COPY : IC_CONSOLE,
                              tr(log_view.open ? T_clipboard_copy : T_services_logs),false);
   if (querying) linux_activity(right-26,17,ACCENT);
-  else linux_icon(IC_RELOAD,right-26,17,21,ACCENT,0);
+  else control_icon_action((struct ControlRect){right-34,10,34,34},IC_RELOAD,T_hardware_refresh,false);
   if (log_view.open) { draw_log_body(x,right,h); return; }
   if (*service_detail) {
     draw_service_detail(current,x,right,h);
@@ -1775,7 +1775,7 @@ void monitor_draw(int w, int h) {
   int item_y = list_y(local);
   label(x, 14, local ? tr(page_labels[page]) : selected, INK, 2, right - 45);
   if (querying) linux_activity(right - 26, 17, ACCENT);
-  else linux_icon(IC_RELOAD, right - 26, 17, 21, ACCENT, 0);
+  else control_icon_action((struct ControlRect){right-34,10,34,34},IC_RELOAD,T_hardware_refresh,false);
   if (local) {
     int cell = (right - x - 16) / 3;
     float pressure_scale = page == MEMORY ? memory_pressure_scale() : 100;

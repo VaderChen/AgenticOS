@@ -537,7 +537,7 @@ static bool action_visible(enum ToolbarAction action) {
 }
 static struct ControlRect toolbar_box(enum ToolbarAction action,int w) {
   bool tight = w < 480;
-  int create = tight ? 86 : 114, open = tight ? 80 : 112;
+  int create = 38, open = 38;
   int copy = tight ? 108 : 148, save = edit.conflict ? copy : tight ? 76 : 108;
   switch (action) {
   case TOOL_NEW: return (struct ControlRect){14,10,create,36};
@@ -646,7 +646,9 @@ void text_editor_draw(int w,int h) {
     struct ControlRect button = toolbar_box(action,w);
     const char *caption = tr(captions[action]);
     bool primary = action == TOOL_SAVE && text_editor_editing() && (edit.dirty || !*edit.path);
-    if (text_width(caption)+34 <= button.w)
+    if (action == TOOL_NEW || action == TOOL_OPEN)
+      control_icon_action(button,icons[action],captions[action],false);
+    else if (text_width(caption)+34 <= button.w)
       control_action(button.x,button.y,button.w,icons[action],caption,primary);
     else {
       control_face(button.x,button.y,button.w,button.h,primary);

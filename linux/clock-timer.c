@@ -510,9 +510,11 @@ void clock_timer_draw(int w, int h) {
     if (elapsed >= 4) rounded(row.x+9,row.y+34,elapsed,4,2,ACCENT);
     struct ControlRect remove = row_action(row,true);
     linux_icon(IC_CLOSE,remove.x+7,remove.y+8,20,DIM,0);
+    control_hint(remove,T_hint_remove_item);
     if (left) {
       struct ControlRect toggle = row_action(row,false);
       linux_icon(timer->paused ? IC_PLAY : IC_PAUSE,toggle.x+7,toggle.y+8,20,ACCENT,0);
+      control_hint(toggle,timer->paused ? T_stopwatch_resume : T_plan_pause);
     }
   }
   scroll_bar_draw(bar(w,rows),&scroll);

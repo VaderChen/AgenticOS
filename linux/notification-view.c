@@ -279,6 +279,7 @@ void notification_view_draw(int w, int h) {
     if (stamp_x > label_end) label(stamp_x,row.y+4,stamp,DIM,1,dismiss.x-6);
     label(row.x+19,row.y+27,notice->title,INK,1,dismiss.x-7);
     linux_icon(IC_CLOSE,dismiss.x+8,dismiss.y+7,20,DIM,0);
+    control_hint(dismiss,T_hint_remove_item);
   }
   scroll_bar_draw(bar(w,list),&scroll);
 }
@@ -316,6 +317,10 @@ static struct ControlRect banner_box(int w) {
   int width = w > 392 ? 368 : w-24;
   return (struct ControlRect){w-width-12,12,width,66};
 }
+bool notification_banner_contains(int x,int y,int w) {
+  return banner_expires && banner_allowed() && hal.millis() < banner_expires &&
+         control_contains(banner_box(w),x,y);
+}
 
 void notification_banner_draw(int w) {
   if (!banner_expires || !banner_allowed() || hal.millis() >= banner_expires) return;
@@ -330,9 +335,8 @@ void notification_banner_draw(int w) {
 }
 
 bool notification_banner_tap(int x,int y,int w) {
+  if (!notification_banner_contains(x,y,w)) return false;
   struct ControlRect box = banner_box(w);
-  if (!banner_expires || !banner_allowed() || hal.millis() >= banner_expires ||
-      !control_contains(box,x,y)) return false;
   if (x < box.x+box.w-38 || y >= box.y+36) {
     if (banner.id) command("open",banner.id);
     else {

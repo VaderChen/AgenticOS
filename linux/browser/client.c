@@ -2,6 +2,8 @@
 #include "client.h"
 #include "../graphics/damage.h"
 #include "../graphics/pixels.h"
+#include "../collection.h"
+#include "../keyboard.h"
 #include "../icons.h"
 #include "../surface.h"
 #include "../webview/client.h"
@@ -741,6 +743,11 @@ void browser_poll(void) {
   if (repaint)
     desktop_invalidate();
 }
+enum BrowserAction { BROWSER_BACK, BROWSER_REFRESH, BROWSER_ADDRESS, BROWSER_KEYBOARD, BROWSER_ACTIONS };
+static struct ControlRect browser_control(enum BrowserAction action,int w,int h) {
+  const int offsets[] = {5,55,110,w-58};
+  return (struct ControlRect){offsets[action],h-36,40,34};
+}
 void browser_draw(int w, int h) {
   pthread_mutex_lock(&lock);
   if (pixels && first_content && !closing && !failed) {
@@ -756,10 +763,13 @@ void browser_draw(int w, int h) {
   }
   pthread_mutex_unlock(&lock);
   rect(0, h - 38, w, 38, 0xe9edf2);
-  linux_icon(IC_BACK, 12, h - 30, 22, INK, 0);
-  linux_icon(IC_RELOAD, 62, h - 30, 22, INK, 0);
-  linux_icon(IC_GLOBE, 115, h - 30, 22, INK, 0);
-  linux_icon(IC_KEYBOARD, w - 53, h - 32, 25, INK, 0);
+  bool keyboard = keyboard_visible();
+  const enum Icon icons[] = {IC_BACK,IC_RELOAD,IC_GLOBE,IC_KEYBOARD};
+  const unsigned titles[] = {T_back,T_hardware_refresh,T_hint_address,
+                             keyboard ? T_hint_hide_keyboard : T_show_keyboard};
+  for (enum BrowserAction action = BROWSER_BACK; action < BROWSER_ACTIONS; ++action)
+    control_icon_action(browser_control(action,w,h),icons[action],titles[action],
+                        action == BROWSER_KEYBOARD && keyboard);
 }
 static void key_event(unsigned key, bool down) {
   pthread_mutex_lock(&lock);
@@ -787,22 +797,16 @@ bool browser_tap(int x, int y, int w, int h) {
     return false;
   }
   if (y >= h - 38) {
-    if (x >= w - 70)
-      return true;
-    unsigned mod = x < 50                ? 0xffe9
-                   : x >= 100 && x < 164 ? 0xffe3
-                                         : 0,
-             k = x < 50    ? 0xff51
-                 : x < 100 ? 0xffc2
-                           : 'l';
-    if (x >= 164)
-      return false;
-    if (mod)
-      key_event(mod, true);
-    key_event(k, true);
-    key_event(k, false);
-    if (mod)
-      key_event(mod, false);
+    if (control_contains(browser_control(BROWSER_KEYBOARD,w,h),x,y)) return true;
+    const unsigned mods[] = {0xffe9,0,0xffe3}, keys[] = {0xff51,0xffc2,'l'};
+    for (enum BrowserAction action = BROWSER_BACK; action < BROWSER_KEYBOARD; ++action) {
+      if (!control_contains(browser_control(action,w,h),x,y)) continue;
+      if (mods[action]) key_event(mods[action],true);
+      key_event(keys[action],true);
+      key_event(keys[action],false);
+      if (mods[action]) key_event(mods[action],false);
+      break;
+    }
     return false;
   }
   if (fw && fh && x >= 0 && y >= 0 && h > 38 && w > 0) {

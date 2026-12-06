@@ -663,6 +663,9 @@ void shell_dock_hover(int x,int y) {
   int hover = dock_hit(dock_layout(dock_w,dock_h),x,y);
   if (hover != dock_hover) { dock_hover = hover; desktop_invalidate(); }
 }
+bool shell_dock_contains(int x,int y,int w,int h) {
+  return control_contains(dock_layout(w,h).box,x,y);
+}
 static const char *dock_title(int item) {
   if (item == DOCK_SETTINGS_ITEM) return tr(T_dock_settings);
   if (item < 0) return NULL;
@@ -682,8 +685,7 @@ static void dock_draw_title(struct DockLayout layout,struct ControlRect cell,con
   if (y < 0) y = 0;
   if (y+30 > h) y = h-30;
   linux_protect_retained_rect(x,y,width,30);
-  control_card(x,y,width,30);
-  row_label(x+6,y,width-12,30,title,INK,1,true);
+  control_hint_label(x,y,width,title);
 }
 void shell_draw_dock(int w,int h) {
   const unsigned colors[]={0x43709f,0x2763a8,0x176f79,0x354149,0x695895};

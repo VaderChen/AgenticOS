@@ -46,6 +46,27 @@ login	Finish sign-in in the host browser.	請在主機瀏覽器完成授權。	�
 working	Waiting for the agent...	正在等待助理回覆…	アシスタントの応答を待っています…	도우미의 응답을 기다리는 중…
 tools_running	Running tools	正在執行工具	ツールを実行中	도구 실행 중
 tool_log_title	Tool activity	工具執行紀錄	ツール実行履歴	도구 실행 기록
+hint_address	Focus the address bar	移至網址列	アドレスバーに移動	주소 표시줄로 이동
+hint_forward	Forward	前進	進む	앞으로
+hint_close_tab	Close tab	關閉分頁	タブを閉じる	탭 닫기
+hint_next_tab	Next tab	下一個分頁	次のタブ	다음 탭
+hint_previous_tab	Previous tab	上一個分頁	前のタブ	이전 탭
+hint_scroll_up	Scroll up	向上捲動	上へスクロール	위로 스크롤
+hint_scroll_down	Scroll down	向下捲動	下へスクロール	아래로 스크롤
+hint_case_sensitive	Match case	區分大小寫	大文字と小文字を区別	대소문자 구분
+hint_previous_match	Previous match	上一筆符合項目	前の一致項目	이전 일치 항목
+hint_next_match	Next match	下一筆符合項目	次の一致項目	다음 일치 항목
+hint_close_search	Close search	關閉搜尋	検索を閉じる	검색 닫기
+hint_clear_search	Clear search	清除搜尋文字	検索語句を消去	검색어 지우기
+hint_fullscreen	Full screen	全螢幕	全画面表示	전체 화면
+hint_hide_keyboard	Hide on-screen keyboard	隱藏螢幕鍵盤	画面キーボードを隠す	화면 키보드 숨기기
+hint_remove_item	Remove item	移除項目	項目を削除	항목 제거
+hint_split_columns	Split side by side	左右分割	左右に分割	좌우 분할
+hint_split_rows	Split top and bottom	上下分割	上下に分割	상하 분할
+hint_focus_pane	Switch pane	切換窗格	ペインを切り替え	창 영역 전환
+hint_close_pane	Close pane	關閉窗格	ペインを閉じる	창 영역 닫기
+hint_reset_field	Clear field	清除欄位	入力欄をクリア	입력란 지우기
+hint_cancel_command	Interrupt command	中斷指令	コマンドを中断	명령 중단
 tool_log_name	Tool	工具	ツール	도구
 tool_log_state	State	狀態	状態	상태
 tool_log_duration	Duration	耗時	所要時間	소요 시간

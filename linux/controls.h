@@ -26,9 +26,20 @@ static inline void control_row(int x, int y, int w, int h, bool selected) {
 
 /* 分類卡片採同一外框。可深入的卡片共用右下角按鈕的繪製與點擊範圍。 */
 struct ControlRect { int x, y, w, h; };
+void control_hint(struct ControlRect target, unsigned title);
+void control_hint_owner(enum WinId owner);
+static inline void control_icon_action(struct ControlRect box, enum Icon icon, unsigned title, bool selected) {
+  control_face(box.x,box.y,box.w,box.h,selected);
+  linux_icon(icon,box.x+(box.w-20)/2,box.y+(box.h-20)/2,20,selected ? PAPER : INK,0);
+  control_hint(box,title);
+}
 static inline void control_card(int x, int y, int w, int h) {
   rounded(x, y, w, h, CONTROL_RADIUS, LINE);
   rounded(x + 1, y + 1, w - 2, h - 2, CONTROL_RADIUS - 1, PAPER);
+}
+static inline void control_hint_label(int x,int y,int w,const char *title) {
+  control_card(x,y,w,30);
+  row_label(x+6,y,w-12,30,title,INK,1,true);
 }
 static inline struct ControlRect card_details_rect(struct ControlRect card) {
   int w = card.w < 138 ? card.w - 16 : 122;
