@@ -44,7 +44,8 @@ static const struct Panel system_items[] = {{WIN_ABOUT, IC_INFO},
                                             {WIN_FILES, IC_FOLDER}, {WIN_TEXT_EDITOR, IC_FILE}, {WIN_APPS, IC_APPS},
                                             {WIN_PLANS, IC_PLAN}, {WIN_BROWSER, IC_BROWSER},
                                             {WIN_TERMINAL, IC_CONSOLE}, {WIN_MONITOR, IC_MONITOR}, {WIN_HARDWARE, IC_INFO}, {WIN_CONSOLE, IC_CONSOLE}, {WIN_OTA, IC_RELOAD},
-                                            {WIN_CHARACTERS, IC_CHARACTERS}, {WIN_SCREENSHOT, IC_DISPLAY},
+                                            {WIN_CHARACTERS, IC_CHARACTERS}, {WIN_CALCULATOR, IC_CALCULATOR},
+                                            {WIN_SCREENSHOT, IC_DISPLAY},
                                             {WIN_POWER_ACTIONS, IC_POWER}};
 static const struct {
   unsigned title;

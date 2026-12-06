@@ -57,6 +57,14 @@ fn launch() -> Result<()> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--linux-desktop" => linux = true,
+            "--calculate" => {
+                let options: Vec<_> = args.collect();
+                #[cfg(target_os = "linux")]
+                if matches!(options.as_slice(), [option] if option == "--open") {
+                    return open::calculator();
+                }
+                return agenticos::calculator::cli(&options);
+            }
             "--characters" => {
                 let options: Vec<_> = args.collect();
                 #[cfg(target_os = "linux")]
@@ -187,6 +195,7 @@ fn launch() -> Result<()> {
                     Arch::native().name()
                 );
                 println!("  --plan-status --help 查閱計畫進度與持續追蹤");
+                println!("  --calculate --help   計算算式或開啟原生計算機");
                 println!("  --characters --help 查閱字元、特殊符號及 Unicode 碼位");
                 #[cfg(target_os = "linux")]
                 {

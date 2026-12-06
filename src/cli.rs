@@ -183,6 +183,11 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
         &["text"],
     ),
     (
+        "calculate",
+        "Evaluate one arithmetic expression with standard precedence. Supports parentheses, +, -, *, /, exponent ^, postfix %, sqrt(...), π or pi, e, and scientific notation. Returns the display result and a numeric value. Limits input to 512 bytes and rejects invalid expressions, division by zero, and nonfinite results.",
+        &["expression"],
+    ),
+    (
         "unicode_character",
         "Look up an exact Unicode character name, a code point such as U+221A, a single character, or a short search term for common symbols. Returns glyphs, code points and standard Unicode names, up to 16 results. Uses the local character catalog.",
         &["query"],
@@ -654,6 +659,7 @@ pub(super) fn plan_diagnostic(name: &str) -> bool {
         || matches!(
             name,
             "current_identity"
+                | "calculate"
                 | "system_load"
                 | "system_pressure"
                 | "memory_status"
@@ -1544,6 +1550,7 @@ pub(super) fn run_with_stop(
             let out = format!("{:x}  -\n", Sha256::digest(input.as_bytes()));
             return Ok(json!({"stdout":out,"exit_code":0}));
         }
+        "calculate" => return Ok(serde_json::to_value(crate::calculator::evaluate(&args["expression"])?)?),
         "unicode_character" => {
             ensure!(!args["query"].trim().is_empty(), "請提供字元、名稱或 Unicode 碼位");
             return Ok(serde_json::to_value(crate::characters::search(&args["query"], "common", 16)?)?);
@@ -2148,6 +2155,17 @@ mod tests {
         assert_eq!(answer["characters"][0]["name"], "SQUARE ROOT");
         let tool = tools().find(|tool| tool.name == "unicode_character").unwrap();
         assert!(Availability::default().includes(tool));
+        Ok(())
+    }
+
+    #[test]
+    fn calculator_is_available_to_conversations_and_plans() -> Result<()> {
+        let tool = tools().find(|tool| tool.name == "calculate").unwrap();
+        assert!(Availability::default().includes(tool) && plan_diagnostic("calculate"));
+        let args = BTreeMap::from([("expression".into(), "√(81)+2^3".into())]);
+        let calculation = run("calculate", &args, None)?;
+        assert_eq!(calculation["result"], "17");
+        assert_eq!(calculation["value"], 17.0);
         Ok(())
     }
 

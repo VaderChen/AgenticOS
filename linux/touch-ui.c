@@ -2,6 +2,7 @@
 #include "keyboard.h"
 #include "clipboard.h"
 #include "clipboard-view.h"
+#include "calculator-view.h"
 #include "display-info.h"
 #include "collection.h"
 #include "controls.h"
@@ -419,6 +420,7 @@ static bool config_save(void) {
 }
 static void character(char c) {
   input_caret_reset();
+  if (window_focus()==WIN_CALCULATOR) { calculator_character(c); return; }
   if (window_focus()==WIN_VAULT) { vault_view_character(c); return; }
   if (window_focus()==WIN_INSTALL) { install_view_character(c); return; }
   if (window_focus()==WIN_PROVIDER) { provider_character(c); return; }
@@ -485,7 +487,9 @@ static void join_wifi(void) {
 }
 static void keyboard_accept(void) {
   enum WinId focus = window_focus();
-  if (focus == WIN_CHARACTERS) {
+  if (focus == WIN_CALCULATOR) {
+    calculator_submit();
+  } else if (focus == WIN_CHARACTERS) {
     const struct Window *w = window_get(focus);
     character_view_key(KEY_ENTER,true,false,w->w-4,keyboard_content_height(focus,w->h-40));
   } else if (focus == WIN_QUICK_LAUNCH || focus == WIN_CLIPBOARD_HISTORY) {
@@ -872,6 +876,7 @@ static void window_content(enum WinId id, int w, int h) {
   if (id == WIN_QUICK_LAUNCH) { quick_launch_draw(w,keyboard_content_height(id,h)); return; }
   if (id == WIN_CLIPBOARD_HISTORY) { clipboard_view_draw(w,keyboard_content_height(id,h)); return; }
   if (id == WIN_CHARACTERS) { character_view_draw(w,keyboard_content_height(id,h)); return; }
+  if (id == WIN_CALCULATOR) { calculator_draw(w,h); return; }
   if (id == WIN_THREAD_OPTIONS) { thread_options_draw(w,h); return; }
   if (id == WIN_NOTIFICATIONS) { notification_view_draw(w,h); return; }
   if (id == WIN_POWER_ACTIONS) { power_panel_draw(w); return; }
@@ -1005,6 +1010,7 @@ static void window_content(enum WinId id, int w, int h) {
   } else if (id == WIN_TIME) clock_timer_draw(w,h);
 }
 static void window_hit(enum WinId id, int x, int y, int w, int h) {
+  if (id == WIN_CALCULATOR) { calculator_tap(x,y,w,h); return; }
   if (id == WIN_REPLY_QUESTION) {
     reply_question_tap(x,y,w,keyboard_content_height(id,h));
     if (!reply_question_editor()) keyboard_hide();
@@ -1223,6 +1229,7 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
 }
 static bool editable(enum WinId id) {
   switch (id) {
+  case WIN_CALCULATOR: return true;
   case WIN_PROVIDER: return provider_editing();
   case WIN_INSTALL: return install_view_editing();
   case WIN_WIFI: return linux_network_name_editor() || (wifi_setup && wifi_field != WIFI_NO_FIELD);
@@ -1236,6 +1243,7 @@ static bool editable(enum WinId id) {
 }
 static const char *copy_value(enum WinId id) {
   switch (id) {
+  case WIN_CALCULATOR: return calculator_copy_text();
   case WIN_CHARACTERS: return character_view_copy_text();
   case WIN_VAULT: return vault_view_copy_text();
   case WIN_PROVIDER: return provider_copy_text();
@@ -1265,7 +1273,9 @@ static void clipboard_action(bool paste) {
   }
   char text[CLIPBOARD_CAPACITY];
   if (clipboard_paste(text)) {
-    if (id == WIN_VAULT) {
+    if (id == WIN_CALCULATOR) {
+      calculator_paste(text);
+    } else if (id == WIN_VAULT) {
       vault_view_paste(text);
     } else if (id == WIN_TERMINAL && terminal_find_editor()) {
       char *end = text + strcspn(text, "\r\n");
@@ -1299,6 +1309,7 @@ static void clipboard_action(bool paste) {
 }
 static bool context_field(enum WinId id, int x, int y, int w, int h) {
   switch (id) {
+  case WIN_CALCULATOR: return calculator_input_hit(x,y,w);
   case WIN_QUICK_LAUNCH: return quick_launch_input_hit(x,y,w);
   case WIN_CLIPBOARD_HISTORY: return clipboard_view_input_hit(x,y,w);
   case WIN_CHARACTERS:
@@ -2180,6 +2191,7 @@ void linux_surface_draw(int w, int h) {
     else if (focus == WIN_THREAD_OPTIONS) caption = tr(T_thread_title);
     else if (focus == WIN_CLIPBOARD_HISTORY) caption = tr(T_clipboard_history_search);
     else if (focus == WIN_CHARACTERS) caption = tr(T_characters_search);
+    else if (focus == WIN_CALCULATOR) caption = tr(T_calculator_expression);
     else if (focus == WIN_REPLY_QUESTION) caption = tr(T_plan_question_custom);
     else if (focus == WIN_VIDEO && video_view_editor()) caption = video_view_editor();
     else if (focus == WIN_MEDIA && media_view_editor()) caption = tr(T_media_open_stream);
@@ -2245,7 +2257,7 @@ bool linux_surface_tap(int x, int y, int w, int h) {
   bool log_editing = window_focus() == WIN_TOOL_LOG && tool_log_editor();
   if (windows_press(x, y, window_hit)) {
     if ((focused == WIN_QUICK_LAUNCH || focused == WIN_CLIPBOARD_HISTORY ||
-         focused == WIN_CHARACTERS || focused == WIN_THREAD_OPTIONS) &&
+         focused == WIN_CHARACTERS || focused == WIN_THREAD_OPTIONS || focused == WIN_CALCULATOR) &&
         focused != window_focus())
       keyboard_hide();
     if (log_editing && window_focus() != WIN_TOOL_LOG) {
@@ -2544,6 +2556,8 @@ bool linux_surface_key(unsigned key, bool down) {
     if (down) clipboard_action(key == KEY_PASTE);
     return true;
   }
+  if (target == WIN_CALCULATOR && !mod && !ctrl && !command && !alt)
+    return calculator_key(key,down,shift);
   if (target == WIN_NOTIFICATIONS && !alt) {
     bool read_all = clipboard_modifiers && shift && key == KEY_A;
     if ((read_all || (!ctrl && !command)) &&
@@ -2877,6 +2891,7 @@ void linux_status_poll(void) {
   quick_launch_tick(t);
   clipboard_view_tick(t);
   character_view_tick(t);
+  calculator_tick(t);
   notification_view_tick(t);
   if (conversation_context.deadline && t >= conversation_context.deadline) {
     conversation_context.deadline = 0;

@@ -49,6 +49,7 @@ static const struct {
   {WIN_INPUT, IC_KEYBOARD, "keyboard ime input 輸入法 注音"},
   {WIN_CLIPBOARD_HISTORY, IC_PASTE, "clipboard copy paste history 剪貼簿 複製 貼上 クリップボード 클립보드"},
   {WIN_CHARACTERS, IC_CHARACTERS, "unicode character map symbols math 碼位 特殊符號 數學符號 文字ビューア 문자 뷰어"},
+  {WIN_CALCULATOR, IC_CALCULATOR, "calculator arithmetic math 計算機 計算器 四則運算 電卓 계산기"},
   {WIN_TIME, IC_TIME, "date time clock timezone timer countdown 日期 時間 時區 計時器 倒數 タイマー 타이머"},
   {WIN_DOCK, IC_SETTINGS, "dock position icon size 工具列 圖示大小 位置 アイコンサイズ 아이콘 크기"},
   {WIN_DEVELOPMENT, IC_CONSOLE, "developer gcc rust sdk 開發工具"},

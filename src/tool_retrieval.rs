@@ -42,6 +42,7 @@ pub(super) fn scope(query: &str) -> (Option<&'static str>, &str) {
 
 fn aliases(name: &str) -> &'static str {
     match name {
+        "calculate" => "計算機 計算算式 四則運算 數值計算 算出結果 小數運算 百分比算式 開根號算式 calculator evaluate expression arithmetic 電卓 계산기",
         "unicode_character" => "字元檢視器 unicode codepoint 碼位 字符 特殊符號 文字 尋找 數學符號 根號 分數 character map",
         "plan_status" => "計畫進度 計畫狀態 背景任務進度 長任務進度 計畫等待原因 計画の進捗 계획 진행 상황 plan status background task progress",
         "current_identity" => {

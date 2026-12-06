@@ -34,6 +34,7 @@
 #include "../linux/quick-launch.h"
 #include "../linux/clipboard-view.h"
 #include "../linux/character-view.h"
+#include "../linux/calculator-view.h"
 #include "../linux/notification-view.h"
 #include "../linux/shell-menu.h"
 #include "../linux/graphics/damage.h"
@@ -1401,6 +1402,7 @@ unsigned desktop_animation_wait(uint64_t now, unsigned idle_ms) {
     idle_ms = input_caret_wait(now, idle_ms);
     idle_ms = screenshot_wait(now, idle_ms);
     idle_ms = character_view_wait(now, idle_ms);
+    idle_ms = calculator_wait(idle_ms);
     idle_ms = screen_idle_wait(now, idle_ms);
     if (!orb_at || !home_animating()) return idle_ms;
     if (now>=orb_at) return 0;

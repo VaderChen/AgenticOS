@@ -60,6 +60,17 @@ characters_empty	No matching characters	找不到相符的字元	一致する文
 characters_failed	Could not look up characters.	無法查找字元。	文字を検索できませんでした。	문자를 검색할 수 없습니다.
 characters_unnamed	Unnamed character	沒有標準名稱	標準名なし	표준 이름 없음
 characters_copied	Character copied	已複製字元	文字をコピーしました	문자를 복사했습니다
+calculator_title	Calculator	計算機	電卓	계산기
+calculator_expression	Enter an expression	輸入算式	式を入力	수식 입력
+calculator_clear	Clear all	全部清除	すべて消去	모두 지우기
+calculator_equals	Calculate	計算	計算する	계산
+calculator_working	Calculating…	正在計算…	計算中…	계산 중…
+calculator_syntax	Check the expression.	請檢查算式格式。	式を確認してください。	수식을 확인하세요.
+calculator_zero	Cannot divide by zero.	除數不可為零。	0 で割ることはできません。	0으로 나눌 수 없습니다.
+calculator_domain	No real result.	算式在實數範圍內無解。	実数の結果がありません。	실수 결과가 없습니다.
+calculator_range	Result is out of range.	超出可表示的數值範圍。	結果が範囲外です。	결과가 범위를 벗어났습니다.
+calculator_limit	Expression is too long or nested too deeply.	算式過長或巢狀層數過多。	式が長すぎるか、入れ子が深すぎます。	수식이 너무 길거나 중첩이 너무 깊습니다.
+calculator_unavailable	Could not complete the calculation.	無法完成計算。	計算を完了できませんでした。	계산을 완료할 수 없습니다.
 hint_address	Focus the address bar	移至網址列	アドレスバーに移動	주소 표시줄로 이동
 hint_forward	Forward	前進	進む	앞으로
 hint_close_tab	Close tab	關閉分頁	タブを閉じる	탭 닫기

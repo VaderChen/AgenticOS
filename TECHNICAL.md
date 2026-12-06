@@ -104,6 +104,10 @@ P10 可用實體音量鍵調整喇叭音量。按鍵時會短暫顯示音量條�
 
 終端機可使用 `agenticos --characters --category math` 列出數學符號，或以 `agenticos --characters U+221A --json` 查指定碼位。`agenticos --characters --open` 會開啟 Linux 桌面的字元檢視器。Agent 可用唯讀工具 `cli.unicode_character`，傳入同樣的 `query` 查詢。桌面與命令列的字元名稱使用內嵌 Unicode 17.0 資料，可離線查詢。 [Unicode 字元資料庫](https://www.unicode.org/ucd/) · [Unicode 名稱索引實作](https://docs.rs/unicode_names2/4.0.0/unicode_names2/)
 
+從系統選單或「快速搜尋」可開啟原生「計算機」。支援觸控按鍵、實體鍵盤及數字鍵盤，可在輸入欄編輯完整算式。按 Enter 求值，Ctrl+C 複製結果，Ctrl+V 貼上算式。依標準運算順序處理括號、四則、次方、平方根及科學記號。`%` 將前一個值除以 100。原生視窗由系統桌面合成器繪製，計算以本機 Rust 程序執行，可離線使用。[macOS 算式與運算順序](https://support.apple.com/en-tm/guide/calculator/calcf964141e/mac)
+
+終端機可用 `agenticos --calculate 'sqrt(81) + 2^3'` 取得 `17`，加 `--json` 可同時讀取顯示結果與數值。`agenticos --calculate --open` 可從 Linux 桌面帳號開啟視窗。Agent 與背景計畫使用 `cli.calculate` 的 `expression` 參數。運算使用浮點數，一般以 15 位有效數字顯示，接近浮點數上限時可保留更多位數供續算。
+
 系統選單超過畫面高度時，可用滾輪、觸控滑動或拖曳右側滑塊查看後續項目。停在捲軸區或捲動時會顯示滑塊，閒置約 1.5 秒後隱藏。F10 可開關選單。方向鍵可逐項選擇，Page Up／Page Down 可換頁，Home／End 可跳到首尾，Enter 執行選取的項目，Esc 或點選單外側可以關閉。鍵盤焦點會自動捲入畫面。[Microsoft 鍵盤操作指南](https://learn.microsoft.com/en-us/windows/apps/design/input/keyboard-interactions) · [Apple 捲動檢視指南](https://developer.apple.com/design/human-interface-guidelines/scroll-views)
 
 「小畫家」位於媒體類別，可用滑鼠或觸控畫筆、擦除、畫形狀及填色，也可復原和重做。透過系統檔案選擇器開啟 PNG、JPEG、BMP、GIF 或 WebP，再儲存成 PNG。超過 1,024 × 768 的圖片會等比例縮入畫布。
