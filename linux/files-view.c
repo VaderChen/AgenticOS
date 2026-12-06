@@ -53,7 +53,7 @@ static bool batch_request(enum Request request) {
          request == BATCH_RESTORE || request == BATCH_DROP || batch_creates_sibling(request) || request == BATCH_RENAME;
 }
 enum View { BROWSER, TEXT, IMAGE, PREVIEW_ITEM, OPEN_WITH, NEW_FOLDER, NEW_FILE, RENAME, LOCATION_FORM, TRASH, SEARCH_FORM, SEARCH_RESULTS, SAVED_SEARCHES, SAVE_SEARCH_FORM,
-            PROPERTIES, ZIP_CONTENT, RENAME_FORM, RENAME_RESULTS, HEX_PREVIEW, TAG_EDITOR, TAG_SEARCH };
+            PROPERTIES, ZIP_CONTENT, RENAME_FORM, RENAME_RESULTS, HEX_PREVIEW, TAG_EDITOR, TAG_SEARCH, PATH_LEVELS };
 enum FileConfirmation { CONFIRM_NONE, CONFIRM_TRASH, CONFIRM_UNMOUNT, CONFIRM_MOUNT, CONFIRM_RENAME_UNDO };
 enum SearchAction { SEARCH_STAY, SEARCH_BACK, SEARCH_EDIT, SEARCH_EDIT_CONTENT, SEARCH_OPEN, SEARCH_OPEN_WITH, SEARCH_PEEK, SEARCH_LOCATE, SEARCH_INFO };
 enum ScrollTarget { SCROLL_NONE, SCROLL_FILES, SCROLL_TREE };
@@ -76,6 +76,7 @@ enum { SELECTION_LIMIT = 1024 };
 struct FileOrder { enum SortColumn column; bool descending; };
 struct ListingOptions { struct FileOrder order; enum ListingAPI api; bool show_hidden; };
 struct DirectoryVisit { char *path; size_t top; };
+struct PathLevels { size_t count, top, selected, visible; };
 struct Entry {
   char kind;
   uint8_t tags;
@@ -226,6 +227,7 @@ struct Files {
   struct ListingOptions list_options;
   struct DirectoryVisit history[HISTORY_LIMIT];
   int history_count, history_index, history_target;
+  struct PathLevels levels;
 };
 static struct Files *files, *tabs[FILE_TABS], *closed_tabs;
 static int tab_count, active_tab, tab_start;
@@ -3230,8 +3232,70 @@ static void open_parent(const char *path) {
   list(directory,0);
 }
 
+struct PathEnd { size_t raw, text; };
+
+static struct PathEnd current_path_end(void) {
+  return (struct PathEnd){strlen(files->dir),strlen(files->path_label)};
+}
+
+static size_t parent_end(const char *path, size_t end) {
+  while (end > 1 && path[end-1] != '/') --end;
+  return end > 1 ? end-1 : 1;
+}
+
+static struct PathEnd parent_path_end(struct PathEnd end) {
+  return (struct PathEnd){parent_end(files->dir,end.raw),parent_end(files->path_label,end.text)};
+}
+
+static void path_segment_name(struct PathEnd end, char name[NAME*3], bool compact) {
+  if (end.raw == 1) {
+    snprintf(name,NAME*3,"%s",compact ? "/" : tr(T_files_root));
+    return;
+  }
+  size_t start = end.text;
+  while (start && files->path_label[start-1] != '/') --start;
+  snprintf(name,NAME*3,"%.*s",(int)(end.text-start),files->path_label+start);
+}
+
+static bool path_ready(void) {
+  return files->dir[0] == '/' && files->path_label[0] == '/';
+}
+
+static void open_path_levels(void) {
+  if (!path_ready() || files->child > 0) return;
+  files->scroll_target = SCROLL_NONE;
+  files->main_scroll.dragging = false;
+  files->levels = (struct PathLevels){.count=1};
+  if (files->dir[1]) {
+    files->levels.count = 2;
+    for (const char *p = files->dir+1; *p; ++p) if (*p == '/') ++files->levels.count;
+    files->levels.selected = 1;
+  }
+  files->view = PATH_LEVELS;
+  notify(0);
+}
+
+static void open_path_prefix(struct PathEnd end) {
+  files->view = BROWSER;
+  if (files->dir[end.raw] == '\0') { desktop_invalidate(); return; }
+  char target[PATH_MAX];
+  memcpy(target,files->dir,end.raw);
+  target[end.raw] = '\0';
+  list(target,0);
+}
+
+static struct PathEnd path_level(size_t index) {
+  struct PathEnd end = current_path_end();
+  for (size_t i = 0; i < index; ++i) end = parent_path_end(end);
+  return end;
+}
+
 bool files_navigation_key(unsigned key, bool down, bool alt, bool command) {
   if (!files || files->confirmation || files->view != BROWSER) return false;
+  if (alt && key == KEY_DOWN) {
+    if (down) open_path_levels();
+    return true;
+  }
   if ((alt || command) && key == KEY_UP) {
     if (down && files->child <= 0) open_parent(files->dir);
     return true;
@@ -3446,7 +3510,8 @@ bool files_editor_tab(bool down) {
 }
 
 void files_location_open(void) {
-  if (!files || files->view != BROWSER || files->child > 0) return;
+  if (!files || (files->view != BROWSER && files->view != PATH_LEVELS) || files->child > 0) return;
+  files->view = BROWSER;
   remember_position();
   begin_form(LOCATION_FORM);
 }
@@ -3659,6 +3724,8 @@ static struct ControlRect sort_column(int w, enum SortColumn column) {
 }
 static int sort_inset(enum SortColumn column) { return column == SORT_NAME ? 38 : 8; }
 static struct ListView file_rows(int w, int h) {
+  if (files->view == PATH_LEVELS)
+    return list_view((struct ControlRect){14,TOP,w-48,h-TOP-14},ROW);
   bool full = files->view == SEARCH_RESULTS || files->view == ZIP_CONTENT || files->view == SAVED_SEARCHES;
   int left = full ? 12 : content_left(w);
   int top = files->view == BROWSER && workspace.listing_api >= LISTING_SORTED ? DIRECTORY_TOP : TOP;
@@ -3794,6 +3861,9 @@ static struct ScrollBar file_bar(int w, int h) {
                       (size_t)file_info_count(files->info),(size_t)list.rows,(size_t)*file_info_top(files->info));
   }
   struct ListView list = file_rows(w,h);
+  if (files->view == PATH_LEVELS)
+    return scroll_bar((struct ControlRect){w-32,list.area.y,20,list.area.h},
+                      files->levels.count,(size_t)list.rows,files->levels.top);
   if (files->view == SAVED_SEARCHES) {
     const struct SavedSearchList *saved = files->saved_searches;
     return scroll_bar((struct ControlRect){w-36,list.area.y,22,list.area.h},
@@ -4572,6 +4642,126 @@ static struct ControlRect location_button(int w,int left,bool pinned) {
   if (workspace.listing_api >= LISTING_VISIBILITY) end = hidden_button(w,pinned).x-6;
   return (struct ControlRect){start,45,end-start,30};
 }
+
+enum { PATH_SEGMENTS = 24, PATH_EDITOR_WIDTH = 32, PATH_MORE_WIDTH = 32, PATH_SEPARATOR = 10 };
+struct PathButton { struct ControlRect box; struct PathEnd end; };
+struct PathBar {
+  struct ControlRect field, editor, more;
+  struct PathButton buttons[PATH_SEGMENTS];
+  size_t count;
+};
+
+static struct PathBar path_bar(int w,int left,bool pinned) {
+  struct PathBar bar = {.field=location_button(w,left,pinned)};
+  bar.editor = bar.field;
+  if (bar.field.w < 120 || !path_ready()) return bar;
+  int space = bar.field.w-PATH_EDITOR_WIDTH-8;
+  struct PathEnd end = current_path_end();
+  for (; bar.count < PATH_SEGMENTS; end = parent_path_end(end)) {
+    int gap = bar.count ? PATH_SEPARATOR : 0;
+    int reserve = end.raw > 1 ? PATH_MORE_WIDTH+PATH_SEPARATOR : 0;
+    int available = space-gap-reserve;
+    if (available < 30) break;
+    char name[NAME*3];
+    path_segment_name(end,name,true);
+    int width = text_width(name)+16;
+    if (width < 30) width = 30;
+    if (width > 154) width = 154;
+    if (width > available) {
+      if (bar.count) break;
+      width = available;
+    }
+    bar.buttons[bar.count++] = (struct PathButton){.box={0,bar.field.y+2,width,26},.end=end};
+    space -= gap+width;
+    if (end.raw == 1) break;
+  }
+  if (!bar.count) return bar;
+  bar.editor = (struct ControlRect){bar.field.x+bar.field.w-PATH_EDITOR_WIDTH,
+                                  bar.field.y,PATH_EDITOR_WIDTH,bar.field.h};
+  int x = bar.field.x+4;
+  if (bar.buttons[bar.count-1].end.raw > 1) {
+    bar.more = (struct ControlRect){x,bar.field.y+2,PATH_MORE_WIDTH,26};
+    x += PATH_MORE_WIDTH+PATH_SEPARATOR;
+  }
+  for (size_t index = bar.count; index > 0; --index) {
+    struct ControlRect *box = &bar.buttons[index-1].box;
+    box->x = x;
+    x += box->w+PATH_SEPARATOR;
+  }
+  return bar;
+}
+
+static void draw_path_label(struct ControlRect box,const char *text,unsigned ink) {
+  int marker = text_width(text) > box.w ? text_width("…") : 0;
+  if (marker > box.w) return;
+  row_label(box.x,box.y,box.w-marker,box.h,text,ink,1,false);
+  if (marker) row_label(box.x+box.w-marker,box.y,marker,box.h,"…",ink,1,false);
+}
+
+static void draw_path_bar(int w,int left,bool pinned,bool busy) {
+  struct PathBar bar = path_bar(w,left,pinned);
+  struct ControlRect field = bar.field;
+  if (!busy) control_row(field.x,field.y,field.w,field.h,false);
+  if (!bar.count) {
+    const char *title = *files->path_label ? files->path_label : tr(T_files_go_to_folder);
+    draw_path_label((struct ControlRect){field.x+8,field.y,field.w-16,field.h},title,DIM);
+    return;
+  }
+  if (bar.more.w) {
+    linux_icon(IC_MORE,bar.more.x+7,bar.more.y+4,18,busy ? DIM : ACCENT,0);
+    linux_icon(IC_FORWARD,bar.more.x+bar.more.w,bar.more.y+7,PATH_SEPARATOR,DIM,0);
+  }
+  for (size_t i = 0; i < bar.count; ++i) {
+    const struct PathButton *button = &bar.buttons[i];
+    struct ControlRect box = button->box;
+    char name[NAME*3];
+    path_segment_name(button->end,name,true);
+    if (i) linux_icon(IC_FORWARD,box.x+box.w,box.y+7,PATH_SEPARATOR,DIM,0);
+    else if (!busy) control_row(box.x,box.y,box.w,box.h,true);
+    unsigned ink = busy ? DIM : (i ? INK : ACCENT);
+    draw_path_label((struct ControlRect){box.x+7,box.y,box.w-14,box.h},name,ink);
+  }
+  rect(bar.editor.x,field.y+6,1,field.h-12,LINE);
+  linux_icon(IC_NEW,bar.editor.x+8,bar.editor.y+6,18,busy ? DIM : ACCENT,0);
+}
+
+static bool path_bar_tap(int x,int y,int w,int left,bool pinned) {
+  struct PathBar bar = path_bar(w,left,pinned);
+  if (!control_contains(bar.field,x,y)) return false;
+  if (files->child > 0) return true;
+  if (control_contains(bar.more,x,y)) open_path_levels();
+  else {
+    for (size_t i = 1; i < bar.count; ++i) {
+      if (!control_contains(bar.buttons[i].box,x,y)) continue;
+      open_path_prefix(bar.buttons[i].end);
+      return true;
+    }
+    files_location_open();
+  }
+  return true;
+}
+
+static void draw_path_levels(int w,int h) {
+  control_detail_title(12,w-12,tr(T_files_path_levels),true);
+  draw_path_label((struct ControlRect){18,44,w-36,26},files->path_label,DIM);
+  struct ListView list = file_rows(w,h);
+  files->levels.visible = (size_t)list.rows;
+  size_t last = scroll_last(files->levels.count,files->levels.visible);
+  if (files->levels.top > last) files->levels.top = last;
+  struct PathEnd end = path_level(files->levels.top);
+  for (int row = 0; row < list.rows && files->levels.top+(size_t)row < files->levels.count; ++row) {
+    struct ControlRect box = list_view_row(list,row);
+    size_t index = files->levels.top+(size_t)row;
+    list_view_row_draw(box,index == files->levels.selected,index%2 != 0);
+    linux_icon(IC_FOLDER,box.x+9,box.y+6,20,ACCENT,0);
+    char name[NAME*3];
+    path_segment_name(end,name,false);
+    draw_path_label((struct ControlRect){box.x+38,box.y,box.w-68,box.h},name,INK);
+    linux_icon(index ? IC_FORWARD : IC_CHECK,box.x+box.w-23,box.y+8,16,ACCENT,0);
+    if (end.raw > 1) end = parent_path_end(end);
+  }
+  scroll_bar_draw(file_bar(w,h),&files->main_scroll);
+}
 static int transfer_x(int left, enum FileAction action) { return left+94*action; }
 static int transfer_width(enum FileAction action) { return action == FILE_PASTE ? 96 : 88; }
 static struct ControlRect recent_navigation(int w) {
@@ -4604,7 +4794,10 @@ static void scroll_zip_to(size_t goal) {
 static void scroll_to(size_t goal) {
   scroll_bar_show(&files->main_scroll,hal.millis());
   struct DirectoryComparison *tree = directory_comparison();
-  if (files->view == HEX_PREVIEW) {
+  if (files->view == PATH_LEVELS) {
+    size_t last = scroll_last(files->levels.count,files->levels.visible);
+    files->levels.top = goal < last ? goal : last;
+  } else if (files->view == HEX_PREVIEW) {
     size_t last = hex_last_row();
     files->hex.top = (int)(goal < last ? goal : last);
   } else if (tree) {
@@ -4651,7 +4844,8 @@ static void scroll_to(size_t goal) {
 static bool file_pane(void) {
   if (files->confirmation) return false;
   if (directory_comparison()) return !files->notice;
-  return files->view == BROWSER || files->view == TRASH || files->view == SEARCH_RESULTS || files->view == HEX_PREVIEW ||
+  return files->view == BROWSER || files->view == TRASH || files->view == SEARCH_RESULTS ||
+         files->view == HEX_PREVIEW || files->view == PATH_LEVELS ||
          (files->view == PROPERTIES && !files->info->editing_mode && !files->info->checksum_open &&
           !files->info->comparison.open) ||
          files->view == ZIP_CONTENT || files->view == RENAME_RESULTS || files->view == SAVED_SEARCHES;
@@ -4679,6 +4873,7 @@ static bool scrollbar_press(int x, int y, int w, int h) {
   if (files->view == RENAME_RESULTS) first = (size_t)files->rename_draft->top;
   if (files->view == SAVED_SEARCHES) first = (size_t)files->saved_searches->top;
   if (files->view == HEX_PREVIEW) first = (size_t)files->hex.top;
+  if (files->view == PATH_LEVELS) first = files->levels.top;
   if (tree_pane(w) && x < content_left(w)) {
     bar = folder_bar(folder_rows(h));
     target = SCROLL_TREE;
@@ -4745,7 +4940,10 @@ void files_scroll(int lines) {
   if (!files || files->confirmation || !lines || (files->child > 0 && files->view != SEARCH_RESULTS &&
       files->view != PROPERTIES && files->view != ZIP_CONTENT && files->view != RENAME_RESULTS)) return;
   struct DirectoryComparison *tree = directory_comparison();
-  if (tree && !files->notice) {
+  if (files->view == PATH_LEVELS) {
+    size_t last = scroll_last(files->levels.count,files->levels.visible);
+    scroll_to(scroll_step(files->levels.top,last,lines));
+  } else if (tree && !files->notice) {
     size_t last = scroll_last((size_t)tree->count,(size_t)tree->visible);
     scroll_to(scroll_step((size_t)tree->top,last,lines));
   } else if (files->view == SAVED_SEARCHES) {
@@ -5005,6 +5203,17 @@ static void stop_transfer(void) {
 
 void files_tap(int x, int y, int w, int h) {
   if (!files) return;
+  if (files->view == PATH_LEVELS) {
+    if (hit(x,y,12,4,34,44)) {
+      files->view = BROWSER;
+      desktop_invalidate();
+    } else if (!scrollbar_press(x,y,w,h)) {
+      int row = list_view_hit(file_rows(w,h),x,y);
+      if (row >= 0 && files->levels.top+(size_t)row < files->levels.count)
+        open_path_prefix(path_level(files->levels.top+(size_t)row));
+    }
+    return;
+  }
   if (files->view == TAG_EDITOR || files->view == TAG_SEARCH) {
     if (hit(x,y,12,4,34,44)) close_tags();
     else for (int color = 0; color < TAG_COUNT; ++color) {
@@ -5173,10 +5382,7 @@ void files_tap(int x, int y, int w, int h) {
       files_toggle_hidden();
       return;
     }
-    if (control_contains(location_button(w,left,pinned),x,y)) {
-      files_location_open();
-      return;
-    }
+    if (path_bar_tap(x,y,w,left,pinned)) return;
   }
   if (files_can_transfer(FILE_TRASH) && hit(x,y,trash_action_x,trash_action_y,128,36)) {
     files_transfer(FILE_TRASH);
@@ -5239,12 +5445,41 @@ static void key_permissions(unsigned key) {
   desktop_invalidate();
 }
 
+static void path_levels_key(unsigned key) {
+  struct PathLevels *levels = &files->levels;
+  int page = levels->visible ? (int)levels->visible : 1;
+  size_t last = levels->count-1;
+  switch (key) {
+  case KEY_ESCAPE: case KEY_BACKSPACE:
+    files->view = BROWSER;
+    desktop_invalidate();
+    return;
+  case KEY_ENTER: case KEY_KP_ENTER:
+    open_path_prefix(path_level(levels->selected));
+    return;
+  case KEY_UP: levels->selected = scroll_step(levels->selected,last,-1); break;
+  case KEY_DOWN: levels->selected = scroll_step(levels->selected,last,1); break;
+  case KEY_PAGEUP: levels->selected = scroll_step(levels->selected,last,-page); break;
+  case KEY_PAGEDOWN: levels->selected = scroll_step(levels->selected,last,page); break;
+  case KEY_HOME: levels->selected = 0; break;
+  case KEY_END: levels->selected = last; break;
+  default: return;
+  }
+  if (levels->selected < levels->top) scroll_to(levels->selected);
+  else if (levels->selected >= levels->top+(size_t)page) scroll_to(levels->selected-(size_t)page+1);
+  else desktop_invalidate();
+}
+
 bool files_key(unsigned key, bool down) {
   if (key == KEY_ESCAPE && transfer_active()) {
     if (down) stop_transfer();
     return true;
   }
   if (files && files->view == OPEN_WITH) return !down || key_open_with(key);
+  if (files && files->view == PATH_LEVELS) {
+    if (down) path_levels_key(key);
+    return true;
+  }
   if (files && (files->view == TAG_EDITOR || files->view == TAG_SEARCH)) {
     if (!down) return true;
     if (key == KEY_ESCAPE || key == KEY_BACKSPACE) close_tags();
@@ -6303,6 +6538,7 @@ static void draw_tags(int w) {
 
 static void files_draw_body(int w, int h, bool folder_menu) {
   if (!files) { label(18,20,tr(T_files_io),INK,1,w-18); return; }
+  if (files->view == PATH_LEVELS) { draw_path_levels(w,h); return; }
   if (files->view == TAG_EDITOR || files->view == TAG_SEARCH) { draw_tags(w); return; }
   if (files->view == OPEN_WITH) { draw_open_with(w,h); return; }
   if (files->view == RENAME_FORM || files->view == RENAME_RESULTS) { draw_batch_rename(w,h); return; }
@@ -6464,10 +6700,7 @@ static void files_draw_body(int w, int h, bool folder_menu) {
         if (enabled[button]) control_row(r.x,r.y,r.w,r.h,false);
         linux_icon(icons[button],r.x+8,r.y+6,18,enabled[button] ? ACCENT : DIM,0);
       }
-      struct ControlRect path = location_button(w,left,pin);
-      const char *title = *files->path_label ? files->path_label : tr(T_files_go_to_folder);
-      if (!busy) control_row(path.x,path.y,path.w,path.h,false);
-      row_label(path.x+8,path.y,path.w-16,path.h,title,DIM,1,false);
+      draw_path_bar(w,left,pin,busy);
       if (pin) {
         struct ControlRect r = favorite_button(w);
         bool saved = favorite_index(files->dir) >= 0;

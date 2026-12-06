@@ -567,7 +567,9 @@ HTTPS 執行 HEAD 並回報狀態碼。SSH 驗證主機公鑰及登入，SFTP �
 
 檔案視窗預設隱藏以點號開頭的檔案和資料夾。點路徑列右側的眼睛圖示，或按 Ctrl+H、Shift+Command+句點，可切換目前分頁的顯示方式。新分頁沿用來源分頁的設定，可單獨切換。目錄樹、排序分頁、搜尋與相鄰預覽均使用目前分頁的設定。仍可在路徑欄直接輸入隱藏目錄，或點選先前保存的常用捷徑。終端機可用 `ls -a` 顯示點號項目。僅更新桌面時，舊版檔案服務沿用原有清單與排序能力，待服務一併更新後才顯示切換圖示。[GNOME 隱藏檔說明](https://help.gnome.org/gnome-help/files-hidden.html)
 
-路徑列左側提供後退、前進與上一層。可按 Alt+←／→，或 Command+[／] 前後切換，按 Alt+↑ 或 Command+↑ 回到上層。每個分頁保留最近 32 個目錄位置與離開時的捲動進度。從較早的位置開啟新資料夾會建立新的前進路徑。歷程中的資料夾已移除時，畫面顯示原因並停在目前位置，再按一次可繼續瀏覽。點路徑欄或按 Ctrl+L 可直接輸入或貼上絕對路徑、相對路徑，或以 `~/` 開頭的個人資料夾路徑。[Windows 檔案總管快速鍵](https://support.microsoft.com/en-us/accessibility/windows/keyboard-shortcuts-in-windows) · [macOS Finder 快速鍵](https://support.apple.com/en-sg/102650)
+路徑列左側提供後退、前進與上一層。可按 Alt+←／→，或 Command+[／] 前後切換，按 Alt+↑ 或 Command+↑ 回到上層。每個分頁保留最近 32 個目錄位置與離開時的捲動進度。從較早的位置開啟新資料夾會建立新的前進路徑。歷程中的資料夾已移除時，畫面顯示原因並停在目前位置，再按一次可繼續瀏覽。[Windows 檔案總管快速鍵](https://support.microsoft.com/en-us/accessibility/windows/keyboard-shortcuts-in-windows) · [macOS Finder 快速鍵](https://support.apple.com/en-sg/102650)
+
+路徑列可點選任意顯示的上層資料夾。空間不足時保留目前資料夾及最近的層級，點「⋯」或按 Alt+↓ 可查看從目前資料夾到根目錄的完整清單。用方向鍵、Page Up／Page Down 選擇，按 Enter 開啟或 Esc 返回。點目前資料夾、路徑列右端的編輯圖示，或按 Ctrl+L，可輸入絕對路徑、相對路徑或以 `~/` 開頭的路徑。終端機可用 `xdg-open .` 開啟同一個工作目錄。[Finder 路徑列](https://support.apple.com/en-mide/guide/mac-help/mchlp1774/mac/1000)
 
 在一般目錄清單點選「名稱」「大小」或「修改時間」欄首，即可排序整個資料夾。再點同一欄切換升序或降序，箭頭顯示目前方向。資料夾會排在前面，大小欄顯示一般檔案的大小，修改時間用本機時區顯示。新分頁沿用開啟時的排序，之後可各自切換。捲動載入後續項目、開啟連到資料夾的符號連結，以及跨段快速預覽都沿用該分頁的排序。
 

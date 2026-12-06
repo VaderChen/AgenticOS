@@ -1692,7 +1692,7 @@ static void verify_directory_navigation(const char *home) {
   files_shortcut(KEY_LEFT_CTRL,KEY_W);
   assert(tab_count == 1 && !strcmp(files->dir,docs));
 
-  tap_browser(location_button(w,left,favorite_current()));
+  tap_browser(path_bar(w,left,favorite_current()).editor);
   go_to("~/不存在的路徑");
   assert(files->notice == T_files_missing && !strcmp(files->dir,docs));
   assert(files_editor() && !strcmp(files_editor(),"~/不存在的路徑"));
@@ -1730,6 +1730,84 @@ static void verify_directory_navigation(const char *home) {
     finish();
   }
   assert(files->history_count == HISTORY_LIMIT && files->history_index == HISTORY_LIMIT-1 && can_visit(-1));
+}
+
+static void verify_path_bar(const char *home) {
+  char parent[PATH_MAX], child[PATH_MAX], next[PATH_MAX];
+  assert(snprintf(parent,sizeof parent,"%s/路徑 測試",home) > 0);
+  assert(!mkdir(parent,0755));
+  for (int depth = 0; depth < 24; ++depth) {
+    assert(snprintf(next,sizeof next,"%s/目錄 %02d",parent,depth) > 0);
+    assert(!mkdir(next,0755));
+    snprintf(parent,sizeof parent,"%s",next);
+  }
+  assert(snprintf(next,sizeof next,"%s/位元組-\377",parent) > 0);
+  assert(!mkdir(next,0755));
+  snprintf(parent,sizeof parent,"%s",next);
+  assert(snprintf(child,sizeof child,"%s/目前位置",parent) > 0);
+  assert(!mkdir(child,0755));
+  list(child,0);
+  finish();
+  assert(!strcmp(files->dir,child) && files->history_count == 2);
+
+  int w = window_get(WIN_FILES)->w-4, left = content_left(w);
+  struct PathBar bar = path_bar(w,left,favorite_current());
+  assert(bar.count >= 2 && bar.more.w && bar.buttons[0].end.raw == strlen(child));
+  assert(bar.buttons[1].end.raw == strlen(parent));
+  char name[NAME*3];
+  path_segment_name(bar.buttons[1].end,name,false);
+  assert(!strcmp(name,"位元組-�"));
+  struct PathBar narrow = path_bar(460,content_left(460),favorite_current());
+  assert(narrow.more.w && narrow.count && narrow.buttons[0].end.raw == strlen(child));
+  assert(narrow.buttons[0].box.x+narrow.buttons[0].box.w <= narrow.editor.x);
+  render(getenv("AOS_FILES_PATH_BAR_SCREENSHOT"));
+
+  tap_browser(bar.buttons[1].box);
+  finish();
+  assert(!strcmp(files->dir,parent) && can_visit(-1));
+  files_shortcut(KEY_LEFT_ALT,KEY_LEFT);
+  finish();
+  assert(!strcmp(files->dir,child) && can_visit(1));
+
+  tap_browser(bar.more);
+  render(getenv("AOS_FILES_PATH_LEVELS_SCREENSHOT"));
+  assert(files->view == PATH_LEVELS && files->levels.count > files->levels.visible);
+  assert(files->levels.selected == 1);
+  files_scroll(3);
+  assert(files->levels.top == 3 && scroll_bar_visible(&files->main_scroll));
+  menu_key(KEY_END);
+  assert(path_level(files->levels.selected).raw == 1 && files->levels.top > 3);
+  menu_key(KEY_ESCAPE);
+  assert(files->view == BROWSER && !strcmp(files->dir,child));
+
+  files_shortcut(KEY_LEFT_ALT,KEY_DOWN);
+  render(NULL);
+  assert(files->view == PATH_LEVELS && files->levels.selected == 1 && !files->levels.top);
+  menu_key(KEY_ENTER);
+  finish();
+  assert(!strcmp(files->dir,parent));
+  files_shortcut(KEY_LEFT_ALT,KEY_DOWN);
+  render(NULL);
+  menu_key(KEY_END);
+  menu_key(KEY_ENTER);
+  finish();
+  assert(!strcmp(files->dir,"/") && !path_bar(w,left,favorite_current()).more.w);
+  tap_browser(path_bar(w,left,favorite_current()).editor);
+  assert(files->view == LOCATION_FORM && files_editor());
+  menu_key(KEY_ESCAPE);
+  assert(files->view == BROWSER);
+
+  static const char long_name[] = "很長的資料夾名稱用來確認窄視窗的路徑仍能顯示並開啟正確位置";
+  assert(snprintf(next,sizeof next,"%s/%s",parent,long_name) > 0 && !mkdir(next,0755));
+  list(next,0);
+  finish();
+  bar = path_bar(w,left,favorite_current());
+  assert(bar.count > 1 && bar.buttons[0].box.w-14 < text_width(long_name));
+  render(NULL);
+  tap_browser(bar.buttons[1].box);
+  finish();
+  assert(!strcmp(files->dir,parent));
+  puts("檔案路徑階層、窄版省略、鍵盤選擇、瀏覽歷程及非 UTF-8 目錄通過。");
 }
 
 static void verify_short_folder_menu(const char *home) {
@@ -3778,6 +3856,11 @@ int main(int argc, char **argv) {
   files_open();
   assert(files_fd() >= 0);
   finish();
+  if (getenv("AOS_FILES_PATH_BAR_SMOKE")) {
+    verify_path_bar(home);
+    verify_directory_navigation(home);
+    return 0;
+  }
   if (getenv("AOS_FILE_TAGS_SMOKE")) {
     verify_tags(home);
     return 0;
