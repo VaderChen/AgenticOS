@@ -51,9 +51,22 @@ static struct DockWorkspace workspace;
 static unsigned resize_edges;
 static uint64_t next_loading_refresh;
 enum { WINDOW_RADIUS = 10, EDGE_GRAB = 9, SNAP_DISTANCE = 14, SNAP_CORNER = 36, DRAG_THRESHOLD = 8,
-       SNAP_BOTTOM_INSET = 68 };
+       SNAP_BOTTOM_INSET = 68, SPLIT_GAP = 3, SPLIT_SCALE = 65536 };
 enum { EDGE_LEFT = 1, EDGE_RIGHT = 2, EDGE_TOP = 4, EDGE_BOTTOM = 8 };
+enum SplitAxis { SPLIT_COLUMNS, SPLIT_ROWS, SPLIT_AXES };
+static const unsigned tile_edges[WINDOW_PLACEMENTS] = {
+  [WINDOW_LEFT]=EDGE_LEFT, [WINDOW_RIGHT]=EDGE_RIGHT,
+  [WINDOW_TOP_LEFT]=EDGE_LEFT|EDGE_TOP, [WINDOW_TOP_RIGHT]=EDGE_RIGHT|EDGE_TOP,
+  [WINDOW_BOTTOM_LEFT]=EDGE_LEFT|EDGE_BOTTOM, [WINDOW_BOTTOM_RIGHT]=EDGE_RIGHT|EDGE_BOTTOM,
+};
 struct RectBounds { int left, top, right, bottom; };
+struct SplitRange { int first, last; };
+static int split_ratios[SPLIT_AXES] = {SPLIT_SCALE/2,SPLIT_SCALE/2};
+static struct {
+  enum SplitAxis axis;
+  int start, preview;
+} split_drag = {.axis=SPLIT_AXES};
+static size_t split_request(const char *request,char *reply,size_t capacity);
 static struct RectBounds grabbed, drag_restore;
 static enum WindowPlacement snap_preview;
 static bool title_dragged, showing_desktop;
@@ -235,21 +248,62 @@ static void restore_window(struct Window *p) {
   p->placement = WINDOW_FLOATING;
 }
 
+static struct RectBounds tile_area(void) {
+  return (struct RectBounds){workspace.x+3,workspace.y+2,workspace.x+workspace.w-3,
+                             workspace.y+workspace.h-SNAP_BOTTOM_INSET};
+}
+
+static struct SplitRange split_area(enum SplitAxis axis) {
+  struct RectBounds r = tile_area();
+  return axis == SPLIT_COLUMNS ? (struct SplitRange){r.left,r.right} :
+                                 (struct SplitRange){r.top,r.bottom};
+}
+
+static int split_position(enum SplitAxis axis) {
+  struct SplitRange span = split_area(axis);
+  return span.first+(int)((int64_t)(span.last-span.first)*split_ratios[axis]/SPLIT_SCALE);
+}
+
+static void remember_split(enum SplitAxis axis,int position) {
+  struct SplitRange span = split_area(axis);
+  int extent = span.last-span.first;
+  if (extent <= 0) return;
+  int pixels = bound(position-span.first,0,extent);
+  /* 使用範圍比例跟隨解析度。進位後換算回當前像素時保留原座標。 */
+  split_ratios[axis] = pixels == extent/2 ? SPLIT_SCALE/2 :
+                     (int)(((int64_t)pixels*SPLIT_SCALE+extent-1)/extent);
+}
+
+static struct SplitRange split_limits(enum SplitAxis axis) {
+  struct SplitRange span = split_area(axis);
+  struct SplitRange limits = {span.first+SPLIT_GAP+1,span.last-SPLIT_GAP-1};
+  unsigned before = axis == SPLIT_COLUMNS ? EDGE_LEFT : EDGE_TOP;
+  unsigned after = axis == SPLIT_COLUMNS ? EDGE_RIGHT : EDGE_BOTTOM;
+  for (int i=0;i<WIN_COUNT;i++) {
+    const struct Window *p = &windows[i];
+    if (!p->open) continue;
+    unsigned edges = tile_edges[p->placement];
+    int minimum = axis == SPLIT_COLUMNS ? p->min_w : p->min_h;
+    if (edges & before && limits.first < span.first+SPLIT_GAP+minimum)
+      limits.first = span.first+SPLIT_GAP+minimum;
+    if (edges & after && limits.last > span.last-SPLIT_GAP-minimum)
+      limits.last = span.last-SPLIT_GAP-minimum;
+  }
+  return limits;
+}
+
 static bool placement_bounds(const struct Window *p, enum WindowPlacement placement,
                              struct RectBounds *result) {
-  *result = (struct RectBounds){workspace.x+3,workspace.y+2,
-                               workspace.x+workspace.w-3,workspace.y+workspace.h-4};
-  if (placement == WINDOW_MAXIMIZED) return true;
-  result->bottom = workspace.y+workspace.h-SNAP_BOTTOM_INSET;
-  int middle = workspace.x+workspace.w/2;
-  if (placement == WINDOW_LEFT || placement == WINDOW_TOP_LEFT || placement == WINDOW_BOTTOM_LEFT)
-    result->right = middle-3;
-  else result->left = middle+3;
-  int middle_y = result->top+(result->bottom-result->top)/2;
-  if (placement == WINDOW_TOP_LEFT || placement == WINDOW_TOP_RIGHT)
-    result->bottom = middle_y-3;
-  else if (placement == WINDOW_BOTTOM_LEFT || placement == WINDOW_BOTTOM_RIGHT)
-    result->top = middle_y+3;
+  *result = tile_area();
+  if (placement == WINDOW_MAXIMIZED) {
+    result->bottom = workspace.y+workspace.h-4;
+    return true;
+  }
+  unsigned edges = tile_edges[placement];
+  if (edges & EDGE_LEFT) result->right = split_position(SPLIT_COLUMNS)-SPLIT_GAP;
+  if (edges & EDGE_RIGHT) result->left = split_position(SPLIT_COLUMNS)+SPLIT_GAP;
+  if (edges & EDGE_TOP) result->bottom = split_position(SPLIT_ROWS)-SPLIT_GAP;
+  if (edges & EDGE_BOTTOM) result->top = split_position(SPLIT_ROWS)+SPLIT_GAP;
   return result->right-result->left >= p->min_w && result->bottom-result->top >= p->min_h;
 }
 
@@ -285,6 +339,15 @@ void windows_size(int w, int h) {
   sw = w;
   sh = h;
   workspace = area;
+  for (enum SplitAxis axis=SPLIT_COLUMNS;axis<SPLIT_AXES;axis++) {
+    if (split_ratios[axis] == SPLIT_SCALE/2) continue;
+    struct SplitRange limits = split_limits(axis);
+    if (limits.first > limits.last) split_ratios[axis] = SPLIT_SCALE/2;
+    else {
+      int old = split_position(axis), next = bound(old,limits.first,limits.last);
+      if (old != next) remember_split(axis,next);
+    }
+  }
   for (int i = 0; i < WIN_COUNT; ++i) {
     struct Window *p = &windows[i];
     if (!p->open) continue;
@@ -379,6 +442,7 @@ static const enum WinId *window_layers(void) {
 }
 
 size_t windows_request(const char *request,char *reply,size_t capacity) {
+  if (!strncmp(request,"split\t",6)) return split_request(request+6,reply,capacity);
   const char *error = NULL;
   const char *args = strchr(request,'\t');
   if (args) {
@@ -563,7 +627,7 @@ void window_close(enum WinId id) {
   if (id == WIN_APP_REVIEW) app_review_close();
   if (id == WIN_TEXT_EDITOR && !text_editor_close()) return;
   file_picker_window_closed(id);
-  if (id == drag || id == adjust.window) windows_cancel_move();
+  if (id == drag || id == adjust.window || windows_splitting()) windows_cancel_move();
   if ((id == WIN_QUICK_LAUNCH || id == WIN_CLIPBOARD_HISTORY || id == WIN_THREAD_OPTIONS) && window_focus() == id)
     desktop_discard_input();
   if (id == WIN_FILES) {
@@ -618,6 +682,153 @@ enum WinId window_at(int x,int y) {
   }
   return WIN_NONE;
 }
+
+struct SplitGrip {
+  enum SplitAxis axis;
+  enum WinId before, after;
+  struct ControlRect hit;
+};
+
+static bool split_pair(enum SplitAxis axis,int along,struct SplitGrip *grip) {
+  int middle = split_position(axis), offset = SPLIT_GAP+2;
+  bool cols = axis == SPLIT_COLUMNS;
+  enum WinId before = cols ? window_at(middle-offset,along) : window_at(along,middle-offset);
+  enum WinId after = cols ? window_at(middle+offset,along) : window_at(along,middle+offset);
+  if (!placement_allowed(before) || !placement_allowed(after) ||
+      !(tile_edges[windows[before].placement] & (cols ? EDGE_LEFT : EDGE_TOP)) ||
+      !(tile_edges[windows[after].placement] & (cols ? EDGE_RIGHT : EDGE_BOTTOM)) ||
+      (cols ? window_at(middle,along) : window_at(along,middle)) != WIN_NONE)
+    return false;
+  *grip = (struct SplitGrip){axis,before,after,
+    cols ? (struct ControlRect){middle-12,along-22,24,44}
+         : (struct ControlRect){along-22,middle-12,44,24}};
+  return true;
+}
+
+static int split_grips(struct SplitGrip out[4]) {
+  if (showing_desktop || window_fullscreen_id() != WIN_NONE ||
+      windows[WIN_INSTALL].open || power_waiting() || screen_guard_active()) return 0;
+  int tiled = 0;
+  for (int i=0;i<WIN_COUNT && tiled<2;i++)
+    if (window_visible(&windows[i]) && tile_edges[windows[i].placement]) ++tiled;
+  if (tiled < 2) return 0;
+  int count = 0;
+  for (enum SplitAxis axis=SPLIT_COLUMNS;axis<SPLIT_AXES;axis++) {
+    struct SplitRange limits = split_limits(axis);
+    if (limits.first >= limits.last) continue;
+    enum SplitAxis along = axis == SPLIT_COLUMNS ? SPLIT_ROWS : SPLIT_COLUMNS;
+    struct SplitRange span = split_area(along);
+    int middle = split_position(along);
+    struct SplitGrip first, second, merged;
+    bool has_first = split_pair(axis,span.first+(middle-span.first)/2,&first);
+    bool has_second = split_pair(axis,middle+(span.last-middle)/2,&second);
+    if (has_first && has_second && first.before == second.before && first.after == second.after &&
+        split_pair(axis,span.first+(span.last-span.first)/2,&merged) &&
+        merged.before == first.before && merged.after == first.after) {
+      out[count++] = merged;
+    } else {
+      if (has_first) out[count++] = first;
+      if (has_second) out[count++] = second;
+    }
+  }
+  return count;
+}
+
+static bool split_available(enum SplitAxis axis,enum WinId owner) {
+  struct SplitGrip grips[4];
+  int count = split_grips(grips);
+  for (int i=0;i<count;i++)
+    if (grips[i].axis == axis && (owner == WIN_NONE || grips[i].before == owner || grips[i].after == owner))
+      return true;
+  return false;
+}
+
+static void apply_split(enum SplitAxis axis,int position) {
+  struct SplitRange limits = split_limits(axis);
+  if (limits.first > limits.last) return;
+  int next = bound(position,limits.first,limits.last);
+  if (next == split_position(axis)) return;
+  remember_split(axis,next);
+  for (int i=0;i<WIN_COUNT;i++) {
+    struct Window *p = &windows[i];
+    if (!p->open || !tile_edges[p->placement]) continue;
+    struct RectBounds rect;
+    if (placement_bounds(p,p->placement,&rect)) set_window_bounds(p,rect);
+  }
+  desktop_invalidate();
+}
+
+static size_t split_request(const char *request,char *reply,size_t capacity) {
+  const char *number = strchr(request,'\t');
+  enum SplitAxis axis = SPLIT_AXES;
+  if (number && number-request == 7 && !memcmp(request,"columns",7)) axis = SPLIT_COLUMNS;
+  if (number && number-request == 4 && !memcmp(request,"rows",4)) axis = SPLIT_ROWS;
+  int written;
+  if (axis == SPLIT_AXES) written = snprintf(reply,capacity,"E\tsplit\n");
+  else {
+    size_t count = strspn(number+1,"0123456789");
+    unsigned percent = count && count <= 3 && !number[1+count] ? (unsigned)atoi(number+1) : 101u;
+    if (percent > 100) written = snprintf(reply,capacity,"E\tsplit\n");
+    else if (!split_available(axis,WIN_NONE)) written = snprintf(reply,capacity,"E\tadjacent\n");
+    else {
+      struct SplitRange span = split_area(axis);
+      windows_cancel_move();
+      apply_split(axis,span.first+(span.last-span.first)*(int)percent/100);
+      written = snprintf(reply,capacity,"s\t%s\t%d\n",
+                         axis == SPLIT_COLUMNS ? "columns" : "rows",split_position(axis));
+    }
+  }
+  return written > 0 && (size_t)written < capacity ? (size_t)written : 0;
+}
+
+static bool grab_split(int x,int y) {
+  struct SplitGrip grips[4];
+  int count = split_grips(grips);
+  if (!count) return false;
+  enum WinId above = window_at(x,y);
+  for (int i=0;i<count;i++) {
+    const struct SplitGrip *g = &grips[i];
+    int across = g->axis == SPLIT_COLUMNS ? x : y;
+    bool handle = control_contains(g->hit,x,y) &&
+                  (above == WIN_NONE || above == g->before || above == g->after);
+    if (!handle && (above != WIN_NONE || abs(across-split_position(g->axis)) >= SPLIT_GAP)) continue;
+    struct SplitGrip point;
+    int along = g->axis == SPLIT_COLUMNS ? y : x;
+    if (!handle && !split_pair(g->axis,along,&point)) continue;
+    split_drag.axis = g->axis;
+    split_drag.start = across;
+    split_drag.preview = split_position(g->axis);
+    desktop_invalidate();
+    return true;
+  }
+  return false;
+}
+
+static void draw_split_handles(void) {
+  struct SplitGrip grips[4];
+  int count = split_grips(grips);
+  for (int i=0;i<count;i++) {
+    struct ControlRect r = grips[i].hit;
+    bool cols = grips[i].axis == SPLIT_COLUMNS;
+    int w = cols ? 12 : 32, h = cols ? 32 : 12;
+    int x = r.x+(r.w-w)/2, y = r.y+(r.h-h)/2;
+    unsigned tint = split_drag.axis == grips[i].axis ? ACCENT : 0x536675;
+    linux_protect_retained_rect(x,y,w,h);
+    rounded(x,y,w,h,6,tint);
+    for (int dot=0;dot<3;dot++)
+      rounded(x+(cols ? 5 : 8+dot*7),y+(cols ? 8+dot*7 : 5),2,2,1,0xf8fafc);
+  }
+  if (windows_splitting()) {
+    struct RectBounds r = tile_area();
+    bool cols = split_drag.axis == SPLIT_COLUMNS;
+    int guide = split_drag.preview;
+    int x = cols ? guide-1 : r.left, y = cols ? r.top : guide-1;
+    int w = cols ? 3 : r.right-r.left, h = cols ? r.bottom-r.top : 3;
+    linux_protect_retained_rect(x,y,w,h);
+    rect(x,y,w,h,ACCENT);
+  }
+}
+
 static unsigned edge_at(const struct Window *p, int x, int y) {
   if (p->placement == WINDOW_MAXIMIZED || (y >= 4 && y < 33 && x >= p->w - 117 && x < p->w - 6))
     return 0;
@@ -811,6 +1022,7 @@ void windows_draw(void (*content)(enum WinId, int, int)) {
       rounded(r.left,r.top,112,32,8,0xd2d9d5);
       label(r.left+8,r.top+8,window_title(i),INK,1,r.right-4);
     }
+  draw_split_handles();
   if (windows_adjusting()) draw_keyboard_adjustment();
   else if (drag != WIN_NONE && snap_preview != WINDOW_FLOATING) {
     struct RectBounds preview;
@@ -828,6 +1040,7 @@ bool windows_press(int x, int y,
         return true;
       }
     }
+  if (grab_split(x,y)) return true;
   enum WinId id = window_at(x,y);
   if (id != WIN_NONE) {
     const struct Window *p = &windows[id];
@@ -895,14 +1108,16 @@ static enum WindowPlacement placement_at(const struct Window *p, int x, int y) {
 }
 
 void windows_cancel_move(void) {
-  if (drag == WIN_NONE && !windows_adjusting()) return;
+  if (drag == WIN_NONE && !windows_adjusting() && !windows_splitting()) return;
   adjust.window = WIN_NONE;
   drag = WIN_NONE;
   snap_preview = WINDOW_FLOATING;
+  split_drag.axis = SPLIT_AXES;
   desktop_invalidate();
 }
 
 bool windows_adjusting(void) { return adjust.window != WIN_NONE; }
+bool windows_splitting(void) { return split_drag.axis != SPLIT_AXES; }
 
 void windows_title_action(enum WinId id, enum WindowAction action) {
   if (id == WIN_NONE || id != window_focus() || power_waiting() || screen_guard_active()) return;
@@ -998,7 +1213,43 @@ bool windows_place_key(unsigned key, bool down) {
   return true;
 }
 
+bool windows_split_key(unsigned key,bool down,bool fine) {
+  enum SplitAxis axis;
+  int sign;
+  switch (key) {
+  case KEY_LEFT: axis = SPLIT_COLUMNS; sign = -1; break;
+  case KEY_RIGHT: axis = SPLIT_COLUMNS; sign = 1; break;
+  case KEY_UP: axis = SPLIT_ROWS; sign = -1; break;
+  case KEY_DOWN: axis = SPLIT_ROWS; sign = 1; break;
+  default: return false;
+  }
+  enum WinId owner = window_focus();
+  if (owner == WIN_NONE || !split_available(axis,owner)) return false;
+  if (down) apply_split(axis,split_position(axis)+sign*(fine ? 1 : 16));
+  return true;
+}
+
 bool windows_move(int x, int y, bool down) {
+  if (windows_splitting()) {
+    enum SplitAxis axis = split_drag.axis;
+    struct SplitRange limits = split_limits(axis);
+    if (limits.first > limits.last || !split_available(axis,WIN_NONE)) {
+      windows_cancel_move();
+      return true;
+    }
+    int across = axis == SPLIT_COLUMNS ? x : y;
+    int next = bound(split_position(axis)+across-split_drag.start,limits.first,limits.last);
+    if (down) {
+      if (next != split_drag.preview) {
+        split_drag.preview = next;
+        desktop_invalidate();
+      }
+    } else {
+      apply_split(axis,next);
+      windows_cancel_move();
+    }
+    return true;
+  }
   if (drag == WIN_NONE)
     return false;
   struct Window *p = &windows[drag];

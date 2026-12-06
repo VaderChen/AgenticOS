@@ -68,6 +68,8 @@ void windows_cancel_move(void);
 bool windows_adjusting(void);
 void windows_adjust_key(unsigned key, bool down, bool fine);
 bool windows_place_key(unsigned key, bool down);
+bool windows_splitting(void);
+bool windows_split_key(unsigned key,bool down,bool fine);
 bool windows_desktop_showing(void);
 bool windows_desktop_available(void);
 void windows_desktop_toggle(void);

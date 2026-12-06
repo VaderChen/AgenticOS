@@ -241,7 +241,7 @@ struct WindowGeometry<'a> {
 
 pub(super) fn windows(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
-    const USAGE: &str = "用法  agenticos --windows list [--json]\n      agenticos --windows pin|unpin 視窗ID\n      agenticos --windows geometry 視窗ID [--json]\n      agenticos --windows tile 視窗ID 位置 [--json]\n  位置可用 left、right、top-left、top-right、bottom-left、bottom-right、maximized、floating。";
+    const USAGE: &str = "用法  agenticos --windows list [--json]\n      agenticos --windows pin|unpin 視窗ID\n      agenticos --windows geometry 視窗ID [--json]\n      agenticos --windows tile 視窗ID 位置 [--json]\n      agenticos --windows split columns|rows 百分比 [--json]\n  位置可用 left、right、top-left、top-right、bottom-left、bottom-right、maximized、floating。";
     if matches!(args, [help] if help == "--help") {
         println!("{USAGE}");
         return Ok(());
@@ -263,6 +263,11 @@ pub(super) fn windows(args: &[String]) -> anyhow::Result<()> {
             ensure!(valid(id), "視窗 ID 格式不符");
             ensure!(valid(placement), "視窗位置格式不符");
             format!("tile\t{id}\t{placement}")
+        }
+        [op, axis, percent] if op == "split" && matches!(axis.as_str(), "columns" | "rows") => {
+            let percent: u8 = percent.parse().context(USAGE)?;
+            ensure!(percent <= 100, "比例須在 0% 至 100% 之間");
+            format!("split\t{axis}\t{percent}")
         }
         _ => bail!("{USAGE}"),
     };
@@ -294,10 +299,23 @@ pub(super) fn windows(args: &[String]) -> anyhow::Result<()> {
             }
             return Ok(());
         }
+        Some(line) if line.starts_with("s\t") => {
+            let (axis, position) = line[2..].split_once('\t').context("分隔線回覆欄位不符")?;
+            ensure!(matches!(axis, "columns" | "rows") && lines.next().is_none(), "分隔線回覆格式不符");
+            let position: u32 = position.parse()?;
+            if json {
+                println!("{}", serde_json::json!({"axis":axis,"position":position}));
+            } else {
+                println!("{axis}\t{position}");
+            }
+            return Ok(());
+        }
         Some("v1") => {}
         Some("E\tunknown") => bail!("無法識別這個視窗 ID"),
         Some("E\tclosed") => bail!("指定的視窗目前已關閉"),
         Some("E\tplacement") => bail!("無法識別指定的排列位置"),
+        Some("E\tsplit") => bail!("分隔線方向或比例不符"),
+        Some("E\tadjacent") => bail!("目前沒有可調整分隔線的相鄰貼齊視窗"),
         Some("E\tsize") => bail!("目前的工作區無法容納這個視窗的最小尺寸"),
         Some("E\tunavailable") => bail!("桌面暫時無法執行這項視窗操作"),
         _ => bail!("視窗回覆格式不符"),

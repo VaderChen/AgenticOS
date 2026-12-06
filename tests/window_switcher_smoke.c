@@ -292,6 +292,104 @@ static void verify_corner_tiles(void) {
   assert(windows_request("geometry\tfiles",reply,sizeof reply) && !strcmp(reply,"E\tclosed\n"));
 }
 
+static void split_shortcut(unsigned scan,bool fine) {
+  on_key(KEY_RIGHT_CTRL,true);
+  on_key(KEY_RIGHT_SUPER,true);
+  on_key(KEY_LEFT_ALT,true);
+  if (fine) on_key(KEY_LEFT_SHIFT,true);
+  key(scan);
+  if (fine) on_key(KEY_LEFT_SHIFT,false);
+  on_key(KEY_LEFT_ALT,false);
+  on_key(KEY_RIGHT_SUPER,false);
+  on_key(KEY_RIGHT_CTRL,false);
+}
+
+static void verify_tile_dividers(void) {
+  struct SplitGrip grips[4];
+  char response[WINDOWS_REPLY_LIMIT];
+  window_open(WIN_TERMINAL);
+  arrange_key(KEY_LEFT);
+  assert(windows_request("split\tcolumns\t60",response,sizeof response) &&
+         !strcmp(response,"E\tadjacent\n"));
+  window_open(WIN_TIME);
+  arrange_key(KEY_RIGHT);
+  assert(split_grips(grips) == 1 && grips[0].axis == SPLIT_COLUMNS);
+  const struct Window *left = window_get(WIN_TERMINAL), *right = window_get(WIN_TIME);
+  struct RectBounds restore = restore_bounds(left);
+  struct ControlRect hit = grips[0].hit;
+  int x = split_position(SPLIT_COLUMNS), y = hit.y+hit.h/2;
+  int initial_width = left->w, initial_right = right->x;
+  pointer(x,y,true,false);
+  pointer(x+30,y,true,false);
+  assert(windows_splitting() && split_drag.preview == x+30);
+  assert(left->w == initial_width && right->x == initial_right);
+  draw(HEIGHT,getenv("AOS_WINDOW_SPLIT_PREVIEW"));
+  pointer(x+30,y,false,false);
+  assert(!windows_splitting() && left->w == initial_width+30 && right->x == initial_right+30);
+  assert(left->placement == WINDOW_LEFT && right->placement == WINDOW_RIGHT && window_focus() == WIN_TIME);
+
+  split_shortcut(KEY_LEFT,false);
+  split_shortcut(KEY_RIGHT,true);
+  assert(split_position(SPLIT_COLUMNS) == x+15);
+  int current = split_position(SPLIT_COLUMNS);
+  pointer(current,y,true,true);
+  pointer(0,y,true,true);
+  assert(windows_splitting() && split_drag.preview == split_limits(SPLIT_COLUMNS).first);
+  key(KEY_ESCAPE);
+  pointer(0,y,false,true);
+  assert(!windows_splitting() && split_position(SPLIT_COLUMNS) == current);
+  struct SplitRange old = split_area(SPLIT_COLUMNS);
+  enum DockPosition dock = dock_position;
+  pointer(current,y,true,true);
+  pointer(current+10,y,true,true);
+  assert(windows_splitting());
+  dock_position = DOCK_TOP;
+  windows_size(1280,772);
+  assert(!windows_splitting());
+  struct SplitRange wide = split_area(SPLIT_COLUMNS);
+  int scaled = split_position(SPLIT_COLUMNS);
+  assert(abs((scaled-wide.first)*(old.last-old.first)-(current-old.first)*(wide.last-wide.first))
+         <= old.last-old.first);
+  assert(left->x+left->w+SPLIT_GAP == scaled && right->x-SPLIT_GAP == scaled);
+  dock_position = dock;
+  windows_size(WIDTH,BODY);
+  pointer(current,y,false,true);
+  assert(split_position(SPLIT_COLUMNS) == current);
+  assert(windows_request("split\tcolumns\t100",response,sizeof response));
+  assert(!strncmp(response,"s\tcolumns\t",10) && right->w == right->min_w);
+  assert(windows_request("split\tcolumns\t50",response,sizeof response) && split_position(SPLIT_COLUMNS) == x);
+  arrange_key(KEY_DOWN);
+  window_open(WIN_TERMINAL);
+  arrange_key(KEY_DOWN);
+  struct RectBounds returned = window_bounds(left);
+  assert(!memcmp(&returned,&restore,sizeof restore));
+  window_close(WIN_TERMINAL);
+  window_close(WIN_TIME);
+
+  static const enum WinId ids[] = {WIN_TERMINAL,WIN_BROWSER,WIN_NOTIFICATIONS,WIN_CONTENT};
+  for (int i=0;i<4;i++) {
+    window_open(ids[i]);
+    assert(window_place(ids[i],(enum WindowPlacement)(WINDOW_TOP_LEFT+i)));
+  }
+  assert(split_grips(grips) == 4);
+  const struct Window *upper = window_get(WIN_BROWSER), *lower = window_get(WIN_CONTENT);
+  int before = split_position(SPLIT_ROWS);
+  /* 600 像素的高度只略高於瀏覽器與兩個下方視窗的最小高度。 */
+  split_shortcut(KEY_DOWN,false);
+  int after = split_position(SPLIT_ROWS);
+  assert(after > before && upper->y+upper->h == after-SPLIT_GAP && lower->y == after+SPLIT_GAP);
+  assert(window_get(WIN_NOTIFICATIONS)->y == lower->y && left->h == upper->h);
+  assert(windows_request("split\trows\t50",response,sizeof response) &&
+         !strncmp(response,"s\trows\t",7) && split_position(SPLIT_ROWS) == before);
+
+  window_open(WIN_SETTINGS);
+  set_window_bounds(&windows[WIN_SETTINGS],(struct RectBounds){x-40,0,x+40,BODY-50});
+  assert(!split_available(SPLIT_COLUMNS,WIN_NONE));
+  window_close(WIN_SETTINGS);
+  for (int i=3;i>=0;i--) window_close(ids[i]);
+  assert(split_grips(grips) == 0);
+}
+
 static enum WinId selection(void) {
   assert(windows_switcher_active());
   return switcher.ids[switcher.selected];
@@ -677,9 +775,11 @@ static void verify_pinned_windows(void) {
   window_close(WIN_CONSOLE);
 }
 
-static void verify_windows_ipc(void) {
+static void verify_windows_ipc(bool divider) {
   window_open(WIN_TERMINAL);
-  window_open(WIN_CONSOLE);
+  enum WinId other = divider ? WIN_TIME : WIN_CONSOLE;
+  if (divider) window_open(WIN_BROWSER);
+  window_open(other);
   desktop_open_start();
   FILE *ready = fopen("/tmp/window-pin-ready","w");
   assert(ready && !fclose(ready));
@@ -691,7 +791,7 @@ static void verify_windows_ipc(void) {
     desktop_open_poll(waiters,hal.millis(),access("/tmp/window-pin-lock",F_OK) != 0);
   }
   assert(!access("/tmp/window-pin-done",F_OK));
-  assert(!window_get(WIN_TERMINAL)->pinned && window_focus() == WIN_CONSOLE);
+  assert(!window_get(WIN_TERMINAL)->pinned && window_focus() == other);
 }
 
 int main(int argc,char **argv) {
@@ -706,14 +806,16 @@ int main(int argc,char **argv) {
   on_key(KEY_LEFT_ALT,false);
   assert(!windows_switcher_active() && window_focus() == WIN_NONE);
   verify_pinned_windows();
-  if (getenv("AOS_WINDOW_PIN_IPC")) {
-    verify_windows_ipc();
-    puts("視窗置頂、繪圖順序、焦點與終端機通道驗證通過。");
+  bool divider = getenv("AOS_WINDOW_DIVIDER_IPC") != NULL;
+  if (divider || getenv("AOS_WINDOW_PIN_IPC")) {
+    verify_windows_ipc(divider);
+    puts("視窗配置、視窗置頂、焦點與終端機通道驗證通過。");
     return 0;
   }
   verify_show_desktop();
   verify_snap();
   verify_corner_tiles();
+  verify_tile_dividers();
   verify_keyboard_adjustment();
   verify_keyboard();
   verify_touch();

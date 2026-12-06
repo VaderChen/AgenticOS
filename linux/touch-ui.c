@@ -1396,7 +1396,7 @@ static bool context_layout(struct ContextPanel *panel, int x, int y) {
 bool linux_context_menu(int x, int y, int w, int h) {
   windows_size(w, h);
   if (windows_switcher_active()) return true;
-  if (windows_adjusting()) { windows_cancel_move(); return true; }
+  if (windows_adjusting() || windows_splitting()) { windows_cancel_move(); return true; }
   context.open = context.files = context.folder = context_hit = false;
   context.terminal_font = false;
   context.trash = false;
@@ -1674,6 +1674,7 @@ int linux_edit_target(void) {
 }
 bool linux_window_motion(int x, int y, bool down, int w, int h) {
   (void)w;
+  if (windows_splitting()) return windows_move(x,y,down);
   if (windows_switcher_active()) {
     terminal_scroll_cancel();
     return windows_switcher_motion(y,down);
@@ -2183,6 +2184,13 @@ bool linux_surface_key(unsigned key, bool down) {
   }
   bool ctrl = key_modifiers & MOD_CTRL, shift = key_modifiers & MOD_SHIFT;
   bool command = key_modifiers & MOD_COMMAND, alt = key_modifiers & MOD_ALT;
+  if (windows_splitting()) {
+    if (down && key == KEY_ESCAPE) {
+      windows_cancel_move();
+      panel_activation_key = key;
+    }
+    return true;
+  }
   if (windows_adjusting()) {
     windows_adjust_key(key,down,shift);
     if (down && !windows_adjusting()) panel_activation_key = key;
@@ -2302,6 +2310,10 @@ bool linux_surface_key(unsigned key, bool down) {
     return true;
   }
   if (ctrl && command && !alt && !shift && windows_place_key(key,down)) {
+    if (down) shell_menu_close();
+    return true;
+  }
+  if (ctrl && command && alt && windows_split_key(key,down,shift)) {
     if (down) shell_menu_close();
     return true;
   }
