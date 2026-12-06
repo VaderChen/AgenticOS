@@ -1,5 +1,5 @@
 FROM alpine:3.24.4 AS packages
-RUN apk add --no-cache curl iproute2 bind-tools ipmitool iputils ca-certificates traceroute openssh-client-default lsblk findmnt lscpu jq procps-ng
+RUN apk add --no-cache curl iproute2 bind-tools ipmitool iputils ca-certificates traceroute openssh-client-default lsblk findmnt lscpu jq procps-ng git
 FROM packages AS hardware
 RUN apk add --no-cache pciutils lm-sensors
 FROM packages AS process_tools
@@ -17,6 +17,8 @@ COPY --from=packages /lib /lib
 COPY --from=packages /usr/lib /usr/lib
 COPY --from=packages /usr/bin /usr/bin
 COPY --from=packages /usr/sbin /usr/sbin
+COPY --from=packages /usr/libexec/git-core /usr/libexec/git-core
+COPY --from=packages /usr/share/git-core /usr/share/git-core
 COPY --from=packages /bin /bin
 COPY --from=packages /sbin /sbin
 COPY --from=packages /etc/ssl/certs/ca-certificates.crt /ca-certificates.crt

@@ -5,7 +5,7 @@ use std::{
     ffi::{CStr, OsStr},
     mem::MaybeUninit,
     os::unix::{ffi::OsStrExt, process::CommandExt},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Command,
     ptr,
 };
@@ -48,8 +48,12 @@ fn desktop_account() -> Result<(u32, u32, PathBuf)> {
 }
 
 pub(crate) fn command() -> Result<(Command, PathBuf)> {
+    command_for(&env::current_exe().context("找不到 AgenticOS 程式")?)
+}
+
+pub(crate) fn command_for(program: &Path) -> Result<(Command, PathBuf)> {
     let (uid, gid, home) = desktop_account()?;
-    let mut command = Command::new(env::current_exe().context("找不到 AgenticOS 程式")?);
+    let mut command = Command::new(program);
     command.env_clear().env("HOME", &home);
     if unsafe { libc::geteuid() } == 0 {
         // 使用一般帳號，並清除系統服務的補充群組。

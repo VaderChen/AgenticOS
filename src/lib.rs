@@ -14,6 +14,8 @@ pub mod directory_compare;
 pub mod file_checksum;
 pub mod file_bytes;
 pub mod file_compare;
+#[cfg(target_os = "linux")]
+pub mod git_status;
 mod games;
 mod local_ai;
 pub mod provider;

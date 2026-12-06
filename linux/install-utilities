@@ -46,7 +46,7 @@ install -m 755 agenticos-monitor /usr/local/bin/agenticos-monitor
 if [ -x "$release/usr/bin/sensors" ] && [ -f "$release/etc/sensors3.conf" ] && [ ! -e /etc/sensors3.conf ] && [ ! -L /etc/sensors3.conf ]; then
     install -m 644 "$release/etc/sensors3.conf" /etc/sensors3.conf
 fi
-for path in usr/bin/sensors usr/bin/pidstat usr/bin/lslocks usr/bin/namei usr/bin/getfacl usr/bin/pgrep \
+for path in usr/bin/sensors usr/bin/pidstat usr/bin/lslocks usr/bin/namei usr/bin/getfacl usr/bin/pgrep usr/bin/git \
     usr/bin/taskset usr/bin/chrt usr/bin/ionice usr/bin/renice \
     sbin/nstat usr/bin/agenticos-ext4-copy sbin/e2fsck usr/sbin/e2image; do
     if [ -x "$release/$path" ]; then

@@ -5,6 +5,11 @@ name=${0##*/}
 [ "$name" != agenticos-ipmi ] || name=ipmitool
 case "$name" in scp|sftp) set -- -S /usr/local/bin/ssh "$@";; esac
 if [ "$name" = lspci ]; then set -- -i "$base/usr/share/hwdata/pci.ids" "$@"; fi
+if [ "$name" = git ]; then
+    export GIT_EXEC_PATH="${GIT_EXEC_PATH:-$base/usr/libexec/git-core}"
+    export GIT_TEMPLATE_DIR="${GIT_TEMPLATE_DIR:-$base/usr/share/git-core/templates}"
+    export LD_LIBRARY_PATH="$base/lib:$base/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
 export SSL_CERT_FILE="$base/ca-certificates.crt"
 for dir in usr/bin usr/sbin bin sbin; do
     path="$base/$dir/$name"

@@ -1,0 +1,377 @@
+//! 以 Git 的穩定格式讀取本機工作樹狀態。
+use crate::process::{bounded_output, executable, stop_with_parent};
+use anyhow::{Context, Result, ensure};
+use serde::Serialize;
+use std::{
+    collections::BTreeSet,
+    env,
+    ffi::OsStr,
+    os::unix::ffi::OsStrExt,
+    path::Path,
+    process::Command,
+    sync::atomic::AtomicBool,
+    time::{Duration, Instant},
+};
+
+const MAX_ENTRIES: usize = 24;
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Serialize)]
+struct FileName {
+    path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path_hex: Option<String>,
+}
+
+impl FileName {
+    fn new(bytes: &[u8]) -> Self {
+        let path = Path::new(OsStr::from_bytes(bytes));
+        Self {
+            path: path.to_string_lossy().into_owned(),
+            path_hex: path
+                .to_str()
+                .is_none()
+                .then(|| crate::monitor::process_location::hex_path(path)),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Change {
+    #[serde(flatten)]
+    name: FileName,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    original: Option<FileName>,
+    kind: &'static str,
+    index_status: Option<char>,
+    worktree_status: Option<char>,
+    submodule: bool,
+}
+
+#[derive(Default, Serialize)]
+struct Counts {
+    changed_paths: usize,
+    staged: usize,
+    unstaged: usize,
+    untracked_paths: usize,
+    conflicts: usize,
+}
+
+#[derive(Serialize)]
+pub struct Status {
+    repository: FileName,
+    branch: Option<String>,
+    head: Option<String>,
+    upstream: Option<String>,
+    ahead: Option<u32>,
+    behind: Option<u32>,
+    detached: bool,
+    unborn: bool,
+    filters_disabled: bool,
+    counts: Counts,
+    omitted: usize,
+    changes: Vec<Change>,
+}
+
+fn parse(root: &[u8], data: &[u8], filters_disabled: bool) -> Result<Status> {
+    let mut status = Status {
+        repository: FileName::new(root),
+        branch: None,
+        head: None,
+        upstream: None,
+        ahead: None,
+        behind: None,
+        detached: false,
+        unborn: false,
+        filters_disabled,
+        counts: Counts::default(),
+        omitted: 0,
+        changes: Vec::new(),
+    };
+    let mut records = data
+        .strip_suffix(b"\0")
+        .context("Git 工作樹狀態缺少結束標記")?
+        .split(|b| *b == 0);
+    while let Some(record) = records.next() {
+        if let Some(header) = record.strip_prefix(b"# ") {
+            let Some((key, value)) = std::str::from_utf8(header)?.split_once(' ') else {
+                continue;
+            };
+            match key {
+                "branch.head" if value == "(detached)" => status.detached = true,
+                "branch.head" => status.branch = Some(value.into()),
+                "branch.oid" if value == "(initial)" => status.unborn = true,
+                "branch.oid" => status.head = Some(value.into()),
+                "branch.upstream" => status.upstream = Some(value.into()),
+                "branch.ab" => {
+                    let (ahead, behind) = value.split_once(' ').context("Git 分支同步資訊錯誤")?;
+                    status.ahead = Some(
+                        ahead
+                            .strip_prefix('+')
+                            .context("Git ahead 格式錯誤")?
+                            .parse()?,
+                    );
+                    status.behind = Some(
+                        behind
+                            .strip_prefix('-')
+                            .context("Git behind 格式錯誤")?
+                            .parse()?,
+                    );
+                }
+                _ => {}
+            }
+            continue;
+        }
+        let change = parse_change(record, &mut records, &mut status.counts)?;
+        status.counts.changed_paths += 1;
+        if status.changes.len() < MAX_ENTRIES {
+            status.changes.push(change);
+        } else {
+            status.omitted += 1;
+        }
+    }
+    ensure!(
+        status.branch.is_some() || status.detached,
+        "Git 未回傳分支狀態"
+    );
+    Ok(status)
+}
+
+fn parse_change<'a>(
+    record: &'a [u8],
+    records: &mut impl Iterator<Item = &'a [u8]>,
+    counts: &mut Counts,
+) -> Result<Change> {
+    if let Some(path) = record.strip_prefix(b"? ") {
+        counts.untracked_paths += 1;
+        return Ok(Change {
+            name: FileName::new(path),
+            original: None,
+            kind: "untracked",
+            index_status: None,
+            worktree_status: None,
+            submodule: false,
+        });
+    }
+    // 固定欄位讀完後，路徑保留原有的空格、換行及非 UTF-8 位元組。
+    let skip = match record.first() {
+        Some(b'1') => 5,
+        Some(b'2') => 6,
+        Some(b'u') => 7,
+        _ => anyhow::bail!("Git 回傳未知的檔案狀態"),
+    };
+    let mut fields = record.splitn(skip + 4, |b| *b == b' ');
+    let entry = fields.next().context("Git 記錄缺少類型")?;
+    let &[index, worktree] = fields.next().context("Git 記錄缺少狀態")? else {
+        anyhow::bail!("Git 檔案狀態格式錯誤");
+    };
+    let submodule = fields.next().is_some_and(|field| field.starts_with(b"S"));
+    let path = fields
+        .nth(skip)
+        .filter(|path| !path.is_empty())
+        .context("Git 記錄缺少檔案路徑")?;
+    let (kind, original) = match entry {
+        b"1" => ("tracked", None),
+        b"2" => {
+            let from = records
+                .next()
+                .filter(|path| !path.is_empty())
+                .context("Git 更名記錄缺少原始路徑")?;
+            let kind = if index == b'C' || worktree == b'C' {
+                "copied"
+            } else {
+                "renamed"
+            };
+            (kind, Some(FileName::new(from)))
+        }
+        b"u" => ("conflict", None),
+        _ => anyhow::bail!("Git 記錄類型格式錯誤"),
+    };
+    if kind == "conflict" {
+        counts.conflicts += 1;
+    } else {
+        counts.staged += usize::from(index != b'.');
+        counts.unstaged += usize::from(worktree != b'.');
+    }
+    Ok(Change {
+        name: FileName::new(path),
+        original,
+        kind,
+        index_status: (index != b'.').then_some(char::from(index)),
+        worktree_status: (worktree != b'.').then_some(char::from(worktree)),
+        submodule,
+    })
+}
+
+pub fn inspect(path: &Path) -> Result<Status> {
+    read(path, false, None, None)
+}
+
+pub(crate) fn inspect_as_desktop(
+    path: &Path,
+    until: Option<Instant>,
+    stop: Option<&AtomicBool>,
+) -> Result<Status> {
+    read(path, true, until, stop)
+}
+
+fn read(
+    path: &Path,
+    desktop: bool,
+    until: Option<Instant>,
+    stop: Option<&AtomicBool>,
+) -> Result<Status> {
+    ensure!(path.is_absolute(), "請指定 Git 工作樹中的絕對目錄路徑");
+    let git = executable("git").context("系統未安裝 Git")?;
+    let deadline = Instant::now() + TIMEOUT;
+    let deadline = Some(until.map_or(deadline, |end| end.min(deadline)));
+    let command = || -> Result<Command> {
+        let mut command = if desktop {
+            crate::desktop_account::command_for(&git)?.0
+        } else {
+            let mut command = Command::new(&git);
+            command
+                .env_clear()
+                .envs(env::var_os("HOME").map(|home| ("HOME", home)));
+            command
+        };
+        command
+            .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+            .env("LC_ALL", "C")
+            .env("GIT_ALLOW_PROTOCOL", "")
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .args([
+                "--no-optional-locks",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
+            .current_dir(path);
+        stop_with_parent(&mut command);
+        Ok(command)
+    };
+    let (code, root) = bounded_output(
+        command()?.args(["rev-parse", "--show-toplevel"]),
+        &[],
+        stop,
+        16 * 1024,
+        deadline,
+    )?;
+    ensure!(code.success(), "無法讀取指定目錄的 Git 工作樹");
+    let root = root
+        .strip_suffix(b"\n")
+        .filter(|path| path.starts_with(b"/"))
+        .context("Git 未回傳工作樹的絕對路徑")?;
+
+    // Git 有時須比對實際檔案內容。停用工作樹可設定的外部轉換指令。
+    let (code, filters) = bounded_output(
+        command()?.args([
+            "config",
+            "--null",
+            "--name-only",
+            "--get-regexp",
+            r"^filter\..*\.(clean|process|required)$",
+        ]),
+        &[],
+        stop,
+        64 * 1024,
+        deadline,
+    )?;
+    ensure!(
+        code.success() || code.code() == Some(1) && filters.is_empty(),
+        "無法讀取 Git 轉換設定"
+    );
+    let mut drivers = BTreeSet::new();
+    for key in filters.split(|b| *b == 0).filter(|key| !key.is_empty()) {
+        let (driver, _) = std::str::from_utf8(key)?
+            .rsplit_once('.')
+            .context("Git 轉換設定格式錯誤")?;
+        ensure!(
+            driver.starts_with("filter.") && !driver.contains('='),
+            "Git 轉換設定名稱無法停用"
+        );
+        drivers.insert(driver);
+    }
+    let mut status = command()?;
+    for driver in &drivers {
+        for setting in ["clean=", "process=", "required=false"] {
+            status.arg("-c").arg(format!("{driver}.{setting}"));
+        }
+    }
+    status.args([
+        "status",
+        "--porcelain=v2",
+        "-z",
+        "--branch",
+        "--ahead-behind",
+        "--untracked-files=normal",
+        "--ignore-submodules=dirty",
+        "--renames",
+    ]);
+    let (code, output) = bounded_output(&mut status, &[], stop, 8 * 1024 * 1024, deadline)?;
+    ensure!(code.success(), "無法取得 Git 工作樹狀態");
+    parse(root, &output, !drivers.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn separates_index_worktree_conflicts_and_literal_paths() -> Result<()> {
+        let report = parse(
+            b"/work/\xff",
+            b"# branch.oid abc\0# branch.head main\0# branch.upstream origin/main\0# branch.ab +2 -3\0\
+              1 MM N... 100644 100644 100644 abc def folder/two words\0\
+              2 R. N... 100644 100644 100644 abc abc R100 renamed\nfile\0original\tfile\0\
+              u UU N... 100644 100644 100644 100644 abc def cab collision\0? \xfffile\0",
+            false,
+        )?;
+        assert_eq!(
+            report.repository.path_hex.as_deref(),
+            Some("2f776f726b2fff")
+        );
+        assert_eq!(report.branch.as_deref(), Some("main"));
+        assert_eq!((report.ahead, report.behind), (Some(2), Some(3)));
+        assert_eq!(report.counts.changed_paths, 4);
+        assert_eq!((report.counts.staged, report.counts.unstaged), (2, 1));
+        assert_eq!(
+            (report.counts.conflicts, report.counts.untracked_paths),
+            (1, 1)
+        );
+        assert_eq!(report.changes[0].name.path, "folder/two words");
+        assert_eq!(report.changes[1].name.path, "renamed\nfile");
+        assert_eq!(
+            report.changes[1].original.as_ref().unwrap().path,
+            "original\tfile"
+        );
+        assert_eq!(
+            report.changes[3].name.path_hex.as_deref(),
+            Some("ff66696c65")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn limits_paths_without_losing_totals_and_reports_empty_branches() -> Result<()> {
+        let mut data = b"# branch.oid (initial)\0# branch.head trunk\0".to_vec();
+        for i in 0..MAX_ENTRIES + 6 {
+            data.extend_from_slice(format!("? new {i}\0").as_bytes());
+        }
+        let report = parse(b"/work", &data, false)?;
+        assert!(report.unborn && !report.detached && report.head.is_none());
+        assert_eq!(report.counts.changed_paths, MAX_ENTRIES + 6);
+        assert_eq!(report.changes.len(), MAX_ENTRIES);
+        assert_eq!(report.omitted, 6);
+        let report = parse(
+            b"/work",
+            b"# branch.oid abc\0# branch.head (detached)\0",
+            false,
+        )?;
+        assert!(report.detached && !report.unborn && report.branch.is_none());
+        assert_eq!(report.counts.changed_paths, 0);
+        assert!(parse(b"/work", b"# branch.head main\0? missing terminator", false).is_err());
+        Ok(())
+    }
+}

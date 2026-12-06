@@ -152,6 +152,9 @@ fn aliases(name: &str) -> &'static str {
         "host_file_compare" => {
             "比較兩個檔案 檔案比較 比對檔案內容 檔案是否相同 第一個不同位元組 compare files identical binary cmp ファイル比較 파일 비교"
         }
+        "host_git_status" => {
+            "git status git worktree repository status staged unstaged untracked ahead behind merge conflicts 工作樹狀態 儲存庫狀態 目前分支 追蹤分支 已暫存 未暫存 未追蹤 合併衝突 是否有未提交的修改 作業ツリーステータス 작업 트리 상태"
+        }
         "host_text_diff" => {
             "文字檔差異 逐行比對 逐行差異 行數增刪 新增刪除幾行 差異區段 文字差異摘要 diff -u text diff changed lines line comparison テキスト差分 텍스트 차이"
         }
@@ -631,6 +634,17 @@ mod tests {
         }
         for query in ["文字差異摘要", "逐行差異", "diff -u"] {
             assert_eq!(search(&catalog, query, 1, |_| true)[0].name, "host_text_diff");
+        }
+    }
+    #[test]
+    fn git_worktree_queries_find_the_repository_status() {
+        let catalog = [
+            Tool::new("cli", "host_git_status", "", &["path"]),
+            Tool::new("cli", "host_text_diff", "", &["left", "right"]),
+            Tool::new("cli", "host_directory_compare", "", &["left", "right"]),
+        ];
+        for query in ["Git 工作樹狀態", "查目前分支和未暫存的檔案", "git status", "합병 작업 트리 상태"] {
+            assert_eq!(search(&catalog, query, 1, |_| true)[0].name, "host_git_status");
         }
     }
 

@@ -61,7 +61,7 @@ impl Model for Discovery<'_> {
             _ => {
                 let output: Value =
                     serde_json::from_str(h.last().unwrap()["output"].as_str().unwrap())?;
-                let stdout = output["stdout"].as_str().unwrap();
+                let stdout = output["stdout"].as_str().map_or_else(|| output.to_string(), str::to_owned);
                 if self.expected.is_empty() {
                     assert!(stdout.is_empty());
                 } else {
@@ -104,6 +104,31 @@ fn discover_current_identity() -> Result<()> {
     ] {
         discover(query, "current_identity", json!({}), current)?;
     }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "需要 Git 與非特權桌面帳號"]
+fn discover_git_worktree_status() -> Result<()> {
+    let repo = tempfile::tempdir()?;
+    let git = |args: &[&str]| -> Result<()> {
+        ensure!(std::process::Command::new("git").current_dir(repo.path()).args(args).status()?.success());
+        Ok(())
+    };
+    git(&["init", "-q", "-b", "main"])?;
+    std::fs::write(repo.path().join("已暫存.txt"), b"a")?;
+    git(&["add", "--", "已暫存.txt"])?;
+    std::fs::write(repo.path().join("未追蹤.txt"), b"b")?;
+    let index = repo.path().join(".git/index");
+    let before = std::fs::read(&index)?;
+    discover(
+        "查 Git 工作樹有沒有未暫存或未追蹤的檔案",
+        "host_git_status",
+        json!({"path":repo.path()}),
+        r#""untracked_paths":1"#,
+    )?;
+    assert_eq!(std::fs::read(index)?, before);
     Ok(())
 }
 

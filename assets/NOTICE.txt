@@ -36,3 +36,7 @@ https://huggingface.co/PrismLive/PrismVoice-TW
 Linux 原生瀏覽器使用 Alpine Linux 封存的 slirp4netns（GPL-2.0-or-later）及 libslirp（BSD-3-Clause）提供隔離網路。
 https://github.com/rootless-containers/slirp4netns
 https://gitlab.freedesktop.org/slirp/libslirp
+
+系統工具包的 Git 由 Alpine Linux 提供，主要採 GNU GPL 第 2 版。套件內附 GPL 條款，上游授權及原始碼可從 Git 專案查閱，Alpine 的套件資料記錄對應建置版本。
+https://github.com/git/git/blob/master/COPYING
+https://pkgs.alpinelinux.org/packages?name=git&branch=v3.24

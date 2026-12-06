@@ -84,9 +84,11 @@ while read -r component version package_arch; do
       # 封存根目錄可能沿用建置暫存目錄的 0700，一般帳號需能進入工具目錄。
       chmod 755 "$root/$runtime"
       post=linux/installer/network.post
-      for n in pidstat lslocks namei getfacl pgrep; do
+      for n in pidstat lslocks namei getfacl pgrep git; do
         test -x "$root/$runtime/usr/bin/$n" || { echo "請重新建置含 $n 的網路與系統工具包" >&2; exit 1; }
       done
+      test -x "$root/$runtime/usr/libexec/git-core/git-remote-https"
+      test -d "$root/$runtime/usr/share/git-core/templates"
       for n in usr/bin/agenticos-ext4-copy sbin/e2fsck usr/sbin/e2image sbin/nstat \
                usr/bin/taskset usr/bin/chrt usr/bin/ionice usr/bin/renice; do
         test -x "$root/$runtime/$n" || { echo "請重新建置含 $n 的系統工具包" >&2; exit 1; }
@@ -96,7 +98,7 @@ while read -r component version package_arch; do
       sed "s|^base=.*|base=/$runtime|" linux/network/tool > "$work/network-tool"
       put "$work/network-tool" usr/local/libexec/agenticos-net 755
       link /usr/local/libexec/agenticos-net usr/local/libexec/agenticos-ipmi
-      for n in curl ip ss ping ping6 traceroute dig nslookup host netstat wget ssh scp sftp ssh-keygen lsblk findmnt lscpu lspci jq free vmstat iostat mpstat pidstat lslocks namei getfacl pgrep sensors; do link /usr/local/libexec/agenticos-net "usr/local/bin/$n"; done ;;
+      for n in curl ip ss ping ping6 traceroute dig nslookup host netstat wget ssh scp sftp ssh-keygen lsblk findmnt lscpu lspci jq free vmstat iostat mpstat pidstat lslocks namei getfacl pgrep sensors git; do link /usr/local/libexec/agenticos-net "usr/local/bin/$n"; done ;;
     voice) unpack Voice opt/agenticos/voice ;;
     media)
       deps="$media_apk_dependencies"

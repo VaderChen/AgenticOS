@@ -288,6 +288,11 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
 ];
 const COMMANDS: &[(&str, &str, &[&str])] = &[
     (
+        "host_git_status",
+        "Read a Git working tree's branch, commit, upstream ahead and behind counts, staged and unstaged changes, untracked paths and merge conflicts. Supply an absolute Linux directory in the repository. Returns counts and up to 24 paths relative to the repository root, including rename sources. Reads with desktop account permissions and uses local Git refs. It does not run repository filters or fetch remotes, and checks submodule commit changes only.",
+        &["path"],
+    ),
+    (
         "network_ping",
         "Send four rate-limited ICMP echo requests to one Linux hostname or IP address. Returns the resolved address, sent and received counts, and each round-trip time in microseconds. A null round-trip time indicates no reply. The current account must have permission to use ping.",
         &["hostname"],
@@ -697,6 +702,7 @@ pub(super) fn plan_diagnostic(name: &str) -> bool {
         || matches!(
             name,
             "current_identity"
+                | "host_git_status"
                 | "calculate"
                 | "system_load"
                 | "system_pressure"
@@ -748,6 +754,7 @@ pub(super) fn plan_diagnostic(name: &str) -> bool {
 fn platform_program(name: &str) -> Option<&str> {
     let linux = cfg!(target_os = "linux");
     match name {
+        "host_git_status" => linux.then_some("git"),
         "current_identity" => cfg!(any(target_os = "linux", target_os = "macos")).then_some("id"),
         "resolve_host" if linux => Some("getent"),
         "resolve_host" => cfg!(target_os = "macos").then_some("dscacheutil"),
@@ -1386,6 +1393,11 @@ pub(super) fn run_with_stop(
     );
     ensure!(until.is_none_or(|t| Instant::now() < t), "工具執行逾時");
     match name {
+        #[cfg(target_os = "linux")]
+        "host_git_status" => {
+            let report = crate::git_status::inspect_as_desktop(Path::new(&args["path"]), until, stop)?;
+            return Ok(serde_json::to_value(report)?);
+        }
         #[cfg(target_os = "linux")]
         "network_ping" => {
             let result = crate::network_ping::run(&args["hostname"], until, stop, |_| Ok(()))?;

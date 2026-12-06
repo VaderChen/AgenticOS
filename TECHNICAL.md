@@ -575,6 +575,8 @@ HTTPS 執行 HEAD 並回報狀態碼。SSH 驗證主機公鑰及登入，SFTP �
 
 ### 檔案管理
 
+系統工具套件提供標準 `git`。在終端機可執行 `agenticos --git-status /絕對/目錄` 取得 JSON，或請 Agent「查 Git 工作樹狀態」。`cli.host_git_status` 以桌面帳號讀取分支、提交、與本機追蹤分支的差距，以及已暫存、未暫存、未追蹤和衝突項目。每次附上最多 24 個相對於工作樹根目錄的路徑，更名附原始路徑，非 UTF-8 路徑另附原始位元組。未追蹤的目錄按 Git 的預設方式合併列出。查詢期間 Git 停用選擇性的索引寫入及外部轉換指令。套用自訂轉換的工作樹可能與終端機直接執行 `git status` 的結果不同，輸出會標示 `filters_disabled`。子模組回報提交變更。 [Git 工作樹狀態格式](https://git-scm.com/docs/git-status#_porcelain_format_version_2)
+
 在檔案管理員選取 TTF、OTF、TTC 或 OTC 後，按空白鍵或 Enter 可預覽字型。預覽顯示名稱、樣式、字形數與實際字樣。字型有對應的字形時，會顯示英文、繁中、日文或韓文樣本。字型集合可按字型切換圖示，或用 Page Up／Page Down 瀏覽。預覽上限為 64 MiB。字形外框在背景程序反鋸齒點陣化，再交由桌面的既有圖層流程顯示。字型也有獨立的「十六進位」檢視。[ttf-parser](https://docs.rs/ttf-parser/0.25.1/ttf_parser/) · [tiny-skia](https://docs.rs/tiny-skia/0.12.0/tiny_skia/)
 
 在 Linux 終端機執行 `agenticos --files font-info 字型檔 [字型索引]` 可取得 JSON 格式的名稱、樣式、字型版本與字形數。索引從 0 開始。Agent 可查詢「字型檔資訊」，使用桌面帳號讀取相同資料。`sample_languages` 代表字型包含對應的試排字形。

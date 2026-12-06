@@ -42,6 +42,14 @@ fn launch() -> Result<()> {
     #[cfg(target_os = "linux")]
     match env::args_os().nth(1).as_deref().and_then(std::ffi::OsStr::to_str) {
         Some("--files") => return files::run(env::args_os().skip(2).collect()),
+        Some("--git-status") => {
+            let mut args = env::args_os().skip(2);
+            let directory = args.next().context("請指定 Git 工作樹中的絕對目錄路徑")?;
+            ensure!(args.next().is_none(), "用法 agenticos --git-status 絕對目錄路徑");
+            let report = agenticos::git_status::inspect(std::path::Path::new(&directory))?;
+            println!("{}", serde_json::to_string(&report)?);
+            return Ok(());
+        }
         Some("--paint-file") => return paint_file::run(&env::args_os().skip(2).collect::<Vec<_>>()),
         Some("--mail-ui") => return agenticos::vault::mail_ui(),
         Some("--open") => open::run(env::args_os().skip(2).collect()),
@@ -205,6 +213,7 @@ fn launch() -> Result<()> {
                     println!("  --color-meter --help 開啟螢幕取色器或讀取已選色值");
                     println!("  --screenshot        擷取圖形桌面，儲存 PNG 或使用 --clipboard");
                     println!("  --files --help     垃圾桶與 Linux 檔案操作說明");
+                    println!("  --git-status 路徑  以 JSON 讀取 Git 分支與工作樹狀態");
                     println!("  --open 路徑        用桌面應用程式開啟本機檔案");
                     println!("  --open-with --help 選擇這次開啟檔案的桌面應用程式");
                     println!("  --clipboard-history 開啟剪貼簿記錄");
