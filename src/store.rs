@@ -12,6 +12,8 @@ use tempfile::NamedTempFile;
 use uuid::Uuid;
 
 mod tool_log;
+mod reply_preview;
+pub(crate) use reply_preview::{ReplyPreview, ReplyPreviewWriter};
 pub(crate) use tool_log::ToolLogSnapshot;
 
 // 舊桌面以 null 表示尚無資料的陣列與對照表。
@@ -76,6 +78,8 @@ pub struct Thread {
     question_traces: Vec<QuestionTrace>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reply_question: Option<AwaitingReplyQuestion>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    incomplete_reply: Option<ReplyPreview>,
 }
 impl Thread {
     pub(crate) fn resumable_run(&self) -> Option<&str> {
@@ -110,6 +114,11 @@ impl Thread {
 
     pub(crate) fn question_runs(&self, message: usize) -> Option<&[String]> {
         trace_runs(&self.question_traces, message)
+    }
+
+    pub(crate) fn incomplete_reply(&self) -> Option<&ReplyPreview> {
+        self.resumable_run()?;
+        self.incomplete_reply.as_ref()
     }
 }
 
@@ -718,12 +727,14 @@ impl Store {
 
     pub(crate) fn discard_reply(&self) -> Result<()> {
         self.clear_reply_tool_checkpoint()?;
+        self.clear_reply_preview()?;
         self.remove_reply_file(PENDING_REPLY)
     }
 
     pub(crate) fn recover_reply(&mut self) -> Result<()> {
         let Some(pending) = load::<Option<PendingReply>>(&self.dir.join(PENDING_REPLY))? else {
-            return self.clear_reply_tool_checkpoint();
+            self.clear_reply_tool_checkpoint()?;
+            return self.clear_reply_preview();
         };
         ensure!(
             Uuid::parse_str(&pending.run).is_ok() && pending.question.role == "user"
@@ -742,6 +753,10 @@ impl Store {
         self.discard_reply()
     }
     fn save_reply(&mut self, pending: PendingReply, answer: Option<String>) -> Result<()> {
+        let keep_preview = answer.is_none() && pending.instruction.is_none();
+        let preview = keep_preview
+            .then(|| self.saved_reply_preview(&pending.run))
+            .flatten();
         let waiting = pending.reply_question.as_ref().filter(|question| {
             answer.is_none() && !self.desktop.observations.iter().rev().any(|entry| {
                 entry.thread == pending.thread && entry.run == pending.run &&
@@ -779,6 +794,10 @@ impl Store {
         let previous_attempts = std::mem::replace(&mut thread.question_attempts, attempts);
         let previous_unanswered = std::mem::replace(&mut thread.unanswered_runs, next_unanswered);
         let previous_question = std::mem::replace(&mut thread.reply_question, waiting);
+        let previous_preview = thread.incomplete_reply.clone();
+        if preview.is_some() || !keep_preview || !resumed {
+            thread.incomplete_reply = preview;
+        }
         if !resumed {
             thread.messages.push(pending.question);
         }
@@ -815,6 +834,7 @@ impl Store {
                 thread.unanswered_runs = previous_unanswered;
                 thread.question_attempts = previous_attempts;
                 thread.reply_question = previous_question;
+                thread.incomplete_reply = previous_preview;
                 thread.question_traces.pop();
                 thread.question_traces.extend(previous_trace);
                 if new_title {

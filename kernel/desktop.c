@@ -63,6 +63,7 @@ enum { ANSWER_CONTROL = 0x1f, SEND_WIDTH = 78, STOP_REPLY_WIDTH = 124 };
 enum { HOME_APPEARANCE = 0x06, HOME_PLAYBACK = 0x07 };
 enum { REPLY_INSTRUCTION = 0x0e };
 enum { REPLY_RESUME = 0x22, RESUME_WIDTH = 146 };
+enum { REPLY_PREVIEW = 0x05, REPLY_PREVIEW_LIMIT = 12*1024 };
 static Display *display;
 static uint32_t *canvas, *desktop_pixels;
 static int width, height, mx, my, scroll;
@@ -204,6 +205,17 @@ static struct {
     unsigned measured_lang;
 } history[HISTORY];
 static int count;
+static struct {
+    RichMessage text;
+    int width, height;
+    unsigned language;
+    bool truncated;
+} incomplete_reply;
+static void clear_reply_preview(void) {
+    rich_clear(&incomplete_reply.text);
+    incomplete_reply.width = 0;
+    incomplete_reply.truncated = false;
+}
 static struct {
     char id[24], title[129];
     bool pinned;
@@ -1669,6 +1681,16 @@ static void draw_history(int left, int top, int right, int bottom) {
         }
         total += ROLE_HEIGHT + body[i].height + (user ? 2 * PAD_Y : 0) + MESSAGE_GAP;
     }
+    bool show_preview = incomplete_reply.text.first && !busy && !chat_history_page;
+    if (show_preview) {
+        if (incomplete_reply.width != pane_width || incomplete_reply.language != lang) {
+            incomplete_reply.height = rich_message(&incomplete_reply.text,0,0,pane_width,0,0,RICH_BODY,false);
+            incomplete_reply.width = pane_width;
+            incomplete_reply.language = lang;
+        }
+        total += ROLE_HEIGHT+incomplete_reply.height+MESSAGE_GAP;
+        if (incomplete_reply.truncated) total += ROLE_HEIGHT;
+    }
     int excess = clamp(total - (bottom - top), 0, total);
     scroll = clamp(scroll, 0, excess);
     int y = top - excess + scroll;
@@ -1710,6 +1732,15 @@ static void draw_history(int left, int top, int right, int bottom) {
                 rich_message(&history[i].reply, text_x, text_y, pane_width, top, bottom, RICH_BODY, false);
         }
         y = box_y + box_h + MESSAGE_GAP;
+    }
+    if (show_preview) {
+        label(left,y,tr(T_reply_preview),DIM,1,right);
+        y += ROLE_HEIGHT;
+        if (incomplete_reply.truncated) {
+            label(left,y,tr(T_reply_preview_limit),DIM,1,right);
+            y += ROLE_HEIGHT;
+        }
+        rich_message(&incomplete_reply.text,left,y,pane_width,top,bottom,RICH_BODY,false);
     }
     canvas_viewport(0, 0, 0, 0, 0, 0);
     if (excess) {
@@ -3597,6 +3628,7 @@ void on_frame(char type, const char *text) {
     case REPLY_RESUME: {
         if (!*text) {
             resume_run[0] = 0;
+            clear_reply_preview();
             break;
         }
         size_t i = 0;
@@ -3604,6 +3636,16 @@ void on_frame(char type, const char *text) {
             i++;
         if (*active && !active[i] && text[i] == '\t' && length(text+i+1) == sizeof resume_run-1)
             copy(resume_run, sizeof resume_run, text+i+1);
+        break;
+    }
+    case REPLY_PREVIEW: {
+        if (!*resume_run || !count || history[count-1].role != 'u') break;
+        const char *payload = skip_prefix(text,resume_run);
+        if (!payload || payload[0] != '\t' || (payload[1] != '0' && payload[1] != '1') ||
+            payload[2] != '\t' || !payload[3] || length(payload+3) > REPLY_PREVIEW_LIMIT) break;
+        clear_reply_preview();
+        incomplete_reply.truncated = payload[1] == '1';
+        rich_append(&incomplete_reply.text,payload+3);
         break;
     }
     case 'T':
@@ -3630,6 +3672,7 @@ void on_frame(char type, const char *text) {
         copy(active, sizeof active, text);
         chat_history_page = false;
         resume_run[0] = 0;
+        clear_reply_preview();
 #ifdef AGENTICOS_LINUX
         chat_branch.revision = 0;
         chat_branch.origin = false;
@@ -3643,12 +3686,14 @@ void on_frame(char type, const char *text) {
         details = false;
         break;
     case 'u':
+        clear_reply_preview();
         add('u', text);
         break;
     case 'a':
         add('a', text);
         break;
     case 'D':
+        clear_reply_preview();
 #ifdef AGENTICOS_LINUX
         chat_branch.revision = 0;
 #endif

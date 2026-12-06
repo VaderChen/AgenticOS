@@ -14,7 +14,7 @@ use crate::{
         APP_DOCK, APP_IMPORT, CONVERSATION_EDIT, CONVERSATION_EXPORT, Frame, HOME_APPEARANCE,
         HOME_PLAYBACK, Input, NOTIFICATIONS, PLAN_BATCH_PROGRESS, PLAN_BUDGET, PLAN_COMPARE,
         PLAN_EVIDENCE, PLAN_ORIGIN, PLAN_QUESTION, PLAN_REPORT, PLAN_RETRY, REPLY_INSTRUCTION,
-        REPLY_RESUME, ReplyInstruction, TOOL_LOG, Wire,
+        REPLY_PREVIEW, REPLY_RESUME, ReplyInstruction, TOOL_LOG, Wire,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -410,7 +410,14 @@ impl Session {
             self.wire.send(REPLY_RESUME, "")?;
             self.wire.send(crate::wire::APP_LAUNCHER, &format!("chat-history\t{end}\t{total}"))
         } else {
-            self.publish_reply_resume()
+            self.publish_reply_resume()?;
+            let t = self.store.desktop.active()?;
+            if let Some((run, preview)) = t.resumable_run().zip(t.incomplete_reply()) {
+                self.wire.send(REPLY_PREVIEW, &format!(
+                    "{run}\t{}\t{}", u8::from(preview.truncated), preview.text
+                ))?;
+            }
+            Ok(())
         }
     }
 
@@ -1604,7 +1611,7 @@ impl Session {
             let mut agent = Agent::new(&mut self.store, &mut self.wire, &self.device, &self.kernel)
                 .with_stop(&stop);
             if let Some(pending) = pending {
-                agent = agent.with_run(&pending.run);
+                agent = agent.with_run(&pending.run).track_reply_preview();
                 if pending.is_resume() {
                     agent = agent.resume_saved_question();
                 }
@@ -1616,6 +1623,9 @@ impl Session {
             model.set_deadline(until);
             model.set_cancel(stop.clone());
             let result = agent.answer_message(model, question);
+            if result.is_err() || stop.load(Ordering::Acquire) {
+                agent.flush_reply_preview();
+            }
             model.set_deadline(None);
             model.clear_cancel();
             result

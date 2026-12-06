@@ -2,7 +2,7 @@ use crate::{
     apps, fault,
     responses::{ContextExceeded, IncompleteToolBatch, Model, OutputTruncated},
     status_code,
-    store::{AwaitingReplyQuestion, Desktop, GuestOutcome, Message, Observation, Store},
+    store::{AwaitingReplyQuestion, Desktop, GuestOutcome, Message, Observation, ReplyPreviewWriter, Store},
     tool_outcome,
     wire::{KernelRejected, ReplyDecision, Wire},
 };
@@ -717,6 +717,7 @@ pub struct Agent<'a> {
     temporary: Option<std::time::Instant>,
     temporary_history: Option<&'a Mutex<Vec<Message>>>,
     stop: Option<&'a Arc<AtomicBool>>,
+    reply_preview: Option<ReplyPreviewWriter>,
     private_calls: Vec<Observation>,
     pending_observations: Vec<Observation>,
     has_sample_checkpoint: bool,
@@ -805,6 +806,7 @@ impl<'a> Agent<'a> {
             temporary: None,
             temporary_history: None,
             stop: None,
+            reply_preview: None,
             private_calls: Vec::new(),
             pending_observations: Vec::new(),
             has_sample_checkpoint: false,
@@ -825,6 +827,15 @@ impl<'a> Agent<'a> {
     pub(crate) fn resume_saved_question(mut self) -> Self {
         self.resume_saved = true;
         self
+    }
+    pub(crate) fn track_reply_preview(mut self) -> Self {
+        self.reply_preview = Some(ReplyPreviewWriter::default());
+        self
+    }
+    pub(crate) fn flush_reply_preview(&mut self) {
+        if let Some(preview) = &mut self.reply_preview {
+            preview.flush(self.store, &self.run);
+        }
     }
     pub(crate) fn with_stop(mut self, stop: &'a Arc<AtomicBool>) -> Self {
         self.stop = Some(stop);
@@ -1281,6 +1292,9 @@ impl<'a> Agent<'a> {
     }
 
     fn discard_provisional_reply(&mut self) -> Result<()> {
+        if let Some(preview) = &mut self.reply_preview {
+            preview.reset(self.store)?;
+        }
         self.wire
             .send(if self.temporary.is_some() { b'_' } else { 0x1d }, "")
     }
@@ -2322,6 +2336,9 @@ impl<'a> Agent<'a> {
                 &self.store.desktop.language,
                 &mut |chunk| {
                     check()?;
+                    if let Some(preview) = &mut self.reply_preview {
+                        preview.append(chunk, self.store, &self.run);
+                    }
                     let kind = if until.is_some() { b')' } else { b'D' };
                     self.wire.send_text(kind, kind, chunk)
                 },
@@ -3755,15 +3772,21 @@ mod tests {
         for missing_tool in [false, true] {
             let dir = tempfile::tempdir()?;
             let mut store = Store::open(dir.path())?;
+            let pending = store.begin_reply(store.desktop.current.clone(), Message {
+                role: "user".into(), content: "整理結果".into(),
+            })?;
             let (socket, mut peer) = UnixStream::pair()?;
             peer.set_read_timeout(Some(Duration::from_secs(1)))?;
             let mut wire = Wire::new(socket)?;
-            let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[]);
+            let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[])
+                .with_run(&pending.run).track_reply_preview();
             let mut model = PartialReply {
                 turn: 0,
                 missing_tool,
             };
             assert_eq!(agent.answer(&mut model, Vec::new())?, "已更新");
+            store.recover_reply()?;
+            assert_eq!(store.desktop.active()?.incomplete_reply().unwrap().text, "已更新");
             assert_eq!(store.desktop.language, "zh-TW");
             assert_eq!(store.desktop.observations.len(), 1);
             assert_eq!(store.desktop.observations[0].call, "done");
@@ -4331,6 +4354,87 @@ mod tests {
             .temporary(Instant::now() + Duration::from_secs(30));
         assert_eq!(temporary.tool_history("", "0")?["entries"], json!([]));
         assert!(temporary.result_page(result_ref, "0").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn visible_reply_preview_survives_process_termination() -> Result<()> {
+        use std::{os::unix::process::ExitStatusExt, path::PathBuf, process::Command};
+
+        const DATA_DIRECTORY: &str = "AGENTICOS_TEST_REPLY_PREVIEW_DIR";
+        const QUESTION: &str = "請整理執行進度";
+        const FIRST_TEXT: &str = "已核對磁碟與記憶體。\n\n";
+        struct InterruptedModel;
+        impl Model for InterruptedModel {
+            fn round(
+                &mut self,
+                _: &[Value],
+                _: &[Value],
+                _: &str,
+                delta: &mut dyn FnMut(&str) -> Result<()>,
+            ) -> Result<crate::responses::Round> {
+                delta(FIRST_TEXT)?;
+                delta(&"狀態".repeat(2200))?;
+                loop {
+                    std::thread::park();
+                }
+            }
+        }
+
+        if let Some(path) = std::env::var_os(DATA_DIRECTORY).map(PathBuf::from) {
+            let mut store = Store::open(&path)?;
+            let pending = store.begin_reply(
+                store.desktop.current.clone(),
+                Message { role: "user".into(), content: QUESTION.into() },
+            )?;
+            let (socket, _peer) = UnixStream::pair()?;
+            let mut wire = Wire::new(socket)?;
+            Agent::new(&mut store, &mut wire, &Value::Null, &[])
+                .with_run(&pending.run)
+                .track_reply_preview()
+                .answer_message(&mut InterruptedModel, &pending.question)?;
+            bail!("應在模型串流尚未完成時終止測試程序");
+        }
+
+        let dir = tempfile::tempdir()?;
+        let mut child = Command::new(std::env::current_exe()?)
+            .args(["--exact", "agent::tests::visible_reply_preview_survives_process_termination"])
+            .env(DATA_DIRECTORY, dir.path())
+            .spawn()?;
+        let journal = dir.path().join("pending-reply-preview.json");
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let capped = loop {
+            if let Ok(data) = std::fs::read(&journal)
+                && let Ok(value) = serde_json::from_slice::<Value>(&data)
+                && value["preview"]["truncated"] == true
+            {
+                break true;
+            }
+            if Instant::now() >= deadline || child.try_wait()?.is_some() {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let _ = child.kill();
+        assert_eq!(child.wait()?.signal(), Some(libc::SIGKILL));
+        assert!(capped);
+        let mut store = Store::open(dir.path())?;
+        let thread = store.desktop.active()?;
+        assert_eq!(thread.messages.len(), 1);
+        assert_eq!(thread.messages[0].content, QUESTION);
+        let preview = thread.incomplete_reply().context("未復原中斷的串流文字")?;
+        assert!(preview.text.starts_with(FIRST_TEXT) && preview.truncated);
+        assert!(preview.text.len().abs_diff(12 * 1024) <= 2);
+        assert!(!journal.exists());
+        let (thread_id, run) = (thread.id.clone(), thread.resumable_run().unwrap().to_owned());
+        let pending = store.begin_reply_resume(&thread_id, &run)?.unwrap();
+        store.finish_reply(pending, "盤點完成。".into())?;
+        drop(store);
+        let store = Store::open(dir.path())?;
+        let thread = store.desktop.active()?;
+        assert_eq!(thread.messages.len(), 2);
+        assert_eq!(thread.messages[1].content, "盤點完成。");
+        assert!(thread.incomplete_reply().is_none());
         Ok(())
     }
 

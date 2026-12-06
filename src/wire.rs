@@ -41,6 +41,7 @@ pub(crate) const APP_LAUNCHER: u8 = 0x20;
 pub(crate) const REPLY_RESUME: u8 = 0x22;
 pub(crate) const CONVERSATION_EXPORT: u8 = 0x23;
 pub(crate) const NOTIFICATIONS: u8 = 0x24;
+pub(crate) const REPLY_PREVIEW: u8 = 0x05;
 pub(crate) const PLAN_QUESTION: u8 = 0x27;
 pub(crate) const CONVERSATION_EDIT: u8 = b'*';
 #[derive(Debug)]

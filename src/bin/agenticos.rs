@@ -221,7 +221,7 @@ fn launch() -> Result<()> {
                 }
                 println!("  --plan-report --list|計畫識別碼 [資料目錄]    列出計畫或輸出 Markdown 報告");
                 println!("  --plan-report --compare 計畫識別碼 [資料目錄]    與來源計畫比較驗收");
-                println!("  --conversation-export [--json] --list|--current|對話識別碼 [資料目錄]    列出或匯出已保存的對話");
+                println!("  --conversation-export [--json] [--include-incomplete] --list|--current|對話識別碼 [資料目錄]    列出或匯出已保存的對話");
                 println!("  --conversation-context [--json] [--local] [--stdin-draft] [--data-dir 目錄]    預覽目前對話的上下文");
                 println!("  --conversation-search 關鍵字 [--json] [--cursor 索引] [--data-dir 目錄]    搜尋已儲存的對話");
                 println!("  --tool-log --help    查閱工具紀錄、檢查點與結果");

@@ -1569,6 +1569,9 @@ fn stops_a_stream_and_preserves_the_next_answer() -> Result<()> {
             wait_frame(&mut peer, |frame| frame.0 == kind)?.1,
             "尚未完成"
         );
+        if temporary {
+            assert!(!dir.path().join("pending-reply-preview.json").exists());
+        }
         let stopped = Instant::now();
         if temporary {
             write_frame(&mut peer, b';', "")?;
@@ -1892,6 +1895,7 @@ fn disconnected_foreground_reply_restores_the_question_and_links_tool_evidence()
                     return Err(fault("reply_stopped"));
                 }
                 2 => {
+                    assert!(!input.iter().any(|v| v.to_string().contains("等待接續")));
                     let receipts = input.iter().filter_map(|v| v["content"].as_str())
                         .find_map(|text| text.split_once("Recent execution receipts for this question: "))
                         .unwrap().1;
@@ -1933,6 +1937,9 @@ fn disconnected_foreground_reply_restores_the_question_and_links_tool_evidence()
     write_frame(&mut peer, crate::wire::ANSWER_CONTROL, &control)?;
     let retry = wait_frame(&mut peer, |frame| frame.0 == REPLY_RESUME)?.1;
     assert!(!retry.is_empty() && retry != selection);
+    let preview = wait_frame(&mut peer, |frame| frame.0 == REPLY_PREVIEW)?.1;
+    let (_, resumed_run) = retry.split_once('\t').unwrap();
+    assert_eq!(preview, format!("{resumed_run}\t0\t等待接續"));
     wait_frame(&mut peer, |frame| frame.0 == b'S' && frame.1 == "reply_stopped")?;
     wait_frame(&mut peer, |frame| frame.0 == b'P' && frame.1 == "0")?;
 
@@ -1955,6 +1962,7 @@ fn disconnected_foreground_reply_restores_the_question_and_links_tool_evidence()
             }
             b'K' => panic!("接續回覆不應清除尚未送出的草稿"),
             REPLY_RESUME => assert!(content.is_empty()),
+            REPLY_PREVIEW => panic!("完成的回覆不應顯示上一次的片段"),
             _ => (),
         }
     }
@@ -1967,6 +1975,7 @@ fn disconnected_foreground_reply_restores_the_question_and_links_tool_evidence()
     let store = Store::open(dir.path())?;
     assert_eq!(store.desktop.active()?.messages.len(), 2);
     assert!(store.desktop.active()?.unanswered_runs().is_empty());
+    assert!(store.desktop.active()?.incomplete_reply().is_none());
     assert_eq!(store.desktop.observations.iter().filter(|o| o.name == "system_info").count(), 1);
     Ok(())
 }

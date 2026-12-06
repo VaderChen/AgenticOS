@@ -1,6 +1,6 @@
 use crate::{
     plans::report::heading_text,
-    store::{BranchOrigin, Message, Thread, null_default},
+    store::{BranchOrigin, Message, ReplyPreview, Thread, null_default},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -19,7 +19,7 @@ fn messages(thread: &Thread) -> impl Iterator<Item = &Message> {
         .filter(|message| message.visible())
 }
 
-fn markdown(out: &mut impl Write, thread: &Thread, language: &str) -> io::Result<()> {
+fn markdown(out: &mut impl Write, thread: &Thread, language: &str, include_incomplete: bool) -> io::Result<()> {
     let (title, user, assistant) = match language {
         "zh-TW" => ("對話紀錄", "使用者", "助理"),
         "ja" => ("会話履歴", "ユーザー", "アシスタント"),
@@ -43,6 +43,21 @@ fn markdown(out: &mut impl Write, thread: &Thread, language: &str) -> io::Result
             assistant
         };
         writeln!(out, "## {speaker}\n\n{}\n", message.content)?;
+    }
+    if let Some(preview) = include_incomplete.then(|| thread.incomplete_reply()).flatten() {
+        let (heading, limit) = match language {
+            "zh-TW" => ("未完成的回覆", "只保留這則回覆的開頭。"),
+            "ja" => ("未完了の応答", "この応答の冒頭のみ保存されました。"),
+            "ko" => ("완료되지 않은 응답", "이 응답의 앞부분만 저장되었습니다."),
+            _ => ("Incomplete response", "Only the beginning of this response was saved."),
+        };
+        writeln!(out, "## {heading}\n")?;
+        if preview.truncated {
+            writeln!(out, "{limit}\n")?;
+        }
+        for line in preview.text.lines() {
+            writeln!(out, "> {line}")?;
+        }
     }
     Ok(())
 }
@@ -135,7 +150,7 @@ fn summary(thread: &Thread) -> Entry<'_> {
     }
 }
 
-fn output(out: &mut impl Write, data: &Snapshot, id: &str, json: bool) -> Result<()> {
+fn output(out: &mut impl Write, data: &Snapshot, id: &str, json: bool, include_incomplete: bool) -> Result<()> {
     if id == "--list" {
         let entries = data.threads.iter().rev().map(summary);
         if json {
@@ -163,34 +178,40 @@ fn output(out: &mut impl Write, data: &Snapshot, id: &str, json: bool) -> Result
             messages: Vec<&'a Message>,
             #[serde(skip_serializing_if = "Option::is_none")]
             origin: Option<&'a BranchOrigin>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            incomplete_reply: Option<&'a ReplyPreview>,
         }
         let body = Conversation {
             id: &thread.id,
             title: &thread.title,
             messages: messages(thread).collect(),
             origin: thread.origin.as_ref(),
+            incomplete_reply: include_incomplete.then(|| thread.incomplete_reply()).flatten(),
         };
         serde_json::to_writer(&mut *out, &body)?;
         writeln!(out)?;
     } else {
-        markdown(out, thread, &data.language)?;
+        markdown(out, thread, &data.language, include_incomplete)?;
     }
     Ok(())
 }
 
 pub fn cli(mut args: impl Iterator<Item = String>) -> Result<()> {
     const USAGE: &str =
-        "用法  agenticos --conversation-export [--json] --list|--current|對話識別碼 [資料目錄]";
-    let action = args.next().context(USAGE)?;
-    if matches!(action.as_str(), "-h" | "--help") {
-        println!("{USAGE}");
-        return Ok(());
-    }
-    let json = action == "--json";
-    let id = if json {
-        args.next().context(USAGE)?
-    } else {
-        action
+        "用法  agenticos --conversation-export [--json] [--include-incomplete] --list|--current|對話識別碼 [資料目錄]";
+    let mut json = false;
+    let mut include_incomplete = false;
+    let id = loop {
+        let arg = args.next().context(USAGE)?;
+        match arg.as_str() {
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                return Ok(());
+            }
+            "--json" if !json => json = true,
+            "--include-incomplete" if !include_incomplete => include_incomplete = true,
+            _ => break arg,
+        }
     };
     ensure!(
         !id.starts_with('-') || matches!(id.as_str(), "--list" | "--current"),
@@ -201,7 +222,8 @@ pub fn cli(mut args: impl Iterator<Item = String>) -> Result<()> {
         None => default_data_directory()?,
     };
     ensure!(args.next().is_none(), "{USAGE}");
-    output(&mut io::stdout().lock(), &snapshot(&directory)?, &id, json)
+    ensure!(!include_incomplete || id != "--list", "{USAGE}");
+    output(&mut io::stdout().lock(), &snapshot(&directory)?, &id, json, include_incomplete)
 }
 
 #[cfg(target_os = "linux")]
@@ -227,7 +249,7 @@ pub(super) fn save(
 ) -> Result<String> {
     use crate::plans::report::{LocalReport, export_markdown};
     let mut data = Vec::new();
-    markdown(&mut data, thread, language)?;
+    markdown(&mut data, thread, language, false)?;
     export_markdown(LocalReport::Conversation, &thread.id, &data, stop)
 }
 
@@ -255,13 +277,13 @@ mod tests {
         std::fs::write(home.path().join("desktop.json"), serde_json::to_vec(&text)?)?;
         let data = snapshot(home.path())?;
         let mut out = Vec::new();
-        output(&mut out, &data, "--current", false)?;
+        output(&mut out, &data, "--current", false, false)?;
         let rendered = std::str::from_utf8(&out)?;
         assert!(rendered.starts_with("# 查詢 \\[系統\\]\n\n## 使用者"));
         assert!(rendered.contains("## 助理\n\n結果\n\n```sh\ndf -h\n```"));
         assert!(!rendered.contains("工具私密輸出"));
         out.clear();
-        output(&mut out, &data, "selected", true)?;
+        output(&mut out, &data, "selected", true, false)?;
         let value: serde_json::Value = serde_json::from_slice(&out)?;
         assert_eq!(
             value,
@@ -269,13 +291,40 @@ mod tests {
              "messages": &text["Threads"][1]["Messages"].as_array().unwrap()[..2]})
         );
         out.clear();
-        output(&mut out, &data, "--list", false)?;
+        output(&mut out, &data, "--list", false, false)?;
         assert_eq!(
             std::str::from_utf8(&out)?,
             "selected\t2\t查詢 [系統]\nprevious\t0\t其他對話 名稱\n"
         );
-        assert!(output(&mut out, &data, "missing", false).is_err());
+        assert!(output(&mut out, &data, "missing", false, false).is_err());
         drop(store);
+        Ok(())
+    }
+
+    #[test]
+    fn incomplete_reply_export_requires_an_explicit_flag_and_preserves_history() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let mut store = crate::store::Store::open(home.path())?;
+        let pending = store.begin_reply(store.desktop.current.clone(), Message {
+            role: "user".into(), content: "列出待辦事項".into(),
+        })?;
+        let mut writer = crate::store::ReplyPreviewWriter::default();
+        writer.append("等待核對 \0之後的文字", &store, &pending.run);
+        store.recover_reply()?;
+        let data = snapshot(home.path())?;
+        let mut out = Vec::new();
+        output(&mut out, &data, "--current", true, false)?;
+        let value: serde_json::Value = serde_json::from_slice(&out)?;
+        assert_eq!(value["messages"].as_array().unwrap().len(), 1);
+        assert!(value.get("incomplete_reply").is_none());
+        out.clear();
+        output(&mut out, &data, "--current", true, true)?;
+        let value: serde_json::Value = serde_json::from_slice(&out)?;
+        assert_eq!(value["incomplete_reply"], json!({"text":"等待核對 �之後的文字","truncated":false}));
+        assert_eq!(value["messages"].as_array().unwrap().len(), 1);
+        out.clear();
+        output(&mut out,&data,"--current",false,true)?;
+        assert!(std::str::from_utf8(&out)?.contains("> 等待核對 �之後的文字"));
         Ok(())
     }
 }

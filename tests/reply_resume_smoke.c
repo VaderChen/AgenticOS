@@ -30,6 +30,18 @@ static void tap_resume(void) {
     linux_pointer(x,y,true,true);
     linux_pointer(x,y,false,true);
 }
+static void capture_reply(const char *path) {
+    if (!path) return;
+    occlusion_draw_scene();
+    FILE *out = fopen(path,"wb");
+    assert(out && fprintf(out,"P6\n%d %d\n255\n",SCREEN_W,SCREEN_H) > 0);
+    for (int y = 0; y < SCREEN_H; ++y) for (int x = 0; x < SCREEN_W; ++x) {
+        uint32_t pixel = linux_display_pixel((unsigned)x,(unsigned)y);
+        unsigned char rgb[] = {pixel>>16,pixel>>8,pixel};
+        assert(fwrite(rgb,1,sizeof rgb,out) == sizeof rgb);
+    }
+    assert(!fclose(out));
+}
 
 static void verify_reply_instruction(void) {
     desktop_set_language(1);
@@ -49,20 +61,7 @@ static void verify_reply_instruction(void) {
         assert(text_width(catalog[i][T_reply_instruction_send])+16 <= 99);
         assert(text_width(catalog[i][T_reply_instruction_wait])+16 <= 99);
     }
-    const char *preview = getenv("AOS_REPLY_INSTRUCTION_SCREENSHOT");
-    if (preview) {
-        occlusion_draw_scene();
-        FILE *out = fopen(preview,"wb");
-        assert(out);
-        fprintf(out,"P6\n%d %d\n255\n",SCREEN_W,SCREEN_H);
-        for (int y = 0; y < SCREEN_H; ++y) for (int x = 0; x < SCREEN_W; ++x) {
-            uint32_t pixel = linux_display_pixel((unsigned)x,(unsigned)y);
-            fputc(pixel>>16&255,out);
-            fputc(pixel>>8&255,out);
-            fputc(pixel&255,out);
-        }
-        assert(!fclose(out));
-    }
+    capture_reply(getenv("AOS_REPLY_INSTRUCTION_SCREENSHOT"));
     on_key(KEY_ENTER,true);
     on_key(KEY_ENTER,true);
     on_key(KEY_ENTER,false);
@@ -118,16 +117,27 @@ int main(int argc,char **argv) {
     assert(resume_available());
     occlusion_draw_scene();
     assert(before != linux_display_pixel(check_x,check_y));
+    on_frame(REPLY_PREVIEW,"11111111-2222-4333-8444-555555555556\t0\t其他回合的文字");
+    assert(!incomplete_reply.text.first);
+    on_frame(REPLY_PREVIEW,"11111111-2222-4333-8444-555555555555\t1\t## 已完成的盤點\n仍在整理");
+    assert(count == 1 && incomplete_reply.text.first && incomplete_reply.truncated);
+    occlusion_draw_scene();
+    assert(incomplete_reply.height > 22 && incomplete_reply.width > 0);
     for (unsigned i = 0; i < UI_LANGUAGE_COUNT; ++i) {
         lang = i;
         assert(text_width(tr(T_resume_reply))+16 < RESUME_WIDTH);
+        occlusion_draw_scene();
+        assert(incomplete_reply.language == i && *tr(T_reply_preview) && *tr(T_reply_preview_limit));
     }
+    desktop_set_language(1);
+    capture_reply(getenv("AOS_REPLY_PREVIEW_SCREENSHOT"));
     copy(draft,sizeof draft,"尚未送出的草稿");
     tap_resume();
     assert(busy && resume_requests == 1 && same(sent_selection,selection));
     tap_resume();
     assert(resume_requests == 1);
     on_frame('C',"conversation-one");
+    assert(!incomplete_reply.text.first);
     on_frame('u',"已儲存的提問");
     on_frame('a',"完成的回覆");
     on_frame(REPLY_RESUME,"");

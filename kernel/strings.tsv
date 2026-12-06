@@ -32,6 +32,8 @@ voice	Dictate	語音輸入	音声入力	음성 입력
 stop	Stop	停止錄音	録音を停止	녹음 중지
 stop_reply	Stop response	停止回覆	応答を停止	응답 중지
 resume_reply	Resume response	繼續回覆	応答を再開	응답 계속
+reply_preview	Incomplete response	未完成的回覆	未完了の応答	완료되지 않은 응답
+reply_preview_limit	Only the beginning of this response was saved.	只保留這則回覆的開頭。	この応答の冒頭のみ保存されました。	이 응답의 앞부분만 저장되었습니다.
 reply_instruction_draft	Add instructions for this response…	輸入這次回覆的補充指示…	この応答への追加指示を入力…	이 응답에 추가 지시 입력…
 reply_instruction_send	Add note	補充指示	指示を追加	지시 추가
 reply_instruction_wait	Sending…	送出中…	送信中…	전송 중…
