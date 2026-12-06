@@ -733,6 +733,14 @@ text_saved	Saved	已儲存	保存済み	저장됨
 text_saved_unconfirmed	Saved. Disk synchronization could not be confirmed.	已儲存，磁碟同步狀態待確認。	保存しました。ディスク同期は確認できませんでした。	저장했습니다. 디스크 동기화를 확인할 수 없습니다.
 text_unsaved	Unsaved changes	有未儲存的變更	未保存の変更	저장하지 않은 변경 사항
 text_search_dirty	Save this document before jumping to the match.	請先儲存這份文件，再跳到符合的位置。	一致箇所に移動する前に、この文書を保存してください。	일치 위치로 이동하기 전에 이 문서를 저장하세요.
+text_find	Find in document	在文件中搜尋	文書内を検索	문서에서 찾기
+text_find_replace	Find and replace	搜尋與取代	検索と置換	찾기 및 바꾸기
+text_replacement	Replacement text	取代成	置換後の文字列	바꿀 내용
+text_replace_one	Replace	取代	置換	바꾸기
+text_replace_all	Replace all	全部取代	すべて置換	모두 바꾸기
+text_replaced_one	Replaced one match.	已取代一筆符合項目。	1 件置換しました。	일치 항목 한 개를 바꿨습니다.
+text_replaced_all	Replaced all matches.	已取代全部符合項目。	すべての一致を置換しました。	일치 항목을 모두 바꿨습니다.
+text_find_limit	Find and replacement fields hold up to 255 bytes each.	搜尋與取代欄位各可輸入最多 255 位元組。	検索欄と置換欄はそれぞれ最大 255 バイトです。	찾기와 바꾸기 입력란에는 각각 최대 255바이트를 입력할 수 있습니다.
 text_confirm	Save changes before leaving this document?	離開目前文件前要儲存變更嗎？	この書類を離れる前に変更を保存しますか？	문서를 나가기 전에 변경 사항을 저장할까요?
 text_discard	Discard	捨棄變更	破棄	변경 버리기
 text_changed	The file changed on disk. Save a copy to keep your edits.	磁碟上的檔案已變更。請另存副本以保留編輯內容。	ファイルが変更されました。編集内容はコピーに保存できます。	파일이 변경되었습니다. 편집 내용을 사본으로 저장하세요.

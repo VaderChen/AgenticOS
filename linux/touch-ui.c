@@ -1322,7 +1322,7 @@ static bool context_field(enum WinId id, int x, int y, int w, int h) {
   case WIN_VIDEO: return video_view_focus_input(x,y,w);
   case WIN_MEDIA: return media_view_focus_input(x,y,w);
   case WIN_FILE_PICKER: return file_picker_focus_input(x,y,w);
-  case WIN_TEXT_EDITOR: return text_editor_text_hit(x,y,w,h);
+  case WIN_TEXT_EDITOR: return text_editor_context_field(x,y,w,h);
   case WIN_PROVIDER: return provider_focus_input(x, y, w);
   case WIN_INSTALL: return install_view_focus_input(x, y, w);
   case WIN_MONITOR: return monitor_focus_input(x, y, w);
@@ -2205,7 +2205,7 @@ void linux_surface_draw(int w, int h) {
     control_face(history.x,history.y,history.w,history.h,false);
     linux_icon(IC_TIME,history.x+9,history.y+6,18,INK,0);
   }
-  keyboard_draw(w,h,tr(focus == WIN_TEXT_EDITOR ? T_text_newline :
+  keyboard_draw(w,h,tr(focus == WIN_TEXT_EDITOR && !text_editor_find_focused() ? T_text_newline :
                         !wifi_input ? T_done : wifi_field==WIFI_PASSWORD ? T_connect : T_next_step));
   shell_draw_menu(h);
   context_draw();

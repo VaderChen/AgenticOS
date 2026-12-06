@@ -196,14 +196,14 @@ static void verify_independent_editor(const char *path,const char *directory) {
   assert(windows_move(editor->x+editor->min_w-1,y,false));
   assert(editor->w == editor->min_w);
   int right = 0;
-  unsigned labels[] = {T_text_new,T_open,T_picker_save_title,T_files_confirm};
+  unsigned labels[] = {T_text_new,T_open,T_text_find,T_picker_save_title,T_files_confirm};
   for (enum ToolbarAction action = TOOL_NEW; action < TOOL_ACTIONS; ++action) {
     struct ControlRect box = toolbar_box(action,editor->w-4);
     assert(box.x >= right && box.x+box.w <= editor->w-4);
     right = box.x+box.w;
     for (unsigned language = 0; language < UI_LANGUAGE_COUNT; ++language) {
       desktop_set_language(language);
-      if (action == TOOL_NEW || action == TOOL_OPEN) assert(box.w==38);
+      if (action <= TOOL_FIND) assert(box.w >= 36);
       else assert(text_width(tr(labels[action]))+8 <= box.w);
       draw(NULL);
     }
@@ -240,6 +240,111 @@ static void verify_search_position(const char *path) {
   assert(edit.dirty && !text_editor_pending() && edit.cursor == saved_cursor);
   assert(edit.status == T_text_search_dirty && strstr(edit.text,"測試 CAFÉ"));
   puts("搜尋結果的原生編輯定位、讀取前重新比對與未儲存內容保護通過。");
+}
+
+static void verify_find_replace(void) {
+  text_editor_show();
+  const char original[] = "臺北\n臺北 101\nTAIPEI\n臺北車站\n台北\n日\n";
+  clipboard_copy(original);
+  ctrl(KEY_PASTE);
+  ctrl(KEY_Z);
+  assert(!edit.length && !edit.dirty);
+  ctrl_shift(KEY_Z);
+  assert(edit.dirty && !strcmp(edit.text,original));
+  ctrl(KEY_F);
+  assert(search.open && search.focus == FIND_TEXT && !keyboard_visible());
+  clipboard_copy("臺北");
+  ctrl(KEY_PASTE);
+  assert(search.count == 3 && search.current == 1 && edit.anchor == 0);
+  press(KEY_F3);
+  assert(search.current == 2 && row_at(edit.anchor) == 1);
+  ctrl_shift(KEY_G);
+  assert(search.current == 1);
+  ctrl_shift(KEY_G);
+  assert(search.current == 3 && row_at(edit.anchor) == 3);
+  const struct Window *editor = window_get(WIN_TEXT_EDITOR);
+  struct ControlRect next = find_box(FIND_NEXT,editor->w-4);
+  tap(WIN_TEXT_EDITOR,next.x+12,next.y+12);
+  assert(search.current == 1);
+  ctrl(KEY_A);
+  ctrl(KEY_COPY);
+  char clipboard[CLIPBOARD_CAPACITY];
+  assert(clipboard_paste(clipboard) && !strcmp(clipboard,"臺北"));
+  press(KEY_BACKSPACE);
+  desktop_select_input(1);
+  press(KEY_A);
+  press(KEY_ENTER);
+  assert(!strcmp(search.query.text,"日") && search.count == 1);
+  desktop_select_input(0);
+  ctrl(KEY_A);
+  clipboard_copy("taipei");
+  ctrl(KEY_PASTE);
+  assert(!search.count && !search.current);
+
+  ctrl(KEY_H);
+  clipboard_copy("臺北");
+  ctrl(KEY_PASTE);
+  press(KEY_TAB);
+  assert(search.replacing && search.focus == REPLACE_TEXT);
+  clipboard_copy("台北");
+  ctrl(KEY_PASTE);
+  draw(getenv("AOS_EDITOR_FIND_SCREENSHOT"));
+  assert(windows_press(editor->x+editor->w-1,editor->y+120,NULL));
+  assert(windows_move(editor->x+editor->min_w-1,editor->y+120,false));
+  assert(editor->w == editor->min_w);
+  int width = editor->w-4;
+  assert(field_box(FIND_TEXT,width).w > 120 && field_box(REPLACE_TEXT,width).w > 140);
+  for (unsigned language = 0; language < UI_LANGUAGE_COUNT; ++language) {
+    desktop_set_language(language);
+    assert(text_width(tr(T_text_replace_all))+8 <= find_box(REPLACE_ALL,width).w);
+    draw(NULL);
+  }
+  desktop_set_language(1);
+  struct ControlRect replace_one = find_box(REPLACE_ONE,editor->w-4);
+  size_t previous_count = search.count;
+  tap(WIN_TEXT_EDITOR,replace_one.x+20,replace_one.y+12);
+  assert(search.count == previous_count-1 && search.focus == DOCUMENT);
+  char intermediate[sizeof original];
+  strcpy(intermediate,edit.text);
+  ctrl_shift(KEY_ENTER);
+  assert(!search.count && !strcmp(edit.text,"台北\n台北 101\nTAIPEI\n台北車站\n台北\n日\n"));
+  ctrl(KEY_Z);
+  assert(!strcmp(edit.text,intermediate) && search.count == 2);
+  ctrl(KEY_Z);
+  assert(!strcmp(edit.text,original));
+  ctrl_shift(KEY_Z);
+  ctrl_shift(KEY_Z);
+  assert(!strstr(edit.text,"臺北"));
+  press(KEY_ESCAPE);
+  assert(!search.open && !text_editor_find_focused());
+  ctrl(KEY_A);
+  char *at_limit = malloc(LIMIT+1);
+  assert(at_limit);
+  memset(at_limit,'x',LIMIT);
+  at_limit[LIMIT] = 0;
+  text_editor_insert(at_limit);
+  ctrl(KEY_H);
+  clipboard_copy("x");
+  ctrl(KEY_PASTE);
+  press(KEY_TAB);
+  ctrl(KEY_A);
+  clipboard_copy("yy");
+  ctrl(KEY_PASTE);
+  ctrl_shift(KEY_ENTER);
+  assert(edit.length == LIMIT && search.notice == T_text_limit && !strcmp(edit.text,at_limit));
+  ctrl(KEY_A);
+  press(KEY_BACKSPACE);
+  ctrl_shift(KEY_ENTER);
+  assert(!edit.length && !search.count);
+  ctrl(KEY_Z);
+  assert(!strcmp(edit.text,at_limit) && history.bytes <= HISTORY_BYTES);
+  free(at_limit);
+  ctrl(KEY_W);
+  assert(edit.prompt);
+  press(KEY_RIGHT);
+  press(KEY_ENTER);
+  assert(!window_get(WIN_TEXT_EDITOR)->open && !history.count);
+  puts("文件內搜尋、輸入法、單筆與全部取代、復原重做，以及超限保護均通過。");
 }
 
 int main(int argc,char **argv) {
@@ -292,6 +397,10 @@ int main(int argc,char **argv) {
   settle();
   assert(!edit.dirty && edit.status == T_text_saved);
   contents(path,"\xef\xbb\xbf" "第一行\r\n臺北\r\n日\r\n");
+  ctrl(KEY_Z);
+  assert(edit.dirty && !strcmp(edit.text,"第一行\n臺北\n日"));
+  ctrl_shift(KEY_Z);
+  assert(!edit.dirty && !strcmp(edit.text,"第一行\n臺北\n日\n"));
   struct stat saved;
   assert(!stat(path,&saved) && (saved.st_mode&0777) == 0640);
   if (!attr) {
@@ -378,5 +487,6 @@ int main(int argc,char **argv) {
   contents(path,"external\n");
   verify_open_picker(folder,path);
   verify_independent_editor(path,folder);
+  verify_find_replace();
   puts("系統選單、新建與開啟、首次儲存、無效檔案草稿保護及另存副本均通過。");
 }

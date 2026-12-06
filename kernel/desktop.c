@@ -3191,6 +3191,7 @@ void on_key(unsigned scan, bool down) {
     }
     if (down && !windows_adjusting() && !shell_menu_active() &&
         (window_focus() == WIN_QUICK_LAUNCH || window_focus() == WIN_CLIPBOARD_HISTORY ||
+                 (window_focus() == WIN_TEXT_EDITOR && text_editor_find_focused()) ||
                  (window_focus() == WIN_WIFI && linux_network_name_editor()) ||
                  (window_focus() == WIN_THREAD_OPTIONS && thread_options_editor()) ||
                  (window_focus() == WIN_PLANS && plan_question_open()) ||

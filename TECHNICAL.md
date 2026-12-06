@@ -647,6 +647,8 @@ HTTPS 執行 HEAD 並回報狀態碼。SSH 驗證主機公鑰及登入，SFTP �
 
 原生視窗支援 64 KiB 以內的 UTF-8 純文字，儲存時保留既有 UTF-8 BOM、LF 或 CRLF 換行、權限及可讀寫的延伸屬性。檔案服務以一般 Linux 帳號在原目錄準備內容，核對原檔版本後以原子換檔儲存。若原檔已被外部修改，編輯器會提示並保留緩衝區。硬連結及其他帳號擁有的檔案可預覽，儲存由系統拒絕。
 
+點工具列的放大鏡或按 Ctrl+F，可在目前文件搜尋單行文字。搜尋會區分大小寫並標示目前符合項目。點上下箭頭或按 F3／Shift+F3 循環查看。選取一段單行文字後開啟搜尋列，可直接用它搜尋。Ctrl+H 會展開取代欄。可選擇逐筆或全部取代，也可用 Ctrl+Enter／Ctrl+Shift+Enter 執行。全部取代若會超過文件上限，會在變更前提示。文件內可按 Ctrl+Z 恢復最近的編輯，按 Ctrl+Shift+Z 重做，整批取代算一次編輯。搜尋與取代欄沿用系統輸入法及剪貼簿。按 Esc 可回到文件。[macOS TextEdit 搜尋與取代](https://support.apple.com/guide/textedit/find-and-replace-text-txtef6cfde1a/mac) · [Windows 文字編輯快捷鍵](https://support.microsoft.com/en-us/accessibility/windows/keyboard-shortcuts-in-windows)
+
 點「另存副本」或按 Ctrl+Shift+S，可在共用檔案選擇視窗指定資料夾和檔名。原檔發生外部修改時，Ctrl+S 也會開啟同一個視窗。副本取自編輯器緩衝區，沿用開啟時的文字格式，以目前帳號的私有權限建立。遇到同名檔案、資料夾或符號連結時，請換一個名稱。即使在確認後才出現同名項目，原子建立也會保留該項目。另存完成後，編輯器切換到新檔，後續儲存會更新副本。[macOS TextEdit 的另存副本](https://support.apple.com/en-az/guide/textedit/txtee6663a0e/mac)
 
 文字預覽的終端機圖示可另開分頁執行 `vi`。按 `i` 開始輸入，按 Esc 後輸入 `:wq` 並按 Enter 即可儲存離開。編輯器正常結束時會關閉編輯分頁並更新文字預覽。若編輯時已切換至其他工作中的視窗，會留在該視窗。

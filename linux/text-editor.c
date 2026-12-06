@@ -26,6 +26,29 @@ enum { LIMIT=64*1024, OUTPUT=LIMIT+PATH_MAX*3+256, TOP=78, STEP=22 };
 enum Operation { IDLE, LOADING, SAVING, COPYING };
 enum Decision { CANCEL, DISCARD, SAVE, DECISIONS };
 enum NextDocument { STAY, CLOSE_DOCUMENT, NEW_DOCUMENT, OPEN_DOCUMENT };
+enum { FIND_BYTES = 256, FIND_ROW = 42, EDIT_LIMIT = 32, HISTORY_BYTES = 136*1024 };
+enum EditorField { DOCUMENT, FIND_TEXT, REPLACE_TEXT };
+struct FindInput {
+  char text[FIND_BYTES];
+  size_t cursor, anchor;
+};
+struct EditChange {
+  uint64_t before, after;
+  size_t start, removed, added, cursor, anchor;
+  char contents[];
+};
+static struct {
+  struct FindInput query, replacement;
+  size_t current, count;
+  unsigned notice;
+  bool open, replacing;
+  enum EditorField focus;
+} search;
+static struct {
+  struct EditChange *items[EDIT_LIMIT];
+  size_t count, applied, bytes;
+  uint64_t revision, saved, next;
+} history;
 static struct {
   char *text, *wire;
   char path[PATH_MAX], origin[PATH_MAX], pending[PATH_MAX], name[768], version[160];
@@ -43,6 +66,18 @@ static struct {
 } edit = {.stream=-1};
 static size_t row_at(size_t index);
 static size_t row_start(size_t row);
+static void find_scan(int direction,bool select);
+
+static void history_drop(size_t index) {
+  struct EditChange *change = history.items[index];
+  size_t bytes = sizeof *change+change->removed+change->added;
+  explicit_bzero(change,bytes);
+  free(change);
+  history.bytes -= bytes;
+  --history.count;
+  if (index < history.applied) --history.applied;
+  memmove(history.items+index,history.items+index+1,(history.count-index)*sizeof history.items[0]);
+}
 
 bool text_editor_pending(void) { return edit.child > 0; }
 int text_editor_fd(void) { return edit.stream; }
@@ -57,6 +92,9 @@ static void close_stream(void) {
   edit.stream = -1;
 }
 static void discard_buffer(void) {
+  while (history.count) history_drop(history.count-1);
+  history.revision = history.saved = history.next = 0;
+  explicit_bzero(&search,sizeof search);
   if (edit.text) explicit_bzero(edit.text,edit.length);
   free(edit.text);
   edit.text = NULL;
@@ -258,6 +296,7 @@ static void finish(bool success) {
       if (operation == SAVING || (name && *name && strlen(name) < sizeof edit.name)) {
         strcpy(edit.version,header+2);
         edit.status = *header == 'S' ? T_text_saved : T_text_saved_unconfirmed;
+        history.saved = history.revision;
         edit.dirty = edit.conflict = false;
         if (operation == COPYING) {
           strcpy(edit.path,edit.destination);
@@ -342,36 +381,153 @@ static size_t row_at(size_t index) {
 }
 static size_t selection_begin(void) { return edit.anchor < edit.cursor ? edit.anchor : edit.cursor; }
 static size_t selection_end(void) { return edit.anchor > edit.cursor ? edit.anchor : edit.cursor; }
-bool text_editor_has_selection(void) { return text_editor_editing() && edit.cursor != edit.anchor; }
+static struct FindInput *find_field(void) {
+  if (search.focus == FIND_TEXT) return &search.query;
+  if (search.focus == REPLACE_TEXT) return &search.replacement;
+  return NULL;
+}
+bool text_editor_find_focused(void) { return search.focus != DOCUMENT && text_editor_editing(); }
+bool text_editor_has_selection(void) {
+  if (!text_editor_editing()) return false;
+  struct FindInput *field = find_field();
+  return field ? field->cursor != field->anchor : edit.cursor != edit.anchor;
+}
 static void move_to(size_t index,bool extend) {
   edit.cursor = index;
   if (!extend) edit.anchor = index;
   edit.reveal = true;
   input_caret_reset();
+  find_scan(0,false);
   desktop_invalidate();
 }
-static void replace(const char *text,size_t length,size_t begin,size_t end) {
+static void history_record(const char *text,size_t length,size_t begin,size_t end) {
+  while (history.count > history.applied) history_drop(history.count-1);
+  size_t removed = end-begin, bytes = sizeof(struct EditChange)+removed+length;
+  while (history.count == EDIT_LIMIT || history.bytes > HISTORY_BYTES-bytes) history_drop(0);
+  struct EditChange *change = malloc(bytes);
+  uint64_t before = history.revision;
+  history.revision = ++history.next;
+  if (!change) {
+    while (history.count) history_drop(history.count-1);
+    return;
+  }
+  *change = (struct EditChange){.before=before,.after=history.revision,.start=begin,
+    .removed=removed,.added=length,.cursor=edit.cursor,.anchor=edit.anchor};
+  memcpy(change->contents,edit.text+begin,removed);
+  memcpy(change->contents+removed,text,length);
+  history.items[history.count++] = change;
+  history.applied = history.count;
+  history.bytes += bytes;
+}
+static void apply_edit(const char *text,size_t length,size_t begin,size_t end) {
+  memmove(edit.text+begin+length,edit.text+end,edit.length-end+1);
+  memcpy(edit.text+begin,text,length);
+  edit.length = edit.length-(end-begin)+length;
+  edit.lines = row_at(edit.length)+1;
+  edit.dirty = history.revision != history.saved;
+  edit.status = edit.conflict ? T_text_changed : 0;
+  search.notice = 0;
+}
+static bool replace(const char *text,size_t length,size_t begin,size_t end) {
   size_t remain = edit.length-(end-begin);
   if (length > LIMIT-remain) {
     edit.status = T_text_limit;
     desktop_invalidate();
-    return;
+    return false;
   }
-  if (!length && begin == end) return;
-  memmove(edit.text+begin+length,edit.text+end,edit.length-end+1);
-  memcpy(edit.text+begin,text,length);
-  edit.length = remain+length;
-  edit.lines = row_at(edit.length)+1;
-  edit.dirty = true;
-  edit.status = edit.conflict ? T_text_changed : 0;
+  if (length == end-begin && !memcmp(text,edit.text+begin,length)) {
+    if (length) move_to(begin+length,false);
+    return false;
+  }
+  history_record(text,length,begin,end);
+  apply_edit(text,length,begin,end);
   move_to(begin+length,false);
+  return true;
+}
+static void history_apply(bool redo) {
+  if (redo ? history.applied == history.count : !history.applied) return;
+  const struct EditChange *change = history.items[redo ? history.applied++ : --history.applied];
+  size_t start = change->start;
+  if (redo) {
+    history.revision = change->after;
+    apply_edit(change->contents+change->removed,change->added,start,start+change->removed);
+    move_to(start+change->added,false);
+  } else {
+    history.revision = change->before;
+    apply_edit(change->contents,change->removed,start,start+change->added);
+    edit.anchor = change->anchor;
+    move_to(change->cursor,true);
+  }
+}
+static void find_scan(int direction,bool select) {
+  if (!search.open) return;
+  search.current = search.count = 0;
+  size_t bytes = strlen(search.query.text);
+  if (!bytes) return;
+  size_t before = selection_begin(), after = selection_end();
+  size_t candidate = 0, ordinal = 0, edge = 0;
+  for (const char *p = edit.text; (p = strstr(p,search.query.text)); p += bytes) {
+    size_t at = (size_t)(p-edit.text);
+    ++search.count;
+    if (at == before && at+bytes == after) search.current = search.count;
+    if (search.count == 1 || direction < 0) edge = at;
+    if (direction < 0 ? at < before : !ordinal && at >= (direction ? after : before)) {
+      candidate = at;
+      ordinal = search.count;
+    }
+  }
+  if (select && search.count) {
+    edit.anchor = ordinal ? candidate : edge;
+    edit.cursor = edit.anchor+bytes;
+    search.current = ordinal ? ordinal : direction < 0 ? search.count : 1;
+    edit.reveal = true;
+  }
+}
+static void field_replace(struct FindInput *field,const char *text,size_t length) {
+  size_t begin = field->anchor < field->cursor ? field->anchor : field->cursor;
+  size_t end = field->anchor > field->cursor ? field->anchor : field->cursor;
+  size_t old = strlen(field->text);
+  if (length >= FIND_BYTES-(old-(end-begin))) {
+    search.notice = T_text_find_limit;
+  } else {
+    memmove(field->text+begin+length,field->text+end,old-end+1);
+    memcpy(field->text+begin,text,length);
+    field->anchor = field->cursor = begin+length;
+    search.notice = 0;
+    if (field == &search.query) {
+      bool selected = search.current != 0;
+      find_scan(0,true);
+      if (selected && !search.current) edit.anchor = edit.cursor;
+    }
+  }
+  input_caret_reset();
+  desktop_invalidate();
+}
+static size_t field_step(const char *text,size_t index,bool backwards) {
+  if (backwards) {
+    while (index && ((unsigned char)text[--index]&0xc0) == 0x80) {}
+  } else if (text[index]) {
+    do ++index; while (((unsigned char)text[index]&0xc0) == 0x80);
+  }
+  return index;
 }
 void text_editor_insert(const char *text) {
   if (!text_editor_editing() || !*text) return;
-  replace(text,strlen(text),selection_begin(),selection_end());
+  struct FindInput *field = find_field();
+  if (field) {
+    size_t length = strcspn(text,"\r\n");
+    if (length) field_replace(field,text,length);
+  } else replace(text,strlen(text),selection_begin(),selection_end());
 }
 void text_editor_delete(bool backward) {
   if (!text_editor_editing()) return;
+  struct FindInput *field = find_field();
+  if (field) {
+    if (field->anchor == field->cursor)
+      field->anchor = field_step(field->text,field->cursor,backward);
+    field_replace(field,"",0);
+    return;
+  }
   size_t begin = selection_begin(), end = selection_end();
   if (begin == end) {
     if (backward) begin = previous(begin);
@@ -381,17 +537,121 @@ void text_editor_delete(bool backward) {
 }
 void text_editor_copy(bool cut) {
   if (!text_editor_has_selection()) return;
-  size_t begin = selection_begin(), end = selection_end();
+  struct FindInput *field = find_field();
+  char *text = field ? field->text : edit.text;
+  size_t begin = field ? field->cursor : selection_begin(), end = field ? field->anchor : selection_end();
+  if (begin > end) { size_t swap = begin; begin = end; end = swap; }
   if (end-begin >= CLIPBOARD_CAPACITY) {
     edit.status = T_text_clipboard_limit;
     desktop_invalidate();
     return;
   }
-  char saved = edit.text[end];
-  edit.text[end] = 0;
-  clipboard_copy(edit.text+begin);
-  edit.text[end] = saved;
+  char saved = text[end];
+  text[end] = 0;
+  clipboard_copy(text+begin);
+  text[end] = saved;
   if (cut) text_editor_delete(false);
+}
+
+static void find_focus(enum EditorField field) {
+  desktop_commit_input();
+  search.focus = field;
+  input_caret_reset();
+  desktop_invalidate();
+}
+static void find_open(bool replacing) {
+  desktop_commit_input();
+  if (!search.open && edit.anchor != edit.cursor) {
+    size_t start = selection_begin(), bytes = selection_end()-start;
+    if (bytes < FIND_BYTES && !memchr(edit.text+start,'\n',bytes)) {
+      memcpy(search.query.text,edit.text+start,bytes);
+      search.query.text[bytes] = 0;
+    }
+  }
+  search.open = true;
+  search.replacing = replacing;
+  search.query.anchor = 0;
+  search.query.cursor = strlen(search.query.text);
+  search.notice = 0;
+  find_focus(FIND_TEXT);
+  find_scan(0,true);
+}
+static void find_close(void) {
+  desktop_discard_input();
+  search.open = search.replacing = false;
+  search.focus = DOCUMENT;
+  edit.reveal = true;
+  input_caret_reset();
+  desktop_invalidate();
+}
+static void find_move(int direction) {
+  desktop_commit_input();
+  search.notice = 0;
+  find_scan(direction,true);
+  input_caret_reset();
+  desktop_invalidate();
+}
+static void find_apply(bool all) {
+  desktop_commit_input();
+  find_scan(0,false);
+  if (!search.count || !strcmp(search.query.text,search.replacement.text)) return;
+  size_t query = strlen(search.query.text), replacement = strlen(search.replacement.text);
+  if (!all) {
+    if (!search.current) find_scan(0,true);
+    if (!replace(search.replacement.text,replacement,selection_begin(),selection_end())) return;
+    find_scan(1,true);
+  } else {
+    size_t length = edit.length-search.count*query+search.count*replacement;
+    if (length > LIMIT) {
+      search.notice = T_text_limit;
+      desktop_invalidate();
+      return;
+    }
+    char *updated = malloc(length+1);
+    if (!updated) {
+      search.notice = T_out_of_memory;
+      desktop_invalidate();
+      return;
+    }
+    char *dst = updated;
+    const char *src = edit.text, *hit;
+    while ((hit = strstr(src,search.query.text))) {
+      size_t unchanged = (size_t)(hit-src);
+      memcpy(dst,src,unchanged);
+      dst += unchanged;
+      memcpy(dst,search.replacement.text,replacement);
+      dst += replacement;
+      src = hit+query;
+    }
+    strcpy(dst,src);
+    bool changed = replace(updated,length,0,edit.length);
+    explicit_bzero(updated,length);
+    free(updated);
+    if (!changed) return;
+    move_to(0,false);
+  }
+  search.notice = all ? T_text_replaced_all : T_text_replaced_one;
+  find_focus(DOCUMENT);
+}
+static bool find_field_key(unsigned key,bool shift) {
+  struct FindInput *field = find_field();
+  if (!field) return false;
+  if (key == KEY_DELETE) {
+    desktop_commit_input();
+    text_editor_delete(false);
+    return true;
+  }
+  if (key != KEY_LEFT && key != KEY_RIGHT && key != KEY_HOME && key != KEY_END) return false;
+  desktop_commit_input();
+  if (key == KEY_HOME) field->cursor = 0;
+  else if (key == KEY_END) field->cursor = strlen(field->text);
+  else if (!shift && field->anchor != field->cursor) {
+    if ((field->anchor < field->cursor) == (key == KEY_LEFT)) field->cursor = field->anchor;
+  } else field->cursor = field_step(field->text,field->cursor,key == KEY_LEFT);
+  if (!shift) field->anchor = field->cursor;
+  input_caret_reset();
+  desktop_invalidate();
+  return true;
 }
 
 static void copy_picked(const char *path,void *context) {
@@ -476,17 +736,50 @@ bool text_editor_key(unsigned key,bool down,bool shift,bool shortcut) {
     else if (key == KEY_N) request_new_document();
     else if (key == KEY_O) request_open_document();
     else if (text_editor_editing()) {
-      if (key == KEY_S) {
+      if (key == KEY_F || key == KEY_H) find_open(key == KEY_H);
+      else if (key == KEY_G && search.open) find_move(shift ? -1 : 1);
+      else if ((key == KEY_ENTER || key == KEY_KP_ENTER) && search.replacing) find_apply(shift);
+      else if (key == KEY_S) {
         desktop_commit_input();
         if (shift) save_copy(false);
         else save(false);
       }
-      else if (key == KEY_A) { edit.anchor = 0; move_to(edit.length,true); }
+      else if (key == KEY_A) {
+        desktop_commit_input();
+        struct FindInput *field = find_field();
+        if (field) {
+          field->anchor = 0;
+          field->cursor = strlen(field->text);
+          desktop_invalidate();
+        } else { edit.anchor = 0; move_to(edit.length,true); }
+      }
+      else if (key == KEY_Z && !find_field() && !desktop_commit_input()) history_apply(shift);
       else if (key == KEY_CUT) text_editor_copy(true);
     }
     return true;
   }
   if (!text_editor_editing()) return true;
+  if (search.open) {
+    if (key == KEY_ESCAPE) { find_close(); return true; }
+    if (key == KEY_F3) { find_move(shift ? -1 : 1); return true; }
+    if (find_field()) {
+      if (key == KEY_TAB) {
+        enum EditorField focus = DOCUMENT;
+        if (search.replacing && (search.focus == FIND_TEXT) != shift)
+          focus = shift ? FIND_TEXT : REPLACE_TEXT;
+        find_focus(focus);
+        return true;
+      }
+      if (key == KEY_ENTER || key == KEY_KP_ENTER) {
+        if (!desktop_commit_input()) {
+          if (search.focus == REPLACE_TEXT) find_apply(false);
+          else find_move(shift ? -1 : 1);
+        }
+        return true;
+      }
+      if (find_field_key(key,shift)) return true;
+    }
+  }
   if (key == KEY_ENTER || key == KEY_KP_ENTER) {
     if (!desktop_commit_input()) text_editor_insert("\n");
     return true;
@@ -497,7 +790,7 @@ bool text_editor_key(unsigned key,bool down,bool shift,bool shortcut) {
       key == KEY_HOME || key == KEY_END) {
     desktop_commit_input();
     size_t at = edit.cursor;
-    if (key == KEY_LEFT) at = !shift && text_editor_has_selection() ? selection_begin() : previous(at);
+      if (key == KEY_LEFT) at = !shift && text_editor_has_selection() ? selection_begin() : previous(at);
     else if (key == KEY_RIGHT) at = !shift && text_editor_has_selection() ? selection_end() : next(at);
     else if (key == KEY_HOME) at = line_start(at);
     else if (key == KEY_END) at = line_end(at);
@@ -512,17 +805,21 @@ bool text_editor_key(unsigned key,bool down,bool shift,bool shortcut) {
   return !(key == KEY_BACKSPACE || key == KEY_TAB || text_key(key,shift) >= 32);
 }
 
+static int document_top(void) {
+  return TOP+FIND_ROW*(search.open+search.replacing);
+}
 static int visible_rows(int h) {
   int bottom = h-42;
   if (keyboard_visible()) {
     int keyboard_top = windows_height()-KEYBOARD_HEIGHT-KEYBOARD_BAR_HEIGHT-window_get(WIN_TEXT_EDITOR)->y-36;
     if (keyboard_top < bottom) bottom = keyboard_top;
   }
-  return bottom > TOP+STEP ? (bottom-TOP)/STEP : 1;
+  int available = bottom-document_top();
+  return available > STEP ? available/STEP : 1;
 }
 static struct ScrollBar bar(int w,int h) {
   int rows = visible_rows(h);
-  return scroll_bar((struct ControlRect){w-32,TOP,20,rows*STEP},edit.lines,(size_t)rows,edit.top);
+  return scroll_bar((struct ControlRect){w-32,document_top(),20,rows*STEP},edit.lines,(size_t)rows,edit.top);
 }
 void text_editor_scroll(int lines,int h) {
   if (!edit.text) return;
@@ -531,7 +828,7 @@ void text_editor_scroll(int lines,int h) {
   scroll_bar_show(&edit.scroll,hal.millis());
   desktop_invalidate();
 }
-enum ToolbarAction { TOOL_NEW, TOOL_OPEN, TOOL_COPY, TOOL_SAVE, TOOL_ACTIONS };
+enum ToolbarAction { TOOL_NEW, TOOL_OPEN, TOOL_FIND, TOOL_COPY, TOOL_SAVE, TOOL_ACTIONS };
 static bool action_visible(enum ToolbarAction action) {
   return action != TOOL_COPY || (*edit.path && !edit.conflict);
 }
@@ -542,6 +839,7 @@ static struct ControlRect toolbar_box(enum ToolbarAction action,int w) {
   switch (action) {
   case TOOL_NEW: return (struct ControlRect){14,10,create,36};
   case TOOL_OPEN: return (struct ControlRect){22+create,10,open,36};
+  case TOOL_FIND: return (struct ControlRect){30+create+open,10,36,36};
   case TOOL_COPY: return (struct ControlRect){w-22-save-copy,10,copy,36};
   case TOOL_SAVE: return (struct ControlRect){w-14-save,10,save,36};
   default: return (struct ControlRect){0};
@@ -552,6 +850,11 @@ static void toolbar_action(enum ToolbarAction action) {
   if (action == TOOL_NEW) request_new_document();
   else if (action == TOOL_OPEN) request_open_document();
   else if (text_editor_editing()) {
+    if (action == TOOL_FIND) {
+      if (search.open) find_close();
+      else find_open(false);
+      return;
+    }
     desktop_commit_input();
     if (action == TOOL_COPY) save_copy(false);
     else save(false);
@@ -560,8 +863,145 @@ static void toolbar_action(enum ToolbarAction action) {
 static struct ControlRect prompt_button(int w,int h,int index) {
   return (struct ControlRect){w/2-172+index*116,h/2+16,108,36};
 }
-bool text_editor_text_hit(int x,int y,int w,int h) {
-  return text_editor_editing() && x >= 16 && x < w-32 && y >= TOP && y < TOP+visible_rows(h)*STEP;
+static bool text_editor_text_hit(int x,int y,int w,int h) {
+  int top = document_top();
+  return text_editor_editing() && x >= 16 && x < w-32 && y >= top && y < top+visible_rows(h)*STEP;
+}
+enum FindAction { FIND_PREVIOUS, FIND_NEXT, FIND_TOGGLE_REPLACE, FIND_CLOSE, REPLACE_ONE, REPLACE_ALL, FIND_ACTIONS };
+static struct ControlRect find_box(enum FindAction action,int w) {
+  if (action < REPLACE_ONE) return (struct ControlRect){w-161+36*(int)action,TOP,32,34};
+  return (struct ControlRect){w-233+110*(int)(action-REPLACE_ONE),TOP+FIND_ROW,104,34};
+}
+static struct ControlRect field_box(enum EditorField field,int w) {
+  if (field == REPLACE_TEXT) return (struct ControlRect){20,TOP+FIND_ROW,w-257,34};
+  return (struct ControlRect){20,TOP,w-283,34};
+}
+static enum EditorField field_at(int x,int y,int w) {
+  if (search.open && control_contains(field_box(FIND_TEXT,w),x,y)) return FIND_TEXT;
+  if (search.replacing && control_contains(field_box(REPLACE_TEXT,w),x,y)) return REPLACE_TEXT;
+  return DOCUMENT;
+}
+bool text_editor_context_field(int x,int y,int w,int h) {
+  if (!text_editor_editing()) return false;
+  enum EditorField field = field_at(x,y,w);
+  if (field == DOCUMENT && !text_editor_text_hit(x,y,w,h)) return false;
+  if (search.focus != field) find_focus(field);
+  return true;
+}
+static int field_glyph(const char **cursor,char glyph[5]) {
+  size_t bytes = field_step(*cursor,0,false);
+  if (bytes > 4) bytes = 4;
+  memcpy(glyph,*cursor,bytes);
+  glyph[bytes] = 0;
+  *cursor += bytes;
+  if (glyph[0] == '\t') strcpy(glyph,"    ");
+  return text_width(glyph);
+}
+static size_t visible_field_start(const struct FindInput *field,int width) {
+  const char *start = field->text, *first = start;
+  char glyph[5];
+  int measured = 0;
+  for (const char *p = start; (size_t)(p-start) < field->cursor; ) measured += field_glyph(&p,glyph);
+  while (measured > width && (size_t)(first-start) < field->cursor) measured -= field_glyph(&first,glyph);
+  return (size_t)(first-start);
+}
+static size_t field_hit(const struct FindInput *field,struct ControlRect box,int x) {
+  const char *start = field->text;
+  const char *p = start+visible_field_start(field,box.w-23);
+  int pen = box.x+10;
+  while (*p) {
+    const char *next = p;
+    char glyph[5];
+    int width = field_glyph(&next,glyph);
+    if (pen+width/2 > x) break;
+    pen += width;
+    p = next;
+  }
+  return (size_t)(p-start);
+}
+static bool find_tap(int x,int y,int w,bool extend) {
+  enum EditorField target = field_at(x,y,w);
+  if (target != DOCUMENT) {
+    bool same = search.focus == target;
+    find_focus(target);
+    struct FindInput *field = find_field();
+    field->cursor = field_hit(field,field_box(target,w),x);
+    if (!extend || !same) field->anchor = field->cursor;
+    return true;
+  }
+  for (enum FindAction action = FIND_PREVIOUS; action < FIND_ACTIONS; ++action) {
+    if (action >= REPLACE_ONE && !search.replacing) break;
+    if (!control_contains(find_box(action,w),x,y)) continue;
+    switch (action) {
+    case FIND_PREVIOUS: find_move(-1); break;
+    case FIND_NEXT: find_move(1); break;
+    case FIND_TOGGLE_REPLACE:
+      search.replacing = !search.replacing;
+      if (!search.replacing && search.focus == REPLACE_TEXT) find_focus(FIND_TEXT);
+      edit.reveal = true;
+      desktop_invalidate();
+      break;
+    case FIND_CLOSE: find_close(); break;
+    case REPLACE_ONE: find_apply(false); break;
+    case REPLACE_ALL: find_apply(true); break;
+    default: break;
+    }
+    return true;
+  }
+  return false;
+}
+static void draw_find_field(enum EditorField id,int w) {
+  const struct FindInput *field = id == FIND_TEXT ? &search.query : &search.replacement;
+  struct ControlRect box = field_box(id,w);
+  bool focused = search.focus == id && text_editor_find_focused() && window_focus() == WIN_TEXT_EDITOR;
+  control_field(box.x,box.y,box.w,box.h,focused);
+  int x = box.x+10, right = box.x+box.w-10, caret = x;
+  if (*field->text) {
+    size_t lo = field->anchor < field->cursor ? field->anchor : field->cursor;
+    size_t hi = field->anchor > field->cursor ? field->anchor : field->cursor;
+    size_t from = focused ? visible_field_start(field,box.w-23) : 0;
+    for (const char *p = field->text+from; ; ) {
+      size_t index = (size_t)(p-field->text);
+      if (index == field->cursor) caret = x;
+      if (!*p) break;
+      char glyph[5];
+      int width = field_glyph(&p,glyph);
+      if (x+width > right) break;
+      if (focused && index >= lo && index < hi) rect(x,box.y+6,width,22,TINT);
+      label(x,box.y+9,glyph,INK,1,right);
+      x += width;
+    }
+  } else {
+    unsigned hint = id == FIND_TEXT ? T_files_search : T_text_replacement;
+    label(x+4,box.y+9,tr(hint),DIM,1,right);
+  }
+  if (focused) {
+    char composing[192] = "";
+    desktop_input_preview(composing,sizeof composing);
+    input_caret(caret,box.y+7,2,20,ACCENT,*composing ? composing : field->text);
+    if (*composing && !keyboard_visible())
+      label(w/2,box.y+35,composing,ACCENT,1,w-15);
+  }
+}
+static void draw_find(int w) {
+  draw_find_field(FIND_TEXT,w);
+  if (*search.query.text) {
+    char count[32];
+    snprintf(count,sizeof count,"%zu/%zu",search.current,search.count);
+    row_label(w-259,TOP,94,34,count,DIM,1,true);
+  }
+  static const unsigned titles[] = {T_hint_previous_match,T_hint_next_match,T_text_find_replace,T_hint_close_search};
+  static const enum Icon icons[] = {IC_UP,IC_DOWN,IC_RELOAD,IC_CLOSE};
+  for (enum FindAction action = FIND_PREVIOUS; action <= FIND_CLOSE; ++action)
+    control_icon_action(find_box(action,w),icons[action],titles[action],action == FIND_TOGGLE_REPLACE && search.replacing);
+  if (!search.replacing) return;
+  draw_find_field(REPLACE_TEXT,w);
+  for (enum FindAction action = REPLACE_ONE; action <= REPLACE_ALL; ++action) {
+    struct ControlRect box = find_box(action,w);
+    const char *caption = tr(action == REPLACE_ONE ? T_text_replace_one : T_text_replace_all);
+    control_face(box.x,box.y,box.w,box.h,false);
+    row_label(box.x,box.y,box.w,box.h,caption,search.count ? INK : DIM,1,true);
+  }
 }
 static int glyph(size_t index,char out[5]) {
   if (edit.text[index] == '\t') strcpy(out,"    ");
@@ -583,7 +1023,7 @@ static size_t row_start(size_t row) {
   return at;
 }
 static size_t hit_text(int x,int y) {
-  size_t start = row_start(edit.top+(size_t)(y-TOP)/STEP);
+  size_t start = row_start(edit.top+(size_t)(y-document_top())/STEP);
   size_t at = seek_column(start,edit.left), end = line_end(start);
   int pen = 59;
   while (at < end) {
@@ -628,26 +1068,27 @@ void text_editor_tap(int x,int y,int w,int h,bool extend) {
     toolbar_action(action);
     return;
   }
+  if (text_editor_editing() && search.open && find_tap(x,y,w,extend)) return;
   if (edit.text && scroll_bar_press(bar(w,h),&edit.scroll,x,y,hal.millis(),&edit.top)) {
     edit.reveal = false;
     desktop_invalidate();
   } else if (text_editor_text_hit(x,y,w,h)) {
-    desktop_commit_input();
+    find_focus(DOCUMENT);
     move_to(hit_text(x,y),extend);
     edit.selecting = true;
   }
 }
 void text_editor_draw(int w,int h) {
-  const unsigned captions[] = {T_text_new,T_open,T_picker_save_title,
+  const unsigned captions[] = {T_text_new,T_open,T_text_find,T_picker_save_title,
                                edit.conflict ? T_picker_save_title : T_files_confirm};
-  const enum Icon icons[] = {IC_NEW,IC_FOLDER,IC_COPY,edit.conflict ? IC_COPY : IC_CHECK};
+  const enum Icon icons[] = {IC_NEW,IC_FOLDER,IC_SEARCH,IC_COPY,edit.conflict ? IC_COPY : IC_CHECK};
   for (enum ToolbarAction action = TOOL_NEW; action < TOOL_ACTIONS; ++action) {
     if (!action_visible(action)) continue;
     struct ControlRect button = toolbar_box(action,w);
     const char *caption = tr(captions[action]);
     bool primary = action == TOOL_SAVE && text_editor_editing() && (edit.dirty || !*edit.path);
-    if (action == TOOL_NEW || action == TOOL_OPEN)
-      control_icon_action(button,icons[action],captions[action],false);
+    if (action <= TOOL_FIND)
+      control_icon_action(button,icons[action],captions[action],action == TOOL_FIND && search.open);
     else if (text_width(caption)+34 <= button.w)
       control_action(button.x,button.y,button.w,icons[action],caption,primary);
     else {
@@ -656,7 +1097,9 @@ void text_editor_draw(int w,int h) {
     }
   }
   if (edit.text) label(17,53,*edit.name ? edit.name : tr(T_text_untitled),DIM,1,w-16);
-  control_card(12,TOP-4,w-24,h-TOP-33);
+  if (search.open) draw_find(w);
+  int top = document_top();
+  control_card(12,top-4,w-24,h-top-33);
   if (edit.text) {
     int shown = visible_rows(h);
     size_t rows = (size_t)shown;
@@ -689,13 +1132,13 @@ void text_editor_draw(int w,int h) {
     }
     size_t start = row_start(edit.top), before = selection_begin(), after = selection_end();
     for (size_t i = 0; i < rows; ++i) {
-      int y = TOP+(int)i*STEP, x = 59, caret = -1;
+      int y = top+(int)i*STEP, x = 59, caret = -1;
       size_t end = line_end(start), at = seek_column(start,edit.left);
       char line[16];
       snprintf(line,sizeof line,"%zu",edit.top+i+1);
       row_label(17,y,37,STEP,line,DIM,1,false);
       while (at <= end) {
-        if (text_editor_editing() && window_focus() == WIN_TEXT_EDITOR && at == edit.cursor) caret = x;
+        if (text_editor_editing() && !find_field() && window_focus() == WIN_TEXT_EDITOR && at == edit.cursor) caret = x;
         if (at == end) break;
         char cell[5];
         int width = glyph(at,cell);
@@ -720,6 +1163,8 @@ void text_editor_draw(int w,int h) {
   if (edit.operation) {
     linux_activity(16,h-32,ACCENT);
     label(44,h-27,tr(edit.operation == LOADING ? T_monitor_loading : T_text_saving),DIM,1,w-15);
+  } else if (search.open && search.notice && (!edit.status || edit.status == T_text_saved)) {
+    label(16,h-27,tr(search.notice),DIM,1,w-15);
   } else if (edit.status || edit.dirty) {
     label(16,h-27,tr(edit.status ? edit.status : T_text_unsaved),DIM,1,w-15);
   }
