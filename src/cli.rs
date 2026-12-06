@@ -204,6 +204,12 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
     ),
     #[cfg(target_os = "linux")]
     (
+        "host_text_diff",
+        "Compare two UTF-8 text files line by line. Supply two absolute Linux paths, with the older file on the left. Returns equality and counts of added lines, removed lines and unified diff hunks. Uses desktop account permissions and returns counts only. Up to 1 MiB and 50,000 lines per file.",
+        &["left", "right"],
+    ),
+    #[cfg(target_os = "linux")]
+    (
         "host_archive_list",
         "List local ZIP, TAR, TAR.GZ or TGZ entries without extracting them. Use the absolute archive path, start 0, and an empty revision for the first page. Follow next_start with the returned revision to read the same archive version. Each entry includes index, kind (f file, d directory, l link, o other), display name and byte sizes where available. Uses desktop account permissions.",
         &["path", "start", "revision"],
@@ -1275,6 +1281,39 @@ fn host_file_compare(
 }
 
 #[cfg(target_os = "linux")]
+fn host_text_diff(
+    left: &str,
+    right: &str,
+    until: Option<Instant>,
+    stop: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<Value> {
+    ensure!(Path::new(left).is_absolute() && Path::new(right).is_absolute(), "請提供兩個文字檔的絕對路徑");
+    let (mut command, _) = crate::desktop_account::command()?;
+    command.args(["--files", "--ui", "text-diff-summary", left, right]);
+    let deadline = Instant::now() + Duration::from_secs(6);
+    let (status, reply) = crate::process::bounded_output(
+        &mut command, &[], stop, 4096, Some(until.map_or(deadline, |end| end.min(deadline))),
+    )?;
+    ensure!(status.success(), "文字差異比較程序未完成");
+    if let Some(error) = reply.strip_prefix(b"E\t") {
+        anyhow::bail!("{}", match error {
+            b"diff_binary\n" => "文字差異適用於 UTF-8 文字檔",
+            b"diff_limit\n" => "每個檔案最多 1 MiB 或 50,000 行",
+            b"diff_tool\n" => "系統找不到 diff",
+            b"diff_timeout\n" => "文字差異比較逾時",
+            b"changed\n" => "比較期間檔案已變更，請重試",
+            b"permission\n" => "桌面帳號沒有讀取其中一個檔案的權限",
+            b"missing\n" => "找不到其中一個檔案",
+            b"invalid\n" => "請指定兩個一般檔案",
+            _ => "無法比較指定的文字檔",
+        });
+    }
+    let result: crate::file_compare::text::Summary = serde_json::from_slice(&reply)
+        .context("文字差異摘要格式錯誤")?;
+    Ok(serde_json::to_value(result)?)
+}
+
+#[cfg(target_os = "linux")]
 fn sysctl_value(name: &str) -> Result<String> {
     use std::borrow::Cow;
     ensure!(
@@ -1602,6 +1641,8 @@ pub(super) fn run_with_stop(
             return Ok(json!({"stdout":out,"exit_code":0}));
         }
         "host_file_compare" => return host_file_compare(&args["left"], &args["right"], until, stop),
+        #[cfg(target_os = "linux")]
+        "host_text_diff" => return host_text_diff(&args["left"], &args["right"], until, stop),
         #[cfg(target_os = "linux")]
         "host_directory_compare" => {
             let (left, right) = (Path::new(&args["left"]), Path::new(&args["right"]));

@@ -1654,6 +1654,10 @@ static void verify_file_comparison(void) {
   assert(result->outcome == 'd' && result->byte == 65538 && result->line == 3);
   assert(result->left_size == 65539 && result->right_size == 65539);
   render(getenv("AOS_FILE_COMPARE_SCREENSHOT"));
+  assert(files_key(KEY_F7,true));
+  finish();
+  assert(result->text.open && !result->text.patch && files->notice == T_files_diff_binary);
+  assert(files_key(KEY_ESCAPE,true) && result->open && !result->text.open && result->outcome == 'd');
 
   assert(files_key(KEY_TAB,true) && result->choose_focus);
   assert(files_key(KEY_ENTER,true) && window_focus() == WIN_FILE_PICKER);
@@ -1671,6 +1675,54 @@ static void verify_file_comparison(void) {
   assert(files_key(KEY_ESCAPE,true) && files->view == PROPERTIES && !result->open);
   assert(files_key(KEY_ESCAPE,true) && files->view == BROWSER);
   puts("比較入口、選擇檔案、二進位差異、相同與取消驗證通過。");
+}
+
+static void verify_text_comparison(void) {
+  render(NULL);
+  select_name("01-before.txt");
+  files_show_info();
+  finish();
+  assert(files_key(KEY_F6,true) && window_focus() == WIN_FILE_PICKER);
+  finish_picker();
+  assert(file_picker_key(KEY_HOME,true,false) && file_picker_key(KEY_DOWN,true,false));
+  assert(file_picker_key(KEY_ENTER,true,false));
+  finish_picker();
+  finish();
+  assert(can_text_diff() && window_focus() == WIN_FILES);
+  const struct Window *window = window_get(WIN_FILES);
+  const int w = window->w-4, h = window->h-40-FILES_TAB_STRIP;
+  struct ControlRect action = text_diff_button(w);
+  files_tap(action.x+10,action.y+10,w,h);
+  assert(text_comparison() && files->child > 0);
+  files_tap(action.x+10,action.y+10,w,h);
+  finish();
+  assert(text_comparison() && files->notice == T_files_compare_cancelled);
+  assert(files_key(KEY_F5,true));
+  finish();
+  struct TextComparison *text = text_comparison();
+  assert(text && text->patch && !text->truncated && text->count > 25);
+  assert(strstr(text->patch,"-原始標題\n") && strstr(text->patch,"+更新標題\n"));
+  render(getenv("AOS_FILE_TEXT_DIFF_SCREENSHOT"));
+  assert(text->top == 0 && text->visible < text->count);
+  assert(files_key(KEY_END,true) && text->top == text->count-text->visible);
+  files_scroll(-1);
+  assert(text->top+1 == text->count-text->visible);
+  assert(files_key(KEY_HOME,true) && text->top == 0);
+  action = text_diff_copy(w);
+  files_tap(action.x+10,action.y+10,w,h);
+  char clipboard[CLIPBOARD_CAPACITY];
+  assert(clipboard_paste(clipboard) && !strcmp(clipboard,text->patch));
+  clipboard_clear();
+  files_shortcut(KEY_LEFT_CTRL,KEY_COPY);
+  assert(clipboard_paste(clipboard) && !strcmp(clipboard,text->patch));
+  for (unsigned language = 0; language < UI_LANGUAGE_COUNT; ++language) {
+    desktop_set_language(language);
+    render(NULL);
+  }
+  desktop_set_language(1);
+  assert(files_key(KEY_ESCAPE,true) && can_text_diff() && !text_comparison());
+  assert(files_key(KEY_ESCAPE,true) && files->view == PROPERTIES);
+  puts("逐行差異、取消重試、鍵盤和滾輪捲動、複製與返回原比較均通過。");
 }
 
 static void verify_file_checksum(void) {
@@ -4082,6 +4134,11 @@ int main(int argc, char **argv) {
   if (getenv("AOS_FILE_COMPARE_SMOKE")) {
     assert(!files->notice && !strcmp(files->dir,home));
     verify_file_comparison();
+    return 0;
+  }
+  if (getenv("AOS_FILE_TEXT_DIFF_SMOKE")) {
+    assert(!files->notice && !strcmp(files->dir,home));
+    verify_text_comparison();
     return 0;
   }
   if (getenv("AOS_XDG_OPEN_SMOKE")) {

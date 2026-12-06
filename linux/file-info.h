@@ -43,9 +43,16 @@ struct DirectoryComparison {
   int count, top, visible;
   bool limited;
 };
+struct TextComparison {
+  char *patch;
+  uint16_t *offsets;
+  size_t count, top, visible;
+  bool open, truncated;
+};
 struct FileComparison {
   char *path, *label;
   struct DirectoryComparison *tree;
+  struct TextComparison text;
   uint64_t scanned, total, byte, line, left_size, right_size;
   char outcome;
   bool open, choose_focus;
@@ -71,9 +78,16 @@ static inline void directory_comparison_clear(struct DirectoryComparison *tree) 
   *tree = (struct DirectoryComparison){0};
 }
 
+static inline void text_comparison_clear(struct TextComparison *text) {
+  free(text->patch);
+  free(text->offsets);
+  *text = (struct TextComparison){0};
+}
+
 static inline void file_comparison_clear(struct FileComparison *comparison) {
   directory_comparison_clear(comparison->tree);
   free(comparison->tree);
+  text_comparison_clear(&comparison->text);
   free(comparison->path);
   free(comparison->label);
   *comparison = (struct FileComparison){0};

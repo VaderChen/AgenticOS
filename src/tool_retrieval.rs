@@ -152,6 +152,9 @@ fn aliases(name: &str) -> &'static str {
         "host_file_compare" => {
             "比較兩個檔案 檔案比較 比對檔案內容 檔案是否相同 第一個不同位元組 compare files identical binary cmp ファイル比較 파일 비교"
         }
+        "host_text_diff" => {
+            "文字檔差異 逐行比對 逐行差異 行數增刪 新增刪除幾行 差異區段 文字差異摘要 diff -u text diff changed lines line comparison テキスト差分 텍스트 차이"
+        }
         "host_archive_list" => {
             "列出壓縮檔內容 封存檔清單 預覽壓縮檔裡面有哪些檔案 不解壓縮 tar -tf unzip -l list archive contents inspect ZIP TAR TGZ アーカイブの一覧 압축 파일 목록"
         }
@@ -620,9 +623,13 @@ mod tests {
             Tool::new("cli", "host_file_sha256", "", &["path"]),
             Tool::new("cli", "host_text_search", "", &["path", "query"]),
             Tool::new("cli", "host_file_compare", "", &["left", "right"]),
+            Tool::new("cli", "host_text_diff", "", &["left", "right"]),
         ];
         for query in ["比較兩個檔案", "compare two binary files", "cmp"] {
             assert_eq!(search(&catalog, query, 1, |_| true)[0].name, "host_file_compare");
+        }
+        for query in ["文字差異摘要", "逐行差異", "diff -u"] {
+            assert_eq!(search(&catalog, query, 1, |_| true)[0].name, "host_text_diff");
         }
     }
 

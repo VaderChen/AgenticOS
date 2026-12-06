@@ -36,7 +36,7 @@ enum { PAGE = 24, ROW = 32, TOP = 76, DIRECTORY_TOP = 106, OUTPUT_BYTES = 64 * 1
 enum { PREVIEW_TOP = 52, PREVIEW_EDGE = 18, PREVIEW_FOOT = 56, IMAGE_W = 1600, IMAGE_H = 1200 };
 enum { HEX_BYTES = 256, HEX_ROW = 22, HEX_TOP = 112 };
 enum Request { LIST, TAG_READ, TAG_CHANGE, MOUNT_LOCATION, MOUNT_VOLUME, UNMOUNT_VOLUME, FOLDERS, PREVIEW, PREVIEW_MATCH, OPEN_ITEM, OPEN_HANDLERS, SAVE_DEFAULT_APP, ADJACENT_PAGE, CHANGE, CREATE_FILE, PASTE_IMAGE, COPY_ITEM, MOVE_ITEM, TRASH_LIST,
-               TRASH_LIST_FOR_EMPTY, TRASH_ITEM, TRASH_EMPTY, RESTORE_ITEM, SEARCH_FILES, INFO_ITEM, INFO_MODE_CHANGE, INFO_USAGE, INFO_CHECKSUM, INFO_COMPARE, ZIP_LIST, ZIP_PACK, ZIP_UNPACK, ZIP_MEMBER,
+               TRASH_LIST_FOR_EMPTY, TRASH_ITEM, TRASH_EMPTY, RESTORE_ITEM, SEARCH_FILES, INFO_ITEM, INFO_MODE_CHANGE, INFO_USAGE, INFO_CHECKSUM, INFO_COMPARE, INFO_TEXT_DIFF, ZIP_LIST, ZIP_PACK, ZIP_UNPACK, ZIP_MEMBER,
                FAVORITES, RECENT_TOUCH, RECENT_CLEAR, SAVED_SEARCH_LIST, SAVED_SEARCH_ADD, SAVED_SEARCH_REMOVE,
                SELECT_NAMES, BATCH_COPY, BATCH_MOVE, BATCH_TRASH, BATCH_RESTORE, BATCH_DROP, BATCH_DUPLICATE, BATCH_SYMLINK,
                RENAME_PLAN, BATCH_RENAME, RENAME_UNDO_STATUS, RENAME_UNDO, HEX_PAGE };
@@ -780,7 +780,8 @@ static void dispose_tab(void) {
     switch (files->request) {
     case LIST: case MOUNT_LOCATION: case TRASH_LIST: case TRASH_LIST_FOR_EMPTY: case SEARCH_FILES: case SELECT_NAMES:
     case PREVIEW: case OPEN_ITEM: case OPEN_HANDLERS: case RENAME_PLAN:
-    case ADJACENT_PAGE: case FOLDERS: case INFO_ITEM: case INFO_USAGE: case INFO_CHECKSUM: case INFO_COMPARE: case ZIP_LIST:
+    case ADJACENT_PAGE: case FOLDERS: case INFO_ITEM: case INFO_USAGE: case INFO_CHECKSUM: case INFO_COMPARE:
+    case INFO_TEXT_DIFF: case ZIP_LIST:
     case SAVED_SEARCH_LIST: case HEX_PAGE: case RENAME_UNDO_STATUS:
       kill(files->child,SIGTERM);
       break;
@@ -1232,6 +1233,13 @@ static bool directory_listing(char *header, char *body) {
 }
 
 static unsigned error_message(const char *code) {
+  if (files->request == INFO_TEXT_DIFF) {
+    if (!strcmp(code,"diff_binary")) return T_files_diff_binary;
+    if (!strcmp(code,"diff_limit")) return T_files_diff_limit;
+    if (!strcmp(code,"diff_tool")) return T_files_diff_tool;
+    if (!strcmp(code,"diff_timeout")) return T_files_diff_timeout;
+    if (!strcmp(code,"changed")) return T_files_compare_changed;
+  }
   if (files->request == TAG_READ || files->request == TAG_CHANGE) {
     if (!strcmp(code,"unsupported") || !strcmp(code,"invalid")) return T_files_tags_unsupported;
     if (!strcmp(code,"changed")) return T_files_tags_changed;
@@ -1771,6 +1779,28 @@ static void rename_undo_result(char *header) {
   }
 }
 
+static bool receive_text_comparison(const char *header,const char *body) {
+  if (!body || (strcmp(header,"D\t0") && strcmp(header,"D\t1"))) return false;
+  size_t bytes = files->bytes-(size_t)(body-files->output);
+  if (bytes >= CLIPBOARD_CAPACITY || strlen(body) != bytes || (bytes && body[bytes-1] != '\n'))
+    return false;
+  struct TextComparison *text = &files->info->comparison.text;
+  size_t rows = 0;
+  for (size_t i=0; i<bytes; ++i) if (body[i] == '\n') ++rows;
+  char *patch = strdup(body);
+  uint16_t *offsets = malloc((rows+1)*sizeof *offsets);
+  if (!patch || !offsets) { free(patch); free(offsets); return false; }
+  offsets[0] = 0;
+  size_t row = 0;
+  for (size_t i=0; i<bytes; ++i)
+    if (body[i] == '\n') offsets[++row] = (uint16_t)(i+1);
+  text->patch = patch;
+  text->offsets = offsets;
+  text->count = rows;
+  text->truncated = header[2] == '1';
+  return true;
+}
+
 static void response(void) {
   if (decoding_preview() && files->image.pixels) {
     if (!preview_view()) files->search_preview = files->view == SEARCH_RESULTS;
@@ -1780,6 +1810,12 @@ static void response(void) {
   }
   char *body = files->output;
   char *header = strsep(&body, "\n");
+  if (files->request == INFO_TEXT_DIFF) {
+    if (!receive_text_comparison(header,body))
+      notify(!strncmp(header,"E\t",2) ? error_message(header+2) : T_files_io);
+    else desktop_invalidate();
+    return;
+  }
   if (files->request == TAG_READ || files->request == TAG_CHANGE) {
     tag_response(header);
     return;
@@ -2764,6 +2800,14 @@ static void show_usage_rank(bool show) {
 }
 
 static void back_from_properties(void) {
+  if (files->info->comparison.text.open) {
+    cancel_properties_request();
+    text_comparison_clear(&files->info->comparison.text);
+    files->scroll_target = SCROLL_NONE;
+    files->main_scroll.dragging = false;
+    notify(0);
+    return;
+  }
   if (files->info->comparison.open) {
     cancel_properties_request();
     file_comparison_clear(&files->info->comparison);
@@ -2882,6 +2926,25 @@ static void start_comparison(void) {
   char *args[] = {"agenticos","--files","--ui",comparison->tree ? "compare-tree" : "compare",
                   info->path,comparison->path,identity,NULL};
   run_request(INFO_COMPARE,"/opt/agenticos/agenticos",args);
+}
+
+static bool can_text_diff(void) {
+  const struct FileComparison *c = &files->info->comparison;
+  return c->open && !c->tree && c->outcome && c->outcome != 'e' && files->child <= 0;
+}
+
+static void start_text_comparison(void) {
+  if (!can_text_diff()) return;
+  struct FileInfo *info = files->info;
+  struct FileComparison *c = &info->comparison;
+  text_comparison_clear(&c->text);
+  c->text.open = true;
+  files->scroll_target = SCROLL_NONE;
+  files->main_scroll.dragging = false;
+  char identity[48];
+  snprintf(identity,sizeof identity,"%" PRIu64 ":%" PRIu64,info->device,info->inode);
+  char *args[] = {"agenticos","--files","--ui","text-diff",info->path,c->path,identity,NULL};
+  run_request(INFO_TEXT_DIFF,"/opt/agenticos/agenticos",args);
 }
 
 static void comparison_chosen(const char *path,void *owner) {
@@ -3829,6 +3892,12 @@ static struct ControlRect compare_other_button(int h) {
   unsigned title = files->info->kind == 'd' ? T_files_compare_other_folder : T_files_compare_other;
   return (struct ControlRect){12,h-45,label_button_width(tr(title),136),36};
 }
+static struct ControlRect text_diff_button(int w) {
+  return (struct ControlRect){w-52,7,40,36};
+}
+static struct ControlRect text_diff_copy(int w) {
+  return (struct ControlRect){w-100,7,40,36};
+}
 
 static int content_left(int w) { return w >= 700 ? 192 : 12; }
 static int footer_space(int w) { return content_left(w) == 12 ? 112 : 70; }
@@ -3946,6 +4015,13 @@ static struct DirectoryComparison *directory_comparison(void) {
 static struct ListView comparison_table(int w,int h) {
   return list_view((struct ControlRect){12,153,w-47,h-208},ROW);
 }
+static struct TextComparison *text_comparison(void) {
+  if (files->view != PROPERTIES || !files->info->comparison.text.open) return NULL;
+  return &files->info->comparison.text;
+}
+static struct ListView text_diff_table(int w,int h) {
+  return list_view((struct ControlRect){12,54,w-47,h-91},22);
+}
 static int hex_columns(int w) {
   int address = text_width(files->hex.total > UINT32_MAX ? "0000000000000000" : "00000000")+20;
   int needed = address+16*(text_width("00")+8)+text_width("MMMMMMMMMMMMMMMM")+64;
@@ -3971,6 +4047,12 @@ static struct ScrollBar file_bar(int w, int h) {
     struct ListView list = comparison_table(w,h);
     return scroll_bar((struct ControlRect){w-34,list.area.y,22,list.area.h},
                       (size_t)tree->count,(size_t)list.rows,(size_t)tree->top);
+  }
+  const struct TextComparison *text = text_comparison();
+  if (text) {
+    struct ListView list = text_diff_table(w,h);
+    return scroll_bar((struct ControlRect){w-34,list.area.y,22,list.area.h},
+                      text->count,(size_t)list.rows,text->top);
   }
   if (files->view == RENAME_RESULTS) {
     struct ListView list = rename_table(w,h);
@@ -4579,7 +4661,10 @@ bool files_can_transfer(enum FileAction action) {
     return action == FILE_COPY && files->child <= 0 && files->preview_path && *files->preview_path;
   if (files->view == HEX_PREVIEW)
     return action == FILE_COPY && files->child <= 0 && files->hex.ready && files->hex.count && !files->hex.editing;
-  if (files->view == PROPERTIES && files->info->comparison.open) return false;
+  if (files->view == PROPERTIES && files->info->comparison.open) {
+    const struct TextComparison *text = text_comparison();
+    return action == FILE_COPY && text && text->count && files->child <= 0;
+  }
   if (action == FILE_RESTORE) return can_restore();
   if (files->view == PROPERTIES && files->info->checksum_open) return action == FILE_COPY && checksum_ready();
   if (files->view == SEARCH_RESULTS && (action == FILE_COPY || action == FILE_CUT))
@@ -4672,6 +4757,11 @@ void files_transfer(enum FileAction action) {
     return;
   }
   if (action == FILE_RESTORE) { restore_entry(); return; }
+  if (text_comparison()) {
+    clipboard_copy(text_comparison()->patch);
+    notify(T_files_diff_copied);
+    return;
+  }
   if (files->view == PROPERTIES && files->info->checksum_open) {
     clipboard_copy(files->info->checksum);
     notify(T_files_checksum_copied);
@@ -4922,6 +5012,7 @@ static void scroll_zip_to(size_t goal) {
 static void scroll_to(size_t goal) {
   scroll_bar_show(&files->main_scroll,hal.millis());
   struct DirectoryComparison *tree = directory_comparison();
+  struct TextComparison *text = text_comparison();
   if (files->view == PATH_LEVELS) {
     size_t last = scroll_last(files->levels.count,files->levels.visible);
     files->levels.top = goal < last ? goal : last;
@@ -4931,6 +5022,9 @@ static void scroll_to(size_t goal) {
   } else if (tree) {
     size_t last = scroll_last((size_t)tree->count,(size_t)tree->visible);
     tree->top = (int)(goal < last ? goal : last);
+  } else if (text) {
+    size_t last = scroll_last(text->count,text->visible);
+    text->top = goal < last ? goal : last;
   } else if (files->view == SAVED_SEARCHES) {
     struct SavedSearchList *saved = files->saved_searches;
     size_t last = scroll_last((size_t)saved->count,(size_t)saved->visible);
@@ -4972,6 +5066,8 @@ static void scroll_to(size_t goal) {
 static bool file_pane(void) {
   if (files->confirmation) return false;
   if (directory_comparison()) return !files->notice;
+  const struct TextComparison *text = text_comparison();
+  if (text) return text->count != 0;
   return files->view == BROWSER || files->view == TRASH || files->view == SEARCH_RESULTS ||
          files->view == HEX_PREVIEW || files->view == PATH_LEVELS ||
          (files->view == PROPERTIES && !files->info->editing_mode && !files->info->checksum_open &&
@@ -4995,7 +5091,9 @@ static bool scrollbar_press(int x, int y, int w, int h) {
   struct ScrollBarInput *input = &files->main_scroll;
   size_t first = files->view == SEARCH_RESULTS ? (size_t)files->top : files->start+(size_t)files->top;
   struct DirectoryComparison *tree = directory_comparison();
+  const struct TextComparison *text = text_comparison();
   if (tree) first = (size_t)tree->top;
+  else if (text) first = text->top;
   else if (files->view == PROPERTIES) first = (size_t)*file_info_top(files->info);
   if (files->view == ZIP_CONTENT) first = files->zip->first+(size_t)files->zip->top;
   if (files->view == RENAME_RESULTS) first = (size_t)files->rename_draft->top;
@@ -5068,12 +5166,15 @@ void files_scroll(int lines) {
   if (!files || files->confirmation || !lines || (files->child > 0 && files->view != SEARCH_RESULTS &&
       files->view != PROPERTIES && files->view != ZIP_CONTENT && files->view != RENAME_RESULTS)) return;
   struct DirectoryComparison *tree = directory_comparison();
+  const struct TextComparison *text = text_comparison();
   if (files->view == PATH_LEVELS) {
     size_t last = scroll_last(files->levels.count,files->levels.visible);
     scroll_to(scroll_step(files->levels.top,last,lines));
   } else if (tree && !files->notice) {
     size_t last = scroll_last((size_t)tree->count,(size_t)tree->visible);
     scroll_to(scroll_step((size_t)tree->top,last,lines));
+  } else if (text && text->count) {
+    scroll_to(scroll_step(text->top,scroll_last(text->count,text->visible),lines));
   } else if (files->view == SAVED_SEARCHES) {
     const struct SavedSearchList *saved = files->saved_searches;
     size_t last = scroll_last((size_t)saved->count,(size_t)saved->visible);
@@ -5391,9 +5492,19 @@ void files_tap(int x, int y, int w, int h) {
   if (files->view == PROPERTIES) {
     if (files->info->editing_mode) tap_permissions(x,y,w,h);
     else if (hit(x,y,12,4,34,44)) back_from_properties();
+    else if (text_comparison()) {
+      if (files->request_cancelled) return;
+      if (control_contains(text_diff_button(w),x,y)) {
+        if (files->child > 0) {
+          cancel_properties_request();
+          notify(T_files_compare_cancelled);
+        } else start_text_comparison();
+      } else if (control_contains(text_diff_copy(w),x,y)) files_transfer(FILE_COPY);
+    }
     else if (files->info->comparison.open) {
       if (files->request_cancelled) return;
-      if (control_contains(checksum_button(w,h),x,y)) {
+      if (can_text_diff() && control_contains(text_diff_button(w),x,y)) start_text_comparison();
+      else if (control_contains(checksum_button(w,h),x,y)) {
         if (files->child > 0) {
           cancel_properties_request();
           notify(T_files_compare_cancelled);
@@ -5706,9 +5817,18 @@ bool files_key(unsigned key, bool down) {
   if (files && files->view == PROPERTIES && down) {
     if (files->info->editing_mode) key_permissions(key);
     else if (key == KEY_ESCAPE || key == KEY_BACKSPACE) back_from_properties();
+    else if (text_comparison()) {
+      struct TextComparison *text = text_comparison();
+      if (key == KEY_F5) start_text_comparison();
+      else if (key == KEY_UP || key == KEY_DOWN) files_scroll(key == KEY_UP ? -1 : 1);
+      else if (key == KEY_PAGEUP || key == KEY_PAGEDOWN)
+        files_scroll(key == KEY_PAGEUP ? -(int)text->visible : (int)text->visible);
+      else if (text->count && (key == KEY_HOME || key == KEY_END)) scroll_to(key == KEY_HOME ? 0 : text->count);
+    }
     else if (files->info->comparison.open) {
       struct DirectoryComparison *tree = directory_comparison();
-      if (tree && !files->notice && (key == KEY_UP || key == KEY_DOWN))
+      if (key == KEY_F7 && can_text_diff()) start_text_comparison();
+      else if (tree && !files->notice && (key == KEY_UP || key == KEY_DOWN))
         files_scroll(key == KEY_UP ? -1 : 1);
       else if (tree && !files->notice && (key == KEY_PAGEUP || key == KEY_PAGEDOWN))
         files_scroll(key == KEY_PAGEUP ? -tree->visible : tree->visible);
@@ -6519,6 +6639,7 @@ static void draw_comparison(int w,int h) {
   bool ready = comparison->outcome && !busy && !files->notice;
   control_detail_title(12,w-48,tr(compare_caption()), T_back);
   if (busy) linux_activity(w-36,17,ACCENT);
+  else if (can_text_diff()) control_icon_action(text_diff_button(w),IC_FILE,T_files_text_diff,false);
   const char *first = info->values[INFO_LOCATION] ? info->values[INFO_LOCATION] : info->name;
   if (comparison->tree) draw_directory_comparison(w,h,first,busy,ready);
   else draw_regular_comparison(w,first,busy,ready);
@@ -6533,8 +6654,51 @@ static void draw_comparison(int w,int h) {
                  tr(busy ? T_cancel_action : T_hardware_refresh),!comparison->choose_focus && !busy);
 }
 
+static void draw_text_comparison(int w,int h,struct TextComparison *text) {
+  control_detail_title(12,w-108,tr(T_files_text_diff),T_back);
+  bool busy = files->child > 0;
+  if (!files->request_cancelled)
+    control_icon_action(text_diff_button(w),busy ? IC_CLOSE : IC_RELOAD,
+                        busy ? T_cancel_action : T_hardware_refresh,false);
+  if (busy && !files->request_cancelled) {
+    linux_activity(17,58,ACCENT);
+    row_label(46,54,w-62,30,tr(T_files_diff_loading),DIM,1,false);
+    return;
+  }
+  if (!text->count) {
+    unsigned message = files->notice ? files->notice : text->patch ? T_files_compare_equal : T_files_io;
+    row_label(16,54,w-32,30,tr(message),DIM,1,false);
+    return;
+  }
+  control_icon_action(text_diff_copy(w),IC_COPY,T_clipboard_copy,false);
+  struct ListView rows = text_diff_table(w,h);
+  text->visible = (size_t)rows.rows;
+  size_t last = scroll_last(text->count,text->visible);
+  if (text->top > last) text->top = last;
+  for (int i=0; i<rows.rows && text->top+(size_t)i<text->count; ++i) {
+    size_t n = text->top+(size_t)i;
+    struct ControlRect r = list_view_row(rows,i);
+    char *line = text->patch+text->offsets[n];
+    char *end = text->patch+text->offsets[n+1]-1;
+    if (end > line && end[-1] == '\r') --end;
+    char saved = *end;
+    *end = 0;
+    unsigned ink = n < 2 ? DIM : INK;
+    if (n >= 2 && line[0] == '+') { rect(r.x,r.y,r.w,r.h,0xe0f3e6); ink = 0x205636; }
+    else if (n >= 2 && line[0] == '-') { rect(r.x,r.y,r.w,r.h,0xf9e3e3); ink = 0x8c3333; }
+    else if (line[0] == '@') { rect(r.x,r.y,r.w,r.h,TINT); ink = ACCENT; }
+    else list_view_row_draw(r,false,(i&1) == 0);
+    row_label(r.x+7,r.y,r.w-14,r.h,line,ink,1,false);
+    *end = saved;
+  }
+  scroll_bar_draw(file_bar(w,h),&files->main_scroll);
+  if (text->truncated) row_label(16,h-33,w-32,28,tr(T_files_diff_truncated),DIM,1,false);
+  else if (files->notice) row_label(16,h-33,w-32,28,tr(files->notice),DIM,1,false);
+}
+
 static void draw_properties(int w, int h) {
   struct FileInfo *info = files->info;
+  if (info->comparison.text.open) { draw_text_comparison(w,h,&info->comparison.text); return; }
   if (info->comparison.open) { draw_comparison(w,h); return; }
   if (info->checksum_open) { draw_checksum(w,h); return; }
   if (info->editing_mode) { draw_permissions(w,h); return; }

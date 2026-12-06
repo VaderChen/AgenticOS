@@ -734,6 +734,14 @@ files_compare_line	Line	行號	行番号	줄 번호
 files_compare_other	Choose another file	選擇另一個檔案	別のファイルを選択	다른 파일 선택
 files_compare_cancelled	Comparison cancelled.	已取消比較。	比較をキャンセルしました。	비교를 취소했습니다.
 files_compare_changed	An item changed during comparison.	比較期間有項目變更，請重試。	比較中に項目が変わりました。再試行してください。	비교 중 항목이 변경되었습니다. 다시 시도하세요.
+files_text_diff	Text differences	逐行差異	テキスト差分	줄 단위 차이
+files_diff_loading	Comparing text lines…	正在逐行比較…	行ごとに比較中…	줄 단위로 비교 중…
+files_diff_binary	Line comparison requires UTF-8 text files.	逐行比較適用於 UTF-8 文字檔。	行の比較には UTF-8 テキストファイルが必要です。	줄 비교에는 UTF-8 텍스트 파일이 필요합니다.
+files_diff_limit	Up to 1 MiB and 50,000 lines per file.	每個檔案上限為 1 MiB、50,000 行。	各ファイルの上限は 1 MiB、50,000 行です。	파일당 최대 1 MiB, 50,000줄을 지원합니다.
+files_diff_tool	The system diff command is unavailable.	系統的 diff 指令無法使用。	システムの diff コマンドが利用できません。	시스템의 diff 명령을 사용할 수 없습니다.
+files_diff_timeout	Text comparison timed out.	逐行比較逾時。	テキスト比較がタイムアウトしました。	텍스트 비교 시간이 초과되었습니다.
+files_diff_truncated	Showing the first 16 KiB. Use diff -u for the full result.	僅顯示前 16 KiB，完整結果可用 diff -u 查看。	最初の 16 KiB を表示中。全体は diff -u で確認できます。	처음 16 KiB를 표시합니다. 전체 결과는 diff -u로 확인할 수 있습니다.
+files_diff_copied	Text differences copied.	已複製逐行差異。	テキスト差分をコピーしました。	텍스트 차이를 복사했습니다.
 files_compare_folders	Compare folders	比較資料夾	フォルダーを比較	폴더 비교
 files_compare_first_folder	First folder	第一個資料夾	最初のフォルダー	첫 번째 폴더
 files_compare_second_folder	Second folder	第二個資料夾	2 番目のフォルダー	두 번째 폴더

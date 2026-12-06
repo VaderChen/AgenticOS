@@ -1,4 +1,7 @@
 //! 逐位元組比對一般檔案，並核對讀取期間的檔案身分和版本。
+#[cfg(target_os = "linux")]
+pub mod text;
+
 use crate::file_checksum::{changed, read_unchanged};
 use serde::{Deserialize, Serialize};
 use std::{

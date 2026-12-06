@@ -645,6 +645,8 @@ HTTPS 執行 HEAD 並回報狀態碼。SSH 驗證主機公鑰及登入，SFTP �
 
 從一般檔案的「取得資訊」選「比較檔案」，或按 F6，再選擇第二個檔案。比較在背景逐位元組進行，可取消、重試或換檔。結果顯示兩檔大小、內容是否相同，以及第一個差異的位元組位置和行號，兩者從 1 起算。若共同內容完全相同但其中一檔較短，會指出哪一檔先結束。偵測到檔案在讀取期間被修改或替換時，會要求重試。終端機可使用 `cmp -- 檔案一 檔案二`，也可用 `agenticos --files compare-json 檔案一 檔案二` 取得結構化結果。Agent 可依兩個絕對路徑呼叫 `cli.host_file_compare`，Linux 會以桌面帳號的權限讀取。Agent 只會取得兩檔大小、比較結果及差異位置。
 
+兩個檔案有差異時，可點「逐行差異」圖示或按 F7。比較使用系統的 `diff`，以紅色和 `-` 標示移除行，以綠色和 `+` 標示新增行。可捲動，並用複製圖示或 Ctrl+C 複製畫面所載入的差異。支援每檔最多 1 MiB、50,000 行的 UTF-8 文字，預覽顯示最多 16 KiB 的完整行。終端機可用 `diff -u -- 舊檔 新檔` 查看完整結果，或用 `agenticos --files text-diff-summary 舊檔 新檔` 取得新增、移除和差異區段數。Agent 可查詢「逐行差異」，從 `cli.host_text_diff` 取得相同統計。[BusyBox 指令手冊](https://busybox.net/downloads/BusyBox.html#diff)
+
 從資料夾的「取得資訊」選「比較資料夾」，或按 F6，再選擇第二個資料夾。差異會在背景逐筆列出，可捲動、取消、重試或換資料夾。比較包含隱藏項目，以相對路徑配對，檢查一般檔案的內容、項目類型及符號連結記載的目標。單側有整個子資料夾時只列一筆，符號連結不會被展開。無法讀取的項目、特殊檔案及超出深度上限的子資料夾會顯示「未確認」。掃描上限為兩側合計 32,768 個目錄項目，桌面最多顯示 256 筆差異或未確認項目。
 
 終端機可用 `diff -qr -- 目錄一 目錄二` 或用 `agenticos --files compare-tree-json 目錄一 目錄二 [結果筆數]` 取得 AgenticOS 的結構化結果。Agent 可呼叫 `cli.host_directory_compare`，提供兩個絕對路徑，以桌面帳號的權限比較，最多回傳 16 筆。JSON 的 `limited` 表示掃描達上限，`rows_truncated` 表示明細有省略。無法確認相同且沒有已知差異時，`equal` 為 `null`。[GNU Diffutils 目錄比較](https://www.gnu.org/software/diffutils/manual/html_node/Comparing-Directories.html)

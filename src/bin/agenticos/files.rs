@@ -1162,6 +1162,20 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
         [cmd, first, second, expected] if ui && cmd == "compare" => {
             compare_files(Path::new(first), Path::new(second), expected, out)
         }
+        [cmd, first, second, expected] if ui && cmd == "text-diff" => {
+            let result = agenticos::file_compare::text::compare(
+                Path::new(first), Path::new(second), Some(file_identity(expected)?), true,
+            )?;
+            writeln!(out, "D\t{}", u8::from(result.truncated))?;
+            out.write_all(result.preview.as_bytes())
+        }
+        [cmd, first, second] if cmd == "text-diff-summary" => {
+            let result = agenticos::file_compare::text::compare(
+                Path::new(first), Path::new(second), None, false,
+            )?;
+            serde_json::to_writer(&mut *out, &result.summary).map_err(io::Error::other)?;
+            writeln!(out)
+        }
         [cmd, first, second] if cmd == "compare-json" => {
             let result = agenticos::file_compare::compare(
                 Path::new(first), Path::new(second), None, |_, _| Ok(()),
@@ -1567,6 +1581,7 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
         writeln!(out, "\nAgenticOS ZIP 壓縮\n  agenticos --files zip 路徑 [路徑…]\n  將同一資料夾中的項目打包，輸出新 ZIP 的路徑。")?;
         writeln!(out, "\nAgenticOS 封存檔\n  agenticos --files archive-list-json 封存檔 [起始索引 [版本識別碼]]\n  agenticos --files archive-extract 封存檔 項目索引 版本識別碼\n  項目索引從 0 起算。版本識別碼由清單的 revision 欄位取得。")?;
         writeln!(out, "\nAgenticOS 資料夾比較\n  diff -qr -- 目錄一 目錄二\n  agenticos --files compare-tree-json 目錄一 目錄二 [結果筆數]")?;
+        writeln!(out, "\nAgenticOS 文字差異\n  diff -u -- 檔案一 檔案二\n  agenticos --files text-diff-summary 檔案一 檔案二")?;
         writeln!(out, "\nAgenticOS 快速搜尋\n  agenticos --files search-home 關鍵字\n  agenticos --files search-home-json 關鍵字")?;
         writeln!(out, "\nAgenticOS 預設開啟程式\n  agenticos --files default-app 檔案 [system|preview|text-editor|document-editor|media-player]")?;
         writeln!(out, "\nAgenticOS 最近開啟\n  agenticos --files recent\n  agenticos --files recent-clear --yes")?;
@@ -1589,6 +1604,9 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
     let saved_search = ui && commands.first().is_some_and(|cmd| {
         matches!(cmd.to_str(), Some("saved-search-list" | "saved-search-add" | "saved-search-remove"))
     });
+    let text_diff = commands.first().is_some_and(|cmd| {
+        matches!(cmd.to_str(), Some("text-diff" | "text-diff-summary"))
+    });
     let mut opened = None;
     let result = if archive {
         archive::bound_worker_memory().and_then(|()| execute(commands, &mut out, ui, &mut opened))
@@ -1602,6 +1620,10 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
                 Some(zip::result::ZipError::UnsupportedArchive(zip::result::ZipError::PASSWORD_REQUIRED))
             );
             let status = match err.kind() {
+                ErrorKind::InvalidData if text_diff => "diff_binary",
+                ErrorKind::FileTooLarge if text_diff => "diff_limit",
+                ErrorKind::Unsupported if text_diff => "diff_tool",
+                ErrorKind::TimedOut if text_diff => "diff_timeout",
                 ErrorKind::StorageFull if archive => "archive_full",
                 ErrorKind::FileTooLarge if archive => "archive_limit",
                 ErrorKind::InvalidData if archive => "archive_invalid",
