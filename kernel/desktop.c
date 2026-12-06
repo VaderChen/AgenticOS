@@ -2699,7 +2699,7 @@ void on_key(unsigned scan, bool down) {
     unsigned shift = scan == KEY_LEFT_SHIFT ? 1 : scan == KEY_RIGHT_SHIFT ? 2 : 0;
     if (shift) {
         if (down && !(shifts & shift)) {
-            shift_tap = !shifts && !shortcut_modifiers && !*deleting_id && input_active;
+            shift_tap = !shifts && !shortcut_modifiers && !*deleting_id && input_active && !windows_adjusting();
             shifts |= shift;
         } else if (!down) {
             bool toggle = shift_tap && shifts == shift && input_active;
@@ -2727,7 +2727,7 @@ void on_key(unsigned scan, bool down) {
             chat_branch_request(scan == KEY_B ? chat_branch.index[count-1] : 0);
         return;
     }
-    if (down && (window_focus() == WIN_QUICK_LAUNCH || window_focus() == WIN_CLIPBOARD_HISTORY ||
+    if (down && !windows_adjusting() && (window_focus() == WIN_QUICK_LAUNCH || window_focus() == WIN_CLIPBOARD_HISTORY ||
                  (window_focus() == WIN_WIFI && linux_network_name_editor()) ||
                  (window_focus() == WIN_THREAD_OPTIONS && thread_options_editor()) ||
                  (window_focus() == WIN_PLANS && plan_question_open())) &&

@@ -74,7 +74,7 @@ struct ContextPanel {
   struct ScrollBarInput scroll;
 };
 static struct {
-  bool open, files, folder, favorite, trash, open_with;
+  bool open, title, files, folder, favorite, trash, open_with;
   enum WinId target;
   struct ContextPanel root, child;
   struct FolderMenu menu;
@@ -137,6 +137,7 @@ static enum FileAction context_file_action(int row) {
 }
 static int context_rows(const struct ContextPanel *panel) {
   if (panel == &context.child) return context.menu.group_count[context.group];
+  if (context.title) return WINDOW_ACTION_COUNT;
   if (context.folder) return context.menu.count;
   if (context.trash) return (int)(sizeof trash_actions/sizeof trash_actions[0]);
   return context.files ? FILE_RESTORE-!context.favorite+context.open_with :
@@ -1246,6 +1247,13 @@ static struct FolderMenuEntry context_folder_entry(const struct ContextPanel *pa
   return context.menu.rows[row];
 }
 static unsigned context_caption(const struct ContextPanel *panel, int row) {
+  if (context.title) {
+    static const unsigned captions[] = {T_window_move,T_window_resize,T_window_maximize,
+                                        T_window_minimize,T_window_close};
+    if (row == WINDOW_ACTION_ZOOM && window_get(context.target)->placement != WINDOW_FLOATING)
+      return T_window_restore;
+    return captions[row];
+  }
   if (context.folder) {
     struct FolderMenuEntry entry = context_folder_entry(panel,row);
     return entry.group ? group_captions[entry.group] : folder_caption(entry.action);
@@ -1261,16 +1269,24 @@ static unsigned context_caption(const struct ContextPanel *panel, int row) {
   }
   return row == 0 ? T_clipboard_copy : T_clipboard_paste;
 }
+static const char *context_shortcut(int row) {
+  if (!context.title) return "";
+  if (row == WINDOW_ACTION_MOVE) return "Alt+F7";
+  if (row == WINDOW_ACTION_RESIZE) return "Alt+F8";
+  return "";
+}
 static bool context_layout(struct ContextPanel *panel, int x, int y) {
   *panel = (struct ContextPanel){.selected=-1};
   int rows = context_rows(panel), width = CONTEXT_WIDTH, header = context_header(panel);
   panel->visible = (context.height-header-CONTEXT_PAD-4)/context_row_height();
   if (panel->visible <= 0 || !rows) return false;
   if (panel->visible > rows) panel->visible = rows;
-  if (context.folder || context.files || context.target == WIN_TERMINAL) {
+  if (context.title || context.folder || context.files || context.target == WIN_TERMINAL) {
     for (int i = 0; i < rows; ++i) {
       int inset = context.folder ? 50 : 24;
       if (context.folder && context_folder_entry(panel,i).group) inset += 16;
+      const char *shortcut = context_shortcut(i);
+      if (*shortcut) inset += text_width(shortcut)+14;
       int needed = text_width(tr(context_caption(panel,i)))+inset;
       if (needed > width) width = needed;
     }
@@ -1298,11 +1314,13 @@ static bool context_layout(struct ContextPanel *panel, int x, int y) {
 bool linux_context_menu(int x, int y, int w, int h) {
   windows_size(w, h);
   if (windows_switcher_active()) return true;
+  if (windows_adjusting()) { windows_cancel_move(); return true; }
   context.open = context.files = context.folder = context_hit = false;
   context.trash = false;
-  if (windows_context(x, y, focus_context)) {
-    if (!context_hit) return false;
-  } else if (window_focus() != WIN_NONE || !desktop_edit_hit(x, y)) {
+  enum WindowContext hit = windows_context(x,y,focus_context);
+  context.title = hit == WINDOW_CONTEXT_TITLE;
+  if (hit == WINDOW_CONTEXT_CONTENT && !context_hit) return false;
+  if (hit == WINDOW_CONTEXT_NONE && (window_focus() != WIN_NONE || !desktop_edit_hit(x,y))) {
     return false;
   }
   context.target = window_focus();
@@ -1324,6 +1342,7 @@ bool linux_context_menu(int x, int y, int w, int h) {
 }
 static bool context_enabled(const struct ContextPanel *panel, int row) {
   if (row < 0 || row >= context_rows(panel)) return false;
+  if (context.title) return true;
   if (context.folder) {
     struct FolderMenuEntry entry = context_folder_entry(panel,row);
     if (!entry.group) return files_folder_can(entry.action);
@@ -1379,6 +1398,14 @@ static void context_draw_panel(const struct ContextPanel *panel) {
         right = 24;
       }
     }
+    const char *shortcut = context_shortcut(row);
+    if (*shortcut) {
+      int width = text_width(shortcut);
+      if (r.w > left+right+width+20) {
+        row_label(r.x+r.w-right-width,r.y,width,r.h,shortcut,DIM,1,false);
+        right += width+10;
+      }
+    }
     row_label(r.x+left,r.y,r.w-left-right,r.h,tr(context_caption(panel,row)),enabled ? INK : DIM,1,false);
   }
   scroll_bar_draw(context_bar(panel),&panel->scroll);
@@ -1413,7 +1440,10 @@ static void context_folder_action(enum FolderAction action) {
 }
 static void context_activate(struct ContextPanel *panel, int row) {
   if (!context_enabled(panel,row)) return;
-  if (context.folder) {
+  if (context.title) {
+    windows_title_action(context.target,(enum WindowAction)row);
+    if (windows_adjusting()) keyboard_hide();
+  } else if (context.folder) {
     struct FolderMenuEntry entry = context_folder_entry(panel,row);
     if (entry.group) {
       if (context.group == entry.group) context_close_group();
@@ -1485,7 +1515,10 @@ static bool context_key(unsigned key, bool down) {
     return true;
   }
   if (key == KEY_ENTER || key == KEY_KP_ENTER) {
-    if (down) context_activate(panel,panel->selected);
+    if (down) {
+      context_activate(panel,panel->selected);
+      if (windows_adjusting()) panel_activation_key = key;
+    }
     return true;
   }
   if (context.group && (key == KEY_ESCAPE || key == KEY_LEFT)) {
@@ -1515,6 +1548,7 @@ bool linux_window_motion(int x, int y, bool down, int w, int h) {
     terminal_scroll_cancel();
     return windows_switcher_motion(y,down);
   }
+  if (windows_adjusting()) return false;
   if (context_active()) {
     struct ContextPanel *panel = context.group ? &context.child : &context.root;
     if (panel->scroll.dragging) {
@@ -1649,6 +1683,7 @@ void linux_window_scroll(int x, int y, int lines) {
     windows_switcher_scroll(x,y,lines);
     return;
   }
+  if (windows_adjusting()) return;
   if (context_active()) {
     struct ContextPanel *panel = context_panel_at(x,y);
     if (panel) {
@@ -1716,6 +1751,7 @@ void linux_window_scroll(int x, int y, int lines) {
 }
 void linux_status_tap(int x, int w) {
   context.open = false;
+  if (windows_adjusting()) windows_cancel_move();
   windows_switcher_cancel();
   shell_bar_tap(x,w);
 }
@@ -1911,6 +1947,7 @@ bool linux_surface_tap(int x, int y, int w, int h) {
     windows_switcher_tap(x,y);
     return true;
   }
+  if (windows_adjusting()) { windows_cancel_move(); return true; }
   if (context_tap(x, y)) return true;
   input_caret_reset();
   if (shell_menu_tap(x,y,h))
@@ -1988,6 +2025,11 @@ bool linux_surface_key(unsigned key, bool down) {
   }
   bool ctrl = key_modifiers & MOD_CTRL, shift = key_modifiers & MOD_SHIFT;
   bool command = key_modifiers & MOD_COMMAND, alt = key_modifiers & MOD_ALT;
+  if (windows_adjusting()) {
+    windows_adjust_key(key,down,shift);
+    if (down && !windows_adjusting()) panel_activation_key = key;
+    return true;
+  }
   if (key == KEY_PASTE && (clipboard_shortcut_held || (ctrl && command && !shift && !alt))) {
     if (down && !clipboard_shortcut_held) {
       if (window_focus() == WIN_CLIPBOARD_HISTORY) {
@@ -2048,6 +2090,19 @@ bool linux_surface_key(unsigned key, bool down) {
       context.open = false;
       shell_menu_close();
       windows_switcher_open(!ctrl,shift);
+    }
+    return true;
+  }
+  if (alt && !ctrl && !command && !shift && (key == KEY_F7 || key == KEY_F8) &&
+      window_focus() != WIN_NONE && window_fullscreen_id() == WIN_NONE &&
+      !desktop_mode_menu() && !screenshot_selecting()) {
+    if (down) {
+      context.open = false;
+      shell_menu_close();
+      files_drag_cancel();
+      keyboard_hide();
+      windows_title_action(window_focus(),key == KEY_F7 ? WINDOW_ACTION_MOVE : WINDOW_ACTION_RESIZE);
+      panel_activation_key = key;
     }
     return true;
   }

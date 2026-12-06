@@ -106,6 +106,8 @@ P10 可用實體音量鍵調整喇叭音量。按鍵時會短暫顯示音量條�
 
 用滑鼠或觸控拖曳標題列到螢幕左、右邊緣，看到外框後放開，即可把視窗並排。拖到頂端可最大化。也可按 Ctrl+Super（Windows 鍵或 Command）加左、右方向鍵貼齊，加上方向鍵最大化，加下方向鍵還原。點視窗的還原按鈕可回到原尺寸與位置。左右貼齊會保留底部 Dock 的操作空間，視窗的最小尺寸須能放入半屏。[Windows 視窗貼齊](https://support.microsoft.com/en-us/windows/experience/snap-your-windows)
 
+對視窗標題列按右鍵，可移動、縮放、最大化或還原、最小化與關閉。鍵盤按 Alt+F7 移動、Alt+F8 縮放。方向鍵每次調整 16 個桌面像素，按住 Shift 可逐像素微調。縮放時每個軸的第一個方向鍵會選擇該軸的邊，再用同軸的方向鍵調整。外框和尺寸提示會更新，按 Enter 才提交位置或尺寸，按 Esc 或點一下畫面可取消。貼齊或最大化的視窗以還原尺寸預覽，提交後才改為浮動視窗。[GNOME 視窗移動與縮放快捷鍵](https://help.gnome.org/gnome-help/shell-windows-states.html)
+
 在左上系統選單或按 Shift+Command+5 開啟「螢幕擷取」。可立即擷取，或設定 3、5、10 秒倒數，再選全螢幕、目前視窗或區域。區域擷取在拖曳完成後開始倒數。倒數時仍可操作其他視窗或展開選單，可按 Esc 或點「取消」。Print Screen、Shift+Command+3 和 Alt+Print Screen 可立即擷取，Shift+Command+4 可直接選取區域。鎖定、熄屏或關機會取消尚未擷取的請求。[macOS 螢幕擷取](https://support.apple.com/en-euro/guide/mac-help/mh26782/27/mac/27) · [Windows 剪取工具](https://support.microsoft.com/en-us/windows/apps/use-snipping-tool-to-capture-screenshots)
 
 截圖依面板方向及解析度存成 PNG，預設放在桌面帳號的 `~/Pictures/Screenshots`。在面板選「儲存位置」可改用其他資料夾，選「預設」即可復原。位置設定適用本次圖形工作階段。完成後可開啟圖片、開啟所在位置或複製檔案路徑。

@@ -413,6 +413,14 @@ delete_thread	Delete this conversation?	刪除這段對話？	この会話を削
 delete_permanent	Deleted messages cannot be recovered.	刪除後無法復原訊息。	削除したメッセージは復元できません。	삭제한 메시지는 복구할 수 없습니다.
 cancel_action	Cancel	取消	キャンセル	취소
 window_switcher	Switch Windows	切換視窗	ウィンドウを切り替え	창 전환
+window_move	Move Window	移動視窗	ウィンドウを移動	창 이동
+window_resize	Resize Window	調整視窗大小	ウィンドウのサイズを変更	창 크기 조정
+window_maximize	Maximize	最大化	最大化	최대화
+window_restore	Restore	還原	元に戻す	복원
+window_minimize	Minimize	最小化	最小化	최소화
+window_close	Close Window	關閉視窗	ウィンドウを閉じる	창 닫기
+window_adjust_arrows	Arrow keys to adjust · Shift for precision	方向鍵調整 · Shift 微調	矢印キーで調整 · Shift で微調整	방향키로 조정 · Shift로 미세 조정
+window_adjust_confirm	Enter to apply · Esc to cancel	Enter 套用 · Esc 取消	Enter で適用 · Esc でキャンセル	Enter로 적용 · Esc로 취소
 show_desktop	Show Desktop	顯示桌面	デスクトップを表示	바탕 화면 보기
 windows_restore	Restore Windows	還原視窗	ウィンドウを戻す	창 복원
 screenshot_title	Screenshot	螢幕擷取	スクリーンショット	화면 캡처

@@ -55,6 +55,91 @@ static void arrange_key(unsigned scan) {
   on_key(KEY_RIGHT_CTRL,false);
 }
 
+static void adjust_shortcut(unsigned scan) {
+  on_key(KEY_RIGHT_ALT,true);
+  key(scan);
+  on_key(KEY_RIGHT_ALT,false);
+  assert(windows_adjusting());
+}
+
+static void verify_keyboard_adjustment(void) {
+  window_open(WIN_TERMINAL);
+  const struct Window *terminal = window_get(WIN_TERMINAL);
+  struct Window original = *terminal;
+  adjust_shortcut(KEY_F7);
+  assert(adjust.window == WIN_TERMINAL && !adjust.resize);
+  key(KEY_RIGHT);
+  on_key(KEY_LEFT_SHIFT,true);
+  key(KEY_DOWN);
+  on_key(KEY_LEFT_SHIFT,false);
+  assert(adjust.preview.left == original.x+16 && adjust.preview.top == original.y+1);
+  assert(terminal->x == original.x && terminal->y == original.y && terminal->w == original.w);
+  key(KEY_F4);
+  assert(window_focus() == WIN_TERMINAL && !window_get(WIN_ACCOUNT)->open);
+  draw(HEIGHT,getenv("AOS_WINDOW_MOVE_SCREENSHOT"));
+  assert(pixels[(adjust.preview.top+LINUX_STATUS_HEIGHT)*WIDTH+adjust.preview.left] == ACCENT);
+  key(KEY_ENTER);
+  assert(!windows_adjusting() && terminal->x == original.x+16 && terminal->y == original.y+1);
+
+  original = *terminal;
+  arrange_key(KEY_LEFT);
+  assert(terminal->placement == WINDOW_LEFT);
+  struct Window tiled = *terminal;
+  adjust_shortcut(KEY_F8);
+  assert(adjust.resize && adjust.preview.left == original.x);
+  key(KEY_LEFT);
+  key(KEY_UP);
+  assert(adjust.edges == (EDGE_LEFT|EDGE_TOP) && adjust.preview.left == original.x-16);
+  key(KEY_ESCAPE);
+  assert(!windows_adjusting() && terminal->placement == tiled.placement && terminal->x == tiled.x &&
+         terminal->w == tiled.w && terminal->old_x == original.x && terminal->old_w == original.w);
+  arrange_key(KEY_DOWN);
+
+  pointer(terminal->x+36,terminal->y+17,false,true);
+  linux_pointer_context();
+  draw(HEIGHT,getenv("AOS_WINDOW_TITLE_MENU_SCREENSHOT"));
+  key(KEY_DOWN);
+  key(KEY_DOWN);
+  on_key(KEY_ENTER,true);
+  on_key(KEY_ENTER,true);
+  on_key(KEY_ENTER,false);
+  assert(windows_adjusting() && adjust.resize);
+  key(KEY_RIGHT);
+  key(KEY_UP);
+  assert(adjust.edges == (EDGE_RIGHT|EDGE_TOP) && adjust.preview.right == original.x+original.w+16 &&
+         adjust.preview.top == original.y-16 && adjust.preview.bottom == original.y+original.h);
+  draw(HEIGHT,getenv("AOS_WINDOW_RESIZE_SCREENSHOT"));
+  key(KEY_KP_ENTER);
+  assert(!windows_adjusting() && terminal->x == original.x && terminal->y == original.y-16 &&
+         terminal->w == original.w+16 && terminal->h == original.h+16);
+
+  adjust_shortcut(KEY_F8);
+  key(KEY_RIGHT);
+  for (int i = 0; i < 100; ++i) key(KEY_LEFT);
+  assert(adjust.preview.right-adjust.preview.left == terminal->min_w);
+  key(KEY_ESCAPE);
+  adjust_shortcut(KEY_F7);
+  tap(terminal->x+terminal->w-54,terminal->y+16);
+  assert(!windows_adjusting() && !terminal->minimized);
+
+  adjust_shortcut(KEY_F7);
+  key(KEY_LEFT);
+  windows_size(1280,BODY);
+  assert(!windows_adjusting() && terminal->x == original.x);
+  windows_size(WIDTH,BODY);
+  adjust_shortcut(KEY_F8);
+  window_open(WIN_TIME);
+  assert(!windows_adjusting() && window_focus() == WIN_TIME);
+  const struct Window *clock = window_get(WIN_TIME);
+  pointer(clock->x+34,clock->y+16,false,true);
+  linux_pointer_context();
+  for (int i = 0; i < 4; ++i) key(KEY_DOWN);
+  key(KEY_ENTER);
+  assert(clock->minimized && window_focus() == WIN_TERMINAL);
+  window_close(WIN_TIME);
+  window_close(WIN_TERMINAL);
+}
+
 static void verify_snap(void) {
   window_open(WIN_TERMINAL);
   const struct Window *left = window_get(WIN_TERMINAL);
@@ -143,7 +228,8 @@ static void show_from_menu(void) {
 static void desktop_menu_item(void) {
   linux_status_tap(16,WIDTH);
   if (windows_desktop_showing()) draw(HEIGHT,getenv("AOS_RESTORE_WINDOWS_SCREENSHOT"));
-  tap(84,174);
+  for (int i = 0; i < 6; ++i) key(KEY_DOWN);
+  key(KEY_ENTER);
 }
 
 static void verify_show_desktop(void) {
@@ -344,14 +430,16 @@ int main(int argc,char **argv) {
   assert(!windows_switcher_active() && window_focus() == WIN_NONE);
   verify_show_desktop();
   verify_snap();
+  verify_keyboard_adjustment();
   verify_keyboard();
   verify_touch();
 
-  enum { SHORT_HEIGHT = 420, SHORT_BODY = SHORT_HEIGHT-LINUX_STATUS_HEIGHT };
+  enum { SHORT_HEIGHT = 420 };
   draw(SHORT_HEIGHT,NULL);
   linux_status_tap(16,WIDTH);
   draw(SHORT_HEIGHT,getenv("AOS_WINDOW_SWITCHER_MENU_SCREENSHOT"));
-  assert(linux_surface_tap(96,358,WIDTH,SHORT_BODY));
+  key(KEY_UP);
+  key(KEY_ENTER);
   assert(window_focus() == WIN_POWER_ACTIONS);
-  puts("顯示桌面、視窗貼齊、預覽、還原、邊緣縮放及視窗切換均通過。");
+  puts("視窗切換、貼齊、邊緣縮放、標題列選單與鍵盤調整均通過。");
 }

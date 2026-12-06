@@ -23,6 +23,9 @@ enum WinId {
   WIN_NONE
 };
 enum WindowPlacement { WINDOW_FLOATING, WINDOW_LEFT, WINDOW_RIGHT, WINDOW_MAXIMIZED };
+enum WindowContext { WINDOW_CONTEXT_NONE, WINDOW_CONTEXT_CONTENT, WINDOW_CONTEXT_TITLE };
+enum WindowAction { WINDOW_ACTION_MOVE, WINDOW_ACTION_RESIZE, WINDOW_ACTION_ZOOM,
+                    WINDOW_ACTION_MINIMIZE, WINDOW_ACTION_CLOSE, WINDOW_ACTION_COUNT };
 struct Window {
   int x, y, w, h;
   int old_x, old_y, old_w, old_h;
@@ -47,9 +50,12 @@ void windows_draw(void (*content)(enum WinId, int, int));
 void windows_draw_power_wait(int width, int height);
 bool windows_press(int x, int y,
                    void (*content)(enum WinId, int, int, int, int));
-bool windows_context(int x, int y, bool (*content)(enum WinId, int, int, int, int));
+enum WindowContext windows_context(int x, int y, bool (*content)(enum WinId, int, int, int, int));
+void windows_title_action(enum WinId id, enum WindowAction action);
 bool windows_move(int x, int y, bool down);
 void windows_cancel_move(void);
+bool windows_adjusting(void);
+void windows_adjust_key(unsigned key, bool down, bool fine);
 bool windows_place_key(unsigned key, bool down);
 bool windows_desktop_showing(void);
 bool windows_desktop_available(void);

@@ -40,6 +40,12 @@ struct RectBounds { int left, top, right, bottom; };
 static struct RectBounds grabbed, drag_restore;
 static enum WindowPlacement snap_preview;
 static bool title_dragged, showing_desktop;
+static struct {
+  enum WinId window;
+  struct RectBounds initial, preview;
+  unsigned edges;
+  bool resize;
+} adjust = {.window=WIN_NONE};
 enum { SWITCHER_ROW = 40, SWITCHER_HEADER = 42, SWITCHER_FOOT = 10 };
 static struct {
   enum WinId ids[WIN_COUNT];
@@ -396,7 +402,7 @@ void window_close(enum WinId id) {
   if (id == WIN_APP_REVIEW) app_review_close();
   if (id == WIN_TEXT_EDITOR && !text_editor_close()) return;
   file_picker_window_closed(id);
-  if (id == drag) windows_cancel_move();
+  if (id == drag || id == adjust.window) windows_cancel_move();
   if ((id == WIN_QUICK_LAUNCH || id == WIN_CLIPBOARD_HISTORY || id == WIN_THREAD_OPTIONS) && window_focus() == id)
     desktop_discard_input();
   if (id == WIN_FILES) {
@@ -563,16 +569,31 @@ static struct RectBounds minimized_tile(int index) {
   return (struct RectBounds){left,y,left+112,y+32};
 }
 
-static void draw_snap_preview(void) {
-  if (drag == WIN_NONE || snap_preview == WINDOW_FLOATING) return;
-  struct RectBounds r;
-  if (!placement_bounds(&windows[drag],snap_preview,&r)) return;
+static void draw_geometry_outline(struct RectBounds r) {
   linux_protect_retained_regions();
   int w = r.right-r.left, h = r.bottom-r.top;
   rect(r.left,r.top,w,3,ACCENT);
   rect(r.left,r.bottom-3,w,3,ACCENT);
   rect(r.left,r.top+3,3,h-6,ACCENT);
   rect(r.right-3,r.top+3,3,h-6,ACCENT);
+}
+
+static void draw_keyboard_adjustment(void) {
+  draw_geometry_outline(adjust.preview);
+  if (sw < 36 || sh < 88) return;
+  char summary[128];
+  snprintf(summary,sizeof summary,"%s   %d × %d",tr(adjust.resize ? T_window_resize : T_window_move),
+           adjust.preview.right-adjust.preview.left,adjust.preview.bottom-adjust.preview.top);
+  const char *arrows = tr(T_window_adjust_arrows), *confirm = tr(T_window_adjust_confirm);
+  int width = text_width(summary);
+  if (text_width(arrows) > width) width = text_width(arrows);
+  if (text_width(confirm) > width) width = text_width(confirm);
+  width = bound(width+24,36,sw-12);
+  int x = (sw-width)/2;
+  control_card(x,8,width,77);
+  row_label(x+12,12,width-24,26,summary,INK,1,false);
+  row_label(x+12,37,width-24,21,arrows,DIM,1,false);
+  row_label(x+12,58,width-24,21,confirm,DIM,1,false);
 }
 
 void windows_draw(void (*content)(enum WinId, int, int)) {
@@ -606,7 +627,11 @@ void windows_draw(void (*content)(enum WinId, int, int)) {
       rounded(r.left,r.top,112,32,8,0xd2d9d5);
       label(r.left+8,r.top+8,window_title(i),INK,1,r.right-4);
     }
-  draw_snap_preview();
+  if (windows_adjusting()) draw_keyboard_adjustment();
+  else if (drag != WIN_NONE && snap_preview != WINDOW_FLOATING) {
+    struct RectBounds preview;
+    if (placement_bounds(&windows[drag],snap_preview,&preview)) draw_geometry_outline(preview);
+  }
 }
 bool windows_press(int x, int y,
                    void (*content)(enum WinId, int, int, int, int)) {
@@ -635,13 +660,9 @@ bool windows_press(int x, int y,
     if (edges) {
       grab_window(id, p, x, y, edges);
     } else if (yy < 35) {
-      if (xx >= p->w - 42)
-        window_close(id);
-      else if (xx >= p->w - 80) {
-        if (id == WIN_QUICK_LAUNCH || id == WIN_CLIPBOARD_HISTORY) desktop_discard_input();
-        p->minimized = true;
-      } else if (xx >= p->w - 117)
-        place_window(p,p->placement == WINDOW_FLOATING ? WINDOW_MAXIMIZED : WINDOW_FLOATING,window_bounds(p));
+      if (xx >= p->w - 42) windows_title_action(id,WINDOW_ACTION_CLOSE);
+      else if (xx >= p->w - 80) windows_title_action(id,WINDOW_ACTION_MINIMIZE);
+      else if (xx >= p->w - 117) windows_title_action(id,WINDOW_ACTION_ZOOM);
       else
         grab_window(id, p, x, y, 0);
     } else
@@ -650,19 +671,23 @@ bool windows_press(int x, int y,
   }
   return false;
 }
-bool windows_context(int x, int y, bool (*content)(enum WinId, int, int, int, int)) {
+enum WindowContext windows_context(int x, int y, bool (*content)(enum WinId, int, int, int, int)) {
   for (int i = WIN_COUNT - 1; i >= 0; --i) {
     enum WinId id = order[i];
     const struct Window *p = &windows[id];
     if (!window_visible(p) || !has(x, y, p->x, p->y, p->w, p->h))
       continue;
-    if (file_picker_belongs_to(id)) { window_open(WIN_FILE_PICKER); return true; }
+    if (file_picker_belongs_to(id)) { window_open(WIN_FILE_PICKER); return WINDOW_CONTEXT_CONTENT; }
+    if (y-p->y < 35) {
+      raise(id);
+      return WINDOW_CONTEXT_TITLE;
+    }
     if (has(x, y, p->x + 2, p->y + 36, p->w - 4, p->h - 40) &&
         content(id, x - p->x - 2, y - p->y - 36, p->w - 4, p->h - 40))
       raise(id);
-    return true;
+    return WINDOW_CONTEXT_CONTENT;
   }
-  return false;
+  return WINDOW_CONTEXT_NONE;
 }
 
 static enum WindowPlacement placement_at(const struct Window *p, int x, int y) {
@@ -676,9 +701,84 @@ static enum WindowPlacement placement_at(const struct Window *p, int x, int y) {
 }
 
 void windows_cancel_move(void) {
-  if (drag == WIN_NONE) return;
+  if (drag == WIN_NONE && !windows_adjusting()) return;
+  adjust.window = WIN_NONE;
   drag = WIN_NONE;
   snap_preview = WINDOW_FLOATING;
+  desktop_invalidate();
+}
+
+bool windows_adjusting(void) { return adjust.window != WIN_NONE; }
+
+void windows_title_action(enum WinId id, enum WindowAction action) {
+  if (id == WIN_NONE || id != window_focus() || power_waiting() || screen_guard_active()) return;
+  struct Window *p = &windows[id];
+  switch (action) {
+  case WINDOW_ACTION_MOVE: case WINDOW_ACTION_RESIZE: {
+    if (window_fullscreen_id() != WIN_NONE) return;
+    windows_cancel_move();
+    struct Window preview = *p;
+    if (p->placement != WINDOW_FLOATING) restore_window(&preview);
+    preview.w = bound(preview.w,bound(p->min_w,1,sw),sw);
+    preview.h = bound(preview.h,bound(p->min_h,1,sh),sh);
+    preview.x = bound(preview.x,0,sw-preview.w);
+    preview.y = bound(preview.y,0,sh-preview.h);
+    adjust.window = id;
+    adjust.initial = adjust.preview = window_bounds(&preview);
+    adjust.edges = 0;
+    adjust.resize = action == WINDOW_ACTION_RESIZE;
+    desktop_invalidate();
+    break;
+  }
+  case WINDOW_ACTION_ZOOM:
+    if (place_window(p,p->placement == WINDOW_FLOATING ? WINDOW_MAXIMIZED : WINDOW_FLOATING,window_bounds(p)))
+      desktop_invalidate();
+    break;
+  case WINDOW_ACTION_MINIMIZE:
+    if (id == WIN_QUICK_LAUNCH || id == WIN_CLIPBOARD_HISTORY) desktop_discard_input();
+    p->minimized = true;
+    desktop_invalidate();
+    break;
+  case WINDOW_ACTION_CLOSE: window_close(id); break;
+  case WINDOW_ACTION_COUNT: break;
+  }
+}
+
+static void adjust_axis(int *start, int *end, int limit, int minimum, int delta,
+                        unsigned near, unsigned far) {
+  if (!adjust.resize) {
+    int width = *end-*start;
+    *start = bound(*start+delta,0,limit-width);
+    *end = *start+width;
+    return;
+  }
+  if (!(adjust.edges & (near|far))) adjust.edges |= delta < 0 ? near : far;
+  if (minimum > limit) minimum = limit;
+  if (adjust.edges & near) *start = bound(*start+delta,0,*end-minimum);
+  else *end = bound(*end+delta,*start+minimum,limit);
+}
+
+void windows_adjust_key(unsigned key, bool down, bool fine) {
+  if (!windows_adjusting() || !down) return;
+  struct Window *p = &windows[adjust.window];
+  if (key == KEY_ESCAPE || key == KEY_ENTER || key == KEY_KP_ENTER) {
+    struct RectBounds before = adjust.initial, after = adjust.preview;
+    if (key != KEY_ESCAPE && (before.left != after.left || before.top != after.top ||
+        before.right != after.right || before.bottom != after.bottom)) {
+      set_window_bounds(p,after);
+      p->placement = WINDOW_FLOATING;
+    }
+    windows_cancel_move();
+    return;
+  }
+  int step = fine ? 1 : 16;
+  if (key == KEY_LEFT || key == KEY_RIGHT)
+    adjust_axis(&adjust.preview.left,&adjust.preview.right,sw,p->min_w,
+                key == KEY_LEFT ? -step : step,EDGE_LEFT,EDGE_RIGHT);
+  else if (key == KEY_UP || key == KEY_DOWN)
+    adjust_axis(&adjust.preview.top,&adjust.preview.bottom,sh,p->min_h,
+                key == KEY_UP ? -step : step,EDGE_TOP,EDGE_BOTTOM);
+  else return;
   desktop_invalidate();
 }
 
