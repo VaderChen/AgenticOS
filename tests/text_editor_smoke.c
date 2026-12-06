@@ -137,6 +137,27 @@ static void verify_independent_editor(const char *path,const char *directory) {
   assert(edit.dirty && !strcmp(edit.text,draft));
   draw(getenv("AOS_EDITOR_LAUNCH_SCREENSHOT"));
 
+  desktop_select_input(2);
+  press(KEY_1);
+  char preview[80] = "", state[WINDOWS_REPLY_LIMIT];
+  desktop_input_preview(preview,sizeof preview);
+  assert(*preview);
+  assert(windows_request("minimize\ttext-editor",state,sizeof state));
+  preview[0] = 0;
+  desktop_input_preview(preview,sizeof preview);
+  assert(window_get(WIN_TEXT_EDITOR)->minimized && !*preview);
+  assert(!strcmp(edit.text,draft));
+  assert(windows_request("focus\ttext-editor",state,sizeof state));
+  assert(window_focus() == WIN_TEXT_EDITOR && !window_get(WIN_TEXT_EDITOR)->minimized);
+  desktop_select_input(0);
+
+  on_key(KEY_LEFT_ALT,true);
+  press(KEY_F4);
+  on_key(KEY_LEFT_ALT,false);
+  assert(edit.prompt && edit.next_document == CLOSE_DOCUMENT && !strcmp(edit.text,draft));
+  press(KEY_ESCAPE);
+  assert(window_focus() == WIN_TEXT_EDITOR && !edit.prompt && edit.dirty && !strcmp(edit.text,draft));
+
   const struct Window *editor = window_get(WIN_TEXT_EDITOR);
   struct ControlRect button = toolbar_box(TOOL_NEW,editor->w-4);
   tap(WIN_TEXT_EDITOR,button.x+15,button.y+15);

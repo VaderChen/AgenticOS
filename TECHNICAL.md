@@ -136,9 +136,13 @@ P10 可用實體音量鍵調整喇叭音量。按鍵時會短暫顯示音量條�
 
 按 Shift+F10 可開啟目前原生視窗的標題列選單。用上下方向鍵選擇、Enter 執行，或按 Esc 關閉。選到「排列視窗」時，可按右方向鍵開啟子選單。此快捷鍵沿用標題列右鍵選單的操作，F10 仍可開啟系統選單。[Windows 鍵盤快捷鍵](https://support.microsoft.com/en-us/accessibility/windows/keyboard-shortcuts-in-windows)
 
+按 Alt+F4 可關閉目前作用中的視窗，與點選標題列的關閉圖示相同。文字編輯器會先詢問如何處理未儲存的變更。檔案選擇器位於前景時，快捷鍵會關閉選擇器，回到原先的視窗。[Windows 鍵盤快捷鍵](https://support.microsoft.com/en-us/accessibility/windows/keyboard-shortcuts-in-windows)
+
 點終端機、檔案管理員、活動監視器等應用程式視窗標題列上的圖釘，即可切換「永遠置頂」。也可從標題列選單操作，或按 Ctrl+Super+T，Super 為 Windows 鍵或 Command。置頂時圖釘會變藍，視窗切換器也會加上圖示。鍵盤焦點可切換至其他視窗。多個置頂視窗重疊時，最近操作的置頂視窗在最上方。檔案選擇器與系統對話框仍可顯示在置頂視窗上方。最小化後還原會保留設定，關閉視窗後清除。[Microsoft Windows PowerToys 永遠置頂](https://learn.microsoft.com/en-us/windows/powertoys/always-on-top)
 
 從桌面帳號執行 `agenticos --windows list` 可取得已開啟且可置頂的視窗 ID。執行 `agenticos --windows list --all --json` 可查到所有開啟的原生視窗，包括設定與對話框，並取得 `pinned`、`minimized` 和 `active` 狀態。Agent 可透過 `cli.desktop_windows` 唯讀查詢同一份完整清單。用 `agenticos --windows pin terminal` 或 `agenticos --windows unpin terminal` 可操作可置頂的視窗。
+
+`agenticos --windows focus settings` 可切換到已開啟的系統設定視窗，並還原最小化狀態。`agenticos --windows minimize settings` 可將它最小化並保留原有尺寸與排列。兩者都可加 `--json` 讀取操作後的視窗清單。鍵盤焦點離開目前視窗時，會結束尚未確認的輸入法組字。切換到有檔案選擇器的視窗時，鍵盤焦點會交給選擇器。
 
 `agenticos --windows geometry settings --json` 可取得已開啟的系統設定視窗的位置、寬高和排列方式。執行 `agenticos --windows tile terminal top-left` 可將終端機貼齊左上角。支援左右半部、四角、最大化及還原浮動。CLI 調整指定視窗時，鍵盤焦點維持在原視窗。
 

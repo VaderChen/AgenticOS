@@ -824,6 +824,20 @@ static void hide_network_lookup(void) {
   net_page = NET_OVERVIEW;
   network_focus = 4;
 }
+void linux_wifi_close(void) {
+  if (window_focus() == WIN_WIFI) {
+    desktop_discard_input();
+    keyboard_hide();
+  }
+  if (net_page == NET_LOOKUP) network_lookup_close();
+  if (net_page == NET_SAVED) wifi_saved_close();
+  net_page = NET_OVERVIEW;
+  explicit_bzero(pass,sizeof pass);
+  wifi_field = WIFI_NO_FIELD;
+  wifi_setup = false;
+  if (first_wifi) remember_setup();
+  first_wifi = false;
+}
 char *linux_network_name_editor(void) {
   return !wifi_setup && net_page == NET_LOOKUP ? network_lookup_editor() : NULL;
 }
@@ -1465,6 +1479,7 @@ static const char *context_shortcut(const struct ContextPanel *panel,int row) {
   case WINDOW_ACTION_MOVE: return "Alt+F7";
   case WINDOW_ACTION_RESIZE: return "Alt+F8";
   case WINDOW_ACTION_PIN: return "Ctrl+Super+T";
+  case WINDOW_ACTION_CLOSE: return "Alt+F4";
   default: break;
   }
   return "";
@@ -2372,7 +2387,6 @@ bool linux_surface_tap(int x, int y, int w, int h) {
   }
   if (keyboard_shown && keyboard_tap(x,y,w,h,character,keyboard_accept)) return true;
   if (shell_dock_tap(x,y,w,h)) return true;
-  bool wifi_was_open = window_get(WIN_WIFI)->open;
   enum WinId focused = window_focus();
   bool log_editing = window_focus() == WIN_TOOL_LOG && tool_log_editor();
   if (windows_press(x, y, window_hit)) {
@@ -2384,13 +2398,6 @@ bool linux_surface_tap(int x, int y, int w, int h) {
       tool_log_hide_result();
       desktop_discard_input();
       keyboard_hide();
-    }
-    if (wifi_was_open && !window_get(WIN_WIFI)->open) {
-      if (net_page == NET_LOOKUP) hide_network_lookup();
-      memset(pass, 0, sizeof pass);
-      wifi_field = WIFI_NO_FIELD;
-      remember_setup();
-      first_wifi = false;
     }
     return true;
   }
@@ -2501,6 +2508,15 @@ bool linux_surface_key(unsigned key, bool down) {
     return true;
   }
   if (windows_switcher_key(key,down,alt,shift)) return true;
+  if (key == KEY_F4 && alt && !ctrl && !command && !shift) {
+    if (down) {
+      context.open = false;
+      shell_menu_close();
+      windows_title_action(window_focus(),WINDOW_ACTION_CLOSE);
+      panel_activation_key = key;
+    }
+    return true;
+  }
   if (key == KEY_TAB && alt && !command) {
     if (down) {
       context.open = false;
@@ -3049,7 +3065,6 @@ void linux_status_poll(void) {
   ota_view_poll(t);
   const struct Window *panel = window_get(WIN_WIFI);
   bool visible = panel->open && !panel->minimized;
-  if (!panel->open && net_page == NET_LOOKUP) hide_network_lookup();
   network_lookup_poll(panel->open && net_page == NET_LOOKUP && !screen_guard_active(),t);
   wifi_saved_poll(visible && net_page == NET_SAVED && !screen_guard_active(),t);
   bool scan = visible && wifi_setup;

@@ -425,6 +425,31 @@ enum WinId window_focus_excluding(enum WinId excluded) {
 }
 enum WinId window_focus(void) { return window_focus_excluding(WIN_NONE); }
 
+static bool window_activate(enum WinId id) {
+  if (!windows[id].open || screen_guard_active() || power_waiting()) return false;
+  if (id != window_focus()) {
+    desktop_discard_input();
+    if (keyboard_visible()) keyboard_toggle();
+  }
+  window_open(id);
+  return true;
+}
+
+static bool window_minimize(enum WinId id) {
+  struct Window *p = &windows[id];
+  if (!p->open || file_picker_belongs_to(id) || screen_guard_active() || power_waiting()) return false;
+  if (p->minimized) return true;
+  if (id == window_focus()) {
+    desktop_discard_input();
+    if (keyboard_visible()) keyboard_toggle();
+  }
+  if (id == drag || id == adjust.window || windows_splitting()) windows_cancel_move();
+  p->minimized = true;
+  layers_dirty = true;
+  desktop_invalidate();
+  return true;
+}
+
 bool window_can_pin(enum WinId id) {
   return (unsigned)id < WIN_COUNT && window_specs[id].pinnable && windows[id].open;
 }
@@ -481,9 +506,15 @@ size_t windows_request(const char *request,char *reply,size_t capacity) {
       }
     }
     bool geometry = !tile && op_length == 8 && !memcmp(request,"geometry",8);
+    bool focus = !tile && op_length == 5 && !memcmp(request,"focus",5);
+    bool minimize = !tile && op_length == 8 && !memcmp(request,"minimize",8);
     if (id == WIN_NONE) error = "unknown";
     else if (!windows[id].open) error = "closed";
-    else if (!geometry && !window_can_pin(id)) error = "unavailable";
+    else if (focus || minimize) {
+      if (windows[WIN_INSTALL].open || !(focus ? window_activate(id) : window_minimize(id)))
+        error = "unavailable";
+      else all = true;
+    } else if (!geometry && !window_can_pin(id)) error = "unavailable";
     else if (geometry || (tile && op_length == 4 && !memcmp(request,"tile",4))) {
       if (tile) {
         enum WindowPlacement placement = WINDOW_PLACEMENTS;
@@ -662,6 +693,7 @@ void window_close(enum WinId id) {
   if (id == WIN_CONTENT && !app_view_can_close()) return;
   if (id == WIN_APP_REVIEW) app_review_close();
   if (id == WIN_TEXT_EDITOR && !text_editor_close()) return;
+  if (id == WIN_WIFI && windows[id].open) linux_wifi_close();
   file_picker_window_closed(id);
   if (id == drag || id == adjust.window || windows_splitting()) windows_cancel_move();
   if ((id == WIN_QUICK_LAUNCH || id == WIN_CLIPBOARD_HISTORY || id == WIN_THREAD_OPTIONS ||
@@ -1104,7 +1136,7 @@ bool windows_press(int x, int y,
                    void (*content)(enum WinId, int, int, int, int)) {
   enum WinId minimized = windows_minimized_at(x,y,NULL);
   if (minimized != WIN_NONE) {
-    window_open(minimized);
+    window_activate(minimized);
     return true;
   }
   if (grab_split(x,y)) return true;
@@ -1209,13 +1241,16 @@ void windows_title_action(enum WinId id, enum WindowAction action) {
       desktop_invalidate();
     break;
   case WINDOW_ACTION_MINIMIZE:
-    if (id == WIN_QUICK_LAUNCH || id == WIN_CLIPBOARD_HISTORY || id == WIN_CHARACTERS) desktop_discard_input();
-    p->minimized = true;
-    layers_dirty = true;
-    desktop_invalidate();
+    window_minimize(id);
     break;
   case WINDOW_ACTION_PIN: window_set_pinned(id,!p->pinned); break;
-  case WINDOW_ACTION_CLOSE: window_close(id); break;
+  case WINDOW_ACTION_CLOSE:
+    window_close(id);
+    if (!p->open) {
+      desktop_discard_input();
+      if (keyboard_visible()) keyboard_toggle();
+    }
+    break;
   case WINDOW_ACTION_TILE:
   case WINDOW_ACTION_COUNT: break;
   }
@@ -1435,12 +1470,7 @@ static void switcher_choose(int index) {
 static void switcher_activate(int index) {
   const enum WinId id = switcher.ids[index];
   windows_switcher_cancel();
-  if (!windows[id].open || screen_guard_active() || power_waiting()) return;
-  if (id != window_focus()) {
-    desktop_discard_input();
-    if (keyboard_visible()) keyboard_toggle();
-  }
-  window_open(id);
+  window_activate(id);
 }
 
 static enum Icon switcher_icon(enum WinId id) {

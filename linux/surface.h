@@ -78,6 +78,7 @@ void linux_status_draw(int width);
 void linux_status_background(unsigned rgb, uint8_t alpha);
 void linux_status_poll(void);
 void linux_wifi_open(void);
+void linux_wifi_close(void);
 void linux_status_tap(int x, int width);
 void linux_locked_status_tap(int x, int width);
 bool linux_context_menu(int x, int y, int width, int height);

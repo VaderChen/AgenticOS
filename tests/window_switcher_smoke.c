@@ -4,6 +4,7 @@
 #include "../linux/windows.c"
 #include "../linux/shell-menu.c"
 #include "../linux/desktop-open.h"
+#include "../linux/file-picker.h"
 #include "../linux/font.h"
 #include "../linux/quick-launch.h"
 #include <assert.h>
@@ -857,7 +858,7 @@ static void verify_window_inventory_and_title_menu(void) {
   quick_launch_open();
   desktop_select_input(2);
   key(KEY_1);
-  char reading[128], after[128];
+  char reading[128] = "", after[128] = "";
   desktop_input_preview(reading,sizeof reading);
   assert(*reading);
   title_menu_shortcut();
@@ -892,6 +893,65 @@ static void verify_windows_ipc(bool divider) {
   assert(!window_get(WIN_TERMINAL)->pinned && window_focus() == other);
 }
 
+static void ignore_choice(const char *path,void *context) {
+  (void)path;
+  (void)context;
+}
+
+static void verify_window_actions(void) {
+  char reply[WINDOWS_REPLY_LIMIT];
+  window_open(WIN_TERMINAL);
+  assert(window_place(WIN_TERMINAL,WINDOW_LEFT));
+  assert(window_set_pinned(WIN_TERMINAL,true));
+  struct Window terminal = *window_get(WIN_TERMINAL);
+  window_open(WIN_SETTINGS);
+  assert(windows_request("minimize\tterminal",reply,sizeof reply));
+  assert(strstr(reply,"terminal\t1\t1\t0\n") && strstr(reply,"settings\t0\t0\t1\n"));
+  assert(windows_request("focus\tterminal",reply,sizeof reply));
+  const struct Window *restored = window_get(WIN_TERMINAL);
+  assert(strstr(reply,"terminal\t1\t0\t1\n") && window_focus() == WIN_TERMINAL);
+  assert(restored->placement == terminal.placement && restored->pinned);
+  assert(restored->x == terminal.x && restored->y == terminal.y &&
+         restored->w == terminal.w && restored->h == terminal.h);
+
+  file_picker_open(WIN_TERMINAL,"/tmp","*",ignore_choice,NULL);
+  assert(window_focus() == WIN_FILE_PICKER);
+  assert(windows_request("minimize\tterminal",reply,sizeof reply) && !strcmp(reply,"E\tunavailable\n"));
+  assert(windows_request("focus\tterminal",reply,sizeof reply) && strstr(reply,"file-picker\t0\t0\t1\n"));
+  on_key(KEY_LEFT_ALT,true);
+  on_key(KEY_F4,true);
+  on_key(KEY_F4,true);
+  on_key(KEY_LEFT_ALT,false);
+  on_key(KEY_F4,false);
+  assert(!window_get(WIN_FILE_PICKER)->open && window_focus() == WIN_TERMINAL && restored->open);
+
+  assert(windows_request("minimize\tsettings",reply,sizeof reply) && strstr(reply,"settings\t0\t1\t0\n"));
+  assert(windows_request("focus\tsettings",reply,sizeof reply) && strstr(reply,"settings\t0\t0\t1\n"));
+  window_open(WIN_INSTALL);
+  assert(windows_request("focus\tsettings",reply,sizeof reply) && !strcmp(reply,"E\tunavailable\n"));
+  window_close(WIN_INSTALL);
+
+  linux_wifi_open();
+  keyboard_toggle();
+  assert(window_focus() == WIN_WIFI && keyboard_visible());
+  on_key(KEY_LEFT_ALT,true);
+  key(KEY_F4);
+  on_key(KEY_LEFT_ALT,false);
+  assert(!window_get(WIN_WIFI)->open && !keyboard_visible() && window_focus() == WIN_SETTINGS);
+  window_close(WIN_SETTINGS);
+  window_close(WIN_TERMINAL);
+  assert(windows_request("focus\tsettings",reply,sizeof reply) && !strcmp(reply,"E\tclosed\n"));
+
+  on_key(KEY_LEFT_ALT,true);
+  key(KEY_F4);
+  on_key(KEY_LEFT_ALT,false);
+  assert(window_focus() == WIN_NONE);
+  key(KEY_F4);
+  assert(window_focus() == WIN_ACCOUNT);
+  window_close(WIN_ACCOUNT);
+  puts("視窗焦點、最小化還原、對話框與 Alt+F4 按鍵重複防護通過。");
+}
+
 int main(int argc,char **argv) {
   assert(argc == 2 && linux_font_load(argv[1]) >= 2);
   desktop_set_language(1);
@@ -911,6 +971,7 @@ int main(int argc,char **argv) {
     return 0;
   }
   verify_window_inventory_and_title_menu();
+  verify_window_actions();
   verify_show_desktop();
   verify_snap();
   verify_workspace_fit();

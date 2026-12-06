@@ -403,7 +403,7 @@ struct WindowGeometry<'a> {
 
 pub(super) fn windows(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
-    const USAGE: &str = "用法  agenticos --windows list [--all] [--json]\n      agenticos --windows pin|unpin 視窗ID\n      agenticos --windows geometry 視窗ID [--json]\n      agenticos --windows tile 視窗ID 位置 [--json]\n      agenticos --windows split columns|rows 百分比 [--json]\n  加上 --all 可列出設定與對話框。\n  位置可用 left、right、top-left、top-right、bottom-left、bottom-right、maximized、floating。";
+    const USAGE: &str = "用法  agenticos --windows list [--all] [--json]\n      agenticos --windows pin|unpin 視窗ID\n      agenticos --windows focus|minimize|geometry 視窗ID [--json]\n      agenticos --windows tile 視窗ID 位置 [--json]\n      agenticos --windows split columns|rows 百分比 [--json]\n  加上 --all 可列出設定與對話框。\n  位置可用 left、right、top-left、top-right、bottom-left、bottom-right、maximized、floating。";
     const REPLY_LIMIT: usize = 2048;
     if matches!(args, [help] if help == "--help") {
         println!("{USAGE}");
@@ -419,7 +419,8 @@ pub(super) fn windows(args: &[String]) -> anyhow::Result<()> {
         [] if !json => "list".into(),
         [op] if op == "list" => "list".into(),
         [op, flag] if op == "list" && flag == "--all" => "list-all".into(),
-        [op, id] if op == "geometry" || (!json && matches!(op.as_str(), "pin" | "unpin")) => {
+        [op, id] if matches!(op.as_str(), "geometry" | "focus" | "minimize")
+            || (!json && matches!(op.as_str(), "pin" | "unpin")) => {
             ensure!(valid(id), "視窗 ID 格式不符");
             format!("{op}\t{id}")
         }
