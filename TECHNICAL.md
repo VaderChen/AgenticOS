@@ -826,6 +826,8 @@ agenticos-monitor remove rack
 
 執行 `agenticos --plan-status --json` 可列出最新計畫、目前步驟、回合用量、取樣進度及待回答問題。指定識別碼可查詢單一計畫。加上 `--watch --json` 可在終端機或腳本接收逐行 JSON 快照。指令先輸出目前已保存的狀態，之後在狀態變更時輸出。指定單一計畫時會在完成或取消後自動結束。若要查看系統服務的計畫，可用 `--data-dir` 指定上述資料目錄。Linux 使用 inotify，macOS 使用 kqueue，桌面服務重啟後仍可持續等候同一資料目錄的新快照。通知可能合併，輸出反映讀取時最新的已提交狀態。一般對話的 Agent 可用 `desktop.plan_status` 讀取同一份欄位，範圍限於該對話的計畫。完整步驟成果與證據可從計畫報告查閱。[Linux inotify](https://man7.org/linux/man-pages/man7/inotify.7.html) · [Apple kqueue](https://developer.apple.com/library/archive/documentation/Darwin/Conceptual/FSEvents_ProgGuide/KernelQueues/KernelQueues.html)
 
+Linux 原生桌面的使用者帳號可執行 `agenticos --plan-control pause|run|cancel 計畫識別碼 [--json]`。用 `run` 開始待執行的計畫或接續已暫停的進度，`resume` 也可用來接續。控制操作經由已解鎖的桌面送給同一個計畫服務，儲存後回傳計畫識別碼和當時的狀態。暫停會保留已保存的檢查點與工具讀值。到期後才送達的要求會失效。若服務尚未確認結果，可用 `--plan-status` 核對。等待使用者回答或用完回合上限時，請先到「計畫」視窗處理。
+
 具備可量測驗收條件的步驟可先進入「驗證中」。模型需引用同一步驟在進入驗證後取得的成功讀值，才能將步驟標為完成。服務核對讀值編號、取得階段及執行結果，並拒絕引用驗證前、失敗、重複或不存在的讀值。驗收條件和驗證起點隨計畫存檔，重啟後可繼續查詢。完成的步驟會在工具證據頁標記使用過的讀值。這套流程參考 NR-Intern 的計畫驗證階段。
 
 有明確數值或狀態的步驟可保存最多四項結構化驗收。每項指定唯讀主機工具、完整參數、工具輸出內的 JSON Pointer，以及等於、大於等於或小於等於條件。例如要求根檔案系統至少有 1 GiB 可用，可核對 `filesystem_capacity_for_path` 的 `/bytes/available ≥ 1073741824`。計畫畫面可查看實際保存的條件。服務會核對相同工具與參數在本次驗證的最新讀值，全部條件達標且引用正確後才能完成。較早的成功值、缺欄位、未知值、型別不符與讀取失敗均無法通過。純文字條件仍由模型依引用的證據判讀。

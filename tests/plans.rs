@@ -230,9 +230,183 @@ fn stop(ui: UnixStream, s: thread::JoinHandle<Result<()>>) -> Result<()> {
     s.join().unwrap()
 }
 
+fn agenticos_cli() -> std::process::Command {
+    let binary = std::env::var_os("AOS_TEST_AGENTICOS")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_agenticos").into());
+    std::process::Command::new(binary)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn plan_control_cli_uses_desktop_and_confirms_committed_status() -> Result<()> {
+    use std::{
+        os::fd::OwnedFd,
+        process::{Child, Command, Stdio},
+        sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        },
+    };
+
+    struct DesktopProcess(Child);
+    impl Drop for DesktopProcess {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    #[derive(Clone, Default)]
+    struct HeldModel {
+        stop: Option<Arc<AtomicBool>>,
+        interrupted: Arc<AtomicUsize>,
+    }
+    impl Model for HeldModel {
+        fn background(&self) -> Option<Box<dyn Model>> {
+            Some(Box::new(self.clone()))
+        }
+        fn set_cancel(&mut self, stop: Arc<AtomicBool>) {
+            self.stop = Some(stop);
+        }
+        fn round(
+            &mut self,
+            _: &[Value],
+            _: &[Value],
+            _: &str,
+            _: &mut dyn FnMut(&str) -> Result<()>,
+        ) -> Result<Round> {
+            let stop = self.stop.as_ref().context("背景模型缺少停止訊號")?;
+            let end = Instant::now() + Duration::from_secs(8);
+            while !stop.load(Ordering::Acquire) && Instant::now() < end {
+                thread::sleep(Duration::from_millis(10));
+            }
+            if stop.load(Ordering::Acquire) {
+                self.interrupted.fetch_add(1, Ordering::Release);
+            }
+            anyhow::bail!("測試模型已退出")
+        }
+    }
+
+    let Some(desktop) = std::env::var_os("AOS_PLAN_CONTROL_DESKTOP") else { return Ok(()) };
+    let dir = tempfile::tempdir()?;
+    let (ready, locked, delayed) = (
+        dir.path().join("ready"),
+        dir.path().join("locked"),
+        dir.path().join("delayed"),
+    );
+    let mut store = Store::open(dir.path())?;
+    let mut plan = Plan::new("由命令列控制背景計畫", "", "zh-TW", false)?;
+    let id = plan.id.clone();
+    plan.state = State::Ready;
+    let evidence = agenticos::plans::Reading {
+        command: "cli.current_identity".into(),
+        path: String::new(),
+        arguments: Default::default(),
+        output: "已保存的使用者身分".into(),
+    };
+    plan.steps.push(agenticos::plans::Step {
+        title: "繼續驗證已保存的讀值".into(),
+        readings: vec![evidence.clone()],
+        result: None,
+        checkpoint: Some(Checkpoint::new("已確認身分", "整理測試結果")?),
+        verification: None,
+    });
+    let mut exhausted = Plan::new("回合用盡的計畫", "", "zh-TW", false)?;
+    exhausted.state = State::Paused;
+    exhausted.rounds = exhausted.round_limit();
+    let exhausted_id = exhausted.id.clone();
+    let mut waiting = serde_json::to_value(Plan::new("等待回答的計畫", "", "zh-TW", false)?)?;
+    waiting["state"] = json!("paused");
+    waiting["questions"] = json!([{
+        "id":uuid::Uuid::new_v4().to_string(), "step":1, "prompt":"要保留哪個版本？",
+        "options":["目前版本","上一版"]
+    }]);
+    let waiting: Plan = serde_json::from_value(waiting)?;
+    let waiting_id = waiting.id.clone();
+    store.update(|desktop| {
+        desktop.plans.extend([plan, exhausted, waiting]);
+        Ok(())
+    })?;
+
+    let (host, screen) = UnixStream::pair()?;
+    let mut desk = DesktopProcess(
+        Command::new(desktop)
+            .args([&ready, &locked, &delayed])
+            .stdin(Stdio::from(OwnedFd::from(screen.try_clone()?)))
+            .stdout(Stdio::from(OwnedFd::from(screen)))
+            .spawn()?,
+    );
+    let api = Api::new()?;
+    let stop = api.stop.clone();
+    let mut session = Session::new(
+        store, api, Wire::new(host)?, Box::new(Voice::new(dir.path(), stop)),
+    );
+    let model = HeldModel::default();
+    let interrupted = model.interrupted.clone();
+    session.provider = Some(("fixture".into(), Box::new(model)));
+    let service = thread::spawn(move || session.serve());
+    let end = Instant::now() + Duration::from_secs(4);
+    while !ready.exists() {
+        ensure!(Instant::now() < end && desk.0.try_wait()?.is_none(), "桌面控制通道未啟動");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let request = |action: &str, target: &str| {
+        agenticos_cli()
+            .args(["--plan-control", action, target, "--json"])
+            .output()
+    };
+    let current = || -> Result<Plan> {
+        let file = std::fs::File::open(dir.path().join("desktop.json"))?;
+        let snapshot: agenticos::store::Desktop = serde_json::from_reader(file)?;
+        snapshot.plans.into_iter().find(|plan| plan.id == id).context("找不到測試計畫")
+    };
+    let success = |action, key| -> Result<()> {
+        let result = request(action, &id)?;
+        ensure!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        let reply: Value = serde_json::from_slice(&result.stdout)?;
+        assert_eq!(reply, json!({"id":id, "state":key}));
+        assert_eq!(current()?.key(), key);
+        Ok(())
+    };
+    let rejected = |action: &str, target: &str, reason: &str| -> Result<()> {
+        let result = request(action, target)?;
+        assert!(!result.status.success() && result.stdout.is_empty());
+        assert!(String::from_utf8(result.stderr)?.contains(reason));
+        Ok(())
+    };
+
+    std::fs::write(&locked, [])?;
+    rejected("cancel", &id, "桌面已鎖定")?;
+    assert_eq!(current()?.state, State::Ready);
+    std::fs::remove_file(&locked)?;
+    rejected("pause", &uuid::Uuid::new_v4().to_string(), "找不到指定的計畫")?;
+    rejected("resume", &exhausted_id, "增加回合上限")?;
+    rejected("run", &waiting_id, "回答等候中的問題")?;
+    success("run", "running")?;
+    std::fs::write(&delayed, [])?;
+    rejected("pause", &id, "未確認結果")?;
+    assert_eq!(current()?.state, State::Running);
+    std::fs::remove_file(&delayed)?;
+    success("pause", "paused")?;
+    let end = Instant::now() + Duration::from_secs(2);
+    while interrupted.load(Ordering::Acquire) == 0 {
+        ensure!(Instant::now() < end, "模型未收到暫停訊號");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let paused = current()?;
+    assert!(paused.steps[0].readings == [evidence]);
+    assert!(paused.steps[0].checkpoint.is_some());
+    success("resume", "running")?;
+    assert_eq!(current()?.rounds, paused.rounds);
+    success("cancel", "cancelled")?;
+    rejected("run", &id, "目前的計畫狀態")?;
+    assert_eq!(current()?.state, State::Cancelled);
+    drop(desk);
+    service.join().unwrap()
+}
+
 #[test]
 fn plan_status_cli_follows_atomic_snapshots_through_final_state() -> Result<()> {
-    use std::process::{Child, Command, Stdio};
+    use std::process::{Child, Stdio};
 
     struct WatchProcess(Child);
     impl Drop for WatchProcess {
@@ -260,9 +434,7 @@ fn plan_status_cli_follows_atomic_snapshots_through_final_state() -> Result<()> 
     })?;
 
     let command = || {
-        let binary = std::env::var_os("AOS_TEST_AGENTICOS")
-            .unwrap_or_else(|| env!("CARGO_BIN_EXE_agenticos").into());
-        let mut cli = Command::new(binary);
+        let mut cli = agenticos_cli();
         cli.args(["--plan-status", "--data-dir"]).arg(dir.path());
         cli
     };
@@ -367,7 +539,7 @@ fn notifications_follow_saved_background_states_and_keep_the_read_boundary() -> 
     assert!(wait(&mut ui, NOTICE, "\tpaused\t")?.contains("\n3\t0\tpaused\t"));
 
     let cli = |unread| -> Result<Vec<Value>> {
-        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_agenticos"));
+        let mut command = agenticos_cli();
         command.args(["--notifications", "--json", "--data-dir"]).arg(dir.path());
         if unread { command.arg("--unread"); }
         let result = command.output()?;

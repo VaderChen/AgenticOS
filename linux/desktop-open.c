@@ -12,10 +12,12 @@
 #include "screenshot.h"
 #include "screen-idle.h"
 #include "shell-menu.h"
+#include "surface.h"
 #include "terminal.h"
 #include "text-editor.h"
 #include "windows.h"
 #include <errno.h>
+#include <inttypes.h>
 #include <limits.h>
 #include <pwd.h>
 #include <stddef.h>
@@ -31,6 +33,10 @@ static uint64_t deadline;
 static size_t received;
 static bool can_dispatch;
 static char request[1+PATH_MAX];
+static int plan_client = -1;
+static unsigned plan_serial;
+static uint64_t plan_until;
+enum { PLAN_WAIT_MS = 2500 };
 
 void desktop_open_start(void) {
   const uid_t euid = geteuid();
@@ -55,18 +61,50 @@ void desktop_open_waiters(struct pollfd waiters[DESKTOP_OPEN_FDS]) {
   waiters[1] = (struct pollfd){connection,POLLIN,0};
 }
 unsigned desktop_open_wait(uint64_t now,unsigned wait_ms) {
-  if (connection < 0 || deadline > now + wait_ms) return wait_ms;
-  return deadline > now ? (unsigned)(deadline-now) : 0;
+  uint64_t next = now+wait_ms;
+  if (connection >= 0 && deadline < next) next = deadline;
+  if (plan_client >= 0 && plan_until < next) next = plan_until;
+  return next > now ? (unsigned)(next-now) : 0;
 }
-static void send_reply(const void *bytes,size_t length) {
+static void finish_client(int fd,const void *bytes,size_t length) {
   ssize_t sent;
-  do sent = send(connection,bytes,length,MSG_NOSIGNAL); while (sent < 0 && errno == EINTR);
-  close(connection);
+  do sent = send(fd,bytes,length,MSG_NOSIGNAL); while (sent < 0 && errno == EINTR);
+  close(fd);
+}
+static void detach_client(void) {
   connection = -1;
   explicit_bzero(request,received);
   received = 0;
 }
+static void send_reply(const void *bytes,size_t length) {
+  finish_client(connection,bytes,length);
+  detach_client();
+}
 static void reply(unsigned char status) { send_reply(&status,1); }
+static void request_plan_control(uint64_t now) {
+  if (plan_client >= 0) { reply('b'); return; }
+  if (!++plan_serial) ++plan_serial;
+  char payload[112];
+  request[received] = 0;
+  int length = snprintf(payload,sizeof payload,"%u\t%" PRIu64 "\t%s",
+                        plan_serial,linux_retention_ms()+PLAN_WAIT_MS,request+1);
+  if (length < 0 || (size_t)length >= sizeof payload) { reply(4); return; }
+  plan_client = connection;
+  plan_until = now+PLAN_WAIT_MS;
+  detach_client();
+  send_frame(DESKTOP_PLAN_CONTROL_FRAME,payload);
+}
+void desktop_open_plan_result(const char *text) {
+  if (plan_client < 0) return;
+  char prefix[16];
+  size_t size = (size_t)snprintf(prefix,sizeof prefix,"%u\t",plan_serial);
+  if (strncmp(text,prefix,size)) return;
+  const char *result = text+size;
+  size_t length = strnlen(result,32);
+  if (!length || length == 32) return;
+  finish_client(plan_client,result,length);
+  plan_client = -1;
+}
 unsigned char desktop_open_file(unsigned char action,const char *path) {
   if (*path != '/') return 4;
   switch (action) {
@@ -93,6 +131,10 @@ static unsigned char dispatch(void) {
   return request[0] == 'u' ? browser_open_url(path) : desktop_open_file(request[0],path);
 }
 void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t now,bool available) {
+  if (plan_client >= 0 && now >= plan_until) {
+    finish_client(plan_client,"u",1);
+    plan_client = -1;
+  }
   if (connection < 0 && (waiters[0].revents & POLLIN)) {
     connection = accept4(listener,NULL,NULL,SOCK_NONBLOCK|SOCK_CLOEXEC);
     if (connection < 0) return;
@@ -146,6 +188,9 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
         size_t length = windows_pin_request(request+1,payload+1,sizeof payload-1);
         if (length) send_reply(payload,length+1);
         else reply(4);
+      } else if (count == 0 && can_dispatch && received > 1 && received <= 64 &&
+                 request[0] == 'P' && !memchr(request+1,0,received-1)) {
+        request_plan_control(now);
       } else if (count == 0 && can_dispatch && received > 1 && received < sizeof request &&
                  request[0] == 'F' && !memchr(request+1,0,received-1)) {
         char payload[80] = {0};
@@ -170,11 +215,8 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
       } else if (count == 0 && can_dispatch && request[0] == 's' &&
                  received > 1 && !memchr(request+1,0,received-1)) {
         request[received] = 0;
-        if (screenshot_request(request+1,connection)) {
-          connection = -1;
-          explicit_bzero(request,received);
-          received = 0;
-        } else reply(4);
+        if (screenshot_request(request+1,connection)) detach_client();
+        else reply(4);
       } else reply(count == 0 && can_dispatch ? dispatch() : 4);
       return;
     }

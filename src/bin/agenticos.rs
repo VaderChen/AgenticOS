@@ -121,6 +121,8 @@ fn launch() -> Result<()> {
             "--video" => return video::run(args.map(Into::into).collect()),
             "--plan-report" => return agenticos::plans::report::cli(args),
             "--plan-status" => return agenticos::plans::status::cli(args),
+            #[cfg(target_os = "linux")]
+            "--plan-control" => return open::plan_control(&args.collect::<Vec<_>>()),
             "--conversation-export" => return agenticos::session::export_conversation_cli(args),
             "--conversation-context" => return agenticos::session::conversation_context_cli(args),
             "--conversation-search" => return agenticos::session::conversation_search_cli(args),
@@ -177,6 +179,7 @@ fn launch() -> Result<()> {
                 println!("  --plan-status --help 查閱計畫進度與持續追蹤");
                 #[cfg(target_os = "linux")]
                 {
+                    println!("  --plan-control --help 開始、繼續、暫停或取消背景計畫");
                     println!("  --screenshot        擷取圖形桌面，輸出 PNG 路徑");
                     println!("  --files --help     垃圾桶與 Linux 檔案操作說明");
                     println!("  --open 路徑        用桌面應用程式開啟本機檔案");

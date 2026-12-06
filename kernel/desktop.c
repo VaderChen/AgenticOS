@@ -8,6 +8,7 @@
 #include "../linux/display-size.h"
 #include "../linux/magnifier.h"
 #include "../linux/surface.h"
+#include "../linux/desktop-open.h"
 #include "../linux/screenshot.h"
 #include "../linux/power.h"
 #include "../linux/screen-idle.h"
@@ -3350,6 +3351,7 @@ void on_frame(char type, const char *text) {
         } else quick_launch_frame(text);
         break;
     case NOTIFICATIONS_FRAME: notification_view_frame(text); break;
+    case DESKTOP_PLAN_CONTROL_FRAME: desktop_open_plan_result(text); break;
     case APP_DOCK_FRAME: shell_dock_frame(text); break;
     case APP_VIDEO_FRAME: video_view_open(); break;
     case APP_MEDIA_FRAME: media_view_open(); break;

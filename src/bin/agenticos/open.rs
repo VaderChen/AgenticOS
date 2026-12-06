@@ -171,6 +171,56 @@ pub(super) fn show_clipboard_history() -> anyhow::Result<()> {
     desktop_request(b'c', &[]).map_err(|(_, error)| anyhow::Error::msg(error))
 }
 
+pub(super) fn plan_control(args: &[String]) -> anyhow::Result<()> {
+    use anyhow::{Context, bail, ensure};
+    const USAGE: &str = "用法  agenticos --plan-control pause|run|resume|cancel 計畫識別碼 [--json]\n+  run 或 resume 開始待執行的計畫，或接續已暫停的進度。";
+    if matches!(args, [help] if help == "--help" || help == "-h") {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    let (action, id, json) = match args {
+        [action, id] => (action.as_str(), id, false),
+        [action, id, flag] if flag == "--json" => (action.as_str(), id, true),
+        _ => bail!("{USAGE}"),
+    };
+    let action = match action {
+        "run" | "resume" => "run",
+        "pause" | "cancel" => action,
+        _ => bail!("{USAGE}"),
+    };
+    let id = uuid::Uuid::parse_str(id).context("計畫識別碼格式不符")?;
+    let request = format!("{action}\t{id}");
+    let channel = desktop_channel(b'P', request.as_bytes())
+        .map_err(|(_, message)| anyhow::Error::msg(message))?;
+    let mut reply = String::new();
+    channel.take(33).read_to_string(&mut reply)
+        .context("服務未確認結果，請使用 --plan-status 查詢")?;
+    if let Some(state) = reply.strip_prefix("s\t") {
+        ensure!(
+            matches!((action, state),
+                ("run", "running" | "drafting") | ("pause", "paused") | ("cancel", "cancelled")),
+            "服務回覆的狀態不符，請使用 --plan-status 查詢"
+        );
+        if json {
+            println!("{}", serde_json::json!({"id":id.to_string(), "state":state}));
+        } else {
+            println!("{id}\t{state}");
+        }
+        return Ok(());
+    }
+    let message = match reply.as_str() {
+        "m" => "找不到指定的計畫",
+        "t" => "目前的計畫狀態無法執行這項操作",
+        "q" => "請先到「計畫」視窗回答等候中的問題",
+        "r" => "請先到「計畫」視窗增加回合上限",
+        "x" => "要求已到期，請重新執行",
+        "\x04" => "桌面已鎖定、正在關機或未提供計畫控制",
+        "b" => "桌面正在處理另一個計畫控制要求",
+        _ => "服務未確認結果，請使用 --plan-status 查詢",
+    };
+    bail!("{message}")
+}
+
 #[derive(Serialize)]
 struct WindowReading<'a> {
     id: &'a str,

@@ -858,6 +858,61 @@ impl Session {
         self.plan_view()
     }
 
+    fn control_plan(&mut self, action: &str, id: &str) -> Result<&'static str> {
+        let state = self.store.update(|desktop| {
+            let plan = desktop.plans.iter_mut().find(|plan| plan.id == id)
+                .context("plan_not_found")?;
+            plan.command(action)?;
+            Ok(plan.key())
+        })?;
+        if matches!(action, "pause" | "cancel")
+            && let Some(worker) = &self.plan_worker
+            && worker.id == id
+        {
+            // 等程序收尾後再讓下一個計畫使用同一個工作槽。
+            worker.stop.store(true, Ordering::Release);
+        }
+        Ok(state)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn desktop_plan_control(&mut self, value: &str) -> Result<()> {
+        use crate::wire::DESKTOP_PLAN_CONTROL;
+        let Some((nonce, args)) = value.split_once('\t') else { return Ok(()) };
+        let Ok(nonce @ 1..=u32::MAX) = nonce.parse::<u32>() else { return Ok(()) };
+        let reply = |wire: &mut Wire, status: &str| {
+            wire.send(DESKTOP_PLAN_CONTROL, &format!("{nonce}\t{status}"))
+        };
+        let mut fields = args.split('\t');
+        let (Some(deadline), Some(action @ ("pause" | "run" | "cancel")), Some(id), None) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            return reply(&mut self.wire, "e");
+        };
+        if id.len() != 36 || uuid::Uuid::parse_str(id).is_err() {
+            return reply(&mut self.wire, "e");
+        }
+        // 本機桌面的開機時鐘包含休眠。逾期要求可能滯留在前景回覆的佇列中。
+        let now = retention_clock().as_millis();
+        if !deadline.parse::<u128>().is_ok_and(|end| end > now && end - now <= 2500) {
+            return reply(&mut self.wire, "x");
+        }
+        let status = match self.control_plan(action, id) {
+            Ok(state) => {
+                reply(&mut self.wire, &format!("s\t{state}"))?;
+                return self.plan_view();
+            }
+            Err(error) => match error.to_string().as_str() {
+                "plan_not_found" => "m",
+                "invalid_transition" => "t",
+                "plan_answer_required" => "q",
+                "round_limit" => "r",
+                _ => "e",
+            },
+        };
+        reply(&mut self.wire, status)
+    }
+
     fn plan_command(&mut self, value: &str) -> Result<()> {
         let (op, arg) = value.split_once('\t').unwrap_or((value, ""));
         match op {
@@ -919,20 +974,7 @@ impl Session {
                 return self.wire.send(b'%', &step.title);
             }
             "pause" | "run" | "cancel" => {
-                self.store.update(|d| {
-                    d.plans
-                        .iter_mut()
-                        .find(|p| p.id == arg)
-                        .context("找不到計畫")?
-                        .command(op)
-                })?;
-                if matches!(op, "pause" | "cancel")
-                    && let Some(worker) = &self.plan_worker
-                    && worker.id == arg
-                {
-                    // 等程序收尾後再讓下一個計畫使用同一個工作槽。
-                    worker.stop.store(true, Ordering::Release);
-                }
+                self.control_plan(op, arg)?;
             }
             _ => anyhow::bail!("未知的計畫指令"),
         }
@@ -1631,6 +1673,8 @@ impl Session {
 
     fn handle(&mut self, Frame(k, v): &Frame) -> Result<()> {
         match *k {
+            #[cfg(target_os = "linux")]
+            crate::wire::DESKTOP_PLAN_CONTROL => self.desktop_plan_control(v)?,
             HOME_APPEARANCE => {
                 let saved = match ConversationAppearance::parse(v) {
                     Some(choice) if choice != self.store.desktop.conversation_appearance => {
