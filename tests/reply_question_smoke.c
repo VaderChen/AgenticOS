@@ -3,6 +3,7 @@
 #include <stdio.h>
 
 enum { W = 960, H = 600 };
+#define LONG_QUESTION_ID "18446744073709551615"
 static uint32_t frame[W*H];
 static char transmitted[DESKTOP_EDIT_BYTES+40];
 static unsigned replies;
@@ -64,7 +65,7 @@ int main(int argc,char **argv) {
     on_frame(REPLY_QUESTION_FRAME,"close\t41");
     assert(!window_get(WIN_REPLY_QUESTION)->open && !strcmp(draft,"未送出的原草稿"));
 
-    on_frame(REPLY_QUESTION_FRAME,"show\t42\t輸入摘要格式");
+    on_frame(REPLY_QUESTION_FRAME,"show\t" LONG_QUESTION_ID "\t輸入摘要格式");
     render(NULL);
     const struct Window *p = window_get(WIN_REPLY_QUESTION);
     int x = p->x+p->w/2, y = LINUX_STATUS_HEIGHT+p->y+p->h-72;
@@ -77,8 +78,8 @@ int main(int argc,char **argv) {
     on_key(KEY_LEFT_CTRL,false);
     assert(!strcmp(reply_question_editor(),"純文字"));
     key(KEY_ENTER);
-    assert(replies == 2 && !strcmp(transmitted,"42\ttext\t純文字"));
-    on_frame(REPLY_QUESTION_FRAME,"close\t42");
+    assert(replies == 2 && !strcmp(transmitted,LONG_QUESTION_ID "\ttext\t純文字"));
+    on_frame(REPLY_QUESTION_FRAME,"close\t" LONG_QUESTION_ID);
 
     on_frame(REPLY_QUESTION_FRAME,"show\t43\t選擇報告長度\t精簡\t完整");
     key(KEY_ESCAPE);

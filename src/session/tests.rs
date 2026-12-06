@@ -1722,6 +1722,79 @@ fn steering_an_active_reply_appends_to_the_question_and_reuses_tool_results() ->
 }
 
 #[test]
+fn stopping_a_foreground_question_offers_resume_and_reopens_the_prompt() -> Result<()> {
+    use crate::wire::{ANSWER_CONTROL, REPLY_QUESTION, write_frame};
+    use serde_json::json;
+
+    struct FormatModel(bool);
+    impl Model for FormatModel {
+        fn round(
+            &mut self,
+            input: &[Value],
+            _: &[Value],
+            _: &str,
+            _: &mut dyn FnMut(&str) -> Result<()>,
+        ) -> Result<Round> {
+            if !std::mem::replace(&mut self.0, true) {
+                return Ok(Round {
+                    text: String::new(),
+                    items: vec![json!({
+                        "type":"function_call", "namespace":"desktop", "name":"ask_user",
+                        "call_id":"format", "arguments":json!({"prompt":"選擇格式","options":"PDF\nMarkdown"}).to_string(),
+                    })],
+                });
+            }
+            let output = input.iter().find(|item| {
+                item["type"] == "function_call_output" && item["call_id"] == "format"
+            }).context("模型未收到原問題的回答")?;
+            let result: Value = serde_json::from_str(output["output"].as_str().unwrap())?;
+            assert_eq!(result["answer"], "PDF");
+            Ok(Round { text: "已選擇 PDF。".into(), items: vec![] })
+        }
+    }
+
+    let dir = tempfile::tempdir()?;
+    let (host, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut session = Session::new(
+        Store::open(dir.path())?,
+        Api::new()?,
+        Wire::new(host)?,
+        Box::new(Speech(Default::default())),
+    );
+    session.provider = Some(("測試".into(), Box::new(FormatModel(false))));
+    let worker = std::thread::spawn(move || session.serve());
+    write_frame(&mut peer, REPLY_QUESTION, "enable")?;
+    write_frame(&mut peer, b'Q', "整理報告")?;
+    let control = wait_frame(&mut peer, |frame| frame.0 == ANSWER_CONTROL)?.1;
+    let previous = wait_frame(&mut peer, |frame| frame.0 == REPLY_QUESTION)?.1;
+    assert!(previous.ends_with("\t選擇格式\tPDF\tMarkdown"));
+    write_frame(&mut peer, ANSWER_CONTROL, &control)?;
+    let resume = wait_frame(&mut peer, |frame| frame.0 == REPLY_RESUME && !frame.1.is_empty())?.1;
+    wait_frame(&mut peer, |frame| frame.0 == b'S' && frame.1 == "reply_stopped")?;
+    wait_frame(&mut peer, |frame| frame.0 == b'P' && frame.1 == "0")?;
+
+    write_frame(&mut peer, REPLY_RESUME, &resume)?;
+    let opened = wait_frame(&mut peer, |frame| frame.0 == REPLY_QUESTION)?.1;
+    assert_ne!(opened, previous);
+    let id = opened.strip_prefix("show\t").and_then(|value| {
+        value.strip_suffix("\t選擇格式\tPDF\tMarkdown")
+    }).context("原題目未重新開啟")?;
+    write_frame(&mut peer, REPLY_QUESTION, &format!("{id}\tchoice\t0"))?;
+    assert!(wait_frame(&mut peer, |frame| frame.0 == REPLY_RESUME)?.1.is_empty());
+    wait_frame(&mut peer, |frame| frame.0 == b'P' && frame.1 == "0")?;
+    drop(peer);
+    worker.join().unwrap()?;
+    let store = Store::open(dir.path())?;
+    let thread = store.desktop.active()?;
+    assert_eq!(thread.messages.iter().map(|item| item.content.as_str()).collect::<Vec<_>>(),
+        ["整理報告", "已選擇 PDF。"]);
+    assert!(thread.resumable_run().is_none());
+    assert_eq!(store.desktop.observations.len(), 1);
+    Ok(())
+}
+
+#[test]
 fn disconnected_foreground_reply_restores_the_question_and_links_tool_evidence() -> Result<()> {
     use crate::wire::write_frame;
     use serde_json::json;

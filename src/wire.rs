@@ -374,8 +374,8 @@ impl Wire {
         timeout: Duration,
     ) -> Result<ReplyDecision> {
         ensure!(self.reply_questions_available(), "reply_question_unavailable");
-        self.sequence += 1;
-        let id = self.sequence.to_string();
+        // 重新連線後也使用新的識別碼，避免舊對話框的答覆套到復原的問題。
+        let id = (uuid::Uuid::new_v4().as_u128() as u64).to_string();
         {
             let mut state = self.answers.lock().unwrap_or_else(|e| e.into_inner());
             let active = state.active.as_mut().context("reply_question_unavailable")?;
@@ -390,26 +390,27 @@ impl Wire {
             payload.push('\t');
             payload.push_str(option);
         }
-        let decision = self.send(REPLY_QUESTION, &payload)
+        let status = self.send(REPLY_QUESTION, &payload)
             .and_then(|()| self.wait_reply_question(Instant::now() + timeout));
-        if let Some(active) = &mut self.answers.lock().unwrap_or_else(|e| e.into_inner()).active {
-            active.question = None;
-        }
-        let closed = self.send(REPLY_QUESTION, &format!("close\t{id}"));
-        decision.and_then(|value| { closed?; Ok(value) })
+        let decision = self.answers.lock().unwrap_or_else(|e| e.into_inner())
+            .active.as_mut().and_then(|active| active.question.take())
+            .and_then(|question| question.decision);
+        // 已收到的使用者決定仍須交還 Harness 存檔，即使這時關閉訊息已無法送達。
+        let _ = self.send(REPLY_QUESTION, &format!("close\t{id}"));
+        decision.map_or_else(|| status.map(|()| ReplyDecision::Expired), Ok)
     }
 
-    fn wait_reply_question(&mut self, deadline: Instant) -> Result<ReplyDecision> {
+    fn wait_reply_question(&mut self, deadline: Instant) -> Result<()> {
         loop {
             {
-                let mut state = self.answers.lock().unwrap_or_else(|e| e.into_inner());
-                let active = state.active.as_mut().context("reply_question_unavailable")?;
+                let state = self.answers.lock().unwrap_or_else(|e| e.into_inner());
+                let active = state.active.as_ref().context("reply_question_unavailable")?;
                 if active.stop.load(Ordering::Acquire) {
                     return Err(crate::fault("reply_stopped"));
                 }
-                let question = active.question.as_mut().context("reply_question_unavailable")?;
-                if let Some(decision) = question.decision.take() {
-                    return Ok(decision);
+                let question = active.question.as_ref().context("reply_question_unavailable")?;
+                if question.decision.is_some() {
+                    return Ok(());
                 }
             }
             match self.receive(Some(deadline)) {
@@ -418,7 +419,7 @@ impl Wire {
                     ensure!(self.pending.len() < QUEUE_CAPACITY, "reply_question_queue_full");
                     self.pending.push_back(input);
                 }
-                Err(error) if error.kind() == io::ErrorKind::TimedOut => return Ok(ReplyDecision::Expired),
+                Err(error) if error.kind() == io::ErrorKind::TimedOut => return Ok(()),
                 Err(error) => return Err(error.into()),
             }
         }
@@ -696,6 +697,33 @@ mod tests {
         assert_eq!(wire.ask_reply_question("未回答", &[], Duration::from_millis(30))?, ReplyDecision::Expired);
         let error = wire.ask_reply_question("等待時停止", &[], Duration::from_secs(2)).unwrap_err();
         assert_eq!(crate::status_code(&error), "reply_stopped");
+        peer.join().unwrap()?;
+        Ok(())
+    }
+
+    #[test]
+    fn reply_question_keeps_an_accepted_answer_when_the_guest_disconnects() -> Result<()> {
+        let (host, mut guest) = UnixStream::pair()?;
+        let mut wire = Wire::new(host)?;
+        guest.set_read_timeout(Some(Duration::from_secs(3)))?;
+        write_frame(&mut guest, REPLY_QUESTION, "enable")?;
+        write_frame(&mut guest, b'G', "zh-TW")?;
+        wire.next_frame(Some(Instant::now() + Duration::from_secs(2)))?;
+        wire.begin_answer(false)?;
+        let peer = thread::spawn(move || -> Result<()> {
+            assert_eq!(read_frame(&mut guest)?.0, ANSWER_CONTROL);
+            let Frame(kind, prompt) = read_frame(&mut guest)?;
+            assert_eq!(kind, REPLY_QUESTION);
+            let id = prompt.split('\t').nth(1).context("缺少問題識別碼")?;
+            guest.shutdown(Shutdown::Read)?;
+            write_frame(&mut guest, REPLY_QUESTION, &format!("{id}\ttext\t保留這個答覆"))?;
+            guest.shutdown(Shutdown::Write)?;
+            Ok(())
+        });
+        assert_eq!(
+            wire.ask_reply_question("選擇格式", &[], Duration::from_secs(2))?,
+            ReplyDecision::Text("保留這個答覆".into()),
+        );
         peer.join().unwrap()?;
         Ok(())
     }

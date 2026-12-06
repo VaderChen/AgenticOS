@@ -1532,12 +1532,17 @@ impl Session {
         } else {
             Ok(())
         };
+        let waiting = if answer.is_err() {
+            self.store.pending_reply_question(&pending.run).map(|question| question.is_some())
+        } else {
+            Ok(false)
+        };
         let failed = answer.is_err() && !self.api.stop.load(Ordering::Acquire);
-        let preserve = failed
-            && recovered_tools.is_ok()
-            && (resumed || self.wire.reply_instructions_enabled() || self.store.desktop.observations.iter().rev()
-                .take_while(|record| record.run == pending.run)
-                .any(|record| !record.not_dispatched));
+        let preserve = recovered_tools.is_ok() && (waiting.as_ref().is_ok_and(|&found| found) ||
+            (failed && (resumed || self.wire.reply_instructions_enabled() ||
+                self.store.desktop.observations.iter().rev()
+                    .take_while(|record| record.run == pending.run)
+                    .any(|record| !record.not_dispatched))));
         let saved = match answer {
             Ok(out) => self.store.finish_reply(pending, out).map(|()| None),
             // 保存這次嘗試，初次提問才需要補入訊息。
@@ -1546,10 +1551,11 @@ impl Session {
         };
         self.wire.send(b'E', "")?;
         self.open_thread()?;
-        if failed && !preserve && recovered_tools.is_ok() {
+        if failed && !preserve && recovered_tools.is_ok() && waiting.is_ok() {
             self.store.discard_reply()?;
         }
         recovered_tools?;
+        waiting?;
         let failure = saved?;
         if failure.is_none() && self.store.desktop.plans.len() > plans_before {
             self.plan_selected = self.store.desktop.plans.last().unwrap().id.clone();

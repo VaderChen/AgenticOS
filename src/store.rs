@@ -74,6 +74,8 @@ pub struct Thread {
     question_attempts: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     question_traces: Vec<QuestionTrace>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reply_question: Option<AwaitingReplyQuestion>,
 }
 impl Thread {
     pub(crate) fn resumable_run(&self) -> Option<&str> {
@@ -119,6 +121,12 @@ fn latest_question_runs<'a>(attempts: &'a [String], last: &'a Option<String>) ->
         attempts
     }
 }
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct AwaitingReplyQuestion {
+    pub(crate) call_id: String,
+    pub(crate) prompt: String,
+    pub(crate) options: String,
+}
 #[derive(Serialize, Deserialize)]
 pub(crate) struct PendingReply {
     thread: String,
@@ -128,6 +136,8 @@ pub(crate) struct PendingReply {
     resumes: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     instruction: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reply_question: Option<AwaitingReplyQuestion>,
 }
 impl PendingReply {
     pub(crate) fn is_resume(&self) -> bool {
@@ -596,7 +606,7 @@ impl Store {
             self.desktop.threads.iter().any(|t| t.id == thread),
             "找不到對話"
         );
-        self.journal_reply(thread, question, None)
+        self.journal_reply(thread, question, None, None)
     }
 
     pub(crate) fn begin_reply_resume(
@@ -610,8 +620,9 @@ impl Store {
             return Ok(None);
         }
         let question = thread.messages.last().context("找不到原提問")?.clone();
-        self.journal_reply(thread.id.clone(), question, Some(run.to_owned()))
-            .map(Some)
+        self.journal_reply(
+            thread.id.clone(), question, Some(run.to_owned()), thread.reply_question.clone(),
+        ).map(Some)
     }
 
     fn journal_reply(
@@ -619,6 +630,7 @@ impl Store {
         thread: String,
         question: Message,
         resumes: Option<String>,
+        reply_question: Option<AwaitingReplyQuestion>,
     ) -> Result<PendingReply> {
         let pending = PendingReply {
             thread,
@@ -626,6 +638,7 @@ impl Store {
             question,
             resumes,
             instruction: None,
+            reply_question,
         };
         // 提問小檔可獨立同步。工具變更桌面時也不會把尚未完成的提問提前寫入模型歷史。
         replace_snapshot(&self.dir, PENDING_REPLY, &pending)?.sync_all()?;
@@ -634,10 +647,30 @@ impl Store {
     pub(crate) fn steer_reply(&mut self, mut pending: PendingReply, instruction: String) -> Result<(String,String)> {
         ensure!(crate::wire::valid_reply_instruction(&instruction), "補充指示格式無效");
         pending.instruction = Some(instruction);
+        pending.reply_question = None;
         replace_snapshot(&self.dir, PENDING_REPLY, &pending)?.sync_all()?;
         // 與斷線復原共用同一個提交，將舊嘗試的工具紀錄連到補充指示。
         self.recover_reply()?;
         Ok((pending.thread,pending.run))
+    }
+    fn active_reply_journal(&self, run: &str) -> Result<Option<PendingReply>> {
+        let saved: Option<PendingReply> = load(&self.dir.join(PENDING_REPLY))?;
+        Ok(saved.filter(|pending| pending.run == run && pending.thread == self.desktop.current))
+    }
+    pub(crate) fn pending_reply_question(&self, run: &str) -> Result<Option<AwaitingReplyQuestion>> {
+        Ok(self.active_reply_journal(run)?.and_then(|pending| pending.reply_question))
+    }
+    pub(crate) fn journal_reply_question(
+        &self, run: &str, waiting: Option<AwaitingReplyQuestion>,
+    ) -> Result<bool> {
+        let Some(mut pending) = self.active_reply_journal(run)? else {
+            return Ok(false);
+        };
+        if pending.reply_question != waiting {
+            pending.reply_question = waiting;
+            replace_snapshot(&self.dir, PENDING_REPLY, &pending)?.sync_all()?;
+        }
+        Ok(true)
     }
     pub(crate) fn finish_reply(&mut self, pending: PendingReply, answer: String) -> Result<()> {
         self.save_reply(pending, Some(answer))?;
@@ -709,6 +742,13 @@ impl Store {
         self.discard_reply()
     }
     fn save_reply(&mut self, pending: PendingReply, answer: Option<String>) -> Result<()> {
+        let waiting = pending.reply_question.as_ref().filter(|question| {
+            answer.is_none() && !self.desktop.observations.iter().rev().any(|entry| {
+                entry.thread == pending.thread && entry.run == pending.run &&
+                    entry.call == question.call_id && entry.namespace() == Some("desktop") &&
+                    entry.name == "ask_user"
+            })
+        }).cloned();
         let index = self
             .desktop
             .threads
@@ -738,6 +778,7 @@ impl Store {
         attempts.push(pending.run.clone());
         let previous_attempts = std::mem::replace(&mut thread.question_attempts, attempts);
         let previous_unanswered = std::mem::replace(&mut thread.unanswered_runs, next_unanswered);
+        let previous_question = std::mem::replace(&mut thread.reply_question, waiting);
         if !resumed {
             thread.messages.push(pending.question);
         }
@@ -773,6 +814,7 @@ impl Store {
                 thread.last_saved_run = previous_run;
                 thread.unanswered_runs = previous_unanswered;
                 thread.question_attempts = previous_attempts;
+                thread.reply_question = previous_question;
                 thread.question_traces.pop();
                 thread.question_traces.extend(previous_trace);
                 if new_title {
@@ -999,6 +1041,36 @@ mod tests {
         for index in 1..=3 {
             assert_eq!(store.desktop.active()?.question_runs(index),Some(runs.as_slice()));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn reply_question_recovery_uses_the_saved_result_if_cleanup_was_interrupted() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let thread = store.desktop.current.clone();
+        let pending = store.begin_reply(
+            thread.clone(),
+            Message { role: "user".into(), content: "整理報告".into() },
+        )?;
+        let question = AwaitingReplyQuestion {
+            call_id: "format".into(), prompt: "選擇格式".into(), options: "PDF\nMarkdown".into(),
+        };
+        assert!(store.journal_reply_question(&pending.run, Some(question))?);
+        let mut result = observation(&thread, "format");
+        result.run.clone_from(&pending.run);
+        result.name = "ask_user".into();
+        result.arguments = "desktop {\"prompt\":\"選擇格式\",\"options\":\"PDF\\nMarkdown\"}".into();
+        result.result = r#"{"answered":true,"answer":"PDF"}"#.into();
+        store.append_observations([result])?;
+        drop(store);
+
+        let mut store = Store::open(dir.path())?;
+        assert_eq!(store.desktop.active()?.resumable_run(), Some(pending.run.as_str()));
+        let resumed = store.begin_reply_resume(&thread, &pending.run)?.unwrap();
+        assert!(store.pending_reply_question(&resumed.run)?.is_none());
+        assert_eq!(store.desktop.observations.len(), 1);
+        assert!(store.desktop.observations[0].result.contains("PDF"));
         Ok(())
     }
 

@@ -2,7 +2,7 @@ use crate::{
     apps, fault,
     responses::{ContextExceeded, IncompleteToolBatch, Model, OutputTruncated},
     status_code,
-    store::{Desktop, GuestOutcome, Message, Observation, Store},
+    store::{AwaitingReplyQuestion, Desktop, GuestOutcome, Message, Observation, Store},
     tool_outcome,
     wire::{KernelRejected, ReplyDecision, Wire},
 };
@@ -1046,15 +1046,86 @@ impl<'a> Agent<'a> {
         Ok((items_for_history, calls))
     }
 
-    fn ask_user(&mut self, args: &BTreeMap<String, String>) -> Result<Value> {
-        let (prompt, options) = reply_question(&args["prompt"], &args["options"])?;
-        let decision = self.wire.ask_reply_question(&prompt, &options, Duration::from_secs(120))?;
-        Ok(match decision {
-            ReplyDecision::Choice(index) => json!({"question":prompt,"answered":true,"source":"choice","answer":options[index]}),
-            ReplyDecision::Text(text) => json!({"question":prompt,"answered":true,"source":"text","answer":text}),
-            ReplyDecision::Skipped => json!({"question":prompt,"answered":false,"reason":"skipped"}),
-            ReplyDecision::Expired => json!({"question":prompt,"answered":false,"reason":"expired"}),
-        })
+    fn execute_reply_question(&mut self, call: &Call, signature: String) -> Result<Value> {
+        self.flush_observations()?;
+        let started = Instant::now();
+        let args = &call.arguments;
+        let mut tracked = false;
+        let result = match reply_question(&args["prompt"], &args["options"]) {
+            Err(error) => Err(error),
+            Ok(_) if self.temporary.is_some() || !self.wire.reply_questions_available() => {
+                Err(fault("reply_question_unavailable"))
+            }
+            Ok((prompt, options)) => {
+                tracked = self.store.journal_reply_question(&self.run, Some(AwaitingReplyQuestion {
+                    call_id: call.call_id.clone(),
+                    prompt: args["prompt"].clone(),
+                    options: args["options"].clone(),
+                }))?;
+                match self.wire.ask_reply_question(&prompt, &options, Duration::from_secs(120)) {
+                    Ok(decision) => Ok(match decision {
+                        ReplyDecision::Choice(index) => json!({"question":prompt,"answered":true,"source":"choice","answer":options[index]}),
+                        ReplyDecision::Text(text) => json!({"question":prompt,"answered":true,"source":"text","answer":text}),
+                        ReplyDecision::Skipped => json!({"question":prompt,"answered":false,"reason":"skipped"}),
+                        ReplyDecision::Expired => json!({"question":prompt,"answered":false,"reason":"expired"}),
+                    }),
+                    Err(error) if tracked => return Err(error),
+                    Err(error) => Err(error),
+                }
+            }
+        };
+        let duration = completed_duration(&result, started);
+        let mut row = call.observation(&self.thread, &self.run, signature, result);
+        row.duration_ms = duration;
+        let output = call.output(&row.result);
+        // 先保存答覆。若在移除問題前中斷，復原時仍可用同一筆工具結果辨識已作答。
+        if self.temporary.is_some() {
+            self.private_calls.push(row);
+        } else {
+            self.store.append_observations([row])?;
+        }
+        if tracked {
+            self.store.journal_reply_question(&self.run, None)?;
+        }
+        Ok(self.reveal_result_pager(output))
+    }
+
+    fn restore_reply_question(&mut self, history: &mut Vec<Value>) -> Result<()> {
+        let waiting = self.store.pending_reply_question(&self.run)?;
+        let answered = self.resumed_observations().rev().find_map(|record| {
+            if record.name != "ask_user"
+                || record.namespace() != Some("desktop")
+                || waiting.as_ref().is_some_and(|question| question.call_id == record.call)
+            {
+                return None;
+            }
+            let result: Value = serde_json::from_str(&record.result).ok()?;
+            result["answered"].is_boolean().then(|| record.clone())
+        });
+        if let Some(saved) = answered {
+            let arguments = saved.arguments.strip_prefix("desktop ").context("問題參數格式無效")?;
+            history.extend([json!({
+                "type":"function_call", "namespace":"desktop", "name":"ask_user",
+                "call_id":saved.call, "arguments":arguments,
+            }), json!({"type":"function_call_output","call_id":saved.call,"output":saved.result})]);
+            self.private_calls.push(saved);
+        }
+        if let Some(saved) = waiting {
+            ensure!(self.wire.reply_questions_available(), "reply_question_unavailable");
+            let call = Call {
+                namespace: "desktop".into(), name: "ask_user".into(), call_id: saved.call_id,
+                arguments: BTreeMap::from([("prompt".into(), saved.prompt), ("options".into(), saved.options)]),
+            };
+            let signature = call.signature()?;
+            let output = self.with_tool_feedback(std::iter::once(&call), |agent| {
+                agent.execute_reply_question(&call, signature)
+            })?;
+            history.extend([json!({
+                "type":"function_call", "namespace":"desktop", "name":"ask_user",
+                "call_id":call.call_id, "arguments":serde_json::to_string(&call.arguments)?,
+            }), output]);
+        }
+        Ok(())
     }
 
     fn saved_observation(&self, result_ref: &str) -> Option<&Observation> {
@@ -1907,6 +1978,9 @@ impl<'a> Agent<'a> {
                 .tool(&call.namespace, &call.name)
                 .filter(|tool| self.available.includes(tool));
             let tool = definition.filter(|tool| tool.accepts(args)).map(Tool::id);
+            if tool == Some(("desktop", "ask_user")) {
+                return self.execute_reply_question(call, signature);
+            }
             // 客體工具依核心公告載入。只有確認過的唯讀操作可延後保存結果。
             let guest_effect = matches!(tool, Some(("system", name)) if !matches!(
                 name,
@@ -1982,7 +2056,6 @@ impl<'a> Agent<'a> {
                         )
                     })
                 }
-                Some(("desktop", "ask_user")) => Some(self.ask_user(args)),
                 Some(("desktop", "local_time")) => Some(Ok(json!(
                     Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
                 ))),
@@ -2043,9 +2116,6 @@ impl<'a> Agent<'a> {
                     self.private_calls.push(observation);
                 } else {
                     self.pending_observations.push(observation);
-                    if tool == Some(("desktop", "ask_user")) {
-                        self.flush_observations()?;
-                    }
                 }
                 output
             } else if self.temporary.is_some() {
@@ -2077,7 +2147,7 @@ impl<'a> Agent<'a> {
         let budget = model
             .dialogue_byte_budget()
             .unwrap_or(DIALOGUE_WINDOW_BYTES);
-        let (history, shortened) = if let Some(messages) = self.temporary_history {
+        let (mut history, shortened) = if let Some(messages) = self.temporary_history {
             let messages = messages.lock().unwrap_or_else(|e| e.into_inner());
             dialogue_window(&messages, question, budget)?
         } else if self.temporary.is_some() {
@@ -2093,6 +2163,9 @@ impl<'a> Agent<'a> {
             };
             dialogue_window(earlier, question, budget)?
         };
+        if self.resume_saved && self.temporary.is_none() {
+            self.restore_reply_question(&mut history)?;
+        }
         self.answer_in_window(model, history, shortened)
     }
 
@@ -2496,6 +2569,129 @@ mod tests {
         let saved = Store::open(directory.path())?;
         assert_eq!(saved.desktop.observations.len(), 1);
         assert!(saved.desktop.observations[0].result.contains("純文字就好"));
+        Ok(())
+    }
+
+    #[test]
+    fn foreground_question_survives_interruptions_before_and_after_the_answer() -> Result<()> {
+        use crate::wire::{ANSWER_CONTROL, REPLY_QUESTION, read_frame, write_frame};
+
+        fn connect_question() -> Result<(Wire, UnixStream, Arc<AtomicBool>)> {
+            let (host, mut guest) = UnixStream::pair()?;
+            guest.set_read_timeout(Some(Duration::from_secs(4)))?;
+            let mut wire = Wire::new(host)?;
+            write_frame(&mut guest, REPLY_QUESTION, "enable")?;
+            write_frame(&mut guest, b'G', "zh-TW")?;
+            assert_eq!(wire.next_frame(Some(Instant::now() + Duration::from_secs(4)))?.0, b'G');
+            let stop = wire.begin_answer(false)?;
+            Ok((wire, guest, stop))
+        }
+        fn visible_question(guest: &mut UnixStream) -> Result<String> {
+            loop {
+                let frame = read_frame(guest)?;
+                if frame.0 == REPLY_QUESTION {
+                    let id = frame.1.strip_prefix("show\t")
+                        .and_then(|text| text.strip_suffix("\t你要哪種格式？\tPDF\tMarkdown"))
+                        .context("復原的問題或選項不同")?;
+                    return Ok(id.to_owned());
+                }
+            }
+        }
+        fn check_history(history: &[Value]) -> Result<()> {
+            assert_eq!(history.iter().filter(|item| item["role"] == "user").count(), 1);
+            let matched: Vec<_> = history.iter().filter(|item| item["call_id"] == "format").collect();
+            assert_eq!(matched.len(), 2);
+            assert_eq!(matched[0]["type"], "function_call");
+            assert_eq!(matched[0]["namespace"], "desktop");
+            assert_eq!(matched[0]["name"], "ask_user");
+            assert_eq!(matched[1]["type"], "function_call_output");
+            let result: Value = serde_json::from_str(matched[1]["output"].as_str().unwrap())?;
+            assert_eq!(result["answer"], "Markdown");
+            assert_eq!(result["source"], "choice");
+            Ok(())
+        }
+
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let thread = store.desktop.current.clone();
+        let pending = store.begin_reply(
+            thread.clone(), Message { role: "user".into(), content: "整理測試報告".into() },
+        )?;
+        let (mut wire, mut guest, stop) = connect_question()?;
+        let peer = std::thread::spawn(move || visible_question(&mut guest));
+        let mut model = ContextFixture(|_: &[Value], _: &[Value]| {
+            let arguments = json!({"prompt":"你要哪種格式？","options":"PDF\nMarkdown"});
+            Ok(Round { text: String::new(), items: vec![json!({
+                "type":"function_call", "namespace":"desktop", "name":"ask_user",
+                "call_id":"format", "arguments":arguments.to_string(),
+            })] })
+        });
+        let first = Agent::new(&mut store, &mut wire, &Value::Null, &[])
+            .with_run(&pending.run).with_stop(&stop).answer_message(&mut model, &pending.question);
+        assert!(first.is_err());
+        let old_id = peer.join().unwrap()?;
+        drop(wire);
+        drop(store);
+
+        let mut store = Store::open(dir.path())?;
+        assert_eq!(store.desktop.active()?.resumable_run(), Some(pending.run.as_str()));
+        assert!(store.desktop.observations.is_empty());
+        let retry = store.begin_reply_resume(&thread, &pending.run)?.unwrap();
+        assert!(store.pending_reply_question(&retry.run)?.is_some());
+        let (mut wire, mut guest, stop) = connect_question()?;
+        let peer = std::thread::spawn(move || -> Result<()> {
+            let new_id = visible_question(&mut guest)?;
+            assert_ne!(old_id, new_id);
+            write_frame(&mut guest, REPLY_QUESTION, &format!("{old_id}\tchoice\t0"))?;
+            write_frame(&mut guest, REPLY_QUESTION, &format!("{new_id}\tchoice\t1"))?;
+            assert_eq!(read_frame(&mut guest)?.1, format!("close\t{new_id}"));
+            loop {
+                let frame = read_frame(&mut guest)?;
+                if frame.0 == ANSWER_CONTROL && frame.1.is_empty() {
+                    return Ok(());
+                }
+            }
+        });
+        let mut reached_model = false;
+        let mut model = ContextFixture(|history: &[Value], _: &[Value]| {
+            reached_model = true;
+            check_history(history)?;
+            Err(fault("interrupted"))
+        });
+        let second = Agent::new(&mut store, &mut wire, &Value::Null, &[])
+            .with_run(&retry.run).with_stop(&stop).resume_saved_question()
+            .answer_message(&mut model, &retry.question);
+        assert!(second.is_err() && reached_model);
+        assert!(!wire.finish_answer()?.stopped);
+        peer.join().unwrap()?;
+        assert!(store.pending_reply_question(&retry.run)?.is_none());
+        drop(wire);
+        drop(store);
+
+        let mut store = Store::open(dir.path())?;
+        let retry = store.begin_reply_resume(&thread, &retry.run)?.unwrap();
+        let (mut wire, mut guest, stop) = connect_question()?;
+        let mut model = ContextFixture(|history: &[Value], _: &[Value]| {
+            check_history(history)?;
+            Ok(Round { text: "已選擇 Markdown。".into(), items: Vec::new() })
+        });
+        let answer = Agent::new(&mut store, &mut wire, &Value::Null, &[])
+            .with_run(&retry.run).with_stop(&stop).resume_saved_question()
+            .answer_message(&mut model, &retry.question)?;
+        assert!(!wire.finish_answer()?.stopped);
+        loop {
+            let frame = read_frame(&mut guest)?;
+            assert_ne!(frame.0, REPLY_QUESTION);
+            if frame.0 == ANSWER_CONTROL && frame.1.is_empty() {
+                break;
+            }
+        }
+        store.finish_reply(retry, answer)?;
+        drop(store);
+        let store = Store::open(dir.path())?;
+        assert_eq!(store.desktop.active()?.messages.len(), 2);
+        assert_eq!(store.desktop.active()?.messages[1].content, "已選擇 Markdown。");
+        assert_eq!(store.desktop.observations.len(), 1);
         Ok(())
     }
 
