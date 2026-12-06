@@ -1,7 +1,12 @@
 #pragma once
 #include <stdbool.h>
 void browser_open(void),browser_close(void),browser_poll(void),browser_draw(int w,int h);
-bool browser_tap(int x,int y,int w,int h),browser_key(unsigned key,bool down);
+bool browser_press(int x,int y,int w,int h),browser_key(unsigned key,bool down);
+void browser_pointer_hover(int x,int y,int w,int h);
+bool browser_pointer_drag(int x,int y,int w,int h,bool down);
+bool browser_pointer_context(int x,int y,int w,int h);
+void browser_pointer_scroll(int x,int y,int w,int h,int lines);
+void browser_pointer_cancel(void);
 void browser_clipboard_shortcut(bool paste,bool ctrl);
 void browser_enter(void);
 void browser_screen_changed(bool awake);

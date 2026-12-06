@@ -1103,7 +1103,7 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
     if (control_contains(usage_refresh_button(w),x,y)) usage_request(desktop_conversation_draft());
     return;
   }
-  if(id==WIN_BROWSER){if(browser_tap(x,y,w,h))keyboard_toggle();return;}
+  if(id==WIN_BROWSER){if(browser_press(x,y,w,h))keyboard_toggle();return;}
   if(id==WIN_VAULT){vault_view_tap(x,y,w,h);return;}
   if(id==WIN_TERMINAL){
     if (terminal_tab_tap(x,y,w)) { keyboard_hide(); return; }
@@ -1352,7 +1352,15 @@ static bool context_field(enum WinId id, int x, int y, int w, int h) {
   }
 }
 static bool context_hit;
+static bool browser_input_uncovered(int x,int y) {
+  return !linux_control_hints_blocked(x,y,windows_width(),windows_height()) &&
+         windows_minimized_at(x,y,NULL) == WIN_NONE;
+}
 static bool focus_context(enum WinId id, int x, int y, int w, int h) {
+  if (id == WIN_BROWSER) {
+    const struct Window *p = window_get(id);
+    return browser_input_uncovered(p->x+2+x,p->y+36+y) && browser_pointer_context(x,y,w,h);
+  }
   context.folder = id == WIN_FILES && files_folder_context(x,y-FILES_TAB_STRIP,w,h-FILES_TAB_STRIP,
                                                            &context.folder_edge);
   context.files = id == WIN_FILES && !context.folder && files_context(x,y-FILES_TAB_STRIP,w,h-FILES_TAB_STRIP);
@@ -1460,6 +1468,7 @@ bool linux_context_menu(int x, int y, int w, int h) {
   context.trash = false;
   enum WindowContext hit = windows_context(x,y,focus_context);
   context.title = hit == WINDOW_CONTEXT_TITLE;
+  if (hit == WINDOW_CONTEXT_CONTENT && window_focus() == WIN_BROWSER) return true;
   if (hit == WINDOW_CONTEXT_CONTENT && !context_hit) return false;
   if (hit == WINDOW_CONTEXT_NONE && (window_focus() != WIN_NONE || !desktop_edit_hit(x,y))) {
     return false;
@@ -1786,6 +1795,19 @@ bool linux_control_hints_blocked(int x,int y,int w,int h) {
          (keyboard_shown && y >= h-KEYBOARD_HEIGHT-KEYBOARD_BAR_HEIGHT) ||
          (!desktop_simple() && shell_dock_contains(x,y,w,h));
 }
+static bool browser_drag_allowed(void) {
+  return window_focus() == WIN_BROWSER && !windows_switcher_active() && !windows_adjusting() &&
+         !windows_splitting() && !shell_menu_active() && !context_active() && !power_waiting() &&
+         !screen_guard_active() && !screenshot_selecting() && !color_meter_selecting();
+}
+bool linux_browser_drag(int x,int y,bool down) {
+  if (!browser_drag_allowed()) {
+    browser_pointer_cancel();
+    return false;
+  }
+  const struct Window *p = window_get(WIN_BROWSER);
+  return browser_pointer_drag(x-p->x-2,y-p->y-36,p->w-4,p->h-40,down);
+}
 bool linux_window_motion(int x, int y, bool down, int w, int h) {
   (void)w;
   if (windows_splitting()) return windows_move(x,y,down);
@@ -1909,8 +1931,13 @@ void linux_window_scroll_hover(int x, int y) {
     return;
   }
   if (!desktop_simple()) shell_dock_hover(x,y);
+  enum WinId hovered = window_at(x,y);
+  if (hovered == WIN_BROWSER && !file_picker_belongs_to(hovered) && browser_input_uncovered(x,y)) {
+    const struct Window *p = window_get(hovered);
+    browser_pointer_hover(x-p->x-2,y-p->y-36,p->w-4,p->h-40);
+  }
   enum WinId id = window_focus();
-  if (id != WIN_NONE && window_at(x,y) != id) x = y = -1;
+  if (id != WIN_NONE && hovered != id) x = y = -1;
   if (id == WIN_WIFI && net_page == NET_LOOKUP) {
     const struct Window *p = window_get(id);
     network_lookup_hover(x-p->x-2,y-p->y-36,p->w-4,keyboard_content_height(id,p->h-40));
@@ -1965,7 +1992,10 @@ void linux_window_scroll(int x, int y, int lines) {
   enum WinId id = window_at(x,y);
   if (id == WIN_NONE) { desktop_home_scroll(x,y,lines); return; }
   if (file_picker_belongs_to(id)) return;
-  if (id == WIN_WIFI && net_page == NET_SAVED) {
+  if (id == WIN_BROWSER) {
+    const struct Window *p = window_get(id);
+    if (browser_input_uncovered(x,y)) browser_pointer_scroll(x-p->x-2,y-p->y-36,p->w-4,p->h-40,lines);
+  } else if (id == WIN_WIFI && net_page == NET_SAVED) {
     const struct Window *p = window_get(WIN_WIFI);
     if (inside(x,y,p->x,p->y,p->w,p->h)) wifi_saved_scroll(lines,p->h-40);
   } else if (id == WIN_WIFI && net_page == NET_LOOKUP) {
@@ -2108,6 +2138,7 @@ void linux_reset_input_modifiers(void) {
   desktop_reset_input_keys();
   screenshot_cancel();
   color_meter_cancel(false);
+  browser_pointer_cancel();
   files_drag_cancel();
   terminal_scroll_cancel();
   windows_cancel_move();
@@ -2887,6 +2918,7 @@ void linux_status_poll(void) {
   apply_pending_brightness();
   bluetooth_poll();
   provider_poll();
+  if (!browser_drag_allowed()) browser_pointer_cancel();
   vault_view_poll(); browser_poll(); monitor_poll(); hardware_poll(); files_poll();
   app_view_poll();
   static uint64_t next;

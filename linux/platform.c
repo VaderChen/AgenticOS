@@ -75,7 +75,7 @@ static size_t magnifier_capacity;
 static int fb, angle, volume;
 static unsigned panel_w, panel_h, *map_x, *map_y;
 struct DesktopInput {
-  int fd, slot, x, y, dx, dy;
+  int fd, slot, x, y, dx, dy, wheel;
   char path[64];
   dev_t device;
   ino_t inode;
@@ -365,8 +365,11 @@ static void poll_inputs(void) {
             inputs[i].dx += e.value;
           if (e.code == REL_Y)
             inputs[i].dy += e.value;
-          if (e.code == REL_WHEEL && e.value)
-            linux_pointer_wheel(e.value > 0 ? 3 : -3);
+          if (e.code == REL_WHEEL) {
+            int64_t wheel = (int64_t)inputs[i].wheel+e.value;
+            inputs[i].wheel = wheel > LINUX_WHEEL_STEPS_MAX ? LINUX_WHEEL_STEPS_MAX
+                : wheel < -LINUX_WHEEL_STEPS_MAX ? -LINUX_WHEEL_STEPS_MAX : (int)wheel;
+          }
           inputs[i].updated = true;
         } else if (e.type == EV_SYN && e.code == SYN_REPORT &&
                    inputs[i].updated) {
@@ -379,7 +382,9 @@ static void poll_inputs(void) {
             linux_pointer_context();
             inputs[i].context_pending = false;
           }
-          inputs[i].dx = inputs[i].dy = 0;
+          /* 同一份報告內的捲動使用更新後的絕對或相對指標位置。 */
+          if (inputs[i].wheel) linux_pointer_wheel(inputs[i].wheel*LINUX_WHEEL_LINES);
+          inputs[i].dx = inputs[i].dy = inputs[i].wheel = 0;
           inputs[i].updated = false;
         }
       }
@@ -947,7 +952,8 @@ bool linux_set_screen(bool awake) {
   if(awake){screen_idle_woke(now());force_present=true;desktop_release_pointer();desktop_invalidate();}
   for(unsigned i=0;i<input_count;i++){
     inputs[i].down=inputs[i].updated=inputs[i].valid_x=inputs[i].valid_y=false;
-    inputs[i].dx=inputs[i].dy=0;
+    inputs[i].dx=inputs[i].dy=inputs[i].wheel=0;
+    inputs[i].context_pending=false;
     if (awake && inputs[i].show_cursor) {
       struct input_absinfo x, y;
       if (!ioctl(inputs[i].fd, EVIOCGABS(ABS_X), &x) &&

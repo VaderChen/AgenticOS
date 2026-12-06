@@ -2866,6 +2866,13 @@ static void pointer_event(int x, int y, bool pressed) {
         held = pressed;
         return;
     }
+    if (held && !*deleting_id && !mode_menu &&
+        linux_browser_drag(pointer_x,pointer_y-LINUX_STATUS_HEIGHT,pressed)) {
+        mx = pointer_x;
+        my = clamp(pointer_y-LINUX_STATUS_HEIGHT,0,height-1);
+        held = pressed;
+        return;
+    }
     if (y < LINUX_STATUS_HEIGHT) {
         if (power_waiting()) { held = pressed; return; }
         if (screen_guard_active()) {
@@ -2886,6 +2893,7 @@ static void pointer_event(int x, int y, bool pressed) {
 }
 void desktop_release_pointer(void){
     held=false;
+    linux_browser_drag(pointer_x,pointer_y-LINUX_STATUS_HEIGHT,false);
     shell_menu_close();
     windows_cancel_move();
     files_drag_cancel();

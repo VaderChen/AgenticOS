@@ -45,6 +45,14 @@ static bool closing, reopen;
 static bool joined = true, writer_running, failed, changed, shift;
 static bool first_content;
 static bool refresh_visible, refresh_inflight, refresh_incremental;
+enum { BROWSER_TOOLBAR_HEIGHT = 38 };
+enum { RFB_LEFT_BUTTON = 1, RFB_RIGHT_BUTTON = 4, RFB_WHEEL_UP = 8, RFB_WHEEL_DOWN = 16 };
+struct BrowserPoint { unsigned x,y; };
+/* 保留最新的移動位置。按下、放開及捲輪仍在原佇列中依序傳送。 */
+static struct {
+  struct BrowserPoint at;
+  bool positioned, left, pending, queued;
+} pointer;
 /* 接收執行緒只傳送已授權的資料，桌面執行緒負責讀寫系統剪貼簿。 */
 static struct {
   bool enabled, announced;
@@ -211,9 +219,9 @@ static bool send_to_guest(const void *buf, size_t n) {
   }
   return true;
 }
-enum { RFB_MESSAGE_MAX = RFB_CLIPBOARD_WIRE_MAX };
+enum { RFB_MESSAGE_MAX = RFB_CLIPBOARD_WIRE_MAX, QUEUED_POINTER_MOTION = 0xff, RFB_POINTER_BYTES = 6 };
 /* 由同一個工作執行緒送出畫面請求和輸入。客體暫停讀取時，桌面也能立刻處理其他操作。 */
-static bool send_message(const void *buf, size_t n) {
+static bool queue_message(const void *buf,size_t n,bool required) {
   if (outgoing[0] < 0 || !n || n > RFB_MESSAGE_MAX)
     return false;
   ssize_t sent;
@@ -222,9 +230,23 @@ static bool send_message(const void *buf, size_t n) {
   } while (sent < 0 && errno == EINTR);
   if (sent == (ssize_t)n)
     return true;
-  /* 滿載時結束連線，避免只遺失按下或放開其中一筆。 */
-  shutdown(linkfd, SHUT_RDWR);
+  /* 必須依序傳送的封包若無法排入，結束連線以免客體留下按住的狀態。 */
+  if (required) shutdown(linkfd,SHUT_RDWR);
   return false;
+}
+static bool send_message(const void *buf,size_t n) { return queue_message(buf,n,true); }
+static void pointer_message(uint8_t *out,struct BrowserPoint at,unsigned buttons) {
+  const uint8_t event[RFB_POINTER_BYTES] = {5,buttons,at.x>>8,at.x,at.y>>8,at.y};
+  memcpy(out,event,sizeof event);
+}
+static void queue_pointer_motion(void) {
+  if (!pointer.pending || pointer.queued) return;
+  uint8_t message[1+RFB_POINTER_BYTES] = {QUEUED_POINTER_MOTION};
+  pointer_message(message+1,pointer.at,pointer.left ? RFB_LEFT_BUTTON : 0);
+  if (queue_message(message,sizeof message,false)) {
+    pointer.queued = true;
+    pointer.pending = false;
+  }
 }
 /* 呼叫端持有 lock。隱藏可讓已送出的請求收尾，還原時才續取。 */
 static bool request_frame(void) {
@@ -246,6 +268,14 @@ static void *transmit(void *unused) {
       continue;
     if (size <= 0)
       break;
+    if (size == 1+RFB_POINTER_BYTES && message[0] == QUEUED_POINTER_MOTION) {
+      if (!send_to_guest(message+1,RFB_POINTER_BYTES)) break;
+      pthread_mutex_lock(&lock);
+      pointer.queued = false;
+      queue_pointer_motion();
+      pthread_mutex_unlock(&lock);
+      continue;
+    }
     bool sent = send_to_guest(message,(size_t)size);
     if (message[0] == 6) explicit_bzero(message,(size_t)size);
     if (!sent)
@@ -359,6 +389,99 @@ static bool read_clipboard(void) {
   pthread_mutex_unlock(&lock);
   return true;
 }
+static bool pointer_position(int x,int y,int w,int h,bool clamp,struct BrowserPoint *at) {
+  h -= BROWSER_TOOLBAR_HEIGHT;
+  if (closing || failed || !width || !height || w <= 0 || h <= 0) return false;
+  if (x < 0 || x >= w || y < 0 || y >= h) {
+    if (!clamp) return false;
+    x = x < 0 ? 0 : x >= w ? w-1 : x;
+    y = y < 0 ? 0 : y >= h ? h-1 : y;
+  }
+  *at = (struct BrowserPoint){(unsigned)x*width/(unsigned)w,(unsigned)y*height/(unsigned)h};
+  return true;
+}
+static void mark_pointer_position(struct BrowserPoint at) {
+  pointer.at = at;
+  pointer.positioned = true;
+  pointer.pending = false;
+}
+static void move_pointer(struct BrowserPoint at) {
+  if (!pointer.positioned || at.x != pointer.at.x || at.y != pointer.at.y) {
+    mark_pointer_position(at);
+    pointer.pending = true;
+  }
+  queue_pointer_motion();
+}
+static void send_left_button(struct BrowserPoint at,bool down) {
+  uint8_t message[RFB_POINTER_BYTES];
+  mark_pointer_position(at);
+  pointer_message(message,at,down ? RFB_LEFT_BUTTON : 0);
+  pointer.left = send_message(message,sizeof message) && down;
+}
+static void release_pointer(void) {
+  if (pointer.left) send_left_button(pointer.at,false);
+  pointer.positioned = pointer.pending = false;
+}
+void browser_pointer_cancel(void) {
+  pthread_mutex_lock(&lock);
+  release_pointer();
+  pthread_mutex_unlock(&lock);
+}
+void browser_pointer_hover(int x,int y,int w,int h) {
+  pthread_mutex_lock(&lock);
+  struct BrowserPoint at;
+  if (!pointer.left && pointer_position(x,y,w,h,false,&at)) move_pointer(at);
+  pthread_mutex_unlock(&lock);
+}
+bool browser_pointer_drag(int x,int y,int w,int h,bool down) {
+  pthread_mutex_lock(&lock);
+  bool captured = pointer.left;
+  if (captured) {
+    struct BrowserPoint at;
+    if (!pointer_position(x,y,w,h,true,&at)) release_pointer();
+    else if (down) move_pointer(at);
+    else send_left_button(at,false);
+  }
+  pthread_mutex_unlock(&lock);
+  return captured;
+}
+bool browser_pointer_context(int x,int y,int w,int h) {
+  pthread_mutex_lock(&lock);
+  struct BrowserPoint at;
+  bool hit = !pointer.left && pointer_position(x,y,w,h,false,&at);
+  if (hit) {
+    uint8_t message[2*RFB_POINTER_BYTES];
+    mark_pointer_position(at);
+    pointer_message(message,at,RFB_RIGHT_BUTTON);
+    pointer_message(message+RFB_POINTER_BYTES,at,0);
+    send_message(message,sizeof message);
+  }
+  pthread_mutex_unlock(&lock);
+  return hit;
+}
+void browser_pointer_scroll(int x,int y,int w,int h,int lines) {
+  if (!lines) return;
+  pthread_mutex_lock(&lock);
+  struct BrowserPoint at;
+  if (pointer_position(x,y,w,h,false,&at)) {
+    /* 桌面工具以列為單位，RFB 每一格滾輪需要一組按下及放開事件。 */
+    int steps = lines/LINUX_WHEEL_LINES;
+    if (!steps) steps = lines > 0 ? 1 : -1;
+    if (steps > LINUX_WHEEL_STEPS_MAX) steps = LINUX_WHEEL_STEPS_MAX;
+    if (steps < -LINUX_WHEEL_STEPS_MAX) steps = -LINUX_WHEEL_STEPS_MAX;
+    unsigned wheel = steps > 0 ? RFB_WHEEL_DOWN : RFB_WHEEL_UP;
+    unsigned buttons = pointer.left ? RFB_LEFT_BUTTON : 0;
+    unsigned count = steps > 0 ? (unsigned)steps : (unsigned)-steps;
+    uint8_t message[LINUX_WHEEL_STEPS_MAX*2*RFB_POINTER_BYTES];
+    mark_pointer_position(at);
+    for (unsigned i=0; i<count; ++i) {
+      pointer_message(message+i*2*RFB_POINTER_BYTES,at,buttons|wheel);
+      pointer_message(message+(i*2+1)*RFB_POINTER_BYTES,at,buttons);
+    }
+    send_message(message,count*2*RFB_POINTER_BYTES);
+  }
+  pthread_mutex_unlock(&lock);
+}
 static bool span_differs(const uint32_t *a, const uint32_t *b, unsigned count) {
   if (a[0] != b[0] || a[count - 1] != b[count - 1])
     return true;
@@ -447,9 +570,9 @@ static bool session(void) {
     return false;
   unsigned char format[20] = {0, 0,   0, 0,   32, 24, 0, 1, 0, 255,
                               0, 255, 0, 255, 16, 8,  0, 0, 0, 0};
-  /* TigerVNC 可用 RRE 表示純色區域，複雜圖樣仍優先使用 Hextile。 */
-  unsigned char enc[] = {2, 0, 0, 5, 0, 0, 0, 1, 0, 0, 0, 5,
-                         0, 0, 0, 2, 0, 0, 0, 0, 0xc0, 0xa1, 0xe5, 0xce};
+  /* 由桌面合成指標，讓滑鼠移動與 Chrome 畫格分開更新。 */
+  unsigned char enc[] = {2, 0, 0, 6, 0, 0, 0, 1, 0, 0, 0, 5,
+                         0, 0, 0, 2, 0, 0, 0, 0, 0xc0, 0xa1, 0xe5, 0xce, 0xff, 0xff, 0xff, 0x11};
   if (!send_message(format, sizeof format) || !send_message(enc, sizeof enc))
     return false;
   uint32_t *display = calloc((size_t)w * h, sizeof *display);
@@ -488,9 +611,14 @@ static bool session(void) {
       if (!readall(b, 12))
         goto stop;
       unsigned x = be16(b), y = be16(b + 2), rw = be16(b + 4), rh = be16(b + 6);
+      uint32_t encoding = be32(b+8);
+      if (encoding == (uint32_t)-239) {
+        uint64_t bytes = (uint64_t)(rw*4+(rw+7)/8)*rh;
+        if (bytes > UINT32_MAX || !skip((unsigned)bytes)) goto stop;
+        continue;
+      }
       if (!rw || !rh || x + rw > w || y + rh > h)
         goto stop;
-      uint32_t encoding = be32(b + 8);
       if (encoding == 1) {
         if (!copy_rectangle(display, w, h, x, y, rw, rh))
           goto stop;
@@ -650,6 +778,7 @@ static void disconnect_display(void) {
   frame_damage.count = 0;
   first_content = false;
   refresh_visible = refresh_inflight = refresh_incremental = false;
+  memset(&pointer,0,sizeof pointer);
   cancel_clipboard_transfer();
   shared_clipboard.enabled = false;
   shift = false;
@@ -676,6 +805,7 @@ void browser_close(void) {
   close_time = hal.millis();
   pthread_mutex_lock(&lock);
   cancel_clipboard_transfer();
+  release_pointer();
   refresh_visible = false;
   bool ready = first_content && !failed;
   pthread_mutex_unlock(&lock);
@@ -803,7 +933,10 @@ static void send_urls(void) {
 void browser_screen_changed(bool awake) {
   bool visible = awake && window_content_visible(WIN_BROWSER);
   pthread_mutex_lock(&lock);
-  if (!awake) cancel_clipboard_transfer();
+  if (!awake) {
+    cancel_clipboard_transfer();
+    release_pointer();
+  }
   refresh_visible = visible && !closing;
   request_frame();
   pthread_mutex_unlock(&lock);
@@ -832,7 +965,11 @@ void browser_poll(void) {
   bool active = linux_screen_awake() && !screen_guard_active() && !closing;
   bool visible = active && window_content_visible(WIN_BROWSER);
   pthread_mutex_lock(&lock);
-  if (!active) cancel_clipboard_transfer();
+  if (!active) {
+    cancel_clipboard_transfer();
+    release_pointer();
+  }
+  if (visible && !failed) queue_pointer_motion();
   uint64_t now = monotonic_ms();
   if (shared_clipboard.offer && now >= shared_clipboard.offer_until)
     clear_clipboard_offer();
@@ -869,14 +1006,14 @@ enum BrowserAction {
 };
 static struct ControlRect browser_control(enum BrowserAction action,int w,int h) {
   const int offsets[] = {5,55,105,155,205,w-58};
-  return (struct ControlRect){offsets[action],h-36,40,34};
+  return (struct ControlRect){offsets[action],h-BROWSER_TOOLBAR_HEIGHT+2,40,34};
 }
 void browser_draw(int w, int h) {
   pthread_mutex_lock(&lock);
   if (pixels && first_content && !closing && !failed) {
-    linux_draw_browser_frame(w, h - 38, pixels, width, height);
+    linux_draw_browser_frame(w,h-BROWSER_TOOLBAR_HEIGHT,pixels,width,height);
   } else {
-    rect(0, 0, w, h - 38, BG);
+    rect(0,0,w,h-BROWSER_TOOLBAR_HEIGHT,BG);
     if (!closing && failed)
       label(20, 30, tr(T_browser_unavailable), DIM, 1, w - 15);
     else
@@ -885,7 +1022,7 @@ void browser_draw(int w, int h) {
                           opened, w);
   }
   pthread_mutex_unlock(&lock);
-  rect(0, h - 38, w, 38, 0xe9edf2);
+  rect(0,h-BROWSER_TOOLBAR_HEIGHT,w,BROWSER_TOOLBAR_HEIGHT,0xe9edf2);
   bool keyboard = keyboard_visible();
   const enum Icon icons[] = {IC_BACK,IC_RELOAD,IC_GLOBE,IC_COPY,IC_PASTE,IC_KEYBOARD};
   const unsigned titles[] = {T_back,T_hardware_refresh,T_hint_address,
@@ -947,11 +1084,10 @@ void browser_enter(void) {
   key_event(0xff0d, true);
   key_event(0xff0d, false);
 }
-bool browser_tap(int x, int y, int w, int h) {
+bool browser_press(int x,int y,int w,int h) {
   if (closing)
     return false;
   pthread_mutex_lock(&lock);
-  unsigned fw = width, fh = height;
   bool broken = failed;
   pthread_mutex_unlock(&lock);
   if (broken) {
@@ -959,7 +1095,7 @@ bool browser_tap(int x, int y, int w, int h) {
     browser_open();
     return false;
   }
-  if (y >= h - 38) {
+  if (y >= h-BROWSER_TOOLBAR_HEIGHT) {
     if (control_contains(browser_control(BROWSER_KEYBOARD,w,h),x,y)) return true;
     const unsigned mods[] = {0xffe9,0,0xffe3}, keys[] = {0xff51,0xffc2,'l'};
     for (enum BrowserAction action = BROWSER_BACK; action < BROWSER_ACTIONS; ++action) {
@@ -976,12 +1112,10 @@ bool browser_tap(int x, int y, int w, int h) {
     }
     return false;
   }
-  if (fw && fh && x >= 0 && y >= 0 && h > 38 && w > 0) {
-    unsigned px = (unsigned)x * fw / w, py = (unsigned)y * fh / (h - 38);
-    unsigned char tap[12] = {5, 1, px >> 8, px, py >> 8, py,
-                             5, 0, px >> 8, px, py >> 8, py};
-    send_message(tap, sizeof tap);
-  }
+  pthread_mutex_lock(&lock);
+  struct BrowserPoint at;
+  if (!pointer.left && pointer_position(x,y,w,h,false,&at)) send_left_button(at,true);
+  pthread_mutex_unlock(&lock);
   return false;
 }
 bool browser_key(unsigned key, bool down) {

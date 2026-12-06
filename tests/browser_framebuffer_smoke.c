@@ -322,19 +322,70 @@ static size_t saturate_connection(void) {
 static void check_input_under_backpressure(void) {
   size_t queued = saturate_connection();
   /* 先操作桌面，再讓客體接收資料。若輸入直接寫入 RFB 連線，這裡會停住。 */
-  assert(!browser_tap(20, 30, W * 2, H * 2 + 38));
+  int w = W*2, h = H*2+BROWSER_TOOLBAR_HEIGHT;
+  assert(!browser_press(20,30,w,h));
+  assert(browser_pointer_drag(40,50,w,h,true));
+  for (int i=0; i<6000; ++i) assert(browser_pointer_drag(42+i%320,70,w,h,true));
+  assert(browser_pointer_drag(w+90,-10,w,h,false));
+  assert(!browser_pointer_drag(25,35,w,h,true));
   assert(browser_key(30, true) && browser_key(30, false));
   const uint8_t empty_update[] = {0, 0, 0, 0};
   put(empty_update, sizeof empty_update);
   take(queued);
 
   const uint8_t expected_messages[] = {
-      5, 1, 0, 10, 0, 15, 5, 0, 0, 10, 0, 15,
+      5, 1, 0, 10, 0, 15, 5, 1, 0, 20, 0, 25, 5, 0, 0, W-1, 0, 0,
       4, 1, 0, 0, 0, 0, 0, 'a', 4, 0, 0, 0, 0, 0, 0, 'a',
       3, 1, 0, 0, 0, 0, 0, W, 0, H};
   uint8_t messages[sizeof expected_messages];
   assert(recv(peer, messages, sizeof messages, MSG_WAITALL) == sizeof messages);
   assert(memcmp(messages, expected_messages, sizeof messages) == 0);
+}
+static void expect_pointer(unsigned buttons,unsigned x,unsigned y) {
+  uint8_t message[RFB_POINTER_BYTES];
+  assert(recv(peer,message,sizeof message,MSG_WAITALL) == sizeof message);
+  assert(message[0] == 5 && message[1] == buttons && be16(message+2) == x && be16(message+4) == y);
+}
+static void check_mouse(void) {
+  int w = W*2, h = H*2+BROWSER_TOOLBAR_HEIGHT;
+  browser_pointer_hover(36,72,w,h);
+  expect_pointer(0,18,36);
+  browser_pointer_hover(37,73,w,h);
+  assert(browser_pointer_context(40,80,w,h));
+  expect_pointer(RFB_RIGHT_BUTTON,20,40);
+  expect_pointer(0,20,40);
+  browser_pointer_scroll(80,90,w,h,2*LINUX_WHEEL_LINES);
+  for (int i=0; i<2; ++i) {
+    expect_pointer(RFB_WHEEL_DOWN,40,45);
+    expect_pointer(0,40,45);
+  }
+  assert(!browser_press(80,90,w,h));
+  expect_pointer(RFB_LEFT_BUTTON,40,45);
+  browser_pointer_scroll(96,92,w,h,-LINUX_WHEEL_LINES);
+  expect_pointer(RFB_LEFT_BUTTON|RFB_WHEEL_UP,48,46);
+  expect_pointer(RFB_LEFT_BUTTON,48,46);
+  browser_screen_changed(false);
+  expect_pointer(0,48,46);
+  assert(!browser_pointer_drag(80,90,w,h,false));
+  browser_screen_changed(true);
+
+  struct pollfd events = {peer,POLLIN,0};
+  assert(!browser_pointer_context(40,h-10,w,h));
+  browser_pointer_scroll(42,h-10,w,h,LINUX_WHEEL_LINES);
+  browser_pointer_hover(42,h-10,w,h);
+  assert(poll(&events,1,30) == 0);
+  const uint8_t cursor[] = {
+      0,0,0,2,
+      0,0,0,0,0,0,0,0,0xff,0xff,0xff,0x11,
+      0,1,0,1,0,2,0,2,0xff,0xff,0xff,0x11,
+      0,0,255,0, 0,255,0,0, 255,0,0,0, 255,255,255,0, 0xc0,0x40,
+  };
+  put(cursor,sizeof cursor);
+  take(10);
+  struct pollfd display = {update_fd,POLLIN,0};
+  assert(poll(&display,1,0) == 0);
+  check_frame();
+  puts("Chrome 滑鼠移動、右鍵、滾輪、拖曳釋放與工具列邊界通過。");
 }
 
 static void clipboard_signal(unsigned action) {
@@ -379,7 +430,7 @@ static void check_clipboard(void) {
   expect_clipboard_text("請保留此文字");
 
   struct ControlRect copy = browser_control(BROWSER_COPY,384,270);
-  assert(!browser_tap(copy.x+copy.w/2,copy.y+copy.h/2,384,270));
+  assert(!browser_press(copy.x+copy.w/2,copy.y+copy.h/2,384,270));
   take(32); /* 由視窗工具列送出的 Ctrl+C。 */
   clipboard_signal(RFB_CLIPBOARD_NOTIFY);
   expect_clipboard_message(RFB_CLIPBOARD_REQUEST);
@@ -406,7 +457,7 @@ static void check_clipboard(void) {
 
   clipboard_copy(phrase);
   struct ControlRect paste = browser_control(BROWSER_PASTE,384,270);
-  assert(!browser_tap(paste.x+paste.w/2,paste.y+paste.h/2,384,270));
+  assert(!browser_press(paste.x+paste.w/2,paste.y+paste.h/2,384,270));
   expect_clipboard_message(RFB_CLIPBOARD_NOTIFY);
   take(32);
   clipboard_signal(RFB_CLIPBOARD_REQUEST);
@@ -435,6 +486,104 @@ static void check_close_under_backpressure(void) {
   disconnect_display();
   assert(joined && !writer_running && linkfd < 0);
   close(pair[1]);
+}
+
+static void chrome_address_paste(const char *text) {
+  clipboard_copy(text);
+  key_event(0xffe3,true);
+  key_event('l',true);
+  key_event('l',false);
+  key_event(0xffe3,false);
+  poll(NULL,0,150);
+  browser_clipboard_shortcut(true,false);
+  uint64_t deadline = monotonic_ms()+2700;
+  bool transferred = false;
+  do {
+    pthread_mutex_lock(&lock);
+    transferred = shared_clipboard.offer == NULL;
+    pthread_mutex_unlock(&lock);
+    if (!transferred) poll(NULL,0,20);
+  } while (!transferred && monotonic_ms() < deadline);
+  assert(transferred);
+  /* X11 取得選取資料後，Chrome 還要處理完成貼上。 */
+  poll(NULL,0,250);
+}
+
+static void copy_chrome_frame(uint32_t *snapshot,unsigned w,unsigned h) {
+  pthread_mutex_lock(&lock);
+  assert(pixels && width == w && height == h);
+  memcpy(snapshot,pixels,(size_t)w*h*sizeof *pixels);
+  pthread_mutex_unlock(&lock);
+}
+static void wait_chrome_change(const uint32_t *snapshot,unsigned w,unsigned h,unsigned minimum) {
+  uint64_t deadline = monotonic_ms()+3000;
+  unsigned changed;
+  do {
+    changed = 0;
+    pthread_mutex_lock(&lock);
+    assert(pixels && width == w && height == h);
+    for (size_t i=(size_t)h*w/3; i<(size_t)w*h && changed<minimum; ++i)
+      changed += (pixels[i]&0xffffff) != (snapshot[i]&0xffffff);
+    pthread_mutex_unlock(&lock);
+    if (changed < minimum) poll(NULL,0,20);
+  } while (changed < minimum && monotonic_ms() < deadline);
+  assert(changed >= minimum);
+}
+static void check_real_chrome_mouse(void) {
+  const char *sample = "AgenticOS-pointer-row";
+  char path[] = "/tmp/agenticos-pointer-XXXXXX.txt", url[128];
+  int fd = mkstemps(path,4);
+  assert(fd >= 0);
+  FILE *document = fdopen(fd,"w");
+  assert(document);
+  for (unsigned i=0; i<180; ++i)
+    assert(fprintf(document,"%s %u %.*s\n",sample,i,(int)(i%19),"abcdefghijklmnopqrs") > 0);
+  assert(!fclose(document));
+  snprintf(url,sizeof url,"file://%s",path);
+
+  pthread_mutex_lock(&lock);
+  unsigned w = width, h = height;
+  pthread_mutex_unlock(&lock);
+  uint32_t *snapshot = malloc((size_t)w*h*sizeof *snapshot);
+  assert(snapshot);
+  copy_chrome_frame(snapshot,w,h);
+  chrome_address_paste(url);
+  browser_enter();
+  wait_chrome_change(snapshot,w,h,2000);
+
+  int view = (int)h+BROWSER_TOOLBAR_HEIGHT;
+  browser_pointer_hover((int)w/2,(int)h/2,(int)w,view);
+  poll(NULL,0,150);
+  copy_chrome_frame(snapshot,w,h);
+  browser_pointer_scroll((int)w/2,(int)h/2,(int)w,view,4*LINUX_WHEEL_LINES);
+  wait_chrome_change(snapshot,w,h,1200);
+
+  poll(NULL,0,180);
+  copy_chrome_frame(snapshot,w,h);
+  assert(browser_pointer_context((int)w/2,(int)h/2,(int)w,view));
+  wait_chrome_change(snapshot,w,h,1500);
+  key_event(0xff1b,true);
+  key_event(0xff1b,false);
+  poll(NULL,0,150);
+
+  assert(!browser_press(4,(int)h/3,(int)w,view));
+  assert(browser_pointer_drag((int)w/4,(int)h/2,(int)w,view,true));
+  assert(browser_pointer_drag((int)w/2,2*(int)h/3,(int)w,view,false));
+  clipboard_copy("請由滑鼠選取文件內容");
+  poll(NULL,0,150);
+  browser_clipboard_shortcut(false,false);
+  char selected[CLIPBOARD_CAPACITY];
+  uint64_t deadline = monotonic_ms()+2700;
+  do {
+    browser_poll();
+    assert(clipboard_paste(selected));
+    if (strstr(selected,sample)) break;
+    poll(NULL,0,20);
+  } while (monotonic_ms() < deadline);
+  assert(strstr(selected,sample));
+  assert(!unlink(path));
+  free(snapshot);
+  puts("Google Chrome 實際頁面的滾輪、右鍵選單與拖曳選字通過。");
 }
 
 static void check_real_chrome(const char *session_path) {
@@ -468,25 +617,7 @@ static void check_real_chrome(const char *session_path) {
   assert(ready);
 
   const char *phrase = "AgenticOS 繁體中文 日本語 한국어";
-  clipboard_copy(phrase);
-  key_event(0xffe3,true);
-  key_event('l',true);
-  key_event('l',false);
-  key_event(0xffe3,false);
-  poll(NULL,0,150);
-  browser_clipboard_shortcut(true,false);
-
-  deadline = monotonic_ms()+2700;
-  bool transferred = false;
-  do {
-    pthread_mutex_lock(&lock);
-    transferred = shared_clipboard.offer == NULL;
-    pthread_mutex_unlock(&lock);
-    if (!transferred) poll(NULL,0,20);
-  } while (!transferred && monotonic_ms() < deadline);
-  assert(transferred);
-  /* X11 的選取請求和 Chrome 的貼上處理分別在不同事件迴圈。 */
-  poll(NULL,0,250);
+  chrome_address_paste(phrase);
   clipboard_copy("請由 Chrome 複製新的文字");
   key_event(0xffe3,true);
   key_event('a',true);
@@ -501,6 +632,11 @@ static void check_real_chrome(const char *session_path) {
     if (!strcmp(actual,phrase)) break;
     poll(NULL,0,20);
   } while (monotonic_ms() < deadline);
+  if (strcmp(actual,phrase))
+    fprintf(stderr,"Chrome 剪貼簿往返未取得測試文字，收到 %zu 位元組\n",strlen(actual));
+  assert(!strcmp(actual,phrase));
+  puts("Google Chrome 網址列與 AgenticOS 剪貼簿的四語文字往返通過。");
+  check_real_chrome_mouse();
   disconnect_display();
   kill(session_pid,SIGTERM);
   deadline = monotonic_ms()+3000;
@@ -514,10 +650,6 @@ static void check_real_chrome(const char *session_path) {
     reaped = waitpid(session_pid,NULL,0);
   }
   assert(reaped == session_pid);
-  if (strcmp(actual,phrase))
-    fprintf(stderr,"Chrome 剪貼簿往返未取得測試文字，收到 %zu 位元組\n",strlen(actual));
-  assert(!strcmp(actual,phrase));
-  puts("Google Chrome 網址列與 AgenticOS 剪貼簿的四語文字往返通過。");
 }
 
 int main(int argc,char **argv) {
@@ -546,8 +678,8 @@ int main(int argc,char **argv) {
   const uint8_t init[24] = {0, W, 0, H};
   put(init, sizeof init);
   take(12 + 1 + 1 + 20);
-  const uint8_t expected_enc[] = {2, 0, 0, 5, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0, 2, 0, 0, 0, 0,
-                                  0xc0, 0xa1, 0xe5, 0xce};
+  const uint8_t expected_enc[] = {2, 0, 0, 6, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0, 2, 0, 0, 0, 0,
+                                  0xc0, 0xa1, 0xe5, 0xce, 0xff, 0xff, 0xff, 0x11};
   uint8_t enc[sizeof expected_enc];
   assert(recv(peer, enc, sizeof enc, MSG_WAITALL) == sizeof enc);
   assert(memcmp(enc, expected_enc, sizeof enc) == 0);
@@ -596,6 +728,7 @@ int main(int argc,char **argv) {
   check_hidden_updates();
   check_damage_updates();
   check_clipboard();
+  check_mouse();
   check_input_under_backpressure();
 
   /* 零個子矩形的 RRE 更新只改動指定的區域。 */
