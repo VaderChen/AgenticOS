@@ -21,19 +21,19 @@ static inline enum WebIo web_read_part(int fd, void *target, size_t size, size_t
 }
 
 struct WebOutput {
-  struct WebPacket packet;
-  size_t header_used;
+  uint8_t header[sizeof(struct WebPacket) + WEB_RLE_DELTA_HEADER * sizeof(uint32_t)];
+  size_t header_used, header_bytes;
   const uint8_t *body;
   size_t remaining;
 };
 
 /* 同一入口支援原生 socket 與客體的 virtio-serial 字元裝置。 */
 static inline enum WebIo web_write_part(int fd, struct WebOutput *out) {
-  size_t header = sizeof out->packet - out->header_used;
+  size_t header = out->header_bytes - out->header_used;
   struct iovec parts[2];
   int count = 0;
   if (header)
-    parts[count++] = (struct iovec){(uint8_t *)&out->packet + out->header_used, header};
+    parts[count++] = (struct iovec){out->header + out->header_used, header};
   if (out->remaining)
     parts[count++] = (struct iovec){(void *)out->body, out->remaining};
   if (!count)
@@ -54,5 +54,5 @@ static inline enum WebIo web_write_part(int fd, struct WebOutput *out) {
     out->body += used - header;
     out->remaining -= used - header;
   }
-  return out->header_used == sizeof out->packet && !out->remaining ? WEB_IO_DONE : WEB_IO_WAIT;
+  return out->header_used == out->header_bytes && !out->remaining ? WEB_IO_DONE : WEB_IO_WAIT;
 }

@@ -230,24 +230,31 @@ static gboolean output_ready(gint fd, GIOCondition condition, gpointer unused) {
   return G_SOURCE_REMOVE;
 }
 
-static gboolean send_packet(struct WebPacket packet, const void *bytes,
-                            guint32 **owned) {
+static gboolean send_packet_parts(struct WebPacket packet, const void *prefix,
+                                  size_t prefix_bytes, const void *bytes, guint32 **owned) {
   if (output_source)
     return FALSE;
-  output = (struct WebOutput){.packet = packet, .body = bytes,
-                              .remaining = packet.bytes};
+  output = (struct WebOutput){.header_bytes = sizeof packet + prefix_bytes,
+                              .body = bytes, .remaining = packet.bytes - prefix_bytes};
+  memcpy(output.header, &packet, sizeof packet);
+  if (prefix_bytes)
+    memcpy(output.header + sizeof packet, prefix, prefix_bytes);
   enum WebIo result = web_write_part(1, &output);
   if (result != WEB_IO_WAIT)
     return result == WEB_IO_DONE;
   if (owned && *owned) {
     output_storage = g_steal_pointer(owned);
   } else if (output.remaining) {
-    /* WPE 借出的畫素只在本次回呼讀取。通道滿載時僅複製尚未送出的部分。 */
+    /* WPE 來源與畫格基底可能先釋放。通道滿載時僅複製尚未送出的內容。 */
     output_storage = g_memdup2(output.body, output.remaining);
     output.body = output_storage;
   }
   output_source = g_unix_fd_add(1, G_IO_OUT | G_IO_ERR | G_IO_HUP, output_ready, NULL);
   return TRUE;
+}
+
+static gboolean send_packet(struct WebPacket packet, const void *bytes, guint32 **owned) {
+  return send_packet_parts(packet, NULL, 0, bytes, owned);
 }
 
 static gboolean send_frame(struct WebPacket packet, const void *data,
@@ -258,30 +265,23 @@ static gboolean send_frame(struct WebPacket packet, const void *data,
     return send_packet(packet, data, owned);
   }
 
-  g_autofree guint32 *delta = NULL;
   guint words = packet.bytes / sizeof *last_runs;
-  if (last_runs && last_width == packet.x && last_height == packet.y) {
-    struct WebRunDelta part = web_match_runs(last_runs, last_run_words, data, words);
-    guint retained = part.prefix + part.suffix;
-    if (retained > WEB_RLE_DELTA_HEADER) {
-      guint replacement = words - retained;
-      delta = g_new(guint32, WEB_RLE_DELTA_HEADER + replacement);
-      delta[0] = part.prefix;
-      delta[1] = part.suffix;
-      memcpy(delta + WEB_RLE_DELTA_HEADER, (const guint32 *)data + part.prefix,
-             replacement * sizeof *delta);
-      packet.type |= WEB_RLE_DELTA_FLAG;
-      packet.bytes = (WEB_RLE_DELTA_HEADER + replacement) * sizeof *delta;
-    }
-  }
+  struct WebRunDelta part = {0};
+  if (last_runs && last_width == packet.x && last_height == packet.y)
+    part = web_match_runs(last_runs, last_run_words, data, words);
+
   g_free(last_runs);
   last_runs = g_realloc_n(g_steal_pointer(owned), words, sizeof *last_runs);
   last_run_words = words;
   last_width = packet.x;
   last_height = packet.y;
-  /* 與桌面維持同一份完整色段。通道塞滿時，send_packet 只複製未送出的借用資料。 */
-  return delta ? send_packet(packet, delta, &delta)
-               : send_packet(packet, last_runs, NULL);
+  guint retained = part.prefix + part.suffix;
+  if (retained <= WEB_RLE_DELTA_HEADER)
+    return send_packet(packet, last_runs, NULL);
+  const guint32 prefix[] = {part.prefix, part.suffix};
+  packet.type |= WEB_RLE_DELTA_FLAG;
+  packet.bytes = sizeof prefix + (words - retained) * sizeof *last_runs;
+  return send_packet_parts(packet, prefix, sizeof prefix, last_runs + part.prefix, NULL);
 }
 
 enum { WEB_RUN_SCRATCH_BYTES = 120 * 1024 };
@@ -331,22 +331,23 @@ static void keep_raw_frame(void) {
     raw_idle_timer = g_timeout_add(WEB_RAW_IDLE_MS / 2, release_idle_raw_frame, NULL);
 }
 
-static guint32 *pack_raw_delta(struct WebPacket *packet, const void *pixels) {
-  if (!last_raw || last_raw_width != packet->x || last_raw_height != packet->y)
-    return NULL;
-  struct WebPixelSpan span = web_changed_pixels(last_raw, pixels, packet->x * packet->y);
-  guint bytes = (span.count + 1) * sizeof *last_raw;
-  if (bytes > WEB_RAW_DELTA_MAX || bytes > packet->bytes / 2)
-    return NULL;
-  guint32 *delta = g_malloc(bytes);
-  delta[0] = span.start;
-  size_t length = (size_t)span.count * sizeof *delta;
-  memcpy(delta + 1, (const guint8 *)pixels + (size_t)span.start * sizeof *delta, length);
-  memcpy(last_raw + span.start, delta + 1, length);
+static gboolean raw_delta_span(struct WebPacket packet, const void *pixels, struct WebPixelSpan *span) {
+  if (!last_raw || last_raw_width != packet.x || last_raw_height != packet.y)
+    return FALSE;
+  *span = web_changed_pixels(last_raw, pixels, packet.x * packet.y);
+  size_t bytes = sizeof span->start + (size_t)span->count * sizeof *last_raw;
+  return bytes <= WEB_RAW_DELTA_MAX && bytes <= packet.bytes / 2;
+}
+
+static gboolean send_raw_delta(struct WebPacket packet, const void *pixels, struct WebPixelSpan span) {
+  guint32 *changed = last_raw + span.start;
+  size_t length = (size_t)span.count * sizeof *changed;
+  memcpy(changed, (const guint8 *)pixels + (size_t)span.start * sizeof *changed, length);
   keep_raw_frame();
-  packet->type |= WEB_RAW_DELTA_FLAG;
-  packet->bytes = bytes;
-  return delta;
+  g_clear_pointer(&last_runs, g_free);
+  packet.type |= WEB_RAW_DELTA_FLAG;
+  packet.bytes = sizeof span.start + length;
+  return send_packet_parts(packet, &span.start, sizeof span.start, changed, NULL);
 }
 
 static void emit_frame(WPEBuffer *b) {
@@ -380,10 +381,10 @@ static void emit_frame(WPEBuffer *b) {
   gboolean ok = pixels != NULL;
   struct WebPacket p = {ok ? (dma ? WEB_FRAME_DMA : WEB_FRAME) : WEB_ERROR, w,
                         h, ok ? w * h * 4 : 0};
-  g_autofree guint32 *raw_delta = ok && allow_raw_delta ? pack_raw_delta(&p, pixels) : NULL;
-  if (raw_delta) {
+  struct WebPixelSpan changed;
+  if (ok && allow_raw_delta && raw_delta_span(p, pixels, &changed)) {
     waiting = TRUE;
-    if (!send_frame(p, raw_delta, &raw_delta))
+    if (!send_raw_delta(p, pixels, changed))
       g_main_loop_quit(loop);
     return;
   }

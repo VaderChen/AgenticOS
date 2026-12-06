@@ -4,6 +4,7 @@
 #include <epoxy/egl.h>
 #include <epoxy/gl.h>
 #include <sys/socket.h>
+#include <sys/uio.h>
 
 /* 只有選定的 EGL 或 GLES 呼叫會失敗，其餘照常在 WPE 顯示器上執行。 */
 enum fault { NONE, SURFACE, CONTEXT, MAKE_CURRENT };
@@ -12,6 +13,24 @@ static unsigned live_surfaces, live_contexts;
 static unsigned bind_calls, current_calls;
 static unsigned framebuffer_names, rgba_reads, bgra_reads;
 static int fail_image, reject_bgra, packed_bgra, lost_context;
+static size_t write_limit;
+
+/* 用實際 socket 的內容驗證停在增量表頭中間的短寫。 */
+static ssize_t limited_writev(int fd,const struct iovec *parts,int count) {
+  if (!write_limit) return writev(fd,parts,count);
+  struct iovec limited[2];
+  assert(count <= 2);
+  size_t available = write_limit;
+  int used = 0;
+  while (used < count && available) {
+    size_t size = parts[used].iov_len;
+    if (size > available) size = available;
+    limited[used] = (struct iovec){parts[used].iov_base,size};
+    available -= size;
+    ++used;
+  }
+  return writev(fd,limited,used);
+}
 
 static void generate_framebuffers(GLsizei n, GLuint *objects) {
   framebuffer_names += n;
@@ -96,9 +115,11 @@ static EGLBoolean destroy_context(EGLDisplay d, EGLContext ctx) {
 #define glReadPixels read_pixels
 #define glGetError read_error
 #define glGetIntegerv get_integer
+#define writev limited_writev
 #define main service_main
 #include "../linux/webview/service.c"
 #undef main
+#undef writev
 
 static void check_transport(void) {
   int sockets[2], capacity = 4096;
@@ -200,10 +221,14 @@ static void check_delta_transport(void) {
   assert(send_frame(packet, source, &source));
   expect_runs(sockets[1], expected, 4, TRUE);
   source = g_memdup2(change, sizeof change);
+  write_limit = sizeof packet + 1;
   assert(send_frame(packet, source, &source));
+  assert(output_source && !output_storage && output.header_used == write_limit && !output.remaining);
+  assert(handle_input(legacy, NULL) && !last_runs);
+  assert(g_main_context_iteration(NULL, FALSE) && !output_source);
+  write_limit = 0;
   expect_runs(sockets[1], same, 2, TRUE);
 
-  assert(handle_input(legacy, NULL) && !last_runs);
   assert(dup2(stdout_fd, 1) >= 0);
   close(stdout_fd);
   close(sockets[0]);
@@ -243,31 +268,68 @@ static void check_encoding_storage(void) {
 
 static void check_raw_delta_storage(void) {
   enum { W = 256, H = 256, COUNT = W * H };
+  int sockets[2];
+  assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, sockets));
+  int stdout_fd = dup(1);
+  assert(stdout_fd >= 0 && dup2(sockets[0], 1) >= 0);
   size_t size = COUNT * sizeof *last_raw;
-  struct WebPacket frame = {WEB_FRAME, W, H, size};
+  const struct WebPacket frame = {WEB_FRAME_DMA, W, H, size};
   last_raw = g_new0(guint32, COUNT);
   last_raw_width = W;
   last_raw_height = H;
   g_autofree guint8 *storage = g_malloc0(size + 1);
   guint8 *pixels = storage + 1;
+  struct WebPixelSpan span;
   pixels[0] = pixels[size - 1] = 1;
-  assert(!pack_raw_delta(&frame, pixels) && frame.bytes == size);
+  assert(!raw_delta_span(frame,pixels,&span));
   assert(!last_raw[0] && !last_raw[COUNT - 1] && !raw_idle_timer);
   pixels[0] = pixels[size - 1] = 0;
   const guint32 changed[] = {0x11223344, 0x00778899};
   memcpy(pixels + 127 * sizeof *changed, changed, sizeof changed);
-  g_autofree guint32 *patch = pack_raw_delta(&frame, pixels);
-  assert(patch && patch[0] == 127 && frame.bytes == sizeof changed + sizeof *patch);
-  assert(web_valid_frame(&frame) && !memcmp(patch + 1, changed, sizeof changed));
+  assert(raw_delta_span(frame,pixels,&span) && span.start == 127 && span.count == 2);
+  assert(send_raw_delta(frame,pixels,span) && !output_source && !output_storage);
   assert(!memcmp(last_raw, pixels, size));
-  assert(raw_idle_timer);
+
+  struct WebPacket received;
+  guint32 patch[3];
+  assert(read(sockets[1],&received,sizeof received) == sizeof received);
+  assert(received.type == (WEB_FRAME_DMA | WEB_RAW_DELTA_FLAG) && received.x == W && received.y == H);
+  assert(web_valid_frame(&received) && received.bytes == sizeof patch);
+  assert(read(sockets[1],patch,sizeof patch) == sizeof patch);
+  assert(patch[0] == 127 && !memcmp(patch + 1,changed,sizeof changed));
+
+  assert(raw_delta_span(frame,pixels,&span) && span.start == COUNT && !span.count);
+  assert(send_raw_delta(frame,pixels,span) && !output_source && !output_storage);
+  assert(read(sockets[1],&received,sizeof received) == sizeof received && received.bytes == sizeof *patch);
+  assert(read(sockets[1],patch,sizeof *patch) == sizeof *patch && patch[0] == COUNT);
+
+  const guint32 replacement[] = {0x009153c5,0x00e118e7};
+  memcpy(pixels + 127 * sizeof *replacement,replacement,sizeof replacement);
+  assert(raw_delta_span(frame,pixels,&span) && span.start == 127 && span.count == 2);
+  write_limit = sizeof frame + 1;
+  assert(send_raw_delta(frame,pixels,span) && output_source && output_storage);
+  assert(output.header_used == write_limit && output.remaining == sizeof replacement);
+
+  /* 基底及 WPE 來源都能釋放。輸出仍應接續已送出的表頭與增量索引。 */
+  g_clear_pointer(&storage,g_free);
   GSource *source = g_main_context_find_source_by_id(NULL, raw_idle_timer);
   assert(source);
   raw_idle_at = 0;
+  g_source_set_priority(source,G_PRIORITY_HIGH);
   g_source_set_ready_time(source, 0);
   g_main_context_iteration(NULL, FALSE);
-  assert(!last_raw && !raw_idle_timer);
-  puts("WebView 原始畫格的未對齊來源、全幅回退、局部更新及閒置回收通過。");
+  assert(!last_raw && !raw_idle_timer && output_source);
+  assert(g_main_context_iteration(NULL, FALSE) && !output_source && !output_storage);
+  write_limit = 0;
+  assert(read(sockets[1],&received,sizeof received) == sizeof received);
+  assert(web_valid_frame(&received) && received.bytes == sizeof patch);
+  assert(read(sockets[1],patch,sizeof patch) == sizeof patch);
+  assert(patch[0] == 127 && !memcmp(patch + 1,replacement,sizeof replacement));
+  assert(dup2(stdout_fd,1) >= 0);
+  close(stdout_fd);
+  close(sockets[0]);
+  close(sockets[1]);
+  puts("WebView 原始畫格的未對齊來源、全幅回退、短寫、局部更新及閒置回收通過。");
 }
 
 static void check_empty(void) {
