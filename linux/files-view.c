@@ -35,7 +35,7 @@
 enum { PAGE = 24, ROW = 32, TOP = 76, DIRECTORY_TOP = 106, OUTPUT_BYTES = 64 * 1024, NAME = 256 };
 enum { PREVIEW_TOP = 52, PREVIEW_EDGE = 18, PREVIEW_FOOT = 56, IMAGE_W = 1600, IMAGE_H = 1200 };
 enum { HEX_BYTES = 256, HEX_ROW = 22, HEX_TOP = 112 };
-enum Request { LIST, MOUNT_LOCATION, MOUNT_VOLUME, UNMOUNT_VOLUME, FOLDERS, PREVIEW, PREVIEW_MATCH, OPEN_ITEM, OPEN_HANDLERS, SAVE_DEFAULT_APP, ADJACENT_PAGE, CHANGE, CREATE_FILE, PASTE_IMAGE, COPY_ITEM, MOVE_ITEM, TRASH_LIST,
+enum Request { LIST, TAG_READ, TAG_CHANGE, MOUNT_LOCATION, MOUNT_VOLUME, UNMOUNT_VOLUME, FOLDERS, PREVIEW, PREVIEW_MATCH, OPEN_ITEM, OPEN_HANDLERS, SAVE_DEFAULT_APP, ADJACENT_PAGE, CHANGE, CREATE_FILE, PASTE_IMAGE, COPY_ITEM, MOVE_ITEM, TRASH_LIST,
                TRASH_LIST_FOR_EMPTY, TRASH_ITEM, TRASH_EMPTY, RESTORE_ITEM, SEARCH_FILES, INFO_ITEM, INFO_MODE_CHANGE, INFO_USAGE, INFO_CHECKSUM, INFO_COMPARE, ZIP_LIST, ZIP_PACK, ZIP_UNPACK,
                FAVORITES, RECENT_TOUCH, RECENT_CLEAR, SAVED_SEARCH_LIST, SAVED_SEARCH_ADD, SAVED_SEARCH_REMOVE,
                SELECT_NAMES, BATCH_COPY, BATCH_MOVE, BATCH_TRASH, BATCH_RESTORE, BATCH_DROP, BATCH_DUPLICATE, BATCH_SYMLINK,
@@ -53,14 +53,21 @@ static bool batch_request(enum Request request) {
          request == BATCH_RESTORE || request == BATCH_DROP || batch_creates_sibling(request) || request == BATCH_RENAME;
 }
 enum View { BROWSER, TEXT, IMAGE, PREVIEW_ITEM, OPEN_WITH, NEW_FOLDER, NEW_FILE, RENAME, LOCATION_FORM, TRASH, SEARCH_FORM, SEARCH_RESULTS, SAVED_SEARCHES, SAVE_SEARCH_FORM,
-            PROPERTIES, ZIP_CONTENT, RENAME_FORM, RENAME_RESULTS, HEX_PREVIEW };
+            PROPERTIES, ZIP_CONTENT, RENAME_FORM, RENAME_RESULTS, HEX_PREVIEW, TAG_EDITOR, TAG_SEARCH };
 enum FileConfirmation { CONFIRM_NONE, CONFIRM_TRASH, CONFIRM_UNMOUNT, CONFIRM_MOUNT };
 enum SearchAction { SEARCH_STAY, SEARCH_BACK, SEARCH_EDIT, SEARCH_EDIT_CONTENT, SEARCH_OPEN, SEARCH_OPEN_WITH, SEARCH_PEEK, SEARCH_LOCATE, SEARCH_INFO };
 enum ScrollTarget { SCROLL_NONE, SCROLL_FILES, SCROLL_TREE };
 enum SortColumn { SORT_NAME, SORT_SIZE, SORT_MODIFIED, SORT_COLUMNS };
 enum NavigationButton { NAV_BACK, NAV_FORWARD, NAV_PARENT, NAV_BUTTONS };
-enum ListFormat { LIST_LEGACY, LIST_DETAILS, LIST_TRASH };
-enum ListingAPI { LISTING_UNCHECKED, LISTING_LEGACY, LISTING_SORTED, LISTING_VISIBILITY };
+enum ListFormat { LIST_LEGACY, LIST_DETAILS, LIST_BADGES, LIST_TRASH };
+enum ListingAPI { LISTING_UNCHECKED, LISTING_LEGACY, LISTING_SORTED, LISTING_VISIBILITY, LISTING_TAGS };
+enum { TAG_COUNT = 7 };
+static const struct { const char *key; unsigned title; uint32_t color; } tag_colors[TAG_COUNT] = {
+  {"red",T_files_tag_red,0xe44554}, {"orange",T_files_tag_orange,0xe68218},
+  {"yellow",T_files_tag_yellow,0xd7a611}, {"green",T_files_tag_green,0x39a269},
+  {"blue",T_files_tag_blue,0x2b81de}, {"purple",T_files_tag_purple,0x8e66cb},
+  {"gray",T_files_tag_gray,0x767e8c}
+};
 enum TrashAPI { TRASH_UNCHECKED, TRASH_SINGLE, TRASH_MULTIPLE };
 enum { TREE_LIMIT = 512, FILE_TABS = 8, FAVORITES_LIMIT = 32, HISTORY_LIMIT = 32 };
 enum { VOLUME_LIMIT = 128 };
@@ -70,6 +77,7 @@ struct ListingOptions { struct FileOrder order; enum ListingAPI api; bool show_h
 struct DirectoryVisit { char *path; size_t top; };
 struct Entry {
   char kind;
+  uint8_t tags;
   char name[NAME], label[NAME * 3];
   char original[512], date[20];
   char modified[32];
@@ -184,9 +192,14 @@ struct Files {
   uint64_t last_pick, transfer_revision, trash_revision, recent_revision, trash_removed, trash_errors, editor_session;
   int count, selection, top, visible, text_scroll, text_end, preview_w, preview_h;
   unsigned notice, list_notice, preview_line;
+  char tag_token[48];
+  enum View tag_return;
+  uint8_t tag_mask;
+  int tag_focus;
   bool finished, truncated, request_cancelled, home_request, mount_scan;
   bool search_stopped, search_done, search_limited, search_partial, search_edit_results, search_preview;
   bool search_content_choice, search_content_results, recent_results;
+  bool tag_search_results, search_timed_out;
   bool search_show_hidden, saved_search_wait;
   bool search_from_trash, tree_refresh, show_hidden;
   bool trash_empty_supported, trash_multiple_request, picked_from_trash, confirm_accept, trash_report;
@@ -475,14 +488,14 @@ static bool start(enum Request request, const char *op, const char *first, const
 }
 
 static bool start_visible(enum Request request, const char *op, const char *first, const char *second) {
-  if (workspace.listing_api != LISTING_VISIBILITY || files->show_hidden)
+  if (workspace.listing_api < LISTING_VISIBILITY || files->show_hidden)
     return start(request,op,first,second);
   char *args[] = {"agenticos","--files","--ui","--hide-dotfiles",(char *)op,(char *)first,(char *)second,NULL};
   return run_request(request,"/opt/agenticos/agenticos",args);
 }
 
 static struct ListingOptions listing_options(struct FileOrder order) {
-  enum ListingAPI api = workspace.listing_api == LISTING_UNCHECKED ? LISTING_VISIBILITY : workspace.listing_api;
+  enum ListingAPI api = workspace.listing_api == LISTING_UNCHECKED ? LISTING_TAGS : workspace.listing_api;
   return (struct ListingOptions){order,api,files->show_hidden};
 }
 
@@ -492,9 +505,10 @@ static bool start_ordered(enum Request request, const char *op, const char *firs
   static const char *const fields[] = {"name","size","modified"};
   char option[24];
   snprintf(option,sizeof option,"%s:%s",fields[view.order.column],view.order.descending ? "desc" : "asc");
-  char *args[11] = {"agenticos","--files","--ui"};
+  char *args[12] = {"agenticos","--files","--ui"};
   int n = 3;
-  if (view.api == LISTING_VISIBILITY && !view.show_hidden) args[n++] = "--hide-dotfiles";
+  if (view.api == LISTING_TAGS && request != SELECT_NAMES) args[n++] = "--tag-badges";
+  if (view.api >= LISTING_VISIBILITY && !view.show_hidden) args[n++] = "--hide-dotfiles";
   if (view.api != LISTING_LEGACY) {
     args[n++] = "--sort";
     args[n++] = option;
@@ -551,7 +565,7 @@ static void list(const char *dir, size_t start_at) {
 
 void files_toggle_hidden(void) {
   if (!files || files->confirmation || files->child > 0 ||
-      !*files->dir || workspace.listing_api != LISTING_VISIBILITY) return;
+      !*files->dir || workspace.listing_api < LISTING_VISIBILITY) return;
   if (files->view == SEARCH_RESULTS && files->recent_results) {
     files->show_hidden = !files->show_hidden;
     files_recent();
@@ -1135,7 +1149,8 @@ static bool listing(char *header, char *body, enum ListFormat format) {
   while (count < PAGE && body && *body) {
     char *line = strsep(&body, "\n");
     char *kind = strsep(&line, "\t"), *size = strsep(&line, "\t"), *name = strsep(&line, "\t");
-    char *stamp = format == LIST_DETAILS ? strsep(&line,"\t") : NULL;
+    char *stamp = format == LIST_DETAILS || format == LIST_BADGES ? strsep(&line,"\t") : NULL;
+    char *tags = format == LIST_BADGES ? strsep(&line,"\t") : NULL;
     char *text = trash ? strsep(&line, "\t") : line;
     char *date = trash ? strsep(&line, "\t") : NULL;
     struct Entry *entry = &entries[count];
@@ -1144,7 +1159,12 @@ static bool listing(char *header, char *body, enum ListFormat format) {
         !file_wire_decode_path(name, entry->name, sizeof entry->name)) return false;
     if (trash && (!date || !line || strlen(date) >= sizeof entry->date || strlen(line) >= sizeof entry->original))
       return false;
-    if (format == LIST_DETAILS && !read_modified(entry,stamp)) return false;
+    if ((format == LIST_DETAILS || format == LIST_BADGES) && !read_modified(entry,stamp)) return false;
+    if (format == LIST_BADGES) {
+      uint64_t mask;
+      if (!tags || !file_wire_numbers(tags,&mask,1) || mask >= (1u<<TAG_COUNT)) return false;
+      entry->tags = (uint8_t)mask;
+    }
     entry->kind = kind[0];
     entry->size = strtoull(size, NULL, 10);
     snprintf(entry->label, sizeof entry->label, "%s", text);
@@ -1177,6 +1197,10 @@ static bool listing(char *header, char *body, enum ListFormat format) {
 }
 
 static bool directory_listing(char *header, char *body) {
+  if (!strncmp(header,"L3\t",3) && listing(header+3,body,LIST_BADGES)) {
+    if (files->request == LIST) workspace.listing_api = LISTING_TAGS;
+    return true;
+  }
   if (!strncmp(header,"L2\t",3) && listing(header+3,body,LIST_DETAILS)) {
     if (files->request == LIST) workspace.listing_api = files->list_options.api;
     return true;
@@ -1189,6 +1213,10 @@ static bool directory_listing(char *header, char *body) {
 }
 
 static unsigned error_message(const char *code) {
+  if (files->request == TAG_READ || files->request == TAG_CHANGE) {
+    if (!strcmp(code,"unsupported") || !strcmp(code,"invalid")) return T_files_tags_unsupported;
+    if (!strcmp(code,"changed")) return T_files_tags_changed;
+  }
   if (files->request == OPEN_HANDLERS && !strcmp(code,"unsupported"))
     return files->chooser.setting_default ? T_files_default_app_unsupported : T_files_open_with_none;
   if (files->request == SAVE_DEFAULT_APP && !strcmp(code,"unsupported")) return T_files_open_with_none;
@@ -1243,6 +1271,7 @@ static void open_entry_at(int index, bool preview_only);
 static bool start_preview(const char *path, const char *label, char kind, bool preview_only);
 static bool start_hex_page(uint64_t offset,bool reload);
 static void open_properties(const char *path, const char *name, bool trashed);
+static bool path_in(const char *directory, const char *name, char *output, size_t cap);
 static void open_zip(const char *path, const char *name, bool quick_preview);
 static void measure_folder(void);
 
@@ -1607,6 +1636,39 @@ static bool read_hex_page(char *header,const char *body) {
   return true;
 }
 
+static void tag_response(char *header) {
+  bool missing = !strncmp(header,"E\t",2);
+  if (missing) {
+    if (files->request == TAG_READ || !strcmp(header+2,"changed") || !strcmp(header+2,"missing"))
+      files->tag_token[0] = 0;
+    notify(error_message(header+2));
+    return;
+  }
+  char *fields = header+2;
+  char *token = !strncmp(header,"G\t",2) ? strsep(&fields,"\t") : NULL;
+  uint64_t mask;
+  if (!token || !*token || strlen(token) >= sizeof files->tag_token ||
+      token[strspn(token,"0123456789abcdef:")] || !fields ||
+      !file_wire_numbers(fields,&mask,1) || mask >= (1u<<TAG_COUNT)) {
+    files->tag_token[0] = 0;
+    notify(T_files_io);
+    return;
+  }
+  strcpy(files->tag_token,token);
+  files->tag_mask = (uint8_t)mask;
+  for (int i = 0; i < tab_count; ++i) {
+    struct Files *tab = tabs[i];
+    if (tab->view == TRASH || tab->picked_from_trash) continue;
+    for (int row = 0; row < tab->count; ++row) {
+      struct Entry *entry = &tab->entries[row];
+      char path[PATH_MAX];
+      if ((entry->kind == 'd' || entry->kind == 'f') && path_in(tab->dir,entry->name,path,sizeof path) &&
+          !strcmp(path,files->selected_path)) entry->tags = files->tag_mask;
+    }
+  }
+  notify(0);
+}
+
 static void response(void) {
   if (decoding_preview() && files->image.pixels) {
     if (!preview_view()) files->search_preview = files->view == SEARCH_RESULTS;
@@ -1616,6 +1678,10 @@ static void response(void) {
   }
   char *body = files->output;
   char *header = strsep(&body, "\n");
+  if (files->request == TAG_READ || files->request == TAG_CHANGE) {
+    tag_response(header);
+    return;
+  }
   if (files->request == TRASH_EMPTY) {
     uint64_t counts[2];
     if (!strncmp(header,"X\t",2) && file_wire_numbers(header+2,counts,2))
@@ -1654,12 +1720,13 @@ static void response(void) {
   if (files->request == LIST && files->list_path) {
     char *path = files->list_path;
     files->list_path = NULL;
-    /* 救援 USB 可單獨更新桌面。依序測試隱藏項目、排序和舊版清單。 */
+    /* 救援 USB 可單獨更新桌面。依序測試標籤、隱藏項目、排序和舊版清單。 */
     if (!strcmp(header,"E\tinvalid")) {
       unsigned notice = files->list_notice;
       int target = files->history_target;
       struct ListingOptions retry = files->list_options;
-      retry.api = retry.api == LISTING_VISIBILITY ? LISTING_SORTED : LISTING_LEGACY;
+      retry.api = retry.api == LISTING_TAGS ? LISTING_VISIBILITY :
+                  retry.api == LISTING_VISIBILITY ? LISTING_SORTED : LISTING_LEGACY;
       list_with_options(path,files->list_offset,retry);
       files->list_notice = notice;
       files->history_target = target;
@@ -1918,9 +1985,12 @@ static bool search_record(char *record) {
     return !strcmp(type,"G") && saved_search_header(record);
   if (!strcmp(type,"S")) {
     char *skipped = strsep(&record, "\t");
-    if (!record || (*record != '0' && *record != '1') || record[1]) return false;
+    char *limit = strsep(&record,"\t");
+    if (!limit || (*limit != '0' && *limit != '1') || limit[1] ||
+        (record && ((*record != '0' && *record != '1') || record[1]))) return false;
     files->search_partial = strtoull(skipped,NULL,10) != 0;
-    files->search_limited = *record == '1';
+    files->search_limited = *limit == '1';
+    files->search_timed_out = record && *record == '1';
     files->search_done = true;
     return true;
   }
@@ -2844,7 +2914,7 @@ static void search_form(const char *path, const char *folder) {
   }
   files->search_edit_results = editing;
   files->search_content_choice = editing && files->search_content_results;
-  snprintf(files->input,sizeof files->input,"%s",editing ? files->search_query : "");
+  snprintf(files->input,sizeof files->input,"%s",editing && !files->tag_search_results ? files->search_query : "");
   files->view = SEARCH_FORM;
   if (files == tabs[active_tab]) desktop_discard_input();
   notify(0);
@@ -2856,9 +2926,51 @@ static void show_matches(bool recent) {
   files->selection = -1;
   files->view = SEARCH_RESULTS;
   files->recent_results = recent;
+  files->tag_search_results = files->search_timed_out = false;
   files->search_stopped = files->search_done = files->search_limited = files->search_partial = false;
   files->after_search = SEARCH_STAY;
   scroll_bar_show(&files->main_scroll,hal.millis());
+}
+
+static void open_tag_editor(const char *path, const char *title) {
+  if (!start(TAG_READ,"tags",path,NULL)) return;
+  snprintf(files->selected_path,sizeof files->selected_path,"%s",path);
+  snprintf(files->preview_label,sizeof files->preview_label,"%s",title);
+  files->tag_token[0] = 0;
+  files->tag_mask = 0;
+  files->tag_focus = -1;
+  files->tag_return = files->view;
+  files->view = TAG_EDITOR;
+  desktop_discard_input();
+  notify(0);
+}
+
+static void choose_tag(int color) {
+  if (files->child > 0) return;
+  if (files->view == TAG_EDITOR) {
+    if (!*files->tag_token) return;
+    char *args[] = {"agenticos","--files","--ui","tag-change",files->selected_path,
+      (char *)tag_colors[color].key,files->tag_mask & (1u<<color) ? "remove" : "add",
+      files->tag_token,NULL};
+    run_request(TAG_CHANGE,"/opt/agenticos/agenticos",args);
+    return;
+  }
+  const char *scope = files->search_path ? files->search_path : files->dir;
+  if (*scope && start_visible(SEARCH_FILES,"search-tag",scope,tag_colors[color].key)) {
+    files->search_content_results = false;
+    files->saved_search_name[0] = 0;
+    files->saved_search_wait = false;
+    snprintf(files->search_query,sizeof files->search_query,"%s · %s",
+             tr(T_files_tags),tr(tag_colors[color].title));
+    show_matches(false);
+    files->tag_search_results = true;
+  }
+}
+
+static void close_tags(void) {
+  if (files->child > 0) return;
+  files->view = files->view == TAG_EDITOR ? files->tag_return : SEARCH_FORM;
+  notify(0);
 }
 
 static void open_saved_searches(void) {
@@ -2896,7 +3008,7 @@ static void run_saved_search(const char *name) {
 }
 
 static void save_search_form(void) {
-  if (files->child > 0 || files->recent_results || !*files->search_query) return;
+  if (files->child > 0 || files->recent_results || files->tag_search_results || !*files->search_query) return;
   files->input[0] = 0;
   files->view = SAVE_SEARCH_FORM;
   desktop_discard_input();
@@ -3288,7 +3400,7 @@ void files_accept(void) {
     const char *op = files->search_content_choice ? "search-content" : "search";
     if (start_visible(SEARCH_FILES,op,files->search_path ? files->search_path : files->dir,name)) {
       files->search_content_results = files->search_content_choice;
-      files->search_show_hidden = workspace.listing_api != LISTING_VISIBILITY || files->show_hidden;
+      files->search_show_hidden = workspace.listing_api < LISTING_VISIBILITY || files->show_hidden;
       files->saved_search_name[0] = 0;
       files->saved_search_wait = false;
       snprintf(files->search_query,sizeof files->search_query,"%s",name);
@@ -3322,6 +3434,14 @@ static struct ControlRect search_mode_button(int w,bool content) {
 
 static struct ControlRect saved_searches_button(void) {
   return (struct ControlRect){18,207,label_button_width(tr(T_files_saved_searches),170),36};
+}
+static struct ControlRect tag_search_button(void) {
+  struct ControlRect saved = saved_searches_button();
+  return (struct ControlRect){saved.x+saved.w+8,saved.y,label_button_width(tr(T_files_tag_search),124),saved.h};
+}
+static struct ControlRect tag_button(int w, int color) {
+  int width = (w-44)/2;
+  return (struct ControlRect){18+(width+8)*(color%2),78+color/2*42,width,36};
 }
 
 static struct ControlRect save_search_button(int w) {
@@ -3519,6 +3639,18 @@ static struct ControlRect default_app_button(int w) {
 static struct ControlRect permission_grid(int w) {
   int width = w-24 < 640 ? w-24 : 640;
   return (struct ControlRect){(w-width)/2,68,width,142};
+}
+static bool can_tag_properties(void) {
+  return files->child <= 0 && files->info->data && !files->info->trashed && !files->info->show_rank &&
+         (files->info->kind == 'd' || files->info->kind == 'f');
+}
+static struct ControlRect properties_tags_button(int w) {
+  int right = w-12;
+  if (can_edit_info_mode()) right = info_edit_button(w).x-8;
+  if (can_choose_default_app()) right = default_app_button(w).x-8;
+  int width = label_button_width(tr(T_files_tags),96);
+  if (right-width < 102) width = 36;
+  return (struct ControlRect){right-width,8,width,36};
 }
 static struct ControlRect permission_cell(struct ControlRect grid,int index) {
   int heading = grid.w/3;
@@ -4157,6 +4289,15 @@ bool files_can_transfer(enum FileAction action) {
     return files->child <= 0 && files->selection < files->count &&
            (files->view == BROWSER || files->view == TRASH);
   }
+  if (action == FILE_TAGS) {
+    if (!one_selected()) return false;
+    int row = files->selection;
+    if (files->view == SEARCH_RESULTS)
+      return files->child <= 0 && row < files->match_count &&
+             (files->matches[row].kind == 'd' || files->matches[row].kind == 'f');
+    return files->view == BROWSER && files->child <= 0 && row < files->count &&
+           (files->entries[row].kind == 'd' || files->entries[row].kind == 'f');
+  }
   if (action == FILE_OPEN_WITH) {
     if (!one_selected()) return false;
     const int row = files->selection;
@@ -4230,6 +4371,17 @@ void files_transfer(enum FileAction action) {
     return;
   }
   if (action == FILE_INFO) { files_show_info(); return; }
+  if (action == FILE_TAGS) {
+    if (files->view == SEARCH_RESULTS) {
+      const struct Found *item = &files->matches[files->selection];
+      open_tag_editor(item->path,item->name);
+    } else {
+      const struct Entry *entry = &files->entries[files->selection];
+      char path[PATH_MAX];
+      if (make_path(entry->name,path,sizeof path)) open_tag_editor(path,entry->label);
+    }
+    return;
+  }
   if (action == FILE_OPEN_WITH) {
     if (files->view == SEARCH_RESULTS) open_match(SEARCH_OPEN_WITH);
     else {
@@ -4291,7 +4443,7 @@ static bool favorite_current(void) {
 static struct ControlRect location_button(int w,int left,bool pinned) {
   int start = left+38*NAV_BUTTONS+4;
   int end = w-(pinned ? 52 : 12);
-  if (workspace.listing_api == LISTING_VISIBILITY) end = hidden_button(w,pinned).x-6;
+  if (workspace.listing_api >= LISTING_VISIBILITY) end = hidden_button(w,pinned).x-6;
   return (struct ControlRect){start,45,end-start,30};
 }
 static int transfer_x(int left, enum FileAction action) { return left+94*action; }
@@ -4517,7 +4669,7 @@ static void search_tap(int x, int y, int w, int h) {
   } else if (!files->recent_results && hit(x,y,w-146,8,134,36)) {
     if (files->child > 0 && !files->search_stopped) search_action(SEARCH_STAY);
     else if (files->child <= 0) files_find();
-  } else if (!files->recent_results && control_contains(save_search_button(w),x,y)) {
+  } else if (!files->recent_results && !files->tag_search_results && control_contains(save_search_button(w),x,y)) {
     save_search_form();
   } else if (hit(x,y,12,h-45,88,36)) open_match(SEARCH_OPEN);
   else if (hit(x,y,106,h-45,166,36)) open_match(SEARCH_LOCATE);
@@ -4725,6 +4877,13 @@ static void stop_transfer(void) {
 
 void files_tap(int x, int y, int w, int h) {
   if (!files) return;
+  if (files->view == TAG_EDITOR || files->view == TAG_SEARCH) {
+    if (hit(x,y,12,4,34,44)) close_tags();
+    else for (int color = 0; color < TAG_COUNT; ++color) {
+      if (control_contains(tag_button(w,color),x,y)) { choose_tag(color); break; }
+    }
+    return;
+  }
   if (transfer_active() && control_contains(transfer_cancel_button(w,h),x,y)) {
     stop_transfer();
     return;
@@ -4777,6 +4936,8 @@ void files_tap(int x, int y, int w, int h) {
     } else if (can_edit_info_mode() && control_contains(info_edit_button(w),x,y)) begin_mode_edit();
     else if (can_choose_default_app() && control_contains(default_app_button(w),x,y))
       start_open_with(files->info->path,files->info->name,true);
+    else if (can_tag_properties() && control_contains(properties_tags_button(w),x,y))
+      open_tag_editor(files->info->path,files->info->name);
     else if (!files->info->trashed && hit(x,y,12,h-45,copy_path_width(),36))
       clipboard_copy(files->info->path);
     else if (can_measure_folder() && control_contains(measure_button(w,h),x,y)) {
@@ -4829,6 +4990,11 @@ void files_tap(int x, int y, int w, int h) {
   if (files->view != BROWSER && files->view != TRASH) {
     if (files->view == SEARCH_FORM && control_contains(saved_searches_button(),x,y)) {
       open_saved_searches();
+    } else if (files->view == SEARCH_FORM && control_contains(tag_search_button(),x,y)) {
+      files->tag_focus = -1;
+      files->view = TAG_SEARCH;
+      desktop_discard_input();
+      notify(0);
     } else if (files->view == SEARCH_FORM && control_contains(search_mode_button(w,false),x,y)) {
       files->search_content_choice = false;
       desktop_invalidate();
@@ -4875,7 +5041,7 @@ void files_tap(int x, int y, int w, int h) {
       return;
     }
     bool pinned = favorite_current();
-    if (workspace.listing_api == LISTING_VISIBILITY && control_contains(hidden_button(w,pinned),x,y)) {
+    if (workspace.listing_api >= LISTING_VISIBILITY && control_contains(hidden_button(w,pinned),x,y)) {
       files_toggle_hidden();
       return;
     }
@@ -4951,6 +5117,18 @@ bool files_key(unsigned key, bool down) {
     return true;
   }
   if (files && files->view == OPEN_WITH) return !down || key_open_with(key);
+  if (files && (files->view == TAG_EDITOR || files->view == TAG_SEARCH)) {
+    if (!down) return true;
+    if (key == KEY_ESCAPE || key == KEY_BACKSPACE) close_tags();
+    else if (key == KEY_ENTER || key == KEY_KP_ENTER) {
+      if (files->tag_focus >= 0) choose_tag(files->tag_focus);
+    } else if (key == KEY_UP || key == KEY_DOWN || key == KEY_LEFT || key == KEY_RIGHT || key == KEY_TAB) {
+      int delta = key == KEY_UP ? -2 : key == KEY_DOWN ? 2 : key == KEY_LEFT ? -1 : 1;
+      files->tag_focus = files->tag_focus < 0 ? 0 : (files->tag_focus+delta+TAG_COUNT)%TAG_COUNT;
+      desktop_invalidate();
+    }
+    return true;
+  }
   if (files && files->view == SAVED_SEARCHES) {
     if (down) saved_search_key(key);
     return true;
@@ -5464,7 +5642,15 @@ static void draw_sort_entry(int w, int y, const struct Entry *entry) {
   for (enum SortColumn column = SORT_NAME; column < SORT_COLUMNS; ++column) {
     struct ControlRect r = sort_column(w,column);
     int inset = sort_inset(column);
-    row_label(r.x+inset,y,r.w-inset-8,ROW,values[column],column == SORT_NAME ? INK : DIM,1,false);
+    int right = r.x+r.w-8;
+    if (column == SORT_NAME) {
+      for (int color = TAG_COUNT-1; color >= 0 && right-r.x-inset >= 38; --color) {
+        if (!(entry->tags & (1u<<color))) continue;
+        right -= 12;
+        rounded(right,y+(ROW-8)/2,8,8,4,tag_colors[color].color);
+      }
+    }
+    row_label(r.x+inset,y,right-r.x-inset,ROW,values[column],column == SORT_NAME ? INK : DIM,1,false);
   }
 }
 
@@ -5799,6 +5985,15 @@ static void draw_properties(int w, int h) {
     control_action(choice.x,choice.y,choice.w,IC_APPS,tr(T_files_default_app),false);
     right = choice.x-8;
   }
+  if (can_tag_properties()) {
+    struct ControlRect tags = properties_tags_button(w);
+    if (tags.w > 36) control_action(tags.x,tags.y,tags.w,IC_BOOKMARK,tr(T_files_tags),false);
+    else {
+      control_face(tags.x,tags.y,tags.w,tags.h,false);
+      linux_icon(IC_BOOKMARK,tags.x+8,tags.y+8,20,ACCENT,0);
+    }
+    right = tags.x-8;
+  }
   control_detail_title(12,right,info->name,true);
   if (files->child > 0) linux_activity(w-36,17,ACCENT);
   struct ListView list = info_list(w,h);
@@ -5957,8 +6152,30 @@ static void draw_saved_searches(int w,int h) {
   }
 }
 
+static void draw_tags(int w) {
+  bool editing = files->view == TAG_EDITOR;
+  bool busy = files->child > 0;
+  bool ready = !busy && (!editing || *files->tag_token);
+  control_detail_title(12,w-(busy ? 48 : 12),tr(editing ? T_files_tags : T_files_tag_search),true);
+  const char *item = editing ? files->preview_label : files->search_path ? files->search_folder : files->path_label;
+  row_label(18,46,w-36,26,item,DIM,1,false);
+  if (busy) linux_activity(w-36,17,ACCENT);
+  for (int color = 0; color < TAG_COUNT; ++color) {
+    struct ControlRect r = tag_button(w,color);
+    bool selected = editing && (files->tag_mask & (1u<<color));
+    if (files->tag_focus == color) rounded(r.x-2,r.y-2,r.w+4,r.h+4,9,ACCENT);
+    control_row(r.x,r.y,r.w,r.h,selected);
+    rounded(r.x+12,r.y+12,12,12,6,tag_colors[color].color);
+    row_label(r.x+34,r.y,r.w-66,r.h,tr(tag_colors[color].title),ready ? INK : DIM,1,false);
+    if (selected) linux_icon(IC_CHECK,r.x+r.w-27,r.y+9,18,ACCENT,0);
+    else if (!editing) linux_icon(IC_FORWARD,r.x+r.w-26,r.y+10,16,DIM,0);
+  }
+  if (files->notice) label(18,252,tr(files->notice),INK,1,w-18);
+}
+
 static void files_draw_body(int w, int h, bool folder_menu) {
   if (!files) { label(18,20,tr(T_files_io),INK,1,w-18); return; }
+  if (files->view == TAG_EDITOR || files->view == TAG_SEARCH) { draw_tags(w); return; }
   if (files->view == OPEN_WITH) { draw_open_with(w,h); return; }
   if (files->view == RENAME_FORM || files->view == RENAME_RESULTS) { draw_batch_rename(w,h); return; }
   files->preview_w = w - 2 * PREVIEW_EDGE;
@@ -5981,7 +6198,7 @@ static void files_draw_body(int w, int h, bool folder_menu) {
       label(12,52,tr(T_files_recent),INK,1,w-18);
     } else if (!busy) {
       control_action(w-146,8,134,IC_SEARCH,tr(T_files_search),false);
-      if (*files->search_query) {
+      if (*files->search_query && !files->tag_search_results) {
         struct ControlRect button = save_search_button(w);
         control_action(button.x,button.y,button.w,IC_BOOKMARK,tr(T_files_save_search),false);
       }
@@ -6032,6 +6249,7 @@ static void files_draw_body(int w, int h, bool folder_menu) {
     else snprintf(count,sizeof count,"%s %d",tr(T_files_search_matches),files->match_count);
     label(12,h-64,count,DIM,1,w-12);
     unsigned status = files->notice ? files->notice : files->search_stopped ? T_files_search_stopped :
+                      files->search_timed_out ? T_files_search_timed_out :
                       files->search_limited ? T_files_search_limit : files->search_partial ?
                       (files->search_content_results ? T_files_search_content_partial : T_files_search_partial) : 0;
     if (status) label(25+text_width(count),h-64,tr(status),INK,1,w-12);
@@ -6064,6 +6282,8 @@ static void files_draw_body(int w, int h, bool folder_menu) {
         control_action(text.x,text.y,text.w,IC_SEARCH,tr(T_files_search_content_mode),files->search_content_choice);
         struct ControlRect saved = saved_searches_button();
         control_action(saved.x,saved.y,saved.w,IC_BOOKMARK,tr(T_files_saved_searches),false);
+        struct ControlRect tags = tag_search_button();
+        control_action(tags.x,tags.y,tags.w,IC_BOOKMARK,tr(T_files_tag_search),false);
       }
     }
   } else {
@@ -6126,7 +6346,7 @@ static void files_draw_body(int w, int h, bool folder_menu) {
         control_row(r.x,r.y,r.w,r.h,saved);
         linux_icon(IC_BOOKMARK,r.x+8,r.y+6,18,saved ? ACCENT : DIM,0);
       }
-      if (workspace.listing_api == LISTING_VISIBILITY) {
+      if (workspace.listing_api >= LISTING_VISIBILITY) {
         struct ControlRect r = hidden_button(w,pin);
         control_row(r.x,r.y,r.w,r.h,files->show_hidden);
         linux_icon(IC_VISIBILITY,r.x+8,r.y+6,18,busy ? DIM : ACCENT,files->show_hidden);

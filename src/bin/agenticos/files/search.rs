@@ -1,5 +1,8 @@
-//! 逐項搜尋本機檔名或 UTF-8 文字，供桌面、終端機與 Agent 共用。
-use super::{PREVIEW, hex, label, show_name};
+//! 逐項搜尋本機檔名、UTF-8 文字或標籤，供桌面、終端機與 Agent 共用。
+use super::{
+    PREVIEW, hex, label, show_name,
+    tags::{self, Tag},
+};
 use rustix::fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags, fstat, fstatfs, openat, statat};
 use serde_json::json;
 use std::{
@@ -63,6 +66,13 @@ struct Summary {
 struct Folder {
     entries: Dir,
     identity: (u64, u64),
+}
+
+#[derive(Clone, Copy)]
+enum Filter<'a> {
+    Name(&'a OsStr),
+    Content(&'a OsStr),
+    Tag(Tag),
 }
 
 fn matches(name: &OsStr, query: &str) -> bool {
@@ -262,14 +272,17 @@ pub(super) fn preview(path: &Path, query: &OsStr, out: &mut impl Write) -> io::R
 
 fn scan(
     root: &Path,
-    query: &OsStr,
+    filter: Filter<'_>,
     hide_dotfiles: bool,
-    content: bool,
     output: Output,
     budget: SearchBudget,
     mut emit: impl FnMut(&Path, &OsStr, char, Option<usize>) -> io::Result<()>,
 ) -> io::Result<Summary> {
-    let query = normalized_query(query, content)?;
+    let query = match filter {
+        Filter::Name(query) => normalized_query(query, false)?,
+        Filter::Content(query) => normalized_query(query, true)?,
+        Filter::Tag(_) => String::new(),
+    };
     let mut path = fs::canonicalize(root)?;
     if output == Output::Agent
         && (!root.is_absolute()
@@ -280,7 +293,7 @@ fn scan(
         return Err(ErrorKind::InvalidInput.into());
     }
     let root = openat(CWD, &path, DIRECTORY, Mode::empty())?;
-    if (content || output == Output::Agent) && skip_kernel_fs(&root) {
+    if (!matches!(filter, Filter::Name(_)) || output == Output::Agent) && skip_kernel_fs(&root) {
         return Err(ErrorKind::InvalidInput.into());
     }
     let stat = fstat(&root)?;
@@ -334,18 +347,26 @@ fn scan(
             _ => continue,
         };
         path.push(name_os);
-        let matched = if content && kind == 'f' {
-            match first_line(&mut text, parent, name, &query) {
-                Ok(line) => line.map(Some),
+        let matched = match filter {
+            Filter::Content(_) if kind == 'f' => {
+                match first_line(&mut text, parent, name, &query) {
+                    Ok(line) => line.map(Some),
+                    Err(_) => {
+                        summary.skipped += 1;
+                        None
+                    }
+                }
+            }
+            Filter::Name(_) if matches(name_os, &query) => Some(None),
+            Filter::Tag(tag) if kind != 'l' => match tags::contains(parent, name_os, tag) {
+                Ok(true) => Some(None),
+                Ok(false) => None,
                 Err(_) => {
                     summary.skipped += 1;
                     None
                 }
-            }
-        } else if !content && matches(name_os, &query) {
-            Some(None)
-        } else {
-            None
+            },
+            _ => None,
         };
         if let Some(line) = matched {
             if path.as_os_str().len() >= 4096
@@ -393,9 +414,8 @@ pub(super) fn run(
 ) -> io::Result<()> {
     let result = scan(
         root,
-        query,
+        Filter::Name(query),
         hide_dotfiles,
-        false,
         Output::Desktop,
         Output::Desktop.budget(),
         |path, name, kind, line| record(out, path, name, kind, line),
@@ -411,9 +431,8 @@ pub(super) fn names_terminal(
 ) -> io::Result<()> {
     let result = scan(
         root,
-        query,
+        Filter::Name(query),
         hide_dotfiles,
-        false,
         Output::Terminal,
         Output::Terminal.budget(),
         |path, _, _, _| writeln!(out, "{}", label(path.as_os_str())),
@@ -435,9 +454,8 @@ fn names_json_with_budget(
     let mut matches = Vec::new();
     let result = scan(
         root,
-        query,
+        Filter::Name(query),
         true,
-        false,
         Output::Agent,
         budget,
         |path, _, kind, _| {
@@ -467,9 +485,8 @@ fn home_at(home: &Path, query: &OsStr, output: Output, out: &mut impl Write) -> 
     }
     let result = scan(
         home,
-        query,
+        Filter::Name(query),
         true,
-        false,
         output,
         HOME_BUDGET,
         |path, name, kind, line| match output {
@@ -506,9 +523,8 @@ pub(super) fn content(
     let mut matches = Vec::new();
     let result = scan(
         root,
-        query,
+        Filter::Content(query),
         hide_dotfiles,
-        true,
         output,
         output.budget(),
         |path, name, kind, line| {
@@ -529,6 +545,53 @@ pub(super) fn content(
         Output::Desktop => writeln!(out, "S\t{}\t{}", result.skipped, u8::from(result.limited)),
         Output::Terminal => {
             report_terminal_summary(&result);
+            Ok(())
+        }
+        Output::Agent => write_matches_json(out, matches, &result),
+    }
+}
+
+pub(super) fn tagged(
+    root: &Path,
+    tag: Tag,
+    hide_dotfiles: bool,
+    output: Output,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let mut matches = Vec::new();
+    let budget = SearchBudget {
+        duration: Some(Duration::from_secs(12)),
+        ..output.budget()
+    };
+    let result = scan(
+        root,
+        Filter::Tag(tag),
+        hide_dotfiles,
+        output,
+        budget,
+        |path, name, kind, line| match output {
+            Output::Desktop => record(out, path, name, kind, line),
+            Output::Terminal => writeln!(out, "{}", label(path.as_os_str())),
+            Output::Agent => {
+                let kind = if kind == 'd' { "directory" } else { "file" };
+                matches.push(json!({"path":path,"kind":kind}));
+                Ok(())
+            }
+        },
+    )?;
+    match output {
+        Output::Desktop => writeln!(
+            out,
+            "S\t{}\t{}\t{}",
+            result.skipped,
+            u8::from(result.limited),
+            u8::from(result.timed_out)
+        ),
+        Output::Terminal => {
+            report_terminal_summary(&result);
+            if result.timed_out {
+                eprintln!("只顯示部分結果。標籤搜尋已達 12 秒上限。");
+            }
             Ok(())
         }
         Output::Agent => write_matches_json(out, matches, &result),

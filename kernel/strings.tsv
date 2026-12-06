@@ -713,6 +713,18 @@ files_search_content_empty	No files contain this text.	沒有檔案包含這段�
 files_search_content_partial	Unreadable or oversized files were skipped.	已略過無法讀取或超過大小上限的檔案。	読み取れないファイルやサイズ上限を超えたファイルをスキップしました。	읽을 수 없거나 크기 제한을 초과한 파일을 건너뛰었습니다.
 files_search_partial	Some locations could not be read.	部分位置無法讀取。	読み取れない場所があります。	일부 위치를 읽을 수 없습니다.
 files_search_limit	Showing the first 512 matches.	顯示前 512 筆結果。	最初の 512 件を表示しています。	처음 512개 결과를 표시합니다.
+files_search_timed_out	Search timed out. Showing partial results.	搜尋逾時，顯示部分結果。	検索がタイムアウトしました。一部の結果を表示します。	검색 시간이 초과되었습니다. 일부 결과를 표시합니다.
+files_tags	Color Tags	彩色標籤	カラータグ	색상 태그
+files_tag_search	Find by Tag	依標籤搜尋	タグで検索	태그로 검색
+files_tags_unsupported	Tags are unavailable on this item or file system.	此項目或檔案系統無法使用標籤。	この項目またはファイルシステムではタグを使用できません。	이 항목이나 파일 시스템에서는 태그를 사용할 수 없습니다.
+files_tags_changed	The item changed. Reopen its tags.	項目已變更，請重新開啟標籤。	項目が変更されました。タグを開き直してください。	항목이 변경되었습니다. 태그를 다시 여세요.
+files_tag_red	Red	紅色	赤	빨강
+files_tag_orange	Orange	橘色	オレンジ	주황
+files_tag_yellow	Yellow	黃色	黄	노랑
+files_tag_green	Green	綠色	緑	초록
+files_tag_blue	Blue	藍色	青	파랑
+files_tag_purple	Purple	紫色	紫	보라
+files_tag_gray	Gray	灰色	グレー	회색
 files_unsupported	A preview is unavailable for this item.	無法預覽這個項目。	この項目のプレビューは利用できません。	이 항목의 미리 보기를 사용할 수 없습니다.
 files_preview_limits	The image is too large to preview.	圖片超出可預覽的大小。	画像が大きすぎるためプレビューできません。	이미지가 너무 커서 미리 볼 수 없습니다.
 files_preview_previous	Previous item	上一個	前の項目	이전 항목

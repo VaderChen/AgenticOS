@@ -23,6 +23,8 @@ mod rename_batch;
 mod saved_searches;
 #[path = "files/search.rs"]
 mod search;
+#[path = "files/tags.rs"]
+mod tags;
 #[path = "files/transfer.rs"]
 mod transfer;
 #[path = "files/transfer_progress.rs"]
@@ -75,6 +77,7 @@ struct Sort {
 struct Listing {
     sort: Option<Sort>,
     hide_dotfiles: bool,
+    badges: bool,
 }
 
 fn show_name(name: &OsStr, hide_dotfiles: bool) -> bool {
@@ -211,8 +214,9 @@ fn write_listing(
     start: usize,
     out: &mut impl Write,
     ui: bool,
-    detailed: bool,
+    view: Listing,
 ) -> io::Result<()> {
+    let detailed = view.badges || view.sort.is_some();
     let total = entries.len();
     let last = total.saturating_sub(1);
     let start = if ui && start <= last {
@@ -224,7 +228,7 @@ fn write_listing(
         writeln!(
             out,
             "{}\t{}\t{start}\t{total}\t{}",
-            if detailed { "L2" } else { "L" },
+            if view.badges { "L3" } else if detailed { "L2" } else { "L" },
             hex(path.as_os_str()),
             label(path.as_os_str())
         )?;
@@ -253,6 +257,14 @@ fn write_listing(
                 }
                 write!(out, "\t")?;
             }
+            if view.badges {
+                let mask = if matches!(entry.kind, 'd' | 'f') {
+                    tags::badges(&path.join(&entry.name))
+                } else {
+                    0
+                };
+                write!(out, "{mask}\t")?;
+            }
             writeln!(out, "{name}")?;
         } else {
             writeln!(out, "{}\t{}\t{name}", entry.kind, entry.size)?;
@@ -278,7 +290,7 @@ fn listing(
         start,
         out,
         ui,
-        view.sort.is_some(),
+        view,
     )
 }
 
@@ -505,7 +517,7 @@ fn preview_page(
             index / PAGE * PAGE,
             out,
             true,
-            view.sort.is_some(),
+            view,
         )
     } else {
         writeln!(out, "N")
@@ -840,6 +852,8 @@ fn list_trash(start: usize, out: &mut impl Write, ui: bool) -> io::Result<()> {
 
 fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Option<PathBuf>) -> io::Result<()> {
     let invalid = || io::Error::new(ErrorKind::InvalidInput, USAGE);
+    let badges = ui && args.first().is_some_and(|flag| flag == "--tag-badges");
+    let args = &args[usize::from(badges)..];
     let hide_dotfiles = ui && args.first().is_some_and(|flag| flag == "--hide-dotfiles");
     let args = &args[usize::from(hide_dotfiles)..];
     let (sort, args) = match args {
@@ -865,6 +879,7 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
                     | "folders"
                     | "search"
                     | "search-content"
+                    | "search-tag"
                     | "recent"
                     | "select-entries"
             )
@@ -872,11 +887,39 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
     {
         return Err(invalid());
     }
+    if badges && !args.first().is_some_and(|cmd| matches!(cmd.to_str(), Some("list" | "open" | "preview-next" | "preview-previous"))) {
+        return Err(invalid());
+    }
     let view = Listing {
         sort,
         hide_dotfiles,
+        badges,
     };
     match args {
+        [cmd, path] if matches!(cmd.to_str(), Some("tags" | "tags-json")) => {
+            tags::read(Path::new(path), ui, cmd == "tags-json", out)
+        }
+        [cmd, path, color] if !ui && matches!(cmd.to_str(), Some("tag-add" | "tag-remove")) => {
+            tags::change(Path::new(path), tags::Tag::parse(color)?, cmd == "tag-add", None, out)
+        }
+        [cmd, path, color, mode, token] if ui && cmd == "tag-change" => {
+            let add = match mode.to_str() {
+                Some("add") => true,
+                Some("remove") => false,
+                _ => return Err(invalid()),
+            };
+            tags::change(Path::new(path), tags::Tag::parse(color)?, add, Some(token.to_str().ok_or_else(invalid)?), out)
+        }
+        [cmd, path, color] if matches!(cmd.to_str(), Some("search-tag" | "search-tag-json")) => {
+            let output = if cmd == "search-tag-json" {
+                search::Output::Agent
+            } else if ui {
+                search::Output::Desktop
+            } else {
+                search::Output::Terminal
+            };
+            search::tagged(Path::new(path), tags::Tag::parse(color)?, hide_dotfiles || output == search::Output::Agent, output, out)
+        }
         [cmd, directory, first, filter, visibility] if ui && cmd == "picker-list" => {
             let first = first
                 .to_str()
@@ -1404,6 +1447,7 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
         writeln!(out, "\nAgenticOS 快速搜尋\n  agenticos --files search-home 關鍵字\n  agenticos --files search-home-json 關鍵字")?;
         writeln!(out, "\nAgenticOS 預設開啟程式\n  agenticos --files default-app 檔案 [system|preview|text-editor|document-editor|media-player]")?;
         writeln!(out, "\nAgenticOS 最近開啟\n  agenticos --files recent\n  agenticos --files recent-clear --yes")?;
+        writeln!(out, "\nAgenticOS 彩色標籤\n  agenticos --files tags 檔案\n  agenticos --files tag-add 檔案 顏色\n  agenticos --files tag-remove 檔案 顏色\n  agenticos --files search-tag 目錄 顏色\n  顏色為 red、orange、yellow、green、blue、purple、gray。tags-json 和 search-tag-json 輸出 JSON。")?;
         writeln!(out, "\nAgenticOS 儲存的搜尋\n  agenticos --files saved-search-add 名稱 name|content 目錄 關鍵字 visible|all\n  agenticos --files saved-search-list\n  agenticos --files saved-search-run 名稱\n  agenticos --files saved-search-remove 名稱")?;
         out.flush()?;
         return Ok(());
@@ -1622,6 +1666,7 @@ mod tests {
         let view = Listing {
             sort: Some(Sort::default()),
             hide_dotfiles: true,
+            ..Listing::default()
         };
         fs::create_dir(home.path().join(".cache"))?;
         fs::write(home.path().join(".cache/report.txt"), "")?;

@@ -147,6 +147,12 @@ fn aliases(name: &str) -> &'static str {
         "host_file_compare" => {
             "比較兩個檔案 檔案比較 比對檔案內容 檔案是否相同 第一個不同位元組 compare files identical binary cmp ファイル比較 파일 비교"
         }
+        "host_file_tags" => {
+            "讀取單一檔案標籤 檔案有哪些色標 資料夾的彩色標籤 read file color tags ファイルのタグを読む 파일 태그 조회"
+        }
+        "host_tag_search" => {
+            "依標籤搜尋 依顏色找檔案 找紅色標籤的檔案 搜尋彩色標籤 find files by color tag タグでファイルを検索 색상 태그 파일 검색"
+        }
         "host_directory_compare" => {
             "資料夾差異 比較資料夾 比較目錄 比對兩個資料夾 目錄比較 遞迴比較 compare directories folders recursive diff diff -qr フォルダー比較 폴더 비교"
         }
@@ -609,6 +615,21 @@ mod tests {
         ];
         for query in ["搜尋檔名", "find local filename", "cli.host_name_search"] {
             assert_eq!(search(&catalog, query, 1, |_| true)[0].name, "host_name_search");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn file_tag_queries_discover_the_read_only_tools() {
+        let catalog: Vec<_> = super::super::cli::tools().cloned().collect();
+        for (query, expected) in [
+            ("讀取單一檔案標籤", "host_file_tags"),
+            ("找紅色標籤的檔案", "host_tag_search"),
+            ("find files by color tag", "host_tag_search"),
+            ("タグでファイルを検索", "host_tag_search"),
+            ("파일 태그 조회", "host_file_tags"),
+        ] {
+            assert_eq!(search(&catalog, query, 1, |_| true)[0].name, expected, "{query}");
         }
     }
 

@@ -573,6 +573,10 @@ HTTPS 執行 HEAD 並回報狀態碼。SSH 驗證主機公鑰及登入，SFTP �
 
 「搜尋此資料夾」會以選取的資料夾為搜尋範圍，返回後會回到原分頁的位置。「重新整理」會重新讀取選取資料夾的子目錄，並更新右側所有正在瀏覽該資料夾的分頁。「在終端機開啟」會以該資料夾為新終端機分頁的工作目錄，並沿用終端機的 Linux 帳號。
 
+對檔案或資料夾按右鍵，或從「取得資訊」開啟「彩色標籤」，即可分別加入或移除紅、橘、黃、綠、藍、紫、灰色標籤。清單會在名稱欄顯示圓點，編輯頁會顯示每種顏色的名稱及已套用狀態。「搜尋 → 依標籤搜尋」從目前資料夾遞迴列出命中結果，逐筆顯示並沿用隱藏項目設定。標籤使用檔案系統的 `user.agenticos.tag.*` 擴充屬性，重新命名與同磁碟移動時會保留。檔案管理員複製到支援該屬性的磁碟區時也會帶上標籤。[Apple Finder 標籤](https://support.apple.com/en-euro/guide/mac-help/mchlp15236/27/mac/27)
+
+終端機可執行 `agenticos --files tags 項目`、`agenticos --files tag-add 項目 blue`、`agenticos --files tag-remove 項目 blue` 和 `agenticos --files search-tag 目錄 blue`。`tags-json` 和 `search-tag-json` 會輸出 JSON。Agent 可透過 `cli.host_file_tags` 查閱單一項目，或透過 `cli.host_tag_search` 依顏色查詢資料夾。查詢沿用桌面帳號權限。
+
 使用滑鼠或方向鍵選擇，按 Enter 執行，按 Esc 關閉。畫面較矮時可用滾輪、拖曳選單捲軸，或讓方向鍵帶動選單捲動。
 
 選取一般檔案或資料夾後，可用右鍵選單的「壓縮成 ZIP」或底部的 ZIP 按鈕建立壓縮檔。同一資料夾中的多選項目會合併為一份 `Archive.zip`，包含跨列表頁面選取的項目。選取單一項目時沿用來源名稱。有同名項目時會加上流水號。壓縮期間可查看已完成項目數與已讀取的資料量，並在公開結果前取消。終端機執行 `agenticos --files zip 路徑 [路徑…]` 可使用相同的打包規則，並輸出新 ZIP 的路徑。[macOS 壓縮與解壓縮](https://support.apple.com/guide/mac-help/zip-and-unzip-files-and-folders-on-mac-mchlp2528/mac)

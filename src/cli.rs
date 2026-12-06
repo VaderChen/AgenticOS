@@ -197,6 +197,18 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
         "Find a literal text fragment in UTF-8 files under an explicitly requested absolute Linux folder. Uses the desktop user's permissions. Returns matching paths and first line numbers, without file contents. Does not follow symbolic links or search hidden items. Files over 2 MiB and unreadable paths may be skipped; limited or timed_out indicates partial results.",
         &["path", "query"],
     ),
+    #[cfg(target_os = "linux")]
+    (
+        "host_file_tags",
+        "Read the color tags on one local regular file or directory. Supply an absolute path. Uses desktop account permissions and does not follow the final symbolic link.",
+        &["path"],
+    ),
+    #[cfg(target_os = "linux")]
+    (
+        "host_tag_search",
+        "Find files and folders with a color tag under an absolute Linux directory. Pass color as red, orange, yellow, green, blue, purple, or gray. Uses desktop account permissions, skips hidden items and does not read file contents or traverse links. Returns up to 64 paths and partial-result flags.",
+        &["path", "color"],
+    ),
     (
         "app_package_info",
         "Validate a local .aosapp application package and return its identifier, localized names, revision, category, byte size and SHA-256 as JSON. Supply an absolute path to a regular package file of at most 32 KiB. The inspection is read-only and checks the manifest's structure.",
@@ -673,7 +685,7 @@ fn platform_program(name: &str) -> Option<&str> {
         "resolve_host" => cfg!(target_os = "macos").then_some("dscacheutil"),
         "host_name_search" | "host_text_search" | "desktop_display" | "terminal_directory"
         | "notification_mode" | "screen_idle" | "desktop_timers" | "desktop_windows"
-        | "display_color_filter" => linux.then_some(name),
+        | "display_color_filter" | "host_file_tags" | "host_tag_search" => linux.then_some(name),
         "dns_query" => linux.then_some("dig"),
         "process_threads"
         | "process_namespaces"
@@ -838,6 +850,9 @@ pub(super) fn tools() -> impl Iterator<Item = &'static Tool> {
         .chain(COMMANDS)
         .map(|(n, d, p)| {
             let mut tool = Tool::new("cli", n, d, p);
+            if *n == "host_tag_search" {
+                tool.params.insert("color".into(), ["red", "orange", "yellow", "green", "blue", "purple", "gray"].map(str::to_owned).into());
+            }
             if let Some(family) = tool.params.get_mut("family") {
                 *family = vec!["ipv4".into(), "ipv6".into()];
             }
@@ -1520,11 +1535,21 @@ pub(super) fn run_with_stop(
             return serde_json::from_slice(&reply).context("資料夾比較結果格式錯誤");
         }
         #[cfg(target_os = "linux")]
-        "host_name_search" | "host_text_search" => {
+        "host_file_tags" => {
+            let path = Path::new(&args["path"]);
+            ensure!(path.is_absolute(), "請指定主機上的絕對檔案路徑");
+            let (mut command, _) = crate::desktop_account::command()?;
+            command.args(["--files", "tags-json"]).arg(path);
+            let (status, result) = crate::process::bounded_output(&mut command, &[], stop, 4096, until)?;
+            ensure!(status.success(), "無法讀取標籤，請確認項目存在並支援標籤");
+            return Ok(serde_json::from_slice(&result)?);
+        }
+        #[cfg(target_os = "linux")]
+        "host_name_search" | "host_text_search" | "host_tag_search" => {
             let location = &args["path"];
             let path = Path::new(location);
             let home = name == "host_name_search" && location == "~";
-            let query = args["query"].trim();
+            let query = if name == "host_tag_search" { &args["color"] } else { &args["query"] }.trim();
             ensure!(home || path.is_absolute(), "請指定主機上的絕對資料夾路徑");
             ensure!(
                 !query.is_empty()
@@ -1532,15 +1557,18 @@ pub(super) fn run_with_stop(
                     && !query.contains(['\0', '\r', '\n']),
                 "請輸入單行搜尋文字"
             );
+            if name == "host_tag_search" {
+                ensure!(matches!(query, "red" | "orange" | "yellow" | "green" | "blue" | "purple" | "gray"), "請指定支援的標籤顏色");
+            }
             let (mut command, _) = crate::desktop_account::command()?;
             command.arg("--files");
             if home {
                 command.arg("search-home-json");
             } else {
-                let operation = if name == "host_name_search" {
-                    "search-name-json"
-                } else {
-                    "search-content-json"
+                let operation = match name {
+                    "host_name_search" => "search-name-json",
+                    "host_tag_search" => "search-tag-json",
+                    _ => "search-content-json",
                 };
                 command.arg(operation).arg(path);
             }

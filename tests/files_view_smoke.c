@@ -3434,6 +3434,51 @@ static void verify_media_clipboard(const char *home) {
   puts("小畫家圖片橋接、Ctrl+V 另存 PNG、同名保護、搜尋結果 Ctrl+C、跨視窗貼上與格式取代通過。");
 }
 
+static void verify_tags(const char *home) {
+  const char *name = "標籤測試.txt";
+  char path[PATH_MAX], retained[PATH_MAX];
+  assert(path_in(home,name,path,sizeof path));
+  assert(path_in(home,"保留原檔.txt",retained,sizeof retained));
+  assert(workspace.listing_api == LISTING_TAGS);
+  pick_name(name,false);
+  assert(files_can_transfer(FILE_TAGS));
+  files_transfer(FILE_TAGS);
+  finish();
+  assert(files->view == TAG_EDITOR && *files->tag_token && !files->tag_mask);
+  const struct Window *window = window_get(WIN_FILES);
+  int width = window->w-4, height = window->h-40-FILES_TAB_STRIP;
+  struct ControlRect red = tag_button(width,0), blue = tag_button(width,4);
+  files_tap(red.x+10,red.y+10,width,height);
+  finish();
+  assert(files->tag_mask == 1);
+  files_tap(blue.x+10,blue.y+10,width,height);
+  finish();
+  assert(files->tag_mask == (1|16));
+  render(getenv("AOS_FILE_TAGS_SCREENSHOT"));
+  files_tap(red.x+10,red.y+10,width,height);
+  finish();
+  assert(files->tag_mask == 16 && files_key(KEY_ESCAPE,true) && files->view == BROWSER &&
+         files->entries[files->selection].tags == 16);
+  files_find();
+  struct ControlRect search = tag_search_button();
+  files_tap(search.x+10,search.y+10,width,height);
+  assert(files->view == TAG_SEARCH);
+  files_tap(blue.x+10,blue.y+10,width,height);
+  finish();
+  assert(files->view == SEARCH_RESULTS && files->tag_search_results && files->search_done &&
+         files->match_count == 1 && !strcmp(files->matches[0].path,path));
+  files->selection = 0;
+  files_transfer(FILE_TAGS);
+  finish();
+  assert(files->tag_mask == 16 && !rename(path,retained));
+  int replacement = open(path,O_WRONLY|O_CREAT|O_EXCL,0644);
+  assert(replacement >= 0 && !close(replacement));
+  files_tap(red.x+10,red.y+10,width,height);
+  finish();
+  assert(files->notice == T_files_tags_changed && !*files->tag_token);
+  puts("彩色標籤視窗、同時保留多色、移除單色、圓點、搜尋和過期項目保護通過。");
+}
+
 int main(int argc, char **argv) {
   assert(argc == 2);
   const char *home = argv[1];
@@ -3452,6 +3497,10 @@ int main(int argc, char **argv) {
   files_open();
   assert(files_fd() >= 0);
   finish();
+  if (getenv("AOS_FILE_TAGS_SMOKE")) {
+    verify_tags(home);
+    return 0;
+  }
   if (getenv("AOS_FILE_MEDIA_CLIPBOARD_SMOKE")) {
     verify_media_clipboard(home);
     return 0;

@@ -125,6 +125,7 @@ fn copy_entry(
                     }
                 }
             }
+            super::tags::copy(source, target)?;
         }
         FileType::Symlink => {
             let link = readlinkat(source, "", Vec::new())?;
@@ -138,6 +139,7 @@ fn copy_entry(
             DirBuilder::new()
                 .mode(0o700 | (stat.st_mode & 0o077))
                 .create(target)?;
+            super::tags::copy(source, target)?;
             ancestors.push(id);
             let listing = openat(
                 source,

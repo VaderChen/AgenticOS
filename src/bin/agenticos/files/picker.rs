@@ -96,7 +96,7 @@ pub(super) fn list(
     }
     let order = Sort::default();
     entries.sort_unstable_by(|a, b| order.compare(a, b));
-    write_listing(&directory, &entries, first, out, true, false)
+    write_listing(&directory, &entries, first, out, true, super::Listing::default())
 }
 
 fn validate_choice(path: &Path, filter: Filter<'_>) -> io::Result<()> {
