@@ -866,10 +866,23 @@ impl Session {
         self.plan_view()
     }
 
-    fn control_plan(&mut self, action: &str, id: &str) -> Result<&'static str> {
-        let state = self.store.update(|desktop| {
-            let plan = desktop.plans.iter_mut().find(|plan| plan.id == id)
+    fn update_plan<T>(
+        &mut self,
+        id: &str,
+        change: impl FnOnce(&mut crate::plans::Plan) -> Result<T>,
+    ) -> Result<T> {
+        self.store.update(|desktop| {
+            let plan = desktop
+                .plans
+                .iter_mut()
+                .find(|plan| plan.id == id)
                 .context("plan_not_found")?;
+            change(plan)
+        })
+    }
+
+    fn control_plan(&mut self, action: &str, id: &str) -> Result<&'static str> {
+        let state = self.update_plan(id, |plan| {
             plan.command(action)?;
             Ok(plan.key())
         })?;
@@ -891,8 +904,8 @@ impl Session {
         let reply = |wire: &mut Wire, status: &str| {
             wire.send(DESKTOP_PLAN_CONTROL, &format!("{nonce}\t{status}"))
         };
-        let mut fields = args.split('\t');
-        let (Some(deadline), Some(action @ ("pause" | "run" | "cancel")), Some(id), None) =
+        let mut fields = args.splitn(4, '\t');
+        let (Some(deadline), Some(action), Some(id), detail) =
             (fields.next(), fields.next(), fields.next(), fields.next())
         else {
             return reply(&mut self.wire, "e");
@@ -905,7 +918,37 @@ impl Session {
         if !deadline.parse::<u128>().is_ok_and(|end| end > now && end - now <= 2500) {
             return reply(&mut self.wire, "x");
         }
-        let status = match self.control_plan(action, id) {
+        let result = match (action, detail) {
+            ("pause" | "run" | "cancel", None) => {
+                self.control_plan(action, id).map(str::to_owned)
+            }
+            ("answer", Some(answer)) => {
+                let mut parts = answer.splitn(3, '\t');
+                let (Some(question), Some(kind), Some(value)) =
+                    (parts.next(), parts.next(), parts.next())
+                else {
+                    return reply(&mut self.wire, "a");
+                };
+                if question.len() != 36 || uuid::Uuid::parse_str(question).is_err() {
+                    return reply(&mut self.wire, "a");
+                }
+                self.update_plan(id, |plan| {
+                    plan.answer_question(question, kind, value)?;
+                    Ok(plan.key().to_owned())
+                })
+            }
+            ("budget", Some(limit)) => {
+                let Ok(limit) = limit.parse::<u8>() else {
+                    return reply(&mut self.wire, "l");
+                };
+                self.update_plan(id, |plan| {
+                    plan.set_round_limit(limit)?;
+                    Ok(format!("{}\t{}", plan.key(), plan.round_limit()))
+                })
+            }
+            _ => return reply(&mut self.wire, "e"),
+        };
+        let status = match result {
             Ok(state) => {
                 reply(&mut self.wire, &format!("s\t{state}"))?;
                 return self.plan_view();
@@ -915,6 +958,9 @@ impl Session {
                 "invalid_transition" => "t",
                 "plan_answer_required" => "q",
                 "round_limit" => "r",
+                "stale_plan_question" => "j",
+                "invalid_plan_answer" | "invalid_plan_question_text" => "a",
+                "invalid_round_limit" => "l",
                 _ => "e",
             },
         };
@@ -999,10 +1045,11 @@ impl Session {
         if uuid::Uuid::parse_str(id).is_err() || uuid::Uuid::parse_str(question).is_err() {
             return Ok(());
         }
-        if id != self.plan_selected || self.store.update(|d| {
-            d.plans.iter_mut().find(|plan| plan.id == id)
-                .context("找不到計畫")?.answer_question(question, kind, value)
-        }).is_err() {
+        if id != self.plan_selected
+            || self
+                .update_plan(id, |plan| plan.answer_question(question, kind, value))
+                .is_err()
+        {
             self.wire.send(PLAN_QUESTION, &format!("e\t{id}\t{question}"))?;
         }
         self.plan_view()
@@ -1015,17 +1062,7 @@ impl Session {
         ensure!(nonce != 0, "無效的回合上限請求識別碼");
         let mut saved = false;
         if id == self.plan_selected && let Ok(limit) = limit.parse::<u8>() {
-            saved = self
-                .store
-                .update(|desktop| {
-                    desktop
-                        .plans
-                        .iter_mut()
-                        .find(|plan| plan.id == id)
-                        .context("找不到計畫")?
-                        .set_round_limit(limit)
-                })
-                .is_ok();
+            saved = self.update_plan(id, |plan| plan.set_round_limit(limit)).is_ok();
             self.plan_view()?;
         }
         let status = if saved { 's' } else { 'e' };

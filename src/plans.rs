@@ -47,6 +47,7 @@ impl PlanSnapshot {
 const DEFAULT_ROUND_LIMIT: u8 = 20;
 const MIN_ROUND_LIMIT: u8 = 2;
 pub(crate) const MAX_ROUND_LIMIT: u8 = 100;
+pub const PLAN_ANSWER_LIMIT: usize = 2048;
 
 const fn default_round_limit() -> u8 {
     DEFAULT_ROUND_LIMIT
@@ -931,7 +932,7 @@ impl Plan {
                 value.parse::<usize>().ok().filter(|i| *i < question.options.len())
                     .ok_or_else(|| anyhow::anyhow!("invalid_plan_answer"))?,
             ),
-            "text" => QuestionAnswer::Text(question_text(value, 2048)?),
+            "text" => QuestionAnswer::Text(question_text(value, PLAN_ANSWER_LIMIT)?),
             _ => bail!("invalid_plan_answer"),
         };
         self.questions.last_mut().unwrap().answer = Some(answer);

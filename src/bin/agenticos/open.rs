@@ -172,37 +172,96 @@ pub(super) fn show_clipboard_history() -> anyhow::Result<()> {
 }
 
 pub(super) fn plan_control(args: &[String]) -> anyhow::Result<()> {
+    use agenticos::plans::PLAN_ANSWER_LIMIT;
     use anyhow::{Context, bail, ensure};
-    const USAGE: &str = "用法  agenticos --plan-control pause|run|resume|cancel 計畫識別碼 [--json]\n+  run 或 resume 開始待執行的計畫，或接續已暫停的進度。";
+    const USAGE: &str = "用法  agenticos --plan-control pause|run|resume|cancel 計畫識別碼 [--json]\n\
+      agenticos --plan-control answer 計畫識別碼 問題識別碼 --choice 序號 [--json]\n\
+      agenticos --plan-control answer 計畫識別碼 問題識別碼 --stdin [--json]\n\
+      agenticos --plan-control budget 計畫識別碼 回合上限 [--json]\n\
+  以 --plan-status 計畫識別碼 --json 查問題識別碼及選項。選項序號從 1 起算。\n\
+  --stdin 從標準輸入讀取一行文字。run 或 resume 開始或接續計畫。";
     if matches!(args, [help] if help == "--help" || help == "-h") {
         println!("{USAGE}");
         return Ok(());
     }
-    let (action, id, json) = match args {
-        [action, id] => (action.as_str(), id, false),
-        [action, id, flag] if flag == "--json" => (action.as_str(), id, true),
-        _ => bail!("{USAGE}"),
+    let (args, json) = match args.split_last() {
+        Some((flag, rest)) if flag == "--json" => (rest, true),
+        _ => (args, false),
     };
-    let action = match action {
-        "run" | "resume" => "run",
-        "pause" | "cancel" => action,
-        _ => bail!("{USAGE}"),
+    let [action, id, options @ ..] = args else {
+        bail!("{USAGE}");
     };
     let id = uuid::Uuid::parse_str(id).context("計畫識別碼格式不符")?;
-    let request = format!("{action}\t{id}");
+    let action = match action.as_str() {
+        "run" | "resume" => "run",
+        other => other,
+    };
+    let mut limit = None;
+    let request = match (action, options) {
+        ("run" | "pause" | "cancel", []) => format!("{action}\t{id}"),
+        ("budget", [rounds]) => {
+            let rounds = rounds.parse::<u8>().context("回合上限必須是整數")?;
+            limit = Some(rounds);
+            format!("budget\t{id}\t{rounds}")
+        }
+        ("answer", [question, method @ ..]) => {
+            let question = uuid::Uuid::parse_str(question).context("問題識別碼格式不符")?;
+            let (kind, value) = match method {
+                [flag, choice] if flag == "--choice" => {
+                    let choice = choice
+                        .parse::<usize>()
+                        .ok()
+                        .and_then(|number| number.checked_sub(1))
+                        .context("選項序號必須從 1 起算")?;
+                    ("choice", choice.to_string())
+                }
+                [flag] if flag == "--stdin" => {
+                    let mut input = String::new();
+                    // 留出行尾 CRLF 和一個位元組以偵測超限。
+                    io::stdin()
+                        .take((PLAN_ANSWER_LIMIT + 3) as u64)
+                        .read_to_string(&mut input)
+                        .context("無法讀取 UTF-8 回答")?;
+                    let line = input.trim();
+                    ensure!(
+                        input.len() <= PLAN_ANSWER_LIMIT + 2
+                            && !line.is_empty()
+                            && line.len() <= PLAN_ANSWER_LIMIT
+                            && !line.chars().any(char::is_control),
+                        "請輸入一行有效的非空白回答，最多 {PLAN_ANSWER_LIMIT} 個 UTF-8 位元組"
+                    );
+                    ("text", line.to_owned())
+                }
+                _ => bail!("{USAGE}"),
+            };
+            format!("answer\t{id}\t{question}\t{kind}\t{value}")
+        }
+        _ => bail!("{USAGE}"),
+    };
     let channel = desktop_channel(b'P', request.as_bytes())
         .map_err(|(_, message)| anyhow::Error::msg(message))?;
     let mut reply = String::new();
     channel.take(33).read_to_string(&mut reply)
         .context("服務未確認結果，請使用 --plan-status 查詢")?;
-    if let Some(state) = reply.strip_prefix("s\t") {
+    if let Some(payload) = reply.strip_prefix("s\t") {
+        let (state, confirmed) = payload
+            .split_once('\t')
+            .map_or((payload, None), |(state, value)| (state, Some(value)));
         ensure!(
             matches!((action, state),
-                ("run", "running" | "drafting") | ("pause", "paused") | ("cancel", "cancelled")),
+                ("run", "running" | "drafting") | ("pause", "paused") | ("cancel", "cancelled")
+                | ("answer", "running" | "drafting" | "paused") | ("budget", "ready" | "paused" | "question"))
+                && limit.map(|number| number.to_string()).as_deref() == confirmed,
             "服務回覆的狀態不符，請使用 --plan-status 查詢"
         );
         if json {
-            println!("{}", serde_json::json!({"id":id.to_string(), "state":state}));
+            let mut result = serde_json::json!({"id": id.to_string(), "state": state});
+            if let Some(limit) = limit {
+                result["round_limit"] = serde_json::json!(limit);
+            }
+            println!("{result}");
+        } else if let Some(limit) = limit {
+            println!("{id}\t{state}\t{limit}");
         } else {
             println!("{id}\t{state}");
         }
@@ -211,8 +270,11 @@ pub(super) fn plan_control(args: &[String]) -> anyhow::Result<()> {
     let message = match reply.as_str() {
         "m" => "找不到指定的計畫",
         "t" => "目前的計畫狀態無法執行這項操作",
-        "q" => "請先到「計畫」視窗回答等候中的問題",
-        "r" => "請先到「計畫」視窗增加回合上限",
+        "q" => "請先用 --plan-control answer 回答等候中的問題",
+        "r" => "請先用 --plan-control budget 增加回合上限",
+        "j" => "這個問題已經回答或已失效，請使用 --plan-status 查詢",
+        "a" => "回答格式不符或選項不存在",
+        "l" => "回合上限須大於已使用回合數，且介於 2 到 100",
         "x" => "要求已到期，請重新執行",
         "\x04" => "桌面已鎖定、正在關機或未提供計畫控制",
         "b" => "桌面正在處理另一個計畫控制要求",

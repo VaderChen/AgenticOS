@@ -240,8 +240,9 @@ fn agenticos_cli() -> std::process::Command {
 #[test]
 fn plan_control_cli_uses_desktop_and_confirms_committed_status() -> Result<()> {
     use std::{
+        io::Write,
         os::fd::OwnedFd,
-        process::{Child, Command, Stdio},
+        process::{Child, Command, Output, Stdio},
         sync::{
             Arc,
             atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -315,15 +316,24 @@ fn plan_control_cli_uses_desktop_and_confirms_committed_status() -> Result<()> {
     exhausted.rounds = exhausted.round_limit();
     let exhausted_id = exhausted.id.clone();
     let mut waiting = serde_json::to_value(Plan::new("等待回答的計畫", "", "zh-TW", false)?)?;
+    let question = uuid::Uuid::new_v4().to_string();
+    let text_question = uuid::Uuid::new_v4().to_string();
     waiting["state"] = json!("paused");
+    waiting["steps"] = serde_json::to_value(&plan.steps)?;
     waiting["questions"] = json!([{
-        "id":uuid::Uuid::new_v4().to_string(), "step":1, "prompt":"要保留哪個版本？",
+        "id":question, "step":1, "prompt":"要保留哪個版本？",
         "options":["目前版本","上一版"]
     }]);
+    let mut text_waiting = waiting.clone();
+    text_waiting["id"] = json!(uuid::Uuid::new_v4().to_string());
+    text_waiting["questions"][0]["id"] = json!(text_question);
+    let mut text_waiting: Plan = serde_json::from_value(text_waiting)?;
+    text_waiting.rounds = text_waiting.round_limit();
+    let text_id = text_waiting.id.clone();
     let waiting: Plan = serde_json::from_value(waiting)?;
     let waiting_id = waiting.id.clone();
     store.update(|desktop| {
-        desktop.plans.extend([plan, exhausted, waiting]);
+        desktop.plans.extend([plan, exhausted, waiting, text_waiting]);
         Ok(())
     })?;
 
@@ -354,11 +364,26 @@ fn plan_control_cli_uses_desktop_and_confirms_committed_status() -> Result<()> {
             .args(["--plan-control", action, target, "--json"])
             .output()
     };
-    let current = || -> Result<Plan> {
+    let answer = |target: &str, question: &str, flags: &[&str], line: Option<&str>| -> Result<Output> {
+        let mut child = agenticos_cli()
+            .args(["--plan-control", "answer", target, question])
+            .args(flags)
+            .arg("--json")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        if let Some(line) = line {
+            child.stdin.take().context("缺少標準輸入")?.write_all(line.as_bytes())?;
+        }
+        Ok(child.wait_with_output()?)
+    };
+    let stored = |target: &str| -> Result<Plan> {
         let file = std::fs::File::open(dir.path().join("desktop.json"))?;
         let snapshot: agenticos::store::Desktop = serde_json::from_reader(file)?;
-        snapshot.plans.into_iter().find(|plan| plan.id == id).context("找不到測試計畫")
+        snapshot.plans.into_iter().find(|plan| plan.id == target).context("找不到測試計畫")
     };
+    let current = || stored(&id);
     let success = |action, key| -> Result<()> {
         let result = request(action, &id)?;
         ensure!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
@@ -367,16 +392,21 @@ fn plan_control_cli_uses_desktop_and_confirms_committed_status() -> Result<()> {
         assert_eq!(current()?.key(), key);
         Ok(())
     };
-    let rejected = |action: &str, target: &str, reason: &str| -> Result<()> {
-        let result = request(action, target)?;
+    let reject = |result: Output, reason: &str| -> Result<()> {
         assert!(!result.status.success() && result.stdout.is_empty());
-        assert!(String::from_utf8(result.stderr)?.contains(reason));
+        let stderr = String::from_utf8(result.stderr)?;
+        assert!(stderr.contains(reason), "{stderr}");
         Ok(())
+    };
+    let rejected = |action: &str, target: &str, reason: &str| -> Result<()> {
+        reject(request(action, target)?, reason)
     };
 
     std::fs::write(&locked, [])?;
     rejected("cancel", &id, "桌面已鎖定")?;
+    reject(answer(&waiting_id, &question, &["--choice", "1"], None)?, "桌面已鎖定")?;
     assert_eq!(current()?.state, State::Ready);
+    assert_eq!(stored(&waiting_id)?.key(), "question");
     std::fs::remove_file(&locked)?;
     rejected("pause", &uuid::Uuid::new_v4().to_string(), "找不到指定的計畫")?;
     rejected("resume", &exhausted_id, "增加回合上限")?;
@@ -400,6 +430,56 @@ fn plan_control_cli_uses_desktop_and_confirms_committed_status() -> Result<()> {
     success("cancel", "cancelled")?;
     rejected("run", &id, "目前的計畫狀態")?;
     assert_eq!(current()?.state, State::Cancelled);
+
+    let budget = |target: &str, limit: &str| {
+        agenticos_cli().args(["--plan-control", "budget", target, limit, "--json"]).output()
+    };
+    let saved_state = |reply: Output| -> Result<Value> {
+        ensure!(reply.status.success(), "{}", String::from_utf8_lossy(&reply.stderr));
+        Ok(serde_json::from_slice(&reply.stdout)?)
+    };
+    let snapshot = agenticos_cli()
+        .args(["--plan-status", &waiting_id, "--json", "--data-dir"])
+        .arg(dir.path())
+        .output()?;
+    let snapshot = saved_state(snapshot)?;
+    assert_eq!(snapshot["question"]["id"], question);
+    assert_eq!(snapshot["question"]["options"], json!(["目前版本", "上一版"]));
+    reject(budget(&waiting_id, "101")?, "介於 2 到 100")?;
+    assert_eq!(
+        saved_state(budget(&waiting_id, "25")?)?,
+        json!({"id":waiting_id, "state":"question", "round_limit":25}),
+    );
+    assert_eq!(stored(&waiting_id)?.round_limit(), 25);
+    reject(answer(&waiting_id, &text_question, &["--choice", "1"], None)?, "問題已經回答或已失效")?;
+    reject(answer(&waiting_id, &question, &["--choice", "3"], None)?, "選項不存在")?;
+    assert_eq!(stored(&waiting_id)?.key(), "question");
+    assert_eq!(
+        saved_state(answer(&waiting_id, &question, &["--choice", "2"], None)?)?,
+        json!({"id":waiting_id, "state":"running"}),
+    );
+    let recorded = serde_json::to_value(stored(&waiting_id)?)?;
+    assert_eq!(recorded["questions"][0]["answer"]["choice"], 1);
+    reject(answer(&waiting_id, &question, &["--choice", "1"], None)?, "問題已經回答或已失效")?;
+    assert_eq!(saved_state(request("cancel", &waiting_id)?)?["state"], "cancelled");
+
+    reject(answer(&text_id, &text_question, &["--stdin"], Some("第一行\n第二行\n"))?, "請輸入一行")?;
+    assert_eq!(stored(&text_id)?.key(), "question");
+    let max_text = format!("{}OK", "測".repeat(682));
+    assert_eq!(max_text.len(), agenticos::plans::PLAN_ANSWER_LIMIT);
+    assert_eq!(
+        saved_state(answer(&text_id, &text_question, &["--stdin"], Some(&format!("{max_text}\r\n")))?)?,
+        json!({"id":text_id, "state":"paused"}),
+    );
+    let recorded = serde_json::to_value(stored(&text_id)?)?;
+    assert_eq!(recorded["questions"][0]["answer"]["text"], max_text);
+    rejected("run", &text_id, "增加回合上限")?;
+    let next = stored(&text_id)?.rounds + 1;
+    let updated = saved_state(budget(&text_id, &next.to_string())?)?;
+    assert_eq!(updated, json!({"id":text_id, "state":"paused", "round_limit":next}));
+    assert_eq!(stored(&text_id)?.round_limit(), next);
+    assert_eq!(saved_state(request("run", &text_id)?)?["state"], "running");
+    assert_eq!(saved_state(request("cancel", &text_id)?)?["state"], "cancelled");
     drop(desk);
     service.join().unwrap()
 }

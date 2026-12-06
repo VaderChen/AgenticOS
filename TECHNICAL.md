@@ -850,7 +850,11 @@ agenticos-monitor remove rack
 
 執行 `agenticos --plan-status --json` 可列出最新計畫、目前步驟、回合用量、取樣進度及待回答問題。指定識別碼可查詢單一計畫。加上 `--watch --json` 可在終端機或腳本接收逐行 JSON 快照。指令先輸出目前已保存的狀態，之後在狀態變更時輸出。指定單一計畫時會在完成或取消後自動結束。若要查看系統服務的計畫，可用 `--data-dir` 指定上述資料目錄。Linux 使用 inotify，macOS 使用 kqueue，桌面服務重啟後仍可持續等候同一資料目錄的新快照。通知可能合併，輸出反映讀取時最新的已提交狀態。一般對話的 Agent 可用 `desktop.plan_status` 讀取同一份欄位，範圍限於該對話的計畫。完整步驟成果與證據可從計畫報告查閱。[Linux inotify](https://man7.org/linux/man-pages/man7/inotify.7.html) · [Apple kqueue](https://developer.apple.com/library/archive/documentation/Darwin/Conceptual/FSEvents_ProgGuide/KernelQueues/KernelQueues.html)
 
-Linux 原生桌面的使用者帳號可執行 `agenticos --plan-control pause|run|cancel 計畫識別碼 [--json]`。用 `run` 開始待執行的計畫或接續已暫停的進度，`resume` 也可用來接續。控制操作經由已解鎖的桌面送給同一個計畫服務，儲存後回傳計畫識別碼和當時的狀態。暫停會保留已保存的檢查點與工具讀值。到期後才送達的要求會失效。若服務尚未確認結果，可用 `--plan-status` 核對。等待使用者回答或用完回合上限時，請先到「計畫」視窗處理。
+Linux 原生桌面的使用者帳號可執行 `agenticos --plan-control pause|run|cancel 計畫識別碼 [--json]`。用 `run` 開始待執行的計畫或接續已暫停的進度，`resume` 也可用來接續。控制操作經由已解鎖的桌面送給同一個計畫服務，儲存後回傳計畫識別碼和當時的狀態。暫停會保留已保存的檢查點與工具讀值。到期後才送達的要求會失效。若服務尚未確認結果，可用 `--plan-status` 核對。
+
+等待回覆時，`agenticos --plan-status 計畫識別碼 --json` 顯示 `question.id` 和 `question.options`。用 `agenticos --plan-control answer 計畫識別碼 問題識別碼 --choice 2 --json` 選第二個選項，或改用 `--stdin` 從標準輸入提供一行自訂回答，最多 2,048 個 UTF-8 位元組。服務核對計畫與當前問題，保存後會接續同一步驟。已回答的問題再次送出時會回報失效。若回合已用完，回答會先保存，計畫會維持暫停。
+
+用 `agenticos --plan-control budget 計畫識別碼 40 --json` 調整待執行或已暫停計畫的回合上限。新上限介於 2 至 100 且須大於已使用回合數。回覆會包含已保存的 `round_limit`，可再用 `run` 接續。終端機和桌面共用同一份問題、答案和回合上限。
 
 具備可量測驗收條件的步驟可先進入「驗證中」。模型需引用同一步驟在進入驗證後取得的成功讀值，才能將步驟標為完成。服務核對讀值編號、取得階段及執行結果，並拒絕引用驗證前、失敗、重複或不存在的讀值。驗收條件和驗證起點隨計畫存檔，重啟後可繼續查詢。完成的步驟會在工具證據頁標記使用過的讀值。這套流程參考 NR-Intern 的計畫驗證階段。
 

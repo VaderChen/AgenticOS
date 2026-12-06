@@ -36,7 +36,7 @@ static char request[1+PATH_MAX];
 static int plan_client = -1;
 static unsigned plan_serial;
 static uint64_t plan_until;
-enum { PLAN_WAIT_MS = 2500 };
+enum { PLAN_WAIT_MS = 2500, PLAN_CONTROL_REQUEST_MAX = 2200 };
 
 void desktop_open_start(void) {
   const uid_t euid = geteuid();
@@ -84,7 +84,7 @@ static void reply(unsigned char status) { send_reply(&status,1); }
 static void request_plan_control(uint64_t now) {
   if (plan_client >= 0) { reply('b'); return; }
   if (!++plan_serial) ++plan_serial;
-  char payload[112];
+  char payload[PLAN_CONTROL_REQUEST_MAX+48];
   request[received] = 0;
   int length = snprintf(payload,sizeof payload,"%u\t%" PRIu64 "\t%s",
                         plan_serial,linux_retention_ms()+PLAN_WAIT_MS,request+1);
@@ -93,6 +93,7 @@ static void request_plan_control(uint64_t now) {
   plan_until = now+PLAN_WAIT_MS;
   detach_client();
   send_frame(DESKTOP_PLAN_CONTROL_FRAME,payload);
+  explicit_bzero(payload,(size_t)length);
 }
 void desktop_open_plan_result(const char *text) {
   if (plan_client < 0) return;
@@ -195,7 +196,7 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
         size_t length = windows_request(request+1,payload+1,sizeof payload-1);
         if (length) send_reply(payload,length+1);
         else reply(4);
-      } else if (count == 0 && can_dispatch && received > 1 && received <= 64 &&
+      } else if (count == 0 && can_dispatch && received > 1 && received <= 1+PLAN_CONTROL_REQUEST_MAX &&
                  request[0] == 'P' && !memchr(request+1,0,received-1)) {
         request_plan_control(now);
       } else if (count == 0 && can_dispatch && received > 1 && received < sizeof request &&

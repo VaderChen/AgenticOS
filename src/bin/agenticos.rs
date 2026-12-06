@@ -181,7 +181,7 @@ fn launch() -> Result<()> {
                 println!("  --plan-status --help 查閱計畫進度與持續追蹤");
                 #[cfg(target_os = "linux")]
                 {
-                    println!("  --plan-control --help 開始、繼續、暫停或取消背景計畫");
+                    println!("  --plan-control --help 控制背景計畫、回答問題或調整回合上限");
                     println!("  --screenshot        擷取圖形桌面，儲存 PNG 或使用 --clipboard");
                     println!("  --files --help     垃圾桶與 Linux 檔案操作說明");
                     println!("  --open 路徑        用桌面應用程式開啟本機檔案");
