@@ -5,10 +5,11 @@ mod tar_format;
 use super::{
     PAGE, SELECTION_LIMIT, hex, label,
     transfer::{Event, fd_path, name_with_suffix, open_dir, open_parent},
-    transfer_progress::Progress,
+    transfer_progress::{Progress, cancel_pending},
     validate_batch_names, validate_file_names,
 };
 use chrono::{Datelike, Local, TimeZone, Timelike};
+use serde::Serialize;
 use rustix::{
     fs::{self, AtFlags, Dir, FileType, Mode, OFlags, RenameFlags, fstat, openat, renameat_with},
     io::Errno,
@@ -21,7 +22,7 @@ use std::{
         fd::OwnedFd,
         unix::{
             ffi::{OsStrExt, OsStringExt},
-            fs::{OpenOptionsExt, symlink},
+            fs::{MetadataExt, OpenOptionsExt, symlink},
         },
     },
     path::{Component, Path, PathBuf},
@@ -115,60 +116,112 @@ pub(super) fn bound_worker_memory() -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn listing(path: &Path, first: usize, out: &mut impl Write) -> io::Result<()> {
-    let (dir, name) = open_parent(path)?;
-    let file = open_archive(&dir, name)?;
-    let (format, _) = format_and_suffix(name).unwrap_or((Format::Zip, name.len()));
-    match format {
-        Format::Zip => zip_listing(file, first, out),
-        Format::Tar => tar_format::listing(file, first, out),
-        Format::TarGzip => tar_format::listing_gzip(file, first, out),
-    }
+fn revision(file: &File) -> io::Result<String> {
+    let meta = file.metadata()?;
+    Ok(format!(
+        "{:x}:{:x}:{:x}:{:x}:{:x}:{:x}:{:x}",
+        meta.dev(), meta.ino(), meta.len(), meta.mtime(), meta.mtime_nsec(),
+        meta.ctime(), meta.ctime_nsec(),
+    ))
 }
 
-fn listing_row(
-    kind: char,
-    name: &OsStr,
-    size: u64,
-    compressed: u64,
-    out: &mut impl Write,
+fn verify_revision(dir: &OwnedFd, name: &OsStr, file: &File, expected: &str) -> io::Result<()> {
+    if revision(file)? != expected || revision(&open_archive(dir, name)?)? != expected {
+        return Err(ErrorKind::StaleNetworkFileHandle.into());
+    }
+    Ok(())
+}
+
+pub(super) enum Listing {
+    Legacy,
+    Desktop,
+    Json,
+}
+
+pub(super) fn listing(
+    path: &Path, first: usize, expected: Option<&str>, output: Listing, out: &mut impl Write,
 ) -> io::Result<()> {
+    let (dir, name) = open_parent(path)?;
+    let file = open_archive(&dir, name)?;
+    let version = revision(&file)?;
+    if expected.is_some_and(|expected| expected != version) {
+        return Err(ErrorKind::StaleNetworkFileHandle.into());
+    }
+    let (format, _) = format_and_suffix(name).unwrap_or((Format::Zip, name.len()));
+    let (start, total, entries) = match format {
+        Format::Zip => zip_listing(file.try_clone()?, first)?,
+        Format::Tar => tar_format::listing(file.try_clone()?, first)?,
+        Format::TarGzip => tar_format::listing_gzip(file.try_clone()?, first)?,
+    };
+    verify_revision(&dir, name, &file, &version)?;
+    if matches!(output, Listing::Json) {
+        let end = start + entries.len();
+        serde_json::to_writer(&mut *out, &serde_json::json!({
+            "start": start, "total": total, "revision": version,
+            "next_start": (end < total).then_some(end), "entries": entries,
+        }))?;
+        return writeln!(out);
+    }
+    write!(out, "Z\t{start}\t{total}")?;
+    if matches!(output, Listing::Desktop) {
+        write!(out, "\t{version}")?;
+    }
+    writeln!(out)?;
+    for entry in entries {
+        writeln!(out, "{}\t{}\t{}\t{}",
+            entry.kind, entry.size, entry.compressed_size.unwrap_or(0), entry.name)?;
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct Member {
+    index: usize,
+    kind: char,
+    name: String,
+    name_truncated: bool,
+    size: u64,
+    compressed_size: Option<u64>,
+}
+
+type MemberPage = (usize, usize, Vec<Member>);
+
+fn listing_row(index: usize, kind: char, name: &OsStr, size: u64, compressed_size: Option<u64>) -> Member {
     let name = label(name);
     let mut end = name.len().min(768);
     while !name.is_char_boundary(end) {
         end -= 1;
     }
-    let suffix = if end == name.len() { "" } else { "…" };
-    writeln!(
-        out,
-        "{kind}\t{size}\t{compressed}\t{}{suffix}",
-        &name[..end]
-    )
+    let name_truncated = end != name.len();
+    let name = if name_truncated { format!("{}…", &name[..end]) } else { name };
+    Member { index, kind, name, name_truncated, size, compressed_size }
 }
 
-fn zip_listing(file: File, first: usize, out: &mut impl Write) -> io::Result<()> {
+fn zip_listing(file: File, first: usize) -> io::Result<MemberPage> {
     let mut archive = zip_reader(file)?;
     let total = archive.len();
     let first = first.min(total.saturating_sub(1));
-    writeln!(out, "Z\t{first}\t{total}")?;
+    let mut page = Vec::new();
     for i in first..total.min(first + PAGE) {
         let item = archive.by_index_raw(i).map_err(zip_error)?;
         let kind = if item.is_symlink() {
             'l'
         } else if item.is_dir() {
             'd'
+        } else if item.unix_mode().is_some_and(|mode| !matches!(mode & 0o170000, 0 | 0o100000)) {
+            'o'
         } else {
             'f'
         };
-        listing_row(
+        page.push(listing_row(
+            i,
             kind,
             OsStr::new(item.name()),
             item.size(),
-            item.compressed_size(),
-            out,
-        )?;
+            Some(item.compressed_size()),
+        ));
     }
-    Ok(())
+    Ok((first,total,page))
 }
 
 fn portable(path: &[u8]) -> bool {
@@ -548,13 +601,22 @@ impl Extraction {
         Ok(())
     }
 
+    fn member(
+        &mut self, path: &OsStr, size: u64, mode: u32, modified: Option<SystemTime>,
+        input: impl Read, progress: &mut Progress<'_>,
+    ) -> io::Result<()> {
+        let safe = entry_path(path)?;
+        let name = safe.file_name().ok_or(ErrorKind::InvalidData)?;
+        progress.observe(Event::RootSize(size))?;
+        self.file(Path::new(name), size, mode, modified, MemberInput { input, progress })
+    }
+
     fn publish(
         self,
         stage: &OwnedFd,
         dir: &OwnedFd,
         base: &OsStr,
-        out: &mut impl Write,
-    ) -> io::Result<()> {
+    ) -> io::Result<(char, OsString)> {
         // 解析封存檔時永遠不經過封存內的符號連結。硬連結也只能指向已寫入的檔案。
         for (path, source) in &self.hard_links {
             if !std::fs::symlink_metadata(source)?.is_file() {
@@ -596,17 +658,60 @@ impl Extraction {
                 } else {
                     &name
                 };
-                return report(
-                    publish(&open_dir(&self.root)?, &name, dir, base, &extension)?,
-                    out,
-                );
+                return publish(&open_dir(&self.root)?, &name, dir, base, &extension);
             }
         }
-        report(
-            publish(stage, OsStr::new("item"), dir, base, OsStr::new(""))?,
-            out,
-        )
+        publish(stage, OsStr::new("item"), dir, base, OsStr::new(""))
     }
+}
+
+struct MemberInput<'a, 'b, R> {
+    input: R,
+    progress: &'a mut Progress<'b>,
+}
+
+impl<R: Read> Read for MemberInput<'_, '_, R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.progress.cancelled {
+            return Err(ErrorKind::ConnectionAborted.into());
+        }
+        let count = self.input.read(buffer)?;
+        self.progress.observe(Event::Copied(count as u64)).map_err(|err| {
+            // io::copy 會重試 Interrupted，直到來源資料讀完。
+            if self.progress.cancelled { ErrorKind::ConnectionAborted.into() } else { err }
+        })?;
+        Ok(count)
+    }
+}
+
+struct ArchiveInput {
+    file: File,
+    cancellable: bool,
+}
+
+impl Read for ArchiveInput {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.cancellable && cancel_pending() {
+            return Err(ErrorKind::ConnectionAborted.into());
+        }
+        self.file.read(buffer)
+    }
+}
+
+fn unpack_zip_member(
+    file: File, index: usize, result: &mut Extraction, progress: &mut Progress<'_>,
+) -> io::Result<()> {
+    let mut archive = zip_reader(file)?;
+    if index >= archive.len() {
+        return Err(ErrorKind::NotFound.into());
+    }
+    let item = archive.by_index(index).map_err(zip_error)?;
+    let mode = item.unix_mode().unwrap_or(0o644);
+    if item.is_dir() || item.is_symlink() || !matches!(mode & 0o170000, 0 | 0o100000) {
+        return Err(ErrorKind::Unsupported.into());
+    }
+    let name = item.name().to_owned();
+    result.member(OsStr::new(&name), item.size(), mode, unpack_time(item.last_modified()), item, progress)
 }
 
 fn unpack_zip(file: File, result: &mut Extraction) -> io::Result<()> {
@@ -645,7 +750,13 @@ fn unpack_zip(file: File, result: &mut Extraction) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn unpack(path: &Path, out: &mut impl Write) -> io::Result<()> {
+fn unpack_to(
+    path: &Path, member: Option<(usize, &str)>, ui: bool, out: &mut impl Write,
+) -> io::Result<(char, OsString)> {
+    let mut progress = member.map(|_| Progress::start(out, ui, 1)).transpose()?;
+    if let Some(progress) = &mut progress {
+        progress.observe(Event::Checkpoint)?;
+    }
     let (dir, name) = open_parent(path)?;
     let (format, suffix) = format_and_suffix(name).unwrap_or((Format::Zip, name.len()));
     let base = OsStr::from_bytes(&name.as_bytes()[..if suffix == 0 { name.len() } else { suffix }]);
@@ -655,6 +766,11 @@ pub(super) fn unpack(path: &Path, out: &mut impl Write) -> io::Result<()> {
         base
     };
     let file = open_archive(&dir, name)?;
+    if let Some((_, expected)) = member {
+        if revision(&file)? != expected {
+            return Err(ErrorKind::StaleNetworkFileHandle.into());
+        }
+    }
     let available = fs::fstatvfs(&dir)?;
     let remaining = if available.f_blocks == 0 || available.f_frsize == 0 {
         u64::MAX
@@ -673,12 +789,44 @@ pub(super) fn unpack(path: &Path, out: &mut impl Write) -> io::Result<()> {
         directory_times: Vec::new(),
     };
     create_dir(&result.root)?;
-    match format {
-        Format::Zip => unpack_zip(file, &mut result)?,
-        Format::Tar => tar_format::unpack(file, &mut result)?,
-        Format::TarGzip => tar_format::unpack_gzip(file, &mut result)?,
+    if let (Some((index, expected)), Some(progress)) = (member, &mut progress) {
+        let input = file.try_clone()?;
+        let extracted = match format {
+            Format::Zip => unpack_zip_member(input, index, &mut result, progress),
+            Format::Tar => tar_format::unpack_member(input, index, &mut result, progress),
+            Format::TarGzip => tar_format::unpack_gzip_member(input, index, &mut result, progress),
+        };
+        progress.observe(Event::Checkpoint)?;
+        extracted?;
+        verify_revision(&dir, name, &file, expected)?;
+        progress.observe(Event::Checkpoint)?;
+    } else {
+        match format {
+            Format::Zip => unpack_zip(file, &mut result)?,
+            Format::Tar => tar_format::unpack(file, &mut result)?,
+            Format::TarGzip => tar_format::unpack_gzip(file, &mut result)?,
+        }
     }
-    result.publish(&stage_fd, &dir, base, out)
+    result.publish(&stage_fd, &dir, base)
+}
+
+pub(super) fn unpack(path: &Path, out: &mut impl Write) -> io::Result<()> {
+    let saved = unpack_to(path, None, true, out)?;
+    report(saved, out)
+}
+
+pub(super) fn unpack_member(
+    path: &Path, index: usize, expected: &str, ui: bool, out: &mut impl Write,
+) -> io::Result<()> {
+    if index >= MAX_ENTRIES {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let saved = unpack_to(path, Some((index, expected)), ui, out)?;
+    if ui {
+        return report(saved, out);
+    }
+    out.write_all(path.with_file_name(saved.1).as_os_str().as_bytes())?;
+    writeln!(out)
 }
 
 #[cfg(test)]

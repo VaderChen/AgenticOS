@@ -151,6 +151,9 @@ fn aliases(name: &str) -> &'static str {
         "host_file_compare" => {
             "比較兩個檔案 檔案比較 比對檔案內容 檔案是否相同 第一個不同位元組 compare files identical binary cmp ファイル比較 파일 비교"
         }
+        "host_archive_list" => {
+            "列出壓縮檔內容 封存檔清單 預覽壓縮檔裡面有哪些檔案 不解壓縮 tar -tf unzip -l list archive contents inspect ZIP TAR TGZ アーカイブの一覧 압축 파일 목록"
+        }
         "host_file_tags" => {
             "讀取單一檔案標籤 檔案有哪些色標 資料夾的彩色標籤 read file color tags ファイルのタグを読む 파일 태그 조회"
         }

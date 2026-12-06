@@ -643,6 +643,12 @@ files_duplicate	Duplicate	製作副本	複製	복제
 files_create_symlink	Create Symbolic Link	建立符號連結	シンボリックリンクを作成	심볼릭 링크 만들기
 files_zip_pack	Compress to ZIP	壓縮成 ZIP	ZIP に圧縮	ZIP으로 압축
 files_zip_unpack	Extract	解壓縮	展開	압축 풀기
+files_zip_all	Extract all	全部解壓縮	すべて展開	모두 압축 풀기
+files_zip_member	Extract selected file	解開所選檔案	選択したファイルを展開	선택한 파일 압축 풀기
+files_zip_extracting	Extracting file	正在解壓縮檔案	ファイルを展開中	파일 압축 푸는 중
+files_zip_member_saved	Selected file extracted	已解開所選檔案	選択したファイルを展開しました	선택한 파일의 압축을 풀었습니다
+files_zip_member_cancelled	Extraction cancelled	已取消解壓縮	展開をキャンセルしました	압축 풀기를 취소했습니다
+files_zip_changed	The archive changed. Reload the list.	封存檔已變更，請重新整理清單。	アーカイブが変更されました。一覧を再読み込みしてください。	압축 파일이 변경되었습니다. 목록을 새로 고치세요.
 files_zip_compressed	Compressed size	壓縮後大小	圧縮後のサイズ	압축 크기
 files_zip_uncompressed	Uncompressed size	原始大小	元のサイズ	원본 크기
 files_zip_empty	This archive is empty.	封存檔是空的。	アーカイブは空です。	아카이브가 비어 있습니다.

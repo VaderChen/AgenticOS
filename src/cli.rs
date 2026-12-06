@@ -204,6 +204,12 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
     ),
     #[cfg(target_os = "linux")]
     (
+        "host_archive_list",
+        "List local ZIP, TAR, TAR.GZ or TGZ entries without extracting them. Use the absolute archive path, start 0, and an empty revision for the first page. Follow next_start with the returned revision to read the same archive version. Each entry includes index, kind (f file, d directory, l link, o other), display name and byte sizes where available. Uses desktop account permissions.",
+        &["path", "start", "revision"],
+    ),
+    #[cfg(target_os = "linux")]
+    (
         "host_directory_compare",
         "Recursively compare two local folders by relative path and file content. Supply two absolute Linux paths. Reports left-only, right-only, mismatched entries, symbolic link targets that differ and unchecked items without reading link targets or returning file contents. A directory present on only one side is reported once. Uses desktop account permissions and returns counts, up to 16 rows, and flags for limits or omitted rows.",
         &["left", "right"],
@@ -717,7 +723,7 @@ fn platform_program(name: &str) -> Option<&str> {
         "resolve_host" if linux => Some("getent"),
         "resolve_host" => cfg!(target_os = "macos").then_some("dscacheutil"),
         "network_ping" => linux.then_some("ping"),
-        "host_name_search" | "host_text_search" | "desktop_display" | "terminal_directory"
+        "host_name_search" | "host_text_search" | "host_archive_list" | "desktop_display" | "terminal_directory"
         | "notification_mode" | "screen_idle" | "desktop_timers" | "desktop_stopwatch" | "desktop_windows"
         | "display_color_filter" | "display_magnifier" | "host_file_tags" | "host_tag_search"
         | "host_rename_undo_status" => linux.then_some(name),
@@ -1594,6 +1600,35 @@ pub(super) fn run_with_stop(
                 });
             }
             return serde_json::from_slice(&reply).context("資料夾比較結果格式錯誤");
+        }
+        #[cfg(target_os = "linux")]
+        "host_archive_list" => {
+            let path = Path::new(&args["path"]);
+            ensure!(path.is_absolute(), "請指定主機上的絕對封存檔路徑");
+            let start = args["start"].parse::<usize>().context("起始索引須為非負整數")?;
+            let revision = &args["revision"];
+            ensure!(revision.len() < 128 && revision.bytes().all(|c| c.is_ascii_hexdigit() || matches!(c, b':' | b'-')), "版本識別碼格式錯誤");
+            ensure!(start == 0 || !revision.is_empty(), "翻頁時請提供上一頁回傳的版本識別碼");
+            let (mut command, _) = crate::desktop_account::command()?;
+            command.args(["--files", "--ui", "archive-list-json"]).arg(path).arg(start.to_string());
+            if !revision.is_empty() { command.arg(revision); }
+            let deadline = Instant::now() + Duration::from_secs(25);
+            let (status, result) = crate::process::bounded_output(
+                &mut command, &[], stop, 64 * 1024,
+                Some(until.map_or(deadline, |end| end.min(deadline))),
+            )?;
+            ensure!(status.success(), "封存清單程序未完成");
+            if let Some(error) = result.strip_prefix(b"E\t") {
+                anyhow::bail!("{}", match error {
+                    b"changed\n" => "封存檔已變更，請從第一頁重新讀取",
+                    b"permission\n" => "桌面帳號沒有讀取封存檔的權限",
+                    b"missing\n" => "找不到封存檔",
+                    b"archive_unsupported\n" => "封存格式不支援",
+                    b"archive_limit\n" => "封存檔超過大小或項目上限",
+                    _ => "無法讀取封存清單",
+                });
+            }
+            return Ok(serde_json::from_slice(&result)?);
         }
         #[cfg(target_os = "linux")]
         "host_rename_undo_status" => {

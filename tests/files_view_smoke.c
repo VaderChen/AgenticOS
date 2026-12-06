@@ -621,6 +621,41 @@ static void verify_zip_ui(const char *home) {
   finish();
   const struct Window *window = window_get(WIN_FILES);
   int w = window->w-4, h = window->h-40-FILES_TAB_STRIP;
+  render(NULL);
+  const struct ControlRect folder_row = list_view_row(file_rows(w,h),0);
+  files_tap(folder_row.x+12,folder_row.y+12,w,h);
+  assert(files->zip->selected==1 && !zip_member_ready());
+  files_key(KEY_END,true);
+  finish();
+  render(NULL);
+  assert(zip_member_ready());
+  const char *member = files->zip->rows[files->zip->selected-files->zip->first-1].name;
+  const char *base = strrchr(member,'/');
+  assert(base && make_path(base+1,path,sizeof path) && access(path,F_OK) && errno==ENOENT);
+  char output[PATH_MAX];
+  assert(snprintf(output,sizeof output,"%s",path)>0);
+  struct timespec updated[] = {{0,UTIME_OMIT},{1700000000,0}};
+  assert(!utimensat(AT_FDCWD,files->zip->path,updated,0));
+  struct ControlRect extract = zip_member_button(w,h);
+  files_tap(extract.x+8,extract.y+8,w,h);
+  finish();
+  assert(files->notice==T_files_zip_changed && !zip_member_ready() && access(output,F_OK));
+  struct ControlRect reload = zip_reload_button(w);
+  files_tap(reload.x+8,reload.y+8,w,h);
+  finish();
+  assert(!files->notice && *files->zip->revision);
+  files_key(KEY_END,true);
+  finish();
+  render(getenv("AOS_FILES_ARCHIVE_MEMBER_SCREENSHOT"));
+  assert(zip_member_ready());
+  files_tap(extract.x+8,extract.y+8,w,h);
+  assert(files->request==ZIP_MEMBER && files->child>0);
+  finish();
+  assert(files->view==ZIP_CONTENT && files->notice==T_files_zip_member_saved);
+  FILE *single = fopen(output,"r");
+  char content[72];
+  assert(single && fgets(content,sizeof content,single) && !strcmp(content,"ZIP 測試內容\n") && !fclose(single));
+  assert(!unlink(output));
   struct ControlRect button = zip_unpack_button(w,h);
   files_tap(button.x+8,button.y+8,w,h);
   assert(files->request==ZIP_UNPACK && files->child>0);
@@ -772,6 +807,20 @@ static void verify_tar_ui(const char *home) {
       finish();
       assert(files->view==ZIP_CONTENT && files->zip->total==36);
     }
+    render(NULL);
+    files_key(KEY_END,true);
+    finish();
+    render(NULL);
+    assert(zip_member_ready());
+    const char *selected = files->zip->rows[files->zip->selected-files->zip->first-1].name;
+    assert(strrchr(selected,'/') && make_path(strrchr(selected,'/')+1,path,sizeof path));
+    files_key(KEY_ENTER,true);
+    finish();
+    assert(files->view==ZIP_CONTENT && files->notice==T_files_zip_member_saved);
+    FILE *single = fopen(path,"r");
+    char content[64];
+    assert(single && fgets(content,sizeof content,single) && !strcmp(content,"TAR 測試內容\n") && !fclose(single));
+    assert(!unlink(path));
     const struct Window *window = window_get(WIN_FILES);
     int w = window->w-4, h = window->h-40-FILES_TAB_STRIP;
     struct ControlRect button = zip_unpack_button(w,h);
@@ -786,7 +835,45 @@ static void verify_tar_ui(const char *home) {
     char line[64];
     assert(copied && fgets(line,sizeof line,copied) && !strcmp(line,"TAR 測試內容\n") && !fclose(copied));
   }
-  puts("桌面開啟與快速預覽 TAR、TAR.GZ、TGZ，跨頁檢視與解壓縮通過。");
+  assert(path_in(source,"large-member.dat",path,sizeof path));
+  int fd = open(path,O_WRONLY|O_CREAT|O_EXCL,0644);
+  assert(fd>=0 && !ftruncate(fd,64*1024*1024) && !close(fd));
+  assert(path_in(projects,"cancel-member.tgz",path,sizeof path));
+  pid_t child = fork();
+  assert(child>=0);
+  if (!child) {
+    execlp("tar","tar","-czf",path,"-C",source,"large-member.dat",(char *)NULL);
+    _exit(127);
+  }
+  int status;
+  assert(waitpid(child,&status,0)==child && WIFEXITED(status) && WEXITSTATUS(status)==0);
+  list(projects,0);
+  finish();
+  render(NULL);
+  select_name("cancel-member.tgz");
+  files_key(KEY_ENTER,true);
+  finish();
+  render(NULL);
+  files_key(KEY_HOME,true);
+  assert(zip_member_ready());
+  files_key(KEY_ENTER,true);
+  assert(files->request==ZIP_MEMBER && files->child>0);
+  for (uint64_t until = milliseconds()+2000; !transfer_active() && files->child>0 && milliseconds()<until;) {
+    struct pollfd event = {files_fd(),POLLIN,0};
+    poll(&event,1,20);
+    files_poll();
+  }
+  assert(transfer_active());
+  files_key(KEY_ESCAPE,true);
+  finish();
+  assert(files->view==ZIP_CONTENT && files->notice==T_files_zip_member_cancelled);
+  assert(path_in(projects,"large-member.dat",path,sizeof path) && access(path,F_OK) && errno==ENOENT);
+  DIR *directory = opendir(projects);
+  assert(directory);
+  for (struct dirent *item; (item = readdir(directory));)
+    assert(strncmp(item->d_name,".agenticos-archive-",sizeof ".agenticos-archive-"-1));
+  closedir(directory);
+  puts("TAR、TAR.GZ、TGZ 的跨頁檢視、單檔與整份解壓以及取消測試通過。");
 }
 
 static void open_sidebar_menu(int index, int h) {

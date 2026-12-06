@@ -7,7 +7,7 @@ use std::{
 
 const REPLY_INTERVAL: Duration = Duration::from_millis(150);
 
-fn receive() -> io::Result<Option<u8>> {
+fn receive(flags: libc::c_int) -> io::Result<Option<u8>> {
     let mut byte = 0u8;
     loop {
         let got = unsafe {
@@ -15,7 +15,7 @@ fn receive() -> io::Result<Option<u8>> {
                 libc::STDIN_FILENO,
                 (&mut byte as *mut u8).cast(),
                 1,
-                libc::MSG_DONTWAIT,
+                libc::MSG_DONTWAIT | flags,
             )
         };
         if got >= 0 {
@@ -29,7 +29,7 @@ fn receive() -> io::Result<Option<u8>> {
 }
 
 fn requested() -> bool {
-    match receive() {
+    match receive(0) {
         Ok(byte) => byte == Some(b'p'),
         Err(err) if err.kind() == ErrorKind::WouldBlock => {
             let mut fd = libc::pollfd {
@@ -38,10 +38,14 @@ fn requested() -> bool {
                 revents: 0,
             };
             (unsafe { libc::poll(&mut fd, 1, 250) } > 0)
-                && receive().is_ok_and(|byte| byte == Some(b'p'))
+                && receive(0).is_ok_and(|byte| byte == Some(b'p'))
         }
         Err(_) => false,
     }
+}
+
+pub(super) fn cancel_pending() -> bool {
+    matches!(receive(libc::MSG_PEEK), Ok(Some(b'c') | None))
 }
 
 pub(super) struct Progress<'a> {
@@ -77,6 +81,10 @@ impl<'a> Progress<'a> {
         if self.active { Some(self) } else { None }
     }
 
+    pub fn enabled(&self) -> bool {
+        self.active
+    }
+
     pub fn observe(&mut self, event: Event) -> io::Result<()> {
         self.observer()
             .map_or(Ok(()), |observer| observer.update(event))
@@ -96,7 +104,7 @@ impl<'a> Progress<'a> {
 
 impl Observer for Progress<'_> {
     fn update(&mut self, event: Event) -> io::Result<()> {
-        match receive() {
+        match receive(0) {
             Ok(Some(b'c') | None) => self.cancelled = true,
             Ok(_) => (),
             Err(err) if err.kind() == ErrorKind::WouldBlock => (),

@@ -1120,12 +1120,26 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
             Ok(())
         }
         [cmd, name] if cmd == "saved-search-run" => saved_searches::run(name, out, ui),
-        [cmd, path, first] if ui && cmd == "archive-list" => {
-            let first = first
-                .to_str()
-                .and_then(|s| s.parse().ok())
-                .ok_or_else(invalid)?;
-            archive::listing(Path::new(path), first, out)
+        [cmd, path, options @ ..] if (ui && (cmd == "archive-list" || cmd == "archive-page")) || cmd == "archive-list-json" => {
+            let (first, expected) = match options {
+                [] => (0, None),
+                [first] => (first.to_str().and_then(|s| s.parse().ok()).ok_or_else(invalid)?, None),
+                [first, revision] => (
+                    first.to_str().and_then(|s| s.parse().ok()).ok_or_else(invalid)?,
+                    Some(revision.to_str().ok_or_else(invalid)?),
+                ),
+                _ => return Err(invalid()),
+            };
+            let output = match cmd.to_str() {
+                Some("archive-list") => archive::Listing::Legacy,
+                Some("archive-page") => archive::Listing::Desktop,
+                _ => archive::Listing::Json,
+            };
+            archive::listing(Path::new(path), first, expected, output, out)
+        }
+        [cmd, path, index, expected] if cmd == "archive-extract" => {
+            let index = index.to_str().and_then(|s| s.parse().ok()).ok_or_else(invalid)?;
+            archive::unpack_member(Path::new(path), index, expected.to_str().ok_or_else(invalid)?, ui, out)
         }
         [cmd, path] if ui && cmd == "archive-pack" => archive::pack(Path::new(path), out),
         [cmd, directory, names @ ..] if ui && cmd == "archive-pack-set" => {
@@ -1529,6 +1543,7 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
         writeln!(out, "\nAgenticOS 復原更名\n  agenticos --files rename-undo-status 目錄 [--json]\n  agenticos --files rename-undo 目錄 紀錄識別碼")?;
         writeln!(out, "\nAgenticOS 十六進位檢視\n  agenticos --files hex 檔案 [偏移量 [位元組數]]\n  偏移量可用十進位或 0x 開頭的十六進位。預設讀取 256 位元組，上限 4096。")?;
         writeln!(out, "\nAgenticOS ZIP 壓縮\n  agenticos --files zip 路徑 [路徑…]\n  將同一資料夾中的項目打包，輸出新 ZIP 的路徑。")?;
+        writeln!(out, "\nAgenticOS 封存檔\n  agenticos --files archive-list-json 封存檔 [起始索引 [版本識別碼]]\n  agenticos --files archive-extract 封存檔 項目索引 版本識別碼\n  項目索引從 0 起算。版本識別碼由清單的 revision 欄位取得。")?;
         writeln!(out, "\nAgenticOS 資料夾比較\n  diff -qr -- 目錄一 目錄二\n  agenticos --files compare-tree-json 目錄一 目錄二 [結果筆數]")?;
         writeln!(out, "\nAgenticOS 快速搜尋\n  agenticos --files search-home 關鍵字\n  agenticos --files search-home-json 關鍵字")?;
         writeln!(out, "\nAgenticOS 預設開啟程式\n  agenticos --files default-app 檔案 [system|preview|text-editor|document-editor|media-player]")?;
@@ -1542,8 +1557,8 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
     let archive = commands.first().is_some_and(|cmd| {
         matches!(
             (ui, cmd.to_str()),
-            (true, Some("archive-list" | "archive-pack" | "archive-pack-set" | "archive-unpack"))
-                | (false, Some("zip"))
+            (true, Some("archive-list" | "archive-page" | "archive-list-json" | "archive-pack" | "archive-pack-set" | "archive-unpack" | "archive-extract"))
+                | (false, Some("zip" | "archive-list-json" | "archive-extract"))
         )
     });
     let favorite = ui && commands.first().is_some_and(|cmd| {

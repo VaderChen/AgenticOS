@@ -36,7 +36,7 @@ enum { PAGE = 24, ROW = 32, TOP = 76, DIRECTORY_TOP = 106, OUTPUT_BYTES = 64 * 1
 enum { PREVIEW_TOP = 52, PREVIEW_EDGE = 18, PREVIEW_FOOT = 56, IMAGE_W = 1600, IMAGE_H = 1200 };
 enum { HEX_BYTES = 256, HEX_ROW = 22, HEX_TOP = 112 };
 enum Request { LIST, TAG_READ, TAG_CHANGE, MOUNT_LOCATION, MOUNT_VOLUME, UNMOUNT_VOLUME, FOLDERS, PREVIEW, PREVIEW_MATCH, OPEN_ITEM, OPEN_HANDLERS, SAVE_DEFAULT_APP, ADJACENT_PAGE, CHANGE, CREATE_FILE, PASTE_IMAGE, COPY_ITEM, MOVE_ITEM, TRASH_LIST,
-               TRASH_LIST_FOR_EMPTY, TRASH_ITEM, TRASH_EMPTY, RESTORE_ITEM, SEARCH_FILES, INFO_ITEM, INFO_MODE_CHANGE, INFO_USAGE, INFO_CHECKSUM, INFO_COMPARE, ZIP_LIST, ZIP_PACK, ZIP_UNPACK,
+               TRASH_LIST_FOR_EMPTY, TRASH_ITEM, TRASH_EMPTY, RESTORE_ITEM, SEARCH_FILES, INFO_ITEM, INFO_MODE_CHANGE, INFO_USAGE, INFO_CHECKSUM, INFO_COMPARE, ZIP_LIST, ZIP_PACK, ZIP_UNPACK, ZIP_MEMBER,
                FAVORITES, RECENT_TOUCH, RECENT_CLEAR, SAVED_SEARCH_LIST, SAVED_SEARCH_ADD, SAVED_SEARCH_REMOVE,
                SELECT_NAMES, BATCH_COPY, BATCH_MOVE, BATCH_TRASH, BATCH_RESTORE, BATCH_DROP, BATCH_DUPLICATE, BATCH_SYMLINK,
                RENAME_PLAN, BATCH_RENAME, RENAME_UNDO_STATUS, RENAME_UNDO, HEX_PAGE };
@@ -46,7 +46,7 @@ static bool batch_creates_sibling(enum Request request) {
 static bool transfer_request(enum Request request) {
   return request == COPY_ITEM || request == MOVE_ITEM || request == BATCH_COPY ||
          request == BATCH_MOVE || request == BATCH_DROP || request == BATCH_DUPLICATE ||
-         request == ZIP_PACK;
+         request == ZIP_PACK || request == ZIP_MEMBER;
 }
 static bool batch_request(enum Request request) {
   return request == BATCH_COPY || request == BATCH_MOVE || request == BATCH_TRASH ||
@@ -129,10 +129,11 @@ struct ZipEntry {
 };
 struct ZipView {
   char *path, *name, *data;
+  char revision[128];
   struct ZipEntry rows[PAGE];
-  size_t first, total;
+  size_t first, total, selected;
   int top, count, visible;
-  bool quick_preview;
+  bool quick_preview, legacy;
 };
 enum RenameMode { RENAME_PREFIX, RENAME_SUFFIX, RENAME_REPLACE, RENAME_MODES };
 struct RenameRow { char *old, *new; char state; };
@@ -1454,8 +1455,21 @@ static void reload_after_change(bool trashed) {
   list(directory,files->start);
 }
 
+static bool zip_list(size_t first);
+
 static bool read_zip_page(char *header, const char *body) {
   uint64_t bounds[2];
+  struct ZipView *zip = files->zip;
+  const char *revision = "";
+  if (!zip->legacy) {
+    char *separator = strrchr(header,'\t');
+    if (!separator) return false;
+    *separator = 0;
+    revision = separator+1;
+    size_t length = strlen(revision);
+    if (!length || length >= sizeof zip->revision || strspn(revision,"0123456789abcdef:-") != length)
+      return false;
+  }
   if (!body || !file_wire_numbers(header,bounds,2) || bounds[0] > bounds[1] || bounds[1] > SIZE_MAX)
     return false;
   char *data = strdup(body);
@@ -1481,9 +1495,9 @@ static bool read_zip_page(char *header, const char *body) {
     free(data);
     return false;
   }
-  struct ZipView *zip = files->zip;
   free(zip->data);
   zip->data = data;
+  strcpy(zip->revision,revision);
   zip->first = (size_t)bounds[0];
   zip->total = (size_t)bounds[1];
   zip->count = count;
@@ -1507,12 +1521,20 @@ static unsigned finish_zip(char *record) {
   if (!slash) return T_files_io;
   char path[PATH_MAX];
   int prefix = (int)(slash-files->selected_path);
+  if (files->request == ZIP_MEMBER) {
+    if (kind[0] != 'f') return T_files_io;
+    int length = snprintf(path,sizeof path,"%.*s/%s",prefix,files->selected_path,name);
+    if (length < 0 || (size_t)length >= sizeof path) return T_files_invalid;
+    files_text_created(path);
+    return T_files_zip_member_saved;
+  }
   int length = kind[0]=='d' ? snprintf(path,sizeof path,"%.*s/%s",prefix,files->selected_path,name) :
                               snprintf(path,sizeof path,"%.*s",prefix ? prefix : 1,files->selected_path);
   if (length < 0 || (size_t)length >= sizeof path) return T_files_invalid;
   clear_zip();
   clear_matches();
   tree_changed();
+  files->refresh_listing = false;
   list(path,0);
   if (files->child > 0) files->list_notice = T_files_zip_extracted;
   else files->view = BROWSER;
@@ -1820,6 +1842,12 @@ static void response(void) {
     return;
   }
   if (!strncmp(header, "E\t", 2)) {
+    if (files->request == ZIP_LIST && files->zip && !files->zip->data && !files->zip->legacy &&
+        !strcmp(header+2,"invalid")) {
+      files->zip->legacy = true;
+      zip_list(0);
+      return;
+    }
     if (batch_request(files->request)) invalidate_batch_paths(false);
     if (files->request == BATCH_RENAME && files->rename_draft) files->rename_draft->ready = false;
     if (files->request == LIST && files->pending_open) {
@@ -1832,6 +1860,14 @@ static void response(void) {
     if (decoding_preview()) clear_preview();
     files->mount_scan = false;
     unsigned message = error_message(header+2);
+    if (files->request == ZIP_MEMBER && message == T_files_transfer_cancelled)
+      message = T_files_zip_member_cancelled;
+    if (files->zip && (files->request == ZIP_LIST || files->request == ZIP_MEMBER) &&
+        !strcmp(header+2,"changed")) {
+      files->zip->revision[0] = 0;
+      files->zip->selected = 0;
+      message = T_files_zip_changed;
+    }
     if (files->request == ZIP_PACK && message == T_files_transfer_cancelled)
       message = T_files_zip_cancelled;
     if (files->request == HEX_PAGE && (message == T_files_info_changed || message == T_files_missing)) {
@@ -1896,7 +1932,7 @@ static void response(void) {
     bool loaded = !strncmp(header,"Z\t",2) && read_zip_page(header+2,body);
     if (loaded) scroll_bar_show(&files->main_scroll,hal.millis());
     notify(loaded ? 0 : T_files_zip_invalid);
-  } else if (files->request == ZIP_PACK || files->request == ZIP_UNPACK) {
+  } else if (files->request == ZIP_PACK || files->request == ZIP_UNPACK || files->request == ZIP_MEMBER) {
     notify(!strncmp(header,"A\t",2) ? finish_zip(header+2) : T_files_io);
   } else if (files->request == FOLDERS) {
     unsigned message = strncmp(header,"F\t",2) ? T_files_io : folders_received(header+2,body);
@@ -2569,9 +2605,16 @@ static bool archive_name(const char *name) {
 }
 
 static bool zip_list(size_t first) {
+  struct ZipView *zip = files->zip;
   char position[24];
   snprintf(position,sizeof position,"%zu",first);
-  return start(ZIP_LIST,"archive-list",files->zip->path,position);
+  char *args[] = {"agenticos","--files","--ui",zip->legacy ? "archive-list" : "archive-page",zip->path,position,
+                  *zip->revision ? zip->revision : NULL,NULL};
+  return run_request(ZIP_LIST,"/opt/agenticos/agenticos",args);
+}
+
+static bool zip_list_ready(void) {
+  return files->zip->data && (files->zip->legacy || *files->zip->revision);
 }
 
 static void open_zip(const char *path, const char *name, bool quick_preview) {
@@ -2613,6 +2656,25 @@ static void zip_change(const char *path, bool unpack) {
   if (files->child > 0) return;
   snprintf(files->selected_path,sizeof files->selected_path,"%s",path);
   start(unpack ? ZIP_UNPACK : ZIP_PACK,unpack ? "archive-unpack" : "archive-pack",files->selected_path,NULL);
+}
+
+static bool zip_member_ready(void) {
+  const struct ZipView *zip = files->zip;
+  size_t first_visible = zip->first+(size_t)zip->top;
+  return files->child <= 0 && *zip->revision && zip->selected > first_visible &&
+         zip->selected-first_visible <= (size_t)zip->visible &&
+         zip->selected-zip->first <= (size_t)zip->count &&
+         zip->rows[zip->selected-zip->first-1].kind == 'f';
+}
+
+static void zip_extract_member(void) {
+  if (!zip_member_ready()) return;
+  struct ZipView *zip = files->zip;
+  char position[24];
+  snprintf(position,sizeof position,"%zu",zip->selected-1);
+  snprintf(files->selected_path,sizeof files->selected_path,"%s",zip->path);
+  char *args[] = {"agenticos","--files","--ui","archive-extract",files->selected_path,position,zip->revision,NULL};
+  run_request(ZIP_MEMBER,"/opt/agenticos/agenticos",args);
 }
 
 static void zip_selection(void) {
@@ -3674,8 +3736,14 @@ static struct ControlRect info_button(int w, int h) {
   return (struct ControlRect){w-12-width,h-45,width,36};
 }
 static struct ControlRect zip_unpack_button(int w, int h) {
-  int width = label_button_width(tr(T_files_zip_unpack),126);
+  int width = label_button_width(tr(T_files_zip_all),126);
   return (struct ControlRect){w-12-width,h-45,width,36};
+}
+static struct ControlRect zip_member_button(int w, int h) {
+  return (struct ControlRect){zip_unpack_button(w,h).x-46,h-45,40,36};
+}
+static struct ControlRect zip_reload_button(int w) {
+  return (struct ControlRect){w-54,9,40,36};
 }
 static struct ControlRect zip_action_button(int w, int h) {
   return (struct ControlRect){info_button(w,h).x-62,h-45,56,36};
@@ -5247,9 +5315,22 @@ void files_tap(int x, int y, int w, int h) {
   if (files->view == SAVED_SEARCHES) { saved_search_tap(x,y,w,h); return; }
   if (files->view == RENAME_FORM || files->view == RENAME_RESULTS) { tap_rename(x,y,w,h); return; }
   if (files->view == ZIP_CONTENT) {
-    if (hit(x,y,12,4,34,44)) back_from_zip();
-    else if (files->zip->data && files->child <= 0 &&
-             control_contains(zip_unpack_button(w,h),x,y)) zip_change(files->zip->path,true);
+    struct ZipView *zip = files->zip;
+    if (hit(x,y,12,4,34,44)) { back_from_zip(); return; }
+    if (files->child > 0) return;
+    if (!zip_list_ready()) {
+      if (control_contains(zip_reload_button(w),x,y)) zip_list(0);
+    } else if (control_contains(zip_unpack_button(w,h),x,y)) {
+      zip_change(zip->path,true);
+    } else if (control_contains(zip_member_button(w,h),x,y)) {
+      zip_extract_member();
+    } else {
+      int row = list_view_hit(file_rows(w,h),x,y);
+      if (row >= 0 && zip->top+row < zip->count) {
+        zip->selected = zip->first+(size_t)(zip->top+row)+1;
+        desktop_invalidate();
+      }
+    }
     return;
   }
   if (files->view == PROPERTIES) {
@@ -5539,11 +5620,26 @@ bool files_key(unsigned key, bool down) {
     return true;
   }
   if (files && files->view == ZIP_CONTENT && down) {
+    struct ZipView *zip = files->zip;
     if (key == KEY_ESCAPE || key == KEY_BACKSPACE || (key == KEY_SPACE && files->zip->quick_preview))
       back_from_zip();
-    else if (key == KEY_HOME) scroll_to(0);
-    else if (key == KEY_END) scroll_to(files->zip->total);
-    else if (key == KEY_UP || key == KEY_DOWN) files_scroll(key==KEY_UP ? -1 : 1);
+    else if (key == KEY_ENTER || key == KEY_KP_ENTER) {
+      if (!zip_list_ready() && files->child <= 0) zip_list(0);
+      else zip_extract_member();
+    } else if (key == KEY_HOME || key == KEY_END) {
+      zip->selected = key == KEY_HOME ? (zip->total > 0) : zip->total;
+      scroll_to(key == KEY_HOME ? 0 : zip->total);
+    } else if ((key == KEY_UP || key == KEY_DOWN) && zip->total && zip_list_ready()) {
+      size_t first = zip->first+(size_t)zip->top, last = first+(size_t)zip->visible;
+      size_t selected = zip->selected;
+      if (selected <= first || selected > last) selected = first+1;
+      else if (key == KEY_UP && selected > 1) --selected;
+      else if (key == KEY_DOWN && selected < zip->total) ++selected;
+      zip->selected = selected;
+      if (selected <= first) scroll_to(selected-1);
+      else if (selected > last) scroll_to(selected-(size_t)(zip->visible > 0 ? zip->visible : 1));
+      else desktop_invalidate();
+    }
     else if (key == KEY_PAGEUP || key == KEY_PAGEDOWN)
       files_scroll(key==KEY_PAGEUP ? -files->zip->visible : files->zip->visible);
     return true;
@@ -5957,10 +6053,12 @@ static void format_compact_size(char *output, size_t capacity, uint64_t bytes) {
 static void draw_transfer_progress(int w,int h) {
   const struct FileTransferProgress *transfer = &files->progress;
   const struct ControlRect cancel = transfer_cancel_button(w,h);
-  int x = (files->view == SEARCH_RESULTS ? 12 : content_left(w))+4;
+  int x = (files->view == SEARCH_RESULTS || files->view == ZIP_CONTENT ? 12 : content_left(w))+4;
   int right = cancel.x-16, width = right-x;
   unsigned title = files->request == ZIP_PACK ?
     (transfer->stopping ? T_files_zip_stopping : T_files_zip_compressing) :
+    files->request == ZIP_MEMBER ?
+    (transfer->stopping ? T_files_transfer_stopping : T_files_zip_extracting) :
     transfer->stopping ? T_files_transfer_stopping :
     files->request == BATCH_DROP ? T_files_transfer_working :
     files->request == MOVE_ITEM || files->request == BATCH_MOVE ?
@@ -6026,8 +6124,10 @@ static void draw_sort_entry(int w, int y, const struct Entry *entry) {
 
 static void draw_zip(int w, int h) {
   struct ZipView *zip = files->zip;
-  control_detail_title(12,w-(files->child > 0 ? 48 : 12),zip->name, T_back);
+  bool reload = !zip_list_ready() && files->child <= 0;
+  control_detail_title(12,w-(reload || files->child > 0 ? 58 : 12),zip->name, T_back);
   if (files->child > 0) linux_activity(w-36,17,ACCENT);
+  else if (reload) control_icon_action(zip_reload_button(w),IC_RELOAD,T_hardware_refresh,false);
   struct ListView list = file_rows(w,h);
   zip->visible = list.rows;
   size_t last = scroll_last((size_t)zip->count,(size_t)zip->visible);
@@ -6042,7 +6142,8 @@ static void draw_zip(int w, int h) {
   for (int line = 0; line < list.rows && zip->top+line < zip->count; ++line) {
     struct ControlRect r = list_view_row(list,line);
     const struct ZipEntry *entry = &zip->rows[zip->top+line];
-    list_view_row_draw(r,false,(zip->first+(size_t)zip->top+(size_t)line)%2!=0);
+    size_t index = zip->first+(size_t)zip->top+(size_t)line;
+    list_view_row_draw(r,zip->selected == index+1,index%2!=0);
     enum Icon icon = entry->kind=='d' ? IC_FOLDER : entry->kind=='l' ? IC_LINK :
                      entry->kind=='o' ? IC_INFO : IC_FILE;
     linux_icon(icon,r.x+8,r.y+6,20,ACCENT,0);
@@ -6058,6 +6159,10 @@ static void draw_zip(int w, int h) {
     }
   }
   scroll_bar_draw(file_bar(w,h),&files->main_scroll);
+  if (transfer_active()) {
+    draw_transfer_progress(w,h);
+    return;
+  }
   if (files->notice) label(12,h-66,tr(files->notice),INK,1,w-12);
   else if (zip->data && !zip->total) label(20,TOP+8,tr(T_files_zip_empty),DIM,1,w-12);
   if (zip->data) {
@@ -6068,9 +6173,11 @@ static void draw_zip(int w, int h) {
       snprintf(count,sizeof count,"%zu–%zu / %zu",first+(count_visible>0),first+count_visible,zip->total);
       label(12,h-33,count,DIM,1,w-12);
     }
-    if (!files->child) {
+    if (files->child <= 0 && zip_list_ready()) {
       struct ControlRect button = zip_unpack_button(w,h);
-      control_action(button.x,button.y,button.w,IC_INSTALL,tr(T_files_zip_unpack),true);
+      bool member = zip_member_ready();
+      control_action(button.x,button.y,button.w,IC_FOLDER,tr(T_files_zip_all),!member);
+      if (member) control_icon_action(zip_member_button(w,h),IC_INSTALL,T_files_zip_member,true);
     }
   }
 }
