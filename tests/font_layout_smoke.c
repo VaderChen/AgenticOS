@@ -30,6 +30,10 @@ void linux_blend(int x, int y, unsigned rgb, uint8_t alpha) {
 void linux_blend_row(int x, int y, unsigned rgb, const uint8_t *alpha, int count) {
     for (int i = 0; i < count; i++) if (alpha[i]) linux_blend(x+i, y, rgb, alpha[i]);
 }
+void linux_blend_bold_row(int x, int y, unsigned rgb, const uint8_t *alpha, int count) {
+    linux_blend_row(x+1,y,rgb,alpha,count);
+    linux_blend_row(x,y,rgb,alpha,count);
+}
 static void check_glyph(unsigned cp, int scale) {
     int order[] = {0, lang <= 1 ? 1 : (int)lang, 1, 2, 3};
     const stbtt_fontinfo *face = NULL;

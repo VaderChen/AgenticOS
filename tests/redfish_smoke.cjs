@@ -28,11 +28,22 @@ const root='/redfish/v1/';
 const ref=leaf=>({'@odata.id':root+leaf});
 const collection=(...members)=>({Members:members});
 const entries={
-  '':{RedfishVersion:'1.20.0',Systems:ref('Systems'),Chassis:ref('Chassis'),Managers:ref('Managers')},
+  '':{RedfishVersion:'1.20.0',Systems:ref('Systems'),Chassis:ref('Chassis'),Managers:ref('Managers'),UpdateService:ref('UpdateService')},
   Managers:collection({...ref('Managers/1'),Name:'BMC'}),
-  'Managers/1':{Name:'BMC',FirmwareVersion:'3.26',ManagerType:'BMC'},
+  'Managers/1':{Name:'BMC',FirmwareVersion:'3.26',ManagerType:'BMC',EthernetInterfaces:ref('Managers/1/EthernetInterfaces')},
+  'Managers/1/EthernetInterfaces':collection({...ref('Managers/1/EthernetInterfaces/1'),MACAddress:'02:00:00:00:00:01'}),
   Systems:collection(ref('Systems/1')),
-  'Systems/1':{Name:'Rack 1',Model:'QA system',Status:{Health:'OK'},PowerState:'On',ProcessorSummary:{Count:2},MemorySummary:{TotalSystemMemoryGiB:64}},
+  'Systems/1':{Name:'Rack 1',Model:'QA system',Status:{Health:'OK'},PowerState:'On',ProcessorSummary:{Count:2},MemorySummary:{TotalSystemMemoryGiB:64},
+    Boot:{BootSourceOverrideEnabled:'Once',BootSourceOverrideTarget:'Pxe'},Processors:ref('Systems/1/Processors'),LogServices:ref('Systems/1/LogServices'),
+    Actions:{'#ComputerSystem.Reset':{target:root+'Systems/1/Actions/ComputerSystem.Reset','@Redfish.ActionInfo':root+'Systems/1/ResetActionInfo'}}},
+  'Systems/1/ResetActionInfo':{Parameters:[{Name:'ResetType',AllowableValues:['On','GracefulRestart']}]},
+  'Systems/1/Processors':collection({...ref('Systems/1/Processors/1'),Model:'QA processor'}),
+  'Systems/1/LogServices':collection({...ref('Systems/1/LogServices/SEL'),Entries:ref('Systems/1/LogServices/SEL/Entries')}),
+  'Systems/1/LogServices/SEL/Entries':{...collection({Id:'1',Message:'First event'}),'Members@odata.nextLink':'?page=2'},
+  'Systems/1/LogServices/SEL/Entries?page=2':collection({Id:'2',Message:'Second event',OEM:{Identity:'private-field'}}),
+  UpdateService:{FirmwareInventory:ref('UpdateService/FirmwareInventory')},
+  'UpdateService/FirmwareInventory':collection({...ref('UpdateService/FirmwareInventory/BIOS'),Version:'2.2'}),
+  'TaskService/TaskMonitors/1':{TaskState:'Running'},
   Chassis:collection(ref('Chassis/1'),ref('Chassis/2')),
   'Chassis/1':{Name:'Front',Model:'Rackmount',Sensors:ref('Sensors'),EnvironmentMetrics:ref('Env'),
     ThermalSubsystem:ref('Cooling'),PowerSubsystem:ref('Supply')},
@@ -60,18 +71,32 @@ const entries={
     openssl('req','-newkey','rsa:2048','-nodes','-subj','/CN=localhost','-keyout','tls.key','-out','tls.csr');
     fs.writeFileSync(path.join(dir,'extensions'),'basicConstraints=critical,CA:FALSE\nsubjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n');
     openssl('x509','-req','-in','tls.csr','-CA','ca.pem','-CAkey','ca.key','-CAcreateserial','-days','1','-extfile','extensions','-out','tls.pem');
-    let mode='',authenticated=0,unexpected=0;
+    let mode='',authenticated=0,unexpected=0,actions=0;
     let nextPage;
     const requests=[];
     server=https.createServer({key:fs.readFileSync(path.join(dir,'tls.key')),cert:fs.readFileSync(path.join(dir,'tls.pem'))},(req,res)=>{
       if(req.headers.authorization!=='Basic '+Buffer.from('reader:fixture-pass').toString('base64')){res.writeHead(401);res.end();return;}
       authenticated++;
       const key=req.url.slice(root.length);
+      if(req.method==='POST' && key==='Systems/1/Actions/ComputerSystem.Reset'){
+        actions++;
+        let body='';
+        req.on('data',chunk=>body+=chunk);
+        req.on('end',()=>{
+          assert.deepEqual(JSON.parse(body),{ResetType:'GracefulRestart'});
+          res.writeHead(202,{Location:root+'TaskService/TaskMonitors/1'});
+          res.end();
+        });
+        return;
+      }
       if(mode==='waitForFirst' && key==='Sensors?page=2'){
         nextPage.then(()=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify(entries[key]));});
         return;
       }
       requests.push(key);
+      if(mode==='bmcPartial' && key==='Systems/1/LogServices/SEL/Entries?page=2'){
+        res.writeHead(503);res.end();return;
+      }
       if(mode==='offline' && key===''){res.writeHead(503);res.end();return;}
       if(key==='Sensors/hidden'||key==='Sensors/removed'){
         res.writeHead(mode==='unauthorized'?401:key.endsWith('hidden')?403:404);res.end();return;
@@ -123,6 +148,72 @@ const entries={
     assert.deepEqual(fields.slice(5),['warning','','','0','30','45','']);
     assert.equal(unexpected,0);
     console.log('Redfish HTTPS 讀取通過，含設備、分頁感測器與舊版電源及散熱資源，共 '+rows.length+' 筆。');
+    const bmc=async (...args)=>{
+      const result=await command(['bmc','lab',...args,'--json']);
+      assert.equal(result.code,0,result.error);
+      return JSON.parse(result.out);
+    };
+    const power=await bmc('power');
+    assert.equal(power.entries[0].data.PowerState,'On');
+    assert.equal(power.entries[0].uri,root+'Systems/1');
+    assert.equal((await bmc('boot')).entries[0].data.Boot.BootSourceOverrideTarget,'Pxe');
+    assert.ok((await bmc('hardware')).entries.some(e=>e.kind==='processor' && e.data.Model==='QA processor'));
+    assert.ok((await bmc('network')).entries.some(e=>e.kind==='ethernet-interface'));
+    assert.ok((await bmc('firmware')).entries.some(e=>e.kind==='firmware' && e.data.Version==='2.2'));
+    for(const [selection,value] of [['power','On'],['boot','Pxe'],['events','First event'],
+      ['hardware','QA processor'],['firmware','2.2'],['network','02:00:00:00:00:01']]){
+      const desktop=await command(['bmc','lab',selection,'--ui-events']);
+      assert.equal(desktop.code,0,desktop.error);
+      assert.ok(desktop.out.startsWith('S\tlocal\n') && desktop.out.endsWith('END\n'));
+      assert.match(desktop.out,/^BEGIN\tbmc$/m);
+      assert.ok(desktop.out.split('\n').some(line=>line.includes('\tbmc_record\t')&&line.split('\t')[4]===value),selection);
+    }
+    mode='bmcPartial';
+    const partial=await command(['bmc','lab','events','--ui-events']);
+    assert.equal(partial.code,0,partial.error);
+    assert.match(partial.out,/First event/);
+    assert.match(partial.out,/\tbmc_partial\t/);
+    assert.ok(partial.out.endsWith('END\n'));
+    mode='';
+    const event=entries['Systems/1/LogServices/SEL/Entries'].Members[0];
+    const original=event.Message;
+    event.Message='會議\n已結束'.repeat(24);
+    const long=await command(['bmc','lab','events','--ui-events']);
+    assert.equal(long.code,0,long.error);
+    const parts=long.out.split('\n').map(line=>line.split('\t')).filter(row=>row[2]==='bmc_record' && row[4].includes('會議'));
+    assert.ok(parts.length>1 && parts.every(row=>Buffer.byteLength(row[4])<=119));
+    assert.equal(parts.map(row=>row[4]).join(''),event.Message.replaceAll('\n',' '));
+    event.Message=original;
+    const stream=await command(['bmc','lab','events','--json-lines']);
+    assert.equal(stream.code,0,stream.error);
+    assert.deepEqual(stream.out.trim().split('\n').map(JSON.parse).filter(e=>e.kind==='event').map(e=>e.data.Message),
+      ['First event','Second event']);
+    const bad=await command(['bmc','lab','power','off',root+'Systems/1']);
+    assert.notEqual(bad.code,0);assert.match(bad.error,/ForceOff/);
+    assert.equal(actions,0);
+    assert.notEqual((await command(['bmc','lab','power','restart'])).code,0);
+    assert.notEqual((await command(['bmc','lab','resource','https://localhost:1/redfish/v1/secret'])).code,0);
+    const receipt=await bmc('power','restart',root+'Systems/1');
+    assert.equal(receipt.receipt,'accepted');assert.equal(actions,1);
+    assert.equal((await bmc('resource',receipt.task_uri)).TaskState,'Running');
+    console.log('Redfish 管理 API 通過事件分頁、資源讀取、開機設定、韌體與電源動作回執測試。');
+    const available=await command(['bmc','agent-list','0']);
+    assert.equal(available.code,0,available.error);
+    assert.deepEqual(JSON.parse(available.out).controllers.map(entry=>entry.controller),['lab','unknown-ca']);
+    assert.ok(!available.out.includes(origin) && !available.out.includes('fixture-pass'));
+    const events=entries['Systems/1/LogServices/SEL/Entries?page=2'].Members;
+    events[0].Message='Second event reader fixture-pass '+origin+' '+Buffer.from('reader:fixture-pass').toString('base64');
+    const denied=await command(['bmc','agent-read','lab','reset','0']);
+    assert.notEqual(denied.code,0);
+    const view=await command(['bmc','agent-read','lab','events','0']);
+    assert.equal(view.code,0,view.error);
+    assert.equal(JSON.parse(view.out).status,'ok');
+    assert.ok(JSON.parse(view.out).entries.some(entry=>entry.data.Message?.startsWith('Second event')));
+    for(const secret of ['reader','fixture-pass','127.0.0.1','private-field',Buffer.from('reader:fixture-pass').toString('base64')])
+      assert.ok(!view.out.includes(secret),secret);
+    assert.equal(actions,1);
+    events[0].Message='Second event';
+    console.log('Agent 查詢只回傳控制器別名與讀值，已排除密碼、認證資料、來源位址和廠商私有欄位。');
     mode='offline';
     const watch=spawn(binary,['watch','lab','--ui-v2'],{env:{...process.env,XDG_CONFIG_HOME:dir},stdio:['ignore','pipe','ignore']});
     try {
@@ -169,6 +260,12 @@ const entries={
     assert.ok(bounded.filter(r=>r.key==='sensor').length>100);
     assert.equal(bounded.filter(r=>r.key==='notice').length,1);
     assert.equal(requests.length,160);
+    const firstPage=JSON.parse((await command(['bmc','agent-read','lab','sensors','0'])).out);
+    const secondPage=JSON.parse((await command(['bmc','agent-read','lab','sensors',String(firstPage.next_offset)])).out);
+    assert.equal(firstPage.entries.length,24);
+    assert.equal(firstPage.next_offset,24);
+    assert.notDeepEqual(firstPage.entries,secondPage.entries);
+    assert.equal(firstPage.notice_count,1);
     assert.equal((await command(['remove','lab'])).code,0);assert.ok(!fs.existsSync(config));
     console.log('已驗證新舊散熱與電源、門檻與缺值、韌體資訊、同源分頁、部分資源拒絕、循環分頁與登入失敗。');
   } finally {

@@ -10,11 +10,20 @@ mod paint_file;
 #[path = "agenticos/open.rs"]
 mod open;
 #[cfg(target_os = "linux")]
+#[path = "agenticos/terminal_layout.rs"]
+mod terminal_layout;
+#[cfg(target_os = "linux")]
 #[path = "agenticos/screenshot.rs"]
 mod screenshot;
 #[cfg(target_os = "linux")]
 #[path = "agenticos/video.rs"]
 mod video;
+#[cfg(target_os = "linux")]
+#[path = "agenticos/vnc_share.rs"]
+mod vnc_share;
+#[cfg(target_os = "linux")]
+#[path = "agenticos/vnc_viewer.rs"]
+mod vnc_viewer;
 use agenticos::{
     auth::Api,
     machine::{Arch, Guest},
@@ -42,6 +51,13 @@ fn launch() -> Result<()> {
     #[cfg(target_os = "linux")]
     match env::args_os().nth(1).as_deref().and_then(std::ffi::OsStr::to_str) {
         Some("--files") => return files::run(env::args_os().skip(2).collect()),
+        Some("--print") => {
+            let args = env::args_os().skip(2).collect::<Vec<_>>();
+            return match args.as_slice() {
+                [mode, rest @ ..] if mode == "open" => open::print_center(rest),
+                _ => agenticos::printing::command(&args),
+            };
+        }
         Some(mode @ ("--git-status" | "--git-status-ui")) => {
             let mut args = env::args_os().skip(2);
             let directory = args.next().context("請指定 Git 工作樹中的絕對目錄路徑")?;
@@ -61,11 +77,38 @@ fn launch() -> Result<()> {
             }
             return Ok(());
         }
+        Some(mode @ ("--git-history" | "--git-history-ui")) => {
+            let mut args = env::args_os().skip(2);
+            let directory = args.next().context("請指定 Git 工作樹中的絕對目錄路徑")?;
+            let directory = std::path::Path::new(&directory);
+            if mode == "--git-history-ui" {
+                ensure!(args.next().is_none(), "用法 agenticos --git-history-ui 絕對目錄路徑");
+                use std::io::{BufWriter, Write};
+                let mut output = BufWriter::new(std::io::stdout().lock());
+                agenticos::git_status::write_history_view(directory, &mut output)?;
+                output.flush()?;
+            } else {
+                let start = args.next().map(|value| {
+                    value.to_str().and_then(|value| value.parse::<usize>().ok())
+                        .context("Git 提交紀錄起始索引無效")
+                }).transpose()?.unwrap_or(0);
+                let anchor = args.next();
+                let anchor = anchor.as_ref().map(|value| value.to_str().context("Git 版本識別碼無效")).transpose()?;
+                ensure!(args.next().is_none(), "用法 agenticos --git-history 絕對目錄路徑 [起始索引 版本識別碼]");
+                let report = agenticos::git_status::inspect_history(directory, start, anchor)?;
+                println!("{}", serde_json::to_string(&report)?);
+            }
+            return Ok(());
+        }
         Some("--paint-file") => return paint_file::run(&env::args_os().skip(2).collect::<Vec<_>>()),
         Some("--mail-ui") => return agenticos::vault::mail_ui(),
         Some("--open") => open::run(env::args_os().skip(2).collect()),
+        Some("--reveal") => return open::reveal(&env::args_os().skip(2).collect::<Vec<_>>()),
         Some("--open-with") => open::run_with(&env::args_os().skip(2).collect::<Vec<_>>()),
+        Some("--open-result") => return open::run_result(&env::args_os().skip(2).collect::<Vec<_>>()),
         Some("--video") => return video::run(env::args_os().skip(2).collect()),
+        Some("--vnc-share-worker") => return vnc_share::run(),
+        Some("--vnc-viewer-worker") => return vnc_viewer::run(),
         Some("--screenshot") => return screenshot::request(env::args_os().skip(2)),
         Some("--screenshot-encode") => return screenshot::encode(env::args_os().skip(2)),
         _ => {}
@@ -92,6 +135,7 @@ fn launch() -> Result<()> {
                 }
                 return agenticos::characters::cli(options.into_iter());
             }
+            "--apps" => return agenticos::apps::catalog::cli(args),
             #[cfg(target_os = "linux")]
             "--notification-mode" => {
                 const USAGE: &str = "用法  agenticos --notification-mode [--json | --help]";
@@ -112,13 +156,38 @@ fn launch() -> Result<()> {
             #[cfg(target_os = "linux")]
             "--display-color" => return open::display_color(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
+            "--night-light" => return open::night_light(&args.collect::<Vec<_>>()),
+            #[cfg(target_os = "linux")]
+            "--display-motion" => return open::display_motion(&args.collect::<Vec<_>>()),
+            #[cfg(target_os = "linux")]
             "--magnifier" => return open::magnifier(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
             "--timer" => return open::timer(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
             "--stopwatch" => return open::stopwatch(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
+            "--alarm" => return open::alarm(&args.collect::<Vec<_>>()),
+            #[cfg(target_os = "linux")]
+            "--alarm-cue" if args.next().is_none() => return agenticos::voice::alarm_cue(),
+            #[cfg(target_os = "linux")]
             "--windows" => return open::windows(&args.collect::<Vec<_>>()),
+            #[cfg(target_os = "linux")]
+            "--settings" => return open::settings(&args.collect::<Vec<_>>()),
+            #[cfg(target_os = "linux")]
+            "--shortcuts" => return open::shortcuts(&args.collect::<Vec<_>>()),
+            #[cfg(target_os = "linux")]
+            "--recent-files" => {
+                ensure!(args.next().is_none(), "用法  agenticos --recent-files");
+                return open::show_recent_files();
+            }
+            #[cfg(target_os = "linux")]
+            "--device-levels" => return open::device_levels(&args.collect::<Vec<_>>()),
+            #[cfg(target_os = "linux")]
+            "--mouse" => return open::mouse(&args.collect::<Vec<_>>()),
+            #[cfg(target_os = "linux")]
+            "--key-repeat" => return open::key_repeat(&args.collect::<Vec<_>>()),
+            #[cfg(target_os = "linux")]
+            "--language-settings" => return open::language_settings(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
             "--terminal-directory" => {
                 const USAGE: &str = "用法  agenticos --terminal-directory [--json | --help]";
@@ -134,14 +203,20 @@ fn launch() -> Result<()> {
             #[cfg(target_os = "linux")]
             "--terminal-tabs" => return open::terminal_tabs(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
+            "--terminal-layout" => return terminal_layout::run(&args.collect::<Vec<_>>()),
+            #[cfg(target_os = "linux")]
+            "--file-tabs" => return open::file_tabs(&args.collect::<Vec<_>>()),
+            #[cfg(target_os = "linux")]
             "--display-info" => {
-                const USAGE: &str = "用法  agenticos --display-info [--json | --help]";
-                let option = args.next();
-                ensure!(args.next().is_none(), USAGE);
-                return match option.as_deref() {
-                    None => open::display_info(false),
-                    Some("--json") => open::display_info(true),
-                    Some("--help") => { println!("{USAGE}"); Ok(()) }
+                const USAGE: &str = "用法  agenticos --display-info [--retry] [--json]\n       agenticos --display-info --help";
+                let options: Vec<_> = args.collect();
+                let options: Vec<_> = options.iter().map(String::as_str).collect();
+                return match options.as_slice() {
+                    [] => open::display_info(false),
+                    ["--json"] => open::display_info(true),
+                    ["--retry"] => open::retry_graphics(false),
+                    ["--retry", "--json"] | ["--json", "--retry"] => open::retry_graphics(true),
+                    ["--help"] => { println!("{USAGE}"); Ok(()) }
                     _ => bail!("{USAGE}"),
                 };
             }
@@ -161,13 +236,34 @@ fn launch() -> Result<()> {
             "--plan-report" => return agenticos::plans::report::cli(args),
             "--plan-status" => return agenticos::plans::status::cli(args),
             #[cfg(target_os = "linux")]
+            "--firewall" => return agenticos::firewall::cli(args),
+            #[cfg(target_os = "linux")]
+            "--local-ai-api" => return agenticos::local_ai_api::cli(args.collect()),
+            #[cfg(target_os = "linux")]
             "--plan-control" => return open::plan_control(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
             "--color-meter" => return open::color_meter(&args.collect::<Vec<_>>()),
             "--conversation-export" => return agenticos::session::export_conversation_cli(args),
             "--conversation-context" => return agenticos::session::conversation_context_cli(args),
+            "--global-memory" => return agenticos::store::global_memory_cli(args),
             "--conversation-search" => return agenticos::session::conversation_search_cli(args),
+            "--reply-status" => return agenticos::session::reply_status_cli(args),
+            #[cfg(target_os = "linux")]
+            "--reply-live" => return open::reply_activity(&args.collect::<Vec<_>>(),false),
+            #[cfg(target_os = "linux")]
+            "--reply-stop" => return open::reply_activity(&args.collect::<Vec<_>>(),true),
+            #[cfg(target_os = "linux")]
+            "--reply-question" => return open::reply_question(&args.collect::<Vec<_>>()),
+            #[cfg(target_os = "linux")]
+            "--reply-resume" => return open::reply_resume(&args.collect::<Vec<_>>()),
             "--tool-log" => return agenticos::session::tool_log_cli(args),
+            "--find-tools" => {
+                #[cfg(target_os = "linux")]
+                let manifest = open::system_tool_manifest;
+                #[cfg(not(target_os = "linux"))]
+                let manifest = || None;
+                return agenticos::agent::find_tools_cli(args, manifest);
+            }
             "--notifications" => return agenticos::session::notifications_cli(args),
             "--bundled-apps-json" => {
                 ensure!(args.next().is_none(), "多餘的內建應用程式參數");
@@ -197,10 +293,32 @@ fn launch() -> Result<()> {
                 return agenticos::plans::report::save_from_stdin(&id);
             }
             #[cfg(target_os = "linux")]
+            "--memory-backup-save" => {
+                ensure!(args.next().is_none(), "多餘的備份參數");
+                return agenticos::plans::report::save_memory_backup_from_stdin();
+            }
+            #[cfg(target_os = "linux")]
             "--conversation-export-save" => {
                 let id = args.next().context("缺少對話識別碼")?;
                 ensure!(args.next().is_none(), "多餘的匯出參數");
                 return agenticos::plans::report::save_conversation_from_stdin(&id);
+            }
+            #[cfg(target_os = "linux")]
+            "--tool-result-export-save" => {
+                let id = args.next().context("缺少對話識別碼")?;
+                ensure!(args.next().is_none(), "多餘的匯出參數");
+                return agenticos::plans::report::save_tool_result_from_stdin(&id);
+            }
+            #[cfg(target_os = "linux")]
+            "--guest-file-export-save" => {
+                let name = args.next().context("缺少成果檔名")?;
+                ensure!(args.next().is_none(), "多餘的匯出參數");
+                return agenticos::plans::report::save_guest_file_from_stdin(&name);
+            }
+            #[cfg(target_os = "linux")]
+            "--guest-output-folder-save" => {
+                ensure!(args.next().is_none(), "多餘的匯出參數");
+                return agenticos::plans::report::save_guest_folder_from_stdin();
             }
             "--provider-setup" => return agenticos::provider::setup(args.collect()),
             "--ota" => return ota::run(args.collect()),
@@ -218,36 +336,65 @@ fn launch() -> Result<()> {
                     Arch::native().name()
                 );
                 println!("  --plan-status --help 查閱計畫進度與持續追蹤");
+                #[cfg(target_os = "linux")]
+                println!("  --firewall --help   查看及設定入站防火牆");
+                #[cfg(target_os = "linux")]
+                println!("  --local-ai-api --help   管理本地 AI 對外 API");
                 println!("  --calculate --help   計算算式或開啟原生計算機");
                 println!("  --characters --help 查閱字元、特殊符號及 Unicode 碼位");
+                println!("  --apps --help       搜尋應用程式庫與安裝狀態");
                 #[cfg(target_os = "linux")]
                 {
                     println!("  --plan-control --help 建立、開啟及控制背景計畫");
+                    println!("  --reply-question --help 查閱或回答前景 Agent 提問");
                     println!("  --color-meter --help 開啟螢幕取色器或讀取已選色值");
-                    println!("  --screenshot        擷取圖形桌面，儲存 PNG 或使用 --clipboard");
+                    println!("  --screenshot --help 擷取圖形桌面，支援選區、倒數、PNG 與剪貼簿");
                     println!("  --files --help     垃圾桶與 Linux 檔案操作說明");
                     println!("  --git-status 路徑  以 JSON 讀取 Git 分支與工作樹狀態");
+                    println!("  --git-history 路徑  以 JSON 讀取 Git 提交紀錄");
                     println!("  --open 路徑        用桌面應用程式開啟本機檔案");
                     println!("  --open-with --help 選擇這次開啟檔案的桌面應用程式");
+                    println!("  --open-result --help 用 JSON 回報桌面是否接受檔案開啟要求");
+                    println!("  --reveal [--follow-link] 路徑  在檔案管理員中選取項目或符號連結的目標");
                     println!("  --clipboard-history 開啟剪貼簿記錄");
-                    println!("  --display-info      查閱桌面合成器和螢幕輸出");
+                    println!("  --display-info      查閱桌面合成器和螢幕輸出，可用 --retry 重試 Vulkan");
                     println!("  --terminal-directory 查閱目前終端機分頁的本機工作資料夾");
                     println!("  --notification-mode 查閱桌面目前的勿擾模式");
                     println!("  --screen-idle        查閱或調整閒置熄屏時間與鎖定");
                     println!("  --display-color     查閱、設定或切換色彩濾鏡");
+                    println!("  --display-motion    查閱或設定減少動態效果");
                     println!("  --magnifier        查閱、設定或切換桌面放大鏡");
                     println!("  --timer              列出、建立、暫停、繼續或移除倒數計時器");
                     println!("  --stopwatch --help   查看碼表、開始、暫停、繼續、分圈或歸零");
+                    println!("  --alarm --help       開啟、查詢、排定或停止鬧鐘");
                     println!("  --windows --help     查閱視窗、設定置頂或排列位置");
+                    println!("  --settings --help    查找、開啟或列出系統設定頁面");
+                    println!("  --shortcuts --help   列出或搜尋桌面鍵盤快捷鍵");
+                    println!("  --recent-files       開啟最近開啟的檔案");
+                    println!("  --device-levels      查詢或調整桌面音量與背光亮度");
+                    println!("  --mouse --help       查詢或調整指標速度與捲動方向");
+                    println!("  --key-repeat --help  查詢或調整實體按鍵的重複輸入");
+                    println!("  --language-settings  查閱桌面語言、輸入法與語音設定");
                     println!("  --terminal-tabs [--json] 查閱終端機分頁與窗格");
+                    println!("  --terminal-layout save|open|show [--json]  儲存、開啟或查閱終端機配置");
+                    println!("  --file-tabs [--json] 查閱檔案管理員分頁");
                     println!("  --video --help     Vulkan 影片生成");
                 }
                 println!("  --plan-report --list|計畫識別碼 [資料目錄]    列出計畫或輸出 Markdown 報告");
                 println!("  --plan-report --compare 計畫識別碼 [資料目錄]    與來源計畫比較驗收");
                 println!("  --conversation-export [--json] [--include-incomplete] --list|--current|對話識別碼 [資料目錄]    列出或匯出已保存的對話");
                 println!("  --conversation-context [--json] [--local] [--stdin-draft] [--data-dir 目錄]    預覽目前對話的上下文");
+                println!("  --global-memory --help    管理、備份或還原跨對話的記憶");
                 println!("  --conversation-search 關鍵字 [--json] [--cursor 索引] [--data-dir 目錄]    搜尋已儲存的對話");
+                println!("  --reply-status --help  查詢待接續或已記錄的回覆");
+                #[cfg(target_os = "linux")]
+                println!("  --reply-live [--json]  查詢目前執行中的回覆與工具\n  --reply-stop 執行識別碼  向指定回覆送出停止要求");
+                #[cfg(target_os = "linux")]
+                println!("  --reply-resume --help  接續目前對話的回覆");
                 println!("  --tool-log --help    查閱工具紀錄、檢查點與結果");
+                println!("  --find-tools --help  查找 Agent 工具名稱與參數");
+                #[cfg(target_os = "linux")]
+                println!("  --print --help       查詢印表機與列印紀錄、送印及取消工作");
                 println!("  --notifications [--unread] [--json] [--data-dir 目錄]    查閱桌面通知");
                 return Ok(());
             }

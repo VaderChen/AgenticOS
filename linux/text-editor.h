@@ -4,7 +4,13 @@
 #include <stdint.h>
 
 bool text_editor_open(const char *path);
-void text_editor_open_match(const char *path,const char *query);
+enum TextMatchOption { TEXT_MATCH_CASE = 1u, TEXT_MATCH_REGEX = 2u };
+static inline void text_match_args(char **args,unsigned options) {
+  if (options & TEXT_MATCH_CASE) *args++ = "--case-sensitive";
+  if (options & TEXT_MATCH_REGEX) *args++ = "--regex";
+  *args = NULL;
+}
+void text_editor_open_match(const char *path,const char *query,unsigned options);
 void text_editor_show(void);
 bool text_editor_close(void);
 bool text_editor_editing(void);

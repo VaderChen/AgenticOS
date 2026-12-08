@@ -1,6 +1,11 @@
+use super::bmc::{Entry, PowerAction, PowerReceipt, Query, Report};
 use super::{LIMITS, Metric, MetricRows, Target};
 use anyhow::{Context, Result, bail, ensure};
-use reqwest::{Certificate, blocking::Client, redirect::Policy};
+use reqwest::{
+    Certificate, Method, StatusCode,
+    blocking::{Client, RequestBuilder},
+    redirect::Policy,
+};
 use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
@@ -20,6 +25,7 @@ struct Service<'a> {
     auth: &'a Target,
     until: Instant,
     requests: usize,
+    bytes_left: u64,
     exhausted: bool,
     notices: Vec<Metric>,
 }
@@ -29,7 +35,7 @@ impl Service<'_> {
         let url = source.join(link)?;
         ensure!(
             url.origin() == self.base.origin()
-                && url.path().starts_with("/redfish/v1/")
+                && (url.path().starts_with("/redfish/v1/") || url.path() == "/redfish/v1")
                 && url.username().is_empty()
                 && url.password().is_none()
                 && url.fragment().is_none(),
@@ -39,27 +45,11 @@ impl Service<'_> {
     }
     fn get(&mut self, url: Url, optional: bool) -> Result<Option<Resource>> {
         let remaining = self.until.saturating_duration_since(Instant::now());
-        if self.requests >= 160 || remaining.is_zero() {
-            ensure!(optional, "Redfish 讀取已達上限");
-            if !self.exhausted {
-                self.notices.push(Metric::text(
-                    "notice",
-                    "Redfish",
-                    "讀取已達上限，僅顯示已取得的資料",
-                    "",
-                ));
-                self.exhausted = true;
-            }
-            return Ok(None);
+        if self.requests >= 160 || self.bytes_left == 0 || remaining.is_zero() {
+            return self.limited(optional);
         }
         self.requests += 1;
-        let response = self
-            .client
-            .get(url.clone())
-            .timeout(remaining.min(Duration::from_secs(6)))
-            .basic_auth(&self.auth.username, Some(&self.auth.password))
-            .header("Accept", "application/json")
-            .send();
+        let response = self.request(Method::GET, url.clone(), remaining)?.send();
         let res = match response {
             Err(e) if optional && e.is_timeout() => {
                 self.notices
@@ -83,13 +73,41 @@ impl Service<'_> {
         }
         ensure!(res.status().is_success(), "Redfish HTTP {code}");
         let mut bytes = vec![];
-        res.take(1048577).read_to_end(&mut bytes)?;
+        res.take(self.bytes_left.min(1048576) + 1)
+            .read_to_end(&mut bytes)?;
         ensure!(bytes.len() <= 1048576, "Redfish 回應超出限制");
+        if bytes.len() as u64 > self.bytes_left {
+            self.bytes_left = 0;
+            return self.limited(optional);
+        }
+        self.bytes_left -= bytes.len() as u64;
         Ok(Some(Resource {
             url,
             data: serde_json::from_slice(&bytes)?,
             addressed: true,
         }))
+    }
+    fn limited(&mut self, optional: bool) -> Result<Option<Resource>> {
+        ensure!(optional, "Redfish 讀取已達上限");
+        if !self.exhausted {
+            self.notices.push(Metric::text(
+                "notice",
+                "Redfish",
+                "讀取已達上限，僅顯示已取得的資料",
+                "",
+            ));
+            self.exhausted = true;
+        }
+        Ok(None)
+    }
+    fn request(&self, method: Method, url: Url, remaining: Duration) -> Result<RequestBuilder> {
+        self.auth.protocol.check_enabled()?;
+        Ok(self
+            .client
+            .request(method, url)
+            .timeout(remaining.min(Duration::from_secs(6)))
+            .basic_auth(&self.auth.username, Some(&self.auth.password))
+            .header("Accept", "application/json"))
     }
     fn child(&mut self, parent: &Resource, name: &str) -> Result<Option<Resource>> {
         let Some(link) = parent.data[name]["@odata.id"].as_str() else {
@@ -155,6 +173,250 @@ impl Service<'_> {
         }
         Ok(())
     }
+}
+
+impl<'a> Service<'a> {
+    fn new(t: &'a Target) -> Result<Self> {
+        let mut builder = Client::builder()
+            .https_only(true)
+            .redirect(Policy::none())
+            .no_proxy()
+            .connect_timeout(Duration::from_secs(4));
+        if let Some(pem) = &t.ca_pem {
+            let certs = Certificate::from_pem_bundle(pem.as_bytes())?;
+            ensure!(!certs.is_empty(), "CA 檔案缺少 PEM 憑證");
+            for cert in certs {
+                builder = builder.add_root_certificate(cert);
+            }
+        }
+        Ok(Self {
+            base: t.url()?.join("/redfish/v1/")?,
+            client: builder.build()?,
+            auth: t,
+            until: Instant::now() + Duration::from_secs(35),
+            requests: 0,
+            bytes_left: 8 * 1024 * 1024,
+            exhausted: false,
+            notices: vec![],
+        })
+    }
+
+    fn root(&mut self) -> Result<Resource> {
+        self.get(self.base.clone(), false)?
+            .context("Redfish 服務根目錄無法讀取")
+    }
+}
+
+pub(super) fn query(t: &Target, query: Query, mut visit: impl FnMut(&Entry)) -> Result<Report> {
+    let mut service = Service::new(t)?;
+    let root = service.root()?;
+    let mut result = Report::default();
+    let mut seen = HashSet::new();
+    let mut add = |kind: &'static str, item: Resource| {
+        if item.addressed && !seen.insert((kind, item.url.clone())) {
+            return;
+        }
+        let entry = Entry {
+            kind,
+            uri: item
+                .addressed
+                .then(|| item.url[url::Position::BeforePath..].to_owned()),
+            data: item.data,
+        };
+        visit(&entry);
+        result.entries.push(entry);
+    };
+    if matches!(query, Query::Firmware)
+        && let Some(update) = service.child(&root, "UpdateService")?
+    {
+        for (property, kind) in [
+            ("FirmwareInventory", "firmware"),
+            ("SoftwareInventory", "software"),
+        ] {
+            service.visit_collection(&update, property, |_, item| {
+                add(kind, item);
+                Ok(())
+            })?;
+        }
+    }
+    for (scope, kind) in [
+        ("Systems", "system"),
+        ("Chassis", "chassis"),
+        ("Managers", "manager"),
+    ] {
+        if matches!(query, Query::Power | Query::Boot) && scope != "Systems"
+            || matches!(query, Query::Firmware) && scope != "Managers"
+        {
+            continue;
+        }
+        service.visit_collection(&root, scope, |service, resource| {
+            match query {
+                Query::Power | Query::Boot => {
+                    let m = &resource.data;
+                    let (kind, fields) = if matches!(query, Query::Power) {
+                        ("power", &["Id", "Name", "PowerState", "Status"][..])
+                    } else {
+                        ("boot", &["Id", "Name", "Boot", "Bios", "BiosVersion"][..])
+                    };
+                    let data = fields
+                        .iter()
+                        .filter_map(|&key| m.get(key).map(|value| (key.to_owned(), value.clone())))
+                        .collect::<serde_json::Map<_, _>>();
+                    add(
+                        kind,
+                        Resource {
+                            data: Value::Object(data),
+                            ..resource
+                        },
+                    );
+                }
+                Query::Firmware => add(kind, resource),
+                Query::Events => {
+                    service.visit_collection(&resource, "LogServices", |service, log| {
+                        service.visit_collection(&log, "Entries", |_, entry| {
+                            add("event", entry);
+                            Ok(())
+                        })?;
+                        add("log-service", log);
+                        Ok(())
+                    })?;
+                }
+                Query::Network | Query::Hardware => {
+                    let collections = if matches!(query, Query::Network) {
+                        &[
+                            ("EthernetInterfaces", "ethernet-interface"),
+                            ("NetworkInterfaces", "network-interface"),
+                            ("NetworkAdapters", "network-adapter"),
+                        ][..]
+                    } else {
+                        &[
+                            ("Processors", "processor"),
+                            ("Memory", "memory"),
+                            ("Storage", "storage"),
+                            ("PCIeDevices", "pcie-device"),
+                        ][..]
+                    };
+                    for &(property, kind) in collections {
+                        service.visit_collection(&resource, property, |service, item| {
+                            if kind == "storage" {
+                                service.visit_collection(
+                                    &item,
+                                    "Controllers",
+                                    |_, controller| {
+                                        add("storage-controller", controller);
+                                        Ok(())
+                                    },
+                                )?;
+                                for link in item.data["Drives"].as_array().into_iter().flatten() {
+                                    if let Some(uri) = link["@odata.id"].as_str()
+                                        && let Some(drive) =
+                                            service.get(service.resolve(&item.url, uri)?, true)?
+                                    {
+                                        add("drive", drive);
+                                    }
+                                }
+                            }
+                            add(kind, item);
+                            Ok(())
+                        })?;
+                    }
+                    if matches!(query, Query::Hardware) {
+                        add(kind, resource);
+                    }
+                }
+            }
+            Ok(())
+        })?;
+    }
+    result.notices = service
+        .notices
+        .into_iter()
+        .map(|notice| format!("{} · {}", notice.label, notice.value))
+        .collect();
+    if result.entries.is_empty() && result.notices.is_empty() {
+        result.notices.push("控制器未回傳此類資源".into());
+    }
+    Ok(result)
+}
+
+pub(super) fn resource(t: &Target, uri: &str) -> Result<Value> {
+    let mut service = Service::new(t)?;
+    let url = service.resolve(&service.base, uri)?;
+    Ok(service
+        .get(url, false)?
+        .context("Redfish 資源無法讀取")?
+        .data)
+}
+
+pub(super) fn power(t: &Target, action: PowerAction, uri: &str) -> Result<PowerReceipt> {
+    let mut service = Service::new(t)?;
+    let url = service.resolve(&service.base, uri)?;
+    ensure!(
+        url.query().is_none()
+            && url
+                .path()
+                .trim_end_matches('/')
+                .strip_prefix("/redfish/v1/Systems/")
+                .is_some_and(|id| !id.is_empty() && !id.contains('/')),
+        "請指定單一 ComputerSystem 資源 URI"
+    );
+    let system = service
+        .get(url, false)?
+        .context("Redfish 系統資源無法讀取")?;
+    let reset = &system.data["Actions"]["#ComputerSystem.Reset"];
+    let endpoint = service.resolve(
+        &system.url,
+        reset["target"].as_str().context("系統未公布電源動作")?,
+    )?;
+    let reset_type = match action {
+        PowerAction::On => "On",
+        PowerAction::GracefulShutdown => "GracefulShutdown",
+        PowerAction::ForceOff => "ForceOff",
+        PowerAction::GracefulRestart => "GracefulRestart",
+        PowerAction::ForceRestart => "ForceRestart",
+        PowerAction::PowerCycle => "PowerCycle",
+    };
+    let action_info = if let Some(link) = reset["@Redfish.ActionInfo"].as_str() {
+        service.get(service.resolve(&system.url, link)?, true)?
+    } else {
+        None
+    };
+    let allowed = reset["ResetType@Redfish.AllowableValues"]
+        .as_array()
+        .or_else(|| {
+            action_info.as_ref()?.data["Parameters"]
+                .as_array()?
+                .iter()
+                .find(|value| value["Name"] == "ResetType")?["AllowableValues"]
+                .as_array()
+        });
+    ensure!(
+        allowed.is_none_or(|values| values.iter().any(|value| value == reset_type)),
+        "此系統未支援 {reset_type}"
+    );
+    let response = service
+        .request(Method::POST, endpoint.clone(), Duration::from_secs(6))?
+        .json(&serde_json::json!({ "ResetType": reset_type }))
+        .send()?;
+    ensure!(
+        response.status().is_success(),
+        "Redfish 電源指令 HTTP {}",
+        response.status().as_u16()
+    );
+    let task_uri = response
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|link| service.resolve(&endpoint, link).ok())
+        .map(|url| url[url::Position::BeforePath..].to_owned());
+    Ok(PowerReceipt {
+        receipt: if response.status() == StatusCode::ACCEPTED {
+            "accepted"
+        } else {
+            "submitted"
+        },
+        task_uri,
+    })
 }
 
 struct Snapshot<'a> {
@@ -385,29 +647,8 @@ pub(super) fn read(
     inventory_only: bool,
     on_row: &mut dyn FnMut(usize, &Metric),
 ) -> Result<Vec<Metric>> {
-    let mut builder = Client::builder()
-        .redirect(Policy::none())
-        .no_proxy()
-        .connect_timeout(Duration::from_secs(4));
-    if let Some(pem) = &t.ca_pem {
-        let certs = Certificate::from_pem_bundle(pem.as_bytes())?;
-        ensure!(!certs.is_empty(), "CA 檔案缺少 PEM 憑證");
-        for cert in certs {
-            builder = builder.add_root_certificate(cert);
-        }
-    }
-    let mut s = Service {
-        base: t.url()?.join("/redfish/v1/")?,
-        client: builder.build()?,
-        auth: t,
-        until: Instant::now() + Duration::from_secs(35),
-        requests: 0,
-        exhausted: false,
-        notices: vec![],
-    };
-    let root = s
-        .get(s.base.clone(), false)?
-        .context("Redfish 服務根目錄無法讀取")?;
+    let mut s = Service::new(t)?;
+    let root = s.root()?;
     let mut out = Snapshot {
         rows: MetricRows::new(on_row),
         sources: HashMap::new(),

@@ -164,6 +164,7 @@ fn branching_uses_the_displayed_message_and_isolates_the_next_agent_turn() -> Re
         desktop.observations.push(crate::store::Observation {
             thread:source.clone(),run:"source-run".into(),call:"call".into(),name:"stat".into(),
             arguments:"cli {}".into(),result:"工具內部資料".into(),duration_ms:None,
+            recorded_at_ms: None,
             guest_outcome:None,not_dispatched:false,
         });
         Ok(())
@@ -212,6 +213,14 @@ fn branching_uses_the_displayed_message_and_isolates_the_next_agent_turn() -> Re
     assert_eq!(wait_frame(&mut peer,|f| f.0 == crate::wire::APP_LAUNCHER)?.1,"chat-history\t9\t40");
     assert_eq!(session.store.desktop.current,source);
 
+    let revision = session.conversation_revision;
+    session.handle(&Frame(CONVERSATION_EDIT,format!("7\t{source}\tbranch-latest\t{revision}")))?;
+    wait_frame(&mut peer,|f| f.0 == CONVERSATION_EDIT && f.1 == "done\t7\tok")?;
+    let latest = session.store.desktop.active()?;
+    assert_eq!(latest.messages.len(),39);
+    assert_eq!(latest.messages.last().unwrap().content,"來源訊息 40");
+    assert_eq!(latest.origin.as_ref().unwrap().message_index,40);
+
     session.handle(&Frame(b'O',branch_id.clone()))?;
     session.handle(&Frame(b'z',source.clone()))?;
     let revision = session.conversation_revision;
@@ -258,6 +267,63 @@ fn usage_preview_uses_the_configured_model_and_does_not_save_the_draft() -> Resu
     assert_eq!(fs::read(dir.path().join("desktop.json"))?, before);
     session.handle(&Frame(b'g', String::new()))?;
     assert_eq!(crate::wire::read_frame(&mut peer)?.1, "1\t0\t0");
+    Ok(())
+}
+
+#[test]
+fn usage_preview_and_sent_dialogue_account_for_the_global_memory_prefix() -> Result<()> {
+    struct Probe { budget: usize, preview: usize, retained: usize }
+    impl Model for Probe {
+        fn dialogue_byte_budget(&self) -> Option<usize> { Some(self.budget) }
+        fn round(
+            &mut self, input: &[Value], _: &[Value], _: &str, _: &mut dyn FnMut(&str) -> Result<()>,
+        ) -> Result<Round> {
+            let dialogue: Vec<_> = input.iter()
+                .filter(|item| matches!(item["role"].as_str(), Some("user" | "assistant")))
+                .collect();
+            assert!(dialogue[0]["content"][0]["text"].as_str().unwrap().contains("計量單位"));
+            assert_eq!(dialogue.last().unwrap()["content"], "目前問題");
+            assert_eq!(dialogue.len(), self.retained + 2);
+            assert_eq!(serde_json::to_vec(&dialogue)?.len(), self.preview);
+            assert!(self.preview <= self.budget);
+            Ok(Round { text: "已驗證".into(), items: vec![] })
+        }
+    }
+    for budget in [crate::agent::LOCAL_DIALOGUE_WINDOW_BYTES, crate::agent::DIALOGUE_WINDOW_BYTES] {
+        let dir = tempfile::tempdir()?;
+        let (host, mut peer) = UnixStream::pair()?;
+        peer.set_read_timeout(Some(Duration::from_secs(3)))?;
+        let mut store = Store::open(dir.path())?;
+        store.update(|desktop| {
+            for i in 0..10 {
+                desktop.threads[0].messages.push(Message {
+                    role: if i % 2 == 0 { "user" } else { "assistant" }.into(),
+                    content: "a".repeat(budget / 10 - 70),
+                });
+            }
+            Ok(())
+        })?;
+        let mut session = Session::new(store, Api::new()?, Wire::new(host)?, Box::new(Speech(Default::default())));
+        session.provider = Some(("測試".into(), Box::new(Probe { budget, preview: 0, retained: 0 })));
+        let request = Frame(b'g', "v1\t7\t目前問題".into());
+        session.handle(&request)?;
+        let usage = wait_frame(&mut peer, |f| f.0 == b'g')?.1;
+        assert_eq!(usage.split('\t').nth(6), Some("10"));
+        session.store.remember("units", &"計量單位\n\\\"".repeat(40))?;
+        session.handle(&request)?;
+        let usage = wait_frame(&mut peer, |f| f.0 == b'g')?.1;
+        assert!(!usage.contains("計量單位"));
+        let fields: Vec<_> = usage.split('\t').collect();
+        let retained = fields[6].parse::<usize>()?;
+        assert!(retained > 0 && retained < 10 && retained % 2 == 0);
+        session.provider = Some(("測試".into(), Box::new(Probe {
+            budget, preview: fields[7].parse()?, retained,
+        })));
+        let drain = std::thread::spawn(move || std::io::copy(&mut peer, &mut std::io::sink()));
+        session.query("目前問題")?;
+        drop(session);
+        drain.join().unwrap()?;
+    }
     Ok(())
 }
 
@@ -363,6 +429,22 @@ fn app_catalog_filters_packages_and_retains_category_after_installing() -> Resul
     session.handle(&Frame(b'I', "games.go".into()))?;
     let response = wait_frame(&mut peer, |frame| frame.0 == b'f')?.1;
     assert!(response.starts_with("C\t2\t5\t0\t0\t3\n") && response.contains("games.go\t1\t"));
+    session.handle(&Frame(b'F', "C\t3\t7\t0\t6".into()))?;
+    let response = wait_frame(&mut peer, |frame| frame.0 == b'f')?.1;
+    assert!(response.starts_with("C\t3\t7\t0\t0\t"));
+    assert!(response.contains("games.go\t1\t") && response.contains("studio.paint\t1\t"));
+    assert!(response.lines().skip(1).all(|row| row.split('\t').nth(1) == Some("1")));
+    session.handle(&Frame(b'Z', "games.go".into()))?;
+    let response = wait_frame(&mut peer, |frame| frame.0 == b'f')?.1;
+    assert!(response.starts_with("C\t3\t7\t0\t0\t") && !response.contains("games.go\t"));
+    session.handle(&Frame(b'F', "C\t4\t0\t0\t6".into()))?;
+    let response = wait_frame(&mut peer, |frame| frame.0 == b'f')?.1;
+    assert!(response.starts_with("C\t4\t0\t0\t0\t") && response.contains("games.go\t0\t"));
+    session.handle(&Frame(b'F', "C\t5\t5\t0\t6\tgAmEs 圍棋".into()))?;
+    let response = wait_frame(&mut peer, |frame| frame.0 == b'f')?.1;
+    assert!(response.starts_with("C\t5\t5\t0\t0\t1\ngames.go\t0\t"));
+    session.handle(&Frame(b'F', "C\t6\t7\t0\t6\tgAmEs 圍棋".into()))?;
+    assert_eq!(wait_frame(&mut peer, |frame| frame.0 == b'f')?.1, "C\t6\t7\t0\t0\t0\n");
     session.handle(&Frame(b'F', "0".into()))?;
     assert_eq!(wait_frame(&mut peer, |frame| frame.0 == b'f')?.1, "1/14");
     Ok(())
@@ -382,10 +464,23 @@ fn paint_and_mail_bind_their_native_permissions_and_settings() -> Result<()> {
     session.native_provider = true;
     std::thread::scope(|scope| -> Result<()> {
         let desktop = scope.spawn(move || -> Result<()> {
-            for role in ["paint", "mail", "mail-settings"] {
+            for role in ["paint", "mail", "mail-settings", "mail-draft", "mail-draft\t8", "paint", "!"] {
                 let panel = wait_frame(&mut peer, |frame| frame.0 == crate::wire::APP_DOCUMENT)?;
-                assert_eq!(panel.1, role);
+                if role == "mail-draft" {
+                    let raw = panel.1.strip_prefix("mail-draft\t7\t").unwrap();
+                    let draft: serde_json::Value = serde_json::from_str(raw)?;
+                    assert_eq!(draft, serde_json::json!({"to":"test+tag@example.test","subject":"中文","body":"A\nB"}));
+                } else {
+                    assert_eq!(panel.1, role);
+                }
+                if role == "!" {
+                    break;
+                }
+                if role == "mail-draft\t8" {
+                    continue;
+                }
                 let html = wait_frame(&mut peer, |frame| frame.0 == b'b')?;
+                assert!(html.1.contains("src=\"/app.js\""));
                 if role == "mail-settings" {
                     assert!(html.1.contains("accounts-pane"));
                 }
@@ -397,12 +492,19 @@ fn paint_and_mail_bind_their_native_permissions_and_settings() -> Result<()> {
         }
         session.store.update(|desktop| desktop.install(crate::workbench_apps::MAIL, false))?;
         session.handle(&Frame(crate::wire::APP_DOCUMENT, "mail-settings".into()))?;
+        session.handle(&Frame(crate::wire::APP_DOCUMENT,
+            "mailto\t7\tmailto:test+tag@example.test?subject=%E4%B8%AD%E6%96%87&body=A%0D%0AB".into()))?;
+        session.handle(&Frame(crate::wire::APP_DOCUMENT,
+            "mailto\t8\tmailto:test@example.test?subject=%0A".into()))?;
+        session.handle(&Frame(crate::wire::APP_DOCUMENT, "paint-open".into()))?;
+        session.store.update(|desktop| desktop.install(crate::workbench_apps::PAINT, false))?;
+        session.handle(&Frame(crate::wire::APP_DOCUMENT, "paint-open".into()))?;
         desktop.join().expect("桌面測試執行緒異常")
     })
 }
 
 #[test]
-fn media_apps_open_their_native_linux_panels_and_report_dock_targets() -> Result<()> {
+fn system_apps_open_their_native_linux_panels_and_report_dock_targets() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut store = Store::open(dir.path())?;
     store.seed(std::path::Path::new("."))?;
@@ -422,6 +524,9 @@ fn media_apps_open_their_native_linux_panels_and_report_dock_targets() -> Result
     for (id, panel) in [
         (apps::H3_VIDEO_ID, crate::wire::APP_VIDEO),
         (apps::MEDIA_PLAYER_ID, crate::wire::APP_MEDIA),
+        (apps::YOURDESK_ID, crate::wire::YOURDESK),
+        (apps::VNC_SHARE_ID, crate::wire::VNC_SHARE),
+        (apps::VNC_VIEWER_ID, crate::wire::VNC_VIEWER),
     ] {
         session.handle(&Frame(b'L', id.into()))?;
         wait_frame(&mut peer, |frame| frame.0 == panel)?;
@@ -786,6 +891,34 @@ fn desktop_plan_evidence_loads_saved_readings_without_mutating_the_plan() -> Res
 }
 
 #[test]
+fn desktop_catalog_reads_the_live_registry_without_changing_the_conversation() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (host, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut session = Session::new(
+        Store::open(dir.path())?,
+        Api::new()?,
+        Wire::new(host)?,
+        Box::new(Speech(SpeechLog::default())),
+    );
+    session.handle(&Frame(b't', "stat\tpath\tRead guest metadata.".into()))?;
+    let before = serde_json::to_value(&session.store.desktop)?;
+    let mut lookup = |request: &str| -> Result<String> {
+        session.handle(&Frame(TOOL_LOG, request.into()))?;
+        let Frame(kind, text) = crate::wire::read_frame(&mut peer)?;
+        assert_eq!(kind, TOOL_LOG);
+        Ok(text)
+    };
+    assert_eq!(lookup("c\t3\tsystem:")?, "c\t3\t1\t0\nsystem.stat\n");
+    assert_eq!(lookup("k\t4\tsystem.stat")?, "k\t4\tsystem.stat\nRead guest metadata.\npath\n");
+    assert_eq!(lookup("c\t5\tcli:執行身分")?.lines().nth(1), Some("cli.current_identity"));
+    assert!(lookup("k\t6\tdesktop.set_language")?.ends_with("language [en | zh-TW | ja | ko]\n"));
+    assert_eq!(lookup("k\t7\tsystem.missing")?, "k\t7\t!\n");
+    assert_eq!(before, serde_json::to_value(&session.store.desktop)?);
+    Ok(())
+}
+
+#[test]
 fn desktop_tool_log_pages_only_current_conversation_metadata() -> Result<()> {
     use crate::store::{GuestOutcome, Observation};
 
@@ -805,6 +938,7 @@ fn desktop_tool_log_pages_only_current_conversation_metadata() -> Result<()> {
             arguments: "cli {\"password\":\"secret_argument\"}".into(),
             result: result.into(),
             duration_ms: None,
+            recorded_at_ms: None,
             guest_outcome: None,
             not_dispatched: false,
         };
@@ -834,6 +968,7 @@ fn desktop_tool_log_pages_only_current_conversation_metadata() -> Result<()> {
             },
             Observation {
                 duration_ms: Some(1350),
+                recorded_at_ms: Some(1_700_000_000_125),
                 ..record(
                     &first,
                     "verified",
@@ -892,6 +1027,12 @@ fn desktop_tool_log_pages_only_current_conversation_metadata() -> Result<()> {
         "f\tcli\tfailed\t0\n"
     )));
     assert!(!timed.contains("secret_"));
+    let recorded = request(&mut session, (1 << 31) | (1 << 30) | (1 << 24) | 6, 0, &first)?;
+    let mut rows = recorded.lines().skip(1);
+    let row: Vec<_> = rows.next().unwrap().split('\t').collect();
+    assert_eq!(&row[..4], ["v", "cli", "verified", "1350"]);
+    assert_eq!(row[5], "1700000000125");
+    assert!(rows.next().unwrap().ends_with('\t'));
     let older = request(&mut session, 2, 48, &first)?;
     assert!(
         older.starts_with("2\t48\t56\nr\tcli\tread_7\n") && older.ends_with("r\tcli\tread_0\n")
@@ -960,6 +1101,7 @@ fn tool_activity_scopes_the_latest_question_and_its_saved_attempts() -> Result<(
         arguments: "cli {}".into(),
         result: result.into(),
         duration_ms: None,
+        recorded_at_ms: None,
         guest_outcome: None,
         not_dispatched: false,
     };
@@ -1033,6 +1175,67 @@ fn tool_activity_scopes_the_latest_question_and_its_saved_attempts() -> Result<(
         }
     }
     assert!(traced);
+    Ok(())
+}
+
+#[test]
+fn conversation_outputs_follow_the_completed_answer_and_keep_the_latest_confirmed_write() -> Result<()> {
+    use crate::store::Observation;
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    let active = store.desktop.current.clone();
+    store.update(|desktop| { desktop.advanced_home = true; Ok(()) })?;
+    let question = |content: &str| Message { role: "user".into(), content: content.into() };
+    let record = |run: &str, call: &str, path: &str, text: &str| Observation {
+        thread: active.clone(), run: run.into(), call: call.into(), name: "write".into(),
+        arguments: format!("system {}", serde_json::json!({"path":path,"content":text})),
+        result: r#"{"command":"write","stdout":""}"#.into(),
+        duration_ms: None, recorded_at_ms: None, guest_outcome: None, not_dispatched: false,
+    };
+    let old = store.begin_reply(active.clone(), question("早先的成果"))?;
+    store.append_observations([record(&old.run,"old","/older.md","早先的版本")])?;
+    store.finish_reply(old, "已儲存".into())?;
+    let first = store.begin_reply(active.clone(), question("新增報告"))?;
+    store.append_observations((0..50).map(|i| {
+        record(&first.run, &format!("file-{i}"), &format!("/文件-{i:02}.md"), "原稿")
+    }))?;
+    store.recover_reply()?;
+    let repeated = store.begin_reply_resume(&active, &first.run)?.unwrap();
+    let mut failed = record(&repeated.run,"fail","/未完成.md","還沒寫好");
+    failed.result = r#"{"error":"disk_io_error"}"#.into();
+    let mut foreign = record(&repeated.run,"other","/invisible.md","其他對話");
+    foreign.thread = "other".into();
+    store.append_observations([
+        record(&repeated.run,"revise","/文件-00.md","最後版本"),
+        record(&repeated.run,"summary","/總結.md","摘要"),
+        failed, foreign,
+    ])?;
+    store.finish_reply(repeated, "報告完成".into())?;
+    let quiet = store.begin_reply(active.clone(), question("只要回答"))?;
+    store.finish_reply(quiet, "完成".into())?;
+    drop(store);
+    let store = Store::open(dir.path())?;
+    let files = |start, index, id: &str| super::tool_log::page(&store.desktop, &format!("o\t9\t{start}\t{id}\t{index}")).unwrap();
+    let first = files(0,4,&active);
+    assert!(first.starts_with("o\t9\t0\t51\n"));
+    assert!(first.lines().nth(1).unwrap().ends_with("\t/總結.md"));
+    assert!(first.lines().nth(2).unwrap().starts_with("51:"));
+    assert!(first.lines().nth(2).unwrap().ends_with("\t/文件-00.md"));
+    assert_eq!(first.lines().count(), 49);
+    assert!(!first.contains("/未完成.md") && !first.contains("invisible") && !first.contains("older"));
+    let rest = files(48,4,&active);
+    assert!(rest.starts_with("o\t9\t48\t51\n") && !rest.contains("/文件-00.md"));
+    assert_eq!(rest.lines().count(), 4);
+    assert_eq!(files(0,3,&active), "o\t9\t0\t0\n");
+    assert_eq!(files(0,6,&active), "o\t9\t0\t0\n");
+    assert_eq!(files(0,4,"other"), "o\t9\t0\t0\n");
+    let (host, mut guest) = UnixStream::pair()?;
+    guest.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut session = Session::new(store,Api::new()?,Wire::new(host)?,Box::new(Speech(SpeechLog::default())));
+    session.native_provider = true;
+    session.open_thread()?;
+    let metadata = wait_frame(&mut guest, |f| f.0 == CONVERSATION_EDIT && f.1.starts_with("output-page\t"))?;
+    assert_eq!(metadata.1,format!("output-page\t{active}\t1\n2\t1\tolder.md\n4\t51\t總結.md\n"));
     Ok(())
 }
 
@@ -1118,6 +1321,7 @@ fn desktop_tool_log_opens_stable_bounded_results() -> Result<()> {
         arguments: "private tool arguments".into(),
         result: result.into(),
         duration_ms: None,
+        recorded_at_ms: None,
         guest_outcome: None,
         not_dispatched: false,
     };
@@ -1156,6 +1360,9 @@ fn desktop_tool_log_opens_stable_bounded_results() -> Result<()> {
     assert!(protected.contains("\tvault_check\t"));
     assert!(original.contains("\tread\t"));
     assert!(rows.next().is_none());
+    let search_nonce = list_nonce | (1 << 27);
+    let capable = exchange(&mut session, format!("{search_nonce}\t0\t{first}"))?;
+    assert!(capable.starts_with(&format!("v\t{search_nonce}\t0\t2\n")));
     let filtered = exchange(&mut session, format!("{list_nonce}\t0\t{first}\ta\tREAD"))?;
     assert_eq!(
         filtered,
@@ -1176,6 +1383,22 @@ fn desktop_tool_log_opens_stable_bounded_results() -> Result<()> {
             .push(record(&first, "newer", "read", "new result"));
         Ok(())
     })?;
+    let find = |reference: &str, offset, direction, query: &str| {
+        format!("s\t9\t{first}\t{reference}\t{offset}\t{direction}\t{query}")
+    };
+    let found = exchange(&mut session, find(result_ref, 0, 'n', "測試"))?;
+    assert_eq!(found, format!("s\t9\t{result_ref}\tr\t1\t2\t4095\t4101\t0\t6\n測試� �\n完成"));
+    assert_eq!(exchange(&mut session, find(result_ref, 4101, 'n', "完成"))?,
+        format!("s\t9\t{result_ref}\tr\t1\t2\t4107\t4113\t14\t20\n測試� �\n完成"));
+    assert_eq!(exchange(&mut session, find(result_ref, 4107, 'p', "測試"))?, found);
+    let boundary = exchange(&mut session, find(result_ref, 0, 'n', "x測"))?;
+    assert_eq!(boundary, format!("s\t9\t{result_ref}\tr\t0\t2\t4094\t4098\t4094\t4095\n{}", "x".repeat(4095)));
+    assert_eq!(exchange(&mut session, find(result_ref, 4101, 'n', "測試"))?, format!("s\t9\t{result_ref}\tn\n"));
+    assert_eq!(exchange(&mut session, find(result_ref, 4096, 'n', "測試"))?, format!("s\t9\t{result_ref}\te\n"));
+    assert_eq!(exchange(&mut session, find(private_ref, 0, 'n', "protected"))?, format!("s\t9\t{private_ref}\tp\n"));
+    session.store.select_thread(&second)?;
+    assert_eq!(exchange(&mut session, find(result_ref, 0, 'n', "測試"))?, format!("s\t9\t{result_ref}\te\n"));
+    session.store.select_thread(&first)?;
     let mut get = |session: &mut Session, page, thread: &str, reference: &str| {
         exchange(session, format!("d\t7\t{page}\t{thread}\t{reference}"))
     };
@@ -1328,6 +1551,406 @@ fn interrupted_voice_reply_clears_the_draft_without_speaking_or_saving_it() -> R
 }
 
 #[test]
+fn foreground_prompt_usage_counts_reports_and_survives_restart_without_temporary_usage() -> Result<()> {
+    use crate::prompt_usage::{CacheUsage, ReplyUsage};
+    use serde_json::json;
+
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/v1", server.server_addr());
+    let worker = std::thread::spawn(move || {
+        for (index, usage) in [
+            json!({"input_tokens":2048,"input_tokens_details":{"cached_tokens":1024}}),
+            json!({"input_tokens":2500}),
+            json!({"input_tokens":8000,"input_tokens_details":{"cached_tokens":8000}}),
+            json!({"input_tokens":222,"input_tokens_details":{"cached_tokens":0}}),
+        ].into_iter().enumerate() {
+            let mut request = server.recv_timeout(Duration::from_secs(6)).unwrap().unwrap();
+            let body: Value = serde_json::from_reader(request.as_reader()).unwrap();
+            assert!(body.get("prompt_cache_key").is_none());
+            if index == 1 {
+                assert!(body["input"].as_array().unwrap().iter().any(|item| {
+                    item["type"] == "function_call_output" && item["call_id"] == "hardware"
+                }));
+            }
+            let output = if index == 0 {
+                json!([{"type":"function_call","namespace":"desktop","name":"system_info",
+                    "call_id":"hardware","arguments":"{}"}])
+            } else {
+                json!([{"type":"message","role":"assistant",
+                    "content":[{"type":"output_text","text":"完成核對"}]}])
+            };
+            let event = json!({"type":"response.completed","response":{
+                "status":"completed","output":output,"usage":usage
+            }});
+            request.respond(tiny_http::Response::from_string(format!("data: {event}\n\n"))).unwrap();
+        }
+    });
+    let directory = tempfile::tempdir()?;
+    let (host, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(3)))?;
+    let mut session = Session::new(
+        Store::open(directory.path())?, Api::new()?, Wire::new(host)?,
+        Box::new(Speech(Default::default())),
+    );
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let model = crate::responses::Responses::new(crate::http::Http::new(stop)?.loopback()?,
+        &base, "fixture".into(), "mock".into());
+    session.provider = Some(("測試供應商".into(), Box::new(model)));
+    let first = session.store.desktop.current.clone();
+    session.query("核對系統資訊")?;
+    let expected = Some(ReplyUsage {
+        rounds: 2, reported_rounds: 2, input_tokens: 4548,
+        cache: Some(CacheUsage { reported_rounds: 1, input_tokens: 2048, cached_tokens: 1024 }),
+    });
+    assert_eq!(session.store.desktop.active()?.last_reply_usage, expected);
+    session.handle(&Frame(b'g', "v1\t55\t".into()))?;
+    let usage = wait_frame(&mut peer, |frame| frame.0 == PROMPT_USAGE)?;
+    assert_eq!(usage.1, "v1\t55\t2\t2\t4548\t1\t2048\t1024");
+    let total = wait_frame(&mut peer, |frame| frame.0 == PROMPT_USAGE)?;
+    assert_eq!(total.1, "total-v1\t55\t2\t2\t4548\t1\t2048\t1024");
+
+    session.temporary_query("臨時對話".into())?;
+    assert_eq!(session.store.desktop.active()?.last_reply_usage, expected);
+    assert_eq!(session.store.desktop.active()?.conversation_usage(), expected);
+    session.store.update(|desktop| { desktop.new_thread(); Ok(()) })?;
+    assert!(session.store.desktop.active()?.last_reply_usage.is_none());
+    session.query("新的對話")?;
+    let zero_hit = Some(ReplyUsage {
+        rounds: 1, reported_rounds: 1, input_tokens: 222,
+        cache: Some(CacheUsage { reported_rounds: 1, input_tokens: 222, cached_tokens: 0 }),
+    });
+    assert_eq!(session.store.desktop.active()?.last_reply_usage, zero_hit);
+    drop(session);
+    worker.join().unwrap();
+    let reopened = Store::open(directory.path())?;
+    assert_eq!(reopened.desktop.active()?.last_reply_usage, zero_hit);
+    assert_eq!(reopened.desktop.threads.iter().find(|thread| thread.id == first).unwrap().last_reply_usage, expected);
+    Ok(())
+}
+
+#[test]
+fn context_preview_reports_recalled_excerpts_with_the_same_request_serial() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let (host, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(3)))?;
+    let mut store = Store::open(directory.path())?;
+    store.update(|desktop| {
+        let large = "處理其他主機。".repeat(5000);
+        desktop.threads[0].messages = [
+            ("user", "核對裝置"), ("assistant", "確認"),
+            ("user", "Local_NVidia 的原始決策"), ("assistant", "採用 KMS 相容模式"),
+            ("user", "另一項工作"), ("assistant", &large),
+            ("user", "目前狀態"), ("assistant", "等候下一步"),
+        ].into_iter().map(|(role, content)| Message { role: role.into(), content: content.into() }).collect();
+        Ok(())
+    })?;
+    let mut session = Session::new(store, Api::new()?, Wire::new(host)?, Box::new(Speech(Default::default())));
+    session.handle(&Frame(b'g', "v1\t70\t請依 Local_NVidia 的「原始決策」繼續".into()))?;
+    let context = wait_frame(&mut peer, |frame| frame.0 == b'g')?;
+    assert!(context.1.contains("\tv1\t70\t8\t4\t"));
+    let recalled = wait_frame(&mut peer, |frame| frame.0 == PROMPT_USAGE)?;
+    assert_eq!(recalled.1, "recall-v1\t70\t2");
+    Ok(())
+}
+
+#[test]
+fn saved_claude_chat_reuses_a_cache_prefix_and_temporary_chat_has_no_marker() -> Result<()> {
+    use serde_json::json;
+
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/v1", server.server_addr());
+    let worker = std::thread::spawn(move || {
+        let mut prior: Option<Value> = None;
+        for index in 0..3 {
+            let mut request = server.recv_timeout(Duration::from_secs(6)).unwrap().unwrap();
+            let body: Value = serde_json::from_reader(request.as_reader()).unwrap();
+            assert_eq!(request.url(), "/v1/messages");
+            if index == 1 {
+                assert!(body.get("cache_control").is_none());
+                assert!(body["system"].is_string());
+                assert_eq!(body["messages"][0]["content"][0]["text"], "臨時對話");
+            } else {
+                let marker = json!({"type":"ephemeral"});
+                assert_eq!(body["cache_control"], marker);
+                assert_eq!(body["system"][0]["cache_control"], marker);
+                assert!(
+                    body["messages"][0]["content"][0]["text"]
+                        .as_str()
+                        .unwrap()
+                        .contains("慣用公制")
+                );
+                if let Some(prior) = prior.as_ref() {
+                    assert_eq!(body["system"], prior["system"]);
+                    assert_eq!(body["tools"], prior["tools"]);
+                    assert_eq!(body["messages"][0], prior["messages"][0]);
+                } else {
+                    prior = Some(body);
+                }
+            }
+            let (read, written) = [(0, 2048), (0, 0), (2048, 0)][index];
+            let reply = json!({
+                "stop_reason":"end_turn","content":[{"type":"text","text":"收到"}],
+                "usage":{"input_tokens":64,"cache_read_input_tokens":read,"cache_creation_input_tokens":written}
+            });
+            request.respond(tiny_http::Response::from_string(reply.to_string())).unwrap();
+        }
+    });
+    let directory = tempfile::tempdir()?;
+    let store = Store::open(directory.path())?;
+    store.remember("units", "慣用公制")?;
+    let (host, _peer) = UnixStream::pair()?;
+    let mut session = Session::new(
+        store,
+        Api::new()?,
+        Wire::new(host)?,
+        Box::new(Speech(Default::default())),
+    );
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let model = crate::claude::Claude::new(crate::http::Http::new(stop)?.loopback()?,
+        base, "fixture".into(), "mock".into());
+    session.provider = Some(("Claude 測試".into(), Box::new(model)));
+    session.query("保留這段問答")?;
+    session.temporary_query("臨時對話".into())?;
+    session.query("保留這段問答")?;
+    worker.join().unwrap();
+    let usage = session.store.desktop.active()?.last_reply_usage.unwrap();
+    assert_eq!(usage.input_tokens, 2112);
+    assert_eq!(usage.cache.unwrap().cached_tokens, 2048);
+    Ok(())
+}
+
+#[test]
+fn memory_settings_preserve_multiline_entries_and_reject_stale_edits() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let store = Store::open(directory.path())?;
+    let (host, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut session = Session::new(
+        store,
+        Api::new()?,
+        Wire::new(host)?,
+        Box::new(Speech(Default::default())),
+    );
+    let mut request = |command: &str| -> Result<String> {
+        session.handle(&Frame(MEMORY_PANEL, command.into()))?;
+        Ok(wait_frame(&mut peer, |frame| frame.0 == MEMORY_PANEL)?.1)
+    };
+    assert_eq!(request("v1\t1\tlist")?, "v1\t1\tok\n");
+    assert_eq!(request("v3\t1\tlist")?, "v3\t1\tok\t0\t1\n");
+    assert_eq!(request("v2\t2\tchats\t0")?, "v1\t2\tmemory_invalid\n");
+    assert_eq!(request("v3\t3\tchats\t2")?, "v1\t3\tmemory_invalid\n");
+    let text = "以公里表示距離\n時間\t使用 24 小時制";
+    let response = request(&format!("v1\t2\tset\tunits\t-\t{text}"))?;
+    let (header, reply) = response.split_once('\n').unwrap();
+    assert_eq!(header, "v1\t2\tok");
+    let (row, content) = reply.split_once('\n').unwrap();
+    let fields: Vec<_> = row.split('\t').collect();
+    assert_eq!(fields[0], "units");
+    let old = fields[1].to_owned();
+    assert_eq!(old.len(), 64);
+    assert_eq!(fields[2].parse::<usize>()?, text.len());
+    assert_eq!(content.strip_suffix('\n'), Some(text));
+    assert_eq!(request("v1\t3\tset\tunits\t-\t重複新增")?, "v1\t3\tmemory_changed\n");
+    crate::store::global_memory_cli(
+        ["set", "units", "使用公尺", "--if-match", &old, "--data-dir", directory.path().to_str().unwrap()]
+            .into_iter().map(str::to_owned),
+    )?;
+    assert_eq!(request(&format!("v1\t4\tset\tunits\t{old}\t舊版資料"))?, "v1\t4\tmemory_changed\n");
+    assert_eq!(request(&format!("v1\t5\tremove\tunits\t{old}"))?, "v1\t5\tmemory_changed\n");
+    for args in [
+        vec!["set", "units", "不應覆寫", "--if-absent"],
+        vec!["set", "units", "不應覆寫", "--if-match", &old],
+        vec!["remove", "units", "--if-match", &old],
+    ] {
+        let args = args.into_iter().chain(["--data-dir", directory.path().to_str().unwrap()]);
+        assert_eq!(status_code(&crate::store::global_memory_cli(args.map(str::to_owned)).unwrap_err()), "memory_changed");
+    }
+    let latest = request("v1\t6\tlist")?;
+    assert!(latest.ends_with("使用公尺\n"));
+    let prompt = crate::store::load_global_memory_prompt(directory.path())?.unwrap();
+    let notes: Value = serde_json::from_str(prompt["content"][0]["text"].as_str().unwrap().split_once('\n').unwrap().1)?;
+    assert_eq!(notes, serde_json::json!({"units": "使用公尺"}));
+    let revision = latest.lines().nth(1).unwrap().split('\t').nth(1).unwrap();
+    assert_eq!(request(&format!("v1\t7\tremove\tunits\t{revision}"))?, "v1\t7\tok\n");
+    drop(session);
+    let reopened = Store::open(directory.path())?;
+    assert!(reopened.global_memory_prompt()?.is_none());
+    Ok(())
+}
+
+#[test]
+fn plan_detail_sends_only_selected_usage_and_clears_unmeasured_plans() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (host, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(3)))?;
+    let mut store = Store::open(dir.path())?;
+    let mut measured = crate::plans::Plan::new("第一份計畫", "thread", "zh-TW", false)?;
+    let mut usage = ReplyUsage::default();
+    usage.record(Some(crate::responses::InputUsage {input_tokens:200,cached_tokens:Some(50)}));
+    measured.model_usage = Some(usage);
+    let other = measured.id.clone();
+    let empty = crate::plans::Plan::new("第二份計畫", "thread", "zh-TW", false)?;
+    let empty_id = empty.id.clone();
+    store.desktop.plans = vec![measured,empty];
+    let mut session = Session::new(store, Api::new()?, Wire::new(host)?, Box::new(Speech(Default::default())));
+    for (id, fields) in [(&other,"1\t1\t200\t1\t200\t50"), (&empty_id,"-")] {
+        session.plan_selected.clone_from(id);
+        session.plan_view()?;
+        let frame = wait_frame(&mut peer, |f| f.0==PLAN_BUDGET && f.1.starts_with("usage-v1\t"))?;
+        assert_eq!(frame.1, format!("usage-v1\t{id}\t{fields}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn background_plans_read_current_memory_only_when_enabled() -> Result<()> {
+    #[derive(Clone)]
+    struct Probe(std::sync::mpsc::Sender<(String, Value)>, String, Option<crate::responses::InputUsage>);
+    impl Model for Probe {
+        fn background(&self) -> Option<Box<dyn Model>> { Some(Box::new(self.clone())) }
+        fn set_plan_cache_scope(&mut self, id: &str) { self.1 = id.to_owned(); }
+        fn take_input_usage(&mut self) -> Option<crate::responses::InputUsage> { self.2.take() }
+        fn round(&mut self, history: &[Value], _: &[Value], _: &str,
+                 _: &mut dyn FnMut(&str) -> Result<()>) -> Result<Round> {
+            let note = history.iter().find_map(|item| item["content"][0]["text"].as_str());
+            let notes = match note {
+                Some(note) => serde_json::from_str(note.split_once('\n').unwrap().1)?,
+                None => Value::Null,
+            };
+            self.2 = notes["units"].as_str().map(|unit| crate::responses::InputUsage {
+                input_tokens: 100,
+                cached_tokens: Some(if unit == "計畫測試公里" { 50 } else { 0 }),
+            });
+            self.0.send((self.1.clone(), notes))?;
+            let text = if history[0]["content"].as_str().unwrap().contains("Create a concrete ordered plan") {
+                r#"{"steps":["甲","乙","丙","丁"]}"#
+            } else { r#"{"result":"完成"}"# };
+            Ok(Round { text: text.into(), items: vec![] })
+        }
+    }
+    let dir = tempfile::tempdir()?;
+    let (host, mut peer) = UnixStream::pair()?;
+    let drain = std::thread::spawn(move || std::io::copy(&mut peer, &mut std::io::sink()));
+    let mut store = Store::open(dir.path())?;
+    store.remember("units", "計畫測試公尺")?;
+    store.update(|desktop| {
+        desktop.plans.push(crate::plans::Plan::new("編寫報告", &desktop.current, "zh-TW", true)?);
+        Ok(())
+    })?;
+    let (sent, received) = std::sync::mpsc::channel();
+    let mut session = Session::new(store, Api::new()?, Wire::new(host)?, Box::new(Speech(Default::default())));
+    session.provider = Some(("測試".into(), Box::new(Probe(sent, String::new(), None))));
+    session.device = serde_json::json!({"kernel":"Linux"});
+    let run = |session: &mut Session, expected: Value| -> Result<()> {
+        session.plan_tick()?;
+        assert_eq!(received.recv_timeout(Duration::from_secs(3))?, (session.store.desktop.plans[0].id.clone(), expected));
+        assert!(matches!(session.wire.next_input(Some(Instant::now()+Duration::from_secs(3)))?, Input::PlanReady));
+        session.plan_worker_ready()
+    };
+    run(&mut session, Value::Null)?;
+    session.handle(&Frame(MEMORY_PANEL, "v2\t1\tplans\t1".into()))?;
+    run(&mut session, serde_json::json!({"units":"計畫測試公尺"}))?;
+    session.store.remember("units", "計畫測試公里")?;
+    run(&mut session, serde_json::json!({"units":"計畫測試公里"}))?;
+    session.store.forget("units")?;
+    run(&mut session, Value::Null)?;
+    session.store.remember("units", "計畫測試公尺")?;
+    session.handle(&Frame(MEMORY_PANEL, "v2\t2\tplans\t0".into()))?;
+    run(&mut session, Value::Null)?;
+    assert_eq!(session.store.desktop.plans[0].state, crate::plans::State::Done);
+    assert!(!fs::read_to_string(dir.path().join("desktop.json"))?.contains("計畫測試"));
+    drop(session);
+    drain.join().unwrap()?;
+    let reopened = Store::open(dir.path())?;
+    assert!(!reopened.plans_use_memory()?);
+    let plan = &reopened.desktop.plans[0];
+    let status = crate::plans::status::for_conversation(&reopened.desktop.plans, &plan.thread, &plan.id)?;
+    assert_eq!(status["model_usage"], serde_json::json!({
+        "rounds":5,"reported_rounds":2,"input_tokens":200,
+        "cache":{"reported_rounds":2,"input_tokens":200,"cached_tokens":50}
+    }));
+    for language in crate::LANGUAGES {
+        let report = crate::plans::report::render(plan, language)?;
+        assert!(report.contains("50 / 200 (25%)") && report.contains("2 / 5"));
+    }
+    assert!(plan.copy_outline("zh-TW")?.model_usage.is_none());
+    Ok(())
+}
+
+#[test]
+fn explicit_global_memory_survives_restart_and_stays_out_of_temporary_chats() -> Result<()> {
+    struct MemoryProbe(Vec<Option<&'static str>>);
+    impl Model for MemoryProbe {
+        fn round(
+            &mut self,
+            input: &[Value],
+            _: &[Value],
+            _: &str,
+            _: &mut dyn FnMut(&str) -> Result<()>,
+        ) -> Result<Round> {
+            let expected = self.0.remove(0);
+            let memory = input.first().and_then(|item| item["content"][0]["text"].as_str());
+            if let Some(expected) = expected {
+                let text = memory.context("最新對話缺少全局記憶")?;
+                let (_, encoded) = text.split_once('\n').unwrap();
+                assert_eq!(serde_json::from_str::<Value>(encoded)?["units"], expected);
+                assert_eq!(input[0]["role"], "user");
+            } else {
+                assert!(memory.is_none());
+            }
+            Ok(Round { text: "測試完成".into(), items: vec![] })
+        }
+    }
+    let directory = tempfile::tempdir()?;
+    let (host, mut peer) = UnixStream::pair()?;
+    let drain = std::thread::spawn(move || std::io::copy(&mut peer, &mut std::io::sink()));
+    let mut session = Session::new(
+        Store::open(directory.path())?, Api::new()?, Wire::new(host)?,
+        Box::new(Speech(Default::default())),
+    );
+    let original = fs::read(directory.path().join("desktop.json"))?;
+    session.handle(&Frame(GLOBAL_MEMORY, "/remember units 慣用公里".into()))?;
+    assert_eq!(fs::read(directory.path().join("desktop.json"))?, original);
+    assert_eq!(status_code(&session.manage_memory("/remember").unwrap_err()), "memory_invalid");
+    drop(session);
+    drain.join().unwrap()?;
+
+    let (host, mut peer) = UnixStream::pair()?;
+    let drain = std::thread::spawn(move || std::io::copy(&mut peer, &mut std::io::sink()));
+    let mut session = Session::new(
+        Store::open(directory.path())?, Api::new()?, Wire::new(host)?,
+        Box::new(Speech(Default::default())),
+    );
+    session.provider = Some(("測試".into(), Box::new(MemoryProbe(vec![
+        Some("慣用公里"), Some("慣用公里"), None, None, Some("慣用公尺"), None,
+    ]))));
+    session.query("第一則對話")?;
+    session.store.update(|desktop| { desktop.new_thread(); Ok(()) })?;
+    session.query("第二則對話")?;
+    session.temporary_query("臨時對話".into())?;
+    session.handle(&Frame(MEMORY_PANEL, "v3\t1\tchats\t0".into()))?;
+    session.handle(&Frame(MEMORY_PANEL, "v3\t2\tplans\t1".into()))?;
+    session.query("暫停使用一般對話記憶")?;
+    assert!(!session.store.chats_use_memory()? && session.store.global_memory_prompt()?.is_none());
+    assert!(session.store.plan_memory_prompt()?.is_some());
+    session.handle(&Frame(GLOBAL_MEMORY, "/remember units 慣用公尺".into()))?;
+    crate::store::global_memory_cli(["chats","on","--data-dir",directory.path().to_str().unwrap()].into_iter().map(str::to_owned))?;
+    session.query("讀取已更新的記憶")?;
+    session.handle(&Frame(GLOBAL_MEMORY, "/forget units".into()))?;
+    assert_eq!(status_code(&session.manage_memory("/forget units").unwrap_err()), "memory_missing");
+    session.query("讀取移除後的狀態")?;
+    assert!(session.store.desktop.threads.iter().flat_map(|thread| &thread.messages)
+        .all(|message| !message.content.starts_with("/remember") && !message.content.starts_with("/forget")));
+    session.handle(&Frame(GLOBAL_MEMORY, "/remember units 公尺".into()))?;
+    session.store.set_chats_use_memory(false)?;
+    drop(session);
+    drain.join().unwrap()?;
+    let reopened = Store::open(directory.path())?;
+    assert!(reopened.global_memory_prompt()?.is_none() && reopened.plan_memory_prompt()?.is_some());
+    Ok(())
+}
+
+#[test]
 fn long_conversation_sends_a_bounded_window_and_reads_its_own_archive() -> Result<()> {
     use serde_json::json;
 
@@ -1360,7 +1983,33 @@ fn long_conversation_sends_a_bounded_window_and_reads_its_own_archive() -> Resul
                     text: String::new(),
                     items: vec![json!({
                         "type":"function_call", "namespace":"desktop", "name":"read_conversation",
-                        "arguments": r#"{"query":"項目識別","cursor":"0"}"#, "call_id":"recall"
+                        "arguments": r#"{"query":"項目識別 臺灣","cursor":"matches:0"}"#, "call_id":"locate"
+                    }), json!({
+                        "type":"function_call", "namespace":"desktop", "name":"read_conversation",
+                        "arguments": r#"{"query":"舊問題 項目識別","cursor":"turns:0"}"#, "call_id":"locate-turn"
+                    })],
+                });
+            }
+            if self.round == 2 {
+                let result = input.iter().find(|row| row["type"] == "function_call_output"
+                    && row["call_id"] == "locate").unwrap();
+                let found: Value = serde_json::from_str(result["output"].as_str().unwrap())?;
+                let hits = found["hits"].as_array().unwrap();
+                assert_eq!(hits.len(), 1);
+                assert!(hits[0]["snippet"].as_str().unwrap().starts_with(self.scope));
+                let pair = input.iter().find(|row| row["type"] == "function_call_output"
+                    && row["call_id"] == "locate-turn").unwrap();
+                let turns: Value = serde_json::from_str(pair["output"].as_str().unwrap())?;
+                assert_eq!(turns["hits"].as_array().unwrap().len(), 1);
+                let turn = &turns["hits"][0];
+                assert_eq!(turn["question"]["snippet"], "舊問題");
+                assert_eq!(turn["reply"], hits[0]);
+                let arguments = json!({"query":"", "cursor": turn["reply"]["read_cursor"]});
+                return Ok(Round {
+                    text: String::new(),
+                    items: vec![json!({
+                        "type":"function_call", "namespace":"desktop", "name":"read_conversation",
+                        "arguments": arguments.to_string(), "call_id":"recall"
                     })],
                 });
             }
@@ -1375,10 +2024,10 @@ fn long_conversation_sends_a_bounded_window_and_reads_its_own_archive() -> Resul
             assert_eq!(page["role"], "assistant");
             assert!(page["content"].as_str().unwrap().starts_with(self.scope));
             assert!(page["next_cursor"].as_str().unwrap().contains(':'));
-            if self.round == 2 {
+            if self.round == 3 {
                 return Err(crate::responses::context_exceeded());
             }
-            assert_eq!(self.round, 3);
+            assert_eq!(self.round, 4);
             assert!(!input.iter().any(|row| row["content"] == "最近的問題"));
             Ok(Round {
                 text: "已讀取本次對話的舊訊息".into(),
@@ -1553,6 +2202,7 @@ fn stops_a_stream_and_preserves_the_next_answer() -> Result<()> {
         );
         session.provider = Some(("測試".into(), Box::new(model)));
         let service = std::thread::spawn(move || session.serve());
+        write_frame(&mut peer, ANSWER_CONTROL, "enable-live")?;
         if temporary {
             write_frame(&mut peer, b'?', "zh-TW")?;
             wait_frame(&mut peer, |frame| frame.0 == b'P' && frame.1 == "R")?;
@@ -1560,24 +2210,31 @@ fn stops_a_stream_and_preserves_the_next_answer() -> Result<()> {
         } else {
             write_frame(&mut peer, b'Q', "應保留的草稿")?;
         }
-        let id = wait_frame(&mut peer, |frame| {
+        let announced = wait_frame(&mut peer, |frame| {
             frame.0 == ANSWER_CONTROL && !frame.1.is_empty()
         })?
         .1;
+        let (target, thread) = announced.rsplit_once('\t').context("缺少即時回覆範圍")?;
+        let (_, run) = target.split_once('\t').context("缺少即時執行識別碼")?;
+        assert!(uuid::Uuid::parse_str(run).is_ok());
         let kind = if temporary { b')' } else { b'D' };
         assert_eq!(
             wait_frame(&mut peer, |frame| frame.0 == kind)?.1,
             "尚未完成"
         );
         if temporary {
+            assert!(thread.is_empty());
             assert!(!dir.path().join("pending-reply-preview.json").exists());
+        } else {
+            let pending: PendingReply = serde_json::from_reader(File::open(dir.path().join(crate::store::PENDING_REPLY))?)?;
+            assert_eq!(pending.identity(), (thread, run));
         }
         let stopped = Instant::now();
         if temporary {
             write_frame(&mut peer, b';', "")?;
             wait_frame(&mut peer, |frame| frame.0 == b';' && frame.1.is_empty())?;
         } else {
-            write_frame(&mut peer, ANSWER_CONTROL, &id)?;
+            write_frame(&mut peer, ANSWER_CONTROL, target)?;
             let end = wait_frame(&mut peer, |frame| {
                 frame.0 == b'K' || (frame.0 == b'S' && frame.1 == "reply_stopped")
             })?;
@@ -1596,8 +2253,8 @@ fn stops_a_stream_and_preserves_the_next_answer() -> Result<()> {
         let next = wait_frame(&mut peer, |frame| {
             frame.0 == ANSWER_CONTROL && !frame.1.is_empty()
         })?;
-        assert_ne!(next.1, id);
-        write_frame(&mut peer, ANSWER_CONTROL, &id)?;
+        assert_ne!(next.1, announced);
+        write_frame(&mut peer, ANSWER_CONTROL, target)?;
         resume.send(())?;
         let reply = wait_frame(&mut peer, |frame| {
             frame.0 == b'D' || frame.1 == "reply_stopped"
@@ -1802,6 +2459,7 @@ fn disconnected_foreground_reply_restores_the_question_and_links_tool_evidence()
     use crate::wire::write_frame;
     use serde_json::json;
     use std::sync::mpsc;
+    const EVIDENCE: &str = "已確認的系統資訊";
 
     struct DropConnection(bool, mpsc::Receiver<()>);
     impl Model for DropConnection {
@@ -1843,7 +2501,7 @@ fn disconnected_foreground_reply_restores_the_question_and_links_tool_evidence()
         Wire::new(host)?,
         Box::new(Speech(Default::default())),
     );
-    session.device = json!({"fixture":"已確認的系統資訊"});
+    session.device = json!({"fixture": format!("{}{EVIDENCE}", "原始資料".repeat(4000))});
     session.provider = Some(("測試".into(), Box::new(DropConnection(false, resume))));
     let service = std::thread::spawn(move || session.serve());
     write_frame(&mut peer, b'Q', "請查系統資訊")?;
@@ -1860,7 +2518,7 @@ fn disconnected_foreground_reply_restores_the_question_and_links_tool_evidence()
     assert_eq!(store.desktop.observations.len(), 1);
     let evidence = &store.desktop.observations[0];
     assert_eq!(journal["run"], evidence.run);
-    assert!(evidence.result.contains("已確認的系統資訊"));
+    assert!(evidence.result.find(EVIDENCE).unwrap() > 40_000);
     let selection = format!("{}\t{}", evidence.thread, evidence.run);
 
     #[derive(Default)]
@@ -1874,7 +2532,7 @@ fn disconnected_foreground_reply_restores_the_question_and_links_tool_evidence()
         fn round(
             &mut self,
             input: &[Value],
-            _: &[Value],
+            tools: &[Value],
             _: &str,
             delta: &mut dyn FnMut(&str) -> Result<()>,
         ) -> Result<Round> {
@@ -1903,13 +2561,29 @@ fn disconnected_foreground_reply_restores_the_question_and_links_tool_evidence()
                     let reference = receipts[0]["result_ref"].as_str().unwrap();
                     assert!(reference.ends_with(":inspected"));
                     assert_eq!(receipts[0]["state"], "returned");
-                    assert!(!input.iter().any(|v| v.to_string().contains("已確認的系統資訊")));
-                    vec![json!({"namespace":"desktop","type":"function_call","name":"read_tool_result",
-                        "call_id":"read","arguments":json!({"call_id":reference,"offset":"0"}).to_string()})]
+                    assert!(!input.iter().any(|v| v.to_string().contains(EVIDENCE)));
+                    assert!(tools.iter().any(|v| {
+                        v["name"] == "desktop" && v["tools"].as_array().unwrap().iter()
+                            .any(|t| t["name"] == "search_tool_result")
+                    }));
+                    vec![json!({"namespace":"desktop","type":"function_call","name":"search_tool_result",
+                        "call_id":"locate","arguments":json!({"call_id":reference,"query":EVIDENCE,"offset":"0"}).to_string()})]
                 }
                 3 => {
+                    let output = input.iter().find(|v| {
+                        v["call_id"] == "locate" && v["type"] == "function_call_output"
+                    }).unwrap();
+                    let page: Value = serde_json::from_str(output["output"].as_str().unwrap())?;
+                    let hit = &page["matches"][0];
+                    assert!(hit["offset"].as_u64().unwrap() > 40_000);
+                    assert!(hit["excerpt"].as_str().unwrap().contains(EVIDENCE));
+                    let offset = hit["excerpt_offset"].as_u64().unwrap().to_string();
+                    vec![json!({"namespace":"desktop","type":"function_call","name":"read_tool_result",
+                        "call_id":"read","arguments":json!({"call_id":page["call_id"],"offset":offset}).to_string()})]
+                }
+                4 => {
                     assert!(input.iter().any(|v| v["call_id"] == "read" && v["output"].as_str()
-                        .is_some_and(|s| s.contains("已確認的系統資訊"))));
+                        .is_some_and(|s| s.contains(EVIDENCE))));
                     return Ok(Round { text: "已沿用查詢結果。".into(), items: vec![] });
                 }
                 _ => panic!("過期或重複的接續請求呼叫了模型"),
@@ -1931,6 +2605,28 @@ fn disconnected_foreground_reply_restores_the_question_and_links_tool_evidence()
     write_frame(&mut peer, b'H', "")?;
     assert_eq!(wait_frame(&mut peer, |frame| frame.0 == b'u')?.1, "請查系統資訊");
     assert_eq!(wait_frame(&mut peer, |frame| frame.0 == REPLY_RESUME)?.1, selection);
+    #[cfg(target_os = "linux")]
+    let accepted = {
+        use crate::wire::DESKTOP_PLAN_CONTROL as CONTROL;
+        let clock = retention_clock().as_millis();
+        write_frame(&mut peer, CONTROL, &format!("7\t{clock}\tresume-reply\t{selection}"))?;
+        assert_eq!(wait_frame(&mut peer, |f| f.0 == CONTROL)?.1, "7\tx");
+        let end = retention_clock().as_millis()+2400;
+        let (_, run) = selection.split_once('\t').unwrap();
+        write_frame(&mut peer, CONTROL, &format!("8\t{end}\tresume-reply\tother-thread\t{run}"))?;
+        assert_eq!(wait_frame(&mut peer, |f| f.0 == CONTROL)?.1, "8\tc");
+        let end = retention_clock().as_millis()+2400;
+        write_frame(&mut peer, CONTROL, &format!("9\t{end}\tresume-reply\t{selection}"))?;
+        let reply = wait_frame(&mut peer, |f| f.0 == CONTROL)?.1;
+        let prefix = format!("9\ts\t{selection}\t");
+        let attempt = reply.strip_prefix(&prefix).context("沒有收到接續確認")?;
+        assert_ne!(attempt, run);
+        assert!(uuid::Uuid::parse_str(attempt).is_ok());
+        let pending: Value = serde_json::from_slice(&fs::read(dir.path().join("pending-reply.json"))?)?;
+        assert_eq!(pending["run"], attempt);
+        attempt.to_owned()
+    };
+    #[cfg(not(target_os = "linux"))]
     write_frame(&mut peer, REPLY_RESUME, &selection)?;
     let control = wait_frame(&mut peer, |frame| frame.0 == crate::wire::ANSWER_CONTROL)?.1;
     assert_eq!(wait_frame(&mut peer, |frame| frame.0 == b'D')?.1, "等待接續");
@@ -1939,9 +2635,19 @@ fn disconnected_foreground_reply_restores_the_question_and_links_tool_evidence()
     assert!(!retry.is_empty() && retry != selection);
     let preview = wait_frame(&mut peer, |frame| frame.0 == REPLY_PREVIEW)?.1;
     let (_, resumed_run) = retry.split_once('\t').unwrap();
+    #[cfg(target_os = "linux")]
+    assert_eq!(resumed_run, accepted);
     assert_eq!(preview, format!("{resumed_run}\t0\t等待接續"));
     wait_frame(&mut peer, |frame| frame.0 == b'S' && frame.1 == "reply_stopped")?;
     wait_frame(&mut peer, |frame| frame.0 == b'P' && frame.1 == "0")?;
+
+    #[cfg(target_os = "linux")]
+    {
+        use crate::wire::DESKTOP_PLAN_CONTROL as CONTROL;
+        let end = retention_clock().as_millis()+2400;
+        write_frame(&mut peer, CONTROL, &format!("10\t{end}\tresume-reply\t{selection}"))?;
+        assert_eq!(wait_frame(&mut peer, |f| f.0 == CONTROL)?.1, "10\tt");
+    }
 
     for stale in [&selection, &format!("另一個對話\t{}", retry.split_once('\t').unwrap().1)] {
         write_frame(&mut peer, REPLY_RESUME, stale)?;
@@ -2258,7 +2964,7 @@ fn stopping_a_batch_preserves_completed_unknown_and_unstarted_calls() -> Result<
     assert_eq!(thread.resumable_run(), Some(records[0].run.as_str()));
     let selection = format!("{}\t{}", thread.id, thread.resumable_run().unwrap());
 
-    struct ResumeStopped(bool);
+    struct ResumeStopped(u8);
     impl Model for ResumeStopped {
         fn round(
             &mut self,
@@ -2267,16 +2973,21 @@ fn stopping_a_batch_preserves_completed_unknown_and_unstarted_calls() -> Result<
             _: &str,
             _: &mut dyn FnMut(&str) -> Result<()>,
         ) -> Result<Round> {
-            if !std::mem::replace(&mut self.0, true) {
+            self.0 += 1;
+            if self.0 == 1 {
                 let receipts = input.iter().filter_map(|v| v["content"].as_str())
                     .find_map(|text| text.split_once("Recent execution receipts for this question: "))
                     .unwrap().1;
                 let receipts: Value = serde_json::from_str(receipts.trim_end_matches('.'))?;
-                assert!(receipts[0]["result_ref"].as_str().unwrap().ends_with(":first"));
-                assert_eq!(receipts[0]["state"], "outcome_unknown");
-                assert!(receipts[1]["result_ref"].as_str().unwrap().ends_with(":checked"));
-                assert_eq!(receipts[1]["state"], "returned");
-                assert_eq!(receipts.as_array().unwrap().len(), 2);
+                let receipts = receipts.as_array().unwrap();
+                assert_eq!(receipts.len(), 4);
+                for (receipt, (id, state)) in receipts.iter().zip([
+                    (":language", "not_dispatched"), (":second", "not_dispatched"),
+                    (":first", "outcome_unknown"), (":checked", "returned"),
+                ]) {
+                    assert!(receipt["result_ref"].as_str().unwrap().ends_with(id));
+                    assert_eq!(receipt["state"], state);
+                }
                 return Ok(Round {
                     text: String::new(),
                     items: vec![json!({"namespace":"system","type":"function_call","name":"mkdir",
@@ -2285,14 +2996,34 @@ fn stopping_a_batch_preserves_completed_unknown_and_unstarted_calls() -> Result<
             }
             assert!(input.iter().any(|v| v["call_id"] == "verify-first" &&
                 v["output"].as_str().is_some_and(|output| output.contains("state_verified"))));
-            assert!(!input.iter().any(|v| v["content"].as_str().is_some_and(|text| text.contains("Completion check:"))));
-            Ok(Round {text:"已查驗第一個資料夾。第二個尚未建立。".into(),items:vec![]})
+            let review = input.iter().filter_map(|v| v["content"].as_str())
+                .find(|text| text.contains("Completion check:"));
+            match self.0 {
+                2 => {
+                    assert!(review.is_none());
+                    Ok(Round {text:"兩個資料夾已建立。".into(),items:vec![]})
+                }
+                3 => {
+                    let review = review.unwrap();
+                    assert!(review.contains("Completion check: 2") && review.contains(":second"));
+                    assert!(review.contains("not_dispatched") && !review.contains("/second"));
+                    Ok(Round {text:String::new(),items:vec![json!({
+                        "namespace":"system", "type":"function_call", "name":"mkdir",
+                        "call_id":"resume-second", "arguments":r#"{"path":"/second"}"#,
+                    })]})
+                }
+                4 => {
+                    assert!(review.unwrap().contains("Completion check: 1"));
+                    Ok(Round {text:"已查驗第一個資料夾，並建立第二個資料夾。".into(),items:vec![]})
+                }
+                _ => panic!("多出未預期的模型回合"),
+            }
         }
     }
     let (host, mut peer) = UnixStream::pair()?;
     peer.set_read_timeout(Some(Duration::from_secs(3)))?;
     let mut session = Session::new(store, Api::new()?, Wire::new(host)?, Box::new(Speech(Default::default())));
-    session.provider = Some(("測試".into(), Box::new(ResumeStopped(false))));
+    session.provider = Some(("測試".into(), Box::new(ResumeStopped(0))));
     session.kernel = kernel_tools("mkdir\tpath\tCreate one directory\nstat\tpath\tRead metadata")?;
     let service = std::thread::spawn(move || session.serve());
     write_frame(&mut peer, crate::wire::REPLY_RESUME, &selection)?;
@@ -2300,18 +3031,24 @@ fn stopping_a_batch_preserves_completed_unknown_and_unstarted_calls() -> Result<
     let (request_id, arguments) = request.split_once('\t').unwrap();
     assert_eq!(arguments, "stat\t/first\t");
     write_frame(&mut peer, b'r', &format!("{request_id}\tok\tdirectory /first bytes=0"))?;
+    let next = wait_frame(&mut peer, |frame| frame.0 == b'R')?.1;
+    let (request_id, arguments) = next.split_once('\t').unwrap();
+    assert_eq!(arguments, "mkdir\t/second\t");
+    write_frame(&mut peer, b'r', &format!("{request_id}\tok\t"))?;
     let answer = wait_frame(&mut peer, |frame| frame.0 == b'R' || frame.0 == b'a')?;
     assert_eq!(answer.0, b'a');
-    assert_eq!(answer.1, "已查驗第一個資料夾。第二個尚未建立。");
+    assert_eq!(answer.1, "已查驗第一個資料夾，並建立第二個資料夾。\n\n> Tool execution · Not dispatched 1");
     drop(peer);
     service.join().unwrap()?;
     let store = Store::open(dir.path())?;
     assert_eq!(store.desktop.active()?.messages.len(), 2);
     assert!(store.desktop.active()?.resumable_run().is_none());
+    assert_eq!(store.desktop.language, "en");
     assert!(matches!(
-        store.desktop.observations.last().unwrap().guest_outcome,
+        store.desktop.observations[4].guest_outcome,
         Some(GuestOutcome::Verified)
     ));
+    assert_eq!(store.desktop.observations[5].call, "resume-second");
     Ok(())
 }
 
@@ -2351,7 +3088,7 @@ fn logging_out_stops_the_plan_worker_and_rejects_its_late_result() -> Result<()>
         Box::new(Speech(Default::default())),
     );
     let (started, wait) = std::sync::mpsc::channel();
-    session.start_plan_worker(id, generation, move |stop, _| {
+    session.start_plan_worker(id, generation, move |stop, _, _| {
         started.send(())?;
         let deadline = Instant::now() + Duration::from_secs(2);
         while !stop.load(Ordering::Acquire) {
@@ -2432,7 +3169,7 @@ fn verify_plan_sample_progress(paused: bool) -> Result<()> {
     );
     session.plan_selected = id.clone();
     let (release, gate) = std::sync::mpsc::channel();
-    session.start_plan_worker(id.clone(), generation, move |_, report| {
+    session.start_plan_worker(id.clone(), generation, move |_, report, _| {
         let read = |name: &str| Reading {
             command: format!("cli.{name}"),
             path: String::new(),
@@ -2723,6 +3460,7 @@ fn deleting_conversations_survives_reopen_and_retries() -> Result<()> {
             arguments: "刪除測試參數".into(),
             result: "刪除測試結果".into(),
             duration_ms: None,
+            recorded_at_ms: None,
             guest_outcome: None,
             not_dispatched: false,
         });

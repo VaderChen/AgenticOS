@@ -23,12 +23,38 @@ pub(crate) fn executable(name: &str) -> Option<PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
+pub fn worker_address_space(growth: u64) -> io::Result<libc::rlimit> {
+    let mut limits = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    if unsafe { libc::getrlimit(libc::RLIMIT_AS, &mut limits) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let pages: u64 = std::fs::read_to_string("/proc/self/statm")?
+        .split_whitespace()
+        .next()
+        .and_then(|value| value.parse().ok())
+        .ok_or(io::ErrorKind::InvalidData)?;
+    let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    if page_size <= 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // 將啟動時已有的映射列入基準，讓原生與轉譯執行使用同一組額外用量。
+    let mapped = pages.saturating_mul(page_size as u64);
+    limits.rlim_cur = limits.rlim_cur.min(mapped.saturating_add(growth));
+    Ok(limits)
+}
+
+#[cfg(target_os = "linux")]
 pub(crate) fn stop_with_parent(command: &mut Command) {
+    parent_death_signal(command, libc::SIGKILL);
+}
+
+#[cfg(target_os = "linux")]
+fn parent_death_signal(command: &mut Command, signal: libc::c_int) {
     let parent = std::process::id() as libc::pid_t;
     // 同時處理父程序在 fork 和設定死亡訊號之間退出的情況。
     unsafe {
         command.pre_exec(move || {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) < 0 {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, signal) < 0 {
                 return Err(io::Error::last_os_error());
             }
             if libc::getppid() != parent {
@@ -37,6 +63,29 @@ pub(crate) fn stop_with_parent(command: &mut Command) {
             Ok(())
         });
     }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn supervised_status(
+    command: &mut Command,
+    stop: Option<&AtomicBool>,
+    deadline: Instant,
+) -> Result<ExitStatus> {
+    let wait = Wait { stop, deadline: Some(deadline) };
+    wait.remaining()?;
+    // 讓啟動器有機會回收它監督的程序群組。
+    parent_death_signal(command, libc::SIGTERM);
+    let mut child = command.process_group(0).spawn()?;
+    let result = wait_exit(&mut child, &wait);
+    if result.is_err() {
+        unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+        let cleanup = Wait { stop: None, deadline: Some(Instant::now() + Duration::from_secs(1)) };
+        if wait_exit(&mut child, &cleanup).is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+    result
 }
 
 struct Wait<'a> {
@@ -106,47 +155,65 @@ fn retry(err: &io::Error) -> bool {
     )
 }
 
+fn read_output(
+    pipe: &mut Option<impl Read>,
+    chunk: &mut [u8],
+    remaining: &mut u64,
+) -> Result<usize> {
+    let Some(reader) = pipe else { return Ok(0) };
+    match reader.read(chunk) {
+        Ok(0) => {
+            *pipe = None;
+            Ok(0)
+        }
+        Ok(n) => {
+            ensure!(n as u64 <= *remaining, "指令輸出超過大小限制");
+            *remaining -= n as u64;
+            Ok(n)
+        }
+        Err(e) if retry(&e) => Ok(0),
+        Err(e) => Err(e.into()),
+    }
+}
+
 fn communicate(
     child: &mut Child,
     mut input: &[u8],
-    limit: u64,
+    mut remaining: u64,
     wait: &Wait<'_>,
     mut observe: impl FnMut(&[u8]) -> Result<()>,
+    mut stderr: Option<&mut Vec<u8>>,
 ) -> Result<Option<io::Error>> {
     let mut reader = child.stdout.take();
     nonblocking(reader.as_ref().context("無法取得子程序輸出")?)?;
+    let mut errors = child.stderr.take();
+    if let Some(pipe) = &errors {
+        nonblocking(pipe)?;
+    }
     let mut writer = child.stdin.take();
     if let Some(pipe) = &writer {
         nonblocking(pipe)?;
     }
-    let mut received = 0u64;
     let mut chunk = [0; 8192];
     let mut broken = None;
-    while reader.is_some() || writer.is_some() {
+    while reader.is_some() || writer.is_some() || errors.is_some() {
         let mut fds = [
             pollfd(reader.as_ref().map_or(-1, AsRawFd::as_raw_fd), libc::POLLIN),
             pollfd(
                 writer.as_ref().map_or(-1, AsRawFd::as_raw_fd),
                 libc::POLLOUT,
             ),
+            pollfd(errors.as_ref().map_or(-1, AsRawFd::as_raw_fd), libc::POLLIN),
         ];
-        wait.poll(&mut fds, None)?;
-        if let Some(pipe) = &mut reader
-            && fds[0].revents != 0
-        {
-            match pipe.read(&mut chunk) {
-                Ok(0) => reader = None,
-                Ok(n) => {
-                    ensure!(
-                        n as u64 <= limit - received,
-                        "指令輸出超過大小限制"
-                    );
-                    received += n as u64;
-                    observe(&chunk[..n])?;
-                }
-                Err(e) if retry(&e) => {}
-                Err(e) => return Err(e.into()),
-            }
+        let count = if errors.is_some() { 3 } else { 2 };
+        wait.poll(&mut fds[..count], None)?;
+        if fds[0].revents != 0 {
+            let n = read_output(&mut reader, &mut chunk, &mut remaining)?;
+            if n != 0 { observe(&chunk[..n])?; }
+        }
+        if fds[2].revents != 0 && let Some(out) = &mut stderr {
+            let n = read_output(&mut errors, &mut chunk, &mut remaining)?;
+            out.extend_from_slice(&chunk[..n]);
         }
         if let Some(pipe) = &mut writer
             && fds[1].revents != 0
@@ -237,19 +304,62 @@ pub(crate) fn observe_output(
     deadline: Option<Instant>,
     observe: impl FnMut(&[u8]) -> Result<()>,
 ) -> Result<ExitStatus> {
+    let stdin = if input.is_empty() { Stdio::null() } else { Stdio::piped() };
+    observe_streams(command.stdin(stdin), input, stop, limit, deadline, observe, None)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn bounded_output_with_stderr(
+    command: &mut Command,
+    stop: Option<&AtomicBool>,
+    limit: u64,
+    deadline: Instant,
+) -> Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
+    capture_streams(command.stdin(Stdio::null()), stop, limit, deadline)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn bounded_file_output(
+    command: &mut Command,
+    file: std::fs::File,
+    limit: u64,
+    deadline: Instant,
+) -> Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
+    capture_streams(command.stdin(file), None, limit, deadline)
+}
+
+#[cfg(target_os = "linux")]
+fn capture_streams(
+    command: &mut Command,
+    stop: Option<&AtomicBool>,
+    limit: u64,
+    deadline: Instant,
+) -> Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let status = observe_streams(command, &[], stop, limit, Some(deadline), |chunk| {
+        stdout.extend_from_slice(chunk);
+        Ok(())
+    }, Some(&mut stderr))?;
+    Ok((status, stdout, stderr))
+}
+
+fn observe_streams(
+    command: &mut Command,
+    input: &[u8],
+    stop: Option<&AtomicBool>,
+    limit: u64,
+    deadline: Option<Instant>,
+    observe: impl FnMut(&[u8]) -> Result<()>,
+    stderr: Option<&mut Vec<u8>>,
+) -> Result<ExitStatus> {
     let wait = Wait { stop, deadline };
     wait.remaining()?;
     let mut child = command
         .process_group(0)
-        .stdin(if input.is_empty() {
-            Stdio::null()
-        } else {
-            Stdio::piped()
-        })
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(if stderr.is_some() { Stdio::piped() } else { Stdio::null() })
         .spawn()?;
-    let result = communicate(&mut child, input, limit, &wait, observe)
+    let result = communicate(&mut child, input, limit, &wait, observe, stderr)
         .and_then(|broken| Ok((wait_exit(&mut child, &wait)?, broken)));
     if result.is_err() {
         // 在回收前終止整個工具程序群組，包括仍持有管線的子孫程序。
@@ -303,6 +413,19 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.to_string(), "指令輸出超過大小限制");
         assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn captures_large_stderr_without_mixing_it_with_stdout() -> Result<()> {
+        let (status, stdout, stderr) = bounded_output_with_stderr(
+            Command::new("sh").args(["-c", "head -c 65536 /dev/zero >&2; printf result"]),
+            None, 65542, Instant::now() + Duration::from_secs(5),
+        )?;
+        assert!(status.success());
+        assert_eq!(stdout, b"result");
+        assert_eq!(stderr, vec![0; 65536]);
+        Ok(())
     }
 
     #[test]

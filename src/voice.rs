@@ -98,6 +98,20 @@ struct Capture {
     child: Child,
     audio: JoinHandle<std::io::Result<Vec<u8>>>,
 }
+#[cfg(target_os = "linux")]
+pub fn alarm_cue() -> Result<()> {
+    let mut player = Command::new("/opt/agenticos/voice/play");
+    player.stderr(Stdio::null());
+    let (status, _) = process::bounded_output(
+        &mut player,
+        include_bytes!("../assets/voice/done.wav"),
+        None,
+        1024,
+        Some(Instant::now() + Duration::from_secs(2)),
+    )?;
+    anyhow::ensure!(status.success(), "鬧鐘提示音無法播放");
+    Ok(())
+}
 pub struct Voice {
     root: PathBuf,
     lang: String,

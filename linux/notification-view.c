@@ -82,13 +82,15 @@ static bool banner_allowed(void) {
          !power_waiting() && window_fullscreen_id() == WIN_NONE && !window_content_visible(WIN_NOTIFICATIONS);
 }
 
-void notification_timer_banner(const char *title) {
+static void clock_banner(const char *title,unsigned kind) {
   if (!banner_allowed()) return;
-  banner = (struct Notice){.kind=T_timer_finished};
+  banner = (struct Notice){.kind=kind};
   snprintf(banner.title,sizeof banner.title,"%s",*title ? title : tr(T_date_time));
   banner_expires = hal.millis()+BANNER_MS;
   desktop_invalidate();
 }
+void notification_timer_banner(const char *title) { clock_banner(title,T_timer_finished); }
+void notification_alarm_banner(const char *title) { clock_banner(title,T_alarm_ringing); }
 
 static bool decode_notice(struct Notice *notice, const char *line, size_t length) {
   char text[224], kind[8];
@@ -284,7 +286,6 @@ void notification_view_draw(int w, int h) {
     label(row.x+19,row.y+27,notice->title,INK,1,dismiss.x-7);
     linux_icon(IC_CLOSE,dismiss.x+8,dismiss.y+7,20,DIM,0);
     control_hint(dismiss,T_hint_remove_item);
-    control_hint(dismiss,T_hint_remove_item);
   }
   scroll_bar_draw(bar(w,list),&scroll);
 }
@@ -322,9 +323,16 @@ static struct ControlRect banner_box(int w) {
   int width = w > 392 ? 368 : w-24;
   return (struct ControlRect){w-width-12,12,width,66};
 }
+static struct ControlRect banner_dismiss_button(struct ControlRect box) {
+  return (struct ControlRect){box.x+box.w-38,box.y,38,36};
+}
 bool notification_banner_contains(int x,int y,int w) {
   return banner_expires && banner_allowed() && hal.millis() < banner_expires &&
          control_contains(banner_box(w),x,y);
+}
+bool notification_banner_dismiss_hit(int x,int y,int w,struct ControlRect *target) {
+  *target = banner_dismiss_button(banner_box(w));
+  return notification_banner_contains(x,y,w) && control_contains(*target,x,y);
 }
 
 void notification_banner_draw(int w) {
@@ -333,19 +341,20 @@ void notification_banner_draw(int w) {
   int right = box.x+box.w;
   linux_protect_retained_regions();
   control_card(box.x,box.y,box.w,box.h);
-  linux_icon(banner.id ? IC_BELL : IC_TIME,box.x+13,box.y+11,22,ACCENT,0);
+  linux_icon(banner.id || banner.kind == T_alarm_ringing ? IC_BELL : IC_TIME,box.x+13,box.y+11,22,ACCENT,0);
   label(box.x+46,box.y+10,tr(banner.kind),INK,1,right-45);
   label(box.x+46,box.y+35,banner.title,DIM,1,right-45);
-  linux_icon(IC_CLOSE,right-28,box.y+9,18,DIM,0);
+  struct ControlRect dismiss = banner_dismiss_button(box);
+  linux_icon(IC_CLOSE,dismiss.x+10,dismiss.y+9,18,DIM,0);
 }
 
 bool notification_banner_tap(int x,int y,int w) {
   if (!notification_banner_contains(x,y,w)) return false;
-  struct ControlRect box = banner_box(w);
-  if (x < box.x+box.w-38 || y >= box.y+36) {
+  if (!control_contains(banner_dismiss_button(banner_box(w)),x,y)) {
     if (banner.id) command("open",banner.id);
     else {
-      clock_timer_select_countdown();
+      if (banner.kind == T_alarm_ringing) clock_timer_select_alarm();
+      else clock_timer_select_countdown();
       linux_open_panel(WIN_TIME);
     }
   }

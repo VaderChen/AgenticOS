@@ -8,7 +8,7 @@
 
 static short notice;
 static int volume = 40;
-static unsigned reads;
+static unsigned reads, writes;
 static int mixer_poll(struct pollfd *fds, nfds_t n, int timeout) {
   assert(n == 1 && timeout == 0);
   fds[0].revents = notice;
@@ -28,6 +28,7 @@ static int mixer_ioctl(int fd, unsigned long op, void *arg) {
     v->value.integer.value[0] = volume;
   } else {
     assert(op == SNDRV_CTL_IOCTL_ELEM_WRITE);
+    ++writes;
     volume = v->value.integer.value[0];
   }
   return 0;
@@ -53,10 +54,16 @@ int main(void) {
   volume = 67;
   assert(linux_volume_sample(7000) == 67 && reads == 3);
   assert(linux_volume_set(25) && linux_volume_sample(7010) == 25);
+  unsigned previous = writes;
+  assert(linux_volume_set_muted(true) && linux_volume_status() == 0 && writes == previous+1);
+  assert(linux_volume_set_muted(true) && writes == previous+1);
+  assert(linux_volume_set_muted(false) && linux_volume_status() == 25 && writes == previous+2);
+  assert(linux_volume_set_muted(false) && writes == previous+2);
   subscribed = false; volume = 81;
   assert(linux_volume_sample(7020) == 81);
   subscribed = true; notice = POLLHUP;
   assert(linux_volume_sample(7030) == -1 && mixer == -1);
+  assert(linux_volume_status() == -1);
   close(pipefd[1]);
   puts("混音器事件、靜默變化、音量操作與拔除測試通過");
 }

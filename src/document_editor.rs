@@ -8,7 +8,7 @@ pub(crate) const ID: &str = "studio.document-editor";
 pub(crate) fn manifest() -> Result<Manifest> {
     apps::parse(&json!({
         "format": 1,
-            "revision": 2,
+            "revision": 3,
             "id": ID,
         "category": "productivity",
         "name": {"en":"Document Editor","zh-TW":"文件編輯器","ja":"ドキュメントエディタ","ko":"문서 편집기"},

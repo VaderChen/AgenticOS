@@ -37,16 +37,8 @@ for component in drop isolate relay strict; do
     zig cc -target aarch64-linux-musl -std=c11 -static -O2 -s -Wall -Wextra -Werror "$source_file" -o "$target"
 done
 
-cp linux/webview/protocol.h "$work/engine/"
-{
-    awk -F '[(),[:space:]]+' 'BEGIN {print ":root {"}
-        /^AOS_COLOR/ {print "--aos-" $3 ": #" $4 ";"}
-        /^AOS_METRIC/ {print "--aos-" $3 ": " $4 $5 ";"}
-        END {print "}"}' linux/theme.def
-    cat linux/webview/controls.css
-} | od -An -v -tu1 | awk 'BEGIN {print "static const char system_style[] = {"}
-    {for (i=1; i<=NF; i++) printf "%s,", $i; print ""}
-    END {print "0};"}' > "$work/engine/style.h"
+cp linux/webview/protocol.h linux/webview/transport.h "$work/engine/"
+sh linux/webview/embed-controls.sh > "$work/engine/style.h"
 awk '/context = webkit_web_context_new\(\);/ {
     print
     print "  if (g_strcmp0(g_getenv(\"VTEST_SOCKET_NAME\"), \"/tmp/web/gpu\") == 0)"

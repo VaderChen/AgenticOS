@@ -279,15 +279,13 @@ static void check_raw_delta_storage(void) {
   last_raw_height = H;
   g_autofree guint8 *storage = g_malloc0(size + 1);
   guint8 *pixels = storage + 1;
-  struct WebPixelSpan span;
   pixels[0] = pixels[size - 1] = 1;
-  assert(!raw_delta_span(frame,pixels,&span));
+  assert(!try_raw_delta(frame,pixels));
   assert(!last_raw[0] && !last_raw[COUNT - 1] && !raw_idle_timer);
   pixels[0] = pixels[size - 1] = 0;
   const guint32 changed[] = {0x11223344, 0x00778899};
   memcpy(pixels + 127 * sizeof *changed, changed, sizeof changed);
-  assert(raw_delta_span(frame,pixels,&span) && span.start == 127 && span.count == 2);
-  assert(send_raw_delta(frame,pixels,span) && !output_source && !output_storage);
+  assert(try_raw_delta(frame,pixels) && !output_source && !output_storage);
   assert(!memcmp(last_raw, pixels, size));
 
   struct WebPacket received;
@@ -298,16 +296,14 @@ static void check_raw_delta_storage(void) {
   assert(read(sockets[1],patch,sizeof patch) == sizeof patch);
   assert(patch[0] == 127 && !memcmp(patch + 1,changed,sizeof changed));
 
-  assert(raw_delta_span(frame,pixels,&span) && span.start == COUNT && !span.count);
-  assert(send_raw_delta(frame,pixels,span) && !output_source && !output_storage);
+  assert(try_raw_delta(frame,pixels) && !output_source && !output_storage);
   assert(read(sockets[1],&received,sizeof received) == sizeof received && received.bytes == sizeof *patch);
   assert(read(sockets[1],patch,sizeof *patch) == sizeof *patch && patch[0] == COUNT);
 
   const guint32 replacement[] = {0x009153c5,0x00e118e7};
   memcpy(pixels + 127 * sizeof *replacement,replacement,sizeof replacement);
-  assert(raw_delta_span(frame,pixels,&span) && span.start == 127 && span.count == 2);
   write_limit = sizeof frame + 1;
-  assert(send_raw_delta(frame,pixels,span) && output_source && output_storage);
+  assert(try_raw_delta(frame,pixels) && output_source && output_storage);
   assert(output.header_used == write_limit && output.remaining == sizeof replacement);
 
   /* 基底及 WPE 來源都能釋放。輸出仍應接續已送出的表頭與增量索引。 */
@@ -330,6 +326,64 @@ static void check_raw_delta_storage(void) {
   close(sockets[0]);
   close(sockets[1]);
   puts("WebView 原始畫格的未對齊來源、全幅回退、短寫、局部更新及閒置回收通過。");
+}
+
+static void check_sparse_transport(void) {
+  enum { W = 864, H = 480, COUNT = W * H };
+  int sockets[2];
+  assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, sockets));
+  int stdout_fd = dup(1);
+  assert(stdout_fd >= 0 && dup2(sockets[0], 1) >= 0);
+  const size_t bytes = COUNT * sizeof(uint32_t);
+  const struct WebPacket frame = {WEB_FRAME_DMA,W,H,bytes};
+  const struct WebPacket legacy = {.type=WEB_FEATURES,.x=WEB_RAW_DELTA_SUPPORT};
+  assert(handle_input(legacy,NULL) && !allow_raw_spans);
+  last_raw = g_new(guint32,COUNT);
+  last_raw_width = W;
+  last_raw_height = H;
+  for (unsigned i=0; i<COUNT; i++) last_raw[i] = i * 2654435761u;
+  g_autofree guint32 *previous = g_memdup2(last_raw,bytes);
+  g_autofree guint8 *storage = g_malloc(bytes+1);
+  guint8 *pixels = storage+1;
+  memcpy(pixels,previous,bytes);
+  const guint32 color = 0xffaacc77;
+  for (unsigned i=0; i<8; i++) {
+    memcpy(pixels+i*sizeof color,&color,sizeof color);
+    memcpy(pixels+(COUNT-1-i)*sizeof color,&color,sizeof color);
+  }
+  assert(!try_raw_delta(frame,pixels) && !memcmp(last_raw,previous,bytes));
+  g_autofree guint32 *runs = g_new(guint32,COUNT/2);
+  assert(!web_pack_runs(runs,pixels,COUNT));
+
+  struct WebPacket features = legacy;
+  features.x |= WEB_RAW_SPANS_SUPPORT;
+  assert(handle_input(features,NULL) && allow_raw_spans);
+  last_raw = g_memdup2(previous,bytes);
+  last_raw_width = W;
+  last_raw_height = H;
+  struct WebPacket resized = frame;
+  resized.x--;
+  assert(!try_raw_delta(resized,pixels));
+  write_limit = sizeof frame + 5;
+  assert(try_raw_delta(frame,pixels) && output_source && output_storage);
+  assert(!memcmp(last_raw,pixels,bytes));
+  clear_raw_frame();
+  write_limit = 0;
+  assert(g_main_context_iteration(NULL,FALSE) && !output_source && !output_storage);
+  struct WebPacket received;
+  assert(read(sockets[1],&received,sizeof received) == sizeof received);
+  assert(received.type == (WEB_FRAME_DMA | WEB_RAW_SPANS_FLAG) && web_valid_frame(&received));
+  assert(received.bytes == 2 * (2 + 64) * sizeof(uint32_t));
+  uint32_t patch[2 * (2 + 64)];
+  assert(read(sockets[1],patch,sizeof patch) == sizeof patch);
+  assert(web_apply_raw_spans(previous,COUNT,patch,sizeof patch / sizeof *patch,NULL) == WEB_SPANS_CHANGED);
+  assert(!memcmp(previous,pixels,bytes));
+  assert(dup2(stdout_fd,1) >= 0);
+  close(stdout_fd);
+  close(sockets[0]);
+  close(sockets[1]);
+  printf("WebView 兩處分散變更的傳輸量（含表頭）：%zu → %zu 位元組，重建像素一致。\n",
+         sizeof frame + bytes,sizeof received + sizeof patch);
 }
 
 static void check_empty(void) {
@@ -473,6 +527,7 @@ int main(void) {
   check_delta_transport();
   check_encoding_storage();
   check_raw_delta_storage();
+  check_sparse_transport();
   display = wpe_display_headless_new();
   assert(wpe_display_connect(display, NULL));
   for (enum fault step = SURFACE; step <= MAKE_CURRENT; step++) {

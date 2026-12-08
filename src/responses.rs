@@ -1,14 +1,14 @@
 use crate::{
     fault,
-    http::{Http, Response},
+    http::{Http, JsonEvents, Response},
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
     borrow::Cow,
     collections::BTreeSet,
-    io::{self, BufRead, BufReader, Read},
+    io::{self, Read},
     time::Duration,
 };
 
@@ -16,6 +16,7 @@ pub struct Round {
     pub text: String,
     pub items: Vec<Value>,
 }
+pub use crate::prompt_usage::InputUsage;
 
 #[derive(Debug)]
 struct RetryModel(Option<Duration>);
@@ -59,6 +60,22 @@ pub(crate) fn model_body_error(error: anyhow::Error) -> anyhow::Error {
         error.context(RetryModel(None))
     } else {
         error
+    }
+}
+
+pub(crate) fn stream_interrupted(retry: bool) -> anyhow::Error {
+    let error = fault("interrupted");
+    if retry {
+        error.context(RetryModel(None))
+    } else {
+        error
+    }
+}
+
+pub(crate) fn stream_read_error(error: anyhow::Error, observed: bool) -> anyhow::Error {
+    match error.downcast_ref::<io::Error>() {
+        Some(io) => stream_interrupted(!observed && network_interrupted(io)),
+        None => error,
     }
 }
 
@@ -205,9 +222,69 @@ mod tests {
     };
 
     #[test]
+    fn plan_routing_reuses_only_the_same_official_plan_key() -> Result<()> {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", server.server_addr());
+        let capture = thread::spawn(move || {
+            let mut keys = Vec::new();
+            for _ in 0..7 {
+                let mut req = server.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+                let body: Value = serde_json::from_reader(req.as_reader()).unwrap();
+                keys.push(body.get("prompt_cache_key").cloned());
+                req.respond(tiny_http::Response::from_string(
+                    "data: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n"
+                )).unwrap();
+            }
+            keys
+        });
+        let client = Http::new(Arc::new(AtomicBool::new(false)))?.loopback()?;
+        let mut official = Responses::new(client, "https://api.openai.com/v1", "fixture".into(), "model".into());
+        official.base = url;
+        official.set_cache_scope(Some("one"));
+        official.round(&[], &[], "zh-TW", &mut |_| Ok(()))?;
+        for id in ["one", "two", "one"] {
+            let mut worker = official.background().unwrap();
+            worker.set_plan_cache_scope(id);
+            worker.round(&[], &[], "zh-TW", &mut |_| Ok(()))?;
+        }
+        let local = Responses::local(official.client.clone(), &official.base, "fixture".into(), "model".into());
+        for mut model in [official.clone().with_custom_cache_routing(true),
+                          official.with_custom_cache_routing(false), local] {
+            model.set_plan_cache_scope("one");
+            model.round(&[], &[], "zh-TW", &mut |_| Ok(()))?;
+        }
+        let keys = capture.join().unwrap();
+        let plan = keys[1].as_ref().and_then(Value::as_str).unwrap();
+        assert!(plan.len() == 64 && plan.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_ne!(keys[0], keys[1]);
+        assert_ne!(keys[1], keys[2]);
+        assert_eq!(keys[1], keys[3]);
+        assert_eq!(keys[4..], [None, None, None]);
+        Ok(())
+    }
+
+    #[test]
     fn model_retry_preserves_tool_history() -> Result<()> {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let url = format!("http://{}/v1", server.server_addr());
+        let client = Http::new(Arc::new(AtomicBool::new(false)))?.loopback()?;
+        let mut model = Responses::new(
+            client,
+            "https://api.openai.com/v1/",
+            "fixture".into(),
+            "fixture".into(),
+        );
+        model.set_cache_scope(Some("thread-one"));
+        let key = model.prompt_cache_key.clone().unwrap();
+        assert_eq!(key.len(), 64);
+        model.set_cache_scope(Some("thread-two"));
+        assert_ne!(model.prompt_cache_key.as_deref(), Some(key.as_str()));
+        model.set_cache_scope(None);
+        assert!(model.prompt_cache_key.is_none());
+        model.set_cache_scope(Some("thread-one"));
+        assert_eq!(model.prompt_cache_key.as_deref(), Some(key.as_str()));
+        // 依正式端點套用政策後，將測試傳輸指向隔離的模擬伺服器。
+        model.base = url;
         let worker = thread::spawn(move || {
             let mut original = None;
             for (status, body) in [
@@ -215,7 +292,7 @@ mod tests {
                 (200, "data: {\"type\":\"response.created\"}\n\n"),
                 (
                     200,
-                    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"完成\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n",
+                    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"完成\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":2048,\"input_tokens_details\":{\"cached_tokens\":1024}}}}\n\n",
                 ),
             ] {
                 let mut request = server
@@ -223,6 +300,7 @@ mod tests {
                     .unwrap()
                     .unwrap();
                 let actual: Value = serde_json::from_reader(request.as_reader()).unwrap();
+                assert_eq!(actual["prompt_cache_key"], key);
                 assert_eq!(actual["input"][1]["output"], "已完成");
                 assert_eq!(actual["input"].as_array().unwrap().len(), 2);
                 assert_eq!(original.get_or_insert_with(|| actual.clone()), &actual);
@@ -231,8 +309,6 @@ mod tests {
                     .unwrap();
             }
         });
-        let client = Http::new(Arc::new(AtomicBool::new(false)))?.loopback()?;
-        let mut model = Responses::new(client, &url, "fixture".into(), "fixture".into());
         let history = [
             json!({"type":"function_call","name":"set_language","namespace":"desktop","call_id":"already-done","arguments":"{}"}),
             json!({"type":"function_call_output","call_id":"already-done","output":"已完成"}),
@@ -245,6 +321,26 @@ mod tests {
         worker.join().unwrap();
         assert_eq!(text, "完成");
         assert_eq!(reply.text, text);
+        assert_eq!(
+            model.take_input_usage(),
+            Some(InputUsage { input_tokens: 2048, cached_tokens: Some(1024) })
+        );
+        assert!(model.take_input_usage().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn responses_input_reports_distinguish_zero_and_missing_cache_metrics() -> Result<()> {
+        for (usage, cached) in [
+            (json!({"input_tokens":45}), None),
+            (json!({"input_tokens":45,"input_tokens_details":{"cached_tokens":0}}), Some(0)),
+            (json!({"input_tokens":45,"input_tokens_details":{"cached_tokens":46}}), None),
+        ] {
+            let completed = json!({"type":"response.completed","response":{"output":[],"usage":usage}});
+            let body = format!("data: {completed}\n\n");
+            let (_, summary) = read_stream_report(body.as_bytes(), &mut |_| Ok(()))?;
+            assert_eq!(summary, Some(InputUsage { input_tokens: 45, cached_tokens: cached }));
+        }
         Ok(())
     }
 
@@ -396,7 +492,26 @@ mod tests {
     }
 
     #[test]
+    fn local_tool_prefix_survives_changes_to_discovered_tools() -> Result<()> {
+        let groups = |cli: &str, desktop: &str| vec![
+            json!({"name":"cli","tools":[{"name":cli,"parameters":{"type":"object"}}]}),
+            json!({"name":"desktop","tools":[{"name":"ask_user"},{"name":desktop},{"name":"system_info"}]}),
+            json!({"name":"system","tools":[{"name":"cat"}]}),
+        ];
+        let first = local_tools(&groups("ip_route", "get_weather"))?;
+        let next = local_tools(&groups("df", "local_time"))?;
+        assert_eq!(&first[..3], &next[..3]);
+        assert_eq!(next.iter().map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>(), [
+            "desktop__ask_user", "desktop__system_info", "system__cat", "cli__df", "desktop__local_time"
+        ]);
+        assert_eq!(next[3]["parameters"], json!({"type":"object"}));
+        assert!(local_tools(&[])?.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn local_responses_round_trips_flat_tools_and_repair_instructions() -> Result<()> {
+        let client = Http::new(Arc::new(AtomicBool::new(false)))?.loopback()?;
         let endpoint =
             tiny_http::Server::http("127.0.0.1:0").map_err(|e| anyhow::anyhow!("{e}"))?;
         let base = format!("http://{}/v1", endpoint.server_addr());
@@ -421,6 +536,7 @@ mod tests {
                     .contains("Retry without a replay")
             );
             assert!(request_body.get("include").is_none());
+            assert!(request_body.get("prompt_cache_key").is_none());
             let reply = json!({"type":"response.completed","response":{"status":"completed","output":[
                 {"type":"function_call","name":"desktop__local_time","call_id":"new","arguments":"{}"}
             ]}});
@@ -430,10 +546,8 @@ mod tests {
                 )))
                 .unwrap();
         });
-        let client = Http::new(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
-            false,
-        )))?;
-        let mut model = Responses::local(client.loopback()?, &base, "key".into(), "fixture".into());
+        let mut model = Responses::local(client, &base, "key".into(), "fixture".into());
+        model.set_cache_scope(Some("local-thread"));
         assert_eq!(model.dialogue_byte_budget(), Some(12 * 1024));
         let tools = [
             json!({"type":"namespace","name":"desktop","tools":[{"type":"function","name":"local_time","parameters":{"type":"object","properties":{}}}]}),
@@ -560,6 +674,13 @@ pub trait Model: Send {
     fn set_deadline(&mut self, _: Option<std::time::Instant>) {}
     fn set_cancel(&mut self, _: std::sync::Arc<std::sync::atomic::AtomicBool>) {}
     fn clear_cancel(&mut self) {}
+    /// 僅在執行已儲存的前景對話時提供其識別碼。
+    fn set_cache_scope(&mut self, _: Option<&str>) {}
+    /// 僅供執行已儲存計畫的獨立模型使用。
+    fn set_plan_cache_scope(&mut self, _: &str) {}
+    fn take_input_usage(&mut self) -> Option<InputUsage> {
+        None
+    }
     fn background(&self) -> Option<Box<dyn Model>> {
         None
     }
@@ -578,6 +699,16 @@ pub struct Responses {
     token: String,
     model: String,
     local: bool,
+    cache_routing: CacheRouting,
+    input_usage: Option<InputUsage>,
+    prompt_cache_key: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CacheRouting {
+    Disabled,
+    CustomChat,
+    OpenAi,
 }
 
 #[derive(Serialize)]
@@ -591,6 +722,8 @@ struct ResponsesRequest<'a> {
     include: &'static [&'static str],
     #[serde(skip_serializing_if = "Option::is_none")]
     chat_template_kwargs: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prompt_cache_key: Option<&'a str>,
     instructions: String,
 }
 impl Responses {
@@ -601,6 +734,13 @@ impl Responses {
             token,
             model,
             local: false,
+            cache_routing: if resource.trim_end_matches('/') == "https://api.openai.com/v1" {
+                CacheRouting::OpenAi
+            } else {
+                CacheRouting::Disabled
+            },
+            input_usage: None,
+            prompt_cache_key: None,
         }
     }
 
@@ -610,21 +750,45 @@ impl Responses {
             ..Self::new(client, resource, token, model)
         }
     }
+
+    pub(crate) fn with_custom_cache_routing(mut self, enabled: bool) -> Self {
+        self.cache_routing = if enabled { CacheRouting::CustomChat } else { CacheRouting::Disabled };
+        self
+    }
 }
 
 // llama.cpp 的 Responses 相容層只接受直列 function，送出前攤平工具名稱。
 fn local_tools(groups: &[Value]) -> Result<Vec<Value>> {
-    let mut tools = Vec::new();
+    let (tools, _) = flat_tool_prefix(groups, |name, tool| {
+        let mut function = tool.clone();
+        function["name"] = Value::String(name);
+        function
+    })?;
+    Ok(tools)
+}
+
+/// 扁平化命名空間並保留固定工具前綴的長度，供支援快取斷點的供應商使用。
+pub(crate) fn flat_tool_prefix(
+    groups: &[Value],
+    encode: impl Fn(String, &Value) -> Value,
+) -> Result<(Vec<Value>, usize)> {
+    let mut core = Vec::new();
+    let mut discovered = Vec::new();
     for group in groups {
         let namespace = group["name"].as_str().context("工具分類不符")?;
         for tool in group["tools"].as_array().context("工具清單不符")? {
             let name = tool["name"].as_str().context("工具名稱不符")?;
-            let mut function = tool.clone();
-            function["name"] = json!(format!("{namespace}__{name}"));
-            tools.push(function);
+            let function = encode(format!("{namespace}__{name}"), tool);
+            if crate::agent::is_core_tool(namespace, name) {
+                core.push(function);
+            } else {
+                discovered.push(function);
+            }
         }
     }
-    Ok(tools)
+    let fixed = core.len();
+    core.append(&mut discovered);
+    Ok((core, fixed))
 }
 
 pub(crate) fn provider_tool_name(item: &Value) -> Result<Cow<'_, str>> {
@@ -678,7 +842,8 @@ pub(crate) fn instructions(language: &str) -> String {
 impl Model for Responses {
     fn dialogue_byte_budget(&self) -> Option<usize> {
         // 隨附的 llama.cpp 在低記憶體裝置使用 8192 tokens，預留空間給指示、工具和回覆。
-        self.local.then_some(crate::agent::LOCAL_DIALOGUE_WINDOW_BYTES)
+        self.local
+            .then_some(crate::agent::LOCAL_DIALOGUE_WINDOW_BYTES)
     }
 
     fn set_deadline(&mut self, deadline: Option<std::time::Instant>) {
@@ -690,8 +855,31 @@ impl Model for Responses {
     fn clear_cancel(&mut self) {
         self.client.operation_stop = None;
     }
+    fn set_cache_scope(&mut self, thread: Option<&str>) {
+        use sha2::{Digest, Sha256};
+        self.prompt_cache_key = thread.filter(|_| !self.local && self.cache_routing != CacheRouting::Disabled).map(|id| {
+            if self.base == "https://api.openai.com/v1" {
+                format!("{:x}", Sha256::digest(id))
+            } else {
+                let digest = Sha256::new().chain_update(&self.base).chain_update([0]).chain_update(id);
+                format!("{:x}", digest.finalize())
+            }
+        });
+    }
+    fn set_plan_cache_scope(&mut self, id: &str) {
+        use sha2::{Digest, Sha256};
+        self.prompt_cache_key = (!self.local && self.cache_routing == CacheRouting::OpenAi).then(|| {
+            let digest = Sha256::new().chain_update(b"plan\0").chain_update(id).finalize();
+            format!("{digest:x}")
+        });
+    }
+    fn take_input_usage(&mut self) -> Option<InputUsage> {
+        self.input_usage.take()
+    }
     fn background(&self) -> Option<Box<dyn Model>> {
-        Some(Box::new(self.clone()))
+        let mut model = self.clone();
+        model.prompt_cache_key = None;
+        Some(Box::new(model))
     }
     fn round(
         &mut self,
@@ -700,6 +888,7 @@ impl Model for Responses {
         language: &str,
         delta: &mut dyn FnMut(&str) -> Result<()>,
     ) -> Result<Round> {
+        self.input_usage = None;
         let mut instructions = instructions(language);
         let (local_input, local_definitions);
         let (input, tools) = if self.local {
@@ -721,9 +910,10 @@ impl Model for Responses {
                 &["reasoning.encrypted_content"]
             },
             chat_template_kwargs: self.local.then(|| json!({"enable_thinking":false})),
+            prompt_cache_key: self.prompt_cache_key.as_deref(),
             instructions,
         };
-        let mut round = model_request(
+        let (mut round, usage) = model_request(
             &self.client,
             |c| {
                 let request = c
@@ -742,9 +932,10 @@ impl Model for Responses {
                     return Err(bad_model_request(res));
                 }
                 check_status(&res)?;
-                read_stream(res, delta)
+                read_stream_report(res, delta)
             },
         )?;
+        self.input_usage = usage;
         if self.local {
             for item in &mut round.items {
                 if item["type"] == "function_call"
@@ -856,51 +1047,29 @@ fn finished_round(
 }
 
 pub fn read_stream(body: impl Read, delta: &mut dyn FnMut(&str) -> Result<()>) -> Result<Round> {
-    const MAX: usize = 8 << 20;
-    let mut reader = BufReader::new(body);
-    let mut line = String::new();
-    let mut event = String::new();
+    read_stream_report(body, delta).map(|(round, _)| round)
+}
+
+fn input_usage(usage: &Value) -> Option<InputUsage> {
+    let input_tokens = usage["input_tokens"].as_u64()?;
+    let cached_tokens = usage["input_tokens_details"]["cached_tokens"]
+        .as_u64()
+        .filter(|&count| count <= input_tokens);
+    Some(InputUsage { input_tokens, cached_tokens })
+}
+
+fn read_stream_report(
+    body: impl Read,
+    delta: &mut dyn FnMut(&str) -> Result<()>,
+) -> Result<(Round, Option<InputUsage>)> {
+    let mut events = JsonEvents::new(body);
     let mut answer = String::new();
     let mut observed = false;
     let mut tools = BTreeSet::new();
-    loop {
-        line.clear();
-        let n = (&mut reader)
-            .take((MAX + 1) as u64)
-            .read_line(&mut line)
-            .map_err(|error| {
-                let interrupted = fault("interrupted");
-                if !observed && network_interrupted(&error) {
-                    interrupted.context(RetryModel(None))
-                } else {
-                    interrupted
-                }
-            })?;
-        // SSE 必須收到空行才有一則完整事件。EOF 不會補上分隔符。
-        if n == 0 {
-            break;
-        }
-        ensure!(
-            n <= MAX && event.len() + n <= MAX,
-            "Responses 事件超出大小限制"
-        );
-        let raw = line.trim_end_matches(['\r', '\n']);
-        if let Some(data) = raw.strip_prefix("data:") {
-            event.push_str(data.strip_prefix(' ').unwrap_or(data));
-            event.push('\n');
-            continue;
-        }
-        if !raw.is_empty() {
-            continue;
-        }
-        if event.is_empty() {
-            continue;
-        }
-        if event.trim() == "[DONE]" {
-            break;
-        }
-        let mut e: Value = serde_json::from_str(&event).context("無法解析 Responses 串流")?;
-        event.clear();
+    while let Some(mut e) = events
+        .next_event()
+        .map_err(|error| stream_read_error(error, observed))?
+    {
         match e["type"].as_str() {
             Some("response.output_text.delta" | "response.refusal.delta") => {
                 let part = e["delta"].as_str().context("串流缺少文字")?;
@@ -933,7 +1102,8 @@ pub fn read_stream(body: impl Read, delta: &mut dyn FnMut(&str) -> Result<()>) -
                     && e["response"]["incomplete_details"].is_null()
                     && e["response"]["error"].is_null() =>
             {
-                return finished_round(&mut e["response"], &tools, answer, delta);
+                let usage = input_usage(&e["response"]["usage"]);
+                return Ok((finished_round(&mut e["response"], &tools, answer, delta)?, usage));
             }
             Some("response.incomplete" | "response.completed")
                 if e["response"]["incomplete_details"]["reason"] == "max_output_tokens" =>
@@ -973,10 +1143,5 @@ pub fn read_stream(body: impl Read, delta: &mut dyn FnMut(&str) -> Result<()>) -
             return Err(incomplete_tool_batch());
         }
     }
-    let error = fault("interrupted");
-    Err(if observed {
-        error
-    } else {
-        error.context(RetryModel(None))
-    })
+    Err(stream_interrupted(!observed))
 }

@@ -7,10 +7,46 @@ for user in agenticos agenticos-browser; do
     id "$user" >/dev/null 2>&1 || adduser -D -h "$home" -s /bin/sh "$user"
     mkdir -p "$home"; chown "$user:$(id -gn "$user")" "$home"; chmod 700 "$home"
 done
+if ! id agenticos-bmc-ipmi >/dev/null 2>&1; then
+    grep -q '^agenticos-bmc-ipmi:' /etc/group || addgroup -S agenticos-bmc-ipmi
+    adduser -S -D -H -G agenticos-bmc-ipmi -s /sbin/nologin agenticos-bmc-ipmi
+fi
 mkdir -p /etc/runlevels/default
 ln -snf /etc/init.d/agenticos /etc/runlevels/default/agenticos
 ln -snf /etc/init.d/agenticos-time /etc/runlevels/default/agenticos-time
 ln -snf /etc/init.d/crond /etc/runlevels/default/crond
+
+enable_default_syslog() {
+    [ -x /etc/init.d/syslog ] || return 0
+    for registration in /etc/runlevels/*/syslog /etc/runlevels/*/syslog-ng /etc/runlevels/*/rsyslog; do
+        [ ! -e "$registration" ] || return 0
+    done
+    ln -snf /etc/init.d/syslog /etc/runlevels/default/syslog
+}
+enable_default_syslog
+
+# 既有 BusyBox init 安裝只新增 AgenticOS 的服務項目，其他啟動項目照常保留。
+register_tablet_firewall() {
+    [ -x /sbin/tablet-service ] && [ -f /etc/inittab ] || return 0
+    grep -q '^::respawn:/sbin/tablet-service ' /etc/inittab || return 0
+    (
+        restore='::sysinit:/opt/agenticos/agenticos --firewall restore'
+        watch='::respawn:/sbin/tablet-service agenticos-firewall /opt/agenticos/agenticos --firewall watch'
+        if grep -Fqx "$restore" /etc/inittab &&
+           grep -q '^::respawn:/sbin/tablet-service agenticos-firewall ' /etc/inittab; then
+            exit 0
+        fi
+        staged=$(mktemp /etc/.inittab.XXXXXX)
+        trap 'rm -f "$staged"' EXIT
+        cat /etc/inittab > "$staged"
+        grep -Fqx "$restore" "$staged" || printf '\n%s\n' "$restore" >> "$staged"
+        grep -q '^::respawn:/sbin/tablet-service agenticos-firewall ' "$staged" ||
+            printf '\n%s\n' "$watch" >> "$staged"
+        chmod 644 "$staged"
+        mv -f "$staged" /etc/inittab
+    )
+}
+register_tablet_firewall
 
 graphics=/opt/agenticos/graphics
 board="$graphics/boards/TB-X705F"

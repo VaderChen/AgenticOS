@@ -150,78 +150,7 @@ fn file_handles_at(path: &Path) -> Result<FileHandles> {
     })
 }
 pub fn system_pressure() -> Result<String> {
-    pressure_at(Path::new("/proc"))
-}
-fn pressure_at(root: &Path) -> Result<String> {
-    use std::fmt::Write;
-    let mut report = String::new();
-    for resource in ["cpu", "memory", "io"] {
-        let Ok(data) = fs::read_to_string(root.join("pressure").join(resource)) else {
-            continue;
-        };
-        for line in data.lines().filter(|s| !s.is_empty()) {
-            writeln!(report, "{resource} {line}")?;
-        }
-    }
-    let has_psi = !report.is_empty();
-    if let Some(data) = read(root.join("loadavg")) {
-        let mut fields = data.split_ascii_whitespace();
-        if let (Some(one), Some(five), Some(fifteen)) =
-            (fields.next(), fields.next(), fields.next())
-            && [one, five, fifteen]
-                .iter()
-                .all(|s| s.parse::<f64>().is_ok_and(|v| v.is_finite() && v >= 0.0))
-        {
-            writeln!(report, "loadavg 1m={one} 5m={five} 15m={fifteen}")?;
-        }
-        if let Some((running, total)) = fields.next().and_then(|f| f.split_once('/'))
-            && let (Ok(running), Ok(total)) = (running.parse::<u64>(), total.parse::<u64>())
-        {
-            writeln!(report, "loadavg_tasks runnable={running} total={total}")?;
-        }
-    }
-    if let Ok(file) = fs::File::open(root.join("stat")) {
-        let mut input = BufReader::new(file);
-        let mut line = Vec::with_capacity(96);
-        let (mut running, mut blocked) = (None, None);
-        // 大型主機的 intr 行可包含數千個 IRQ，略過長行時不配置整行的記憶體。
-        loop {
-            line.clear();
-            match (&mut input).take(96).read_until(b'\n', &mut line) {
-                Ok(0) | Err(_) => break,
-                Ok(96) if line.last() != Some(&b'\n') => {
-                    if input.skip_until(b'\n').is_err() {
-                        break;
-                    }
-                    continue;
-                }
-                _ => {}
-            }
-            let Ok(text) = std::str::from_utf8(&line) else {
-                continue;
-            };
-            let mut fields = text.split_ascii_whitespace();
-            let value = match fields.next() {
-                Some("procs_running") => &mut running,
-                Some("procs_blocked") => &mut blocked,
-                _ => continue,
-            };
-            *value = fields.next().and_then(|n| n.parse::<u64>().ok());
-            if running.is_some() && blocked.is_some() {
-                break;
-            }
-        }
-        for (key, count) in [("procs_running", running), ("procs_blocked", blocked)] {
-            if let Some(count) = count {
-                writeln!(report, "{key} {count}")?;
-            }
-        }
-    }
-    anyhow::ensure!(!report.is_empty(), "目前無法讀取 PSI 或核心排程負載資料");
-    if !has_psi {
-        report.push_str("PSI unavailable\n");
-    }
-    Ok(report)
+    super::pressure::text_at(Path::new("/proc"))
 }
 fn scalar(path: impl AsRef<Path>) -> Option<f64> {
     fn parse(text: &str) -> Option<f64> {
@@ -555,6 +484,7 @@ fn push_gpu(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::monitor::pressure::text_at as pressure_at;
     #[test]
     fn file_handle_counts_follow_the_kernel_fields() -> Result<()> {
         use std::os::unix::fs::PermissionsExt;

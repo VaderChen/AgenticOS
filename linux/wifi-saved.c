@@ -14,8 +14,10 @@
 enum { LIMIT = 64, TOP = 49, ROW_H = 42, FOOT_H = 77 };
 struct SavedNetwork { char id[65], name[97]; };
 static struct SavedNetwork rows[LIMIT], confirm;
-static size_t count, selected, top;
+static size_t count, selected, top, visible_rows=1;
 static bool valid, forget_focused;
+enum SavedFocus { SAVED_BACK, SAVED_LIST, SAVED_CONNECT, SAVED_FORGET, SAVED_CONTROLS };
+static enum SavedFocus focus;
 static int result;
 static struct ScrollBarInput scroll;
 static char pending[7];
@@ -27,6 +29,11 @@ static struct ListView list(int w,int h) {
 static struct ScrollBar bar(int w,int h) {
   struct ListView view = list(w,h);
   return scroll_bar((struct ControlRect){w-28,TOP,20,view.area.h},count,(size_t)view.rows,top);
+}
+static bool selection_visible(void) { return selected>=top && selected-top<visible_rows; }
+static void reveal_selection(void) {
+  if (selected<top) top=selected;
+  else if (!selection_visible()) top=selected-visible_rows+1;
 }
 static void read_saved(void) {
   FILE *file = fopen(WIFI_STATE_DIR "/saved","r");
@@ -51,13 +58,16 @@ static void read_saved(void) {
   }
   if (n == count && valid == available && !memcmp(rows,incoming,sizeof rows)) return;
   const char *id = selected < count ? rows[selected].id : "";
-  size_t keep = 0;
+  bool reveal=selection_visible() && !scroll.dragging;
+  size_t keep=scroll_step(selected,n ? n-1 : 0,0);
   for (size_t i = 0; i < n; ++i) if (!strcmp(id,incoming[i].id)) { keep = i; break; }
   memcpy(rows,incoming,sizeof rows);
   count = n;
   valid = available;
   selected = keep;
-  if (top > selected) top = selected;
+  top=scroll_step(top,scroll_last(count,visible_rows),0);
+  if (reveal) reveal_selection();
+  if (!count) focus=SAVED_BACK;
   desktop_invalidate();
 }
 void wifi_saved_open(void) {
@@ -65,6 +75,7 @@ void wifi_saved_open(void) {
   scroll = (struct ScrollBarInput){0};
   next_read = 0;
   read_saved();
+  focus=count ? SAVED_LIST : SAVED_BACK;
 }
 void wifi_saved_close(void) {
   confirm.id[0] = 0;
@@ -109,36 +120,55 @@ void wifi_saved_poll(bool visible,uint64_t now) {
   if (scroll_bar_tick(&scroll,now)) desktop_invalidate();
 }
 static struct ControlRect action_box(int w,int h,bool forget) {
-  return (struct ControlRect){forget ? w-166 : 14,h-43,152,34};
+  return (struct ControlRect){forget ? w-166 : 14,h-43,152,36};
 }
+static struct ControlRect network_action(int h,bool forget) {
+  return (struct ControlRect){14+(forget ? 48 : 0),h-43,40,36};
+}
+static const struct ControlRect back_box = {10,6,40,36};
 static void ask_forget(void) {
   if (*pending || selected >= count) return;
   confirm = rows[selected];
   forget_focused = false;
+}
+static void connect_selected(void) {
+  if (selected>=count || *pending) return;
+  if (!selection_visible()) reveal_selection();
+  else submit("connect",rows[selected].id);
 }
 static void finish_forget(bool forget) {
   if (forget) submit("forget",confirm.id);
   confirm.id[0] = 0;
 }
 void wifi_saved_draw(int w,int h) {
-  button(10,6,112,tr(T_back),false);
-  label(137,14,tr(T_wifi_saved),INK,1,w-15);
+  bool focused=window_focus()==WIN_WIFI;
+  if (focused && !*confirm.id && focus==SAVED_BACK) control_focus_outline(back_box);
+  control_icon_action(back_box,IC_BACK,T_back,false);
+  row_label(62,back_box.y,w-77,back_box.h,tr(T_wifi_saved),INK,1,false);
   if (*confirm.id) {
     control_card(12,TOP,w-24,120);
     label(24,TOP+16,confirm.name,INK,1,w-24);
     wrap(24,TOP+47,w-24,tr(T_wifi_saved_confirm),TOP+47,TOP+108,DIM);
     struct ControlRect cancel = action_box(w,h,false), forget = action_box(w,h,true);
-    button(cancel.x,cancel.y,cancel.w,tr(T_cancel_action),!forget_focused);
-    button(forget.x,forget.y,forget.w,tr(T_wifi_saved_forget),forget_focused);
+    if (focused) control_focus_outline(forget_focused ? forget : cancel);
+    control_action(cancel.x,cancel.y,cancel.w,IC_CLOSE,tr(T_cancel_action),false);
+    control_action(forget.x,forget.y,forget.w,IC_DELETE,tr(T_wifi_saved_forget),true);
     return;
   }
   struct ListView view = list(w,h);
+  bool reveal=selection_visible() && !scroll.dragging;
+  visible_rows=view.rows>0 ? (size_t)view.rows : 1;
   size_t last = scroll_last(count,(size_t)view.rows);
   if (top > last) top = last;
+  if (reveal) reveal_selection();
   for (int row=0; row<view.rows && top+(size_t)row<count; ++row) {
     size_t index = top+(size_t)row;
     struct ControlRect box = list_view_row(view,row);
-    list_view_row_draw(box,index == selected,(row&1) != 0);
+    if (focused && focus==SAVED_LIST && index==selected) {
+      struct ControlRect outline={box.x+2,box.y+2,box.w-4,box.h-4};
+      control_focus_outline(outline);
+      control_row(outline.x,outline.y,outline.w,outline.h,true);
+    } else list_view_row_draw(box,index==selected,(row&1)!=0);
     linux_icon(IC_WIFI,box.x+9,box.y+10,20,index == selected ? ACCENT : DIM,3);
     row_label(box.x+42,box.y,box.w-54,box.h,rows[index].name,INK,1,false);
   }
@@ -151,14 +181,15 @@ void wifi_saved_draw(int w,int h) {
   } else {
     if (result) label(16,y,tr(result > 0 ? T_wifi_saved_applied : result == -2 ? T_wifi_saved_timeout : T_wifi_apply_failed),DIM,1,w-16);
     if (count) {
-      struct ControlRect join = action_box(w,h,false), forget = action_box(w,h,true);
-      button(join.x,join.y,join.w,tr(T_connect),true);
-      button(forget.x,forget.y,forget.w,tr(T_wifi_saved_forget),false);
+      if (focused && (focus==SAVED_CONNECT || focus==SAVED_FORGET))
+        control_focus_outline(network_action(h,focus==SAVED_FORGET));
+      control_icon_action(network_action(h,false),IC_WIFI,T_connect,true);
+      control_icon_action(network_action(h,true),IC_DELETE,T_wifi_saved_forget,false);
     }
   }
 }
 bool wifi_saved_tap(int x,int y,int w,int h) {
-  if (control_contains((struct ControlRect){10,6,112,34},x,y)) {
+  if (control_contains(back_box,x,y)) {
     if (*confirm.id) { finish_forget(false); return true; }
     return false;
   }
@@ -169,33 +200,51 @@ bool wifi_saved_tap(int x,int y,int w,int h) {
     desktop_invalidate();
   } else {
     int row = list_view_hit(list(w,h),x,y);
-    if (row >= 0 && top+(size_t)row<count) selected = top+(size_t)row;
+    if (row >= 0 && top+(size_t)row<count) {
+      selected=top+(size_t)row;
+      focus=SAVED_LIST;
+    }
     else if (selected < count && !*pending) {
-      if (control_contains(action_box(w,h,true),x,y)) ask_forget();
-      else if (control_contains(action_box(w,h,false),x,y)) submit("connect",rows[selected].id);
+      if (control_contains(network_action(h,true),x,y)) { focus=SAVED_FORGET; ask_forget(); }
+      else if (control_contains(network_action(h,false),x,y)) { focus=SAVED_CONNECT; connect_selected(); }
     }
   }
   desktop_invalidate();
   return true;
 }
-bool wifi_saved_key(unsigned key,int h) {
+bool wifi_saved_key(unsigned key,bool reverse,int h) {
+  bool activate=key==KEY_ENTER || key==KEY_KP_ENTER || key==KEY_SPACE;
   if (*confirm.id) {
     if (key == KEY_ESCAPE) finish_forget(false);
     else if (key == KEY_TAB || key == KEY_LEFT || key == KEY_RIGHT) forget_focused = !forget_focused;
-    else if (key == KEY_ENTER || key == KEY_KP_ENTER) finish_forget(forget_focused);
+    else if (activate) finish_forget(forget_focused);
   } else if (key == KEY_ESCAPE) return false;
-  else if (count && (key == KEY_UP || key == KEY_DOWN || key == KEY_PAGEUP || key == KEY_PAGEDOWN)) {
+  else if (key==KEY_TAB) {
+    unsigned available=!count ? 1 : *pending ? 2 : SAVED_CONTROLS;
+    if (focus>=available) focus=SAVED_LIST;
+    focus=(focus+(reverse ? available-1 : 1))%available;
+    if (focus==SAVED_LIST) reveal_selection();
+  } else if (count && (key==KEY_UP || key==KEY_DOWN || key==KEY_PAGEUP || key==KEY_PAGEDOWN ||
+                       key==KEY_HOME || key==KEY_END)) {
     int visible = list(400,h).rows;
     if (visible < 1) visible = 1;
     int step = key == KEY_UP ? -1 : key == KEY_DOWN ? 1 : key == KEY_PAGEUP ? -visible : visible;
-    selected = scroll_step(selected,count-1,step);
-    if (selected < top) top = selected;
-    if (selected-top >= (size_t)visible) top = selected-(size_t)visible+1;
+    visible_rows=(size_t)visible;
+    selected=key==KEY_HOME ? 0 : key==KEY_END ? count-1 : scroll_step(selected,count-1,step);
+    focus=SAVED_LIST;
+    reveal_selection();
     scroll_bar_show(&scroll,hal.millis());
   } else if (key == KEY_DELETE) ask_forget();
-  else if ((key == KEY_ENTER || key == KEY_KP_ENTER) && selected < count) submit("connect",rows[selected].id);
+  else if (activate) {
+    if (focus==SAVED_BACK) return false;
+    if (focus==SAVED_FORGET) ask_forget();
+    else connect_selected();
+  }
   desktop_invalidate();
   return true;
+}
+void wifi_saved_hover(int x,int y,int w,int h) {
+  if (!*confirm.id && scroll_bar_hover(bar(w,h),&scroll,x,y,hal.millis())) desktop_invalidate();
 }
 void wifi_saved_scroll(int lines,int h) {
   if (*confirm.id) return;

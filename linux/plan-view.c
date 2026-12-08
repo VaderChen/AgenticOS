@@ -13,8 +13,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-enum { LIST, DETAIL, EDIT, BUDGET, RESULT, READINGS, READING, COMPARE, QUESTION };
+enum { LIST, DETAIL, EDIT, BUDGET, RESULT, READINGS, READING, COMPARE, QUESTION, MODEL_USAGE };
+static struct PromptUsage plan_usage;
 enum { PLAN_LIST_ROWS = 48, PLAN_LIST_TOP = 61, PLAN_LIST_ROW = 48, PLAN_LIST_FOOT = 38 };
+enum { PLAN_STEP_TOP = 102, PLAN_STEP_ROW = 36, PLAN_STEP_FOOT = 105 };
+enum { PLAN_RESULT_TOP = 54, PLAN_RESULT_FOOT = 12 };
 enum { READINGS_MAX = 8, EVIDENCE_ROW = 36, EVIDENCE_TOP = 54, EVIDENCE_WAIT_MS = 15000 };
 enum { EVIDENCE_REFERENCE = 66 };
 enum { QUESTION_OPTIONS = 4, QUESTION_TOP = 49, QUESTION_FOOT = 101 };
@@ -34,7 +37,11 @@ static struct {
   bool supported, loaded, waiting, dirty, failed;
 } plan_list = {.cursor=SIZE_MAX};
 static char titles[12][304], markers[12], goal[2049], result[16385], note[2401];
-static int view, page, pages, count, steps, round_num, step_top, text_scroll;
+static int view, page, pages, count, steps, round_num;
+static size_t step_top, text_scroll, result_extent;
+static int result_width;
+static unsigned result_locale;
+static struct ScrollBarInput body_scroll;
 static int batch_done, batch_total;
 static bool activity, activity_reported, editing_feedback;
 static int result_step;
@@ -212,26 +219,22 @@ static bool budget_editable(void) {
          (plan_editable() || !strcmp(current.state,"question"));
 }
 static struct ControlRect budget_button(int w) {
-  int width = text_width(tr(T_plan_round_budget))+47;
-  return (struct ControlRect){w-18-width,44,width,36};
+  return (struct ControlRect){w-58,44,40,36};
 }
 
 static struct ControlRect plan_copy_button(int w, int bottom) {
-  unsigned caption = *plan_copy.pending ? T_plan_copying : T_plan_copy;
-  int width = text_width(tr(caption))+47;
-  return (struct ControlRect){w-18-width,bottom-44,width,36};
+  return (struct ControlRect){w-58,bottom-44,40,36};
 }
 
 static struct ControlRect plan_source_button(int w, int bottom) {
-  int width = text_width(tr(T_plan_source))+47;
   int right = outline_available() ? plan_copy_button(w,bottom).x-8 : w-18;
-  return (struct ControlRect){right-width,bottom-44,width,36};
+  return (struct ControlRect){right-40,bottom-44,40,36};
 }
 
 static struct ControlRect plan_compare_button(int w, int bottom) {
-  int width = text_width(tr(T_plan_compare))+47;
-  int right = plan_source_button(w,bottom).x-8;
-  return (struct ControlRect){right-width,bottom-44,width,36};
+  int right = *current.source ? plan_source_button(w,bottom).x-8 :
+              outline_available() ? plan_copy_button(w,bottom).x-8 : w-18;
+  return (struct ControlRect){right-40,bottom-44,40,36};
 }
 
 static void clear_comparison(void) {
@@ -246,9 +249,10 @@ void plan_view_close(void) {
   clear_comparison();
   explicit_bzero(&question,sizeof question);
   budget.pending = 0;
+  body_scroll = (struct ScrollBarInput){0};
   evidence.waiting = evidence.dirty = evidence.scroll.dragging = false;
   if (view == READINGS || view == READING) view = RESULT;
-  if (view == COMPARE || view == BUDGET || view == QUESTION) view = DETAIL;
+  if (view == COMPARE || view == BUDGET || view == QUESTION || view == MODEL_USAGE) view = DETAIL;
 }
 
 static void request_comparison(void) {
@@ -342,15 +346,17 @@ static void origin_frame(const char *text) {
 }
 
 static struct ControlRect report_folder_button(int w) {
-  int width = text_width(tr(T_plan_report_folder))+47;
-  return (struct ControlRect){w-48-width,7,width,36};
+  return (struct ControlRect){w-88,7,40,36};
 }
 
 static struct ControlRect report_button(int w) {
-  unsigned caption = report.waiting ? T_plan_report_saving : T_plan_report_export;
-  int width = text_width(tr(caption))+47;
   int right = report_saved() ? report_folder_button(w).x-7 : w-48;
-  return (struct ControlRect){right-width,7,width,36};
+  return (struct ControlRect){right-40,7,40,36};
+}
+
+static struct ControlRect plan_usage_button(int w) {
+  int right = report_visible() ? report_button(w).x-7 : w-48;
+  return (struct ControlRect){right-40,7,40,36};
 }
 
 static void start_report(void) {
@@ -430,8 +436,11 @@ static void select_plan(const char *id) {
   view = DETAIL;
   plan_list.waiting = plan_list.scroll.dragging = false;
   clear_comparison();
-  step_top = steps = round_num = batch_done = batch_total = 0;
+  step_top = 0;
+  steps = round_num = batch_done = batch_total = 0;
+  body_scroll = (struct ScrollBarInput){0};
   current = (struct Row){0};
+  plan_usage = (struct PromptUsage){0};
   explicit_bzero(&question,sizeof question);
   budget.limit = budget.pending = 0;
   note[0] = 0;
@@ -494,6 +503,14 @@ void plan_submit(void) {
 }
 
 static void budget_frame(const char *text) {
+  if (!strncmp(text,"usage-v1\t",9)) {
+    const char *id = text+9, *end = strchr(id,'\t');
+    if (!*current.id || !end || (size_t)(end-id) != strlen(current.id) ||
+        strncmp(id,current.id,(size_t)(end-id))) return;
+    if (!strcmp(end+1,"-")) plan_usage = (struct PromptUsage){0};
+    else linux_prompt_usage_read(end+1,&plan_usage);
+    return;
+  }
   char id[sizeof current.id];
   int used = 0;
   if ((text[0] == 's' || text[0] == 'e') && text[1] == '\t') {
@@ -557,6 +574,7 @@ void plan_view_frame(char type, const char *s) {
     budget.pending = 0;
     evidence.waiting = evidence.dirty = evidence.scroll.dragging = false;
     step_top = 0;
+    body_scroll = (struct ScrollBarInput){0};
     plan_list.waiting = plan_list.scroll.dragging = false;
     window_open(WIN_PLANS);
   } else if (type == '[') {
@@ -585,17 +603,22 @@ void plan_view_frame(char type, const char *s) {
       count++;
     }
   } else if (type == '=') {
-    bool changing = strncmp(current.id,s,36) != 0;
+    char id[sizeof current.id];
     int used = 0;
-    if (sscanf(s, "%36[^\t]\t%15[^\t]\t%d\t%d\t%n", current.id, current.state,
+    if (sscanf(s, "%36[^\t]\t%15[^\t]\t%d\t%d\t%n", id, current.state,
                &current.done, &round_num, &used) == 4 &&
         used) {
+      bool changing = strcmp(current.id,id) != 0;
+      strcpy(current.id,id);
       if (changing) {
+        plan_usage = (struct PromptUsage){0};
         budget.pending = 0;
+        step_top = 0;
+        body_scroll = (struct ScrollBarInput){0};
         if (view == COMPARE) clear_comparison();
         if (view == READINGS || view == READING)
           evidence.waiting = evidence.dirty = evidence.scroll.dragging = false;
-        if (view == COMPARE || view == BUDGET || view == READINGS || view == READING || view == RESULT)
+        if (view == COMPARE || view == BUDGET || view == READINGS || view == READING || view == RESULT || view == MODEL_USAGE)
           view = DETAIL;
       } else if (view == READINGS || view == READING) {
         evidence.dirty = true;
@@ -654,6 +677,8 @@ void plan_view_frame(char type, const char *s) {
     view = RESULT;
     evidence.waiting = evidence.dirty = evidence.scroll.dragging = false;
     text_scroll = 0;
+    result_width = 0;
+    body_scroll = (struct ScrollBarInput){0};
     snprintf(result, sizeof result, "%s", s);
   }
 }
@@ -757,6 +782,39 @@ static bool evidence_loading(void) {
   return evidence.waiting && (view != READINGS || !evidence.listed);
 }
 
+static struct ListView plan_step_rows(int w,int h) {
+  return list_view((struct ControlRect){14,PLAN_STEP_TOP,w-45,h-PLAN_STEP_TOP-PLAN_STEP_FOOT},PLAN_STEP_ROW);
+}
+
+static struct ScrollBar plan_body_bar(int w,int h) {
+  if (view == DETAIL) {
+    struct ListView list = plan_step_rows(w,h);
+    return scroll_bar((struct ControlRect){w-25,list.area.y,20,list.area.h},(size_t)steps,
+                      (size_t)list.rows,step_top);
+  }
+  unsigned locale = desktop_locale();
+  if (result_width != w || result_locale != locale) {
+    result_width = w;
+    result_locale = locale;
+    result_extent = (size_t)wrap(18,0,w-32,result,1,0,INK);
+  }
+  int visible = h-PLAN_RESULT_TOP-PLAN_RESULT_FOOT;
+  if (visible < 1) visible = 1;
+  return scroll_bar((struct ControlRect){w-25,PLAN_RESULT_TOP,20,visible},result_extent,
+                    (size_t)visible,text_scroll);
+}
+
+static size_t *plan_body_top(void) {
+  return view == DETAIL ? &step_top : &text_scroll;
+}
+
+static void scroll_plan_body(struct ScrollBar bar,size_t first) {
+  if (!bar.last) return;
+  *plan_body_top() = first;
+  scroll_bar_show(&body_scroll,hal.millis());
+  desktop_invalidate();
+}
+
 static struct ListView evidence_rows(int w,int h) {
   return list_view((struct ControlRect){12,EVIDENCE_TOP,w-43,h-EVIDENCE_TOP-12},EVIDENCE_ROW);
 }
@@ -778,6 +836,10 @@ static struct ScrollBar evidence_bar(int w,int h) {
 static struct ControlRect reading_arrow(int w,int h,bool forward) {
   return (struct ControlRect){w-(forward ? 54 : 154),h-44,40,34};
 }
+static struct ControlRect reading_copy(int h) {
+  return (struct ControlRect){17,h-44,40,34};
+}
+static const struct ControlRect reading_retry = {19,105,40,36};
 
 static struct ListView comparison_rows(int w,int h) {
   return list_view((struct ControlRect){12,COMPARE_TOP,w-42,h-COMPARE_TOP-10},COMPARE_ROW);
@@ -790,14 +852,13 @@ static struct ScrollBar comparison_bar(int w,int h) {
 }
 
 static struct ControlRect compare_refresh(int w) {
-  int width = text_width(tr(T_hardware_refresh))+47;
-  return (struct ControlRect){w-48-width,7,width,36};
+  return (struct ControlRect){w-88,7,40,36};
 }
 
 static void draw_comparison(int w,int h) {
   struct ControlRect refresh = compare_refresh(w);
-  if (comparison.waiting) linux_activity(w-36,17,ACCENT);
-  else control_action(refresh.x,refresh.y,refresh.w,IC_RELOAD,tr(T_hardware_refresh),false);
+  if (comparison.waiting) linux_activity(refresh.x+11,refresh.y+10,ACCENT);
+  else control_icon_action(refresh,IC_RELOAD,T_hardware_refresh,false);
   row_label(51,7,refresh.x-57,36,tr(T_plan_compare),INK,1,false);
   struct ListView list = comparison_rows(w,h);
   int split = list.area.x+list.area.w/2;
@@ -846,7 +907,7 @@ static void draw_evidence(int w,int h) {
   control_card(9,48,w-18,h-53);
   if (evidence_loading() || evidence.failed) {
     if (evidence_loading()) linux_activity(20,64,ACCENT);
-    else control_action(19,105,145,IC_RELOAD,tr(T_hardware_refresh),false);
+    else control_icon_action(reading_retry,IC_RELOAD,T_hardware_refresh,false);
     label(evidence_loading() ? 45 : 20,65,tr(evidence_loading() ? T_plan_evidence_loading : T_plan_evidence_error),DIM,1,w-22);
     return;
   }
@@ -873,7 +934,7 @@ static void draw_evidence(int w,int h) {
     if (evidence.line > bar.last) evidence.line = bar.last;
     wrap(22,EVIDENCE_TOP-(int)evidence.line,w-39,evidence.body,EVIDENCE_TOP,h-49,INK);
     rect(20,h-49,w-40,1,LINE);
-    control_action(17,h-44,124,IC_COPY,tr(T_plan_copy_evidence_page),false);
+    control_icon_action(reading_copy(h),IC_COPY,T_plan_copy_evidence_page,false);
     if (evidence.pages > 1) {
       char page[48];
       snprintf(page,sizeof page,"%zu / %zu",evidence.page+1,evidence.pages);
@@ -911,7 +972,7 @@ static void select_reading(size_t index) {
 static void evidence_tap(int x,int y,int w,int h) {
   if (evidence_loading()) return;
   if (evidence.failed) {
-    if (control_contains((struct ControlRect){19,105,145,36},x,y)) request_evidence(evidence.reading,evidence.requested);
+    if (control_contains(reading_retry,x,y)) request_evidence(evidence.reading,evidence.requested);
     return;
   }
   size_t *top = view == READINGS ? &evidence.top : &evidence.line;
@@ -921,7 +982,7 @@ static void evidence_tap(int x,int y,int w,int h) {
     int hit = list_view_hit(evidence_rows(w,h),x,y);
     if (hit < 0 || evidence.top+(size_t)hit >= evidence.count) return;
     select_reading(evidence.top+(size_t)hit);
-  } else if (control_contains((struct ControlRect){17,h-44,124,36},x,y)) {
+  } else if (control_contains(reading_copy(h),x,y)) {
     clipboard_copy(evidence.body+evidence.output_at);
   } else if (control_contains(reading_arrow(w,h,false),x,y)) reading_page(false);
   else if (control_contains(reading_arrow(w,h,true),x,y)) reading_page(true);
@@ -1031,6 +1092,11 @@ void plan_evidence_scroll(int lines,int w,int h) {
     desktop_invalidate();
     return;
   }
+  if (view == DETAIL || view == RESULT) {
+    struct ScrollBar bar = plan_body_bar(w,h);
+    scroll_plan_body(bar,scroll_step(*plan_body_top(),bar.last,view == RESULT ? lines*23 : lines));
+    return;
+  }
   if (view == QUESTION) { question_scroll(lines*23,w,h); return; }
   if (view == COMPARE) { comparison_scroll(lines,w,h); return; }
   if ((view != READINGS && view != READING) || evidence_loading() || evidence.failed) return;
@@ -1040,6 +1106,10 @@ void plan_evidence_scroll(int lines,int w,int h) {
   desktop_invalidate();
 }
 void plan_evidence_hover(int x,int y,int w,int h) {
+  if (view == DETAIL || view == RESULT) {
+    if (scroll_bar_hover(plan_body_bar(w,h),&body_scroll,x,y,hal.millis())) desktop_invalidate();
+    return;
+  }
   if (view == LIST && plan_list.supported) {
     if (scroll_bar_hover(plan_list_bar(w,h),&plan_list.scroll,x,y,hal.millis())) desktop_invalidate();
     return;
@@ -1056,6 +1126,11 @@ void plan_evidence_hover(int x,int y,int w,int h) {
       scroll_bar_hover(evidence_bar(w,h),&evidence.scroll,x,y,hal.millis())) desktop_invalidate();
 }
 bool plan_evidence_motion(int y,bool down,int w,int h) {
+  if ((view == DETAIL || view == RESULT) && body_scroll.dragging) {
+    if (scroll_bar_motion(plan_body_bar(w,h),&body_scroll,y,down,hal.millis(),plan_body_top()))
+      desktop_invalidate();
+    return true;
+  }
   if (view == LIST && plan_list.scroll.dragging) {
     if (scroll_bar_motion(plan_list_bar(w,h),&plan_list.scroll,y,down,hal.millis(),&plan_list.top))
       desktop_invalidate();
@@ -1118,7 +1193,25 @@ static bool plan_list_key(unsigned key,bool down,int w,int h) {
 }
 
 bool plan_evidence_key(unsigned key,bool down,int w,int h) {
+  if (view == MODEL_USAGE && key == KEY_ESCAPE) {
+    if (down) view = DETAIL;
+    return true;
+  }
   if (view == LIST && plan_list.supported) return plan_list_key(key,down,w,h);
+  if ((view == DETAIL || view == RESULT) &&
+      (key == KEY_UP || key == KEY_DOWN || key == KEY_PAGEUP || key == KEY_PAGEDOWN ||
+       key == KEY_HOME || key == KEY_END)) {
+    if (down) {
+      struct ScrollBar bar = plan_body_bar(w,h);
+      int line = view == RESULT ? 23 : 1;
+      int delta = key == KEY_UP ? -line : key == KEY_DOWN ? line :
+                  key == KEY_PAGEUP ? -(int)bar.visible : (int)bar.visible;
+      size_t first = key == KEY_HOME ? 0 : key == KEY_END ? bar.last :
+                     scroll_step(*plan_body_top(),bar.last,delta);
+      scroll_plan_body(bar,first);
+    }
+    return true;
+  }
   if (view == QUESTION) {
     if (key == KEY_ESCAPE) { if (down) question_back(); return true; }
     if (key == KEY_ENTER || key == KEY_KP_ENTER) {
@@ -1194,6 +1287,7 @@ bool plan_evidence_key(unsigned key,bool down,int w,int h) {
   }
 }
 void plan_evidence_tick(uint64_t now) {
+  if ((view == DETAIL || view == RESULT) && scroll_bar_tick(&body_scroll,now)) desktop_invalidate();
   if (plan_list.waiting && now-plan_list.sent >= EVIDENCE_WAIT_MS) {
     plan_list.waiting = false;
     plan_list.failed = true;
@@ -1235,11 +1329,8 @@ void plan_evidence_tick(uint64_t now) {
   if (view == READINGS && evidence.dirty && !evidence.waiting) request_evidence(0,0);
   if (scroll_bar_tick(&evidence.scroll,now)) desktop_invalidate();
 }
-static void pager(int w, int h) {
-  linux_icon(IC_UP, w - 96, h - 38, 24, ACCENT, 0);
-  linux_icon(IC_DOWN, w - 48, h - 38, 24, ACCENT, 0);
-  control_hint((struct ControlRect){w-106,h-46,44,40},T_previous);
-  control_hint((struct ControlRect){w-59,h-46,44,40},T_next);
+static struct ControlRect legacy_page_button(int w,bool next) {
+  return (struct ControlRect){w-(next ? 102 : 150),12,40,36};
 }
 
 static void draw_plan_card(struct ControlRect card,const struct Row *row,bool selected) {
@@ -1262,7 +1353,7 @@ static void draw_plan_card(struct ControlRect card,const struct Row *row,bool se
   label(card.x+48,card.y+23,*row->copied_at ? summary : caption,DIM,1,right);
 }
 
-static struct ControlRect plan_list_retry(int w) { return (struct ControlRect){w-180,12,132,36}; }
+static struct ControlRect plan_list_retry(int w) { return (struct ControlRect){w-88,12,40,36}; }
 
 static void draw_plan_list(int w,int h,bool waiting) {
   struct ListView list = plan_list_rows(w,h);
@@ -1273,8 +1364,7 @@ static void draw_plan_list(int w,int h,bool waiting) {
   plan_list_fetch(list.rows);
   if (waiting || activity || plan_list.waiting) linux_activity(w-40,16,ACCENT);
   if (plan_list.failed) {
-    struct ControlRect retry = plan_list_retry(w);
-    control_action(retry.x,retry.y,retry.w,IC_RELOAD,tr(T_hardware_refresh),false);
+    control_icon_action(plan_list_retry(w),IC_RELOAD,T_hardware_refresh,false);
   }
   if (!plan_list.loaded || (plan_list.total && !plan_list_row(plan_list.top))) {
     if (list.rows) label(18,80,tr(plan_list.failed ? T_plan_list_failed : T_monitor_loading),DIM,1,w-20);
@@ -1297,12 +1387,23 @@ static void draw_plan_list(int w,int h,bool waiting) {
   scroll_bar_draw(plan_list_bar(w,h),&plan_list.scroll);
 }
 
+static const struct ControlRect add_plan_button = {14,12,40,36};
+static const struct ControlRect plan_back_button = {8,7,38,36};
+static struct ControlRect result_evidence_button(int w) {
+  return (struct ControlRect){w-54,7,40,36};
+}
+
+enum PlanControl { PLAN_PRIMARY, PLAN_CANCEL, PLAN_FEEDBACK };
+static struct ControlRect plan_control(enum PlanControl action,int h) {
+  return (struct ControlRect){15+48*(int)action,h-48,40,36};
+}
+
 void plan_view_draw(int w, int h) {
   if (view == QUESTION) { question_view_draw(w,h); return; }
   int bottom = h - 48;
   bool waiting = desktop_waiting("{");
   if (view == LIST && plan_list.supported) {
-    control_action(14,12,156,IC_NEW,tr(T_plan_add),true);
+    control_icon_action(add_plan_button,IC_NEW,T_plan_add,true);
     draw_plan_list(w,h,waiting);
     return;
   }
@@ -1310,7 +1411,7 @@ void plan_view_draw(int w, int h) {
       (view == DETAIL && (*plan_copy.pending || report.waiting || (running(current.state) && !*current.retry_at))))
     linux_activity(w - 40, 16, ACCENT);
   if (view == LIST) {
-    control_action(14, 12, 156, IC_NEW, tr(T_plan_add), true);
+    control_icon_action(add_plan_button,IC_NEW,T_plan_add,true);
     if (!count)
       label(18, 80, tr(T_plan_empty), DIM, 1, w - 20);
     for (int i = 0; i < count; i++) {
@@ -1320,13 +1421,27 @@ void plan_view_draw(int w, int h) {
     if (pages > 1) {
       char buf[32];
       snprintf(buf, sizeof buf, "%d / %d", page, pages);
-      label(16, bottom + 10, buf, DIM, 1, w - 110);
-      pager(w, h);
+      row_label(w-232,12,72,36,buf,DIM,1,true);
+      if (page > 1) control_icon_action(legacy_page_button(w,false),IC_BACK,T_previous,false);
+      if (page < pages) control_icon_action(legacy_page_button(w,true),IC_FORWARD,T_next,false);
     }
     return;
   }
-  linux_icon(IC_BACK, 13, 13, 24, ACCENT, 0);
-  control_hint((struct ControlRect){8,7,38,36},T_back);
+  control_icon_action(plan_back_button,IC_BACK,T_back,false);
+  if (view == MODEL_USAGE) {
+    label(52,16,tr(T_plan_model_usage),INK,1,w-18);
+    row_label(18,48,w-36,32,current.goal,INK,1,false);
+    control_card(10,86,w-20,plan_usage.valid ? 117 : 45);
+    linux_prompt_usage_rows(&plan_usage,98,w-24,T_plan_no_usage);
+    if (plan_usage.valid) {
+      char coverage[36];
+      snprintf(coverage,sizeof coverage,"%u / %u",plan_usage.cache_reported,plan_usage.rounds);
+      int x=w-24-text_width(coverage);
+      label(22,167,tr(T_plan_cache_rounds),DIM,1,x-8);
+      label(x,167,coverage,INK,1,w-24);
+    }
+    return;
+  }
   if (view == COMPARE) { draw_comparison(w,h); return; }
   if (view == READINGS || view == READING) {
     draw_evidence(w,h);
@@ -1359,25 +1474,26 @@ void plan_view_draw(int w, int h) {
     return;
   }
   if (view == RESULT) {
-    control_action(w-181,7,167,IC_INFO,tr(T_plan_evidence),false);
-    int extent = wrap(18, 0, w - 20, result, 1, 0, INK);
-    int max = extent > h - 110 ? extent - (h - 110) : 0;
-    if (text_scroll > max)
-      text_scroll = max;
-    wrap(18, 55 - text_scroll, w - 20, result, 52, bottom, INK);
-    pager(w, h);
+    control_icon_action(result_evidence_button(w),IC_INFO,T_plan_evidence,false);
+    struct ScrollBar bar = plan_body_bar(w,h);
+    text_scroll = scroll_step(text_scroll,bar.last,0);
+    wrap(18,PLAN_RESULT_TOP-(int)text_scroll,w-32,result,PLAN_RESULT_TOP,h-PLAN_RESULT_FOOT,INK);
+    scroll_bar_draw(bar,&body_scroll);
     return;
   }
   if (*current.id) {
-    int title_end = w-48;
+    struct ControlRect usage = plan_usage_button(w);
+    int title_end = usage.x-8;
+    control_icon_action(usage,IC_USAGE,T_plan_model_usage,false);
     if (report_visible()) {
       struct ControlRect export = report_button(w);
-      title_end = export.x-8;
-      control_action(export.x,export.y,export.w,IC_INSTALL,
-                     tr(report.waiting ? T_plan_report_saving : T_plan_report_export),false);
+      if (report.waiting) {
+        linux_activity(export.x+11,export.y+10,ACCENT);
+        control_hint(export,T_plan_report_saving);
+      } else control_icon_action(export,IC_INSTALL,T_plan_report_export,false);
       if (report_saved()) {
         struct ControlRect folder = report_folder_button(w);
-        control_action(folder.x,folder.y,folder.w,IC_FOLDER,tr(T_plan_report_folder),false);
+        control_icon_action(folder,IC_FOLDER,T_plan_report_folder,false);
       }
     }
     row_label(52,7,title_end-52,36,current.goal,INK,1,false);
@@ -1391,7 +1507,7 @@ void plan_view_draw(int w, int h) {
   int progress_end = w-20;
   if (budget_editable()) {
     struct ControlRect edit = budget_button(w);
-    control_action(edit.x,edit.y,edit.w,IC_TIME,tr(T_plan_round_budget),false);
+    control_icon_action(edit,IC_TIME,T_plan_round_budget,false);
     progress_end = edit.x-10;
   }
   int progress_x = progress_end/2;
@@ -1408,34 +1524,40 @@ void plan_view_draw(int w, int h) {
   rounded(19, 82, bar, 6, 3, LINE);
   if (steps && current.done)
     rounded(19, 82, bar * current.done / steps, 6, 3, ACCENT);
-  int shown = (bottom - 144) / 36;
-  if (shown < 1)
-    shown = 1;
-  for (int j = 0; j < shown && step_top + j < steps; j++) {
-    int i = step_top + j, y = 102 + j * 36;
+  struct ListView list = plan_step_rows(w,h);
+  struct ScrollBar step_bar = plan_body_bar(w,h);
+  step_top = scroll_step(step_top,step_bar.last,0);
+  for (int j = 0; j < list.rows && step_top+(size_t)j < (size_t)steps; ++j) {
+    size_t i = step_top+(size_t)j;
+    struct ControlRect row = list_view_row(list,j);
     bool checking = markers[i] == 'v', cited = markers[i] == 'e';
-    linux_icon(i < current.done ? IC_CHECK : checking ? IC_SEARCH : IC_PLAN,19,y+1,20,
-               i < current.done ? 0x288561 : checking ? ACCENT : DIM,0);
-    int right = checking || cited ? w-177 : w-20;
-    row_label(50,y,right-50,24,titles[i],INK,1,false);
+    bool done = (int)i < current.done;
+    list_view_row_draw(row,false,(i&1) != 0);
+    linux_icon(done ? IC_CHECK : checking ? IC_SEARCH : IC_PLAN,19,row.y+8,20,
+               done ? 0x288561 : checking ? ACCENT : DIM,0);
+    int right = row.x+row.w-(checking || cited ? 157 : 7);
+    row_label(50,row.y,right-50,row.h,titles[i],INK,1,false);
     if (checking || cited)
-      row_label(right+8,y,149,24,tr(checking ? T_plan_verifying : T_plan_evidence_used),ACCENT,1,false);
+      row_label(right+8,row.y,141,row.h,tr(checking ? T_plan_verifying : T_plan_evidence_used),ACCENT,1,false);
   }
+  scroll_bar_draw(step_bar,&body_scroll);
   int status_end = w-18;
   if (outline_available()) {
     struct ControlRect button = plan_copy_button(w,bottom);
-    control_action(button.x,button.y,button.w,IC_COPY,
-                   tr(*plan_copy.pending ? T_plan_copying : T_plan_copy),false);
+    if (*plan_copy.pending) {
+      linux_activity(button.x+11,button.y+10,ACCENT);
+      control_hint(button,T_plan_copying);
+    } else control_icon_action(button,IC_COPY,T_plan_copy,false);
     status_end = button.x-8;
   }
   if (*current.source) {
     struct ControlRect button = plan_source_button(w,bottom);
-    control_action(button.x,button.y,button.w,IC_BACK,tr(T_plan_source),false);
+    control_icon_action(button,IC_BACK,T_plan_source,false);
     status_end = button.x-8;
   }
   if (current.comparison_available) {
     struct ControlRect button = plan_compare_button(w,bottom);
-    control_action(button.x,button.y,button.w,IC_USAGE,tr(T_plan_compare),false);
+    control_icon_action(button,IC_USAGE,T_plan_compare,false);
     status_end = button.x-8;
   }
   if (plan_copy.failed) {
@@ -1456,6 +1578,7 @@ void plan_view_draw(int w, int h) {
                     : !strcmp(note, "no_progress") ? tr(T_plan_stalled)
                     : !strcmp(note, "round_limit") ? tr(T_plan_limit)
                     : !strcmp(note, "context_full") ? tr(T_context_full)
+                    : !strcmp(note, "host_diagnostic_invalid") ? tr(T_plan_host_diagnostic_invalid)
                     : !strcmp(note, "provider_limit") ? tr(T_limit)
                     : !strcmp(note, "provider_retry_ended") ? tr(T_plan_retry_ended)
                     : !strcmp(note, "verification_required") ? tr(T_plan_verification_required)
@@ -1465,21 +1588,19 @@ void plan_view_draw(int w, int h) {
     label(18, bottom - 28, s, DIM, 1, status_end);
   }
   if (*question.id)
-    control_action(15, bottom, 155, IC_CHAT, tr(T_plan_question_answer), true);
+    control_icon_action(plan_control(PLAN_PRIMARY,h),IC_CHAT,T_plan_question_answer,true);
   else if (running(current.state))
-    control_action(15, bottom, 133, IC_PAUSE, tr(T_plan_pause), false);
+    control_icon_action(plan_control(PLAN_PRIMARY,h),IC_PAUSE,T_plan_pause,false);
   else if (plan_editable() && (!budget.limit || budget.can_run))
-    control_action(15, bottom, 155, IC_PLAY, tr(T_plan_run), true);
+    control_icon_action(plan_control(PLAN_PRIMARY,h),IC_PLAY,T_plan_run,true);
   if (strcmp(current.state, "done") && strcmp(current.state, "cancelled"))
-    control_action(181, bottom, 150, IC_CLOSE, tr(T_plan_cancel), false);
+    control_icon_action(plan_control(PLAN_CANCEL,h),IC_CLOSE,T_plan_cancel,false);
   if (plan_editable())
-    control_action(350, bottom, 172, IC_NEW, tr(T_plan_feedback), false);
-  if (steps > shown)
-    pager(w, h);
+    control_icon_action(plan_control(PLAN_FEEDBACK,h),IC_NEW,T_plan_feedback,false);
 }
 bool plan_view_tap(int x, int y, int w, int h) {
   if (view == LIST) {
-    if (y >= 10 && y < 50 && x < 180) {
+    if (control_contains(add_plan_button,x,y)) {
       editing_feedback = false;
       goal[0] = 0;
       view = EDIT;
@@ -1507,17 +1628,16 @@ bool plan_view_tap(int x, int y, int w, int h) {
       select_plan(rows[i].id);
       return false;
     }
-    if (pages > 1 && y >= h - 48 && x >= w - 110) {
-      int n = page - 1 + (x < w - 64 ? -1 : 1);
-      if (n >= 0 && n < pages) {
-        char a[16];
-        snprintf(a, sizeof a, "%d", n);
-        request("list", a);
-      }
+    bool previous = page > 1 && control_contains(legacy_page_button(w,false),x,y);
+    bool next = page < pages && control_contains(legacy_page_button(w,true),x,y);
+    if (previous || next) {
+      char a[16];
+      snprintf(a,sizeof a,"%d",previous ? page-2 : page);
+      request("list",a);
     }
     return false;
   }
-  if (x < 48 && y < 50) {
+  if (control_contains(plan_back_button,x,y)) {
     if (view == QUESTION) {
       question_back();
     } else if (view == COMPARE) {
@@ -1528,8 +1648,9 @@ bool plan_view_tap(int x, int y, int w, int h) {
       budget.pending = 0;
       desktop_discard_input();
       view = DETAIL;
-    } else if (view == RESULT) {
+    } else if (view == RESULT || view == MODEL_USAGE) {
       view = DETAIL;
+      body_scroll = (struct ScrollBarInput){0};
     } else
       show_plan_list();
     return false;
@@ -1538,6 +1659,7 @@ bool plan_view_tap(int x, int y, int w, int h) {
     question_tap(x,y,w,h);
     return false;
   }
+  if (view == MODEL_USAGE) return false;
   if (view == COMPARE) {
     if (!comparison.waiting && control_contains(compare_refresh(w),x,y)) request_comparison();
     else if (scroll_bar_press(comparison_bar(w,h),&comparison.scroll,x,y,hal.millis(),&comparison.top))
@@ -1560,19 +1682,24 @@ bool plan_view_tap(int x, int y, int w, int h) {
       return true;
     return false;
   }
+  if ((view == DETAIL || view == RESULT) &&
+      scroll_bar_press(plan_body_bar(w,h),&body_scroll,x,y,hal.millis(),plan_body_top())) {
+    desktop_invalidate();
+    return false;
+  }
   if (view == RESULT) {
-    if (control_contains((struct ControlRect){w-181,7,167,36},x,y)) {
+    if (control_contains(result_evidence_button(w),x,y)) {
       view = READINGS;
+      body_scroll.dragging = false;
       evidence.count = evidence.top = evidence.selected = 0;
       evidence.listed = false;
       request_evidence(0,0);
       return false;
     }
-    if (y >= h - 48 && x >= w - 110) {
-      text_scroll += x < w - 64 ? -120 : 120;
-      if (text_scroll < 0)
-        text_scroll = 0;
-    }
+    return false;
+  }
+  if (*current.id && control_contains(plan_usage_button(w),x,y)) {
+    view = MODEL_USAGE;
     return false;
   }
   if (report_visible() && control_contains(report_button(w),x,y)) {
@@ -1601,36 +1728,28 @@ bool plan_view_tap(int x, int y, int w, int h) {
     request_comparison();
     return false;
   }
-  int shown = (h - 48 - 144) / 36;
-  if (shown < 1)
-    shown = 1;
-  if (y >= h - 48) {
-    if (x >= 15 && x <= 170 && *question.id) {
+  if (y >= h-48 && y < h-12) {
+    bool active = running(current.state);
+    bool primary = control_contains(plan_control(PLAN_PRIMARY,h),x,y);
+    if (primary && *question.id) {
       view = QUESTION;
       input_caret_reset();
-    } else if (x >= w - 110) {
-      step_top += x < w - 64 ? -1 : 1;
-      if (step_top > steps - shown)
-        step_top = steps - shown;
-      if (step_top < 0)
-        step_top = 0;
-    } else if (x >= 350 && x <= 522 && plan_editable()) {
+    } else if (control_contains(plan_control(PLAN_FEEDBACK,h),x,y) && plan_editable()) {
       editing_feedback = true;
       goal[0] = 0;
       view = EDIT;
       return true;
-    } else if (x >= 15 && x <= 170 &&
-               (running(current.state) || (plan_editable() && (!budget.limit || budget.can_run))))
-      request(running(current.state) ? "pause" : "run", current.id);
-    else if (x >= 181 && x <= 331 && strcmp(current.state, "done") &&
+    } else if (primary && (active || (plan_editable() && (!budget.limit || budget.can_run))))
+      request(active ? "pause" : "run", current.id);
+    else if (control_contains(plan_control(PLAN_CANCEL,h),x,y) && strcmp(current.state, "done") &&
              strcmp(current.state, "cancelled"))
       request("cancel", current.id);
-  } else if (y >= 102 && (y - 102) / 36 < shown) {
-    int i = step_top + (y - 102) / 36;
-    if (i < steps) {
-      result_step = i;
+  } else {
+    int row = list_view_hit(plan_step_rows(w,h),x,y);
+    if (row >= 0 && step_top+(size_t)row < (size_t)steps) {
+      result_step = (int)(step_top+(size_t)row);
       char a[64];
-      snprintf(a, sizeof a, "%s\t%d", current.id, i);
+      snprintf(a, sizeof a, "%s\t%d", current.id, result_step);
       request("result", a);
     }
   }

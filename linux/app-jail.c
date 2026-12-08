@@ -19,6 +19,13 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+static volatile sig_atomic_t stopping;
+
+static void stop(int signal) {
+  (void)signal;
+  stopping = 1;
+}
+
 static void fail(const char *s) {
   perror(s);
   _exit(125);
@@ -145,6 +152,10 @@ int main(int n, char **v) {
     fputs("隔離啟動器需要系統服務權限\n", stderr);
     return 125;
   }
+  struct sigaction action = {.sa_handler = stop};
+  sigemptyset(&action.sa_mask);
+  if (sigaction(SIGTERM, &action, NULL))
+    fail("sigaction");
   struct stat st;
   if (lstat(v[1], &st) || !S_ISDIR(st.st_mode) || st.st_uid != 0 ||
       (st.st_mode & 022))
@@ -153,22 +164,40 @@ int main(int n, char **v) {
     fail("workspace");
   if (chown(v[2], 62001, 62001) || chmod(v[2], 0700))
     fail("workspace owner");
+  if (stopping)
+    return 130;
   pid_t pid = fork();
   if (pid < 0)
     fail("fork");
-  if (!pid)
+  if (!pid) {
+    action.sa_handler = SIG_DFL;
+    if (sigaction(SIGTERM, &action, NULL))
+      fail("child sigaction");
+    if (stopping)
+      _exit(130);
     child(v[1], v[2], v[3]);
+  }
   setpgid(pid, pid);
   unsigned timeout = !strcmp(v[3], "run") ? 120 : 1000;
-  int status = 0;
-  for (unsigned i = 0; i < timeout; i++) {
-    if (waitpid(pid, &status, WNOHANG) == pid) {
-      kill(-pid, SIGKILL);
-      return WIFEXITED(status) ? WEXITSTATUS(status) : 124;
+  int code = 124;
+  for (unsigned i = 0; !stopping && i < timeout; i++) {
+    siginfo_t status = {0};
+    // 先保留子程序的 PID，終止同一程序群組後才回收。
+    if (!waitid(P_PID, pid, &status, WEXITED | WNOHANG | WNOWAIT)) {
+      if (status.si_pid == pid) {
+        if (status.si_code == CLD_EXITED)
+          code = status.si_status;
+        break;
+      }
+    } else if (errno != EINTR) {
+      perror("waitid");
+      code = 125;
+      break;
     }
     usleep(100000);
   }
   kill(-pid, SIGKILL);
-  waitpid(pid, &status, 0);
-  return 124;
+  kill(pid, SIGKILL);
+  while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
+  return stopping ? 130 : code;
 }

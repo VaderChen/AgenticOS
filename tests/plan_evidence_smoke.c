@@ -117,11 +117,123 @@ static void verify_plan_list(void) {
   puts("計畫清單通過長列表、即時狀態、滑鼠捲輪、捲軸、鍵盤、返回位置與讀取重試。");
 }
 
+static void verify_plan_body_scroll(void) {
+  on_frame('{',"open");
+  on_frame('=',"f638c53a-4ed4-4d21-9108-b75d2bd682d5\tpaused\t0\t4\t檢查最小視窗版面");
+  for (unsigned i = 1; i <= 12; ++i) {
+    char row[96];
+    snprintf(row,sizeof row,"0\t要在最小視窗查看的第 %u 個步驟",i);
+    on_frame('+',row);
+  }
+  draw(NULL);
+  const struct Window *panel = window_get(WIN_PLANS);
+  int x = panel->x+panel->w-1, y = panel->y+panel->h-1+LINUX_STATUS_HEIGHT;
+  int dx = panel->w-panel->min_w, dy = panel->h-panel->min_h;
+  linux_pointer(x,y,true,true);
+  linux_pointer(x-dx,y-dy,true,true);
+  linux_pointer(x-dx,y-dy,false,true);
+  assert(panel->w == panel->min_w && panel->h == panel->min_h);
+  int w = panel->w-4, h = panel->h-40;
+  draw(NULL);
+  struct ListView list = plan_step_rows(w,h);
+  struct ScrollBar bar = plan_body_bar(w,h);
+  assert(list.rows > 0 && bar.last > 1 && !scroll_bar_visible(&body_scroll));
+  linux_window_scroll(panel->x+52,panel->y+36+PLAN_STEP_TOP+12,2);
+  assert(step_top == 2 && scroll_bar_visible(&body_scroll));
+  plan_evidence_tick(body_scroll.expires);
+  assert(!scroll_bar_visible(&body_scroll));
+  assert(linux_surface_key(KEY_PAGEDOWN,true) && step_top == 2+(size_t)list.rows);
+  assert(linux_surface_key(KEY_HOME,true) && !step_top);
+  bar = plan_body_bar(w,h);
+  tap(bar.thumb.x+bar.thumb.w/2,bar.thumb.y+5);
+  assert(body_scroll.dragging);
+  assert(linux_window_motion(panel->x+2+bar.thumb.x,panel->y+36+bar.track.y+bar.track.h,
+                             false,WIDTH,HEIGHT-LINUX_STATUS_HEIGHT));
+  assert(step_top == bar.last && !body_scroll.dragging);
+  draw(getenv("AOS_PLAN_STEPS_SCREENSHOT"));
+  struct ControlRect feedback = plan_control(PLAN_FEEDBACK,h);
+  tap(feedback.x+feedback.w/2,feedback.y+feedback.h/2);
+  assert(view == EDIT && editing_feedback);
+  tap(plan_back_button.x+12,plan_back_button.y+13);
+  assert(view == LIST);
+
+  on_frame('{',"open");
+  on_frame('=',"f638c53a-4ed4-4d21-9108-b75d2bd682d5\tdone\t12\t4\t檢查長篇結果");
+  for (int i = 0; i < 12; ++i) on_frame('+',"0\t檢查長篇結果");
+  draw(NULL);
+  assert(linux_surface_key(KEY_END,true) && step_top == plan_body_bar(w,h).last);
+  tap(65,PLAN_STEP_TOP+PLAN_STEP_ROW*(list.rows-1)+12);
+  assert(result_step == 11);
+  char result_text[8192] = "";
+  for (int i = 0; i < 100; ++i) strcat(result_text,"驗證視窗可以捲動到下一行。\n");
+  strcat(result_text,"結果末行");
+  on_frame('%',result_text);
+  draw(NULL);
+  bar = plan_body_bar(w,h);
+  assert(view == RESULT && bar.last > bar.visible && !text_scroll);
+  linux_window_scroll(panel->x+52,panel->y+36+PLAN_RESULT_TOP+12,3);
+  assert(text_scroll == 69);
+  assert(linux_surface_key(KEY_END,true) && text_scroll == bar.last);
+  draw(getenv("AOS_PLAN_RESULT_SCREENSHOT"));
+  tap(plan_back_button.x+12,plan_back_button.y+13);
+  assert(view == DETAIL && step_top == plan_body_bar(w,h).last);
+  tap(plan_back_button.x+12,plan_back_button.y+13);
+  assert(view == LIST);
+  on_frame('[',"1\t2\t0");
+  for (unsigned i = 0; i < 6; ++i) {
+    char row[128];
+    snprintf(row,sizeof row,"f638c53a-4ed4-4d21-9108-%012u\tready\t0\t1\t舊版服務的計畫 %u",i,i);
+    on_frame(']',row);
+  }
+  draw(NULL);
+  assert(count == 6);
+  struct ControlRect next = legacy_page_button(w,true);
+  tap(next.x+20,next.y+18);
+  assert(view == LIST);
+  tap(54,61+5*48+18);
+  assert(view == DETAIL);
+  window_close(WIN_PLANS);
+  puts("最小計畫視窗通過回饋、滑鼠滾輪、拖曳捲軸、鍵盤瀏覽及舊版服務分頁。");
+}
+
+static void verify_plan_model_usage(void) {
+  on_frame('{',"open");
+  on_frame('=',"first\tpaused\t0\t4\t第一份計畫");
+  int w=window_get(WIN_PLANS)->w-4;
+  struct ControlRect button=plan_usage_button(w);
+  assert(button.x+button.w < report_button(w).x);
+  tap(button.x+button.w/2,button.y+button.h/2);
+  assert(view==MODEL_USAGE && !plan_usage.valid);
+  draw(NULL);
+  on_frame(PLAN_BUDGET_FRAME,"usage-v1\tfirst\t5\t3\t700\t1\t200\t50");
+  assert(plan_usage.valid && plan_usage.cached==50 && plan_usage.cache_input==200);
+  draw(getenv("AOS_PLAN_USAGE_SCREENSHOT"));
+  on_frame('=',"first\trunning\t1\t5\t第一份計畫");
+  assert(view==MODEL_USAGE);
+  on_frame(PLAN_BUDGET_FRAME,"usage-v1\tfirst\t6\t4\t800\t2\t300\t50");
+  on_frame(PLAN_BUDGET_FRAME,"usage-v1\tfirst\t6\t4\t800\t2\t300\t301");
+  assert(plan_usage.cached==50 && plan_usage.cache_input==300);
+  assert(linux_surface_key(KEY_ESCAPE,true) && view==DETAIL);
+  tap(button.x+button.w/2,button.y+button.h/2);
+  on_frame('=',"second\tdone\t1\t2\t第二份計畫");
+  assert(view==DETAIL && !plan_usage.valid);
+  tap(button.x+button.w/2,button.y+button.h/2);
+  on_frame(PLAN_BUDGET_FRAME,"usage-v1\tfirst\t6\t4\t800\t2\t300\t50");
+  assert(!plan_usage.valid);
+  on_frame(PLAN_BUDGET_FRAME,"usage-v1\tsecond\t1\t1\t100\t1\t100\t0");
+  assert(plan_usage.valid && plan_usage.cache_reported && !plan_usage.cached);
+  on_frame(PLAN_BUDGET_FRAME,"usage-v1\tsecond\t-");
+  assert(!plan_usage.valid);
+  tap(plan_back_button.x+12,plan_back_button.y+12);
+  assert(view==DETAIL);
+}
+
 int main(int argc,char **argv) {
   assert(argc == 2 && linux_font_load(argv[1]) >= 2);
   desktop_set_language(1);
   draw(NULL);
   window_close(WIN_WIFI);
+  verify_plan_model_usage();
   on_frame('{',"open");
   on_frame('=',"f638c53a-4ed4-4d21-9108-b75d2bd682d5\tpaused\t0\t4\t盤點本機硬體");
   on_frame('+',"0\t核對根目錄的磁碟容量");
@@ -132,7 +244,7 @@ int main(int argc,char **argv) {
   int w = window->w-4, h = window->h-40;
   tap(80,113);
   on_frame('%',"已保存 CPU、磁碟容量與程序讀值。");
-  tap(w-92,22);
+  tap(result_evidence_button(w).x+20,22);
   assert(view == READINGS && evidence.waiting);
   unsigned list = evidence.nonce;
   reply(list+1,"e\n");
@@ -152,7 +264,8 @@ int main(int argc,char **argv) {
   assert(evidence.line > 0 && scroll_bar_visible(&evidence.scroll));
   plan_evidence_tick(evidence.scroll.expires);
   assert(!scroll_bar_visible(&evidence.scroll));
-  tap(80,h-31);
+  struct ControlRect copy = reading_copy(h);
+  tap(copy.x+copy.w/2,copy.y+copy.h/2);
   char copied[CLIPBOARD_CAPACITY];
   assert(clipboard_paste(copied) && !strncmp(copied,"根目錄磁碟容量\n",sizeof "根目錄磁碟容量\n"-1));
   assert(!strstr(copied,"{\"path\""));
@@ -172,7 +285,7 @@ int main(int argc,char **argv) {
   assert(linux_surface_key(KEY_ENTER,true) && view == READING && evidence.reading == 3);
   plan_evidence_tick(evidence.sent+EVIDENCE_WAIT_MS);
   assert(evidence.failed && !evidence.waiting);
-  tap(83,118);
+  tap(reading_retry.x+reading_retry.w/2,reading_retry.y+reading_retry.h/2);
   assert(evidence.waiting && evidence.reading == 3);
   reply(evidence.nonce,"p\t0\t1\ncli.process_identity\n{\"pid\":\"123\"}\n{\"error\":\"程序已結束\"}");
   assert(!evidence.failed && !evidence.waiting && strstr(evidence.body,"程序已結束"));
@@ -342,7 +455,7 @@ int main(int argc,char **argv) {
   on_frame('+',"v\t核對實測讀值");
   tap(80,113);
   on_frame('%',"正在取樣。");
-  tap(w-92,22);
+  tap(result_evidence_button(w).x+20,22);
   reply(evidence.nonce,"L\np\t-\tcli.cpu_activity\np\t-\tcli.disk_usage\n");
   assert(view == READINGS && evidence.rows[0].state == 'p' && evidence.rows[1].state == 'p');
   unsigned live_list = evidence.nonce;
@@ -377,4 +490,5 @@ int main(int argc,char **argv) {
 
   puts("計畫證據的清單、原文捲動、複製、分頁、過期回覆及重試均通過。");
   verify_plan_list();
+  verify_plan_body_scroll();
 }

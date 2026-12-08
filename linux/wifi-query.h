@@ -2,8 +2,11 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+enum { WIFI_NAME_BYTES = 33 };
+bool wifi_decode_ssid(const char *input,char decoded[WIFI_NAME_BYTES]);
 enum WifiQueryEvent {
   WIFI_LIST,
+  WIFI_LIST_END,
   WIFI_NETWORK,
   WIFI_SCAN_STARTED,
   WIFI_SCAN_DONE,

@@ -240,7 +240,29 @@ pub fn render(plan: &Plan, language: &str) -> Result<String> {
         plan.completed(),
         plan.steps.len()
     )?;
-    writeln!(out, "- {rounds} · {} / {}\n\n## {goal}", plan.rounds, plan.round_limit())?;
+    writeln!(out, "- {rounds} · {} / {}", plan.rounds, plan.round_limit())?;
+    if let Some(usage) = plan.model_usage {
+        let [input, coverage, cache] = [
+            ["Reported input tokens", "Rounds reporting input", "Cache reads / input tokens in rounds reporting cache"],
+            ["已回報的輸入 token", "回報輸入用量的回合", "快取讀取／有回報快取的回合輸入 token"],
+            ["報告された入力トークン", "入力を報告したラウンド", "キャッシュ読み取り／キャッシュ報告対象の入力トークン"],
+            ["보고된 입력 토큰", "입력 사용량을 보고한 라운드", "캐시 읽기 / 캐시가 보고된 라운드의 입력 토큰"],
+        ][lang];
+        writeln!(out, "- {coverage} · {} / {}", usage.reported_rounds, usage.rounds)?;
+        if usage.reported_rounds > 0 {
+            writeln!(out, "- {input} · {}", usage.input_tokens)?;
+        }
+        if let Some(read) = usage.cache {
+            write!(out, "- {cache} · {} / {}", read.cached_tokens, read.input_tokens)?;
+            if read.input_tokens > 0 {
+                write!(out, " ({}%)", u128::from(read.cached_tokens) * 100 / u128::from(read.input_tokens))?;
+            }
+            writeln!(out)?;
+        } else {
+            writeln!(out, "- {cache} · —")?;
+        }
+    }
+    writeln!(out, "\n## {goal}")?;
     block(&mut out, &plan.goal)?;
     if !plan.feedback.is_empty() {
         writeln!(out, "## {feedback}")?;
@@ -420,9 +442,13 @@ pub fn cli(mut args: impl Iterator<Item = String>) -> Result<()> {
 #[cfg(target_os = "linux")]
 mod local_file;
 #[cfg(target_os = "linux")]
-pub(crate) use local_file::{LocalReport, REPORT_LIMIT, export, export_markdown};
+pub(crate) use local_file::export_memory_backup;
 #[cfg(target_os = "linux")]
-pub use local_file::{save_conversation_from_stdin, save_from_stdin, save_hardware_report};
+pub use local_file::save_memory_backup_from_stdin;
+#[cfg(target_os = "linux")]
+pub(crate) use local_file::{LocalReport, REPORT_LIMIT, export, export_guest_file, export_guest_folder, export_report, guest_folder_data};
+#[cfg(target_os = "linux")]
+pub use local_file::{save_conversation_from_stdin, save_from_stdin, save_guest_file_from_stdin, save_guest_folder_from_stdin, save_hardware_report, save_tool_result_from_stdin};
 
 #[cfg(test)]
 mod tests {

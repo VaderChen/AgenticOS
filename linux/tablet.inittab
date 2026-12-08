@@ -2,6 +2,9 @@
 ::sysinit:/sbin/tablet-data
 ::sysinit:/sbin/tablet-graphics
 ::sysinit:/sbin/tablet-audio
+::sysinit:/opt/agenticos/agenticos --firewall restore
+::respawn:/sbin/tablet-service syslog /bin/busybox syslogd -n -s 256 -b 1 -O /run/agenticos-messages
+::respawn:/sbin/tablet-service agenticos-firewall /opt/agenticos/agenticos --firewall watch
 ::respawn:/sbin/tablet-service tablet-session /sbin/tablet-session
 ::respawn:/sbin/tablet-service tablet-wifi /sbin/tablet-wifi
 ::respawn:/sbin/tablet-service agenticos-time /opt/agenticos/agenticos-time

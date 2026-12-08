@@ -5,6 +5,9 @@
 #include "display-size.h"
 #include "display-info.h"
 #include "display-color.h"
+#include "display-motion.h"
+#include "mouse-settings.h"
+#include "key-repeat.h"
 #include "color-meter.h"
 #include "magnifier.h"
 #include "coverage.h"
@@ -21,15 +24,22 @@
 #include "process-view.h"
 #include "files-view.h"
 #include "git-view.h"
+#include "print-view.h"
 #include "desktop-open.h"
 #include "surface.h"
 #include "screenshot.h"
 #include "video-view.h"
 #include "media-view.h"
+#include "vnc-share.h"
+#include "vnc-viewer.h"
+#include "remote-viewer.h"
+#include "screen-share.h"
+#include "yourdesk.h"
 #include "file-picker.h"
 #include "text-editor.h"
 #include "power.h"
 #include "screen-idle.h"
+#include "shell-menu.h"
 #include "clock-timer.h"
 #include "webview/client.h"
 #include "app-document.h"
@@ -77,7 +87,9 @@ static size_t magnifier_capacity;
 static int fb, angle, volume;
 static unsigned panel_w, panel_h, *map_x, *map_y;
 struct DesktopInput {
-  int fd, slot, x, y, dx, dy, wheel;
+  int fd, slot, x, y, wheel;
+  int64_t dx, dy;
+  struct MouseMotion motion;
   char path[64];
   dev_t device;
   ino_t inode;
@@ -93,6 +105,8 @@ static uint64_t retry_inputs;
 static void update_inputs(void);
 static bool screen_awake=true,force_present,has_power_key,power_held;
 static enum DisplayFrame last_display_frame;
+static unsigned last_display_flags;
+static uint64_t last_display_submit_us = UINT64_MAX;
 static uint8_t received[16384], outgoing[20000];
 static size_t available, pos, pending;
 static BlockDevice disk;
@@ -119,10 +133,25 @@ static void die(const char *msg) {
   perror(msg);
   exit(1);
 }
+static size_t desktop_frame_bytes(void) {
+  return (size_t)screen.stride * screen.height * sizeof *screen.pixels;
+}
+static bool allocate_desktop_frame(void) {
+  void *frame = mmap(NULL, desktop_frame_bytes(), PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (frame == MAP_FAILED) return false;
+  screen.pixels = frame;
+  return true;
+}
 static uint64_t now(void) {
   struct timespec t;
   clock_gettime(CLOCK_MONOTONIC, &t);
   return (uint64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+static uint64_t monotonic_us(void) {
+  struct timespec t;
+  if (clock_gettime(CLOCK_MONOTONIC, &t)) return UINT64_MAX;
+  return (uint64_t)t.tv_sec * 1000000 + t.tv_nsec / 1000;
 }
 uint64_t linux_retention_ms(void) {
   struct timespec t;
@@ -170,11 +199,23 @@ bool linux_orb_available(bool ribbon) {
   return graphics_device()!=NULL && (!ribbon || graphics_supports_voice_ribbon());
 }
 
+static uint64_t framebuffer_refresh_millihertz(const struct fb_var_screeninfo *mode) {
+  if (!mode->pixclock || !mode->xres || !mode->yres) return 0;
+  uint64_t horizontal = (uint64_t)mode->xres + mode->left_margin + mode->right_margin + mode->hsync_len;
+  uint64_t vertical = (uint64_t)mode->yres + mode->upper_margin + mode->lower_margin + mode->vsync_len;
+  /* fbdev reports field frequency for interlaced modes. */
+  if (mode->vmode & FB_VMODE_INTERLACED) vertical /= 2;
+  if (mode->vmode & FB_VMODE_DOUBLE) vertical *= 2;
+  return vertical ? 1000000000000000ull / mode->pixclock / horizontal / vertical : 0;
+}
+
 struct DisplayInfo linux_display_info(void) {
   struct DisplayInfo info = {
     .width=screen.width, .height=screen.height, .output_width=var.xres, .output_height=var.yres,
     .bits=var.bits_per_pixel, .rotation=(unsigned)angle, .state=graphics_state(),
-    .kind=graphics_device_kind(), .last_frame=last_display_frame, .awake=screen_awake,
+    .kind=graphics_device_kind(), .last_frame=last_display_frame, .frame_flags=last_display_flags,
+    .refresh_millihertz=framebuffer_refresh_millihertz(&var), .last_submit_us=last_display_submit_us,
+    .awake=screen_awake,
     .device=graphics_device(),
   };
   _Static_assert(sizeof info.output > sizeof fix.id,"framebuffer 名稱須以 NUL 結尾");
@@ -182,9 +223,20 @@ struct DisplayInfo linux_display_info(void) {
   return info;
 }
 
-static void record_display_frame(enum DisplayFrame frame) {
-  if (last_display_frame == frame) return;
+enum GraphicsRetry linux_retry_graphics(void) {
+  if (!screen_awake || screen_guard_active() || power_waiting()) return GFX_RETRY_UNAVAILABLE;
+  enum GraphicsRetry result = graphics_retry(now());
+  if (result == GFX_RETRY_STARTED || result == GFX_RETRY_UNAVAILABLE) desktop_invalidate();
+  return result;
+}
+
+static void record_display_frame(enum DisplayFrame frame,unsigned flags,uint64_t started_us) {
+  uint64_t submitted_us = monotonic_us();
+  last_display_submit_us = submitted_us != UINT64_MAX && started_us <= submitted_us ?
+    submitted_us - started_us : UINT64_MAX;
+  if (last_display_frame == frame && last_display_flags == flags) return;
   last_display_frame = frame;
+  last_display_flags = flags;
   if (window_content_visible(WIN_DISPLAY)) desktop_invalidate();
 }
 static void trace(const char *s) {
@@ -237,10 +289,19 @@ static void idle(void) {
   /* 傳輸工作每輪有讀取上限。已進入使用者空間的後續資料不會再次觸發 POLLIN。 */
   bool desktop_active = screen_awake && !power_waiting();
   bool clock_visible = desktop_active && !screen_guard_active();
+  struct RemoteViewer *vnc=remote_viewer(WIN_VNC_VIEWER), *yourdesk=remote_viewer(WIN_YOURDESK);
+  if (!clock_visible) {
+    remote_viewer_poll(vnc,0,false);
+    remote_viewer_poll(yourdesk,0,false);
+    yourdesk_host_poll(0,false);
+  }
   clock_timer_poll(clock_visible);
   int webview_fd = desktop_active ? webview_descriptor() : -1;
   enum { INPUT_WATCH = 2, GRAPHICS = 6, SCREENSHOT = 10,
-         OPENER = 18, BASE_WAITERS = OPENER + DESKTOP_OPEN_FDS };
+         DIRECTORY_WATCH = 18, LOG_EXPORT = 20, OPENER = LOG_EXPORT + 1, VNC_SHARE = OPENER + DESKTOP_OPEN_FDS,
+         VNC_VIEWER = VNC_SHARE + VNC_SHARE_WAITERS, YOURDESK = VNC_VIEWER + 1,
+         YOURDESK_HOST = YOURDESK + 1, CAPTURE_CLIENT = YOURDESK_HOST + 1,
+         BASE_WAITERS = CAPTURE_CLIENT + 1 };
   struct pollfd waiters[BASE_WAITERS + TERMINAL_POLL_FDS + sizeof inputs / sizeof inputs[0]] = {
       {STDIN_FILENO, POLLIN, 0}, {webview_fd, webview_events(), 0},
       {input_watch, POLLIN, 0},
@@ -254,9 +315,16 @@ static void idle(void) {
       {app_document_fd(), app_document_events(), 0},
       {media_view_fd(), media_view_events(), 0},
       {desktop_active ? browser_image_fd() : -1, browser_image_events(), 0},
-      {git_view_fd(), POLLIN, 0}};
+      {git_view_fd(), POLLIN, 0}, {clock_visible ? files_watch_fd() : -1, POLLIN, 0},
+      {print_view_fd(), POLLIN, 0}, {monitor_log_export_fd(), POLLIN, 0}};
   desktop_open_waiters(waiters+OPENER);
-  size_t first_input = BASE_WAITERS+terminal_waiters(waiters+BASE_WAITERS);
+  vnc_share_waiters(waiters+VNC_SHARE);
+  waiters[VNC_VIEWER]=(struct pollfd){remote_viewer_fd(vnc),POLLIN,0};
+  waiters[YOURDESK]=(struct pollfd){remote_viewer_fd(yourdesk),POLLIN,0};
+  waiters[YOURDESK_HOST]=yourdesk_host_waiter();
+  waiters[CAPTURE_CLIENT]=(struct pollfd){screenshot_client_fd(),0,0};
+  size_t terminal_count = terminal_waiters(waiters+BASE_WAITERS);
+  size_t first_input = BASE_WAITERS+terminal_count;
   for (unsigned i = 0; i < input_count; i++)
     waiters[first_input+i] = (struct pollfd){inputs[i].fd, POLLIN, 0};
   uint64_t current=now();
@@ -266,39 +334,52 @@ static void idle(void) {
   if (wait_ms > 80 && (screenshot_saving() || terminal_reap_pending() || process_view_action_pending() ||
                        process_view_resources_pending() || video_view_reap_pending() || media_view_reap_pending() ||
                        file_picker_reap_pending() || text_editor_pending() || monitor_service_action_pending() ||
-                       monitor_health_reap_pending() || git_view_reaping())) wait_ms = 80;
+                       monitor_health_reap_pending() || git_view_reaping() || print_view_reaping() ||
+                       remote_viewer_reaping(vnc) || remote_viewer_reaping(yourdesk) ||
+                       yourdesk_host_reaping())) wait_ms = 80;
   wait_ms = webview_idle_wait(current, wait_ms);
+  wait_ms = media_view_idle_wait(current, wait_ms);
   wait_ms = desktop_open_wait(current,wait_ms);
   wait_ms = clock_timer_wait(wait_ms,clock_visible);
+  wait_ms = key_repeat_wait(current,wait_ms);
   unsigned graphics_ms = graphics_event_wait(current, UINT_MAX, desktop_active);
   if (graphics_ms < wait_ms) wait_ms = graphics_ms;
   if (input_watch < 0 && retry_inputs <= current + wait_ms)
     wait_ms = retry_inputs > current ? (unsigned)(retry_inputs - current) : 0;
   int timeout = pos < available ? 0 : (int)boot_splash_wait(current, desktop_animation_wait(current, wait_ms));
   int ready = poll(waiters, first_input+input_count, timeout);
+  uint64_t awakened = now();
   short graphics_events = ready > 0 ? waiters[GRAPHICS].revents : 0;
   if ((graphics_events || graphics_ms != UINT_MAX) &&
-      graphics_event_poll(now(), graphics_events, desktop_active))
+      graphics_event_poll(awakened, graphics_events, desktop_active))
     desktop_invalidate();
   /* 只讀核心回報有事件的描述符。中斷時保守重查，並讓排程器處理到期工作。 */
   wire_readable = ready < 0 || waiters[0].revents;
   watch_readable = ready < 0 || waiters[INPUT_WATCH].revents;
+  if (ready > 0 && (waiters[DIRECTORY_WATCH].revents & POLLIN)) files_watch_poll();
   for (unsigned i = 0; i < input_count; i++)
     inputs[i].readable = ready < 0 || waiters[first_input+i].revents;
   /* 分頁與螢幕熄滅時仍須讀取 PTY，避免工作程序卡在輸出。 */
-  terminal_poll();
+  terminal_poll(ready >= 0 ? waiters+BASE_WAITERS : NULL,terminal_count,awakened);
   process_view_poll_action();
   monitor_poll_service_action();
+  monitor_poll_log_export();
   monitor_poll_health_reap();
   process_view_poll_resources();
   screenshot_poll(ready > 0 ? waiters[SCREENSHOT].revents : 0);
+  if (ready > 0) screenshot_client_poll(waiters[CAPTURE_CLIENT].revents);
   video_view_poll();
   media_view_poll();
+  vnc_share_poll(waiters+VNC_SHARE,desktop_active && !screen_guard_active());
+  remote_viewer_poll(vnc,ready>0 ? waiters[VNC_VIEWER].revents : 0,desktop_active && !screen_guard_active());
+  remote_viewer_poll(yourdesk,ready>0 ? waiters[YOURDESK].revents : 0,desktop_active && !screen_guard_active());
+  yourdesk_host_poll(ready>0 ? waiters[YOURDESK_HOST].revents : 0,desktop_active && !screen_guard_active());
   if (ready >= 0)
-    desktop_open_poll(waiters+OPENER,now(),desktop_active && !screen_guard_active());
+    desktop_open_poll(waiters+OPENER,awakened,desktop_active && !screen_guard_active());
   file_picker_poll();
   text_editor_poll();
   git_view_poll();
+  print_view_poll();
 }
 static unsigned axis(int v, struct input_absinfo a, unsigned size) {
   if (v <= a.minimum)
@@ -333,6 +414,55 @@ static void touch(unsigned i) {
                 (int)((uint64_t)sy * screen.height / panel_h), inputs[i].down,
                 inputs[i].show_cursor);
 }
+bool linux_physical_key_held(unsigned key) {
+  if (key>=128) return false;
+  for (unsigned i=0; i<input_count; ++i)
+    if (inputs[i].keys[key]) return true;
+  return false;
+}
+
+static bool forwarded_keyboard(enum WinId focus) {
+  return focus == WIN_BROWSER || focus == WIN_VNC_VIEWER || focus == WIN_YOURDESK;
+}
+
+static bool native_repeat_allowed(unsigned key,enum WinId focus) {
+  if (!screen_awake || screen_guard_active() || power_waiting() || shell_menu_active() ||
+      linux_context_menu_active() || windows_switcher_active() || windows_adjusting() ||
+      focus == WIN_KEY_REPEAT || forwarded_keyboard(focus)) return false;
+  static const unsigned modifiers[] = {KEY_LEFTCTRL,KEY_RIGHTCTRL,KEY_LEFTALT,KEY_RIGHTALT,
+                                       KEY_LEFTMETA,KEY_RIGHTMETA};
+  for (size_t i = 0; i < sizeof modifiers / sizeof modifiers[0]; ++i) {
+    if (linux_physical_key_held(modifiers[i]) || screen_share_key_held(modifiers[i])) return false;
+  }
+  if (key >= KEY_HOME && key <= KEY_PAGEDOWN) return true;
+  if (focus != WIN_CONTENT && !linux_keyboard_text_focused()) return false;
+  return (key >= KEY_1 && key <= KEY_BACKSPACE) || (key >= KEY_Q && key <= KEY_RIGHTBRACE) ||
+         (key >= KEY_A && key <= KEY_GRAVE) || (key >= KEY_BACKSLASH && key <= KEY_SLASH) ||
+         (key >= KEY_KP7 && key <= KEY_KPDOT) || key == KEY_KPASTERISK || key == KEY_KPSLASH ||
+         key == KEY_102ND || key == KEY_SPACE || key == KEY_DELETE;
+}
+
+static void input_key(struct DesktopInput *input,unsigned code,int value) {
+  if (value == 2) {
+    if (!screen_guard_active() && (key_repeat_uses_device() || forwarded_keyboard(window_focus())))
+      on_key(code,true);
+    return;
+  }
+  if (value != 0 && value != 1) return;
+  input->keys[code] = value != 0;
+  if (!value) key_repeat_release(input->fd,code);
+  if (screen_share_key_held(code) || (!value && linux_physical_key_held(code))) return;
+  if (!value || key_repeat_uses_device()) {
+    on_key(code,value != 0);
+    return;
+  }
+  enum WinId focus = window_focus();
+  bool eligible = native_repeat_allowed(code,focus);
+  key_repeat_cancel();
+  on_key(code,true);
+  if (eligible && focus == window_focus()) key_repeat_arm(input->fd,code,focus,now());
+}
+
 static void poll_inputs(void) {
   update_inputs();
   struct input_event batch[32];
@@ -343,6 +473,7 @@ static void poll_inputs(void) {
     while ((bytes = read(inputs[i].fd, batch, sizeof batch)) > 0)
       for (unsigned j = 0; j < (size_t)bytes / sizeof *batch; j++) {
         struct input_event e = batch[j];
+        if (e.type == EV_SYN && e.code == SYN_DROPPED) key_repeat_detach(inputs[i].fd);
         if (inputs[i].discard_wake_report) {
           if (e.type == EV_SYN && e.code == SYN_REPORT) inputs[i].discard_wake_report = false;
           continue;
@@ -393,14 +524,15 @@ static void poll_inputs(void) {
           inputs[i].updated = true;
         } else if (e.type == EV_KEY) {
           if (e.code == BTN_TOUCH || e.code == BTN_LEFT) {
+            if (e.value == 1) key_repeat_cancel();
             inputs[i].down = e.value != 0;
             inputs[i].updated = true;
           } else if (e.code == BTN_RIGHT && e.value == 1) {
+            key_repeat_cancel();
             inputs[i].context_pending = true;
             inputs[i].updated = true;
           } else if (e.code < 128) {
-            inputs[i].keys[e.code] = e.value != 0;
-            if (e.value != 2 || !screen_guard_active()) on_key(e.code, e.value != 0);
+            input_key(&inputs[i],e.code,e.value);
           }
         } else if (e.type == EV_REL) {
           if (e.code == REL_X)
@@ -418,18 +550,29 @@ static void poll_inputs(void) {
           if (inputs[i].absolute) {
             if (inputs[i].valid_x && inputs[i].valid_y)
               touch(i);
-          } else
-            linux_relative_pointer(inputs[i].dx, inputs[i].dy, inputs[i].down);
+          } else {
+            int dx, dy;
+            mouse_scale_motion(&inputs[i].motion,inputs[i].dx,inputs[i].dy,screen.width,screen.height,&dx,&dy);
+            if (!dx && !dy && (inputs[i].dx || inputs[i].dy)) screen_idle_activity(now());
+            linux_relative_pointer(dx,dy,inputs[i].down);
+          }
           if (inputs[i].context_pending) {
             linux_pointer_context();
             inputs[i].context_pending = false;
           }
           /* 同一份報告內的捲動使用更新後的絕對或相對指標位置。 */
-          if (inputs[i].wheel) linux_pointer_wheel(inputs[i].wheel*LINUX_WHEEL_LINES);
+          if (inputs[i].wheel) linux_pointer_wheel(mouse_wheel_direction(inputs[i].wheel)*LINUX_WHEEL_LINES);
           inputs[i].dx = inputs[i].dy = inputs[i].wheel = 0;
           inputs[i].updated = false;
         }
       }
+  }
+  if (key_repeat_pending()) {
+    enum WinId focus = window_focus();
+    unsigned code = key_repeat_due(now(),focus);
+    if (code && native_repeat_allowed(code,focus) && linux_physical_key_held(code))
+      on_key(code,true);
+    else if (code) key_repeat_cancel();
   }
 }
 static bool input_bit(const unsigned long *bits, unsigned code) {
@@ -451,10 +594,11 @@ static void enumerate_inputs(void) {
       bool held = false;
       for (unsigned j = 0; j < input_count; ++j)
         if (i != j && inputs[j].keys[key]) held = true;
-      if (!held) on_key(key, false);
+      if (!held && !screen_share_key_held(key)) on_key(key, false);
     }
     if (inputs[i].down) desktop_release_pointer();
     if (inputs[i].power_key) power_held = false;
+    key_repeat_detach(inputs[i].fd);
     close(inputs[i].fd);
     inputs[i] = inputs[--input_count];
   }
@@ -664,26 +808,23 @@ static inline void write_panel_pair(uint8_t *dest, uint32_t value, unsigned byte
     __builtin_memcpy(dest, &pair, 4);
   }
 }
-static inline uint32_t software_panel_color(unsigned x,unsigned y,bool rotated,uint32_t alpha,
-                                            enum DisplayColorFilter filter) {
-  uint32_t c = rotated ? linux_display_pixel(y, x) : linux_display_pixel(x, y);
-  c = graphics_filter_rgb(c,filter);
-  return channel(c >> 16, var.red) | channel((c >> 8) & 255, var.green) |
+static inline uint32_t panel_rgb(uint32_t c,uint32_t alpha) {
+  return channel((c >> 16) & 255, var.red) | channel((c >> 8) & 255, var.green) |
          channel(c & 255, var.blue) | alpha;
 }
 
-static bool panel_full_rgb(void) {
-  return var.red.length == 8 && var.green.length == 8 && var.blue.length == 8;
+static inline uint32_t software_panel_color(unsigned x,unsigned y,bool rotated,uint32_t alpha,
+                                            uint32_t flags) {
+  uint32_t c = rotated ? linux_display_pixel(y, x) : linux_display_pixel(x, y);
+  return panel_rgb(graphics_adjust_rgb(c,flags),alpha);
 }
 
-static inline uint32_t filter_legacy_pixel(uint32_t value,enum DisplayColorFilter filter) {
-  uint32_t rgb = (((value>>var.red.offset)&255)<<16) |
-                 (((value>>var.green.offset)&255)<<8) | ((value>>var.blue.offset)&255);
-  rgb = graphics_filter_rgb(rgb,filter);
-  uint32_t rgb_mask = (255u<<var.red.offset) | (255u<<var.green.offset) | (255u<<var.blue.offset);
-  return (value&~rgb_mask) | channel(rgb>>16,var.red) | channel((rgb>>8)&255,var.green) |
-         channel(rgb&255,var.blue);
+static bool worker_adjusts_colors(uint32_t flags) {
+  if (!(flags & GFX_OUTPUT_COLOR_MASK)) return true;
+  return flags == graphics_worker_color_flags(flags,graphics_supports_color_filters(),
+                                               graphics_supports_warmth());
 }
+
 static void present_edge(const struct FrameSpec *f, const struct EdgePixel *e,
                          unsigned sx, unsigned sy, unsigned bytes) {
   /* 面板的左上、右上、左下、右下分別取自哪個邏輯象限。 */
@@ -704,11 +845,9 @@ static void present_edge(const struct FrameSpec *f, const struct EdgePixel *e,
   uint32_t rgb[4], value[4], alpha = channel(255, var.transp);
   linux_edge_colors(e, rgb);
   const uint8_t *quadrants = order[f->rotation / 90];
-  enum DisplayColorFilter filter = graphics_color_filter(f);
   for (unsigned i = 0; i < 4; i++) {
-    uint32_t c = graphics_filter_rgb(rgb[quadrants[i]],filter);
-    value[i] = channel(c >> 16, var.red) | channel((c >> 8) & 255, var.green) |
-               channel(c & 255, var.blue) | alpha;
+    uint32_t c = graphics_adjust_rgb(rgb[quadrants[i]],f->layer_rgba);
+    value[i] = panel_rgb(c,alpha);
   }
   uint8_t *first = panel + (size_t)(var.yoffset + top) * fix.line_length + (var.xoffset + left) * bytes;
   if (bytes == 4 && w == 2 && h == 2 && left >= f->x && top >= f->y && left + 2 <= right && top + 2 <= bottom) {
@@ -850,12 +989,14 @@ static void wait_for_backlight(void) {
     pthread_cond_wait(&brightness_changed, &brightness_lock);
   pthread_mutex_unlock(&brightness_lock);
 }
-int linux_brightness(void) {
+int linux_brightness_status(bool *pending) {
+  if (pending) *pending = false;
   if (!max_brightness)
     return -1;
   pthread_mutex_lock(&brightness_lock);
   int raw = queued_level ? queued_level : writing_level;
   pthread_mutex_unlock(&brightness_lock);
+  if (pending) *pending = raw != 0;
   if (!raw) raw = read_number(backlight);
   if (raw < 0)
     return -1;
@@ -864,6 +1005,7 @@ int linux_brightness(void) {
   int percent = (int)(((int64_t)raw * 100 + max_brightness / 2) / max_brightness);
   return percent > 0 ? percent : 1;
 }
+int linux_brightness(void) { return linux_brightness_status(NULL); }
 bool linux_set_brightness(int percent) {
   if (!screen_awake || !max_brightness)
     return false;
@@ -959,6 +1101,8 @@ bool linux_set_screen(bool awake) {
   wait_for_panel();
   int mode=awake?FB_BLANK_UNBLANK:FB_BLANK_POWERDOWN;
   if (!awake) {
+    vnc_share_close();
+    yourdesk_host_close();
     linux_reset_input_modifiers();
     desktop_release_pointer();
     notification_banner_clear();
@@ -990,6 +1134,8 @@ bool linux_set_screen(bool awake) {
     pending_edges.count = 0;
     previous_magnifier = (struct MagnifierView){0};
     release_magnifier_samples();
+    /* 視窗內容有自己的狀態。喚醒會重繪整張底圖，畫布的位址仍可沿用。 */
+    (void)madvise(screen.pixels, desktop_frame_bytes(), MADV_DONTNEED);
   }
   if(awake){screen_idle_woke(now());force_present=true;desktop_release_pointer();desktop_invalidate();}
   for(unsigned i=0;i<input_count;i++){
@@ -1043,11 +1189,14 @@ static void *animate_during_setup(void *unused) {
   return NULL;
 }
 struct ActivityScale { unsigned x, y, bytes, bar; };
+static struct FrameSpec panel_frame(void) {
+  return (struct FrameSpec){.sw=screen.width,.sh=screen.height,.dw=var.xres,.dh=var.yres,.rotation=(unsigned)angle};
+}
 static void present_activity_pixel(unsigned x, unsigned y, void *data) {
   const struct ActivityScale *scale = data;
   y += scale->bar;
   size_t offset = (size_t)y * screen.stride + x;
-  uint32_t rgb = graphics_filter_rgb(linux_display_pixel(x,y),display_color_mode());
+  uint32_t rgb = graphics_adjust_rgb(linux_display_pixel(x,y),display_output_colors());
   uint32_t native = channel(rgb >> 16, var.red) | channel((rgb >> 8) & 255, var.green)
                     | channel(rgb & 255, var.blue) | channel(255, var.transp);
   previous.screen[(size_t)y * screen.width + x] = screen.pixels[offset];
@@ -1061,9 +1210,9 @@ static void present_activity_pixel(unsigned x, unsigned y, void *data) {
   }
 }
 bool linux_surface_activity_frame(void) {
+  struct DamageRegions source = activity_regions();
+  if (!source.count) return false;
   if (graphics_device() || magnifier_zoom() > 1) {
-    struct DamageRegions source = activity_regions();
-    if (!source.count) return false;
     const unsigned bar = linux_desktop_bar_height();
     for (unsigned i = 0; i < source.count; i++) source.areas[i].y += bar;
     linux_surface_changed(&source);
@@ -1074,15 +1223,25 @@ bool linux_surface_activity_frame(void) {
       previous.height != screen.height || panel_w % screen.width || panel_h % screen.height ||
       !bytes || bytes > 4) return false;
   struct ActivityScale scale = {panel_w/screen.width,panel_h/screen.height,bytes,linux_desktop_bar_height()};
+  uint64_t started_us = monotonic_us();
   wait_for_panel();
   activity_visit_pixels(present_activity_pixel, &scale);
   commit_panel(true);
-  record_display_frame(DISPLAY_SOFTWARE_FRAME);
+  record_display_frame(DISPLAY_SOFTWARE_FRAME,0,started_us);
+  if (vnc_share_capturing() || yourdesk_host_capturing()) {
+    const struct FrameSpec frame = panel_frame();
+    for (unsigned i = 0; i < source.count; ++i) {
+      struct Region area = source.areas[i];
+      area.y += scale.bar;
+      source.areas[i] = graphics_project(&frame,area.x,area.y,area.x+area.w,area.y+area.h);
+    }
+    vnc_share_presented(&source);
+    yourdesk_host_presented(&source);
+  }
   return true;
 }
 
 static void blit_scaled_software(const struct FrameSpec *frame, unsigned size, bool rotated) {
-  enum DisplayColorFilter filter = graphics_color_filter(frame);
   unsigned right = frame->x + frame->w, bottom = frame->y + frame->h;
   uint32_t alpha = channel(255, var.transp);
   /* 兩個面板像素映射到同一來源時，只解析及轉色一次。直接寫入兩列，避免讀回面板。 */
@@ -1094,7 +1253,7 @@ static void blit_scaled_software(const struct FrameSpec *frame, unsigned size, b
     for (unsigned x = frame->x; x < right;) {
       unsigned sample_x = map_x[x];
       bool two_columns = x + 1 < right && map_x[x + 1] == sample_x;
-      uint32_t value = software_panel_color(sample_x,sample_y,rotated,alpha,filter);
+      uint32_t value = software_panel_color(sample_x,sample_y,rotated,alpha,frame->layer_rgba);
       if (two_columns) {
         write_panel_pair(dest, value, size);
         if (two_rows) write_panel_pair(dest + fix.line_length, value, size);
@@ -1111,9 +1270,8 @@ static void blit_scaled_software(const struct FrameSpec *frame, unsigned size, b
 }
 
 static void blit_pixels(const struct FrameSpec *frame, const uint32_t *pixels, unsigned size) {
-  enum DisplayColorFilter filter = graphics_color_filter(frame);
-  bool legacy_filter = pixels && filter != COLOR_FILTER_OFF && !graphics_supports_color_filters();
-  if (pixels && size == 4 && !legacy_filter) {
+  bool cpu_colors = pixels && !worker_adjusts_colors(frame->layer_rgba);
+  if (pixels && size == 4 && !cpu_colors) {
     uint8_t *dest = panel + (size_t)(var.yoffset + frame->y) * fix.line_length +
                     (size_t)(var.xoffset + frame->x) * size;
     struct PanelRows rows = {dest, pixels, frame->w, frame->h};
@@ -1148,9 +1306,10 @@ static void blit_pixels(const struct FrameSpec *frame, const uint32_t *pixels, u
                     (var.xoffset + frame->x) * size;
     if (pixels) {
       const uint32_t *row = pixels + (size_t)(y - frame->y) * frame->w;
-      if (legacy_filter) {
+      if (cpu_colors) {
+        // 舊工作程序傳回未調色的 RGB888，調色後才量化為面板格式。
         for (unsigned x = 0; x < frame->w; ++x)
-          write_panel_pixel(dest+x*size,filter_legacy_pixel(row[x],filter),size);
+          write_panel_pixel(dest+x*size,panel_rgb(graphics_adjust_rgb(row[x],frame->layer_rgba),alpha),size);
       } else if (size == 2) {
         pack_panel_16(dest, row, frame->w);
       } else {
@@ -1159,7 +1318,7 @@ static void blit_pixels(const struct FrameSpec *frame, const uint32_t *pixels, u
       continue;
     }
     for (unsigned x = frame->x; x < frame->x + frame->w; x++) {
-      uint32_t v = software_panel_color(map_x[x],map_y[y],rotated,alpha,filter);
+      uint32_t v = software_panel_color(map_x[x],map_y[y],rotated,alpha,frame->layer_rgba);
       write_panel_pixel(dest + (x - frame->x) * size, v, size);
     }
   }
@@ -1269,15 +1428,14 @@ static bool blit_magnifier(const struct FrameSpec *base,struct MagnifierView vie
       }
     }
   }
-  enum DisplayColorFilter filter = graphics_color_filter(base);
-  magnifier_outline(lens,size,0,graphics_filter_rgb(0x162235,filter));
-  magnifier_outline(lens,size,1,graphics_filter_rgb(0xf5f9ff,filter));
+  magnifier_outline(lens,size,0,graphics_adjust_rgb(0x162235,base->layer_rgba));
+  magnifier_outline(lens,size,1,graphics_adjust_rgb(0xf5f9ff,base->layer_rgba));
   return pixels != NULL;
 }
 
 static void surface_frame(bool animation_only, const struct DamageRegions *source) {
   static bool first = true, last_gpu_frame;
-  static enum DisplayColorFilter last_filter;
+  static uint32_t last_colors;
   static struct OrbMask mask;
   static bool mask_ready;
   uint64_t started = profile_frames ? now() : 0;
@@ -1298,12 +1456,13 @@ static void surface_frame(bool animation_only, const struct DamageRegions *sourc
   uint64_t layer_revision;
   const uint32_t *layer =
       linux_layer_info(&frame.layer_pixels, &frame.layer_rgba, &layer_revision);
-  enum DisplayColorFilter filter = display_color_mode();
-  frame.layer_rgba |= (uint32_t)filter << GFX_COLOR_FILTER_SHIFT;
+  uint32_t colors = display_output_colors();
+  frame.layer_rgba |= colors;
   bool waking = force_present;
-  bool gpu = graphics_device() &&
-             (filter == COLOR_FILTER_OFF || graphics_supports_color_filters() || panel_full_rgb());
-  bool refresh = waking || gpu != last_gpu_frame || filter != last_filter;
+  bool gpu = graphics_device() != NULL;
+  bool cpu_colors = gpu && !worker_adjusts_colors(colors);
+  bool refresh = waking || gpu != last_gpu_frame || colors != last_colors;
+  struct LayerUpdate layer_update = refresh ? (struct LayerUpdate){0} : linux_layer_update();
   if (refresh || pending_edges.count) animation_only = false;
   struct DamageRegions updates = {0};
   if (animation_only) {
@@ -1311,15 +1470,16 @@ static void surface_frame(bool animation_only, const struct DamageRegions *sourc
     updates.count = 1;
   } else if (refresh || (gpu && !graphics_supports_tiles())) {
     /* 喚醒或切換取樣方式時重畫面板。舊服務每次接收整張來源畫面，只提交一次。 */
-    updates.areas[0] = graphics_damage_from(&previous, &frame, screen.pixels, layer,
-                                            NULL, refresh ? NULL : source, layer_revision);
+    updates.areas[0] = graphics_damage_with_layer_update(&previous, &frame, screen.pixels, layer,
+                                                        NULL, refresh ? NULL : source, layer_revision, layer_update);
     updates.count = 1;
     if (refresh) {
       updates.areas[0] = (struct Region){0, 0, frame.dw, frame.dh};
       force_present = false;
     }
   } else {
-    graphics_damage_from(&previous, &frame, screen.pixels, layer, &updates, source, layer_revision);
+    graphics_damage_with_layer_update(&previous, &frame, screen.pixels, layer, &updates, source,
+                                      layer_revision, layer_update);
   }
   if (pending_edges.count) {
     if (updates.count && !updates.areas[0].w) updates.count=0;
@@ -1344,23 +1504,28 @@ static void surface_frame(bool animation_only, const struct DamageRegions *sourc
   }
   if (!animation_only) mask_ready=false;
   if (!updates.count && !draw_lens) return;
+  uint64_t started_us = monotonic_us();
+  struct FrameSpec job = frame;
+  if (cpu_colors)
+    job.format = (struct PixelFormat){(16u<<4)|8u,(8u<<4)|8u,8u,0};
   uint64_t submit_ms = profile_frames ? now() : 0, gpu_ms = 0;
   uint64_t panel_wait_ms = 0, blit_work_ms = 0;
   const char *renderer = gpu ? "vulkan" : "software";
+  unsigned frame_flags = 0;
   const uint32_t *batch[GFX_DAMAGE_MAX_REGIONS] = {0};
   unsigned batched = 0;
   const struct LayerRow *rows = gpu && !animation_only ? graphics_layer_rows(&previous, &frame) : NULL;
   if (gpu && !animation_only && updates.count > 1) {
     uint64_t before_gpu = profile_frames ? now() : 0;
-    batched = graphics_frame_batch(&frame, updates.areas, updates.count, screen.pixels, layer, rows, batch);
+    batched = graphics_frame_batch(&job, updates.areas, updates.count, screen.pixels, layer, rows, batch);
     if (profile_frames) gpu_ms += now() - before_gpu;
   }
   for (unsigned i = 0; i < updates.count; i++) {
     struct Region area = updates.areas[i];
     frame.x=area.x; frame.y=area.y; frame.w=area.w; frame.h=area.h;
     struct OrbRaster raster;
-    /* 壓縮光球會先量化色階再插值。濾鏡啟用時使用原生像素的 Vulkan 合成。 */
-    bool compact = animation_only && gpu && size == 4 && filter == COLOR_FILTER_OFF &&
+    /* 壓縮光球會先量化色階再插值。色彩調整啟用時使用原生像素的 Vulkan 合成。 */
+    bool compact = animation_only && gpu && size == 4 && !colors &&
                    graphics_orb_layout(&frame, &raster);
     if (compact && !mask_ready)
       mask_ready = graphics_orb_mask(&mask, &frame, screen.pixels, map_x, map_y);
@@ -1368,10 +1533,11 @@ static void surface_frame(bool animation_only, const struct DamageRegions *sourc
     const uint32_t *pixels = batch[i];
     bool gpu_edges = false;
     if (gpu && i >= batched) {
+      job.x=area.x; job.y=area.y; job.w=area.w; job.h=area.h;
       /* gpu_ms 是工作程序往返時間，包含畫素複製、IPC 與 Vulkan 完成等待。 */
       uint64_t before_gpu = profile_frames ? now() : 0;
-      if (animation_only) pixels = graphics_frame(&frame, screen.pixels, layer, rows, compact);
-      else pixels = graphics_frame_edges(&frame, screen.pixels, layer, rows, collect_gpu_edges, &gpu_edges);
+      if (animation_only) pixels = graphics_frame(&job, screen.pixels, layer, rows, compact);
+      else pixels = graphics_frame_edges(&job, screen.pixels, layer, rows, collect_gpu_edges, &gpu_edges);
       if (profile_frames) gpu_ms += now() - before_gpu;
     }
     if (i == 0) {
@@ -1382,9 +1548,10 @@ static void surface_frame(bool animation_only, const struct DamageRegions *sourc
     if (gpu && !pixels) {
       /* 即使先前的區域已成功，也用同一個軟體取樣方式補畫整張畫面。 */
       gpu = false;
+      frame_flags |= DISPLAY_FRAME_VULKAN_FALLBACK;
       renderer = i ? "vulkan_then_software" : "software_after_vulkan_error";
-      updates.count = i + 1;
       frame.x=0; frame.y=0; frame.w=frame.dw; frame.h=frame.dh;
+      updates = (struct DamageRegions){.count=1,.areas={{0,0,frame.dw,frame.dh}}};
       draw_lens = lens.lens.w != 0;
     }
     if (!pixels && frame.orb.span) desktop_invalidate();
@@ -1403,13 +1570,20 @@ static void surface_frame(bool animation_only, const struct DamageRegions *sourc
   if (draw_lens) {
     if (!updates.count) wait_for_panel();
     lens_gpu = blit_magnifier(&frame,lens,size,gpu);
+    if (gpu && !lens_gpu) frame_flags |= DISPLAY_FRAME_CPU_MAGNIFIER;
   }
+  if (gpu && updates.count && cpu_colors) frame_flags |= DISPLAY_FRAME_CPU_COLOR;
   last_gpu_frame = gpu;
-  last_filter = filter;
+  last_colors = colors;
   uint64_t pan_ms = profile_frames ? now() : 0;
   bool async_pan = commit_panel(gpu && !first && !waking);
   enum DisplayFrame presented = (updates.count ? gpu : lens_gpu) ? DISPLAY_VULKAN_FRAME : DISPLAY_SOFTWARE_FRAME;
-  record_display_frame(presented);
+  record_display_frame(presented,frame_flags,started_us);
+  if (vnc_share_capturing() || yourdesk_host_capturing()) {
+    if (draw_lens) graphics_add_region(&updates,lens.lens);
+    vnc_share_presented(&updates);
+    yourdesk_host_presented(&updates);
+  }
   uint64_t pan_submit_ms = profile_frames ? now() - pan_ms : 0;
   if(first || waking)light_panel();
   uint64_t first_log_ms = first ? now() : 0;
@@ -1436,10 +1610,6 @@ void linux_surface_frame(bool animation_only) { surface_frame(animation_only, NU
 void linux_surface_sync(void) { wait_for_panel(); }
 void linux_surface_changed(const struct DamageRegions *source) { surface_frame(false, source); }
 
-static struct FrameSpec panel_frame(void) {
-  return (struct FrameSpec){.sw=screen.width,.sh=screen.height,.dw=var.xres,.dh=var.yres,.rotation=(unsigned)angle};
-}
-
 static struct BootPanel front_panel(void) {
   const unsigned bytes = var.bits_per_pixel/8;
   return (struct BootPanel){
@@ -1456,9 +1626,24 @@ struct CaptureImage linux_capture_panel(struct Region area) {
   unsigned right = area.w > screen.width-area.x ? screen.width : area.x+area.w;
   unsigned bottom = area.h > screen.height-area.y ? screen.height : area.y+area.h;
   const struct FrameSpec frame = panel_frame();
+  return linux_capture_panel_region(graphics_project(&frame,area.x,area.y,right,bottom),NULL);
+}
+
+struct CaptureImage linux_capture_panel_region(struct Region area,struct Region *oriented) {
+  if (!screen_awake || !panel) return (struct CaptureImage){0};
   const struct BootPanel display = front_panel();
   wait_for_panel();
-  return screenshot_pixels(&display,graphics_project(&frame,area.x,area.y,right,bottom));
+  struct CaptureImage image = screenshot_pixels(&display,area);
+  if (image.rgb && oriented) {
+    struct Region position = area;
+    switch (angle) {
+    case 90: position = (struct Region){area.y,var.xres-area.x-area.w,area.h,area.w}; break;
+    case 180: position = (struct Region){var.xres-area.x-area.w,var.yres-area.y-area.h,area.w,area.h}; break;
+    case 270: position = (struct Region){var.yres-area.y-area.h,area.x,area.h,area.w}; break;
+    }
+    *oriented = position;
+  }
+  return image;
 }
 
 bool linux_color_meter_sample(unsigned x,unsigned y,struct ColorSample *sample) {
@@ -1511,10 +1696,11 @@ int main(int argc, char **argv) {
     return 1;
   screen.stride = screen.width;
   screen.usable_mib = memory_pages(true) / 256;
-  screen.pixels = calloc((size_t)screen.width * screen.height, 4);
+  if (!allocate_desktop_frame())
+    die("mmap desktop frame");
   map_x = calloc(var.xres, sizeof *map_x);
   map_y = calloc(var.yres, sizeof *map_y);
-  if (!screen.pixels || !map_x || !map_y)
+  if (!map_x || !map_y)
     die("calloc");
   for (unsigned x = 0; x < var.xres; x++)
     map_x[x] = (uint64_t)(angle == 90 || angle == 180 ? var.xres - 1 - x : x) *
@@ -1552,7 +1738,11 @@ int main(int argc, char **argv) {
     pthread_join(player, NULL);
   screen_guard_restore();
   screen_idle_start(now());
+  mouse_settings_load();
+  key_repeat_load();
   display_color_load();
+  night_light_load();
+  display_motion_load();
   clock_timer_init();
   desktop_open_start();
   desktop(&screen);

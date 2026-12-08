@@ -1,5 +1,6 @@
 //! 以裝置帳號管理收發郵件。應用程式只取得可顯示的資料。
 use super::{LOCK_MARK, Vault};
+use crate::mailto::{email, hostname};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use imap::{Client, Session, types::Flag};
@@ -82,36 +83,6 @@ impl Drop for NewAccount {
     fn drop(&mut self) {
         self.secret.zeroize();
     }
-}
-
-fn email(address: &str) -> bool {
-    let Some((name, domain)) = address.rsplit_once('@') else {
-        return false;
-    };
-    !name.is_empty()
-        && address.len() <= 254
-        && name.len() <= 64
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b".!#$%&'*+-/=?^_`{|}~".contains(&byte))
-        && !name.starts_with('.')
-        && !name.ends_with('.')
-        && !name.contains("..")
-        && hostname(domain)
-}
-
-fn hostname(host: &str) -> bool {
-    !host.is_empty()
-        && host.len() <= 253
-        && host.split('.').all(|part| {
-            !part.is_empty()
-                && part.len() <= 63
-                && !part.starts_with('-')
-                && !part.ends_with('-')
-                && part
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        })
 }
 
 impl NewAccount {

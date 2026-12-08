@@ -1,0 +1,24 @@
+#pragma once
+#include "windows.h"
+
+struct RemoteViewer;
+struct RemoteViewer *remote_viewer(enum WinId id);
+
+void remote_viewer_close(struct RemoteViewer *viewer);
+void remote_viewer_cancel_input(struct RemoteViewer *viewer);
+int remote_viewer_fd(struct RemoteViewer *viewer);
+bool remote_viewer_reaping(struct RemoteViewer *viewer);
+void remote_viewer_poll(struct RemoteViewer *viewer, short events,bool active);
+void remote_viewer_draw(struct RemoteViewer *viewer, int w,int h);
+void remote_viewer_tap(struct RemoteViewer *viewer, int x,int y,int w,int h);
+bool remote_viewer_focus_input(struct RemoteViewer *viewer, int x,int y,int w);
+bool remote_viewer_editing(struct RemoteViewer *viewer);
+const char *remote_viewer_copy_text(struct RemoteViewer *viewer);
+unsigned remote_viewer_caption(struct RemoteViewer *viewer);
+void remote_viewer_character(struct RemoteViewer *viewer, char c);
+bool remote_viewer_accept(struct RemoteViewer *viewer);
+bool remote_viewer_key(struct RemoteViewer *viewer, unsigned key,bool down,bool shift,bool modified);
+bool remote_viewer_drag(struct RemoteViewer *viewer, int x,int y,int w,int h,bool down);
+void remote_viewer_hover(struct RemoteViewer *viewer, int x,int y,int w,int h);
+bool remote_viewer_context(struct RemoteViewer *viewer, int x,int y,int w,int h);
+void remote_viewer_wheel(struct RemoteViewer *viewer, int x,int y,int w,int h,int lines);

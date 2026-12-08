@@ -39,7 +39,7 @@ static bool eq(const char *a, const char *b) {
     return *a == *b;
 }
 const char *system_tools(void) {
-    static char manifest[2048];
+    static char manifest[SYSTEM_TOOLS_BYTES];
     if (*manifest)
         return manifest;
     for (unsigned i = 0; i < sizeof registry / sizeof *registry; i++) {

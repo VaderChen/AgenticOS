@@ -28,13 +28,40 @@ static const unsigned usage_fields[USAGE_FIELDS] = {
 enum { USAGE_RANK_LIMIT = 16 };
 struct UsageRankItem {
   uint64_t bytes;
-  char *name, *label;
+  char *name, *label, *parent;
   char kind;
 };
 struct UsageRank {
   char *data;
+  uint64_t total;
   int count, top, selected;
   struct UsageRankItem items[USAGE_RANK_LIMIT];
+};
+enum UsageProtocol { USAGE_SUMMARY, USAGE_PROGRESS, USAGE_RANKINGS, USAGE_CATEGORIES };
+enum UsageTab { USAGE_DIRECT, USAGE_FILES, USAGE_TYPES };
+static const struct { const char *key; unsigned title; } usage_types[] = {
+  {"images",T_files_usage_images}, {"audio",T_files_usage_audio}, {"video",T_files_usage_video},
+  {"documents",T_files_usage_documents}, {"archives",T_files_usage_archives},
+  {"packages",T_files_usage_packages}, {"disk-images",T_files_usage_disk_images},
+  {"models",T_files_usage_models}, {"code",T_files_usage_code}, {"hard-links",T_files_usage_hard_links},
+  {"other",T_files_usage_other}, {"metadata",T_files_usage_metadata},
+};
+enum { USAGE_TYPE_LIMIT = sizeof usage_types / sizeof usage_types[0],
+       USAGE_TYPE_OUTPUT_BYTES = 72*USAGE_TYPE_LIMIT+4 };
+struct UsageTypes {
+  int count, top;
+  struct { uint64_t bytes, items; unsigned title; } rows[USAGE_TYPE_LIMIT];
+};
+enum { FILE_USERS_LIMIT = 64, FILE_USER_CWD = 1, FILE_USER_EXE = 2, FILE_USER_MAP = 4 };
+struct FileUser {
+  uint64_t pid, start, descriptors, roles;
+  char name[193];
+};
+struct FileUsers {
+  int count, top, selected;
+  uint64_t inaccessible;
+  bool limited;
+  struct FileUser rows[FILE_USERS_LIMIT];
 };
 enum { DIRECTORY_COMPARE_ROWS = 256 };
 struct DirectoryComparison {
@@ -57,19 +84,38 @@ struct FileComparison {
   char outcome;
   bool open, choose_focus;
 };
+enum { FILE_XATTR_LIMIT = 32 };
+struct FileXattrs {
+  char *data;
+  uint64_t total;
+  int count;
+};
 struct FileInfo {
   char *path, *name, *data, *values[INFO_FIELDS];
+  char *acl;
+  int acl_rows;
   const char *permission_stamp;
-  struct UsageRank *rank;
+  struct UsageRank *rank, *files_rank;
+  struct UsageTypes *types;
+  enum UsageTab usage_tab;
+  struct FileUsers *users;
   struct FileComparison comparison;
+  struct FileXattrs xattrs;
   uint64_t device, inode, usage[USAGE_FIELDS];
+  struct {
+    uint64_t checked, allocated;
+    char *output;
+    enum UsageProtocol protocol;
+    bool streaming, received;
+  } scan;
   unsigned mode, draft_mode;
   int top, visible, permission_focus;
   char kind;
   char checksum[65];
   unsigned checksum_progress;
-  bool checksum_supported, checksum_open, checksum_focus, compare_supported;
+  bool checksum_supported, checksum_open, checksum_focus, compare_supported, acl_supported, xattrs_supported;
   bool trashed, measured, show_rank, editing_mode;
+  bool users_open;
 };
 
 static inline void directory_comparison_clear(struct DirectoryComparison *tree) {
@@ -99,13 +145,78 @@ static inline void usage_rank_free(struct UsageRank *rank) {
   free(rank);
 }
 
+static inline void file_info_clear_acl(struct FileInfo *info) {
+  free(info->acl);
+  info->acl = NULL;
+  info->acl_rows = 0;
+}
+
+static inline bool file_info_read_acl(struct FileInfo *info, const char *body) {
+  if (!body || !*body || strlen(body) > 48*1024) return false;
+  char *data = strdup(body);
+  if (!data) return false;
+  int count = 0;
+  char *next = data;
+  while (next && *next) {
+    char *row = strsep(&next,"\n");
+    const char *entry = !strncmp(row,"default:",8) ? row+8 : row;
+    if ((!strncmp(entry,"user:",5) || !strncmp(entry,"group:",6) ||
+         !strncmp(entry,"mask:",5) || !strncmp(entry,"other:",6)) &&
+        strcspn(entry,"\t\r") == strlen(entry)) {
+      count++;
+      continue;
+    }
+    free(data);
+    return false;
+  }
+  if (!count) { free(data); return false; }
+  file_info_clear_acl(info);
+  info->acl = data;
+  info->acl_rows = count;
+  return true;
+}
+
+static inline void file_info_clear_xattrs(struct FileInfo *info) {
+  free(info->xattrs.data);
+  info->xattrs = (struct FileXattrs){0};
+}
+
+static inline bool file_info_read_xattrs(struct FileInfo *info,char *header,const char *body) {
+  uint64_t total;
+  if (!body || !file_wire_numbers(header,&total,1) || strlen(body) > FILE_XATTR_LIMIT*780) return false;
+  char *data = strdup(body);
+  if (!data) return false;
+  char *next = data;
+  int count = 0;
+  while (next && *next) {
+    char *name = strsep(&next,"\n");
+    char *size = strsep(&name,"\t");
+    uint64_t bytes;
+    if (++count > FILE_XATTR_LIMIT || !name || !*name || strlen(name) > 765 || strpbrk(name,"\t\r") ||
+        (strcmp(size,"-") && (!file_wire_numbers(size,&bytes,1) || bytes > 65536))) {
+      free(data);
+      return false;
+    }
+  }
+  if ((uint64_t)count != (total < FILE_XATTR_LIMIT ? total : FILE_XATTR_LIMIT)) { free(data); return false; }
+  file_info_clear_xattrs(info);
+  info->xattrs = (struct FileXattrs){.data=data,.total=total,.count=count};
+  return true;
+}
+
 static inline void file_info_free(struct FileInfo *info) {
   if (!info) return;
   free(info->path);
   free(info->name);
   free(info->data);
+  file_info_clear_acl(info);
+  file_info_clear_xattrs(info);
   file_comparison_clear(&info->comparison);
   usage_rank_free(info->rank);
+  usage_rank_free(info->files_rank);
+  free(info->types);
+  free(info->users);
+  free(info->scan.output);
   free(info);
 }
 
@@ -118,7 +229,7 @@ static inline bool file_info_read(struct FileInfo *info, char *header, const cha
   if (!data) return false;
   char *values[INFO_FIELDS] = {0}, *cursor = data;
   const char *permission_stamp = NULL;
-  bool checksum_supported = false, compare_supported = false;
+  bool checksum_supported = false, compare_supported = false, acl_supported = false, xattrs_supported = false;
   uint64_t mode = 0;
   while (cursor && *cursor) {
     char *entry = strsep(&cursor,"\n");
@@ -126,6 +237,8 @@ static inline bool file_info_read(struct FileInfo *info, char *header, const cha
     if (!entry) { free(data); return false; }
     if (!strcmp(key,"checksum")) { checksum_supported = !strcmp(entry,"1"); continue; }
     if (!strcmp(key,"compare")) { compare_supported = !strcmp(entry,"1"); continue; }
+    if (!strcmp(key,"acl")) { acl_supported = !strcmp(entry,"1"); continue; }
+    if (!strcmp(key,"xattrs")) { xattrs_supported = !strcmp(entry,"1"); continue; }
     if (!strcmp(key,"edit-mode")) {
       char *value = strsep(&entry,"\t");
       uint64_t bits;
@@ -146,12 +259,16 @@ static inline bool file_info_read(struct FileInfo *info, char *header, const cha
   }
   memcpy(info->values,values,sizeof values);
   free(info->data);
+  file_info_clear_acl(info);
+  file_info_clear_xattrs(info);
   info->data = data;
   info->kind = *header;
   info->device = identity[0];
   info->inode = identity[1];
   info->checksum_supported = checksum_supported;
   info->compare_supported = compare_supported;
+  info->acl_supported = acl_supported;
+  info->xattrs_supported = xattrs_supported;
   info->permission_stamp = permission_stamp;
   info->mode = (unsigned)mode;
   return true;
@@ -177,15 +294,23 @@ static inline bool file_info_has_field(const struct FileInfo *info, enum InfoFie
   return true;
 }
 
+static inline struct UsageRank *file_info_rank(const struct FileInfo *info) {
+  return info->usage_tab == USAGE_FILES ? info->files_rank : info->rank;
+}
+
 static inline int file_info_count(const struct FileInfo *info) {
-  if (info->show_rank) return info->rank->count;
+  if (info->users_open) return info->users ? info->users->count : 0;
+  if (info->show_rank) return info->usage_tab == USAGE_TYPES ? info->types->count : file_info_rank(info)->count;
   if (!info->data) return 0;
   int rows = 1;
   for (int field = 0; field < INFO_FIELDS; ++field)
     rows += file_info_has_field(info,(enum InfoField)field);
-  return rows + (info->measured ? USAGE_FIELDS : 0);
+  return rows + info->acl_rows + (info->measured ? USAGE_FIELDS : 0) +
+         (info->xattrs.data ? 1 + info->xattrs.count : 0);
 }
 
 static inline int *file_info_top(struct FileInfo *info) {
-  return info->show_rank ? &info->rank->top : &info->top;
+  if (info->users_open && info->users) return &info->users->top;
+  if (info->show_rank && info->usage_tab == USAGE_TYPES) return &info->types->top;
+  return info->show_rank ? &file_info_rank(info)->top : &info->top;
 }

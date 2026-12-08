@@ -1,0 +1,649 @@
+#define _GNU_SOURCE
+#include "clock-alarm.h"
+#include "clock-timer.h"
+#include "collection.h"
+#include "input-text.h"
+#include "monitor-view.h"
+#include "notification-view.h"
+#include "shell-menu.h"
+#include "strings.h"
+#include "surface.h"
+#include "../kernel/input.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <inttypes.h>
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#ifndef CLOCK_TIMER_DIR
+#define CLOCK_TIMER_DIR "/etc/agenticos"
+#endif
+#define ALARM_FILE CLOCK_TIMER_DIR "/alarms.state"
+
+enum {
+  MAX_ALARMS = 12, MAX_TITLE = 80, ROW_Y = 141, ROW_HEIGHT = 52,
+  SNOOZE_SECONDS = 9*60, RING_MS = 60000, CUE_INTERVAL_MS = 8000,
+};
+enum AlarmError { ALARM_OK, ALARM_INVALID, ALARM_FULL, ALARM_STALE, ALARM_IO };
+struct Alarm {
+  uint64_t id;
+  unsigned minute, weekdays;
+  time_t next, snooze;
+  bool ringing;
+  char title[MAX_TITLE+1];
+};
+static struct {
+  uint64_t last_id;
+  size_t count;
+  struct Alarm rows[MAX_ALARMS];
+} alarms;
+static bool load_failed;
+static time_t checked;
+static uint64_t ring_until, cue_at;
+static pid_t cue_child;
+
+static struct {
+  bool editing;
+  uint64_t id, selected;
+  unsigned minute, weekdays;
+  int focus;
+  size_t top;
+  enum AlarmError error;
+  char title[DESKTOP_EDIT_BYTES];
+  struct ScrollBarInput scroll;
+} view;
+
+static bool number(const char *text,uint64_t *out) {
+  if (!text || *text < '0' || *text > '9') return false;
+  char *tail;
+  errno = 0;
+  uintmax_t value = strtoumax(text,&tail,10);
+  if (*tail || errno || value > UINT64_MAX) return false;
+  *out = (uint64_t)value;
+  return true;
+}
+
+static bool valid_title(const char *title) {
+  if (!title || strlen(title) > MAX_TITLE) return false;
+  for (const unsigned char *c = (const unsigned char *)title; *c; ++c)
+    if (*c < ' ' || *c == 127) return false;
+  return true;
+}
+
+static struct Alarm *lookup(uint64_t id) {
+  for (size_t i = 0; i < alarms.count; ++i)
+    if (alarms.rows[i].id == id) return &alarms.rows[i];
+  return NULL;
+}
+
+static time_t occurrence(struct tm day,unsigned minute) {
+  time_t earliest = 0;
+  for (int dst = -1; dst <= 1; ++dst) {
+    struct tm requested = day, actual;
+    requested.tm_hour = (int)(minute/60);
+    requested.tm_min = (int)(minute%60);
+    requested.tm_sec = 0;
+    requested.tm_isdst = dst;
+    time_t candidate = mktime(&requested);
+    if (candidate <= 0 || !localtime_r(&candidate,&actual) || actual.tm_year != day.tm_year ||
+        actual.tm_yday != day.tm_yday || actual.tm_hour != (int)(minute/60) ||
+        actual.tm_min != (int)(minute%60)) continue;
+    if (!earliest || candidate < earliest) earliest = candidate;
+  }
+  return earliest;
+}
+
+static time_t next_occurrence(time_t after,unsigned minute,unsigned weekdays) {
+  struct tm base;
+  if (!localtime_r(&after,&base)) return 0;
+  for (int offset = 0; offset < 16; ++offset) {
+    struct tm day = base;
+    day.tm_mday += offset;
+    day.tm_hour = 12;
+    day.tm_min = day.tm_sec = 0;
+    day.tm_isdst = -1;
+    time_t noon = mktime(&day);
+    if (noon == (time_t)-1 || (weekdays && !(weekdays & (1u<<day.tm_wday)))) continue;
+    time_t next = occurrence(day,minute);
+    if (next > after) return next;
+  }
+  return 0;
+}
+
+static bool decode(char *row,struct Alarm *alarm) {
+  uint64_t minute, weekdays, next, snooze, ringing;
+  if (!number(strsep(&row,"\t"),&alarm->id) || !alarm->id || alarm->id > alarms.last_id ||
+      !number(strsep(&row,"\t"),&minute) || minute >= 1440 ||
+      !number(strsep(&row,"\t"),&weekdays) || weekdays > 127 ||
+      !number(strsep(&row,"\t"),&next) || next > INT64_MAX ||
+      !number(strsep(&row,"\t"),&snooze) || snooze > INT64_MAX ||
+      !number(strsep(&row,"\t"),&ringing) || ringing > 1 ||
+      (ringing && snooze) || !valid_title(row)) return false;
+  alarm->minute = (unsigned)minute;
+  alarm->weekdays = (unsigned)weekdays;
+  alarm->next = (time_t)next;
+  alarm->snooze = (time_t)snooze;
+  alarm->ringing = ringing != 0;
+  memcpy(alarm->title,row,strlen(row)+1);
+  return true;
+}
+
+static bool load(void) {
+  int fd = open(ALARM_FILE,O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
+  if (fd < 0) return errno == ENOENT;
+  struct stat st;
+  char data[CLOCK_ALARM_REPLY];
+  if (fstat(fd,&st) || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
+      (uint64_t)st.st_size >= sizeof data) { close(fd); return false; }
+  FILE *file = fdopen(fd,"r");
+  if (!file) { close(fd); return false; }
+  size_t used = fread(data,1,sizeof data,file);
+  bool ok = !ferror(file);
+  fclose(file);
+  if (!ok || used != (size_t)st.st_size || data[used-1] != '\n' || memchr(data,0,used)) return false;
+  data[used] = 0;
+  char *rows = data;
+  char *header = strsep(&rows,"\n");
+  if (strcmp(strsep(&header,"\t"),"v1") || !number(header,&alarms.last_id)) return false;
+  while (*rows) {
+    if (alarms.count == MAX_ALARMS) return false;
+    struct Alarm *alarm = &alarms.rows[alarms.count];
+    if (!decode(strsep(&rows,"\n"),alarm) ||
+        (alarms.count && alarms.rows[alarms.count-1].id >= alarm->id)) return false;
+    ++alarms.count;
+  }
+  return true;
+}
+
+void clock_alarm_init(void) {
+  load_failed = !load();
+  if (load_failed) {
+    alarms.count = 0;
+    view.error = ALARM_IO;
+  }
+}
+
+static int encode(char *out,size_t capacity,const struct Alarm *alarm) {
+  return snprintf(out,capacity,"%" PRIu64 "\t%u\t%u\t%jd\t%jd\t%d\t%s\n",
+                  alarm->id,alarm->minute,alarm->weekdays,(intmax_t)alarm->next,
+                  (intmax_t)alarm->snooze,alarm->ringing,alarm->title);
+}
+
+static bool save(void) {
+  if (load_failed) return false;
+  int dir = open(CLOCK_TIMER_DIR,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
+  if (dir < 0) return false;
+  char staging[] = CLOCK_TIMER_DIR "/.alarms.XXXXXX";
+  int fd = mkstemp(staging);
+  bool published = false;
+  if (fd >= 0) {
+    bool written = dprintf(fd,"v1\t%" PRIu64 "\n",alarms.last_id) > 0;
+    for (size_t i = 0; written && i < alarms.count; ++i) {
+      char row[160];
+      int size = encode(row,sizeof row,&alarms.rows[i]);
+      written = size > 0 && (size_t)size < sizeof row && dprintf(fd,"%s",row) == size;
+    }
+    bool durable = written && !fsync(fd);
+    published = !close(fd) && durable && !rename(staging,ALARM_FILE);
+    if (!published) unlink(staging);
+  }
+  if (published && fsync(dir)) perror("alarms state directory");
+  close(dir);
+  return published;
+}
+
+static enum AlarmError configure(uint64_t id,unsigned minute,unsigned weekdays,const char *title) {
+  if (minute >= 1440 || weekdays > 127 || !valid_title(title)) return ALARM_INVALID;
+  __typeof__(alarms) previous = alarms;
+  struct Alarm *alarm = lookup(id);
+  if (id && !alarm) return ALARM_STALE;
+  time_t next = 0;
+  if (!alarm || alarm->next) {
+    next = next_occurrence(time(NULL),minute,weekdays);
+    if (!next) return ALARM_INVALID;
+  }
+  if (!alarm) {
+    if (alarms.count == MAX_ALARMS || alarms.last_id == UINT64_MAX) return ALARM_FULL;
+    alarm = &alarms.rows[alarms.count++];
+    alarm->id = ++alarms.last_id;
+  }
+  *alarm = (struct Alarm){.id=alarm->id,.minute=minute,.weekdays=weekdays,.next=next};
+  memcpy(alarm->title,title,strlen(title)+1);
+  if (!save()) { alarms = previous; return ALARM_IO; }
+  view.selected = alarm->id;
+  desktop_invalidate();
+  return ALARM_OK;
+}
+
+static enum AlarmError change(uint64_t id,const char *verb) {
+  struct Alarm *alarm = lookup(id);
+  if (!alarm) return ALARM_STALE;
+  __typeof__(alarms) previous = alarms;
+  if (!strcmp(verb,"remove")) {
+    size_t index = (size_t)(alarm-alarms.rows);
+    --alarms.count;
+    memmove(alarm,alarm+1,(alarms.count-index)*sizeof *alarm);
+  } else if (!strcmp(verb,"enable")) {
+    if (!alarm->next) alarm->next = next_occurrence(time(NULL),alarm->minute,alarm->weekdays);
+    if (!alarm->next) return ALARM_INVALID;
+    alarm->ringing = false;
+    alarm->snooze = 0;
+  } else if (!strcmp(verb,"disable")) {
+    alarm->next = alarm->snooze = 0;
+    alarm->ringing = false;
+  } else if (!strcmp(verb,"snooze") || !strcmp(verb,"dismiss")) {
+    if (!alarm->ringing) return ALARM_STALE;
+    alarm->ringing = false;
+    alarm->snooze = !strcmp(verb,"snooze") ? time(NULL)+SNOOZE_SECONDS : 0;
+  } else return ALARM_INVALID;
+  if (!save()) { alarms = previous; return ALARM_IO; }
+  desktop_invalidate();
+  return ALARM_OK;
+}
+
+bool clock_alarm_ringing(void) {
+  for (size_t i = 0; i < alarms.count; ++i)
+    if (alarms.rows[i].ringing) return true;
+  return false;
+}
+
+static time_t deadline(void) {
+  time_t next = 0;
+  for (size_t i = 0; i < alarms.count; ++i) {
+    const struct Alarm *alarm = &alarms.rows[i];
+    time_t due = alarm->snooze && (!alarm->next || alarm->snooze < alarm->next) ?
+        alarm->snooze : alarm->next;
+    if (due && (!next || due < next)) next = due;
+  }
+  return next;
+}
+
+static void play_cue(void) {
+  char *args[] = {"agenticos","--alarm-cue",NULL};
+  int output;
+  if (!cue_child && !access("/opt/agenticos/voice/play",X_OK)) {
+    pid_t pid = desktop_start_helper("/opt/agenticos/agenticos",args,&output,false);
+    if (pid > 0) { close(output); cue_child = pid; }
+  }
+}
+
+static void check_alarms(time_t now,uint64_t elapsed) {
+  if (now <= 0 || now == checked) return;
+  checked = now;
+  time_t due = deadline();
+  if (!due || due > now) return;
+  __typeof__(alarms) previous = alarms;
+  struct Alarm *first = NULL;
+  for (size_t i = 0; i < alarms.count; ++i) {
+    struct Alarm *alarm = &alarms.rows[i];
+    bool regular = alarm->next && alarm->next <= now;
+    bool snoozed = alarm->snooze && alarm->snooze <= now;
+    if (!regular && !snoozed) continue;
+    if (!first) first = alarm;
+    alarm->ringing = true;
+    alarm->snooze = 0;
+    if (regular) alarm->next = alarm->weekdays ? next_occurrence(now,alarm->minute,alarm->weekdays) : 0;
+  }
+  if (!save()) { alarms = previous; view.error = ALARM_IO; desktop_invalidate(); return; }
+  if (first) {
+    view.selected = first->id;
+    if (!view.editing) view.top = (size_t)(first-alarms.rows);
+    ring_until = elapsed+RING_MS;
+    cue_at = elapsed;
+    notification_alarm_banner(first->title);
+    desktop_invalidate();
+  }
+}
+
+void clock_alarm_poll(bool visible) {
+  if (cue_child) {
+    pid_t child = waitpid(cue_child,NULL,WNOHANG);
+    if (child > 0 || (child < 0 && errno == ECHILD)) cue_child = 0;
+  }
+  if (!alarms.count && !visible) return;
+  uint64_t elapsed = linux_retention_ms();
+  if (alarms.count) check_alarms(time(NULL),elapsed);
+  if (ring_until > elapsed && elapsed >= cue_at && clock_alarm_ringing()) {
+    play_cue();
+    cue_at = elapsed+CUE_INTERVAL_MS;
+  }
+  if (visible && scroll_bar_tick(&view.scroll,hal.millis())) desktop_invalidate();
+}
+
+unsigned clock_alarm_wait(unsigned wait_ms) {
+  if (!alarms.count && !cue_child) return wait_ms;
+  if (cue_child && wait_ms > 100) wait_ms = 100;
+  uint64_t elapsed = linux_retention_ms();
+  if (ring_until > elapsed && clock_alarm_ringing()) {
+    uint64_t left = cue_at > elapsed ? cue_at-elapsed : 0;
+    if (left < wait_ms) wait_ms = (unsigned)left;
+  }
+  time_t due = deadline();
+  if (!due) return wait_ms;
+  struct timespec now;
+  if (clock_gettime(CLOCK_REALTIME,&now)) return wait_ms;
+  uint64_t left = due <= now.tv_sec ? (checked == now.tv_sec ? 1000 : 0) :
+      (uint64_t)(due-now.tv_sec) > UINT_MAX/1000 ? UINT_MAX :
+      (uint64_t)(due-now.tv_sec)*1000-(uint64_t)now.tv_nsec/1000000;
+  return left < wait_ms ? (unsigned)left : wait_ms;
+}
+
+size_t clock_alarm_request(const char *request,char *out,size_t capacity) {
+  enum AlarmError error = load_failed ? ALARM_IO : ALARM_OK;
+  if (!strcmp(request,"open")) {
+    clock_timer_select_alarm();
+    linux_open_panel(WIN_TIME);
+  } else if (!error && strcmp(request,"list")) {
+    char data[CLOCK_ALARM_REQUEST];
+    if (strlen(request) >= sizeof data) return 0;
+    memcpy(data,request,strlen(request)+1);
+    char *args = data;
+    const char *verb = strsep(&args,"\t");
+    uint64_t id;
+    if (!number(strsep(&args,"\t"),&id)) return 0;
+    if (!strcmp(verb,"set")) {
+      uint64_t minute, days;
+      if (!number(strsep(&args,"\t"),&minute) || minute >= 1440 ||
+          !number(strsep(&args,"\t"),&days) || days > 127) return 0;
+      error = configure(id,(unsigned)minute,(unsigned)days,args);
+    } else if (!id || args) return 0;
+    else error = change(id,verb);
+  }
+  static const char *const errors[] = {NULL,"invalid","full","state","io"};
+  int first = error ? snprintf(out,capacity,"E\t%s\n",errors[error]) : snprintf(out,capacity,"v1\n");
+  if (first < 0 || (size_t)first >= capacity) return 0;
+  size_t used = (size_t)first;
+  if (!error) for (size_t i = 0; i < alarms.count; ++i) {
+    int length = encode(out+used,capacity-used,&alarms.rows[i]);
+    if (length < 0 || (size_t)length >= capacity-used) return 0;
+    used += (size_t)length;
+  }
+  return used;
+}
+
+enum { ADD_ALARM, SELECT_ALARM, SNOOZE_ALARM, DISMISS_ALARM };
+enum {
+  SUBTRACT_HOUR, ADD_HOUR, SUBTRACT_MINUTE, ADD_MINUTE, FIRST_DAY,
+  EDIT_TITLE = FIRST_DAY+7, SAVE_ALARM, CANCEL_ALARM, REMOVE_ALARM,
+};
+static const unsigned day_text[] = {
+  T_alarm_mon,T_alarm_tue,T_alarm_wed,T_alarm_thu,T_alarm_fri,T_alarm_sat,T_alarm_sun,
+};
+static unsigned day_bit(int i) { return 1u<<((i+1)%7); }
+
+char *clock_alarm_editor(void) {
+  return view.editing && view.focus == EDIT_TITLE ? view.title : NULL;
+}
+
+void clock_alarm_leave(void) {
+  if (clock_alarm_editor()) desktop_discard_input();
+  view.editing = false;
+  view.focus = ADD_ALARM;
+  view.scroll = (struct ScrollBarInput){0};
+}
+
+static void begin_edit(const struct Alarm *alarm) {
+  struct tm local;
+  time_t soon = time(NULL)+60;
+  view.editing = true;
+  view.focus = SUBTRACT_HOUR;
+  view.id = alarm ? alarm->id : 0;
+  view.minute = alarm ? alarm->minute :
+      localtime_r(&soon,&local) ? (unsigned)(60*local.tm_hour+local.tm_min) : 8*60;
+  view.weekdays = alarm ? alarm->weekdays : 0;
+  snprintf(view.title,sizeof view.title,"%s",alarm ? alarm->title : "");
+}
+
+static struct ControlRect edit_control(int i,int w) {
+  if (i <= ADD_MINUTE) {
+    int col = (w-40)/2;
+    return (struct ControlRect){20+i/2*col+(i%2 ? col-34 : 0),105,34,36};
+  }
+  if (i < EDIT_TITLE) {
+    int col = (w-36)/7;
+    return (struct ControlRect){18+(i-FIRST_DAY)*col,165,col-4,32};
+  }
+  if (i == EDIT_TITLE) return (struct ControlRect){18,208,w-36,34};
+  if (i == SAVE_ALARM) return (struct ControlRect){w-58,254,40,36};
+  if (i == CANCEL_ALARM) return (struct ControlRect){w-106,254,40,36};
+  return (struct ControlRect){18,254,40,36};
+}
+
+static void draw_action(struct ControlRect box,enum Icon icon,unsigned hint,bool focus,bool primary) {
+  if (focus) control_focus_outline(box);
+  control_icon_action(box,icon,hint,primary);
+}
+
+static void draw_edit(int w) {
+  control_card(12,94,w-24,207);
+  const unsigned hints[] = {
+    T_timer_subtract_hour,T_timer_add_hour,T_timer_subtract_minute,T_timer_add_minute,
+  };
+  for (int i = SUBTRACT_HOUR; i <= ADD_MINUTE; ++i)
+    draw_action(edit_control(i,w),i%2 ? IC_ADD : IC_MINIMIZE,hints[i],view.focus == i,false);
+  char time[8];
+  snprintf(time,sizeof time,"%02u",view.minute/60);
+  row_label(55,105,(w-40)/2-70,36,time,INK,1,true);
+  snprintf(time,sizeof time,"%02u",view.minute%60);
+  row_label(55+(w-40)/2,105,(w-40)/2-70,36,time,INK,1,true);
+  row_label(w/2-10,105,20,36,":",INK,1,true);
+  row_label(18,141,w-36,24,tr(T_alarm_repeat),DIM,1,false);
+  for (int i = 0; i < 7; ++i) {
+    struct ControlRect box = edit_control(FIRST_DAY+i,w);
+    bool active = (view.weekdays & day_bit(i)) != 0;
+    if (view.focus == FIRST_DAY+i) control_focus_outline(box);
+    control_face(box.x,box.y,box.w,box.h,active);
+    row_label(box.x,box.y,box.w,box.h,tr(day_text[i]),active ? PAPER : INK,1,true);
+  }
+  struct ControlRect box = edit_control(EDIT_TITLE,w);
+  bool focused = view.focus == EDIT_TITLE && window_focus() == WIN_TIME;
+  control_field(box.x,box.y,box.w,box.h,focused);
+  input_draw_line(box.x+8,box.y+9,box.x+box.w-8,view.title,tr(T_alarm_title_hint),focused);
+  draw_action(edit_control(SAVE_ALARM,w),IC_CHECK,T_monitor_save,view.focus == SAVE_ALARM,true);
+  draw_action(edit_control(CANCEL_ALARM,w),IC_CLOSE,T_cancel_action,view.focus == CANCEL_ALARM,false);
+  if (view.id)
+    draw_action(edit_control(REMOVE_ALARM,w),IC_DELETE,T_alarm_remove,view.focus == REMOVE_ALARM,false);
+}
+
+static struct ListView list(int w,int h) {
+  struct ListView rows = list_view((struct ControlRect){12,ROW_Y,w-36,h-ROW_Y-28},ROW_HEIGHT);
+  size_t last = scroll_last(alarms.count,(size_t)rows.rows);
+  if (view.top > last) view.top = last;
+  return rows;
+}
+static struct ScrollBar bar(int w,int h) {
+  struct ListView rows = list(w,h);
+  return scroll_bar((struct ControlRect){w-22,ROW_Y,18,rows.area.h},alarms.count,(size_t)rows.rows,view.top);
+}
+static struct ControlRect list_action(int i,int w) {
+  return control_quick_button(w-52-48*(i == ADD_ALARM ? 0 : i-1),96);
+}
+static struct ControlRect toggle_box(struct ControlRect row) {
+  return (struct ControlRect){row.x+row.w-47,row.y+4,36,row.h-8};
+}
+
+static void draw_alarm_row(const struct Alarm *alarm,struct ControlRect row) {
+  bool selected = alarm->id == view.selected;
+  list_view_row_draw(row,selected,true);
+  char time[8], detail[96];
+  snprintf(time,sizeof time,"%02u:%02u",alarm->minute/60,alarm->minute%60);
+  label(row.x+8,row.y+7,time,alarm->ringing ? ACCENT : INK,1,row.x+74);
+  label(row.x+76,row.y+7,*alarm->title ? alarm->title : tr(T_alarm),INK,1,row.x+row.w-53);
+  const char *status = alarm->ringing ? tr(T_alarm_ringing) : alarm->snooze ? tr(T_alarm_snoozed) :
+      alarm->weekdays ? tr(T_alarm_weekly) : tr(T_alarm_once);
+  struct tm local;
+  time_t next = alarm->snooze && (!alarm->next || alarm->snooze < alarm->next) ? alarm->snooze : alarm->next;
+  char date[24] = "";
+  if (next && localtime_r(&next,&local)) strftime(date,sizeof date,"  %m/%d %H:%M",&local);
+  snprintf(detail,sizeof detail,"%s%s",status,date);
+  label(row.x+8,row.y+29,detail,DIM,1,row.x+row.w-53);
+  struct ControlRect toggle = toggle_box(row);
+  if (alarm->ringing)
+    linux_icon(IC_BELL,toggle.x+8,toggle.y+(toggle.h-20)/2,20,ACCENT,0);
+  else {
+    control_switch(toggle,alarm->next || alarm->snooze,selected && view.focus == SELECT_ALARM);
+    control_hint(toggle,alarm->next || alarm->snooze ? T_alarm_disable : T_alarm_enable);
+  }
+}
+
+static bool selection_is_ringing(void) {
+  const struct Alarm *selected = lookup(view.selected);
+  return selected && selected->ringing;
+}
+
+void clock_alarm_draw(int w,int h) {
+  if (view.editing) draw_edit(w);
+  else {
+    draw_action(list_action(ADD_ALARM,w),IC_ADD,T_alarm_add,view.focus == ADD_ALARM,true);
+    if (selection_is_ringing()) {
+      draw_action(list_action(SNOOZE_ALARM,w),IC_TIME,T_alarm_snooze,view.focus == SNOOZE_ALARM,false);
+      draw_action(list_action(DISMISS_ALARM,w),IC_CHECK,T_alarm_dismiss,view.focus == DISMISS_ALARM,false);
+    }
+    struct ListView rows = list(w,h);
+    if (!alarms.count) row_label(20,ROW_Y,w-40,36,tr(T_alarm_empty),DIM,1,false);
+    for (int i = 0;i < rows.rows && view.top+(size_t)i < alarms.count;++i)
+      draw_alarm_row(&alarms.rows[view.top+(size_t)i],list_view_row(rows,i));
+    scroll_bar_draw(bar(w,h),&view.scroll);
+  }
+  static const unsigned errors[] = {0,T_alarm_invalid,T_alarm_full,T_alarm_stale,T_alarm_io};
+  if (view.error) label(16,h-24,tr(errors[view.error]),INK,1,w-14);
+}
+
+static void edit_focus(int i) {
+  if (i != EDIT_TITLE && clock_alarm_editor()) {
+    desktop_commit_input();
+    desktop_discard_input();
+  }
+  view.focus = i;
+}
+
+static void edit_use(int i) {
+  if (i <= ADD_MINUTE) {
+    static const int step[] = {-60,60,-1,1};
+    int minute = (int)view.minute;
+    if (i <= ADD_HOUR) view.minute = (unsigned)((minute/60+step[i]/60+24)%24*60+minute%60);
+    else view.minute = (unsigned)(minute/60*60+(minute%60+step[i]+60)%60);
+  } else if (i < EDIT_TITLE) view.weekdays ^= day_bit(i-FIRST_DAY);
+  else if (i == CANCEL_ALARM) clock_alarm_leave();
+  else if (i == SAVE_ALARM)
+    view.error = configure(view.id,view.minute,view.weekdays,view.title);
+  else if (i == REMOVE_ALARM) view.error = change(view.id,"remove");
+  if ((i == SAVE_ALARM || i == REMOVE_ALARM) && !view.error) clock_alarm_leave();
+}
+
+static void list_use(int i) {
+  if (i == ADD_ALARM) begin_edit(NULL);
+  else if (i == SELECT_ALARM) {
+    const struct Alarm *alarm = lookup(view.selected);
+    if (alarm && !alarm->ringing) begin_edit(alarm);
+  } else if (selection_is_ringing()) {
+    view.error = change(view.selected,i == SNOOZE_ALARM ? "snooze" : "dismiss");
+    if (!view.error) view.focus = SELECT_ALARM;
+  }
+}
+
+static void toggle(const struct Alarm *alarm) {
+  if (alarm && !alarm->ringing)
+    view.error = change(alarm->id,alarm->next || alarm->snooze ? "disable" : "enable");
+}
+
+void clock_alarm_tap(int x,int y,int w,int h) {
+  if (view.editing) {
+    int end = view.id ? REMOVE_ALARM : CANCEL_ALARM;
+    for (int i = SUBTRACT_HOUR;i <= end;++i) {
+      if (!control_contains(edit_control(i,w),x,y)) continue;
+      edit_focus(i);
+      edit_use(i);
+      desktop_invalidate();
+      return;
+    }
+    return;
+  }
+  if (control_contains(list_action(ADD_ALARM,w),x,y)) list_use(ADD_ALARM);
+  else if (selection_is_ringing() && control_contains(list_action(SNOOZE_ALARM,w),x,y)) list_use(SNOOZE_ALARM);
+  else if (selection_is_ringing() && control_contains(list_action(DISMISS_ALARM,w),x,y)) list_use(DISMISS_ALARM);
+  else if (!scroll_bar_press(bar(w,h),&view.scroll,x,y,hal.millis(),&view.top)) {
+    struct ListView rows = list(w,h);
+    int i = list_view_hit(rows,x,y);
+    if (i < 0 || view.top+(size_t)i >= alarms.count) return;
+    const struct Alarm *alarm = &alarms.rows[view.top+(size_t)i];
+    view.selected = alarm->id;
+    view.focus = SELECT_ALARM;
+    if (control_contains(toggle_box(list_view_row(rows,i)),x,y)) toggle(alarm);
+    else list_use(SELECT_ALARM);
+  }
+  desktop_invalidate();
+}
+
+static bool edit_key(unsigned key,bool down,bool reverse) {
+  int last = view.id ? REMOVE_ALARM : CANCEL_ALARM;
+  bool activation = key == KEY_ENTER || key == KEY_KP_ENTER ||
+      (key == KEY_SPACE && !clock_alarm_editor());
+  if (key != KEY_TAB && key != KEY_ESCAPE && !activation) return false;
+  if (!down) return true;
+  if (key == KEY_TAB) edit_focus((view.focus+last+1+(reverse ? -1 : 1))%(last+1));
+  else if (key == KEY_ESCAPE) { view.error = ALARM_OK; clock_alarm_leave(); }
+  else if (view.focus == EDIT_TITLE) {
+    if (!desktop_commit_input()) { edit_focus(SAVE_ALARM); edit_use(SAVE_ALARM); }
+  } else edit_use(view.focus);
+  desktop_invalidate();
+  return true;
+}
+
+bool clock_alarm_key(unsigned key,bool down,bool reverse,int h) {
+  if (view.editing) return edit_key(key,down,reverse);
+  int last = selection_is_ringing() ? DISMISS_ALARM : alarms.count ? SELECT_ALARM : ADD_ALARM;
+  switch (key) {
+  case KEY_TAB:
+    if (down) view.focus = (view.focus+last+1+(reverse ? -1 : 1))%(last+1);
+    break;
+  case KEY_UP: case KEY_DOWN: case KEY_HOME: case KEY_END: case KEY_PAGEUP: case KEY_PAGEDOWN:
+    if (down && alarms.count) {
+      const struct Alarm *alarm = lookup(view.selected);
+      size_t index = alarm ? (size_t)(alarm-alarms.rows) : 0;
+      int visible = list(0,h).rows;
+      int distance = key == KEY_PAGEUP || key == KEY_PAGEDOWN ? visible : 1;
+      if (key == KEY_HOME || key == KEY_END) index = key == KEY_HOME ? 0 : alarms.count-1;
+      else if (alarm && view.focus == SELECT_ALARM)
+        index = scroll_step(index,alarms.count-1,key == KEY_UP || key == KEY_PAGEUP ? -distance : distance);
+      view.selected = alarms.rows[index].id;
+      view.focus = SELECT_ALARM;
+      if (index < view.top) view.top = index;
+      else if (visible > 0 && index >= view.top+(size_t)visible) view.top = index-(size_t)visible+1;
+      scroll_bar_show(&view.scroll,hal.millis());
+    }
+    break;
+  case KEY_SPACE: case KEY_ENTER: case KEY_KP_ENTER:
+    if (down) {
+      if (key == KEY_SPACE && view.focus == SELECT_ALARM) toggle(lookup(view.selected));
+      else list_use(view.focus <= last ? view.focus : ADD_ALARM);
+    }
+    break;
+  default: return false;
+  }
+  if (down) desktop_invalidate();
+  return true;
+}
+
+void clock_alarm_scroll(int lines,int h) {
+  if (view.editing) return;
+  size_t next = scroll_step(view.top,scroll_last(alarms.count,(size_t)list(0,h).rows),lines);
+  if (next == view.top) return;
+  view.top = next;
+  scroll_bar_show(&view.scroll,hal.millis());
+  desktop_invalidate();
+}
+void clock_alarm_hover(int x,int y,int w,int h) {
+  if (!view.editing && scroll_bar_hover(bar(w,h),&view.scroll,x,y,hal.millis())) desktop_invalidate();
+}
+bool clock_alarm_motion(int y,bool down,int w,int h) {
+  if (!view.scroll.dragging) return false;
+  if (scroll_bar_motion(bar(w,h),&view.scroll,y,down,hal.millis(),&view.top)) desktop_invalidate();
+  return true;
+}

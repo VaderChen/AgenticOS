@@ -3,13 +3,12 @@
 #include "clipboard-wire.h"
 #include "image-clipboard.h"
 #include "../activity.h"
+#include "../app-view.h"
 #include "../file-picker.h"
 #include "../files-view.h"
 #include "../graphics/damage.h"
 #include "../graphics/pixels.h"
-#include "../collection.h"
-#include "../keyboard.h"
-#include "../icons.h"
+#include "../controls.h"
 #include "../monitor-view.h"
 #include "../power.h"
 #include "../surface.h"
@@ -53,6 +52,11 @@ static struct {
 } file_transfer = {.output=-1};
 static char url_queue[BROWSER_URL_QUEUE];
 static size_t url_start, url_end;
+static struct {
+  char line[BROWSER_URL_LIMIT+1];
+  size_t used;
+  bool drop;
+} mail_link;
 static int update_fd = -1;
 static int outgoing[2] = {-1, -1};
 static pid_t child;
@@ -61,7 +65,13 @@ static bool closing, reopen;
 static bool joined = true, writer_running, failed, changed, shift, control_down;
 static bool first_content;
 static bool refresh_visible, refresh_inflight, refresh_incremental;
-enum { BROWSER_TOOLBAR_HEIGHT = 38 };
+enum { RFB_FRAME_MAX_W = 1920, RFB_FRAME_MAX_H = 1200 };
+enum { RFB_SET_DESKTOP_SIZE = 251, RFB_EXTENDED_DESKTOP_SIZE = -308 };
+static struct {
+  unsigned w, h, requested_w, requested_h;
+  uint8_t screen_id[4], screen_flags[4];
+  bool supported, pending;
+} viewport;
 enum { RFB_LEFT_BUTTON = 1, RFB_RIGHT_BUTTON = 4, RFB_WHEEL_UP = 8, RFB_WHEEL_DOWN = 16 };
 struct BrowserPoint { unsigned x,y; };
 /* 保留最新的移動位置。按下、放開及捲輪仍在原佇列中依序傳送。 */
@@ -252,6 +262,40 @@ static bool queue_message(const void *buf,size_t n,bool required) {
   return false;
 }
 static bool send_message(const void *buf,size_t n) { return queue_message(buf,n,true); }
+/* 使用既有螢幕 ID，讓 X11 調整同一個輸出並通知 Chrome 重排。呼叫端持有 lock。 */
+static bool request_viewport(void) {
+  unsigned w = viewport.w, h = viewport.h;
+  if (!refresh_visible || failed || closing || !viewport.supported || viewport.pending || !w || !h ||
+      (w == width && h == height) || (w == viewport.requested_w && h == viewport.requested_h))
+    return true;
+  uint8_t message[24] = {RFB_SET_DESKTOP_SIZE,0,w>>8,w,h>>8,h,1,0,
+                         0,0,0,0,0,0,0,0,w>>8,w,h>>8,h};
+  memcpy(message+8,viewport.screen_id,4);
+  memcpy(message+20,viewport.screen_flags,4);
+  if (!send_message(message,sizeof message)) return false;
+  viewport.requested_w = w;
+  viewport.requested_h = h;
+  viewport.pending = true;
+  return true;
+}
+static void set_viewport(int w,int h) {
+  if (w <= 0 || h <= 0) return;
+  if (w > RFB_FRAME_MAX_W || h > RFB_FRAME_MAX_H) {
+    /* 大螢幕超過畫格上限時，保留內容區的長寬比例。 */
+    if ((int64_t)w * RFB_FRAME_MAX_H > (int64_t)h * RFB_FRAME_MAX_W) {
+      h = (int)((int64_t)h * RFB_FRAME_MAX_W / w);
+      w = RFB_FRAME_MAX_W;
+    } else {
+      w = (int)((int64_t)w * RFB_FRAME_MAX_H / h);
+      h = RFB_FRAME_MAX_H;
+    }
+  }
+  if (w <= 0 || h <= 0 || (viewport.w == (unsigned)w && viewport.h == (unsigned)h)) return;
+  viewport.w = w;
+  viewport.h = h;
+  if (!viewport.pending) viewport.requested_w = viewport.requested_h = 0;
+  request_viewport();
+}
 static void pointer_message(uint8_t *out,struct BrowserPoint at,unsigned buttons) {
   const uint8_t event[RFB_POINTER_BYTES] = {5,buttons,at.x>>8,at.x,at.y>>8,at.y};
   memcpy(out,event,sizeof event);
@@ -407,7 +451,6 @@ static bool read_clipboard(void) {
   return true;
 }
 static bool pointer_position(int x,int y,int w,int h,bool clamp,struct BrowserPoint *at) {
-  h -= BROWSER_TOOLBAR_HEIGHT;
   if (closing || failed || !width || !height || w <= 0 || h <= 0) return false;
   if (x < 0 || x >= w || y < 0 || y >= h) {
     if (!clamp) return false;
@@ -534,6 +577,91 @@ static void mark_frame_damage(unsigned x, unsigned y, unsigned w, unsigned h) {
   }
   graphics_add_region(&frame_damage, (struct Region){x, y, w, h});
 }
+
+/* 大矩形可能只更新幾處。先略過相同的整列，再將變更合併成有限的面板更新區。 */
+static struct DamageRegions rectangle_damage(const uint32_t *old, unsigned stride,
+                                              const uint32_t *next, struct Region box,
+                                              unsigned frame_pixels) {
+  struct DamageRegions whole = {.count=1,.areas={box}}, updates = {0};
+  enum { RFB_FINE_MIN_PIXELS = 16384, RFB_DAMAGE_COLS = 32, RFB_DAMAGE_ROWS = 8 };
+  unsigned area = box.w * box.h;
+  if (area < RFB_FINE_MIN_PIXELS || area * 6 < frame_pixels)
+    return preview_pending || rectangle_differs(old,stride,next,box.w,box.w,box.h) ? whole : updates;
+  /* 大片捲動時，若分散的取樣位置都有變更，直接沿用原矩形。 */
+  if (box.w >= 2 * RFB_DAMAGE_COLS) {
+    bool dense = true;
+    for (unsigned i = 1; i <= 3; i++) {
+      unsigned y = i * box.h / 4, x = i * (box.w - RFB_DAMAGE_COLS) / 4;
+      if (same_pixels(old + (size_t)y * stride + x,next + (size_t)y * box.w + x,RFB_DAMAGE_COLS)) {
+        dense = false;
+        break;
+      }
+    }
+    if (dense) return whole;
+  }
+  unsigned touched = 0, budget = area / 4;
+  for (unsigned y = 0; y < box.h; y += RFB_DAMAGE_ROWS) {
+    unsigned h = box.h - y < RFB_DAMAGE_ROWS ? box.h - y : RFB_DAMAGE_ROWS;
+    const uint32_t *before = old + (size_t)y * stride, *after = next + (size_t)y * box.w;
+    if (!rectangle_differs(before,stride,after,box.w,box.w,h))
+      continue;
+    unsigned start = 0, run = 0;
+    for (unsigned x = 0; x < box.w;) {
+      unsigned w = box.w - x < RFB_DAMAGE_COLS ? box.w - x : RFB_DAMAGE_COLS;
+      if (rectangle_differs(before + x,stride,after + x,box.w,w,h)) {
+        touched += w * h;
+        if (touched > budget) return whole;
+        if (!run) start = x;
+        run += w;
+      } else if (run) {
+        graphics_add_region(&updates,(struct Region){box.x + start,box.y + y,run,h});
+        run = 0;
+      }
+      x += w;
+    }
+    if (run)
+      graphics_add_region(&updates,(struct Region){box.x + start,box.y + y,run,h});
+  }
+  unsigned total = 0;
+  for (unsigned i = 0; i < updates.count; i++)
+    total += updates.areas[i].w * updates.areas[i].h;
+  return total > budget ? whole : updates;
+}
+
+static uint32_t *commit_rectangle(uint32_t *display, uint32_t **scratch,
+                                  unsigned stride, unsigned height, struct Region box) {
+  /* 接收執行緒是畫素的唯一寫入者，關閉連線時也會等它退出才回收。 */
+  const uint32_t *next = *scratch;
+  struct DamageRegions updates = rectangle_damage(display + (size_t)box.y * stride + box.x,
+                                                   stride,next,box,stride * height);
+  if (!updates.count) return display;
+  pthread_mutex_lock(&lock);
+  if (box.w == stride && box.h == height) {
+    pixels = *scratch;
+    *scratch = display;
+    display = pixels;
+  } else {
+    for (unsigned i = 0; i < updates.count; i++) {
+      struct Region part = updates.areas[i];
+      uint32_t *dest = display + (size_t)part.y * stride + part.x;
+      const uint32_t *source = next + (size_t)(part.y - box.y) * box.w + part.x - box.x;
+      if (part.w == stride) {
+        memcpy(dest,source,(size_t)part.h * stride * sizeof *dest);
+        continue;
+      }
+      for (unsigned row = 0; row < part.h; row++)
+        memcpy(dest + (size_t)row * stride,source + (size_t)row * box.w,part.w * sizeof *dest);
+    }
+  }
+  for (unsigned i = 0; i < updates.count; i++) {
+    struct Region part = updates.areas[i];
+    mark_frame_damage(part.x,part.y,part.w,part.h);
+  }
+  preview_pending = true;
+  pthread_mutex_unlock(&lock);
+  return display;
+}
+
 /* 捲動或搬移視窗時，伺服器可引用桌面已有的像素。重疊的列依搬移方向複製。 */
 static bool copy_rectangle(uint32_t *display, unsigned w, unsigned h,
                            unsigned x, unsigned y, unsigned rw, unsigned rh) {
@@ -563,6 +691,55 @@ static bool copy_rectangle(uint32_t *display, unsigned w, unsigned h,
   pthread_mutex_unlock(&lock);
   return true;
 }
+static bool read_layout(unsigned reason,unsigned status,unsigned w,unsigned h,
+                        uint32_t **display,unsigned *frame_w,unsigned *frame_h) {
+  unsigned char header[4], screen[16] = {0};
+  if (!readall(header,sizeof header)) return false;
+  if (header[0] == 1) {
+    if (!readall(screen,sizeof screen)) return false;
+  } else if (!skip(header[0]*sizeof screen)) return false;
+  bool response = reason == 1;
+  if (response && status) {
+    /* 伺服器可拒絕尺寸。保留既有畫面，直到視窗尺寸再次改變。 */
+    pthread_mutex_lock(&lock);
+    viewport.pending = false;
+    pthread_mutex_unlock(&lock);
+    return true;
+  }
+  if (!w || !h || w > RFB_FRAME_MAX_W || h > RFB_FRAME_MAX_H) return false;
+  bool changed_size = *frame_w != w || *frame_h != h;
+  uint32_t *next = changed_size ? calloc((size_t)w*h,sizeof *next) : *display;
+  if (!next) return false;
+  pthread_mutex_lock(&lock);
+  if (response) viewport.pending = false;
+  viewport.supported = header[0] == 1 && !be16(screen+4) && !be16(screen+6) &&
+                       be16(screen+8) == w && be16(screen+10) == h;
+  if (viewport.supported) {
+    memcpy(viewport.screen_id,screen,4);
+    memcpy(viewport.screen_flags,screen+12,4);
+  }
+  if (changed_size) {
+    release_pointer();
+    pointer.positioned = false;
+    pixels = next;
+    width = w;
+    height = h;
+    frame_damage.count = 0;
+    first_content = false;
+    preview_pending = false;
+    /* 尺寸確實變更時才重取整張畫面。同尺寸的配置公告沿用增量更新。 */
+    refresh_incremental = false;
+    notify_display();
+  }
+  pthread_mutex_unlock(&lock);
+  if (changed_size) {
+    free(*display);
+    *display = next;
+    *frame_w = w;
+    *frame_h = h;
+  }
+  return true;
+}
 static bool session(void) {
   input_start = input_end = 0;
   preview_pending = false;
@@ -584,13 +761,14 @@ static bool session(void) {
       !send_message(&one, 1) || !readall(b, 24))
     return false;
   unsigned w = be16(b), h = be16(b + 2);
-  if (!w || !h || w > 1920 || h > 1200 || !skip(be32(b + 20)))
+  if (!w || !h || w > RFB_FRAME_MAX_W || h > RFB_FRAME_MAX_H || !skip(be32(b + 20)))
     return false;
   unsigned char format[20] = {0, 0,   0, 0,   32, 24, 0, 1, 0, 255,
                               0, 255, 0, 255, 16, 8,  0, 0, 0, 0};
   /* 由桌面合成指標，讓滑鼠移動與 Chrome 畫格分開更新。 */
-  unsigned char enc[] = {2, 0, 0, 6, 0, 0, 0, 1, 0, 0, 0, 5,
-                         0, 0, 0, 2, 0, 0, 0, 0, 0xc0, 0xa1, 0xe5, 0xce, 0xff, 0xff, 0xff, 0x11};
+  unsigned char enc[] = {2, 0, 0, 7, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0, 2, 0, 0, 0, 0,
+                         0xc0, 0xa1, 0xe5, 0xce, 0xff, 0xff, 0xff, 0x11,
+                         0xff, 0xff, 0xfe, (uint8_t)RFB_EXTENDED_DESKTOP_SIZE};
   if (!send_message(format, sizeof format) || !send_message(enc, sizeof enc))
     return false;
   uint32_t *display = calloc((size_t)w * h, sizeof *display);
@@ -630,6 +808,10 @@ static bool session(void) {
         goto stop;
       unsigned x = be16(b), y = be16(b + 2), rw = be16(b + 4), rh = be16(b + 6);
       uint32_t encoding = be32(b+8);
+      if (encoding == (uint32_t)RFB_EXTENDED_DESKTOP_SIZE) {
+        if (!read_layout(x,y,rw,rh,&display,&w,&h)) goto stop;
+        continue;
+      }
       if (encoding == (uint32_t)-239) {
         uint64_t bytes = (uint64_t)(rw*4+(rw+7)/8)*rh;
         if (bytes > UINT32_MAX || !skip((unsigned)bytes)) goto stop;
@@ -686,24 +868,7 @@ static bool session(void) {
       if (!decode_rectangle(encoding, rectangle, rw, rh, rw))
         goto stop;
       used_large_scratch |= count > RFB_RETAIN_PIXELS;
-      pthread_mutex_lock(&lock);
-      uint32_t *dest = display + (size_t)y * w + x;
-      if (preview_pending || rectangle_differs(dest, w, rectangle, rw, rw, rh)) {
-        if (rw == w && rh == h) {
-          pixels = rectangle;
-          rectangle = display;
-          display = pixels;
-        } else if (rw == w) {
-          memcpy(dest, rectangle, count * sizeof *rectangle);
-        } else {
-          for (unsigned j = 0; j < rh; j++)
-            memcpy(dest + (size_t)j * w, rectangle + (size_t)j * rw,
-                   rw * sizeof *rectangle);
-        }
-        preview_pending = true;
-        mark_frame_damage(x, y, rw, rh);
-      }
-      pthread_mutex_unlock(&lock);
+      display = commit_rectangle(display,&rectangle,w,h,(struct Region){x,y,rw,rh});
     }
     if (used_large_scratch)
       scratch_deadline = monotonic_ms() + RFB_SCRATCH_IDLE_MS;
@@ -728,7 +893,7 @@ static bool session(void) {
         notify_display();
     }
     refresh_inflight = false;
-    requested = request_frame();
+    requested = request_viewport() && request_frame();
     pthread_mutex_unlock(&lock);
     if (!requested)
       break;
@@ -791,6 +956,7 @@ static void disconnect_display(void) {
     close(url_fd);
     url_fd = -1;
   }
+  explicit_bzero(&mail_link,sizeof mail_link);
   if (download_fd >= 0) {
     shutdown(download_fd,SHUT_RDWR);
     close(download_fd);
@@ -805,6 +971,7 @@ static void disconnect_display(void) {
   frame_damage.count = 0;
   first_content = false;
   refresh_visible = refresh_inflight = refresh_incremental = false;
+  memset(&viewport,0,sizeof viewport);
   memset(&pointer,0,sizeof pointer);
   cancel_clipboard_transfer();
   shared_clipboard.enabled = false;
@@ -984,6 +1151,30 @@ static void send_urls(void) {
     clear_urls();
   }
 }
+static void receive_mail_links(bool foreground) {
+  if (!foreground && mail_link.used) mail_link.drop = true;
+  if (url_fd < 0) return;
+  unsigned char bytes[BROWSER_URL_LIMIT+1];
+  ssize_t size;
+  do size = recv(url_fd,bytes,sizeof bytes,MSG_DONTWAIT); while (size < 0 && errno == EINTR);
+  for (ssize_t i = 0; i < size; ++i) {
+    unsigned char byte = bytes[i];
+    if (byte == '\n') {
+      if (foreground && !mail_link.drop && mail_link.used) {
+        mail_link.line[mail_link.used] = 0;
+        app_view_open_mailto(mail_link.line);
+      }
+      explicit_bzero(mail_link.line,mail_link.used);
+      mail_link.used = 0;
+      mail_link.drop = false;
+    } else if (!foreground || byte <= 32 || byte >= 127 || mail_link.used == BROWSER_URL_LIMIT) {
+      mail_link.drop = true;
+    } else if (!mail_link.drop) {
+      mail_link.line[mail_link.used++] = (char)byte;
+    }
+  }
+  if (size > 0) explicit_bzero(bytes,(size_t)size);
+}
 void browser_screen_changed(bool awake) {
   bool visible = awake && window_content_visible(WIN_BROWSER);
   pthread_mutex_lock(&lock);
@@ -992,6 +1183,7 @@ void browser_screen_changed(bool awake) {
     release_pointer();
   }
   refresh_visible = visible && !closing;
+  request_viewport();
   request_frame();
   pthread_mutex_unlock(&lock);
   if (!awake) browser_image_revoke(monotonic_ms());
@@ -1109,6 +1301,7 @@ void browser_poll(void) {
   uint64_t revision = shared_clipboard.revision;
   shared_clipboard.received = NULL;
   refresh_visible = visible && !closing;
+  request_viewport();
   request_frame();
   /* 隱藏時保留一個通知。重新顯示時，即使客體沒有再送資料也能取得最新畫面。 */
   bool repaint = changed && visible;
@@ -1147,30 +1340,59 @@ void browser_poll(void) {
     free(copied);
   }
   if (url_ready) send_urls();
+  receive_mail_links(available && visible && window_focus() == WIN_BROWSER);
   if (repaint)
     desktop_invalidate();
 }
-enum BrowserAction {
-  BROWSER_BACK, BROWSER_REFRESH, BROWSER_ADDRESS, BROWSER_COPY, BROWSER_PASTE, BROWSER_DOWNLOADS,
-  BROWSER_UPLOAD, BROWSER_IMAGE, BROWSER_KEYBOARD, BROWSER_ACTIONS
-};
-static struct ControlRect browser_control(enum BrowserAction action,int w,int h) {
-  bool upload = can_stage_files(), image = browser_image_available();
-  if ((action == BROWSER_UPLOAD && !upload) || (action == BROWSER_IMAGE && !image))
-    return (struct ControlRect){0};
-  int slots = BROWSER_UPLOAD+upload+image;
-  int pitch = (w-51)/slots;
-  if (pitch > 46) pitch = 46;
-  int index = action-(action == BROWSER_IMAGE && !upload);
-  if (action == BROWSER_KEYBOARD) return (struct ControlRect){w-44,h-BROWSER_TOOLBAR_HEIGHT+2,40,34};
-  return (struct ControlRect){5+pitch*index,h-BROWSER_TOOLBAR_HEIGHT+2,pitch < 43 ? pitch-3 : 40,34};
+unsigned browser_action_caption(enum BrowserAction action) {
+  switch (action) {
+  case BROWSER_DOWNLOADS: return download_fd >= 0 ? T_browser_import_downloads : T_browser_downloads;
+  case BROWSER_UPLOAD: return T_browser_upload;
+  case BROWSER_IMAGE: return T_browser_image_import;
+  case BROWSER_COPY: return T_clipboard_copy;
+  case BROWSER_PASTE: return T_clipboard_paste;
+  default: return 0;
+  }
+}
+bool browser_action_can(enum BrowserAction action) {
+  if (closing || !linux_screen_awake() || screen_guard_active() || power_waiting()) return false;
+  pthread_mutex_lock(&lock);
+  bool ready = width && first_content && !failed;
+  pthread_mutex_unlock(&lock);
+  if (!ready) return false;
+  switch (action) {
+  case BROWSER_DOWNLOADS: return file_transfer.worker <= 0;
+  case BROWSER_UPLOAD: return can_stage_files() && file_transfer.worker <= 0;
+  case BROWSER_IMAGE: return browser_image_available() && !browser_image_importing() && !browser_image_pasting();
+  case BROWSER_COPY: return true;
+  case BROWSER_PASTE: return !browser_image_pasting();
+  default: return false;
+  }
+}
+void browser_action_run(enum BrowserAction action) {
+  if (!browser_action_can(action)) return;
+  switch (action) {
+  case BROWSER_DOWNLOADS: import_downloads(); break;
+  case BROWSER_UPLOAD: pick_upload_files(); break;
+  case BROWSER_IMAGE:
+    if (browser_image_import(monotonic_ms())) {
+      pthread_mutex_lock(&lock);
+      cancel_clipboard_transfer();
+      pthread_mutex_unlock(&lock);
+      desktop_invalidate();
+    }
+    break;
+  case BROWSER_COPY: case BROWSER_PASTE: browser_clipboard_shortcut(action == BROWSER_PASTE,false); break;
+  default: break;
+  }
 }
 void browser_draw(int w, int h) {
   pthread_mutex_lock(&lock);
+  set_viewport(w,h);
   if (pixels && first_content && !closing && !failed) {
-    linux_draw_browser_frame(w,h-BROWSER_TOOLBAR_HEIGHT,pixels,width,height);
+    linux_draw_browser_frame(w,h,pixels,width,height);
   } else {
-    rect(0,0,w,h-BROWSER_TOOLBAR_HEIGHT,BG);
+    rect(0,0,w,h,BG);
     if (!closing && failed)
       label(20, 30, tr(T_browser_unavailable), DIM, 1, w - 15);
     else
@@ -1179,35 +1401,21 @@ void browser_draw(int w, int h) {
                           opened, w);
   }
   pthread_mutex_unlock(&lock);
-  rect(0,h-BROWSER_TOOLBAR_HEIGHT,w,BROWSER_TOOLBAR_HEIGHT,0xe9edf2);
-  bool keyboard = keyboard_visible();
-  const enum Icon icons[] = {IC_BACK,IC_RELOAD,IC_GLOBE,IC_COPY,IC_PASTE,IC_FOLDER,IC_UPLOAD,IC_IMAGE,IC_KEYBOARD};
-  const unsigned titles[] = {T_back,T_hardware_refresh,T_hint_address,
-                             T_clipboard_copy,T_clipboard_paste,
-                             download_fd >= 0 ? T_browser_import_downloads : T_browser_downloads,
-                             T_browser_upload,T_browser_image_import,
-                             keyboard ? T_hint_hide_keyboard : T_show_keyboard};
-  for (enum BrowserAction action = BROWSER_BACK; action < BROWSER_ACTIONS; ++action) {
-    struct ControlRect box = browser_control(action,w,h);
-    if (!box.w) continue;
-    enum BrowserAction pending = file_transfer.uploading ? BROWSER_UPLOAD : BROWSER_DOWNLOADS;
-    if (action == pending && file_transfer.worker > 0 && !file_transfer.abandoned) {
-      control_face(box.x,box.y,box.w,box.h,false);
-      linux_activity(box.x+(box.w-ACTIVITY_SIZE)/2,box.y+(box.h-ACTIVITY_SIZE)/2,ACCENT);
-      control_hint(box,file_transfer.uploading ? T_browser_upload_progress : T_browser_import_progress);
-    } else if ((action == BROWSER_IMAGE && browser_image_importing()) ||
-               (action == BROWSER_PASTE && browser_image_pasting())) {
-      control_face(box.x,box.y,box.w,box.h,false);
-      linux_activity(box.x+(box.w-ACTIVITY_SIZE)/2,box.y+(box.h-ACTIVITY_SIZE)/2,ACCENT);
-      control_hint(box,T_browser_image_working);
-    } else control_icon_action(box,icons[action],titles[action],action == BROWSER_KEYBOARD && keyboard);
-  }
-  if (file_transfer.notice) {
+  unsigned progress = 0;
+  if (file_transfer.worker > 0 && !file_transfer.abandoned)
+    progress = file_transfer.uploading ? T_browser_upload_progress : T_browser_import_progress;
+  else if (browser_image_importing() || browser_image_pasting())
+    progress = T_browser_image_working;
+  unsigned caption = progress ? progress : file_transfer.notice;
+  if (caption) {
     linux_protect_retained_regions();
-    const char *message = tr(file_transfer.notice);
-    int notice_width = text_width(message)+24;
+    const char *message = tr(caption);
+    int inset = progress ? 30 : 12;
+    int notice_width = text_width(message)+inset+12;
     if (notice_width > w-24) notice_width = w-24;
-    control_hint_label(12,h-BROWSER_TOOLBAR_HEIGHT-38,notice_width,message);
+    control_card(12,h-38,notice_width,30);
+    if (progress) linux_activity(20,h-38+(30-ACTIVITY_SIZE)/2,ACCENT);
+    row_label(12+inset,h-38,notice_width-inset-12,30,message,INK,1,false);
   }
 }
 static void key_event(unsigned key, bool down) {
@@ -1276,53 +1484,22 @@ void browser_enter(void) {
   key_event(0xff0d, true);
   key_event(0xff0d, false);
 }
-bool browser_press(int x,int y,int w,int h) {
+void browser_press(int x,int y,int w,int h) {
   if (closing)
-    return false;
+    return;
   pthread_mutex_lock(&lock);
   bool broken = failed;
   pthread_mutex_unlock(&lock);
   if (broken) {
     browser_close();
     browser_open();
-    return false;
-  }
-  if (y >= h-BROWSER_TOOLBAR_HEIGHT) {
-    if (control_contains(browser_control(BROWSER_KEYBOARD,w,h),x,y)) return true;
-    const unsigned mods[] = {0xffe9,0,0xffe3}, keys[] = {0xff51,0xffc2,'l'};
-    for (enum BrowserAction action = BROWSER_BACK; action < BROWSER_ACTIONS; ++action) {
-      if (!control_contains(browser_control(action,w,h),x,y)) continue;
-      if (action == BROWSER_COPY || action == BROWSER_PASTE) {
-        browser_clipboard_shortcut(action == BROWSER_PASTE,false);
-        break;
-      }
-      if (action == BROWSER_DOWNLOADS) { import_downloads(); break; }
-      if (action == BROWSER_UPLOAD) { pick_upload_files(); break; }
-      if (action == BROWSER_IMAGE) {
-        if (!screen_guard_active() && !power_waiting() && linux_screen_awake() &&
-            browser_image_import(monotonic_ms())) {
-          pthread_mutex_lock(&lock);
-          cancel_clipboard_transfer();
-          pthread_mutex_unlock(&lock);
-          desktop_invalidate();
-        }
-        break;
-      }
-      browser_image_invalidate(monotonic_ms());
-      if (mods[action]) key_event(mods[action],true);
-      key_event(keys[action],true);
-      key_event(keys[action],false);
-      if (mods[action]) key_event(mods[action],false);
-      break;
-    }
-    return false;
+    return;
   }
   if (browser_image_pasting()) browser_image_invalidate(monotonic_ms());
   pthread_mutex_lock(&lock);
   struct BrowserPoint at;
   if (!pointer.left && pointer_position(x,y,w,h,false,&at)) send_left_button(at,true);
   pthread_mutex_unlock(&lock);
-  return false;
 }
 bool browser_key(unsigned key, bool down) {
   if (closing)

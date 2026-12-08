@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "id": "utilities.yourdesk",
+  "category": "utilities",
+  "name": {"en":"YourDesk","zh-TW":"YourDesk","ja":"YourDesk","ko":"YourDesk"},
+  "fields": [],
+  "actions": [],
+  "view": {"type":"system","panel":"yourdesk"}
+}

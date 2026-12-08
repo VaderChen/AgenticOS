@@ -259,7 +259,7 @@ static const struct { const char *label, *expression; } keys[] = {
 };
 
 static struct ControlRect calculator_field(int w) { return (struct ControlRect){12,10,w-24,38}; }
-static struct ControlRect copy_button(int w) { return (struct ControlRect){w-55,59,36,36}; }
+static struct ControlRect copy_button(int w) { return control_quick_button(w-55,59); }
 static struct ControlRect key_box(unsigned key,int w,int h) {
   const int gap = 6, width = (w-24-(COLUMNS-1)*gap)/COLUMNS;
   int height = (h-GRID_TOP-12-(ROWS-1)*gap)/ROWS;

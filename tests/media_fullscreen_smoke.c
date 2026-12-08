@@ -43,6 +43,33 @@ static void check_window(struct Window before) {
 static uint32_t video_pixel(int x,int y) {
   return player.front[(y*MEDIA_HEIGHT/HEIGHT)*MEDIA_WIDTH+x*MEDIA_WIDTH/WIDTH] & 0xffffff;
 }
+static void restore_hidden_frame(unsigned playback_state) {
+  const pid_t worker = player.worker;
+  const unsigned position = player.position;
+  assert((player.status & playback_state) && (player.status & MEDIA_REFRESH_ON_SHOW));
+  uint64_t deadline = hal.millis()+2500;
+  while (player.back && hal.millis() < deadline) pump();
+  assert(player.front && !player.back);
+  uint32_t *paused_frame = malloc(FRAME_SIZE);
+  assert(paused_frame);
+  memcpy(paused_frame,player.front,FRAME_SIZE);
+
+  windows_title_action(WIN_MEDIA,WINDOW_ACTION_MINIMIZE);
+  assert(window_get(WIN_MEDIA)->minimized);
+  deadline = hal.millis()+2500;
+  while ((player.front || player.back) && hal.millis() < deadline) pump();
+  assert(!player.front && !player.back && player.worker == worker);
+  assert(player.position == position && (player.status & playback_state));
+
+  window_open(WIN_MEDIA);
+  const uint64_t restored_at = hal.millis();
+  while (!player.front && hal.millis()-restored_at < 2000) pump();
+  assert(player.front && !memcmp(player.front,paused_frame,FRAME_SIZE));
+  assert(player.worker == worker && player.position == position && (player.status & playback_state));
+  printf("隱藏後重取畫格通過，狀態 %u，耗時 %llu 毫秒。\n",
+         playback_state,(unsigned long long)(hal.millis()-restored_at));
+  free(paused_frame);
+}
 int main(int argc,char **argv) {
   assert(argc == 4 && linux_font_load("/fonts") >= 2);
   char preferences[] = "/tmp/agenticos-media-smoke.XXXXXX";
@@ -54,6 +81,19 @@ int main(int argc,char **argv) {
   ready(argv[1],false);
 
   struct Window normal = *window_get(WIN_MEDIA);
+  unsigned count, rgba;
+  uint64_t revision;
+  assert(linux_layer_info(&count,&rgba,&revision) == player.front && count == MEDIA_WIDTH*MEDIA_HEIGHT && !rgba);
+  const uint64_t windowed_deadline = hal.millis()+2000;
+  while (!occlusion_retained_update() && hal.millis() < windowed_deadline) {
+    pump();
+    if (!occlusion_retained_update()) occlusion_draw_scene();
+  }
+  assert(occlusion_retained_update());
+  uint64_t updated;
+  assert(linux_layer_info(&count,&rgba,&updated) == player.front && updated != revision);
+  puts("一般播放視窗可沿用圖層位置更新下一個影格。");
+
   struct ControlRect button = playback_button(PLAYBACK_FULLSCREEN,normal.h-40);
   click(normal.x+2+button.x+10,normal.y+36+LINUX_STATUS_HEIGHT+button.y+10,false);
   assert(window_fullscreen_id() == WIN_MEDIA);
@@ -65,7 +105,9 @@ int main(int argc,char **argv) {
 
   for (unsigned lang = 0; lang < UI_LANGUAGE_COUNT; ++lang) {
     desktop_set_language(lang);
-    assert(text_width(tr(T_media_fullscreen_exit))+31 <= fullscreen_exit(fullscreen_panel(WIDTH,HEIGHT)).w);
+    occlusion_draw_scene();
+    struct ControlRect exit = occlusion_hint_box(WIN_MEDIA,T_media_fullscreen_exit);
+    assert(exit.w == 40 && exit.h == 36 && *tr(T_media_fullscreen_exit));
     struct ControlRect file = source_button(false), stream = source_button(true);
     assert(file.w == 40 && stream.w == 40 && queue_toggle(506).w == 40);
     assert(*tr(T_media_open_file) && *tr(T_media_open_stream) && *tr(T_media_queue));
@@ -106,6 +148,13 @@ int main(int argc,char **argv) {
   check_window(normal);
   assert(linux_desktop_bar_height() == LINUX_STATUS_HEIGHT && player.worker == worker && player.position >= 6000 &&
          (player.status & MEDIA_PAUSED));
+  restore_hidden_frame(MEDIA_PAUSED);
+  command(MEDIA_SEEK, player.duration > 300 ? player.duration-300 : 0);
+  command(MEDIA_TOGGLE,0);
+  uint64_t end_deadline = hal.millis()+4500;
+  while (!(player.status & MEDIA_ENDED) && hal.millis() < end_deadline) pump();
+  assert(player.status & MEDIA_ENDED);
+  restore_hidden_frame(MEDIA_ENDED);
 
   click(normal.x+normal.w-96,normal.y+LINUX_STATUS_HEIGHT+15,true);
   struct Window maximized = *window_get(WIN_MEDIA);
@@ -151,8 +200,12 @@ int main(int argc,char **argv) {
   const pid_t audio_worker = player.worker;
   linux_pointer(WIDTH/2,HEIGHT-40,false,true);
   const struct ControlRect visual = fullscreen_visual_toolbar(controls);
+  const unsigned titles[] = {T_media_spectrum,T_media_waveform,T_media_both,T_media_colors};
+  occlusion_draw_scene();
   for (unsigned mode = 0; mode < VISUAL_OPTIONS; ++mode) {
     const struct ControlRect option = visual_option(visual,mode);
+    const struct ControlRect hint = occlusion_hint_box(WIN_MEDIA,titles[mode]);
+    assert(hint.x == option.x && hint.y == option.y && hint.w == 40 && hint.h == 36);
     click(option.x+option.w/2,option.y+option.h/2,mode%2 == 0);
     occlusion_draw_scene();
     assert(window_fullscreen_id() == WIN_MEDIA && player.worker == audio_worker);
@@ -166,6 +219,8 @@ int main(int argc,char **argv) {
   occlusion_draw_scene();
   assert(window_fullscreen_id() == WIN_NONE && linux_desktop_bar_height() == LINUX_STATUS_HEIGHT);
   check_window(maximized);
+  for (unsigned mode = 0; mode < VISUAL_OPTIONS; ++mode)
+    assert(occlusion_hint_box(WIN_MEDIA,titles[mode]).w == 40);
   player.visual = MEDIA_BOTH;
   player.colors = player.loaded_preferences = false;
   load_preferences();

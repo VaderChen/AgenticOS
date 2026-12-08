@@ -43,10 +43,39 @@ ime_en	Input: ABC	字碼：英數	入力：英数字	입력: 영문
 ime_zh	Input: Cangjie	字碼：倉頡	入力：倉頡	입력: 창힐
 offline	Bridge offline	尚未連接主機服務	サービス未接続	서비스 연결 끊김
 ready	Ready	就緒	準備完了	준비됨
+memory_saved	Global memory saved	已儲存全局記憶	共通メモリを保存しました	전역 기억을 저장했습니다
+memory_removed	Global memory removed	已移除全局記憶	共通メモリを削除しました	전역 기억을 삭제했습니다
+memory_invalid	Use /remember key text or /forget key	請輸入 /remember 鍵 內容，或 /forget 鍵	/remember キー 内容、または /forget キーを入力してください	/remember 키 내용 또는 /forget 키를 입력하세요
+memory_missing	No global memory with that key	找不到指定的全局記憶	指定した共通メモリがありません	해당 전역 기억이 없습니다
+memory_unavailable	Global memory is unavailable	目前無法使用全局記憶	共通メモリを利用できません	전역 기억을 사용할 수 없습니다
+memory_full	Global memory is full	全局記憶容量已滿	共通メモリの容量がいっぱいです	전역 기억이 가득 찼습니다
+memory_io	Could not read or update global memory	無法讀取或更新全局記憶	共通メモリを読み込みまたは更新できませんでした	전역 기억을 읽거나 갱신할 수 없습니다
+memory_panel_title	Global Memory	全局記憶	共通メモリ	전역 기억
+memory_panel_help	Used in regular conversations	供一般對話使用	通常の会話で使用	일반 대화에서 사용
+memory_plans	Use memory in background plans	供背景計畫使用	バックグラウンド計画でも使用	백그라운드 계획에도 사용
+memory_empty	No saved memories	尚無已儲存的記憶	保存されたメモリはありません	저장된 기억 없음
+memory_add	Add memory	新增記憶	メモリを追加	기억 추가
+memory_edit	Edit memory	編輯記憶	メモリを編集	기억 편집
+memory_remove	Remove memory	移除記憶	メモリを削除	기억 제거
+memory_confirm_remove	Remove this memory?	要移除這筆記憶嗎？	このメモリを削除しますか？	이 기억을 제거할까요?
+memory_reload	Refresh memories	重新整理記憶	メモリを再読み込み	기억 새로 고침
+memory_key	Key	鍵名	キー	키
+memory_key_rule	Key · Lowercase letters, digits, - or _	鍵名 · 小寫英文字母、數字、- 或 _	キー · 英小文字、数字、- または _	키 · 영문 소문자, 숫자, - 또는 _
+memory_note	Memory text	記憶內容	メモリの内容	기억 내용
+memory_form_invalid	Check the key and memory text.	請檢查鍵名與記憶內容。	キーとメモリの内容を確認してください。	키와 기억 내용을 확인하세요.
+memory_changed	Memory changed. Go back and reopen it.	記憶已變更，請返回並重新開啟。	メモリが変更されました。戻って開き直してください。	기억이 변경되었습니다. 돌아가서 다시 여세요.
+memory_loading	Loading memories	正在載入全局記憶	共通メモリを読み込み中	전역 기억 불러오는 중
+memory_saving	Saving memory	正在儲存記憶	メモリを保存中	기억 저장 중
+memory_removing	Removing memory	正在移除記憶	メモリを削除中	기억 제거 중
+memory_panel_timeout	Request unconfirmed. Refresh to check.	未能確認結果，請重新整理。	結果を確認できません。再読み込みしてください。	결과를 확인할 수 없습니다. 새로 고침하세요.
 needs_login	AI access is not configured.	尚未設定 AI 服務。	AI 接続が未設定です。	AI 연결이 설정되지 않았습니다.
 login	Finish sign-in in the host browser.	請在主機瀏覽器完成授權。	ブラウザーでログインを完了してください。	브라우저에서 로그인을 완료하세요.
 working	Waiting for the agent...	正在等待助理回覆…	アシスタントの応答を待っています…	도우미의 응답을 기다리는 중…
 tools_running	Running tools	正在執行工具	ツールを実行中	도구 실행 중
+tool_activity_title	Active tools	執行中的工具	実行中のツール	실행 중인 도구
+tool_activity_elapsed	Batch wait time %s	本批次已等待 %s	このバッチの待ち時間 %s	현재 묶음 대기 시간 %s
+tool_activity_idle	No tools are running.	目前沒有執行中的工具。	実行中のツールはありません。	실행 중인 도구가 없습니다.
+tool_activity_stopping	Stopping response…	正在停止回覆…	応答を停止しています…	응답을 중지하는 중…
 tool_log_title	Tool activity	工具執行紀錄	ツール実行履歴	도구 실행 기록
 characters_title	Character Viewer	字元檢視器	文字ビューア	문자 뷰어
 characters_common	Common	常用	定番	기본
@@ -83,6 +112,7 @@ calculator_limit	Expression is too long or nested too deeply.	算式過長或巢
 calculator_unavailable	Could not complete the calculation.	無法完成計算。	計算を完了できませんでした。	계산을 완료할 수 없습니다.
 hint_address	Focus the address bar	移至網址列	アドレスバーに移動	주소 표시줄로 이동
 browser_downloads	Chrome downloads	Chrome 下載	Chrome のダウンロード	Chrome 다운로드
+browser_tools	Chrome tools	Chrome 工具	Chrome のツール	Chrome 도구
 browser_import_downloads	Import downloads	匯入下載	ダウンロードを取り込む	다운로드 가져오기
 browser_import_progress	Importing downloads…	正在匯入下載…	ダウンロードを取り込み中…	다운로드 가져오는 중…
 browser_import_failed	Some downloads could not be imported.	無法完成下載檔案匯入。	ダウンロードを取り込めませんでした。	다운로드를 가져오지 못했습니다.
@@ -96,6 +126,9 @@ browser_image_copied	Image copied to the system clipboard	圖片已複製到系�
 browser_image_empty	Copy an image in Chrome first (PNG, up to 3 MiB).	請先在 Chrome 複製圖片（PNG，上限約 3 MiB）。	先に Chrome で画像をコピーしてください（PNG、約 3 MiB まで）。	Chrome에서 먼저 이미지를 복사하세요(PNG, 약 3 MiB 이하).
 browser_image_paste_failed	Could not paste the image in Chrome.	無法將圖片貼到 Chrome。	Chrome に画像を貼り付けられませんでした。	Chrome에 이미지를 붙여넣지 못했습니다.
 hint_system_menu	System menu	系統選單	システムメニュー	시스템 메뉴
+system_menu_workspace	Desktop and History	桌面與紀錄	デスクトップと履歴	데스크톱 및 기록
+system_menu_apps	Apps and Utilities	應用程式與工具	アプリとユーティリティ	앱 및 유틸리티
+system_menu_management	System Management	系統管理	システム管理	시스템 관리
 hint_forward	Forward	前進	進む	앞으로
 hint_close_tab	Close tab	關閉分頁	タブを閉じる	탭 닫기
 hint_next_tab	Next tab	下一個分頁	次のタブ	다음 탭
@@ -110,6 +143,7 @@ hint_clear_search	Clear search	清除搜尋文字	検索語句を消去	검색�
 hint_clear_message_scope	Show tools for the whole conversation	顯示整段對話的工具紀錄	会話全体のツール履歴を表示	전체 대화의 도구 기록 표시
 hint_fullscreen	Full screen	全螢幕	全画面表示	전체 화면
 hint_hide_keyboard	Hide on-screen keyboard	隱藏螢幕鍵盤	画面キーボードを隠す	화면 키보드 숨기기
+hint_hide_hidden	Hide hidden files	不顯示隱藏檔案	隠しファイルを非表示	숨김 파일 숨기기
 hint_remove_item	Remove item	移除項目	項目を削除	항목 제거
 hint_split_columns	Split side by side	左右分割	左右に分割	좌우 분할
 hint_split_rows	Split top and bottom	上下分割	上下に分割	상하 분할
@@ -122,6 +156,7 @@ volume_unmute	Unmute	取消靜音	消音を解除	음소거 해제
 tool_log_name	Tool	工具	ツール	도구
 tool_log_state	State	狀態	状態	상태
 tool_log_duration	Duration	耗時	所要時間	소요 시간
+tool_log_recorded_at	Recorded at	紀錄時間	記録時刻	기록 시각
 tool_log_returned	Returned	已回傳	結果を返却	결과 반환
 tool_log_failed	Failed	失敗	失敗	실패
 tool_log_skipped	Not dispatched	未派送	未実行	실행하지 않음
@@ -135,6 +170,9 @@ tool_log_result_loading	Loading result…	正在載入工具結果…	ツール�
 tool_log_result_empty	No output was saved.	這筆紀錄沒有保存輸出。	保存された出力はありません。	저장된 출력이 없습니다.
 tool_log_result_private	Credential Vault records show tool status and duration only.	憑證金庫紀錄只顯示工具狀態與耗時。	認証情報保管庫の履歴にはツールの状態と所要時間のみ表示されます。	자격 증명 보관함 기록에는 도구 상태와 소요 시간만 표시됩니다.
 tool_log_result_error	This result could not load.	無法載入這筆工具結果。	このツールの結果を読み込めませんでした。	이 도구 결과를 불러오지 못했습니다.
+tool_log_result_more	No further matches.	找不到更多符合項目。	これ以上一致する項目はありません。	더 이상 일치하는 항목이 없습니다.
+tool_log_result_find_error	Search could not finish.	無法完成搜尋。	検索を完了できませんでした。	검색을 완료하지 못했습니다.
+tool_log_result_query_limit	Search text is limited to 256 bytes.	搜尋文字最多 256 位元組。	検索文字列は最大 256 バイトです。	검색어는 최대 256바이트입니다.
 tool_log_filter_name	Find by tool name	搜尋工具名稱	ツール名で検索	도구 이름 검색
 tool_log_latest_question	Latest question	最近提問	直近の質問	최근 질문
 tool_log_message_action	Tool activity	工具紀錄	ツール履歴	도구 기록
@@ -143,7 +181,15 @@ tool_log_no_matches	No tool activity matches these filters.	找不到符合條�
 tool_log_result_copy	Copy page	複製當頁	ページをコピー	페이지 복사
 tool_log_result_copied	Page copied	已複製當頁	ページをコピーしました	페이지를 복사했습니다
 tool_log_command_copy	Copy command	複製查閱指令	確認コマンドをコピー	조회 명령 복사
+tool_log_watch_command	Copy live log command	複製追蹤工具紀錄指令	ツールログ追跡コマンドをコピー	도구 로그 추적 명령 복사
 tool_log_command_copied	Command copied	已複製指令	コマンドをコピーしました	명령 복사 완료
+tool_catalog_title	Agent tool catalog	Agent 工具目錄	Agent ツールカタログ	Agent 도구 카탈로그
+tool_catalog_search	Search tools by task or name	依用途或名稱搜尋工具	用途や名前でツールを検索	용도 또는 이름으로 도구 검색
+tool_catalog_parameters	Required parameters	必要參數	必須パラメータ	필수 매개변수
+tool_catalog_no_parameters	No parameters required.	無須輸入參數。	パラメータは不要です。	매개변수가 필요하지 않습니다.
+tool_catalog_failed	Tool information could not load.	無法載入工具資訊。	ツール情報を読み込めませんでした。	도구 정보를 불러오지 못했습니다.
+tool_catalog_more	Scroll to load more tools.	捲動以載入更多工具。	スクロールするとさらにツールを表示します。	스크롤하여 도구를 더 불러오세요.
+tool_catalog_changed	The tool catalog changed. Refresh to continue.	工具目錄已變更，請重新整理。	ツールカタログが変更されました。再読み込みしてください。	도구 카탈로그가 변경되었습니다. 새로 고침하세요.
 quick_launch_title	Quick Launch	快速搜尋	クイック起動	빠른 실행
 quick_launch_placeholder	Search apps, files, and system tools	搜尋應用程式、檔案與系統工具	アプリ、ファイル、システムツールを検索	앱, 파일 및 시스템 도구 검색
 quick_launch_system	System tool	系統工具	システムツール	시스템 도구
@@ -152,7 +198,7 @@ quick_launch_loading	Searching…	正在搜尋…	検索中…	검색 중…
 quick_launch_failed	Some results could not load.	部分結果無法載入。	一部の結果を読み込めませんでした。	일부 결과를 불러오지 못했습니다.
 quick_launch_empty	No matching results.	找不到符合的結果。	一致する結果がありません。	일치하는 결과가 없습니다.
 quick_launch_file_partial	Some file results were omitted.	只顯示部分檔案結果。	ファイルの検索結果を一部表示しています。	일부 파일 검색 결과만 표시합니다.
-quick_launch_file_hint	Shift+Enter opens the containing folder	按 Shift+Enter 開啟所在資料夾	Shift+Enter で場所を開く	Shift+Enter로 파일이 있는 폴더 열기
+quick_launch_file_hint	Shift+Enter shows the item in Files	按 Shift+Enter 在檔案管理員選取項目	Shift+Enter でファイル管理に項目を表示	Shift+Enter로 파일 관리자에서 항목 보기
 chat_search_title	Search conversations	搜尋對話	会話を検索	대화 검색
 chat_search_placeholder	Search a title or message	輸入標題或訊息中的關鍵字	タイトルやメッセージの語句を入力	제목 또는 메시지의 검색어 입력
 chat_search_more	More results	載入更多	さらに表示	더 보기
@@ -179,6 +225,8 @@ turn_limit	Tool round limit reached. Review the latest operation.	已達工具�
 apps	Apps	應用程式	アプリ	앱
 catalog	App library	應用程式庫	アプリライブラリ	앱 보관함
 app_category_all	All apps	全部應用程式	すべてのアプリ	모든 앱
+app_category_installed	Installed	已安裝	導入済み	설치됨
+app_installed_empty	No apps installed yet.	尚未安裝應用程式。	インストール済みのアプリはありません。	설치된 앱이 없습니다.
 app_category_productivity	Productivity	生產力	仕事効率化	생산성
 app_category_utilities	Utilities	工具程式	ユーティリティ	유틸리티
 app_category_development	Development	開發工具	開発ツール	개발 도구
@@ -186,6 +234,8 @@ app_category_media	Media	影音	メディア	미디어
 app_category_games	Games	遊戲	ゲーム	게임
 app_category_other	Other	其他	その他	기타
 app_category_empty	No apps in this category.	這個分類還沒有應用程式。	このカテゴリにアプリはありません。	이 분류에 앱이 없습니다.
+app_search	Search apps	搜尋應用程式	アプリを検索	앱 검색
+app_search_empty	No matching apps.	找不到符合的應用程式。	一致するアプリがありません。	일치하는 앱이 없습니다.
 app_dock_pin	Pin to Dock	釘選到 Dock	Dock に固定	Dock에 고정
 app_dock_unpin	Remove from Dock	從 Dock 移除	Dock から削除	Dock에서 제거
 dock_full	Dock is full. Remove a shortcut to make room.	Dock 已滿，請先移除一個捷徑。	Dock に空きがありません。項目を外してください。	Dock이 가득 찼습니다. 바로 가기를 하나 제거하세요.
@@ -243,7 +293,13 @@ context_history	Included history	帶入的歷史訊息	含まれる履歴	포함
 context_bytes	Dialogue budget (KiB)	對話預算（KiB）	会話の予算（KiB）	대화 한도(KiB)
 context_draft	Includes draft	已計入草稿	下書きを含む	초안 포함
 context_saved	Saved messages only	依已儲存的訊息計算	保存済みの履歴のみ	저장된 메시지만 포함
+prompt_usage_title	Latest reply model usage	最近完成回覆的模型用量	最後に完了した回答のモデル使用量	최근 완료된 답변의 모델 사용량
+prompt_usage_unavailable	No usage reported for the latest reply	最近完成回覆沒有模型用量讀值	最後に完了した回答の使用量は未報告です	최근 완료된 답변의 사용량이 보고되지 않았습니다
+prompt_usage_rounds	Reported rounds	已回報回合	報告されたラウンド	보고된 라운드
+prompt_usage_input	Input tokens	輸入 token	入力トークン	입력 토큰
+prompt_usage_cache	Cache reads	快取讀取	キャッシュ読み取り	캐시 읽기
 context_older	Earlier messages remain available	較早的訊息仍可查閱	以前のメッセージは閲覧可能	이전 메시지를 다시 볼 수 있음
+context_recalled	Earlier excerpts included	附帶的較早訊息片段	追加した過去の抜粋	추가한 이전 메시지 발췌
 context_unavailable	Context preview unavailable	無法取得上下文預覽	コンテキストを取得できません	컨텍스트를 확인할 수 없음
 power_level	Battery level	剩餘電量	バッテリー残量	배터리 잔량
 power_state	Charging state	充電狀態	充電状態	충전 상태
@@ -285,6 +341,12 @@ date_time	Date & time	日期與時間	日付と時刻	날짜 및 시간
 timer_hours	Hours	小時	時間	시간
 timer_minutes	Minutes	分鐘	分	분
 timer_seconds	Seconds	秒	秒	초
+timer_subtract_hour	Subtract one hour	減少一小時	1時間減らす	1시간 빼기
+timer_add_hour	Add one hour	增加一小時	1時間増やす	1시간 더하기
+timer_subtract_minute	Subtract one minute	減少一分鐘	1分減らす	1분 빼기
+timer_add_minute	Add one minute	增加一分鐘	1分増やす	1분 더하기
+timer_subtract_second	Subtract one second	減少一秒	1秒減らす	1초 빼기
+timer_add_second	Add one second	增加一秒	1秒増やす	1초 더하기
 timer_start	Start timer	開始計時	タイマーを開始	타이머 시작
 timer_running	Counting down	倒數中	カウントダウン中	카운트다운 중
 timer_finished	Timer finished	計時結束	タイマー終了	타이머 종료
@@ -305,11 +367,40 @@ stopwatch_lap_number	Lap	圈次	ラップ	랩
 stopwatch_split	Lap time	單圈時間	ラップタイム	랩 시간
 stopwatch_total	Total	累計時間	合計時間	누적 시간
 stopwatch_empty	No laps recorded	還沒有分圈紀錄	ラップ記録がありません	랩 기록 없음
+alarm	Alarms	鬧鐘	アラーム	알람
+alarm_add	Add alarm	新增鬧鐘	アラームを追加	알람 추가
+alarm_remove	Remove alarm	移除鬧鐘	アラームを削除	알람 삭제
+alarm_empty	No alarms	尚無鬧鐘	アラームがありません	알람 없음
+alarm_enable	Enable alarm	開啟鬧鐘	アラームをオンにする	알람 켜기
+alarm_disable	Disable alarm	關閉鬧鐘	アラームをオフにする	알람 끄기
+alarm_repeat	Repeat on selected days	在選取的星期重複	選択した曜日に繰り返す	선택한 요일에 반복
+alarm_title_hint	Alarm name (optional)	鬧鐘名稱（選填）	アラーム名（任意）	알람 이름(선택)
+alarm_once	Once	單次	一度のみ	한 번
+alarm_weekly	Weekly	每週	毎週	매주
+alarm_ringing	Alarm ringing	鬧鐘響鈴	アラーム鳴動中	알람 울림
+alarm_snoozed	Snoozed	稍後提醒	スヌーズ中	다시 알림 대기
+alarm_snooze	Snooze for 9 minutes	9 分鐘後再次提醒	9分後に再通知	9분 후 다시 알림
+alarm_dismiss	Dismiss alarm	停止鬧鐘提醒	アラームを止める	알람 끄기
+alarm_invalid	Check the alarm time or name.	請確認時間及名稱長度。	時刻と名前の長さを確認してください。	시간과 이름 길이를 확인하세요.
+alarm_full	Remove an alarm before adding another.	請先移除一個鬧鐘。	先にアラームを一つ削除してください。	알람을 먼저 하나 삭제하세요.
+alarm_stale	This alarm has changed.	鬧鐘狀態已變更。	アラームの状態が変わりました。	알람 상태가 변경되었습니다.
+alarm_io	Could not read or save alarms.	無法讀取或儲存鬧鐘。	アラームを読み込めないか、保存できませんでした。	알람을 읽거나 저장할 수 없습니다.
+alarm_mon	Mon	一	月	월
+alarm_tue	Tue	二	火	화
+alarm_wed	Wed	三	水	수
+alarm_thu	Thu	四	木	목
+alarm_fri	Fri	五	金	금
+alarm_sat	Sat	六	土	토
+alarm_sun	Sun	日	日	일
 input_method	Input method	輸入方式	入力方式	입력 방식
 voice_language	Voice language	語音辨識語言	音声認識の言語	음성 인식 언어
 follow_system	Use system language	跟隨系統語言	システム言語を使用	시스템 언어 사용
 sys_language	System language	系統語言	システム言語	시스템 언어
 account_title	System account	系統帳號	システムアカウント	시스템 계정
+account_local	Local account	本機帳號	ローカルアカウント	로컬 계정
+account_local_missing	No local sign-in account is configured	尚未設定可登入的本機帳號	ログイン用のローカルアカウントが未設定です	로그인할 로컬 계정이 설정되지 않았습니다
+account_service_access	Service access	服務授權	サービスへのアクセス	서비스 접근 권한
+account_provider_pending	Provider sign-in is pending	供應商登入尚待串接	プロバイダーへのログインは準備中です	공급자 로그인 연동 준비 중
 mail_account_settings	Mail accounts	郵件帳號	メールアカウント	메일 계정
 usage_title	Usage	使用量	使用状況	사용량
 charging	Charging	充電中	充電中	충전 중
@@ -351,6 +442,7 @@ notification_loading	Loading notifications	正在載入通知	通知を読み込
 notification_unavailable	Could not load notifications	無法載入通知	通知を読み込めません	알림을 불러올 수 없습니다
 notification_empty	No notifications	沒有通知	通知はありません	알림 없음
 notification_read_all	Mark all as read	全部標為已讀	すべて既読にする	모두 읽음으로 표시
+notification_hide_banner	Hide notification banner	隱藏通知橫幅	通知バナーを隠す	알림 배너 숨기기
 notification_retry	Try again	重試	再試行	다시 시도
 focus_off	Normal	正常	通常	일반
 focus_manual	Do not disturb	勿擾	通知を停止	방해 금지
@@ -367,6 +459,14 @@ terminal_paste_interrupted	Interrupted	貼上已中斷	貼付け中断	붙임 �
 terminal_find	Find output	搜尋輸出	出力を検索	출력 검색
 terminal_find_empty	No matches	未找到	一致なし	일치 없음
 terminal_rename_tab	Rename tab	重新命名分頁	タブ名を変更	탭 이름 바꾸기
+terminal_layout_save	Save terminal layout	儲存終端機配置	ターミナルの配置を保存	터미널 레이아웃 저장
+terminal_layout_open	Open terminal layout	開啟終端機配置	ターミナルの配置を開く	터미널 레이아웃 열기
+terminal_layout_working	Applying terminal layout…	正在處理終端機配置…	ターミナルの配置を処理中…	터미널 레이아웃 처리 중…
+terminal_layout_saved	Terminal layout saved.	已儲存終端機配置。	ターミナルの配置を保存しました。	터미널 레이아웃을 저장했습니다.
+terminal_layout_opened	Terminal layout opened.	已開啟終端機配置。	ターミナルの配置を開きました。	터미널 레이아웃을 열었습니다.
+terminal_layout_missing	No terminal layout saved.	還沒有已儲存的終端機配置。	保存されたターミナルの配置はありません。	저장된 터미널 레이아웃이 없습니다.
+terminal_layout_capacity	Close some tabs to open this layout.	分頁空間不足，請關閉部分分頁再開啟配置。	配置を開くにはいくつかのタブを閉じてください。	레이아웃을 열려면 일부 탭을 닫으세요.
+terminal_layout_failed	Unable to save or open the terminal layout.	無法儲存或開啟終端機配置。	ターミナルの配置を保存または開けませんでした。	터미널 레이아웃을 저장하거나 열 수 없습니다.
 terminal_tab_name_limit	Tab name is limited to 96 bytes.	分頁名稱最多 96 個位元組。	タブ名は 96 バイトまでです。	탭 이름은 96바이트까지 입력할 수 있습니다.
 terminal_tab_name_invalid	Enter a name on one line.	請輸入單行名稱。	名前は 1 行で入力してください。	이름을 한 줄로 입력하세요.
 terminal_marks	Output Marks	輸出標記	出力マーク	출력 표시
@@ -418,9 +518,14 @@ plan_report_saving	Saving report	正在儲存報告	レポートを保存中	보
 plan_report_folder	Open folder	開啟資料夾	フォルダを開く	폴더 열기
 plan_report_failed	Could not save the report. Try again.	無法儲存報告，請重試。	レポートを保存できませんでした。再試行してください。	보고서를 저장할 수 없습니다. 다시 시도하세요.
 conversation_export	Export conversation	匯出對話	会話をエクスポート	대화 내보내기
+chat_copy_reply	Copy latest reply	複製最近回覆	最新の回答をコピー	최근 답변 복사
+chat_copy_done	Reply copied	已複製回覆	回答をコピーしました	답변을 복사했습니다
+chat_copy_unavailable	No complete reply to copy	沒有可複製的完整回覆	コピーできる完全な回答がありません	복사할 수 있는 완전한 답변이 없습니다
+chat_copy_too_long	Reply exceeds the clipboard limit. Export the conversation to keep it in full.	回覆超過剪貼簿上限，請匯出對話以保留完整文字。	回答がクリップボードの上限を超えています。全文は会話をエクスポートしてください。	답변이 클립보드 한도를 넘었습니다. 전체 내용을 보려면 대화를 내보내세요.
 conversation_export_saved	Markdown saved	已儲存 Markdown	Markdown を保存しました	Markdown 저장 완료
 conversation_export_failed	Export failed. Try again.	匯出失敗，請重試。	エクスポートできませんでした。	내보내지 못했습니다. 다시 시도하세요.
 plan_retry	The last round failed. Check the connection and provider.	上個回合執行失敗，請檢查網路與模型服務。	直前のラウンドに失敗しました。接続とモデルを確認してください。	이전 라운드 실패. 연결과 모델을 확인하세요.
+plan_host_diagnostic_invalid	Host query needs correction. Batch not sent.	主機查詢的參數需要修正，這批查詢尚未送出。	ホスト診断の引数を修正してください。一括送信は未実行です。	호스트 진단 인수를 수정하세요. 요청 묶음은 전송되지 않았습니다.
 plan_retry_wait	Waiting to retry	等待重試	再試行待ち	재시도 대기 중
 plan_retry_at	Next retry at	下次重試時間	次回の再試行時刻	다음 재시도 시각
 plan_retry_ended	Provider retries paused. Check the connection and resume.	已暫停重試，請檢查網路與 AI 服務後繼續。	再試行を停止しました。接続と AI サービスを確認して再開してください。	재시도가 중지되었습니다. 연결과 AI 서비스를 확인한 뒤 다시 시작하세요.
@@ -436,6 +541,9 @@ plan_question_custom	Type your own answer	輸入自訂回答	回答を入力	직
 plan_question_submit	Send answer	送出回答	回答を送信	답변 보내기
 plan_question_save_failed	Could not save the answer.	無法儲存回答，請重試。	回答を保存できませんでした。	답변을 저장하지 못했습니다.
 reply_question_title	Agent question	Agent 詢問	エージェントからの質問	에이전트 질문
+reply_question_waiting	Waiting for your answer…	等待你的回答…	回答を待っています…	답변을 기다리는 중…
+reply_question_saving	Saving your answer…	正在儲存回答…	回答を保存しています…	답변을 저장하는 중…
+reply_question_elapsed	Waiting for your answer · %s	等待你的回答 · %s	回答を待っています · %s	답변 대기 중 · %s
 reply_question_skip	Skip	略過	スキップ	건너뛰기
 plan_stalled	No new evidence in two rounds	連續兩個回合未取得新證據	2 ラウンド続けて新しい根拠がありません	두 라운드 동안 새 근거가 없습니다
 plan_evidence	Tool evidence	工具證據	ツールの記録	도구 증거
@@ -501,11 +609,29 @@ monitor_swap_used	Swap used	已用交換空間	使用中のスワップ	사용 �
 monitor_swap_total	Total swap	總交換空間	スワップ合計	총 스왑
 monitor_ram_some	Some stalled · 10 s	部分停等 · 10 秒	一部待機 · 10 秒	일부 대기 · 10초
 monitor_ram_full	All stalled · 10 s	全體停等 · 10 秒	全体待機 · 10 秒	전체 대기 · 10초
+pressure_title	Resource pressure	資源壓力	リソース圧力	리소스 압력
+pressure_chart_period	10 s	10 秒	10 秒	10초
+pressure_periods	Stall % · 10 / 60 / 300 s	停等比例（%）· 10 / 60 / 300 秒	待機率（%）· 10 / 60 / 300秒	대기 비율(%) · 10 / 60 / 300초
+pressure_cpu_some	CPU · some stalled	CPU · 部分停等	CPU · 一部待機	CPU · 일부 대기
+pressure_memory_some	RAM · some stalled	記憶體 · 部分停等	メモリ · 一部待機	메모리 · 일부 대기
+pressure_memory_full	RAM · all stalled	記憶體 · 全體停等	メモリ · 全体待機	메모리 · 전체 대기
+pressure_io_some	I/O · some stalled	I/O · 部分停等	I/O · 一部待機	I/O · 일부 대기
+pressure_io_full	I/O · all stalled	I/O · 全體停等	I/O · 全体待機	I/O · 전체 대기
+pressure_load	Load · 1 / 5 / 15 min	平均負載 · 1 / 5 / 15 分	平均負荷 · 1 / 5 / 15分	평균 부하 · 1 / 5 / 15분
+pressure_running	Runnable tasks	可執行工作數	実行可能タスク数	실행 가능 작업 수
+pressure_blocked	Tasks blocked on I/O	等待 I/O 的工作數	I/O 待ちのタスク数	I/O 대기 작업 수
 monitor_ca	CA certificate file	CA 憑證檔案	CA 証明書ファイル	CA 인증서 파일
 monitor_system_ca	System trust store	使用系統信任的憑證	システムの信頼ストア	시스템 신뢰 저장소
 monitor_cipher	Encryption suite	加密套件	暗号スイート	암호화 방식
 monitor_sensors	Sensors	感測器	センサー	센서
 monitor_inventory	Equipment	設備資訊	機器情報	장비 정보
+monitor_bmc_power	Power status	電源狀態	電源状態	전원 상태
+monitor_bmc_boot	Boot settings	開機設定	起動設定	부팅 설정
+monitor_bmc_events	Event log	事件日誌	イベントログ	이벤트 로그
+monitor_bmc_firmware	Firmware	韌體	ファームウェア	펌웨어
+monitor_bmc_disabled	This protocol is disabled in System Settings.	此協定已在系統設定中關閉。	このプロトコルはシステム設定で無効です。	시스템 설정에서 이 프로토콜이 꺼져 있습니다.
+monitor_bmc_limit	The list reached its display limit.	已達清單顯示上限。	一覧の表示上限に達しました。	목록 표시 한도에 도달했습니다.
+monitor_bmc_partial	The connection was interrupted. Showing the received records.	連線已中斷，目前顯示已收到的資料。	接続が中断されました。受信済みのデータを表示しています。	연결이 끊어져 받은 데이터만 표시합니다.
 monitor_updated	Last update	上次更新	最終更新	마지막 업데이트
 monitor_ok	Normal	正常	正常	정상
 monitor_warning	Warning	警告	警告	경고
@@ -527,6 +653,9 @@ home_large_text	Large text	大字對話	大きな文字	큰 글자
 home_classic_orb	Classic orb	經典光球	クラシックオーブ	기본 빛 구체
 home_start	Tap the microphone to start	點麥克風開始對話	マイクを押して会話を開始	마이크를 눌러 대화 시작
 home_playing	Reading aloud	朗讀中	読み上げ中	읽는 중
+home_replay	Replay spoken response	重播語音回覆	音声応答を再生	음성 응답 다시 듣기
+home_stop_speaking	Stop reading aloud	停止朗讀	読み上げを停止	읽어주기 중지
+home_clear_conversation	Clear temporary conversation	清除臨時對話	一時会話を消去	임시 대화 지우기
 home_listening	Listening · Tap to finish	收音中 · 點麥克風可結束	録音中 · タップで終了	듣는 중 · 눌러서 종료
 mic_unavailable	Microphone unavailable	無法使用麥克風	マイクを使用できません	마이크를 사용할 수 없습니다
 playback_error	Could not play the reply.	無法播放語音回覆。	返答を読み上げられませんでした。	답변을 음성으로 재생할 수 없습니다.
@@ -538,6 +667,8 @@ display_logical_size	Desktop resolution	桌面解析度	デスクトップ解像
 display_output_size	Output resolution	輸出解析度	出力解像度	출력 해상도
 display_rotation	Rotation	旋轉	回転	회전
 display_depth	Pixel depth	色彩深度	色深度	색 심도
+display_refresh_rate	Refresh rate	標稱更新率	リフレッシュレート	주사율
+display_submit_time	Submit time	合成送出耗時	合成・送信時間	합성 및 제출 시간
 display_software_composition	Software composition	軟體合成	ソフトウェア合成	소프트웨어 합성
 display_vulkan_integrated	Vulkan · Integrated GPU	Vulkan · 整合式 GPU	Vulkan · 内蔵 GPU	Vulkan · 통합 GPU
 display_vulkan_discrete	Vulkan · Discrete GPU	Vulkan · 獨立 GPU	Vulkan · ディスクリート GPU	Vulkan · 외장 GPU
@@ -546,8 +677,22 @@ display_vulkan_cpu	Vulkan · CPU driver	Vulkan · CPU 驅動	Vulkan · CPU ド�
 display_vulkan_unknown	Vulkan · Unknown device type	Vulkan · 裝置類型未知	Vulkan · 不明なデバイスタイプ	Vulkan · 알 수 없는 장치 유형
 display_graphics_starting	Starting Vulkan…	正在啟動 Vulkan…	Vulkan を起動中…	Vulkan 시작 중…
 display_graphics_retry	Waiting to reconnect Vulkan	等待重新連線 Vulkan	Vulkan の再接続を待機中	Vulkan 재연결 대기 중
+display_retry_graphics	Retry Vulkan	重試 Vulkan	Vulkan を再試行	Vulkan 다시 시도
+display_graphics_retry_failed	Vulkan unavailable	Vulkan 無法啟動	Vulkan を利用できません	Vulkan을 사용할 수 없음
 display_previous_frame	Last composition	上次畫面合成	前回の合成	최근 합성
+display_frame_cpu_color	CPU color adjustment	CPU 調整色彩	CPU で色を調整	CPU 색상 조정
+display_frame_cpu_magnifier	CPU magnifier	CPU 繪製放大鏡	CPU で拡大表示	CPU 확대기 렌더링
+display_frame_cpu_both	CPU color adjustment and magnifier	CPU 調色與放大鏡	CPU で色調整と拡大表示	CPU 색상 조정 및 확대
+display_frame_fallback	Vulkan composition incomplete	Vulkan 合成未完成	Vulkan 合成が完了しませんでした	Vulkan 합성 미완료
 display_color_filters	Color filters	色彩濾鏡	カラーフィルタ	색상 필터
+night_light	Night light	夜間暖色	夜間モード	야간 모드
+night_light_strength	Warmth	暖色強度	暖色の強さ	따뜻한 색 강도
+night_light_save_failed	Could not confirm Night light settings were saved.	未能確認夜間暖色設定已儲存。	夜間モードの設定の保存を確認できませんでした。	야간 모드 설정이 저장되었는지 확인할 수 없습니다.
+display_motion	Motion effects	動態效果	動きの効果	동작 효과
+display_motion_standard	Standard motion	標準動態效果	標準の動き	표준 동작
+display_motion_reduced	Reduce motion	減少動態效果	動きを減らす	동작 줄이기
+display_motion_hint	Keep the orb, waveform and wait indicator still.	讓光球、語音波形與等待圖示保持靜止。	光球、波形、待機インジケータの動きを止めます。	빛 구체, 파형, 대기 표시의 움직임을 멈춥니다.
+display_motion_save_failed	Could not confirm motion settings were saved.	未能確認動態效果已儲存。	動きの設定の保存を確認できませんでした。	동작 설정이 저장되었는지 확인할 수 없습니다.
 display_magnifier	Magnifier	放大鏡	拡大鏡	돋보기
 display_magnifier_hint	Point or touch to magnify an area.	移動指標或觸碰螢幕，即可放大該處。	ポインタを移動するか、タッチして拡大します。	가리키거나 터치한 영역을 확대합니다.
 display_color_off	Off	關閉	オフ	끔
@@ -555,6 +700,24 @@ display_color_grayscale	Grayscale	灰階	グレイスケール	회색조
 display_color_invert	Inverted	色彩反相	色を反転	색 반전
 display_color_grayscale_invert	Grayscale inverted	灰階反相	グレイスケール反転	회색조 반전
 display_color_save_failed	Could not confirm the color filter was saved.	未能確認色彩濾鏡已儲存。	カラーフィルタの保存を確認できませんでした。	색상 필터가 저장되었는지 확인할 수 없습니다.
+mouse_settings	Mouse	滑鼠	マウス	마우스
+mouse_tracking_speed	Pointer speed	指標速度	ポインタの速さ	포인터 속도
+mouse_slower	Decrease pointer speed	降低指標速度	ポインタを遅くする	포인터 속도 줄이기
+mouse_faster	Increase pointer speed	提高指標速度	ポインタを速くする	포인터 속도 높이기
+mouse_natural_scroll	Natural scrolling	自然捲動	ナチュラルスクロール	자연스러운 스크롤
+mouse_reset	Restore defaults	恢復預設值	デフォルトに戻す	기본값 복원
+key_repeat_title	Key repeat	按鍵重複	キーリピート	키 반복
+key_repeat_mode	Physical keyboard repeat	實體鍵盤按鍵重複	物理キーボードのキーリピート	물리 키보드 반복 입력
+key_repeat_device	Device default	裝置預設	デバイスの既定値	기기 기본값
+key_repeat_custom	Custom	自訂	カスタム	사용자 설정
+key_repeat_delay	Delay until repeat	開始重複前的延遲	リピート開始までの時間	반복 시작까지 지연
+key_repeat_rate	Repeat rate	重複速率	リピート速度	반복 속도
+key_repeat_less_delay	Shorter delay	縮短延遲	待ち時間を短くする	지연 줄이기
+key_repeat_more_delay	Longer delay	延長延遲	待ち時間を長くする	지연 늘리기
+key_repeat_less_rate	Slower repeat	降低重複速率	リピートを遅くする	반복 속도 낮추기
+key_repeat_more_rate	Faster repeat	提高重複速率	リピートを速くする	반복 속도 높이기
+key_repeat_save_failed	Could not save keyboard repeat settings	無法儲存按鍵重複設定	キーリピート設定を保存できませんでした	키 반복 설정을 저장할 수 없습니다
+mouse_save_failed	Could not confirm the mouse settings were saved.	未能確認滑鼠設定已儲存。	マウス設定の保存を確認できませんでした。	마우스 설정이 저장되었는지 확인할 수 없습니다.
 screen_idle_settings	Idle settings	閒置設定	アイドル設定	유휴 설정
 screen_idle_title	Turn off display when idle	閒置後關閉螢幕	アイドル時に画面を消す	유휴 시 화면 끄기
 screen_idle_never	Never	永不	しない	안 함
@@ -579,6 +742,7 @@ delete_thread	Delete this conversation?	刪除這段對話？	この会話を削
 delete_permanent	Deleted messages cannot be recovered.	刪除後無法復原訊息。	削除したメッセージは復元できません。	삭제한 메시지는 복구할 수 없습니다.
 cancel_action	Cancel	取消	キャンセル	취소
 window_switcher	Switch Windows	切換視窗	ウィンドウを切り替え	창 전환
+window_switcher_close	Close window switcher	關閉視窗切換器	ウィンドウ切り替えを閉じる	창 전환 닫기
 window_move	Move Window	移動視窗	ウィンドウを移動	창 이동
 window_resize	Resize Window	調整視窗大小	ウィンドウのサイズを変更	창 크기 조정
 window_maximize	Maximize	最大化	最大化	최대화
@@ -616,6 +780,9 @@ screenshot_copied	Screenshot copied to clipboard.	截圖已複製到剪貼簿。
 screenshot_clipboard_limit	Image exceeds the clipboard limit.	截圖超過圖片剪貼簿上限。	画像がクリップボードの上限を超えています。	이미지가 클립보드 한도를 초과했습니다.
 screenshot_copy_failed	Could not copy the screenshot.	無法複製截圖。	スクリーンショットをコピーできませんでした。	스크린샷을 복사하지 못했습니다.
 screenshot_open	Open image	開啟圖片	画像を開く	이미지 열기
+paint_title	Paint	小畫家	ペイント	그림판
+screenshot_edit	Edit in Paint	在小畫家編輯	ペイントで編集	그림판에서 편집
+screenshot_edit_busy	The image editor is busy.	小畫家處理中，請稍後再試。	画像エディターは処理中です。	이미지 편집기가 작업 중입니다.
 screenshot_delay	Capture delay	擷取延遲	撮影タイマー	캡처 지연
 screenshot_immediate	None	立即	なし	없음
 screenshot_delay_seconds	%u s	%u 秒	%u 秒	%u초
@@ -625,6 +792,51 @@ screenshot_path_copied	Screenshot path copied	已複製截圖路徑	画像のパ
 window_minimized	Minimized	已最小化	最小化済み	최소화됨
 files_title	Files	檔案	ファイル	파일
 git_status	Git Status	Git 狀態	Git の状態	Git 상태
+git_history	Commit history	提交紀錄	コミット履歴	커밋 기록
+git_history_loading	Reading Git commits…	正在讀取 Git 提交…	Git のコミットを読み取り中…	Git 커밋 읽는 중…
+git_history_failed	Could not read Git commits.	無法讀取 Git 提交紀錄。	Git のコミットを読み取れませんでした。	Git 커밋 기록을 읽지 못했습니다.
+git_history_more	Showing the latest %llu commits.	顯示最近 %llu 筆提交。	最新の %llu 件を表示しています。	최근 커밋 %llu개를 표시합니다.
+git_copy_commit	Copy commit ID	複製提交識別碼	コミット ID をコピー	커밋 ID 복사
+git_history_no_subject	No subject	無主旨	件名なし	제목 없음
+print_center	Print Center	列印中心	プリントセンター	인쇄 센터
+print_printers	Printers	印表機	プリンター	프린터
+print_jobs	Print Jobs	列印工作	プリントジョブ	인쇄 작업
+print_history	Print History	列印紀錄	印刷履歴	인쇄 기록
+print_history_error	Could not read print history.	無法讀取列印紀錄。	印刷履歴を読み込めませんでした。	인쇄 기록을 읽을 수 없습니다.
+print_history_empty	No print history for this account.	此帳號目前沒有列印紀錄。	このアカウントの印刷履歴はありません。	이 계정의 인쇄 기록이 없습니다.
+print_history_account	Print history for this account	此帳號的列印紀錄	このアカウントの印刷履歴	이 계정의 인쇄 기록
+print_history_completed	Completed	已完成	完了	완료
+print_history_warned	Has warnings	有警告	警告あり	경고 있음
+print_history_failed	Has errors	有錯誤	エラーあり	오류 있음
+print_history_cancelled	Cancelled	已取消	キャンセル済み	취소됨
+print_history_aborted	Aborted	已中止	中止	중단됨
+print_history_forwarded	Sent to device	已交付裝置	装置へ転送済み	장치로 전송됨
+print_loading	Checking print queues…	正在查詢列印佇列…	プリントキューを確認中…	인쇄 대기열 확인 중…
+print_working	Contacting the print service…	正在連絡列印服務…	印刷サービスに接続中…	인쇄 서비스에 연결 중…
+print_missing	Install the cups-client package to use printing.	請安裝 cups-client 套件以使用列印。	印刷するには cups-client をインストールしてください。	인쇄하려면 cups-client를 설치하세요.
+print_offline	CUPS is unavailable. Check the print service.	無法連線至 CUPS，請檢查列印服務。	CUPS に接続できません。印刷サービスを確認してください。	CUPS에 연결할 수 없습니다. 인쇄 서비스를 확인하세요.
+print_read_error	Could not read the print queues.	無法讀取列印佇列。	プリントキューを読み込めませんでした。	인쇄 대기열을 읽을 수 없습니다.
+print_no_printers	No printers are configured.	尚未設定印表機。	プリンターが設定されていません。	설정된 프린터가 없습니다.
+print_no_jobs	You have no pending print jobs.	目前沒有待處理的列印工作。	待機中のプリントジョブはありません。	대기 중인 인쇄 작업이 없습니다.
+print_limited	Showing the first 96 entries.	顯示前 96 筆資料。	最初の96件を表示しています。	처음 96개 항목을 표시합니다.
+print_choose_printer	Select a printer and choose a file to print.	選取印表機後，挑選要列印的檔案。	プリンターと印刷するファイルを選択してください。	프린터와 인쇄할 파일을 선택하세요.
+print_current_account	Pending jobs for this account	此帳號待處理的列印工作	このアカウントの待機中のジョブ	이 계정의 대기 중인 인쇄 작업
+print_choose_file	Choose a file to print	選擇要列印的檔案	印刷するファイルを選択	인쇄할 파일 선택
+print_no_file	No file selected	尚未選擇檔案	ファイル未選択	선택된 파일 없음
+print_idle	Idle	待命	待機中	대기
+print_active	Printing	列印中	印刷中	인쇄 중
+print_stopped	Paused	已暫停	一時停止中	일시 정지
+print_unknown	Unknown	未知	不明	알 수 없음
+print_default	Default	預設	デフォルト	기본값
+print_send	Print	列印	プリント	인쇄
+print_cancel_job	Cancel Print Job	取消列印工作	ジョブをキャンセル	인쇄 작업 취소
+print_confirm_send	Send this file to the printer?	確定將這個檔案送印？	このファイルを印刷しますか？	이 파일을 인쇄할까요?
+print_confirm_cancel	Cancel this print job?	確定取消這筆列印工作？	このプリントジョブをキャンセルしますか？	이 인쇄 작업을 취소할까요?
+print_sent	Print job submitted	已送出列印工作	ジョブを送信しました	인쇄 작업을 보냈습니다
+print_cancelled	Print job cancelled	已取消列印工作	ジョブをキャンセルしました	인쇄 작업을 취소했습니다
+print_unconfirmed	Could not confirm the result. Check the print queue.	無法確認操作結果，請檢查列印佇列。	結果を確認できませんでした。キューを確認してください。	작업 결과를 확인할 수 없습니다. 대기열을 확인하세요.
+print_stage_failed	Could not prepare this document for printing.	無法準備這份文件供列印。	この文書を印刷する準備ができませんでした。	이 문서를 인쇄할 준비를 할 수 없습니다.
+print_empty_text	The document is empty.	文件沒有內容。	文書が空です。	문서가 비어 있습니다.
 git_open_root	Open repository folder	開啟儲存庫目錄	リポジトリのフォルダを開く	저장소 폴더 열기
 git_loading	Reading the Git working tree…	正在讀取 Git 工作樹…	Git の作業ツリーを読み取り中…	Git 작업 트리 읽는 중…
 git_failed	Could not read the Git working tree.	無法讀取 Git 工作樹。	Git の作業ツリーを読み取れませんでした。	Git 작업 트리를 읽지 못했습니다.
@@ -652,6 +864,7 @@ files_recent_empty	No recently opened files.	沒有最近開啟的檔案。	最�
 files_recent_count	Files shown: %u	%u 個檔案	%u 件のファイル	파일 %u개
 files_home	Home folder	個人資料夾	ホームフォルダ	홈 폴더
 files_new_tab	New tab	新增分頁	新規タブ	새 탭
+files_reopen_tab	Reopen last closed tab	重新開啟上次關閉的分頁	最後に閉じたタブを開き直す	마지막으로 닫은 탭 다시 열기
 files_open_tab	Open in New Tab	在新分頁開啟	新規タブで開く	새 탭에서 열기
 files_open_parent	Open Parent Folder	開啟上層資料夾	親フォルダを開く	상위 폴더 열기
 files_open_terminal	Open in Terminal	在終端機開啟	ターミナルで開く	터미널에서 열기
@@ -665,6 +878,13 @@ files_default_app_scope	Applies to files ending in .%s	套用至副檔名為 .%s
 files_default_app_system	Use System Default	使用系統預設	システムのデフォルトを使用	시스템 기본값 사용
 files_default_app_saving	Saving the default app…	正在儲存預設開啟程式…	デフォルトのアプリを保存しています…	기본 앱을 저장하는 중…
 files_default_app_saved	Default app saved	已儲存預設開啟程式	デフォルトのアプリを保存しました	기본 앱을 저장했습니다
+files_default_extension	Filename extension	副檔名	ファイルの拡張子	파일 확장자
+files_default_lookup	Find default app	查詢預設開啟程式	既定のアプリを調べる	기본 앱 조회
+files_default_lookup_wait	Looking up the default app…	正在查詢預設開啟程式…	既定のアプリを確認しています…	기본 앱을 확인하는 중…
+files_default_inherited	System default	系統預設	システムの既定値	시스템 기본값
+files_default_change	Change default app	變更預設開啟程式	既定のアプリを変更	기본 앱 변경
+files_default_reset	Restore system default	還原系統預設	システムの既定値に戻す	시스템 기본값 복원
+files_default_choose	Choose a file to change its default app	選擇檔案以變更預設程式	ファイルを選んで既定のアプリを変更	파일을 선택하여 기본 앱 변경
 files_default_app_unsupported	This file has no supported extension	這個檔案沒有可設定的副檔名	このファイルの拡張子には対応していません	설정할 수 있는 확장자가 없습니다
 files_search_folder	Search This Folder	搜尋此資料夾	このフォルダを検索	이 폴더 검색
 files_terminal_directory_error	Could not open this folder in Terminal.	終端機無法開啟此資料夾。	ターミナルでこのフォルダを開けません。	터미널에서 이 폴더를 열 수 없습니다.
@@ -692,8 +912,13 @@ files_favorites_full	The Favorites list is full.	常用資料夾已達上限。	
 files_tab_limit	Up to eight tabs can be open.	最多可同時開啟八個分頁。	開けるタブは8個までです。	탭은 최대 8개까지 열 수 있습니다.
 files_copy_path	Copy path	複製路徑	パスをコピー	경로 복사
 files_duplicate	Duplicate	製作副本	複製	복제
+files_group_selection	New folder with selection	將選取項目移入新資料夾	選択項目を新規フォルダにまとめる	선택 항목을 새 폴더에 모으기
 files_create_symlink	Create Symbolic Link	建立符號連結	シンボリックリンクを作成	심볼릭 링크 만들기
+files_show_link_target	Show Link Target	顯示連結目標	リンク先を表示	링크 대상 표시
+files_link_target_missing	Link target not found.	找不到連結目標。	リンク先が見つかりません。	링크 대상을 찾을 수 없습니다.
+files_link_target_loop	The symbolic links form a loop or the chain is too long.	符號連結形成循環或層數過多。	シンボリックリンクが循環しているか、連鎖が長すぎます。	심볼릭 링크가 순환하거나 연결 단계가 너무 많습니다.
 files_zip_pack	Compress to ZIP	壓縮成 ZIP	ZIP に圧縮	ZIP으로 압축
+files_archive_open	View archive contents	檢視壓縮檔內容	アーカイブの内容を表示	압축 파일 내용 보기
 files_zip_unpack	Extract	解壓縮	展開	압축 풀기
 files_zip_all	Extract all	全部解壓縮	すべて展開	모두 압축 풀기
 files_zip_member	Extract selected file	解開所選檔案	選択したファイルを展開	선택한 파일 압축 풀기
@@ -716,6 +941,8 @@ files_zip_limit	The archive exceeds the size or item limit.	超出壓縮檔的�
 files_zip_full	There is not enough free space.	磁碟可用空間不足。	ディスクの空き容量が不足しています。	디스크 여유 공간이 부족합니다.
 files_info	Get Info	取得資訊	情報を見る	정보 보기
 files_info_kind	Kind	類型	種類	종류
+files_sort_kind_hint	Sort by kind (F7)	依類型排序（F7）	種類で並べ替え（F7）	종류별 정렬 (F7)
+files_sort_kind_unavailable	Update the file service to sort by kind.	請更新檔案服務以使用類型排序。	種類で並べ替えるにはファイルサービスを更新してください。	종류별 정렬을 사용하려면 파일 서비스를 업데이트하세요.
 files_info_file	File	檔案	ファイル	파일
 files_info_folder	Folder	資料夾	フォルダ	폴더
 files_info_symlink	Symbolic link	符號連結	シンボリックリンク	심볼릭 링크
@@ -733,6 +960,16 @@ files_info_modified	Modified	修改時間	変更日時	수정 시간
 files_info_created	Created	建立時間	作成日時	생성 시간
 files_info_accessed	Accessed	存取時間	アクセス日時	접근 시간
 files_info_mode	Permissions	權限	アクセス権	권한
+files_acl_show	Show access control list	顯示存取控制清單	アクセス制御リストを表示	접근 제어 목록 표시
+files_acl_hide	Hide access control list	隱藏存取控制清單	アクセス制御リストを非表示	접근 제어 목록 숨기기
+files_acl_access	Access ACL	存取規則	アクセス ACL	접근 ACL
+files_acl_default	Default ACL	預設規則	既定 ACL	기본 ACL
+files_acl_unavailable	Could not read the access control list.	無法讀取存取控制清單。	アクセス制御リストを読み取れませんでした。	접근 제어 목록을 읽을 수 없습니다.
+files_xattrs_show	Show extended attributes	顯示延伸屬性	拡張属性を表示	확장 속성 표시
+files_xattrs_hide	Hide extended attributes	收合延伸屬性	拡張属性を非表示	확장 속성 숨기기
+files_xattrs_title	Extended attributes	延伸屬性	拡張属性	확장 속성
+files_xattrs_empty	No extended attributes	沒有延伸屬性	拡張属性なし	확장 속성 없음
+files_xattrs_unavailable	Could not read extended attributes.	無法讀取延伸屬性。	拡張属性を読み取れませんでした。	확장 속성을 읽을 수 없습니다.
 files_permissions_edit	Edit permissions	編輯權限	アクセス権を編集	권한 편집
 files_permissions_read	Read	讀取	読み出し	읽기
 files_permissions_write	Write	寫入	書き込み	쓰기
@@ -794,6 +1031,30 @@ files_compare_type_differs	Type differs	項目類型不同	種類が異なりま
 files_compare_link_differs	Link target differs	連結目標不同	リンク先が異なります	링크 대상 다름
 files_compare_unchecked	Unchecked	未確認	未確認	미확인
 files_info_largest	Largest items	用量排行	容量の大きい項目	사용량이 큰 항목
+files_info_direct_items	Direct items	直屬項目	直下の項目	바로 아래 항목
+files_info_largest_files	Large files	大型檔案	大きいファイル	대용량 파일
+files_usage_types	File types	檔案類型	ファイルの種類	파일 유형
+files_usage_images	Images	圖片	画像	이미지
+files_usage_audio	Audio	音訊	音声	오디오
+files_usage_video	Videos	影片	動画	동영상
+files_usage_documents	Documents and logs	文件與日誌	書類とログ	문서 및 로그
+files_usage_archives	Archives	壓縮檔	アーカイブ	압축 파일
+files_usage_packages	Install packages	安裝套件	インストールパッケージ	설치 패키지
+files_usage_disk_images	Disk images	磁碟映像	ディスクイメージ	디스크 이미지
+files_usage_models	Model weights	模型權重	モデルの重み	모델 가중치
+files_usage_code	Code and settings	程式碼與設定	コードと設定	코드 및 설정
+files_usage_hard_links	Hard-linked files	硬連結檔案	ハードリンクされたファイル	하드 링크 파일
+files_usage_other	Other files	其他檔案	その他のファイル	기타 파일
+files_usage_metadata	Folders and links	資料夾與連結	フォルダーとリンク	폴더 및 링크
+files_usage_type_count	%llu items	%llu 項	%llu 件	%llu개
+files_users_title	Processes using this item	使用此項目的程序	使用中のプロセス	이 항목을 사용하는 프로세스
+files_users_mapping	Memory mapping	記憶體映射	メモリーマッピング	메모리 매핑
+files_users_empty	No visible process is using this item.	未找到可查閱且正在使用此項目的程序。	この項目を使用中の表示可能なプロセスはありません。	이 항목을 사용하는 조회 가능한 프로세스가 없습니다.
+files_users_partial	Partial results due to permissions or scan limits.	部分結果，讀取權限或掃描範圍受限。	アクセス権または検索上限のため、一部の結果のみ表示しています。	권한 또는 검색 제한으로 일부 결과만 표시합니다.
+files_users_cancelled	Process lookup canceled.	已取消程序查詢。	プロセスの検索をキャンセルしました。	프로세스 조회가 취소되었습니다.
+files_info_show_location	Show file location	顯示檔案位置	ファイルの場所を表示	파일 위치 보기
+files_info_analyze_child	Analyze this folder	分析這個資料夾	このフォルダーを分析	이 폴더 분석
+files_info_scan_progress	%llu scanned · %s allocated	已掃描 %llu 項 · 已配置 %s	%llu 件走査済み · %s 割り当て済み	%llu개 검색됨 · %s 할당됨
 files_info_total	Folder allocated space	目錄總配置空間	フォルダの割り当て済み領域	폴더 전체 할당 공간
 files_info_children	Direct items	直屬項目	直下の項目	바로 아래 항목
 files_info_scan_errors	Read errors	讀取錯誤	読み取りエラー	읽기 오류
@@ -903,6 +1164,14 @@ files_saved_search_full	You can save up to 32 searches.	最多可儲存 32 組�
 files_search_name	File or folder name	檔案或資料夾名稱	ファイルまたはフォルダ名	파일 또는 폴더 이름
 files_search_name_mode	Name	名稱	名前	이름
 files_search_content_mode	Text content	文字內容	テキスト内容	텍스트 내용
+hint_search_regex	Regular expression	正規表示式	正規表現	정규 표현식
+files_search_pattern_invalid	Check the regular expression.	請檢查正規表示式。	正規表現を確認してください。	정규 표현식을 확인하세요.
+files_search_criteria_mode	Criteria	條件	条件	조건
+files_search_criteria_example	kind:file ext:pdf report	kind:file ext:pdf 季報	kind:file ext:pdf 報告	kind:file ext:pdf 보고서
+files_search_criteria_hint	Put filters before the name.	條件放在名稱之前。	条件は名前の前に置きます。	검색 조건은 이름 앞에 놓으세요.
+files_search_depth_hint	depth:1 first level · scope:volume same mount	depth:1 第一層 · scope:volume 目前掛載	depth:1 直下 · scope:volume 同じマウント	depth:1 바로 아래 · scope:volume 현재 마운트
+files_search_criteria_invalid	Check the search criteria. Example kind:file ext:pdf	請確認搜尋條件。範例為 kind:file ext:pdf。	検索条件を確認してください。指定例は kind:file ext:pdf です。	검색 조건을 확인하세요. 입력 예시는 kind:file ext:pdf입니다.
+files_search_criteria_empty	No items match these criteria.	沒有符合條件的項目。	条件に一致する項目がありません。	조건과 일치하는 항목이 없습니다.
 files_search_content	Text in the file	檔案中的文字	ファイル内のテキスト	파일 속 텍스트
 files_search_line	Line %u	第 %u 行	%u 行目	%u행
 files_search_excerpt	Excerpt	摘錄	抜粋	발췌
@@ -910,7 +1179,8 @@ files_search_match_gone	The file no longer contains this text.	檔案已沒有�
 files_search_match_limit	Text search supports files up to 2 MiB.	文字搜尋支援的檔案上限為 2 MiB。	テキスト検索は 2 MiB までのファイルに対応します。	텍스트 검색은 최대 2 MiB 파일을 지원합니다.
 files_search_stop	Stop search	停止搜尋	検索を停止	검색 중지
 files_search_stopped	Search stopped	已停止搜尋	検索を停止しました	검색이 중지되었습니다
-files_search_locate	Open location	開啟所在位置	保存場所を開く	위치 열기
+files_search_locate	Show in Folder	在資料夾中顯示	フォルダ内に表示	폴더에서 보기
+files_reveal_unavailable	Folder opened. Update the file service to select the item.	已開啟資料夾，更新檔案服務後可定位項目。	フォルダを開きました。項目の選択にはファイルサービスの更新が必要です。	폴더를 열었습니다. 항목을 선택하려면 파일 서비스를 업데이트하세요.
 files_search_matches	Matches	符合項目	一致する項目	일치하는 항목
 files_search_empty	No matching names.	沒有符合的檔名。	一致する名前はありません。	일치하는 이름이 없습니다.
 files_search_content_empty	No files contain this text.	沒有檔案包含這段文字。	このテキストを含むファイルはありません。	이 텍스트를 포함한 파일이 없습니다.
@@ -935,14 +1205,32 @@ files_preview_previous	Previous item	上一個	前の項目	이전 항목
 files_preview_next	Next item	下一個	次の項目	다음 항목
 files_preview_end	No more files in this direction.	這個方向沒有其他檔案。	この方向に別のファイルはありません。	이 방향에 다른 파일이 없습니다.
 files_image_dimensions	Image size	圖片尺寸	画像サイズ	이미지 크기
+files_image_export	Export Image	匯出圖片	画像を書き出す	이미지 내보내기
+files_image_export_format	Format	格式	形式	형식
+files_image_export_size	Maximum width and height	寬度與高度上限	幅と高さの上限	너비와 높이 제한
+files_image_export_original	Original size	原始尺寸	元のサイズ	원본 크기
+files_image_export_single	Animated images export the preview frame.	動態圖片會匯出預覽畫格。	アニメーション画像はプレビューのフレームを書き出します。	애니메이션 이미지는 미리 보기 프레임을 내보냅니다.
+files_image_export_white	JPEG uses a white background.	JPEG 使用白色背景。	JPEG の背景は白になります。	JPEG는 흰색 배경을 사용합니다.
+files_image_export_working	Exporting image	正在匯出圖片	画像を書き出しています	이미지 내보내는 중
+files_image_export_saved	Image exported	已匯出圖片	画像を書き出しました	이미지를 내보냈습니다
+files_image_export_cancelled	Image export cancelled	已取消圖片匯出	画像の書き出しをキャンセルしました	이미지 내보내기를 취소했습니다
 files_font_glyphs	%u glyphs	%u 個字形	%u グリフ	글리프 %u개
 files_font_previous	Previous face	上一個字型	前のフォント	이전 글꼴
 files_font_next	Next face	下一個字型	次のフォント	다음 글꼴
 files_font_no_outline	No previewable outlines in this face.	此字型沒有可預覽的外框。	このフォントにプレビュー可能なアウトラインがありません。	이 글꼴에 미리 볼 수 있는 윤곽선이 없습니다.
+files_pdf_page	Page %u of %u	第 %u 頁，共 %u 頁	%u / %u ページ	%u / %u 페이지
+files_pdf_previous	Previous PDF page	上一頁 PDF	PDF の前のページ	이전 PDF 페이지
+files_pdf_next	Next PDF page	下一頁 PDF	PDF の次のページ	다음 PDF 페이지
+files_pdf_engine	Poppler PDF tools are unavailable.	未安裝 Poppler PDF 工具。	Poppler PDF ツールがありません。	Poppler PDF 도구가 설치되어 있지 않습니다.
+files_pdf_password	This PDF requires a password.	此 PDF 需要密碼。	この PDF にはパスワードが必要です。	이 PDF에는 암호가 필요합니다.
+files_pdf_invalid	This PDF could not be previewed.	無法預覽此 PDF。	この PDF をプレビューできません。	이 PDF를 미리 볼 수 없습니다.
+files_pdf_timeout	The PDF preview timed out.	PDF 預覽逾時。	PDF のプレビューがタイムアウトしました。	PDF 미리 보기 시간이 초과되었습니다.
 files_change_unsupported	The file system does not support this operation.	檔案系統不支援此操作。	ファイルシステムはこの操作に対応していません。	파일 시스템이 이 작업을 지원하지 않습니다.
 files_invalid	Enter a valid name or path.	請輸入有效的名稱或路徑。	有効な名前またはパスを入力してください。	유효한 이름이나 경로를 입력하세요.
 files_io	The file operation could not finish.	無法完成檔案操作。	ファイル操作を完了できませんでした。	파일 작업을 완료할 수 없습니다.
 files_select_all	Select all	全選	すべて選択	모두 선택
+files_select_invert	Invert selection	反向選取	選択範囲を反転	선택 영역 반전
+files_select_none	Clear selection	取消選取	選択を解除	선택 해제
 files_selected_count	%u items selected	已選取 %u 項	%u 件を選択中	%u개 항목 선택됨
 files_batch_result	%u completed · %u failed	已完成 %u 項 · 失敗 %u 項	%u 件完了 · %u 件失敗	%u개 완료 · %u개 실패
 files_batch_stopped	%u completed · %u unfinished	已完成 %u 項 · 未完成 %u 項	%u 件完了 · %u 件未完了	%u개 완료 · %u개 미완료
@@ -1000,6 +1288,42 @@ bt_denied	The request was declined.	要求已被拒絕。	要求が拒否され�
 bt_failed	Bluetooth operation failed.	未能完成藍牙操作。	Bluetoothの操作に失敗しました。	블루투스 작업이 실패했습니다.
 net_title	Network	網路	ネットワーク	네트워크
 net_status	Network status	網路狀態	ネットワークの状態	네트워크 상태
+firewall_title	Firewall	防火牆	ファイアウォール	방화벽
+firewall_inbound	Inbound firewall	入站防火牆	受信ファイアウォール	인바운드 방화벽
+firewall_enabled	Blocking unsolicited inbound traffic	已防護，封鎖未放行的入站連線	許可されていない受信接続をブロック中	허용되지 않은 인바운드 연결 차단 중
+firewall_protected	Protected	已防護	保護中	보호 중
+firewall_blocked_packets	Packets blocked	已攔截封包	ブロックしたパケット	차단된 패킷
+firewall_unavailable	Firewall unavailable on this system	此系統無法使用防火牆	このシステムではファイアウォールを利用できません	이 시스템에서 방화벽을 사용할 수 없음
+firewall_unverified	Kernel protection could not be verified	目前無法確認核心防護狀態	カーネルの保護状態を確認できません	커널 보호 상태를 확인할 수 없음
+firewall_rules_inactive	Firewall enabled · Kernel rules inactive	防火牆已啟用，但核心規則尚未生效	ファイアウォールは有効、カーネルルールは未適用	방화벽 켜짐 · 커널 규칙 미적용
+firewall_still_protected	Firewall off · Kernel rules still active	防火牆開關已關閉，核心規則仍在運作	ファイアウォールは無効、カーネルルールは適用中	방화벽 꺼짐 · 커널 규칙 적용 중
+firewall_working	Updating firewall status…	正在更新防火牆狀態…	ファイアウォールの状態を更新中…	방화벽 상태 업데이트 중…
+firewall_failed	Could not apply or read firewall rules	無法套用或讀取防火牆規則	ファイアウォール規則を適用または読み取りできません	방화벽 규칙을 적용하거나 읽을 수 없음
+firewall_rules	Service and manual exceptions	服務連動與手動放行	サービス連携と手動の例外	서비스 연동 및 수동 예외
+firewall_service_policies	Automatic service exceptions	內建服務自動放行	サービスの自動許可	서비스 자동 허용
+firewall_service_policy_note	Manual rules still apply.	手動放行規則仍然有效。	手動の許可ルールは引き続き有効です。	수동 허용 규칙은 계속 적용됩니다.
+firewall_empty	No inbound exceptions	目前沒有入站放行項目	受信の例外はありません	인바운드 예외 없음
+firewall_any	Any	不限	任意	모두
+firewall_ssh	SSH service	SSH 服務	SSH サービス	SSH 서비스
+firewall_yourdesk	YourDesk host	YourDesk 主機	YourDesk ホスト	YourDesk 호스트
+firewall_manual	Manual rule	手動規則	手動規則	수동 규칙
+firewall_add	Add inbound rule	新增入站規則	受信ルールを追加	인바운드 규칙 추가
+firewall_edit	Edit inbound rule	編輯入站規則	受信ルールを編集	인바운드 규칙 편집
+firewall_rule_missing	The original rule changed or was removed.	原規則已變更或移除。	元のルールは変更または削除されました。	기존 규칙이 변경되었거나 삭제되었습니다.
+firewall_rule_exists	This rule already exists.	相同的規則已存在。	同じルールが既に存在します。	동일한 규칙이 이미 있습니다.
+firewall_remove	Remove rule	移除規則	ルールを削除	규칙 제거
+firewall_pause_rule	Pause rule	暫停規則	ルールを一時停止	규칙 일시 중지
+firewall_resume_rule	Resume rule	恢復規則	ルールを再開	규칙 다시 사용
+firewall_remove_prompt	Remove this inbound rule?	確定移除這條入站規則？	この受信ルールを削除しますか？	이 인바운드 규칙을 제거할까요?
+firewall_rule_port	Port	連接埠	ポート	포트
+firewall_rule_ports	Port or range	連接埠或範圍	ポートまたは範囲	포트 또는 범위
+firewall_ports_invalid	Enter a port from 1 to 65535, or a range such as 5000-5010.	請輸入 1 至 65535 的連接埠，或 5000-5010 這類範圍。	1～65535 のポートまたは 5000-5010 などの範囲を入力してください。	1~65535의 포트 또는 5000-5010 같은 범위를 입력하세요.
+firewall_rule_source	Source IP or CIDR	來源 IP 或 CIDR	送信元 IP または CIDR	출발지 IP 또는 CIDR
+firewall_rule_any_source	Blank allows any source	留空表示不限來源	空欄の場合は送信元の制限なし	비워 두면 모든 출발지 허용
+firewall_source_invalid	Enter a valid source IP or CIDR.	請輸入有效的來源 IP 或 CIDR。	有効な送信元 IP または CIDR を入力してください。	유효한 출발지 IP 또는 CIDR을 입력하세요.
+firewall_rule_interface	Inbound interface	入站網路介面	受信インターフェース	인바운드 인터페이스
+firewall_rule_any_interface	Blank allows any interface	留空表示不限介面	空欄の場合はすべてのインターフェースを許可	비워 두면 모든 인터페이스 허용
+firewall_interface_invalid	Enter a valid interface name, such as eth0.	請輸入有效的介面名稱，例如 eth0。	eth0 などの有効なインターフェース名を入力してください。	eth0과 같은 유효한 인터페이스 이름을 입력하세요.
 net_wifi_setup	Wi-Fi settings	Wi-Fi 設定	Wi-Fi 設定	Wi-Fi 설정
 net_cable	Ethernet	有線網路	有線 LAN	유선 네트워크
 net_no_adapter	No adapter detected	未偵測到介面	アダプター未検出	어댑터 없음
@@ -1010,11 +1334,27 @@ net_wifi_radio	Wi-Fi link	無線鏈路	Wi-Fi リンク	Wi-Fi 링크
 net_wifi_radio_unavailable	Radio data is unavailable	目前沒有射頻資料	無線情報を取得できません	무선 정보를 가져올 수 없음
 net_wifi_channel	Channel and band	頻道與頻段	チャネルと帯域	채널 및 대역
 net_wifi_frequency	Frequency	工作頻率	周波数	주파수
+net_wifi_center_freq	Center freq. (MHz)	中心頻率（MHz）	中心周波数 (MHz)	중심 주파수 (MHz)
 net_wifi_width	Channel width	頻道寬度	チャネル幅	채널 폭
 net_wifi_tx_rate	Transmit link rate	傳送鏈路速率	送信リンク速度	송신 링크 속도
+net_wifi_avg_signal	Average signal	平均訊號	平均信号強度	평균 신호
 net_wifi_noise	Noise	雜訊	ノイズ	잡음
+net_wifi_snr	Signal-to-noise	訊雜比（SNR）	信号対雑音比 (SNR)	신호 대 잡음비
 net_wifi_key_mgmt	Key management	金鑰管理	鍵管理	키 관리
 net_diagnostics	Network diagnostics	網路診斷	ネットワーク診断	네트워크 진단
+net_config	DNS configuration	DNS 設定	DNS 設定	DNS 설정
+net_config_wait	Reading DNS configuration…	正在讀取 DNS 設定…	DNS 設定を読み込み中…	DNS 설정을 읽는 중…
+net_config_failed	Could not read the DNS configuration.	無法讀取 DNS 設定。	DNS 設定を読み込めませんでした。	DNS 설정을 읽을 수 없습니다.
+net_config_missing	DNS configuration file is missing.	找不到 DNS 設定檔。	DNS 設定ファイルが見つかりません。	DNS 설정 파일이 없습니다.
+net_config_empty	DNS configuration has no entries.	DNS 設定檔沒有項目。	DNS 設定ファイルに項目がありません。	DNS 설정 파일에 항목이 없습니다.
+net_config_limited	Showing part of the DNS configuration.	僅顯示部分 DNS 設定。	DNS 設定の一部を表示しています。	DNS 설정의 일부를 표시합니다.
+net_config_copied	DNS configuration copied	已複製 DNS 設定	DNS 設定をコピーしました	DNS 설정을 복사했습니다
+net_config_copy_limited	Clipboard contains part of the DNS configuration.	剪貼簿已複製部分 DNS 設定。	DNS 設定の一部をコピーしました。	DNS 설정의 일부를 복사했습니다.
+net_config_server	DNS server	DNS 伺服器	DNS サーバー	DNS 서버
+net_config_local	Local DNS server	本機 DNS 伺服器	ローカル DNS サーバー	로컬 DNS 서버
+net_config_search	Search domain	搜尋網域	検索ドメイン	검색 도메인
+net_config_option	Resolver option	解析器選項	リゾルバーオプション	리졸버 옵션
+net_config_invalid	Invalid entries	無效設定列	無効な設定行	유효하지 않은 설정 줄
 net_ping	Ping test	Ping 連線測試	Ping テスト	Ping 연결 테스트
 net_ping_run	Test	測試	テスト	테스트
 net_ping_failed	Ping failed. Check the route and ICMP permissions.	Ping 測試失敗。請檢查路由與 ICMP 權限。	Ping に失敗しました。経路と ICMP の権限を確認してください。	Ping 테스트에 실패했습니다. 경로와 ICMP 권한을 확인하세요.
@@ -1030,6 +1370,55 @@ net_trace_reached	Destination reached · %s	已到達目的位址 · %s	宛先�
 net_trace_unreached	Destination unconfirmed · %s	未確認到達目的位址 · %s	宛先への到達を確認できず · %s	목적지 도달 여부 미확인 · %s
 net_trace_copy	Copy route results	複製追蹤結果	追跡結果をコピー	경로 추적 결과 복사
 net_trace_copied	Route results copied	已複製追蹤結果	追跡結果をコピーしました	경로 추적 결과 복사됨
+net_route	Local routing	本機路由	ローカル経路	로컬 경로
+net_route_destination	Destination IPv4 or IPv6	目的 IPv4 或 IPv6 位址	宛先の IPv4 または IPv6	목적지 IPv4 또는 IPv6
+net_route_wait	Looking up the local route…	正在查詢本機路由…	ローカル経路を検索中…	로컬 경로 조회 중…
+net_route_failed	Could not read the local route.	無法取得本機路由。	ローカル経路を取得できませんでした。	로컬 경로를 읽을 수 없습니다.
+net_route_invalid	Enter one IPv4 or IPv6 address.	請輸入一個 IPv4 或 IPv6 位址。	IPv4 または IPv6 アドレスを 1 件入力してください。	IPv4 또는 IPv6 주소를 하나 입력하세요.
+net_route_unreachable	No route to this address.	找不到前往這個位址的路由。	このアドレスへの経路がありません。	이 주소로 가는 경로가 없습니다.
+net_route_source	Source address	來源位址	送信元アドレス	출발지 주소
+net_route_direct	No gateway	無閘道	ゲートウェイなし	게이트웨이 없음
+net_route_table	Routing table	路由表	ルーティングテーブル	라우팅 테이블
+net_route_metric	Route metric	路由度量	経路メトリック	경로 메트릭
+net_route_copied	Local route copied	已複製本機路由	ローカル経路をコピーしました	로컬 경로 복사됨
+net_tcp	TCP	TCP	TCP	TCP
+net_tcp_endpoint	Hostname:port or [IPv6]:port	主機名稱:連接埠 或 [IPv6]:連接埠	ホスト名:ポート または [IPv6]:ポート	호스트 이름:포트 또는 [IPv6]:포트
+net_tcp_run	Test TCP connection	測試 TCP 連線	TCP 接続をテスト	TCP 연결 테스트
+net_tcp_wait	Testing TCP connection…	正在測試 TCP 連線…	TCP 接続をテスト中…	TCP 연결 테스트 중…
+net_tcp_failed	Could not run the TCP test.	無法執行 TCP 測試。	TCP テストを実行できませんでした。	TCP 테스트를 실행할 수 없습니다.
+net_tcp_copied	TCP results copied	已複製 TCP 測試結果	TCP テスト結果をコピーしました	TCP 테스트 결과 복사됨
+net_tcp_connected	Connected	已連線	接続済み	연결됨
+net_tcp_refused	Connection refused	連線遭拒	接続を拒否されました	연결 거부됨
+net_tcp_timed_out	Connection timed out	連線逾時	接続がタイムアウトしました	연결 시간 초과
+net_tcp_unreachable	Destination unreachable	目的地無法到達	宛先に到達できません	목적지에 연결할 수 없음
+net_tcp_denied	Connection not permitted	連線未獲准	接続が許可されていません	연결이 허용되지 않음
+net_tcp_connect_failed	Connection failed	連線失敗	接続に失敗しました	연결 실패
+net_tcp_partial	Some addresses were not tested.	部分位址尚未測試。	一部のアドレスは未テストです。	일부 주소가 테스트되지 않았습니다.
+net_tls	TLS	TLS	TLS	TLS
+net_tls_endpoint	Hostname or host:port (default 443)	主機名稱或主機:連接埠（預設 443）	ホスト名またはホスト:ポート（既定 443）	호스트 이름 또는 호스트:포트(기본 443)
+net_tls_run	Test TLS handshake	測試 TLS 握手	TLS ハンドシェイクをテスト	TLS 핸드셰이크 테스트
+net_tls_wait	Testing TLS handshake…	正在測試 TLS 握手…	TLS ハンドシェイクをテスト中…	TLS 핸드셰이크 테스트 중…
+net_tls_failed	Could not run the TLS test.	無法執行 TLS 測試。	TLS テストを実行できませんでした。	TLS 테스트를 실행할 수 없습니다.
+net_tls_copied	TLS results copied	已複製 TLS 診斷結果	TLS 診断結果をコピーしました	TLS 진단 결과 복사됨
+net_tls_result	Verification result	驗證結果	検証結果	검증 결과
+net_tls_address	Target address	目標位址	宛先アドレス	대상 주소
+net_tls_transport	TCP result	TCP 結果	TCP の結果	TCP 결과
+net_tls_protocol	TLS version	TLS 版本	TLS バージョン	TLS 버전
+net_tls_cipher	Cipher suite	密碼套件	暗号スイート	암호 모음
+net_tls_alpn	ALPN	ALPN	ALPN	ALPN
+net_tls_not_before	Certificate valid from	憑證生效時間	証明書の有効期間開始	인증서 유효 시작
+net_tls_not_after	Certificate expires	憑證到期時間	証明書の有効期限	인증서 만료
+net_tls_sha256	Certificate SHA-256	憑證 SHA-256	証明書 SHA-256	인증서 SHA-256
+net_tls_trusted	Certificate verified	憑證通過驗證	証明書を検証しました	인증서 검증 성공
+net_tls_tcp_failed	TCP connection failed	無法建立 TCP 連線	TCP 接続に失敗しました	TCP 연결 실패
+net_tls_trust_store	No system trust roots loaded	系統未載入信任根憑證	システムの信頼ルートが読み込まれていません	시스템 신뢰 루트가 로드되지 않음
+net_tls_timed_out	TLS handshake timed out	TLS 握手逾時	TLS ハンドシェイクがタイムアウトしました	TLS 핸드셰이크 시간 초과
+net_tls_unknown_issuer	Untrusted certificate issuer	憑證簽發者不受信任	証明書の発行元は信頼されていません	신뢰할 수 없는 인증서 발급자
+net_tls_name_mismatch	Certificate name mismatch	憑證與主機名稱不符	証明書とホスト名が一致しません	인증서와 호스트 이름 불일치
+net_tls_expired	Certificate expired	憑證已過期	証明書の有効期限が切れています	인증서 만료됨
+net_tls_not_yet_valid	Certificate not yet valid	憑證尚未生效	証明書はまだ有効ではありません	인증서가 아직 유효하지 않음
+net_tls_invalid_cert	Certificate verification failed	憑證未通過驗證	証明書の検証に失敗しました	인증서 검증 실패
+net_tls_handshake_failed	TLS handshake failed	無法完成 TLS 握手	TLS ハンドシェイクに失敗しました	TLS 핸드셰이크 실패
 net_lookup	Name resolution	名稱解析	名前解決	이름 확인
 net_lookup_host	Hostname or IP address	主機名稱或 IP 位址	ホスト名または IP アドレス	호스트 이름 또는 IP 주소
 net_lookup_run	Resolve	查詢	検索	조회
@@ -1043,9 +1432,31 @@ net_lookup_failed	Name resolution failed. Check the network and try again.	名�
 net_lookup_cancelled	Lookup cancelled	已取消查詢	検索をキャンセルしました	조회를 취소했습니다
 card_details	Details	詳細內容	詳細	자세히
 settings_connectivity	Connections	連線	接続	연결
+settings_ipmi	IPMI	IPMI	IPMI	IPMI
+settings_redfish	Redfish	Redfish	Redfish	Redfish
+settings_listen_port	Listening port	監聽連接埠	待受ポート	수신 포트
+settings_port_range	Enter a port from 1 to 65535.	請輸入 1 至 65535 的連接埠。	1 ～ 65535 のポートを入力してください。	1~65535 사이의 포트를 입력하세요.
+settings_port_invalid	Invalid port number	連接埠號碼無效	ポート番号が無効です	포트 번호가 올바르지 않습니다
+settings_port_save	Save	儲存	保存	저장
+settings_listener_unconfigured	External access is not configured	尚未設定對外連線	外部接続は未設定です	외부 연결이 설정되지 않음
+settings_listener_unavailable	Live service status unavailable	無法取得服務即時狀態	サービスの稼働状態を取得できません	서비스 실시간 상태를 확인할 수 없음
+settings_listener_applying	Applying listener settings…	正在套用監聽設定…	待受設定を適用中…	수신 설정 적용 중…
+settings_listener_active	Listening	正在監聽	待受中	수신 대기 중
+settings_listener_conflict	The listening port is already in use	監聽連接埠已被占用	待受ポートは使用中です	수신 포트가 이미 사용 중
+settings_listener_address	The listening address is unavailable	監聽位址無法使用	待受アドレスを使用できません	수신 주소를 사용할 수 없음
+settings_listener_access	Permission denied while starting the service	啟動服務時權限不足	サービス起動の権限がありません	서비스 시작 권한이 부족함
+settings_listener_invalid	Invalid listener settings	監聽設定無效	待受設定が無効です	수신 설정이 잘못됨
+settings_listener_failed	The listener could not start	監聽服務啟動失敗	待受サービスを起動できません	수신 서비스를 시작할 수 없음
+settings_listener_saved	Port saved	已儲存連接埠	ポートを保存しました	포트가 저장됨
+settings_switch_on	On	開啟	オン	켬
+settings_switch_off	Off	關閉	オフ	끔
+settings_switch_save_failed	Could not save the setting	無法儲存設定	設定を保存できませんでした	설정을 저장하지 못했습니다
+settings_switch_sharing	Sharing	共享	共有	공유
 settings_interaction	Language and input	語言與輸入	言語と入力	언어 및 입력
 settings_device	Device	裝置	デバイス	기기
 settings_system	System	系統	システム	시스템
+settings_search	Find a setting	搜尋系統設定	システム設定を検索	시스템 설정 검색
+settings_open_failed	Could not open this setting.	無法開啟這個設定頁。	この設定を開けませんでした。	이 설정을 열 수 없습니다.
 setup_title	Install AgenticOS	安裝 AgenticOS	AgenticOS をインストール	AgenticOS 설치
 setup_source	Package source	套件來源	パッケージの場所	패키지 위치
 setup_source_wait	Connect to the network or attach a package volume, then refresh.	請連上網路或接上套件磁碟，再按重新整理。	パッケージメディアを接続して更新してください。	로컬 패키지 디스크를 연결한 후 새로 고치세요.
@@ -1067,6 +1478,9 @@ dev_busy	Installing developer tools…	正在安裝開發工具…	開発ツー�
 dev_ready	Ask the Agent to build a C, C++ or Rust app.	可以請 Agent 用 C、C++ 或 Rust 開發 App。	Agent に C、C++、Rust アプリの作成を依頼できます。	Agent에게 C, C++, Rust 앱 개발을 요청하세요.
 dev_failed	Installation failed. Check the package source and try again.	安裝失敗，請檢查套件來源後重試。	インストール失敗。パッケージの取得先を確認して再試行してください。	설치 실패. 패키지 소스를 확인하고 다시 시도하세요.
 setup_target	Installation disk	安裝目標磁碟	インストール先	설치 디스크
+setup_capacity	Use (GB)	使用容量（GB）	使用容量（GB）	사용 용량(GB)
+setup_capacity_hint	0 uses the entire disk.	0 代表使用整顆磁碟。	0 でディスク全体を使用します。	0은 디스크 전체를 사용합니다.
+setup_capacity_invalid	Enter 0 or a whole size from 13 GB up to the disk capacity.	請輸入 0，或輸入 13 GB 以上且不超過磁碟容量的整數。	0 または 13 GB 以上でディスク容量以内の整数を入力してください。	0 또는 13 GB 이상 디스크 용량 이하의 정수를 입력하세요.
 setup_empty	Attach an empty disk of at least 12 GiB.	請接上至少 12 GiB 的空白磁碟。	12 GiB 以上の空のディスクを接続してください。	12 GiB 이상의 빈 디스크를 연결하세요.
 setup_confirm	Format the selected disk and install?	要格式化所選磁碟並安裝嗎？	選んだディスクを初期化してインストールしますか？	선택한 디스크를 포맷하고 설치할까요?
 setup_write	Format and install	格式化並安裝	初期化してインストール	포맷 후 설치
@@ -1108,6 +1522,8 @@ proc_private	Details unavailable	無法取得詳細資料	詳細を取得でき�
 proc_search	Name or PID	名稱或 PID	名前または PID	이름 또는 PID
 proc_search_empty	No matching processes.	沒有符合的程序。	一致するプロセスがありません。	일치하는 프로세스가 없습니다.
 proc_tree	Process tree	程序樹	プロセスツリー	프로세스 트리
+proc_expand	Expand child processes	展開子程序	子プロセスを展開	하위 프로세스 펼치기
+proc_collapse	Collapse child processes	收合子程序	子プロセスを折りたたむ	하위 프로세스 접기
 proc_resource_files	Open files	開啟的檔案	開いているファイル	열린 파일
 proc_resource_files_short	Files	檔案	ファイル	파일
 proc_deleted_files	Deleted files	已刪除檔案	削除済みファイル	삭제된 파일
@@ -1126,6 +1542,24 @@ proc_gpu_active	Active	使用中	使用中	사용 중
 proc_gpu_purgeable	Purgeable	可清除	解放可能	해제 가능
 proc_gpu_engine	Engine	引擎	エンジン	엔진
 proc_gpu_busy_time	Busy time %s	累計忙碌 %s	累積稼働時間 %s	누적 사용 시간 %s
+proc_activity	I/O and page faults	I/O 與缺頁	I/O とページフォールト	I/O와 페이지 폴트
+proc_activity_short	I/O	I/O	I/O	I/O
+proc_activity_storage	Storage I/O totals	儲存讀寫累計	ストレージ I/O の累計	저장장치 I/O 누계
+proc_activity_read	Storage bytes read	儲存讀取量	ストレージ読み取り量	저장장치 읽기 용량
+proc_activity_write	Storage bytes written	儲存寫入量	ストレージ書き込み量	저장장치 쓰기 용량
+proc_activity_cancelled	Cancelled writes	取消寫回量	取り消された書き込み量	취소된 쓰기 용량
+proc_activity_syscalls	System call I/O totals	系統呼叫讀寫累計	システムコール I/O の累計	시스템 호출 I/O 누계
+proc_activity_rchar	Bytes from read calls	讀取呼叫資料量	読み取り呼び出しのバイト数	읽기 호출 바이트 수
+proc_activity_wchar	Bytes from write calls	寫入呼叫資料量	書き込み呼び出しのバイト数	쓰기 호출 바이트 수
+proc_activity_syscr	Read calls	讀取呼叫數	読み取り呼び出し回数	읽기 호출 횟수
+proc_activity_syscw	Write calls	寫入呼叫數	書き込み呼び出し回数	쓰기 호출 횟수
+proc_activity_faults	Page fault totals	缺頁次數累計	ページフォールトの累計	페이지 폴트 누계
+proc_activity_minor	Minor faults	輕微缺頁	マイナーページフォールト	마이너 페이지 폴트
+proc_activity_major	Major faults	重大缺頁	メジャーページフォールト	메이저 페이지 폴트
+proc_activity_children_minor	Child minor faults	子程序輕微缺頁	子プロセスのマイナーフォールト	하위 프로세스 마이너 폴트
+proc_activity_children_major	Child major faults	子程序重大缺頁	子プロセスのメジャーフォールト	하위 프로세스 메이저 폴트
+proc_activity_denied	I/O counters require permission.	沒有讀取 I/O 計數的權限。	I/O カウンターの読み取り権限がありません。	I/O 카운터를 읽을 권한이 없습니다.
+proc_activity_unavailable	I/O counters are unavailable.	目前無法讀取 I/O 計數。	I/O カウンターを読み取れません。	I/O 카운터를 읽을 수 없습니다.
 proc_resource_sockets	Sockets	通訊端	ソケット	소켓
 proc_resource_locations	Locations	執行位置	実行場所	실행 위치
 proc_runtime	Scheduling & limits	排程與限制	スケジュールと上限	스케줄링과 제한
@@ -1259,6 +1693,14 @@ services_logs	Service logs	服務日誌	サービスログ	서비스 로그
 services_logs_error	Could not read service logs	無法讀取服務日誌	サービスログを読み込めませんでした	서비스 로그를 읽을 수 없습니다
 services_logs_empty	No readable recent entries	沒有可讀取的近期紀錄	読み取り可能な最近のログはありません	읽을 수 있는 최근 기록 없음
 services_logs_limited	Showing a recent portion of the log	僅顯示日誌中較新的部分	ログの最近の一部を表示しています	로그의 최근 일부를 표시합니다
+monitor_log_export	Export logs	匯出日誌	ログを書き出す	로그 내보내기
+system_logs	System logs	系統日誌	システムログ	시스템 로그
+system_logs_error	Could not read system logs	無法讀取系統日誌	システムログを読み込めませんでした	시스템 로그를 읽을 수 없습니다
+system_logs_permission	This account cannot read system logs	目前帳號沒有系統日誌的讀取權限	このアカウントにはシステムログの読み取り権限がありません	현재 계정에 시스템 로그를 읽을 권한이 없습니다
+system_logs_empty	No matching recent system logs	沒有符合條件的近期系統日誌	条件に一致する最近のシステムログはありません	조건과 일치하는 최근 시스템 로그가 없습니다
+system_logs_follow	Follow new logs	即時追蹤日誌	ログの追跡を開始	실시간 로그 추적
+system_logs_pause	Pause log capture	暫停日誌追蹤	ログの追跡を一時停止	로그 추적 일시 정지
+system_logs_following	Following new log entries	正在追蹤新日誌	新しいログを追跡中	새 로그를 추적하는 중
 kernel_logs	Kernel logs	核心日誌	カーネルログ	커널 로그
 kernel_log_all	All levels	所有等級	すべてのレベル	모든 수준
 kernel_log_warnings	Warnings+	警告以上	警告以上	경고 이상
@@ -1274,6 +1716,38 @@ kernel_log_empty	No matching kernel messages	沒有符合條件的核心訊息	�
 services_start	Start service	啟動服務	サービスを開始	서비스 시작
 services_stop	Stop service	停止服務	サービスを停止	서비스 중지
 services_restart	Restart service	重啟服務	サービスを再起動	서비스 재시작
+services_startup	Start at boot	開機自動啟動	起動時に開始	부팅 시 시작
+services_startup_openrc	Start in default runlevel	預設層級啟動	既定のランレベルで開始	기본 런레벨에서 시작
+services_dependencies	Service dependencies	服務相依關係	サービスの依存関係	서비스 종속 관계
+services_dependencies_empty	No dependencies reported	沒有相依項目	依存関係はありません	종속 관계가 없습니다
+services_dependencies_error	Could not read service dependencies	無法讀取服務相依關係	依存関係を読み込めませんでした	종속 관계를 읽을 수 없습니다
+services_dependencies_limited	Some dependencies are omitted	部分相依項目未顯示	一部の依存関係は省略されています	일부 종속 관계가 생략되었습니다
+services_dependencies_export	Export dependencies	匯出服務相依關係	依存関係をエクスポート	종속 관계 내보내기
+dependency_requires	Requires	需要	必須とする	필수 종속 대상
+dependency_required_by	Required by	需要此服務的項目	このサービスを必須とする項目	이 서비스를 필요로 하는 항목
+dependency_wants	Wants	希望啟動	起動を推奨する	시작 권장 대상
+dependency_wanted_by	Wanted by	希望啟動此服務的項目	このサービスの起動を推奨する項目	이 서비스 시작을 권장하는 항목
+dependency_uses	Uses if available	可用時使用	利用可能な場合に使用する	사용 가능할 때 이용
+dependency_used_by	Used if available by	可用時使用此服務的項目	利用可能な場合にこのサービスを使用する項目	사용 가능할 때 이 서비스를 이용하는 항목
+dependency_before	Starts before	先於這些項目啟動	これらの項目より先に起動	다음 항목보다 먼저 시작
+dependency_after	Starts after	晚於這些項目啟動	これらの項目より後に起動	다음 항목보다 나중에 시작
+dependency_missing	Missing requirements	缺少的必要項目	見つからない必須項目	누락된 필수 항목
+dependency_provides	Provides	提供的虛擬服務	提供する仮想サービス	제공하는 가상 서비스
+dependency_provided_by	Provided by	提供此服務的項目	このサービスを提供する項目	이 서비스를 제공하는 항목
+dependency_requisite	Requires already active	必須已啟動的項目	起動済みである必要がある項目	이미 실행 중이어야 하는 항목
+dependency_requisite_of	Must be active for	要求此服務已啟動的項目	このサービスが起動済みであることを求める項目	이 서비스가 실행 중이어야 하는 항목
+dependency_binds_to	Binds to	繫結至	停止が連動する項目	실행 상태가 연동되는 대상
+dependency_bound_by	Bound by	繫結至此服務的項目	このサービスに停止が連動する項目	이 서비스에 실행 상태가 연동되는 항목
+dependency_part_of	Part of	隸屬於	所属先	소속 대상
+dependency_consists_of	Consists of	包含	構成項目	구성 항목
+dependency_conflicts	Conflicts with	衝突項目	競合する項目	충돌하는 항목
+dependency_conflicted_by	Conflicted by	宣告與此服務衝突的項目	このサービスとの競合を指定する項目	이 서비스와의 충돌을 지정한 항목
+dependency_triggers	Triggers	觸發	起動をトリガーする項目	실행을 유발하는 항목
+dependency_triggered_by	Triggered by	觸發此服務的項目	このサービスの起動をトリガーする項目	이 서비스 실행을 유발하는 항목
+dependency_upholds	Keeps active	維持運作	動作を維持する項目	실행 상태를 유지하는 대상
+dependency_upheld_by	Kept active by	維持此服務運作的項目	このサービスの動作を維持する項目	이 서비스의 실행을 유지하는 항목
+services_enable_startup	Enable startup	啟用開機啟動	起動時の開始を有効化	시작 설정 활성화
+services_disable_startup	Disable startup	停用開機啟動	起動時の開始を無効化	시작 설정 비활성화
 services_control_working	Applying service action…	正在執行服務操作…	サービスを操作しています…	서비스 작업 실행 중…
 services_control_done	Service action completed	服務操作已完成	サービス操作が完了しました	서비스 작업 완료
 services_control_failed	Service action failed	服務操作失敗	サービス操作に失敗しました	서비스 작업 실패
@@ -1290,21 +1764,56 @@ io_rw	Read / write	可讀寫	読み書き	읽기 및 쓰기
 io_size	Capacity	總容量	容量	용량
 io_used	Used	已使用	使用済み	사용 중
 io_avail	Available	可用空間	空き容量	사용 가능
+io_bytes_free	Total free space	全部剩餘空間	総空き容量	전체 남은 공간
+io_bytes_restricted	Unavailable to standard users	一般帳號不可用	一般利用不可	일반 계정 사용 불가
+io_inode_total	Total inodes	inode 總數	inode 総数	전체 inode
+io_inode_used	Used inodes	已用 inode	使用済み inode	사용 중인 inode
+io_inode_available	Available inodes	可用 inode	利用可能な inode	사용 가능한 inode
 io_read	Read rate	讀取速率	読み取り速度	읽기 속도
 io_write	Write rate	寫入速率	書き込み速度	쓰기 속도
+top_io_title	Disk I/O by process	程序磁碟讀寫排行	プロセス別ディスク I/O	프로세스 디스크 I/O 순위
+top_io_compared	Compared	已比較	比較済み	비교 완료
+top_io_active	Active	有讀寫	読み書きあり	읽기·쓰기 있음
+top_io_denied	Permission denied	權限不足	権限不足	권한 없음
+top_io_unavailable	Unavailable	無法讀取	取得不可	읽기 불가
+top_io_read	Read	讀取	読み取り	읽기
+top_io_write	Write	寫入	書き込み	쓰기
+top_io_total	Total	合計	合計	합계
+top_io_idle	No storage activity in this sample.	這次取樣沒有偵測到儲存讀寫。	このサンプルでストレージ I/O は検出されませんでした。	이번 샘플에서 저장장치 읽기·쓰기가 감지되지 않았습니다.
+top_io_open_process	Open process activity	開啟程序 I/O 詳情	プロセス I/O の詳細を開く	프로세스 I/O 세부 정보 열기
+io_disk_busy	Disk busy time	磁碟忙碌時間	ディスク使用時間率	디스크 사용 시간 비율
+io_read_latency	Avg. read latency	平均讀取延遲	平均読み取り待ち時間	평균 읽기 지연
+io_write_latency	Avg. write latency	平均寫入延遲	平均書き込み待ち時間	평균 쓰기 지연
+io_queue_depth	Avg. queue depth	平均佇列深度	平均キュー深度	평균 대기열 길이
+io_in_flight	Requests in progress	處理中請求	処理中のリクエスト	처리 중인 요청
+io_operations	Read + write IOPS	讀寫合計 IOPS	読み書き合計 IOPS	읽기·쓰기 합계 IOPS
 io_rxrate	Receive rate	接收速率	受信速度	수신 속도
 io_txrate	Transmit rate	傳送速率	送信速度	송신 속도
 io_rx	Received	累計接收	累積受信量	누적 수신
 io_tx	Transmitted	累計傳送	累積送信量	누적 송신
 io_rxerr	Receive errors	接收錯誤數	受信エラー数	수신 오류 수
 io_txerr	Transmit errors	傳送錯誤數	送信エラー数	송신 오류 수
+connections_title	Network connections	網路連線	ネットワーク接続	네트워크 연결
+connections_all	All	全部	すべて	전체
+connections_listeners	Listen or bound	監聽或綁定	待受・バインド	수신 대기·바인딩
+connections_empty	No matching TCP or UDP endpoints	沒有符合條件的 TCP 或 UDP 端點	該当する TCP または UDP エンドポイントがありません	일치하는 TCP 또는 UDP 엔드포인트 없음
+connections_limited	Partial snapshot. More details are available in the terminal.	目前顯示部分資料，可在終端機查閱詳細狀態。	一部の情報を表示しています。詳細はターミナルで確認できます。	일부 정보만 표시됩니다. 터미널에서 상세 상태를 확인할 수 있습니다.
+connection_local	Local endpoint	本機端點	ローカルエンドポイント	로컬 엔드포인트
+connection_remote	Remote endpoint	遠端端點	リモートエンドポイント	원격 엔드포인트
+connection_owner	Visible process	可見程序	確認できたプロセス	확인된 프로세스
+connection_uid	Socket UID	通訊端 UID	ソケット UID	소켓 UID
+connection_rx	Receive queue	接收佇列	受信キュー	수신 큐
+connection_tx	Send queue	傳送佇列	送信キュー	송신 큐
+connection_inode	Socket inode	通訊端 inode	ソケット inode	소켓 inode
+connection_copy	Copy endpoints	複製端點	エンドポイントをコピー	엔드포인트 복사
+connection_open_process	View process sockets	查看程序通訊端	プロセスのソケットを表示	프로세스 소켓 보기
 io_link	Link state	鏈路狀態	リンク状態	링크 상태
 io_gone	Item no longer present	此項目已離開列表	この項目は一覧にありません	항목이 목록에서 사라졌습니다
 io_mounts	Mounted file systems	已掛載的檔案系統	マウント済みのファイルシステム	마운트된 파일 시스템
 io_interfaces	Network interfaces	網路介面	ネットワークインターフェース	네트워크 인터페이스
 storage_health	Storage health	磁碟健康	ストレージの健全性	저장장치 상태
-storage_devices	NVMe controllers and eMMC devices	NVMe 控制器與 eMMC 裝置	NVMe コントローラーと eMMC デバイス	NVMe 컨트롤러 및 eMMC 장치
-storage_empty	No NVMe or eMMC devices detected.	未偵測到 NVMe 或 eMMC 裝置。	NVMe または eMMC デバイスが見つかりません。	NVMe 또는 eMMC 장치가 없습니다.
+storage_devices	Storage devices	儲存裝置	ストレージデバイス	저장장치
+storage_empty	No storage devices detected.	未偵測到儲存裝置。	ストレージデバイスが見つかりません。	저장장치가 없습니다.
 storage_limited	First 256 devices shown	已顯示前 256 個裝置	先頭 256 台を表示	처음 256개 장치 표시
 storage_no_warnings	No SMART warnings	無 SMART 警告	SMART 警告なし	SMART 경고 없음
 storage_wear	Estimated life used	預估已耗壽命	推定寿命使用率	예상 수명 사용량
@@ -1318,12 +1827,21 @@ storage_reserve	Reserve state	備援區狀態	予備領域の状態	예비 공�
 storage_temperature	Temperature	溫度	温度	온도
 storage_warning_bits	SMART warning bits	SMART 警告位元	SMART 警告ビット	SMART 경고 비트
 storage_media_errors	Media errors	媒體錯誤	メディアエラー	미디어 오류
+storage_reallocated_sectors	Reallocated sectors	重配置磁區	代替処理済みセクタ	재할당된 섹터
+storage_pending_sectors	Pending sectors	待重配置磁區	代替処理保留中のセクタ	재할당 대기 중인 섹터
+storage_uncorrectable_sectors	Uncorrectable sectors	無法修正磁區	訂正不能セクタ	복구할 수 없는 섹터
+storage_grown_defects	Grown defect entries	新增缺陷項目	使用中に増えた欠陥エントリー	사용 중 추가된 결함 항목
 storage_power_hours	Power-on hours	通電時數	通電時間	전원 켜짐 시간
 storage_power_cycles	Power cycles	通電次數	電源投入回数	전원 켜짐 횟수
 storage_unsafe_shutdowns	Unsafe shutdowns	非正常關機次數	異常シャットダウン回数	비정상 종료 횟수
 storage_read	Health data	健康資料	健全性データ	상태 데이터
 storage_permission	Read access denied	無讀取權限	読み取り権限がありません	읽기 권한이 없습니다
 storage_missing	Device unavailable	裝置目前無法存取	デバイスにアクセスできません	장치에 접근할 수 없습니다
+storage_partial	Partial SMART data	僅取得部分 SMART 資料	一部の SMART データのみ取得	일부 SMART 데이터만 확인됨
+storage_standby	Skipped while in standby	磁碟休眠，已略過	スタンバイ中のためスキップ	대기 모드에서 건너뜀
+storage_power_unknown	Power state unavailable	無法確認磁碟電源狀態	電源状態を確認できません	전원 상태를 확인할 수 없음
+storage_smartctl_missing	smartmontools is missing	尚未安裝 smartmontools	smartmontools がインストールされていません	smartmontools가 설치되지 않음
+storage_smart_unsupported	SMART data unavailable	磁碟或橋接器未提供 SMART 資料	SMART データを取得できません	SMART 데이터를 제공하지 않음
 hw_categories	Categories	硬體分類	ハードウェア分類	하드웨어 분류
 hw_board	System board	主機板	システムボード	시스템 보드
 hw_processors	Processors	處理器	プロセッサ	프로세서
@@ -1374,6 +1892,7 @@ ota_later	Later	稍後再說	あとで	나중에
 ota_accept	Download and install	確認下載並安裝	ダウンロードしてインストール	다운로드 및 설치
 ota_retry	Check again	重新檢查	もう一度確認	다시 확인
 ota_restart_note	Restart when ready to use the updated components.	方便時請重新開機，以載入更新後的元件。	準備ができたら再起動してください。	업데이트한 구성 요소를 사용하려면 다시 시작하세요.
+ota_restart_now	Restart now	立即重新開機	今すぐ再起動	지금 다시 시작
 provider_title	AI provider	AI 供應商	AI プロバイダー	AI 공급자
 provider_choose	Choose an AI provider	選擇 AI 供應商	AI プロバイダーを選択	AI 공급자 선택
 provider_unset	No AI provider configured	尚未設定 AI 供應商	未設定	설정된 AI 공급자 없음
@@ -1404,6 +1923,18 @@ local_ai_ready	Local AI is installed.	本地 AI 已安裝。	ローカル AI を
 local_ai_failed	Installation failed. Check the network and retry.	安裝失敗。請檢查網路後重試。	インストールに失敗しました。通信を確認して再試行してください。	설치에 실패했습니다. 네트워크를 확인한 뒤 다시 시도하세요.
 local_ai_ram	RAM recommended	建議記憶體	推奨メモリ	권장 메모리
 local_ai_disk	Not enough disk space for this model.	磁碟可用空間不足。	モデル用の空き容量が不足しています。	모델을 저장할 디스크 공간이 부족합니다.
+local_ai_api_title	External API	對外 API	外部 API	외부 API
+local_ai_api_switch	Local AI API	本地 AI 對外 API	ローカル AI の外部 API	로컬 AI 외부 API
+local_ai_api_install	Install and start a local model first.	請先安裝並啟動本地模型。	先にローカルモデルをインストールして起動してください。	먼저 로컬 모델을 설치하고 시작하세요.
+local_ai_api_off	External access is off.	已關閉對外連線。	外部アクセスは無効です。	외부 접속이 꺼져 있습니다.
+local_ai_api_on	Accepting authenticated IPv4 connections.	已開放 IPv4 連線，需使用 API 金鑰。	API キーで認証された IPv4 接続を受け付けます。	API 키로 인증된 IPv4 연결을 허용합니다.
+local_ai_api_stopped	The API is enabled but the service is unavailable.	對外 API 已開啟，服務目前未執行。	外部 API は有効ですが、サービスは稼働していません。	외부 API는 켜져 있지만 서비스가 실행되고 있지 않습니다.
+local_ai_api_base	API base URL	API 基底網址	API ベース URL	API 기본 URL
+local_ai_api_copy_url	Copy API base URL	複製 API 基底網址	API ベース URL をコピー	API 기본 URL 복사
+local_ai_api_no_address	No network IPv4 address.	尚未取得網路 IPv4 位址。	ネットワークの IPv4 アドレスがありません。	네트워크 IPv4 주소가 없습니다.
+local_ai_api_show_key	Show API key	顯示 API 金鑰	API キーを表示	API 키 표시
+local_ai_api_hide_key	Hide API key	隱藏 API 金鑰	API キーを非表示	API 키 숨기기
+local_ai_api_failed	Could not update or read the API settings.	無法套用或讀取對外 API 設定。	外部 API の設定を適用または読み込みできませんでした。	외부 API 설정을 적용하거나 읽을 수 없습니다.
 power_actions	Power	電源	電源	전원
 power_shutdown	Shut down now	立即關機	今すぐシステム終了	지금 종료
 power_restart	Restart	重新啟動	再起動	다시 시작
@@ -1516,7 +2047,7 @@ picker_filename	File name	檔案名稱	ファイル名	파일 이름
 picker_parent	Parent folder	上層資料夾	親フォルダ	상위 폴더
 picker_go	Go	前往	移動	이동
 picker_choose	Choose folder	選擇資料夾	フォルダを選択	폴더 선택
-picker_hidden	Hidden files	隱藏檔案	隠しファイル	숨김 파일
+picker_hidden	Show hidden files	顯示隱藏檔案	隠しファイルを表示	숨김 파일 표시
 picker_empty	No matching items in this folder.	這個資料夾沒有符合的項目。	このフォルダに一致する項目はありません。	이 폴더에 일치하는 항목이 없습니다.
 picker_browse	Browse	瀏覽	参照	찾아보기
 picker_path_length	This path is too long.	這個路徑太長。	パスが長すぎます。	경로가 너무 깁니다.
@@ -1544,8 +2075,8 @@ media_install_failed	Installation failed. Check the package source and free disk
 media_failed	Could not play this source.	無法播放此媒體。	メディアを再生できません。	미디어를 재생할 수 없습니다.
 media_spectrum	Spectrum	柱狀頻譜	スペクトル	스펙트럼
 media_waveform	Waveform	波形	波形	파형
-media_both	Both	頻譜與波形	両方	둘 다
-media_colors	Colors	流動色彩	色の変化	색상 변화
+media_both	Spectrum and waveform	頻譜與波形	スペクトルと波形	스펙트럼과 파형
+media_colors	Animated colors	流動色彩	色の変化	색상 변화
 media_queue	Queue	播放佇列	再生キュー	재생 대기열
 media_add_files	Add Files	加入檔案	ファイルを追加	파일 추가
 media_queue_empty	Add files to start playing.	加入檔案即可開始播放。	ファイルを追加すると再生を開始できます。	파일을 추가하면 재생할 수 있습니다.
@@ -1553,3 +2084,77 @@ media_queue_error	Could not add the selected files.	無法加入選取的檔案�
 media_previous	Previous	上一個	前へ	이전
 media_next	Next	下一個	次へ	다음
 media_fullscreen_exit	Exit Full Screen	離開全螢幕	全画面表示を終了	전체 화면 종료
+vnc_share_title	VNC Screen Sharing	VNC 螢幕共享	VNC 画面共有	VNC 화면 공유
+vnc_share_off	Screen sharing is off	螢幕共享已關閉	画面共有はオフです	화면 공유가 꺼져 있습니다
+vnc_share_help	Share this desktop with a VNC viewer through an SSH tunnel. The viewer can use the keyboard and mouse.	透過 SSH 通道，用 VNC Viewer 查看此桌面並操作鍵盤與滑鼠。	SSH トンネル経由で VNC ビューアーにデスクトップを共有し、キーボードとマウスを操作できます。	SSH 터널을 통해 VNC 뷰어에 데스크톱을 공유하고 키보드와 마우스를 사용할 수 있습니다.
+vnc_share_waiting	Waiting for a VNC viewer	等待 VNC Viewer 連線	VNC ビューアーの接続を待機中	VNC 뷰어 연결 대기 중
+vnc_share_connected	VNC viewer connected	已連線至 VNC Viewer	VNC ビューアーが接続されました	VNC 뷰어가 연결되었습니다
+vnc_share_socket	Socket path for SSH forwarding	SSH 通道的 Socket 路徑	SSH 転送用のソケットパス	SSH 포워딩용 소켓 경로
+vnc_share_start	Start sharing	開始共享	共有を開始	공유 시작
+vnc_share_stop	Stop sharing	停止共享	共有を停止	공유 중지
+vnc_share_needs_account	Set up a local administrator to share	請先設定本機管理員帳號	共有するにはローカル管理者を設定してください	공유하려면 로컬 관리자 계정을 설정하세요
+vnc_share_error	Could not start screen sharing	無法開始螢幕共享	画面共有を開始できませんでした	화면 공유를 시작할 수 없습니다
+vnc_share_status	VNC Screen Sharing	VNC 螢幕共享	VNC 画面共有	VNC 화면 공유
+vnc_view_title	VNC Viewer	VNC Viewer	VNC ビューアー	VNC 뷰어
+vnc_view_address	Server address	伺服器位址	サーバーのアドレス	서버 주소
+vnc_view_disconnect	Disconnect	中斷連線	切断	연결 끊기
+vnc_view_failed	Could not open the VNC session	無法開啟 VNC 連線	VNC セッションを開始できませんでした	VNC 세션을 열 수 없습니다
+vnc_view_auth_failed	VNC authentication failed or is unsupported	VNC 驗證失敗或驗證方式不受支援	VNC 認証に失敗したか、対応していない認証方式です	VNC 인증에 실패했거나 지원하지 않는 인증 방식입니다
+vnc_view_lost	VNC connection closed	VNC 連線已中斷	VNC 接続が切断されました	VNC 연결이 종료되었습니다
+shortcuts_title	Keyboard Shortcuts	鍵盤快捷鍵	キーボードショートカット	키보드 단축키
+shortcuts_search	Find an action or key combination	搜尋操作或按鍵組合	操作やキーの組み合わせを検索	동작 또는 키 조합 검색
+shortcuts_super	Super is the Windows or Command key.	Super 是 Windows 鍵或 Command 鍵。	Super は Windows キーまたは Command キーです。	Super는 Windows 키 또는 Command 키입니다.
+shortcuts_windows	Windows and layout	視窗與排列	ウィンドウと配置	창 및 배치
+shortcuts_editing	Editing	編輯	編集	편집
+shortcuts_capture_screen	Capture the entire screen	擷取整個螢幕	画面全体を撮影	전체 화면 캡처
+shortcuts_capture_window	Capture the active window	擷取作用中視窗	アクティブなウィンドウを撮影	활성 창 캡처
+shortcuts_capture_area	Capture a selected area	擷取選定區域	選択範囲を撮影	선택 영역 캡처
+shortcuts_screenshot_options	Open screenshot options	開啟截圖選項	スクリーンショット設定を開く	스크린샷 옵션 열기
+shortcuts_window_list	Open the window switcher	開啟視窗切換器	ウィンドウ切り替えを開く	창 전환기 열기
+shortcuts_window_menu	Open the window title menu	開啟視窗標題列選單	ウィンドウのタイトルメニューを開く	창 제목 메뉴 열기
+shortcuts_file_location	Open a folder by path	輸入路徑開啟資料夾	パスを入力してフォルダを開く	경로로 폴더 열기
+shortcuts_save	Save document	儲存文件	文書を保存	문서 저장
+shortcuts_undo	Undo last edit	復原上次編輯	前の編集を取り消す	마지막 편집 실행 취소
+shortcuts_redo	Redo last edit	重做上次編輯	前の編集をやり直す	마지막 편집 다시 실행
+recent_search	Search recently opened files	搜尋最近開啟的檔案	最近開いたファイルを検索	최근에 연 파일 검색
+tool_log_export	Save full tool result	儲存完整工具結果	ツール結果全体を保存	전체 도구 결과 저장
+tool_log_exporting	Saving tool result…	正在儲存工具結果…	ツール結果を保存中…	도구 결과 저장 중…
+tool_log_file_export	Save output file	儲存產出的檔案	出力ファイルを保存	출력 파일 저장
+tool_log_file_exporting	Saving output file…	正在儲存產出的檔案…	出力ファイルを保存中…	출력 파일 저장 중…
+tool_log_folder_export	Save all output files to a folder	將所有成果儲存成資料夾	すべての出力をフォルダに保存	모든 출력 파일을 폴더에 저장
+tool_log_folder_exporting	Saving output folder…	正在儲存成果資料夾…	出力フォルダを保存中…	출력 폴더 저장 중…
+chat_outputs	Output files	產出檔案	出力ファイル	출력 파일
+chat_outputs_empty	No confirmed output files.	沒有已確認的產出檔案。	確認済みの出力ファイルはありません。	확인된 출력 파일이 없습니다.
+tool_log_export_failed	Could not save. Click to retry.	儲存失敗，點此重試。	保存できませんでした。クリックして再試行。	저장하지 못했습니다. 클릭하여 다시 시도하세요.
+yourdesk_title	YourDesk	YourDesk	YourDesk	YourDesk
+yourdesk_install_backend	Install the YourDesk app backend to connect.	請先安裝 YourDesk 應用程式後端。	接続するには YourDesk アプリのバックエンドをインストールしてください。	연결하려면 YourDesk 앱 백엔드를 설치하세요.
+yourdesk_address	Host IP address	遠端主機 IP 位址	接続先ホストの IP アドレス	원격 호스트 IP 주소
+yourdesk_connect_failed	Could not open the YourDesk session	無法開啟 YourDesk 連線	YourDesk セッションを開始できませんでした	YourDesk 세션을 열 수 없습니다
+yourdesk_auth_failed	Check the YourDesk connection password	請確認 YourDesk 連線密碼	YourDesk の接続パスワードを確認してください	YourDesk 연결 비밀번호를 확인하세요
+yourdesk_connect_lost	YourDesk connection closed	YourDesk 連線已中斷	YourDesk 接続が切断されました	YourDesk 연결이 종료되었습니다
+yourdesk_no_desktop	The remote YourDesk host has no desktop	遠端 YourDesk 主機沒有桌面	接続先の YourDesk ホストにデスクトップがありません	원격 YourDesk 호스트에 데스크톱이 없습니다
+yourdesk_host_title	YourDesk Screen Sharing	YourDesk 螢幕共享	YourDesk 画面共有	YourDesk 화면 공유
+yourdesk_host_off	YourDesk screen sharing is off	YourDesk 螢幕共享已關閉	YourDesk の画面共有はオフです	YourDesk 화면 공유가 꺼져 있습니다
+yourdesk_host_waiting	Waiting for a YourDesk connection	等待 YourDesk 連線	YourDesk の接続を待機中	YourDesk 연결 대기 중
+yourdesk_host_connected	YourDesk viewer connected	YourDesk Viewer 已連線	YourDesk ビューアーが接続されました	YourDesk 뷰어가 연결되었습니다
+yourdesk_host_no_address	No IPv4 address detected	未偵測到 IPv4 位址	IPv4 アドレスが検出されませんでした	IPv4 주소를 찾을 수 없습니다
+yourdesk_host_show_password	Show or hide the pairing password	顯示或隱藏連線密碼	接続パスワードの表示を切り替え	연결 비밀번호 표시 전환
+yourdesk_host_help	The viewer can see this screen and use the keyboard and mouse after password authentication.	對方輸入連線密碼後，可查看這個螢幕並操作鍵盤和滑鼠。	接続パスワードで認証した相手は、画面の表示とキーボードやマウスの操作ができます。	연결 비밀번호로 인증한 상대가 화면을 보고 키보드와 마우스를 조작할 수 있습니다.
+yourdesk_host_start	Start sharing	開始共享	共有を開始	공유 시작
+yourdesk_host_stop	Stop sharing	停止共享	共有を停止	공유 중지
+yourdesk_host_failed	Could not start or continue sharing	無法開始或繼續共享	画面共有を開始または継続できませんでした	화면 공유를 시작하거나 계속할 수 없습니다
+provider_cache_routing	Conversation cache routing	依對話快取鍵路由	会話キャッシュのルーティング	대화 캐시 라우팅
+prompt_usage_latest	Latest reply	最近回覆	直近の回答	최근 답변
+prompt_usage_total	Conversation total	對話累計	会話の累計	대화 누계
+prompt_usage_no_total	No recorded usage for this conversation	此對話尚無用量紀錄	この会話の使用量記録はありません	이 대화의 사용량 기록이 없습니다
+memory_copy_conflict	Memory changed. Save a copy to keep your edits.	記憶已變更，可另存副本以保留編輯內容。	メモリが変更されました。編集内容はコピーに保存できます。	기억이 변경되었습니다. 편집 내용을 사본으로 저장할 수 있습니다.
+memory_copy_name	Enter a new key to save this copy.	請輸入新鍵名以儲存副本。	コピーを保存する新しいキーを入力してください。	사본을 저장할 새 키를 입력하세요.
+plan_model_usage	Plan model usage	計畫模型用量	計画のモデル使用量	계획 모델 사용량
+plan_no_usage	No model usage recorded for this plan	此計畫尚無模型用量紀錄	この計画にはモデル使用量の記録がありません	이 계획에는 모델 사용량 기록이 없습니다
+plan_cache_rounds	Rounds reporting cache reads	回報快取讀取的回合	キャッシュ読み取りを報告したラウンド	캐시 읽기를 보고한 라운드
+chat_quote_excerpt	Quote excerpt in current draft	引用到目前草稿	抜粋を現在の下書きに引用	현재 초안에 발췌문 인용
+chat_quote_target	Reopen search from the conversation you want to write in.	請從要編輯的對話重新開啟搜尋。	編集する会話から検索を開き直してください。	작성할 대화에서 검색을 다시 여세요.
+chat_quote_capacity	Shorten the current draft to make room for the quote.	目前草稿空間不足，請縮短草稿後再引用。	引用を追加できるよう、現在の下書きを短くしてください。	인용문을 추가할 수 있도록 현재 초안을 줄이세요.
+memory_backup	Back up memory	備份全局記憶	メモリをバックアップ	기억 백업
+memory_backup_saved	Backup saved in Documents/AgenticOS Reports	備份已存入 Documents/AgenticOS Reports	Documents/AgenticOS Reports に保存しました	Documents/AgenticOS Reports에 백업을 저장했습니다
+memory_backup_locate_failed	Could not show the backup in Files.	無法在檔案管理員中顯示備份。	ファイルでバックアップを表示できませんでした。	파일에서 백업을 표시하지 못했습니다.

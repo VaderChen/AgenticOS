@@ -2,7 +2,9 @@
 #include "app-view.h"
 #include "app-document.h"
 #include "../kernel/kernel.h"
+#include "files-view.h"
 #include "graphics/client.h"
+#include "power.h"
 #include "strings.h"
 #include "surface.h"
 #include "text-editor.h"
@@ -14,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 static char title[180], next_title[180], script[12001];
 static struct Vertex vertices[384];
 static unsigned count, width, height;
@@ -21,38 +24,76 @@ static uint32_t *scene;
 static bool is_web, shift, next_game, game_enabled;
 enum AppEditor { APP_EDITOR_NONE, APP_EDITOR_TEXT, APP_EDITOR_IMAGE, APP_EDITOR_MAIL };
 static enum AppEditor next_editor, active_editor;
-static bool document_closing, mail_settings;
+static bool document_closing, mail_settings, next_mail_settings, skip_view;
 static bool editor_drag;
 static char *pending_view;
 static char pending_kind;
 static bool pending_close_sent;
 static struct DocumentOpen {
   char path[PATH_MAX];
+  enum AppEditor editor;
   bool launching, notified;
 } document_open;
+static struct {
+  unsigned serial, waiting;
+  uint64_t started;
+  char *draft;
+  bool staged, notified;
+} mail_open;
 static unsigned turn;
 static uint64_t opened;
 static void close_content(void);
 
-static void open_native_document(void) {
-  if (*document_open.path) text_editor_open(document_open.path);
+static void open_native_fallback(void) {
+  if (document_open.editor == APP_EDITOR_TEXT) text_editor_open(document_open.path);
+  else if (document_open.editor == APP_EDITOR_IMAGE) files_open_image(document_open.path);
   document_open = (struct DocumentOpen){0};
 }
-bool app_view_open_document(const char *path) {
+static bool open_editor_file(const char *path,enum AppEditor editor) {
   size_t length = strnlen(path,sizeof document_open.path);
-  if (path[0] != '/' || length >= sizeof document_open.path || document_open.notified) return false;
+  if (path[0] != '/' || length >= sizeof document_open.path || document_open.notified ||
+      (document_open.editor && document_open.editor != editor)) return false;
   memcpy(document_open.path,path,length+1);
-  if (active_editor == APP_EDITOR_TEXT) window_open(WIN_CONTENT);
+  document_open.editor = editor;
+  if (active_editor == editor) window_open(WIN_CONTENT);
   else if (!document_open.launching) {
     document_open.launching = true;
-    send_frame(APP_DOCUMENT_FRAME,"open");
+    send_frame(APP_DOCUMENT_FRAME,editor == APP_EDITOR_IMAGE ? "paint-open" : "open");
   }
   return true;
 }
+bool app_view_open_document(const char *path) { return open_editor_file(path,APP_EDITOR_TEXT); }
+bool app_view_open_image(const char *path) { return open_editor_file(path,APP_EDITOR_IMAGE); }
 void app_view_open_mail_settings(void) {
-  mail_settings = true;
-  if (active_editor == APP_EDITOR_MAIL) window_open(WIN_CONTENT);
-  else send_frame(APP_DOCUMENT_FRAME,"mail-settings");
+  if (active_editor == APP_EDITOR_MAIL) {
+    mail_settings = true;
+    window_open(WIN_CONTENT);
+  } else send_frame(APP_DOCUMENT_FRAME,"mail-settings");
+}
+static void clear_mail_open(void) {
+  if (mail_open.draft) {
+    explicit_bzero(mail_open.draft,strlen(mail_open.draft));
+    free(mail_open.draft);
+    mail_open.draft = NULL;
+  }
+  mail_open.waiting = 0;
+  mail_open.staged = mail_open.notified = false;
+}
+bool app_view_open_mailto(const char *uri) {
+  if (mail_open.waiting || mail_open.draft || pending_view ||
+      screen_guard_active() || power_waiting() || strncasecmp(uri,"mailto:",7)) return false;
+  size_t length = strnlen(uri,PATH_MAX);
+  if (length == PATH_MAX) return false;
+  for (size_t i = 0; i < length; ++i)
+    if ((unsigned char)uri[i] < 33 || (unsigned char)uri[i] > 126) return false;
+  if (!++mail_open.serial) ++mail_open.serial;
+  mail_open.waiting = mail_open.serial;
+  mail_open.started = hal.millis();
+  char request[PATH_MAX+24];
+  snprintf(request,sizeof request,"mailto\t%u\t%s",mail_open.waiting,uri);
+  send_frame(APP_DOCUMENT_FRAME,request);
+  explicit_bzero(request,strlen(request));
+  return true;
 }
 /* 保留既有 WebView 記憶體上限，讓網頁畫格與點擊共用同一組座標。 */
 static void web_extent(unsigned w, unsigned h, unsigned *fw, unsigned *fh) {
@@ -63,6 +104,11 @@ static void web_extent(unsigned w, unsigned h, unsigned *fw, unsigned *fh) {
 }
 const char *app_view_title(void) { return title; }
 void app_view_poll(void) {
+  bool locked = screen_guard_active() || power_waiting();
+  if (locked && mail_open.staged) skip_view = true;
+  if (locked || (mail_open.waiting && hal.millis()-mail_open.started >= 30000) ||
+      (mail_open.draft && !mail_open.staged && active_editor == APP_EDITOR_MAIL && webview_failed()))
+    clear_mail_open();
   bool visible = is_web && window_content_visible(WIN_CONTENT);
   webview_set_visible(!is_web || visible);
   unsigned w = 0, h = 0;
@@ -73,30 +119,51 @@ void app_view_poll(void) {
     pending_close_sent = true;
     webview_editor_check_close();
   }
-  if (active_editor == APP_EDITOR_TEXT && *document_open.path && !document_open.launching &&
-      !document_open.notified && !app_document_busy() && window_focus() == WIN_CONTENT) {
-    if (webview_editor_notify_open()) document_open.notified = true;
-    else if (webview_ready() || webview_failed()) open_native_document();
+  if (document_open.editor && document_open.editor == active_editor && !document_open.launching &&
+      !app_document_busy() && window_focus() == WIN_CONTENT) {
+    if (webview_failed()) open_native_fallback();
+    else if (!document_open.notified) {
+      if (webview_editor_notify_open()) document_open.notified = true;
+      else if (webview_ready()) open_native_fallback();
+    }
   }
-  if (mail_settings && active_editor == APP_EDITOR_MAIL && window_focus() == WIN_CONTENT &&
-      webview_editor_notify_open()) mail_settings = false;
+  if (!locked && active_editor == APP_EDITOR_MAIL && window_focus() == WIN_CONTENT &&
+      !app_document_busy() && !mail_open.staged &&
+      (mail_settings || (mail_open.draft && !mail_open.notified))) {
+    if (webview_editor_notify_open()) {
+      mail_settings = false;
+      mail_open.notified = mail_open.draft != NULL;
+    } else if (webview_failed() || webview_ready()) {
+      clear_mail_open();
+      mail_settings = false;
+    }
+  }
   unsigned editor_id;
   char *request = webview_editor_request(&editor_id);
   if (request) {
+    bool selected = !strcmp(request,"selected"), skipped = !strcmp(request,"skip-selected");
     if (!active_editor || window_focus() != WIN_CONTENT) {
-      if (document_open.notified &&
-          (!strcmp(request,"selected") || !strcmp(request,"skip-selected")))
+      if (document_open.notified && (selected || skipped))
         document_open = (struct DocumentOpen){0};
+      if (mail_open.notified && !strcmp(request,"mail-draft")) clear_mail_open();
       webview_editor_reply(editor_id,"E\tunavailable");
-    } else if (active_editor == APP_EDITOR_TEXT &&
-               (!strcmp(request,"selected") || !strcmp(request,"skip-selected"))) {
-      if (document_open.notified && !strcmp(request,"selected"))
-        app_document_open_path(editor_id,document_open.path);
-      else webview_editor_reply(editor_id,"C");
-      document_open = (struct DocumentOpen){0};
+    } else if (selected || skipped) {
+      if (document_open.notified && document_open.editor == active_editor) {
+        if (selected) app_document_open_path(editor_id,document_open.path,active_editor == APP_EDITOR_IMAGE);
+        else webview_editor_reply(editor_id,"C");
+        document_open = (struct DocumentOpen){0};
+      } else webview_editor_reply(editor_id,"C");
+    } else if (!strcmp(request,"mail-draft") && active_editor == APP_EDITOR_MAIL) {
+      if (!locked && mail_open.draft && mail_open.notified) {
+        webview_editor_reply(editor_id,mail_open.draft);
+        clear_mail_open();
+      } else webview_editor_reply(editor_id,locked ? "E\tunavailable" : "C");
     } else if (!strcmp(request,"stay")) {
+      if (pending_view && !document_open.launching && document_open.editor != active_editor)
+        document_open = (struct DocumentOpen){0};
       free(pending_view);
       pending_view = NULL;
+      if (active_editor != APP_EDITOR_MAIL && mail_open.draft) clear_mail_open();
       webview_editor_reply(editor_id,"OK");
     } else if (!strcmp(request,"close") && !app_document_busy()) {
       char *pending = pending_view;
@@ -122,25 +189,35 @@ void app_view_poll(void) {
     return;
   unsigned next_w, next_h;
   const uint32_t *pixels = webview_pixels(&next_w, &next_h);
-  if (w != next_w || h != next_h || !linux_refresh_image_layer(previous, pixels, w * h))
+  struct WebPixelSpan changed_pixels = webview_frame_damage();
+  if (w != next_w || h != next_h || !linux_refresh_image_layer_range(
+        previous, pixels, w * h, changed_pixels.start, changed_pixels.count)) {
+    if (previous != pixels) linux_image_detach(previous);
     desktop_invalidate();
+  }
 }
 static void close_content(void) {
   app_document_reset();
   free(pending_view);
   pending_view = NULL;
   pending_close_sent = false;
-  if (is_web)
+  if (is_web) {
+    unsigned w, h;
+    linux_image_detach(webview_pixels(&w,&h));
     webview_close();
+  }
+  linux_image_detach(scene);
   free(scene);
   scene = NULL;
   count = width = height = turn = 0;
   is_web = shift = game_enabled = false;
   active_editor = APP_EDITOR_NONE;
+  mail_settings = false;
   editor_drag = false;
 }
 void app_view_close(void) {
   document_open = (struct DocumentOpen){0};
+  clear_mail_open();
   close_content();
 }
 bool app_view_can_close(void) {
@@ -155,6 +232,8 @@ void app_view_message(char kind, const char *text) {
     snprintf(next_title, sizeof next_title, "%s", text);
     script[0] = 0;
     next_game = false;
+    next_mail_settings = false;
+    skip_view = false;
     next_editor = APP_EDITOR_NONE;
     return;
   }
@@ -165,22 +244,42 @@ void app_view_message(char kind, const char *text) {
   }
   if (kind == APP_DOCUMENT_FRAME) {
     if (!strcmp(text,"!")) {
-      if (document_open.launching) open_native_document();
+      if (document_open.launching) open_native_fallback();
+      return;
+    }
+    if (!strncmp(text,"mail-draft\t",11)) {
+      unsigned request;
+      int read = 0;
+      const bool valid = sscanf(text+11,"%u%n",&request,&read) == 1 &&
+                         request && request == mail_open.waiting;
+      const char *payload = text+11+read;
+      if (valid) mail_open.waiting = 0;
+      if (valid && *payload == '\t' && !screen_guard_active() && !power_waiting())
+        mail_open.draft = strdup(payload+1);
+      skip_view = !valid || !mail_open.draft;
+      if (!skip_view) {
+        next_editor = APP_EDITOR_MAIL;
+        mail_open.staged = true;
+      }
       return;
     }
     if (!strcmp(text,"mail-settings")) {
-      mail_settings = true;
+      next_mail_settings = true;
       next_editor = APP_EDITOR_MAIL;
     } else next_editor = !strcmp(text,"+") ? APP_EDITOR_TEXT : !strcmp(text,"paint") ? APP_EDITOR_IMAGE :
                          !strcmp(text,"mail") ? APP_EDITOR_MAIL : APP_EDITOR_NONE;
     return;
   }
   if (kind == 'h') {
+    if (skip_view) return;
     snprintf(script, sizeof script, "%s", text);
     return;
   }
-  if (kind == 'b' && next_editor == APP_EDITOR_TEXT) document_open.launching = false;
-  if (kind == 'b' && next_editor && next_editor == active_editor) {
+  if (kind == 'b' && skip_view) return;
+  if (kind == 'b' && document_open.editor == next_editor) document_open.launching = false;
+  if (kind == 'b' && next_editor && next_editor == active_editor && !webview_failed()) {
+    if (next_editor == APP_EDITOR_MAIL) mail_open.staged = false;
+    mail_settings |= next_mail_settings;
     window_open(WIN_CONTENT);
     return;
   }
@@ -196,6 +295,8 @@ void app_view_message(char kind, const char *text) {
     return;
   }
   close_content();
+  if (kind != 'b' || next_editor != APP_EDITOR_MAIL) clear_mail_open();
+  else mail_open.staged = false;
   snprintf(title, sizeof title, "%s", next_title);
   window_open(WIN_CONTENT);
   opened = hal.millis();
@@ -205,6 +306,7 @@ void app_view_message(char kind, const char *text) {
     is_web = true;
     game_enabled = next_game;
     active_editor = next_editor;
+    mail_settings = next_mail_settings;
     unsigned fw, fh;
     web_extent(win->w - 4, win->h - 40, &fw, &fh);
     webview_open(text, script, locales[desktop_locale()], fw, fh);
@@ -249,8 +351,8 @@ void app_view_draw(int w, int h) {
     unsigned fw, fh;
     const uint32_t *p = webview_pixels(&fw, &fh);
     if (p) {
-      if ((unsigned)w == fw && (unsigned)h == fh)
-        linux_image_blit(0, 0, w, h, p, fw, false);
+      if (window_focus() == WIN_CONTENT)
+        linux_image_blit_scaled(0, 0, w, h, p, fw, fh);
       else
         linux_blit_rgb(0, 0, w, h, p, fw, fh);
     } else {
@@ -261,6 +363,7 @@ void app_view_draw(int w, int h) {
     return;
   }
   if (count && (width != (unsigned)w || height != (unsigned)h)) {
+    linux_image_detach(scene);
     free(scene);
     scene = NULL;
     width = height = 0;
@@ -287,7 +390,7 @@ void app_view_draw(int w, int h) {
     if (!graphics_device()) width = height = 0;
   }
   if (scene)
-    linux_image_blit(0, 0, w, h, scene, w, true);
+    linux_image_blit(0, 0, w, h, scene, w, true, window_focus() == WIN_CONTENT);
   else {
     rect(0, 0, w, h, BG);
     if (count && graphics_starting())
@@ -315,6 +418,20 @@ void app_view_tap(int x, int y, int w, int h) {
     width = 0;
     desktop_invalidate();
   }
+}
+void app_view_hover(int x,int y,bool active) {
+  if (!is_web || editor_drag) return;
+  const struct Window *p = window_get(WIN_CONTENT);
+  x -= p->x+2;
+  y -= p->y+36;
+  int w = p->w-4, h = p->h-40;
+  if (!active || x < 0 || y < 0 || x >= w || y >= h) {
+    webview_hover(-1,-1);
+    return;
+  }
+  unsigned fw, fh;
+  web_extent(w,h,&fw,&fh);
+  webview_hover((unsigned)x*fw/w,(unsigned)y*fh/h);
 }
 bool app_view_motion(int x,int y,int w,int h,bool down) {
   if (!editor_drag) return false;

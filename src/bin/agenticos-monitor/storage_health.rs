@@ -1,3 +1,4 @@
+use agenticos::monitor::smart_disk::{self, SmartDisk};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 use std::{
@@ -44,6 +45,7 @@ const _: () = assert!(size_of::<AdminCommand>() == 72);
 enum Kind {
     Nvme,
     Emmc,
+    Scsi,
 }
 
 impl Kind {
@@ -51,17 +53,28 @@ impl Kind {
         match self {
             Self::Nvme => "nvme",
             Self::Emmc => "mmcblk",
+            Self::Scsi => "sd",
         }
     }
 
-    fn index(self, name: &str) -> Option<u32> {
-        let digits = name.strip_prefix(self.prefix())?;
-        if (digits.len() > 1 && digits.starts_with('0'))
-            || !digits.bytes().all(|b| b.is_ascii_digit())
-        {
-            return None;
+    fn accepts_name(self, name: &str) -> bool {
+        let Some(suffix) = name.strip_prefix(self.prefix()) else { return false };
+        match self {
+            Self::Scsi => (1..=8).contains(&suffix.len())
+                && suffix.bytes().all(|byte| byte.is_ascii_lowercase()),
+            _ => !(suffix.len() > 1 && suffix.starts_with('0'))
+                && suffix.bytes().all(|byte| byte.is_ascii_digit())
+                && suffix.parse::<u32>().is_ok(),
         }
-        digits.parse().ok()
+    }
+
+    fn matches_device(self, entry: &Path) -> bool {
+        match self {
+            Self::Nvme => entry.is_dir(),
+            Self::Emmc => is_mmc(entry),
+            Self::Scsi => fs::read_to_string(entry.join("device/type"))
+                .is_ok_and(|value| matches!(value.trim(), "0" | "20")),
+        }
     }
 }
 
@@ -211,8 +224,27 @@ enum ReadError {
     NotFound,
     DeviceMismatch,
     InvalidValue,
+    SmartctlMissing,
+    Standby,
+    PowerUnknown,
+    SmartUnsupported,
     NvmeStatus { status: i32 },
     Io { errno: Option<i32> },
+}
+
+impl From<smart_disk::Error> for ReadError {
+    fn from(error: smart_disk::Error) -> Self {
+        use smart_disk::Error;
+        match error {
+            Error::Io(error) => error.into(),
+            Error::DeviceChanged => Self::DeviceMismatch,
+            Error::ToolMissing => Self::SmartctlMissing,
+            Error::Sleeping => Self::Standby,
+            Error::PowerUnknown => Self::PowerUnknown,
+            Error::Unsupported => Self::SmartUnsupported,
+            Error::QueryFailed => Self::Io { errno: None },
+        }
+    }
 }
 
 impl From<io::Error> for ReadError {
@@ -235,6 +267,8 @@ struct Row {
     smart: Option<Smart>,
     #[serde(skip_serializing_if = "Option::is_none")]
     emmc: Option<Emmc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    smartctl: Option<SmartDisk>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<ReadError>,
 }
@@ -260,17 +294,19 @@ fn is_mmc(path: &Path) -> bool {
     fs::read_to_string(path.join("device/type")).is_ok_and(|text| text.trim() == "MMC")
 }
 
-fn selected(sys: &Path, selector: &str) -> Result<Vec<(Kind, u32)>> {
+fn selected(sys: &Path, selector: &str) -> Result<Vec<(Kind, String)>> {
     let mut devices = Vec::new();
-    for (kind, class) in [(Kind::Nvme, "class/nvme"), (Kind::Emmc, "class/block")] {
+    for (kinds, class) in [
+        (&[Kind::Nvme][..], "class/nvme"),
+        (&[Kind::Emmc, Kind::Scsi][..], "class/block"),
+    ] {
         let class = sys.join(class);
         if selector != "all" {
-            if let Some(index) = kind.index(selector) {
-                let path = class.join(selector);
-                if path.is_dir() && (kind == Kind::Nvme || is_mmc(&path)) {
-                    return Ok(vec![(kind, index)]);
+            if let Some(&kind) = kinds.iter().find(|kind| kind.accepts_name(selector)) {
+                if kind.matches_device(&class.join(selector)) {
+                    return Ok(vec![(kind, selector.into())]);
                 }
-                bail!("找不到相符的 NVMe 控制器或 eMMC 裝置");
+                bail!("找不到相符的整顆磁碟或 NVMe 控制器");
             }
             continue;
         }
@@ -281,15 +317,18 @@ fn selected(sys: &Path, selector: &str) -> Result<Vec<(Kind, u32)>> {
         };
         for entry in entries {
             let entry = entry?;
-            if let Some(index) = entry.file_name().to_str().and_then(|name| kind.index(name))
-                && (kind == Kind::Nvme || is_mmc(&entry.path()))
+            if let Ok(name) = entry.file_name().into_string()
+                && let Some(&kind) = kinds.iter().find(|kind| kind.accepts_name(&name))
+                && kind.matches_device(&entry.path())
             {
-                devices.push((kind, index));
+                devices.push((kind, name));
             }
         }
     }
-    ensure!(selector == "all", "請指定 all、nvmeN 或 mmcblkN");
-    devices.sort_unstable();
+    ensure!(selector == "all", "請指定 all、nvmeN、mmcblkN 或 sda 等整顆磁碟");
+    devices.sort_unstable_by(|(a_kind, a), (b_kind, b)| {
+        (a_kind, a.len(), a).cmp(&(b_kind, b.len(), b))
+    });
     Ok(devices)
 }
 
@@ -301,7 +340,7 @@ fn read(sys: &Path, dev: &Path, selector: &str, cursor: usize) -> Result<Report>
     let end = (start + PAGE).min(total);
     let devices = devices[start..end]
         .iter()
-        .map(|&(kind, index)| inspect(sys, dev, kind, index))
+        .map(|(kind, device)| inspect(sys, dev, *kind, device))
         .collect::<Vec<_>>();
     Ok(Report {
         devices,
@@ -309,13 +348,13 @@ fn read(sys: &Path, dev: &Path, selector: &str, cursor: usize) -> Result<Report>
     })
 }
 
-fn inspect(sys: &Path, dev: &Path, kind: Kind, index: u32) -> Row {
-    let device = format!("{}{index}", kind.prefix());
+fn inspect(sys: &Path, dev: &Path, kind: Kind, device: &str) -> Row {
     let mut row = Row {
-        device,
+        device: device.into(),
         kind,
         smart: None,
         emmc: None,
+        smartctl: None,
         error: None,
     };
     match kind {
@@ -331,6 +370,12 @@ fn inspect(sys: &Path, dev: &Path, kind: Kind, index: u32) -> Row {
                 &sys.join("class/block").join(&row.device).join("device"),
             ));
         }
+        Kind::Scsi => match smart_disk::read(
+            &sys.join("class/block").join(device), &dev.join(device),
+        ) {
+            Ok(smart) => row.smartctl = Some(smart),
+            Err(error) => row.error = Some(error.into()),
+        },
     }
     row
 }
@@ -354,6 +399,10 @@ fn ui_error(error: &ReadError) -> &'static str {
     match error {
         ReadError::PermissionDenied => "permission",
         ReadError::NotFound => "missing",
+        ReadError::SmartctlMissing => "smartctl_missing",
+        ReadError::Standby => "standby",
+        ReadError::PowerUnknown => "power_unknown",
+        ReadError::SmartUnsupported => "smart_unsupported",
         _ => "unavailable",
     }
 }
@@ -369,10 +418,10 @@ fn ui_reserve(card: &Emmc) -> &'static str {
 }
 
 fn ui_device(out: &mut impl Write, row: &Row) -> io::Result<()> {
-    let kind = if row.kind == Kind::Nvme {
-        "NVMe"
-    } else {
-        "eMMC"
+    let kind = match row.kind {
+        Kind::Nvme => "NVMe",
+        Kind::Emmc => "eMMC",
+        Kind::Scsi => row.smartctl.as_ref().map_or("SMART", |smart| smart.protocol),
     };
     let state = match (&row.smart, &row.emmc, &row.error) {
         (Some(smart), _, _) if smart.critical_warning != 0 => "warning",
@@ -391,7 +440,7 @@ fn ui_device(out: &mut impl Write, row: &Row) -> io::Result<()> {
             }
         }
         (_, _, Some(error)) => ui_error(error),
-        _ => "unknown",
+        _ => row.smartctl.as_ref().map_or("unknown", SmartDisk::state),
     };
     writeln!(
         out,
@@ -428,6 +477,29 @@ fn ui_device(out: &mut impl Write, row: &Row) -> io::Result<()> {
         ui_field(out, "wear_a", ui_wear(card.life_time_a.as_ref()))?;
         ui_field(out, "wear_b", ui_wear(card.life_time_b.as_ref()))?;
         ui_field(out, "reserve_state", ui_reserve(card))?;
+    } else if let Some(smart) = &row.smartctl {
+        if let Some(value) = smart.temperature_celsius {
+            ui_field(out, "temperature", format_args!("{value} °C"))?;
+        }
+        if let Some(value) = smart.percentage_used {
+            ui_field(out, "wear", format_args!("{value}%"))?;
+        }
+        for (field, value) in [
+            ("power_hours", smart.power_on_hours),
+            ("power_cycles", smart.power_cycles),
+            ("reallocated_sectors", smart.reallocated_sectors),
+            ("pending_sectors", smart.pending_sectors),
+            ("uncorrectable_sectors", smart.uncorrectable_sectors),
+            ("grown_defects", smart.grown_defects),
+            ("media_errors", smart.media_errors),
+        ] {
+            if let Some(value) = value {
+                ui_field(out, field, value)?;
+            }
+        }
+        if smart.partial {
+            ui_field(out, "health_query", "partial")?;
+        }
     } else {
         ui_field(out, "health_query", state)?;
     }
@@ -438,8 +510,8 @@ fn ui_events(sys: &Path, dev: &Path, out: &mut impl Write) -> Result<()> {
     writeln!(out, "BEGIN")?;
     out.flush()?;
     let devices = selected(sys, "all")?;
-    for &(kind, index) in devices.iter().take(UI_DEVICES) {
-        ui_device(out, &inspect(sys, dev, kind, index))?;
+    for (kind, device) in devices.iter().take(UI_DEVICES) {
+        ui_device(out, &inspect(sys, dev, *kind, device))?;
         out.flush()?;
     }
     if devices.len() > UI_DEVICES {
@@ -461,14 +533,14 @@ pub(super) fn print(args: &[String]) -> Result<()> {
         [] => ("all", 0),
         [device] => (device.as_str(), 0),
         [device, cursor] => (device.as_str(), cursor.parse().context("分頁位置無效")?),
-        _ => bail!("用法：agenticos-monitor storage-health [all|nvmeN|mmcblkN [CURSOR]] [--json]"),
+        _ => bail!("用法：agenticos-monitor storage-health [all|nvmeN|mmcblkN|sda [CURSOR]] [--json]"),
     };
     let report = read(Path::new("/sys"), Path::new("/dev"), selector, cursor)?;
     if json {
         println!("{}", serde_json::to_string(&report)?);
     } else {
         if report.devices.is_empty() {
-            println!("目前環境沒有可列出的 NVMe 或 eMMC 裝置。");
+            println!("目前環境沒有可列出的磁碟。");
         }
         for row in &report.devices {
             if let Some(smart) = &row.smart {
@@ -499,6 +571,37 @@ pub(super) fn print(args: &[String]) -> Result<()> {
                     wear_text(card.life_time_a.as_ref()),
                     wear_text(card.life_time_b.as_ref())
                 );
+            } else if let Some(smart) = &row.smartctl {
+                let state = match smart.state() {
+                    "critical" => "SMART 回報異常",
+                    "warning" => "警告",
+                    "worn" => "預估壽命已用盡",
+                    "partial" => "部分資料",
+                    "quiet" => "無 SMART 警告",
+                    _ => "未知",
+                };
+                println!("{}\t{}\t{state}", row.device, smart.protocol);
+                if let Some(temperature) = smart.temperature_celsius {
+                    println!("溫度\t{temperature} °C");
+                }
+                if let Some(wear) = smart.percentage_used {
+                    println!("預估已耗壽命\t{wear}%");
+                }
+                for (label, value) in [
+                    ("通電時數", smart.power_on_hours),
+                    ("通電次數", smart.power_cycles),
+                    ("重配置磁區", smart.reallocated_sectors),
+                    ("待重配置磁區", smart.pending_sectors),
+                    ("無法修正磁區", smart.uncorrectable_sectors),
+                    ("新增缺陷", smart.grown_defects),
+                    ("媒體錯誤", smart.media_errors),
+                ] {
+                    if let Some(value) = value {
+                        println!("{label}\t{value}");
+                    }
+                }
+            } else if let Some(ReadError::Standby) = &row.error {
+                println!("{}\t磁碟休眠，已略過讀取", row.device);
             } else if let Some(error) = &row.error {
                 println!("{}\t讀取失敗 {}", row.device, serde_json::to_string(error)?);
             }
@@ -623,6 +726,29 @@ mod tests {
             nvme_log(root.path(), &fake),
             Err(ReadError::DeviceMismatch)
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn includes_whole_scsi_disks_without_partitions_tapes_or_aliases() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let sys = root.path();
+        let class = sys.join("class/block");
+        for (name, kind) in [
+            ("sda1", "0"), ("sda", "0"), ("sdaa", "0"),
+            ("sdz", "20"), ("sdb", "1"), ("xvda", "0"),
+        ] {
+            let device = class.join(name).join("device");
+            fs::create_dir_all(&device)?;
+            fs::write(device.join("type"), kind)?;
+        }
+        let report = read(sys, &sys.join("dev"), "all", 0)?;
+        let names: Vec<_> = report.devices.iter().map(|row| row.device.as_str()).collect();
+        assert_eq!(names, ["sda", "sdz", "sdaa"]);
+        assert!(report.devices.iter().all(|row| matches!(row.error, Some(ReadError::NotFound))));
+        assert!(read(sys, &sys.join("dev"), "sda1", 0).is_err());
+        assert!(read(sys, &sys.join("dev"), "/dev/sda", 0).is_err());
+        assert!(read(sys, &sys.join("dev"), "sda", 1).is_err());
         Ok(())
     }
 }

@@ -26,6 +26,7 @@ enum { OUTPUT_LIMIT = 32 * 1024, WEB_RETAIN_BYTES = 64 * 1024, WEB_SCRATCH_IDLE_
 static uint8_t *output;
 static size_t output_start, output_end, output_capacity;
 static uint32_t *front, *back;
+static struct WebPixelSpan frame_damage;
 static size_t back_bytes;
 static uint64_t back_deadline;
 static uint32_t *last_runs;
@@ -41,8 +42,10 @@ static uint8_t partial_run[2 * sizeof(uint32_t)];
 static uint32_t decoded_pixels;
 static unsigned frame_width, frame_height, desired_width, desired_height;
 static bool failed;
-static bool ready, attached, allow_delta, allow_raw_delta, raw_base;
-static bool allow_control_key;
+static bool ready, attached, allow_delta, allow_raw_delta, allow_raw_spans, raw_base;
+static bool allow_control_key, allow_hover, allow_reduced_motion;
+static bool reduced_motion;
+static int hover_x = -1, hover_y = -1;
 static bool frames_visible = true, frame_ack_pending;
 static uint64_t next_warm;
 static bool prewarm_enabled, defer_prewarm;
@@ -88,6 +91,7 @@ static void reap_retiring(bool force) {
   retiring = -1;
 }
 static void disconnect(void) {
+  frame_damage = (struct WebPixelSpan){0};
   if (channel >= 0) {
     close(channel);
     channel = -1;
@@ -114,9 +118,10 @@ static void disconnect(void) {
   game_request_ready = false;
   ready = false;
   allow_delta = false;
-  allow_control_key = false;
+  allow_control_key = allow_hover = allow_reduced_motion = false;
+  hover_x = hover_y = -1;
   allow_editor = allow_editor_open = false;
-  allow_raw_delta = raw_base = false;
+  allow_raw_delta = allow_raw_spans = raw_base = false;
   frame_ack_pending = false;
 }
 void webview_close(void) {
@@ -284,6 +289,11 @@ static bool load_page(void) {
          command(WEB_SCRIPT, 0, 0, javascript) &&
          command(WEB_LOAD, desired_width, desired_height, document);
 }
+void webview_set_reduced_motion(bool reduced) {
+  if (reduced_motion == reduced) return;
+  reduced_motion = reduced;
+  if (allow_reduced_motion) command(WEB_REDUCED_MOTION,reduced,0,NULL);
+}
 bool webview_open(const char *html, const char *script, const char *locale,
                   unsigned w, unsigned h) {
   if (!web_size(w, h))
@@ -310,6 +320,13 @@ void webview_resize(unsigned w, unsigned h) {
   }
 }
 void webview_tap(unsigned x, unsigned y) { command(WEB_TAP, x, y, NULL); }
+void webview_hover(int x,int y) {
+  if (!allow_hover || !attached || !front || (x == hover_x && y == hover_y)) return;
+  if (command(WEB_POINTER_HOVER,(unsigned)x,(unsigned)y,NULL)) {
+    hover_x = x;
+    hover_y = y;
+  }
+}
 void webview_key(unsigned code, unsigned symbol, bool down) {
   if ((code & WEB_KEY_CONTROL) && !allow_control_key) return;
   if (!allow_editor) code &= ~WEB_KEY_SHIFT;
@@ -347,6 +364,7 @@ const uint32_t *webview_pixels(unsigned *w, unsigned *h) {
   *h = frame_height;
   return front;
 }
+struct WebPixelSpan webview_frame_damage(void) { return frame_damage; }
 /* 封包可在任意位元組斷開。已完整收到的色段直接寫入尚未顯示的畫格。 */
 static ssize_t receive_runs(size_t have) {
   uint32_t runs[4096];
@@ -443,6 +461,7 @@ static bool apply_compact_frame(unsigned words, bool *changed) {
     front = next;
   }
   paint_runs(back + begin, end - begin, left, changed);
+  if (same_size && *changed) frame_damage = (struct WebPixelSpan){left,right-left};
   uint32_t *old = last_runs;
   back_bytes = last_run_capacity * sizeof *last_runs;
   last_runs = back;
@@ -504,6 +523,7 @@ static bool apply_delta_frame(bool *changed) {
   memcpy(last_runs + part.prefix, runs, replacement * sizeof *last_runs);
   last_run_words = words;
   paint_runs(runs, replacement, left, changed);
+  if (*changed) frame_damage = (struct WebPixelSpan){left,length};
   return true;
 }
 
@@ -514,12 +534,15 @@ static bool apply_raw_delta(bool *changed) {
   if (start > total || count > total - start)
     return false;
   *changed = count && !same_pixels(front + start, back + 1, count);
-  if (*changed)
+  if (*changed) {
     memcpy(front + start, back + 1, (size_t)count * sizeof *front);
+    frame_damage = (struct WebPixelSpan){start,count};
+  }
   return true;
 }
 
 bool webview_poll_frame(void) {
+  frame_damage = (struct WebPixelSpan){0};
   reap_retiring(false);
   if (channel < 0) {
     if (!prewarm_enabled || defer_prewarm || attached)
@@ -572,12 +595,19 @@ bool webview_poll_frame(void) {
         ready = true;
         opened = hal.millis();
         unsigned features = header.x & (WEB_RLE_SUPPORT | WEB_DIRECT_LOAD | WEB_RAW_DELTA_SUPPORT |
-                                        WEB_EDITOR_SUPPORT | WEB_EDITOR_OPEN_SUPPORT);
+                                        WEB_EDITOR_SUPPORT | WEB_EDITOR_OPEN_SUPPORT | WEB_POINTER_HOVER_SUPPORT);
         allow_delta = (features & WEB_RLE_SUPPORT) && (header.x & WEB_RLE_DELTA_SUPPORT);
         allow_raw_delta = (features & WEB_RAW_DELTA_SUPPORT) != 0;
+        allow_raw_spans = allow_raw_delta && (header.x & WEB_RAW_SPANS_SUPPORT);
+        if (allow_raw_spans)
+          features |= WEB_RAW_SPANS_SUPPORT;
         allow_control_key = (header.x & WEB_KEY_CONTROL_SUPPORT) != 0;
         allow_editor = (features & WEB_EDITOR_SUPPORT) != 0;
         allow_editor_open = allow_editor && (features & WEB_EDITOR_OPEN_SUPPORT);
+        allow_hover = (features & WEB_POINTER_HOVER_SUPPORT) != 0;
+        allow_reduced_motion = (header.x & WEB_REDUCED_MOTION_SUPPORT) != 0;
+        if (allow_reduced_motion && !command(WEB_REDUCED_MOTION,reduced_motion,0,NULL))
+          return false;
         if (allow_delta)
           features |= WEB_RLE_DELTA_SUPPORT;
         if (features && !command(WEB_FEATURES, features,
@@ -595,8 +625,10 @@ bool webview_poll_frame(void) {
         editor_input = malloc((size_t)header.bytes+1);
         if (editor_input) continue;
       }
-      bool raw_delta = (header.type & WEB_RAW_DELTA_FLAG) != 0;
+      bool raw_spans = (header.type & WEB_RAW_SPANS_FLAG) != 0;
+      bool raw_delta = raw_spans || (header.type & WEB_RAW_DELTA_FLAG);
       if (!web_valid_frame(&header) || ((header.type & WEB_RLE_DELTA_FLAG) && !allow_delta) ||
+          (raw_spans && !allow_raw_spans) ||
           (raw_delta && (!allow_raw_delta || !raw_base ||
                          header.x != frame_width || header.y != frame_height))) {
         failure();
@@ -637,7 +669,17 @@ bool webview_poll_frame(void) {
         return false;
       }
       bool changed;
-      if (header.type & WEB_RAW_DELTA_FLAG) {
+      if (header.type & WEB_RAW_SPANS_FLAG) {
+        struct WebPixelSpan extent;
+        enum WebSpansResult result = web_apply_raw_spans(front, frame_width * frame_height,
+                                                        back, header.bytes / sizeof *back, &extent);
+        if (result == WEB_SPANS_INVALID) {
+          failure();
+          return false;
+        }
+        changed = result == WEB_SPANS_CHANGED;
+        if (changed) frame_damage = extent;
+      } else if (header.type & WEB_RAW_DELTA_FLAG) {
         if (!apply_raw_delta(&changed)) {
           failure();
           return false;

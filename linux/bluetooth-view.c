@@ -1,5 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
-#include "controls.h"
+#include "collection.h"
 #include "input-text.h"
 #include "bluetooth-view.h"
 #include "monitor-view.h"
@@ -29,6 +29,8 @@ struct Snapshot {
 };
 enum Prompt { NO_PROMPT, CONFIRM, PIN, PASSKEY, DISPLAY_CODE, AUTHORIZE };
 struct Pairing { enum Prompt kind; char token[64], id[IDENT], value[128], input[17]; bool answered; };
+enum Action { NO_ACTION, TURN_ON, TURN_OFF, SCAN, STOP_SCAN, CANCEL_SEARCH, REFRESH, CHOOSE,
+              BACK, PAIR, CONNECT, DISCONNECT, FORGET, CANCEL_FORGET, REMOVE, EDIT, ACCEPT, REJECT };
 static struct Snapshot shown, staging;
 static struct Pairing prompt;
 static int channel = -1;
@@ -36,11 +38,14 @@ static pid_t child;
 static bool visible, collecting, retry, unavailable, forget_confirm;
 static bool scan_on_ready;
 static uint64_t closed_at;
-static size_t cursor, page_rows = 1;
+static size_t cursor, first_visible, page_rows = 1;
+static struct ScrollBarInput list_scroll;
+static enum Action panel_focus, prompt_focus;
 static char input_line[LINE_BYTES], pending[16], detail[IDENT];
 static size_t used;
 static unsigned error_id;
 static void forget_controls(void);
+static void focus_prompt(void);
 static bool request(const char *verb, const char *a, const char *b, const char *c);
 
 static bool copy_field(char *to, size_t capacity, const char *from) {
@@ -97,7 +102,9 @@ void bluetooth_close(void) {
   release(&staging);
   memset(&prompt, 0, sizeof prompt);
   pending[0] = detail[0] = 0;
-  cursor = error_id = 0;
+  cursor = first_visible = error_id = 0;
+  panel_focus = prompt_focus = NO_ACTION;
+  list_scroll = (struct ScrollBarInput){0};
 }
 static bool bit(const char *s) { return !strcmp(s, "0") || !strcmp(s, "1"); }
 static struct Device *device(const char *id) {
@@ -136,24 +143,42 @@ static int sort_devices(const void *a, const void *b) {
   int name = strcmp(left->name, right->name);
   return name ? name : strcmp(left->id, right->id);
 }
-static void remember_selection(char selected[IDENT]) {
-  selected[0] = 0;
-  if (cursor < shown.count) copy_field(selected, IDENT, shown.devices[cursor].id);
+static bool cursor_visible(void) {
+  return cursor >= first_visible && cursor-first_visible < page_rows;
 }
-static void restore_selection(const char *selected) {
+static void reveal_cursor(void) {
+  if (cursor < first_visible) first_visible = cursor;
+  else if (!cursor_visible()) first_visible = cursor-page_rows+1;
+}
+struct Selection { char device[IDENT], top[IDENT]; bool was_visible; };
+static struct Selection remember_selection(void) {
+  struct Selection selection = {.was_visible=cursor_visible()};
+  if (cursor < shown.count) copy_field(selection.device,IDENT,shown.devices[cursor].id);
+  if (first_visible && first_visible < shown.count)
+    copy_field(selection.top,IDENT,shown.devices[first_visible].id);
+  return selection;
+}
+static void restore_selection(const struct Selection *selected) {
   if (shown.count > 1) qsort(shown.devices, shown.count, sizeof *shown.devices, sort_devices);
-  struct Device *keep = device(selected);
-  cursor = keep ? (size_t)(keep - shown.devices) : 0;
-  if (!device(detail)) { detail[0] = 0; forget_confirm = false; }
+  struct Device *keep = device(selected->device);
+  struct Device *top = device(selected->top);
+  cursor = keep ? (size_t)(keep-shown.devices) : scroll_step(cursor,shown.count ? shown.count-1 : 0,0);
+  if (top && !list_scroll.dragging) first_visible = (size_t)(top-shown.devices);
+  first_visible = scroll_step(first_visible,scroll_last(shown.count,page_rows),0);
+  if (selected->was_visible && !list_scroll.dragging) reveal_cursor();
+  if (*detail && !device(detail)) {
+    detail[0] = 0;
+    forget_confirm = false;
+    panel_focus = CHOOSE;
+  }
 }
 static void commit(void) {
-  char selected[IDENT];
-  remember_selection(selected);
+  struct Selection selected = remember_selection();
   release(&shown);
   shown = staging;
   staging = (struct Snapshot){0};
   collecting = false;
-  restore_selection(selected);
+  restore_selection(&selected);
   if (scan_on_ready) {
     scan_on_ready = false;
     if (shown.present && shown.powered) request("scan",NULL,NULL,NULL);
@@ -200,8 +225,7 @@ static bool message(char *line) {
     return put_device(&staging,NULL,f);
   } else if (!collecting && shown.valid && ((!strcmp(f[0],"upsert") && n == 7) ||
                                               (!strcmp(f[0],"remove") && n == 2))) {
-    char selected[IDENT];
-    remember_selection(selected);
+    struct Selection selected = remember_selection();
     struct Device *d = device(f[1]);
     if (n == 7) {
       if (!put_device(&shown,d,f)) return false;
@@ -209,7 +233,7 @@ static bool message(char *line) {
       if (!d) return true;
       *d = shown.devices[--shown.count];
     }
-    restore_selection(selected);
+    restore_selection(&selected);
     desktop_invalidate();
   } else if (collecting && staging.valid && !strcmp(f[0], "end") && n == 1) {
     commit();
@@ -217,21 +241,30 @@ static bool message(char *line) {
   } else if (!strcmp(f[0], "prompt") && n == 5) {
     enum Prompt kind = prompt_kind(f[2]);
     bool changed = kind != prompt.kind || strcmp(prompt.token, f[1]) || strcmp(prompt.id, f[3]);
-    if (changed) memset(&prompt, 0, sizeof prompt);
     if (!kind || !*f[1] || !copy_field(prompt.token, sizeof prompt.token, f[1]) ||
         !copy_field(prompt.id, sizeof prompt.id, f[3]) ||
         !copy_field(prompt.value, sizeof prompt.value, f[4])) return false;
     prompt.kind = kind;
+    if (changed) {
+      prompt.answered = false;
+      memset(prompt.input,0,sizeof prompt.input);
+      list_scroll.dragging = false;
+      focus_prompt();
+    }
     if (changed && window_focus() != WIN_BLUETOOTH) linux_open_panel(WIN_BLUETOOTH);
     desktop_invalidate();
   } else if (!strcmp(f[0], "clear") && n == 1) {
     memset(&prompt, 0, sizeof prompt);
+    prompt_focus = NO_ACTION;
     desktop_invalidate();
   } else if (!strcmp(f[0], "result") && n == 4) {
     if (!strcmp(f[1], "watch")) return true;  /* 舊版服務仍提供完整快照。 */
     bool failed = strcmp(f[2], "ok") != 0;
     if (!strcmp(pending, f[1])) pending[0] = 0;
-    if (failed && !strcmp(f[1], "reply")) prompt.answered = false;
+    if (failed && !strcmp(f[1], "reply")) {
+      prompt.answered = false;
+      focus_prompt();
+    }
     error_id = failed && strcmp(f[3], "canceled") ? error_message(f[3]) : 0;
     desktop_invalidate();
   } else return false;
@@ -243,6 +276,7 @@ static void lost(void) {
   desktop_invalidate();
 }
 void bluetooth_poll(void) {
+  if (scroll_bar_tick(&list_scroll,hal.millis())) desktop_invalidate();
   if (channel >= 0) {
     /* 每輪限制讀取量，以免持續搜尋時佔住繪圖執行緒。 */
     for (int i = 0; i < 8; ++i) {
@@ -302,9 +336,10 @@ static bool request(const char *verb, const char *a, const char *b, const char *
   desktop_invalidate();
   return true;
 }
-bool bluetooth_editing(void) {
+static bool prompt_has_input(void) {
   return !prompt.answered && (prompt.kind == PIN || prompt.kind == PASSKEY);
 }
+bool bluetooth_editing(void) { return prompt_has_input() && prompt_focus == EDIT; }
 const char *bluetooth_caption(void) {
   return *prompt.input ? prompt.input : tr(prompt.kind == PIN ? T_bt_pin : T_bt_passkey);
 }
@@ -324,9 +359,13 @@ static bool can_accept(void) {
   if (prompt.kind == PASSKEY) return strlen(prompt.input) == 6;
   return prompt.kind != PIN || *prompt.input;
 }
+static void focus_prompt(void) {
+  prompt_focus = prompt_has_input() ? EDIT : REJECT;
+  input_caret_reset();
+}
 bool bluetooth_submit(void) {
   if (!can_accept()) return false;
-  const char *value = bluetooth_editing() ? prompt.input : NULL;
+  const char *value = prompt_has_input() ? prompt.input : NULL;
   if (!request("reply", prompt.token, "accept", value)) return false;
   prompt.answered = true;
   memset(prompt.input, 0, sizeof prompt.input);
@@ -339,8 +378,90 @@ static void reject(void) {
   }
 }
 
-enum Action { TURN_ON, TURN_OFF, SCAN, STOP_SCAN, CANCEL_SEARCH, REFRESH, CHOOSE, BACK, PAIR, CONNECT, DISCONNECT, FORGET, REMOVE,
-              EDIT, ACCEPT, REJECT, PREV, NEXT };
+static enum Action link_action(const struct Device *d) {
+  return d->connected ? DISCONNECT : d->paired ? CONNECT : PAIR;
+}
+struct ActionList {
+  const struct Device *device;
+  enum Action items[4], fallback;
+  size_t count;
+};
+static struct ActionList panel_actions(void) {
+  struct ActionList list = {0};
+  if (prompt.kind) {
+    if (!prompt.answered) {
+      if (prompt_has_input()) list.items[list.count++] = EDIT;
+      list.items[list.count++] = REJECT;
+      if (can_accept()) list.items[list.count++] = ACCEPT;
+      list.fallback = list.items[0];
+    }
+    return list;
+  }
+  list.device = *detail ? device(detail) : NULL;
+  if (list.device) {
+    list.items[list.count++] = list.fallback = forget_confirm ? CANCEL_FORGET : BACK;
+    if (!*pending) {
+      if (forget_confirm) {
+        if (list.device->paired) list.items[list.count++] = REMOVE;
+      } else {
+        if (shown.powered) list.items[list.count++] = link_action(list.device);
+        if (list.device->paired) list.items[list.count++] = FORGET;
+      }
+    }
+    return list;
+  }
+  if (!shown.valid && !unavailable) {
+    list.items[list.count++] = list.fallback = scan_on_ready ? CANCEL_SEARCH : SCAN;
+    return list;
+  }
+  if (unavailable || !shown.present) {
+    list.items[list.count++] = list.fallback = REFRESH;
+    return list;
+  }
+  if (!*pending) {
+    list.items[list.count++] = list.fallback = shown.powered ? TURN_OFF : TURN_ON;
+    if (shown.powered) list.items[list.count++] = list.fallback = shown.scanning ? STOP_SCAN : SCAN;
+    list.items[list.count++] = REFRESH;
+  }
+  if (shown.powered && shown.count) list.items[list.count++] = list.fallback = CHOOSE;
+  return list;
+}
+static bool has_action(struct ActionList list,enum Action action) {
+  for (size_t i=0; i<list.count; ++i) if (list.items[i] == action) return true;
+  return false;
+}
+static enum Action active_action(struct ActionList list) {
+  enum Action focus = prompt.kind ? prompt_focus : panel_focus;
+  return has_action(list,focus) ? focus : list.fallback;
+}
+static struct ListView device_list(int w,int h) {
+  return list_view((struct ControlRect){12,LIST_TOP,w-42,h-LIST_TOP-FOOT},ROW);
+}
+static struct ScrollBar device_bar(int w,int h) {
+  struct ListView list = device_list(w,h);
+  size_t count = !prompt.kind && !*detail && shown.powered ? shown.count : 0;
+  return scroll_bar((struct ControlRect){w-28,LIST_TOP,16,list.area.h},count,
+                    (size_t)list.rows,first_visible);
+}
+void bluetooth_scroll(int x,int y,int w,int h,int lines) {
+  struct ScrollBar bar = device_bar(w,h);
+  if (!bar.last || !lines || !control_contains((struct ControlRect){12,LIST_TOP,w-24,bar.track.h},x,y)) return;
+  first_visible = scroll_step(first_visible,bar.last,lines);
+  scroll_bar_show(&list_scroll,hal.millis());
+  desktop_invalidate();
+}
+void bluetooth_hover(int x,int y,int w,int h) {
+  if (scroll_bar_hover(device_bar(w,h),&list_scroll,x,y,hal.millis())) desktop_invalidate();
+}
+bool bluetooth_motion(int y,bool down,int w,int h) {
+  if (!list_scroll.dragging) return false;
+  struct ScrollBar bar = device_bar(w,h);
+  bool dragging = down && bar.last;
+  if (scroll_bar_motion(bar,&list_scroll,y,dragging,hal.millis(),&first_visible) || !dragging)
+    desktop_invalidate();
+  return true;
+}
+
 struct Control { int x,y,w,h; enum Action action; char target[IDENT]; };
 /* 觸控依據最近一次送到面板的按鈕與裝置 ID，搜尋清單重新排序時仍選中原裝置。 */
 static struct Control *controls;
@@ -362,10 +483,19 @@ static void forget_controls(void) {
   controls = NULL;
   control_count = control_capacity = 0;
 }
-static void draw_button(enum Action action, int x, int y, int w, unsigned text,
-                        bool primary, const char *target) {
-  button(x, y, w, tr(text), primary);
-  control(action, x, y-2, w, 38, target);
+static void draw_button(enum Action action,enum Action focus,int x,int y,enum Icon icon,
+                        unsigned title,bool primary,const char *target) {
+  struct ControlRect box = {x,y,154,36};
+  if (action == focus) control_focus_outline(box);
+  control_action(box.x,box.y,box.w,icon,tr(title),primary);
+  control(action,box.x,box.y,box.w,box.h,target);
+}
+static void draw_shortcut(enum Action action,enum Action focus,int x,int y,enum Icon icon,unsigned title,
+                          bool selected,const char *target) {
+  struct ControlRect box = {x,y,40,36};
+  if (action == focus) control_focus_outline(box);
+  control_icon_action(box,icon,title,selected);
+  control(action,box.x,box.y,box.w,box.h,target);
 }
 static const char *device_name(const struct Device *d) {
   return d && *d->name ? d->name : tr(T_unknown);
@@ -378,13 +508,13 @@ static unsigned operation_status(void) {
   if (*pending) return T_working;
   return shown.scanning ? T_bt_searching : 0;
 }
-static void draw_prompt(int w) {
+static void draw_prompt(int w,struct ActionList list,enum Action focus) {
   const struct Device *d = device(prompt.id);
   const unsigned titles[] = {0, T_bt_compare, T_bt_pin, T_bt_passkey, T_bt_display, T_bt_authorize};
   label(18, 16, device_name(d), INK, 2, w - 16);
   int y = wrap(18, 60, w - 18, tr(titles[prompt.kind]), 0, 200, DIM) + 10;
-  if (bluetooth_editing()) {
-    bool focused = window_focus() == WIN_BLUETOOTH;
+  if (has_action(list,EDIT)) {
+    bool focused = focus == EDIT;
     control_field(18, y, w-36, 44, focused);
     input_draw_line(30,y+14,w-28,bluetooth_caption(),NULL,focused);
     control(EDIT,18,y,w-36,44,prompt.token);
@@ -393,38 +523,43 @@ static void draw_prompt(int w) {
     label(18,y,prompt.value,ACCENT,2,w-18);
     y += 48;
   }
-  if (!prompt.answered) {
-    draw_button(REJECT,18,y,112,T_bt_reject,false,prompt.token);
-    if (can_accept()) draw_button(ACCEPT,140,y,112,T_bt_accept,true,prompt.token);
-  }
+  if (has_action(list,REJECT))
+    draw_button(REJECT,focus,18,y,IC_CLOSE,T_bt_reject,false,prompt.token);
+  if (has_action(list,ACCEPT))
+    draw_button(ACCEPT,focus,180,y,IC_CHECK,T_bt_accept,true,prompt.token);
 }
-static void draw_detail(const struct Device *d, int w) {
-  draw_button(BACK,14,12,92,T_back,false,NULL);
+static void draw_detail(int w,struct ActionList list,enum Action focus) {
+  const struct Device *d = list.device;
+  if (!forget_confirm) draw_shortcut(BACK,focus,14,12,IC_BACK,T_back,false,NULL);
   linux_icon(d->icon,18,70,32,ACCENT,80);
   label(66,75,device_name(d),INK,2,w-16);
   label(20,118,tr(d->connected ? T_connected : d->paired ? T_bt_paired : T_bt_nearby),DIM,1,w-16);
-  if (*pending) return;
   if (forget_confirm) {
     int y = wrap(20,162,w-20,tr(T_bt_forget_confirm),0,280,INK) + 10;
-    draw_button(BACK,18,y,112,T_cancel_action,false,NULL);
-    draw_button(REMOVE,140,y,136,T_bt_forget,true,d->id);
+    draw_button(CANCEL_FORGET,focus,18,y,IC_CLOSE,T_cancel_action,false,d->id);
+    if (has_action(list,REMOVE)) draw_button(REMOVE,focus,180,y,IC_DELETE,T_bt_forget,true,d->id);
     return;
   }
-  if (shown.powered)
-    draw_button(d->connected ? DISCONNECT : d->paired ? CONNECT : PAIR,18,162,128,d->connected ? T_bt_disconnect : d->paired ? T_connect : T_bt_pair,true,d->id);
-  if (d->paired)
-    draw_button(FORGET,shown.powered?160:18,162,144,T_bt_forget,false,d->id);
+  enum Action action = link_action(d);
+  if (has_action(list,action)) {
+    enum Icon icon = action == DISCONNECT ? IC_CLOSE : action == CONNECT ? IC_LINK : IC_BLUETOOTH;
+    unsigned title = action == DISCONNECT ? T_bt_disconnect : action == CONNECT ? T_connect : T_bt_pair;
+    draw_shortcut(action,focus,18,162,icon,title,action != DISCONNECT,d->id);
+  }
+  if (has_action(list,FORGET))
+    draw_shortcut(FORGET,focus,shown.powered ? 66 : 18,162,IC_DELETE,T_bt_forget,false,d->id);
 }
 void bluetooth_draw(int w, int h) {
   control_count = 0;
+  struct ActionList actions = panel_actions();
+  enum Action focus = window_focus() == WIN_BLUETOOTH ? active_action(actions) : NO_ACTION;
   bool loading = !shown.valid && !unavailable;
   if ((loading || scan_on_ready || shown.scanning || *pending) && !prompt.kind) {
-    /* 與搜尋、停止和重新整理按鈕保留各自的觸控區。 */
-    int x = *detail || w < 420 ? w - 38 : 280;
+    int x = *detail || *pending ? w-38 : 114;
     linux_activity(x, 19, ACCENT);
   }
   if (prompt.kind) {
-    draw_prompt(w);
+    draw_prompt(w,actions,focus);
     if (prompt.answered) linux_activity(w - 42, 16, ACCENT);
     if (error_id) label(16,h-28,tr(error_id),0x9e392f,1,w-16);
     return;
@@ -433,25 +568,37 @@ void bluetooth_draw(int w, int h) {
     unsigned text = operation_status();
     label(16,h-28,tr(text),error_id ? 0x9e392f : DIM,1,w-16);
   }
-  struct Device *d = device(detail);
-  if (d) { draw_detail(d,w); return; }
-  page_rows = h > LIST_TOP + FOOT + ROW ? (size_t)((h-LIST_TOP-FOOT)/ROW) : 1;
+  if (actions.device) { draw_detail(w,actions,focus); return; }
+  struct ListView list = device_list(w,h);
+  size_t rows = list.rows > 0 ? (size_t)list.rows : 1;
+  bool reveal = page_rows != rows && cursor_visible();
+  page_rows = rows;
+  first_visible = scroll_step(first_visible,scroll_last(shown.count,page_rows),0);
+  if (reveal) reveal_cursor();
   if (!shown.valid && !unavailable) {
-    draw_button(scan_on_ready?CANCEL_SEARCH:SCAN,138,12,134,
-                scan_on_ready?T_cancel_action:T_bt_scan,true,NULL);
+    draw_shortcut(scan_on_ready ? CANCEL_SEARCH : SCAN,focus,62,12,
+                  scan_on_ready ? IC_CLOSE : IC_SEARCH,
+                  scan_on_ready ? T_cancel_action : T_bt_scan,scan_on_ready,NULL);
     label(18,LIST_TOP+10,tr(scan_on_ready?T_bt_scan_queued:T_bt_starting),DIM,1,w-16);
     return;
   }
   if (unavailable || !shown.present) {
-    draw_button(REFRESH,w-108,12,94,T_hardware_refresh,false,NULL);
-    label(18,22,tr(unavailable?T_bt_unavailable:T_bt_no_adapter),DIM,1,w-118);
+    draw_shortcut(REFRESH,focus,w-54,12,IC_RELOAD,T_hardware_refresh,false,NULL);
+    label(18,22,tr(unavailable?T_bt_unavailable:T_bt_no_adapter),DIM,1,w-62);
     return;
   }
   if (!*pending) {
-    draw_button(shown.powered?TURN_OFF:TURN_ON,14,12,114,shown.powered?T_bt_turn_off:T_bt_turn_on,false,NULL);
-    if (shown.powered) draw_button(shown.scanning?STOP_SCAN:SCAN,138,12,134,shown.scanning?T_bt_stop_scan:T_bt_scan,true,NULL);
-    draw_button(REFRESH,w-108,12,94,T_hardware_refresh,false,NULL);
-  } else label(16,22,shown.name,INK,1,w-16);
+    enum Action power = shown.powered ? TURN_OFF : TURN_ON;
+    struct ControlRect toggle = {14,12,40,36};
+    control_switch(toggle,shown.powered,focus == power);
+    control_hint(toggle,shown.powered ? T_bt_turn_off : T_bt_turn_on);
+    control(power,toggle.x,toggle.y,toggle.w,toggle.h,NULL);
+    if (shown.powered)
+      draw_shortcut(shown.scanning ? STOP_SCAN : SCAN,focus,62,12,
+                    shown.scanning ? IC_CLOSE : IC_SEARCH,
+                    shown.scanning ? T_bt_stop_scan : T_bt_scan,shown.scanning,NULL);
+    draw_shortcut(REFRESH,focus,w-54,12,IC_RELOAD,T_hardware_refresh,false,NULL);
+  } else label(16,22,shown.name,INK,1,w-46);
   if (!shown.powered) {
     label(18,LIST_TOP+10,tr(T_bt_off),DIM,1,w-16);
     return;
@@ -460,65 +607,88 @@ void bluetooth_draw(int w, int h) {
     wrap(18,LIST_TOP+10,w-16,tr(shown.scanning?T_bt_searching:T_bt_empty),0,h-FOOT,DIM);
     return;
   }
-  size_t first = cursor / page_rows * page_rows;
-  for (size_t i = first; i < shown.count && i < first + page_rows; ++i) {
+  for (size_t i = first_visible; i < shown.count && i-first_visible < (size_t)list.rows; ++i) {
     const struct Device *row = &shown.devices[i];
-    int y = LIST_TOP + (int)(i-first)*ROW;
-    if (i == cursor) control_row(12, y, w-24, ROW-4, true);
-    else control_card(12, y, w-24, ROW-4);
+    struct ControlRect box = list_view_row(list,(int)(i-first_visible));
+    box.h -= 4;
+    int y = box.y;
+    if (i == cursor) {
+      if (focus == CHOOSE) control_focus_outline(box);
+      control_row(box.x,box.y,box.w,box.h,true);
+    } else control_card(box.x,box.y,box.w,box.h);
     linux_icon(row->icon,24,y+9,24,ACCENT,80);
     label(62,y+13,device_name(row),INK,1,w-270);
     label(w-258,y+13,tr(row->connected?T_connected:row->paired?T_bt_paired:T_bt_nearby),DIM,1,w-150);
-    control_details((struct ControlRect){12,y,w-24,ROW-4}, tr(T_card_details));
-    control(CHOOSE,12,y,w-24,ROW-4,row->id);
+    control_details(box,tr(T_card_details));
+    control(CHOOSE,box.x,box.y,box.w,box.h,row->id);
   }
-  if (!error_id && !*pending) {
-    if (shown.scanning) label(18,h-31,tr(T_bt_searching),DIM,1,w-220);
-    if (first) draw_button(PREV,w-206,h-43,92,T_previous,false,NULL);
-    if (first+page_rows < shown.count) draw_button(NEXT,w-104,h-43,92,T_next,false,NULL);
-  }
+  scroll_bar_draw(device_bar(w,h),&list_scroll);
+  if (!error_id && !*pending && shown.scanning)
+    label(18,h-31,tr(T_bt_searching),DIM,1,w-12);
 }
-static bool act(enum Action action, const char *id) {
+static void refresh_devices(void) {
+  if (prompt.kind || *pending || (!shown.valid && !unavailable)) return;
+  if (channel >= 0) request("refresh",NULL,NULL,NULL);
+  else { bluetooth_close(); bluetooth_open(); desktop_invalidate(); }
+}
+static bool act(struct ActionList list,enum Action action,const char *id) {
+  if (!has_action(list,action)) return false;
   if (prompt.kind) {
     if (strcmp(prompt.token, id)) return false;
     if (action == REJECT) reject();
     if (action == ACCEPT) bluetooth_submit();
-    return action == EDIT && bluetooth_editing();
+    if (action != EDIT) return false;
+    prompt_focus = EDIT;
+    input_caret_reset();
+    desktop_invalidate();
+    return true;
   }
-  struct Device *d = device(id);
-  if (action == CHOOSE && d) {
+  const struct Device *d = list.device;
+  /* 點擊仍用畫面送出時的 ID。服務更新後，不會對其他裝置執行舊按鈕的動作。 */
+  if (d && action != BACK && strcmp(d->id,id)) return false;
+  panel_focus = action;
+  switch (action) {
+  case CHOOSE:
+    d = device(id);
+    if (!d) return false;
     copy_field(detail,sizeof detail,d->id);
-    cursor = (size_t)(d - shown.devices);
+    cursor = (size_t)(d-shown.devices);
+    panel_focus = shown.powered ? link_action(d) : BACK;
+    error_id = 0;
+    break;
+  case BACK:
+    detail[0] = 0;
+    panel_focus = CHOOSE;
+    reveal_cursor();
+    error_id = 0;
+    break;
+  case CANCEL_FORGET:
     forget_confirm = false;
+    panel_focus = FORGET;
     error_id = 0;
-  } else if (action == BACK) {
-    if (forget_confirm) forget_confirm = false;
-    else detail[0] = 0;
-    error_id = 0;
-  } else if (!unavailable && !shown.valid && (action == SCAN || action == CANCEL_SEARCH)) {
-    scan_on_ready = action == SCAN;
-  } else if (action == NEXT && cursor/page_rows+1 < (shown.count+page_rows-1)/page_rows)
-    cursor = (cursor/page_rows+1)*page_rows;
-  else if (action == PREV && cursor>=page_rows) cursor = (cursor/page_rows-1)*page_rows;
-  else if (action == REFRESH) {
-    if (!shown.valid && !unavailable) return false;
-    if (channel >= 0) request("refresh",NULL,NULL,NULL);
-    else { bluetooth_close(); bluetooth_open(); }
-  } else if (!*pending && shown.present &&
-             ((action == TURN_ON && !shown.powered) || (action == TURN_OFF && shown.powered)))
+    break;
+  case REFRESH: refresh_devices(); break;
+  case TURN_ON: case TURN_OFF:
     request("power",action == TURN_ON ? "on" : "off",NULL,NULL);
-  else if (!*pending && shown.powered &&
-           ((action == SCAN && !shown.scanning) || (action == STOP_SCAN && shown.scanning)))
-    request(action == SCAN ? "scan" : "stop",NULL,NULL,NULL);
-  else if (!*pending && d && !strcmp(d->id, detail)) {
-    if (!forget_confirm && shown.powered &&
-        ((action == PAIR && !d->paired && !d->connected) ||
-         (action == CONNECT && d->paired && !d->connected) ||
-         (action == DISCONNECT && d->connected)))
-      request(action == PAIR ? "pair" : action == CONNECT ? "connect" : "disconnect",d->id,NULL,NULL);
-    else if (action == FORGET && d->paired) forget_confirm = true;
-    else if (action == REMOVE && d->paired && forget_confirm && request("forget",d->id,NULL,NULL))
+    break;
+  case SCAN: case STOP_SCAN: case CANCEL_SEARCH:
+    if (!shown.valid) scan_on_ready = action == SCAN;
+    else request(action == SCAN ? "scan" : "stop",NULL,NULL,NULL);
+    break;
+  case PAIR: case CONNECT: case DISCONNECT:
+    request(action == PAIR ? "pair" : action == CONNECT ? "connect" : "disconnect",d->id,NULL,NULL);
+    break;
+  case FORGET:
+    forget_confirm = true;
+    panel_focus = CANCEL_FORGET;
+    break;
+  case REMOVE:
+    if (request("forget",d->id,NULL,NULL)) {
       forget_confirm = false;
+      panel_focus = BACK;
+    }
+    break;
+  default: break;
   }
   desktop_invalidate();
   return false;
@@ -531,40 +701,78 @@ static const struct Control *hit_control(int x, int y) {
   }
   return NULL;
 }
-bool bluetooth_input_hit(int x, int y) {
+bool bluetooth_focus_input(int x,int y) {
   const struct Control *c = hit_control(x, y);
-  return bluetooth_editing() && c && c->action == EDIT;
+  return c && c->action == EDIT && act(panel_actions(),EDIT,c->target);
 }
-bool bluetooth_tap(int x, int y) {
+bool bluetooth_tap(int x,int y,int w,int h) {
+  if (scroll_bar_press(device_bar(w,h),&list_scroll,x,y,hal.millis(),&first_visible)) {
+    desktop_invalidate();
+    return false;
+  }
   const struct Control *c = hit_control(x, y);
-  return c && act(c->action, c->target);
+  return c && act(panel_actions(),c->action,c->target);
 }
-bool bluetooth_key(unsigned key, bool down) {
-  if (!down) return true;
-  if (prompt.kind) {
-    if (key == KEY_ESCAPE) reject();
-    else if (key == KEY_ENTER || key == KEY_KP_ENTER) bluetooth_submit();
-    return true;
+static void move_focus(struct ActionList list,enum Action focus,bool reverse) {
+  for (size_t i=0; i<list.count; ++i) {
+    if (list.items[i] != focus) continue;
+    enum Action next = list.items[(i+(reverse ? list.count-1 : 1))%list.count];
+    if (prompt.kind) {
+      prompt_focus = next;
+      input_caret_reset();
+    } else {
+      panel_focus = next;
+      if (next == CHOOSE) reveal_cursor();
+    }
+    desktop_invalidate();
+    return;
   }
-  if (key == KEY_ESCAPE) {
-    if (detail[0]) act(BACK,""); else window_close(WIN_BLUETOOTH);
-  } else if (key == KEY_F5) act(REFRESH,"");
-  else if (detail[0]) {
-    struct Device *d = device(detail);
-    if (d && (key == KEY_ENTER || key == KEY_KP_ENTER))
-      act(forget_confirm ? REMOVE : d->connected ? DISCONNECT : d->paired ? CONNECT : PAIR,detail);
-    else if (key == KEY_DELETE) act(FORGET,detail);
-  } else if (key == KEY_UP && cursor) --cursor;
-  else if (key == KEY_DOWN && cursor+1 < shown.count) ++cursor;
-  else if (key == KEY_PAGEUP) act(PREV,"");
-  else if (key == KEY_PAGEDOWN) act(NEXT,"");
-  else if (key == KEY_ENTER || key == KEY_KP_ENTER) {
-    if (!shown.valid && !unavailable) act(scan_on_ready ? CANCEL_SEARCH : SCAN,"");
-    else if (!shown.powered && shown.present) act(TURN_ON,"");
-    else if (cursor < shown.count) act(CHOOSE,shown.devices[cursor].id);
-    else if (shown.powered) act(shown.scanning ? STOP_SCAN : SCAN,"");
-    else act(REFRESH,"");
+}
+static void move_cursor(unsigned key) {
+  if (key == KEY_HOME) cursor = 0;
+  else if (key == KEY_END) cursor = shown.count-1;
+  else {
+    int step = key == KEY_UP || key == KEY_DOWN ? 1 : (int)page_rows;
+    cursor = scroll_step(cursor,shown.count-1,key == KEY_UP || key == KEY_PAGEUP ? -step : step);
   }
+  panel_focus = CHOOSE;
+  reveal_cursor();
+  scroll_bar_show(&list_scroll,hal.millis());
   desktop_invalidate();
+}
+bool bluetooth_key(unsigned key,bool down,bool shift) {
+  if (!down) return true;
+  struct ActionList list = panel_actions();
+  enum Action focus = active_action(list);
+  if (key == KEY_ESCAPE) {
+    if (prompt.kind) reject();
+    else if (list.device) act(list,forget_confirm ? CANCEL_FORGET : BACK,detail);
+    else window_close(WIN_BLUETOOTH);
+  } else if (key == KEY_TAB) {
+    move_focus(list,focus,shift);
+  } else if (key == KEY_ENTER || key == KEY_KP_ENTER || (key == KEY_SPACE && focus != EDIT)) {
+    if (focus == EDIT) bluetooth_submit();
+    else if (focus == CHOOSE && !cursor_visible()) {
+      reveal_cursor();
+      desktop_invalidate();
+    } else {
+      const char *id = prompt.kind ? prompt.token : list.device ? detail :
+                       focus == CHOOSE ? shown.devices[cursor].id : "";
+      act(list,focus,id);
+    }
+  } else if (key == KEY_F5) {
+    refresh_devices();
+  } else if (key == KEY_DELETE && list.device) {
+    act(list,FORGET,detail);
+  } else if (has_action(list,CHOOSE) &&
+             (key == KEY_UP || key == KEY_DOWN || key == KEY_HOME || key == KEY_END ||
+              key == KEY_PAGEUP || key == KEY_PAGEDOWN)) {
+    move_cursor(key);
+  } else if (focus == EDIT) {
+    static const char keypad[] = {[KEY_KP_0]='0',[KEY_KP_1]='1',[KEY_KP_2]='2',[KEY_KP_3]='3',
+      [KEY_KP_4]='4',[KEY_KP_5]='5',[KEY_KP_6]='6',[KEY_KP_7]='7',[KEY_KP_8]='8',[KEY_KP_9]='9'};
+    char c = key < sizeof keypad && keypad[key] ? keypad[key] : text_key(key,shift);
+    if (c) bluetooth_character(c);
+  }
   return true;
 }

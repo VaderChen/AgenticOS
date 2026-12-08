@@ -21,7 +21,8 @@ enum WinId {
   WIN_INSTALL, WIN_OTA, WIN_PROVIDER, WIN_DEVELOPMENT, WIN_POWER_ACTIONS, WIN_VAULT, WIN_FILES, WIN_TOOL_LOG,
   WIN_SCREENSHOT, WIN_VIDEO, WIN_FILE_PICKER, WIN_APP_REVIEW, WIN_TEXT_EDITOR, WIN_MEDIA,
   WIN_QUICK_LAUNCH, WIN_NOTIFICATIONS, WIN_CLIPBOARD_HISTORY, WIN_THREAD_OPTIONS, WIN_DOCK, WIN_REPLY_QUESTION,
-  WIN_CHARACTERS, WIN_CALCULATOR, WIN_COLOR_METER, WIN_GIT_STATUS, WIN_COUNT,
+  WIN_CHARACTERS, WIN_CALCULATOR, WIN_COLOR_METER, WIN_GIT_STATUS, WIN_VNC_SHARE, WIN_PRINT,
+  WIN_YOURDESK, WIN_VNC_VIEWER, WIN_YOURDESK_HOST, WIN_MOUSE, WIN_MEMORY, WIN_KEY_REPEAT, WIN_COUNT,
   WIN_NONE
 };
 enum WindowPlacement { WINDOW_FLOATING, WINDOW_LEFT, WINDOW_RIGHT, WINDOW_MAXIMIZED,
@@ -58,12 +59,14 @@ bool window_content_visible(enum WinId id);
 enum WinId window_fullscreen_id(void);
 bool window_fullscreen_set(enum WinId id,bool enabled);
 const char *window_title(enum WinId id);
+const char *window_key(enum WinId id);
 void window_draw_loading(enum WinId id, const char *stage, uint64_t started, int width);
 void windows_refresh_loading(uint64_t now);
 void windows_draw(void (*content)(enum WinId, int, int));
 void windows_draw_power_wait(int width, int height);
 bool windows_press(int x, int y,
                    void (*content)(enum WinId, int, int, int, int));
+bool windows_title_hold_at(int x,int y);
 enum WindowContext windows_context(int x, int y, bool (*content)(enum WinId, int, int, int, int));
 void windows_title_action(enum WinId id, enum WindowAction action);
 bool windows_move(int x, int y, bool down);
@@ -81,6 +84,7 @@ bool windows_switcher_active(void);
 void windows_switcher_open(bool hold_alt, bool reverse);
 void windows_switcher_cancel(void);
 void windows_switcher_draw(void);
+bool windows_switcher_close_hit(int x, int y, struct ControlRect *target);
 bool windows_switcher_key(unsigned key, bool down, bool alt, bool reverse);
 void windows_switcher_tap(int x, int y);
 void windows_switcher_scroll(int x, int y, int lines);

@@ -9,9 +9,35 @@
 #include <net/if_arp.h>
 #include <netpacket/packet.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
+
+static long radio_value(const char *text,long low,long high) {
+  char *end;
+  long value=strtol(text,&end,10);
+  return end!=text && !*end && value>=low && value<=high ? value : 0;
+}
+
+static void network_wifi_details(const char *interface,uint64_t stamp,struct WifiRadio *radio) {
+  FILE *file = fopen("/run/agenticos-wifi-link-details","r");
+  if (!file) return;
+  char record[128], *rest=record, *fields[6], time[21];
+  bool read=fgets(record,sizeof record,file) && fgetc(file)==EOF;
+  fclose(file);
+  if (!read) return;
+  char *newline=strchr(record,'\n');
+  if (!newline) return;
+  *newline=0;
+  for (size_t i=0; i<sizeof fields/sizeof *fields; ++i)
+    if (!(fields[i]=strsep(&rest,"\t"))) return;
+  snprintf(time,sizeof time,"%" PRIu64,stamp);
+  if (rest || strcmp(fields[0],"v1") || strcmp(fields[1],time) || strcmp(fields[2],interface)) return;
+  radio->average_signal=(int)radio_value(fields[3],-127,-1);
+  radio->center_frequency1=(unsigned)radio_value(fields[4],1,99999);
+  radio->center_frequency2=(unsigned)radio_value(fields[5],1,99999);
+}
 
 bool network_wifi_radio(const char *interface,uint64_t boot_seconds,struct WifiRadio *out) {
   if (!*interface) return false;
@@ -28,6 +54,7 @@ bool network_wifi_radio(const char *interface,uint64_t boot_seconds,struct WifiR
   if (n != 11 || strcmp(version,"v1") || strcmp(name,interface) || stamp > boot_seconds ||
       boot_seconds-stamp > 8 || sample.signal > 0 || sample.signal < -127 ||
       sample.noise > 0 || sample.noise < -127) return false;
+  network_wifi_details(interface,stamp,&sample);
   memcpy(out,&sample,sizeof sample);
   return true;
 }

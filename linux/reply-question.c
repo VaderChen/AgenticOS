@@ -3,6 +3,7 @@
 #include "activity.h"
 #include "collection.h"
 #include "input-text.h"
+#include "power.h"
 #include "shell-menu.h"
 #include "strings.h"
 #include "surface.h"
@@ -12,28 +13,101 @@
 
 enum { OPTION_COUNT = 4, TOP = 12, FOOT = 109 };
 static struct {
-  char id[24], prompt[385], options[OPTION_COUNT][161], text[DESKTOP_EDIT_BYTES];
+  char id[REPLY_QUESTION_ID_BYTES], prompt[385], options[OPTION_COUNT][161], text[DESKTOP_EDIT_BYTES];
   int count, selected;
   size_t top;
+  uint64_t since;
   struct ScrollBarInput scroll;
   bool pending;
 } question;
 
+enum ReplyQuestionPhase reply_question_phase(void) {
+  if (!*question.id) return REPLY_QUESTION_NONE;
+  return question.pending ? REPLY_QUESTION_SUBMITTING : REPLY_QUESTION_WAITING;
+}
+
+uint64_t reply_question_wait_ms(uint64_t now) {
+  return *question.id && now >= question.since ? now-question.since : 0;
+}
+
+bool reply_question_can_reveal(void) {
+  return *question.id && !desktop_reply_is_stopping() && !screen_guard_active() && !power_waiting();
+}
+
+bool reply_question_reveal(void) {
+  if (!reply_question_can_reveal()) return false;
+  if (window_focus() == WIN_REPLY_QUESTION) return true;
+  desktop_commit_input();
+  desktop_discard_input();
+  linux_open_panel(WIN_REPLY_QUESTION);
+  desktop_invalidate();
+  return window_focus() == WIN_REPLY_QUESTION;
+}
+
+static void submit_answer_frame(const char *message) {
+  question.pending = true;
+  send_frame(REPLY_QUESTION_FRAME,message);
+  desktop_invalidate();
+}
+
+size_t reply_question_status(char *output,size_t size) {
+  if (!*question.id) {
+    if (size < 2) return 0;
+    memcpy(output,"n",2);
+    return 1;
+  }
+  int length = snprintf(output,size,"s\t%s\t%s\t%s",question.pending ? "submitting" : "waiting",
+                        question.id,question.prompt);
+  if (length < 0 || (size_t)length >= size) return 0;
+  size_t used = (size_t)length;
+  for (int i = 0; i < question.count; ++i) {
+    length = snprintf(output+used,size-used,"\t%s",question.options[i]);
+    if (length < 0 || (size_t)length >= size-used) return 0;
+    used += (size_t)length;
+  }
+  return used;
+}
+
+unsigned char reply_question_cli_answer(const char *message,char id[REPLY_QUESTION_ID_BYTES]) {
+  const char *separator = strchr(message,'\t');
+  size_t id_size = strlen(question.id);
+  if (!id_size || !separator || (size_t)(separator-message) != id_size ||
+      memcmp(message,question.id,id_size)) return 't';
+  if (question.pending) return 'b';
+  const char *answer = separator+1;
+  if (!strncmp(answer,"choice\t",7)) {
+    if (answer[7] < '0' || answer[7] >= '0'+question.count || answer[8]) return 'a';
+  } else if (!strncmp(answer,"base64\t",7)) {
+    const char *encoded = answer+7;
+    enum { ENCODED_LIMIT = (DESKTOP_EDIT_BYTES+1)/3*4 };
+    size_t length = strlen(encoded);
+    if (!length || length > ENCODED_LIMIT || length % 4 ||
+        encoded[strspn(encoded,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=")]) return 'a';
+  } else if (strcmp(answer,"skip")) return 'a';
+
+  char payload[REPLY_QUESTION_REQUEST_LIMIT+5];
+  int length = snprintf(payload,sizeof payload,"cli\t%s",message);
+  if (length < 0 || (size_t)length >= sizeof payload) return 'a';
+  strcpy(id,question.id);
+  submit_answer_frame(payload);
+  explicit_bzero(payload,(size_t)length);
+  return 's';
+}
+
 static void send_skip(void) {
   char message[sizeof question.id+8];
   snprintf(message,sizeof message,"%s\tskip",question.id);
-  send_frame(REPLY_QUESTION_FRAME,message);
+  desktop_discard_input();
+  submit_answer_frame(message);
 }
 
 void reply_question_close(void) {
-  if (*question.id && !question.pending) send_skip();
-  explicit_bzero(&question,sizeof question);
+  question.scroll = (struct ScrollBarInput){0};
 }
 
 void reply_question_reset(void) {
-  question.id[0] = 0;
+  explicit_bzero(&question,sizeof question);
   if (window_get(WIN_REPLY_QUESTION)->open) window_close(WIN_REPLY_QUESTION);
-  else explicit_bzero(&question,sizeof question);
 }
 
 void reply_question_frame(const char *message) {
@@ -64,7 +138,8 @@ void reply_question_frame(const char *message) {
   for (int i = 0; i < count; ++i) strcpy(question.options[i],labels[i]);
   question.count = count;
   question.selected = -1;
-  linux_open_panel(WIN_REPLY_QUESTION);
+  question.since = hal.millis();
+  reply_question_reveal();
 }
 
 char *reply_question_editor(void) {
@@ -78,9 +153,8 @@ void reply_question_submit(void) {
   char message[sizeof question.id+sizeof question.text+16];
   if (custom_answer()) snprintf(message,sizeof message,"%s\ttext\t%s",question.id,question.text);
   else snprintf(message,sizeof message,"%s\tchoice\t%d",question.id,question.selected);
-  question.pending = true;
-  send_frame(REPLY_QUESTION_FRAME,message);
-  desktop_invalidate();
+  submit_answer_frame(message);
+  explicit_bzero(message,sizeof message);
 }
 
 static int prompt_height(int w) { return wrap(17,0,w-43,question.prompt,1,0,INK)+14; }
@@ -152,7 +226,7 @@ static void select_option(int selected) {
 
 void reply_question_tap(int x,int y,int w,int h) {
   if (!reply_question_editor() || h <= TOP+FOOT) return;
-  if (control_contains(skip_button(h),x,y)) { window_close(WIN_REPLY_QUESTION); return; }
+  if (control_contains(skip_button(h),x,y)) { send_skip(); return; }
   if (control_contains(submit_button(w,h),x,y)) {
     if (!desktop_commit_input()) reply_question_submit();
     return;

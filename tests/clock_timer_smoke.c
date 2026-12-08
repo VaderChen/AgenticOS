@@ -26,13 +26,14 @@ static void stopwatch_expect(const char *expected) {
 static void tap_time(const struct Window *w, int x, int y) {
   assert(linux_surface_tap(w->x+2+x,w->y+36+y,WIDTH,HEIGHT-LINUX_STATUS_HEIGHT));
 }
-static void tap_time_icon(unsigned title) {
+static void tap_time_icon_width(unsigned title,int width) {
   render();
   struct ControlRect target = occlusion_hint_box(WIN_TIME,title);
-  assert(target.w == 44 && target.h == 36);
+  assert(target.w == width && target.h == 36);
   const struct Window *w = window_get(WIN_TIME);
   tap_time(w,target.x+target.w/2-w->x-2,target.y+target.h/2-w->y-36);
 }
+static void tap_time_icon(unsigned title) { tap_time_icon_width(title,44); }
 static void key_time(unsigned key) {
   assert(linux_surface_key(key,true));
   linux_surface_key(key,false);
@@ -49,8 +50,15 @@ int main(int argc, char **argv) {
     linux_status_tap(WIDTH-32,WIDTH);
     assert(window_focus() == WIN_TIME);
     const struct Window *w = window_get(WIN_TIME);
+    const unsigned add[] = {T_timer_add_hour,T_timer_add_minute,T_timer_add_second};
+    const unsigned subtract[] = {T_timer_subtract_hour,T_timer_subtract_minute,T_timer_subtract_second};
+    for (unsigned i = 0; i < sizeof add/sizeof *add; ++i) {
+      tap_time_icon_width(add[i],34);
+      tap_time_icon_width(add[i],34);
+      tap_time_icon_width(subtract[i],34);
+    }
     tap_time_icon(T_timer_start);
-    expect("\t300\t");
+    expect("\t3961\t");
     assert(linux_surface_key(KEY_DOWN,true));
     assert(linux_surface_key(KEY_SPACE,true));
     assert(linux_surface_key(KEY_SPACE,false));
@@ -59,7 +67,7 @@ int main(int argc, char **argv) {
       desktop_set_language(language);
       render();
     }
-    tap_time(w,3*w->w/4,73);
+    tap_time(w,w->w/2,73);
     stopwatch_expect("v1\tidle\t0\n");
     tap_time_icon(T_stopwatch_start);
     stopwatch_expect("v1\trunning\t");

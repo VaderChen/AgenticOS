@@ -2,16 +2,26 @@
 #include "graphics/client.h"
 
 enum DisplayFrame { DISPLAY_NO_FRAME, DISPLAY_SOFTWARE_FRAME, DISPLAY_VULKAN_FRAME };
+enum DisplayFrameFlags {
+  DISPLAY_FRAME_CPU_COLOR = 1u<<0,
+  DISPLAY_FRAME_VULKAN_FALLBACK = 1u<<1,
+  DISPLAY_FRAME_CPU_MAGNIFIER = 1u<<2,
+};
 struct DisplayInfo {
   unsigned width, height, output_width, output_height, bits, rotation;
   enum GraphicsState state;
   enum GraphicsDeviceKind kind;
   enum DisplayFrame last_frame;
+  unsigned frame_flags;
+  uint64_t refresh_millihertz, last_submit_us; /* 0 and UINT64_MAX respectively denote unavailable. */
   bool awake;
   const char *device;
   char output[17];
 };
 
 struct DisplayInfo linux_display_info(void);
-size_t display_info_line(char *out,size_t capacity);
-void display_info_draw(int w,int y);
+enum GraphicsRetry linux_retry_graphics(void);
+size_t display_info_line(char *out,size_t capacity,unsigned version);
+struct ControlRect;
+struct ControlRect display_info_retry_button(int w);
+void display_info_draw(int w,bool retry_focused);

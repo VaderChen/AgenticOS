@@ -12,7 +12,7 @@ static void fill(unsigned value) {
 }
 int main(void) {
   fill(bg);
-  activity_begin(0);
+  activity_begin(0,false);
   activity_place(screen, WIDTH, 2, 3, 0, 0, WIDTH, HEIGHT, accent);
   /* 右半部被另一個視窗遮住。 */
   for (int y = 0; y < HEIGHT; ++y)
@@ -38,13 +38,13 @@ int main(void) {
     ++changes;
   }
   assert(changes == 30);
-  activity_begin(1020);
+  activity_begin(1020,false);
   activity_place(screen, WIDTH, -6, -4, 0, 0, WIDTH, HEIGHT, accent);
   fill(bg);
   activity_finish(screen, WIDTH);
   assert(activity_wait(5000, 80) == 80 && !activity_animate(screen, WIDTH, 5000));
   assert(!activity_regions().count);
-  activity_begin(6000);
+  activity_begin(6000,false);
   activity_place(screen, WIDTH, 2, 2, 0, 0, WIDTH, HEIGHT, accent);
   activity_place(screen, WIDTH, 25, 2, 24, 0, WIDTH, HEIGHT, accent);
   activity_finish(screen, WIDTH);
@@ -56,8 +56,20 @@ int main(void) {
   assert(visible.x < 12 && visible.x + visible.w > 25);
   assert(memcmp(frame + 4 * WIDTH, screen + 4 * WIDTH, 22 * sizeof *screen));
   assert(memcmp(frame + 4 * WIDTH + 24, screen + 4 * WIDTH + 24, 23 * sizeof *screen));
-  activity_begin(7000);
+  activity_begin(7000,false);
   activity_finish(screen, WIDTH);
   assert(!activity_animate(screen, WIDTH, 9999) && activity_wait(9999, 80) == 80);
+  fill(bg);
+  activity_begin(8100,true);
+  activity_place(screen, WIDTH, 2, 2, 0, 0, WIDTH, HEIGHT, accent);
+  activity_finish(screen, WIDTH);
+  assert(activity_regions().count == 1 && screen[4 * WIDTH + 12] != bg);
+  memcpy(frame, screen, sizeof screen);
+  assert(!activity_animate(screen, WIDTH, 10000) && activity_wait(10000, 80) == 80);
+  fill(bg);
+  activity_begin(9370,true);
+  activity_place(screen, WIDTH, 2, 2, 0, 0, WIDTH, HEIGHT, accent);
+  activity_finish(screen, WIDTH);
+  assert(!memcmp(frame, screen, sizeof screen));
   puts("共用等待動畫通過 30 FPS、剪裁、遮蔽、並行及停止排程測試。");
 }

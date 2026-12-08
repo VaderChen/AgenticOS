@@ -11,6 +11,9 @@ cp /bin/busybox "$work/bin/"
 cp /lib/ld-musl-*.so.1 "$work/lib/"
 for b in sh mkdir chmod mv rm grep sed tail head awk date touch cat stat; do ln -s busybox "$work/bin/$b"; done
 cp "$src" "$work/daemon"
+mkdir -p "$work/run/agenticos-installer" "$work/sys/class/net/wlan-test/phy80211"
+[ "$(/usr/sbin/chroot "$work" /bin/sh /daemon --interface)" = wlan-test ]
+[ ! -e "$work/run/agenticos-wifi" ]
 cat > "$work/fake/scenario" <<'SCENARIO'
 #!/bin/sh
 set -eu
@@ -33,10 +36,12 @@ case "${0##*/}" in
        fi;;
      signal_poll)
        case "$i" in
-         8) printf 'RSSI=-72\nLINKSPEED=433\nNOISE=-94\nFREQUENCY=5180\nWIDTH=80 MHz\n';;
-         9) printf 'RSSI=-65\nLINKSPEED=999\nNOISE=-90\nFREQUENCY=2412\nWIDTH=40 MHz\n';;
-         11) printf 'RSSI=-54\nLINKSPEED=1200\nNOISE=999\nFREQUENCY=5955\nWIDTH=80+80 MHz\n';;
-         12|13) echo RSSI=-54;;
+         6|7) printf 'RSSI=-54\nLINKSPEED=72\nNOISE=-93\nFREQUENCY=2412\nWIDTH=20 MHz\nAVG_RSSI=-%s\n' "$((60+i))";;
+         8) printf 'RSSI=-72\nLINKSPEED=433\nNOISE=-94\nFREQUENCY=5180\nWIDTH=80 MHz\nAVG_RSSI=-75\nCENTER_FRQ1=5210\n';;
+         9) printf 'RSSI=-65\nLINKSPEED=999\nNOISE=-90\nFREQUENCY=2412\nWIDTH=40 MHz\nAVG_RSSI=-66\nCENTER_FRQ1=2422\n';;
+         11) printf 'RSSI=-54\nLINKSPEED=1200\nNOISE=999\nFREQUENCY=5955\nWIDTH=80+80 MHz\nCENTER_FRQ1=5985\nCENTER_FRQ2=6145\n';;
+         12) printf 'RSSI=-54\nAVG_RSSI=999\nCENTER_FRQ1=100000\nCENTER_FRQ2=-1\n';;
+         13) echo RSSI=-54;;
          *) printf 'RSSI=-54\nLINKSPEED=72\nNOISE=-93\nFREQUENCY=2412\nWIDTH=20 MHz\n';;
        esac;;
      scan_results) printf 'a\t1\t-54\t[WPA]\tLab\n';;
@@ -46,6 +51,10 @@ case "${0##*/}" in
     case "$i" in
       10) [ "$status" = offline ];;
       *) [ "$status" = "online $ssid" ];;
+    esac
+    case "$i" in
+      0|11) [ -f /run/agenticos-installer/net-ready ]; rm /run/agenticos-installer/net-ready;;
+      *) [ ! -e /run/agenticos-installer/net-ready ];;
     esac
     s=/run/agenticos-wifi/signal
     sig=$(cat "$s")
@@ -70,6 +79,21 @@ case "${0##*/}" in
       [ "$ver" = v1 ] && [ "$nic" = lo ] && [ -z "$extra" ]
       [ "$frequency $band $channel $width $signal $noise $rate $auth" = "$expected" ]
       [ "$stamp" -le "$((100+2*i))" ] && [ "$stamp" -ge "$((98+2*i))" ]
+    fi
+    details=/run/agenticos-wifi-link-details
+    case "$i" in
+      6|7) extra_expected="-$((60+i)) 0 0";;
+      8) extra_expected='-75 5210 0';;
+      11) extra_expected='0 5985 6145';;
+      *) extra_expected=;;
+    esac
+    if [ -n "$extra_expected" ]; then
+      [ "$(stat -c %a "$details")" = 644 ]
+      IFS=$(printf '\t') read -r ver detail_stamp nic avg center1 center2 extra < "$details"
+      [ "$ver" = v1 ] && [ "$detail_stamp" = "$stamp" ] && [ "$nic" = lo ] && [ -z "$extra" ]
+      [ "$avg $center1 $center2" = "$extra_expected" ]
+    else
+      [ ! -e "$details" ]
     fi
     stat -c '%i' "$s" >> /signal-inodes
     if [ "$i" = 0 ]; then /bin/busybox touch -t 200001010000 /etc/agenticos/wifi-ready; fi

@@ -65,7 +65,7 @@ fn markdown(out: &mut impl Write, thread: &Thread, language: &str, include_incom
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "PascalCase")]
 pub(super) struct Snapshot {
-    current: String,
+    pub(super) current: String,
     language: String,
     #[serde(deserialize_with = "null_default")]
     pub(super) threads: Vec<Thread>,
@@ -115,20 +115,51 @@ pub fn context_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
         ensure!(draft.len() <= 16 * 1024, "草稿超出 16 KiB");
     }
     let budget = if local { LOCAL_DIALOGUE_WINDOW_BYTES } else { DIALOGUE_WINDOW_BYTES };
-    let context = conversation_context(&thread.messages, &draft, budget)?;
+    let memory = crate::store::load_global_memory_prompt(&directory)?;
+    let context = conversation_context(&thread.messages, &draft, budget, memory.as_ref())?;
     let mut out = io::stdout().lock();
     if json {
-        serde_json::to_writer(&mut out, &context)?;
+        #[derive(Serialize)]
+        struct Report {
+            #[serde(flatten)]
+            context: crate::agent::ConversationContext,
+            last_reply_usage: Option<crate::prompt_usage::ReplyUsage>,
+            conversation_usage: Option<crate::prompt_usage::ReplyUsage>,
+        }
+        serde_json::to_writer(&mut out, &Report {
+            context, last_reply_usage: thread.last_reply_usage, conversation_usage: thread.conversation_usage(),
+        })?;
         writeln!(out)?;
     } else {
         writeln!(out, "歷史訊息  {} / {}", context.retained_history_messages, context.history_messages)?;
+        if context.recalled_history_messages > 0 {
+            writeln!(out, "另附較早訊息片段  {} 則", context.recalled_history_messages)?;
+        }
         writeln!(out, "對話預算  {} / {} 位元組", context.dialogue_bytes, context.budget_bytes)?;
+        if context.global_memory_bytes > 0 {
+            writeln!(out, "其中全局記憶  {} 位元組", context.global_memory_bytes)?;
+        }
         if context.draft_included { writeln!(out, "已計入標準輸入的草稿")?; }
+        for (label, usage) in [("最近回覆", thread.last_reply_usage), ("本對話累計", thread.conversation_usage())] {
+            let Some(usage) = usage else { continue };
+            if usage.reported_rounds == 0 {
+                writeln!(out, "{label}未回報輸入 token（0/{} 回合）", usage.rounds)?;
+            } else {
+                writeln!(out, "{label}的輸入 token  {}（{}/{} 回合）",
+                    usage.input_tokens, usage.reported_rounds, usage.rounds)?;
+            }
+            if let Some(cache) = usage.cache {
+                writeln!(out, "快取讀取 token  {} / {}（{} 個回合回報）",
+                    cache.cached_tokens, cache.input_tokens, cache.reported_rounds)?;
+            } else {
+                writeln!(out, "供應商未回報快取讀值")?;
+            }
+        }
     }
     Ok(())
 }
 
-pub(super) fn default_data_directory() -> Result<PathBuf> {
+pub(crate) fn default_data_directory() -> Result<PathBuf> {
     Ok(PathBuf::from(env::var_os("HOME").context("找不到個人資料夾")?).join(".local/share/agenticos"))
 }
 
@@ -247,10 +278,10 @@ pub(super) fn save(
     language: &str,
     stop: &std::sync::atomic::AtomicBool,
 ) -> Result<String> {
-    use crate::plans::report::{LocalReport, export_markdown};
+    use crate::plans::report::{LocalReport, export_report};
     let mut data = Vec::new();
     markdown(&mut data, thread, language, false)?;
-    export_markdown(LocalReport::Conversation, &thread.id, &data, stop)
+    export_report(LocalReport::Conversation, &thread.id, &data, stop)
 }
 
 #[cfg(test)]

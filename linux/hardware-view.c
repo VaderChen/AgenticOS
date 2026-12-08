@@ -18,7 +18,7 @@
 #include <unistd.h>
 
 enum { BUS, IDENTIFIER, NAME, REVISION, FIRMWARE, DRIVER, DRIVER_VERSION, FIELDS };
-enum { TOP = 78, ROW = 46, FOOT = 46, NAV_WIDTH = 38, READ_CHUNK = 8192 };
+enum { TOP = 78, ROW = 46, FOOT = 46, READ_CHUNK = 8192 };
 struct Device { char *field[FIELDS]; bool seen; };
 struct BusGroup {
   size_t first, count;
@@ -538,12 +538,13 @@ static void navigate(int direction, int h) {
   desktop_invalidate();
 }
 static struct ControlRect report_button(int right) {
-  int width = text_width(tr(T_hardware_export_all))+24;
-  return (struct ControlRect){right-NAV_WIDTH-width-8,10,width,32};
+  return control_quick_button(right-2*CONTROL_QUICK_WIDTH-CONTROL_QUICK_GAP,10);
+}
+static struct ControlRect refresh_button(int right) {
+  return control_quick_button(right-CONTROL_QUICK_WIDTH,10);
 }
 static struct ControlRect report_folder_button(int right,int h) {
-  int width = text_width(tr(T_plan_report_folder))+42;
-  return (struct ControlRect){right-width,h-FOOT+4,width,34};
+  return control_quick_button(right-CONTROL_QUICK_WIDTH,h-FOOT+4);
 }
 
 void hardware_draw(int w, int h) {
@@ -552,7 +553,6 @@ void hardware_draw(int w, int h) {
   draw_sidebar(w,h);
   const char *state = child > 0 && !exporting ? tr(T_monitor_loading) :
       failed ? tr(shown.count ? T_monitor_stale : T_monitor_unavailable) : NULL;
-  int refresh_x = right - NAV_WIDTH;
   struct ControlRect report = report_button(right);
   if (detail) {
     control_detail_title(left, report.x - 34, shown.rows[selected].field[IDENTIFIER], T_back);
@@ -561,9 +561,10 @@ void hardware_draw(int w, int h) {
     snprintf(title, sizeof title, "%s · %zu", bus_name(active_bus), list_count());
     row_label(left, 4, report.x - left - 34, 42, title, INK, 2, false);
   }
-  control_face(report.x,report.y,report.w,report.h,false);
-  row_label(report.x,report.y,report.w,report.h,tr(T_hardware_export_all),child > 0 ? DIM : INK,1,true);
-  control_icon_action((struct ControlRect){refresh_x,10,NAV_WIDTH,32},IC_RELOAD,T_hardware_refresh,false);
+  if (child <= 0) {
+    control_icon_action(report,IC_UPLOAD,T_hardware_export_all,false);
+    control_icon_action(refresh_button(right),IC_RELOAD,T_hardware_refresh,false);
+  }
   if (child > 0 && !exporting) linux_activity(report.x - 29,16,ACCENT);
   if (!shown.count) {
     label(left, TOP + 12, state ? state : tr(T_hardware_empty), DIM, 1, right);
@@ -611,7 +612,7 @@ void hardware_draw(int w, int h) {
   } else if (export_failed) label(left,y,tr(T_plan_report_failed),DIM,1,right);
   else if (report_path[0]) {
     struct ControlRect folder = report_folder_button(right,h);
-    control_action(folder.x,folder.y,folder.w,IC_FOLDER,tr(T_plan_report_folder),false);
+    control_icon_action(folder,IC_FOLDER,T_plan_report_folder,false);
     label(left,y,failed && shown.count ? tr(T_monitor_stale) : tr(T_conversation_export_saved),DIM,1,folder.x-8);
   } else if (state && shown.count) label(left,y,state,DIM,1,right);
 }
@@ -638,11 +639,12 @@ void hardware_tap(int x, int y, int w, int h) {
       select_category(nav_top+(size_t)row);
       sidebar_focus = false;
     }
+  } else if (detail && control_contains(control_detail_back(left),x,y)) {
+    detail = false;
   } else if (x >= left && x < right) {
     if (y >= 5 && y < 48) {
-      if (x >= right - NAV_WIDTH) refresh();
-      else if (control_contains(report_button(right),x,y)) export_report();
-      else if (detail && x < left + 40) detail = false;
+      if (child <= 0 && control_contains(refresh_button(right),x,y)) refresh();
+      else if (child <= 0 && control_contains(report_button(right),x,y)) export_report();
     } else if (!exporting && report_path[0] && control_contains(report_folder_button(right,h),x,y)) {
       open_report_folder();
     } else if (!detail && shown.count) {

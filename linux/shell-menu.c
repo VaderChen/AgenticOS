@@ -6,20 +6,29 @@
 #include "shell-menu.h"
 #include "video-view.h"
 #include "media-view.h"
+#include "vnc-share.h"
+#include "vnc-viewer.h"
+#include "yourdesk.h"
 #include "../kernel/system.h"
 #include "font.h"
 #include "plan-view.h"
 #include "notification-view.h"
 #include "bluetooth-view.h"
+#include "files-view.h"
 #include "graphics/client.h"
 #include "icons.h"
+#include "input-text.h"
 #include "keyboard.h"
+#include "power.h"
 #include "surface.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <unistd.h>
+#include <sys/stat.h>
 #include <sys/utsname.h>
 
 struct Panel {
@@ -37,35 +46,110 @@ static const struct {
     {{WIN_WIFI, IC_WIFI}, T_net_title}, {{WIN_VOLUME, IC_VOLUME}, T_volume},
     {{WIN_DISPLAY, IC_DISPLAY}, T_display_panel}, {{WIN_POWER, IC_BATTERY}, T_battery},
     {{WIN_NOTIFICATIONS, IC_BELL}, T_notifications}};
-enum { KEYBOARD_INDICATOR = 3, MENU_CONVERSATION=2, MENU_DESKTOP, MENU_SWITCHER, MENU_SHOW_DESKTOP };
+enum { KEYBOARD_INDICATOR = 3 };
+enum { MENU_ABOUT, MENU_SETTINGS, MENU_CONVERSATION, MENU_DESKTOP, MENU_SWITCHER, MENU_SHOW_DESKTOP,
+       MENU_QUICK_LAUNCH, MENU_SHORTCUTS, MENU_RECENT_FILES, MENU_NOTIFICATIONS, MENU_CLIPBOARD,
+       MENU_FILES, MENU_EDITOR, MENU_APP_LIST, MENU_PLANS, MENU_CHROME, MENU_TERMINAL, MENU_MONITOR,
+       MENU_HARDWARE, MENU_CONSOLE, MENU_UPDATES, MENU_CHARACTERS, MENU_CALCULATOR, MENU_COLOR,
+       MENU_SCREENSHOT, MENU_PRINT, MENU_POWER };
 static const struct Panel system_items[] = {{WIN_ABOUT, IC_INFO},
                                             {WIN_SETTINGS, IC_SETTINGS},
                                             [MENU_CONVERSATION] = {WIN_NONE, IC_CHAT},
                                             [MENU_DESKTOP] = {WIN_NONE, IC_DISPLAY},
                                             [MENU_SWITCHER] = {WIN_NONE, IC_RESTORE},
                                             [MENU_SHOW_DESKTOP] = {WIN_NONE, IC_VISIBILITY},
-                                            {WIN_QUICK_LAUNCH, IC_SEARCH}, {WIN_NOTIFICATIONS, IC_BELL},
+                                            [MENU_QUICK_LAUNCH] = {WIN_QUICK_LAUNCH, IC_SEARCH},
+                                            [MENU_SHORTCUTS] = {WIN_NONE, IC_KEYBOARD},
+                                            [MENU_RECENT_FILES] = {WIN_NONE, IC_TIME},
+                                            {WIN_NOTIFICATIONS, IC_BELL},
                                             {WIN_CLIPBOARD_HISTORY, IC_PASTE},
                                             {WIN_FILES, IC_FOLDER}, {WIN_TEXT_EDITOR, IC_FILE}, {WIN_APPS, IC_APPS},
                                             {WIN_PLANS, IC_PLAN}, {WIN_BROWSER, IC_BROWSER},
                                             {WIN_TERMINAL, IC_CONSOLE}, {WIN_MONITOR, IC_MONITOR}, {WIN_HARDWARE, IC_INFO}, {WIN_CONSOLE, IC_CONSOLE}, {WIN_OTA, IC_RELOAD},
                                             {WIN_CHARACTERS, IC_CHARACTERS}, {WIN_CALCULATOR, IC_CALCULATOR},
                                             {WIN_COLOR_METER, IC_COLOR_METER}, {WIN_SCREENSHOT, IC_DISPLAY},
+                                            {WIN_PRINT, IC_PRINTER},
                                             {WIN_POWER_ACTIONS, IC_POWER}};
-static const struct {
+enum MenuPage { MENU_ROOT, MENU_WORKSPACE, MENU_APPLICATIONS, MENU_MANAGEMENT };
+enum { MENU_BACK = -1, MENU_GROUP_BASE = MENU_POWER+1 };
+static const int menu_root[] = {MENU_ABOUT,MENU_SETTINGS,MENU_CONVERSATION,MENU_DESKTOP,MENU_QUICK_LAUNCH,
+  MENU_GROUP_BASE+MENU_WORKSPACE,MENU_GROUP_BASE+MENU_APPLICATIONS,MENU_GROUP_BASE+MENU_MANAGEMENT,MENU_POWER};
+static const int menu_workspace[] = {MENU_BACK,MENU_SWITCHER,MENU_SHOW_DESKTOP,MENU_SHORTCUTS,
+  MENU_RECENT_FILES,MENU_NOTIFICATIONS,MENU_CLIPBOARD};
+static const int menu_applications[] = {MENU_BACK,MENU_APP_LIST,MENU_FILES,MENU_EDITOR,MENU_PLANS,MENU_CHROME,
+  MENU_TERMINAL,MENU_CHARACTERS,MENU_CALCULATOR,MENU_COLOR,MENU_SCREENSHOT,MENU_PRINT};
+static const int menu_management[] = {MENU_BACK,MENU_MONITOR,MENU_HARDWARE,MENU_CONSOLE,MENU_UPDATES};
+struct SettingsEntry {
+  struct Panel panel;
   unsigned title;
-  struct Panel rows[5];
+  const char *key;
+  bool (*open)(void);
+  const char *keywords;
+};
+#define SETTING(panel,icon,keys) {{panel,icon},0,NULL,NULL,keys}
+enum { SETTINGS_CONNECTIONS, SETTINGS_INTERACTION, SETTINGS_DEVICE, SETTINGS_SYSTEM };
+static const struct {
+  const char *key;
+  unsigned title;
+  struct SettingsEntry rows[7];
   int count;
 } settings[] = {
-  {T_settings_connectivity, {{WIN_WIFI, IC_WIFI}, {WIN_BLUETOOTH, IC_BLUETOOTH},
-    {WIN_PROVIDER, IC_CHAT}}, 3},
-  {T_settings_interaction, {{WIN_LANGUAGE, IC_LANG_EN}, {WIN_INPUT, IC_KEYBOARD}, {WIN_VOICE, IC_VOICE}}, 3},
-  {T_settings_device, {{WIN_DISPLAY, IC_DISPLAY}, {WIN_VOLUME, IC_VOLUME},
-    {WIN_POWER, IC_BATTERY}, {WIN_POWER_ACTIONS, IC_POWER}, {WIN_DOCK, IC_SETTINGS}}, 5},
-  {T_settings_system, {{WIN_ACCOUNT, IC_ACCOUNT}, {WIN_VAULT, IC_LOCK},
-    {WIN_USAGE, IC_USAGE}, {WIN_TIME, IC_TIME}, {WIN_DEVELOPMENT, IC_CONSOLE}}, 5}
+  [SETTINGS_CONNECTIONS] = {"connectivity", T_settings_connectivity, {
+    SETTING(WIN_WIFI,IC_WIFI,"wifi wi-fi wlan ethernet dns 無線 有線 網路基地台 無線LAN ネットワーク 와이파이 이더넷"),
+    SETTING(WIN_BLUETOOTH,IC_BLUETOOTH,"bluetooth pair devices 藍芽 配對 ペアリング 페어링"),
+    SETTING(WIN_PROVIDER,IC_CHAT,"ai api llm model openai claude 模型 金鑰 プロバイダー 모델 공급자"),
+    {{WIN_NONE,IC_MONITOR},T_settings_ipmi,"ipmi",NULL,"bmc sensor server management 伺服器 遠端管理"},
+    {{WIN_NONE,IC_MONITOR},T_settings_redfish,"redfish",NULL,"bmc sensor server management 伺服器 遠端管理"}}, 5},
+  [SETTINGS_INTERACTION] = {"interaction", T_settings_interaction, {
+    SETTING(WIN_LANGUAGE,IC_LANG_EN,"language language-pack locale 翻譯 言語 언어"),
+    SETTING(WIN_INPUT,IC_KEYBOARD,"keyboard ime zhuyin 注音 拼音 倉頡 螢幕鍵盤 キーボード 키보드"),
+    SETTING(WIN_KEY_REPEAT,IC_KEYBOARD,"keyboard repeat delay rate key repeat 長按 按鍵重複 重複速率 重複延遲 キーリピート 키 반복"),
+    SETTING(WIN_VOICE,IC_VOICE,"voice speech microphone speech-rate tts 語速 麥克風 播報 マイク 발화 속도 마이크"),
+    SETTING(WIN_MOUSE,IC_MOUSE,"mouse pointer tracking speed scroll wheel 滑鼠 指標速度 自然捲動 滾輪 マウス 마우스"),
+    {{WIN_QUICK_LAUNCH,IC_KEYBOARD},T_shortcuts_title,"keyboard-shortcuts",linux_open_shortcuts,
+      "shortcuts hotkeys keybindings quick keys 快捷鍵 快速鍵 ショートカット 단축키"}}, 6},
+  [SETTINGS_DEVICE] = {"device", T_settings_device, {
+    SETTING(WIN_DISPLAY,IC_DISPLAY,"screen display brightness backlight resolution 亮度 背光 解析度 明るさ 解像度 밝기 해상도"),
+    SETTING(WIN_VOLUME,IC_VOLUME,"volume audio sound mute 靜音 喇叭 音量 ミュート 음소거 스피커"),
+    SETTING(WIN_POWER,IC_BATTERY,"battery charge 電量 充電 バッテリー 충전"),
+    SETTING(WIN_POWER_ACTIONS,IC_POWER,"power shutdown restart reboot sleep 關機 重新啟動 シャットダウン 재시작"),
+    SETTING(WIN_DOCK,IC_SETTINGS,"dock icon-size position 捷徑 工具列 圖示大小 位置 ドック 도크"),
+    SETTING(WIN_PRINT,IC_PRINTER,"printing printer queue CUPS 裝置 列印 印表機 送印 プリンター 印刷 프린터 인쇄")}, 6},
+  [SETTINGS_SYSTEM] = {"system", T_settings_system, {
+    SETTING(WIN_ACCOUNT,IC_ACCOUNT,"account user login 帳號 本機登入 アカウント 계정"),
+    SETTING(WIN_VAULT,IC_LOCK,"vault credential password ssh 憑證 密碼 金庫 資格情報 자격 증명"),
+    SETTING(WIN_USAGE,IC_USAGE,"usage tokens quota 用量 額度 トークン 사용량"),
+    SETTING(WIN_MEMORY,IC_BOOKMARK,"global memory remember notes preferences 全局記憶 全域記憶 共通メモリ 전역 기억"),
+    SETTING(WIN_TIME,IC_TIME,"date time clock timezone timer 時區 時鐘 計時器 タイムゾーン 시간대"),
+    SETTING(WIN_DEVELOPMENT,IC_CONSOLE,"developer sdk gcc rust cargo compiler 編譯器 開發套件 コンパイラ 컴파일러"),
+    {{WIN_FILES,IC_APPS},T_files_default_app,"default-apps",files_open_default_settings,
+      "default apps file association extension 副檔名 開啟方式 拡張子 확장자"}}, 7}
+};
+#undef SETTING
+static const struct SettingsEntry display_subpages[] = {
+  {{WIN_DISPLAY,IC_TIME},T_screen_idle_settings,"screen-idle",linux_open_display_idle,
+    "idle automatic lock display timeout 自動鎖定 鎖定螢幕 螢幕逾時 閒置熄屏 自動ロック 자동 잠금"},
+  {{WIN_DISPLAY,IC_COLOR_METER},T_display_color_filters,"display-colors",linux_open_display_colors,
+    "color colour filter grayscale invert 灰階 反相 顏色 色反転 그레이스케일 색상 반전"},
+  {{WIN_DISPLAY,IC_SEARCH},T_display_magnifier,"magnifier",linux_open_display_magnifier,
+    "magnify magnifier zoom accessibility 螢幕放大 顯示縮放 확대 확대경"},
+  {{WIN_DISPLAY,IC_WAVEFORM},T_display_motion,"display-motion",linux_open_display_motion,
+    "motion animation reduce motion 減少動態效果 減少動畫 靜態光球 動きを減らす アニメーション 동작 줄이기 애니메이션"},
+  {{WIN_DISPLAY,IC_NIGHT_LIGHT},T_night_light,"night-light",linux_open_night_light,
+    "night light night shift color temperature 夜間暖色 色溫 夜覽 ナイトライト 色温度 야간 모드 색온도"}
 };
 #define LENGTH(list) ((int)(sizeof(list) / sizeof((list)[0])))
+static const struct {
+  const int *items;
+  int count;
+  unsigned title;
+  enum Icon icon;
+} menu_pages[] = {
+  [MENU_ROOT]={menu_root,LENGTH(menu_root),T_hint_system_menu,IC_MARK},
+  [MENU_WORKSPACE]={menu_workspace,LENGTH(menu_workspace),T_system_menu_workspace,IC_RESTORE},
+  [MENU_APPLICATIONS]={menu_applications,LENGTH(menu_applications),T_system_menu_apps,IC_APPS},
+  [MENU_MANAGEMENT]={menu_management,LENGTH(menu_management),T_system_menu_management,IC_SETTINGS},
+};
 enum {
   SYSTEM_BUTTON = 48,
   MAX_INDICATOR_PITCH = 40,
@@ -81,8 +165,9 @@ enum {
 };
 static struct {
   size_t first;
-  int selection;
+  int selection, parent_selection;
   bool open;
+  enum MenuPage page;
   struct ScrollBarInput scroll;
   struct {
     size_t first;
@@ -98,7 +183,7 @@ struct MenuLayout {
 };
 
 static struct MenuLayout menu_layout(int height) {
-  const int count = LENGTH(system_items);
+  const int count = menu_pages[menu.page].count;
   int available = height-MENU_Y-2*MENU_PAD-4;
   int row = available/count;
   if (row < MENU_MIN_ROW) row = MENU_MIN_ROW;
@@ -125,6 +210,15 @@ static int indicator_pitch(int w) {
   return pitch < 22 ? 22 : pitch > MAX_INDICATOR_PITCH ? MAX_INDICATOR_PITCH : pitch;
 }
 static int first_indicator(int w) { return w-CLOCK_WIDTH-LENGTH(indicators)*indicator_pitch(w); }
+static bool sharing_indicator(int w,int *left) {
+  *left = first_indicator(w)-indicator_pitch(w);
+  return *left>=SYSTEM_BUTTON && vnc_share_sharing();
+}
+static bool yourdesk_indicator(int w,int *left) {
+  int share_left;
+  *left=(sharing_indicator(w,&share_left) ? share_left : first_indicator(w))-indicator_pitch(w);
+  return *left>=SYSTEM_BUTTON && yourdesk_host_sharing();
+}
 static int indicator_at(int x,int w) {
   int first = first_indicator(w), pitch = indicator_pitch(w);
   if (x < SYSTEM_BUTTON || x < first || x >= w-CLOCK_WIDTH) return -1;
@@ -141,9 +235,17 @@ unsigned shell_bar_hint(int x,int w,struct ControlRect *hit) {
     *hit = (struct ControlRect){w-CLOCK_WIDTH,top,CLOCK_WIDTH,LINUX_STATUS_HEIGHT};
     return T_date_time;
   }
+  int left, pitch = indicator_pitch(w);
+  if (sharing_indicator(w,&left) && x>=left && x<left+pitch) {
+    *hit = (struct ControlRect){left,top,pitch,LINUX_STATUS_HEIGHT};
+    return T_vnc_share_status;
+  }
+  if (yourdesk_indicator(w,&left) && x>=left && x<left+pitch) {
+    *hit=(struct ControlRect){left,top,pitch,LINUX_STATUS_HEIGHT};
+    return T_yourdesk_host_title;
+  }
   int index = indicator_at(x,w);
   if (index < 0) return 0;
-  int pitch = indicator_pitch(w);
   *hit = (struct ControlRect){first_indicator(w)+index*pitch,top,pitch,LINUX_STATUS_HEIGHT};
   return index == KEYBOARD_INDICATOR && keyboard_visible() ? T_hint_hide_keyboard : indicators[index].hint;
 }
@@ -172,6 +274,15 @@ void shell_draw_bar(int w, const char *clock, bool wireless, int network, int ch
     rounded(6, 2, 36, LINUX_STATUS_HEIGHT - 4, 8, 0x586571);
   linux_icon(IC_MARK, 13, 2, 24, PAPER, 0);
   int pitch = indicator_pitch(w);
+  int sharing_left;
+  if (sharing_indicator(w,&sharing_left)) {
+    linux_icon(IC_MONITOR,sharing_left+(pitch-22)/2,3,22,0xffcf8a,0);
+    rounded(sharing_left+pitch-9,4,6,6,3,0xffcf8a);
+  }
+  if (yourdesk_indicator(w,&sharing_left)) {
+    linux_icon(IC_LINK,sharing_left+(pitch-22)/2,3,22,0xffcf8a,0);
+    rounded(sharing_left+pitch-9,4,6,6,3,0xffcf8a);
+  }
   for (int i = 0; i < LENGTH(indicators); ++i) {
     struct Panel p = indicators[i].panel;
     if (p.id == WIN_LANGUAGE) p.icon = linux_locale_icon(desktop_locale());
@@ -214,6 +325,15 @@ void shell_bar_tap(int x, int w) {
   if (x >= w - CLOCK_WIDTH)
     linux_open_panel(WIN_TIME);
   else {
+    int left;
+    if (sharing_indicator(w,&left) && x>=left && x<left+indicator_pitch(w)) {
+      vnc_share_open();
+      return;
+    }
+    if (yourdesk_indicator(w,&left) && x>=left && x<left+indicator_pitch(w)) {
+      yourdesk_host_open();
+      return;
+    }
     int index = indicator_at(x,w);
     if (index < 0) return;
     enum WinId id = indicators[index].panel.id;
@@ -246,39 +366,68 @@ void shell_draw_menu(int height) {
   rounded(box.x-1,box.y-1,box.w+2,box.h+2,12,0xbcc1c8);
   rounded(box.x,box.y,box.w,box.h,11,0xf7f8fb);
   for (int offset = 0; offset < layout.list.rows; ++offset) {
-    int i = (int)menu.first+offset;
+    int index = (int)menu.first+offset;
+    int i = menu_pages[menu.page].items[index];
     struct ControlRect row = list_view_row(layout.list,offset);
-    bool selected = i == menu.selection;
+    bool selected = index == menu.selection;
     bool enabled = menu_item_enabled(i);
     if (selected)
       rounded(row.x,row.y+2,row.w,row.h-4,7,enabled ? ACCENT : TINT);
     unsigned color = enabled ? (selected ? PAPER : INK) : DIM;
     int icon = 20;
     bool restoring = i == MENU_SHOW_DESKTOP && windows_desktop_showing();
-    linux_icon(system_items[i].icon,row.x+20-icon/2,row.y+(row.h-icon)/2,icon,color,restoring);
+    enum Icon glyph = i == MENU_BACK ? IC_BACK : i >= MENU_GROUP_BASE ? menu_pages[i-MENU_GROUP_BASE].icon : system_items[i].icon;
+    linux_icon(glyph,row.x+20-icon/2,row.y+(row.h-icon)/2,icon,color,restoring);
     int label_width = row.w-49;
     const char *title;
-    if (i == MENU_CONVERSATION || i == MENU_DESKTOP) {
+    if (i == MENU_BACK) title = tr(menu_pages[menu.page].title);
+    else if (i >= MENU_GROUP_BASE) {
+      title = tr(menu_pages[i-MENU_GROUP_BASE].title);
+      label_width -= 24;
+      linux_icon(IC_FORWARD,row.x+row.w-25,row.y+(row.h-16)/2,16,color,0);
+    } else if (i == MENU_CONVERSATION || i == MENU_DESKTOP) {
       title=tr(i==MENU_DESKTOP ? T_home_advanced : T_home_simple);
       label_width -= 24;
       if ((i==MENU_CONVERSATION) == desktop_simple())
         linux_icon(IC_CHECK,row.x+row.w-25,row.y+(row.h-16)/2,16,color,0);
     } else if (i == MENU_SWITCHER) title = tr(T_window_switcher);
     else if (i == MENU_SHOW_DESKTOP) title = tr(restoring ? T_windows_restore : T_show_desktop);
+    else if (i == MENU_SHORTCUTS) title = tr(T_shortcuts_title);
+    else if (i == MENU_RECENT_FILES) title = tr(T_files_recent);
     else title = window_title(system_items[i].id);
     row_label(row.x+41,row.y,label_width,row.h,title,color,1,false);
-    if (i == 1 || i == MENU_DESKTOP)
+    if (i == MENU_BACK || i == MENU_SETTINGS || i == MENU_DESKTOP || i == MENU_GROUP_BASE+MENU_MANAGEMENT)
       rect(row.x+8,row.y+row.h-1,row.w-16,1,LINE);
   }
   scroll_bar_draw(layout.bar,&menu.scroll);
 }
+static void change_menu_page(enum MenuPage page,int selection) {
+  menu.page = page;
+  menu.first = 0;
+  menu.selection = selection;
+  memset(&menu.scroll,0,sizeof menu.scroll);
+  memset(&menu.press,0,sizeof menu.press);
+  if (menu_layout(windows_height()).bar.last) scroll_bar_show(&menu.scroll,hal.millis());
+  desktop_invalidate();
+}
 static void select_menu(int index) {
-  if (index >= 0 && index < LENGTH(system_items) && !menu_item_enabled(index)) return;
+  if (index < 0 || index >= menu_pages[menu.page].count) { shell_menu_close(); return; }
+  int row = index;
+  index = menu_pages[menu.page].items[index];
+  if (index == MENU_BACK) { change_menu_page(MENU_ROOT,menu.parent_selection); return; }
+  if (index >= MENU_GROUP_BASE) {
+    menu.parent_selection = row;
+    change_menu_page((enum MenuPage)(index-MENU_GROUP_BASE),1);
+    return;
+  }
+  if (!menu_item_enabled(index)) return;
   shell_menu_close();
   if (index >= 0 && index < LENGTH(system_items)) {
     if (index==MENU_CONVERSATION || index==MENU_DESKTOP) desktop_set_mode(index==MENU_DESKTOP);
     else if (index == MENU_SWITCHER) windows_switcher_open(false,false);
     else if (index == MENU_SHOW_DESKTOP) windows_desktop_toggle();
+    else if (index == MENU_SHORTCUTS) linux_open_shortcuts();
+    else if (index == MENU_RECENT_FILES) linux_open_recent_files();
     else linux_open_panel(system_items[index].id);
   }
 }
@@ -368,8 +517,12 @@ bool shell_menu_hover(int x,int y,int height) {
   return true;
 }
 
+static void bmc_health_tick(uint64_t now);
+static void settings_scroll_tick(uint64_t now);
 void shell_menu_tick(uint64_t now) {
   if (menu.open && scroll_bar_tick(&menu.scroll,now)) desktop_invalidate();
+  settings_scroll_tick(now);
+  bmc_health_tick(now);
 }
 
 bool shell_menu_key(unsigned key, bool down) {
@@ -383,7 +536,16 @@ bool shell_menu_key(unsigned key, bool down) {
   if (!down)
     return true;
   struct MenuLayout layout = menu_layout(windows_height());
-  if (key == KEY_ESCAPE) { shell_menu_close(); return true; }
+  if (key == KEY_ESCAPE || key == KEY_LEFT) {
+    if (menu.page != MENU_ROOT) change_menu_page(MENU_ROOT,menu.parent_selection);
+    else if (key == KEY_ESCAPE) shell_menu_close();
+    return true;
+  }
+  if (key == KEY_RIGHT) {
+    if (!menu.press.active && !menu.scroll.dragging && menu.selection >= 0 &&
+        menu_pages[menu.page].items[menu.selection] >= MENU_GROUP_BASE) select_menu(menu.selection);
+    return true;
+  }
   if (key == KEY_ENTER || key == KEY_KP_ENTER) {
     if (!menu.press.active && !menu.scroll.dragging && layout.list.rows)
       select_menu(menu.selection < 0 ? (int)menu.first : menu.selection);
@@ -391,7 +553,7 @@ bool shell_menu_key(unsigned key, bool down) {
   }
   if (!layout.list.rows || menu.press.active || menu.scroll.dragging) return true;
   int selected = menu.selection;
-  const int count = LENGTH(system_items);
+  const int count = menu_pages[menu.page].count;
   switch (key) {
   case KEY_HOME: selected = 0; break;
   case KEY_END: selected = count-1; break;
@@ -417,21 +579,362 @@ bool shell_menu_key(unsigned key, bool down) {
   desktop_invalidate();
   return true;
 }
-enum { GRID_GAP = 8, GRID_LEFT = 8, GRID_TOP = 6,
-       GROUP_HEADER = 30, GROUP_ROW = 37, GROUP_BOTTOM = 6 };
-static int settings_card_height(int group) {
-  return GROUP_HEADER + settings[group].count * GROUP_ROW + GROUP_BOTTOM;
+enum { GRID_GAP = 8, GRID_LEFT = 8, GRID_TOP = 45,
+       GROUP_HEADER = 30, GROUP_ROW = 37, GROUP_ROW_MIN = 24, GROUP_BOTTOM = 6,
+       SETTINGS_SCROLL_GUTTER = 20 };
+static int settings_focus_group, settings_focus_row;
+static unsigned settings_switch_error;
+static size_t settings_offset;
+static struct ScrollBarInput settings_scroll;
+static struct { size_t offset; int x, y; bool active, moved; } settings_press;
+
+#ifndef BMC_SETTINGS_DIR
+#define BMC_SETTINGS_DIR "/etc/agenticos"
+#endif
+#ifndef BMC_STATE_DIR
+#define BMC_STATE_DIR "/run/agenticos-bmc"
+#endif
+static const struct SettingsEntry *port_entry;
+static char port_text[6];
+static bool port_replace, port_focus, port_saved;
+static unsigned port_error;
+static uint64_t port_next_check;
+static struct BmcHealth { unsigned label, port; char address[64]; } port_health;
+
+static const char *bmc_disabled_flag(const struct SettingsEntry *entry) {
+  if (entry->title == T_settings_ipmi) return "ipmi.disabled";
+  if (entry->title == T_settings_redfish) return "redfish.disabled";
+  return NULL;
 }
-static struct ControlRect settings_group(int w, int i) {
+static const char *bmc_port_file(const struct SettingsEntry *entry) {
+  return entry->title == T_settings_ipmi ? "ipmi.listen-port" : "redfish.listen-port";
+}
+static unsigned parse_port(const char *text) {
+  if (!*text || strspn(text,"0123456789") != strlen(text)) return 0;
+  unsigned long port = strtoul(text,NULL,10);
+  return port && port <= 65535 ? (unsigned)port : 0;
+}
+static unsigned bmc_requested_port(int dir,const struct SettingsEntry *entry) {
+  unsigned port = entry->title == T_settings_ipmi ? 623 : 443;
+  if (dir < 0) return port;
+  int fd = openat(dir,bmc_port_file(entry),O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+  if (fd < 0) return errno == ENOENT ? port : 0;
+  char text[8];
+  ssize_t bytes = read(fd,text,sizeof text-1);
+  close(fd);
+  if (bytes <= 0 || bytes >= (ssize_t)sizeof text-1 || text[bytes-1] != '\n') return 0;
+  text[bytes-1] = 0;
+  return parse_port(text);
+}
+static bool bmc_owner_alive(unsigned pid,uint64_t start) {
+  if (!pid) return false;
+  char path[44], stat[1024];
+  snprintf(path,sizeof path,"/proc/%u/stat",pid);
+  int fd = open(path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+  if (fd < 0) return false;
+  ssize_t count = read(fd,stat,sizeof stat-1);
+  close(fd);
+  if (count <= 0) return false;
+  stat[count] = 0;
+  char *name = strrchr(stat,')');
+  if (!name || name[1] != ' ' || !name[2] || name[2] == 'Z' || name[2] == 'X') return false;
+  char *field = name+2;
+  for (unsigned i=3; i<22; ++i) {
+    field = strchr(field,' ');
+    if (!field) return false;
+    ++field;
+  }
+  char *end;
+  uint64_t actual = strtoull(field,&end,10);
+  return end != field && *end == ' ' && actual == start;
+}
+static struct BmcHealth bmc_read_health(const struct SettingsEntry *entry) {
+  bool ipmi = entry->title == T_settings_ipmi;
+  struct BmcHealth result = {.label=T_settings_listener_unconfigured};
+  int config = open(BMC_SETTINGS_DIR,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+  result.port = bmc_requested_port(config,entry);
+  if (config < 0) return result;
+  struct stat file;
+  bool have_profile = fstatat(config,ipmi ? "ipmi.listener.json" : "redfish.listener.json",&file,AT_SYMLINK_NOFOLLOW) == 0;
+  bool disabled = fstatat(config,bmc_disabled_flag(entry),&file,AT_SYMLINK_NOFOLLOW) == 0;
+  close(config);
+  if (disabled || !have_profile || !result.port) {
+    if (disabled) result.label = T_settings_switch_off;
+    else if (have_profile) result.label = T_settings_listener_invalid;
+    return result;
+  }
+  result.label = T_settings_listener_unavailable;
+  int run = open(BMC_STATE_DIR,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+  if (run < 0) return result;
+  int fd = openat(run,ipmi ? "ipmi.status" : "redfish.status",O_RDONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC);
+  close(run);
+  if (fd < 0) return result;
+  char line[194], state[24], address[64];
+  ssize_t count = read(fd,line,sizeof line-1);
+  close(fd);
+  if (count < 1 || line[count-1] != '\n') return result;
+  line[count] = 0;
+  unsigned pid, port;
+  uint64_t start;
+  if (sscanf(line,"v1\t%u\t%" SCNu64 "\t%u\t%23s\t%63s",&pid,&start,&port,state,address) != 5 ||
+      !bmc_owner_alive(pid,start)) return result;
+  static const struct { const char *state; unsigned label; } states[] = {
+    {"applying",T_settings_listener_applying}, {"listening",T_settings_listener_active},
+    {"address_in_use",T_settings_listener_conflict}, {"address_unavailable",T_settings_listener_address},
+    {"permission_denied",T_settings_listener_access}, {"configuration_error",T_settings_listener_invalid},
+    {"startup_failed",T_settings_listener_failed}
+  };
+  if (!strcmp(state,"listening") && strspn(address,"0123456789abcdefABCDEF:.[]%") == strlen(address))
+    snprintf(result.address,sizeof result.address,"%s",address);
+  if (port != result.port) result.label = T_settings_listener_applying;
+  else for (int i=0; i<LENGTH(states); ++i) {
+    if (!strcmp(state,states[i].state)) { result.label = states[i].label; break; }
+  }
+  return result;
+}
+static void bmc_health_tick(uint64_t now) {
+  if (!port_entry || window_focus() != WIN_SETTINGS || now < port_next_check) return;
+  port_next_check = now+1000;
+  struct BmcHealth refreshed = bmc_read_health(port_entry);
+  if (refreshed.label != port_health.label || refreshed.port != port_health.port ||
+      strcmp(refreshed.address,port_health.address)) {
+    if (port_replace && refreshed.port && refreshed.port != port_health.port) {
+      snprintf(port_text,sizeof port_text,"%u",refreshed.port);
+      port_saved = false;
+    }
+    port_health = refreshed;
+    desktop_invalidate();
+  }
+}
+static void bmc_port_open(const struct SettingsEntry *entry) {
+  port_health = bmc_read_health(entry);
+  unsigned port = port_health.port ? port_health.port : entry->title == T_settings_ipmi ? 623 : 443;
+  snprintf(port_text,sizeof port_text,"%u",port);
+  port_entry = entry;
+  port_focus = port_replace = true;
+  port_saved = false;
+  port_next_check = hal.millis()+1000;
+  port_error = 0;
+  input_caret_reset();
+  desktop_invalidate();
+}
+static void bmc_port_save(void) {
+  unsigned port = parse_port(port_text);
+  if (!port) {
+    port_error = T_settings_port_invalid;
+    return;
+  }
+  char name[] = BMC_SETTINGS_DIR "/.listen-port.XXXXXX";
+  int fd = mkstemp(name);
+  bool saved = false;
+  if (fd >= 0) {
+    bool written = !fchmod(fd,0644) && dprintf(fd,"%u\n",port) > 0 && !fsync(fd);
+    if (!close(fd) && written) {
+      int dir = open(BMC_SETTINGS_DIR,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+      if (dir >= 0) {
+        saved = !renameat(AT_FDCWD,name,dir,bmc_port_file(port_entry)) && !fsync(dir);
+        close(dir);
+      }
+    }
+    if (!saved) unlink(name);
+  }
+  if (saved) {
+    port_focus = false;
+    port_saved = port_replace = true;
+    port_health = bmc_read_health(port_entry);
+    port_next_check = hal.millis()+1000;
+    port_error = 0;
+  }
+  else port_error = T_settings_switch_save_failed;
+}
+const char *shell_settings_port_editor(void) { return port_entry && port_focus ? port_text : NULL; }
+void shell_settings_port_character(char c) {
+  if (!port_entry) return;
+  if (c != '\b' && (c < '0' || c > '9')) return;
+  size_t n = port_replace ? 0 : strlen(port_text);
+  if (c == '\b') port_text[n ? n-1 : 0] = 0;
+  else if (n+1 < sizeof port_text) {
+    port_text[n] = c;
+    port_text[n+1] = 0;
+  }
+  port_replace = false;
+  port_focus = true;
+  port_saved = false;
+  port_error = 0;
+  input_caret_reset();
+  desktop_invalidate();
+}
+void shell_settings_port_paste(const char *text) {
+  size_t length = strcspn(text,"\r\n");
+  if (length > 0 && length < sizeof port_text && strspn(text,"0123456789") == length) {
+    memcpy(port_text,text,length);
+    port_text[length] = 0;
+    port_replace = false;
+    port_saved = false;
+    port_error = 0;
+  } else port_error = T_settings_port_invalid;
+}
+static bool bmc_enabled(int dir,const char *flag) {
+  struct stat status;
+  return fstatat(dir,flag,&status,AT_SYMLINK_NOFOLLOW) < 0 && errno == ENOENT;
+}
+static void bmc_toggle(const struct SettingsEntry *entry,const char *flag) {
+  int dir = open(BMC_SETTINGS_DIR,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+  bool updated = false;
+  if (dir >= 0) {
+    if (bmc_enabled(dir,flag)) {
+      int fd = openat(dir,flag,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0644);
+      if (fd >= 0) updated = !close(fd);
+    } else updated = !unlinkat(dir,flag,0);
+    if (updated) updated = !fsync(dir);
+    close(dir);
+  }
+  settings_switch_error = updated ? 0 : entry->title;
+  desktop_invalidate();
+}
+
+static const char *setting_title(const struct SettingsEntry *entry) {
+  return entry->title ? tr(entry->title) : window_title(entry->panel.id);
+}
+static const char *setting_key(const struct SettingsEntry *entry) {
+  return entry->key ? entry->key : window_key(entry->panel.id);
+}
+static const struct SettingsEntry *setting_entry(int group,int row) {
+  if (row < settings[group].count) return &settings[group].rows[row];
+  row -= settings[group].count;
+  return group == SETTINGS_DEVICE && row < LENGTH(display_subpages) ? &display_subpages[row] : NULL;
+}
+static unsigned ascii_fold(unsigned char byte) {
+  return byte >= 'A' && byte <= 'Z' ? (unsigned)(byte-'A'+'a') : byte;
+}
+static int match_text(const char *text,const char *word,size_t length) {
+  for (const char *at=text; *at; ++at) {
+    size_t n = 0;
+    while (n < length && at[n] && ascii_fold(at[n]) == ascii_fold(word[n])) ++n;
+    if (n == length) return at != text ? 2 : at[n] ? 1 : 0;
+  }
+  return -1;
+}
+int shell_search_rank(const char *query,const char *title,const char *const *aliases,size_t count) {
+  int rank = 0;
+  for (const char *word=query; *word;) {
+    word += strspn(word," \t\r\n");
+    if (!*word) break;
+    size_t length = strcspn(word," \t\r\n");
+    int match = match_text(title,word,length);
+    if (match < 0) {
+      size_t i = 0;
+      while (i < count && match_text(aliases[i],word,length) < 0) ++i;
+      if (i == count) return -1;
+      match = 3;
+    }
+    rank += match;
+    word += length;
+  }
+  return rank;
+}
+size_t shell_settings_find(const char *query,struct SettingsMatch *matches,size_t capacity) {
+  if (capacity > SETTINGS_MATCH_LIMIT) capacity = SETTINGS_MATCH_LIMIT;
+  if (!capacity) return 0;
+  int ranks[SETTINGS_MATCH_LIMIT];
+  size_t count = 0;
+  for (int group=0; group<LENGTH(settings); ++group) {
+    const char *category = tr(settings[group].title);
+    const struct SettingsEntry *entry;
+    for (int row=0; (entry=setting_entry(group,row)); ++row) {
+      const char *title = setting_title(entry), *id = setting_key(entry);
+      const char *aliases[] = {id,entry->keywords,settings[group].key,category};
+      int rank = shell_search_rank(query,title,aliases,LENGTH(aliases));
+      if (rank < 0 || (count == capacity && rank >= ranks[count-1])) continue;
+      size_t at = count == capacity ? count-1 : count++;
+      while (at && rank < ranks[at-1]) {
+        ranks[at] = ranks[at-1];
+        matches[at] = matches[at-1];
+        --at;
+      }
+      ranks[at] = rank;
+      enum Icon icon = entry->panel.id == WIN_LANGUAGE ? linux_locale_icon(desktop_locale()) : entry->panel.icon;
+      matches[at] = (struct SettingsMatch){id,title,settings[group].key,category,icon};
+    }
+  }
+  return count;
+}
+
+static struct ControlRect settings_search_button(int w) { return (struct ControlRect){GRID_LEFT,5,w-2*GRID_LEFT,36}; }
+
+struct SettingsGrid { int row, header; };
+static struct SettingsGrid settings_grid(int height) {
+  int available = height-GRID_TOP-4, rows = 0;
+  for (int i = 0; i < LENGTH(settings); i += 2) {
+    int left = settings[i].count, right = settings[i+1].count;
+    rows += left > right ? left : right;
+    available -= GROUP_BOTTOM+(i ? GRID_GAP : 0);
+  }
+  int header = GROUP_HEADER, groups = LENGTH(settings)/2;
+  int row = (available-header*groups)/rows;
+  if (row < GROUP_ROW_MIN) {
+    header = 22;
+    row = (available-header*groups)/rows;
+  }
+  if (row < GROUP_ROW_MIN) row = GROUP_ROW_MIN;
+  if (row > GROUP_ROW) row = GROUP_ROW;
+  return (struct SettingsGrid){row,header};
+}
+static int settings_card_height(int group,struct SettingsGrid grid) {
+  return grid.header + settings[group].count * grid.row + GROUP_BOTTOM;
+}
+static struct ControlRect settings_group(int w,int i,struct SettingsGrid grid) {
   int cell = (w - 2 * GRID_LEFT - GRID_GAP) / 2;
   int y = GRID_TOP;
   for (int first = 0; first < i - i % 2; first += 2) {
-    int left = settings_card_height(first), right = settings_card_height(first + 1);
+    int left = settings_card_height(first,grid), right = settings_card_height(first+1,grid);
     y += (left > right ? left : right) + GRID_GAP;
   }
-  return (struct ControlRect){GRID_LEFT + i % 2 * (cell + GRID_GAP), y, cell, settings_card_height(i)};
+  return (struct ControlRect){GRID_LEFT + i % 2 * (cell + GRID_GAP), y, cell, settings_card_height(i,grid)};
 }
-void shell_settings_draw(enum WinId id, int w) {
+struct SettingsLayout {
+  struct SettingsGrid grid;
+  struct ControlRect pane;
+  struct ScrollBar bar;
+  int cards_width;
+};
+static struct SettingsLayout settings_layout(int w,int h) {
+  struct SettingsGrid grid = settings_grid(h);
+  struct ControlRect left = settings_group(w,LENGTH(settings)-2,grid);
+  struct ControlRect right = settings_group(w,LENGTH(settings)-1,grid);
+  int bottom = left.h > right.h ? left.y+left.h : right.y+right.h;
+  int visible = h > GRID_TOP+4 ? h-GRID_TOP-4 : 0;
+  struct ControlRect pane = {0,GRID_TOP,w,visible};
+  struct ControlRect track = {w-SETTINGS_SCROLL_GUTTER,GRID_TOP,SETTINGS_SCROLL_GUTTER,visible};
+  struct ScrollBar bar = scroll_bar(track,(size_t)(bottom-GRID_TOP),(size_t)visible,settings_offset);
+  if (settings_offset > bar.last) settings_offset = bar.last;
+  return (struct SettingsLayout){grid,pane,bar,w-(bar.last ? SETTINGS_SCROLL_GUTTER : 0)};
+}
+static struct ControlRect settings_card(struct SettingsLayout layout,int group) {
+  struct ControlRect card = settings_group(layout.cards_width,group,layout.grid);
+  card.y -= (int)settings_offset;
+  return card;
+}
+static void settings_scroll_to(size_t offset) {
+  bool visible_changed = scroll_bar_show(&settings_scroll,hal.millis());
+  if (visible_changed || settings_offset != offset) desktop_invalidate();
+  settings_offset = offset;
+}
+static void settings_reveal_focus(void) {
+  const struct Window *p = window_get(WIN_SETTINGS);
+  if (!p->open) return;
+  struct SettingsLayout layout = settings_layout(p->w-4,p->h-40);
+  struct ControlRect card = settings_card(layout,settings_focus_group);
+  int height = layout.grid.row;
+  int y = card.y+layout.grid.header+settings_focus_row*height;
+  int top = settings_focus_row == 0 ? card.y : y;
+  int end = settings_focus_row+1 == settings[settings_focus_group].count ? card.y+card.h : y+height;
+  int bottom = layout.pane.y+layout.pane.h;
+  int delta = top < layout.pane.y ? top-layout.pane.y : end > bottom ? end-bottom : 0;
+  size_t offset = scroll_step(settings_offset,layout.bar.last,delta);
+  if (offset != settings_offset) settings_scroll_to(offset);
+}
+void shell_settings_draw(enum WinId id,int w,int h) {
   if (id == WIN_ABOUT) {
     struct utsname info;
     linux_icon(IC_MARK, 16, 13, 36, ACCENT, 0);
@@ -450,39 +953,291 @@ void shell_settings_draw(enum WinId id, int w) {
     label(18, 128, line, DIM, 1, w - 12);
     return;
   }
+  if (port_entry) {
+    control_detail_title(12,w-12,setting_title(port_entry),T_back);
+    control_card(10,50,w-20,125);
+    label(21,62,tr(T_settings_listen_port),DIM,1,w-20);
+    bool focused = window_focus() == WIN_SETTINGS && port_focus;
+    control_field(21,86,w-42,36,focused);
+    if (focused && port_replace) rect(29,95,text_width(port_text)+2,18,TINT);
+    input_draw_line(30,96,w-27,port_text,NULL,focused);
+    unsigned notice = port_error ? port_error : port_saved ? T_settings_listener_saved : T_settings_port_range;
+    label(21,133,tr(notice),port_error ? 0x9e392f : DIM,1,w-20);
+    control_action(w-140,185,130,IC_CHECK,tr(T_settings_port_save),true);
+    control_card(10,231,w-20,64);
+    bool applying = port_health.label == T_settings_listener_applying;
+    if (applying) linux_activity(21,241,ACCENT);
+    label(applying ? 48 : 21,243,tr(port_health.label),INK,1,w-20);
+    if (*port_health.address) label(21,267,port_health.address,DIM,1,w-20);
+    return;
+  }
+  struct ControlRect search = settings_search_button(w);
+  control_action(search.x,search.y,search.w,IC_SEARCH,tr(T_settings_search),false);
+  control_hint(search,T_settings_search);
+  struct SettingsLayout layout = settings_layout(w,h);
+  if (!layout.pane.h) return;
+  int row_height = layout.grid.row;
+  const struct Window *p = window_get(WIN_SETTINGS);
+  int x = p->x+2, y = p->y+36;
+  int bottom = layout.pane.y+layout.pane.h;
+  linux_viewport(x,y,x,y+layout.pane.y,w,layout.pane.h);
+  int policy = open(BMC_SETTINGS_DIR,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+  bool default_policy = policy < 0 && errno == ENOENT;
   for (int i = 0; i < LENGTH(settings); ++i) {
-    struct ControlRect r = settings_group(w, i);
+    struct ControlRect r = settings_card(layout,i);
+    if (r.y+r.h <= layout.pane.y || r.y >= bottom) continue;
     control_card(r.x, r.y, r.w, r.h);
-    label(r.x + 12, r.y + 8, tr(settings[i].title), DIM, 1, r.x + r.w - 8);
+    label(r.x+12,r.y+(layout.grid.header-14)/2,tr(settings[i].title),DIM,1,r.x+r.w-8);
     for (int j = 0; j < settings[i].count; ++j) {
-      struct Panel p = settings[i].rows[j];
+      const struct SettingsEntry *entry = &settings[i].rows[j];
+      struct Panel p = entry->panel;
       if (p.id == WIN_LANGUAGE) p.icon = linux_locale_icon(desktop_locale());
-      int y = r.y + GROUP_HEADER + j * GROUP_ROW;
+      int y = r.y + layout.grid.header + j * row_height;
+      if (y+row_height <= layout.pane.y || y >= bottom) continue;
+      int baseline = y+(row_height-15)/2;
       if (j) rect(r.x + 42, y, r.w - 54, 1, LINE);
-      linux_icon(p.icon, r.x + 12, y + 9, 21, ACCENT, p.id == WIN_WIFI ? 3 : 0);
+      bool focus = window_focus() == WIN_SETTINGS && i == settings_focus_group && j == settings_focus_row;
+      struct ControlRect row = {r.x+6,y,r.w-12,row_height};
+      const char *flag = bmc_disabled_flag(entry);
+      if (focus) list_view_row_draw(row,true,false);
+      linux_icon(p.icon,r.x+12,y+(row_height-21)/2,21,ACCENT,
+                 p.id == WIN_WIFI ? 3 : 0);
       int end = r.x + r.w - 10;
-      if (p.id == WIN_ACCOUNT) {
-        const char *state = tr(T_not_supported_yet);
-        int left = end - text_width(state);
-        if (left > r.x + 50 + text_width(window_title(p.id))) {
-          label(left,y+11,state,DIM,1,end);
-          end=left-8;
-        }
+      if (flag) {
+        bool enabled = policy < 0 ? default_policy : bmc_enabled(policy,flag);
+        struct ControlRect toggle = {end-47,y,46,row_height};
+        control_switch(toggle,enabled,focus);
+        control_hint(toggle,settings_switch_error == entry->title ? T_settings_switch_save_failed :
+                         enabled ? T_settings_switch_on : T_settings_switch_off);
+        struct ControlRect details = {end-80,y,30,row_height};
+        linux_icon(IC_SETTINGS,details.x+7,y+(row_height-16)/2,16,ACCENT,0);
+        control_hint(details,T_settings_listen_port);
+        end -= 84;
       }
-      label(r.x + 42, y + 11, window_title(p.id), INK, 1, end);
+      label(r.x + 42, baseline, setting_title(entry),
+            settings_switch_error && settings_switch_error == entry->title ? 0x9e392f : INK, 1, end);
     }
+  }
+  if (policy >= 0) close(policy);
+  scroll_bar_draw(layout.bar,&settings_scroll);
+  linux_viewport(x,y,x,y,w,h);
+}
+static bool open_setting(int group,int row) {
+  port_entry = NULL;
+  settings_focus_group = group;
+  settings_focus_row = row < settings[group].count ? row : 0;
+  const struct SettingsEntry *entry = setting_entry(group,row);
+  if (bmc_disabled_flag(entry)) {
+    linux_open_panel(WIN_SETTINGS);
+    settings_reveal_focus();
+    return true;
+  }
+  if (entry->open) return entry->open();
+  linux_open_panel(entry->panel.id);
+  return true;
+}
+static void activate_setting(int group,int row) {
+  const struct SettingsEntry *entry = setting_entry(group,row);
+  const char *flag = bmc_disabled_flag(entry);
+  if (!flag) { open_setting(group,row); return; }
+  settings_focus_group = group;
+  settings_focus_row = row;
+  bmc_toggle(entry,flag);
+}
+static void settings_activate_point(struct SettingsLayout layout,int x,int y) {
+  for (int group = 0; group < LENGTH(settings); ++group) {
+    struct ControlRect card = settings_card(layout,group);
+    int offset = y-card.y-layout.grid.header;
+    if (x < card.x || x >= card.x+card.w || offset < 0 ||
+        offset >= settings[group].count*layout.grid.row) continue;
+    int row = offset/layout.grid.row;
+    const struct SettingsEntry *entry = &settings[group].rows[row];
+    if (bmc_disabled_flag(entry) && x < card.x+card.w-57) {
+      open_setting(group,row);
+      bmc_port_open(entry);
+    } else activate_setting(group,row);
+    return;
   }
 }
-void shell_settings_tap(enum WinId id, int x, int y, int w) {
-  if (id != WIN_SETTINGS) return;
-  for (int i = 0; i < LENGTH(settings); ++i) {
-    struct ControlRect r = settings_group(w, i);
-    int offset = y - r.y - GROUP_HEADER;
-    if (x >= r.x && x < r.x + r.w && offset >= 0 && offset < settings[i].count * GROUP_ROW) {
-      linux_open_panel(settings[i].rows[offset / GROUP_ROW].id);
-      return;
+void shell_settings_tap(int x,int y,int w,int h) {
+  if (port_entry) {
+    if (control_contains(control_detail_back(12),x,y)) port_entry = NULL;
+    else if (control_contains((struct ControlRect){w-140,185,130,36},x,y)) bmc_port_save();
+    else if (control_contains((struct ControlRect){21,86,w-42,36},x,y)) {
+      port_focus = true;
+      input_caret_reset();
     }
+    desktop_invalidate();
+    return;
   }
+  if (control_contains(settings_search_button(w),x,y)) { linux_open_settings_search(); return; }
+  struct SettingsLayout layout = settings_layout(w,h);
+  if (!control_contains(layout.pane,x,y)) return;
+  if (!layout.bar.last) { settings_activate_point(layout,x,y); return; }
+  if (scroll_bar_press(layout.bar,&settings_scroll,x,y,hal.millis(),&settings_offset)) {
+    desktop_invalidate();
+    return;
+  }
+  settings_press.offset = settings_offset;
+  settings_press.x = x;
+  settings_press.y = y;
+  settings_press.active = true;
+  settings_press.moved = false;
+}
+void shell_settings_cancel_scroll(void) {
+  if (settings_scroll.dragging) desktop_invalidate();
+  settings_scroll.dragging = false;
+  settings_press.active = false;
+}
+bool shell_settings_motion(int x,int y,int w,int h,bool down) {
+  if (!settings_press.active && !settings_scroll.dragging) return false;
+  if (window_focus() != WIN_SETTINGS || port_entry) {
+    shell_settings_cancel_scroll();
+    return false;
+  }
+  struct SettingsLayout layout = settings_layout(w,h);
+  if (settings_scroll.dragging) {
+    if (scroll_bar_motion(layout.bar,&settings_scroll,y,down,hal.millis(),&settings_offset) || !down)
+      desktop_invalidate();
+    return true;
+  }
+  int travel = settings_press.y-y;
+  if (abs(travel) >= MENU_DRAG_THRESHOLD || abs(settings_press.x-x) >= MENU_DRAG_THRESHOLD)
+    settings_press.moved = true;
+  if (settings_press.moved)
+    settings_scroll_to(scroll_step(settings_press.offset,layout.bar.last,travel));
+  if (!down) {
+    settings_press.active = false;
+    if (!settings_press.moved && control_contains(layout.pane,x,y))
+      settings_activate_point(layout,settings_press.x,settings_press.y);
+  }
+  return true;
+}
+void shell_settings_scroll(int x,int y,int w,int h,int lines) {
+  if (port_entry || settings_press.active || settings_scroll.dragging) return;
+  struct SettingsLayout layout = settings_layout(w,h);
+  if (layout.bar.last && lines && control_contains(layout.pane,x,y))
+    settings_scroll_to(scroll_step(settings_offset,layout.bar.last,lines*layout.grid.row));
+}
+void shell_settings_hover(int x,int y,int w,int h) {
+  if (!port_entry && scroll_bar_hover(settings_layout(w,h).bar,&settings_scroll,x,y,hal.millis()))
+    desktop_invalidate();
+}
+static void settings_scroll_tick(uint64_t now) {
+  if (window_focus() != WIN_SETTINGS || screen_guard_active() || power_waiting())
+    shell_settings_cancel_scroll();
+  if (scroll_bar_tick(&settings_scroll,now) && window_content_visible(WIN_SETTINGS))
+    desktop_invalidate();
+}
+bool shell_settings_key(unsigned key,bool down,bool reverse) {
+  if (port_entry) {
+    if (!down) return true;
+    static const unsigned pad[] = {KEY_KP_0,KEY_KP_1,KEY_KP_2,KEY_KP_3,KEY_KP_4,
+                                   KEY_KP_5,KEY_KP_6,KEY_KP_7,KEY_KP_8,KEY_KP_9};
+    if (key >= KEY_1 && key <= KEY_0) shell_settings_port_character("1234567890"[key-KEY_1]);
+    else if (key == KEY_BACKSPACE || key == KEY_DELETE) shell_settings_port_character('\b');
+    else if (key == KEY_ENTER || key == KEY_KP_ENTER) bmc_port_save();
+    else if (key == KEY_ESCAPE) port_entry = NULL;
+    else if (key == KEY_TAB || key == KEY_RIGHT) {
+      port_focus = true;
+      input_caret_reset();
+    }
+    else for (int i = 0; i < LENGTH(pad); ++i) if (key == pad[i]) shell_settings_port_character('0'+i);
+    desktop_invalidate();
+    return true;
+  }
+  int group = settings_focus_group, row = settings_focus_row;
+  switch (key) {
+  case KEY_ESCAPE:
+    if (down) window_close(WIN_SETTINGS);
+    return true;
+  case KEY_ENTER: case KEY_KP_ENTER: case KEY_SPACE:
+    if (down) activate_setting(group,row);
+    return true;
+  case KEY_TAB:
+    row += reverse ? -1 : 1;
+    if (row < 0) {
+      group = (group+LENGTH(settings)-1)%LENGTH(settings);
+      row = settings[group].count-1;
+    } else if (row == settings[group].count) {
+      group = (group+1)%LENGTH(settings);
+      row = 0;
+    }
+    break;
+  case KEY_UP:
+    if (row > 0) --row;
+    else if (group >= 2) { group -= 2; row = settings[group].count-1; }
+    break;
+  case KEY_DOWN:
+    if (row+1 < settings[group].count) ++row;
+    else if (group+2 < LENGTH(settings)) { group += 2; row = 0; }
+    break;
+  case KEY_LEFT: if (group%2) --group; break;
+  case KEY_RIGHT: {
+    const struct SettingsEntry *entry = setting_entry(group,row);
+    if (bmc_disabled_flag(entry)) {
+      if (down) bmc_port_open(entry);
+      return true;
+    }
+    if (group%2 == 0) ++group;
+    break;
+  }
+  case KEY_HOME: group = row = 0; break;
+  case KEY_END: group = LENGTH(settings)-1; row = settings[group].count-1; break;
+  default: return false;
+  }
+  if (down) {
+    settings_focus_group = group;
+    settings_focus_row = row < settings[group].count ? row : settings[group].count-1;
+    settings_reveal_focus();
+    desktop_invalidate();
+  }
+  return true;
+}
+
+static const char *open_setting_page(const char *id) {
+  if (!strcmp(id,window_key(WIN_SETTINGS))) {
+    port_entry = NULL;
+    linux_open_panel(WIN_SETTINGS);
+    return "ok\n";
+  }
+  for (int group=0; group<LENGTH(settings); ++group) {
+    const struct SettingsEntry *entry;
+    for (int row=0; (entry=setting_entry(group,row)); ++row)
+      if (!strcmp(id,setting_key(entry))) return open_setting(group,row) ? "ok\n" : "E\tlimit\n";
+  }
+  return "E\tunknown\n";
+}
+bool shell_settings_open_page(const char *id) { return !strcmp(open_setting_page(id),"ok\n"); }
+
+size_t shell_settings_request(const char *request,char *reply,size_t capacity) {
+  if (!strncmp(request,"open\t",5)) {
+    if (capacity < sizeof "E\tunknown\n") return 0;
+    bool busy = window_get(WIN_INSTALL)->open || window_get(WIN_FILE_PICKER)->open;
+    const char *result = busy ? "E\tbusy\n" : open_setting_page(request+5);
+    size_t length = strlen(result);
+    memcpy(reply,result,length+1);
+    return length;
+  }
+  bool search = !strncmp(request,"search\t",7);
+  if (capacity < 4 || (!search && strcmp(request,"list"))) return 0;
+  struct SettingsMatch matches[SETTINGS_MATCH_LIMIT];
+  size_t count = 0;
+  if (search) count = shell_settings_find(request+7,matches,LENGTH(matches));
+  else for (int group=0; group<LENGTH(settings); ++group)
+    for (int row=0; row<settings[group].count; ++row) {
+      const struct SettingsEntry *entry = setting_entry(group,row);
+      matches[count++] = (struct SettingsMatch){setting_key(entry),setting_title(entry),settings[group].key,
+                                               tr(settings[group].title),entry->panel.icon};
+    }
+  memcpy(reply,"v1\n",4);
+  size_t length = 3;
+  for (size_t i=0; i<count; ++i) {
+    int n = snprintf(reply+length,capacity-length,"%s\t%s\t%s\n",matches[i].group,matches[i].id,matches[i].title);
+    if (n < 0 || (size_t)n >= capacity-length) return 0;
+    length += (size_t)n;
+  }
+  return length;
 }
 
 static const struct Panel dock[]={{WIN_FILES,IC_FOLDER},{WIN_APPS,IC_APPS},{WIN_BROWSER,IC_BROWSER},{WIN_TERMINAL,IC_CONSOLE},{WIN_PLANS,IC_PLAN}};
@@ -675,6 +1430,9 @@ static int dock_hit(struct DockLayout layout,int x,int y) {
 static enum WinId dock_window(const char *id) {
   if (!strcmp(id,H3_VIDEO_APP_ID) && window_get(WIN_VIDEO)->open) return WIN_VIDEO;
   if (!strcmp(id,MEDIA_APP_ID) && window_get(WIN_MEDIA)->open) return WIN_MEDIA;
+  if (!strcmp(id,VNC_SHARE_APP_ID) && window_get(WIN_VNC_SHARE)->open) return WIN_VNC_SHARE;
+  if (!strcmp(id,YOURDESK_APP_ID) && window_get(WIN_YOURDESK)->open) return WIN_YOURDESK;
+  if (!strcmp(id,VNC_VIEWER_APP_ID) && window_get(WIN_VNC_VIEWER)->open) return WIN_VNC_VIEWER;
   if (!strcmp(id,dock_content) && window_get(WIN_CONTENT)->open) return WIN_CONTENT;
   if (!dock_library_content && !strcmp(id,dock_library) && window_get(WIN_APPS)->open &&
       app_opened() && !desktop_waiting("F")) return WIN_APPS;
@@ -685,6 +1443,9 @@ bool shell_dock_restores(enum WinId id) {
     if (id != WIN_APPS && id == dock[i].id) return true;
   if (id == WIN_VIDEO) return shell_dock_pinned(H3_VIDEO_APP_ID);
   if (id == WIN_MEDIA) return shell_dock_pinned(MEDIA_APP_ID);
+  if (id == WIN_VNC_SHARE) return shell_dock_pinned(VNC_SHARE_APP_ID);
+  if (id == WIN_YOURDESK) return shell_dock_pinned(YOURDESK_APP_ID);
+  if (id == WIN_VNC_VIEWER) return shell_dock_pinned(VNC_VIEWER_APP_ID);
   if (id == WIN_CONTENT) return shell_dock_pinned(dock_content);
   return id == WIN_APPS && !dock_library_content && app_opened() && shell_dock_pinned(dock_library);
 }
@@ -829,11 +1590,12 @@ bool shell_dock_scroll(int x,int y,int lines,int w,int h) {
 }
 
 static struct ControlRect dock_position_button(int i,int w) {
-  int width = (w-50)/2;
-  return (struct ControlRect){20+(width+10)*(i%2),42+42*(i/2),width,36};
+  enum { WIDTH = 40, PITCH = 48 };
+  int span = (DOCK_POSITIONS-1)*PITCH+WIDTH;
+  return (struct ControlRect){(w-span)/2+i*PITCH,48,WIDTH,36};
 }
 static struct ControlRect dock_slider(int w) {
-  return (struct ControlRect){25,198,w-50,36};
+  return (struct ControlRect){25,168,w-50,36};
 }
 static void select_dock_side(int choice) {
   enum DockPosition before = dock_position;
@@ -860,18 +1622,20 @@ static void save_dock_size(int before) {
 }
 void shell_dock_settings_draw(int w,int h) {
   dock_load();
-  control_card(10,10,w-20,124);
+  control_card(10,10,w-20,94);
   label(20,20,tr(T_dock_position),DIM,1,w-18);
+  const char *position = tr(dock_sides[dock_position].caption);
+  label(w-20-text_width(position),20,position,INK,1,w-18);
   for (int i = 0; i < DOCK_POSITIONS; ++i) {
     struct ControlRect box = dock_position_button(i,w);
-    if (dock_input == i) rounded(box.x-2,box.y-2,box.w+4,box.h+4,8,ACCENT);
-    control_action(box.x,box.y,box.w,dock_sides[i].icon,tr(dock_sides[i].caption),dock_position == (enum DockPosition)i);
+    if (dock_input == i) control_focus_outline(box);
+    control_icon_action(box,dock_sides[i].icon,dock_sides[i].caption,dock_position == (enum DockPosition)i);
   }
-  control_card(10,148,w-20,103);
-  label(20,162,tr(T_dock_size),DIM,1,w-85);
+  control_card(10,118,w-20,103);
+  label(20,132,tr(T_dock_size),DIM,1,w-85);
   char pixels[12];
   snprintf(pixels,sizeof pixels,"%d px",dock_size);
-  row_label(w-84,154,61,32,pixels,INK,1,true);
+  row_label(w-84,124,61,32,pixels,INK,1,true);
   struct ControlRect slider = dock_slider(w);
   int left = slider.x+8, length = slider.w-16;
   int at = left+length*(dock_size-DOCK_MIN_SIZE)/(DOCK_MAX_SIZE-DOCK_MIN_SIZE);

@@ -285,22 +285,24 @@ bool clipboard_has_text(void) {
   /* 主機是否有文字由 VirtualBox 當下的分享模式及剪貼簿決定。 */
   return local || (host_formats & FORMAT_TEXT) || clipboard_guest_available();
 }
-void clipboard_copy(const char *text) {
-  if (!text || !*text) return;
+bool clipboard_copy(const char *text) {
+  if (!text || !*text) return false;
   if (!local) local = malloc(CLIPBOARD_CAPACITY);
-  if (!local) return;
+  if (!local) return false;
   clear_image();
   clipboard_clear_files();
   explicit_bzero(local, CLIPBOARD_CAPACITY);
   clipboard_append(local, CLIPBOARD_CAPACITY, text);
   recalled = false;
   remember(local);
-  if (!*local || !connect_guest()) return;
+  if (!*local) return false;
+  if (!connect_guest()) return true;
   poll_guest();
-  if (guest < 0) return;
+  if (guest < 0) return true;
   host_formats = 0;
   Param format = number(FORMAT_TEXT);
   guest_formats = call(REPORT_FORMATS, &format, 1) >= 0 ? FORMAT_TEXT : 0;
+  return true;
 }
 bool clipboard_history_restore(size_t index) {
   const char *text = clipboard_history_text(index);

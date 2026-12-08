@@ -1,5 +1,8 @@
 //! 活動監視器的逐頁輸出。每頁沿用 CLI 的讀值和程序身分核對。
-use super::{activity::positive_pid, scheduling};
+use super::{
+    activity::{positive_pid, write_activity_counters},
+    scheduling,
+};
 use agenticos::monitor::{
     descriptors, process_gpu, process_limits, process_location, process_memory, sockets, threads,
     unlinked_files,
@@ -317,7 +320,7 @@ fn write_runtime(pid: &str, start: u64, thread: Option<(u32, u64)>, out: &mut im
 pub(super) fn print(args: &[String]) -> Result<()> {
     let [pid, start, mode, flag, rest @ ..] = args else {
         bail!(
-            "用法：agenticos-monitor process-resources PID START_TICKS files|deleted-files|sockets|locations|threads|runtime|memory|gpu --ui"
+            "用法：agenticos-monitor process-resources PID START_TICKS files|deleted-files|sockets|locations|threads|runtime|memory|gpu|activity-counters --ui"
         );
     };
     ensure!(flag == "--ui", "無效的程序資源查詢參數");
@@ -339,6 +342,7 @@ pub(super) fn print(args: &[String]) -> Result<()> {
         "locations" => write_locations(pid, start, &mut out),
         "memory" => write_memory(pid, start, &mut out),
         "gpu" => process_gpu::write_ui(pid, start, MAX_ROWS, &mut out),
+        "activity-counters" => write_activity_counters(pid, start, &mut out),
         _ => bail!("無效的程序資源查詢參數"),
     };
     if let Err(error) = result {

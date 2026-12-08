@@ -1,4 +1,7 @@
 //! 經簽章的發行索引與桌面更新交易。檢查只取中繼資料，確認碼綁定具體套件集合。
+#[path = "ota/download.rs"]
+mod download;
+
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::{Url, blocking::Client, redirect::Policy};
 use ring::signature;
@@ -336,48 +339,34 @@ fn apply(p: &Plan, tools: &UpdateTools) -> Result<()> {
     ensure!(!p.items.is_empty(), "目前沒有可安裝的更新");
     let base = Path::new(DATA);
     fs::create_dir_all(base)?;
-    let work = Builder::new().prefix("download-").tempdir_in(base)?;
+    let cache = download::prepare_cache(base, &p.token)?;
     let net = client()?;
     let mut total = 0;
     let mut packages = Vec::new();
     let mut board = None;
     let mut last = Instant::now();
-    let mut buf = [0; 65536];
     status("downloading", 0, Some(p), "")?;
-    for item in &p.items {
-        let file = work
-            .path()
-            .join(item.path.rsplit('/').next().context("缺少檔名")?);
-        let mut response = net.get(address(&item.path)?).send()?.error_for_status()?;
-        let mut out = File::create_new(&file)?;
-        let mut hash = Sha256::new();
-        let mut received = 0;
-        loop {
-            let n = response.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            received += n as u64;
-            ensure!(received <= item.size, "套件超出公告大小");
-            out.write_all(&buf[..n])?;
-            hash.update(&buf[..n]);
-            if last.elapsed() >= Duration::from_millis(180) {
-                status(
-                    "downloading",
-                    (total + received) * 100 / p.bytes,
-                    Some(p),
-                    "",
-                )?;
-                last = Instant::now();
-            }
-        }
-        ensure!(
-            received == item.size && format!("{:x}", hash.finalize()) == item.sha256,
-            "{} 完整性校驗失敗",
-            item.name
-        );
-        out.sync_all()?;
-        total += received;
+    for (index, item) in p.items.iter().enumerate() {
+        let directory = cache.join(index.to_string());
+        fs::create_dir_all(&directory)?;
+        let file = directory.join(item.path.rsplit('/').next().context("缺少檔名")?);
+        download::fetch(
+            &net,
+            address(&item.path)?,
+            &file,
+            item.size,
+            &item.sha256,
+            |received| {
+                if last.elapsed() >= Duration::from_millis(180) {
+                    let percent = ((total + received) as u128 * 100 / p.bytes as u128) as u64;
+                    status("downloading", percent, Some(p), "")?;
+                    last = Instant::now();
+                }
+                Ok(())
+            },
+        )
+        .with_context(|| format!("{} 下載或驗證失敗", item.name))?;
+        total += item.size;
         if item.kind == "board-kernel" {
             board = Some(file)
         } else {
@@ -399,6 +388,7 @@ fn apply(p: &Plan, tools: &UpdateTools) -> Result<()> {
             "開機分割區尚未掛載"
         );
     }
+    let work = Builder::new().prefix("transaction-").tempdir_in(base)?;
     let keys = tools.apk_keyring(work.path())?;
     let apk = || {
         let mut cmd = Command::new("apk");
@@ -463,6 +453,9 @@ fn apply(p: &Plan, tools: &UpdateTools) -> Result<()> {
         )?;
     }
     atomic(base, "sequence", p.sequence.to_string().as_bytes())?;
+    if let Err(error) = fs::remove_dir_all(cache) {
+        eprintln!("無法清除已安裝的套件暫存（{error}）");
+    }
     status("done", 100, Some(p), "")
 }
 pub fn run(args: Vec<String>) -> Result<()> {

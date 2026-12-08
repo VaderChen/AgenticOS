@@ -1,5 +1,6 @@
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 void power_panel_open(void);
@@ -14,6 +15,7 @@ void power_frame_presented(void);
 void power_poll(void);
 
 void screen_guard_restore(void);
+bool screen_local_account(char *out,size_t capacity,bool *administrator);
 bool screen_guard_active(void);
 bool screen_guard_authorizing(void);
 enum ScreenLockResult { SCREEN_LOCK_OK, SCREEN_LOCK_NEEDS_ACCOUNT, SCREEN_LOCK_FAILED };

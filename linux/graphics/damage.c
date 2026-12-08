@@ -103,14 +103,15 @@ static struct LayerRow layer_row(const uint32_t *pixels, unsigned width) {
   unsigned first = pixels[left] - GFX_LAYER_TAG;
   if (sequential_layer_refs(pixels + left, right - left))
     return (struct LayerRow){left, right, first, first + right - left, 1};
-  struct Span indices = {first, first + 1};
+  /* 無效索引大於所有有效索引。只遮罩最大值的無效候選，讓編譯器一次比對多個像素。 */
+  unsigned first_index = first, last_index = first;
   for (unsigned x = left + 1; x < right; x++) {
     unsigned index = pixels[x] - GFX_LAYER_TAG;
-    if (index >= GFX_LAYER_INDEX_COUNT) continue;
-    if (index < indices.start) indices.start = index;
-    if (index >= indices.end) indices.end = index + 1;
+    if (index < first_index) first_index = index;
+    unsigned candidate = index < GFX_LAYER_INDEX_COUNT ? index : 0;
+    if (candidate > last_index) last_index = candidate;
   }
-  return (struct LayerRow){left, right, indices.start, indices.end, 0};
+  return (struct LayerRow){left, right, first_index, last_index + 1, 0};
 }
 
 /* 來源寫入與原有圖層無交集時，只有新寫入的圖層引用會使該列失效。 */
@@ -129,10 +130,15 @@ static bool changed_index(uint32_t pixel, unsigned first, unsigned count,
 
 /* 僅在兩份圖層都包含的區段排除相同前後綴。增減長度時，增減的索引一律保留。 */
 static struct Span changed_layer(const struct DamageHistory *d, const struct FrameSpec *f,
-                                 const uint32_t *layer) {
+                                 const uint32_t *layer, struct LayerUpdate update) {
   unsigned common = d->count < f->layer_pixels ? d->count : f->layer_pixels;
   struct Span delta = {0, d->count > f->layer_pixels ? d->count : f->layer_pixels};
   if (!common || !d->layer || f->layer_rgba != d->rgba) return delta;
+  if (d->count == f->layer_pixels && update.base_revision && update.base_revision == d->layer_revision &&
+      update.first < update.end && update.end <= common) {
+    common = update.end;
+    delta = (struct Span){update.first,update.end};
+  }
   const unsigned block = 64;
   while (common - delta.start >= block && same_pixels(layer + delta.start, d->layer + delta.start, block))
     delta.start += block;
@@ -203,12 +209,68 @@ static struct Region project_damage(const struct FrameSpec *f, struct Region are
   return graphics_project(f, l, t, r, b);
 }
 
-/* 相鄰小塊合在一次提交。若超過矩形上限，優先合併增加最少面板像素的一對。 */
+enum { MAX_MERGE_EXPANSION = 8192 };
+
+static struct Region intersection(struct Region a, struct Region b) {
+  unsigned l = a.x > b.x ? a.x : b.x, t = a.y > b.y ? a.y : b.y;
+  unsigned ar = a.x + a.w, br = b.x + b.w, ab = a.y + a.h, bb = b.y + b.h;
+  unsigned r = ar < br ? ar : br, end = ab < bb ? ab : bb;
+  return r > l && end > t ? (struct Region){l,t,r-l,end-t} : (struct Region){0};
+}
+
+static unsigned merge_expansion(struct Region a, struct Region b, struct Region merged,
+                                struct Region shared) {
+  return merged.w*merged.h - (a.w*a.h + b.w*b.h - shared.w*shared.h);
+}
+
+/* 把已涵蓋的交集移除，交集周圍的四條邊互不重疊。只檢查先前保留的區域。 */
+static bool append_uncovered(struct DamageRegions *out, struct Region area,
+                             unsigned first, unsigned retained) {
+  if (!area.w || !area.h) return true;
+  for (unsigned i = first; i < retained; ++i) {
+    struct Region shared = intersection(area, out->areas[i]);
+    if (!shared.w) continue;
+    unsigned r = shared.x + shared.w, b = shared.y + shared.h;
+    const struct Region strips[] = {
+      {area.x, area.y, area.w, shared.y-area.y},
+      {area.x, b, area.w, area.y+area.h-b},
+      {area.x, shared.y, shared.x-area.x, shared.h},
+      {r, shared.y, area.x+area.w-r, shared.h},
+    };
+    for (unsigned j = 0; j < sizeof strips/sizeof *strips; ++j)
+      if (!append_uncovered(out, strips[j], i+1, retained)) return false;
+    return true;
+  }
+  if (out->count == GFX_DAMAGE_MAX_REGIONS) return false;
+  out->areas[out->count++] = area;
+  return true;
+}
+
+static bool fit_disjoint(const struct Region *areas, unsigned count, struct DamageRegions *out) {
+  struct DamageRegions split = {0};
+  for (unsigned i = 0; i < count; ++i)
+    if (!append_uncovered(&split, areas[i], 0, split.count)) return false;
+  *out = split;
+  return true;
+}
+
 void graphics_add_region(struct DamageRegions *out, struct Region next) {
   if (!next.w || !next.h) return;
   if (!out->count) {
     out->areas[out->count++] = next;
     return;
+  }
+  if (out->count == 1) {
+    struct Region first = out->areas[0], merged = graphics_bounds(first,next);
+    struct Region shared = intersection(first,next);
+    if (merge_expansion(first,next,merged,shared) <= MAX_MERGE_EXPANSION) {
+      out->areas[0] = merged;
+      return;
+    }
+    if (!shared.w) {
+      out->areas[out->count++] = next;
+      return;
+    }
   }
   struct Region candidates[GFX_DAMAGE_MAX_REGIONS + 1];
   unsigned n = out->count;
@@ -216,21 +278,30 @@ void graphics_add_region(struct DamageRegions *out, struct Region next) {
   candidates[n++] = next;
   while (n > 1) {
     unsigned first = 0, second = 1, cheapest = UINT32_MAX;
+    unsigned crossing_first = 0, crossing_second = 0, crossing_cost = UINT32_MAX;
     for (unsigned i = 0; i < n; i++) {
       for (unsigned j = i + 1; j < n; j++) {
         struct Region a = candidates[i], b = candidates[j], merged = graphics_bounds(a,b);
-        bool overlap = a.x < b.x + b.w && b.x < a.x + a.w &&
-                       a.y < b.y + b.h && b.y < a.y + a.h;
-        unsigned extra = overlap ? 0 : merged.w * merged.h - a.w * a.h - b.w * b.h;
+        struct Region shared = intersection(a,b);
+        unsigned extra = merge_expansion(a,b,merged,shared);
         if (extra < cheapest) {
           cheapest = extra;
           first = i;
           second = j;
         }
+        if (shared.w && extra < crossing_cost) {
+          crossing_cost = extra;
+          crossing_first = i;
+          crossing_second = j;
+        }
       }
     }
-    /* 多涵蓋至多 8192 個像素時合併，供來源掃描和面板提交共用。 */
-    if (n <= GFX_DAMAGE_MAX_REGIONS && cheapest > 8192u) break;
+    if (n <= GFX_DAMAGE_MAX_REGIONS && cheapest > MAX_MERGE_EXPANSION) {
+      if (crossing_cost == UINT32_MAX) break;
+      if (fit_disjoint(candidates, n, out)) return;
+      first = crossing_first;
+      second = crossing_second;
+    }
     candidates[first] = graphics_bounds(candidates[first], candidates[second]);
     candidates[second] = candidates[--n];
   }
@@ -238,14 +309,84 @@ void graphics_add_region(struct DamageRegions *out, struct Region next) {
   memcpy(out->areas, candidates, n * sizeof(*candidates));
 }
 
+struct DamageBand { struct Region area; unsigned covered; };
+
+static unsigned band_budget(const struct FrameSpec *f) {
+  // 逐列累加的是邏輯像素，以輸出倍率換算成與面板合併一致的上限。
+  uint64_t panel = (uint64_t)f->dw * f->dh, logical = (uint64_t)f->sw * f->sh;
+  return panel > MAX_MERGE_EXPANSION ? (unsigned)(logical * MAX_MERGE_EXPANSION / panel)
+                                    : (unsigned)logical;
+}
+
 static void add_line(struct DamageRegions *regions, const struct FrameSpec *f,
-                     struct Region *band, unsigned y, unsigned l, unsigned r) {
-  struct Region line = {l, y, r - l, 1};
-  if (band->h && (y != band->y + band->h || r < band->x || l > band->x + band->w)) {
-    graphics_add_region(regions, project_damage(f, *band));
-    band->h = 0;
+                     struct DamageBand *band, unsigned budget, unsigned y, unsigned l, unsigned r) {
+  struct Region line = {l, y, r-l, 1};
+  if (band->area.h) {
+    struct Region old = band->area;
+    if (y == old.y + old.h && r >= old.x && l <= old.x + old.w) {
+      struct Region joined = graphics_bounds(old, line);
+      unsigned covered = band->covered + line.w;
+      // 累計整段尚未變更的像素，避免細長更新延伸時逐列放大整個區域。
+      if (joined.w*joined.h - covered <= budget) {
+        *band = (struct DamageBand){joined, covered};
+        return;
+      }
+    }
+    graphics_add_region(regions, project_damage(f, old));
   }
-  *band = band->h ? graphics_bounds(*band, line) : line;
+  *band = (struct DamageBand){line, line.w};
+}
+
+/* 起點和終點已確認有變動，只有中點落在較長的未變區段才需要拆開。 */
+static struct Span middle_gap(const uint32_t *current, const uint32_t *prior,
+                              unsigned length) {
+  unsigned mid = length / 2;
+  if (length < 64 || current[mid] != prior[mid]) return (struct Span){length, length};
+  unsigned start = mid - equal_suffix(current, prior, mid);
+  unsigned end = mid + 1 + equal_prefix(current + mid + 1, prior + mid + 1, length - mid - 1);
+  return end - start >= 16 ? (struct Span){start, end} : (struct Span){length, length};
+}
+
+/* 圖層和光球沿用時，各塊來源可獨立比對，避免跨過同一列的大片空隙。 */
+static struct Region damage_source_regions(struct DamageHistory *d, const struct FrameSpec *f,
+                                           const uint32_t *pixels, struct DamageRegions *regions,
+                                           const struct DamageRegions *source, unsigned budget) {
+  struct Region whole = {0};
+  struct LayerRow *rows = (void *)(d->screen + (size_t)f->sw * f->sh);
+  for (unsigned i = 0; i < source->count; i++) {
+    struct Region a = source->areas[i];
+    struct DamageBand bands[2] = {0};
+    if (a.x >= f->sw || a.y >= f->sh || !a.w || !a.h) continue;
+    if (a.w > f->sw - a.x) a.w = f->sw - a.x;
+    if (a.h > f->sh - a.y) a.h = f->sh - a.y;
+    unsigned right = a.x + a.w;
+    for (unsigned y = a.y; y < a.y + a.h; y++) {
+      size_t offset = (size_t)y * f->sw;
+      const uint32_t *row = pixels + offset;
+      uint32_t *previous = d->screen + offset;
+      unsigned first = a.x + equal_prefix(row + a.x, previous + a.x, a.w);
+      if (first == right) continue;
+      unsigned end = right - equal_suffix(row + first, previous + first, right - first);
+      struct Region line = {first, y, end - first, 1};
+      whole = whole.h ? graphics_bounds(whole, line) : line;
+      if (f->layer_pixels && affects_layer_row(&rows[y], row, (struct Span){first, end}))
+        rows[y] = layer_row(row, f->sw);
+      struct Span gap = {line.w, line.w};
+      if (regions) {
+        gap = middle_gap(row + first, previous + first, line.w);
+        add_line(regions, f, &bands[0], budget, y, first, first + gap.start);
+        if (gap.end < line.w)
+          add_line(regions, f, &bands[1], budget, y, first + gap.end, end);
+      }
+      memcpy(previous + first, row + first, gap.start * sizeof(*row));
+      if (gap.end < line.w)
+        memcpy(previous + first + gap.end, row + first + gap.end, (line.w - gap.end) * sizeof(*row));
+    }
+    if (regions)
+      for (unsigned j = 0; j < 2; j++)
+        if (bands[j].area.h) graphics_add_region(regions, project_damage(f, bands[j].area));
+  }
+  return whole;
 }
 
 static struct Span source_columns(const struct DamageRegions *source, unsigned y, unsigned width,
@@ -267,12 +408,14 @@ static struct Span source_columns(const struct DamageRegions *source, unsigned y
   return columns;
 }
 
-struct Region graphics_damage_from(struct DamageHistory *d,
-                                   const struct FrameSpec *f, const uint32_t *pixels,
-                                   const uint32_t *layer, struct DamageRegions *regions,
-                                   const struct DamageRegions *source, uint64_t layer_revision) {
+struct Region graphics_damage_with_layer_update(struct DamageHistory *d,
+                                                const struct FrameSpec *f, const uint32_t *pixels,
+                                                const uint32_t *layer, struct DamageRegions *regions,
+                                                const struct DamageRegions *source, uint64_t layer_revision,
+                                                struct LayerUpdate layer_update) {
   unsigned l = f->sw, t = f->sh, r = 0, b = 0;
-  struct Region bands[2] = {{0}};
+  struct DamageBand bands[2] = {0};
+  unsigned budget = regions ? band_budget(f) : 0;
   if (regions) regions->count = 0;
   size_t bytes = (size_t)f->sw * f->sh * sizeof(*pixels);
   struct OrbSpec old_orb=d->orb;
@@ -281,12 +424,16 @@ struct Region graphics_damage_from(struct DamageHistory *d,
   bool full = !d->screen || d->width != f->sw || d->height != f->sh || d->dw!=f->dw || d->dh!=f->dh || d->rotation!=f->rotation || d->bar!=f->bar_height || memcmp(&d->format,&f->format,sizeof d->format);
   bool retained = layer_revision && layer_revision == d->layer_revision &&
                   d->layer && f->layer_pixels == d->count && f->layer_rgba == d->rgba;
-  struct Span delta = retained ? (struct Span){0} : changed_layer(d, f, layer);
-  if (!full) {
+  struct Span delta = retained ? (struct Span){0} : changed_layer(d, f, layer, layer_update);
+  bool sparse = source && !orb_changed && delta.start == delta.end;
+  bool by_source = !full && sparse && source->count > 1;
+  if (by_source) {
+    struct Region area = damage_source_regions(d, f, pixels, regions, source, budget);
+    l = area.x; t = area.y; r = area.x + area.w; b = area.y + area.h;
+  } else if (!full) {
     /* 各列索引緊接在上一幀的像素後面，與像素使用同一塊配置。 */
     struct LayerRow *rows = (void *)(d->screen + (size_t)f->sw * f->sh);
     /* 游標與等待動畫標出所有改寫位置。圖層或光球有變動時仍須檢查其餘各列。 */
-    bool sparse = source && !orb_changed && delta.start == delta.end;
     for (unsigned y = 0, next; y < f->sh; y = next) {
       next = sparse ? f->sh : y + 1;
       struct Span written = source ? source_columns(source, y, f->sw, sparse ? &next : NULL)
@@ -356,29 +503,28 @@ struct Region graphics_damage_from(struct DamageHistory *d,
       b = y + 1;
       unsigned left_end = columns.end, right_start = columns.end;
       if (regions) {
-        if (columns.end - columns.start >= 64) {
+        if (current) {
+          struct Span gap = middle_gap(current, prior, columns.end - columns.start);
+          left_end = columns.start + gap.start;
+          right_start = columns.start + gap.end;
+          if (right_start < columns.end)
+            add_line(regions, f, &bands[1], budget, y, right_start, columns.end);
+        } else if (columns.end - columns.start >= 64) {
           /* 僅在中點未變動時尋找分隔。大片連續重繪不須逐點檢查整列。 */
           unsigned mid = columns.start + (columns.end - columns.start) / 2;
-          unsigned half = mid - columns.start;
-          if (current ? current[half] == prior[half] :
-              !pixel_changed(row[mid], previous[mid], orb_row, delta, d, f, layer)) {
+          if (!pixel_changed(row[mid], previous[mid], orb_row, delta, d, f, layer)) {
             /* columns.start 與 columns.end - 1 已確認變動，界定兩側搜尋的終點。 */
             unsigned gap_left = mid, gap_right = mid + 1;
-            if (current) {
-              gap_left -= equal_suffix(current, prior, half);
-              gap_right += equal_prefix(current + half + 1, prior + half + 1, columns.end - gap_right);
-            } else {
-              while (!pixel_changed(row[gap_left-1], previous[gap_left-1], orb_row, delta, d, f, layer)) gap_left--;
-              while (!pixel_changed(row[gap_right], previous[gap_right], orb_row, delta, d, f, layer)) gap_right++;
-            }
+            while (!pixel_changed(row[gap_left-1], previous[gap_left-1], orb_row, delta, d, f, layer)) gap_left--;
+            while (!pixel_changed(row[gap_right], previous[gap_right], orb_row, delta, d, f, layer)) gap_right++;
             if (gap_right - gap_left >= 16) {
               left_end = gap_left;
               right_start = gap_right;
-              add_line(regions, f, &bands[1], y, gap_right, columns.end);
+              add_line(regions, f, &bands[1], budget, y, gap_right, columns.end);
             }
           }
         }
-        add_line(regions, f, &bands[0], y, columns.start, left_end);
+        add_line(regions, f, &bands[0], budget, y, columns.start, left_end);
       }
       if (!same) {
         /* 分開的兩段之間已核對為相同，不需要寫回歷史緩衝區。 */
@@ -421,15 +567,22 @@ struct Region graphics_damage_from(struct DamageHistory *d,
   if (!r)
     return (struct Region){0};
   struct Region whole = project_damage(f, (struct Region){l, t, r - l, b - t});
-  if (regions) {
-    if (!regions->count && !bands[1].h) {
+  if (regions && !by_source) {
+    if (!regions->count && !bands[1].area.h) {
       graphics_add_region(regions, whole);
     } else {
-      graphics_add_region(regions, project_damage(f, bands[0]));
-      if (bands[1].h) graphics_add_region(regions, project_damage(f, bands[1]));
+      graphics_add_region(regions, project_damage(f, bands[0].area));
+      if (bands[1].area.h) graphics_add_region(regions, project_damage(f, bands[1].area));
     }
   }
   return whole;
+}
+
+struct Region graphics_damage_from(struct DamageHistory *d, const struct FrameSpec *f,
+                                   const uint32_t *pixels, const uint32_t *layer,
+                                   struct DamageRegions *regions, const struct DamageRegions *source,
+                                   uint64_t layer_revision) {
+  return graphics_damage_with_layer_update(d,f,pixels,layer,regions,source,layer_revision,(struct LayerUpdate){0});
 }
 
 const struct LayerRow *graphics_layer_rows(const struct DamageHistory *d, const struct FrameSpec *f) {

@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "provider-view.h"
 #include "local-ai-progress.h"
+#include "../clipboard.h"
 #include "../collection.h"
 #include "../input-text.h"
 #include "../surface.h"
@@ -16,10 +17,12 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-enum Page { CHOOSE, CREDENTIALS, MODEL, LOCAL_AI, SWITCH_PROVIDER };
+enum Page { CHOOSE, CREDENTIALS, MODEL, LOCAL_AI, LOCAL_API, SWITCH_PROVIDER };
 enum ProviderKind { OPENAI, CLAUDE, CUSTOM, LOCAL_LLM, KIND_COUNT };
 enum Field { NO_FIELD, BASE, SECRET, MANUAL };
-enum Operation { IDLE, STATUS, LIST, SAVE, ACTIVATE, INSTALL_LOCAL };
+enum ApiControl { API_TOGGLE, API_COPY_URL, API_REVEAL_KEY };
+enum Operation { IDLE, STATUS, LIST, SAVE, ACTIVATE, INSTALL_LOCAL, CACHE_ROUTING,
+                 API_STATUS, API_ON, API_OFF, API_KEY };
 enum { ROWS = 4, TOP = 68, PITCH = 38, GROUP_TITLE_HEIGHT = 21,
        LOCAL_TOP = 72, LOCAL_LIMIT = 16 };
 struct LocalChoice {
@@ -42,6 +45,11 @@ static int local_count, local_index, local_offset;
 static pid_t worker;
 static int channel = -1, kind = -1, active_kind = -1;
 static unsigned retained;
+static char cache_endpoint[65];
+static bool cache_routing;
+static bool local_api_focus, api_ready, api_enabled, api_listening;
+static enum ApiControl api_control;
+static char api_url[64], api_key[65];
 static bool live, manual, invalid_line, remove_current;
 static bool first_boot;
 static unsigned error;
@@ -79,12 +87,19 @@ static void stop_worker(void) {
 static void reset(void) {
   stop_worker();
   wipe(key, sizeof key);
+  wipe(api_key, sizeof api_key);
+  wipe(line, sizeof line);
   clear_models();
   base[0] = current[0] = 0;
   saved_local[0] = 0;
   local_count = local_index = local_offset = 0;
   kind = choice_focus = active_kind = -1;
   retained = 0;
+  cache_endpoint[0] = 0;
+  cache_routing = false;
+  local_api_focus = api_ready = api_enabled = api_listening = false;
+  api_control = API_TOGGLE;
+  api_url[0] = 0;
   remove_current = false;
   field = NO_FIELD;
   page = CHOOSE;
@@ -94,7 +109,8 @@ static void reset(void) {
   percent = -1;
 }
 bool provider_close(void) {
-  if (op == INSTALL_LOCAL || op == SAVE || op == ACTIVATE)
+  if (op == INSTALL_LOCAL || op == SAVE || op == ACTIVATE || op == CACHE_ROUTING ||
+      op == API_ON || op == API_OFF)
     return false;
   if (first_boot)
     unlink(LOCAL_AI_OFFER);
@@ -118,7 +134,7 @@ static void start(enum Operation task) {
   stop_worker();
   field = NO_FIELD;
   error = 0;
-  if (task != STATUS && (kind < 0 || kind >= KIND_COUNT))
+  if (task != STATUS && task != CACHE_ROUTING && (kind < 0 || kind >= KIND_COUNT))
     return;
   const char *source = active_kind >= 0 ? kinds[active_kind] : "";
   const char *disposition = remove_current ? "remove" : "keep";
@@ -133,6 +149,19 @@ static void start(enum Operation task) {
     if (dup2(pair[1], STDIN_FILENO) < 0 || dup2(pair[1], STDOUT_FILENO) < 0)
       _exit(127);
     close(pair[1]);
+    if (task >= API_STATUS) {
+      const char *action = task == API_ON ? "on" : task == API_OFF ? "off" :
+                           task == API_KEY ? "key" : "status";
+      execl("/opt/agenticos/agenticos", "agenticos", "--local-ai-api", action,
+            "--ui", (char *)NULL);
+      _exit(127);
+    }
+    if (task == CACHE_ROUTING) {
+      execl("/opt/agenticos/agenticos", "agenticos", "--provider-setup",
+            "cache-routing", live ? "live" : "installed",
+            cache_routing ? "off" : "on", cache_endpoint, (char *)NULL);
+      _exit(127);
+    }
     if (task == INSTALL_LOCAL) {
       execl("/usr/local/libexec/agenticos-local-ai", "agenticos-local-ai",
             "installed", local_models[local_index].id, source, disposition,
@@ -180,6 +209,14 @@ static void provider_inventory(char *record) {
   char *part = strchr(record, '\t');
   if (!part) return;
   *part++ = 0;
+  if (!strcmp(record, "cache-routing")) {
+    if (strlen(part) == 66 && (part[0] == '0' || part[0] == '1') &&
+        part[1] == '\t' && strspn(part+2, "0123456789abcdef") == 64) {
+      memcpy(cache_endpoint, part+2, sizeof cache_endpoint);
+      cache_routing = part[0] == '1';
+    }
+    return;
+  }
   if (!strcmp(record, "local-selected")) {
     snprintf(saved_local, sizeof saved_local, "%s", part);
     return;
@@ -214,6 +251,26 @@ static void provider_inventory(char *record) {
 }
 static void result_line(void) {
   line[used] = 0;
+  if (op >= API_STATUS) {
+    if (op == API_KEY && used == 66 && line[0] == 'K' && line[1] == '\t' &&
+        strspn(line + 2, "0123456789abcdef") == 64) {
+      memcpy(api_key, line + 2, sizeof api_key);
+    } else if (op != API_KEY && used >= 8 && used - 8 < sizeof api_url &&
+               line[0] == 'S' && line[1] == '\t' &&
+               (line[2] == '0' || line[2] == '1') &&
+               (line[4] == '0' || line[4] == '1') &&
+               (line[6] == '0' || line[6] == '1') &&
+               line[3] == '\t' && line[5] == '\t' && line[7] == '\t') {
+      api_ready = line[2] == '1';
+      api_enabled = line[4] == '1';
+      api_listening = line[6] == '1';
+      memcpy(api_url, line + 8, used - 7);
+    } else {
+      error = T_local_ai_api_failed;
+    }
+    wipe(line, sizeof line);
+    return;
+  }
   if (op == INSTALL_LOCAL) {
     local_ai_progress_parse(line, &phase, &percent);
     return;
@@ -276,6 +333,7 @@ void provider_poll(void) {
         invalid_line = true;
     }
   }
+  if (op == API_KEY) wipe(data, sizeof data);
   if (n < 0 && (errno == EAGAIN || errno == EINTR)) {
     if (phase != before || percent != previous)
       desktop_invalidate();
@@ -288,8 +346,10 @@ void provider_poll(void) {
   enum Operation task = op;
   worker = 0;
   stop_worker();
-  if (child < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
-    error = T_provider_failed;
+  if (child < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+    error = task >= API_STATUS ? T_local_ai_api_failed : T_provider_failed;
+    if (task == API_KEY) wipe(api_key, sizeof api_key);
+  }
   if (task == LIST && !error && (count || manual))
     page = MODEL;
   if (task == INSTALL_LOCAL) {
@@ -299,6 +359,9 @@ void provider_poll(void) {
     if (!error)
       send_frame('H', "provider-reload");
     error = 0;
+  } else if (task == CACHE_ROUTING && !error) {
+    cache_routing = !cache_routing;
+    if (!live) send_frame('H', "provider-reload");
   } else if ((task == SAVE || task == ACTIVATE) && !error) {
     if (!live)
       send_frame('H', "provider-reload");
@@ -307,7 +370,12 @@ void provider_poll(void) {
   desktop_invalidate();
 }
 bool provider_editing(void) { return field != NO_FIELD; }
+static bool api_url_available(void) {
+  return api_listening && api_url[0];
+}
 const char *provider_copy_text(void) {
+  if (page == LOCAL_API && api_control == API_COPY_URL && api_url_available())
+    return api_url;
   return field == BASE ? base : field == MANUAL ? model : NULL;
 }
 void provider_end_edit(void) {
@@ -357,6 +425,7 @@ static int choice_y(int i) {
 }
 static void enter_provider(void) {
   page = kind == LOCAL_LLM ? LOCAL_AI : CREDENTIALS;
+  local_api_focus = false;
   error = 0;
   phase = 0;
   percent = -1;
@@ -382,6 +451,14 @@ void provider_offer_local(void) {
   start(STATUS);
 }
 static int choice_count(void) { return live ? LOCAL_LLM : KIND_COUNT; }
+static bool cache_switch_visible(void) {
+  return page == CHOOSE && active_kind == CUSTOM && cache_endpoint[0];
+}
+static struct ControlRect cache_switch_box(int w, int h) {
+  int width = w - 176;
+  if (width > 260) width = 260;
+  return (struct ControlRect){w-12-width,h-46,width,36};
+}
 static void group_title(int first_choice, int w, unsigned title) {
   int y = choice_y(first_choice) - GROUP_TITLE_HEIGHT;
   const char *text = tr(title);
@@ -427,11 +504,29 @@ static unsigned navigation_label(void) {
     return T_provider_back;
   return live || first_boot ? T_provider_later : T_cancel_action;
 }
+static struct ControlRect navigation_button(int h) {
+  return (struct ControlRect){12,h-46,page == CHOOSE ? 140 : 40,36};
+}
+static bool navigation_visible(void) {
+  return op != SAVE && op != ACTIVATE && op != INSTALL_LOCAL && op != CACHE_ROUTING &&
+         op != API_ON && op != API_OFF &&
+         !(page == LOCAL_AI && phase == T_local_ai_ready);
+}
 static void navigate_back(void) {
-  if (op == SAVE || op == ACTIVATE || op == INSTALL_LOCAL)
+  if (op == SAVE || op == ACTIVATE || op == INSTALL_LOCAL || op == CACHE_ROUTING ||
+      op == API_ON || op == API_OFF)
     return;
   if (page == CHOOSE || (page == LOCAL_AI && phase == T_local_ai_ready)) {
     window_close(WIN_PROVIDER);
+    return;
+  }
+  if (page == LOCAL_API) {
+    stop_worker();
+    wipe(line, sizeof line);
+    wipe(api_key, sizeof api_key);
+    error = 0;
+    page = LOCAL_AI;
+    desktop_invalidate();
     return;
   }
   stop_worker();
@@ -449,6 +544,88 @@ static void navigate_back(void) {
 }
 static struct ControlRect model_page_button(int w,bool next) {
   return (struct ControlRect){next ? w-60 : 20,TOP+ROWS*PITCH,40,36};
+}
+static bool api_entry_visible(void) {
+  return page == LOCAL_AI && !live && op != INSTALL_LOCAL;
+}
+static struct ControlRect api_entry(int w) {
+  int width = text_width(tr(T_local_ai_api_title)) + 44;
+  return (struct ControlRect){w-width-20,13,width,36};
+}
+static struct ControlRect api_switch(int w) {
+  return (struct ControlRect){20,52,w-40,40};
+}
+static struct ControlRect api_copy_button(int w) {
+  return control_quick_button(w-60,141);
+}
+static struct ControlRect api_key_button(int w) {
+  return control_quick_button(w-60,182);
+}
+static void api_open(void) {
+  page = LOCAL_API;
+  local_api_focus = true;
+  api_ready = api_enabled = api_listening = false;
+  api_control = API_TOGGLE;
+  api_url[0] = 0;
+  start(API_STATUS);
+}
+static void api_toggle(void) {
+  if (api_enabled || api_ready) {
+    wipe(api_key, sizeof api_key);
+    start(api_enabled ? API_OFF : API_ON);
+  }
+}
+static void api_reveal(void) {
+  if (api_key[0]) wipe(api_key, sizeof api_key);
+  else if (api_listening) start(API_KEY);
+}
+static void api_activate_control(void) {
+  switch (api_control) {
+  case API_TOGGLE: api_toggle(); break;
+  case API_COPY_URL: clipboard_copy(provider_copy_text()); break;
+  case API_REVEAL_KEY: api_reveal(); break;
+  }
+}
+static void api_draw(int w) {
+  label(22, 20, tr(T_local_ai_api_title), INK, 1, w - 60);
+  bool focused = op == IDLE && window_focus() == WIN_PROVIDER;
+  if (api_ready || api_enabled) {
+    control_switch_row(api_switch(w), tr(T_local_ai_api_switch), api_enabled,
+                       focused && api_control == API_TOGGLE);
+  } else {
+    struct ControlRect box = api_switch(w);
+    int switch_x = box.w - 10 - CONTROL_SWITCH_WIDTH;
+    control_card(box.x, box.y, box.w, box.h);
+    row_label(box.x+10, box.y, switch_x-18, box.h, tr(T_local_ai_api_switch), DIM, 1, false);
+    control_switch((struct ControlRect){box.x+switch_x,box.y,CONTROL_SWITCH_WIDTH,box.h},false,false);
+  }
+  if (op != IDLE) {
+    linux_activity(w - 55, 20, ACCENT);
+    return;
+  }
+  unsigned state = !api_ready && !api_enabled ? T_local_ai_api_install :
+                   !api_enabled ? T_local_ai_api_off :
+                   api_listening ? T_local_ai_api_on : T_local_ai_api_stopped;
+  label(22, 105, tr(state), DIM, 1, w - 22);
+  if (api_listening) {
+    label(22, 137, tr(T_local_ai_api_base), DIM, 1, w - 68);
+    label(22, 160, api_url[0] ? api_url : tr(T_local_ai_api_no_address), INK, 1, w - 68);
+    if (api_url_available())
+      control_icon_action(api_copy_button(w), IC_COPY, T_local_ai_api_copy_url,
+                          focused && api_control == API_COPY_URL);
+    row_label(22, 182, w - 88, 36, tr(T_provider_key), DIM, 1, false);
+    control_icon_action(api_key_button(w), IC_VISIBILITY,
+                        api_key[0] ? T_local_ai_api_hide_key : T_local_ai_api_show_key,
+                        focused && api_control == API_REVEAL_KEY);
+    if (api_key[0]) {
+      char first[33];
+      memcpy(first, api_key, 32);
+      first[32] = 0;
+      label(22, 223, first, INK, 1, w - 22);
+      label(22, 245, api_key + 32, INK, 1, w - 22);
+      wipe(first, sizeof first);
+    }
+  }
 }
 void provider_draw(int w, int h) {
   int footer = h - 46;
@@ -479,6 +656,11 @@ void provider_draw(int w, int h) {
     control_action(20, 197, 190, IC_DELETE, tr(T_provider_remove), remove_current);
   } else if (page == LOCAL_AI) {
     label(22, 20, kind_label(kind), INK, 1, w - 24);
+    if (api_entry_visible()) {
+      struct ControlRect box = api_entry(w);
+      control_action(box.x, box.y, box.w, IC_LINK, tr(T_local_ai_api_title),
+                     local_api_focus);
+    }
     if (op == INSTALL_LOCAL || phase == T_local_ai_ready) {
       if (local_count)
         label(22, 47, local_models[local_index].alias, DIM, 1, w - 22);
@@ -509,6 +691,8 @@ void provider_draw(int w, int h) {
       if (phase == T_local_ai_failed || phase == T_local_ai_disk)
         wrap(22, footer - 40, w - 22, tr(phase), footer - 40, footer - 2, INK);
     }
+  } else if (page == LOCAL_API) {
+    api_draw(w);
   } else if (page == CREDENTIALS) {
     label(22, 20, kind_label(kind), INK, 1, w - 25);
     if (kind == CUSTOM)
@@ -544,12 +728,19 @@ void provider_draw(int w, int h) {
   }
   if (error)
     label(22, footer - 34, tr(error), INK, 1, w - 24);
-  if (op == SAVE || op == ACTIVATE || op == STATUS)
+  if (op == SAVE || op == ACTIVATE || op == STATUS || op == CACHE_ROUTING)
     linux_activity(w - 55, 20, ACCENT);
+  if (cache_switch_visible())
+    control_switch_row(cache_switch_box(w,h),tr(T_provider_cache_routing),cache_routing,
+                       choice_focus == choice_count());
   bool installed = page == LOCAL_AI && phase == T_local_ai_ready;
-  if (op != SAVE && op != ACTIVATE && op != INSTALL_LOCAL && !installed)
-    control_action(12, footer, 140, page == CHOOSE ? IC_CLOSE : IC_BACK,
-                   tr(navigation_label()), false);
+  if (navigation_visible()) {
+    struct ControlRect back = navigation_button(h);
+    if (page == CHOOSE)
+      control_action(back.x,back.y,back.w,IC_CLOSE,tr(navigation_label()),false);
+    else
+      control_icon_action(back,IC_BACK,navigation_label(),false);
+  }
   if (primary())
     control_action(w - 156, footer, 144, page == MODEL || installed ? IC_CHECK : IC_OPEN,
                    tr(installed ? T_done : page == MODEL ? T_monitor_save
@@ -574,8 +765,12 @@ bool provider_tap(int x, int y, int w, int h) {
   if (provider_focus_input(x, y, w)) return true;
   field = NO_FIELD;
   if (y >= h - 46 && y < h - 10) {
-    if (x >= 12 && x < 152 && !(page == LOCAL_AI && phase == T_local_ai_ready))
+    if (navigation_visible() && control_contains(navigation_button(h),x,y))
       navigate_back();
+    else if (op == IDLE && cache_switch_visible() && control_contains(cache_switch_box(w,h),x,y)) {
+      choice_focus = choice_count();
+      start(CACHE_ROUTING);
+    }
     else if (primary() && x >= w - 156 && x < w - 12)
       primary_action();
   } else if (op == IDLE && x >= 20 && x < w - 20) {
@@ -590,11 +785,24 @@ bool provider_tap(int x, int y, int w, int h) {
     } else if (page == SWITCH_PROVIDER && x < 210) {
       if (y >= 145 && y < 181) choose_retention(false);
       else if (y >= 197 && y < 233) choose_retention(true);
+    } else if (api_entry_visible() && control_contains(api_entry(w), x, y)) {
+      api_open();
+    } else if (page == LOCAL_API) {
+      if (control_contains(api_switch(w), x, y))
+        api_control = API_TOGGLE;
+      else if (api_url_available() && control_contains(api_copy_button(w), x, y))
+        api_control = API_COPY_URL;
+      else if (api_listening && control_contains(api_key_button(w), x, y))
+        api_control = API_REVEAL_KEY;
+      else
+        return false;
+      api_activate_control();
     } else if (page == LOCAL_AI && phase != T_local_ai_ready &&
                y >= LOCAL_TOP && y < LOCAL_TOP + ROWS * PITCH) {
       int index = local_offset + (y - LOCAL_TOP) / PITCH;
       if (index < local_count && (y - LOCAL_TOP) % PITCH < PITCH - 3) {
         local_index = index;
+        local_api_focus = false;
         phase = 0;
       }
     } else if (page == MODEL && !manual) {
@@ -633,12 +841,16 @@ bool provider_key(unsigned keycode, bool down) {
   if (!down || op != IDLE)
     return true;
   if (page == CHOOSE) {
+    int items = choice_count() + (cache_switch_visible() ? 1 : 0);
     if (keycode >= 2 && keycode < 2 + (unsigned)choice_count())
       choose((int)keycode - 2);
     else if (keycode == KEY_DOWN || keycode == KEY_TAB)
-      choice_focus = (choice_focus + 1) % choice_count();
+      choice_focus = (choice_focus + 1) % items;
     else if (keycode == KEY_UP)
-      choice_focus = choice_focus <= 0 ? choice_count() - 1 : choice_focus - 1;
+      choice_focus = choice_focus <= 0 ? items - 1 : choice_focus - 1;
+    else if (cache_switch_visible() && choice_focus == choice_count() &&
+             (keycode == KEY_ENTER || keycode == KEY_KP_ENTER || keycode == KEY_SPACE))
+      start(CACHE_ROUTING);
     else if ((keycode == KEY_ENTER || keycode == KEY_KP_ENTER) &&
              choice_focus >= 0)
       choose(choice_focus);
@@ -647,6 +859,25 @@ bool provider_key(unsigned keycode, bool down) {
       remove_current = !remove_current;
     else if (keycode == KEY_ENTER || keycode == KEY_KP_ENTER)
       choose_retention(remove_current);
+  } else if (page == LOCAL_API) {
+    if (keycode == KEY_TAB || keycode == KEY_UP || keycode == KEY_DOWN) {
+      if (api_listening) {
+        api_control = (api_control + (keycode == KEY_UP ? 2 : 1)) % 3;
+        if (api_control == API_COPY_URL && !api_url_available())
+          api_control = keycode == KEY_UP ? API_TOGGLE : API_REVEAL_KEY;
+      } else {
+        api_control = API_TOGGLE;
+      }
+    } else if (keycode == KEY_ENTER || keycode == KEY_KP_ENTER || keycode == KEY_SPACE) {
+      api_activate_control();
+    }
+  } else if (api_entry_visible() && keycode == KEY_TAB &&
+             (phase == T_local_ai_ready || local_api_focus || local_index + 1 >= local_count)) {
+    local_api_focus = !local_api_focus;
+    if (!local_api_focus && phase != T_local_ai_ready) local_index = local_offset = 0;
+  } else if (api_entry_visible() && local_api_focus &&
+             (keycode == KEY_ENTER || keycode == KEY_KP_ENTER || keycode == KEY_SPACE)) {
+    api_open();
   } else if (page == CREDENTIALS && keycode == KEY_TAB) {
     field = kind == CUSTOM && !base[0] ? BASE : SECRET;
   } else if (page == MODEL && manual && keycode == KEY_TAB)
@@ -668,6 +899,7 @@ bool provider_key(unsigned keycode, bool down) {
              (keycode == KEY_TAB || keycode == KEY_UP || keycode == KEY_DOWN)) {
     local_index = (local_index + (keycode == KEY_UP ? local_count - 1 : 1)) % local_count;
     local_offset = local_index / ROWS * ROWS;
+    local_api_focus = false;
     phase = 0;
   } else if ((keycode == KEY_ENTER || keycode == KEY_KP_ENTER) && primary())
     primary_action();

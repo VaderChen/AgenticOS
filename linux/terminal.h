@@ -3,7 +3,8 @@
 #include <stddef.h>
 #include <stdint.h>
 enum { TERMINAL_TAB_STRIP = 38, TERMINAL_TABS = 8, TERMINAL_PANES = 2,
-       TERMINAL_POLL_FDS = TERMINAL_TABS * TERMINAL_PANES + 2, TERMINAL_TABS_REPLY = 1280 };
+       TERMINAL_POLL_FDS = TERMINAL_TABS * TERMINAL_PANES + 3, TERMINAL_TABS_REPLY = 1280,
+       TERMINAL_LAYOUT_LIMIT = 6 + TERMINAL_TABS * (102 + TERMINAL_PANES * 4098) };
 struct pollfd;
 int terminal_fd(bool vault);
 size_t terminal_waiters(struct pollfd *waiters);
@@ -13,7 +14,8 @@ bool terminal_can_open_tab(void);
 void terminal_open_directory(const char *directory);
 uint64_t terminal_open_editor(const char *file);
 bool terminal_editor_running(uint64_t session);
-void terminal_close(bool vault), terminal_poll(void);
+void terminal_close(bool vault);
+void terminal_poll(const struct pollfd *waiters, size_t count, uint64_t now);
 void terminal_draw(bool vault, int w, int h);
 void terminal_scroll(bool vault, int delta), terminal_interrupt(bool vault);
 void terminal_scroll_at(int x, int y, int width, int height, int delta);
@@ -39,6 +41,10 @@ bool terminal_tab_key(unsigned key, bool open_close, bool switch_tab);
 bool terminal_tab_tap(int x, int y, int width);
 bool terminal_tab_context(int x, int y, int width);
 size_t terminal_tabs_status(char *reply,size_t capacity);
+size_t terminal_layout_snapshot(unsigned char *data,size_t capacity);
+unsigned char terminal_layout_restore(const unsigned char *data,size_t size);
+bool terminal_layout_available(void);
+void terminal_layout_action(bool save);
 void terminal_rename_open(void), terminal_rename_cancel(void);
 bool terminal_rename_accept(void);
 char *terminal_rename_editor(void), *terminal_input_editor(void);

@@ -178,6 +178,7 @@ fn sample(
         writeln!(out, "P\truntime\t1")?;
         writeln!(out, "P\tdeleted_files\t1")?;
         writeln!(out, "P\tgpu\t1")?;
+        writeln!(out, "P\tactivity_counters\t1")?;
     }
     #[cfg(target_os = "linux")]
     if agenticos::monitor::process_memory::available(procfs) {
@@ -353,6 +354,17 @@ struct PageFaults {
     children_major: Option<u64>,
 }
 
+impl PageFaults {
+    fn counters(&self) -> [(&'static str, Option<u64>); 4] {
+        [
+            ("minflt", self.minor),
+            ("majflt", self.major),
+            ("cminflt", self.children_minor),
+            ("cmajflt", self.children_major),
+        ]
+    }
+}
+
 fn page_faults(stat_after_name: &str) -> PageFaults {
     // 第 3 欄起算；第 10 至 13 欄依序為 minflt、cminflt、majflt、cmajflt。
     let mut fields = stat_after_name.split_ascii_whitespace().skip(7);
@@ -373,6 +385,32 @@ struct ProcessDetail<'a> {
     page_faults: PageFaults,
 }
 
+fn open_process_directory(path: &Path, pid: u32) -> Result<File> {
+    // 固定同一個 procfs 程序目錄。程序離開之後，第二次開檔不會跟到重用 PID 的新程序。
+    #[cfg(target_os = "linux")]
+    let access = OFlags::PATH;
+    #[cfg(not(target_os = "linux"))]
+    let access = OFlags::RDONLY;
+    Ok(File::from(
+        rustix::fs::open(
+            path,
+            access | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .with_context(|| format!("無法讀取 PID {pid}"))?,
+    ))
+}
+
+fn read_directory_stat<'a>(directory: &File, buf: &'a mut [u8; 1024]) -> io::Result<Cow<'a, str>> {
+    let fd = openat(
+        directory,
+        "stat",
+        OFlags::RDONLY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    read_stat_file(File::from(fd), buf)
+}
+
 fn print_detail(
     path: &Path,
     pid: u32,
@@ -381,29 +419,10 @@ fn print_detail(
     json: bool,
     mut out: impl Write,
 ) -> Result<()> {
-    // 固定同一個 procfs 程序目錄。程序離開之後，第二次開檔不會跟到重用 PID 的新程序。
-    #[cfg(target_os = "linux")]
-    let access = OFlags::PATH;
-    #[cfg(not(target_os = "linux"))]
-    let access = OFlags::RDONLY;
-    let directory = File::from(
-        rustix::fs::open(
-            path,
-            access | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .with_context(|| format!("無法讀取 PID {pid}"))?,
-    );
-    let fd = openat(
-        &directory,
-        "stat",
-        OFlags::RDONLY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .with_context(|| format!("無法讀取 PID {pid}"))?;
+    let directory = open_process_directory(path, pid)?;
     let mut buf = [0; 1024];
-    let text =
-        read_stat_file(File::from(fd), &mut buf).with_context(|| format!("無法讀取 PID {pid}"))?;
+    let text = read_directory_stat(&directory, &mut buf)
+        .with_context(|| format!("無法讀取 PID {pid}"))?;
     let stat = split_stat(&text).context("無法解析程序名稱")?;
     let p = parse(pid, stat, hz, page_kib).context("無法解析程序狀態")?;
     let page_faults = page_faults(stat.1);
@@ -444,18 +463,54 @@ fn print_detail(
             }
         }
         writeln!(out, "累積缺頁次數（程序本身及已回收子程序）")?;
-        for (key, count) in [
-            ("minflt", page_faults.minor),
-            ("majflt", page_faults.major),
-            ("cminflt", page_faults.children_minor),
-            ("cmajflt", page_faults.children_major),
-        ] {
+        for (key, count) in page_faults.counters() {
             match count {
                 Some(n) => writeln!(out, "{key}:\t{n}")?,
                 None => writeln!(out, "{key}:\t—")?,
             }
         }
     }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn write_activity_counters(raw_pid: &str, start: u64, out: &mut impl Write) -> Result<()> {
+    let pid = positive_pid(raw_pid)?;
+    let directory = open_process_directory(&Path::new("/proc").join(pid.to_string()), pid)?;
+    write_activity_counters_at(&directory, start, out)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn write_activity_counters_at(directory: &File, start: u64, out: &mut impl Write) -> Result<()> {
+    fn checked_stat<'a>(
+        directory: &File,
+        start: u64,
+        buf: &'a mut [u8; 1024],
+    ) -> Result<Cow<'a, str>> {
+        let text = read_directory_stat(directory, buf)?;
+        let (_, recorded, _) = super::process_ticks(&text).context("無法核對程序啟動時間")?;
+        ensure!(recorded == start, rustix::io::Errno::STALE);
+        Ok(text)
+    }
+
+    let mut buf = [0; 1024];
+    let text = checked_stat(directory, start, &mut buf)?;
+    let (_, fields) = split_stat(&text).context("無法解析程序狀態")?;
+    let faults = page_faults(fields);
+    let io = process_io(directory);
+    // 程序結束可能讓同一個描述元下的 io 失敗。完成身分驗證後才輸出這批數值。
+    checked_stat(directory, start, &mut buf)?;
+
+    writeln!(out, "O\t{}", io.status)?;
+    for (name, value) in io.counters {
+        writeln!(out, "C\t{name}\t{value}")?;
+    }
+    for (name, value) in faults.counters() {
+        if let Some(value) = value {
+            writeln!(out, "C\t{name}\t{value}")?;
+        }
+    }
+    writeln!(out, "END\tok")?;
     Ok(())
 }
 
@@ -511,11 +566,31 @@ mod tests {
         assert!(plain.contains(
             "minflt:\t0\nmajflt:\t7\ncminflt:\t4294967297\ncmajflt:\t18446744073709551615\n"
         ));
+        let opened = open_process_directory(path, 431)?;
+        let mut desktop = Vec::new();
+        write_activity_counters_at(&opened, 56, &mut desktop)?;
+        let desktop = std::str::from_utf8(&desktop)?;
+        assert!(desktop.starts_with("O\tavailable\n"));
+        assert!(desktop.contains("C\tread_bytes\t18446744073709551615\n"));
+        assert!(desktop.contains("C\twchar\t0\n") && !desktop.contains("C\trchar\t"));
+        assert!(desktop.ends_with("C\tcmajflt\t18446744073709551615\nEND\tok\n"));
+        let mut stale = Vec::new();
+        let error = write_activity_counters_at(&opened, 57, &mut stale).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<rustix::io::Errno>(),
+            Some(&rustix::io::Errno::STALE)
+        );
+        assert!(stale.is_empty());
         if unsafe { libc::geteuid() } != 0 {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&io_path, fs::Permissions::from_mode(0))?;
             expected["io"] = serde_json::json!({"status":"permission_denied"});
             assert_eq!(read()?, expected);
+            let mut desktop = Vec::new();
+            write_activity_counters_at(&opened, 56, &mut desktop)?;
+            let desktop = std::str::from_utf8(&desktop)?;
+            assert!(desktop.starts_with("O\tpermission_denied\nC\tminflt\t0\n"));
+            assert!(!desktop.contains("C\tread_bytes\t"));
         }
         fs::remove_file(path.join("stat"))?;
         assert!(read().is_err());
@@ -589,7 +664,7 @@ mod tests {
         let mut buf = Vec::new();
         let last = sample(dir.path(), 100, 4, &last, Some(true), &mut buf)?;
         let resources = if cfg!(target_os = "linux") {
-            "P\tresources\t1\nP\tlocations\t1\nP\tthreads\t1\nP\truntime\t1\nP\tdeleted_files\t1\nP\tgpu\t1\n"
+            "P\tresources\t1\nP\tlocations\t1\nP\tthreads\t1\nP\truntime\t1\nP\tdeleted_files\t1\nP\tgpu\t1\nP\tactivity_counters\t1\n"
         } else {
             ""
         };

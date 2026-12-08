@@ -4,6 +4,7 @@
 #include "../kernel/apps.c"
 #undef send_frame
 #include "../linux/font.h"
+#include "../linux/keyboard.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,6 +15,8 @@ static uint32_t canvas[W*H], pixels[W*H];
 static char sent_kind, payload[256];
 void occlusion_begin(uint32_t *pixels,int w,int h);
 void occlusion_finish(uint32_t *pixels);
+void occlusion_draw_scene(void);
+struct ControlRect occlusion_hint_box(enum WinId owner,unsigned title);
 
 void capture_app_frame(char kind,const char *text) {
     sent_kind = kind;
@@ -59,13 +62,23 @@ int main(void) {
     render(NULL);
     window_close(WIN_WIFI);
     linux_open_panel(WIN_APPS);
-    assert(sent_kind == 'F' && strstr(payload,"C\t"));
-    deliver(catalog.serial,0,0,0,80);
+    assert(sent_kind == 'F' && strstr(payload,"\t7\t0\t"));
+    assert(categories[0].title == T_app_category_installed);
+    assert(categories[CATEGORY_COUNT-1].title == T_app_category_all);
+    int initial = catalog.serial;
+    render(NULL);
+    tap(SIDE+40,CATALOG_TOP+(CATEGORY_COUNT-1)*CATEGORY_ROW+10);
+    assert(catalog.pending && strstr(payload,"\t0\t0\t"));
+    deliver(initial,7,0,0,80);
+    assert(!catalog.modern && catalog.pending && !n_packages);
+    tap(SIDE+40,CATALOG_TOP+10);
+    assert(catalog.category == 0 && catalog.pending && strstr(payload,"\t7\t0\t"));
+    deliver(catalog.serial,7,0,0,80);
     render(NULL);
     int old = catalog.serial;
     tap(SIDE+40,CATALOG_TOP+4*CATEGORY_ROW+10);
     assert(catalog.category == 4 && catalog.pending && !n_packages);
-    deliver(old,0,0,0,80);
+    deliver(old,7,0,0,80);
     assert(catalog.pending && !n_packages);
     deliver(catalog.serial,4,0,0,80);
     const struct Window *window = window_get(WIN_APPS);
@@ -90,9 +103,71 @@ int main(void) {
     app_key(KEY_ENTER);
     assert(sent_kind == 'I' && !strcmp(payload,"games.go"));
     render(getenv("AOS_APP_CATALOG_SCREENSHOT"));
+    int right = window->w-4+SIDE-24-22;
+    int y = CATALOG_TOP+CATALOG_ROW;
+    struct ControlRect open = package_launch_button(right,y,true);
+    struct ControlRect remove = package_uninstall_button(right,y);
+    for (unsigned locale = 0; locale < UI_LANGUAGE_COUNT; ++locale) {
+        desktop_set_language(locale);
+        for (int category = 0; category < CATEGORY_COUNT; ++category)
+            assert(text_width(tr(categories[category].title)) <= CATEGORY_WIDTH-20);
+        occlusion_draw_scene();
+        struct ControlRect hint = occlusion_hint_box(WIN_APPS,T_open);
+        assert(hint.w == open.w && hint.h == open.h && hint.x == window->x+2+open.x-SIDE);
+    }
+    desktop_set_language(1);
+    sent_kind = 0;
+    tap(open.x-3,open.y+open.h/2);
+    tap(open.x+open.w/2,open.y-2);
+    assert(!sent_kind);
+    tap(remove.x+remove.w/2,remove.y+remove.h/2);
+    assert(sent_kind == 'Z' && !strcmp(payload,"games.gomoku"));
+    tap(open.x+open.w/2,open.y+open.h/2);
+    assert(sent_kind == 'L' && !strcmp(payload,"games.gomoku"));
+    app_catalog();
     app_key(KEY_RIGHT);
     assert(catalog.category == 6 && catalog.pending);
     deliver(catalog.serial,6,0,0,0);
     assert(catalog_window_ready() && !catalog.total && !catalog.pending);
-    puts("應用程式分類、捲動、延遲回覆、鍵盤、安裝與開啟均通過。");
+    tap(SIDE+40,CATALOG_TOP+(CATEGORY_COUNT-1)*CATEGORY_ROW+10);
+    assert(catalog.category == CATEGORY_COUNT-1 && catalog.pending && strstr(payload,"\t0\t0\t"));
+    deliver(catalog.serial,0,0,0,80);
+    tap(SIDE+40,CATALOG_TOP+10);
+    assert(catalog.category == 0 && catalog.pending && strstr(payload,"\t7\t0\t"));
+    deliver(catalog.serial,7,0,0,0);
+    assert(catalog_window_ready() && !catalog.total && !catalog.pending);
+    app_key(KEY_LEFT);
+    assert(catalog.category == CATEGORY_COUNT-1 && catalog.pending && strstr(payload,"\t0\t0\t"));
+    int previous = catalog.serial;
+    on_key(KEY_LEFT_CTRL,true);
+    on_key(KEY_F,true);
+    on_key(KEY_F,false);
+    on_key(KEY_LEFT_CTRL,false);
+    assert(desktop_clipboard_editor() == app_search_editor() && app_search_editor());
+    assert(!keyboard_visible());
+    on_key(KEY_G,true);
+    on_key(KEY_G,false);
+    assert(!strcmp(app_search_editor(),"g"));
+    on_key(KEY_BACKSPACE,true);
+    on_key(KEY_BACKSPACE,false);
+    desktop_clipboard_paste("五子\ngomoku");
+    deliver(previous,0,0,0,80);
+    assert(!n_packages);
+    app_scroll_tick(1000);
+    assert(search.due == 1140 && !catalog.accepting);
+    app_scroll_tick(1139);
+    assert(catalog.serial == previous);
+    app_scroll_tick(1140);
+    assert(catalog.pending && strstr(payload,"\t0\t0\t") && strstr(payload,"\t五子 gomoku"));
+    snprintf(games,sizeof games,"C\t%d\t0\t0\t0\t1\ngames.gomoku\t1\t五子棋\n",catalog.serial);
+    on_frame('f',games);
+    assert(catalog.total == 1 && n_packages == 1);
+    on_key(KEY_ENTER,true);
+    on_key(KEY_ENTER,false);
+    assert(!app_search_editor() && sent_kind == 'F');
+    render(NULL);
+    struct ControlRect clear = search_clear_box(window->w-4+SIDE-24);
+    tap(clear.x+clear.w/2,clear.y+clear.h/2);
+    assert(!*search.query && catalog.pending && !strstr(payload,"gomoku"));
+    puts("應用程式分類、搜尋、捲動、延遲回覆、鍵盤、安裝與開啟均通過。");
 }

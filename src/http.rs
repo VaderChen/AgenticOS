@@ -1,9 +1,11 @@
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 use bytes::{Buf, Bytes};
 use reqwest::{Client, RequestBuilder, StatusCode, redirect::Policy};
+use serde::de::DeserializeOwned;
+use serde_json::Value;
 use std::{
     future::Future,
-    io::{self, Read},
+    io::{self, BufRead, BufReader, Read},
     pin::pin,
     sync::{
         Arc,
@@ -131,6 +133,16 @@ impl Response {
             .headers()
             .get(reqwest::header::RETRY_AFTER)
     }
+
+    pub(crate) fn is_event_stream(&self) -> bool {
+        self.raw.as_ref().is_some_and(|raw| {
+            raw.headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|header| header.to_str().ok())
+                .and_then(|value| value.split(';').next())
+                .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("text/event-stream"))
+        })
+    }
 }
 impl Drop for Response {
     fn drop(&mut self) {
@@ -157,5 +169,55 @@ impl Read for Response {
         let size = self.buffer.len().min(out.len());
         self.buffer.copy_to_slice(&mut out[..size]);
         Ok(size)
+    }
+}
+
+pub(crate) struct JsonEvents<R> {
+    reader: BufReader<R>,
+    line: String,
+    data: String,
+}
+
+impl<R: Read> JsonEvents<R> {
+    pub(crate) fn new(body: R) -> Self {
+        Self {
+            reader: BufReader::new(body),
+            line: String::new(),
+            data: String::new(),
+        }
+    }
+
+    pub(crate) fn next_event(&mut self) -> Result<Option<Value>> {
+        self.next_event_as()
+    }
+
+    pub(crate) fn next_event_as<T: DeserializeOwned>(&mut self) -> Result<Option<T>> {
+        const MAX_EVENT_BYTES: usize = 8 << 20;
+        loop {
+            self.line.clear();
+            let n = (&mut self.reader)
+                .take((MAX_EVENT_BYTES + 1) as u64)
+                .read_line(&mut self.line)?;
+            // EOF 無法補上空行，尚未分隔的事件不完整。
+            if n == 0 {
+                return Ok(None);
+            }
+            ensure!(
+                n <= MAX_EVENT_BYTES && self.data.len() + n <= MAX_EVENT_BYTES,
+                "伺服器串流事件超出大小限制"
+            );
+            let line = self.line.trim_end_matches(['\r', '\n']);
+            if let Some(data) = line.strip_prefix("data:") {
+                self.data.push_str(data.strip_prefix(' ').unwrap_or(data));
+                self.data.push('\n');
+            } else if line.is_empty() && !self.data.is_empty() {
+                if self.data.trim() == "[DONE]" {
+                    return Ok(None);
+                }
+                let event = serde_json::from_str(&self.data).context("無法解析伺服器串流事件")?;
+                self.data.clear();
+                return Ok(Some(event));
+            }
+        }
     }
 }

@@ -1,0 +1,25 @@
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <poll.h>
+#include "graphics/damage.h"
+
+enum { SCREEN_SHARE_PACKET_BYTES = 8 };
+struct ScreenShare {
+  int channel;
+  bool keys[128], requested, patches, force, connected, replying;
+  unsigned buttons, width, height;
+  struct DamageRegions damage;
+  uint8_t *pixels;
+  unsigned char input[SCREEN_SHARE_PACKET_BYTES], output[SCREEN_SHARE_PACKET_BYTES];
+  size_t received, header_sent, pixels_sent, pixel_bytes;
+};
+
+bool screen_share_key_held(unsigned key);
+bool screen_share_remote_input(void);
+bool linux_physical_key_held(unsigned key);
+void screen_share_close(struct ScreenShare *share);
+void screen_share_presented(struct ScreenShare *share,const struct DamageRegions *updates);
+struct pollfd screen_share_waiter(const struct ScreenShare *share);
+void screen_share_poll(struct ScreenShare *share,short events,bool reset_peer);

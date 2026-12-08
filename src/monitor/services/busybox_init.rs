@@ -312,14 +312,24 @@ mod tests {
     fn inventory_does_not_treat_shutdown_actions_or_shell_fragments_as_supervised_commands() {
         let p10 = include_str!("../../../linux/tablet.inittab");
         let jobs = entries(p10).collect::<Vec<_>>();
-        assert_eq!(jobs.len(), 9);
         assert_eq!(
-            jobs.iter().filter(|entry| entry.register.is_some()).count(),
-            5
+            jobs.iter()
+                .filter(|entry| entry.action == "respawn")
+                .map(|entry| entry.register.unwrap())
+                .collect::<Vec<_>>(),
+            [
+                "syslog",
+                "agenticos-firewall",
+                "tablet-session",
+                "tablet-wifi",
+                "agenticos-time",
+                "tablet-bluetooth",
+                "tablet-getty",
+            ]
         );
         assert!(
             jobs.iter()
-                .any(|entry| entry.name == "tablet-getty" && entry.action == "respawn")
+                .all(|entry| !matches!(entry.name.as_str(), "reboot" | "sync"))
         );
         let shell = entries("tty1::askfirst:/bin/sh -c 'printf value'")
             .next()

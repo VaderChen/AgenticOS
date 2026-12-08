@@ -25,16 +25,28 @@ struct OrbSpec {
 struct FrameSpec {
   uint32_t sw, sh, dw, dh, rotation;
   struct PixelFormat format;
-  uint32_t bar_height, layer_pixels, layer_rgba; /* 位元 0 為圖層色序，高位元記錄面板濾鏡。 */
+  uint32_t bar_height, layer_pixels, layer_rgba; /* 位元 0 為圖層色序，高位元記錄面板色彩。 */
   uint32_t x, y, w, h;
   struct OrbSpec orb;
 };
 _Static_assert(sizeof(struct FrameSpec)==96, "Vulkan push constants ABI");
 enum DisplayColorFilter { COLOR_FILTER_OFF, COLOR_FILTER_GRAYSCALE, COLOR_FILTER_INVERT,
                           COLOR_FILTER_GRAYSCALE_INVERT, COLOR_FILTER_COUNT };
-enum { GFX_LAYER_RGBA = 1, GFX_COLOR_FILTER_SHIFT = 8 };
-static inline enum DisplayColorFilter graphics_color_filter(const struct FrameSpec *frame) {
-  return (enum DisplayColorFilter)(frame->layer_rgba >> GFX_COLOR_FILTER_SHIFT);
+enum {
+  GFX_LAYER_RGBA = 1, GFX_COLOR_FILTER_SHIFT = 8, GFX_WARMTH_SHIFT = 16,
+  GFX_FILTER_MASK = 255u << GFX_COLOR_FILTER_SHIFT,
+  GFX_WARMTH_MASK = 255u << GFX_WARMTH_SHIFT,
+  GFX_OUTPUT_COLOR_MASK = GFX_FILTER_MASK | GFX_WARMTH_MASK,
+  GFX_WARM_GREEN_REDUCTION = 46, GFX_WARM_BLUE_REDUCTION = 146,
+};
+static inline uint32_t graphics_color_flags(enum DisplayColorFilter filter,unsigned warmth) {
+  return ((uint32_t)filter << GFX_COLOR_FILTER_SHIFT) | (warmth << GFX_WARMTH_SHIFT);
+}
+static inline enum DisplayColorFilter graphics_color_filter(uint32_t flags) {
+  return (enum DisplayColorFilter)((flags & GFX_FILTER_MASK) >> GFX_COLOR_FILTER_SHIFT);
+}
+static inline unsigned graphics_warmth(uint32_t flags) {
+  return (flags & GFX_WARMTH_MASK) >> GFX_WARMTH_SHIFT;
 }
 static inline uint32_t graphics_filter_rgb(uint32_t rgb,enum DisplayColorFilter mode) {
   if (mode == COLOR_FILTER_GRAYSCALE || mode == COLOR_FILTER_GRAYSCALE_INVERT) {
@@ -44,6 +56,23 @@ static inline uint32_t graphics_filter_rgb(uint32_t rgb,enum DisplayColorFilter 
   }
   if (mode == COLOR_FILTER_INVERT || mode == COLOR_FILTER_GRAYSCALE_INVERT) rgb ^= 0xffffffu;
   return rgb;
+}
+static inline unsigned graphics_warm_channel(unsigned strength,unsigned reduction) {
+  return 256u - (strength * reduction + 50u) / 100u;
+}
+static inline uint32_t graphics_adjust_rgb(uint32_t rgb,uint32_t flags) {
+  rgb = graphics_filter_rgb(rgb,graphics_color_filter(flags));
+  unsigned strength = graphics_warmth(flags);
+  if (!strength) return rgb;
+  unsigned g = (((rgb>>8)&255u)*graphics_warm_channel(strength,GFX_WARM_GREEN_REDUCTION)+128u)>>8u;
+  unsigned b = ((rgb&255u)*graphics_warm_channel(strength,GFX_WARM_BLUE_REDUCTION)+128u)>>8u;
+  return (rgb&0xff0000u) | (g<<8u) | b;
+}
+/* 如果工作程序無法完成任一階段，兩個階段由桌面依序上色。 */
+static inline uint32_t graphics_worker_color_flags(uint32_t flags,int filters,int warmth) {
+  if ((!filters && (flags & GFX_FILTER_MASK)) || (!warmth && (flags & GFX_WARMTH_MASK)))
+    return flags & ~GFX_OUTPUT_COLOR_MASK;
+  return flags;
 }
 struct Vertex {
   float x, y, z;
@@ -66,6 +95,7 @@ struct GraphicsReply {
 };
 /* 舊服務以 NUL 結尾，舊桌面至多讀取前 255 位元組。新版保留最後一位元組公告功能。 */
 enum {
+  GFX_EXTENSIONS_BYTE = 254, GFX_EXTENSION_WARMTH = 0xac,
   GFX_CAPABILITIES_BYTE = 255, GFX_CAP_UI_BATCH = 1, GFX_CAP_DEVICE_KIND = 2,
   GFX_DEVICE_KIND_SHIFT = 2, GFX_DEVICE_KIND_MASK = 7, GFX_CAP_EDGE_PATCHES = 32,
   GFX_CAP_COLOR_FILTERS = 64, GFX_CAP_VOICE_RIBBON = 128

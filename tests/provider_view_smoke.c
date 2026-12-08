@@ -14,6 +14,12 @@ static int title_x, title_y, title_width, rule_end, rules;
 static bool checking_progress;
 static int bar_width, bar_fill, spinner;
 static const char *phase_text;
+static unsigned copied;
+bool clipboard_copy(const char *text) {
+  assert(text && !strcmp(text, "http://192.0.2.9:17866/v1"));
+  ++copied;
+  return true;
+}
 const char *tr(unsigned id) { return catalog[locale][id]; }
 int text_width(const char *s) { return (int)strlen(s) * 8; }
 void label(int x, int y, const char *s, uint32_t color, int scale, int right) {
@@ -72,6 +78,11 @@ static void inventory(const char *value) {
   used = strlen(line);
   result_line();
 }
+static void tap_navigation(int w,int h) {
+  struct ControlRect back = navigation_button(h);
+  assert(back.w == (page == CHOOSE ? 140 : 40));
+  provider_tap(back.x+back.w/2,back.y+back.h/2,w,h);
+}
 int main(void) {
   const int w = 556, h = 360;
   for (locale = 0; locale < UI_LANGUAGE_COUNT; ++locale) {
@@ -98,7 +109,7 @@ int main(void) {
       assert(page == CHOOSE && choice_count() == 3);
       provider_key(5, true);
       assert(page == CHOOSE);
-      provider_tap(60, h - 30, w, h);
+      tap_navigation(w,h);
       continue;
     }
     assert(navigation_label() == T_provider_back);
@@ -143,7 +154,9 @@ int main(void) {
     assert(!provider_close());
     assert(page == LOCAL_AI && op == INSTALL_LOCAL);
     op = IDLE;
-    provider_tap(60, h - 30, w, h);
+    provider_tap(navigation_button(h).x+navigation_button(h).w,h-30,w,h);
+    assert(page == LOCAL_AI);
+    tap_navigation(w,h);
     assert(page == CHOOSE);
     provider_key(5, true);
     assert(page == LOCAL_AI);
@@ -155,14 +168,14 @@ int main(void) {
     assert(provider_key(KEY_TAB, false) && field == BASE);
     assert(provider_key(KEY_TAB, true) && field == SECRET);
     assert(provider_key(KEY_TAB, true) && field == BASE);
-    provider_tap(60, h - 30, w, h);
+    tap_navigation(w,h);
     provider_tap(60, choice_y(LOCAL_LLM) + 8, w, h);
-    provider_tap(60, h - 30, w, h);
+    tap_navigation(w,h);
     assert(page == CHOOSE && !key[0] && !model[0] &&
            closed == (unsigned)install);
     assert(navigation_label() ==
            (install ? T_provider_later : T_cancel_action));
-    provider_tap(60, h - 30, w, h);
+    tap_navigation(w,h);
   }
   assert(closed == 2);
   provider_offer_local();
@@ -171,7 +184,7 @@ int main(void) {
   provider_key(KEY_ESCAPE, true);
   assert(page == CHOOSE && choice_count() == 4 &&
          navigation_label() == T_provider_later);
-  provider_tap(60, h - 30, w, h);
+  tap_navigation(w,h);
   assert(closed == 3 && !first_boot && dismissed == 1);
 
   provider_offer_local();
@@ -240,5 +253,92 @@ int main(void) {
   provider_tap(previous.x+10,previous.y+10,w,h);
   assert(offset == 0);
   provider_close();
-  puts("線上與本地分類、模型翻頁、Local AI 進度、完成確認與略過測試通過");
+  op = STATUS;
+  inventory("active\tcustom\tProxy");
+  inventory("cache-routing\t0\tbroken");
+  assert(!cache_switch_visible());
+  inventory("cache-routing\t0\t0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+  assert(cache_switch_visible() && !cache_routing);
+  op = IDLE;
+  provider_key(KEY_UP,true);
+  assert(choice_focus == choice_count());
+  provider_key(KEY_DOWN,true);
+  assert(choice_focus == 0);
+  provider_close();
+  // 容器整合測試使用暫存的自訂供應商設定，經由實際 CLI 讀寫。
+  if (getenv("AGENTICOS_CACHE_ROUTING_SMOKE")) {
+    provider_open(false);
+    for (int i = 0; i < 3; ++i) {
+      assert(waitid(P_PID,(id_t)worker,&child,WEXITED|WNOWAIT) == 0);
+      provider_poll();
+      assert(op == IDLE && !error && cache_switch_visible());
+      assert(cache_routing == (i == 1));
+      if (i == 0) {
+        struct ControlRect box = cache_switch_box(w,h);
+        assert(box.x >= navigation_button(h).x+navigation_button(h).w);
+        provider_tap(box.x+box.w-18,box.y+18,w,h);
+      } else if (i == 1) {
+        provider_key(KEY_SPACE,true);
+      }
+      if (i < 2) assert(op == CACHE_ROUTING && !provider_close());
+    }
+    assert(reloaded == 3);
+    provider_close();
+  }
+  kind = LOCAL_LLM;
+  enter_provider();
+  struct ControlRect external = api_entry(w);
+  assert(api_entry_visible() && external.y+external.h < LOCAL_TOP);
+  provider_tap(external.x+16,external.y+12,w,h);
+  assert(page == LOCAL_API && op == API_STATUS);
+  inventory("S\t0\t0\t0\t");
+  stop_worker();
+  struct ControlRect api = api_switch(w);
+  provider_tap(api.x+8,api.y+8,w,h);
+  assert(op == IDLE && !api_enabled && !api_listening);
+  op = API_STATUS;
+  inventory("S\t1\t0\t0\thttp://192.0.2.9:17866/v1");
+  assert(api_ready && !api_enabled && !api_listening && !api_key[0]);
+  assert(!strcmp(api_url,"http://192.0.2.9:17866/v1"));
+  struct ControlRect copy = api_copy_button(w);
+  provider_tap(copy.x+8,copy.y+8,w,h);
+  assert(!copied && !provider_copy_text());
+  inventory("S\t1\t1\t1\thttp://192.0.2.9:17866/v1");
+  assert(api_enabled && api_listening && !api_key[0]);
+  op = API_KEY;
+  inventory("K\t0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+  assert(strlen(api_key) == 64 && !line[0]);
+  op = IDLE;
+  provider_key(KEY_TAB,true);
+  assert(api_control == API_COPY_URL && !strcmp(provider_copy_text(), api_url));
+  provider_key(KEY_ENTER,true);
+  assert(copied == 1);
+  provider_key(KEY_TAB,true);
+  assert(api_control == API_REVEAL_KEY && !provider_copy_text());
+  provider_key(KEY_SPACE,true);
+  assert(!api_key[0]);
+  provider_tap(copy.x+8,copy.y+8,w,h);
+  assert(copied == 2 && api_control == API_COPY_URL);
+  op = API_STATUS;
+  inventory("S\t1\t1\t1\t");
+  op = IDLE;
+  api_control = API_TOGGLE;
+  provider_key(KEY_TAB,true);
+  assert(api_control == API_REVEAL_KEY && !provider_copy_text());
+  provider_key(KEY_UP,true);
+  assert(api_control == API_TOGGLE);
+  tap_navigation(w,h);
+  assert(page == LOCAL_AI && !api_key[0]);
+  phase = T_local_ai_ready;
+  local_count = 2;
+  local_index = 0;
+  local_api_focus = false;
+  provider_key(KEY_TAB,true);
+  assert(local_api_focus && phase == T_local_ai_ready);
+  provider_key(KEY_ENTER,true);
+  assert(page == LOCAL_API && op == API_STATUS);
+  stop_worker();
+  tap_navigation(w,h);
+  assert(page == LOCAL_AI && phase == T_local_ai_ready);
+  puts("供應商分類、模型翻頁、本地 AI 安裝、對外 API 與自訂快取路由測試通過");
 }

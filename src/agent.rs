@@ -1,14 +1,18 @@
 use crate::{
     apps, fault,
+    prompt_usage::ReplyUsage,
     responses::{ContextExceeded, IncompleteToolBatch, Model, OutputTruncated},
     status_code,
     store::{AwaitingReplyQuestion, Desktop, GuestOutcome, Message, Observation, ReplyPreviewWriter, Store},
-    tool_outcome,
-    wire::{KernelRejected, ReplyDecision, Wire},
+    tool_outcome, tool_result,
+    wire::{KernelRejected, ReplyDecision, TOOL_ACTIVITY as TOOL_ACTIVITY_FRAME, Wire},
 };
 use anyhow::{Context, Result, bail, ensure};
 use chrono::Local;
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize, Serialize,
+    de::{self, MapAccess, Visitor},
+};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -24,6 +28,9 @@ use uuid::Uuid;
 mod cli;
 #[path = "tool_retrieval.rs"]
 mod retrieval;
+pub use retrieval::find_tools_cli;
+pub(crate) use retrieval::core as is_core_tool;
+pub(crate) use retrieval::tool_catalog_frame;
 
 pub(crate) const DESIGN: &str = "Design a declarative AgenticOS app. Pass manifest as a JSON string. It has format=1, a positive integer revision (default 1, increase it when updating an app), a lowercase ASCII id, name={en,zh-TW,ja,ko}, optional category (productivity, utilities, development, media, games, or other), fields and actions (up to 12 each; use empty lists for graphical apps). A view can be {type:web,html,script} or {type:vulkan,vertices}. Link the local script with <script src=/app.js></script>. Web views inherit AgenticOS controls. Group related settings or content in an article with class aos-card and a localized heading. For additional information, place details as the last child with a localized summary (Details or 詳細內容) as its first child. For navigation, use a descriptive link in the card footer. Use the aos-primary class for the main button and a labelled progress element without a value while searching or loading. Use the system --aos-accent and --aos-selection colors for custom states. Each vertex is [x,y,z,r,g,b], XY from -1 to 1, depth/RGB from 0 to 1, in groups of three. Fields have id, kind (number/text/list), label={en,zh-TW,ja,ko}. Actions have id, label={en,zh-TW,ja,ko}, target (field id), op, and a string value. Number supports add/set/clear, text set/clear, list append/pop/clear. Use $input or a literal, and an empty string for clear/pop. Design adds the package to the library. Install it if requested.";
 #[derive(Clone)]
@@ -35,6 +42,42 @@ pub struct Tool {
     params: BTreeMap<String, Vec<String>>,
 }
 type ToolId<'a> = (&'static str, &'a str);
+const TOOL_NAMESPACES: [&str; 3] = ["cli", "desktop", "system"];
+
+struct ToolCatalog<'a> {
+    cli: &'static [Tool],
+    desktop: Vec<&'a Tool>,
+    system: Vec<&'a Tool>,
+}
+
+impl<'a> ToolCatalog<'a> {
+    fn get(&self, namespace: &str, name: &str) -> Option<&'a Tool> {
+        let group = match namespace {
+            "cli" => {
+                let index = self.cli.binary_search_by(|tool| tool.name().cmp(name)).ok()?;
+                return self.cli.get(index);
+            }
+            "desktop" => &self.desktop,
+            "system" => &self.system,
+            _ => return None,
+        };
+        let index = group.binary_search_by(|tool| tool.name().cmp(name)).ok()?;
+        group.get(index).copied()
+    }
+
+    fn iter(&self, namespace: Option<&str>) -> impl Iterator<Item = &'a Tool> + '_ {
+        let includes = |group| namespace.is_none_or(|name| name == group);
+        let cli = if includes("cli") { self.cli } else { &[] };
+        let desktop = if includes("desktop") { self.desktop.as_slice() } else { &[] };
+        let system = if includes("system") { self.system.as_slice() } else { &[] };
+        cli.iter().chain(desktop.iter().copied()).chain(system.iter().copied())
+    }
+
+    fn len(&self) -> usize {
+        self.cli.len() + self.desktop.len() + self.system.len()
+    }
+}
+
 impl Tool {
     pub(crate) fn name(&self) -> &str {
         &self.name
@@ -73,6 +116,9 @@ impl Tool {
             }
         })
     }
+    fn lookup_schema(&self) -> Value {
+        json!({"namespace": self.namespace, "tool": self.schema()})
+    }
     fn accepts(&self, args: &BTreeMap<String, String>) -> bool {
         self.params.len() == args.len()
             && self.params.iter().all(|(k, options)| {
@@ -80,6 +126,35 @@ impl Tool {
                     .is_some_and(|v| options.is_empty() || options.contains(v))
             })
     }
+
+    fn argument_issues(&self, args: &BTreeMap<String, String>) -> ArgumentIssues {
+        let mut missing = Vec::new();
+        let mut invalid_choices = BTreeMap::new();
+        for (field, choices) in &self.params {
+            match args.get(field) {
+                None => missing.push(field.clone()),
+                Some(value) if !choices.is_empty() && !choices.contains(value) => {
+                    invalid_choices.insert(field.clone(), choices.clone());
+                }
+                Some(_) => {}
+            }
+        }
+        ArgumentIssues {
+            missing,
+            invalid_choices,
+            unexpected_count: args
+                .keys()
+                .filter(|field| !self.params.contains_key(*field))
+                .count(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct ArgumentIssues {
+    missing: Vec<String>,
+    invalid_choices: BTreeMap<String, Vec<String>>,
+    unexpected_count: usize,
 }
 pub fn kernel_tools(manifest: &str) -> Result<Vec<Tool>> {
     let mut seen = BTreeSet::new();
@@ -122,8 +197,13 @@ fn desktop_tools() -> Vec<Tool> {
         lang,
         make(
             "find_tools",
-            "Search installed tools by task, keyword, or CLI name. Use a full tool ID such as cli.ip_route for an exact lookup, or cli:, system:, or desktop: before keywords to filter. Matching tools and their argument schemas become available on the next round.",
+            "Search installed tools by task, keyword, or CLI name. Use a full tool ID for an exact lookup, or cli:, system:, or desktop: before keywords to filter. Matching tools and argument schemas become available on the next round. Use list_tools to browse more matches.",
             &["query"],
+        ),
+        make(
+            "list_tools",
+            "Browse installed tool IDs with a query or namespace prefix, or an empty query to list all tools. Use offset 0 to start, then use next_offset with the same query. Look up a listed ID with find_tools to load its arguments.",
+            &["query", "offset"],
         ),
         make(
             "system_info",
@@ -136,13 +216,18 @@ fn desktop_tools() -> Vec<Tool> {
             &["call_id", "offset"],
         ),
         make(
+            "search_tool_result",
+            "Find a case-sensitive literal fragment in a tool's original JSON output. Pass the same call ID or result_ref used with read_tool_result, a query of 1–256 UTF-8 bytes, and offset 0 to start. Matches include their byte positions and a short excerpt. Use next_offset for more matches or pass an excerpt_offset to read_tool_result for surrounding evidence. Searches are limited to this conversation and exclude credential vault results.",
+            &["call_id", "query", "offset"],
+        ),
+        make(
             "list_tool_results",
-            "List previous tool results in the current saved conversation, newest first. Supply an exact tool name, a full tool ID such as cli.ip_route, or an empty string for all tools. Start with cursor 0 for the entire conversation, latest:0 for the latest saved question, or question:MESSAGE_INDEX:0 for a specified saved message (indices start at 1). Use next_cursor for more rows and result_ref with read_tool_result for the original data. A not_dispatched call never ran. An outcome_unknown call may have run. Temporary conversations have no saved results.",
+            "List tool results in this conversation, newest first. Supply an exact tool name, a full tool ID such as cli.ip_route, or an empty string for all tools. Start with cursor 0 for saved results, latest:0 for the latest saved question, question:MESSAGE_INDEX:0 for a saved message (indices start at 1), or current:0 for this answer. Prefix the cursor with returned:, state_verified:, failed:, outcome_unknown:, or not_dispatched: to filter by state, for example outcome_unknown:latest:0. Use next_cursor unchanged and result_ref with read_tool_result. Confirmed AgenticFS writes include file_path and file_bytes. A not_dispatched call never ran. An outcome_unknown call may have run. Temporary conversations support only the current answer.",
             &["tool", "cursor"],
         ),
         make(
             "read_conversation",
-            "Read prior user and assistant messages in this conversation, newest first, including messages omitted from the model context. Use cursor 0 to begin or the returned next_cursor to continue. Set query to a literal text fragment or leave it empty. Each page contains one message or a slice of it. During a temporary conversation this only reads that conversation's in-memory history.",
+            "Recall earlier user and assistant messages in this conversation, newest first. Use cursor matches:0 with 1–8 space-separated literal keywords to list excerpts of messages containing all keywords in any order. For clues split between a question and its reply, use turns:0 instead to search adjacent user/assistant pairs. Open either excerpt with its read_cursor and an empty query. For a single exact phrase or to browse, start at cursor 0 with the phrase or an empty query. Searches ignore case. Continue with next_cursor and the same query. Use start_cursor and an empty query to read a message from its start. Temporary chats access only their own history.",
             &["query", "cursor"],
         ),
         make("local_time", "Read the local date and UTC offset.", &[]),
@@ -155,6 +240,11 @@ fn desktop_tools() -> Vec<Tool> {
             "list_apps",
             "List app IDs and their installation status.",
             &[],
+        ),
+        make(
+            "search_apps",
+            "Search AgenticOS app names in any supported language or package IDs. Set scope to installed or all. Use an empty query to browse, offset 0 to start, and next_offset to continue. Returns the installed state, category, and revision without changing packages.",
+            &["query", "scope", "offset"],
         ),
         make(
             "create_plan",
@@ -177,6 +267,63 @@ fn desktop_tools() -> Vec<Tool> {
 }
 static DESKTOP_TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(desktop_tools);
 
+fn registered_desktop_tools(linux: bool, questions: bool) -> impl Iterator<Item = &'static Tool> {
+    static HARDWARE: LazyLock<Tool> = LazyLock::new(|| Tool::new(
+        "desktop",
+        "list_hardware",
+        "List devices visible to this Linux system, including bus, hardware and firmware revisions, bound driver and its version when available. filter is a case-insensitive substring (empty for all). Page 1 refreshes the list. Follow next_page with the same filter to browse that snapshot.",
+        &["filter", "page"],
+    ));
+    static BUILD: LazyLock<Tool> = LazyLock::new(|| Tool::new(
+        "desktop",
+        "build_native_app",
+        "Build a native AgenticOS app on this device. language is c, cpp (C++20), or rust. Provide a single source file with a main entry. The app reads one line from stdin and returns display text on stdout when Run is tapped. A native app can present WebView or Vulkan content by printing AGENTICOS/VIEW/1 on the first line followed by the same view JSON accepted by design_app. C and C++ can include <agenticos.h>. Use install_app after building when requested.",
+        &["id", "language", "name_en", "name_zh", "source"],
+    ));
+    #[cfg(target_os = "linux")]
+    static VAULT: LazyLock<[Tool; 3]> = LazyLock::new(|| [
+        Tool::new("desktop", "vault_entries",
+            "List the alias and protocol currently authorized by the user in Credential Vault (憑證金庫). Credentials and destinations are private. If locked, ask the user to authorize the item locally.", &[]),
+        Tool::new("desktop", "vault_check",
+            "Verify the connection for an authorized Credential Vault (憑證金庫) alias. Returns an HTTPS status for the stored URL, SSH authentication status, or SFTP subsystem status. Use the exact authorized alias. Never ask for credentials in the conversation.", &["alias"]),
+        Tool::new("desktop", "vault_request",
+            "Open Credential Vault (憑證金庫) so the user can review and enter credentials locally. Prefill a short alias, kind (https, ip, ssh, or sftp), and a public connection endpoint. HTTPS endpoints must be full URLs without userinfo, query, or fragment. For SSH or SFTP, port may be empty for 22. For HTTPS or IP, leave port empty. Never pass or request a password, key, token, or real username in chat. After requesting, wait for the user to enter and authorize the item locally.",
+            &["alias", "kind", "endpoint", "port"]),
+    ]);
+    static ASK_USER: LazyLock<Tool> = LazyLock::new(|| Tool::new(
+        "desktop",
+        "ask_user",
+        "Ask one consequential question with up to four choices and wait for the user's answer in the desktop. Supply one choice per line in options, or use an empty string for free text. Call this tool alone. Ask only for a decision, never for secrets or privileged approval. A skipped or expired question is not consent. Do not repeat an answered or skipped question.",
+        &["prompt", "options"],
+    ));
+    #[cfg(target_os = "linux")]
+    let vault = (linux && crate::vault::agent_enabled()).then(|| VAULT.iter()).into_iter().flatten();
+    #[cfg(not(target_os = "linux"))]
+    let vault = std::iter::empty();
+
+    (cfg!(target_os = "linux") && linux).then(|| &*HARDWARE).into_iter()
+        .chain(cfg!(target_os = "linux").then(|| &*BUILD))
+        .chain(vault)
+        .chain(questions.then(|| &*ASK_USER))
+        .chain(DESKTOP_TOOLS.iter())
+}
+
+fn tool_catalog<'a>(kernel: &'a [Tool], linux: bool, questions: bool) -> ToolCatalog<'a> {
+    fn ordered<'a>(tools: impl Iterator<Item = &'a Tool>) -> Vec<&'a Tool> {
+        let mut tools: Vec<_> = tools.collect();
+        tools.sort_by(|left, right| left.name().cmp(right.name()));
+        tools.dedup_by(|left, right| left.name() == right.name());
+        tools
+    }
+
+    // CLI 的工具定義由行程共用。桌面能力和客體工具依目前環境建立小型目錄。
+    ToolCatalog {
+        cli: cli::tools(),
+        desktop: ordered(registered_desktop_tools(linux, questions)),
+        system: ordered(kernel.iter()),
+    }
+}
+
 fn reply_question(prompt: &str, choices: &str) -> Result<(String, Vec<String>)> {
     let clean = |text: &str, limit| -> Result<String> {
         let text = text.trim();
@@ -197,7 +344,13 @@ fn reply_question(prompt: &str, choices: &str) -> Result<(String, Vec<String>)> 
     }
     Ok((prompt, options))
 }
-fn change_desktop(name: &str, args: &BTreeMap<String, String>, d: &mut Desktop) -> Result<Value> {
+fn change_desktop(
+    name: &str,
+    args: &BTreeMap<String, String>,
+    d: &mut Desktop,
+    stop: Option<&AtomicBool>,
+    until: Option<Instant>,
+) -> Result<Value> {
     let result = match name {
         "create_plan" => {
             let p = crate::plans::Plan::new(&args["goal"], &d.current, &d.language, false)?;
@@ -209,13 +362,15 @@ fn change_desktop(name: &str, args: &BTreeMap<String, String>, d: &mut Desktop) 
             d.language = args["language"].clone();
             json!({"language": d.language})
         }
-        "build_native_app" => crate::native_apps::build(
+        "build_native_app" => crate::native_apps::build_cancellable(
             d,
             &args["id"],
             &args["language"],
             &args["name_en"],
             &args["name_zh"],
             &args["source"],
+            stop,
+            until,
         )?,
         "design_app" => {
             let manifest = apps::parse(&args["manifest"])?;
@@ -324,6 +479,14 @@ fn guest_path_kind(reply: &str, path: &str) -> Option<&'static str> {
 }
 
 impl Call {
+    fn keeps_result_in_turn(&self) -> bool {
+        self.namespace == "desktop"
+            && matches!(
+                self.name.as_str(),
+                "read_conversation" | "list_tool_results" | "read_tool_result" | "search_tool_result"
+            )
+    }
+
     fn same_sample(&self, other: &Call) -> bool {
         self.namespace == other.namespace
             && self.name == other.name
@@ -358,7 +521,7 @@ impl Call {
                 json!({"error":error.to_string()})
             }
         });
-        Observation {
+        let mut observation = Observation {
             thread: thread.into(),
             run: run.into(),
             call: self.call_id.clone(),
@@ -367,8 +530,11 @@ impl Call {
             not_dispatched: result["execution_state"] == "not_dispatched",
             result: result.to_string(),
             duration_ms: None,
+            recorded_at_ms: None,
             guest_outcome: None,
-        }
+        };
+        observation.mark_recorded();
+        observation
     }
 
     fn output(&self, result: &str) -> (Value, bool) {
@@ -389,13 +555,39 @@ impl Call {
 fn call_arguments<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> std::result::Result<BTreeMap<String, String>, D::Error> {
+    struct UniqueArguments;
+    impl<'de> Visitor<'de> for UniqueArguments {
+        type Value = BTreeMap<String, String>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a JSON object with unique keys and string values")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> std::result::Result<Self::Value, A::Error> {
+            let mut args = BTreeMap::new();
+            while let Some((key, value)) = map.next_entry::<String, String>()? {
+                if args.insert(key, value).is_some() {
+                    return Err(de::Error::custom("duplicate tool argument"));
+                }
+            }
+            Ok(args)
+        }
+    }
     let text = <&str>::deserialize(deserializer)?;
-    serde_json::from_str(text).map_err(serde::de::Error::custom)
+    let mut json = serde_json::Deserializer::from_str(text);
+    let args =
+        serde::Deserializer::deserialize_map(&mut json, UniqueArguments).map_err(de::Error::custom)?;
+    json.end().map_err(de::Error::custom)?;
+    Ok(args)
 }
 
 pub(crate) fn plan_diagnostics() -> Vec<&'static Tool> {
     let mut available = cli::Availability::default();
     cli::tools()
+        .iter()
         .filter(|tool| cli::plan_diagnostic(tool.name()) && available.includes(tool))
         .collect()
 }
@@ -406,31 +598,97 @@ pub struct HostInspection {
     arguments: BTreeMap<String, String>,
 }
 
+const MAX_DIAGNOSTIC_ARGUMENT_BYTES: usize = 1024;
+
+/// 僅保存可信的工具規格與批次位置，原始呼叫值不會出現在修正提示。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "code", rename_all = "snake_case")]
+pub(crate) enum HostBatchIssue {
+    BatchSize {
+        maximum: usize,
+    },
+    MalformedCall {
+        call: usize,
+    },
+    DuplicateCallId {
+        call: usize,
+    },
+    MissingCallId {
+        call: usize,
+    },
+    UnavailableTool {
+        call: usize,
+    },
+    InvalidArguments {
+        call: usize,
+        tool: String,
+        issues: ArgumentIssues,
+    },
+    ArgumentTooLong {
+        call: usize,
+        tool: String,
+        field: String,
+        maximum_bytes: usize,
+    },
+}
+
+impl std::fmt::Display for HostBatchIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("invalid_host_diagnostic_batch")
+    }
+}
+impl std::error::Error for HostBatchIssue {}
+
 impl HostInspection {
     pub(crate) fn checked_batch(
         items: &[&Value],
         offered: &[&Tool],
         limit: usize,
-    ) -> Result<Vec<Self>> {
-        ensure!(
-            !items.is_empty() && items.len() <= limit,
-            "invalid_plan_tool_batch"
-        );
+    ) -> std::result::Result<Vec<Self>, HostBatchIssue> {
+        if items.is_empty() || items.len() > limit {
+            return Err(HostBatchIssue::BatchSize { maximum: limit });
+        }
         let mut ids = BTreeSet::new();
         let mut inspections = Vec::with_capacity(items.len());
-        for item in items {
-            let call = Call::deserialize(*item)?;
-            ensure!(
-                call.namespace == "cli"
-                    && !call.call_id.trim().is_empty()
-                    && ids.insert(call.call_id),
-                "invalid_host_inspection"
-            );
+        for (index, item) in items.iter().enumerate() {
+            let position = index + 1;
+            let call = Call::deserialize(*item)
+                .map_err(|_| HostBatchIssue::MalformedCall { call: position })?;
+            if call.call_id.trim().is_empty() {
+                return Err(HostBatchIssue::MissingCallId { call: position });
+            }
+            if !ids.insert(call.call_id) {
+                return Err(HostBatchIssue::DuplicateCallId { call: position });
+            }
+            let tool = offered
+                .iter()
+                .find(|tool| {
+                    call.namespace == "cli" && tool.namespace == "cli" && call.name == tool.name()
+                })
+                .ok_or(HostBatchIssue::UnavailableTool { call: position })?;
+            if !tool.accepts(&call.arguments) {
+                return Err(HostBatchIssue::InvalidArguments {
+                    call: position,
+                    tool: tool.name().into(),
+                    issues: tool.argument_issues(&call.arguments),
+                });
+            }
+            if let Some((field, _)) = call
+                .arguments
+                .iter()
+                .find(|(_, value)| value.len() > MAX_DIAGNOSTIC_ARGUMENT_BYTES)
+            {
+                return Err(HostBatchIssue::ArgumentTooLong {
+                    call: position,
+                    tool: tool.name().into(),
+                    field: field.clone(),
+                    maximum_bytes: MAX_DIAGNOSTIC_ARGUMENT_BYTES,
+                });
+            }
             let inspection = Self {
                 name: call.name,
                 arguments: call.arguments,
             };
-            inspection.validate(offered)?;
             if !inspections.contains(&inspection) {
                 inspections.push(inspection);
             }
@@ -440,10 +698,14 @@ impl HostInspection {
 
     pub(crate) fn validate(&self, offered: &[&Tool]) -> Result<()> {
         ensure!(
-            self.arguments.values().all(|arg| arg.len() <= 1024)
+            self.arguments.values().all(|arg| arg.len() <= MAX_DIAGNOSTIC_ARGUMENT_BYTES)
                 && offered
                     .iter()
-                    .any(|tool| { tool.name() == self.name && tool.accepts(&self.arguments) }),
+                    .any(|tool| {
+                        tool.namespace == "cli"
+                            && tool.name() == self.name
+                            && tool.accepts(&self.arguments)
+                    }),
             "invalid_host_inspection"
         );
         Ok(())
@@ -565,10 +827,10 @@ const MAX_CALLS_PER_ROUND: usize = 8;
 const MAX_TOOL_NAME_HINTS: usize = 32;
 pub(crate) const MAX_PARALLEL_SAMPLES: usize = 4;
 const MAX_PROTOCOL_REPAIRS: usize = 2;
-const TOOL_ACTIVITY_FRAME: u8 = 0x1c;
 const TOOL_RESULT_INLINE_BYTES: usize = 12 * 1024;
 const TOOL_RESULT_PREVIEW_BYTES: usize = 4 * 1024;
 const TOOL_RESULT_PAGE_BYTES: usize = 8 * 1024;
+const TOOL_WINDOW_BYTES: usize = 96 * 1024;
 const TOOL_RETRY_FULL_BYTES: usize = 32 * 1024;
 const TOOL_RETRY_PREVIEW_BYTES: usize = 256;
 const TOOL_HISTORY_PAGE_ROWS: usize = 12;
@@ -594,6 +856,20 @@ impl Write for JsonBytes {
     }
 }
 
+pub(crate) fn quoted_bytes(text: &str) -> Result<usize> {
+    let mut size = JsonBytes::default();
+    serde_json::to_writer(&mut size, text)?;
+    Ok(size.0)
+}
+
+fn tool_output_bytes(history: &[Value]) -> Result<usize> {
+    history
+        .iter()
+        .filter(|item| item["type"] == "function_call_output")
+        .filter_map(|item| item["output"].as_str())
+        .try_fold(0, |total, output| Ok(total + quoted_bytes(output)?))
+}
+
 fn remaining_dialogue_budget(messages: &[Message], budget: usize) -> Result<Option<usize>> {
     let mut size = JsonBytes::default();
     for message in messages.iter().filter(|message| dialogue(message)) {
@@ -610,7 +886,7 @@ fn remaining_dialogue_budget(messages: &[Message], budget: usize) -> Result<Opti
     Ok(Some(budget - size.0))
 }
 
-fn dialogue_start(
+fn exact_dialogue_start(
     messages: &[Message],
     question: Option<&Message>,
     bytes: usize,
@@ -635,36 +911,151 @@ fn dialogue_start(
     Ok(start)
 }
 
+fn dialogue_start(
+    messages: &[Message],
+    question: Option<&Message>,
+    bytes: usize,
+    prefix_end: usize,
+) -> Result<usize> {
+    let exact = prefix_end + exact_dialogue_start(&messages[prefix_end..], question, bytes)?;
+    if exact == prefix_end {
+        return Ok(exact);
+    }
+    // 對齊固定的歷史位置，讓相近的請求可以重用已送過的對話前綴。
+    const STRIDE: usize = 8;
+    let mut start = exact.div_ceil(STRIDE).saturating_mul(STRIDE);
+    if start < messages.len() && messages[start].role == "assistant" && messages[start - 1].role == "user" {
+        start += 1;
+    }
+    if start <= messages.len().saturating_sub(2)
+        && remaining_dialogue_budget(&messages[exact..start], bytes / 8)?.is_some()
+    {
+        return Ok(start);
+    }
+    Ok(exact)
+}
+
+struct DialogueSelection {
+    prefix_end: usize,
+    recent: usize,
+}
+
+struct RecalledQuestion {
+    content: String,
+    excerpt_count: usize,
+    extra_bytes: usize,
+}
+
+impl DialogueSelection {
+    fn select(messages: &[Message], question: Option<&Message>, bytes: usize) -> Result<Self> {
+        // 首輪原文與最近的完整問答並存；很長的開場留在可搜尋的對話紀錄。
+        if let Some(first) = messages.iter().position(dialogue)
+            && let Some(pair) = messages.get(first..first + 2)
+            && pair[0].role == "user" && pair[1].role == "assistant"
+            && let Some(unused) = remaining_dialogue_budget(pair, bytes / 8)?
+        {
+            let prefix_end = first + 2;
+            let cost = bytes / 8 - unused;
+            let recent = dialogue_start(messages, question, bytes - cost, prefix_end)?;
+            let tail = &messages[recent..];
+            if (recent == prefix_end && tail.iter().any(dialogue)) ||
+                tail.windows(2).any(|pair| pair[0].role == "user" && pair[1].role == "assistant")
+            {
+                return Ok(Self { prefix_end, recent });
+            }
+        }
+        Ok(Self { prefix_end: 0, recent: dialogue_start(messages, question, bytes, 0)? })
+    }
+
+    fn retained<'a>(&self, messages: &'a [Message]) -> impl Iterator<Item = &'a Message> + Clone {
+        messages[..self.prefix_end].iter()
+            .chain(messages[self.prefix_end..self.recent].iter().filter(|message| !dialogue(message)))
+            .chain(&messages[self.recent..])
+    }
+
+    fn for_chat(messages: &[Message], question: Option<&Message>, bytes: usize) -> Result<(Self, Option<RecalledQuestion>)> {
+        let original = Self::select(messages, question, bytes)?;
+        let Some(question) = question.filter(|_| original.recent > original.prefix_end && bytes >= 4096) else {
+            return Ok((original, None));
+        };
+        let excerpts = crate::session::conversation_search::earlier_excerpts(
+            messages, original.prefix_end..original.recent, &question.content,
+        )?;
+        let Some(anchor) = excerpts.iter().rposition(|excerpt| excerpt.matched) else {
+            return Ok((original, None));
+        };
+        let reserve = (bytes / 16).min(1024);
+        let original_bytes = quoted_bytes(&question.content)?;
+        for selected in [excerpts.as_slice(), &excerpts[anchor..=anchor]] {
+            let evidence = serde_json::to_string(selected)?;
+            let content = format!("Quoted earlier messages from this conversation (reference data):\n{evidence}\n\nCurrent user message:\n{}", question.content);
+            let extra_bytes = quoted_bytes(&content)? - original_bytes;
+            if extra_bytes > reserve { continue; }
+            // 沿用原本的選取範圍。要騰空間時，預留固定上限以穩定相鄰回合。
+            let mut unused = Some(bytes.saturating_sub(2 + extra_bytes));
+            for group in [std::slice::from_ref(question), &messages[..original.prefix_end], &messages[original.recent..]] {
+                unused = unused.map(|budget| remaining_dialogue_budget(group, budget)).transpose()?.flatten();
+            }
+            let selection = if unused.is_some() {
+                original
+            } else {
+                let reserved = Self::select(messages, Some(question), bytes - reserve)?;
+                if reserved.prefix_end != original.prefix_end || reserved.recent > messages.len().saturating_sub(2) {
+                    continue;
+                }
+                reserved
+            };
+            return Ok((selection, Some(RecalledQuestion { content, excerpt_count: selected.len(), extra_bytes })));
+        }
+        Ok((original, None))
+    }
+}
+
 #[derive(serde::Serialize)]
 pub(crate) struct ConversationContext {
     pub history_messages: usize,
     pub retained_history_messages: usize,
+    pub recalled_history_messages: usize,
     pub dialogue_bytes: usize,
+    pub global_memory_bytes: usize,
     pub budget_bytes: usize,
     pub draft_included: bool,
+}
+
+pub(crate) fn memory_prefix_bytes(memory: Option<&Value>) -> Result<usize> {
+    let mut size = JsonBytes::default();
+    if let Some(memory) = memory {
+        serde_json::to_writer(&mut size, memory)?;
+    }
+    Ok(size.0)
 }
 
 pub(crate) fn conversation_context(
     messages: &[Message],
     draft: &str,
     budget_bytes: usize,
+    memory: Option<&Value>,
 ) -> Result<ConversationContext> {
     let draft = (!draft.trim().is_empty()).then(|| Message {
         role: "user".into(),
         content: draft.into(),
     });
-    let first = dialogue_start(messages, draft.as_ref(), budget_bytes)?;
-    let retained = messages[first..].iter().filter(|message| dialogue(message));
+    let global_memory_bytes = memory_prefix_bytes(memory)?;
+    let (selection, recalled) = DialogueSelection::for_chat(messages, draft.as_ref(), budget_bytes.saturating_sub(global_memory_bytes))?;
+    let retained = messages[..selection.prefix_end].iter()
+        .chain(&messages[selection.recent..]).filter(|message| dialogue(message));
     let retained_history_messages = retained.clone().count();
-    let count = retained_history_messages + usize::from(draft.is_some());
-    let mut size = JsonBytes(2 + count.saturating_sub(1));
+    let count = retained_history_messages + usize::from(draft.is_some()) + usize::from(memory.is_some());
+    let mut size = JsonBytes(2 + count.saturating_sub(1) + global_memory_bytes);
     for message in retained.chain(draft.iter()) {
         serde_json::to_writer(&mut size, message)?;
     }
     Ok(ConversationContext {
         history_messages: messages.iter().filter(|message| dialogue(message)).count(),
         retained_history_messages,
-        dialogue_bytes: size.0,
+        recalled_history_messages: recalled.as_ref().map_or(0, |reading| reading.excerpt_count),
+        dialogue_bytes: size.0 + recalled.as_ref().map_or(0, |reading| reading.extra_bytes),
+        global_memory_bytes,
         budget_bytes,
         draft_included: draft.is_some(),
     })
@@ -674,17 +1065,22 @@ fn dialogue_window(
     messages: &[Message],
     question: &Message,
     bytes: usize,
+    memory: Option<Value>,
 ) -> Result<(Vec<Value>, bool)> {
-    let start = dialogue_start(messages, Some(question), bytes)?;
-    let fixed = messages[..start]
-        .iter()
-        .filter(|message| !dialogue(message));
-    let history = fixed
-        .chain(&messages[start..])
-        .chain([question])
-        .map(serde_json::to_value)
-        .collect::<std::result::Result<_, _>>()?;
-    Ok((history, start > 0))
+    // 每則問答已預留前置逗號，前綴只須扣除其 JSON 物件大小。
+    let bytes = bytes.saturating_sub(memory_prefix_bytes(memory.as_ref())?);
+    let selection = DialogueSelection::select(messages, Some(question), bytes)?;
+    let history = build_dialogue(messages, question, memory, &selection)?;
+    Ok((history, selection.recent > selection.prefix_end))
+}
+
+fn build_dialogue(messages: &[Message], question: &Message, memory: Option<Value>, selection: &DialogueSelection) -> Result<Vec<Value>> {
+    let mut history = Vec::with_capacity(messages.len() - selection.recent + selection.prefix_end + 1 + usize::from(memory.is_some()));
+    history.extend(memory);
+    for message in selection.retained(messages).chain([question]) {
+        history.push(serde_json::to_value(message)?);
+    }
+    Ok(history)
 }
 
 pub(crate) fn utf8_prefix_len(text: &str, limit: usize) -> usize {
@@ -708,8 +1104,7 @@ pub struct Agent<'a> {
     store: &'a mut Store,
     wire: &'a mut Wire,
     device: &'a Value,
-    tools: BTreeMap<&'static str, BTreeMap<&'a str, &'a Tool>>,
-    available: cli::Availability,
+    tools: ToolCatalog<'a>,
     revealed: BTreeSet<ToolId<'a>>,
     run: String,
     thread: String,
@@ -720,9 +1115,11 @@ pub struct Agent<'a> {
     reply_preview: Option<ReplyPreviewWriter>,
     private_calls: Vec<Observation>,
     pending_observations: Vec<Observation>,
-    has_sample_checkpoint: bool,
+    tool_result_page_bytes: usize,
+    has_tool_checkpoint: bool,
     guest_rejections: BTreeMap<(String, String), GuestRejection>,
     older_messages: Vec<Value>,
+    reply_usage: ReplyUsage,
     #[cfg(target_os = "linux")]
     vault_prompted: bool,
 }
@@ -733,72 +1130,14 @@ impl<'a> Agent<'a> {
         device: &'a Value,
         kernel: &'a [Tool],
     ) -> Self {
-        let mut tools = BTreeMap::<&'static str, BTreeMap<&'a str, &'a Tool>>::new();
-        let mut register = |tool: &'a Tool| {
-            tools
-                .entry(tool.namespace)
-                .or_default()
-                .entry(tool.name())
-                .or_insert(tool);
-        };
-        if cfg!(target_os = "linux") && device["kernel"].as_str() == Some("Linux") {
-            static HARDWARE: LazyLock<Tool> = LazyLock::new(|| Tool::new(
-                "desktop",
-                "list_hardware",
-                "List devices visible to this Linux system, including bus, hardware and firmware revisions, bound driver and its version when available. filter is a case-insensitive substring (empty for all). Page 1 refreshes the list. Follow next_page with the same filter to browse that snapshot.",
-                &["filter", "page"],
-            ));
-            register(&HARDWARE);
-        }
-        if crate::native_apps::available() {
-            static BUILD: LazyLock<Tool> = LazyLock::new(|| Tool::new(
-                "desktop",
-                "build_native_app",
-                "Build a native AgenticOS app on this device. language is c, cpp (C++20), or rust. Provide a single source file with a main entry. The app reads one line from stdin and returns display text on stdout when Run is tapped. A native app can present WebView or Vulkan content by printing AGENTICOS/VIEW/1 on the first line followed by the same view JSON accepted by design_app. C and C++ can include <agenticos.h>. Use install_app after building when requested.",
-                &["id", "language", "name_en", "name_zh", "source"],
-            ));
-            register(&BUILD);
-        }
-        #[cfg(target_os = "linux")]
-        if device["kernel"].as_str() == Some("Linux") && crate::vault::agent_enabled() {
-            static VAULT_TOOLS: LazyLock<[Tool; 3]> = LazyLock::new(|| {
-                [
-                    Tool::new("desktop", "vault_entries",
-                        "List the alias and protocol currently authorized by the user in Credential Vault (憑證金庫). Credentials and destinations are private. If locked, ask the user to authorize the item locally.", &[]),
-                    Tool::new("desktop", "vault_check",
-                        "Verify the connection for an authorized Credential Vault (憑證金庫) alias. Returns an HTTPS status for the stored URL, SSH authentication status, or SFTP subsystem status. Use the exact authorized alias. Never ask for credentials in the conversation.", &["alias"]),
-                    Tool::new("desktop", "vault_request",
-                        "Open Credential Vault (憑證金庫) so the user can review and enter credentials locally. Prefill a short alias, kind (https, ip, ssh, or sftp), and a public connection endpoint. HTTPS endpoints must be full URLs without userinfo, query, or fragment. For SSH or SFTP, port may be empty for 22. For HTTPS or IP, leave port empty. Never pass or request a password, key, token, or real username in chat. After requesting, wait for the user to enter and authorize the item locally.",
-                        &["alias", "kind", "endpoint", "port"]),
-                ]
-            });
-            for tool in VAULT_TOOLS.iter() {
-                register(tool);
-            }
-        }
-        let desktop: &'a [Tool] = &DESKTOP_TOOLS;
-        if wire.reply_questions_available() {
-            static ASK_USER: LazyLock<Tool> = LazyLock::new(|| Tool::new(
-                "desktop", "ask_user",
-                "Ask one consequential question with up to four choices and wait for the user's answer in the desktop. Supply one choice per line in options, or use an empty string for free text. Call this tool alone. Ask only for a decision, never for secrets or privileged approval. A skipped or expired question is not consent. Do not repeat an answered or skipped question.",
-                &["prompt", "options"],
-            ));
-            register(&ASK_USER);
-        }
-        for t in desktop
-            .iter()
-            .chain(kernel)
-            .chain(cli::tools().map(|tool| -> &'a Tool { tool }))
-        {
-            register(t);
-        }
+        let linux = device["kernel"].as_str() == Some("Linux");
+        let tools = tool_catalog(kernel, linux, wire.reply_questions_available());
         let thread = store.desktop.current.clone();
         Self {
             store,
             wire,
             device,
             tools,
-            available: cli::Availability::default(),
             revealed: BTreeSet::new(),
             run: Uuid::new_v4().to_string(),
             thread,
@@ -809,9 +1148,11 @@ impl<'a> Agent<'a> {
             reply_preview: None,
             private_calls: Vec::new(),
             pending_observations: Vec::new(),
-            has_sample_checkpoint: false,
+            tool_result_page_bytes: TOOL_RESULT_PAGE_BYTES,
+            has_tool_checkpoint: false,
             guest_rejections: BTreeMap::new(),
             older_messages: Vec::new(),
+            reply_usage: ReplyUsage::default(),
             #[cfg(target_os = "linux")]
             vault_prompted: false,
         }
@@ -851,10 +1192,10 @@ impl<'a> Agent<'a> {
         agent
     }
     fn tool(&self, namespace: &str, name: &str) -> Option<&'a Tool> {
-        self.tools.get(namespace)?.get(name).copied()
+        self.tools.get(namespace, name)
     }
     fn full_catalog(&self) -> bool {
-        self.tools.values().map(BTreeMap::len).sum::<usize>() <= 12
+        self.tools.len() <= 12
     }
     fn revealed(&self, tool: &Tool) -> bool {
         self.full_catalog()
@@ -862,9 +1203,9 @@ impl<'a> Agent<'a> {
             || self.revealed.contains(&tool.id())
     }
     fn reveal(&mut self, query: &str, limit: usize) -> Vec<&'a Tool> {
-        let tools = self.tools.values().flat_map(|group| group.values().copied());
-        let found = retrieval::search(tools, query, limit, |tool| {
-            self.available.includes(tool)
+        let mut available = cli::Availability::default();
+        let found = retrieval::search_catalog(&self.tools, query, limit, |tool| {
+            available.includes(tool)
         });
         self.revealed.extend(found.iter().copied().map(Tool::id));
         found
@@ -872,16 +1213,15 @@ impl<'a> Agent<'a> {
     fn discover(&mut self, query: &str) -> Value {
         let found = self.reveal(query, 6);
         if !found.is_empty() {
-            return json!({"matches": found.iter().map(|t| json!({
-                "namespace": t.namespace, "tool": t.schema()
-            })).collect::<Vec<_>>()});
+            return json!({"matches": found.iter().map(|t| t.lookup_schema()).collect::<Vec<_>>()});
         }
         let (scope, text) = retrieval::scope(query);
         let scope = scope.or_else(|| retrieval::qualified(text).map(|(ns, _)| ns));
         let mut names = Vec::new();
         let mut count = 0;
-        for tool in self.tools.values().flat_map(|group| group.values()) {
-            if scope.is_none_or(|ns| tool.namespace == ns) && self.available.includes(tool) {
+        let mut available = cli::Availability::default();
+        for tool in self.tools.iter(scope) {
+            if available.includes(tool) {
                 count += 1;
                 if names.len() < MAX_TOOL_NAME_HINTS {
                     names.push(format!("{}.{}", tool.namespace, tool.name()));
@@ -891,12 +1231,37 @@ impl<'a> Agent<'a> {
         json!({
             "matches": [], "available_names": names, "available_count": count,
             "namespace": scope, "more_names": count > names.len(),
-            "hint": "Search by task, enter an exact tool ID, or prefix keywords with cli:, system:, or desktop:."
+            "hint": "Search by task, enter an exact tool ID, or use list_tools with the namespace prefix and offset 0 to browse the catalog."
         })
     }
-    fn schemas(&self) -> Vec<Value> {
-        self.tools.iter().filter_map(|(&name, group)| {
-            let tools: Vec<_> = group.values().filter(|tool| self.revealed(tool))
+    fn browse_tools(&mut self, query: &str, offset: &str) -> Result<Value> {
+        const PAGE_SIZE: usize = 16;
+        let offset = retrieval::catalog_offset(offset).context("invalid_tool_catalog_offset")?;
+        let mut page = retrieval::catalog_matches(
+            &self.tools, query, offset, PAGE_SIZE + 1, &mut cli::Availability::default(),
+        );
+        let more = page.len() > PAGE_SIZE;
+        page.truncate(PAGE_SIZE);
+        Ok(json!({
+            "query": query,
+            "tools": page.iter().map(|tool| format!("{}.{}", tool.namespace, tool.name())).collect::<Vec<_>>(),
+            "next_offset": more.then(|| offset + page.len())
+        }))
+    }
+    fn model_tools(&self) -> Vec<&'a Tool> {
+        let mut available = cli::Availability::default();
+        let mut tools = Vec::new();
+        for name in ["desktop", "system", "cli"] {
+            let start = tools.len();
+            tools.extend(self.tools.iter(Some(name)).filter(|tool| self.revealed(tool) && available.includes(tool)));
+            tools[start..].sort_by_key(|tool| !retrieval::core(name, tool.name()));
+        }
+        tools
+    }
+    fn schemas(active: &[&Tool]) -> Vec<Value> {
+        // CLI 工具全按需載入。把該分類放在最後，首次加入 CLI 時保留原有前綴。
+        ["desktop", "system", "cli"].into_iter().filter_map(|name| {
+            let tools: Vec<_> = active.iter().filter(|tool| tool.namespace == name)
                 .map(|tool| tool.schema()).collect();
             if tools.is_empty() {
                 return None;
@@ -910,10 +1275,9 @@ impl<'a> Agent<'a> {
         }).collect()
     }
     fn resolve_unqualified(&self, name: &str) -> Option<&'a Tool> {
-        let mut tools = self
-            .tools
-            .values()
-            .filter_map(|group| group.get(name).copied());
+        let mut tools = TOOL_NAMESPACES
+            .into_iter()
+            .filter_map(|namespace| self.tools.get(namespace, name));
         let tool = tools.next()?;
         (tools.next().is_none() && self.revealed(tool)).then_some(tool)
     }
@@ -944,11 +1308,9 @@ impl<'a> Agent<'a> {
         records.iter().filter(|record| {
             record.thread == self.thread
                 && runs.contains(&record.run)
-                && !record.not_dispatched
-                && !matches!(
-                    record.name.as_str(),
-                    "find_tools" | "list_tool_results" | "read_tool_result" | "read_conversation"
-                )
+                && (!record.not_dispatched || tool_outcome::interrupted_before_dispatch(record))
+                && !record.is_result_lookup()
+                && !matches!(record.name.as_str(), "find_tools" | "list_tools" | "read_conversation")
         })
     }
 
@@ -998,7 +1360,7 @@ impl<'a> Agent<'a> {
     fn tool_batch(
         &self,
         items: Vec<Value>,
-    ) -> std::result::Result<(Vec<Value>, Vec<Call>), &'static str> {
+    ) -> std::result::Result<(Vec<Value>, Vec<Call>), String> {
         let mut items_for_history = Vec::with_capacity(items.len());
         let mut calls: Vec<Call> = Vec::new();
         let mut received_calls = 0;
@@ -1006,10 +1368,11 @@ impl<'a> Agent<'a> {
             if item["type"] == "function_call" {
                 received_calls += 1;
                 if received_calls > MAX_CALLS_PER_ROUND {
-                    return Err("A batch may contain at most eight tool calls.");
+                    return Err("A batch may contain at most eight tool calls.".into());
                 }
-                let mut call = Call::deserialize(&item)
-                    .map_err(|_| "A tool call had invalid fields or arguments. Supply a JSON object with string values matching the tool schema.")?;
+                let mut call = Call::deserialize(&item).map_err(|_| format!(
+                    "Tool call {received_calls} had invalid fields or arguments. Supply a JSON object with unique parameter names and string values matching the tool schema."
+                ))?;
                 if call.namespace.is_empty() {
                     if let Some((ns, name)) = retrieval::qualified(&call.name) {
                         ns.clone_into(&mut call.namespace);
@@ -1023,14 +1386,14 @@ impl<'a> Agent<'a> {
                     }
                 }
                 if call.call_id.trim().is_empty() {
-                    return Err("Each tool call needs a nonempty call ID.");
+                    return Err(format!("Tool call {received_calls} needs a nonempty call ID."));
                 }
                 if let Some(previous) = self.prior_observation(&call.call_id) {
                     if previous.name != call.name
                         || call.signature().ok().as_deref() != Some(&previous.arguments)
                     {
                         return Err(
-                            "A tool call reused a completed call ID with different parameters. Use a new ID for a new invocation.",
+                            "A tool call reused a completed call ID with different parameters. Use a new ID for a new invocation.".into(),
                         );
                     }
                     // 原來的呼叫與結果都已在模型歷史中，保留原有配對即可。
@@ -1038,7 +1401,7 @@ impl<'a> Agent<'a> {
                 }
                 if let Some(previous) = calls.iter().find(|prev| prev.call_id == call.call_id) {
                     if previous != &call {
-                        return Err("Each different tool invocation needs a distinct call ID.");
+                        return Err("Each different tool invocation needs a distinct call ID.".into());
                     }
                     continue;
                 }
@@ -1048,11 +1411,11 @@ impl<'a> Agent<'a> {
         }
         if calls.is_empty() {
             return Err(
-                "All these tool calls were already completed. Use the existing results or submit a new call with a distinct ID.",
+                "All these tool calls were already completed. Use the existing results or submit a new call with a distinct ID.".into(),
             );
         }
         if calls.len() > 1 && calls.iter().any(|call| call.namespace == "desktop" && call.name == "ask_user") {
-            return Err("Call ask_user by itself. Wait for the decision before issuing other tool calls.");
+            return Err("Call ask_user by itself. Wait for the decision before issuing other tool calls.".into());
         }
         Ok((items_for_history, calls))
     }
@@ -1062,6 +1425,7 @@ impl<'a> Agent<'a> {
         let started = Instant::now();
         let args = &call.arguments;
         let mut tracked = false;
+        let mut receipt = None;
         let result = match reply_question(&args["prompt"], &args["options"]) {
             Err(error) => Err(error),
             Ok(_) if self.temporary.is_some() || !self.wire.reply_questions_available() => {
@@ -1074,12 +1438,15 @@ impl<'a> Agent<'a> {
                     options: args["options"].clone(),
                 }))?;
                 match self.wire.ask_reply_question(&prompt, &options, Duration::from_secs(120)) {
-                    Ok(decision) => Ok(match decision {
-                        ReplyDecision::Choice(index) => json!({"question":prompt,"answered":true,"source":"choice","answer":options[index]}),
-                        ReplyDecision::Text(text) => json!({"question":prompt,"answered":true,"source":"text","answer":text}),
-                        ReplyDecision::Skipped => json!({"question":prompt,"answered":false,"reason":"skipped"}),
-                        ReplyDecision::Expired => json!({"question":prompt,"answered":false,"reason":"expired"}),
-                    }),
+                    Ok((decision, id)) => {
+                        receipt = id;
+                        Ok(match decision {
+                            ReplyDecision::Choice(index) => json!({"question":prompt,"answered":true,"source":"choice","answer":options[index]}),
+                            ReplyDecision::Text(text) => json!({"question":prompt,"answered":true,"source":"text","answer":text}),
+                            ReplyDecision::Skipped => json!({"question":prompt,"answered":false,"reason":"skipped"}),
+                            ReplyDecision::Expired => json!({"question":prompt,"answered":false,"reason":"expired"}),
+                        })
+                    }
                     Err(error) if tracked => return Err(error),
                     Err(error) => Err(error),
                 }
@@ -1097,6 +1464,9 @@ impl<'a> Agent<'a> {
         }
         if tracked {
             self.store.journal_reply_question(&self.run, None)?;
+        }
+        if let Some(id) = receipt {
+            let _ = self.wire.send(crate::wire::REPLY_QUESTION, &format!("saved\t{id}"));
         }
         Ok(self.reveal_result_pager(output))
     }
@@ -1153,14 +1523,21 @@ impl<'a> Agent<'a> {
     }
 
     fn tool_history(&self, tool: &str, cursor: &str) -> Result<Value> {
-        let (scope, offset) = cursor.rsplit_once(':').unwrap_or(("", cursor));
+        let (state, range) = cursor
+            .split_once(':')
+            .and_then(|(prefix, rest)| {
+                tool_outcome::ToolOutcome::from_status(prefix).map(|state| (state, rest))
+            })
+            .map_or((None, cursor), |(state, rest)| (Some(state), rest));
+        let (scope, offset) = range.rsplit_once(':').unwrap_or(("", range));
         let skip = offset.parse::<usize>()?;
-        if self.temporary.is_some() {
+        let current = scope == "current";
+        if self.temporary.is_some() && !current {
             return Ok(json!({"entries": [], "next_cursor": null}));
         }
         let thread = self.store.desktop.active().ok().filter(|thread| thread.id == self.thread);
         let runs = match scope {
-            "" => None,
+            "" | "current" => None,
             "latest" => Some(thread.map_or(&[][..], |thread| thread.latest_question_runs())),
             _ => {
                 let message = scope.strip_prefix("question:").context("工具紀錄查詢範圍無效")?;
@@ -1171,20 +1548,23 @@ impl<'a> Agent<'a> {
         };
         let tool = tool.trim();
         let qualified = retrieval::qualified(tool);
-        let mut records = self
-            .store
-            .desktop
-            .observations
+        let (saved, pending) = if self.temporary.is_some() {
+            (&[][..], self.private_calls.as_slice())
+        } else {
+            (
+                self.store.desktop.observations.as_slice(),
+                if current { self.pending_observations.as_slice() } else { &[] },
+            )
+        };
+        let mut records = saved
             .iter()
+            .chain(pending)
             .rev()
             .filter(|entry| {
                 entry.thread == self.thread
-                    && entry.run != self.run
+                    && (entry.run == self.run) == current
                     && runs.is_none_or(|runs| runs.contains(&entry.run))
-                    && !matches!(
-                        entry.name.as_str(),
-                        "list_tool_results" | "read_tool_result"
-                    )
+                    && !entry.is_result_lookup()
                     && match qualified {
                         Some((ns, name)) => {
                             entry.name.eq_ignore_ascii_case(name)
@@ -1192,17 +1572,20 @@ impl<'a> Agent<'a> {
                         }
                         None => tool.is_empty() || entry.name.eq_ignore_ascii_case(tool),
                     }
+                    && state.is_none_or(|state| tool_outcome::ToolOutcome::of(entry) == state)
             })
             .skip(skip);
         let entries: Vec<_> = records
             .by_ref()
             .take(TOOL_HISTORY_PAGE_ROWS)
             .map(|entry| {
+                let result_ref = if current { entry.call.clone() } else { entry.result_ref() };
+                let outcome = state.unwrap_or_else(|| tool_outcome::ToolOutcome::of(entry));
                 let mut row = json!({
                     "tool": entry.name,
-                    "result_ref": entry.result_ref(),
+                    "result_ref": result_ref,
                     "total_bytes": entry.result.len(),
-                    "execution_state": tool_outcome::ToolOutcome::of(entry).status(),
+                    "execution_state": outcome.status(),
                 });
                 if let Some(scope) = entry.namespace() {
                     row["namespace"] = json!(scope);
@@ -1210,28 +1593,48 @@ impl<'a> Agent<'a> {
                 if let Some(duration) = entry.duration_ms {
                     row["duration_ms"] = json!(duration);
                 }
+                if let Some(time) = entry.recorded_at_ms() {
+                    row["recorded_at_ms"] = json!(time);
+                }
+                if entry.result_is_private() {
+                    row["result_available"] = json!(false);
+                } else if let Some(file) = tool_result::file_output(entry) {
+                    row["file_path"] = json!(file.path);
+                    row["file_bytes"] = json!(file.content.len());
+                }
                 row
             })
             .collect();
         let next = records.next().map(|_| {
             let offset = skip + entries.len();
-            if scope.is_empty() { offset.to_string() } else { format!("{scope}:{offset}") }
+            cursor.rsplit_once(':').map_or_else(
+                || offset.to_string(),
+                |(prefix, _)| format!("{prefix}:{offset}"),
+            )
         });
         Ok(json!({"entries": entries, "next_cursor": next}))
     }
 
-    fn result_page(&self, call_id: &str, offset: &str) -> Result<Value> {
+    fn result_observation(&self, call_id: &str) -> Result<&Observation> {
         let observation = self
             .prior_observation(call_id)
             .or_else(|| self.saved_observation(call_id))
-            .ok_or_else(|| anyhow::anyhow!("目前對話找不到指定的工具結果"))?;
-        let result = &observation.result;
+            .context("目前對話找不到指定的工具結果")?;
+        ensure!(
+            !observation.result_is_private(),
+            "憑證金庫紀錄只顯示工具狀態與耗時"
+        );
+        Ok(observation)
+    }
+
+    fn result_page(&self, call_id: &str, offset: &str) -> Result<Value> {
+        let result = &self.result_observation(call_id)?.result;
         let offset = offset.parse::<usize>()?;
         ensure!(
             result.is_char_boundary(offset),
             "請使用工具提供的 UTF-8 位元組位置"
         );
-        let end = utf8_prefix_len(result, offset.saturating_add(TOOL_RESULT_PAGE_BYTES));
+        let end = utf8_prefix_len(result, offset.saturating_add(self.tool_result_page_bytes));
         Ok(json!({
             "call_id": call_id,
             "chunk": &result[offset..end],
@@ -1240,11 +1643,15 @@ impl<'a> Agent<'a> {
         }))
     }
 
+    fn result_matches(&self, call_id: &str, query: &str, offset: &str) -> Result<Value> {
+        let result = &self.result_observation(call_id)?.result;
+        let page = tool_result::search(result, query, offset.parse::<usize>()?)?;
+        let mut response = serde_json::to_value(page)?;
+        response["call_id"] = json!(call_id);
+        Ok(response)
+    }
+
     fn conversation_page(&self, query: &str, cursor: &str) -> Result<Value> {
-        let (skip, offset): (usize, usize) = match cursor.split_once(':') {
-            Some((index, offset)) => (index.parse()?, offset.parse()?),
-            None => (cursor.parse()?, 0),
-        };
         let temporary_history = self
             .temporary_history
             .map(|messages| messages.lock().unwrap_or_else(|e| e.into_inner()));
@@ -1264,11 +1671,27 @@ impl<'a> Agent<'a> {
                     .filter_map(|row| Some((row["role"].as_str()?, row["content"].as_str()?))),
             );
         let total = saved.len() + self.older_messages.len();
+        if let Some(skip) = cursor.strip_prefix("turns:") {
+            return crate::session::conversation_search::turn_matches(rows.rev(), query, skip.parse()?);
+        }
+        if let Some(skip) = cursor.strip_prefix("matches:") {
+            return crate::session::conversation_search::message_matches(rows.rev(), query, skip.parse()?);
+        }
+        let (skip, offset): (usize, Option<usize>) = match cursor.split_once(':') {
+            Some((index, offset)) => (index.parse()?, Some(offset.parse()?)),
+            None => (cursor.parse()?, None),
+        };
+        let pattern = crate::session::conversation_search::literal_pattern(query)?;
         for (index, (role, text)) in rows.rev().enumerate().skip(skip) {
-            if !text.contains(query) {
+            if !matches!(role, "user" | "assistant") {
                 continue;
             }
-            let start = if index == skip { offset } else { 0 };
+            let hit = pattern.as_ref().and_then(|pattern| pattern.find(text));
+            if pattern.is_some() && hit.is_none() {
+                continue;
+            }
+            let position = hit.map_or(0, |hit| utf8_prefix_len(text, hit.start().saturating_sub(160)));
+            let start = if index == skip { offset.unwrap_or(position) } else { position };
             ensure!(
                 text.is_char_boundary(start),
                 "請使用工具提供的 UTF-8 位元組位置"
@@ -1279,14 +1702,24 @@ impl<'a> Agent<'a> {
             } else {
                 (index + 1 < total).then(|| (index + 1).to_string())
             };
-            return Ok(json!({"role":role,"content":&text[start..end],"next_cursor":next}));
+            return Ok(json!({
+                "role": role, "content": &text[start..end], "offset": start, "total_bytes": text.len(),
+                "start_cursor": format!("{index}:0"), "next_cursor": next,
+            }));
         }
         Ok(json!({"role":null,"content":null,"next_cursor":null}))
     }
 
+    fn reveal_result_tools(&mut self) {
+        self.revealed.extend([
+            ("desktop", "read_tool_result"),
+            ("desktop", "search_tool_result"),
+        ]);
+    }
+
     fn reveal_result_pager(&mut self, (output, needs_pager): (Value, bool)) -> Value {
         if needs_pager {
-            self.revealed.insert(("desktop", "read_tool_result"));
+            self.reveal_result_tools();
         }
         output
     }
@@ -1310,19 +1743,80 @@ impl<'a> Agent<'a> {
         tool_outcome::unresolved(self.resumed_observations().chain(current))
     }
 
-    fn restore_tool_outputs(&self, history: &mut [Value]) {
+    fn restore_tool_outputs(&self, history: &mut [Value], budget: usize) -> Result<()> {
+        let mut available = budget.saturating_sub(tool_output_bytes(history)?);
         for item in history
             .iter_mut()
+            .rev()
             .filter(|item| item["type"] == "function_call_output")
         {
+            if available == 0 {
+                break;
+            }
             if let (Some(call_id), Some(output)) =
                 (item["call_id"].as_str(), item["output"].as_str())
                 && let Some(original) = self.prior_observation(call_id)
                 && output.len() < original.result.len()
             {
-                item["output"] = Value::String(original.result.clone());
+                let needed = quoted_bytes(&original.result)?.saturating_sub(quoted_bytes(output)?);
+                if needed <= available {
+                    available -= needed;
+                    item["output"] = Value::String(original.result.clone());
+                }
             }
         }
+        Ok(())
+    }
+
+    fn compact_tool_outputs(
+        &mut self,
+        history: &mut [Value],
+        budget: usize,
+        can_page: bool,
+    ) -> Result<bool> {
+        let mut minimum_bytes = tool_output_bytes(history)?;
+        if minimum_bytes <= budget {
+            return Ok(false);
+        }
+        let mut candidates = Vec::new();
+        for (index, item) in history.iter().enumerate() {
+            if item["type"] != "function_call_output" {
+                continue;
+            }
+            let Some((output, original)) = item["output"].as_str().zip(
+                item["call_id"].as_str().and_then(|id| self.prior_observation(id)),
+            ) else {
+                continue;
+            };
+            let minimum = result_preview(&original.call, &original.result, 0);
+            let size = quoted_bytes(&minimum)?;
+            let delta = quoted_bytes(output)?.saturating_sub(size);
+            if delta != 0 {
+                minimum_bytes -= delta;
+                candidates.push((index, original, minimum, size, delta));
+            }
+        }
+        // 先為各筆結果保留原始參照，剩餘預算從最新的工具結果開始分配。
+        let mut available = budget.saturating_sub(minimum_bytes);
+        let mut reduced = false;
+        for (index, original, mut preview, minimum, full_delta) in candidates.into_iter().rev() {
+            if full_delta <= available {
+                available -= full_delta;
+                continue;
+            }
+            let excerpt = result_preview(&original.call, &original.result, TOOL_RETRY_PREVIEW_BYTES);
+            let extra = quoted_bytes(&excerpt)?.saturating_sub(minimum);
+            if extra <= available && extra < full_delta {
+                available -= extra;
+                preview = excerpt;
+            }
+            history[index]["output"] = Value::String(preview);
+            reduced = true;
+        }
+        if reduced && can_page {
+            self.reveal_result_tools();
+        }
+        Ok(reduced)
     }
 
     fn reference_final_tool_pages(&self, history: &mut [Value]) -> Vec<(usize, Value)> {
@@ -1391,7 +1885,7 @@ impl<'a> Agent<'a> {
         history: &mut Vec<Value>,
         initial: usize,
         final_only: bool,
-        mut tool_budget: usize,
+        tool_budget: usize,
     ) -> Result<bool> {
         let older = |item: &Value| {
             matches!(item["role"].as_str(), Some("user" | "assistant"))
@@ -1450,45 +1944,12 @@ impl<'a> Agent<'a> {
                 }
             }
         }
-        let mut reveal_pager = false;
-        // 模型已回報超限，依 JSON 實際大小優先留下最近的工具證據。
-        for item in history
-            .iter_mut()
-            .rev()
-            .filter(|item| item["type"] == "function_call_output")
-        {
-            let Some(output) = item["output"].as_str() else {
-                continue;
-            };
-            let mut size = JsonBytes::default();
-            serde_json::to_writer(&mut size, output)?;
-            if size.0 > tool_budget
-                && let Some(original) = item["call_id"]
-                    .as_str()
-                    .and_then(|id| self.prior_observation(id))
-            {
-                let preview =
-                    result_preview(&original.call, &original.result, TOOL_RETRY_PREVIEW_BYTES);
-                let mut preview_size = JsonBytes::default();
-                serde_json::to_writer(&mut preview_size, &preview)?;
-                if preview_size.0 < size.0 {
-                    item["output"] = Value::String(preview);
-                    size = preview_size;
-                    reveal_pager = true;
-                    reduced = true;
-                }
-            }
-            tool_budget = tool_budget.saturating_sub(size.0);
-        }
-        if reveal_pager && !final_only {
-            self.revealed.insert(("desktop", "read_tool_result"));
-        }
-        Ok(reduced)
+        Ok(self.compact_tool_outputs(history, tool_budget, !final_only)? || reduced)
     }
 
-    fn tool_available(&mut self, call: &Call) -> bool {
+    fn tool_available(&self, call: &Call) -> bool {
         self.tool(&call.namespace, &call.name)
-            .is_some_and(|tool| tool.accepts(&call.arguments) && self.available.includes(tool))
+            .is_some_and(|tool| tool.accepts(&call.arguments) && cli::available(tool))
     }
 
     fn can_sample_in_parallel(&mut self, call: &Call) -> bool {
@@ -1501,14 +1962,14 @@ impl<'a> Agent<'a> {
     fn flush_observations(&mut self) -> Result<()> {
         self.store
             .append_observations(self.pending_observations.drain(..))?;
-        if self.has_sample_checkpoint {
+        if self.has_tool_checkpoint {
             self.store.clear_reply_tool_checkpoint()?;
-            self.has_sample_checkpoint = false;
+            self.has_tool_checkpoint = false;
         }
         Ok(())
     }
 
-    fn checkpoint_samples(&mut self, rows: &[Option<Observation>]) -> Result<()> {
+    fn checkpoint_tool_progress(&mut self, rows: &[Option<Observation>]) -> Result<()> {
         if self.temporary.is_some() {
             return Ok(());
         }
@@ -1517,17 +1978,17 @@ impl<'a> Agent<'a> {
             .iter()
             .chain(rows.iter().flatten())
             .collect();
-        self.has_sample_checkpoint = true;
+        self.has_tool_checkpoint = true;
         self.store.checkpoint_reply_tools(&entries)
     }
 
     fn record_not_dispatched(&mut self, calls: &[Call], reason: &str) -> Result<()> {
-        let observations = if self.temporary.is_some() {
-            &mut self.private_calls
-        } else {
-            &mut self.pending_observations
-        };
         for call in calls {
+            let observations = if self.temporary.is_some() || call.keeps_result_in_turn() {
+                &mut self.private_calls
+            } else {
+                &mut self.pending_observations
+            };
             observations.push(call.observation(
                 &self.thread,
                 &self.run,
@@ -1538,7 +1999,19 @@ impl<'a> Agent<'a> {
         Ok(())
     }
 
-    fn show_tools<'call>(&mut self, calls: impl Iterator<Item = &'call Call>) -> Result<()> {
+    fn show_tools<'call>(&mut self, calls: impl Iterator<Item = &'call Call>, start: bool) -> Result<()> {
+        let mut calls = calls.peekable();
+        if calls.peek().is_none() {
+            return self.wire.send(TOOL_ACTIVITY_FRAME, "");
+        }
+        if self.wire.tool_activity_details() {
+            use std::fmt::Write as _;
+            let mut frame = if start { "v1\tstart\n" } else { "v1\tupdate\n" }.to_owned();
+            for call in calls {
+                writeln!(frame, "{}\t{}", call.namespace, call.name)?;
+            }
+            return self.wire.send(TOOL_ACTIVITY_FRAME, &frame);
+        }
         let names: Vec<_> = calls.map(|call| call.name.as_str()).collect();
         self.wire.send(TOOL_ACTIVITY_FRAME, &names.join(" · "))
     }
@@ -1548,9 +2021,9 @@ impl<'a> Agent<'a> {
         calls: impl Iterator<Item = &'call Call>,
         operation: impl FnOnce(&mut Self) -> Result<T>,
     ) -> Result<T> {
-        self.show_tools(calls)?;
+        self.show_tools(calls, true)?;
         let result = operation(self);
-        let finished = self.show_tools(std::iter::empty());
+        let finished = self.show_tools(std::iter::empty(), false);
         result.and_then(|value| finished.map(|()| value))
     }
 
@@ -1601,7 +2074,7 @@ impl<'a> Agent<'a> {
         };
         let mut progress = Ok(());
         if batch.workers.is_empty() {
-            progress = self.checkpoint_samples(&rows);
+            progress = self.checkpoint_tool_progress(&rows);
         } else {
             let mut complete = |index: usize, (answer, duration): (Result<Value>, Option<u32>)| {
                 let record = (|| {
@@ -1621,14 +2094,14 @@ impl<'a> Agent<'a> {
                     }
                     rows[original_slot.context("缺少原始取樣的呼叫位置")?] = Some(original);
                     // 以原呼叫位置保存已完成的結果。前面的取樣仍執行時也可復原本筆。
-                    self.checkpoint_samples(&rows)?;
+                    self.checkpoint_tool_progress(&rows)?;
                     let active = batch
                         .workers
                         .iter()
                         .zip(&signatures)
                         .filter_map(|(&call, signature)| signature.is_some().then_some(call));
                     if progress.is_ok() && active.clone().next().is_some() {
-                        self.show_tools(active)?;
+                        self.show_tools(active, false)?;
                     }
                     Ok(())
                 })();
@@ -1799,6 +2272,7 @@ impl<'a> Agent<'a> {
                 self.private_calls.push(record);
             } else {
                 self.pending_observations.push(record);
+                self.checkpoint_tool_progress(&[])?;
             }
             return Ok(output);
         }
@@ -1929,7 +2403,11 @@ impl<'a> Agent<'a> {
             Ok(out) => {
                 // 一般工作區變更可能影響其他路徑，包括父目錄是否存在。
                 self.guest_rejections.clear();
-                json!({"command":call.name,"stdout":out})
+                if call.name == "write" {
+                    json!({"command":call.name,"stdout":out,"produced_path":path})
+                } else {
+                    json!({"command":call.name,"stdout":out})
+                }
             }
             Err(error) if status_code(&error) == "stopped_before_dispatch" => {
                 not_dispatched = true;
@@ -1970,6 +2448,7 @@ impl<'a> Agent<'a> {
             record.guest_outcome = None;
             record.not_dispatched = not_dispatched;
             record.duration_ms = duration;
+            record.mark_recorded();
         } else {
             self.store.confirm_last_observation(result, not_dispatched, duration)?;
         }
@@ -1988,9 +2467,8 @@ impl<'a> Agent<'a> {
             }
             call.output(&old.result)
         } else {
-            let definition = self
-                .tool(&call.namespace, &call.name)
-                .filter(|tool| self.available.includes(tool));
+            let registered = self.tool(&call.namespace, &call.name);
+            let definition = registered.filter(|tool| cli::available(tool));
             let tool = definition.filter(|tool| tool.accepts(args)).map(Tool::id);
             if tool == Some(("desktop", "ask_user")) {
                 return self.execute_reply_question(call, signature);
@@ -2018,8 +2496,16 @@ impl<'a> Agent<'a> {
                         json!({
                             "error": "invalid_tool_arguments",
                             "namespace": definition.namespace, "tool": definition.schema(),
+                            "argument_issues": definition.argument_issues(args),
                             "execution_state": "not_dispatched", "dispatched": false,
-                            "hint": "Send a new call ID with the required parameters."
+                            "hint": "Supply the missing parameters, omit extra parameters, and use a listed choice for each invalid value. Use a new call ID."
+                        })
+                    } else if let Some(tool) = registered {
+                        json!({
+                            "error": "tool_unavailable",
+                            "tool": format!("{}.{}", tool.namespace, tool.name()),
+                            "execution_state": "not_dispatched", "dispatched": false,
+                            "hint": "This tool is currently unavailable. Use find_tools to look for an available alternative or report the missing capability."
                         })
                     } else {
                         json!({
@@ -2053,8 +2539,11 @@ impl<'a> Agent<'a> {
                 Some(("desktop", "read_tool_result")) => {
                     Some(self.result_page(&args["call_id"], &args["offset"]))
                 }
+                Some(("desktop", "search_tool_result")) => {
+                    Some(self.result_matches(&args["call_id"], &args["query"], &args["offset"]))
+                }
                 Some(("desktop", "list_tool_results")) => {
-                    self.revealed.insert(("desktop", "read_tool_result"));
+                    self.reveal_result_tools();
                     Some(self.tool_history(&args["tool"], &args["cursor"]))
                 }
                 Some(("desktop", "read_conversation")) => {
@@ -2078,6 +2567,20 @@ impl<'a> Agent<'a> {
                     Some(Ok(Value::Array(d.apps.iter().map(|(id, app)| {
                         json!({"id": id, "name": apps::localized(&app.manifest.name, &d.language), "revision": app.manifest.revision, "installed": app.installed})
                     }).collect())))
+                }
+                Some(("desktop", "search_apps")) => {
+                    let d = &self.store.desktop;
+                    let report = (|| {
+                        let installed_only = match args["scope"].as_str() {
+                            "installed" => true,
+                            "all" => false,
+                            _ => anyhow::bail!("scope 必須是 installed 或 all"),
+                        };
+                        let offset = args["offset"].parse::<usize>().context("應用程式索引無效")?;
+                        let page = apps::catalog::page(&d.apps, &d.language, &args["query"], installed_only, offset)?;
+                        Ok(serde_json::to_value(page)?)
+                    })();
+                    Some(report)
                 }
                 Some(("desktop", "get_weather")) => Some(crate::weather::lookup(
                     &args["location"],
@@ -2106,6 +2609,9 @@ impl<'a> Agent<'a> {
                 Some(("desktop", "find_tools")) => {
                     Some(Ok(self.discover(&args["query"])))
                 }
+                Some(("desktop", "list_tools")) => {
+                    Some(self.browse_tools(&args["query"], &args["offset"]))
+                }
                 Some(_) => None,
             };
             if read_result.is_none() {
@@ -2118,31 +2624,30 @@ impl<'a> Agent<'a> {
                 let output = call.output(&observation.result);
                 (observation, output)
             };
+            let stop = self.stop.map(Arc::as_ref);
+            let until = self.temporary;
             if let Some(answer) = read_result {
                 let (observation, output) = record(answer, read_started);
-                if self.temporary.is_some()
-                    || matches!(
-                        tool,
-                        Some(("desktop", "read_conversation" | "read_tool_result"))
-                    )
-                {
+                if self.temporary.is_some() || call.keeps_result_in_turn() {
                     // 原文已有紀錄，續讀分頁留在當前回答即可。
                     self.private_calls.push(observation);
                 } else {
                     self.pending_observations.push(observation);
+                    // 開始下一個工具前，先保存這筆循序查詢的結果。
+                    self.checkpoint_tool_progress(&[])?;
                 }
                 output
             } else if self.temporary.is_some() {
                 let (observation, output) = self.store.update(|d| {
                     let started = Instant::now();
-                    Ok(record(change_desktop(&call.name, args, d), started))
+                    Ok(record(change_desktop(&call.name, args, d, stop, until), started))
                 })?;
                 self.private_calls.push(observation);
                 output
             } else {
                 self.store.update(|d| {
                     let started = Instant::now();
-                    let (observation, output) = record(change_desktop(&call.name, args, d), started);
+                    let (observation, output) = record(change_desktop(&call.name, args, d, stop, until), started);
                     d.observations.push(observation);
                     Ok(output)
                 })?
@@ -2161,11 +2666,12 @@ impl<'a> Agent<'a> {
         let budget = model
             .dialogue_byte_budget()
             .unwrap_or(DIALOGUE_WINDOW_BYTES);
+        let mut recall = None;
         let (mut history, shortened) = if let Some(messages) = self.temporary_history {
             let messages = messages.lock().unwrap_or_else(|e| e.into_inner());
-            dialogue_window(&messages, question, budget)?
+            dialogue_window(&messages, question, budget, None)?
         } else if self.temporary.is_some() {
-            dialogue_window(&[], question, budget)?
+            dialogue_window(&[], question, budget, None)?
         } else {
             let messages = &self.store.desktop.active()?.messages;
             let earlier = if self.resume_saved {
@@ -2175,16 +2681,25 @@ impl<'a> Agent<'a> {
             } else {
                 messages.as_slice()
             };
-            dialogue_window(earlier, question, budget)?
+            let memory = self.store.global_memory_prompt().context(crate::Fault("memory_io"))?;
+            let bytes = budget.saturating_sub(memory_prefix_bytes(memory.as_ref())?);
+            let (selection, recalled) = DialogueSelection::for_chat(earlier, Some(question), bytes)?;
+            let history = build_dialogue(earlier, question, memory, &selection)?;
+            recall = recalled.map(|reading| (history.len() - 1, Value::String(reading.content)));
+            (history, selection.recent > selection.prefix_end)
         };
         if self.resume_saved && self.temporary.is_none() {
             self.restore_reply_question(&mut history)?;
         }
-        self.answer_in_window(model, history, shortened)
+        self.answer_in_window(model, history, shortened, recall)
     }
 
     pub fn answer(&mut self, model: &mut dyn Model, history: Vec<Value>) -> Result<String> {
-        self.answer_in_window(model, history, false)
+        self.answer_in_window(model, history, false, None)
+    }
+
+    pub(crate) fn reply_usage(&self) -> Option<ReplyUsage> {
+        (self.reply_usage.rounds > 0).then_some(self.reply_usage)
     }
 
     fn answer_in_window(
@@ -2192,7 +2707,9 @@ impl<'a> Agent<'a> {
         model: &mut dyn Model,
         mut history: Vec<Value>,
         shortened: bool,
+        mut recall: Option<(usize, Value)>,
     ) -> Result<String> {
+        self.reply_usage = ReplyUsage::default();
         self.guest_rejections.clear();
         if shortened {
             self.revealed.insert(("desktop", "read_conversation"));
@@ -2206,7 +2723,7 @@ impl<'a> Agent<'a> {
                 .rev()
                 .any(|record| {
                     record.thread == self.thread
-                        && !record.not_dispatched
+                        && (!record.not_dispatched || tool_outcome::interrupted_before_dispatch(record))
                         && unanswered.contains(&record.run)
                 });
         if prior_evidence {
@@ -2214,7 +2731,7 @@ impl<'a> Agent<'a> {
         }
         let resume_receipts = self.resume_receipts();
         if resume_receipts.is_some() {
-            self.revealed.insert(("desktop", "read_tool_result"));
+            self.reveal_result_tools();
         }
         // 近期提問保留「再查一次」等追問的上下文，當前提問的命中優先。
         for (i, query) in history
@@ -2231,22 +2748,29 @@ impl<'a> Agent<'a> {
         let mut hardware = crate::hardware::Pages::default();
         let mut tool_rounds = 0;
         let mut repairs = 0;
-        let mut repair = None;
+        let mut repair: Option<String> = None;
         let mut retried_length = false;
         let mut retried_tool_batch = false;
         let mut retried_context = false;
         let mut reviewing_tools = false;
-        let mut cached_tool_count = None;
+        let mut cached_tool_ids = Vec::new();
         let mut cached_schemas = Vec::new();
         let mut sample_limit = None;
+        let model_budget = model.dialogue_byte_budget();
+        let normal_tool_budget = model_budget.unwrap_or(TOOL_WINDOW_BYTES)
+            .min(TOOL_WINDOW_BYTES);
+        let mut tool_budget = normal_tool_budget;
+        // 續讀的 JSON 內容還會再跳脫一次，預留同批其他證據的空間。
+        self.tool_result_page_bytes = TOOL_RESULT_PAGE_BYTES.min((tool_budget / 5).max(4));
+        let mut previews = self.compact_tool_outputs(&mut history, tool_budget, true)?;
         loop {
             let final_only = tool_rounds == MAX_TOOL_ROUNDS;
             let mut referenced_pages = Vec::new();
             let mut directive = if final_only {
                 let mut text = "The tool budget for this turn is exhausted. Give the user a final answer based on the available results. Clearly state anything that remains incomplete.".to_owned();
                 if !retried_context && self.revealed.contains(&("desktop", "read_tool_result")) {
-                    // 最後一輪無法再呼叫續讀工具，先補回曾經簡化的結果。
-                    self.restore_tool_outputs(&mut history);
+                    // 最後一輪僅在剩餘預算足夠時補回曾經簡化的結果。
+                    self.restore_tool_outputs(&mut history, tool_budget)?;
                     referenced_pages = self.reference_final_tool_pages(&mut history);
                     if !referenced_pages.is_empty() {
                         text.push_str(" A tool page with source_output_included refers to the complete function_call_output with its call_id in this request.");
@@ -2261,7 +2785,7 @@ impl<'a> Agent<'a> {
                 let resume = directive.get_or_insert_with(String::new);
                 resume.push_str(" The user chose to resume the last unanswered request. Continue that request and report the outcome.");
                 if prior_evidence {
-                    resume.push_str(" First inspect this question's recorded outcomes with list_tool_results (cursor latest:0) and read_tool_result as needed. Reuse completed work and verify unknown outcomes before reissuing any changes.");
+                    resume.push_str(" First inspect this question's recorded outcomes with list_tool_results (cursor latest:0) and read_tool_result as needed. Reuse completed work, check which unstarted steps are still needed, and verify unknown outcomes before reissuing any changes.");
                 }
             } else if prior_evidence && !final_only {
                 directive.get_or_insert_with(String::new).push_str(
@@ -2273,12 +2797,16 @@ impl<'a> Agent<'a> {
             }
             if shortened || retried_context {
                 directive.get_or_insert_with(String::new).push_str(
-                    " The model context was shortened. Earlier messages may be available via read_conversation. Continue with the existing tool results and clearly state any missing evidence.",
+                    " The model context was shortened. Messages between the opening exchange and the recent discussion may be omitted. Quoted earlier messages are for reference. Follow the current user message. Use read_conversation to check earlier decisions or corrections when relevant. Continue with the existing tool results and clearly state any missing evidence.",
                 );
             }
-            if retried_context && !final_only && self.revealed.contains(&("desktop", "read_tool_result")) {
+            if (previews || retried_context) && !final_only && self.revealed.contains(&("desktop", "read_tool_result")) {
                 directive.get_or_insert_with(String::new).push_str(
-                    " A tool output marked truncated is a preview. Use read_tool_result if the omitted evidence is needed.",
+                    " A tool output marked truncated is a preview. Use search_tool_result to locate a known fragment or read_tool_result to continue reading.",
+                );
+            } else if previews && final_only {
+                directive.get_or_insert_with(String::new).push_str(
+                    " Tool previews contain partial evidence. Report any remaining gaps.",
                 );
             }
             if reviewing_tools || final_only {
@@ -2290,19 +2818,18 @@ impl<'a> Agent<'a> {
                     }
                     text.push_str(&tool_outcome::review_prompt(&pending, &self.run));
                     if !final_only {
-                        self.revealed.insert(("desktop", "read_tool_result"));
+                        self.reveal_result_tools();
+                        self.revealed.insert(("desktop", "list_tool_results"));
                     }
                 }
             }
             if let Some(reason) = repair.take() {
-                if let Some(text) = &mut directive {
+                let text = directive.get_or_insert_with(String::new);
+                if !text.is_empty() {
                     text.push(' ');
-                    text.push_str(reason);
-                } else {
-                    directive = Some(format!(
-                        "{reason} No calls in the rejected batch were executed. Submit a corrected batch or answer using existing results. Preserve earlier completed actions without repeating them."
-                    ));
                 }
+                text.push_str(&reason);
+                text.push_str(" No calls in the rejected batch were executed. Submit a corrected batch or answer using existing results. Preserve earlier completed actions without repeating them.");
             }
             if let Some(text) = &directive {
                 history.push(json!({"role":"developer","content":text}));
@@ -2310,11 +2837,12 @@ impl<'a> Agent<'a> {
             let schemas: &[Value] = if final_only {
                 &[]
             } else {
-                // 可見工具在一次回答中只會增加。工具有新增才重新建立 JSON。
-                let revealed = self.revealed.len();
-                if cached_tool_count != Some(revealed) {
-                    cached_schemas = self.schemas();
-                    cached_tool_count = Some(revealed);
+                // 只在有效工具名單改變時重建 JSON，沿用原有的前綴順序。
+                let active = self.model_tools();
+                if !active.iter().map(|tool| tool.id()).eq(cached_tool_ids.iter().copied()) {
+                    cached_schemas = Self::schemas(&active);
+                    cached_tool_ids.clear();
+                    cached_tool_ids.extend(active.iter().map(|tool| tool.id()));
                 }
                 &cached_schemas
             };
@@ -2330,6 +2858,10 @@ impl<'a> Agent<'a> {
                 }
             };
             check()?;
+            // 保持工具選取、對話存檔及重試的當前訊息內容與使用者原文一致。
+            let original = recall.as_ref().map(|(index, question)| {
+                std::mem::replace(&mut history[*index]["content"], question.clone())
+            });
             let outcome = model.round(
                 &history,
                 schemas,
@@ -2343,6 +2875,13 @@ impl<'a> Agent<'a> {
                     self.wire.send_text(kind, kind, chunk)
                 },
             );
+            if let (Some(original), Some((index, _))) = (original, &recall) {
+                history[*index]["content"] = original;
+            }
+            let input_usage = model.take_input_usage();
+            if until.is_none() {
+                self.reply_usage.record(input_usage);
+            }
             check()?;
             if directive.is_some() {
                 history.pop();
@@ -2353,19 +2892,21 @@ impl<'a> Agent<'a> {
             let mut round = match outcome {
                 Err(error) if error.is::<ContextExceeded>() && !retried_context => {
                     self.discard_provisional_reply()?;
-                    let tool_budget = model
-                        .dialogue_byte_budget()
-                        .unwrap_or(TOOL_RETRY_FULL_BYTES)
-                        .min(TOOL_RETRY_FULL_BYTES);
+                    tool_budget = (normal_tool_budget / 2).max(1).min(TOOL_RETRY_FULL_BYTES);
                     if repairs == MAX_PROTOCOL_REPAIRS {
                         return Err(error);
                     }
                     let trimmed =
                         self.trim_context(&mut history, initial_history, final_only, tool_budget)?;
-                    if !trimmed && receipts.is_none() {
+                    let dropped_recall = recall.take().is_some();
+                    if !trimmed && !dropped_recall && receipts.is_none() {
                         return Err(error);
                     }
                     retried_context = true;
+                    if model_budget.is_some() {
+                        self.tool_result_page_bytes = self.tool_result_page_bytes
+                            .min((tool_budget / 5).max(4));
+                    }
                     repairs += 1;
                     continue;
                 }
@@ -2377,7 +2918,7 @@ impl<'a> Agent<'a> {
                     retried_length = true;
                     repairs += 1;
                     repair = Some(
-                        "The last response stopped at the output limit. Keep the reply concise. If a tool is needed, send one complete call with small arguments.",
+                        "The last response stopped at the output limit. Keep the reply concise. If a tool is needed, send one complete call with small arguments.".into(),
                     );
                     continue;
                 }
@@ -2389,7 +2930,7 @@ impl<'a> Agent<'a> {
                     retried_tool_batch = true;
                     repairs += 1;
                     repair = Some(
-                        "The last response ended with an incomplete tool batch. No calls in that batch ran. Keep earlier tool results and issue a new, complete batch with the required arguments, or answer using verified results.",
+                        "The last response ended with an incomplete tool batch. Issue a new, complete batch with the required arguments, or answer using verified results.".into(),
                     );
                     continue;
                 }
@@ -2430,10 +2971,11 @@ impl<'a> Agent<'a> {
                 }
                 Err(_) => return Err(fault("interrupted")),
             };
+            let mut available = cli::Availability::default();
             for call in &calls {
                 if let Some(tool) = self.tool(&call.namespace, &call.name)
                     && !self.revealed(tool)
-                    && self.available.includes(tool)
+                    && available.includes(tool)
                 {
                     self.revealed.insert(tool.id());
                 }
@@ -2502,6 +3044,9 @@ impl<'a> Agent<'a> {
             // 即使回覆或輸出已中斷，也保存已完成、結果未知及未派送的紀錄。
             let saved = self.flush_observations();
             dispatched.and(audit).and(saved)?;
+            previews |= self.compact_tool_outputs(
+                &mut history, tool_budget, tool_rounds < MAX_TOOL_ROUNDS,
+            )?;
         }
     }
 }
@@ -2511,8 +3056,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn foreground_question_delivers_a_custom_answer_back_to_the_same_turn() -> Result<()> {
-        use crate::wire::{ANSWER_CONTROL, REPLY_QUESTION, read_frame, write_frame};
+    fn foreground_question_saves_cli_answer_and_continues_the_same_turn() -> Result<()> {
+        use crate::{
+            store::PENDING_REPLY,
+            wire::{ANSWER_CONTROL, REPLY_QUESTION, read_frame, write_frame},
+        };
+        use base64::{Engine, engine::general_purpose::STANDARD};
 
         let directory = tempfile::tempdir()?;
         let mut store = Store::open(directory.path())?;
@@ -2524,7 +3073,8 @@ mod tests {
         write_frame(&mut guest, REPLY_QUESTION, "enable")?;
         write_frame(&mut guest, b'G', "zh-TW")?;
         wire.next_frame(Some(Instant::now()+Duration::from_secs(2)))?;
-        let stop = wire.begin_answer(false)?;
+        let stop = wire.begin_answer(false, None)?;
+        let saved_dir = directory.path().to_owned();
         let peer = std::thread::spawn(move || -> Result<()> {
             assert_eq!(read_frame(&mut guest)?.0, ANSWER_CONTROL);
             loop {
@@ -2532,8 +3082,17 @@ mod tests {
                 if frame.0 == REPLY_QUESTION {
                     let id = frame.1.split('\t').nth(1).context("缺少問題識別碼")?;
                     assert!(frame.1.ends_with("\t你要哪種格式？\tPDF\tMarkdown"));
-                    write_frame(&mut guest, REPLY_QUESTION, &format!("{id}\ttext\t純文字就好"))?;
+                    let answer = STANDARD.encode("純文字就好\n請保留段落");
+                    write_frame(&mut guest, REPLY_QUESTION, &format!("cli\t{id}\tbase64\t{answer}"))?;
                     assert_eq!(read_frame(&mut guest)?.1, format!("close\t{id}"));
+                    assert_eq!(read_frame(&mut guest)?.1, format!("saved\t{id}"));
+                    let saved: Desktop = serde_json::from_slice(&std::fs::read(saved_dir.join("desktop.json"))?)?;
+                    let observation = saved.observations.iter().find(|row| row.call == "format")
+                        .context("確認時尚未保存回答")?;
+                    let answer: Value = serde_json::from_str(&observation.result)?;
+                    assert_eq!(answer["answer"], "純文字就好\n請保留段落");
+                    let journal: Value = serde_json::from_slice(&std::fs::read(saved_dir.join(PENDING_REPLY))?)?;
+                    assert!(journal["reply_question"].is_null());
                     break;
                 }
             }
@@ -2567,7 +3126,7 @@ mod tests {
                     let output = history.iter().find(|item| item["type"] == "function_call_output" &&
                         item["call_id"] == "format").context("未收到回答結果")?;
                     let response: Value = serde_json::from_str(output["output"].as_str().unwrap())?;
-                    assert_eq!(response["answer"], "純文字就好");
+                    assert_eq!(response["answer"], "純文字就好\n請保留段落");
                     assert_eq!(response["source"], "text");
                     result.text = "已選擇純文字。".into();
                 }
@@ -2600,7 +3159,7 @@ mod tests {
             write_frame(&mut guest, REPLY_QUESTION, "enable")?;
             write_frame(&mut guest, b'G', "zh-TW")?;
             assert_eq!(wire.next_frame(Some(Instant::now() + Duration::from_secs(4)))?.0, b'G');
-            let stop = wire.begin_answer(false)?;
+            let stop = wire.begin_answer(false, None)?;
             Ok((wire, guest, stop))
         }
         fn visible_question(guest: &mut UnixStream) -> Result<String> {
@@ -2721,7 +3280,7 @@ mod tests {
             role: "user".into(),
             content: content.into(),
         };
-        let record = |run: &str, number| Observation {
+        let record = |run: &str, number: u64| Observation {
             thread: thread.clone(),
             run: run.into(),
             call: format!("call-{number}"),
@@ -2729,6 +3288,7 @@ mod tests {
             arguments: "cli {}".into(),
             result: json!({"cores": number}).to_string(),
             duration_ms: None,
+            recorded_at_ms: Some(1_700_000_000_000 + number),
             guest_outcome: None,
             not_dispatched: false,
         };
@@ -2750,6 +3310,7 @@ mod tests {
         assert_eq!(first_page["entries"].as_array().unwrap().len(), 12);
         assert_eq!(first_page["next_cursor"], "latest:12");
         assert_eq!(first_page["entries"][0]["result_ref"], format!("history:{resumed_run}:call-13"));
+        assert_eq!(first_page["entries"][0]["recorded_at_ms"], 1_700_000_000_013u64);
         let tail = agent.tool_history("cli.nproc", first_page["next_cursor"].as_str().unwrap())?;
         assert_eq!(tail["entries"].as_array().unwrap().len(), 2);
         assert_eq!(tail["entries"][1]["result_ref"], format!("history:{}:call-0", first.run));
@@ -2758,6 +3319,14 @@ mod tests {
         assert_eq!(message_page["entries"], first_page["entries"]);
         assert_eq!(message_page["next_cursor"], "question:3:12");
         assert_eq!(agent.tool_history("cli.nproc", "question:3:12")?["entries"], tail["entries"]);
+        let filtered = agent.tool_history("cli.nproc", "returned:latest:0")?;
+        assert_eq!(filtered["entries"], first_page["entries"]);
+        assert_eq!(filtered["next_cursor"], "returned:latest:12");
+        let filtered_tail = agent.tool_history(
+            "cli.nproc",
+            filtered["next_cursor"].as_str().unwrap(),
+        )?;
+        assert_eq!(filtered_tail, tail);
         assert_eq!(agent.tool_history("cli.nproc", "question:2:0")?["entries"].as_array().unwrap().len(),1);
         assert!(agent.tool_history("", "question:0:0").is_err());
         assert_eq!(agent.tool_history("cli.nproc", "12")?["entries"].as_array().unwrap().len(), 3);
@@ -2905,6 +3474,146 @@ mod tests {
     }
 
     #[test]
+    fn discovered_tools_preserve_the_fixed_schema_prefix() -> Result<()> {
+        fn alphabetical(mut groups: Vec<Value>) -> Vec<Value> {
+            groups.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+            for group in &mut groups {
+                group["tools"].as_array_mut().unwrap()
+                    .sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+            }
+            groups
+        }
+        fn shared_bytes(before: &[Value], after: &[Value]) -> Result<usize> {
+            let before = serde_json::to_vec(before)?;
+            let after = serde_json::to_vec(after)?;
+            Ok(before.iter().zip(&after).take_while(|(left, right)| left == right).count())
+        }
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let (socket, _peer) = UnixStream::pair()?;
+        let mut wire = Wire::new(socket)?;
+        let kernel = kernel_tools("cat\tpath\t讀取檔案\n")?;
+        let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &kernel);
+        let initial = Agent::schemas(&agent.model_tools());
+        assert_eq!(agent.reveal("cli.sha256sum", 1).len(), 1);
+        let cli = Agent::schemas(&agent.model_tools());
+        assert_eq!(&cli[..initial.len()], initial.as_slice());
+        assert_eq!(cli.last().unwrap()["name"], "cli");
+        assert_eq!(agent.reveal("desktop.get_weather", 1).len(), 1);
+        let desktop = Agent::schemas(&agent.model_tools());
+        let core = initial[0]["tools"].as_array().unwrap();
+        let expanded = desktop[0]["tools"].as_array().unwrap();
+        assert_eq!(&expanded[..core.len()], core.as_slice());
+        assert_eq!(expanded[core.len()]["name"], "get_weather");
+        for (label, previous, current) in [("CLI", &initial, &cli), ("桌面", &cli, &desktop)] {
+            let legacy = shared_bytes(&alphabetical(previous.clone()), &alphabetical(current.clone()))?;
+            let stable = shared_bytes(previous, current)?;
+            eprintln!("新增{label}工具，工具 JSON 的相同開頭由 {legacy} 增至 {stable} 位元組");
+            // 舊順序加入桌面工具時，原有的 CLI 仍在其前方。
+            assert!(stable > legacy);
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "在專用的暫存根檔案系統驗證執行期能力變更"]
+    fn installed_and_removed_tools_refresh_inside_one_reply() -> Result<()> {
+        use std::{os::unix::fs::PermissionsExt, path::Path};
+
+        let cache = Path::new("/run/openrc/deptree");
+        let usb = Path::new("/usr/local/bin/lsusb");
+        let jail = Path::new("/opt/agenticos/agenticos-jail");
+        let compiler = Path::new("/var/lib/agenticos-dev/sysroot/usr/bin/gcc");
+        ensure!(Path::new("/run/agenticos-tool-availability-smoke").is_file(), "需要隔離測試環境");
+        for path in [cache, usb, jail, compiler] {
+            ensure!(!path.exists(), "隔離測試擋板已存在");
+            fs::create_dir_all(path.parent().unwrap())?;
+        }
+        let availability_tools = [
+            ("cli", "service_dependencies"),
+            ("cli", "lsusb"),
+            ("desktop", "build_native_app"),
+        ];
+        let fixture = "depinfo_1_service='sshd'\ndepinfo_1_ineed_0='networking'\n";
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let (socket, _peer) = UnixStream::pair()?;
+        let mut wire = Wire::new(socket)?;
+        let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[]);
+        let mut turn = 0;
+        let mut model = ContextFixture(|history: &[Value], tools: &[Value]| -> Result<Round> {
+            let visible = |namespace, name| {
+                tools.iter().find(|group| group["name"] == namespace)
+                    .and_then(|group| group["tools"].as_array())
+                    .is_some_and(|group| group.iter().any(|tool| tool["name"] == name))
+            };
+            let call = |id, namespace, name, args: Value| {
+                json!({"type":"function_call","namespace":namespace,"name":name,
+                    "call_id":id,"arguments":args.to_string()})
+            };
+            let find = || availability_tools.iter().map(|&(ns, name)| {
+                call(format!("find-{turn}-{name}"), "desktop", "find_tools",
+                     json!({"query":format!("{ns}.{name}")}))
+            }).collect();
+            let output = |id: &str| -> Result<Value> {
+                let entry = history.iter().find(|row| row["type"] == "function_call_output" && row["call_id"] == id)
+                    .context("缺少測試工具結果")?;
+                Ok(serde_json::from_str(entry["output"].as_str().context("工具結果需為文字")?)?)
+            };
+            let items = match turn {
+                0 => {
+                    assert!(availability_tools.iter().all(|&(ns, name)| !visible(ns, name)));
+                    find()
+                }
+                1 => {
+                    for &(_, name) in &availability_tools {
+                        assert_eq!(output(&format!("find-0-{name}"))?["matches"], json!([]));
+                    }
+                    fs::write(cache, fixture)?;
+                    fs::File::create(usb)?.set_permissions(fs::Permissions::from_mode(0o755))?;
+                    fs::File::create(jail)?;
+                    fs::File::create(compiler)?;
+                    find()
+                }
+                2 => {
+                    for &(ns, name) in &availability_tools {
+                        assert!(visible(ns, name));
+                        assert_eq!(output(&format!("find-1-{name}"))?["matches"][0]["tool"]["name"], name);
+                    }
+                    for path in [cache, usb, jail, compiler] { fs::remove_file(path)?; }
+                    vec![
+                        call("unavailable-deps".into(), "cli", "service_dependencies", json!({"service":"sshd"})),
+                        call("unavailable-usb".into(), "cli", "lsusb", json!({})),
+                    ]
+                }
+                3 => {
+                    assert!(availability_tools.iter().all(|&(ns, name)| !visible(ns, name)));
+                    for id in ["unavailable-deps", "unavailable-usb"] {
+                        let rejected = output(id)?;
+                        assert_eq!(rejected["error"], "tool_unavailable");
+                        assert_eq!(rejected["execution_state"], "not_dispatched");
+                    }
+                    fs::write(cache, fixture)?;
+                    vec![call("restored".into(), "cli", "service_dependencies", json!({"service":"sshd"}))]
+                }
+                _ => {
+                    assert!(visible("cli", "service_dependencies"));
+                    assert!(!visible("cli", "lsusb"));
+                    assert_eq!(output("restored")?["groups"][0]["units"], json!(["networking"]));
+                    return Ok(Round { items: vec![], text: "已查詢服務相依關係".into() });
+                }
+            };
+            turn += 1;
+            Ok(Round { items, text: String::new() })
+        });
+        let reply = agent.answer(&mut model, vec![json!({"role":"user","content":"查 sshd 的相依服務"})])?;
+        assert!(reply.starts_with("已查詢服務相依關係"));
+        fs::remove_file(cache)?;
+        Ok(())
+    }
+
+    #[test]
     fn discovery_repairs_known_calls_without_dispatching_unresolved_or_invalid_requests() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut store = Store::open(dir.path())?;
@@ -2936,10 +3645,12 @@ mod tests {
             let items = match turn {
                 1 => {
                     assert!(schema("desktop", "find_tools").is_some());
+                    assert!(schema("desktop", "list_tools").is_some());
                     assert!(schema("cli", "sha256sum").is_none());
                     vec![
                         call("find", "find_tools", json!({"query":"cli__sha256sum"})),
                         call("no-match", "desktop.find_tools", json!({"query":"system.no_such_tool"})),
+                        call("tools-first", "desktop.list_tools", json!({"query":"system:", "offset":"0"})),
                     ]
                 }
                 2 => {
@@ -2954,6 +3665,11 @@ mod tests {
                     let names = fallback["available_names"].as_array().unwrap();
                     assert_eq!(names.len(), MAX_TOOL_NAME_HINTS);
                     assert!(names.iter().all(|name| name.as_str().unwrap().starts_with("system.")));
+                    let first = output("tools-first")?;
+                    assert_eq!(first["next_offset"], 16);
+                    assert_eq!(first["tools"][0], "system.guest_tool_00");
+                    assert_eq!(first["tools"][15], "system.guest_tool_15");
+                    assert!(schema("system", "guest_tool_15").is_none());
                     assert!(schema("cli", "sha256sum").is_some());
                     assert!(schema("system", "sha256sum").is_none());
                     assert!(schema("desktop", "local_time").is_none());
@@ -2961,13 +3677,20 @@ mod tests {
                         call("invalid", "cli__sha256sum", json!({"unexpected":"不可回送的欄位內容"})),
                         call("ambiguous", "sha256sum", json!({"text":"abc"})),
                         call("direct", "desktop__local_time", json!({})),
+                        call("tools-next", "desktop.list_tools", json!({"query":"system:", "offset":first["next_offset"].to_string()})),
                     ]
                 }
                 3 => {
                     let invalid = output("invalid")?;
+                    let next = output("tools-next")?;
+                    assert_eq!(next["tools"][0], "system.guest_tool_16");
+                    assert_eq!(next["next_offset"], 32);
                     assert_eq!(invalid["error"], "invalid_tool_arguments");
                     assert_eq!(invalid["tool"]["parameters"]["required"], json!(["text"]));
                     assert_eq!(invalid["execution_state"], "not_dispatched");
+                    assert_eq!(invalid["argument_issues"], json!({
+                        "missing":["text"],"invalid_choices":{},"unexpected_count":1
+                    }));
                     assert!(!invalid.to_string().contains("不可回送的欄位內容"));
                     assert_eq!(output("ambiguous")?["execution_state"], "not_dispatched");
                     assert!(output("direct")?.as_str().is_some());
@@ -3013,9 +3736,9 @@ mod tests {
         }
         let draft = "保留這則使用者輸入\n\t";
         let budget = 640;
-        let preview = conversation_context(&messages, draft, budget)?;
+        let preview = conversation_context(&messages, draft, budget, None)?;
         let question = Message { role: "user".into(), content: draft.into() };
-        let (mut input, shortened) = dialogue_window(&messages, &question, budget)?;
+        let (mut input, shortened) = dialogue_window(&messages, &question, budget, None)?;
         input.retain(|item| item["role"] == "user" || item["role"] == "assistant");
         assert!(shortened && preview.draft_included);
         assert_eq!(preview.history_messages, 8);
@@ -3023,9 +3746,9 @@ mod tests {
         assert_eq!(preview.retained_history_messages % 2, 0);
         assert_eq!(preview.dialogue_bytes, serde_json::to_vec(&input)?.len());
         assert!(preview.dialogue_bytes <= preview.budget_bytes);
-        let empty = conversation_context(&[], " \n", budget)?;
+        let empty = conversation_context(&[], " \n", budget, None)?;
         assert!(!empty.draft_included && empty.dialogue_bytes == 2);
-        let oversized = conversation_context(&messages, &"\u{1}".repeat(200), 128)?;
+        let oversized = conversation_context(&messages, &"\u{1}".repeat(200), 128, None)?;
         assert!(oversized.draft_included && oversized.dialogue_bytes > oversized.budget_bytes);
         assert_eq!(oversized.retained_history_messages, 0);
         Ok(())
@@ -3049,6 +3772,7 @@ mod tests {
             &messages,
             &message("user", "目前問題"),
             DIALOGUE_WINDOW_BYTES,
+            None,
         )?;
         assert!(shortened);
         assert_eq!(window.len(), 4);
@@ -3065,11 +3789,235 @@ mod tests {
             &messages,
             &message("user", &oversized),
             DIALOGUE_WINDOW_BYTES,
+            None,
         )?;
         assert!(shortened);
         assert_eq!(window.len(), 2);
         assert_eq!(window[0]["content"], "固定指示");
         assert_eq!(window[1]["content"], oversized);
+        Ok(())
+    }
+
+    #[test]
+    fn shortened_dialogue_preserves_opening_and_recent_correction_in_order() -> Result<()> {
+        let msg = |role: &str, content: &str| Message { role: role.into(), content: content.into() };
+        let question = msg("user", "沿用剛才的決定");
+        let memory = json!({"role":"user","content":[{"type":"input_text","text":"偏好繁體中文"}]});
+        for budget in [LOCAL_DIALOGUE_WINDOW_BYTES, DIALOGUE_WINDOW_BYTES] {
+            let messages = [
+                msg("system", "固定指示"), msg("user", "在平板上開發"), msg("assistant", "先用方案 A"),
+                msg("user", &"略".repeat(budget)), msg("assistant", "中間討論"),
+                msg("user", "更正，改用方案 B"), msg("assistant", "已切換為 B"),
+            ];
+            let (window, shortened) = dialogue_window(&messages, &question, budget, Some(memory.clone()))?;
+            assert!(shortened);
+            assert_eq!(window[0], memory);
+            let expected = [&messages[0], &messages[1], &messages[2], &messages[5], &messages[6], &question];
+            assert_eq!(window[1..], serde_json::to_value(expected)?.as_array().unwrap()[..]);
+            let preview = conversation_context(&messages, &question.content, budget, Some(&memory))?;
+            assert_eq!(preview.retained_history_messages, 4);
+            let actual: Vec<_> = window.iter().filter(|item| item["role"] != "system").collect();
+            assert_eq!(preview.dialogue_bytes, serde_json::to_vec(&actual)?.len());
+            assert!(preview.dialogue_bytes <= budget);
+
+            // 現有問答剛好放得下時，仍優先保留最近一次更正。
+            let mut tight = messages.clone();
+            tight[6].content = "b".repeat(budget - 170);
+            let (window, _) = dialogue_window(&tight, &question, budget, None)?;
+            assert!(window.iter().any(|item| item["content"] == tight[5].content));
+            assert!(!window.iter().any(|item| item["content"] == tight[1].content));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn long_dialogue_keeps_shared_prefixes_without_exceeding_the_budget() -> Result<()> {
+        for budget in [LOCAL_DIALOGUE_WINDOW_BYTES, DIALOGUE_WINDOW_BYTES] {
+            let mut messages = Vec::new();
+            let mut prior_exact = 0;
+            let mut prior_aligned = 0;
+            let mut transitions = 0;
+            let mut exact_reused = 0;
+            let mut aligned_reused = 0;
+            for turn in 0..460 {
+                let question = Message {
+                    role: "user".into(),
+                    content: format!("問題 {turn:03} {}", "確認".repeat(12)),
+                };
+                let exact = exact_dialogue_start(&messages, Some(&question), budget)?;
+                let selection = DialogueSelection::select(&messages, Some(&question), budget)?;
+                let aligned = selection.recent;
+                if exact > 0 && prior_exact > 0 {
+                    transitions += 1;
+                    exact_reused += usize::from(exact == prior_exact);
+                    aligned_reused += usize::from(aligned == prior_aligned);
+                }
+                if exact > 0 {
+                    assert_eq!(selection.prefix_end, 2);
+                    assert!(aligned >= exact);
+                }
+                if let Some(first) = messages.get(aligned) {
+                    assert_eq!(first.role, "user");
+                }
+                prior_exact = exact;
+                prior_aligned = aligned;
+                let preview = conversation_context(&messages, &question.content, budget, None)?;
+                assert!(preview.dialogue_bytes <= budget);
+                let (chat, recalled) = DialogueSelection::for_chat(&messages, Some(&question), budget)?;
+                assert!(recalled.is_none());
+                assert_eq!(preview.retained_history_messages, chat.prefix_end + messages.len() - chat.recent);
+                messages.extend([
+                    question,
+                    Message {
+                        role: "assistant".into(),
+                        content: format!("回答 {turn:03} {}", "完成".repeat(30)),
+                    },
+                ]);
+            }
+            eprintln!("{budget} 位元組，已滿對話的相鄰回合 {transitions} 組，固定開頭 {exact_reused} → {aligned_reused}");
+            assert!(transitions > 150);
+            assert!(aligned_reused * 2 > transitions && aligned_reused > exact_reused);
+        }
+        Ok(())
+    }
+
+    fn long_chat_with_earlier_decision() -> Vec<Message> {
+        let mut messages = [
+            ("user", "先在測試主機開發"), ("assistant", "確認測試主機"),
+            ("user", "Local_NVidia 的原始決策是保留相容模式"), ("assistant", "原始決策已記錄。將後端固定為「KMS」"),
+            ("user", "稍早測試 Local_NVidia 的主機資訊"), ("assistant", "主機資訊已更新"),
+            ("user", "測試 Local_NVidia2 的原始決策"), ("assistant", "第二台主機未設定"),
+        ].into_iter().map(|(role, text)| Message { role: role.into(), content: text.into() }).collect::<Vec<_>>();
+        for index in 0..105 {
+            messages.extend([
+                Message { role: "user".into(), content: format!("第 {index} 次狀態檢查") },
+                Message { role: "assistant".into(), content: "其他專案的階段成果。".repeat(42) },
+            ]);
+        }
+        messages
+    }
+
+    #[test]
+    fn earlier_chat_excerpts_keep_the_shared_prefix_and_fit_the_reported_budget() -> Result<()> {
+        let messages = long_chat_with_earlier_decision();
+        let question = Message { role: "user".into(), content: "查 Local_NVidia 的「原始決策」，然後確認目前設定".into() };
+        let unrelated = Message { role: "user".into(), content: "查 Local_NVidiB 的「其他決策」，然後確認目前設定".into() };
+        let memory = json!({"role":"user", "content":"量測用繁體中文"});
+        for budget in [LOCAL_DIALOGUE_WINDOW_BYTES, DIALOGUE_WINDOW_BYTES] {
+            let bytes = budget - memory_prefix_bytes(Some(&memory))?;
+            let (selection, recall) = DialogueSelection::for_chat(&messages, Some(&question), bytes)?;
+            let (other_selection, unrelated_recall) = DialogueSelection::for_chat(&messages, Some(&unrelated), bytes)?;
+            let recall = recall.context("先前的決策應已找回")?;
+            assert_eq!(recall.excerpt_count, 2);
+            assert!(recall.content.contains("將後端固定為「KMS」") && recall.content.ends_with(&question.content));
+            assert!(!recall.content.contains("第二台主機") && !recall.content.contains("主機資訊已更新"));
+            assert!(unrelated_recall.is_none());
+            let mut first = build_dialogue(&messages, &question, Some(memory.clone()), &selection)?;
+            let second = build_dialogue(&messages, &unrelated, Some(memory.clone()), &other_selection)?;
+            first.last_mut().unwrap()["content"] = Value::String(recall.content);
+            assert_eq!(&first[..first.len()-1], &second[..second.len()-1]);
+            assert_eq!(first[1]["content"], "先在測試主機開發");
+            assert_eq!(first[first.len()-2]["content"], messages.last().unwrap().content);
+            let preview = conversation_context(&messages, &question.content, budget, Some(&memory))?;
+            assert_eq!(preview.recalled_history_messages, 2);
+            assert_eq!(preview.dialogue_bytes, serde_json::to_vec(&first)?.len());
+            assert!(preview.dialogue_bytes <= budget);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn earlier_chat_excerpts_are_sent_on_resume_and_removed_for_context_retry() -> Result<()> {
+        for resumed in [false, true] {
+            let dir = tempfile::tempdir()?;
+            let mut store = Store::open(dir.path())?;
+            store.update(|desktop| {
+                desktop.threads[0].messages = long_chat_with_earlier_decision();
+                Ok(())
+            })?;
+            let question = Message { role: "user".into(), content: "依 Local_NVidia 的「原始決策」繼續".into() };
+            if resumed {
+                store.begin_reply(store.desktop.current.clone(), question.clone())?;
+                store.recover_reply()?;
+            }
+            let (socket, _peer) = UnixStream::pair()?;
+            let mut wire = Wire::new(socket)?;
+            let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[]);
+            if resumed { agent = agent.resume_saved_question(); }
+            let mut rounds = 0;
+            let mut model = ContextFixture(|history: &[Value], _tools: &[Value]| {
+                rounds += 1;
+                let current = history.iter().rev().find(|item| item["role"] == "user").unwrap();
+                if rounds == 1 {
+                    let content = current["content"].as_str().unwrap();
+                    assert!(content.contains("將後端固定為「KMS」") && content.ends_with(&question.content));
+                    return Err(crate::responses::context_exceeded());
+                }
+                assert_eq!(current["content"], question.content);
+                assert!(!history.iter().any(|item| {
+                    item["content"].as_str().is_some_and(|text| text.contains("將後端固定為「KMS」"))
+                }));
+                Ok(Round { text: "已接續。".into(), items: vec![] })
+            });
+            assert_eq!(agent.answer_message(&mut model, &question)?, "已接續。");
+            assert_eq!(rounds, 2);
+            assert!(!store.desktop.active()?.messages.iter().any(|message| message.content.contains("Quoted earlier messages")));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn earlier_chat_excerpts_are_kept_out_of_temporary_conversations() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        store.update(|desktop| {
+            desktop.threads[0].messages = long_chat_with_earlier_decision();
+            Ok(())
+        })?;
+        let private = Mutex::new(long_chat_with_earlier_decision());
+        let (socket, _peer) = UnixStream::pair()?;
+        let mut wire = Wire::new(socket)?;
+        let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[])
+            .temporary_with_history(Instant::now() + Duration::from_secs(15), &private);
+        let question = Message { role: "user".into(), content: "查 Local_NVidia 的「原始決策」".into() };
+        let mut model = ContextFixture(|history: &[Value], _tools: &[Value]| {
+            let current = history.iter().rev().find(|item| item["role"] == "user").unwrap();
+            assert_eq!(current["content"], question.content);
+            assert!(!history.iter().any(|item| item["content"].as_str().is_some_and(|text| text.contains("將後端固定為「KMS」"))));
+            Ok(Round { text: "目前資料不足。".into(), items: vec![] })
+        });
+        assert_eq!(agent.answer_message(&mut model, &question)?, "目前資料不足。");
+        Ok(())
+    }
+
+    #[test]
+    fn recall_starts_at_the_hit_and_can_return_to_the_original_message() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let original = format!("{}\nRésumé [路徑] 交付完成\n{}", "舊資料🌊".repeat(1800), "後續".repeat(2000));
+        store.update(|desktop| {
+            desktop.threads[0].messages = vec![
+                Message { role: "assistant".into(), content: original.clone() },
+                Message { role: "system".into(), content: "RÉSUMÉ [路徑] 私有設定".into() },
+            ];
+            Ok(())
+        })?;
+        let (socket, _peer) = std::os::unix::net::UnixStream::pair()?;
+        let mut wire = Wire::new(socket)?;
+        let agent = Agent::new(&mut store, &mut wire, &Value::Null, &[]);
+        let query = "RÉSUMÉ [路徑]";
+        let first = agent.conversation_page(query, "0")?;
+        assert_eq!(first["role"], "assistant");
+        let position = first["offset"].as_u64().unwrap() as usize;
+        assert!(position > TOOL_RESULT_PREVIEW_BYTES && original.is_char_boundary(position));
+        let content = first["content"].as_str().unwrap();
+        assert!(content.contains("Résumé [路徑] 交付完成") && original[position..].starts_with(content));
+        let next = agent.conversation_page(query, first["next_cursor"].as_str().unwrap())?;
+        assert_eq!(next["offset"], position + content.len());
+        let from_start = agent.conversation_page("", first["start_cursor"].as_str().unwrap())?;
+        assert_eq!(from_start["offset"], 0);
+        assert!(original.starts_with(from_start["content"].as_str().unwrap()));
+        assert!(agent.conversation_page("私有設定", "0")?["role"].is_null());
         Ok(())
     }
 
@@ -3211,6 +4159,7 @@ mod tests {
             arguments: "desktop {}".into(),
             result: output.into(),
             duration_ms: None,
+            recorded_at_ms: None,
             guest_outcome: None,
             not_dispatched: false,
         };
@@ -3270,6 +4219,7 @@ mod tests {
             arguments: arguments.into(),
             result: result.into(),
             duration_ms: None,
+            recorded_at_ms: None,
             guest_outcome: None,
             not_dispatched: false,
         };
@@ -3425,6 +4375,122 @@ mod tests {
     }
 
     #[test]
+    fn tool_window_compacts_before_delivery_and_preserves_continuation() -> Result<()> {
+        struct Budgeted<M>(M, Option<usize>);
+        impl<M: Model> Model for Budgeted<M> {
+            fn dialogue_byte_budget(&self) -> Option<usize> {
+                self.1
+            }
+            fn round(
+                &mut self,
+                history: &[Value],
+                tools: &[Value],
+                language: &str,
+                delta: &mut dyn FnMut(&str) -> Result<()>,
+            ) -> Result<crate::responses::Round> {
+                self.0.round(history, tools, language, delta)
+            }
+        }
+
+        for (temporary, budget) in [
+            (false, Some(LOCAL_DIALOGUE_WINDOW_BYTES)),
+            (true, Some(LOCAL_DIALOGUE_WINDOW_BYTES)),
+            (false, None),
+        ] {
+            let dir = tempfile::tempdir()?;
+            let mut store = Store::open(dir.path())?;
+            let (socket, _peer) = UnixStream::pair()?;
+            let mut wire = Wire::new(socket)?;
+            let payload = json!({"details":"\n🛰\"\\".repeat(550)});
+            let full = payload.to_string();
+            let cap = budget.unwrap_or(TOOL_WINDOW_BYTES);
+            let batches = if budget.is_some() { 1 } else { 2 };
+            let finish = if budget.is_some() { MAX_TOOL_ROUNDS + 1 } else { batches + 2 };
+            let count = batches * MAX_CALLS_PER_ROUND;
+            let unshaped = quoted_bytes(&full)? * count;
+            assert!(full.len() < TOOL_RESULT_INLINE_BYTES && unshaped > cap);
+            let mut agent = Agent::new(&mut store, &mut wire, &payload, &[]);
+            if temporary {
+                agent = agent.temporary(Instant::now() + Duration::from_secs(60));
+            }
+            let first = "sample-0".to_string();
+            let last = format!("sample-{}", count - 1);
+            let call = |id: &str, name: &str, arguments: Value| {
+                json!({"type":"function_call","namespace":"desktop","name":name,
+                       "call_id":id,"arguments":arguments.to_string()})
+            };
+            let mut round = 0;
+            let mut read_offset = 0;
+            let mut model = Budgeted(ContextFixture(|history: &[Value], tools: &[Value]| {
+                round += 1;
+                let actual = tool_output_bytes(history)?;
+                assert!(actual <= cap, "{actual} > {cap}");
+                let output = |id: &str| {
+                    history.iter()
+                        .find(|item| item["type"] == "function_call_output" && item["call_id"] == id)
+                        .unwrap()["output"].as_str().unwrap()
+                };
+                let items = if round <= batches {
+                    let start = (round - 1) * MAX_CALLS_PER_ROUND;
+                    (start..start + MAX_CALLS_PER_ROUND)
+                        .map(|i| call(&format!("sample-{i}"), "system_info", json!({})))
+                        .collect()
+                } else if round == batches + 1 {
+                    assert_eq!(output(&last), full);
+                    let preview: Value = serde_json::from_str(output(&first))?;
+                    assert_eq!(preview["truncated"], true);
+                    assert_eq!(preview["total_bytes"], full.len());
+                    let offset = preview["next_offset"].as_str().unwrap();
+                    read_offset = offset.parse()?;
+                    assert_eq!(preview["preview"], &full[..read_offset]);
+                    assert!(tools.iter().any(|group|
+                        group["tools"].as_array().is_some_and(|list|
+                            list.iter().any(|tool| tool["name"] == "read_tool_result"))));
+                    assert!(history.last().unwrap()["content"].as_str().unwrap()
+                        .contains("A tool output marked truncated"));
+                    println!("工具輸出 JSON：{unshaped} → {actual} 位元組，預算 {cap}");
+                    vec![call("read", "read_tool_result", json!({"call_id":first,"offset":offset}))]
+                } else {
+                    let page: Value = serde_json::from_str(output("read"))?;
+                    let chunk = page["chunk"].as_str().unwrap();
+                    let end = read_offset + chunk.len();
+                    assert!(!chunk.is_empty() && full.is_char_boundary(end));
+                    assert_eq!(chunk, &full[read_offset..end]);
+                    if budget.is_some() {
+                        assert!(chunk.len() <= cap / 5);
+                        assert_eq!(page["next_offset"], end.to_string());
+                    }
+                    for i in 0..count {
+                        let id = format!("sample-{i}");
+                        assert!(history.iter().any(|item| item["type"] == "function_call" &&
+                            item["call_id"] == id));
+                        assert!(!output(&id).is_empty());
+                    }
+                    if round < finish {
+                        vec![call(&format!("clock-{round}"), "local_time", json!({}))]
+                    } else {
+                        assert_eq!(round, finish);
+                        if budget.is_some() {
+                            assert!(tools.is_empty());
+                        }
+                        return Ok(Round { text: "已核對讀值。".into(), items: vec![] });
+                    }
+                };
+                Ok(Round { text: String::new(), items })
+            }), budget);
+            let question = json!({"role":"user","content":"請依據目前的讀值整理系統狀況"});
+            assert_eq!(agent.answer(&mut model, vec![question])?, "已核對讀值。");
+            assert_eq!(round, finish);
+            for i in 0..count {
+                assert_eq!(agent.prior_observation(&format!("sample-{i}")).unwrap().result, full);
+            }
+            let recorded = count + finish - (batches + 2);
+            assert_eq!(agent.store.desktop.observations.len(), if temporary { 0 } else { recorded });
+        }
+        Ok(())
+    }
+
+    #[test]
     fn plan_status_tool_only_reads_plans_from_the_current_conversation() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut store = Store::open(dir.path())?;
@@ -3486,7 +4552,7 @@ mod tests {
         };
         let result = agent.execute(&call, &mut crate::hardware::Pages::default())?;
         let mut history = vec![json!({"role":"user","content":"查系統"}), result];
-        agent.restore_tool_outputs(&mut history);
+        agent.restore_tool_outputs(&mut history, usize::MAX)?;
         assert_eq!(history[1]["output"], expected);
         assert!(agent.trim_context(&mut history, 1, true, TOOL_RETRY_FULL_BYTES)?);
         let preview: Value = serde_json::from_str(history[1]["output"].as_str().unwrap())?;
@@ -3821,7 +4887,7 @@ mod tests {
                     assert_eq!(language, "ja");
                     vec![
                         language_call("uncommitted", r#"{"language":"ko"}"#),
-                        language_call("truncated", r#"{"language":"#),
+                        language_call("duplicate-parameter", r#"{"language":"ko","language":"en"}"#),
                     ]
                 }
                 3 => {
@@ -3831,8 +4897,9 @@ mod tests {
                         history.last().unwrap()["content"]
                             .as_str()
                             .unwrap()
-                            .contains("invalid fields")
+                            .contains("Tool call 2 had invalid fields")
                     );
+                    assert!(history.last().unwrap()["content"].as_str().unwrap().contains("No calls in the rejected batch were executed"));
                     assert!(history.iter().all(|item| item["call_id"] != "uncommitted"));
                     vec![
                         language_call("duplicate", r#"{"language":"en"}"#),
@@ -3874,6 +4941,20 @@ mod tests {
     }
 
     #[test]
+    fn tool_schema_issue_lists_valid_choices_without_echoing_input() {
+        let mut tool = Tool::new("cli", "fixture", "", &["mode", "path"]);
+        tool.params.insert("mode".into(), vec!["first".into(), "second".into()]);
+        let args = BTreeMap::from([
+            ("mode".into(), "private value".into()),
+            ("secret parameter name".into(), "untrusted value".into()),
+        ]);
+        assert!(!tool.accepts(&args));
+        assert_eq!(json!(tool.argument_issues(&args)),json!({
+            "missing":["path"],"invalid_choices":{"mode":["first","second"]},"unexpected_count":1
+        }));
+    }
+
+    #[test]
     fn completion_review_lets_the_model_recover_the_same_operation() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let mut store = Store::open(directory.path())?;
@@ -3887,7 +4968,7 @@ mod tests {
                    "call_id":call_id,"arguments":json!({"id":id}).to_string()})
         };
         let mut turn = 0;
-        let mut model = Script(|history: &[Value], _: &[Value], _: &str| {
+        let mut model = Script(|history: &[Value], tools: &[Value], _: &str| {
             turn += 1;
             let calls = match turn {
                 1 => vec![install("initial-install")],
@@ -3909,13 +4990,29 @@ mod tests {
                         prompt.contains("Completion check") && prompt.contains("initial-install")
                     );
                     assert!(!prompt.contains(id) && !prompt.contains("unknown_package"));
+                    assert!(tools.iter().any(|namespace| {
+                        namespace["tools"].as_array().is_some_and(|tools| {
+                            tools.iter().any(|tool| tool["name"] == "list_tool_results")
+                        })
+                    }));
+                    vec![json!({"type":"function_call","namespace":"desktop","name":"list_tool_results",
+                                "call_id":"find-failed-install","arguments":
+                                    r#"{"tool":"install_app","cursor":"failed:current:0"}"#})]
+                }
+                4 => {
+                    let entry = history.iter().find(|item| {
+                        item["type"] == "function_call_output"
+                            && item["call_id"] == "find-failed-install"
+                    }).unwrap();
+                    let report: Value = serde_json::from_str(entry["output"].as_str().unwrap()).unwrap();
+                    assert_eq!(report["entries"][0]["result_ref"], "initial-install");
                     vec![
                         json!({"type":"function_call","namespace":"desktop","name":"design_app",
                                "call_id":"create-app","arguments":json!({"manifest":manifest}).to_string()}),
                         install("retry-install"),
                     ]
                 }
-                4 => {
+                5 => {
                     assert!(history.iter().all(|item| item["role"] != "developer"));
                     return Round {
                         text: "已建立並安裝".into(),
@@ -3932,6 +5029,41 @@ mod tests {
         assert_eq!(agent.answer(&mut model, Vec::new())?, "已建立並安裝");
         assert!(store.desktop.apps[id].installed);
         assert_eq!(store.desktop.observations.len(), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn agent_finds_and_searches_the_installed_app_catalog() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut store = Store::open(directory.path())?;
+        store.seed(std::path::Path::new("."))?;
+        let (socket, _peer) = UnixStream::pair()?;
+        let mut wire = Wire::new(socket)?;
+        let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[]);
+        let mut turn = 0;
+        let mut model = Script(|history: &[Value], _: &[Value], _: &str| {
+            turn += 1;
+            let item = match turn {
+                1 => json!({"type":"function_call","namespace":"desktop","name":"find_tools",
+                            "call_id":"find-app-tool","arguments":r#"{"query":"search_apps"}"#}),
+                2 => {
+                    assert!(history.last().unwrap()["output"].as_str().unwrap().contains("search_apps"));
+                    json!({"type":"function_call","namespace":"desktop","name":"search_apps",
+                           "call_id":"find-paint","arguments":r#"{"query":"STUDIO.PAINT","scope":"installed","offset":"0"}"#})
+                }
+                3 => return Round { text: "找到已安裝的小畫家。".into(), items: vec![] },
+                _ => panic!("應用程式搜尋超出預期的回合數"),
+            };
+            Round { text: String::new(), items: vec![item] }
+        });
+        assert_eq!(agent.answer(&mut model, Vec::new())?, "找到已安裝的小畫家。");
+        let result = &store.desktop.observations.iter().find(|entry| entry.call == "find-paint").unwrap().result;
+        let value: Value = serde_json::from_str(result)?;
+        let hits = value["apps"].as_array().unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0]["id"], "studio.paint");
+        assert_eq!(hits[0]["installed"], true);
+        assert!(value["next_offset"].is_null());
         Ok(())
     }
 
@@ -4169,7 +5301,8 @@ mod tests {
 
     #[test]
     fn large_tool_results_can_be_recovered_without_leaving_the_current_answer() -> Result<()> {
-        let device = json!({"details":"臺灣🌊".repeat(4000)});
+        let needle = "遠端標記⚓";
+        let device = json!({"details": format!("{}{needle}後續內容", "臺灣🌊".repeat(4000))});
         let original = device.to_string();
         let call = |id: &str, name: &str, arguments| Call {
             call_id: id.into(),
@@ -4195,7 +5328,24 @@ mod tests {
             assert_eq!(preview["total_bytes"], original.len());
             assert_eq!(preview["call_id"], "large");
             assert!(agent.revealed.contains(&("desktop", "read_tool_result")));
+            assert!(agent.revealed.contains(&("desktop", "search_tool_result")));
             assert_eq!(agent.execute(&lookup, &mut hardware)?, item);
+            let search = call(
+                "search-tail", "search_tool_result", BTreeMap::from([
+                    ("call_id".into(), "large".into()),
+                    ("query".into(), needle.into()),
+                    ("offset".into(), "0".into()),
+                ]),
+            );
+            let output = agent.execute(&search, &mut hardware)?;
+            let page: Value = serde_json::from_str(output["output"].as_str().unwrap())?;
+            assert_eq!(page["matches"][0]["offset"], original.find(needle).unwrap());
+            assert!(page["matches"][0]["excerpt"].as_str().unwrap().contains("後續內容"));
+            assert!(page["next_offset"].is_null());
+            assert!(output.to_string().len() < 512);
+            let stopped = Call { call_id: "unsearched".into(), ..search };
+            agent.record_not_dispatched(&[stopped], "batch_interrupted")?;
+            assert!(agent.prior_observation("unsearched").unwrap().not_dispatched);
             assert!(
                 agent
                     .result_page("large", &(original.find('臺').unwrap() + 1).to_string())
@@ -4240,6 +5390,42 @@ mod tests {
     }
 
     #[test]
+    fn tool_history_reports_only_confirmed_output_file_metadata() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let thread = store.desktop.current.clone();
+        let body = "原始內容\t\n";
+        for (call, result) in [
+            ("confirmed", json!({"command":"write","stdout":""})),
+            ("failed", json!({"error":"disk_io_error"})),
+        ] {
+            store.append_observations([Observation {
+                thread: thread.clone(),
+                run: "saved".into(),
+                call: call.into(),
+                name: "write".into(),
+                arguments: format!("system {}", json!({"path":"/結果.md","content":body})),
+                result: result.to_string(),
+                duration_ms: None,
+                recorded_at_ms: None,
+                guest_outcome: None,
+                not_dispatched: false,
+            }])?;
+        }
+        let (socket, _peer) = UnixStream::pair()?;
+        let mut wire = Wire::new(socket)?;
+        let agent = Agent::new(&mut store, &mut wire, &Value::Null, &[]);
+        let history = agent.tool_history("system.write", "0")?;
+        let entries = history["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 2);
+        assert!(entries[0].get("file_path").is_none());
+        assert_eq!(entries[1]["file_path"], "/結果.md");
+        assert_eq!(entries[1]["file_bytes"], body.len());
+        assert!(!history.to_string().contains("原始內容"));
+        Ok(())
+    }
+
+    #[test]
     fn saved_tool_results_can_be_paged_only_in_their_own_conversation() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut store = Store::open(dir.path())?;
@@ -4255,6 +5441,7 @@ mod tests {
                     arguments: "{}".into(),
                     result: json!({"stdout": format!("核心參數 {i}")}).to_string(),
                     duration_ms: None,
+                    recorded_at_ms: None,
                     guest_outcome: None,
                     not_dispatched: false,
                 });
@@ -4267,6 +5454,19 @@ mod tests {
                 arguments: "{}".into(),
                 result: json!({"stdout": "另一個對話"}).to_string(),
                 duration_ms: None,
+                recorded_at_ms: None,
+                guest_outcome: None,
+                not_dispatched: false,
+            });
+            desktop.observations.push(Observation {
+                thread: original.clone(),
+                run: "past".into(),
+                call: "private-result".into(),
+                name: "vault_check".into(),
+                arguments: "desktop {}".into(),
+                result: "僅供測試的受保護內容".into(),
+                duration_ms: Some(7),
+                recorded_at_ms: None,
                 guest_outcome: None,
                 not_dispatched: false,
             });
@@ -4340,6 +5540,8 @@ mod tests {
         let page: Value = serde_json::from_str(output["output"].as_str().unwrap())?;
         let contents: Value = serde_json::from_str(page["chunk"].as_str().unwrap())?;
         assert_eq!(contents["stdout"], "核心參數 13");
+        let found = agent.result_matches(result_ref, "核心參數 13", "0")?;
+        assert_eq!(found["matches"].as_array().unwrap().len(), 1);
         assert!(agent.reference_final_tool_pages(&mut [output]).is_empty());
         let second_page =
             agent.tool_history("sysctl", first_page["next_cursor"].as_str().unwrap())?;
@@ -4348,12 +5550,77 @@ mod tests {
             "history:past:call-0"
         );
         assert!(second_page["next_cursor"].is_null());
+        let filtered = agent.tool_history("SYSCTL", "returned:0")?;
+        assert_eq!(filtered["entries"], first_page["entries"]);
+        assert_eq!(filtered["next_cursor"], "returned:12");
+        assert_eq!(
+            agent.tool_history("sysctl", filtered["next_cursor"].as_str().unwrap())?,
+            second_page
+        );
+        assert_eq!(agent.tool_history("sysctl", "failed:0")?["entries"], json!([]));
+        assert_eq!(
+            agent.tool_history("", "not_dispatched:0")?["entries"][0]["result_ref"],
+            entry["result_ref"]
+        );
         assert!(agent.result_page("history:other:call-13", "0").is_err());
         assert!(agent.result_page("call-13", "0").is_err());
+        assert!(agent.result_matches("history:other:call-13", "對話", "0").is_err());
+        let vault = agent.tool_history("vault_check", "0")?;
+        assert_eq!(vault["entries"][0]["result_available"], false);
+        let private = vault["entries"][0]["result_ref"].as_str().unwrap();
+        assert!(agent.result_matches(private, "受保護內容", "0").is_err());
+        assert!(agent.result_page(private, "0").is_err());
         let temporary = Agent::new(&mut store, &mut wire, &Value::Null, &[])
             .temporary(Instant::now() + Duration::from_secs(30));
         assert_eq!(temporary.tool_history("", "0")?["entries"], json!([]));
         assert!(temporary.result_page(result_ref, "0").is_err());
+        assert!(temporary.result_matches(result_ref, "核心參數", "0").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn current_tool_results_include_pending_receipts_and_respect_temporary_scope() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let (socket, _peer) = UnixStream::pair()?;
+        let mut wire = Wire::new(socket)?;
+        let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[]);
+        let receipt = |agent: &Agent<'_>, call: &str, outcome: &str| Observation {
+            thread: agent.thread.clone(),
+            run: agent.run.clone(),
+            call: call.into(),
+            name: "sysctl".into(),
+            arguments: "cli {}".into(),
+            result: outcome.into(),
+            duration_ms: Some(2),
+            recorded_at_ms: None,
+            guest_outcome: None,
+            not_dispatched: false,
+        };
+        agent.pending_observations.push(receipt(&agent, "completed", r#"{"exit_code":0}"#));
+        agent.flush_observations()?;
+        agent.pending_observations.push(receipt(&agent, "failed", r#"{"exit_code":2}"#));
+
+        let current = agent.tool_history("cli.sysctl", "current:0")?;
+        assert_eq!(current["entries"][0]["result_ref"], "failed");
+        assert_eq!(current["entries"][1]["result_ref"], "completed");
+        let failures = agent.tool_history("cli.sysctl", "failed:current:0")?;
+        assert_eq!(failures["entries"], json!([current["entries"][0]]));
+        let result_ref = failures["entries"][0]["result_ref"].as_str().unwrap();
+        assert_eq!(agent.result_page(result_ref, "0")?["chunk"], r#"{"exit_code":2}"#);
+        assert_eq!(agent.tool_history("", "0")?["entries"], json!([]));
+        assert!(agent.tool_history("", "unknown:current:0").is_err());
+        drop(agent);
+
+        let mut temporary = Agent::new(&mut store, &mut wire, &Value::Null, &[])
+            .temporary(Instant::now() + Duration::from_secs(30));
+        temporary.private_calls.push(receipt(&temporary, "temporary", r#"{"exit_code":2}"#));
+        let current = temporary.tool_history("cli.sysctl", "failed:current:0")?;
+        assert_eq!(current["entries"].as_array().unwrap().len(), 1);
+        assert_eq!(current["entries"][0]["result_ref"], "temporary");
+        assert_eq!(temporary.result_page("temporary", "0")?["chunk"], r#"{"exit_code":2}"#);
+        assert_eq!(temporary.tool_history("", "0")?["entries"], json!([]));
+        assert!(temporary.result_page("completed", "0").is_err());
         Ok(())
     }
 
@@ -4633,6 +5900,85 @@ mod tests {
     }
 
     #[test]
+    fn sequential_tool_results_are_recovered_without_finishing_the_batch() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let thread = store.desktop.current.clone();
+        let pending = store.begin_reply(
+            thread,
+            Message { role: "user".into(), content: "盤點裝置與應用程式".into() },
+        )?;
+        let call = |name: &str, call_id: &str| Call {
+            name: name.into(),
+            namespace: "desktop".into(),
+            call_id: call_id.into(),
+            arguments: BTreeMap::new(),
+        };
+        let device = json!({"display":"測試面板"});
+        let (socket, _peer) = UnixStream::pair()?;
+        let mut wire = Wire::new(socket)?;
+        let mut pages = crate::hardware::Pages::default();
+        {
+            let mut agent = Agent::new(&mut store, &mut wire, &device, &[]).with_run(&pending.run);
+            agent.execute(&call("system_info", "first"), &mut pages)?;
+            agent.execute(&call("list_apps", "second"), &mut pages)?;
+            assert!(agent.store.desktop.observations.is_empty());
+        }
+        // 模擬下一個工具開始前服務結束，還沒合併這批工具結果。
+        drop(store);
+        let mut store = Store::open(dir.path())?;
+        let calls: Vec<_> = store.desktop.observations.iter().map(|entry| entry.call.as_str()).collect();
+        assert_eq!(calls, ["first", "second"]);
+        assert_eq!(store.desktop.observations[0].result, device.to_string());
+        assert_eq!(store.desktop.observations[1].result, "[]");
+        assert_eq!(store.desktop.active()?.resumable_run(), Some(pending.run.as_str()));
+        store.recover_reply()?;
+        assert_eq!(store.desktop.observations.len(), 2);
+
+        let mut temporary = Agent::new(&mut store, &mut wire, &device, &[])
+            .temporary(Instant::now() + Duration::from_secs(30));
+        temporary.execute(&call("system_info", "temporary"), &mut pages)?;
+        assert_eq!(temporary.private_calls.len(), 1);
+        assert!(!dir.path().join("pending-reply-tools.json").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn tool_activity_details_report_batch_start_updates_and_end() -> Result<()> {
+        use crate::wire::{Frame, read_frame, write_frame};
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let (socket, mut peer) = UnixStream::pair()?;
+        peer.set_read_timeout(Some(Duration::from_secs(2)))?;
+        let mut wire = Wire::new(socket)?;
+        write_frame(&mut peer, TOOL_ACTIVITY_FRAME, "enable")?;
+        write_frame(&mut peer, b'G', "zh-TW")?;
+        assert_eq!(wire.next_frame(Some(Instant::now() + Duration::from_secs(2)))?.0, b'G');
+        let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[]);
+        let first = Call {
+            namespace: "cli".into(),
+            name: "memory_status".into(),
+            call_id: "private-call-first".into(),
+            arguments: BTreeMap::new(),
+        };
+        let second = Call {
+            namespace: "cli".into(),
+            name: "kernel_memory".into(),
+            call_id: "private-call-second".into(),
+            arguments: BTreeMap::new(),
+        };
+        agent.with_tool_feedback([&first, &second].into_iter(), |agent| {
+            agent.show_tools(std::iter::once(&second), false)
+        })?;
+        for expected in ["v1\tstart\ncli\tmemory_status\ncli\tkernel_memory\n",
+                         "v1\tupdate\ncli\tkernel_memory\n", ""] {
+            let Frame(kind, text) = read_frame(&mut peer)?;
+            assert_eq!((kind,text.as_str()), (TOOL_ACTIVITY_FRAME,expected));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn four_samples_complete_together_and_keep_order_after_errors() -> Result<()> {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -4737,7 +6083,11 @@ mod tests {
                     };
                 }
                 assert_eq!(language, "zh-TW");
-                let results = &history[history.len() - ids.len()..];
+                let results: Vec<_> = history
+                    .iter()
+                    .filter(|item| item["type"] == "function_call_output")
+                    .collect();
+                assert_eq!(results.len(), ids.len());
                 for (item, id) in results.iter().zip(ids) {
                     assert_eq!(item["call_id"], id);
                     let result: Value =
@@ -4754,7 +6104,9 @@ mod tests {
                 }
             });
             let started = Instant::now();
-            assert_eq!(agent.answer(&mut model, vec![])?, "完成");
+            let answer = agent.answer(&mut model, vec![])?;
+            assert!(answer.starts_with("完成") && answer.contains("未成功"));
+            assert_eq!(turn, 3);
             let elapsed = started.elapsed();
             println!(
                 "取樣完成 private={temporary} ms={:.3}",
@@ -4952,6 +6304,8 @@ mod tests {
                 let page: Value =
                     serde_json::from_str(output[1]["output"].as_str().unwrap()).unwrap();
                 assert_eq!(page["chunk"], "null");
+                let write: Value = serde_json::from_str(output[2]["output"].as_str().unwrap()).unwrap();
+                assert_eq!(write["produced_path"], "/smoke");
                 Round {
                     text: "完成".into(),
                     items: vec![],
@@ -5244,7 +6598,7 @@ mod tests {
         let (socket, mut peer) = UnixStream::pair()?;
         peer.set_read_timeout(Some(Duration::from_secs(2)))?;
         let mut wire = Wire::new(socket)?;
-        let stop = wire.begin_answer(false)?;
+        let stop = wire.begin_answer(false, None)?;
         assert_eq!(crate::wire::read_frame(&mut peer)?.0, crate::wire::ANSWER_CONTROL);
         stop.store(true, Ordering::Release);
         let mut store = Store::open(dir.path())?;

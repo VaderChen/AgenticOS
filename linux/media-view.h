@@ -11,6 +11,7 @@ void media_view_close(void);
 int media_view_fd(void);
 short media_view_events(void);
 bool media_view_reap_pending(void);
+unsigned media_view_idle_wait(uint64_t now, unsigned wait_ms);
 void media_view_poll(void);
 void media_view_draw(int w,int h);
 void media_view_tap(int x,int y,int w,int h);

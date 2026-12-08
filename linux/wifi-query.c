@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "wifi-query.h"
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stddef.h>
@@ -19,6 +20,26 @@ static bool attached, need_list, need_scan, finish_list, pending_finish;
 static unsigned ids[128];
 static size_t start, count;
 static char reply[65536];
+
+/* 保留 wpa_supplicant 回傳的 SSID 位元組，供比對與送出連線。 */
+bool wifi_decode_ssid(const char *s,char out[WIFI_NAME_BYTES]) {
+  size_t n=0;
+  while (*s) {
+    unsigned char c=(unsigned char)*s++;
+    if (c=='\\') {
+      if (*s=='x' && isxdigit((unsigned char)s[1]) && isxdigit((unsigned char)s[2])) {
+        char hex[]={s[1],s[2],0};
+        c=(unsigned char)strtoul(hex,NULL,16);
+        s+=3;
+      } else if (*s=='\\' || *s=='"') c=(unsigned char)*s++;
+      else return false;
+    }
+    if (c<32 || c==127 || n==WIFI_NAME_BYTES-1) return false;
+    out[n++]=(char)c;
+  }
+  out[n]=0;
+  return n!=0;
+}
 
 static void close_query(void) {
   if (fd >= 0)
@@ -125,6 +146,7 @@ static void received(char *data, uint64_t now, WifiQueryCallback notify) {
       if (line && *line)
         notify(WIFI_NETWORK, line);
     }
+    notify(WIFI_LIST_END, NULL);
     if (pending_finish) {
       scan_deadline = 0;
       notify(WIFI_SCAN_DONE, NULL);

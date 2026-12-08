@@ -1,7 +1,9 @@
 #define _POSIX_C_SOURCE 200809L
 #include "ota-view.h"
 #include "view.h"
+#include "../collection.h"
 #include "../controls.h"
+#include "../power.h"
 #include "../surface.h"
 #include "strings.h"
 #include <errno.h>
@@ -22,6 +24,7 @@ static uint64_t next_read, next_check;
 static bool initialized;
 static bool media_window_opened;
 static bool have_status;
+static bool restart_focused;
 static struct stat previous_status;
 bool ota_view_from_media(void) {
     static int from_media = -1;
@@ -35,6 +38,7 @@ bool ota_view_from_media(void) {
 }
 static bool phase(const char *s) { return !strcmp(update.phase,s); }
 static bool busy(void) { return worker>0 || phase("downloading") || phase("installing") || phase("checking"); }
+static bool restart_ready(void) { return phase("done") && update.percent == 100 && !busy(); }
 static bool line(FILE *f, char *s, size_t cap) {
     if (!fgets(s,(int)cap,f)) return false;
     size_t n=strcspn(s,"\r\n"); if (!s[n] && !feof(f)) {int c;while((c=fgetc(f))!=EOF && c!='\n') {}}
@@ -55,20 +59,27 @@ static void start(bool apply) {
     if (pid>0) {worker=pid;next_read=0;desktop_invalidate();}
 }
 void ota_view_open(void) {
+    restart_focused=false;
     if (ota_view_from_media()) media_window_opened=true;
     if (!busy() && !phase("available") && !phase("done")) start(false);
 }
 void ota_view_poll(uint64_t now) {
     if (!initialized) { initialized=true; next_check=now+(ota_view_from_media()?86400000:20000); }
     if (now<next_read) return;
-    if (worker>0) { int status;pid_t result=waitpid(worker,&status,WNOHANG);if(result==worker || (result<0 && errno==ECHILD))worker=0; }
     bool visible=window_get(WIN_OTA)->open;
+    if (worker>0) {
+        int status;pid_t result=waitpid(worker,&status,WNOHANG);
+        if(result==worker || (result<0 && errno==ECHILD)) {
+            worker=0;
+            if(visible)desktop_invalidate();
+        }
+    }
     // 從首次更新視窗返回時，讓桌面監督程序恢復原工作階段。
     if(media_window_opened && !visible && !worker) exit(0);
     next_read=now+(visible || worker>0 ? 200 : 3000);
     if (now>=next_check) {
         next_check=now+24ULL*60*60*1000;
-        if (!install_view_active() && !busy()) start(false);
+        if (!install_view_active() && !busy() && !phase("done")) start(false);
     }
     const char *path="/run/agenticos-ota/status";
     struct stat st;
@@ -92,7 +103,11 @@ void ota_view_poll(uint64_t now) {
             close(fd);
         }
     }
-    if(memcmp(&u,&update,sizeof u)) {update=u;if(visible)desktop_invalidate();}
+    if(memcmp(&u,&update,sizeof u)) {
+        if(strcmp(u.phase,update.phase))restart_focused=false;
+        update=u;
+        if(visible)desktop_invalidate();
+    }
     if(identified){previous_status=st;have_status=true;}
     if(phase("available") && strlen(u.token)==64 && strcmp(offered,u.token)){
         memcpy(offered,u.token,sizeof offered);window_open(WIN_OTA);
@@ -103,6 +118,15 @@ static void bar(int w,int y,unsigned title,int percent) {
     label(25,y,tr(title),INK,1,w-76);label(w-65,y,value,DIM,1,w-15);
     rounded(25,y+25,w-50,9,4,LINE);int filled=(w-50)*percent/100;
     if(filled>0)rounded(25,y+25,filled,9,filled<8?filled/2:4,ACCENT);
+}
+static struct ControlRect retry_box(int w,int h) {
+    return (struct ControlRect){w-54,h-48,40,36};
+}
+static struct ControlRect update_choice(int w,int h,bool accept) {
+    return (struct ControlRect){accept ? w-212 : 12,h-48,accept ? 200 : w<480 ? 108 : 126,36};
+}
+static struct ControlRect restart_box(int h) {
+    return (struct ControlRect){12,h-48,text_width(tr(T_ota_restart_now))+46,36};
 }
 void ota_view_draw(int w,int h) {
     bool transfer=phase("downloading")||phase("installing")||phase("done");
@@ -124,19 +148,35 @@ void ota_view_draw(int w,int h) {
     if(phase("error"))wrap(24,63,w-24,update.error,55,footer-10,DIM);
     if(!*update.phase||phase("checking"))linux_activity(w-53,20,ACCENT);
     if(phase("available")) {
-        control_action(12,footer,w<480?108:126,IC_CLOSE,tr(T_ota_later),false);
-        control_action(w-212,footer,200,IC_INSTALL,tr(T_ota_accept),true);
-    } else if(!busy())control_action(w-166,footer,154,IC_RELOAD,tr(T_ota_retry),false);
+        struct ControlRect later=update_choice(w,h,false), accept=update_choice(w,h,true);
+        control_action(later.x,later.y,later.w,IC_CLOSE,tr(T_ota_later),false);
+        control_action(accept.x,accept.y,accept.w,IC_INSTALL,tr(T_ota_accept),true);
+    } else if(!busy()) {
+        if(restart_ready()) {
+            struct ControlRect box=restart_box(h);
+            if(restart_focused)control_focus_outline(box);
+            control_action(box.x,box.y,box.w,IC_RELOAD,tr(T_ota_restart_now),true);
+        }
+        control_icon_action(retry_box(w,h),IC_RELOAD,T_ota_retry,false);
+    }
 }
 void ota_view_tap(int x,int y,int w,int h) {
     if(y<h-48 || y>=h-12 || busy())return;
     if(phase("available")) {
-        if(x>=w-212 && x<w-12)start(true);
-        else if(x>=12 && x<138)window_close(WIN_OTA);
-    } else if(x>=w-166 && x<w-12)start(false);
+        if(control_contains(update_choice(w,h,true),x,y))start(true);
+        else if(control_contains(update_choice(w,h,false),x,y))window_close(WIN_OTA);
+    } else if(restart_ready() && control_contains(restart_box(h),x,y))power_restart();
+    else if(control_contains(retry_box(w,h),x,y))start(false);
 }
 bool ota_view_key(unsigned key,bool down) {
     if(down && key==KEY_ESCAPE)window_close(WIN_OTA);
     if(down && key==KEY_F5 && !busy())start(false);
+    if(down && restart_ready()) {
+        if(key==KEY_TAB) {restart_focused=!restart_focused;desktop_invalidate();}
+        else if(restart_focused&&(key==KEY_ENTER||key==KEY_KP_ENTER||key==KEY_SPACE)) {
+            restart_focused=false;
+            power_restart();
+        }
+    }
     return true;
 }

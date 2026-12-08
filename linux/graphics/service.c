@@ -67,6 +67,9 @@ static int smoke(struct Gpu *g) {
   if (!gpu_compose(g, &layered, layers, pixel) || pixel[0] != 0xff1e3c5a ||
       pixel[1] != 0xff285078)
     return 6;
+  layered.layer_rgba = graphics_color_flags(COLOR_FILTER_INVERT,50);
+  if (!gpu_compose(g,&layered,layers,pixel) || pixel[0]!=0xffe1b176u || pixel[1]!=0xffd79f61u)
+    return 19;
   int orb=orb_smoke(g,f.format);
   if(orb)return orb;
   struct Vertex triangles[] = {{-.8f, -.8f, .2f, {220, 36, 84, 255}},
@@ -78,7 +81,7 @@ static int smoke(struct Gpu *g) {
   if (!gpu_scene(g, 32, 32, triangles, 6, pixel))
     return 4;
   uint32_t near = pixel[16 * 32 + 16], bg = pixel[0];
-  printf("GPU=%s 2D=4/4 layers=2/2 3D_center_RGBA=%08x outside=%08x\n",
+  printf("GPU=%s 2D=4/4 layers=2/2 3D_center_RGBA=%08x outside=%08x warmth=2/2\n",
          gpu_name(g), near, bg);
   return near == 0xff5424dc && bg != near ? 0 : 5;
 }
@@ -94,7 +97,8 @@ static int serve(struct Gpu *g, int sock, int memfd) {
     return 2;
   close(memfd);
   struct GraphicsReply reply = {.abi = GRAPHICS_ABI};
-  snprintf(reply.device, GFX_CAPABILITIES_BYTE, "%s", gpu_name(g));
+  snprintf(reply.device, GFX_EXTENSIONS_BYTE, "%s", gpu_name(g));
+  reply.device[GFX_EXTENSIONS_BYTE] = (char)GFX_EXTENSION_WARMTH;
   reply.device[GFX_CAPABILITIES_BYTE] = GFX_CAP_UI_BATCH | GFX_CAP_DEVICE_KIND | GFX_CAP_EDGE_PATCHES |
                                       GFX_CAP_COLOR_FILTERS | GFX_CAP_VOICE_RIBBON |
                                       (gpu_device_kind(g) << GFX_DEVICE_KIND_SHIFT);
@@ -123,7 +127,8 @@ static int serve(struct Gpu *g, int sock, int memfd) {
     if (bytes != sizeof r)
       return 2;
     const struct FrameSpec *f = &r.frame;
-    if (!graphics_extent(f->dw, f->dh))
+    if (!graphics_extent(f->dw, f->dh) || graphics_warmth(f->layer_rgba) > 100 ||
+        graphics_color_filter(f->layer_rgba) >= COLOR_FILTER_COUNT)
       return 2;
     if (r.op == GFX_UI_BATCH) {
       struct Region areas[GFX_DAMAGE_MAX_REGIONS];

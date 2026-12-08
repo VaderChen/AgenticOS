@@ -1,27 +1,44 @@
 #!/bin/sh
 set -eu
+wireless_interface() {
+    for device in /sys/class/net/*; do
+        if [ -d "$device/wireless" ] || [ -e "$device/phy80211" ]; then
+            printf '%s\n' "${device##*/}"
+            return 0
+        fi
+    done
+    return 1
+}
+if [ "${1:-}" = --interface ]; then
+    wireless_interface
+    exit
+fi
+
 state=/run/agenticos-wifi
 link_state=/run/agenticos-wifi-link
+link_details=/run/agenticos-wifi-link-details
 mkdir -p "$state" /etc/agenticos
 chmod 700 "$state" /etc/agenticos
 umask 077
 last_status=
 last_signal=unset
 last_link=
+last_details=
 link_stamp=0
-rm -f "$link_state" || :
+rm -f "$link_state" "$link_details" || :
 publish_status() {
     if [ "$1" != "$last_status" ]; then
         printf '%s\n' "$1" > "$state/status.$$"
         mv -f "$state/status.$$" "$state/status"
+        if [ -d /run/agenticos-installer ]; then
+            case "$1" in online\ *) touch /run/agenticos-installer/net-ready || :;; esac
+        fi
         last_status=$1
     fi
 }
 interface=${1:-}
 if [ -z "$interface" ]; then
-    for d in /sys/class/net/*; do
-        if [ -d "$d/wireless" ] || [ -e "$d/phy80211" ]; then interface=${d##*/}; break; fi
-    done
+    interface=$(wireless_interface) || interface=
 fi
 case "$interface" in ''|*/*|.*) publish_status offline; exit 1;; esac
 [ -d "/sys/class/net/$interface" ]
@@ -64,16 +81,28 @@ radio_channel() {
         band=60; offset=$((frequency-56160)); [ $((offset % 2160)) -ne 0 ] || channel=$((offset/2160))
     fi
 }
+publish_link_details() {
+    if [ -z "$details" ]; then
+        if [ -z "$last_details" ] || rm -f "$link_details"; then last_details=; fi
+    elif (umask 022; printf 'v1\t%s\t%s\t%s\n' "$stamp" "$interface" "$details" > "$state/link-details.new") &&
+        mv -f "$state/link-details.new" "$link_details"; then
+        last_details=$details
+    else rm -f "$state/link-details.new" || :; fi
+}
 sample_link() {
     signal= noise=0 rate=0 width=- frequency=$status_freq poll_freq=
+    average=0 center1=0 center2=0
     poll=$(cli signal_poll 2>/dev/null) || poll=
     while IFS= read -r field; do
         case "$field" in
             RSSI=*) signal=${field#RSSI=};;
+            AVG_RSSI=*) average=${field#AVG_RSSI=};;
             NOISE=*) noise=${field#NOISE=};;
             LINKSPEED=*) rate=${field#LINKSPEED=};;
             FREQUENCY=*) poll_freq=${field#FREQUENCY=};;
             WIDTH=*) width=${field#WIDTH=};;
+            CENTER_FRQ1=*) center1=${field#CENTER_FRQ1=};;
+            CENTER_FRQ2=*) center2=${field#CENTER_FRQ2=};;
         esac
     done <<EOF
 $poll
@@ -81,11 +110,16 @@ EOF
     radio_uint "$frequency" 1 99999 || frequency=0
     if radio_uint "$poll_freq" 1 99999; then
         if [ "$frequency" = 0 ]; then frequency=$poll_freq
-        elif [ "$frequency" != "$poll_freq" ]; then signal= noise=0 rate=0 width=-; fi
+        elif [ "$frequency" != "$poll_freq" ]; then
+            signal= noise=0 rate=0 width=- average=0 center1=0 center2=0
+        fi
     fi
     radio_dbm "$signal" || signal=
     radio_dbm "$noise" || noise=0
     radio_uint "$rate" 1 99999 || rate=0
+    radio_dbm "$average" || average=0
+    radio_uint "$center1" 1 99999 || center1=0
+    radio_uint "$center2" 1 99999 || center2=0
     case "$width" in
         '20 MHz'|'20 MHz (no HT)'|'20 MHz (HT)'|'40 MHz'|'80 MHz'|'80+80 MHz'|'160 MHz'|'320 MHz') width=${width%% *};;
         *) width=-;;
@@ -98,10 +132,16 @@ EOF
         stamp=${uptime%%.*}
         radio=$(printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' "$interface" \
             "$frequency" "$band" "$channel" "$width" "${signal:-0}" "$noise" "$rate" "$auth")
-        if [ "$radio" != "$last_link" ] || [ $((stamp-link_stamp)) -ge 4 ]; then
+        details=
+        if [ "$average" != 0 ] || [ "$center1" != 0 ] || [ "$center2" != 0 ]; then
+            details=$(printf '%s\t%s\t%s' "$average" "$center1" "$center2")
+        fi
+        if [ "$radio" != "$last_link" ] || [ "$details" != "$last_details" ] ||
+            [ $((stamp-link_stamp)) -ge 4 ]; then
             if (umask 022; printf 'v1\t%s\t%s\n' "$stamp" "$radio" > "$state/link.new") &&
                 mv -f "$state/link.new" "$link_state"; then
                 last_link=$radio link_stamp=$stamp
+                publish_link_details
             else rm -f "$state/link.new" || :; fi
         fi
     fi
@@ -248,7 +288,9 @@ EOF
         else publish_status dhcp; fi
         if [ $((count % 60)) -eq 0 ] && [ "$(date +%s)" -ge 1735689600 ]; then date +%s > /var/lib/agenticos-dev/last-clock; fi
     else
-        if [ -n "$last_link" ] && rm -f "$link_state"; then last_link=; fi
+        if [ -n "$last_link$last_details" ] && rm -f "$link_state" "$link_details"; then
+            last_link= last_details=
+        fi
         stop_dhcp
         case "$status" in
             ASSOCIATING|ASSOCIATED|4WAY_HANDSHAKE|GROUP_HANDSHAKE) publish_status joining;;

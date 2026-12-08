@@ -3,7 +3,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::{
     fs::File,
-    io::{ErrorKind, Read},
+    io::{ErrorKind, Read, Write},
     net::IpAddr,
     path::Path,
 };
@@ -54,6 +54,47 @@ pub struct Configuration {
 }
 
 impl Configuration {
+    pub fn write_ui_events(&self, output: &mut impl Write) -> std::io::Result<()> {
+        if !self.file_present {
+            return writeln!(output, "ERR\tmissing");
+        }
+        let invalid = self.invalid_nameserver_lines.to_string();
+        let servers = self.nameservers.iter().map(|server| {
+            let kind = if server.loopback { "local" } else { "server" };
+            (kind, server.address.as_str())
+        });
+        let domains = self
+            .search_domains
+            .iter()
+            .map(|domain| ("search", domain.as_str()));
+        let options = self
+            .options
+            .iter()
+            .map(|option| ("option", option.as_str()));
+        let warnings =
+            (self.invalid_nameserver_lines != 0).then_some(("invalid", invalid.as_str()));
+        let mut count = 0;
+        let mut limited = false;
+        for (kind, value) in warnings
+            .into_iter()
+            .chain(servers)
+            .chain(domains)
+            .chain(options)
+        {
+            if count == 64 {
+                limited = true;
+                break;
+            }
+            if value.len() > 255 {
+                limited = true;
+                continue;
+            }
+            writeln!(output, "CONFIG\t{kind}\t{value}")?;
+            count += 1;
+        }
+        writeln!(output, "END\t{}", u8::from(limited))
+    }
+
     pub(crate) fn server(&self, requested: &str) -> Result<&str> {
         let entry = if requested.is_empty() {
             self.nameservers.first()
@@ -143,8 +184,35 @@ mod tests {
         assert_eq!(config.server("")?, "127.0.0.53");
         assert_eq!(config.server("fe80:0000::5%eth0")?, "fe80::5%eth0");
         assert!(config.server("192.0.2.54").is_err());
+        let mut events = Vec::new();
+        config.write_ui_events(&mut events)?;
+        assert_eq!(
+            String::from_utf8(events)?,
+            "CONFIG\tinvalid\t3\nCONFIG\tlocal\t127.0.0.53\nCONFIG\tserver\tfe80::5%eth0\n\
+             CONFIG\tserver\t192.0.2.53\nCONFIG\tsearch\toffice.test\nCONFIG\tsearch\tlab.test\n\
+             CONFIG\toption\ttimeout:2\nCONFIG\toption\trotate\nCONFIG\toption\tndots:3\nEND\t0\n"
+        );
         fs::write(&path, " ".repeat(LIMIT as usize + 1))?;
         assert!(read_at(&path).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn dns_configuration_events_report_display_limits() -> Result<()> {
+        let mut events = Vec::new();
+        Configuration::default().write_ui_events(&mut events)?;
+        assert_eq!(events, b"ERR\tmissing\n");
+
+        let config = Configuration {
+            file_present: true,
+            options: vec!["a".repeat(255); 65],
+            ..Configuration::default()
+        };
+        events.clear();
+        config.write_ui_events(&mut events)?;
+        let events = String::from_utf8(events)?;
+        assert_eq!(events.lines().count(), 65);
+        assert_eq!(events.lines().last(), Some("END\t1"));
         Ok(())
     }
 }

@@ -24,13 +24,23 @@ static int test_ioctl(int fd,unsigned long request,...) {
 }
 void webview_desktop_ready(void){}
 bool power_waiting(void){return false;}
+bool screen_guard_active(void){return false;}
 void linux_font_release_bitmaps(void){}
 void linux_reset_input_modifiers(void){}
+void vnc_share_close(void){}
+void yourdesk_host_close(void){}
+bool vnc_share_capturing(void){return false;}
+bool yourdesk_host_capturing(void){return false;}
+void vnc_share_presented(const struct DamageRegions *areas){(void)areas;}
+void yourdesk_host_presented(const struct DamageRegions *areas){(void)areas;}
 void notification_banner_clear(void){}
 void browser_screen_changed(bool awake){(void)awake;}
 void screen_idle_woke(uint64_t now){(void)now;}
 void windows_cancel_move(void){}
 bool files_drag_cancel(void){return false;}
+bool linux_remote_pointer_drag(int x,int y,bool down){(void)x;(void)y;(void)down;return false;}
+void shell_menu_close(void){}
+void color_meter_cancel(bool reopen){(void)reopen;}
 bool screenshot_selecting(void){return false;}
 void screenshot_cancel(void){}
 bool window_content_visible(enum WinId id){(void)id;return false;}
@@ -40,6 +50,9 @@ bool linux_window_motion(int x,int y,bool down,int w,int h){
 void graphics_release_transfer(void){}
 const char *graphics_device(void){return gpu?"test":NULL;}
 bool graphics_supports_tiles(void){return tiles;}
+bool graphics_supports_color_filters(void){return false;}
+bool graphics_supports_warmth(void){return false;}
+uint32_t display_output_colors(void){return 0;}
 unsigned graphics_frame_batch(const struct FrameSpec *f, struct Region *areas, unsigned count,
                               const uint32_t *src, const uint32_t *layer,
                               const struct LayerRow *rows, const uint32_t *pixels[]) {
@@ -90,7 +103,8 @@ int main(int argc,char **argv){
     var.blue=(struct fb_bitfield){0,8,0};var.transp=(struct fb_bitfield){24,8,0};
     fix.line_length=(var.xres+3)*4;
     panel=calloc(var.yres,fix.line_length);
-    screen=(Display){.width=W,.stride=W,.height=H,.pixels=calloc(W*H,4)};
+    screen=(Display){.width=W,.stride=W,.height=H};
+    assert(allocate_desktop_frame());
     map_x=calloc(var.xres,sizeof *map_x);map_y=calloc(var.yres,sizeof *map_y);
     for(unsigned x=0;x<var.xres;x++)map_x[x]=x/scale;
     for(unsigned y=0;y<var.yres;y++)map_y[y]=y/scale;
@@ -124,5 +138,6 @@ int main(int argc,char **argv){
         reverse_edges=false;
         frame(3,true,false,0,0,0);
     }
+    assert(munmap(screen.pixels,desktop_frame_bytes()) == 0);
     printf("EDGE_DAMAGE_PASS scale=%u\n",scale);
 }

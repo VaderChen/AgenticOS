@@ -32,7 +32,10 @@ if [ "$1" = ARM64 ] && [ -n "${ANDROID_NDK_HOME:-}" ]; then
     trap 'rm -rf "$tmp"' EXIT
     payload=linux/graphics/tb-x705f/payload
     sh "$payload" inputs > "$tmp/before"
-    "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/$host/bin/aarch64-linux-android28-clang" -O2 $service_sections -pthread -Wall -Wextra -Werror -I"$gen" -Ilinux/graphics/tb-x705f/include linux/graphics/gpu.c linux/graphics/damage.c linux/graphics/orb-raster.c linux/graphics/service.c linux/graphics/tb-x705f/loader.c -ldl -o "$tmp/tb-x705f-vulkan"
+    # Adreno 506 的原廠驅動需要最佳化後的合成著色器才能建立 Vulkan 管線。
+    glslangValidator -V -Os --target-env vulkan1.0 --vn composite_comp \
+        -o "$tmp/composite_comp.h" linux/graphics/shaders/composite.comp >/dev/null
+    "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/$host/bin/aarch64-linux-android28-clang" -O2 $service_sections -pthread -Wall -Wextra -Werror -I"$tmp" -I"$gen" -Ilinux/graphics/tb-x705f/include linux/graphics/gpu.c linux/graphics/damage.c linux/graphics/orb-raster.c linux/graphics/service.c linux/graphics/tb-x705f/loader.c -ldl -o "$tmp/tb-x705f-vulkan"
     zig cc -target aarch64-linux-musl -static -Os -s -Wall -Wextra -Werror linux/graphics/tb-x705f/launch.c -o "$tmp/tb-x705f-launch"
     sh "$payload" record "$tmp" > "$tmp/tb-x705f.sha256"
     sh "$payload" inputs > "$tmp/after"

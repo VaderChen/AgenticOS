@@ -8,11 +8,15 @@ use std::{
     ffi::OsStr,
     io::Write,
     os::unix::ffi::OsStrExt,
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
     sync::atomic::AtomicBool,
     time::{Duration, Instant},
 };
+
+mod history;
+pub(crate) use history::history_as_desktop;
+pub use history::{inspect_history, write_history_view};
 
 const MAX_ENTRIES: usize = 24;
 const MAX_VIEW_ENTRIES: usize = 256;
@@ -297,22 +301,51 @@ pub(crate) fn inspect_as_desktop(
     read(path, true, until, stop, MAX_ENTRIES)
 }
 
-fn read(
-    path: &Path,
+struct Repository<'a> {
+    path: &'a Path,
+    git: PathBuf,
     desktop: bool,
-    until: Option<Instant>,
-    stop: Option<&AtomicBool>,
-    limit: usize,
-) -> Result<Status> {
-    ensure!(path.is_absolute(), "請指定 Git 工作樹中的絕對目錄路徑");
-    let git = executable("git").context("系統未安裝 Git")?;
-    let deadline = Instant::now() + TIMEOUT;
-    let deadline = Some(until.map_or(deadline, |end| end.min(deadline)));
-    let command = || -> Result<Command> {
-        let mut command = if desktop {
-            crate::desktop_account::command_for(&git)?.0
+    deadline: Option<Instant>,
+    stop: Option<&'a AtomicBool>,
+    root: Vec<u8>,
+}
+
+impl<'a> Repository<'a> {
+    fn open(
+        path: &'a Path,
+        desktop: bool,
+        until: Option<Instant>,
+        stop: Option<&'a AtomicBool>,
+    ) -> Result<Self> {
+        ensure!(path.is_absolute(), "請指定 Git 工作樹中的絕對目錄路徑");
+        let git = executable("git").context("系統未安裝 Git")?;
+        let deadline = Instant::now() + TIMEOUT;
+        let mut repo = Self {
+            path,
+            git,
+            desktop,
+            deadline: Some(until.map_or(deadline, |end| end.min(deadline))),
+            stop,
+            root: Vec::new(),
+        };
+        let (code, root) = repo.run(
+            repo.command()?.args(["rev-parse", "--show-toplevel"]),
+            16 * 1024,
+        )?;
+        ensure!(code.success(), "無法讀取指定目錄的 Git 工作樹");
+        let root = root
+            .strip_suffix(b"\n")
+            .filter(|root| root.starts_with(b"/"))
+            .context("Git 未回傳工作樹的絕對路徑")?;
+        repo.root.extend_from_slice(root);
+        Ok(repo)
+    }
+
+    fn command(&self) -> Result<Command> {
+        let mut command = if self.desktop {
+            crate::desktop_account::command_for(&self.git)?.0
         } else {
-            let mut command = Command::new(&git);
+            let mut command = Command::new(&self.git);
             command
                 .env_clear()
                 .envs(env::var_os("HOME").map(|home| ("HOME", home)));
@@ -330,36 +363,39 @@ fn read(
                 "-c",
                 "core.hooksPath=/dev/null",
             ])
-            .current_dir(path);
+            .current_dir(self.path);
         stop_with_parent(&mut command);
         Ok(command)
-    };
-    let (code, root) = bounded_output(
-        command()?.args(["rev-parse", "--show-toplevel"]),
-        &[],
-        stop,
-        16 * 1024,
-        deadline,
-    )?;
-    ensure!(code.success(), "無法讀取指定目錄的 Git 工作樹");
-    let root = root
-        .strip_suffix(b"\n")
-        .filter(|path| path.starts_with(b"/"))
-        .context("Git 未回傳工作樹的絕對路徑")?;
+    }
+
+    fn run(
+        &self,
+        command: &mut Command,
+        limit: u64,
+    ) -> Result<(std::process::ExitStatus, Vec<u8>)> {
+        bounded_output(command, &[], self.stop, limit, self.deadline)
+    }
+}
+
+fn read(
+    path: &Path,
+    desktop: bool,
+    until: Option<Instant>,
+    stop: Option<&AtomicBool>,
+    limit: usize,
+) -> Result<Status> {
+    let repo = Repository::open(path, desktop, until, stop)?;
 
     // Git 有時須比對實際檔案內容。停用工作樹可設定的外部轉換指令。
-    let (code, filters) = bounded_output(
-        command()?.args([
+    let (code, filters) = repo.run(
+        repo.command()?.args([
             "config",
             "--null",
             "--name-only",
             "--get-regexp",
             r"^filter\..*\.(clean|process|required)$",
         ]),
-        &[],
-        stop,
         64 * 1024,
-        deadline,
     )?;
     ensure!(
         code.success() || code.code() == Some(1) && filters.is_empty(),
@@ -376,7 +412,7 @@ fn read(
         );
         drivers.insert(driver);
     }
-    let mut status = command()?;
+    let mut status = repo.command()?;
     for driver in &drivers {
         for setting in ["clean=", "process=", "required=false"] {
             status.arg("-c").arg(format!("{driver}.{setting}"));
@@ -392,9 +428,9 @@ fn read(
         "--ignore-submodules=dirty",
         "--renames",
     ]);
-    let (code, output) = bounded_output(&mut status, &[], stop, 8 * 1024 * 1024, deadline)?;
+    let (code, output) = repo.run(&mut status, 8 * 1024 * 1024)?;
     ensure!(code.success(), "無法取得 Git 工作樹狀態");
-    parse(root, &output, !drivers.is_empty(), limit)
+    parse(&repo.root, &output, !drivers.is_empty(), limit)
 }
 
 #[cfg(test)]

@@ -31,6 +31,7 @@ COPY --from=dri3 /tmp/agenticos-x11-dri3 /usr/local/bin/
 COPY --from=dri3 /tmp/agenticos-chrome-downloads /usr/local/bin/
 COPY --from=dri3 /tmp/agenticos-chrome-image-clipboard /usr/local/bin/
 COPY session /usr/local/bin/agenticos-chrome-session
+COPY --chmod=755 xdg-email /usr/local/bin/xdg-email
 COPY guest-init /sbin/agenticos-web-init
 COPY dhcp /usr/local/bin/chrome-dhcp
 RUN rm -f /etc/resolv.conf.agenticos && mkdir -p /tmp/.X11-unix && chmod 1777 /tmp/.X11-unix

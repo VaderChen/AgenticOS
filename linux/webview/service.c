@@ -29,11 +29,14 @@ static WPEDisplay *display;
 static WPEView *view;
 static WPEToplevel *top;
 static WebKitWebView *web;
+#ifdef WPE_SETTING_REDUCED_MOTION
+static WebKitUserStyleSheet *motion_refresh;
+#endif
 static char *html, *script;
 static char language[16] = "en";
 static guint width = 320, height = 200;
 static gboolean waiting, announced;
-static gboolean allow_runs, allow_delta, allow_raw_delta;
+static gboolean allow_runs, allow_delta, allow_raw_delta, allow_raw_spans;
 static guint32 *last_runs;
 static guint last_run_words, last_width, last_height;
 static guint32 *last_raw;
@@ -53,7 +56,7 @@ static char *game_input;
 static WebKitScriptMessageReply *game_reply;
 static JSCContext *game_context;
 static guint game_timeout, game_id;
-static gboolean allow_editor, allow_editor_open, page_loaded, editor_open_waiting;
+static gboolean allow_editor, allow_editor_open, allow_hover, page_loaded, editor_open_waiting;
 static guint editor_id;
 static char *editor_input;
 static WebKitScriptMessageReply *editor_reply;
@@ -306,7 +309,7 @@ static guint32 *pack_frame(const void *pixels, guint count, guint *words) {
   return g_steal_pointer(&runs);
 }
 
-enum { WEB_RAW_BASE_MIN = 64 * 1024, WEB_RAW_IDLE_MS = 2000 };
+enum { WEB_RAW_BASE_MIN = 64 * 1024, WEB_RAW_IDLE_MS = 2000, WEB_RAW_SPANS_MIN = 16 * 1024 };
 
 static void clear_raw_frame(void) {
   if (raw_idle_timer) {
@@ -331,14 +334,6 @@ static void keep_raw_frame(void) {
     raw_idle_timer = g_timeout_add(WEB_RAW_IDLE_MS / 2, release_idle_raw_frame, NULL);
 }
 
-static gboolean raw_delta_span(struct WebPacket packet, const void *pixels, struct WebPixelSpan *span) {
-  if (!last_raw || last_raw_width != packet.x || last_raw_height != packet.y)
-    return FALSE;
-  *span = web_changed_pixels(last_raw, pixels, packet.x * packet.y);
-  size_t bytes = sizeof span->start + (size_t)span->count * sizeof *last_raw;
-  return bytes <= WEB_RAW_DELTA_MAX && bytes <= packet.bytes / 2;
-}
-
 static gboolean send_raw_delta(struct WebPacket packet, const void *pixels, struct WebPixelSpan span) {
   guint32 *changed = last_raw + span.start;
   size_t length = (size_t)span.count * sizeof *changed;
@@ -348,6 +343,50 @@ static gboolean send_raw_delta(struct WebPacket packet, const void *pixels, stru
   packet.type |= WEB_RAW_DELTA_FLAG;
   packet.bytes = sizeof span.start + length;
   return send_packet_parts(packet, &span.start, sizeof span.start, changed, NULL);
+}
+
+static gboolean try_raw_spans(struct WebPacket packet, const void *pixels,
+                              struct WebPixelSpan outer, size_t single_bytes) {
+  struct WebPixelSpan spans[WEB_RAW_MAX_SPANS];
+  guint words;
+  const size_t limit = MIN(WEB_RAW_DELTA_MAX, MIN(packet.bytes, single_bytes) / 2);
+  guint count = web_split_pixels(last_raw, pixels, outer, limit / sizeof *last_raw, spans, &words);
+  if (!count) return FALSE;
+  g_autofree guint32 *encoded = g_new(guint32, words);
+  guint32 *write = encoded;
+  for (guint i = 0; i < count; i++) {
+    struct WebPixelSpan span = spans[i];
+    const guint8 *source = (const guint8 *)pixels + (size_t)span.start * sizeof *write;
+    size_t bytes = (size_t)span.count * sizeof *write;
+    *write++ = span.start;
+    *write++ = span.count;
+    memcpy(write, source, bytes);
+    memcpy(last_raw + span.start, write, bytes);
+    write += span.count;
+  }
+  keep_raw_frame();
+  g_clear_pointer(&last_runs, g_free);
+  waiting = TRUE;
+  packet.type |= WEB_RAW_SPANS_FLAG;
+  packet.bytes = words * sizeof *encoded;
+  if (!send_packet(packet, encoded, &encoded))
+    g_main_loop_quit(loop);
+  return TRUE;
+}
+
+static gboolean try_raw_delta(struct WebPacket packet, const void *pixels) {
+  if (!last_raw || last_raw_width != packet.x || last_raw_height != packet.y)
+    return FALSE;
+  struct WebPixelSpan span = web_changed_pixels(last_raw, pixels, packet.x * packet.y);
+  size_t bytes = sizeof span.start + (size_t)span.count * sizeof *last_raw;
+  if (allow_raw_spans && bytes >= WEB_RAW_SPANS_MIN && try_raw_spans(packet, pixels, span, bytes))
+    return TRUE;
+  if (bytes > WEB_RAW_DELTA_MAX || bytes > packet.bytes / 2)
+    return FALSE;
+  waiting = TRUE;
+  if (!send_raw_delta(packet, pixels, span))
+    g_main_loop_quit(loop);
+  return TRUE;
 }
 
 static void emit_frame(WPEBuffer *b) {
@@ -381,13 +420,8 @@ static void emit_frame(WPEBuffer *b) {
   gboolean ok = pixels != NULL;
   struct WebPacket p = {ok ? (dma ? WEB_FRAME_DMA : WEB_FRAME) : WEB_ERROR, w,
                         h, ok ? w * h * 4 : 0};
-  struct WebPixelSpan changed;
-  if (ok && allow_raw_delta && raw_delta_span(p, pixels, &changed)) {
-    waiting = TRUE;
-    if (!send_raw_delta(p, pixels, changed))
-      g_main_loop_quit(loop);
+  if (ok && allow_raw_delta && try_raw_delta(p, pixels))
     return;
-  }
   g_autofree guint32 *runs = NULL;
   const void *data = pixels;
   if (ok && allow_runs && w * h >= 4) {
@@ -431,8 +465,11 @@ static void rendered(WPEView *v, WPEBuffer *b, gpointer data) {
   emit_frame(b);
 }
 static gboolean announce(unsigned features) {
+#ifdef WPE_SETTING_REDUCED_MOTION
+  features |= WEB_REDUCED_MOTION_SUPPORT;
+#endif
   const struct WebPacket ready = {.type = WEB_READY, .x = features | WEB_KEY_CONTROL_SUPPORT |
-                                   WEB_EDITOR_SUPPORT | WEB_EDITOR_OPEN_SUPPORT};
+                                   WEB_EDITOR_SUPPORT | WEB_EDITOR_OPEN_SUPPORT | WEB_POINTER_HOVER_SUPPORT};
   announced = send_packet(ready, NULL, NULL);
   return announced;
 }
@@ -463,7 +500,8 @@ static void load_changed(WebKitWebView *wv, WebKitLoadEvent phase,
     page_loaded = TRUE;
     if (allow_editor_open && editor_open_waiting) notify_editor_open();
   } else if (!announced && !g_strcmp0(uri,WARM) &&
-             !announce(WEB_RLE_SUPPORT | WEB_RLE_DELTA_SUPPORT | WEB_RAW_DELTA_SUPPORT))
+             !announce(WEB_RLE_SUPPORT | WEB_RLE_DELTA_SUPPORT | WEB_RAW_DELTA_SUPPORT |
+                       WEB_RAW_SPANS_SUPPORT))
     g_main_loop_quit(loop);
 }
 static void scheme(WebKitURISchemeRequest *req, gpointer data) {
@@ -606,6 +644,37 @@ static gboolean editor_message(WebKitUserContentManager *manager,JSCValue *value
   if (!send_editor_input()) finish_editor("E\tio");
   return TRUE;
 }
+#ifdef WPE_SETTING_REDUCED_MOTION
+static void set_reduced_motion(bool reduced) {
+  g_autoptr(GError) error = NULL;
+  WPESettings *settings = wpe_display_get_settings(display);
+  if (!wpe_settings_set_boolean(settings, WPE_SETTING_REDUCED_MOTION, reduced,
+                                WPE_SETTINGS_SOURCE_APPLICATION, &error)) {
+    g_warning("無法套用 WebView 的動態效果設定：%s", error ? error->message : "未知錯誤");
+    return;
+  }
+  if (reduced == (motion_refresh != NULL))
+    return;
+  /* WPE 2.54 更新偏好時不會重算已開啟文件的媒體查詢。
+     加入或移除一條不匹配任何元素的樣式，觸發引擎原生的樣式與媒體查詢更新。 */
+  WebKitUserContentManager *manager = webkit_web_view_get_user_content_manager(web);
+  if (reduced) {
+    const char *pages[] = {PAGE, NULL};
+    motion_refresh = webkit_user_style_sheet_new(
+        ":not(*){--agenticos-motion-refresh:1}", WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
+        WEBKIT_USER_STYLE_LEVEL_AUTHOR, pages, NULL);
+    webkit_user_content_manager_add_style_sheet(manager, motion_refresh);
+  } else {
+    webkit_user_content_manager_remove_style_sheet(manager, motion_refresh);
+    g_clear_pointer(&motion_refresh, webkit_user_style_sheet_unref);
+  }
+  if (page_loaded) {
+    /* 靜止頁面也需要一輪呈現，WebKit 才會發送媒體查詢的 change 事件。 */
+    webkit_web_view_evaluate_javascript(web, "requestAnimationFrame(() => {})", -1,
+                                        "agenticos-motion", NULL, NULL, NULL, NULL);
+  }
+}
+#endif
 static gboolean handle_input(struct WebPacket p, char *received) {
   g_autofree char *body = received;
   guint32 t = (guint32)(g_get_monotonic_time() / 1000);
@@ -614,8 +683,10 @@ static gboolean handle_input(struct WebPacket p, char *received) {
     allow_runs = !!(p.x & WEB_RLE_SUPPORT);
     allow_delta = allow_runs && (p.x & WEB_RLE_DELTA_SUPPORT);
     allow_raw_delta = !!(p.x & WEB_RAW_DELTA_SUPPORT);
+    allow_raw_spans = allow_raw_delta && (p.x & WEB_RAW_SPANS_SUPPORT);
     allow_editor = !!(p.x & WEB_EDITOR_SUPPORT);
     allow_editor_open = allow_editor && (p.x & WEB_EDITOR_OPEN_SUPPORT);
+    allow_hover = !!(p.x & WEB_POINTER_HOVER_SUPPORT);
     g_clear_pointer(&last_runs, g_free);
     clear_raw_frame();
     dense_frame_pixels = 0;
@@ -638,6 +709,12 @@ static gboolean handle_input(struct WebPacket p, char *received) {
           webkit_web_view_get_context(web), langs);
     }
     break;
+#ifdef WPE_SETTING_REDUCED_MOTION
+  case WEB_REDUCED_MOTION:
+    if (p.x > 1 || p.y || p.bytes) return FALSE;
+    set_reduced_motion(p.x != 0);
+    break;
+#endif
   case WEB_LOAD:
     if (!body || !web_size(p.x, p.y))
       return FALSE;
@@ -672,6 +749,13 @@ static gboolean handle_input(struct WebPacket p, char *received) {
     event(wpe_event_pointer_button_new(WPE_EVENT_POINTER_UP, view,
                                        WPE_INPUT_SOURCE_MOUSE, t + 1, 0, 1, p.x,
                                        p.y, 0));
+    break;
+  case WEB_POINTER_HOVER:
+    if (!allow_hover || !page_loaded || p.bytes) break;
+    if (p.x == UINT32_MAX && p.y == UINT32_MAX)
+      event(wpe_event_pointer_move_new(WPE_EVENT_POINTER_LEAVE,view,WPE_INPUT_SOURCE_MOUSE,t,0,-1,-1,0,0));
+    else if (p.x < width && p.y < height)
+      event(wpe_event_pointer_move_new(WPE_EVENT_POINTER_MOVE,view,WPE_INPUT_SOURCE_MOUSE,t,0,p.x,p.y,0,0));
     break;
   case WEB_KEY_DOWN:
   case WEB_KEY_UP:
@@ -786,6 +870,10 @@ int main(void) {
   display = wpe_display_headless_new();
   if (!wpe_display_connect(display, NULL))
     return 2;
+#ifdef WPE_SETTING_REDUCED_MOTION
+  /* WebKit 從主顯示器取得媒體查詢偏好。 */
+  wpe_display_set_primary(display);
+#endif
   g_autoptr(WebKitNetworkSession) session =
       webkit_network_session_new_ephemeral();
   g_autoptr(WebKitWebContext) context = webkit_web_context_new();
@@ -807,6 +895,10 @@ int main(void) {
       system_style, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME, WEBKIT_USER_STYLE_LEVEL_AUTHOR, pages, NULL);
   webkit_user_content_manager_add_style_sheet(webkit_web_view_get_user_content_manager(web), style);
   webkit_user_style_sheet_unref(style);
+  WebKitUserScript *controls = webkit_user_script_new(
+      system_controls, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END, pages, NULL);
+  webkit_user_content_manager_add_script(manager, controls);
+  webkit_user_script_unref(controls);
   WebKitSettings *settings = webkit_web_view_get_settings(web);
   webkit_settings_set_enable_write_console_messages_to_stdout(settings, FALSE);
   webkit_settings_set_enable_developer_extras(settings, FALSE);
@@ -834,7 +926,7 @@ int main(void) {
     webkit_web_view_load_uri(web, WARM);
   } else {
     if (!announce(WEB_RLE_SUPPORT | WEB_DIRECT_LOAD | WEB_RLE_DELTA_SUPPORT |
-                  WEB_RAW_DELTA_SUPPORT))
+                  WEB_RAW_DELTA_SUPPORT | WEB_RAW_SPANS_SUPPORT))
       return 1;
     /* 舊桌面在預熱時只等候 READY，不傳送文件。保留其背景預熱行為。 */
     warm_timer = g_timeout_add_seconds(3, warm_if_unused, NULL);
@@ -849,6 +941,9 @@ int main(void) {
   g_clear_pointer(&last_runs, g_free);
   clear_raw_frame();
   g_clear_object(&pending);
+#ifdef WPE_SETTING_REDUCED_MOTION
+  g_clear_pointer(&motion_refresh, webkit_user_style_sheet_unref);
+#endif
   clear_egl();
   return 0;
 }

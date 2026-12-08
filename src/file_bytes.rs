@@ -1,10 +1,19 @@
 //! 一次讀取一般檔案的指定範圍，翻頁時沿用原檔版本。
 use crate::file_checksum::{changed, read_unchanged};
 use std::{
+    fs::Metadata,
     io::{self, ErrorKind, Read, Seek, SeekFrom, Write},
     os::unix::fs::MetadataExt,
     path::Path,
 };
+
+pub(crate) fn revision_key(meta: &Metadata) -> String {
+    format!(
+        "{:x}:{:x}:{:x}:{:x}:{:x}:{:x}:{:x}",
+        meta.dev(), meta.ino(), meta.len(), meta.mtime(), meta.mtime_nsec(),
+        meta.ctime(), meta.ctime_nsec()
+    )
+}
 
 pub const PREVIEW_BYTES: usize = 256;
 pub const MAX_BYTES: usize = 4096;
@@ -26,16 +35,7 @@ pub fn read(
         return Err(ErrorKind::InvalidInput.into());
     }
     read_unchanged(path, None, |file, meta| {
-        let revision = format!(
-            "{:x}:{:x}:{:x}:{:x}:{:x}:{:x}:{:x}",
-            meta.dev(),
-            meta.ino(),
-            meta.len(),
-            meta.mtime(),
-            meta.mtime_nsec(),
-            meta.ctime(),
-            meta.ctime_nsec()
-        );
+        let revision = revision_key(meta);
         if expected.is_some_and(|previous| previous != revision.as_str()) {
             return Err(changed());
         }

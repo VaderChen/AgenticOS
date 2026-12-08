@@ -5,6 +5,10 @@
 /* 啟動選定順序中的工作程序，回覆由桌面事件迴圈接收。所有時間使用單調時鐘。 */
 bool graphics_start(unsigned source_w, unsigned source_h, unsigned panel_w,
                     unsigned panel_h, uint64_t now_ms);
+enum GraphicsRetry { GFX_RETRY_UNAVAILABLE, GFX_RETRY_STARTED, GFX_RETRY_STARTING, GFX_RETRY_ACTIVE };
+enum GraphicsRetry graphics_retry(uint64_t now_ms);
+bool graphics_can_retry(void);
+bool graphics_retry_failed(void);
 bool graphics_starting(void);
 int graphics_event_fd(void);
 /* 熄屏或正在關機時仍處理既有連線，只暫緩啟動新的工作程序。 */
@@ -17,6 +21,7 @@ enum GraphicsState graphics_state(void);
 enum GraphicsDeviceKind graphics_device_kind(void);
 bool graphics_supports_tiles(void);
 bool graphics_supports_color_filters(void);
+bool graphics_supports_warmth(void);
 bool graphics_supports_voice_ribbon(void);
 struct LayerRow;
 /* rows 可傳入本幀變更比對所得的圖層資訊，未建立時傳入 NULL。 */

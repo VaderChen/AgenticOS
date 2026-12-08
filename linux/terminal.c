@@ -48,6 +48,7 @@ enum { MARK_MANUAL = 1, MARK_PROMPT = 2, MARK_LANE_WIDTH = 9, MARK_TICK_HEIGHT =
 enum { TERMINAL_FOOT = 39, DIVIDER_WIDTH = 7, PANE_MIN_W = 175, PANE_MIN_H = 76,
        DIVIDER_SCALE = 1000, PANE_TOOLS_WIDTH = 76 };
 enum { TERMINAL_INPUT_LIMIT = 2 * CLIPBOARD_CAPACITY + 64 };
+enum { TERMINAL_EXIT_CHECK_MS = 80, TERMINAL_POLL_ERROR = POLLHUP | POLLERR | POLLNVAL };
 enum { TAB_TITLE_BYTES = 97 };
 #define WIDE_TRAIL UINT32_MAX
 enum { TERM_BG = 0x20262c, TERM_FG = 0xe7f1ee, RGB_SET = 0x1000000 };
@@ -90,7 +91,7 @@ struct Terminal {
   bool starting, ended, unread, cursor_hidden, application_cursor, application_keypad, no_wrap, bracketed_paste;
   bool graphic[2], private_csi, invalid_csi, editor_finished;
   enum Escape escape;
-  uint8_t prompt_prefix;
+  uint8_t prompt_prefix, poll_slot;
   unsigned serial, par[24], param, unicode, left, charset, input_notice, export_notice;
 };
 
@@ -123,9 +124,18 @@ static struct {
   char reply[32];
   int stream;
   pid_t child;
+  uint8_t poll_slot;
 } transcript = {.stream=-1};
+static struct {
+  pid_t child;
+  int stream;
+  uint8_t poll_slot;
+  char result;
+  bool save;
+} layout_job = {.stream=-1};
 static void set_bracketed_paste(struct Terminal *tty,bool enabled);
-static void poll_transcript(void);
+static void poll_transcript(short events);
+static void poll_layout_job(short events);
 static void discard_transcript(void);
 static void resize_terminal(struct Terminal *tty, int cols, int rows);
 
@@ -672,21 +682,36 @@ int terminal_fd(bool vault) {
 static short terminal_events(const struct Terminal *tty) {
   return POLLIN | (tty->input ? POLLOUT : 0);
 }
+static void watch_terminal(struct Terminal *tty, struct pollfd *waiters, size_t *count) {
+  if (!tty || tty->master < 0) return;
+  waiters[*count] = (struct pollfd){tty->master,terminal_events(tty),0};
+  ++*count;
+  tty->poll_slot = *count;
+}
 size_t terminal_waiters(struct pollfd *waiters) {
   size_t count = 0;
   for (int i = 0; i < tab_count; ++i)
-    for (unsigned j = 0; j < TERMINAL_PANES; ++j) {
-      const struct Terminal *tty = tabs[i].panes[j];
-      if (tty && tty->master >= 0)
-        waiters[count++] = (struct pollfd){tty->master,terminal_events(tty),0};
-    }
-  if (vault_terminal.master >= 0)
-    waiters[count++] = (struct pollfd){vault_terminal.master,terminal_events(&vault_terminal),0};
-  if (transcript.stream >= 0)
-    waiters[count++] = (struct pollfd){transcript.stream,POLLIN | (transcript.text ? POLLOUT : 0),0};
+    for (unsigned j = 0; j < TERMINAL_PANES; ++j)
+      watch_terminal(tabs[i].panes[j],waiters,&count);
+  watch_terminal(&vault_terminal,waiters,&count);
+  if (transcript.stream >= 0) {
+    waiters[count] = (struct pollfd){transcript.stream,POLLIN | (transcript.text ? POLLOUT : 0),0};
+    ++count;
+    transcript.poll_slot = count;
+  }
+  if (layout_job.stream >= 0) {
+    waiters[count++] = (struct pollfd){layout_job.stream,POLLIN,0};
+    layout_job.poll_slot = count;
+  }
   return count;
 }
+static short received_events(const struct pollfd *waiters, size_t count, unsigned slot, int fd) {
+  if (fd < 0) return 0;
+  if (!waiters) return POLLIN | POLLOUT;
+  return slot && slot <= count && waiters[slot-1].fd == fd ? waiters[slot-1].revents : 0;
+}
 bool terminal_reap_pending(void) {
+  if (layout_job.child > 0 && layout_job.stream < 0) return true;
   if (transcript.child > 0 && transcript.stream < 0) return true;
   if (closed_tabs || (vault_terminal.master < 0 && vault_terminal.child > 0)) return true;
   for (int i = 0; i < tab_count; ++i)
@@ -773,9 +798,8 @@ static bool queue_input(struct Terminal *tty,const char *text,size_t bytes,bool 
   }
   return flush_input(tty);
 }
-static void start_terminal(bool vault, const char *request, const char *directory, const char *file, int working_fd) {
-  struct Terminal *tty = terminal_current(vault);
-  if (!tty) tty = append_tab();
+static void start_pane(struct Terminal *tty,bool vault,const char *request,const char *directory,
+                       const char *file,int working_fd,bool fallback) {
   if (!tty || tty->master >= 0 || tty->child > 0)
     return;
   tty->editor_session = 0;
@@ -839,7 +863,7 @@ static void start_terminal(bool vault, const char *request, const char *director
     if (working_fd >= 0 ? fchdir(working_fd) : chdir(directory ? directory : user->pw_dir)) {
       if (directory || working_fd >= 0)
         dprintf(STDERR_FILENO,"%s\n",tr(T_files_terminal_directory_error));
-      _exit(125);
+      if (!fallback || !directory || working_fd >= 0 || chdir(user->pw_dir)) _exit(125);
     }
     if (working_fd >= 0) close(working_fd);
     char home[512], logname[96];
@@ -884,6 +908,11 @@ static void start_terminal(bool vault, const char *request, const char *director
   tty->ended = false;
   tty->starting = true;
 }
+static void start_terminal(bool vault,const char *request,const char *directory,const char *file,int working_fd) {
+  struct Terminal *tty = terminal_current(vault);
+  if (!tty) tty = append_tab();
+  start_pane(tty,vault,request,directory,file,working_fd,false);
+}
 void terminal_open(bool vault, const char *request) {
   start_terminal(vault,request,NULL,NULL,-1);
 }
@@ -893,15 +922,14 @@ void terminal_open_directory(const char *directory) {
   start_terminal(false,NULL,directory,NULL,-1);
   window_open(WIN_TERMINAL);
 }
-bool terminal_can_use_directory(void) {
-  const struct Terminal *tab = terminal_current(false);
+static bool pane_can_use_directory(const struct Terminal *tab) {
   return tab && tab->child > 0 && tab->master >= 0 && !tab->ended &&
          !tab->starting && !tab->editor_session;
 }
-static int open_working_directory(char *path, size_t capacity) {
-  if (capacity < 2 || !terminal_can_use_directory()) return -1;
+bool terminal_can_use_directory(void) { return pane_can_use_directory(terminal_current(false)); }
+static int pane_open_directory(const struct Terminal *tab,char *path,size_t capacity) {
+  if (capacity < 2 || !pane_can_use_directory(tab)) return -1;
   char source[48];
-  const struct Terminal *tab = terminal_current(false);
   snprintf(source,sizeof source,"/proc/%ld",(long)tab->child);
   int process = open(source,O_PATH|O_DIRECTORY|O_CLOEXEC);
   if (process < 0) return -1;
@@ -921,6 +949,9 @@ static int open_working_directory(char *path, size_t capacity) {
   }
   close(fd);
   return -1;
+}
+static int open_working_directory(char *path,size_t capacity) {
+  return pane_open_directory(terminal_current(false),path,capacity);
 }
 bool terminal_working_directory(char *path, size_t capacity) {
   int fd = open_working_directory(path,capacity);
@@ -1070,10 +1101,10 @@ void terminal_close(bool vault) {
   tab_count = active_tab = tab_start = 0;
   next_serial = 0;
 }
-static bool poll_terminal(struct Terminal *tty, int burst) {
+static bool poll_terminal(struct Terminal *tty, int burst, short events, bool check_child) {
   char buf[4096];
   bool changed = false;
-  for (int i = 0; tty->master >= 0 && i < burst; i++) {
+  for (int i = 0; tty->master >= 0 && (events & (POLLIN | TERMINAL_POLL_ERROR)) && i < burst; i++) {
     ssize_t got = read(tty->master, buf, sizeof buf);
     if (got < 0 && (errno == EAGAIN || errno == EINTR))
       break;
@@ -1091,7 +1122,7 @@ static bool poll_terminal(struct Terminal *tty, int burst) {
       feed(tty, (unsigned char)buf[j]);
     changed = true;
   }
-  if (tty->child > 0) {
+  if (tty->child > 0 && (check_child || tty->master < 0 || (events & TERMINAL_POLL_ERROR))) {
     int status;
     pid_t result = waitpid(tty->child,&status,WNOHANG);
     if (result == tty->child || (result < 0 && errno == ECHILD)) {
@@ -1102,12 +1133,17 @@ static bool poll_terminal(struct Terminal *tty, int burst) {
       changed = true;
     }
   }
-  if (tty->master >= 0) flush_input(tty);
+  if (tty->master >= 0 && (events & POLLOUT)) flush_input(tty);
   if (changed) ++tty->revision;
   return changed;
 }
-void terminal_poll(void) {
-  poll_transcript();
+void terminal_poll(const struct pollfd *waiters, size_t count, uint64_t now) {
+  poll_transcript(received_events(waiters,count,transcript.poll_slot,transcript.stream));
+  poll_layout_job(received_events(waiters,count,layout_job.poll_slot,layout_job.stream));
+  /* 後代程序可能繼續持有 slave，Shell 結束時不一定會收到 POLLHUP。 */
+  static uint64_t reap_at;
+  bool check_child = !waiters || now >= reap_at;
+  if (check_child) reap_at = now + TERMINAL_EXIT_CHECK_MS;
   struct Terminal **next = &closed_tabs;
   while (*next) {
     struct Terminal *tty = *next;
@@ -1117,7 +1153,7 @@ void terminal_poll(void) {
       free(tty);
       continue;
     }
-    if (tty->close_deadline && hal.millis() >= tty->close_deadline) {
+    if (tty->close_deadline && now >= tty->close_deadline) {
       kill(tty->child,SIGKILL);
       tty->close_deadline = 0;
     }
@@ -1128,7 +1164,9 @@ void terminal_poll(void) {
     bool active = i == active_tab;
     for (unsigned j = 0; j < TERMINAL_PANES; ++j) {
       struct Terminal *tty = tabs[i].panes[j];
-      if (!tty || !poll_terminal(tty,active ? 8 : 2)) continue;
+      if (!tty) continue;
+      short events = received_events(waiters,count,tty->poll_slot,tty->master);
+      if (!poll_terminal(tty,active ? 8 : 2,events,check_child)) continue;
       if (tty->editor_finished) {
         const struct Window *files_window = window_get(WIN_FILES);
         bool return_to_files = active && window_focus() == WIN_TERMINAL && files_window->open &&
@@ -1141,7 +1179,9 @@ void terminal_poll(void) {
       if (!active) tty->unread = true;
     }
   }
-  if (poll_terminal(&vault_terminal,8) && window_content_visible(WIN_VAULT)) redraw = true;
+  short vault_events = received_events(waiters,count,vault_terminal.poll_slot,vault_terminal.master);
+  if (poll_terminal(&vault_terminal,8,vault_events,check_child) && window_content_visible(WIN_VAULT))
+    redraw = true;
   if (redraw) desktop_invalidate();
 }
 
@@ -1735,9 +1775,7 @@ void terminal_rename_cancel(void) {
   desktop_invalidate();
 }
 
-bool terminal_rename_accept(void) {
-  if (!rename_tab.open || !tab_count || desktop_commit_input()) return false;
-  const char *input = rename_tab.draft;
+static bool valid_tab_title(const char *input) {
   char title[TAB_TITLE_BYTES] = "";
   clipboard_append(title,sizeof title,input);
   bool valid = !strcmp(title,input) && !strpbrk(title,"\n\t");
@@ -1745,12 +1783,17 @@ bool terminal_rename_accept(void) {
     unsigned cp = next_unicode(&p);
     valid = cp < 0x80 || cp >= 0xa0;
   }
-  if (!valid) {
+  return valid;
+}
+bool terminal_rename_accept(void) {
+  if (!rename_tab.open || !tab_count || desktop_commit_input()) return false;
+  const char *input = rename_tab.draft;
+  if (!valid_tab_title(input)) {
     rename_tab.error = strlen(input) >= TAB_TITLE_BYTES ? T_terminal_tab_name_limit : T_terminal_tab_name_invalid;
     desktop_invalidate();
     return false;
   }
-  strcpy(tabs[active_tab].title,title);
+  strcpy(tabs[active_tab].title,input);
   terminal_rename_cancel();
   return true;
 }
@@ -1843,7 +1886,7 @@ static void close_transcript_stream(void) {
   transcript.stream = -1;
   discard_transcript();
 }
-static void poll_transcript(void) {
+static void poll_transcript(short events) {
   if (!transcript.child) {
     if (transcript.text && !file_picker_belongs_to(WIN_TERMINAL)) {
       discard_transcript();
@@ -1851,7 +1894,7 @@ static void poll_transcript(void) {
     }
     return;
   }
-  if (transcript.stream >= 0 && transcript.text) {
+  if (transcript.stream >= 0 && transcript.text && (events & POLLOUT)) {
     ssize_t n = send(transcript.stream,transcript.text+transcript.sent,
                      transcript.length-transcript.sent,MSG_NOSIGNAL);
     if (n > 0) {
@@ -1865,6 +1908,7 @@ static void poll_transcript(void) {
     }
   }
   if (transcript.stream >= 0) {
+    if (!(events & (POLLIN | TERMINAL_POLL_ERROR))) return;
     char message[512];
     ssize_t n = recv(transcript.stream,message,sizeof message,0);
     if (n > 0) {
@@ -1891,6 +1935,52 @@ static void poll_transcript(void) {
   }
   export_status(notice);
   transcript.tab = NULL;
+}
+
+bool terminal_layout_available(void) { return layout_job.child <= 0; }
+
+void terminal_layout_action(bool save) {
+  if (!terminal_layout_available() || (save && !tab_count)) return;
+  char *args[] = {"agenticos","--terminal-layout",save ? "save" : "open","--ui",NULL};
+  layout_job.child = desktop_start_helper("/opt/agenticos/agenticos",args,&layout_job.stream,false);
+  layout_job.save = save;
+  layout_job.result = 0;
+  if (layout_job.child <= 0 || fcntl(layout_job.stream,F_SETFL,O_NONBLOCK) < 0) {
+    if (layout_job.stream >= 0) close(layout_job.stream);
+    layout_job.stream = -1;
+    if (layout_job.child > 0) kill(layout_job.child,SIGTERM);
+  } else shutdown(layout_job.stream,SHUT_WR);
+  if (terminal_current(false)) input_notice(terminal_current(false),layout_job.child > 0 ? 0 : T_terminal_layout_failed);
+  desktop_invalidate();
+}
+
+static void poll_layout_job(short events) {
+  if (layout_job.child <= 0) return;
+  if (layout_job.stream >= 0) {
+    if (!(events & (POLLIN | TERMINAL_POLL_ERROR))) return;
+    char result[8];
+    ssize_t size = read(layout_job.stream,result,sizeof result);
+    if (size < 0 && (errno == EINTR || errno == EAGAIN)) return;
+    if (size > 0) {
+      layout_job.result = size == 1 && !layout_job.result ? result[0] : '?';
+      return;
+    }
+    close(layout_job.stream);
+    layout_job.stream = -1;
+  }
+  int status;
+  pid_t child = waitpid(layout_job.child,&status,WNOHANG);
+  if (!child || (child < 0 && errno == EINTR)) return;
+  unsigned notice = T_terminal_layout_failed;
+  if (child > 0 && WIFEXITED(status) && !WEXITSTATUS(status)) {
+    switch (layout_job.result) {
+    case 's': notice = layout_job.save ? T_terminal_layout_saved : T_terminal_layout_opened; break;
+    case 'm': notice = T_terminal_layout_missing; break;
+    case 'c': notice = T_terminal_layout_capacity; break;
+    }
+  }
+  layout_job.child = 0;
+  if (terminal_current(false)) input_notice(terminal_current(false),notice);
 }
 
 static void export_picked(const char *path,void *context) {
@@ -2057,6 +2147,111 @@ size_t terminal_tabs_status(char *reply,size_t capacity) {
     used += (size_t)written;
   }
   return used;
+}
+
+/* AOT1, 分頁數與焦點。每一分頁接著記錄標題、分割設定及各窗格路徑。 */
+size_t terminal_layout_snapshot(unsigned char *data,size_t capacity) {
+  if (!tab_count || capacity < TERMINAL_LAYOUT_LIMIT) return 0;
+  memcpy(data,"AOT1",4);
+  data[4] = tab_count;
+  data[5] = active_tab;
+  size_t used = 6;
+  for (int i = 0; i < tab_count; ++i) {
+    const struct TerminalTab *tab = &tabs[i];
+    size_t title = strlen(tab->title);
+    unsigned count = tab->panes[1] ? 2 : 1;
+    unsigned ratio = count == 2 ? (unsigned)tab->split_at : DIVIDER_SCALE/2;
+    data[used++] = title;
+    data[used++] = count;
+    data[used++] = tab->focus;
+    data[used++] = count == 2 && tab->below;
+    data[used++] = ratio & 255;
+    data[used++] = ratio >> 8;
+    memcpy(data+used,tab->title,title);
+    used += title;
+    for (unsigned p = 0; p < count; ++p) {
+      const struct Terminal *pane = tab->panes[p];
+      char path[PATH_MAX];
+      int fd = pane_open_directory(pane,path,sizeof path);
+      size_t length = fd >= 0 ? strlen(path) : 0;
+      if (fd >= 0) close(fd);
+      data[used++] = pane->font_step-MIN_FONT_STEP;
+      data[used++] = length & 255;
+      data[used++] = length >> 8;
+      if (length) memcpy(data+used,path,length);
+      used += length;
+    }
+  }
+  return used;
+}
+
+struct LayoutReader { const unsigned char *body; size_t left; };
+static const unsigned char *layout_take(struct LayoutReader *reader,size_t size) {
+  if (size > reader->left) return NULL;
+  const unsigned char *field = reader->body;
+  reader->body += size;
+  reader->left -= size;
+  return field;
+}
+
+unsigned char terminal_layout_restore(const unsigned char *data,size_t size) {
+  if (size < 6 || size > TERMINAL_LAYOUT_LIMIT || memcmp(data,"AOT1",4) ||
+      !data[4] || data[4] > TERMINAL_TABS || data[5] >= data[4]) return 6;
+  unsigned count = data[4];
+  if (count > (unsigned)(TERMINAL_TABS-tab_count)) return 5;
+  struct LayoutReader reader = {data+6,size-6};
+  struct TerminalTab staged[TERMINAL_TABS] = {0};
+  struct { const unsigned char *data; unsigned length; int font; } panes[TERMINAL_TABS][TERMINAL_PANES] = {0};
+  for (unsigned i = 0; i < count; ++i) {
+    const unsigned char *tab = layout_take(&reader,6);
+    if (!tab || tab[0] >= TAB_TITLE_BYTES || !tab[1] || tab[1] > TERMINAL_PANES ||
+        tab[2] >= tab[1] || tab[3] > 1) return 6;
+    unsigned ratio = tab[4] + ((unsigned)tab[5]<<8);
+    if (ratio > DIVIDER_SCALE || (tab[1] == 1 && (tab[3] || ratio != DIVIDER_SCALE/2))) return 6;
+    const unsigned char *title = layout_take(&reader,tab[0]);
+    if (!title || memchr(title,0,tab[0])) return 6;
+    memcpy(staged[i].title,title,tab[0]);
+    if (!valid_tab_title(staged[i].title)) return 6;
+    staged[i].focus = tab[2];
+    staged[i].below = tab[3];
+    staged[i].split_at = ratio;
+    for (unsigned p = 0; p < tab[1]; ++p) {
+      const unsigned char *pane = layout_take(&reader,3);
+      if (!pane || pane[0] > MAX_FONT_STEP-MIN_FONT_STEP) return 6;
+      unsigned length = pane[1] + ((unsigned)pane[2]<<8);
+      const unsigned char *path = layout_take(&reader,length);
+      if (!path || length >= PATH_MAX || (length && (*path != '/' || memchr(path,0,length)))) return 6;
+      panes[i][p].data = path;
+      panes[i][p].length = length;
+      panes[i][p].font = pane[0]+MIN_FONT_STEP;
+    }
+  }
+  if (reader.left) return 6;
+  for (unsigned i = 0; i < count; ++i) {
+    for (unsigned p = 0; p < TERMINAL_PANES && panes[i][p].data; ++p) {
+      struct Terminal *tty = new_pane();
+      if (!tty) goto failed;
+      staged[i].panes[p] = tty;
+      tty->font_step = panes[i][p].font;
+      char path[PATH_MAX];
+      unsigned length = panes[i][p].length;
+      memcpy(path,panes[i][p].data,length);
+      path[length] = 0;
+      start_pane(tty,false,NULL,length ? path : NULL,NULL,-1,true);
+      if (tty->master < 0) goto failed;
+    }
+    staged[i].serial = staged[i].panes[0]->serial;
+  }
+  int selected = tab_count+data[5];
+  memcpy(tabs+tab_count,staged,count*sizeof staged[0]);
+  tab_count += count;
+  select_tab(selected);
+  window_open(WIN_TERMINAL);
+  return 0;
+failed:
+  for (unsigned i = 0; i < count; ++i)
+    for (unsigned p = 0; p < TERMINAL_PANES; ++p) retire_pane(staged[i].panes[p]);
+  return 4;
 }
 
 static void draw_terminal_tabs(int w) {
@@ -2258,11 +2453,6 @@ bool terminal_find_tap(int x, int y, int w, int h) {
   return true;
 }
 
-static void draw_find_icon(struct ControlRect button, enum Icon icon, bool enabled) {
-  control_face(button.x,button.y,button.w,button.h,false);
-  linux_icon(icon,button.x+6,button.y+6,18,enabled ? ACCENT : DIM,0);
-}
-
 static void draw_editor_line(struct ControlRect field,int inset,const char *text,unsigned title) {
   bool focused = window_focus() == WIN_TERMINAL;
   char pending[160] = "";
@@ -2316,9 +2506,9 @@ static void draw_find_bar(const struct TerminalFind *find, int w, int h) {
   row_label(bar.count.x,bar.count.y,bar.count.w,bar.count.h,caption,PAPER,1,true);
   control_face(bar.mode.x,bar.mode.y,bar.mode.w,bar.mode.h,find->case_sensitive);
   row_label(bar.mode.x,bar.mode.y,bar.mode.w,bar.mode.h,"Aa",find->case_sensitive ? PAPER : INK,1,true);
-  draw_find_icon(bar.older,IC_UP,find->count > 0);
-  draw_find_icon(bar.newer,IC_DOWN,find->count > 0);
-  draw_find_icon(bar.close,IC_CLOSE,true);
+  control_draw_icon(bar.older,IC_UP,false,find->count > 0);
+  control_draw_icon(bar.newer,IC_DOWN,false,find->count > 0);
+  control_icon_face(bar.close,IC_CLOSE,false);
   control_hint(bar.mode,T_hint_case_sensitive);
   control_hint(bar.older,T_hint_previous_match);
   control_hint(bar.newer,T_hint_next_match);
@@ -2406,8 +2596,12 @@ void terminal_draw(bool vault, int w, int h) {
   if (finding) { draw_find_bar(tty->find,w,h); return; }
   struct ControlRect zoom = vault ? (struct ControlRect){0} : font_button(w,h);
   int notice_right = vault ? w-206 : zoom.w ? zoom.x-4 : export_button(w,h).x-4;
-  if (tty->starting && !tty->ended && tty->master >= 0) linux_activity(12, h - 31, ON_DARK_ACCENT);
-  if (!vault && tty->export_notice)
+  bool loading_layout = !vault && !terminal_layout_available();
+  if (loading_layout || (tty->starting && !tty->ended && tty->master >= 0))
+    linux_activity(12,h-31,ON_DARK_ACCENT);
+  if (loading_layout)
+    label(34,h-28,tr(T_terminal_layout_working),PAPER,1,notice_right);
+  else if (!vault && tty->export_notice)
     label(12,h-28,tr(tty->export_notice),PAPER,1,notice_right);
   else if (tty->ended)
     label(12, h - 28, tr(tty->editor_session ? T_files_edit_unavailable : T_terminal_ended),
@@ -2424,28 +2618,26 @@ void terminal_draw(bool vault, int w, int h) {
     }
     if (terminal_can_use_directory()) {
       struct ControlRect folder = directory_button(w,h,false), duplicate = directory_button(w,h,true);
-      linux_icon(IC_FOLDER,folder.x+5,folder.y+5,22,PAPER,0);
-      linux_icon(IC_COPY,duplicate.x+5,duplicate.y+5,22,terminal_can_open_tab() ? PAPER : DIM,0);
-      control_hint(folder,T_terminal_show_directory);
+      control_icon_action(folder,IC_FOLDER,T_terminal_show_directory,false);
+      control_draw_icon(duplicate,IC_COPY,false,terminal_can_open_tab());
       control_hint(duplicate,T_terminal_duplicate_directory);
     }
     struct ControlRect save = export_button(w,h);
-    if (tty->export_notice == T_terminal_exporting)
+    if (tty->export_notice == T_terminal_exporting) {
+      control_face(save.x,save.y,save.w,save.h,false);
       linux_activity(save.x+5,save.y+5,ON_DARK_ACCENT);
-    else
-      linux_icon(IC_INSTALL,save.x+5,save.y+5,22,terminal_can_export(false) ? PAPER : DIM,0);
-    struct ControlRect button = find_button(w,h);
-    linux_icon(IC_SEARCH,button.x+5,button.y+5,22,PAPER,0);
+    } else control_draw_icon(save,IC_INSTALL,false,terminal_can_export(false));
     control_hint(save,T_terminal_export);
-    control_hint(button,T_terminal_find);
+    control_icon_action(find_button(w,h),IC_SEARCH,T_terminal_find,false);
   }
-  linux_icon(IC_KEYBOARD, w - 187, h - 33, 25, PAPER, 0);
   bool selection = terminal_has_selection();
-  linux_icon(selection ? IC_COPY : IC_CLOSE,w-124,h-31,22,PAPER,0);
-  linux_icon(IC_UP, w - 69, h - 32, 22, PAPER, 0);
-  linux_icon(IC_DOWN, w - 36, h - 32, 22, PAPER, 0);
+  bool keyboard = keyboard_visible();
+  control_icon_face(control_quick_button(w-193,h-37),IC_KEYBOARD,keyboard);
+  control_icon_face(control_quick_button(w-131,h-37),selection ? IC_COPY : IC_CLOSE,false);
+  control_icon_face((struct ControlRect){w-76,h-35,31,31},IC_UP,false);
+  control_icon_face((struct ControlRect){w-39,h-35,34,31},IC_DOWN,false);
   control_hint((struct ControlRect){w-202,h-TERMINAL_FOOT,58,TERMINAL_FOOT},
-               keyboard_visible() ? T_hint_hide_keyboard : T_show_keyboard);
+               keyboard ? T_hint_hide_keyboard : T_show_keyboard);
   control_hint((struct ControlRect){w-144,h-TERMINAL_FOOT,66,TERMINAL_FOOT},
                selection ? T_clipboard_copy : T_hint_cancel_command);
   control_hint((struct ControlRect){w-78,h-TERMINAL_FOOT,35,TERMINAL_FOOT},T_hint_scroll_up);

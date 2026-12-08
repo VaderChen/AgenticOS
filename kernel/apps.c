@@ -2,8 +2,18 @@
 #include "strings.h"
 #ifdef AGENTICOS_LINUX
 #include "../linux/file-picker.h"
+#include "../linux/input-text.h"
+#include <string.h>
 #endif
-enum { CATALOG_WINDOW = 40, CATEGORY_COUNT = 7, CATALOG_TOP = 150, CATALOG_ROW = 54 };
+enum { CATALOG_WINDOW = 40, CATALOG_TOP = 130, CATALOG_ROW = 54 };
+enum { CATALOG_ALL = 0, CATALOG_INSTALLED = 7 };
+static const struct { unsigned title; int id; } categories[] = {
+    {T_app_category_installed,CATALOG_INSTALLED},
+    {T_app_category_productivity,1}, {T_app_category_utilities,2}, {T_app_category_development,3},
+    {T_app_category_media,4}, {T_app_category_games,5}, {T_app_category_other,6},
+    {T_app_category_all,CATALOG_ALL},
+};
+enum { CATEGORY_COUNT = sizeof categories / sizeof *categories };
 static struct {
     char id[56], title[180];
     bool installed;
@@ -21,8 +31,15 @@ static bool running;
 static struct {
     int serial, category, top, start, total, visible, requested_top;
     uint64_t deadline;
-    bool modern, legacy, pending, accepting;
+    bool modern, legacy, pending, accepting, timed_out;
 } catalog = {.visible=6};
+#ifdef AGENTICOS_LINUX
+static struct {
+    char draft[DESKTOP_EDIT_BYTES], query[DESKTOP_EDIT_BYTES];
+    uint64_t due;
+    bool focused;
+} search;
+#endif
 static void request_catalog(void);
 static void ensure_catalog_window(void);
 bool app_opened(void) { return running; }
@@ -63,11 +80,14 @@ static bool catalog_window_ready(void) {
 
 static void catalog_reply(const char *s) {
     int serial, category, top, start, total;
+#ifdef AGENTICOS_LINUX
+    if (strcmp(search.draft,search.query)) return;
+#endif
     if (!catalog.accepting || !catalog_number(&s,'\t',&serial) || !catalog_number(&s,'\t',&category) ||
         !catalog_number(&s,'\t',&top) || !catalog_number(&s,'\t',&start) ||
-        !catalog_number(&s,'\n',&total) || serial != catalog.serial || category != catalog.category ||
+        !catalog_number(&s,'\n',&total) || serial != catalog.serial || category != categories[catalog.category].id ||
         start > top || top > total || top-start >= CATALOG_WINDOW) return;
-    catalog.pending = catalog.legacy = false;
+    catalog.pending = catalog.legacy = catalog.timed_out = false;
     catalog.modern = true;
     running = false;
     n_packages = 0;
@@ -103,6 +123,9 @@ void app_frame(char kind, const char *s) {
     switch (kind) {
     case 'f':
         if (s[0] == 'C' && s[1] == '\t') { catalog_reply(s+2); break; }
+#ifdef AGENTICOS_LINUX
+        memset(&search,0,sizeof search);
+#endif
         catalog.pending = catalog.modern = false;
         catalog.legacy = true;
         running = false;
@@ -160,17 +183,36 @@ static void request_page(int n) {
     append_number(digits, sizeof digits, n);
     send_frame('F', digits);
 }
+static void clear_catalog_rows(void) {
+    catalog.top = catalog.total = catalog.start = n_packages = selected = 0;
+}
 static void request_catalog(void) {
     if (catalog.serial == INT32_MAX) catalog.serial = 0;
+#ifdef AGENTICOS_LINUX
+    if (strcmp(search.query,search.draft)) {
+        strcpy(search.query,search.draft);
+        clear_catalog_rows();
+    }
+    search.due = 0;
+    char request[DESKTOP_EDIT_BYTES+80] = "C\t";
+#else
     char request[80] = "C\t";
+#endif
     append_number(request,sizeof request,(unsigned)++catalog.serial);
     append(request,sizeof request,"\t");
-    append_number(request,sizeof request,(unsigned)catalog.category);
+    append_number(request,sizeof request,(unsigned)categories[catalog.category].id);
     append(request,sizeof request,"\t");
     append_number(request,sizeof request,(unsigned)catalog.top);
     append(request,sizeof request,"\t");
     append_number(request,sizeof request,(unsigned)catalog.visible);
+#ifdef AGENTICOS_LINUX
+    if (*search.query) {
+        append(request,sizeof request,"\t");
+        append(request,sizeof request,search.query);
+    }
+#endif
     catalog.requested_top = catalog.top;
+    catalog.timed_out = false;
     catalog.pending = catalog.accepting = true;
     catalog.deadline = hal.millis()+10000;
     send_frame('F',request);
@@ -186,6 +228,9 @@ void app_catalog(void) {
 }
 void app_open_id(const char *id) {
     catalog.pending = catalog.accepting = false;
+#ifdef AGENTICOS_LINUX
+    search.focused = false;
+#endif
     set_text(app_id, sizeof app_id, id);
     offset = action_page = 0;
     input[0] = 0;
@@ -226,9 +271,20 @@ static void invoke(int i) {
 #include "../linux/input-text.h"
 #include "../linux/shell-menu.h"
 
-static struct ControlRect dock_pin_button(int left, int right, int row_y) {
-    int width = right-left >= 435 ? 140 : 42;
-    return (struct ControlRect){right-190-width,row_y+9,width,36};
+static struct ControlRect package_launch_button(int right,int y,bool installed) {
+    int width = installed ? 40 : text_width(tr(T_install))+20;
+    if (!installed && width < 80) width = 80;
+    return (struct ControlRect){right-8-width,y+7,width,36};
+}
+static struct ControlRect package_uninstall_button(int right,int y) {
+    struct ControlRect launch = package_launch_button(right,y,true);
+    int width = text_width(tr(T_uninstall))+36;
+    if (width < 90) width = 90;
+    return (struct ControlRect){launch.x-6-width,launch.y,width,launch.h};
+}
+static struct ControlRect dock_pin_button(int right,int y) {
+    struct ControlRect uninstall = package_uninstall_button(right,y);
+    return (struct ControlRect){uninstall.x-46,uninstall.y,40,uninstall.h};
 }
 #endif
 void app_pin_selected(void) {
@@ -240,7 +296,7 @@ void app_pin_selected(void) {
 }
 static void app_status(int x, int y, int right, const char *status) {
 #ifdef AGENTICOS_LINUX
-    if ((!running && catalog.pending) || desktop_waiting("FILWZY\x18\x0f")) {
+    if ((!running && (catalog.pending || search.due)) || desktop_waiting("FILWZY\x18\x0f")) {
         linux_activity(x, y - 3, ACCENT);
         x += 27;
         status = tr(T_monitor_loading);
@@ -252,36 +308,40 @@ static void app_status(int x, int y, int right, const char *status) {
 static void draw_package(int i,int index,int x,int end,int y) {
     int text_right = end-200;
 #ifdef AGENTICOS_LINUX
+    bool installed = packages[i].installed;
+    struct ControlRect launch = package_launch_button(end,y,installed);
+    text_right = launch.x-10;
     if (index == selected) control_row(x,y,end-x,50,true);
     else control_card(x,y,end-x,50);
-    if (packages[i].installed && shell_dock_available()) {
-        struct ControlRect pin = dock_pin_button(x,end,y);
-        bool pinned = shell_dock_pinned(packages[i].id);
-        bool available = pinned || !shell_dock_full();
-        unsigned caption = pinned ? T_app_dock_unpin : T_app_dock_pin;
-        text_right = pin.x-10;
-        if (available && pin.w > 42)
-            control_action(pin.x,pin.y,pin.w,IC_BOOKMARK,tr(caption),pinned);
-        else {
-            control_row(pin.x,pin.y,pin.w,pin.h,pinned);
-            linux_icon(IC_BOOKMARK,pin.x+11,pin.y+8,20,available ? ACCENT : DIM,0);
-            if (available) control_hint(pin,caption);
-            if (pin.w > 42) row_label(pin.x+35,pin.y,pin.w-40,pin.h,tr(caption),DIM,1,false);
+    if (installed) {
+        struct ControlRect uninstall = package_uninstall_button(end,y);
+        control_action(uninstall.x,uninstall.y,uninstall.w,IC_DELETE,tr(T_uninstall),false);
+        control_icon_action(launch,IC_OPEN,T_open,true);
+        text_right = uninstall.x-10;
+        if (shell_dock_available()) {
+            struct ControlRect pin = dock_pin_button(end,y);
+            bool pinned = shell_dock_pinned(packages[i].id);
+            text_right = pin.x-10;
+            if (pinned || !shell_dock_full())
+                control_icon_action(pin,IC_PIN,pinned ? T_app_dock_unpin : T_app_dock_pin,pinned);
+            else {
+                control_row(pin.x,pin.y,pin.w,pin.h,false);
+                linux_icon(IC_PIN,pin.x+10,pin.y+8,20,DIM,0);
+            }
         }
+    } else {
+        control_face(launch.x,launch.y,launch.w,launch.h,true);
+        row_label(launch.x,launch.y,launch.w,launch.h,tr(T_install),PAPER,1,true);
     }
 #else
     rect(x,y,end-x,50,index == selected ? TINT : PAPER);
+    if (packages[i].installed) button(end-182,y+9,90,tr(T_uninstall),false);
+    button(end-86,y+9,80,tr(packages[i].installed ? T_open : T_install),true);
 #endif
     label(x+12,y+5,packages[i].title,INK,1,text_right);
     label(x+12,y+26,packages[i].id,DIM,1,text_right);
-    if (packages[i].installed) button(end-182,y+9,90,tr(T_uninstall),false);
-    button(end-86,y+9,80,tr(packages[i].installed ? T_open : T_install),true);
 }
 
-static const unsigned category_titles[CATEGORY_COUNT] = {
-    T_app_category_all,T_app_category_productivity,T_app_category_utilities,T_app_category_development,
-    T_app_category_media,T_app_category_games,T_app_category_other,
-};
 enum { CATEGORY_WIDTH = 128, CATEGORY_ROW = 30 };
 static int catalog_list_x(void) { return SIDE+26+CATEGORY_WIDTH+12; }
 static int catalog_last(void) { return catalog.total > catalog.visible ? catalog.total-catalog.visible : 0; }
@@ -295,12 +355,54 @@ static void set_catalog_top(int top) {
 static void select_category(int category) {
     if (category == catalog.category) return;
     catalog.category = category;
-    catalog.top = catalog.total = catalog.start = n_packages = selected = 0;
+    clear_catalog_rows();
     request_catalog();
 }
 
 #ifdef AGENTICOS_LINUX
 static struct ScrollBarInput catalog_scroll;
+static struct ControlRect search_clear_box(int right) {
+    return (struct ControlRect){right-82,80,36,36};
+}
+static struct ControlRect search_box(int right) {
+    int left = right-332;
+    int title_end = SIDE+40+2*text_width(tr(T_catalog));
+    if (left < title_end) left = title_end;
+    if (left > right-218) left = right-218;
+    int end = *search.draft ? search_clear_box(right).x-6 : right-46;
+    return (struct ControlRect){left,80,end-left,36};
+}
+char *app_search_editor(void) { return search.focused && !running ? search.draft : NULL; }
+bool app_search_find(void) {
+    if (running || catalog.legacy) return false;
+    search.focused = true;
+    input_caret_reset();
+    desktop_invalidate();
+    return true;
+}
+bool app_search_field(int x,int y,int width) {
+    return !catalog.legacy && control_contains(search_box(width-24),x,y) && app_search_find();
+}
+void app_search_finish(void) {
+    search.focused = false;
+    if (search.due || strcmp(search.draft,search.query)) request_catalog();
+    desktop_invalidate();
+}
+static void draw_search(int right,const char *candidates) {
+    struct ControlRect box = search_box(right);
+    bool focused = search.focused && window_focus() == WIN_APPS;
+    int end = box.x+box.w-8;
+    control_field(box.x,box.y,box.w,box.h,focused);
+    linux_icon(IC_SEARCH,box.x+8,box.y+10,16,DIM,0);
+    if (*search.draft) control_icon_action(search_clear_box(right),IC_CLOSE,T_hint_clear_search,false);
+    if (focused && *candidates) {
+        int preview = text_width(candidates)+6;
+        if (preview > box.w/2) preview = box.w/2;
+        label(end-preview,box.y+10,candidates,ACCENT,1,end);
+        end -= preview;
+    }
+    input_draw_line(box.x+30,box.y+10,end,search.draft,tr(T_app_search),focused);
+}
 static struct ScrollBar catalog_bar(int w,int h) {
     return scroll_bar((struct ControlRect){w-46,CATALOG_TOP,22,h-CATALOG_TOP-84},
                       (size_t)catalog.total,(size_t)catalog.visible,(size_t)catalog.top);
@@ -332,8 +434,21 @@ bool app_scroll_motion(int y,bool down,int w,int h) {
 }
 
 void app_scroll_tick(uint64_t now) {
+    if (!running && !catalog.legacy && window_get(WIN_APPS)->open) {
+        if (strcmp(search.draft,search.query)) {
+            strcpy(search.query,search.draft);
+            clear_catalog_rows();
+            catalog.pending = catalog.accepting = false;
+            search.due = now+140;
+            desktop_invalidate();
+        } else if (search.due && now >= search.due) {
+            request_catalog();
+            desktop_invalidate();
+        }
+    }
     if (catalog.pending && now >= catalog.deadline) {
         catalog.pending = false;
+        catalog.timed_out = true;
         desktop_invalidate();
     }
     if (scroll_bar_tick(&catalog_scroll,now)) desktop_invalidate();
@@ -352,10 +467,10 @@ static void draw_catalog(int w,int h,int left,int right,const char *status) {
         int y = CATALOG_TOP+i*CATEGORY_ROW;
 #ifdef AGENTICOS_LINUX
         control_row(left,y,CATEGORY_WIDTH,CATEGORY_ROW-2,i == catalog.category);
-        row_label(left+10,y,CATEGORY_WIDTH-20,CATEGORY_ROW-2,tr(category_titles[i]),INK,1,false);
+        row_label(left+10,y,CATEGORY_WIDTH-20,CATEGORY_ROW-2,tr(categories[i].title),INK,1,false);
 #else
         if (i == catalog.category) rect(left,y,CATEGORY_WIDTH,CATEGORY_ROW-2,TINT);
-        label(left+8,y+5,tr(category_titles[i]),INK,1,left+CATEGORY_WIDTH-4);
+        label(left+8,y+5,tr(categories[i].title),INK,1,left+CATEGORY_WIDTH-4);
 #endif
     }
     if (catalog_window_ready()) {
@@ -363,7 +478,18 @@ static void draw_catalog(int w,int h,int left,int right,const char *status) {
             int index = catalog.top+row;
             draw_package(package_index(index),index,list,end,CATALOG_TOP+row*CATALOG_ROW);
         }
-        if (!catalog.total && !catalog.pending) label(list+10,CATALOG_TOP+12,tr(T_app_category_empty),DIM,1,end);
+        if (!catalog.total && !catalog.pending
+#ifdef AGENTICOS_LINUX
+            && !search.due
+#endif
+        ) {
+            unsigned empty = !catalog.modern || catalog.timed_out ? T_monitor_unavailable :
+                categories[catalog.category].id == CATALOG_INSTALLED ? T_app_installed_empty : T_app_category_empty;
+#ifdef AGENTICOS_LINUX
+            if (empty != T_monitor_unavailable && *search.query) empty = T_app_search_empty;
+#endif
+            label(list+10,CATALOG_TOP+12,tr(empty),DIM,1,end);
+        }
     } else if (!catalog.pending) label(list+10,CATALOG_TOP+12,tr(T_monitor_unavailable),DIM,1,end);
 #ifdef AGENTICOS_LINUX
     scroll_bar_draw(catalog_bar(w,h),&catalog_scroll);
@@ -384,29 +510,62 @@ static void draw_catalog(int w,int h,int left,int right,const char *status) {
     app_status(list,h-76,right,status);
 }
 
+#ifdef AGENTICOS_LINUX
+static struct ControlRect app_import_box(int right) { return (struct ControlRect){right-40,80,40,36}; }
+static struct ControlRect app_library_box(int right) { return (struct ControlRect){right-40,78,40,36}; }
+static struct ControlRect app_page_box(int left,int height,bool next) {
+    return (struct ControlRect){left+(next ? 46 : 0),height-57,40,36};
+}
+static struct ControlRect app_commands_box(int right,int height,bool next) {
+    return (struct ControlRect){right-(next ? 38 : 78),height-59,36,36};
+}
+#endif
 void app_draw(int w, int h, const char *status, const char *candidates) {
     int x = SIDE + 26, end = w - 24;
     if (!running) {
+#ifdef AGENTICOS_LINUX
+        label(x,86,tr(T_catalog),INK,2,catalog.legacy ? end-50 : search_box(end).x-12);
+        control_icon_action(app_import_box(end),IC_INSTALL,T_import_app,false);
+#else
         label(x, 86, tr(T_catalog), INK, 2, end - 150);
         button(end - 136, 80, 136, tr(T_import_app), false);
-        if (catalog.modern) { draw_catalog(w,h,x,end,status); return; }
+#endif
+        if (!catalog.legacy) {
+#ifdef AGENTICOS_LINUX
+            draw_search(end,candidates);
+#endif
+            draw_catalog(w,h,x,end,status);
+            return;
+        }
         label(x, 132, tr(T_app_hint), DIM, 1, end);
         for (int i = 0; i < n_packages; i++) draw_package(i,i,x,end,173+i*60);
+#ifdef AGENTICOS_LINUX
+        if (page > 0) control_icon_action(app_page_box(x,h,false),IC_BACK,T_previous,false);
+        if (page+1 < pages) control_icon_action(app_page_box(x,h,true),IC_FORWARD,T_next,false);
+        int page_label = x+98;
+#else
         button(x, h - 57, 96, tr(T_previous), false);
         button(x + 103, h - 57, 80, tr(T_next), false);
+        int page_label = x+199;
+#endif
         char index[32] = "";
         append_number(index, sizeof index, page + 1);
         append(index, sizeof index, " / ");
         append_number(index, sizeof index, pages);
-        label(x + 199, h - 49, index, DIM, 1, end);
+        label(page_label, h - 49, index, DIM, 1, end);
 #ifdef AGENTICOS_LINUX
         if (shell_dock_full()) status = tr(T_dock_full);
 #endif
         app_status(x, h - 83, end, status);
         return;
     }
+#ifdef AGENTICOS_LINUX
+    label(x,82,title,INK,2,end-50);
+    control_icon_action(app_library_box(end),IC_APPS,T_library,false);
+#else
     label(x, 82, title, INK, 2, end - 125);
     button(end - 109, 78, 109, tr(T_library), false);
+#endif
     int top = 140, bottom = h - 193, total = 0;
     for (int i = 0; i < n_fields; i++)
         total = wrap(x, total + 22, end, fields[i].value, 1, 0, INK) + 12;
@@ -447,26 +606,30 @@ void app_draw(int w, int h, const char *status, const char *candidates) {
     int bw = (end - x - 82) / 3;
     for (int i = 0; i < 3 && action_page + i < n_actions; i++)
         button(x + i * bw, h - 59, bw - 4, actions[action_page + i].label, i == 0);
+#ifdef AGENTICOS_LINUX
+    if (action_page >= 3) control_icon_action(app_commands_box(end,h,false),IC_BACK,T_previous,false);
+    if (action_page+3 < n_actions) control_icon_action(app_commands_box(end,h,true),IC_FORWARD,T_next,false);
+#else
     if (n_actions > 3) {
         button(end - 78, h - 59, 36, "<", false);
         button(end - 38, h - 59, 36, ">", false);
     }
+#endif
 }
-static void click_package(int index,int mx,int my,int left,int right,int y) {
+static void click_package(int index,int mx,int my,int right,int y) {
     int i = package_index(index);
     if (i < 0 || i >= n_packages || my-y >= 50) return;
     selected = index;
 #ifdef AGENTICOS_LINUX
-    if (packages[i].installed && shell_dock_available() &&
-        control_contains(dock_pin_button(left,right,y),mx,my)) {
+    bool installed = packages[i].installed;
+    if (installed && shell_dock_available() && control_contains(dock_pin_button(right,y),mx,my)) {
         app_pin_selected();
-        return;
-    }
+    } else if (control_contains(package_launch_button(right,y,installed),mx,my)) choose(index);
+    else if (installed && control_contains(package_uninstall_button(right,y),mx,my)) send_frame('Z',packages[i].id);
 #else
-    (void)left;
-#endif
     if (mx >= right-86) choose(index);
     else if (mx >= right-182 && packages[i].installed) send_frame('Z',packages[i].id);
+#endif
 }
 
 void app_pick_import(void) {
@@ -483,9 +646,26 @@ bool app_click(int mx, int my, int w, int h) {
     if (mx < x || mx > end)
         return false;
     if (!running) {
+#ifdef AGENTICOS_LINUX
+        if (control_contains(app_import_box(end),mx,my))
+#else
         if (my >= 80 && my < 112 && mx >= end - 136)
+#endif
             app_pick_import();
-        else if (catalog.modern) {
+        else if (!catalog.legacy) {
+#ifdef AGENTICOS_LINUX
+            if (*search.draft && control_contains(search_clear_box(end),mx,my)) {
+                desktop_discard_input();
+                search.draft[0] = 0;
+                app_search_finish();
+                return true;
+            }
+            if (app_search_field(mx,my,w)) return true;
+            if (search.focused) {
+                desktop_commit_input();
+                app_search_finish();
+            }
+#endif
             if (mx < x+CATEGORY_WIDTH && my >= CATALOG_TOP && my < CATALOG_TOP+CATEGORY_COUNT*CATEGORY_ROW) {
                 select_category((my-CATALOG_TOP)/CATEGORY_ROW);
                 return true;
@@ -501,12 +681,22 @@ bool app_click(int mx, int my, int w, int h) {
             if (mx >= list && mx < right && my >= CATALOG_TOP && catalog_window_ready()) {
                 int row = (my-CATALOG_TOP)/CATALOG_ROW;
                 if (row < catalog.visible && row < catalog.total-catalog.top)
-                    click_package(catalog.top+row,mx,my,list,right,CATALOG_TOP+row*CATALOG_ROW);
+                    click_package(catalog.top+row,mx,my,right,CATALOG_TOP+row*CATALOG_ROW);
             }
         } else if (my >= 173 && my < 173 + 60 * n_packages) {
             int i = (my - 173) / 60;
-            click_package(i,mx,my,x,end,173+60*i);
-        } else if (my >= h - 57 && my < h - 25) {
+            click_package(i,mx,my,end,173+60*i);
+        }
+#ifdef AGENTICOS_LINUX
+        else if (page > 0 && control_contains(app_page_box(x,h,false),mx,my)) request_page(page-1);
+        else if (page+1 < pages && control_contains(app_page_box(x,h,true),mx,my)) request_page(page+1);
+    } else if (control_contains(app_library_box(end),mx,my)) app_catalog();
+    else if (action_page >= 3 && control_contains(app_commands_box(end,h,false),mx,my)) action_page -= 3;
+    else if (action_page+3 < n_actions && control_contains(app_commands_box(end,h,true),mx,my)) action_page += 3;
+    else if (my >= h-59 && my < h-27 && mx < end-82)
+        invoke(action_page + (mx-x)/((end-x-82)/3));
+#else
+        else if (my >= h - 57 && my < h - 25) {
             if (mx < x + 96)
                 request_page(page - 1);
             else if (mx >= x + 103 && mx < x + 183)
@@ -523,6 +713,7 @@ bool app_click(int mx, int my, int w, int h) {
         } else
             invoke(action_page + (mx - x) / ((end - x - 82) / 3));
     }
+#endif
     return true;
 }
 static void uninstall_selected(void) {
@@ -532,7 +723,7 @@ static void uninstall_selected(void) {
 
 bool app_key(unsigned scan) {
     if (!running) {
-        if (catalog.modern) {
+        if (!catalog.legacy) {
             if (scan == KEY_F5) {
                 request_catalog();
             } else if (scan == KEY_LEFT || scan == KEY_RIGHT) {

@@ -34,13 +34,13 @@ static void check(struct Gpu *gpu, struct FrameSpec f, unsigned sx, unsigned sy,
     memcpy(data + y * input.w, source + (input.y+y)*SW+input.x, input.w * 4);
   memcpy(data + (size_t)input.w * input.h, layer, sizeof layer);
   memcpy(data + source_words, patches, edges * sizeof *patches);
-  enum DisplayColorFilter filter = graphics_color_filter(&f);
+  uint32_t flags = f.layer_rgba & GFX_OUTPUT_COLOR_MASK;
   struct FrameSpec original = f;
   original.layer_rgba &= GFX_LAYER_RGBA;
-  if (filter) original.format = (struct PixelFormat){0x108,0x88,8,0x188};
+  if (flags) original.format = (struct PixelFormat){0x108,0x88,8,0x188};
   assert(tile ? gpu_compose_tile(gpu,&original,&input,data,expected) : gpu_compose(gpu,&original,data,expected));
-  if (filter) for (size_t i = 0; i < (size_t)f.w*f.h; ++i)
-    expected[i] = panel_color(graphics_filter_rgb(expected[i]&0xffffffu,filter),f.format);
+  if (flags) for (size_t i = 0; i < (size_t)f.w*f.h; ++i)
+    expected[i] = panel_color(graphics_adjust_rgb(expected[i]&0xffffffu,flags),f.format);
   assert(gpu_compose_edges(gpu,&f,tile ? &input : NULL,data,actual,edges));
   unsigned width = SW * sx, height = SH * sy;
   for (unsigned y = f.y; y < f.y + f.h; ++y) for (unsigned x = f.x; x < f.x + f.w; ++x) {
@@ -51,7 +51,7 @@ static void check(struct Gpu *gpu, struct FrameSpec f, unsigned sx, unsigned sy,
     unsigned edge = slots[v/sy*SW+u/sx];
     if (edge) {
       unsigned quadrant = (v%sy >= sy/2 ? 2u : 0u) + (u%sx >= sx/2 ? 1u : 0u);
-      uint32_t color = graphics_filter_rgb(patches[edge-1].rgb[quadrant],filter);
+      uint32_t color = graphics_adjust_rgb(patches[edge-1].rgb[quadrant],flags);
       expected[(size_t)(y-f.y)*f.w+x-f.x] = panel_color(color,f.format);
     }
   }
@@ -62,6 +62,8 @@ static void check(struct Gpu *gpu, struct FrameSpec f, unsigned sx, unsigned sy,
 }
 
 int main(void) {
+  assert(graphics_adjust_rgb(0xffffffu,graphics_color_flags(COLOR_FILTER_OFF,100))==0xffd16eu);
+  assert(graphics_adjust_rgb(0,graphics_color_flags(COLOR_FILTER_INVERT,100))==0xffd16eu);
   struct Gpu *gpu = gpu_open(true);
   assert(gpu);
   for (unsigned x = 0; x < LAYERS; ++x) layer[x] = x*2053u+33;
@@ -81,11 +83,12 @@ int main(void) {
   for (unsigned rotation=0; rotation<360; rotation+=90)
     for (unsigned i=0; i<sizeof formats/sizeof *formats; ++i)
       for (unsigned sy=2; sy<=4; sy+=2)
-       for (unsigned filter=0; filter<COLOR_FILTER_COUNT; ++filter) {
+       for (unsigned filter=0; filter<COLOR_FILTER_COUNT; ++filter)
+        for (unsigned warmth=0; warmth<=100; warmth+=50) {
         const bool turned = rotation%180 != 0;
         struct FrameSpec f = {.sw=SW,.sh=SH,.dw=turned?SH*sy:SW*2,.dh=turned?SW*2:SH*sy,
                               .rotation=rotation,.format=formats[i],.bar_height=18,
-                              .layer_pixels=LAYERS,.layer_rgba=GFX_LAYER_RGBA|(filter<<GFX_COLOR_FILTER_SHIFT)};
+                              .layer_pixels=LAYERS,.layer_rgba=GFX_LAYER_RGBA|graphics_color_flags(filter,warmth)};
         f.w = f.dw;
         f.h = f.dh;
         check(gpu,f,2,sy,false);
@@ -95,6 +98,6 @@ int main(void) {
         check(gpu,f,2,sy,true);
         checks += 3;
       }
-  printf("%s 的 %u 組全幅、局部、單畫素輪廓與濾鏡均與軟體逐像素一致。\n", gpu_name(gpu), checks);
+  printf("%s 的 %u 組全幅、局部、單畫素輪廓與色彩調整均與軟體逐像素一致。\n", gpu_name(gpu), checks);
   gpu_close(gpu);
 }

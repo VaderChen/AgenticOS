@@ -53,7 +53,11 @@ pub struct Page {
     pub next_cursor: Option<String>,
 }
 
-fn link_inode(dir: impl AsFd, path: impl Arg, prefix: &str) -> rustix::io::Result<Option<u64>> {
+pub(super) fn link_inode(
+    dir: impl AsFd,
+    path: impl Arg,
+    prefix: &str,
+) -> rustix::io::Result<Option<u64>> {
     let mut target = [0u8; 64];
     let count = readlinkat_raw(dir, path, &mut target[..])?;
     Ok(std::str::from_utf8(&target[..count])
@@ -84,14 +88,25 @@ fn address(field: &str) -> Option<SocketAddr> {
     Some(SocketAddr::new(ip, port))
 }
 
-fn inet_row(line: &str, protocol: &'static str, wanted: &BTreeSet<u64>) -> Option<(u64, Details)> {
+pub(super) struct InetRow {
+    pub inode: u64,
+    pub socket_uid: u32,
+    pub details: Details,
+}
+
+pub(super) fn inet_row(
+    line: &str,
+    protocol: &'static str,
+    wanted: Option<&BTreeSet<u64>>,
+) -> Option<InetRow> {
     let mut fields = line.split_ascii_whitespace();
     let local = fields.nth(1)?;
     let remote = fields.next()?;
     let state = fields.next()?;
     let queues = fields.next()?;
-    let inode = fields.nth(4)?.parse::<u64>().ok()?;
-    if !wanted.contains(&inode) {
+    let socket_uid = fields.nth(2)?.parse().ok()?;
+    let inode = fields.nth(1)?.parse::<u64>().ok()?;
+    if wanted.is_some_and(|wanted| !wanted.contains(&inode)) {
         return None;
     }
     let remote = address(remote)?;
@@ -119,9 +134,10 @@ fn inet_row(line: &str, protocol: &'static str, wanted: &BTreeSet<u64>) -> Optio
         .unwrap_or("UNKNOWN")
     };
     let (tx, rx) = queues.split_once(':')?;
-    Some((
+    Some(InetRow {
         inode,
-        Details {
+        socket_uid,
+        details: Details {
             protocol,
             state,
             state_code,
@@ -132,7 +148,7 @@ fn inet_row(line: &str, protocol: &'static str, wanted: &BTreeSet<u64>) -> Optio
             socket_type: None,
             path: None,
         },
-    ))
+    })
 }
 
 fn word<'a>(line: &mut &'a str) -> Option<&'a str> {
@@ -190,22 +206,21 @@ fn unix_row(mut line: &str, wanted: &BTreeSet<u64>) -> Option<(u64, Details)> {
     ))
 }
 
-enum Scan {
+pub(super) enum Scan {
     Done,
     Unavailable,
     Limited,
 }
 
-fn scan_table(
+pub(super) fn scan_lines(
     dir: impl AsFd,
-    table: &'static str,
-    wanted: &mut BTreeSet<u64>,
-    found: &mut BTreeMap<u64, Details>,
+    path: &str,
     check: &impl Fn() -> Result<()>,
+    mut visit: impl FnMut(&str) -> bool,
 ) -> Result<Scan> {
     let Ok(file) = openat(
         dir,
-        format!("../net/{table}"),
+        path,
         OFlags::RDONLY | OFlags::CLOEXEC,
         Mode::empty(),
     ) else {
@@ -232,20 +247,32 @@ fn scan_table(
         }
         if let Some(data) = line.strip_suffix(b"\n") {
             let text = String::from_utf8_lossy(data);
-            let record = if table == "unix" {
-                unix_row(&text, wanted)
-            } else {
-                inet_row(&text, table, wanted)
-            };
-            if let Some((inode, details)) = record {
-                wanted.remove(&inode);
-                found.insert(inode, details);
-                if wanted.is_empty() {
-                    return Ok(Scan::Done);
-                }
+            if !visit(&text) {
+                return Ok(Scan::Done);
             }
         }
     }
+}
+
+fn scan_table(
+    dir: impl AsFd,
+    table: &'static str,
+    wanted: &mut BTreeSet<u64>,
+    found: &mut BTreeMap<u64, Details>,
+    check: &impl Fn() -> Result<()>,
+) -> Result<Scan> {
+    scan_lines(dir, &format!("../net/{table}"), check, |line| {
+        let record = if table == "unix" {
+            unix_row(line, wanted)
+        } else {
+            inet_row(line, table, Some(wanted)).map(|row| (row.inode, row.details))
+        };
+        if let Some((inode, details)) = record {
+            wanted.remove(&inode);
+            found.insert(inode, details);
+        }
+        !wanted.is_empty()
+    })
 }
 
 pub fn read_page(pid: &str, cursor: &str, check: &impl Fn() -> Result<()>) -> Result<Page> {
@@ -375,12 +402,13 @@ mod tests {
         assert!(address("0100007F:10000").is_none());
         assert!(address("不是IPv6:0000").is_none());
         let wanted = BTreeSet::from([123]);
-        let (_, udp) = inet_row(
+        let udp = inet_row(
             "0: 00000000:1F90 00000000:0000 07 00000001:00000002 00:0 0 0 0 123",
             "udp",
-            &wanted,
+            Some(&wanted),
         )
-        .unwrap();
+        .unwrap()
+        .details;
         assert_eq!(
             (udp.state, udp.remote, udp.rx_queue, udp.tx_queue),
             ("UNCONN", None, Some(2), Some(1))

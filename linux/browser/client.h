@@ -1,7 +1,12 @@
 #pragma once
 #include <stdbool.h>
 void browser_open(void),browser_close(void),browser_poll(void),browser_draw(int w,int h);
-bool browser_press(int x,int y,int w,int h),browser_key(unsigned key,bool down);
+void browser_press(int x,int y,int w,int h);
+bool browser_key(unsigned key,bool down);
+enum BrowserAction { BROWSER_DOWNLOADS, BROWSER_UPLOAD, BROWSER_IMAGE, BROWSER_COPY, BROWSER_PASTE, BROWSER_ACTIONS };
+unsigned browser_action_caption(enum BrowserAction action);
+bool browser_action_can(enum BrowserAction action);
+void browser_action_run(enum BrowserAction action);
 void browser_pointer_hover(int x,int y,int w,int h);
 bool browser_pointer_drag(int x,int y,int w,int h,bool down);
 bool browser_pointer_context(int x,int y,int w,int h);

@@ -197,29 +197,61 @@ static void mixed(const struct FrameSpec *frame, const struct Region logical[], 
   }
 }
 
-static void check_contiguous_transfer(void) {
+static void check_large_native_tiles(void) {
   for (unsigned rotation = 0; rotation < 360; rotation += 90) {
-    struct FrameSpec f = spec(rotation, true, 0);
-    const uint32_t *p = graphics_frame(&f, source, NULL, NULL, false);
-    assert(p);
-    memcpy(full, p, (size_t)f.dw * f.dh * sizeof *p);
-    const unsigned tops[] = {9, H / 5, H / 10, H / 5};
-    const unsigned bottoms[] = {H * 3 / 5, H, H * 9 / 10, H * 4 / 5};
-    for (unsigned i = 0; i < sizeof tops / sizeof *tops; ++i) {
-      unsigned left = i == 3 ? 20 : 0;
-      struct Region panel = graphics_project(&f, left, tops[i], W - left, bottoms[i]);
-      f.x = panel.x; f.y = panel.y; f.w = panel.w; f.h = panel.h;
-      struct Region tile = graphics_source_tile(&f);
-      assert(tile.w * tile.h > W * H / 2);
-      size_t expected = (i == 0 ? tile.w * tile.h : W * H) * sizeof *p;
-      p = graphics_frame(&f, source, NULL, NULL, false);
-      assert((const void *)p == shared + expected);
-      for (unsigned y = 0; y < f.h; ++y)
-        assert(!memcmp(p + (size_t)y * f.w, full + (size_t)(f.y + y) * f.dw + f.x,
-                       f.w * sizeof *p));
+    for (unsigned double_scale = 0; double_scale < 2; ++double_scale) {
+      struct FrameSpec f = spec(rotation, double_scale, 0);
+      const uint32_t *p = graphics_frame(&f, source, NULL, NULL, false);
+      assert(p);
+      memcpy(full, p, (size_t)f.dw * f.dh * sizeof *p);
+      const struct Region inputs[] = {
+        {0, 9, W, H * 3 / 5 - 9},
+        {49, 9, W - 109, H * 7 / 10 - 9},
+        {17, H / 5, W - 34, H * 3 / 5},
+        {0, H / 5, W, H * 4 / 5},
+        {20, H / 10, W - 40, H * 4 / 5},
+      };
+      for (unsigned i = 0; i < sizeof inputs / sizeof *inputs; ++i) {
+        struct Region a = inputs[i];
+        struct Region panel = graphics_project(&f, a.x, a.y, a.x + a.w, a.y + a.h);
+        f.x = panel.x; f.y = panel.y; f.w = panel.w; f.h = panel.h;
+        struct Region tile = graphics_source_tile(&f);
+        assert(tile.w * tile.h > W * H / 2);
+        size_t expected = (i < 3 ? tile.w * tile.h : W * H) * sizeof *p;
+        p = graphics_frame(&f, source, NULL, NULL, false);
+        assert((const void *)p == shared + expected);
+        for (unsigned y = 0; y < f.h; ++y)
+          assert(!memcmp(p + (size_t)y * f.w, full + (size_t)(f.y + y) * f.dw + f.x,
+                         f.w * sizeof *p));
+      }
     }
   }
-  puts("四個旋轉的全寬區塊與回退路徑通過畫素及傳輸量核對。");
+  puts("四個旋轉與兩種縮放的大型原生更新通過畫素及上傳範圍核對。");
+}
+
+static void check_large_tile_outside_layer(void) {
+  for (unsigned i = 28 * W; i < 480 * W; ++i) source[i] = (i * 8831u) & 0xffffffu;
+  struct FrameSpec f = spec(90, true, 2);
+  const uint32_t *p = graphics_frame(&f, source, layer, NULL, false);
+  assert(p);
+  memcpy(full, p, (size_t)f.dw * f.dh * sizeof *p);
+  struct DamageHistory history = {0};
+  graphics_damage(&history, &f, source, layer);
+  const struct LayerRow *rows = graphics_layer_rows(&history, &f);
+  assert(rows);
+  struct Region panel = graphics_project(&f, 49, 9, W - 60, 430);
+  f.x = panel.x; f.y = panel.y; f.w = panel.w; f.h = panel.h;
+  struct Region tile = graphics_source_tile(&f);
+  assert(tile.w * tile.h > W * H / 2 && tile.y + tile.h < 480);
+  p = graphics_frame(&f, source, layer, rows, false);
+  assert((const void *)p == shared + (size_t)tile.w * tile.h * sizeof *p);
+  for (unsigned y = 0; y < f.h; ++y)
+    assert(!memcmp(p + (size_t)y * f.w, full + (size_t)(f.y + y) * f.dw + f.x,
+                   f.w * sizeof *p));
+  free(history.screen);
+  free(history.layer);
+  fill();
+  puts("局部更新避開外部圖層時，保留狀態列混色並略過圖層上傳。");
 }
 
 int main(int argc, char **argv) {
@@ -229,7 +261,8 @@ int main(int argc, char **argv) {
   open_worker(argv[1]);
   assert(graphics_supports_tiles() && supports_batch == batch);
   fill();
-  check_contiguous_transfer();
+  check_large_native_tiles();
+  check_large_tile_outside_layer();
   unsigned cases = 0;
   for (unsigned rotation = 0; rotation < 360; rotation += 90) {
     for (unsigned variant = 0; variant < 3; ++variant) {

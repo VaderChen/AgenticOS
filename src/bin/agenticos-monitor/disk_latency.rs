@@ -1,4 +1,4 @@
-use super::system_io::io_sectors;
+use super::system_io::{BlockActivity, BlockCounters};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 use std::{
@@ -9,21 +9,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-struct Timing {
-    read_ms: u64,
-    write_ms: u64,
-    busy_ms: u64,
-    weighted_ms: u64,
-    in_flight: u64,
-}
-
 struct Snapshot {
     device: String,
     major_minor: String,
-    reads: u64,
-    writes: u64,
-    sectors: (u64, u64),
-    timing: Option<Timing>,
+    counters: BlockCounters,
 }
 
 fn snapshot(mut table: impl BufRead, device: &str) -> Result<Snapshot> {
@@ -35,28 +24,10 @@ fn snapshot(mut table: impl BufRead, device: &str) -> Result<Snapshot> {
             (fields.next(), fields.next(), fields.next())
             && (name == device || id == Some((major, minor)))
         {
-            let sectors = io_sectors(fields.clone()).context("無法解析該裝置的扇區計數")?;
-            let mut values = [0u64; 11];
-            let mut count = 0;
-            for (slot, value) in values.iter_mut().zip(fields) {
-                *slot = value.parse().context("裝置 I/O 計數不是有效的整數")?;
-                count += 1;
-            }
-            ensure!(count == 4 || count == 11, "裝置統計欄位不完整");
-            let timing = (count == 11).then(|| Timing {
-                read_ms: values[3],
-                write_ms: values[7],
-                in_flight: values[8],
-                busy_ms: values[9],
-                weighted_ms: values[10],
-            });
             return Ok(Snapshot {
                 device: name.into(),
                 major_minor: format!("{major}:{minor}"),
-                reads: values[0],
-                writes: values[if count == 4 { 2 } else { 4 }],
-                sectors,
-                timing,
+                counters: BlockCounters::parse(fields)?,
             });
         }
         line.clear();
@@ -146,16 +117,8 @@ struct Report {
     device: String,
     major_minor: String,
     interval_ms: f64,
-    read_iops: f64,
-    write_iops: f64,
-    read_bytes_per_sec: f64,
-    write_bytes_per_sec: f64,
-    read_await_ms: Option<f64>,
-    write_await_ms: Option<f64>,
-    avg_queue_depth: Option<f64>,
-    busy_percent: Option<f64>,
-    in_flight: Option<u64>,
-    timing_available: bool,
+    #[serde(flatten)]
+    activity: BlockActivity,
     identity_check: &'static str,
 }
 
@@ -164,42 +127,13 @@ fn interval(before: Snapshot, after: Snapshot, elapsed: Duration) -> Result<Repo
         before.device == after.device && before.major_minor == after.major_minor,
         "取樣期間裝置已變更，請重新查詢"
     );
-    ensure!(!elapsed.is_zero(), "取樣時間必須大於零");
-    let seconds = elapsed.as_secs_f64();
-    let millis = seconds * 1000.;
-    let delta = |a: u64, b: u64| b.checked_sub(a).context("裝置 I/O 計數已重設，請重新取樣");
-    let reads = delta(before.reads, after.reads)?;
-    let writes = delta(before.writes, after.writes)?;
-    let mut report = Report {
+    Ok(Report {
         device: after.device,
         major_minor: after.major_minor,
-        interval_ms: millis,
-        read_iops: reads as f64 / seconds,
-        write_iops: writes as f64 / seconds,
-        read_bytes_per_sec: delta(before.sectors.0, after.sectors.0)? as f64 * 512. / seconds,
-        write_bytes_per_sec: delta(before.sectors.1, after.sectors.1)? as f64 * 512. / seconds,
-        read_await_ms: None,
-        write_await_ms: None,
-        avg_queue_depth: None,
-        busy_percent: None,
-        in_flight: None,
-        timing_available: after.timing.is_some(),
+        interval_ms: elapsed.as_secs_f64() * 1000.,
+        activity: before.counters.activity(after.counters, elapsed)?,
         identity_check: "name_and_number",
-    };
-    match (before.timing, after.timing) {
-        (Some(a), Some(b)) => {
-            let read_ms = delta(a.read_ms, b.read_ms)?;
-            let write_ms = delta(a.write_ms, b.write_ms)?;
-            report.read_await_ms = (reads > 0).then(|| read_ms as f64 / reads as f64);
-            report.write_await_ms = (writes > 0).then(|| write_ms as f64 / writes as f64);
-            report.avg_queue_depth = Some(delta(a.weighted_ms, b.weighted_ms)? as f64 / millis);
-            report.busy_percent = Some(delta(a.busy_ms, b.busy_ms)? as f64 / millis * 100.);
-            report.in_flight = Some(b.in_flight);
-        }
-        (None, None) => {}
-        _ => bail!("取樣期間裝置統計格式已變更，請重新查詢"),
-    }
-    Ok(report)
+    })
 }
 
 pub(super) fn print(device: &str, json: bool) -> Result<()> {
@@ -226,19 +160,20 @@ pub(super) fn print(device: &str, json: bool) -> Result<()> {
     if json {
         println!("{}", serde_json::to_string(&r)?);
     } else {
+        let a = &r.activity;
         println!(
             "裝置\t{} ({})\n取樣區間\t{:.1} ms",
             r.device, r.major_minor, r.interval_ms
         );
         println!(
             "每秒讀取／寫入次數\t{:.2} / {:.2}\n每秒讀取／寫入位元組\t{:.1} / {:.1}",
-            r.read_iops, r.write_iops, r.read_bytes_per_sec, r.write_bytes_per_sec
+            a.read_iops, a.write_iops, a.read_bytes_per_sec, a.write_bytes_per_sec
         );
         for (label, value, unit) in [
-            ("讀取平均等待", r.read_await_ms, " ms"),
-            ("寫入平均等待", r.write_await_ms, " ms"),
-            ("平均佇列深度", r.avg_queue_depth, ""),
-            ("忙碌時間", r.busy_percent, "%"),
+            ("讀取平均等待", a.read_await_ms, " ms"),
+            ("寫入平均等待", a.write_await_ms, " ms"),
+            ("平均佇列深度", a.avg_queue_depth, ""),
+            ("忙碌時間", a.busy_percent, "%"),
         ] {
             if let Some(v) = value {
                 println!("{label}\t{v:.2}{unit}");
@@ -248,9 +183,9 @@ pub(super) fn print(device: &str, json: bool) -> Result<()> {
         }
         println!(
             "取樣結束時在途請求\t{}",
-            r.in_flight.map_or_else(|| "—".into(), |v| v.to_string())
+            a.in_flight.map_or_else(|| "—".into(), |v| v.to_string())
         );
-        if !r.timing_available {
+        if !a.timing_available {
             println!("此核心提供四欄分割區統計，沒有等待或佇列計時。");
         }
         if r.identity_check == "name_and_number" {
@@ -278,21 +213,37 @@ mod tests {
             "mmcblk0",
         )?;
         let r = interval(a, b, Duration::from_secs(2))?;
-        assert_eq!((r.read_iops, r.write_iops), (2., 1.));
+        let json = serde_json::to_value(&r)?;
+        assert_eq!(json["read_await_ms"], 5.);
+        assert_eq!(json["write_iops"], 1.);
+        assert_eq!((r.activity.read_iops, r.activity.write_iops), (2., 1.));
         assert_eq!(
-            (r.read_bytes_per_sec, r.write_bytes_per_sec),
+            (
+                r.activity.read_bytes_per_sec,
+                r.activity.write_bytes_per_sec
+            ),
             (5120., 10240.)
         );
-        assert_eq!((r.read_await_ms, r.write_await_ms), (Some(5.), Some(12.)));
         assert_eq!(
-            (r.avg_queue_depth, r.busy_percent, r.in_flight),
+            (r.activity.read_await_ms, r.activity.write_await_ms),
+            (Some(5.), Some(12.))
+        );
+        assert_eq!(
+            (
+                r.activity.avg_queue_depth,
+                r.activity.busy_percent,
+                r.activity.in_flight
+            ),
             (Some(2.5), Some(75.), Some(1))
         );
-        assert!(r.timing_available);
+        assert!(r.activity.timing_available);
         let idle = || row(id, "0 0 0 0 0 0 0 0 0 0 0", "179:0");
         let r = interval(idle()?, idle()?, Duration::from_secs(1))?;
-        assert!(r.read_await_ms.is_none() && r.write_await_ms.is_none());
-        assert_eq!((r.avg_queue_depth, r.busy_percent), (Some(0.), Some(0.)));
+        assert!(r.activity.read_await_ms.is_none() && r.activity.write_await_ms.is_none());
+        assert_eq!(
+            (r.activity.avg_queue_depth, r.activity.busy_percent),
+            (Some(0.), Some(0.))
+        );
         Ok(())
     }
     #[test]
@@ -303,20 +254,20 @@ mod tests {
         let r = interval(old()?, b, Duration::from_secs(2))?;
         assert_eq!(
             (
-                r.read_iops,
-                r.write_iops,
-                r.read_bytes_per_sec,
-                r.write_bytes_per_sec
+                r.activity.read_iops,
+                r.activity.write_iops,
+                r.activity.read_bytes_per_sec,
+                r.activity.write_bytes_per_sec
             ),
             (1., 2., 512., 1536.)
         );
         assert!(
-            !r.timing_available
-                && r.avg_queue_depth.is_none()
-                && r.in_flight.is_none()
-                && r.busy_percent.is_none()
-                && r.read_await_ms.is_none()
-                && r.write_await_ms.is_none()
+            !r.activity.timing_available
+                && r.activity.avg_queue_depth.is_none()
+                && r.activity.in_flight.is_none()
+                && r.activity.busy_percent.is_none()
+                && r.activity.read_await_ms.is_none()
+                && r.activity.write_await_ms.is_none()
         );
         assert!(interval(old()?, old()?, Duration::ZERO).is_err());
         for (id2, values) in [
@@ -347,7 +298,7 @@ mod tests {
             row(id, "2 18446744073709551615 0 0", "179:3")?,
             Duration::from_secs(1),
         )?;
-        assert_eq!(huge.read_bytes_per_sec, 512.);
+        assert_eq!(huge.activity.read_bytes_per_sec, 512.);
         assert_eq!(huge.identity_check, "name_and_number");
         Ok(())
     }

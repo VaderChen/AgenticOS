@@ -126,7 +126,10 @@ static void raster(Pen p, enum Icon id, int val) {
   case IC_PLAN:
     box(p,3,3,18,18); PATH(6,9,8,11,11,7); PATH(13,9,18,9); PATH(6,16,8,18,11,14); PATH(13,16,18,16); break;
   case IC_PLAY: PATH(7,4,20,12,7,20,7,4);break;
+  case IC_NIGHT_LIGHT: PATH(12,3,8,4,5,7,3,12,4,17,8,21,13,21,17,19,21,14,
+                           17,15,13,13,11,9,11,6,12,3);break;
   case IC_PAUSE: PATH(8,5,8,19); PATH(16,5,16,19);break;
+  case IC_STOP: box(p,6,6,12,12);break;
   case IC_UP: PATH(5,15,12,8,19,15);break;
   case IC_DOWN: PATH(5,9,12,16,19,9);break;
   case IC_BACK: PATH(14,4,6,12,14,20);break;
@@ -136,6 +139,8 @@ static void raster(Pen p, enum Icon id, int val) {
   case IC_BROWSER: oval(p,12,12,9,9); PATH(16,7,14,14,8,17,10,10,16,7);break;
   case IC_FOLDER: PATH(3,6,10,6,12,8,21,8,21,19,3,19,3,6);break;
   case IC_FILE: PATH(6,3,14,3,19,8,19,21,6,21,6,3); PATH(14,3,14,8,19,8);break;
+  case IC_PRINTER: PATH(7,8,7,3,17,3,17,8); PATH(6,17,3,17,3,9,21,9,21,17,18,17);
+    PATH(7,14,17,14,17,21,7,21,7,14); PATH(17,12,18,12); break;
   case IC_LINK:
     arc(p,8,12,5,5,90,270,1.8f);
     arc(p,16,12,5,5,-90,90,1.8f);
@@ -176,6 +181,11 @@ static void raster(Pen p, enum Icon id, int val) {
       for (int i = 0; i < 4; i++)
         stroke(p, 5 + i * 4, 9 + j * 3, 5.6f + i * 4, 9 + j * 3, 1.4f);
     PATH(8, 16, 16, 16);
+    break;
+  case IC_MOUSE:
+    PATH(12, 2, 8, 3, 5, 6, 4, 10, 4, 15, 5, 19, 8, 21, 12, 22,
+         16, 21, 19, 19, 20, 15, 20, 10, 19, 6, 16, 3, 12, 2);
+    PATH(12, 6, 12, 10);
     break;
   case IC_VOICE:
     PATH(3, 11, 3, 15);
@@ -222,6 +232,19 @@ static void raster(Pen p, enum Icon id, int val) {
     PATH(12, 16, 12, 9);
     PATH(17, 16, 17, 5);
     break;
+  case IC_WAVEFORM:
+    PATH(2,12,6,12,9,5,13,19,16,9,19,12,22,12);
+    break;
+  case IC_SPECTRUM_WAVEFORM:
+    PATH(2,7,6,7,9,3,13,11,16,5,19,7,22,7);
+    PATH(5,20,5,16); PATH(10,20,10,14);
+    PATH(15,20,15,17); PATH(20,20,20,13);
+    break;
+  case IC_COLORS:
+    oval(p,12,8,5,5);
+    oval(p,8,15,5,5);
+    oval(p,16,15,5,5);
+    break;
   case IC_DISK:
     PATH(3,14,6,5,18,5,21,14,21,19,3,19,3,14,21,14);
     PATH(15,17,18,17);
@@ -230,6 +253,15 @@ static void raster(Pen p, enum Icon id, int val) {
     box(p,3,5,18,14);
     oval(p,8,9,1.2f,1.2f);
     PATH(4,16,9,12,12,15,16,10,20,14);
+    break;
+  case IC_ARCHIVE:
+    box(p,3,4,18,16);
+    PATH(3,9,21,9);
+    PATH(10,13,14,13);
+    break;
+  case IC_TAG:
+    PATH(3,3,12,3,21,12,12,21,3,12,3,3);
+    oval(p,8,8,1,1);
     break;
   case IC_EJECT:
     PATH(5,14,12,5,19,14,5,14); PATH(5,19,19,19);

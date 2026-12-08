@@ -14,7 +14,7 @@ static uint64_t clock_ms;
 static char command[32];
 static int command_exit;
 static bool closed, blank_ok, vault_closed;
-static unsigned redraws, blank_calls;
+static unsigned redraws, blank_calls, stopped_shares, stopped_yourdesk_shares;
 static char *administrator;
 static unsigned authorized, log_locks;
 struct group *smoke_group(const char *name) {
@@ -31,6 +31,8 @@ static void confirm_service(void) {
 static uint64_t test_millis(void) { return clock_ms; }
 const Hardware hal = {.millis=test_millis};
 void desktop_invalidate(void) { ++redraws; }
+void vnc_share_close(void) { assert(!screen_guard_active()); ++stopped_shares; }
+void yourdesk_host_close(void) { assert(!screen_guard_active()); ++stopped_yourdesk_shares; }
 void monitor_session_locked(void) { ++log_locks; }
 void window_close(enum WinId id) {
     if (id == WIN_VAULT) { vault_closed = true; return; }
@@ -112,7 +114,8 @@ int main(int argc,char **argv) {
     power_panel_key(KEY_DOWN,true);
     power_panel_key(KEY_ENTER,true);
     power_poll();
-    assert(power_waiting() && power_needs_frame() && power_request==SHUT_DOWN && !*command);
+    assert(power_waiting() && power_needs_frame() && power_request==SHUT_DOWN && !*command &&
+           stopped_shares==1 && stopped_yourdesk_shares==1);
     power_panel_key(KEY_ESCAPE,true);
     power_panel_tap(20,ROW_Y+ROW_H,340);
     assert(!closed && power_request==SHUT_DOWN);
@@ -146,8 +149,16 @@ int main(int argc,char **argv) {
 
 
     FILE *f=fopen(OWNER_FILE,"w"); assert(f); fprintf(f,"%s\n",argv[1]); assert(!fclose(f));
+    char account[33];
+    bool is_admin;
+    administrator=argv[1];
+    assert(screen_local_account(account,sizeof account,&is_admin) && is_admin && !strcmp(account,argv[1]));
+    administrator=NULL;
+    assert(screen_local_account(account,sizeof account,&is_admin) && !is_admin && !strcmp(account,argv[1]));
+    unsigned shares_before = stopped_shares, yourdesk_before = stopped_yourdesk_shares;
     power_panel_tap(20,ROW_Y+2*ROW_H,340);
     assert(screen_guard_active() && !strcmp(owner,argv[1]) && vault_closed && log_locks==1);
+    assert(stopped_shares==shares_before+1 && stopped_yourdesk_shares==yourdesk_before+1);
     struct stat st;
     assert(!stat(LOCK_MARK,&st) && (st.st_mode&0777)==0600);
     locked=false;

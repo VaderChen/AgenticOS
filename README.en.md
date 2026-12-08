@@ -12,19 +12,21 @@ AgenticOS is a Linux operating system with an AI assistant on its home screen. T
 
 | Device | Installation media | Size |
 | --- | --- | ---: |
-| Intel or AMD x64 UEFI PC, or x64 virtual machine | [x64 standard ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/X64/standard/AgenticOS-X64-standard.iso) | 364.3 MiB |
-| ARM64 UEFI virtual machine | [ARM64 standard ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/ARM64/standard/AgenticOS-ARM64-standard.iso) | 386.8 MiB |
+| Intel or AMD x64 UEFI PC, or x64 virtual machine | [x64 standard ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/X64/standard/AgenticOS-X64-standard.iso) | 367.3 MiB |
+| ARM64 UEFI virtual machine | [ARM64 standard ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/ARM64/standard/AgenticOS-ARM64-standard.iso) | 389.6 MiB |
 | Lenovo Tab P10 (root required, for reference only) | [Tablet installation, USB recovery and OTA](ota/README.md) | Varies by board package |
 
-Both ISOs have been boot-tested in UEFI virtual machines of the corresponding architecture through the developer tools step in the installer. The P10 boots from internal eMMC with a board-specific kernel and boot image.
+Both ISOs were tested in matching UEFI virtual machines through the graphical installer. The P10 boots from internal eMMC with a board-specific kernel and boot image.
 
 ## Online updates
 
-Open Software update from the top-left system menu to check for updates. The signed version index lists recent OTA versions, with installation media and packages for each version. [Signed version index](https://backup.mars-cloud.com/apps/agenticos/versions.json)
+Open Software update from the top-left system menu to check for updates. The signed index lists the five most recent OTA versions, with installation media and packages for each version. [Signed version index](https://backup.mars-cloud.com/apps/agenticos/versions.json)
 
 The desktop and Rust services show agent tool progress, restore context in long conversations, offer local AI setup on first boot, and show a waiting dialog during shutdown or restart.
 
-x64 and ARM64 use a Linux LTS kernel. Chrome and WebView can run natively on systems that meet the sandbox requirements. The P10 currently uses its board-specific kernel and compatibility mode. [Browser tests and performance across all three platforms](TECHNICAL.md#webview-與-chrome-三平台實測)
+x64 and ARM64 use a Linux LTS kernel. Chrome and WebView can run natively on systems that meet the sandbox requirements. Websites reflow when you resize the Chrome window. The P10 currently uses its board-specific kernel and compatibility mode. [Browser tests and performance across all three platforms](TECHNICAL.md#webview-與-chrome-三平台實測)
+
+Once a local model is running, you can enable LAN access under Local AI → External API. Access is off by default. OpenAI-compatible clients can use the address and separate API key shown there. [Local AI external API](TECHNICAL.md#本地-ai-對外-api)
 
 ## Quick installation
 

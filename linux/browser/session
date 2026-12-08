@@ -4,18 +4,23 @@ set -eu
 umask 077
 runtime=$(mktemp -d)
 export XDG_RUNTIME_DIR="$runtime" XAUTHORITY="$runtime/Xauthority"
+export PATH="/usr/local/bin:$PATH"
 display=$((100 + $$ % 20000))
 export DISPLAY=:$display
 profile=${AGENTICOS_BROWSER_PROFILE:-"$HOME/.config/agenticos-chrome"}
 mkdir -p "$profile"
 touch "$XAUTHORITY"
 xauth -q add "$DISPLAY" . "$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
-server='' wm='' chrome='' relay='' uri_reader='' downloads='' image_clipboard=''
+server='' wm='' chrome='' relay='' uri_reader='' downloads='' image_clipboard='' mail_relay=''
 cleanup() {
     trap '' HUP INT TERM
     if [ -n "$uri_reader" ]; then
         kill "$uri_reader" 2>/dev/null || :
         wait "$uri_reader" 2>/dev/null || :
+    fi
+    if [ -n "$mail_relay" ]; then
+        kill "$mail_relay" 2>/dev/null || :
+        wait "$mail_relay" 2>/dev/null || :
     fi
     if [ -n "$downloads" ]; then
         kill "$downloads" 2>/dev/null || :
@@ -103,6 +108,11 @@ read_urls() {
             </dev/null >/dev/null 2>&1 || :
     done
 }
+if [ "${AGENTICOS_CHROME_OPEN_FD:-}" = 5 ] && [ -e /proc/self/fd/5 ]; then
+    export AGENTICOS_CHROME_MAILTO_PIPE="$runtime/mailto"
+    mkfifo "$AGENTICOS_CHROME_MAILTO_PIPE"
+    (exec 3<>"$AGENTICOS_CHROME_MAILTO_PIPE"; exec cat <&3 >&5 3<&- 5<&-) & mail_relay=$!
+fi
 matchbox-window-manager -use_titlebar no 5<&- >&2 & wm=$!
 google-chrome-stable "${gpu[@]}" --ozone-platform=x11 --disable-dev-shm-usage --no-first-run --no-default-browser-check --start-maximized --user-data-dir="$profile" about:blank 5<&- >&2 & chrome=$!
 if [ "${AGENTICOS_CHROME_OPEN_PIPE:-}" = 1 ] && [ -p /run/agenticos-browser/open ]; then

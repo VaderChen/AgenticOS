@@ -21,8 +21,23 @@ awk '
     /tar -czf "\$state\/target.tar.gz"/ {
         print "    install -Dm755 /usr/local/sbin/agenticos-ssh-setup \"$root/usr/local/sbin/agenticos-ssh-setup\""
     }
+    index($0, "setup-disk -m sys -s 0 -o \"$state/target.tar.gz\" \"$dev\"") {
+        legacy = "setup-disk -m sys -s 0 -o \"$state/target.tar.gz\" \"$dev\""
+        i = index($0, legacy)
+        print substr($0, 1, i-1) "/usr/local/libexec/agenticos-setup-disk \"$dev\" -m sys -s 0 -o \"$state/target.tar.gz\"" substr($0, i+length(legacy))
+        sized++
+        next
+    }
+    /^[[:space:]]*if \[ "\$\(cat status\)" = ready \]; then$/ {
+        print "                if [ \"$(cat status)\" = ready ] || [ \"$(cat status)\" = capacity ]; then"
+        print "                    if ! /usr/local/libexec/agenticos-setup-disk --check \"${selection%% *}\"; then"
+        print "                        set_status capacity; rm -f processing; continue"
+        print "                    fi"
+        checked++
+        next
+    }
     {print}
-    END {if (seen!=1 || checks!=1) exit 2}
+    END {if (seen!=1 || checks!=1 || sized!=1 || checked!=1) exit 2}
 ' /live/agenticos-installer > "$o/usr/local/libexec/agenticos-offline-installer"
 chmod 755 "$o/usr/local/libexec/agenticos-offline-installer"
 sh -n "$o/usr/local/libexec/agenticos-offline-installer"

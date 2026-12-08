@@ -2,7 +2,14 @@
 #include "ui.h"
 #include "strings.h"
 #ifdef AGENTICOS_LINUX
+#include "../linux/collection.h"
 #include "../linux/surface.h"
+static struct ControlRect run_button(int width,int height) {
+    return (struct ControlRect){width-64,height-49,40,36};
+}
+bool console_run_hit(int x,int y,int width,int height) {
+    return control_contains(run_button(width,height),x,y);
+}
 #endif
 static char line[2049], previous[2049], output[RESULT_BYTES];
 static int scroll;
@@ -79,6 +86,12 @@ void console_draw(int width, int height, const char *candidates) {
     int y = bottom + 22 - (lines > 40 ? lines - 40 : 0);
     wrap(x + 30, y, end - 10, line, bottom + 18, bottom + 70, INK);
 #endif
+#ifdef AGENTICOS_LINUX
+    struct ControlRect run = run_button(width,height);
+    label(x,bottom+85,candidates,DIM,1,run.x-8);
+    control_icon_action(run,IC_PLAY,T_execute,true);
+#else
     label(x, bottom + 85, candidates, DIM, 1, end - 110);
     button(end - 100, height - 49, 100, tr(T_execute), true);
+#endif
 }

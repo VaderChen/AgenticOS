@@ -1,5 +1,7 @@
 #define _GNU_SOURCE
 #include "power.h"
+#include "vnc-share.h"
+#include "yourdesk.h"
 #include "controls.h"
 #include "surface.h"
 #include "strings.h"
@@ -65,13 +67,13 @@ static const char *account_verifier(const char *user) {
     return sp->sp_pwdp;
 }
 /* 先使用安裝時選定的帳號。舊系統只有一個可登入的一般帳號時可直接沿用。 */
-static bool resolve_owner(void) {
-    owner[0]=0;
+static bool resolve_owner(char account[sizeof owner]) {
+    account[0]=0;
     FILE *f=fopen(OWNER_FILE,"r");
     if (f) {
-        bool ok=fgets(owner,sizeof owner,f)!=NULL;
-        fclose(f); owner[strcspn(owner,"\r\n")]=0;
-        return ok && account_verifier(owner);
+        bool ok=fgets(account,sizeof owner,f)!=NULL;
+        fclose(f); account[strcspn(account,"\r\n")]=0;
+        return ok && account_verifier(account);
     }
     if (errno!=ENOENT) return false;
     setpwent();
@@ -81,22 +83,32 @@ static bool resolve_owner(void) {
         char name[sizeof owner]; snprintf(name,sizeof name,"%s",pw->pw_name);
         const struct spwd *sp=getspnam(name);
         if (!sp || !sp->sp_pwdp || !*sp->sp_pwdp || sp->sp_pwdp[0]=='!' || sp->sp_pwdp[0]=='*') continue;
-        if (*owner) { owner[0]=0; break; }
-        snprintf(owner,sizeof owner,"%s",name);
+        if (*account) { account[0]=0; break; }
+        snprintf(account,sizeof owner,"%s",name);
     }
     endpwent();
-    return *owner && account_verifier(owner);
+    return *account && account_verifier(account);
 }
-static bool owner_is_admin(void) {
-    const struct passwd *pw=getpwnam(owner);
+static bool account_is_admin(const char *account) {
+    const struct passwd *pw=getpwnam(account);
     if (!human(pw)) return false;
     gid_t primary=pw->pw_gid;
     const struct group *group=getgrnam("agenticos-admin");
     if (!group) return false;
     if (primary == group->gr_gid) return true;
     for (char **member=group->gr_mem; member && *member; ++member)
-        if (!strcmp(*member,owner)) return true;
+        if (!strcmp(*member,account)) return true;
     return false;
+}
+bool screen_local_account(char *out,size_t capacity,bool *administrator) {
+    char account[sizeof owner];
+    if (!capacity) return false;
+    *out=0;
+    *administrator=false;
+    if (!resolve_owner(account) || strlen(account)>=capacity) return false;
+    memcpy(out,account,strlen(account)+1);
+    *administrator=account_is_admin(account);
+    return true;
 }
 static void clear_input(void) {
     explicit_bzero(secret,sizeof secret);
@@ -114,7 +126,7 @@ void screen_guard_restore(void) {
         if (fgets(line,sizeof line,f)) {
             line[strcspn(line,"\r\n")]=0;
             if (!strncmp(line,"user=",5) && strlen(line+5)<sizeof owner) strcpy(owner,line+5);
-            else if (!strncmp(line,"$6$",3)) resolve_owner();
+            else if (!strncmp(line,"$6$",3)) resolve_owner(owner);
         }
         fclose(f);
     }
@@ -124,7 +136,9 @@ bool screen_guard_active(void) { return locked || authorization.run; }
 bool screen_guard_authorizing(void) { return authorization.run != NULL; }
 bool screen_guard_authorize(unsigned action,const char *target,void (*run)(void)) {
     if (!run || geteuid() || screen_guard_active() || power_waiting() ||
-        !resolve_owner() || !owner_is_admin()) return false;
+        !resolve_owner(owner) || !account_is_admin(owner)) return false;
+    vnc_share_close();
+    yourdesk_host_close();
     authorization.run=run;
     authorization.action=action;
     snprintf(authorization.target,sizeof authorization.target,"%s",target);
@@ -148,7 +162,7 @@ void screen_guard_poll(uint64_t now) {
 enum ScreenLockResult screen_lock_session(void) {
     if (locked) return SCREEN_LOCK_OK;
     if (authorization.run) return SCREEN_LOCK_FAILED;
-    if (!resolve_owner()) return SCREEN_LOCK_NEEDS_ACCOUNT;
+    if (!resolve_owner(owner)) return SCREEN_LOCK_NEEDS_ACCOUNT;
     char tmp[]=SCREEN_ACCOUNT_DIR "/.lock.XXXXXX";
     int fd=mkstemp(tmp);
     if (fd<0) return SCREEN_LOCK_FAILED;
@@ -159,6 +173,8 @@ enum ScreenLockResult screen_lock_session(void) {
     if (!ok) return SCREEN_LOCK_FAILED;
     int dir=open(SCREEN_ACCOUNT_DIR,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
     if (dir>=0) { fsync(dir); close(dir); }
+    vnc_share_close();
+    yourdesk_host_close();
     screen_guard_restore();
     if (locked) {
         monitor_session_locked();
@@ -170,7 +186,7 @@ enum ScreenLockResult screen_lock_session(void) {
 static void unlock(void) {
     if (!screen_guard_active() || hal.millis()<retry_at) return;
     const bool admin=authorization.run != NULL;
-    const char *stored=!admin || owner_is_admin() ? account_verifier(owner) : NULL;
+    const char *stored=!admin || account_is_admin(owner) ? account_verifier(owner) : NULL;
     const char *digest=stored && *secret ? crypt(secret,stored) : NULL;
     bool ok=digest && digest[0]!='*' && strlen(digest)==strlen(stored);
     if (ok) {
@@ -279,6 +295,8 @@ void power_panel_draw(int width) {
     if (failed) row_label(12,ROW_Y+ROW_H*ACTION_COUNT,width-24,32,tr(hint ? hint : T_power_failed),DIM,1,true);
 }
 static void request_power(enum Action action) {
+    vnc_share_close();
+    yourdesk_host_close();
     power_request = action;
     power_state = POWER_WAIT_FRAME;
     window_open(WIN_POWER_ACTIONS);

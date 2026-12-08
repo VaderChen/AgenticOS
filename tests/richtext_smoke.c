@@ -28,6 +28,10 @@ void linux_blend(int x, int y, unsigned fg, uint8_t a) {
 void linux_blend_row(int x, int y, unsigned rgb, const uint8_t *alpha, int count) {
     for (int i = 0; i < count; i++) if (alpha[i]) linux_blend(x+i, y, rgb, alpha[i]);
 }
+void linux_blend_bold_row(int x, int y, unsigned rgb, const uint8_t *alpha, int count) {
+    linux_blend_row(x+1,y,rgb,alpha,count);
+    linux_blend_row(x,y,rgb,alpha,count);
+}
 #endif
 static void glyphs(Page *p, char *out, size_t cap) {
     *out = 0;

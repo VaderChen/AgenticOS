@@ -2,27 +2,36 @@
 #include "desktop-open.h"
 #include "app-view.h"
 #include "browser/client.h"
+#include "clock-alarm.h"
 #include "clock-timer.h"
 #include "color-meter.h"
 #include "display-info.h"
 #include "display-color.h"
+#include "display-motion.h"
+#include "mouse-settings.h"
+#include "key-repeat.h"
 #include "magnifier.h"
 #include "files-view.h"
 #include "media-view.h"
 #include "notification-view.h"
+#include "print-view.h"
+#include "reply-question.h"
 #include "screenshot.h"
 #include "screen-idle.h"
 #include "shell-menu.h"
+#include "quick-launch.h"
 #include "surface.h"
 #include "terminal.h"
 #include "text-editor.h"
 #include "windows.h"
+#include "../kernel/system.h"
 #include <errno.h>
 #include <inttypes.h>
 #include <limits.h>
 #include <pwd.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -33,11 +42,15 @@ static uid_t owner;
 static uint64_t deadline;
 static size_t received;
 static bool can_dispatch;
-enum { PLAN_WAIT_MS = 2500, PLAN_CONTROL_REQUEST_MAX = 4200 };
-static char request[PLAN_CONTROL_REQUEST_MAX+2];
+enum { PLAN_WAIT_MS = 2500, PLAN_CONTROL_REQUEST_MAX = 4200, CONTROL_RESPONSE_MAX = 128 };
+enum { FILE_TABS_RESPONSE_LIMIT = FILE_TABS*(2*PATH_MAX+72)+32 };
+static char request[TERMINAL_LAYOUT_LIMIT+2];
 static int plan_client = -1;
 static unsigned plan_serial;
 static uint64_t plan_until;
+static int question_client = -1;
+static char question_receipt[REPLY_QUESTION_ID_BYTES];
+static uint64_t question_until;
 
 void desktop_open_start(void) {
   const uid_t euid = geteuid();
@@ -65,6 +78,7 @@ unsigned desktop_open_wait(uint64_t now,unsigned wait_ms) {
   uint64_t next = now+wait_ms;
   if (connection >= 0 && deadline < next) next = deadline;
   if (plan_client >= 0 && plan_until < next) next = plan_until;
+  if (question_client >= 0 && question_until < next) next = question_until;
   return next > now ? (unsigned)(next-now) : 0;
 }
 static void finish_client(int fd,const void *bytes,size_t length) {
@@ -82,13 +96,50 @@ static void send_reply(const void *bytes,size_t length) {
   detach_client();
 }
 static void reply(unsigned char status) { send_reply(&status,1); }
-static void request_plan_control(uint64_t now) {
+static void request_reply_question(uint64_t now) {
+  if (received == 1) {
+    char payload[REPLY_QUESTION_STATUS_BYTES];
+    size_t length = reply_question_status(payload,sizeof payload);
+    if (length) send_reply(payload,length);
+    else reply(4);
+    return;
+  }
+  if (received == 5 && !memcmp(request+1,"show",4)) {
+    if (reply_question_reveal()) reply('s');
+    else reply(reply_question_can_reveal() ? 'u' : 't');
+    return;
+  }
+  if (question_client >= 0) { reply('b'); return; }
+  request[received] = 0;
+  unsigned char status = reply_question_cli_answer(request+1,question_receipt);
+  if (status != 's') { reply(status); return; }
+  question_client = connection;
+  question_until = now+PLAN_WAIT_MS;
+  detach_client();
+}
+
+void desktop_open_question_saved(const char *id) {
+  if (question_client < 0 || strcmp(id,question_receipt)) return;
+  finish_client(question_client,"s",1);
+  question_client = -1;
+}
+
+static void request_desktop_control(uint64_t now) {
   if (plan_client >= 0) { reply('b'); return; }
+  request[received] = 0;
+  const char *command=request+1;
+  const bool current=!strcmp(command,"resume-current");
+  const bool resume=current || !strncmp(command,"resume-reply\t",sizeof "resume-reply\t"-1);
+  if (resume && desktop_reply_busy()) { reply('b'); return; }
+  char selection[64];
+  if (current) {
+    if (!desktop_reply_selection(selection,sizeof selection)) { reply('t'); return; }
+    command=selection;
+  }
   if (!++plan_serial) ++plan_serial;
   char payload[PLAN_CONTROL_REQUEST_MAX+48];
-  request[received] = 0;
-  int length = snprintf(payload,sizeof payload,"%u\t%" PRIu64 "\t%s",
-                        plan_serial,linux_retention_ms()+PLAN_WAIT_MS,request+1);
+  int length = snprintf(payload,sizeof payload,"%u\t%" PRIu64 "\t%s%s",
+                        plan_serial,linux_retention_ms()+PLAN_WAIT_MS,current ? "resume-reply\t" : "",command);
   if (length < 0 || (size_t)length >= sizeof payload) { reply(4); return; }
   plan_client = connection;
   plan_until = now+PLAN_WAIT_MS;
@@ -102,8 +153,8 @@ void desktop_open_plan_result(const char *text) {
   size_t size = (size_t)snprintf(prefix,sizeof prefix,"%u\t",plan_serial);
   if (strncmp(text,prefix,size)) return;
   const char *result = text+size;
-  size_t length = strnlen(result,32);
-  if (!length || length == 32) return;
+  size_t length = strnlen(result,CONTROL_RESPONSE_MAX);
+  if (!length || length == CONTROL_RESPONSE_MAX) return;
   finish_client(plan_client,result,length);
   plan_client = -1;
 }
@@ -112,9 +163,12 @@ unsigned char desktop_open_file(unsigned char action,const char *path) {
   switch (action) {
   case 'r': return files_open_target(path,true) ? 0 : 4;
   case 'f': return files_open_target(path,false) ? 0 : 4;
+  case 'v': return files_reveal(path) ? 0 : 4;
   case 'p': return files_open_preview(path) ? 0 : 4;
+  case 'H': return print_view_open_path(path) ? 0 : 4;
   case 't': return text_editor_open(path) ? 0 : 4;
   case 'd': return app_view_open_document(path) ? 0 : 4;
+  case 'a': return app_view_open_image(path) ? 0 : 4;
   case 'm':
     if (!media_view_available() && !media_view_can_install()) return 3;
     return media_view_open_file(path) ? 0 : 4;
@@ -124,6 +178,8 @@ unsigned char desktop_open_file(unsigned char action,const char *path) {
 static unsigned char dispatch(void) {
   if (received == 1 && request[0] == 'C') { linux_open_panel(WIN_CALCULATOR); return 0; }
   if (received == 1 && request[0] == 'q') { color_meter_open(); return 0; }
+  if (received == 1 && request[0] == 'R') return linux_open_recent_files() ? 0 : 4;
+  if (received == 1 && request[0] == 'H') { linux_open_panel(WIN_PRINT); return 0; }
   if (received == 1 && (request[0] == 'c' || request[0] == 'G')) {
     linux_open_panel(request[0] == 'c' ? WIN_CLIPBOARD_HISTORY : WIN_CHARACTERS);
     return 0;
@@ -132,9 +188,14 @@ static unsigned char dispatch(void) {
   if (received < 2 || received == sizeof request ||
       memchr(path,0,received-1)) return 4;
   request[received] = 0;
+  if (request[0] == 'l') return app_view_open_mailto(path) ? 0 : 4;
   return request[0] == 'u' ? browser_open_url(path) : desktop_open_file(request[0],path);
 }
 void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t now,bool available) {
+  if (question_client >= 0 && now >= question_until) {
+    finish_client(question_client,"u",1);
+    question_client = -1;
+  }
   if (plan_client >= 0 && now >= plan_until) {
     finish_client(plan_client,"u",1);
     plan_client = -1;
@@ -163,12 +224,21 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
     if (count < 0 && errno == EINTR) continue;
     if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return;
     if (count <= 0) {
-      if (received > PATH_MAX && request[0] != 'P') { reply(4); return; }
-      if (count == 0 && can_dispatch && received == 1 && request[0] == 'i') {
+      if (received > PATH_MAX && request[0] != 'P' && request[0] != 'y') { reply(4); return; }
+      if (count == 0 && can_dispatch && request[0] == 'i' &&
+          (received == 1 || (received == 3 && request[1] == 'v' && (request[2] == '2' || request[2] == '3')))) {
         char payload[640] = {0};
-        size_t length = display_info_line(payload+1,sizeof payload-1);
+        unsigned version = received == 1 ? 1 : (unsigned)(request[2]-'0');
+        size_t length = display_info_line(payload+1,sizeof payload-1,version);
         if (length) send_reply(payload,length+1);
         else reply(4);
+      } else if (count == 0 && can_dispatch && received == 2 && !memcmp(request,"ir",2)) {
+        static const char *const retry_status[] = {
+          [GFX_RETRY_UNAVAILABLE]="\0v1\tunavailable\n", [GFX_RETRY_STARTED]="\0v1\tstarted\n",
+          [GFX_RETRY_STARTING]="\0v1\tstarting\n", [GFX_RETRY_ACTIVE]="\0v1\tactive\n",
+        };
+        const char *payload = retry_status[linux_retry_graphics()];
+        send_reply(payload,1+strlen(payload+1));
       } else if (count == 0 && can_dispatch && received == 1 && request[0] == 'Q') {
         char payload[72] = {0};
         size_t length = color_meter_reading(payload+1,sizeof payload-1);
@@ -184,16 +254,52 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
         size_t length = terminal_tabs_status(payload+1,sizeof payload-1);
         if (length) send_reply(payload,length+1);
         else reply(4);
+      } else if (count == 0 && can_dispatch && received && request[0] == 'y') {
+        if (received == 1) {
+          unsigned char *payload = malloc(1+TERMINAL_LAYOUT_LIMIT);
+          if (!payload) { reply(4); return; }
+          payload[0] = 0;
+          size_t length = terminal_layout_snapshot(payload+1,TERMINAL_LAYOUT_LIMIT);
+          if (length) send_reply(payload,length+1);
+          else reply(4);
+          free(payload);
+        } else reply(terminal_layout_restore((const unsigned char *)request+1,received-1));
+      } else if (count == 0 && can_dispatch && received == 1 && request[0] == 'B') {
+        char *payload = malloc(1+FILE_TABS_RESPONSE_LIMIT);
+        if (!payload) { reply(4); return; }
+        payload[0] = 0;
+        size_t length = files_tabs_status(payload+1,FILE_TABS_RESPONSE_LIMIT);
+        if (length) send_reply(payload,length+1);
+        else reply(4);
+        free(payload);
+      } else if (count == 0 && can_dispatch && received == 1 && request[0] == 'L') {
+        char payload[1+LANGUAGE_SETTINGS_REPLY_LIMIT] = {0};
+        size_t length = linux_language_settings_line(payload+1,sizeof payload-1);
+        if (length) send_reply(payload,length+1);
+        else reply(4);
       } else if (count == 0 && can_dispatch && received == 1 && request[0] == 'n') {
         char payload[80] = {0};
         size_t length = notification_focus_line(payload+1,sizeof payload-1);
         if (length) send_reply(payload,length+1);
         else reply(4);
+      } else if (count == 0 && can_dispatch && received == 1 && request[0] == 'k') {
+        const char *manifest = system_tools();
+        size_t length = strlen(manifest);
+        char payload[1+SYSTEM_TOOLS_BYTES] = {0};
+        memcpy(payload+1,manifest,length+1);
+        send_reply(payload,length+2);
       } else if (count == 0 && can_dispatch && received > 1 && received < sizeof request &&
                  request[0] == 'z' && !memchr(request+1,0,received-1)) {
         char payload[1+CLOCK_TIMER_REPLY] = {0};
         request[received] = 0;
         size_t length = clock_timer_request(request+1,payload+1,sizeof payload-1);
+        if (length) send_reply(payload,length+1);
+        else reply(4);
+      } else if (count == 0 && can_dispatch && received > 1 && received <= CLOCK_ALARM_REQUEST &&
+                 request[0] == 'a' && !memchr(request+1,0,received-1)) {
+        char payload[1+CLOCK_ALARM_REPLY] = {0};
+        request[received] = 0;
+        size_t length = clock_alarm_request(request+1,payload+1,sizeof payload-1);
         if (length) send_reply(payload,length+1);
         else reply(4);
       } else if (count == 0 && can_dispatch && received > 1 && received <= 7 &&
@@ -210,9 +316,43 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
         size_t length = windows_request(request+1,payload+1,sizeof payload-1);
         if (length) send_reply(payload,length+1);
         else reply(4);
+      } else if (count == 0 && can_dispatch && received > 1 && received <= 1+SETTINGS_REQUEST_LIMIT &&
+                 request[0] == 'S' && !memchr(request+1,0,received-1)) {
+        char payload[1+SETTINGS_REPLY_LIMIT] = {0};
+        request[received] = 0;
+        size_t length = shell_settings_request(request+1,payload+1,sizeof payload-1);
+        if (length) send_reply(payload,length+1);
+        else reply(4);
+      } else if (count == 0 && can_dispatch && received > 1 && received <= 1+SHORTCUT_REQUEST_LIMIT &&
+                 request[0] == 'N' && !memchr(request+1,0,received-1)) {
+        char payload[1+SHORTCUT_REPLY_LIMIT] = {0};
+        request[received] = 0;
+        size_t length = quick_launch_shortcuts_request(request+1,payload+1,sizeof payload-1);
+        if (length) send_reply(payload,length+1);
+        else reply(4);
+      } else if (count == 0 && can_dispatch && received > 1 && received <= 1+DEVICE_LEVEL_REQUEST_LIMIT &&
+                 request[0] == 'V' && !memchr(request+1,0,received-1)) {
+        char payload[1+DEVICE_LEVEL_REPLY_LIMIT] = {0};
+        request[received] = 0;
+        size_t length = linux_device_levels_request(request+1,payload+1,sizeof payload-1);
+        if (length) send_reply(payload,length+1);
+        else reply(4);
       } else if (count == 0 && can_dispatch && received > 1 && received <= 1+PLAN_CONTROL_REQUEST_MAX &&
                  request[0] == 'P' && !memchr(request+1,0,received-1)) {
-        request_plan_control(now);
+        request_desktop_control(now);
+      } else if (count == 0 && can_dispatch && received && received <= 1+REPLY_QUESTION_REQUEST_LIMIT &&
+                 request[0] == 'A' && !memchr(request+1,0,received-1)) {
+        request_reply_question(now);
+      } else if (count == 0 && can_dispatch &&
+                 ((received == 1 && request[0] == 'Y') || (received == 3 && !memcmp(request,"Yv2",3)))) {
+        char payload[512];
+        size_t length = desktop_reply_live_status(payload,sizeof payload,received == 3);
+        if (length) send_reply(payload,length);
+        else reply(4);
+      } else if (count == 0 && can_dispatch && received == 37 && request[0] == 'Y' &&
+                 !memchr(request+1,0,received-1)) {
+        request[received] = 0;
+        reply(desktop_reply_stop_run(request+1) ? 's' : 't');
       } else if (count == 0 && can_dispatch && received > 1 && received < sizeof request &&
                  request[0] == 'F' && !memchr(request+1,0,received-1)) {
         char payload[80] = {0};
@@ -220,11 +360,32 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
         size_t length = display_color_request(request+1,payload+1,sizeof payload-1);
         if (length) send_reply(payload,length+1);
         else reply(4);
+      } else if (count == 0 && can_dispatch && received > 1 && received <= 16 &&
+                 request[0] == 'D' && !memchr(request+1,0,received-1)) {
+        char payload[24] = {0};
+        request[received] = 0;
+        size_t length = display_motion_request(request+1,payload+1,sizeof payload-1);
+        if (length) send_reply(payload,length+1);
+        else reply(4);
       } else if (count == 0 && can_dispatch && received > 1 && received < sizeof request &&
                  request[0] == 'J' && !memchr(request+1,0,received-1)) {
         char payload[48] = {0};
         request[received] = 0;
         size_t length = magnifier_request(request+1,payload+1,sizeof payload-1);
+        if (length) send_reply(payload,length+1);
+        else reply(4);
+      } else if (count == 0 && can_dispatch && received > 1 && received <= 32 &&
+                 request[0] == 'M' && !memchr(request+1,0,received-1)) {
+        char payload[32] = {0};
+        request[received] = 0;
+        size_t length = mouse_settings_request(request+1,payload+1,sizeof payload-1);
+        if (length) send_reply(payload,length+1);
+        else reply(4);
+      } else if (count == 0 && can_dispatch && received > 1 && received <= 32 &&
+                 request[0] == 'j' && !memchr(request+1,0,received-1)) {
+        char payload[40] = {0};
+        request[received] = 0;
+        size_t length = key_repeat_request(request+1,payload+1,sizeof payload-1);
         if (length) send_reply(payload,length+1);
         else reply(4);
       } else if (count == 0 && can_dispatch && received && received < sizeof request && request[0] == 'e') {

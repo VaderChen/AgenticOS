@@ -90,26 +90,7 @@ fn zip_reader(file: File) -> io::Result<ZipArchive<File>> {
 
 // 封存索引與延伸標頭由函式庫解析。僅限制處理封存的獨立子程序。
 pub(super) fn bound_worker_memory() -> io::Result<()> {
-    let mut limits = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    if unsafe { libc::getrlimit(libc::RLIMIT_AS, &mut limits) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let pages: u64 = std::fs::read_to_string("/proc/self/statm")?
-        .split_whitespace()
-        .next()
-        .and_then(|value| value.parse().ok())
-        .ok_or(ErrorKind::InvalidData)?;
-    let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-    if page_size <= 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let mapped = pages.saturating_mul(page_size as u64);
-    limits.rlim_cur = limits
-        .rlim_cur
-        .min(mapped.saturating_add(256 * 1024 * 1024));
+    let limits = agenticos::worker_address_space(256 * 1024 * 1024)?;
     if unsafe { libc::setrlimit(libc::RLIMIT_AS, &limits) } != 0 {
         return Err(io::Error::last_os_error());
     }

@@ -34,6 +34,9 @@ static int sample_height(int h) {
   int row = (h-92)/SAMPLE_COUNT;
   return row < 46 ? row : 46;
 }
+static struct ControlRect page_button(bool show_samples) {
+  return (struct ControlRect){12+48*show_samples,8,40,36};
+}
 
 static void start(bool install) {
   if (task.worker > 0) return;
@@ -52,8 +55,8 @@ void development_poll(void) {
   if (window_get(WIN_DEVELOPMENT)->open) desktop_invalidate();
 }
 void development_draw(int w,int h) {
-  control_action(12,8,132,IC_CONSOLE,tr(T_dev_toolchain),!samples);
-  control_action(152,8,122,IC_FILE,tr(T_dev_samples),samples);
+  control_icon_action(page_button(false),IC_CONSOLE,T_dev_toolchain,!samples);
+  control_icon_action(page_button(true),IC_FILE,T_dev_samples,samples);
   control_card(8,52,w-16,h-(samples ? 84 : 112));
   if (samples) {
     int row = sample_height(h);
@@ -83,10 +86,8 @@ void development_draw(int w,int h) {
     control_action(w-180,h-48,168,IC_INSTALL,tr(T_install),true);
 }
 void development_tap(int x,int y,int w,int h) {
-  if (y >= 8 && y < 44 && x >= 12 && x < 274) {
-    if (x < 144 || x >= 152) select_page(x >= 152);
-    return;
-  }
+  if (control_contains(page_button(false),x,y)) { select_page(false); return; }
+  if (control_contains(page_button(true),x,y)) { select_page(true); return; }
   if (samples) {
     int row = sample_height(h);
     if (row > 0 && x >= 18 && x < w-18 && y >= 58 && y < 58+row*SAMPLE_COUNT) {

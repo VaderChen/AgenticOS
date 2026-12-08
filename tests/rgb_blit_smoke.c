@@ -9,7 +9,7 @@
 #include <unistd.h>
 
 enum { W = 127, H = 79, GUARD = 19 };
-static uint32_t panel[(H + LINUX_STATUS_HEIGHT) * W + 2 * GUARD], expected[H * W];
+static uint32_t panel[(H + LINUX_STATUS_HEIGHT) * W + 2 * GUARD], original[H * W], expected[H * W];
 static unsigned random_state = 1440137;
 static unsigned pick(unsigned n) {
     random_state = random_state * 1664525u + 1013904223u;
@@ -36,6 +36,7 @@ static void check(unsigned sw, unsigned sh, int w, int h, int x, int y, bool fro
     for (size_t i=0; i<sizeof positions/sizeof *positions; ++i)
         linux_coverage(positions[i][0],positions[i][1],0xbda179,UINT64_C(0x1111222233334444));
     assert(edge_count == sizeof positions/sizeof *positions);
+    memcpy(original,canvas,sizeof original);
     memcpy(expected,canvas,sizeof expected);
 
     int ox=(int)pick(11)-5, oy=(int)pick(9)-4;
@@ -61,6 +62,11 @@ static void check(unsigned sw, unsigned sh, int w, int h, int x, int y, bool fro
     linux_blit_rgb(x,y,w,h,pixels,sw,sh);
     assert(!memcmp(expected,canvas,sizeof expected));
     for(unsigned j=0;j<4;++j)assert(linux_edge_visible(j)!=erased[j]);
+    memcpy(canvas,original,sizeof original);
+    linux_image_blit_scaled(x,y,w,h,pixels,sw,sh);
+    for (unsigned i = 0; i < W*H; ++i)
+        assert((canvas[i] >> 24 == 254 ? surface_color(canvas[i]) : canvas[i]) == expected[i]);
+    linux_image_detach(pixels);
     for(unsigned i=0;i<GUARD;++i)
         assert(panel[i]==0xa7a7a7a7 && panel[GUARD+W*(H+LINUX_STATUS_HEIGHT)+i]==0xa7a7a7a7);
     assert(!munmap(memory,length));

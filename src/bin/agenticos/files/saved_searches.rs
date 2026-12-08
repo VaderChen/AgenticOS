@@ -18,13 +18,31 @@ const NAME_LIMIT: usize = 96;
 enum Mode {
     Name,
     Content,
+    Criteria,
+    #[serde(rename = "content-case")]
+    ContentCase,
+    #[serde(rename = "content-regex")]
+    ContentRegex,
+    #[serde(rename = "content-regex-case")]
+    ContentRegexCase,
 }
 
 impl Mode {
     fn label(self) -> &'static str {
         match self {
             Self::Name => "name",
-            Self::Content => "content",
+            Self::Criteria => "criteria",
+            mode => mode.text_mode().expect("內容搜尋模式").key(),
+        }
+    }
+
+    fn text_mode(self) -> Option<search::TextMode> {
+        match self {
+            Self::Name | Self::Criteria => None,
+            Self::Content => Some(search::TextMode::Folded),
+            Self::ContentCase => Some(search::TextMode::Exact),
+            Self::ContentRegex => Some(search::TextMode::Regex),
+            Self::ContentRegexCase => Some(search::TextMode::RegexExact),
         }
     }
 }
@@ -91,6 +109,8 @@ fn load(path: &Path) -> io::Result<Database> {
                 || !names.insert(preset.name.as_str())
                 || !valid_text(&preset.query, favorites::PATH_LIMIT - 1)
                 || preset.path().is_err()
+                || (preset.mode == Mode::Criteria
+                    && search::Criteria::parse(OsStr::new(&preset.query)).is_err())
         })
     {
         return Err(ErrorKind::InvalidData.into());
@@ -140,8 +160,20 @@ pub(super) fn add(
         .ok_or(ErrorKind::InvalidInput)?;
     let mode = match mode.to_str() {
         Some("name") => Mode::Name,
-        Some("content") => Mode::Content,
-        _ => return Err(ErrorKind::InvalidInput.into()),
+        Some("criteria") => {
+            search::Criteria::parse(OsStr::new(query))?;
+            Mode::Criteria
+        }
+        _ => {
+            let mode = search::TextMode::from_key(mode).ok_or(ErrorKind::InvalidInput)?;
+            search::TextQuery::compile(OsStr::new(query), mode)?;
+            match mode {
+                search::TextMode::Folded => Mode::Content,
+                search::TextMode::Exact => Mode::ContentCase,
+                search::TextMode::Regex => Mode::ContentRegex,
+                search::TextMode::RegexExact => Mode::ContentRegexCase,
+            }
+        }
     };
     let hidden = match visibility.to_str() {
         Some("visible") => false,
@@ -215,6 +247,9 @@ pub(super) fn run(title: &OsStr, out: &mut impl Write, ui: bool) -> io::Result<(
         .ok_or(ErrorKind::NotFound)?;
     let path = preset.path()?;
     let query = OsStr::new(&preset.query);
+    let text_query = preset.mode.text_mode()
+        .map(|mode| search::TextQuery::compile(query, mode))
+        .transpose()?;
     if ui {
         writeln!(
             out,
@@ -227,18 +262,23 @@ pub(super) fn run(title: &OsStr, out: &mut impl Write, ui: bool) -> io::Result<(
         )?;
         out.flush()?;
     }
+    let output = if ui { search::Output::Desktop } else { search::Output::Terminal };
     match preset.mode {
-        Mode::Name if ui => search::run(&path, query, !preset.hidden, out),
-        Mode::Name => search::names_terminal(&path, query, !preset.hidden, out),
-        Mode::Content => search::content(
+        Mode::Name => search::name(&path, query, !preset.hidden, output, None, out),
+        Mode::Criteria => search::filtered(
             &path,
             query,
             !preset.hidden,
-            if ui {
-                search::Output::Desktop
-            } else {
-                search::Output::Terminal
-            },
+            output,
+            None,
+            out,
+        ),
+        _ => search::content(
+            &path,
+            text_query.as_ref().expect("內容搜尋模式"),
+            !preset.hidden,
+            output,
+            None,
             out,
         ),
     }

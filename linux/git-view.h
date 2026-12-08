@@ -10,6 +10,7 @@ void git_view_poll(void);
 void git_view_draw(int w,int h);
 void git_view_tap(int x,int y,int w,int h);
 bool git_view_key(unsigned key,bool down);
+bool git_view_copy_commit(void);
 void git_view_scroll(int x,int y,int w,int h,int lines);
 void git_view_hover(int x,int y,int w,int h);
 bool git_view_motion(int y,bool down,int w,int h);

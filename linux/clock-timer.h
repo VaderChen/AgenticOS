@@ -10,6 +10,9 @@ void clock_timer_poll(bool can_draw);
 unsigned clock_timer_wait(unsigned wait_ms, bool can_draw);
 bool clock_timer_finished(void);
 void clock_timer_select_countdown(void);
+void clock_timer_select_alarm(void);
+char *clock_timer_editor(void);
+void clock_timer_close(void);
 size_t clock_timer_request(const char *request, char *out, size_t capacity);
 size_t stopwatch_request(const char *request, char *out, size_t capacity);
 

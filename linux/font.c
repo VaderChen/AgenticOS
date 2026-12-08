@@ -200,14 +200,10 @@ int linux_font_paint(int x, int baseline, unsigned cp, unsigned rgb, int pixels,
   for (int row = 0; row < g->h; row++) {
     const uint8_t *alpha = g->alpha + row * g->w;
     int start = left - (style & RT_ITALIC ? (g->y + row)/5 : 0);
-    if (!(style & RT_BOLD)) {
+    if (style & RT_BOLD)
+      linux_blend_bold_row(start, top + row, rgb, alpha, g->w);
+    else
       linux_blend_row(start, top + row, rgb, alpha, g->w);
-      continue;
-    }
-    for (int col = 0; col < g->w; col++) if (alpha[col]) {
-      linux_blend(start + col, top + row, rgb, alpha[col]);
-      linux_blend(start + col + 1, top + row, rgb, alpha[col]);
-    }
   }
   return 1;
 }

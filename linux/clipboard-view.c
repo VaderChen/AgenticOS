@@ -127,6 +127,7 @@ void clipboard_view_draw(int w,int h) {
     struct ControlRect r = list_view_row(list,i);
     list_view_row_draw(r,index == view.selected,index%2 != 0);
     linux_icon(IC_COPY,r.x+9,r.y+13,18,ACCENT,0);
+    control_hint((struct ControlRect){r.x,r.y,36,r.h},T_clipboard_copy);
     linux_icon(IC_DELETE,r.x+r.w-29,r.y+13,18,DIM,0);
     control_hint((struct ControlRect){r.x+r.w-38,r.y,38,r.h},T_hint_remove_item);
     char text[384];

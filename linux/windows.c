@@ -1,11 +1,17 @@
 #include "windows.h"
 #include "quick-launch.h"
 #include "clipboard-view.h"
+#include "clock-timer.h"
 #include "character-view.h"
 #include "calculator-view.h"
 #include "notification-view.h"
 #include "video-view.h"
 #include "media-view.h"
+#include "vnc-share.h"
+#include "vnc-viewer.h"
+#include "remote-viewer.h"
+#include "yourdesk.h"
+#include "print-view.h"
 #include "file-picker.h"
 #include "app-review.h"
 #include "text-editor.h"
@@ -14,6 +20,7 @@
 #include "plan-view.h"
 #include "reply-question.h"
 #include "tool-log.h"
+#include "tool-catalog.h"
 #include "installer/provider-view.h"
 #include "monitor-view.h"
 #include "hardware-view.h"
@@ -21,6 +28,7 @@
 #include "app-view.h"
 #include "terminal.h"
 #include "vault-view.h"
+#include "memory-view.h"
 #include "browser/client.h"
 #include "icons.h"
 #include "power.h"
@@ -54,7 +62,15 @@ static const struct { const char *key; bool pinnable; } window_specs[WIN_COUNT] 
   [WIN_THREAD_OPTIONS]={"thread-options",false}, [WIN_DOCK]={"dock-settings",false},
   [WIN_REPLY_QUESTION]={"reply-question",false}, [WIN_CHARACTERS]={"characters",true},
   [WIN_CALCULATOR]={"calculator",true}, [WIN_COLOR_METER]={"color-meter",true}, [WIN_GIT_STATUS]={"git-status",true},
+  [WIN_VNC_SHARE]={"vnc-share",true}, [WIN_PRINT]={"print-center",true},
+  [WIN_YOURDESK]={"yourdesk",true}, [WIN_VNC_VIEWER]={"vnc-viewer",true},
+  [WIN_YOURDESK_HOST]={"yourdesk-sharing",true},
+  [WIN_MOUSE]={"mouse",false}, [WIN_MEMORY]={"global-memory",false},
+  [WIN_KEY_REPEAT]={"keyboard-repeat",false},
 };
+const char *window_key(enum WinId id) {
+  return (unsigned)id < WIN_COUNT ? window_specs[id].key : NULL;
+}
 static const char *const placement_keys[WINDOW_PLACEMENTS] = {
   [WINDOW_FLOATING]="floating", [WINDOW_LEFT]="left", [WINDOW_RIGHT]="right",
   [WINDOW_MAXIMIZED]="maximized", [WINDOW_TOP_LEFT]="top-left", [WINDOW_TOP_RIGHT]="top-right",
@@ -129,9 +145,14 @@ const char *window_title(enum WinId id) {
   switch (id) {
   case WIN_FILES: return tr(T_files_title);
   case WIN_GIT_STATUS: return tr(T_git_status);
+  case WIN_PRINT: return tr(T_print_center);
   case WIN_VIDEO: return tr(T_video_title);
   case WIN_MEDIA: return tr(T_media_title);
-  case WIN_QUICK_LAUNCH: return tr(quick_launch_conversations() ? T_chat_search_title : T_quick_launch_title);
+  case WIN_VNC_SHARE: return tr(T_vnc_share_title);
+  case WIN_YOURDESK: return tr(T_yourdesk_title);
+  case WIN_YOURDESK_HOST: return tr(T_yourdesk_host_title);
+  case WIN_VNC_VIEWER: return tr(T_vnc_view_title);
+  case WIN_QUICK_LAUNCH: return tr(quick_launch_title());
   case WIN_THREAD_OPTIONS: return tr(T_thread_options);
   case WIN_NOTIFICATIONS: return tr(T_notifications);
   case WIN_CLIPBOARD_HISTORY: return tr(T_clipboard_history);
@@ -141,7 +162,7 @@ const char *window_title(enum WinId id) {
   case WIN_FILE_PICKER: return file_picker_title();
   case WIN_APP_REVIEW: return tr(T_app_review_title);
   case WIN_TEXT_EDITOR: return tr(T_text_title);
-  case WIN_TOOL_LOG: return tr(T_tool_log_title);
+  case WIN_TOOL_LOG: return tr(tool_catalog_active() ? T_tool_catalog_title : tool_log_title());
   case WIN_SCREENSHOT: return tr(T_screenshot_title);
   case WIN_MONITOR: return tr(T_monitor);
   case WIN_DEVELOPMENT: return tr(T_dev_tools);
@@ -154,11 +175,14 @@ const char *window_title(enum WinId id) {
   case WIN_REPLY_QUESTION: return tr(T_reply_question_title);
   case WIN_TERMINAL: return tr(T_terminal);
   case WIN_VAULT: return tr(T_credential_vault);
+  case WIN_MEMORY: return tr(T_memory_panel_title);
   case WIN_BROWSER: return tr(T_browser);
   case WIN_WIFI:
     return tr(T_net_title);
   case WIN_VOLUME: return tr(T_volume);
   case WIN_DISPLAY: return tr(T_display_panel);
+  case WIN_MOUSE: return tr(T_mouse_settings);
+  case WIN_KEY_REPEAT: return tr(T_key_repeat_title);
   case WIN_POWER_ACTIONS: return tr(T_power_actions);
   case WIN_POWER:
     return tr(T_battery);
@@ -384,7 +408,7 @@ void windows_size(int w, int h) {
   }
 }
 const struct Window *window_get(enum WinId id) { return &windows[id]; }
-static void raise(enum WinId id) {
+static void raise_window(enum WinId id) {
   unsigned j = 0;
   while (j < WIN_COUNT && order[j] != id)
     j++;
@@ -603,7 +627,7 @@ void window_open(enum WinId id) {
                  id == WIN_TEXT_EDITOR;
     p->w = large ? sw - 88 : id == WIN_SETTINGS ? 512 : 340;
     p->h = large                                     ? sh - 68
-           : id == WIN_SETTINGS                      ? 428
+           : id == WIN_SETTINGS                      ? 468
            : id == WIN_POWER_ACTIONS                 ? 280
            : id == WIN_VOICE                         ? 365
            : id == WIN_INPUT                         ? 272
@@ -613,13 +637,20 @@ void window_open(enum WinId id) {
     if (id == WIN_PROVIDER) { p->w = sw > 600 ? 560 : sw - 16; p->h = sh > 414 ? 400 : sh - 14; }
     if (id == WIN_TOOL_LOG) { p->w = sw > 664 ? 640 : sw - 24; p->h = sh > 464 ? 440 : sh - 24; }
     if (id == WIN_SCREENSHOT) { p->w = 468; p->h = 412; }
-    if (id == WIN_USAGE) { p->w = 456; p->h = 340; }
-    if (id == WIN_DISPLAY) { p->w = 562; p->h = 384; }
+    if (id == WIN_USAGE) { p->w = 456; p->h = 454; }
+    if (id == WIN_MEMORY) { p->w = sw > 600 ? 576 : sw-24; p->h = sh > 460 ? 436 : sh-24; }
+    if (id == WIN_ACCOUNT) { p->w = 440; p->h = 337; }
+    if (id == WIN_DISPLAY) { p->w = 562; p->h = 408; }
+    if (id == WIN_MOUSE) { p->w = 440; p->h = 285; }
+    if (id == WIN_KEY_REPEAT) { p->w = 446; p->h = 306; }
     if (id == WIN_TIME) { p->w = 460; p->h = 506; }
     if (id == WIN_DOCK) { p->w = 398; p->h = 324; }
     if (id == WIN_REPLY_QUESTION) { p->w = sw > 584 ? 560 : sw-24; p->h = sh > 454 ? 430 : sh-24; }
     if (id == WIN_VIDEO) { p->w = sw > 784 ? 760 : sw - 24; p->h = sh > 492 ? 468 : sh - 24; }
     if (id == WIN_MEDIA) { p->w = sw > 784 ? 760 : sw - 24; p->h = sh > 512 ? 488 : sh - 24; }
+    if (id == WIN_VNC_SHARE) { p->w = 560; p->h = 275; }
+    if (id == WIN_YOURDESK_HOST) { p->w = 550; p->h = 340; }
+    if (remote_viewer(id)) { p->w = 768; p->h = 540; }
     if (id == WIN_QUICK_LAUNCH) { p->w = sw > 616 ? 592 : sw - 24; p->h = sh > 450 ? 426 : sh - 24; }
     if (id == WIN_NOTIFICATIONS) { p->w = sw > 454 ? 430 : sw - 24; p->h = sh > 466 ? 442 : sh - 24; }
     if (id == WIN_CLIPBOARD_HISTORY) { p->w = sw > 524 ? 500 : sw - 24; p->h = sh > 444 ? 420 : sh - 24; }
@@ -627,6 +658,7 @@ void window_open(enum WinId id) {
     if (id == WIN_CALCULATOR) { p->w = 380; p->h = 448; }
     if (id == WIN_COLOR_METER) { p->w = 430; p->h = 292; }
     if (id == WIN_GIT_STATUS) { p->w = 640; p->h = 454; }
+    if (id == WIN_PRINT) { p->w = 580; p->h = 438; }
     if (id == WIN_THREAD_OPTIONS) { p->w = sw > 464 ? 440 : sw-24; p->h = 258; }
     if (id == WIN_FILE_PICKER) { p->w = sw > 684 ? 660 : sw-24; p->h = sh > 474 ? 450 : sh-24; }
     if (id == WIN_APP_REVIEW) { p->w = sw > 696 ? 672 : sw-24; p->h = 346; }
@@ -640,6 +672,9 @@ void window_open(enum WinId id) {
     case WIN_TIME: min_w = 342; min_h = 354; break;
     case WIN_VIDEO: min_w = 510; min_h = 430; break;
     case WIN_MEDIA: min_w = 510; min_h = 340; break;
+    case WIN_VNC_SHARE: min_w = 456; min_h = 260; break;
+    case WIN_YOURDESK_HOST: min_w = 420; min_h = 320; break;
+    case WIN_VNC_VIEWER: case WIN_YOURDESK: min_w = 400; min_h = 240; break;
     case WIN_QUICK_LAUNCH: min_w = 430; min_h = 300; break;
     case WIN_NOTIFICATIONS: min_w = 325; min_h = 225; break;
     case WIN_CLIPBOARD_HISTORY: min_w = 398; min_h = 275; break;
@@ -647,6 +682,7 @@ void window_open(enum WinId id) {
     case WIN_CALCULATOR: min_w = 330; min_h = 406; break;
     case WIN_COLOR_METER: min_w = 365; min_h = 268; break;
     case WIN_GIT_STATUS: min_w = 480; min_h = 378; break;
+    case WIN_PRINT: min_w = 420; min_h = 310; break;
     case WIN_FILE_PICKER: min_w = 496; min_h = 340; break;
     case WIN_APP_REVIEW: min_w = 584; min_h = 342; break;
     case WIN_TEXT_EDITOR: min_w = 423; min_h = 296; break;
@@ -654,6 +690,7 @@ void window_open(enum WinId id) {
     case WIN_REPLY_QUESTION: min_w = 420; min_h = 280; break;
     case WIN_INSTALL: min_w = 624; min_h = 474; break;
     case WIN_VAULT: min_w = 864; min_h = 474; break;
+    case WIN_MEMORY: min_w = 400; min_h = 308; break;
     default: break;
     }
     p->min_w = bound(min_w, 1, p->w);
@@ -681,10 +718,10 @@ void window_open(enum WinId id) {
   }
   p->open = true;
   p->minimized = false;
-  raise(id);
+  raise_window(id);
   if (file_picker_belongs_to(id)) {
     windows[WIN_FILE_PICKER].minimized = false;
-    raise(WIN_FILE_PICKER);
+    raise_window(WIN_FILE_PICKER);
   }
   desktop_invalidate();
 }
@@ -699,14 +736,26 @@ void window_close(enum WinId id) {
   if ((id == WIN_QUICK_LAUNCH || id == WIN_CLIPBOARD_HISTORY || id == WIN_THREAD_OPTIONS ||
        id == WIN_CHARACTERS) && window_focus() == id)
     desktop_discard_input();
+  if (id == WIN_MEMORY) {
+    if (window_focus() == id && keyboard_visible()) keyboard_toggle();
+    memory_view_close();
+  }
   if (id == WIN_FILES) {
     if (window_focus() == id && files_editor()) desktop_discard_input();
     files_close();
   }
   if (id == WIN_VIDEO && window_focus() == id && video_view_editor()) video_view_end_edit();
   if (id == WIN_MEDIA) media_view_close();
+  if (id == WIN_TIME) {
+    if (window_focus() == id && keyboard_visible()) keyboard_toggle();
+    clock_timer_close();
+  }
+  if (id == WIN_VNC_SHARE) vnc_share_close();
+  if (id == WIN_YOURDESK_HOST) yourdesk_host_close();
+  if (remote_viewer(id)) remote_viewer_close(remote_viewer(id));
   if (id == WIN_REPLY_QUESTION) {
     if (window_focus() == id) {
+      if (reply_question_editor()) desktop_commit_input();
       desktop_discard_input();
       if (keyboard_visible()) keyboard_toggle();
     }
@@ -729,6 +778,7 @@ void window_close(enum WinId id) {
   if (id == WIN_PLANS) plan_view_close();
   if (id == WIN_HARDWARE) hardware_close();
   if (id == WIN_GIT_STATUS) git_view_close();
+  if (id == WIN_PRINT) print_view_close();
   if (id == WIN_TOOL_LOG) tool_log_clear();
   if (id == WIN_QUICK_LAUNCH) quick_launch_close();
   if (id == WIN_CLIPBOARD_HISTORY) clipboard_view_close();
@@ -1149,7 +1199,7 @@ bool windows_press(int x, int y,
       else window_open(WIN_FILE_PICKER);
       return true;
     }
-    raise(id);
+    raise_window(id);
     if (window_can_pin(id) && control_contains(pin_button(p),xx,yy)) {
       windows_title_action(id,WINDOW_ACTION_PIN);
       return true;
@@ -1170,18 +1220,24 @@ bool windows_press(int x, int y,
   }
   return false;
 }
+bool windows_title_hold_at(int x,int y) {
+  if (drag == WIN_NONE || resize_edges || title_dragged || window_focus() != drag ||
+      abs(x-dx) >= DRAG_THRESHOLD || abs(y-dy) >= DRAG_THRESHOLD) return false;
+  const struct Window *p = &windows[drag];
+  return y >= p->y && y < p->y+35 && window_at(x,y) == drag;
+}
 enum WindowContext windows_context(int x, int y, bool (*content)(enum WinId, int, int, int, int)) {
   enum WinId id = window_at(x,y);
   if (id != WIN_NONE) {
     const struct Window *p = &windows[id];
     if (file_picker_belongs_to(id)) { window_open(WIN_FILE_PICKER); return WINDOW_CONTEXT_CONTENT; }
     if (y-p->y < 35) {
-      raise(id);
+      raise_window(id);
       return WINDOW_CONTEXT_TITLE;
     }
     if (has(x, y, p->x + 2, p->y + 36, p->w - 4, p->h - 40) &&
         content(id, x - p->x - 2, y - p->y - 36, p->w - 4, p->h - 40))
-      raise(id);
+      raise_window(id);
     return WINDOW_CONTEXT_CONTENT;
   }
   return WINDOW_CONTEXT_NONE;
@@ -1375,8 +1431,8 @@ bool windows_move(int x, int y, bool down) {
     }
   } else if (down) {
     if (abs(delta_x) >= DRAG_THRESHOLD || abs(delta_y) >= DRAG_THRESHOLD) title_dragged = true;
+    if (!title_dragged) return true;
     if (p->placement != WINDOW_FLOATING) {
-      if (!title_dragged) return true;
       restore_window(p);
       int anchor = (dx-grabbed.left)*p->w/(grabbed.right-grabbed.left);
       p->x = x-anchor;
@@ -1389,7 +1445,7 @@ bool windows_move(int x, int y, bool down) {
     }
     p->x = bound(grabbed.left+delta_x,workspace.x,workspace.x+workspace.w-p->w);
     p->y = bound(grabbed.top+delta_y,workspace.y,workspace.y+workspace.h-p->h);
-    if (title_dragged) snap_preview = placement_at(p,x,y);
+    snap_preview = placement_at(p,x,y);
   } else if (title_dragged) {
     enum WindowPlacement placement = placement_at(p,x,y);
     if (placement != WINDOW_FLOATING) place_window(p,placement,drag_restore);
@@ -1459,6 +1515,14 @@ static struct SwitcherLayout switcher_layout(void) {
   };
 }
 
+bool windows_switcher_close_hit(int x,int y,struct ControlRect *target) {
+  if (!windows_switcher_active()) return false;
+  struct ControlRect close = switcher_layout().close;
+  if (!control_contains(close,x,y)) return false;
+  *target = close;
+  return true;
+}
+
 static void switcher_choose(int index) {
   int previous = switcher.first;
   switcher.selected = bound(index,0,switcher.count-1);
@@ -1477,6 +1541,10 @@ static enum Icon switcher_icon(enum WinId id) {
   switch (id) {
   case WIN_FILES: case WIN_FILE_PICKER: return IC_FOLDER;
   case WIN_VIDEO: case WIN_MEDIA: return IC_PLAY;
+  case WIN_VNC_SHARE: return IC_MONITOR;
+  case WIN_YOURDESK: return IC_MONITOR;
+  case WIN_YOURDESK_HOST: return IC_LINK;
+  case WIN_VNC_VIEWER: return IC_LINK;
   case WIN_APPS: case WIN_CONTENT: case WIN_APP_REVIEW: return IC_APPS;
   case WIN_TEXT_EDITOR: return IC_FILE;
   case WIN_TERMINAL: case WIN_CONSOLE: return IC_CONSOLE;
@@ -1486,13 +1554,17 @@ static enum Icon switcher_icon(enum WinId id) {
   case WIN_NOTIFICATIONS: return IC_BELL;
   case WIN_THREAD_OPTIONS: case WIN_REPLY_QUESTION: return IC_CHAT;
   case WIN_DOCK: return IC_SETTINGS;
+  case WIN_MOUSE: return IC_MOUSE;
+  case WIN_KEY_REPEAT: return IC_KEYBOARD;
   case WIN_CLIPBOARD_HISTORY: return IC_PASTE;
   case WIN_CHARACTERS: return IC_CHARACTERS;
   case WIN_CALCULATOR: return IC_CALCULATOR;
   case WIN_COLOR_METER: return IC_COLOR_METER;
   case WIN_GIT_STATUS: return IC_BRANCH;
+  case WIN_PRINT: return IC_PRINTER;
   case WIN_SETTINGS: return IC_SETTINGS;
   case WIN_VAULT: return IC_LOCK;
+  case WIN_MEMORY: return IC_BOOKMARK;
   default: return IC_RESTORE;
   }
 }
@@ -1505,7 +1577,7 @@ void windows_switcher_draw(void) {
   rounded(box.x,box.y+3,box.w,box.h,10,CONTROL_EDGE);
   control_card(box.x,box.y,box.w,box.h);
   row_label(box.x+14,box.y,box.w-58,SWITCHER_HEADER,tr(T_window_switcher),INK,1,false);
-  linux_icon(IC_CLOSE,layout.close.x+6,layout.close.y+6,16,DIM,0);
+  control_icon_face(layout.close,IC_CLOSE,false);
   for (int i = 0; i < layout.list.rows; ++i) {
     int index = switcher.first+i;
     enum WinId id = switcher.ids[index];

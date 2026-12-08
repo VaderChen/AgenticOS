@@ -169,15 +169,30 @@ size_t color_meter_reading(char *reply,size_t capacity) {
   return used > 0 && (size_t)used < capacity ? (size_t)used : 0;
 }
 
+static uint32_t undo_channel(unsigned value,unsigned multiplier) {
+  unsigned result = (value*256u+multiplier/2u)/multiplier;
+  return result > 255u ? 255u : result;
+}
+
 static void draw_grid(const struct ColorSample *sample,int x,int y,int cell) {
-  enum DisplayColorFilter filter = display_color_mode();
-  // 樣本來自面板。抵消預覽再次合成時的反相，灰階則沿用同一個亮度。
+  uint32_t flags = display_output_colors();
+  enum DisplayColorFilter filter = graphics_color_filter(flags);
+  unsigned warmth = graphics_warmth(flags);
+  unsigned green = graphics_warm_channel(warmth,GFX_WARM_GREEN_REDUCTION);
+  unsigned blue = graphics_warm_channel(warmth,GFX_WARM_BLUE_REDUCTION);
+  bool gray = filter == COLOR_FILTER_GRAYSCALE || filter == COLOR_FILTER_GRAYSCALE_INVERT;
+  /* 面板樣本已上色。預覽換回可在下一次合成還原為樣本的來源值。 */
   uint32_t inverse = filter == COLOR_FILTER_INVERT || filter == COLOR_FILTER_GRAYSCALE_INVERT ? 0xffffffu : 0;
   int width = cell*COLOR_GRID;
   rect(x-1,y-1,width+2,width+2,LINE);
   for (int row = 0; row < COLOR_GRID; ++row)
-    for (int col = 0; col < COLOR_GRID; ++col)
-      rect(x+col*cell,y+row*cell,cell,cell,sample->colors[row*COLOR_GRID+col]^inverse);
+    for (int col = 0; col < COLOR_GRID; ++col) {
+      uint32_t rgb = sample->colors[row*COLOR_GRID+col];
+      if (warmth && gray) rgb = (rgb>>16)*0x010101u;
+      else if (warmth) rgb = (rgb&0xff0000u) | (undo_channel((rgb>>8)&255u,green)<<8u) |
+                              undo_channel(rgb&255u,blue);
+      rect(x+col*cell,y+row*cell,cell,cell,rgb^inverse);
+    }
   int cx = x+GRID_RADIUS*cell, cy = y+GRID_RADIUS*cell;
   rect(cx,cy,cell,1,PAPER);
   rect(cx,cy+cell-1,cell,1,PAPER);

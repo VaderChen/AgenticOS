@@ -71,23 +71,25 @@ size_t magnifier_request(const char *request,char *reply,size_t capacity) {
 
 enum { MAG_BACK = 0, MAG_CHOICES = MAG_MAX+1 };
 static struct ControlRect choice_rect(unsigned i,int width) {
-  if (i == MAG_BACK) return (struct ControlRect){14,8,104,36};
+  if (i == MAG_BACK) return (struct ControlRect){14,8,40,36};
   return (struct ControlRect){24,75+((int)i-1)*42,width-48,36};
 }
 
 void magnifier_panel_open(void) { focus = zoom; }
 
 void magnifier_panel_draw(int width) {
-  label(134,17,tr(T_display_magnifier),INK,1,width-14);
+  row_label(66,8,width-80,36,tr(T_display_magnifier),INK,1,false);
   control_card(14,60,width-28,195);
   for (unsigned i = 0; i < MAG_CHOICES; ++i) {
     struct ControlRect r = choice_rect(i,width);
-    char factor[12];
-    snprintf(factor,sizeof factor,"%u×",i);
-    const char *name = i == MAG_BACK ? tr(T_back) : i == MAG_OFF ? tr(T_display_color_off) : factor;
     if (focus == i) rounded(r.x-2,r.y-2,r.w+4,r.h+4,CONTROL_RADIUS,ACCENT);
-    button(r.x,r.y,r.w,name,i == zoom);
-    if (i == zoom) linux_icon(IC_CHECK,r.x+r.w-26,r.y+10,16,PAPER,0);
+    if (i == MAG_BACK) control_icon_action(r,IC_BACK,T_back,false);
+    else {
+      char factor[12];
+      snprintf(factor,sizeof factor,"%u×",i);
+      button(r.x,r.y,r.w,i == MAG_OFF ? tr(T_display_color_off) : factor,i == zoom);
+      if (i == zoom) linux_icon(IC_CHECK,r.x+r.w-26,r.y+10,16,PAPER,0);
+    }
   }
   label(22,274,tr(T_display_magnifier_hint),DIM,1,width-22);
 }

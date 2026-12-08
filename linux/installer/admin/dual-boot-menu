@@ -1,0 +1,38 @@
+#!/bin/sh
+# 產生 GRUB 選單。外部 EFI 載入器使用原有路徑，選單可單獨驗證後再註冊。
+set -eu
+usage() {
+    printf '%s\n' '用法：agenticos-dual-boot-menu 根檔案系統UUID EFI檔案系統UUID /EFI/名稱/載入器.efi [原系統名稱]' >&2
+    exit 2
+}
+[ "$#" -ge 3 ] && [ "$#" -le 4 ] || usage
+root_uuid=$1
+efi_uuid=$2
+efi_loader=$3
+other=${4-Existing system}
+uuid_pattern='^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+fat_pattern='^[0-9a-f]{4}-[0-9a-f]{4}$'
+case "$root_uuid$efi_uuid" in *[!A-Fa-f0-9-]*) usage;; esac
+printf '%s\n' "$root_uuid" | LC_ALL=C grep -Eiq "$uuid_pattern" || usage
+printf '%s\n' "$efi_uuid" | LC_ALL=C grep -Eiq "$fat_pattern" || usage
+case "$efi_loader" in *[!A-Za-z0-9_./-]*|*//*|*/../*|*/./*) usage;; esac
+printf '%s\n' "$efi_loader" | LC_ALL=C grep -Eiq '^/efi/([a-z0-9_.-]+/)+[a-z0-9_.-]+\.efi$' || usage
+if printf '%s\n' "$efi_loader" | LC_ALL=C grep -Eiq '^/efi/agenticos/'; then usage; fi
+case "$other" in ''|*[!A-Za-z0-9._\ -]*) usage;; esac
+
+cat <<EOF
+set default=agenticos
+set timeout=8
+set timeout_style=menu
+
+menuentry 'AgenticOS' --id agenticos {
+    search --no-floppy --fs-uuid --set=root '$root_uuid'
+    linux /boot/vmlinuz-lts root=UUID=$root_uuid rootfstype=ext4 ro modules=sd-mod,usb-storage,ext4,nvme quiet psi=1
+    initrd /boot/initramfs-lts
+}
+
+menuentry '$other' --id existing-system {
+    search --no-floppy --fs-uuid --set=original '$efi_uuid'
+    chainloader "(\$original)$efi_loader"
+}
+EOF

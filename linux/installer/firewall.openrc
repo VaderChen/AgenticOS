@@ -1,0 +1,10 @@
+#!/sbin/openrc-run
+description="AgenticOS 防火牆規則與系統服務同步"
+command=/opt/agenticos/agenticos
+command_args="--firewall watch"
+supervisor=supervise-daemon
+respawn_delay=3
+output_log=/var/log/agenticos-firewall.log
+error_log=/var/log/agenticos-firewall.log
+depend() { need localmount; before sshd agenticos-bmc agenticos; }
+start_pre() { "$command" --firewall restore; }

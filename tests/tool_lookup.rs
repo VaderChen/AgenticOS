@@ -11,6 +11,113 @@ use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use std::{net::Shutdown, os::unix::net::UnixStream, thread, time::Duration};
 
+#[test]
+fn tool_log_watch_reports_checkpoints_and_merges_with_stable_references() -> Result<()> {
+    use std::{fs, io::{BufRead, BufReader}, process::{Child, Command, Stdio}, sync::mpsc};
+
+    struct Watcher(Child);
+    impl Drop for Watcher {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let directory = tempfile::tempdir()?;
+    let mut store = Store::open(directory.path())?;
+    let thread_id = store.desktop.current.clone();
+    let record = |thread: &str, run: &str, call: &str, name: &str, text: &str| {
+        json!({"Thread": thread, "Run": run, "Call": call, "Name": name,
+            "Arguments": "cli {\"token\":\"argument fixture\"}", "Result": text})
+    };
+    let other = store.update(|desktop| {
+        desktop.observations.push(serde_json::from_value(record(
+            &thread_id, "past", "first", "disk_latency", "old result fixture",
+        ))?);
+        desktop.observations.push(serde_json::from_value(record(
+            &thread_id, "past", "second", "network_status", "initial result fixture",
+        ))?);
+        desktop.new_thread();
+        let other = desktop.current.clone();
+        desktop.current.clone_from(&thread_id);
+        Ok(other)
+    })?;
+    let mut child = Watcher(Command::new(env!("CARGO_BIN_EXE_agenticos"))
+        .args(["--tool-log", "--watch", "--json", "--limit", "1", "--data-dir"])
+        .arg(directory.path())
+        .stdout(Stdio::piped())
+        .spawn()?);
+    let stdout = child.0.stdout.take().unwrap();
+    let (send, receive) = mpsc::channel();
+    let reader = thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            if send.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let next = || -> Result<Value> {
+        let line = receive.recv_timeout(Duration::from_secs(15))??;
+        assert!(!line.contains("argument fixture") && !line.contains("result fixture"));
+        Ok(serde_json::from_str(&line)?)
+    };
+    let publish = |path: &str, value: &Value| -> Result<()> {
+        let mut staged = tempfile::NamedTempFile::new_in(directory.path())?;
+        serde_json::to_writer(&mut staged, value)?;
+        staged.persist(directory.path().join(path))?;
+        Ok(())
+    };
+    let initial = next()?;
+    assert_eq!(initial["event"], "existing");
+    assert_eq!(initial["name"], "network_status");
+    let checkpoint = record(&thread_id, "live", "read", "cpu_activity", "read result fixture");
+    let private = record(&thread_id, "live", "private", "vault_check", "private result fixture");
+    publish("pending-reply.json", &json!({"thread":thread_id,"run":"live"}))?;
+    publish("pending-reply-tools.json", &json!([checkpoint, private,
+        record(&other, "live", "other", "outside", "outside result fixture")]))?;
+    let reading = next()?;
+    assert_eq!(reading["event"], "recorded");
+    assert_eq!(reading["name"], "cpu_activity");
+    assert_eq!(reading["checkpoint"], true);
+    let vault = next()?;
+    assert_eq!(vault["name"], "vault_check");
+    assert_eq!(vault["result_available"], false);
+    store.update(|desktop| {
+        desktop.observations.push(serde_json::from_value(checkpoint)?);
+        desktop.observations.push(serde_json::from_value(private)?);
+        Ok(())
+    })?;
+    let committed = next()?;
+    assert_eq!(committed["event"], "updated");
+    assert_eq!(committed["reference"], reading["reference"]);
+    assert_eq!(committed["checkpoint"], false);
+    assert_eq!(next()?["reference"], vault["reference"]);
+    fs::remove_file(directory.path().join("pending-reply-tools.json"))?;
+    fs::remove_file(directory.path().join("pending-reply.json"))?;
+    store.update(|desktop| {
+        desktop.current.clone_from(&other);
+        desktop.observations.push(serde_json::from_value(record(
+            &other, "other", "outside", "other_chat", "outside result fixture",
+        ))?);
+        desktop.observations.push(serde_json::from_value(record(
+            &thread_id, "live", "last", "memory_status", "last result fixture",
+        ))?);
+        Ok(())
+    })?;
+    let final_event = next()?;
+    assert_eq!(final_event["name"], "memory_status");
+    assert_eq!(final_event["thread_id"], thread_id);
+    let result = Command::new(env!("CARGO_BIN_EXE_agenticos"))
+        .args(["--tool-log", "--thread", &thread_id, "--result", reading["reference"].as_str().unwrap(), "--data-dir"])
+        .arg(directory.path())
+        .output()?;
+    assert!(result.status.success());
+    assert!(String::from_utf8(result.stdout)?.contains("read result fixture"));
+    drop(child);
+    reader.join().unwrap();
+    Ok(())
+}
+
 struct Discovery<'a> {
     round: u8,
     namespace: &'a str,
@@ -18,6 +125,7 @@ struct Discovery<'a> {
     name: &'a str,
     args: Value,
     expected: &'a str,
+    result: Value,
 }
 impl Model for Discovery<'_> {
     fn round(
@@ -65,8 +173,9 @@ impl Model for Discovery<'_> {
                 if self.expected.is_empty() {
                     assert!(stdout.is_empty());
                 } else {
-                    assert!(stdout.contains(self.expected));
+                    assert!(stdout.contains(self.expected), "工具 {} 的回傳不含 {:?}：{output}", self.name, self.expected);
                 }
+                self.result = output;
                 return Ok(Round {
                     text: "完成".into(),
                     items: vec![],
@@ -82,6 +191,371 @@ impl Model for Discovery<'_> {
         })
     }
 }
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn terminal_tool_lookup_exposes_the_registered_schema_without_opening_a_store() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let lookup = |query: &str, limit: &str| -> Result<Value> {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_agenticos"))
+            .env("HOME", home.path())
+            .args(["--find-tools", query, "--limit", limit, "--json"])
+            .output()?;
+        ensure!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        Ok(serde_json::from_slice(&output.stdout)?)
+    };
+    let by_alias = lookup("cli:執行身分", "1")?;
+    let exact = lookup("cli__current_identity", "1")?;
+    assert_eq!(by_alias["matches"], exact["matches"]);
+    assert_eq!(exact["matches"][0]["tool"]["name"], "current_identity");
+    assert!(exact["system_catalog_available"].is_null());
+    let browse = lookup("desktop:", "1")?;
+    assert_eq!(browse["matches"].as_array().map(Vec::len), Some(1));
+    assert_eq!(browse["more"], true);
+    let language = lookup("desktop.set_language", "1")?;
+    assert_eq!(language["matches"][0]["tool"]["parameters"]["properties"]["language"]["enum"],
+               json!(["en", "zh-TW", "ja", "ko"]));
+    assert_eq!(lookup("cli.no_such_tool", "1")?["matches"], json!([]));
+    #[cfg(target_os = "linux")]
+    for query in [
+        "查詢副檔名的預設開啟程式",
+        "compatible apps for file extension",
+        "default app for file extension",
+        "拡張子の既定のアプリ",
+        "확장자 기본 앱",
+    ] {
+        let tool = &lookup(query, "1")?["matches"][0]["tool"];
+        assert_eq!(tool["name"], "host_default_app");
+        assert_eq!(tool["parameters"]["required"], json!(["extension"]));
+    }
+    #[cfg(target_os = "linux")]
+    for (query, name, params) in [
+        ("這個檔案可以用什麼開啟", "host_file_open_info", json!(["path"])),
+        ("在檔案管理員選取這個檔案", "host_file_present", json!(["action", "path"])),
+        ("顯示檔案延伸屬性", "host_file_xattrs", json!(["path", "start"])),
+    ] {
+        let result = lookup(query, "1")?;
+        let tool = &result["matches"][0]["tool"];
+        assert_eq!(tool["name"], name);
+        assert_eq!(tool["parameters"]["required"], params);
+    }
+    assert!(!home.path().join(".local/share/agenticos").exists());
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn file_xattrs_lists_sizes_and_pages_without_values() -> Result<()> {
+    use rustix::fs::{XattrFlags, setxattr};
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt, process::Command};
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("資料.txt");
+    std::fs::write(&file, b"file data")?;
+    for i in 0..35 {
+        let name = format!("user.test-{i:02}");
+        setxattr(&file, name.as_str(), b"private value", XattrFlags::empty())?;
+    }
+    let raw = OsStr::from_bytes(b"user.z-\xff\t");
+    setxattr(&file, raw, b"", XattrFlags::empty())?;
+    let run = |path: &std::path::Path, start: &str| {
+        Command::new(env!("CARGO_BIN_EXE_agenticos"))
+            .args(["--files", "xattrs-json"])
+            .arg(path)
+            .arg(start)
+            .output()
+    };
+    let page = |start| -> Result<Value> {
+        let out = run(&file, start)?;
+        ensure!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        ensure!(!String::from_utf8_lossy(&out.stdout).contains("private value"));
+        Ok(serde_json::from_slice(&out.stdout)?)
+    };
+    let first = page("0")?;
+    assert_eq!(first["total"], 36);
+    assert_eq!(first["next_start"], 32);
+    assert_eq!(first["attributes"].as_array().unwrap().len(), 32);
+    assert_eq!(first["attributes"][0], json!({"name":"user.test-00","bytes":13}));
+    let second = page("32")?;
+    assert!(second["next_start"].is_null());
+    assert_eq!(second["attributes"][3], json!({"name":"user.z-��","name_hex":"757365722e7a2dff09","bytes":0}));
+    assert!(!run(&file, "37")?.status.success());
+    let link = dir.path().join("連結");
+    std::os::unix::fs::symlink(&file, &link)?;
+    assert!(!run(&link, "0")?.status.success());
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn local_open_handlers_share_desktop_compatibility_and_preferences() -> Result<()> {
+    use std::{ffi::OsStr, fs, os::unix::ffi::OsStrExt, process::Command};
+    let home = tempfile::tempdir()?;
+    let note = home.path().join("記事.MD");
+    let opaque = home.path().join("binary.MD");
+    fs::write(&note, "# Hello\n")?;
+    fs::write(&opaque, b"\0\xff\x02")?;
+    let files = |args: &[&OsStr]| -> Result<Vec<u8>> {
+        let output = Command::new(env!("CARGO_BIN_EXE_agenticos"))
+            .env("HOME", home.path())
+            .arg("--files")
+            .args(args)
+            .output()?;
+        ensure!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        Ok(output.stdout)
+    };
+    let choices = |path: &std::path::Path| -> Result<Value> {
+        Ok(serde_json::from_slice(&files(&["open-handlers".as_ref(), path.as_os_str()])?)?)
+    };
+    let initial = choices(&note)?;
+    assert_eq!(initial["compatible_apps"], json!(["preview", "text-editor", "document-editor"]));
+    assert_eq!(initial["default_dispatch"], "document-editor");
+    assert_eq!(initial["configured_app"], Value::Null);
+    let path_hex: String = note.as_os_str().as_bytes().iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(initial["path_hex"], path_hex);
+    let ui = files(&["--ui".as_ref(), "open-handlers".as_ref(), note.as_os_str()])?;
+    assert_eq!(String::from_utf8(ui)?, format!("O\tptd\t{}\n", initial["path_hex"].as_str().unwrap()));
+    files(&["default-app".as_ref(), note.as_os_str(), "text-editor".as_ref()])?;
+    assert_eq!(choices(&note)?["default_dispatch"], "text-editor");
+    let unexpected_content = choices(&opaque)?;
+    assert_eq!(unexpected_content["compatible_apps"], json!([]));
+    assert_eq!(unexpected_content["configured_app"], "text-editor");
+    assert_eq!(unexpected_content["default_dispatch"], "document-editor");
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "須由沒有開啟圖形桌面的非 root Linux 測試帳號執行"]
+fn local_file_requests_report_acknowledgement_rejection_and_missing_reply() -> Result<()> {
+    use std::{
+        fs, io::{self, Read, Write},
+        os::{linux::net::SocketAddrExt, unix::{ffi::OsStrExt, fs::symlink, net::{SocketAddr, UnixListener}}},
+        path::Path, process::Command, time::Instant,
+    };
+    let uid = unsafe { libc::geteuid() };
+    ensure!(uid != 0, "請由測試桌面帳號執行");
+    let home = tempfile::tempdir()?;
+    let note = home.path().join("example.MD");
+    let link = home.path().join("broken-link");
+    fs::write(&note, "# Test\n")?;
+    symlink(home.path().join("missing"), &link)?;
+    let command = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_agenticos"));
+        cmd.env("HOME", home.path());
+        cmd
+    };
+    let result = |action: &str, path: &Path| -> Result<Value> {
+        let output = command().args(["--open-result", action]).arg(path).output()?;
+        ensure!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        Ok(serde_json::from_slice(&output.stdout)?)
+    };
+    assert_eq!(result("open", &note)?["execution_state"], "not_dispatched");
+    let configured = command().args(["--files", "default-app"]).arg(&note).arg("text-editor").output()?;
+    assert!(configured.status.success());
+    let name = format!("agenticos-open-v1-{uid}");
+    let listener = UnixListener::bind_addr(&SocketAddr::from_abstract_name(name.as_bytes())?)?;
+    listener.set_nonblocking(true)?;
+    let note_real = note.canonicalize()?;
+    let link_real = link.parent().unwrap().canonicalize()?.join("broken-link");
+    let expected = [
+        (b't', note_real.clone(), Some(0)),
+        (b'v', link_real.clone(), Some(4)),
+        (b'p', note_real.clone(), None),
+        (b't', note_real.clone(), Some(0)),
+        (b'v', link_real, Some(0)),
+        (b'p', note_real, Some(0)),
+    ];
+    let desktop = thread::spawn(move || -> Result<()> {
+        for (action, path, reply) in expected {
+            let until = Instant::now() + Duration::from_secs(5);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < until => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            };
+            stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+            let mut bytes = Vec::new();
+            stream.read_to_end(&mut bytes)?;
+            assert_eq!(bytes.first(), Some(&action));
+            assert_eq!(&bytes[1..], path.as_os_str().as_bytes());
+            if let Some(reply) = reply { stream.write_all(&[reply])?; }
+        }
+        Ok(())
+    });
+    assert_eq!(result("paint", &note)?["execution_state"], "not_dispatched");
+    assert_eq!(result("open", &note)?["desktop_acknowledged"], true);
+    assert_eq!(result("reveal", &link)?["error"], "desktop_file_request_rejected");
+    assert_eq!(result("preview", &note)?["execution_state"], "outcome_unknown");
+    assert!(command().arg("--open").arg(&note).status()?.success());
+    assert!(command().arg("--reveal").arg(&link).status()?.success());
+    assert!(command().args(["--open-with", "preview"]).arg(&note).status()?.success());
+    desktop.join().unwrap()?;
+    Ok(())
+}
+
+#[test]
+fn searches_the_same_saved_tool_result_from_cli_and_agent() -> Result<()> {
+    use std::process::Command;
+
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    let thread = store.desktop.current.clone();
+    let query = "測試標記🌊";
+    let text = json!({"stdout": format!("{}{}", "早期資料".repeat(4000),
+        (1..=6).map(|i| format!("第{i}筆{query}\n")).collect::<String>())}).to_string();
+    store.update(|desktop| {
+        let record = |thread: &str, call: &str, name: &str| {
+            serde_json::from_value(json!({"Thread": thread, "Run": "past", "Call": call,
+                "Name": name, "Arguments": "desktop {}", "Result": text}))
+        };
+        desktop.observations.push(record(&thread, "large", "system_info")?);
+        desktop.observations.push(record(&thread, "private", "vault_check")?);
+        desktop.new_thread();
+        desktop.observations.push(record(&desktop.current, "other", "system_info")?);
+        desktop.current.clone_from(&thread);
+        Ok(())
+    })?;
+    drop(store);
+
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_agenticos"))
+            .args(["--tool-log", "--json", "--data-dir"])
+            .arg(dir.path())
+            .args(args)
+            .output()
+    };
+    let parse = |args: &[&str]| -> Result<Value> {
+        let output = run(args)?;
+        ensure!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        Ok(serde_json::from_slice(&output.stdout)?)
+    };
+    let list = parse(&["--name", "system_info"])?;
+    let reference = list["entries"][0]["reference"].as_str().unwrap();
+    let first = parse(&["--result", reference, "--contains", query])?;
+    let next = first["next_offset"].as_str().unwrap();
+    let last = parse(&["--result", "history:past:large", "--contains", query, "--offset", next])?;
+    assert_eq!(first["matches"].as_array().unwrap().len(), 4);
+    assert_eq!(last["matches"].as_array().unwrap().len(), 2);
+    assert!(last["next_offset"].is_null());
+    let offsets: Vec<_> = first["matches"].as_array().unwrap().iter()
+        .chain(last["matches"].as_array().unwrap()).map(|hit| hit["offset"].as_u64().unwrap() as usize).collect();
+    assert_eq!(offsets, text.match_indices(query).map(|(i, _)| i).collect::<Vec<_>>());
+    assert_eq!(parse(&["--result", reference, "--contains", "沒有這個字串"])?["matches"], json!([]));
+    assert!(parse(&["--result", reference, "--page", "1"])?["output"].as_str().unwrap().contains("早期資料"));
+    let invalid_offset = (text.find('早').unwrap() + 1).to_string();
+    for args in [
+        vec!["--result", "history:past:private", "--contains", query],
+        vec!["--result", "history:past:other", "--contains", query],
+        vec!["--result", reference, "--contains", ""],
+        vec!["--result", reference, "--contains", query, "--offset", invalid_offset.as_str()],
+        vec!["--result", reference, "--contains", query, "--page", "1"],
+    ] {
+        let rejected = run(&args)?;
+        assert!(!rejected.status.success() && rejected.stdout.is_empty());
+    }
+
+    let (socket, _peer) = UnixStream::pair()?;
+    let mut wire = Wire::new(socket)?;
+    let mut store = Store::open(dir.path())?;
+    let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[]);
+    let mut model = Discovery {
+        round: 0,
+        namespace: "desktop",
+        query: "搜尋工具結果",
+        name: "search_tool_result",
+        args: json!({"call_id":"history:past:large","query":query,"offset":next}),
+        expected: "第5筆",
+        result: Value::Null,
+    };
+    assert_eq!(agent.answer(&mut model, vec![])?, "完成");
+    assert_eq!(model.result["matches"], last["matches"]);
+    assert!(model.result["next_offset"].is_null());
+    drop(agent);
+    drop(store);
+    let store = Store::open(dir.path())?;
+    assert!(store.desktop.observations.iter().all(|record| record.name != "search_tool_result"));
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn filtered_file_search_is_discoverable_and_uses_the_files_cli() -> Result<()> {
+    let program = env!("CARGO_BIN_EXE_agenticos");
+    let folder = tempfile::Builder::new().prefix("aos-file-criteria-").tempdir()?;
+    let pdf = folder.path().join("Monthly report.PDF");
+    std::fs::write(&pdf, "")?;
+    std::fs::write(folder.path().join("Monthly report.txt"), "")?;
+    let nested = folder.path().join("nested");
+    std::fs::create_dir(&nested)?;
+    std::fs::write(nested.join("Monthly report.pdf"), "")?;
+    for query in ["依副檔名找檔案", "只在同一掛載搜尋", "limit file search depth"] {
+        let output = std::process::Command::new(program)
+            .args(["--find-tools", query, "--limit", "1", "--json"]).output()?;
+        ensure!(output.status.success(), "工具搜尋失敗");
+        let catalog: Value = serde_json::from_slice(&output.stdout)?;
+        assert_eq!(catalog["matches"][0]["tool"]["name"], "host_filtered_search", "{query}");
+        assert_eq!(catalog["matches"][0]["tool"]["parameters"]["required"], json!(["path","query"]));
+    }
+    let output = std::process::Command::new(program)
+        .args(["--files", "search-filtered-json"]).arg(folder.path())
+        .arg("scope:volume depth:1 kind:file ext:pdf monthly report").output()?;
+    ensure!(output.status.success(), "條件搜尋 CLI 失敗");
+    let report: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(report["matches"], json!([{"path":pdf,"kind":"file"}]));
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn default_app_extension_uses_existing_preferences() -> Result<()> {
+    use std::process::Command;
+    let home = tempfile::tempdir()?;
+    let file = home.path().join("測試.MD");
+    std::fs::write(&file, b"## fixture\n")?;
+    let run = |args: &[&str]| -> Result<String> {
+        let output = Command::new(env!("CARGO_BIN_EXE_agenticos"))
+            .env("HOME", home.path())
+            .arg("--files")
+            .args(args)
+            .output()?;
+        ensure!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        Ok(String::from_utf8(output.stdout)?.trim_end().to_owned())
+    };
+    run(&["default-app", file.to_str().unwrap(), "text-editor"])?;
+    let result = run(&["default-app-extension", ".mD", "--json"])?;
+    let result: Value = serde_json::from_str(&result)?;
+    assert_eq!(result, json!({"app":"text-editor","extension":"md"}));
+    // 保持原有設定格式，升級及回復版本都能讀取。
+    let store = home.path().join(".config/agenticos/file-associations");
+    let entry = std::fs::read_dir(store)?.next().unwrap()?.path();
+    assert_eq!(std::fs::read(&entry)?, b"t\n");
+    let choices = |extension: &str| -> Result<Value> {
+        Ok(serde_json::from_str(&run(&["default-app-extension", extension, "--choices"])?)?)
+    };
+    assert_eq!(choices(".mD")?, json!({
+        "extension":"md","app":"text-editor","choices":["preview","text-editor","document-editor"],
+    }));
+    assert_eq!(choices(".MP4")?["choices"], json!(["media-player"]));
+    assert_eq!(choices(".PDF")?["choices"], json!(["preview"]));
+    assert_eq!(choices("jpg")?["choices"], json!(["preview","paint"]));
+    assert_eq!(choices("unknown-extension")?["choices"], json!([]));
+    assert!(run(&["default-app-extension", "../md"]).is_err());
+    assert!(run(&["default-app-extension", "md", "media-player"]).is_err());
+    assert!(run(&["default-app-extension", "unknown-extension", "preview"]).is_err());
+    assert_eq!(std::fs::read(&entry)?, b"t\n");
+    assert_eq!(run(&["default-app-extension", "mD", "preview"])?, "preview");
+    assert_eq!(run(&["default-app", file.to_str().unwrap()])?, "preview");
+    assert_eq!(std::fs::read(&entry)?, b"p\n");
+    run(&["default-app-extension", ".MD", "system"])?;
+    assert_eq!(run(&["default-app", file.to_str().unwrap()])?, "system");
+    assert!(!entry.exists());
+    Ok(())
+}
+
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn discover_current_identity() -> Result<()> {
@@ -103,6 +577,36 @@ fn discover_current_identity() -> Result<()> {
         "cli:id",
     ] {
         discover(query, "current_identity", json!({}), current)?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn discovers_and_reads_the_print_queue() -> Result<()> {
+    let report = discover_result("查列印佇列", "print_queue", json!({}), "\"state\"")?;
+    assert!(matches!(report["state"].as_str(), Some("ready" | "client_missing" | "unavailable")));
+    assert!(report["printers"].is_array() && report["jobs"].is_array());
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn discovers_print_history_and_keeps_other_accounts_private() -> Result<()> {
+    for query in ["查列印紀錄", "show print history"] {
+        let report = discover_result(query, "print_history", json!({}), "\"state\"")?;
+        assert!(matches!(report["state"].as_str(), Some("ready" | "client_missing" | "unavailable")));
+        let jobs = report["jobs"].as_array().expect("列印紀錄應回傳工作清單");
+        if let Ok(id) = std::env::var("AGENTICOS_TEST_PRINT_JOB") {
+            let job = jobs.iter().find(|job| job["id"] == id).expect("找不到測試列印工作");
+            assert_eq!(job["outcome"], "cancelled");
+            assert!(job["completed_at"].as_str().is_some_and(|value| value.len() == 19));
+            assert!(job["bytes"].is_u64());
+            assert_eq!(job.as_object().map(|fields| fields.len()), Some(4));
+        }
+        if let Ok(id) = std::env::var("AGENTICOS_TEST_OTHER_PRINT_JOB") {
+            assert!(jobs.iter().all(|job| job["id"] != id));
+        }
     }
     Ok(())
 }
@@ -134,6 +638,47 @@ fn discover_git_worktree_status() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 #[test]
+#[ignore = "需要 Git 與非特權桌面帳號"]
+fn discover_git_history_and_pin_continuations_to_the_original_head() -> Result<()> {
+    use std::process::Command;
+    let repo = tempfile::tempdir()?;
+    let git = |args: &[&str]| -> Result<()> {
+        let output = Command::new("git").current_dir(repo.path())
+            .args(["-c", "user.email=fixture@example.test", "-c", "user.name=測試作者"])
+            .args(args).output()?;
+        ensure!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        Ok(())
+    };
+    git(&["init", "-q"])?;
+    for index in 0..34 {
+        git(&["commit", "-q", "--allow-empty", "-m", &format!("測試提交 {index:02}")])?;
+    }
+    let read = |args: &[&str]| -> Result<Value> {
+        let output = Command::new(env!("CARGO_BIN_EXE_agenticos"))
+            .arg("--git-history").arg(repo.path()).args(args).output()?;
+        ensure!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        Ok(serde_json::from_slice(&output.stdout)?)
+    };
+    let first = read(&[])?;
+    let commits = first["commits"].as_array().unwrap();
+    assert_eq!(commits.len(), 32);
+    assert_eq!(commits[0]["subject"], "測試提交 33");
+    assert_eq!(commits[0]["author"], "測試作者");
+    assert_eq!(first["next_start"], 32);
+    assert_eq!(first["anchor"], commits[0]["id"]);
+    let agent = discover_result("查 Git 提交紀錄", "host_git_history", json!({"path":repo.path()}), "測試提交 33")?;
+    assert_eq!(agent["commits"], json!(commits[..16]));
+    git(&["commit", "-q", "--allow-empty", "-m", "翻頁期間的提交"])?;
+    let continued = read(&["32", first["anchor"].as_str().unwrap()])?;
+    assert_eq!(continued["commits"][0]["subject"], "測試提交 01");
+    assert_eq!(continued["commits"][1]["subject"], "測試提交 00");
+    assert_eq!(continued["next_start"], Value::Null);
+    assert_eq!(read(&[])?["commits"][0]["subject"], "翻頁期間的提交");
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn discover_process_socket_endpoints() -> Result<()> {
     let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
     let endpoint = listener.local_addr()?.to_string();
@@ -147,6 +692,65 @@ fn discover_process_socket_endpoints() -> Result<()> {
             "process_sockets",
             json!({"pid": std::process::id().to_string(), "cursor": "0"}),
             &endpoint,
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn discover_network_connections_with_live_endpoints() -> Result<()> {
+    use agenticos::monitor::connections::{self, Filter};
+    use std::net::{Ipv4Addr, Ipv6Addr, TcpListener, TcpStream, UdpSocket};
+    use std::process::Command;
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let local = listener.local_addr()?;
+    let client = TcpStream::connect(local)?;
+    let (_accepted, peer) = listener.accept()?;
+    let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let duplicate = udp.try_clone()?;
+    let datagram = udp.local_addr()?;
+    let page = connections::read(Filter::Listeners, "0", connections::GUI_SIZE, &|| Ok(()))?;
+    assert!(page.network_namespace.is_some());
+    let entry = page.entries.iter().find(|row| row.local == Some(datagram)).unwrap();
+    assert_eq!(entry.state, "UNCONN");
+    assert_eq!(entry.visible_owner_count, 1);
+    assert_eq!(entry.owners[0].pid, std::process::id());
+    assert_eq!(entry.remote, None);
+    let next = connections::read(Filter::Tcp, "0", 1, &|| Ok(()))?;
+    let cursor = next.next_cursor.as_deref().unwrap();
+    assert!(connections::read(Filter::Udp, cursor, 1, &|| Ok(())).is_err());
+    assert_eq!(connections::read(Filter::Tcp, cursor, 1, &|| Ok(()))?.entries.len(), 1);
+    let tcp = connections::read(Filter::Tcp, "0", connections::GUI_SIZE, &|| Ok(()))?;
+    assert!(tcp.entries.iter().any(|row| row.local == Some(local) &&
+        row.remote == Some(peer) && row.state == "ESTABLISHED"));
+    assert_eq!(client.peer_addr()?, local);
+    assert_eq!(duplicate.local_addr()?, datagram);
+    if let Ok(ipv6) = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)) {
+        let page = connections::read(Filter::Tcp, "0", connections::GUI_SIZE, &|| Ok(()))?;
+        let address = ipv6.local_addr()?;
+        assert!(page.entries.iter().any(|row| row.protocol == "tcp6" && row.local == Some(address)));
+    }
+
+    let output = Command::new(env!("CARGO_BIN_EXE_agenticos-monitor"))
+        .args(["connections", "udp", "--json"])
+        .output()?;
+    ensure!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let result: Value = serde_json::from_slice(&output.stdout)?;
+    assert!(result["entries"].as_array().unwrap().iter().any(|row| row["local"] == datagram.to_string()));
+
+    for question in [
+        "整台裝置的網路連線",
+        "system-wide TCP UDP endpoints",
+        "現在のネットワーク接続一覧",
+        "현재 네트워크 연결 목록",
+    ] {
+        discover(
+            question,
+            "network_connections",
+            json!({"filter":"tcp","cursor":"0"}),
+            &local.to_string(),
         )?;
     }
     Ok(())
@@ -220,6 +824,42 @@ fn discover_host_resolution() -> Result<()> {
             &expected,
         )?;
     }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn discovers_tcp_endpoint_diagnostics() -> Result<()> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let endpoint = listener.local_addr()?.to_string();
+    let checked = discover_result(
+        "測試指定 TCP 連接埠是否可達",
+        "network_tcp",
+        json!({"endpoint":endpoint}),
+        "\"connected\"",
+    )?;
+    assert_eq!(checked["connected"], true);
+    assert_eq!(checked["attempts"][0]["address"], endpoint);
+    assert_eq!(checked["attempts"][0]["state"], "connected");
+    assert!(checked["attempts"][0]["source"].as_str().unwrap().starts_with("127.0.0.1:"));
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "需要由 AOS_TLS_TEST_PORT 指定已載入測試 CA 的 TLS 測試服務"]
+fn discovers_tls_certificate_diagnostics() -> Result<()> {
+    let port = std::env::var("AOS_TLS_TEST_PORT")?;
+    let checked = discover_result(
+        "查 HTTPS 憑證何時到期",
+        "network_tls",
+        json!({"endpoint":format!("tls.smoke:{port}")}),
+        "\"trusted\"",
+    )?;
+    assert_eq!(checked["state"], "trusted");
+    assert_eq!(checked["protocol"], "TLS 1.3");
+    assert_eq!(checked["leaf_certificate"]["sha256"].as_str().unwrap().len(), 64);
+    assert!(checked["leaf_certificate"]["not_after"].as_str().unwrap().ends_with('Z'));
     Ok(())
 }
 
@@ -499,27 +1139,51 @@ fn discover_listening_ports() -> Result<()> {
     discover("cli.ss", "ss", json!({}), "Total:")
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn firewall_status_is_discoverable_and_read_only() -> Result<()> {
+    for query in [
+        "目前防火牆有啟用嗎",
+        "防火牆攔截了多少封包",
+        "show inbound firewall status",
+        "cli.firewall_status",
+    ] {
+        let summary = discover_result(query, "firewall_status", json!({}), "\"observation\"")?;
+        assert!(summary.get("active").is_some() && summary.get("configured_manual_rule_count").is_some());
+        assert!(summary["active"].is_boolean() || summary["active"].is_null());
+        assert!(summary["configured_manual_rule_count"].is_number() || summary["configured_manual_rule_count"].is_null());
+        assert!(summary.get("blocked").is_some() && summary.get("paused_manual_rule_count").is_some());
+        if std::env::var_os("AOS_TEST_FIREWALL_ACTIVE").is_some() {
+            assert_eq!(summary["observation"], "recent");
+            assert_eq!(summary["active"], true);
+            assert!(summary["blocked"]["packets"].as_u64().unwrap_or(0) > 0);
+            assert!(summary["blocked"]["bytes"].as_u64().unwrap_or(0) >= summary["blocked"]["packets"].as_u64().unwrap());
+            assert_eq!(summary["paused_manual_rule_count"], 0);
+            assert!(summary["applied_exceptions"]["ipmi"].as_u64().unwrap_or(0) > 0);
+            assert!(summary["applied_exceptions"]["redfish"].as_u64().unwrap_or(0) > 0);
+        }
+        for private in ["rules", "destination", "source", "port"] {
+            assert!(summary.get(private).is_none(), "{summary}");
+        }
+    }
+    Ok(())
+}
+
 fn discover(query: &str, name: &str, args: Value, expected: &str) -> Result<()> {
+    discover_result(query, name, args, expected).map(drop)
+}
+
+fn discover_result(query: &str, name: &str, args: Value, expected: &str) -> Result<Value> {
     let dir = tempfile::tempdir()?;
     let mut store = Store::open(dir.path())?;
     let (sock, _client) = UnixStream::pair()?;
     let mut wire = Wire::new(sock)?;
     let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[]);
-    assert_eq!(
-        agent.answer(
-            &mut Discovery {
-                round: 0,
-                namespace: "cli",
-                query,
-                name,
-                args,
-                expected
-            },
-            vec![json!({"role":"user","content":"幫我一下"})]
-        )?,
-        "完成"
-    );
-    Ok(())
+    let mut model = Discovery {
+        round: 0, namespace: "cli", query, name, args, expected, result: Value::Null,
+    };
+    assert_eq!(agent.answer(&mut model, vec![json!({"role":"user","content":"幫我一下"})])?, "完成");
+    Ok(model.result)
 }
 
 #[test]
@@ -551,6 +1215,7 @@ fn discover_guest_file_checksum() -> Result<()> {
             name: "crc32",
             args: json!({"path":"/sample"}),
             expected: "cbf43926",
+            result: Value::Null,
         };
         assert_eq!(
             agent.answer(
@@ -593,6 +1258,7 @@ fn discover_guest_file_search() -> Result<()> {
             name: "file_search",
             args: json!({"path":"/工作","query":"正常\t完成"}),
             expected: "/工作/紀錄\t2\t2",
+            result: Value::Null,
         };
         assert_eq!(
             agent.answer(
@@ -819,6 +1485,18 @@ fn discover_network_link_status() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 #[test]
+#[ignore = "需要 WLAN 介面、金鑰管理類型與訊號量測的隔離測試資料"]
+fn discover_wifi_signal_quality() -> Result<()> {
+    discover(
+        "查 Wi-Fi 的訊雜比 SNR 與平均訊號",
+        "network_link_status",
+        json!({"interface":"wlan0","cursor":"0"}),
+        "\"signal_to_noise_db\":22",
+    )
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 #[ignore = "需要 Linux softnet_stat 與已安裝的 agenticos-monitor"]
 fn discover_network_receive() -> Result<()> {
     for query in [
@@ -901,6 +1579,8 @@ fn discover_process_status() -> Result<()> {
     for query in [
         "查這個程序累積缺頁次數與已回收子程序的缺頁",
         "show cumulative minor and major page faults including waited-for children",
+        "PID のページフォールトの累計",
+        "PID 페이지 폴트 누계",
     ] {
         discover(
             query,
@@ -1381,6 +2061,15 @@ fn discover_directory_disk_usage() -> Result<()> {
             "\"largest\":[{\"name\":\"主要目錄\"",
         )?;
     }
+    for query in ["找出占用空間最多的大型檔案", "find the largest files in subdirectories"] {
+        let result = discover_result(
+            query,
+            "directory_largest_files",
+            json!({"path":tree.path(),"limit":"1"}),
+            "主要目錄/資料",
+        )?;
+        assert_eq!(result["largest_files"][0]["name"], "主要目錄/資料");
+    }
     Ok(())
 }
 
@@ -1419,11 +2108,12 @@ fn directory_disk_usage_counts_allocated_blocks() -> Result<()> {
 
     let monitor = std::env::var_os("AGENTICOS_TEST_MONITOR")
         .unwrap_or_else(|| env!("CARGO_BIN_EXE_agenticos-monitor").into());
-    let measure = |limit: &str| -> Result<Value> {
+    let measure = |limit: &str, files: bool| -> Result<Value> {
         let out = Command::new(&monitor)
             .arg("disk-usage")
             .arg(&root)
             .args([limit, "--json"])
+            .args(files.then_some("--files"))
             .output()?;
         ensure!(
             out.status.success(),
@@ -1432,7 +2122,8 @@ fn directory_disk_usage_counts_allocated_blocks() -> Result<()> {
         );
         Ok(serde_json::from_slice(&out.stdout)?)
     };
-    let report = measure("16")?;
+    let report = measure("16", false)?;
+    assert!(report.get("largest_files").is_none());
     assert_eq!(report["read_errors"], 0);
     assert_eq!(report["entries"], 3);
     assert_eq!(report["duplicate_links"], 1);
@@ -1452,10 +2143,18 @@ fn directory_disk_usage_counts_allocated_blocks() -> Result<()> {
             .any(|row| row["kind"] == "symlink" && row["name_base64"] == "bGlua/8=")
     );
 
-    let limited = measure("1")?;
+    let limited = measure("1", false)?;
     assert_eq!(limited["allocated_bytes"], report["allocated_bytes"]);
     assert_eq!(limited["largest"], json!([ranked[0]]));
-    assert!(measure("17").is_err());
+    assert!(measure("17", false).is_err());
+    let files = measure("16", true)?;
+    assert_eq!(files["allocated_bytes"], report["allocated_bytes"]);
+    assert_eq!(files["largest"], report["largest"]);
+    assert_eq!(files["files_count"], 2);
+    assert_eq!(files["largest_files"][0]["name"], "最大的\n資料夾/內層/內容");
+    assert_eq!(files["largest_files"][0]["allocated_bytes"], large.metadata()?.blocks() * 512);
+    assert_eq!(files["largest_files"][1]["allocated_bytes"], small.metadata()?.blocks() * 512);
+    assert_eq!(measure("1", true)?["largest_files"], json!([files["largest_files"][0]]));
     let root_identity = root.metadata()?;
     let ui = Command::new(&monitor)
         .arg("disk-usage")
@@ -1648,7 +2347,20 @@ fn discover_storage_health() -> Result<()> {
         "storage_health",
         json!({"device":"all","cursor":"0"}),
         "\"devices\":",
-    )
+    )?;
+    let report = discover_result(
+        "查 SATA 硬碟的 SMART 健康",
+        "storage_health",
+        json!({"device":"all","cursor":"0"}),
+        "\"devices\":",
+    )?;
+    if std::env::var_os("AOS_TEST_SATA_SMART").is_some() {
+        let parsed: Value = serde_json::from_str(report["stdout"].as_str().unwrap())?;
+        assert!(parsed["devices"].as_array().is_some_and(|devices| devices.iter().any(|device| {
+            device["smartctl"]["protocol"] == "ATA" && device["smartctl"]["passed"] == true
+        })));
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
@@ -1890,18 +2602,36 @@ fn discover_routing_and_neighbor_tables() -> Result<()> {
 #[test]
 #[ignore = "需要 Linux 與已安裝的 iproute2"]
 fn discover_selected_route_for_a_destination() -> Result<()> {
+    let monitor = env!("CARGO_BIN_EXE_agenticos-monitor");
     for (flag, address) in [("-4", "127.0.0.1"), ("-6", "::1")] {
         let reference = std::process::Command::new("ip")
             .args([flag, "route", "get", address])
             .output()?;
         ensure!(reference.status.success(), "無法查本機回送路由");
         let expected = std::str::from_utf8(&reference.stdout)?;
-        discover(
+        let plain = std::process::Command::new(monitor).args(["route-get", address]).output()?;
+        assert!(plain.status.success());
+        assert_eq!(plain.stdout, reference.stdout);
+        let output = std::process::Command::new(monitor)
+            .args(["route-get", address, "--json"]).output()?;
+        assert!(output.status.success());
+        let route: Value = serde_json::from_slice(&output.stdout)?;
+        assert_eq!(route["destination"], address);
+        assert_eq!(route["interface"], "lo");
+        assert_eq!(route["source"], address);
+        assert_eq!(route["gateway"], Value::Null);
+        let report = discover_result(
             "查目的位址路由和出口介面",
             "ip_route_get",
             json!({"destination":address}),
             expected.lines().next().unwrap(),
         )?;
+        assert_eq!(report["route"], route);
+        assert_eq!(report["stdout"], expected);
+    }
+    for query in ["本機路由", "経路選択", "라우팅 경로 선택"] {
+        let result = discover_result(query, "ip_route_get", json!({"destination":"127.0.0.1"}), "dev lo")?;
+        assert_eq!(result["route"]["interface"], "lo");
     }
     Ok(())
 }
@@ -2330,6 +3060,8 @@ fn discover_top_io_processes() -> Result<()> {
         "磁碟讀寫排行",
         "busiest storage readers and writers",
         "which process is using the most disk I/O right now",
+        "プロセス別ディスクI/O",
+        "프로세스 디스크 I/O 순위",
         "iotop",
         "top-io",
     ] {

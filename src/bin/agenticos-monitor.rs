@@ -1,11 +1,19 @@
 #[path = "agenticos-monitor/activity.rs"]
 mod activity;
+#[path = "agenticos-monitor/bmc.rs"]
+mod bmc;
+#[cfg(target_os = "linux")]
+#[path = "agenticos-monitor/listener.rs"]
+mod listener;
 #[cfg(target_os = "linux")]
 #[path = "agenticos-monitor/cgroup_pressure.rs"]
 mod cgroup_pressure;
 #[cfg(target_os = "linux")]
 #[path = "agenticos-monitor/cgroup_scope.rs"]
 mod cgroup_scope;
+#[cfg(target_os = "linux")]
+#[path = "agenticos-monitor/connection_view.rs"]
+mod connection_view;
 #[cfg(target_os = "linux")]
 #[path = "agenticos-monitor/cpu_activity.rs"]
 mod cpu_activity;
@@ -21,6 +29,9 @@ mod disk_latency;
 #[cfg(target_os = "linux")]
 #[path = "agenticos-monitor/disk_usage.rs"]
 mod disk_usage;
+#[cfg(target_os = "linux")]
+#[path = "agenticos-monitor/file_users.rs"]
+mod file_users;
 #[cfg(target_os = "linux")]
 #[path = "agenticos-monitor/external_volumes.rs"]
 mod external_volumes;
@@ -227,6 +238,14 @@ fn ui_metric(m: &Metric, detailed: bool, index: Option<usize>) {
         }
     }
     println!();
+}
+fn ui_sources(dir: &Path) -> Result<()> {
+    println!("S\tlocal");
+    for name in monitor::targets(dir)? {
+        println!("S\t{name}");
+    }
+    io::stdout().flush()?;
+    Ok(())
 }
 fn display(rows: &[Metric], format: &str) -> Result<()> {
     match format {
@@ -451,7 +470,12 @@ fn service_events(watch: bool) -> Result<()> {
                         let name = clean(&row.name);
                         let service_id = services::view_id(&row.name);
                         let config = row.configuration.map_or_else(|| "?".into(), |scopes| scopes.join(", "));
-                        println!("M\tservice\t{name}\t{}\t{}\t{}\t{}\t{}\t{}",
+                        let startup = match row.startup_enabled {
+                            Some(true) => "on",
+                            Some(false) => "off",
+                            None => "",
+                        };
+                        println!("M\tservice\t{name}\t{}\t{}\t{}\t{}\t{}\t{}\t{startup}",
                                  clean(&config), service_id, row.state.as_str(), manager.label(),
                                  clean(&row.detail), if services::controllable(manager, &row.name) { "manage" } else { "" });
                     }
@@ -466,6 +490,49 @@ fn service_events(watch: bool) -> Result<()> {
         if !watch { return Ok(()); }
         std::thread::sleep(Duration::from_secs(5));
     }
+}
+
+fn service_dependencies(args: &[String]) -> Result<()> {
+    use services::dependencies;
+
+    match args {
+        [id, flag] if flag == "--ui-events" => {
+            let report = (|| {
+                let manager = ServiceManager::detect().context("未偵測到支援的系統服務管理器")?;
+                let service = services::service_for_id(manager, id)?;
+                dependencies::inspect(manager, &service.name, None, None)
+            })();
+            match report {
+                Ok(report) => {
+                    for group in report.groups {
+                        println!("G\t{}", group.kind);
+                        for unit in group.units {
+                            println!("L\t  {}\nN", clean(&unit));
+                        }
+                    }
+                    println!("END\t{}", u8::from(report.limited));
+                }
+                Err(error) => println!("ERR\t{}", clean(&format!("{error:#}"))),
+            }
+        }
+        [name] | [name, _] if args.len() == 1 || args[1] == "--json" => {
+            let report = dependencies::read(name, None, None)?;
+            if args.len() == 2 {
+                println!("{}", serde_json::to_string(&report)?);
+            } else {
+                for group in report.groups {
+                    for unit in group.units {
+                        println!("{}\t{}", group.kind, clean(&unit));
+                    }
+                }
+                if report.limited {
+                    eprintln!("已達相依項目的顯示上限");
+                }
+            }
+        }
+        _ => bail!("用法：agenticos-monitor service-dependencies 服務名稱 [--json]"),
+    }
+    Ok(())
 }
 
 fn service_log_events(id: &str, lines: usize) -> Result<()> {
@@ -564,13 +631,110 @@ fn read_service_log(args: &[String]) -> Result<()> {
     };
     if ui { return service_log_events(service, lines); }
     let report = service_log::read(service, lines, None, None)?;
+    print_log_report(&report, json)
+}
+
+fn print_log_report(report: &service_log::Report, json: bool) -> Result<()> {
     if json {
-        println!("{}", serde_json::to_string(&report)?);
+        println!("{}", serde_json::to_string(report)?);
     } else {
         let printable = report.stdout.replace(|c: char| c.is_control() && c != '\n' && c != '\t', " ");
         print!("{printable}");
     }
     Ok(())
+}
+
+fn system_log_error(error: &anyhow::Error) -> &'static str {
+    match error.downcast_ref::<io::Error>().map(io::Error::kind) {
+        Some(io::ErrorKind::PermissionDenied) => "permission",
+        Some(io::ErrorKind::InvalidInput) => "invalid_filter",
+        _ => "unavailable",
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn follow_system_log(filter: &str, json: bool, ui: bool) -> Result<()> {
+    use service_log::FollowEvent;
+    let mut out = io::stdout().lock();
+    let result = service_log::follow_system(filter, |event| {
+        match event {
+            FollowEvent::Ready(source) => {
+                if ui { writeln!(out,"READY")?; }
+                else if json { writeln!(out,"{}",serde_json::json!({"event":"ready","source":source}))?; }
+            }
+            FollowEvent::Entry { source, text, truncated } => {
+                if json {
+                    writeln!(out,"{}",serde_json::json!({
+                        "event":"entry","source":source,"message":text,"truncated":truncated
+                    }))?;
+                } else {
+                    let mut end = if ui { text.len().min(1024) } else { text.len() };
+                    while !text.is_char_boundary(end) { end -= 1; }
+                    let printable = text[..end].replace(|c: char| c.is_control() ||
+                        matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'), " ");
+                    let tail = if truncated || end < text.len() { "…" } else { "" };
+                    if ui { writeln!(out,"A\t{printable}{tail}")?; }
+                    else { writeln!(out,"{printable}{tail}")?; }
+                }
+            }
+        }
+        out.flush()?;
+        Ok(())
+    });
+    match result {
+        Err(error) if error.downcast_ref::<io::Error>().is_some_and(|e| e.kind() == io::ErrorKind::BrokenPipe) => Ok(()),
+        Err(error) if ui => {
+            writeln!(out,"ERR\t{}",system_log_error(&error))?;
+            out.flush()?;
+            Ok(())
+        }
+        result => result,
+    }
+}
+
+fn read_system_log(args: &[String]) -> Result<()> {
+    const USAGE: &str = "用法  agenticos-monitor system-log [--filter 關鍵字] [行數] [--json]\n      agenticos-monitor system-log --follow [--filter 關鍵字] [--json]";
+    if matches!(args,[flag] if flag == "--help" || flag == "-h") {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    let (rest, json, ui) = match args.split_last() {
+        Some((flag, rest)) if flag == "--json" => (rest, true, false),
+        Some((flag, rest)) if flag == "--ui-events" => (rest, false, true),
+        _ => (args, false, false),
+    };
+    let (leading_follow, rest) = match rest {
+        [flag, rest @ ..] if flag == "--follow" => (true, rest),
+        _ => (false, rest),
+    };
+    let (filter, rest) = match rest {
+        [flag, filter, rest @ ..] if flag == "--filter" => (filter.as_str(), rest),
+        _ => ("", rest),
+    };
+    if leading_follow || matches!(rest,[flag] if flag == "--follow") {
+        ensure!(!leading_follow || rest.is_empty(), "{USAGE}");
+        #[cfg(target_os = "linux")]
+        return follow_system_log(filter,json,ui);
+        #[cfg(not(target_os = "linux"))]
+        bail!("即時系統日誌需要 Linux");
+    }
+    let lines = match rest {
+        [] => service_log::MAX_LINES,
+        [lines] => lines.parse().context(USAGE)?,
+        _ => bail!("{USAGE}"),
+    };
+    let result = service_log::system(filter, lines, None, None);
+    if ui {
+        match result {
+            Ok(report) => write_log_events(io::stdout().lock(), &report.stdout, report.scan_limited)?,
+            Err(error) => {
+                println!("ERR\t{}",system_log_error(&error));
+            }
+        }
+        Ok(())
+    } else {
+        print_log_report(&result?, json)
+    }
 }
 
 fn resolve_host(args: &[String]) -> Result<()> {
@@ -660,6 +824,188 @@ fn ping_host(args: &[String]) -> Result<()> {
 }
 
 #[cfg(target_os = "linux")]
+fn tcp_connect(args: &[String]) -> Result<()> {
+    use agenticos::{host_lookup::LookupError, network_tcp::{InvalidEndpoint, run}};
+    const USAGE: &str = "用法  agenticos-monitor tcp-connect HOST:PORT | '[IPv6]:PORT' [--json]";
+    let (endpoint, mode) = match args {
+        [option] if option == "--help" || option == "-h" => { println!("{USAGE}"); return Ok(()); }
+        [endpoint] => (endpoint, ""),
+        [endpoint, mode] if matches!(mode.as_str(), "--json" | "--ui-events") => (endpoint, mode.as_str()),
+        _ => bail!("{USAGE}"),
+    };
+    let mut out = io::stdout().lock();
+    let report = run(endpoint, None, None, |attempt| {
+        if mode == "--json" {
+            return Ok(());
+        }
+        let source = attempt.source.map(|address| address.to_string());
+        let time = attempt.milliseconds();
+        if mode == "--ui-events" {
+            writeln!(out, "TCP\t{}\t{}\t{time}\t{}", attempt.address, attempt.state.key(),
+                     source.as_deref().unwrap_or("-"))?;
+        } else {
+            let result = attempt.state.label();
+            write!(out, "{}\t{result}\t{time} ms", attempt.address)?;
+            if let Some(source) = source {
+                write!(out, "\t來源 {source}")?;
+            }
+            writeln!(out)?;
+        }
+        out.flush()?;
+        Ok(())
+    });
+    match (mode, report) {
+        ("--ui-events", Ok(report)) => writeln!(out, "END\t{}", u8::from(report.incomplete))?,
+        ("--ui-events", Err(error)) => {
+            let code = if error.is::<InvalidEndpoint>() {
+                "invalid"
+            } else if matches!(error.downcast_ref::<LookupError>(), Some(LookupError::NoAddresses)) {
+                "empty"
+            } else {
+                "failed"
+            };
+            writeln!(out, "ERR\t{code}")?;
+        }
+        ("--json", report) => writeln!(out, "{}", serde_json::to_string(&report?)?)?,
+        (_, report) => {
+            let report = report?;
+            if report.incomplete {
+                writeln!(out, "已測試 {} 個位址，尚有 {} 個位址未測試。",
+                         report.attempts.len(), report.resolved_addresses - report.attempts.len())?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn tls_check(args: &[String]) -> Result<()> {
+    use agenticos::{host_lookup::LookupError, network_tcp::InvalidEndpoint, network_tls::run};
+    const USAGE: &str = "用法  agenticos-monitor tls-check HOST[:PORT] [--json]\nIPv6 請加方括號，預設連接埠 443。";
+    let (target, mode) = match args {
+        [option] if option == "--help" || option == "-h" => {
+            println!("{USAGE}");
+            return Ok(());
+        }
+        [target] => (target, ""),
+        [target, mode] if matches!(mode.as_str(), "--json" | "--ui-events") => (target, mode.as_str()),
+        _ => bail!("{USAGE}"),
+    };
+    let mut out = io::stdout().lock();
+    let report = match run(target, None, None) {
+        Ok(report) => report,
+        Err(error) if mode == "--ui-events" => {
+            let code = if error.is::<InvalidEndpoint>() {
+                "invalid"
+            } else if matches!(error.downcast_ref::<LookupError>(), Some(LookupError::NoAddresses)) {
+                "empty"
+            } else {
+                "failed"
+            };
+            writeln!(out, "ERR\t{code}")?;
+            return Ok(());
+        }
+        Err(error) => return Err(error),
+    };
+    if mode == "--json" {
+        writeln!(out, "{}", serde_json::to_string(&report)?)?;
+        return Ok(());
+    }
+    let events = mode == "--ui-events";
+    if events {
+        writeln!(out, "TLS\tstate\t{}", report.state.key())?;
+    } else {
+        writeln!(out, "{}", report.state.label())?;
+    }
+    let mut field = |key: &str, label: &str, value: &str| -> io::Result<()> {
+        if events { writeln!(out, "TLS\t{key}\t{value}") }
+        else { writeln!(out, "{label}\t{value}") }
+    };
+    if let Some(last) = report.tcp.attempts.last() {
+        field("address", "實際目標位址", &last.address.to_string())?;
+        if !report.tcp.connected {
+            field("transport", "TCP 結果", if events { last.state.key() } else { last.state.label() })?;
+        }
+    }
+    if let Some(protocol) = report.protocol {
+        field("protocol", "TLS 版本", protocol)?;
+    }
+    if let Some(cipher) = report.cipher.as_deref() {
+        field("cipher", "密碼套件", cipher)?;
+    }
+    if let Some(alpn) = report.alpn.as_deref() {
+        field("alpn", "ALPN", alpn)?;
+    }
+    if let Some(cert) = report.leaf_certificate.as_ref() {
+        if let Some(before) = cert.not_before.as_deref() {
+            field("not_before", "憑證生效時間", before)?;
+        }
+        if let Some(after) = cert.not_after.as_deref() {
+            field("not_after", "憑證到期時間", after)?;
+        }
+        field("sha256", "憑證 SHA-256", &cert.sha256)?;
+    }
+    if events {
+        writeln!(out, "END\t{}", u8::from(report.tcp.incomplete))?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn route_get(args: &[String]) -> Result<()> {
+    use agenticos::monitor::route::{RouteError, lookup};
+    const USAGE: &str = "用法  agenticos-monitor route-get IPv4|IPv6 [--json]";
+    let (address, mode) = match args {
+        [option] if option == "--help" || option == "-h" => {
+            println!("{USAGE}");
+            return Ok(());
+        }
+        [address] if !address.starts_with("--") => (address, ""),
+        [address, mode] if matches!(mode.as_str(), "--json" | "--ui-events") => {
+            (address, mode.as_str())
+        }
+        _ => bail!("{USAGE}"),
+    };
+    let result = lookup(address, None, None);
+    if mode == "--ui-events" {
+        let mut out = io::stdout().lock();
+        match result {
+            Ok(report) => {
+                let route = report.route;
+                writeln!(out, "TARGET\t{}", route.destination)?;
+                let fields = [
+                    ("interface", route.interface),
+                    ("source", route.source.map(|ip| ip.to_string()).unwrap_or_default()),
+                    ("gateway", route.gateway.map(|ip| ip.to_string()).unwrap_or_default()),
+                    ("table", route.table.unwrap_or_default()),
+                    ("metric", route.metric.map(|metric| metric.to_string()).unwrap_or_default()),
+                ];
+                for (name, value) in fields {
+                    writeln!(out, "ROUTE\t{name}\t{value}")?;
+                }
+                writeln!(out, "END\t0")?;
+            }
+            Err(error) => {
+                let code = match error.downcast_ref::<RouteError>() {
+                    Some(RouteError::InvalidDestination) => "invalid",
+                    Some(RouteError::NoRoute) => "no_route",
+                    None => "failed",
+                };
+                writeln!(out, "ERR\t{code}")?;
+            }
+        }
+        return Ok(());
+    }
+    let report = result?;
+    if mode == "--json" {
+        println!("{}", serde_json::to_string(&report.route)?);
+    } else {
+        print!("{}", report.stdout);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
 fn trace_host(args: &[String]) -> Result<()> {
     use agenticos::{host_lookup::LookupError, network_trace::{Event, run}};
     const USAGE: &str = "用法  agenticos-monitor trace-route HOST [--json]";
@@ -720,8 +1066,15 @@ fn main_result() -> Result<()> {
         let mut args = env::args_os().skip(1);
         let op = args.next();
         let command = op.as_deref().and_then(std::ffi::OsStr::to_str);
+        if command == Some("listener") {
+            let args: Vec<_> = env::args().skip(2).collect();
+            return listener::run(&args);
+        }
         if command == Some("disk-usage") {
             return disk_usage::run(args);
+        }
+        if command == Some("file-users") {
+            return file_users::run(args);
         }
         if command == Some("mount-volume") {
             let usage = "用法：agenticos-monitor mount-volume /dev/裝置 掛載識別碼";
@@ -798,8 +1151,14 @@ fn main_result() -> Result<()> {
     if op == "services" {
         return list_services(&args[1..]);
     }
+    if op == "service-dependencies" {
+        return service_dependencies(&args[1..]);
+    }
     if op == "service-log" {
         return read_service_log(&args[1..]);
+    }
+    if op == "system-log" {
+        return read_system_log(&args[1..]);
     }
     if op == "resolve-host" {
         return resolve_host(&args[1..]);
@@ -813,11 +1172,23 @@ fn main_result() -> Result<()> {
         return trace_host(&args[1..]);
     }
     #[cfg(target_os = "linux")]
+    if op == "tcp-connect" {
+        return tcp_connect(&args[1..]);
+    }
+    #[cfg(target_os = "linux")]
+    if op == "tls-check" {
+        return tls_check(&args[1..]);
+    }
+    #[cfg(target_os = "linux")]
+    if op == "route-get" {
+        return route_get(&args[1..]);
+    }
+    #[cfg(target_os = "linux")]
     if op == "service-control" {
         let (action, target, by_id) = match &args[1..] {
             [action, name] => (action, name, false),
             [action, id, flag] if flag == "--id" => (action, id, true),
-            _ => bail!("用法：agenticos-monitor service-control start|stop|restart 服務名稱"),
+            _ => bail!("用法：agenticos-monitor service-control start|stop|restart|enable|disable 服務名稱"),
         };
         return services::control(action, target, by_id);
     }
@@ -865,6 +1236,10 @@ fn main_result() -> Result<()> {
     #[cfg(target_os = "linux")]
     if op == "network-link" {
         return network_link::print(&args[1..]);
+    }
+    #[cfg(target_os = "linux")]
+    if op == "connections" {
+        return connection_view::print(&args[1..]);
     }
     if op == "sensors" {
         ensure!(
@@ -1082,6 +1457,10 @@ fn main_result() -> Result<()> {
         return memory_cgroup::print(&args[1..]);
     }
     #[cfg(target_os = "linux")]
+    if op == "top-io" && args.len() == 2 && args[1] == "--ui-events" {
+        return process_io::print_ui();
+    }
+    #[cfg(target_os = "linux")]
     if matches!(
         op,
         "kvm" | "cpu-cgroup" | "memory-reclaim" | "top-io"
@@ -1251,12 +1630,15 @@ fn main_result() -> Result<()> {
     #[cfg(target_os = "linux")]
     if op == "dns-config" {
         let json = args.get(1).is_some_and(|s| s == "--json");
+        let events = args.get(1).is_some_and(|s| s == "--ui-events");
         ensure!(
-            args.len() == 1 + usize::from(json),
+            args.len() == 1 + usize::from(json || events),
             "用法：agenticos-monitor dns-config [--json]"
         );
         let config = monitor::dns::read()?;
-        if json {
+        if events {
+            config.write_ui_events(&mut std::io::stdout().lock())?;
+        } else if json {
             println!("{}", serde_json::to_string(&config)?);
         } else {
             println!("DNS 設定（/etc/resolv.conf）");
@@ -1462,8 +1844,11 @@ fn main_result() -> Result<()> {
         return Ok(());
     }
     if op == "pressure" {
-        ensure!(args.len() == 1, "用法：agenticos-monitor pressure");
-        print!("{}", monitor::local::system_pressure()?);
+        match &args[1..] {
+            [] => print!("{}", monitor::local::system_pressure()?),
+            [flag] if flag == "--json" => println!("{}", serde_json::to_string(&monitor::pressure::read()?)?),
+            _ => bail!("用法 agenticos-monitor pressure [--json]"),
+        }
         return Ok(());
     }
     if op == "power" {
@@ -1578,6 +1963,7 @@ fn main_result() -> Result<()> {
     let dir = monitor::directory()?;
     match op {
         "add" => return add(&args[1..], &dir),
+        "bmc" => return bmc::run(&args[1..], &dir),
         "list" => {
             println!("local");
             for t in monitor::targets(&dir)? {
@@ -1595,9 +1981,9 @@ fn main_result() -> Result<()> {
         "--help" | "-h" => {
             #[cfg(target_os = "linux")]
             println!(
-                "agenticos-monitor dns-config [--json]\nagenticos-monitor thermal-status [zones|trips|cooling|bindings|hwmon|fans [CURSOR]] [--json]\nagenticos-monitor gpu-status [CURSOR] [--json]\nagenticos-monitor network-link [--interface IFACE | --cursor N] [--json]"
+                "agenticos-monitor dns-config [--json]\nagenticos-monitor thermal-status [zones|trips|cooling|bindings|hwmon|fans [CURSOR]] [--json]\nagenticos-monitor gpu-status [CURSOR] [--json]\nagenticos-monitor network-link [--interface IFACE | --cursor N] [--json]\nagenticos-monitor connections [all|tcp|udp|listeners] [CURSOR] [--json]"
             );
-            println!("agenticos-monitor storage-health [all|nvmeN|mmcblkN [CURSOR]] [--json]");
+            println!("agenticos-monitor storage-health [all|nvmeN|mmcblkN|sda [CURSOR]] [--json]");
             #[cfg(target_os = "linux")]
             println!("agenticos-monitor process-signal PID START_TICKS term|kill|stop|cont");
             #[cfg(target_os = "linux")]
@@ -1612,18 +1998,23 @@ fn main_result() -> Result<()> {
             );
             #[cfg(target_os = "linux")]
             println!(
-                "agenticos-monitor rfkill [--json]\nagenticos-monitor disk-usage PATH [LIMIT] [--json]\nagenticos-monitor net-rx [CURSOR] [--sample] [--json]\nagenticos-monitor tcp-activity [--json]\nagenticos-monitor udp-activity [--json]\nagenticos-monitor cpu-activity [CURSOR] [--sample] [--json]\nagenticos-monitor irq-load hard|soft [FILTER] [CPU|all] [--sample] [--json]\nagenticos-monitor kernel-log [FILTER] [all|warning|error] [LINES] [--json]\nagenticos-monitor process-gpu PID [CURSOR] [--sample] [--json]\nagenticos-monitor clock-status [--json]\nagenticos-monitor swap-status [CURSOR] [--sample] [--json]"
+                "agenticos-monitor rfkill [--json]\nagenticos-monitor disk-usage PATH [LIMIT] [--files] [--types] [--json] [--progress]\nagenticos-monitor net-rx [CURSOR] [--sample] [--json]\nagenticos-monitor tcp-activity [--json]\nagenticos-monitor udp-activity [--json]\nagenticos-monitor cpu-activity [CURSOR] [--sample] [--json]\nagenticos-monitor irq-load hard|soft [FILTER] [CPU|all] [--sample] [--json]\nagenticos-monitor kernel-log [FILTER] [all|warning|error] [LINES] [--json]\nagenticos-monitor process-gpu PID [CURSOR] [--sample] [--json]\nagenticos-monitor clock-status [--json]\nagenticos-monitor swap-status [CURSOR] [--sample] [--json]"
             );
             #[cfg(target_os = "linux")]
             println!(
                 "agenticos-monitor file-handles [--json]\nagenticos-monitor mount-policy PATH [--json]\nagenticos-monitor filesystem-capacity PATH [--json]\nagenticos-monitor disk-latency DEVICE [--json]\nagenticos-monitor kvm [--json]\nagenticos-monitor cpu-cgroup [--json]\nagenticos-monitor io-cgroup [PID|self] [CURSOR] [--json]\nagenticos-monitor memory-cgroup [PID|self] [--json]\nagenticos-monitor cgroup-pressure [PID|self] [--sample] [--json]\nagenticos-monitor memory-reclaim [--json]\nagenticos-monitor top-io [--json]\nagenticos-monitor open-files PID [CURSOR] [--json]\nagenticos-monitor deleted-files PID [CURSOR] [--json]\nagenticos-monitor process-sockets PID [CURSOR] [--json]\nagenticos-monitor threads PID [CURSOR] [--json]\nagenticos-monitor namespaces PID [--json]\nagenticos-monitor cgroups PID [--json]\nagenticos-monitor scheduling PID或TID [START_TICKS] [--json]\nagenticos-monitor process-memory PID [START_TICKS] [--json]\nagenticos-monitor process-tree PID ancestors|descendants [CURSOR] [--json]"
             );
             println!(
-                "agenticos-monitor net-counters [--json]\nagenticos-monitor sensors [--json]\nagenticos-monitor pressure\nagenticos-monitor power [--health] [--json]\nagenticos-monitor process PID [--json]\nagenticos-monitor processes [--cpu] [--json]\nagenticos-monitor hardware [--json|--ui|--ui-events|--markdown [語言]|--save-report [語言]]\nagenticos-monitor read|watch [local|NAME] [--json|--ui-events]\nagenticos-monitor read|watch local --processes|--disks|--network --ui-events\nagenticos-monitor inventory NAME [--json|--ui-events]\nagenticos-monitor watch NAME --inventory [--json|--ui-events]\nagenticos-monitor list\nagenticos-monitor add redfish NAME HTTPS_ORIGIN USER [--ca PEM]\nagenticos-monitor add ipmi NAME HOST[:PORT] USER [--cipher 17|3]\nagenticos-monitor remove NAME"
+                "agenticos-monitor net-counters [--json]\nagenticos-monitor sensors [--json]\nagenticos-monitor pressure [--json]\nagenticos-monitor power [--health] [--json]\nagenticos-monitor process PID [--json]\nagenticos-monitor processes [--cpu] [--json]\nagenticos-monitor hardware [--json|--ui|--ui-events|--markdown [語言]|--save-report [語言]]\nagenticos-monitor read|watch [local|NAME] [--json|--ui-events]\nagenticos-monitor read|watch local --processes|--disks|--network|--pressure --ui-events\nagenticos-monitor inventory NAME [--json|--ui-events]\nagenticos-monitor watch NAME --inventory [--json|--ui-events]\nagenticos-monitor list\nagenticos-monitor add redfish NAME HTTPS_ORIGIN USER [--ca PEM]\nagenticos-monitor add ipmi NAME HOST[:PORT] USER [--cipher 17|3]\nagenticos-monitor remove NAME"
             );
-            println!("agenticos-monitor resolve-host HOST [--json]\nagenticos-monitor ping HOST [--json]\nagenticos-monitor trace-route HOST [--json]\nagenticos-monitor services [SERVICE] [--json]\nagenticos-monitor service-log SERVICE [LINES] [--json]\nagenticos-monitor read|watch local --services --ui-events");
+            println!("{}", bmc::USAGE);
             #[cfg(target_os = "linux")]
-            println!("agenticos-monitor service-control start|stop|restart SERVICE");
+            println!("{}", listener::USAGE);
+            #[cfg(target_os = "linux")]
+            println!("agenticos-monitor file-users PATH [--json]");
+            println!("agenticos-monitor resolve-host HOST [--json]\nagenticos-monitor ping HOST [--json]\nagenticos-monitor trace-route HOST [--json]\nagenticos-monitor tcp-connect HOST:PORT [--json]\nagenticos-monitor tls-check HOST[:PORT] [--json]\nagenticos-monitor route-get IP [--json]\nagenticos-monitor services [SERVICE] [--json]\nagenticos-monitor service-dependencies SERVICE [--json]\nagenticos-monitor service-log SERVICE [LINES] [--json]\nagenticos-monitor system-log [--filter TEXT] [LINES | --follow] [--json]\nagenticos-monitor read|watch local --services --ui-events");
+            #[cfg(target_os = "linux")]
+            println!("agenticos-monitor service-control start|stop|restart|enable|disable SERVICE");
             #[cfg(target_os = "linux")]
             println!("agenticos-monitor memory-status [--json]\nagenticos-monitor boot-status [--json]\nagenticos-monitor read|watch local --memory|--boot --ui-events");
             return Ok(());
@@ -1644,24 +2035,20 @@ fn main_result() -> Result<()> {
     let inventory = op == "inventory" || args.iter().any(|v| v == "--inventory");
     let pages: Vec<_> = args
         .iter()
-        .filter(|s| matches!(s.as_str(), "--processes" | "--disks" | "--network" | "--services" | "--memory" | "--boot"))
+        .filter(|s| matches!(s.as_str(), "--processes" | "--disks" | "--network" | "--services" | "--memory" | "--boot" | "--pressure"))
         .collect();
     let page = pages.first().map(|s| s.as_str());
     ensure!(
         pages.len() <= 1
             && (page.is_none() || (name == "local" && !inventory && format == "--ui-events")),
-        "用法  agenticos-monitor read|watch local --processes|--disks|--network|--services|--memory|--boot --ui-events"
+        "用法  agenticos-monitor read|watch local --processes|--disks|--network|--services|--memory|--boot|--pressure --ui-events"
     );
     ensure!(
         !inventory || name != "local",
         "設備資訊需要已登錄的管理控制器名稱"
     );
     if matches!(format, "--ui" | "--ui-v2" | "--ui-events") {
-        println!("S\tlocal");
-        for n in monitor::targets(&dir)? {
-            println!("S\t{n}");
-        }
-        io::stdout().flush()?;
+        ui_sources(&dir)?;
     }
     if page == Some("--processes") {
         return activity::run(op == "watch");
@@ -1685,6 +2072,7 @@ fn main_result() -> Result<()> {
             println!("{}", match page {
                 Some("--memory") => "BEGIN\tmemory",
                 Some("--boot") => "BEGIN\tboot",
+                Some("--pressure") => "BEGIN\tpressure",
                 _ => "BEGIN",
             });
             let mut callback = |index, row: &Metric| ui_metric(row, true, Some(index));
@@ -1702,6 +2090,13 @@ fn main_result() -> Result<()> {
                 }
                 #[cfg(not(target_os = "linux"))]
                 bail!("開機診斷需要 Linux");
+            } else if page == Some("--pressure") {
+                monitor::pressure::read().map(|report| {
+                    for (index, row) in report.metrics().iter().enumerate() {
+                        callback(index, row);
+                    }
+                    Vec::new()
+                })
             } else if page == Some("--memory") {
                 #[cfg(target_os = "linux")]
                 {

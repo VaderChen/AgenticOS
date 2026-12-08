@@ -112,7 +112,7 @@ pub(super) fn valid_content(bytes: &[u8]) -> bool {
 pub(super) fn read(
     path: &Path,
     include_format: bool,
-    query: Option<&OsStr>,
+    query: Option<&search::TextQuery>,
     limit: usize,
     out: &mut impl Write,
 ) -> io::Result<()> {
@@ -127,7 +127,7 @@ pub(super) fn read(
         return Err(stale());
     }
     let line = if let Some(query) = query {
-        let Some(line) = search::matching_line(&text, query)? else {
+        let Some(line) = query.line(&text) else {
             return writeln!(out, "E\tmatch_gone");
         };
         Some(line)

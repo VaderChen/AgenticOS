@@ -18,8 +18,54 @@ static void feed_text(struct Terminal *tty, const char *text) {
 
 static void wait_io(void) {
   struct pollfd events[TERMINAL_POLL_FDS];
-  poll(events,terminal_waiters(events),20);
-  terminal_poll();
+  size_t count = terminal_waiters(events);
+  int ready = poll(events,count,20);
+  terminal_poll(ready >= 0 ? events : NULL,count,hal.millis());
+}
+
+static void check_pty_events(void) {
+  struct Terminal *first = append_tab();
+  struct Terminal *second = append_tab();
+  assert(first && second);
+  int primary, other;
+  assert(!openpty(&first->master,&primary,NULL,NULL,NULL));
+  assert(!openpty(&second->master,&other,NULL,NULL,NULL));
+  assert(!fcntl(first->master,F_SETFL,O_NONBLOCK) && !fcntl(second->master,F_SETFL,O_NONBLOCK));
+  first->screen.cells = calloc(ROWS,sizeof first->screen.cells[0]);
+  second->screen.cells = calloc(ROWS,sizeof second->screen.cells[0]);
+  assert(first->screen.cells && second->screen.cells);
+  struct pollfd waiters[TERMINAL_POLL_FDS];
+  size_t count = terminal_waiters(waiters);
+  assert(count == 2 && poll(waiters,count,0) == 0);
+  uint64_t now = hal.millis();
+  // 在核心回報的快照之後送入輸出，下一次喚醒才應處理。
+  assert(write(primary,"A",1) == 1);
+  terminal_poll(waiters,count,now);
+  assert(!first->screen.cells[0][0] && !second->screen.cells[0][0]);
+  assert(poll(waiters,count,1000) > 0);
+  terminal_poll(waiters,count,now);
+  assert(first->screen.cells[0][0] == 'A' && !second->screen.cells[0][0]);
+
+  // 模擬子程序退出時，仍有其他程序持有另一端的 PTY。
+  second->child = fork();
+  assert(second->child >= 0);
+  if (!second->child) _exit(0);
+  siginfo_t exited;
+  assert(!waitid(P_PID,(id_t)second->child,&exited,WEXITED | WNOWAIT));
+  count = terminal_waiters(waiters);
+  assert(count == 2 && poll(waiters,count,0) == 0);
+  terminal_poll(waiters,count,now+TERMINAL_EXIT_CHECK_MS-1);
+  assert(second->child > 0);
+  terminal_poll(waiters,count,now+TERMINAL_EXIT_CHECK_MS);
+  assert(second->child == 0 && second->ended);
+
+  close(primary);
+  wait_io();
+  assert(first->master < 0 && first->ended);
+  close(other);
+  terminal_close(false);
+  assert(!terminal_waiters(waiters) && !terminal_reap_pending());
+  puts("PTY 事件分流、背景輸出、關閉通知及未收到關閉通知時的程序回收通過。");
 }
 
 static void wait_cell(struct Terminal *tty, int row, int col, unsigned expected) {
@@ -288,7 +334,7 @@ static void check_bracketed_wire(struct Terminal *tty,int slave) {
         assert(bytes[i] == (received < filler ? 'x' : expected[received-filler]));
       }
     }
-    terminal_poll();
+    wait_io();
   }
   assert(received == total && !tty->input && !tty->paste_end);
   assert(terminal_waiters(waiters) == 1 && !(waiters[0].events & POLLOUT));
@@ -297,7 +343,7 @@ static void check_bracketed_wire(struct Terminal *tty,int slave) {
   control(KEY_PASTE,false);
   assert(tty->paste_end);
   feed_text(tty,"\033[?2004l\033[?2004h");
-  terminal_poll();
+  wait_io();
   assert(!tty->input && tty->input_notice == T_terminal_paste_interrupted && bracketed_input(tty));
   struct termios settings;
   assert(!tcgetattr(slave,&settings));
@@ -672,7 +718,7 @@ static void check_tabs(struct Terminal *first) {
   assert(kill(second_pid,0) < 0 && errno == ESRCH);
 }
 
-static void check_terminal_cli(const char *option,bool allowed,const char *expected) {
+static void check_terminal_cli_args(const char *option,const char *action,const char *flag,bool allowed,int exit_code,const char *expected) {
   const struct passwd *user = getpwnam("agenticos");
   assert(user && user->pw_uid);
   int output[2];
@@ -682,7 +728,9 @@ static void check_terminal_cli(const char *option,bool allowed,const char *expec
   if (!child) {
     assert(!setgid(user->pw_gid) && !setuid(user->pw_uid));
     assert(dup2(output[1],STDOUT_FILENO) == STDOUT_FILENO);
-    execl("/opt/agenticos/agenticos","agenticos",option,"--json",(char *)NULL);
+    assert(!setenv("HOME",user->pw_dir,1));
+    char *const args[] = {"agenticos",(char *)option,(char *)action,(char *)flag,NULL};
+    execv("/opt/agenticos/agenticos",args);
     _exit(127);
   }
   close(output[1]);
@@ -696,12 +744,20 @@ static void check_terminal_cli(const char *option,bool allowed,const char *expec
     if (waitpid(child,&status,WNOHANG) == child) break;
     assert(hal.millis() < deadline);
   }
-  assert(WIFEXITED(status) && WEXITSTATUS(status) == (allowed ? 0 : 1));
+  assert(WIFEXITED(status) && WEXITSTATUS(status) == exit_code);
   char result[2048] = "";
   ssize_t size = read(output[0],result,sizeof result-1);
   close(output[0]);
-  if (allowed) assert(size > 0 && strstr(result,expected));
+  if (expected) {
+    if (size <= 0 || !strstr(result,expected))
+      fprintf(stderr,"%s %s %s 預期 %s，實際 %s\n",option,action ? action : "",flag ? flag : "",expected,result);
+    assert(size > 0 && strstr(result,expected));
+  }
   else assert(size == 0);
+}
+
+static void check_terminal_cli(const char *option,bool allowed,const char *expected) {
+  check_terminal_cli_args(option,"--json",NULL,allowed,allowed ? 0 : 1,expected);
 }
 
 static void pump_files(void) {
@@ -849,10 +905,97 @@ static void check_tab_names(void) {
   puts("終端機分頁重命名、輸入法、預設名稱、PTY 隔離與 CLI 查詢通過。");
 }
 
+static void pump_layout(void) {
+  struct pollfd events[DESKTOP_OPEN_FDS+TERMINAL_POLL_FDS];
+  desktop_open_waiters(events);
+  size_t count = terminal_waiters(events+DESKTOP_OPEN_FDS);
+  assert(poll(events,DESKTOP_OPEN_FDS+count,20) >= 0 || errno == EINTR);
+  desktop_open_poll(events,hal.millis(),true);
+  terminal_poll(events+DESKTOP_OPEN_FDS,count,hal.millis());
+}
+
+static void wait_layout(void) {
+  uint64_t deadline = hal.millis()+4000;
+  while (!terminal_layout_available() && hal.millis() < deadline) pump_layout();
+  assert(terminal_layout_available());
+}
+
+static void check_layout(void) {
+  desktop_open_start();
+  const struct passwd *user = getpwnam("agenticos");
+  assert(user && user->pw_uid);
+  const char opaque[] = "/home/agenticos/layout-\xff";
+  const char vanished[] = "/home/agenticos/layout-vanished";
+  assert(!mkdir(opaque,0700) && !chown(opaque,user->pw_uid,user->pw_gid));
+  assert(!mkdir(vanished,0700) && !chown(vanished,user->pw_uid,user->pw_gid));
+  check_terminal_cli_args("--terminal-layout","show","--json",true,0,"null");
+  check_terminal_cli_args("--terminal-layout","open","--ui",true,0,"m");
+  terminal_open_directory(opaque);
+  struct Terminal *original = terminal_current(false);
+  wait_cell(original,0,0,'$');
+  strcpy(tabs[0].title,"維運配置 🌊");
+  split_pane(true);
+  struct Terminal *bottom = terminal_current(false);
+  wait_cell(bottom,0,0,'$');
+  tabs[0].split_at = 645;
+  original->font_step = -1;
+  bottom->font_step = 2;
+  terminal_open_directory(vanished);
+  wait_cell(terminal_current(false),0,0,'$');
+  strcpy(tabs[1].title,"診斷");
+  select_tab(0);
+  feed_text(bottom,"NOT-A-LAYOUT-FIELD");
+  unsigned char data[TERMINAL_LAYOUT_LIMIT];
+  size_t size = terminal_layout_snapshot(data,sizeof data);
+  assert(size > 6 && !memmem(data,size,"NOT-A-LAYOUT-FIELD",18));
+  assert(terminal_layout_restore(data,size-1) == 6 && tab_count == 2);
+
+  const struct Window *window = window_get(WIN_TERMINAL);
+  struct ControlRect tab = tab_rect(terminal_tabs_layout(window->w-4),0);
+  assert(linux_context_menu(window->x+2+tab.x+12,window->y+36+tab.y+10,WIDTH,HEIGHT));
+  key(KEY_UP);              /* 重新命名分頁 */
+  key(KEY_UP);              /* 開啟配置 */
+  key(KEY_UP);              /* 儲存配置 */
+  key(KEY_ENTER);
+  wait_layout();
+  assert(bottom->input_notice == T_terminal_layout_saved);
+  check_terminal_cli_args("--terminal-layout","show","--json",true,0,"\"path_hex\":\"2f686f6d652f6167656e7469636f732f6c61796f75742dff\"");
+  check_terminal_cli_args("--terminal-layout","show","--summary-json",true,0,"\"title\":\"維運配置 🌊\",\"active_pane\":2,\"split\":\"rows\",\"split_ratio\":645");
+  check_terminal_cli_args("--terminal-layout","save",NULL,false,1,NULL);
+  assert(!rmdir(vanished));
+  pid_t original_pid = original->child;
+  terminal_layout_action(false);
+  wait_layout();
+  assert(tab_count == 4 && active_tab == 2 && terminal_current(false)->input_notice == T_terminal_layout_opened);
+  assert(tabs[0].panes[0] == original && original->child == original_pid);
+  assert(tabs[2].below && tabs[2].split_at == 645 && !strcmp(tabs[2].title,"維運配置 🌊"));
+  assert(tabs[2].focus == 1 && tabs[2].panes[0]->font_step == -1 && tabs[2].panes[1]->font_step == 2);
+  assert(tabs[2].panes[0]->child != original_pid);
+  char path[PATH_MAX] = {0};
+  uint64_t deadline = hal.millis()+4000;
+  while (!terminal_working_directory(path,sizeof path) && hal.millis() < deadline) wait_io();
+  assert(!strcmp(path,opaque));
+  select_tab(3);
+  path[0] = 0;
+  deadline = hal.millis()+4000;
+  while (!terminal_working_directory(path,sizeof path) && hal.millis() < deadline) wait_io();
+  assert(!strcmp(path,"/home/agenticos"));
+  while (tab_count < 7) open_tab();
+  check_terminal_cli_args("--terminal-layout","open",NULL,true,1,NULL);
+  assert(tab_count == 7 && tabs[0].panes[0] == original);
+  window_close(WIN_TERMINAL);
+  check_terminal_cli_args("--terminal-layout","open",NULL,true,0,"已開啟終端機配置");
+  assert(tab_count == 2 && active_tab == 0 && tabs[0].focus == 1);
+  render(getenv("AOS_TERMINAL_LAYOUT_SCREENSHOT"));
+  window_close(WIN_TERMINAL);
+  puts("終端機配置通過 GUI 與 CLI 儲存開啟、附加分頁、非 UTF-8 路徑、目錄失效回退、焦點、分割比例與字級驗證。");
+}
+
 static void pump_transcript(void) {
-  struct pollfd picker = {.fd=file_picker_fd(),.events=POLLIN};
-  poll(&picker,1,20);
-  terminal_poll();
+  struct pollfd waiters[TERMINAL_POLL_FDS+1] = {{.fd=file_picker_fd(),.events=POLLIN}};
+  size_t count = terminal_waiters(waiters+1);
+  int ready = poll(waiters,count+1,20);
+  terminal_poll(ready >= 0 ? waiters+1 : NULL,count,hal.millis());
   file_picker_poll();
 }
 
@@ -909,7 +1052,7 @@ static void check_transcript(void) {
   linux_surface_key(KEY_LEFT_SUPER,false);
   assert(window_focus() == WIN_FILE_PICKER && transcript.text);
   window_close(WIN_FILE_PICKER);
-  terminal_poll();
+  wait_io();
   assert(!transcript.text && access(selection,F_OK) < 0);
   const struct Window *window = window_get(WIN_TERMINAL);
   assert(linux_context_menu(window->x+26,window->y+TERMINAL_TAB_STRIP+46,WIDTH,HEIGHT));
@@ -944,7 +1087,7 @@ static void check_transcript(void) {
   int socket_buffer = 4096;
   assert(!setsockopt(transcript.stream,SOL_SOCKET,SO_SNDBUF,&socket_buffer,sizeof socket_buffer));
   window_close(WIN_FILE_PICKER);
-  poll_transcript();
+  poll_transcript(POLLIN | POLLOUT);
   assert(transcript.sent > 0 && transcript.sent < transcript.length);
   deadline = hal.millis()+5000;
   while (transcript.child) {
@@ -1107,6 +1250,11 @@ int main(int argc, char **argv) {
   }
   desktop_set_language(1);
   windows_size(WIDTH, HEIGHT);
+  check_pty_events();
+  if (getenv("AOS_TERMINAL_LAYOUT")) {
+    check_layout();
+    return 0;
+  }
   if (getenv("AOS_TERMINAL_TAB_NAMES")) {
     check_tab_names();
     return 0;

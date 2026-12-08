@@ -1,4 +1,5 @@
 #pragma once
+#include "icons.h"
 #include "windows.h"
 
 struct ControlRect;
@@ -16,8 +17,25 @@ bool shell_menu_hover(int x,int y,int height);
 bool shell_menu_scroll(int x,int y,int lines,int height);
 bool shell_menu_key(unsigned key, bool down);
 void shell_menu_tick(uint64_t now);
-void shell_settings_draw(enum WinId id, int width);
-void shell_settings_tap(enum WinId id, int x, int y, int width);
+void shell_settings_draw(enum WinId id, int width, int height);
+void shell_settings_tap(int x, int y, int width, int height);
+bool shell_settings_motion(int x,int y,int width,int height,bool down);
+void shell_settings_scroll(int x,int y,int width,int height,int lines);
+void shell_settings_hover(int x,int y,int width,int height);
+void shell_settings_cancel_scroll(void);
+bool shell_settings_key(unsigned key, bool down, bool reverse);
+const char *shell_settings_port_editor(void);
+void shell_settings_port_character(char c);
+void shell_settings_port_paste(const char *text);
+enum { SETTINGS_MATCH_LIMIT = 24, SETTINGS_REQUEST_LIMIT = 7+2048, SETTINGS_REPLY_LIMIT = 2048 };
+struct SettingsMatch {
+  const char *id, *title, *group, *category;
+  enum Icon icon;
+};
+size_t shell_settings_find(const char *query,struct SettingsMatch *matches,size_t capacity);
+bool shell_settings_open_page(const char *id);
+int shell_search_rank(const char *query,const char *title,const char *const *aliases,size_t count);
+size_t shell_settings_request(const char *request, char *reply, size_t capacity);
 void linux_open_panel(enum WinId id);
 void shell_launch_app(const char *id);
 enum { APP_DOCK_FRAME = 0x18 };

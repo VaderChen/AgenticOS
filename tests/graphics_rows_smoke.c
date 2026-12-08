@@ -12,6 +12,7 @@ enum { DOUBLE_W = 307, DOUBLE_H = 261 };
 static void check_desktop_scale(unsigned scale);
 static void check_window_border(void);
 static void check_outside_layer(void);
+static void check_trimmed_layer(void);
 
 /* 在已安裝 Vulkan 合成器的 Linux 比對局部更新與完整畫面，涵蓋狀態列、圖層與光球。 */
 int main(void) {
@@ -75,6 +76,7 @@ int main(void) {
     check_desktop_scale(2);
     check_window_border();
     check_outside_layer();
+    check_trimmed_layer();
     puts("原尺寸與兩倍縮放對通用 Vulkan 參照，四個旋轉與三種色彩格式共 336 次逐像素比對通過。");
 }
 
@@ -132,9 +134,10 @@ static void check_outside_layer(void) {
     }
     /* 狀態列的透明度可以和圖層標記相同，正文也可能有越界的索引。 */
     src[4] = GFX_LAYER_TAG + 8;
+    src[W / 2] = GFX_LAYER_TAG + 8;
     src[5 * W + 4] = GFX_LAYER_TAG + sizeof layer / sizeof *layer;
-    unsigned neighbor = LINE * W + W / 2;
-    uint32_t native = src[neighbor];
+    unsigned neighbor = LINE * W + W / 2, left = LINE * W + 3, right = LINE * W + W - 3;
+    uint32_t native = src[neighbor], left_native = src[left], right_native = src[right];
     for (unsigned rotation = 0; rotation < 360; rotation += 90) {
         struct FrameSpec f = {
             .sw = W, .sh = H, .dw = 2 * (rotation % 180 ? H : W), .dh = 2 * (rotation % 180 ? W : H),
@@ -142,32 +145,88 @@ static void check_outside_layer(void) {
             .layer_pixels = sizeof layer / sizeof *layer, .layer_rgba = rotation % 180 != 0,
         };
         struct DamageHistory history = {0};
-        struct Region area = graphics_project(&f, 0, 0, W, LINE);
-        for (unsigned overlap = 0; overlap < 2; ++overlap) {
-            src[neighbor] = overlap ? GFX_LAYER_TAG + 12 : native;
+        for (unsigned mode = 0; mode < 4; ++mode) {
+            src[neighbor] = mode & 1 ? GFX_LAYER_TAG + 12 : native;
+            src[left] = mode >= 2 ? GFX_LAYER_TAG + 20 : left_native;
+            src[right] = mode >= 2 ? GFX_LAYER_TAG + 47 : right_native;
             f.x = f.y = 0; f.w = f.dw; f.h = f.dh;
             graphics_damage(&history, &f, src, layer);
             const struct LayerRow *rows = graphics_layer_rows(&history, &f);
             const uint32_t *full = graphics_frame(&f, src, layer, rows, false);
             assert(rows && full);
             memcpy(reference, full, sizeof reference);
-            f.x = area.x; f.y = area.y; f.w = area.w; f.h = area.h;
-            struct Region tile = graphics_source_tile(&f);
-            assert(tile.w == W && tile.h > H / 2 && tile.h <= H * 3 / 4 && tile.y + tile.h > LINE);
-            const uint32_t *part = graphics_frame(&f, src, layer, rows, false);
-            assert(part);
-            size_t full_input = (W * H + f.layer_pixels) * sizeof *part;
-            size_t tile_input = (size_t)tile.w * tile.h * sizeof *part;
-            assert((uintptr_t)full - (uintptr_t)part ==
-                   (!overlap && graphics_supports_tiles() ? full_input - tile_input : 0));
-            for (unsigned y = 0; y < f.h; ++y)
-                assert(!memcmp(part + (size_t)y * f.w, reference + (size_t)(f.y + y) * f.dw + f.x,
-                               f.w * sizeof *part));
+            for (unsigned cropped = 0; cropped < 2; ++cropped) {
+                struct Region area = graphics_project(&f, cropped ? 16 : 0, 0, cropped ? W - 16 : W, LINE);
+                f.x = area.x; f.y = area.y; f.w = area.w; f.h = area.h;
+                struct Region tile = graphics_source_tile(&f);
+                size_t count = (size_t)tile.w * tile.h;
+                assert(count > W * H / 2 && count <= W * H * 3 / 4 && tile.y + tile.h > LINE);
+                if (cropped) assert(tile.x > 3 && tile.x + tile.w <= W - 3);
+                const uint32_t *part = graphics_frame(&f, src, layer, rows, false);
+                assert(part);
+                /* 裁切可落在非連續索引之間的空白段，這時不用傳列索引估計的圖層資料。 */
+                unsigned visible = mode >= 2 ? (cropped && mode == 2 ? 0 : 48) : mode ? 13 : 0;
+                size_t saved = (W * H + f.layer_pixels - count - visible) * sizeof *part;
+                size_t actual = (uintptr_t)full - (uintptr_t)part;
+                if (actual != (graphics_supports_tiles() ? saved : 0))
+                    fprintf(stderr, "旋轉 %u、圖層情境 %u、裁切 %u 的上傳縮減為 %zu，預期 %zu 位元組\n",
+                            rotation, mode, cropped, actual, graphics_supports_tiles() ? saved : 0);
+                assert(actual == (graphics_supports_tiles() ? saved : 0));
+                for (unsigned y = 0; y < f.h; ++y)
+                    assert(!memcmp(part + (size_t)y * f.w, reference + (size_t)(f.y + y) * f.dw + f.x,
+                                   f.w * sizeof *part));
+            }
         }
         free(history.layer);
         free(history.screen);
     }
-    puts("跨列重繪避開無關圖層，四個旋轉方向與相鄰列取樣驗證通過。");
+    puts("大型局部更新的原生裁切、稀疏圖層與四個旋轉方向逐像素比對通過。");
+}
+
+static void check_trimmed_layer(void) {
+    enum { W = 181, H = 117, BAR = 16, WIDTH = 120, ROWS = 22, COUNT = W * H };
+    static uint32_t src[COUNT], layer[COUNT], reference[4 * COUNT];
+    for (unsigned i = 0; i < COUNT; ++i) layer[i] = i * 0x34977u;
+    for (unsigned mode = 0; mode < 3; ++mode) {
+        for (unsigned i = 0; i < COUNT; ++i)
+            src[i] = i < BAR * W ? 0xfe192738u : i * 57947u & 0xffffffu;
+        /* 狀態列上位元組碰巧也是圖層標記，且圖層大小以外的索引仍保留原始色。 */
+        src[BAR * W + 12] = GFX_LAYER_TAG + COUNT;
+        unsigned visible = 0;
+        if (mode) {
+            for (unsigned y = 0; y < ROWS; ++y) for (unsigned x = 0; x < WIDTH; ++x)
+                src[(BAR+y)*W+x+10] = GFX_LAYER_TAG + y*WIDTH+x;
+            visible = WIDTH * ROWS;
+            if (mode == 2) {
+                /* 同一列在原生遮擋區兩側仍有不連續的有效索引。 */
+                src[BAR * W + 81] = 0x2716b2;
+                src[BAR * W + 128] = GFX_LAYER_TAG + 3001;
+                visible = 3002;
+            }
+        }
+        for (unsigned rotation = 0; rotation < 360; rotation += 90) {
+            bool quarter = rotation % 180 != 0;
+            struct FrameSpec frame = {.sw=W, .sh=H, .dw=2*(quarter ? H : W), .dh=2*(quarter ? W : H),
+                                      .rotation=rotation, .format={264,136,8,392}, .bar_height=BAR,
+                                      .layer_pixels=COUNT, .layer_rgba=GFX_LAYER_RGBA};
+            frame.w = frame.dw;
+            frame.h = frame.dh;
+            const uint32_t *base = graphics_frame(&frame, src, layer, NULL, false);
+            assert(base);
+            memcpy(reference, base, sizeof reference);
+            struct DamageHistory history = {0};
+            graphics_damage(&history, &frame, src, layer);
+            const struct LayerRow *rows = graphics_layer_rows(&history, &frame);
+            assert(rows);
+            const uint32_t *result = graphics_frame(&frame, src, layer, rows, false);
+            assert(result && !memcmp(result, reference, sizeof reference));
+            assert((uintptr_t)base - (uintptr_t)result ==
+                   (graphics_supports_tiles() ? (COUNT - visible) * sizeof *result : 0));
+            free(history.screen);
+            free(history.layer);
+        }
+    }
+    puts("全幅合成略過被遮住的圖層尾端。透明狀態列、RGBA、越界及非連續索引逐像素一致。");
 }
 
 static void check_desktop_scale(unsigned scale) {

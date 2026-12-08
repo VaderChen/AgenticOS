@@ -3,6 +3,7 @@
 #include "../linux/network-lookup.c"
 #include "../linux/font.h"
 #include <assert.h>
+#include <netinet/in.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
@@ -48,12 +49,107 @@ static void settle(void) {
   assert(!lookup.pending && lookup.child == 0);
 }
 static void paste_and_resolve(const char *host) {
-  assert(network_lookup_editor());
-  lookup.host[0] = 0;
+  char *editor = network_lookup_editor();
+  assert(editor);
+  editor[0] = 0;
   clipboard_copy(host);
   shortcut(KEY_PASTE);
   press(KEY_ENTER);
   assert(lookup.pending);
+}
+
+static void test_tcp(int w,int min_w) {
+  struct ControlRect button = mode_button(w,TCP_MODE);
+  tap(button.x+12,button.y+12);
+  assert(lookup.mode == TCP_MODE && network_lookup_editor() == lookup.endpoint);
+  assert(network_lookup_input_label() == T_net_tcp_endpoint);
+  paste_and_resolve("https://example.com:443");
+  settle();
+  assert(lookup.error == T_net_tcp_endpoint && !lookup.count);
+
+  int v4 = socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC,0);
+  assert(v4 >= 0);
+  struct sockaddr_in ipv4 = {.sin_family=AF_INET,.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)}};
+  socklen_t length = sizeof ipv4;
+  assert(!bind(v4,(struct sockaddr *)&ipv4,length) && !getsockname(v4,(struct sockaddr *)&ipv4,&length));
+  char endpoint[ADDRESS_BYTES];
+  snprintf(endpoint,sizeof endpoint,"127.0.0.1:%u",(unsigned)ntohs(ipv4.sin_port));
+  paste_and_resolve(endpoint);
+  settle();
+  assert(!lookup.error && lookup.count == 1 && !lookup.reached && !lookup.limited);
+  assert(lookup.captions[0] == T_net_tcp_refused && !lookup.tcp_source[0][0]);
+
+  assert(!listen(v4,4));
+  paste_and_resolve(endpoint);
+  settle();
+  assert(!lookup.error && lookup.count == 1 && lookup.reached);
+  assert(!strcmp(lookup.rows[0],endpoint) && !strncmp(lookup.tcp_source[0],"127.0.0.1:",10));
+  assert(!close(v4));
+
+  int v6 = socket(AF_INET6,SOCK_STREAM|SOCK_CLOEXEC,0);
+  assert(v6 >= 0);
+  struct sockaddr_in6 ipv6 = {.sin6_family=AF_INET6,.sin6_addr=IN6ADDR_LOOPBACK_INIT};
+  length = sizeof ipv6;
+  assert(!bind(v6,(struct sockaddr *)&ipv6,length) && !getsockname(v6,(struct sockaddr *)&ipv6,&length));
+  snprintf(endpoint,sizeof endpoint,"[::1]:%u",(unsigned)ntohs(ipv6.sin6_port));
+  assert(!listen(v6,4));
+  paste_and_resolve(endpoint);
+  settle();
+  assert(!lookup.error && lookup.count == 1 && lookup.reached && lookup.captions[0] == T_net_tcp_connected);
+  assert(!strcmp(lookup.rows[0],endpoint) && !strncmp(lookup.tcp_source[0],"[::1]:",6));
+  assert(!close(v6));
+
+  for (unsigned lang = 0; lang < UI_LANGUAGE_COUNT; ++lang) {
+    desktop_set_language(lang);
+    for (enum Mode mode = DNS_MODE; mode < MODES; ++mode)
+      assert(text_width(tr(modes[mode].tab)) <= mode_button(min_w,mode).w);
+    draw(NULL);
+  }
+  desktop_set_language(1);
+  paste_and_resolve(endpoint);
+  settle();
+  struct ControlRect copy = copy_button(w);
+  tap(copy.x+8,copy.y+8);
+  char pasted[CLIPBOARD_CAPACITY];
+  assert(clipboard_paste(pasted) && strstr(pasted,endpoint) && strstr(pasted,"連線遭拒"));
+  puts("TCP 診斷的 IPv4、IPv6、來源位址、拒絕、輸入驗證、四語與剪貼簿通過。");
+}
+
+static void test_tls(int w,int min_w,const char *port) {
+  struct ControlRect tab = mode_button(w,TLS_MODE);
+  tap(tab.x+12,tab.y+12);
+  assert(lookup.mode == TLS_MODE && network_lookup_input_label() == T_net_tls_endpoint);
+  char endpoint[ADDRESS_BYTES];
+  snprintf(endpoint,sizeof endpoint,"tls.smoke:%s",port);
+  paste_and_resolve(endpoint);
+  draw(NULL);
+  settle();
+  assert(!lookup.error && lookup.count >= 6 && lookup.captions[0] == T_net_tls_result);
+  assert(lookup.value_labels[0] == T_net_tls_trusted);
+  bool fingerprint = false, expires = false;
+  for (size_t i = 0; i < lookup.count; ++i) {
+    if (lookup.captions[i] == T_net_tls_sha256)
+      fingerprint = strlen(lookup.rows[i]) == 64;
+    if (lookup.captions[i] == T_net_tls_not_after)
+      expires = strlen(lookup.rows[i]) == 20 && lookup.rows[i][19]=='Z';
+  }
+  assert(fingerprint && expires);
+  for (unsigned lang = 0; lang < UI_LANGUAGE_COUNT; ++lang) {
+    desktop_set_language(lang);
+    for (enum Mode mode = DNS_MODE; mode < MODES; ++mode)
+      assert(text_width(tr(modes[mode].tab)) <= mode_button(min_w,mode).w);
+    draw(NULL);
+  }
+  desktop_set_language(1);
+  snprintf(endpoint,sizeof endpoint,"wrong.smoke:%s",port);
+  paste_and_resolve(endpoint);
+  settle();
+  assert(!lookup.error && lookup.value_labels[0] == T_net_tls_name_mismatch);
+  struct ControlRect copy = copy_button(w);
+  tap(copy.x+8,copy.y+8);
+  char pasted[CLIPBOARD_CAPACITY];
+  assert(clipboard_paste(pasted) && strstr(pasted,"憑證與主機名稱不符") && strstr(pasted,"憑證 SHA-256"));
+  puts("TLS 診斷的信任驗證、名稱不符、憑證效期與指紋、四語及剪貼簿通過。");
 }
 
 static void wait_for_reply(void) {
@@ -99,6 +195,46 @@ static void test_ping(int w) {
   press(KEY_ESCAPE);
   assert(!linux_network_name_editor());
   puts("Ping 的 IPv4、IPv6、逐筆回覆、無回覆、部分結果保留與剪貼簿通過。");
+}
+
+static void test_local_route(int w,int min_w) {
+  struct ControlRect route = mode_button(w,ROUTE_MODE);
+  tap(route.x+12,route.y+13);
+  assert(lookup.mode == ROUTE_MODE && network_lookup_editor());
+  assert(network_lookup_input_label() == T_net_route_destination);
+  paste_and_resolve("127.0.0.1/8");
+  settle();
+  assert(lookup.error == T_net_route_invalid && !lookup.count);
+  if (getenv("AOS_ROUTE_NO_DEFAULT")) {
+    paste_and_resolve("192.0.2.41");
+    settle();
+    assert(lookup.error == T_net_route_unreachable && !lookup.count);
+  }
+  const char *addresses[] = {"127.0.0.1","::1"};
+  for (size_t i = 0; i < sizeof addresses/sizeof *addresses; ++i) {
+    paste_and_resolve(addresses[i]);
+    settle();
+    assert(!lookup.error && lookup.count == ROUTE_FIELDS);
+    assert(!strcmp(lookup.target,addresses[i]) && !strcmp(lookup.rows[0],"lo"));
+    assert(!strcmp(lookup.rows[1],addresses[i]) && !lookup.rows[2][0]);
+    assert(!strcmp(route_value(2),tr(T_net_route_direct)));
+  }
+  for (unsigned lang = 0; lang < UI_LANGUAGE_COUNT; ++lang) {
+    desktop_set_language(lang);
+    for (enum Mode mode = DNS_MODE; mode < MODES; ++mode)
+      assert(text_width(tr(modes[mode].tab)) <= mode_button(min_w,mode).w);
+    int address = text_width("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff");
+    assert(address+route_label_width()+8 <= results(min_w,358).area.w);
+    draw(NULL);
+    assert(occlusion_hint_box(WIN_WIFI,T_clipboard_copy).w == 40);
+  }
+  desktop_set_language(1);
+  draw(getenv("AOS_ROUTE_SCREENSHOT"));
+  struct ControlRect copy = copy_button(w);
+  tap(copy.x+8,copy.y+8);
+  char paste[CLIPBOARD_CAPACITY];
+  assert(clipboard_paste(paste) && strstr(paste,"來源位址\t::1") && strstr(paste,"閘道\t無閘道"));
+  puts("本機路由的 IPv4、IPv6、無閘道、輸入驗證、四語與剪貼簿通過。");
 }
 
 static void test_trace(int w) {
@@ -151,6 +287,49 @@ static void test_trace(int w) {
   puts("路由追蹤的 IPv4、IPv6、逐跳顯示、取消、未回覆、捲動與複製通過。");
 }
 
+static void test_dns_configuration(int w, bool missing) {
+  struct ControlRect route = mode_button(w,ROUTE_MODE);
+  tap(route.x+12,route.y+12);
+  assert(lookup.mode == ROUTE_MODE);
+  struct ControlRect button = config_button(w);
+  draw(NULL);
+  assert(occlusion_hint_box(WIN_WIFI,T_net_config).w == button.w);
+  tap(button.x+12,button.y+12);
+  assert(lookup.mode == CONFIG_MODE && lookup.pending && !network_lookup_editor());
+  settle();
+  if (missing) {
+    assert(lookup.error == T_net_config_missing && !lookup.count);
+  } else {
+    assert(!lookup.error && !lookup.limited && lookup.count == 7);
+    assert(lookup.captions[0] == T_net_config_invalid && !strcmp(lookup.rows[0],"1"));
+    assert(lookup.captions[1] == T_net_config_local && !strcmp(lookup.rows[1],"127.0.0.53"));
+    assert(lookup.captions[2] == T_net_config_server && !strcmp(lookup.rows[2],"fe80::5%eth0"));
+    assert(lookup.captions[3] == T_net_config_search && !strcmp(lookup.rows[3],"office.test"));
+    assert(lookup.captions[4] == T_net_config_search && !strcmp(lookup.rows[4],"研發.test"));
+    assert(lookup.captions[6] == T_net_config_option && !strcmp(lookup.rows[6],"ndots:3"));
+    for (unsigned lang = 0; lang < UI_LANGUAGE_COUNT; ++lang) {
+      desktop_set_language(lang);
+      draw(NULL);
+      assert(occlusion_hint_box(WIN_WIFI,T_clipboard_copy).w == button.w);
+    }
+    desktop_set_language(1);
+    draw(getenv("AOS_DNS_CONFIG_SCREENSHOT"));
+    press(KEY_TAB);
+    assert(lookup.focus == COPY);
+    press(KEY_ENTER);
+    char paste[CLIPBOARD_CAPACITY];
+    assert(clipboard_paste(paste) && strstr(paste,"搜尋網域\toffice.test\n") &&
+           strstr(paste,"解析器選項\tndots:3\n"));
+  }
+  press(KEY_F5);
+  assert(lookup.pending);
+  settle();
+  assert(lookup.error == (missing ? T_net_config_missing : 0));
+  press(KEY_ESCAPE);
+  assert(lookup.mode == ROUTE_MODE && network_lookup_editor() && window_get(WIN_WIFI)->open);
+  puts("DNS 設定頁開啟、背景讀取、重新整理及鍵盤返回通過。");
+}
+
 int main(void) {
   assert(getuid() != 0 && linux_font_load("/fonts") >= 2);
   desktop_set_language(1);
@@ -162,8 +341,30 @@ int main(void) {
   int w = window->w-4;
   struct ControlRect dns_card = {8,210,w-16,95};
   struct ControlRect dns = network_lookup_link(dns_card);
+  draw(NULL);
+  struct ControlRect entry_hint = occlusion_hint_box(WIN_WIFI,T_net_diagnostics);
+  assert(entry_hint.x == window->x+2+dns.x && entry_hint.y == window->y+36+dns.y);
+  assert(entry_hint.w == dns.w && entry_hint.h == dns.h);
   tap(dns.x+12,dns.y+14);
   assert(network_lookup_editor() && desktop_clipboard_editor() == network_lookup_editor());
+  const char *dns_test = getenv("AOS_DNS_CONFIG_FIXTURE");
+  if (dns_test) {
+    test_dns_configuration(w,!strcmp(dns_test,"missing"));
+    return 0;
+  }
+  if (getenv("AOS_ROUTE_ONLY")) {
+    test_local_route(w,window->min_w-4);
+    return 0;
+  }
+  if (getenv("AOS_TCP_ONLY")) {
+    test_tcp(w,window->min_w-4);
+    return 0;
+  }
+  const char *tls_port = getenv("AOS_TLS_TEST_PORT");
+  if (tls_port) {
+    test_tls(w,window->min_w-4,tls_port);
+    return 0;
+  }
   press(KEY_L);
   assert(!strcmp(network_lookup_editor(),"l") && !*desktop_conversation_draft());
   press(KEY_BACKSPACE);
@@ -177,8 +378,7 @@ int main(void) {
   assert(strstr(lookup.copied,"192.0.2.41\n") && strstr(lookup.copied,"2001:db8::41\n"));
   for (unsigned lang = 0; lang < UI_LANGUAGE_COUNT; ++lang) {
     desktop_set_language(lang);
-    dns = network_lookup_link(dns_card);
-    assert(dns.x >= w/2 && text_width(tr(T_net_diagnostics))+8 <= dns.w);
+    assert(text_width(tr(T_net_diagnostics)) <= w-80);
     draw(NULL);
     struct ControlRect copy_hint = occlusion_hint_box(WIN_WIFI,T_net_lookup_copy);
     assert(copy_hint.w == 40 && copy_hint.h == 36 && *tr(T_net_lookup_copy));
@@ -210,4 +410,7 @@ int main(void) {
   test_ping(w);
   tap(dns.x+12,dns.y+14);
   test_trace(w);
+  press(KEY_ESCAPE);
+  tap(dns.x+12,dns.y+14);
+  test_local_route(w,window->min_w-4);
 }

@@ -8,6 +8,7 @@ use std::{
 };
 
 mod busybox_init;
+pub mod dependencies;
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -96,6 +97,9 @@ pub struct Service {
     pub detail: String,
     /// OpenRC 執行層級、systemd 單元檔設定或 BusyBox init 的啟動方式。
     pub configuration: Option<Vec<String>>,
+    /// OpenRC 的 default 登錄狀態，或可由 systemd 切換的持久啟動設定。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub startup_enabled: Option<bool>,
     pub description: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pid: Option<u32>,
@@ -125,8 +129,25 @@ impl Service {
             state: State::Unknown,
             detail: String::new(),
             configuration: None,
+            startup_enabled: None,
             description: String::new(),
             pid: None,
+        }
+    }
+
+    fn startup_state(&self, manager: Manager) -> Option<bool> {
+        if !controllable(manager, &self.name) {
+            return None;
+        }
+        let configuration = self.configuration.as_deref()?;
+        match manager {
+            Manager::OpenRc => Some(configuration.iter().any(|level| level == "default")),
+            Manager::Systemd => match configuration {
+                [state] if state == "enabled" => Some(true),
+                [state] if state == "disabled" => Some(false),
+                _ => None,
+            },
+            Manager::Busybox => None,
         }
     }
 }
@@ -168,35 +189,70 @@ pub fn controllable(manager: Manager, name: &str) -> bool {
         }
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn control_command<'a>(
+    manager: Manager,
+    action: &'a str,
+    name: &'a str,
+) -> Option<(&'static str, Vec<&'a str>)> {
+    match (manager, action) {
+        (Manager::OpenRc, "enable") => Some(("rc-update", vec!["add", name, "default"])),
+        (Manager::OpenRc, "disable") => Some(("rc-update", vec!["del", name, "default"])),
+        (Manager::OpenRc, _) => Some(("rc-service", vec!["--", name, action])),
+        (Manager::Systemd, _) => Some((
+            "systemctl",
+            vec!["--no-pager", "--no-ask-password", action, "--", name],
+        )),
+        (Manager::Busybox, _) => None,
+    }
+}
+
 /// 執行單一服務的原生命令。桌面以清單識別碼查回完整名稱。
 #[cfg(target_os = "linux")]
 pub fn control(action: &str, target: &str, by_id: bool) -> Result<()> {
     use std::process::Stdio;
 
     ensure!(unsafe { libc::geteuid() } == 0, "服務管理需要 root 權限");
-    ensure!(
-        matches!(action, "start" | "stop" | "restart"),
-        "未知的服務操作"
-    );
+    let startup = match action {
+        "enable" => Some(true),
+        "disable" => Some(false),
+        "start" | "stop" | "restart" => None,
+        _ => anyhow::bail!("未知的服務操作"),
+    };
     let manager = Manager::detect().context("未偵測到支援的系統服務管理器")?;
-    let binary = match manager {
-        Manager::OpenRc => "rc-service",
-        Manager::Systemd => "systemctl",
-        Manager::Busybox => anyhow::bail!("BusyBox init 僅提供服務狀態查詢"),
-    };
-    let service;
-    let name = if by_id {
-        service = service_for_id(manager, target)?;
-        &service.name
+    ensure!(
+        !matches!(manager, Manager::Busybox),
+        "BusyBox init 僅提供服務狀態查詢"
+    );
+    if !by_id {
+        ensure!(controllable(manager, target), "請指定單一、完整的服務名稱");
+    }
+    let service = if by_id {
+        Some(service_for_id(manager, target)?)
+    } else if startup.is_some() {
+        Some(
+            snapshot(manager)?
+                .into_iter()
+                .find(|service| service.name == target)
+                .context("找不到指定的服務")?,
+        )
     } else {
-        target
+        None
     };
+    let name = service.as_ref().map_or(target, |service| service.name.as_str());
     ensure!(controllable(manager, name), "請指定單一、完整的服務名稱");
+    if let Some(desired) = startup {
+        let current = service
+            .as_ref()
+            .and_then(|service| service.startup_enabled)
+            .context("這項服務的開機啟動設定無法切換")?;
+        if current == desired {
+            return Ok(());
+        }
+    }
+    let (binary, args) = control_command(manager, action, name).context("服務管理器未提供此操作")?;
     let mut command = manager_command(binary)?;
-    match manager {
-        Manager::OpenRc => command.args(["--", name, action]),
-        _ => command.args(["--no-pager", "--no-ask-password", action, "--", name]),
-    };
+    command.args(args);
     // 服務管理器自行等待作業完成，服務程序不會繼承桌面的輸出管線。
     command.stdin(Stdio::null()).stdout(Stdio::null());
     if by_id {
@@ -307,7 +363,7 @@ fn systemd_services(loaded: &str, configuration: Option<&str>) -> Vec<Service> {
 
 pub fn snapshot(manager: Manager) -> Result<Vec<Service>> {
     let deadline = Instant::now() + Duration::from_secs(8);
-    match manager {
+    let mut rows = match manager {
         Manager::OpenRc => {
             let states = command(
                 manager,
@@ -320,19 +376,23 @@ pub fn snapshot(manager: Manager) -> Result<Vec<Service>> {
                 deadline,
             )
             .ok();
-            Ok(openrc_services(&states, levels.as_deref()))
+            openrc_services(&states, levels.as_deref())
         }
         Manager::Systemd => {
             let loaded = command(manager, SYSTEMD_ACTIVE, deadline)?;
             let configured = command(manager, SYSTEMD_CONFIGURED, deadline).ok();
-            Ok(systemd_services(&loaded, configured.as_deref()))
+            systemd_services(&loaded, configured.as_deref())
         }
         Manager::Busybox => busybox_init::snapshot(
             Path::new("/etc/inittab"),
             Path::new("/proc"),
             Path::new("/run/agenticos-init"),
-        ),
+        )?,
+    };
+    for service in &mut rows {
+        service.startup_enabled = service.startup_state(manager);
     }
+    Ok(rows)
 }
 
 #[cfg(test)]
@@ -356,18 +416,21 @@ mod tests {
     fn openrc_lists_stopped_services_and_excludes_dynamic_groups_from_boot_configuration() {
         let states = "foo = stopped\nsshd = started 01:02:03 (1)\nnet = crashed\n";
         let levels =
-            "[default]\nsshd = started\n[boot]\nsshd = started\n[Dynamic manual]\nnet = crashed\n";
+            "[default]\nsshd = started\n[boot]\nfoo = stopped\nsshd = started\n[Dynamic manual]\nnet = crashed\n";
         let list = openrc_services(states, Some(levels));
         assert_eq!(list[0].name, "foo");
         assert_eq!(list[0].state, State::Stopped);
+        assert_eq!(list[0].startup_state(Manager::OpenRc), Some(false));
         assert_eq!(list[1].state, State::Failed);
         assert!(list[1].configuration.as_ref().unwrap().is_empty());
         assert_eq!(list[2].state, State::Running);
+        assert_eq!(list[2].startup_state(Manager::OpenRc), Some(true));
         assert_eq!(
             list[2].configuration.as_ref().unwrap(),
             &["default", "boot"]
         );
-        assert!(openrc_services(states, None)[0].configuration.is_none());
+        let without_levels = openrc_services(states, None);
+        assert_eq!(without_levels[0].startup_state(Manager::OpenRc), None);
     }
 
     #[test]
@@ -377,9 +440,45 @@ mod tests {
         let list = systemd_services(loaded, Some(configured));
         assert_eq!(list[0].name, "job@.service");
         assert_eq!(list[0].state, State::Unknown);
+        assert_eq!(list[0].startup_state(Manager::Systemd), None);
         assert_eq!(list[1].state, State::Stopped);
         assert_eq!(list[2].state, State::Running);
         assert_eq!(list[2].description, "Secure Shell");
         assert_eq!(list[2].configuration.as_ref().unwrap(), &["enabled"]);
+        assert_eq!(list[2].startup_state(Manager::Systemd), Some(true));
+    }
+
+    #[test]
+    fn systemd_only_offers_changes_to_persistent_enablement() {
+        let rows = systemd_services(
+            "",
+            Some(
+                "a.service disabled enabled\nb.service static -\nc.service masked enabled\n\
+                 d.service enabled-runtime enabled\ne.service generated -\nf.service linked enabled\n",
+            ),
+        );
+        assert_eq!(rows[0].startup_state(Manager::Systemd), Some(false));
+        assert!(rows[1..].iter().all(|row| row.startup_state(Manager::Systemd).is_none()));
+    }
+
+    #[test]
+    fn startup_actions_only_change_the_native_startup_configuration() {
+        assert_eq!(
+            control_command(Manager::OpenRc, "enable", "sshd"),
+            Some(("rc-update", vec!["add", "sshd", "default"]))
+        );
+        assert_eq!(
+            control_command(Manager::OpenRc, "disable", "sshd"),
+            Some(("rc-update", vec!["del", "sshd", "default"]))
+        );
+        assert_eq!(
+            control_command(Manager::Systemd, "disable", "sshd.service"),
+            Some(("systemctl", vec!["--no-pager", "--no-ask-password", "disable", "--", "sshd.service"]))
+        );
+        assert_eq!(
+            control_command(Manager::OpenRc, "restart", "sshd"),
+            Some(("rc-service", vec!["--", "sshd", "restart"]))
+        );
+        assert_eq!(control_command(Manager::Busybox, "enable", "sshd"), None);
     }
 }

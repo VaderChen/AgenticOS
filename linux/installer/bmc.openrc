@@ -1,0 +1,9 @@
+#!/sbin/openrc-run
+description="AgenticOS IPMI 與 Redfish 對外連線"
+command=/usr/local/bin/agenticos-monitor
+command_args="listener serve"
+supervisor=supervise-daemon
+respawn_delay=3
+output_log=/var/log/agenticos-bmc.log
+error_log=/var/log/agenticos-bmc.log
+depend() { need localmount; use net; }

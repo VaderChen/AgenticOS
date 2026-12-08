@@ -3,8 +3,10 @@
 #undef NDEBUG
 #endif
 #include <assert.h>
+#include <poll.h>
 #include <stdio.h>
 #include <string.h>
+#include "../linux/app-review.h"
 #define send_frame record_frame
 #include "../kernel/desktop.c"
 #undef send_frame
@@ -38,6 +40,7 @@ static struct ControlRect find_hint(enum WinId owner,unsigned title) {
     for (size_t i=0; i<control_hint_count; ++i)
         if (control_hints[i].owner==owner && control_hints[i].title==title)
             return control_hints[i].target;
+    fprintf(stderr,"找不到提示「%s」，視窗為 %s\n",tr(title),owner==WIN_NONE ? "桌面" : window_title(owner));
     assert(!"缺少快捷操作提示");
     return (struct ControlRect){0};
 }
@@ -47,7 +50,7 @@ static void hover_at(struct ControlRect target,bool down,bool mouse) {
 static void check_visible_window_hints(enum WinId id) {
     const struct Window *tool=window_get(id);
     for (size_t i=0; i<control_hint_count; ++i) {
-        if (control_hints[i].owner!=id) continue;
+        if (control_hints[i].owner!=id || !control_hints[i].title) continue;
         struct ControlRect box=control_hints[i].target;
         assert(box.x>=tool->x && box.y>=tool->y && box.x+box.w<=tool->x+tool->w && box.y+box.h<=tool->y+tool->h);
         hover_at(box,false,true);
@@ -79,6 +82,7 @@ static void check_window_hints(void) {
         hover_at(maximize,false,true);
         assert(tool->placement==WINDOW_MAXIMIZED);
         draw();
+        check_visible_window_hints(id);
         struct ControlRect restore=find_hint(id,T_window_restore);
         hover_at(restore,true,true);
         hover_at(restore,false,true);
@@ -131,8 +135,10 @@ static void check_window_sizes(void) {
                     draw();
                     check_visible_window_hints(id);
                 }
-                find_hint(id,T_window_close);
-                window_close(id);
+                struct ControlRect close=find_hint(id,T_window_close);
+                hover_at(close,true,true);
+                hover_at(close,false,true);
+                assert(!window_get(id)->open);
             }
         }
         printf("四語系與最小尺寸的 %u 種原生視窗提示通過，畫面為 %d × %d\n",
@@ -191,6 +197,10 @@ static void check_modal_and_restoration_hints(void) {
     file_picker_open(WIN_TEXT_EDITOR,"/","*",unexpected_picker_choice,NULL);
     assert(window_focus()==WIN_FILE_PICKER && file_picker_belongs_to(WIN_TEXT_EDITOR));
     draw();
+    struct ControlRect hidden=find_hint(WIN_FILE_PICKER,T_picker_hidden);
+    assert(hidden.w==40 && hidden.h==36);
+    hover_at(hidden,false,true);
+    assert(hovered_control().title==T_picker_hidden);
     hover_at(old_minimize,false,true);
     assert(hovered_control().owner!=WIN_TEXT_EDITOR);
     struct ControlRect close=find_hint(WIN_TEXT_EDITOR,T_window_close);
@@ -213,6 +223,23 @@ static void check_modal_and_restoration_hints(void) {
     assert(window_focus()==WIN_TIME && !window_get(WIN_TIME)->minimized);
     window_close(WIN_TIME);
     window_close(WIN_FILES);
+
+    text_editor_show();
+    text_editor_insert("尚未儲存的測試文字");
+    draw();
+    struct ControlRect open=find_hint(WIN_TEXT_EDITOR,T_open);
+    struct ControlRect editor_close=find_hint(WIN_TEXT_EDITOR,T_window_close);
+    hover_at(editor_close,true,true);
+    hover_at(editor_close,false,true);
+    assert(window_get(WIN_TEXT_EDITOR)->open);
+    draw();
+    hover_at(open,false,true);
+    assert(!hovered_control().title);
+    hover_at(editor_close,false,true);
+    assert(hovered_control().title==T_window_close);
+    text_editor_key(KEY_RIGHT,true,false,false);
+    text_editor_key(KEY_ENTER,true,false,false);
+    assert(!window_get(WIN_TEXT_EDITOR)->open);
 }
 static void check_hint_capacity(void) {
     window_open(WIN_CALCULATOR);
@@ -229,13 +256,129 @@ static void check_hint_capacity(void) {
     assert(hovered_control().title==T_window_close && hovered_control().owner==WIN_CALCULATOR);
     window_close(WIN_CALCULATOR);
 }
-static void check_toolbar_hints(void) {
-    const unsigned titles[] = {T_conversation,T_apps,T_console,T_tool_log_title};
-    const enum WinId tools[] = {WIN_NONE,WIN_APPS,WIN_CONSOLE,WIN_TOOL_LOG};
+static void check_overlay_hints(void) {
+    window_open(WIN_CALCULATOR);
+    calculator_key(KEY_ESCAPE,true,false);
+    calculator_character('2');
+    clipboard_copy("3");
+    keyboard_toggle();
+    int bar=H-KEYBOARD_HEIGHT-KEYBOARD_BAR_HEIGHT;
+    struct ControlRect paste={W-50,bar+1,40,30}, copy={W-96,bar+1,40,30}, history={W-142,bar+1,40,30};
+    const struct ControlRect targets[]={copy,paste,history};
+    const unsigned titles[]={T_clipboard_copy,T_clipboard_paste,T_clipboard_history};
+    for (unsigned locale=0; locale<UI_LANGUAGE_COUNT; ++locale) {
+        desktop_set_language(locale);
+        for (unsigned i=0; i<sizeof titles/sizeof *titles; ++i) {
+            hover_at(targets[i],false,true);
+            draw();
+            assert(visible_hint.title==titles[i] && visible_hint.owner==WIN_NONE && *tr(titles[i]));
+        }
+    }
+    desktop_set_language(1);
+    hover_at(paste,false,true);
+    const char *preview=getenv("AOS_KEYBOARD_TOOLBAR_SCREENSHOT");
+    if (preview) snapshot(preview);
+    hover_at(paste,true,false);
+    hover_at(paste,false,false);
+    assert(!strcmp(calculator_copy_text(),"23"));
+    hover_at(copy,true,true);
+    hover_at(copy,false,true);
+    char text[CLIPBOARD_CAPACITY];
+    assert(clipboard_paste(text) && !strcmp(text,"23"));
+    hover_at(history,true,true);
+    hover_at(history,false,true);
+    assert(window_focus()==WIN_CLIPBOARD_HISTORY);
+    window_close(WIN_CLIPBOARD_HISTORY);
+    if (keyboard_visible()) keyboard_toggle();
+    window_close(WIN_CALCULATOR);
+    clipboard_clear();
+
+    notification_timer_banner("檢查通知快捷按鈕");
+    struct ControlRect dismiss={W-50,12,38,36};
+    hover_at(dismiss,false,true);
     draw();
+    assert(visible_hint.title==T_notification_hide_banner);
+    linux_pointer(W-110,30+LINUX_STATUS_HEIGHT,false,true);
+    draw();
+    assert(!visible_hint.title);
+    outgoing_kind=0;
+    hover_at(dismiss,true,true);
+    hover_at(dismiss,false,true);
+    draw();
+    assert(!notification_banner_contains(W-30,30,W) && visible_hint.title!=T_notification_hide_banner &&
+           !window_get(WIN_TIME)->open && outgoing_kind!=CONVERSATION_EXPORT_FRAME);
+}
+static void check_window_switcher_hint(void) {
+    window_open(WIN_CALCULATOR);
+    for (unsigned fullscreen=0; fullscreen<2; ++fullscreen) {
+        if (fullscreen) assert(window_fullscreen_set(WIN_CALCULATOR,true));
+        windows_switcher_open(false,false);
+        assert(windows_switcher_active());
+        draw();
+        struct ControlRect close;
+        assert(windows_switcher_close_hit(W/2+210,H/2-30,&close));
+        int bar=fullscreen ? 0 : LINUX_STATUS_HEIGHT;
+        for (unsigned locale=0; locale<UI_LANGUAGE_COUNT; ++locale) {
+            desktop_set_language(locale);
+            linux_pointer(close.x+14,close.y+14+bar,false,true);
+            draw();
+            assert(visible_hint.title==T_window_switcher_close && *tr(visible_hint.title));
+        }
+        linux_pointer(close.x+14,close.y+14+bar,true,true);
+        linux_pointer(close.x+14,close.y+14+bar,false,true);
+        assert(!windows_switcher_active() && window_focus()==WIN_CALCULATOR);
+    }
+    window_close(WIN_CALCULATOR);
+    desktop_set_language(1);
+    draw();
+}
+static void check_screenshot_overlay_hints(void) {
+    window_open(WIN_FILES);
+    assert(window_place(WIN_FILES,WINDOW_MAXIMIZED));
+    draw();
+    struct ControlRect covered=find_hint(WIN_FILES,T_window_restore);
+    assert(covered.w>0);
+    window_open(WIN_SCREENSHOT);
+    const struct Window *shot=window_get(WIN_SCREENSHOT);
+    screenshot_tap(161,183,shot->w-4,shot->h-40);
+    /* 選取延遲後，用畫面擷取按鈕啟動倒數。 */
+    screenshot_tap(75,26,shot->w-4,shot->h-40);
+    struct ControlRect cancel;
+    assert(screenshot_overlay_hit(covered.x+covered.w/2,covered.y+covered.h/2,W,&cancel));
+    hover_at(covered,false,true);
+    draw();
+    assert(!visible_hint.title);
+    hover_at(covered,true,true);
+    hover_at(covered,false,true);
+    assert(window_get(WIN_FILES)->placement==WINDOW_MAXIMIZED && !shot->open);
+    hover_at(cancel,false,true);
+    draw();
+    assert(visible_hint.title==T_cancel_action && visible_hint.owner==WIN_NONE);
+    hover_at(cancel,true,true);
+    hover_at(cancel,false,true);
+    assert(window_focus()==WIN_SCREENSHOT && !screenshot_overlay_hit(W-50,30,W,NULL));
+
+    assert(screenshot_key(KEY_4,true,true,true,false,false));
+    assert(screenshot_key(KEY_4,false,true,true,false,false));
+    assert(screenshot_selecting() && screenshot_overlay_hit(W/2,30,W,&cancel));
+    hover_at(cancel,false,true);
+    draw();
+    assert(visible_hint.title==T_cancel_action);
+    hover_at(cancel,true,false);
+    hover_at(cancel,false,false);
+    assert(!screenshot_selecting() && !screenshot_pending());
+    window_close(WIN_FILES);
+}
+static void check_toolbar_hints(void) {
+    const unsigned titles[] = {T_conversation,T_tool_log_title};
+    const enum WinId tools[] = {WIN_NONE,WIN_TOOL_LOG};
+    draw();
+    for (size_t i=0; i<control_hint_count; ++i)
+        assert(control_hints[i].owner!=WIN_NONE ||
+               (control_hints[i].title!=T_apps && control_hints[i].title!=T_console));
     for (unsigned i=0; i<sizeof titles/sizeof *titles; ++i) {
         struct ControlRect target=find_hint(WIN_NONE,titles[i]);
-        assert(target.w==40 && target.h==38);
+        assert(target.w==CONTROL_QUICK_WIDTH && target.h==CONTROL_QUICK_HEIGHT);
         hover_at(target,false,true);
         draw();
         assert(visible_hint.title==titles[i] && visible_hint.owner==WIN_NONE);
@@ -273,12 +416,263 @@ static void check_toolbar_hints(void) {
     draw();
     assert(visible_hint.title!=T_window_close);
 }
+static void check_secondary_shortcuts(void) {
+    window_open(WIN_CONSOLE);
+    draw();
+    struct ControlRect run=find_hint(WIN_CONSOLE,T_execute);
+    assert(run.w==40 && run.h==36);
+    strcpy(console_input(),"help");
+    linux_pointer(run.x-10,run.y+18+LINUX_STATUS_HEIGHT,true,true);
+    linux_pointer(run.x-10,run.y+18+LINUX_STATUS_HEIGHT,false,true);
+    assert(!strcmp(console_input(),"help"));
+    hover_at(run,true,true);
+    hover_at(run,false,true);
+    assert(!*console_input());
+    window_close(WIN_CONSOLE);
+
+    window_open(WIN_PLANS);
+    draw();
+    struct ControlRect add_plan=find_hint(WIN_PLANS,T_plan_add);
+    assert(add_plan.w==40 && add_plan.h==36);
+    hover_at(add_plan,true,false);
+    hover_at(add_plan,false,false);
+    draw();
+    find_hint(WIN_PLANS,T_back);
+    window_close(WIN_PLANS);
+
+    window_open(WIN_MONITOR);
+    draw();
+    struct ControlRect add_source=find_hint(WIN_MONITOR,T_monitor_add);
+    assert(add_source.w==40 && add_source.h==36);
+    hover_at(add_source,true,true);
+    hover_at(add_source,false,true);
+    draw();
+    struct ControlRect monitor_back=find_hint(WIN_MONITOR,T_back);
+    assert(monitor_back.w==40 && monitor_back.h==36);
+    const struct Window *monitor=window_get(WIN_MONITOR);
+    int monitor_x=monitor->x+2, monitor_y=monitor->y+36+LINUX_STATUS_HEIGHT;
+    linux_pointer(monitor_x+50,monitor_y+16,true,true);
+    linux_pointer(monitor_x+50,monitor_y+16,false,true);
+    assert(monitor_editing());
+    hover_at(monitor_back,true,true);
+    hover_at(monitor_back,false,true);
+    draw();
+    find_hint(WIN_MONITOR,T_monitor_add);
+    window_close(WIN_MONITOR);
+
+    window_open(WIN_APPS);
+    draw();
+    struct ControlRect import=find_hint(WIN_APPS,T_import_app);
+    assert(import.w==40 && import.h==36);
+    hover_at(import,false,true);
+    draw();
+    assert(visible_hint.owner==WIN_APPS && visible_hint.title==T_import_app);
+    hover_at(import,true,true);
+    hover_at(import,false,true);
+    assert(window_focus()==WIN_FILE_PICKER && file_picker_belongs_to(WIN_APPS));
+    window_close(WIN_FILE_PICKER);
+    window_close(WIN_APPS);
+
+    window_open(WIN_VIDEO);
+    draw();
+    struct ControlRect video_setup=find_hint(WIN_VIDEO,T_video_setup);
+    hover_at(video_setup,true,false);
+    hover_at(video_setup,false,false);
+    draw();
+    check_visible_window_hints(WIN_VIDEO);
+    struct ControlRect browse=find_hint(WIN_VIDEO,T_picker_browse);
+    assert(browse.w==40 && browse.h==36);
+    struct ControlRect probe=find_hint(WIN_VIDEO,T_video_probe);
+    assert(probe.w==40 && probe.h==36 && probe.y>browse.y);
+    hover_at(probe,false,true);
+    draw();
+    assert(visible_hint.title==T_video_probe && visible_hint.owner==WIN_VIDEO);
+    hover_at(browse,true,true);
+    hover_at(browse,false,true);
+    assert(window_focus()==WIN_FILE_PICKER);
+    window_close(WIN_FILE_PICKER);
+    int gap_x=probe.x+probe.w+8, probe_y=probe.y+probe.h/2+LINUX_STATUS_HEIGHT;
+    linux_pointer(gap_x,probe_y,true,true);
+    linux_pointer(gap_x,probe_y,false,true);
+    assert(video_view_fd()<0 && !video_view_reap_pending());
+    hover_at(probe,true,true);
+    hover_at(probe,false,true);
+    assert(video_view_fd()>=0);
+    uint64_t deadline=hal.millis()+6000;
+    while ((video_view_fd()>=0 || video_view_reap_pending()) && hal.millis()<deadline) {
+        struct pollfd output={video_view_fd(),POLLIN,0};
+        poll(&output,1,20);
+        video_view_poll();
+    }
+    assert(video_view_fd()<0 && !video_view_reap_pending());
+    window_close(WIN_VIDEO);
+
+    window_open(WIN_SCREENSHOT);
+    draw();
+    struct ControlRect destination=find_hint(WIN_SCREENSHOT,T_screenshot_destination);
+    struct ControlRect copy_image=find_hint(WIN_SCREENSHOT,T_screenshot_copy_image);
+    assert(destination.w==40 && copy_image.w==40 && destination.x+destination.w<copy_image.x);
+    hover_at(copy_image,false,true);
+    draw();
+    assert(visible_hint.title==T_screenshot_copy_image);
+    hover_at(destination,true,false);
+    hover_at(destination,false,false);
+    assert(window_focus()==WIN_FILE_PICKER && file_picker_belongs_to(WIN_SCREENSHOT));
+    window_close(WIN_FILE_PICKER);
+    window_close(WIN_SCREENSHOT);
+
+    clipboard_history_enable(true);
+    clipboard_copy("檢查複製圖示");
+    window_open(WIN_CLIPBOARD_HISTORY);
+    draw();
+    check_visible_window_hints(WIN_CLIPBOARD_HISTORY);
+    struct ControlRect restore=find_hint(WIN_CLIPBOARD_HISTORY,T_clipboard_copy);
+    find_hint(WIN_CLIPBOARD_HISTORY,T_hint_remove_item);
+    hover_at(restore,true,true);
+    hover_at(restore,false,true);
+    assert(!window_get(WIN_CLIPBOARD_HISTORY)->open);
+    clipboard_history_enable(false);
+    clipboard_clear();
+
+    window_open(WIN_OTA);
+    draw();
+    struct ControlRect retry=find_hint(WIN_OTA,T_ota_retry);
+    assert(retry.w==40 && retry.h==36);
+    window_close(WIN_OTA);
+
+    window_open(WIN_HARDWARE);
+    draw();
+    struct ControlRect report=find_hint(WIN_HARDWARE,T_hardware_export_all);
+    struct ControlRect refresh=find_hint(WIN_HARDWARE,T_hardware_refresh);
+    assert(report.w==refresh.w && report.x+report.w<refresh.x);
+    window_close(WIN_HARDWARE);
+
+    linux_open_panel(WIN_WIFI);
+    draw();
+    struct ControlRect wifi=find_hint(WIN_WIFI,T_net_wifi_setup);
+    assert(wifi.w==40);
+    hover_at(wifi,true,true);
+    hover_at(wifi,false,true);
+    draw();
+    struct ControlRect overview=find_hint(WIN_WIFI,T_net_status);
+    assert(overview.x==wifi.x && overview.y==wifi.y && overview.w==wifi.w);
+    hover_at(overview,true,true);
+    hover_at(overview,false,true);
+    draw();
+    find_hint(WIN_WIFI,T_wifi_saved);
+    struct ControlRect diagnostics=find_hint(WIN_WIFI,T_net_diagnostics);
+    assert(diagnostics.w==40 && diagnostics.h==36);
+    hover_at(diagnostics,true,false);
+    hover_at(diagnostics,false,false);
+    assert(linux_network_name_editor());
+    draw();
+    struct ControlRect network_back=find_hint(WIN_WIFI,T_back);
+    hover_at(network_back,true,false);
+    hover_at(network_back,false,false);
+    draw();
+    find_hint(WIN_WIFI,T_net_diagnostics);
+    window_close(WIN_WIFI);
+
+    window_open(WIN_INSTALL);
+    draw();
+    struct ControlRect language=find_hint(WIN_INSTALL,T_sys_language);
+    assert(language.w==40 && language.h==36);
+    hover_at(language,true,true);
+    hover_at(language,false,true);
+    assert(window_focus()==WIN_LANGUAGE);
+    window_close(WIN_LANGUAGE);
+    window_close(WIN_INSTALL);
+
+    window_open(WIN_PROVIDER);
+    draw();
+    const struct Window *provider=window_get(WIN_PROVIDER);
+    struct ControlRect first_provider={provider->x+34,provider->y+36+89,40,32};
+    hover_at(first_provider,true,true);
+    hover_at(first_provider,false,true);
+    draw();
+    struct ControlRect back=find_hint(WIN_PROVIDER,T_provider_back);
+    assert(back.w==40 && back.h==36);
+    hover_at(back,true,true);
+    hover_at(back,false,true);
+    draw();
+    assert(window_get(WIN_PROVIDER)->open);
+    window_close(WIN_PROVIDER);
+
+    const char checksum[]="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    char summary[104];
+    snprintf(summary,sizeof summary,"fixture\t1\t1\t%s",checksum);
+    char body[]="fixture.aosapp\nFixture\n測試套件\nテスト\n테스트\n{}";
+    assert(app_review_offer(summary,body));
+    draw();
+    struct ControlRect hash=find_hint(WIN_APP_REVIEW,T_files_checksum_copy);
+    assert(hash.w==40 && hash.h==36);
+    hover_at(hash,true,true);
+    hover_at(hash,false,true);
+    char pasted[CLIPBOARD_CAPACITY];
+    assert(clipboard_paste(pasted) && !strcmp(pasted,checksum));
+    clipboard_clear();
+    window_close(WIN_APP_REVIEW);
+
+    linux_open_panel(WIN_DISPLAY);
+    draw();
+    const unsigned display_tools[]={T_screen_off,T_display_color_filters,T_screen_idle_settings,T_display_magnifier};
+    for (unsigned i=0; i<sizeof display_tools/sizeof *display_tools; ++i) {
+        struct ControlRect action=find_hint(WIN_DISPLAY,display_tools[i]);
+        assert(action.w==44 && action.h==44);
+        hover_at(action,false,true);
+        assert(hovered_control().title==display_tools[i]);
+    }
+    window_close(WIN_DISPLAY);
+
+    window_open(WIN_POWER);
+    draw();
+    struct ControlRect health=find_hint(WIN_POWER,T_battery_health);
+    assert(health.w==40 && health.h==36);
+    hover_at(health,false,true);
+    assert(hovered_control().title==T_battery_health);
+    hover_at(health,true,false);
+    hover_at(health,false,false);
+    assert(window_focus()==WIN_MONITOR);
+    window_close(WIN_MONITOR);
+    on_key(KEY_ENTER,true);
+    on_key(KEY_ENTER,false);
+    assert(window_focus()==WIN_MONITOR);
+    window_close(WIN_MONITOR);
+    window_close(WIN_POWER);
+
+    window_open(WIN_DEVELOPMENT);
+    draw();
+    struct ControlRect compilers=find_hint(WIN_DEVELOPMENT,T_dev_toolchain);
+    struct ControlRect samples=find_hint(WIN_DEVELOPMENT,T_dev_samples);
+    assert(compilers.w==40 && samples.w==40 && compilers.x+compilers.w<samples.x);
+    unsigned enabled=linux_display_pixel(compilers.x+8,compilers.y+5+LINUX_STATUS_HEIGHT);
+    unsigned disabled=linux_display_pixel(samples.x+8,samples.y+5+LINUX_STATUS_HEIGHT);
+    assert(enabled!=disabled);
+    hover_at(samples,true,false);
+    hover_at(samples,false,false);
+    draw();
+    assert(linux_display_pixel(samples.x+8,samples.y+5+LINUX_STATUS_HEIGHT)==enabled);
+    assert(linux_display_pixel(compilers.x+8,compilers.y+5+LINUX_STATUS_HEIGHT)==disabled);
+    hover_at(compilers,true,true);
+    hover_at(compilers,false,true);
+    draw();
+    assert(linux_display_pixel(compilers.x+8,compilers.y+5+LINUX_STATUS_HEIGHT)==enabled);
+    window_close(WIN_DEVELOPMENT);
+}
 int main(int argc,char **argv) {
     assert(argc==4);
     assert(linux_font_load(argv[1])>=2);
     display=&panel; canvas=desktop_pixels=buffer+W*LINUX_STATUS_HEIGHT; width=W; height=H; lang=1;
     windows_size(width,height);
     set_status("ready");
+    linux_surface_draw(W,H);
+    window_close(WIN_WIFI);
+    if (getenv("AOS_DESKTOP_TOOLBAR_SMOKE")) {
+        on_frame('@',"advanced");
+        check_toolbar_hints();
+        puts("桌面工具列的圖示、提示、滑鼠操作與視窗遮擋通過。");
+        return 0;
+    }
     assert(home_ribbon() && home_animating());
     assert(home_button_x(HOME_MIC)>width/2 && home_button_x(HOME_SETTINGS)>home_button_x(HOME_MIC));
     assert(home_glow_y()+home_glow_span()*VOICE_RIBBON_HEIGHT/240<home_ribbon_bottom());
@@ -385,9 +779,13 @@ int main(int argc,char **argv) {
     on_key(KEY_ESCAPE,true);
     assert(outgoing_kind==0 && status_id==T_reply_stopped && !busy && !strcmp(draft,"應保留的草稿"));
     check_toolbar_hints();
+    check_secondary_shortcuts();
     check_window_hints();
     check_status_hints();
     check_modal_and_restoration_hints();
+    check_overlay_hints();
+    check_window_switcher_hint();
+    check_screenshot_overlay_hints();
     check_hint_capacity();
     check_window_sizes();
     puts("流光字幕預設、三種外觀切換、保留回答及停止朗讀與重播訊號通過");
@@ -395,5 +793,6 @@ int main(int argc,char **argv) {
     puts("簡易模式與桌面模式可送出當前回覆的停止訊號，桌面保留草稿");
     puts("快捷圖示、視窗標題提示、滑鼠離開與視窗遮擋通過");
     puts("狀態列四語提示、檔案選擇器、最小化還原及大量控制項提示通過");
+    puts("開發工具分頁、螢幕鍵盤剪貼簿快捷列與通知橫幅的提示和操作通過");
     return 0;
 }

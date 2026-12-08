@@ -30,15 +30,16 @@ dialog::backdrop{background:#18253666}
 </style>
 <body>
 <nav>
-<div class="group"><button id="new"></button><button id="open"></button><button id="save" class="primary"></button></div>
-<div class="group"><button id="copy-image" type="button"></button><button id="paste-image" type="button"></button></div>
+<div class="group"><button id="new" data-aos-icon="new"></button><button id="open" data-aos-icon="open"></button><button id="save" class="primary" data-aos-icon="save"></button></div>
+<div class="group"><button id="copy-image" type="button" data-aos-icon="copy"></button><button id="paste-image" type="button" data-aos-icon="paste"></button></div>
 <div class="group" id="tools"></div>
 <div class="group" id="palette"></div>
 <label><span id="color-label"></span><input id="color" value="#202735" size="7" maxlength="7" spellcheck="false"></label>
 <label><span id="width-label"></span><input id="width" type="range" min="1" max="48" value="6"></label>
-<div class="group"><button id="undo"></button><button id="redo"></button></div>
+<div class="group"><button id="undo" data-aos-icon="undo"></button><button id="redo" data-aos-icon="redo"></button></div>
 </nav>
 <main id="workspace"><div id="board"><canvas id="canvas" width="960" height="640"></canvas><canvas id="overlay" width="960" height="640" aria-hidden="true"></canvas></div></main>
 <footer><span id="file"></span><span id="status" role="status"></span><span id="dimensions"></span></footer>
 <dialog id="discard" aria-labelledby="discard-title"><p id="discard-title"></p><button id="keep"></button> <button id="forget" class="primary"></button></dialog>
+<script src="/app.js"></script>
 </body>

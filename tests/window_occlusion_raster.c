@@ -12,6 +12,8 @@ void occlusion_begin(uint32_t *panel, int w, int h) {
   height = h - LINUX_STATUS_HEIGHT;
   desktop_bar_height = LINUX_STATUS_HEIGHT;
   desktop_pixels = canvas = panel + LINUX_STATUS_HEIGHT * w;
+  canvas_viewport(0,0,0,0,width,height);
+  linux_image_occlusion(0,0,0,0);
   if (!tile_index) {
     tile_columns = (w + EDGE_TILE - 1) / EDGE_TILE;
     tile_slots = tile_columns * ((h + EDGE_TILE - 1) / EDGE_TILE);
@@ -19,7 +21,7 @@ void occlusion_begin(uint32_t *panel, int w, int h) {
     assert(tile_index);
   }
   begin_edges();
-  activity_begin(0);
+  activity_begin(0,false);
   layer = NULL;
   layer_count = layer_rgba = 0;
   layer_blended = layer_refresh_pending = false;
@@ -30,7 +32,10 @@ void occlusion_begin(uint32_t *panel, int w, int h) {
 }
 
 void occlusion_present(void) { present_screen(); }
-void occlusion_draw_scene(void) { draw(); }
+void occlusion_draw_scene(void) {
+  draw();
+  layer_refresh_pending = false;
+}
 bool occlusion_retained_update(void) { return !dirty && layer_refresh_pending; }
 struct ControlRect occlusion_hint_box(enum WinId owner,unsigned title) {
   for (size_t i=0; i<control_hint_count; ++i)
@@ -46,7 +51,7 @@ void check_retained_layer(uint32_t *panel, int w, int h) {
   uint64_t revision, next_revision;
   occlusion_begin(panel, w, h);
   assert(!linux_layer_info(&count, &rgba, &revision) && !revision);
-  linux_image_blit(12, 18, 2, 2, before, 2, false);
+  linux_image_blit(12, 18, 2, 2, before, 2, false, true);
   assert(linux_layer_info(&count, &rgba, &revision) == before && count == 4 && !rgba && revision);
   dirty = true;
   assert(!linux_refresh_image_layer(before, after, 4));
@@ -55,20 +60,26 @@ void check_retained_layer(uint32_t *panel, int w, int h) {
   assert(!linux_refresh_image_layer(after, after, 4));
   assert(linux_layer_info(&count, &rgba, &next_revision) == before && next_revision == revision);
   linux_blend(12, 18, 0xffffff, 255);
-  assert(linux_refresh_image_layer(before, after, 4) && layer_refresh_pending);
+  assert(linux_refresh_image_layer_range(before, after, 4, 1, 2) && layer_refresh_pending);
+  struct LayerUpdate range = linux_layer_update();
+  assert(range.base_revision == revision && range.first == 1 && range.end == 3);
   assert(linux_layer_info(&count, &rgba, &next_revision) == after && next_revision != revision);
   assert(linux_display_pixel(12, 18 + LINUX_STATUS_HEIGHT) == 0xffffff);
   assert(linux_display_pixel(13, 18 + LINUX_STATUS_HEIGHT) == after[1]);
   after[1] ^= 0xffffff;
+  assert(linux_refresh_image_layer_range(after, after, 4, 0, 1));
+  range = linux_layer_update();
+  assert(range.base_revision == revision && range.first == 0 && range.end == 3);
   assert(linux_refresh_image_layer(after, after, 4));
+  assert(!linux_layer_update().end);
   assert(linux_layer_info(&count, &rgba, &revision) == after && revision != next_revision);
   assert(linux_display_pixel(13, 18 + LINUX_STATUS_HEIGHT) == after[1]);
-  linux_image_blit(12, 18, 2, 2, after, 2, false);
+  linux_image_blit(12, 18, 2, 2, after, 2, false, true);
   assert(linux_layer_info(&count, &rgba, &next_revision) == after && next_revision != revision);
 
   for (unsigned mode = 0; mode < 3; mode++) {
     occlusion_begin(panel, w, h);
-    linux_image_blit(12, 18, 2, 2, before, 2, false);
+    linux_image_blit(12, 18, 2, 2, before, 2, false, true);
     if (mode == 0)
       linux_blend(12, 18, 0xffffff, 128);
     else if (mode == 1)
@@ -77,6 +88,23 @@ void check_retained_layer(uint32_t *panel, int w, int h) {
       linux_coverage(12, 18, 0xffffff, UINT64_C(0x00000000ffffffff));
     assert(!linux_refresh_image_layer(before, after, 4) && !layer_refresh_pending);
   }
+
+  occlusion_begin(panel,w,h);
+  const uint32_t colors[] = {0xff332211,0xffccbbaa,0,0xff778899,0xff030201,0};
+  linux_image_blit_scaled(12,18,4,4,before,2,2);
+  linux_image_blit_scaled(19,18,5,4,after,2,2);
+  linux_image_blit(27,18,2,2,colors,3,true,true);
+  assert(linux_layer_info(&count,&rgba,&revision) == before && count == 4 && !rgba);
+  unsigned y = 18 + LINUX_STATUS_HEIGHT;
+  assert(linux_display_pixel(15,y+3) == before[3]);
+  assert(linux_display_pixel(23,y+3) == after[3]);
+  assert(linux_display_pixel(27,y) == 0x112233 && linux_display_pixel(28,y+1) == 0x010203);
+  dirty = false;
+  const uint32_t next[] = {1,2,3,4};
+  assert(linux_refresh_image_layer_range(before,next,4,0,1));
+  assert(linux_display_pixel(15,y+3) == next[3] && linux_display_pixel(23,y+3) == after[3]);
+  linux_image_detach(next);
+  assert(!linux_layer_info(&count,&rgba,&revision) && dirty);
 }
 
 void occlusion_finish(uint32_t *out) {

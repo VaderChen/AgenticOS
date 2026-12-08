@@ -1,0 +1,14 @@
+#!/sbin/openrc-run
+description="AgenticOS 本地 AI 對外 API"
+command=/opt/agenticos/agenticos
+command_args="--local-ai-api serve"
+command_user=llama-server:llama-server
+no_new_privs=yes
+supervisor=supervise-daemon
+respawn_delay=3
+respawn_max=3
+depend() { need localmount; after agenticos-local-ai agenticos-firewall; }
+start_pre() {
+    [ -L /etc/runlevels/default/agenticos-local-ai-api ] &&
+        [ -s /var/lib/agenticos-local-ai/external-api-key ]
+}

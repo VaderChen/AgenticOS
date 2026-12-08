@@ -22,7 +22,7 @@ bool clipboard_host_has_image(void);
 void *clipboard_read_host_image(size_t *bytes);
 bool clipboard_offer_bitmap(void *data,size_t bytes,uint64_t revision);
 bool clipboard_has_text(void);
-void clipboard_copy(const char *text);
+bool clipboard_copy(const char *text);
 bool clipboard_paste(char text[CLIPBOARD_CAPACITY]);
 void clipboard_poll(void);
 void clipboard_clear(void);

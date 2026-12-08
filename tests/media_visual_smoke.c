@@ -35,6 +35,65 @@ static void status(int peer,unsigned flags) {
   const struct MediaPacket packet = {MEDIA_STATUS,flags,0,30000};
   assert(send(peer,&packet,sizeof packet,0) == sizeof packet);
 }
+static void frame_bytes(int peer, size_t count) {
+  static uint8_t pixels[16384];
+  memset(pixels,0x53,sizeof pixels);
+  while (count) {
+    size_t bytes = count < sizeof pixels ? count : sizeof pixels;
+    assert(send(peer,pixels,bytes,0) == (ssize_t)bytes);
+    count -= bytes;
+    media_view_poll();
+  }
+}
+static void frame_header(int peer) {
+  const struct MediaPacket image = {MEDIA_FRAME,MEDIA_WIDTH,MEDIA_HEIGHT,0};
+  assert(send(peer,&image,sizeof image,0) == sizeof image);
+}
+static void check_frame_reclaim(void) {
+  window_open(WIN_MEDIA);
+  int peer[2];
+  assert(!socketpair(AF_UNIX,SOCK_STREAM|SOCK_NONBLOCK,0,peer));
+  player.fd = peer[0];
+  player.visible = true;
+  status(peer[1],MEDIA_READY|MEDIA_PAUSED);
+  frame_header(peer[1]);
+  frame_bytes(peer[1],FRAME_SIZE);
+  frame_header(peer[1]);
+  frame_bytes(peer[1],FRAME_SIZE);
+  assert(player.front && player.back && player.front[0] == 0x53535353u);
+  assert(media_view_idle_wait(tick,30000) == MEDIA_FRAME_IDLE_MS);
+  tick += MEDIA_FRAME_IDLE_MS;
+  media_view_poll();
+  assert(player.front && !player.back);
+
+  windows_title_action(WIN_MEDIA,WINDOW_ACTION_MINIMIZE);
+  media_view_poll();
+  tick += MEDIA_FRAME_IDLE_MS;
+  media_view_poll();
+  assert(player.front && player.front[0] == 0x53535353u);
+
+  status(peer[1],MEDIA_READY|MEDIA_PAUSED|MEDIA_REFRESH_ON_SHOW);
+  frame_header(peer[1]);
+  frame_bytes(peer[1],4096);
+  assert(player.front && player.back && player.read == 4096);
+  uint32_t *in_flight = player.back;
+  tick += MEDIA_FRAME_IDLE_MS;
+  assert(media_view_idle_wait(tick,30000) == 0);
+  media_view_poll();
+  assert(!player.front && player.back == in_flight && player.read == 4096);
+  assert(media_view_idle_wait(tick,30000) == 30000);
+  frame_bytes(peer[1],FRAME_SIZE-4096);
+  assert(!player.front && !player.back && !player.header_read);
+
+  window_open(WIN_MEDIA);
+  frame_header(peer[1]);
+  frame_bytes(peer[1],FRAME_SIZE);
+  assert(player.front && player.front[0] == 0x53535353u);
+  assert((player.status & MEDIA_PAUSED) && !player.back);
+  close(peer[1]);
+  window_close(WIN_MEDIA);
+  puts("畫格回收、分段封包、舊播放引擎及暫停還原均通過。");
+}
 static struct Region plot_bounds(void) {
   const struct Window *w = window_get(WIN_MEDIA);
   return (struct Region){w->x+2+18,w->y+36+LINUX_STATUS_HEIGHT+100,w->w-40,w->h-250};
@@ -248,5 +307,6 @@ int main(int argc,char **argv) {
   close(peer[1]);
   window_close(WIN_MEDIA);
   puts("柱狀頻譜、波形、疊加、色彩和全螢幕局部更新通過，暫停、遮擋及靜音畫面正常。");
+  check_frame_reclaim();
   return 0;
 }

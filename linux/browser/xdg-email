@@ -1,0 +1,16 @@
+#!/bin/sh
+# Chrome 將外部郵件連結以單一命令列參數傳入。
+set -eu
+export LC_ALL=C
+if [ "$#" = 1 ] && [ -n "${AGENTICOS_CHROME_MAILTO_PIPE:-}" ] &&
+   [ -p "$AGENTICOS_CHROME_MAILTO_PIPE" ]; then
+    case "$1" in
+        *[![:graph:]]*) exit 1 ;;
+        [mM][aA][iI][lL][tT][oO]:*)
+            [ "${#1}" -le 4095 ] || exit 1
+            exec timeout 3s sh -c 'printf "%s\n" "$1" > "$2"' sh "$1" "$AGENTICOS_CHROME_MAILTO_PIPE"
+            ;;
+    esac
+fi
+if [ -x /usr/bin/xdg-email ]; then exec /usr/bin/xdg-email "$@"; fi
+exit 3

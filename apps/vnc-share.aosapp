@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "id": "utilities.vnc-share",
+  "category": "utilities",
+  "name": {"en":"VNC Screen Sharing","zh-TW":"VNC 螢幕共享","ja":"VNC 画面共有","ko":"VNC 화면 공유"},
+  "fields": [],
+  "actions": [],
+  "view": {"type":"system","panel":"vnc-share"}
+}

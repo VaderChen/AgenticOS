@@ -18,7 +18,7 @@
 #include <unistd.h>
 
 enum { ROWS = 8, ROW_TOP = 17, ROW_HEIGHT = 38, FIELD_TOP = 112,
-       ACTION_WIDTH = 118, ACTION_STEP = 126, ACTION_HEIGHT = 36, MAX_INPUT = 16384 };
+       ACTION_WIDTH = 164, ACTION_STEP = ACTION_WIDTH + 8, ACTION_HEIGHT = 36, MAX_INPUT = 16384 };
 enum VaultAction { VAULT_ADD, VAULT_DETAILS, VAULT_EDIT, VAULT_REMOVE, VAULT_AUTHORIZE, VAULT_ACTIONS };
 static const struct {
   enum Icon icon;
@@ -32,6 +32,11 @@ static const struct {
   [VAULT_AUTHORIZE] = {IC_LOCK,T_vault_authorize,"grant"},
 };
 enum Mode { CLOSED, WAITING, LIST, INPUT, CHOICE, CONFIRM, DETAIL, LEASE, DONE };
+enum VaultFocus {
+  FOCUS_REVIEW, FOCUS_ENTRIES, FOCUS_ADD,
+  FOCUS_PREV = FOCUS_ADD + VAULT_ACTIONS, FOCUS_NEXT,
+  FOCUS_INPUT, FOCUS_CHOICES, FOCUS_BACK, FOCUS_SUBMIT, FOCUS_REOPEN, FOCUS_COUNT
+};
 enum Field { ALIAS, IP, URL, HOST, PORT, HOST_KEY, KEY_FILE, USERNAME, PASSWORD, TOKEN,
              KEY_PHRASE, UNLOCK, NEW_PHRASE, REPEAT_PHRASE, KIND, HTTPS_AUTH, SSH_AUTH,
              REVIEW, REPLACE, DELETE, GRANT, DETAILS, FIELD_COUNT };
@@ -66,15 +71,32 @@ static const struct FieldInfo {
 };
 static struct Row { char name[49], kind[8]; } rows[ROWS];
 static struct Row target;
+static char previous_name[sizeof target.name];
 static char endpoint[2049], port[8];
 static char entry[MAX_INPUT + 1], incoming[2304], pending[2304];
 static unsigned status, count, used;
 static int active_row = -1, socket_fd = -1;
 static pid_t worker, retired;
 static bool prev_page, next_page, bad_line, opening;
-static unsigned shift;
 static enum Mode mode;
 static enum Field field;
+static enum VaultFocus focused_control = FOCUS_COUNT;
+static unsigned active_choice;
+
+static void show_mode(enum Mode next) {
+  static const enum VaultFocus default_focus[] = {
+    [CLOSED]=FOCUS_COUNT, [WAITING]=FOCUS_COUNT, [LIST]=FOCUS_ENTRIES,
+    [INPUT]=FOCUS_INPUT, [CHOICE]=FOCUS_CHOICES, [CONFIRM]=FOCUS_BACK,
+    [DETAIL]=FOCUS_BACK, [LEASE]=FOCUS_REOPEN, [DONE]=FOCUS_REOPEN,
+  };
+  mode = next;
+  focused_control = default_focus[next];
+  active_choice = 0;
+  if (mode == LIST && active_row < 0) {
+    if (count) active_row = 0;
+    else focused_control = FOCUS_ADD;
+  }
+}
 
 static void reap(void) {
   if (retired <= 0) return;
@@ -99,19 +121,19 @@ static void reset(void) {
   used = count = status = 0;
   active_row = -1;
   target = (struct Row){0};
+  previous_name[0] = 0;
   port[0] = 0;
   prev_page = next_page = bad_line = false;
-  mode = CLOSED;
+  show_mode(CLOSED);
 }
 void vault_view_close(void) {
   reset();
   explicit_bzero(pending, sizeof pending);
   opening = false;
-  shift = 0;
 }
 static void failed(void) {
   disconnect();
-  mode = DONE;
+  show_mode(DONE);
   status = T_vault_error;
   desktop_invalidate();
 }
@@ -129,7 +151,7 @@ static bool send_value(const char *value, bool cancel) {
     failed();
     return false;
   }
-  mode = WAITING;
+  show_mode(WAITING);
   desktop_invalidate();
   return true;
 }
@@ -166,7 +188,7 @@ static void start(void) {
 }
 static void restart(void) {
   reset();
-  mode = WAITING;
+  show_mode(WAITING);
   opening = true;
   if (retired <= 0) start();
   desktop_invalidate();
@@ -180,6 +202,9 @@ void vault_view_open(const char *request) {
 
 static void response(char *line) {
   if (!strcmp(line, "M")) {
+    if (active_row >= 0 && (unsigned)active_row < count)
+      snprintf(previous_name,sizeof previous_name,"%s",rows[active_row].name);
+    else previous_name[0] = 0;
     count = 0;
     active_row = -1;
     return;
@@ -206,7 +231,7 @@ static void response(char *line) {
       if (!strcmp(value, fields[i].protocol)) {
         explicit_bzero(entry, sizeof entry);
         field = i;
-        mode = fields[i].mode;
+        show_mode(fields[i].mode);
         input_caret_reset();
         return;
       }
@@ -216,11 +241,14 @@ static void response(char *line) {
     prev_page = !strcmp(value, "1");
     value = strtok_r(NULL, "\t", &save);
     next_page = value && !strcmp(value, "1");
-    mode = LIST;
+    for (unsigned i = 0; i < count; ++i)
+      if (!strcmp(rows[i].name,previous_name)) { active_row = (int)i; break; }
+    previous_name[0] = 0;
+    show_mode(LIST);
   } else if (type == 'A') {
     snprintf(target.name, sizeof target.name, "%s", value);
     status = 0;
-    mode = LEASE;
+    show_mode(LEASE);
   } else if (type == 'S') {
     status = !strcmp(value, "saved") ? T_vault_saved : !strcmp(value, "deleted") ? T_vault_deleted : T_vault_locked;
   } else if (type == 'E') {
@@ -238,7 +266,7 @@ void vault_view_poll(void) {
   if (bytes < 0 && (errno == EAGAIN || errno == EINTR)) return;
   if (bytes <= 0) {
     disconnect();
-    mode = DONE;
+    show_mode(DONE);
     if (!status) status = T_vault_locked;
     desktop_invalidate();
     return;
@@ -256,14 +284,21 @@ void vault_view_poll(void) {
 }
 int vault_view_fd(void) { return socket_fd; }
 
-bool vault_view_editing(void) { return mode == INPUT; }
-bool vault_view_input_hit(int x, int y, int w) {
-  return mode == INPUT && x >= 16 && x < w - 16 && y >= FIELD_TOP && y < FIELD_TOP + 38;
+bool vault_view_editing(void) { return mode == INPUT && focused_control == FOCUS_INPUT; }
+static struct ControlRect input_box(int w) {
+  return (struct ControlRect){16,FIELD_TOP,w-32,38};
 }
-const char *vault_view_caption(void) { return mode == INPUT ? tr(fields[field].label) : ""; }
-const char *vault_view_copy_text(void) { return mode == INPUT && !fields[field].secret ? entry : NULL; }
+bool vault_view_focus_input(int x, int y, int w) {
+  if (mode != INPUT || !control_contains(input_box(w),x,y)) return false;
+  focused_control = FOCUS_INPUT;
+  input_caret_reset();
+  desktop_invalidate();
+  return true;
+}
+const char *vault_view_caption(void) { return vault_view_editing() ? tr(fields[field].label) : ""; }
+const char *vault_view_copy_text(void) { return vault_view_editing() && !fields[field].secret ? entry : NULL; }
 void vault_view_character(char key) {
-  if (mode != INPUT) return;
+  if (!vault_view_editing()) return;
   size_t n = strlen(entry);
   if (key == '\b') {
     while (n && ((unsigned char)entry[--n] & 0xc0) == 0x80) entry[n] = 0;
@@ -277,7 +312,7 @@ void vault_view_character(char key) {
   desktop_invalidate();
 }
 void vault_view_paste(const char *text) {
-  if (mode != INPUT) return;
+  if (!vault_view_editing()) return;
   char part[CLIPBOARD_CAPACITY];
   size_t size = strcspn(text, "\r\n\t");
   snprintf(part, sizeof part, "%.*s", (int)size, text);
@@ -307,39 +342,74 @@ static void destination(int w) {
   snprintf(address, sizeof address, "%s%s%s", endpoint, *port ? " · " : "", port);
   label(28, 77, address, DIM, 1, w - 30);
 }
-static void action(int x, int y, enum Icon icon, unsigned label_id, bool primary) {
-  control_action(x, y, ACTION_WIDTH, icon, tr(label_id), primary);
-}
-static struct ControlRect list_action_box(enum VaultAction button,int y) {
-  return (struct ControlRect){16+48*button,y,40,ACTION_HEIGHT};
-}
 static bool list_action_enabled(enum VaultAction button) {
-  return button == VAULT_ADD || (active_row >= 0 &&
+  return button == VAULT_ADD || (active_row >= 0 && (unsigned)active_row < count &&
          (button != VAULT_AUTHORIZE || strcmp(rows[active_row].kind,"ip")));
 }
-static struct ControlRect page_button(int w,int y,bool next) {
-  return (struct ControlRect){w-(next ? 56 : 104),y,40,ACTION_HEIGHT};
+static bool focusable(enum VaultFocus control) {
+  if (mode == LIST && control >= FOCUS_ADD && control < FOCUS_PREV)
+    return list_action_enabled((enum VaultAction)(control-FOCUS_ADD));
+  switch (control) {
+  case FOCUS_REVIEW: return mode == LIST && *pending;
+  case FOCUS_ENTRIES: return mode == LIST && count;
+  case FOCUS_PREV: return mode == LIST && prev_page;
+  case FOCUS_NEXT: return mode == LIST && next_page;
+  case FOCUS_INPUT: return mode == INPUT;
+  case FOCUS_CHOICES: return mode == CHOICE;
+  case FOCUS_BACK: return mode == INPUT || mode == CHOICE || mode == CONFIRM || mode == DETAIL;
+  case FOCUS_SUBMIT: return mode == INPUT || mode == CONFIRM;
+  case FOCUS_REOPEN: return mode == LEASE || mode == DONE;
+  default: return false;
+  }
+}
+static struct ControlRect button_box(enum VaultFocus control,int w,int h) {
+  int y = h-50;
+  if (control >= FOCUS_ADD && control < FOCUS_PREV)
+    return (struct ControlRect){16+48*(control-FOCUS_ADD),y,40,ACTION_HEIGHT};
+  if (control == FOCUS_PREV || control == FOCUS_NEXT)
+    return (struct ControlRect){w-(control == FOCUS_NEXT ? 56 : 104),y,40,ACTION_HEIGHT};
+  if (control == FOCUS_REVIEW)
+    return (struct ControlRect){w-ACTION_WIDTH-16,8,ACTION_WIDTH,ACTION_HEIGHT};
+  return (struct ControlRect){16+(control == FOCUS_SUBMIT ? ACTION_STEP : 0),y,ACTION_WIDTH,ACTION_HEIGHT};
+}
+static struct ListView vault_rows(int w,int top,unsigned total) {
+  return list_view((struct ControlRect){16,top,w-32,(int)total*ROW_HEIGHT},ROW_HEIGHT);
+}
+static struct ListView entry_list(int w) {
+  return vault_rows(w,ROW_TOP+(*pending ? ROW_HEIGHT : 0),count);
+}
+static void focus_outline(enum VaultFocus control,struct ControlRect box) {
+  if (focused_control == control && window_focus() == WIN_VAULT)
+    control_focus_outline(box);
+}
+static void draw_action(enum VaultFocus control,int w,int h,enum Icon icon,unsigned title,bool primary) {
+  struct ControlRect box = button_box(control,w,h);
+  focus_outline(control,box);
+  if (box.w == ACTION_WIDTH) control_action(box.x,box.y,box.w,icon,tr(title),primary);
+  else control_icon_action(box,icon,title,primary);
 }
 void vault_view_draw(int w, int h) {
-  const int bottom = h - 50;
   if (status) label(16, h - 73, tr(status), DIM, 1, w - 16);
   if (mode == WAITING) {
     window_draw_loading(WIN_VAULT, tr(T_vault_working), hal.millis(), w);
   } else if (mode == LIST) {
-    int top = *pending ? ROW_TOP + ROW_HEIGHT : ROW_TOP;
-    if (!count) label(16, top, tr(T_vault_empty), DIM, 1, w - 16);
+    struct ListView list = entry_list(w);
+    if (!count) label(16,list.area.y,tr(T_vault_empty),DIM,1,w-16);
     for (unsigned i = 0; i < count; i++) {
-      int y = top + i * ROW_HEIGHT;
-      control_row(16, y, w - 32, ROW_HEIGHT - 3, (int)i == active_row);
-      label(28, y + 10, rows[i].name, INK, 1, w - 125);
-      label(w - 104, y + 10, rows[i].kind, DIM, 1, w - 28);
+      struct ControlRect row = list_view_row(list,(int)i);
+      row.h -= 4;
+      bool selected = (int)i == active_row;
+      if (selected) focus_outline(FOCUS_ENTRIES,row);
+      control_row(row.x,row.y,row.w,row.h,selected);
+      label(28,row.y+10,rows[i].name,INK,1,w-125);
+      label(w-104,row.y+10,rows[i].kind,DIM,1,w-28);
     }
     for (enum VaultAction i = VAULT_ADD; i < VAULT_ACTIONS; ++i)
       if (list_action_enabled(i))
-        control_icon_action(list_action_box(i,bottom),list_actions[i].icon,list_actions[i].hint,i == VAULT_ADD);
-    if (prev_page) control_icon_action(page_button(w,bottom,false),IC_BACK,T_previous,false);
-    if (next_page) control_icon_action(page_button(w,bottom,true),IC_FORWARD,T_next,false);
-    if (*pending) action(w - 134, 8, IC_CHECK, T_vault_review_request, true);
+        draw_action(FOCUS_ADD+i,w,h,list_actions[i].icon,list_actions[i].hint,i == VAULT_ADD);
+    if (prev_page) draw_action(FOCUS_PREV,w,h,IC_BACK,T_previous,false);
+    if (next_page) draw_action(FOCUS_NEXT,w,h,IC_FORWARD,T_next,false);
+    if (*pending) draw_action(FOCUS_REVIEW,w,h,IC_CHECK,T_vault_review_request,true);
   } else if (mode == INPUT || mode == CHOICE || mode == CONFIRM || mode == DETAIL) {
     label(16, 18, tr(fields[field].label), INK, 1, w - 16);
     destination(w);
@@ -353,104 +423,131 @@ void vault_view_draw(int w, int h) {
         masked[n] = 0;
         shown = masked;
       }
-      bool focus = window_focus() == WIN_VAULT;
-      control_field(16, FIELD_TOP, w - 32, 38, focus);
-      input_draw_line(28, FIELD_TOP + 11, w - 30, shown, NULL, focus);
-      action(16 + ACTION_STEP, bottom, IC_CHECK, T_next_step, true);
+      struct ControlRect box = input_box(w);
+      bool focus = vault_view_editing() && window_focus() == WIN_VAULT;
+      control_field(box.x,box.y,box.w,box.h,focus);
+      input_draw_line(box.x+12,box.y+11,w-30,shown,NULL,focus);
+      draw_action(FOCUS_SUBMIT,w,h,IC_CHECK,T_next_step,true);
     } else if (mode == CHOICE) {
       unsigned total;
       const struct Choice *items = choices(&total);
+      struct ListView list = vault_rows(w,FIELD_TOP,total);
       for (unsigned i = 0; i < total; i++) {
-        int y = FIELD_TOP + i * ROW_HEIGHT;
-        control_row(16, y, w - 32, ROW_HEIGHT - 3, false);
-        label(28, y + 10, tr(items[i].label), INK, 1, w - 20);
+        struct ControlRect row = list_view_row(list,(int)i);
+        row.h -= 4;
+        if (i == active_choice) focus_outline(FOCUS_CHOICES,row);
+        control_row(row.x,row.y,row.w,row.h,false);
+        label(28,row.y+10,tr(items[i].label),INK,1,w-20);
       }
     } else if (mode == CONFIRM) {
-      action(16 + ACTION_STEP, bottom, field == DELETE ? IC_DELETE : IC_CHECK,
-             field == DELETE ? T_delete_action : T_vault_confirm, true);
+      draw_action(FOCUS_SUBMIT,w,h,field == DELETE ? IC_DELETE : IC_CHECK,
+                  field == DELETE ? T_delete_action : T_vault_confirm,true);
     }
-    action(16, bottom, IC_BACK, mode == DETAIL ? T_back : T_cancel_action, false);
-  } else {
+    draw_action(FOCUS_BACK,w,h,IC_BACK,mode == DETAIL ? T_back : T_cancel_action,false);
+  } else if (focusable(FOCUS_REOPEN)) {
     if (mode == LEASE) {
       label(16, 18, tr(T_vault_lease), INK, 1, w - 16);
       destination(w);
     }
-    action(16, bottom, IC_LOCK, mode == LEASE ? T_vault_end_lease : T_vault_reopen, false);
+    draw_action(FOCUS_REOPEN,w,h,IC_LOCK,mode == LEASE ? T_vault_end_lease : T_vault_reopen,false);
+  }
+}
+
+static void activate(enum VaultFocus control) {
+  if (!focusable(control)) return;
+  if (control == FOCUS_REVIEW || control == FOCUS_REOPEN) {
+    restart();
+  } else if (control == FOCUS_PREV || control == FOCUS_NEXT) {
+    send_value(control == FOCUS_PREV ? "prev" : "next",false);
+  } else if (control == FOCUS_BACK) {
+    send_value("",mode != DETAIL);
+  } else if (control == FOCUS_INPUT || control == FOCUS_SUBMIT) {
+    send_value(mode == INPUT ? entry : "yes",false);
+  } else if (control == FOCUS_CHOICES) {
+    unsigned total;
+    const struct Choice *items = choices(&total);
+    if (active_choice < total) send_value(items[active_choice].value,false);
+  } else {
+    enum VaultAction action = control == FOCUS_ENTRIES ? VAULT_DETAILS : (enum VaultAction)(control-FOCUS_ADD);
+    target = (struct Row){0};
+    status = 0;
+    if (action == VAULT_ADD) send_value(list_actions[action].command,false);
+    else {
+      char request[72];
+      snprintf(request,sizeof request,"%s\t%s",list_actions[action].command,rows[active_row].name);
+      send_value(request,false);
+    }
   }
 }
 
 void vault_view_tap(int x, int y, int w, int h) {
-  const int bottom = h - 50;
-  if (mode == LIST && *pending && x >= w - 134 && x < w - 16 && y >= 8 && y < 8 + ACTION_HEIGHT) {
-    restart();
-    return;
-  }
-  int top = *pending ? ROW_TOP + ROW_HEIGHT : ROW_TOP;
-  if (mode == LIST && x >= 16 && x < w - 16 && y >= top && y < top + (int)count * ROW_HEIGHT) {
-    active_row = (y - top) / ROW_HEIGHT;
-    desktop_invalidate();
-    return;
-  }
-  if (mode == CHOICE && x >= 16 && x < w - 16 && y >= FIELD_TOP && y < bottom) {
-    unsigned total;
-    const struct Choice *items = choices(&total);
-    unsigned index = (y - FIELD_TOP) / ROW_HEIGHT;
-    if (index < total) send_value(items[index].value, false);
-    return;
-  }
-  if (y < bottom || y >= bottom + ACTION_HEIGHT || x < 16) return;
+  if (vault_view_focus_input(x,y,w)) return;
   if (mode == LIST) {
-    if (prev_page && control_contains(page_button(w,bottom,false),x,y)) {
-      send_value("prev",false);
+    int row = list_view_hit(entry_list(w),x,y);
+    if (row >= 0) {
+      active_row = row;
+      focused_control = FOCUS_ENTRIES;
+      desktop_invalidate();
       return;
     }
-    if (next_page && control_contains(page_button(w,bottom,true),x,y)) {
-      send_value("next",false);
+  } else if (mode == CHOICE) {
+    unsigned total;
+    choices(&total);
+    int row = list_view_hit(vault_rows(w,FIELD_TOP,total),x,y);
+    if (row >= 0) {
+      active_choice = (unsigned)row;
+      activate(FOCUS_CHOICES);
       return;
     }
-    for (enum VaultAction i = VAULT_ADD; i < VAULT_ACTIONS; ++i) {
-      if (!list_action_enabled(i) || !control_contains(list_action_box(i,bottom),x,y)) continue;
-      if (i == VAULT_ADD) send_value(list_actions[i].command,false);
-      else {
-        char request[72];
-        snprintf(request,sizeof request,"%s\t%s",list_actions[i].command,rows[active_row].name);
-        target = (struct Row){0};
-        status = 0;
-        send_value(request,false);
-      }
-      break;
-    }
-    return;
   }
-  int button = (x - 16) / ACTION_STEP;
-  if ((x - 16) % ACTION_STEP >= ACTION_WIDTH) return;
-  if ((mode == INPUT || mode == CONFIRM || mode == CHOICE || mode == DETAIL) && !button) {
-    send_value("", mode != DETAIL);
-  } else if (mode == INPUT && button == 1) {
-    send_value(entry, false);
-  } else if (mode == CONFIRM && button == 1) {
-    send_value("yes", false);
-  } else if ((mode == LEASE || mode == DONE) && !button) {
-    restart();
+  for (enum VaultFocus control = FOCUS_REVIEW; control < FOCUS_COUNT; ++control) {
+    if (control == FOCUS_INPUT || control == FOCUS_ENTRIES || control == FOCUS_CHOICES) continue;
+    if (control_contains(button_box(control,w,h),x,y) && focusable(control)) {
+      activate(control);
+      return;
+    }
   }
 }
 
-bool vault_view_key(unsigned key, bool down) {
-  if (key == KEY_LEFT_SHIFT || key == KEY_RIGHT_SHIFT) {
-    unsigned bit = key == KEY_LEFT_SHIFT ? 1u : 2u;
-    shift = down ? shift | bit : shift & ~bit;
-    return true;
+static void move_focus(bool reverse) {
+  if (focused_control == FOCUS_COUNT) return;
+  for (int i = 1; i <= FOCUS_COUNT; ++i) {
+    enum VaultFocus next = (focused_control+(reverse ? FOCUS_COUNT-i : i))%FOCUS_COUNT;
+    if (!focusable(next)) continue;
+    focused_control = next;
+    input_caret_reset();
+    desktop_invalidate();
+    return;
   }
+}
+
+bool vault_view_key(unsigned key,bool down,bool shift) {
   if (!down) return true;
+  bool editing = vault_view_editing();
   if (key == KEY_ESCAPE) {
-    if (mode == INPUT || mode == CHOICE || mode == CONFIRM || mode == DETAIL) send_value("", mode != DETAIL);
+    if (focusable(FOCUS_BACK)) activate(FOCUS_BACK);
     else window_close(WIN_VAULT);
-  } else if (key == KEY_ENTER || key == KEY_KP_ENTER) {
-    if (mode == INPUT) send_value(entry, false);
-    else if (mode == DETAIL) send_value("", false);
-  } else if (mode == INPUT) {
-    char letter = text_key(key, shift != 0);
+  } else if (key == KEY_TAB) {
+    move_focus(shift);
+  } else if (key == KEY_ENTER || key == KEY_KP_ENTER || (key == KEY_SPACE && !editing)) {
+    activate(focused_control);
+  } else if (mode == LIST && (key == KEY_PAGEUP || key == KEY_PAGEDOWN)) {
+    activate(key == KEY_PAGEUP ? FOCUS_PREV : FOCUS_NEXT);
+  } else if (editing) {
+    char letter = text_key(key,shift);
     if (letter) vault_view_character(letter);
+  } else if ((focused_control == FOCUS_ENTRIES || focused_control == FOCUS_CHOICES) &&
+             (key == KEY_UP || key == KEY_DOWN || key == KEY_HOME || key == KEY_END)) {
+    bool selecting_entry = focused_control == FOCUS_ENTRIES;
+    unsigned total = count;
+    if (!selecting_entry) choices(&total);
+    if (!total) return true;
+    size_t position = selecting_entry ? (size_t)active_row : active_choice;
+    position = key == KEY_HOME ? 0 : key == KEY_END ? total-1 :
+      scroll_step(position,total-1,key == KEY_UP ? -1 : 1);
+    if (selecting_entry) active_row = (int)position;
+    else active_choice = (unsigned)position;
+    desktop_invalidate();
   }
   return true;
 }

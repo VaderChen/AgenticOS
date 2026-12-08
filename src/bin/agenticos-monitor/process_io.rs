@@ -7,7 +7,7 @@ use std::{
     collections::HashMap,
     fmt::Write as _,
     fs::File,
-    io,
+    io::{self, Write},
     path::Path,
     time::{Duration, Instant},
 };
@@ -176,10 +176,14 @@ fn sample(root: &Path, between_samples: impl FnOnce()) -> Result<Report> {
     })
 }
 
-pub(super) fn print(json: bool) -> Result<()> {
-    let report = sample(Path::new("/proc"), || {
+fn sample_system() -> Result<Report> {
+    sample(Path::new("/proc"), || {
         std::thread::sleep(Duration::from_secs(1))
-    })?;
+    })
+}
+
+pub(super) fn print(json: bool) -> Result<()> {
+    let report = sample_system()?;
     if json {
         println!("{}", serde_json::to_string(&report)?);
     } else {
@@ -203,6 +207,38 @@ pub(super) fn print(json: bool) -> Result<()> {
             );
         }
     }
+    Ok(())
+}
+
+fn write_ui(report: &Report, mut out: impl Write) -> io::Result<()> {
+    writeln!(out, "BEGIN\ttop-io")?;
+    writeln!(
+        out,
+        "M\ttop_io_coverage\t-\t{}\t-\t-\t{}\t{}\t{}\t{}",
+        report.compared_processes,
+        report.active_processes,
+        report.second_scan.visible,
+        report.second_scan.permission_denied,
+        report.second_scan.unavailable_or_exited,
+    )?;
+    for row in &report.processes {
+        writeln!(
+            out,
+            "M\ttop_io_process\t{}\t{}\tB/s\t-\t{}\t{}\t{}\t{}",
+            row.name,
+            row.read_bytes_per_sec.round() as u64,
+            row.pid,
+            row.start_ticks,
+            row.write_bytes_per_sec.round() as u64,
+            row.total_bytes_per_sec.round() as u64,
+        )?;
+    }
+    writeln!(out, "END")?;
+    out.flush()
+}
+
+pub(super) fn print_ui() -> Result<()> {
+    write_ui(&sample_system()?, io::BufWriter::new(io::stdout().lock()))?;
     Ok(())
 }
 
@@ -256,7 +292,7 @@ mod tests {
                 .windows(2)
                 .all(|w| w[0].total_bytes_per_sec >= w[1].total_bytes_per_sec)
         );
-        for row in rows.processes {
+        for row in &rows.processes {
             assert!((1..=12).contains(&row.pid));
             assert_eq!(row.name, "a ) worker (1)");
             assert_eq!(row.read_bytes, 1);
@@ -266,6 +302,19 @@ mod tests {
                 row.write_bytes as f64 / row.elapsed_seconds
             );
         }
+        let mut wire = Vec::new();
+        write_ui(&rows, &mut wire)?;
+        let wire = std::str::from_utf8(&wire)?;
+        assert!(wire.starts_with("BEGIN\ttop-io\nM\ttop_io_coverage\t-\t14\t-\t-\t12\t18\t0\t1\n"));
+        let mut items = wire.lines().skip(2);
+        for row in &rows.processes {
+            let item = format!(
+                "M\ttop_io_process\t{}\t{:.0}\tB/s\t-\t{}\t8\t{:.0}\t{:.0}",
+                row.name, row.read_bytes_per_sec, row.pid, row.write_bytes_per_sec, row.total_bytes_per_sec,
+            );
+            assert_eq!(items.next(), Some(item.as_str()));
+        }
+        assert_eq!(items.next(), Some("END"));
         Ok(())
     }
 }

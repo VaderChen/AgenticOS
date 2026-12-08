@@ -1,4 +1,5 @@
-//! 本機與明確登錄的管理控制器皆回傳相同的唯讀感測資料。
+//! 監控本機和明確登錄的管理控制器，並提供管理控制器的專用操作。
+pub mod bmc;
 #[cfg(target_os = "linux")]
 pub mod boot;
 #[cfg(target_os = "linux")]
@@ -8,13 +9,18 @@ pub mod clock;
 #[cfg(target_os = "linux")]
 pub mod descriptors;
 #[cfg(target_os = "linux")]
+pub mod file_users;
+#[cfg(target_os = "linux")]
 pub mod dns;
+#[cfg(target_os = "linux")]
+pub mod connections;
 #[cfg(target_os = "linux")]
 pub mod gpu_devices;
 #[cfg(target_os = "linux")]
 pub mod kernel_log;
 mod ipmi;
 pub mod local;
+pub mod pressure;
 #[cfg(target_os = "linux")]
 pub mod memory;
 #[cfg(target_os = "linux")]
@@ -32,7 +38,13 @@ pub mod process_location;
 #[cfg(target_os = "linux")]
 pub mod process_memory;
 mod redfish;
+#[cfg(target_os = "linux")]
+pub mod listener;
+#[cfg(target_os = "linux")]
+pub mod route;
 pub mod service_log;
+#[cfg(target_os = "linux")]
+pub mod smart_disk;
 pub mod services;
 #[cfg(target_os = "linux")]
 pub mod sockets;
@@ -95,6 +107,35 @@ impl Metric {
 pub enum Protocol {
     Redfish,
     Ipmi,
+}
+impl Protocol {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Redfish => "Redfish",
+            Self::Ipmi => "IPMI",
+        }
+    }
+
+    pub fn enabled(&self) -> Result<bool> {
+        self.enabled_in(Path::new("/etc/agenticos"))
+    }
+
+    fn enabled_in(&self, dir: &Path) -> Result<bool> {
+        let flag = match self {
+            Self::Redfish => "redfish.disabled",
+            Self::Ipmi => "ipmi.disabled",
+        };
+        match fs::symlink_metadata(dir.join(flag)) {
+            Ok(_) => Ok(false),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(true),
+            Err(err) => Err(err).context("無法讀取管理控制器的系統設定"),
+        }
+    }
+
+    fn check_enabled(&self) -> Result<()> {
+        ensure!(self.enabled()?, "{} 已在系統設定關閉", self.name());
+        Ok(())
+    }
 }
 #[derive(Serialize, Deserialize)]
 pub struct Target {
@@ -174,6 +215,7 @@ impl Target {
         on_row: &mut dyn FnMut(usize, &Metric),
     ) -> Result<Vec<Metric>> {
         self.validate()?;
+        self.protocol.check_enabled()?;
         match self.protocol {
             Protocol::Redfish => redfish::read(self, inventory, on_row),
             Protocol::Ipmi if inventory => ipmi::inventory(self, on_row),

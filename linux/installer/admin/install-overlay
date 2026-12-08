@@ -1,0 +1,34 @@
+#!/bin/sh
+# 為整碟安裝與既有分割區安裝建立相同的基礎設定。
+set -eu
+archive=${1:?}
+provider=${2:?}
+mirror=${3:?}
+shift 3
+
+root=$(mktemp -d)
+trap 'rm -rf "$root"' EXIT
+umask 077
+mkdir -p -m 755 "$root/etc/apk/keys" "$root/etc/runlevels/default" "$root/etc/network"
+# 設定檔所在的父目錄必須允許一般帳號穿越。
+chmod 755 "$root/etc" "$root/etc/apk" "$root/etc/runlevels"
+printf '%s\n' alpine-base "$@" > "$root/etc/apk/world"
+printf '%s\n' "$mirror" > "$root/etc/apk/repositories"
+mkdir -m 700 "$root/etc/agenticos"
+install -m 644 /etc/apk/keys/package.rsa.pub "$root/etc/apk/keys/"
+if [ -s "$provider" ]; then
+    install -m 600 "$provider" "$root/etc/agenticos/provider.json"
+else
+    touch "$root/etc/agenticos/local-ai-offer"
+fi
+if [ -s /run/agenticos-installer/edition ] && [ -s /etc/agenticos/wifi.conf ]; then
+    install -m600 /etc/agenticos/wifi.conf "$root/etc/agenticos/wifi.conf"
+fi
+printf '%s\n' agenticos > "$root/etc/hostname"
+for level in sysinit boot shutdown; do cp -a "/etc/runlevels/$level" "$root/etc/runlevels/"; done
+ln -snf /etc/init.d/cgroups "$root/etc/runlevels/sysinit/cgroups"
+printf 'auto lo\niface lo inet loopback\n\nauto eth0\niface eth0 inet dhcp\n' > "$root/etc/network/interfaces"
+ln -s /etc/init.d/networking "$root/etc/runlevels/default/networking"
+ln -s /etc/init.d/agenticos-wifi "$root/etc/runlevels/default/agenticos-wifi"
+chmod 644 "$root/etc/apk/world" "$root/etc/apk/repositories" "$root/etc/hostname" "$root/etc/network/interfaces"
+tar -czf "$archive" -C "$root" etc

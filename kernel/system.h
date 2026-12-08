@@ -3,6 +3,7 @@
 void *memset(void *, int, size_t);
 void *memcpy(void *, const void *, size_t);
 enum { SECTOR = 512, FILE_BYTES = 4096, FS_SLOTS = 64, PATH_BYTES = 96, RESULT_BYTES = 12288 };
+enum { SYSTEM_TOOLS_BYTES = 2048 };
 typedef struct {
     uint64_t sectors;
     bool (*transfer)(bool write, uint64_t lba, unsigned sectors, void *buffer);

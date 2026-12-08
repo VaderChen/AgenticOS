@@ -79,6 +79,28 @@ int main(int argc,char **argv) {
   assert(git_view_key(KEY_HOME,true) && git.first == 0);
   assert(git_view_key(KEY_F5,true) && git.state == LOADING);
   wait_for_git();
+  const struct ControlRect toggle=history_button(w);
+  git_view_tap(toggle.x+10,toggle.y+10,w,h);
+  assert(git.state==LOADING && git.show_history);
+  wait_for_git();
+  assert(git.state==READY && !git.snapshot && git.history && git.history->count>=2);
+  assert(!strcmp(git.history->root,project) && strlen(git.history->rows[0].id)>=40);
+  occlusion_draw_scene();
+  assert(occlusion_hint_box(WIN_GIT_STATUS,T_git_copy_commit).w);
+  assert(git_view_key(KEY_DOWN,true) && git.selected==1);
+  assert(git_view_copy_commit());
+  char clipboard[CLIPBOARD_CAPACITY];
+  assert(clipboard_paste(clipboard) && !strcmp(clipboard,git.history->rows[1].id));
+  assert(git_view_key(KEY_F6,true) && !git.show_history);
+  wait_for_git();
+  assert(git.state==READY && git.snapshot && !git.history);
+
+  git_view_open(other);
+  assert(git_view_key(KEY_F6,true) && git.show_history && git.queued);
+  wait_for_git();
+  assert(git.state==READY && git.history && !git.history->count && !git.history->more);
+  git_view_open(project);
+  wait_for_git();
   occlusion_draw_scene();
   linux_pointer(root.x+root.w/2,root.y+root.h/2+LINUX_STATUS_HEIGHT,true,true);
   linux_pointer(root.x+root.w/2,root.y+root.h/2+LINUX_STATUS_HEIGHT,false,true);
@@ -92,6 +114,6 @@ int main(int argc,char **argv) {
   git_view_open(project);
   window_close(WIN_GIT_STATUS);
   wait_for_git();
-  assert(git.state == IDLE && !git.snapshot && git_view_fd() < 0);
-  puts("Git 工作樹視窗的檔案入口、等待動畫、切換查詢、列表、提示、重新整理及關閉均通過。");
+  assert(git.state == IDLE && !git.snapshot && !git.history && git_view_fd() < 0);
+  puts("Git 工作樹及提交紀錄的背景載入、切換、捲動與複製均通過。");
 }

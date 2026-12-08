@@ -11,16 +11,7 @@ mkdir -p dist "$stage/out"
 image="agenticos-webkit:$platform"
 mkdir "$stage/engine"
 cp linux/webview/Containerfile linux/webview/service.c linux/webview/protocol.h linux/webview/transport.h linux/60-agenticos.conf "$stage/engine/"
-# 將原生調色盤與 Web 控制項一起編入引擎，離線及舊 App 均可使用。
-{
-    awk -F '[(),[:space:]]+' 'BEGIN {print ":root {"}
-        /^AOS_COLOR/ {print "--aos-" $3 ": #" $4 ";"}
-        /^AOS_METRIC/ {print "--aos-" $3 ": " $4 $5 ";"}
-        END {print "}"}' linux/theme.def
-    cat linux/webview/controls.css
-} | od -An -v -tu1 | awk 'BEGIN {print "static const char system_style[] = {"}
-    {for (i=1; i<=NF; i++) printf "%s,", $i; print ""}
-    END {print "0};"}' > "$stage/engine/style.h"
+sh linux/webview/embed-controls.sh > "$stage/engine/style.h"
 cp -R "dist/linux-$1/fonts" "$stage/engine/"
 docker build --platform "linux/$platform" -f "$stage/engine/Containerfile" -t "$image" "$stage/engine"
 if [ "${2:-native}" = native ]; then

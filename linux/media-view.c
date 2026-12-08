@@ -31,7 +31,7 @@
 #define FRAME_SIZE (MEDIA_WIDTH*MEDIA_HEIGHT*4u)
 enum {
   VISUAL_HUES = 6, VISUAL_HUE_STEPS = 256, VISUAL_HUE_STEP_MS = 24,
-  VISUAL_FULL_TOOLBAR = 44, VISUAL_OPTION_WIDTH = 116, VISUAL_OPTION_GAP = 6,
+  VISUAL_FULL_TOOLBAR = 44, VISUAL_OPTION_WIDTH = 40, VISUAL_OPTION_HEIGHT = 36, VISUAL_OPTION_GAP = 6,
   VISUAL_OPTIONS = 4, VISUAL_COLORS_OPTION = MEDIA_BOTH+1
 };
 union VisualSignal {
@@ -44,6 +44,7 @@ static struct {
   bool stopping, editing, stream_field, header_read, visible, colors, have_signal, detail_signal, loaded_preferences;
   unsigned status, position, duration, volume, visual, color_phase, message;
   uint64_t fullscreen_controls_until;
+  uint64_t frame_idle_at;
   char url[MEDIA_TEXT_LIMIT], name[320], directory[MEDIA_TEXT_LIMIT];
   struct MediaPacket packet;
   union VisualSignal signal, next_signal;
@@ -112,6 +113,36 @@ bool media_view_reap_pending(void) {
   return installation.worker > 0 || (player.fd < 0 && (player.worker > 0 || player.queued));
 }
 
+static void release_frame(uint32_t **frame) {
+  linux_image_detach(*frame);
+  free(*frame);
+  *frame = NULL;
+}
+unsigned media_view_idle_wait(uint64_t now, unsigned wait_ms) {
+  if (!player.frame_idle_at) return wait_ms;
+  if (now >= player.frame_idle_at) return 0;
+  uint64_t left = player.frame_idle_at-now;
+  return left < wait_ms ? (unsigned)left : wait_ms;
+}
+static bool discard_hidden_frames(bool animate) {
+  return !animate && (player.status & MEDIA_REFRESH_ON_SHOW);
+}
+static void trim_frames(bool animate) {
+  const bool discard_front = discard_hidden_frames(animate);
+  const bool receiving = player.header_read && player.packet.type == MEDIA_FRAME && player.read;
+  const bool disposable = (discard_front && player.front) || (!receiving && player.back);
+  if (!disposable || (animate && !(player.status & (MEDIA_PAUSED | MEDIA_ENDED)))) {
+    player.frame_idle_at = 0;
+    return;
+  }
+  uint64_t now = hal.millis();
+  if (!player.frame_idle_at) player.frame_idle_at = now + MEDIA_FRAME_IDLE_MS;
+  if (now < player.frame_idle_at) return;
+  if (discard_front) release_frame(&player.front);
+  if (!receiving) release_frame(&player.back);
+  player.frame_idle_at = 0;
+}
+
 static void disconnect(void) {
   if (player.fd >= 0) close(player.fd);
   player.fd = -1;
@@ -119,14 +150,12 @@ static void disconnect(void) {
   player.header_read = false;
   player.have_signal = false;
   player.color_phase = 0;
+  player.frame_idle_at = 0;
   player.read = player.written = player.queued = 0;
   explicit_bzero(player.output,sizeof player.output);
   memset(&player.packet,0,sizeof player.packet);
-  linux_image_detach(player.front);
-  linux_image_detach(player.back);
-  free(player.front);
-  free(player.back);
-  player.front = player.back = NULL;
+  release_frame(&player.front);
+  release_frame(&player.back);
   if (player.worker > 0) kill(player.worker,SIGTERM);
 }
 static void flush(void) {
@@ -369,6 +398,7 @@ void media_view_poll(void) {
   const bool animate = visible && (!queue.open || fullscreen);
   if (animate != player.visible) {
     player.visible = animate;
+    if (animate) player.frame_idle_at = 0;
     command(MEDIA_VISIBLE,animate);
   }
   flush();
@@ -387,10 +417,17 @@ void media_view_poll(void) {
       if (!player.back) player.back = malloc(FRAME_SIZE);
       if (!player.back) { disconnect(); player.message = T_media_failed; desktop_invalidate(); return; }
       if (!read_part(player.back,FRAME_SIZE)) break;
-      uint32_t *old = player.front;
-      player.front = player.back;
-      player.back = old;
-      if (fullscreen && linux_refresh_image_layer(old,player.front,MEDIA_WIDTH*MEDIA_HEIGHT)) changed = false;
+      if (discard_hidden_frames(animate)) {
+        /* 舊畫格仍須收齊，讓後續播放狀態維持在正確的封包邊界。 */
+        release_frame(&player.back);
+        changed = false;
+      } else {
+        uint32_t *old = player.front;
+        player.front = player.back;
+        player.back = old;
+        if (animate) player.frame_idle_at = 0;
+        if (animate && linux_refresh_image_layer(old,player.front,MEDIA_WIDTH*MEDIA_HEIGHT)) changed = false;
+      }
     } else if (packet.type == MEDIA_SIGNAL &&
                (packet.first == sizeof(struct MediaSignal) || packet.first == sizeof(struct MediaDetailSignal))) {
       if (!read_part(&player.next_signal,packet.first)) break;
@@ -423,6 +460,7 @@ void media_view_poll(void) {
     player.read = 0;
     if (visible && changed) desktop_invalidate();
   }
+  trim_frames(animate);
   if (!animate || !received_signal || !player.have_signal) return;
   /* 中途收到的訊號不會畫到螢幕，只比較這輪最後一幀。 */
   bool visual_changed = !had_signal;
@@ -445,7 +483,8 @@ void media_view_poll(void) {
     desktop_invalidate();
 }
 
-static struct ControlRect url_rect(int w) { return (struct ControlRect){12,52,w-116,34}; }
+static struct ControlRect url_rect(int w) { return (struct ControlRect){12,52,w-72,36}; }
+static struct ControlRect play_url_button(int w) { return (struct ControlRect){w-52,52,40,36}; }
 static bool hit(int x,int y,struct ControlRect r) {
   return x >= r.x && y >= r.y && x < r.x+r.w && y < r.y+r.h;
 }
@@ -453,7 +492,7 @@ static struct ControlRect source_button(bool stream) {
   return (struct ControlRect){stream ? 60 : 12,10,40,36};
 }
 static struct ControlRect queue_toggle(int w) { return (struct ControlRect){w-52,10,40,36}; }
-static struct ControlRect queue_add(void) { return (struct ControlRect){18,58,145,36}; }
+static struct ControlRect queue_add(void) { return (struct ControlRect){18,58,40,36}; }
 static struct ListView queue_rows(int w,int h) {
   return list_view((struct ControlRect){18,100,w-55,h-210},34);
 }
@@ -480,7 +519,7 @@ static void draw_queue(int w,int h) {
   control_card(12,52,w-24,h-156);
   struct ControlRect add = queue_add();
   if (queue.count < FILE_PICKER_CHOICE_LIMIT)
-    control_action(add.x,add.y,add.w,IC_ADD,tr(T_media_add_files),true);
+    control_icon_action(add,IC_ADD,T_media_add_files,true);
   if (!queue.count) {
     label(24,104,tr(T_media_queue_empty),DIM,1,w-24);
     return;
@@ -556,7 +595,7 @@ static struct ControlRect fullscreen_seek(struct ControlRect panel) {
   return (struct ControlRect){panel.x+20,panel.y+16,panel.w-40,24};
 }
 static struct ControlRect fullscreen_exit(struct ControlRect panel) {
-  return (struct ControlRect){panel.x+panel.w-198,panel.y+53,180,36};
+  return (struct ControlRect){panel.x+panel.w-58,panel.y+53,40,36};
 }
 static struct ControlRect fullscreen_visual_toolbar(struct ControlRect panel) {
   const int limit = VISUAL_OPTIONS*VISUAL_OPTION_WIDTH+(VISUAL_OPTIONS-1)*VISUAL_OPTION_GAP;
@@ -574,22 +613,24 @@ static bool show_visual(void) {
   return (player.status & MEDIA_AUDIO_ONLY) && (player.have_signal || !player.front);
 }
 static struct ControlRect visual_toolbar(int w) {
-  return (struct ControlRect){12,player.stream_field ? 94 : 52,w-24,34};
+  return (struct ControlRect){12,player.stream_field ? 94 : 52,w-24,VISUAL_OPTION_HEIGHT};
 }
 static struct ControlRect visual_option(struct ControlRect toolbar,unsigned index) {
   int width = (toolbar.w-(VISUAL_OPTIONS-1)*VISUAL_OPTION_GAP)/VISUAL_OPTIONS;
   if (width > VISUAL_OPTION_WIDTH) width = VISUAL_OPTION_WIDTH;
-  return (struct ControlRect){toolbar.x+(int)index*(width+VISUAL_OPTION_GAP),toolbar.y+(toolbar.h-34)/2,width,34};
+  return (struct ControlRect){toolbar.x+(int)index*(width+VISUAL_OPTION_GAP),
+                              toolbar.y+(toolbar.h-VISUAL_OPTION_HEIGHT)/2,width,VISUAL_OPTION_HEIGHT};
 }
 static void draw_visual_toolbar(struct ControlRect toolbar) {
-  const unsigned labels[VISUAL_OPTIONS] = {
-    [MEDIA_SPECTRUM] = T_media_spectrum, [MEDIA_WAVEFORM] = T_media_waveform,
-    [MEDIA_BOTH] = T_media_both, [VISUAL_COLORS_OPTION] = T_media_colors
+  static const struct { enum Icon icon; unsigned title; } options[VISUAL_OPTIONS] = {
+    [MEDIA_SPECTRUM] = {IC_USAGE,T_media_spectrum},
+    [MEDIA_WAVEFORM] = {IC_WAVEFORM,T_media_waveform},
+    [MEDIA_BOTH] = {IC_SPECTRUM_WAVEFORM,T_media_both},
+    [VISUAL_COLORS_OPTION] = {IC_COLORS,T_media_colors},
   };
   for (unsigned i = 0; i < VISUAL_OPTIONS; ++i) {
-    struct ControlRect r = visual_option(toolbar,i);
-    control_row(r.x,r.y,r.w,r.h,i == VISUAL_COLORS_OPTION ? player.colors : i == player.visual);
-    row_label(r.x+4,r.y,r.w-8,r.h,tr(labels[i]),INK,1,true);
+    control_icon_action(visual_option(toolbar,i),options[i].icon,options[i].title,
+                        i == VISUAL_COLORS_OPTION ? player.colors : i == player.visual);
   }
 }
 static bool tap_visual_toolbar(int x,int y,struct ControlRect toolbar) {
@@ -639,7 +680,7 @@ static void draw_fullscreen(int w,int h) {
   if (has_next())
     control_icon_action(fullscreen_playback_button(panel,PLAYBACK_NEXT),IC_FORWARD,T_media_next,false);
   label(panel.x+164,panel.y+62,time,0xe7eef9,1,exit.x-12);
-  control_action(exit.x,exit.y,exit.w,IC_EXIT_FULLSCREEN,tr(T_media_fullscreen_exit),false);
+  control_icon_action(exit,IC_EXIT_FULLSCREEN,T_media_fullscreen_exit,false);
   if (player.message) {
     bool waiting = player.message == T_media_loading || player.message == T_media_buffering;
     if (waiting) linux_activity(seek.x,panel.y+31,0x85baff);
@@ -840,7 +881,7 @@ void media_view_draw(int w,int h) {
     control_row(field.x,field.y,field.w,field.h,player.editing);
     /* 輸入中的串流網址不會放進視窗標題或最近播放清單。 */
     input_draw_line(field.x+8,field.y+8,field.x+field.w-8,player.url,"https://",player.editing);
-    control_action(w-96,52,84,IC_PLAY,tr(T_media_play),true);
+    control_icon_action(play_url_button(w),IC_PLAY,T_media_play,true);
   }
   if (queue.open) draw_queue(w,h);
   else if (show_visual()) draw_visual(12,top,w-24,view_h);
@@ -849,8 +890,8 @@ void media_view_draw(int w,int h) {
     int width = w-28, height = width*MEDIA_HEIGHT/MEDIA_WIDTH;
     if (height > view_h-4) { height = view_h-4; width = height*MEDIA_WIDTH/MEDIA_HEIGHT; }
     int x = (w-width)/2, y = top+(view_h-height)/2;
-    if (width == MEDIA_WIDTH && height == MEDIA_HEIGHT)
-      linux_image_blit(x,y,width,height,player.front,MEDIA_WIDTH,false);
+    if (window_focus() == WIN_MEDIA)
+      linux_image_blit_scaled(x,y,width,height,player.front,MEDIA_WIDTH,MEDIA_HEIGHT);
     else linux_blit_rgb(x,y,width,height,player.front,MEDIA_WIDTH,MEDIA_HEIGHT);
   } else if (!queue.open && !audio && (!player.message || player.message == T_media_loading)) {
     linux_icon(IC_PLAY,w/2-14,top+view_h/2-14,28,0x8297ad,0);
@@ -892,7 +933,7 @@ void media_view_tap(int x,int y,int w,int h) {
   }
   if (hit(x,y,queue_toggle(w))) { toggle_queue(); return; }
   if (queue.open && y >= 52 && y < h-104) {
-    if (hit(x,y,queue_add())) pick_files(true);
+    if (queue.count < FILE_PICKER_CHOICE_LIMIT && hit(x,y,queue_add())) pick_files(true);
     else if (!scroll_bar_press(queue_bar(w,h),&queue.scroll,x,y,hal.millis(),&queue.first)) {
       struct ListView list = queue_rows(w,h);
       int row = list_view_hit(list,x,y);
@@ -914,7 +955,7 @@ void media_view_tap(int x,int y,int w,int h) {
     else { queue.open = false; player.stream_field = true; }
   } else if (media_view_focus_input(x,y,w)) {
     return;
-  } else if (player.stream_field && hit(x,y,(struct ControlRect){w-96,52,84,36})) {
+  } else if (player.stream_field && hit(x,y,play_url_button(w))) {
     media_view_submit();
   } else if (y >= h-80 && y < h-61 && x >= 14 && x < w-14 && (player.status & MEDIA_SEEKABLE)) {
     command(MEDIA_SEEK,(unsigned)((uint64_t)(x-14)*player.duration/(w-28)));

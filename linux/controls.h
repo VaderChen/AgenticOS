@@ -26,16 +26,50 @@ static inline void control_row(int x, int y, int w, int h, bool selected) {
 
 /* 分類卡片採同一外框。可深入的卡片共用右下角按鈕的繪製與點擊範圍。 */
 struct ControlRect { int x, y, w, h; };
+enum { CONTROL_QUICK_WIDTH = 40, CONTROL_QUICK_HEIGHT = 36, CONTROL_QUICK_GAP = 8 };
+enum { CONTROL_SWITCH_WIDTH = 30, CONTROL_SWITCH_HEIGHT = 16, CONTROL_SWITCH_INSET = 2 };
+static inline struct ControlRect control_quick_button(int x,int y) {
+  return (struct ControlRect){x,y,CONTROL_QUICK_WIDTH,CONTROL_QUICK_HEIGHT};
+}
 void control_hint(struct ControlRect target, unsigned title);
 void control_hint_owner(enum WinId owner);
-static inline void control_icon_action(struct ControlRect box, enum Icon icon, unsigned title, bool selected) {
+static inline void control_focus_outline(struct ControlRect box) {
+  rounded(box.x-2,box.y-2,box.w+4,box.h+4,CONTROL_RADIUS+2,ACCENT);
+}
+static inline void control_switch(struct ControlRect box,bool on,bool focused) {
+  int h = box.h < CONTROL_SWITCH_HEIGHT ? box.h : CONTROL_SWITCH_HEIGHT;
+  int w = box.w < CONTROL_SWITCH_WIDTH ? box.w : CONTROL_SWITCH_WIDTH;
+  int x = box.x+box.w-w, y = box.y+(box.h-h)/2;
+  int inset = CONTROL_SWITCH_INSET, thumb = h-2*inset;
+  if (thumb <= 0 || w < h) return;
+  if (focused) rounded(x-2,y-2,w+4,h+4,h/2+2,ACCENT);
+  rounded(x,y,w,h,h/2,on ? 0x26804c : 0x777f87);
+  rounded(x+(on ? w-thumb-inset : inset),y+inset,thumb,thumb,thumb/2,0xffffff);
+}
+/* 視窗內的對話框可以攔住後方內容區的提示。 */
+static inline void control_hint_block(struct ControlRect area) {
+  control_hint(area,0);
+}
+static inline void control_draw_icon(struct ControlRect box,enum Icon icon,bool selected,bool enabled) {
   control_face(box.x,box.y,box.w,box.h,selected);
-  linux_icon(icon,box.x+(box.w-20)/2,box.y+(box.h-20)/2,20,selected ? PAPER : INK,0);
+  linux_icon(icon,box.x+(box.w-20)/2,box.y+(box.h-20)/2,20,selected ? PAPER : enabled ? INK : DIM,0);
+}
+static inline void control_icon_face(struct ControlRect box, enum Icon icon, bool selected) {
+  control_draw_icon(box,icon,selected,true);
+}
+static inline void control_icon_action(struct ControlRect box, enum Icon icon, unsigned title, bool selected) {
+  control_icon_face(box,icon,selected);
   control_hint(box,title);
 }
 static inline void control_card(int x, int y, int w, int h) {
   rounded(x, y, w, h, CONTROL_RADIUS, LINE);
   rounded(x + 1, y + 1, w - 2, h - 2, CONTROL_RADIUS - 1, PAPER);
+}
+static inline void control_switch_row(struct ControlRect box,const char *title,bool on,bool focused) {
+  int switch_x = box.w-10-CONTROL_SWITCH_WIDTH;
+  control_card(box.x,box.y,box.w,box.h);
+  row_label(box.x+10,box.y,switch_x-18,box.h,title,INK,1,false);
+  control_switch((struct ControlRect){box.x+switch_x,box.y,CONTROL_SWITCH_WIDTH,box.h},on,focused);
 }
 static inline void control_hint_label(int x,int y,int w,const char *title) {
   control_card(x,y,w,30);
@@ -50,11 +84,16 @@ static inline void control_details(struct ControlRect card, const char *text) {
   control_row(r.x, r.y, r.w, r.h, false);
   row_label(r.x + 4, r.y, r.w - 8, r.h, text, ACCENT, 1, true);
 }
+static inline struct ControlRect control_detail_back(int x) {
+  return (struct ControlRect){x-4,4,36,42};
+}
 static inline void control_detail_title(int x, int right, const char *text, unsigned back_hint) {
   if (back_hint) {
     linux_icon(IC_BACK, x, 14, 24, ACCENT, 0);
-    control_hint((struct ControlRect){x-4,4,36,42},back_hint);
+    control_hint(control_detail_back(x),back_hint);
   }
   int start = x + (back_hint ? 36 : 0);
-  row_label(start, 4, right - start, 44, text, INK, 2, false);
+  int width = right-start;
+  int scale = text_width(text) <= width/2 ? 2 : 1;
+  row_label(start, 4, width, 44, text, INK, scale, false);
 }

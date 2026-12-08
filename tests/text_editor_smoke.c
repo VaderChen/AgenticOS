@@ -3,6 +3,7 @@
 #include "../linux/text-editor.c"
 #include "../linux/shell-menu.c"
 #include "../linux/font.h"
+#include "../linux/print-view.h"
 #include <assert.h>
 #include <sys/stat.h>
 #include <sys/xattr.h>
@@ -11,6 +12,8 @@ enum { WIDTH=960, HEIGHT=600, DESKTOP_HEIGHT=HEIGHT-LINUX_STATUS_HEIGHT };
 static uint32_t frame[WIDTH*HEIGHT], pixels[WIDTH*HEIGHT];
 void occlusion_begin(uint32_t *,int,int);
 void occlusion_finish(uint32_t *);
+void occlusion_draw_scene(void);
+struct ControlRect occlusion_hint_box(enum WinId owner,unsigned title);
 
 static void draw(const char *capture) {
   occlusion_begin(frame,WIDTH,HEIGHT);
@@ -98,6 +101,94 @@ static void verify_open_picker(const char *directory,const char *expected) {
   assert(window_focus() == WIN_FILES);
 }
 
+static void selected_many(const char *directory,const char *const *names,size_t count,void *context) {
+  assert(!strcmp(directory,context));
+  assert(count == 2 && !strcmp(names[0],"01.txt") && !strcmp(names[1],"02.txt"));
+  strcpy(picked,directory);
+}
+
+static void reverse_tab(void) {
+  on_key(KEY_LEFT_SHIFT,true);
+  press(KEY_TAB);
+  on_key(KEY_LEFT_SHIFT,false);
+}
+
+static void verify_picker_keyboard(void) {
+  char folder[]="/tmp/agenticos-picker-XXXXXX";
+  assert(mkdtemp(folder));
+  const char names[][16]={".隱藏","01.txt","02.txt"};
+  char paths[3][sizeof folder+sizeof names[0]];
+  for (size_t i=0; i<3; ++i) {
+    snprintf(paths[i],sizeof paths[i],"%s/%s",folder,names[i]);
+    if (!i) assert(!mkdir(paths[i],0700));
+    else {
+      FILE *file=fopen(paths[i],"w");
+      assert(file && !fclose(file));
+    }
+  }
+  picked[0]=0;
+  file_picker_open(WIN_FILES,folder,NULL,selected_file,NULL);
+  settle();
+  reverse_tab();
+  assert(file_picker_editor() && !strcmp(file_picker_editor(),folder));
+  press(KEY_TAB);
+  assert(!file_picker_editor() && !keyboard_visible());
+  press(KEY_TAB);
+  on_key(KEY_SPACE,true);
+  settle();
+  on_key(KEY_SPACE,true);
+  on_key(KEY_SPACE,false);
+  settle();
+  reverse_tab();
+  press(KEY_HOME);
+  press(KEY_TAB);
+  press(KEY_TAB);
+  press(KEY_TAB);
+  draw(getenv("AOS_PICKER_FOCUS_SCREENSHOT"));
+  press(KEY_SPACE);
+  settle();
+  assert(window_focus() == WIN_FILES && !strcmp(picked,paths[0]));
+
+  picked[0]=0;
+  file_picker_open_many(WIN_FILES,folder,"txt",2,selected_many,folder);
+  settle();
+  press(KEY_HOME);
+  press(KEY_SPACE);
+  press(KEY_DOWN);
+  press(KEY_SPACE);
+  press(KEY_TAB);
+  press(KEY_TAB);
+  press(KEY_TAB);
+  press(KEY_ENTER);
+  settle();
+  assert(window_focus() == WIN_FILES && !strcmp(picked,folder));
+
+  picked[0]=0;
+  file_picker_open(WIN_FILES,folder,"txt",selected_file,NULL);
+  settle();
+  press(KEY_TAB);
+  press(KEY_TAB);
+  press(KEY_ENTER);
+  assert(window_focus() == WIN_FILES && !*picked);
+
+  file_picker_open(WIN_FILES,folder,NULL,selected_file,NULL);
+  settle();
+  reverse_tab();
+  reverse_tab();
+  press(KEY_SPACE);
+  settle();
+  press(KEY_SPACE);
+  settle();
+  press(KEY_TAB);
+  assert(file_picker_editor() && !strcmp(file_picker_editor(),"/"));
+  press(KEY_ESCAPE);
+  assert(window_focus() == WIN_FILE_PICKER && !file_picker_editor());
+  press(KEY_ESCAPE);
+  assert(window_focus() == WIN_FILES);
+  assert(!rmdir(paths[0]) && !unlink(paths[1]) && !unlink(paths[2]) && !rmdir(folder));
+  puts("檔案選擇器以鍵盤切換隱藏檔、選取資料夾與多個檔案，取消後回到原視窗。");
+}
+
 static void launch_from_menu(void) {
   press(KEY_F10);
   for (int i=0; i<LENGTH(system_items); ++i) {
@@ -119,7 +210,12 @@ static void browse_to(const char *directory) {
   assert(!*file_picker_editor());
   clipboard_copy(directory);
   ctrl(KEY_PASTE);
-  press(KEY_ENTER);
+  occlusion_begin(frame,WIDTH,HEIGHT);
+  occlusion_draw_scene();
+  struct ControlRect go = occlusion_hint_box(WIN_FILE_PICKER,T_picker_go);
+  const struct Window *picker = window_get(WIN_FILE_PICKER);
+  assert(go.w == 40 && go.h == 36);
+  tap(WIN_FILE_PICKER,go.x-picker->x-2+go.w/2,go.y-picker->y-36+go.h/2);
   settle();
   assert(window_focus() == WIN_FILE_PICKER && !file_picker_editor());
   press(KEY_DOWN);
@@ -217,16 +313,18 @@ static void verify_independent_editor(const char *path,const char *directory) {
   assert(windows_move(editor->x+editor->min_w-1,y,false));
   assert(editor->w == editor->min_w);
   int right = 0;
-  unsigned labels[] = {T_text_new,T_open,T_text_find,T_picker_save_title,T_files_confirm};
+  unsigned labels[] = {T_text_new,T_open,T_text_find,T_print_send,T_picker_save_title,T_files_confirm};
   for (enum ToolbarAction action = TOOL_NEW; action < TOOL_ACTIONS; ++action) {
     struct ControlRect box = toolbar_box(action,editor->w-4);
     assert(box.x >= right && box.x+box.w <= editor->w-4);
     right = box.x+box.w;
     for (unsigned language = 0; language < UI_LANGUAGE_COUNT; ++language) {
       desktop_set_language(language);
-      if (action <= TOOL_FIND) assert(box.w >= 36);
-      else assert(text_width(tr(labels[action]))+8 <= box.w);
-      draw(NULL);
+      occlusion_begin(frame,WIDTH,HEIGHT);
+      occlusion_draw_scene();
+      struct ControlRect hint = occlusion_hint_box(WIN_TEXT_EDITOR,labels[action]);
+      assert(box.w >= 36 && hint.x == editor->x+2+box.x && hint.y == editor->y+36+box.y);
+      assert(hint.w == box.w && hint.h == box.h && *tr(labels[action]));
     }
   }
   desktop_set_language(1);
@@ -236,20 +334,12 @@ static void verify_independent_editor(const char *path,const char *directory) {
 }
 
 static void verify_search_position(const char *path) {
-  files_find_content();
-  char *query = files_editor();
-  assert(query);
-  strcpy(query,"café");
-  files_accept();
+  text_editor_open_match(path,"^CAF[É]",TEXT_MATCH_CASE | TEXT_MATCH_REGEX);
   settle();
-  press(KEY_DOWN);
-  press(KEY_ENTER);
-  settle();
-
+  assert(window_focus() == WIN_TEXT_EDITOR && edit.text && !edit.status && row_at(edit.cursor) == 1);
   FILE *file = fopen(path,"w");
   assert(file && fputs("上方\r\n新增一行\r\nCAFÉ 位於第三行\r\n",file) >= 0 && !fclose(file));
-  const struct Window *files = window_get(WIN_FILES);
-  tap(WIN_FILES,70,files->h-40-25);
+  text_editor_open_match(path,"^CAF[É]",TEXT_MATCH_CASE | TEXT_MATCH_REGEX);
   settle();
   assert(window_focus() == WIN_TEXT_EDITOR && edit.text && !edit.status);
   assert(row_at(edit.cursor) == 2 && edit.anchor == edit.cursor);
@@ -257,7 +347,7 @@ static void verify_search_position(const char *path) {
 
   text_editor_insert("測試 ");
   size_t saved_cursor = edit.cursor;
-  text_editor_open_match(path,"café");
+  text_editor_open_match(path,"café",0);
   assert(edit.dirty && !text_editor_pending() && edit.cursor == saved_cursor);
   assert(edit.status == T_text_search_dirty && strstr(edit.text,"測試 CAFÉ"));
   puts("搜尋結果的原生編輯定位、讀取前重新比對與未儲存內容保護通過。");
@@ -377,21 +467,48 @@ int main(int argc,char **argv) {
   desktop_set_language(1);
   draw(NULL);
   window_close(WIN_WIFI);
+  if (getenv("AOS_TEXT_PRINT_SMOKE")) {
+    assert(text_editor_open(path));
+    settle();
+    text_editor_insert("未儲存的列印內容");
+    assert(edit.dirty && strstr(edit.text,"未儲存的列印內容"));
+    occlusion_begin(frame,WIDTH,HEIGHT);
+    occlusion_draw_scene();
+    struct ControlRect icon=occlusion_hint_box(WIN_TEXT_EDITOR,T_print_send);
+    assert(icon.w>0 && icon.h>0);
+    ctrl(KEY_P);
+    assert(window_focus()==WIN_PRINT);
+    window_close(WIN_PRINT);
+    print_view_poll();
+    assert(window_focus()==WIN_TEXT_EDITOR && edit.dirty && strstr(edit.text,"未儲存的列印內容"));
+    contents(path,"original\n臺北\n");
+    const struct Window *editor=window_get(WIN_TEXT_EDITOR);
+    tap(WIN_TEXT_EDITOR,icon.x-editor->x-2+icon.w/2,icon.y-editor->y-36+icon.h/2);
+    assert(window_focus()==WIN_PRINT);
+    keyboard_reset();
+    assert(!window_get(WIN_PRINT)->open && edit.dirty);
+    puts("編輯器列印快捷鍵、工具列、未儲存內容與鎖定清除通過。");
+    return 0;
+  }
+  if (getenv("AOS_SEARCH_EDITOR_SMOKE")) {
+    verify_search_position(path);
+    return 0;
+  }
   char folder[PATH_MAX];
   strcpy(folder,path);
   *strrchr(folder,'/') = 0;
   files_open_directory(folder);
   settle();
-  if (getenv("AOS_SEARCH_EDITOR_SMOKE")) {
-    verify_search_position(path);
-    return 0;
-  }
   press(KEY_DOWN);
   assert(files_can_transfer(FILE_INFO));
   press(KEY_ENTER);
   settle();
   const struct Window *files = window_get(WIN_FILES);
-  tap(WIN_FILES,70,files->h-40-25);
+  occlusion_begin(frame,WIDTH,HEIGHT);
+  occlusion_draw_scene();
+  struct ControlRect edit_file=occlusion_hint_box(WIN_FILES,T_text_edit);
+  assert(edit_file.w > 0 && edit_file.h > 0);
+  tap(WIN_FILES,edit_file.x-files->x-2+edit_file.w/2,edit_file.y-files->y-36+edit_file.h/2);
   settle();
   assert(window_focus() == WIN_TEXT_EDITOR && !strcmp(edit.text,"original\n臺北\n"));
   assert(!keyboard_visible());
@@ -475,7 +592,10 @@ int main(int argc,char **argv) {
   clipboard_copy("復原副本.txt");
   ctrl(KEY_PASTE);
   draw(getenv("AOS_COPY_PICKER_SCREENSHOT"));
-  press(KEY_ENTER);
+  press(KEY_TAB);
+  assert(!file_picker_editor() && !keyboard_visible());
+  for (int i=0; i<3; ++i) press(KEY_TAB);
+  press(KEY_SPACE);
   settle();
   assert(window_focus() == WIN_TEXT_EDITOR && !edit.dirty && !edit.conflict && edit.status == T_text_saved);
   char copy[PATH_MAX], expected[sizeof draft+128];
@@ -507,6 +627,7 @@ int main(int argc,char **argv) {
   contents(copy,expected);
   contents(path,"external\n");
   verify_open_picker(folder,path);
+  verify_picker_keyboard();
   verify_independent_editor(path,folder);
   verify_find_replace();
   puts("系統選單、新建與開啟、首次儲存、無效檔案草稿保護及另存副本均通過。");

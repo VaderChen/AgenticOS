@@ -1,10 +1,12 @@
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 enum FileAction { FILE_COPY, FILE_CUT, FILE_PASTE, FILE_PASTE_KEEP_BOTH, FILE_DUPLICATE, FILE_SYMLINK, FILE_INFO, FILE_ZIP_PACK, FILE_ZIP_UNPACK,
-                  FILE_TRASH, FILE_SELECT_ALL, FILE_RENAME, FILE_NEW_FILE, FILE_TAGS, FILE_UNDO_RENAME, FILE_FAVORITE, FILE_RESTORE, FILE_OPEN_WITH,
-                  FILE_GIT_STATUS, FILE_ACTIONS };
+                  FILE_TRASH, FILE_SELECT_ALL, FILE_SELECT_INVERT, FILE_SELECT_NONE, FILE_RENAME, FILE_NEW_FILE, FILE_TAGS,
+                  FILE_UNDO_RENAME, FILE_FAVORITE, FILE_RESTORE, FILE_OPEN_WITH,
+                  FILE_GIT_STATUS, FILE_PRINT, FILE_GROUP_SELECTION, FILE_SHOW_LINK_TARGET, FILE_ACTIONS };
 enum FolderAction { FOLDER_OPEN, FOLDER_TAB, FOLDER_PARENT, FOLDER_TERMINAL, FOLDER_SEARCH, FOLDER_TOGGLE, FOLDER_REFRESH,
                     FOLDER_NEW, FOLDER_NEW_FILE, FOLDER_RENAME, FOLDER_CUT, FOLDER_COPY, FOLDER_PASTE,
                     FOLDER_PASTE_KEEP_BOTH, FOLDER_DUPLICATE, FOLDER_SYMLINK, FOLDER_COPY_PATH,
@@ -18,15 +20,20 @@ struct FolderMenu {
   enum FolderAction actions[FOLDER_MENU_GROUPS][FOLDER_ACTIONS];
   int count, group_count[FOLDER_MENU_GROUPS];
 };
-enum { FILES_TAB_STRIP = 38 };
+struct ControlRect;
+enum { FILES_TAB_STRIP = 38, FILE_TABS = 8 };
 void files_open(void);
+bool files_open_default_settings(void);
 bool files_open_target(const char *path,bool folder);
+bool files_reveal(const char *path);
 bool files_open_preview(const char *path);
 void files_open_directory(const char *path);
 void files_open_image(const char *path);
 void files_open_mount(const char *id, bool analyze);
 void files_close(void);
 int files_fd(void);
+int files_watch_fd(void);
+void files_watch_poll(void);
 bool files_image_visible(void);
 void files_poll(void);
 void files_draw(int w, int h, bool folder_menu);
@@ -38,8 +45,13 @@ bool files_drag_motion(int x, int y, int w, int h, bool down, bool copy);
 bool files_drag_cancel(void);
 void files_drag_copy(bool copy);
 bool files_tab_key(unsigned key, bool down, bool reverse);
+size_t files_tabs_status(char *reply, size_t capacity);
 bool files_navigation_key(unsigned key, bool down, bool alt, bool command);
 bool files_key(unsigned key, bool down);
+bool files_sidebar_focused(int width);
+bool files_sidebar_focus_rect(int width, int height, struct ControlRect *rect);
+bool files_sidebar_key(unsigned key, bool down, int width, int height);
+void files_sidebar_action(enum FolderAction action, int width, int height);
 void files_scroll(int lines);
 void files_scroll_at(int x, int y, int w, int h, int lines);
 bool files_scroll_motion(int y, bool down, int w, int h);
@@ -47,7 +59,7 @@ void files_scroll_hover(int x, int y, int w, int h);
 void files_scroll_tick(uint64_t now);
 char *files_editor(void);
 bool files_focus_input(int x, int y, int w);
-bool files_editor_tab(bool down);
+bool files_editor_tab(bool down,bool reverse);
 void files_accept(void);
 bool files_context(int x, int y, int w, int h);
 bool files_in_trash(void);

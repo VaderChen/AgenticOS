@@ -28,7 +28,7 @@ ring = "0.17"
 rustix = { version = "1", features = ["fs"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls-native-roots"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 sha2 = "0.10"
 signal-hook = { version = "0.4", default-features = false, features = ["iterator"] }
@@ -41,6 +41,8 @@ zip = { version = "4", default-features = false, features = ["deflate"] }
 unicode_names2 = "4.0.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["event", "net"] }
+der = "0.7"
 argon2 = { version = "0.5.3", default-features = false, features = ["zeroize"] }
 linux-raw-sys = { version = "0.12", features = ["ioctl"] }
 dbus = { version = "0.9", features = ["vendored"] }
@@ -51,9 +53,16 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 rustls-native-certs = "0.8"
 ssh2 = { version = "0.9.7", features = ["vendored-openssl"] }
 zeroize = "1.9.0"
+tokio = { version = "1", features = ["net", "io-util", "sync"] }
+http-body-util = "0.1"
+futures-util = { version = "0.3", default-features = false }
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tar = { version = "0.4.46", default-features = false }
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
 ttf-parser = { version = "0.25.1", default-features = false, features = ["std", "variable-fonts"] }
+des = { version = "0.8.1", features = ["zeroize"] }
 
 [dev-dependencies]
 rsa = "0.9"

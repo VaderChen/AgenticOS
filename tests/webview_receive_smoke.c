@@ -25,6 +25,41 @@ static void ack(int peer) {
   struct WebPacket p;
   assert(recv(peer, &p, sizeof p, MSG_DONTWAIT) == sizeof p && p.type == WEB_ACK);
 }
+static void motion_packet(int peer, bool reduced) {
+  struct WebPacket packet;
+  assert(recv(peer,&packet,sizeof packet,MSG_DONTWAIT) == sizeof packet);
+  assert(packet.type == WEB_REDUCED_MOTION && packet.x == (unsigned)reduced && !packet.y && !packet.bytes);
+}
+static void check_motion_preference(void) {
+  webview_set_reduced_motion(true);
+  int peer = connect_peer();
+  ready = attached = false;
+  struct WebPacket hello = {.type=WEB_READY,.x=WEB_DIRECT_LOAD | WEB_REDUCED_MOTION_SUPPORT};
+  deliver(peer,&hello,sizeof hello);
+  motion_packet(peer,true);
+  struct WebPacket packet;
+  assert(recv(peer,&packet,sizeof packet,MSG_DONTWAIT) == sizeof packet);
+  assert(packet.type == WEB_FEATURES && packet.x == WEB_DIRECT_LOAD && packet.y == 1);
+  webview_set_reduced_motion(true);
+  assert(recv(peer,&packet,sizeof packet,MSG_DONTWAIT) < 0 && errno == EAGAIN);
+  webview_set_reduced_motion(false);
+  motion_packet(peer,false);
+  webview_set_reduced_motion(true);
+  motion_packet(peer,true);
+  close(peer);
+  webview_close();
+
+  peer = connect_peer();
+  ready = attached = false;
+  hello.x = WEB_DIRECT_LOAD;
+  deliver(peer,&hello,sizeof hello);
+  assert(recv(peer,&packet,sizeof packet,MSG_DONTWAIT) == sizeof packet);
+  assert(packet.type == WEB_FEATURES && packet.x == WEB_DIRECT_LOAD && packet.y == 1);
+  webview_set_reduced_motion(false);
+  assert(!failed && recv(peer,&packet,sizeof packet,MSG_DONTWAIT) < 0 && errno == EAGAIN);
+  close(peer);
+  webview_close();
+}
 static void pending_outer_frame(int peer, const uint32_t *previous) {
   unsigned w, h;
   assert(webview_pixels(&w, &h) == previous && w == 2 && h == 2);
@@ -212,20 +247,22 @@ static void check_delta_updates(void) {
   for (unsigned i = 0; i < 32; i++)
     assert(front[i] == (i / 8 == 1 ? 9u : full[i / 8 * 2 + 1]));
   assert(changes == before + 1);
+  struct WebPixelSpan damage = webview_frame_damage();
+  assert(damage.start == 8 && damage.count == 8);
 
   const uint32_t same[] = {8, 0};
   packet.bytes = sizeof same;
   deliver(peer, &packet, sizeof packet);
   deliver(peer, same, sizeof same);
   ack(peer);
-  assert(changes == before + 1 && front[8] == 9);
+  assert(changes == before + 1 && front[8] == 9 && !webview_frame_damage().count);
 
   // 即使新封包的長度整齊，像素總數不符也不得寫入已顯示的畫布。
   const uint32_t invalid[] = {2, 4, 7, 6};
   packet.bytes = sizeof invalid;
   deliver(peer, &packet, sizeof packet);
   deliver(peer, invalid, sizeof invalid);
-  assert(failed && front[8] == 9 && front[31] == 4);
+  assert(failed && front[8] == 9 && front[31] == 4 && !webview_frame_damage().count);
   close(peer);
   webview_close();
 }
@@ -328,6 +365,8 @@ static void check_raw_updates(void) {
   ack(peer);
   memcpy(raw + patch[0], patch + 1, sizeof patch - sizeof *patch);
   assert(changes == before + 1 && visible == front && !memcmp(raw, front, sizeof raw));
+  struct WebPixelSpan damage = webview_frame_damage();
+  assert(damage.start == patch[0] && damage.count == 3);
 
   /* 重複更新或沒有變更的畫格仍需回覆 ACK。 */
   deliver(peer, &packet, sizeof packet);
@@ -339,6 +378,7 @@ static void check_raw_updates(void) {
   deliver(peer, &unchanged, sizeof unchanged);
   ack(peer);
   assert(changes == before + 1 && visible == front && !memcmp(raw, front, sizeof raw));
+  assert(!webview_frame_damage().count);
   close(peer);
   webview_close();
 }
@@ -360,6 +400,55 @@ static void reject_raw_update(bool negotiated, bool has_raw, unsigned width, uns
   if (!failed)
     deliver(peer, patch, sizeof patch);
   assert(failed && changes == before + 1 && !memcmp(raw, front, sizeof raw));
+  close(peer);
+  webview_close();
+}
+
+static void check_raw_spans(uint32_t features, bool base_raw, unsigned width,
+                            const uint32_t patch[6], bool valid) {
+  int peer = connect_peer();
+  ready = attached = false;
+  const struct WebPacket hello = {.type=WEB_READY,.x=features};
+  deliver(peer,&hello,sizeof hello);
+  struct WebPacket response;
+  uint32_t accepted = features & WEB_RAW_DELTA_SUPPORT ? features : 0;
+  if (accepted) {
+    assert(recv(peer,&response,sizeof response,MSG_DONTWAIT) == sizeof response);
+    assert(response.type == WEB_FEATURES && response.x == accepted);
+  }
+  assert(allow_raw_spans == (accepted && (features & WEB_RAW_SPANS_SUPPORT)));
+  uint32_t raw[128] = {0};
+  const uint32_t solid[] = {128,0};
+  const struct WebPacket base = {base_raw ? WEB_FRAME_DMA : WEB_FRAME | WEB_RLE_FLAG,
+                                 16,8,base_raw ? sizeof raw : sizeof solid};
+  deliver(peer,&base,sizeof base);
+  deliver(peer,base_raw ? raw : solid,base.bytes);
+  ack(peer);
+  unsigned before = changes;
+  const uint32_t *old = front;
+  const struct WebPacket packet = {WEB_FRAME_DMA | WEB_RAW_SPANS_FLAG,width,8,6*sizeof *patch};
+  deliver(peer,&packet,sizeof packet);
+  for (unsigned i = 0; !failed && i < packet.bytes; i++) {
+    deliver(peer,(const uint8_t *)patch+i,1);
+    if (i + 1 < packet.bytes) {
+      assert(changes == before && front == old && !memcmp(raw,front,sizeof raw));
+      assert(recv(peer,&response,sizeof response,MSG_DONTWAIT) == -1 && errno == EAGAIN);
+    }
+  }
+  assert(failed != valid);
+  if (valid) {
+    ack(peer);
+    assert(changes == before+1 && front == old && back_bytes == packet.bytes);
+    struct WebPixelSpan damage = webview_frame_damage();
+    assert(damage.start == patch[0] && damage.count == patch[3]+patch[4]-patch[0]);
+    raw[patch[0]] = patch[2];
+    raw[patch[3]] = patch[5];
+    assert(!memcmp(raw,front,sizeof raw));
+    deliver(peer,&packet,sizeof packet);
+    deliver(peer,patch,packet.bytes);
+    ack(peer);
+    assert(changes == before+1 && !webview_frame_damage().count);
+  } else assert(changes == before+1 && !memcmp(raw,front,sizeof raw) && !webview_frame_damage().count);
   close(peer);
   webview_close();
 }
@@ -444,9 +533,24 @@ int main(void) {
   reject_raw_update(true, true, 7, 1);
   reject_raw_update(true, true, 8, 32);
   reject_raw_update(true, true, 8, UINT32_MAX);
+  const uint32_t valid_spans[] = {5,1,0xffaabbcc,100,1,0x22334455};
+  const uint32_t overlapping[] = {5,1,0xffaabbcc,5,1,0x22334455};
+  const uint32_t out_of_bounds[] = {5,1,0xffaabbcc,UINT32_MAX,1,0x22334455};
+  const uint32_t truncated[] = {5,1,0xffaabbcc,100,2,0x22334455};
+  const uint32_t both = WEB_RAW_DELTA_SUPPORT | WEB_RAW_SPANS_SUPPORT;
+  check_raw_spans(both,true,16,valid_spans,true);
+  check_raw_spans(WEB_RAW_DELTA_SUPPORT,true,16,valid_spans,false);
+  check_raw_spans(WEB_RAW_SPANS_SUPPORT,true,16,valid_spans,false);
+  check_raw_spans(both,false,16,valid_spans,false);
+  check_raw_spans(both,true,15,valid_spans,false);
+  check_raw_spans(both,true,16,overlapping,false);
+  check_raw_spans(both,true,16,out_of_bounds,false);
+  check_raw_spans(both,true,16,truncated,false);
   check_idle_scratch();
   assert(!web_delta_words((struct WebRunDelta){6, 4}, 8, 2, 16));
   reject_delta_without_base(false);
   reject_delta_without_base(true);
-  puts("WebView 48 組分段、最大畫格、重複幀、色段與原始像素增量、閒置回收及異常封包通過");
+  check_motion_preference();
+  puts("WebView 分段傳輸、重複幀、色段、單區段與多區段像素增量及異常封包通過");
+  return 0;
 }

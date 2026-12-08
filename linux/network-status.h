@@ -17,8 +17,8 @@ struct NetworkStatus {
 };
 
 struct WifiRadio {
-  unsigned frequency, channel, tx_rate;
-  int signal, noise;
+  unsigned frequency, channel, tx_rate, center_frequency1, center_frequency2;
+  int signal, noise, average_signal;
   char band[4], width[6], auth[33];
 };
 

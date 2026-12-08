@@ -7,11 +7,13 @@
 enum { WIDTH=960, HEIGHT=600, DESKTOP_HEIGHT=HEIGHT-LINUX_STATUS_HEIGHT };
 static uint32_t surface[WIDTH*HEIGHT], result[WIDTH*HEIGHT];
 void occlusion_begin(uint32_t *,int,int);
+void occlusion_draw_scene(void);
 void occlusion_finish(uint32_t *);
+struct ControlRect occlusion_hint_box(enum WinId,unsigned);
 
 static void draw(void) {
   occlusion_begin(surface,WIDTH,HEIGHT);
-  linux_surface_draw(WIDTH,DESKTOP_HEIGHT);
+  occlusion_draw_scene();
   occlusion_finish(result);
 }
 static void tap(enum WinId id,int x,int y) {
@@ -57,6 +59,8 @@ static void until_playing(const char *name,unsigned wanted) {
     struct pollfd p = {media_view_fd(),media_view_events(),0};
     poll(&p,1,10);
   } while ((strcmp(player.name,name) || (player.status & wanted) != wanted) && hal.millis() < deadline);
+  if (strcmp(player.name,name) || (player.status & wanted) != wanted)
+    fprintf(stderr,"等待「%s」，目前項目「%s」，播放狀態 %u\n",name,player.name,player.status);
   assert(!strcmp(player.name,name) && (player.status & wanted) == wanted);
   draw();
 }
@@ -71,8 +75,8 @@ int main(int argc,char **argv) {
   draw();
   for (unsigned language = 0; language < UI_LANGUAGE_COUNT; ++language) {
     desktop_set_language(language);
-    assert(text_width(tr(T_media_queue))+31 <= queue_toggle(506).w);
-    assert(text_width(tr(T_media_add_files))+31 <= queue_add().w);
+    assert(queue_toggle(506).w == 40 && *tr(T_media_queue));
+    assert(queue_add().w == 40 && *tr(T_media_add_files));
   }
   desktop_set_language(1);
   tap(WIN_MEDIA,22,22);
@@ -94,6 +98,9 @@ int main(int argc,char **argv) {
   struct ControlRect tab = queue_toggle(win->w-4), add = queue_add();
   tap(WIN_MEDIA,tab.x+10,tab.y+10);
   assert(queue.open);
+  struct ControlRect add_hint = occlusion_hint_box(WIN_MEDIA,T_media_add_files);
+  assert(add_hint.x == win->x+2+add.x && add_hint.y == win->y+36+add.y &&
+         add_hint.w == add.w && add_hint.h == add.h);
   tap(WIN_MEDIA,add.x+10,add.y+10);
   wait_picker();
   select_name(initial[2]);
@@ -112,7 +119,8 @@ int main(int argc,char **argv) {
   struct ControlRect first = list_view_row(queue_rows(win->w-4,win->h-40),0);
   tap(WIN_MEDIA,first.x+first.w-12,first.y+12);
   assert(queue.count == 2 && queue.current == 0 && player.worker == worker);
-  tap(WIN_MEDIA,245,win->h-40-25);
+  struct ControlRect next = playback_button(PLAYBACK_NEXT,win->h-40);
+  tap(WIN_MEDIA,next.x+next.w/2,next.y+next.h/2);
   until_playing(initial[2],MEDIA_READY|MEDIA_ENDED);
   assert(queue.current == 1 && !has_next());
   window_close(WIN_MEDIA);

@@ -32,7 +32,9 @@ static void page_wire(unsigned nonce, size_t first, size_t total, bool timed, bo
     assert(size > 0 && (size_t)(used+size) < sizeof frame);
     used += size;
     if (refs) {
-      size = snprintf(frame+used,sizeof frame-(size_t)used,"\t%zu:%032zx",row,row);
+      const char *timestamp = !(nonce & TOOL_LOG_RECORDED_AT) ? "" :
+                              row == 0 ? "\t1700000000125" : "\t";
+      size = snprintf(frame+used,sizeof frame-(size_t)used,"\t%zu:%032zx%s",row,row,timestamp);
       assert(size > 0 && (size_t)(used+size+1) < sizeof frame);
       used += size;
     }
@@ -78,8 +80,192 @@ static void save_picture(const char *screenshot) {
   assert(!fclose(image));
 }
 
+static void resize_log(int w,int h) {
+  const struct Window *log = window_get(WIN_TOOL_LOG);
+  int x=log->x+log->w-1, y=log->y+log->h-1+LINUX_STATUS_HEIGHT;
+  int right=x+w-log->w, bottom=y+h-log->h;
+  linux_pointer(x,y,false,true);
+  linux_pointer(x,y,true,true);
+  linux_pointer(right,bottom,true,true);
+  linux_pointer(right,bottom,false,true);
+  assert(log->w==w && log->h==h);
+}
+
+static void check_live_activity(void) {
+  on_frame(TOOL_ACTIVITY_FRAME,"get_weather · nproc");
+  paint();
+  assert(*desktop_running_tools() && !active_tools.count);
+  assert(!occlusion_hint_box(WIN_TOOL_LOG,T_tool_activity_title).w);
+  on_frame(TOOL_ACTIVITY_FRAME,"v1\tstart\ncli\tmemory_status\ncli\tcpu_activity\nsystem\tstat\ndesktop\tlist_apps\n");
+  assert(active_tools.count==4 && !strcmp(active_tools.rows[2].scope,"system"));
+  assert(!strcmp(desktop_running_tools(),"memory_status · cpu_activity · stat · list_apps"));
+  paint();
+  struct ControlRect hint = occlusion_hint_box(WIN_TOOL_LOG,T_tool_activity_title);
+  const struct Window *window = window_get(WIN_TOOL_LOG);
+  struct ControlRect button = activity_button(window->w-4);
+  assert(hint.w==button.w && hint.h==button.h && hint.x==window->x+2+button.x);
+  tap_body(button.x+12,button.y+12);
+  assert(active_tools.open && !tool_log_find());
+  paint();
+  assert(occlusion_hint_box(WIN_TOOL_LOG,T_back).w);
+  save_picture(getenv("AOS_TOOL_ACTIVITY_SCREENSHOT"));
+  active_tools.started = 1;
+  on_frame(TOOL_ACTIVITY_FRAME,"v1\tupdate\ncli\tcpu_activity\nsystem\tstat\n");
+  assert(active_tools.count==2 && active_tools.started==1 &&
+         !strcmp(active_tools.rows[0].name,"cpu_activity"));
+  tool_log_tick(1501);
+  assert(active_tools.next_redraw==2001);
+  tool_log_tick(1800);
+  assert(active_tools.next_redraw==2001);
+  on_frame(TOOL_ACTIVITY_FRAME,"");
+  assert(active_tools.open && !active_tools.count && !*desktop_running_tools());
+  paint();
+  assert(linux_surface_key(KEY_ESCAPE,true) && linux_surface_key(KEY_ESCAPE,false));
+  assert(!active_tools.open && log_view.loaded);
+
+  on_frame(TOOL_ACTIVITY_FRAME,"v1\tstart\ncli\tmemory_status\n");
+  assert(linux_surface_key(KEY_F7,true) && linux_surface_key(KEY_F7,false));
+  assert(active_tools.open);
+  on_frame('P',"0");
+  assert(!active_tools.count && !*desktop_running_tools());
+  assert(linux_surface_key(KEY_F7,true) && linux_surface_key(KEY_F7,false));
+  assert(!active_tools.open);
+  on_frame(TOOL_ACTIVITY_FRAME,"v1\tstart\ncli\tbad\tname\n");
+  assert(!active_tools.count && !*desktop_running_tools());
+  puts("舊版狀態、平行工具清單、批次計時、鍵盤與滑鼠開啟、結束及異常封包通過。");
+}
+
+static void check_result_search(int w,int h,const char *body) {
+  assert(!filter.result_search);
+  shortcut(KEY_F);
+  assert(!search.open && !tool_log_editor());
+  tool_log_sync();
+  assert(log_view.nonce & TOOL_LOG_RESULT_SEARCH);
+  page_wire(log_view.nonce,0,60,true,true,"e\tv\tf\t");
+  assert(filter.result_search && filter.result_export);
+  paint();
+  struct ControlRect save = occlusion_hint_box(WIN_TOOL_LOG,T_tool_log_export);
+  assert(save.w==40);
+  tap_body(export_button(w).x+12,20);
+  assert(detail.export_state=='w' && detail.export_nonce);
+  unsigned export_nonce = detail.export_nonce;
+  shortcut(KEY_S);
+  assert(detail.export_state=='w' && detail.export_nonce==export_nonce);
+  char exported[128];
+  snprintf(exported,sizeof exported,"x\t%u\ts\t/tmp/Tool Result.json",export_nonce+1);
+  on_frame(TOOL_LOG_FRAME,exported);
+  assert(detail.export_state=='w' && !*detail.export_path);
+  snprintf(exported,sizeof exported,"x\t%u\ts\t/tmp/Tool Result.json",export_nonce);
+  on_frame(TOOL_LOG_FRAME,exported);
+  assert(detail.export_state=='s' && !strcmp(detail.export_path,"/tmp/Tool Result.json"));
+  paint();
+  assert(occlusion_hint_box(WIN_TOOL_LOG,T_plan_report_folder).w==40);
+  shortcut(KEY_S);
+  assert(detail.export_state=='w' && detail.export_nonce!=export_nonce);
+  snprintf(exported,sizeof exported,"x\t%u\te",detail.export_nonce);
+  on_frame(TOOL_LOG_FRAME,exported);
+  assert(detail.export_state=='e' && !*detail.export_path);
+  paint();
+  assert(occlusion_hint_box(WIN_TOOL_LOG,T_tool_log_export_failed).w==40);
+  struct ControlRect shortcut_box = occlusion_hint_box(WIN_TOOL_LOG,T_terminal_find);
+  assert(shortcut_box.w == 40);
+  tap_body(result_find_button(w).x+12,20);
+  assert(search.open && tool_log_editor() && !keyboard_visible());
+  desktop_clipboard_paste("原始");
+  tool_log_tick(hal.millis());
+  assert(search.due && !search.waiting);
+  tool_log_tick(search.due-1);
+  assert(!search.waiting);
+  tool_log_tick(search.due);
+  assert(search.waiting && !strcmp(search.query,"原始"));
+  unsigned old = search.nonce;
+  snprintf(tool_log_editor(),DESKTOP_EDIT_BYTES,"查找🤝");
+  char response[RESULT_BYTES+140];
+  snprintf(response,sizeof response,"s\t%u\t%s\tn\n",old,detail.row.reference);
+  on_frame(TOOL_LOG_FRAME,response);
+  assert(search.waiting && !search.status);
+  assert(linux_surface_key(KEY_ENTER,true) && !tool_log_editor() && search.waiting && search.nonce != old);
+  on_frame(TOOL_LOG_FRAME,response);
+  assert(search.waiting);
+  snprintf(response,sizeof response,"s\t%u\t%s\tr\t0\t2\t8\t18\t1\t2\n查找🤝",
+           search.nonce,detail.row.reference);
+  on_frame(TOOL_LOG_FRAME,response);
+  assert(search.waiting && !search.mark_end);
+  size_t from = strlen(body), to = from+strlen("查找🤝");
+  snprintf(response,sizeof response,"s\t%u\t%s\tr\t1\t2\t%zu\t%zu\t%zu\t%zu\n%s查找🤝",
+           search.nonce,detail.row.reference,4096+from,4096+to,from,to,body);
+  on_frame(TOOL_LOG_FRAME,response);
+  assert(!search.waiting && detail.page==1 && search.mark_start==from && search.mark_end==to);
+  paint();
+  assert(detail.top > 0 && !search.reveal);
+  int row = 0;
+  wrap_highlight(22,0,w-40,detail.body,1,0,INK,from,to,&row);
+  const struct Window *log = window_get(WIN_TOOL_LOG);
+  int x = log->x+2+22, y = log->y+36+LINUX_STATUS_HEIGHT+result_top()+row-(int)detail.top;
+  int ink_width = text_width("查找🤝");
+  assert(x >= 0 && x+ink_width < WIDTH && y >= 0 && y+16 < HEIGHT);
+  unsigned highlights = 0;
+  for (int yy=y; yy<y+16; ++yy)
+    for (int xx=x; xx<x+ink_width; ++xx)
+      if ((pixels[(size_t)yy*WIDTH+xx]&0xffffffu)==(TINT&0xffffffu)) ++highlights;
+  assert(highlights > 20);
+  save_picture(getenv("AOS_TOOL_LOG_FIND_SCREENSHOT"));
+  resize_log(log->min_w,log->min_h);
+  for (unsigned locale=0; locale<UI_LANGUAGE_COUNT; ++locale) {
+    desktop_set_language(locale);
+    paint();
+    assert(!search.reveal && detail.top > 0);
+    const unsigned titles[] = {T_terminal_find,T_hint_previous_match,T_hint_next_match,T_hint_close_search};
+    for (unsigned i=0; i<sizeof titles/sizeof *titles; ++i) {
+      struct ControlRect hint = occlusion_hint_box(WIN_TOOL_LOG,titles[i]);
+      assert(hint.w>0 && hint.x>=log->x && hint.y>=log->y &&
+             hint.x+hint.w<=log->x+log->w && hint.y+hint.h<=log->y+log->h && *tr(titles[i]));
+    }
+  }
+  desktop_set_language(1);
+  resize_log(w+4,h+40);
+
+  unsigned current = search.nonce;
+  assert(tool_log_key(KEY_F3,true,true,w,h) && search.waiting && search.nonce!=current);
+  snprintf(response,sizeof response,"s\t%u\t%s\tn\n",search.nonce,detail.row.reference);
+  on_frame(TOOL_LOG_FRAME,response);
+  assert(!search.waiting && search.status=='n' && search.mark_end==to);
+  assert(linux_surface_key(KEY_ESCAPE,true) && detail.open && !search.open && !search.mark_end);
+}
+
+static void check_file_output(int w) {
+  assert(!detail.file_available && !tool_log_export_file(false));
+  request_detail(0);
+  assert(detail.nonce & TOOL_LOG_FILE_EXPORT);
+  result(detail.nonce,0,1,detail.row.reference,'a',"已確認的寫入");
+  assert(detail.status=='r' && detail.file_available);
+  paint();
+  assert(occlusion_hint_box(WIN_TOOL_LOG,T_tool_log_file_export).w==40);
+  tap_body(file_button(w).x+12,20);
+  assert(detail.export_state=='w' && detail.export_file);
+  char reply[160];
+  snprintf(reply,sizeof reply,"x\t%u\ts\t/tmp/其他工具.json",detail.export_nonce);
+  on_frame(TOOL_LOG_FRAME,reply);
+  assert(detail.export_state=='w');
+  snprintf(reply,sizeof reply,"a\t%u\te",detail.export_nonce);
+  on_frame(TOOL_LOG_FRAME,reply);
+  assert(detail.export_state=='e');
+  on_key(KEY_LEFT_SHIFT,true);
+  shortcut(KEY_S);
+  on_key(KEY_LEFT_SHIFT,false);
+  assert(detail.export_state=='w' && detail.export_file);
+  snprintf(reply,sizeof reply,"a\t%u\ts\t/tmp/Output_測試.md",detail.export_nonce);
+  on_frame(TOOL_LOG_FRAME,reply);
+  assert(detail.export_state=='s' && !strcmp(detail.export_path,"/tmp/Output_測試.md"));
+  paint();
+  assert(occlusion_hint_box(WIN_TOOL_LOG,T_plan_report_folder).w==40);
+  assert(occlusion_hint_box(WIN_TOOL_LOG,T_tool_log_export).w==40);
+}
+
 int main(int argc, char **argv) {
   assert(argc == 2 && linux_font_load(argv[1]) >= 2);
+  assert(!setenv("TZ","UTC0",1));
+  tzset();
   int height = HEIGHT-LINUX_STATUS_HEIGHT;
   desktop_set_language(1);
   paint();
@@ -94,6 +280,7 @@ int main(int argc, char **argv) {
   assert(window_focus() == WIN_TOOL_LOG && log_view.waiting && !log_view.total);
   unsigned first = log_view.nonce;
   assert((first & (TOOL_LOG_TIMING|TOOL_LOG_REFERENCES)) == (TOOL_LOG_TIMING|TOOL_LOG_REFERENCES));
+  assert(first & TOOL_LOG_RECORDED_AT);
   page(first+1,0,60,true,true);
   assert(log_view.waiting && !log_view.loaded);
   char malformed[96];
@@ -104,6 +291,9 @@ int main(int argc, char **argv) {
   assert(log_view.loaded && !log_view.waiting && log_view.total == 60 && log_view.count == ROWS);
   assert(filter.protocol == FILTERABLE);
   assert(!strcmp(log_view.rows[0].name,"tool_0") && log_view.rows[3].state == 'u');
+  char recorded_at[32];
+  assert(format_recorded_at(&log_view.rows[0],recorded_at,false) && !strcmp(recorded_at,"11-14 22:13:20"));
+  assert(!format_recorded_at(&log_view.rows[1],recorded_at,false));
   char duration[24];
   assert(log_view.rows[0].has_duration);
   format_duration(&log_view.rows[0],duration);
@@ -114,11 +304,31 @@ int main(int argc, char **argv) {
   assert(!log_view.rows[2].has_duration && !strcmp(duration,"—"));
   format_duration(&log_view.rows[4],duration);
   assert(!strcmp(duration,"1:08"));
-  on_frame(0x1c,"get_weather · nproc");
+  check_live_activity();
   paint();
   assert(window_focus() == WIN_TOOL_LOG && *log_view.rows[0].reference);
+  struct ControlRect watch = watch_button(window_get(WIN_TOOL_LOG)->w-4);
+  struct ControlRect watch_hint = occlusion_hint_box(WIN_TOOL_LOG,T_tool_log_watch_command);
+  assert(watch_hint.w==watch.w && watch_hint.h==watch.h);
+  tap_body(watch.x+8,watch.y+8);
+  char watch_command[CLIPBOARD_CAPACITY];
+  const char *watch_expected =
+    "sudo /opt/agenticos/agenticos --tool-log --watch --data-dir /var/lib/agenticos-dev/home/.local/share/agenticos"
+    " --thread first-conversation";
+  assert(filter.watch_copied && clipboard_paste(watch_command) && !strcmp(watch_command,watch_expected));
+  filter.latest = true;
+  filter.mode = 1;
+  strcpy(filter.query,"a'b$(literal)");
+  assert(linux_surface_key(KEY_F8,true));
+  assert(clipboard_paste(watch_command) && !strncmp(watch_command,watch_expected,strlen(watch_expected)));
+  assert(!strcmp(watch_command+strlen(watch_expected)," --latest-question --state failed --name 'a'\\''b$(literal)'"));
+  filter.latest = false;
+  filter.mode = 0;
+  filter.query[0] = 0;
   tap_body(35,list_top()+7);
   assert(detail.open && detail.waiting && !strcmp(detail.row.name,"tool_0"));
+  assert(format_recorded_at(&detail.row,recorded_at,true) &&
+         !strcmp(recorded_at,"2023-11-14 22:13:20") && result_top()==RESULT_TOP);
   char selected[sizeof detail.row.reference];
   memcpy(selected,detail.row.reference,sizeof selected);
   unsigned nonce = detail.nonce;
@@ -163,6 +373,8 @@ int main(int argc, char **argv) {
   assert(detail.page == 1 && !strcmp(detail.body,"最後一頁"));
   shortcut(KEY_COPY);
   assert(detail.copied && clipboard_paste(copied) && !strcmp(copied,"最後一頁"));
+  check_result_search(client_w,client_h,initial);
+  check_file_output(client_w);
   assert(linux_surface_key(KEY_ESCAPE,true) && !detail.open && !*detail.body);
   assert(linux_surface_key(KEY_DOWN,true) && linux_surface_key(KEY_ENTER,true));
   assert(detail.open && detail.waiting && !strcmp(detail.row.name,"tool_1"));
@@ -231,6 +443,13 @@ int main(int argc, char **argv) {
   assert(!log_view.waiting && log_view.total == 1 && log_view.rows[0].state == 'f');
   save_picture(getenv("AOS_TOOL_LOG_SCREENSHOT"));
   assert(linux_surface_key(KEY_F5,true) && log_view.waiting && filter.mode == 1);
+  tool_log_tick(log_view.sent+WAIT_MS);
+  assert(log_view.failed && !log_view.waiting);
+  paint();
+  assert(occlusion_hint_box(WIN_TOOL_LOG,T_hardware_refresh).w == 40);
+  struct ControlRect retry = list_retry();
+  tap_body(retry.x+retry.w/2,retry.y+retry.h/2);
+  assert(!log_view.failed && log_view.waiting && filter.mode == 1);
   assert(!strcmp(filter.query,"cli.tool_1"));
   struct ControlRect clear = query_clear(client_w);
   tap_body(clear.x+8,clear.y+8);
@@ -283,8 +502,47 @@ int main(int argc, char **argv) {
   assert(log_view.loaded && !log_view.total && !log_view.waiting);
   shortcut(KEY_F);
   assert(!tool_log_editor());
+  tool_log_open_outputs(8);
+  assert(filter.outputs && filter.message==8 && log_view.waiting);
+  char files_frame[256];
+  snprintf(files_frame,sizeof files_frame,"o\t%u\t0\t2\n1:%032u\t/已完成.md\n2:%032u\t/資料.csv\n",
+           log_view.nonce+1,1u,2u);
+  on_frame(TOOL_LOG_FRAME,files_frame);
+  assert(log_view.waiting);
+  snprintf(files_frame,sizeof files_frame,"o\t%u\t0\t2\n1:%032u\t/已完成.md\n2:%032u\t/資料.csv\n",
+           log_view.nonce,1u,2u);
+  on_frame(TOOL_LOG_FRAME,files_frame);
+  assert(log_view.loaded && log_view.total==2 && !strcmp(log_view.rows[1].path,"/資料.csv"));
+  struct ControlRect save_all = catalog_button(window_get(WIN_TOOL_LOG)->w);
+  tap_body(save_all.x+4,save_all.y+4);
+  assert(output_folder.state=='w' && !detail.open);
+  unsigned previous_folder = output_folder.nonce;
+  tool_log_tick(output_folder.sent+WAIT_MS);
+  assert(output_folder.state=='e');
+  shortcut(KEY_S);
+  assert(output_folder.state=='w' && output_folder.nonce!=previous_folder);
+  snprintf(files_frame,sizeof files_frame,"b\t%u\ts\t/tmp/Old_Folder",previous_folder);
+  on_frame(TOOL_LOG_FRAME,files_frame);
+  assert(output_folder.state=='w' && !*output_folder.path);
+  snprintf(files_frame,sizeof files_frame,"b\t%u\ts\t/tmp/Output_Files_test",output_folder.nonce);
+  on_frame(TOOL_LOG_FRAME,files_frame);
+  assert(output_folder.state=='s' && !strcmp(output_folder.path,"/tmp/Output_Files_test"));
+  assert(linux_surface_key(KEY_HOME,true) && linux_surface_key(KEY_DOWN,true));
+  assert(linux_surface_key(KEY_ENTER,true));
+  assert(detail.waiting && detail.save_on_load && !strcmp(detail.row.path,"/資料.csv"));
+  result(detail.nonce,0,1,detail.row.reference,'a',"已確認寫入");
+  assert(!detail.save_on_load && detail.export_file && detail.export_state=='w');
+  snprintf(files_frame,sizeof files_frame,"a\t%u\ts\t/tmp/Output_資料.csv",detail.export_nonce);
+  on_frame(TOOL_LOG_FRAME,files_frame);
+  assert(detail.export_state=='s' && !strcmp(detail.export_path,"/tmp/Output_資料.csv"));
+  assert(linux_surface_key(KEY_ESCAPE,true) && !detail.open && filter.outputs);
+  tap_body(save_all.x+4,save_all.y+4);
+  assert(window_get(WIN_FILES)->open);
+  window_close(WIN_FILES);
   on_frame('@',"simple");
-  assert(!window_get(WIN_TOOL_LOG)->open && !log_view.loaded);
+  assert(!window_get(WIN_TOOL_LOG)->open && !log_view.loaded && !output_folder.state);
+  puts("整組成果可由滑鼠或快捷鍵儲存，並在檔案管理員開啟。");
   puts("工具紀錄的名稱、狀態與訊息範圍、當頁複製、舊版及私密結果驗證通過。");
   puts("最近提問可用觸控與鍵盤切換，重新載入同一對話時保留範圍，切換對話時重設。");
+  puts("跨頁搜尋、命中高亮、過期回覆隔離與四語系最小尺寸驗證通過。");
 }

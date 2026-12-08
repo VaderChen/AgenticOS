@@ -11,6 +11,13 @@ export SOURCE_DATE_EPOCH=1796083200
 put() { install -D -m "$3" "$1" "$root/$2"; }
 link() { mkdir -p "$root/$(dirname "$2")"; ln -s "$1" "$root/$2"; }
 unpack() { mkdir -p "$root/$2"; tar -xzf "dist/AgenticOS-$1-$flavor.tar.gz" -C "$root/$2"; }
+normalize_browser_image() {
+  # 解包後由 root 管理唯讀映像與其校驗檔，供安裝交易結束時整理。
+  directory=$(dirname "$1")
+  chown -h 0:0 "$directory" "$directory/SHA256SUMS" "$1"
+  chmod 755 "$directory"
+  chmod 644 "$directory/SHA256SUMS" "$1"
+}
 while read -r component version package_arch; do
   case "$component" in ''|'#'*) continue;; esac
   [ -z "$package_arch" ] || [ "$package_arch" = "$arch" ] || continue
@@ -30,7 +37,7 @@ while read -r component version package_arch; do
       for f in "$a"/fonts/*; do put "$f" "usr/share/fonts/agenticos/${f##*/}" 644; done
       put linux/60-agenticos.conf etc/fonts/conf.d/60-agenticos.conf 644 ;;
     desktop)
-      deps="busybox-binsh busybox alpine-baselayout agenticos-fonts"
+      deps="busybox-binsh busybox alpine-baselayout agenticos-fonts wpa_supplicant wireless-regdb $firewall_apk_dependencies"
       for n in agenticos agenticos-desktop agenticos-jail agenticos-wifi-profile sparse-image; do put "$a/$n" "opt/agenticos/$n" 755; done
       for n in agenticos-dhcp agenticos-wifi agenticos-time compact-system-images; do put "linux/$n" "opt/agenticos/$n" 755; done
       put linux/agenticos-dev usr/local/bin/agenticos-dev 755
@@ -60,10 +67,14 @@ while read -r component version package_arch; do
       put assets/boot/agenticos.gif opt/agenticos/agenticos-boot.gif 644
       for f in assets/NOTICE.txt assets/GPL-2.0.txt assets/OFL.txt assets/Apache-2.0.txt assets/McBopomofo-MIT.txt linux/third_party/STB-LICENSE kernel/third_party/md4c/LICENSE.md; do put "$f" "usr/share/licenses/agenticos/${f##*/}" 644; done
       put linux/installer/agenticos.openrc etc/init.d/agenticos 755
+      put linux/installer/agenticos-wifi.openrc etc/init.d/agenticos-wifi 755
+      put linux/installer/bmc.openrc etc/init.d/agenticos-bmc 755
+      put linux/installer/firewall.openrc etc/init.d/agenticos-firewall 755
       put linux/installer/agenticos-time.openrc etc/init.d/agenticos-time 755
       put linux/installer/local-ai usr/local/libexec/agenticos-local-ai 755
       put linux/installer/local-ai-server usr/local/libexec/agenticos-local-ai-server 755
       put linux/installer/local-ai.openrc etc/init.d/agenticos-local-ai 755
+      put linux/installer/local-ai-api.openrc etc/init.d/agenticos-local-ai-api 755
       put VERSION etc/agenticos/version 644
       put linux/installer/release-url etc/agenticos/release-url 644
       put linux/installer/source usr/local/sbin/agenticos-source 755
@@ -109,7 +120,7 @@ while read -r component version package_arch; do
         echo 'WebView 客體套件缺少原生瀏覽器網路程式。' >&2; exit 1;
       }
       image="$root/var/lib/agenticos-dev/webview-vm/web.ext4"
-      chown 0:0 "$image"; chmod 644 "$image"
+      normalize_browser_image "$image"
       mkdir "$work/native"; tar -xzf "dist/AgenticOS-WebKit-$flavor.tar.gz" -C "$work/native"
       put "$work/native/agenticos-webview" opt/agenticos/webkit/agenticos-webview 755 ;;
     chrome) unpack Chrome var/lib/agenticos-dev/browser
@@ -120,7 +131,7 @@ while read -r component version package_arch; do
         echo 'Chrome 套件須包含支援開啟網址的客體。' >&2; exit 1;
       }
       image="$root/var/lib/agenticos-dev/browser/chrome.ext4"
-      chown 0:0 "$image"; chmod 644 "$image"
+      normalize_browser_image "$image"
       deps="agenticos-desktop agenticos-webview $chrome_apk_dependencies"; post=linux/installer/chrome.post ;;
     local-runtime|local-runtime-avx2)
       artifact="$a/local-ai-${component#local-}"
@@ -140,7 +151,7 @@ while read -r component version package_arch; do
       done
       put linux/sdk/agenticos.h var/lib/agenticos-dev/toolchains/current/usr/include/agenticos.h 644
       put linux/sdk/agenticos.rs var/lib/agenticos-dev/toolchains/current/usr/share/agenticos/agenticos.rs 644 ;;
-    standard) deps='agenticos-admin-tools agenticos-desktop agenticos-network agenticos-voice agenticos-webview agenticos-chrome' ;;
+    standard) deps="agenticos-admin-tools agenticos-desktop agenticos-network agenticos-voice agenticos-webview agenticos-chrome $pdf_apk_dependencies $storage_apk_dependencies" ;;
     development) deps='agenticos-standard agenticos-toolchain' ;;
     *) exit 2;;
   esac
@@ -149,6 +160,10 @@ while read -r component version package_arch; do
   [ -z "$deps" ] || set -- "$@" --info "depends:$deps"
   [ -z "$replaces" ] || set -- "$@" --info "replaces:$replaces"
   [ -z "$post" ] || set -- "$@" --script "post-install:$post" --script "post-upgrade:$post"
+  if [ "$component" = desktop ]; then
+    set -- "$@" --script trigger:linux/installer/browser-images.trigger \
+      --trigger /var/lib/agenticos-dev/browser --trigger /var/lib/agenticos-dev/webview-vm
+  fi
   # 內容相同的版本保持同一份不可變檔案。版號碰撞時要求提高修訂號。
   find "$root" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
   apk mkpkg --compression deflate:3 --sign-key /sign/package.rsa --files "$root" "$@" -o "$work/new.apk"

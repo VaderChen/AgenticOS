@@ -9,31 +9,51 @@ pub mod characters;
 mod claude;
 #[cfg(target_os = "linux")]
 mod desktop_account;
+mod directory_watch;
 #[cfg(target_os = "linux")]
 pub mod directory_compare;
+#[cfg(target_os = "linux")]
+pub mod file_acl;
 pub mod file_checksum;
+#[cfg(target_os = "linux")]
+pub mod firewall;
 pub mod file_bytes;
 pub mod file_compare;
 #[cfg(target_os = "linux")]
 pub mod git_status;
 mod games;
 mod local_ai;
+#[cfg(target_os = "linux")]
+pub mod local_ai_api;
 pub mod provider;
 pub mod hardware;
 pub mod host_lookup;
 #[cfg(target_os = "linux")]
 pub mod network_ping;
 #[cfg(target_os = "linux")]
+pub mod network_tcp;
+#[cfg(target_os = "linux")]
+pub mod network_tls;
+#[cfg(target_os = "linux")]
 pub mod network_trace;
 pub mod http;
 pub mod machine;
+pub mod mailto;
 pub mod native_apps;
+#[cfg(target_os = "linux")]
+pub mod pdf_preview;
 pub mod plans;
+#[cfg(target_os = "linux")]
+pub mod printing;
 mod process;
+mod prompt_usage;
+#[cfg(target_os = "linux")]
+pub use process::worker_address_space;
 pub mod responses;
 pub mod session;
 pub mod store;
 mod tool_outcome;
+mod tool_result;
 #[cfg(target_os = "linux")]
 pub mod vault;
 pub mod voice;

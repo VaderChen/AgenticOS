@@ -8,6 +8,7 @@ use std::{fs, io::Read, path::Path, str::FromStr};
 
 const PAGE_SIZE: usize = 12;
 const WIFI_LINK_STATE: &str = "/run/agenticos-wifi-link";
+const WIFI_LINK_DETAILS: &str = "/run/agenticos-wifi-link-details";
 const USAGE: &str =
     "用法：agenticos-monitor network-link [--interface IFACE | --cursor N] [--json]";
 
@@ -39,6 +40,10 @@ struct WifiRadio {
     noise_dbm: Option<i32>,
     tx_rate_mbps: Option<u32>,
     key_management: Option<String>,
+    average_signal_dbm: Option<i32>,
+    signal_to_noise_db: Option<i32>,
+    center_frequency1_mhz: Option<u32>,
+    center_frequency2_mhz: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -58,7 +63,15 @@ fn valid_name(name: &str) -> bool {
             .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
 }
 
-fn parse_wifi_radio(record: &str, boot_seconds: u64) -> Option<(&str, WifiRadio)> {
+fn radio_number(s: &str, max: u32) -> Option<u32> {
+    s.parse::<u32>().ok().filter(|n| *n > 0 && *n <= max)
+}
+
+fn radio_dbm(s: &str) -> Option<i32> {
+    s.parse::<i32>().ok().filter(|n| (-127..=-1).contains(n))
+}
+
+fn parse_wifi_radio(record: &str, boot_seconds: u64) -> Option<(&str, u64, WifiRadio)> {
     let fields: Vec<_> = record.strip_suffix('\n')?.splitn(12, '\t').collect();
     let [
         "v1",
@@ -76,11 +89,10 @@ fn parse_wifi_radio(record: &str, boot_seconds: u64) -> Option<(&str, WifiRadio)
     else {
         return None;
     };
-    if !valid_name(interface) || boot_seconds.checked_sub(stamp.parse().ok()?)? > 8 {
+    let stamp = stamp.parse().ok()?;
+    if !valid_name(interface) || boot_seconds.checked_sub(stamp)? > 8 {
         return None;
     }
-    let number = |s: &str, max: u32| s.parse::<u32>().ok().filter(|n| *n > 0 && *n <= max);
-    let dbm = |s: &str| s.parse::<i32>().ok().filter(|n| (-127..=-1).contains(n));
     let band = matches!(*band, "2.4" | "4.9" | "5" | "6" | "60").then(|| (*band).to_owned());
     let width =
         matches!(*width, "20" | "40" | "80" | "80+80" | "160" | "320").then(|| (*width).to_owned());
@@ -91,19 +103,49 @@ fn parse_wifi_radio(record: &str, boot_seconds: u64) -> Option<(&str, WifiRadio)
             .bytes()
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b"_+/.-".contains(&b)))
     .then(|| (*key_mgmt).to_owned());
+    let signal_dbm = radio_dbm(signal);
+    let noise_dbm = radio_dbm(noise);
     Some((
         interface,
+        stamp,
         WifiRadio {
-            frequency_mhz: number(frequency, 99_999),
+            frequency_mhz: radio_number(frequency, 99_999),
             band_ghz: band,
-            channel: number(channel, 233),
+            channel: radio_number(channel, 233),
             channel_width_mhz: width,
-            signal_dbm: dbm(signal),
-            noise_dbm: dbm(noise),
-            tx_rate_mbps: number(rate, 99_999),
+            signal_dbm,
+            noise_dbm,
+            tx_rate_mbps: radio_number(rate, 99_999),
             key_management,
+            average_signal_dbm: None,
+            signal_to_noise_db: signal_dbm.zip(noise_dbm).map(|(s, n)| s - n),
+            center_frequency1_mhz: None,
+            center_frequency2_mhz: None,
         },
     ))
+}
+
+fn apply_wifi_details(radio: &mut WifiRadio, record: &str, interface: &str, stamp: u64) {
+    let Some(line) = record.strip_suffix('\n') else {
+        return;
+    };
+    let fields: Vec<_> = line.splitn(7, '\t').collect();
+    let ["v1", time, name, average, center1, center2] = fields.as_slice() else {
+        return;
+    };
+    if *name != interface || time.parse::<u64>().ok() != Some(stamp) {
+        return;
+    }
+    radio.average_signal_dbm = radio_dbm(average);
+    radio.center_frequency1_mhz = radio_number(center1, 99_999);
+    radio.center_frequency2_mhz = radio_number(center2, 99_999);
+}
+
+fn read_wifi_record(path: &str) -> Option<String> {
+    let file = fs::File::open(path).ok()?;
+    let mut record = String::new();
+    file.take(257).read_to_string(&mut record).ok()?;
+    (record.len() <= 256).then_some(record)
 }
 
 fn add_wifi_radio(report: &mut Report) {
@@ -114,13 +156,9 @@ fn add_wifi_radio(report: &mut Report) {
     {
         return;
     }
-    let Ok(mut file) = fs::File::open(WIFI_LINK_STATE) else {
+    let Some(record) = read_wifi_record(WIFI_LINK_STATE) else {
         return;
     };
-    let mut record = String::new();
-    if (&mut file).take(257).read_to_string(&mut record).is_err() || record.len() > 256 {
-        return;
-    }
     let mut clock = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
@@ -129,12 +167,15 @@ fn add_wifi_radio(report: &mut Report) {
     if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut clock) } != 0 || clock.tv_sec < 0 {
         return;
     }
-    if let Some((name, radio)) = parse_wifi_radio(&record, clock.tv_sec as u64)
+    if let Some((name, stamp, mut radio)) = parse_wifi_radio(&record, clock.tv_sec as u64)
         && let Some(device) = report
             .interfaces
             .iter_mut()
             .find(|row| row.interface == name && row.wireless && row.carrier != Some(false))
     {
+        if let Some(details) = read_wifi_record(WIFI_LINK_DETAILS) {
+            apply_wifi_details(&mut radio, &details, name, stamp);
+        }
         device.wifi_radio = Some(radio);
     }
 }
@@ -310,6 +351,14 @@ pub(super) fn print(args: &[String]) -> Result<()> {
                 count(radio.tx_rate_mbps),
                 radio.key_management.as_deref().unwrap_or("—")
             );
+            println!("平均訊號（dBm）\t訊雜比（dB）\t第一段中心頻率（MHz）\t第二段中心頻率（MHz）");
+            println!(
+                "{}\t{}\t{}\t{}",
+                dbm(radio.average_signal_dbm),
+                dbm(radio.signal_to_noise_db),
+                count(radio.center_frequency1_mhz),
+                count(radio.center_frequency2_mhz)
+            );
         }
     }
     if let Some(next) = report.next_cursor {
@@ -325,20 +374,59 @@ mod tests {
     #[test]
     fn radio_snapshot_handles_missing_measurements_and_expiry() {
         let record = "v1\t100\twlan0\t5955\t6\t1\t80+80\t-54\t0\t1200\tSAE\n";
-        let (interface, radio) = parse_wifi_radio(record, 108).unwrap();
+        let (interface, stamp, radio) = parse_wifi_radio(record, 108).unwrap();
         assert_eq!(interface, "wlan0");
+        assert_eq!(stamp, 100);
         assert_eq!(radio.frequency_mhz, Some(5955));
         assert_eq!(radio.band_ghz.as_deref(), Some("6"));
         assert_eq!(radio.channel, Some(1));
         assert_eq!(radio.channel_width_mhz.as_deref(), Some("80+80"));
         assert_eq!(radio.signal_dbm, Some(-54));
         assert_eq!(radio.noise_dbm, None);
+        assert_eq!(radio.signal_to_noise_db, None);
+        assert_eq!(radio.average_signal_dbm, None);
         assert_eq!(radio.tx_rate_mbps, Some(1200));
         assert_eq!(radio.key_management.as_deref(), Some("SAE"));
         assert!(parse_wifi_radio(record, 109).is_none());
         assert!(parse_wifi_radio(record, 99).is_none());
         assert!(parse_wifi_radio(&record.replace("wlan0", "../wlan0"), 100).is_none());
         assert!(parse_wifi_radio(&record.replace("SAE", "SAE\tEXTRA"), 100).is_none());
+    }
+
+    #[test]
+    fn optional_wifi_details_only_apply_to_the_matching_sample() {
+        let record = "v1\t100\twlan0\t5180\t5\t36\t80+80\t-72\t-94\t433\tWPA2-PSK\n";
+        let (interface, stamp, mut radio) = parse_wifi_radio(record, 100).unwrap();
+        assert_eq!(radio.signal_to_noise_db, Some(22));
+        for bad in [
+            "v1\t99\twlan0\t-75\t5210\t5530\n",
+            "v1\t100\twlan1\t-75\t5210\t5530\n",
+            "v1\t100\twlan0\t-75\t5210\t5530\textra\n",
+        ] {
+            apply_wifi_details(&mut radio, bad, interface, stamp);
+            assert_eq!(radio.average_signal_dbm, None);
+            assert_eq!(radio.center_frequency1_mhz, None);
+        }
+        apply_wifi_details(
+            &mut radio,
+            "v1\t100\twlan0\t-75\t5210\t5530\n",
+            interface,
+            stamp,
+        );
+        assert_eq!(radio.average_signal_dbm, Some(-75));
+        assert_eq!(radio.center_frequency1_mhz, Some(5210));
+        assert_eq!(radio.center_frequency2_mhz, Some(5530));
+        apply_wifi_details(
+            &mut radio,
+            "v1\t100\twlan0\t999\t100000\t0\n",
+            interface,
+            stamp,
+        );
+        assert_eq!(radio.average_signal_dbm, None);
+        assert_eq!(radio.center_frequency1_mhz, None);
+        assert_eq!(radio.center_frequency2_mhz, None);
+        let (_, _, equal) = parse_wifi_radio(&record.replace("-94", "-72"), 100).unwrap();
+        assert_eq!(equal.signal_to_noise_db, Some(0));
     }
 
     #[test]

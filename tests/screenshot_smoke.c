@@ -4,6 +4,7 @@
 #include "../linux/platform.c"
 #undef main
 #include "../linux/clipboard.h"
+#include "../linux/app-view.h"
 #include "../linux/file-picker.h"
 #include "../linux/keyboard.h"
 #include "../linux/shell-menu.h"
@@ -252,6 +253,11 @@ static void check_countdown(const char *folder) {
   tap_panel_icon(T_screenshot_open);
   expect_image_preview();
   window_close(WIN_FILES);
+  tap_panel_icon(T_screenshot_edit);
+  on_frame(APP_DOCUMENT_FRAME,"!");
+  expect_image_preview();
+  verify_png(captures[3],W*SCALE,H*SCALE);
+  window_close(WIN_FILES);
 
   open_capture_panel();
   panel_tap(75,110);
@@ -298,10 +304,10 @@ static void check_destination(const char *home) {
   assert(snprintf(selected,sizeof selected,"%s/截圖 工作",home) > 0);
   assert(!stat(home,&owner) && !mkdir(selected,0700) && !chown(selected,owner.st_uid,owner.st_gid));
   open_capture_panel();
-  panel_tap(80,234);
+  tap_panel_icon(T_screenshot_destination);
   assert(window_focus() == WIN_FILE_PICKER && file_picker_belongs_to(WIN_SCREENSHOT));
   wait_picker();
-  assert(file_picker_key(KEY_L,true,true) && file_picker_editor());
+  assert(file_picker_key(KEY_L,true,true,false) && file_picker_editor());
   snprintf(file_picker_editor(),DESKTOP_EDIT_BYTES,"%s",selected);
   file_picker_submit();
   wait_picker();
@@ -329,8 +335,10 @@ static void check_destination(const char *home) {
 }
 
 enum CaptureTestState { DESKTOP_ACTIVE, DESKTOP_LOCKED, DESKTOP_BLANKING };
+enum CaptureTestInput { NO_INPUT, DRAG_AREA, CANCEL_SELECTION, CANCEL_TIMER };
 
-static int terminal_capture(char *const args[], enum CaptureTestState desktop, char path[PATH_MAX]) {
+static int terminal_capture_with_input(char *const args[], enum CaptureTestState desktop,
+                                       enum CaptureTestInput input, char path[PATH_MAX]) {
   int output;
   pid_t pid = desktop_start_helper("/opt/agenticos/agenticos",args,&output,false);
   assert(pid > 0 && !fcntl(output,F_SETFL,O_NONBLOCK));
@@ -339,12 +347,25 @@ static int terminal_capture(char *const args[], enum CaptureTestState desktop, c
   uint64_t deadline = now()+10000;
   int status;
   for (;;) {
-    struct pollfd fds[DESKTOP_OPEN_FDS+2];
+    struct pollfd fds[DESKTOP_OPEN_FDS+3];
     desktop_open_waiters(fds);
     fds[DESKTOP_OPEN_FDS] = (struct pollfd){screenshot_fd(),screenshot_events(),0};
     fds[DESKTOP_OPEN_FDS+1] = (struct pollfd){output,POLLIN,0};
-    poll(fds,DESKTOP_OPEN_FDS+2,10);
+    fds[DESKTOP_OPEN_FDS+2] = (struct pollfd){screenshot_client_fd(),0,0};
+    poll(fds,DESKTOP_OPEN_FDS+3,10);
+    screenshot_client_poll(fds[DESKTOP_OPEN_FDS+2].revents);
     desktop_open_poll(fds,now(),desktop != DESKTOP_LOCKED);
+    if (screenshot_selecting() && input == DRAG_AREA) {
+      linux_pointer(38,77,true,false);
+      linux_pointer(148,147,true,false);
+      linux_pointer(148,147,false,false);
+      input = NO_INPUT;
+    } else if ((input == CANCEL_SELECTION && screenshot_selecting()) ||
+               (input == CANCEL_TIMER && screenshot_wait(now(),2000) < 2000)) {
+      key(KEY_ESCAPE);
+      input = NO_INPUT;
+    }
+    screenshot_tick(now());
     if (screenshot_pending()) {
       if (desktop == DESKTOP_BLANKING) {
         screen_awake = false;
@@ -362,6 +383,10 @@ static int terminal_capture(char *const args[], enum CaptureTestState desktop, c
   assert(!close(output) && waitpid(pid,&status,0) == pid && WIFEXITED(status));
   path[length] = 0;
   return WEXITSTATUS(status);
+}
+
+static int terminal_capture(char *const args[], enum CaptureTestState desktop, char path[PATH_MAX]) {
+  return terminal_capture_with_input(args,desktop,NO_INPUT,path);
 }
 
 static void check_terminal_capture(const char *home) {
@@ -398,7 +423,14 @@ static void check_terminal_capture(const char *home) {
   char *window[] = {"agenticos","--screenshot","--window","--output",output,NULL};
   assert(!terminal_capture(window,DESKTOP_ACTIVE,received));
   verify_png(output,(unsigned)about->w*SCALE,(unsigned)about->h*SCALE);
+  char *paint[] = {"agenticos","--open-with","paint",output,NULL};
+  assert(!terminal_capture(paint,DESKTOP_ACTIVE,received));
+  on_frame(APP_DOCUMENT_FRAME,"!");
+  expect_image_preview();
+  verify_png(output,(unsigned)about->w*SCALE,(unsigned)about->h*SCALE);
+  window_close(WIN_FILES);
   puts("終端機擷取、選取區域、視窗、同名防護及鎖定與熄屏限制通過。");
+  puts("截圖面板與命令列可將同一份 PNG 交給小畫家，停用時回到預覽。");
 }
 
 static void verify_clipboard_png(unsigned width,unsigned height) {
@@ -421,6 +453,65 @@ static void verify_clipboard_png(unsigned width,unsigned height) {
   assert(!memcmp(header,"\x89PNG\r\n\x1a\n",8));
   assert(((unsigned)header[18]<<8 | header[19]) == width);
   assert(((unsigned)header[22]<<8 | header[23]) == height);
+}
+
+static void check_interactive_terminal_capture(const char *home) {
+  char output[PATH_MAX], received[PATH_MAX], expected[PATH_MAX];
+  assert(snprintf(output,sizeof output,"%s/選區.png",home) > 0);
+  assert(snprintf(expected,sizeof expected,"%s\n",output) > 0);
+  char *select[] = {"agenticos","--screenshot","--select","--delay","1","--output",output,NULL};
+  uint64_t began = now();
+  assert(!terminal_capture_with_input(select,DESKTOP_ACTIVE,DRAG_AREA,received));
+  assert(now()-began >= 1000 && !strcmp(received,expected));
+  verify_png(output,111*SCALE,71*SCALE);
+
+  assert(snprintf(output,sizeof output,"%s/倒數.png",home) > 0);
+  window_open(WIN_ABOUT);
+  const struct Window *about = window_get(WIN_ABOUT);
+  char *window[] = {"agenticos","--screenshot","--window","--delay","1","--output",output,NULL};
+  began = now();
+  assert(!terminal_capture(window,DESKTOP_ACTIVE,received) && now()-began >= 1000);
+  verify_png(output,(unsigned)about->w*SCALE,(unsigned)about->h*SCALE);
+
+  assert(snprintf(output,sizeof output,"%s/取消.png",home) > 0);
+  assert(terminal_capture_with_input(select,DESKTOP_ACTIVE,CANCEL_SELECTION,received) != 0);
+  assert(terminal_capture_with_input(window,DESKTOP_ACTIVE,CANCEL_TIMER,received) != 0);
+  assert(access(output,F_OK) && errno == ENOENT);
+  assert(!window_get(WIN_SCREENSHOT)->open && window_focus() == WIN_ABOUT);
+  window[4] = "61";
+  assert(terminal_capture(window,DESKTOP_ACTIVE,received) != 0);
+  assert(access(output,F_OK) && errno == ENOENT);
+
+  char *clipboard[] = {"agenticos","--screenshot","--select","--clipboard",NULL};
+  assert(!terminal_capture_with_input(clipboard,DESKTOP_ACTIVE,DRAG_AREA,received) && !*received);
+  verify_clipboard_png(111*SCALE,71*SCALE);
+  window_close(WIN_ABOUT);
+  puts("命令列選區、倒數後擷取、取消、時間限制與剪貼簿通過。");
+}
+
+static void check_disconnected_capture(const char *home) {
+  const char *modes[] = {"i","d3:f","f"};
+  for (unsigned i = 0; i < sizeof modes/sizeof *modes; ++i) {
+    int wire[2];
+    assert(!socketpair(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0,wire));
+    char command[PATH_MAX+24], output[PATH_MAX];
+    assert(snprintf(output,sizeof output,"%s/中斷.png",home) > 0);
+    assert(snprintf(command,sizeof command,"%s\n%s",modes[i],output) > 0);
+    assert(!shutdown(wire[0],SHUT_WR) && screenshot_request(command,wire[1]));
+    assert(screenshot_client_fd() == wire[1]);
+    struct pollfd waiting = {screenshot_client_fd(),0,0};
+    assert(poll(&waiting,1,0) == 0);
+    assert(!close(wire[0]));
+    if (screenshot_pending()) {
+      screenshot_presented(W,H);
+    } else {
+      assert(poll(&waiting,1,1000) == 1 && (waiting.revents & POLLHUP));
+      screenshot_client_poll(waiting.revents);
+    }
+    assert(screenshot_client_fd() == -1 && !screenshot_pending() && !screenshot_selecting() && !screenshot_saving());
+    assert(screenshot_wait(now(),2000) == 2000 && access(output,F_OK) && errno == ENOENT);
+  }
+  puts("命令離開後可取消選區、倒數與尚未擷取的影格。");
 }
 
 static void paste_clipboard_png(const char *directory) {
@@ -469,7 +560,7 @@ static unsigned count_png_files(const char *folder) {
 static void check_clipboard_capture(const char *home,const char *folder) {
   unsigned saved = count_png_files(folder);
   open_capture_panel();
-  panel_tap(window_get(WIN_SCREENSHOT)->w-70,234);
+  tap_panel_icon(T_screenshot_copy_image);
   panel_tap(75,26);
   wait_for_capture();
   verify_clipboard_png(W*SCALE,H*SCALE);
@@ -590,7 +681,11 @@ int main(int argc, char **argv) {
   occlusion_present();
   assert(panel_color(851,321) == INK);
   linux_status_tap(16,W);
+  key(KEY_END);
   key(KEY_UP);
+  key(KEY_UP);
+  key(KEY_RIGHT);
+  key(KEY_END);
   key(KEY_UP);
   key(KEY_ENTER);
   assert(window_focus() == WIN_SCREENSHOT);
@@ -611,7 +706,9 @@ int main(int argc, char **argv) {
   key(KEY_ESCAPE);
   assert(!screenshot_selecting() && !screenshot_pending());
   select_area();
-  tap(640,60);
+  struct ControlRect cancel;
+  assert(screenshot_overlay_hit(W/2,30,W,&cancel));
+  tap(cancel.x+cancel.w/2,cancel.y+cancel.h/2+LINUX_STATUS_HEIGHT);
   assert(!screenshot_selecting() && !screenshot_pending());
   select_area();
   linux_pointer(700,220,true,false);
@@ -632,6 +729,8 @@ int main(int argc, char **argv) {
   check_destination(argv[1]);
   check_terminal_capture(argv[1]);
   check_clipboard_capture(argv[1],folder);
+  check_interactive_terminal_capture(argv[1]);
+  check_disconnected_capture(argv[1]);
   check_color_meter();
   for (int i = 0; i < 6; ++i) puts(captures[i]);
 }

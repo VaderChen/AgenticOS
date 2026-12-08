@@ -1,28 +1,65 @@
 #!/bin/sh
-# 掃描正式版本的唯讀客體檔。可單獨共用相同內容，或先回收映像零區塊。
+# 整理正式套件的唯讀客體映像。依安裝方式回收零區塊或共用相同版本。
 set -eu
 export LC_ALL=C
 base=/var/lib/agenticos-dev
 tool=/opt/agenticos/sparse-image
 mode=compact
 selected=
-if [ "${1:-}" = --share-only ]; then mode=share; shift; fi
-case $# in
-    0) ;;
-    2) case "$mode:$1" in share:browser|share:webview) ;; *) exit 2 ;; esac
-       case "$2" in *[!0-9a-f]*) exit 2 ;; esac
-       [ "${#2}" -eq 64 ] || exit 2
-       selected="$base/$1-releases/$2" ;;
-    *) echo '用法：compact-system-images [--share-only [browser|webview 版本識別碼]]' >&2; exit 2 ;;
+case "${1:-}" in
+    --share-only) mode=share; shift ;;
+    --installed) mode=installed; shift ;;
 esac
+if [ "$mode" != installed ]; then
+    case $# in
+        0) ;;
+        2) case "$mode:$1" in share:browser|share:webview) ;; *) exit 2 ;; esac
+           case "$2" in *[!0-9a-f]*) exit 2 ;; esac
+           [ "${#2}" -eq 64 ] || exit 2
+           selected="$base/$1-releases/$2" ;;
+        *) echo '用法：compact-system-images [--installed|--share-only [browser|webview 版本識別碼]]' >&2; exit 2 ;;
+    esac
+fi
 [ -d "$base" ] || exit 0
 [ "$(readlink -f "$base")" = "$base" ] || exit 1
+regular() { [ -f "$1" ] && [ "$(readlink -f "$1")" = "$1" ]; }
+verify() { printf '%s  %s\n' "$1" "$2" | sha256sum -c - >/dev/null; }
+if [ "$mode" = installed ]; then
+    if [ "$#" -eq 0 ]; then set -- "$base/browser" "$base/webview-vm"; fi
+    result=0
+    for directory do
+        case "$directory" in
+            "$base/browser") name=chrome.ext4 ;;
+            "$base/webview-vm") name=web.ext4 ;;
+            *) continue ;;
+        esac
+        manifest="$directory/SHA256SUMS"
+        image="$directory/$name"
+        # APK 使用實體目錄。手動安裝的版本連結則由既有的版本整理流程處理。
+        regular "$manifest" && regular "$image" || continue
+        if [ -n "$(find "$base" "$directory" "$manifest" "$image" -maxdepth 0 \( ! -user root -o -perm -020 -o -perm -002 \) -print)" ]; then
+            continue
+        fi
+        # APK 解包會配置所有區塊。已有稀疏空間的映像無須在桌面套件更新時重讀。
+        sectors=$(stat -c %b "$image")
+        bytes=$(stat -c %s "$image")
+        [ "$((sectors * 512))" -ge "$bytes" ] || continue
+        digest=$(awk -v image="$name" '
+            NF == 2 && ($2 == image || $2 == "./" image) { count++; digest=$1 }
+            END { if (count == 1 && length(digest) == 64 && digest !~ /[^0-9a-f]/) print digest }' "$manifest")
+        if [ -z "$digest" ] || ! verify "$digest" "$image"; then
+            printf '無法核對已安裝映像 %s，保留目前檔案。\n' "$image" >&2
+            result=1
+        elif ! "$tool" "$image"; then
+            result=1
+        fi
+    done
+    exit "$result"
+fi
 work=$(mktemp -d "$base/.image-sharing.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 : > "$work/files"
 
-regular() { [ -f "$1" ] && [ "$(readlink -f "$1")" = "$1" ]; }
-verify() { printf '%s  %s\n' "$1" "$2" | sha256sum -c - >/dev/null; }
 for component in browser webview; do
     case "$component" in browser) image=chrome.ext4 ;; webview) image=web.ext4 ;; esac
     for release in "$base/$component-releases"/*; do

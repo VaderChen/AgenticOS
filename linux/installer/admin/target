@@ -8,20 +8,23 @@ block_property() {
     blkid "$1" | sed -n 's/.*[[:space:]]'"$2"'="\([^"]*\)".*/\1/p'
 }
 case "$mode" in
-    first-install)
+    first-install|first-install-partition)
         seed=/run/agenticos-installer/account
         /usr/local/libexec/agenticos-account check < "$seed"
-        part=
-        for path in "/sys/class/block/${device##*/}"/*/partition; do
-            [ -f "$path" ] || continue
-            node=${path%/partition}; dev=/dev/${node##*/}
-            [ "$(block_property "$dev" TYPE)" = ext4 ] || continue
-            [ -z "$part" ] || exit 1; part=$dev
-        done
-        device=${part:?找不到安裝目標};;
+        ;;
     tools|desktop) ;;
     *) exit 2;;
 esac
+if [ "$mode" = first-install ]; then
+    part=
+    for path in "/sys/class/block/${device##*/}"/*/partition; do
+        [ -f "$path" ] || continue
+        node=${path%/partition}; dev=/dev/${node##*/}
+        [ "$(block_property "$dev" TYPE)" = ext4 ] || continue
+        [ -z "$part" ] || exit 1; part=$dev
+    done
+    device=${part:?找不到安裝目標}
+fi
 [ "$(id -u)" = 0 ] && [ -b "$device" ]
 devno=$(cat "/sys/class/block/${device##*/}/dev")
 awk -v d="$devno" '$3==d {seen=1} END{exit seen?1:0}' /proc/self/mountinfo
@@ -52,7 +55,7 @@ if [ "$mode" = desktop ]; then
     sync; exit 0
 fi
 chroot "$root" /bin/sh "$inside/install"
-if [ "$mode" = first-install ]; then
+if [ "$mode" = first-install ] || [ "$mode" = first-install-partition ]; then
     /usr/local/libexec/agenticos-install-desktop "$root"
     chroot "$root" /bin/sh "$inside/account" create < "$seed"
     rm -f "$seed"

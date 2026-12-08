@@ -1,3 +1,4 @@
+use super::bmc::{Entry, PowerAction, PowerReceipt, Query, Report};
 use super::{LIMITS, Metric, MetricRows, Target};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -84,10 +85,12 @@ fn output_terminal() -> Option<(File, File)> {
 fn command(
     t: &Target,
     args: &[&str],
+    privilege: &str,
     deadline: Instant,
     mut on_line: impl FnMut(&str),
 ) -> Result<()> {
-    ensure!(Instant::now() < deadline, "IPMI 讀取逾時");
+    t.protocol.check_enabled()?;
+    ensure!(Instant::now() < deadline, "IPMI 作業逾時");
     let u = t.url()?;
     let host = u
         .host_str()
@@ -109,7 +112,7 @@ fn command(
             "-C",
             &t.cipher.to_string(),
             "-L",
-            "USER",
+            privilege,
             "-H",
             host,
             "-p",
@@ -187,16 +190,16 @@ fn command(
     let errors = errors
         .join()
         .map_err(|_| anyhow::anyhow!("IPMI 診斷中斷"))??;
-    let status = status.context("IPMI 讀取逾時")?;
+    let status = status.context("IPMI 作業逾時")?;
     if !status.success() {
         let message = String::from_utf8_lossy(&errors).to_ascii_lowercase();
         if message.contains("insufficient privilege") {
-            bail!("IPMI 控制器拒絕此讀取指令的權限");
+            bail!("IPMI 控制器拒絕此指令的權限");
         }
         if message.contains("unauthorized name") || message.contains("hmac is invalid") {
             bail!("IPMI 控制器未接受登入憑證");
         }
-        bail!("IPMI RMCP+ 讀取失敗，請核對控制器及加密套件 {}", t.cipher);
+        bail!("IPMI RMCP+ 指令失敗，請核對控制器及加密套件 {}", t.cipher);
     }
     Ok(())
 }
@@ -206,6 +209,7 @@ pub(super) fn read(t: &Target, on_row: &mut dyn FnMut(usize, &Metric)) -> Result
     command(
         t,
         &["sensor", "list"],
+        "USER",
         Instant::now() + Duration::from_secs(35),
         |line| {
             for row in parse(line) {
@@ -252,7 +256,7 @@ pub(super) fn inventory(t: &Target, on_row: &mut dyn FnMut(usize, &Metric)) -> R
             ][..],
         ),
     ] {
-        let result = command(t, &args, deadline, |line| {
+        let result = command(t, &args, "USER", deadline, |line| {
             if let Some((key, value)) = line.split_once(':') {
                 let (key, value) = (key.trim(), value.trim());
                 if fields.contains(&key) && !value.is_empty() {
@@ -275,6 +279,77 @@ pub(super) fn inventory(t: &Target, on_row: &mut dyn FnMut(usize, &Metric)) -> R
         rows.push(notice);
     }
     Ok(rows.values)
+}
+
+pub(super) fn query(t: &Target, query: Query, mut visit: impl FnMut(&Entry)) -> Result<Report> {
+    let commands: &[(&str, &[&str])] = match query {
+        Query::Power => &[("power", &["chassis", "power", "status"])],
+        Query::Boot => &[("boot", &["chassis", "bootparam", "get", "5"])],
+        Query::Events => &[
+            ("log-service", &["sel", "info"]),
+            ("events", &["sel", "elist"]),
+        ],
+        Query::Hardware => &[("fru", &["fru", "print"]), ("sdr", &["sdr", "info"])],
+        Query::Firmware => &[("firmware", &["mc", "info"])],
+        Query::Network => &[("network", &["lan", "print"])],
+    };
+    let deadline = Instant::now() + Duration::from_secs(35);
+    let mut report = Report::default();
+    for &(kind, args) in commands {
+        let mut lines = Vec::new();
+        match command(t, args, "USER", deadline, |line| {
+            if !matches!(query, Query::Network)
+                || !line
+                    .split_once(':')
+                    .is_some_and(|(key, _)| key.trim() == "SNMP Community String")
+            {
+                lines.push(line.to_owned());
+            }
+        }) {
+            Ok(()) => {
+                let mut data = serde_json::json!({ "lines": lines });
+                if matches!(query, Query::Power)
+                    && let Some(state @ ("on" | "off")) = lines
+                        .first()
+                        .and_then(|s| s.strip_prefix("Chassis Power is "))
+                {
+                    data["state"] = state.into();
+                }
+                let entry = Entry {
+                    kind,
+                    uri: None,
+                    data,
+                };
+                visit(&entry);
+                report.entries.push(entry);
+            }
+            Err(error) => report.notices.push(format!("{kind} · {error}")),
+        }
+    }
+    ensure!(!report.entries.is_empty(), "{}", report.notices.join(" · "));
+    Ok(report)
+}
+
+pub(super) fn power(t: &Target, action: PowerAction) -> Result<PowerReceipt> {
+    let operation = match action {
+        PowerAction::On => "on",
+        PowerAction::GracefulShutdown => "soft",
+        PowerAction::ForceOff => "off",
+        PowerAction::ForceRestart => "reset",
+        PowerAction::PowerCycle => "cycle",
+        PowerAction::GracefulRestart => bail!("IPMI 無標準的正常重新啟動指令"),
+    };
+    command(
+        t,
+        &["chassis", "power", operation],
+        "OPERATOR",
+        Instant::now() + Duration::from_secs(15),
+        |_| {},
+    )?;
+    Ok(PowerReceipt {
+        receipt: "submitted",
+        task_uri: None,
+    })
 }
 
 #[cfg(test)]

@@ -1,5 +1,5 @@
 use super::clean;
-use anyhow::Result;
+use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::HashMap,
     ffi::{CStr, OsStr},
@@ -56,15 +56,26 @@ fn group(
     label: &str,
     summary: &str,
     mount: bool,
+    details: &[String],
 ) -> io::Result<()> {
-    let action = if mount { "\tmount_path" } else { "" };
-    writeln!(
+    let action = if mount {
+        "\tmount_path"
+    } else if details.is_empty() {
+        ""
+    } else {
+        "\t"
+    };
+    write!(
         out,
         "M\titem\t{}\t{}\t{}{action}",
         clean(label),
         clean(summary),
         clean(id)
     )?;
+    for value in details {
+        write!(out, "\t{}", clean(value))?;
+    }
+    writeln!(out)?;
     out.flush()
 }
 
@@ -262,17 +273,7 @@ pub(super) fn write_hex(out: &mut impl Write, path: &[u8]) -> io::Result<()> {
 fn filesystem_stats(path: &OsStr) -> io::Result<rustix::fs::StatVfs> {
     Ok(rustix::fs::statvfs(path)?)
 }
-fn capacity(path: &[u8]) -> Option<(u64, u64, u64)> {
-    let s = filesystem_stats(OsStr::from_bytes(path)).ok()?;
-    let bytes = |blocks: u64| blocks.saturating_mul(s.f_frsize);
-    Some((
-        bytes(s.f_blocks),
-        bytes(s.f_blocks.saturating_sub(s.f_bfree)),
-        bytes(s.f_bavail),
-    ))
-}
 
-#[cfg(target_os = "linux")]
 #[derive(Debug, PartialEq, serde::Serialize)]
 struct CapacityCounts {
     total: Option<u64>,
@@ -281,7 +282,6 @@ struct CapacityCounts {
     available: Option<u64>,
 }
 
-#[cfg(target_os = "linux")]
 impl CapacityCounts {
     fn from_units(total: u64, free: u64, available: u64, unit: u64) -> Option<Self> {
         if total == 0 || total == u64::MAX || unit == 0 {
@@ -299,11 +299,25 @@ impl CapacityCounts {
     }
 }
 
+#[derive(Default)]
+struct FilesystemCapacity {
+    bytes: Option<CapacityCounts>,
+    inodes: Option<CapacityCounts>,
+}
+
+impl FilesystemCapacity {
+    fn from_stats(s: &rustix::fs::StatVfs) -> Self {
+        Self {
+            bytes: CapacityCounts::from_units(s.f_blocks, s.f_bfree, s.f_bavail, s.f_frsize),
+            inodes: CapacityCounts::from_units(s.f_files, s.f_ffree, s.f_favail, 1),
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub(super) fn print_filesystem_capacity(path: &Path, json: bool) -> Result<()> {
     let s = filesystem_stats(path.as_os_str())?;
-    let bytes = CapacityCounts::from_units(s.f_blocks, s.f_bfree, s.f_bavail, s.f_frsize);
-    let inodes = CapacityCounts::from_units(s.f_files, s.f_ffree, s.f_favail, 1);
+    let FilesystemCapacity { bytes, inodes } = FilesystemCapacity::from_stats(&s);
     let read_only = s.f_flag.contains(rustix::fs::StatVfsMountFlags::RDONLY);
     if json {
         println!(
@@ -330,20 +344,111 @@ pub(super) fn print_filesystem_capacity(path: &Path, json: bool) -> Result<()> {
     }
     Ok(())
 }
-pub(super) fn io_sectors<'a>(mut fields: impl Iterator<Item = &'a str>) -> Option<(u64, u64)> {
-    let second = fields.nth(1)?;
-    let third = fields.next()?;
-    let fourth = fields.next()?;
-    if fields.next().is_none() {
-        // 舊核心只為分割區提供讀取次數、讀取扇區、寫入次數、寫入扇區。
-        Some((second.parse().ok()?, fourth.parse().ok()?))
-    } else {
-        Some((third.parse().ok()?, fields.nth(1)?.parse().ok()?))
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BlockTiming {
+    read_ms: u64,
+    write_ms: u64,
+    busy_ms: u64,
+    weighted_ms: u64,
+    in_flight: u64,
 }
-fn io_bytes<'a>(fields: impl Iterator<Item = &'a str>) -> Option<(u64, u64)> {
-    let (r, w) = io_sectors(fields)?;
-    Some((r.checked_mul(512)?, w.checked_mul(512)?))
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct BlockCounters {
+    reads: u64,
+    writes: u64,
+    sectors: (u64, u64),
+    timing: Option<BlockTiming>,
+}
+
+#[derive(serde::Serialize)]
+pub(super) struct BlockActivity {
+    pub(super) read_iops: f64,
+    pub(super) write_iops: f64,
+    pub(super) read_bytes_per_sec: f64,
+    pub(super) write_bytes_per_sec: f64,
+    pub(super) read_await_ms: Option<f64>,
+    pub(super) write_await_ms: Option<f64>,
+    pub(super) avg_queue_depth: Option<f64>,
+    pub(super) busy_percent: Option<f64>,
+    pub(super) in_flight: Option<u64>,
+    pub(super) timing_available: bool,
+}
+
+impl BlockCounters {
+    pub(super) fn parse<'a>(fields: impl Iterator<Item = &'a str>) -> Result<Self> {
+        let mut values = [0u64; 11];
+        let mut count = 0;
+        for (slot, value) in values.iter_mut().zip(fields) {
+            *slot = value.parse().context("裝置 I/O 計數不是有效的整數")?;
+            count += 1;
+        }
+        match count {
+            // 舊核心的分割區統計只有讀寫次數及扇區。
+            4 => Ok(Self {
+                reads: values[0],
+                writes: values[2],
+                sectors: (values[1], values[3]),
+                timing: None,
+            }),
+            11 => Ok(Self {
+                reads: values[0],
+                writes: values[4],
+                sectors: (values[2], values[6]),
+                timing: Some(BlockTiming {
+                    read_ms: values[3],
+                    write_ms: values[7],
+                    in_flight: values[8],
+                    busy_ms: values[9],
+                    weighted_ms: values[10],
+                }),
+            }),
+            _ => bail!("裝置統計欄位不完整"),
+        }
+    }
+
+    fn bytes(self) -> Option<(u64, u64)> {
+        Some((
+            self.sectors.0.checked_mul(512)?,
+            self.sectors.1.checked_mul(512)?,
+        ))
+    }
+
+    pub(super) fn activity(self, after: Self, elapsed: Duration) -> Result<BlockActivity> {
+        ensure!(!elapsed.is_zero(), "取樣時間必須大於零");
+        let seconds = elapsed.as_secs_f64();
+        let millis = seconds * 1000.;
+        let delta = |a: u64, b: u64| b.checked_sub(a).context("裝置 I/O 計數已重設，請重新取樣");
+        let reads = delta(self.reads, after.reads)?;
+        let writes = delta(self.writes, after.writes)?;
+        let mut activity = BlockActivity {
+            read_iops: reads as f64 / seconds,
+            write_iops: writes as f64 / seconds,
+            read_bytes_per_sec: delta(self.sectors.0, after.sectors.0)? as f64 * 512. / seconds,
+            write_bytes_per_sec: delta(self.sectors.1, after.sectors.1)? as f64 * 512. / seconds,
+            read_await_ms: None,
+            write_await_ms: None,
+            avg_queue_depth: None,
+            busy_percent: None,
+            in_flight: None,
+            timing_available: after.timing.is_some(),
+        };
+        match (self.timing, after.timing) {
+            (Some(a), Some(b)) => {
+                let read_ms = delta(a.read_ms, b.read_ms)?;
+                let write_ms = delta(a.write_ms, b.write_ms)?;
+                activity.read_await_ms = (reads > 0).then(|| read_ms as f64 / reads as f64);
+                activity.write_await_ms = (writes > 0).then(|| write_ms as f64 / writes as f64);
+                activity.avg_queue_depth =
+                    Some(delta(a.weighted_ms, b.weighted_ms)? as f64 / millis);
+                activity.busy_percent = Some(delta(a.busy_ms, b.busy_ms)? as f64 / millis * 100.);
+                activity.in_flight = Some(b.in_flight);
+            }
+            (None, None) => {}
+            _ => bail!("取樣期間裝置統計格式已變更，請重新查詢"),
+        }
+        Ok(activity)
+    }
 }
 
 fn proc_table(path: &Path) -> io::Result<Vec<u8>> {
@@ -357,7 +462,10 @@ fn proc_table(path: &Path) -> io::Result<Vec<u8>> {
 struct DiskCounters {
     direct_limit: usize,
     retry_after: Option<Instant>,
+    previous: BlockSamples,
 }
+
+type BlockSamples = HashMap<String, BlockCounters>;
 
 impl DiskCounters {
     fn sample(
@@ -365,8 +473,8 @@ impl DiskCounters {
         devices: &HashMap<(&str, &str), &str>,
         sys_block: &Path,
         diskstats: &Path,
-    ) -> Counts {
-        let mut counts = Counts::with_capacity(devices.len());
+    ) -> BlockSamples {
+        let mut counts = BlockSamples::with_capacity(devices.len());
         if devices.is_empty() {
             return counts;
         }
@@ -379,9 +487,9 @@ impl DiskCounters {
                 if fs::File::open(sys_block.join(dev).join("stat"))
                     .and_then(|file| io::BufReader::with_capacity(512, file).read_line(&mut line))
                     .is_ok()
-                    && let Some(bytes) = io_bytes(line.split_ascii_whitespace())
+                    && let Ok(counters) = BlockCounters::parse(line.split_ascii_whitespace())
                 {
-                    counts.insert(dev.to_owned(), bytes);
+                    counts.insert(dev.to_owned(), counters);
                 }
             }
             if counts.len() == devices.len() {
@@ -398,9 +506,9 @@ impl DiskCounters {
                 if let (Some(major), Some(minor), Some(_name)) =
                     (fields.next(), fields.next(), fields.next())
                     && let Some(&dev) = devices.get(&(major, minor))
-                    && let Some(bytes) = io_bytes(fields)
+                    && let Ok(counters) = BlockCounters::parse(fields)
                 {
-                    counts.insert(dev.to_owned(), bytes);
+                    counts.insert(dev.to_owned(), counters);
                 }
             }
             // 只在掛載裝置占整表的小部分時逐檔讀取，並限制每次開檔數。
@@ -610,12 +718,59 @@ pub(super) fn print_volumes(ui: bool, json: bool, external: bool) -> Result<()> 
     Ok(())
 }
 
+fn disk_activity_values(
+    before: Option<BlockCounters>,
+    after: BlockCounters,
+    elapsed: Duration,
+) -> [String; 6] {
+    let activity = before.and_then(|first| first.activity(after, elapsed).ok());
+    let decimal = |value: Option<f64>, unit: &str| {
+        value.map_or_else(|| "—".into(), |v| format!("{v:.2}{unit}"))
+    };
+    let measured = activity.as_ref();
+    [
+        decimal(measured.and_then(|a| a.busy_percent), "%"),
+        decimal(measured.and_then(|a| a.read_await_ms), " ms"),
+        decimal(measured.and_then(|a| a.write_await_ms), " ms"),
+        decimal(measured.and_then(|a| a.avg_queue_depth), ""),
+        after
+            .timing
+            .map_or_else(|| "—".into(), |t| t.in_flight.to_string()),
+        decimal(measured.map(|a| a.read_iops + a.write_iops), ""),
+    ]
+}
+
+fn write_disk_capacity(out: &mut impl Write, data: &FilesystemCapacity) -> io::Result<()> {
+    let bytes = data.bytes.as_ref();
+    let free = bytes.and_then(|n| n.free);
+    let available = bytes.and_then(|n| n.available);
+    let restricted = free
+        .zip(available)
+        .and_then(|(free, available)| free.checked_sub(available));
+    let inodes = data.inodes.as_ref();
+    let space = |n: Option<u64>| n.map_or_else(|| "—".into(), size);
+    let count = |n: Option<u64>| n.map_or_else(|| "—".into(), |value| value.to_string());
+
+    // 沿用總容量列，避免每次取樣為每個掛載點配置更多紀錄。
+    writeln!(
+        out,
+        "M\tsize\t\t{}\t\tcapacity\t{}\t{}\t{}\t{}\t{}",
+        space(bytes.and_then(|n| n.total)),
+        space(free),
+        space(restricted),
+        count(inodes.and_then(|n| n.total)),
+        count(inodes.and_then(|n| n.used)),
+        count(inodes.and_then(|n| n.available)),
+    )?;
+    field(out, "used", &space(bytes.and_then(|n| n.used)))?;
+    field(out, "avail", &space(available))
+}
+
 fn disks(
     out: &mut impl Write,
-    prev: &Counts,
-    elapsed: f64,
-    counters: Option<&mut DiskCounters>,
-) -> Result<Counts> {
+    elapsed: Duration,
+    mut counters: Option<&mut DiskCounters>,
+) -> Result<()> {
     let mounts = proc_table(Path::new("/proc/self/mountinfo"))?;
     let mut entries = Vec::new();
     for MountEntry {
@@ -644,36 +799,52 @@ fn disks(
         entries.push((unescape(path), device, kind, id, src, options));
     }
     entries.sort_by(|a, b| a.0.cmp(&b.0));
-    let next = counters.map_or_else(Counts::new, |counters| {
-        let devices = entries
-            .iter()
-            .filter_map(|(_, dev, ..)| {
-                let id = dev.split_once(':')?;
-                (id.0 != "0").then_some((id, dev.as_ref()))
-            })
-            .collect();
-        counters.sample(
-            &devices,
-            Path::new("/sys/dev/block"),
-            Path::new("/proc/diskstats"),
-        )
-    });
+    let next = counters
+        .as_deref_mut()
+        .map_or_else(BlockSamples::new, |counters| {
+            let devices = entries
+                .iter()
+                .filter_map(|(_, dev, ..)| {
+                    let id = dev.split_once(':')?;
+                    (id.0 != "0").then_some((id, dev.as_ref()))
+                })
+                .collect();
+            counters.sample(
+                &devices,
+                Path::new("/sys/dev/block"),
+                Path::new("/proc/diskstats"),
+            )
+        });
     for (mount, dev, kind, id, src, options) in entries {
-        let data = capacity(&mount);
+        let data = filesystem_stats(OsStr::from_bytes(&mount))
+            .as_ref()
+            .map(FilesystemCapacity::from_stats)
+            .unwrap_or_default();
         let label = String::from_utf8_lossy(&mount);
-        let summary = data.map_or_else(
-            || "—".into(),
-            |(total, used, _)| format!("{} / {}", size(used), size(total)),
-        );
+        let summary = data
+            .bytes
+            .as_ref()
+            .and_then(|n| n.used.zip(n.total))
+            .map_or_else(
+                || "—".into(),
+                |(used, total)| format!("{} / {}", size(used), size(total)),
+            );
         let opens_in_files = cfg!(target_os = "linux")
             && fs::symlink_metadata(Path::new(OsStr::from_bytes(&mount)))
                 .is_ok_and(|metadata| metadata.is_dir());
+        let before = counters
+            .as_ref()
+            .and_then(|c| c.previous.get(&*dev))
+            .copied();
+        let after = next.get(&*dev).copied();
+        let activity = after.map(|sample| disk_activity_values(before, sample, elapsed));
         group(
             out,
             &String::from_utf8_lossy(id),
             &label,
             &summary,
             opens_in_files,
+            activity.as_ref().map_or(&[], |values| values.as_slice()),
         )?;
         field(out, "mount", &label)?;
         field(out, "device", &String::from_utf8_lossy(&unescape(src)))?;
@@ -687,18 +858,19 @@ fn disks(
                 "rw"
             },
         )?;
-        for (key, value) in [
-            ("size", data.map(|v| v.0)),
-            ("used", data.map(|v| v.1)),
-            ("avail", data.map(|v| v.2)),
-        ] {
-            field(out, key, &value.map_or_else(|| "—".into(), size))?;
-        }
-        let (read, write) = rates(prev.get(&*dev), next.get(&*dev), elapsed);
+        write_disk_capacity(out, &data)?;
+        let (read, write) = rates(
+            before.and_then(BlockCounters::bytes).as_ref(),
+            after.and_then(BlockCounters::bytes).as_ref(),
+            elapsed.as_secs_f64(),
+        );
         field(out, "read", &read)?;
         field(out, "write", &write)?;
     }
-    Ok(next)
+    if let Some(counters) = counters {
+        counters.previous = next;
+    }
+    Ok(())
 }
 #[derive(Default)]
 struct InterfaceAddresses {
@@ -996,6 +1168,7 @@ impl Network {
                 row.interface,
                 &format!("↓ {r}   ↑ {t}"),
                 false,
+                &[],
             )?;
             field(out, "link", &link.state)?;
             for ip in &link.addresses {
@@ -1030,12 +1203,12 @@ pub(super) fn run(disk: bool, watch: bool) -> Result<()> {
         writeln!(out, "BEGIN")?;
         out.flush()?;
         let now = Instant::now();
-        let dt = now.duration_since(when).as_secs_f64();
-        prev = if disk {
-            disks(&mut out, &prev, dt, watch.then_some(&mut disk_counters))?
+        let dt = now.duration_since(when);
+        if disk {
+            disks(&mut out, dt, watch.then_some(&mut disk_counters))?;
         } else {
-            network.read(&mut out, &prev, dt)?
-        };
+            prev = network.read(&mut out, &prev, dt.as_secs_f64())?;
+        }
         writeln!(out, "END")?;
         out.flush()?;
         if !watch {
@@ -1083,6 +1256,25 @@ mod tests {
             (None, None, Some(8192))
         );
     }
+
+    #[test]
+    fn disk_capacity_ui_preserves_inode_exhaustion_and_reserved_space() -> Result<()> {
+        let mut out = Vec::new();
+        let capacity = FilesystemCapacity {
+            bytes: CapacityCounts::from_units(50, 32, 12, 4),
+            inodes: CapacityCounts::from_units(12, 0, 0, 1),
+        };
+        write_disk_capacity(&mut out, &capacity)?;
+        assert_eq!(
+            String::from_utf8(out)?,
+            "M\tsize\t\t200 B\t\tcapacity\t128 B\t80 B\t12\t12\t0\nM\tused\t\t72 B\t\nM\tavail\t\t48 B\t\n"
+        );
+        let mut out = Vec::new();
+        write_disk_capacity(&mut out, &FilesystemCapacity::default())?;
+        assert!(String::from_utf8(out)?.starts_with("M\tsize\t\t—\t\tcapacity\t—\t—\t—\t—\t—\n"));
+        Ok(())
+    }
+
     #[test]
     fn network_columns_preserve_counters_and_names() {
         let raw = "face |bytes packets errs drop\n\
@@ -1208,14 +1400,14 @@ mod tests {
         let sample = |sampler: &mut DiskCounters| sampler.sample(&wanted, &sys, &table);
         let first = sample(&mut sampler);
         assert_eq!(first.len(), 1);
-        assert_eq!(first["8:3"], (17 * 512, 41 * 512));
-        assert_eq!(sample(&mut sampler)["8:3"].0, 19 * 512);
+        assert_eq!(first["8:3"].bytes(), Some((17 * 512, 41 * 512)));
+        assert_eq!(sample(&mut sampler)["8:3"].bytes().unwrap().0, 19 * 512);
         fs::remove_file(device.join("stat"))?;
         assert_eq!(sample(&mut sampler), first);
         fs::write(device.join("stat"), fields(23))?;
         assert_eq!(sample(&mut sampler), first);
         sampler.retry_after = Some(Instant::now());
-        assert_eq!(sample(&mut sampler)["8:3"].0, 23 * 512);
+        assert_eq!(sample(&mut sampler)["8:3"].bytes().unwrap().0, 23 * 512);
 
         let many = HashMap::from([
             (("8", "3"), "8:3"),
@@ -1226,7 +1418,49 @@ mod tests {
         let bulk = sampler.sample(&many, &sys, &table);
         assert_eq!(bulk.len(), 4);
         assert_eq!(bulk["8:3"], first["8:3"]);
-        assert!(io_bytes("1 2 18446744073709551615 4 5 6 7".split_whitespace()).is_none());
+        assert!(
+            BlockCounters::parse("1 2 18446744073709551615 4 5 6 7 8 9 10 11".split_whitespace())?
+                .bytes()
+                .is_none()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn disk_ui_reports_interval_activity_and_gaps_in_one_mount_record() -> Result<()> {
+        let parse = |raw: &str| BlockCounters::parse(raw.split_ascii_whitespace());
+        let before = parse("100 2 300 10 250 6 700 70 5 1000 2000")?;
+        let after = parse("104 4 320 30 252 8 740 94 1 2500 7000")?;
+        let elapsed = Duration::from_secs(2);
+        let values = disk_activity_values(Some(before), after, elapsed);
+        assert_eq!(
+            values,
+            ["75.00%", "5.00 ms", "12.00 ms", "2.50", "1", "3.00"]
+        );
+        let mut packet = Vec::new();
+        group(&mut packet, "44", "/mnt", "8 GiB / 16 GiB", true, &values)?;
+        assert_eq!(
+            String::from_utf8(packet)?,
+            "M\titem\t/mnt\t8 GiB / 16 GiB\t44\tmount_path\t75.00%\t5.00 ms\t12.00 ms\t2.50\t1\t3.00\n"
+        );
+        assert_eq!(
+            disk_activity_values(None, after, elapsed),
+            ["—", "—", "—", "—", "1", "—"]
+        );
+        assert_eq!(
+            disk_activity_values(Some(after), after, elapsed),
+            ["0.00%", "—", "—", "0.00", "1", "0.00"]
+        );
+        assert_eq!(
+            disk_activity_values(Some(after), before, elapsed),
+            ["—", "—", "—", "—", "5", "—"]
+        );
+        let before = parse("1 3 1 5")?;
+        let after = parse("3 7 3 9")?;
+        assert_eq!(
+            disk_activity_values(Some(before), after, elapsed),
+            ["—", "—", "—", "—", "—", "2.00"]
+        );
         Ok(())
     }
 }

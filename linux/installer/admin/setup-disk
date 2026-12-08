@@ -1,0 +1,26 @@
+#!/bin/sh
+# 安裝精靈使用十進位 GB，Alpine 設定根分割區時使用 MiB。
+set -eu
+state=/run/agenticos-installer
+mode=install
+if [ "${1:-}" = --check ]; then mode=check; shift; fi
+disk=${1:?}
+shift
+sys=/sys/block/${disk##*/}
+[ -b "$disk" ] && [ -r "$sys/size" ] || exit 64
+capacity=$(sed -n '4p' "$state/processing")
+case "${capacity:-0}" in *[!0-9]*) exit 64;; esac
+capacity=$(printf '%s\n' "$capacity" | sed 's/^0*//')
+capacity=${capacity:-0}
+[ "${#capacity}" -le 9 ] || exit 64
+if [ "$capacity" -gt 0 ]; then
+    bytes=$((capacity * 1000000000))
+    sectors=$(cat "$sys/size")
+    # Alpine 使用 300 MiB EFI 分割區，另預留前後 GPT 與對齊空間。
+    root_mib=$((bytes / 1048576 - 302))
+    [ "$bytes" -le "$((sectors * 512))" ] && [ "$root_mib" -ge 12000 ] || exit 64
+    set -- -R "$root_mib" "$@"
+    export BOOT_SIZE=300
+fi
+[ "$mode" = install ] || exit 0
+exec setup-disk "$@" "$disk"

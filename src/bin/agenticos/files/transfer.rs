@@ -1,8 +1,8 @@
 //! Linux 檔案複製、移動與連結，供檔案視窗和命令列共用。
 use rustix::{
     fs::{
-        CWD, Dir, FileType, Mode, OFlags, RenameFlags, Stat, fstat, fstatfs, openat, readlinkat,
-        renameat_with, symlinkat,
+        CWD, Dir, FileType, Mode, OFlags, RenameFlags, SeekFrom, Stat, fstat, fstatfs,
+        ioctl_ficlone, mkdirat, openat, readlinkat, renameat_with, seek, symlinkat,
     },
     io::Errno,
 };
@@ -10,11 +10,12 @@ use std::{
     ffi::{OsStr, OsString},
     fs::{DirBuilder, File, OpenOptions, read_link, read_to_string},
     io::{self, ErrorKind, Read},
+    ops::Range,
     os::{
         fd::{AsFd, AsRawFd, OwnedFd},
         unix::{
             ffi::OsStrExt,
-            fs::{DirBuilderExt, OpenOptionsExt, symlink},
+            fs::{DirBuilderExt, FileExt, OpenOptionsExt, symlink},
         },
     },
     path::{Path, PathBuf},
@@ -105,6 +106,136 @@ fn reject_descendant(folder: &OwnedFd, source: FileId) -> io::Result<()> {
     }
 }
 
+fn copy_bytes(mut input: impl Read, output: &mut File, watch: &mut Watch<'_>) -> io::Result<u64> {
+    if watch.is_none() {
+        return io::copy(&mut input, output);
+    }
+    const SEGMENT: u64 = 1024 * 1024;
+    let mut total = 0;
+    loop {
+        let copied = io::copy(&mut input.by_ref().take(SEGMENT), output)?;
+        emit(watch, Event::Copied(copied))?;
+        total += copied;
+        if copied < SEGMENT {
+            return Ok(total);
+        }
+    }
+}
+
+fn data_extent(input: &File, position: u64, size: u64) -> rustix::io::Result<Range<u64>> {
+    let start = match seek(input, SeekFrom::Data(position)) {
+        Ok(start) => start.min(size),
+        Err(Errno::NXIO) => size,
+        Err(error) => return Err(error),
+    };
+    if start == size {
+        return Ok(size..size);
+    }
+    let end = seek(input, SeekFrom::Hole(start))?.min(size);
+    if start < position || end <= start {
+        return Err(Errno::STALE);
+    }
+    Ok(start..end)
+}
+
+fn copy_sparse(
+    input: &mut File,
+    output: &mut File,
+    stat: &Stat,
+    size: u64,
+    watch: &mut Watch<'_>,
+) -> io::Result<bool> {
+    let mut extent = match data_extent(input, 0, size) {
+        Ok(extent) => extent,
+        Err(Errno::INVAL | Errno::OPNOTSUPP | Errno::NOSYS | Errno::SPIPE) => {
+            if let Err(error) = seek(&*input, SeekFrom::Start(0))
+                && error != Errno::SPIPE
+            {
+                return Err(error.into());
+            }
+            return Ok(false);
+        }
+        Err(error) => return Err(error.into()),
+    };
+    // 虛擬檔案可能回報固定長度。沒有資料區段時先確認邏輯檔尾可讀。
+    if extent.start == size {
+        let mut last = [0];
+        if !matches!(input.read_at(&mut last, size - 1), Ok(1)) || last[0] != 0 {
+            seek(&*input, SeekFrom::Start(0))?;
+            return Ok(false);
+        }
+    } else if extent == (0..size) {
+        seek(&*input, SeekFrom::Start(0))?;
+        return Ok(false);
+    }
+    let mut position = 0;
+    loop {
+        if extent.start > position {
+            emit(watch, Event::Copied(extent.start - position))?;
+        }
+        if extent.is_empty() {
+            break;
+        }
+        seek(&*input, SeekFrom::Start(extent.start))?;
+        seek(&*output, SeekFrom::Start(extent.start))?;
+        let bytes = extent.end - extent.start;
+        if copy_bytes((&mut *input).take(bytes), output, watch)? != bytes {
+            return Err(Errno::STALE.into());
+        }
+        position = extent.end;
+        if position == size {
+            break;
+        }
+        extent = data_extent(input, position, size)?;
+    }
+    let after = fstat(&*input)?;
+    if after.st_size != stat.st_size
+        || after.st_mtime != stat.st_mtime
+        || after.st_mtime_nsec != stat.st_mtime_nsec
+        || after.st_ctime != stat.st_ctime
+        || after.st_ctime_nsec != stat.st_ctime_nsec
+    {
+        return Err(Errno::STALE.into());
+    }
+    output.set_len(size)?;
+    Ok(true)
+}
+
+fn copy_regular(
+    input: &mut File,
+    output: &mut File,
+    stat: &Stat,
+    watch: &mut Watch<'_>,
+) -> io::Result<()> {
+    let size = u64::try_from(stat.st_size).unwrap_or(0);
+    if size > 0 {
+        match ioctl_ficlone(&*output, &*input) {
+            Ok(()) => return emit(watch, Event::Copied(output.metadata()?.len())),
+            Err(
+                Errno::OPNOTSUPP
+                | Errno::NOTTY
+                | Errno::XDEV
+                | Errno::INVAL
+                | Errno::NOSYS
+                | Errno::BADF
+                | Errno::PERM
+                | Errno::TXTBSY,
+            ) => (),
+            Err(error) => return Err(error.into()),
+        }
+        if u64::try_from(stat.st_blocks)
+            .unwrap_or(u64::MAX)
+            .saturating_mul(512)
+            < size
+            && copy_sparse(input, output, stat, size, watch)?
+        {
+            return Ok(());
+        }
+    }
+    copy_bytes(input, output, watch)?;
+    Ok(())
+}
+
 fn copy_entry(
     source: &OwnedFd,
     target: &Path,
@@ -121,18 +252,7 @@ fn copy_entry(
                 .create_new(true)
                 .mode(stat.st_mode & 0o777)
                 .open(target)?;
-            if watch.is_none() {
-                io::copy(&mut input, &mut output)?;
-            } else {
-                const SEGMENT: u64 = 1024 * 1024;
-                loop {
-                    let copied = io::copy(&mut input.by_ref().take(SEGMENT), &mut output)?;
-                    emit(watch, Event::Copied(copied))?;
-                    if copied < SEGMENT {
-                        break;
-                    }
-                }
-            }
+            copy_regular(&mut input, &mut output, &stat, watch)?;
             super::tags::copy(source, target)?;
         }
         FileType::Symlink => {
@@ -255,6 +375,29 @@ fn publish(
         }
         result => Ok(result?),
     }
+}
+
+pub(super) fn create_group(directory: &Path, name: &OsStr) -> io::Result<(OwnedFd, OwnedFd)> {
+    let parent = open_dir(directory)?;
+    // 先開啟準備好的目錄，再公開名稱。後續只使用描述元，避免被同名路徑改指。
+    let pending = tempfile::Builder::new()
+        .prefix(".agenticos-group-")
+        .tempdir_in(fd_path(&parent))?;
+    let staging = open_dir(pending.path())?;
+    mkdirat(&staging, "folder", Mode::from_raw_mode(0o777))?;
+    let folder = openat(
+        &staging, "folder", OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    renameat_with(&staging, "folder", &parent, name, RenameFlags::NOREPLACE)?;
+    Ok((parent, folder))
+}
+
+pub(super) fn move_group_item(
+    parent: &OwnedFd, name: &OsStr, folder: &OwnedFd, mut watch: Watch<'_>,
+) -> io::Result<()> {
+    // 項目和新資料夾都在同一個來源目錄中。掛載點不能更名時留在原處。
+    publish(parent, name, folder, name, false, &mut watch)
 }
 
 fn sibling_name(

@@ -38,6 +38,44 @@
       "linux/app-document.h"
     ]
   },
+  "utilities.yourdesk": {
+    "source_files": [
+      "linux/yourdesk.h",
+      "linux/yourdesk-host.c",
+      "linux/screen-share.c",
+      "linux/screen-share.h",
+      "linux/remote-viewer.c",
+      "linux/remote-viewer.h",
+      "apps/yourdesk/peer.go",
+      "apps/yourdesk/host.go",
+      "apps/yourdesk/install.sh",
+      "scripts/build-yourdesk-peer.sh"
+    ],
+    "files": [
+      {"file": "AgenticOS-YourDesk-ARM64.tar.gz", "arch": "arm64", "format": "tar.gz"},
+      {"file": "AgenticOS-YourDesk-X64.tar.gz", "arch": "x64", "format": "tar.gz"}
+    ],
+    "sources": [
+      {"file": "AgenticOS-YourDesk-Upstream-Sources.tar.gz", "name": "YourDesk"}
+    ]
+  },
+  "utilities.vnc-share": {
+    "source_files": [
+      "linux/vnc-share.c",
+      "linux/vnc-share.h",
+      "linux/screen-share.c",
+      "linux/screen-share.h",
+      "src/bin/agenticos/vnc_share.rs"
+    ]
+  },
+  "utilities.vnc-viewer": {
+    "source_files": [
+      "linux/remote-viewer.c",
+      "linux/remote-viewer.h",
+      "linux/vnc-viewer.h",
+      "src/bin/agenticos/vnc_viewer.rs"
+    ]
+  },
   "media.player": {
     "source_files": [
       "linux/media-view.c",

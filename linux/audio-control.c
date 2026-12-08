@@ -113,8 +113,8 @@ static bool connect_mixer(void){
   }else preference[0]=0;
   return true;
 }
-int linux_volume(void){
-  if(!connect_mixer())return -1;
+int linux_volume_status(void){
+  if(mixer<0)return -1;
   int level=-1;
   for(unsigned i=0;i<count;i++){
     const struct Control *c=&controls[i];struct snd_ctl_elem_value v={.id=c->info.id};
@@ -129,6 +129,9 @@ int linux_volume(void){
     }
   }
   return level;
+}
+int linux_volume(void){
+  return connect_mixer() ? linux_volume_status() : -1;
 }
 int linux_volume_sample(uint64_t now) {
   if (!connect_mixer()) return -1;
@@ -176,4 +179,8 @@ bool linux_volume_mute(void){
   int level=linux_volume();if(level<0)return false;
   if(level>0)remembered=level;
   return linux_volume_set(level?0:remembered);
+}
+bool linux_volume_set_muted(bool muted){
+  int level=linux_volume();
+  return level>=0 && ((level==0)==muted || linux_volume_set(muted ? 0 : remembered));
 }

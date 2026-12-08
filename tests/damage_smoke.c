@@ -1,4 +1,5 @@
 #include "../linux/graphics/damage.h"
+#include "../linux/graphics/pixels.h"
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
@@ -185,6 +186,7 @@ static void check_split_frames(void) {
 static void check_known_source(void) {
     enum { W = 129, H = 37, N = 219 };
     uint32_t src[W*H], layer[N];
+    double panel[2*W*3*H];
     struct DamageHistory all = {0}, part = {0};
     struct FrameSpec f = {.sw=W,.sh=H,.dw=2*W,.dh=3*H,.bar_height=8,.layer_pixels=N};
     for (unsigned i=0; i<W*H; i++) src[i] = 0xfe000000u | i%N;
@@ -210,16 +212,52 @@ static void check_known_source(void) {
         if (step%67==0) f.rotation=(f.rotation+90)%360;
         if (step==355) { free(part.layer); part.layer=NULL; free(all.layer); all.layer=NULL; }
         if (step==359) { free(part.screen); part.screen=NULL; free(all.screen); all.screen=NULL; }
-        struct DamageRegions expected,actual;
-        struct Region a=graphics_damage_regions(&all,&f,src,layer,&expected);
+        struct DamageRegions actual;
+        struct Region a=graphics_damage(&all,&f,src,layer);
         struct Region b=graphics_damage_from(&part,&f,src,layer,&actual,&source,0);
-        assert(!memcmp(&a,&b,sizeof a) && expected.count==actual.count);
-        assert(!memcmp(expected.areas,actual.areas,actual.count*sizeof *actual.areas));
+        assert(!memcmp(&a,&b,sizeof a));
+        check_regions(actual,b);
+        for (unsigned y=0; y<f.dh; y++) for (unsigned x=0; x<f.dw; x++) {
+            double value=panel_gray(&f,src,layer,x,y);
+            for (unsigned j=0; j<actual.count; j++)
+                if (contains(actual.areas[j],x,y)) panel[y*f.dw+x]=value;
+            assert(panel[y*f.dw+x]==value);
+        }
         assert(!memcmp(part.screen,src,sizeof src));
         assert(!part.count || !memcmp(part.layer,layer,part.count*sizeof *layer));
     }
     free(all.screen); free(all.layer); free(part.screen); free(part.layer);
 }
+
+static void check_separate_source_regions(void) {
+    enum { W=960, H=48, Y=6, SIDE=24 };
+    uint32_t pixels[W*H]={0}, layer[]={0xa2};
+    struct FrameSpec f={.sw=W,.sh=H,.dw=2*H,.dh=2*W,.rotation=90,.bar_height=6,.layer_pixels=1};
+    struct DamageHistory history={0};
+    struct DamageRegions parts;
+    const struct DamageRegions source={.count=4,.areas={
+        {20,Y,SIDE,SIDE},{460,Y,SIDE,SIDE},{W-SIDE,Y,SIDE+4,SIDE},{468,Y,9,SIDE}}};
+    graphics_damage_from(&history,&f,pixels,layer,&parts,NULL,1);
+    for (unsigned i=0; i<3; i++) for (unsigned y=Y; y<Y+SIDE; y++)
+        for (unsigned x=source.areas[i].x; x<source.areas[i].x+SIDE; x++)
+            pixels[y*W+x]=GFX_LAYER_TAG;
+
+    struct Region bound=graphics_damage_from(&history,&f,pixels,layer,&parts,&source,1);
+    check_regions(parts,bound);
+    assert(parts.count==3);
+    assert(!memcmp(history.screen,pixels,sizeof pixels));
+    assert(!graphics_damage_from(&history,&f,pixels,layer,&parts,&source,1).w && !parts.count);
+
+    /* 新寫入的圖層索引可在下一次圖層更新時找到，即使來源桌面完全不變。 */
+    const struct DamageRegions none={0};
+    layer[0]=0xb3;
+    struct Region layer_damage=graphics_damage_from(&history,&f,pixels,layer,&parts,&none,2);
+    assert(!memcmp(&bound,&layer_damage,sizeof bound));
+    check_regions(parts,layer_damage);
+    free(history.screen);
+    free(history.layer);
+}
+
 /* 左右邊界及中間的未變區段可能剛好跨過向量區塊。下一幀在該區間內繪圖時，
    歷史像素必須反映上一次送出的整張來源，才能只送出本次修改的單一像素。 */
 static void check_history_between_spans(void) {
@@ -354,12 +392,134 @@ static void check_layer_revision(void) {
     free(h.screen);
 }
 
+static void check_layer_update_bounds(void) {
+    enum { W = 112, H = 24, N = 1024 };
+    uint32_t pixels[W*H], layer[N] = {0};
+    for (unsigned i=0; i<W*H; ++i)
+        pixels[i] = i%5 ? GFX_LAYER_TAG+i/2%N : 0x102030;
+    struct FrameSpec f={.sw=W,.sh=H,.dw=260,.dh=80,.bar_height=5,.layer_pixels=N};
+    const struct DamageRegions source={.count=1,.areas={{3,8,1,1}}};
+    for (unsigned rotation=0; rotation<360; rotation+=90) {
+        struct DamageHistory before={0}, bounded={0};
+        f.rotation=rotation;
+        f.layer_rgba=0;
+        graphics_damage_from(&before,&f,pixels,layer,NULL,NULL,1);
+        graphics_damage_from(&bounded,&f,pixels,layer,NULL,NULL,1);
+        for (unsigned pass=0; pass<5; ++pass) {
+            uint64_t revision = 2+pass;
+            struct LayerUpdate update={revision-1,20,80};
+            if (pass != 4) {
+                layer[23]^=0x8421da;
+                layer[55]^=0xb97e10;
+            }
+            if (pass == 1) { --update.base_revision; layer[N-4]^=0x3355aa; }
+            if (pass == 2) { update.end=N+1; layer[N-1]^=0xabc291; }
+            if (pass == 3) { f.layer_rgba=1; layer[N-6]^=0x538c12; }
+            pixels[8*W+3]^=0x000a2a;
+            struct DamageRegions expected={0}, actual={0};
+            struct Region a=graphics_damage_from(&before,&f,pixels,layer,&expected,&source,revision);
+            struct Region b=graphics_damage_with_layer_update(&bounded,&f,pixels,layer,&actual,&source,revision,update);
+            assert(!memcmp(&a,&b,sizeof a) && expected.count==actual.count);
+            assert(!memcmp(expected.areas,actual.areas,actual.count*sizeof *actual.areas));
+            assert(!memcmp(before.screen,bounded.screen,sizeof pixels));
+            assert(!memcmp(before.layer,bounded.layer,sizeof layer));
+        }
+        free(before.screen);
+        free(before.layer);
+        free(bounded.screen);
+        free(bounded.layer);
+    }
+}
+
+static void check_two_region_merge(void) {
+    const struct Region start = {0,0,32,32};
+    struct DamageRegions result = {.count=1,.areas={start}};
+    graphics_add_region(&result,(struct Region){288,0,32,32});
+    const struct Region merged_at_limit = {0,0,320,32};
+    assert(result.count == 1 && !memcmp(result.areas,&merged_at_limit,sizeof merged_at_limit));
+
+    result = (struct DamageRegions){.count=1,.areas={start}};
+    const struct Region beyond_limit = {289,0,32,32};
+    graphics_add_region(&result,beyond_limit);
+    assert(result.count == 2 && !memcmp(&result.areas[0],&start,sizeof start));
+    assert(!memcmp(&result.areas[1],&beyond_limit,sizeof beyond_limit));
+
+    result = (struct DamageRegions){.count=1,.areas={{0,0,128,128}}};
+    graphics_add_region(&result,(struct Region){127,127,128,128});
+    assert(result.count == 3);
+    check_regions(result,(struct Region){0,0,255,255});
+    unsigned pixels = 0;
+    for (unsigned i = 0; i < result.count; ++i)
+        pixels += result.areas[i].w * result.areas[i].h;
+    assert(pixels == 2 * 128 * 128 - 1);
+
+    const struct Region inputs[] = {{0,0,900,24}, {876,0,24,580}, {360,260,30,52},
+                                    {20,250,36,36}, {435,424,12,31}, {0,570,900,30}};
+    result = (struct DamageRegions){0};
+    for (unsigned i = 0; i < sizeof inputs/sizeof *inputs; ++i) {
+        graphics_add_region(&result,inputs[i]);
+        check_regions(result,(struct Region){0,0,900,600});
+        for (unsigned j = 0; j <= i; ++j) {
+            struct Region wanted = inputs[j];
+            for (unsigned y = wanted.y; y < wanted.y+wanted.h; ++y) {
+                for (unsigned x = wanted.x; x < wanted.x+wanted.w; ++x) {
+                    unsigned k = 0;
+                    while (k < result.count && !contains(result.areas[k],x,y)) ++k;
+                    assert(k < result.count);
+                }
+            }
+        }
+    }
+}
+
+static void check_corner_bands(void) {
+    enum { W = 960, H = 600, TOP = 24, SIDE = 26 };
+    uint32_t *pixels = malloc(W*H*sizeof *pixels);
+    assert(pixels);
+    for (unsigned rotation = 0; rotation < 360; rotation += 90) {
+        for (unsigned scale = 1; scale <= 2; ++scale) {
+            struct FrameSpec frame = {.sw=W,.sh=H,.rotation=rotation,.bar_height=24,
+                .dw=(rotation%180 ? H : W)*scale,.dh=(rotation%180 ? W : H)*scale};
+            struct DamageHistory history = {0};
+            memset(pixels,0,W*H*sizeof *pixels);
+            graphics_damage(&history,&frame,pixels,NULL);
+            for (unsigned y = 0; y < H; ++y) {
+                for (unsigned x = y < TOP ? 0 : W-SIDE; x < W; ++x)
+                    pixels[y*W+x] = 0xffffffffu;
+            }
+            struct DamageRegions parts;
+            struct Region whole = graphics_damage_regions(&history,&frame,pixels,NULL,&parts);
+            assert(whole.w == frame.dw && whole.h == frame.dh && parts.count >= 2);
+            check_regions(parts,whole);
+            size_t updated = 0;
+            for (unsigned i = 0; i < parts.count; ++i)
+                updated += (size_t)parts.areas[i].w * parts.areas[i].h;
+            assert(updated * 4 < (size_t)whole.w * whole.h);
+            for (unsigned y = 0; y < frame.dh; ++y) {
+                for (unsigned x = 0; x < frame.dw; ++x) {
+                    if (!panel_gray(&frame,pixels,NULL,x,y)) continue;
+                    unsigned i = 0;
+                    while (i < parts.count && !contains(parts.areas[i],x,y)) ++i;
+                    assert(i < parts.count);
+                }
+            }
+            assert(!graphics_damage_regions(&history,&frame,pixels,NULL,&parts).w && !parts.count);
+            free(history.screen);
+        }
+    }
+    free(pixels);
+}
+
 int main(void){
+    check_two_region_merge();
+    check_corner_bands();
     check_layer_revision();
+    check_layer_update_bounds();
     check_sparse_layer_rows();
     check_contiguous_layer_rows();
     check_history_between_spans();
     check_known_source();
+    check_separate_source_regions();
     check_layers();
     check_split_frames();
     struct DamageHistory state={0};

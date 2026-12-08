@@ -3,9 +3,10 @@
 
 void process_view_reset(void);
 void process_view_close(void);
-void process_view_begin(void);
+bool process_view_begin(void);
 bool process_view_append(char *record);
 void process_view_end(void);
+bool process_view_open_detail(unsigned pid,uint64_t start,bool sockets);
 void process_view_draw(int x, int right, int h, bool waiting, const char *error,
                        const struct ScrollBarInput *input);
 void process_view_tap(int x, int y, int left, int right, int h);

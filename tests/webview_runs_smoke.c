@@ -1,3 +1,4 @@
+#undef NDEBUG
 #include "../linux/webview/protocol.h"
 #include <assert.h>
 #include <stdio.h>
@@ -61,6 +62,33 @@ static void check_runs(const uint32_t *lengths, uint32_t runs) {
   }
 }
 
+static void check_span_budget(void) {
+  enum { PIXELS = 192 * 128 };
+  uint32_t *old = calloc(PIXELS,sizeof *old);
+  uint8_t *storage = calloc(1,1+PIXELS*sizeof *old);
+  assert(old && storage);
+  uint8_t *next = storage+1;
+  uint32_t color = 0xffaa3377;
+  struct WebPixelSpan spans[WEB_RAW_MAX_SPANS];
+  uint32_t words = 0;
+  memcpy(next,&color,sizeof color);
+  memcpy(next+(PIXELS-1)*sizeof color,&color,sizeof color);
+  struct WebPixelSpan outer = web_changed_pixels(old,next,PIXELS);
+  assert(outer.start==0 && outer.count==PIXELS);
+  assert(!web_split_pixels(old,next,outer,131,spans,&words));
+  assert(web_split_pixels(old,next,outer,132,spans,&words)==2 && words==132);
+  assert(spans[0].start==0 && spans[0].count==64 &&
+         spans[1].start==PIXELS-64 && spans[1].count==64);
+  memset(next,0xff,PIXELS*sizeof color);
+  assert(!web_split_pixels(old,next,outer,1536,spans,&words));
+  memset(next,0,PIXELS*sizeof color);
+  for (unsigned i=0; i<PIXELS; i+=128)
+    memcpy(next+i*sizeof color,&color,sizeof color);
+  assert(!web_split_pixels(old,next,outer,PIXELS,spans,&words));
+  free(storage);
+  free(old);
+}
+
 int main(void) {
   assert(web_pack_runs(NULL, NULL, 0) == 0);
   for (uint32_t n = 1; n <= 34; n++) {
@@ -76,6 +104,7 @@ int main(void) {
   }
   const uint32_t noisy[] = {1, 2, 1, 1, 2, 1, 1, 2};
   check_runs(noisy, sizeof noisy / sizeof *noisy);
+  check_span_budget();
   puts("WebView 色段、封包邊界與未對齊像素驗證通過");
   return 0;
 }

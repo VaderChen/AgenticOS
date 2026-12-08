@@ -6,6 +6,7 @@
 #include "../linux/input-text.h"
 #include "../linux/keyboard.h"
 #include "../linux/display-size.h"
+#include "../linux/display-motion.h"
 #include "../linux/magnifier.h"
 #include "../linux/surface.h"
 #include "../linux/desktop-open.h"
@@ -23,16 +24,21 @@
 #include "../linux/app-view.h"
 #include "../linux/video-view.h"
 #include "../linux/media-view.h"
+#include "../linux/vnc-share.h"
+#include "../linux/vnc-viewer.h"
+#include "../linux/yourdesk.h"
 #include "../linux/file-picker.h"
 #include "../linux/text-editor.h"
 #include "../linux/plan-view.h"
 #include "../linux/reply-question.h"
+#include "../linux/memory-view.h"
 #include "../linux/files-view.h"
 #include "../linux/monitor-view.h"
 #include "../linux/terminal.h"
 #include "../linux/tool-log.h"
 #include "../linux/quick-launch.h"
 #include "../linux/clipboard-view.h"
+#include "../linux/clock-timer.h"
 #include "../linux/character-view.h"
 #include "../linux/calculator-view.h"
 #include "../linux/color-meter.h"
@@ -64,6 +70,8 @@ enum { HOME_APPEARANCE = 0x06, HOME_PLAYBACK = 0x07 };
 enum { REPLY_INSTRUCTION = 0x0e };
 enum { REPLY_RESUME = 0x22, RESUME_WIDTH = 146 };
 enum { REPLY_PREVIEW = 0x05, REPLY_PREVIEW_LIMIT = 12*1024 };
+enum { GLOBAL_MEMORY_FRAME = 0x7f };
+static bool global_memory_available;
 static Display *display;
 static uint32_t *canvas, *desktop_pixels;
 static int width, height, mx, my, scroll;
@@ -103,8 +111,10 @@ static void canvas_viewport(int ox, int oy, int x, int y, int w, int h) {
 #ifdef AGENTICOS_LINUX
 static int pointer_x, pointer_y;
 static bool pointer_visible;
+static bool touch_title_armed;
+static uint64_t touch_title_started;
 static bool draft_focused;
-enum { CURSOR_HEIGHT = 16, CURSOR_WIDTH = CURSOR_HEIGHT / 2 };
+enum { CURSOR_HEIGHT = 16, CURSOR_WIDTH = CURSOR_HEIGHT / 2, TOUCH_TITLE_HOLD_MS = 550 };
 static bool cursor_on_surface;
 static bool cursor_covers(unsigned x,unsigned y,unsigned left,unsigned top) {
     unsigned row=y-top;
@@ -143,7 +153,7 @@ typedef struct RichBlock {
     unsigned language;
     char text[RICH_BLOCK_BYTES + 1];
 } RichBlock;
-typedef struct { RichBlock *first, *last; } RichMessage;
+typedef struct { RichBlock *first, *last; bool incomplete; } RichMessage;
 static void rich_clear(RichMessage *message) {
     while (message->first) {
         RichBlock *block = message->first;
@@ -152,6 +162,7 @@ static void rich_clear(RichMessage *message) {
         release_pages(block);
     }
     message->last = NULL;
+    message->incomplete = false;
 }
 static void rich_append(RichMessage *message, const char *s) {
     size_t remaining = length(s);
@@ -174,7 +185,7 @@ static void rich_append(RichMessage *message, const char *s) {
         }
         if (remaining) {
             RichBlock *next = allocate_pages((sizeof(*next) + 4095) / 4096);
-            if (!next) { set_status("out_of_memory"); return; }
+            if (!next) { message->incomplete = true; set_status("out_of_memory"); return; }
             memset(next, 0, sizeof(*next));
             if (b) b->next = next;
             else message->first = next;
@@ -229,6 +240,12 @@ enum { NEW_CHAT_Y = 78, THREAD_LABEL_Y = 133, THREAD_LIST_Y = 156, SIDE_BOTTOM =
 #endif
 static char active[24];
 #ifdef AGENTICOS_LINUX
+static struct {
+    char run[37], thread[sizeof active];
+    uint64_t started;
+    bool stopping;
+} live_reply;
+
 enum { CONVERSATION_EXPORT_FRAME = 0x23, CONVERSATION_EXPORT_WAIT = 30000, CONVERSATION_EXPORT_BOTTOM = 124 };
 enum { CONVERSATION_EDIT_FRAME = '*', THREAD_EDIT_TIMEOUT = 12000, THREAD_ACTIONS = 3 };
 static bool thread_edit_available;
@@ -245,8 +262,14 @@ static struct {
     uint64_t sent;
     bool waiting, failed;
 } chat_export;
+struct ChatFileChip {
+    char name[96];
+    size_t total;
+    struct ControlRect hit;
+};
 static struct {
-    struct ControlRect hit[HISTORY], trace_hit[HISTORY];
+    struct ControlRect trace_hit[HISTORY];
+    struct ChatFileChip outputs[HISTORY];
     size_t index[HISTORY];
     unsigned revision, pending;
     uint64_t sent;
@@ -256,6 +279,7 @@ static struct {
 #endif
 static char resume_run[37];
 static bool chat_history_page;
+static bool chat_history_overflow;
 static char deleting_id[24], deleting_title[sizeof threads[0].title];
 static bool delete_selected;
 static bool advanced, mode_menu;
@@ -349,6 +373,7 @@ void linux_orb_frame(struct OrbSpec *out) { *out=gpu_orb; }
 static const uint32_t *layer;
 static unsigned layer_count,layer_rgba;
 static uint64_t layer_revision;
+static struct LayerUpdate layer_update;
 static bool layer_blended, layer_refresh_pending;
 static struct DamageRegions retained_damage;
 const uint32_t *linux_layer_info(unsigned *n, unsigned *rgba, uint64_t *revision) {
@@ -357,28 +382,47 @@ const uint32_t *linux_layer_info(unsigned *n, unsigned *rgba, uint64_t *revision
     *revision = layer ? layer_revision : 0;
     return layer;
 }
-bool linux_refresh_image_layer(const uint32_t *previous, const uint32_t *pixels, unsigned count) {
+struct LayerUpdate linux_layer_update(void) {
+    return layer_refresh_pending ? layer_update : (struct LayerUpdate){0};
+}
+bool linux_refresh_image_layer_range(const uint32_t *previous, const uint32_t *pixels, unsigned count,
+                                     unsigned first, unsigned length) {
     if (dirty || !previous || !pixels || layer != previous || layer_count != count || layer_blended)
         return false;
+    if (!length || first >= count || length > count-first) {
+        layer_update = (struct LayerUpdate){0};
+    } else if (!layer_refresh_pending) {
+        layer_update = (struct LayerUpdate){layer_revision,first,first+length};
+    } else if (layer_update.end) {
+        if (first < layer_update.first) layer_update.first = first;
+        if (first+length > layer_update.end) layer_update.end = first+length;
+    }
     layer = pixels;
     /* WebView 的差分畫格可以直接寫回原緩衝區。 */
     ++layer_revision;
     layer_refresh_pending = true;
     return true;
 }
+bool linux_refresh_image_layer(const uint32_t *previous, const uint32_t *pixels, unsigned count) {
+    return linux_refresh_image_layer_range(previous,pixels,count,0,0);
+}
 void linux_image_detach(const uint32_t *pixels) {
     if (!pixels || layer != pixels) return;
     layer = NULL;
     layer_count = 0;
+    layer_update = (struct LayerUpdate){0};
     dirty = true;
+}
+static uint32_t image_rgb(uint32_t pixel, bool rgba) {
+    if (rgba) return ((pixel & 255) << 16) | (pixel & 0xff00) | ((pixel >> 16) & 255);
+    return pixel & 0xffffff;
 }
 static inline uint32_t resolve_layer_color(uint32_t p, bool blending) {
     unsigned i=p&0xffffff;
     if (p >> 24 == 254 && i < layer_count) {
         /* 原生半透明像素會保存混色後的 RGB，下次更新圖層時必須重算。 */
         if (blending) layer_blended = true;
-        p = layer[i];
-        if (layer_rgba) p = ((p & 255) << 16) | (p & 0xff00) | ((p >> 16) & 255);
+        return image_rgb(layer[i], layer_rgba);
     }
     return p&0xffffff;
 }
@@ -739,31 +783,47 @@ bool linux_refresh_browser_frame(const uint32_t *pixels, unsigned sw, unsigned s
     }
     return true;
 }
-void linux_image_blit(int x,int y,int w,int h,const unsigned *pixels,unsigned stride,bool rgba) {
-    layer=pixels;layer_count=(unsigned)h*stride;layer_rgba=rgba;
+static bool retain_image(const uint32_t *pixels, uint64_t count, bool rgba) {
+    /* 合成器每幀只接受一個影像來源，資料量也不能超過桌面畫布。 */
+    if (count > GFX_LAYER_INDEX_COUNT || count > (uint64_t)display->width*display->height ||
+        (layer && (layer != pixels || layer_count != count || layer_rgba != (unsigned)rgba)))
+        return false;
+    layer = pixels;
+    layer_count = (unsigned)count;
+    layer_rgba = rgba;
+    layer_update = (struct LayerUpdate){0};
     ++layer_revision;
-    x+=tx; y+=ty;
-    int left=clamp(x,cw?cx:0,cw?cx+cw:width), top=clamp(y,ch?cy:0,ch?cy+ch:height);
-    int right=clamp(x+w,left,cw?cx+cw:width), bottom=clamp(y+h,top,ch?cy+ch:height);
-    struct ImageClip bounds = {clamp(left, 0, width), clamp(top, 0, height),
-                               clamp(right, 0, width), clamp(bottom, 0, height)};
+    return true;
+}
+void linux_image_blit(int x,int y,int w,int h,const uint32_t *pixels,unsigned stride,bool rgba,bool retain) {
+    if (w <= 0 || h <= 0 || !pixels || (unsigned)w > stride) return;
+    x += tx;
+    y += ty;
     struct ImageClip visible[4];
-    unsigned count = visible_image_clips(bounds, visible);
+    unsigned count = visible_image_clips(rgb_bounds(x,y,w,h),visible);
+    if (!count) return;
+    bool indexed = retain && retain_image(pixels,(uint64_t)h*stride,rgba);
     for (unsigned i = 0; i < count; ++i) {
         struct ImageClip clip = visible[i];
         forget_edges(clip.left, clip.top, clip.right, clip.bottom);
         for (int yy = clip.top; yy < clip.bottom; ++yy) {
-            uint32_t index = 0xfe000000u | ((unsigned)(yy - y) * stride + (unsigned)(clip.left - x));
+            size_t start = (size_t)(yy-y)*stride + (unsigned)(clip.left-x);
             uint32_t *out = canvas + (size_t)yy * width + clip.left;
-            for (int xx = clip.left; xx < clip.right; ++xx)
-                *out++ = index++;
+            unsigned span = (unsigned)(clip.right-clip.left);
+            if (indexed) {
+                uint32_t index = GFX_LAYER_TAG + (uint32_t)start;
+                for (unsigned col = 0; col < span; ++col) out[col] = index++;
+            } else {
+                const uint32_t *in = pixels + start;
+                for (unsigned col = 0; col < span; ++col) out[col] = image_rgb(in[col],rgba);
+            }
         }
     }
 }
 void linux_image_blit_scaled(int x,int y,int w,int h,const uint32_t *pixels,unsigned sw,unsigned sh) {
-    if (w <= 0 || h <= 0 || !sw || !sh || !pixels || (uint64_t)sw*sh > GFX_LAYER_INDEX_COUNT) return;
+    if (w <= 0 || h <= 0 || !sw || !sh || !pixels) return;
     if ((unsigned)w == sw && (unsigned)h == sh) {
-        linux_image_blit(x,y,w,h,pixels,sw,false);
+        linux_image_blit(x,y,w,h,pixels,sw,false,true);
         return;
     }
     x += tx;
@@ -771,10 +831,11 @@ void linux_image_blit_scaled(int x,int y,int w,int h,const uint32_t *pixels,unsi
     struct ImageClip clips[4];
     unsigned count = visible_image_clips(rgb_bounds(x,y,w,h),clips);
     if (!count) return;
-    layer = pixels;
-    layer_count = sw*sh;
-    layer_rgba = 0;
-    ++layer_revision;
+    if (!retain_image(pixels,(uint64_t)sw*sh,false)) {
+        for (unsigned i = 0; i < count; ++i)
+            blit_rgb_clip(x,y,w,h,pixels,sw,sh,clips[i]);
+        return;
+    }
     for (unsigned part = 0; part < count; ++part) {
         struct ImageClip r = clips[part];
         forget_edges(r.left,r.top,r.right,r.bottom);
@@ -789,6 +850,23 @@ void linux_image_blit_scaled(int x,int y,int w,int h,const uint32_t *pixels,unsi
         }
     }
 }
+#if defined(__aarch64__)
+static uint32_t blend_channels(uint32_t products) {
+    /* 每個 16 位元色頻分開四捨五入除以 255。最大中間值為 65407。 */
+    const uint32_t mask = 0x00ff00ffu;
+    products += 0x00800080u;
+    return ((products + ((products >> 8) & mask)) >> 8) & mask;
+}
+static uint32_t blend_color(uint32_t old, uint32_t fg, unsigned alpha) {
+    const uint32_t mask = 0x00ff00ffu;
+    unsigned inv = 255-alpha;
+    uint32_t ga_fg = ((fg >> 8) & 255) | (drawing_bar ? 0xff0000u : 0);
+    uint32_t rb = (old & mask)*inv + (fg & mask)*alpha;
+    uint32_t ga = ((old >> 8) & mask)*inv + ga_fg*alpha;
+    uint32_t pixel = blend_channels(rb) | (blend_channels(ga) << 8);
+    return drawing_bar ? pixel : pixel & 0xffffffu;
+}
+#else
 static uint32_t blend_color(uint32_t old,uint32_t fg,unsigned alpha){
     unsigned inv=255-alpha;
     unsigned red=((old>>16&255)*inv+(fg>>16&255)*alpha+127)/255;
@@ -797,6 +875,7 @@ static uint32_t blend_color(uint32_t old,uint32_t fg,unsigned alpha){
     unsigned coverage=drawing_bar?alpha+((old>>24)*inv+127)/255:0;
     return (coverage<<24)|(red<<16)|(green<<8)|blue;
 }
+#endif
 /* 狀態列直接畫到顯示緩衝區，桌面工作畫布使用緊密排列的邏輯列。 */
 static unsigned canvas_stride(void) {
     return drawing_bar ? display->stride : (unsigned)width;
@@ -813,16 +892,23 @@ void linux_blend(int x,int y,unsigned rgb,uint8_t alpha){
     if(slot)*slot=0;
     *pixel=blend_color(drawing_bar?*pixel:resolve_layer_color(*pixel,alpha<255),color(rgb),alpha);
 }
-/* 同一列共用裁切與色序，透明樣本保留底圖既有的反鋸齒輪廓。 */
-void linux_blend_row(int x, int y, unsigned rgb, const uint8_t *alpha, int count) {
-    x += tx;
-    y += ty;
-    if (count <= 0 || y < 0 || y >= height || (cw > 0 && (y < cy || y >= cy + ch))) return;
-    int left = clamp(x, 0, width), right = clamp(x + count, 0, width);
+struct GlyphRowClip { int left, right; };
+static inline struct GlyphRowClip glyph_row_clip(int x, int y, int count, bool bold) {
+    if (count <= 0 || y < 0 || y >= height || (cw > 0 && (y < cy || y >= cy + ch)))
+        return (struct GlyphRowClip){0};
+    int left = clamp(x, 0, width), right = clamp(x + count + bold, 0, width);
     if (cw > 0) {
         if (left < cx) left = cx;
         if (right > cx + cw) right = cx + cw;
     }
+    return (struct GlyphRowClip){left, right};
+}
+/* 同一列共用裁切與色序，透明樣本保留底圖既有的反鋸齒輪廓。 */
+void linux_blend_row(int x, int y, unsigned rgb, const uint8_t *alpha, int count) {
+    x += tx;
+    y += ty;
+    struct GlyphRowClip clip = glyph_row_clip(x, y, count, false);
+    int left = clip.left, right = clip.right;
     if (right <= left) return;
     uint32_t fg = color(rgb) & 0xffffffu, solid = fg | (drawing_bar ? 0xff000000u : 0);
     uint32_t *row = canvas + (size_t)y * canvas_stride();
@@ -836,6 +922,42 @@ void linux_blend_row(int x, int y, unsigned rgb, const uint8_t *alpha, int count
             if (slots) slots[col - left] = 0;
             row[col] = a == 255 ? solid :
                 blend_color(drawing_bar ? row[col] : resolve_layer_color(row[col], true), fg, a);
+        }
+        left = end;
+    }
+}
+void linux_blend_bold_row(int x, int y, unsigned rgb, const uint8_t *alpha, int count) {
+    x += tx;
+    y += ty;
+    struct GlyphRowClip clip = glyph_row_clip(x, y, count, true);
+    int left = clip.left, right = clip.right;
+    if (right <= left) return;
+    int glyph_end = x + count;
+    uint32_t fg = color(rgb) & 0xffffffu, solid = fg | (drawing_bar ? 0xff000000u : 0);
+    uint32_t *row = canvas + (size_t)y * canvas_stride();
+    unsigned edge_y = edge_row(y);
+    unsigned previous = left > x ? alpha[left - x - 1] : 0;
+    while (left < right) {
+        int end = clamp(left + EDGE_TILE - left % EDGE_TILE, left, right);
+        uint32_t *slots = edge_count ? edge_slot(left, edge_y, false) : NULL;
+        for (int col = left; col < end; col++) {
+            unsigned current = col < glyph_end ? alpha[col - x] : 0;
+            unsigned shifted = previous;
+            previous = current;
+            if (!(shifted | current)) continue;
+            if (slots) slots[col - left] = 0;
+            if (shifted == 255 || (current == 255 && !shifted)) {
+                row[col] = solid;
+                continue;
+            }
+            /* 保留左側筆畫先混色的順序、兩次捨入及圖層取樣狀態。 */
+            uint32_t pixel = drawing_bar ? row[col] : resolve_layer_color(row[col], true);
+            if (current == 255) {
+                row[col] = solid;
+                continue;
+            }
+            if (shifted) pixel = blend_color(pixel, fg, shifted);
+            row[col] = current ? blend_color(pixel, fg, current) : pixel;
         }
         left = end;
     }
@@ -1108,8 +1230,10 @@ void row_label(int x, int y, int w, int h, const char *s, uint32_t rgb, int scal
 }
 #endif
 struct TextExtent { int width, height, last_width; const char *last_line; };
-static struct TextExtent wrapped_text_size(int x, int y, int limit, const char *s,
-                                           int lo, int hi, uint32_t rgb, int font) {
+struct TextMark { const char *start, *end; int first_row; bool found; };
+static struct TextExtent wrapped_text_marked(int x, int y, int limit, const char *s,
+                                             int lo, int hi, uint32_t rgb, int font,
+                                             struct TextMark *mark) {
     int line = 0, widest = 0, row = y;
     int line_height = font + 5;
     const char *last_line = s;
@@ -1127,13 +1251,23 @@ static struct TextExtent wrapped_text_size(int x, int y, int limit, const char *
         }
         if (c == '\n')
             continue;
+        bool matched = mark && previous >= mark->start && previous < mark->end;
+        if (matched && !mark->found) {
+            mark->first_row = row;
+            mark->found = true;
+        }
         if (row >= lo && row + font + 1 <= hi) {
+            if (matched) rect(x + line,row,step,font+1,TINT);
             if (font == RICH_BODY) glyph(x + line,row,c,rgb,1);
             else rich_glyph(x + line,row + font * 13/15,c,font,0,rgb);
         }
         line += step;
     }
     return (struct TextExtent){line > widest ? line : widest, row - y + line_height, line, last_line};
+}
+static struct TextExtent wrapped_text_size(int x, int y, int limit, const char *s,
+                                           int lo, int hi, uint32_t rgb, int font) {
+    return wrapped_text_marked(x,y,limit,s,lo,hi,rgb,font,NULL);
 }
 static struct TextExtent wrapped_text(int x, int y, int limit, const char *s,
                                       int lo, int hi, uint32_t rgb) {
@@ -1143,6 +1277,13 @@ int wrap(int x, int y, int right, const char *s, int lo, int hi, uint32_t rgb) {
     return y + wrapped_text(x, y, right - x, s, lo, hi, rgb).height;
 }
 #ifdef AGENTICOS_LINUX
+int wrap_highlight(int x,int y,int right,const char *text,int lo,int hi,uint32_t rgb,
+                   size_t start,size_t end,int *first_row) {
+    struct TextMark mark = {.start=text+start,.end=text+end,.first_row=y};
+    struct TextExtent extent = wrapped_text_marked(x,y,right-x,text,lo,hi,rgb,RICH_BODY,&mark);
+    if (first_row) *first_row = mark.first_row;
+    return y+extent.height;
+}
 void desktop_wrap_input(int x, int y, int right, const char *text, int top, int bottom, bool focused) {
     int limit = right - x - CARET_WIDTH;
     if (limit < 1)
@@ -1208,6 +1349,12 @@ static void add(char role, const char *text) {
     dirty = true;
 }
 static const char *work_status(char *line, size_t size) {
+#ifdef AGENTICOS_LINUX
+    if (desktop_reply_is_stopping()) return tr(T_tool_activity_stopping);
+    enum ReplyQuestionPhase phase = reply_question_phase();
+    if (phase != REPLY_QUESTION_NONE)
+        return tr(phase == REPLY_QUESTION_SUBMITTING ? T_reply_question_saving : T_reply_question_waiting);
+#endif
     if (*tool_activity) {
         copy(line, size, tr(T_tools_running));
         append(line, size, " · ");
@@ -1286,6 +1433,12 @@ static int home_button_x(enum HomeButton button) {
     return (width-HOME_BUTTON)/2 + ((int)button-1)*(HOME_BUTTON+HOME_GAP);
 }
 static int home_button_y(void) { return height-HOME_PAD-HOME_BUTTON; }
+#ifdef AGENTICOS_LINUX
+static struct ControlRect home_question_box(void) {
+    return control_quick_button(home_button_x(HOME_MIC)-HOME_GAP-CONTROL_QUICK_WIDTH,
+                                home_button_y()+(HOME_BUTTON-CONTROL_QUICK_HEIGHT)/2);
+}
+#endif
 static int home_icon_y(enum HomeButton button) {
     return home_ribbon() && button == HOME_SPEAKER ? home_ribbon_bottom()-HOME_BUTTON-4 : home_button_y();
 }
@@ -1294,6 +1447,13 @@ static void home_icon(enum HomeButton button) {
     bool dark=home_dark(), ribbon=home_ribbon(), mic=button == HOME_MIC;
     if (home_classic() && button == HOME_SPEAKER) return;
     int x=home_button_x(button), y=home_icon_y(button);
+#ifdef AGENTICOS_LINUX
+    if (button != HOME_SPEAKER || home_can_play()) {
+        unsigned hint = mic ? (*answer_id ? T_stop_reply : recording ? T_stop : T_voice) :
+                        button == HOME_SETTINGS ? T_home_mode : home_playing ? T_home_stop_speaking : T_home_replay;
+        control_hint((struct ControlRect){x,y,HOME_BUTTON,HOME_BUTTON},hint);
+    }
+#endif
     unsigned rim=dark ? 0x465571 : 0xe7ebf3, fill=dark ? 0x182538 : 0xf0f3f9;
     unsigned ink=dark ? 0xd9e9f9 : 0x28313e;
     if (mic && !dark) {rim=0x1649e8;fill=0x1649e8;ink=0xffffff;}
@@ -1369,6 +1529,8 @@ static void home_clear_icon(void) {
     unsigned ink = home_dark() ? 0xc5d3e1 : 0x28313e;
 #ifdef AGENTICOS_LINUX
     linux_icon(IC_DELETE,x+6,y+6,18,ink,0);
+    control_hint((struct ControlRect){home_clear_x(),home_clear_y(),HOME_CLEAR_SIZE,HOME_CLEAR_SIZE},
+                 T_home_clear_conversation);
 #else
     rect(x+9,y+11,12,2,ink);
     rect(x+12,y+8,6,2,ink);
@@ -1402,7 +1564,15 @@ static bool home_visible(void) {
 #endif
         ;
 }
-static bool home_animating(void) { return home_visible() && (home_dark() || recording); }
+static bool home_motion_reduced(void) {
+#ifdef AGENTICOS_LINUX
+    return display_motion_reduced();
+#else
+    return false;
+#endif
+}
+static bool home_animating(void) { return !home_motion_reduced() && home_visible() && (home_dark() || recording); }
+static unsigned home_visual_level(void) { return home_motion_reduced() ? 0 : envelope; }
 #ifdef AGENTICOS_LINUX
 unsigned desktop_animation_wait(uint64_t now, unsigned idle_ms) {
     if (!linux_screen_awake()) {
@@ -1422,10 +1592,11 @@ unsigned desktop_animation_wait(uint64_t now, unsigned idle_ms) {
     return orb_at-now<idle_ms ? (unsigned)(orb_at-now) : idle_ms;
 }
 static void update_gpu_glow(void) {
-    struct VoicePalette colors=voice_palette(orb_sample,orb_seed);
+    uint64_t sample = home_motion_reduced() ? 0 : orb_sample;
+    struct VoicePalette colors=voice_palette(sample,orb_seed);
     gpu_orb=(struct OrbSpec){(unsigned)width/2,(unsigned)home_glow_y()+LINUX_STATUS_HEIGHT,
-        (unsigned)home_glow_span(),(unsigned)(orb_sample%28160),
-        envelope | (home_ribbon() ? ORB_RIBBON : 0),colors.left,colors.middle,colors.right};
+        (unsigned)home_glow_span(),(unsigned)(sample%28160),
+        home_visual_level() | (home_ribbon() ? ORB_RIBBON : 0),colors.left,colors.middle,colors.right};
 }
 #endif
 static void home_draw_glow(void) {
@@ -1441,7 +1612,8 @@ static void home_draw_glow(void) {
         return;
     }
 #endif
-    voice_glow(canvas,width,width/2,cy,span,orb_sample,envelope,orb_seed,display->rgb,ribbon);
+    voice_glow(canvas,width,width/2,cy,span,home_motion_reduced() ? 0 : orb_sample,
+               home_visual_level(),orb_seed,display->rgb,ribbon);
 }
 static void home_draw_classic(void) {
     home_draw_glow();
@@ -1471,9 +1643,13 @@ static void home_draw_classic(void) {
             pos += ACTIVITY_SIZE + ACTIVITY_GAP;
         }
 #endif
+        int status_limit = home_button_x(HOME_MIC)-15;
+#ifdef AGENTICOS_LINUX
+        if (reply_question_can_reveal()) status_limit = home_question_box().x-8;
+#endif
         char progress[192];
         label(pos,height-44,recording ? tr(T_home_listening) :
-              work_status(progress, sizeof progress),0xb7d5dc,1,home_button_x(HOME_MIC)-15);
+              work_status(progress, sizeof progress),0xb7d5dc,1,status_limit);
     }
 }
 static void home_wave(int x,int y,unsigned level,unsigned ink) {
@@ -1522,7 +1698,7 @@ static void home_draw_ribbon(void) {
     bool wave=home_reading() && (home_playing || recording);
     if (!home_reading()) status_x=clamp((width-text_width(status))/2,left,right);
     if (wave) {
-        home_wave(status_x,status_y+8,recording ? envelope : 0,0x99d0ff);
+        home_wave(status_x,status_y+8,recording ? home_visual_level() : 0,0x99d0ff);
         status_x+=43;
     }
 #ifdef AGENTICOS_LINUX
@@ -1575,7 +1751,7 @@ static void home_draw_large_text(void) {
         status_y=clamp(y+reply_height+10,lo,bottom-23);
     } else {
         status_y=height/2+12;
-        home_wave(width/2-15,status_y-26,recording ? envelope : 0,0x1649e8);
+        home_wave(width/2-15,status_y-26,recording ? home_visual_level() : 0,0x1649e8);
     }
     char progress[192];
     const char *status=NULL;
@@ -1586,7 +1762,7 @@ static void home_draw_large_text(void) {
     if (status) {
         if (!home_reading()) status_x=clamp((width-text_width(status))/2,left,right);
         else if (home_playing || recording) {
-            home_wave(status_x,status_y+8,recording ? envelope : 0,0x1649e8);
+            home_wave(status_x,status_y+8,recording ? home_visual_level() : 0,0x1649e8);
             status_x+=44;
         }
 #ifdef AGENTICOS_LINUX
@@ -1606,9 +1782,13 @@ static void home_draw(void) {
     else home_draw_large_text();
     home_icon(HOME_MIC);
     if (!home_dark()) home_icon(HOME_SPEAKER);
+#ifdef AGENTICOS_LINUX
+    if (reply_question_can_reveal()) control_icon_action(home_question_box(),IC_CHAT,T_reply_question_title,false);
+#endif
 }
 static char *editor(void) {
 #ifdef AGENTICOS_LINUX
+    if (window_focus()==WIN_MEMORY && memory_view_editor()) return memory_view_editor();
     if (window_focus()==WIN_THREAD_OPTIONS && thread_options_editor()) return thread_options_editor();
     if (window_focus()==WIN_QUICK_LAUNCH) return quick_launch_editor();
     if (window_focus()==WIN_CLIPBOARD_HISTORY && clipboard_view_editor()) return clipboard_view_editor();
@@ -1619,9 +1799,11 @@ static char *editor(void) {
     if (window_focus()==WIN_FILE_PICKER && file_picker_editor()) return file_picker_editor();
     if (window_focus()==WIN_PLANS && plan_editor()) return plan_editor();
     if (window_focus()==WIN_REPLY_QUESTION && reply_question_editor()) return reply_question_editor();
+    if (window_focus()==WIN_TIME && clock_timer_editor()) return clock_timer_editor();
     if (window_focus()==WIN_MONITOR && monitor_search_editor()) return monitor_search_editor();
     if (window_focus()==WIN_WIFI && linux_network_name_editor()) return linux_network_name_editor();
     if (window_focus()==WIN_TOOL_LOG && tool_log_editor()) return tool_log_editor();
+    if (window_focus()==WIN_APPS && app_search_editor()) return app_search_editor();
     if (window_focus()==WIN_TERMINAL && terminal_input_editor()) return terminal_input_editor();
 #endif
 #ifdef AGENTICOS_LINUX
@@ -1634,24 +1816,75 @@ static char *editor(void) {
 }
 #ifdef AGENTICOS_LINUX
 static bool chat_branch_available(void) {
-    return chat_branch.revision && !chat_branch.pending && online && !busy &&
+    return chat_branch.revision && !chat_branch.pending && online && !busy && !recording &&
            !mode_menu && !*deleting_id && desktop_conversation_search_allowed();
+}
+static struct ControlRect chat_right_tool(int right,int slot) {
+    return control_quick_button(right-CONTROL_QUICK_WIDTH-slot*(CONTROL_QUICK_WIDTH+CONTROL_QUICK_GAP),10);
+}
+static struct ControlRect chat_branch_button(int right) {
+    return chat_right_tool(right,1);
+}
+static struct ControlRect chat_scroll_button(int right,bool down) {
+    return chat_right_tool(right,down ? 2 : 3);
+}
+static struct ControlRect chat_copy_button(int right) {
+    return chat_right_tool(right,4);
+}
+static const RichMessage *chat_copyable_reply(void) {
+    if (!advanced || apps || console || details || busy || stream || *deleting_id || !*active)
+        return NULL;
+    for (int index = count-1; index >= 0; --index)
+        if (history[index].role == 'a' && history[index].reply.first)
+            return &history[index].reply;
+    return NULL;
+}
+static void chat_copy_reply(void) {
+    const RichMessage *reply = chat_copyable_reply();
+    if (!reply || reply->incomplete) { set_status("chat_copy_unavailable"); return; }
+    char text[CLIPBOARD_CAPACITY];
+    size_t used = 0;
+    for (const RichBlock *block = reply->first; block; block = block->next) {
+        if ((size_t)block->used >= sizeof text-used) {
+            set_status("chat_copy_too_long");
+            memset(text,0,used);
+            return;
+        }
+        memcpy(text+used,block->text,(size_t)block->used);
+        used += (size_t)block->used;
+    }
+    text[used] = 0;
+    set_status(clipboard_copy(text) ? "chat_copy_done" : "chat_copy_unavailable");
+    memset(text,0,used);
 }
 static struct ControlRect chat_origin_button(int left,int bottom) {
     return (struct ControlRect){left,bottom-2,text_width(tr(T_chat_branch_origin))+28,32};
 }
-static void chat_branch_request(size_t message) {
-    if (!chat_branch_available() || (!message && !chat_branch.origin)) return;
+static void chat_branch_request(bool origin) {
+    if (!chat_branch_available() || (origin ? !chat_branch.origin : !count)) return;
     if (!++thread_edit_nonce) ++thread_edit_nonce;
     chat_branch.pending = thread_edit_nonce;
     chat_branch.sent = hal.millis();
     char request[100];
-    if (message)
-        snprintf(request,sizeof request,"%u\t%s\tbranch\t%u:%zu",chat_branch.pending,active,chat_branch.revision,message);
-    else
-        snprintf(request,sizeof request,"%u\t%s\torigin\t%u",chat_branch.pending,active,chat_branch.revision);
+    snprintf(request,sizeof request,"%u\t%s\t%s\t%u",chat_branch.pending,active,
+             origin ? "origin" : "branch-latest",chat_branch.revision);
     set_status("chat_branch_waiting");
     send_frame(CONVERSATION_EDIT_FRAME,request);
+}
+enum { FILE_CHIP_H = 34, FILE_CHIP_GAP = 6 };
+static void draw_file_chip(struct ChatFileChip *chip,int x,int y,int right) {
+    char more[32] = "";
+    if (chip->total > 1) snprintf(more,sizeof more,"+%zu",chip->total-1);
+    int more_width = *more ? text_width(more)+10 : 0;
+    int minimum = more_width+48;
+    if (right-x < minimum) return;
+    int width = clamp(text_width(chip->name)+more_width+46,minimum,right-x);
+    chip->hit = (struct ControlRect){x,y,width,FILE_CHIP_H};
+    control_row(x,y,width,FILE_CHIP_H,false);
+    linux_icon(IC_FILE,x+9,y+8,18,ACCENT,0);
+    row_label(x+34,y,width-more_width-44,FILE_CHIP_H,chip->name,INK,1,false);
+    if (more_width) row_label(x+width-more_width-8,y,more_width,FILE_CHIP_H,more,DIM,1,true);
+    control_hint(chip->hit,T_chat_outputs);
 }
 #endif
 static void draw_history(int left, int top, int right, int bottom) {
@@ -1660,11 +1893,8 @@ static void draw_history(int left, int top, int right, int bottom) {
     int pane_width = right - left;
     int user_limit = pane_width * 3 / 4 - 2 * PAD_X;
 #ifdef AGENTICOS_LINUX
-    bool branch_links = chat_branch_available();
-    const char *branch_title = tr(T_chat_branch_action);
-    int branch_width = branch_links ? text_width(branch_title)+27 : 0;
-    const char *trace_title = tr(T_tool_log_message_action);
-    int trace_width = branch_links ? text_width(trace_title)+27 : 0;
+    bool trace_links = chat_branch_available();
+    enum { MESSAGE_ACTION_WIDTH = 32 };
 #endif
     int total = 0;
     for (int i = 0; i < count; i++) {
@@ -1680,6 +1910,9 @@ static void draw_history(int left, int top, int right, int bottom) {
             body[i] = (struct TextExtent){.width = pane_width, .height = history[i].measured_height};
         }
         total += ROLE_HEIGHT + body[i].height + (user ? 2 * PAD_Y : 0) + MESSAGE_GAP;
+#ifdef AGENTICOS_LINUX
+        if (!user && chat_branch.revision && chat_branch.outputs[i].total) total += FILE_CHIP_H+FILE_CHIP_GAP;
+#endif
     }
     bool show_preview = incomplete_reply.text.first && !busy && !chat_history_page;
     if (show_preview) {
@@ -1712,17 +1945,12 @@ static void draw_history(int left, int top, int right, int bottom) {
                 label(left, y, tr(T_agent), ACCENT, 1, right);
             }
 #ifdef AGENTICOS_LINUX
-            if (branch_links && chat_branch.index[i] && y >= top && y+ROLE_HEIGHT <= bottom) {
+            if (trace_links && chat_branch.trace[i] && chat_branch.index[i] && y >= top && y+ROLE_HEIGHT <= bottom) {
                 int role_width = text_width(tr(user ? T_you : T_agent));
-                int x = user ? right-role_width-branch_width-16 : left+role_width+16;
-                chat_branch.hit[i] = (struct ControlRect){x,y,branch_width,ROLE_HEIGHT};
-                linux_icon(IC_BRANCH,x+3,y+2,16,DIM,0);
-                label(x+23,y,branch_title,DIM,1,x+branch_width);
-                int trace_x = user ? x-8-trace_width : x+branch_width+8;
-                if (chat_branch.trace[i] && trace_x >= left && trace_x+trace_width <= right) {
-                    chat_branch.trace_hit[i] = (struct ControlRect){trace_x,y,trace_width,ROLE_HEIGHT};
-                    linux_icon(IC_CONSOLE,trace_x+3,y+2,16,DIM,0);
-                    label(trace_x+23,y,trace_title,DIM,1,trace_x+trace_width);
+                int trace_x = user ? right-role_width-MESSAGE_ACTION_WIDTH-12 : left+role_width+12;
+                if (trace_x >= left && trace_x+MESSAGE_ACTION_WIDTH <= right) {
+                    chat_branch.trace_hit[i] = (struct ControlRect){trace_x,y,MESSAGE_ACTION_WIDTH,ROLE_HEIGHT};
+                    control_icon_action(chat_branch.trace_hit[i],IC_TOOL_LOG,T_tool_log_message_action,false);
                 }
             }
 #endif
@@ -1731,7 +1959,16 @@ static void draw_history(int left, int top, int right, int bottom) {
             else
                 rich_message(&history[i].reply, text_x, text_y, pane_width, top, bottom, RICH_BODY, false);
         }
-        y = box_y + box_h + MESSAGE_GAP;
+        y = box_y + box_h;
+#ifdef AGENTICOS_LINUX
+        struct ChatFileChip *chip = &chat_branch.outputs[i];
+        if (!user && chat_branch.revision && chip->total) {
+            y += FILE_CHIP_GAP;
+            if (trace_links && y >= top && y+FILE_CHIP_H <= bottom) draw_file_chip(chip,left,y,right);
+            y += FILE_CHIP_H;
+        }
+#endif
+        y += MESSAGE_GAP;
     }
     if (show_preview) {
         label(left,y,tr(T_reply_preview),DIM,1,right);
@@ -1743,9 +1980,15 @@ static void draw_history(int left, int top, int right, int bottom) {
         rich_message(&incomplete_reply.text,left,y,pane_width,top,bottom,RICH_BODY,false);
     }
     canvas_viewport(0, 0, 0, 0, 0, 0);
-    if (excess) {
+    chat_history_overflow = excess > 0;
+    if (chat_history_overflow) {
+#ifdef AGENTICOS_LINUX
+        control_icon_action(chat_scroll_button(right,false),IC_UP,T_hint_scroll_up,false);
+        control_icon_action(chat_scroll_button(right,true),IC_DOWN,T_hint_scroll_down,false);
+#else
         button(right - 76, 12, 32, "^", false);
         button(right - 38, 12, 32, "v", false);
+#endif
     }
 }
 #ifdef AGENTICOS_LINUX
@@ -1774,37 +2017,35 @@ static bool chat_export_current(void) {
     return same(chat_export.thread,active);
 }
 
-static int chat_export_width(void) {
-    return SIDE-28-(chat_export_current() && *chat_export.folder ? 43 : 0);
+static struct ControlRect chat_export_folder_box(int height) {
+    return control_quick_button(14,height-CONVERSATION_EXPORT_BOTTOM);
 }
 
-static void chat_export_draw(int height) {
+static void chat_export_draw(int right,int height) {
     if (!chat_export_visible()) return;
-    int y = height-CONVERSATION_EXPORT_BOTTOM, w = chat_export_width();
+    struct ControlRect export = chat_right_tool(right,0);
+    struct ControlRect folder = chat_export_folder_box(height);
     bool current = chat_export_current();
     if (chat_export.waiting) {
-        control_row(14,y,w,32,false);
-        linux_activity(23,y+8,ACCENT);
-        row_label(49,y,w-42,32,tr(T_plan_report_saving),DIM,1,false);
-    } else button(14,y,w,tr(T_conversation_export),false);
+        control_face(export.x,export.y,export.w,export.h,false);
+        linux_activity(export.x+(export.w-ACTIVITY_SIZE)/2,export.y+(export.h-ACTIVITY_SIZE)/2,ACCENT);
+        control_hint(export,T_plan_report_saving);
+    } else control_icon_action(export,IC_UPLOAD,T_conversation_export,false);
     if (current && *chat_export.folder) {
-        control_icon_action((struct ControlRect){14+w+7,y,36,32},IC_FOLDER,T_plan_report_folder,false);
-        label(16,y+41,tr(T_conversation_export_saved),DIM,1,SIDE-12);
+        control_icon_action(folder,IC_FOLDER,T_plan_report_folder,false);
+        label(16,folder.y+41,tr(T_conversation_export_saved),DIM,1,SIDE-12);
     } else if (current && chat_export.failed) {
-        label(16,y+41,tr(T_conversation_export_failed),DIM,1,SIDE-12);
+        label(16,folder.y+41,tr(T_conversation_export_failed),DIM,1,SIDE-12);
     }
 }
 
-static bool chat_export_tap(int x,int y,int height) {
-    const int top = height-CONVERSATION_EXPORT_BOTTOM;
-    if (!chat_export_visible() || y < top || y >= top+32 || x < 14 || x >= SIDE-14)
-        return false;
-    const int w = chat_export_width();
-    if (x >= 14+w) {
-        if (x >= 14+w+7 && chat_export_current() && *chat_export.folder)
-            files_open_directory(chat_export.folder);
+static bool chat_export_tap(int x,int y,int right,int height) {
+    if (!chat_export_visible()) return false;
+    if (control_contains(chat_export_folder_box(height),x,y) && chat_export_current() && *chat_export.folder) {
+        files_open_directory(chat_export.folder);
         return true;
     }
+    if (!control_contains(chat_right_tool(right,0),x,y)) return false;
     if (chat_export.waiting || busy) return true;
     if (!++chat_export.nonce) ++chat_export.nonce;
     copy(chat_export.thread,sizeof chat_export.thread,active);
@@ -2005,7 +2246,36 @@ static void thread_options_frame(const char *text) {
     else thread_options.notice = same(result,"invalid") ? T_thread_title_invalid :
                                  same(result,"missing") ? T_chat_search_missing : T_thread_save_failed;
 }
+static void chat_files_frame(const char *text) {
+    char id[sizeof active];
+    unsigned revision;
+    int used = 0;
+    if (sscanf(text,"%23[^\t]\t%u%n",id,&revision,&used) != 2 || text[used] != '\n' ||
+        !same(id,active) || !revision || revision != chat_branch.revision) return;
+    struct ChatFileChip chips[HISTORY] = {0};
+    int row = 0;
+    for (const char *entry=text+used+1; *entry;) {
+        size_t index, total;
+        if (sscanf(entry,"%zu%n",&index,&used) != 1 || entry[used] != '\t') return;
+        entry += used+1;
+        if (sscanf(entry,"%zu%n",&total,&used) != 1 || entry[used] != '\t' || !total) return;
+        const char *name = entry+used+1, *end = strchr(name,'\n');
+        if (!end || end == name || (size_t)(end-name) >= sizeof chips[0].name) return;
+        for (const char *p=name; p<end; ++p)
+            if ((unsigned char)*p<32 || (unsigned char)*p==127 || *p=='/' || *p=='\\') return;
+        while (row < count && chat_branch.index[row] < index) ++row;
+        if (row >= count || chat_branch.index[row] != index || history[row].role != 'a') return;
+        memcpy(chips[row].name,name,(size_t)(end-name));
+        chips[row++].total = total;
+        entry = end+1;
+    }
+    memcpy(chat_branch.outputs,chips,sizeof chips);
+}
 static void chat_edit_frame(const char *text) {
+    if (!strncmp(text,"output-page\t",12)) {
+        chat_files_frame(text+12);
+        return;
+    }
     if (!strncmp(text,"trace-page\t",11)) {
         char id[sizeof active];
         unsigned revision;
@@ -2032,8 +2302,8 @@ static void chat_edit_frame(const char *text) {
             rest += used+1;
         }
         if (*rest) return;
-        memset(chat_branch.hit,0,sizeof chat_branch.hit);
         memset(chat_branch.trace,0,sizeof chat_branch.trace);
+        memset(chat_branch.outputs,0,sizeof chat_branch.outputs);
         memcpy(chat_branch.index,indices,sizeof indices);
         chat_branch.revision = revision;
         chat_branch.origin = origin;
@@ -2053,6 +2323,25 @@ static void chat_edit_frame(const char *text) {
 }
 #endif
 #ifdef AGENTICOS_LINUX
+static const struct ControlRect new_chat_box = {14,NEW_CHAT_Y,CONTROL_QUICK_WIDTH,CONTROL_QUICK_HEIGHT};
+static const struct ControlRect thread_search_box = {
+    14+CONTROL_QUICK_WIDTH+CONTROL_QUICK_GAP,NEW_CHAT_Y,CONTROL_QUICK_WIDTH,CONTROL_QUICK_HEIGHT,
+};
+static struct ControlRect thread_page_box(bool next) {
+    return (struct ControlRect){SIDE-(next ? 42 : 78),THREAD_LABEL_Y-8,30,32};
+}
+static struct ControlRect thread_options_box(int y) {
+    return (struct ControlRect){SIDE-50,y,40,30};
+}
+static struct ControlRect chat_compose_box(int w,int h,bool secondary) {
+    return (struct ControlRect){w-64-(secondary ? 48 : 0),h-44,40,36};
+}
+static struct ControlRect chat_question_box(int w,int h) {
+    struct ControlRect box = chat_compose_box(w,h,true);
+    box.x -= CONTROL_QUICK_WIDTH+CONTROL_QUICK_GAP;
+    return box;
+}
+
 struct ControlHint { struct ControlRect target; unsigned title; enum WinId owner; };
 static struct ControlHint *control_hints, visible_hint;
 static size_t control_hint_count, control_hint_capacity;
@@ -2086,8 +2375,18 @@ static struct ControlHint hovered_control(void) {
     int x = pointer_x, y = pointer_y-(int)desktop_bar_height;
     if (pointer_visible && !held && y < hint_surface_height &&
         !mode_menu && !*deleting_id && !power_waiting() && !screen_guard_active() &&
-        !screenshot_pending() && !screenshot_selecting() && !color_meter_selecting() &&
-        !linux_control_hints_blocked(x,y,width,hint_surface_height)) {
+        !screenshot_pending() && !color_meter_selecting()) {
+        struct ControlRect cancel;
+        if (screenshot_overlay_hit(x,y,width,&cancel)) {
+            unsigned title = control_contains(cancel,x,y) ? T_cancel_action : 0;
+            return (struct ControlHint){cancel,title,WIN_NONE};
+        }
+        if (screenshot_selecting()) return (struct ControlHint){0};
+        if (linux_control_hints_blocked(x,y,width,hint_surface_height)) {
+            struct ControlRect target = {0};
+            unsigned title = linux_overlay_control_hint(x,y,width,hint_surface_height,&target);
+            return (struct ControlHint){target,title,WIN_NONE};
+        }
         if (y < 0) {
             struct ControlRect target = {0};
             unsigned title = shell_bar_hint(x,width,&target);
@@ -2115,14 +2414,18 @@ static void draw_control_hint(void) {
     struct ControlRect target = visible_hint.target;
     int w = clamp(text_width(title)+22,30,width-12);
     int x = clamp(target.x+(target.w-w)/2,6,width-w-6), y = target.y+target.h+5;
-    if (y+30 > height-4) y = target.y-35;
-    y = clamp(y,4,height-34);
+    int bottom = height;
+    if (keyboard_visible() && window_fullscreen_id() == WIN_NONE)
+        bottom -= KEYBOARD_HEIGHT+KEYBOARD_BAR_HEIGHT;
+    if (y+30 > bottom-4) y = target.y-35;
+    y = clamp(y,4,bottom-34);
     linux_protect_retained_rect(x,y,w,30);
     control_hint_label(x,y,w,title);
 }
 #endif
 static void draw(void) {
     uint32_t *destination = desktop_pixels;
+    chat_history_overflow = false;
 #ifdef AGENTICOS_LINUX
     bool fullscreen = window_fullscreen_id() != WIN_NONE;
     uint32_t *normal_canvas = canvas;
@@ -2133,11 +2436,12 @@ static void draw(void) {
     collecting_hints = true;
     control_hint_owner(WIN_NONE);
     input_caret_frame();
-    memset(chat_branch.hit,0,sizeof chat_branch.hit);
     memset(chat_branch.trace_hit,0,sizeof chat_branch.trace_hit);
-    activity_begin(hal.millis());
+    for (int i=0; i<count; ++i) chat_branch.outputs[i].hit = (struct ControlRect){0};
+    activity_begin(hal.millis(),display_motion_reduced());
     begin_edges();
     layer=NULL;layer_count=layer_rgba=0;
+    layer_update = (struct LayerUpdate){0};
     layer_blended = false;
     linux_protect_retained_regions();
     gpu_orb=(struct OrbSpec){0};
@@ -2174,15 +2478,18 @@ static void draw(void) {
 #ifndef AGENTICOS_LINUX
     button(14, 19, SIDE-28, tr(T_home_simple), false);
 #endif
-    button(14, NEW_CHAT_Y, SIDE - 28, tr(T_newchat), true);
 #ifdef AGENTICOS_LINUX
-    label(20,THREAD_LABEL_Y,tr(T_threads),DIM,1,SIDE-110);
-    linux_icon(IC_SEARCH,SIDE-104,THREAD_LABEL_Y-1,18,DIM,0);
+    control_icon_action(new_chat_box,IC_NEW,T_newchat,true);
+    label(20,THREAD_LABEL_Y,tr(T_threads),DIM,1,SIDE-84);
+    control_icon_action(thread_search_box,IC_SEARCH,T_chat_search_title,false);
+    if (threads_prev) control_icon_action(thread_page_box(false),IC_BACK,T_previous,false);
+    if (threads_next) control_icon_action(thread_page_box(true),IC_FORWARD,T_next,false);
 #else
+    button(14, NEW_CHAT_Y, SIDE - 28, tr(T_newchat), true);
     label(20, THREAD_LABEL_Y, tr(T_threads), DIM, 1, SIDE);
-#endif
     if(threads_prev)button(SIDE-78,THREAD_LABEL_Y-8,30,"<",false);
     if(threads_next)button(SIDE-42,THREAD_LABEL_Y-8,30,">",false);
+#endif
     for (int i = 0; i < thread_count && THREAD_LIST_Y + 32 * (i + 1) <= height - SIDE_BOTTOM; i++) {
         int y = THREAD_LIST_Y + 32 * i;
         if (same(active, threads[i].id))
@@ -2194,7 +2501,8 @@ static void draw(void) {
         label(threads[i].pinned ? 43 : 20,y+7,threads[i].title[0] ? threads[i].title : tr(T_newchat),
               INK,1,options ? SIDE-51 : SIDE-15);
         if (options)
-            linux_icon(thread_edit_available ? IC_MORE : IC_DELETE,SIDE-38,y+6,18,DIM,0);
+            control_icon_action(thread_options_box(y),thread_edit_available ? IC_MORE : IC_DELETE,
+                                thread_edit_available ? T_thread_options : T_delete_action,false);
 #else
         label(20, y + 7, threads[i].title[0] ? threads[i].title : tr(T_newchat), INK, 1, current ? SIDE - 51 : SIDE - 15);
         if (current) {
@@ -2203,9 +2511,6 @@ static void draw(void) {
         }
 #endif
     }
-#ifdef AGENTICOS_LINUX
-    chat_export_draw(height);
-#endif
 #ifndef AGENTICOS_LINUX
     rect(14, height - 178, SIDE - 28, 1, LINE);
     button(14, height - 164, SIDE - 28, desktop_locale_name((lang + 1) % UI_LANGUAGE_COUNT), false);
@@ -2217,6 +2522,11 @@ static void draw(void) {
     int x = SIDE + 26, end = width - 24;
 #ifdef AGENTICOS_LINUX
     linux_draw_desktop_toolbar();
+    if (count && chat_branch_available())
+        control_icon_action(chat_branch_button(end),IC_BRANCH,T_chat_branch_action,false);
+    chat_export_draw(end,height);
+    if (chat_copyable_reply())
+        control_icon_action(chat_copy_button(end),IC_COPY,T_chat_copy_reply,false);
 #else
     button(x, 12, 129, tr(T_conversation), !apps && !console);
     button(x + 136, 12, 96, tr(T_apps), apps);
@@ -2293,21 +2603,36 @@ static void draw(void) {
     if (ime && composing[0]) {
         char buf[160] = {0};
         candidate_label(buf, sizeof buf);
-        label(x + 12, bottom + 100, buf, ACCENT, 1, end);
+        int limit = end;
+#ifdef AGENTICOS_LINUX
+        if (reply_question_can_reveal()) limit = chat_question_box(width,height).x-8;
+#endif
+        label(x + 12, bottom + 100, buf, ACCENT, 1, limit);
     }
+#ifdef AGENTICOS_LINUX
+    struct ControlRect secondary = chat_compose_box(width,height,true);
+    bool instructing = reply_instruction_editable();
+    if (reply_question_can_reveal())
+        control_icon_action(chat_question_box(width,height),IC_CHAT,T_reply_question_title,false);
+    if (*reply_instruction_pending) {
+        control_face(secondary.x,secondary.y,secondary.w,secondary.h,false);
+        linux_activity(secondary.x+(secondary.w-ACTIVITY_SIZE)/2,secondary.y+(secondary.h-ACTIVITY_SIZE)/2,ACCENT);
+        control_hint(secondary,T_reply_instruction_wait);
+    } else control_icon_action(secondary,instructing ? IC_NEW : recording ? IC_STOP : IC_MIC,
+                               instructing ? T_reply_instruction_send : recording ? T_stop : T_voice,recording);
+    control_icon_action(chat_compose_box(width,height,false),*answer_id ? IC_STOP : IC_SEND,
+                        *answer_id ? T_stop_reply : T_send,true);
+    }
+#else
     int y = height - 42;
-#ifndef AGENTICOS_LINUX
     button(x, y, 112, tr(ime ? T_ime_zh : T_ime_en), false);
     button(x + 117, y, 140, desktop_voice_follows_system() ? tr(T_follow_system) : desktop_locale_name(voice_lang), false);
-#endif
     int send_width = *answer_id ? STOP_REPLY_WIDTH : SEND_WIDTH;
     unsigned secondary = *reply_instruction_pending ? T_reply_instruction_wait :
                          reply_instruction_editable() ? T_reply_instruction_send :
                          recording ? T_stop : T_voice;
     button(end - send_width - 106, y, 99, tr(secondary), false);
     button(end - send_width, y, send_width, tr(*answer_id ? T_stop_reply : T_send), true);
-#ifdef AGENTICOS_LINUX
-    }
 #endif
 present:
     if (!advanced && !apps && !console) { home_icon(HOME_SETTINGS); if(mode_menu)home_menu(); }
@@ -2333,12 +2658,12 @@ present:
 #ifdef AGENTICOS_LINUX
 finish_linux:
     collecting_hints = false;
-    draw_control_hint();
     input_caret_finish();
     if (!screen_guard_active() && !power_waiting()) {
         screenshot_draw_overlay(width);
         color_meter_overlay(width,height);
     }
+    draw_control_hint();
     activity_finish(canvas, width);
 #endif
     if (canvas != destination) {
@@ -2529,6 +2854,10 @@ static void commit_choice(unsigned n) {
     composing[0] = 0;
     candidates();
 }
+static bool global_memory_command(const char *text) {
+    return same(text,"/remember") || same(text,"/forget") ||
+        skip_prefix(text,"/remember ") || skip_prefix(text,"/forget ");
+}
 static void action(char type, const char *s) {
     if (!online) {
         set_status("offline");
@@ -2548,16 +2877,46 @@ static void action(char type, const char *s) {
     }
     if (type == 'Q' && !*s)
         return;
-    if (type == 'Q' || type == 'A' || type == 'X' || type == 'V' || type == '?' || type == REPLY_RESUME)
+    if (type == 'Q' || type == 'A' || type == 'X' || type == 'V' || type == '?' ||
+        type == REPLY_RESUME || type == GLOBAL_MEMORY_FRAME)
         busy = true;
     send_frame(type, s);
 }
-static bool stop_reply(void) {
+#ifdef AGENTICOS_LINUX
+static void begin_live_reply(const char *text) {
+    reply_question_reset();
+    memset(&live_reply,0,sizeof live_reply);
+    tool_activity[0] = 0;
+    tool_log_activity_frame("",tool_activity,sizeof tool_activity);
+    const char *separator = strchr(text,'\t');
+    if (!separator) { copy(answer_id,sizeof answer_id,text); return; }
+    size_t length = (size_t)(separator-text);
+    answer_id[0] = 0;
+    if (!length || length >= sizeof answer_id || strspn(text,"0123456789") != length) return;
+    memcpy(answer_id,text,length);
+    answer_id[length] = 0;
+    const char *run = separator+1, *thread = strchr(run,'\t');
+    if (!thread || (size_t)(thread-run) != sizeof live_reply.run-1 ||
+        strspn(run,"0123456789abcdef-") != sizeof live_reply.run-1 ||
+        strlen(thread+1) >= sizeof live_reply.thread || strpbrk(thread+1,"\t\r\n")) return;
+    memcpy(live_reply.run,run,sizeof live_reply.run-1);
+    copy(live_reply.thread,sizeof live_reply.thread,thread+1);
+    live_reply.started = hal.millis();
+}
+#endif
+
+static bool request_reply_stop(const char *target) {
     if (!online || !*answer_id)
         return false;
-    send_frame(ANSWER_CONTROL, answer_id);
+#ifdef AGENTICOS_LINUX
+    if (live_reply.stopping) return true;
+    live_reply.stopping = true;
+    dirty = true;
+#endif
+    send_frame(ANSWER_CONTROL,target);
     return true;
 }
+static bool stop_reply(void) { return request_reply_stop(answer_id); }
 
 static void send_reply_instruction(void) {
     const char *text = draft;
@@ -2605,6 +2964,11 @@ unsigned desktop_locale(void) { return lang; }
 const char *desktop_locale_name(unsigned index) {
     return catalog[index < UI_LANGUAGE_COUNT ? index : 0][T_language_name];
 }
+#ifdef AGENTICOS_LINUX
+const char *desktop_locale_tag(unsigned index) {
+    return locale_tags[index < UI_LANGUAGE_COUNT ? index : 0];
+}
+#endif
 static unsigned locale_index(const char *tag) {
     for (unsigned i = 0; i < UI_LANGUAGE_COUNT; i++)
         if (same(tag, locale_tags[i]))
@@ -2644,6 +3008,23 @@ static void submit(void) {
         commit_choice(0);
         return;
     }
+    if (advanced && !console && !apps && global_memory_command(draft)
+#ifdef AGENTICOS_LINUX
+        && !linux_edit_target() && window_focus() == WIN_NONE
+#endif
+    ) {
+        if (global_memory_available) action(GLOBAL_MEMORY_FRAME,draft);
+        else set_status("memory_unavailable");
+        return;
+    }
+#ifdef AGENTICOS_LINUX
+    if (advanced && !console && !apps && !linux_edit_target() &&
+        window_focus() == WIN_NONE && same(draft,"/copy")) {
+        draft[0] = 0;
+        chat_copy_reply();
+        return;
+    }
+#endif
     if (reply_instruction_editable()) {
         send_reply_instruction();
         return;
@@ -2661,11 +3042,65 @@ static void submit(void) {
 void desktop_invalidate(void) { dirty = true; }
 char *desktop_editor(void) { return editor(); }
 const char *desktop_conversation_draft(void) { return draft; }
+const char *desktop_quote_target(void) {
+    return advanced && !apps && !console && !details && !busy && !recording &&
+           !mode_menu && !*deleting_id && *active ? active : NULL;
+}
+bool desktop_quote_excerpt(const char *target,const char *title,size_t message,const char *snippet) {
+    const char *current = desktop_quote_target();
+    if (!current || !same(current,target) || !message || !*snippet) return false;
+    char reference[512];
+    int n = snprintf(reference,sizeof reference,"%s> %s · #%zu\n> %s\n\n",
+                     *draft ? "\n\n" : "",title,message,snippet);
+    size_t used = length(draft);
+    if (n < 0 || (size_t)n >= sizeof reference || (size_t)n >= sizeof draft-used) return false;
+    memcpy(draft+used,reference,(size_t)n+1);
+    input_caret_reset();
+    dirty = true;
+    return true;
+}
+bool desktop_reply_busy(void) { return busy || recording; }
+bool desktop_reply_can_stop(void) { return online && *answer_id && !live_reply.stopping; }
+bool desktop_reply_is_stopping(void) { return *answer_id && live_reply.stopping; }
+bool desktop_request_reply_stop(void) { return stop_reply(); }
+bool desktop_reply_stop_run(const char *run) {
+    if (!*live_reply.run || strcmp(live_reply.run,run)) return false;
+    char target[sizeof answer_id + sizeof live_reply.run];
+    snprintf(target,sizeof target,"%s\t%s",answer_id,live_reply.run);
+    return request_reply_stop(target);
+}
+size_t desktop_reply_live_status(char *out,size_t capacity,bool detailed) {
+    if (!online) return 0;
+    if (!*answer_id || !*live_reply.run) {
+        if (!capacity) return 0;
+        out[0] = *answer_id ? 'u' : 'n';
+        return 1;
+    }
+    uint64_t now = hal.millis();
+    unsigned long long elapsed = now >= live_reply.started ? now-live_reply.started : 0;
+    char extra[48] = "";
+    enum ReplyQuestionPhase phase = reply_question_phase();
+    if (detailed && !live_reply.stopping && phase != REPLY_QUESTION_NONE)
+        snprintf(extra,sizeof extra,"\t%s\t%llu",
+                 phase == REPLY_QUESTION_SUBMITTING ? "submitting" : "waiting",
+                 (unsigned long long)reply_question_wait_ms(now));
+    int size = snprintf(out,capacity,"s\t%s\t%s\t%llu\t%s%s\n",
+                        live_reply.run,live_reply.thread,elapsed,live_reply.stopping ? "stopping" : "running",extra);
+    if (size < 0 || (size_t)size >= capacity) return 0;
+    size_t tools = tool_log_active_lines(out+size,capacity-(size_t)size);
+    return tools == SIZE_MAX ? 0 : (size_t)size+tools;
+}
+bool desktop_reply_selection(char *out,size_t capacity) {
+    if (!*active || !*resume_run) return false;
+    int written = snprintf(out,capacity,"%s\t%s",active,resume_run);
+    return written > 0 && (size_t)written < capacity;
+}
 bool desktop_conversation_search_allowed(void) {
     return advanced && !apps && !console && !details && window_focus() == WIN_NONE;
 }
 char *desktop_clipboard_editor(void) {
     enum WinId target = window_focus();
+    if (target == WIN_MEMORY) return memory_view_editor();
     if (target == WIN_THREAD_OPTIONS) return thread_options_editor();
     if (target == WIN_QUICK_LAUNCH) return quick_launch_editor();
     if (target == WIN_CLIPBOARD_HISTORY) return clipboard_view_editor();
@@ -2676,11 +3111,13 @@ char *desktop_clipboard_editor(void) {
     if (target == WIN_FILE_PICKER) return file_picker_editor();
     if (target == WIN_PLANS) return plan_editor();
     if (target == WIN_REPLY_QUESTION) return reply_question_editor();
+    if (target == WIN_TIME) return clock_timer_editor();
     if (target == WIN_MONITOR) return monitor_search_editor();
     if (target == WIN_WIFI) return linux_network_name_editor();
     if (target == WIN_TOOL_LOG) return tool_log_editor();
     if (target == WIN_TERMINAL) return terminal_input_editor();
-    if (target == WIN_CONSOLE || (target == WIN_APPS && app_opened())) return editor();
+    if (target == WIN_APPS) return app_opened() ? editor() : app_search_editor();
+    if (target == WIN_CONSOLE) return editor();
     if (target == WIN_NONE && (!busy || reply_instruction_editable()) &&
         (advanced || console || (apps && app_opened())))
         return editor();
@@ -2693,7 +3130,7 @@ void desktop_clipboard_paste(const char *text) {
     clipboard_append(out, DRAFT, text);
     if (window_focus() == WIN_QUICK_LAUNCH || window_focus() == WIN_TOOL_LOG ||
         window_focus() == WIN_CLIPBOARD_HISTORY || window_focus() == WIN_THREAD_OPTIONS ||
-        window_focus() == WIN_CHARACTERS)
+        window_focus() == WIN_CHARACTERS || (window_focus() == WIN_APPS && app_search_editor()))
         for (char *p = out; *p; ++p) if (*p == '\n' || *p == '\t') *p = ' ';
     draft_focused = true;
     dirty = true;
@@ -2716,6 +3153,14 @@ unsigned desktop_input_count(void) { return locale_ime[lang].count; }
 const char *desktop_input_name(unsigned index) {
     return index == 0 ? "ABC" :
            index < desktop_input_count() ? tr(input_labels[locale_ime[lang].modes[index]]) : "";
+}
+const char *desktop_input_id(unsigned index) {
+    static const char *const ids[] = {
+        [IME_ABC] = "abc", [IME_CANGJIE] = "cangjie", [IME_ZHUYIN] = "zhuyin",
+        [IME_JAPANESE] = "japanese-romaji", [IME_KOREAN] = "korean-romaja",
+        [IME_SMART_ZHUYIN] = "smart-zhuyin",
+    };
+    return index < desktop_input_count() ? ids[locale_ime[lang].modes[index]] : "";
 }
 unsigned desktop_input_option(void) {
     for (unsigned i = 0; i < desktop_input_count(); i++)
@@ -2855,7 +3300,8 @@ bool desktop_edit_hit(int x, int y) {
 void linux_pointer_context(void) {
     if (color_meter_selecting()) { color_meter_cancel(true); return; }
     if (window_fullscreen_id() != WIN_NONE || pointer_y < LINUX_STATUS_HEIGHT || power_waiting() || screen_guard_active() ||
-        *deleting_id || mode_menu || held || screenshot_selecting())
+        *deleting_id || mode_menu || held || screenshot_selecting() ||
+        screenshot_overlay_hit(pointer_x,pointer_y-LINUX_STATUS_HEIGHT,width,NULL))
         return;
     screen_idle_activity(hal.millis());
     if (shell_menu_active()) { shell_menu_close(); return; }
@@ -2867,6 +3313,7 @@ void linux_pointer_context(void) {
 }
 void linux_pointer_wheel(int lines) {
     if (lines) screen_idle_activity(hal.millis());
+    if (screenshot_overlay_hit(pointer_x,pointer_y-(int)desktop_bar_height,width,NULL)) return;
     if (window_fullscreen_id() != WIN_NONE) {
         if (windows_switcher_active()) windows_switcher_scroll(pointer_x,pointer_y,-lines);
         return;
@@ -2883,7 +3330,7 @@ static void pointer_event(int x, int y, bool pressed) {
         held = pressed;
         return;
     }
-    if (pressed && !held && screenshot_cancel_at(pointer_x,pointer_y,width)) {
+    if (pressed && !held && screenshot_overlay_press(pointer_x,pointer_y-(int)desktop_bar_height,width)) {
         held = true;
         return;
     }
@@ -2898,7 +3345,7 @@ static void pointer_event(int x, int y, bool pressed) {
         return;
     }
     if (held && !*deleting_id && !mode_menu &&
-        linux_browser_drag(pointer_x,pointer_y-LINUX_STATUS_HEIGHT,pressed)) {
+        linux_remote_pointer_drag(pointer_x,pointer_y-LINUX_STATUS_HEIGHT,pressed)) {
         mx = pointer_x;
         my = clamp(pointer_y-LINUX_STATUS_HEIGHT,0,height-1);
         held = pressed;
@@ -2924,8 +3371,10 @@ static void pointer_event(int x, int y, bool pressed) {
 }
 void desktop_release_pointer(void){
     held=false;
-    linux_browser_drag(pointer_x,pointer_y-LINUX_STATUS_HEIGHT,false);
+    touch_title_armed=false;
+    linux_remote_pointer_drag(pointer_x,pointer_y-LINUX_STATUS_HEIGHT,false);
     shell_menu_close();
+    shell_settings_cancel_scroll();
     windows_cancel_move();
     files_drag_cancel();
     if (screenshot_selecting()) screenshot_cancel();
@@ -2935,17 +3384,34 @@ void desktop_release_pointer(void){
 void linux_pointer(int x, int y, bool down, bool show_cursor) {
     bool hover = show_cursor && (!pointer_visible || x != pointer_x || y != pointer_y);
     bool released = held && !down;
+    bool touch_start = !show_cursor && down && !held;
+    bool title_menu = !show_cursor && released && touch_title_armed &&
+                      hal.millis()-touch_title_started >= TOUCH_TITLE_HOLD_MS &&
+                      windows_title_hold_at(x,y-LINUX_STATUS_HEIGHT);
+    if (show_cursor || !down) touch_title_armed = false;
     if (hover || down) screen_idle_activity(hal.millis());
     if (magnifier_follow(x,y) || pointer_visible != show_cursor || hover)
         moved = true;
     pointer_visible = show_cursor;
     pointer_event(x, y, down);
-    if (!show_cursor || down) shell_dock_hover(-1,-1);
+    if (touch_start && windows_title_hold_at(x,y-LINUX_STATUS_HEIGHT)) {
+        touch_title_armed = true;
+        touch_title_started = hal.millis();
+    }
+    if (title_menu) linux_pointer_context();
+    int cy = pointer_y-LINUX_STATUS_HEIGHT;
+    bool capture_overlay = screenshot_overlay_hit(pointer_x,pointer_y-(int)desktop_bar_height,width,NULL);
+    if (!down)
+        app_view_hover(pointer_x,cy,show_cursor && cy>=0 && window_focus()==WIN_CONTENT &&
+                       !*deleting_id && !mode_menu && !power_waiting() && !screen_guard_active() &&
+                       !capture_overlay && !screenshot_selecting() && !color_meter_selecting() &&
+                       !linux_control_hints_blocked(pointer_x,cy,width,height) && window_at(pointer_x,cy)==WIN_CONTENT);
+    if (!show_cursor || down || capture_overlay) shell_dock_hover(-1,-1);
     struct ControlHint hint = hovered_control();
     if (hint.title != visible_hint.title || hint.owner != visible_hint.owner ||
         hint.target.x != visible_hint.target.x || hint.target.y != visible_hint.target.y) dirty = true;
     if (show_cursor && (hover || released) && !down && !power_waiting() && !screen_guard_active() && !*deleting_id &&
-        !mode_menu && !screenshot_selecting() && !color_meter_selecting()) {
+        !mode_menu && !capture_overlay && !screenshot_selecting() && !color_meter_selecting()) {
         if (window_fullscreen_id() == WIN_MEDIA) {
             if (windows_switcher_active()) windows_switcher_hover(pointer_x,pointer_y);
             else media_view_fullscreen_reveal();
@@ -3026,6 +3492,12 @@ void on_mouse(int dx, int dy, bool pressed) {
             return;
         }
         if(!advanced) {
+#ifdef AGENTICOS_LINUX
+            if (reply_question_can_reveal() && control_contains(home_question_box(),mx,my)) {
+                reply_question_reveal();
+                return;
+            }
+#endif
             if(home_reading() && mx>=home_clear_x() && mx<home_clear_x()+HOME_CLEAR_SIZE &&
                my>=home_clear_y() && my<home_clear_y()+HOME_CLEAR_SIZE) {
                 clear_temporary();
@@ -3045,6 +3517,20 @@ void on_mouse(int dx, int dy, bool pressed) {
             dirty=true; return;
         }
     }
+#ifdef AGENTICOS_LINUX
+    bool send_hit = control_contains(chat_compose_box(width,height,false),mx,my);
+    bool second_hit = control_contains(chat_compose_box(width,height,true),mx,my);
+    if (!apps && !console && reply_question_can_reveal() && control_contains(chat_question_box(width,height),mx,my)) {
+        reply_question_reveal();
+        return;
+    }
+    if (!apps && !console && send_hit && stop_reply()) return;
+    if (second_hit && reply_instruction_editable()) {
+        submit();
+        return;
+    }
+    if (busy && !(recording && !apps && !console && second_hit)) {
+#else
     if (!apps && !console && mx >= width - 24 - STOP_REPLY_WIDTH && mx < width - 24 &&
         my >= height - 42 && my < height - 10 && stop_reply())
         return;
@@ -3055,6 +3541,7 @@ void on_mouse(int dx, int dy, bool pressed) {
     }
     if (busy && !(recording && !apps && mx >= width - 208 && mx < width - 109 &&
                   my >= height - 42 && my < height - 10)) {
+#endif
         set_status(recording ? "recording" : "busy");
         return;
     }
@@ -3062,18 +3549,27 @@ void on_mouse(int dx, int dy, bool pressed) {
     dirty = true;
     int x = SIDE + 26, end = width - 24;
 #ifdef AGENTICOS_LINUX
+    if (chat_export_tap(mx,my,end,height)) return;
+    if (chat_copyable_reply() && control_contains(chat_copy_button(end),mx,my)) {
+        chat_copy_reply();
+        return;
+    }
     if (chat_branch_available()) {
+        if (count && control_contains(chat_branch_button(end),mx,my)) {
+            chat_branch_request(false);
+            return;
+        }
         if (chat_branch.origin && control_contains(chat_origin_button(x,height-180),mx,my)) {
-            chat_branch_request(0);
+            chat_branch_request(true);
             return;
         }
         for (int i = 0; i < count; ++i) {
-            if (control_contains(chat_branch.trace_hit[i],mx,my)) {
-                tool_log_open_message(chat_branch.index[i]);
+            if (control_contains(chat_branch.outputs[i].hit,mx,my)) {
+                tool_log_open_outputs(chat_branch.index[i]);
                 return;
             }
-            if (control_contains(chat_branch.hit[i],mx,my)) {
-                chat_branch_request(chat_branch.index[i]);
+            if (control_contains(chat_branch.trace_hit[i],mx,my)) {
+                tool_log_open_message(chat_branch.index[i]);
                 return;
             }
         }
@@ -3114,16 +3610,21 @@ void on_mouse(int dx, int dy, bool pressed) {
     }
     if (mx < SIDE) {
 #ifdef AGENTICOS_LINUX
-        if (chat_export_tap(mx,my,height)) return;
-        if (my >= THREAD_LABEL_Y-8 && my < THREAD_LABEL_Y+24 && mx >= SIDE-110 && mx < SIDE-80) {
+        if (control_contains(thread_search_box,mx,my)) {
             linux_open_conversation_search();
             return;
         }
-#endif
+        bool previous = threads_prev && control_contains(thread_page_box(false),mx,my);
+        bool next = threads_next && control_contains(thread_page_box(true),mx,my);
+        if (previous || next) {
+            action('<',previous ? "prev" : "next");
+        } else if (control_contains(new_chat_box,mx,my)) {
+#else
         if(my>=THREAD_LABEL_Y-8 && my<THREAD_LABEL_Y+24 &&
            ((threads_prev && mx>=SIDE-78 && mx<SIDE-48) || (threads_next && mx>=SIDE-42 && mx<SIDE-12))) {
             action('<',mx<SIDE-48?"prev":"next");
         } else if (my >= NEW_CHAT_Y && my < NEW_CHAT_Y + 32) {
+#endif
             apps = console = false;
             action('N', "");
         }
@@ -3141,21 +3642,28 @@ void on_mouse(int dx, int dy, bool pressed) {
             apps = console = false;
             int row=(my-THREAD_LIST_Y)/32;
 #ifdef AGENTICOS_LINUX
-            if (thread_edit_available && mx >= SIDE-50 && mx < SIDE-10) {
+            bool on_options = control_contains(thread_options_box(THREAD_LIST_Y+row*32),mx,my);
+            if (thread_edit_available && on_options) {
                 open_thread_options(thread_row_at(mx,my,height));
                 return;
             }
+#else
+            bool on_options = mx>=SIDE-50 && mx<SIDE-10;
 #endif
-            if (mx>=SIDE-50 && mx<SIDE-10 && same(active,threads[row].id) && !busy && online) {
+            if (on_options && same(active,threads[row].id) && !busy && online) {
                 confirm_thread_delete(threads[row].id,threads[row].title);
             } else action('O', threads[row].id);
         }
+#ifdef AGENTICOS_LINUX
+    } else if (send_hit || second_hit) {
+        if (send_hit) submit();
+        else if (!*reply_instruction_pending) action('V',voice_tag());
+#else
     } else if (my >= height - 42 && my < height - 10) {
         if (mx >= end - 78 && mx < end)
             submit();
         else if (mx >= end - 184 && mx < end - 85)
             action('V', voice_tag());
-#ifndef AGENTICOS_LINUX
         else if (mx >= x && mx < x + 112) {
             ime = !ime;
             composing[0] = 0;
@@ -3164,8 +3672,15 @@ void on_mouse(int dx, int dy, bool pressed) {
 #endif
     } else if (details && mx >= x && mx < x + 130 && my >= 234 && my < 266)
         details = false;
-    else if (count && my >= 12 && my < 44 && mx >= end - 76)
+#ifdef AGENTICOS_LINUX
+    else if (chat_history_overflow && desktop_conversation_search_allowed()) {
+        if (control_contains(chat_scroll_button(end,false),mx,my)) scroll += 100;
+        else if (control_contains(chat_scroll_button(end,true),mx,my)) scroll -= 100;
+    }
+#else
+    else if (chat_history_overflow && my >= 12 && my < 44 && mx >= end - 76)
         scroll += mx < end - 38 ? 100 : -100;
+#endif
 }
 static void type_input(char c, unsigned scan) {
 #ifdef AGENTICOS_LINUX
@@ -3251,6 +3766,16 @@ void on_key(unsigned scan, bool down) {
         return;
     }
     if (desktop_conversation_search_allowed() && (shortcut_modifiers & (4u|8u)) && shifts &&
+        !(shortcut_modifiers & (1u|2u|16u|32u)) && scan == KEY_F) {
+        if (down && chat_branch_available()) {
+            for (int i=count-1; i>=0; --i) if (chat_branch.outputs[i].total) {
+                tool_log_open_outputs(chat_branch.index[i]);
+                break;
+            }
+        }
+        return;
+    }
+    if (desktop_conversation_search_allowed() && (shortcut_modifiers & (4u|8u)) && shifts &&
         !(shortcut_modifiers & (1u|2u|16u|32u)) && scan == KEY_T) {
         if (down && count && chat_branch_available() && chat_branch.trace[count-1])
             tool_log_open_message(chat_branch.index[count-1]);
@@ -3258,8 +3783,7 @@ void on_key(unsigned scan, bool down) {
     }
     if (desktop_conversation_search_allowed() && (shortcut_modifiers & (4u|8u)) && shifts &&
         !(shortcut_modifiers & (1u|2u|16u|32u)) && (scan == KEY_B || scan == KEY_O)) {
-        if (down && count && (scan == KEY_O || chat_branch.index[count-1]))
-            chat_branch_request(scan == KEY_B ? chat_branch.index[count-1] : 0);
+        if (down) chat_branch_request(scan == KEY_O);
         return;
     }
     if (down && !windows_adjusting() && !shell_menu_active() && !linux_context_menu_active() &&
@@ -3267,7 +3791,9 @@ void on_key(unsigned scan, bool down) {
                  (window_focus() == WIN_TEXT_EDITOR && text_editor_find_focused()) ||
                  (window_focus() == WIN_WIFI && linux_network_name_editor()) ||
                  (window_focus() == WIN_THREAD_OPTIONS && thread_options_editor()) ||
+                 (window_focus() == WIN_APPS && app_search_editor()) ||
                  (window_focus() == WIN_PLANS && plan_question_open()) ||
+                 (window_focus() == WIN_TIME && clock_timer_editor()) ||
                  (window_focus() == WIN_TERMINAL && terminal_rename_editor()) ||
                  window_focus() == WIN_REPLY_QUESTION) &&
         composing[0] && !shortcut_modifiers &&
@@ -3323,12 +3849,14 @@ void on_key(unsigned scan, bool down) {
                  window_focus() == WIN_CHARACTERS ||
                  (window_focus() == WIN_PLANS && plan_question_open()) ||
                  (window_focus() == WIN_REPLY_QUESTION && reply_question_editor()) ||
+                 (window_focus() == WIN_TIME && clock_timer_editor()) ||
                  (window_focus() == WIN_VIDEO && video_view_editor()) ||
                  (window_focus() == WIN_MEDIA && media_view_editor()) ||
                  (window_focus() == WIN_FILE_PICKER && file_picker_editor()) ||
                  (window_focus() == WIN_MONITOR && monitor_search_editor()) ||
                  (window_focus() == WIN_WIFI && linux_network_name_editor()) ||
                  (window_focus() == WIN_TOOL_LOG && tool_log_editor()) ||
+                 (window_focus() == WIN_APPS && app_search_editor()) ||
                  (window_focus() == WIN_TERMINAL && terminal_input_editor());
     if (window_focus() == WIN_QUICK_LAUNCH || window_focus() == WIN_CLIPBOARD_HISTORY ||
         window_focus() == WIN_CHARACTERS) mode_menu = false;
@@ -3513,7 +4041,10 @@ void on_frame(char type, const char *text) {
 #ifdef AGENTICOS_LINUX
     case '&': host_operation = *text; break;
     case 0x1b: linux_vault_frame(text); break;
-    case REPLY_QUESTION_FRAME: reply_question_frame(text); break;
+    case REPLY_QUESTION_FRAME:
+        if (!strncmp(text,"saved\t",6)) desktop_open_question_saved(text+6);
+        else reply_question_frame(text);
+        break;
     case CONVERSATION_EDIT_FRAME: chat_edit_frame(text); break;
     case CONVERSATION_EXPORT_FRAME: chat_export_frame(text); break;
     case TOOL_LOG_FRAME: tool_log_frame(text); break;
@@ -3530,6 +4061,9 @@ void on_frame(char type, const char *text) {
     case APP_DOCK_FRAME: shell_dock_frame(text); break;
     case APP_VIDEO_FRAME: video_view_open(); break;
     case APP_MEDIA_FRAME: media_view_open(); break;
+    case VNC_SHARE_FRAME: vnc_share_open(); break;
+    case VNC_VIEWER_FRAME: window_open(WIN_VNC_VIEWER); break;
+    case YOURDESK_FRAME: window_open(WIN_YOURDESK); break;
     case PLAN_EVIDENCE_FRAME: plan_evidence_frame(text); break;
     case '>': linux_speech_rate_frame(text); break;
     case 'o':
@@ -3545,6 +4079,12 @@ void on_frame(char type, const char *text) {
     case 'g':
         linux_usage_frame(text);
         break;
+    case PROMPT_USAGE_FRAME:
+        linux_prompt_usage_frame(text);
+        break;
+    case MEMORY_PANEL_FRAME:
+        memory_view_frame(text);
+        break;
     case 'm':
         provider_ready = *text != 0;
         linux_usage_resync();
@@ -3552,13 +4092,17 @@ void on_frame(char type, const char *text) {
 #endif
     case 'H':
         online = true;
+        global_memory_available = false;
 #ifdef AGENTICOS_LINUX
+        memory_view_reset();
         thread_edit_available = false;
         chat_branch.revision = chat_branch.pending = 0;
         chat_branch.origin = false;
         if (window_get(WIN_THREAD_OPTIONS)->open) window_close(WIN_THREAD_OPTIONS);
-        reply_question_reset();
         send_frame(REPLY_QUESTION_FRAME,"enable");
+        begin_live_reply("");
+        send_frame(TOOL_ACTIVITY_FRAME,"enable");
+        send_frame(ANSWER_CONTROL,"enable-live");
 #endif
         answer_id[0] = 0;
         reply_instruction_pending[0] = 0;
@@ -3567,6 +4111,9 @@ void on_frame(char type, const char *text) {
         tool_activity[0] = 0;
         send_frame(REPLY_INSTRUCTION,"enable");
         set_status("ready");
+        break;
+    case GLOBAL_MEMORY_FRAME:
+        global_memory_available = same(text,"v1");
         break;
     case 'B':
         bound = *text != 0;
@@ -3586,6 +4133,9 @@ void on_frame(char type, const char *text) {
         break;
     case 'S':
         set_status(text);
+#ifdef AGENTICOS_LINUX
+        if (same(text,"memory_saved") || same(text,"memory_removed")) memory_view_changed();
+#endif
         break;
     case 'P':
         recording = *text == 'R';
@@ -3593,6 +4143,9 @@ void on_frame(char type, const char *text) {
         busy = *text == '1' || recording;
         if (!busy) {
             tool_activity[0] = 0;
+#ifdef AGENTICOS_LINUX
+            begin_live_reply("");
+#endif
             answer_id[0] = 0;
             reply_instruction_pending[0] = 0;
             reply_instruction_ready = preserve_reply_draft = false;
@@ -3602,10 +4155,11 @@ void on_frame(char type, const char *text) {
         break;
     case ANSWER_CONTROL:
 #ifdef AGENTICOS_LINUX
-        if (!*text) reply_question_reset();
+        begin_live_reply(text);
+#else
+        copy(answer_id, sizeof answer_id, text);
 #endif
         reply_instruction_ready = false;
-        copy(answer_id, sizeof answer_id, text);
         if (*answer_id) busy = true;
         break;
     case REPLY_INSTRUCTION: {
@@ -3715,6 +4269,9 @@ void on_frame(char type, const char *text) {
         }
         break;
     case 0x1c:
+#ifdef AGENTICOS_LINUX
+        if (tool_log_activity_frame(text,tool_activity,sizeof tool_activity)) break;
+#endif
         copy(tool_activity, sizeof tool_activity, text);
         break;
     case 'E':

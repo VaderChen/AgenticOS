@@ -1,5 +1,5 @@
 use super::{
-    label,
+    hex, label,
     transfer::{fd_path, open_parent},
     trash,
 };
@@ -9,6 +9,7 @@ use std::{
     ffi::OsStr,
     fs::{File, FileType, Metadata},
     io::{self, ErrorKind, Write},
+    os::fd::AsRawFd,
     os::unix::{
         ffi::OsStrExt,
         fs::{FileTypeExt, MetadataExt},
@@ -98,7 +99,7 @@ fn write_metadata(file: &File, allow_edit: bool, out: &mut impl Write) -> io::Re
         writeln!(out, "checksum\t1")?;
     }
     if matches!(kind, 'f' | 'd') && allow_edit {
-        writeln!(out, "compare\t1")?;
+        writeln!(out, "compare\t1\nacl\t1\nxattrs\t1")?;
     }
     writeln!(
         out,
@@ -167,6 +168,98 @@ fn write_path(file: &File, path: &Path, out: &mut impl Write) -> io::Result<()> 
 
 pub(super) fn path(path: &Path, out: &mut impl Write) -> io::Result<()> {
     write_path(&open_entry(path)?, path, out)
+}
+
+pub(super) fn acl(path: &Path, expected: (u64, u64), out: &mut impl Write) -> io::Result<()> {
+    let file = open_entry(path)?;
+    let meta = file.metadata()?;
+    if (meta.dev(), meta.ino()) != expected {
+        return Err(ErrorKind::StaleNetworkFileHandle.into());
+    }
+    if !meta.is_file() && !meta.is_dir() {
+        return Err(ErrorKind::Unsupported.into());
+    }
+    // 固定原始項目，避免工具執行時路徑已被移動或換成符號連結。
+    let pinned = format!("/proc/{}/fd/{}", std::process::id(), file.as_raw_fd());
+    let acl = agenticos::file_acl::entries(Path::new(&pinned))?;
+    writeln!(out, "ACL")?;
+    for entry in acl.lines().filter(|line| !line.is_empty() && !line.starts_with('#')) {
+        writeln!(out, "{}", entry.replace('\t', "  "))?;
+    }
+    Ok(())
+}
+
+pub(super) fn xattrs(
+    path: &Path,
+    expected: Option<(u64, u64)>,
+    start: usize,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    const PAGE: usize = 32;
+    #[derive(serde::Serialize)]
+    struct Attribute {
+        name: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name_hex: Option<String>,
+        bytes: Option<usize>,
+    }
+
+    let file = open_entry(path)?;
+    let meta = file.metadata()?;
+    let identity = (meta.dev(), meta.ino());
+    if expected.is_some_and(|expected| expected != identity) {
+        return Err(ErrorKind::StaleNetworkFileHandle.into());
+    }
+    if !meta.is_file() && !meta.is_dir() {
+        return Err(ErrorKind::Unsupported.into());
+    }
+    // 以 O_PATH 描述元固定檔案，即使沒有讀取檔案內容的權限仍可查屬性名稱。
+    let pinned = fd_path(&file);
+    let mut buffer = vec![0; 4096];
+    let length = match fs::listxattr(&pinned, buffer.as_mut_slice()) {
+        Err(rustix::io::Errno::RANGE) => {
+            buffer.resize(64 * 1024, 0);
+            fs::listxattr(&pinned, buffer.as_mut_slice())?
+        }
+        result => result?,
+    };
+    let mut names: Vec<_> = buffer[..length].split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty()).collect();
+    names.sort_unstable();
+    let total = names.len();
+    if start > total {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let entries: Vec<_> = names.into_iter().skip(start).take(PAGE).map(|raw| {
+        let name = OsStr::from_bytes(raw);
+        let display = label(name);
+        Attribute {
+            name_hex: (display.as_bytes() != raw).then(|| hex(name)),
+            name: display,
+            bytes: fs::getxattr_query(&pinned, name).ok(),
+        }
+    }).collect();
+    let current = open_entry(path)?.metadata()?;
+    if (current.dev(), current.ino()) != identity
+        || (current.ctime(), current.ctime_nsec()) != (meta.ctime(), meta.ctime_nsec())
+    {
+        return Err(ErrorKind::StaleNetworkFileHandle.into());
+    }
+    if expected.is_some() {
+        writeln!(out, "XATTR\t{total}")?;
+        for entry in entries {
+            let size = entry.bytes.map_or_else(|| "-".into(), |size| size.to_string());
+            writeln!(out, "{size}\t{}", entry.name)?;
+        }
+    } else {
+        let remaining = start+entries.len();
+        serde_json::to_writer(&mut *out, &serde_json::json!({
+            "total": total, "start": start, "next_start": (remaining < total).then_some(remaining),
+            "attributes": entries,
+        }))?;
+        writeln!(out)?;
+    }
+    Ok(())
 }
 
 pub(super) fn change_mode(

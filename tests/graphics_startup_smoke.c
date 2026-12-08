@@ -16,7 +16,7 @@ static int worker(const char *path, int sock) {
   int fd = open(mode_path, O_RDONLY);
   char scenario;
   assert(fd >= 0 && read(fd, &scenario, 1) == 1 && !close(fd));
-  bool board = !strcmp(path, workers[0]), gnu = !strcmp(path, workers[1]);
+  bool board = !strcmp(path, workers[0].path), gnu = !strcmp(path, workers[1].path);
   struct GraphicsReply reply = {.abi = GRAPHICS_ABI, .device = "Vulkan startup fixture"};
   reply.device[GFX_CAPABILITIES_BYTE] = GFX_CAP_UI_BATCH | GFX_CAP_DEVICE_KIND |
     (GFX_DEVICE_VIRTUAL << GFX_DEVICE_KIND_SHIFT);
@@ -101,9 +101,24 @@ static void check_recovery(void) {
   assert(graphics_event_poll(46009, disconnect(), true));
   assert(graphics_event_wait(100000, 80, true) == 80);
   assert(!graphics_event_poll(100000, 0, true) && !graphics_starting());
+  assert(graphics_can_retry() && graphics_retry(100001) == GFX_RETRY_STARTED);
+  pid_t retry_worker = child;
+  assert(graphics_retry(100002) == GFX_RETRY_STARTING && child == retry_worker);
+  assert(graphics_state() == GFX_STATE_STARTING && !graphics_retry_failed());
+  assert(graphics_event_poll(100003, wait_reply(), true));
+  assert(graphics_retry(100004) == GFX_RETRY_ACTIVE && child == retry_worker && !graphics_can_retry());
+  assert(graphics_event_poll(100005, disconnect(), true));
+  assert(graphics_event_wait(101004, 80, true) == 1);
+  reap_all();
+  mode('E');
+  assert(graphics_retry(100006) == GFX_RETRY_STARTED && !recovery_at && !recovery_attempts);
+  for (unsigned i = 0; i < 3; ++i)
+    assert(graphics_event_poll(100007 + i, wait_reply(), true) == (i == 2));
+  assert(graphics_can_retry() && graphics_retry_failed());
   graphics_stop();
   reap_all();
 
+  mode('O');
   assert(graphics_start(32, 32, 64, 64, 110000));
   assert(graphics_event_poll(110001, wait_reply(), true));
   assert(graphics_event_poll(110002, disconnect(), true));
@@ -119,23 +134,26 @@ static void check_recovery(void) {
 
 int main(int argc, char **argv) {
   if (argc == 4 && !strcmp(argv[1], "--serve")) return worker(argv[0], atoi(argv[2]));
+  assert(!graphics_can_retry() && graphics_retry(0) == GFX_RETRY_UNAVAILABLE);
   assert(!mkfifo(gate_path, 0600));
   mode('R');
   uint64_t started = graphics_test_now();
   assert(graphics_start(32, 32, 64, 64, started));
   assert(!graphics_device() && graphics_starting());
   assert(graphics_state() == GFX_STATE_STARTING);
-  assert(graphics_event_wait(started, 9000, true) == STARTUP_TIMEOUT_MS);
+  assert(graphics_event_wait(started, 30000, true) == BOARD_STARTUP_TIMEOUT_MS);
   struct pollfd event = {graphics_event_fd(), POLLIN, 0};
   assert(poll(&event, 1, 40) == 0);
-  assert(!graphics_event_poll(graphics_test_now(), event.revents, true));
+  uint64_t slow_board = started + 9000;
+  assert(!graphics_event_poll(slow_board, event.revents, true));
+  assert(graphics_starting() && !graphics_device());
   const struct Vertex vertices[3] = {0};
   assert(!graphics_scene(16, 16, vertices, 3));
   /* 模擬桌面已完成一張畫面後，才讓 GPU 工作者回應。 */
   int gate = open(gate_path, O_WRONLY);
   assert(gate >= 0 && write(gate, "r", 1) == 1 && !close(gate));
   short events = wait_reply();
-  assert(graphics_event_poll(graphics_test_now(), events, true));
+  assert(graphics_event_poll(slow_board + 1, events, true));
   assert(!graphics_starting() && graphics_device() && supports_tiles && supports_batch);
   assert(graphics_state() == GFX_STATE_VULKAN && graphics_device_kind() == GFX_DEVICE_VIRTUAL);
   graphics_stop();
@@ -165,6 +183,6 @@ int main(int argc, char **argv) {
   reap_all();
   check_recovery();
   assert(!unlink(mode_path) && !unlink(gate_path));
-  puts("Vulkan 非同步啟動、執行期復原、重試上限、熄屏延後、舊協定與程序回收通過。");
+  puts("Vulkan 非同步啟動、自動與手動復原、熄屏延後、舊協定與程序回收通過。");
   return 0;
 }

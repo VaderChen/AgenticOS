@@ -131,6 +131,10 @@ impl Model for Example {
                     .any(|tool| matches!(tool["name"].as_str(), Some("curl" | "du")))
             );
             let (name, arguments) = if context["goal"] == "拒絕錯誤診斷" {
+                if let Some(issue) = context.get("host_diagnostic_issue") {
+                    assert_eq!(issue["batch_dispatched"], false);
+                    assert_eq!(issue["rejected_call"]["issues"]["unexpected_count"], 1);
+                }
                 ("current_identity", json!({"unexpected":"root"}))
             } else if index == 0 {
                 ("current_identity", json!({}))
@@ -1842,7 +1846,11 @@ fn background_diagnostic_with_extra_arguments_never_runs() -> Result<()> {
 
     let store = Store::open(temp.path())?;
     let plan = &store.desktop.plans[0];
-    assert_eq!(plan.note, "round_failed");
+    assert_eq!(plan.note, "host_diagnostic_invalid");
+    let diagnostic = &serde_json::to_value(plan)?["host_diagnostic_issue"];
+    assert_eq!(diagnostic["code"], "invalid_arguments");
+    assert_eq!(diagnostic["call"], 1);
+    assert!(!diagnostic.to_string().contains("root"));
     assert!(plan.steps[0].readings.is_empty());
     assert!(plan.steps[0].result.is_none());
     Ok(())

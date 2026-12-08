@@ -1,16 +1,24 @@
-use image::{DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits};
+use image::{
+    DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits, RgbImage,
+    metadata::Orientation,
+};
 use std::{
     ffi::OsStr,
-    io::{self, Cursor, ErrorKind, Read, Write},
+    io::{self, BufRead, Cursor, ErrorKind, Read, Seek, Write},
 };
 
-const MAX_PREVIEW: (u32, u32) = (1600, 1200);
-const MAX_INPUT: u64 = 64 * 1024 * 1024;
+pub(super) const MAX_PREVIEW: (u32, u32) = (1600, 1200);
+pub(super) const MAX_INPUT: u64 = 64 * 1024 * 1024;
 const MAX_DIMENSION: u32 = 8192;
 const MAX_PIXELS: u64 = 24_000_000;
 const MAX_DECODE_BYTES: u64 = 160 * 1024 * 1024;
 
 pub(super) fn viewport(size: &OsStr) -> io::Result<(u32, u32)> {
+    let (width, height) = dimensions(size)?;
+    Ok((width.min(MAX_PREVIEW.0), height.min(MAX_PREVIEW.1)))
+}
+
+pub(super) fn dimensions(size: &OsStr) -> io::Result<(u32, u32)> {
     let invalid = || io::Error::from(ErrorKind::InvalidInput);
     let (w, h) = size
         .to_str()
@@ -23,7 +31,7 @@ pub(super) fn viewport(size: &OsStr) -> io::Result<(u32, u32)> {
     if fit.0 == 0 || fit.1 == 0 {
         return Err(invalid());
     }
-    Ok((fit.0.min(MAX_PREVIEW.0), fit.1.min(MAX_PREVIEW.1)))
+    Ok(fit)
 }
 
 pub(super) fn format(signature: &[u8]) -> Option<ImageFormat> {
@@ -46,7 +54,7 @@ pub(super) fn format(signature: &[u8]) -> Option<ImageFormat> {
     .then_some(format)
 }
 
-fn decode_error(err: ImageError) -> io::Error {
+pub(super) fn decode_error(err: ImageError) -> io::Error {
     let kind = match err {
         ImageError::Limits(_) => ErrorKind::FileTooLarge,
         ImageError::IoError(err) if err.kind() != ErrorKind::UnexpectedEof => return err,
@@ -55,24 +63,26 @@ fn decode_error(err: ImageError) -> io::Error {
     kind.into()
 }
 
-pub(super) fn write(
-    input: impl Read,
-    format: ImageFormat,
-    fit: Option<(u32, u32)>,
-    out: &mut impl Write,
-) -> io::Result<()> {
+pub(super) fn read(input: impl Read) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     input.take(MAX_INPUT + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_INPUT {
         return Err(ErrorKind::FileTooLarge.into());
     }
-    let mut reader = ImageReader::with_format(Cursor::new(bytes.as_slice()), format);
+    Ok(bytes)
+}
+
+pub(super) fn decoder(
+    input: impl BufRead + Seek + 'static,
+    format: ImageFormat,
+) -> io::Result<impl ImageDecoder> {
+    let mut reader = ImageReader::with_format(input, format);
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_DIMENSION);
     limits.max_image_height = Some(MAX_DIMENSION);
     limits.max_alloc = Some(MAX_DECODE_BYTES);
     reader.limits(limits);
-    let mut decoder = reader.into_decoder().map_err(decode_error)?;
+    let decoder = reader.into_decoder().map_err(decode_error)?;
     let (source_w, source_h) = decoder.dimensions();
     if source_w == 0 || source_h == 0 {
         return Err(ErrorKind::InvalidData.into());
@@ -82,13 +92,22 @@ pub(super) fn write(
     {
         return Err(ErrorKind::FileTooLarge.into());
     }
-    let orientation = decoder
-        .orientation()
-        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    Ok(decoder)
+}
+
+pub(super) fn orientation(decoder: &mut impl ImageDecoder) -> Orientation {
+    decoder.orientation().unwrap_or(Orientation::NoTransforms)
+}
+
+pub(super) fn decode(bytes: Vec<u8>, format: ImageFormat) -> io::Result<DynamicImage> {
+    let mut decoder = decoder(Cursor::new(bytes), format)?;
+    let orientation = orientation(&mut decoder);
     let mut image = DynamicImage::from_decoder(decoder).map_err(decode_error)?;
-    drop(bytes);
     image.apply_orientation(orientation);
-    let (width, height) = (image.width(), image.height());
+    Ok(image)
+}
+
+pub(super) fn white_background(image: DynamicImage) -> DynamicImage {
     if image.color().has_alpha() {
         // 先合成到預覽的白色底板，再取樣，保留透明邊緣的色彩。
         let mut rgba = image.into_rgba8();
@@ -99,8 +118,20 @@ pub(super) fn write(
             }
             pixel[3] = 255;
         }
-        image = DynamicImage::ImageRgba8(rgba);
+        DynamicImage::ImageRgba8(rgba)
+    } else {
+        image
     }
+}
+
+pub(super) fn write(
+    input: impl Read,
+    format: ImageFormat,
+    fit: Option<(u32, u32)>,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let mut image = white_background(decode(read(input)?, format)?);
+    let (width, height) = (image.width(), image.height());
     let (max_w, max_h) = fit.unwrap_or(MAX_PREVIEW);
     if width > max_w || height > max_h {
         image = image.resize(max_w, max_h, image::imageops::FilterType::Triangle);
@@ -108,7 +139,11 @@ pub(super) fn write(
     let rgb = image.into_rgb8();
     let (w, h) = rgb.dimensions();
     writeln!(out, "I\t{w}\t{h}\t{width}\t{height}")?;
-    let mut row = Vec::with_capacity(w as usize * 4);
+    write_pixels(&rgb, out)
+}
+
+pub(super) fn write_pixels(rgb: &RgbImage, out: &mut impl Write) -> io::Result<()> {
+    let mut row = Vec::with_capacity(rgb.width() as usize * 4);
     for pixels in rgb.rows() {
         row.clear();
         for p in pixels {

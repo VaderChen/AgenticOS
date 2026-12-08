@@ -21,6 +21,8 @@ void label(int x, int y, const char *s, uint32_t color, int scale, int right);
 #ifdef AGENTICOS_LINUX
 int text_width(const char *s);
 void row_label(int x, int y, int w, int h, const char *s, uint32_t color, int scale, bool centered);
+int wrap_highlight(int x,int y,int right,const char *text,int lo,int hi,uint32_t color,
+                   size_t start,size_t end,int *first_row);
 #endif
 int wrap(int x, int y, int right, const char *s, int lo, int hi, uint32_t color);
 void button(int x, int y, int w, const char *s, bool primary);
@@ -38,6 +40,10 @@ void app_scroll(int x,int y,int w,int h,int lines);
 void app_scroll_hover(int x,int y,int w,int h);
 bool app_scroll_motion(int y,bool down,int w,int h);
 void app_scroll_tick(uint64_t now);
+char *app_search_editor(void);
+bool app_search_find(void);
+bool app_search_field(int x,int y,int width);
+void app_search_finish(void);
 #endif
 void app_frame(char kind, const char *text);
 void app_catalog(void);
@@ -50,3 +56,6 @@ char *app_input(void);
 char *console_input(void);
 void console_submit(void), console_scroll(int delta);
 void console_draw(int width, int height, const char *candidates);
+#ifdef AGENTICOS_LINUX
+bool console_run_hit(int x, int y, int width, int height);
+#endif

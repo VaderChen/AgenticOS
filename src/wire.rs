@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, bail, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{
     collections::VecDeque,
     io::{self, BufReader, Read, Write},
@@ -20,6 +21,8 @@ pub(crate) const HOME_PLAYBACK: u8 = 0x07;
 pub(crate) const REPLY_QUESTION: u8 = 0x08;
 #[cfg(target_os = "linux")]
 pub(crate) const DESKTOP_PLAN_CONTROL: u8 = 0x09;
+pub(crate) const PROMPT_USAGE: u8 = 0x0b;
+pub(crate) const MEMORY_PANEL: u8 = 0x0c;
 pub(crate) const REPLY_INSTRUCTION: u8 = 0x0e;
 pub(crate) const APP_IMPORT: u8 = 0x0f;
 pub(crate) const APP_VIDEO: u8 = 0x10;
@@ -34,8 +37,12 @@ pub(crate) const TOOL_LOG: u8 = 0x19;
 pub(crate) const PLAN_EVIDENCE: u8 = 0x17;
 pub(crate) const APP_DOCK: u8 = 0x18;
 pub(crate) const PLAN_BUDGET: u8 = 0x1a;
+pub(crate) const TOOL_ACTIVITY: u8 = 0x1c;
 pub(crate) const APP_DOCUMENT: u8 = b'y';
 pub(crate) const APP_MEDIA: u8 = b'Y';
+pub(crate) const VNC_VIEWER: u8 = 0x02;
+pub(crate) const YOURDESK: u8 = 0x03;
+pub(crate) const VNC_SHARE: u8 = 0x04;
 pub(crate) const ANSWER_CONTROL: u8 = 0x1f;
 pub(crate) const APP_LAUNCHER: u8 = 0x20;
 pub(crate) const REPLY_RESUME: u8 = 0x22;
@@ -43,6 +50,7 @@ pub(crate) const CONVERSATION_EXPORT: u8 = 0x23;
 pub(crate) const NOTIFICATIONS: u8 = 0x24;
 pub(crate) const REPLY_PREVIEW: u8 = 0x05;
 pub(crate) const PLAN_QUESTION: u8 = 0x27;
+pub(crate) const GLOBAL_MEMORY: u8 = 0x7f;
 pub(crate) const CONVERSATION_EDIT: u8 = b'*';
 #[derive(Debug)]
 pub(crate) struct KernelRejected(pub String);
@@ -151,6 +159,7 @@ pub struct Wire {
 
 struct ActiveAnswer {
     id: String,
+    live_run: Option<String>,
     temporary: bool,
     stop: Arc<AtomicBool>,
     instruction: Option<String>,
@@ -161,7 +170,7 @@ struct ActiveAnswer {
 struct PendingQuestion {
     id: String,
     options: usize,
-    decision: Option<ReplyDecision>,
+    decision: Option<(ReplyDecision, bool)>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -174,6 +183,8 @@ pub(crate) enum ReplyDecision {
 
 impl PendingQuestion {
     fn receive(&mut self, value: &str) -> bool {
+        let cli = value.strip_prefix("cli\t");
+        let value = cli.unwrap_or(value);
         let mut fields = value.splitn(3, '\t');
         let (Some(id), Some(kind)) = (fields.next(), fields.next()) else { return false; };
         if self.id != id || self.decision.is_some() {
@@ -182,13 +193,18 @@ impl PendingQuestion {
         let decision = match (kind, fields.next()) {
             ("choice", Some(index)) => index.parse::<usize>().ok()
                 .filter(|index| *index < self.options).map(ReplyDecision::Choice),
-            ("text", Some(text)) if valid_reply_instruction(text) => {
+            ("text", Some(text)) if cli.is_none() && valid_reply_instruction(text) => {
                 Some(ReplyDecision::Text(text.trim().to_owned()))
+            }
+            ("base64", Some(encoded)) if cli.is_some() && encoded.len() <= REPLY_TEXT_LIMIT.div_ceil(3) * 4 => {
+                STANDARD.decode(encoded).ok().and_then(|bytes| String::from_utf8(bytes).ok())
+                    .filter(|text| valid_reply_instruction(text))
+                    .map(|text| ReplyDecision::Text(text.trim().to_owned()))
             }
             ("skip", None) => Some(ReplyDecision::Skipped),
             _ => None,
         };
-        self.decision = decision;
+        self.decision = decision.map(|decision| (decision, cli.is_some()));
         self.decision.is_some()
     }
 }
@@ -203,8 +219,10 @@ pub(crate) struct AnswerEnd {
     pub(crate) instruction: Option<ReplyInstruction>,
 }
 
-pub(crate) fn valid_reply_instruction(text: &str) -> bool {
-    text.len() <= 2048 && !text.trim().is_empty()
+pub const REPLY_TEXT_LIMIT: usize = 2048;
+
+pub fn valid_reply_instruction(text: &str) -> bool {
+    text.len() <= REPLY_TEXT_LIMIT && !text.trim().is_empty()
         && !text.chars().any(|ch| ch.is_control() && !matches!(ch, '\t' | '\n' | '\r'))
 }
 
@@ -214,6 +232,8 @@ struct Answers {
     clears: usize,
     instructions_enabled: bool,
     questions_enabled: bool,
+    tool_activity_details: bool,
+    live_reply_enabled: bool,
 }
 
 impl Wire {
@@ -230,10 +250,21 @@ impl Wire {
                 loop {
                     let frame = read_frame(&mut reader);
                     match &frame {
-                        Ok(Frame(ANSWER_CONTROL, id)) => {
+                        Ok(Frame(TOOL_ACTIVITY, value)) if value == "enable" => {
+                            reader_answers.lock().unwrap_or_else(|e| e.into_inner())
+                                .tool_activity_details = true;
+                            continue;
+                        }
+                        Ok(Frame(ANSWER_CONTROL, request)) => {
                             let mut state = reader_answers.lock().unwrap_or_else(|e| e.into_inner());
+                            if request == "enable-live" {
+                                state.live_reply_enabled = true;
+                                continue;
+                            }
                             if let Some(active) = &mut state.active
-                                && active.id == *id
+                                && (active.id == *request || request.split_once('\t').is_some_and(|(id, run)| {
+                                    id == active.id && active.live_run.as_deref() == Some(run)
+                                }))
                             {
                                 active.instruction = None;
                                 active.stop.store(true, Ordering::Release);
@@ -318,28 +349,39 @@ impl Wire {
             .clears
             != 0
     }
+    pub(crate) fn tool_activity_details(&self) -> bool {
+        self.answers.lock().unwrap_or_else(|e| e.into_inner()).tool_activity_details
+    }
     pub(crate) fn acknowledge_clear(&self) {
         let mut state = self.answers.lock().unwrap_or_else(|e| e.into_inner());
         state.clears = state.clears.saturating_sub(1);
     }
-    pub(crate) fn begin_answer(&mut self, temporary: bool) -> Result<Arc<AtomicBool>> {
+    pub(crate) fn begin_answer(&mut self, temporary: bool, saved: Option<(&str, &str)>) -> Result<Arc<AtomicBool>> {
         self.sequence += 1;
         let id = self.sequence.to_string();
-        let stop = {
+        let (stop, announced) = {
             let mut state = self.answers.lock().unwrap_or_else(|e| e.into_inner());
             ensure!(state.active.is_none(), "已有正在執行的前景回覆");
             let stop = Arc::new(AtomicBool::new(temporary && state.clears != 0));
+            let live_run = state.live_reply_enabled.then(|| {
+                saved.map_or_else(|| uuid::Uuid::new_v4().to_string(), |(_, run)| run.to_owned())
+            });
+            let announced = live_run.as_ref().map_or_else(|| id.clone(), |run| {
+                let thread = saved.map_or("", |(thread, _)| thread);
+                format!("{id}\t{run}\t{thread}")
+            });
             state.active = Some(ActiveAnswer {
-                id: id.clone(),
+                id,
+                live_run,
                 temporary,
                 stop: stop.clone(),
                 instruction: None,
                 accepts_instruction: false,
                 question: None,
             });
-            stop
+            (stop, announced)
         };
-        if let Err(error) = self.send(ANSWER_CONTROL, &id) {
+        if let Err(error) = self.send(ANSWER_CONTROL, &announced) {
             self.answers
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -373,7 +415,7 @@ impl Wire {
         prompt: &str,
         options: &[String],
         timeout: Duration,
-    ) -> Result<ReplyDecision> {
+    ) -> Result<(ReplyDecision, Option<String>)> {
         ensure!(self.reply_questions_available(), "reply_question_unavailable");
         // 重新連線後也使用新的識別碼，避免舊對話框的答覆套到復原的問題。
         let id = (uuid::Uuid::new_v4().as_u128() as u64).to_string();
@@ -398,7 +440,10 @@ impl Wire {
             .and_then(|question| question.decision);
         // 已收到的使用者決定仍須交還 Harness 存檔，即使這時關閉訊息已無法送達。
         let _ = self.send(REPLY_QUESTION, &format!("close\t{id}"));
-        decision.map_or_else(|| status.map(|()| ReplyDecision::Expired), Ok)
+        match decision {
+            Some((decision, from_cli)) => Ok((decision, from_cli.then_some(id))),
+            None => status.map(|()| (ReplyDecision::Expired, None)),
+        }
     }
 
     fn wait_reply_question(&mut self, deadline: Instant) -> Result<()> {
@@ -642,6 +687,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn live_stop_checks_the_attempt_and_keeps_the_legacy_control_path() -> Result<()> {
+        let (host, mut peer) = UnixStream::pair()?;
+        let mut wire = Wire::new(host)?;
+        peer.set_read_timeout(Some(Duration::from_secs(2)))?;
+        let deadline = || Some(Instant::now() + Duration::from_secs(2));
+        let run = "11111111-2222-4333-8444-555555555555";
+        let expired = "11111111-2222-4333-8444-555555555556";
+        write_frame(&mut peer, ANSWER_CONTROL, "enable-live")?;
+        write_frame(&mut peer, b'G', "zh-TW")?;
+        assert_eq!(wire.next_frame(deadline())?.0, b'G');
+
+        let stop = wire.begin_answer(false, Some(("conversation-one", run)))?;
+        assert_eq!(read_frame(&mut peer)?.1, format!("1\t{run}\tconversation-one"));
+        write_frame(&mut peer, ANSWER_CONTROL, &format!("1\t{expired}"))?;
+        write_frame(&mut peer, b'G', "zh-TW")?;
+        assert_eq!(wire.next_frame(deadline())?.0, b'G');
+        assert!(!stop.load(Ordering::Acquire));
+        write_frame(&mut peer, ANSWER_CONTROL, &format!("1\t{run}"))?;
+        assert_eq!(wire.next_frame(deadline())?.0, ANSWER_CONTROL);
+        assert!(wire.finish_answer()?.stopped && read_frame(&mut peer)?.1.is_empty());
+
+        let stop = wire.begin_answer(true, None)?;
+        let announced = read_frame(&mut peer)?.1;
+        let (id, scope) = announced.split_once('\t').unwrap();
+        let (temporary, thread) = scope.split_once('\t').unwrap();
+        assert!(uuid::Uuid::parse_str(temporary).is_ok() && temporary != run && thread.is_empty());
+        write_frame(&mut peer, ANSWER_CONTROL, id)?;
+        assert_eq!(wire.next_frame(deadline())?.0, ANSWER_CONTROL);
+        assert!(stop.load(Ordering::Acquire) && wire.finish_answer()?.stopped);
+        Ok(())
+    }
+
+    #[test]
     fn reply_question_rejects_stale_answers_and_preserves_queued_commands() -> Result<()> {
         let (host, mut guest) = UnixStream::pair()?;
         let mut wire = Wire::new(host)?;
@@ -649,23 +727,24 @@ mod tests {
         write_frame(&mut guest, REPLY_QUESTION, "enable")?;
         write_frame(&mut guest, b'G', "zh-TW")?;
         assert_eq!(wire.next_frame(Some(Instant::now() + Duration::from_secs(2)))?.0, b'G');
-        wire.begin_answer(false)?;
+        wire.begin_answer(false, None)?;
         let peer = thread::spawn(move || -> Result<()> {
             assert_eq!(read_frame(&mut guest)?.0, ANSWER_CONTROL);
             let Frame(kind, payload) = read_frame(&mut guest)?;
             assert_eq!(kind, REPLY_QUESTION);
             let id = payload.split('\t').nth(1).unwrap();
             assert!(payload.ends_with("\t選格式\tPDF\tMarkdown"));
-            write_frame(&mut guest, REPLY_QUESTION, "91\ttext\t過期回答")?;
-            write_frame(&mut guest, REPLY_QUESTION, &format!("{id}\tchoice\t4"))?;
+            write_frame(&mut guest, REPLY_QUESTION, "cli\t91\tskip")?;
+            write_frame(&mut guest, REPLY_QUESTION, &format!("cli\t{id}\tbase64\t/w=="))?;
+            write_frame(&mut guest, REPLY_QUESTION, &format!("cli\t{id}\tchoice\t4"))?;
             write_frame(&mut guest, b'G', "ja")?;
             write_frame(&mut guest, REPLY_QUESTION, &format!("{id}\tchoice\t1"))?;
-            write_frame(&mut guest, REPLY_QUESTION, &format!("{id}\tskip"))?;
+            write_frame(&mut guest, REPLY_QUESTION, &format!("cli\t{id}\tskip"))?;
             assert_eq!(read_frame(&mut guest)?.1, format!("close\t{id}"));
             Ok(())
         });
         let result = wire.ask_reply_question("選格式", &["PDF".into(), "Markdown".into()], Duration::from_secs(2))?;
-        assert_eq!(result, ReplyDecision::Choice(1));
+        assert_eq!(result, (ReplyDecision::Choice(1), None));
         let Frame(kind, value) = wire.next_frame(Some(Instant::now() + Duration::from_secs(2)))?;
         assert_eq!((kind, value.as_str()), (b'G', "ja"));
         peer.join().unwrap()?;
@@ -680,7 +759,7 @@ mod tests {
         write_frame(&mut guest, REPLY_QUESTION, "enable")?;
         write_frame(&mut guest, b'G', "zh-TW")?;
         wire.next_frame(Some(Instant::now() + Duration::from_secs(2)))?;
-        wire.begin_answer(false)?;
+        wire.begin_answer(false, None)?;
         let peer = thread::spawn(move || -> Result<()> {
             let Frame(kind, turn) = read_frame(&mut guest)?;
             assert_eq!(kind, ANSWER_CONTROL);
@@ -695,7 +774,7 @@ mod tests {
             assert_eq!(read_frame(&mut guest)?.1, format!("close\t{id}"));
             Ok(())
         });
-        assert_eq!(wire.ask_reply_question("未回答", &[], Duration::from_millis(30))?, ReplyDecision::Expired);
+        assert_eq!(wire.ask_reply_question("未回答", &[], Duration::from_millis(30))?, (ReplyDecision::Expired, None));
         let error = wire.ask_reply_question("等待時停止", &[], Duration::from_secs(2)).unwrap_err();
         assert_eq!(crate::status_code(&error), "reply_stopped");
         peer.join().unwrap()?;
@@ -710,7 +789,7 @@ mod tests {
         write_frame(&mut guest, REPLY_QUESTION, "enable")?;
         write_frame(&mut guest, b'G', "zh-TW")?;
         wire.next_frame(Some(Instant::now() + Duration::from_secs(2)))?;
-        wire.begin_answer(false)?;
+        wire.begin_answer(false, None)?;
         let peer = thread::spawn(move || -> Result<()> {
             assert_eq!(read_frame(&mut guest)?.0, ANSWER_CONTROL);
             let Frame(kind, prompt) = read_frame(&mut guest)?;
@@ -723,7 +802,7 @@ mod tests {
         });
         assert_eq!(
             wire.ask_reply_question("選擇格式", &[], Duration::from_secs(2))?,
-            ReplyDecision::Text("保留這個答覆".into()),
+            (ReplyDecision::Text("保留這個答覆".into()), None),
         );
         peer.join().unwrap()?;
         Ok(())
@@ -738,7 +817,7 @@ mod tests {
         write_frame(&mut guest, REPLY_INSTRUCTION, "enable")?;
         write_frame(&mut guest, b'G', "zh-TW")?;
         wire.next_frame(Some(Instant::now() + Duration::from_secs(2)))?;
-        wire.begin_answer(false)?;
+        wire.begin_answer(false, None)?;
         wire.offer_reply_instruction(true)?;
         let peer = thread::spawn(move || -> Result<()> {
             let Frame(kind, turn) = read_frame(&mut guest)?;

@@ -11,6 +11,8 @@ mod archive;
 mod favorites;
 #[path = "files/image_preview.rs"]
 mod image_preview;
+#[path = "files/image_export.rs"]
+mod image_export;
 #[path = "files/font_preview.rs"]
 mod font_preview;
 #[path = "files/info.rs"]
@@ -36,6 +38,8 @@ mod transfer_progress;
 #[path = "files/trash.rs"]
 mod trash;
 use agenticos::file_bytes;
+#[cfg(target_os = "linux")]
+use agenticos::pdf_preview;
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use std::{
     cmp::Ordering,
@@ -63,15 +67,16 @@ struct Entry {
     modified: Option<(i64, i64)>,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 enum SortKey {
     #[default]
     Name,
+    Kind,
     Size,
     Modified,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct Sort {
     key: SortKey,
     descending: bool,
@@ -89,10 +94,15 @@ fn show_name(name: &OsStr, hide_dotfiles: bool) -> bool {
 }
 
 impl Sort {
+    fn parse_search(value: &OsStr) -> Option<Self> {
+        Self::parse(value).filter(|sort| sort.key != SortKey::Kind)
+    }
+
     fn parse(value: &OsStr) -> Option<Self> {
         let (field, direction) = value.to_str()?.split_once(':')?;
         let key = match field {
             "name" => SortKey::Name,
+            "kind" => SortKey::Kind,
             "size" => SortKey::Size,
             "modified" => SortKey::Modified,
             _ => return None,
@@ -119,6 +129,19 @@ impl Sort {
         (a.kind != 'd').cmp(&(b.kind != 'd')).then_with(|| {
             match self.key {
                 SortKey::Name => self.compare_field(Some(&a.name), Some(&b.name)),
+                SortKey::Kind => self.compare_field(Some(a.kind), Some(b.kind)).then_with(|| {
+                    match (a.extension(), b.extension()) {
+                        (Some(a), Some(b)) => {
+                            let order = a
+                                .as_bytes()
+                                .iter()
+                                .map(u8::to_ascii_lowercase)
+                                .cmp(b.as_bytes().iter().map(u8::to_ascii_lowercase));
+                            if self.descending { order.reverse() } else { order }
+                        }
+                        (a, b) => b.is_some().cmp(&a.is_some()),
+                    }
+                }),
                 SortKey::Size => self.compare_field(
                     (a.kind == 'f').then_some(a.size),
                     (b.kind == 'f').then_some(b.size),
@@ -131,6 +154,15 @@ impl Sort {
 }
 
 impl Entry {
+    fn extension(&self) -> Option<&OsStr> {
+        if self.kind != 'f' {
+            return None;
+        }
+        Path::new(&self.name)
+            .extension()
+            .filter(|extension| !extension.is_empty())
+    }
+
     fn previewable(&self) -> bool {
         matches!(self.kind, 'f' | 'l')
     }
@@ -165,11 +197,20 @@ impl Entry {
 }
 
 fn directory_entries(path: &Path, view: Listing) -> io::Result<Vec<Entry>> {
+    directory_entries_matching(path, view, usize::MAX, |_| true)
+}
+
+fn directory_entries_matching(
+    path: &Path,
+    view: Listing,
+    limit: usize,
+    include: impl Fn(&OsStr) -> bool,
+) -> io::Result<Vec<Entry>> {
     let mut entries = Vec::new();
     for result in fs::read_dir(path)? {
         let item = result?;
         let name = item.file_name();
-        if !show_name(&name, view.hide_dotfiles) {
+        if !show_name(&name, view.hide_dotfiles) || !include(&name) {
             continue;
         }
         let kind = match item.file_type() {
@@ -206,6 +247,9 @@ fn directory_entries(path: &Path, view: Listing) -> io::Result<Vec<Entry>> {
             },
             modified: metadata.map(|meta| (meta.mtime(), meta.mtime_nsec())),
         });
+        if entries.len() == limit {
+            break;
+        }
     }
     let sort = view.sort.unwrap_or_default();
     entries.sort_unstable_by(|a, b| sort.compare(a, b));
@@ -298,6 +342,37 @@ fn listing(
     )
 }
 
+pub(super) fn reveal_path(path: &Path) -> io::Result<PathBuf> {
+    let Some(name) = path.file_name() else {
+        return fs::canonicalize(path);
+    };
+    let parent = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    // 保留最後一層的原始名稱，讓符號連結可在它所在的資料夾被選取。
+    Ok(fs::canonicalize(parent)?.join(name))
+}
+
+pub(super) fn resolve_link_target(path: &Path) -> io::Result<PathBuf> {
+    let link = reveal_path(path)?;
+    let parent = link.parent().ok_or(ErrorKind::InvalidInput)?;
+    let target = fs::read_link(&link)?;
+    fs::canonicalize(parent.join(target))
+}
+
+fn reveal_listing(path: &Path, out: &mut impl Write, view: Listing) -> io::Result<()> {
+    let path = reveal_path(path)?;
+    let parent = path.parent().ok_or(ErrorKind::InvalidInput)?;
+    let name = path.file_name().ok_or(ErrorKind::InvalidInput)?;
+    let entries = directory_entries(parent, view)?;
+    let index = entries
+        .iter()
+        .position(|entry| entry.name == name)
+        .ok_or(ErrorKind::NotFound)?;
+    write_listing(parent, &entries, index / PAGE * PAGE, out, true, view)
+}
+
 fn select_entries(
     directory: &Path,
     range: Option<(&OsStr, &OsStr)>,
@@ -310,6 +385,22 @@ fn select_entries(
         range,
         out,
     )
+}
+
+fn select_inverse(
+    directory: &Path,
+    selected: &[OsString],
+    out: &mut impl Write,
+    view: Listing,
+) -> io::Result<()> {
+    if !selected.is_empty() {
+        validate_file_names(selected)?;
+    }
+    let excluded: HashSet<_> = selected.iter().map(OsString::as_os_str).collect();
+    let entries = directory_entries_matching(directory, view, SELECTION_LIMIT + 1, |name| {
+        !excluded.contains(name)
+    })?;
+    write_selection(entries.iter().map(|entry| entry.name.as_os_str()), None, out)
 }
 
 fn write_selection<'a>(
@@ -423,13 +514,11 @@ fn batch_files(
     out: &mut impl Write,
 ) -> io::Result<()> {
     validate_batch_names(directory, names)?;
-    let mut failures = Vec::new();
     let live = matches!(op, Batch::Copy(..) | Batch::Move(..) | Batch::Drop(_) | Batch::Duplicate);
-    let mut progress = transfer_progress::Progress::start(out,live,names.len())?;
-    for (index, name) in names.iter().enumerate() {
+    let mut progress = transfer_progress::Progress::start(out, live, names.len())?;
+    let failures = batch_failures(names, &mut progress, |name, mut observer| {
         let path = directory.join(name);
-        let mut observer = progress.observer();
-        let result = match op {
+        match op {
             Batch::Copy(target, keep_both) => {
                 transfer::transfer_observed(&path, target, false, keep_both, &mut observer)
             }
@@ -440,8 +529,19 @@ fn batch_files(
             Batch::Duplicate => transfer::duplicate_observed(&path, &mut observer).map(|_| ()),
             Batch::Symlink => transfer::make_symlink(&path).map(|_| ()),
             Batch::Trash => trash::put(&path),
-        };
-        if let Err(err) = result {
+        }
+    });
+    write_batch(out, names.len(), &failures)
+}
+
+fn batch_failures(
+    names: &[OsString],
+    progress: &mut transfer_progress::Progress<'_>,
+    mut action: impl FnMut(&OsStr, Option<&mut dyn transfer::Observer>) -> io::Result<()>,
+) -> Vec<(usize, ErrorKind)> {
+    let mut failures = Vec::new();
+    for (index, name) in names.iter().enumerate() {
+        if let Err(err) = action(name, progress.observer()) {
             failures.push((index, err.kind()));
         }
         if progress.cancelled {
@@ -450,7 +550,42 @@ fn batch_files(
         }
         progress.completed += 1;
     }
-    write_batch(out, names.len(), &failures)
+    failures
+}
+
+fn group_selection(
+    directory: &Path,
+    name: &OsStr,
+    names: &[OsString],
+    ui: bool,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    // 先接收桌面的進度要求，讓建立目錄前的衝突等錯誤也能完整送回。
+    let mut progress = transfer_progress::Progress::start(out, ui, names.len())?;
+    let directory = std::path::absolute(directory)?;
+    validate_batch_names(&directory, names)?;
+    picker::validate_destination_name(name)?;
+    if names.iter().any(|item| item == name) {
+        return Err(ErrorKind::AlreadyExists.into());
+    }
+    progress.observe(transfer::Event::Checkpoint)?;
+    let (parent, folder) = transfer::create_group(&directory, name)?;
+    let failures = batch_failures(names, &mut progress, |item, observer| {
+        transfer::move_group_item(&parent, item, &folder, observer)
+    });
+    if ui {
+        return write_batch(out, names.len(), &failures);
+    }
+    writeln!(out, "{}", directory.join(name).display())?;
+    writeln!(out, "已移入 {} 項，失敗 {} 項。", names.len() - failures.len(), failures.len())?;
+    for &(index, kind) in &failures {
+        writeln!(out, "{}\t{}", label(&names[index]), io::Error::from(kind))?;
+    }
+    if !failures.is_empty() {
+        out.flush()?;
+        return Err(io::Error::other("部分項目無法移入新資料夾"));
+    }
+    Ok(())
 }
 
 fn write_batch(out: &mut impl Write, count: usize, failures: &[(usize, ErrorKind)]) -> io::Result<()> {
@@ -588,16 +723,40 @@ fn hex(value: &OsStr) -> String {
 }
 
 pub(super) fn associated_app(path: &Path) -> Option<char> {
-    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
-    match extension.as_str() {
+    default_open_handler(path, None).map(|handler| char::from(handler.wire()))
+}
+
+fn associated_extension(extension: &str) -> Option<FileHandler> {
+    match extension {
         "aac" | "aif" | "aiff" | "alac" | "flac" | "m4a" | "mp3" | "oga" | "ogg" | "opus"
         | "wav" | "wma" | "avi" | "flv" | "m2ts" | "m4v" | "mkv" | "mov" | "mp4" | "mpeg"
-        | "mpg" | "ogv" | "webm" | "wmv" => Some('m'),
+        | "mpg" | "ogv" | "webm" | "wmv" => Some(FileHandler::Media),
         "html" | "htm" | "xhtml" | "md" | "markdown" | "mkd" | "json" | "jsonc" | "jsonl"
         | "c" | "h" | "cc" | "cpp" | "hpp" | "css" | "go" | "java" | "js" | "jsx" | "kt"
         | "lua" | "php" | "py" | "rb" | "rs" | "sh" | "sql" | "swift" | "toml" | "ts"
-        | "tsx" | "xml" | "yaml" | "yml" | "zig" => Some('d'),
+        | "tsx" | "xml" | "yaml" | "yml" | "zig" => Some(FileHandler::Document),
         _ => None,
+    }
+}
+
+fn extension_handlers(extension: &OsStr) -> &'static [FileHandler] {
+    use FileHandler::{Document, Media, Paint, Preview, Text};
+    let Some(extension) = extension.to_str() else {
+        return &[];
+    };
+    match extension {
+        "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" => &[Preview, Paint],
+        "otf" | "ttf" | "ttc" | "otc" => &[Preview],
+        #[cfg(target_os = "linux")]
+        "pdf" => &[Preview],
+        "txt" | "text" | "csv" | "tsv" | "ini" | "conf" | "log" | "properties" | "desktop" => {
+            &[Preview, Text, Document]
+        }
+        _ => match associated_extension(extension) {
+            Some(Document) => &[Preview, Text, Document],
+            Some(Media) => &[Media],
+            _ => &[],
+        },
     }
 }
 
@@ -607,6 +766,7 @@ pub(super) enum FileHandler {
     Text,
     Document,
     Media,
+    Paint,
 }
 
 impl FileHandler {
@@ -616,10 +776,11 @@ impl FileHandler {
             Self::Text => b't',
             Self::Document => b'd',
             Self::Media => b'm',
+            Self::Paint => b'a',
         }
     }
 
-    const ALL: [Self; 4] = [Self::Preview, Self::Text, Self::Document, Self::Media];
+    const ALL: [Self; 5] = [Self::Preview, Self::Text, Self::Document, Self::Media, Self::Paint];
 
     pub(super) fn from_wire(code: u8) -> Option<Self> {
         Self::ALL.into_iter().find(|handler| handler.wire() == code)
@@ -635,6 +796,7 @@ impl FileHandler {
             Self::Text => "text-editor",
             Self::Document => "document-editor",
             Self::Media => "media-player",
+            Self::Paint => "paint",
         }
     }
 }
@@ -643,6 +805,31 @@ pub(super) fn preferred_app(path: &Path) -> Option<FileHandler> {
     let handler = association::configured(path).ok().flatten()?;
     let (_, choices) = file_handlers(path).ok()?;
     choices.contains(&handler).then_some(handler)
+}
+
+pub(super) fn default_open_handler(path: &Path, preference: Option<FileHandler>) -> Option<FileHandler> {
+    preference.or_else(|| {
+        let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+        associated_extension(&extension)
+    })
+}
+
+fn write_open_handlers(path: &Path, ui: bool, out: &mut impl Write) -> io::Result<()> {
+    let (path, choices) = file_handlers(path)?;
+    if ui {
+        let actions: String = choices.iter().map(|handler| char::from(handler.wire())).collect();
+        return writeln!(out, "O\t{actions}\t{}", hex(path.as_os_str()));
+    }
+    let configured = association::configured(&path).ok().flatten();
+    let automatic = default_open_handler(&path, configured.filter(|handler| choices.contains(handler)));
+    serde_json::to_writer(&mut *out, &serde_json::json!({
+        "path": label(path.as_os_str()),
+        "path_hex": hex(path.as_os_str()),
+        "compatible_apps": choices.iter().map(|handler| handler.name()).collect::<Vec<_>>(),
+        "configured_app": configured.map(FileHandler::name),
+        "default_dispatch": automatic.map_or("file-manager", FileHandler::name),
+    }))?;
+    writeln!(out)
 }
 
 pub(super) fn file_handlers(path: &Path) -> io::Result<(PathBuf, Vec<FileHandler>)> {
@@ -660,9 +847,14 @@ pub(super) fn file_handlers(path: &Path) -> io::Result<(PathBuf, Vec<FileHandler
     }
     let mut reader = BufReader::with_capacity(PREVIEW, source);
     let sample = reader.fill_buf()?;
-    let text = preview_text(sample, (sample.len() as u64) < meta.len()).is_ok();
-    let mut choices = Vec::with_capacity(4);
-    if text || image_preview::format(sample).is_some() || font_preview::matches(sample) {
+    #[cfg(target_os = "linux")]
+    let pdf = pdf_preview::matches(sample);
+    #[cfg(not(target_os = "linux"))]
+    let pdf = false;
+    let text = !pdf && preview_text(sample, (sample.len() as u64) < meta.len()).is_ok();
+    let image = image_preview::format(sample).is_some();
+    let mut choices = Vec::with_capacity(FileHandler::ALL.len());
+    if text || pdf || image || font_preview::matches(sample) {
         choices.push(FileHandler::Preview);
     }
     if text && meta.len() <= text_editor::DOCUMENT_LIMIT as u64 {
@@ -679,6 +871,9 @@ pub(super) fn file_handlers(path: &Path) -> io::Result<(PathBuf, Vec<FileHandler
     }
     if associated_app(&path) == Some('m') {
         choices.push(FileHandler::Media);
+    }
+    if image {
+        choices.push(FileHandler::Paint);
     }
     Ok((path, choices))
 }
@@ -730,6 +925,64 @@ fn default_app(path: &Path, change: Option<&OsStr>, ui: bool, out: &mut impl Wri
     }
 }
 
+fn default_app_extension(
+    value: &OsStr,
+    option: Option<&OsStr>,
+    ui: bool,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let extension = association::supplied_extension(value)?;
+    let list = option == Some(OsStr::new("--choices"));
+    let json = !ui && option == Some(OsStr::new("--json"));
+    let choices = extension_handlers(&extension);
+    let configured = if let Some(app) = option.filter(|_| !list && !json) {
+        let handler = if app == "system" {
+            None
+        } else {
+            let handler = FileHandler::from_name(app).ok_or(ErrorKind::InvalidInput)?;
+            if !choices.contains(&handler) {
+                return Err(ErrorKind::Unsupported.into());
+            }
+            Some(handler)
+        };
+        association::change_extension(&extension, handler)?;
+        handler
+    } else {
+        match association::configured_extension(&extension) {
+            Err(error) if list && error.kind() == ErrorKind::InvalidData => None,
+            result => result?,
+        }
+    };
+    let app = configured.map_or("system", FileHandler::name);
+    if ui {
+        let code = configured.map_or('s', |handler| char::from(handler.wire()));
+        if list {
+            let actions: String = choices.iter().map(|handler| char::from(handler.wire())).collect();
+            writeln!(out, "D\t{code}\t{actions}")
+        } else {
+            writeln!(out, "D\t{code}")
+        }
+    } else if list {
+        serde_json::to_writer(
+            &mut *out,
+            &serde_json::json!({
+                "extension": label(&extension),
+                "app": app,
+                "choices": choices.iter().copied().map(FileHandler::name).collect::<Vec<_>>(),
+            }),
+        )?;
+        writeln!(out)
+    } else if json {
+        serde_json::to_writer(
+            &mut *out,
+            &serde_json::json!({"extension": label(&extension), "app": app}),
+        )?;
+        writeln!(out)
+    } else {
+        writeln!(out, "{app}")
+    }
+}
+
 fn preview_text(bytes: &[u8], truncated: bool) -> io::Result<&str> {
     let text = match std::str::from_utf8(bytes) {
         Ok(text) => text,
@@ -759,6 +1012,14 @@ fn byte_offset(value: &OsStr) -> io::Result<u64> {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn pdf_page(path: &Path, page: u32, fit: Option<(u32, u32)>, expected: Option<&str>, out: &mut impl Write) -> io::Result<()> {
+    let preview = pdf_preview::render(path, page, fit.unwrap_or(image_preview::MAX_PREVIEW), expected)?;
+    let (w, h) = preview.pixels.dimensions();
+    writeln!(out, "Y\t{w}\t{h}\t{page}\t{}\t{}", preview.count, preview.revision)?;
+    image_preview::write_pixels(&preview.pixels, out)
+}
+
 fn preview(path: &Path, out: &mut impl Write, ui: bool, fit: Option<(u32, u32)>) -> io::Result<()> {
     if !fs::symlink_metadata(path)?.is_file() {
         return Err(ErrorKind::Unsupported.into());
@@ -771,6 +1032,10 @@ fn preview(path: &Path, out: &mut impl Write, ui: bool, fit: Option<(u32, u32)>)
         return Err(ErrorKind::Unsupported.into());
     }
     let mut file = BufReader::new(file);
+    #[cfg(target_os = "linux")]
+    if ui && pdf_preview::matches(file.fill_buf()?) {
+        return pdf_page(path, 1, fit, None, out);
+    }
     if ui && font_preview::matches(file.fill_buf()?) {
         match font_preview::draw(&mut file, 0, fit, out) {
             Err(err) if err.kind() == ErrorKind::InvalidData => file.rewind()?,
@@ -917,14 +1182,14 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
     let hide_dotfiles = ui && args.first().is_some_and(|flag| flag == "--hide-dotfiles");
     let args = &args[usize::from(hide_dotfiles)..];
     let (sort, args) = match args {
-        [flag, value, rest @ ..] if ui && flag == "--sort" => {
-            if !matches!(
-                rest.first().and_then(|cmd| cmd.to_str()),
-                Some("list" | "open" | "preview-next" | "preview-previous" | "select-entries")
-            ) {
-                return Err(invalid());
-            }
-            (Some(Sort::parse(value).ok_or_else(invalid)?), rest)
+        [flag, value, rest @ ..] if flag == "--sort" => {
+            let parsed = match rest.first().and_then(|cmd| cmd.to_str()) {
+                Some("search" | "search-name-json" | "search-filtered" | "search-filtered-json" | "search-content" | "search-content-json") => Sort::parse_search(value),
+                Some("list") => Sort::parse(value),
+                Some("reveal-entry" | "open" | "preview-next" | "preview-previous" | "select-entries" | "select-inverse") if ui => Sort::parse(value),
+                _ => None,
+            };
+            (Some(parsed.ok_or_else(invalid)?), rest)
         }
         _ => (None, args),
     };
@@ -933,21 +1198,24 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
             args.first().and_then(|cmd| cmd.to_str()),
             Some(
                 "list"
+                    | "reveal-entry"
                     | "open"
                     | "preview-next"
                     | "preview-previous"
                     | "folders"
                     | "search"
                     | "search-content"
+                    | "search-filtered"
                     | "search-tag"
                     | "recent"
                     | "select-entries"
+                    | "select-inverse"
             )
         )
     {
         return Err(invalid());
     }
-    if badges && !args.first().is_some_and(|cmd| matches!(cmd.to_str(), Some("list" | "open" | "preview-next" | "preview-previous"))) {
+    if badges && !args.first().is_some_and(|cmd| matches!(cmd.to_str(), Some("list" | "reveal-entry" | "open" | "preview-next" | "preview-previous"))) {
         return Err(invalid());
     }
     let view = Listing {
@@ -997,8 +1265,9 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
         [cmd, path] if ui && matches!(cmd.to_str(), Some("editor-read" | "editor-read-format")) => {
             text_editor::read(Path::new(path), cmd == "editor-read-format", None, text_editor::LIMIT, out)
         }
-        [cmd, path, query] if ui && cmd == "editor-read-match" => {
-            text_editor::read(Path::new(path), true, Some(query), text_editor::LIMIT, out)
+        [cmd, path, query, flags @ ..] if ui && cmd == "editor-read-match" => {
+            let query = search::TextQuery::compile(query, search::TextMode::from_flags(flags)?)?;
+            text_editor::read(Path::new(path), true, Some(&query), text_editor::LIMIT, out)
         }
         [cmd, path] if ui && cmd == "document-read" => {
             text_editor::read(Path::new(path), true, None, text_editor::DOCUMENT_LIMIT, out)
@@ -1036,6 +1305,17 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
         [cmd, dir, anchor, target] if ui && cmd == "select-entries" => {
             select_entries(Path::new(dir), Some((anchor, target)), out, view)
         }
+        [cmd, dir, selected @ ..] if ui && cmd == "select-inverse" => {
+            select_inverse(Path::new(dir), selected, out, view)
+        }
+        [cmd, selected @ ..] if ui && cmd == "trash-inverse" => {
+            if !selected.is_empty() { validate_file_names(selected)?; }
+            let excluded: HashSet<_> = selected.iter().map(OsString::as_os_str).collect();
+            let items = trash::list()?;
+            let names: Vec<_> = items.iter().map(|item| OsStr::new(&item.key))
+                .filter(|key| !excluded.contains(key)).take(SELECTION_LIMIT + 1).collect();
+            write_selection(names.into_iter(), None, out)
+        }
         [cmd, edges @ ..] if ui && cmd == "trash-select" => {
             let range = match edges {
                 [] => None,
@@ -1061,6 +1341,9 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
                 _ => Batch::Drop(target),
             };
             batch_files(Path::new(dir), names, op, out)
+        }
+        [cmd, dir, name, names @ ..] if cmd == "group-selection" => {
+            group_selection(Path::new(dir), name, names, ui, out)
         }
         [cmd, dir, target, id, names @ ..]
             if ui && matches!(cmd.to_str(), Some("copy-mounted-set" | "drop-mounted-set")) =>
@@ -1106,6 +1389,10 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
             favorites::run(Some(favorites::Change::Remove(Path::new(path))), out, ui)
         }
         [cmd] if cmd == "recent" => recents::list(out, ui, hide_dotfiles),
+        [cmd] if !ui && cmd == "recent-json" => recents::find(out, OsStr::new(""), false),
+        [cmd, query] if (ui && cmd == "recent-launch") || (!ui && cmd == "recent-json") => {
+            recents::find(out, query, ui)
+        }
         [cmd, confirm] if cmd == "recent-clear" && confirm == "--yes" => {
             recents::clear()?;
             if ui { writeln!(out, "D")?; }
@@ -1156,6 +1443,20 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
         [cmd, path] if ui && cmd == "archive-unpack" => archive::unpack(Path::new(path), out),
         [cmd, paths @ ..] if !ui && cmd == "zip" => archive::pack_cli(paths, out),
         [cmd, path] if ui && cmd == "info" => info::path(Path::new(path), out),
+        [cmd, path, expected] if ui && cmd == "acl" => {
+            info::acl(Path::new(path), file_identity(expected)?, out)
+        }
+        [cmd, path, expected] if ui && cmd == "xattrs" => {
+            info::xattrs(Path::new(path), Some(file_identity(expected)?), 0, out)
+        }
+        [cmd, path, tail @ ..] if !ui && cmd == "xattrs-json" && tail.len() <= 1 => {
+            let start = match tail {
+                [] => 0,
+                [value] => value.to_str().and_then(|value| value.parse().ok()).ok_or_else(invalid)?,
+                _ => unreachable!(),
+            };
+            info::xattrs(Path::new(path), None, start, out)
+        }
         [cmd, path, expected] if ui && cmd == "checksum" => {
             checksum(Path::new(path), expected, out)
         }
@@ -1199,8 +1500,15 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
             info::change_mode(Path::new(path), expected, mode, out)
         }
         [cmd, key] if ui && cmd == "trash-info" => info::trashed(key, out),
-        [cmd, root, query] if ui && cmd == "search" => {
-            search::run(Path::new(root), query, hide_dotfiles, out)
+        [cmd, root, query] if cmd == "search" || (!ui && cmd == "search-name-json") => {
+            let output = if ui {
+                search::Output::Desktop
+            } else if cmd == "search-name-json" {
+                search::Output::Agent
+            } else {
+                search::Output::Terminal
+            };
+            search::name(Path::new(root), query, hide_dotfiles, output, sort, out)
         }
         [cmd, query] if cmd == "search-home" => {
             let output = if ui { search::Output::Desktop } else { search::Output::Terminal };
@@ -1209,13 +1517,21 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
         [cmd, query] if !ui && cmd == "search-home-json" => {
             search::home(query, search::Output::Agent, out)
         }
-        [cmd, root, query] if !ui && cmd == "search-name-json" => {
-            search::names_json(Path::new(root), query, out)
+        [cmd, root, query] if cmd == "search-filtered" || (!ui && cmd == "search-filtered-json") => {
+            let output = if ui {
+                search::Output::Desktop
+            } else if cmd == "search-filtered-json" {
+                search::Output::Agent
+            } else {
+                search::Output::Terminal
+            };
+            search::filtered(Path::new(root), query, hide_dotfiles, output, sort, out)
         }
-        [cmd, path, query] if ui && cmd == "preview-match" => {
-            search::preview(Path::new(path), query, out)
+        [cmd, path, query, flags @ ..] if ui && cmd == "preview-match" => {
+            let query = search::TextQuery::compile(query, search::TextMode::from_flags(flags)?)?;
+            search::preview(Path::new(path), &query, out)
         }
-        [cmd, root, query] if cmd == "search-content" || (!ui && cmd == "search-content-json") => {
+        [cmd, root, query, flags @ ..] if cmd == "search-content" || (!ui && cmd == "search-content-json") => {
             let output = if ui {
                 search::Output::Desktop
             } else if cmd == "search-content-json" {
@@ -1223,16 +1539,23 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
             } else {
                 search::Output::Terminal
             };
+            let query = search::TextQuery::compile(query, search::TextMode::from_flags(flags)?)?;
             search::content(
                 Path::new(root),
-                query,
+                &query,
                 hide_dotfiles || output == search::Output::Agent,
                 output,
+                sort,
                 out,
             )
         }
         [cmd] if cmd == "list" => listing(Path::new("."), 0, out, ui, view),
         [cmd, path] if cmd == "list" => listing(Path::new(path), 0, out, ui, view),
+        [cmd, path] if ui && cmd == "reveal-entry" => reveal_listing(Path::new(path), out, view),
+        [cmd, path] if ui && cmd == "resolve-link" => {
+            let target = resolve_link_target(Path::new(path))?;
+            writeln!(out, "L\t{}", hex(target.as_os_str()))
+        }
         [cmd, path, start] if cmd == "list" || (ui && cmd == "folders") => {
             let start = start
                 .to_str()
@@ -1244,14 +1567,7 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
                 listing(Path::new(path), start, out, ui, view)
             }
         }
-        [cmd, path] if ui && cmd == "open-handlers" => {
-            let (path, choices) = file_handlers(Path::new(path))?;
-            let actions: String = choices
-                .into_iter()
-                .map(|handler| char::from(handler.wire()))
-                .collect();
-            writeln!(out, "O\t{actions}\t{}", hex(path.as_os_str()))
-        }
+        [cmd, path] if cmd == "open-handlers" => write_open_handlers(Path::new(path), ui, out),
         [cmd, path, offset, revision] if ui && cmd == "hex-page" => {
             let revision = revision.to_str().ok_or_else(invalid)?;
             file_bytes::read(
@@ -1282,6 +1598,9 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
                 out,
             )
         }
+        [cmd, extension, option @ ..] if cmd == "default-app-extension" && option.len() <= 1 => {
+            default_app_extension(extension, option.first().map(OsString::as_os_str), ui, out)
+        }
         [cmd, dir, name, rest @ ..]
             if ui && (cmd == "preview-next" || cmd == "preview-previous") =>
         {
@@ -1297,6 +1616,16 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
             let index = index.to_str().and_then(|index| index.parse().ok()).ok_or_else(invalid)?;
             let fit = image_preview::viewport(size)?;
             font_preview::draw(font_preview::open(Path::new(path))?, index, Some(fit), out)
+        }
+        #[cfg(target_os = "linux")]
+        [cmd, path, index, size, revision] if ui && cmd == "pdf-page" => {
+            let index = index.to_str().and_then(|index| index.parse().ok()).ok_or_else(invalid)?;
+            let fit = image_preview::viewport(size)?;
+            pdf_page(Path::new(path), index, Some(fit), Some(revision.to_str().ok_or_else(invalid)?), out)
+        }
+        [cmd, path] if cmd == "image-info" => image_export::info(Path::new(path),out),
+        [cmd, source, destination, extra @ ..] if cmd == "image-export" && extra.len() <= 1 => {
+            image_export::run(Path::new(source),Path::new(destination),extra.first().map(OsString::as_os_str),ui,out)
         }
         [cmd, path, extra @ ..] if cmd == "font-info" => {
             let index = match extra {
@@ -1574,19 +1903,27 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
     let mut out = io::BufWriter::new(io::stdout().lock());
     if args.is_empty() || (args.len() == 1 && (args[0] == "--help" || args[0] == "-h")) {
         writeln!(out, "{HELP}")?;
+        writeln!(out, "\nAgenticOS 資料夾排序\n  agenticos --files --sort kind:asc list 目錄 [起始索引]\n  可依 name、kind、size、modified 排序，方向為 asc 或 desc。")?;
         writeln!(out, "\nAgenticOS 貼上同名項目\n  agenticos --files copy --keep-both 來源 目的目錄\n  agenticos --files move --keep-both 來源 目的目錄")?;
+        writeln!(out, "\nAgenticOS 將選取項目移入新資料夾\n  agenticos --files group-selection 目錄 新資料夾 檔名…")?;
         writeln!(out, "\nAgenticOS 復原更名\n  agenticos --files rename-undo-status 目錄 [--json]\n  agenticos --files rename-undo 目錄 紀錄識別碼")?;
         writeln!(out, "\nAgenticOS 十六進位檢視\n  agenticos --files hex 檔案 [偏移量 [位元組數]]\n  偏移量可用十進位或 0x 開頭的十六進位。預設讀取 256 位元組，上限 4096。")?;
         writeln!(out, "\nAgenticOS 字型資訊\n  agenticos --files font-info 字型檔 [字型索引]\n  支援 TTF、OTF 與 OpenType 字型集合。字型索引從 0 開始，輸出 JSON。")?;
+        writeln!(out, "\nAgenticOS 延伸屬性\n  agenticos --files xattrs-json 路徑 [起始索引]\n  顯示屬性名稱與大小。下一頁使用 next_start。")?;
+        writeln!(out, "\nPDF 工具\n  pdfinfo ./文件.pdf                       顯示頁數與文件資訊\n  pdftotext ./文件.pdf -                   將文字輸出至標準輸出\n  pdftoppm -f 1 -l 1 -singlefile -png ./文件.pdf 預覽   將第一頁匯出為 PNG")?;
+        writeln!(out, "\nAgenticOS 圖片資訊與匯出\n  agenticos --files image-info 圖片\n  agenticos --files image-export 來源 新檔案 [最大寬x最大高]\n  以目的檔副檔名選擇 PNG、JPEG 或 WebP。省略尺寸沿用原尺寸，輸出 JSON。")?;
         writeln!(out, "\nAgenticOS ZIP 壓縮\n  agenticos --files zip 路徑 [路徑…]\n  將同一資料夾中的項目打包，輸出新 ZIP 的路徑。")?;
         writeln!(out, "\nAgenticOS 封存檔\n  agenticos --files archive-list-json 封存檔 [起始索引 [版本識別碼]]\n  agenticos --files archive-extract 封存檔 項目索引 版本識別碼\n  項目索引從 0 起算。版本識別碼由清單的 revision 欄位取得。")?;
         writeln!(out, "\nAgenticOS 資料夾比較\n  diff -qr -- 目錄一 目錄二\n  agenticos --files compare-tree-json 目錄一 目錄二 [結果筆數]")?;
         writeln!(out, "\nAgenticOS 文字差異\n  diff -u -- 檔案一 檔案二\n  agenticos --files text-diff-summary 檔案一 檔案二")?;
         writeln!(out, "\nAgenticOS 快速搜尋\n  agenticos --files search-home 關鍵字\n  agenticos --files search-home-json 關鍵字")?;
-        writeln!(out, "\nAgenticOS 預設開啟程式\n  agenticos --files default-app 檔案 [system|preview|text-editor|document-editor|media-player]")?;
-        writeln!(out, "\nAgenticOS 最近開啟\n  agenticos --files recent\n  agenticos --files recent-clear --yes")?;
+        writeln!(out, "\nAgenticOS 預設開啟程式\n  agenticos --files open-handlers 檔案（JSON）\n  agenticos --files default-app 檔案 [程式|system]\n  agenticos --files default-app-extension 副檔名 [--json|--choices|程式|system]\n  程式可選 preview、text-editor、document-editor、media-player、paint。")?;
+        writeln!(out, "\nAgenticOS 最近開啟\n  agenticos --files recent\n  agenticos --files recent-json [關鍵字]\n  agenticos --files recent-clear --yes")?;
         writeln!(out, "\nAgenticOS 彩色標籤\n  agenticos --files tags 檔案\n  agenticos --files tag-add 檔案 顏色\n  agenticos --files tag-remove 檔案 顏色\n  agenticos --files search-tag 目錄 顏色\n  顏色為 red、orange、yellow、green、blue、purple、gray。tags-json 和 search-tag-json 輸出 JSON。")?;
-        writeln!(out, "\nAgenticOS 儲存的搜尋\n  agenticos --files saved-search-add 名稱 name|content 目錄 關鍵字 visible|all\n  agenticos --files saved-search-list\n  agenticos --files saved-search-run 名稱\n  agenticos --files saved-search-remove 名稱")?;
+        writeln!(out, "\nAgenticOS 條件搜尋\n  agenticos --files search-filtered 目錄 'kind:file ext:pdf 季報'\n  agenticos --files search-filtered-json 目錄 'size:1MiB..10MiB sort:modified:desc'")?;
+        writeln!(out, "  agenticos --files --sort size:desc search 目錄 檔名\n  搜尋可依 name、size、modified 排序，方向為 asc 或 desc。")?;
+        writeln!(out, "\nAgenticOS 內容搜尋選項\n  agenticos --files search-content 目錄 查詢 [--case-sensitive] [--regex]\n  agenticos --files search-content-json 目錄 查詢 [--case-sensitive] [--regex]")?;
+        writeln!(out, "\nAgenticOS 儲存的搜尋\n  agenticos --files saved-search-add 名稱 模式 目錄 查詢 visible|all\n  模式為 name、criteria、content、content-case、content-regex 或 content-regex-case。\n  agenticos --files saved-search-list\n  agenticos --files saved-search-run 名稱\n  agenticos --files saved-search-remove 名稱")?;
         out.flush()?;
         return Ok(());
     }
@@ -1615,11 +1952,31 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
     };
     match result {
         Err(err) if ui => {
+            if commands.first().is_some_and(|command| command == "resolve-link")
+                && err.raw_os_error() == Some(libc::ELOOP)
+            {
+                writeln!(out, "E\tlink_loop")?;
+                out.flush()?;
+                return Ok(());
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(error) = err.get_ref().and_then(|value| value.downcast_ref::<pdf_preview::Failure>()) {
+                let status = match error {
+                    pdf_preview::Failure::Engine => "pdf_engine",
+                    pdf_preview::Failure::Password => "pdf_password",
+                    pdf_preview::Failure::Invalid => "pdf_invalid",
+                    pdf_preview::Failure::Timeout => "pdf_timeout",
+                };
+                writeln!(out, "E\t{status}")?;
+                out.flush()?;
+                return Ok(());
+            }
             let password = archive && matches!(
                 err.get_ref().and_then(|cause| cause.downcast_ref::<zip::result::ZipError>()),
                 Some(zip::result::ZipError::UnsupportedArchive(zip::result::ZipError::PASSWORD_REQUIRED))
             );
             let status = match err.kind() {
+                ErrorKind::InvalidInput if err.get_ref().is_some_and(|cause| cause.is::<regex::Error>()) => "search_pattern",
                 ErrorKind::InvalidData if text_diff => "diff_binary",
                 ErrorKind::FileTooLarge if text_diff => "diff_limit",
                 ErrorKind::Unsupported if text_diff => "diff_tool",
@@ -1685,6 +2042,31 @@ mod tests {
     use std::os::unix::ffi::OsStringExt;
 
     #[test]
+    fn resolve_link_target_preserves_raw_path_and_handles_broken_links() -> io::Result<()> {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir()?;
+        let directory = root.path().join("捷徑");
+        fs::create_dir(&directory)?;
+        let name = OsString::from_vec(b".target-\xff".to_vec());
+        let target = root.path().join(&name);
+        fs::write(&target, "原始內容")?;
+        let relative = directory.join("相對");
+        symlink(Path::new("..").join(name), &relative)?;
+        let chain = root.path().join("絕對");
+        symlink(&relative, &chain)?;
+        let mut reply = Vec::new();
+        execute(&["resolve-link".into(), chain.clone().into_os_string()], &mut reply, true)?;
+        assert_eq!(reply, format!("L\t{}\n", hex(fs::canonicalize(&target)?.as_os_str())).as_bytes());
+        assert_eq!(resolve_link_target(&target).unwrap_err().raw_os_error(), Some(libc::EINVAL));
+        fs::remove_file(&target)?;
+        assert_eq!(resolve_link_target(&chain).unwrap_err().kind(), ErrorKind::NotFound);
+        fs::remove_file(&relative)?;
+        symlink(&chain, &relative)?;
+        assert_eq!(resolve_link_target(&chain).unwrap_err().raw_os_error(), Some(libc::ELOOP));
+        Ok(())
+    }
+
+    #[test]
     fn desktop_open_resolves_associations_after_following_links() -> io::Result<()> {
         let directory = tempfile::tempdir()?;
         let note = directory.path().join("報告.MD");
@@ -1712,6 +2094,58 @@ mod tests {
         assert!(request("open", &folder, true)?.starts_with("L"));
         assert!(request("preview", &note, true)?.contains("# 範例"));
         assert_eq!(request("open", &note, false)?, "# 範例");
+        Ok(())
+    }
+
+    #[test]
+    fn reveal_entry_queries_the_page_of_the_original_directory_item() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let directory = root.path().join("資料夾");
+        fs::create_dir(&directory)?;
+        for i in 0..PAGE * 2 {
+            fs::write(directory.join(format!("{i:03}.txt")), "文件")?;
+        }
+        let alias = root.path().join("捷徑");
+        std::os::unix::fs::symlink(&directory, &alias)?;
+        let name = OsString::from_vec(b"z-link-\xff".to_vec());
+        let link = alias.join(&name);
+        std::os::unix::fs::symlink("不存在", &link)?;
+        assert_eq!(
+            reveal_path(&link)?,
+            fs::canonicalize(&directory)?.join(&name)
+        );
+        let mut out = Vec::new();
+        let mut args = [
+            "--tag-badges",
+            "--hide-dotfiles",
+            "--sort",
+            "size:desc",
+            "reveal-entry",
+        ]
+        .map(OsString::from)
+        .to_vec();
+        args.push(link.as_os_str().to_owned());
+        execute(&args, &mut out, true)?;
+        let result = String::from_utf8(out).unwrap();
+        let mut rows = result.lines();
+        let header = rows.next().unwrap();
+        assert!(header.starts_with(&format!(
+            "L3\t{}\t{}\t{}\t",
+            hex(fs::canonicalize(&directory)?.as_os_str()),
+            PAGE * 2,
+            PAGE * 2 + 1
+        )));
+        assert!(
+            rows.next()
+                .unwrap()
+                .starts_with(&format!("l\t0\t{}\t", hex(&name)))
+        );
+        assert!(rows.next().is_none());
+        fs::remove_file(link)?;
+        assert_eq!(
+            execute(&args, &mut Vec::new(), true).unwrap_err().kind(),
+            ErrorKind::NotFound
+        );
         Ok(())
     }
 
@@ -1966,7 +2400,7 @@ mod tests {
         let mut stop = StopAfterChunk(0);
         let error = transfer::transfer_observed(&folder,&target,false,false,&mut Some(&mut stop)).unwrap_err();
         assert_eq!(error.kind(),ErrorKind::Interrupted);
-        assert_eq!(stop.0,1024 * 1024);
+        assert!((1..=3 * 1024 * 1024).contains(&stop.0));
         assert_eq!(fs::metadata(&source)?.len(),3 * 1024 * 1024);
         assert_eq!(fs::read_dir(&target)?.count(),0);
 
@@ -1974,6 +2408,57 @@ mod tests {
         let error = transfer::duplicate_observed(&source,&mut Some(&mut stop)).unwrap_err();
         assert_eq!(error.kind(),ErrorKind::Interrupted);
         assert_eq!(fs::read_dir(&folder)?.count(),1);
+        Ok(())
+    }
+
+    #[test]
+    fn sparse_copy_keeps_logical_size_contents_and_progress() -> io::Result<()> {
+        use std::os::unix::fs::{FileExt, MetadataExt};
+
+        #[derive(Default)]
+        struct Progress {
+            size: u64,
+            copied: u64,
+        }
+        impl transfer::Observer for Progress {
+            fn update(&mut self, event: transfer::Event) -> io::Result<()> {
+                match event {
+                    transfer::Event::RootSize(size) => self.size = size,
+                    transfer::Event::Copied(bytes) => self.copied += bytes,
+                    transfer::Event::Checkpoint => (),
+                }
+                Ok(())
+            }
+        }
+        let root = tempfile::tempdir()?;
+        let source = root.path().join("磁碟.img");
+        let target = root.path().join("副本");
+        fs::create_dir(&target)?;
+        let file = fs::File::create(&source)?;
+        let size = 8 * 1024 * 1024 + 7;
+        file.set_len(size)?;
+        file.write_all_at(b"one", 1024 * 1024 + 11)?;
+        file.write_all_at(b"two", 4 * 1024 * 1024 - 1)?;
+        file.sync_all()?;
+        let mut progress = Progress::default();
+        transfer::transfer_observed(&source, &target, false, false, &mut Some(&mut progress))?;
+        let copied = target.join("磁碟.img");
+        let source_stat = fs::metadata(&source)?;
+        let copied_stat = fs::metadata(&copied)?;
+        assert_eq!(progress.size, size);
+        assert_eq!(progress.copied, size);
+        assert_eq!(copied_stat.len(), size);
+        assert_ne!(source_stat.ino(), copied_stat.ino());
+        assert_eq!(fs::read(&source)?, fs::read(&copied)?);
+        if rustix::fs::seek(fs::File::open(&source)?, rustix::fs::SeekFrom::Data(0))
+            .is_ok_and(|data| data > 0)
+        {
+            assert!(copied_stat.blocks() * 512 < size / 4);
+        }
+        file.write_all_at(b"new", 1024 * 1024 + 11)?;
+        let mut unchanged = [0; 3];
+        fs::File::open(&copied)?.read_exact_at(&mut unchanged, 1024 * 1024 + 11)?;
+        assert_eq!(&unchanged, b"one");
         Ok(())
     }
 

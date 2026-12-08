@@ -12,9 +12,10 @@ use std::{
     io::{self, Write},
     os::fd::BorrowedFd,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
-const USAGE: &str = "用法：agenticos-monitor disk-usage 絕對路徑 [1–16] [--json]";
+const USAGE: &str = "用法  agenticos-monitor disk-usage 絕對路徑 [1–16] [--files] [--types] [--json] [--progress]";
 const MAX_RANKED: usize = 16;
 const DIRECTORY: OFlags = OFlags::RDONLY
     .union(OFlags::CLOEXEC)
@@ -72,6 +73,7 @@ impl Usage {
 struct Frame {
     inode: u64,
     entries: Dir,
+    path_len: usize,
 }
 
 struct Scan {
@@ -81,6 +83,7 @@ struct Scan {
     skipped_mounts: u64,
     skipped_cycles: u64,
     duplicate_links: u64,
+    categories: Option<Categories>,
 }
 
 impl Scan {
@@ -103,13 +106,23 @@ impl Scan {
         }
     }
 
-    fn count(&mut self, info: Usage) -> u64 {
+    fn count(&mut self, info: Usage, name: &CStr) -> Option<u64> {
         if info.kind != FileType::Directory && info.links > 1 && !self.hardlinks.insert(info.inode)
         {
             self.duplicate_links += 1;
-            return 0;
+            return None;
         }
-        info.bytes
+        if let Some(categories) = &mut self.categories {
+            let category = if info.kind != FileType::RegularFile {
+                Category::Metadata
+            } else if info.links > 1 {
+                Category::HardLinks
+            } else {
+                Category::for_name(name.to_bytes())
+            };
+            categories.add(category, info.bytes);
+        }
+        Some(info.bytes)
     }
 
     fn descend(
@@ -118,13 +131,17 @@ impl Scan {
         parent: &Dir,
         name: &CStr,
         info: Usage,
-    ) -> (u64, Option<Frame>) {
+    ) -> (u64, Option<Frame>, bool) {
         if info.kind != FileType::Directory {
-            return (self.count(info), None);
+            let bytes = self.count(info, name);
+            return (bytes.unwrap_or(0), None, bytes.is_some() && info.kind == FileType::RegularFile);
         }
         if info.inode == self.root.inode || stack.iter().any(|frame| frame.inode == info.inode) {
             self.skipped_cycles += 1;
-            return (0, None);
+            return (0, None, false);
+        }
+        if let Some(categories) = &mut self.categories {
+            categories.add(Category::Metadata, info.bytes);
         }
         let child = (|| {
             let fd = fs::openat(parent.fd()?, name, DIRECTORY, Mode::empty())?;
@@ -141,13 +158,14 @@ impl Scan {
             Ok(entries) => Some(Frame {
                 inode: info.inode,
                 entries,
+                path_len: 0,
             }),
             Err(_) => {
                 self.read_errors += 1;
                 None
             }
         };
-        (info.bytes, frame)
+        (info.bytes, frame, false)
     }
 }
 
@@ -172,9 +190,157 @@ struct Report {
     duplicate_links: u64,
     mount_ids: bool,
     largest: Vec<Row>,
+    #[serde(flatten)]
+    files: Option<FileRanking>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    categories: Option<Vec<CategoryRow>>,
 }
 
-fn children(path: &Path, limit: usize, expected: Option<(fs::Dev, u64)>) -> Result<Report> {
+#[derive(Serialize)]
+struct FileRanking {
+    files_count: u64,
+    largest_files: Vec<Row>,
+}
+
+#[derive(Clone, Copy)]
+#[repr(usize)]
+enum Category {
+    Images, Audio, Video, Documents, Archives, Packages, DiskImages, Models, Code, HardLinks, Other, Metadata,
+}
+
+impl Category {
+    const ALL: [(Self, &'static str); 12] = [
+        (Self::Images, "images"), (Self::Audio, "audio"), (Self::Video, "video"),
+        (Self::Documents, "documents"), (Self::Archives, "archives"), (Self::Packages, "packages"),
+        (Self::DiskImages, "disk-images"), (Self::Models, "models"), (Self::Code, "code"),
+        (Self::HardLinks, "hard-links"), (Self::Other, "other"), (Self::Metadata, "metadata"),
+    ];
+
+    fn for_name(name: &[u8]) -> Self {
+        let Some(dot) = name.iter().rposition(|byte| *byte == b'.').filter(|dot| *dot > 0) else {
+            return Self::Other;
+        };
+        let ext = &name[dot + 1..];
+        let mut lower = [0; 16];
+        let Some(lower) = lower.get_mut(..ext.len()) else {
+            return Self::Other;
+        };
+        lower.copy_from_slice(ext);
+        lower.make_ascii_lowercase();
+        match &*lower {
+            b"png" | b"jpg" | b"jpeg" | b"gif" | b"webp" | b"svg" | b"bmp" | b"tif" | b"tiff"
+            | b"heic" | b"heif" | b"avif" | b"ico" | b"dng" => Self::Images,
+            b"mp3" | b"wav" | b"flac" | b"aac" | b"m4a" | b"ogg" | b"opus" | b"aiff" | b"alac" => Self::Audio,
+            b"mp4" | b"m4v" | b"mkv" | b"webm" | b"mov" | b"avi" | b"mpg" | b"mpeg" | b"wmv"
+            | b"flv" | b"m2ts" | b"ogv" => Self::Video,
+            b"txt" | b"md" | b"pdf" | b"rtf" | b"doc" | b"docx" | b"xls" | b"xlsx" | b"ppt"
+            | b"pptx" | b"odt" | b"ods" | b"odp" | b"pages" | b"numbers" | b"key" | b"epub"
+            | b"csv" | b"log" => Self::Documents,
+            b"zip" | b"tar" | b"gz" | b"bz2" | b"xz" | b"zst" | b"7z" | b"rar" | b"tgz"
+            | b"tbz2" | b"txz" => Self::Archives,
+            b"apk" | b"aosapp" | b"deb" | b"rpm" | b"appimage" | b"flatpak" | b"msi" | b"pkg" => Self::Packages,
+            b"iso" | b"img" | b"dmg" | b"qcow" | b"qcow2" | b"vdi" | b"vmdk" | b"vhd" | b"vhdx"
+            | b"ext4" | b"squashfs" | b"raw" => Self::DiskImages,
+            b"gguf" | b"safetensors" | b"onnx" | b"tflite" | b"mlmodel" => Self::Models,
+            b"c" | b"h" | b"cc" | b"cpp" | b"hpp" | b"rs" | b"zig" | b"go" | b"sh" | b"ps1"
+            | b"js" | b"jsx" | b"ts" | b"tsx" | b"py" | b"rb" | b"php" | b"swift" | b"java"
+            | b"kt" | b"cs" | b"html" | b"css" | b"sql" | b"json" | b"yaml" | b"yml" | b"toml"
+            | b"xml" => Self::Code,
+            _ => Self::Other,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct CategoryTotal { allocated_bytes: u64, items: u64 }
+
+#[derive(Default)]
+struct Categories([CategoryTotal; Category::ALL.len()]);
+
+#[derive(Serialize)]
+struct CategoryRow { kind: &'static str, allocated_bytes: u64, items: u64 }
+
+impl Categories {
+    fn add(&mut self, category: Category, bytes: u64) {
+        let total = &mut self.0[category as usize];
+        total.allocated_bytes = total.allocated_bytes.saturating_add(bytes);
+        total.items = total.items.saturating_add(1);
+    }
+
+    fn rows(self) -> Vec<CategoryRow> {
+        let mut rows: Vec<_> = Category::ALL.into_iter().filter_map(|(category, kind)| {
+            let CategoryTotal { allocated_bytes, items } = self.0[category as usize];
+            (items != 0).then_some(CategoryRow { kind, allocated_bytes, items })
+        }).collect();
+        rows.sort_by(|left, right| right.allocated_bytes.cmp(&left.allocated_bytes));
+        rows
+    }
+}
+
+type Ranked = (u64, Vec<u8>, FileType);
+
+fn rank_item(ranking: &mut Vec<Ranked>, limit: usize, name: &[u8], bytes: u64, kind: FileType) {
+    let rank = ranking.partition_point(|(n, s, _)| *n > bytes || (*n == bytes && s.as_slice() < name));
+    if rank < limit {
+        if ranking.len() == limit { ranking.pop(); }
+        ranking.insert(rank, (bytes, name.to_vec(), kind));
+    }
+}
+
+fn ranking_rows(ranking: Vec<Ranked>) -> Vec<Row> {
+    ranking.into_iter().map(|(allocated_bytes, raw_name, kind)| {
+        let text = String::from_utf8_lossy(&raw_name);
+        let name_base64 =
+            matches!(text, std::borrow::Cow::Owned(_)).then(|| STANDARD.encode(&raw_name));
+        Row {
+            name: text.into_owned(),
+            name_base64,
+            allocated_bytes,
+            raw_name,
+            kind: match kind {
+                FileType::Directory => "directory",
+                FileType::RegularFile => "file",
+                FileType::Symlink => "symlink",
+                _ => "other",
+            },
+        }
+    }).collect()
+}
+
+type ProgressCallback<'a> = &'a mut dyn FnMut(u64, u64) -> io::Result<()>;
+
+struct ScanProgress<'a> {
+    callback: Option<ProgressCallback<'a>>,
+    checked: u64,
+    allocated: u64,
+    next_update: Instant,
+}
+
+impl ScanProgress<'_> {
+    fn add(&mut self, bytes: u64) -> io::Result<()> {
+        if self.callback.is_none() {
+            return Ok(());
+        }
+        self.checked += 1;
+        self.allocated = self.allocated.saturating_add(bytes);
+        // 批次檢查單調時鐘，避免每筆中繼資料都觸發時鐘與畫面更新。
+        if self.checked % 64 == 0 && Instant::now() >= self.next_update {
+            self.report()?;
+        }
+        Ok(())
+    }
+
+    fn report(&mut self) -> io::Result<()> {
+        if let Some(callback) = &mut self.callback {
+            callback(self.checked, self.allocated)?;
+            self.next_update = Instant::now() + Duration::from_millis(125);
+        }
+        Ok(())
+    }
+}
+
+fn children(path: &Path, limit: usize, expected: Option<(fs::Dev, u64)>, file_paths: Option<usize>, types: bool,
+            callback: Option<ProgressCallback<'_>>) -> Result<Report> {
     let path: PathBuf = path.components().collect();
     let root = fs::open(&path, DIRECTORY, Mode::empty()).context("無法開啟指定目錄")?;
     let info =
@@ -190,10 +356,27 @@ fn children(path: &Path, limit: usize, expected: Option<(fs::Dev, u64)>) -> Resu
         skipped_mounts: 0,
         skipped_cycles: 0,
         duplicate_links: 0,
+        categories: types.then(Categories::default),
     };
+    if let Some(categories) = &mut scan.categories {
+        categories.add(Category::Metadata, info.bytes);
+    }
     let mut total = info.bytes;
+    let mut progress = ScanProgress {
+        callback, checked: 0, allocated: info.bytes, next_update: Instant::now(),
+    };
+    progress.report()?;
     let mut entries = 0;
-    let mut largest = Vec::<(u64, Vec<u8>, FileType)>::with_capacity(limit);
+    let mut largest = Vec::with_capacity(limit);
+    let mut files = Vec::new();
+    let mut files_count = 0;
+    let mut relative = Vec::new();
+    let mut rank_file = |name: &[u8], bytes| {
+        if file_paths.is_some_and(|max| name.len() <= max) {
+            files_count += 1;
+            rank_item(&mut files, limit, name, bytes, FileType::RegularFile);
+        }
+    };
     let mut stack = Vec::new();
     while let Some(entry) = root.read() {
         // Dir 在讀取錯誤後停止迭代，保留先前已取得的結果。
@@ -208,9 +391,19 @@ fn children(path: &Path, limit: usize, expected: Option<(fs::Dev, u64)>) -> Resu
         let Some(child) = scan.entry(&root, name) else {
             continue;
         };
-        let (mut bytes, frame) = scan.descend(&stack, &root, name, child);
-        stack.extend(frame);
+        let (mut bytes, frame, regular) = scan.descend(&stack, &root, name, child);
+        progress.add(bytes)?;
+        if regular { rank_file(name.to_bytes(), bytes); }
+        if let Some(mut frame) = frame {
+            if file_paths.is_some() {
+                relative.clear();
+                relative.extend_from_slice(name.to_bytes());
+                frame.path_len = relative.len();
+            }
+            stack.push(frame);
+        }
         while let Some(frame) = stack.last_mut() {
+            let parent_len = frame.path_len;
             let Some(entry) = frame.entries.read() else {
                 stack.pop();
                 continue;
@@ -228,22 +421,25 @@ fn children(path: &Path, limit: usize, expected: Option<(fs::Dev, u64)>) -> Resu
                 continue;
             };
             let parent = &stack.last().expect("目錄堆疊仍有目前的目錄").entries;
-            let (more, frame) = scan.descend(&stack, parent, item, info);
-            stack.extend(frame);
+            let (more, frame, regular) = scan.descend(&stack, parent, item, info);
+            progress.add(more)?;
+            if file_paths.is_some() && (frame.is_some() || regular) {
+                relative.truncate(parent_len);
+                relative.push(b'/');
+                relative.extend_from_slice(item.to_bytes());
+                if regular { rank_file(&relative, more); }
+            }
+            if let Some(mut frame) = frame {
+                frame.path_len = relative.len();
+                stack.push(frame);
+            }
             bytes = bytes.saturating_add(more);
         }
         entries += 1;
         total = total.saturating_add(bytes);
-        let name = name.to_bytes();
-        let rank =
-            largest.partition_point(|(n, s, _)| *n > bytes || (*n == bytes && s.as_slice() < name));
-        if rank < limit {
-            if largest.len() == limit {
-                largest.pop();
-            }
-            largest.insert(rank, (bytes, name.to_vec(), child.kind));
-        }
+        rank_item(&mut largest, limit, name.to_bytes(), bytes, child.kind);
     }
+    progress.report()?;
     Ok(Report {
         allocated_bytes: total,
         entries,
@@ -252,26 +448,9 @@ fn children(path: &Path, limit: usize, expected: Option<(fs::Dev, u64)>) -> Resu
         skipped_cycles: scan.skipped_cycles,
         duplicate_links: scan.duplicate_links,
         mount_ids: info.mount.is_some(),
-        largest: largest
-            .into_iter()
-            .map(|(allocated_bytes, raw_name, kind)| {
-                let text = String::from_utf8_lossy(&raw_name);
-                let name_base64 =
-                    matches!(text, std::borrow::Cow::Owned(_)).then(|| STANDARD.encode(&raw_name));
-                Row {
-                    name: text.into_owned(),
-                    name_base64,
-                    allocated_bytes,
-                    raw_name,
-                    kind: match kind {
-                        FileType::Directory => "directory",
-                        FileType::RegularFile => "file",
-                        FileType::Symlink => "symlink",
-                        _ => "other",
-                    },
-                }
-            })
-            .collect(),
+        largest: ranking_rows(largest),
+        files: file_paths.map(|_| FileRanking { files_count, largest_files: ranking_rows(files) }),
+        categories: scan.categories.map(Categories::rows),
     })
 }
 
@@ -287,7 +466,22 @@ fn write_ui(report: &Report, out: &mut impl Write) -> io::Result<()> {
     )?;
     // 保留摘要首行，舊桌面可繼續只讀取總計。
     writeln!(out, "R")?;
-    for row in &report.largest {
+    write_ui_rows(&report.largest, out)?;
+    if let Some(files) = &report.files {
+        writeln!(out, "F\t{}", files.files_count)?;
+        write_ui_rows(&files.largest_files, out)?;
+    }
+    if let Some(categories) = &report.categories {
+        writeln!(out, "C")?;
+        for row in categories {
+            writeln!(out, "{}\t{}\t{}", row.kind, row.allocated_bytes, row.items)?;
+        }
+    }
+    Ok(())
+}
+
+fn write_ui_rows(rows: &[Row], out: &mut impl Write) -> io::Result<()> {
+    for row in rows {
         let kind = match row.kind {
             "directory" => 'd',
             "file" => 'f',
@@ -310,16 +504,30 @@ fn write_ui(report: &Report, out: &mut impl Write) -> io::Result<()> {
 
 pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
     let path = PathBuf::from(args.next().context(USAGE)?);
-    let option = args.next();
-    if option.as_deref().is_some_and(|arg| arg == "--ui-summary") {
+    let mut option = args.next();
+    if option.as_deref().is_some_and(|arg| arg == "--ui-summary" || arg == "--ui-progress" ||
+        arg == "--ui-rankings" || arg == "--ui-categories") {
         let identity = args.next().context(USAGE)?;
         let (device, inode) = identity
             .to_str()
             .and_then(|id| id.split_once(':'))
             .context(USAGE)?;
         ensure!(path.is_absolute() && args.next().is_none(), USAGE);
-        match children(&path, MAX_RANKED, Some((device.parse()?, inode.parse()?))) {
-            Ok(report) => write_ui(&report, &mut io::stdout().lock())?,
+        let mut out = io::stdout().lock();
+        let mut report_progress = |checked, allocated| {
+            writeln!(out, "P\t{checked}\t{allocated}")?;
+            out.flush()
+        };
+        let mode = option.as_deref().and_then(std::ffi::OsStr::to_str);
+        let callback = (mode != Some("--ui-summary"))
+            .then_some(&mut report_progress as ProgressCallback<'_>);
+        let prefix: PathBuf = path.components().collect();
+        let prefix_len = prefix.as_os_str().len() + usize::from(prefix != Path::new("/"));
+        let file_paths = matches!(mode, Some("--ui-rankings" | "--ui-categories")).then(||
+            (libc::PATH_MAX as usize - 1).saturating_sub(prefix_len));
+        match children(&path, MAX_RANKED, Some((device.parse()?, inode.parse()?)),
+                       file_paths, mode == Some("--ui-categories"), callback) {
+            Ok(report) => write_ui(&report, &mut out)?,
             Err(error) => {
                 let code = match error.downcast_ref::<Errno>().copied() {
                     Some(Errno::STALE | Errno::NOTDIR | Errno::LOOP) => "changed",
@@ -327,37 +535,43 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
                     Some(Errno::ACCESS | Errno::PERM) => "permission",
                     _ => "io",
                 };
-                println!("E\t{code}");
+                writeln!(out, "E\t{code}")?;
             }
         }
         return Ok(());
     }
-    let (limit, json) = match option.as_deref() {
-        None => (10, false),
-        Some(flag) if flag == "--json" => (10, true),
-        Some(count) => {
+    let limit = match option.as_deref() {
+        Some(count) if count != "--json" && count != "--progress" && count != "--files" && count != "--types" => {
             let limit = count
                 .to_str()
                 .context(USAGE)?
                 .parse::<usize>()
                 .context(USAGE)?;
-            let json = match args.next().as_deref() {
-                None => false,
-                Some(flag) if flag == "--json" => true,
-                _ => anyhow::bail!(USAGE),
-            };
-            (limit, json)
+            option = args.next();
+            limit
         }
+        _ => 10,
     };
-    ensure!(
-        path.is_absolute() && (1..=MAX_RANKED).contains(&limit) && args.next().is_none(),
-        USAGE
-    );
-    let report = children(&path, limit, None)?;
+    let (mut json, mut show_progress, mut files, mut types) = (false, false, false, false);
+    for flag in option.into_iter().chain(args) {
+        match flag.to_str() {
+            Some("--json") if !json => json = true,
+            Some("--progress") if !show_progress => show_progress = true,
+            Some("--files") if !files => files = true,
+            Some("--types") if !types => types = true,
+            _ => anyhow::bail!(USAGE),
+        }
+    }
+    ensure!(path.is_absolute() && (1..=MAX_RANKED).contains(&limit), USAGE);
+    use super::system_io::size;
+    let mut report_progress = |checked, allocated| {
+        writeln!(io::stderr().lock(), "已掃描 {checked} 項 · 已配置 {}", size(allocated))
+    };
+    let callback = show_progress.then_some(&mut report_progress as ProgressCallback<'_>);
+    let report = children(&path, limit, None, files.then_some(usize::MAX), types, callback)?;
     if json {
         println!("{}", serde_json::to_string(&report)?);
     } else {
-        use super::system_io::size;
         println!(
             "已配置 {}，直屬項目 {}，讀取錯誤 {}，略過掛載點 {}，略過循環 {}，重複硬連結 {}",
             size(report.allocated_bytes),
@@ -367,8 +581,16 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
             report.skipped_cycles,
             report.duplicate_links
         );
+        if let Some(categories) = report.categories {
+            println!("ALLOCATED\tITEMS\tCATEGORY");
+            for row in categories {
+                println!("{}\t{}\t{}", size(row.allocated_bytes), row.items, row.kind);
+            }
+            if !files { return Ok(()); }
+        }
         println!("ALLOCATED\tTYPE\tNAME");
-        for row in report.largest {
+        let ranking = report.files.map_or(report.largest, |files| files.largest_files);
+        for row in ranking {
             print!(
                 "{}\t{}\t{}",
                 size(row.allocated_bytes),

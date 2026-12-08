@@ -38,10 +38,16 @@ uint surface(uvec2 q) {
     return p&0xffffffu;
 }
 uvec3 channels(uint p){return uvec3((p>>16u)&255u,(p>>8u)&255u,p&255u);}
-uvec3 filtered(uvec3 rgb,uint mode) {
+uvec3 adjusted(uvec3 rgb) {
+    uint mode=(f.layer_rgba>>8u)&255u;
     if (mode == 1u || mode == 3u)
         rgb=uvec3((54u*rgb.r+183u*rgb.g+19u*rgb.b+128u)>>8u);
     if (mode == 2u || mode == 3u) rgb=255u-rgb;
+    uint strength=(f.layer_rgba>>16u)&255u;
+    if (strength != 0u) {
+        uvec2 factors=256u-(strength*uvec2(46u,146u)+50u)/100u;
+        rgb.gb=(rgb.gb*factors+128u)>>8u;
+    }
     return rgb;
 }
 #include "voice-orb.glsl"
@@ -62,7 +68,7 @@ vec2 oriented(vec2 center, uint rotation) {
 }
 vec2 oriented(vec2 center) { return oriented(center, f.rotation); }
 uint packPanel(vec3 color, uvec4 format) {
-    uvec3 v=filtered(uvec3(clamp(color+0.5,0.0,255.0)),f.layer_rgba>>8u);
+    uvec3 v=adjusted(uvec3(clamp(color+0.5,0.0,255.0)));
     return channel(v.r,format.x)|channel(v.g,format.y)|channel(v.b,format.z)|channel(255u,format.w);
 }
 uint packPanel(vec3 color) { return packPanel(color, uvec4(f.red, f.green, f.blue, f.alpha)); }
@@ -158,9 +164,8 @@ vec3 animatedColor(vec2 panel,vec2 footprint) {
     return 255.0*orbSurface(p,footprint*scale,mist,loud,time,a,b,c);
 }
 uint panelFromRgb(uint c) {
-    uint mode=f.layer_rgba>>8u;
-    if (mode!=0u) {
-        uvec3 v=filtered(channels(c),mode);
+    if ((f.layer_rgba>>8u)!=0u) {
+        uvec3 v=adjusted(channels(c));
         c=(v.r<<16u)|(v.g<<8u)|v.b;
     }
     uint a = channel(255u, f.alpha);

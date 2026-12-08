@@ -1,4 +1,5 @@
 use crate::apps::Package;
+use crate::prompt_usage::ReplyUsage;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use std::{
@@ -13,6 +14,9 @@ use uuid::Uuid;
 
 mod tool_log;
 mod reply_preview;
+mod memory;
+pub use memory::cli as global_memory_cli;
+pub(crate) use memory::chat_prompt as load_global_memory_prompt;
 pub(crate) use reply_preview::{ReplyPreview, ReplyPreviewWriter};
 pub(crate) use tool_log::ToolLogSnapshot;
 
@@ -80,8 +84,16 @@ pub struct Thread {
     reply_question: Option<AwaitingReplyQuestion>,
     #[serde(skip_serializing_if = "Option::is_none")]
     incomplete_reply: Option<ReplyPreview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) last_reply_usage: Option<ReplyUsage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    conversation_usage: Option<ReplyUsage>,
 }
 impl Thread {
+    pub(crate) fn conversation_usage(&self) -> Option<ReplyUsage> {
+        // 舊存檔可核實的用量只有最後一筆。第一次追加時納入這筆，之後沿用累計值。
+        self.conversation_usage.or(self.last_reply_usage)
+    }
     pub(crate) fn resumable_run(&self) -> Option<&str> {
         self.unanswered_runs().last().map(String::as_str)
     }
@@ -149,6 +161,10 @@ pub(crate) struct PendingReply {
     reply_question: Option<AwaitingReplyQuestion>,
 }
 impl PendingReply {
+    pub(crate) fn identity(&self) -> (&str, &str) {
+        (&self.thread, &self.run)
+    }
+
     pub(crate) fn is_resume(&self) -> bool {
         self.resumes.is_some()
     }
@@ -157,6 +173,11 @@ impl PendingReply {
         self.resumes.as_deref().is_none_or(|run| {
             thread.resumable_run() == Some(run) && thread.messages.last() == Some(&self.question)
         })
+    }
+
+    pub(crate) fn uncommitted_for(&self, thread: &Thread) -> bool {
+        self.thread == thread.id && thread.last_saved_run.as_deref() != Some(self.run.as_str())
+            && self.matches_thread(thread)
     }
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -171,11 +192,25 @@ pub struct Observation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) duration_ms: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) recorded_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) guest_outcome: Option<GuestOutcome>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) not_dispatched: bool,
 }
 impl Observation {
+    pub(crate) fn mark_recorded(&mut self) {
+        self.recorded_at_ms = if self.result_is_private() {
+            None
+        } else {
+            chrono::Utc::now().timestamp_millis().try_into().ok()
+        };
+    }
+
+    pub(crate) fn recorded_at_ms(&self) -> Option<u64> {
+        if self.result_is_private() { None } else { self.recorded_at_ms }
+    }
+
     pub(crate) fn namespace(&self) -> Option<&str> {
         let (namespace, _) = self.arguments.split_once(' ')?;
         matches!(namespace, "cli" | "desktop" | "system").then_some(namespace)
@@ -183,6 +218,17 @@ impl Observation {
 
     pub(crate) fn result_ref(&self) -> String {
         format!("history:{}:{}", self.run, self.call)
+    }
+
+    pub(crate) fn result_is_private(&self) -> bool {
+        self.name.starts_with("vault_")
+    }
+
+    pub(crate) fn is_result_lookup(&self) -> bool {
+        matches!(
+            self.name.as_str(),
+            "list_tool_results" | "read_tool_result" | "search_tool_result"
+        )
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -346,7 +392,7 @@ pub struct Store {
 }
 
 const JOURNAL_PREFIX: &str = "observations-";
-const PENDING_REPLY: &str = "pending-reply.json";
+pub(crate) const PENDING_REPLY: &str = "pending-reply.json";
 const REPLY_TOOL_PROGRESS: &str = "pending-reply-tools.json";
 const MIN_JOURNAL_SNAPSHOT: u64 = 1024 * 1024;
 const MAX_JOURNAL_OBSERVATIONS: usize = 64;
@@ -463,6 +509,54 @@ fn remove_stale_journals(dir: &Path, current: Option<&str>) -> Result<()> {
 }
 
 impl Store {
+    pub(crate) fn chats_use_memory(&self) -> Result<bool> {
+        memory::chats_enabled(&self.dir)
+    }
+
+    pub(crate) fn set_chats_use_memory(&self, enabled: bool) -> Result<()> {
+        memory::set_chats_enabled(&self.dir, enabled)
+    }
+
+    pub(crate) fn plans_use_memory(&self) -> Result<bool> {
+        memory::plans_enabled(&self.dir)
+    }
+
+    pub(crate) fn set_plans_use_memory(&self, enabled: bool) -> Result<()> {
+        memory::set_plans_enabled(&self.dir, enabled)
+    }
+
+    pub(crate) fn plan_memory_prompt(&self) -> Result<Option<serde_json::Value>> {
+        if self.plans_use_memory()? { memory::prompt(&self.dir) } else { Ok(None) }
+    }
+
+    pub(crate) fn global_memory_prompt(&self) -> Result<Option<serde_json::Value>> {
+        load_global_memory_prompt(&self.dir)
+    }
+
+    pub(crate) fn remember(&self, key: &str, text: &str) -> Result<()> {
+        memory::set(&self.dir, key, text)
+    }
+
+    pub(crate) fn forget(&self, key: &str) -> Result<()> {
+        memory::remove(&self.dir, key)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn memory_backup(&self) -> Result<Vec<u8>> {
+        memory::backup(&self.dir)
+    }
+
+    pub(crate) fn memory_entries(&self) -> Result<impl Iterator<Item = (String, String, String)>> {
+        Ok(memory::load(&self.dir)?.into_iter().map(|(key, text)| {
+            let revision = memory::revision(&text);
+            (key, revision, text)
+        }))
+    }
+
+    pub(crate) fn edit_memory(&self, key: &str, revision: &str, text: Option<&str>) -> Result<()> {
+        memory::change(&self.dir, key, text, Some(revision))
+    }
+
     pub fn open(dir: &Path) -> Result<Self> {
         fs::DirBuilder::new()
             .recursive(true)
@@ -523,6 +617,26 @@ impl Store {
         self.desktop = next;
         self.finish_checkpoint(checkpoint)?;
         Ok(value)
+    }
+    pub(crate) fn set_desktop_field<T: PartialEq>(
+        &mut self,
+        field: fn(&mut Desktop) -> &mut T,
+        value: T,
+    ) -> Result<()> {
+        let slot = field(&mut self.desktop);
+        if *slot == value {
+            return Ok(());
+        }
+        // 單一欄位只保留原值供回復，避開複製對話與工具紀錄。
+        let previous = std::mem::replace(slot, value);
+        let checkpoint = match replace_desktop(&self.dir, &mut self.desktop) {
+            Ok(checkpoint) => checkpoint,
+            Err(error) => {
+                *field(&mut self.desktop) = previous;
+                return Err(error);
+            }
+        };
+        self.finish_checkpoint(checkpoint)
     }
     pub(crate) fn update_background_plan<T>(
         &mut self,
@@ -595,13 +709,16 @@ impl Store {
         let previous = std::mem::replace(&mut last.result, result);
         let previous_duration = std::mem::replace(&mut last.duration_ms, duration_ms);
         let previous_dispatch = std::mem::replace(&mut last.not_dispatched, not_dispatched);
+        let previous_time = last.recorded_at_ms;
         last.guest_outcome = None;
+        last.mark_recorded();
         let checkpoint = match replace_desktop(&self.dir, &mut self.desktop) {
             Ok(checkpoint) => checkpoint,
             Err(error) => {
                 let last = self.desktop.observations.last_mut().unwrap();
                 last.result = previous;
                 last.duration_ms = previous_duration;
+                last.recorded_at_ms = previous_time;
                 last.guest_outcome = Some(GuestOutcome::Unconfirmed);
                 last.not_dispatched = previous_dispatch;
                 return Err(error);
@@ -681,8 +798,18 @@ impl Store {
         }
         Ok(true)
     }
+    #[cfg(test)]
     pub(crate) fn finish_reply(&mut self, pending: PendingReply, answer: String) -> Result<()> {
-        self.save_reply(pending, Some(answer))?;
+        self.finish_reply_with_usage(pending, answer, None)
+    }
+
+    pub(crate) fn finish_reply_with_usage(
+        &mut self,
+        pending: PendingReply,
+        answer: String,
+        usage: Option<ReplyUsage>,
+    ) -> Result<()> {
+        self.save_reply(pending, Some(answer), usage)?;
         self.discard_reply()
     }
 
@@ -741,18 +868,19 @@ impl Store {
                 && pending.instruction.as_deref().is_none_or(crate::wire::valid_reply_instruction),
             "待回覆提問格式無效"
         );
-        if self.desktop.threads.iter().any(|thread| {
-            thread.id == pending.thread
-                && thread.last_saved_run.as_deref() != Some(pending.run.as_str())
-                && pending.matches_thread(thread)
-        }) {
+        if self.desktop.threads.iter().any(|thread| pending.uncommitted_for(thread)) {
             self.recover_reply_tools(&pending)?;
             // 接續既有提問時，只需要將這次嘗試連到原本的訊息。
-            self.save_reply(pending, None)?;
+            self.save_reply(pending, None, None)?;
         }
         self.discard_reply()
     }
-    fn save_reply(&mut self, pending: PendingReply, answer: Option<String>) -> Result<()> {
+    fn save_reply(
+        &mut self,
+        pending: PendingReply,
+        answer: Option<String>,
+        usage: Option<ReplyUsage>,
+    ) -> Result<()> {
         let keep_preview = answer.is_none() && pending.instruction.is_none();
         let preview = keep_preview
             .then(|| self.saved_reply_preview(&pending.run))
@@ -805,7 +933,15 @@ impl Store {
             thread.messages.push(Message { role: "user".into(), content });
         }
         let previous_run = thread.last_saved_run.replace(pending.run);
+        let previous_usage = thread.last_reply_usage;
+        let previous_total = thread.conversation_usage;
         if let Some(answer) = answer {
+            let mut total = thread.conversation_usage();
+            if let Some(usage) = usage {
+                total.get_or_insert_with(ReplyUsage::default).merge(usage);
+            }
+            thread.conversation_usage = total;
+            thread.last_reply_usage = usage.and_then(ReplyUsage::observed);
             thread.messages.push(Message {
                 role: "assistant".into(),
                 content: answer,
@@ -835,6 +971,8 @@ impl Store {
                 thread.question_attempts = previous_attempts;
                 thread.reply_question = previous_question;
                 thread.incomplete_reply = previous_preview;
+                thread.last_reply_usage = previous_usage;
+                thread.conversation_usage = previous_total;
                 thread.question_traces.pop();
                 thread.question_traces.extend(previous_trace);
                 if new_title {
@@ -878,7 +1016,14 @@ impl Store {
                 {
                     old.manifest = m;
                 } else {
-                    let install = matches!(m.id.as_str(),crate::workbench_apps::PAINT | crate::workbench_apps::MAIL)
+                    let install = matches!(
+                        m.id.as_str(),
+                        crate::workbench_apps::PAINT
+                            | crate::workbench_apps::MAIL
+                            | crate::apps::YOURDESK_ID
+                            | crate::apps::VNC_SHARE_ID
+                            | crate::apps::VNC_VIEWER_ID
+                    )
                         && !d.apps.contains_key(&m.id);
                     let id = m.id.clone();
                     d.design(m)?;
@@ -889,11 +1034,8 @@ impl Store {
         })
     }
     pub fn select_thread(&mut self, id: &str) -> Result<()> {
-        self.update(|d| {
-            ensure!(d.threads.iter().any(|t| t.id == id), "找不到對話");
-            d.current = id.into();
-            Ok(())
-        })
+        ensure!(self.desktop.threads.iter().any(|thread| thread.id == id), "找不到對話");
+        self.set_desktop_field(|desktop| &mut desktop.current, id.into())
     }
 }
 
@@ -911,6 +1053,7 @@ pub(crate) fn seed_large_snapshot(store: &mut Store) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::MetadataExt;
 
     fn observation(thread: &str, call: &str) -> Observation {
         Observation {
@@ -921,9 +1064,34 @@ mod tests {
             arguments: "{}".into(),
             result: call.into(),
             duration_ms: None,
+            recorded_at_ms: None,
             guest_outcome: None,
             not_dispatched: false,
         }
+    }
+
+    #[test]
+    fn setting_one_field_skips_unchanged_writes_and_rolls_back_on_failed_replace() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let current = store.desktop.current.clone();
+        let snapshot = dir.path().join("desktop.json");
+        let inode = fs::metadata(&snapshot)?.ino();
+        store.select_thread(&current)?;
+        assert_eq!(inode, fs::metadata(&snapshot)?.ino());
+        let preserved = dir.path().join("preserved.json");
+        fs::rename(&snapshot, &preserved)?;
+        fs::create_dir(&snapshot)?;
+        assert!(store.set_desktop_field(|desktop| &mut desktop.language, "zh-TW".into()).is_err());
+        assert_eq!(store.desktop.language, "en");
+        fs::remove_dir(&snapshot)?;
+        fs::rename(preserved, &snapshot)?;
+        store.set_desktop_field(|desktop| &mut desktop.language, "zh-TW".into())?;
+        drop(store);
+        let reopened = Store::open(dir.path())?;
+        assert_eq!(reopened.desktop.language, "zh-TW");
+        assert_eq!(reopened.desktop.current, current);
+        Ok(())
     }
 
     #[test]
@@ -940,7 +1108,10 @@ mod tests {
         let preserved = dir.path().join("previous.json");
         fs::rename(&path, &preserved)?;
         fs::create_dir(&path)?;
-        assert!(store.finish_reply(pending, "未儲存".into()).is_err());
+        let mut reading = ReplyUsage::default();
+        reading.record(Some(crate::prompt_usage::InputUsage { input_tokens: 20, cached_tokens: Some(0) }));
+        assert!(store.finish_reply_with_usage(pending, "未儲存".into(), Some(reading)).is_err());
+        assert!(store.desktop.active()?.conversation_usage().is_none());
         assert_eq!(store.desktop.active()?.title, "");
         assert!(store.desktop.active()?.messages.is_empty());
         assert!(store.desktop.active()?.last_saved_run.is_none());
@@ -963,6 +1134,46 @@ mod tests {
         assert_eq!(thread.question_runs(3),thread.question_runs(4));
         assert_ne!(thread.question_runs(1),thread.question_runs(3));
         assert!(!dir.path().join(PENDING_REPLY).exists());
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_usage_accumulates_once_and_branches_start_empty() -> Result<()> {
+        use crate::prompt_usage::InputUsage;
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        let mut first = ReplyUsage::default();
+        first.record(Some(InputUsage { input_tokens: 600, cached_tokens: Some(300) }));
+        store.update(|desktop| {
+            desktop.threads[0].last_reply_usage = Some(first);
+            Ok(())
+        })?;
+        drop(store);
+        let mut store = Store::open(dir.path())?;
+        assert_eq!(store.desktop.active()?.conversation_usage(), Some(first));
+        let id = store.desktop.current.clone();
+        let mut second = ReplyUsage::default();
+        second.record(Some(InputUsage { input_tokens: 400, cached_tokens: Some(0) }));
+        second.record(Some(InputUsage { input_tokens: 500, cached_tokens: None }));
+        let question = || Message { role: "user".into(), content: "問".into() };
+        let pending = store.begin_reply(id.clone(), question())?;
+        let journal = fs::read(dir.path().join(PENDING_REPLY))?;
+        store.finish_reply_with_usage(pending, "答".into(), Some(second))?;
+        fs::write(dir.path().join(PENDING_REPLY), journal)?;
+        drop(store);
+        let mut store = Store::open(dir.path())?;
+        let mut no_report = ReplyUsage::default();
+        no_report.record(None);
+        let pending = store.begin_reply(id.clone(), question())?;
+        store.finish_reply_with_usage(pending, "答".into(), Some(no_report))?;
+        let thread = store.desktop.active()?;
+        assert!(thread.last_reply_usage.is_none());
+        let total = thread.conversation_usage().unwrap();
+        assert_eq!((total.rounds, total.reported_rounds, total.input_tokens), (4, 3, 1500));
+        let cache = total.cache.unwrap();
+        assert_eq!((cache.reported_rounds, cache.cached_tokens, cache.input_tokens), (2, 300, 1000));
+        store.update(|desktop| desktop.branch_thread(&id, 2, "分支".into()))?;
+        assert!(store.desktop.active()?.conversation_usage().is_none());
         Ok(())
     }
 
@@ -1307,6 +1518,7 @@ mod tests {
             arguments: "system {}".into(),
             result: "結果未知".into(),
             duration_ms: None,
+            recorded_at_ms: Some(7),
             guest_outcome: Some(GuestOutcome::Unconfirmed),
             not_dispatched: false,
         }])?;
@@ -1324,14 +1536,21 @@ mod tests {
         );
         assert_eq!(store.desktop.observations[0].result, "結果未知");
         assert_eq!(store.desktop.observations[0].duration_ms, None);
+        assert_eq!(store.desktop.observations[0].recorded_at_ms(), Some(7));
         assert!(!store.desktop.observations[0].not_dispatched);
         assert!(store.desktop.observations[0].guest_outcome == Some(GuestOutcome::Unconfirmed));
         fs::remove_dir(&path)?;
         fs::rename(preserved, &path)?;
         drop(store);
-        let reopened = Store::open(temp.path())?;
+        let mut reopened = Store::open(temp.path())?;
         assert_eq!(reopened.desktop.observations[0].result, "結果未知");
         assert!(reopened.desktop.observations[0].guest_outcome == Some(GuestOutcome::Unconfirmed));
+        assert_eq!(reopened.desktop.observations[0].recorded_at_ms(), Some(7));
+        reopened.confirm_last_observation("已回覆".into(), false, Some(12))?;
+        let recorded = reopened.desktop.observations[0].recorded_at_ms().unwrap();
+        assert!(recorded > 7);
+        drop(reopened);
+        assert_eq!(Store::open(temp.path())?.desktop.observations[0].recorded_at_ms(), Some(recorded));
         Ok(())
     }
 }

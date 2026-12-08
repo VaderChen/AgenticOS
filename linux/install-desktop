@@ -51,6 +51,14 @@ mkdir -p /usr/local/sbin
 put agenticos-kernel /usr/local/sbin/agenticos-kernel 755
 put agenticos-package-update /usr/local/sbin/agenticos-package-update 755
 mkdir -p /etc/agenticos /etc/apk/keys
+if [ -f bmc.openrc ]; then
+    if ! id agenticos-bmc-ipmi >/dev/null 2>&1; then
+        grep -q '^agenticos-bmc-ipmi:' /etc/group || addgroup -S agenticos-bmc-ipmi
+        adduser -S -D -H -G agenticos-bmc-ipmi -s /sbin/nologin agenticos-bmc-ipmi
+    fi
+    if [ -d /etc/init.d ]; then put bmc.openrc /etc/init.d/agenticos-bmc 755; fi
+fi
+if [ -f firewall.openrc ] && [ -d /etc/init.d ]; then put firewall.openrc /etc/init.d/agenticos-firewall 755; fi
 put agenticos-source /usr/local/sbin/agenticos-source 755
 put release-url /etc/agenticos/release-url 644
 put ota-public.der /etc/agenticos/ota-public.der 644

@@ -8,14 +8,18 @@
 static struct Window content;
 static unsigned images, errors, waiting_indicators, closed, invalidations;
 static bool visible = true;
+static enum WinId focused = WIN_CONTENT;
 static bool accept_layer_refresh, indexed_layer;
 static unsigned layer_refreshes;
 static bool gpu_pending, gpu_online, scene_fails;
 static unsigned scene_renders;
 static unsigned game_requests;
 static unsigned document_requests, document_launches, native_documents;
-static unsigned image_requests, mail_requests;
+static unsigned image_requests, mail_requests, image_launches, native_images, mail_launches;
+static unsigned mailed_serial;
+static bool locked_screen;
 static char opened_document[PATH_MAX];
+static char opened_image[PATH_MAX];
 static const uint32_t triangle_frame[16] = {0x12345678};
 static const char unavailable[] = "web_unavailable";
 static const char graphics_unavailable[] = "graphics_unavailable";
@@ -28,6 +32,8 @@ void desktop_invalidate(void) { invalidations++; }
 void app_document_poll(void) {}
 void app_document_reset(void) {}
 bool app_document_busy(void) { return false; }
+bool screen_guard_active(void) { return locked_screen; }
+bool power_waiting(void) { return false; }
 void app_document_request(unsigned id,const char *request) {
   assert(id == 7 && !strcmp(request,"open"));
   document_requests++;
@@ -43,27 +49,45 @@ void app_document_mail_request(unsigned id,const char *request) {
   ++mail_requests;
   webview_editor_reply(id,"{\"ok\":true}");
 }
-void app_document_open_path(unsigned id,const char *path) {
+void app_document_open_path(unsigned id,const char *path,bool image) {
   assert(id == 7);
-  snprintf(opened_document,sizeof opened_document,"%s",path);
-  webview_editor_reply(id,"D\tExample.md\n# Markdown");
+  if (image) {
+    snprintf(opened_image,sizeof opened_image,"%s",path);
+    webview_editor_reply(id,"D\tExample.png\npng");
+  } else {
+    snprintf(opened_document,sizeof opened_document,"%s",path);
+    webview_editor_reply(id,"D\tExample.md\n# Markdown");
+  }
 }
 bool text_editor_open(const char *path) {
   assert(!strcmp(path,"/fallback.md"));
   native_documents++;
   return true;
 }
+void files_open_image(const char *path) {
+  assert(!strcmp(path,"/fallback.png"));
+  ++native_images;
+}
 void send_frame(char kind, const char *text) {
   if (kind == APP_DOCUMENT_FRAME) {
-    assert(!strcmp(text,"open"));
-    document_launches++;
+    if (!strcmp(text,"paint-open")) ++image_launches;
+    else if (!strcmp(text,"mail-settings")) ++mail_launches;
+    else if (!strncmp(text,"mailto\t",7)) {
+      int consumed = 0;
+      assert(sscanf(text+7,"%u\t%n",&mailed_serial,&consumed)==1 && consumed>0);
+      assert(!strcmp(text+7+consumed,"mailto:test+tag@example.test?subject=Draft"));
+    }
+    else {
+      assert(!strcmp(text,"open"));
+      ++document_launches;
+    }
     return;
   }
   assert(kind == APP_GAME_FRAME && !strcmp(text,"1|000|2"));
   game_requests++;
 }
 unsigned desktop_locale(void) { return 0; }
-enum WinId window_focus(void) { return WIN_CONTENT; }
+enum WinId window_focus(void) { return focused; }
 void window_open(enum WinId id) { assert(id == WIN_CONTENT); }
 const struct Window *window_get(enum WinId id) { assert(id == WIN_CONTENT); return &content; }
 bool window_content_visible(enum WinId id) { assert(id == WIN_CONTENT); return visible; }
@@ -86,12 +110,19 @@ void window_draw_loading(enum WinId id, const char *stage, uint64_t started, int
   assert(id == WIN_CONTENT);
   waiting_indicators++;
 }
-void linux_image_blit(int x, int y, int w, int h, const unsigned *p, unsigned stride, bool rgba) {
+void linux_image_blit(int x, int y, int w, int h, const uint32_t *p, unsigned stride, bool rgba, bool retain) {
   (void)x; (void)y; (void)w; (void)h; (void)stride;
   if (rgba) assert(w == 4 && h == 4 && stride == 4 && p[0] == triangle_frame[0]);
   images++;
   shown = p;
-  indexed_layer = !rgba;
+  indexed_layer = retain && !rgba;
+}
+void linux_image_blit_scaled(int x,int y,int w,int h,const uint32_t *p,unsigned sw,unsigned sh) {
+  assert(sw && sh);
+  linux_image_blit(x,y,w,h,p,sw,false,true);
+}
+void linux_image_detach(const uint32_t *p) {
+  if (p == shown) indexed_layer = false;
 }
 void linux_blit_rgb(int x, int y, int w, int h, const uint32_t *p, unsigned sw, unsigned sh) {
   (void)x; (void)y; (void)w; (void)h; (void)sw; (void)sh;
@@ -99,10 +130,12 @@ void linux_blit_rgb(int x, int y, int w, int h, const uint32_t *p, unsigned sw, 
   shown = p;
   indexed_layer = false;
 }
-bool linux_refresh_image_layer(const uint32_t *previous, const uint32_t *pixels, unsigned count) {
+bool linux_refresh_image_layer_range(const uint32_t *previous, const uint32_t *pixels, unsigned count,
+                                     unsigned first, unsigned length) {
   if (!accept_layer_refresh || !indexed_layer || previous != shown)
     return false;
   assert(pixels && count == 16);
+  assert(!length || (first < count && length <= count-first));
   shown = pixels;
   layer_refreshes++;
   return true;
@@ -166,7 +199,8 @@ static int open_app(unsigned features) {
   app_view_message('b', "<button>OK</button>");
   struct WebPacket hello = {.type = WEB_READY, .x = features};
   deliver(sockets[1], &hello, sizeof hello);
-  if (features & WEB_EDITOR_SUPPORT) expect(sockets[1], WEB_FEATURES);
+  if (features & (WEB_EDITOR_SUPPORT | WEB_POINTER_HOVER_SUPPORT))
+    expect(sockets[1], WEB_FEATURES);
   expect(sockets[1], WEB_LANG);
   expect(sockets[1], WEB_SCRIPT);
   struct WebPacket load = expect(sockets[1], WEB_LOAD);
@@ -183,7 +217,7 @@ static void check_editor(void) {
   assert(document_launches == 2);
   app_view_message('o',"Document Editor");
   app_view_message(APP_DOCUMENT_FRAME,"+");
-  int peer = open_app(WEB_KEY_CONTROL_SUPPORT|WEB_EDITOR_SUPPORT|WEB_EDITOR_OPEN_SUPPORT);
+  int peer = open_app(WEB_KEY_CONTROL_SUPPORT|WEB_EDITOR_SUPPORT|WEB_EDITOR_OPEN_SUPPORT|WEB_POINTER_HOVER_SUPPORT);
   expect(peer,WEB_EDITOR_OPEN);
   assert(!app_view_open_document("/busy.md"));
   const struct WebPacket selected = {WEB_EDITOR_REQUEST,7,0,8};
@@ -195,6 +229,14 @@ static void check_editor(void) {
   deliver(peer,&frame,sizeof frame);
   deliver(peer,pixels,sizeof pixels);
   expect(peer,WEB_ACK);
+  app_view_hover(3,37,true);
+  struct WebPacket hover = expect(peer,WEB_POINTER_HOVER);
+  assert(hover.x==1 && hover.y==1);
+  app_view_hover(3,37,true);
+  expect_quiet(peer);
+  app_view_hover(3,37,false);
+  hover = expect(peer,WEB_POINTER_HOVER);
+  assert(hover.x==UINT32_MAX && hover.y==UINT32_MAX);
   app_view_tap(1,1,4,4);
   expect(peer,WEB_EDITOR_POINTER_DOWN);
   assert(app_view_motion(3,2,4,4,true));
@@ -231,6 +273,42 @@ static void check_editor(void) {
   close(peer);
 }
 
+static void check_image_editor(void) {
+  assert(app_view_open_image("/fallback.png") && image_launches == 1);
+  app_view_message(APP_DOCUMENT_FRAME,"!");
+  assert(native_images == 1);
+  assert(app_view_open_image("/first.png") && image_launches == 2);
+  assert(!app_view_open_document("/wrong-editor.md"));
+  app_view_message('o',"Paint");
+  app_view_message(APP_DOCUMENT_FRAME,"paint");
+  int peer = open_app(WEB_EDITOR_SUPPORT|WEB_EDITOR_OPEN_SUPPORT);
+  expect(peer,WEB_EDITOR_OPEN);
+  const struct WebPacket selected = {WEB_EDITOR_REQUEST,7,0,8};
+  deliver(peer,&selected,sizeof selected);
+  deliver(peer,"selected",8);
+  assert(!strcmp(opened_image,"/first.png") && expect(peer,WEB_EDITOR_REPLY).x == 7);
+  assert(app_view_open_image("/cancelled.png") && image_launches == 2);
+  app_view_poll();
+  expect(peer,WEB_EDITOR_OPEN);
+  const struct WebPacket skipped = {WEB_EDITOR_REQUEST,7,0,13};
+  deliver(peer,&skipped,sizeof skipped);
+  deliver(peer,"skip-selected",13);
+  expect(peer,WEB_EDITOR_REPLY);
+  deliver(peer,&selected,sizeof selected);
+  deliver(peer,"selected",8);
+  expect(peer,WEB_EDITOR_REPLY);
+  assert(!strcmp(opened_image,"/first.png"));
+  assert(app_view_open_image("/second.png") && image_launches == 2);
+  app_view_poll();
+  expect(peer,WEB_EDITOR_OPEN);
+  deliver(peer,&selected,sizeof selected);
+  deliver(peer,"selected",8);
+  expect(peer,WEB_EDITOR_REPLY);
+  assert(!strcmp(opened_image,"/second.png"));
+  app_view_close();
+  close(peer);
+}
+
 static void check_app_permissions(void) {
   struct { const char *role, *request; } pages[] = {
     {"","mail-lock"}, {"paint","image-open"}, {"mail","mail-lock"},
@@ -247,6 +325,89 @@ static void check_app_permissions(void) {
     app_view_close();
     close(peer);
   }
+}
+
+static void check_mail_settings(void) {
+  app_view_open_mail_settings();
+  assert(mail_launches == 1);
+  app_view_message('o',"Mail");
+  app_view_message(APP_DOCUMENT_FRAME,"mail-settings");
+  int peer = open_app(WEB_EDITOR_SUPPORT|WEB_EDITOR_OPEN_SUPPORT);
+  expect(peer,WEB_EDITOR_OPEN);
+  app_view_poll();
+  expect_quiet(peer);
+  app_view_open_mail_settings();
+  app_view_poll();
+  expect(peer,WEB_EDITOR_OPEN);
+  assert(mail_launches == 1);
+  app_view_close();
+  close(peer);
+
+  app_view_open_mail_settings();
+  assert(mail_launches == 2);
+  app_view_message('o',"Mail");
+  app_view_message(APP_DOCUMENT_FRAME,"mail-settings");
+  peer = open_app(WEB_EDITOR_SUPPORT);
+  expect_quiet(peer);
+  app_view_close();
+  close(peer);
+
+  app_view_message('o',"Mail");
+  app_view_message(APP_DOCUMENT_FRAME,"mail");
+  peer = open_app(WEB_EDITOR_SUPPORT|WEB_EDITOR_OPEN_SUPPORT);
+  expect_quiet(peer);
+  app_view_close();
+  close(peer);
+}
+
+static void check_mailto(void) {
+  const char *uri = "mailto:test+tag@example.test?subject=Draft";
+  const char *draft = "{\"to\":\"test+tag@example.test\",\"subject\":\"Draft\",\"body\":\"\"}";
+  char result[180];
+  assert(!app_view_open_mailto("https://example.test"));
+  assert(!app_view_open_mailto("mailto:test@example.test\n"));
+  assert(app_view_open_mailto(uri) && !app_view_open_mailto(uri));
+  snprintf(result,sizeof result,"mail-draft\t%u\t%s",mailed_serial,draft);
+  app_view_message('o',"Mail");
+  app_view_message(APP_DOCUMENT_FRAME,result);
+  int peer = open_app(WEB_EDITOR_SUPPORT|WEB_EDITOR_OPEN_SUPPORT);
+  expect(peer,WEB_EDITOR_OPEN);
+  const char fetch[] = "mail-draft";
+  struct WebPacket request = {WEB_EDITOR_REQUEST,7,0,sizeof fetch-1};
+  deliver(peer,&request,sizeof request);
+  deliver(peer,fetch,request.bytes);
+  assert(expect(peer,WEB_EDITOR_REPLY).bytes == strlen(draft));
+  deliver(peer,&request,sizeof request);
+  deliver(peer,fetch,request.bytes);
+  assert(expect(peer,WEB_EDITOR_REPLY).bytes == 1);
+
+  assert(app_view_open_mailto(uri));
+  locked_screen = true;
+  app_view_poll();
+  assert(!app_view_open_mailto(uri));
+  locked_screen = false;
+  snprintf(result,sizeof result,"mail-draft\t%u\t%s",mailed_serial,draft);
+  app_view_message('o',"Mail");
+  app_view_message(APP_DOCUMENT_FRAME,result);
+  app_view_poll();
+  expect_quiet(peer);
+  app_view_message('b',"<button>OK</button>");
+  app_view_poll();
+  expect_quiet(peer);
+  assert(app_view_open_mailto(uri));
+  snprintf(result,sizeof result,"mail-draft\t%u\t%s",mailed_serial,draft);
+  app_view_message('o',"Mail");
+  app_view_message(APP_DOCUMENT_FRAME,result);
+  app_view_poll();
+  expect_quiet(peer);
+  app_view_message('b',"<button>OK</button>");
+  app_view_poll();
+  expect(peer,WEB_EDITOR_OPEN);
+  deliver(peer,&request,sizeof request);
+  deliver(peer,fetch,request.bytes);
+  assert(expect(peer,WEB_EDITOR_REPLY).bytes == strlen(draft));
+  app_view_close();
+  close(peer);
 }
 
 static void check_layer_refresh(void) {
@@ -271,14 +432,27 @@ static void check_layer_refresh(void) {
 
   app_view_draw(5, 4);
   expect(peer, WEB_RESIZE);
-  assert(!indexed_layer);
+  assert(indexed_layer);
   pixels[0] ^= 0x010101;
   deliver(peer, &packet, sizeof packet);
   deliver(peer, pixels, sizeof pixels);
   expect(peer, WEB_ACK);
-  assert(invalidations == redraws + 2 && layer_refreshes == updates + 1);
+  assert(invalidations == redraws + 1 && layer_refreshes == updates + 2);
+
+  focused = WIN_MEDIA;
+  app_view_draw(5, 4);
+  assert(!indexed_layer);
+  pixels[0] ^= 0x112233;
+  deliver(peer, &packet, sizeof packet);
+  deliver(peer, pixels, sizeof pixels);
+  expect(peer, WEB_ACK);
+  assert(invalidations == redraws + 2 && layer_refreshes == updates + 2);
+  focused = WIN_CONTENT;
+  app_view_draw(5, 4);
+  assert(indexed_layer && shown[0] == pixels[0]);
   accept_layer_refresh = false;
   app_view_close();
+  assert(!indexed_layer);
   close(peer);
 }
 
@@ -479,6 +653,8 @@ int main(void) {
   deliver(peer, &frame, sizeof frame);
   deliver(peer, raw, sizeof raw);
   expect(peer, WEB_ACK);
+  app_view_hover(3,37,true);
+  expect_quiet(peer);
   app_view_draw(4, 4);
   assert(images == 1 && !errors);
   const uint32_t *original = shown;
@@ -547,7 +723,10 @@ int main(void) {
   check_3d_startup();
   check_layer_refresh();
   check_editor();
+  check_image_editor();
   check_app_permissions();
+  check_mail_settings();
+  check_mailto();
   puts("WebView 輸入、背景畫格、重開、預熱、引擎回收、圖層更新與 3D 視窗繪圖復原通過。");
   return 0;
 }

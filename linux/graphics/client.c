@@ -28,18 +28,24 @@ static uint64_t transfer_deadline;
 static char name[256];
 static enum GraphicsDeviceKind device_kind;
 static bool supports_tiles, supports_batch, supports_edges, supports_color_filters, supports_voice_ribbon;
+static bool supports_warmth;
+enum { STARTUP_TIMEOUT_MS = 5000, BOARD_STARTUP_TIMEOUT_MS = 20000 };
 /* 板級啟動器由安裝流程依硬體選取並驗證。 */
-static const char *const workers[] = {"/opt/agenticos/graphics/board-vulkan",
-                                    "/opt/agenticos/graphics/vulkan-gnu",
-                                    "/opt/agenticos/graphics/vulkan-musl"};
+static const struct { const char *path; unsigned startup_ms; } workers[] = {
+    /* Adreno 506 首次編譯合成管線約需九秒，等候期間桌面可先以軟體繪製。 */
+    {"/opt/agenticos/graphics/board-vulkan", BOARD_STARTUP_TIMEOUT_MS},
+    {"/opt/agenticos/graphics/vulkan-gnu", STARTUP_TIMEOUT_MS},
+    {"/opt/agenticos/graphics/vulkan-musl", STARTUP_TIMEOUT_MS},
+};
 static pid_t retired[sizeof workers / sizeof *workers];
 static unsigned next_worker;
 static int startup_memory = -1;
 static uint64_t startup_deadline, recovery_at, ready_since;
 static unsigned recovery_attempts;
+static bool manual_retry;
 static bool worker_lost;
 static struct { unsigned sw, sh, dw, dh; } frame_extent;
-enum { STARTUP_TIMEOUT_MS = 5000, RECOVERY_STABLE_MS = 30000 };
+enum { RECOVERY_STABLE_MS = 30000 };
 static const unsigned recovery_delays[] = {1000, 5000, 30000};
 struct ByteRange { size_t start, end; };
 static struct ByteRange retained, recent, keep;
@@ -173,7 +179,7 @@ static void close_service(void) {
   name[0] = 0;
   device_kind = GFX_DEVICE_UNKNOWN;
   supports_tiles = supports_batch = supports_edges = supports_color_filters = false;
-  supports_voice_ribbon = false;
+  supports_voice_ribbon = supports_warmth = false;
   transfer_used = false;
   transfer_deadline = 0;
   retained = recent = keep = (struct ByteRange){0};
@@ -181,7 +187,7 @@ static void close_service(void) {
 }
 void graphics_stop(void) {
   close_service();
-  worker_lost = false;
+  worker_lost = manual_retry = false;
   recovery_at = ready_since = 0;
   recovery_attempts = 0;
 }
@@ -195,6 +201,7 @@ enum GraphicsState graphics_state(void) {
 enum GraphicsDeviceKind graphics_device_kind(void) { return device_kind; }
 bool graphics_supports_tiles(void) { return connection >= 0 && supports_tiles; }
 bool graphics_supports_color_filters(void) { return connection >= 0 && supports_color_filters; }
+bool graphics_supports_warmth(void) { return connection >= 0 && supports_warmth; }
 bool graphics_supports_voice_ribbon(void) { return connection >= 0 && supports_voice_ribbon; }
 static void launch(char *const args[], int socket, int memory) {
   if (prctl(PR_SET_PDEATHSIG, SIGTERM) || getppid() == 1)
@@ -241,6 +248,8 @@ static bool accept_worker(const struct GraphicsReply *reply) {
   supports_batch = supports_tiles && (caps & GFX_CAP_UI_BATCH);
   supports_edges = supports_tiles && (caps & GFX_CAP_EDGE_PATCHES);
   supports_color_filters = (caps & GFX_CAP_COLOR_FILTERS) != 0;
+  supports_warmth = supports_tiles && !reply->device[GFX_EXTENSIONS_BYTE-1] &&
+                    (unsigned char)reply->device[GFX_EXTENSIONS_BYTE] == GFX_EXTENSION_WARMTH;
   supports_voice_ribbon = supports_tiles && (caps & GFX_CAP_VOICE_RIBBON);
   unsigned kind = (caps >> GFX_DEVICE_KIND_SHIFT) & GFX_DEVICE_KIND_MASK;
   device_kind = supports_tiles && (caps & GFX_CAP_DEVICE_KIND) && kind <= GFX_DEVICE_CPU ?
@@ -251,8 +260,8 @@ static bool accept_worker(const struct GraphicsReply *reply) {
 static bool try_worker(uint64_t now_ms) {
   while (next_worker < sizeof workers / sizeof *workers) {
     unsigned index = next_worker++;
-    if (!retired[index] && launch_worker(workers[index], startup_memory)) {
-      startup_deadline = now_ms + STARTUP_TIMEOUT_MS;
+    if (!retired[index] && launch_worker(workers[index].path, startup_memory)) {
+      startup_deadline = now_ms + workers[index].startup_ms;
       return true;
     }
   }
@@ -299,6 +308,20 @@ bool graphics_start(unsigned sw, unsigned sh, unsigned dw, unsigned dh, uint64_t
   frame_extent.dh = dh;
   return start_service(now_ms);
 }
+bool graphics_can_retry(void) {
+  return frame_extent.sw && !graphics_device() && !graphics_starting();
+}
+bool graphics_retry_failed(void) {
+  return manual_retry && graphics_state() == GFX_STATE_SOFTWARE;
+}
+enum GraphicsRetry graphics_retry(uint64_t now_ms) {
+  if (graphics_device()) return GFX_RETRY_ACTIVE;
+  if (graphics_starting()) return GFX_RETRY_STARTING;
+  if (!graphics_can_retry()) return GFX_RETRY_UNAVAILABLE;
+  graphics_stop();
+  manual_retry = true;
+  return start_service(now_ms) ? GFX_RETRY_STARTED : GFX_RETRY_UNAVAILABLE;
+}
 bool graphics_starting(void) { return startup_memory >= 0; }
 int graphics_event_fd(void) { return connection; }
 unsigned graphics_event_wait(uint64_t now_ms, unsigned idle_ms, bool active) {
@@ -322,6 +345,7 @@ static bool poll_startup(uint64_t now_ms, short events) {
           close(startup_memory);
         startup_memory = -1;
         ready_since = now_ms;
+        manual_retry = false;
         fprintf(stderr, "Vulkan 合成器 %s\n", name);
         return true;
       }
@@ -364,6 +388,7 @@ bool graphics_event_poll(uint64_t now_ms, short events, bool active) {
     recovery_attempts++;
     if (start_service(now_ms)) return true;
     schedule_recovery(now_ms);
+    return true;
   }
   return false;
 }
@@ -459,19 +484,37 @@ static bool prefer_large_layer_tile(const struct FrameSpec *f, const struct Regi
   return pairs >= tile->w / 2;
 }
 
-/* 只用列索引排除確定不相交的圖層。狀態列本身是帶透明度的像素，
-   它取樣的背景列已由 graphics_source_tile 包含在區塊內。 */
-static bool tile_uses_layer(const struct FrameSpec *f, const struct Region *tile,
-                            const struct LayerRow *rows) {
-  if (!f->layer_pixels) return false;
-  if (!rows) return true;
-  unsigned top = tile->y > f->bar_height ? tile->y : f->bar_height;
-  for (unsigned y = top; y < tile->y + tile->h; ++y) {
-    const struct LayerRow *row = &rows[y];
-    if (tile->x < row->right && tile->x + tile->w > row->left && row->first_index < f->layer_pixels)
-      return true;
+/* 保留索引不變，只從尾端略過確定未取樣的圖層。區域已包含狀態列背景與插值的鄰點。 */
+struct LayerTransfer {
+  unsigned pixels;
+  bool referenced;
+};
+
+static struct LayerTransfer layer_transfer_for_tile(const struct FrameSpec *f, struct Region tile,
+                                                    const struct LayerRow *rows) {
+  if (!f->layer_pixels || !rows) return (struct LayerTransfer){.pixels=f->layer_pixels};
+  struct LayerTransfer transfer = {0};
+  unsigned right = tile.x + tile.w;
+  unsigned top = tile.y > f->bar_height ? tile.y : f->bar_height;
+  for (unsigned y = tile.y + tile.h; y > top;) {
+    const struct LayerRow *row = &rows[--y];
+    if (tile.x >= row->right || right <= row->left || row->first_index >= f->layer_pixels)
+      continue;
+    unsigned end = row->end_index;
+    if (row->sequential) {
+      if (tile.x > row->left && row->first_index + tile.x - row->left >= f->layer_pixels)
+        continue;
+      if (right < row->right) end = row->first_index + right - row->left;
+      transfer.referenced = true;
+    } else if (tile.x <= row->left && right >= row->right) {
+      /* 整段可見時，列的最小索引必定落在區塊內。 */
+      transfer.referenced = true;
+    }
+    if (end > f->layer_pixels) end = f->layer_pixels;
+    if (end > transfer.pixels) transfer.pixels = end;
+    if (transfer.pixels == f->layer_pixels && transfer.referenced) break;
   }
-  return false;
+  return transfer;
 }
 
 static void select_areas(const struct Region *areas, unsigned count, unsigned bits,
@@ -525,7 +568,8 @@ unsigned graphics_frame_batch(const struct FrameSpec *base, struct Region *areas
   }
   struct GraphicsRequest request = {.op = GFX_UI_BATCH, .count = batched, .frame = *base};
   request.frame.layer_pixels = 0;  /* 圖層索引已在來源小區塊解析。 */
-  if (!supports_color_filters) request.frame.layer_rgba &= GFX_LAYER_RGBA;
+  request.frame.layer_rgba = graphics_worker_color_flags(request.frame.layer_rgba,
+                                                        supports_color_filters,supports_warmth);
   uint32_t status;
   if (send(connection, &request, sizeof request, MSG_NOSIGNAL) != sizeof request ||
       !receive(&status, sizeof status, 4000) ||
@@ -547,9 +591,11 @@ unsigned graphics_frame_batch(const struct FrameSpec *base, struct Region *areas
   }
   return batched;
 }
+enum LayerPacking { LAYER_CHECK, LAYER_REFERENCED, LAYER_RESOLVE };
+
 static const uint32_t *submit(struct GraphicsRequest r, const void *data,
                               size_t size, const uint32_t *layer, const struct Region *tile,
-                              const struct LayerRow *rows, bool resolve_layer,
+                              const struct LayerRow *rows, enum LayerPacking packing,
                               GraphicsEdgeWriter edges, bool *applied) {
   size_t extra = (size_t)r.frame.layer_pixels * 4;
   size_t panel_bytes = (size_t)r.frame.dw * r.frame.dh * 4;
@@ -558,24 +604,31 @@ static const uint32_t *submit(struct GraphicsRequest r, const void *data,
       size + extra + panel_bytes > capacity)
     return NULL;
   if(r.op!=GFX_ORB_RASTER) {
-    if (resolve_layer) {
+    if (packing == LAYER_RESOLVE) {
       /* 以 RGB 取代區塊內的引用，GPU 可直接取樣這份來源。 */
       copy_layer_tile(&r.frame, tile, data, layer, rows, (uint32_t *)shared);
       r.frame.layer_pixels = 0;
       extra = 0;
-    } else if (tile && tile->w == r.frame.sw && !extra) {
-      const uint32_t *start = (const uint32_t *)data + (size_t)tile->y * r.frame.sw;
-      memcpy(shared, start, size);
     } else if (tile) {
       const uint32_t *row = (const uint32_t *)data + (size_t)tile->y * r.frame.sw + tile->x;
       uint32_t *dest = (uint32_t *)shared;
-      bool uses_layer = false;
-      for (unsigned y = 0; y < tile->h; y++) {
-        memcpy(dest, row, tile->w * sizeof *dest);
-        if (extra && !uses_layer)
-          uses_layer = layer_prefix(dest, tile->w, r.frame.layer_pixels) < tile->w;
-        dest += tile->w;
-        if (y + 1 < tile->h) row += r.frame.sw;
+      bool uses_layer = packing == LAYER_REFERENCED;
+      unsigned first_body_row = r.frame.bar_height > tile->y ? r.frame.bar_height - tile->y : 0;
+      if (tile->w == r.frame.sw) {
+        memcpy(dest, row, size);
+        if (extra && !uses_layer && first_body_row < tile->h) {
+          unsigned body_pixels = (tile->h - first_body_row) * tile->w;
+          uses_layer = layer_prefix(dest + (size_t)first_body_row * tile->w, body_pixels,
+                                    r.frame.layer_pixels) < body_pixels;
+        }
+      } else {
+        for (unsigned y = 0; y < tile->h; y++) {
+          memcpy(dest, row, tile->w * sizeof *dest);
+          if (extra && !uses_layer && y >= first_body_row)
+            uses_layer = layer_prefix(dest, tile->w, r.frame.layer_pixels) < tile->w;
+          dest += tile->w;
+          if (y + 1 < tile->h) row += r.frame.sw;
+        }
       }
       if (!uses_layer) {
         r.frame.layer_pixels = 0;
@@ -606,7 +659,7 @@ static const uint32_t *submit(struct GraphicsRequest r, const void *data,
     }
   }
   uint32_t status = 1;
-  if (!supports_color_filters) r.frame.layer_rgba &= GFX_LAYER_RGBA;
+  r.frame.layer_rgba = graphics_worker_color_flags(r.frame.layer_rgba,supports_color_filters,supports_warmth);
   bool sent = send(connection, &r, sizeof r, MSG_NOSIGNAL) == sizeof r;
   if (sent && transfer_released) {
     size_t output = (size_t)r.frame.w * r.frame.h * sizeof(uint32_t);
@@ -634,21 +687,28 @@ static const uint32_t *frame(const struct FrameSpec *f, const uint32_t *src, con
     return NULL;
   struct GraphicsRequest r = {.op = compact_orb ? GFX_ORB_RASTER : GFX_COMPOSE, .frame = *f};
   if (!graphics_region(f) || f->bar_height >= f->sh) return NULL;
-  if (!compact_orb && supports_tiles && (f->w < f->dw || f->h < f->dh)) {
-    struct Region tile = graphics_source_tile(f);
-    size_t count = (size_t)tile.w * tile.h;
-    bool small = count <= (size_t)f->sw * f->sh / 2;
-    bool uses_layer = tile_uses_layer(f, &tile, rows);
-    bool resolve = uses_layer && (small ? count <= f->layer_pixels : prefer_large_layer_tile(f, &tile, src));
-    /* 橫跨畫布的更新可直接複製連續來源。即使超過半張，只要省下至少四分之一就使用區塊。 */
-    bool contiguous = !uses_layer && tile.w == f->sw && tile.h <= f->sh * 3 / 4;
-    if (small || resolve || contiguous) {
-      r.op = GFX_UI_TILE;
-      if (!uses_layer) r.frame.layer_pixels = 0;
-      return submit(r, src, count * sizeof *src, layer, &tile, rows, resolve, edges, applied);
+  if (!compact_orb && supports_tiles) {
+    bool partial = f->w < f->dw || f->h < f->dh;
+    struct Region tile = partial ? graphics_source_tile(f) : (struct Region){0, 0, f->sw, f->sh};
+    struct LayerTransfer transfer = layer_transfer_for_tile(f, tile, rows);
+    r.frame.layer_pixels = transfer.pixels;
+    if (partial) {
+      size_t count = (size_t)tile.w * tile.h;
+      size_t canvas_pixels = (size_t)f->sw * f->sh;
+      bool small = count <= canvas_pixels / 2;
+      bool resolve = r.frame.layer_pixels &&
+                     (small ? count <= f->layer_pixels : prefer_large_layer_tile(f, &tile, src));
+      /* 大型區塊仍可交由 Vulkan 解索引。以畫布和圖層的總上傳量判斷是否值得裁切。 */
+      bool saves_quarter = count + transfer.pixels <= (canvas_pixels + transfer.pixels) * 3 / 4;
+      if (small || resolve || saves_quarter) {
+        r.op = GFX_UI_TILE;
+        enum LayerPacking packing = resolve ? LAYER_RESOLVE :
+                                    transfer.referenced ? LAYER_REFERENCED : LAYER_CHECK;
+        return submit(r, src, count * sizeof *src, layer, &tile, rows, packing, edges, applied);
+      }
     }
   }
-  return submit(r, src, (size_t)r.frame.sw * r.frame.sh * 4, layer, NULL, NULL, false, edges, applied);
+  return submit(r, src, (size_t)r.frame.sw * r.frame.sh * 4, layer, NULL, NULL, LAYER_CHECK, edges, applied);
 }
 const uint32_t *graphics_frame(const struct FrameSpec *f, const uint32_t *src,
                                const uint32_t *layer, const struct LayerRow *rows, bool compact_orb) {
@@ -666,5 +726,5 @@ const uint32_t *graphics_scene(unsigned w, unsigned h, const struct Vertex *v,
     return NULL;
   struct GraphicsRequest r = {
       .op = GFX_SCENE, .count = n, .frame = {.dw = w, .dh = h}};
-  return submit(r, v, n * sizeof *v, NULL, NULL, NULL, false, NULL, NULL);
+  return submit(r, v, n * sizeof *v, NULL, NULL, NULL, LAYER_CHECK, NULL, NULL);
 }

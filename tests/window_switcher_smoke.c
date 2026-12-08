@@ -3,18 +3,26 @@
 #undef NDEBUG
 #include "../linux/windows.c"
 #include "../linux/shell-menu.c"
+#include "../linux/clipboard.h"
 #include "../linux/desktop-open.h"
 #include "../linux/file-picker.h"
+#include "../linux/firewall-view.h"
 #include "../linux/font.h"
 #include "../linux/quick-launch.h"
 #include <assert.h>
 #include <poll.h>
 #include <unistd.h>
+#ifdef AOS_TEST_YOURDESK_HOST
+#include "../linux/yourdesk-host.c"
+#include "../linux/screenshot.h"
+#endif
 
 enum { WIDTH = 960, HEIGHT = 600, BODY = HEIGHT-LINUX_STATUS_HEIGHT };
 static uint32_t canvas[WIDTH*HEIGHT], pixels[WIDTH*HEIGHT];
 void occlusion_begin(uint32_t *,int,int);
 void occlusion_finish(uint32_t *);
+void occlusion_draw_scene(void);
+struct ControlRect occlusion_hint_box(enum WinId owner,unsigned title);
 
 static void draw(int height,const char *path) {
   occlusion_begin(canvas,WIDTH,height);
@@ -47,6 +55,358 @@ static void tap(int x,int y) {
 static void pointer(int x,int y,bool down,bool mouse) {
   linux_pointer(x,y+LINUX_STATUS_HEIGHT,down,mouse);
 }
+
+static void verify_compact_switch(void) {
+  struct ControlRect input = {70,56,46,36};
+  int left = input.x+input.w-CONTROL_SWITCH_WIDTH;
+  int top = LINUX_STATUS_HEIGHT+input.y+(input.h-CONTROL_SWITCH_HEIGHT)/2;
+  for (int on=0;on<=1;++on) {
+    occlusion_begin(canvas,WIDTH,HEIGHT);
+    control_switch(input,on,false);
+    occlusion_finish(pixels);
+    int min_x=WIDTH, min_y=HEIGHT, max_x=-1, max_y=-1;
+    for (int y=top-4;y<top+24;++y) {
+      for (int x=left-4;x<left+40;++x) {
+        if ((pixels[y*WIDTH+x]&0xffffff)==NAV) continue;
+        if (x<min_x) min_x=x;
+        if (x>max_x) max_x=x;
+        if (y<min_y) min_y=y;
+        if (y>max_y) max_y=y;
+      }
+    }
+    assert(min_x==left && max_x==left+CONTROL_SWITCH_WIDTH-1 &&
+           min_y==top && max_y==top+CONTROL_SWITCH_HEIGHT-1);
+    int thumb_center = CONTROL_SWITCH_HEIGHT/2;
+    int thumb_x = on ? CONTROL_SWITCH_WIDTH-thumb_center : thumb_center;
+    assert((pixels[(top+thumb_center)*WIDTH+left+thumb_x]&0xffffff)==0xffffff);
+  }
+  linux_wifi_open();
+  occlusion_draw_scene();
+  struct ControlRect entry = occlusion_hint_box(WIN_WIFI,T_firewall_title);
+  assert(entry.w==CONTROL_QUICK_WIDTH && entry.h==CONTROL_QUICK_HEIGHT);
+  tap(entry.x+entry.w/2,entry.y+entry.h/2);
+  occlusion_draw_scene();
+  assert(occlusion_hint_box(WIN_WIFI,T_back).w==CONTROL_QUICK_WIDTH);
+  key(KEY_ESCAPE);
+  occlusion_draw_scene();
+  assert(occlusion_hint_box(WIN_WIFI,T_firewall_title).w==CONTROL_QUICK_WIDTH);
+  key(KEY_ENTER);
+  occlusion_draw_scene();
+  assert(occlusion_hint_box(WIN_WIFI,T_back).w==CONTROL_QUICK_WIDTH);
+  window_close(WIN_WIFI);
+  puts("Switch 實際繪圖尺寸、滑塊位置與防火牆頁的滑鼠和鍵盤操作通過。");
+}
+
+static void firewall_pump(void) {
+  linux_status_poll();
+  usleep(10000);
+}
+
+static bool firewall_config_has(const char *value) {
+  char data[2048];
+  FILE *file = fopen("/etc/agenticos/firewall.json","r");
+  if (!file) return false;
+  size_t count=fread(data,1,sizeof data-1,file);
+  assert(!fclose(file));
+  data[count] = 0;
+  return strstr(data,value)!=NULL;
+}
+
+static void firewall_tap_hint(unsigned label) {
+  occlusion_draw_scene();
+  struct ControlRect hit = occlusion_hint_box(WIN_WIFI,label);
+  if (!hit.w || !hit.h) fprintf(stderr,"缺少防火牆提示 %u。\n",label);
+  assert(hit.w>0 && hit.h>0);
+  tap(hit.x+hit.w/2,hit.y+hit.h/2);
+}
+
+static void firewall_wait_hint(unsigned label) {
+  for (int i=0;i<250;++i) {
+    firewall_pump();
+    occlusion_draw_scene();
+    if (occlusion_hint_box(WIN_WIFI,label).w>0) return;
+  }
+  fprintf(stderr,"等待防火牆提示 %u 逾時。\n",label);
+  assert(!"防火牆未切換至預期頁面");
+}
+
+static void firewall_wait_field(const char *value) {
+  for (int i=0;i<250;++i) {
+    const char *field = firewall_view_editor();
+    if (field && !strcmp(field,value)) return;
+    firewall_pump();
+  }
+  const char *actual = firewall_view_editor();
+  fprintf(stderr,"防火牆欄位預期「%s」，目前%s「%s」。\n",
+          value,actual ? "顯示" : "無法讀取",actual ? actual : "");
+  assert(!"防火牆欄位未顯示預期文字");
+}
+
+static void firewall_paste_keys(const char *text) {
+  clipboard_copy(text);
+  on_key(KEY_LEFT_CTRL,true);
+  key(KEY_PASTE);
+  on_key(KEY_LEFT_CTRL,false);
+}
+
+static void verify_firewall_editor(void) {
+  const char *engine = getenv("AOS_FIREWALL_EDITOR_LIVE");
+  const char *kernel_rule = !engine ? NULL : !strcmp(engine,"nftables") ?
+    "nft list chain inet agenticos_firewall input | grep -q 'iifname \"eth0\" ip6 saddr 2001:db8::/64 udp dport 5353-5355 accept'" :
+    "ip6tables-legacy -C AOS_FIREWALL_INPUT -i eth0 -s 2001:db8::/64 -p udp --dport 5353:5355 -m comment --comment manual -j RETURN";
+  assert(access("/.dockerenv",F_OK)==0 && firewall_config_has("\"port\":8443"));
+  assert(firewall_config_has(engine ? "\"enabled\":true" : "\"enabled\":false"));
+  linux_wifi_open();
+  firewall_tap_hint(T_firewall_title);
+
+  firewall_wait_hint(T_firewall_service_policies);
+  firewall_tap_hint(T_firewall_service_policies);
+  key(KEY_TAB); // 由 IPMI 移到 Redfish。
+  key(KEY_SPACE);
+  firewall_wait_hint(T_firewall_resume_rule);
+  assert(firewall_config_has("\"paused_services\":[\"redfish\"]"));
+  key(KEY_SPACE);
+  for (int i=0;i<250;++i) {
+    firewall_pump();
+    occlusion_draw_scene();
+    if (!occlusion_hint_box(WIN_WIFI,T_firewall_resume_rule).w) break;
+  }
+  assert(!firewall_config_has("\"paused_services\""));
+  key(KEY_ESCAPE);
+
+  // 編輯原本不限來源的規則，儲存後只保留規範化的 IPv4 網段。
+  firewall_wait_hint(T_firewall_edit);
+  firewall_tap_hint(T_firewall_edit);
+  firewall_wait_field("8443");
+  key(KEY_ENTER);
+  firewall_wait_field("");
+  firewall_paste_keys("192.0.2.9/24");
+  firewall_tap_hint(T_settings_port_save);
+  firewall_wait_hint(T_firewall_edit);
+  assert(firewall_config_has("\"protocol\":\"tcp\",\"port\":8443,\"source\":{\"address\":\"192.0.2.0\",\"prefix\":24}"));
+  assert(!firewall_config_has("\"source\":null"));
+  firewall_tap_hint(T_firewall_pause_rule);
+  firewall_wait_hint(T_firewall_resume_rule);
+  assert(firewall_config_has("\"paused_rules\":[{\"protocol\":\"tcp\",\"port\":8443"));
+  key(KEY_SPACE);
+  firewall_wait_hint(T_firewall_pause_rule);
+  assert(!firewall_config_has("\"paused_rules\""));
+
+  for (int i=0;i<250 && !firewall_view_editor();++i) {
+    firewall_pump();
+    firewall_tap_hint(T_firewall_add);
+  }
+  firewall_wait_field("");
+  key(KEY_0);
+  firewall_wait_field("0");
+  firewall_tap_hint(T_settings_port_save);
+  firewall_wait_field("0");
+  assert(!firewall_config_has("\"port\":0"));
+  key(KEY_BACKSPACE);
+  on_key(KEY_LEFT_SHIFT,true);
+  key(KEY_TAB);
+  on_key(KEY_LEFT_SHIFT,false);
+  key(KEY_SPACE); // 選擇 UDP。
+  key(KEY_TAB);
+  assert(firewall_view_input_label()==T_firewall_rule_ports);
+  firewall_paste_keys("5355:5353");
+  firewall_tap_hint(T_settings_port_save);
+  firewall_wait_field("5355:5353");
+  assert(!firewall_config_has("\"port\":5355"));
+  for (size_t i=0;i<strlen("5355:5353");++i) key(KEY_BACKSPACE);
+  firewall_paste_keys("5353:5355");
+  firewall_wait_field("5353:5355");
+  key(KEY_ENTER);
+  firewall_paste_keys("2001:db8::cafe/129");
+  firewall_tap_hint(T_settings_port_save);
+  firewall_wait_field("2001:db8::cafe/129");
+  assert(!firewall_config_has("\"port\":5353"));
+  for (size_t i=0;i<strlen("2001:db8::cafe/129");++i) key(KEY_BACKSPACE);
+  firewall_paste_keys("來源位址");
+  firewall_tap_hint(T_settings_port_save);
+  assert(!firewall_config_has("\"port\":5353")); // 不接受貼上失敗後的不限來源。
+  key(KEY_BACKSPACE);
+  firewall_paste_keys("2001:db8::cafe/64");
+  firewall_wait_field("2001:db8::cafe/64");
+  key(KEY_TAB);
+  assert(firewall_view_input_label()==T_firewall_rule_interface);
+  firewall_paste_keys("eth+");
+  firewall_tap_hint(T_settings_port_save);
+  firewall_wait_field("");
+  assert(!firewall_config_has("\"port\":5353"));
+  firewall_paste_keys("eth0");
+  firewall_wait_field("eth0");
+  firewall_tap_hint(T_settings_port_save);
+  for (int i=0;i<250 && !firewall_config_has("\"port\":5353");++i) firewall_pump();
+  assert(firewall_config_has("\"protocol\":\"udp\",\"port\":5353,\"port_end\":5355,\"source\":{\"address\":\"2001:db8::\",\"prefix\":64}"));
+  assert(firewall_config_has("\"interface\":\"eth0\""));
+  if (kernel_rule) assert(system(kernel_rule)==0);
+  firewall_wait_hint(T_firewall_remove);
+
+  // 操作第二筆規則。取消不會改變設定，再確認後只移除選取的 UDP 規則。
+  key(KEY_TAB);
+  key(KEY_TAB);
+  key(KEY_DOWN);
+  key(KEY_DELETE);
+  key(KEY_ENTER);
+  assert(firewall_config_has("\"port\":5353"));
+  if (kernel_rule) assert(system(kernel_rule)==0);
+  key(KEY_DELETE);
+  key(KEY_TAB);
+  key(KEY_ENTER);
+  for (int i=0;i<250 && firewall_config_has("\"port\":5353");++i) firewall_pump();
+  assert(!firewall_config_has("\"port\":5353") && firewall_config_has("\"port\":8443"));
+  assert(firewall_config_has(engine ? "\"enabled\":true" : "\"enabled\":false"));
+  if (kernel_rule) assert(system(kernel_rule)!=0);
+
+  window_close(WIN_WIFI);
+  puts("防火牆桌面新增、編輯、暫停、恢復、輸入驗證、取消與移除規則均與 CLI 設定一致。");
+}
+
+static bool wait_viewer_color(struct RemoteViewer *viewer,int x,int y,uint32_t color,unsigned tolerance) {
+  for (unsigned i=0;i<230 && remote_viewer_fd(viewer)>=0;++i) {
+    struct pollfd state={remote_viewer_fd(viewer),POLLIN,0};
+    int ready=poll(&state,1,120);
+    remote_viewer_poll(viewer,ready>0 ? state.revents : 0,true);
+    draw(HEIGHT,NULL);
+    uint32_t pixel=pixels[(y+LINUX_STATUS_HEIGHT)*WIDTH+x];
+    bool same=true;
+    for (unsigned shift=0;shift<24;shift+=8) {
+      int received=(int)((pixel>>shift)&255), expected=(int)((color>>shift)&255);
+      if ((unsigned)abs(received-expected)>tolerance) same=false;
+    }
+    if (same) return true;
+  }
+  return false;
+}
+
+static void verify_remote_viewer(bool yourdesk) {
+  const char *server=getenv(yourdesk ? "AOS_YOURDESK_UI_SMOKE" : "AOS_VNC_VIEWER_UI_SMOKE");
+  const char *password=getenv(yourdesk ? "AOS_YOURDESK_TEST_PASSWORD" : "AOS_VNC_VIEWER_TEST_PASSWORD");
+  const enum WinId id=yourdesk ? WIN_YOURDESK : WIN_VNC_VIEWER;
+  const enum WinId other=yourdesk ? WIN_VNC_VIEWER : WIN_YOURDESK;
+  const struct Window *window=window_get(id);
+  struct RemoteViewer *viewer=remote_viewer(id);
+  on_frame(yourdesk ? YOURDESK_FRAME : VNC_VIEWER_FRAME,"");
+  assert(window_focus()==id && !vnc_share_sharing());
+  assert(!window_get(WIN_VNC_SHARE)->open && !window_get(other)->open);
+  for (const char *p=server;*p;++p) remote_viewer_character(viewer,*p);
+  if (password) {
+    key(KEY_TAB);
+    for (const char *p=password;*p;++p) remote_viewer_character(viewer,*p);
+    assert(!remote_viewer_copy_text(viewer));
+  }
+  key(KEY_ENTER);
+  assert(remote_viewer_fd(viewer)>=0);
+  const int x=window->x+window->w/2, y=window->y+window->h/2+22;
+  assert(wait_viewer_color(viewer,x,y,0x285a82,yourdesk ? 3 : 0));
+  assert(window_focus()==id && !vnc_share_sharing());
+  tap(x,y);
+  linux_pointer_context();
+  linux_pointer_wheel(-LINUX_WHEEL_LINES);
+  linux_pointer_wheel(LINUX_WHEEL_LINES);
+  key(KEY_A);
+  assert(wait_viewer_color(viewer,x,y,0x348048,yourdesk ? 3 : 0));
+  on_frame(yourdesk ? VNC_VIEWER_FRAME : YOURDESK_FRAME,"");
+  assert(window_focus()==other && remote_viewer_fd(viewer)>=0);
+  assert(remote_viewer_fd(remote_viewer(other))<0);
+  window_close(other);
+  window_close(id);
+  assert(remote_viewer_fd(viewer)<0);
+  for (unsigned i=0;i<160 && remote_viewer_reaping(viewer);++i) {
+    usleep(10000);
+    remote_viewer_poll(viewer,0,true);
+  }
+  assert(!remote_viewer_reaping(viewer));
+  printf("%s 正常顯示遠端畫面、接受輸入，另一個遠端桌面及共享入口維持獨立。\n",yourdesk ? "YourDesk" : "VNC Viewer");
+}
+
+#ifdef AOS_TEST_YOURDESK_HOST
+struct CaptureImage test_platform_capture(struct Region area);
+struct CaptureImage test_platform_capture_region(struct Region area,struct Region *out);
+static bool fixture_active, fixture_changed;
+static struct CaptureImage fixture_capture(struct Region region) {
+  uint8_t *pixels=malloc((size_t)region.w*region.h*3);
+  assert(pixels);
+  for (size_t i=0,n=(size_t)region.w*region.h;i<n;++i) {
+    pixels[3*i]=fixture_changed ? 52 : 40;
+    pixels[3*i+1]=fixture_changed ? 128 : 90;
+    pixels[3*i+2]=fixture_changed ? 72 : 130;
+  }
+  return (struct CaptureImage){pixels,region.w,region.h};
+}
+struct CaptureImage linux_capture_panel(struct Region area) {
+  return fixture_active ? fixture_capture(area) : test_platform_capture(area);
+}
+struct CaptureImage linux_capture_panel_region(struct Region area,struct Region *out) {
+  if (!fixture_active) return test_platform_capture_region(area,out);
+  if (out) *out=area;
+  return fixture_capture(area);
+}
+static void verify_yourdesk_host(void) {
+  fixture_active=true;
+  const char *client=getenv("AOS_YOURDESK_HOST_UI_SMOKE");
+  on_frame(YOURDESK_FRAME,"");
+  draw(HEIGHT,NULL);
+  const struct Window *viewer=window_get(WIN_YOURDESK);
+  tap(viewer->x+2+(viewer->w-4)-102+20,viewer->y+36+28);
+  assert(window_focus()==WIN_YOURDESK_HOST && !yourdesk_host_sharing());
+  draw(HEIGHT,NULL);
+  const struct Window *window=window_get(WIN_YOURDESK_HOST);
+  tap(window->x+2+window->w-4-194+88,window->y+36+window->h-40-48+18);
+  assert(yourdesk_host_sharing() && !vnc_share_sharing());
+  assert(strlen(host.secret)==SECRET_BYTES && !host.reveal);
+  assert(remote_viewer_fd(remote_viewer(WIN_YOURDESK))<0);
+  const int indicator=first_indicator(WIDTH)-indicator_pitch(WIDTH)/2;
+  struct ControlRect hint;
+  assert(shell_bar_hint(indicator,WIDTH,&hint)==T_yourdesk_host_title);
+  int pipefd[2];
+  assert(!pipe(pipefd));
+  pid_t child=fork();
+  assert(child>=0);
+  if (child==0) {
+    close(pipefd[1]);
+    if (dup2(pipefd[0],STDIN_FILENO)<0) _exit(126);
+    close(pipefd[0]);
+    execl(client,client,(char *)NULL);
+    _exit(127);
+  }
+  close(pipefd[0]);
+  assert(write(pipefd[1],host.secret,sizeof host.secret)==sizeof host.secret);
+  close(pipefd[1]);
+  int status=0;
+  bool client_done=false;
+  for (unsigned n=0;n<1200 && yourdesk_host_sharing();++n) {
+    struct pollfd state=yourdesk_host_waiter();
+    int ready=poll(&state,1,25);
+    yourdesk_host_poll(ready>0 ? state.revents : 0,true);
+    if (!fixture_changed && screen_share_key_held(KEY_A) && (host.stream.buttons&1u)) {
+      fixture_changed=true;
+      yourdesk_host_presented(&(struct DamageRegions){.count=1,.areas={{16,24,12,12}}});
+    }
+    if (!client_done) {
+      client_done=waitpid(child,&status,WNOHANG)==child;
+      if (client_done && (!WIFEXITED(status) || WEXITSTATUS(status)!=0)) {
+        fprintf(stderr,"YourDesk 分享測試失敗：已連線=%d、擷取尺寸=%ux%u、收到遠端輸入=%d\n",
+                host.stream.connected,host.stream.width,host.stream.height,fixture_changed);
+        break;
+      }
+    }
+    if (client_done && !host.stream.connected) break;
+  }
+  assert(client_done && WIFEXITED(status) && WEXITSTATUS(status)==0);
+  assert(fixture_changed && !screen_share_key_held(KEY_A) && host.stream.buttons==0);
+  assert(yourdesk_host_sharing() && !host.stream.connected);
+  window_close(WIN_YOURDESK_HOST);
+  assert(!yourdesk_host_sharing() && !*host.secret);
+  for (unsigned i=0;i<160 && yourdesk_host_reaping();++i) {
+    usleep(10000);
+    yourdesk_host_poll(0,true);
+  }
+  assert(!yourdesk_host_reaping());
+  puts("YourDesk 被控端透過本機原生視窗完成連線、輸入、局部擷取、斷線釋放與停止共享。");
+}
+#endif
 
 static void grab_title(const struct Window *p,bool mouse) {
   pointer(p->x+35,p->y+16,false,mouse);
@@ -422,18 +782,35 @@ static enum WinId selection(void) {
   return switcher.ids[switcher.selected];
 }
 
+static void choose_menu_item(const int *items,int count,int item) {
+  key(KEY_HOME);
+  for (int i = 0; i < count; ++i) {
+    if (items[menu.selection] == item) {
+      key(KEY_ENTER);
+      return;
+    }
+    key(KEY_DOWN);
+  }
+  assert(!"找不到選單項目");
+}
+
+static void choose_workspace_item(int item) {
+  assert(menu.page == MENU_ROOT);
+  choose_menu_item(menu_root,LENGTH(menu_root),MENU_GROUP_BASE+MENU_WORKSPACE);
+  assert(menu.page == MENU_WORKSPACE);
+  choose_menu_item(menu_workspace,LENGTH(menu_workspace),item);
+}
+
 static void show_from_menu(void) {
   linux_status_tap(16,WIDTH);
-  for (int i = 0; i <= MENU_SWITCHER; ++i) key(KEY_DOWN);
-  key(KEY_ENTER);
+  choose_workspace_item(MENU_SWITCHER);
   assert(windows_switcher_active() && !switcher.hold_alt);
 }
 
 static void desktop_menu_item(void) {
   linux_status_tap(16,WIDTH);
   if (windows_desktop_showing()) draw(HEIGHT,getenv("AOS_RESTORE_WINDOWS_SCREENSHOT"));
-  for (int i = 0; i <= MENU_SHOW_DESKTOP; ++i) key(KEY_DOWN);
-  key(KEY_ENTER);
+  choose_workspace_item(MENU_SHOW_DESKTOP);
 }
 
 static void verify_show_desktop(void) {
@@ -635,18 +1012,47 @@ static void open_system_menu(void) {
 }
 
 static void verify_system_menu_scroll(void) {
-  enum { SHORT_HEIGHT = 420, SHORT_BODY = SHORT_HEIGHT-LINUX_STATUS_HEIGHT };
-  draw(SHORT_HEIGHT,NULL);
+  enum { SHORT_HEIGHT = 300, SHORT_BODY = SHORT_HEIGHT-LINUX_STATUS_HEIGHT };
+  draw(HEIGHT,NULL);
   window_open(WIN_TERMINAL);
   enum WinId original = window_focus();
-  struct MenuLayout tall = menu_layout(900);
-  assert(tall.list.rows == LENGTH(system_items) && !tall.bar.last);
-
   open_system_menu();
-  struct MenuLayout layout = menu_layout(SHORT_BODY);
-  assert(layout.box.y+layout.box.h+4 <= SHORT_BODY && layout.list.rows >= 8 && layout.bar.last);
-  assert(layout.list.row_height >= MENU_MIN_ROW && menu.scroll.expires);
-  draw(SHORT_HEIGHT,getenv("AOS_WINDOW_SWITCHER_MENU_SCREENSHOT"));
+  struct MenuLayout layout = menu_layout(HEIGHT-LINUX_STATUS_HEIGHT);
+  assert(layout.list.rows == LENGTH(menu_root) && !layout.bar.last);
+  draw(HEIGHT,getenv("AOS_WINDOW_SWITCHER_MENU_SCREENSHOT"));
+
+  for (enum MenuPage page=MENU_WORKSPACE; page<=MENU_MANAGEMENT; ++page) {
+    int index = 0;
+    while (menu_root[index] != MENU_GROUP_BASE+(int)page) ++index;
+    struct ControlRect group = list_view_row(layout.list,index);
+    tap(group.x+30,group.y+group.h/2);
+    assert(menu.page == page && window_focus() == original);
+    struct ControlRect back = list_view_row(menu_layout(HEIGHT-LINUX_STATUS_HEIGHT).list,0);
+    tap(back.x+24,back.y+back.h/2);
+    assert(menu.page == MENU_ROOT);
+    pointer(group.x+30,group.y+group.h/2,false,true);
+    assert(menu.selection == index);
+    key(KEY_RIGHT);
+    assert(menu.page == page && !menu.press.active);
+    key(KEY_LEFT);
+    assert(menu.page == MENU_ROOT && menu.selection == index);
+  }
+  assert(!menu_layout(HEIGHT-LINUX_STATUS_HEIGHT).bar.last);
+  key(KEY_END);
+  assert(menu_root[menu.selection] == MENU_POWER);
+  key(KEY_ENTER);
+  assert(!shell_menu_active() && window_focus() == WIN_POWER_ACTIONS);
+  window_close(WIN_POWER_ACTIONS);
+
+  draw(SHORT_HEIGHT,NULL);
+  open_system_menu();
+  key(KEY_END);
+  key(KEY_UP);
+  key(KEY_UP);
+  assert(menu_root[menu.selection] == MENU_GROUP_BASE+MENU_APPLICATIONS);
+  key(KEY_RIGHT);
+  layout = menu_layout(SHORT_BODY);
+  assert(menu.page == MENU_APPLICATIONS && layout.bar.last && layout.list.row_height >= MENU_MIN_ROW);
   struct ControlRect row = list_view_row(layout.list,2);
   pointer(row.x+22,row.y+15,false,true);
   linux_pointer_wheel(-3);
@@ -656,80 +1062,35 @@ static void verify_system_menu_scroll(void) {
   assert(menu.first == 3 && window_focus() == original);
   shell_menu_tick(menu.scroll.expires);
   assert(!scroll_bar_visible(&menu.scroll));
-  pointer(layout.bar.track.x+7,layout.bar.track.y+6,false,true);
-  assert(scroll_bar_visible(&menu.scroll));
-  linux_pointer_wheel(-LENGTH(system_items));
-  assert(menu.first == layout.bar.last);
-  row = list_view_row(layout.list,layout.list.rows-1);
-  tap(row.x+24,row.y+row.h/2);
-  assert(!shell_menu_active() && window_focus() == WIN_POWER_ACTIONS);
-  window_close(WIN_POWER_ACTIONS);
+  key(KEY_HOME);
+  assert(menu.first == 0 && menu.selection == 0);
 
-  open_system_menu();
-  row = list_view_row(layout.list,8);
+  row = list_view_row(layout.list,4);
   int x = row.x+22, y = row.y+row.h/2;
   pointer(x,y,false,false);
   pointer(x,y,true,false);
-  assert(menu.press.active && menu.first == 0 && window_focus() == original);
-  y -= layout.list.row_height*5;
-  pointer(x,y,true,false);
-  assert(menu.first == 5);
-  pointer(x,y+layout.list.row_height*5,true,false);
-  assert(menu.first == 0);
+  assert(menu.press.active);
+  y -= layout.list.row_height*3;
   pointer(x,y,true,false);
   pointer(x,y,false,false);
-  assert(shell_menu_active() && !menu.press.active && menu.first == 5 && window_focus() == original);
-
+  assert(menu.page == MENU_APPLICATIONS && menu.first == 3 && !menu.press.active);
   layout = menu_layout(SHORT_BODY);
-  x = layout.bar.track.x+8;
+  scroll_bar_show(&menu.scroll,hal.millis());
+  x = layout.bar.thumb.x+layout.bar.thumb.w/2;
   y = layout.bar.thumb.y+layout.bar.thumb.h/2;
   pointer(x,y,false,true);
   pointer(x,y,true,true);
   assert(menu.scroll.dragging);
   pointer(x,SHORT_BODY-1,true,true);
   pointer(x,SHORT_BODY-1,false,true);
-  assert(shell_menu_active() && menu.first == layout.bar.last && !menu.scroll.dragging);
-  tap(layout.list.area.x+18,SHORT_BODY-1);
-  assert(!shell_menu_active() && window_focus() == original);
-
-  open_system_menu();
-  row = list_view_row(layout.list,0);
-  pointer(row.x+24,row.y+row.h/2,false,false);
-  pointer(row.x+24,row.y+row.h/2,true,false);
-  pointer(row.x+70,row.y+row.h/2,true,false);
-  pointer(row.x+70,row.y+row.h/2,false,false);
-  assert(shell_menu_active() && !menu.press.active && menu.selection == -1 && window_focus() == original);
-  pointer(row.x+24,row.y+row.h/2,false,true);
-  pointer(row.x+24,row.y+row.h/2,true,true);
-  assert(menu.press.active);
-  desktop_release_pointer();
-  assert(!shell_menu_active() && window_focus() == original);
-
-  on_key(KEY_F10,true);
-  on_key(KEY_F10,true);
-  on_key(KEY_F10,false);
-  assert(shell_menu_active());
-  key(KEY_PAGEDOWN);
-  assert(menu.selection == layout.list.rows-1 && menu.first == 0);
-  key(KEY_PAGEDOWN);
-  int next_page = 2*layout.list.rows-1;
-  if (next_page >= LENGTH(system_items)) next_page = LENGTH(system_items)-1;
-  assert(menu.selection == next_page && menu.first == (size_t)(next_page-layout.list.rows+1));
-  key(KEY_PAGEUP);
-  assert(menu.selection < layout.list.rows && menu.first == (size_t)menu.selection);
-  key(KEY_HOME);
-  assert(menu.selection == 0 && menu.first == 0);
-  key(KEY_UP);
-  assert(menu.selection == LENGTH(system_items)-1 && menu.first == layout.bar.last);
-  key(KEY_END);
-  assert(menu.selection == LENGTH(system_items)-1 && menu.first == layout.bar.last);
+  assert(menu.first == layout.bar.last && !menu.scroll.dragging);
   draw(SHORT_HEIGHT,getenv("AOS_SYSTEM_MENU_LAST_SCREENSHOT"));
-  on_key(KEY_ENTER,true);
-  on_key(KEY_ENTER,true);
-  on_key(KEY_ENTER,false);
-  assert(!shell_menu_active() && window_focus() == WIN_POWER_ACTIONS);
-  window_close(WIN_POWER_ACTIONS);
+  key(KEY_ESCAPE);
+  assert(menu.page == MENU_ROOT && shell_menu_active());
+  key(KEY_ESCAPE);
+  assert(!shell_menu_active() && window_focus() == original);
   window_close(WIN_TERMINAL);
+  puts("系統子選單的滑鼠、觸控、鍵盤返回和短視窗捲動通過。");
 }
 
 static void verify_pinned_windows(void) {
@@ -806,6 +1167,43 @@ static void title_menu_shortcut(void) {
   on_key(KEY_LEFT_SHIFT,true);
   key(KEY_F10);
   on_key(KEY_LEFT_SHIFT,false);
+}
+
+static void verify_touch_title_menu(void) {
+  window_open(WIN_BROWSER);
+  struct Window *p = &windows[WIN_BROWSER];
+  struct RectBounds original = window_bounds(p);
+  set_window_bounds(p,(struct RectBounds){original.left+24,original.top+24,
+                                          original.right-24,original.bottom-24});
+  int left = p->x, top = p->y;
+  int x = left+48, y = top+18;
+
+  pointer(x,y,true,false);
+  pointer(x,y,false,false);
+  assert(!linux_context_menu_active());
+
+  pointer(x,y,true,false);
+  pointer(x+3,y+2,true,false);
+  usleep(600000);
+  pointer(x+3,y+2,false,false);
+  assert(linux_context_menu_active() && window_focus() == WIN_BROWSER);
+  assert(p->x == left && p->y == top);
+  key(KEY_ESCAPE);
+
+  pointer(x,y,true,true);
+  usleep(600000);
+  pointer(x,y,false,true);
+  assert(!linux_context_menu_active());
+
+  pointer(x,y,true,false);
+  usleep(600000);
+  pointer(x+16,y+16,true,false);
+  assert(p->x == left+16 && p->y == top+16);
+  pointer(x,y,true,false);
+  pointer(x,y,false,false);
+  assert(!linux_context_menu_active() && p->x == left && p->y == top);
+  window_close(WIN_BROWSER);
+  puts("觸控長按標題列、輕點、滑鼠按住及拖曳驗證通過。");
 }
 
 static void verify_window_inventory_and_title_menu(void) {
@@ -893,6 +1291,326 @@ static void verify_windows_ipc(bool divider) {
   assert(!window_get(WIN_TERMINAL)->pinned && window_focus() == other);
 }
 
+static void verify_settings_navigation(void) {
+  enum { COMPACT_HEIGHT = 420 };
+  draw(COMPACT_HEIGHT,NULL);
+  window_open(WIN_SETTINGS);
+  key(KEY_HOME);
+  key(KEY_RIGHT);
+  assert(settings_focus_group == 1 && settings_focus_row == 0);
+  on_key(KEY_ENTER,true);
+  on_key(KEY_ENTER,true);
+  on_key(KEY_ENTER,false);
+  assert(window_focus() == WIN_LANGUAGE);
+  window_close(WIN_LANGUAGE);
+  key(KEY_LEFT);
+  for (int i=0; i<settings[SETTINGS_CONNECTIONS].count; ++i) key(KEY_DOWN);
+  assert(settings_focus_group == 2 && settings_focus_row == 0);
+  key(KEY_SPACE);
+  assert(window_focus() == WIN_DISPLAY);
+  window_close(WIN_DISPLAY);
+  key(KEY_HOME);
+  on_key(KEY_LEFT_SHIFT,true);
+  key(KEY_TAB);
+  on_key(KEY_LEFT_SHIFT,false);
+  assert(settings_focus_group == 3 && settings_focus_row == settings[3].count-1);
+  key(KEY_TAB);
+  assert(settings_focus_group == 0 && settings_focus_row == 0);
+  const struct Window *panel = window_get(WIN_SETTINGS);
+  int w = panel->w-4, h = panel->h-40;
+  int origin_x = panel->x+2, origin_y = panel->y+36;
+  struct SettingsLayout layout = settings_layout(w,h);
+  assert(layout.bar.last && layout.grid.row >= GROUP_ROW_MIN && !settings_offset);
+  key(KEY_END);
+  struct ControlRect last = settings_card(layout,SETTINGS_SYSTEM);
+  int bottom = origin_y+layout.pane.y+layout.pane.h;
+  int final_row = origin_y+last.y+layout.grid.header+settings_focus_row*layout.grid.row;
+  assert(settings_offset && final_row+layout.grid.row <= bottom);
+  key(KEY_HOME);
+  assert(!settings_offset);
+
+  int x = origin_x+30, y = bottom-35;
+  pointer(x,y,false,true);
+  linux_pointer_wheel(-12);
+  assert(settings_offset == layout.bar.last);
+  linux_pointer_wheel(12);
+  assert(!settings_offset);
+
+  pointer(x,y,true,false);
+  pointer(x,y-105,true,false);
+  pointer(x,y-105,false,false);
+  assert(settings_offset == layout.bar.last && window_focus() == WIN_SETTINGS);
+  key(KEY_HOME);
+  assert(!settings_offset);
+
+  layout = settings_layout(w,h);
+  int thumb_x = origin_x+layout.bar.thumb.x+layout.bar.thumb.w/2;
+  int thumb_y = origin_y+layout.bar.thumb.y+layout.bar.thumb.h/2;
+  pointer(thumb_x,thumb_y,true,true);
+  pointer(thumb_x,bottom-1,true,true);
+  pointer(thumb_x,bottom-1,false,true);
+  assert(settings_offset == layout.bar.last && scroll_bar_visible(&settings_scroll));
+  shell_menu_tick(settings_scroll.expires);
+  assert(!scroll_bar_visible(&settings_scroll) && settings_offset == layout.bar.last);
+
+  draw(COMPACT_HEIGHT,getenv("AOS_SETTINGS_SCREENSHOT"));
+  occlusion_draw_scene();
+  struct ControlRect fixed_search = occlusion_hint_box(WIN_SETTINGS,T_settings_search);
+  assert(fixed_search.y == origin_y+5 && fixed_search.h == 36);
+
+  key(KEY_END);
+  key(KEY_UP);
+  assert(settings[settings_focus_group].rows[settings_focus_row].panel.id == WIN_DEVELOPMENT);
+  last = settings_card(layout,SETTINGS_SYSTEM);
+  y = origin_y+last.y+layout.grid.header+settings_focus_row*layout.grid.row+layout.grid.row/2;
+  x = origin_x+last.x+last.w-15;
+  draw(COMPACT_HEIGHT,NULL);
+  assert(pixels[(y+LINUX_STATUS_HEIGHT)*WIDTH+x] == TINT);
+  tap(x,y);
+  assert(window_focus() == WIN_DEVELOPMENT);
+  window_close(WIN_DEVELOPMENT);
+
+#ifdef AOS_BMC_TEST_SWITCHES
+  assert(!mkdir(BMC_SETTINGS_DIR,0700));
+  int flags = open(BMC_SETTINGS_DIR,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+  assert(flags >= 0);
+  assert(shell_settings_open_page("ipmi") && window_focus() == WIN_SETTINGS);
+  assert(bmc_enabled(flags,"ipmi.disabled") && bmc_enabled(flags,"redfish.disabled"));
+  key(KEY_SPACE);
+  assert(!bmc_enabled(flags,"ipmi.disabled") && bmc_enabled(flags,"redfish.disabled"));
+  key(KEY_TAB);
+  key(KEY_ENTER);
+  assert(!bmc_enabled(flags,"redfish.disabled"));
+  layout = settings_layout(w,h);
+  const struct ControlRect connection = settings_card(layout,SETTINGS_CONNECTIONS);
+  tap(panel->x+2+connection.x+connection.w-30,
+      panel->y+36+connection.y+layout.grid.header+3*layout.grid.row+layout.grid.row/2);
+  assert(bmc_enabled(flags,"ipmi.disabled") && !bmc_enabled(flags,"redfish.disabled"));
+  assert(shell_settings_open_page("redfish"));
+  key(KEY_SPACE);
+  assert(bmc_enabled(flags,"redfish.disabled"));
+  key(KEY_RIGHT);
+  assert(!strcmp(shell_settings_port_editor(),"443"));
+  key(KEY_0);
+  key(KEY_ENTER);
+  assert(port_error == T_settings_port_invalid && faccessat(flags,"redfish.listen-port",F_OK,0) < 0);
+  shell_settings_port_paste("19443\n");
+  key(KEY_ENTER);
+  assert(!shell_settings_port_editor() && port_entry && port_saved && bmc_enabled(flags,"redfish.disabled"));
+  char configured_port[8] = {0};
+  int saved_port = openat(flags,"redfish.listen-port",O_RDONLY|O_CLOEXEC);
+  assert(saved_port >= 0 && read(saved_port,configured_port,sizeof configured_port) == 6);
+  assert(!close(saved_port) && !strcmp(configured_port,"19443\n"));
+  key(KEY_RIGHT);
+  assert(!strcmp(shell_settings_port_editor(),"19443"));
+  int profile = openat(flags,"redfish.listener.json",O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+  assert(profile >= 0 && !close(profile));
+  assert(bmc_read_health(port_entry).label == T_settings_listener_unavailable);
+  assert(!unlinkat(flags,"redfish.listener.json",0));
+  key(KEY_ESCAPE);
+  tap(panel->x+2+connection.x+connection.w-70,
+      panel->y+36+connection.y+layout.grid.header+3*layout.grid.row+layout.grid.row/2);
+  assert(!strcmp(shell_settings_port_editor(),"623") && bmc_enabled(flags,"ipmi.disabled"));
+  key(KEY_ESCAPE);
+  assert(!unlinkat(flags,"redfish.listen-port",0));
+  assert(!close(flags) && !rmdir(BMC_SETTINGS_DIR));
+#endif
+
+  char reply[SETTINGS_REPLY_LIMIT];
+  int expected = 0;
+  for (int i=0; i<LENGTH(settings); ++i) expected += settings[i].count;
+  for (unsigned language=0; language<UI_LANGUAGE_COUNT; ++language) {
+    desktop_set_language(language);
+    assert(shell_settings_request("list",reply,sizeof reply) && !strncmp(reply,"v1\n",3));
+    int rows=0;
+    for (char *line=reply+3; *line; ++line) rows += *line == '\n';
+    assert(rows == expected && strstr(reply,window_title(WIN_DISPLAY)));
+  }
+  desktop_set_language(1);
+  on_key(KEY_ESCAPE,true);
+  on_key(KEY_ESCAPE,true);
+  on_key(KEY_ESCAPE,false);
+  assert(!window_get(WIN_SETTINGS)->open);
+  puts("設定四組卡片在矮視窗的鍵盤焦點、滾輪、觸控、捲軸及四語清單驗證通過。");
+}
+
+static void verify_settings_search(void) {
+  window_open(WIN_SETTINGS);
+  draw(HEIGHT,NULL);
+  occlusion_draw_scene();
+  struct ControlRect search_button = occlusion_hint_box(WIN_SETTINGS,T_settings_search);
+  assert(search_button.h==36);
+  tap(search_button.x+search_button.w/2,search_button.y+search_button.h/2);
+  assert(window_focus()==WIN_QUICK_LAUNCH && quick_launch_title()==T_settings_search && !keyboard_visible());
+  desktop_clipboard_paste("放大鏡");
+  assert(!strcmp(quick_launch_editor(),"放大鏡"));
+  draw(HEIGHT,getenv("AOS_SETTINGS_SEARCH_SCREENSHOT"));
+  key(KEY_ENTER);
+  draw(HEIGHT,NULL);
+  occlusion_draw_scene();
+  assert(window_focus()==WIN_DISPLAY && !window_get(WIN_QUICK_LAUNCH)->open &&
+         occlusion_hint_box(WIN_DISPLAY,T_back).w);
+  key(KEY_ESCAPE);
+  draw(HEIGHT,NULL);
+  occlusion_draw_scene();
+  assert(window_focus()==WIN_DISPLAY && !occlusion_hint_box(WIN_DISPLAY,T_back).w);
+  window_close(WIN_DISPLAY);
+
+  on_key(KEY_LEFT_CTRL,true);
+  key(KEY_E);
+  on_key(KEY_LEFT_CTRL,false);
+  assert(window_focus()==WIN_QUICK_LAUNCH && quick_launch_title()==T_settings_search);
+  desktop_clipboard_paste("不存在的設定");
+  key(KEY_ENTER);
+  assert(window_focus()==WIN_QUICK_LAUNCH && !window_get(WIN_DISPLAY)->open);
+  key(KEY_ESCAPE);
+  assert(window_focus()==WIN_SETTINGS);
+
+  const char *words[]={"IDLE lock","自動鎖定","自動ロック","자동 잠금"};
+  struct SettingsMatch item;
+  char wire[SETTINGS_REPLY_LIMIT], request[128];
+  for (unsigned locale=0; locale<UI_LANGUAGE_COUNT; ++locale) {
+    desktop_set_language(locale);
+    assert(shell_settings_find(words[locale],&item,1)==1 && !strcmp(item.id,"screen-idle") &&
+           !strcmp(item.title,tr(T_screen_idle_settings)) && !strcmp(item.category,tr(T_settings_device)));
+    snprintf(request,sizeof request,"search\t%s",words[locale]);
+    assert(shell_settings_request(request,wire,sizeof wire) && strstr(wire,"device\tscreen-idle\t") &&
+           strstr(wire,tr(T_screen_idle_settings)));
+  }
+  desktop_set_language(1);
+  assert(shell_settings_find("BRIGHTNESS 明るさ",&item,1)==1 && !strcmp(item.id,"display"));
+  window_close(WIN_SETTINGS);
+  puts("設定搜尋的四語索引、鍵盤、貼上、直接開啟子頁及空結果通過。");
+}
+
+static void verify_language_navigation(void) {
+  desktop_set_language(1);
+  desktop_select_input(3);
+  linux_open_panel(WIN_LANGUAGE);
+  key(KEY_HOME);
+  key(KEY_DOWN);
+  key(KEY_DOWN);
+  key(KEY_ENTER);
+  assert(!window_get(WIN_LANGUAGE)->open && desktop_locale() == 2 && desktop_input_option() == 0);
+
+  linux_open_panel(WIN_INPUT);
+  key(KEY_TAB);
+  on_key(KEY_SPACE,true);
+  on_key(KEY_SPACE,true);
+  on_key(KEY_SPACE,false);
+  assert(!window_get(WIN_INPUT)->open && desktop_input_option() == 1);
+  assert(!strcmp(desktop_input_id(desktop_input_option()),"japanese-romaji"));
+  linux_open_panel(WIN_INPUT);
+  key(KEY_END);
+  key(KEY_ENTER);
+  assert(!window_get(WIN_INPUT)->open && keyboard_visible());
+  keyboard_toggle();
+
+  draw(366,NULL);
+  linux_open_panel(WIN_VOICE);
+  key(KEY_END);
+  key(KEY_HOME);
+  key(KEY_RIGHT);
+  char reply[LANGUAGE_SETTINGS_REPLY_LIMIT];
+  assert(linux_language_settings_line(reply,sizeof reply) && strstr(reply,"\t55\n"));
+  key(KEY_TAB);
+  key(KEY_END);
+  draw(366,getenv("AOS_VOICE_LOCALE_SCREENSHOT"));
+  key(KEY_ENTER);
+  assert(!window_get(WIN_VOICE)->open && desktop_voice_locale() == 3 && !desktop_voice_follows_system());
+  assert(linux_language_settings_line(reply,sizeof reply) && strstr(reply,"\t55\n"));
+  on_frame('>',"115");
+  assert(linux_language_settings_line(reply,sizeof reply) &&
+         !strcmp(reply,"v1\tja\tjapanese-romaji\tローマ字入力\tko\t0\t115\n"));
+  linux_open_panel(WIN_VOICE);
+  key(KEY_DOWN);
+  key(KEY_ENTER);
+  assert(desktop_voice_follows_system() && desktop_voice_locale() == desktop_locale());
+  desktop_set_language(1);
+  on_frame('>',"100");
+  draw(HEIGHT,NULL);
+  puts("系統語言、輸入法、螢幕鍵盤及語音辨識語言的鍵盤操作通過。");
+}
+
+static void verify_shortcut_guide(void) {
+  char reply[SHORTCUT_REPLY_LIMIT], request[128], expected[128];
+  for (unsigned locale=0; locale<UI_LANGUAGE_COUNT; ++locale) {
+    desktop_set_language(locale);
+    assert(quick_launch_shortcuts_request("list",reply,sizeof reply) > 1000);
+    snprintf(request,sizeof request,"search\t%s",tr(T_shortcuts_undo));
+    snprintf(expected,sizeof expected,"document-undo\ttext-editor\t%s\t%s\tCtrl+Z",tr(T_text_title),tr(T_shortcuts_undo));
+    assert(quick_launch_shortcuts_request(request,reply,sizeof reply) && strstr(reply,expected));
+  }
+  assert(quick_launch_shortcuts_request("search\tno-such-key",reply,sizeof reply)==3 && !strcmp(reply,"v1\n"));
+  assert(quick_launch_shortcuts_request("search\tCTRL+SUPER+M",reply,sizeof reply) &&
+         strstr(reply,"magnifier\tsystem\t") && !strstr(reply,"clipboard-history"));
+  desktop_set_language(1);
+  enum WinId previous = window_focus();
+  key(KEY_F10);
+  assert(shell_menu_active());
+  key(KEY_HOME);
+  while (menu_root[menu.selection] != MENU_GROUP_BASE+MENU_WORKSPACE) key(KEY_DOWN);
+  key(KEY_RIGHT);
+  while (menu_workspace[menu.selection] != MENU_SHORTCUTS) key(KEY_DOWN);
+  key(KEY_ENTER);
+  assert(window_focus()==WIN_QUICK_LAUNCH && quick_launch_shortcuts());
+  draw(HEIGHT,getenv("AOS_SHORTCUTS_SCREENSHOT"));
+  desktop_clipboard_paste("Ctrl+Super+M");
+  draw(HEIGHT,NULL);
+  occlusion_draw_scene();
+  struct ControlRect copy = occlusion_hint_box(WIN_QUICK_LAUNCH,T_clipboard_copy);
+  assert(copy.w > 0);
+  tap(copy.x+copy.w/2,copy.y+copy.h/2);
+  char pasted[CLIPBOARD_CAPACITY];
+  assert(clipboard_paste(pasted) && !strcmp(pasted,"Ctrl+Super+M"));
+  key(KEY_ESCAPE);
+  assert(window_focus()==previous && !window_get(WIN_QUICK_LAUNCH)->open);
+
+  window_open(WIN_SETTINGS);
+  on_key(KEY_LEFT_CTRL,true);
+  key(KEY_F);
+  on_key(KEY_LEFT_CTRL,false);
+  desktop_clipboard_paste("keyboard-shortcuts");
+  key(KEY_ENTER);
+  assert(window_focus()==WIN_QUICK_LAUNCH && quick_launch_shortcuts());
+  on_key(KEY_LEFT_CTRL,true);
+  on_key(KEY_LEFT_SUPER,true);
+  key(KEY_F1);
+  assert(window_focus()==WIN_SETTINGS);
+  on_key(KEY_F1,true);
+  on_key(KEY_F1,true);
+  on_key(KEY_F1,false);
+  on_key(KEY_LEFT_SUPER,false);
+  on_key(KEY_LEFT_CTRL,false);
+  assert(window_focus()==WIN_QUICK_LAUNCH && quick_launch_shortcuts());
+  key(KEY_ESCAPE);
+  window_close(WIN_SETTINGS);
+  puts("快捷鍵工具的四語索引、查詢、系統選單、設定、熱鍵與剪貼簿驗證通過。");
+}
+
+static void verify_settings_ipc(bool language,bool shortcuts,bool recents) {
+  if (language) {
+    desktop_set_language(1);
+    desktop_select_input(3);
+    on_frame('J',"ja");
+    on_frame('>',"115");
+  }
+  if (shortcuts) desktop_set_language(2);
+  desktop_open_start();
+  FILE *ready = fopen("/tmp/settings-ready","w");
+  assert(ready && !fclose(ready));
+  uint64_t end = hal.millis()+20000;
+  while (hal.millis() < end && access("/tmp/settings-done",F_OK)) {
+    struct pollfd waiters[DESKTOP_OPEN_FDS];
+    desktop_open_waiters(waiters);
+    poll(waiters,DESKTOP_OPEN_FDS,20);
+    desktop_open_poll(waiters,hal.millis(),access("/tmp/settings-lock",F_OK) != 0);
+  }
+  enum WinId expected = recents ? WIN_QUICK_LAUNCH : language || shortcuts ? WIN_NONE : WIN_DISPLAY;
+  assert(!access("/tmp/settings-done",F_OK) && window_focus()==expected);
+  if (recents) assert(quick_launch_title()==T_files_recent);
+}
+
 static void ignore_choice(const char *path,void *context) {
   (void)path;
   (void)context;
@@ -963,6 +1681,76 @@ int main(int argc,char **argv) {
   key(KEY_TAB);
   on_key(KEY_LEFT_ALT,false);
   assert(!windows_switcher_active() && window_focus() == WIN_NONE);
+  bool language = getenv("AOS_LANGUAGE_SETTINGS_IPC") != NULL;
+  const bool shortcuts = getenv("AOS_SHORTCUTS_IPC") != NULL;
+  const bool recents = getenv("AOS_RECENTS_IPC") != NULL;
+  if (language || shortcuts || recents || getenv("AOS_SETTINGS_IPC")) {
+    verify_settings_ipc(language,shortcuts,recents);
+    return 0;
+  }
+  if (getenv("AOS_SETTINGS_SEARCH_UI_SMOKE")) {
+    verify_settings_navigation();
+    verify_settings_search();
+    return 0;
+  }
+  if (getenv("AOS_COMPACT_SWITCH_SMOKE")) {
+    verify_compact_switch();
+    return 0;
+  }
+  if (getenv("AOS_FIREWALL_EDITOR_SMOKE")) {
+    verify_firewall_editor();
+    return 0;
+  }
+  if (getenv("AOS_SHORTCUTS_UI_SMOKE")) {
+    verify_shortcut_guide();
+    return 0;
+  }
+  if (getenv("AOS_SYSTEM_SUBMENU_SMOKE")) {
+    verify_system_menu_scroll();
+    return 0;
+  }
+  if (getenv("AOS_VNC_VIEWER_UI_SMOKE")) {
+    verify_remote_viewer(false);
+    return 0;
+  }
+  if (getenv("AOS_YOURDESK_UI_SMOKE")) {
+    verify_remote_viewer(true);
+    return 0;
+  }
+#ifdef AOS_TEST_YOURDESK_HOST
+  if (getenv("AOS_YOURDESK_HOST_UI_SMOKE")) {
+    verify_yourdesk_host();
+    return 0;
+  }
+#endif
+  if (getenv("AOS_VNC_SHARE_UI_SMOKE")) {
+    on_frame(YOURDESK_FRAME,"");
+    assert(window_focus()==WIN_YOURDESK && !vnc_share_sharing());
+    assert(!window_get(WIN_VNC_SHARE)->open);
+    draw(HEIGHT,NULL);
+    window_close(WIN_YOURDESK);
+    on_frame(VNC_SHARE_FRAME,"");
+    assert(window_focus()==WIN_VNC_SHARE && !vnc_share_sharing());
+    draw(HEIGHT,NULL);
+    const struct Window *desk=window_get(WIN_VNC_SHARE);
+    tap(desk->x+desk->w-112,desk->y+36+190);
+    assert(vnc_share_sharing());
+    on_frame(YOURDESK_FRAME,"");
+    assert(window_focus()==WIN_YOURDESK && vnc_share_sharing());
+    window_close(WIN_YOURDESK);
+    assert(window_focus()==WIN_VNC_SHARE && vnc_share_sharing());
+    draw(HEIGHT,NULL);
+    int x=first_indicator(WIDTH)-indicator_pitch(WIDTH)/2;
+    struct ControlRect hit;
+    assert(shell_bar_hint(x,WIDTH,&hit)==T_vnc_share_status);
+    assert(linux_surface_tap(desk->x+desk->w-56,desk->y+16,WIDTH,BODY) && desk->minimized);
+    shell_bar_tap(x,WIDTH);
+    assert(window_focus()==WIN_VNC_SHARE);
+    window_close(WIN_VNC_SHARE);
+    assert(!vnc_share_sharing());
+    puts("YourDesk 與 VNC 螢幕共享入口分離，VNC 的共享按鈕、狀態列及關閉視窗均通過。");
+    return 0;
+  }
   verify_pinned_windows();
   bool divider = getenv("AOS_WINDOW_DIVIDER_IPC") != NULL;
   if (divider || getenv("AOS_WINDOW_PIN_IPC")) {
@@ -971,6 +1759,7 @@ int main(int argc,char **argv) {
     return 0;
   }
   verify_window_inventory_and_title_menu();
+  verify_touch_title_menu();
   verify_window_actions();
   verify_show_desktop();
   verify_snap();
@@ -981,5 +1770,12 @@ int main(int argc,char **argv) {
   verify_keyboard();
   verify_touch();
   verify_system_menu_scroll();
+  verify_settings_navigation();
+  verify_shortcut_guide();
+  key(KEY_F10);
+  choose_workspace_item(MENU_RECENT_FILES);
+  assert(window_focus()==WIN_QUICK_LAUNCH && quick_launch_title()==T_files_recent);
+  key(KEY_ESCAPE);
+  verify_language_navigation();
   puts("系統選單的滾輪、觸控、滑塊與鍵盤捲動均通過，視窗操作回歸測試通過。");
 }

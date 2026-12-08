@@ -1,9 +1,12 @@
 /* 模擬主機的 Dock 封包，從正式的桌面輸入與畫布操作捷徑。 */
 #undef NDEBUG
 #include "../linux/font.h"
+#include "../linux/collection.h"
+#include "../linux/screenshot.h"
 #include "../linux/shell-menu.h"
 #include "../linux/surface.h"
 #include "../kernel/ui.h"
+#include "strings.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,6 +19,8 @@ static unsigned messages;
 static char sent_kind, sent_text[200];
 void occlusion_begin(uint32_t *,int,int);
 void occlusion_finish(uint32_t *);
+void occlusion_draw_scene(void);
+struct ControlRect occlusion_hint_box(enum WinId owner,unsigned title);
 void serial_poll(void) {}
 void send_frame(char kind,const char *text) {
   ++messages;
@@ -51,10 +56,33 @@ static void minimize(enum WinId id) {
 }
 
 static void settings_side(unsigned side) {
-  const struct Window *panel = window_get(WIN_DOCK);
-  int cell = (panel->w-4-50)/2;
-  assert(linux_surface_tap(panel->x+2+30+(int)(side%2)*(cell+10),
-                           panel->y+36+55+(int)(side/2)*42,WIDTH,BODY));
+  static const unsigned titles[] = {T_dock_left,T_dock_top,T_dock_right,T_dock_bottom};
+  occlusion_draw_scene();
+  struct ControlRect target = occlusion_hint_box(WIN_DOCK,titles[side]);
+  assert(target.w == 40 && target.h == 36);
+  assert(linux_surface_tap(target.x+target.w/2,target.y+target.h/2,WIDTH,BODY));
+}
+
+static void check_capture_over_dock(void) {
+  int x = 655, y = 30;
+  assert(shell_dock_contains(x,y,WIDTH,BODY));
+  window_close(WIN_DOCK);
+  window_open(WIN_SCREENSHOT);
+  const struct Window *shot = window_get(WIN_SCREENSHOT);
+  screenshot_tap(161,183,shot->w-4,shot->h-40);
+  screenshot_tap(75,26,shot->w-4,shot->h-40);
+  assert(screenshot_overlay_hit(x,y,WIDTH,NULL));
+  linux_pointer(x,72+LINUX_STATUS_HEIGHT,false,true);
+  occlusion_draw_scene();
+  unsigned below_dock = linux_display_pixel(642,88+LINUX_STATUS_HEIGHT);
+  linux_pointer(x,y+LINUX_STATUS_HEIGHT,false,true);
+  occlusion_draw_scene();
+  assert(linux_display_pixel(642,88+LINUX_STATUS_HEIGHT) == below_dock);
+  linux_pointer(x,y+LINUX_STATUS_HEIGHT,true,true);
+  linux_pointer(x,y+LINUX_STATUS_HEIGHT,false,true);
+  assert(!window_get(WIN_DOCK)->open);
+  screenshot_cancel();
+  linux_open_panel(WIN_DOCK);
 }
 
 static void check_dock_placement(void) {
@@ -69,10 +97,11 @@ static void check_dock_placement(void) {
     assert((area.y > 0) == (side == 1));
     assert((area.x+area.w < WIDTH) == (side == 2));
     assert((area.y+area.h < BODY) == (side == 3));
+    if (side == 1) check_capture_over_dock();
   }
   struct DockWorkspace old = area;
   const struct Window *w = window_get(WIN_DOCK);
-  int x = w->x+30, y = w->y+36+215, right = w->x+w->w-32;
+  int x = w->x+30, y = w->y+36+185, right = w->x+w->w-32;
   assert(linux_surface_tap(x,y,WIDTH,BODY));
   assert(linux_window_motion(right,y,true,WIDTH,BODY));
   assert(linux_window_motion(right,y,false,WIDTH,BODY));
@@ -104,7 +133,10 @@ int main(int argc,char **argv) {
   on_frame('i',"studio.counter\t1\t計數器");
   on_frame('i',"system.solid\t1\t3D 檢視器");
   const struct Window *library = window_get(WIN_APPS);
-  int x = library->x+library->w-290, y = library->y+36+124;
+  occlusion_draw_scene();
+  struct ControlRect pin = occlusion_hint_box(WIN_APPS,T_app_dock_pin);
+  assert(pin.w==40 && pin.h==36);
+  int x = pin.x+pin.w/2, y = pin.y+pin.h/2;
   assert(linux_surface_tap(x,y,WIDTH,BODY));
   assert(sent_kind == APP_DOCK_FRAME && !strcmp(sent_text,"pin\tstudio.counter"));
   linux_surface_key(KEY_LEFT_CTRL,true);
@@ -114,6 +146,9 @@ int main(int argc,char **argv) {
   assert(sent_kind == APP_DOCK_FRAME && !strcmp(sent_text,"pin\tstudio.counter"));
   on_frame(APP_DOCK_FRAME,"list\nstudio.counter\t計數器\nsystem.solid\t3D 檢視器\n");
   draw(getenv("AOS_DOCK_CATALOG_SCREENSHOT"));
+  occlusion_draw_scene();
+  struct ControlRect unpin = occlusion_hint_box(WIN_APPS,T_app_dock_unpin);
+  assert(control_contains(unpin,x,y));
   assert(linux_surface_tap(x,y,WIDTH,BODY));
   assert(sent_kind == APP_DOCK_FRAME && !strcmp(sent_text,"unpin\tstudio.counter"));
   on_frame(APP_DOCK_FRAME,"list\nstudio.counter\t計數器\nsystem.solid\t3D 檢視器\n");

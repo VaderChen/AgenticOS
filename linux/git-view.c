@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "git-view.h"
+#include "clipboard.h"
 #include "collection.h"
 #include "file-wire.h"
 #include "files-wire.h"
@@ -16,7 +17,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-enum { MAX_ROWS = 256, MAX_RESPONSE = 384 * 1024, ROW = 40, LIST_Y = 196, STATUS_WIDTH = 104 };
+enum { MAX_ROWS = 256, MAX_RESPONSE = 384 * 1024, ROW = 40, LIST_Y = 196, HISTORY_Y = 102, STATUS_WIDTH = 104 };
 enum Count { STAGED, UNSTAGED, UNTRACKED, CONFLICTS, COUNTS };
 enum Flag { DETACHED = 1, UNBORN = 2, FILTERS = 4, SYNC = 8 };
 enum GitState { IDLE, LOADING, READY, ERROR };
@@ -27,23 +28,33 @@ struct GitSnapshot {
   size_t count;
   struct GitRow rows[MAX_ROWS];
 };
+struct CommitRow { char *id, *date, *author, *subject; };
+struct GitHistory {
+  char root[PATH_MAX], *label;
+  bool more;
+  size_t count;
+  struct CommitRow rows[MAX_ROWS];
+};
 static struct {
   char query[PATH_MAX], *wire;
   struct GitSnapshot *snapshot;
+  struct GitHistory *history;
   struct ScrollBarInput scroll;
   pid_t worker;
-  size_t used, capacity, first;
+  size_t used, capacity, first, selected;
   enum GitState state;
-  bool queued, complete;
+  bool queued, complete, show_history;
 } git;
 static int channel = -1;
 
 static void release_snapshot(void) {
   free(git.wire);
   free(git.snapshot);
+  free(git.history);
   git.wire = NULL;
   git.snapshot = NULL;
-  git.used = git.capacity = git.first = 0;
+  git.history = NULL;
+  git.used = git.capacity = git.first = git.selected = 0;
   git.scroll = (struct ScrollBarInput){0};
 }
 static void stop_reader(void) {
@@ -56,7 +67,7 @@ static void cancel(void) {
   git.complete = false;
 }
 static void launch(void) {
-  char *args[] = {"agenticos","--git-status-ui",git.query,NULL};
+  char *args[] = {"agenticos",git.show_history ? "--git-history-ui" : "--git-status-ui",git.query,NULL};
   git.queued = false;
   git.worker = desktop_start_helper("/opt/agenticos/agenticos",args,&channel,false);
   if (git.worker > 0) {
@@ -79,13 +90,15 @@ void git_view_open(const char *path) {
   if (path[0] != '/' || strlen(path) >= sizeof git.query) return;
   bool same = window_get(WIN_GIT_STATUS)->open && !strcmp(path,git.query);
   window_open(WIN_GIT_STATUS);
-  if (same && git.state == LOADING) return;
+  if (same && git.state == LOADING && !git.show_history) return;
+  git.show_history = false;
   strcpy(git.query,path);
   refresh();
 }
 void git_view_close(void) {
   git.queued = false;
   git.state = IDLE;
+  git.show_history = false;
   git.query[0] = 0;
   cancel();
   release_snapshot();
@@ -93,10 +106,7 @@ void git_view_close(void) {
 int git_view_fd(void) { return channel; }
 bool git_view_reaping(void) { return channel < 0 && git.worker > 0; }
 
-static bool take_snapshot(void) {
-  if (!git.used || git.wire[git.used-1] != '\n' || memchr(git.wire,0,git.used)) return false;
-  git.wire[git.used] = 0;
-  char *lines = git.wire;
+static bool parse_status(char *lines) {
   char *header = strsep(&lines,"\n");
   uint64_t info[COUNTS+4];
   if (strncmp(header,"v1\t",3) || !file_wire_numbers(header+3,info,COUNTS+4) || info[COUNTS+1] > 15)
@@ -127,6 +137,34 @@ static bool take_snapshot(void) {
     s->rows[s->count++] = (struct GitRow){status,path,row};
   }
   return true;
+}
+
+static bool parse_history(char *lines) {
+  char *header=strsep(&lines,"\n");
+  if (strcmp(header,"g1\t0") && strcmp(header,"g1\t1")) return false;
+  char *label=strsep(&lines,"\n"), *hex=strsep(&label,"\t");
+  if (!hex || !label || strchr(label,'\t')) return false;
+  struct GitHistory *history=calloc(1,sizeof *history);
+  if (!history) return false;
+  git.history=history;
+  if (!file_wire_decode_path(hex,history->root,sizeof history->root) || history->root[0]!='/') return false;
+  history->label=label;
+  history->more=header[3]=='1';
+  while (lines && *lines) {
+    char *subject=strsep(&lines,"\n");
+    char *id=strsep(&subject,"\t"), *date=strsep(&subject,"\t"), *author=strsep(&subject,"\t");
+    size_t size=strlen(id);
+    if (history->count==MAX_ROWS || (size!=40 && size!=64) || strspn(id,"0123456789abcdefABCDEF")!=size ||
+        !date || !author || !subject || strchr(subject,'\t')) return false;
+    history->rows[history->count++]=(struct CommitRow){id,date,author,subject};
+  }
+  return true;
+}
+
+static bool take_snapshot(void) {
+  if (!git.used || git.wire[git.used-1] != '\n' || memchr(git.wire,0,git.used)) return false;
+  git.wire[git.used] = 0;
+  return git.show_history ? parse_history(git.wire) : parse_status(git.wire);
 }
 
 static void receive(void) {
@@ -173,15 +211,18 @@ void git_view_poll(void) {
 
 static struct ControlRect refresh_button(int w) { return (struct ControlRect){w-56,14,36,30}; }
 static struct ControlRect root_button(int w) { return (struct ControlRect){w-98,14,36,30}; }
+static struct ControlRect history_button(int w) { return (struct ControlRect){w-140,14,36,30}; }
+static struct ControlRect copy_button(int w) { return (struct ControlRect){w-182,14,36,30}; }
 static struct ListView rows(int w,int h) {
+  if (git.show_history) return list_view((struct ControlRect){12,HISTORY_Y,w-44,h-HISTORY_Y-36},ROW);
   const struct GitSnapshot *s = git.snapshot;
   int footer = s && s->omitted && (s->flags & FILTERS) ? 60 : 36;
   return list_view((struct ControlRect){12,LIST_Y,w-44,h-LIST_Y-footer},ROW);
 }
 static struct ScrollBar bar(int w,int h) {
   struct ListView list = rows(w,h);
-  return scroll_bar((struct ControlRect){w-32,LIST_Y,20,list.area.h},
-                    git.snapshot ? git.snapshot->count : 0,(size_t)list.rows,git.first);
+  size_t count=git.history ? git.history->count : git.snapshot ? git.snapshot->count : 0;
+  return scroll_bar((struct ControlRect){w-32,list.area.y,20,list.area.h},count,(size_t)list.rows,git.first);
 }
 static void summary(const struct GitSnapshot *s,int w) {
   const unsigned captions[] = {T_git_staged,T_git_unstaged,T_git_untracked,T_git_conflicts};
@@ -208,16 +249,49 @@ static const char *change_status(char code) {
   default: return "—";
   }
 }
+static void draw_history(int w,int h) {
+  const struct GitHistory *history=git.history;
+  control_icon_action(root_button(w),IC_FOLDER,T_git_open_root,false);
+  if (history->count) control_icon_action(copy_button(w),IC_COPY,T_git_copy_commit,false);
+  row_label(24,15,w-211,26,tr(T_git_history),INK,1,false);
+  row_label(24,44,w-48,24,history->label,DIM,1,false);
+  struct ListView list=rows(w,h);
+  struct ScrollBar scroll=bar(w,h);
+  if (git.first>scroll.last) git.first=scroll.last;
+  for (int i=0; i<list.rows && git.first+(size_t)i<history->count; ++i) {
+    size_t index=git.first+(size_t)i;
+    const struct CommitRow *row=&history->rows[index];
+    struct ControlRect r=list_view_row(list,i);
+    list_view_row_draw(r,index==git.selected,(i&1)!=0);
+    row_label(r.x+8,r.y+1,r.w-16,21,*row->subject ? row->subject : tr(T_git_history_no_subject),INK,1,false);
+    char details[768];
+    snprintf(details,sizeof details,"%.12s  ·  %s  ·  %s",row->id,row->date,row->author);
+    row_label(r.x+8,r.y+21,r.w-16,18,details,DIM,1,false);
+  }
+  scroll_bar_draw(scroll,&git.scroll);
+  if (!history->count) row_label(20,HISTORY_Y,w-40,36,tr(T_git_unborn),DIM,1,false);
+  if (history->more) {
+    char message[128];
+    snprintf(message,sizeof message,tr(T_git_history_more),(unsigned long long)history->count);
+    row_label(18,h-32,w-36,24,message,DIM,1,false);
+  }
+}
 void git_view_draw(int w,int h) {
   if (git.state == IDLE) return;
   struct GitSnapshot *s = git.snapshot;
   control_card(12,10,w-24,78);
   if (git.state != LOADING && *git.query)
     control_icon_action(refresh_button(w),IC_RELOAD,T_hardware_refresh,false);
+  if (*git.query)
+    control_icon_action(history_button(w),git.show_history ? IC_BRANCH : IC_TIME,
+                        git.show_history ? T_git_status : T_git_history,git.show_history);
+  if (git.history) { draw_history(w,h); return; }
   if (!s) {
     bool loading = git.state == LOADING;
     if (loading) linux_activity(24,19,ACCENT);
-    row_label(loading ? 54 : 24,16,w-126,30,tr(loading ? T_git_loading : T_git_failed),INK,1,false);
+    unsigned message=git.show_history ? (loading ? T_git_history_loading : T_git_history_failed) :
+                                       (loading ? T_git_loading : T_git_failed);
+    row_label(loading ? 54 : 24,16,w-210,30,tr(message),INK,1,false);
     return;
   }
   control_icon_action(root_button(w),IC_FOLDER,T_git_open_root,false);
@@ -225,7 +299,7 @@ void git_view_draw(int w,int h) {
   char headline[704];
   const char *detail = *s->commit ? s->commit : s->flags & UNBORN ? tr(T_git_unborn) : "";
   snprintf(headline,sizeof headline,"%s%s%s",branch,*detail ? "  ·  " : "",detail);
-  row_label(24,15,w-130,26,headline,INK,1,false);
+  row_label(24,15,w-173,26,headline,INK,1,false);
   row_label(24,44,w-48,19,s->label,DIM,1,false);
   if (*s->upstream) {
     if (s->flags & SYNC)
@@ -265,10 +339,29 @@ void git_view_draw(int w,int h) {
   if (s->flags & FILTERS)
     row_label(18,foot,w-36,24,tr(T_git_filters),DIM,1,false);
 }
+static void toggle_history(void) {
+  git.show_history=!git.show_history;
+  refresh();
+}
+bool git_view_copy_commit(void) {
+  if (!git.history || git.selected>=git.history->count) return false;
+  clipboard_copy(git.history->rows[git.selected].id);
+  return true;
+}
 void git_view_tap(int x,int y,int w,int h) {
-  if (git.state != LOADING && control_contains(refresh_button(w),x,y)) refresh();
+  if (control_contains(history_button(w),x,y)) toggle_history();
+  else if (git.state != LOADING && control_contains(refresh_button(w),x,y)) refresh();
   else if (git.snapshot && control_contains(root_button(w),x,y)) files_open_directory(git.snapshot->root);
+  else if (git.history && control_contains(root_button(w),x,y)) files_open_directory(git.history->root);
+  else if (git.history && control_contains(copy_button(w),x,y)) git_view_copy_commit();
   else if (scroll_bar_press(bar(w,h),&git.scroll,x,y,hal.millis(),&git.first)) desktop_invalidate();
+  else if (git.history) {
+    int row=list_view_hit(rows(w,h),x,y);
+    if (row>=0 && git.first+(size_t)row<git.history->count) {
+      git.selected=git.first+(size_t)row;
+      desktop_invalidate();
+    }
+  }
 }
 static void scroll(int lines,int w,int h) {
   struct ScrollBar b = bar(w,h);
@@ -290,9 +383,17 @@ bool git_view_key(unsigned key,bool down) {
   case KEY_END: lines = MAX_ROWS; break;
   case KEY_ESCAPE: if (down) window_close(WIN_GIT_STATUS); return true;
   case KEY_F5: if (down && git.state != LOADING) refresh(); return true;
+  case KEY_F6: if (down) toggle_history(); return true;
   default: return false;
   }
-  if (down) scroll(lines,w,h);
+  if (down && git.history && git.history->count) {
+    git.selected=scroll_step(git.selected,git.history->count-1,lines);
+    size_t first=git.selected<git.first ? git.selected :
+                 git.selected-git.first>=(size_t)page ? git.selected-(size_t)page+1 : git.first;
+    git.first=first<bar(w,h).last ? first : bar(w,h).last;
+    scroll_bar_show(&git.scroll,hal.millis());
+    desktop_invalidate();
+  } else if (down) scroll(lines,w,h);
   return true;
 }
 void git_view_scroll(int x,int y,int w,int h,int lines) {

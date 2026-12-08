@@ -143,10 +143,14 @@ static void chosen(const char *path,void *unused) {
                              doc.operation == PICK_IMAGE_SAVE ? SAVE_IMAGE : COPY_TEXT;
   begin(operation);
 }
-void app_document_open_path(unsigned id,const char *path) {
-  if (app_document_busy()) { webview_editor_reply(id,"E\tio"); return; }
+void app_document_open_path(unsigned id,const char *path,bool image) {
+  if (app_document_busy() || screen_guard_active() || power_waiting()) {
+    webview_editor_reply(id,"E\tunavailable");
+    return;
+  }
   doc.request = id;
-  doc.operation = PICK_OPEN;
+  if (image) clear_image_input();
+  doc.operation = image ? PICK_IMAGE : PICK_OPEN;
   chosen(path,NULL);
 }
 static bool take_input(const char *text) {

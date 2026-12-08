@@ -20,6 +20,8 @@ enum { WIDTH = 960, HEIGHT = 600, DESKTOP_HEIGHT = HEIGHT-LINUX_STATUS_HEIGHT };
 static uint32_t frame[WIDTH*HEIGHT], pixels[WIDTH*HEIGHT];
 void occlusion_begin(uint32_t *,int,int);
 void occlusion_finish(uint32_t *);
+void occlusion_draw_scene(void);
+struct ControlRect occlusion_hint_box(enum WinId,unsigned);
 
 static void draw(const char *path) {
   occlusion_begin(frame,WIDTH,HEIGHT);
@@ -138,8 +140,14 @@ static void verify_tree_projection(int left,int right) {
 
   int row = tree_row_for(5);
   struct Columns c = columns(left,right-24);
+  occlusion_draw_scene();
+  assert(occlusion_hint_box(WIN_MONITOR,T_proc_collapse).w==28);
   tap(c.name+18,LIST_Y+STEP*row+10);
   assert(tree_row_for(5) == row && tree_row_for(8)<0 && tree_row_for(9)<0);
+  occlusion_draw_scene();
+  const struct Window *window = window_get(WIN_MONITOR);
+  struct ControlRect expand = occlusion_hint_box(WIN_MONITOR,T_proc_expand);
+  assert(expand.y == window->y+36+LIST_Y+row*STEP && expand.w == 28 && expand.h == STEP);
   key(KEY_RIGHT);
   assert(tree_row_for(8)>=0 && tree.selection.pid==5);
   key(KEY_RIGHT);
@@ -289,6 +297,8 @@ static void verify_narrow_threads(int left) {
       if (!name) name = resource_labels[page].name;
       struct ControlRect button = resource_button(left,tabs,page);
       assert(button.x+button.w <= right && button.y+button.h <= tabs.body);
+      if (text_width(tr(name))+10 > button.w)
+        fprintf(stderr,"語言 %u 的分頁「%s」需要 %d px，目前 %d px\n",language,tr(name),text_width(tr(name))+10,button.w);
       assert(text_width(tr(name))+10 <= button.w);
     }
     struct ControlRect tab = resource_button(left,tabs,RESOURCE_THREADS);
@@ -396,6 +406,12 @@ static void verify_threads(int left,int right) {
   rendezvous();
   for (size_t i = 0; i < THREAD_COUNT; ++i) assert(!pthread_join(pool[i],NULL));
   assert(!pthread_barrier_destroy(&workers));
+  // pthread_join 可能早於核心移除 procfs 的執行緒目錄。
+  char thread_path[64];
+  snprintf(thread_path,sizeof thread_path,"/proc/self/task/%u",tids[0]);
+  uint64_t exited = hal.millis()+2000;
+  while (access(thread_path,F_OK) == 0 && hal.millis() < exited) poll(NULL,0,10);
+  assert(access(thread_path,F_OK) < 0 && errno == ENOENT);
   key(KEY_F5);
   finish();
   assert(resources.thread == tids[0] && resources.notice == T_proc_thread_gone && !resources.count);
@@ -439,6 +455,27 @@ static void verify_memory_wire(void) {
   stop_resources();
 }
 
+static void verify_activity_wire(void) {
+  resources.page = RESOURCE_ACTIVITY;
+  assert(!resource_bytes("END\tok\n",7));
+  static const char data[] = "O\tpermission_denied\nC\tminflt\t0\nC\tcmajflt\t18446744073709551615\n";
+  for (size_t i = 0; i < sizeof data-1; ++i) assert(resource_bytes(data+i,1));
+  assert(resources.counters.notice == T_proc_activity_denied && !resources.count);
+  assert(!resource_bytes("C\tminflt\t1\n",11));
+  assert(resource_bytes("END\tok\n",7) && !resources.count);
+  assert(!resource_bytes("C\twchar\t5\n",10));
+  for (unsigned i = 0; i < ACTIVITY_FIELDS; ++i) {
+    if (!activity_fields[i].key) continue;
+    char text[32];
+    activity_counter_text(i,text,sizeof text);
+    const char *key = activity_fields[i].key;
+    if (!strcmp(key,"minflt")) assert(!strcmp(text,"0"));
+    else if (!strcmp(key,"cmajflt")) assert(!strcmp(text,"18446744073709551615"));
+    else assert(!strcmp(text,"—"));
+  }
+  stop_resources();
+}
+
 static void verify_memory(int left,int right) {
   enum { ALLOCATION = 8*1024*1024 };
   long page_size = sysconf(_SC_PAGESIZE);
@@ -474,8 +511,12 @@ static void verify_memory(int left,int right) {
   key(KEY_TAB);
   assert(resources.page == RESOURCE_GPU);
   key(KEY_TAB);
+  assert(resources.page == RESOURCE_ACTIVITY);
+  key(KEY_TAB);
   assert(resources.page == RESOURCE_FILES);
   finish();
+  key(KEY_LEFT);
+  assert(resources.page == RESOURCE_ACTIVITY);
   key(KEY_LEFT);
   assert(resources.page == RESOURCE_GPU);
   key(KEY_LEFT);
@@ -589,7 +630,8 @@ static void verify_gpu(int left,int right) {
   assert(clipboard_paste(value) && strstr(value,"12288 B") && strstr(value,"vram"));
   for (unsigned lang=0; lang<UI_LANGUAGE_COUNT; ++lang) {
     desktop_set_language(lang);
-    assert(text_width(tr(T_proc_gpu))+10 <= resource_tabs(right-left).width);
+    struct ControlRect gpu = resource_button(left,resource_tabs(right-left),RESOURCE_GPU);
+    assert(text_width(tr(T_proc_gpu))+10 <= gpu.w);
     struct ListView narrow=resource_rows(left,left+385,h);
     assert(narrow.row_height == GPU_NARROW_STEP && gpu_columns(narrow.area.w) == 3);
     int column=(narrow.area.w-20)/3;
@@ -609,9 +651,96 @@ static void verify_gpu(int left,int right) {
   puts("程序 GPU 的背景查詢、裝置與引擎資料、未知值、複製及重新整理通過。");
 }
 
+static void verify_activity_counters(int left,int right) {
+  assert(resources.activity && detail_pid == (unsigned)getpid());
+  struct ResourceTabs tabs = resource_tabs(right-left);
+  struct ControlRect tab = resource_button(left,tabs,RESOURCE_ACTIVITY);
+  tap(tab.x+tab.w/2,tab.y+tab.h/2);
+  assert(resources.page == RESOURCE_ACTIVITY && process_view_resources_pending());
+  finish();
+  assert(resources.ended && resources.count == ACTIVITY_FIELDS && resources.counters.received_status);
+  draw(getenv("AOS_PROCESS_ACTIVITY_SCREENSHOT"));
+  key(KEY_END);
+  assert(resources.first > 0);
+  char copied[CLIPBOARD_CAPACITY];
+  shortcut(KEY_LEFT_CTRL,KEY_COPY);
+  assert(clipboard_paste(copied) && strstr(copied,tr(T_proc_activity_storage)) &&
+         strstr(copied,tr(T_proc_activity_children_major)));
+  char heading[32];
+  snprintf(heading,sizeof heading,"PID %u",detail_pid);
+  assert(strstr(copied,heading));
+  clipboard_clear();
+  struct ControlRect action = activity_copy_button(right);
+  tap(action.x+action.w/2,action.y+action.h/2);
+  assert(clipboard_paste(copied) && strstr(copied,tr(T_proc_activity_minor)));
+  key(KEY_F5);
+  assert(process_view_resources_pending() && !resources.count && !process_view_copy_text());
+  finish();
+  assert(resources.ended && resources.count == ACTIVITY_FIELDS);
+  key(KEY_ESCAPE);
+  assert(resources.page == RESOURCE_NONE && !resources.counters.received_status);
+  puts("程序 I/O 與缺頁的實際取樣、捲動、複製、重新整理與返回通過。");
+}
+
+static void verify_top_io(int file,int right) {
+  tap(36,134);
+  struct ControlRect ranking = {right-88,40,40,36};
+  tap(ranking.x+ranking.w/2,ranking.y+ranking.h/2);
+  assert(monitor_fd() >= 0);
+  key(KEY_ESCAPE);
+  key(KEY_F7);
+  uint64_t ready = hal.millis()+2000;
+  while (monitor_fd() < 0 && hal.millis() < ready) {
+    monitor_poll_health_reap();
+    monitor_poll();
+    if (monitor_fd() < 0) poll(NULL,0,10);
+  }
+  assert(monitor_fd() >= 0);
+
+  static char block[64*1024];
+  uint64_t deadline = hal.millis()+7000;
+  while (monitor_fd() >= 0 && hal.millis() < deadline) {
+    block[0] ^= 1;
+    assert(pwrite(file,block,sizeof block,0) == (ssize_t)sizeof block && !fdatasync(file));
+    struct pollfd reading = {monitor_fd(),POLLIN,0};
+    poll(&reading,1,45);
+    monitor_poll();
+  }
+  assert(monitor_fd() < 0);
+  draw(getenv("AOS_TOP_IO_SCREENSHOT"));
+  const struct Window *window = window_get(WIN_MONITOR);
+  int original = window->w, y = window->y+128;
+  assert(windows_press(window->x+original-1,y,NULL));
+  assert(windows_move(window->x+window->min_w-1,y,false) && window->w == window->min_w);
+  for (unsigned locale = 0; locale < UI_LANGUAGE_COUNT; ++locale) {
+    desktop_set_language(locale);
+    int title_width = window->w-4-15-38-186-36;
+    assert(text_width(tr(T_top_io_title)) <= title_width);
+    occlusion_draw_scene();
+    assert(occlusion_hint_box(WIN_MONITOR,T_top_io_open_process).w == 26);
+  }
+  desktop_set_language(1);
+  assert(windows_press(window->x+window->w-1,y,NULL));
+  assert(windows_move(window->x+original-1,y,false) && window->w == original);
+  key(KEY_HOME);
+  key(KEY_ENTER);
+  assert(monitor_fd() >= 0);
+  deadline = hal.millis()+5000;
+  while (!detail_pid && hal.millis() < deadline) {
+    struct pollfd reading = {monitor_fd(),POLLIN,0};
+    poll(&reading,1,20);
+    monitor_poll();
+  }
+  assert(detail_pid == (unsigned)getpid() && resources.page == RESOURCE_ACTIVITY);
+  finish();
+  assert(resources.ended && resources.count == ACTIVITY_FIELDS && resources.counters.received_status);
+  puts("從磁碟狀態以圖示開啟排行、辨識實際寫入程序，再以鍵盤進入同一 PID 的 I/O 詳情通過。");
+}
+
 int main(int argc,char **argv) {
   assert(argc == 2 && getuid() != 0 && linux_font_load("/fonts") >= 2);
   verify_memory_wire();
+  verify_activity_wire();
   struct rlimit limit;
   assert(!getrlimit(RLIMIT_NOFILE,&limit) && limit.rlim_max >= 512);
   limit.rlim_cur = 512;
@@ -662,6 +791,7 @@ int main(int argc,char **argv) {
   verify_process_search(left,right);
   assert(detail_pid == (unsigned)getpid() && detail_process());
   verify_memory(left,right);
+  verify_activity_counters(left,right);
   verify_deleted_files(argv[1],left,right);
   verify_gpu(left,right);
   struct ControlRect files = resource_button(left,resource_tabs(right-left),RESOURCE_FILES);
@@ -704,6 +834,7 @@ int main(int argc,char **argv) {
   key(KEY_ESCAPE);
   assert(!*filter.text && !filter.indices && window_get(WIN_MONITOR)->open);
   verify_tree_projection(left,right);
+  verify_top_io(handle[0],right);
   window_close(WIN_MONITOR);
   assert(!tree.nodes && !tree.collapsed && !tree.enabled);
   assert(!process_view_resources_pending());

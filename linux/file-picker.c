@@ -20,7 +20,8 @@
 enum { PAGE = 24, ROW = 34, BODY_TOP = 100, OUTPUT_BYTES = 64 * 1024, NAME_BYTES = 256 };
 enum Request { NO_REQUEST, LIST_DIRECTORY, ACCEPT_CHOICE };
 enum Mode { OPEN_PATH, OPEN_PACKAGE, SAVE_PATH, OPEN_MANY };
-enum Field { NO_FIELD, ADDRESS_FIELD, NAME_FIELD };
+enum Focus { HOME_BUTTON, PARENT_BUTTON, ADDRESS_FIELD, NAME_FIELD, FILE_LIST,
+             HIDDEN_BUTTON, CANCEL_BUTTON, CHOOSE_BUTTON, FOCUS_COUNT };
 struct Item {
   char name[NAME_BYTES], label[768];
   bool folder;
@@ -41,7 +42,7 @@ static struct {
   unsigned notice, title;
   bool hidden, cancelled, deferred, name_error;
   enum Mode mode;
-  enum Field field;
+  enum Focus focus;
   enum Request request;
   struct ScrollBarInput scroll;
   uint64_t clicked;
@@ -51,6 +52,7 @@ static bool folders_only(void) { return picker.filter[0] == '/'; }
 static bool busy(void) { return picker.worker > 0; }
 static bool saving(void) { return picker.mode == SAVE_PATH; }
 static bool multiple(void) { return picker.mode == OPEN_MANY; }
+static bool can_go_parent(void) { return *picker.directory && strcmp(picker.directory,"/"); }
 static int body_top(void) { return BODY_TOP+(saving() ? 48 : 0); }
 const char *file_picker_title(void) {
   return tr(saving() ? picker.title : multiple() ? T_picker_many_title : T_picker_title);
@@ -105,7 +107,7 @@ static void begin(enum Request request,const char *path,size_t offset) {
     args[3] = picker.mode == OPEN_PACKAGE ? "app-info" : "picker-accept";
     if (picker.mode != OPEN_PACKAGE) args[5] = picker.filter;
   }
-  picker.field = NO_FIELD;
+  if (file_picker_editor()) picker.focus = FILE_LIST;
   picker.notice = 0;
   picker.name_error = false;
   picker.bytes = 0;
@@ -149,7 +151,7 @@ static void open_picker(enum WinId owner,const char *directory,const char *exten
   picker.selected = 0;
   picker.limit = limit;
   picker.name[0] = 0;
-  picker.field = NO_FIELD;
+  picker.focus = FILE_LIST;
   picker.hidden = false;
   picker.scroll = (struct ScrollBarInput){0};
   picker.notice = 0;
@@ -185,12 +187,12 @@ void file_picker_window_closed(enum WinId window) {
     if (file_picker_belongs_to(window)) window_close(WIN_FILE_PICKER);
     return;
   }
-  if (picker.field != NO_FIELD && window_focus() == WIN_FILE_PICKER) desktop_discard_input();
+  if (file_picker_editor() && window_focus() == WIN_FILE_PICKER) desktop_discard_input();
   picker.chosen = NULL;
   picker.chosen_many = NULL;
   picker.selected = 0;
   picker.mode = OPEN_PATH;
-  picker.field = NO_FIELD;
+  picker.focus = FILE_LIST;
   picker.deferred = false;
   picker.scroll = (struct ScrollBarInput){0};
   if (busy()) {
@@ -244,8 +246,10 @@ static bool receive_listing(char *header,char *body) {
   picker.cursor = picker.next_cursor;
   if (!item_at(picker.cursor)) picker.cursor = SIZE_MAX;
   if (saving() && first_directory) {
-    picker.field = NAME_FIELD;
+    picker.focus = NAME_FIELD;
     input_caret_reset();
+  } else if (picker.focus == PARENT_BUTTON && !can_go_parent()) {
+    picker.focus = HOME_BUTTON;
   }
   scroll_bar_show(&picker.scroll,hal.millis());
   return true;
@@ -355,37 +359,40 @@ void file_picker_poll(void) {
   }
   if (saving() && request == ACCEPT_CHOICE) {
     picker.name_error = true;
-    picker.field = NAME_FIELD;
+    picker.focus = NAME_FIELD;
     input_caret_reset();
   }
   desktop_invalidate();
 }
 
-static struct ControlRect address(int w) { return (struct ControlRect){14,54,w-126,34}; }
+static struct ControlRect address(int w) { return (struct ControlRect){14,54,w-76,34}; }
+static struct ControlRect address_go(int w) { return (struct ControlRect){w-54,53,40,36}; }
 static struct ControlRect name_box(int w) { return (struct ControlRect){102,101,w-116,34}; }
 char *file_picker_editor(void) {
-  if (picker.field == NAME_FIELD) return picker.name;
-  if (picker.field == ADDRESS_FIELD) return picker.input;
+  if (picker.focus == NAME_FIELD) return picker.name;
+  if (picker.focus == ADDRESS_FIELD) return picker.input;
   return NULL;
 }
-static bool focus_field(enum Field field) {
+static bool focus_control(enum Focus focus) {
   if (busy()) return false;
-  if (picker.field == field) return true;
-  desktop_discard_input();
-  if (field == ADDRESS_FIELD) {
+  if (picker.focus == focus) return true;
+  if (file_picker_editor()) desktop_discard_input();
+  if (focus == ADDRESS_FIELD) {
     size_t length = strlen(picker.directory);
     if (length < sizeof picker.input) memcpy(picker.input,picker.directory,length+1);
     else picker.input[0] = 0;
   }
-  picker.field = field;
+  picker.focus = focus;
+  if (file_picker_editor()) input_caret_reset();
+  desktop_invalidate();
   return true;
 }
 bool file_picker_focus_input(int x,int y,int w) {
-  if (saving() && control_contains(name_box(w),x,y)) return focus_field(NAME_FIELD);
-  return control_contains(address(w),x,y) && focus_field(ADDRESS_FIELD);
+  if (saving() && control_contains(name_box(w),x,y)) return focus_control(NAME_FIELD);
+  return control_contains(address(w),x,y) && focus_control(ADDRESS_FIELD);
 }
 static void submit_address(void) {
-  if (picker.field != ADDRESS_FIELD || desktop_commit_input()) return;
+  if (picker.focus != ADDRESS_FIELD || desktop_commit_input()) return;
   if (*picker.input && picker.input[0] != '/') {
     picker.name_error = false;
     picker.notice = T_files_invalid;
@@ -435,7 +442,7 @@ void file_picker_tick(uint64_t now) {
 }
 
 static void parent_folder(void) {
-  if (!*picker.directory || !strcmp(picker.directory,"/")) return;
+  if (!can_go_parent()) return;
   char path[PATH_MAX];
   strcpy(path,picker.directory);
   char *slash = strrchr(path,'/');
@@ -446,6 +453,10 @@ static bool can_choose(void) {
   if (busy() || !*picker.directory) return false;
   if (saving()) return *picker.name || *picker.suggested;
   return picker.selected || folders_only() || item_at(picker.cursor) != NULL;
+}
+static void toggle_hidden(void) {
+  picker.hidden = !picker.hidden;
+  change_directory(*picker.directory ? picker.directory : ".");
 }
 static size_t name_index(const char *name) {
   size_t i = 0;
@@ -467,7 +478,7 @@ static void save_destination(void) {
   if (can_choose() && !desktop_commit_input()) begin(ACCEPT_CHOICE,picker.directory,0);
 }
 void file_picker_submit(void) {
-  if (picker.field == NAME_FIELD) save_destination();
+  if (picker.focus == NAME_FIELD) save_destination();
   else submit_address();
 }
 static void activate(bool navigate) {
@@ -507,25 +518,22 @@ static struct ControlRect browse_button(bool parent) {
 void file_picker_tap(int x,int y,int w,int h) {
   if (control_contains(cancel_box(w,h),x,y)) { window_close(WIN_FILE_PICKER); return; }
   if (busy() || file_picker_focus_input(x,y,w)) return;
-  if (control_contains((struct ControlRect){w-106,53,92,36},x,y)) {
+  if (control_contains(address_go(w),x,y)) {
     submit_address();
     return;
   }
   if (saving() && control_contains(choose_box(w,h),x,y)) { save_destination(); return; }
-  if (picker.field != NO_FIELD) desktop_discard_input();
-  picker.field = NO_FIELD;
+  focus_control(FILE_LIST);
   size_t next = picker.top;
   if (scroll_bar_press(scrollbar(w,h),&picker.scroll,x,y,hal.millis(),&next)) {
     show_top(next,picker.cursor,rows(w,h).rows);
     return;
   }
   if (control_contains(browse_button(false),x,y)) change_directory(".");
-  else if (*picker.directory && strcmp(picker.directory,"/") && control_contains(browse_button(true),x,y))
+  else if (can_go_parent() && control_contains(browse_button(true),x,y))
     parent_folder();
-  else if (control_contains(hidden_box(h),x,y)) {
-    picker.hidden = !picker.hidden;
-    change_directory(*picker.directory ? picker.directory : ".");
-  } else if (control_contains(choose_box(w,h),x,y)) activate(false);
+  else if (control_contains(hidden_box(h),x,y)) toggle_hidden();
+  else if (control_contains(choose_box(w,h),x,y)) activate(false);
   else {
     int row = list_view_hit(rows(w,h),x,y);
     if (row >= 0 && item_at(picker.top+(size_t)row)) {
@@ -542,35 +550,61 @@ void file_picker_tap(int x,int y,int w,int h) {
   desktop_invalidate();
 }
 
-bool file_picker_key(unsigned key,bool down,bool location_shortcut) {
-  if (!down) return picker.field == NO_FIELD;
+static bool focus_available(enum Focus focus) {
+  switch (focus) {
+  case PARENT_BUTTON: return can_go_parent();
+  case NAME_FIELD: return saving();
+  case CHOOSE_BUTTON: return can_choose();
+  default: return true;
+  }
+}
+
+static void next_focus(bool reverse) {
+  if (file_picker_editor() && desktop_commit_input()) return;
+  unsigned index = picker.focus;
+  unsigned step = reverse ? FOCUS_COUNT-1 : 1;
+  do index = (index+step)%FOCUS_COUNT;
+  while (!focus_available((enum Focus)index));
+  focus_control((enum Focus)index);
+}
+
+static void activate_button(void) {
+  switch (picker.focus) {
+  case HOME_BUTTON: change_directory("."); break;
+  case PARENT_BUTTON: parent_folder(); break;
+  case HIDDEN_BUTTON: toggle_hidden(); break;
+  case CANCEL_BUTTON: window_close(WIN_FILE_PICKER); break;
+  case CHOOSE_BUTTON: activate(false); break;
+  default: break;
+  }
+}
+
+bool file_picker_key(unsigned key,bool down,bool location_shortcut,bool reverse) {
+  if (!down) return !file_picker_editor();
   if (key == KEY_ESCAPE) {
-    if (picker.field != NO_FIELD) {
-      desktop_discard_input();
-      picker.field = NO_FIELD;
-      desktop_invalidate();
-    } else window_close(WIN_FILE_PICKER);
+    if (file_picker_editor()) focus_control(FILE_LIST);
+    else window_close(WIN_FILE_PICKER);
     return true;
   }
   if (busy()) return true;
-  const struct Window *window = window_get(WIN_FILE_PICKER);
-  int visible = rows(window->w-4,window->h-40).rows;
-  if (location_shortcut) return focus_field(ADDRESS_FIELD);
-  if (key == KEY_TAB && picker.field == NO_FIELD)
-    return focus_field(saving() ? NAME_FIELD : ADDRESS_FIELD);
+  if (location_shortcut) return focus_control(ADDRESS_FIELD);
   if (key == KEY_TAB) {
-    if (!desktop_commit_input()) {
-      picker.field = NO_FIELD;
-      desktop_invalidate();
-    }
+    next_focus(reverse);
     return true;
   }
   if (key == KEY_ENTER || key == KEY_KP_ENTER) {
-    if (picker.field != NO_FIELD) file_picker_submit();
-    else activate(true);
+    if (file_picker_editor()) file_picker_submit();
+    else if (picker.focus == FILE_LIST) activate(true);
+    else activate_button();
     return true;
   }
-  if (picker.field != NO_FIELD) return false;
+  if (file_picker_editor()) return false;
+  if (picker.focus != FILE_LIST) {
+    if (key == KEY_SPACE) activate_button();
+    return true;
+  }
+  const struct Window *window = window_get(WIN_FILE_PICKER);
+  int visible = rows(window->w-4,window->h-40).rows;
   if (key == KEY_SPACE && multiple()) {
     struct Item *selected = item_at(picker.cursor);
     if (selected && !selected->folder) toggle_choice(selected->name);
@@ -596,26 +630,37 @@ bool file_picker_key(unsigned key,bool down,bool location_shortcut) {
   return true;
 }
 
+static void button_focus(struct ControlRect box,enum Focus focus) {
+  if (picker.focus != focus) return;
+  /* 保留內側空隙，焦點框在藍色確認鈕與已啟用的圖示上也能看清楚。 */
+  rounded(box.x-4,box.y-4,box.w+8,box.h+8,CONTROL_RADIUS+4,ACCENT);
+  rounded(box.x-2,box.y-2,box.w+4,box.h+4,CONTROL_RADIUS+2,PAPER);
+}
+
 void file_picker_draw(int w,int h) {
-  control_icon_action(browse_button(false),IC_FOLDER,T_files_home,false);
-  if (*picker.directory && strcmp(picker.directory,"/"))
-    control_icon_action(browse_button(true),IC_UP,T_picker_parent,false);
+  struct ControlRect home = browse_button(false), parent = browse_button(true);
+  button_focus(home,HOME_BUTTON);
+  control_icon_action(home,IC_FOLDER,T_files_home,false);
+  if (can_go_parent()) {
+    button_focus(parent,PARENT_BUTTON);
+    control_icon_action(parent,IC_UP,T_picker_parent,false);
+  }
   struct ControlRect path = address(w), cancel = cancel_box(w,h), choose = choose_box(w,h);
-  bool address_focused = picker.field == ADDRESS_FIELD;
+  bool address_focused = picker.focus == ADDRESS_FIELD;
   control_field(path.x,path.y,path.w,path.h,address_focused);
   if (address_focused)
     input_draw_line(path.x+9,path.y+10,path.x+path.w-9,picker.input,NULL,true);
   else label(path.x+9,path.y+10,picker.display,INK,1,path.x+path.w-9);
-  if (address_focused) control_action(w-106,53,92,IC_FORWARD,tr(T_picker_go),true);
+  if (address_focused) control_icon_action(address_go(w),IC_FORWARD,T_picker_go,true);
   int top = body_top();
   if (saving()) {
     struct ControlRect name = name_box(w);
-    bool focused = picker.field == NAME_FIELD;
+    bool focused = picker.focus == NAME_FIELD;
     label(16,name.y+9,tr(T_picker_filename),INK,1,name.x-7);
     control_field(name.x,name.y,name.w,name.h,focused);
     input_draw_line(name.x+9,name.y+9,name.x+name.w-9,picker.name,picker.suggested,focused);
   }
-  control_card(14,top,w-28,h-top-53);
+  control_field(14,top,w-28,h-top-53,picker.focus == FILE_LIST);
   struct ListView list = rows(w,h);
   for (int i = 0; i < list.rows; ++i) {
     size_t index = picker.top+(size_t)i;
@@ -648,9 +693,14 @@ void file_picker_draw(int w,int h) {
     snprintf(count,sizeof count,tr(T_files_selected_count),(unsigned)picker.selected);
     label(22,notice,count,DIM,1,w-25);
   }
-  control_icon_action(hidden_box(h),IC_VISIBILITY,T_picker_hidden,picker.hidden);
+  struct ControlRect hidden = hidden_box(h);
+  button_focus(hidden,HIDDEN_BUTTON);
+  control_icon_action(hidden,IC_VISIBILITY,picker.hidden ? T_hint_hide_hidden : T_picker_hidden,picker.hidden);
+  button_focus(cancel,CANCEL_BUTTON);
   control_action(cancel.x,cancel.y,cancel.w,IC_CLOSE,tr(T_cancel_action),false);
-  if (can_choose())
+  if (can_choose()) {
+    button_focus(choose,CHOOSE_BUTTON);
     control_action(choose.x,choose.y,choose.w,IC_CHECK,
                    tr(saving() ? T_files_confirm : folders_only() ? T_picker_choose : T_open),true);
+  }
 }

@@ -214,7 +214,7 @@ int main(void) {
   const char *load[] = {"loadfile",source,"replace",NULL};
   if (mpv_command_async(mpv,1,load) < 0) goto done;
   memset(source,0,sizeof source);
-  uint64_t report_at = 0, frame_at = 0;
+  uint64_t report_at = 0, frame_at = 0, release_at = 0;
   bool ready = false, audio = false, ended = false, pending_frame = false;
   bool visible = true, analysis_requested = false, analysis = false, detail = false;
   unsigned visual = MEDIA_BOTH|MEDIA_COLORS;
@@ -262,6 +262,8 @@ int main(void) {
       } else if (packet.type == MEDIA_VISIBLE) {
         const bool show = packet.first != 0;
         if (show && !visible) spectrum.at = 0;
+        if (!show && visible && pixels) release_at = clock_ms()+MEDIA_FRAME_IDLE_MS;
+        if (show) release_at = 0;
         visible = show;
         if (visible) pending_frame = true;
       }
@@ -292,6 +294,12 @@ int main(void) {
                  event->event_id == MPV_EVENT_SHUTDOWN) goto done;
     }
     uint64_t now = clock_ms();
+    if (release_at && now >= release_at) {
+      free(pixels);
+      pixels = NULL;
+      pixel_capacity = 0;
+      release_at = 0;
+    }
     pending_frame |= !!(mpv_render_context_update(render) & MPV_RENDER_UPDATE_FRAME);
     if (pending_frame && now >= frame_at) {
       pending_frame = false;
@@ -329,7 +337,7 @@ int main(void) {
     }
     if (now >= report_at) {
       report_at = now+250;
-      unsigned status = (ready ? MEDIA_READY : 0) | (audio ? MEDIA_AUDIO_ONLY : 0) |
+      unsigned status = MEDIA_REFRESH_ON_SHOW | (ready ? MEDIA_READY : 0) | (audio ? MEDIA_AUDIO_ONLY : 0) |
                         (get_flag(mpv,"pause") ? MEDIA_PAUSED : 0) |
                         (get_flag(mpv,"paused-for-cache") ? MEDIA_BUFFERING : 0) |
                         (get_flag(mpv,"seekable") ? MEDIA_SEEKABLE : 0) |

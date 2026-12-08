@@ -1,0 +1,24 @@
+#!/sbin/openrc-run
+description="AgenticOS 無線網路管理"
+command=/opt/agenticos/agenticos-wifi
+supervisor=supervise-daemon
+respawn_delay=8
+respawn_max=0
+
+depend() {
+    need localmount
+    after modules mdev udev-trigger
+}
+
+start() {
+    if [ -z "${command_args:-}" ] && ! command_args=$("$command" --interface); then
+        mark_service_inactive
+        return
+    fi
+    default_start
+}
+
+stop() {
+    service_wasinactive && return 0
+    default_stop
+}

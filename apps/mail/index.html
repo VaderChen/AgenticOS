@@ -3,6 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mail</title>
+<script src="/app.js" defer fetchpriority="high"></script>
 <style>
 :root{font:14px/1.5 system-ui,sans-serif;color:#202735;background:#f2f4f7;accent-color:#0865c9}
 *{box-sizing:border-box}
@@ -46,10 +47,10 @@ fieldset input[type=radio]{width:auto;min-height:0}
 </style>
 <body>
 <header>
-<button id="inbox" type="button"></button><button id="compose" class="primary" type="button"></button>
-<button id="refresh" type="button"></button>
+<button id="inbox" type="button" data-aos-icon="inbox"></button><button id="compose" class="primary" type="button" data-aos-icon="new"></button>
+<button id="refresh" type="button" data-aos-icon="refresh"></button>
 <details id="account-choice" hidden><summary id="account-label"></summary><div id="account-options"></div></details>
-<button id="accounts" type="button"></button><button id="lock" type="button"></button>
+<button id="accounts" type="button" data-aos-icon="account"></button><button id="lock" type="button" data-aos-icon="lock"></button>
 </header>
 <main>
 <section id="unlock-pane" class="card">

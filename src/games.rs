@@ -90,13 +90,21 @@ impl Game {
             html: GAME_PAGE
                 .replace("__GAME__", game)
                 .replace("__LABELS__", labels)
-                .replace("__BOARD_SIZES__", &options),
+                .replace("__BOARD_SIZES__", &options)
+                .replace(
+                    "__FLAG_ICON__",
+                    if self == Self::Mines {
+                        " data-aos-icon=\"flag\""
+                    } else {
+                        ""
+                    },
+                ),
             script: [GRID, rules, controller].concat(),
         };
         view.validate()?;
         Ok(Manifest {
             format: 1,
-            revision: 1,
+            revision: if self == Self::Mines { 3 } else { 2 },
             id: id.into(),
             name: crate::LANGUAGES
                 .into_iter()

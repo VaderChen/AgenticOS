@@ -56,7 +56,7 @@ void app_review_close(void) { review.manifest[0] = 0; }
 
 static struct ControlRect action_box(enum ReviewAction action,int w,int h) {
   int x = action == COPY_HASH ? 14 : action == CANCEL ? w-250 : w-128;
-  return (struct ControlRect){x,h-47,action == COPY_HASH ? 164 : 114,36};
+  return (struct ControlRect){x,h-47,action == COPY_HASH ? 40 : 114,36};
 }
 static void act(enum ReviewAction action) {
   if (action == COPY_HASH) clipboard_copy(review.sha);
@@ -105,6 +105,7 @@ void app_review_draw(int w,int h) {
   for (enum ReviewAction action = COPY_HASH; action < REVIEW_ACTIONS; ++action) {
     struct ControlRect box = action_box(action,w,h);
     if (review.focus == action) rounded(box.x-2,box.y-2,box.w+4,box.h+4,CONTROL_RADIUS,ACCENT);
-    control_action(box.x,box.y,box.w,icons[action],tr(captions[action]),action == IMPORT);
+    if (action == COPY_HASH) control_icon_action(box,icons[action],captions[action],false);
+    else control_action(box.x,box.y,box.w,icons[action],tr(captions[action]),action == IMPORT);
   }
 }

@@ -1,9 +1,9 @@
 //! 讀取執行中的服務所提交的工具紀錄，沿用現有存檔與檢查點。
 use super::{
-    Observation, PENDING_REPLY, QuestionTrace, REPLY_TOOL_PROGRESS, journal_name, latest_question_runs,
-    null_default, observations_fit_journal, trace_runs, valid_checkpoint,
+    JOURNAL_PREFIX, Observation, PENDING_REPLY, QuestionTrace, REPLY_TOOL_PROGRESS, journal_name,
+    latest_question_runs, null_default, observations_fit_journal, trace_runs, valid_checkpoint,
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, de::DeserializeOwned};
 use std::{
     collections::BTreeSet,
@@ -21,6 +21,13 @@ struct ThreadScope {
     last_saved_run: Option<String>,
     question_attempts: Vec<String>,
     question_traces: Vec<QuestionTrace>,
+    #[serde(deserialize_with = "null_default")]
+    messages: Vec<MessageScope>,
+}
+
+#[derive(Deserialize)]
+struct MessageScope {
+    role: String,
 }
 
 #[derive(Deserialize)]
@@ -48,6 +55,29 @@ pub(crate) struct ToolLogSnapshot {
 struct SnapshotFile {
     path: PathBuf,
     file: Option<File>,
+    stamp: Option<FileStamp>,
+}
+
+#[derive(PartialEq, Eq)]
+struct FileStamp {
+    device: u64,
+    inode: u64,
+    length: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+impl FileStamp {
+    fn read(file: &File) -> io::Result<Self> {
+        let meta = file.metadata()?;
+        Ok(Self {
+            device: meta.dev(),
+            inode: meta.ino(),
+            length: meta.len(),
+            modified: (meta.mtime(), meta.mtime_nsec()),
+            changed: (meta.ctime(), meta.ctime_nsec()),
+        })
+    }
 }
 
 fn open_regular(path: &Path) -> Result<Option<File>> {
@@ -69,7 +99,8 @@ impl SnapshotFile {
     fn open(dir: &Path, name: &str) -> Result<Self> {
         let path = dir.join(name);
         let file = open_regular(&path)?;
-        Ok(Self { path, file })
+        let stamp = file.as_ref().map(FileStamp::read).transpose()?;
+        Ok(Self { path, file, stamp })
     }
 
     fn read<T: DeserializeOwned>(&self) -> Result<Option<T>> {
@@ -83,20 +114,43 @@ impl SnapshotFile {
     }
 
     fn unchanged(&self) -> Result<bool> {
-        Ok(match (&self.file, open_regular(&self.path)?) {
-            (Some(before), Some(now)) => {
-                let before = before.metadata()?;
-                let now = now.metadata()?;
-                before.dev() == now.dev() && before.ino() == now.ino()
+        let now = open_regular(&self.path)?;
+        Ok(self.stamp == now.as_ref().map(FileStamp::read).transpose()?)
+    }
+}
+
+pub(crate) struct ToolLogRevision {
+    reply_files: [SnapshotFile; 2],
+    journal: Option<SnapshotFile>,
+    base: SnapshotFile,
+}
+
+impl ToolLogRevision {
+    pub(crate) fn unchanged(&self) -> Result<bool> {
+        for file in self.reply_files.iter().chain(&self.journal).chain(std::iter::once(&self.base)) {
+            if !file.unchanged()? {
+                return Ok(false);
             }
-            (None, None) => true,
-            _ => false,
-        })
+        }
+        Ok(true)
     }
 }
 
 impl ToolLogSnapshot {
     pub(crate) fn read(dir: &Path) -> Result<Self> {
+        Self::read_with_revision(dir)?
+            .map(|(data, _)| data)
+            .context("工具紀錄正在變更，請重新查詢")
+    }
+
+    pub(crate) fn changed_file(name: &[u8]) -> bool {
+        name == b"desktop.json"
+            || name == PENDING_REPLY.as_bytes()
+            || name == REPLY_TOOL_PROGRESS.as_bytes()
+            || (name.starts_with(JOURNAL_PREFIX.as_bytes()) && name.ends_with(b".json"))
+    }
+
+    pub(crate) fn read_with_revision(dir: &Path) -> Result<Option<(Self, ToolLogRevision)>> {
         for _ in 0..5 {
             let base = SnapshotFile::open(dir, "desktop.json")?;
             let mut data: Self = base.read()?.context("找不到桌面資料存檔")?;
@@ -139,22 +193,26 @@ impl ToolLogSnapshot {
             }
 
             // 服務以原子更名替換存檔。若讀取期間曾合併檢查點，從新版本重讀。
-            if pending.unchanged()?
-                && checkpoint.unchanged()?
-                && match &journal {
-                    Some(file) => file.unchanged()?,
-                    None => true,
-                }
-                && base.unchanged()?
-            {
-                return Ok(data);
+            let revision = ToolLogRevision {
+                reply_files: [pending, checkpoint],
+                journal,
+                base,
+            };
+            if revision.unchanged()? {
+                return Ok(Some((data, revision)));
             }
         }
-        bail!("工具紀錄正在變更，請重新查詢")
+        Ok(None)
     }
 
     pub(crate) fn has_thread(&self, id: &str) -> bool {
         self.threads.iter().any(|thread| thread.id == id)
+    }
+
+    pub(crate) fn answer_runs(&self, id: &str, message: usize) -> Option<&[String]> {
+        let thread = self.threads.iter().find(|thread| thread.id == id)?;
+        (thread.messages.get(message.checked_sub(1)?)?.role == "assistant").then_some(())?;
+        trace_runs(&thread.question_traces, message)
     }
 
     pub(crate) fn message_runs(&self, id: &str, message: usize) -> Option<Vec<&str>> {

@@ -36,10 +36,10 @@
 </style>
 <header>
   <div class="actions">
-    <button type="button" id="new">New</button>
-    <button type="button" id="open">Open</button>
-    <button type="button" id="save" class="aos-primary">Save</button>
-    <button type="button" id="copy">Save As</button>
+    <button type="button" id="new" data-aos-icon="new">New</button>
+    <button type="button" id="open" data-aos-icon="open">Open</button>
+    <button type="button" id="save" data-aos-icon="save" class="aos-primary">Save</button>
+    <button type="button" id="copy" data-aos-icon="copy">Save As</button>
   </div>
   <label for="mode" id="mode-label" class="visually-hidden">File format</label>
   <select id="mode">
@@ -49,7 +49,7 @@
     <option value="json">JSON</option>
     <option value="code" id="mode-code">Source code</option>
   </select>
-  <button type="button" id="render" aria-controls="preview" aria-pressed="false">Preview</button>
+  <button type="button" id="render" data-aos-icon="preview" aria-controls="preview" aria-pressed="false">Preview</button>
   <span id="file"></span>
 </header>
 <main id="panes">

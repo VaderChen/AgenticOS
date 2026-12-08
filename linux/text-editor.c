@@ -9,6 +9,7 @@
 #include "input-text.h"
 #include "keyboard.h"
 #include "monitor-view.h"
+#include "print-view.h"
 #include "strings.h"
 #include "surface.h"
 #include "windows.h"
@@ -53,6 +54,7 @@ static struct {
   char *text, *wire;
   char path[PATH_MAX], origin[PATH_MAX], pending[PATH_MAX], name[768], version[160];
   char destination[PATH_MAX], loading[PATH_MAX], match_query[PATH_MAX];
+  unsigned match_options;
   size_t length, cursor, anchor, top, left, lines, received, sent;
   int last_width, last_rows;
   pid_t child;
@@ -113,13 +115,13 @@ static void begin(enum Operation operation) {
   char length[24];
   char format[] = {'0'+(char)edit.format,0};
   snprintf(length,sizeof length,"%zu",edit.length);
-  char *argv[] = {"agenticos","--files","--ui",NULL,NULL,NULL,length,NULL};
+  char *argv[] = {"agenticos","--files","--ui",NULL,NULL,NULL,length,NULL,NULL};
   switch (operation) {
   case LOADING:
     argv[3] = *edit.match_query ? "editor-read-match" : "editor-read-format";
     argv[4] = edit.loading;
     argv[5] = *edit.match_query ? edit.match_query : NULL;
-    argv[6] = NULL;
+    text_match_args(argv+6,edit.match_options);
     break;
   case SAVING: argv[3] = "editor-save"; argv[4] = edit.path; argv[5] = edit.version; break;
   case COPYING: argv[3] = "editor-copy"; argv[4] = edit.destination; argv[5] = format; break;
@@ -179,7 +181,7 @@ void text_editor_show(void) {
   window_open(WIN_TEXT_EDITOR);
   if (!open) new_document();
 }
-static bool open_document(const char *path,const char *query) {
+static bool open_document(const char *path,const char *query,unsigned options) {
   if (!path || path[0] != '/' || strlen(path) >= sizeof edit.origin) return false;
   if ((query && strlen(query) >= sizeof edit.match_query) || edit.operation || edit.prompt) return false;
   window_open(WIN_TEXT_EDITOR);
@@ -194,6 +196,7 @@ static bool open_document(const char *path,const char *query) {
     }
   }
   snprintf(edit.match_query,sizeof edit.match_query,"%s",query ? query : "");
+  edit.match_options = options;
   if (confirm_transition(OPEN_DOCUMENT)) {
     snprintf(edit.pending,sizeof edit.pending,"%s",path);
     return true;
@@ -202,10 +205,10 @@ static bool open_document(const char *path,const char *query) {
   return edit.operation == LOADING;
 }
 bool text_editor_open(const char *path) {
-  return open_document(path,NULL);
+  return open_document(path,NULL,0);
 }
-void text_editor_open_match(const char *path,const char *query) {
-  if (query && *query) open_document(path,query);
+void text_editor_open_match(const char *path,const char *query,unsigned options) {
+  if (query && *query) open_document(path,query,options);
 }
 bool text_editor_close(void) {
   if (edit.operation || confirm_transition(CLOSE_DOCUMENT)) return false;
@@ -719,6 +722,14 @@ static void decide(enum Decision decision) {
     desktop_invalidate();
   }
 }
+static void print_document(void) {
+  desktop_commit_input();
+  if (!edit.length || !print_view_open_text(*edit.name ? edit.name : tr(T_text_untitled),edit.text,edit.length)) {
+    edit.status=edit.length ? T_print_stage_failed : T_print_empty_text;
+    desktop_invalidate();
+  }
+}
+
 bool text_editor_key(unsigned key,bool down,bool shift,bool shortcut) {
   if (!down) return true;
   if (edit.prompt) {
@@ -737,6 +748,7 @@ bool text_editor_key(unsigned key,bool down,bool shift,bool shortcut) {
     else if (key == KEY_O) request_open_document();
     else if (text_editor_editing()) {
       if (key == KEY_F || key == KEY_H) find_open(key == KEY_H);
+      else if (key == KEY_P && !shift) print_document();
       else if (key == KEY_G && search.open) find_move(shift ? -1 : 1);
       else if ((key == KEY_ENTER || key == KEY_KP_ENTER) && search.replacing) find_apply(shift);
       else if (key == KEY_S) {
@@ -828,20 +840,20 @@ void text_editor_scroll(int lines,int h) {
   scroll_bar_show(&edit.scroll,hal.millis());
   desktop_invalidate();
 }
-enum ToolbarAction { TOOL_NEW, TOOL_OPEN, TOOL_FIND, TOOL_COPY, TOOL_SAVE, TOOL_ACTIONS };
+enum ToolbarAction { TOOL_NEW, TOOL_OPEN, TOOL_FIND, TOOL_PRINT, TOOL_COPY, TOOL_SAVE, TOOL_ACTIONS };
 static bool action_visible(enum ToolbarAction action) {
+  if (action == TOOL_PRINT) return text_editor_editing() && edit.length;
   return action != TOOL_COPY || (*edit.path && !edit.conflict);
 }
 static struct ControlRect toolbar_box(enum ToolbarAction action,int w) {
-  bool tight = w < 480;
   int create = 38, open = 38;
-  int copy = tight ? 108 : 148, save = edit.conflict ? copy : tight ? 76 : 108;
   switch (action) {
   case TOOL_NEW: return (struct ControlRect){14,10,create,36};
   case TOOL_OPEN: return (struct ControlRect){22+create,10,open,36};
   case TOOL_FIND: return (struct ControlRect){30+create+open,10,36,36};
-  case TOOL_COPY: return (struct ControlRect){w-22-save-copy,10,copy,36};
-  case TOOL_SAVE: return (struct ControlRect){w-14-save,10,save,36};
+  case TOOL_PRINT: return (struct ControlRect){74+create+open,10,36,36};
+  case TOOL_COPY: return (struct ControlRect){w-102,10,40,36};
+  case TOOL_SAVE: return (struct ControlRect){w-54,10,40,36};
   default: return (struct ControlRect){0};
   }
 }
@@ -850,6 +862,7 @@ static void toolbar_action(enum ToolbarAction action) {
   if (action == TOOL_NEW) request_new_document();
   else if (action == TOOL_OPEN) request_open_document();
   else if (text_editor_editing()) {
+    if (action == TOOL_PRINT) { print_document(); return; }
     if (action == TOOL_FIND) {
       if (search.open) find_close();
       else find_open(false);
@@ -1079,22 +1092,14 @@ void text_editor_tap(int x,int y,int w,int h,bool extend) {
   }
 }
 void text_editor_draw(int w,int h) {
-  const unsigned captions[] = {T_text_new,T_open,T_text_find,T_picker_save_title,
+  const unsigned captions[] = {T_text_new,T_open,T_text_find,T_print_send,T_picker_save_title,
                                edit.conflict ? T_picker_save_title : T_files_confirm};
-  const enum Icon icons[] = {IC_NEW,IC_FOLDER,IC_SEARCH,IC_COPY,edit.conflict ? IC_COPY : IC_CHECK};
+  const enum Icon icons[] = {IC_NEW,IC_FOLDER,IC_SEARCH,IC_PRINTER,IC_COPY,edit.conflict ? IC_COPY : IC_DISK};
   for (enum ToolbarAction action = TOOL_NEW; action < TOOL_ACTIONS; ++action) {
     if (!action_visible(action)) continue;
     struct ControlRect button = toolbar_box(action,w);
-    const char *caption = tr(captions[action]);
     bool primary = action == TOOL_SAVE && text_editor_editing() && (edit.dirty || !*edit.path);
-    if (action <= TOOL_FIND)
-      control_icon_action(button,icons[action],captions[action],action == TOOL_FIND && search.open);
-    else if (text_width(caption)+34 <= button.w)
-      control_action(button.x,button.y,button.w,icons[action],caption,primary);
-    else {
-      control_face(button.x,button.y,button.w,button.h,primary);
-      row_label(button.x+4,button.y,button.w-8,button.h,caption,primary ? PAPER : INK,1,true);
-    }
+    control_icon_action(button,icons[action],captions[action],primary || (action == TOOL_FIND && search.open));
   }
   if (edit.text) label(17,53,*edit.name ? edit.name : tr(T_text_untitled),DIM,1,w-16);
   if (search.open) draw_find(w);
@@ -1169,6 +1174,7 @@ void text_editor_draw(int w,int h) {
     label(16,h-27,tr(edit.status ? edit.status : T_text_unsaved),DIM,1,w-15);
   }
   if (edit.prompt) {
+    control_hint_block((struct ControlRect){0,0,w,h});
     control_card(w/2-193,h/2-52,386,118);
     label(w/2-172,h/2-34,tr(T_text_confirm),INK,1,w/2+172);
     const unsigned labels[] = {T_cancel_action,T_text_discard,edit.conflict ? T_picker_save_title : T_files_confirm};

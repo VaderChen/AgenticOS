@@ -7,6 +7,7 @@ use std::{
     io::{self, Read, Write},
     os::unix::{ffi::OsStrExt, fs::DirBuilderExt},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 fn private_directory(path: &Path) -> Result<()> {
@@ -168,9 +169,12 @@ pub fn encode(mut args: impl Iterator<Item = OsString>) -> Result<()> {
 }
 
 pub fn request(mut args: impl Iterator<Item = OsString>) -> Result<()> {
-    const USAGE: &str = "用法  agenticos --screenshot [--window | --area X,Y,寬,高] [--output 檔案.png | --clipboard]";
+    const MAX_DELAY: u32 = 60;
+    const USAGE: &str = "用法  agenticos --screenshot [--window | --area X,Y,寬,高 | --select] [--delay 0–60] [--output 檔案.png | --clipboard]\n  --select 在桌面拖曳選區，選定後開始倒數。選區或倒數期間按 Esc 可取消。";
     let mut region = None;
     let mut window = false;
+    let mut interactive = false;
+    let mut delay = None;
     let mut output = None;
     let mut clipboard = false;
     while let Some(arg) = args.next() {
@@ -178,6 +182,8 @@ pub fn request(mut args: impl Iterator<Item = OsString>) -> Result<()> {
             Some("--help")
                 if region.is_none()
                     && !window
+                    && !interactive
+                    && delay.is_none()
                     && !clipboard
                     && output.is_none()
                     && args.next().is_none() =>
@@ -185,8 +191,9 @@ pub fn request(mut args: impl Iterator<Item = OsString>) -> Result<()> {
                 println!("{USAGE}");
                 return Ok(());
             }
-            Some("--window") if !window && region.is_none() => window = true,
-            Some("--area") if !window && region.is_none() => {
+            Some("--window") if !window && !interactive && region.is_none() => window = true,
+            Some("--select") if !window && !interactive && region.is_none() => interactive = true,
+            Some("--area") if !window && !interactive && region.is_none() => {
                 let coords = args.next().context("缺少擷取區域")?;
                 let mut values = coords.to_str().unwrap_or_default().split(',');
                 let mut coordinates = [0u32; 4];
@@ -198,6 +205,13 @@ pub fn request(mut args: impl Iterator<Item = OsString>) -> Result<()> {
                 ensure!(w > 0 && h > 0, "擷取區域的寬和高必須大於零");
                 region = Some(format!("a{x},{y},{w},{h}"));
             }
+            Some("--delay") if delay.is_none() => {
+                let value = args.next().context("缺少倒數秒數")?;
+                let seconds: u32 = value.to_str().context("無效的倒數秒數")?
+                    .parse().context("倒數須為 0 至 60 秒的整數")?;
+                ensure!(seconds <= MAX_DELAY, "倒數須為 0 至 60 秒的整數");
+                delay = Some(seconds);
+            }
             Some("--output") if output.is_none() => {
                 let path = std::path::absolute(args.next().context("缺少輸出路徑")?)?;
                 ensure!(png_path(&path), "請指定 PNG 檔案路徑");
@@ -208,15 +222,22 @@ pub fn request(mut args: impl Iterator<Item = OsString>) -> Result<()> {
         }
     }
     ensure!(!clipboard || output.is_none(), "{USAGE}");
-    let mode = region.unwrap_or_else(|| if window { "w" } else { "f" }.into());
+    let delay = delay.unwrap_or(0);
+    let mode = region.unwrap_or_else(|| {
+        if interactive { "i" } else if window { "w" } else { "f" }.into()
+    });
     let mut message = Vec::new();
     if clipboard {
         message.push(b'c');
+    }
+    if delay != 0 {
+        message.extend_from_slice(format!("d{delay}:").as_bytes());
     }
     message.extend_from_slice(mode.as_bytes());
     message.push(b'\n');
     if let Some(path) = output {
         message.extend_from_slice(path.as_os_str().as_bytes());
     }
-    super::open::capture(&message, clipboard)
+    let wait = 30 + u64::from(delay) + if interactive { 120 } else { 0 };
+    super::open::capture(&message, clipboard, Duration::from_secs(wait))
 }

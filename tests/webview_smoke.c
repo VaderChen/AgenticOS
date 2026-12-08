@@ -48,17 +48,22 @@ static int send_packet(int fd, unsigned type, unsigned x, unsigned y,
          (!p.bytes || transfer(fd, (void *)body, p.bytes, 1));
 }
 
-static int negotiate(int fd, uint64_t start, int clipboard) {
+static int negotiate(int fd, uint64_t start, int clipboard, int motion) {
   struct WebPacket p;
   if (!transfer(fd, &p, sizeof p, 0) || p.type != WEB_READY || p.bytes)
     return 0;
   if (clipboard && !(p.x & WEB_KEY_CONTROL_SUPPORT)) return 0;
+  if (motion && !(p.x & WEB_REDUCED_MOTION_SUPPORT)) {
+    fputs("WebKit 未提供動態效果能力。\n",stderr);
+    return 0;
+  }
   printf("WebKit 已就緒，耗時 %llu ms\n", (unsigned long long)(monotonic_ms() - start));
   unsigned features = p.x & (WEB_RLE_SUPPORT | WEB_DIRECT_LOAD);
   return !features || send_packet(fd, WEB_FEATURES, features, 0, NULL);
 }
 
-enum Scene { SIMPLE, CLIPBOARD, SYSTEM_THEME, GRAPHICS, TRAIN_CARD, TRAIN_CONTROLS, TRAIN_SURFACE, TRAIN_CHOICES };
+enum Scene { SIMPLE, CLIPBOARD, SYSTEM_THEME, MOTION, MOTION_NORMAL, GRAPHICS,
+             TRAIN_CARD, TRAIN_CONTROLS, TRAIN_SURFACE, TRAIN_CHOICES };
 /* --graphics tests/webview_graphics/controls.html tests/webview_graphics/controls.js 啟動器 [參數...] */
 static char graphics_page[WEB_MAX_DOCUMENT + 1], graphics_script[WEB_MAX_DOCUMENT + 1];
 
@@ -83,6 +88,8 @@ static int verify(int fd, enum Scene scene, uint64_t start, int wide) {
   int clicked = 0;
   int train = scene == TRAIN_CARD || scene == TRAIN_CONTROLS;
   int theme = scene == SYSTEM_THEME;
+  int motion = scene == MOTION || scene == MOTION_NORMAL;
+  int initial_reduce = scene == MOTION;
   unsigned width = train ? 480 : 320, height = train ? 280 : 200;
   if (wide) {
     width = 800;
@@ -128,6 +135,27 @@ static int verify(int fd, enum Scene scene, uint64_t start, int wide) {
              "setTimeout(()=>{dst.focus();document.body.style.background='#6699ff'},150)});"
              "dst.addEventListener('input',()=>{document.body.style.background="
              "dst.value==='繁體中文'?'#174ca2':'#ff0000'});";
+  } else if (motion) {
+    page = "<!doctype html><meta charset=utf-8><style>"
+           "body{margin:0;min-height:100vh;--motion:normal}"
+           "@media(prefers-reduced-motion:reduce){body{--motion:reduced}}"
+           "progress{display:none}"
+           "</style><progress aria-label='載入中'></progress><script src='/app.js'></script>";
+    script = "const body=document.body,progress=document.querySelector('progress');"
+             "const preference=matchMedia('(prefers-reduced-motion: reduce)');"
+             "const initial=preference.matches;let changes=0;"
+             "function publish(){const reduced=preference.matches;"
+             "const duration=parseFloat(getComputedStyle(progress).animationDuration);"
+             "const css=getComputedStyle(body).getPropertyValue('--motion').trim();"
+             "const valid=css===(reduced?'reduced':'normal')&&"
+             "(reduced?duration===6:duration>0&&duration<6)&&"
+             "reduced===(changes===1?!initial:initial)&&changes<=2;"
+             "const color=changes===2?'#6c3483':reduced?'#136946':'#15419c';"
+             "body.style.backgroundColor=valid?color:'#ff0000';}"
+             "preference.addEventListener('change',()=>{changes++;publish()});publish();";
+    ready_color = initial_reduce ? 0x136946 : 0x15419c;
+    clicked_color = 0x6c3483;
+    if (!send_packet(fd, WEB_REDUCED_MOTION, (unsigned)initial_reduce, 0, NULL)) return 0;
   } else if (scene == GRAPHICS) {
     page = graphics_page;
     script = graphics_script;
@@ -196,6 +224,24 @@ static int verify(int fd, enum Scene scene, uint64_t start, int wide) {
     /* 調整視窗後可能還有上一個尺寸的在途畫格。回覆 ACK，再等目標尺寸。 */
     if (!expected_size)
       continue;
+    if (motion) {
+      if (color == 0xff0000) {
+        fputs("動態效果偏好、媒體查詢或等待環速率不一致。\n",stderr);
+        return 0;
+      }
+      if (clicked == 0 && color == ready_color) {
+        clicked = 1;
+        if (!send_packet(fd, WEB_REDUCED_MOTION, (unsigned)!initial_reduce, 0, NULL)) return 0;
+      } else if (clicked == 1 && color == (initial_reduce ? 0x15419c : 0x136946)) {
+        clicked = 2;
+        if (!send_packet(fd, WEB_REDUCED_MOTION, (unsigned)initial_reduce, 0, NULL)) return 0;
+      } else if (clicked == 2 && color == clicked_color) {
+        printf("WebKit 以減少動態效果%s啟動，靜止頁面連續兩次切換與等待環速率通過。\n",
+               initial_reduce ? "開啟" : "關閉");
+        return 1;
+      }
+      continue;
+    }
     if (theme && color == 0xff0000) {
       fprintf(stderr, "WebView 系統樣式未套用到控制項或等待動畫。\n");
       return 0;
@@ -233,6 +279,9 @@ int main(int argc, char **argv) {
   const char *output = NULL;
   int clipboard = argc > 2 && !strcmp(argv[1],"--clipboard");
   if (clipboard) { argc--; argv++; }
+  int motion = argc > 2 && !strcmp(argv[1],"--motion");
+  int motion_normal = argc > 2 && !strcmp(argv[1],"--motion-normal");
+  if (motion || motion_normal) { argc--; argv++; }
   int graphics = argc > 1 && !strcmp(argv[1], "--graphics");
   if (graphics) {
     if (argc < 5 || !read_document(argv[2], graphics_page) || !read_document(argv[3], graphics_script))
@@ -272,8 +321,10 @@ int main(int argc, char **argv) {
   close(sockets[1]);
   if (output) close(cache_channel[1]);
   uint64_t start = monotonic_ms();
-  enum Scene first = output ? TRAIN_CARD : graphics ? GRAPHICS : theme ? SYSTEM_THEME : clipboard ? CLIPBOARD : SIMPLE;
-  int ok = negotiate(sockets[0],start,clipboard) && verify(sockets[0],first,start,desktop_theme);
+  enum Scene first = output ? TRAIN_CARD : graphics ? GRAPHICS : theme ? SYSTEM_THEME
+                           : motion ? MOTION : motion_normal ? MOTION_NORMAL : clipboard ? CLIPBOARD : SIMPLE;
+  int ok = negotiate(sockets[0],start,clipboard,motion || motion_normal) &&
+           verify(sockets[0],first,start,desktop_theme);
   if (output) {
     /* 同一個 Mesa 寫入快取依序累積各場景；已存在的卡片著色器會直接命中。 */
     if (ok) ok = verify(sockets[0], TRAIN_CONTROLS, monotonic_ms(), 0);

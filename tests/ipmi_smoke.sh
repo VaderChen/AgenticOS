@@ -75,10 +75,24 @@ while [ "$i" -lt 8 ];do
         "$monitor" inventory fixture --json >"$dir/inventory"
         grep -Fq '"label":"Firmware Revision"' "$dir/inventory"
         grep -Fq '"label":"IPMI Version"' "$dir/inventory"
+        "$monitor" bmc fixture power --json >"$dir/power"
+        grep -Fq '"state":' "$dir/power"
+        "$monitor" bmc fixture firmware --json >"$dir/firmware"
+        grep -Fq 'Firmware Revision' "$dir/firmware"
+        "$monitor" bmc agent-read fixture sensors 0 >"$dir/agent-sensors"
+        grep -Fq '"label":"Inlet"' "$dir/agent-sensors"
+        grep -Fq '"value":"30.000"' "$dir/agent-sensors"
+        "$monitor" bmc agent-read fixture power 0 >"$dir/agent-power"
+        grep -Fq '"state":' "$dir/agent-power"
+        if grep -Fq "$password" "$dir/agent-sensors" "$dir/agent-power"; then exit 1; fi
+        "$monitor" bmc fixture power --ui-events >"$dir/ui-power"
+        grep -Fq 'Chassis Power is' "$dir/ui-power"
+        grep -Fq 'BEGIN' "$dir/ui-power"
+        grep -Fxq 'END' "$dir/ui-power"
         "$monitor" read fixture --ui-events >"$dir/events"
         awk -F '\t' '$1=="BEGIN"{open=1} $1=="R" && open && $3=="sensor" && $5+0==30 {seen=1} $1=="END"{done=1;open=0} END{exit !(seen && done)}' "$dir/events"
         cat "$dir/readings" "$dir/inventory"
-        echo 'IPMI RMCP+ 讀回 30 °C、告警門檻及韌體資訊'
+        echo 'IPMI RMCP+ 讀回 30 °C、告警門檻、韌體及電源狀態'
         exit 0
     fi
     i=$((i+1)); sleep 1

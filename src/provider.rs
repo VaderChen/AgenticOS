@@ -21,7 +21,7 @@ use std::{
 use tempfile::NamedTempFile;
 use url::Url;
 
-const LOCAL_BASE: &str = "http://127.0.0.1:17865/v1";
+pub(crate) const LOCAL_BASE: &str = "http://127.0.0.1:17865/v1";
 const LOCAL_PENDING: &str = "local-ai.pending.json";
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
@@ -62,6 +62,8 @@ pub struct Provider {
     pub base: String,
     pub model: String,
     pub key: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cache_routing: bool,
 }
 pub fn path() -> PathBuf {
     std::env::var_os("AGENTICOS_PROVIDER_FILE")
@@ -126,6 +128,11 @@ impl Provider {
         Ok(format!("{label} · {}", self.model))
     }
 
+    fn endpoint_id(&self) -> String {
+        use sha2::{Digest, Sha256};
+        format!("{:x}", Sha256::digest(self.base.trim_end_matches('/')))
+    }
+
     pub fn into_model(self, client: Http) -> Result<Box<dyn Model>> {
         Ok(match self.provider {
             Kind::Claude => Box::new(Claude::new(client, self.base, self.key, self.model)),
@@ -135,7 +142,11 @@ impl Provider {
                 self.key,
                 self.model,
             )),
-            _ => Box::new(Responses::new(client, &self.base, self.key, self.model)),
+            Kind::Custom => Box::new(
+                Responses::new(client, &self.base, self.key, self.model)
+                    .with_custom_cache_routing(self.cache_routing),
+            ),
+            Kind::Openai => Box::new(Responses::new(client, &self.base, self.key, self.model)),
         })
     }
 
@@ -279,7 +290,7 @@ impl Switch {
         })
     }
 
-    fn apply(self, path: &Path, target: Kind, replacement: Option<Provider>) -> Result<()> {
+    fn lock(path: &Path) -> Result<File> {
         let parent = path.parent().context("缺少設定目錄")?;
         fs::create_dir_all(parent)?;
         let lock = OpenOptions::new()
@@ -289,6 +300,11 @@ impl Switch {
             .mode(0o600)
             .open(path.with_extension("lock"))?;
         lock.lock()?;
+        Ok(lock)
+    }
+
+    fn apply(self, path: &Path, target: Kind, mut replacement: Option<Provider>) -> Result<()> {
+        let _lock = Self::lock(path)?;
         let old = Profiles::load(path)?;
         let active = old.as_ref().map(|profiles| profiles.active.provider);
         ensure!(
@@ -301,6 +317,15 @@ impl Switch {
             |profiles| (Some(profiles.active), profiles.retained),
         );
         let saved = retained.remove(&target);
+        if let Some(new) = replacement.as_mut().filter(|p| p.provider == Kind::Custom) {
+            let previous = prior
+                .as_ref()
+                .filter(|p| p.provider == target)
+                .or(saved.as_ref());
+            new.cache_routing = previous.is_some_and(|p| {
+                p.cache_routing && p.base.trim_end_matches('/') == new.base.trim_end_matches('/')
+            });
+        }
         let active = replacement.or(saved).context("找不到已保留的供應商設定")?;
         ensure!(active.provider == target, "供應商分類不符");
         active.validate(true)?;
@@ -310,6 +335,21 @@ impl Switch {
         save_private(path, &Profiles { active, retained })
     }
 }
+
+fn set_cache_routing(path: &Path, enabled: bool, endpoint: Option<&str>) -> Result<()> {
+    let _lock = Switch::lock(path)?;
+    let mut profiles = Profiles::load(path)?.context("尚未設定供應商")?;
+    ensure!(
+        profiles.active.provider == Kind::Custom,
+        "請先選擇自訂供應商"
+    );
+    ensure!(
+        endpoint.is_none_or(|id| id == profiles.active.endpoint_id()),
+        "使用中的端點已變更"
+    );
+    profiles.active.cache_routing = enabled;
+    save_private(path, &profiles)
+}
 fn new_local() -> Provider {
     use std::fmt::Write as _;
     let mut key = String::with_capacity(64);
@@ -318,6 +358,7 @@ fn new_local() -> Provider {
     }
     Provider {
         provider: Kind::Local,
+        cache_routing: false,
         base: LOCAL_BASE.into(),
         model: local_ai::DEFAULT_ALIAS.into(),
         key,
@@ -349,6 +390,7 @@ pub fn setup(args: Vec<String>) -> Result<()> {
     };
     ensure!(
         options.is_empty()
+            || action == "cache-routing"
             || (scope == "installed"
                 && matches!(
                     action.as_str(),
@@ -367,6 +409,15 @@ pub fn setup(args: Vec<String>) -> Result<()> {
         }
         return Ok(());
     }
+    if action == "cache-routing" {
+        let (mode, endpoint) = match options {
+            [mode] => (mode, None),
+            [mode, endpoint] => (mode, Some(endpoint.as_str())),
+            _ => bail!("請指定 on 或 off"),
+        };
+        ensure!(matches!(mode.as_str(), "on" | "off"), "請指定 on 或 off");
+        return set_cache_routing(&path, mode == "on", endpoint);
+    }
     if action == "inventory" {
         if let Some(profiles) = Profiles::load(&path)? {
             if let Some(local) = profiles.local() {
@@ -376,6 +427,13 @@ pub fn setup(args: Vec<String>) -> Result<()> {
             }
             let active = profiles.active;
             println!("active\t{}\t{}", active.provider.id(), active.caption()?);
+            if active.provider == Kind::Custom {
+                println!(
+                    "cache-routing\t{}\t{}",
+                    u8::from(active.cache_routing),
+                    active.endpoint_id()
+                );
+            }
             for kind in profiles.retained.keys() {
                 println!("retained\t{}", kind.id());
             }
@@ -424,7 +482,9 @@ pub fn setup(args: Vec<String>) -> Result<()> {
             pending.models(&http, &mut models)?;
             let listed = String::from_utf8(models)?;
             ensure!(
-                listed.lines().any(|line| line.strip_prefix('+') == Some(&pending.model)),
+                listed
+                    .lines()
+                    .any(|line| line.strip_prefix('+') == Some(&pending.model)),
                 "本地服務尚未提供選定的模型"
             );
             return Ok(());
@@ -464,6 +524,7 @@ pub fn setup(args: Vec<String>) -> Result<()> {
     };
     let p = Provider {
         provider,
+        cache_routing: false,
         base: base.trim_end_matches('/').into(),
         key: key.to_string(),
         model: model.to_string(),
@@ -491,10 +552,97 @@ mod tests {
         };
         Provider {
             provider,
+            cache_routing: false,
             base: base.into(),
             model: "fixture-model".into(),
             key: format!("test-key-{}", provider.id()),
         }
+    }
+
+    #[test]
+    fn cache_routing_stays_with_the_saved_endpoint() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("provider.json");
+        fixture(Kind::Custom).save(&path)?;
+        let original = Provider::load(&path)?.unwrap();
+        assert!(!original.cache_routing);
+        assert!(!fs::read_to_string(&path)?.contains("cache_routing"));
+        set_cache_routing(&path, true, Some(&original.endpoint_id()))?;
+        Switch::parse("custom", "keep")?.apply(&path, Kind::Claude, Some(fixture(Kind::Claude)))?;
+        assert!(set_cache_routing(&path, false, None).is_err());
+        Switch::parse("claude", "keep")?.apply(&path, Kind::Custom, None)?;
+        let mut edited = fixture(Kind::Custom);
+        edited.base.push('/');
+        edited.model = "other-model".into();
+        Switch::default().apply(&path, Kind::Custom, Some(edited))?;
+        assert!(Provider::load(&path)?.unwrap().cache_routing);
+        let mut other = fixture(Kind::Custom);
+        other.base = "https://other.invalid/v1".into();
+        Switch::default().apply(&path, Kind::Custom, Some(other))?;
+        assert!(set_cache_routing(&path, true, Some(&original.endpoint_id())).is_err());
+        let profiles = Profiles::load(&path)?.unwrap();
+        assert!(!profiles.active.cache_routing);
+        assert_eq!(profiles.active.key, original.key);
+        assert_eq!(profiles.retained[&Kind::Claude].key, "test-key-claude");
+        Ok(())
+    }
+
+    #[test]
+    fn custom_cache_key_over_http_is_scoped_to_endpoint_and_chat() -> Result<()> {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", server.server_addr());
+        let captures = std::thread::spawn(move || {
+            let mut keys = Vec::new();
+            for _ in 0..8 {
+                let mut req = server
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap()
+                    .unwrap();
+                let body: Value = serde_json::from_reader(req.as_reader()).unwrap();
+                keys.push(body.get("prompt_cache_key").cloned());
+                req.respond(tiny_http::Response::from_string(
+                    "data: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n",
+                ))
+                .unwrap();
+            }
+            keys
+        });
+        for (enabled, endpoint, threads) in [
+            (false, "v1", vec![Some("one")]),
+            (
+                true,
+                "v1",
+                vec![Some("one"), Some("two"), None, Some("one")],
+            ),
+            (true, "v2", vec![Some("one")]),
+        ] {
+            let mut provider = fixture(Kind::Custom);
+            provider.base = format!("{url}/{endpoint}");
+            provider.cache_routing = enabled;
+            let mut model =
+                provider.into_model(Http::new(Arc::new(AtomicBool::new(false)))?.loopback()?)?;
+            for thread in threads {
+                model.set_cache_scope(thread);
+                model.round(&[], &[], "zh-TW", &mut |_| Ok(()))?;
+            }
+            if enabled {
+                model
+                    .background()
+                    .unwrap()
+                    .round(&[], &[], "zh-TW", &mut |_| Ok(()))?;
+            }
+        }
+        let keys = captures.join().unwrap();
+        for i in [0, 3, 5, 7] {
+            assert_eq!(keys[i], None);
+        }
+        let key = keys[1].as_ref().and_then(Value::as_str).unwrap();
+        assert!(key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(keys[1], keys[4]);
+        for i in [2, 6] {
+            assert!(keys[i].is_some() && keys[i] != keys[1]);
+        }
+        Ok(())
     }
 
     #[test]

@@ -15,6 +15,7 @@ enum { WIDTH = 960, HEIGHT = 600 };
 static uint32_t canvas[WIDTH*HEIGHT];
 void occlusion_begin(uint32_t *,int,int);
 void occlusion_draw_scene(void);
+struct ControlRect occlusion_hint_box(enum WinId,unsigned);
 
 static int fixture_write = -1;
 static bool fixture_enabled, real_search;
@@ -24,7 +25,8 @@ static char opened_file[PATH_MAX];
 pid_t desktop_start_helper(const char *path,char *const args[],int *output,bool merge_errors);
 pid_t launch_fixture_helper(const char *path,char *const args[],int *output,bool merge_errors) {
   assert(!strcmp(path,"/opt/agenticos/agenticos") && !strcmp(args[1],"--files") &&
-         !strcmp(args[2],"--ui") && !strcmp(args[3],"search-home") && !merge_errors);
+         !strcmp(args[2],"--ui") && !merge_errors);
+  assert(!strcmp(args[3],search.scope == LAUNCH_RECENTS ? "recent-launch" : "search-home"));
   if (real_search) return desktop_start_helper(path,args,output,merge_errors);
   if (!fixture_enabled) return -1;
   int sockets[2];
@@ -79,6 +81,12 @@ static void toggle(unsigned modifier) {
 static void tap(int x,int y) {
   assert(linux_surface_tap(x,y,WIDTH,HEIGHT-LINUX_STATUS_HEIGHT));
 }
+static void tap_footer(unsigned title) {
+  occlusion_draw_scene();
+  struct ControlRect hint=occlusion_hint_box(WIN_QUICK_LAUNCH,title);
+  assert(hint.w==40 && hint.h==34);
+  tap(hint.x+hint.w/2,hint.y+hint.h/2);
+}
 static void reply(unsigned nonce,const char *rows) {
   char text[512];
   assert(snprintf(text,sizeof text,"%u\n%s",nonce,rows) < (int)sizeof text);
@@ -89,6 +97,12 @@ static void wait_request(void) {
   assert(search.due);
   quick_launch_tick(search.due);
   assert(search.waiting);
+}
+static void request_recents(void) {
+  quick_launch_tick(hal.millis());
+  assert(search.due);
+  quick_launch_tick(search.due);
+  assert(!search.waiting && file_worker.fd >= 0);
 }
 static void screenshot(const char *path) {
   occlusion_draw_scene();
@@ -148,7 +162,7 @@ int main(int argc,char **argv) {
   assert(search.waiting);
   quick_launch_tick(search.deadline);
   assert(search.failed && !search.waiting);
-  press(KEY_ENTER);
+  tap_footer(T_hardware_refresh);
   assert(search.waiting && !search.failed);
   reply(search.serial,"media.player\t媒體播放\nstudio.notebook\t工作筆記\n");
   assert(search.n_apps == 2 && !search.waiting && !search.n_systems);
@@ -167,8 +181,8 @@ int main(int argc,char **argv) {
   assert(strstr(desktop_editor(),"語音草稿"));
 
   shell_bar_tap(4,WIDTH);
-  press(KEY_DOWN);
-  for (int i = 0; i < 6; ++i) press(KEY_DOWN);
+  press(KEY_HOME);
+  for (int i = 0; i < 4; ++i) press(KEY_DOWN);
   press(KEY_ENTER);
   assert(window_focus() == WIN_QUICK_LAUNCH && !*search.query);
   desktop_set_language(2);
@@ -203,7 +217,7 @@ int main(int argc,char **argv) {
   on_key(KEY_LEFT_SHIFT,true);
   press(KEY_ENTER);
   on_key(KEY_LEFT_SHIFT,false);
-  assert(opened_action == 'r' && !strcmp(opened_file,"/home/user/文件"));
+  assert(opened_action == 'v' && !strcmp(opened_file,"/home/user/文件/報告 1.md"));
   assert(!window_get(WIN_QUICK_LAUNCH)->open && !search.n_files);
   release_fixture();
 
@@ -230,7 +244,20 @@ int main(int argc,char **argv) {
   assert(opened_action == 'f' && !strcmp(opened_file,"/home/user/文件/新查詢.txt"));
   assert(!window_get(WIN_QUICK_LAUNCH)->open);
   release_fixture();
+  linux_open_settings_search();
+  assert(window_focus()==WIN_QUICK_LAUNCH && search.scope==LAUNCH_SETTINGS);
+  strcpy(search.query,"brightness");
+  quick_launch_tick(hal.millis()+1000);
+  assert(count_results()==1 && !strcmp(search.settings[0].id,"display") &&
+         !search.due && !search.waiting && file_worker.fd<0);
+  on_frame(APP_LAUNCHER_FRAME,"1\nmedia.player\t媒體播放\n");
+  assert(count_results()==1 && !search.n_apps);
+  press(KEY_ESCAPE);
+  assert(search.scope==LAUNCH_ALL && !search.n_settings);
   on_frame('@',"advanced");
+  on_frame('C',"destination");
+  on_frame('K',"");
+  on_frame('V',"目前草稿");
   on_key(KEY_LEFT_CTRL,true); press(KEY_K); on_key(KEY_LEFT_CTRL,false);
   assert(window_focus() == WIN_QUICK_LAUNCH && quick_launch_conversations());
   assert(!strcmp(window_title(WIN_QUICK_LAUNCH),tr(T_chat_search_title)));
@@ -242,15 +269,82 @@ int main(int argc,char **argv) {
   on_frame(APP_LAUNCHER_FRAME,packet);
   assert(count_results() == 1 && more_chats() && !search.waiting);
   assert(search.chats[0].message == 38 && !strcmp(search.chats[0].id,"old-chat"));
-  press(KEY_PAGEDOWN);
+  tap_footer(T_chat_search_more);
   assert(search.waiting && search.requested_chat == 24);
   snprintf(packet,sizeof packet,"chat-results\t%u\t0\ntitle-hit\t0\t報告備忘\t\n",search.serial);
   on_frame(APP_LAUNCHER_FRAME,packet);
   assert(count_results() == 2 && !more_chats() && search.chats[1].message == 0);
   const char *chat_image = getenv("AOS_CHAT_SEARCH_SCREENSHOT");
   if (chat_image) screenshot(chat_image);
+  on_frame('C',"another");
+  on_key(KEY_LEFT_SHIFT,true); press(KEY_ENTER); on_key(KEY_LEFT_SHIFT,false);
+  assert(search.quote_error==T_chat_quote_target && !strcmp(desktop_conversation_draft(),"目前草稿"));
+  on_frame('C',"destination");
+  occlusion_draw_scene();
+  struct ControlRect quote = occlusion_hint_box(WIN_QUICK_LAUNCH,T_chat_quote_excerpt);
+  assert(quote.w && quote.h);
+  tap(quote.x+quote.w/2,quote.y+quote.h/2);
+  assert(!window_get(WIN_QUICK_LAUNCH)->open && !strcmp(desktop_quote_target(),"destination"));
+  assert(!strcmp(desktop_conversation_draft(),"目前草稿\n\n> 上月實機測試 · #38\n> 整理硬體測試報告的結果\n\n"));
+
+  char full[DESKTOP_EDIT_BYTES];
+  memset(full,'x',sizeof full-1); full[sizeof full-1]=0;
+  on_frame('K',""); on_frame('V',full);
+  linux_open_conversation_search();
+  strcpy(search.query,"報告"); wait_request();
+  snprintf(packet,sizeof packet,"chat-results\t%u\t0\nold-chat\t38\t上月實機測試\t摘要\n",search.serial);
+  on_frame(APP_LAUNCHER_FRAME,packet);
+  on_key(KEY_LEFT_SHIFT,true); press(KEY_ENTER); on_key(KEY_LEFT_SHIFT,false);
+  assert(search.quote_error==T_chat_quote_capacity && !strcmp(desktop_conversation_draft(),full));
+  on_frame('K',"");
+  on_key(KEY_LEFT_SHIFT,true); press(KEY_ENTER); on_key(KEY_LEFT_SHIFT,false);
+  assert(!strcmp(desktop_conversation_draft(),"> 上月實機測試 · #38\n> 摘要\n\n"));
+  on_frame('K',"");
+  on_frame('@',"simple");
+  assert(!desktop_quote_target() && !desktop_quote_excerpt("destination","上月實機測試",38,"摘要"));
+  on_frame('@',"advanced");
+  linux_open_conversation_search();
+  strcpy(search.query,"報告"); wait_request();
+  snprintf(packet,sizeof packet,"chat-results\t%u\t0\ntitle-hit\t0\t報告備忘\t\n",search.serial);
+  on_frame(APP_LAUNCHER_FRAME,packet);
   press(KEY_ENTER);
-  assert(!window_get(WIN_QUICK_LAUNCH)->open && !search.chats && !search.conversations);
+  assert(!window_get(WIN_QUICK_LAUNCH)->open && !search.chats && search.scope == LAUNCH_ALL);
+  assert(linux_open_recent_files() && quick_launch_title()==T_files_recent);
+  request_recents();
+  for (int i=0; i<RECENT_RESULTS; ++i) {
+    char path[80], name[24];
+    snprintf(name,sizeof name,"報告-%d.txt",i);
+    snprintf(path,sizeof path,"/home/user/文件/%s",name);
+    file_hit(path,name);
+  }
+  assert(write(fixture_write,summary,sizeof summary-1)==sizeof summary-1);
+  quick_launch_tick(hal.millis());
+  assert(count_results()==RECENT_RESULTS && file_worker.fd<0 && !search.file_failed);
+  press(KEY_END);
+  on_key(KEY_LEFT_SHIFT,true);
+  press(KEY_ENTER);
+  on_key(KEY_LEFT_SHIFT,false);
+  assert(opened_action=='v' && !strcmp(opened_file,"/home/user/文件/報告-31.txt"));
+  assert(!window_get(WIN_QUICK_LAUNCH)->open && !search.files);
+  release_fixture();
+
+  const char *recent_path = getenv("AOS_REAL_RECENT_FILE");
+  if (recent_path) {
+    real_search = true;
+    assert(linux_open_recent_files());
+    strcpy(search.query,"AGENTICOS-RECENT-FIXTURE");
+    request_recents();
+    const struct timespec interval = {.tv_nsec=2000000};
+    for (int n=0; n<2500 && file_worker.fd>=0; ++n) {
+      nanosleep(&interval,NULL);
+      quick_launch_tick(hal.millis());
+    }
+    assert(file_worker.fd<0 && !search.file_failed && count_results()==1);
+    const char *image = getenv("AOS_RECENT_FILE_SCREENSHOT");
+    if (image) screenshot(image);
+    press(KEY_ENTER);
+    assert(opened_action=='f' && !strcmp(opened_file,recent_path));
+  }
   if (argc == 4) {
     real_search = true;
     toggle(KEY_LEFT_SUPER);
@@ -266,6 +360,7 @@ int main(int argc,char **argv) {
     press(KEY_ENTER);
     assert(opened_action == 'f' && !strcmp(opened_file,argv[3]));
   }
-  puts("快速搜尋的應用程式、逐筆檔案結果、取消、鍵盤開啟與所在資料夾驗證通過。");
+  puts("快速搜尋的應用程式、逐筆檔案結果、取消、鍵盤開啟與傳遞完整定位路徑驗證通過。");
+  puts("最近開啟清單、32 筆上限、重新開啟與在資料夾中顯示驗證通過。");
   return 0;
 }

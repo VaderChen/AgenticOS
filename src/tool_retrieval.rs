@@ -1,16 +1,23 @@
-use super::Tool;
-use std::collections::BTreeSet;
+use super::{TOOL_NAMESPACES, Tool, ToolCatalog, cli, kernel_tools, tool_catalog};
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::json;
+use std::{
+    borrow::Cow,
+    collections::BTreeSet,
+    fmt::Write as _,
+    io::{self, Write},
+};
 
-pub(super) fn core(namespace: &str, name: &str) -> bool {
+pub(crate) fn core(namespace: &str, name: &str) -> bool {
     matches!(
         (namespace, name),
         ("system", "ls" | "cat" | "write")
-            | ("desktop", "find_tools" | "system_info" | "create_plan" | "ask_user")
+            | ("desktop", "find_tools" | "list_tools" | "system_info" | "create_plan" | "ask_user")
     )
 }
 
 fn namespace(name: &str) -> Option<&'static str> {
-    ["cli", "system", "desktop"]
+    TOOL_NAMESPACES
         .into_iter()
         .find(|ns| name.eq_ignore_ascii_case(ns))
 }
@@ -42,6 +49,10 @@ pub(super) fn scope(query: &str) -> (Option<&'static str>, &str) {
 
 fn aliases(name: &str) -> &'static str {
     match name {
+        "list_bmc_controllers" => "列出管理控制器 已登錄控制器 bmc清單 ipmi來源 redfish來源 管理介面開關 bmc aliases controllers registered ipmi redfish bmc一覧 bmc 목록",
+        "bmc_query" => "bmc ipmi redfish 遠端感測器 伺服器溫度 伺服器電源狀態 機箱電源 bmc事件日誌 sel fru sdr 韌體 伺服器開機設定 remote sensor management firmware event log chassis power state サーバー管理 서버 관리",
+        "bmc_listener_status" => "本機ipmi監聽 本機redfish監聽 本機bmc服務 管理服務監聽 監聽連接埠 無法監聽 管理介面是否啟動 ipmi redfish own host inbound listener health requested bound port address in use",
+        "firewall_status" => "防火牆 防火牆狀態 入站防護 是否啟用防火牆 攔截封包 封鎖封包 被擋封包 暫停規則 服務放行 手動規則 放行規則 nftables iptables inbound firewall enabled rule exceptions dropped packets blocked traffic ファイアウォール 방화벽",
         "calculate" => "計算機 計算算式 四則運算 數值計算 算出結果 小數運算 百分比算式 開根號算式 calculator evaluate expression arithmetic 電卓 계산기",
         "unicode_character" => "字元檢視器 unicode codepoint 碼位 字符 特殊符號 文字 尋找 數學符號 根號 分數 character map",
         "plan_status" => "計畫進度 計畫狀態 背景任務進度 長任務進度 計畫等待原因 計画の進捗 계획 진행 상황 plan status background task progress",
@@ -84,7 +95,7 @@ fn aliases(name: &str) -> &'static str {
             "磁碟延遲 磁碟等待時間 讀寫延遲 平均等待 平均佇列 磁碟佇列 佇列深度 磁碟忙碌率 裝置使用率 磁碟忙碌時間 區塊裝置 I/O延遲 iostat-x await r_await w_await latency aqu-sz avgqu-sz queue depth in-flight"
         }
         "storage_health" => {
-            "磁碟健康 磁碟壽命 儲存健康 儲存壽命 SSD磨耗 NVMe健康 NVMe磨耗 eMMC磨耗 eMMC壽命 媒體錯誤 剩餘備援區 磁碟老化 nvme smart-log ssd wear endurance pre_eol_info life_time ストレージ寿命 저장장치수명"
+            "磁碟健康 磁碟壽命 儲存健康 儲存壽命 SSD磨耗 NVMe健康 NVMe磨耗 eMMC磨耗 eMMC壽命 SATA 硬碟健康 SAS 磁碟健康 USB 外接硬碟 SMART 待重配置磁區 重配置磁區 媒體錯誤 剩餘備援區 磁碟老化 nvme smart-log smartctl sata disk health ssd wear endurance pre_eol_info life_time ストレージ寿命 저장장치수명"
         }
         "mpstat" => "每核使用率 各核心負載 每核負載 utilization",
         "get_weather" => "天氣 天候 氣溫 下雨 降雨 預報 天気 날씨 forecast rain temperature",
@@ -103,6 +114,8 @@ fn aliases(name: &str) -> &'static str {
         }
         "network_ping" => "ping ICMP echo 網路連通性 連線測試 主機回覆 封包延遲 封包遺失 往返時間 reachable round trip latency packet loss 疎通確認 연결 테스트",
         "network_trace" => "路由追蹤 路徑追蹤 封包經過哪些節點 逐跳 網路跳數 traceroute tracert trace route intermediate hops 経路追跡 경로 추적",
+        "network_tcp" => "TCP 連接埠測試 連接埠是否可達 檢查TCP服務 測試TCP握手 TCP連線遭拒 TCP連線逾時 port reachable test net connection connect handshake refused timeout Test-NetConnection ポート疎通 포트 연결 테스트",
+        "network_tls" => "tls https ssl 憑證診斷 tls握手 ssl憑證 https憑證 憑證到期 憑證何時到期 憑證過期 憑證驗證 主機名稱不符 憑證指紋 不受信任憑證 x509 証明書 인증서|tls certificate|certificate expiry|certificate fingerprint|tls handshake",
         "dns_config" => {
             "dns設定 dns伺服器設定 系統dns設定 dns伺服器清單 解析器設定 搜尋網域 搜尋後綴 resolv.conf nameserver nameservers configuration configured ndots resolv search suffix stub"
         }
@@ -114,10 +127,14 @@ fn aliases(name: &str) -> &'static str {
             "工作區檔案搜尋 搜尋工作區檔案內容 搜尋檔案內容 在檔案中搜尋 目錄關鍵字搜尋 查找檔案內容 檔案命中行號 find text in files search files grep files file content agenticfs"
         }
         "host_text_search" => "本機檔案 主機檔案 檔案內容搜尋 文字內容 搜尋文件 行號 host text search local file content grep",
+        "host_pattern_search" => "正規表示式 區分大小寫 擴充文字搜尋 檔案內容 regular expression regex case sensitive content grep|本機檔案正規表示式搜尋|區分大小寫找檔案內容|regex search files|正規表現でファイル検索|정규 표현식 파일 검색",
         "host_name_search" => "搜尋檔名 尋找檔名 按檔名找檔案 本機檔案名稱 本機資料夾名稱 本機目錄 快速搜尋 個人資料夾 find local filename search file names find directories quick launch home folder",
+        "host_filtered_search" => "副檔名 檔案類型 條件搜尋 檔名篩選 搜尋深度 檔案大小 修改日期 filename extension file type size modified date xdev maxdepth|按副檔名搜尋|依副檔名找檔案|只在同一掛載搜尋|按檔案大小搜尋|依修改日期找檔案|search files by size|search by modification date|limit file search depth|filter files by extension|拡張子で検索|확장자로 파일 검색",
         "cut" => "擷取欄位 取出欄位 欄位擷取 分隔文字 分隔欄位 分割欄位 tabular delimiter columns",
         "lsmod" => "核心模組 已載入模組 核心模組清單 核心模組列表 模組使用次數 loaded modules",
         "lsusb" => "USB裝置 USB周邊 USB裝置清單 USB主機周邊 usb peripherals",
+        "print_queue" => "印表機 列印中心 列印佇列 列印工作 印表機狀態 送印狀態 CUPS lpstat printer print queue print jobs|查列印佇列|還有幾份文件在排隊列印|show print jobs|プリントキュー|印刷ジョブ|인쇄 대기열|프린터 상태",
+        "print_history" => "列印紀錄 印表機歷史 送印結果 已完成列印 已取消列印 列印完成時間 print history previous print jobs completed cancelled|查列印紀錄|剛才送印結果|show print history|印刷履歴|인쇄 기록",
         "lspci" => "PCI裝置 PCI裝置清單 PCI驅動 PCIe裝置 PCI控制器 pcie pci",
         "nproc" => "可用處理器數 程序可用核心數 平行工作數 available parallelism",
         "cpu_activity" => {
@@ -132,8 +149,14 @@ fn aliases(name: &str) -> &'static str {
         "service_status" => {
             "服務運作狀態 系統服務清單 系統服務狀態 服務是否啟動 開機服務狀態 rc-status systemctl systemd openrc runlevel service status units"
         }
+        "service_dependencies" => {
+            "服務相依關係 服務依賴關係 系統服務相依性 依賴哪些服務 服務啟動順序 缺少相依服務 service dependencies reverse dependencies service ordering systemctl show rc-depend|查服務相依關係|啟動這個服務需要哪些服務|which services does this service depend on|サービスの依存関係|서비스 종속 관계"
+        }
         "service_logs" => {
             "查服務日誌 系統服務日誌 服務日誌 服務記錄 sshd日誌 服務錯誤日誌 journalctl syslog logread service logs"
+        }
+        "system_logs" => {
+            "跨服務查閱系統日誌 系統事件紀錄 系統日誌 搜尋系統記錄 system logs across services system event viewer system-wide log messages システムログ 시스템 로그"
         }
         "kernel_log" => {
             "核心日誌 核心訊息 核心警告 核心錯誤 開機核心日誌 驅動日誌 驅動錯誤 韌體載入錯誤 顯示卡驅動日誌 dmesg kernel log firmware loading errors driver logs カーネルログ 커널 로그"
@@ -149,12 +172,14 @@ fn aliases(name: &str) -> &'static str {
         "host_file_sha256" => {
             "檔案雜湊 檔案的雜湊 檔案校驗 檔案校驗碼 檔案摘要 檔案指紋 檔案的sha256 檔案的sha-256 檔案sha256 檔案sha-256 二進位檔案 file binary checksum sha256 sha 256 hash digest"
         }
+        "host_file_xattrs" => "延伸屬性 擴充屬性 擴展屬性 檔案附加屬性 擴充檔案屬性 getfattr listxattr xattr extended attributes file metadata|檢查檔案延伸屬性|顯示檔案延伸屬性|list file extended attributes|拡張属性|확장 속성",
         "host_file_compare" => {
             "比較兩個檔案 檔案比較 比對檔案內容 檔案是否相同 第一個不同位元組 compare files identical binary cmp ファイル比較 파일 비교"
         }
         "host_git_status" => {
             "git status git worktree repository status staged unstaged untracked ahead behind merge conflicts 工作樹狀態 儲存庫狀態 目前分支 追蹤分支 已暫存 未暫存 未追蹤 合併衝突 是否有未提交的修改 作業ツリーステータス 작업 트리 상태"
         }
+        "host_git_history" => "Git 提交紀錄 Git 提交歷史 最近提交 作者 雜湊 提交時間 repository commit history git log|查 Git 提交紀錄|最近有哪些提交|Git commit history|git log|Git コミット履歴|Git 커밋 기록",
         "host_text_diff" => {
             "文字檔差異 逐行比對 逐行差異 行數增刪 新增刪除幾行 差異區段 文字差異摘要 diff -u text diff changed lines line comparison テキスト差分 텍스트 차이"
         }
@@ -164,9 +189,17 @@ fn aliases(name: &str) -> &'static str {
         "host_font_info" => {
             "查字型檔資訊 字型名稱 字型樣式 TTF OTF TTC 字型集合 字形數量 字體資料 font file information font metadata inspect typeface fc-scan フォント情報 글꼴 정보"
         }
+        "host_image_info" => {
+            "圖片尺寸 照片解析度 圖片資訊 相片像素 圖片透明度 EXIF 方向 檢查影像格式 image dimensions photo resolution pixel size image info identify alpha channel 画像サイズ 이미지 크기"
+        }
         "host_file_tags" => {
             "讀取單一檔案標籤 檔案有哪些色標 資料夾的彩色標籤 read file color tags ファイルのタグを読む 파일 태그 조회"
         }
+        "host_default_app" => {
+            "預設開啟程式|副檔名要用哪個程式開啟|檔案關聯|查詢可用開啟程式|default app for file extension|file association|compatible apps for file extension|拡張子の既定のアプリ|확장자 기본 앱"
+        }
+        "host_file_open_info" => "檔案的開啟方式 檔案可用程式|這個檔案可以用什麼開啟|compatible apps for this file|which app opens this file|このファイルを開けるアプリ|이 파일을 열 수 있는 앱",
+        "host_file_present" => "開啟本機檔案 在檔案管理員顯示 定位檔案 定位檔案位置|在檔案管理員選取這個檔案|reveal in file manager|open local file in desktop|ファイルマネージャーで表示|파일 관리자에서 표시",
         "host_tag_search" => {
             "依標籤搜尋 依顏色找檔案 找紅色標籤的檔案 搜尋彩色標籤 find files by color tag タグでファイルを検索 색상 태그 파일 검색"
         }
@@ -179,8 +212,21 @@ fn aliases(name: &str) -> &'static str {
         "desktop_display" => {
             "螢幕輸出 顯示資訊 桌面解析度 目前解析度 合成器 繪圖後端 Vulkan 硬體加速 軟體合成 旋轉 輸出色深 framebuffer compositor display resolution GPU rendering backend desktop display rotation 画面解像度 디스플레이 해상도"
         }
+        "desktop_device_levels" => {
+            "音量與亮度 目前音量 目前的音量 螢幕亮度 目前亮度 背光亮度 喇叭音量 是否靜音 靜音狀態 音量百分比 亮度百分比 音量と画面の明るさ 볼륨과 화면 밝기|volume and brightness|current volume|screen brightness|muted"
+        }
+        "desktop_mouse_settings" => {
+            "滑鼠設定 滑鼠靈敏度 指標速度 游標速度 自然捲動 滾輪方向 マウス設定 ポインタ速度 마우스 설정 포인터 속도|mouse settings|pointer speed|mouse sensitivity|natural scrolling|scroll wheel direction"
+        }
+        "desktop_key_repeat" => "鍵盤重複 按鍵重複 長按重複打字 按鍵重複延遲 重複速率 キーリピート 키 반복|keyboard repeat|key repeat delay|repeat rate|hold key repeat",
+        "desktop_language_settings" => {
+            "語言與輸入設定 目前使用的輸入法 目前輸入法 系統語言 語音辨識語言 朗讀語言 朗讀語速 播報語速 語音是否跟隨系統 現在的語音設定 言語と入力設定 언어 및 입력 설정|language and input settings|active input method|speech recognition language|speaking rate"
+        }
         "display_color_filter" => {
             "色彩濾鏡 灰階反相 色彩反相 螢幕變成黑白 黑白畫面 灰階模式 display color filter inverted color invert grayscale black and white screen カラーフィルタ グレイスケール 화면 색상 필터 회색조 색 반전"
+        }
+        "display_motion" => {
+            "減少動態效果 減少動畫 動態效果設定 靜態光球 暫停等待動畫 reduce motion motion effects desktop animation 動きを減らす 동작 줄이기"
         }
         "display_magnifier" => {
             "桌面放大鏡 螢幕放大 放大倍率 放大鏡狀態 局部放大 screen magnifier zoom lens magnification 拡大鏡の状態 화면 돋보기 상태"
@@ -194,10 +240,21 @@ fn aliases(name: &str) -> &'static str {
         "desktop_timers" => {
             "計時器 倒數計時 倒數還有多久 剩餘計時 幾個倒數 倒數時間 timer timers countdown countdowns remaining countdown time タイマー カウントダウン 타이머 카운트다운"
         }
+        "desktop_alarms" => {
+            "鬧鐘 清單 已設定鬧鐘 下次響鈴 何時響鈴 喚醒提醒 稍後提醒 每週鬧鐘 定時提醒 アラームの一覧 다음 알람|clock alarms|list alarms|next alarm|snoozed alarms"
+        }
         "desktop_windows" => {
             "視窗清單 開啟的對話框 已開啟的設定視窗 列出所有視窗 視窗置頂 永遠置頂 哪些視窗置頂 視窗最小化 作用中視窗 桌面視窗 open dialog settings windows pinned windows always on top active window minimized window ウィンドウ最前面 常に手前 열린 창 항상 위"
         }
+        "desktop_settings" => {
+            "系統設定頁面 系統設定入口 系統設定分類 設定頁面清單 設定頁面識別碼 系統設定路徑 システム設定のページ 시스템 설정 페이지|system settings pages|settings page IDs"
+        }
+        "find_settings" => "搜尋系統設定 查找設定頁面 尋找設定 設定在哪裡 システム設定を検索 시스템설정검색|find a setting|search system settings|where is the setting|settings search",
+        "find_keyboard_shortcuts" => "鍵盤快捷鍵 鍵盤快速鍵 按鍵組合 ショートカット 단축키|keyboard shortcuts|key combinations|hotkeys|what key opens",
+        "recent_files" => "最近開啟的檔案 最近使用的文件 最近打開的文件 剛開過的檔案 最近開いたファイル 최근에 연 파일|recent files|recently opened documents|recently opened files|what file did I open",
         "terminal_tabs" => "終端機分頁 分頁名稱 終端機標籤 終端機窗格 終端機頁籤 터미널탭 ターミナルのタブ|terminal tabs|terminal panes",
+        "terminal_layout" => "已儲存的終端機配置 終端機版面配置 保存的終端機分頁窗格 終端機窗格排列 ターミナルの保存済みレイアウト 터미널 저장 레이아웃|saved terminal layout|terminal pane arrangement|terminal window group",
+        "file_manager_tabs" => "檔案管理員分頁 檔案總管分頁 檔案分頁 開著的資料夾 開著哪些資料夾 已開啟的資料夾 瀏覽中的資料夾 파일관리자탭 ファイルマネージャーのタブ|file manager tabs|file explorer tabs|currently open folders|folders are open|folders am i browsing",
         "screen_idle" => {
             "閒置熄屏 螢幕閒置 螢幕逾時 自動鎖定 關閉螢幕等待時間 idle screen timeout lock screen display power タイムアウト 유휴 화면"
         }
@@ -210,7 +267,7 @@ fn aliases(name: &str) -> &'static str {
             "鏈路詳情 網卡鏈路 介面旗標 網卡旗標 網卡mtu 介面mtu 網卡佇列 網卡硬體位址 mtu qdisc txqueuelen"
         }
         "network_link_status" => {
-            "網卡速率 網卡協商速率 乙太網路協商速率 網卡雙工 乙太網路雙工 網路雙工 載波切換 網卡載波 網線反覆斷線 實體連線速率 無線頻道 無線頻段 無線雜訊 wi-fi頻道 wi-fi頻段 wi-fi協商速率 wi-fi雜訊 wi-fi噪音 無線鏈路速率 wi-fi射頻 carrier carrier_changes ethtool duplex ethernet link speed link flaps wi-fi channel band wifi radio noise transmit link rate 무선 채널 チャネル"
+            "網卡速率 網卡協商速率 乙太網路協商速率 網卡雙工 乙太網路雙工 網路雙工 載波切換 網卡載波 網線反覆斷線 實體連線速率 無線頻道 無線頻段 無線雜訊 wi-fi頻道 wi-fi頻段 wi-fi協商速率 wi-fi雜訊 wi-fi噪音 無線鏈路速率 wi-fi射頻 平均訊號 平均訊號強度 平均RSSI 訊雜比 中心頻率 carrier carrier_changes ethtool duplex ethernet link speed link flaps wi-fi channel band wifi radio noise transmit link rate signal-to-noise SNR average RSSI center frequency 무선 채널 チャネル"
         }
         "network_counters" => {
             "網卡計數 網路計數 網卡錯誤 收發封包 封包丟棄 丟包 累計流量 rx tx drops packets"
@@ -223,7 +280,7 @@ fn aliases(name: &str) -> &'static str {
         }
         "wireless_blocks" => "無線電封鎖 飛航模式 硬體封鎖 軟體封鎖 無線關閉 藍牙封鎖 rfkill airplane mode wireless soft blocked hard blocked",
         "ip_route" => "預設閘道 預設路由 路由表 路由列表 網路閘道 gateway routes",
-        "ip_route_get" => "目的位址路由 目的地路由 出口介面 走哪張網卡 指定IP路由 來源位址 route get route lookup outgoing interface",
+        "ip_route_get" => "目的位址路由 目的地路由 出口介面 走哪張網卡 指定IP路由 來源位址 route get route lookup outgoing interface|本機路由|選路結果|経路選択|라우팅 경로 선택",
         "ip_rule" => "策略路由 規則優先序 路由規則 政策路由 routing policy rules",
         "ip_neigh" => {
             "鄰居快取 鄰居表 鄰居狀態 芳鄰快取 ARP快取 IPv6鄰居 arp ndp neighbors neighbours"
@@ -246,7 +303,13 @@ fn aliases(name: &str) -> &'static str {
             "資料夾 目錄占用空間 目錄佔用空間 目錄用量 資料夾大小 目錄大小 檔案實際用量 磁碟佔用量 佔了多少 占了多少 用了多少空間 allocated disk space directory size usage"
         }
         "directory_disk_usage" => {
-            "磁碟占用排行 磁碟佔用排行 目錄用量排行 子目錄占用 子目錄佔用 最大的資料夾 哪些資料夾最占空間 哪些資料夾最佔空間 磁碟用量來源 rank disk usage largest directories largest subdirectories top disk usage space hogs"
+            "磁碟占用排行 磁碟佔用排行 目錄用量排行 子目錄占用 子目錄佔用 最大的資料夾 哪些資料夾最占空間 哪些資料夾最佔空間 磁碟用量來源 rank disk usage directories subdirectories|largest directories|largest subdirectories|disk usage by directory|top disk usage|space hogs"
+        }
+        "directory_largest_files" => {
+            "大型檔案 大檔案 最大的檔案 哪些檔案最佔空間 檔案占用空間排行 大きいファイル 대용량 파일|largest files|large files|biggest files|rank individual files by allocated disk bytes"
+        }
+        "directory_file_types" => {
+            "檔案類型占用空間 檔案類型用量 依副檔名分類 磁碟空間分類 依檔案類型統計 ファイルの種類別使用量 파일 유형별 사용량|disk usage by file type|storage breakdown by file type|allocated bytes by category"
         }
         "mounted_volumes" => {
             "掛載位置 磁碟區 外接磁碟 外接硬碟 網路磁碟 網路磁碟機 已掛載磁碟 mounted volume external disk network drive SMB NFS マウント場所 네트워크드라이브"
@@ -279,13 +342,17 @@ fn aliases(name: &str) -> &'static str {
             "程序名稱 行程名稱 程序名稱查詢 查找程序 尋找程序 搜尋程序 查找行程 尋找行程 名稱找pid process lookup pgrep"
         }
         "process_status" => {
-            "程序詳情 程序狀態 指定程序 指定行程 指定PID 父程序 執行緒數 執行緒數量 累積讀寫 累計讀寫 累積io 累計io 讀寫呼叫數 磁碟讀寫總量 累積缺頁 累計缺頁 缺頁次數 缺頁總數 已回收子程序的缺頁 累積分頁錯誤 pid ppid threads rchar wchar syscr syscw read_bytes write_bytes cancelled_write_bytes minflt majflt cminflt cmajflt cumulative lifetime faults"
+            "程序詳情 程序狀態 指定程序 指定行程 指定PID 父程序 執行緒數 執行緒數量 累積讀寫 累計讀寫 累積io 累計io 讀寫呼叫數 磁碟讀寫總量 儲存讀寫累計 累積缺頁 累計缺頁 缺頁次數 缺頁總數 已回收子程序的缺頁 累積分頁錯誤 ストレージの読み書き累計 ページフォールトの累計 pid ppid threads rchar wchar syscr syscw read_bytes write_bytes cancelled_write_bytes minflt majflt cminflt cmajflt cumulative lifetime faults|read and written|bytes read|bytes written|i/o 與缺頁|저장장치 읽기 쓰기 누계|페이지 폴트 누계"
         }
         "process_open_files" => {
             "程序開啟的檔案 程序開啟的文件 行程開啟的檔案 開啟哪些檔案 開啟的檔案描述元 程序描述元 lsof lsfd descriptors handles"
         }
+        "file_users" => "誰開了這個檔案 哪個程序正在使用這個檔案 哪個程式佔用檔案 誰占用檔案 檔案使用中的程序 使用資料夾的程序 鎖住檔案的程序 使用中のファイル 파일을 사용 중인 프로세스|what process is using this file|who has this file open|file locksmith|fuser by path|find file users|file in use",
         "process_locations" => {
             "程序執行檔路徑 行程執行檔路徑 程序工作目錄 行程工作目錄 執行檔位置 工作目錄 目前目錄 調查程序從哪裡啟動 process executable path binary location current working directory proc exe cwd"
+        }
+        "network_connections" => {
+            "整台裝置的網路連線|目前 tcp udp 連線|全系統通訊端|目前有哪些連線|網路連線清單|active network connections|system-wide tcp udp endpoints|system wide tcp udp endpoints|現在のネットワーク接続一覧|현재 네트워크 연결 목록"
         }
         "process_sockets" => {
             "程序通訊端 程序網路連線 行程網路連線 pid通訊端 pid的tcp連線 pid的udp連線 pid的連線 pid目前連到 程序連到哪裡 程序socket 程序連線目的地 通訊端端點 本機端點 遠端端點 通訊端佇列 tcp通訊端 udp通訊端 unix通訊端 通訊端路徑 process sockets per-process tcp udp connections endpoints"
@@ -315,7 +382,7 @@ fn aliases(name: &str) -> &'static str {
             "CPU親和性 親和性 核心限制 綁核 核心綁定 允許的核心 允許在哪些核心 允許的cpu cpu綁定 排程策略 排程政策 即時優先序 排程優先序 磁碟i/o優先序 i/o優先序 磁碟優先序 磁碟優先權 儲存排程類別 cpu affinity allowed cores cpu pinning scheduler scheduling policy realtime priority io i/o ioprio taskset chrt ionice renice"
         }
         "top_io_processes" => {
-            "程序磁碟讀寫 行程磁碟讀寫 程序io排行 行程io排行 磁碟讀寫排行 磁碟讀寫最多 磁碟讀寫速率排行 哪個程序正在讀寫磁碟 哪個程序在讀寫磁碟 哪個行程在讀寫磁碟 哪個行程正在讀寫磁碟 哪個程序正在用磁碟 哪個程序最吃磁碟 磁碟吞吐量排行 目前誰在寫磁碟 iotop top-io busiest writers readers disk io i/o"
+            "程序磁碟讀寫 行程磁碟讀寫 程序io排行 行程io排行 磁碟讀寫排行 磁碟讀寫最多 磁碟讀寫速率排行 哪個程序正在讀寫磁碟 哪個程序在讀寫磁碟 哪個行程在讀寫磁碟 哪個行程正在讀寫磁碟 哪個程序正在用磁碟 哪個程序最吃磁碟 磁碟吞吐量排行 目前誰在寫磁碟 プロセス別ディスクi/o iotop top-io busiest writers readers disk io i/o|프로세스 디스크 i/o 순위"
         }
         "top_cpu_processes" => {
             "程序cpu 行程cpu 處理器用量排行 程序占用cpu 程序佔用cpu 程式吃cpu busiest processes top cpu usage"
@@ -373,11 +440,13 @@ fn aliases(name: &str) -> &'static str {
         "vault_request" => "憑證金庫 請求憑證 輸入帳密 輸入密碼 輸入金鑰 請使用者輸入 需要登入 open credential vault request password key credentials",
         "local_time" => "date time 日期 時間 時鐘",
         "list_tool_results" => "工具紀錄 歷史工具結果 前次工具結果 先前查詢紀錄 工具執行紀錄 previous tool results history",
+        "search_tool_result" => "工具輸出搜尋 搜尋工具輸出 搜尋工具結果 工具結果內找字 工具結果關鍵字 search within tool output find text in tool result",
         "read_conversation" => "先前對話 舊訊息 歷史對話 較早訊息 找回之前說過的內容 earlier messages previous conversation history",
         "design_app" | "build_native_app" => "設計 開發 編譯 應用程式 build app",
         "install_app" => "安裝",
         "uninstall_app" => "卸載 移除",
         "list_apps" => "應用程式 程式庫",
+        "search_apps" => "應用程式庫 搜尋應用程式 尋找程式 已安裝 可安裝 套件名稱 套件識別碼 app catalog installed applications find app package アプリ検索 앱 검색",
         "set_language" => "語言 語系 language locale",
         "ls" | "cat" => "檔案 目錄 檔案系統",
         _ => "",
@@ -556,9 +625,277 @@ pub(super) fn search<'a>(
         .collect()
 }
 
+pub(super) fn search_catalog<'a>(
+    catalog: &ToolCatalog<'a>,
+    query: &str,
+    limit: usize,
+    mut available: impl FnMut(&Tool) -> bool,
+) -> Vec<&'a Tool> {
+    let (filter, text) = scope(query);
+    if let Some((ns, name)) = qualified(text)
+        && text.len() <= 4096
+    {
+        if limit == 0 || filter.is_some_and(|scope| scope != ns) {
+            return Vec::new();
+        }
+        let name = if name.bytes().any(|byte| byte.is_ascii_uppercase()) {
+            Cow::Owned(name.to_ascii_lowercase())
+        } else {
+            Cow::Borrowed(name)
+        };
+        return catalog.get(ns, &name).filter(|tool| available(tool)).into_iter().collect();
+    }
+    search(catalog.iter(filter), query, limit, available)
+}
+
+pub(super) fn catalog_offset(value: &str) -> Option<usize> {
+    (!value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()))
+        .then(|| value.parse().ok())
+        .flatten()
+}
+
+pub(super) fn catalog_matches<'a>(
+    catalog: &ToolCatalog<'a>,
+    query: &str,
+    offset: usize,
+    limit: usize,
+    available: &mut cli::Availability,
+) -> Vec<&'a Tool> {
+    let (filter, text) = scope(query);
+    if text.is_empty() {
+        catalog.iter(filter)
+            .filter(|tool| available.includes(tool))
+            .skip(offset)
+            .take(limit)
+            .collect()
+    } else {
+        search_catalog(catalog, query, offset.saturating_add(limit), |tool| available.includes(tool))
+            .into_iter()
+            .skip(offset)
+            .collect()
+    }
+}
+
+fn parameter_lines(tool: &Tool) -> impl Iterator<Item = String> + '_ {
+    tool.params.iter().map(|(name, choices)| {
+        if choices.is_empty() {
+            name.clone()
+        } else {
+            format!("{name} [{}]", choices.join(" | "))
+        }
+    })
+}
+
+pub(crate) fn tool_catalog_frame(request: &str, kernel: &[Tool], linux: bool) -> Option<String> {
+    const PAGE_SIZE: usize = 256;
+    const MAX_DESKTOP_ROWS: usize = 8192;
+    // 訊框上限為 16 KiB，保留標頭及最後換行的空間。
+    const BODY_LIMIT: usize = 15 * 1024;
+    let (action, rest) = request.split_once('\t')?;
+    let (nonce, query) = rest.split_once('\t')?;
+    let nonce = nonce.parse::<u32>().ok().filter(|nonce| *nonce != 0)?;
+    let (offset, anchor, query) = if action == "p" {
+        let (offset, query) = query.split_once('\t')?;
+        let offset = catalog_offset(offset).filter(|value| (1..MAX_DESKTOP_ROWS).contains(value))?;
+        let (last, query) = query.split_once('\t')?;
+        (offset, Some(qualified(last)?), query)
+    } else {
+        (0, None, query)
+    };
+    if query.len() > 2048 || query.contains(['\r', '\n', '\0', '\t']) {
+        return None;
+    }
+    let catalog = tool_catalog(kernel, linux, false);
+    let mut available = cli::Availability::default();
+    match action {
+        "c" | "p" => {
+            let limit = PAGE_SIZE.min(MAX_DESKTOP_ROWS - offset);
+            let extra = usize::from(anchor.is_some());
+            let tools = catalog_matches(
+                &catalog, query, offset - extra, limit + 1 + extra, &mut available,
+            );
+            if let Some(anchor) = anchor
+                && tools.first().map(|tool| tool.id()) != Some(anchor)
+            {
+                return Some(format!("p\t{nonce}\t!\n"));
+            }
+            let tools = &tools[extra..];
+            let mut body = String::new();
+            let mut count = 0;
+            for tool in tools.iter().take(limit) {
+                if body.len() + tool.namespace.len() + tool.name().len() + 2 > BODY_LIMIT {
+                    break;
+                }
+                writeln!(body, "{}.{}", tool.namespace, tool.name()).ok()?;
+                count += 1;
+            }
+            let more = count < tools.len() && offset + count < MAX_DESKTOP_ROWS;
+            Some(format!("{action}\t{nonce}\t{count}\t{}\n{body}", u8::from(more)))
+        }
+        "k" => {
+            let (ns, name) = qualified(query)?;
+            let tool = catalog.get(ns, name);
+            if let Some(tool) = tool.filter(|tool| available.includes(tool)) {
+                let mut body = tool.description.replace(['\n', '\r', '\t', '\0'], " ");
+                body.push('\n');
+                for line in parameter_lines(tool) {
+                    writeln!(body, "{line}").ok()?;
+                }
+                if body.len() <= BODY_LIMIT {
+                    return Some(format!("k\t{nonce}\t{}.{}\n{body}", tool.namespace, tool.name()));
+                }
+            }
+            Some(format!("k\t{nonce}\t!\n"))
+        }
+        _ => None,
+    }
+}
+
+pub fn find_tools_cli(
+    args: impl Iterator<Item = String>,
+    read_system_manifest: impl FnOnce() -> Option<String>,
+) -> Result<()> {
+    const USAGE: &str = "用法  agenticos --find-tools [查詢] [--limit 1-32] [--offset 筆數] [--json]\n  查詢可用完整識別碼或 cli:、desktop:、system: 前綴。省略關鍵字可瀏覽目錄。";
+    let mut args = args;
+    let mut query = None;
+    let mut limit = None;
+    let mut offset = None;
+    let mut json_output = false;
+    let mut options = true;
+    while let Some(arg) = args.next() {
+        match (options, arg.as_str()) {
+            (true, "--help" | "-h") => {
+                println!("{USAGE}");
+                return Ok(());
+            }
+            (true, "--") => options = false,
+            (true, "--json") => json_output = true,
+            (true, "--limit") if limit.is_none() => {
+                let value = args.next().context("缺少結果筆數上限")?;
+                let value: usize = value.parse().context("結果筆數上限須為 1 至 32")?;
+                ensure!((1..=32).contains(&value), "結果筆數上限須為 1 至 32");
+                limit = Some(value);
+            }
+            (true, "--offset") if offset.is_none() => {
+                let value = args.next().context("缺少查詢起始位置")?;
+                offset = Some(catalog_offset(&value).context("起始位置須為非負整數")?);
+            }
+            (true, flag) if flag.starts_with('-') => bail!("未知或重複的參數 {flag}\n{USAGE}"),
+            _ => {
+                ensure!(query.is_none(), "請將含空格的查詢放在引號內\n{USAGE}");
+                query = Some(arg);
+            }
+        }
+    }
+    let query = query.as_deref().unwrap_or_default();
+    let limit = limit.unwrap_or(6);
+    let offset = offset.unwrap_or(0);
+    let (filter, text) = scope(query);
+    let namespace = filter.or_else(|| qualified(text).map(|(ns, _)| ns));
+    let query_system = namespace != Some("cli");
+    let system_manifest = query_system.then(read_system_manifest).flatten();
+    let system_catalog_available = query_system.then_some(system_manifest.is_some());
+    let kernel = system_manifest.as_deref().map(kernel_tools).transpose()?.unwrap_or_default();
+    let catalog = tool_catalog(&kernel, system_manifest.is_some(), false);
+    let mut matches = catalog_matches(&catalog, query, offset, limit + 1, &mut cli::Availability::default());
+    let more = matches.len() > limit;
+    matches.truncate(limit);
+    let next_offset = more.then(|| offset + matches.len());
+    let mut out = io::stdout().lock();
+    if json_output {
+        serde_json::to_writer(&mut out, &json!({
+            "matches": matches.iter().map(|tool| tool.lookup_schema()).collect::<Vec<_>>(),
+            "more": more,
+            "next_offset": next_offset,
+            "system_catalog_available": system_catalog_available,
+        }))?;
+        writeln!(out)?;
+    } else if matches.is_empty() {
+        if namespace == Some("system") && system_manifest.is_none() {
+            writeln!(out, "目前無法讀取執行中的桌面核心工具目錄。")?;
+        } else {
+            writeln!(out, "找不到符合查詢的工具。")?;
+        }
+    } else {
+        for tool in matches {
+            writeln!(out, "{}.{}", tool.namespace, tool.name())?;
+            writeln!(out, "  {}", tool.description)?;
+            for line in parameter_lines(tool) {
+                writeln!(out, "  {line}")?;
+            }
+        }
+        if let Some(next) = next_offset {
+            writeln!(out, "使用 --offset {next} 繼續查看同一查詢的結果。")?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_catalog_continues_past_first_page_and_rejects_a_shifted_cursor() -> Result<()> {
+        let kernel: Vec<_> = (0..300)
+            .map(|index| Tool::new("system", &format!("fixture_{index:03}"), "Fixture", &[]))
+            .collect();
+        let first = tool_catalog_frame("c\t1\tsystem:", &kernel, false).unwrap();
+        assert!(first.starts_with("c\t1\t256\t1\nsystem.fixture_000\n"));
+        assert!(first.ends_with("system.fixture_255\n"));
+        let next = tool_catalog_frame("p\t2\t256\tsystem.fixture_255\tsystem:", &kernel, false).unwrap();
+        assert!(next.starts_with("p\t2\t44\t0\nsystem.fixture_256\n"));
+        assert!(next.ends_with("system.fixture_299\n"));
+        let shifted = tool_catalog_frame("p\t3\t256\tsystem.fixture_255\tsystem:", &kernel[1..], false);
+        assert_eq!(shifted.as_deref(), Some("p\t3\t!\n"));
+        assert!(tool_catalog_frame("p\t4\t0\tsystem.fixture_000\tsystem:", &kernel, false).is_none());
+        assert!(tool_catalog_frame("p\t4\t8192\tsystem.fixture_255\tsystem:", &kernel, false).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn shared_catalog_preserves_lookup_order_and_live_guest_tools() -> anyhow::Result<()> {
+        let kernel = kernel_tools(concat!(
+            "z_device\t\tOriginal guest device\n",
+            "a_device\t\tOriginal guest device\n",
+        ))?;
+        let updated = kernel_tools("a_device\t\tNew guest device\n")?;
+        let original = tool_catalog(&kernel, false, false);
+        let refreshed = tool_catalog(&updated, false, true);
+
+        assert!(std::ptr::eq(original.cli, refreshed.cli));
+        assert!(original.get("desktop", "ask_user").is_none());
+        assert!(refreshed.get("desktop", "ask_user").is_some());
+        assert!(refreshed.get("system", "z_device").is_none());
+        assert_eq!(refreshed.get("system", "a_device").unwrap().description, "New guest device");
+        let ids: Vec<_> = original.iter(None).map(Tool::id).collect();
+        assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(
+            catalog_matches(&original, "system:", 0, 4, &mut cli::Availability::default())
+                .iter().map(|tool| tool.name()).collect::<Vec<_>>(),
+            ["a_device", "z_device"],
+        );
+
+        for query in [
+            "SYSTEM.A_DEVICE",
+            "system:system__a_device",
+            "desktop:system.a_device",
+            "system.missing",
+            "system:guest device",
+            "cli.ip_linK",
+            "查氣壓或 network link",
+            "desktop.system_info",
+        ] {
+            let expected = search(original.iter(None), query, 4, |tool| tool.name() != "system_info");
+            let found = search_catalog(&original, query, 4, |tool| tool.name() != "system_info");
+            assert_eq!(
+                found.iter().map(|tool| tool.id()).collect::<Vec<_>>(),
+                expected.iter().map(|tool| tool.id()).collect::<Vec<_>>(),
+                "{query}",
+            );
+        }
+        Ok(())
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
@@ -606,12 +943,14 @@ mod tests {
         let catalog = [
             Tool::new("cli", "ss", "Show socket statistics", &[]),
             Tool::new("cli", "process_sockets", "List TCP or UDP socket endpoints for a PID", &[]),
+            Tool::new("cli", "network_connections", "List TCP and UDP endpoints in the current network namespace", &[]),
             Tool::new("cli", "listening_ports", "List TCP listeners and unconnected UDP sockets", &[]),
         ];
         for (query, expected) in [
             ("socket", "ss"),
             ("查這個 PID 的通訊端與遠端端點", "process_sockets"),
             ("show TCP socket endpoints for this process", "process_sockets"),
+            ("system-wide TCP UDP endpoints", "network_connections"),
             ("哪個程序佔用連接埠", "listening_ports"),
         ] {
             assert_eq!(search(&catalog, query, 1, |_| true)[0].name, expected, "{query}");
@@ -681,6 +1020,30 @@ mod tests {
     }
 
     #[test]
+    fn size_and_modification_queries_find_the_filtered_search() {
+        let catalog = [
+            Tool::new("cli", "host_name_search", "", &["path", "query"]),
+            Tool::new("cli", "host_file_stat", "", &["path"]),
+            Tool::new("cli", "host_filtered_search", "", &["path", "query"]),
+        ];
+        for query in ["按檔案大小搜尋", "依修改日期找檔案", "search files by size", "search by modification date"] {
+            assert_eq!(search(&catalog, query, 1, |_| true)[0].name, "host_filtered_search", "{query}");
+        }
+    }
+
+    #[test]
+    fn advanced_content_queries_find_pattern_search() {
+        let catalog = [
+            Tool::new("cli","host_text_search","",&["path","query"]),
+            Tool::new("cli","host_name_search","",&["path","query"]),
+            Tool::new("cli","host_pattern_search","",&["path","query","mode"]),
+        ];
+        for prompt in ["本機檔案正規表示式搜尋","區分大小寫找檔案內容","regex search files","정규 표현식 파일 검색"] {
+            assert_eq!(search(&catalog,prompt,1,|_| true)[0].name,"host_pattern_search", "{prompt}");
+        }
+    }
+
+    #[test]
     fn host_gpu_queries_prefer_adapters_over_process_counters() {
         let catalog = [
             Tool::new("cli", "process_gpu", "Inspect GPU counters for a PID", &["pid"]),
@@ -708,7 +1071,7 @@ mod tests {
 
     #[test]
     fn connectivity_queries_discover_the_ping_tool() {
-        let catalog: Vec<_> = super::super::cli::tools().cloned()
+        let catalog: Vec<_> = super::super::cli::tools().iter().cloned()
             .chain((!cfg!(target_os = "linux")).then(|| Tool::new("cli","network_ping","",&["hostname"])))
             .collect();
         for query in ["Ping 封包延遲", "ICMP echo round trip latency", "cli.network_ping"] {
@@ -721,13 +1084,60 @@ mod tests {
     }
 
     #[test]
+    fn bmc_queries_find_the_controller_list_and_read_tool() {
+        let catalog: Vec<_> = cli::tools().iter().cloned()
+            .chain((!cfg!(target_os = "linux")).then(|| [
+                Tool::new("cli", "list_bmc_controllers", "", &["offset"]),
+                Tool::new("cli", "bmc_query", "", &["controller", "view", "offset"]),
+            ]).into_iter().flatten())
+            .collect();
+        for (query, expected) in [
+            ("列出已登錄控制器", "list_bmc_controllers"),
+            ("查 Redfish 伺服器電源狀態", "bmc_query"),
+            ("IPMI SEL BMC事件日誌", "bmc_query"),
+            ("cli.bmc_query", "bmc_query"),
+        ] {
+            assert_eq!(search(&catalog, query, 1, |_| true)[0].name, expected, "{query}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "需在 Linux 的 agenticos 桌面帳號裝入模擬控制器"]
+    fn bmc_tool_uses_the_desktop_controller_registry() -> anyhow::Result<()> {
+        use std::collections::BTreeMap;
+        use serde_json::json;
+        let name = std::env::var("AGENTICOS_TEST_BMC_NAME")?;
+        let mut args = BTreeMap::from([("offset".to_owned(), "0".to_owned())]);
+        let reply = cli::run("list_bmc_controllers", &args, None)?;
+        assert_eq!(reply["controllers"], json!([{"controller": name, "protocol": "redfish", "enabled": false}]));
+        args.insert("controller".into(), name);
+        args.insert("view".into(), "events".into());
+        let disabled = cli::run("bmc_query", &args, None)?;
+        assert_eq!(disabled["status"], "disabled");
+        assert_eq!(disabled["execution_state"], "not_dispatched");
+        let tool = cli::tools().iter().find(|tool| tool.name() == "bmc_query").unwrap();
+        assert!(tool.accepts(&args) && cli::plan_diagnostic("bmc_query"));
+        args.insert("view".into(), "reset".into());
+        assert!(!tool.accepts(&args));
+        assert!(cli::run("bmc_query", &args, None).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn wifi_radio_queries_find_link_status() {
-        let catalog: Vec<_> = super::super::cli::tools().cloned()
+        let catalog: Vec<_> = super::super::cli::tools().iter().cloned()
             .chain((!cfg!(target_os = "linux")).then(|| {
                 Tool::new("cli", "network_link_status", "", &["interface", "cursor"])
             }))
             .collect();
-        for query in ["查 Wi-Fi 頻段和無線頻道", "Wi-Fi 協商速率和雜訊", "wifi channel bandwidth and radio noise"] {
+        for query in [
+            "查 Wi-Fi 頻段和無線頻道",
+            "Wi-Fi 協商速率和雜訊",
+            "wifi channel bandwidth and radio noise",
+            "Wi-Fi 訊雜比與平均訊號",
+            "wifi SNR and center frequency",
+        ] {
             assert_eq!(
                 search(&catalog, query, 1, |_| true).first().map(|tool| tool.name.as_str()),
                 Some("network_link_status"),
@@ -739,7 +1149,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn file_tag_queries_discover_the_read_only_tools() {
-        let catalog: Vec<_> = super::super::cli::tools().cloned().collect();
+        let catalog = super::super::cli::tools();
         for (query, expected) in [
             ("讀取單一檔案標籤", "host_file_tags"),
             ("找紅色標籤的檔案", "host_tag_search"),
@@ -747,7 +1157,7 @@ mod tests {
             ("タグでファイルを検索", "host_tag_search"),
             ("파일 태그 조회", "host_file_tags"),
         ] {
-            assert_eq!(search(&catalog, query, 1, |_| true)[0].name, expected, "{query}");
+            assert_eq!(search(catalog, query, 1, |_| true)[0].name, expected, "{query}");
         }
     }
 
@@ -865,10 +1275,13 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn distinguishes_kernel_and_service_logs_in_the_full_catalog() {
-        // 測試容器可能未執行日誌服務，補入服務工具才能核對兩種查詢的排序。
+    fn distinguishes_kernel_service_and_system_logs_in_the_full_catalog() {
+        // 測試容器可能沒有啟動日誌服務，以工具定義核對各種查詢的排序。
         static SERVICE: std::sync::LazyLock<Tool> = std::sync::LazyLock::new(|| {
             Tool::new("cli", "service_logs", "Read recent log lines from a service.", &[])
+        });
+        static SYSTEM: std::sync::LazyLock<Tool> = std::sync::LazyLock::new(|| {
+            Tool::new("cli", "system_logs", "Read recent system logs across services.", &[])
         });
         for (query, expected) in [
             ("dmesg", "kernel_log"),
@@ -876,16 +1289,36 @@ mod tests {
             ("查韌體載入錯誤和核心警告", "kernel_log"),
             ("kernel logs for firmware loading errors", "kernel_log"),
             ("查 sshd 的服務日誌", "service_logs"),
+            ("跨服務查閱系統日誌", "system_logs"),
+            ("system logs across services", "system_logs"),
         ] {
             let catalog = super::super::cli::tools()
-                .filter(|tool| tool.name() != SERVICE.name())
-                .chain(std::iter::once(&*SERVICE));
+                .iter()
+                .filter(|tool| tool.name() != SERVICE.name() && tool.name() != SYSTEM.name())
+                .chain([&*SERVICE, &*SYSTEM]);
             let results = search(catalog, query, 1, |_| true);
             assert_eq!(
                 results.first().map(|tool| tool.name()),
                 Some(expected),
                 "{query}"
             );
+        }
+    }
+
+    #[test]
+    fn distinguishes_service_dependencies_from_status_and_recent_logs() {
+        let dependencies = Tool::new("cli", "service_dependencies", "Read direct dependencies of a service.", &["service"]);
+        let status = Tool::new("cli", "service_status", "List system service status.", &[]);
+        let logs = Tool::new("cli", "service_logs", "Read recent log lines from a service.", &[]);
+        for query in [
+            "查 sshd 的服務相依關係",
+            "Linux 服務啟動順序",
+            "which services does this service depend on",
+            "サービスの依存関係",
+            "서비스 종속 관계",
+        ] {
+            let results = search([&dependencies, &status, &logs], query, 1, |_| true);
+            assert_eq!(results.first().map(|tool| tool.name()), Some("service_dependencies"), "{query}");
         }
     }
 
@@ -961,9 +1394,40 @@ mod tests {
     }
 
     #[test]
+    fn desktop_mouse_queries_find_pointer_settings() {
+        let catalog = ["desktop_display", "desktop_language_settings", "desktop_mouse_settings"]
+            .map(|name| Tool::new("cli", name, "", &[]));
+        for query in ["目前的指標速度跟滾輪方向", "is natural scrolling enabled?", "cli.desktop_mouse_settings"] {
+            let found = search(&catalog, query, 1, |_| true);
+            assert_eq!(found.first().map(|tool| tool.name()), Some("desktop_mouse_settings"), "{query}");
+        }
+    }
+
+    #[test]
+    fn key_repeat_queries_find_the_keyboard_tool() {
+        let catalog = ["desktop_language_settings", "desktop_mouse_settings", "desktop_key_repeat"]
+            .map(|name| Tool::new("cli", name, "", &[]));
+        for query in ["按鍵重複延遲", "keyboard repeat", "キーリピート", "키 반복"] {
+            let found = search(&catalog, query, 1, |_| true);
+            assert_eq!(found.first().map(|tool| tool.name()), Some("desktop_key_repeat"), "{query}");
+        }
+    }
+
+    #[test]
+    fn storage_type_queries_find_the_breakdown() {
+        let catalog = ["directory_disk_usage", "directory_largest_files", "directory_file_types"]
+            .map(|name| Tool::new("cli", name, "", &[]));
+        for query in ["檔案類型用量", "disk usage by file type", "ファイルの種類別使用量", "파일 유형별 사용량"] {
+            let found = search(&catalog, query, 1, |_| true);
+            assert_eq!(found.first().map(|tool| tool.name()), Some("directory_file_types"), "{query}");
+        }
+    }
+
+    #[test]
     fn timer_queries_find_countdowns_among_similar_clock_tools() {
         let catalog = [
             Tool::new("cli", "desktop_timers", "Read running, paused or finished countdown timers", &[]),
+            Tool::new("cli", "desktop_alarms", "List desktop alarms with their next ringing and snooze times", &[]),
             Tool::new("cli", "system_clock", "Read Linux clock synchronization status", &[]),
             Tool::new("cli", "screen_idle", "Read the idle display timer", &[]),
             Tool::new("cli", "notification_mode", "Read desktop notification mode", &[]),
@@ -976,6 +1440,9 @@ mod tests {
             "cli.desktop_timers",
         ] {
             assert_eq!(search(&catalog, query, 1, |_| true)[0].name(), "desktop_timers", "{query}");
+        }
+        for query in ["查下次鬧鐘何時響鈴", "list alarms", "アラームの一覧", "다음 알람"] {
+            assert_eq!(search(&catalog, query, 1, |_| true)[0].name(), "desktop_alarms", "{query}");
         }
     }
 
@@ -1001,11 +1468,14 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn terminal_tab_and_directory_queries_find_their_respective_tools() {
+    fn desktop_tab_and_directory_queries_find_their_respective_tools() {
         for (query, expected) in [
             ("列出終端機分頁的名稱", "terminal_tabs"),
             ("which terminal panes are open", "terminal_tabs"),
             ("查終端機目前的工作資料夾", "terminal_directory"),
+            ("列出檔案管理員分頁", "file_manager_tabs"),
+            ("檔案總管目前開著哪些資料夾", "file_manager_tabs"),
+            ("which folders are open in the file manager", "file_manager_tabs"),
         ] {
             assert_eq!(
                 search(super::super::cli::tools(), query, 1, |_| true)

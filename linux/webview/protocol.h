@@ -27,6 +27,8 @@ enum {
   WEB_EDITOR_WHEEL_UP,
   WEB_EDITOR_WHEEL_DOWN,
   WEB_EDITOR_OPEN,
+  WEB_POINTER_HOVER,
+  WEB_REDUCED_MOTION,
   WEB_EDITOR_FILE_LIMIT = 512 * 1024,
   WEB_EDITOR_REPLY_LIMIT = 4 * 1024 * 1024,
   WEB_GAME_LIMIT = 512,
@@ -34,6 +36,7 @@ enum {
   WEB_RLE_FLAG = 256,
   WEB_RLE_DELTA_FLAG = 512,
   WEB_RAW_DELTA_FLAG = 1024,
+  WEB_RAW_SPANS_FLAG = 2048,
   WEB_RLE_SUPPORT = 1,
   /* READY 與 FEATURES 的能力位元。FEATURES.y 為 1 表示目前只需預熱。 */
   WEB_DIRECT_LOAD = 2,
@@ -42,11 +45,15 @@ enum {
   WEB_KEY_CONTROL_SUPPORT = 16,
   WEB_EDITOR_SUPPORT = 32,
   WEB_EDITOR_OPEN_SUPPORT = 64,
+  WEB_POINTER_HOVER_SUPPORT = 128,
+  WEB_RAW_SPANS_SUPPORT = 256,
+  WEB_REDUCED_MOTION_SUPPORT = 512,
   WEB_KEY_CONTROL = 1u << 16,
   WEB_KEY_SHIFT = 1u << 17,
   WEB_RLE_DELTA_MAX = 128 * 1024,
   WEB_RLE_DELTA_HEADER = 2,
   WEB_RAW_DELTA_MAX = 128 * 1024,
+  WEB_RAW_MAX_SPANS = 128,
   WEB_MAX_EDGE = 2048,
   WEB_MAX_DOCUMENT = 12000,
   WEB_MAX_PIXELS = 1024 * 768
@@ -84,6 +91,85 @@ static inline struct WebPixelSpan web_changed_pixels(const void *previous, const
   while (end > start && web_read_color(a, end - 1) == web_read_color(b, end - 1))
     end--;
   return (struct WebPixelSpan){start, end - start};
+}
+
+/* 只比較是否相等。WPE 的畫格位址可能未對齊到 16 個位元組。 */
+static inline int web_pixels_match(const uint8_t *a, const uint8_t *b, uint32_t count) {
+  typedef uint32_t Group __attribute__((vector_size(16)));
+  Group different = {0};
+  uint32_t at = 0;
+  for (; at + 4 <= count; at += 4) {
+    Group previous, next;
+    __builtin_memcpy(&previous, a + (size_t)at * sizeof(uint32_t), sizeof previous);
+    __builtin_memcpy(&next, b + (size_t)at * sizeof(uint32_t), sizeof next);
+    different |= previous ^ next;
+  }
+  if ((different[0] | different[1] | different[2] | different[3]) != 0) return 0;
+  return at == count || !memcmp(a + (size_t)at * sizeof(uint32_t), b + (size_t)at * sizeof(uint32_t),
+                                (size_t)(count - at) * sizeof(uint32_t));
+}
+
+/* 外圍範圍過大時找出內部未變更的區塊。每個區段只帶起點、長度和像素。 */
+static inline uint32_t web_split_pixels(const void *previous, const void *next,
+                                        struct WebPixelSpan outer, uint32_t max_words,
+                                        struct WebPixelSpan spans[WEB_RAW_MAX_SPANS], uint32_t *words) {
+  const uint8_t *a = previous, *b = next;
+  const uint32_t block = 64;
+  const uint32_t large = 8 * block;
+  uint32_t end = outer.start + outer.count, count = 0, used = 0;
+  for (uint32_t at = outer.start; at < end;) {
+    uint32_t pixels = end - at < block ? end - at : block;
+    size_t offset = (size_t)at * sizeof(uint32_t);
+    if (web_pixels_match(a + offset, b + offset, pixels)) {
+      if (end - at >= large) {
+        offset += block * sizeof(uint32_t);
+        if (web_pixels_match(a + offset, b + offset, large - block)) pixels = large;
+      }
+    } else {
+      if (!count || spans[count - 1].start + spans[count - 1].count != at) {
+        if (count == WEB_RAW_MAX_SPANS) return 0;
+        spans[count++] = (struct WebPixelSpan){at, 0};
+        used += 2;
+      }
+      used += pixels;
+      if (used > max_words) return 0;
+      spans[count - 1].count += pixels;
+    }
+    at += pixels;
+  }
+  *words = used;
+  return count >= 2 ? count : 0;
+}
+
+enum WebSpansResult { WEB_SPANS_INVALID, WEB_SPANS_SAME, WEB_SPANS_CHANGED };
+
+/* 先驗證所有區段的順序與範圍，避免後半段損毀時只更新部分已顯示的內容。 */
+static inline enum WebSpansResult web_apply_raw_spans(uint32_t *target, uint32_t pixels,
+                                                      const uint32_t *patch, uint32_t words,
+                                                      struct WebPixelSpan *extent) {
+  uint32_t previous_end = 0, count = 0;
+  for (uint32_t at = 0; at < words;) {
+    if (words - at < 3 || ++count > WEB_RAW_MAX_SPANS) return WEB_SPANS_INVALID;
+    uint32_t start = patch[at], length = patch[at + 1];
+    if (!length || start < previous_end || start >= pixels ||
+        length > pixels - start || length > words - at - 2)
+      return WEB_SPANS_INVALID;
+    previous_end = start + length;
+    at += 2 + length;
+  }
+  if (count < 2) return WEB_SPANS_INVALID;
+  if (extent) *extent = (struct WebPixelSpan){patch[0], previous_end - patch[0]};
+  enum WebSpansResult result = WEB_SPANS_SAME;
+  for (uint32_t at = 0; at < words;) {
+    uint32_t start = patch[at], length = patch[at + 1];
+    size_t bytes = (size_t)length * sizeof *target;
+    if (result == WEB_SPANS_CHANGED || memcmp(target + start, patch + at + 2, bytes)) {
+      memcpy(target + start, patch + at + 2, bytes);
+      result = WEB_SPANS_CHANGED;
+    }
+    at += 2 + length;
+  }
+  return result;
 }
 
 struct WebRunPack { uint32_t pixel, words; };
@@ -189,13 +275,15 @@ static inline void web_restore_delta(uint32_t *target, const uint32_t *previous,
 }
 
 static inline int web_valid_frame(const struct WebPacket *p) {
-  uint32_t type = p->type & ~(WEB_RLE_FLAG | WEB_RLE_DELTA_FLAG | WEB_RAW_DELTA_FLAG);
+  const uint32_t raw_flags = WEB_RAW_DELTA_FLAG | WEB_RAW_SPANS_FLAG;
+  uint32_t type = p->type & ~(WEB_RLE_FLAG | WEB_RLE_DELTA_FLAG | raw_flags);
   if ((type != WEB_FRAME && type != WEB_FRAME_DMA) || !web_size(p->x, p->y))
     return 0;
   uint32_t size = p->x * p->y * 4;
-  if (p->type & WEB_RAW_DELTA_FLAG)
-    return !(p->type & (WEB_RLE_FLAG | WEB_RLE_DELTA_FLAG)) &&
-           p->bytes >= 4 && p->bytes % 4 == 0 &&
+  if (p->type & raw_flags)
+    return (p->type & raw_flags) != raw_flags &&
+           !(p->type & (WEB_RLE_FLAG | WEB_RLE_DELTA_FLAG)) &&
+           p->bytes >= (p->type & WEB_RAW_SPANS_FLAG ? 24u : 4u) && p->bytes % 4 == 0 &&
            p->bytes <= WEB_RAW_DELTA_MAX && p->bytes <= size / 2;
   if (p->type & WEB_RLE_DELTA_FLAG)
     return (p->type & WEB_RLE_FLAG) && p->bytes >= WEB_RLE_DELTA_HEADER * 4 &&

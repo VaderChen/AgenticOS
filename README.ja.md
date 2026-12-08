@@ -12,19 +12,21 @@ AgenticOS は、ホーム画面から AI アシスタントに話しかけられ
 
 | デバイス | インストールメディア | サイズ |
 | --- | --- | ---: |
-| Intel または AMD の x64 UEFI 搭載 PC、x64 仮想マシン | [x64 標準 ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/X64/standard/AgenticOS-X64-standard.iso) | 364.3 MiB |
-| ARM64 UEFI 仮想マシン | [ARM64 標準 ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/ARM64/standard/AgenticOS-ARM64-standard.iso) | 386.8 MiB |
+| Intel または AMD の x64 UEFI 搭載 PC、x64 仮想マシン | [x64 標準 ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/X64/standard/AgenticOS-X64-standard.iso) | 367.3 MiB |
+| ARM64 UEFI 仮想マシン | [ARM64 標準 ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/ARM64/standard/AgenticOS-ARM64-standard.iso) | 389.6 MiB |
 | Lenovo Tab P10（root 権限が必要、参考用） | [タブレットへのインストール、USB 復旧、OTA 更新](ota/README.md) | ボード用パッケージによる |
 
-両 ISO とも対応するアーキテクチャの UEFI 仮想マシンで起動し、開発ツールの選択画面まで確認しています。P10 は専用カーネルと起動イメージを使い、内蔵 eMMC から起動します。
+両 ISO とも対応するアーキテクチャの UEFI 仮想マシンで起動し、グラフィカルインストーラーを確認しています。P10 は専用カーネルと起動イメージを使い、内蔵 eMMC から起動します。
 
 ## オンライン更新
 
-左上のシステムメニューから「ソフトウェア更新」を開くと、更新を確認できます。署名付きバージョン一覧では、最近の OTA バージョンと、各バージョンのインストールメディアやパッケージを確認できます。[署名付きバージョン一覧](https://backup.mars-cloud.com/apps/agenticos/versions.json)
+左上のシステムメニューから「ソフトウェア更新」を開くと、更新を確認できます。署名付き一覧には、直近 5 件の OTA バージョンと各バージョンのインストールメディアやパッケージが掲載されています。[署名付きバージョン一覧](https://backup.mars-cloud.com/apps/agenticos/versions.json)
 
 デスクトップと Rust サービスでは、エージェントのツール実行状況の表示、長い会話の再開、初回起動時のローカル AI の設定ができます。シャットダウンや再起動時には待機画面が表示されます。
 
-x64 と ARM64 では Linux LTS カーネルを使用します。Chrome と WebView は、サンドボックスの要件を満たすシステムでネイティブ実行できます。P10 は現在、ボード専用カーネルと互換モードを使用します。[3 つの環境でのブラウザー検証と性能](TECHNICAL.md#webview-與-chrome-三平台實測)
+x64 と ARM64 では Linux LTS カーネルを使用します。Chrome と WebView は、サンドボックスの要件を満たすシステムでネイティブ実行できます。Chrome のウィンドウをリサイズすると、ウェブページは表示領域に合わせて再配置されます。P10 は現在、ボード専用カーネルと互換モードを使用します。[3 つの環境でのブラウザー検証と性能](TECHNICAL.md#webview-與-chrome-三平台實測)
+
+ローカルモデルの起動後に、「ローカル AI → 外部 API」で LAN からの接続を有効にできます。外部アクセスは既定で無効です。OpenAI 互換クライアントでは、画面に表示されるアドレスと専用 API キーを使います。[ローカル AI の外部 API](TECHNICAL.md#本地-ai-對外-api)
 
 ## インストール手順
 

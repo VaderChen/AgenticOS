@@ -127,14 +127,15 @@ static inline int tree_view_indent(struct ControlRect row, int depth) {
   int indent = depth*12, limit = row.w > 76 ? row.w-76 : 0;
   return indent < limit ? indent : limit;
 }
-static inline bool tree_view_disclosure_hit(struct ControlRect row, int depth, int x) {
-  int start = row.x + tree_view_indent(row,depth);
-  return x >= start && x < start+28;
+static inline struct ControlRect tree_view_disclosure_box(struct ControlRect row,int depth) {
+  int indent = tree_view_indent(row,depth);
+  int available = row.w-indent;
+  return (struct ControlRect){row.x+indent,row.y,available < 28 ? available : 28,row.h};
 }
 static inline void tree_view_draw_row(struct ControlRect row, int depth, bool expanded,
                                       bool branch, bool selected, enum Icon icon, const char *text) {
   list_view_row_draw(row,selected,false);
-  int x = row.x + tree_view_indent(row,depth);
+  int x = tree_view_disclosure_box(row,depth).x;
   if (branch) linux_icon(expanded ? IC_DOWN : IC_FORWARD,x+5,row.y+(row.h-16)/2,16,DIM,0);
   linux_icon(icon,x+28,row.y+(row.h-18)/2,18,ACCENT,0);
   int start = x+52;

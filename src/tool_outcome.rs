@@ -69,6 +69,29 @@ impl ToolOutcome {
             Self::NotDispatched => "not_dispatched",
         }
     }
+
+    pub(crate) fn from_status(value: &str) -> Option<Self> {
+        [
+            Self::Returned,
+            Self::Verified,
+            Self::Failed,
+            Self::Unknown,
+            Self::NotDispatched,
+        ]
+        .into_iter()
+        .find(|state| state.status() == value)
+    }
+}
+
+pub(crate) fn interrupted_before_dispatch(record: &Observation) -> bool {
+    #[derive(Deserialize)]
+    struct Reason<'a> {
+        error: &'a str,
+    }
+    record.not_dispatched
+        && serde_json::from_str::<Reason<'_>>(&record.result).is_ok_and(|reason| {
+            matches!(reason.error, "reply_stopped" | "expired" | "batch_interrupted")
+        })
 }
 
 pub(crate) struct Unresolved<'a> {
@@ -84,6 +107,9 @@ pub(crate) fn unresolved<'a>(
     for (index, record) in records.enumerate() {
         // arguments 含命名空間與正規化參數。不同目標的成功不能清除原操作的失敗。
         let status = ToolOutcome::of(record);
+        if status == ToolOutcome::NotDispatched && !interrupted_before_dispatch(record) {
+            continue;
+        }
         let key = (record.name.as_str(), record.arguments.as_str());
         match (status, pending.entry(key)) {
             (ToolOutcome::Verified, Entry::Occupied(previous)) => {
@@ -93,14 +119,14 @@ pub(crate) fn unresolved<'a>(
                 if matches!(
                     previous.get(),
                     Unresolved {
-                        status: ToolOutcome::Failed,
+                        status: ToolOutcome::Failed | ToolOutcome::NotDispatched,
                         ..
                     }
                 ) =>
             {
                 previous.remove();
             }
-            (ToolOutcome::Failed, Entry::Occupied(previous))
+            (ToolOutcome::Failed | ToolOutcome::NotDispatched, Entry::Occupied(previous))
                 if matches!(
                     previous.get(),
                     Unresolved {
@@ -109,9 +135,11 @@ pub(crate) fn unresolved<'a>(
                     }
                 ) =>
             {
-                // 新的拒絕不能補足前一次未知結果的證據。
+                // 新的拒絕或等待派送不能補足前一次未知結果的證據。
             }
-            (ToolOutcome::Failed | ToolOutcome::Unknown, entry) => {
+            (ToolOutcome::NotDispatched, Entry::Occupied(previous))
+                if previous.get().status == ToolOutcome::Failed => {}
+            (ToolOutcome::Failed | ToolOutcome::Unknown | ToolOutcome::NotDispatched, entry) => {
                 entry.insert_entry(Unresolved {
                     index,
                     record,
@@ -122,7 +150,8 @@ pub(crate) fn unresolved<'a>(
         }
     }
     let mut remaining: Vec<_> = pending.into_values().collect();
-    remaining.sort_unstable_by_key(|entry| entry.index);
+    // 簡短摘要要優先保留曾派送的操作。
+    remaining.sort_unstable_by_key(|entry| (entry.status == ToolOutcome::NotDispatched, entry.index));
     remaining
 }
 
@@ -141,16 +170,28 @@ pub(crate) fn review_prompt(pending: &[Unresolved<'_>], current_run: &str) -> St
             "state": entry.status.status(),
         })
     }).collect();
+    let stopped = if pending.iter().any(|entry| entry.status == ToolOutcome::NotDispatched) {
+        " A not_dispatched operation was interrupted before it ran. Review the user's request and resume only the steps still needed."
+    } else {
+        ""
+    };
+    let remaining = if pending.len() > 8 {
+        " If tools are available, find additional receipts with list_tool_results using cursors such as outcome_unknown:current:0 for this answer or failed:latest:0 for the latest saved question."
+    } else {
+        ""
+    };
     format!(
         concat!(
-            "Completion check: {} tool operations still have failures or unconfirmed outcomes. ",
+            "Completion check: {} tool operations still require review. ",
             "These statuses come from the execution log: {}. ",
             "Verify uncertain changes through read-only inspection before assuming success. ",
             "If tools are available, use result_ref with read_tool_result as needed and address relevant gaps without redoing confirmed actions. ",
-            "Otherwise give the verified result and say what remains incomplete or uncertain."
+            "Otherwise give the verified result and say what remains incomplete or uncertain.{}{}"
         ),
         pending.len(),
-        serde_json::Value::Array(evidence)
+        serde_json::Value::Array(evidence),
+        stopped,
+        remaining
     )
 }
 
@@ -168,18 +209,19 @@ pub(crate) fn safe_saved_ref(record: &Observation) -> Option<String> {
 }
 
 pub(crate) fn review_note(pending: &[Unresolved<'_>], language: &str) -> String {
-    let (title, failed, unknown) = match language {
-        "zh-TW" => ("工具執行紀錄", "未成功", "結果尚未確認"),
-        "ja" => ("ツールの実行記録", "失敗", "結果未確認"),
-        "ko" => ("도구 실행 기록", "실패", "결과 미확인"),
-        _ => ("Tool execution", "Failed", "Outcome unconfirmed"),
+    let (title, failed, unknown, stopped) = match language {
+        "zh-TW" => ("工具執行紀錄", "未成功", "結果尚未確認", "未派送"),
+        "ja" => ("ツールの実行記録", "失敗", "結果未確認", "未実行"),
+        "ko" => ("도구 실행 기록", "실패", "결과 미확인", "실행하지 않음"),
+        _ => ("Tool execution", "Failed", "Outcome unconfirmed", "Not dispatched"),
     };
-    let failures = pending
-        .iter()
-        .filter(|entry| entry.status == ToolOutcome::Failed)
-        .count();
     let mut statuses = Vec::new();
-    for (label, count) in [(failed, failures), (unknown, pending.len() - failures)] {
+    for (label, status) in [
+        (failed, ToolOutcome::Failed),
+        (unknown, ToolOutcome::Unknown),
+        (stopped, ToolOutcome::NotDispatched),
+    ] {
+        let count = pending.iter().filter(|entry| entry.status == status).count();
         if count > 0 {
             statuses.push(format!("{label} {count}"));
         }
@@ -200,6 +242,7 @@ mod tests {
             arguments: format!("system {}", json!({"path":path,"content":"test"})),
             result: result.into(),
             duration_ms: None,
+            recorded_at_ms: None,
             guest_outcome: None,
             not_dispatched: false,
         }
@@ -209,6 +252,8 @@ mod tests {
     fn only_verified_state_resolves_an_unknown_outcome_for_the_same_operation() {
         let mut unconfirmed = observation("unknown", "/first", r#"{"error":"timeout"}"#);
         unconfirmed.guest_outcome = Some(GuestOutcome::Unconfirmed);
+        let mut queued = observation("queued", "/first", r#"{"error":"reply_stopped"}"#);
+        queued.not_dispatched = true;
         let retry_result = observation("retry", "/first", r#"{"exit_code":0}"#);
         let mut unrelated = observation("another-path", "/second", r#"{"exit_code":0}"#);
         unrelated.guest_outcome = Some(GuestOutcome::Verified);
@@ -218,7 +263,7 @@ mod tests {
             r#"{"execution_state":"state_verified"}"#,
         );
         verified.guest_outcome = Some(GuestOutcome::Verified);
-        let pending = unresolved([&unconfirmed, &retry_result, &unrelated].into_iter());
+        let pending = unresolved([&unconfirmed, &queued, &retry_result, &unrelated].into_iter());
         assert_eq!(pending.len(), 1);
         let prompt = review_prompt(&pending, "another-run");
         assert!(prompt.contains("outcome_unknown") && !prompt.contains("timeout"));
@@ -229,7 +274,13 @@ mod tests {
             "\n\n> 工具執行紀錄 · 結果尚未確認 1"
         );
         assert!(
-            unresolved([&unconfirmed, &retry_result, &unrelated, &verified].into_iter()).is_empty()
+            unresolved([&unconfirmed, &queued, &retry_result, &unrelated, &verified].into_iter()).is_empty()
         );
+        let mut invalid = observation("invalid", "/second", r#"{"error":"invalid_tool_arguments"}"#);
+        invalid.not_dispatched = true;
+        let pending = unresolved([&queued, &invalid, &unrelated].into_iter());
+        assert_eq!(pending.len(), 1);
+        assert_eq!(review_note(&pending, "zh-TW"), "\n\n> 工具執行紀錄 · 未派送 1");
+        assert!(unresolved([&queued, &invalid, &retry_result].into_iter()).is_empty());
     }
 }

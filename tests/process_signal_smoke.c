@@ -10,6 +10,8 @@ enum { WIDTH = 960, HEIGHT = 600 };
 static uint32_t canvas[WIDTH*HEIGHT], pixels[WIDTH*HEIGHT];
 void occlusion_begin(uint32_t *,int,int);
 void occlusion_finish(uint32_t *);
+void occlusion_draw_scene(void);
+struct ControlRect occlusion_hint_box(enum WinId owner,unsigned title);
 
 static void draw(const char *path) {
   occlusion_begin(canvas,WIDTH,HEIGHT);
@@ -121,13 +123,20 @@ int main(int argc,char **argv) {
   assert(page == PROCESSES);
 
   select_sleeper(graceful,right,h);
+  occlusion_draw_scene();
+  assert(occlusion_hint_box(WIN_MONITOR,T_monitor_add).w==40);
   tap(signal_button(CONTENT_X,h));
   assert(signal_choice == SIGNAL_CANCEL);
+  occlusion_draw_scene();
+  assert(!occlusion_hint_box(WIN_MONITOR,T_monitor_add).w &&
+         occlusion_hint_box(WIN_MONITOR,T_back).w);
   tap(list_view_row(source_list(h),DEVICE));
   assert(page == PROCESSES && signal_choice == SIGNAL_CANCEL);
   draw(getenv("AOS_PROCESS_ACTION_SCREENSHOT"));
   key(KEY_ENTER);
   assert(!process_view_confirming() && !process_view_action_pending() && !waitpid(graceful,NULL,WNOHANG));
+  occlusion_draw_scene();
+  assert(occlusion_hint_box(WIN_MONITOR,T_monitor_add).w==40);
 
   key(KEY_F7);
   assert(signal_choice == SIGNAL_CANCEL && signal_suspend == SIGNAL_STOP);

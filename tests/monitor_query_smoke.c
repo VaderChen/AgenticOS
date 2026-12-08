@@ -5,16 +5,35 @@
 #include "../linux/process-view.c"
 #undef NDEBUG
 #include <assert.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/statvfs.h>
 
 static unsigned redraws;
 static uint64_t tick;
+static bool monitor_visible = true;
+static FilePickerChoice log_picker;
+static char log_name[32];
 static uint64_t test_clock(void) { return tick; }
 const Hardware hal = {.millis=test_clock};
 
 void desktop_invalidate(void) { ++redraws; }
 void desktop_discard_input(void) {}
 void input_caret_reset(void) {}
-void window_close(enum WinId id) { assert(id == WIN_MONITOR); monitor_close(); }
+void window_close(enum WinId id) {
+  if (id == WIN_FILE_PICKER) { log_picker = NULL; return; }
+  assert(id == WIN_MONITOR);
+  monitor_close();
+}
+bool file_picker_belongs_to(enum WinId owner) { return owner == WIN_MONITOR && log_picker; }
+void file_picker_save(enum WinId owner,const char *directory,const char *suggested,unsigned title,
+                      FilePickerChoice chosen,void *context) {
+  unsigned expected = log_view.dependencies ? T_services_dependencies_export : T_monitor_log_export;
+  assert(owner == WIN_MONITOR && !strcmp(directory,".") && title == expected && !context);
+  assert(!log_picker && chosen);
+  snprintf(log_name,sizeof log_name,"%s",suggested);
+  log_picker = chosen;
+}
 static void (*approval)(void);
 static unsigned approval_action;
 const struct Window *window_get(enum WinId id) {
@@ -22,7 +41,7 @@ const struct Window *window_get(enum WinId id) {
   assert(id == WIN_MONITOR);
   return &w;
 }
-bool window_content_visible(enum WinId id) { return window_get(id)->open; }
+bool window_content_visible(enum WinId id) { return window_get(id)->open && monitor_visible; }
 bool screen_guard_active(void) { return approval != NULL; }
 bool linux_screen_awake(void) { return true; }
 bool screen_guard_authorize(unsigned action,const char *target,void (*run)(void)) {
@@ -33,6 +52,7 @@ bool screen_guard_authorize(unsigned action,const char *target,void (*run)(void)
 }
 const char *tr(unsigned id) {
   if (id == T_proc_tree) return "Process tree";
+  if (id == T_proc_signal_changed) return "Process identity changed";
   if (id == T_unknown) return "Unknown";
   if (id == T_battery_cold) return "Too cold";
   if (id == T_thermal_fan) return "Fan";
@@ -40,8 +60,13 @@ const char *tr(unsigned id) {
   if (id == T_gpu_suspended) return "Suspended";
   if (id == T_cpu_offline) return "Offline";
   if (id == T_monitor_unavailable) return "Unavailable";
+  if (id == T_monitor_bmc_disabled) return "Controller protocol is disabled";
   if (id == T_kernel_log_permission) return "Permission denied";
+  if (id == T_system_logs_permission) return "System log permission denied";
   if (id == T_kernel_logs) return "Kernel logs";
+  if (id == T_dependency_requires) return "Requires";
+  if (id == T_dependency_after) return "Starts after";
+  if (id == T_services_dependencies_error) return "Could not read service dependencies";
   if (id == T_boot_first) return "Boot to first desktop frame";
   return "";
 }
@@ -139,6 +164,207 @@ static void verify_process_search(void) {
   monitor_close();
 }
 
+static void verify_process_refresh(void) {
+  page = PROCESSES;
+  order = BY_RSS;
+  descending = true;
+  tree.enabled = true;
+  strcpy(filter.text,"worker");
+  deliver("BEGIN");
+  unsigned redraw_on_begin = redraws;
+  deliver("P\t14\t10\t0\tS\t1\t0\t0\t512\t1024\t0\tworker");
+  assert(redraws == redraw_on_begin+1);
+  deliver("P\t17\t11\t14\tS\t1\t0\t0\t256\t1024\t0\tworker2");
+  deliver("END");
+  assert(visible_processes() == 2 && tree.nodes[tree_pid_index(17)].parent == tree_pid_index(14));
+  struct Process *shown = current.rows;
+  deliver("BEGIN");
+  redraw_on_begin = redraws;
+  deliver("P\t14\t10\t0\tR\t1\t0\t2\t513\t1024\t1\tworker");
+  deliver("P\t17\t11\t14\tS\t1\t0\t0\t257\t1024\t0\tworker2");
+  assert(redraws == redraw_on_begin && current.rows[0].rss == 512);
+  deliver("END");
+  assert(redraws == redraw_on_begin+1 && current.rows == shown && current.rows[0].rss == 513);
+  assert(!tree.topology_dirty && visible_process(0)->state == 'R');
+  deliver("BEGIN");
+  deliver("P\t14\t10\t0\tS\t1\t0\t0\t513\t1024\t1\tworker");
+  deliver("P\t17\t11\t0\tS\t1\t0\t0\t257\t1024\t0\tworker2");
+  deliver("END");
+  assert(visible_processes() == 2 && tree.nodes[tree_pid_index(17)].parent == -1);
+  deliver("BEGIN");
+  deliver("P\t14\t10\t0\tS\t1\t0\t0\t512\t1024\t1\tworker");
+  deliver("P\t17\t22\t0\tS\t1\t0\t0\t1024\t1024\t0\tother");
+  deliver("END");
+  assert(current.rows[0].pid == 17 && current.rows[0].start == 22);
+  assert(visible_processes() == 1 && visible_process(0)->pid == 14);
+  assert(tree.nodes[tree_pid_index(17)].parent == -1);
+  for (int round = 0; round < 2; ++round) {
+    deliver("BEGIN");
+    for (int i = 1; i <= 1024; ++i) {
+      char row[96];
+      snprintf(row,sizeof row,"P\t%d\t100\t0\tS\t1\t0\t0\t512\t1024\t0\tworker",i);
+      deliver(row);
+    }
+    deliver("END");
+  }
+  assert(current.capacity >= 1024 && incoming.capacity >= 1024);
+  deliver("BEGIN");
+  deliver("P\t14\t10\t0\tS\t1\t0\t0\t512\t1024\t1\tworker");
+  deliver("END");
+  assert(current.capacity == 64 && incoming.capacity == 0);
+  assert(visible_processes() == 1 && visible_process(0)->pid == 14);
+  monitor_close();
+}
+
+static void verify_top_io_stream(void) {
+  monitor_close();
+  page = TOP_IO;
+  deliver("BEGIN\ttop-io");
+  deliver("M\ttop_io_coverage\t-\t4\t-\t-\t1\t7\t2\t1");
+  deliver("M\ttop_io_process\tWriter\t32\tB/s\t-\t41\t200\t1024\t1056");
+  assert(querying && !count);
+  deliver("END");
+  assert(!querying && health_query.done && !*error && top_io_count() == 1);
+  struct ProcessTarget target;
+  assert(top_io_identity(&rows[1],&target) && target.pid == 41 && target.start == 200);
+  char rate[32];
+  top_io_rate(rate,sizeof rate,rows[1].limits[2]);
+  assert(!strcmp(rate,"1.00 KiB/s"));
+
+  deliver("BEGIN\ttop-io");
+  deliver("M\ttop_io_coverage\t-\t5\t-\t-\t2\t7\t2\t0");
+  deliver("M\ttop_io_process\tPartial\t0\tB/s\t-\t42\t0\t1\t1");
+  deliver("END");
+  assert(top_io_count() == 1 && !strcmp(rows[1].label,"Writer") && *error);
+
+  page = PROCESSES;
+  process_target = target;
+  deliver("BEGIN");
+  deliver("P\t41\t201\t1\tS\t1\t0\t-1\t0\t0\t0\tReused");
+  deliver("END");
+  assert(!detail_pid && !process_target.pid && *error);
+  process_target = (struct ProcessTarget){.pid=41,.start=201};
+  deliver("BEGIN");
+  deliver("P\t41\t201\t1\tS\t1\t0\t-1\t0\t0\t0\tReused");
+  deliver("END");
+  assert(detail_pid == 41 && detail_start == 201 && !process_target.pid && !*error);
+  monitor_close();
+}
+
+static void verify_connections(void) {
+  monitor_close();
+  page = CONNECTIONS;
+  deliver("M\tconnection\tstale\t—\ttcp\tLISTEN\t15\t1000\t0\t0\t42\tOld");
+  assert(!connection_count());
+  deliver("BEGIN\tconnections");
+  deliver("M\tconnection\t127.0.0.1:443\t127.0.0.1:8192\ttcp\tESTABLISHED\t27\t1000\t1\t2\t42\tLocal\t4294967300");
+  deliver("M\tconnection\t[::1]:5000\t—\tudp6\tUNCONN\t28\t1000\t0\t0\t\t");
+  deliver("M\tconnection\t127.0.0.1:2080\t—\ttcp\tLISTEN\t29\t1000\t0\t0\t41\tLegacy");
+  assert(querying && !count && connection_count() == 3);
+  deliver("LIMIT");
+  deliver("END");
+  assert(!querying && health_query.done && health_query.limited && count == 3);
+  assert(monitor_key(KEY_ENTER,true,false,590,358) && showing_detail);
+  assert(!strcmp(detail.state,"ESTABLISHED") && !strcmp(detail.limits[5],"Local"));
+  assert(connection_owner_pid(&detail) == 42 && detail.owner_start_ticks == UINT64_C(4294967300));
+  assert(!strcmp(monitor_copy_text(),"127.0.0.1:443\n127.0.0.1:8192"));
+  struct ControlRect copy = connection_copy(575);
+  tap_connections(copy.x+4,copy.y+5,575,358);
+  char copied_endpoints[CLIPBOARD_CAPACITY];
+  assert(clipboard_paste(copied_endpoints));
+  assert(!strcmp(copied_endpoints,"127.0.0.1:443\n127.0.0.1:8192"));
+  assert(monitor_key(KEY_ESCAPE,true,false,590,358) && !showing_detail && page == CONNECTIONS);
+  assert(monitor_key(KEY_DOWN,true,false,590,358) && health_query.cursor == 1);
+  assert(monitor_key(KEY_ENTER,true,false,590,358) && showing_detail);
+  assert(!strcmp(detail.label,"[::1]:5000") && !*detail.limits[4]);
+  assert(monitor_key(KEY_ENTER,true,false,590,358) && page == CONNECTIONS);
+  show_connection(2);
+  assert(*detail.limits[4] && !connection_owner_pid(&detail));
+  assert(monitor_key(KEY_ENTER,true,false,590,358) && page == CONNECTIONS);
+  monitor_close();
+  page = DEVICE;
+}
+
+static void verify_live_connections(void) {
+  struct sockaddr_in address = {.sin_family=AF_INET,.sin_addr.s_addr=htonl(INADDR_LOOPBACK)};
+  const int listener = socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC,0);
+  assert(listener >= 0 && !bind(listener,(struct sockaddr *)&address,sizeof address) && !listen(listener,1));
+  socklen_t length = sizeof address;
+  assert(!getsockname(listener,(struct sockaddr *)&address,&length));
+  char endpoint[32];
+  snprintf(endpoint,sizeof endpoint,"127.0.0.1:%u",(unsigned)ntohs(address.sin_port));
+  page = NETWORK;
+  struct ControlRect entrance = connections_button(575);
+  monitor_tap(entrance.x+10,entrance.y+5,590,358);
+  assert(page == CONNECTIONS && querying);
+  for (int i = 0; i < 300 && !health_query.done; ++i) {
+    struct pollfd event = {monitor_fd(),POLLIN,0};
+    poll(&event,1,20);
+    monitor_poll();
+  }
+  assert(health_query.done && !*error);
+  int index = 0;
+  while (index < count && strcmp(rows[index].label,endpoint)) ++index;
+  assert(index < count && !strcmp(rows[index].state,"LISTEN"));
+  char owner[32];
+  snprintf(owner,sizeof owner,"%u",(unsigned)getpid());
+  assert(!strcmp(rows[index].limits[4],owner));
+  show_connection(index);
+  assert(connection_owner_pid(&detail) == (unsigned)getpid());
+  uint64_t owner_start = detail.owner_start_ticks;
+  assert(monitor_key(KEY_ESCAPE,true,false,590,358) && !showing_detail);
+  show_connection(index);
+  struct ControlRect process = connection_process_button(575);
+  monitor_tap(process.x+5,process.y+5,590,358);
+  assert(page == PROCESSES && querying);
+  for (int i = 0; i < 300 && !resources.ended; ++i) {
+    struct pollfd events[] = {{monitor_fd(),POLLIN,0},{process_view_resources_fd(),POLLIN,0}};
+    poll(events,2,20);
+    monitor_poll();
+    process_view_poll_resources();
+  }
+  assert(detail_pid == (unsigned)getpid() && detail_start == owner_start);
+  assert(resources.page == RESOURCE_SOCKETS && resources.ended);
+  size_t socket_index = 0;
+  while (socket_index < resources.count && !strstr(resources.rows[socket_index].address,endpoint)) ++socket_index;
+  assert(socket_index < resources.count);
+  monitor_close();
+  close(listener);
+}
+
+static void verify_live_disk_capacity(void) {
+  page = DISKS;
+  start(false);
+  assert(querying);
+  for (int i = 0; i < 300 && querying; ++i) {
+    struct pollfd event = {monitor_fd(),POLLIN,0};
+    poll(&event,1,20);
+    monitor_poll();
+  }
+  assert(!querying && !*error);
+  struct IoPageLayout list = io_layout(360);
+  int index = 0;
+  for (int i = 0; i < list.end; ++i) {
+    if (strcmp(list.records[i].key,"item")) continue;
+    if (!strcmp(list.records[i].label,"/")) break;
+    ++index;
+  }
+  assert(index < list.count);
+  io_pick(&list,index);
+  struct IoPageLayout root = io_layout(360);
+  assert(root.group && root.capacity && !strcmp(root.group->label,"/"));
+  struct statvfs stats;
+  assert(!statvfs("/",&stats));
+  char total[32];
+  uint64_t inodes = (uint64_t)stats.f_files;
+  if (inodes && inodes != UINT64_MAX) snprintf(total,sizeof total,"%" PRIu64,inodes);
+  else snprintf(total,sizeof total,"—");
+  assert(!strcmp(root.capacity->limits[2],total));
+  assert(root.count == root.end-root.begin+root.disk_fields+5);
+  monitor_close();
+  puts("磁碟詳情已由實際掛載點載入 inode 與空間讀值。");
+}
+
 static void verify_services(void) {
   page = SERVICES;
   deliver("M\tservice\tlate\tdefault\tlate\trunning\tOpenRC\tstarted");
@@ -181,7 +407,7 @@ static void verify_services(void) {
   deliver("BEGIN");
   deliver("ERR\tservice_manager_unavailable");
   assert(!receiving && !querying && selected_service());
-  struct ControlRect button = service_action_button(CONTENT_X,900,600,0);
+  struct ControlRect button = service_action_button(CONTENT_X,600,0);
   tap_services(button.x+8,button.y+8,900,600);
   assert(!approval); /* 舊版或僅供查詢的資料不會提供寫入操作。 */
   deliver("BEGIN");
@@ -197,6 +423,51 @@ static void verify_services(void) {
   approval = NULL;
   assert(!monitor_service_action_pending() && service_control.notice == T_services_gone);
   snprintf(service_detail,sizeof service_detail,"%s","id-ssh");
+  struct ControlRect startup = service_startup_button(CONTENT_X,900,600);
+  tap_services(startup.x+8,startup.y+8,900,600);
+  assert(!approval && service_startup_state(selected_service()) < 0);
+  deliver("BEGIN");
+  deliver("M\tservice\tsshd\tdefault, boot\tid-ssh\trunning\tOpenRC\tstarted\tmanage\ton");
+  deliver("END");
+  tap_services(startup.x+8,startup.y+8,900,600);
+  assert(approval && approval_action == T_services_disable_startup && !service_control.startup_enable);
+  assert(!monitor_service_action_pending());
+  deliver("BEGIN");
+  deliver("M\tservice\tsshd\tboot\tid-ssh\trunning\tOpenRC\tstarted\tmanage");
+  deliver("END");
+  approval();
+  approval = NULL;
+  assert(!monitor_service_action_pending() && service_control.notice == T_services_gone);
+  deliver("BEGIN");
+  deliver("M\tservice\tsshd\tboot\tid-ssh\trunning\tOpenRC\tstarted\tmanage\toff");
+  deliver("END");
+  service_control.focus = -1;
+  assert(monitor_key(KEY_TAB,true,true,900,600) && service_control.focus == SERVICE_STARTUP);
+  assert(monitor_key(KEY_SPACE,true,false,900,600));
+  assert(approval && approval_action == T_services_enable_startup && service_control.startup_enable);
+  assert(!monitor_service_action_pending());
+  approval = NULL;
+  assert(service_has_dependencies(selected_service()));
+  assert(monitor_key(KEY_F6,true,false,900,600));
+  assert(log_view.open && log_view.dependencies && !log_view.follow_latest);
+  deliver("G\trequires");
+  deliver("L\t  network");
+  deliver("N");
+  deliver("G\tafter");
+  deliver("L\t  entropy");
+  deliver("N");
+  deliver("END\t1");
+  assert(!querying && log_view.done && log_view.limited);
+  const char expected[] = "Requires\n  network\n\nStarts after\n  entropy\n";
+  assert(!strcmp(monitor_copy_text(),expected));
+  assert(monitor_export_log(true));
+  assert(log_picker && !strcmp(log_name,"service-dependencies.txt") && log_export.length == sizeof expected-1);
+  char saved[sizeof expected] = {0};
+  assert(read(log_export.input,saved,sizeof saved) == (ssize_t)sizeof expected-1);
+  assert(!strcmp(saved,expected));
+  stop_reader();
+  close_log_view();
+  assert(!log_picker && log_export.input < 0);
   tap_services(CONTENT_X+5,12,900,600);
   assert(!selected_service() && service_count() == 1);
   assert(monitor_key(KEY_ESCAPE,true,false,900,600) && !*service_filter && !offset);
@@ -236,6 +507,22 @@ static void verify_storage_health(void) {
   assert(selected.group && !strcmp(selected.group->state,"permission"));
   assert(storage_label(selected.group->state) == T_storage_permission);
   deliver("END");
+  assert(monitor_key(KEY_ESCAPE,true,false,900,600) && !*io_detail);
+  deliver("BEGIN");
+  deliver("M\titem\tsda\tATA\tsda\twarning");
+  deliver("M\tpending_sectors\t\t2\t");
+  deliver("M\titem\tsdb\tSMART\tsdb\tstandby");
+  deliver("M\thealth_query\t\tstandby\t");
+  assert(io_layout(600).count == 2 && querying);
+  assert(monitor_key(KEY_DOWN,true,false,900,600));
+  assert(monitor_key(KEY_ENTER,true,false,900,600));
+  selected = io_layout(600);
+  assert(selected.group && !strcmp(selected.group->unit,"sdb") &&
+         storage_label(selected.group->state) == T_storage_standby);
+  assert(!strcmp(io_label("pending_sectors"),tr(T_storage_pending_sectors)));
+  assert(storage_label("partial") == T_storage_partial);
+  assert(storage_label("smart_unsupported") == T_storage_smart_unsupported);
+  deliver("END");
   int fds[2];
   assert(!pipe(fds) && !close(fds[1]));
   stream = fds[0];
@@ -255,7 +542,7 @@ static void verify_kernel_logs(void) {
   monitor_accept_search();
   assert(!monitor_search_editor() && !strcmp(applied_kernel_filter,"firmware"));
   struct ControlRect severity = kernel_level_button(560,2);
-  tap_kernel_logs(severity.x+4,severity.y+4,560);
+  tap_searchable_log(severity.x+4,severity.y+4,560);
   assert(kernel_level == 2);
   assert(monitor_focus_input(CONTENT_X+10,60,575));
   strcpy(kernel_filter,"draft");
@@ -286,6 +573,154 @@ static void verify_kernel_logs(void) {
   assert(kernel_admin && !log_view.permission);
   monitor_session_locked();
   assert(!kernel_admin && !log_view.body && !log_view.open && !*kernel_filter && kernel_level == 1);
+}
+
+static void verify_system_logs(void) {
+  page = SYSTEM_LOGS;
+  start(false);
+  assert(log_view.open && log_view.body && !kernel_admin);
+  assert(monitor_focus_input(CONTENT_X+10,60,575));
+  assert(monitor_search_editor() == system_filter);
+  strcpy(system_filter,"Wi-Fi");
+  tap_searchable_log(kernel_search_button(560).x+4,60,560);
+  assert(!monitor_search_editor() && !strcmp(applied_system_filter,"Wi-Fi") && !*applied_kernel_filter);
+  deliver("L\t12:00 host Network: Wi-Fi connected");
+  deliver("N");
+  deliver("L\t12:01 host wpa_supplicant: Wi-Fi authenticated");
+  deliver("N");
+  deliver("END\t1");
+  assert(log_view.done && log_view.limited && !querying &&
+         !strcmp(monitor_copy_text(),"12:00 host Network: Wi-Fi connected\n12:01 host wpa_supplicant: Wi-Fi authenticated\n"));
+  struct ControlRect live = log_live_button(560);
+  tap_searchable_log(live.x+4,live.y+4,560);
+  assert(log_view.live && querying && monitor_copy_text());
+  deliver("READY");
+  assert(!querying && log_view.live);
+  deliver("A\t12:02 host Network: Wi-Fi roaming");
+  assert(strstr(monitor_copy_text(),"Wi-Fi roaming\n"));
+  for (unsigned i = 0; i < CLIPBOARD_CAPACITY/60; ++i) {
+    char record[145];
+    snprintf(record,sizeof record,"A\t%04u 12:03 host Network: Wi-Fi sample overflow to verify line boundary and eviction of older records",i);
+    deliver(record);
+  }
+  assert(log_view.used < CLIPBOARD_CAPACITY && log_view.limited && !strstr(monitor_copy_text(),"connected"));
+  assert(log_view.body[4] == ' ' && log_view.body[log_view.used-1] == '\n');
+  assert(monitor_key(KEY_F6,true,false,575,375));
+  assert(!log_view.live && log_view.done && monitor_fd() < 0 && monitor_copy_text());
+  monitor_key(KEY_F5,true,false,575,375);
+  assert(log_view.open && !monitor_copy_text());
+  deliver("ERR\tpermission");
+  assert(log_view.done && !strcmp(log_view.error,"System log permission denied") && !log_view.permission && !kernel_admin);
+  monitor_close();
+  assert(!log_view.body && !*system_filter && !*applied_system_filter);
+
+  const char *sample = getenv("AOS_SYSTEM_LOG_SMOKE_FILTER");
+  if (sample) {
+    assert(strlen(sample) < sizeof system_filter);
+    assert(monitor_focus_input(CONTENT_X+10,60,575));
+    strcpy(system_filter,sample);
+    monitor_accept_search();
+    assert(log_view.open && querying);
+    for (unsigned i = 0; i < 300 && !log_view.done; ++i) {
+      struct pollfd event = {monitor_fd(),POLLIN,0};
+      poll(&event,1,20);
+      monitor_poll();
+    }
+    const char *body = monitor_copy_text();
+    assert(body && strstr(body,sample) && strstr(body,"wpa_supplicant:") && strstr(body,"dhcpcd:"));
+    tap_searchable_log(live.x+4,live.y+4,560);
+    for (unsigned i = 0; i < 300 && querying; ++i) {
+      struct pollfd event = {monitor_fd(),POLLIN,0};
+      poll(&event,1,20);
+      monitor_poll();
+    }
+    assert(log_view.live && !querying);
+    FILE *messages = fopen("/run/agenticos-messages","a");
+    assert(messages && fprintf(messages,"12:05 host network: %s live GUI marker\n",sample) > 0 && !fclose(messages));
+    for (unsigned i = 0; i < 300 && !strstr(log_view.body,"live GUI marker"); ++i) {
+      struct pollfd event = {monitor_fd(),POLLIN,0};
+      poll(&event,1,20);
+      monitor_poll();
+    }
+    assert(strstr(monitor_copy_text(),"live GUI marker"));
+    monitor_visible = false;
+    monitor_poll();
+    assert(log_view.live && page_paused && monitor_fd() < 0);
+    monitor_open();
+    assert(page_paused && monitor_fd() < 0);
+    monitor_visible = true;
+    monitor_poll();
+    assert(!page_paused && log_view.live && monitor_fd() >= 0 && strstr(monitor_copy_text(),"live GUI marker"));
+    monitor_session_locked();
+    assert(!log_view.open && !log_view.body && monitor_fd() < 0);
+  }
+}
+
+static void verify_log_export(void) {
+  const enum LocalPage pages[] = {KERNEL_LOGS,SERVICES,SYSTEM_LOGS};
+  const char *const names[] = {"kernel.log","service.log","system.log"};
+  const char snapshot[] = "12:00 網路已連線\n";
+  const char *directory = getenv("AOS_LOG_EXPORT_SMOKE_DIR");
+  for (unsigned i = 0; i < sizeof pages/sizeof *pages; ++i) {
+    page = pages[i];
+    log_view.body = calloc(CLIPBOARD_CAPACITY,1);
+    assert(log_view.body);
+    log_view.open = true;
+    assert(!monitor_export_log(true) && !log_picker);
+    if (page == SYSTEM_LOGS) {
+      log_view.live = true;
+      deliver("A\t12:00 網路已連線");
+    } else {
+      deliver("L\t12:00 網路已連線");
+      assert(!monitor_export_log(true) && !log_picker);
+      deliver("N");
+      deliver("END\t0");
+    }
+    struct ControlRect save = log_export_button(560);
+    if (page == SERVICES) tap_services(save.x+4,save.y+4,560,375);
+    else tap_searchable_log(save.x+4,save.y+4,560);
+    assert(log_picker && !strcmp(log_name,names[i]));
+    assert(!monitor_export_log(true));
+    if (log_view.live) deliver("A\t12:01 稍後收到的日誌");
+    assert(log_export.length == sizeof snapshot-1);
+    char copy[sizeof snapshot] = "";
+    assert(pread(log_export.input,copy,sizeof copy,0) == sizeof snapshot-1);
+    assert(!strcmp(copy,snapshot));
+    if (directory && page == SYSTEM_LOGS) {
+      char path[PATH_MAX];
+      int length = snprintf(path,sizeof path,"%s/%s",directory,log_name);
+      assert(length > 0 && (size_t)length < sizeof path);
+      for (unsigned attempt = 0; attempt < 2; ++attempt) {
+        FilePickerChoice choose = log_picker;
+        window_close(WIN_FILE_PICKER);
+        choose(path,NULL);
+        assert(log_export.input < 0 && log_export.notice == T_text_saving);
+        for (unsigned poll_count = 0; log_export.child > 0 && poll_count < 100; ++poll_count) {
+          struct pollfd waiter = {monitor_log_export_fd(),POLLIN,0};
+          assert(poll(&waiter,1,50) >= 0);
+          monitor_poll_log_export();
+          // EOF 可能略早於子程序退出。
+          if (waiter.revents & POLLHUP) usleep(1000);
+        }
+        assert(monitor_log_export_fd() < 0);
+        assert(log_export.notice == (attempt ? T_files_exists : T_text_saved));
+        int fd = open(path,O_RDONLY);
+        assert(fd >= 0);
+        assert(read(fd,copy,sizeof copy) == sizeof snapshot-1 && !close(fd));
+        assert(!strcmp(copy,snapshot));
+        if (!attempt) assert(monitor_export_log(true) && log_picker);
+      }
+      assert(!unlink(path));
+    } else if (page == KERNEL_LOGS) {
+      monitor_session_locked();
+      assert(!log_picker && log_export.input < 0);
+    } else {
+      window_close(WIN_FILE_PICKER);
+      monitor_poll_log_export();
+      assert(log_export.input < 0);
+    }
+    monitor_close();
+  }
 }
 
 static void verify_battery_health(void) {
@@ -439,7 +874,7 @@ static void verify_memory_metrics(void) {
   deliver("END");
   assert(!querying && samples == 1 && view_count() == 2);
   assert(charts[0][HISTORY-1] == 18 && charts[1][HISTORY-1] > 2 && charts[2][HISTORY-1] < 0);
-  assert(memory_pressure_scale() == 5);
+  assert(pressure_scale() == 5);
   char size[40];
   monitor_format_bytes(size,sizeof size,strtoull(view_rows()[0].value,NULL,10));
   assert(!strcmp(size,"4.00 GiB"));
@@ -452,6 +887,52 @@ static void verify_memory_metrics(void) {
   deliver("R\t0\tcpu\t\t10.00\t%");
   deliver("END");
   assert(samples == 1 && !querying && view_count() == 2 && *error);
+  monitor_close();
+}
+
+static void verify_pressure_metrics(void) {
+  page = PRESSURE;
+  samples = count = 0;
+  deliver("R\t0\tpressure_cpu\tCPU\t99\t%");
+  assert(!pending);
+  deliver("BEGIN\tpressure");
+  deliver("R\t0\tpressure_cpu\tCPU\t3.20\t%");
+  deliver("R\t1\tpressure_memory\tRAM\t—\t");
+  deliver("R\t2\tpressure_io\tI/O\t0.00\t%");
+  deliver("R\t3\tpressure_cpu_some\tCPU\t3.20 / 1.20 / 0.70\t");
+  deliver("R\t4\tpressure_load\tLoad\t2.55 / 1.55 / 0.74\t");
+  assert(querying && view_count() == 2);
+  deliver("END");
+  assert(!querying && !*error && samples == 1);
+  assert(charts[0][HISTORY-1] > 3 && charts[1][HISTORY-1] < 0 && charts[2][HISTORY-1] == 0);
+  assert(pressure_scale() == 5 && !strcmp(view_rows()[1].value,"2.55 / 1.55 / 0.74"));
+
+  deliver("BEGIN\tpressure");
+  deliver("R\t0\tpressure_cpu\tCPU\t22.10\t%");
+  deliver("END");
+  assert(!querying && !receiving && *error && samples == 1 && view_count() == 2);
+  monitor_close();
+}
+
+static void verify_live_pressure(void) {
+  page = DEVICE;
+  top_source = PRESSURE;
+  struct ControlRect entrance = list_view_row(source_list(358),0);
+  monitor_tap(entrance.x+4,entrance.y+4,590,358);
+  assert(page == PRESSURE && querying);
+  for (int i = 0; i < 300 && !samples; ++i) {
+    struct pollfd event = {monitor_fd(),POLLIN,0};
+    poll(&event,1,20);
+    monitor_poll();
+  }
+  assert(samples && view_count() == 8 && !*error);
+  assert(!strcmp(view_rows()[5].key,"pressure_load") && strcmp(view_rows()[5].value,"— / — / —"));
+  monitor_visible = false;
+  monitor_poll();
+  assert(page_paused && monitor_fd() < 0 && view_count() == 8);
+  monitor_visible = true;
+  monitor_poll();
+  assert(!page_paused && monitor_fd() >= 0);
   monitor_close();
 }
 
@@ -475,6 +956,61 @@ static void verify_boot_timing(void) {
   assert(!*error && view_count() == 1 && !strcmp(view_rows()[0].value,"00:02:10"));
   monitor_close();
   page = DEVICE;
+}
+
+static void verify_remote_snapshots(void) {
+  enum { W = 590, H = 358 };
+  monitor_close();
+  nsrc = 0;
+  monitor_visible = true;
+  page = DEVICE;
+  remote_page = REMOTE_EVENTS;
+  strcpy(selected,"qa-bmc");
+  for (int width = 350; width <= W; width += 40)
+    for (enum RemotePage view = 0; view < REMOTE_PAGES; ++view) {
+      struct ControlRect button = remote_view_button(view,width-15);
+      assert(button.x >= CONTENT_X && button.x+button.w <= width-15);
+      assert(button.y+button.h < reading_list(width-15,H).area.y);
+    }
+
+  int pair[2];
+  assert(!socketpair(AF_UNIX,SOCK_STREAM,0,pair));
+  stream = pair[0];
+  assert(!fcntl(stream,F_SETFL,O_NONBLOCK));
+  const char first[] = "S\tqa-bmc\nBEGIN\tbmc\nR\t0\tbmc_record\t2026-12-07 Warning\tTemperature";
+  assert(write(pair[1],first,sizeof first-1) == (ssize_t)(sizeof first-1));
+  monitor_poll();
+  assert(querying && receiving && view_count() == 0 && nsrc == 1);
+  const char tail[] = " exceeded limit\t\nR\t1\tbmc_record\t2026-12-07 OK\tSensor recovered\t\n";
+  assert(write(pair[1],tail,sizeof tail-1) == (ssize_t)(sizeof tail-1));
+  monitor_poll();
+  assert(querying && receiving && view_count() == 2 && !remote_done);
+  assert(!strcmp(view_rows()[0].value,"Temperature exceeded limit"));
+  assert(write(pair[1],"END\n",4) == 4 && !close(pair[1]));
+  monitor_poll();
+  assert(!querying && !receiving && remote_done && stream < 0 && !*error && count == 2);
+  monitor_open();
+  assert(stream < 0);
+
+  assert(monitor_key(KEY_HOME,true,false,W,H));
+  assert(monitor_key(KEY_ENTER,true,false,W,H) && showing_detail);
+  assert(!strcmp(monitor_copy_text(),"Temperature exceeded limit"));
+  assert(monitor_key(KEY_ESCAPE,true,false,W,H) && !showing_detail);
+  struct ListView list = reading_list(W-15,H);
+  monitor_tap(list.area.x+6,list.area.y+list.row_height+4,W,H);
+  assert(showing_detail && !strcmp(monitor_copy_text(),"Sensor recovered"));
+  assert(monitor_key(KEY_ESCAPE,true,false,W,H) && !showing_detail);
+  struct ControlRect power = remote_view_button(REMOTE_POWER,W-15);
+  monitor_tap(power.x+4,power.y+4,W,H);
+  assert(remote_page == REMOTE_POWER && !view_count());
+  stop_reader();
+  deliver("ERR\tbmc_disabled");
+  assert(!strcmp(error,"Controller protocol is disabled") && !querying);
+  assert(monitor_key(KEY_RIGHT,true,false,W,H) && remote_page == REMOTE_BOOT);
+  monitor_close();
+  assert(!remote_done && stream < 0);
+  strcpy(selected,"local");
+  remote_page = REMOTE_SENSORS;
 }
 
 int main(void) {
@@ -582,9 +1118,10 @@ int main(void) {
   deliver("END");
   tap_io(350, 105, 900, 600);
   assert(!strcmp(io_detail, "32") && io_layout(600).count == 1);
-  assert(!io_layout(600).actions);
+  assert(!io_layout(600).actions && !io_layout(600).capacity);
   deliver("BEGIN");
-  deliver("M\titem\t/mnt\t8 GiB / 16 GiB\t44\tmount_path");
+  deliver("M\titem\t/mnt\t8 GiB / 16 GiB\t44\tmount_path\t75.00%\t5.00 ms\t12.00 ms\t2.50\t1\t3.00");
+  deliver("M\tsize\t\t16 GiB\t\tcapacity\t9 GiB\t1 GiB\t42\t42\t0");
   deliver("M\tavail\t\t8 GiB\t");
   assert(io_layout(600).group);
   deliver("END");
@@ -593,7 +1130,15 @@ int main(void) {
   assert(!*io_detail);
   tap_io(350, 105, 900, 600);
   assert(!strcmp(io_detail,"44") && io_layout(600).actions);
-  struct ControlRect open = io_mount_button(900,false), analyze = io_mount_button(900,true);
+  struct IoPageLayout disk = io_layout(360);
+  assert(disk.disk_fields == 6 && disk.count == 13 && disk.visible < disk.count);
+  assert(disk.capacity && !strcmp(disk.capacity->value,"16 GiB") &&
+         !strcmp(disk.capacity->limits[1],"1 GiB") && !strcmp(disk.capacity->limits[4],"0"));
+  assert(!strcmp(disk.group->limits[0],"75.00%") && !strcmp(disk.group->limits[3],"2.50"));
+  assert(!strcmp(disk.group->limits[5],"3.00"));
+  monitor_scroll(250,150,590,360,50);
+  assert(io_top == disk.count-disk.visible);
+  struct ControlRect open = io_mount_button(false), analyze = io_mount_button(true);
   tap_io(open.x+10,open.y+10,900,600);
   assert(!strcmp(mount_request,"44") && !mount_analyze);
   tap_io(analyze.x+10,analyze.y+10,900,600);
@@ -601,12 +1146,22 @@ int main(void) {
   monitor_close();
   assert(!current.rows && !incoming.rows);
   verify_process_search();
+  verify_process_refresh();
   verify_services();
   verify_kernel_logs();
+  verify_system_logs();
+  verify_log_export();
   verify_storage_health();
   verify_battery_health();
   verify_thermal_page();
   verify_memory_metrics();
+  verify_pressure_metrics();
   verify_boot_timing();
+  verify_top_io_stream();
+  verify_connections();
+  verify_remote_snapshots();
+  if (getenv("AOS_CONNECTIONS_LIVE")) verify_live_connections();
+  if (getenv("AOS_DISK_CAPACITY_LIVE")) verify_live_disk_capacity();
+  if (getenv("AOS_PRESSURE_LIVE")) verify_live_pressure();
   puts("活動監視器已逐筆顯示數值、合併更新，並完成錯誤與快照相容性測試。");
 }

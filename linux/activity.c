@@ -15,7 +15,7 @@ static struct { uint8_t angle, coverage; } ring[AREA];
 static unsigned count, phase;
 static struct DamageRegions visible;
 static uint64_t frame_time, deadline;
-static bool initialized;
+static bool initialized, reduced_motion;
 
 static void prepare_ring(void) {
   for (int i = 0; i < AREA; ++i) {
@@ -42,11 +42,12 @@ static uint32_t sample(const struct Indicator *tile, int i) {
   return rgb;
 }
 
-void activity_begin(uint64_t now) {
+void activity_begin(uint64_t now, bool reduce_motion) {
   count = 0;
   visible.count = 0;
   frame_time = now;
-  phase = angle_at(now);
+  reduced_motion = reduce_motion;
+  phase = reduce_motion ? 0 : angle_at(now);
   deadline = 0;
 }
 void activity_place(uint32_t *pixels, int stride, int x, int y, int left, int top,
@@ -82,7 +83,7 @@ void activity_finish(uint32_t *pixels, int stride) {
         if (y < top) top = y;
         if (x >= right) right = x + 1;
         if (y >= bottom) bottom = y + 1;
-        deadline = next_frame(frame_time);
+        if (!reduced_motion) deadline = next_frame(frame_time);
       } else tile->background[i] = UINT32_MAX;  /* 後畫的視窗、選單或鍵盤已覆蓋此處。 */
     }
     if (right) graphics_add_region(&visible, (struct Region){left, top, right-left, bottom-top});

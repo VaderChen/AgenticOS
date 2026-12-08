@@ -213,13 +213,13 @@ void video_view_end_edit(void) {
 
 static struct ControlRect field_rect(enum Field field,int w) {
   int y = field == PROMPT ? 77 : 77+(field-MODELS)*56;
-  return (struct ControlRect){22,y,w-(field == PROMPT ? 44 : 180),32};
+  return (struct ControlRect){22,y,w-(field == PROMPT ? 44 : 134),32};
 }
 static struct ControlRect browse_box(enum Field field,int w) {
-  return (struct ControlRect){w-116,field_rect(field,w).y-2,94,36};
+  return (struct ControlRect){w-62,field_rect(field,w).y-2,40,36};
 }
 static struct ControlRect clear_box(enum Field field,int w) {
-  return (struct ControlRect){w-151,field_rect(field,w).y,30,32};
+  return (struct ControlRect){w-107,field_rect(field,w).y-2,40,36};
 }
 static void image_parent(const char *path,char parent[PATH_MAX]) {
   const char *slash = strrchr(path,'/');
@@ -267,11 +267,43 @@ static struct ControlRect option_rect(int index,int y,int w) {
   int width = (w-56)/3;
   return (struct ControlRect){22+index*(width+6),y,width,36};
 }
-static struct ControlRect footer(int index,int w,int h) {
-  int width = (w-44)/3;
-  return (struct ControlRect){14+index*(width+8),h-44,width,36};
-}
 static bool complete(void) { return status == T_video_done && saved[0] == '/'; }
+enum VideoAction { ACTION_NONE, ACTION_CANCEL, ACTION_PAUSE, ACTION_SETUP, ACTION_COPY,
+                   ACTION_DOWNLOAD, ACTION_FOLDER, ACTION_ESTIMATE, ACTION_PROBE, ACTION_GENERATE };
+static const struct { enum Icon icon; unsigned title; bool labeled; } footer_actions[] = {
+  [ACTION_CANCEL] = {IC_CLOSE,T_cancel_action,true},
+  [ACTION_PAUSE] = {IC_PAUSE,T_video_model_pause,true},
+  [ACTION_SETUP] = {IC_SETTINGS,T_video_setup,false},
+  [ACTION_COPY] = {IC_COPY,T_files_copy_path,false},
+  [ACTION_DOWNLOAD] = {IC_INSTALL,T_video_model_download,true},
+  [ACTION_FOLDER] = {IC_FOLDER,T_video_output,false},
+  [ACTION_ESTIMATE] = {IC_MONITOR,T_video_estimate,false},
+  [ACTION_PROBE] = {IC_RELOAD,T_video_probe,false},
+  [ACTION_GENERATE] = {IC_PLAY,T_video_generate,true},
+};
+enum { FOOTER_SLOTS = 3 };
+static void footer_layout(enum VideoAction actions[FOOTER_SLOTS]) {
+  if (worker > 0) {
+    if (job != PROBE && !cancelling) actions[0] = downloading(job) ? ACTION_PAUSE : ACTION_CANCEL;
+  } else if (setup) {
+    if (text_bytes) actions[1] = ACTION_DOWNLOAD;
+    actions[2] = ACTION_PROBE;
+  } else {
+    if (complete()) {
+      actions[0] = ACTION_COPY;
+      actions[1] = ACTION_FOLDER;
+    } else if (available) actions[1] = ACTION_ESTIMATE;
+    else actions[0] = ACTION_SETUP;
+    if (available) actions[2] = ACTION_GENERATE;
+  }
+}
+static struct ControlRect footer(int index,int w,int h,enum VideoAction action) {
+  int width = (w-44)/3;
+  return (struct ControlRect){14+index*(width+8),h-44,footer_actions[action].labeled ? width : 40,36};
+}
+static struct ControlRect page_button(bool settings) {
+  return (struct ControlRect){settings ? 62 : 14,10,40,36};
+}
 static void open_saved(void) {
   char path[sizeof saved];
   snprintf(path,sizeof path,"%s",saved);
@@ -302,6 +334,23 @@ static void choose_download(enum DownloadChoice choice) {
   desktop_invalidate();
 }
 
+static void activate_footer(enum VideoAction action) {
+  switch (action) {
+  case ACTION_CANCEL: case ACTION_PAUSE:
+    cancelling = true;
+    kill(worker,SIGTERM);
+    return;
+  case ACTION_SETUP: setup = true; start(PROBE); return;
+  case ACTION_COPY: clipboard_copy(saved); return;
+  case ACTION_DOWNLOAD: download_menu(); return;
+  case ACTION_FOLDER: open_saved(); return;
+  case ACTION_ESTIMATE: start(ESTIMATE); return;
+  case ACTION_PROBE: start(PROBE); return;
+  case ACTION_GENERATE: start(GENERATE); return;
+  case ACTION_NONE: return;
+  }
+}
+
 void video_view_tap(int x,int y,int w,int h) {
   if (choosing_download) {
     struct ControlRect panel = download_panel(w,h);
@@ -312,7 +361,8 @@ void video_view_tap(int x,int y,int w,int h) {
   }
   if (video_view_focus_input(x,y,w)) return;
   video_view_end_edit();
-  if (y >= 10 && y < 46 && x >= 14 && x < 302) { setup = x >= 158; return; }
+  if (control_contains(page_button(false),x,y)) { setup = false; return; }
+  if (control_contains(page_button(true),x,y)) { setup = true; return; }
   if (setup && worker <= 0) for (enum Field field = MODELS; field < FIELDS; ++field) {
     if (control_contains(browse_box(field,w),x,y)) { browse_path(field); return; }
     if (*fields[field] && control_contains(clear_box(field,w),x,y)) {
@@ -325,17 +375,12 @@ void video_view_tap(int x,int y,int w,int h) {
     if (control_contains(option_rect(i,138,w),x,y)) size_index = i;
     if (control_contains(option_rect(i,201,w),x,y)) length_index = i;
   }
-  if (control_contains(footer(0,w,h),x,y)) {
-    if (worker > 0 && job != PROBE && !cancelling) { cancelling = true; kill(worker,SIGTERM); }
-    else if (complete() && !setup) { clipboard_copy(saved); }
-    else if (!available && worker <= 0) { setup = true; start(PROBE); }
-  } else if (worker <= 0 && control_contains(footer(1,w,h),x,y)) {
-    if (setup && text_bytes) download_menu();
-    else if (complete()) open_saved();
-    else if (available && !setup) start(ESTIMATE);
-  } else if (worker <= 0 && control_contains(footer(2,w,h),x,y)) {
-    if (setup) start(PROBE);
-    else if (available) start(GENERATE);
+  enum VideoAction actions[FOOTER_SLOTS] = {0};
+  footer_layout(actions);
+  for (int i=0; i<FOOTER_SLOTS; ++i) {
+    if (!actions[i] || !control_contains(footer(i,w,h,actions[i]),x,y)) continue;
+    activate_footer(actions[i]);
+    return;
   }
 }
 
@@ -385,16 +430,11 @@ static void draw_field(enum Field field,int w) {
                   field == MODELS ? "~/.local/share/agenticos/h3/models/h3" : NULL,active);
   if (field != PROMPT && worker <= 0) {
     struct ControlRect browse = browse_box(field,w), clear = clear_box(field,w);
-    control_action(browse.x,browse.y,browse.w,IC_FOLDER,tr(T_picker_browse),false);
+    control_icon_action(browse,IC_FOLDER,T_picker_browse,false);
     if (*fields[field]) {
       control_icon_action(clear,IC_CLOSE,T_hint_reset_field,false);
     }
   }
-}
-
-static void action(int index,int w,int h,enum Icon icon,unsigned caption,bool primary) {
-  struct ControlRect r = footer(index,w,h);
-  control_action(r.x,r.y,r.w,icon,tr(caption),primary);
 }
 
 static void gb(char *number,size_t cap,unsigned long long bytes) {
@@ -402,6 +442,7 @@ static void gb(char *number,size_t cap,unsigned long long bytes) {
   snprintf(number,cap,"%llu.%llu GB",units/10,units%10);
 }
 static void draw_download_menu(int w,int h) {
+  control_hint_block((struct ControlRect){0,0,w,h});
   struct ControlRect panel = download_panel(w,h);
   control_card(panel.x,panel.y,panel.w,panel.h);
   label(panel.x+17,panel.y+15,tr(T_video_model_download),INK,2,panel.x+panel.w-14);
@@ -421,8 +462,8 @@ static void draw_download_menu(int w,int h) {
 }
 
 void video_view_draw(int w,int h) {
-  control_action(14,10,136,IC_PLAY,tr(T_video_create),!setup);
-  control_action(158,10,144,IC_SETTINGS,tr(T_video_setup),setup);
+  control_icon_action(page_button(false),IC_PLAY,T_video_create,!setup);
+  control_icon_action(page_button(true),IC_SETTINGS,T_video_setup,setup);
   control_card(12,51,w-24,197);
   if (setup) {
     draw_field(MODELS,w);
@@ -470,18 +511,16 @@ void video_view_draw(int w,int h) {
     snprintf(amounts,sizeof amounts,tr(T_video_model_space_values),required,space);
     row_label(23,top+36,w-46,26,amounts,DIM,1,false);
   } else row_label(23,top+36,w-46,26,detail,DIM,1,false);
-  if (worker > 0) {
-    if (job != PROBE && !cancelling)
-      action(0,w,h,fetch ? IC_PAUSE : IC_CLOSE,fetch ? T_video_model_pause : T_cancel_action,false);
-  } else {
-    if (setup && text_bytes) action(1,w,h,IC_INSTALL,T_video_model_download,false);
-    else if (complete()) {
-      action(0,w,h,IC_COPY,T_files_copy_path,false);
-      action(1,w,h,IC_FOLDER,T_video_output,false);
-    } else if (available && !setup) action(1,w,h,IC_MONITOR,T_video_estimate,false);
-    else if (!available && !setup) action(0,w,h,IC_SETTINGS,T_video_setup,false);
-    if (setup) action(2,w,h,IC_RELOAD,T_video_probe,true);
-    else if (available) action(2,w,h,IC_PLAY,T_video_generate,true);
+  enum VideoAction actions[FOOTER_SLOTS] = {0};
+  footer_layout(actions);
+  for (int i=0; i<FOOTER_SLOTS; ++i) {
+    enum VideoAction action = actions[i];
+    if (!action) continue;
+    struct ControlRect box = footer(i,w,h,action);
+    enum Icon icon = footer_actions[action].icon;
+    unsigned title = footer_actions[action].title;
+    if (footer_actions[action].labeled) control_action(box.x,box.y,box.w,icon,tr(title),i == 2);
+    else control_icon_action(box,icon,title,i == 2);
   }
   if (choosing_download) draw_download_menu(w,h);
 }

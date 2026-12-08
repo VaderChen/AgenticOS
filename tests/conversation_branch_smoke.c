@@ -1,18 +1,33 @@
 /* 透過正式桌面繪圖、實體按鍵與指標事件核對訊息分支。 */
 #include "window_occlusion_raster.c"
+#include "../linux/app-document.h"
 #include <stdio.h>
 
 enum { WIDTH = 960, HEIGHT = 600 };
 static uint32_t panel[WIDTH*HEIGHT], pixels[WIDTH*HEIGHT];
-static char selection[128], trace_request[128];
-static unsigned requests, submitted, traces;
+static char selection[128], trace_request[128], export_request[128], submitted_text[128];
+static char memory_panel_request[1024];
+static unsigned requests, submitted, traces, exports, mail_settings_requests, memory_requests, usage_serial;
 
 void send_frame(char kind,const char *text) {
+    if (kind == MEMORY_PANEL_FRAME) copy(memory_panel_request,sizeof memory_panel_request,text);
+    if (kind == 'g') assert(sscanf(text,"v1\t%u\t",&usage_serial) == 1);
     if (kind == CONVERSATION_EDIT_FRAME) {
         ++requests;
         copy(selection,sizeof selection,text);
     }
-    if (kind == 'Q') ++submitted;
+    if (kind == 'Q') {
+        ++submitted;
+    }
+    if (kind == GLOBAL_MEMORY_FRAME) {
+        ++memory_requests;
+        copy(submitted_text,sizeof submitted_text,text);
+    }
+    if (kind == CONVERSATION_EXPORT_FRAME) {
+        ++exports;
+        copy(export_request,sizeof export_request,text);
+    }
+    if (kind == APP_DOCUMENT_FRAME && same(text,"mail-settings")) ++mail_settings_requests;
     if (kind == TOOL_LOG_FRAME) {
         ++traces;
         copy(trace_request,sizeof trace_request,text);
@@ -51,13 +66,204 @@ static void shortcut(unsigned key) {
     on_key(KEY_LEFT_SHIFT,false);
     on_key(KEY_LEFT_ALT,false);
 }
+static void press(unsigned key) {
+    on_key(key,true);
+    on_key(key,false);
+}
+static void memory_tap(int x,int y) {
+    const struct Window *window = window_get(WIN_MEMORY);
+    x += window->x+2;
+    y += window->y+36+LINUX_STATUS_HEIGHT;
+    linux_pointer(x,y,false,true);
+    linux_pointer(x,y,true,true);
+    linux_pointer(x,y,false,true);
+}
+static void memory_panel_smoke(const char *preview) {
+    struct SettingsMatch match;
+    assert(shell_settings_find("全局記憶",&match,1)==1);
+    assert(same(match.id,"global-memory") && shell_settings_open_page(match.id));
+    on_frame(MEMORY_PANEL_FRAME,"v1");
+    unsigned request;
+    assert(sscanf(memory_panel_request,"v1\t%u\tlist",&request)==1);
+    char frame[384];
+    snprintf(frame,sizeof frame,"v1\t%u\tok\n",request+1);
+    on_frame(MEMORY_PANEL_FRAME,frame);
+    memory_tap(30,25);
+    assert(!memory_view_editor());
+    snprintf(frame,sizeof frame,"v1\t%u\tok\n",request);
+    on_frame(MEMORY_PANEL_FRAME,frame);
+    render(NULL);
+    assert(occlusion_hint_box(WIN_MEMORY,T_memory_add).w);
+    memory_tap(30,25);
+    assert(memory_view_editor());
+    press(KEY_U);
+    press(KEY_N);
+    press(KEY_I);
+    press(KEY_T);
+    press(KEY_S);
+    assert(same(memory_view_editor(),"units"));
+    press(KEY_TAB);
+    const char *note = "使用公里\n使用 24 小時制";
+    clipboard_copy(note);
+    on_key(KEY_LEFT_CTRL,true);
+    press(KEY_PASTE);
+    on_key(KEY_LEFT_CTRL,false);
+    assert(same(memory_view_editor(),note));
+    int w = window_get(WIN_MEMORY)->w-4;
+    memory_tap(w-30,25);
+    assert(sscanf(memory_panel_request,"v1\t%u\t",&request)==1);
+    char expected[180];
+    snprintf(expected,sizeof expected,"v1\t%u\tset\tunits\t-\t%s",request,note);
+    assert(same(memory_panel_request,expected));
+    const char *revision = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    snprintf(frame,sizeof frame,"v1\t%u\tok\nunits\t%s\t%zu\n%s\n",
+             request,revision,strlen(note),note);
+    on_frame(MEMORY_PANEL_FRAME,frame);
+    render(NULL);
+    memory_tap(28,70);
+    assert(same(memory_view_editor(),note));
+    if (preview) render(preview);
+    press(KEY_ENTER);
+    press(KEY_CUT);
+    char edited[100];
+    snprintf(edited,sizeof edited,"%s\nx",note);
+    assert(same(memory_view_editor(),edited));
+    const char *current = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    for (unsigned attempt=0;attempt<2;++attempt) {
+        memory_tap(w-30,25);
+        assert(sscanf(memory_panel_request,"v1\t%u\t",&request)==1);
+        snprintf(expected,sizeof expected,"v1\t%u\tset\t%s\t%s\t%s",request,
+                 attempt ? "v" : "units",attempt ? "-" : revision,edited);
+        assert(same(memory_panel_request,expected));
+        snprintf(frame,sizeof frame,"v1\t%u\tmemory_changed\n",request);
+        on_frame(MEMORY_PANEL_FRAME,frame);
+        render(NULL);
+        assert(occlusion_hint_box(WIN_MEMORY,T_picker_save_title).w);
+        if (!attempt) memory_tap(w-30,25);
+        else {
+            on_key(KEY_LEFT_CTRL,true);
+            on_key(KEY_LEFT_SHIFT,true);
+            press(KEY_S);
+            on_key(KEY_LEFT_SHIFT,false);
+            on_key(KEY_LEFT_CTRL,false);
+        }
+        assert(same(memory_panel_request,expected) && same(memory_view_editor(),""));
+        press(KEY_PASTE);
+        if (attempt) press(KEY_2);
+        press(KEY_TAB);
+        assert(same(memory_view_editor(),edited));
+    }
+    memory_tap(w-30,25);
+    assert(sscanf(memory_panel_request,"v1\t%u\t",&request)==1);
+    snprintf(expected,sizeof expected,"v1\t%u\tset\tv2\t-\t%s",request,edited);
+    assert(same(memory_panel_request,expected));
+    snprintf(frame,sizeof frame,"v1\t%u\tok\nunits\t%s\t3\nCLI\nv2\t%s\t%zu\n%s\n",
+             request,current,revision,strlen(edited),edited);
+    on_frame(MEMORY_PANEL_FRAME,frame);
+    memory_tap(28,70);
+    assert(same(memory_view_editor(),"CLI"));
+    memory_tap(w-78,25);
+    assert(!memory_view_editor() && same(memory_panel_request,expected));
+    memory_tap(w-70,140);
+    assert(sscanf(memory_panel_request,"v1\t%u\t",&request)==1);
+    snprintf(expected,sizeof expected,"v1\t%u\tremove\tunits\t%s",request,current);
+    assert(same(memory_panel_request,expected));
+    snprintf(frame,sizeof frame,"v1\t%u\tok\n",request);
+    on_frame(MEMORY_PANEL_FRAME,frame);
+    on_frame(MEMORY_PANEL_FRAME,"v2");
+    press(KEY_F5);
+    assert(sscanf(memory_panel_request,"v2\t%u",&request)==1);
+    snprintf(frame,sizeof frame,"v2\t%u\tok\t0\n",request);
+    on_frame(MEMORY_PANEL_FRAME,frame);
+    render(NULL);
+    memory_tap(w/2,window_get(WIN_MEMORY)->h-40-50);
+    assert(sscanf(memory_panel_request,"v2\t%u",&request)==1);
+    snprintf(expected,sizeof expected,"v2\t%u\tplans\t1",request);
+    assert(same(memory_panel_request,expected));
+    snprintf(frame,sizeof frame,"v2\t%u\tok\t1\n",request);
+    on_frame(MEMORY_PANEL_FRAME,frame);
+    press(KEY_SPACE);
+    assert(sscanf(memory_panel_request,"v2\t%u",&request)==1);
+    snprintf(expected,sizeof expected,"v2\t%u\tplans\t0",request);
+    assert(same(memory_panel_request,expected));
+    snprintf(frame,sizeof frame,"v2\t%u\tok\t0\n",request);
+    on_frame(MEMORY_PANEL_FRAME,frame);
+    on_frame(MEMORY_PANEL_FRAME,"v3");
+    on_frame(MEMORY_PANEL_FRAME,"v2");
+    press(KEY_F5);
+    assert(sscanf(memory_panel_request,"v3\t%u",&request)==1);
+    snprintf(frame,sizeof frame,"v3\t%u\tok\t0\t1\n",request);
+    on_frame(MEMORY_PANEL_FRAME,frame);
+    render(NULL);
+    memory_tap(w/2,window_get(WIN_MEMORY)->h-40-92);
+    assert(sscanf(memory_panel_request,"v3\t%u",&request)==1);
+    snprintf(expected,sizeof expected,"v3\t%u\tchats\t0",request);
+    assert(same(memory_panel_request,expected));
+    snprintf(frame,sizeof frame,"v3\t%u\tok\t0\t0\n",request);
+    on_frame(MEMORY_PANEL_FRAME,frame);
+    press(KEY_TAB);
+    press(KEY_SPACE);
+    assert(sscanf(memory_panel_request,"v3\t%u",&request)==1);
+    snprintf(expected,sizeof expected,"v3\t%u\tplans\t1",request);
+    assert(same(memory_panel_request,expected));
+    snprintf(frame,sizeof frame,"v3\t%u\tok\t1\t0\n",request);
+    on_frame(MEMORY_PANEL_FRAME,frame);
+    press(KEY_TAB);
+    press(KEY_SPACE);
+    assert(sscanf(memory_panel_request,"v3\t%u",&request)==1);
+    snprintf(expected,sizeof expected,"v3\t%u\tchats\t1",request);
+    assert(same(memory_panel_request,expected));
+    snprintf(frame,sizeof frame,"v3\t%u\tok\t1\t1\n",request);
+    on_frame(MEMORY_PANEL_FRAME,frame);
+    render(NULL);
+    assert(!occlusion_hint_box(WIN_MEMORY,T_memory_backup).w);
+    on_frame(MEMORY_PANEL_FRAME,"backup-v1");
+    render(NULL);
+    assert(occlusion_hint_box(WIN_MEMORY,T_memory_backup).w);
+    on_key(KEY_LEFT_CTRL,true);
+    press(KEY_E);
+    on_key(KEY_LEFT_CTRL,false);
+    assert(sscanf(memory_panel_request,"v3\t%u",&request)==1);
+    snprintf(expected,sizeof expected,"v3\t%u\tbackup",request);
+    assert(same(memory_panel_request,expected));
+    snprintf(frame,sizeof frame,"%u\ts\t/home/agenticos/Documents/Memory_wrong.json",request+1);
+    on_frame(MEMORY_PANEL_FRAME,frame);
+    snprintf(frame,sizeof frame,"%u\te",request);
+    on_frame(MEMORY_PANEL_FRAME,frame);
+    render(NULL);
+    assert(!occlusion_hint_box(WIN_MEMORY,T_files_search_locate).w);
+    memory_tap(w-30-CONTROL_QUICK_WIDTH-CONTROL_QUICK_GAP,25);
+    unsigned retry;
+    assert(sscanf(memory_panel_request,"v3\t%u",&retry)==1 && retry!=request);
+    snprintf(expected,sizeof expected,"v3\t%u\tbackup",retry);
+    assert(same(memory_panel_request,expected));
+    snprintf(frame,sizeof frame,"%u\ts\t/home/agenticos/Documents/AgenticOS Reports/Memory_test.json",retry);
+    on_frame(MEMORY_PANEL_FRAME,frame);
+    render(NULL);
+    assert(occlusion_hint_box(WIN_MEMORY,T_files_search_locate).w);
+    press(KEY_ESCAPE);
+    assert(!window_get(WIN_MEMORY)->open);
+}
 static bool ends_with(const char *text,const char *suffix) {
     size_t length = strlen(text), ending = strlen(suffix);
     return length >= ending && same(text+length-ending,suffix);
 }
 
+static uint64_t usage_region_pixels(int offset,int height) {
+    const struct Window *window = window_get(WIN_USAGE);
+    int top = LINUX_STATUS_HEIGHT+window->y+36+offset;
+    assert(top >= 0 && top+height <= HEIGHT);
+    uint64_t hash = 0;
+    for (int y = top;y < top+height;++y)
+        for (int x = window->x+10;x < window->x+window->w-10;++x)
+            hash = hash*31+pixels[y*WIDTH+x];
+    return hash;
+}
+
+static uint64_t usage_card_pixels(void) { return usage_region_pixels(298,106); }
+
 int main(int argc,char **argv) {
-    assert((argc == 2 || argc == 3) && linux_font_load(argv[1]) >= 2);
+    assert(argc >= 2 && argc <= 4 && linux_font_load(argv[1]) >= 2);
     render(NULL);
     if (window_get(WIN_WIFI)->open) window_close(WIN_WIFI);
     on_frame('H',"");
@@ -72,8 +278,31 @@ int main(int argc,char **argv) {
     assert(!chat_branch_available());
     on_frame(CONVERSATION_EDIT_FRAME,"branch-page\tsource\t6\t0\t4\t7\t8");
     render(NULL);
-    assert(chat_branch_available() && chat_branch.hit[1].w > 0);
-    assert(chat_branch.hit[1].x > SIDE);
+    assert(chat_branch_available());
+    struct DockWorkspace area = shell_dock_workspace(WIDTH,HEIGHT-LINUX_STATUS_HEIGHT);
+    struct ControlRect selected = chat_branch_button(area.w-24);
+    struct ControlRect export = chat_right_tool(area.w-24,0);
+    struct ControlRect hint = occlusion_hint_box(WIN_NONE,T_chat_branch_action);
+    assert(hint.x == area.x+selected.x && hint.y == area.y+selected.y && hint.w == selected.w);
+    unsigned branch_hints = 0;
+    for (size_t i = 0; i < control_hint_count; ++i)
+        if (control_hints[i].title == T_chat_branch_action) ++branch_hints;
+    assert(branch_hints == 1 && chat_scroll_button(area.w-24,true).x+CONTROL_QUICK_WIDTH < selected.x);
+    assert(export.x == selected.x+selected.w+CONTROL_QUICK_GAP && export.y == selected.y);
+    assert(occlusion_hint_box(WIN_NONE,T_conversation_export).x == area.x+export.x);
+    assert(thread_search_box.x == new_chat_box.x+new_chat_box.w+CONTROL_QUICK_GAP);
+    assert(thread_search_box.y == new_chat_box.y);
+    tap(thread_search_box);
+    assert(window_focus() == WIN_QUICK_LAUNCH);
+    window_close(WIN_QUICK_LAUNCH);
+    tap(export);
+    assert(exports == 1 && ends_with(export_request,"\tsource") && chat_export.waiting);
+    tap(export);
+    assert(exports == 1);
+    on_frame(CONVERSATION_EXPORT_FRAME,"1\ts\t/tmp/Reports/dialogue.md");
+    assert(!chat_export.waiting && same(chat_export.folder,"/tmp/Reports"));
+    render(NULL);
+    assert(occlusion_hint_box(WIN_NONE,T_plan_report_folder).w == CONTROL_QUICK_WIDTH);
     copy(draft,sizeof draft,"未送出的草稿");
     on_frame(CONVERSATION_EDIT_FRAME,"trace-page\tsource\t5\t110");
     render(NULL);
@@ -96,10 +325,26 @@ int main(int argc,char **argv) {
     shortcut(KEY_T);
     assert(traces == 2 && ends_with(trace_request,"\tsource\t8\ta\t"));
     window_close(WIN_TOOL_LOG);
+    on_frame(CONVERSATION_EDIT_FRAME,"output-page\tsource\t5\n7\t2\t報告.md\n");
+    assert(!chat_branch.outputs[1].total);
+    on_frame(CONVERSATION_EDIT_FRAME,"output-page\tsource\t6\n4\t1\t不屬於回答.md\n");
+    assert(!chat_branch.outputs[0].total);
+    on_frame(CONVERSATION_EDIT_FRAME,"output-page\tsource\t6\n7\t2\t報告.md\n");
     render(NULL);
-    struct ControlRect selected = chat_branch.hit[1];
+    assert(chat_branch.outputs[1].total == 2 && same(chat_branch.outputs[1].name,"報告.md"));
+    assert(chat_branch.outputs[1].hit.w && occlusion_hint_box(WIN_NONE,T_chat_outputs).w);
+    tap(chat_branch.outputs[1].hit);
+    assert(traces == 3 && !strncmp(trace_request,"o\t",2) && ends_with(trace_request,"\tsource\t7"));
+    assert(window_focus() == WIN_TOOL_LOG && same(window_title(WIN_TOOL_LOG),tr(T_chat_outputs)));
+    window_close(WIN_TOOL_LOG);
+    shortcut(KEY_F);
+    assert(traces == 4 && ends_with(trace_request,"\tsource\t7"));
+    window_close(WIN_TOOL_LOG);
+    on_frame(CONVERSATION_EDIT_FRAME,"output-page\tsource\t6\n7\t1\ti\n");
+    render(NULL);
+    assert(chat_branch.outputs[1].hit.w && same(chat_branch.outputs[1].name,"i"));
     tap(selected);
-    assert(requests == 1 && chat_branch.pending && ends_with(selection,"\tsource\tbranch\t6:7"));
+    assert(requests == 1 && chat_branch.pending && ends_with(selection,"\tsource\tbranch-latest\t6"));
     tap(selected);
     submit();
     assert(requests == 1 && !submitted);
@@ -109,7 +354,9 @@ int main(int argc,char **argv) {
     on_frame('C',"branch");
     on_frame('u',"原先的需求");
     on_frame('a',"可保留這一段，接著探索另一個做法。");
-    on_frame(CONVERSATION_EDIT_FRAME,"branch-page\tbranch\t7\t1\t1\t2");
+    on_frame('u',"稍後新增的要求");
+    on_frame(CONVERSATION_EDIT_FRAME,"branch-page\tbranch\t7\t1\t1\t2\t3");
+    assert(!chat_branch.outputs[1].total);
     assert(chat_branch.pending);
     on_frame(CONVERSATION_EDIT_FRAME,"done\t1\tok");
     assert(chat_branch_available() && chat_branch.origin && same(draft,"未送出的草稿"));
@@ -120,17 +367,17 @@ int main(int argc,char **argv) {
     for (unsigned locale = 0; locale < UI_LANGUAGE_COUNT; ++locale) {
         desktop_set_language(locale);
         render(NULL);
-        assert(chat_branch.hit[1].x+chat_branch.hit[1].w < WIDTH-24);
+        assert(occlusion_hint_box(WIN_NONE,T_chat_branch_action).w == selected.w);
         assert(chat_origin_button(SIDE+26,height-180).w < WIDTH/2);
     }
     desktop_set_language(1);
-    render(argc == 3 ? argv[2] : NULL);
+    render(argc >= 3 ? argv[2] : NULL);
     tap(chat_origin_button(SIDE+26,height-180));
     assert(requests == 2 && ends_with(selection,"\tbranch\torigin\t7"));
     on_frame(CONVERSATION_EDIT_FRAME,"done\t2\tmissing");
     assert(chat_branch_available() && status_id == T_chat_branch_missing);
     shortcut(KEY_B);
-    assert(requests == 3 && ends_with(selection,"\tbranch\tbranch\t7:2"));
+    assert(requests == 3 && ends_with(selection,"\tbranch\tbranch-latest\t7"));
     on_frame(CONVERSATION_EDIT_FRAME,"done\t3\tstale");
     assert(status_id == T_chat_branch_stale);
     on_frame('D',"尚未保存的回覆");
@@ -139,5 +386,128 @@ int main(int argc,char **argv) {
     assert(requests == 3);
     on_frame('@',"simple");
     assert(!chat_branch_available());
-    puts("訊息分支、單輪工具紀錄、按鍵、草稿與過期回覆驗證通過。");
+    linux_open_panel(WIN_ACCOUNT);
+    assert(window_focus() == WIN_ACCOUNT);
+    on_key(KEY_ENTER,true);
+    on_key(KEY_ENTER,false);
+    assert(mail_settings_requests == 1);
+    window_close(WIN_ACCOUNT);
+
+    on_frame('@',"advanced");
+    on_frame('C',"copy");
+    on_frame('a',"較早的回答");
+    on_frame('u',"測試複製");
+    on_frame('a',"## 回覆\n\n");
+    on_frame(0x1e,"**繁體中文**\n\n```text\ncode\n```");
+    const char *markdown = "## 回覆\n\n**繁體中文**\n\n```text\ncode\n```";
+    copy(draft,sizeof draft,"保留這份草稿");
+    render(NULL);
+    struct ControlRect clip = chat_copy_button(area.w-24);
+    assert(occlusion_hint_box(WIN_NONE,T_chat_copy_reply).x == area.x+clip.x);
+    tap(clip);
+    char contents[CLIPBOARD_CAPACITY];
+    assert(clipboard_paste(contents) && same(contents,markdown));
+    assert(status_id == T_chat_copy_done && same(draft,"保留這份草稿"));
+    clipboard_copy("先前的剪貼簿");
+    copy(draft,sizeof draft,"/copy");
+    on_key(KEY_ENTER,true);
+    on_key(KEY_ENTER,false);
+    assert(clipboard_paste(contents) && same(contents,markdown) && !*draft && !submitted);
+    on_frame('D',"仍在串流中的回答");
+    render(NULL);
+    assert(!occlusion_hint_box(WIN_NONE,T_chat_copy_reply).w);
+    copy(draft,sizeof draft,"/copy");
+    submit();
+    assert(status_id == T_chat_copy_unavailable && !*draft && !submitted);
+    assert(clipboard_paste(contents) && same(contents,markdown));
+
+    on_frame('C',"long");
+    char long_reply[CLIPBOARD_CAPACITY+1];
+    memset(long_reply,'r',sizeof long_reply-1);
+    long_reply[sizeof long_reply-1] = 0;
+    on_frame('a',long_reply);
+    copy(draft,sizeof draft,"/copy");
+    submit();
+    assert(status_id == T_chat_copy_too_long && !submitted);
+    assert(clipboard_paste(contents) && same(contents,markdown));
+    on_frame('C',"empty");
+    render(NULL);
+    assert(!occlusion_hint_box(WIN_NONE,T_chat_copy_reply).w);
+    copy(draft,sizeof draft,"/copy");
+    submit();
+    assert(status_id == T_chat_copy_unavailable && !submitted);
+
+    on_frame('B',"");
+    copy(draft,sizeof draft,"仍需登入的普通提問");
+    submit();
+    assert(status_id == T_needs_login && !submitted);
+    copy(draft,sizeof draft,"/remember units 慣用公里");
+    submit();
+    assert(status_id == T_memory_unavailable && !submitted && !memory_requests && !busy);
+    on_frame(GLOBAL_MEMORY_FRAME,"v1");
+    submit();
+    assert(!submitted && memory_requests == 1 && busy && same(submitted_text,"/remember units 慣用公里"));
+    on_frame('K',"");
+    on_frame('S',"memory_saved");
+    on_frame('P',"0");
+    assert(status_id == T_memory_saved && !busy && !*draft);
+    copy(draft,sizeof draft,"/forget units");
+    submit();
+    assert(!submitted && memory_requests == 2 && busy && same(submitted_text,"/forget units"));
+    on_frame('P',"0");
+    linux_open_panel(WIN_USAGE);
+    assert(usage_serial && window_focus() == WIN_USAGE);
+    render(NULL);
+    uint64_t empty_usage = usage_card_pixels();
+    char usage_event[128];
+    snprintf(usage_event,sizeof usage_event,"v1\t%u\t2\t2\t4548\t1\t2048\t1024",usage_serial+1);
+    on_frame(PROMPT_USAGE_FRAME,usage_event);
+    render(NULL);
+    assert(usage_card_pixels() == empty_usage);
+    snprintf(usage_event,sizeof usage_event,"v1\t%u\t2\t2\t4548\t1\t2048\t1024",usage_serial);
+    on_frame(PROMPT_USAGE_FRAME,usage_event);
+    render(NULL);
+    assert(usage_card_pixels() != empty_usage);
+    char context_event[128], recalled_event[64];
+    snprintf(context_event,sizeof context_event,"1\t4\t0\tv1\t%u\t8\t4\t7800\t12288\t1",usage_serial);
+    on_frame('g',context_event);
+    render(NULL);
+    uint64_t without_excerpts = usage_region_pixels(256,31);
+    snprintf(recalled_event,sizeof recalled_event,"recall-v1\t%u\t2",usage_serial+1);
+    on_frame(PROMPT_USAGE_FRAME,recalled_event);
+    render(NULL);
+    assert(usage_region_pixels(256,31) == without_excerpts);
+    snprintf(recalled_event,sizeof recalled_event,"recall-v1\t%u\t2",usage_serial);
+    on_frame(PROMPT_USAGE_FRAME,recalled_event);
+    render(NULL);
+    assert(usage_region_pixels(256,31) != without_excerpts);
+    uint64_t latest_pixels = usage_card_pixels();
+    const struct Window *usage_window = window_get(WIN_USAGE);
+    int tab_x = usage_window->x+usage_window->w*3/4;
+    int tab_y = usage_window->y+36+LINUX_STATUS_HEIGHT+314;
+    linux_pointer(tab_x,tab_y,false,true);
+    linux_pointer(tab_x,tab_y,true,true);
+    linux_pointer(tab_x,tab_y,false,true);
+    render(NULL);
+    uint64_t empty_total = usage_card_pixels();
+    assert(empty_total != latest_pixels);
+    char total_event[128];
+    snprintf(total_event,sizeof total_event,"total-v1\t%u\t4\t3\t1500\t2\t1000\t300",usage_serial);
+    on_frame(PROMPT_USAGE_FRAME,total_event);
+    render(NULL);
+    assert(usage_card_pixels() != empty_total);
+    press(KEY_LEFT);
+    render(NULL);
+    assert(usage_card_pixels() == latest_pixels);
+    linux_usage_resync();
+    press(KEY_RIGHT);
+    on_frame(PROMPT_USAGE_FRAME,total_event);
+    render(NULL);
+    assert(usage_card_pixels() == empty_total);
+    press(KEY_LEFT);
+    on_frame(PROMPT_USAGE_FRAME,usage_event);
+    render(NULL);
+    assert(usage_card_pixels() == empty_usage);
+    memory_panel_smoke(argc == 4 ? argv[3] : NULL);
+    puts("訊息分支、工具紀錄、Markdown 複製、全局記憶設定與快取用量通過。");
 }

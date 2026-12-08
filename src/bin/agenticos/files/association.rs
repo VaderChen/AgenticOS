@@ -3,7 +3,7 @@ use super::FileHandler;
 use sha2::{Digest, Sha256};
 use std::{
     env,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs::{self, File, OpenOptions},
     io::{self, ErrorKind, Read, Write},
     os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
@@ -12,12 +12,23 @@ use std::{
 
 pub(super) fn extension(path: &Path) -> Option<OsString> {
     let extension = path.extension()?;
-    (!extension.is_empty()).then(|| {
-        extension.to_str().map_or_else(
-            || extension.to_ascii_lowercase(),
-            |name| name.to_lowercase().into(),
-        )
-    })
+    (!extension.is_empty()).then(|| normalized(extension))
+}
+
+fn normalized(extension: &OsStr) -> OsString {
+    extension.to_str().map_or_else(
+        || extension.to_ascii_lowercase(),
+        |name| name.to_lowercase().into(),
+    )
+}
+
+pub(super) fn supplied_extension(value: &OsStr) -> io::Result<OsString> {
+    let raw = value.as_bytes();
+    let raw = raw.strip_prefix(b".").unwrap_or(raw);
+    if raw.is_empty() || raw.len() > 255 * 3 || raw.iter().any(|c| matches!(c, b'.' | b'/' | 0)) {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    Ok(normalized(OsStr::from_bytes(raw)))
 }
 
 fn directory() -> io::Result<PathBuf> {
@@ -28,7 +39,7 @@ fn directory() -> io::Result<PathBuf> {
     Ok(home.join(".config/agenticos/file-associations"))
 }
 
-fn key(extension: &std::ffi::OsStr) -> String {
+fn key(extension: &OsStr) -> String {
     format!("{:x}", Sha256::digest(extension.as_bytes()))
 }
 
@@ -36,10 +47,14 @@ pub(super) fn configured(path: &Path) -> io::Result<Option<FileHandler>> {
     let Some(extension) = extension(path) else {
         return Ok(None);
     };
+    configured_extension(&extension)
+}
+
+pub(super) fn configured_extension(extension: &OsStr) -> io::Result<Option<FileHandler>> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
-        .open(directory()?.join(key(&extension)));
+        .open(directory()?.join(key(extension)));
     let file = match file {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         result => result?,
@@ -59,8 +74,12 @@ pub(super) fn configured(path: &Path) -> io::Result<Option<FileHandler>> {
 
 pub(super) fn change(path: &Path, handler: Option<FileHandler>) -> io::Result<()> {
     let extension = extension(path).ok_or(ErrorKind::Unsupported)?;
+    change_extension(&extension, handler)
+}
+
+pub(super) fn change_extension(extension: &OsStr, handler: Option<FileHandler>) -> io::Result<()> {
     let directory = directory()?;
-    let target = directory.join(key(&extension));
+    let target = directory.join(key(extension));
     if let Some(handler) = handler {
         fs::create_dir_all(&directory)?;
         let mut file = tempfile::NamedTempFile::new_in(&directory)?;

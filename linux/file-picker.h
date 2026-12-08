@@ -22,7 +22,7 @@ bool file_picker_reap_pending(void);
 void file_picker_poll(void);
 void file_picker_draw(int w, int h);
 void file_picker_tap(int x, int y, int w, int h);
-bool file_picker_key(unsigned key, bool down, bool location_shortcut);
+bool file_picker_key(unsigned key, bool down, bool location_shortcut, bool reverse);
 char *file_picker_editor(void);
 bool file_picker_focus_input(int x, int y, int w);
 void file_picker_submit(void);

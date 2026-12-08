@@ -11,14 +11,19 @@ void webview_set_visible(bool visible);
 /* 回收閒置的解碼暫存，並讓桌面在到期時喚醒。 */
 unsigned webview_idle_wait(uint64_t now, unsigned wait_ms);
 void webview_desktop_ready(void);
+void webview_set_reduced_motion(bool reduced);
 void webview_defer_prewarm(bool defer);
 int webview_descriptor(void);
 short webview_events(void);
 bool webview_failed(void);
 bool webview_ready(void);
 const uint32_t *webview_pixels(unsigned *w, unsigned *h);
+struct WebPixelSpan;
+/* 上一張有效增量畫格可能修改的連續像素範圍，長度為零表示需比較整幀。 */
+struct WebPixelSpan webview_frame_damage(void);
 void webview_resize(unsigned w, unsigned h);
 void webview_tap(unsigned x, unsigned y);
+void webview_hover(int x,int y);
 void webview_key(unsigned code, unsigned symbol, bool down);
 const char *webview_game_request(void);
 void webview_game_reply(const char *reply);

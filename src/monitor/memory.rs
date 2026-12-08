@@ -1,5 +1,8 @@
 //! 系統記憶體容量、交換用量與核心回報的記憶體停等。
-use super::Metric;
+use super::{
+    Metric,
+    pressure::{self, Pressure},
+};
 use anyhow::{Context, Result};
 use serde::Serialize;
 use std::{fs, path::Path};
@@ -25,51 +28,6 @@ pub struct Swap {
     pub used_bytes: u64,
 }
 
-#[derive(Serialize)]
-pub struct Pressure {
-    pub some: Option<Stall>,
-    pub full: Option<Stall>,
-}
-
-#[derive(Default, Serialize)]
-pub struct Stall {
-    pub avg10: Option<f64>,
-    pub avg60: Option<f64>,
-    pub avg300: Option<f64>,
-    pub total_microseconds: Option<u64>,
-}
-
-fn stall(raw: &str, name: &str) -> Option<Stall> {
-    let mut fields = raw.lines().find_map(|line| {
-        let mut fields = line.split_ascii_whitespace();
-        (fields.next()? == name).then_some(fields)
-    })?;
-    let mut output = Stall::default();
-    for field in &mut fields {
-        let Some((key, value)) = field.split_once('=') else {
-            continue;
-        };
-        let percent = || {
-            value
-                .parse::<f64>()
-                .ok()
-                .filter(|n| (0.0..=100.0).contains(n))
-        };
-        match key {
-            "avg10" => output.avg10 = percent(),
-            "avg60" => output.avg60 = percent(),
-            "avg300" => output.avg300 = percent(),
-            "total" => output.total_microseconds = value.parse().ok(),
-            _ => {}
-        }
-    }
-    (output.avg10.is_some()
-        || output.avg60.is_some()
-        || output.avg300.is_some()
-        || output.total_microseconds.is_some())
-    .then_some(output)
-}
-
 fn parse(meminfo: &str, psi: Option<&str>) -> Result<MemoryStatus> {
     let (total, used) = super::local::memory_fields(meminfo, true).context("無法取得記憶體容量")?;
     let to_bytes = |kib: u64| kib.checked_mul(1024);
@@ -85,11 +43,7 @@ fn parse(meminfo: &str, psi: Option<&str>) -> Result<MemoryStatus> {
         })
     };
     let shared = bytes("Shmem");
-    let pressure = psi.and_then(|raw| {
-        let some = stall(raw, "some");
-        let full = stall(raw, "full");
-        (some.is_some() || full.is_some()).then_some(Pressure { some, full })
-    });
+    let pressure = psi.and_then(|raw| pressure::parse(raw, true));
     Ok(MemoryStatus {
         total_bytes: to_bytes(total).context("記憶體容量超出範圍")?,
         used_bytes: to_bytes(used).context("記憶體用量超出範圍")?,

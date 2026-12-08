@@ -9,3 +9,4 @@ int linux_font_size(unsigned cp, int pixels);
 int linux_font_paint(int x, int baseline, unsigned cp, unsigned rgb, int pixels, unsigned style);
 void linux_blend(int x,int y,unsigned rgb,uint8_t alpha);
 void linux_blend_row(int x, int y, unsigned rgb, const uint8_t *alpha, int count);
+void linux_blend_bold_row(int x, int y, unsigned rgb, const uint8_t *alpha, int count);

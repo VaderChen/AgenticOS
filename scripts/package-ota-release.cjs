@@ -67,7 +67,7 @@ async function run() {
                 const input=path.join('dist/InstallerSource',dir,name+'-'+version+'.apk');
                 pkgs.push({kind:'tools',name,version,...await add(input,dir)});
             }
-            // 共用的相依項隨瀏覽器更新。媒體專用相依項只在選裝播放器時安裝。
+            // 標準桌面與瀏覽器共用相依項。媒體專用的相依項只在選裝播放器時安裝。
             const dependencies=await fs.mkdtemp(path.join(work,'.dependencies-'));
             try {
                 execFileSync('docker',['run','--rm','--platform',platform,
@@ -75,7 +75,7 @@ async function run() {
                     '-v',path.resolve('linux/installer/browser-apk-dependencies')+':/browser-apk-dependencies:ro',
                     'alpine:3.24.4','sh','-ec',
                     '. /browser-apk-dependencies; apk update; mkdir /deps/media; '+
-                    'apk fetch -R -o /deps $webview_apk_dependencies $chrome_apk_dependencies; '+
+                    'apk fetch -R -o /deps $firewall_apk_dependencies $pdf_apk_dependencies $webview_apk_dependencies $chrome_apk_dependencies $storage_apk_dependencies; '+
                     'apk fetch -R -o /deps/media $media_apk_dependencies'],
                     {stdio:'inherit'});
                 const included=new Map();

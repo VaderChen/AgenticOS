@@ -1,0 +1,86 @@
+#!/bin/sh
+# 安裝到已格式化的新 ext4 分割區，EFI 選單由部署端另行設定。
+set -eu
+export PATH=/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
+
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
+    fail '用法：agenticos-install-partition 裝置 PARTUUID [--development]'
+fi
+[ "$(id -u)" = 0 ] || fail '請從 Live 系統管理主控台執行。'
+[ -d /sys/firmware/efi ] || fail '請以 UEFI 模式啟動 Live 系統。'
+device=$(readlink -f -- "$1")
+partuuid=$2
+case "$partuuid" in *[!A-Fa-f0-9-]*) fail '請指定 GPT 分割區的 PARTUUID。';; esac
+printf '%s\n' "$partuuid" | grep -Eq '^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$' ||
+    fail '請指定 GPT 分割區的 PARTUUID。'
+case "${3:-}" in ''|--development) ;; *) fail '安裝選項無效。';; esac
+packages=${3:+agenticos-toolchain}
+state=/run/agenticos-installer
+mirror=https://dl-cdn.alpinelinux.org/alpine/v3.24/main
+
+validate_target() {
+    [ -b "$device" ] || fail '找不到目標裝置。'
+    sys=/sys/class/block/${device##*/}
+    [ -r "$sys/partition" ] && [ "$(cat "$sys/ro")" = 0 ] || fail '目標必須是可寫入的分割區。'
+    for holder in "$sys"/holders/*; do
+        [ ! -e "$holder" ] || fail '目標分割區已由其他裝置使用。'
+    done
+    devno=$(cat "$sys/dev")
+    if awk -v devno="$devno" '$3==devno { found=1 } END { exit !found }' /proc/self/mountinfo; then
+        fail '目標分割區已掛載。'
+    fi
+    while read -r swap _; do
+        [ "$(readlink -f -- "$swap" 2>/dev/null || :)" != "$device" ] || fail '目標分割區正在交換記憶體。'
+    done < /proc/swaps
+    # Alpine Live 的 BusyBox blkid 只列出檔案系統識別，不含 GPT PARTUUID。
+    grep -Fixq "PARTUUID=$partuuid" "$sys/uevent" || fail '分割區識別碼與指定值不符。'
+    signature=$(blkid "$device")
+    case "$signature" in
+        *' LABEL="agenticos-root"'*' TYPE="ext4"'*|*' TYPE="ext4"'*' LABEL="agenticos-root"'*) ;;
+        *) fail '目標須為標記 agenticos-root 的新 ext4 檔案系統。';;
+    esac
+}
+
+validate_target
+[ -s "$state/account" ] || fail '請先透過安裝精靈準備本機帳號。'
+/usr/local/libexec/agenticos-account check < "$state/account"
+index=$(/usr/local/sbin/agenticos-source --index)
+source_mirror=$mirror
+offline=/media/agenticos-packages/alpine/main
+if [ -r "$offline/$(apk --print-arch)/APKINDEX.tar.gz" ]; then source_mirror=$offline; fi
+for repo in "$index" "$source_mirror"; do
+    grep -Fxq "$repo" /etc/apk/repositories || printf '%s\n' "$repo" >> /etc/apk/repositories
+done
+set -- agenticos-standard openssh openssh-server-common-openrc
+if [ -n "$packages" ]; then set -- "$@" "$packages"; fi
+apk update
+apk add --simulate linux-lts "$@"
+
+work=$(mktemp -d)
+mkdir "$work/root"
+cleanup() {
+    if mountpoint -q "$work/root"; then umount "$work/root" || return; fi
+    rm -f "$work/target.tar.gz"
+    rmdir "$work/root" "$work"
+}
+trap cleanup EXIT
+/usr/local/libexec/agenticos-install-overlay "$work/target.tar.gz" "$state/provider.json" "$source_mirror" "$@"
+
+validate_target
+# 用 noload 防止檢查空目標時重播其他檔案系統的日誌。
+mount -t ext4 -o ro,noload "$device" "$work/root"
+existing=$(find "$work/root" -mindepth 1 -maxdepth 1 ! -name lost+found -print -quit) ||
+    fail '無法檢查目標分割區的內容。'
+[ -z "$existing" ] || fail '目標分割區已有檔案。'
+umount "$work/root"
+validate_target
+mount -t ext4 "$device" "$work/root"
+USE_EFI=1 setup-disk -B none -k lts -m sys -s 0 -o "$work/target.tar.gz" "$work/root" < /dev/null
+test -s "$work/root/boot/vmlinuz-lts" && test -s "$work/root/boot/initramfs-lts" ||
+    fail '安裝結果缺少核心或 initramfs。'
+printf '%s\n' "$mirror" > "$work/root/etc/apk/repositories"
+umount "$work/root"
+/usr/local/libexec/agenticos-admin-target first-install-partition "$device"
+printf '%s\n' 'AgenticOS 已安裝到指定的分割區。請在驗證開機時選用此分割區的檔案系統 UUID。'
+blkid "$device"

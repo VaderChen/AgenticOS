@@ -145,7 +145,7 @@ size_t screen_idle_line(char *out,size_t cap) {
 }
 
 static struct ControlRect box(unsigned choice,int w) {
-  if (choice == BACK_CHOICE) return (struct ControlRect){14,8,104,34};
+  if (choice == BACK_CHOICE) return (struct ControlRect){14,8,40,36};
   if (choice == LOCK_CHOICE) return (struct ControlRect){22,207,w-44,36};
   int step = (w-44+8)/3;
   return (struct ControlRect){22+(int)(choice%3)*step,111+(int)(choice/3)*43,step-8,35};
@@ -161,8 +161,8 @@ void screen_idle_panel_open(void) {
 void screen_idle_panel_draw(int w) {
   struct ControlRect back = box(BACK_CHOICE,w);
   if (idle.focus == BACK_CHOICE) rounded(back.x-2,back.y-2,back.w+4,back.h+4,CONTROL_RADIUS,ACCENT);
-  button(back.x,back.y,back.w,tr(T_back),false);
-  label(134,16,tr(T_screen_idle_settings),INK,1,w-14);
+  control_icon_action(back,IC_BACK,T_back,false);
+  row_label(66,back.y,w-80,back.h,tr(T_screen_idle_settings),INK,1,false);
   control_card(14,54,w-28,141);
   label(24,70,tr(T_screen_idle_title),INK,1,w-24);
   for (unsigned choice = 0; choice < DELAY_COUNT; ++choice) {
@@ -171,8 +171,7 @@ void screen_idle_panel_draw(int w) {
     button(option.x,option.y,option.w,tr(delays[choice].label),choice == idle.delay);
   }
   struct ControlRect lock = box(LOCK_CHOICE,w);
-  if (LOCK_CHOICE == idle.focus) rounded(lock.x-2,lock.y-2,lock.w+4,lock.h+4,CONTROL_RADIUS,ACCENT);
-  control_action(lock.x,lock.y,lock.w,idle.lock ? IC_CHECK : IC_LOCK,tr(T_screen_idle_lock),idle.lock);
+  control_switch_row(lock,tr(T_screen_idle_lock),idle.lock,LOCK_CHOICE == idle.focus);
   static const unsigned errors[] = {0,T_lock_need_account,T_screen_idle_lock_failed,T_screen_idle_blank_failed};
   unsigned status = idle.save_failed ? T_screen_idle_save_failed : idle.error ? errors[idle.error] :
                     idle.inhibited ? T_screen_idle_wait : 0;
@@ -189,9 +188,10 @@ bool screen_idle_panel_tap(int x,int y,int w) {
   return true;
 }
 bool screen_idle_panel_key(unsigned key,bool reverse) {
-  if (key == KEY_ESCAPE || ((key == KEY_ENTER || key == KEY_KP_ENTER) && idle.focus == BACK_CHOICE))
+  bool activate = key == KEY_ENTER || key == KEY_KP_ENTER || key == KEY_SPACE;
+  if (key == KEY_ESCAPE || (activate && idle.focus == BACK_CHOICE))
     return false;
-  if (key == KEY_ENTER || key == KEY_KP_ENTER) choose(idle.focus);
+  if (activate) choose(idle.focus);
   else if (key == KEY_LEFT || key == KEY_UP || key == KEY_RIGHT || key == KEY_DOWN || key == KEY_TAB) {
     bool back = key == KEY_LEFT || key == KEY_UP || (key == KEY_TAB && reverse);
     idle.focus = (idle.focus+(back ? CHOICES-1 : 1))%CHOICES;

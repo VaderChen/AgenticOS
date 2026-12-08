@@ -5,11 +5,14 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{Read, Write},
+    io::Write,
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
-    process::Command,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Instant,
 };
+#[cfg(target_os = "linux")]
+use std::{io::Read, process::Command, time::Duration};
 
 const JAIL: &str = "/opt/agenticos/agenticos-jail";
 const ROOT: &str = "/var/lib/agenticos-dev/sysroot";
@@ -19,26 +22,48 @@ fn sysroot() -> PathBuf {
     fs::canonicalize(CURRENT).unwrap_or_else(|_| PathBuf::from(ROOT))
 }
 pub fn available() -> bool {
-    cfg!(target_os = "linux")
-        && Path::new(JAIL).is_file()
-        && ["gcc", "g++", "rustc"]
-            .iter()
-            .any(|name| sysroot().join("usr/bin").join(name).is_file())
+    if !cfg!(target_os = "linux") || !Path::new(JAIL).is_file() {
+        return false;
+    }
+    let bin = sysroot().join("usr/bin");
+    ["gcc", "g++", "rustc"].iter().any(|name| bin.join(name).is_file())
 }
-fn command(work: &Path, action: &str, input: &[u8]) -> Result<String> {
+fn check_active(stop: Option<&AtomicBool>, until: Option<Instant>) -> Result<()> {
+    if stop.is_some_and(|stop| stop.load(Ordering::Acquire)) {
+        return Err(crate::fault("reply_stopped"));
+    }
+    if until.is_some_and(|until| Instant::now() >= until) {
+        return Err(crate::fault("expired"));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn command(
+    work: &Path,
+    action: &str,
+    input: &[u8],
+    stop: Option<&AtomicBool>,
+    until: Option<Instant>,
+) -> Result<String> {
     let mut stdin = tempfile::tempfile()?;
     stdin.write_all(input)?;
     use std::io::{Seek, SeekFrom};
     stdin.seek(SeekFrom::Start(0))?;
     let mut stdout = tempfile::tempfile()?;
     let mut stderr = tempfile::tempfile()?;
-    let result = Command::new(JAIL)
+    let mut command = Command::new(JAIL);
+    command
         .args([sysroot().as_path(), work, Path::new(action)])
         .env_clear()
         .stdin(stdin)
         .stdout(stdout.try_clone()?)
-        .stderr(stderr.try_clone()?)
-        .status()?;
+        .stderr(stderr.try_clone()?);
+    // 隔離啟動器先執行既有的 12／100 秒上限，保留收尾通訊時間。
+    let limit = Instant::now() + Duration::from_secs(if action == "run" { 14 } else { 102 });
+    let status = crate::process::supervised_status(&mut command, stop, until.map_or(limit, |t| limit.min(t)));
+    check_active(stop, until)?;
+    let result = status?;
     let read = |f: &mut File, max: u64| -> Result<String> {
         f.seek(SeekFrom::Start(0))?;
         let mut buf = vec![];
@@ -53,6 +78,12 @@ fn command(work: &Path, action: &str, input: &[u8]) -> Result<String> {
     );
     read(&mut stdout, 32769)
 }
+
+#[cfg(not(target_os = "linux"))]
+fn command(_: &Path, _: &str, _: &[u8], _: Option<&AtomicBool>, _: Option<Instant>) -> Result<String> {
+    anyhow::bail!("原生 App 隔離啟動器需要 Linux");
+}
+
 fn base() -> Result<PathBuf> {
     ensure!(available(), "本機開發工具鏈尚未就緒");
     let p = PathBuf::from(ARTIFACTS);
@@ -68,6 +99,20 @@ pub fn build(
     zh: &str,
     source: &str,
 ) -> Result<Value> {
+    build_cancellable(d, id, lang, en, zh, source, None, None)
+}
+
+pub(crate) fn build_cancellable(
+    d: &mut Desktop,
+    id: &str,
+    lang: &str,
+    en: &str,
+    zh: &str,
+    source: &str,
+    stop: Option<&AtomicBool>,
+    until: Option<Instant>,
+) -> Result<Value> {
+    check_active(stop, until)?;
     let (file, compiler) = match lang {
         "c" => ("main.c", "gcc"),
         "cpp" => ("main.cpp", "g++"),
@@ -106,7 +151,7 @@ pub fn build(
             .tempdir_in(&root)?;
         fs::write(work.path().join(file), source)?;
         fs::set_permissions(work.path().join(file), fs::Permissions::from_mode(0o644))?;
-        command(work.path(), lang, b"")?;
+        command(work.path(), lang, b"", stop, until)?;
         let artifact = tempfile::Builder::new()
             .prefix(".artifact-")
             .tempdir_in(&root)?;
@@ -126,6 +171,7 @@ pub fn build(
         source_file.write_all(source.as_bytes())?;
         source_file.sync_all()?;
         File::open(artifact.path())?.sync_all()?;
+        check_active(stop, until)?;
         if let Err(err) = fs::rename(artifact.path(), &dest) {
             let already_published =
                 matches!(err.raw_os_error(), Some(libc::EEXIST | libc::ENOTEMPTY))
@@ -137,6 +183,7 @@ pub fn build(
         }
         File::open(&root)?.sync_all()?;
     }
+    check_active(stop, until)?;
     if let Some(existing) = d.apps.get_mut(id) {
         existing.manifest = manifest;
     } else {
@@ -160,7 +207,7 @@ pub fn run(d: &mut Desktop, id: &str, input: &str) -> Result<()> {
         work.path().join("program"),
         fs::Permissions::from_mode(0o555),
     )?;
-    let text = command(work.path(), "run", format!("{input}\n").as_bytes())?;
+    let text = command(work.path(), "run", format!("{input}\n").as_bytes(), None, None)?;
     if let Some(raw) = text.strip_prefix("AGENTICOS/VIEW/1\n") {
         ensure!(raw.len() <= 32700, "App 視圖過大");
         let view: apps::AppView = serde_json::from_str(raw)?;
@@ -176,4 +223,27 @@ pub fn run(d: &mut Desktop, id: &str, input: &str) -> Result<()> {
         p.values.entry("output".into()).or_default().text = text.chars().take(3000).collect();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancelled_or_expired_build_stops_before_staging_a_package() {
+        let mut desktop = Desktop::default();
+        let stop = AtomicBool::new(true);
+        let result = build_cancellable(
+            &mut desktop, "test.cancel", "c", "Test", "測試", "int main(void) { return 0; }",
+            Some(&stop), None,
+        );
+        assert_eq!(crate::status_code(&result.unwrap_err()), "reply_stopped");
+        stop.store(false, Ordering::Release);
+        let result = build_cancellable(
+            &mut desktop, "test.cancel", "c", "Test", "測試", "int main(void) { return 0; }",
+            Some(&stop), Some(Instant::now()),
+        );
+        assert_eq!(crate::status_code(&result.unwrap_err()), "expired");
+        assert!(desktop.apps.is_empty());
+    }
 }

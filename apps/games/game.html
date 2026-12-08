@@ -42,12 +42,12 @@ p { margin: 0; }
 </head>
 <body data-game="__GAME__">
 <main>
-<header><h1></h1><button id="reset" class="control aos-button" type="button"></button></header>
+<header><h1></h1><button id="reset" class="control aos-button" type="button" data-aos-icon="refresh"></button></header>
 <div class="controls">
   <label><span id="level-label"></span><select id="level" class="control"></select></label>
   <label><span id="board-size-label"></span><select id="board-size" class="control">__BOARD_SIZES__</select></label>
-  <button id="pass" class="control aos-button" type="button" hidden></button>
-  <button id="flag" class="control aos-button" type="button" aria-pressed="false" hidden></button>
+  <button id="pass" class="control aos-button" type="button" data-aos-icon="skip" hidden></button>
+  <button id="flag" class="control aos-button" type="button" aria-pressed="false" hidden__FLAG_ICON__></button>
 </div>
 <div class="game-status"><progress id="working" aria-labelledby="status" hidden></progress><p id="status" role="status" aria-live="polite"></p></div>
 <div id="board" class="game-grid" role="grid"></div>

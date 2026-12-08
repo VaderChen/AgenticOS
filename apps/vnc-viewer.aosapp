@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "id": "utilities.vnc-viewer",
+  "category": "utilities",
+  "name": {"en":"VNC Viewer","zh-TW":"VNC Viewer","ja":"VNC ビューアー","ko":"VNC 뷰어"},
+  "fields": [],
+  "actions": [],
+  "view": {"type":"system","panel":"vnc-viewer"}
+}

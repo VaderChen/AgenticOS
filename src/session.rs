@@ -5,6 +5,7 @@ use crate::{
     fault,
     plans::{Product as PlanProduct, Reading as PlanReading},
     process,
+    prompt_usage::ReplyUsage,
     responses::Model,
     status_code,
     store::{ConversationAppearance, Message, PendingReply, Store},
@@ -12,9 +13,9 @@ use crate::{
     voice::Microphone,
     wire::{
         APP_DOCK, APP_IMPORT, CONVERSATION_EDIT, CONVERSATION_EXPORT, Frame, HOME_APPEARANCE,
-        HOME_PLAYBACK, Input, NOTIFICATIONS, PLAN_BATCH_PROGRESS, PLAN_BUDGET, PLAN_COMPARE,
+        GLOBAL_MEMORY, HOME_PLAYBACK, Input, MEMORY_PANEL, NOTIFICATIONS, PLAN_BATCH_PROGRESS, PLAN_BUDGET, PLAN_COMPARE,
         PLAN_EVIDENCE, PLAN_ORIGIN, PLAN_QUESTION, PLAN_REPORT, PLAN_RETRY, REPLY_INSTRUCTION,
-        REPLY_PREVIEW, REPLY_RESUME, ReplyInstruction, TOOL_LOG, Wire,
+        PROMPT_USAGE, REPLY_PREVIEW, REPLY_RESUME, ReplyInstruction, TOOL_LOG, Wire,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -36,11 +37,15 @@ use std::{
 mod quick_launch;
 mod tool_log;
 mod conversation_export;
-mod conversation_search;
+pub(crate) use conversation_export::default_data_directory;
+pub(crate) mod conversation_search;
+mod reply_status;
 pub(crate) mod notifications;
 pub use conversation_export::cli as export_conversation_cli;
 pub use conversation_export::context_cli as conversation_context_cli;
 pub use conversation_search::cli as conversation_search_cli;
+pub use conversation_search::valid_id as valid_conversation_id;
+pub use reply_status::cli as reply_status_cli;
 pub use tool_log::cli as tool_log_cli;
 pub use notifications::cli as notifications_cli;
 
@@ -52,7 +57,7 @@ struct PlanWorker {
 }
 enum PlanWorkerEvent {
     Sample(usize, PlanReading),
-    Finished(Result<Option<PlanProduct>>),
+    Finished(Result<Option<PlanProduct>>, ReplyUsage),
 }
 type SampleReporter<'a> = dyn FnMut(usize, PlanReading) -> Result<()> + 'a;
 impl Drop for PlanWorker {
@@ -67,29 +72,35 @@ struct PlanGuestRead {
     path: String,
     until: Instant,
 }
-#[derive(Clone, Copy)]
 struct CatalogRequest {
     serial: u32,
     category: usize,
     offset: usize,
     visible: usize,
+    search: apps::catalog::Search,
 }
 
 impl CatalogRequest {
+    const INSTALLED: usize = 7;
+
     fn parse(value: &str) -> Option<Self> {
-        let mut args = value.split('\t');
+        let mut args = value.splitn(5, '\t');
         let serial = args.next()?.parse().ok().filter(|serial| *serial != 0)?;
-        let category = args.next()?.parse().ok().filter(|category| *category <= apps::Category::ALL.len())?;
+        let category = args.next()?.parse().ok().filter(|category| *category <= Self::INSTALLED)?;
         let offset = args.next()?.parse().ok()?;
         let visible = args.next()?.parse().ok().filter(|n| (1..=apps::CATALOG_WINDOW).contains(n))?;
-        if args.next().is_some() {
-            return None;
-        }
-        Some(Self { serial, category, offset, visible })
+        let search = apps::catalog::Search::new(args.next().unwrap_or_default())?;
+        Some(Self { serial, category, offset, visible, search })
     }
 }
 
 const TEMP_LIFETIME: Duration = Duration::from_secs(30 * 60);
+
+fn memory_command(query: &str) -> Option<(&str, &str)> {
+    let (command, arguments) = query.split_once(' ').unwrap_or((query, ""));
+    matches!(command, "/remember" | "/forget").then_some((command, arguments))
+}
+
 struct TemporaryChat {
     until: Instant,
     elapsed_limit: Duration,
@@ -158,6 +169,10 @@ pub struct Session {
     plan_report: Option<u32>,
     #[cfg(target_os = "linux")]
     conversation_report: Option<u32>,
+    #[cfg(target_os = "linux")]
+    memory_report: Option<u32>,
+    #[cfg(target_os = "linux")]
+    tool_report: Option<(u32, char)>,
     plan_cursor: usize,
     plan_selected: String,
     plan_page: usize,
@@ -197,6 +212,10 @@ impl Session {
             plan_report: None,
             #[cfg(target_os = "linux")]
             conversation_report: None,
+            #[cfg(target_os = "linux")]
+            memory_report: None,
+            #[cfg(target_os = "linux")]
+            tool_report: None,
             plan_cursor: 0,
             plan_selected: String::new(),
             plan_page: 0,
@@ -279,7 +298,7 @@ impl Session {
             (fields.next(), fields.next(), fields.next(), fields.next()) else { return Ok(()); };
         let Ok(nonce @ 1..) = nonce.parse::<u32>() else { return Ok(()); };
         let value = value.trim();
-        if matches!(action, "branch" | "origin") {
+        if matches!(action, "branch" | "branch-latest" | "origin") {
             let status = self.branch_command(id, action, value)?;
             return self.wire.send(CONVERSATION_EDIT, &format!("done\t{nonce}\t{status}"));
         }
@@ -348,8 +367,17 @@ impl Session {
             self.open_conversation_hit(&format!("{}\t{}",origin.thread_id,origin.message_index), true)?;
             return Ok("ok");
         }
-        let Some(message) = message.filter(|message| self.conversation_messages.contains(message)) else {
-            return Ok("stale");
+        let thread = self.store.desktop.active()?;
+        let message = if action == "branch-latest" {
+            let Some(latest) = thread.messages.iter().rposition(Message::visible) else {
+                return Ok("missing");
+            };
+            latest + 1
+        } else {
+            let Some(displayed) = message.filter(|message| self.conversation_messages.contains(message)) else {
+                return Ok("stale");
+            };
+            displayed
         };
         let prefix = match self.store.desktop.language.as_str() {
             "zh-TW" => "分支",
@@ -358,7 +386,7 @@ impl Session {
             _ => "Branch",
         };
         let separator = " · ";
-        let source = self.store.desktop.active()?.title.trim();
+        let source = thread.title.trim();
         let title = if source.is_empty() {
             prefix.to_owned()
         } else {
@@ -405,6 +433,9 @@ impl Session {
                     "trace-page\t{}\t{}\t{traced}", t.id, self.conversation_revision
                 ))?;
             }
+            if let Some(files) = tool_log::file_summary(&self.store.desktop, t, &self.conversation_messages, self.conversation_revision) {
+                self.wire.send(CONVERSATION_EDIT, &files)?;
+            }
         }
         if end < total {
             self.wire.send(REPLY_RESUME, "")?;
@@ -433,12 +464,14 @@ impl Session {
         };
         let switched = self.store.desktop.current != id;
         self.cancel_recording()?;
-        if switched || !self.store.desktop.advanced_home {
+        if !self.store.desktop.advanced_home {
             self.store.update(|desktop| {
                 desktop.advanced_home = true;
                 desktop.current = id.into();
                 Ok(())
             })?;
+        } else if switched {
+            self.store.select_thread(id)?;
         }
         self.wire.send(b'@', "advanced")?;
         self.thread_page = position / self.thread_rows;
@@ -477,6 +510,12 @@ impl Session {
             &self.store.desktop.speech_rate.clamp(50, 150).to_string(),
         )?;
         self.wire.send(b'm', &self.provider_model)?;
+        self.wire.send(GLOBAL_MEMORY, "v1")?;
+        self.wire.send(MEMORY_PANEL, "v3")?;
+        #[cfg(target_os = "linux")]
+        self.wire.send(MEMORY_PANEL, "backup-v1")?;
+        self.wire.send(MEMORY_PANEL, "v2")?;
+        self.wire.send(MEMORY_PANEL, "v1")?;
         self.wire.send(
             HOME_APPEARANCE,
             self.store.desktop.conversation_appearance.name(),
@@ -588,10 +627,18 @@ impl Session {
     fn catalog(&mut self, page: usize) -> Result<()> {
         self.app.clear();
         let d = &self.store.desktop;
-        if let Some(request) = self.catalog_request {
+        if let Some(request) = &self.catalog_request {
             use std::fmt::Write as _;
-            let category = request.category.checked_sub(1).map(|i| apps::Category::ALL[i]);
-            let visible = d.apps.iter().filter(|(_, app)| category.is_none_or(|kind| app.manifest.category() == kind));
+            let visible = d.apps.iter().filter(|(id, app)| {
+                let in_category = match request.category {
+                    0 => true,
+                    CatalogRequest::INSTALLED => app.installed,
+                    category => app.manifest.category() == apps::Category::ALL[category - 1],
+                };
+                in_category && request.search.rank(
+                    id, apps::localized(&app.manifest.name, &d.language), &app.manifest.name,
+                ).is_some()
+            });
             let total = visible.clone().count();
             let offset = request.offset.min(total.saturating_sub(request.visible));
             let start = offset.saturating_sub((apps::CATALOG_WINDOW - request.visible) / 2);
@@ -634,6 +681,9 @@ impl Session {
                 let frame = match panel {
                     apps::SystemPanel::Video => crate::wire::APP_VIDEO,
                     apps::SystemPanel::Player => crate::wire::APP_MEDIA,
+                    apps::SystemPanel::Yourdesk => crate::wire::YOURDESK,
+                    apps::SystemPanel::VncShare => crate::wire::VNC_SHARE,
+                    apps::SystemPanel::VncViewer => crate::wire::VNC_VIEWER,
                 };
                 self.wire.send(frame, "")?;
                 return self.wire.send(APP_DOCK, &format!("view\ts\t{id}"));
@@ -789,6 +839,11 @@ impl Session {
                     u8::from(p.can_resume_with_budget()),
                 ),
             )?;
+            let usage = match p.model_usage {
+                Some(usage) => usage.frame("usage-v1", &p.id),
+                None => format!("usage-v1\t{}\t-", p.id),
+            };
+            self.wire.send(PLAN_BUDGET, &usage)?;
             Self::plan_origin_frame(&mut self.wire, p)?;
             if crate::plans::comparison::Comparison::new(all, p).is_ok() {
                 self.wire.send(PLAN_COMPARE, &format!("a\t{}", p.id))?;
@@ -953,7 +1008,7 @@ impl Session {
     }
 
     #[cfg(target_os = "linux")]
-    fn desktop_plan_control(&mut self, value: &str) -> Result<()> {
+    fn desktop_control(&mut self, value: &str) -> Result<()> {
         use crate::wire::DESKTOP_PLAN_CONTROL;
         let Some((nonce, args)) = value.split_once('\t') else { return Ok(()) };
         let Ok(nonce @ 1..=u32::MAX) = nonce.parse::<u32>() else { return Ok(()) };
@@ -966,16 +1021,44 @@ impl Session {
         else {
             return reply(&mut self.wire, "e");
         };
-        let Ok(parsed_id) = uuid::Uuid::parse_str(id) else {
-            return reply(&mut self.wire, "e");
-        };
-        let canonical_id = parsed_id.to_string();
-        let id = canonical_id.as_str();
         // 本機桌面的開機時鐘包含休眠。逾期要求可能滯留在前景回覆的佇列中。
         let now = retention_clock().as_millis();
         if !deadline.parse::<u128>().is_ok_and(|end| end > now && end - now <= 2500) {
             return reply(&mut self.wire, "x");
         }
+        if action == "resume-reply" {
+            if !conversation_search::valid_id(id) {
+                return reply(&mut self.wire, "e");
+            }
+            let Some(Ok(run)) = detail.map(uuid::Uuid::parse_str) else {
+                return reply(&mut self.wire, "e");
+            };
+            let pending = match self.prepare_reply_resume(id, &run.to_string()) {
+                Ok(pending) => pending,
+                Err(error) => return reply(&mut self.wire, match status_code(&error) {
+                    "reply_thread_changed" => "c",
+                    "reply_resume_stale" => "t",
+                    "reply_busy" => "b",
+                    "needs_login" => "l",
+                    _ => "e",
+                }),
+            };
+            // 待回覆提問已同步。先回傳新嘗試的識別碼，再開始模型串流。
+            reply(&mut self.wire, &format!("s\t{id}\t{run}\t{}", pending.run))?;
+            self.wire.send(b'&', &char::from(REPLY_RESUME).to_string())?;
+            let result = self.reply(pending);
+            self.sync_dock()?;
+            if !self.api.stop.load(Ordering::Acquire) {
+                self.report_operation(&result, true, "ready")?;
+                self.wire.send(b'&', "")?;
+            }
+            return Ok(());
+        }
+        let Ok(parsed_id) = uuid::Uuid::parse_str(id) else {
+            return reply(&mut self.wire, "e");
+        };
+        let canonical_id = parsed_id.to_string();
+        let id = canonical_id.as_str();
         let result = match (action, detail) {
             ("create", Some(goal)) => self.save_plan(goal, false, Some(id)).map(|(_, state)| state.to_owned()),
             ("show", None) => self.store.desktop.plans.iter().find(|plan| plan.id == id)
@@ -1215,6 +1298,57 @@ impl Session {
         self.wire.send(CONVERSATION_EXPORT, &failed)
     }
 
+    #[cfg(target_os = "linux")]
+    fn start_tool_export(
+        &mut self, nonce: u32, prefix: char, save: impl FnOnce(&AtomicBool) -> Result<String> + Send + 'static,
+    ) -> bool {
+        let callback = self.wire.report_callback(TOOL_LOG, nonce);
+        let stop = self.api.stop.clone();
+        if std::thread::Builder::new()
+            .name("tool-result-export".into())
+            .spawn(move || callback(save(&stop)))
+            .is_err()
+        {
+            return false;
+        }
+        self.tool_report = Some((nonce, prefix));
+        true
+    }
+
+    fn export_tool_result(&mut self, request: &str, prefix: char) -> Result<()> {
+        let Some((nonce, tail)) = request.split_once('\t') else { return Ok(()) };
+        let Ok(nonce) = nonce.parse::<u32>() else { return Ok(()) };
+        if nonce == 0 { return Ok(()) }
+        let Some((thread, reference)) = tail.split_once('\t') else { return Ok(()) };
+        #[cfg(target_os = "linux")]
+        if self.tool_report.is_none() {
+            let started = if prefix == 'b' {
+                reference.parse::<usize>().ok()
+                    .and_then(|answer| tool_log::output_folder_data(&self.store.desktop, thread, answer).ok())
+                    .is_some_and(|data| self.start_tool_export(nonce, prefix, move |stop| {
+                        crate::plans::report::export_guest_folder(&data, stop)
+                    }))
+            } else if let Some(record) = tool_log::export_record(&self.store.desktop, thread, reference).cloned() {
+                let reference = reference.to_owned();
+                self.start_tool_export(nonce, prefix, move |stop| {
+                    if prefix == 'a' {
+                        tool_log::export_guest_file(&record, stop)
+                    } else {
+                        tool_log::export_file(&record, &reference, stop)
+                    }
+                })
+            } else {
+                false
+            };
+            if started {
+                return Ok(());
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = (thread, reference);
+        self.wire.send(TOOL_LOG, &format!("{prefix}\t{nonce}\te"))
+    }
+
     fn plan_tick(&mut self) -> Result<()> {
         use crate::plans::{Inspection, Product, Reading};
         if let Some(read) = &self.plan_guest_read {
@@ -1243,6 +1377,7 @@ impl Session {
                             output,
                         })
                     }),
+                    ReplyUsage::default(),
                 )?;
             }
         }
@@ -1258,11 +1393,11 @@ impl Session {
             let id = p.id.clone();
             let generation = p.generation;
             return match inspection {
-                Inspection::Host(host) => self.start_plan_worker(id, generation, move |stop, _| {
+                Inspection::Host(host) => self.start_plan_worker(id, generation, move |stop, _, _| {
                     host.read(&stop).map(|read| Some(Product::Observed(read)))
                 }),
                 Inspection::HostBatch { calls, readings } => {
-                    self.start_plan_worker(id, generation, move |stop, report| {
+                    self.start_plan_worker(id, generation, move |stop, report, _| {
                         crate::agent::HostInspection::read_batch(calls, readings, &stop, report)?;
                         Ok(None)
                     })
@@ -1276,7 +1411,7 @@ impl Session {
                         Ok(())
                     });
                     if let Err(error) = allowed {
-                        return self.finish_plan(&id, generation, Err(error));
+                        return self.finish_plan(&id, generation, Err(error), ReplyUsage::default());
                     }
                     self.wire.start_background_read(&command, &path)?;
                     self.plan_guest_read = Some(PlanGuestRead {
@@ -1310,10 +1445,12 @@ impl Session {
                 .map(|m| Box::new(m) as Box<dyn Model>)
         };
         let facts = serde_json::json!({"kernel":self.device,"tools":self.kernel.iter().map(Tool::name).filter(|n|crate::plans::READ_TOOLS.contains(n)).collect::<Vec<_>>(),"apps":self.store.desktop.apps.iter().map(|(id,a)|(id,a.installed)).collect::<std::collections::BTreeMap<_,_>>(),"time":chrono::Local::now().to_rfc3339()});
-        self.start_plan_worker(p.id.clone(), p.generation, move |stop, _| {
+        let memory = self.store.plan_memory_prompt().context(crate::Fault("memory_io"));
+        self.start_plan_worker(p.id.clone(), p.generation, move |stop, _, usage| {
             let mut model = model?;
             model.set_cancel(stop);
-            crate::plans::work(model.as_mut(), &p, facts).map(Some)
+            model.set_plan_cache_scope(&p.id);
+            crate::plans::work_with_memory(model.as_mut(), &p, facts, memory?, usage).map(Some)
         })?;
         self.plan_view()
     }
@@ -1360,7 +1497,7 @@ impl Session {
             Ok(event) => event,
             Err(TryRecvError::Empty) => return Ok(()),
             Err(TryRecvError::Disconnected) => {
-                PlanWorkerEvent::Finished(Err(anyhow::anyhow!("背景工作中斷")))
+                PlanWorkerEvent::Finished(Err(anyhow::anyhow!("背景工作中斷")), ReplyUsage::default())
             }
         };
         match event {
@@ -1385,16 +1522,16 @@ impl Session {
                     }
                 }
             }
-            PlanWorkerEvent::Finished(result) => {
+            PlanWorkerEvent::Finished(result, usage) => {
                 let worker = self.plan_worker.take().expect("背景工作已回傳結果");
                 if !self.active_plan(&worker.id, worker.generation) {
                     return Ok(());
                 }
                 match result {
                     Ok(Some(product)) => {
-                        self.finish_plan(&worker.id, worker.generation, Ok(product))?
+                        self.finish_plan(&worker.id, worker.generation, Ok(product), usage)?
                     }
-                    Err(error) => self.finish_plan(&worker.id, worker.generation, Err(error))?,
+                    Err(error) => self.finish_plan(&worker.id, worker.generation, Err(error), usage)?,
                     Ok(None)
                         if self
                             .store
@@ -1407,6 +1544,7 @@ impl Session {
                             &worker.id,
                             worker.generation,
                             Err(anyhow::anyhow!("invalid_inspection_result")),
+                            usage,
                         )?;
                     }
                     Ok(None) => {}
@@ -1427,9 +1565,10 @@ impl Session {
         id: &str,
         generation: u32,
         result: Result<crate::plans::Product>,
+        usage: ReplyUsage,
     ) -> Result<()> {
         let (_, notification) = self.store
-            .update_background_plan(id, |d| crate::plans::apply(d, id, generation, result))?;
+            .update_background_plan(id, |d| crate::plans::apply_with_usage(d, id, generation, result, usage))?;
         if notification {
             self.notification_added()?;
         }
@@ -1440,7 +1579,7 @@ impl Session {
         &mut self,
         id: String,
         generation: u32,
-        job: impl FnOnce(Arc<AtomicBool>, &mut SampleReporter<'_>) -> Result<Option<PlanProduct>>
+        job: impl FnOnce(Arc<AtomicBool>, &mut SampleReporter<'_>, &mut ReplyUsage) -> Result<Option<PlanProduct>>
         + Send
         + 'static,
     ) -> Result<()> {
@@ -1454,12 +1593,13 @@ impl Session {
                 // 先釋放結果的傳送端，再喚醒接收端。工作提前中斷也會有通知。
                 let wake = wake.arm();
                 let tx = tx;
+                let mut usage = ReplyUsage::default();
                 let result = job(job_stop, &mut |index, read| {
                     tx.send(PlanWorkerEvent::Sample(index, read))?;
                     wake.notify();
                     Ok(())
-                });
-                let _ = tx.send(PlanWorkerEvent::Finished(result));
+                }, &mut usage);
+                let _ = tx.send(PlanWorkerEvent::Finished(result, usage));
             })?;
         self.plan_worker = Some(PlanWorker {
             id,
@@ -1469,6 +1609,96 @@ impl Session {
         });
         Ok(())
     }
+    fn manage_memory(&mut self, query: &str) -> Result<()> {
+        let (command, arguments) = memory_command(query).ok_or_else(|| fault("memory_invalid"))?;
+        let result = if command == "/remember" {
+            let (key, text) = arguments.trim_start().split_once(' ')
+                .ok_or_else(|| fault("memory_invalid"))?;
+            self.store.remember(key, text)
+        } else {
+            self.store.forget(arguments.trim())
+        };
+        result.map_err(|error| {
+            if status_code(&error) == "api_error" { error.context(crate::Fault("memory_io")) } else { error }
+        })?;
+        self.wire.send(b'K', "")
+    }
+
+    fn memory_panel(&mut self, request: &str) -> Result<()> {
+        let Some((version @ ("v1" | "v2" | "v3"), fields)) = request.split_once('\t') else { return Ok(()) };
+        let Some((serial, command)) = fields.split_once('\t') else {
+            return Ok(());
+        };
+        let Ok(serial) = serial.parse::<u32>() else { return Ok(()) };
+        if serial == 0 { return Ok(()) }
+        #[cfg(target_os = "linux")]
+        if version == "v3" && command == "backup" {
+            if self.memory_report.is_none() && let Ok(data) = self.store.memory_backup() {
+                let callback = self.wire.report_callback(MEMORY_PANEL, serial);
+                let stop = self.api.stop.clone();
+                if std::thread::Builder::new().name("memory-backup".into())
+                    .spawn(move || callback(crate::plans::report::export_memory_backup(&data, &stop))).is_ok()
+                {
+                    self.memory_report = Some(serial);
+                    return Ok(());
+                }
+            }
+            return self.wire.send(MEMORY_PANEL, &format!("{serial}\te"));
+        }
+        let result = (|| {
+            if command == "list" {
+                return Ok(());
+            }
+            if let Some((setting, value)) = command.split_once('\t')
+                && matches!(setting, "plans" | "chats") {
+                ensure!(matches!(value, "0" | "1"), fault("memory_invalid"));
+                return match (version, setting) {
+                    ("v2" | "v3", "plans") => self.store.set_plans_use_memory(value == "1"),
+                    ("v3", "chats") => self.store.set_chats_use_memory(value == "1"),
+                    _ => Err(fault("memory_invalid")),
+                };
+            }
+            let mut fields = command.splitn(4, '\t');
+            let operation = fields.next();
+            let invalid = || fault("memory_invalid");
+            let key = fields.next().ok_or_else(invalid)?;
+            let revision = fields.next().ok_or_else(invalid)?;
+            ensure!(
+                revision == "-" || revision.len() == 64 && revision.bytes().all(|b| b.is_ascii_hexdigit()),
+                invalid()
+            );
+            match (operation, fields.next()) {
+                (Some("set"), Some(text)) => self.store.edit_memory(key, revision, Some(text)),
+                (Some("remove"), None) if revision != "-" => self.store.edit_memory(key, revision, None),
+                _ => Err(invalid()),
+            }
+        })();
+        if let Err(error) = result {
+            let code = status_code(&error);
+            let code = if code == "api_error" { "memory_io" } else { code };
+            return self.wire.send(MEMORY_PANEL, &format!("v1\t{serial}\t{code}\n"));
+        }
+        let Ok(entries) = self.store.memory_entries() else {
+            return self.wire.send(MEMORY_PANEL, &format!("v1\t{serial}\tmemory_io\n"));
+        };
+        let mut reply = if version != "v1" {
+            let Ok(enabled) = self.store.plans_use_memory() else {
+                return self.wire.send(MEMORY_PANEL, &format!("v1\t{serial}\tmemory_io\n"));
+            };
+            if version == "v3" {
+                let Ok(chats) = self.store.chats_use_memory() else {
+                    return self.wire.send(MEMORY_PANEL, &format!("v1\t{serial}\tmemory_io\n"));
+                };
+                format!("v3\t{serial}\tok\t{}\t{}\n", u8::from(enabled), u8::from(chats))
+            } else { format!("v2\t{serial}\tok\t{}\n", u8::from(enabled)) }
+        } else { format!("v1\t{serial}\tok\n") };
+        for (key, revision, text) in entries {
+            // 內容按 UTF-8 位元組取出，可保留內含的換行和 Tab。
+            write!(reply, "{key}\t{revision}\t{}\n{text}\n", text.len())?;
+        }
+        self.wire.send(MEMORY_PANEL, &reply)
+    }
+
     fn query(&mut self, q: &str) -> Result<()> {
         if q.trim().is_empty() {
             return Ok(());
@@ -1497,20 +1727,28 @@ impl Session {
         }
         Ok(())
     }
-    fn resume_reply(&mut self, selection: &str) -> Result<()> {
+    fn prepare_reply_resume(&mut self, thread: &str, run: &str) -> Result<PendingReply> {
+        if self.record_until.is_some() {
+            return Err(fault("reply_busy"));
+        }
         let current = self.store.desktop.active()?;
-        let Some((thread, run)) = selection.split_once('\t').filter(|&(thread, run)| {
-            self.record_until.is_none()
-                && current.id == thread
-                && current.resumable_run() == Some(run)
-        }) else {
-            return self.publish_reply_resume();
-        };
+        ensure!(current.id == thread, fault("reply_thread_changed"));
+        ensure!(current.resumable_run() == Some(run), fault("reply_resume_stale"));
         self.require_reply_provider()?;
-        let Some(pending) = self.store.begin_reply_resume(thread, run)? else {
+        self.store.begin_reply_resume(thread, run)?.ok_or_else(|| fault("reply_resume_stale"))
+    }
+
+    fn resume_reply(&mut self, selection: &str) -> Result<()> {
+        let Some((thread, run)) = selection.split_once('\t') else {
             return self.publish_reply_resume();
         };
-        self.reply(pending)
+        match self.prepare_reply_resume(thread, run) {
+            Ok(pending) => self.reply(pending),
+            Err(error) if matches!(status_code(&error), "reply_thread_changed" | "reply_resume_stale" | "reply_busy") => {
+                self.publish_reply_resume()
+            }
+            Err(error) => Err(error),
+        }
     }
     fn reply(&mut self, mut pending: PendingReply) -> Result<()> {
         let resumed = pending.is_resume();
@@ -1519,9 +1757,9 @@ impl Session {
             self.wire.send(b'u', &pending.question.content)?;
         }
         let plans_before = self.store.desktop.plans.len();
-        let answer = loop {
-            let (answer, instruction) = self.answer(&pending.question, None, Some(&pending));
-            let Some(instruction) = instruction else { break answer; };
+        let (answer, usage) = loop {
+            let (answer, instruction, usage) = self.answer(&pending.question, None, Some(&pending));
+            let Some(instruction) = instruction else { break (answer, usage); };
             self.wire.send(b'E', "")?;
             let (thread, run) = match self.store.steer_reply(pending,instruction.text) {
                 Ok(saved) => saved,
@@ -1551,7 +1789,7 @@ impl Session {
                     .take_while(|record| record.run == pending.run)
                     .any(|record| !record.not_dispatched))));
         let saved = match answer {
-            Ok(out) => self.store.finish_reply(pending, out).map(|()| None),
+            Ok(out) => self.store.finish_reply_with_usage(pending, out, usage).map(|()| None),
             // 保存這次嘗試，初次提問才需要補入訊息。
             Err(error) if preserve => self.store.recover_reply().map(|()| Some(error)),
             Err(error) => Err(error),
@@ -1581,11 +1819,13 @@ impl Session {
         question: &Message,
         until: Option<Instant>,
         pending: Option<&PendingReply>,
-    ) -> (Result<String>,Option<ReplyInstruction>) {
-        let stop = match self.wire.begin_answer(until.is_some()) {
+    ) -> (Result<String>, Option<ReplyInstruction>, Option<ReplyUsage>) {
+        let saved = pending.map(PendingReply::identity);
+        let stop = match self.wire.begin_answer(until.is_some(), saved) {
             Ok(stop) => stop,
-            Err(error) => return (Err(error),None),
+            Err(error) => return (Err(error), None, None),
         };
+        let mut usage = None;
         let result = (|| {
             if let Some(pending) = pending {
                 self.wire.offer_reply_instruction(!pending.is_resume())?;
@@ -1622,18 +1862,21 @@ impl Session {
             }
             model.set_deadline(until);
             model.set_cancel(stop.clone());
+            model.set_cache_scope(saved.map(|(thread, _)| thread));
             let result = agent.answer_message(model, question);
+            usage = agent.reply_usage();
             if result.is_err() || stop.load(Ordering::Acquire) {
                 agent.flush_reply_preview();
             }
             model.set_deadline(None);
             model.clear_cancel();
+            model.set_cache_scope(None);
             result
         })();
         match self.wire.finish_answer() {
-            Ok(end) if end.stopped => (Err(fault("reply_stopped")),end.instruction),
-            Ok(_) => (result,None),
-            Err(error) => (Err(error),None),
+            Ok(end) if end.stopped => (Err(fault("reply_stopped")), end.instruction, None),
+            Ok(_) => (result, None, usage),
+            Err(error) => (Err(error), None, None),
         }
     }
     fn expire(&mut self, now: Instant) -> Result<()> {
@@ -1672,7 +1915,7 @@ impl Session {
         )?;
         self.wire.send(b'(', &question.content)?;
         self.wire.send(b'S', "working")?;
-        let (answer, _) = self.answer(&question, Some(until), None);
+        let (answer, _, _) = self.answer(&question, Some(until), None);
         if self.wire.clear_requested() {
             self.mic.silence();
             self.temporary = None;
@@ -1792,17 +2035,17 @@ impl Session {
 
     fn handle(&mut self, Frame(k, v): &Frame) -> Result<()> {
         match *k {
+            GLOBAL_MEMORY => self.manage_memory(v)?,
+            MEMORY_PANEL => self.memory_panel(v)?,
             #[cfg(target_os = "linux")]
-            crate::wire::DESKTOP_PLAN_CONTROL => self.desktop_plan_control(v)?,
+            crate::wire::DESKTOP_PLAN_CONTROL => self.desktop_control(v)?,
             HOME_APPEARANCE => {
                 let saved = match ConversationAppearance::parse(v) {
-                    Some(choice) if choice != self.store.desktop.conversation_appearance => {
-                        self.store.update(|desktop| {
-                            desktop.conversation_appearance = choice;
-                            Ok(())
-                        })
-                    }
-                    _ => Ok(()),
+                    Some(choice) => self.store.set_desktop_field(
+                        |desktop| &mut desktop.conversation_appearance,
+                        choice,
+                    ),
+                    None => Ok(()),
                 };
                 self.wire.send(
                     HOME_APPEARANCE,
@@ -1814,8 +2057,18 @@ impl Session {
             CONVERSATION_EDIT => self.edit_thread(v)?,
             CONVERSATION_EXPORT => self.export_conversation(v)?,
             NOTIFICATIONS => self.notification_command(v)?,
+            TOOL_LOG if v.starts_with("x\t") => self.export_tool_result(&v[2..], 'x')?,
+            TOOL_LOG if v.starts_with("a\t") => self.export_tool_result(&v[2..], 'a')?,
+            TOOL_LOG if v.starts_with("b\t") => self.export_tool_result(&v[2..], 'b')?,
             TOOL_LOG => {
-                if let Some(page) = tool_log::page(&self.store.desktop, v) {
+                let page = if matches!(v.as_bytes(), [b'c' | b'p' | b'k', b'\t', ..]) {
+                    crate::agent::tool_catalog_frame(
+                        v, &self.kernel, self.device["kernel"].as_str() == Some("Linux"),
+                    )
+                } else {
+                    tool_log::page(&self.store.desktop, v)
+                };
+                if let Some(page) = page {
                     self.wire.send(TOOL_LOG, &page)?;
                 }
             }
@@ -1836,11 +2089,7 @@ impl Session {
             }
             b'@' if matches!(v.as_str(), "simple" | "advanced") => {
                 self.cancel_recording()?;
-                let advanced = v == "advanced";
-                self.store.update(|d| {
-                    d.advanced_home = advanced;
-                    Ok(())
-                })?;
+                self.store.set_desktop_field(|desktop| &mut desktop.advanced_home, v == "advanced")?;
                 self.wire.send(b'@', v)?;
             }
             b'M' => self.device = serde_json::from_str(v)?,
@@ -1849,29 +2098,19 @@ impl Session {
                 self.kernel_catalog_received = true;
             }
             b'G' | b'J' if valid_language(v) || (*k == b'J' && v == "system") => {
-                if *k == b'G' && self.store.desktop.language != *v {
-                    self.mic.silence();
-                }
-                self.store.update(|d| {
-                    if *k == b'G' {
-                        d.language = v.clone();
-                    } else {
-                        d.voice = v.clone();
-                    }
-                    Ok(())
-                })?;
                 if *k == b'G' {
+                    if self.store.desktop.language != *v {
+                        self.mic.silence();
+                    }
+                    self.store.set_desktop_field(|desktop| &mut desktop.language, v.clone())?;
                     self.sync_dock()?;
+                } else {
+                    self.store.set_desktop_field(|desktop| &mut desktop.voice, v.clone())?;
                 }
             }
             b'>' => {
                 if let Ok(rate @ 50..=150) = v.parse::<u16>() {
-                    if self.store.desktop.speech_rate != rate {
-                        self.store.update(|d| {
-                            d.speech_rate = rate;
-                            Ok(())
-                        })?;
-                    }
+                    self.store.set_desktop_field(|desktop| &mut desktop.speech_rate, rate)?;
                 }
                 self.wire.send(
                     b'>',
@@ -1936,6 +2175,9 @@ impl Session {
                     .filter(|m| m.role == "assistant")
                     .count();
                 let mut report = format!("{}\t{}\t{}", d.threads.len(), replies, d.observations.len());
+                let mut measured = None;
+                let mut total = None;
+                let mut recalled = None;
                 if let Some((serial, draft)) = v.strip_prefix("v1\t").and_then(|v| v.split_once('\t'))
                     && let Ok(serial) = serial.parse::<u32>()
                     && serial != 0
@@ -1944,12 +2186,21 @@ impl Session {
                     use std::fmt::Write as _;
                     let budget = self.provider.as_ref().and_then(|(_, model)| model.dialogue_byte_budget())
                         .unwrap_or(crate::agent::DIALOGUE_WINDOW_BYTES);
-                    let context = crate::agent::conversation_context(&thread.messages, draft, budget)?;
+                    let memory = self.store.global_memory_prompt().context(crate::Fault("memory_io"))?;
+                    let context = crate::agent::conversation_context(&thread.messages, draft, budget, memory.as_ref())?;
                     write!(report, "\tv1\t{serial}\t{}\t{}\t{}\t{}\t{}",
                            context.history_messages, context.retained_history_messages,
                            context.dialogue_bytes, context.budget_bytes, u8::from(context.draft_included))?;
+                    measured = thread.last_reply_usage.map(|usage| usage.frame("v1", serial));
+                    total = thread.conversation_usage().map(|usage| usage.frame("total-v1", serial));
+                    if context.recalled_history_messages > 0 {
+                        recalled = Some(format!("recall-v1\t{serial}\t{}", context.recalled_history_messages));
+                    }
                 }
                 self.wire.send(b'g', &report)?;
+                for frame in [measured, total, recalled].into_iter().flatten() {
+                    self.wire.send(PROMPT_USAGE, &frame)?;
+                }
             }
             b'A' => {
                 self.wire.send(b'S', "login")?;
@@ -2025,19 +2276,40 @@ impl Session {
                     self.wire.send(crate::wire::APP_LAUNCHER, &results)?;
                 }
             }
-            crate::wire::APP_DOCUMENT if v == "mail-settings" && self.native_provider => {
+            crate::wire::APP_DOCUMENT if self.native_provider
+                && (v == "mail-settings" || v.starts_with("mailto\t")) =>
+            {
+                let role = if let Some(request) = v.strip_prefix("mailto\t") {
+                    let Some((serial, uri)) = request.split_once('\t') else {
+                        return Ok(());
+                    };
+                    let Ok(serial) = serial.parse::<u32>() else {
+                        return Ok(());
+                    };
+                    let Some(draft) = crate::mailto::parse(uri) else {
+                        self.wire.send(crate::wire::APP_DOCUMENT, &format!("mail-draft\t{serial}"))?;
+                        return Ok(());
+                    };
+                    format!("mail-draft\t{serial}\t{}", serde_json::to_string(&draft)?)
+                } else {
+                    "mail-settings".into()
+                };
                 let mail = crate::workbench_apps::manifest(crate::workbench_apps::MAIL)?;
                 if let Some(apps::AppView::Web { html, script }) = mail.view {
-                    self.wire.send(b'o',apps::localized(&mail.name,&self.store.desktop.language))?;
-                    self.wire.send(crate::wire::APP_DOCUMENT,"mail-settings")?;
-                    self.wire.send(b'h',&script)?;
-                    self.wire.send(b'b',&html)?;
+                    self.wire.send(b'o', apps::localized(&mail.name, &self.store.desktop.language))?;
+                    self.wire.send(crate::wire::APP_DOCUMENT, &role)?;
+                    self.wire.send(b'h', &script)?;
+                    self.wire.send(b'b', &html)?;
                 }
             }
-            crate::wire::APP_DOCUMENT if v == "open" => {
-                let id = crate::document_editor::ID;
+            crate::wire::APP_DOCUMENT if matches!(v.as_str(), "open" | "paint-open") => {
+                let (id, trusted): (&str, fn(&apps::Package) -> bool) = if v == "paint-open" {
+                    (crate::workbench_apps::PAINT, crate::workbench_apps::trusted)
+                } else {
+                    (crate::document_editor::ID, crate::document_editor::trusted)
+                };
                 if self.native_provider && self.store.desktop.apps.get(id)
-                    .is_some_and(crate::document_editor::trusted)
+                    .is_some_and(trusted)
                 {
                     self.render(id)?;
                 } else {
@@ -2094,6 +2366,22 @@ impl Session {
         }
         Ok(())
     }
+    fn report_operation(&mut self, result: &Result<()>, foreground: bool, ready: &str) -> Result<()> {
+        if let Err(error) = result {
+            let status = status_code(error);
+            self.wire.send(b'S', status)?;
+            if let Some(tx) = &self.observer {
+                let _ = tx.send(Frame(b'!', status.into()));
+            }
+        } else if foreground && self.record_until.is_none() {
+            self.wire.send(b'S', ready)?;
+        }
+        if foreground && self.record_until.is_none() {
+            self.wire.send(b'P', "0")?;
+        }
+        Ok(())
+    }
+
     pub fn serve(self) -> Result<()> {
         match self.serve_loop() {
             Err(e)
@@ -2166,19 +2454,30 @@ impl Session {
                     }
                     #[cfg(target_os = "linux")]
                     Ok(Input::Report(kind, nonce, result)) => {
-                        let pending = match kind {
-                            PLAN_REPORT => &mut self.plan_report,
-                            CONVERSATION_EXPORT => &mut self.conversation_report,
-                            _ => continue,
-                        };
-                        if *pending == Some(nonce) {
-                            *pending = None;
-                            let response = match result {
-                                Ok(path) => format!("{nonce}\ts\t{path}"),
-                                Err(_) => format!("{nonce}\te"),
+                        let prefix = if kind == TOOL_LOG {
+                            let Some((_, export)) = self.tool_report.filter(|(id, _)| *id == nonce) else { continue };
+                            self.tool_report = None;
+                            match export {
+                                'a' => "a\t",
+                                'b' => "b\t",
+                                _ => "x\t",
+                            }
+                        } else {
+                            let pending = match kind {
+                                PLAN_REPORT => &mut self.plan_report,
+                                CONVERSATION_EXPORT => &mut self.conversation_report,
+                                MEMORY_PANEL => &mut self.memory_report,
+                                _ => continue,
                             };
-                            self.wire.send(kind, &response)?;
-                        }
+                            if *pending != Some(nonce) { continue; }
+                            *pending = None;
+                            ""
+                        };
+                        let response = match result {
+                            Ok(path) => format!("{prefix}{nonce}\ts\t{path}"),
+                            Err(_) => format!("{prefix}{nonce}\te"),
+                        };
+                        self.wire.send(kind, &response)?;
                         continue;
                     }
                     Err(e) if e.kind() == io::ErrorKind::TimedOut => continue,
@@ -2196,10 +2495,10 @@ impl Session {
             if self.api.stop.load(Ordering::Acquire) {
                 return Ok(());
             }
-            let op = frame.0 == REPLY_RESUME || b"AQXV?".contains(&frame.0);
+            let op = matches!(frame.0, REPLY_RESUME | GLOBAL_MEMORY) || b"AQXV?".contains(&frame.0);
             // 主機循序處理桌面要求。用同一組開始與結束通知涵蓋所有相關視窗。
             let activity = b"FILWZY{gANO<XQUV?zGJ".contains(&frame.0)
-                || matches!(frame.0, APP_DOCK | APP_IMPORT | REPLY_RESUME);
+                || matches!(frame.0, APP_DOCK | APP_IMPORT | REPLY_RESUME | GLOBAL_MEMORY);
             if activity {
                 self.wire.send(b'&', &char::from(frame.0).to_string())?;
             }
@@ -2207,23 +2506,18 @@ impl Session {
             if self.api.stop.load(Ordering::Acquire) {
                 return Ok(());
             }
-            if let Err(e) = result {
-                let status = status_code(&e);
-                self.wire.send(b'S', status)?;
-                if let Some(tx) = &self.observer {
-                    let _ = tx.send(Frame(b'!', status.into()));
-                }
-            } else if op && self.record_until.is_none() {
-                self.wire.send(b'S', "ready")?;
-            }
-            if op && self.record_until.is_none() {
-                self.wire.send(b'P', "0")?;
-            }
+            let memory = (frame.0 == GLOBAL_MEMORY).then(|| memory_command(&frame.1)).flatten();
+            let ready = match memory.map(|(command, _)| command) {
+                Some("/remember") => "memory_saved",
+                Some("/forget") => "memory_removed",
+                _ => "ready",
+            };
+            self.report_operation(&result, op, ready)?;
             if activity {
                 self.wire.send(b'&', "")?;
             }
             if let Some(tx) = &self.observer {
-                let event = if matches!(frame.0, APP_IMPORT | crate::wire::APP_LAUNCHER | CONVERSATION_EDIT) {
+                let event = if matches!(frame.0, GLOBAL_MEMORY | MEMORY_PANEL | APP_IMPORT | crate::wire::APP_LAUNCHER | CONVERSATION_EDIT) {
                     Frame(frame.0, String::new())
                 } else {
                     frame

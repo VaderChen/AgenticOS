@@ -23,7 +23,7 @@ live="$stage/root"; mkdir -p "$live/etc/apk/keys" "$live/etc/init.d" "$live/etc/
 ./scripts/package-admin-tools.sh "$1"
 linux/installer/admin/stage "$live" "$PWD/dist/AgenticOS-AdminTools-$1.tar.gz"
 touch "$live/etc/.default_boot_services"
-printf 'alpine-base\nalpine-conf\n' > "$live/etc/apk/world"
+printf 'alpine-base\nalpine-conf\nwpa_supplicant\n' > "$live/etc/apk/world"
 install -m644 build/host/installer/trust/package.rsa.pub "$live/etc/apk/keys/"
 mkdir -p "$live/etc/agenticos"
 install -m644 VERSION "$live/etc/agenticos/version"
@@ -32,8 +32,10 @@ install -m755 linux/installer/live "$live/usr/local/libexec/agenticos-installer"
 install -m755 linux/installer/source "$live/usr/local/sbin/agenticos-source"
 install -m755 linux/installer/live.openrc "$live/etc/init.d/agenticos-installer"
 install -m755 linux/installer/agenticos.openrc "$live/etc/init.d/agenticos"
-for svc in agenticos agenticos-installer; do ln -s "/etc/init.d/$svc" "$live/etc/runlevels/default/$svc"; done
+install -m755 linux/installer/agenticos-wifi.openrc "$live/etc/init.d/agenticos-wifi"
+for svc in agenticos agenticos-installer agenticos-wifi; do ln -s "/etc/init.d/$svc" "$live/etc/runlevels/default/$svc"; done
 install -m755 "dist/linux-$1/agenticos" "$live/opt/agenticos/"
+install -m755 "dist/linux-$1/agenticos-wifi-profile" linux/agenticos-wifi linux/agenticos-dhcp "$live/opt/agenticos/"
 install -m755 "${AGENTICOS_INSTALLER_GUI:-dist/linux-$1/agenticos-desktop}" "$live/opt/agenticos/agenticos-desktop"
 # 確認桌面識別安裝狀態目錄，避免沿用缺少精靈的舊二進位檔。
 LC_ALL=C grep -aqF '/run/agenticos-installer/account' "$live/opt/agenticos/agenticos-desktop"

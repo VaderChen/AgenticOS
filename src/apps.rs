@@ -8,6 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 pub mod inspection;
+pub mod catalog;
 
 type Labels = BTreeMap<String, String>;
 pub(crate) const DOCK_APP_LIMIT: usize = 6;
@@ -163,16 +164,27 @@ pub enum AppView {
 pub enum SystemPanel {
     Video,
     Player,
+    Yourdesk,
+    #[serde(rename = "vnc-share")]
+    VncShare,
+    #[serde(rename = "vnc-viewer")]
+    VncViewer,
 }
 
 pub(crate) const H3_VIDEO_ID: &str = "media.h3-video";
 pub(crate) const MEDIA_PLAYER_ID: &str = "media.player";
+pub(crate) const YOURDESK_ID: &str = "utilities.yourdesk";
+pub(crate) const VNC_SHARE_ID: &str = "utilities.vnc-share";
+pub(crate) const VNC_VIEWER_ID: &str = "utilities.vnc-viewer";
 
 impl SystemPanel {
     pub(crate) fn app_id(&self) -> &'static str {
         match self {
             Self::Video => H3_VIDEO_ID,
             Self::Player => MEDIA_PLAYER_ID,
+            Self::Yourdesk => YOURDESK_ID,
+            Self::VncShare => VNC_SHARE_ID,
+            Self::VncViewer => VNC_VIEWER_ID,
         }
     }
 }
