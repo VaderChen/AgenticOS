@@ -75,7 +75,7 @@ async function run() {
                     '-v',path.resolve('linux/installer/browser-apk-dependencies')+':/browser-apk-dependencies:ro',
                     'alpine:3.24.4','sh','-ec',
                     '. /browser-apk-dependencies; apk update; mkdir /deps/media; '+
-                    'apk fetch -R -o /deps $firewall_apk_dependencies $pdf_apk_dependencies $webview_apk_dependencies $chrome_apk_dependencies $storage_apk_dependencies; '+
+                    'apk fetch -R -o /deps $wifi_apk_dependencies $firewall_apk_dependencies $pdf_apk_dependencies $webview_apk_dependencies $chrome_apk_dependencies $storage_apk_dependencies; '+
                     'apk fetch -R -o /deps/media $media_apk_dependencies'],
                     {stdio:'inherit'});
                 const included=new Map();

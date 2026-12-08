@@ -37,7 +37,7 @@ while read -r component version package_arch; do
       for f in "$a"/fonts/*; do put "$f" "usr/share/fonts/agenticos/${f##*/}" 644; done
       put linux/60-agenticos.conf etc/fonts/conf.d/60-agenticos.conf 644 ;;
     desktop)
-      deps="busybox-binsh busybox alpine-baselayout agenticos-fonts wpa_supplicant wireless-regdb $firewall_apk_dependencies"
+      deps="busybox-binsh busybox alpine-baselayout agenticos-fonts $wifi_apk_dependencies $firewall_apk_dependencies"
       for n in agenticos agenticos-desktop agenticos-jail agenticos-wifi-profile sparse-image; do put "$a/$n" "opt/agenticos/$n" 755; done
       for n in agenticos-dhcp agenticos-wifi agenticos-time compact-system-images; do put "linux/$n" "opt/agenticos/$n" 755; done
       put linux/agenticos-dev usr/local/bin/agenticos-dev 755

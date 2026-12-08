@@ -1,5 +1,6 @@
 pdf_apk_dependencies='poppler-utils'
 firewall_apk_dependencies='nftables iptables iptables-legacy'
+wifi_apk_dependencies='wpa_supplicant wireless-regdb'
 storage_apk_dependencies='smartmontools'
 webview_apk_dependencies='bubblewrap fuse2fs util-linux-misc'
 chrome_apk_dependencies='e2fsprogs e2fsprogs-extra socat'
