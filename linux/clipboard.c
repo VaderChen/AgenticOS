@@ -26,15 +26,31 @@ static uint32_t client;
 static unsigned host_formats, guest_formats;
 static bool recalled;
 static char *history[CLIPBOARD_HISTORY_LIMIT];
-static size_t history_count;
+static size_t history_count, history_pinned;
 static uint64_t history_revision;
 static bool history_enabled;
 
 bool clipboard_history_enabled(void) { return history_enabled; }
 uint64_t clipboard_history_revision(void) { return history_revision; }
 size_t clipboard_history_count(void) { return history_count; }
+size_t clipboard_history_pinned_count(void) { return history_pinned; }
 const char *clipboard_history_text(size_t index) { return index < history_count ? history[index] : NULL; }
 
+bool clipboard_history_set_pinned(size_t index,bool pinned) {
+  if (index >= history_count || pinned == (index < history_pinned)) return false;
+  char *text = history[index];
+  if (pinned) {
+    memmove(history+history_pinned+1,history+history_pinned,
+            (index-history_pinned)*sizeof history[0]);
+    history[history_pinned++] = text;
+  } else {
+    --history_pinned;
+    memmove(history+index,history+index+1,(history_pinned-index)*sizeof history[0]);
+    history[history_pinned] = text;
+  }
+  ++history_revision;
+  return true;
+}
 static void discard_history(char *text) {
   explicit_bzero(text, strlen(text)+1);
   free(text);
@@ -42,17 +58,24 @@ static void discard_history(char *text) {
 void clipboard_history_remove(size_t index) {
   if (index >= history_count) return;
   discard_history(history[index]);
+  if (index < history_pinned) --history_pinned;
   --history_count;
   memmove(history+index,history+index+1,(history_count-index)*sizeof history[0]);
   history[history_count] = NULL;
   ++history_revision;
 }
-void clipboard_history_clear(void) {
-  if (!history_count) return;
-  for (size_t i = 0; i < history_count; ++i) discard_history(history[i]);
-  memset(history,0,sizeof history);
-  history_count = 0;
+void clipboard_history_clear_unpinned(void) {
+  if (history_count == history_pinned) return;
+  for (size_t i = history_pinned; i < history_count; ++i) {
+    discard_history(history[i]);
+    history[i] = NULL;
+  }
+  history_count = history_pinned;
   ++history_revision;
+}
+void clipboard_history_clear(void) {
+  history_pinned = 0;
+  clipboard_history_clear_unpinned();
 }
 void clipboard_history_enable(bool enabled) {
   if (enabled == history_enabled) return;
@@ -61,10 +84,10 @@ void clipboard_history_enable(bool enabled) {
   ++history_revision;
 }
 static void remember(const char *text) {
-  if (!history_enabled || !*text) return;
+  if (!history_enabled || !*text || history_pinned == CLIPBOARD_HISTORY_LIMIT) return;
   size_t index = 0;
   while (index < history_count && strcmp(history[index],text)) ++index;
-  if (index == 0 && history_count) return;
+  if (index <= history_pinned && index < history_count) return;
   char *entry = index < history_count ? history[index] : strdup(text);
   if (!entry) return;
   if (index == history_count) {
@@ -74,8 +97,8 @@ static void remember(const char *text) {
       discard_history(history[index]);
     }
   }
-  memmove(history+1,history,index*sizeof history[0]);
-  history[0] = entry;
+  memmove(history+history_pinned+1,history+history_pinned,(index-history_pinned)*sizeof history[0]);
+  history[history_pinned] = entry;
   ++history_revision;
 }
 

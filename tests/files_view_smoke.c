@@ -4322,6 +4322,134 @@ static int launch_xdg_open(const char *path,bool available) {
   return launch_desktop_open(NULL,path,available);
 }
 
+static void verify_file_prefix(const char *home) {
+  const char *program = "/opt/agenticos/agenticos";
+  char directory[PATH_MAX], reply[1024];
+  struct stat owner;
+  assert(!stat(home,&owner) && path_in(home,"檔名定位",directory,sizeof directory));
+  assert(!mkdir(directory,0755) && !chown(directory,owner.st_uid,owner.st_gid));
+  for (int index=0;index<PAGE+3;++index) {
+    char name[24];
+    snprintf(name,sizeof name,"before-%02d.txt",index);
+    group_fixture(directory,name,"fixture",&owner);
+  }
+  group_fixture(directory,"zÉta[測試].txt","fixture",&owner);
+  group_fixture(directory,"zzraw-\xff.txt","fixture",&owner);
+  group_fixture(directory,".z-hidden.txt","fixture",&owner);
+  list_ordered(directory,0,(struct FileOrder){SORT_NAME,false});
+  finish();
+  render(NULL);
+  desktop_select_input(0);
+  on_key(KEY_Z,true);
+  on_key(KEY_Z,false);
+  assert(files->view==PREFIX_FORM && !strcmp(files_editor(),"z"));
+  clipboard_copy("éTA[");
+  files_shortcut(KEY_LEFT_CTRL,KEY_PASTE);
+  assert(!strcmp(files_editor(),"zéTA["));
+  menu_key(KEY_ENTER);
+  finish();
+  assert(files->view==BROWSER && files->start==PAGE && one_selected());
+  assert(!strcmp(files->entries[files->selection].name,"zÉta[測試].txt"));
+
+  menu_key(KEY_F3);
+  menu_key(KEY_F3);
+  assert(files->view==PREFIX_FORM && !*files_editor());
+  snprintf(files_editor(),sizeof files->input,"missing-prefix");
+  menu_key(KEY_ENTER);
+  finish();
+  assert(files->view==PREFIX_FORM && files->notice==T_files_prefix_missing);
+  menu_key(KEY_ESCAPE);
+  assert(files->view==BROWSER && one_selected() && files->start==PAGE);
+  assert(!strcmp(files->entries[files->selection].name,"zÉta[測試].txt"));
+
+  tap_browser(prefix_button(window_get(WIN_FILES)->w-4));
+  assert(files->view==PREFIX_FORM);
+  snprintf(files_editor(),sizeof files->input,"before-00");
+  files_accept();
+  assert(files->request==PREFIX_ITEM && files->child>0);
+  menu_key(KEY_ESCAPE);
+  finish();
+  assert(files->view==BROWSER && files->start==PAGE && one_selected());
+
+  char *raw[] = {"agenticos","--files","--sort","name:desc","prefix-json",directory,"ZZRAW",NULL};
+  assert(!launch_desktop_command(program,raw,true,reply,sizeof reply));
+  assert(strstr(reply,"7a7a7261772dff2e747874") && strstr(reply,"\"position\":2"));
+  char *hidden[] = {"agenticos","--files","prefix-json",directory,".z-hidden",NULL};
+  assert(!launch_desktop_command(program,hidden,true,reply,sizeof reply) && !strcmp(reply,"null\n"));
+  char *visible[] = {"agenticos","--files","prefix-json",directory,".z-hidden","--show-hidden",NULL};
+  assert(!launch_desktop_command(program,visible,true,reply,sizeof reply) && strstr(reply,".z-hidden.txt"));
+  puts("檔名前綴定位的鍵盤輸入、Unicode、跨頁、取消、非 UTF-8 路徑與 CLI 通過。");
+}
+
+static void verify_selection_mode(const char *home) {
+  const char *program = "/opt/agenticos/agenticos";
+  char directory[PATH_MAX], reply[128];
+  struct stat owner;
+  assert(!stat(home,&owner) && path_in(home,"勾選測試",directory,sizeof directory));
+  assert(!mkdir(directory,0755) && !chown(directory,owner.st_uid,owner.st_gid));
+  for (int index=0;index<PAGE+3;++index) {
+    char name[24];
+    snprintf(name,sizeof name,"test-%02d.txt",index);
+    group_fixture(directory,name,"test",&owner);
+  }
+  list(directory,0);
+  finish();
+  render(NULL);
+  int w = window_get(WIN_FILES)->w-4, h = window_get(WIN_FILES)->h-40-FILES_TAB_STRIP;
+  tap_browser(selection_mode_button(w));
+  assert(files->selection_mode && window_focus()==WIN_FILES);
+  group_click("test-00.txt",0,false);
+  group_click("test-01.txt",0,false);
+  assert(files->picked.count==2 && !transfer_drag.tab);
+  menu_key(KEY_DOWN);
+  assert(files->picked.count==2 && files->selection_cursor==2);
+  menu_key(KEY_SPACE);
+  assert(files->picked.count==3 && pick_index(&files->picked,"test-02.txt")>=0);
+  page(PAGE);
+  finish();
+  render(NULL);
+  group_click("test-25.txt",0,false);
+  assert(files->start==PAGE && files->picked.count==4);
+
+  desktop_open_start();
+  char *status[] = {"agenticos","--file-selection","--json",NULL};
+  char *on[] = {"agenticos","--file-selection","on","--json",NULL};
+  char *off[] = {"agenticos","--file-selection","off","--json",NULL};
+  assert(!launch_desktop_command(program,status,true,reply,sizeof reply));
+  assert(strstr(reply,"\"selection_mode\":true") && strstr(reply,"\"selected_count\":4"));
+  assert(launch_desktop_command(program,off,false,NULL,0) && files->selection_mode);
+  menu_key(KEY_ESCAPE);
+  assert(!files->selection_mode && files->picked.count==4 && window_focus()==WIN_FILES);
+  assert(!launch_desktop_command(program,on,true,reply,sizeof reply) && files->selection_mode);
+  new_tab(home);
+  finish();
+  assert(!files->selection_mode && !files->picked.count);
+  select_tab(0);
+  assert(files->selection_mode && files->picked.count==4);
+  assert(!launch_desktop_command(program,off,true,reply,sizeof reply));
+  assert(strstr(reply,"\"selection_mode\":false") && files->picked.count==4);
+
+  files_transfer(FILE_TRASH);
+  finish();
+  trash_page(0);
+  finish();
+  render(NULL);
+  assert(files_in_trash() && files->total==4);
+  menu_key(KEY_F8);
+  assert(files->selection_mode);
+  struct ListView rows = file_rows(w,h);
+  for (int index=0;index<2;++index) {
+    struct ControlRect row = list_view_row(rows,index);
+    file_pointer(row,false,true);
+    file_pointer(row,false,false);
+  }
+  assert(files->picked.count==2);
+  restore_entry();
+  finish();
+  assert(files->total==2 && !files->picked.count && files->selection_mode);
+  puts("勾選模式的觸控路徑、鍵盤、跨頁、分頁隔離、CLI 與垃圾桶還原通過。");
+}
+
 static void verify_file_tabs(const char *home) {
   char first[PATH_MAX], second[PATH_MAX], entry[PATH_MAX], result[4096];
   assert(path_in(home,"tab\t\xff",first,sizeof first) && !mkdir(first,0755));
@@ -5512,6 +5640,14 @@ int main(int argc, char **argv) {
   files_open();
   assert(files_fd() >= 0);
   finish();
+  if (getenv("AOS_FILES_PREFIX_SMOKE")) {
+    verify_file_prefix(home);
+    return 0;
+  }
+  if (getenv("AOS_FILES_SELECTION_MODE_SMOKE")) {
+    verify_selection_mode(home);
+    return 0;
+  }
   if (getenv("AOS_FILES_ACL_SMOKE")) {
     verify_access_control_list(home);
     return 0;

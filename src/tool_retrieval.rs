@@ -180,6 +180,7 @@ fn aliases(name: &str) -> &'static str {
             "git status git worktree repository status staged unstaged untracked ahead behind merge conflicts 工作樹狀態 儲存庫狀態 目前分支 追蹤分支 已暫存 未暫存 未追蹤 合併衝突 是否有未提交的修改 作業ツリーステータス 작업 트리 상태"
         }
         "host_git_history" => "Git 提交紀錄 Git 提交歷史 最近提交 作者 雜湊 提交時間 repository commit history git log|查 Git 提交紀錄|最近有哪些提交|Git commit history|git log|Git コミット履歴|Git 커밋 기록",
+        "host_git_commit_changes" => "Git 提交變更 變更檔案 更名路徑 提交詳情 git commit changed files git diff-tree|這筆 Git 提交改了哪些檔案|Git commit changed files|コミットの変更ファイル|커밋 변경 파일",
         "host_text_diff" => {
             "文字檔差異 逐行比對 逐行差異 行數增刪 新增刪除幾行 差異區段 文字差異摘要 diff -u text diff changed lines line comparison テキスト差分 텍스트 차이"
         }

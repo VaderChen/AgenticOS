@@ -81,7 +81,7 @@ int main(int argc,char **argv) {
   wait_for_git();
   const struct ControlRect toggle=history_button(w);
   git_view_tap(toggle.x+10,toggle.y+10,w,h);
-  assert(git.state==LOADING && git.show_history);
+  assert(git.state==LOADING && git.page==HISTORY);
   wait_for_git();
   assert(git.state==READY && !git.snapshot && git.history && git.history->count>=2);
   assert(!strcmp(git.history->root,project) && strlen(git.history->rows[0].id)>=40);
@@ -91,12 +91,29 @@ int main(int argc,char **argv) {
   assert(git_view_copy_commit());
   char clipboard[CLIPBOARD_CAPACITY];
   assert(clipboard_paste(clipboard) && !strcmp(clipboard,git.history->rows[1].id));
-  assert(git_view_key(KEY_F6,true) && !git.show_history);
+  assert(occlusion_hint_box(WIN_GIT_STATUS,T_git_commit_changes).w);
+  assert(git_view_key(KEY_HOME,true) && git.selected==0);
+  assert(git_view_key(KEY_ENTER,true) && git.page==COMMIT && git.state==LOADING);
+  wait_for_git();
+  assert(git.state==READY && git.detail && git.detail->count==1 && git.detail->total==1);
+  assert(!strcmp(git.detail->rows[0].status,"R") &&
+         !strcmp(git.detail->rows[0].path,"更名完成.txt") &&
+         !strcmp(git.detail->rows[0].original,"更名來源.txt"));
+  occlusion_draw_scene();
+  assert(occlusion_hint_box(WIN_GIT_STATUS,T_git_history).w);
+  assert(git_view_key(KEY_ESCAPE,true) && git.page==HISTORY && git.state==READY && git.selected==0);
+  const struct ControlRect details=commit_button(w), back=back_button();
+  git_view_tap(details.x+10,details.y+10,w,h);
+  assert(git.page==COMMIT && git.state==LOADING);
+  git_view_tap(back.x+10,back.y+10,w,h);
+  wait_for_git();
+  assert(git.page==HISTORY && git.state==READY && !git.detail && git.history->count>=2);
+  assert(git_view_key(KEY_F6,true) && git.page==WORKTREE);
   wait_for_git();
   assert(git.state==READY && git.snapshot && !git.history);
 
   git_view_open(other);
-  assert(git_view_key(KEY_F6,true) && git.show_history && git.queued);
+  assert(git_view_key(KEY_F6,true) && git.page==HISTORY && git.queued);
   wait_for_git();
   assert(git.state==READY && git.history && !git.history->count && !git.history->more);
   git_view_open(project);
@@ -114,6 +131,6 @@ int main(int argc,char **argv) {
   git_view_open(project);
   window_close(WIN_GIT_STATUS);
   wait_for_git();
-  assert(git.state == IDLE && !git.snapshot && !git.history && git_view_fd() < 0);
-  puts("Git 工作樹及提交紀錄的背景載入、切換、捲動與複製均通過。");
+  assert(git.state == IDLE && !git.snapshot && !git.history && !git.detail && git_view_fd() < 0);
+  puts("Git 工作樹、提交紀錄與變更檔案的背景載入、切換、捲動與複製均通過。");
 }

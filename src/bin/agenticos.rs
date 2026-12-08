@@ -100,6 +100,30 @@ fn launch() -> Result<()> {
             }
             return Ok(());
         }
+        Some(mode @ ("--git-commit" | "--git-commit-ui")) => {
+            use std::io::{BufWriter, Write};
+            const USAGE: &str = "用法 agenticos --git-commit 絕對目錄路徑 完整提交識別碼 [起始索引]";
+            let mut args = env::args_os().skip(2);
+            let directory = args.next().context(USAGE)?;
+            let directory = std::path::Path::new(&directory);
+            let id = args.next().context(USAGE)?;
+            let id = id.to_str().context("Git 提交識別碼無效")?;
+            if mode == "--git-commit-ui" {
+                ensure!(args.next().is_none(), "{USAGE}");
+                let mut output = BufWriter::new(std::io::stdout().lock());
+                agenticos::git_status::write_commit_view(directory, id, &mut output)?;
+                output.flush()?;
+            } else {
+                let start = args.next().map(|value| {
+                    value.to_str().and_then(|value| value.parse::<usize>().ok())
+                        .context("Git 變更路徑起始索引無效")
+                }).transpose()?.unwrap_or(0);
+                ensure!(args.next().is_none(), "{USAGE}");
+                let report = agenticos::git_status::inspect_commit(directory, id, start)?;
+                println!("{}", serde_json::to_string(&report)?);
+            }
+            return Ok(());
+        }
         Some("--paint-file") => return paint_file::run(&env::args_os().skip(2).collect::<Vec<_>>()),
         Some("--mail-ui") => return agenticos::vault::mail_ui(),
         Some("--open") => open::run(env::args_os().skip(2).collect()),
@@ -207,6 +231,8 @@ fn launch() -> Result<()> {
             #[cfg(target_os = "linux")]
             "--file-tabs" => return open::file_tabs(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
+            "--file-selection" => return open::file_selection(&args.collect::<Vec<_>>()),
+            #[cfg(target_os = "linux")]
             "--display-info" => {
                 const USAGE: &str = "用法  agenticos --display-info [--retry] [--json]\n       agenticos --display-info --help";
                 let options: Vec<_> = args.collect();
@@ -222,14 +248,18 @@ fn launch() -> Result<()> {
             }
             #[cfg(target_os = "linux")]
             "--clipboard-history" => {
+                const USAGE: &str = "用法  agenticos --clipboard-history [clear | clear-unpinned | --help]";
                 let option = args.next();
-                ensure!(args.next().is_none() && option.as_deref().is_none_or(|flag| flag == "--help"),
-                        "用法  agenticos --clipboard-history [--help]");
-                if option.is_some() {
-                    println!("agenticos --clipboard-history  開啟桌面的剪貼簿記錄視窗");
-                    return Ok(());
-                }
-                return open::show_clipboard_history();
+                ensure!(args.next().is_none(), "{USAGE}");
+                return match option.as_deref() {
+                    None => open::clipboard_history(b""),
+                    Some(action @ ("clear" | "clear-unpinned")) => open::clipboard_history(action.as_bytes()),
+                    Some("--help") => {
+                        println!("{USAGE}");
+                        Ok(())
+                    }
+                    _ => bail!("{USAGE}"),
+                };
             }
             #[cfg(target_os = "linux")]
             "--video" => return video::run(args.map(Into::into).collect()),
@@ -352,11 +382,12 @@ fn launch() -> Result<()> {
                     println!("  --files --help     垃圾桶與 Linux 檔案操作說明");
                     println!("  --git-status 路徑  以 JSON 讀取 Git 分支與工作樹狀態");
                     println!("  --git-history 路徑  以 JSON 讀取 Git 提交紀錄");
+                    println!("  --git-commit 路徑 提交識別碼 [起始索引]  以 JSON 讀取提交的變更路徑");
                     println!("  --open 路徑        用桌面應用程式開啟本機檔案");
                     println!("  --open-with --help 選擇這次開啟檔案的桌面應用程式");
                     println!("  --open-result --help 用 JSON 回報桌面是否接受檔案開啟要求");
                     println!("  --reveal [--follow-link] 路徑  在檔案管理員中選取項目或符號連結的目標");
-                    println!("  --clipboard-history 開啟剪貼簿記錄");
+                    println!("  --clipboard-history [clear | clear-unpinned]  開啟或清除剪貼簿記錄");
                     println!("  --display-info      查閱桌面合成器和螢幕輸出，可用 --retry 重試 Vulkan");
                     println!("  --terminal-directory 查閱目前終端機分頁的本機工作資料夾");
                     println!("  --notification-mode 查閱桌面目前的勿擾模式");
@@ -378,6 +409,7 @@ fn launch() -> Result<()> {
                     println!("  --terminal-tabs [--json] 查閱終端機分頁與窗格");
                     println!("  --terminal-layout save|open|show [--json]  儲存、開啟或查閱終端機配置");
                     println!("  --file-tabs [--json] 查閱檔案管理員分頁");
+                    println!("  --file-selection [status | on | off] [--json] 查閱或切換目前分頁的勾選模式");
                     println!("  --video --help     Vulkan 影片生成");
                 }
                 println!("  --plan-report --list|計畫識別碼 [資料目錄]    列出計畫或輸出 Markdown 報告");

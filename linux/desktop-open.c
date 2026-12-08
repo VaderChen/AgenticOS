@@ -2,6 +2,7 @@
 #include "desktop-open.h"
 #include "app-view.h"
 #include "browser/client.h"
+#include "clipboard.h"
 #include "clock-alarm.h"
 #include "clock-timer.h"
 #include "color-meter.h"
@@ -180,8 +181,15 @@ static unsigned char dispatch(void) {
   if (received == 1 && request[0] == 'q') { color_meter_open(); return 0; }
   if (received == 1 && request[0] == 'R') return linux_open_recent_files() ? 0 : 4;
   if (received == 1 && request[0] == 'H') { linux_open_panel(WIN_PRINT); return 0; }
-  if (received == 1 && (request[0] == 'c' || request[0] == 'G')) {
-    linux_open_panel(request[0] == 'c' ? WIN_CLIPBOARD_HISTORY : WIN_CHARACTERS);
+  if (received == 1 && request[0] == 'G') { linux_open_panel(WIN_CHARACTERS); return 0; }
+  if (received && request[0] == 'c') {
+    if (received == 1) { linux_open_panel(WIN_CLIPBOARD_HISTORY); return 0; }
+    if (received == sizeof "cclear"-1 && !memcmp(request,"cclear",received))
+      clipboard_history_clear();
+    else if (received == sizeof "cclear-unpinned"-1 && !memcmp(request,"cclear-unpinned",received))
+      clipboard_history_clear_unpinned();
+    else return 4;
+    desktop_invalidate();
     return 0;
   }
   const char *path = request+1;
@@ -272,6 +280,13 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
         if (length) send_reply(payload,length+1);
         else reply(4);
         free(payload);
+      } else if (count == 0 && can_dispatch && received > 2 && received <= sizeof "Bsstatus"-1 &&
+                 !memcmp(request,"Bs",2) && !memchr(request+2,0,received-2)) {
+        char payload[32] = {0};
+        request[received] = 0;
+        size_t length = files_selection_request(request+2,payload+1,sizeof payload-1);
+        if (length) send_reply(payload,length+1);
+        else reply(4);
       } else if (count == 0 && can_dispatch && received == 1 && request[0] == 'L') {
         char payload[1+LANGUAGE_SETTINGS_REPLY_LIMIT] = {0};
         size_t length = linux_language_settings_line(payload+1,sizeof payload-1);

@@ -679,6 +679,67 @@ fn discover_git_history_and_pin_continuations_to_the_original_head() -> Result<(
 
 #[cfg(target_os = "linux")]
 #[test]
+#[ignore = "需要 Git 與非特權桌面帳號"]
+fn discover_git_commit_changes_with_root_merge_and_rename() -> Result<()> {
+    use std::{fs, process::Command};
+    let repo = tempfile::tempdir()?;
+    let git = |args: &[&str]| -> Result<String> {
+        let output = Command::new("git").current_dir(repo.path())
+            .args(["-c", "user.email=fixture@example.test", "-c", "user.name=測試作者"])
+            .args(args).output()?;
+        ensure!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        Ok(String::from_utf8(output.stdout)?.trim_end().to_owned())
+    };
+    let read = |id: &str, start: &str| -> Result<Value> {
+        let output = Command::new(env!("CARGO_BIN_EXE_agenticos"))
+            .arg("--git-commit").arg(repo.path()).args([id, start]).output()?;
+        ensure!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        Ok(serde_json::from_slice(&output.stdout)?)
+    };
+    git(&["init", "-q", "-b", "main"])?;
+    fs::write(repo.path().join("原名.txt"), b"fixture")?;
+    git(&["add", "--", "原名.txt"])?;
+    git(&["commit", "-qm", "root"])?;
+    let root = git(&["rev-parse", "HEAD"])?;
+    let first = read(&root, "0")?;
+    assert_eq!(first["first_parent"], Value::Null);
+    assert_eq!(first["changes"], json!([{"path":"原名.txt","status":"A"}]));
+    git(&["checkout", "-qb", "renamed"])?;
+    git(&["mv", "--", "原名.txt", "新\t名.txt"])?;
+    git(&["commit", "-qm", "rename"])?;
+    git(&["checkout", "-q", "main"])?;
+    git(&["commit", "-q", "--allow-empty", "-m", "empty main"])?;
+    let first_parent = git(&["rev-parse", "HEAD"])?;
+    assert_eq!(read(&first_parent, "0")?["total"], 0);
+    git(&["merge", "-q", "--no-ff", "-m", "merge", "renamed"])?;
+    let merge = git(&["rev-parse", "HEAD"])?;
+    let report = read(&merge, "0")?;
+    assert_eq!(report["first_parent"], first_parent);
+    assert_eq!(report["changes"], json!([{"path":"新\t名.txt","original":{"path":"原名.txt"},"status":"R"}]));
+    assert_eq!(read(&merge, "1")?["changes"], json!([]));
+    let tool = discover_result(
+        "這筆 Git 提交改了哪些檔案", "host_git_commit_changes",
+        json!({"path":repo.path(),"commit":merge,"start":"0"}), "原名.txt",
+    )?;
+    assert_eq!(tool, report);
+    for index in 0..33 {
+        fs::write(repo.path().join(format!("page-{index:02}")), b"fixture")?;
+    }
+    git(&["add", "."])?;
+    git(&["commit", "-qm", "pagination"])?;
+    let id = git(&["rev-parse", "HEAD"])?;
+    let page = read(&id, "0")?;
+    assert_eq!(page["total"], 33);
+    assert_eq!(page["next_start"], 32);
+    assert_eq!(page["changes"].as_array().unwrap().len(), 32);
+    let last = read(&id, "32")?;
+    assert_eq!(last["changes"], json!([{"path":"page-32","status":"A"}]));
+    assert_eq!(last["next_start"], Value::Null);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn discover_process_socket_endpoints() -> Result<()> {
     let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
     let endpoint = listener.local_addr()?.to_string();

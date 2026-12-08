@@ -73,6 +73,22 @@ pub(super) fn load(directory: &Path) -> Result<Memory> {
     Ok(memory)
 }
 
+pub(crate) fn search_pattern(query: &str) -> Result<Option<regex::Regex>> {
+    ensure!(
+        query.len() <= MAX_TEXT_BYTES && !query.chars().any(char::is_control),
+        fault("memory_query_invalid")
+    );
+    crate::session::conversation_search::literal_pattern(query)
+}
+
+pub(super) fn load_matching(directory: &Path, pattern: Option<&regex::Regex>) -> Result<Memory> {
+    let mut memory = load(directory)?;
+    if let Some(pattern) = pattern {
+        memory.retain(|key, text| pattern.is_match(key) || pattern.is_match(text));
+    }
+    Ok(memory)
+}
+
 pub(super) fn backup(directory: &Path) -> Result<Vec<u8>> {
     let mut json = serde_json::to_vec(&load(directory)?)?;
     json.push(b'\n');
@@ -190,6 +206,7 @@ pub(super) fn prompt(directory: &Path) -> Result<Option<Value>> {
 
 pub fn cli(mut args: impl Iterator<Item = String>) -> Result<()> {
     const USAGE: &str = "用法  agenticos --global-memory list [--json] [--data-dir 目錄]\n\
+        agenticos --global-memory search 搜尋文字 [--json] [--data-dir 目錄]\n\
         agenticos --global-memory get 鍵 [--json] [--data-dir 目錄]\n\
         agenticos --global-memory set 鍵 內容 [--if-match 版本 | --if-absent] [--data-dir 目錄]\n\
         agenticos --global-memory remove 鍵 [--if-match 版本] [--data-dir 目錄]\n\
@@ -210,12 +227,17 @@ pub fn cli(mut args: impl Iterator<Item = String>) -> Result<()> {
         _ => None,
     };
     let key = match command.as_str() {
-        "list" | "chats" | "plans" | "import" | "export" => None,
+        "list" | "search" | "chats" | "plans" | "import" | "export" => None,
         "get" | "set" | "remove" => Some(args.next().context(USAGE)?),
         _ => bail!("{USAGE}"),
     };
     let text = if command == "set" {
         Some(args.next().context(USAGE)?)
+    } else {
+        None
+    };
+    let pattern = if command == "search" {
+        search_pattern(&args.next().context(USAGE)?).map_err(cli_error)?
     } else {
         None
     };
@@ -230,7 +252,7 @@ pub fn cli(mut args: impl Iterator<Item = String>) -> Result<()> {
             "--data-dir" if directory.is_none() => {
                 directory = Some(PathBuf::from(args.next().context(USAGE)?))
             }
-            "--json" if matches!(command.as_str(), "list" | "get" | "import") && !json => json = true,
+            "--json" if matches!(command.as_str(), "list" | "get" | "search" | "import") && !json => json = true,
             "--dry-run" if command == "import" && !dry_run => dry_run = true,
             "--if-absent" if command == "set" && expected.is_none() => expected = Some("-".into()),
             "--if-match" if matches!(command.as_str(), "set" | "remove") && expected.is_none() => {
@@ -279,7 +301,7 @@ pub fn cli(mut args: impl Iterator<Item = String>) -> Result<()> {
         }
         return Ok(());
     }
-    let memory = load(&directory)?;
+    let memory = load_matching(&directory, pattern.as_ref())?;
     let mut out = io::stdout().lock();
     if json {
         serde_json::to_writer(&mut out, &memory)?;
@@ -295,6 +317,7 @@ pub fn cli(mut args: impl Iterator<Item = String>) -> Result<()> {
 fn cli_error(error: anyhow::Error) -> anyhow::Error {
     match crate::status_code(&error) {
         "memory_invalid" => error.context("請輸入有效的記憶鍵與內容"),
+        "memory_query_invalid" => error.context("請輸入單行搜尋文字，最多 768 個 UTF-8 位元組"),
         "memory_full" => error.context("全局記憶容量已滿"),
         "memory_missing" => error.context("找不到指定的記憶鍵"),
         "memory_changed" => error.context("記憶版本已變更，請重新讀取後再決定如何儲存"),

@@ -1779,6 +1779,49 @@ fn memory_settings_preserve_multiline_entries_and_reject_stale_edits() -> Result
 }
 
 #[test]
+fn memory_search_matches_key_and_full_note_without_changing_prompt() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let store = Store::open(directory.path())?;
+    let text = "慣用公里\nCafé [每日]";
+    store.remember("units", text)?;
+    store.remember("schedule", "使用 24 小時制")?;
+    let (host, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut session = Session::new(store, Api::new()?, Wire::new(host)?, Box::new(Speech(Default::default())));
+    let mut request = |command: &str| -> Result<String> {
+        session.handle(&Frame(MEMORY_PANEL, command.into()))?;
+        Ok(wait_frame(&mut peer, |frame| frame.0 == MEMORY_PANEL)?.1)
+    };
+    let filtered = request("v3\t1\tfilter\t CAFÉ [ \tlist")?;
+    let (_, row) = filtered.split_once('\n').unwrap();
+    let revision = row.split('\t').nth(1).unwrap();
+    assert_eq!(filtered, format!("v3\t1\tok\t0\t1\nunits\t{revision}\t{}\n{text}\n", text.len()));
+    assert_eq!(revision.len(), 64);
+    assert_eq!(request("v3\t2\tfilter\tUNITS\tlist")?, filtered.replacen("\t1\t", "\t2\t", 1));
+    assert_eq!(request("v3\t3\tfilter\tmissing\tlist")?, "v3\t3\tok\t0\t1\n");
+    assert_eq!(request("v2\t4\tfilter\tCAFÉ\tlist")?, "v1\t4\tmemory_query_invalid\n");
+    assert_eq!(
+        request("v3\t5\tfilter\tbad\nquery\tset\tnew\t-\t不應儲存")?,
+        "v1\t5\tmemory_query_invalid\n",
+    );
+    assert_eq!(
+        request(&format!("v3\t6\tfilter\t{}\tlist", "語".repeat(257)))?,
+        "v1\t6\tmemory_query_invalid\n",
+    );
+    assert_eq!(
+        request(&format!("v3\t7\tfilter\tCAFÉ\tset\tunits\t{revision}\t改用公尺"))?,
+        "v3\t7\tok\t0\t1\n",
+    );
+    let all = request("v3\t8\tfilter\t\tlist")?;
+    assert_eq!(all, request("v3\t8\tlist")?);
+    assert!(all.contains("schedule\t") && all.contains("units\t") && !all.contains("new\t"));
+    let prompt = crate::store::load_global_memory_prompt(directory.path())?.unwrap();
+    let notes: Value = serde_json::from_str(prompt["content"][0]["text"].as_str().unwrap().split_once('\n').unwrap().1)?;
+    assert_eq!(notes, serde_json::json!({"schedule": "使用 24 小時制", "units": "改用公尺"}));
+    Ok(())
+}
+
+#[test]
 fn plan_detail_sends_only_selected_usage_and_clears_unmeasured_plans() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (host, mut peer) = UnixStream::pair()?;

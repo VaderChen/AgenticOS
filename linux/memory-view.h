@@ -16,4 +16,5 @@ void memory_view_hover(int x,int y,int w,int h);
 bool memory_view_motion(int y,bool down,int w,int h);
 bool memory_view_key(unsigned key,bool down,bool reverse,bool shortcut,int w,int h);
 bool memory_view_focus_input(int x,int y,int w,int h);
+bool memory_view_search_accept(void);
 char *memory_view_editor(void);

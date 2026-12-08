@@ -514,6 +514,7 @@ impl Session {
         self.wire.send(MEMORY_PANEL, "v3")?;
         #[cfg(target_os = "linux")]
         self.wire.send(MEMORY_PANEL, "backup-v1")?;
+        self.wire.send(MEMORY_PANEL, "filter-v1")?;
         self.wire.send(MEMORY_PANEL, "v2")?;
         self.wire.send(MEMORY_PANEL, "v1")?;
         self.wire.send(
@@ -1645,6 +1646,16 @@ impl Session {
             }
             return self.wire.send(MEMORY_PANEL, &format!("{serial}\te"));
         }
+        let parse_filter = || {
+            let Some(fields) = command.strip_prefix("filter\t") else { return Ok((None, command)) };
+            ensure!(version == "v3", fault("memory_query_invalid"));
+            let (query, command) = fields.split_once('\t').ok_or_else(|| fault("memory_query_invalid"))?;
+            Ok((crate::store::memory_search_pattern(query)?, command))
+        };
+        let (pattern, command) = match parse_filter() {
+            Ok(values) => values,
+            Err(error) => return self.wire.send(MEMORY_PANEL, &format!("v1\t{serial}\t{}\n", status_code(&error))),
+        };
         let result = (|| {
             if command == "list" {
                 return Ok(());
@@ -1678,7 +1689,7 @@ impl Session {
             let code = if code == "api_error" { "memory_io" } else { code };
             return self.wire.send(MEMORY_PANEL, &format!("v1\t{serial}\t{code}\n"));
         }
-        let Ok(entries) = self.store.memory_entries() else {
+        let Ok(entries) = self.store.memory_entries(pattern.as_ref()) else {
             return self.wire.send(MEMORY_PANEL, &format!("v1\t{serial}\tmemory_io\n"));
         };
         let mut reply = if version != "v1" {

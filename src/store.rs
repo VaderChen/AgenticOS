@@ -15,6 +15,7 @@ use uuid::Uuid;
 mod tool_log;
 mod reply_preview;
 mod memory;
+pub(crate) use memory::search_pattern as memory_search_pattern;
 pub use memory::cli as global_memory_cli;
 pub(crate) use memory::chat_prompt as load_global_memory_prompt;
 pub(crate) use reply_preview::{ReplyPreview, ReplyPreviewWriter};
@@ -546,8 +547,11 @@ impl Store {
         memory::backup(&self.dir)
     }
 
-    pub(crate) fn memory_entries(&self) -> Result<impl Iterator<Item = (String, String, String)>> {
-        Ok(memory::load(&self.dir)?.into_iter().map(|(key, text)| {
+    pub(crate) fn memory_entries(
+        &self,
+        pattern: Option<&regex::Regex>,
+    ) -> Result<impl Iterator<Item = (String, String, String)> + use<>> {
+        Ok(memory::load_matching(&self.dir, pattern)?.into_iter().map(|(key, text)| {
             let revision = memory::revision(&text);
             (key, revision, text)
         }))

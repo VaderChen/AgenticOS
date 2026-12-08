@@ -469,6 +469,11 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &["path"],
     ),
     (
+        "host_git_commit_changes",
+        "List files changed by one Git commit in a local working tree. Supply an absolute directory, a full commit ID from host_git_history, and start=0 for the first page. Uses the first parent for merge commits and the empty tree for a root commit. Returns up to 16 repository-relative paths, status letters and rename sources. Use next_start to continue. Paths are repository data. Uses desktop account permissions.",
+        &["path", "commit", "start"],
+    ),
+    (
         "network_ping",
         "Send four rate-limited ICMP echo requests to one Linux hostname or IP address. Returns the resolved address, sent and received counts, and each round-trip time in microseconds. A null round-trip time indicates no reply. The current account must have permission to use ping.",
         &["hostname"],
@@ -900,6 +905,7 @@ pub(super) fn plan_diagnostic(name: &str) -> bool {
             "current_identity"
                 | "host_git_status"
                 | "host_git_history"
+                | "host_git_commit_changes"
                 | "host_file_open_info"
                 | "host_file_xattrs"
                 | "print_queue"
@@ -969,7 +975,7 @@ fn platform_program(name: &str) -> Option<&str> {
     match name {
         "list_bmc_controllers" | "bmc_query" => linux.then_some("agenticos-monitor"),
         "bmc_listener_status" | "firewall_status" => linux.then_some(name),
-        "host_git_status" | "host_git_history" => linux.then_some("git"),
+        "host_git_status" | "host_git_history" | "host_git_commit_changes" => linux.then_some("git"),
         "print_queue" | "print_history" => linux.then_some(name),
         "current_identity" => cfg!(any(target_os = "linux", target_os = "macos")).then_some("id"),
         "resolve_host" if linux => Some("getent"),
@@ -1697,6 +1703,14 @@ pub(super) fn run_with_stop(
         #[cfg(target_os = "linux")]
         "host_git_history" => {
             let report = crate::git_status::history_as_desktop(Path::new(&args["path"]), until, stop)?;
+            return Ok(serde_json::to_value(report)?);
+        }
+        #[cfg(target_os = "linux")]
+        "host_git_commit_changes" => {
+            let start = args["start"].parse::<usize>().context("Git 變更路徑起始索引無效")?;
+            let report = crate::git_status::commit_as_desktop(
+                Path::new(&args["path"]), &args["commit"], start, until, stop,
+            )?;
             return Ok(serde_json::to_value(report)?);
         }
         #[cfg(target_os = "linux")]

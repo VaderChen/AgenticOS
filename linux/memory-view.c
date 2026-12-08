@@ -11,7 +11,7 @@
 #include <string.h>
 
 enum { ENTRIES = 24, KEY_BYTES = 32, TEXT_BYTES = 768, REVISION_BYTES = 64, SNAPSHOT_BYTES = 7000 };
-enum { TOP = 52, ROW = 36 };
+enum { TOP = 52, ROW = 36, SEARCH_HEIGHT = 44 };
 enum Request { IDLE, LIST, SAVE, REMOVE, PLANS, CHATS, BACKUP };
 enum Field { KEY, NOTE };
 struct Entry { const char *key, *revision, *note; };
@@ -22,6 +22,7 @@ static struct {
   struct Entry entries[ENTRIES];
   struct ScrollBarInput scroll;
   char key[DESKTOP_EDIT_BYTES], note[DESKTOP_EDIT_BYTES], revision[REVISION_BYTES+1];
+  char query[DESKTOP_EDIT_BYTES], filter[TEXT_BYTES+1];
   uint64_t started;
   unsigned notice;
   int note_scroll, note_limit;
@@ -29,9 +30,10 @@ static struct {
   enum Field field;
   bool loaded, refresh, editing, adding, confirm, reload_required, can_save_copy;
   bool plans_enabled, chats_enabled;
+  bool search_open, search_focus;
   enum Request switch_focus;
 } view;
-static bool available, supports_plans, supports_chats, supports_backup;
+static bool available, supports_plans, supports_chats, supports_backup, supports_filter;
 static unsigned serial;
 
 static void clear_snapshot(void) {
@@ -49,7 +51,7 @@ void memory_view_close(void) {
 }
 
 void memory_view_reset(void) {
-  available = supports_plans = supports_chats = supports_backup = false;
+  available = supports_plans = supports_chats = supports_backup = supports_filter = false;
   memory_view_close();
   view.refresh = window_get(WIN_MEMORY)->open;
 }
@@ -66,19 +68,24 @@ static void send_request(enum Request action) {
     return;
   }
   if (!++serial) ++serial;
-  char request[KEY_BYTES+REVISION_BYTES+TEXT_BYTES+64];
+  char request[KEY_BYTES+REVISION_BYTES+2*TEXT_BYTES+96];
   int size;
   const char *version = supports_chats ? "v3" : supports_plans ? "v2" : "v1";
+  int prefix = snprintf(request,sizeof request,"%s\t%u\t",version,serial);
+  if (supports_filter && supports_chats && action!=BACKUP && *view.filter)
+    prefix += snprintf(request+prefix,sizeof request-(size_t)prefix,"filter\t%s\t",view.filter);
+  char *body = request+prefix;
+  size_t capacity = sizeof request-(size_t)prefix;
   if (action == LIST || action == BACKUP)
-    size = snprintf(request,sizeof request,"%s\t%u\t%s",version,serial,action==LIST ? "list" : "backup");
+    size = snprintf(body,capacity,"%s",action==LIST ? "list" : "backup");
   else if (action == PLANS || action == CHATS)
-    size = snprintf(request,sizeof request,"%s\t%u\t%s\t%d",version,serial,
+    size = snprintf(body,capacity,"%s\t%d",
                     action==PLANS ? "plans" : "chats",!(action==PLANS ? view.plans_enabled : view.chats_enabled));
   else
-    size = snprintf(request,sizeof request,"%s\t%u\t%s\t%s\t%s%s%s",version,serial,
+    size = snprintf(body,capacity,"%s\t%s\t%s%s%s",
                     action==SAVE ? "set" : "remove",view.key,view.revision,
                     action==SAVE ? "\t" : "",action==SAVE ? view.note : "");
-  if (size < 0 || (size_t)size >= sizeof request) {
+  if (size < 0 || (size_t)size >= capacity) {
     view.notice = T_memory_form_invalid;
   } else {
     view.pending = action;
@@ -163,6 +170,11 @@ void memory_view_frame(const char *text) {
     desktop_invalidate();
     return;
   }
+  if (!strcmp(text,"filter-v1")) {
+    supports_filter = true;
+    desktop_invalidate();
+    return;
+  }
   if (!strcmp(text,"v1") || !strcmp(text,"v2") || !strcmp(text,"v3")) {
     if ((!supports_chats && !strcmp(text,"v3")) || (!supports_plans && !strcmp(text,"v2")))
       view.refresh = window_get(WIN_MEMORY)->open;
@@ -218,23 +230,26 @@ void memory_view_frame(const char *text) {
       view.notice = view.can_save_copy ? T_memory_copy_conflict : T_memory_changed;
     } else if (!strcmp(status,"memory_full")) view.notice = T_memory_full;
     else if (!strcmp(status,"memory_invalid")) view.notice = T_memory_form_invalid;
+    else if (!strcmp(status,"memory_query_invalid")) view.notice = T_memory_search_invalid;
     else view.notice = T_memory_io;
   }
   desktop_invalidate();
 }
 
 char *memory_view_editor(void) {
-  if (!view.editing || view.confirm || view.pending) return NULL;
+  if (view.confirm || view.pending) return NULL;
+  if (!view.editing) return view.search_focus ? view.query : NULL;
   return view.field == KEY && view.adding ? view.key : view.note;
 }
 
 static struct ListView memory_list(int w,int h) {
-  return list_view((struct ControlRect){10,TOP,w-20,h-TOP-30-42*(supports_plans+supports_chats)},ROW);
+  int top = TOP+SEARCH_HEIGHT*view.search_open;
+  return list_view((struct ControlRect){10,top,w-20,h-top-30-42*(supports_plans+supports_chats)},ROW);
 }
 static struct ControlRect plans_switch(int w,int h) { return (struct ControlRect){10,h-67,w-20,36}; }
 static struct ControlRect chats_switch(int w,int h) { return plans_switch(w,h-42); }
 static struct ScrollBar memory_scrollbar(struct ListView list) {
-  return scroll_bar((struct ControlRect){list.area.x+list.area.w-19,TOP,19,list.area.h},
+  return scroll_bar((struct ControlRect){list.area.x+list.area.w-19,list.area.y,19,list.area.h},
                     view.count,(size_t)list.rows,view.first);
 }
 static struct ControlRect key_box(int w) { return (struct ControlRect){10,71,w-20,32}; }
@@ -242,6 +257,58 @@ static struct ControlRect note_box(int w,int h) { return (struct ControlRect){10
 static struct ControlRect clear_note_box(int w) { return (struct ControlRect){w-135,104,30,21}; }
 static struct ControlRect toolbar(int w,int slot) {
   return control_quick_button(w-50-slot*(CONTROL_QUICK_WIDTH+CONTROL_QUICK_GAP),7);
+}
+static struct ControlRect search_toggle(void) {
+  return control_quick_button(10+CONTROL_QUICK_WIDTH+CONTROL_QUICK_GAP,7);
+}
+static struct ControlRect search_button(int w,int slot) {
+  return control_quick_button(toolbar(w,slot).x,TOP);
+}
+static struct ControlRect search_box(int w) {
+  return (struct ControlRect){10,TOP,search_button(w,1).x-18,CONTROL_QUICK_HEIGHT};
+}
+static void focus_search(void) {
+  view.search_open = view.search_focus = true;
+  view.switch_focus = IDLE;
+  input_caret_reset();
+}
+static void show_matches(void) {
+  clear_snapshot();
+  view.first = view.selected = 0;
+  view.scroll = (struct ScrollBarInput){0};
+  view.loaded = false;
+  view.notice = 0;
+  view.refresh = true;
+  memory_view_tick(hal.millis());
+}
+static void close_search(void) {
+  desktop_discard_input();
+  view.search_focus = view.search_open = false;
+  explicit_bzero(view.query,sizeof view.query);
+  if (*view.filter) {
+    explicit_bzero(view.filter,sizeof view.filter);
+    show_matches();
+  } else if (view.notice==T_memory_search_invalid) view.notice=0;
+}
+bool memory_view_search_accept(void) {
+  if (!view.search_focus || view.editing || view.pending) return false;
+  if (desktop_commit_input()) return true;
+  const char *text = view.query+strspn(view.query," ");
+  size_t size = strlen(text);
+  while (size && text[size-1]==' ') --size;
+  bool valid = size<=TEXT_BYTES;
+  for (size_t i=0;valid && i<size;++i) {
+    unsigned char byte = (unsigned char)text[i];
+    valid = byte>=0x20 && byte!=0x7f &&
+        !(byte==0xc2 && i+1<size && (unsigned char)text[i+1]<0xa0);
+  }
+  if (valid) {
+    memcpy(view.filter,text,size);
+    view.filter[size] = 0;
+    show_matches();
+  } else view.notice=T_memory_search_invalid;
+  desktop_invalidate();
+  return true;
 }
 static bool valid_key(void) {
   size_t size = strlen(view.key);
@@ -252,6 +319,7 @@ static bool valid_key(void) {
 static void edit_entry(bool add) {
   if (!view.loaded || view.pending || (!add && view.selected>=view.count)) return;
   desktop_discard_input();
+  view.search_focus = false;
   view.notice = 0;
   view.editing = true;
   view.adding = add;
@@ -299,7 +367,7 @@ void memory_view_draw(int w,int h) {
     return;
   }
   if (view.pending) {
-    window_draw_loading(WIN_MEMORY,tr(view.pending==LIST ? T_memory_loading :
+    window_draw_loading(WIN_MEMORY,tr(view.pending==LIST ? (*view.filter ? T_memory_searching : T_memory_loading) :
                                    view.pending==REMOVE ? T_memory_removing : T_memory_saving),
                         view.started,w);
     return;
@@ -359,15 +427,27 @@ void memory_view_draw(int w,int h) {
     if (view.backup_path) control_icon_action(toolbar(w,2),IC_FOLDER,T_files_search_locate,false);
     if (!supports_chats) label(59,17,tr(T_memory_panel_help),DIM,1,toolbar(w,0).x-8);
   }
+  if (supports_chats && supports_filter)
+    control_icon_action(search_toggle(),IC_SEARCH,T_memory_search,view.search_open);
   control_icon_action(toolbar(w,0),IC_RELOAD,T_memory_reload,false);
+  if (view.search_open && h>=TOP+CONTROL_QUICK_HEIGHT) {
+    struct ControlRect box = search_box(w);
+    bool focused = window_focus()==WIN_MEMORY && view.search_focus;
+    control_field(box.x,box.y,box.w,box.h,focused);
+    input_draw_line(box.x+8,box.y+10,box.x+box.w-8,view.query,tr(T_memory_search),focused);
+    if (*view.query || *view.filter)
+      control_icon_action(search_button(w,1),IC_CLOSE,T_hint_reset_field,false);
+    control_icon_action(search_button(w,0),IC_SEARCH,T_memory_search,false);
+  }
   struct ListView list = memory_list(w,h);
   if (list.rows) control_card(list.area.x,list.area.y,list.area.w,list.area.h);
   size_t last = scroll_last(view.count,(size_t)list.rows);
   if (view.first>last) view.first=last;
-  if (view.loaded && !view.count) label(22,TOP+13,tr(T_memory_empty),DIM,1,w-22);
-  if (!view.loaded && view.refresh) {
-    linux_activity(22,TOP+12,ACCENT);
-    label(22+ACTIVITY_SIZE+7,TOP+13,tr(T_busy),DIM,1,w-22);
+  if (list.rows && view.loaded && !view.count)
+    label(22,list.area.y+13,tr(*view.filter ? T_memory_no_matches : T_memory_empty),DIM,1,w-22);
+  if (list.rows && !view.loaded && view.refresh) {
+    linux_activity(22,list.area.y+12,ACCENT);
+    label(22+ACTIVITY_SIZE+7,list.area.y+13,tr(T_busy),DIM,1,w-22);
   }
   for (int i=0;i<list.rows && view.first+(size_t)i<view.count;++i) {
     size_t index = view.first+(size_t)i;
@@ -394,7 +474,12 @@ void memory_view_draw(int w,int h) {
 }
 
 bool memory_view_focus_input(int x,int y,int w,int h) {
-  if (!memory_view_editor()) return false;
+  if (view.search_open && !view.editing && !view.pending &&
+      h>=TOP+CONTROL_QUICK_HEIGHT && control_contains(search_box(w),x,y)) {
+    focus_search();
+    return true;
+  }
+  if (!view.editing || !memory_view_editor()) return false;
   enum Field field;
   if (view.adding && control_contains(key_box(w),x,y)) field=KEY;
   else if (control_contains(note_box(w,h),x,y)) field=NOTE;
@@ -428,6 +513,23 @@ void memory_view_tap(int x,int y,int w,int h) {
       view.field=NOTE;
       view.note_scroll=0;
     } else memory_view_focus_input(x,y,w,h);
+  } else if (supports_chats && supports_filter && control_contains(search_toggle(),x,y)) {
+    if (view.search_open) close_search();
+    else focus_search();
+  } else if (view.search_open && h>=TOP+CONTROL_QUICK_HEIGHT &&
+             control_contains(search_button(w,0),x,y)) {
+    focus_search();
+    desktop_commit_input();
+    memory_view_search_accept();
+  } else if (view.search_open && h>=TOP+CONTROL_QUICK_HEIGHT && (*view.query || *view.filter) &&
+             control_contains(search_button(w,1),x,y)) {
+    desktop_discard_input();
+    explicit_bzero(view.query,sizeof view.query);
+    focus_search();
+    memory_view_search_accept();
+  } else if (memory_view_focus_input(x,y,w,h)) {
+    desktop_invalidate();
+    return;
   } else if (control_contains(toolbar(w,0),x,y)) {
     send_request(LIST);
   } else if (view.loaded && supports_backup && control_contains(toolbar(w,1),x,y)) {
@@ -437,9 +539,13 @@ void memory_view_tap(int x,int y,int w,int h) {
   } else if (control_contains(control_quick_button(10,7),x,y)) {
     edit_entry(true);
   } else if (supports_plans && view.loaded && control_contains(plans_switch(w,h),x,y)) {
+    desktop_commit_input();
+    view.search_focus = false;
     view.switch_focus = PLANS;
     send_request(PLANS);
   } else if (supports_chats && view.loaded && control_contains(chats_switch(w,h),x,y)) {
+    desktop_commit_input();
+    view.search_focus = false;
     view.switch_focus = CHATS;
     send_request(CHATS);
   } else {
@@ -484,6 +590,10 @@ bool memory_view_motion(int y,bool down,int w,int h) {
 
 bool memory_view_key(unsigned key,bool down,bool reverse,bool shortcut,int w,int h) {
   if (shortcut) {
+    if (key==KEY_F && !reverse && !view.editing && supports_chats && supports_filter) {
+      if (down && !view.pending) { focus_search(); desktop_invalidate(); }
+      return true;
+    }
     if (key==KEY_E && !view.editing && view.loaded && supports_backup) {
       if (down && !view.pending) send_request(BACKUP);
       return true;
@@ -501,7 +611,8 @@ bool memory_view_key(unsigned key,bool down,bool reverse,bool shortcut,int w,int
         if (view.reload_required) view.refresh=true;
         finish_edit();
         view.notice=0;
-      } else window_close(WIN_MEMORY);
+      } else if (view.search_open) close_search();
+      else window_close(WIN_MEMORY);
     }
   } else if (view.confirm || view.pending) {
     if (view.confirm && down && (key==KEY_ENTER || key==KEY_KP_ENTER)) send_request(REMOVE);
@@ -522,6 +633,18 @@ bool memory_view_key(unsigned key,bool down,bool reverse,bool shortcut,int w,int
     }
   } else if (key==KEY_F5) {
     if (down) send_request(LIST);
+  } else if (view.search_focus) {
+    if (key==KEY_ENTER || key==KEY_KP_ENTER) {
+      if (down) memory_view_search_accept();
+    } else if (key==KEY_TAB) {
+      if (down) {
+        desktop_commit_input();
+        view.search_focus = false;
+        if (reverse || !view.count) view.switch_focus = reverse ? PLANS : CHATS;
+      }
+    } else return false;
+  } else if (view.search_open && key==KEY_TAB && reverse && !view.switch_focus && !view.selected) {
+    if (down) focus_search();
   } else if (supports_plans && view.loaded && key==KEY_TAB &&
              (view.switch_focus || !view.count ||
               (reverse ? view.selected==0 : view.selected+1==view.count))) {
@@ -530,8 +653,9 @@ bool memory_view_key(unsigned key,bool down,bool reverse,bool shortcut,int w,int
       if (view.switch_focus==IDLE) view.switch_focus = reverse ? PLANS : first_switch;
       else if (view.switch_focus==CHATS && !reverse) view.switch_focus = PLANS;
       else if (view.switch_focus==PLANS && reverse && supports_chats) view.switch_focus = CHATS;
+      else if (view.search_open && !reverse) focus_search();
       else view.switch_focus = view.count ? IDLE : reverse ? PLANS : first_switch;
-      if (view.switch_focus==IDLE) {
+      if (view.switch_focus==IDLE && !view.search_focus) {
         view.selected = reverse ? view.count-1 : 0;
         view.first = reverse ? scroll_last(view.count,(size_t)memory_list(w,h).rows) : 0;
       }

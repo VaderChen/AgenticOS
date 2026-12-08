@@ -14,7 +14,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod commit;
 mod history;
+pub(crate) use commit::commit_as_desktop;
+pub use commit::{inspect_commit, write_commit_view};
 pub(crate) use history::history_as_desktop;
 pub use history::{inspect_history, write_history_view};
 

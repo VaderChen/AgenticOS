@@ -7,7 +7,7 @@
 #include "surface.h"
 #include <string.h>
 
-enum { TOP = 77, ROW = 43, FOOTER = 51 };
+enum { TOP = 77, ROW = 43, FOOTER = 51, ROW_ACTION = 38 };
 static struct {
   char query[DESKTOP_EDIT_BYTES];
   char matched_query[DESKTOP_EDIT_BYTES];
@@ -53,6 +53,24 @@ static struct ControlRect action_at(int w,int h,unsigned title,bool right) {
   if (width < 126) width = 126;
   return (struct ControlRect){right ? w-14-width : 14,h-44,width,35};
 }
+static bool can_clear_unpinned(void) {
+  size_t pinned = clipboard_history_pinned_count();
+  return pinned && pinned < clipboard_history_count();
+}
+static struct ControlRect clear_action(int w,int h) {
+  struct ControlRect button = action_at(w,h,T_clipboard_history_clear,false);
+  if (can_clear_unpinned() &&
+      button.x+button.w+2*CONTROL_QUICK_GAP+CONTROL_QUICK_WIDTH >
+          action_at(w,h,T_clipboard_history_disable,true).x)
+    button.w = CONTROL_QUICK_WIDTH;
+  return button;
+}
+static struct ControlRect unpinned_action(struct ControlRect clear) {
+  return (struct ControlRect){clear.x+clear.w+CONTROL_QUICK_GAP,clear.y,CONTROL_QUICK_WIDTH,clear.h};
+}
+static struct ControlRect row_action(struct ControlRect row,int slot) {
+  return (struct ControlRect){row.x+row.w-ROW_ACTION*(slot+1),row.y,ROW_ACTION,row.h};
+}
 static void enable(bool enabled) {
   clipboard_history_enable(enabled);
   if (!enabled) {
@@ -87,6 +105,20 @@ static void select_at(size_t index,int h) {
   scroll_bar_show(&view.scroll,hal.millis());
   desktop_invalidate();
 }
+static void pin_at(size_t row,int h) {
+  if (row >= view.count) return;
+  size_t index = view.matches[row].index;
+  const char *text = clipboard_history_text(index);
+  if (!clipboard_history_set_pinned(index,index >= clipboard_history_pinned_count())) return;
+  size_t top = view.top;
+  update_results();
+  view.top = top;
+  for (size_t i = 0; i < view.count; ++i)
+    if (clipboard_history_text(view.matches[i].index) == text) {
+      select_at(i,h);
+      break;
+    }
+}
 static void preview(char out[384],const char *text,size_t match) {
   size_t prefix = 0;
   if (match > 28) {
@@ -116,7 +148,9 @@ void clipboard_view_draw(int w,int h) {
   control_field(field.x,field.y,field.w,field.h,focused);
   linux_icon(IC_SEARCH,field.x+10,field.y+10,18,DIM,0);
   input_draw_line(field.x+34,field.y+11,field.x+field.w-8,view.query,tr(T_clipboard_history_search),focused);
-  unsigned hint = view.count ? T_clipboard_history_reuse :
+  const size_t pinned = clipboard_history_pinned_count();
+  unsigned hint = view.count ? (pinned == CLIPBOARD_HISTORY_LIMIT && !*view.query ?
+    T_clipboard_history_full : T_clipboard_history_reuse) :
     *view.query ? T_clipboard_history_no_match : T_clipboard_history_empty;
   row_label(14,47,w-28,28,tr(hint),DIM,1,false);
   struct ListView list = rows(w,h);
@@ -128,11 +162,15 @@ void clipboard_view_draw(int w,int h) {
     list_view_row_draw(r,index == view.selected,index%2 != 0);
     linux_icon(IC_COPY,r.x+9,r.y+13,18,ACCENT,0);
     control_hint((struct ControlRect){r.x,r.y,36,r.h},T_clipboard_copy);
-    linux_icon(IC_DELETE,r.x+r.w-29,r.y+13,18,DIM,0);
-    control_hint((struct ControlRect){r.x+r.w-38,r.y,38,r.h},T_hint_remove_item);
+    struct ControlRect remove = row_action(r,0), pin = row_action(r,1);
+    bool is_pinned = view.matches[index].index < pinned;
+    linux_icon(IC_PIN,pin.x+10,pin.y+13,18,is_pinned ? ACCENT : DIM,0);
+    control_hint(pin,is_pinned ? T_clipboard_history_unpin : T_clipboard_history_pin);
+    linux_icon(IC_DELETE,remove.x+10,remove.y+13,18,DIM,0);
+    control_hint(remove,T_hint_remove_item);
     char text[384];
     preview(text,clipboard_history_text(view.matches[index].index),view.matches[index].offset);
-    int x = r.x+36, width = r.w-79;
+    int x = r.x+36, width = pin.x-x-5;
     int tail = text_width(text) > width ? text_width("…") : 0;
     row_label(x,r.y,width-tail,r.h,text,INK,1,false);
     if (tail) row_label(x+width-tail,r.y,tail,r.h,"…",DIM,1,false);
@@ -140,8 +178,11 @@ void clipboard_view_draw(int w,int h) {
   }
   scroll_bar_draw(scrollbar(w,h),&view.scroll);
   if (clipboard_history_count()) {
-    struct ControlRect button = action_at(w,h,T_clipboard_history_clear,false);
-    control_action(button.x,button.y,button.w,IC_DELETE,tr(T_clipboard_history_clear),false);
+    struct ControlRect button = clear_action(w,h);
+    if (button.w == CONTROL_QUICK_WIDTH) control_icon_action(button,IC_DELETE,T_clipboard_history_clear,false);
+    else control_action(button.x,button.y,button.w,IC_DELETE,tr(T_clipboard_history_clear),false);
+    if (can_clear_unpinned())
+      control_icon_action(unpinned_action(button),IC_TIME,T_clipboard_history_clear_unpinned,false);
   }
   struct ControlRect button = action_at(w,h,T_clipboard_history_disable,true);
   control_action(button.x,button.y,button.w,IC_CLOSE,tr(T_clipboard_history_disable),false);
@@ -153,8 +194,11 @@ void clipboard_view_tap(int x,int y,int w,int h) {
   }
   update_results();
   if (control_contains(action_at(w,h,T_clipboard_history_disable,true),x,y)) enable(false);
-  else if (control_contains(action_at(w,h,T_clipboard_history_clear,false),x,y)) {
+  else if (control_contains(clear_action(w,h),x,y) && clipboard_history_count()) {
     clipboard_history_clear();
+    desktop_invalidate();
+  } else if (can_clear_unpinned() && control_contains(unpinned_action(clear_action(w,h)),x,y)) {
+    clipboard_history_clear_unpinned();
     desktop_invalidate();
   } else if (scroll_bar_press(scrollbar(w,h),&view.scroll,x,y,hal.millis(),&view.top)) {
     desktop_invalidate();
@@ -163,7 +207,8 @@ void clipboard_view_tap(int x,int y,int w,int h) {
     int row = list_view_hit(list,x,y);
     if (row < 0) return;
     struct ControlRect r = list_view_row(list,row);
-    if (x >= r.x+r.w-38) remove_at(view.top+(size_t)row);
+    if (control_contains(row_action(r,0),x,y)) remove_at(view.top+(size_t)row);
+    else if (control_contains(row_action(r,1),x,y)) pin_at(view.top+(size_t)row,h);
     else restore(view.top+(size_t)row);
   }
 }
@@ -192,6 +237,7 @@ bool clipboard_view_key(unsigned key,bool down,bool shift,int h) {
       break;
     }
     case KEY_DELETE: remove_at(view.selected); break;
+    case KEY_F6: pin_at(view.selected,h); break;
     default: return !(key == KEY_BACKSPACE || key == KEY_F2 || key == KEY_CAPSLOCK || text_key(key,shift) >= 32);
   }
   return true;

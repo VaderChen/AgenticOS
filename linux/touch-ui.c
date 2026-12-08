@@ -707,7 +707,9 @@ static void keyboard_accept(void) {
   } else if (focus == WIN_VAULT && vault_view_editing()) {
     vault_view_key(KEY_ENTER,true,false);
   } else if (focus == WIN_MEMORY) {
-    desktop_commit_input();
+    if (memory_view_search_accept()) {
+      if (memory_view_editor()) return;
+    } else desktop_commit_input();
   } else if (focus == WIN_BROWSER) {
     browser_enter();
   } else if (focus == WIN_PLANS && plan_editor()) {
@@ -3733,6 +3735,15 @@ bool linux_surface_key(unsigned key, bool down) {
     return reply_question_key(key,down,p->w-4,keyboard_content_height(target,p->h-40));
   }
   if (target == WIN_FILES) {
+    if (down && !mod && !ctrl && !alt && !command && key==KEY_F3 && files_prefix_open()) return true;
+    if (down && !mod && !ctrl && !alt && !command && !files_editor()) {
+      const struct Window *window = window_get(WIN_FILES);
+      char letter = text_key(key,shift);
+      bool starts_name = (letter>='a' && letter<='z') || (letter>='A' && letter<='Z') ||
+                         (letter>='0' && letter<='9');
+      if (starts_name && !files_sidebar_focused(window->w-4) && files_prefix_open())
+        return false;
+    }
     if (key == KEY_TAB && !clipboard_modifiers && files_editor_tab(down,shift)) return true;
     if (files_editor() && (key == KEY_ENTER || key == KEY_KP_ENTER)) {
       if (down) keyboard_accept();

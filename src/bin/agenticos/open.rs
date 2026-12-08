@@ -479,8 +479,46 @@ pub(super) fn file_tabs(args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub(super) fn show_clipboard_history() -> anyhow::Result<()> {
-    desktop_request(b'c', &[]).map_err(|(_, error)| anyhow::Error::msg(error))
+pub(super) fn file_selection(args: &[String]) -> anyhow::Result<()> {
+    use anyhow::{Context, bail, ensure};
+    const USAGE: &str = "用法  agenticos --file-selection [status | on | off] [--json]";
+    let (action, json) = match args {
+        [] => ("status", false),
+        [option] if option=="--help" || option=="-h" => {
+            println!("{USAGE}");
+            return Ok(());
+        }
+        [option] if option=="--json" => ("status", true),
+        [action] => (action.as_str(), false),
+        [action, option] if option=="--json" => (action.as_str(), true),
+        _ => bail!(USAGE),
+    };
+    ensure!(matches!(action,"status" | "on" | "off"), USAGE);
+    let request = format!("s{action}");
+    let mut socket = desktop_channel(b'B', request.as_bytes())
+        .map_err(|(_, message)| anyhow::Error::msg(message))?;
+    let mut ack = [0];
+    socket.read_exact(&mut ack).context("桌面未回報勾選模式狀態")?;
+    ensure!(ack[0]==0, "目前的桌面或分頁無法操作勾選模式");
+    const FORMAT: &str = "檔案管理員勾選模式回覆格式不符";
+    let mut body = String::new();
+    socket.take(33).read_to_string(&mut body)?;
+    ensure!(body.len()<=32, FORMAT);
+    let mut fields = body.strip_suffix('\n').context(FORMAT)?.split('\t');
+    let (Some("v1"), Some(mode), Some(total), None) =
+        (fields.next(), fields.next(), fields.next(), fields.next()) else { bail!(FORMAT) };
+    let selection_mode = match mode { "1" => true, "0" => false, _ => bail!(FORMAT) };
+    let selected_count: usize = total.parse().context(FORMAT)?;
+    if json {
+        println!("{}", serde_json::json!({ "selection_mode": selection_mode, "selected_count": selected_count }));
+    } else {
+        println!("勾選模式 {}  已選取 {selected_count} 項", if selection_mode { "開啟" } else { "關閉" });
+    }
+    Ok(())
+}
+
+pub(super) fn clipboard_history(action: &[u8]) -> anyhow::Result<()> {
+    desktop_request(b'c', action).map_err(|(_, error)| anyhow::Error::msg(error))
 }
 pub(super) fn show_recent_files() -> anyhow::Result<()> {
     desktop_request(b'R', &[]).map_err(|(_, error)| anyhow::Error::msg(error))

@@ -373,6 +373,53 @@ fn reveal_listing(path: &Path, out: &mut impl Write, view: Listing) -> io::Resul
     write_listing(parent, &entries, index / PAGE * PAGE, out, true, view)
 }
 
+fn locate_prefix(
+    directory: &Path,
+    prefix: &OsStr,
+    out: &mut impl Write,
+    ui: bool,
+    view: Listing,
+) -> io::Result<()> {
+    let prefix = prefix
+        .to_str()
+        .filter(|value| {
+            !value.is_empty()
+                && value.len() <= 255
+                && !value.contains('/')
+                && !value.chars().any(char::is_control)
+        })
+        .ok_or(ErrorKind::InvalidInput)?;
+    let pattern = regex::bytes::RegexBuilder::new(&format!(r"\A{}", regex::escape(prefix)))
+        .case_insensitive(true)
+        .build()
+        .map_err(io::Error::other)?;
+    let path = fs::canonicalize(directory)?;
+    let entries = directory_entries(&path, view)?;
+    let Some((index, entry)) = entries
+        .iter()
+        .enumerate()
+        .find(|(_, entry)| pattern.is_match(entry.name.as_bytes()))
+    else {
+        return writeln!(out, "{}", if ui { "E\tprefix_missing" } else { "null" });
+    };
+    let start = index / PAGE * PAGE;
+    if ui {
+        writeln!(out, "P1\t{}", hex(&entry.name))?;
+        return write_listing(&path, &entries, start, out, true, view);
+    }
+    let matched = path.join(&entry.name);
+    let mut result = serde_json::json!({
+        "path": matched.to_string_lossy(),
+        "kind": entry.kind,
+        "position": index + 1,
+        "page_start": start,
+    });
+    if matched.to_str().is_none() {
+        result["path_hex"] = serde_json::Value::String(hex(matched.as_os_str()));
+    }
+    writeln!(out, "{result}")
+}
+
 fn select_entries(
     directory: &Path,
     range: Option<(&OsStr, &OsStr)>,
@@ -1186,7 +1233,8 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
             let parsed = match rest.first().and_then(|cmd| cmd.to_str()) {
                 Some("search" | "search-name-json" | "search-filtered" | "search-filtered-json" | "search-content" | "search-content-json") => Sort::parse_search(value),
                 Some("list") => Sort::parse(value),
-                Some("reveal-entry" | "open" | "preview-next" | "preview-previous" | "select-entries" | "select-inverse") if ui => Sort::parse(value),
+                Some("prefix-json") if !ui => Sort::parse(value),
+                Some("reveal-entry" | "prefix-entry" | "open" | "preview-next" | "preview-previous" | "select-entries" | "select-inverse") if ui => Sort::parse(value),
                 _ => None,
             };
             (Some(parsed.ok_or_else(invalid)?), rest)
@@ -1199,6 +1247,7 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
             Some(
                 "list"
                     | "reveal-entry"
+                    | "prefix-entry"
                     | "open"
                     | "preview-next"
                     | "preview-previous"
@@ -1215,7 +1264,7 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
     {
         return Err(invalid());
     }
-    if badges && !args.first().is_some_and(|cmd| matches!(cmd.to_str(), Some("list" | "reveal-entry" | "open" | "preview-next" | "preview-previous"))) {
+    if badges && !args.first().is_some_and(|cmd| matches!(cmd.to_str(), Some("list" | "reveal-entry" | "prefix-entry" | "open" | "preview-next" | "preview-previous"))) {
         return Err(invalid());
     }
     let view = Listing {
@@ -1552,6 +1601,18 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
         [cmd] if cmd == "list" => listing(Path::new("."), 0, out, ui, view),
         [cmd, path] if cmd == "list" => listing(Path::new(path), 0, out, ui, view),
         [cmd, path] if ui && cmd == "reveal-entry" => reveal_listing(Path::new(path), out, view),
+        [cmd, directory, prefix] if ui && cmd == "prefix-entry" => {
+            locate_prefix(Path::new(directory), prefix, out, true, view)
+        }
+        [cmd, directory, prefix, options @ ..] if !ui && cmd == "prefix-json" => {
+            if !options.is_empty() && !matches!(options, [flag] if flag == "--show-hidden") {
+                return Err(invalid());
+            }
+            locate_prefix(
+                Path::new(directory), prefix, out, false,
+                Listing { hide_dotfiles: options.is_empty(), ..view },
+            )
+        }
         [cmd, path] if ui && cmd == "resolve-link" => {
             let target = resolve_link_target(Path::new(path))?;
             writeln!(out, "L\t{}", hex(target.as_os_str()))
@@ -1904,6 +1965,7 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
     if args.is_empty() || (args.len() == 1 && (args[0] == "--help" || args[0] == "-h")) {
         writeln!(out, "{HELP}")?;
         writeln!(out, "\nAgenticOS 資料夾排序\n  agenticos --files --sort kind:asc list 目錄 [起始索引]\n  可依 name、kind、size、modified 排序，方向為 asc 或 desc。")?;
+        writeln!(out, "\nAgenticOS 檔名定位\n  agenticos --files prefix-json 目錄 檔名開頭 [--show-hidden]\n  可在命令前加上 --sort。找不到項目時輸出 null。")?;
         writeln!(out, "\nAgenticOS 貼上同名項目\n  agenticos --files copy --keep-both 來源 目的目錄\n  agenticos --files move --keep-both 來源 目的目錄")?;
         writeln!(out, "\nAgenticOS 將選取項目移入新資料夾\n  agenticos --files group-selection 目錄 新資料夾 檔名…")?;
         writeln!(out, "\nAgenticOS 復原更名\n  agenticos --files rename-undo-status 目錄 [--json]\n  agenticos --files rename-undo 目錄 紀錄識別碼")?;

@@ -4,6 +4,48 @@
 #include <stdio.h>
 #include <string.h>
 
+static void check_pins(void) {
+  clipboard_history_enable(true);
+  clipboard_copy("釘選甲");
+  clipboard_copy("釘選乙");
+  clipboard_copy("短期文字");
+  assert(clipboard_history_set_pinned(2,true));
+  assert(clipboard_history_set_pinned(2,true));
+  assert(!clipboard_history_set_pinned(0,true));
+  assert(!clipboard_history_set_pinned(CLIPBOARD_HISTORY_LIMIT,true));
+  assert(clipboard_history_pinned_count()==2);
+  assert(!strcmp(clipboard_history_text(0),"釘選甲"));
+  assert(!strcmp(clipboard_history_text(1),"釘選乙"));
+  uint64_t revision = clipboard_history_revision();
+  assert(clipboard_history_restore(1));
+  assert(clipboard_history_revision()==revision);
+  char pasted[CLIPBOARD_CAPACITY];
+  assert(clipboard_paste(pasted) && !strcmp(pasted,"釘選乙"));
+  for (unsigned i=0;i<CLIPBOARD_HISTORY_LIMIT;i++) {
+    char text[16];
+    snprintf(text,sizeof text,"recopy %u",i);
+    clipboard_copy(text);
+  }
+  assert(clipboard_history_count()==CLIPBOARD_HISTORY_LIMIT);
+  assert(!strcmp(clipboard_history_text(0),"釘選甲"));
+  assert(!strcmp(clipboard_history_text(1),"釘選乙"));
+  for (size_t i=2;i<CLIPBOARD_HISTORY_LIMIT;i++) assert(clipboard_history_set_pinned(i,true));
+  clipboard_copy("容量已滿也可貼上");
+  assert(clipboard_history_pinned_count()==CLIPBOARD_HISTORY_LIMIT);
+  assert(clipboard_paste(pasted) && !strcmp(pasted,"容量已滿也可貼上"));
+  assert(clipboard_history_set_pinned(1,false));
+  assert(!strcmp(clipboard_history_text(CLIPBOARD_HISTORY_LIMIT-1),"釘選乙"));
+  clipboard_copy("再次記錄");
+  assert(!strcmp(clipboard_history_text(CLIPBOARD_HISTORY_LIMIT-1),"再次記錄"));
+  clipboard_history_clear_unpinned();
+  assert(clipboard_history_count()==CLIPBOARD_HISTORY_LIMIT-1);
+  clipboard_history_remove(0);
+  assert(clipboard_history_pinned_count()==CLIPBOARD_HISTORY_LIMIT-2);
+  assert(clipboard_history_count()==CLIPBOARD_HISTORY_LIMIT-2);
+  clipboard_history_enable(false);
+  assert(!clipboard_history_count() && !clipboard_history_pinned_count());
+}
+
 int main(void) {
   char pasted[CLIPBOARD_CAPACITY];
   assert(!clipboard_has_text());
@@ -39,6 +81,7 @@ int main(void) {
   clipboard_history_enable(false);
   assert(!clipboard_history_enabled() && clipboard_history_count() == 0);
   assert(clipboard_paste(pasted));
+  check_pins();
   clipboard_history_enable(true);
   clipboard_copy("記錄只在記憶體");
   clipboard_begin_files();
@@ -46,8 +89,9 @@ int main(void) {
   assert(!clipboard_has_text() && !clipboard_paste(pasted));
   clipboard_copy("最後一筆文字");
   assert(!*clipboard_files.path && clipboard_paste(pasted) && !strcmp(pasted,"最後一筆文字"));
+  assert(clipboard_history_set_pinned(0,true));
   clipboard_clear();
-  assert(clipboard_history_count() == 0);
+  assert(!clipboard_history_count() && !clipboard_history_pinned_count());
   assert(!clipboard_has_text());
   assert(!clipboard_paste(pasted));
 }

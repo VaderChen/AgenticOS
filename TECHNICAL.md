@@ -651,7 +651,9 @@ Chrome 會依 AgenticOS 視窗內容區的實際尺寸調整內部顯示。改�
 
 檔案管理員的複製、製作副本和 `agenticos --files copy` 共用 Linux 複製流程。支援 reflink 的磁碟區可用寫入時複製共用資料區塊，後續寫入各自保存。跨掛載點時，來源檔案系統若能指出稀疏檔空洞，系統只複製有資料的區段並保留邏輯大小。節省的空間取決於目的檔案系統對稀疏檔的支援。其他檔案沿用串流複製。進度以邏輯位元組計算，副本會在完整寫入後才出現在目的目錄。ARM64 與 x64 容器把 256 MiB 稀疏映像從 tmpfs 複製到 overlayfs 時，副本配置量皆由 256 MiB 降到 8 KiB，逐位元組比對相同。[Linux reflink](https://man7.org/linux/man-pages/man2/ioctl_ficlonerange.2.html) · [Linux 稀疏檔區段](https://man7.org/linux/man-pages/man2/lseek.2.html)
 
-從左上系統選單或螢幕鍵盤上方的記錄圖示開啟「剪貼簿記錄」，也可按 Ctrl+Super+V，或在桌面帳號執行 `agenticos --clipboard-history`。啟用後，記錄會保留本次桌面工作階段最近 20 筆不同的複製文字。輸入關鍵字可搜尋全部文字，點選結果或按 Enter 可重新複製整筆內容，再用 Ctrl+V 貼上。可以移除單筆、清除全部或關閉記錄。記錄儲存在記憶體，鎖定螢幕或結束桌面工作階段時會清除。VirtualBox 主機傳入的貼上文字沿用一般貼上流程。CLI 只開啟桌面視窗，剪貼簿記錄不透過 IPC 回傳。[macOS 剪貼簿記錄](https://support.apple.com/en-hk/guide/mac-help/mchl40d5b86b/mac) · [Windows 剪貼簿記錄](https://support.microsoft.com/en-us/windows/apps/using-the-clipboard)
+從左上系統選單或螢幕鍵盤上方的記錄圖示開啟「剪貼簿記錄」，也可按 Ctrl+Super+V，或在桌面帳號執行 `agenticos --clipboard-history`。啟用後，記錄會保留本次桌面工作階段最多 20 筆不同的複製文字。輸入關鍵字可搜尋全部文字，點選結果或按 Enter 可重新複製整筆內容，再用 Ctrl+V 貼上。VirtualBox 主機傳入的貼上文字沿用一般貼上流程。[macOS 剪貼簿記錄](https://support.apple.com/en-hk/guide/mac-help/mchl40d5b86b/mac) · [Windows 剪貼簿記錄](https://support.microsoft.com/en-us/windows/apps/using-the-clipboard)
+
+點項目右側的圖釘，或選取後按 F6，可釘選或取消釘選。釘選項目排在最前方，後續複製會優先淘汰最舊的未釘選項目。20 筆都已釘選時，新複製的文字仍可正常貼上，取消釘選即可讓後續複製加入記錄。可移除單筆、清除全部，或點工具列的時鐘圖示只清除未釘選項目。在已解鎖的桌面帳號可執行 `agenticos --clipboard-history clear` 或 `agenticos --clipboard-history clear-unpinned`，指令只回報操作狀態。所有記錄都暫存於記憶體，鎖定螢幕、關閉記錄或結束桌面工作階段時會一併清除。
 
 ### 憑證金庫
 
@@ -688,6 +690,8 @@ AgenticOS 防火牆開啟時會依實際監聽狀態加入或移除 TCP 17866 �
 系統工具套件提供標準 `git`。在終端機可執行 `agenticos --git-status /絕對/目錄` 取得 JSON，或請 Agent「查 Git 工作樹狀態」。`cli.host_git_status` 以桌面帳號讀取分支、提交、與本機追蹤分支的差距，以及已暫存、未暫存、未追蹤和衝突項目。每次附上最多 24 個相對於工作樹根目錄的路徑，更名附原始路徑，非 UTF-8 路徑另附原始位元組。未追蹤的目錄按 Git 的預設方式合併列出。查詢期間 Git 停用選擇性的索引寫入及外部轉換指令。套用自訂轉換的工作樹可能與終端機直接執行 `git status` 的結果不同，輸出會標示 `filters_disabled`。子模組回報提交變更。 [Git 工作樹狀態格式](https://git-scm.com/docs/git-status#_porcelain_format_version_2)
 
 在檔案管理員開啟「Git 狀態」後，可點時鐘圖示或按 F6 切換「提交紀錄」。清單在背景載入目前 HEAD 可到達的最近 256 筆提交，顯示主旨、作者與提交時間。選取後按 Ctrl+C 或點複製圖示，可複製完整提交識別碼。終端機可用標準的 `git log`，或用 `agenticos --git-history /絕對/目錄` 取得每次最多 32 筆的 JSON。將 `next_start` 和 `anchor` 依序附在路徑後可續讀同一個 HEAD 的紀錄。Agent 可用唯讀工具 `cli.host_git_history` 查詢最近 16 筆。三個入口皆讀取本機資料，不會向遠端抓取物件。[Git log 手冊](https://git-scm.com/docs/git-log) · [Git 輸出欄位](https://git-scm.com/docs/pretty-formats)
+
+在「提交紀錄」選取一筆，點右箭頭或按 Enter，可以查看這筆提交新增、修改、刪除和更名的檔案。更名會顯示原路徑與新路徑。按 Esc 或返回圖示可回到原選取位置。合併提交以第一個父提交為比較基準，初次提交與空樹比較。桌面最多顯示 256 筆。終端機可用 `agenticos --git-commit /絕對/目錄 完整提交識別碼` 取得 JSON，並將 `next_start` 附加在識別碼後續讀。Agent 可用 `cli.host_git_commit_changes`，起始索引從 0 開始。查詢沿用本機權限，淺層複製缺少比較所需物件時會回報無法讀取。[Git diff-tree 手冊](https://git-scm.com/docs/git-diff-tree)
 
 在檔案管理員的目錄樹、資料夾或檔案列表空白處按右鍵，即可開啟「Git 狀態」。視窗查詢時會顯示等待動畫，完成後以卡片顯示已暫存、未暫存、未追蹤與衝突數量，並可捲動查看最多 256 筆路徑。頂端圖示提供重新整理及開啟工作樹根目錄，查詢以唯讀方式執行。
 
@@ -843,6 +847,8 @@ Linux 檔案管理員以核心目錄通知追蹤開啟的資料夾。從終端�
 
 在資料夾的檔案清單可按 Ctrl 或 Command 點選多個項目，也可按住 Shift 點選一段範圍。Ctrl+A、Command+A 或右鍵的「全選」會選取當前清單中符合隱藏項目設定的所有項目。每次最多選取 1,024 項，捲動或切換分頁會保留各分頁的選取。右鍵點已選項目可對整組複製、剪下或移入垃圾桶。批次操作結束會顯示成功與失敗的數量，並更新受影響的目錄分頁。剪下後貼上若有部分失敗，可將尚未搬移的項目貼到其他位置。[Finder 選取操作](https://support.apple.com/en-euro/guide/mac-help/mchlp1378/27/mac/27)
 
+在資料夾或垃圾桶點工具列的勾選圖示，或按 F8，可開啟目前分頁的勾選模式。用手指或滑鼠點選整列可切換勾選，鍵盤也可用方向鍵移動焦點，再按空白鍵勾選。跨頁仍可累加選取，並沿用複製、移動或還原等批次操作。按 Esc 或再點一次工具列圖示會結束勾選模式，保留已選項目。從同一個已解鎖的桌面帳號可執行 `agenticos --file-selection --json` 查詢模式及選取數量，或傳入 `on`、`off` 切換。[Windows 檔案總管的項目核取方塊](https://support.microsoft.com/en-us/windows/experience/fileexplorer/file-explorer-in-windows)
+
 檔案清單和垃圾桶都可按 Ctrl+Shift+I 反向選取，或按 Ctrl+Shift+A 取消選取。右鍵點已選項目可使用相同的操作。反向選取涵蓋整份清單，沿用隱藏項目設定。若結果超過 1,024 項，系統會提示並保留原選取。[Windows 檔案總管的選取方式](https://www.noc.edu/wp-content/uploads/2024/04/Windows11_WhatsNew_QuickRef.pdf#page=1)
 
 選取多個項目後，按 F2、點「批次更名」，或在右鍵選單選「更名」。可加入前綴、加入後綴或取代檔名中的文字。檔案副檔名會保留，資料夾則使用完整名稱。預覽表可捲動查看所有項目，名稱被占用或來源變更時，請調整規則並重新預覽。套用時，檔案系統若在操作期間拒絕個別項目，畫面會統計結果並保留失敗項目的選取。終端機可先執行 `agenticos --files rename-preview . suffix -備份 a.txt b.txt`，再以首列的預覽識別碼執行 `agenticos --files rename-apply . 識別碼 suffix -備份 a.txt b.txt`。[Finder 批次更名](https://support.apple.com/en-gb/guide/mac-help/mchlp1144/27/mac/27)
@@ -886,6 +892,8 @@ Agent 可透過 `cli.host_name_search` 或 `cli.host_text_search` 搜尋指定�
 Agent 可搜尋「檔案內容正規表示式」找到 `cli.host_pattern_search`。指定 `path`、`query` 與 `mode`。模式可選 `case-sensitive`、`regex` 或 `regex-case-sensitive`，以桌面帳號權限執行並回傳每個命中檔案的第一個行號。
 
 在搜尋結果點「儲存搜尋」或按 Ctrl+S（Command+S），可用名稱保存目錄、搜尋文字、比對模式及隱藏檔設定。從搜尋表單點「已儲存的搜尋」或按 Ctrl+O（Command+O），可開啟或移除已命名的搜尋。開啟時會依當下的檔案重新搜尋，按 F5 可再查詢一次。每個本機帳號最多儲存 32 組。CLI 使用 `agenticos --files saved-search-list`、`saved-search-run 名稱`、`saved-search-remove 名稱`，也可用 `saved-search-add 名稱 name|content|criteria 目錄 查詢 visible|all` 建立。移除搜尋只會刪除條件。[Finder 智慧型資料夾](https://support.apple.com/en-ie/guide/mac-help/mchlp2804/27/mac/27)
+
+在一般資料夾清單直接鍵入字母或數字，或按 F3、點工具列的「跳至檔名」圖示，即可輸入檔名開頭。欄位支援系統輸入法和貼上。按 Enter 後會依目前排序及隱藏檔設定，在同一資料夾選取第一個符合的檔案或資料夾，必要時跳至對應頁面。比對忽略大小寫，可按 Esc 取消定位。終端機可執行 `agenticos --files prefix-json 目錄 檔名開頭`，取得第一筆命中的路徑、位置與頁首索引，找不到時會輸出 `null`。可加上 `--show-hidden`，也可在子指令前加上 `--sort name:desc` 指定排序。[Windows 檔案總管依鍵入內容選取項目](https://learn.microsoft.com/en-us/answers/questions/4272085/windows-11-folder-sort-by-name-and-go-to-the-first)
 
 ### 匯出硬體報告
 
@@ -1874,6 +1882,8 @@ ls /notes
 
 在「系統設定 → 系統 → 全局記憶」可查看、新增、編輯及移除工作區的記憶。內容可分行，並可用系統剪貼簿複製貼上。桌面修改時會比對讀取當下的內容。若同一筆已由其他介面變更，儲存時會保留草稿。可點右上「另存副本」或按 Ctrl+Shift+S，輸入新鍵名後儲存，也可返回清單重新讀取原項目。按重新整理圖示或 F5 可重新讀取。
 
+點搜尋圖示或按 Ctrl+F，輸入關鍵字後按 Enter。系統會在本機比對鍵名和完整記憶內容，包含第二行以後的文字，並忽略英文字母大小寫。編輯後會依目前關鍵字重新篩選。按 Esc 可關閉搜尋並恢復完整清單。
+
 在桌面模式輸入 `/remember units 慣用公里與公尺`，可在目前工作區保存一筆共用記憶。相同鍵會更新原項目，`/forget units` 則會移除。命令在本機處理，結果顯示在輸入框上方。鍵最長 32 個字元，可用小寫英文字母、數字、連字號和底線。最多 24 筆，每筆內容最多 768 個 UTF-8 位元組，整份存檔上限為 4 KiB。
 
 「供一般對話使用」預設開啟。一般 Agent 對話會在模型請求開頭附上全局記憶，順序按鍵名固定。在全局記憶視窗關閉此開關後，下一次提問或續接回答就會略過共用記憶，終端機用量預覽的 `global_memory_bytes` 也會變成零。已儲存的記憶仍可查看和編輯，重新開啟即可沿用。先前已送出的內容和對話紀錄會保留。此設定可跨重啟使用，臨時對話持續使用獨立記憶。
@@ -1884,6 +1894,7 @@ CLI 的 `get 鍵 --json` 會傳回 `key`、`text` 和內容版本 `revision`。�
 
 ```sh
 agenticos --global-memory list --json
+agenticos --global-memory search '公里' --json
 agenticos --global-memory set units '慣用公里與公尺'
 agenticos --global-memory get units --json
 agenticos --global-memory remove units
