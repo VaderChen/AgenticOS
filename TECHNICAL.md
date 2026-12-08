@@ -1248,6 +1248,8 @@ Linux 原生桌面的使用者帳號可執行 `agenticos --plan-control create '
 ./scripts/package-linux-desktop.sh ARM64
 ```
 
+重建 WebView 相容客體時，可將 `AGENTICOS_WEBVIEW_BOOT_ARCHIVE` 指向已驗章的同架構 `AgenticOS-WebView-VM-*.tar.gz`，沿用其中的核心與 initramfs。封裝器驗證架構與兩個開機檔案的 SHA-256，再以新版 WebKit 重做客體測試。ARM64 的 P10 相容路徑會繼續核對固定的基礎核心雜湊。
+
 將參數換成 `X64` 即可建置相同功能的 X64 版本。標準桌面封裝於 `dist/AgenticOS-Linux-<架構>.tar.gz`，開發工具獨立封裝。解壓縮後，以系統權限執行 `./install-desktop`，在已安裝本專案 Linux 的 P10 則執行 `./install-desktop TB-X705F`。具備 WPE WebKit 2.54、EGL、GLES、libepoxy 和使用者命名空間的系統優先使用原生引擎。相容客體隨完整套件提供，可離線啟動。程式、字型與 SDK 安裝於系統目錄，大型工具鏈及虛擬客體放在 `/var/lib/agenticos-dev`。啟動入口為 `/opt/agenticos/agenticos --linux-desktop`，工作目錄為 `/opt/agenticos`。
 
 Chrome 與 WebView 的唯讀系統映像以稀疏檔案保存。新版 APK 完成安裝或更新後，由桌面套件的觸發器核對映像的 SHA-256。整理程式回收全零區塊，核對副本後以原子更名提交。整理需要暫存副本的空間。空間不足時會保留原檔，可用系統權限執行 `/opt/agenticos/compact-system-images --installed` 重試。已稀疏化的 APK 映像會直接沿用。[APK 套件觸發器](https://manpages.opensuse.org/Tumbleweed/apk-tools/apk-package.5.en.html)

@@ -20,8 +20,22 @@ if [ "${2:-native}" = native ]; then
     cp linux/webview/install-native "$stage/out/install-webkit"
     archive="dist/AgenticOS-WebKit-$1.tar.gz"
 else
-    # 向穩定套件庫解析客體核心，避免沿用容器快取的舊修補版本。
-    docker build --platform "linux/$platform" --no-cache-filter build -f linux/webview/vm/Kernel.Containerfile --output "type=local,dest=$stage/out" linux/webview/vm
+    if [ -n "${AGENTICOS_WEBVIEW_BOOT_ARCHIVE:-}" ]; then
+        # 發行時可從已驗章的同架構套件重用開機組，再以新版 WebKit 驗證客體。
+        tar -xzf "$AGENTICOS_WEBVIEW_BOOT_ARCHIVE" -C "$stage/out" ./architecture ./kernel ./initramfs ./SHA256SUMS
+        test "$(cat "$stage/out/architecture")" = "$triple"
+        (
+            cd "$stage/out"
+            for path in kernel initramfs; do test -f "$path" && test ! -L "$path"; done
+            awk '$2=="./kernel" || $2=="./initramfs" {print; seen[$2]++}
+                END {exit (seen["./kernel"]!=1 || seen["./initramfs"]!=1)}' SHA256SUMS > boot.sha256
+            shasum -a 256 -c boot.sha256
+            rm boot.sha256 SHA256SUMS
+        )
+    else
+        # 向穩定套件庫解析客體核心，避免沿用容器快取的舊修補版本。
+        docker build --platform "linux/$platform" --no-cache-filter build -f linux/webview/vm/Kernel.Containerfile --output "type=local,dest=$stage/out" linux/webview/vm
+    fi
     mkdir "$stage/fs-context"
     cp scripts/image-font-cache linux/webview/vm/guest-init "$stage/fs-context/"
     docker build --platform "linux/$platform" -f linux/webview/vm/Image.Containerfile --build-arg "ENGINE=$image" --output "type=local,dest=$stage/out" "$stage/fs-context"
