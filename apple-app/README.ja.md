@@ -58,7 +58,7 @@ iPad の Metal と PC の Vulkan はパネルのピクセル単位でリボン�
 
 デスクトップ全体の再描画では、命令とメモリ範囲が検査を通ったリボンマスクを Apple CPU が行単位で塗りつぶします。`native_bulk_memory operation=glow_fill` に処理回数とバイト数が記録されます。`TEST_RUNNER_AGENTICOS_INTERPRETED_GLOW_FILL=1` を設定すると、この最適化を無効にして同じ解像度・再生時間でフレーム間隔を比較できます。
 
-配布版の `memcpy` と `memset` の命令列が一致し、メモリの権限と範囲が適合すると、Apple CPU が一括処理します。`desktop.log` の `native_bulk_memory` に呼び出し回数とバイト数が記録されます。入力待機中のデスクトップはタッチやキー入力で復帰し、Linux の待機期限に従います。Metal のフレームバッファは内容が変化したピクセル行をコピーします。`ipad_frame_transfer` で実際の転送量と全画面転送時の基準値を確認できます。
+配布版の `memcpy` と `memset` の命令列が一致し、メモリの権限と範囲が適合すると、Apple CPU が一括処理します。`desktop.log` の `native_bulk_memory` に呼び出し回数とバイト数が記録されます。入力待機中のデスクトップはタッチやキー入力で復帰し、Linux の待機期限に従います。Metal が最新のフレームバッファを読み終えると、互換レイヤーは内容が変わった 512 バイトのブロックだけをその場で更新します。GPU が読み取り中の場合は空きバッファを使用します。`ipad_frame_transfer` で実際の転送量と全画面転送時の基準値を確認できます。
 
 Linux がクリッピングとアンチエイリアス用データの更新を済ませ、命令とメモリ範囲が適合すると、Apple CPU が矩形を行単位で一括塗りつぶしします。`native_bulk_memory operation=rectangle_fill` に処理範囲が記録されます。`TEST_RUNNER_AGENTICOS_INTERPRETED_RECTANGLE=1` を設定して同じドラッグテストを再実行すれば、この処理の効果を比較できます。
 
@@ -68,9 +68,11 @@ Linux がクリッピングとアンチエイリアス用データの更新を�
 
 確保済みのアンチエイリアス用エッジデータを消去するとき、Apple CPU は権限と範囲の検査を通ったブロックを一括処理できます。`desktop.log` の `operation=edge_clear` を確認し、`TEST_RUNNER_AGENTICOS_INTERPRETED_EDGE_CLEAR=1` でインタープリター経由の動作と比較できます。
 
-命令とメモリ配置が一致し、外部レイヤーが使われていなければ、Apple CPU が画面の差分を検出できます。寸法、形式、レイヤーが変わる場合は Linux がフレームメモリを管理します。`native_damage` は比較回数と処理時間を記録します。`testDesktopWindowDragging` は実機でウインドウをドラッグして画面を保存します。`TEST_RUNNER_AGENTICOS_INTERPRETED_DAMAGE=1` でインタープリター経由に切り替えられます。ドラッグ時の間隔には Linux の再描画、差分検出、タッチ処理が含まれます。`present_ms` と `ipad_drawable_presented` で処理時間と実際の表示時刻を区別できます。
+命令とメモリ配置が一致し、外部レイヤーが使われていなければ、Apple CPU が画面の差分を検出できます。寸法、形式、レイヤーが変わる場合は Linux がフレームメモリを管理します。`native_damage` は比較回数と処理時間を記録します。`testDesktopWindowDragging` は実機でウインドウをドラッグして画面を保存します。`TEST_RUNNER_AGENTICOS_INTERPRETED_DAMAGE=1` でインタープリター経由に切り替えられます。ドラッグ時の間隔には Linux の再描画、差分検出、タッチ処理が含まれます。`present_ms` と `ipad_drawable_presented` で処理時間と実際の表示時刻を区別できます。 `TEST_RUNNER_AGENTICOS_DRAG_REPETITIONS=10` を設定すると、1 回の実機テストでウインドウを 10 往復ドラッグします。
 
 `testConversationFramePacing` は会話モードに切り替えてリボンを撮影します。シャットダウン後、環境の `desktop.log` で `ipad_drawable_presented` の実際の表示時刻と Metal の合成統計を確認できます。`TEST_RUNNER_AGENTICOS_PACING_SECONDS=65` は計測を 65 秒に延長し、`TEST_RUNNER_AGENTICOS_SOFTWARE_GRAPHICS=1` は比較用にソフトウェア合成を使用します。Linux 診断ではワーカー名に `renderer=vulkan` を使用します。実際のバックエンドはデバイス名 `Apple Metal` と `ipad_metal_composition` で確認できます。
+
+iPad の 64 ビット TCI インタープリターは、連続したレジスターでネイティブ関数に引数を渡し、呼び出し後も必要な値を保持します。定数の連続読み込みの直後にヘルパー呼び出しやメモリ書き込みがある場合は、これらをまとめて処理します。Linux のシステムコール番号と 6 個の引数は一括で読み取ります。描画コールバックもそれぞれのレジスターバッファを再利用します。macOS での検証には Unicorn バインディングを導入した Python を使い、同じソースからビルドした macOS ARM64 TCI ライブラリのディレクトリを `LIBUNICORN_PATH` に指定します。テストでは SIMD のテーブル参照、減算コールバック、タイムスライスをまたぐ演算結果、メモリ例外後の再開位置を確認します。[ネイティブ関数呼び出しテスト](Scripts/tci-call-smoke.py)
 
 ## macOS のスモークテスト
 

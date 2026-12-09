@@ -58,7 +58,7 @@ iPad App 會以所在螢幕的更新率設定顯示節奏，將 `CADisplayLink` 
 
 需要重繪整個桌面時，符合發行版指令與記憶體範圍檢查的光帶遮罩填色由 Apple CPU 整列寫入。`native_bulk_memory operation=glow_fill` 記錄處理次數與位元組數。可用 `TEST_RUNNER_AGENTICOS_INTERPRETED_GLOW_FILL=1` 只關閉這段加速，對照相同解析度及動畫時間的更新節奏。
 
-發行套件內的 `memcpy` 與 `memset` 通過指令特徵比對後，符合記憶體權限及區域範圍的大塊操作由 Apple CPU 執行。`desktop.log` 的 `native_bulk_memory` 記錄呼叫與位元組數。桌面等待觸控或鍵盤時會在輸入可用後喚醒，並遵守 Linux 的等待期限。Metal 畫格緩衝區只複製與各自現有內容不同的像素列區塊，`ipad_frame_transfer` 同時記錄實際複製量和整幀複製基準。
+發行套件內的 `memcpy` 與 `memset` 通過指令特徵比對後，符合記憶體權限及區域範圍的大塊操作由 Apple CPU 執行。`desktop.log` 的 `native_bulk_memory` 記錄呼叫與位元組數。桌面等待觸控或鍵盤時會在輸入可用後喚醒，並遵守 Linux 的等待期限。Metal 完成讀取後，相容層可直接更新最新的畫格緩衝區，只複製有變更的 512 位元組區塊。若 GPU 仍在讀取，就改用空閒緩衝區，`ipad_frame_transfer` 同時記錄實際複製量和整幀複製基準。
 
 符合發行版指令與記憶體範圍檢查的矩形填色，由 Apple CPU 批次寫入像素列。Linux 先完成裁切與反鋸齒資料更新。`native_bulk_memory operation=rectangle_fill` 記錄實際處理的填色範圍。可用 `TEST_RUNNER_AGENTICOS_INTERPRETED_RECTANGLE=1` 執行相同的拖曳測試，只關閉矩形填色加速。
 
@@ -68,9 +68,11 @@ iPad App 會以所在螢幕的更新率設定顯示節奏，將 `CADisplayLink` 
 
 清除已配置的反鋸齒邊緣資料時，Apple CPU 可批次處理通過記憶體權限與範圍檢查的區塊。可在 `desktop.log` 查看 `operation=edge_clear`，並用 `TEST_RUNNER_AGENTICOS_INTERPRETED_EDGE_CLEAR=1` 比對解譯路徑。
 
-指令與記憶體配置通過比對時，未使用外部圖層的桌面可在 Apple CPU 上執行畫面變更比對。尺寸、格式或圖層改變時，由 Linux 管理畫格記憶體。`native_damage` 記錄原生比對次數和處理時間。`testDesktopWindowDragging` 在實機拖動桌面視窗並擷取畫面，可用 `TEST_RUNNER_AGENTICOS_INTERPRETED_DAMAGE=1` 切換至解譯路徑做對照。拖曳樣本的畫格間隔包含 Linux 重繪、變更比對及觸控事件處理，可搭配 `present_ms` 和 `ipad_drawable_presented` 分辨每幀處理時間和實際上螢幕時間。
+指令與記憶體配置通過比對時，未使用外部圖層的桌面可在 Apple CPU 上執行畫面變更比對。尺寸、格式或圖層改變時，由 Linux 管理畫格記憶體。`native_damage` 記錄原生比對次數和處理時間。`testDesktopWindowDragging` 在實機拖動桌面視窗並擷取畫面，可用 `TEST_RUNNER_AGENTICOS_INTERPRETED_DAMAGE=1` 切換至解譯路徑做對照。拖曳樣本的畫格間隔包含 Linux 重繪、變更比對及觸控事件處理，可搭配 `present_ms` 和 `ipad_drawable_presented` 分辨每幀處理時間和實際上螢幕時間。 設定 `TEST_RUNNER_AGENTICOS_DRAG_REPETITIONS=10` 可在同一次實機測試連續來回拖曳十次。
 
 `testConversationFramePacing` 會切到對話模式並擷取光帶畫面。關機後可從該環境的 `desktop.log` 讀取 `ipad_drawable_presented` 的實際上螢幕時間與 Metal 合成統計。`TEST_RUNNER_AGENTICOS_PACING_SECONDS=65` 可延長動畫量測至 65 秒。可用 `TEST_RUNNER_AGENTICOS_SOFTWARE_GRAPHICS=1` 重跑軟體合成基準。Linux 的既有圖形診斷仍用 `renderer=vulkan` 標示工作程序，實際後端由 `Apple Metal` 裝置名稱和 `ipad_metal_composition` 確認。
+
+iPad 的 64 位元 TCI 解譯器以連續暫存器將參數傳給原生輔助函式，並保留呼叫後仍要使用的暫存器值。若連續載入常數後緊接著呼叫輔助函式或寫入記憶體，解譯器會合併處理這些指令。Linux 系統呼叫會一次讀取呼叫編號與六個參數，繪圖回呼也重複使用各自的暫存器緩衝區。開發時可用安裝了 Unicorn Python 綁定的 macOS Python 執行測試，將 `LIBUNICORN_PATH` 指向相同原始碼建置的 macOS ARM64 TCI 函式庫目錄。測試會比對 SIMD 查表、減法回呼、跨時間片的運算結果，以及記憶體例外後的續跑位置。[原生函式呼叫測試](Scripts/tci-call-smoke.py)
 
 ## macOS Smoke 測試
 

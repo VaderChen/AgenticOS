@@ -87,39 +87,61 @@ void aos_ipad_frame_presented(AOSiPadFrames *frames, uint64_t sequence, double t
     pthread_mutex_unlock(&frames->lock);
 }
 
+// Linux 的像素列緊密排列，Metal 的列尾可能有對齊填充。
+static size_t sync_frame_pixels(AOSiPadFrames *frames, unsigned slot, const uint8_t *source) {
+    const size_t row_bytes = frames->row_bytes;
+    uint8_t *target = frames->slots[slot];
+    size_t copied = 0;
+    for (unsigned row = 0; row < frames->height; ++row) {
+        uint8_t *dst = target + row * frames->pitch;
+        const uint8_t *src = source + row * row_bytes;
+        if (!frames->initialized[slot]) {
+            memcpy(dst, src, row_bytes);
+            copied += row_bytes;
+        } else if (memcmp(dst, src, row_bytes) != 0) {
+            const size_t block = 512;
+            for (size_t offset = 0; offset < row_bytes; offset += block) {
+                size_t remaining = row_bytes - offset;
+                size_t length = remaining < block ? remaining : block;
+                if (memcmp(dst + offset, src + offset, length) == 0) continue;
+                memcpy(dst + offset, src + offset, length);
+                copied += length;
+            }
+        }
+    }
+    return copied;
+}
+
+static bool update_frame(AOSiPadFrames *frames, const uint8_t *source) {
+    // 呼叫端持鎖。Metal 已用完的最新畫格可以直接更新。
+    const unsigned latest = frames->latest;
+    unsigned slot = latest;
+    if (frames->rendering[latest]) {
+        for (slot = 0; slot < 3 && frames->rendering[slot]; ++slot) {}
+        if (slot == 3) return false;
+        const uint8_t *current = frames->slots[latest];
+        unsigned row = 0;
+        while (row < frames->height &&
+               memcmp(current + row * frames->pitch, source + row * frames->row_bytes, frames->row_bytes) == 0)
+            ++row;
+        if (row == frames->height) return false;
+    }
+    const size_t copied = sync_frame_pixels(frames, slot, source);
+    // 輪替時，舊緩衝區可能恰好與新畫面相同，仍須發布新的序號。
+    if (!copied && slot == latest) return false;
+    frames->copied_bytes += copied;
+    frames->initialized[slot] = true;
+    frames->latest = slot;
+    frames->sequence++;
+    return true;
+}
+
 static PyObject *publish_frame(PyObject *capsule, PyObject *address) {
     AOSiPadFrames *frames = PyCapsule_GetPointer(capsule, "AgenticOS.Frames");
     const void *pixels = PyLong_AsVoidPtr(address);
     if (!frames || PyErr_Occurred()) return NULL;
-    bool published = false;
     pthread_mutex_lock(&frames->lock);
-    const uint8_t *source = pixels;
-    const uint8_t *current = frames->slots[frames->latest];
-    size_t row_bytes = frames->row_bytes, pitch = frames->pitch;
-    bool changed = !frames->sequence;
-    for (unsigned row = 0; !changed && row < frames->height; ++row) {
-        changed = memcmp(current + row * pitch, source + row * row_bytes, row_bytes) != 0;
-    }
-    if (changed) {
-        for (unsigned slot = 0; slot < 3; ++slot) {
-            if (slot == frames->latest || frames->rendering[slot]) continue;
-            uint8_t *target = frames->slots[slot];
-            // Linux 緊密排列像素，Metal 每列依硬體規則對齊。只複製實際變更的列。
-            for (unsigned row = 0; row < frames->height; ++row) {
-                uint8_t *dst = target + row * pitch;
-                const uint8_t *src = source + row * row_bytes;
-                if (!frames->initialized[slot] || memcmp(dst, src, row_bytes)) {
-                    memcpy(dst, src, row_bytes);
-                    frames->copied_bytes += row_bytes;
-                }
-            }
-            frames->initialized[slot] = true;
-            frames->latest = slot;
-            frames->sequence++;
-            published = true;
-            break;
-        }
-    }
+    bool published = update_frame(frames, pixels);
     pthread_mutex_unlock(&frames->lock);
     if (published) {
         static const uint8_t update[] = {0xa5, 0x5a, 0xff, 0, 0};

@@ -122,12 +122,17 @@ final class iPadDesktopUITests: XCTestCase {
         coords.point(105, 360).tap()
         let title = coords.point(coords.logical.width / 2 - 62, coords.logical.height / 2 - 109)
         let newTitle = coords.point(coords.logical.width / 2 + 138, coords.logical.height / 2 + 31)
-        title.press(forDuration: 0.1, thenDragTo: newTitle, withVelocity: .slow, thenHoldForDuration: 0)
-        let evidence = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        evidence.name = "iPad 拖動電源視窗後"
-        evidence.lifetime = .keepAlways
-        add(evidence)
-        newTitle.press(forDuration: 0.1, thenDragTo: title, withVelocity: .slow, thenHoldForDuration: 0)
+        let repetitions = ProcessInfo.processInfo.environment["AGENTICOS_DRAG_REPETITIONS"].flatMap(Int.init) ?? 1
+        for repetition in 0..<min(20, max(1, repetitions)) {
+            title.press(forDuration: 0.1, thenDragTo: newTitle, withVelocity: .slow, thenHoldForDuration: 0)
+            if repetition == 0 {
+                let evidence = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+                evidence.name = "iPad 拖動電源視窗後"
+                evidence.lifetime = .keepAlways
+                add(evidence)
+            }
+            newTitle.press(forDuration: 0.1, thenDragTo: title, withVelocity: .slow, thenHoldForDuration: 0)
+        }
         coords.powerOff.tap()
         XCTAssertTrue(launcher.waitForExistence(timeout: 15), app.debugDescription)
     }

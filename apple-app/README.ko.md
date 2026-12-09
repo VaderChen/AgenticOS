@@ -58,7 +58,7 @@ iPad의 Metal 경로와 PC의 Vulkan 경로는 빛 띠의 밝은 선을 패널 �
 
 전체 데스크톱을 다시 그릴 때 릴리스 명령과 메모리 범위 검사를 통과한 빛 띠 마스크는 Apple CPU가 행 단위로 채웁니다. `native_bulk_memory operation=glow_fill`에서 처리 횟수와 바이트 수를 확인할 수 있습니다. `TEST_RUNNER_AGENTICOS_INTERPRETED_GLOW_FILL=1`를 설정하면 이 최적화를 끄고 동일한 해상도와 재생 시간에서 프레임 간격을 비교할 수 있습니다.
 
-릴리스의 `memcpy` 및 `memset` 명령이 일치하고 메모리 권한과 범위가 맞으면 Apple CPU가 대량 연산을 처리합니다. `desktop.log`의 `native_bulk_memory`에 호출 횟수와 바이트 수가 기록됩니다. 입력 대기 중에는 터치나 키 입력이 데스크톱을 깨우며 Linux의 대기 기한을 따릅니다. Metal 프레임버퍼는 내용이 달라진 픽셀 행을 복사하며 `ipad_frame_transfer`에서 실제 복사량과 전체 프레임 복사 기준값을 확인할 수 있습니다.
+릴리스의 `memcpy` 및 `memset` 명령이 일치하고 메모리 권한과 범위가 맞으면 Apple CPU가 대량 연산을 처리합니다. `desktop.log`의 `native_bulk_memory`에 호출 횟수와 바이트 수가 기록됩니다. 입력 대기 중에는 터치나 키 입력이 데스크톱을 깨우며 Linux의 대기 기한을 따릅니다. Metal이 최신 프레임버퍼를 다 읽으면 호환 계층은 변경된 512바이트 블록만 제자리에서 갱신합니다. GPU가 읽는 중이면 다른 빈 버퍼를 사용합니다. `ipad_frame_transfer`에서 실제 복사량과 전체 프레임 복사 기준값을 확인할 수 있습니다.
 
 Linux가 클리핑과 안티앨리어싱 데이터 갱신을 마친 뒤 명령과 메모리 범위가 일치하면 Apple CPU가 사각형 영역을 여러 픽셀 행 단위로 채웁니다. `native_bulk_memory operation=rectangle_fill`은 처리 범위를 기록합니다. `TEST_RUNNER_AGENTICOS_INTERPRETED_RECTANGLE=1`를 설정하고 같은 드래그 테스트를 실행하면 이 최적화의 효과를 비교할 수 있습니다.
 
@@ -68,9 +68,11 @@ Linux가 클리핑과 안티앨리어싱 데이터 갱신을 마친 뒤 명령�
 
 이미 할당한 안티앨리어싱 에지 데이터를 지울 때는 메모리 권한과 범위를 확인한 블록을 Apple CPU가 일괄 처리할 수 있습니다. `desktop.log`의 `operation=edge_clear`를 확인하고 `TEST_RUNNER_AGENTICOS_INTERPRETED_EDGE_CLEAR=1`로 인터프리터 경로와 비교합니다.
 
-명령과 메모리 배치가 일치하고 외부 레이어를 사용하지 않으면 Apple CPU가 데스크톱의 변경 영역을 찾을 수 있습니다. 크기, 형식 또는 레이어가 바뀔 때는 Linux가 프레임 메모리를 관리합니다. `native_damage`은 비교 횟수와 소요 시간을 기록합니다. `testDesktopWindowDragging`는 실기기에서 창을 끌고 화면을 캡처합니다. `TEST_RUNNER_AGENTICOS_INTERPRETED_DAMAGE=1`로 인터프리터 경로를 선택할 수 있습니다. 드래그 프레임 간격에는 Linux의 다시 그리기, 변경 영역 비교, 터치 처리가 포함됩니다. `present_ms`와 `ipad_drawable_presented`를 비교하면 처리 시간과 실제 표시 시점을 구분할 수 있습니다.
+명령과 메모리 배치가 일치하고 외부 레이어를 사용하지 않으면 Apple CPU가 데스크톱의 변경 영역을 찾을 수 있습니다. 크기, 형식 또는 레이어가 바뀔 때는 Linux가 프레임 메모리를 관리합니다. `native_damage`은 비교 횟수와 소요 시간을 기록합니다. `testDesktopWindowDragging`는 실기기에서 창을 끌고 화면을 캡처합니다. `TEST_RUNNER_AGENTICOS_INTERPRETED_DAMAGE=1`로 인터프리터 경로를 선택할 수 있습니다. 드래그 프레임 간격에는 Linux의 다시 그리기, 변경 영역 비교, 터치 처리가 포함됩니다. `present_ms`와 `ipad_drawable_presented`를 비교하면 처리 시간과 실제 표시 시점을 구분할 수 있습니다. `TEST_RUNNER_AGENTICOS_DRAG_REPETITIONS=10`을 설정하면 한 번의 실기기 테스트에서 창을 열 번 왕복해 드래그합니다.
 
 `testConversationFramePacing`은 대화 모드로 전환하고 빛 띠를 캡처합니다. 종료 후 해당 환경의 `desktop.log`에서 `ipad_drawable_presented`의 실제 표시 시각과 Metal 합성 통계를 확인할 수 있습니다. `TEST_RUNNER_AGENTICOS_PACING_SECONDS=65`로 측정을 65초로 연장하거나 `TEST_RUNNER_AGENTICOS_SOFTWARE_GRAPHICS=1`로 소프트웨어 합성 기준을 측정합니다. Linux 그래픽 진단은 작업자를 `renderer=vulkan`으로 표시합니다. 실제 백엔드는 `Apple Metal` 장치 이름과 `ipad_metal_composition`에서 확인합니다.
+
+iPad의 64비트 TCI 인터프리터는 연속된 레지스터로 네이티브 함수에 인수를 전달하며 호출 후에도 필요한 레지스터 값을 유지합니다. 연속된 상수 로드 뒤에 함수 호출이나 메모리 쓰기가 오면 인터프리터가 이 명령들을 함께 처리합니다. Linux 시스템 호출은 호출 번호와 인수 6개를 한 번에 읽습니다. 그래픽 콜백도 각자의 레지스터 버퍼를 재사용합니다. macOS에서 검증할 때는 Unicorn 바인딩을 설치한 Python을 사용하고 `LIBUNICORN_PATH`를 같은 소스로 빌드한 macOS ARM64 TCI 라이브러리 디렉터리로 지정합니다. 테스트는 SIMD 테이블 조회, 뺄셈 콜백, 시간 분할 전후의 연산 결과와 메모리 오류 후 재개 위치를 확인합니다. [네이티브 함수 호출 테스트](Scripts/tci-call-smoke.py)
 
 ## macOS 스모크 테스트
 

@@ -10,6 +10,8 @@ from unicorn.arm64_const import (UC_ARM64_REG_LR, UC_ARM64_REG_PC, UC_ARM64_REG_
                                 UC_ARM64_REG_X2, UC_ARM64_REG_X3, UC_ARM64_REG_X4, UC_ARM64_REG_X5,
                                 UC_ARM64_REG_X11, UC_ARM64_REG_X22)
 
+from native_memory import RegisterBatch
+
 
 MAX_TRANSFER = 3 * 4096 * 2160 * 4
 FRAME_REQUEST = struct.Struct("<26I")
@@ -84,6 +86,9 @@ class GraphicsSocket:
 class OrbAnimation:
     def __init__(self, process, blit):
         self.process = process
+        self.blit_registers = RegisterBatch((
+            UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_X3,
+            UC_ARM64_REG_X4, UC_ARM64_REG_X5, UC_ARM64_REG_LR))
         self.blit = blit
         self.mappings = {}
         self.hooks = []
@@ -140,9 +145,7 @@ class OrbAnimation:
         try:
             if uc.mem_read(address, len(code)) != code:
                 return
-            mask, frame, raster, samples, panel, stride, resume = uc.reg_read_batch((
-                UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_X3,
-                UC_ARM64_REG_X4, UC_ARM64_REG_X5, UC_ARM64_REG_LR))
+            mask, frame, raster, samples, panel, stride, resume = self.blit_registers.read(uc)
             rows, runs, height, count, _ = struct.unpack("<QQIII", uc.mem_read(mask, 28))
             if not 0 < height <= 4096 or count > 16384:
                 return

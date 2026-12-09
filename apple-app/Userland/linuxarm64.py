@@ -23,7 +23,7 @@ from unicorn.arm64_const import (UC_ARM64_REG_PC, UC_ARM64_REG_SP, UC_ARM64_REG_
 
 from devices import Framebuffer, InputDevice
 from graphics_service import FRAME_REQUEST, GraphicsSocket, GraphicsTransfer, OrbAnimation
-from native_memory import NativeMemory, apple_acceleration
+from native_memory import NativeMemory, RegisterBatch, apple_acceleration
 from network import InterfaceSocket, LinuxNetwork, RouteSocket, SocketState, SocketWait, linux_errno, poll_host
 
 
@@ -91,6 +91,7 @@ class LinuxProcess:
         self.framebuffer = Framebuffer(self.profile / "framebuffer.bin", width, height, present)
         self.events = InputDevice(width, height)
         self.native_memory = NativeMemory()
+        self.syscall_registers = RegisterBatch((UC_ARM64_REG_X8, *range(UC_ARM64_REG_X0, UC_ARM64_REG_X0 + 6)))
         self.graphics = graphics[0] if graphics else None
         self.native_orb = OrbAnimation(self, graphics[1]) if graphics else None
         self.native_damage = graphics[2] if graphics and len(graphics) > 2 else None
@@ -222,8 +223,7 @@ class LinuxProcess:
             self.stopped = f"ARM64 exception {kind} at {uc.reg_read(UC_ARM64_REG_PC):#x}"
             uc.emu_stop()
             return
-        operation = uc.reg_read(UC_ARM64_REG_X8)
-        args = [uc.reg_read(UC_ARM64_REG_X0 + index) for index in range(6)]
+        operation, *args = self.syscall_registers.read(uc)
         call = self.calls.get(operation, self.unsupported)
         result = self.invoke(call, *args)
         if self.trace:

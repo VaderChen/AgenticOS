@@ -1,0 +1,67 @@
+--- a/qemu/target/arm/unicorn.h
++++ b/qemu/target/arm/unicorn.h
+@@ -7,6 +7,7 @@
+ // functions to read & write registers
+ uc_err reg_read_arm(void *env, int mode, unsigned int regid, void *value,
+                     size_t *size);
++uint64_t *aos_aarch64_xregs(void *env);
+ uc_err reg_read_aarch64(void *env, int mode, unsigned int regid, void *value,
+                         size_t *size);
+ uc_err reg_write_arm(void *env, int mode, unsigned int regid, const void *value,
+--- a/qemu/target/arm/unicorn_aarch64.c
++++ b/qemu/target/arm/unicorn_aarch64.c
+@@ -12,6 +12,12 @@
+ #include "unicorn.h"
+
+ ARMCPU *cpu_aarch64_init(struct uc_struct *uc);
++
++/* 與 reg_read、reg_write 共用同一份 CPU 狀態；僅在此次呼叫期間使用。 */
++uint64_t *aos_aarch64_xregs(void *env)
++{
++    return ((CPUARMState *)env)->xregs;
++}
+
+ static void arm64_set_pc(struct uc_struct *uc, uint64_t address)
+ {
+--- a/uc.c
++++ b/uc.c
+@@ -634,9 +634,19 @@
+     int mode = uc->mode;
+     int i;
+
++#ifdef UNICORN_HAS_ARM64
++    uint64_t *xregs = uc->arch == UC_ARCH_ARM64 ? aos_aarch64_xregs(env) : NULL;
++#endif
+     for (i = 0; i < count; i++) {
+         unsigned int regid = regs[i];
+         void *value = vals[i];
++#ifdef UNICORN_HAS_ARM64
++        unsigned xreg = regid - UC_ARM64_REG_X0;
++        if (xregs && xreg <= 28) {
++            memcpy(value, xregs + xreg, sizeof(*xregs));
++            continue;
++        }
++#endif
+         size_t size = (size_t)-1;
+         uc_err err = reg_read(env, mode, regid, value, &size);
+         if (err) {
+@@ -660,9 +670,19 @@
+     int setpc = 0;
+     int i;
+
++#ifdef UNICORN_HAS_ARM64
++    uint64_t *xregs = uc->arch == UC_ARCH_ARM64 ? aos_aarch64_xregs(env) : NULL;
++#endif
+     for (i = 0; i < count; i++) {
+         unsigned int regid = regs[i];
+         const void *value = vals[i];
++#ifdef UNICORN_HAS_ARM64
++        unsigned xreg = regid - UC_ARM64_REG_X0;
++        if (xregs && xreg <= 28) {
++            memcpy(xregs + xreg, value, sizeof(*xregs));
++            continue;
++        }
++#endif
+         size_t size = (size_t)-1;
+         uc_err err = reg_write(env, mode, regid, value, &size, &setpc);
+         if (err) {

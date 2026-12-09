@@ -1,4 +1,4 @@
-"""在原始指令符合建置時驗證的函式時，將批次記憶體操作交給 Apple CPU。"""
+"""提供 ARM64 暫存器批次讀取與通過指令驗證的原生繪圖操作。"""
 
 import ctypes
 import hashlib
@@ -8,10 +8,32 @@ import time
 from pathlib import Path
 
 from unicorn import UC_HOOK_CODE, UC_PROT_EXEC, UcError
-from unicorn.arm64_const import (UC_ARM64_REG_LR, UC_ARM64_REG_PC, UC_ARM64_REG_X0, UC_ARM64_REG_X1,
+from unicorn.arm64_const import (UC_ARM64_REG_FP, UC_ARM64_REG_LR, UC_ARM64_REG_PC, UC_ARM64_REG_X0, UC_ARM64_REG_X1,
                                 UC_ARM64_REG_X2, UC_ARM64_REG_X3, UC_ARM64_REG_X4, UC_ARM64_REG_X5,
-                                UC_ARM64_REG_X6)
+                                UC_ARM64_REG_X6, UC_ARM64_REG_X28)
 from unicorn.unicorn_py3.unicorn import uclib
+
+
+class RegisterBatch:
+    """重複讀取同一組 64 位元 ARM64 一般暫存器。每個工作階段各自持有緩衝區。"""
+
+    def __init__(self, registers):
+        registers = tuple(registers)
+        if any(not (UC_ARM64_REG_X0 <= reg <= UC_ARM64_REG_X28 or reg in (UC_ARM64_REG_FP, UC_ARM64_REG_LR))
+               for reg in registers):
+            raise ValueError("批次緩衝區只接受 X0 至 X30 一般暫存器")
+        count = len(registers)
+        self.registers = (ctypes.c_int * count)(*registers)
+        self.values = (ctypes.c_uint64 * count)()
+        base = ctypes.addressof(self.values)
+        stride = ctypes.sizeof(ctypes.c_uint64)
+        self.pointers = (ctypes.c_void_p * count)(*(base + i * stride for i in range(count)))
+
+    def read(self, uc):
+        status = uclib.uc_reg_read_batch(uc._uch, self.registers, self.pointers, len(self.values))
+        if status:
+            raise UcError(status)
+        return self.values[:]
 
 
 def apple_acceleration(executable):
@@ -182,7 +204,7 @@ class NativeMemory:
             if not code or any(not data or uc.mem_read(address, len(data)) != data for address, data in code):
                 return
             resolver = ctypes.cast(view, ctypes.c_void_p).value
-            registers = (*inputs, UC_ARM64_REG_LR)
+            registers = RegisterBatch((*inputs, UC_ARM64_REG_LR))
             timing = {"calls": 0, "ns": 0}
 
             def graphics_hook(guest, _address, _size, _data):
@@ -190,7 +212,7 @@ class NativeMemory:
                     mapped = view(guest._uch, address, len(data), UC_PROT_EXEC)
                     if not mapped or ctypes.string_at(mapped, len(data)) != data:
                         return
-                *parameters, resume = guest.reg_read_batch(registers)
+                *parameters, resume = registers.read(guest)
                 start = time.monotonic_ns()
                 result = callback(resolver, guest._uch.value, *parameters)
                 if result is not None:

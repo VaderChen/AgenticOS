@@ -1,0 +1,129 @@
+--- a/qemu/tcg/tci/tcg-target.h
++++ b/qemu/tcg/tci/tcg-target.h
+@@ -55,6 +55,13 @@
+ #ifdef CONFIG_DEBUG_TCG
+ /* Enable debug output. */
+ #define CONFIG_DEBUG_TCG_INTERPRETER
++#endif
++
++/* 64 位元 TCI 內部指令；保留 UINT8_MAX 給既有的 WASM 入口。 */
++#if TCG_TARGET_REG_BITS == 64 && !defined(CONFIG_DEBUG_TCG) && !defined(CONFIG_TCI_WASM_TIER)
++#define TCI_CONSTANT_RUNS
++#define TCI_CONST32_RUN NB_OPS
++#define TCI_CONST64_RUN (NB_OPS + 1)
+ #endif
+
+ /* Optional instructions. */
+--- a/qemu/tcg/tci/tcg-target.inc.c
++++ b/qemu/tcg/tci/tcg-target.inc.c
+@@ -421,6 +421,35 @@
+     }
+ }
+
++#ifdef TCI_CONSTANT_RUNS
++/* 僅修改連續指令的第一個標頭。其餘位址仍可作為分支目標或單步續跑位置。 */
++static void tci_combine_constants(uint8_t *cursor, uint8_t *end)
++{
++    uint8_t *first = NULL;
++    QEMU_BUILD_BUG_ON(TCI_CONST64_RUN >= UINT8_MAX);
++    while (end - cursor >= 2) {
++        unsigned length = cursor[1];
++        if (length < 2 || length > end - cursor) {
++            return;
++        }
++        if ((*cursor == INDEX_op_movi_i32 && length == 3 + sizeof(uint32_t)) ||
++            (*cursor == INDEX_op_movi_i64 && length == 3 + sizeof(uint64_t))) {
++            if (!first) {
++                first = cursor;
++            }
++        } else {
++            if (first && cursor - first <= UINT8_MAX &&
++                (*cursor == INDEX_op_call || *cursor == INDEX_op_st_i64)) {
++                *first = (*first == INDEX_op_movi_i32) ? TCI_CONST32_RUN : TCI_CONST64_RUN;
++                first[1] = cursor - first;
++            }
++            first = NULL;
++        }
++        cursor += length;
++    }
++}
++#endif
++
+ /* Write opcode. */
+ static void tcg_out_op_t(TCGContext *s, TCGOpcode op)
+ {
+--- a/qemu/tcg/tcg.c
++++ b/qemu/tcg/tcg.c
+@@ -3940,6 +3940,9 @@
+         return -2;
+     }
+
++#ifdef TCI_CONSTANT_RUNS
++    tci_combine_constants(s->code_buf, s->code_ptr);
++#endif
+     /* flush instruction cache */
+     flush_icache_range((uintptr_t)s->code_buf, (uintptr_t)s->code_ptr);
+
+--- a/qemu/tcg/tci.c
++++ b/qemu/tcg/tci.c
+@@ -551,7 +551,7 @@
+     tci_assert(tb_ptr);
+
+     for (;;) {
+-        TCGOpcode opc = tb_ptr[0];
++        unsigned opc = tb_ptr[0];
+ #if defined(CONFIG_DEBUG_TCG) && !defined(NDEBUG)
+         uint8_t op_size = tb_ptr[1];
+         uint8_t *old_code_ptr = tb_ptr;
+@@ -578,6 +578,9 @@
+          * as it backs native return addresses up into the calling insn. */
+         tci_tb_ptr = (uintptr_t)tb_ptr;
+
++#ifdef TCI_CONSTANT_RUNS
++execute_opcode:
++#endif
+         switch (opc) {
+ #ifdef CONFIG_TCI_WASM_TIER
+         case UINT8_MAX: {
+@@ -1393,6 +1396,41 @@
+                 tcg_abort();
+             }
+             break;
++#ifdef TCI_CONSTANT_RUNS
++        case TCI_CONST32_RUN:
++        case TCI_CONST64_RUN: {
++            uint8_t *terminal = tb_ptr - 2 + tb_ptr[-1];
++            bool wide = opc == TCI_CONST64_RUN;
++            for (;;) {
++                TCGReg dest = *tb_ptr++;
++                if (wide) {
++                    uint64_t value;
++                    memcpy(&value, tb_ptr, sizeof(value));
++                    tci_write_reg64(regs, dest, value);
++                    tb_ptr += sizeof(value);
++                } else {
++                    uint32_t value;
++                    memcpy(&value, tb_ptr, sizeof(value));
++                    tci_write_reg32(regs, dest, value);
++                    tb_ptr += sizeof(value);
++                }
++                if (tb_ptr == terminal) {
++                    break;
++                }
++                wide = *tb_ptr == INDEX_op_movi_i64;
++                tb_ptr += 2;
++            }
++            /* 呼叫或寫入前更新原始位元碼位置，保留 GETPC 的例外恢復語意。 */
++            tb_ptr = terminal + 2;
++            tci_tb_ptr = (uintptr_t)tb_ptr;
++            if (*terminal == INDEX_op_call) {
++                opc = INDEX_op_call;
++                goto execute_opcode;
++            }
++            opc = INDEX_op_st_i64;
++            goto execute_opcode;
++        }
++#endif
+         case INDEX_op_mb:
+             /* Ensure ordering for all kinds */
+             smp_mb();
