@@ -21,12 +21,19 @@ uint64_t aos_desktop_pixels(uint32_t *destination, uint64_t after);
 
 int aos_ipad_unpack(const char *home, const char *modules, const char *engine, const char *archive, const char *destination);
 typedef struct AOSiPadFrames AOSiPadFrames;
+typedef void (*AOSiPadFrameUpdate)(void *context);
 AOSiPadFrames *aos_ipad_frames_create(void *first, void *second, void *third,
                                      unsigned width, unsigned height, size_t pitch);
+void aos_ipad_frames_bind_buffers(AOSiPadFrames *frames, void *first, void *second, void *third);
+void aos_ipad_frames_set_update(AOSiPadFrames *frames, AOSiPadFrameUpdate update, void *context);
 void aos_ipad_frames_destroy(AOSiPadFrames *frames);
+bool aos_ipad_frame_available(AOSiPadFrames *frames, uint64_t after);
 int aos_ipad_frame_acquire(AOSiPadFrames *frames, uint64_t after, uint64_t *sequence);
 void aos_ipad_frame_release(AOSiPadFrames *frames, int slot);
-void aos_ipad_frame_presented(AOSiPadFrames *frames, uint64_t sequence, double time);
+bool aos_ipad_frame_is_fifo(AOSiPadFrames *frames, int slot, uint64_t sequence);
+void aos_ipad_frame_submit_fifo(AOSiPadFrames *frames, int slot, uint64_t attempt);
+void aos_ipad_frame_presented(AOSiPadFrames *frames, int slot, uint64_t sequence,
+                              uint64_t attempt, bool fifo, double time);
 int aos_ipad_run(const char *home, const char *modules, const char *engine, const char *root,
                  const char *profile, int control, int wire, int log, AOSiPadFrames *frames);
 

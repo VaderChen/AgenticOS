@@ -1,0 +1,183 @@
+--- a/qemu/target/arm/translate-a64.c
++++ b/qemu/target/arm/translate-a64.c
+@@ -2909,6 +2909,24 @@
+         gen_check_sp_alignment(s);
+     }
+ 
++#if defined(CONFIG_TCG_INTERPRETER) && TCG_TARGET_REG_BITS == 64 && !defined(CONFIG_TCI_WASM_TIER) && !defined(CONFIG_DEBUG_TCG)
++    TCGLabel *pair_done = NULL;
++    if (!is_vector && s->be_data == MO_LE &&
++        !(tb_cflags(s->base.tb) & CF_PARALLEL)) {
++        pair_done = gen_new_label(tcg_ctx);
++        TCGv_i32 word = tcg_const_i32(tcg_ctx, insn);
++        TCGv_i32 idx = tcg_const_i32(tcg_ctx, get_mem_index(s));
++        TCGv_i32 ok = tcg_temp_new_i32(tcg_ctx);
++        TCGv_ptr env = tcg_const_ptr(tcg_ctx, s->uc->cpu->env_ptr);
++        gen_helper_tci_try_gpr_pair(tcg_ctx, ok, env, word, idx);
++        tcg_temp_free_ptr(tcg_ctx, env);
++        tcg_gen_brcondi_i32(tcg_ctx, TCG_COND_NE, ok, 0, pair_done);
++        tcg_temp_free_i32(tcg_ctx, word);
++        tcg_temp_free_i32(tcg_ctx, idx);
++        tcg_temp_free_i32(tcg_ctx, ok);
++    }
++#endif
++
+     dirty_addr = read_cpu_reg_sp(s, rn, 1);
+     if (!postindex) {
+         tcg_gen_addi_i64(tcg_ctx, dirty_addr, dirty_addr, offset);
+@@ -2960,6 +2978,11 @@
+         }
+         tcg_gen_mov_i64(tcg_ctx, cpu_reg_sp(s, rn), dirty_addr);
+     }
++#if defined(CONFIG_TCG_INTERPRETER) && TCG_TARGET_REG_BITS == 64 && !defined(CONFIG_TCI_WASM_TIER) && !defined(CONFIG_DEBUG_TCG)
++    if (pair_done) {
++        gen_set_label(tcg_ctx, pair_done);
++    }
++#endif
+ }
+ 
+ /*
+--- a/qemu/target/arm/helper-a64.h
++++ b/qemu/target/arm/helper-a64.h
+@@ -16,6 +16,9 @@
+  * You should have received a copy of the GNU Lesser General Public
+  * License along with this library; if not, see <http://www.gnu.org/licenses/>.
+  */
++#if defined(CONFIG_TCG_INTERPRETER) && TCG_TARGET_REG_BITS == 64 && !defined(CONFIG_TCI_WASM_TIER) && !defined(CONFIG_DEBUG_TCG)
++DEF_HELPER_3(tci_try_gpr_pair, i32, env, i32, i32)
++#endif
+ DEF_HELPER_FLAGS_2(udiv64, TCG_CALL_NO_RWG_SE, i64, i64, i64)
+ DEF_HELPER_FLAGS_2(sdiv64, TCG_CALL_NO_RWG_SE, s64, s64, s64)
+ DEF_HELPER_FLAGS_1(rbit64, TCG_CALL_NO_RWG_SE, i64, i64)
+--- a/qemu/tcg/tcg.c
++++ b/qemu/tcg/tcg.c
+@@ -3766,6 +3766,14 @@
+         if (func_addr == (tcg_insn_unit *)HELPER(check_exit_request) &&
+             nb_iargs == 2 && literals[0] == (uintptr_t)s->uc && !literals[1]) {
+             tcg_out_op_t(s, TCI_CHECK_EXIT);
++#ifdef TCI_GPR_PAIR
++        } else if (func_addr == (tcg_insn_unit *)HELPER(tci_try_gpr_pair) &&
++                   nb_iargs == 3 && literals[0] == (uintptr_t)s->uc->cpu->env_ptr) {
++            QEMU_BUILD_BUG_ON(TCI_GPR_PAIR >= UINT8_MAX);
++            tcg_out_op_t(s, TCI_GPR_PAIR);
++            tcg_out32(s, literals[1]);
++            tcg_out8(s, literals[2]);
++#endif
+         } else if (func_addr == (tcg_insn_unit *)HELPER(tci_hookcode) &&
+                    nb_iargs == 5 && counter && s->uc->count_hook_is_block &&
+                    literals[0] == (uintptr_t)counter->callback && literals[1] == (uintptr_t)s->uc) {
+--- a/qemu/tcg/tci.c
++++ b/qemu/tcg/tci.c
+@@ -428,12 +428,11 @@
+ /* The same no-flags TLB hit used by the JIT backends. Watched pages,
+  * device accesses, dirty/code pages and misses retain the existing helpers.
+  * Global memory hooks need helpers when page-specific interception is off. */
+-static inline void *tci_tlb_pointer(CPUArchState *env, target_ulong addr,
+-                                    TCGMemOpIdx oi, bool store)
++static inline void *tci_ram_span(CPUArchState *env, target_ulong addr,
++                                 TCGMemOpIdx oi, bool store, unsigned size)
+ {
+     struct uc_struct *uc = env->uc;
+     MemOp op = get_memop(oi);
+-    unsigned size = memop_size(op);
+     target_ulong last = addr + size - 1;
+     unsigned align = (1u << get_alignment_bits(op)) - 1;
+     CPUTLBEntry *entry;
+@@ -468,6 +467,70 @@
+     }
+     return (void *)((uintptr_t)addr + entry->addend);
+ }
++
++static inline void *tci_tlb_pointer(CPUArchState *env, target_ulong addr,
++                                    TCGMemOpIdx oi, bool store)
++{
++    return tci_ram_span(env, addr, oi, store, memop_size(get_memop(oi)));
++}
++
++#if defined(TARGET_AARCH64) && TCG_TARGET_REG_BITS == 64 && !defined(CONFIG_TCI_WASM_TIER) && !defined(CONFIG_DEBUG_TCG)
++uint32_t HELPER(tci_try_gpr_pair)(CPUArchState *env, uint32_t insn, uint32_t idx)
++{
++    unsigned rn = (insn >> 5) & 31, rt = insn & 31, rt2 = (insn >> 10) & 31;
++    unsigned mode = (insn >> 23) & 3;
++    bool store = !(insn & (1u << 22));
++    unsigned width = (insn >> 31) ? 8 : 4;
++    uint64_t offset = (uint64_t)sextract32(insn, 15, 7) * width;
++    uint64_t base = env->xregs[rn];
++    uint64_t addr = mode == 1 ? base : base + offset;
++    if ((addr >> 56) || (addr & (width - 1)) || env->uc->snapshot_level || env->uc->embedder_page_hooks ||
++        env->uc->embedder_insn_filter || env->uc->embedder_restart_request ||
++        cpu_loop_exit_requested(env->uc->cpu) || HOOK_EXISTS(env->uc, UC_HOOK_TCG_OPCODE)) {
++        return 0;
++    }
++    /* 整組位於同一普通資料頁才可直接完成。兩個值都取得後才寫回暫存器。 */
++    TCGMemOpIdx oi = make_memop_idx(width == 8 ? MO_64 : MO_32, idx);
++    uint8_t *ram = tci_ram_span(env, addr, oi, store, width * 2);
++    if (!ram) {
++        return 0;
++    }
++    if (store) {
++        uint64_t a = rt == 31 ? 0 : env->xregs[rt];
++        uint64_t b = rt2 == 31 ? 0 : env->xregs[rt2];
++        if (width == 8) {
++            stq_le_p(ram, a);
++            stq_le_p(ram + 8, b);
++        } else {
++            stl_le_p(ram, a);
++            stl_le_p(ram + 4, b);
++        }
++    } else {
++        uint64_t a, b;
++        if (width == 8) {
++            a = ldq_le_p(ram);
++            b = ldq_le_p(ram + 8);
++        } else {
++            a = (uint32_t)ldl_le_p(ram);
++            b = (uint32_t)ldl_le_p(ram + 4);
++            if (insn & (1u << 30)) {
++                a = (int32_t)a;
++                b = (int32_t)b;
++            }
++        }
++        if (rt2 != 31) {
++            env->xregs[rt2] = b;
++        }
++        if (rt != 31) {
++            env->xregs[rt] = a;
++        }
++    }
++    if (mode & 1) {
++        env->xregs[rn] = base + offset;
++    }
++    return 1;
++}
++#endif
+ 
+ #define TCI_LOAD(name, type, load, slow) \
+ static inline type name(CPUArchState *env, target_ulong addr, \
+@@ -685,6 +748,14 @@
+             }
+             break;
+ #ifdef TCI_LITERAL_CALL
++#ifdef TCI_GPR_PAIR
++        case TCI_GPR_PAIR: {
++            uint32_t insn = tci_read_i32(&tb_ptr);
++            unsigned idx = *tb_ptr++;
++            tci_write_reg32(regs, TCG_REG_R0, HELPER(tci_try_gpr_pair)(env, insn, idx));
++            break;
++        }
++#endif
+         case TCI_BLOCK_BUDGET: {
+             uint64_t pc;
+             uint32_t packed_size;
+--- a/qemu/tcg/tci/tcg-target.h
++++ b/qemu/tcg/tci/tcg-target.h
+@@ -104,6 +104,9 @@
+ #define TCG_TARGET_HAS_muls2_i32        0
+ #define TCG_TARGET_HAS_muluh_i32        0
+ #define TCG_TARGET_HAS_mulsh_i32        0
++#if defined(TARGET_AARCH64) && defined(TCI_LITERAL_CALL)
++#define TCI_GPR_PAIR (NB_OPS + 5)
++#endif
+ #define TCG_TARGET_HAS_goto_ptr         0
+ #define TCG_TARGET_HAS_direct_jump      1
+ 

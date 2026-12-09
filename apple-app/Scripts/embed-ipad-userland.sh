@@ -16,7 +16,7 @@ mkdir -p "$app/Arm64Userland" "$app/LinuxUserland" "$app/Frameworks"
 rsync -a --delete "$kit/guest/" "$app/Arm64Userland/"
 rsync -a --delete "$kit/runtime/" "$app/LinuxUserland/"
 cp "$SRCROOT/Userland/"*.py "$app/LinuxUserland/"
-/usr/bin/python3 "$SRCROOT/Scripts/prepare-orb-blitter.py" "$kit/guest/rootfs.tar.gz" "$app/LinuxUserland/OrbBlitter.json"
+/usr/bin/python3 "$SRCROOT/Scripts/prepare-orb-blitter.py" "$kit/guest/rootfs.tar.gz" "$app/LinuxUserland/OrbBlitter.json" "$SRCROOT/.build/previous-desktops"
 rsync -a --delete --exclude Headers "$python/ios-arm64/Python.framework/" "$app/Frameworks/Python.framework/"
 rsync -a --delete "$kit/Unicorn.framework/" "$app/Frameworks/Unicorn.framework/"
 for framework in Python Unicorn; do

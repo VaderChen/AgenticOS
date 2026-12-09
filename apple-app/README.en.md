@@ -78,11 +78,11 @@ The iPad’s 64-bit TCI interpreter passes arguments to native helpers in consec
 
 The ARM64 glibc guest loads Mesa Venus through the Linux Vulkan loader. The app decodes Venus commands in process and submits them to Metal through MoltenVK. EGL provides offscreen pbuffers, and Mesa Zink translates desktop OpenGL to Vulkan. Host-visible buffers use shared memory. The built-in desktop compositor retains its own Metal pipeline.
 
-The preparation scripts require CMake and Ninja. For an existing build, run `sh Scripts/prepare-mesa-metal.sh macosx` or `sh Scripts/prepare-mesa-metal.sh iphoneos` from `apple-app`. The first launch of each Linux environment installs the verified libraries into that guest environment.
+The preparation scripts require CMake, Ninja, Zig, `pkg-config`, and Python 3 with `venv`. For an existing build, run `sh Scripts/prepare-mesa-metal.sh macosx` or `sh Scripts/prepare-mesa-metal.sh iphoneos` from `apple-app`. Each Linux environment installs the verified libraries on first use.
 
 Build `Guest/mesa-smoke.c` with an ARM64 Linux glibc toolchain and EGL, GL and Vulkan development packages, linking `-lEGL -lGL -lvulkan`. On Mac run `python3 Scripts/mesa-smoke.py /path/to/AgenticOS.app /path/to/mesa-smoke`. On iPad copy the ELF to `tmp/agenticos-mesa-smoke.elf` in the app container and run `testDesktopWindowDragging` with `TEST_RUNNER_AGENTICOS_MESA_SMOKE=1`. Check the device name, GPU readbacks and `mesa_smoke status=0` in `desktop.log`.
 
-Coverage includes offscreen EGL, desktop OpenGL and Vulkan. Window-system swapchains and musl Mesa builds are unverified. Zink reports missing logic operations, custom border colors and depth clipping control on this backend. Applications using these features may render differently.
+Validation covers EGL pbuffers, desktop OpenGL and Vulkan offscreen rendering, and fullscreen Vulkan via `VK_KHR_display` and `VK_KHR_swapchain`. Build [the display smoke test](Guest/vulkan-display-smoke.c) with an ARM64 Linux glibc toolchain and `-lvulkan`. On iPad, FIFO uses the screen refresh period and waits for Metal presentation before releasing each queued frame. Run the test with `--burst` for 120 frames, including identical adjacent frames. Set `AGENTICOS_PROFILE_DESKTOP=1` to record actual `ipad_drawable_presented` timestamps in `desktop.log`. X11, Wayland and musl Mesa presentation remain outside the validated scope. Zink reports missing logic operations, custom border colors and depth clipping control on this backend.
 
 ## macOS smoke tests
 

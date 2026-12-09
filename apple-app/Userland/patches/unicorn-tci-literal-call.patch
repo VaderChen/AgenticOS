@@ -1,0 +1,195 @@
+--- a/include/uc_priv.h
++++ b/include/uc_priv.h
+@@ -809,6 +809,23 @@
+     return UC_ERR_OK;
+ }
+ 
++/* 直譯器與區塊回呼共用相同的時間片與續跑規則。 */
++static inline void uc_debit_block(struct uc_struct *uc, uint64_t address, uint32_t size)
++{
++    size_t remaining = uc->emu_count - uc->emu_counter;
++    uint32_t instructions = (size >> 16) & 0x3fff;
++    uc->count_block_instructions = 0;
++    if (!remaining) {
++        uc_emu_stop(uc);
++    } else if (instructions > remaining) {
++        uc->embedder_retry_limit = (uint32_t)remaining;
++    } else {
++        uc->emu_counter += instructions;
++        uc->count_block_address = address;
++        uc->count_block_instructions = instructions;
++    }
++}
++
+ static inline void revert_uc_emu_stop(uc_engine *uc)
+ {
+     uc->stop_request = 0;
+--- a/uc.c
++++ b/uc.c
+@@ -50,18 +50,7 @@
+ static void hook_count_block_cb(struct uc_struct *uc, uint64_t address,
+                                 uint32_t size, void *user_data)
+ {
+-    size_t remaining = uc->emu_count - uc->emu_counter;
+-    uint32_t instructions = (size >> 16) & 0x3fff;
+-    uc->count_block_instructions = 0;
+-    if (!remaining) {
+-        uc_emu_stop(uc);
+-    } else if (instructions > remaining) {
+-        uc->embedder_retry_limit = (uint32_t)remaining;
+-    } else {
+-        uc->emu_counter += instructions;
+-        uc->count_block_address = address;
+-        uc->count_block_instructions = instructions;
+-    }
++    uc_debit_block(uc, address, size);
+ }
+ 
+ static void clear_deleted_hooks(uc_engine *uc);
+--- a/qemu/tcg/tcg.c
++++ b/qemu/tcg/tcg.c
+@@ -3685,6 +3685,22 @@
+     
+     /* assign input registers */
+     allocated_regs = s->reserved_regs;
++#ifdef TCI_LITERAL_CALL
++    uint64_t literals[ARRAY_SIZE(tcg_target_call_iarg_regs)];
++    bool all_literals = nb_iargs > 0 && nb_iargs == nb_regs;
++    for (i = 0; all_literals && i < nb_regs; i++) {
++        arg = op->args[nb_oargs + i];
++        if (arg == TCG_CALL_DUMMY_ARG || arg_temp(arg)->val_type != TEMP_VAL_CONST) {
++            all_literals = false;
++        } else {
++            ts = arg_temp(arg);
++            literals[i] = ts->type == TCG_TYPE_I32 ? (uint32_t)ts->val : (uint64_t)ts->val;
++        }
++    }
++    if (all_literals) {
++        nb_regs = 0;
++    }
++#endif
+     for (i = 0; i < nb_regs; i++) {
+         arg = op->args[nb_oargs + i];
+         if (arg != TCG_CALL_DUMMY_ARG) {
+@@ -3742,7 +3758,29 @@
+ 
+ #if defined(CONFIG_TCG_INTERPRETER)
+     TCGHelperInfo *info = g_hash_table_lookup(s->helper_table, func_addr);
+-    tcg_out_call(s, (tcg_insn_unit *)info->tci_wrapper, nb_iargs, info->sizemask);
++#ifdef TCI_LITERAL_CALL
++    if (all_literals) {
++        struct hook *counter = (struct hook *)s->uc->count_hook;
++        uint8_t *start = s->code_ptr;
++        QEMU_BUILD_BUG_ON(TCI_CHECK_EXIT >= UINT8_MAX);
++        if (func_addr == (tcg_insn_unit *)HELPER(check_exit_request) &&
++            nb_iargs == 2 && literals[0] == (uintptr_t)s->uc && !literals[1]) {
++            tcg_out_op_t(s, TCI_CHECK_EXIT);
++        } else if (func_addr == (tcg_insn_unit *)HELPER(tci_hookcode) &&
++                   nb_iargs == 5 && counter && s->uc->count_hook_is_block &&
++                   literals[0] == (uintptr_t)counter->callback && literals[1] == (uintptr_t)s->uc) {
++            tcg_out_op_t(s, TCI_BLOCK_BUDGET);
++            tcg_out64(s, literals[2]);
++            tcg_out32(s, literals[3]);
++        } else {
++            tci_out_literal_call(s, (uintptr_t)info->tci_wrapper, literals, nb_iargs);
++        }
++        start[1] = s->code_ptr - start;
++    } else
++#endif
++    {
++        tcg_out_call(s, (tcg_insn_unit *)info->tci_wrapper, nb_iargs, info->sizemask);
++    }
+ #else
+     tcg_out_call(s, func_addr);
+ #endif
+--- a/qemu/tcg/tci.c
++++ b/qemu/tcg/tci.c
+@@ -32,6 +32,9 @@
+ #include "exec/cpu_ldst.h"
+ #include "tcg/tcg-op.h"
+ #include "uc_priv.h"
++#ifdef TCI_LITERAL_CALL
++#include "exec/exec-all.h"
++#endif
+ 
+ _Thread_local uintptr_t tci_tb_ptr;
+ 
+@@ -663,6 +666,38 @@
+ #endif
+             }
+             break;
++#ifdef TCI_LITERAL_CALL
++        case TCI_BLOCK_BUDGET: {
++            uint64_t pc;
++            uint32_t packed_size;
++            memcpy(&pc, tb_ptr, sizeof(pc));
++            memcpy(&packed_size, tb_ptr + sizeof(pc), sizeof(packed_size));
++            tb_ptr += sizeof(pc) + sizeof(packed_size);
++            uc_debit_block(env->uc, pc, packed_size);
++            tmp64 = 0;
++            goto literal_complete;
++        }
++        case TCI_CHECK_EXIT:
++            if (unlikely(env->uc->embedder_retry_limit || cpu_loop_exit_requested(env->uc->cpu))) {
++                HELPER(check_exit_request)(env->uc, 0);
++            }
++            tmp64 = 0;
++            goto literal_complete;
++        case TCI_LITERAL_CALL: {
++            const uint64_t *args = (const void *)QEMU_ALIGN_PTR_UP(tb_ptr + sizeof(t0), sizeof(uint64_t));
++            memcpy(&t0, tb_ptr, sizeof(t0));
++            tb_ptr += tb_ptr[-1] - 2;
++            tmp64 = ((helper_function)t0)(args);
++        }
++literal_complete:
++            if (unlikely(env->uc->tci_return_pending)) {
++                env->uc->tci_return_pending = false;
++                ret = 0;
++                goto exit;
++            }
++            tci_write_reg(regs, TCG_REG_R0, tmp64);
++            break;
++#endif
+         case INDEX_op_br:
+             label = tci_read_label(&tb_ptr);
+             tci_assert(tb_ptr == old_code_ptr + op_size);
+--- a/qemu/tcg/tci/tcg-target.h
++++ b/qemu/tcg/tci/tcg-target.h
+@@ -65,6 +65,12 @@
+ #endif
+ 
+ /* Optional instructions. */
++
++#ifdef TCI_CONSTANT_RUNS
++#define TCI_LITERAL_CALL (NB_OPS + 2)
++#define TCI_BLOCK_BUDGET (NB_OPS + 3)
++#define TCI_CHECK_EXIT (NB_OPS + 4)
++#endif
+ 
+ #define TCG_TARGET_HAS_bswap16_i32      1
+ #define TCG_TARGET_HAS_bswap32_i32      1
+--- a/qemu/tcg/tci/tcg-target.inc.c
++++ b/qemu/tcg/tci/tcg-target.inc.c
+@@ -575,6 +575,22 @@
+     old_code_ptr[1] = s->code_ptr - old_code_ptr;
+ }
+ 
++#ifdef TCI_LITERAL_CALL
++/* 把唯讀參數排在位元碼內，讓原生函式直接取得自然對齊的陣列。 */
++static void tci_out_literal_call(TCGContext *s, uintptr_t wrapper,
++                                 const uint64_t *args, int count)
++{
++    tcg_out_op_t(s, TCI_LITERAL_CALL);
++    tcg_out64(s, wrapper);
++    while ((uintptr_t)s->code_ptr % sizeof(uint64_t)) {
++        tcg_out8(s, 0);
++    }
++    for (int i = 0; i < count; i++) {
++        tcg_out64(s, args[i]);
++    }
++}
++#endif
++
+ static inline void tcg_out_call(TCGContext *s, tcg_insn_unit *arg
+ #if defined(CONFIG_TCG_INTERPRETER)
+                                 , int words, unsigned sizemask

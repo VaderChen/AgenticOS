@@ -1,0 +1,36 @@
+--- a/uc.c
++++ b/uc.c
+@@ -1191,11 +1191,33 @@
+     }
+     memcpy(output, pixel, sizeof output[0]);
+     uint32_t ga = (uint32_t)green | (*bar ? 0xff0000 : 0);
++#if defined(__aarch64__) && !defined(UNICORN_HAS_OSXKERNEL)
++    /* 每個 32 位元向量元素保留四列的左半或右半，依左上、右上、左下、右下排列。 */
++    uint32x2_t halves = vreinterpret_u32_u64(vcreate_u64(samples));
++    uint32x2x2_t rows = vzip_u32(halves, vshr_n_u32(halves, 4));
++    uint32x4_t quadrants = vcombine_u32(rows.val[0], rows.val[1]);
++    uint8x16_t bits = vandq_u8(vreinterpretq_u8_u32(quadrants), vdupq_n_u8(15));
++    uint32x4_t hits = vpaddlq_u16(vpaddlq_u8(vcntq_u8(bits)));
++    uint32x4_t alpha = vshrq_n_u32(vmlaq_n_u32(vdupq_n_u32(8), hits, 255), 4);
++    uint8x16_t weights = vreinterpretq_u8_u32(vmulq_n_u32(alpha, 0x01010101));
++    uint8x16_t inverse = vmvnq_u8(weights);
++    uint8x16_t old = vreinterpretq_u8_u32(vld1q_u32(output + 1));
++    uint8x16_t fg = vreinterpretq_u8_u32(vdupq_n_u32(rb | (ga << 8)));
++    uint16x8_t lo = vmull_u8(vget_low_u8(old), vget_low_u8(inverse));
++    uint16x8_t hi = vmull_high_u8(old, inverse);
++    lo = vmlal_u8(lo, vget_low_u8(fg), vget_low_u8(weights));
++    hi = vmlal_high_u8(hi, fg, weights);
++    /* 兩次捨入與 blend_color 的逐通道除以 255 完全一致。 */
++    uint8x8_t low_bytes = vraddhn_u16(lo, vrshrq_n_u16(lo, 8));
++    uint32x4_t mixed = vreinterpretq_u32_u8(vraddhn_high_u16(low_bytes, hi, vrshrq_n_u16(hi, 8)));
++    vst1q_u32(output + 1, *bar ? mixed : vandq_u32(mixed, vdupq_n_u32(0xffffff)));
++#else
+     for (unsigned i = 0; i < 4; ++i) {
+         unsigned shift = (i & 1) * 4 + (i >> 1) * 32;
+         unsigned hits = __builtin_popcountll((samples >> shift) & UINT64_C(0x0f0f0f0f));
+         output[i + 1] = aos_blend_pixel(output[i + 1], rb, ga, (hits * 255 + 8) / 16, *bar);
+     }
++#endif
+     memcpy(destination, output, sizeof output);
+     blend->calls++;
+     blend->bytes += sizeof output;

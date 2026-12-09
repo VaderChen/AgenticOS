@@ -3,15 +3,28 @@
 
 #if TARGET_OS_IOS && !TARGET_OS_SIMULATOR
 #include <Python/Python.h>
+#include <dispatch/dispatch.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <time.h>
 
 // 由原生 Metal 合成器提供 Python 可呼叫的圖形工作程序。
 PyObject *aos_ipad_graphics(int log);
 void aos_ipad_graphics_report(PyObject *graphics);
+
+void *aos_snapshot_create(void *first, void *second, void *third, unsigned width,
+                          unsigned height, size_t pitch, void **pixels);
+int aos_snapshot_copy(void *context, unsigned latest, unsigned slot, bool first);
+int aos_snapshot_copy_shared(void *context, unsigned latest, unsigned slot, bool first,
+                             void *pixels, size_t length, size_t offset, size_t pitch);
+bool aos_snapshot_submit(void *context, unsigned latest, unsigned slot, bool first,
+                         void (*complete)(void *, int), void *transfer);
+void aos_snapshot_destroy(void *context);
 
 struct AOSiPadFrames {
     pthread_mutex_t lock;
@@ -24,8 +37,20 @@ struct AOSiPadFrames {
     uint64_t sequence;
     uint64_t last_presented;
     uint64_t presentations;
-    uint64_t copied_bytes;
-    int wire;
+    uint64_t copied_bytes, snapshots, async_snapshots, transfers, transfer_ns, transfer_cpu_ns;
+    uint64_t shared_snapshots, shared_published;
+    uint64_t fifo_sequence[3], fifo_attempt[3], fifo_queued, fifo_presented, fifo_waits, fifo_retries;
+    double fifo_displayed[3], fifo_last_time;
+    unsigned fifo_count, fifo_peak;
+    void *snapshot, *surface;
+    int writing;
+    bool retry_acquire, use_gpu, allow_overlap;
+    dispatch_group_t pending_snapshots;
+    int completion[2];
+    int fifo_event[2];
+    bool fifo_waiting;
+    AOSiPadFrameUpdate update;
+    void *update_context;
     int pacing_log;
 };
 
@@ -47,23 +72,100 @@ AOSiPadFrames *aos_ipad_frames_create(void *first, void *second, void *third,
     frames->height = height;
     frames->row_bytes = width * sizeof(uint32_t);
     frames->pitch = pitch;
-    frames->wire = -1;
+    frames->writing = -1;
     frames->pacing_log = -1;
+    frames->pending_snapshots = dispatch_group_create();
+    frames->completion[0] = frames->completion[1] = -1;
+    frames->fifo_event[0] = frames->fifo_event[1] = -1;
     return frames;
 }
 
+static bool open_event(int descriptors[2]) {
+    int ends[2];
+    if (pipe(ends) != 0) return false;
+    if (fcntl(ends[0], F_SETFL, O_NONBLOCK) < 0 || fcntl(ends[1], F_SETFL, O_NONBLOCK) < 0) {
+        close(ends[0]);
+        close(ends[1]);
+        return false;
+    }
+    descriptors[0] = ends[0];
+    descriptors[1] = ends[1];
+    return true;
+}
+
+void aos_ipad_frames_bind_buffers(AOSiPadFrames *frames, void *first, void *second, void *third) {
+    frames->snapshot = aos_snapshot_create(first, second, third, frames->width, frames->height,
+                                            frames->pitch, &frames->surface);
+    const char *cpu = getenv("AGENTICOS_CPU_FRAME_SYNC");
+    frames->use_gpu = frames->snapshot && !(cpu && !strcmp(cpu, "1"));
+    const char *sync = getenv("AGENTICOS_SYNC_FRAME_SNAPSHOT");
+    if (frames->use_gpu) {
+        open_event(frames->fifo_event);
+        if (frames->pending_snapshots && !(sync && !strcmp(sync, "1")))
+            frames->allow_overlap = open_event(frames->completion);
+    }
+}
+
+void aos_ipad_frames_set_update(AOSiPadFrames *frames, AOSiPadFrameUpdate update, void *context) {
+    frames->update = update;
+    frames->update_context = context;
+}
+
 void aos_ipad_frames_destroy(AOSiPadFrames *frames) {
+    if (frames->completion[0] >= 0) {
+        close(frames->completion[0]);
+        close(frames->completion[1]);
+    }
+    if (frames->fifo_event[0] >= 0) {
+        close(frames->fifo_event[0]);
+        close(frames->fifo_event[1]);
+    }
+    if (frames->pending_snapshots) dispatch_release(frames->pending_snapshots);
+    aos_snapshot_destroy(frames->snapshot);
     pthread_mutex_destroy(&frames->lock);
     free(frames);
 }
 
+/* FIFO 保留最早提交的畫格，直到 CAMetalDrawable 回報實際呈現。由呼叫端持有 lock。 */
+static unsigned fifo_head(const AOSiPadFrames *frames, bool unsent) {
+    unsigned head = 3;
+    for (unsigned slot = 0; slot < 3; ++slot) {
+        if (frames->fifo_sequence[slot] && (!unsent || !frames->fifo_attempt[slot]) &&
+            (head == 3 || frames->fifo_sequence[slot] < frames->fifo_sequence[head]))
+            head = slot;
+    }
+    return head;
+}
+
+static void wake_fifo(AOSiPadFrames *frames) {
+    if (!frames->fifo_waiting) return;
+    frames->fifo_waiting = false;
+    const char ready = 1;
+    while (write(frames->fifo_event[1], &ready, sizeof ready) < 0 && errno == EINTR) {}
+}
+
+bool aos_ipad_frame_available(AOSiPadFrames *frames, uint64_t after) {
+    pthread_mutex_lock(&frames->lock);
+    const unsigned head = fifo_head(frames, true);
+    const uint64_t serial = head < 3 ? frames->fifo_sequence[head] : frames->fifo_count ? 0 : frames->sequence;
+    bool available = serial > after;
+    pthread_mutex_unlock(&frames->lock);
+    return available;
+}
+
 int aos_ipad_frame_acquire(AOSiPadFrames *frames, uint64_t after, uint64_t *sequence) {
     pthread_mutex_lock(&frames->lock);
+    const unsigned head = fifo_head(frames, true);
+    const unsigned candidate = head < 3 ? head : frames->latest;
+    const uint64_t serial = head < 3 ? frames->fifo_sequence[head] : frames->fifo_count ? 0 : frames->sequence;
+    const bool available = head < 3 || serial > after;
     int slot = -1;
-    if (frames->sequence > after && !frames->rendering[frames->latest]) {
-        slot = (int)frames->latest;
+    if (available && frames->writing == (int)candidate) {
+        frames->retry_acquire = true;
+    } else if (available && !frames->rendering[candidate]) {
+        slot = (int)candidate;
         frames->rendering[slot] = true;
-        *sequence = frames->sequence;
+        *sequence = serial;
     }
     pthread_mutex_unlock(&frames->lock);
     return slot;
@@ -72,19 +174,67 @@ int aos_ipad_frame_acquire(AOSiPadFrames *frames, uint64_t after, uint64_t *sequ
 void aos_ipad_frame_release(AOSiPadFrames *frames, int slot) {
     pthread_mutex_lock(&frames->lock);
     frames->rendering[slot] = false;
+    if (!frames->fifo_sequence[slot])
+        wake_fifo(frames);
     pthread_mutex_unlock(&frames->lock);
 }
 
-void aos_ipad_frame_presented(AOSiPadFrames *frames, uint64_t sequence, double time) {
-    if (time <= 0) return;
+bool aos_ipad_frame_is_fifo(AOSiPadFrames *frames, int slot, uint64_t sequence) {
     pthread_mutex_lock(&frames->lock);
+    bool fifo = frames->fifo_sequence[slot] == sequence;
+    pthread_mutex_unlock(&frames->lock);
+    return fifo;
+}
+
+void aos_ipad_frame_submit_fifo(AOSiPadFrames *frames, int slot, uint64_t attempt) {
+    pthread_mutex_lock(&frames->lock);
+    frames->fifo_attempt[slot] = attempt;
+    pthread_mutex_unlock(&frames->lock);
+}
+
+static void record_presentation(AOSiPadFrames *frames, uint64_t sequence, double time) {
     if (sequence > frames->last_presented) {
         frames->last_presented = sequence;
         frames->presentations++;
         if (frames->pacing_log >= 0)
             dprintf(frames->pacing_log, "ipad_drawable_presented sequence=%llu at_s=%.6f\n", (unsigned long long)sequence, time);
     }
+}
+
+void aos_ipad_frame_presented(AOSiPadFrames *frames, int slot, uint64_t sequence,
+                              uint64_t attempt, bool fifo, double time) {
+    pthread_mutex_lock(&frames->lock);
+    bool redraw = false;
+    if (!fifo) {
+        if (time > 0) record_presentation(frames, sequence, time);
+    } else if (frames->fifo_sequence[slot] == sequence && frames->fifo_attempt[slot] == attempt) {
+        if (time <= 0) {
+            frames->fifo_attempt[slot] = 0;
+            frames->fifo_retries++;
+        } else {
+            frames->fifo_displayed[slot] = time;
+            unsigned head;
+            while ((head = fifo_head(frames, false)) < 3 && frames->fifo_displayed[head] > 0) {
+                const double shown = frames->fifo_displayed[head];
+                frames->fifo_attempt[head] = 0;
+                frames->fifo_displayed[head] = 0;
+                // 回呼可交錯抵達。只有時間戳晚於上一張的畫格才移出佇列。
+                if (shown <= frames->fifo_last_time) {
+                    frames->fifo_retries++;
+                    break;
+                }
+                record_presentation(frames, frames->fifo_sequence[head], shown);
+                frames->fifo_last_time = shown;
+                frames->fifo_sequence[head] = 0;
+                frames->fifo_presented++;
+                frames->fifo_count--;
+                wake_fifo(frames);
+            }
+            redraw = fifo_head(frames, true) < 3;
+        }
+    }
     pthread_mutex_unlock(&frames->lock);
+    if (redraw && frames->update) frames->update(frames->update_context);
 }
 
 // Linux 的像素列緊密排列，Metal 的列尾可能有對齊填充。
@@ -112,45 +262,180 @@ static size_t sync_frame_pixels(AOSiPadFrames *frames, unsigned slot, const uint
     return copied;
 }
 
-static bool update_frame(AOSiPadFrames *frames, const uint8_t *source) {
-    // 呼叫端持鎖。Metal 已用完的最新畫格可以直接更新。
+struct FrameTransfer {
+    AOSiPadFrames *frames;
+    const uint8_t *source;
+    uint64_t start;
+    unsigned latest, slot;
+    bool first, profile, gpu, asynchronous, shared, fifo;
+};
+
+static bool reserve_frame(AOSiPadFrames *frames, struct FrameTransfer *transfer) {
+    pthread_mutex_lock(&frames->lock);
     const unsigned latest = frames->latest;
     unsigned slot = latest;
-    if (frames->rendering[latest]) {
+    if (transfer->fifo) {
+        for (slot = 0; slot < 3 && (frames->rendering[slot] || frames->fifo_sequence[slot]); ++slot) {}
+    } else if (frames->rendering[latest]) {
         for (slot = 0; slot < 3 && frames->rendering[slot]; ++slot) {}
-        if (slot == 3) return false;
-        const uint8_t *current = frames->slots[latest];
-        unsigned row = 0;
-        while (row < frames->height &&
-               memcmp(current + row * frames->pitch, source + row * frames->row_bytes, frames->row_bytes) == 0)
-            ++row;
-        if (row == frames->height) return false;
     }
-    const size_t copied = sync_frame_pixels(frames, slot, source);
-    // 輪替時，舊緩衝區可能恰好與新畫面相同，仍須發布新的序號。
-    if (!copied && slot == latest) return false;
-    frames->copied_bytes += copied;
-    frames->initialized[slot] = true;
-    frames->latest = slot;
-    frames->sequence++;
+    if (slot == 3 || frames->writing >= 0 ||
+        (transfer->fifo ? frames->fifo_count >= 2 : frames->fifo_count > 0)) {
+        if (transfer->fifo) {
+            char notifications[32];
+            while (read(frames->fifo_event[0], notifications, sizeof notifications) > 0) {}
+            frames->fifo_waiting = true;
+            frames->fifo_waits++;
+        }
+        pthread_mutex_unlock(&frames->lock);
+        return false;
+    }
+    frames->writing = (int)slot;
+    transfer->latest = latest;
+    transfer->slot = slot;
+    transfer->first = transfer->fifo || !frames->sequence;
+    transfer->gpu = frames->use_gpu && transfer->source == frames->surface;
+    pthread_mutex_unlock(&frames->lock);
     return true;
 }
 
-static PyObject *publish_frame(PyObject *capsule, PyObject *address) {
-    AOSiPadFrames *frames = PyCapsule_GetPointer(capsule, "AgenticOS.Frames");
-    const void *pixels = PyLong_AsVoidPtr(address);
-    if (!frames || PyErr_Occurred()) return NULL;
-    pthread_mutex_lock(&frames->lock);
-    bool published = update_frame(frames, pixels);
-    pthread_mutex_unlock(&frames->lock);
-    if (published) {
-        static const uint8_t update[] = {0xa5, 0x5a, 0xff, 0, 0};
-        (void)write(frames->wire, update, sizeof update);
+static void finish_frame(const struct FrameTransfer *transfer, int changed, uint64_t cpu_start) {
+    AOSiPadFrames *frames = transfer->frames;
+    const unsigned slot = transfer->slot, latest = transfer->latest;
+    const uint8_t *source = transfer->source;
+    size_t copied = 0;
+    if (transfer->gpu && changed < 0) {
+        frames->use_gpu = false;
+        frames->initialized[slot] = false;
     }
+    if (transfer->shared) {
+        if (changed >= 0) frames->initialized[slot] = true;
+    } else if (changed < 0) {
+        // 輪替時先與目前畫面比對，即使候選緩衝區已含正確像素，仍須發布變更。
+        changed = 1;
+        if (slot != latest) {
+            const uint8_t *current = frames->slots[latest];
+            unsigned row = 0;
+            while (row < frames->height &&
+                   !memcmp(current + row * frames->pitch, source + row * frames->row_bytes, frames->row_bytes))
+                ++row;
+            changed = row != frames->height;
+        }
+        if (changed) {
+            copied = sync_frame_pixels(frames, slot, source);
+            if (slot == latest && !copied) changed = 0;
+            frames->initialized[slot] = true;
+        }
+    } else {
+        frames->initialized[slot] = true;
+    }
+    pthread_mutex_lock(&frames->lock);
+    if (changed >= 0 && transfer->gpu && frames->use_gpu) {
+        frames->snapshots++;
+        frames->async_snapshots += transfer->asynchronous;
+    }
+    if (transfer->shared && changed >= 0) {
+        frames->shared_snapshots++;
+        frames->shared_published += changed != 0;
+    }
+    if (transfer->profile) {
+        frames->transfers++;
+        frames->transfer_cpu_ns += clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - cpu_start;
+        frames->transfer_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - transfer->start;
+    }
+    if (changed > 0) {
+        frames->copied_bytes += copied;
+        frames->latest = slot;
+        frames->sequence++;
+        if (transfer->fifo) {
+            frames->fifo_sequence[slot] = frames->sequence;
+            frames->fifo_count++;
+            frames->fifo_queued++;
+            if (frames->fifo_count > frames->fifo_peak) frames->fifo_peak = frames->fifo_count;
+        }
+    }
+    bool notify = changed > 0 || frames->retry_acquire;
+    frames->retry_acquire = false;
+    frames->writing = -1;
+    if (frames->fifo_count < 2) wake_fifo(frames);
+    pthread_mutex_unlock(&frames->lock);
+    if (notify && frames->update) frames->update(frames->update_context);
+}
+
+static void snapshot_completed(void *opaque, int changed) {
+    struct FrameTransfer *transfer = opaque;
+    AOSiPadFrames *frames = transfer->frames;
+    uint64_t cpu_start = transfer->profile ? clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) : 0;
+    finish_frame(transfer, changed, cpu_start);
+    // 每次至多有一次翻頁在等待，重複使用同一組通知描述符。
+    const char completed = 1;
+    while (write(frames->completion[1], &completed, sizeof completed) < 0 && errno == EINTR) {}
+    dispatch_group_leave(frames->pending_snapshots);
+    free(transfer);
+}
+
+static bool begin_snapshot(struct FrameTransfer transfer, uint64_t cpu_start) {
+    struct FrameTransfer *pending = malloc(sizeof *pending);
+    if (!pending) return false;
+    AOSiPadFrames *frames = transfer.frames;
+    transfer.asynchronous = true;
+    *pending = transfer;
+    dispatch_group_enter(frames->pending_snapshots);
+    if (!aos_snapshot_submit(frames->snapshot, transfer.latest, transfer.slot, transfer.first,
+                             snapshot_completed, pending)) {
+        dispatch_group_leave(frames->pending_snapshots);
+        free(pending);
+        return false;
+    }
+    if (transfer.profile) {
+        uint64_t used = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - cpu_start;
+        pthread_mutex_lock(&frames->lock);
+        frames->transfer_cpu_ns += used;
+        pthread_mutex_unlock(&frames->lock);
+    }
+    return true;
+}
+
+static PyObject *publish_frame(PyObject *capsule, PyObject *arguments) {
+    AOSiPadFrames *frames = PyCapsule_GetPointer(capsule, "AgenticOS.Frames");
+    if (!frames) return NULL;
+    unsigned long long address, length = 0, offset = 0;
+    unsigned pitch = 0;
+    int overlap, fifo = 0;
+    if (!PyArg_ParseTuple(arguments, "Kp|KKIp", &address, &overlap, &length, &offset, &pitch, &fifo)) return NULL;
+    struct FrameTransfer transfer = {.frames = frames, .source = (const uint8_t *)(uintptr_t)address,
+                                     .profile = frames->pacing_log >= 0, .shared = length != 0, .fifo = fifo};
+    if (transfer.fifo && (!transfer.shared || frames->fifo_event[0] < 0)) return PyLong_FromLong(-ENOTSUP);
+    if (transfer.shared) {
+        const size_t page = (size_t)getpagesize();
+        if (!frames->use_gpu) return PyLong_FromLong(-ENOTSUP);
+        if (!address || address % page || length % page || offset >= length || offset % sizeof(uint32_t) ||
+            pitch < frames->row_bytes || pitch > 65536 || pitch % sizeof(uint32_t) ||
+            (size_t)(frames->height - 1) * pitch + frames->row_bytes > length - offset)
+            return PyLong_FromLong(-EINVAL);
+    }
+    if (!reserve_frame(frames, &transfer)) {
+        if (transfer.fifo) return PyLong_FromLong(frames->fifo_event[0]);
+        if (transfer.shared) return PyLong_FromLong(-EAGAIN);
+        Py_RETURN_NONE;
+    }
+    transfer.start = transfer.profile ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;
+    const uint64_t cpu_start = transfer.profile ? clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) : 0;
+    if (transfer.shared) {
+        int changed = aos_snapshot_copy_shared(frames->snapshot, transfer.latest, transfer.slot, transfer.first,
+                                               (void *)(uintptr_t)address, length, offset, pitch);
+        finish_frame(&transfer, changed, cpu_start);
+        return PyLong_FromLong(changed < 0 ? -EIO : 0);
+    }
+    if (overlap && transfer.gpu && frames->allow_overlap && begin_snapshot(transfer, cpu_start)) {
+        return PyLong_FromLong(frames->completion[0]);
+    }
+    int changed = transfer.gpu ? aos_snapshot_copy(frames->snapshot, transfer.latest, transfer.slot, transfer.first) : -1;
+    finish_frame(&transfer, changed, cpu_start);
     Py_RETURN_NONE;
 }
 
-static PyMethodDef frame_callback = {"publish_frame", publish_frame, METH_O, NULL};
+static PyMethodDef frame_callback = {"publish_frame", publish_frame, METH_VARARGS, NULL};
 
 static pthread_mutex_t python_lock = PTHREAD_MUTEX_INITIALIZER;
 static bool python_ready;
@@ -223,7 +508,6 @@ int aos_ipad_run(const char *home, const char *modules, const char *engine, cons
                  const char *profile, int control, int wire, int log, AOSiPadFrames *frames) {
     if (initialize_python(home, modules, engine)) return 126;
     PyGILState_STATE state = PyGILState_Ensure();
-    frames->wire = wire;
     const char *profile_frames = getenv("AGENTICOS_PROFILE_DESKTOP");
     pthread_mutex_lock(&frames->lock);
     if (profile_frames && !strcmp(profile_frames, "1")) frames->pacing_log = log;
@@ -231,17 +515,30 @@ int aos_ipad_run(const char *home, const char *modules, const char *engine, cons
     PyObject *capsule = PyCapsule_New(frames, "AgenticOS.Frames", NULL);
     PyObject *present = capsule ? PyCFunction_NewEx(&frame_callback, capsule, NULL) : NULL;
     PyObject *graphics = aos_ipad_graphics(log);
-    PyObject *args = present && graphics ? Py_BuildValue("(ssiiiOOII)", root, profile, control, wire, log,
-        present, graphics, frames->width, frames->height) : NULL;
+    PyObject *args = present && graphics ? Py_BuildValue("(ssiiiOOIIK)", root, profile, control, wire, log,
+        present, graphics, frames->width, frames->height, (unsigned long long)(uintptr_t)frames->surface) : NULL;
     Py_XDECREF(present);
     Py_XDECREF(capsule);
     int status = call_userland("run_embedded", args, log);
+    if (frames->pending_snapshots) dispatch_group_wait(frames->pending_snapshots, DISPATCH_TIME_FOREVER);
     if (graphics) aos_ipad_graphics_report(graphics);
     Py_XDECREF(graphics);
     pthread_mutex_lock(&frames->lock);
     uint64_t sequence = frames->sequence, presentations = frames->presentations, copied = frames->copied_bytes;
+    uint64_t fifo_presented = frames->fifo_presented, fifo_waits = frames->fifo_waits, fifo_retries = frames->fifo_retries;
     frames->pacing_log = -1;
     pthread_mutex_unlock(&frames->lock);
+    dprintf(log, "ipad_frame_snapshot gpu_calls=%llu profiled_calls=%llu transfer_ms=%.3f cpu_ms=%.3f async_calls=%llu\n",
+            (unsigned long long)frames->snapshots, (unsigned long long)frames->transfers,
+            frames->transfer_ns / 1000000.0, frames->transfer_cpu_ns / 1000000.0,
+            (unsigned long long)frames->async_snapshots);
+    if (frames->shared_snapshots)
+        dprintf(log, "ipad_venus_frames gpu_calls=%llu published=%llu\n",
+                (unsigned long long)frames->shared_snapshots, (unsigned long long)frames->shared_published);
+    if (frames->fifo_queued)
+        dprintf(log, "ipad_venus_fifo queued=%llu presented=%llu peak=%u waits=%llu retries=%llu\n",
+                (unsigned long long)frames->fifo_queued, (unsigned long long)fifo_presented,
+                frames->fifo_peak, (unsigned long long)fifo_waits, (unsigned long long)fifo_retries);
     dprintf(log, "ipad_frame_transfer frames=%llu presented=%llu bytes=%llu full_bytes=%llu\n",
             (unsigned long long)sequence, (unsigned long long)presentations, (unsigned long long)copied,
             (unsigned long long)(sequence * frames->row_bytes * frames->height));

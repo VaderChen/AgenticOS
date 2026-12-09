@@ -1,0 +1,38 @@
+#!/bin/sh
+# 建置相容層使用的原生音訊執行期。
+set -eu
+case "$PLATFORM_NAME" in
+    iphoneos) minimum="-miphoneos-version-min=$IPHONEOS_DEPLOYMENT_TARGET" ;;
+    macosx) minimum="-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET" ;;
+    *) exit 0 ;;
+esac
+framework="$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH/GuestAudio.framework"
+binary_dir=$framework
+resources=$framework
+if [ "$PLATFORM_NAME" = macosx ]; then
+    binary_dir="$framework/Versions/A"
+    resources="$binary_dir/Resources"
+    mkdir -p "$resources"
+    ln -sfn A "$framework/Versions/Current"
+    ln -sfn Versions/Current/GuestAudio "$framework/GuestAudio"
+    ln -sfn Versions/Current/Resources "$framework/Resources"
+fi
+mkdir -p "$binary_dir"
+set --
+for architecture in $ARCHS; do set -- "$@" -arch "$architecture"; done
+xcrun --sdk "$PLATFORM_NAME" clang "$@" "$minimum" -O2 -fobjc-arc -dynamiclib \
+    -install_name '@rpath/GuestAudio.framework/GuestAudio' \
+    -framework AudioToolbox -framework AVFoundation \
+    "$SRCROOT/Native/GuestAudio.m" -o "$binary_dir/GuestAudio"
+cat > "$resources/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+    <key>CFBundleExecutable</key><string>GuestAudio</string>
+    <key>CFBundleIdentifier</key><string>dev.agenticos.apple.guestaudio</string>
+    <key>CFBundlePackageType</key><string>FMWK</string>
+    <key>CFBundleShortVersionString</key><string>1.0</string>
+    <key>CFBundleVersion</key><string>1</string>
+</dict></plist>
+PLIST
+codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" --timestamp=none "$framework"

@@ -2,6 +2,7 @@
 
 import ctypes
 import mmap
+import os
 import struct
 from collections import deque
 
@@ -15,32 +16,46 @@ from native_memory import RegisterBatch
 
 MAX_TRANSFER = 3 * 4096 * 2160 * 4
 FRAME_REQUEST = struct.Struct("<26I")
+UI_BATCH_CAPABILITY = 1
+BATCH_SHARED_BYTE, BATCH_SHARED_EXTENSION = 248, 0x71
+LARGE_BATCH_BYTE, LARGE_BATCH_EXTENSION = 242, 0xB9
 
 
 class GraphicsTransfer:
-    def __init__(self):
+    def __init__(self, allocate=None):
+        self.allocate = allocate
+        self.buffer = None
+        self.capacity = 0
         self.size = 0
         self.mapping = None
         self.address = 0
 
     def resize(self, size):
-        if self.mapping is not None or not 0 < size <= MAX_TRANSFER:
+        if self.address or not 0 < size <= MAX_TRANSFER:
             return -22
         self.size = size
         return 0
 
     def map(self, length):
-        if self.mapping is not None or not self.size or length > self.size + 4095:
+        if self.address or not self.size or not 0 < length <= self.size + 4095:
             return 0
         aligned = (length + mmap.PAGESIZE - 1) & -mmap.PAGESIZE
-        self.mapping = mmap.mmap(-1, aligned)
-        self.address = ctypes.addressof(ctypes.c_char.from_buffer(self.mapping))
+        native = self.allocate(aligned) if self.allocate else None
+        if native is None:
+            self.mapping = mmap.mmap(-1, aligned)
+            self.address = ctypes.addressof(ctypes.c_char.from_buffer(self.mapping))
+        else:
+            # 持有 Metal 緩衝區直到 Linux 最後一段映射解除。
+            self.buffer, self.address = native
+        self.capacity = aligned
         return self.address
 
     def close(self):
         if self.mapping is not None:
             self.mapping.close()
             self.mapping = None
+        self.buffer = None
+        self.capacity = 0
         self.address = 0
 
 
@@ -59,6 +74,10 @@ class GraphicsSocket:
         device[:len(name)] = name
         device[254] = 0xac  # 色溫
         device[255] = 2 | (2 << 2) | 64 | 128  # 整合 GPU、色彩濾鏡、光帶
+        if self.transfer.allocate is not None and os.getenv("AGENTICOS_METAL_SINGLE_TILE") != "1":
+            device[255] |= UI_BATCH_CAPABILITY
+            device[BATCH_SHARED_BYTE] = BATCH_SHARED_EXTENSION
+            device[LARGE_BATCH_BYTE] = LARGE_BATCH_EXTENSION
         self.replies.append(struct.pack("<II", 7, 0) + device)
 
     def send(self, request):
@@ -66,13 +85,16 @@ class GraphicsSocket:
             return -32
         if len(request) != FRAME_REQUEST.size or not self.transfer.address or self.replies:
             return -22
-        op = FRAME_REQUEST.unpack(request)[0]
+        op, = struct.unpack_from("<I", request)
         if op == 3:  # GFX_CLOSE
             self.closed = True
         else:
             transfer = self.transfer
-            success = self.render(request, transfer.address, transfer.size, len(transfer.mapping))
-            self.replies.append(struct.pack("<I", 0 if success else 1))
+            storage = transfer.address if transfer.buffer is None else transfer.buffer
+            status = self.render(request, storage, transfer.size, transfer.capacity)
+            if isinstance(status, bool):
+                status = int(not status)
+            self.replies.append(struct.pack("<I", status))
         return len(request)
 
     def receive(self, count, flags):

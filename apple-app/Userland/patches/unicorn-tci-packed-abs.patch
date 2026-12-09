@@ -1,0 +1,39 @@
+diff --git a/qemu/tcg/tcg-op-gvec.c b/qemu/tcg/tcg-op-gvec.c
+index cab429c..3840fd4 100644
+--- a/qemu/tcg/tcg-op-gvec.c
++++ b/qemu/tcg/tcg-op-gvec.c
+@@ -2215,23 +2215,21 @@ void tcg_gen_gvec_neg(TCGContext *tcg_ctx, unsigned vece, uint32_t dofs, uint32_
+ 
+ static void gen_absv_mask(TCGContext *tcg_ctx, TCGv_i64 d, TCGv_i64 b, unsigned vece)
+ {
+-    TCGv_i64 t = tcg_temp_new_i64(tcg_ctx);
++    TCGv_i64 sign = tcg_temp_new_i64(tcg_ctx);
++    TCGv_i64 mask = tcg_temp_new_i64(tcg_ctx);
+     int nbit = 8 << vece;
+ 
+-    /* Create -1 for each negative element.  */
+-    tcg_gen_shri_i64(tcg_ctx, t, b, nbit - 1);
+-    tcg_gen_andi_i64(tcg_ctx, t, t, dup_const(vece, 1));
+-    tcg_gen_muli_i64(tcg_ctx, t, t, (1 << nbit) - 1);
++    /* 各 lane 的負數以 1 標記，再展開成整個 lane 的遮罩。 */
++    tcg_gen_shri_i64(tcg_ctx, sign, b, nbit - 1);
++    tcg_gen_andi_i64(tcg_ctx, sign, sign, dup_const(vece, 1));
++    tcg_gen_muli_i64(tcg_ctx, mask, sign, (1 << nbit) - 1);
+ 
+-    /*
+-     * Invert (via xor -1) and add one (via sub -1).
+-     * Because of the ordering the msb is cleared,
+-     * so we never have carry into the next element.
+-     */
+-    tcg_gen_xor_i64(tcg_ctx, d, b, t);
+-    tcg_gen_sub_i64(tcg_ctx, d, d, t);
++    /* 反轉後的最高位元為 0，加 1 不會進位到相鄰 lane。 */
++    tcg_gen_xor_i64(tcg_ctx, d, b, mask);
++    tcg_gen_add_i64(tcg_ctx, d, d, sign);
+ 
+-    tcg_temp_free_i64(tcg_ctx, t);
++    tcg_temp_free_i64(tcg_ctx, mask);
++    tcg_temp_free_i64(tcg_ctx, sign);
+ }
+ 
+ static void tcg_gen_vec_abs8_i64(TCGContext *tcg_ctx, TCGv_i64 d, TCGv_i64 b)

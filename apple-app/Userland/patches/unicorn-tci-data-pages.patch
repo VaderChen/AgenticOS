@@ -1,0 +1,91 @@
+--- a/qemu/exec.c
++++ b/qemu/exec.c
+@@ -77,6 +77,7 @@
+ 
+ struct AddressSpaceDispatch {
+     MemoryRegionSection *mru_section;
++    unsigned ram_section[64];
+     /* This is a multi-level map on the physical address space.
+      * The bottom level has pointers to MemoryRegionSections.
+      */
+@@ -485,6 +486,31 @@
+     return mr;
+ }
+ 
++/* 呼叫端只需要目前的區域。裝置有位址轉譯時才計算完整偏移與長度。 */
++MemoryRegion *find_memory_mapping(struct uc_struct *uc, hwaddr address)
++{
++    AddressSpace *as = &uc->address_space_memory;
++    FlatView *view = address_space_to_flatview(as);
++    AddressSpaceDispatch *dispatch = flatview_to_dispatch(view);
++    unsigned slot = ((address >> 12) ^ (address >> 20)) % ARRAY_SIZE(dispatch->ram_section);
++    unsigned index = atomic_read(&dispatch->ram_section[slot]);
++    MemoryRegionSection *section = &dispatch->map.sections[index];
++    if (index && section_covers_addr(section, address)) {
++        return section->mr;
++    }
++    section = address_space_lookup_region(dispatch, address, true);
++    MemoryRegion *mr = section->mr;
++    /* 僅快取完整頁面的 RAM 區段，索引隨這份位址映射一起失效。 */
++    if (unlikely(memory_region_get_iommu(mr))) {
++        hwaddr offset, length = 1;
++        mr = flatview_translate(uc, view, address, &offset, &length, false, MEMTXATTRS_UNSPECIFIED);
++    } else if (memory_region_is_ram(mr) &&
++               !((section->offset_within_address_space | int128_getlo(section->size)) & ~TARGET_PAGE_MASK)) {
++        atomic_set(&dispatch->ram_section[slot], (unsigned)(section - dispatch->map.sections));
++    }
++    return mr == &uc->io_mem_unassigned ? NULL : mr;
++}
++
+ /* Called from RCU critical section */
+ MemoryRegionSection *
+ address_space_translate_for_iotlb(CPUState *cpu, int asidx, hwaddr addr,
+--- a/qemu/unicorn_common.h
++++ b/qemu/unicorn_common.h
+@@ -172,17 +172,7 @@
+     }
+ }
+ 
+-MemoryRegion *find_memory_mapping(struct uc_struct *uc, hwaddr address)
+-{
+-    hwaddr xlat = 0;
+-    hwaddr len = 1;
+-    MemoryRegion *mr = address_space_translate(&uc->address_space_memory, address, &xlat, &len, false, MEMTXATTRS_UNSPECIFIED);
+-
+-    if (mr == &uc->io_mem_unassigned) {
+-        return NULL;
+-    }
+-    return mr;
+-}
++MemoryRegion *find_memory_mapping(struct uc_struct *uc, hwaddr address);
+ 
+ void softfloat_init(void);
+ static inline void uc_common_init(struct uc_struct* uc)
+--- a/qemu/tcg/tci.c
++++ b/qemu/tcg/tci.c
+@@ -446,7 +446,25 @@
+     entry = tlb_entry(env, get_mmuidx(oi), addr);
+     tag = store ? tlb_addr_write(entry) : entry->addr_read;
+     if (unlikely(tag != (addr & TARGET_PAGE_MASK))) {
++#ifdef TARGET_AARCH64
++        /* 慢路徑對可執行頁、快照或觀察點有額外工作。只在這些工作均不適用
++           時直接寫入，保留 TLB 標記，每次重新核對目前的實體映射與權限。 */
++        if (!store || tag != ((addr & TARGET_PAGE_MASK) | TLB_NOTDIRTY) ||
++            entry->addr_code == (target_ulong)-1 || (addr & (size - 1)) ||
++            uc->snapshot_level || uc->embedder_insn_filter || uc->embedder_page_hooks ||
++            uc->embedder_restart_request) {
++            return NULL;
++        }
++        hwaddr physical = entry->paddr | (addr & ~TARGET_PAGE_MASK);
++        MemoryRegion *mr = uc->memory_mapping(uc, physical);
++        if (!mr || !mr->ram || mr->readonly || mr->perms != (UC_PROT_READ | UC_PROT_WRITE) ||
++            mr->container != uc->system_memory || physical < mr->addr ||
++            physical >= mr->end || size > mr->end - physical) {
++            return NULL;
++        }
++#else
+         return NULL;
++#endif
+     }
+     return (void *)((uintptr_t)addr + entry->addend);
+ }

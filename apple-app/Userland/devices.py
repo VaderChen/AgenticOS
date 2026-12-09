@@ -9,19 +9,46 @@ import struct
 class Framebuffer:
     variable_info = 0x4600
     fixed_info = 0x4602
+    pan_display = 0x4606
+    shared_present = 0x401846E0
+    fifo_present = 0x401846E1
 
-    def __init__(self, path, width, height, present=None):
+    def __init__(self, path, width, height, present=None, surface=0):
         self.width = width
         self.height = height
         self.stride = width * 4
         self.size = self.stride * height
         self.mapping_size = (self.size + 4095) & ~4095
-        with path.open("w+b") as output:
-            output.truncate(self.mapping_size)
-            self.memory = mmap.mmap(output.fileno(), self.mapping_size)
-        self.address = ctypes.addressof(ctypes.c_char.from_buffer(self.memory))
+        self.memory = None
+        if surface:
+            # 原生工作階段持有共享 Metal 緩衝區，直到 Linux 執行緒結束。
+            self.address = surface
+        else:
+            if present is not None:
+                self.memory = mmap.mmap(-1, self.mapping_size)
+            else:
+                with path.open("w+b") as output:
+                    output.truncate(self.mapping_size)
+                    self.memory = mmap.mmap(output.fileno(), self.mapping_size)
+            self.address = ctypes.addressof(ctypes.c_char.from_buffer(self.memory))
         self.present = present
         self.refresh = 0
+
+    def flip(self, overlap):
+        if self.present is not None:
+            return self.present(self.address, overlap)
+
+    def flip_shared(self, address, length, offset, stride, fifo):
+        if self.present is not None:
+            return self.present(address, False, length, offset, stride, fifo)
+        # AppKit 從原有的 fbdev 檔案更新畫面。
+        source = address + offset
+        if stride == self.stride:
+            ctypes.memmove(self.address, source, self.size)
+        else:
+            for row in range(self.height):
+                ctypes.memmove(self.address + row * self.stride, source + row * stride, self.stride)
+        return 0
 
     def ioctl(self, request, _argument):
         if request == self.variable_info:
@@ -40,10 +67,6 @@ class Framebuffer:
             struct.pack_into("<I", info, 36, 2)  # FB_VISUAL_TRUECOLOR
             struct.pack_into("<I", info, 48, self.stride)
             return info
-        if request == 0x4606:  # FBIOPAN_DISPLAY
-            if self.present is not None:
-                self.present(self.address)
-            return b""
         if request == 0x4611:  # FBIOBLANK
             return b""
         raise OSError(errno.ENOTTY, "fbdev ioctl")

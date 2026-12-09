@@ -1,0 +1,62 @@
+--- a/uc.c
++++ b/uc.c
+@@ -1120,6 +1120,49 @@
+     uc_reg_write(uc, UC_ARM64_REG_PC, &fill->resume);
+ }
+ 
++
++/* 略過重複填色的完整列，最後一列仍執行原指令以產生相同的暫存器與條件旗標。 */
++static void aos_vector_rows_hook(uc_engine *uc, uint64_t address, uint32_t size, void *opaque)
++{
++    (void)size;
++    struct aos_rectangle_fill *fill = opaque;
++    uint64_t *regs = aos_aarch64_xregs(uc->cpu->env_ptr);
++    uint64_t row = regs[11], stride = regs[12], columns = regs[16];
++    uint64_t top = regs[14], last = regs[10];
++    if (top >= last || last >= 4096 || columns < 9 || columns > 4096 ||
++        stride < columns * 4 || stride > 4096 * 4 || (row | stride) % 4 ||
++        (int32_t)regs[19] < 0 || (int32_t)regs[8] < 8 ||
++        regs[13] != (columns & ~UINT64_C(7)) || !(columns & 7) ||
++        !aos_direct_memory(uc)) {
++        return;
++    }
++    uint64_t rows = last - top, advance = rows * stride;
++    if (row > UINT64_MAX - advance - 16 || regs[15] != row + 16) {
++        return;
++    }
++    const uint8_t *code = aos_bulk_ram(uc, address, fill->length, UC_PROT_EXEC);
++    uint64_t lanes[2], pair = (uint32_t)regs[9] * UINT64_C(0x100000001);
++    if (!code || memcmp(code, fill->code, fill->length) ||
++        uc_reg_read(uc, UC_ARM64_REG_Q0, lanes) != UC_ERR_OK ||
++        lanes[0] != pair || lanes[1] != pair) {
++        return;
++    }
++    size_t span = (rows - 1) * stride + columns * 4;
++    uint8_t *pixels = aos_bulk_ram(uc, row, span, UC_PROT_WRITE);
++    if (!pixels || (uintptr_t)pixels % 4 ||
++        ((uintptr_t)pixels < (uintptr_t)code + fill->length &&
++         (uintptr_t)code < (uintptr_t)pixels + span)) {
++        return;
++    }
++    aos_fill_rows(pixels, stride, columns, rows, (uint32_t)regs[9]);
++    fill->calls++;
++    fill->bytes += rows * columns * 4;
++    regs[11] += advance;
++    regs[15] += advance;
++    regs[14] = last;
++    uc_reg_write(uc, UC_ARM64_REG_PC, &fill->resume);
++}
++
+ UNICORN_EXPORT
+ uc_err uc_aos_rectangle_install(uc_engine *uc, uc_hook *hook, uint64_t entry,
+                                 struct aos_rectangle_fill *fill)
+@@ -1136,6 +1179,9 @@
+     }
+     if (fill->length == 43 * 4 && entry - fill->start == 22 * 4 && fill->resume == fill->start) {
+         return uc_hook_add(uc, hook, UC_HOOK_CODE, aos_glow_fill_hook, fill, entry, entry);
++    }
++    if (fill->length == 24 * 4 && entry == fill->start && fill->resume - entry == 6 * 4) {
++        return uc_hook_add(uc, hook, UC_HOOK_CODE, aos_vector_rows_hook, fill, entry, entry);
+     }
+     return UC_ERR_ARG;
+ }

@@ -14,6 +14,9 @@ from venus import VenusSocket
 from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass
+from unicorn import UC_PROT_READ, UC_PROT_WRITE
+
+from native_memory import borrow_guest_buffers
 
 
 FAMILIES = {2: socket.AF_INET, 10: socket.AF_INET6}
@@ -47,11 +50,14 @@ class SocketState:
 
 
 class SocketWait(Exception):
-    def __init__(self, fd, file, events, resume):
+    def __init__(self, fd, file, events, resume, *, host=None, deadline=float("inf")):
         self.fd, self.file, self.events, self.resume = fd, file, events, resume
+        self.host = file.host if host is None else host
+        self.deadline = deadline
 
     def ready(self, files):
-        return files.get(self.fd) is not self.file or bool(poll_host({self.file.host: self.events}))
+        return files.get(self.fd) is not self.file or time.monotonic() >= self.deadline or bool(
+            poll_host({self.host: self.events}))
 
 
 def poll_host(descriptors, timeout=0):
@@ -285,25 +291,27 @@ class LinuxNetwork:
         kind = flags & 15
         if flags & ~(15 | NONBLOCK | 0x80000):
             return -22
+        cloexec = bool(flags & 0x80000)
         if family == 16 and kind in (2, 3) and protocol == 0:  # NETLINK_ROUTE
             self.next_port += 1
-            return self.guest.new_fd(self.file_type("netlink-route", -1, device=RouteSocket(self.next_port)))
+            return self.guest.new_fd(self.file_type("netlink-route", -1, device=RouteSocket(self.next_port),
+                                                    cloexec=cloexec))
         if family == 1 and kind == 1 and protocol == 0 and self.guest.mesa.library:
             endpoint = VenusSocket()
-            return self.guest.new_fd(self.file_type("venus-socket", -1, device=endpoint))
+            return self.guest.new_fd(self.file_type("venus-socket", -1, device=endpoint, cloexec=cloexec))
         if family == 1 and kind == 2 and protocol == 0:
-            return self.guest.new_fd(self.file_type("interface-query", -1, device=InterfaceSocket()))
+            return self.guest.new_fd(self.file_type("interface-query", -1, device=InterfaceSocket(), cloexec=cloexec))
         if family not in FAMILIES:
             return -97
         if kind not in (1, 2):
             return -94
         with socket.socket(FAMILIES[family], kind, protocol) as sock:
-            return self.register(sock, SocketState(family, kind, protocol, bool(flags & NONBLOCK)))
+            return self.register(sock, SocketState(family, kind, protocol, bool(flags & NONBLOCK)), cloexec)
 
-    def register(self, sock, state):
+    def register(self, sock, state, cloexec):
         sock.setblocking(False)
         sock.setsockopt(socket.SOL_SOCKET, getattr(socket, "SO_NOSIGPIPE", 0x1022), 1)
-        fd = self.guest.new_fd(self.file_type("network-socket", sock.fileno(), device=state))
+        fd = self.guest.new_fd(self.file_type("network-socket", sock.fileno(), device=state, cloexec=cloexec))
         sock.detach()
         return fd
 
@@ -400,7 +408,7 @@ class LinuxNetwork:
         with client:
             self.write_address(pointer, length, file.device.family, address)
             return self.register(client, SocketState(file.device.family, file.device.kind, file.device.protocol,
-                                                     bool(flags & NONBLOCK)))
+                                                     bool(flags & NONBLOCK)), bool(flags & 0x80000))
 
     def name(self, fd, pointer, length, peer=False):
         file = self.guest.descriptor(fd)
@@ -491,8 +499,7 @@ class LinuxNetwork:
     def sendmsg(self, fd, pointer, flags, *_):
         name, vectors = self.vectors(pointer)
         size, = self.guest.get(pointer + 8, "<I")
-        data = b"".join(self.guest.uc.mem_read(buffer, count) for buffer, count in vectors)
-        return self.send_bytes(fd, data, flags, name, size)
+        return self.send_buffers(fd, vectors, flags, name, size, self.sendmsg, (fd, pointer, flags))
 
     def recvmsg(self, fd, pointer, flags, *_):
         endpoint = self.guest.descriptor(fd).device
@@ -500,10 +507,9 @@ class LinuxNetwork:
             return endpoint.receive_handle(self.guest, pointer, self.file_type)
         name, vectors = self.vectors(pointer)
         file = self.guest.descriptor(fd)
-        size = sum(count for _, count in vectors)
-        returned_size = None
         try:
             if isinstance(file.device, RouteSocket):
+                size = sum(count for _, count in vectors)
                 packet = self.route_packet(file.device, flags)
                 if packet is None:
                     return -11
@@ -511,7 +517,11 @@ class LinuxNetwork:
                 message_flags = 0x20 if len(packet) > size else 0
                 returned_size = len(packet) if flags & 0x20 else len(data)
             else:
-                data, sender, message_flags = self.receive_bytes(fd, size, flags)
+                # 若輸出與 msghdr 重疊，沿用先寫回標頭、再寫入資料的順序。
+                direct = not name and all(buffer + count <= pointer or buffer >= pointer + 56
+                                          for buffer, count in vectors)
+                received, data, sender, message_flags = self.receive_buffers(fd, vectors, flags, direct)
+                returned_size = received
         except SocketWait:
             raise SocketWait(fd, file, select.POLLIN, lambda: self.recvmsg(fd, pointer, flags))
         if sender is not None and name:
@@ -519,33 +529,45 @@ class LinuxNetwork:
         elif not name:
             self.guest.put(pointer + 8, "<I", 0)
         self.guest.put(pointer + 40, "<Qi", 0, message_flags)
-        offset = 0
-        for buffer, count in vectors:
-            chunk = data[offset:offset + count]
-            if not chunk:
-                break
-            self.guest.uc.mem_write(buffer, chunk)
-            offset += len(chunk)
-        return len(data) if returned_size is None else returned_size
+        if data is not None:
+            offset = 0
+            for buffer, count in vectors:
+                chunk = data[offset:offset + count]
+                if not chunk:
+                    break
+                self.guest.uc.mem_write(buffer, chunk)
+                offset += len(chunk)
+        return returned_size
 
     def send(self, fd, pointer, count, flags=0, address=0, length=0):
-        data = bytes(self.guest.uc.mem_read(pointer, min(MAX_IO, count))) if count else b""
-        return self.send_bytes(fd, data, flags, address, length)
+        vectors = ((pointer, min(MAX_IO, count)),) if count else ()
+        return self.send_buffers(fd, vectors, flags, address, length, self.send,
+                                 (fd, pointer, count, flags, address, length))
 
-    def send_bytes(self, fd, data, flags, address, length):
+    def read_payload(self, vectors):
+        return b"".join(self.guest.uc.mem_read(buffer, count) for buffer, count in vectors)
+
+    def send_buffers(self, fd, vectors, flags, address, length, resume, arguments):
         file = self.guest.descriptor(fd)
         if isinstance(file.device, RouteSocket):
-            return self.route_request(file.device, data)
-        self.socket_file(fd)
+            return self.route_request(file.device, self.read_payload(vectors))
+        if not isinstance(file.device, SocketState):
+            raise OSError(errno.ENOTSOCK, "socket")
         if flags & ~(0x40 | 0x4000):  # MSG_DONTWAIT | MSG_NOSIGNAL
             return -95
+        size = sum(count for _, count in vectors)
+        if len(vectors) > 1 and not hasattr(socket.socket, "sendmsg"):
+            size = 0
         try:
-            with host_socket(file) as sock:
+            with borrow_guest_buffers(self.guest.uc, vectors, size, UC_PROT_READ) as views, host_socket(file) as sock:
+                if views is not None and len(views) > 1:
+                    return sock.sendmsg(views, (), 0, self.address(address, length)) if address else sock.sendmsg(views)
+                data = views[0] if views else self.read_payload(vectors)
                 return sock.sendto(data, self.address(address, length)) if address else sock.send(data)
         except BlockingIOError:
             if file.device.nonblocking or flags & 0x40:
                 raise
-            raise SocketWait(fd, file, select.POLLOUT, lambda: self.send_bytes(fd, data, flags, address, length))
+            raise SocketWait(fd, file, select.POLLOUT, lambda: resume(*arguments))
 
     def receive(self, fd, pointer, count, flags=0, address=0, length=0):
         file = self.guest.descriptor(fd)
@@ -558,23 +580,32 @@ class LinuxNetwork:
                 self.guest.uc.mem_write(pointer, data[:count])
             return len(data) if flags & 0x20 else min(count, len(data))
         try:
-            data, sender, _ = self.receive_bytes(fd, count, flags)
+            vectors = ((pointer, min(MAX_IO, count)),) if count else ()
+            received, data, sender, _ = self.receive_buffers(fd, vectors, flags, not address)
         except SocketWait:
             raise SocketWait(fd, file, select.POLLIN, lambda: self.receive(fd, pointer, count, flags, address, length))
         if sender is not None:
             self.write_address(address, length, file.device.family, sender)
         if data:
             self.guest.uc.mem_write(pointer, data)
-        return len(data)
+        return received
 
-    def receive_bytes(self, fd, count, flags):
+    def receive_buffers(self, fd, vectors, flags, direct):
         file = self.socket_file(fd)
         if flags & ~(2 | 0x40):  # MSG_PEEK | MSG_DONTWAIT
             raise OSError(errno.ENOTSUP, "socket message flags")
+        size = sum(count for _, count in vectors)
+        limit = size if direct and hasattr(socket.socket, "recvmsg_into") else 0
+        host_flags = socket.MSG_PEEK if flags & 2 else 0
         try:
-            with host_socket(file) as sock:
-                data, _, returned, sender = sock.recvmsg(min(MAX_IO, count), 0, socket.MSG_PEEK if flags & 2 else 0)
-            return data, sender, 0x20 if returned & socket.MSG_TRUNC else 0
+            with borrow_guest_buffers(self.guest.uc, vectors, limit, UC_PROT_WRITE) as views, host_socket(file) as sock:
+                if views:
+                    received, _, returned, sender = sock.recvmsg_into(views, 0, host_flags)
+                    data = None
+                else:
+                    data, _, returned, sender = sock.recvmsg(size, 0, host_flags)
+                    received = len(data)
+            return received, data, sender, 0x20 if returned & socket.MSG_TRUNC else 0
         except BlockingIOError:
             if file.device.nonblocking or flags & 0x40:
                 raise

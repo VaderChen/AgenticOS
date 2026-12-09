@@ -78,11 +78,19 @@ iPad 的 64 位元 TCI 解譯器以連續暫存器將參數傳給原生輔助函
 
 ARM64 glibc 程式可透過標準 Linux Vulkan loader 載入 Mesa Venus。App 在同一程序解碼 Vulkan 指令，由 MoltenVK 送到 Metal。EGL 可建立離屏 pbuffer，桌面 OpenGL 由 Mesa Zink 轉為 Vulkan。客體與 GPU 的可見緩衝區透過共享記憶體交換。既有桌面合成器仍使用自己的 Metal 管線。
 
-準備腳本需要 CMake 和 Ninja。已有執行層的開發環境可在 `apple-app` 執行 `sh Scripts/prepare-mesa-metal.sh macosx` 或 `sh Scripts/prepare-mesa-metal.sh iphoneos`。腳本驗證並打包相依套件，Linux 環境首次啟動時會把函式庫解開到該環境。
+Venus 的 GPU 完成通知會透過原生管線喚醒 Linux 排程器。等待 GPU 的客體執行緒可以用 `poll` 休眠，期間其他客體執行緒可繼續執行。完成順序按各 GPU 佇列分開追蹤。`AGENTICOS_PROFILE_VENUS_FENCES=1` 會在 `desktop.log` 記錄提交數、完成數及等待回收的峰值。可用 `AGENTICOS_SYNC_VENUS_FENCES=1` 比對逐筆等待。編譯下方 Mesa 煙霧測試時加上 `-DAGENTICOS_VENUS_FENCE_SMOKE -rdynamic`，可在同一 Linux Vulkan 工作階段送出八筆 GPU 完成標記，驗證等任一筆、等全部以及逾時。[Mesa Venus](https://docs.mesa3d.org/drivers/venus.html)
+
+準備腳本需要 CMake、Ninja、Zig、`pkg-config` 及可建立虛擬環境的 Python 3。已有執行層的開發環境可在 `apple-app` 執行 `sh Scripts/prepare-mesa-metal.sh macosx` 或 `sh Scripts/prepare-mesa-metal.sh iphoneos`。腳本核對鎖定的相依套件及 Mesa 原始碼雜湊，再交叉編譯並打包 Linux ARM64 Venus 驅動。Linux 環境首次使用新版時會把函式庫解開到該環境。
 
 使用 ARM64 Linux glibc 工具鏈及 EGL、GL、Vulkan 開發套件編譯 `Guest/mesa-smoke.c`，連結 `-lEGL -lGL -lvulkan`。在 Mac 使用 `python3 Scripts/mesa-smoke.py /path/to/AgenticOS.app /path/to/mesa-smoke` 測試。iPad 實機測試先將 ELF 複製到 App 容器的 `tmp/agenticos-mesa-smoke.elf`，再以 `TEST_RUNNER_AGENTICOS_MESA_SMOKE=1` 執行 `testDesktopWindowDragging`。檢查 `desktop.log` 的 GPU 名稱、讀回結果及 `mesa_smoke status=0`。
 
-目前驗證的是離屏 EGL、OpenGL 與 Vulkan。視窗交換鏈與 musl 版 Mesa 尚未驗證。Zink 在這組後端回報缺少邏輯運算、自訂邊框色及深度裁切控制，使用這些功能的程式可能有繪圖差異。
+EGL pbuffer、OpenGL 與 Vulkan 的離屏繪圖均已驗證。ARM64 Vulkan 程式可用標準 `VK_KHR_display` 列舉 AgenticOS 面板，再透過 `VK_KHR_swapchain` 全螢幕呈現。Mesa 等待 Vulkan 佇列完成後，將 GPU 複製到 Venus 共享緩衝區的畫格交給既有 fbdev 呈現路徑。使用 ARM64 glibc 工具鏈編譯 [Vulkan 顯示測試](Guest/vulkan-display-smoke.c) 並連結 `-lvulkan`，可將四色畫格呈現到面板。X11、Wayland 與 musl 版 Mesa 的呈現仍待整合。Zink 在這組後端回報缺少邏輯運算、自訂邊框色及深度裁切控制，使用這些功能的程式可能有繪圖差異。
+
+Vulkan 客體也可透過專案的 `AGENTICOS_FBIO_PRESENT` ioctl 顯示全螢幕畫面。程式先把 XRGB8888 像素寫入已映射的 Venus 緩衝區並等待 Vulkan 佇列完成，再提交指標、解析度與列距。iPad 的 Metal 快照直接讀取同一份共享記憶體並更新顯示緩衝區。macOS 會更新 AppKit 使用的 fbdev 檔案。呼叫返回後可重用來源緩衝區。介面宣告在 [agenticos-fb-present.h](Guest/agenticos-fb-present.h)，可用 [四色情境測試](Guest/vulkan-present-smoke.c) 驗證實體解析度、非緊密列距與非零偏移。iPad 的 `desktop.log` 會記錄 `ipad_venus_frames`，設定 `AGENTICOS_PROFILE_DESKTOP=1` 可查看實際呈現的序號。[Metal 共享緩衝區](https://developer.apple.com/documentation/metal/mtldevice/makebuffer%28bytesnocopy%3Alength%3Aoptions%3Adeallocator%3A%29)
+
+使用 ARM64 glibc 工具鏈編譯 `Guest/vulkan-present-smoke.c` 並連結 `-lvulkan`。在客體執行測試程式時加上 `--paced`，會按 60 Hz 提交 120 張畫格。iPad 可從 `ipad_drawable_presented` 的時間戳計算實際更新率。
+
+iPad 的 Vulkan FIFO 交換鏈會按螢幕更新週期排程，最多同時保留兩張待呈現畫格。Metal 確認實際上屏後，相容層喚醒等候緩衝區的 Linux 執行緒。`vulkan-display-smoke --burst` 會連續提交 120 張含相鄰重複內容的畫格。啟用 `AGENTICOS_PROFILE_DESKTOP=1` 後，可從 `desktop.log` 的 `ipad_drawable_presented` 量測上屏間隔。[Vulkan FIFO 呈現規格](https://github.com/KhronosGroup/Vulkan-Docs/blob/main/chapters/VK_KHR_surface/wsi.adoc)
 
 ## macOS Smoke 測試
 

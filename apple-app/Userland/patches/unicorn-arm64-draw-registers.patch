@@ -1,0 +1,226 @@
+--- a/include/uc_priv.h
++++ b/include/uc_priv.h
+@@ -696,6 +696,7 @@
+     struct uc_embedder_chain_chunk *embedder_chain_chunk;
+     uint32_t embedder_chain_used;
+     struct UcTranslationTiming *embedder_translation_timing;
++    const uint64_t *aos_sctlr_el1;
+ };
+ 
+ // Metadata stub for the variable-size cpu context used with uc_context_*()
+--- a/qemu/target/arm/unicorn_aarch64.c
++++ b/qemu/target/arm/unicorn_aarch64.c
+@@ -458,6 +458,13 @@
+         return -1;
+     }
+ 
++    /* 僅在這個 CPU 型號用普通 64 位元欄位實作 SCTLR_EL1 時直接讀取。 */
++    const ARMCPRegInfo *control = get_arm_cp_reginfo(cpu->cp_regs,
++        ENCODE_AA64_CP_REG(CP_REG_ARM64_SYSREG_CP, 1, 0, 3, 0, 0));
++    if (control && !(control->type & ARM_CP_CONST) && !control->raw_readfn &&
++        !control->readfn && control->fieldoffset == offsetof(CPUARMState, cp15.sctlr_el[1])) {
++        uc->aos_sctlr_el1 = &cpu->env.cp15.sctlr_el[1];
++    }
+     return 0;
+ }
+ 
+--- a/uc.c
++++ b/uc.c
+@@ -858,6 +858,9 @@
+         HOOK_EXISTS(uc, UC_HOOK_MEM_WRITE)) {
+         return false;
+     }
++    if (uc->aos_sctlr_el1) {
++        return (*uc->aos_sctlr_el1 & 3) == 0;
++    }
+     uc_arm64_cp_reg control = {.crn = 1, .crm = 0, .op0 = 3, .op1 = 0, .op2 = 0};
+     return uc_reg_read(uc, UC_ARM64_REG_CP_REG, &control) == UC_ERR_OK &&
+            !(control.val & 3);
+@@ -881,9 +884,9 @@
+ {
+     (void)size;
+     struct aos_bulk_memory *operation = opaque;
+-    uint64_t count;
+-    if (uc_reg_read(uc, UC_ARM64_REG_X2, &count) != UC_ERR_OK ||
+-        count < 256 || count > 128 * 1024 * 1024 || !aos_direct_memory(uc)) {
++    const uint64_t *xregs = aos_aarch64_xregs(uc->cpu->env_ptr);
++    uint64_t count = xregs[2];
++    if (count < 256 || count > 128 * 1024 * 1024 || !aos_direct_memory(uc)) {
+         return;
+     }
+     const uint8_t *code = aos_bulk_ram(uc, address, operation->length, UC_PROT_EXEC);
+@@ -891,12 +894,7 @@
+         return;
+     }
+ 
+-    static const int registers[] = {UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_LR};
+-    uint64_t result, input, resume;
+-    void *values[] = {&result, &input, &resume};
+-    if (uc_reg_read_batch(uc, registers, values, 3) != UC_ERR_OK) {
+-        return;
+-    }
++    uint64_t result = xregs[0], input = xregs[1], resume = xregs[30];
+     uint8_t *destination = aos_bulk_ram(uc, result, count, UC_PROT_WRITE);
+     if (!destination) {
+         return;
+@@ -954,15 +952,11 @@
+     (void)address;
+     (void)size;
+     struct aos_rectangle_fill *fill = opaque;
+-    static const int registers[] = {
+-        UC_ARM64_REG_X8, UC_ARM64_REG_X9, UC_ARM64_REG_X10,
+-        UC_ARM64_REG_X11, UC_ARM64_REG_X12, UC_ARM64_REG_X14,
+-        UC_ARM64_REG_X21, UC_ARM64_REG_X22, UC_ARM64_REG_Q0,
+-    };
+-    uint64_t top, row, bottom, right, stride, width_page, color, unclipped_x;
++    const uint64_t *xregs = aos_aarch64_xregs(uc->cpu->env_ptr);
++    uint64_t top = xregs[8], row = xregs[9], bottom = xregs[10], right = xregs[11];
++    uint64_t stride = xregs[12], width_page = xregs[14], color = xregs[21], unclipped_x = xregs[22];
+     uint64_t lanes[2];
+-    void *values[] = {&top, &row, &bottom, &right, &stride, &width_page, &color, &unclipped_x, lanes};
+-    if (uc_reg_read_batch(uc, registers, values, ARRAY_SIZE(registers)) != UC_ERR_OK ||
++    if (uc_reg_read(uc, UC_ARM64_REG_Q0, lanes) != UC_ERR_OK ||
+         top >= bottom || bottom > 4096 || !right || right > 4096 || stride < right * 4 ||
+         stride > 4096 * 4 || (row | stride | width_page) % 4 || right * (bottom - top) < 1024 ||
+         width_page > UINT64_MAX - fill->width_offset || !aos_direct_memory(uc)) {
+@@ -1006,14 +1000,10 @@
+     (void)size;
+     struct aos_rectangle_fill *fill = opaque;
+     enum { rows = 28 };
+-    static const int registers[] = {
+-        UC_ARM64_REG_X8, UC_ARM64_REG_X9, UC_ARM64_REG_X10, UC_ARM64_REG_X11, UC_ARM64_REG_X12,
+-        UC_ARM64_REG_X13, UC_ARM64_REG_X14,
+-    };
+-    uint64_t row_offset, row, display, width_page, canvas, color, columns;
+-    void *values[] = {&row_offset, &row, &display, &width_page, &canvas, &color, &columns};
+-    if (uc_reg_read_batch(uc, registers, values, ARRAY_SIZE(registers)) != UC_ERR_OK ||
+-        row_offset || row || !columns || columns > 4096 || canvas % 4 ||
++    const uint64_t *xregs = aos_aarch64_xregs(uc->cpu->env_ptr);
++    uint64_t row_offset = xregs[8], row = xregs[9], display = xregs[10], width_page = xregs[11];
++    uint64_t canvas = xregs[12], color = xregs[13], columns = xregs[14];
++    if (row_offset || row || !columns || columns > 4096 || canvas % 4 ||
+         width_page > UINT64_MAX - fill->width_offset || display > UINT64_MAX - 16 ||
+         !aos_direct_memory(uc)) {
+         return;
+@@ -1048,14 +1038,10 @@
+     (void)address;
+     (void)size;
+     struct aos_rectangle_fill *fill = opaque;
+-    static const int registers[] = {
+-        UC_ARM64_REG_X8, UC_ARM64_REG_X9, UC_ARM64_REG_X10, UC_ARM64_REG_X12,
+-        UC_ARM64_REG_X13, UC_ARM64_REG_X19, UC_ARM64_REG_X21,
+-    };
+-    uint64_t canvas, bottom, width, top, color, span, width_page;
+-    void *values[] = {&canvas, &bottom, &width, &top, &color, &span, &width_page};
+-    if (uc_reg_read_batch(uc, registers, values, ARRAY_SIZE(registers)) != UC_ERR_OK ||
+-        top > bottom || bottom >= 4096 || !width || width > 4096 ||
++    const uint64_t *xregs = aos_aarch64_xregs(uc->cpu->env_ptr);
++    uint64_t canvas = xregs[8], bottom = xregs[9], width = xregs[10], top = xregs[12];
++    uint64_t color = xregs[13], span = xregs[19], width_page = xregs[21];
++    if (top > bottom || bottom >= 4096 || !width || width > 4096 ||
+         span > width / 2 || width / 2 + span >= width || color != UINT32_C(0xfd070c19) ||
+         canvas % 4 || width_page > UINT64_MAX - fill->width_offset || !aos_direct_memory(uc)) {
+         return;
+@@ -1138,14 +1124,10 @@
+ 
+ static void aos_coverage_pixel(uc_engine *uc, uint64_t address, struct aos_coverage_blend *blend)
+ {
+-    static const int input_registers[] = {
+-        UC_ARM64_REG_X2, UC_ARM64_REG_X3, UC_ARM64_REG_X8, UC_ARM64_REG_X9,
+-        UC_ARM64_REG_X19, UC_ARM64_REG_X20, UC_ARM64_REG_X21, UC_ARM64_REG_X27,
+-    };
+-    uint64_t color, samples, bar, alpha_channel, column, edge_row, row, old;
+-    void *inputs[] = {&color, &samples, &bar, &alpha_channel, &column, &edge_row, &row, &old};
+-    if (uc_reg_read_batch(uc, input_registers, inputs, ARRAY_SIZE(input_registers)) != UC_ERR_OK ||
+-        bar > 1 || alpha_channel != (bar ? 0xff0000 : 0) || column >= 4096 ||
++    uint64_t *xregs = aos_aarch64_xregs(uc->cpu->env_ptr);
++    uint64_t color = xregs[2], samples = xregs[3], bar = xregs[8], alpha_channel = xregs[9];
++    uint64_t column = xregs[19], edge_row = xregs[20], row = xregs[21], old = xregs[27];
++    if (bar > 1 || alpha_channel != (bar ? 0xff0000 : 0) || column >= 4096 ||
+         row > UINT64_MAX - column * 4 || row % 4) {
+         return;
+     }
+@@ -1157,16 +1139,14 @@
+     uint64_t green = (color >> 8) & 255;
+     unsigned alpha = (__builtin_popcountll(samples) * 255 + 32) / 64;
+     uint32_t pixel = aos_blend_pixel((uint32_t)old, (uint32_t)rb, (uint32_t)(green | alpha_channel), alpha, bar);
+-    uint64_t create = 1, bg_ga = (old >> 8) & aos_channel_mask, bg_rb = old & aos_channel_mask;
+-    static const int output_registers[] = {
+-        UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_X23,
+-        UC_ARM64_REG_X24, UC_ARM64_REG_X25, UC_ARM64_REG_X26, UC_ARM64_REG_X28,
+-    };
+-    edge_row = (uint32_t)edge_row;
+-    void *outputs[] = {&column, &edge_row, &create, &rb, &bg_ga, &green, &bg_rb, &samples};
+-    if (uc_reg_write_batch(uc, output_registers, outputs, ARRAY_SIZE(output_registers)) != UC_ERR_OK) {
+-        return;
+-    }
++    xregs[0] = column;
++    xregs[1] = (uint32_t)edge_row;
++    xregs[2] = 1;
++    xregs[23] = rb;
++    xregs[24] = (old >> 8) & aos_channel_mask;
++    xregs[25] = green;
++    xregs[26] = old & aos_channel_mask;
++    xregs[28] = samples;
+     memcpy(destination, &pixel, sizeof pixel);
+     blend->calls++;
+     blend->bytes += sizeof pixel;
+@@ -1185,14 +1165,10 @@
+         memcmp(second, second_literal, sizeof second_literal)) {
+         return;
+     }
+-    static const int registers[] = {
+-        UC_ARM64_REG_X9, UC_ARM64_REG_X10, UC_ARM64_REG_X13, UC_ARM64_REG_X19, UC_ARM64_REG_X23,
+-        UC_ARM64_REG_X24, UC_ARM64_REG_X25, UC_ARM64_REG_X26, UC_ARM64_REG_FP,
+-    };
+-    uint64_t edge, samples, mask, column, row, old_ga, green, old_rb, frame;
+-    void *inputs[] = {&edge, &samples, &mask, &column, &row, &old_ga, &green, &old_rb, &frame};
+-    if (uc_reg_read_batch(uc, registers, inputs, ARRAY_SIZE(registers)) != UC_ERR_OK ||
+-        (uint32_t)mask != aos_channel_mask || green > 255 || column >= 4096 || frame < 4 ||
++    const uint64_t *xregs = aos_aarch64_xregs(uc->cpu->env_ptr);
++    uint64_t edge = xregs[9], samples = xregs[10], mask = xregs[13], column = xregs[19], row = xregs[23];
++    uint64_t old_ga = xregs[24], green = xregs[25], old_rb = xregs[26], frame = xregs[29];
++    if ((uint32_t)mask != aos_channel_mask || green > 255 || column >= 4096 || frame < 4 ||
+         row > UINT64_MAX - column * 4 || edge > UINT64_MAX - 4 || (edge | row | frame) % 4) {
+         return;
+     }
+@@ -1406,19 +1382,11 @@
+     (void)address;
+     (void)size;
+     struct aos_glyph_row *glyph = opaque;
+-    static const int registers[] = {
+-        UC_ARM64_REG_X8, UC_ARM64_REG_X20, UC_ARM64_REG_X11, UC_ARM64_REG_X12, UC_ARM64_REG_X2,
+-        UC_ARM64_REG_X4, UC_ARM64_REG_X5, UC_ARM64_REG_X17, UC_ARM64_REG_X18, UC_ARM64_REG_X3,
+-        UC_ARM64_REG_X14, UC_ARM64_REG_X15, UC_ARM64_REG_X16, UC_ARM64_REG_SP,
+-    };
+-    uint64_t right_reg, left_reg, bar, solid, rb, green, row, source, layers, skip_edges;
+-    uint64_t indices, index_row, slot_row, stack;
+-    void *values[] = {&right_reg, &left_reg, &bar, &solid, &rb, &green, &row, &source,
+-                      &layers, &skip_edges, &indices, &index_row, &slot_row, &stack};
+-    if (uc_reg_read_batch(uc, registers, values, ARRAY_SIZE(registers)) != UC_ERR_OK) {
+-        return;
+-    }
+-    uint32_t left = (uint32_t)left_reg, right = (uint32_t)right_reg;
++    const uint64_t *xregs = aos_aarch64_xregs(uc->cpu->env_ptr);
++    uint32_t left = xregs[20], right = xregs[8];
++    uint64_t rb = xregs[2], skip_edges = xregs[3], green = xregs[4], row = xregs[5];
++    uint64_t bar = xregs[11], solid = xregs[12], indices = xregs[14], index_row = xregs[15];
++    uint64_t slot_row = xregs[16], source = xregs[17], layers = xregs[18], stack = xregs[31];
+     if (right <= left || right > AOS_MAX_ROW_PIXELS || bar > 1 || skip_edges > 1 ||
+         green > 255 || (rb & ~aos_channel_mask) ||
+         solid != (rb | (green << 8) | (bar ? 0xff000000 : 0)) ||
+@@ -1520,11 +1488,9 @@
+     (void)address;
+     (void)size;
+     struct aos_edge_clear *op = opaque;
+-    uint64_t sp, top, bottom, left_register;
+-    const int regs[] = {UC_ARM64_REG_SP, UC_ARM64_REG_X24, UC_ARM64_REG_X12, UC_ARM64_REG_X28};
+-    void *values[] = {&sp, &top, &bottom, &left_register};
+-    if (!aos_direct_memory(uc) || uc_reg_read_batch(uc, regs, values, ARRAY_SIZE(regs)) ||
+-        sp % 16 || top >= bottom || bottom > AOS_MAX_ROW_PIXELS) {
++    const uint64_t *xregs = aos_aarch64_xregs(uc->cpu->env_ptr);
++    uint64_t sp = xregs[31], top = xregs[24], bottom = xregs[12], left_register = xregs[28];
++    if (!aos_direct_memory(uc) || sp % 16 || top >= bottom || bottom > AOS_MAX_ROW_PIXELS) {
+         return;
+     }
+     const uint8_t *code = aos_bulk_ram(uc, op->start, op->length, UC_PROT_EXEC);

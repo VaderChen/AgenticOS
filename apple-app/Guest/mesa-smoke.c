@@ -9,6 +9,109 @@
 #include <string.h>
 #include <vulkan/vulkan.h>
 
+#ifdef AGENTICOS_VENUS_FENCE_SMOKE
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/syscall.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+static int vtest_fd = -1;
+
+/* 測試程式取得自己由 Mesa 開啟的連線，供 vtest v3 同步協定測試使用。 */
+int connect(int fd, const struct sockaddr *address, socklen_t length) {
+    int result = syscall(SYS_connect, fd, address, length);
+    if (!result && address->sa_family == AF_UNIX &&
+        !strcmp(((const struct sockaddr_un *)address)->sun_path, "/run/agenticos/venus"))
+        vtest_fd = fd;
+    return result;
+}
+
+static int vtest_wait(uint32_t first, uint32_t second, uint32_t flags, uint32_t timeout) {
+    uint32_t packet[] = {8, 23, flags, timeout, first, 1, 0, second, 1, 0};
+    uint32_t reply[2];
+    if (write(vtest_fd, packet, sizeof(packet)) != sizeof(packet) ||
+        read(vtest_fd, reply, sizeof(reply)) != sizeof(reply) || reply[0] || reply[1] != 23)
+        return -1;
+    char payload;
+    typedef union {
+        struct cmsghdr header;
+        char buffer[CMSG_SPACE(sizeof(int))];
+    } Control;
+    Control control = {0};
+    struct iovec vector = {.iov_base = &payload, .iov_len = 1};
+    struct msghdr message = {.msg_iov = &vector, .msg_iovlen = 1,
+                             .msg_control = control.buffer, .msg_controllen = sizeof(control.buffer)};
+    if (recvmsg(vtest_fd, &message, 0) != 1)
+        return -1;
+    struct cmsghdr *header = CMSG_FIRSTHDR(&message);
+    if (!header || header->cmsg_level != SOL_SOCKET || header->cmsg_type != SCM_RIGHTS ||
+        header->cmsg_len < CMSG_LEN(sizeof(int)))
+        return -1;
+    int fd;
+    memcpy(&fd, CMSG_DATA(header), sizeof(fd));
+    return fd;
+}
+
+static int vtest_fences(void) {
+    enum { marks = 8 };
+    if (vtest_fd < 0)
+        return 1;
+    uint32_t syncs[marks + 1];
+    for (unsigned i = 0; i <= marks; i++) {
+        const uint32_t create[] = {2, 19, 0, 0};
+        uint32_t reply[3];
+        if (write(vtest_fd, create, sizeof(create)) != sizeof(create) ||
+            read(vtest_fd, reply, sizeof(reply)) != sizeof(reply) || reply[0] != 1 || reply[1] != 19)
+            return 2;
+        syncs[i] = reply[2];
+    }
+    struct pollfd timeout = {.fd = vtest_wait(syncs[0], syncs[1], 1, 0), .events = POLLIN};
+    if (timeout.fd < 0 || poll(&timeout, 1, 0) != 0 || close(timeout.fd))
+        return 3;
+    struct pollfd expired = {.fd = vtest_wait(syncs[0], syncs[1], 1, 2), .events = POLLIN};
+    if (expired.fd < 0 || poll(&expired, 1, 15) != 0)
+        return 3;
+    int abandoned = vtest_wait(syncs[0], syncs[1], 1, 2500);
+    if (abandoned < 0 || close(abandoned))
+        return 3;
+    struct pollfd waiting[2] = {
+        {.fd = vtest_wait(syncs[0], syncs[marks - 1], 0, 2500), .events = POLLIN},
+        {.fd = vtest_wait(syncs[0], syncs[marks], 1, 2500), .events = POLLIN}};
+    if (waiting[0].fd < 0 || waiting[1].fd < 0 || poll(waiting, 2, 0) != 0)
+        return 4;
+    /* Mesa 為這個裝置的第一個 GPU 佇列配置 ring 1。 */
+    enum { records = 1 + 6 * marks };
+    uint32_t submit[2 + records + 3 * marks] = {records + 3 * marks, 24, marks};
+    for (unsigned i = 0; i < marks; i++) {
+        uint32_t batch[] = {1, records, 0, records + 3 * i, 1, 1};
+        memcpy(submit + 3 + 6 * i, batch, sizeof(batch));
+        submit[2 + records + 3 * i] = syncs[i];
+        submit[2 + records + 3 * i + 1] = 1;
+    }
+    if (write(vtest_fd, submit, sizeof(submit)) != sizeof(submit))
+        return 5;
+    for (unsigned i = 0; i < 2; i++) {
+        if (poll(waiting + i, 1, 2500) != 1 || waiting[i].revents != POLLIN || close(waiting[i].fd))
+            return 6;
+    }
+    if (poll(&expired, 1, 0) != 0 || close(expired.fd))
+        return 6;
+    for (unsigned i = 0; i < marks; i++) {
+        const uint32_t query[] = {1, 21, syncs[i]};
+        const uint32_t release[] = {1, 20, syncs[i]};
+        uint32_t reply[4];
+        if (write(vtest_fd, query, sizeof(query)) != sizeof(query) ||
+            read(vtest_fd, reply, sizeof(reply)) != sizeof(reply) ||
+            reply[0] != 2 || reply[1] != 21 || reply[2] != 1 || reply[3] ||
+            write(vtest_fd, release, sizeof(release)) != sizeof(release))
+            return 7;
+    }
+    puts("VENUS_FENCE_PASS retired=8 wait_any=1 wait_all=1 timeout=2");
+    return 0;
+}
+#endif
+
 static int vulkan_readback(void) {
     VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
                              .pApplicationName = "AgenticOS",
@@ -105,6 +208,13 @@ static int vulkan_readback(void) {
     VkSubmitInfo sub = {
         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb};
     CHECK(vkQueueSubmit(queue, 1, &sub, VK_NULL_HANDLE));
+#ifdef AGENTICOS_VENUS_FENCE_SMOKE
+    int fence_status = vtest_fences();
+    if (fence_status) {
+        fprintf(stderr, "VENUS_FENCE_FAIL %d\n", fence_status);
+        return 12;
+    }
+#endif
     CHECK(vkQueueWaitIdle(queue));
     uint32_t *words;
     CHECK(vkMapMemory(dev, m, 0, 64, 0, (void **)&words));

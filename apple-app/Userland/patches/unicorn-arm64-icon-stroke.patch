@@ -1,0 +1,10 @@
+--- a/uc.c
++++ b/uc.c
+@@ -1383,6 +1383,7 @@
+ 
+ #ifdef __aarch64__
+ #include "agenticos-font-raster.h"
++#include "agenticos-icon-stroke.h"
+ #endif
+ 
+ static void aos_glyph_pixels(uint32_t *pixels, const uint8_t *alpha, size_t count, uint32_t solid, bool bar)

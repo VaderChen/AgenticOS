@@ -15,3 +15,34 @@ fragment half4 desktop_fragment(DesktopVertex in [[stage_in]], texture2d<half> f
     constexpr sampler filter(coord::normalized, address::clamp_to_edge, filter::linear);
     return half4(framebuffer.sample(filter, in.uv).rgb, 1);
 }
+
+struct SnapshotLayout {
+    uint width, stride, groups, mode, height, sourceStride;
+};
+
+// 一個 SIMD 群組檢查同一列的一段像素。CPU 只讀取每段的變動旗標。
+kernel void desktop_snapshot(device const uint *source [[buffer(0)]],
+                             device const uint *previous [[buffer(1)]],
+                             device uint *target [[buffer(2)]],
+                             device uchar *changes [[buffer(3)]],
+                             constant SnapshotLayout &layout [[buffer(4)]],
+                             uint2 group [[threadgroup_position_in_grid]],
+                             uint2 position [[thread_position_in_grid]],
+                             uint lane [[thread_index_in_simdgroup]],
+                             uint lanes [[threads_per_simdgroup]]) {
+    if (position.y >= layout.height) return;
+    const uint first = group.x * lanes * 8 + lane;
+    bool changed = false;
+    for (uint step = 0; step < 8; ++step) {
+        const uint x = first + step * lanes;
+        if (x < layout.width) {
+            const uint index = position.y * layout.stride + x;
+            const uint pixel = source[position.y * layout.sourceStride + x];
+            const bool differs = layout.mode == 2 || previous[index] != pixel;
+            if (differs || layout.mode != 0) target[index] = pixel;
+            changed |= differs;
+        }
+    }
+    bool anyChanged = simd_any(changed);
+    if (lane == 0) changes[position.y * layout.groups + group.x] = uchar(anyChanged);
+}

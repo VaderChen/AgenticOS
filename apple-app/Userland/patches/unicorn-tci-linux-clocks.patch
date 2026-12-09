@@ -1,0 +1,112 @@
+--- a/include/uc_priv.h
++++ b/include/uc_priv.h
+@@ -491,6 +491,10 @@
+     struct list hook[UC_HOOK_MAX];
+     struct list hooks_to_del;
+     int hooks_count[UC_HOOK_MAX];
++#ifdef UC_APPLE_TCI_BUFFER
++    bool aos_clock_enabled;
++    uint64_t aos_clock_calls;
++#endif
+ 
+     // hook to count number of instructions for uc_emu_start()
+     uc_hook count_hook;
+@@ -870,5 +874,9 @@
+ #define UC_TRACE_END(loc, fmt, ...)
+ #endif
+ 
++#ifdef UC_APPLE_TCI_BUFFER
++bool uc_aos_clock_interrupt(struct uc_struct *uc);
++#endif
++
+ #endif
+ /* vim: set ts=4 noet:  */
+--- a/qemu/accel/tcg/cpu-exec.c
++++ b/qemu/accel/tcg/cpu-exec.c
+@@ -403,6 +403,14 @@
+         CPUPPCState *env = &(POWERPC_CPU(uc->cpu)->env);
+         env->nip += 4;
+ #endif
++#if defined(UC_APPLE_TCI_BUFFER) && defined(TARGET_AARCH64)
++        if (cpu->exception_index == EXCP_SWI && uc->aos_clock_enabled &&
++            uc_aos_clock_interrupt(uc)) {
++            cpu->exception_index = -1;
++            *ret = EXCP_INTERRUPT;
++            return false;
++        }
++#endif
+         // Unicorn: call registered interrupt callbacks
+         catched = false;
+         HOOK_FOREACH_VAR_DECLARE;
+--- a/uc.c
++++ b/uc.c
+@@ -922,6 +922,69 @@
+     return aos_bulk_ram(uc, address, length, permission);
+ }
+ 
++#ifdef UC_APPLE_TCI_BUFFER
++UNICORN_EXPORT
++void uc_aos_enable_linux_clocks(uc_engine *uc)
++{
++    uc->aos_clock_enabled = uc->arch == UC_ARCH_ARM64;
++}
++
++UNICORN_EXPORT
++uint64_t uc_aos_linux_clock_calls(uc_engine *uc)
++{
++    return uc->aos_clock_calls;
++}
++
++/* 只處理能寫入正常客體資料頁的 AArch64 Linux 時鐘請求。
++ * 需要跨映射或其他 Linux 時鐘語意時，仍由應用程式的系統呼叫處理。 */
++bool uc_aos_clock_interrupt(uc_engine *uc)
++{
++    enum { LINUX_CLOCK_GETTIME = 113, LINUX_GETTIMEOFDAY = 169 };
++    uint64_t *regs = aos_aarch64_xregs(uc->cpu->env_ptr);
++    uint64_t syscall = regs[8], out;
++    clockid_t clock;
++    if (syscall == LINUX_CLOCK_GETTIME) {
++        switch ((uint32_t)regs[0]) {
++        case 0: /* CLOCK_REALTIME */
++        case 5: /* CLOCK_REALTIME_COARSE */
++            clock = CLOCK_REALTIME;
++            break;
++        case 1: /* CLOCK_MONOTONIC */
++        case 4: /* CLOCK_MONOTONIC_RAW */
++        case 6: /* CLOCK_MONOTONIC_COARSE */
++            clock = CLOCK_UPTIME_RAW;
++            break;
++        case 7: /* CLOCK_BOOTTIME */
++            clock = CLOCK_MONOTONIC_RAW;
++            break;
++        default:
++            return false;
++        }
++        out = regs[1];
++    } else if (syscall == LINUX_GETTIMEOFDAY && !regs[1]) {
++        clock = CLOCK_REALTIME;
++        out = regs[0];
++    } else {
++        return false;
++    }
++    struct timespec stamp;
++    int64_t result[2];
++    if (!out || !aos_direct_memory(uc)) {
++        return false;
++    }
++    void *destination = aos_bulk_ram(uc, out, sizeof(result), UC_PROT_WRITE);
++    if (!destination || clock_gettime(clock, &stamp)) {
++        return false;
++    }
++    result[0] = stamp.tv_sec;
++    result[1] = syscall == LINUX_GETTIMEOFDAY ? stamp.tv_nsec / 1000 : stamp.tv_nsec;
++    memcpy(destination, result, sizeof(result));
++    regs[0] = 0;
++    ++uc->aos_clock_calls;
++    return true;
++}
++#endif
++
+ static void aos_bulk_hook(uc_engine *uc, uint64_t address, uint32_t size,
+                           void *opaque)
+ {

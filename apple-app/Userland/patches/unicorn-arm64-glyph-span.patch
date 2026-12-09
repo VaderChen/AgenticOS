@@ -1,0 +1,69 @@
+diff --git a/uc.c b/uc.c
+--- a/uc.c
++++ b/uc.c
+@@ -1637,6 +1637,65 @@
+     }
+     return uc_hook_add(uc, hook, UC_HOOK_CODE, aos_glyph_row_hook, glyph, entry, entry);
+ }
++
++struct aos_glyph_span {
++    const uint8_t *code;
++    size_t length;
++    uint64_t calls, bytes;
++    uint64_t addresses[2], values[2];
++};
++
++static void aos_glyph_span_hook(uc_engine *uc, uint64_t address, uint32_t size, void *opaque)
++{
++    (void)size;
++    struct aos_glyph_span *span = opaque;
++    const uint64_t *reg = aos_aarch64_xregs(uc->cpu->env_ptr);
++    uint32_t count = reg[2], solid = reg[3], previous = reg[4], bold = reg[5];
++    uint64_t link = reg[30];
++    bool bar = solid >> 24 == 255;
++    if (count < 4 || count > AOS_MAX_ROW_PIXELS || count % 4 || reg[0] % 4 ||
++        (!bar && solid >> 24) || previous > 255 || bold > 1 ||
++        !link || link == address || link % 4 || !aos_direct_memory(uc)) {
++        return;
++    }
++    const uint8_t *code = aos_bulk_ram(uc, address, span->length, UC_PROT_EXEC);
++    if (!code || memcmp(code, span->code, span->length)) {
++        return;
++    }
++    uint32_t *pixels = (uint32_t *)aos_bulk_ram(uc, reg[0], (size_t)count * 4, UC_PROT_READ | UC_PROT_WRITE);
++    const uint8_t *alpha = aos_bulk_ram(uc, reg[1], count, UC_PROT_READ);
++    if (!pixels || !alpha || (uintptr_t)pixels % 4 || aos_glyph_overlap(pixels, count * 4, alpha, count)) {
++        return;
++    }
++    for (unsigned i = 0; i < ARRAY_SIZE(span->addresses); ++i) {
++        if (!span->addresses[i]) continue;
++        const void *constant = aos_bulk_ram(uc, span->addresses[i], sizeof(uint64_t), UC_PROT_READ);
++        if (!constant || memcmp(constant, &span->values[i], sizeof(uint64_t)) ||
++            aos_glyph_overlap(pixels, count * 4, constant, sizeof(uint64_t))) {
++            return;
++        }
++    }
++    if (bold) {
++        /* 粗體的左側覆蓋先混色，再套用原本的覆蓋率。 */
++        uint8_t prior = (uint8_t)previous;
++        if (prior) aos_glyph_pixels(pixels, &prior, 1, solid, bar);
++        aos_glyph_pixels(pixels + 1, alpha, count - 1, solid, bar);
++    }
++    aos_glyph_pixels(pixels, alpha, count, solid, bar);
++    span->calls++;
++    span->bytes += count * 4;
++    uc_reg_write(uc, UC_ARM64_REG_PC, &link);
++}
++
++UNICORN_EXPORT
++uc_err uc_aos_glyph_span_install(uc_engine *uc, uc_hook *hook, uint64_t entry, struct aos_glyph_span *span)
++{
++    if (uc->arch != UC_ARCH_ARM64 || !span || !span->code || entry % 4 ||
++        span->length < 32 || span->length > 2048 || span->length % 4) {
++        return UC_ERR_ARG;
++    }
++    return uc_hook_add(uc, hook, UC_HOOK_CODE, aos_glyph_span_hook, span, entry, entry);
++}
+ #endif
+ 
+ uc_err uc_vmem_translate(uc_engine *uc, uint64_t address, uc_prot prot,

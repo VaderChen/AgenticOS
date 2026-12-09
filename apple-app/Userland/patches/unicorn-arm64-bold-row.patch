@@ -1,0 +1,82 @@
+--- a/uc.c
++++ b/uc.c
+@@ -1536,11 +1536,77 @@
+     uc_reg_write(uc, UC_ARM64_REG_PC, &glyph->resume);
+ }
+ 
++
++/* 已裁切的粗體資料列。重疊筆畫按原先的順序混色，保留每次八位元捨入。 */
++static void aos_bold_row_hook(uc_engine *uc, uint64_t address, uint32_t size, void *opaque)
++{
++    (void)size;
++    struct aos_glyph_row *glyph = opaque;
++    const uint64_t *reg = aos_aarch64_xregs(uc->cpu->env_ptr);
++    uint32_t left = reg[25], right = reg[8], color = reg[21];
++    uint64_t glyph_end = reg[7], row = reg[10], source = reg[3];
++    bool bar = reg[9] != 0;
++    if (right <= left || right > AOS_MAX_ROW_PIXELS || (int64_t)glyph_end < (int64_t)right - 1 ||
++        reg[9] > 1 || reg[16] > 255 || reg[19] > 1 ||
++        reg[2] != (color & aos_channel_mask) || reg[17] != ((color >> 8) & aos_channel_mask) ||
++        (color >> 24) != (bar ? 255 : 0) || reg[12] != UINT32_C(0xff00ff00) ||
++        reg[13] != aos_channel_mask || reg[14] != UINT32_C(0x800080) ||
++        row > UINT64_MAX - right * 4 || source > UINT64_MAX - right || !aos_direct_memory(uc)) {
++        return;
++    }
++    const uint8_t *code = aos_bulk_ram(uc, address, glyph->length, UC_PROT_EXEC);
++    if (!code || memcmp(code, glyph->code, glyph->length)) {
++        return;
++    }
++    size_t count = right - left, bytes = count * sizeof(uint32_t);
++    size_t samples = glyph_end < right ? count - 1 : count;
++    uint32_t *pixels = (uint32_t *)aos_bulk_ram(uc, row + left * 4, bytes, UC_PROT_READ | UC_PROT_WRITE);
++    const uint8_t *alpha = samples ? aos_bulk_ram(uc, source + left, samples, UC_PROT_READ) : NULL;
++    if (!pixels || (uintptr_t)pixels % 4 || aos_glyph_overlap(pixels, bytes, code, glyph->length) ||
++        (samples && (!alpha || aos_glyph_overlap(pixels, bytes, alpha, samples)))) {
++        return;
++    }
++    /* 有邊緣索引或影像圖層取色時，由 Linux 維護對應的桌面狀態。 */
++    if (!reg[19]) {
++        uint32_t first = left / AOS_EDGE_TILE_WIDTH, last = (right - 1) / AOS_EDGE_TILE_WIDTH;
++        uint64_t offset = (reg[0] + first) * sizeof(uint16_t);
++        size_t length = (last - first + 1) * sizeof(uint16_t);
++        if (reg[0] >= AOS_MAX_TILE_COLUMNS * AOS_MAX_TILE_COLUMNS ||
++            reg[18] > UINT64_MAX - offset || reg[18] % 2) {
++            return;
++        }
++        const uint16_t *indices = (const uint16_t *)aos_bulk_ram(uc, reg[18] + offset, length, UC_PROT_READ);
++        if (!indices || (uintptr_t)indices % 2 || aos_glyph_overlap(pixels, bytes, indices, length)) {
++            return;
++        }
++        for (size_t i = 0; i <= last - first; ++i) {
++            if (indices[i]) return;
++        }
++    }
++    if (!bar && (uint32_t)reg[4]) {
++        for (size_t i = 0; i < count; ++i) {
++            if (pixels[i] >> 24 == 254 && (pixels[i] & 0xffffff) < (uint32_t)reg[4]) return;
++        }
++    }
++    uint8_t previous = reg[16];
++    if (previous) aos_glyph_pixels(pixels, &previous, 1, color, bar);
++    if (count > 1) aos_glyph_pixels(pixels + 1, alpha, count - 1, color, bar);
++    if (samples) aos_glyph_pixels(pixels, alpha, samples, color, bar);
++    glyph->calls++;
++    glyph->bytes += bytes;
++    uc_reg_write(uc, UC_ARM64_REG_PC, &glyph->resume);
++}
++
+ UNICORN_EXPORT
+ uc_err uc_aos_glyph_row_install(uc_engine *uc, uc_hook *hook, uint64_t entry, struct aos_glyph_row *glyph)
+ {
+-    if (uc->arch != UC_ARCH_ARM64 || !glyph || !glyph->code || glyph->length != 0x34c ||
+-        glyph->start % 4 || entry - glyph->start != 0x1d4 || glyph->resume - glyph->start != 0x330) {
++    if (uc->arch != UC_ARCH_ARM64 || !glyph || !glyph->code || glyph->start % 4) {
++        return UC_ERR_ARG;
++    }
++    if (glyph->length == 0x1f8 && entry == glyph->start && glyph->resume - entry == 0x1dc) {
++        return uc_hook_add(uc, hook, UC_HOOK_CODE, aos_bold_row_hook, glyph, entry, entry);
++    }
++    if (glyph->length != 0x34c || entry - glyph->start != 0x1d4 || glyph->resume - glyph->start != 0x330) {
+         return UC_ERR_ARG;
+     }
+     return uc_hook_add(uc, hook, UC_HOOK_CODE, aos_glyph_row_hook, glyph, entry, entry);

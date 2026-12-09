@@ -1,0 +1,665 @@
+--- a/meson.build
++++ b/meson.build
+@@ -1462,7 +1462,7 @@
+ 
+ with_c11_threads = false
+ if cc.has_function('thrd_create', prefix: '#include <threads.h>')
+-  if with_platform_android
++  if with_platform_android or host_machine.system() == 'linux'
+     # Current only Android's c11 <threads.h> are verified
+     pre_args += '-DHAVE_THRD_CREATE'
+     with_c11_threads = true
+--- a/src/util/blob.c
++++ b/src/util/blob.c
+@@ -330,7 +330,7 @@
+ {
+    int size;
+    char *ret;
+-   uint8_t *nul;
++   const uint8_t *nul;
+ 
+    /* If we're already at the end, then this is an overrun. */
+    if (blob->current >= blob->end) {
+--- a/src/util/cnd_monotonic.c
++++ b/src/util/cnd_monotonic.c
+@@ -132,7 +132,7 @@
+    timespec_sub_saturate(&rel_time, abs_time, &now_time);
+    int rt = pthread_cond_timedwait_relative_np(&cond->cond, mtx, &rel_time);
+ #else
+-   int rt = pthread_cond_timedwait(&cond->cond, mtx, abs_time);
++   int rt = pthread_cond_timedwait(&cond->cond, (pthread_mutex_t *)mtx, abs_time);
+ #endif
+    if (rt == ETIMEDOUT)
+       return thrd_timedout;
+@@ -151,6 +151,6 @@
+                             (PCRITICAL_SECTION)mtx, INFINITE);
+    return thrd_success;
+ #else
+-   return (pthread_cond_wait(&cond->cond, mtx) == 0) ? thrd_success : thrd_error;
++   return (pthread_cond_wait(&cond->cond, (pthread_mutex_t *)mtx) == 0) ? thrd_success : thrd_error;
+ #endif
+ }
+--- a/src/util/u_printf.c
++++ b/src/util/u_printf.c
+@@ -70,7 +70,7 @@
+          continue;
+       }
+ 
+-      char *spec_pos = strpbrk(str_found, "cdieEfFgGaAosuxXp%");
++      const char *spec_pos = strpbrk(str_found, "cdieEfFgGaAosuxXp%");
+       if (spec_pos == NULL) {
+          return -1;
+       } else if (*spec_pos == '%') {
+--- a/src/virtio/vulkan/meson.build
++++ b/src/virtio/vulkan/meson.build
+@@ -92,10 +92,8 @@
+ 
+ vn_libs = []
+ 
+-if with_platform_wayland or with_platform_x11
+-  libvn_files += files('vn_wsi.c')
+-  vn_flags += '-DVN_USE_WSI_PLATFORM'
+-endif
++libvn_files += files('vn_wsi.c')
++vn_flags += '-DVN_USE_WSI_PLATFORM'
+ 
+ if with_platform_wayland
+   vn_deps += dep_wayland_client
+@@ -119,7 +117,7 @@
+   link_with : vn_libs,
+   dependencies : [vn_deps],
+   c_args : [vn_flags],
+-  link_args : [vulkan_icd_link_args, ld_args_bsymbolic, ld_args_gc_sections],
++  link_args : [vulkan_icd_link_args, ld_args_bsymbolic, ld_args_gc_sections, '-Wl,-z,nodelete'],
+   link_depends : vulkan_icd_link_depends,
+   gnu_symbol_visibility : 'hidden',
+   install : true,
+--- a/src/virtio/vulkan/vn_device.c
++++ b/src/virtio/vulkan/vn_device.c
+@@ -267,8 +267,15 @@
+ 
+    /* fix for WSI (treat AHB as WSI extension for simplicity) */
+    const bool has_wsi =
+-      app_exts->KHR_swapchain || app_exts->ANDROID_native_buffer ||
++      (app_exts->KHR_swapchain && !vn_wsi_panel_requested()) ||
++      app_exts->ANDROID_native_buffer ||
+       app_exts->ANDROID_external_memory_android_hardware_buffer;
++   if (app_exts->KHR_swapchain) {
++      block_exts[block_count++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
++      block_exts[block_count++] = VK_KHR_SWAPCHAIN_MUTABLE_FORMAT_EXTENSION_NAME;
++      block_exts[block_count++] = VK_KHR_INCREMENTAL_PRESENT_EXTENSION_NAME;
++   }
++
+    if (has_wsi) {
+       if (!app_exts->EXT_image_drm_format_modifier) {
+          extra_exts[extra_count++] =
+@@ -284,15 +291,6 @@
+       if (!app_exts->EXT_queue_family_foreign) {
+          extra_exts[extra_count++] =
+             VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME;
+-      }
+-
+-      if (app_exts->KHR_swapchain) {
+-         /* see vn_physical_device_get_native_extensions */
+-         block_exts[block_count++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+-         block_exts[block_count++] =
+-            VK_KHR_SWAPCHAIN_MUTABLE_FORMAT_EXTENSION_NAME;
+-         block_exts[block_count++] =
+-            VK_KHR_INCREMENTAL_PRESENT_EXTENSION_NAME;
+       }
+ 
+       if (app_exts->ANDROID_native_buffer) {
+--- a/src/virtio/vulkan/vn_instance.c
++++ b/src/virtio/vulkan/vn_instance.c
+@@ -37,6 +37,7 @@
+ #ifdef VN_USE_WSI_PLATFORM
+       .KHR_get_surface_capabilities2 = true,
+       .KHR_surface = true,
++      .KHR_display = true,
+       .KHR_surface_protected_capabilities = true,
+ #endif
+ #ifdef VK_USE_PLATFORM_WAYLAND_KHR
+--- a/src/virtio/vulkan/vn_physical_device.c
++++ b/src/virtio/vulkan/vn_physical_device.c
+@@ -957,6 +957,9 @@
+       exts->KHR_swapchain = true;
+       exts->KHR_swapchain_mutable_format = true;
+    }
++
++   if (vn_wsi_panel_requested())
++      exts->KHR_swapchain = true;
+ 
+    /* VK_EXT_pci_bus_info is required by common wsi to decide whether native
+     * image or prime blit is used. Meanwhile, venus must stay on native image
+--- a/src/virtio/vulkan/vn_wsi.c
++++ b/src/virtio/vulkan/vn_wsi.c
+@@ -18,6 +18,10 @@
+ #include "vn_instance.h"
+ #include "vn_physical_device.h"
+ #include "vn_queue.h"
++#include <fcntl.h>
++#include <linux/fb.h>
++#include <sys/ioctl.h>
++#include <unistd.h>
+ 
+ /* The common WSI support makes some assumptions about the driver.
+  *
+@@ -70,6 +74,12 @@
+       vn_physical_device_from_handle(physicalDevice);
+    return vk_instance_get_proc_addr_unchecked(
+       &physical_dev->instance->base.base, pName);
++}
++
++bool
++vn_wsi_panel_requested(void)
++{
++   return debug_get_bool_option("AGENTICOS_PANEL_WSI", false);
+ }
+ 
+ VkResult
+@@ -87,7 +97,20 @@
+    if (result != VK_SUCCESS)
+       return result;
+ 
+-   physical_dev->wsi_device.supports_modifiers = true;
++   if (vn_wsi_panel_requested()) {
++      struct fb_var_screeninfo mode;
++      int panel = open("/dev/fb0", O_RDONLY | O_CLOEXEC);
++      bool ok = panel >= 0 && ioctl(panel, FBIOGET_VSCREENINFO, &mode) == 0;
++      if (panel >= 0)
++         close(panel);
++      if (ok && mode.xres && mode.yres && mode.bits_per_pixel == 32) {
++         physical_dev->wsi_device.agenticos_extent = (VkExtent2D){mode.xres, mode.yres};
++         uint64_t pixel_period = (uint64_t)mode.pixclock * mode.xres * mode.yres;
++         physical_dev->wsi_device.agenticos_refresh = pixel_period ?
++            (1000000000000000ULL + pixel_period / 2) / pixel_period : 60000;
++      }
++   }
++   physical_dev->wsi_device.supports_modifiers = !vn_wsi_panel_requested();
+    physical_dev->base.base.wsi_device = &physical_dev->wsi_device;
+ 
+    return VK_SUCCESS;
+@@ -214,7 +237,8 @@
+       .handleTypes =
+          dev->physical_device->external_memory.renderer_handle_type,
+    };
+-   local_create_info.pNext = &local_external_info;
++   if (local_external_info.handleTypes)
++      local_create_info.pNext = &local_external_info;
+ 
+    /* match image tiling */
+    local_create_info.tiling = swapchain_img->wsi.tiling_override;
+@@ -321,6 +345,24 @@
+    VN_TRACE_FUNC();
+    struct vn_device *dev = vn_device_from_handle(device);
+ 
++   if (vn_wsi_panel_requested()) {
++      VkAcquireNextImageInfoKHR acquire = *pAcquireInfo;
++      acquire.semaphore = VK_NULL_HANDLE;
++      acquire.fence = VK_NULL_HANDLE;
++      VkResult result = wsi_common_acquire_next_image2(
++         &dev->physical_device->wsi_device, device, &acquire, pImageIndex);
++      if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)
++         return vn_result(dev->instance, result);
++      const VkSubmitInfo signal = {
++         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
++         .signalSemaphoreCount = pAcquireInfo->semaphore != VK_NULL_HANDLE,
++         .pSignalSemaphores = &pAcquireInfo->semaphore,
++      };
++      VkResult submitted = vn_QueueSubmit(vn_queue_to_handle(&dev->queues[0]),
++                                          1, &signal, pAcquireInfo->fence);
++      return submitted == VK_SUCCESS ? result : submitted;
++   }
++
+    VkResult result = wsi_common_acquire_next_image2(
+       &dev->physical_device->wsi_device, device, pAcquireInfo, pImageIndex);
+    if (VN_DEBUG(WSI) && result != VK_SUCCESS) {
+@@ -344,3 +386,126 @@
+ 
+    return vn_result(dev->instance, result);
+ }
++
++/* AgenticOS exposes one direct panel backed by the host display session. */
++static const struct wsi_device *
++agenticos_display_info(VkPhysicalDevice physical)
++{
++   return &vn_physical_device_from_handle(physical)->wsi_device;
++}
++
++static VkDisplayKHR
++agenticos_display(const struct wsi_device *wsi)
++{
++   return (VkDisplayKHR)(uintptr_t)wsi;
++}
++
++static VkDisplayModeKHR
++agenticos_mode(const struct wsi_device *wsi)
++{
++   return (VkDisplayModeKHR)(uintptr_t)&wsi->agenticos_extent;
++}
++
++VkResult
++vn_GetPhysicalDeviceDisplayPropertiesKHR(VkPhysicalDevice physical,
++                                          uint32_t *count, VkDisplayPropertiesKHR *properties)
++{
++   const struct wsi_device *wsi = agenticos_display_info(physical);
++   VK_OUTARRAY_MAKE_TYPED(VkDisplayPropertiesKHR, out, properties, count);
++   if (wsi->agenticos_extent.width) {
++      vk_outarray_append_typed(VkDisplayPropertiesKHR, &out, entry) {
++         *entry = (VkDisplayPropertiesKHR){
++            .display = agenticos_display(wsi), .displayName = "AgenticOS Panel",
++            .physicalResolution = wsi->agenticos_extent,
++            .supportedTransforms = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR,
++         };
++      }
++   }
++   return vk_outarray_status(&out);
++}
++
++VkResult
++vn_GetPhysicalDeviceDisplayPlanePropertiesKHR(VkPhysicalDevice physical,
++                                               uint32_t *count, VkDisplayPlanePropertiesKHR *properties)
++{
++   const struct wsi_device *wsi = agenticos_display_info(physical);
++   VK_OUTARRAY_MAKE_TYPED(VkDisplayPlanePropertiesKHR, out, properties, count);
++   if (wsi->agenticos_extent.width) {
++      vk_outarray_append_typed(VkDisplayPlanePropertiesKHR, &out, entry) {
++         *entry = (VkDisplayPlanePropertiesKHR){.currentDisplay = agenticos_display(wsi)};
++      }
++   }
++   return vk_outarray_status(&out);
++}
++
++VkResult
++vn_GetDisplayPlaneSupportedDisplaysKHR(VkPhysicalDevice physical, uint32_t plane,
++                                        uint32_t *count, VkDisplayKHR *displays)
++{
++   const struct wsi_device *wsi = agenticos_display_info(physical);
++   VK_OUTARRAY_MAKE_TYPED(VkDisplayKHR, out, displays, count);
++   if (plane == 0 && wsi->agenticos_extent.width) {
++      vk_outarray_append_typed(VkDisplayKHR, &out, entry) {
++         *entry = agenticos_display(wsi);
++      }
++   }
++   return vk_outarray_status(&out);
++}
++
++VkResult
++vn_GetDisplayModePropertiesKHR(VkPhysicalDevice physical, VkDisplayKHR display,
++                                uint32_t *count, VkDisplayModePropertiesKHR *properties)
++{
++   const struct wsi_device *wsi = agenticos_display_info(physical);
++   VK_OUTARRAY_MAKE_TYPED(VkDisplayModePropertiesKHR, out, properties, count);
++   if (wsi->agenticos_extent.width && display == agenticos_display(wsi)) {
++      vk_outarray_append_typed(VkDisplayModePropertiesKHR, &out, entry) {
++         *entry = (VkDisplayModePropertiesKHR){
++            .displayMode = agenticos_mode(wsi),
++            .parameters = {wsi->agenticos_extent, wsi->agenticos_refresh},
++         };
++      }
++   }
++   return vk_outarray_status(&out);
++}
++
++VkResult
++vn_CreateDisplayModeKHR(VkPhysicalDevice physical, VkDisplayKHR display,
++                         const VkDisplayModeCreateInfoKHR *info,
++                         UNUSED const VkAllocationCallbacks *allocator, VkDisplayModeKHR *mode)
++{
++   const struct wsi_device *wsi = agenticos_display_info(physical);
++   if (!wsi->agenticos_extent.width || display != agenticos_display(wsi) ||
++       info->parameters.visibleRegion.width != wsi->agenticos_extent.width ||
++       info->parameters.visibleRegion.height != wsi->agenticos_extent.height ||
++       info->parameters.refreshRate != wsi->agenticos_refresh)
++      return VK_ERROR_INITIALIZATION_FAILED;
++   *mode = agenticos_mode(wsi);
++   return VK_SUCCESS;
++}
++
++VkResult
++vn_GetDisplayPlaneCapabilitiesKHR(VkPhysicalDevice physical, VkDisplayModeKHR mode,
++                                   uint32_t plane, VkDisplayPlaneCapabilitiesKHR *caps)
++{
++   const struct wsi_device *wsi = agenticos_display_info(physical);
++   if (!wsi->agenticos_extent.width || plane || mode != agenticos_mode(wsi))
++      return VK_ERROR_INITIALIZATION_FAILED;
++   *caps = (VkDisplayPlaneCapabilitiesKHR){
++      .supportedAlpha = VK_DISPLAY_PLANE_ALPHA_OPAQUE_BIT_KHR,
++      .minSrcExtent = wsi->agenticos_extent, .maxSrcExtent = wsi->agenticos_extent,
++      .minDstExtent = wsi->agenticos_extent, .maxDstExtent = wsi->agenticos_extent,
++   };
++   return VK_SUCCESS;
++}
++
++VkResult
++vn_CreateDisplayPlaneSurfaceKHR(VkInstance instance, const VkDisplaySurfaceCreateInfoKHR *info,
++                                 const VkAllocationCallbacks *allocator, VkSurfaceKHR *surface)
++{
++   if (!vn_wsi_panel_requested() || info->planeIndex || info->planeStackIndex ||
++       info->transform != VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR ||
++       info->alphaMode != VK_DISPLAY_PLANE_ALPHA_OPAQUE_BIT_KHR)
++      return VK_ERROR_INITIALIZATION_FAILED;
++   return wsi_create_agenticos_panel_surface(instance, allocator, surface);
++}
+--- a/src/virtio/vulkan/vn_wsi.h
++++ b/src/virtio/vulkan/vn_wsi.h
+@@ -16,6 +16,9 @@
+ #include "wsi_common.h"
+ 
+ #ifdef VN_USE_WSI_PLATFORM
++
++bool
++vn_wsi_panel_requested(void);
+ 
+ VkResult
+ vn_wsi_init(struct vn_physical_device *physical_dev);
+--- a/src/vulkan/meson.build
++++ b/src/vulkan/meson.build
+@@ -15,7 +15,7 @@
+ else
+   vulkan_icd_symbols = files('vulkan-icd-symbols.txt')
+   if with_ld_version_script
+-    vulkan_icd_link_args += ['-Wl,--version-script', join_paths(meson.current_source_dir(), 'vulkan.sym')]
++    vulkan_icd_link_args += ['-Wl,--version-script=' + join_paths(meson.current_source_dir(), 'vulkan.sym')]
+     vulkan_icd_link_depends += files('vulkan.sym')
+   endif
+ endif
+--- a/src/vulkan/wsi/wsi_common.c
++++ b/src/vulkan/wsi/wsi_common.c
+@@ -1519,7 +1519,7 @@
+          }
+ #endif
+ 
+-         if (!has_signal_dma_buf) {
++         if (!has_signal_dma_buf && !swapchain->agenticos_panel) {
+             /* If we don't have dma-buf signaling, signal the memory object by
+             * chaining wsi_memory_signal_submit_info into VkSubmitInfo.
+             */
+--- a/src/vulkan/wsi/wsi_common.h
++++ b/src/vulkan/wsi/wsi_common.h
+@@ -99,10 +99,17 @@
+ 
+ #define VK_ICD_WSI_PLATFORM_MAX (VK_ICD_WSI_PLATFORM_METAL + 1)
+ 
++VkResult
++wsi_create_agenticos_panel_surface(VkInstance instance,
++                                  const VkAllocationCallbacks *allocator,
++                                  VkSurfaceKHR *surface);
++
+ struct wsi_device {
+    /* Allocator for the instance */
+    VkAllocationCallbacks instance_alloc;
+ 
++   VkExtent2D agenticos_extent;
++   uint32_t agenticos_refresh;
+    VkPhysicalDevice pdevice;
+    VkPhysicalDeviceMemoryProperties memory_props;
+    uint32_t queue_family_count;
+--- a/src/vulkan/wsi/wsi_common_headless.c
++++ b/src/vulkan/wsi/wsi_common_headless.c
+@@ -37,6 +37,20 @@
+ #include "wsi_common_queue.h"
+ 
+ #include "drm-uapi/drm_fourcc.h"
++#include "agenticos-fb-present.h"
++#include <fcntl.h>
++#include <unistd.h>
++
++struct wsi_headless_surface {
++   VkIcdSurfaceBase base;
++   bool agenticos_panel;
++};
++
++static bool
++agenticos_surface(const VkIcdSurfaceBase *surface)
++{
++   return ((const struct wsi_headless_surface *)surface)->agenticos_panel;
++}
+ 
+ struct wsi_headless {
+    struct wsi_interface base;
+@@ -53,7 +67,9 @@
+                                  uint32_t queueFamilyIndex,
+                                  VkBool32* pSupported)
+ {
+-   *pSupported = true;
++   *pSupported = !agenticos_surface(surface) ||
++      (wsi_device->agenticos_extent.width && queueFamilyIndex < 64 &&
++       (wsi_device->queue_supports_blit & (1ULL << queueFamilyIndex)));
+ 
+    return VK_SUCCESS;
+ }
+@@ -85,6 +101,15 @@
+       wsi_device->maxImageDimension2D,
+    };
+ 
++   if (agenticos_surface(surface)) {
++      if (!wsi_device->agenticos_extent.width)
++         return VK_ERROR_SURFACE_LOST_KHR;
++      caps->minImageCount = 2;
++      caps->currentExtent = wsi_device->agenticos_extent;
++      caps->minImageExtent = caps->currentExtent;
++      caps->maxImageExtent = caps->currentExtent;
++   }
++
+    caps->supportedTransforms = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    caps->currentTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    caps->maxImageArrayLayers = 1;
+@@ -94,6 +119,8 @@
+       VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
+ 
+    caps->supportedUsageFlags = wsi_caps_get_image_usage();
++   if (agenticos_surface(surface))
++      caps->supportedCompositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+ 
+    VK_FROM_HANDLE(vk_physical_device, pdevice, wsi_device->pdevice);
+    if (pdevice->supported_extensions.EXT_attachment_feedback_loop_layout)
+@@ -142,6 +169,12 @@
+ 
+    VK_OUTARRAY_MAKE_TYPED(VkSurfaceFormatKHR, out, pSurfaceFormats, pSurfaceFormatCount);
+ 
++   if (agenticos_surface(icd_surface)) {
++      vk_outarray_append_typed(VkSurfaceFormatKHR, &out, out_fmt) {
++         *out_fmt = (VkSurfaceFormatKHR){VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR};
++      }
++      return vk_outarray_status(&out);
++   }
+    if (wsi->wsi->force_bgra8_unorm_first) {
+       vk_outarray_append_typed(VkSurfaceFormatKHR, &out, out_fmt) {
+          out_fmt->format = VK_FORMAT_B8G8R8A8_UNORM;
+@@ -177,6 +210,12 @@
+ 
+    VK_OUTARRAY_MAKE_TYPED(VkSurfaceFormat2KHR, out, pSurfaceFormats, pSurfaceFormatCount);
+ 
++   if (agenticos_surface(icd_surface)) {
++      vk_outarray_append_typed(VkSurfaceFormat2KHR, &out, out_fmt) {
++         out_fmt->surfaceFormat = (VkSurfaceFormatKHR){VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR};
++      }
++      return vk_outarray_status(&out);
++   }
+    if (wsi->wsi->force_bgra8_unorm_first) {
+       vk_outarray_append_typed(VkSurfaceFormat2KHR, &out, out_fmt) {
+          out_fmt->surfaceFormat.format = VK_FORMAT_B8G8R8A8_UNORM;
+@@ -206,6 +245,13 @@
+                                        uint32_t* pPresentModeCount,
+                                        VkPresentModeKHR* pPresentModes)
+ {
++   if (agenticos_surface(surface)) {
++      VK_OUTARRAY_MAKE_TYPED(VkPresentModeKHR, out, pPresentModes, pPresentModeCount);
++      vk_outarray_append_typed(VkPresentModeKHR, &out, mode) {
++         *mode = VK_PRESENT_MODE_FIFO_KHR;
++      }
++      return vk_outarray_status(&out);
++   }
+    if (pPresentModes == NULL) {
+       *pPresentModeCount = ARRAY_SIZE(present_modes);
+       return VK_SUCCESS;
+@@ -232,7 +278,8 @@
+       /* We don't know a size so just return the usual "I don't know." */
+       *rect = (VkRect2D) {
+          .offset = { 0, 0 },
+-         .extent = { UINT32_MAX, UINT32_MAX },
++         .extent = agenticos_surface(surface) ? wsi_device->agenticos_extent :
++                                             (VkExtent2D){UINT32_MAX, UINT32_MAX},
+       };
+    }
+ 
+@@ -254,6 +301,7 @@
+ 
+    VkPresentModeKHR                            present_mode;
+    bool                                        fifo_ready;
++   int                                         panel_fd;
+ 
+    struct wsi_headless_image                       images[0];
+ };
+@@ -299,7 +347,7 @@
+       struct timespec current_time;
+       clock_gettime(CLOCK_MONOTONIC, &current_time);
+       if (timespec_after(&current_time, &end_time))
+-         return VK_NOT_READY;
++         return info->timeout ? VK_TIMEOUT : VK_NOT_READY;
+    }
+ }
+ 
+@@ -314,9 +362,29 @@
+ 
+    assert(image_index < chain->base.image_count);
+ 
++   VkResult result = VK_SUCCESS;
++   if (wsi_chain->agenticos_panel) {
++      const struct wsi_image *image = &chain->images[image_index].base;
++      const VkFence fence = wsi_chain->fences[image_index];
++      result = wsi_chain->wsi->WaitForFences(wsi_chain->device, 1, &fence, true, UINT64_MAX);
++      if (result == VK_SUCCESS) {
++         struct agenticos_fb_present frame = {
++            .pixels = (uintptr_t)image->cpu_map,
++            .width = chain->extent.width, .height = chain->extent.height,
++            .stride = image->row_pitches[0],
++         };
++         unsigned retry = 0;
++         while (ioctl(chain->panel_fd, AGENTICOS_FBIO_PRESENT_FIFO, &frame) != 0) {
++            if (errno != EINTR && (errno != EAGAIN || retry++ >= 20)) {
++               result = VK_ERROR_SURFACE_LOST_KHR;
++               break;
++            }
++            nanosleep(&(struct timespec){.tv_nsec = 1000000}, NULL);
++         }
++      }
++   }
+    chain->images[image_index].busy = false;
+-
+-   return VK_SUCCESS;
++   return result;
+ }
+ 
+ static VkResult
+@@ -331,6 +399,8 @@
+          wsi_destroy_image(&chain->base, &chain->images[i].base);
+    }
+ 
++   if (chain->panel_fd >= 0)
++      close(chain->panel_fd);
+    u_vector_finish(&chain->modifiers);
+ 
+    wsi_swapchain_finish(&chain->base);
+@@ -444,6 +514,11 @@
+ 
+    assert(pCreateInfo->sType == VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR);
+ 
++   bool panel = agenticos_surface(icd_surface);
++   if (panel && (!wsi_device->agenticos_extent.width ||
++                 pCreateInfo->imageExtent.width != wsi_device->agenticos_extent.width ||
++                 pCreateInfo->imageExtent.height != wsi_device->agenticos_extent.height))
++      return VK_ERROR_OUT_OF_DATE_KHR;
+    int num_images = pCreateInfo->minImageCount;
+ 
+    size_t size = sizeof(*chain) + num_images * sizeof(chain->images[0]);
+@@ -456,13 +531,22 @@
+       .same_gpu = true,
+    };
+ 
++   const struct wsi_cpu_image_params panel_params = {.base.image_type = WSI_IMAGE_TYPE_CPU};
++   chain->panel_fd = panel ? open("/dev/fb0", O_RDWR | O_CLOEXEC) : -1;
++   if (panel && chain->panel_fd < 0) {
++      vk_free(pAllocator, chain);
++      return VK_ERROR_SURFACE_LOST_KHR;
++   }
+    result = wsi_swapchain_init(wsi_device, &chain->base, device,
+-                               pCreateInfo, &drm_params.base, pAllocator);
++                               pCreateInfo, panel ? &panel_params.base : &drm_params.base, pAllocator);
+    if (result != VK_SUCCESS) {
++      if (chain->panel_fd >= 0)
++         close(chain->panel_fd);
+       vk_free(pAllocator, chain);
+       return result;
+    }
+ 
++   chain->base.agenticos_panel = panel;
+    chain->base.destroy = wsi_headless_swapchain_destroy;
+    chain->base.get_wsi_image = wsi_headless_swapchain_get_wsi_image;
+    chain->base.acquire_next_image = wsi_headless_swapchain_acquire_next_image;
+@@ -471,8 +555,10 @@
+    chain->base.image_count = num_images;
+    chain->extent = pCreateInfo->imageExtent;
+    chain->vk_format = pCreateInfo->imageFormat;
+-   chain->base.image_info.create_mem = wsi_create_null_image_mem;
+-   chain->base.image_info.finish_create = NULL;
++   if (!panel) {
++      chain->base.image_info.create_mem = wsi_create_null_image_mem;
++      chain->base.image_info.finish_create = NULL;
++   }
+ 
+ 
+    for (uint32_t i = 0; i < chain->base.image_count; i++) {
+@@ -543,14 +629,12 @@
+    vk_free(alloc, wsi);
+ }
+ 
+-VkResult wsi_CreateHeadlessSurfaceEXT(
+-    VkInstance                                  _instance,
+-    const VkHeadlessSurfaceCreateInfoEXT*       pCreateInfo,
+-    const VkAllocationCallbacks*                pAllocator,
+-    VkSurfaceKHR*                               pSurface)
++static VkResult
++wsi_create_headless_surface(VkInstance _instance, const VkAllocationCallbacks *pAllocator,
++                           VkSurfaceKHR *pSurface, bool panel)
+ {
+    VK_FROM_HANDLE(vk_instance, instance, _instance);
+-   VkIcdSurfaceHeadless *surface;
++   struct wsi_headless_surface *surface;
+ 
+    surface = vk_alloc2(&instance->alloc, pAllocator, sizeof *surface, 8,
+                        VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+@@ -558,7 +642,21 @@
+       return VK_ERROR_OUT_OF_HOST_MEMORY;
+ 
+    surface->base.platform = VK_ICD_WSI_PLATFORM_HEADLESS;
+-
++   surface->agenticos_panel = panel;
+    *pSurface = VkIcdSurfaceBase_to_handle(&surface->base);
+    return VK_SUCCESS;
+ }
++
++VkResult
++wsi_CreateHeadlessSurfaceEXT(VkInstance instance, UNUSED const VkHeadlessSurfaceCreateInfoEXT *info,
++                             const VkAllocationCallbacks *allocator, VkSurfaceKHR *surface)
++{
++   return wsi_create_headless_surface(instance, allocator, surface, false);
++}
++
++VkResult
++wsi_create_agenticos_panel_surface(VkInstance instance, const VkAllocationCallbacks *allocator,
++                                  VkSurfaceKHR *surface)
++{
++   return wsi_create_headless_surface(instance, allocator, surface, true);
++}
+--- a/src/vulkan/wsi/wsi_common_private.h
++++ b/src/vulkan/wsi/wsi_common_private.h
+@@ -183,6 +183,7 @@
+    VkSemaphore dma_buf_semaphore;
+ 
+    struct wsi_image_info image_info;
++   bool agenticos_panel;
+    uint32_t image_count;
+ 
+    uint64_t present_serial;

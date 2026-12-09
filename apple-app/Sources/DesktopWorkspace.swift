@@ -246,6 +246,7 @@ struct DesktopWorkspace: View {
     @State private var toolbarHeight: CGFloat = 0
     #endif
     #if os(iOS)
+    @State private var nativePixelScale: CGFloat?
     @State private var showDesktopKeyboard = false
     @State private var showDesktopControls = false
     @State private var desktopText = ""
@@ -264,11 +265,13 @@ struct DesktopWorkspace: View {
     }
 
     private var displayMode: DesktopDisplayMode {
+        #if os(iOS)
+        return DesktopDisplayMode(points: displayPoints, scale: nativePixelScale ?? displayScale)
+        #else
         var area = displayPoints
-        #if os(macOS)
         area.height -= toolbarHeight
-        #endif
         return DesktopDisplayMode(points: area, scale: displayScale)
+        #endif
     }
 
     var body: some View {
@@ -345,15 +348,21 @@ struct DesktopWorkspace: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
+            #if os(iOS)
+            iPadDesktopGeometry { size, scale in
+                displayPoints = size
+                nativePixelScale = scale
+            }
+            .ignoresSafeArea()
+            .accessibilityHidden(true)
+            #else
             GeometryReader { geometry in
                 Color.clear
                     .onAppear { displayPoints = geometry.size }
                     .onChange(of: geometry.size) { _, size in displayPoints = size }
             }
-            #if os(iOS)
-            .ignoresSafeArea()
-            #endif
             .accessibilityHidden(true)
+            #endif
         }
         #if os(macOS)
         .background(alignment: .top) {

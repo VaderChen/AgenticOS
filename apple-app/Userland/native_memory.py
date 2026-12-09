@@ -3,15 +3,73 @@
 import ctypes
 import hashlib
 import json
+import mmap
 import os
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
-from unicorn import UC_HOOK_CODE, UC_PROT_EXEC, UcError
+from unicorn import UC_HOOK_CODE, UC_PROT_EXEC, UC_PROT_READ, UC_PROT_WRITE, UcError
 from unicorn.arm64_const import (UC_ARM64_REG_FP, UC_ARM64_REG_LR, UC_ARM64_REG_PC, UC_ARM64_REG_X0, UC_ARM64_REG_X1,
                                 UC_ARM64_REG_X2, UC_ARM64_REG_X3, UC_ARM64_REG_X4, UC_ARM64_REG_X5,
                                 UC_ARM64_REG_X6, UC_ARM64_REG_X28)
 from unicorn.unicorn_py3.unicorn import uclib
+
+
+DIRECT_IO_MIN = 4096
+ram_view = getattr(uclib, "uc_aos_ram_view", None)
+if ram_view is not None:
+    ram_view.argtypes = (ctypes.c_void_p, ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint)
+    ram_view.restype = ctypes.c_void_p
+
+enable_linux_clocks = getattr(uclib, "uc_aos_enable_linux_clocks", None)
+linux_clock_calls = getattr(uclib, "uc_aos_linux_clock_calls", None)
+if enable_linux_clocks is not None:
+    enable_linux_clocks.argtypes = (ctypes.c_void_p,)
+    enable_linux_clocks.restype = None
+    linux_clock_calls.argtypes = (ctypes.c_void_p,)
+    linux_clock_calls.restype = ctypes.c_uint64
+
+HOST_PAGE_SIZE = mmap.PAGESIZE
+try:
+    host_library = ctypes.CDLL(None)
+    host_copy = host_library.vm_copy
+    task_port = ctypes.c_uint32.in_dll(host_library, "mach_task_self_").value
+    host_copy.argtypes = (ctypes.c_uint32, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t)
+    host_copy.restype = ctypes.c_int
+except (AttributeError, ValueError):
+    host_copy = None
+
+
+def snapshot_private_pages(source, destination, address, length):
+    """在客體暫停期間，將完整宿主頁交給 Darwin 寫入時複製。"""
+    if host_copy is None or ram_view is None or length < 4 * HOST_PAGE_SIZE:
+        return False
+    incoming = ram_view(source._uch, address, length, UC_PROT_READ)
+    outgoing = ram_view(destination._uch, address, length, UC_PROT_WRITE)
+    if not incoming or not outgoing or (incoming | outgoing | length) % HOST_PAGE_SIZE:
+        return False
+    return host_copy(task_port, incoming, length, outgoing) == 0
+
+
+@contextmanager
+def borrow_guest_buffers(uc, vectors, length, permission):
+    views = []
+    try:
+        if ram_view is None or length < DIRECT_IO_MIN:
+            yield None
+            return
+        for address, size in vectors:
+            pointer = ram_view(uc._uch, address, size, permission)
+            if not pointer:
+                yield None
+                return
+            views.append(memoryview((ctypes.c_ubyte * size).from_address(pointer)).cast("B"))
+        yield views
+    finally:
+        # 呼叫端在這次同步的原生 I/O 內使用客體位址。
+        for view in views:
+            view.release()
 
 
 class RegisterBatch:
@@ -39,7 +97,10 @@ class RegisterBatch:
 def apple_acceleration(executable):
     try:
         metadata = json.loads(Path(__file__).with_name("OrbBlitter.json").read_text())
-        if hashlib.sha256(executable).hexdigest() == metadata.get("desktopSHA256"):
+        digest = hashlib.sha256(executable).hexdigest()
+        if digest != metadata.get("desktopSHA256"):
+            metadata = metadata.get("previous", {}).get(digest, {})
+        if digest == metadata.get("desktopSHA256"):
             return metadata
     except (OSError, ValueError):
         pass
@@ -74,13 +135,119 @@ class GlyphRow(ctypes.Structure):
 class CoverageBlend(ctypes.Structure):
     _fields_ = [("code", ctypes.c_char_p), ("length", ctypes.c_size_t), ("bar", ctypes.c_uint64),
                 ("constants", ctypes.c_uint64 * 2), ("calls", ctypes.c_uint64), ("bytes", ctypes.c_uint64),
-                ("quadrants", ctypes.c_bool)]
+                ("quadrants", ctypes.c_bool), ("tail", ctypes.c_void_p)]
+
+
+class NativeSubroutine(ctypes.Structure):
+    _fields_ = [("code", ctypes.c_char_p), ("length", ctypes.c_size_t),
+                ("calls", ctypes.c_uint64), ("bytes", ctypes.c_uint64)]
+
+
+class GlyphSpan(NativeSubroutine):
+    _fields_ = [("addresses", ctypes.c_uint64 * 2), ("values", ctypes.c_uint64 * 2)]
+
+
+class EdgeSlot(NativeSubroutine):
+    _fields_ = [(name, ctypes.c_uint64) for name in
+                ("index", "columns", "slots", "tiles")]
+
+
+class CoverageTail(EdgeSlot):
+    _fields_ = [(name, ctypes.c_uint64) for name in ("edges", "count", "capacity", "bar", "resume")]
+
+
+COVERAGE_LAYOUT = ("tx", "ty", "width", "height", "cw", "cx", "cy", "ch", "canvas", "display", "layerCount")
+
+
+class CoverageEntry(NativeSubroutine):
+    _fields_ = [("layout", ctypes.c_uint64), ("bar_height", ctypes.c_uint64), ("layout_length", ctypes.c_uint32),
+                ("offsets", ctypes.c_uint32 * len(COVERAGE_LAYOUT)), ("tail", ctypes.c_void_p)]
+
+
+class FontSource(ctypes.Structure):
+    _fields_ = [("guest", ctypes.c_uint64), ("data", ctypes.c_char_p), ("length", ctypes.c_size_t)]
+
+
+class FontBitmap(NativeSubroutine):
+    _fields_ = [("sources", FontSource * 8)]
 
 
 class NativeMemory:
     def __init__(self):
         self.operations = {}
         self.graphics_hooks = {}
+        self.approved_fonts = {}
+        self.coverage_tail = None
+
+    def register_font(self, path, address, data):
+        approved = self.approved_fonts.get(path)
+        if not approved or len(data) != approved["length"]:
+            return
+        source = self.operations["font_bitmap"][1].sources
+        slot = tuple(self.approved_fonts).index(path)
+        if hashlib.sha256(data).hexdigest() == approved["sha256"]:
+            source[slot] = FontSource(address, data, len(data))
+
+    def install_font_bitmap(self, uc, metadata):
+        fonts = metadata.get("fonts", {})
+        if isinstance(fonts, dict) and 0 < len(fonts) <= 8:
+            if self.install_native_subroutine(uc, metadata, "font_bitmap", FontBitmap):
+                self.approved_fonts = fonts
+
+    @staticmethod
+    def verified_coverage_tail(uc, metadata):
+        try:
+            entry = metadata["entry"]
+            code = next(bytes.fromhex(block["code"]) for block in metadata["code"] if block["entry"] == entry)
+            if uc.mem_read(entry, len(code)) != code:
+                return None
+            addresses = tuple(metadata["addresses"][name] for name, _ in EdgeSlot._fields_ + CoverageTail._fields_)
+            return CoverageTail(code, len(code), 0, 0, *addresses)
+        except (KeyError, StopIteration, ValueError, UcError):
+            return None
+
+    def install_edge_slot(self, uc, metadata):
+        try:
+            addresses = tuple(metadata["addresses"][name] for name, _ in EdgeSlot._fields_)
+        except KeyError:
+            return
+        return self.install_native_subroutine(uc, metadata, "edge_slot", EdgeSlot, addresses)
+
+    def install_glyph_span(self, uc, metadata):
+        try:
+            entry = metadata["entry"]
+            constants = [(block["entry"], bytes.fromhex(block["code"]))
+                         for block in metadata["code"] if block["entry"] != entry]
+            if len(constants) > 2 or any(len(value) != 8 for _, value in constants):
+                return
+            addresses = (ctypes.c_uint64 * 2)(*(address for address, _ in constants))
+            values = (ctypes.c_uint64 * 2)(*(int.from_bytes(value, "little") for _, value in constants))
+        except (KeyError, TypeError, ValueError):
+            return
+        return self.install_native_subroutine(uc, metadata, "glyph_span", GlyphSpan, (addresses, values))
+
+    def install_native_subroutine(self, uc, metadata, name, operation_type=NativeSubroutine, arguments=()):
+        install = getattr(uclib, f"uc_aos_{name}_install", None)
+        if not install:
+            return
+        install.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t), ctypes.c_uint64,
+                            ctypes.POINTER(operation_type)]
+        install.restype = ctypes.c_int
+        try:
+            entry = metadata["entry"]
+            blocks = [(block["entry"], bytes.fromhex(block["code"])) for block in metadata["code"]]
+            if not blocks or any(not code or uc.mem_read(address, len(code)) != code for address, code in blocks):
+                return
+            body = next(code for address, code in blocks if address == entry)
+            operation = operation_type(body, len(body), 0, 0, *arguments)
+            # ctypes 子類的陣列欄位可能覆用父類欄位的引用槽。由 hook 紀錄保留指令資料。
+            operation.verified_code = body
+            handle = ctypes.c_size_t()
+            if not install(uc._uch, ctypes.byref(handle), entry, ctypes.byref(operation)):
+                self.operations[name] = (handle.value, operation)
+                return True
+        except (KeyError, StopIteration, ValueError, UcError):
+            return
 
     def install(self, uc, metadata):
         install = getattr(uclib, "uc_aos_bulk_install", None)
@@ -141,7 +308,7 @@ class NativeMemory:
         except (KeyError, ValueError, UcError):
             return
 
-    def install_glyph_row(self, uc, metadata):
+    def install_glyph_row(self, uc, metadata, name="glyph_row"):
         install = getattr(uclib, "uc_aos_glyph_row_install", None)
         if not install:
             return
@@ -156,17 +323,18 @@ class NativeMemory:
             operation = GlyphRow(code, len(code), start, metadata["resume"], 0, 0)
             handle = ctypes.c_size_t()
             if not install(uc._uch, ctypes.byref(handle), metadata["entry"], ctypes.byref(operation)):
-                self.operations["glyph_row"] = (handle.value, operation)
+                self.operations[name] = (handle.value, operation)
         except (KeyError, ValueError, UcError):
             return
 
-    def install_coverage(self, uc, metadata):
+    def install_coverage(self, uc, metadata, tail=None):
         install = getattr(uclib, "uc_aos_coverage_install", None)
         if not install:
             return
         install.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t), ctypes.c_uint64,
                             ctypes.POINTER(CoverageBlend)]
         install.restype = ctypes.c_int
+        combined = self.verified_coverage_tail(uc, tail) if tail else None
         for name in ("coverage_pixel", "coverage_quadrants"):
             try:
                 candidate = metadata[name]
@@ -177,11 +345,26 @@ class NativeMemory:
                 constants = (ctypes.c_uint64 * 2)(*candidate.get("constants", (0, 0)))
                 operation = CoverageBlend(code, len(code), candidate.get("bar", 0), constants,
                                           0, 0, name == "coverage_quadrants")
+                if name == "coverage_pixel" and combined is not None:
+                    operation.tail = ctypes.addressof(combined)
                 handle = ctypes.c_size_t()
                 if not install(uc._uch, ctypes.byref(handle), entry, ctypes.byref(operation)):
                     self.operations[name] = (handle.value, operation)
+                    if operation.tail:
+                        self.coverage_tail = combined
             except (KeyError, ValueError, UcError):
                 continue
+
+    def install_coverage_entry(self, uc, metadata):
+        if self.coverage_tail is None:
+            return
+        try:
+            offsets = (ctypes.c_uint32 * len(COVERAGE_LAYOUT))(*(metadata["offsets"][key] for key in COVERAGE_LAYOUT))
+            args = (metadata["layout"], metadata["barHeight"], metadata["length"], offsets,
+                    ctypes.addressof(self.coverage_tail))
+        except (KeyError, TypeError, ValueError):
+            return
+        return self.install_native_subroutine(uc, metadata, "coverage_entry", CoverageEntry, args)
 
     def install_damage(self, uc, metadata, compare):
         inputs = (UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_X4,
@@ -193,11 +376,9 @@ class NativeMemory:
         self.install_graphics(uc, metadata, rebuild, "orb_mask", inputs, (UC_ARM64_REG_X0,))
 
     def install_graphics(self, uc, metadata, callback, name, inputs, outputs):
-        view = getattr(uclib, "uc_aos_ram_view", None)
-        if not view:
+        view = ram_view
+        if view is None:
             return
-        view.argtypes = [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint]
-        view.restype = ctypes.c_void_p
         try:
             entry = metadata["entry"]
             code = tuple((segment["entry"], bytes.fromhex(segment["code"])) for segment in metadata["code"])
@@ -237,4 +418,9 @@ class NativeMemory:
             uclib.uc_hook_del(uc._uch, hook)
             print(f"native_bulk_memory operation={name} calls={operation.calls} bytes={operation.bytes}",
                   file=diagnostics, flush=True)
+        self.approved_fonts.clear()
         self.operations.clear()
+        if self.coverage_tail is not None:
+            print(f"native_bulk_memory operation=coverage_tail calls={self.coverage_tail.calls} bytes={self.coverage_tail.bytes}",
+                  file=diagnostics, flush=True)
+            self.coverage_tail = None

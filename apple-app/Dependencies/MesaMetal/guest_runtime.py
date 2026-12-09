@@ -1,4 +1,5 @@
 """依鎖定的 Debian ARM64 套件建立 Linux 圖形函式庫資源。"""
+import fcntl
 import gzip
 import hashlib
 import json
@@ -10,6 +11,7 @@ import tempfile
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import urlopen
+from panel_driver import build as build_panel_driver, fingerprint as panel_fingerprint
 
 
 def digest(path):
@@ -26,7 +28,7 @@ def build(kit):
     cache.mkdir(exist_ok=True)
     archive = kit / "mesa-runtime.tgz"
     checksum = kit / "mesa-runtime.sha256"
-    revision = hashlib.sha256(lock.read_bytes() + Path(__file__).read_bytes()).hexdigest()
+    revision = hashlib.sha256(lock.read_bytes() + Path(__file__).read_bytes() + panel_fingerprint().encode()).hexdigest()
     marker = kit / "guest-revision"
     if (marker.exists() and marker.read_text() == revision and checksum.exists()
             and archive.exists() and digest(archive) == checksum.read_text().strip()):
@@ -67,6 +69,9 @@ def build(kit):
                     target = staging / alias
                     target.parent.mkdir(exist_ok=True, parents=True)
                     shutil.copyfile(first, target)
+        driver = build_panel_driver(kit, staging / "lib/libdrm.so.2")
+        shutil.copyfile(driver, staging / "lib/libvulkan_virtio.so")
+        (staging / "panel-wsi").write_text("1\n")
         with (temp / "runtime").open("wb") as output, gzip.GzipFile(fileobj=output, mode="wb", mtime=0, compresslevel=4) as gz:
             with tarfile.open(fileobj=gz, mode="w|") as tar:
                 for file in sorted(staging.rglob("*")):
@@ -81,4 +86,7 @@ def build(kit):
 
 
 if __name__ == "__main__":
-    build(Path(sys.argv[1]).resolve())
+    kit = Path(sys.argv[1]).resolve()
+    with (kit / "guest.lock").open("ab") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        build(kit)

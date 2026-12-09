@@ -1,0 +1,266 @@
+--- a/qemu/tcg/tci/tcg-target.h
++++ b/qemu/tcg/tci/tcg-target.h
+@@ -119,6 +119,7 @@
+ #define TCI_ST_LD (NB_OPS + 16)
+ #define TCI_GPR_FLAGS (NB_OPS + 17)
+ #define TCI_STORE_BUDGET (NB_OPS + 18)
++#define TCI_PAIR_RUN (NB_OPS + 19)
+ #endif
+ #define TCG_TARGET_HAS_goto_ptr         0
+ #define TCG_TARGET_HAS_direct_jump      1
+--- a/qemu/tcg/tci/tcg-target.inc.c
++++ b/qemu/tcg/tci/tcg-target.inc.c
+@@ -477,10 +477,77 @@
+     }
+     return op[0];
+ }
++
++/* 成功分支必須直接落在下一對的入口。觀察回呼、分段計數或其他操作都會中斷連續區段。 */
++static void tci_combine_pair_runs(uint8_t *start, uint8_t *end)
++{
++    QEMU_BUILD_BUG_ON(TCI_PAIR_RUN >= UINT8_MAX);
++    for (uint8_t *first = start; end - first >= 2 && first[1] >= 2; first += first[1]) {
++        if (*first != TCI_PAIR_BRANCH || first[6] >= 16) {
++            continue;
++        }
++        uint32_t initial;
++        memcpy(&initial, first + 2, sizeof(initial));
++        unsigned base = extract32(initial, 5, 5);
++        uint8_t *part = first;
++        unsigned count = 0;
++        int first_offset = 0, step = 0, base_offset = 0;
++        for (;;) {
++            uint32_t word;
++            memcpy(&word, part + 2, sizeof(word));
++            if (((word ^ initial) & 0xc0400000u) ||
++                extract32(word, 5, 5) != base || part[6] != first[6]) {
++                break;
++            }
++            unsigned mode = extract32(word, 23, 2);
++            if (((word & (1u << 22)) || (mode & 1)) && base != 31 &&
++                ((word & 31) == base || extract32(word, 10, 5) == base)) {
++                break;
++            }
++            int displacement = sextract32(word, 15, 7);
++            int offset = base_offset + (mode == 1 ? 0 : displacement);
++            if (!count) {
++                first_offset = offset;
++            }
++            if (mode & 1) {
++                base_offset += displacement;
++            }
++            if (count == 1) {
++                step = offset - first_offset;
++                if (step != 2 && step != -2) {
++                    break;
++                }
++            }
++            if (offset != first_offset + (int)count * step) {
++                break;
++            }
++            if (++count == 8) {
++                break;
++            }
++            uintptr_t next;
++            memcpy(&next, part + 10, sizeof(next));
++            if (next <= (uintptr_t)part || next > (uintptr_t)end - 18 ||
++                *(uint8_t *)next != TCI_PAIR_BRANCH) {
++                break;
++            }
++            part = (uint8_t *)next;
++        }
++        if (count >= 2) {
++            *first = TCI_PAIR_RUN;
++            first[6] |= (count - 2) << 4;
++            if (step < 0) {
++                first[6] |= 0x80;
++            }
++        }
++    }
++}
+ #endif
+ 
+ static void tci_combine_operations(uint8_t *cursor, uint8_t *end)
+ {
++#ifdef TCI_PAIR_RUN
++    uint8_t *start = cursor;
++#endif
+     uint8_t *first = NULL;
+     QEMU_BUILD_BUG_ON(TCI_CONST64_RUN >= UINT8_MAX);
+ #ifdef TCI_STORE_BUDGET
+@@ -518,6 +585,9 @@
+ #endif
+         cursor += length;
+     }
++#ifdef TCI_PAIR_RUN
++    tci_combine_pair_runs(start, end);
++#endif
+ }
+ #endif
+ 
+--- a/qemu/tcg/tci.c
++++ b/qemu/tcg/tci.c
+@@ -518,9 +518,88 @@
+     }
+ }
+ 
++static inline void tci_transfer_gpr_pair(CPUARMState *env, uint32_t insn,
++                                         uint8_t *ram, unsigned width, bool store)
++{
++    unsigned rt = insn & 31, rt2 = extract32(insn, 10, 5);
++    if (store) {
++        uint64_t a = rt == 31 ? 0 : env->xregs[rt];
++        uint64_t b = rt2 == 31 ? 0 : env->xregs[rt2];
++        if (width == 8) {
++            stq_le_p(ram, a);
++            stq_le_p(ram + 8, b);
++        } else {
++            stl_le_p(ram, a);
++            stl_le_p(ram + 4, b);
++        }
++    } else {
++        uint64_t a, b;
++        if (width == 8) {
++            a = ldq_le_p(ram);
++            b = ldq_le_p(ram + 8);
++        } else {
++            a = (uint32_t)ldl_le_p(ram);
++            b = (uint32_t)ldl_le_p(ram + 4);
++            if (insn & (1u << 30)) {
++                a = (int32_t)a;
++                b = (int32_t)b;
++            }
++        }
++        if (rt2 != 31) {
++            env->xregs[rt2] = b;
++        }
++        if (rt != 31) {
++            env->xregs[rt] = a;
++        }
++    }
++}
++
++/* 驗證整段普通 RAM 後才存取。失敗時由原本的成對讀寫維持例外與部分完成語意。 */
++static uint8_t *tci_try_pair_run(CPUARMState *env, uint8_t *op)
++{
++    uint32_t word;
++    memcpy(&word, op + 2, sizeof(word));
++    unsigned packed = op[6], count = 2 + ((packed >> 4) & 7);
++    unsigned width = word >> 31 ? 8 : 4;
++    unsigned pair_bytes = width * 2;
++    int stride = packed & 0x80 ? -(int)pair_bytes : (int)pair_bytes;
++    bool store = !(word & (1u << 22));
++    unsigned rn = extract32(word, 5, 5);
++    uint64_t addr = env->xregs[rn];
++    if (extract32(word, 23, 2) != 1) {
++        addr += (uint64_t)sextract32(word, 15, 7) * width;
++    }
++    unsigned back = stride < 0 ? (count - 1) * pair_bytes : 0;
++    uint64_t low = addr - back;
++    if (addr < back || (low >> 56) || (low & (width - 1)) || env->uc->snapshot_level ||
++        env->uc->embedder_page_hooks || env->uc->embedder_insn_filter ||
++        env->uc->embedder_restart_request || cpu_loop_exit_requested(env->uc->cpu) ||
++        HOOK_EXISTS(env->uc, UC_HOOK_TCG_OPCODE)) {
++        return NULL;
++    }
++    TCGMemOpIdx oi = make_memop_idx(width == 8 ? MO_64 : MO_32, packed & 15);
++    uint8_t *ram = tci_ram_span(env, low, oi, store, pair_bytes * count);
++    if (!ram) {
++        return NULL;
++    }
++    ram += back;
++    for (unsigned i = 0; ; i++) {
++        tci_transfer_gpr_pair(env, word, ram, width, store);
++        if (word & (1u << 23)) {
++            env->xregs[rn] += (uint64_t)sextract32(word, 15, 7) * width;
++        }
++        memcpy(&op, op + 10, sizeof(op));
++        if (i + 1 == count || unlikely(cpu_loop_exit_requested(env->uc->cpu))) {
++            return op;
++        }
++        ram += stride;
++        memcpy(&word, op + 2, sizeof(word));
++    }
++}
++
+ uint32_t HELPER(tci_try_gpr_pair)(CPUArchState *env, uint32_t insn, uint32_t idx)
+ {
+-    unsigned rn = (insn >> 5) & 31, rt = insn & 31, rt2 = (insn >> 10) & 31;
++    unsigned rn = (insn >> 5) & 31;
+     unsigned mode = (insn >> 23) & 3;
+     bool store = !(insn & (1u << 22));
+     unsigned width = (insn >> 31) ? 8 : 4;
+@@ -538,36 +617,7 @@
+     if (!ram) {
+         return 0;
+     }
+-    if (store) {
+-        uint64_t a = rt == 31 ? 0 : env->xregs[rt];
+-        uint64_t b = rt2 == 31 ? 0 : env->xregs[rt2];
+-        if (width == 8) {
+-            stq_le_p(ram, a);
+-            stq_le_p(ram + 8, b);
+-        } else {
+-            stl_le_p(ram, a);
+-            stl_le_p(ram + 4, b);
+-        }
+-    } else {
+-        uint64_t a, b;
+-        if (width == 8) {
+-            a = ldq_le_p(ram);
+-            b = ldq_le_p(ram + 8);
+-        } else {
+-            a = (uint32_t)ldl_le_p(ram);
+-            b = (uint32_t)ldl_le_p(ram + 4);
+-            if (insn & (1u << 30)) {
+-                a = (int32_t)a;
+-                b = (int32_t)b;
+-            }
+-        }
+-        if (rt2 != 31) {
+-            env->xregs[rt2] = b;
+-        }
+-        if (rt != 31) {
+-            env->xregs[rt] = a;
+-        }
+-    }
++    tci_transfer_gpr_pair(env, insn, ram, width, store);
+     if (mode & 1) {
+         env->xregs[rn] = base + offset;
+     }
+@@ -710,7 +760,7 @@
+         TCI_ENTRY(TCI_LD_ADD_RR), TCI_ENTRY(TCI_LD_ADD_IMM), TCI_ENTRY(TCI_LD_U32),
+         TCI_ENTRY(TCI_LD_ST), TCI_ENTRY(TCI_ST_LD),
+         TCI_ENTRY(TCI_STORE_BUDGET), TCI_ENTRY(TCI_GPR_FLAGS),
+-        TCI_ENTRY(TCI_BUDGET_CHECK), TCI_ENTRY(TCI_PAIR_BRANCH),
++        TCI_ENTRY(TCI_BUDGET_CHECK), TCI_ENTRY(TCI_PAIR_BRANCH), TCI_ENTRY(TCI_PAIR_RUN),
+         TCI_OP(call), TCI_ENTRY(TCI_GPR_PAIR), TCI_ENTRY(TCI_BLOCK_BUDGET),
+         TCI_ENTRY(TCI_CHECK_EXIT), TCI_ENTRY(TCI_LITERAL_CALL), TCI_OP(br),
+         TCI_OP(extract_i32), TCI_OP(sextract_i32), TCI_OP(extract_i64),
+@@ -874,13 +924,25 @@
+             HELPER(tci_gpr_flags)(env, insn);
+             break;
+         }
++        TCI_HANDLER(TCI_PAIR_RUN) {
++            uint8_t *next = tci_try_pair_run(env, tb_ptr - 2);
++            if (next) {
++                tci_write_reg32(regs, TCG_REG_R0, 1);
++                tb_ptr = next;
++                continue;
++            }
++        }
++        /* fall through */
+         TCI_HANDLER(TCI_PAIR_BRANCH)
+         TCI_HANDLER(TCI_GPR_PAIR) {
+             uint32_t insn = tci_read_i32(&tb_ptr);
+             unsigned idx = *tb_ptr++;
++            if (opc == TCI_PAIR_RUN) {
++                idx &= 15;
++            }
+             uint32_t handled = HELPER(tci_try_gpr_pair)(env, insn, idx);
+             tci_write_reg32(regs, TCG_REG_R0, handled);
+-            if (opc == TCI_PAIR_BRANCH) {
++            if (opc != TCI_GPR_PAIR) {
+                 tci_tb_ptr = (uintptr_t)(tb_ptr + 2);
+                 tb_ptr += 3;
+                 label = tci_read_label(&tb_ptr);

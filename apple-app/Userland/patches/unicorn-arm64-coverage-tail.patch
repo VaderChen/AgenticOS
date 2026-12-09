@@ -1,0 +1,158 @@
+--- a/uc.c
++++ b/uc.c
+@@ -1186,12 +1186,20 @@
+     return UC_ERR_ARG;
+ }
+ 
++struct aos_coverage_tail;
++
++#if defined(__aarch64__)
++static bool aos_finish_coverage(uc_engine *uc, uint64_t address, struct aos_coverage_tail *operation,
++                                uint8_t *pixel, uint32_t mixed);
++#endif
++
+ struct aos_coverage_blend {
+     const uint8_t *code;
+     size_t length;
+     uint64_t bar, constants[2];
+     uint64_t calls, bytes;
+     bool quadrants;
++    struct aos_coverage_tail *tail;
+ };
+ 
+ static const uint32_t aos_channel_mask = 0x00ff00ff;
+@@ -1228,6 +1236,11 @@
+     uint64_t green = (color >> 8) & 255;
+     unsigned alpha = (__builtin_popcountll(samples) * 255 + 32) / 64;
+     uint32_t pixel = aos_blend_pixel((uint32_t)old, (uint32_t)rb, (uint32_t)(green | alpha_channel), alpha, bar);
++#if defined(__aarch64__)
++    if (blend->tail && aos_finish_coverage(uc, address + blend->length, blend->tail, destination, pixel)) {
++        return;
++    }
++#endif
+     xregs[0] = column;
+     xregs[1] = (uint32_t)edge_row;
+     xregs[2] = 1;
+@@ -1243,43 +1256,9 @@
+     uc_reg_write(uc, UC_ARM64_REG_PC, &resume);
+ }
+ 
+-static void aos_coverage_quadrants(uc_engine *uc, uint64_t address, struct aos_coverage_blend *blend)
+-{
+-    static const int64_t first_literal[2] = {-32, -36};
+-    static const int32_t second_literal[4] = {-4, -8, -8, -8};
+-    const uint8_t *first = aos_bulk_ram(uc, blend->constants[0], sizeof first_literal, UC_PROT_READ);
+-    const uint8_t *second = aos_bulk_ram(uc, blend->constants[1], sizeof second_literal, UC_PROT_READ);
+-    const uint8_t *bar = aos_bulk_ram(uc, blend->bar, 1, UC_PROT_READ);
+-    if (!first || !second || !bar || *bar > 1 || memcmp(first, first_literal, sizeof first_literal) ||
+-        memcmp(second, second_literal, sizeof second_literal)) {
+-        return;
+-    }
+-    const uint64_t *xregs = aos_aarch64_xregs(uc->cpu->env_ptr);
+-    uint64_t edge = xregs[9], samples = xregs[10], mask = xregs[13], column = xregs[19], row = xregs[23];
+-    uint64_t old_ga = xregs[24], green = xregs[25], old_rb = xregs[26], frame = xregs[29];
+-    if ((uint32_t)mask != aos_channel_mask || green > 255 || column >= 4096 || frame < 4 ||
+-        row > UINT64_MAX - column * 4 || edge > UINT64_MAX - 4 || (edge | row | frame) % 4) {
+-        return;
+-    }
+-    const uint8_t *foreground = aos_bulk_ram(uc, frame - 4, 4, UC_PROT_READ);
+-    const uint8_t *pixel = aos_bulk_ram(uc, row + column * 4, 4, UC_PROT_READ);
+-    uint32_t output[5];
+-    uint8_t *destination = aos_bulk_ram(uc, edge + 4, sizeof output, UC_PROT_READ | UC_PROT_WRITE);
+-    if (!foreground || !pixel || !destination) {
+-        return;
+-    }
+-    uint32_t rb;
+-    memcpy(&rb, foreground, sizeof rb);
+-    if (rb & ~aos_channel_mask) {
+-        return;
+-    }
+-    memcpy(output, destination, sizeof output);
+-    if ((output[1] & aos_channel_mask) != (uint32_t)old_rb ||
+-        ((output[1] >> 8) & aos_channel_mask) != (uint32_t)old_ga) {
+-        return;
+-    }
+-    memcpy(output, pixel, sizeof output[0]);
+-    uint32_t ga = (uint32_t)green | (*bar ? 0xff0000 : 0);
++static inline void aos_coverage_mix_quadrants(uint32_t *quadrant_colors, uint64_t samples,
++                                               uint32_t rb, uint32_t ga, bool bar)
++{
+ #if defined(__aarch64__) && !defined(UNICORN_HAS_OSXKERNEL)
+     /* 每個 32 位元向量元素保留四列的左半或右半，依左上、右上、左下、右下排列。 */
+     uint32x2_t halves = vreinterpret_u32_u64(vcreate_u64(samples));
+@@ -1290,7 +1269,7 @@
+     uint32x4_t alpha = vshrq_n_u32(vmlaq_n_u32(vdupq_n_u32(8), hits, 255), 4);
+     uint8x16_t weights = vreinterpretq_u8_u32(vmulq_n_u32(alpha, 0x01010101));
+     uint8x16_t inverse = vmvnq_u8(weights);
+-    uint8x16_t old = vreinterpretq_u8_u32(vld1q_u32(output + 1));
++    uint8x16_t old = vreinterpretq_u8_u32(vld1q_u32(quadrant_colors));
+     uint8x16_t fg = vreinterpretq_u8_u32(vdupq_n_u32(rb | (ga << 8)));
+     uint16x8_t lo = vmull_u8(vget_low_u8(old), vget_low_u8(inverse));
+     uint16x8_t hi = vmull_high_u8(old, inverse);
+@@ -1299,14 +1278,54 @@
+     /* 兩次捨入與 blend_color 的逐通道除以 255 完全一致。 */
+     uint8x8_t low_bytes = vraddhn_u16(lo, vrshrq_n_u16(lo, 8));
+     uint32x4_t mixed = vreinterpretq_u32_u8(vraddhn_high_u16(low_bytes, hi, vrshrq_n_u16(hi, 8)));
+-    vst1q_u32(output + 1, *bar ? mixed : vandq_u32(mixed, vdupq_n_u32(0xffffff)));
++    vst1q_u32(quadrant_colors, bar ? mixed : vandq_u32(mixed, vdupq_n_u32(0xffffff)));
+ #else
+     for (unsigned i = 0; i < 4; ++i) {
+         unsigned shift = (i & 1) * 4 + (i >> 1) * 32;
+         unsigned hits = __builtin_popcountll((samples >> shift) & UINT64_C(0x0f0f0f0f));
+-        output[i + 1] = aos_blend_pixel(output[i + 1], rb, ga, (hits * 255 + 8) / 16, *bar);
+-    }
+-#endif
++        quadrant_colors[i] = aos_blend_pixel(quadrant_colors[i], rb, ga, (hits * 255 + 8) / 16, bar);
++    }
++#endif
++}
++
++static void aos_coverage_quadrants(uc_engine *uc, uint64_t address, struct aos_coverage_blend *blend)
++{
++    static const int64_t first_literal[2] = {-32, -36};
++    static const int32_t second_literal[4] = {-4, -8, -8, -8};
++    const uint8_t *first = aos_bulk_ram(uc, blend->constants[0], sizeof first_literal, UC_PROT_READ);
++    const uint8_t *second = aos_bulk_ram(uc, blend->constants[1], sizeof second_literal, UC_PROT_READ);
++    const uint8_t *bar = aos_bulk_ram(uc, blend->bar, 1, UC_PROT_READ);
++    if (!first || !second || !bar || *bar > 1 || memcmp(first, first_literal, sizeof first_literal) ||
++        memcmp(second, second_literal, sizeof second_literal)) {
++        return;
++    }
++    const uint64_t *xregs = aos_aarch64_xregs(uc->cpu->env_ptr);
++    uint64_t edge = xregs[9], samples = xregs[10], mask = xregs[13], column = xregs[19], row = xregs[23];
++    uint64_t old_ga = xregs[24], green = xregs[25], old_rb = xregs[26], frame = xregs[29];
++    if ((uint32_t)mask != aos_channel_mask || green > 255 || column >= 4096 || frame < 4 ||
++        row > UINT64_MAX - column * 4 || edge > UINT64_MAX - 4 || (edge | row | frame) % 4) {
++        return;
++    }
++    const uint8_t *foreground = aos_bulk_ram(uc, frame - 4, 4, UC_PROT_READ);
++    const uint8_t *pixel = aos_bulk_ram(uc, row + column * 4, 4, UC_PROT_READ);
++    uint32_t output[5];
++    uint8_t *destination = aos_bulk_ram(uc, edge + 4, sizeof output, UC_PROT_READ | UC_PROT_WRITE);
++    if (!foreground || !pixel || !destination) {
++        return;
++    }
++    uint32_t rb;
++    memcpy(&rb, foreground, sizeof rb);
++    if (rb & ~aos_channel_mask) {
++        return;
++    }
++    memcpy(output, destination, sizeof output);
++    if ((output[1] & aos_channel_mask) != (uint32_t)old_rb ||
++        ((output[1] >> 8) & aos_channel_mask) != (uint32_t)old_ga) {
++        return;
++    }
++    memcpy(output, pixel, sizeof output[0]);
++    uint32_t ga = (uint32_t)green | (*bar ? 0xff0000 : 0);
++    aos_coverage_mix_quadrants(output + 1, samples, rb, ga, *bar);
+     memcpy(destination, output, sizeof output);
+     blend->calls++;
+     blend->bytes += sizeof output;
+@@ -1385,6 +1404,7 @@
+ #include "agenticos-font-raster.h"
+ #include "agenticos-icon-stroke.h"
+ #include "agenticos-edge-slot.h"
++#include "agenticos-coverage-tail.h"
+ #endif
+ 
+ static void aos_glyph_pixels(uint32_t *pixels, const uint8_t *alpha, size_t count, uint32_t solid, bool bar)

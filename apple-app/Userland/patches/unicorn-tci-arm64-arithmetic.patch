@@ -1,0 +1,408 @@
+--- a/qemu/tcg/tci/tcg-target.h
++++ b/qemu/tcg/tci/tcg-target.h
+@@ -110,6 +110,15 @@
+ #define TCI_BRNZ32 (NB_OPS + 7)
+ #define TCI_BRZ64 (NB_OPS + 8)
+ #define TCI_BRNZ64 (NB_OPS + 9)
++#define TCI_BUDGET_CHECK (NB_OPS + 10)
++#define TCI_PAIR_BRANCH (NB_OPS + 11)
++#define TCI_LD_ADD_RR (NB_OPS + 12)
++#define TCI_LD_ADD_IMM (NB_OPS + 13)
++#define TCI_LD_U32 (NB_OPS + 14)
++#define TCI_LD_ST (NB_OPS + 15)
++#define TCI_ST_LD (NB_OPS + 16)
++#define TCI_GPR_FLAGS (NB_OPS + 17)
++#define TCI_STORE_BUDGET (NB_OPS + 18)
+ #endif
+ #define TCG_TARGET_HAS_goto_ptr         0
+ #define TCG_TARGET_HAS_direct_jump      1
+--- a/qemu/tcg/tci/tcg-target.inc.c
++++ b/qemu/tcg/tci/tcg-target.inc.c
+@@ -431,10 +431,61 @@
+ 
+ #ifdef TCI_CONSTANT_RUNS
+ /* 僅修改連續指令的第一個標頭。其餘位址仍可作為分支目標或單步續跑位置。 */
+-static void tci_combine_constants(uint8_t *cursor, uint8_t *end)
++#ifdef TCI_BUDGET_CHECK
++/* 只改第一個操作碼，不搬移運算元或第二個操作，保留所有分支位置。 */
++static unsigned tci_pair_opcode(const uint8_t *op, const uint8_t *next, const uint8_t *end)
++{
++    if (end - next < 2 || next[1] < 2 || next[1] > end - next) {
++        return op[0];
++    }
++    switch (op[0]) {
++    case TCI_BLOCK_BUDGET:
++        if (op[1] == 14 && next[0] == TCI_CHECK_EXIT && next[1] == 2) {
++            return TCI_BUDGET_CHECK;
++        }
++        break;
++    case TCI_GPR_PAIR:
++        if (op[1] == 7 && next[0] == TCI_BRNZ32 && next[1] == 3 + sizeof(tcg_target_ulong) &&
++            next[2] == TCG_REG_R0) {
++            return TCI_PAIR_BRANCH;
++        }
++        break;
++    case INDEX_op_ld_i64:
++        if (op[1] != 8 || op[3] != TCG_AREG0 || next[1] < 4) {
++            break;
++        }
++        if (next[0] == INDEX_op_add_i64 && next[3] == op[2]) {
++            if (next[1] == 5 && next[4] != TCG_CONST) {
++                return TCI_LD_ADD_RR;
++            }
++            if (next[1] == 5 + sizeof(uint64_t) && next[4] == TCG_CONST) {
++                return TCI_LD_ADD_IMM;
++            }
++        } else if (next[0] == INDEX_op_ext32u_i64 && next[1] == 4 && next[3] == op[2]) {
++            return TCI_LD_U32;
++        } else if (next[0] == INDEX_op_st_i64 && next[1] == 8 &&
++                   next[2] == op[2] && next[3] == TCG_AREG0) {
++            return TCI_LD_ST;
++        }
++        break;
++    case INDEX_op_st_i64:
++        if (op[1] == 8 && op[3] == TCG_AREG0 && next[0] == INDEX_op_ld_i64 &&
++            next[1] == 8 && next[3] == TCG_AREG0) {
++            return TCI_ST_LD;
++        }
++        break;
++    }
++    return op[0];
++}
++#endif
++
++static void tci_combine_operations(uint8_t *cursor, uint8_t *end)
+ {
+     uint8_t *first = NULL;
+     QEMU_BUILD_BUG_ON(TCI_CONST64_RUN >= UINT8_MAX);
++#ifdef TCI_STORE_BUDGET
++    QEMU_BUILD_BUG_ON(TCI_STORE_BUDGET >= UINT8_MAX);
++#endif
+     while (end - cursor >= 2) {
+         unsigned length = cursor[1];
+         if (length < 2 || length > end - cursor) {
+@@ -449,10 +500,22 @@
+             if (first && cursor - first <= UINT8_MAX &&
+                 (*cursor == INDEX_op_call || *cursor == INDEX_op_st_i64)) {
+                 *first = (*first == INDEX_op_movi_i32) ? TCI_CONST32_RUN : TCI_CONST64_RUN;
++#ifdef TCI_STORE_BUDGET
++                const uint8_t *budget = cursor + length;
++                if (cursor - first == first[1] && *cursor == INDEX_op_st_i64 && length == 8 &&
++                    cursor[2] == first[2] && cursor[3] == TCG_AREG0 && end - budget >= 16 &&
++                    budget[0] == TCI_BLOCK_BUDGET && budget[1] == 14 &&
++                    budget[14] == TCI_CHECK_EXIT && budget[15] == 2) {
++                    *first = TCI_STORE_BUDGET;
++                }
++#endif
+                 first[1] = cursor - first;
+             }
+             first = NULL;
+         }
++#ifdef TCI_BUDGET_CHECK
++        *cursor = tci_pair_opcode(cursor, cursor + length, end);
++#endif
+         cursor += length;
+     }
+ }
+--- a/qemu/tcg/tcg.c
++++ b/qemu/tcg/tcg.c
+@@ -3767,6 +3767,11 @@
+             nb_iargs == 2 && literals[0] == (uintptr_t)s->uc && !literals[1]) {
+             tcg_out_op_t(s, TCI_CHECK_EXIT);
+ #ifdef TCI_GPR_PAIR
++        } else if (func_addr == (tcg_insn_unit *)HELPER(tci_gpr_flags) &&
++                   nb_iargs == 2 && literals[0] == (uintptr_t)s->uc->cpu->env_ptr) {
++            QEMU_BUILD_BUG_ON(TCI_GPR_FLAGS >= UINT8_MAX);
++            tcg_out_op_t(s, TCI_GPR_FLAGS);
++            tcg_out32(s, literals[1]);
+         } else if (func_addr == (tcg_insn_unit *)HELPER(tci_try_gpr_pair) &&
+                    nb_iargs == 3 && literals[0] == (uintptr_t)s->uc->cpu->env_ptr) {
+             QEMU_BUILD_BUG_ON(TCI_GPR_PAIR >= UINT8_MAX);
+@@ -3987,7 +3992,7 @@
+     }
+ 
+ #ifdef TCI_CONSTANT_RUNS
+-    tci_combine_constants(s->code_buf, s->code_ptr);
++    tci_combine_operations(s->code_buf, s->code_ptr);
+ #endif
+     /* flush instruction cache */
+     flush_icache_range((uintptr_t)s->code_buf, (uintptr_t)s->code_ptr);
+--- a/qemu/tcg/tci.c
++++ b/qemu/tcg/tci.c
+@@ -475,6 +475,49 @@
+ }
+ 
+ #if defined(TARGET_AARCH64) && TCG_TARGET_REG_BITS == 64 && !defined(CONFIG_TCI_WASM_TIER) && !defined(CONFIG_DEBUG_TCG)
++/* 加減法設定旗標的立即數與位移暫存器形式。翻譯器已檢查保留編碼。 */
++void HELPER(tci_gpr_flags)(CPUARMState *env, uint32_t insn)
++{
++    bool wide = insn >> 31, subtract = (insn >> 30) & 1;
++    bool immediate = (insn >> 28) & 1;
++    unsigned rd = insn & 31, rn = (insn >> 5) & 31;
++    uint64_t a = !immediate && rn == 31 ? 0 : env->xregs[rn];
++    uint64_t b;
++    if (immediate) {
++        b = (insn >> 10) & 0xfff;
++        if (insn & (1u << 22)) {
++            b <<= 12;
++        }
++    } else {
++        unsigned rm = (insn >> 16) & 31, shift = (insn >> 10) & 63;
++        b = rm == 31 ? 0 : env->xregs[rm];
++        if (!wide) {
++            b = (uint32_t)b;
++        }
++        switch ((insn >> 22) & 3) {
++        case 0: b <<= shift; break;
++        case 1: b >>= shift; break;
++        case 2: b = wide ? (int64_t)b >> shift : (int32_t)b >> shift; break;
++        }
++    }
++    if (!wide) {
++        a = (uint32_t)a;
++        b = (uint32_t)b;
++    }
++    uint64_t result = subtract ? a - b : a + b;
++    if (!wide) {
++        result = (uint32_t)result;
++    }
++    uint64_t overflow = (result ^ a) & (subtract ? (a ^ b) : ~(a ^ b));
++    env->NF = wide ? result >> 32 : result;
++    env->ZF = (uint32_t)result | env->NF;
++    env->VF = wide ? overflow >> 32 : overflow;
++    env->CF = subtract ? a >= b : result < a;
++    if (rd != 31) {
++        env->xregs[rd] = result;
++    }
++}
++
+ uint32_t HELPER(tci_try_gpr_pair)(CPUArchState *env, uint32_t insn, uint32_t idx)
+ {
+     unsigned rn = (insn >> 5) & 31, rt = insn & 31, rt2 = (insn >> 10) & 31;
+@@ -626,6 +669,26 @@
+ #define TCI_HANDLER(op) case op:
+ #endif
+ 
++#ifdef TCI_LD_ADD_RR
++/* 這裡的基址由 TCG 指定為 CPU 狀態。客體虛擬位址仍透過 MMU 存取。 */
++static inline void *tci_env_slot(CPUArchState *env, uint8_t **ptr)
++{
++    *ptr += 2;
++    return (uint8_t *)env + tci_read_s32(ptr);
++}
++
++static inline uint64_t tci_pair_load(CPUArchState *env, tcg_target_ulong *regs, uint8_t **ptr)
++{
++    TCGReg dest = **ptr;
++    uint64_t value;
++    memcpy(&value, tci_env_slot(env, ptr), sizeof(value));
++    tci_write_reg64(regs, dest, value);
++    *ptr += 2;
++    tci_tb_ptr = (uintptr_t)*ptr;
++    return value;
++}
++#endif
++
+ /* Interpret pseudo code in tb. */
+ uintptr_t tcg_qemu_tb_exec(CPUArchState *env, uint8_t *tb_ptr)
+ {
+@@ -644,6 +707,10 @@
+         [0 ... 255] = &&dispatch_other,
+ #define TCI_ENTRY(op) [op] = &&tci_##op
+ #define TCI_OP(name) TCI_ENTRY(INDEX_op_##name)
++        TCI_ENTRY(TCI_LD_ADD_RR), TCI_ENTRY(TCI_LD_ADD_IMM), TCI_ENTRY(TCI_LD_U32),
++        TCI_ENTRY(TCI_LD_ST), TCI_ENTRY(TCI_ST_LD),
++        TCI_ENTRY(TCI_STORE_BUDGET), TCI_ENTRY(TCI_GPR_FLAGS),
++        TCI_ENTRY(TCI_BUDGET_CHECK), TCI_ENTRY(TCI_PAIR_BRANCH),
+         TCI_OP(call), TCI_ENTRY(TCI_GPR_PAIR), TCI_ENTRY(TCI_BLOCK_BUDGET),
+         TCI_ENTRY(TCI_CHECK_EXIT), TCI_ENTRY(TCI_LITERAL_CALL), TCI_OP(br),
+         TCI_OP(extract_i32), TCI_OP(sextract_i32), TCI_OP(extract_i64),
+@@ -802,24 +869,69 @@
+             break;
+ #ifdef TCI_LITERAL_CALL
+ #ifdef TCI_GPR_PAIR
++        TCI_HANDLER(TCI_GPR_FLAGS) {
++            uint32_t insn = tci_read_i32(&tb_ptr);
++            HELPER(tci_gpr_flags)(env, insn);
++            break;
++        }
++        TCI_HANDLER(TCI_PAIR_BRANCH)
+         TCI_HANDLER(TCI_GPR_PAIR) {
+             uint32_t insn = tci_read_i32(&tb_ptr);
+             unsigned idx = *tb_ptr++;
+-            tci_write_reg32(regs, TCG_REG_R0, HELPER(tci_try_gpr_pair)(env, insn, idx));
+-            break;
+-        }
++            uint32_t handled = HELPER(tci_try_gpr_pair)(env, insn, idx);
++            tci_write_reg32(regs, TCG_REG_R0, handled);
++            if (opc == TCI_PAIR_BRANCH) {
++                tci_tb_ptr = (uintptr_t)(tb_ptr + 2);
++                tb_ptr += 3;
++                label = tci_read_label(&tb_ptr);
++                if (handled) {
++                    tb_ptr = (uint8_t *)label;
++                }
++                continue;
++            }
++            break;
++        }
++#endif
++#ifdef TCI_BUDGET_CHECK
++        TCI_HANDLER(TCI_STORE_BUDGET) {
++            TCGReg dest = *tb_ptr++;
++            uint64_t value = tb_ptr[-2] == 3 + sizeof(uint32_t)
++                             ? tci_read_i32(&tb_ptr) : tci_read_i64(&tb_ptr);
++            tci_write_reg64(regs, dest, value);
++            tb_ptr += 4;
++            int32_t offset = tci_read_s32(&tb_ptr);
++            memcpy((uint8_t *)env + offset, &value, sizeof(value));
++            tb_ptr += 2;
++            tci_tb_ptr = (uintptr_t)tb_ptr;
++            goto debit;
++        }
++        TCI_HANDLER(TCI_BUDGET_CHECK)
+ #endif
+         TCI_HANDLER(TCI_BLOCK_BUDGET) {
+             uint64_t pc;
+             uint32_t packed_size;
++#ifdef TCI_STORE_BUDGET
++debit:
++#endif
+             memcpy(&pc, tb_ptr, sizeof(pc));
+             memcpy(&packed_size, tb_ptr + sizeof(pc), sizeof(packed_size));
+             tb_ptr += sizeof(pc) + sizeof(packed_size);
+             uc_debit_block(env->uc, pc, packed_size);
++#ifdef TCI_BUDGET_CHECK
++            if (opc != TCI_BLOCK_BUDGET && !env->uc->tci_return_pending) {
++                tci_write_reg(regs, TCG_REG_R0, 0);
++                tb_ptr += 2;
++                tci_tb_ptr = (uintptr_t)tb_ptr;
++                goto check_exit;
++            }
++#endif
+             tmp64 = 0;
+             goto literal_complete;
+         }
+         TCI_HANDLER(TCI_CHECK_EXIT)
++#ifdef TCI_BUDGET_CHECK
++check_exit:
++#endif
+             if (unlikely(env->uc->embedder_retry_limit || cpu_loop_exit_requested(env->uc->cpu))) {
+                 HELPER(check_exit_request)(env->uc, 0);
+             }
+@@ -1263,6 +1375,43 @@
+             t2 = tci_read_s32(&tb_ptr);
+             tci_write_reg32s(regs, t0, *(int32_t *)(t1 + t2));
+             break;
++#ifdef TCI_LD_ADD_RR
++        TCI_HANDLER(TCI_LD_ADD_RR)
++        TCI_HANDLER(TCI_LD_ADD_IMM) {
++            uint64_t value = tci_pair_load(env, regs, &tb_ptr);
++            TCGReg dest = tb_ptr[0];
++            tb_ptr += 2;
++            if (opc == TCI_LD_ADD_IMM) {
++                tb_ptr++;
++                value += tci_read_i64(&tb_ptr);
++            } else {
++                value += tci_read_r64(regs, &tb_ptr);
++            }
++            tci_write_reg64(regs, dest, value);
++            break;
++        }
++        TCI_HANDLER(TCI_LD_U32) {
++            uint64_t value = tci_pair_load(env, regs, &tb_ptr);
++            tci_write_reg64(regs, tb_ptr[0], (uint32_t)value);
++            tb_ptr += 2;
++            break;
++        }
++        TCI_HANDLER(TCI_LD_ST) {
++            uint64_t value = tci_pair_load(env, regs, &tb_ptr);
++            memcpy(tci_env_slot(env, &tb_ptr), &value, sizeof(value));
++            break;
++        }
++        TCI_HANDLER(TCI_ST_LD) {
++            uint64_t value = tci_read_reg64(regs, tb_ptr[0]);
++            memcpy(tci_env_slot(env, &tb_ptr), &value, sizeof(value));
++            tb_ptr += 2;
++            tci_tb_ptr = (uintptr_t)tb_ptr;
++            TCGReg dest = tb_ptr[0];
++            memcpy(&value, tci_env_slot(env, &tb_ptr), sizeof(value));
++            tci_write_reg64(regs, dest, value);
++            break;
++        }
++#endif
+         TCI_HANDLER(INDEX_op_ld_i64)
+             t0 = *tb_ptr++;
+             t1 = tci_read_r(regs, &tb_ptr);
+@@ -1674,11 +1823,7 @@
+             /* 呼叫或寫入前更新原始位元碼位置，保留 GETPC 的例外恢復語意。 */
+             tb_ptr = terminal + 2;
+             tci_tb_ptr = (uintptr_t)tb_ptr;
+-            if (*terminal == INDEX_op_call) {
+-                opc = INDEX_op_call;
+-                goto execute_opcode;
+-            }
+-            opc = INDEX_op_st_i64;
++            opc = *terminal;
+             goto execute_opcode;
+         }
+ #endif
+--- a/qemu/target/arm/helper-a64.h
++++ b/qemu/target/arm/helper-a64.h
+@@ -18,6 +18,7 @@
+  */
+ #if defined(CONFIG_TCG_INTERPRETER) && TCG_TARGET_REG_BITS == 64 && !defined(CONFIG_TCI_WASM_TIER) && !defined(CONFIG_DEBUG_TCG)
+ DEF_HELPER_3(tci_try_gpr_pair, i32, env, i32, i32)
++DEF_HELPER_2(tci_gpr_flags, void, env, i32)
+ #endif
+ DEF_HELPER_FLAGS_2(udiv64, TCG_CALL_NO_RWG_SE, i64, i64, i64)
+ DEF_HELPER_FLAGS_2(sdiv64, TCG_CALL_NO_RWG_SE, s64, s64, s64)
+--- a/qemu/target/arm/translate-a64.c
++++ b/qemu/target/arm/translate-a64.c
+@@ -3938,6 +3938,22 @@
+     tcg_gen_movi_i64(tcg_ctx, cpu_reg(s, rd), base + offset);
+ }
+ 
++#ifdef TCI_GPR_FLAGS
++static bool gen_tci_gpr_flags(DisasContext *s, uint32_t insn)
++{
++    TCGContext *tcg_ctx = s->uc->tcg_ctx;
++    if (HOOK_EXISTS(s->uc, UC_HOOK_TCG_OPCODE)) {
++        return false;
++    }
++    TCGv_ptr env = tcg_const_ptr(tcg_ctx, s->uc->cpu->env_ptr);
++    TCGv_i32 word = tcg_const_i32(tcg_ctx, insn);
++    gen_helper_tci_gpr_flags(tcg_ctx, env, word);
++    tcg_temp_free_i32(tcg_ctx, word);
++    tcg_temp_free_ptr(tcg_ctx, env);
++    return true;
++}
++#endif
++
+ /*
+  * Add/subtract (immediate)
+  *
+@@ -3977,6 +3993,11 @@
+         return;
+     }
+ 
++#ifdef TCI_GPR_FLAGS
++    if (setflags && gen_tci_gpr_flags(s, insn)) {
++        return;
++    }
++#endif
+     tcg_result = tcg_temp_new_i64(tcg_ctx);
+     if (!setflags) {
+         if (sub_op) {
+@@ -4654,6 +4675,11 @@
+         return;
+     }
+ 
++#ifdef TCI_GPR_FLAGS
++    if (setflags && gen_tci_gpr_flags(s, insn)) {
++        return;
++    }
++#endif
+     tcg_rn = read_cpu_reg(s, rn, sf);
+     tcg_rm = read_cpu_reg(s, rm, sf);
+ 

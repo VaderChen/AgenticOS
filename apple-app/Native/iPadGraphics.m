@@ -4,6 +4,125 @@
 #include <unistd.h>
 #include "../../linux/graphics/orb-raster.h"
 
+@interface AOSFrameSnapshot : NSObject
+@property(nonatomic, strong) id<MTLCommandQueue> queue;
+@property(nonatomic, strong) id<MTLComputePipelineState> pipeline;
+@property(nonatomic, strong) id<MTLBuffer> source, changes;
+@property(nonatomic, copy) NSArray<id<MTLBuffer>> *slots;
+@property(nonatomic) NSUInteger width, height, stride, groups;
+@property(nonatomic) MTLSize threads;
+@end
+@implementation AOSFrameSnapshot
+@end
+
+void *aos_snapshot_create(void *first, void *second, void *third, unsigned width,
+                          unsigned height, size_t pitch, void **pixels) {
+    @autoreleasepool {
+        NSArray *slots = @[(__bridge id)first, (__bridge id)second, (__bridge id)third];
+        id<MTLBuffer> buffer = slots[0];
+        id<MTLDevice> device = buffer.device;
+        AOSFrameSnapshot *snapshot = [AOSFrameSnapshot new];
+        snapshot.slots = slots;
+        snapshot.width = width;
+        snapshot.height = height;
+        snapshot.stride = pitch / sizeof(uint32_t);
+        snapshot.queue = [device newCommandQueue];
+        id<MTLFunction> kernel = [[device newDefaultLibrary] newFunctionWithName:@"desktop_snapshot"];
+        if (!kernel || !snapshot.queue) return NULL;
+        snapshot.pipeline = [device newComputePipelineStateWithFunction:kernel error:NULL];
+        NSUInteger lanes = snapshot.pipeline.threadExecutionWidth;
+        if (!lanes) return NULL;
+        // 每個 SIMD 群組處理一列，多列共用同一次執行緒群組派送。
+        NSUInteger rows = MIN((NSUInteger)4, snapshot.pipeline.maxTotalThreadsPerThreadgroup / lanes);
+        snapshot.threads = MTLSizeMake(lanes, rows, 1);
+        snapshot.groups = (width + lanes * 8 - 1) / (lanes * 8);
+        size_t size = ((size_t)width * height * sizeof(uint32_t) + 4095) & ~(size_t)4095;
+        snapshot.source = [device newBufferWithLength:size options:MTLResourceStorageModeShared];
+        snapshot.changes = [device newBufferWithLength:snapshot.groups * height options:MTLResourceStorageModeShared];
+        if (!snapshot.source || !snapshot.changes) return NULL;
+        *pixels = snapshot.source.contents;
+        return (__bridge_retained void *)snapshot;
+    }
+}
+
+void aos_snapshot_destroy(void *context) {
+    if (context) CFRelease(context);
+}
+
+static id<MTLCommandBuffer> encode_snapshot(AOSFrameSnapshot *snapshot, unsigned latest, unsigned slot, bool first,
+                                            id<MTLBuffer> source, size_t offset, size_t pitch) {
+    id<MTLCommandBuffer> command = [snapshot.queue commandBuffer];
+    id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
+    if (!encoder) return nil;
+    command.label = @"AgenticOS fbdev snapshot";
+    [encoder setComputePipelineState:snapshot.pipeline];
+    [encoder setBuffer:source offset:offset atIndex:0];
+    [encoder setBuffer:snapshot.slots[latest] offset:0 atIndex:1];
+    [encoder setBuffer:snapshot.slots[slot] offset:0 atIndex:2];
+    [encoder setBuffer:snapshot.changes offset:0 atIndex:3];
+    const uint32_t layout[] = {(uint32_t)snapshot.width, (uint32_t)snapshot.stride,
+                               (uint32_t)snapshot.groups, first ? 2u : (unsigned)(latest != slot),
+                               (uint32_t)snapshot.height, (uint32_t)(pitch / sizeof(uint32_t))};
+    [encoder setBytes:layout length:sizeof layout atIndex:4];
+    NSUInteger rows = snapshot.threads.height;
+    [encoder dispatchThreadgroups:MTLSizeMake(snapshot.groups, (snapshot.height + rows - 1) / rows, 1)
+            threadsPerThreadgroup:snapshot.threads];
+    [encoder endEncoding];
+    return command;
+}
+
+static int snapshot_result(AOSFrameSnapshot *snapshot, id<MTLCommandBuffer> command) {
+    if (command.status != MTLCommandBufferStatusCompleted) return -1;
+    return memchr(snapshot.changes.contents, 1, snapshot.groups * snapshot.height) != NULL;
+}
+
+// Linux 可在翻頁呼叫返回後立刻覆寫 fbdev，須先完成這次 GPU 快照。
+int aos_snapshot_copy(void *context, unsigned latest, unsigned slot, bool first) {
+    @autoreleasepool {
+        AOSFrameSnapshot *snapshot = (__bridge AOSFrameSnapshot *)context;
+        id<MTLCommandBuffer> command = encode_snapshot(snapshot, latest, slot, first, snapshot.source, 0,
+                                                        snapshot.width * sizeof(uint32_t));
+        if (!command) return -1;
+        [command commit];
+        [command waitUntilCompleted];
+        return snapshot_result(snapshot, command);
+    }
+}
+
+int aos_snapshot_copy_shared(void *context, unsigned latest, unsigned slot, bool first,
+                             void *pixels, size_t length, size_t offset, size_t pitch) {
+    @autoreleasepool {
+        AOSFrameSnapshot *snapshot = (__bridge AOSFrameSnapshot *)context;
+        // 同一份由 Venus 匯出的宿主記憶體由 MoltenVK 寫入，再由 Metal 讀取。
+        id<MTLDevice> device = snapshot.queue.device;
+        if (length > device.maxBufferLength) return -1;
+        id<MTLBuffer> source = [device newBufferWithBytesNoCopy:pixels length:length
+                            options:MTLResourceStorageModeShared deallocator:nil];
+        if (!source) return -1;
+        id<MTLCommandBuffer> command = encode_snapshot(snapshot, latest, slot, first, source, offset, pitch);
+        if (!command) return -1;
+        command.label = @"AgenticOS Venus fbdev snapshot";
+        [command commit];
+        [command waitUntilCompleted];
+        return snapshot_result(snapshot, command);
+    }
+}
+
+bool aos_snapshot_submit(void *context, unsigned latest, unsigned slot, bool first,
+                         void (*complete)(void *, int), void *transfer) {
+    @autoreleasepool {
+        AOSFrameSnapshot *snapshot = (__bridge AOSFrameSnapshot *)context;
+        id<MTLCommandBuffer> command = encode_snapshot(snapshot, latest, slot, first, snapshot.source, 0,
+                                                        snapshot.width * sizeof(uint32_t));
+        if (!command) return false;
+        [command addCompletedHandler:^(id<MTLCommandBuffer> result) {
+            complete(transfer, snapshot_result(snapshot, result));
+        }];
+        [command commit];
+        return true;
+    }
+}
+
 struct GraphicsConstants {
     struct FrameSpec frame;
     struct Region tile;

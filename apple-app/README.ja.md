@@ -78,11 +78,11 @@ iPad の 64 ビット TCI インタープリターは、連続したレジスタ
 
 ARM64 glibc ゲストは Linux Vulkan ローダーから Mesa Venus を読み込みます。アプリは同じプロセス内で命令を復号し、MoltenVK 経由で Metal に送ります。EGL はオフスクリーンの pbuffer を作成し、Mesa Zink はデスクトップ OpenGL を Vulkan に変換します。ゲストから読み書きできるバッファには共有メモリを使用します。デスクトップの合成には従来の Metal パイプラインを使用します。
 
-準備には CMake と Ninja が必要です。既存の環境では `apple-app` で `sh Scripts/prepare-mesa-metal.sh macosx` または `sh Scripts/prepare-mesa-metal.sh iphoneos` を実行します。各 Linux 環境の初回起動時に検証済みライブラリが展開されます。
+準備には CMake、Ninja、Zig、`pkg-config`、および `venv` が使える Python 3 が必要です。既存の環境では `apple-app` で `sh Scripts/prepare-mesa-metal.sh macosx` または `sh Scripts/prepare-mesa-metal.sh iphoneos` を実行します。各 Linux 環境では初回使用時に検証済みライブラリを展開します。
 
 ARM64 Linux glibc 用の開発環境で `Guest/mesa-smoke.c` を `-lEGL -lGL -lvulkan` とリンクします。Mac では `python3 Scripts/mesa-smoke.py /path/to/AgenticOS.app /path/to/mesa-smoke` を実行します。iPad では ELF をアプリコンテナの `tmp/agenticos-mesa-smoke.elf` にコピーし、`TEST_RUNNER_AGENTICOS_MESA_SMOKE=1` で `testDesktopWindowDragging` を実行します。`desktop.log` で GPU 名、読み戻し結果、`mesa_smoke status=0` を確認できます。
 
-オフスクリーンの EGL、OpenGL、Vulkan を検証しました。ウィンドウ用スワップチェーンと musl 版 Mesa は未検証です。この構成では Zink が論理演算、カスタム境界色、深度クリップ制御の不足を報告するため、これらの機能を使う描画には差異が生じる可能性があります。
+EGL pbuffer、デスクトップ OpenGL と Vulkan のオフスクリーン描画、および `VK_KHR_display` と `VK_KHR_swapchain` による全画面表示を検証しました。ARM64 Linux glibc ツールチェーンと `-lvulkan` を使って [表示テスト](Guest/vulkan-display-smoke.c) をビルドできます。iPad の FIFO は画面のリフレッシュ周期で動作し、Metal が表示を確認してから各フレームを解放します。`--burst` は同じ内容が連続するフレームを含む 120 フレームを送ります。`AGENTICOS_PROFILE_DESKTOP=1` にすると、実表示時刻が `desktop.log` の `ipad_drawable_presented` に記録されます。X11、Wayland、musl 版 Mesa の画面表示は未検証です。Zink はこの構成で論理演算、カスタム境界色、深度クリップ制御の不足を報告します。
 
 ## macOS のスモークテスト
 

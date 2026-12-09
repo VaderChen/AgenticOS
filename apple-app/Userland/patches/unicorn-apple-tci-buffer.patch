@@ -1,0 +1,138 @@
+--- a/include/uc_priv.h
++++ b/include/uc_priv.h
+@@ -12,6 +12,12 @@
+ #include "qemu/xxhash.h"
+ #include "unicorn/unicorn.h"
+ #include "list.h"
++
++#if defined(__APPLE__) && defined(__LP64__) && defined(CONFIG_TCG_INTERPRETER) && !defined(UNICORN_HAS_OSXKERNEL)
++#define UC_APPLE_TCI_BUFFER
++#define UC_TCI_BUFFER_MIN (1u << 20)
++#define UC_TCI_BUFFER_MAX ((size_t)2 << 30)
++#endif
+ 
+ // The max recursive nested uc_emu_start levels
+ #define UC_MAX_NESTED_LEVEL (64)
+@@ -547,6 +553,9 @@
+ 
+     FlatView *empty_view; // Static function variable moved from flatviews_init
+ 
++#ifdef UC_APPLE_TCI_BUFFER
++    void *reserved_tci_buffer;
++#endif
+     uint32_t tcg_buffer_size; // The buffer size we are going to use
+ #ifdef WIN32
+     PVOID seh_handle;
+--- a/uc.c
++++ b/uc.c
+@@ -18,6 +18,10 @@
+ #include <string.h>
+ 
+ #include "uc_priv.h"
++
++#ifdef UC_APPLE_TCI_BUFFER
++#include <sys/mman.h>
++#endif
+ 
+ // target specific headers
+ #include "qemu/target/m68k/unicorn.h"
+@@ -271,6 +275,7 @@
+     if (unlikely(!(uc)->init_done)) {                                          \
+         int __init_ret = uc_init_engine(uc);                                   \
+         if (unlikely(__init_ret != UC_ERR_OK)) {                               \
++            restore_jit_state(uc);                                             \
+             return __init_ret;                                                 \
+         }                                                                      \
+     }
+@@ -289,12 +294,41 @@
+     }
+ }
+ 
++#ifdef UC_APPLE_TCI_BUFFER
++/* Apple 使用者空間只儲存 TCI 位元碼。在建立機器狀態前取得可讀寫區，
++ * 讓配置失敗可以透過 Unicorn API 回報，且同一個 handle 可再次初始化。 */
++static bool reserve_tci_buffer(uc_engine *uc)
++{
++    size_t requested = uc->tcg_buffer_size;
++    size_t size = requested ? MIN(MAX(requested, UC_TCI_BUFFER_MIN), UC_TCI_BUFFER_MAX) : 64u << 20;
++    for (;;) {
++        void *buffer = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++        if (buffer != MAP_FAILED) {
++            uc->reserved_tci_buffer = buffer;
++            uc->tcg_buffer_size = size;
++            return true;
++        }
++        if (requested || size == UC_TCI_BUFFER_MIN) {
++            return false;
++        }
++        size /= 2;
++    }
++}
++#endif
++
+ static uc_err uc_init_engine(uc_engine *uc)
+ {
+     if (uc->init_done) {
+         return UC_ERR_HANDLE;
+     }
+ 
++#ifdef UC_APPLE_TCI_BUFFER
++    uint32_t requested_buffer = uc->tcg_buffer_size;
++    if (!reserve_tci_buffer(uc)) {
++        return UC_ERR_NOMEM;
++    }
++#endif
++
+     uc->hooks_to_del.delete_fn = hook_delete;
+ 
+     for (int i = 0; i < UC_HOOK_MAX; i++) {
+@@ -304,8 +338,17 @@
+     uc->ctl_exits = g_tree_new_full(uc_exits_cmp, NULL, g_free, NULL);
+ 
+     if (machine_initialize(uc)) {
++#ifdef UC_APPLE_TCI_BUFFER
++        munmap(uc->reserved_tci_buffer, uc->tcg_buffer_size);
++        uc->reserved_tci_buffer = NULL;
++        uc->tcg_buffer_size = requested_buffer;
++#endif
+         return UC_ERR_RESOURCE;
+     }
++#ifdef UC_APPLE_TCI_BUFFER
++    /* tcg_ctx 已接管此映射並會在 uc_close 時釋放。 */
++    uc->reserved_tci_buffer = NULL;
++#endif
+ 
+     // init tlb function
+     if (!uc->cpu->cc->tlb_fill) {
+--- a/qemu/accel/tcg/translate-all.c
++++ b/qemu/accel/tcg/translate-all.c
+@@ -1140,6 +1140,12 @@
+ static inline void *alloc_code_gen_buffer(struct uc_struct *uc)
+ {
+     TCGContext *tcg_ctx = uc->tcg_ctx;
++    size_t size = tcg_ctx->code_gen_buffer_size;
++#ifdef UC_APPLE_TCI_BUFFER
++    QEMU_BUILD_BUG_ON(MIN_CODE_GEN_BUFFER_SIZE != UC_TCI_BUFFER_MIN);
++    QEMU_BUILD_BUG_ON(MAX_CODE_GEN_BUFFER_SIZE != UC_TCI_BUFFER_MAX);
++    void *buf = uc->reserved_tci_buffer;
++#else
+ #ifdef CONFIG_TCG_INTERPRETER
+     /* TCI stores bytecode, so it needs ordinary writable memory, not MAP_JIT. */
+     int prot = PROT_WRITE | PROT_READ;
+@@ -1147,7 +1153,6 @@
+     int prot = PROT_WRITE | PROT_READ | PROT_EXEC;
+ #endif
+     int flags = MAP_PRIVATE | MAP_ANONYMOUS;
+-    size_t size = tcg_ctx->code_gen_buffer_size;
+     void *buf;
+ #if defined(USE_MAP_JIT) && !defined(CONFIG_TCG_INTERPRETER)
+     flags |= MAP_JIT;
+@@ -1190,6 +1195,8 @@
+         buf = buf2;
+     }
+ #endif
++
++#endif /* UC_APPLE_TCI_BUFFER */
+ 
+     /* Request large pages for the buffer.  */
+     qemu_madvise(buf, size, QEMU_MADV_HUGEPAGE);
