@@ -70,11 +70,11 @@ Linux 7.3.7 保留在內部測試。Alpine Edge 的 `7.3.7-1-virt` 已在 x64 �
 
 ## 開機動畫
 
-Linux 桌面與 X64、ARM64 UEFI 映像共用 AgenticOS 的雙斜框開機動畫。原始 GIF 為 640 × 400、36 幀，每秒 20 幀，長 1.8 秒。面板就緒後播放一輪，再切到桌面。播放器會依面板比例置中，並套用裝置的旋轉設定。執行資源準備腳本後，可在 `assets/boot/agenticos.gif` 預覽動畫。[動畫產生器](scripts/art/boot-mark.c)
+macOS、iPadOS、Linux 桌面和 X64、ARM64 UEFI 映像共用 AgenticOS 的雙斜框開機動畫。向量圖稿以 2880 × 1800 重新繪製為 36 幀，每秒 20 幀，長 1.8 秒。播放器依面板的像素尺寸等比例置中，並套用裝置的旋轉設定。Apple App 在等待 Linux 桌面就緒時，用同一個播放器按目前視窗的實體像素顯示動畫。執行資源準備腳本後，可在 `assets/boot/agenticos.gif` 預覽動畫。[動畫產生器](scripts/art/boot-mark.c)
 
 P10 從 eMMC 重新開機實測，Linux 核心啟動後第 1.95 秒顯示動畫，送出全部 36 幀，第 3.94 秒顯示桌面。從面板另擷取了六張不同時刻的畫面，核對圖案、顏色與橫向位置。
 
-更換美術時，更新 `assets/boot/agenticos.gif` 並重新建置目標架構。建置工具透過 FFmpeg 解碼 GIF，將首幀及後續有變化的區域編入執行檔。Linux 安裝包也會將原始 GIF 放在 `/opt/agenticos/agenticos-boot.gif`。
+更換美術時，更新 `assets/boot/agenticos.gif` 並重新建置目標架構。建置工具透過 FFmpeg 解碼 GIF，將首幀及後續有變化的區域以同色像素段編入執行檔。Linux 安裝包也會將原始 GIF 放在 `/opt/agenticos/agenticos-boot.gif`。
 
 ## 桌面與應用程式
 

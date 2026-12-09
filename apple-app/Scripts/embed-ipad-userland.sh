@@ -1,0 +1,26 @@
+#!/bin/bash
+# 僅將實機 slice 及已簽署的執行期元件放進 iPad App。
+set -euo pipefail
+kit="$SRCROOT/.build/iPadUserland"
+python=.build/python-ios/Python.xcframework
+if [[ ! -f "$kit/guest/linux-release.json" ]]; then
+    printf '%s\n' '缺少 iPad 執行層，請先執行 sh Scripts/prepare-ipad-userland.sh' >&2
+    exit 1
+fi
+cd "$SRCROOT"
+app="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
+export CODESIGNING_FOLDER_PATH="$app"
+export EXPANDED_CODE_SIGN_IDENTITY="${EXPANDED_CODE_SIGN_IDENTITY:--}"
+export EXPANDED_CODE_SIGN_IDENTITY_NAME="${EXPANDED_CODE_SIGN_IDENTITY_NAME:-Ad Hoc}"
+mkdir -p "$app/Arm64Userland" "$app/LinuxUserland" "$app/Frameworks"
+rsync -a --delete "$kit/guest/" "$app/Arm64Userland/"
+rsync -a --delete "$kit/runtime/" "$app/LinuxUserland/"
+cp "$SRCROOT/Userland/"*.py "$app/LinuxUserland/"
+/usr/bin/python3 "$SRCROOT/Scripts/prepare-orb-blitter.py" "$kit/guest/rootfs.tar.gz" "$app/LinuxUserland/OrbBlitter.json"
+rsync -a --delete --exclude Headers "$python/ios-arm64/Python.framework/" "$app/Frameworks/Python.framework/"
+rsync -a --delete "$kit/Unicorn.framework/" "$app/Frameworks/Unicorn.framework/"
+for framework in Python Unicorn; do
+    codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" --timestamp=none "$app/Frameworks/$framework.framework"
+done
+. "$python/build/utils.sh"
+install_python "$python"

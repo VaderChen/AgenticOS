@@ -1,5 +1,12 @@
 use anyhow::{Context, Result, ensure};
-use std::{collections::HashMap, fmt::Write as _, fs, io::Write as _, process::Command};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashMap,
+    fmt::Write as _,
+    fs,
+    io::{Read, Seek, Write as _},
+    process::Command,
+};
 use tempfile::NamedTempFile;
 
 const SOURCE: &str = "assets/boot/agenticos.gif";
@@ -61,11 +68,12 @@ pub fn build() -> Result<()> {
     let w = u16::from_le_bytes([gif[6], gif[7]]) as usize;
     let h = u16::from_le_bytes([gif[8], gif[9]]) as usize;
     ensure!(
-        w > 0 && h > 0 && w * h <= 1024 * 1024,
+        w > 0 && h > 0 && w * h <= 4096 * 2160,
         "開機動畫畫布尺寸超出範圍"
     );
     let frame_bytes = w * h * 3;
-    let limit = (96 * 1024 * 1024 / frame_bytes).min(256);
+    let limit = (768 * 1024 * 1024 / frame_bytes).min(256);
+    let mut raw = tempfile::tempfile_in("build")?;
     let decoded = Command::new("ffmpeg")
         .args([
             "-nostdin",
@@ -85,6 +93,7 @@ pub fn build() -> Result<()> {
             "rawvideo",
             "pipe:1",
         ])
+        .stdout(raw.try_clone()?)
         .output()
         .context("建置開機動畫需要 FFmpeg")?;
     ensure!(
@@ -92,13 +101,16 @@ pub fn build() -> Result<()> {
         "解碼開機 GIF 失敗：{}",
         String::from_utf8_lossy(&decoded.stderr)
     );
-    let bytes = decoded.stdout;
-    let count = bytes.len() / frame_bytes;
+    let length = raw.metadata()?.len() as usize;
+    let count = length / frame_bytes;
     ensure!(
-        (1..=limit).contains(&count) && bytes.len() == count * frame_bytes,
+        (1..=limit).contains(&count) && length == count * frame_bytes,
         "開機動畫長度超出範圍"
     );
-    let first = &bytes[..frame_bytes];
+    raw.rewind()?;
+    let mut first = vec![0; frame_bytes];
+    let mut frame = vec![0; frame_bytes];
+    raw.read_exact(&mut first)?;
     let to_rgb = |p: &[u8]| u32::from_be_bytes([0, p[0], p[1], p[2]]);
     let background = to_rgb(&first[..3]);
     let mut base = Bounds::empty(w, h);
@@ -108,7 +120,8 @@ pub fn build() -> Result<()> {
             base.include(i % w, i / w);
         }
     }
-    for frame in bytes[frame_bytes..].chunks_exact(frame_bytes) {
+    for _ in 1..count {
+        raw.read_exact(&mut frame)?;
         for (i, (a, b)) in frame.chunks_exact(3).zip(first.chunks_exact(3)).enumerate() {
             if a != b {
                 motion.include(i % w, i / w);
@@ -118,12 +131,23 @@ pub fn build() -> Result<()> {
     // 首幀保留完整圖案，後續各幀都存相同活動區，可按時鐘直接跳到最新幀。
     let mut colors = vec![background];
     let mut lookup = HashMap::from([(background, 0u16)]);
-    let mut indices = Vec::new();
-    for (n, frame) in bytes.chunks_exact(frame_bytes).enumerate() {
+    let mut pixels = Vec::new();
+    let mut offsets = Vec::new();
+    raw.rewind()?;
+    for n in 0..count {
+        raw.read_exact(&mut frame)?;
+        offsets.push(pixels.len());
         let [x, y, width, height] = if n == 0 { base } else { motion }.values();
         for row in y..y + height {
-            for p in frame[3 * (row * w + x)..3 * (row * w + x + width)].chunks_exact(3) {
-                let rgb = to_rgb(p);
+            let mut columns = frame[3 * (row * w + x)..3 * (row * w + x + width)]
+                .chunks_exact(3)
+                .peekable();
+            while let Some(pixel) = columns.next() {
+                let mut run = 1u16;
+                while columns.next_if(|&next| next == pixel).is_some() {
+                    run += 1;
+                }
+                let rgb = to_rgb(pixel);
                 let index = match lookup.get(&rgb) {
                     Some(&i) => i,
                     None => {
@@ -133,20 +157,15 @@ pub fn build() -> Result<()> {
                         i
                     }
                 };
-                indices.push(index);
+                pixels.extend_from_slice(&run.to_le_bytes());
+                pixels.extend_from_slice(&index.to_le_bytes());
             }
         }
     }
-    let narrow = colors.len() <= 256;
-    let pixels: Vec<u8> = if narrow {
-        indices.iter().map(|&i| i as u8).collect()
-    } else {
-        indices.into_iter().flat_map(u16::to_le_bytes).collect()
-    };
     let mut header = format!(
-        "#define BOOT_W {w}\n#define BOOT_H {h}\n#define BOOT_FRAMES {count}\n#define BOOT_FRAME_MS {}\n#define BOOT_INDEX_BYTES {}\n",
+        "#define BOOT_W {w}\n#define BOOT_H {h}\n#define BOOT_FRAMES {count}\n#define BOOT_FRAME_MS {}\n#define BOOT_ART_SHA256 \"{:x}\"\n#ifndef __ASSEMBLER__\n",
         1000 / FPS,
-        if narrow { 1 } else { 2 }
+        Sha256::digest(&pixels)
     );
     for (name, bounds) in [("base", base), ("motion", motion)] {
         let [x, y, width, height] = bounds.values();
@@ -155,11 +174,16 @@ pub fn build() -> Result<()> {
             "static const struct Patch {name} = {{{x},{y},{width},{height}}};"
         )?;
     }
+    header.push_str("static const size_t offsets[] = {\n");
+    for offset in offsets {
+        writeln!(header, "{offset},")?;
+    }
+    header.push_str("};\n");
     header.push_str("static const uint32_t colors[] = {\n");
     for rgb in colors {
         writeln!(header, "0x{rgb:06x},")?;
     }
-    header.push_str("};\n");
+    header.push_str("};\n#endif\n");
     publish("build/boot-art.bin", &pixels)?;
     publish("build/boot-art.h", header.as_bytes())
 }

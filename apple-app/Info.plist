@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDisplayName</key>
+	<string>AgenticOS</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>讓 AgenticOS 連線到區域網路內的模型與服務。</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>當你使用 AgenticOS 語音輸入時，從裝置的麥克風收錄語音。</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>將你在 AgenticOS 錄下的語音轉成文字。</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+</dict>
+</plist>

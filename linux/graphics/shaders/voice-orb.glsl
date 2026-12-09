@@ -64,8 +64,8 @@ vec3 orbSurface(vec2 p, vec2 stepSize, vec3 mist, float loud, float time, vec3 a
         float ringEdge=abs(length(vec2(p.x,(p.y-p.x/11.0)*3.0))-ring);
         if(edge<2.0*px || ringEdge<4.0*px) {
             // 旋轉網格的四個子畫素樣本僅落在球面與亮環邊界。
-            const vec2 taps[4]=vec2[4](vec2(-0.375,-0.125),vec2(0.125,-0.375),
-                                      vec2(0.375,0.125),vec2(-0.125,0.375));
+            const vec2 taps[4]={vec2(-0.375,-0.125),vec2(0.125,-0.375),
+                                vec2(0.375,0.125),vec2(-0.125,0.375)};
             light=vec3(0);
             for(int i=0;i<4;i++)light+=sphereAndRing(p+taps[i]*stepSize,radius,ring,px*0.5,mist,a,b,c,loud,time);
             light*=0.25;

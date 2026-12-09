@@ -1,0 +1,335 @@
+import SwiftUI
+
+@main @MainActor
+struct AgenticOSApp: App {
+    @State private var conversation: Conversation
+    private let preferences: UserDefaults
+
+    #if DEBUG && os(macOS)
+    private let smoke = SmokeRun()
+    private let nativeSmoke = NativeDesktopSmoke()
+    #endif
+    #if os(macOS) || (os(iOS) && !targetEnvironment(simulator))
+    @State private var workspace: DesktopWorkspaceState
+    #endif
+
+    init() {
+        var directory = URL.applicationSupportDirectory.appending(path: "AgenticOS", directoryHint: .isDirectory)
+        var preferences = UserDefaults.standard
+        #if DEBUG && os(macOS)
+        if let smoke { directory = smoke.directory }
+        if let token = ProcessInfo.processInfo.environment["AGENTICOS_UI_TEST_SESSION"],
+           let id = UUID(uuidString: token),
+           let testPreferences = UserDefaults(suiteName: "dev.agenticos.apple.uitest.\(id.uuidString)") {
+            preferences = testPreferences
+            directory = directory.appending(path: "UITests/\(id.uuidString)", directoryHint: .isDirectory)
+        }
+        #endif
+        self.preferences = preferences
+        _conversation = State(initialValue: Conversation(directory: directory))
+        #if os(macOS) || (os(iOS) && !targetEnvironment(simulator))
+        var environments = directory.appending(path: "Environments", directoryHint: .isDirectory)
+        #if DEBUG && os(macOS)
+        if let nativeSmoke { environments = nativeSmoke.root.appending(path: "Environments", directoryHint: .isDirectory) }
+        #endif
+        _workspace = State(initialValue: DesktopWorkspaceState(directory: environments))
+        #endif
+    }
+
+    var body: some Scene {
+        #if os(macOS)
+        Window("AgenticOS", id: "agenticos-desktop") {
+            #if DEBUG
+            if smoke != nil || ProcessInfo.processInfo.environment["AGENTICOS_UI_TEST_SESSION"] != nil {
+                ConversationView(conversation: conversation).defaultAppStorage(preferences)
+                    .task { await smoke?.run(conversation) }
+            } else {
+                DesktopWorkspace(state: workspace, smoke: nativeSmoke).defaultAppStorage(preferences)
+            }
+            #else
+            DesktopWorkspace(state: workspace).defaultAppStorage(preferences)
+            #endif
+        }
+        .defaultSize(width: 1024, height: 805)
+        #else
+        WindowGroup("AgenticOS") {
+            #if os(iOS) && !targetEnvironment(simulator)
+            if DesktopInstallation.linuxResources() != nil {
+                DesktopWorkspace(state: workspace).defaultAppStorage(preferences)
+            } else {
+                ConversationView(conversation: conversation).defaultAppStorage(preferences)
+            }
+            #else
+            ConversationView(conversation: conversation).defaultAppStorage(preferences)
+            #endif
+        }
+        #endif
+    }
+}
+
+struct ConversationView: View {
+    @Bindable var conversation: Conversation
+
+    @AppStorage("responsesBaseURL") private var providerURL = "https://api.openai.com/v1"
+    @AppStorage("responsesModel") private var providerModel = ""
+    @State private var apiKey = ""
+    @State private var draft = ""
+    @State private var settingsPresented = false
+    @FocusState private var composerFocused: Bool
+    @Environment(\.colorScheme) private var colorScheme
+
+    private let accent = Color(red: 0.0, green: 0.52, blue: 0.47)
+
+    private var connection: ProviderSettings {
+        ProviderSettings(baseURL: providerURL, model: providerModel, apiKey: apiKey)
+    }
+
+    private var configured: Bool { (try? connection.endpoint()) != nil }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Divider()
+            transcript
+            Divider()
+            composer
+        }
+        .tint(accent)
+        .sheet(isPresented: $settingsPresented) {
+            ProviderSettingsView(connection: connection) { settings in
+                providerURL = settings.baseURL
+                providerModel = settings.model
+                apiKey = settings.apiKey
+                settingsPresented = false
+                composerFocused = true
+            }
+            .tint(accent)
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "terminal.fill")
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(accent)
+                .frame(width: 41, height: 41)
+                .background(accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("AgenticOS").font(.title3.bold())
+                Text(configured ? providerModel : "尚未設定模型")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .accessibilityIdentifier("active-model")
+            }
+            Spacer(minLength: 8)
+            Button { settingsPresented = true } label: {
+                Label("模型設定", systemImage: "slider.horizontal.3")
+                    .frame(minHeight: 34)
+            }
+            .buttonStyle(.bordered)
+            .accessibilityIdentifier("provider-settings")
+            .disabled(conversation.sending)
+        }
+        .padding(.horizontal, 22)
+        .padding(.vertical, 14)
+    }
+
+    private var transcript: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 18) {
+                    if conversation.entries.isEmpty && conversation.pendingPrompt == nil { emptyConversation }
+                    ForEach(conversation.entries) { message($0) }
+                    if let pending = conversation.pendingPrompt {
+                        message(TranscriptEntry(kind: .user, text: pending))
+                        HStack(spacing: 9) {
+                            ProgressView().controlSize(.small)
+                            Text("正在取得回覆").font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        .accessibilityIdentifier("reply-pending")
+                    }
+                    Color.clear.frame(height: 1).id("end")
+                }
+                .frame(maxWidth: 740)
+                .padding(.horizontal, 22)
+                .padding(.vertical, 20)
+                .frame(maxWidth: .infinity)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .onAppear { proxy.scrollTo("end", anchor: .bottom) }
+            .onChange(of: conversation.entries.last?.id) { _, _ in
+                proxy.scrollTo("end", anchor: .bottom)
+            }
+            .onChange(of: conversation.pendingPrompt) { _, _ in
+                proxy.scrollTo("end", anchor: .bottom)
+            }
+        }
+    }
+
+    private var emptyConversation: some View {
+        ContentUnavailableView {
+            Label("開始對話", systemImage: "bubble.left.and.text.bubble.right")
+        } description: {
+            Text(configured ? "可詢問 Linux 客體的系統名稱和 CPU 架構。" : "請先設定模型服務，再開始對話。")
+        } actions: {
+            if configured {
+                Button("試著查詢 Linux 客體") {
+                    if draft.isEmpty { draft = "請呼叫 linux_uname 工具，告訴我 AgenticOS 的 Linux 客體系統和 CPU 架構。" }
+                    composerFocused = true
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("try-linux-tool")
+            } else {
+                Button("設定模型") { settingsPresented = true }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("configure-model")
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 260)
+    }
+
+    @ViewBuilder private func message(_ entry: TranscriptEntry) -> some View {
+        switch entry.kind {
+        case .user:
+            Text(entry.text)
+                .textSelection(.enabled)
+                .padding(12)
+                .background(accent.opacity(colorScheme == .dark ? 0.23 : 0.10), in: RoundedRectangle(cornerRadius: 14))
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .accessibilityIdentifier("user-message")
+        case .assistant:
+            VStack(alignment: .leading, spacing: 7) {
+                Text("AgenticOS").font(.caption.weight(.semibold)).foregroundStyle(accent)
+                Text(entry.text).textSelection(.enabled).accessibilityIdentifier("assistant-message")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        case .tool:
+            VStack(alignment: .leading, spacing: 6) {
+                Label(entry.tool ?? "Linux 工具", systemImage: "terminal")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Text(entry.text).font(.subheadline.monospaced()).textSelection(.enabled)
+                    .accessibilityIdentifier("linux-tool-result")
+            }
+            .padding(.horizontal, 12).padding(.vertical, 9)
+            .background(.quaternary.opacity(0.40), in: RoundedRectangle(cornerRadius: 10))
+        }
+    }
+
+    private var composer: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let error = conversation.error {
+                Label(error, systemImage: "exclamationmark.circle")
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+                    .accessibilityIdentifier("conversation-error")
+            }
+            HStack(alignment: .bottom, spacing: 10) {
+                TextField("傳訊息給 AgenticOS", text: $draft, axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .lineLimit(1...5)
+                    .padding(11)
+                    .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 11))
+                    .focused($composerFocused)
+                    .accessibilityIdentifier("composer")
+                    .disabled(conversation.sending || !conversation.storageAvailable)
+                Button(action: send) {
+                    Label("送出", systemImage: "arrow.up")
+                        .labelStyle(.iconOnly)
+                        .frame(minWidth: 31, minHeight: 31)
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.return, modifiers: .command)
+                .accessibilityIdentifier("send")
+                .disabled(conversation.sending || !conversation.storageAvailable ||
+                          draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .frame(maxWidth: 740)
+        .padding(.horizontal, 22).padding(.vertical, 13)
+        .frame(maxWidth: .infinity)
+    }
+
+    private func send() {
+        let settings = connection
+        guard configured else {
+            settingsPresented = true
+            return
+        }
+        composerFocused = false
+        let prompt = draft
+        Task {
+            if await conversation.send(prompt, settings: settings) { draft = "" }
+        }
+    }
+}
+
+struct ProviderSettingsView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var baseURL: String
+    @State private var model: String
+    @State private var apiKey: String
+    @State private var validationMessage: String?
+    let onSave: (ProviderSettings) -> Void
+
+    init(connection: ProviderSettings, onSave: @escaping (ProviderSettings) -> Void) {
+        _baseURL = State(initialValue: connection.baseURL)
+        _model = State(initialValue: connection.model)
+        _apiKey = State(initialValue: connection.apiKey)
+        self.onSave = onSave
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Responses API") {
+                    TextField("API 基底網址", text: $baseURL)
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        .keyboardType(.URL)
+                        #endif
+                        .autocorrectionDisabled()
+                        .accessibilityIdentifier("provider-url")
+                    TextField("模型名稱", text: $model)
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                        .autocorrectionDisabled()
+                        .accessibilityIdentifier("provider-model")
+                    SecureField("API 金鑰", text: $apiKey)
+                    Text("金鑰只保留在這次 App 執行期間。").font(.footnote).foregroundStyle(.secondary)
+                    if let validationMessage {
+                        Label(validationMessage, systemImage: "exclamationmark.circle")
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                            .accessibilityIdentifier("provider-error")
+                    }
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle("模型設定")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("儲存", action: save).accessibilityIdentifier("save-provider")
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 500, minHeight: 345)
+        #endif
+    }
+
+    private func save() {
+        let settings = ProviderSettings(baseURL: baseURL.trimmingCharacters(in: .whitespacesAndNewlines),
+                                        model: model.trimmingCharacters(in: .whitespacesAndNewlines), apiKey: apiKey)
+        do {
+            _ = try settings.endpoint()
+            onSave(settings)
+        } catch {
+            validationMessage = error.localizedDescription
+        }
+    }
+}

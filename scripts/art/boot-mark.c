@@ -55,8 +55,10 @@ int main(void) {
     FT_Library ft; FT_Face face;
     if(FT_Init_FreeType(&ft) || FT_New_Face(ft,"assets/fonts/noto/NotoSans.ttf",0,&face)) return 1;
     cairo_font_face_t *font=cairo_ft_font_face_create_for_ft_face(face,0);
-    cairo_surface_t *s=cairo_image_surface_create(CAIRO_FORMAT_RGB24,640,400);
+    const int width = 2880, height = 1800;
+    cairo_surface_t *s=cairo_image_surface_create(CAIRO_FORMAT_RGB24,width,height);
     cairo_t *c=cairo_create(s);
+    cairo_scale(c,width / 640.0,height / 400.0);
     for(unsigned n=0;n<36;n++) {
         double t=n/36.;
         source(c,0x0b1420,1);cairo_paint(c);

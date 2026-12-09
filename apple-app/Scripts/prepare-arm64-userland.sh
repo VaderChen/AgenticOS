@@ -1,0 +1,96 @@
+#!/bin/sh
+# 建立 macOS App 內可驗證及解包的 ARM64 發行套件資源。
+set -eu
+cd "$(dirname "$0")/.."
+app=$PWD
+source_root=$(cd .. && pwd)
+build="$app/.build"
+python="${AGENTICOS_BUILD_PYTHON:-/usr/bin/python3}"
+mkdir -p "$build"
+if [ ! -x "$build/linux-arm64-python/bin/python" ]; then
+    "$python" -m venv "$build/linux-arm64-python"
+fi
+python="$build/linux-arm64-python/bin/python"
+if ! "$python" -c 'import unicorn; assert unicorn.__version__ == "2.1.4"' >/dev/null 2>&1; then
+    "$python" -m pip install 'unicorn==2.1.4'
+fi
+
+apk="${AGENTICOS_MAC_APK:-$build/apk-build/src/apk}"
+if [ ! -x "$apk" ]; then
+    if [ ! -d "$build/apk-tools/.git" ]; then
+        git clone --quiet --depth 1 --branch v3.0.8 https://github.com/alpinelinux/apk-tools.git "$build/apk-tools"
+    fi
+    if ! "$python" -m mesonbuild.mesonmain --version >/dev/null 2>&1; then
+        "$python" -m pip install 'meson==1.11.2'
+    fi
+    "$python" -m mesonbuild.mesonmain setup "$build/apk-build" "$build/apk-tools" \
+        -Ddocs=disabled -Dhelp=disabled -Dlua=disabled -Dpython=disabled -Dtests=disabled
+    ninja -C "$build/apk-build"
+fi
+
+version=$(cat "$source_root/VERSION")
+release=$(printf '%s' "$version" | sed 's/ build /-build./')
+stem=$(printf '%s' "$version" | sed 's/ build /./')
+repository="${AGENTICOS_ARM64_REPOSITORY:-$source_root/dist/OTA/releases/$release/repository/aarch64}"
+trust="${AGENTICOS_APK_TRUST:-$source_root/build/host/installer/trust}"
+desktop="$repository/agenticos-desktop-$stem-r0.apk"
+set -- "$repository"/agenticos-fonts-*.apk
+test -f "$desktop" && test "$#" -eq 1 && test -f "$1"
+fonts=$1
+temp=$(mktemp -d "$build/arm64-resources.XXXXXX")
+trap 'rm -r "$temp"' EXIT
+mkdir -p "$temp/keys" "$temp/extractor" "$temp/unpacked"
+cp "$trust/package.rsa.pub" "$temp/keys/"
+"$apk" --keys-dir "$temp/keys" verify "$desktop" "$fonts"
+"$apk" --keys-dir "$temp/keys" extract --no-chown --destination "$temp/unpacked" "$desktop" "$fonts"
+
+cp "$desktop" "$fonts" "$temp/"
+cp "$app/Userland/"*.py "$temp/"
+unicorn=$($python -c 'import pathlib, unicorn; print(pathlib.Path(unicorn.__file__).parent)')
+ditto "$unicorn" "$temp/unicorn"
+find "$temp/unicorn" -name __pycache__ -type d -prune -exec rm -r '{}' +
+unlink "$temp/unicorn/lib/libunicorn.a"
+for license in "$(dirname "$unicorn")"/unicorn-*.dist-info/licenses/*; do
+    if [ -f "$license" ]; then cp "$license" "$temp/unicorn/"; fi
+done
+
+# APK 解包工具的動態依賴集中在 App 套件內。
+apk_lib=$(dirname "$apk")
+cp "$apk" "$temp/extractor/apk"
+cp "$apk_lib/libapk.3.0.0.dylib" "$temp/extractor/"
+for library in $(otool -L "$apk_lib/libapk.3.0.0.dylib" | awk '/\/opt\// {print $1}'); do
+    name=$(basename "$library")
+    cp "$library" "$temp/extractor/$name"
+    chmod u+w "$temp/extractor/$name"
+    install_name_tool -id "@loader_path/$name" "$temp/extractor/$name"
+    for other in $(otool -L "$temp/extractor/$name" | awk '/\/opt\// {print $1}'); do
+        install_name_tool -change "$other" "@loader_path/$(basename "$other")" "$temp/extractor/$name"
+    done
+    install_name_tool -change "$library" "@loader_path/$name" "$temp/extractor/libapk.3.0.0.dylib"
+done
+if [ -f "$build/apk-tools/LICENSE" ]; then cp "$build/apk-tools/LICENSE" "$temp/extractor/"; fi
+for binary in "$temp/extractor/apk" "$temp/extractor/"*.dylib "$temp/unicorn/lib/libunicorn.2.dylib"; do
+    codesign --force --sign - "$binary"
+done
+"$temp/extractor/apk" --keys-dir "$temp/keys" verify "$desktop" "$fonts"
+
+"$python" - "$temp" "$version" "$(basename "$desktop")" "$(basename "$fonts")" <<'PY'
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+folder, version, desktop, fonts = sys.argv[1:]
+root = Path(folder)
+binary = root / 'unpacked/opt/agenticos/agenticos-desktop'
+service = root / 'unpacked/opt/agenticos/agenticos'
+manifest = dict(format=1, systemID='agenticos', systemName='AgenticOS', architecture='arm64',
+                launcher='linux-arm64-desktop', version=version,
+                desktopSHA256=hashlib.sha256(binary.read_bytes()).hexdigest(),
+                serviceSHA256=hashlib.sha256(service.read_bytes()).hexdigest(),
+                packages=[desktop, fonts])
+(root / 'linux-release.json').write_text(json.dumps(manifest, sort_keys=True) + '\n', encoding='utf-8')
+PY
+rm -r "$temp/unpacked"
+if [ -d "$build/Arm64Userland" ]; then rm -r "$build/Arm64Userland"; fi
+ditto "$temp" "$build/Arm64Userland"

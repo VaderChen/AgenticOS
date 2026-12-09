@@ -1,4 +1,7 @@
 #include "boot-splash.h"
+#ifdef __APPLE__
+#include <stdlib.h>
+#endif
 
 struct Patch {
   unsigned x, y, width, height;
@@ -6,11 +9,14 @@ struct Patch {
 #include "boot-art.h"
 extern const uint8_t boot_art[];
 
-static struct BootPanel panel;
-static uint32_t native_colors[sizeof colors / sizeof *colors];
-static unsigned edge_x[BOOT_W + 1], edge_y[BOOT_H + 1], current;
-static uint64_t started;
-static bool playing;
+struct BootSplash {
+  struct BootPanel panel;
+  uint32_t native_colors[sizeof colors / sizeof *colors];
+  unsigned edge_x[BOOT_W + 1], edge_y[BOOT_H + 1], current;
+  uint64_t started;
+  bool playing;
+};
+static struct BootSplash boot;
 
 static uint32_t component(unsigned v, struct BootChannel c) {
   if (!c.bits || c.bits > 16 || c.offset > 32 - c.bits)
@@ -18,110 +24,127 @@ static uint32_t component(unsigned v, struct BootChannel c) {
   return ((v * ((1u << c.bits) - 1) + 127) / 255) << c.offset;
 }
 /* 相同顏色的來源像素一次寫成面板矩形。只修改可見畫面，保留列尾與虛擬頁。 */
-static void fill(unsigned x, unsigned y, unsigned w, unsigned h, uint32_t color) {
+static void fill(const struct BootPanel *panel, unsigned x, unsigned y, unsigned w, unsigned h, uint32_t color) {
   for (unsigned row = 0; row < h; row++) {
-    uint8_t *p = panel.pixels + (y + row) * panel.stride + (size_t)x * panel.bytes;
-    if (panel.bytes == 4 && !((uintptr_t)p & 3)) {
+    uint8_t *p = panel->pixels + (y + row) * panel->stride + (size_t)x * panel->bytes;
+    if (panel->bytes == 4 && !((uintptr_t)p & 3)) {
       uint32_t *line = (uint32_t *)p;
       for (unsigned i = 0; i < w; i++)
         line[i] = color;
     } else {
       for (unsigned i = 0; i < w; i++)
-        for (unsigned b = 0; b < panel.bytes; b++)
+        for (unsigned b = 0; b < panel->bytes; b++)
           *p++ = (uint8_t)(color >> (8 * b));
     }
   }
 }
-static void span(unsigned x, unsigned until, unsigned y, uint32_t color) {
-  unsigned l = edge_x[x], r = edge_x[until], t = edge_y[y], b = edge_y[y + 1];
+static void span(const struct BootSplash *s, unsigned x, unsigned until, unsigned y, uint32_t color) {
+  unsigned l = s->edge_x[x], r = s->edge_x[until], t = s->edge_y[y], b = s->edge_y[y + 1];
   if (l == r || t == b)
     return;
-  switch (panel.rotation) {
+  const struct BootPanel *panel = &s->panel;
+  switch (panel->rotation) {
   case 90:
-    fill(panel.width - b, l, b - t, r - l, color);
+    fill(panel, panel->width - b, l, b - t, r - l, color);
     break;
   case 180:
-    fill(panel.width - r, panel.height - b, r - l, b - t, color);
+    fill(panel, panel->width - r, panel->height - b, r - l, b - t, color);
     break;
   case 270:
-    fill(t, panel.height - r, b - t, r - l, color);
+    fill(panel, t, panel->height - r, b - t, r - l, color);
     break;
   default:
-    fill(l, t, r - l, b - t, color);
+    fill(panel, l, t, r - l, b - t, color);
   }
 }
-static unsigned color_index(const uint8_t *data) {
-#if BOOT_INDEX_BYTES == 1
-  return data[0];
-#else
+static unsigned read_u16(const uint8_t *data) {
   return data[0] | ((unsigned)data[1] << 8);
-#endif
 }
-static void draw(struct Patch area, const uint8_t *data) {
+static void draw(const struct BootSplash *s, struct Patch area, const uint8_t *data) {
   for (unsigned y = area.y; y < area.y + area.height; y++) {
     unsigned x = area.x;
     while (x < area.x + area.width) {
-      unsigned begin = x, index = color_index(data);
-      do {
-        x++;
-        data += BOOT_INDEX_BYTES;
-      } while (x < area.x + area.width && color_index(data) == index);
-      span(begin, x, y, native_colors[index]);
+      unsigned end = x + read_u16(data), index = read_u16(data + 2);
+      span(s, x, end, y, s->native_colors[index]);
+      x = end;
+      data += 4;
     }
   }
 }
-void boot_splash_start(const struct BootPanel *target, uint64_t now) {
-  playing = false;
+static bool start(struct BootSplash *s, const struct BootPanel *target, uint64_t now) {
+  s->playing = false;
   if (!target->pixels || !target->width || !target->height || target->bytes < 2 ||
       target->bytes > 4 || target->stride < (size_t)target->width * target->bytes)
-    return;
-  panel = *target;
-  bool quarter = panel.rotation == 90 || panel.rotation == 270;
-  unsigned w = quarter ? panel.height : panel.width, h = quarter ? panel.width : panel.height;
-  unsigned dw = w, dh = (uint64_t)w * BOOT_H / BOOT_W;
-  if (dh > h) {
-    dh = h;
-    dw = (uint64_t)h * BOOT_W / BOOT_H;
-  }
+    return false;
+  s->panel = *target;
+  bool quarter = target->rotation == 90 || target->rotation == 270;
+  unsigned w = quarter ? target->height : target->width, h = quarter ? target->width : target->height;
+  const uint64_t fitted_height = (uint64_t)w * BOOT_H / BOOT_W;
+  unsigned dw = fitted_height > h ? (unsigned)((uint64_t)h * BOOT_W / BOOT_H) : w;
+  unsigned dh = fitted_height > h ? h : (unsigned)fitted_height;
   for (unsigned x = 0; x <= BOOT_W; x++)
-    edge_x[x] = (w - dw) / 2 + (uint64_t)x * dw / BOOT_W;
+    s->edge_x[x] = (w - dw) / 2 + (unsigned)((uint64_t)x * dw / BOOT_W);
   for (unsigned y = 0; y <= BOOT_H; y++)
-    edge_y[y] = (h - dh) / 2 + (uint64_t)y * dh / BOOT_H;
+    s->edge_y[y] = (h - dh) / 2 + (unsigned)((uint64_t)y * dh / BOOT_H);
   for (unsigned i = 0; i < sizeof colors / sizeof *colors; i++) {
     uint32_t c = colors[i];
-    native_colors[i] = component(c >> 16, panel.red) | component((c >> 8) & 255, panel.green) |
-                       component(c & 255, panel.blue) | component(255, panel.alpha);
+    s->native_colors[i] = component(c >> 16, target->red) | component((c >> 8) & 255, target->green) |
+                          component(c & 255, target->blue) | component(255, target->alpha);
   }
-  fill(0, 0, panel.width, panel.height, native_colors[0]);
-  draw(base, boot_art);
-  if (panel.present)
-    panel.present();
-  current = 0;
-  started = now;
-  playing = true;
+  fill(target, 0, 0, target->width, target->height, s->native_colors[0]);
+  draw(s, base, boot_art);
+  if (target->present)
+    target->present();
+  s->current = 0;
+  s->started = now;
+  s->playing = true;
+  return true;
 }
-bool boot_splash_tick(uint64_t now) {
-  if (!playing)
+static bool tick(struct BootSplash *s, uint64_t now) {
+  if (!s->playing)
     return false;
-  uint64_t frame = (now - started) / BOOT_FRAME_MS;
+  uint64_t frame = (now - s->started) / BOOT_FRAME_MS;
   if (frame >= BOOT_FRAMES) {
-    playing = false;
+    s->playing = false;
     return false;
   }
-  if (frame != current) {
-    size_t offset = (size_t)base.width * base.height + (frame - 1) * motion.width * motion.height;
-    draw(motion, boot_art + offset * BOOT_INDEX_BYTES);
-    if (panel.present)
-      panel.present();
-    current = (unsigned)frame;
+  if (frame != s->current) {
+    draw(s, frame ? motion : base, boot_art + offsets[frame]);
+    if (s->panel.present)
+      s->panel.present();
+    s->current = (unsigned)frame;
   }
   return true;
 }
+void boot_splash_start(const struct BootPanel *target, uint64_t now) {
+  start(&boot, target, now);
+}
+bool boot_splash_tick(uint64_t now) {
+  return tick(&boot, now);
+}
 unsigned boot_splash_wait(uint64_t now, unsigned normal_ms) {
-  if (!playing)
+  if (!boot.playing)
     return normal_ms;
-  uint64_t next = started + (current + 1) * BOOT_FRAME_MS;
+  uint64_t next = boot.started + (boot.current + 1) * BOOT_FRAME_MS;
   if (next <= now)
     return 0;
   return next - now < normal_ms ? (unsigned)(next - now) : normal_ms;
 }
+
+#ifdef __APPLE__
+struct BootSplash *boot_splash_create(const struct BootPanel *target, uint64_t now) {
+  struct BootSplash *s = malloc(sizeof *s);
+  if (s && !start(s, target, now)) {
+    free(s);
+    return NULL;
+  }
+  return s;
+}
+bool boot_splash_update(struct BootSplash *s, uint64_t now) {
+  unsigned previous = s->current;
+  return tick(s, now) && s->current != previous;
+}
+void boot_splash_destroy(struct BootSplash *s) {
+  free(s);
+}
+#endif

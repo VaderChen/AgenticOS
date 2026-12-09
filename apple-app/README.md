@@ -1,0 +1,92 @@
+# AgenticOS Apple App 原型
+
+macOS 與 iPadOS 共用啟動選單、環境管理和 ARM64 Linux 使用者空間相容層，直接啟動發行套件內的 `agenticos-desktop` ELF。macOS 在安裝時驗證並解包 APK。iPadOS 使用建置時從已簽章 APK 解出的資料包，App 安裝時核對資料包及 ELF 的 SHA-256。
+
+## 目前功能
+
+- 從「安裝 AgenticOS ARM64」可安裝多套 Linux 發行版並個別啟動。每套有自己的 `linux-root`、AgenticFS 資料卷和對話紀錄，存於 App 的 Application Support `AgenticOS/Environments/<UUID>`。桌面的「電源 → 立即關機」會結束本次 Linux 工作階段並回到系統環境選單。刪除前會顯示所選環境的確認視窗。
+- Linux 執行層用 Unicorn 執行 CPU 指令。專案實作 ELF 載入、Linux 系統呼叫轉接、隔離檔案路徑及 `fbdev`、`evdev` 裝置。macOS 的 AppKit 顯示 framebuffer 並轉送鍵鼠。iPadOS 內嵌 Python 與 Unicorn 的 TCI 解譯器，透過圖形工作程序 ABI 將桌面合成、對話光帶和三角形場景提交給 Metal。相容層和 Metal 共用畫素記憶體。`fbdev` 提交後由 Metal 顯示畫面，UIKit 轉送觸控。 [Unicorn API](https://github.com/unicorn-engine/unicorn/blob/master/include/unicorn/unicorn.h) · [在 iOS 嵌入 Python](https://docs.python.org/3.14/using/ios.html)
+- 測試覆蓋原始桌面程式的視窗、對話光帶、主控台鍵鼠和資料卷。Linux 透過標準 rtnetlink 與 sysfs 列舉有線介面 `eth0`，IPv4／IPv6 的 TCP 與 UDP socket 由 Apple 系統處理。DNS 與可讀取的路由資訊取自 Apple 系統。iPad 的 Wi‑Fi 與實體網路連線由 iPadOS 管理。
+- 桌面的語音輸入使用裝置麥克風和 Apple 的裝置端語音辨識，首次使用由系統詢問權限。工具列的「朗讀回覆」透過系統音訊輸出。一般 Linux 音訊裝置、Vulkan 應用程式、服務管理、子程序和完整 `agenticos --linux-desktop` 服務程序尚待支援。
+- 模型設定接受 OpenAI 相容的 `/v1/responses` API。一般連線使用 HTTPS，Mac 本機模型可用 `http://127.0.0.1`。API 金鑰只保留在目前程序的記憶體中。
+- 模型可呼叫 `linux_uname`，由 Swift 執行層載入安裝內的靜態 ARM64 ELF。執行層提供該工具所需的 A64 指令與 Linux ABI `uname`、`write`、`exit`，並將結果回送模型。 [Arm ELF ABI](https://github.com/ARM-software/abi-aa/blob/main/aaelf64/aaelf64.rst) · [Linux 系統呼叫慣例](https://man7.org/linux/man-pages/man2/syscall.2.html)
+
+## 建置與使用
+
+準備 Xcode、Zig 以及 ARM64 發行套件的 APK 和公鑰。若簽出後缺少原型所需的桌面資源，先在專案根目錄執行 `scripts/prepare-source-assets.sh`，再執行 `cargo run --locked --release --bin image-build -- --resources`。進入 `apple-app/` 後執行以下指令。
+
+```sh
+sh Scripts/prepare-arm64-userland.sh
+xcodebuild -project AgenticOS.xcodeproj -scheme AgenticOS -configuration Debug \
+  -destination 'platform=macOS,arch=arm64' -derivedDataPath .build/mac-arm64 \
+  ARCHS=arm64 CODE_SIGN_IDENTITY=- build
+open .build/mac-arm64/Build/Products/Debug/AgenticOS.app
+```
+
+準備腳本預設使用 `VERSION` 所指向的 OTA ARM64 發行目錄與 `build/host/installer/trust/package.rsa.pub`。可用 `AGENTICOS_ARM64_REPOSITORY` 和 `AGENTICOS_APK_TRUST` 指定目錄。腳本會在本機準備 Unicorn，以及使用 Meson、Ninja、OpenSSL 和 zstd 建置的 `apk-tools`。App 由 `/usr/bin/python3` 載入隨附的使用者空間執行層。若 Zig 位於自訂路徑，可在 Xcode 設定 `AGENTICOS_ZIG`。
+
+安裝後從清單按「啟動」。進入 Linux 桌面後，`F9` 可開啟 AgenticOS 主控台。最低部署版本為 iPadOS 17、macOS 14。
+
+## iPadOS 實機
+
+從 `apple-app/` 執行 `sh Scripts/prepare-ipad-userland.sh`。腳本會準備鎖定版本的嵌入式 Python、只包含 AArch64 CPU 的 Unicorn 解譯器，以及已驗證的 ARM64 Linux 資料包。使用已登記且開啟開發者模式的 iPad，將下列指令中的識別碼與團隊替換為實際設定。
+
+```sh
+xcodebuild -project AgenticOS.xcodeproj -scheme AgenticOS -configuration Debug \
+  -destination 'platform=iOS,id=裝置識別碼' -derivedDataPath .build/ipad-arm64 \
+  DEVELOPMENT_TEAM=團隊識別碼 -allowProvisioningUpdates build
+```
+
+裝好 App 後安裝一套 ARM64 環境並啟動。桌面預設全螢幕，五指同時放在桌面並向內抓握會顯示工具列。按工具列的「全螢幕」可再次隱藏工具列。若五指抓握被 iPadOS 用於返回主畫面，可到「設定 → 多工處理與手勢」關閉四指與五指 App 切換。視窗大小由 iPadOS 的多工設定管理。[Apple iPad 手勢設定](https://support.apple.com/guide/ipad/change-multitasking-gestures-settings-ipad-ipad2q9j404h2/ipados)
+
+「主控台」會送出 Linux `F9`，「鍵盤」讓使用者以 iPad 鍵盤輸入桌面文字。Xcode 的 `AgenticOSUITests/iPadDesktopUITests/testInstallTouchAndRestoreDesktop` 實機測試會寫入 `/ipad-resume.txt`，從客體電源選單關機，確認回到 OS 選單，再重開 App 並讀回檔案。
+
+macOS 和 iPadOS 啟動 Linux 桌面時，會把目前顯示區域換算成實體像素，設定 framebuffer 並用同一尺寸轉換滑鼠與觸控座標。ARM64 與 X64 PC 使用 Linux framebuffer 回報的面板模式。三條路徑共用邏輯桌面的縮放規則，保留介面可操作的尺寸。執行中調整 App 視窗時，會按比例呈現目前畫面。Linux 在下次啟動讀取更新後的 framebuffer 模式。
+
+iPad App 會以所在螢幕的更新率設定顯示節奏，將 `CADisplayLink` 回報的更新率轉交給 `fbdev`。對仍以固定 30 Hz 排程的發行版，相容層會比對套件 ELF 和已驗證的排程指令，再依螢幕更新率排定對話光帶下一幀。符合寫入函式特徵的 ELF 也會使用 Apple CPU 的原生光帶像素寫入。兩項最佳化皆從已簽署的 App 提供，已安裝的 Linux ELF 保留原始內容。
+
+光帶的亮線在 iPad Metal 與 PC Vulkan 路徑按面板像素取樣，以次像素混色減輕斜線與曲線的鋸齒。Apple CPU 在 Linux 端的遮罩緩衝區容量足夠時重建光帶遮罩，並保留 Linux 的視窗遮蔽。`native_orb_mask` 記錄遮罩重建耗時，`ipad_native_orb_blit` 的 `ribbon_frames` 記錄逐像素呈現的畫格數。
+
+需要重繪整個桌面時，符合發行版指令與記憶體範圍檢查的光帶遮罩填色由 Apple CPU 整列寫入。`native_bulk_memory operation=glow_fill` 記錄處理次數與位元組數。可用 `TEST_RUNNER_AGENTICOS_INTERPRETED_GLOW_FILL=1` 只關閉這段加速，對照相同解析度及動畫時間的更新節奏。
+
+發行套件內的 `memcpy` 與 `memset` 通過指令特徵比對後，符合記憶體權限及區域範圍的大塊操作由 Apple CPU 執行。`desktop.log` 的 `native_bulk_memory` 記錄呼叫與位元組數。桌面等待觸控或鍵盤時會在輸入可用後喚醒，並遵守 Linux 的等待期限。Metal 畫格緩衝區只複製與各自現有內容不同的像素列區塊，`ipad_frame_transfer` 同時記錄實際複製量和整幀複製基準。
+
+符合發行版指令與記憶體範圍檢查的矩形填色，由 Apple CPU 批次寫入像素列。Linux 先完成裁切與反鋸齒資料更新。`native_bulk_memory operation=rectangle_fill` 記錄實際處理的填色範圍。可用 `TEST_RUNNER_AGENTICOS_INTERPRETED_RECTANGLE=1` 執行相同的拖曳測試，只關閉矩形填色加速。
+
+反鋸齒的單像素、四象限混色和狀態列填色通過發行版指令比對後，交給 Apple CPU 處理。Linux 負責裁切、圖層取色及邊緣索引的配置。`native_bulk_memory` 會記錄 `coverage_pixel`、`coverage_quadrants` 和 `status_fill` 的執行次數。使用 `TEST_RUNNER_AGENTICOS_INTERPRETED_DESKTOP_BLEND=1` 可關閉這三個路徑，用相同的拖曳測試比對。
+
+指令與記憶體配置通過比對時，未使用外部圖層的桌面可在 Apple CPU 上執行畫面變更比對。尺寸、格式或圖層改變時，由 Linux 管理畫格記憶體。`native_damage` 記錄原生比對次數和處理時間。`testDesktopWindowDragging` 在實機拖動桌面視窗並擷取畫面，可用 `TEST_RUNNER_AGENTICOS_INTERPRETED_DAMAGE=1` 切換至解譯路徑做對照。拖曳樣本的畫格間隔包含 Linux 重繪、變更比對及觸控事件處理，可搭配 `present_ms` 和 `ipad_drawable_presented` 分辨每幀處理時間和實際上螢幕時間。
+
+`testConversationFramePacing` 會切到對話模式並擷取光帶畫面。關機後可從該環境的 `desktop.log` 讀取 `ipad_drawable_presented` 的實際上螢幕時間與 Metal 合成統計。`TEST_RUNNER_AGENTICOS_PACING_SECONDS=65` 可延長動畫量測至 65 秒。可用 `TEST_RUNNER_AGENTICOS_SOFTWARE_GRAPHICS=1` 重跑軟體合成基準。Linux 的既有圖形診斷仍用 `renderer=vulkan` 標示工作程序，實際後端由 `Apple Metal` 裝置名稱和 `ipad_metal_composition` 確認。
+
+## macOS Smoke 測試
+
+Linux 桌面測試會在隔離的測試目錄中驗證並安裝兩套 ARM64 AgenticOS APK，核對原始桌面 ELF 的 SHA-256。測試用 AppKit 鍵盤輸入指令並點擊 Linux 主控台的執行按鈕，在兩套環境的同一路徑寫入不同資料。關閉 App 後分別再啟動兩套環境，確認內容保留並能返回啟動選單。JSON 結果和畫面存放於 `.build/native-smoke/`。
+
+```sh
+python3 Scripts/native-desktop-smoke.py \
+  --app .build/mac-arm64/Build/Products/Debug/AgenticOS.app
+```
+
+共用對話流程另有 smoke 測試。它讓模型自動呼叫 Linux 工具，取得客體輸出並回答，再重開 App 核對訊息內容、順序和 ID。
+
+```sh
+python3 Scripts/smoke.py \
+  --app .build/mac/Build/Products/Debug/AgenticOS.app \
+  --base-url http://127.0.0.1:8080/v1 --model qwen3-local
+```
+
+測試需使用支援 Responses API 及工具呼叫的服務。若服務需要驗證，可將金鑰設為 `AGENTICOS_SMOKE_KEY` 環境變數。本機驗證使用 llama.cpp 和 Qwen3 0.6B，模型服務獨立於 App。[llama.cpp 伺服器文件](https://github.com/ggml-org/llama.cpp/tree/master/tools/server) · [Qwen3 0.6B](https://huggingface.co/Qwen/Qwen3-0.6B-GGUF)
+
+## macOS 介面測試
+
+這個測試透過視窗填寫模型設定、輸入訊息、送出，並檢查重新開啟視窗後的工具輸出與回覆。使用測試專用的 App 識別碼和資料夾。測試需使用無金鑰的本機 Responses API。
+
+```sh
+TEST_RUNNER_AGENTICOS_UI_TEST_BASE_URL=http://127.0.0.1:8080/v1 \
+TEST_RUNNER_AGENTICOS_UI_TEST_MODEL=qwen3-local \
+xcodebuild -project AgenticOS.xcodeproj -scheme AgenticOS -configuration Debug \
+  -destination 'platform=macOS,arch=arm64' -derivedDataPath .build/mac-ui \
+  -parallel-testing-enabled NO ARCHS=arm64 CODE_SIGN_IDENTITY=- \
+  AGENTICOS_APP_BUNDLE_IDENTIFIER=dev.agenticos.apple.uitesthost test
+```

@@ -1,0 +1,67 @@
+import Foundation
+import Observation
+
+struct TranscriptEntry: Identifiable, Codable, Equatable, Sendable {
+    enum Kind: String, Codable, Sendable { case user, tool, assistant }
+
+    var id = UUID()
+    let kind: Kind
+    let text: String
+    var tool: String? = nil
+}
+
+@MainActor @Observable
+final class Conversation {
+    private(set) var entries = [TranscriptEntry]()
+    private(set) var sending = false
+    private(set) var pendingPrompt: String?
+    private(set) var storageAvailable = false
+    var error: String?
+
+    private let directory: URL
+    private let client = ResponsesClient()
+
+    init(directory: URL) {
+        self.directory = directory
+        reload()
+    }
+
+    private var file: URL { directory.appending(path: "conversation.json") }
+
+    private func reload() {
+        do {
+            entries = try JSONDecoder().decode([TranscriptEntry].self, from: Data(contentsOf: file))
+            storageAvailable = true
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            storageAvailable = true
+        } catch {
+            storageAvailable = false
+            self.error = "無法讀取對話紀錄。\(error.localizedDescription)"
+        }
+    }
+
+    @discardableResult
+    func send(_ draft: String, settings: ProviderSettings, linuxTool: URL? = nil) async -> Bool {
+        let prompt = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard storageAvailable, !sending, !prompt.isEmpty else { return false }
+        sending = true
+        pendingPrompt = prompt
+        error = nil
+        defer {
+            pendingPrompt = nil
+            sending = false
+        }
+        do {
+            let turn = try await client.answer(prompt: prompt, history: entries, settings: settings, linuxTool: linuxTool)
+            try Task.checkCancellation()
+            let updated = entries + turn
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try JSONEncoder().encode(updated).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            entries = updated
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+}

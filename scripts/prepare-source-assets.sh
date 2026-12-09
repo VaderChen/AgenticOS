@@ -47,5 +47,7 @@ node scripts/art/generate.cjs
 mkdir -p build/boot-animation/art
 cc scripts/art/boot-mark.c $(pkg-config --cflags --libs cairo freetype2) -lm -o "$tmp/render"
 "$tmp/render"
-ffmpeg -v error -y -framerate 20 -i build/boot-animation/art/frame-%02d.png -filter_complex 'split[a][b];[a]palettegen[p];[b][p]paletteuse' -loop 0 "$tmp/agenticos.gif"
+ffmpeg -v error -y -framerate 20 -i build/boot-animation/art/frame-%02d.png -vf palettegen -frames:v 1 -update 1 "$tmp/boot-palette.png"
+ffmpeg -v error -y -framerate 20 -i build/boot-animation/art/frame-%02d.png -i "$tmp/boot-palette.png" \
+    -lavfi 'paletteuse=dither=none:diff_mode=rectangle' -loop 0 "$tmp/agenticos.gif"
 mv "$tmp/agenticos.gif" assets/boot/agenticos.gif

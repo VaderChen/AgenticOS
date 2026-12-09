@@ -37,8 +37,18 @@ enum {
   GFX_FILTER_MASK = 255u << GFX_COLOR_FILTER_SHIFT,
   GFX_WARMTH_MASK = 255u << GFX_WARMTH_SHIFT,
   GFX_OUTPUT_COLOR_MASK = GFX_FILTER_MASK | GFX_WARMTH_MASK,
+  GFX_LAYER_START_SHIFT = 24, GFX_LAYER_BLOCK_SHIFT = 16,
+  GFX_LAYER_BLOCK_PIXELS = 1u << GFX_LAYER_BLOCK_SHIFT,
   GFX_WARM_GREEN_REDUCTION = 46, GFX_WARM_BLUE_REDUCTION = 146,
 };
+static inline uint32_t graphics_layer_start(uint32_t flags) {
+  return (flags >> GFX_LAYER_START_SHIFT) << GFX_LAYER_BLOCK_SHIFT;
+}
+static inline int graphics_layer_range(const struct FrameSpec *frame) {
+  uint32_t start = graphics_layer_start(frame->layer_rgba);
+  return (!start || frame->layer_pixels) &&
+         (uint64_t)start + frame->layer_pixels <= (uint64_t)frame->sw * frame->sh;
+}
 static inline uint32_t graphics_color_flags(enum DisplayColorFilter filter,unsigned warmth) {
   return ((uint32_t)filter << GFX_COLOR_FILTER_SHIFT) | (warmth << GFX_WARMTH_SHIFT);
 }

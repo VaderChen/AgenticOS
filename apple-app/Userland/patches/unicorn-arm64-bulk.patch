@@ -1,0 +1,450 @@
+diff --git a/uc.c b/uc.c
+index 9fea060..c0db99b 100644
+--- a/uc.c
++++ b/uc.c
+@@ -806,6 +806,445 @@ static uint64_t memory_region_len(uc_engine *uc, MemoryRegion *mr,
+     return (uint64_t)MIN(count, end - address);
+ }
+
++#ifdef UNICORN_HAS_ARM64
++/* Native bulk operations for a user-space embedder with identity-mapped RAM.
++ * The embedder keeps this record and the verified instruction bytes alive
++ * until it removes the hook. No executable mapping is created or modified. */
++struct aos_bulk_memory {
++    const uint8_t *code;
++    size_t length;
++    uint64_t calls;
++    uint64_t bytes;
++    bool fill;
++};
++
++static uint8_t *aos_bulk_ram(uc_engine *uc, uint64_t address, uint64_t length,
++                             unsigned permission)
++{
++    if (length > UINT64_MAX - address) {
++        return NULL;
++    }
++    MemoryRegion *region = uc->memory_mapping(uc, address);
++    if (!region || !memory_region_is_ram(region) || !region->ram_block || !region->ram_block->host ||
++        region->container != uc->system_memory || address < region->addr || address >= region->end ||
++        (region->perms & permission) != permission ||
++        ((permission & UC_PROT_WRITE) && (region->readonly || (region->perms & UC_PROT_EXEC))) ||
++        length > region->end - address) {
++        return NULL;
++    }
++    uint64_t offset = address - region->addr;
++    if (offset >= region->ram_block->used_length || length > region->ram_block->used_length - offset) {
++        return NULL;
++    }
++    return (uint8_t *)region->ram_block->host + offset;
++}
++
++static bool aos_direct_memory(uc_engine *uc)
++{
++    if (uc->arch != UC_ARCH_ARM64 || uc->snapshot_level ||
++        HOOK_EXISTS(uc, UC_HOOK_MEM_READ) || HOOK_EXISTS(uc, UC_HOOK_MEM_READ_AFTER) ||
++        HOOK_EXISTS(uc, UC_HOOK_MEM_WRITE)) {
++        return false;
++    }
++    uc_arm64_cp_reg control = {.crn = 1, .crm = 0, .op0 = 3, .op1 = 0, .op2 = 0};
++    return uc_reg_read(uc, UC_ARM64_REG_CP_REG, &control) == UC_ERR_OK &&
++           !(control.val & 3);
++}
++
++/* A view stays valid only during the current hook, before guest execution
++ * resumes. Writable views never cover executable memory. */
++UNICORN_EXPORT
++void *uc_aos_ram_view(uc_engine *uc, uint64_t address, uint64_t length,
++                      unsigned permission)
++{
++    if (!length || length > 128 * 1024 * 1024 || !permission ||
++        (permission & ~UC_PROT_ALL) || !aos_direct_memory(uc)) {
++        return NULL;
++    }
++    return aos_bulk_ram(uc, address, length, permission);
++}
++
++static void aos_bulk_hook(uc_engine *uc, uint64_t address, uint32_t size,
++                          void *opaque)
++{
++    (void)size;
++    struct aos_bulk_memory *operation = opaque;
++    uint64_t count;
++    if (uc_reg_read(uc, UC_ARM64_REG_X2, &count) != UC_ERR_OK ||
++        count < 256 || count > 128 * 1024 * 1024 || !aos_direct_memory(uc)) {
++        return;
++    }
++    const uint8_t *code = aos_bulk_ram(uc, address, operation->length, UC_PROT_EXEC);
++    if (!code || memcmp(code, operation->code, operation->length)) {
++        return;
++    }
++
++    static const int registers[] = {UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_LR};
++    uint64_t result, input, resume;
++    void *values[] = {&result, &input, &resume};
++    if (uc_reg_read_batch(uc, registers, values, 3) != UC_ERR_OK) {
++        return;
++    }
++    uint8_t *destination = aos_bulk_ram(uc, result, count, UC_PROT_WRITE);
++    if (!destination) {
++        return;
++    }
++    if (operation->fill) {
++        memset(destination, (uint8_t)input, count);
++    } else {
++        const uint8_t *source = aos_bulk_ram(uc, input, count, UC_PROT_READ);
++        if (!source || ((uintptr_t)source < (uintptr_t)destination + count &&
++                        (uintptr_t)destination < (uintptr_t)source + count)) {
++            return;
++        }
++        memcpy(destination, source, count);
++    }
++    operation->calls++;
++    operation->bytes += count;
++    uc_reg_write(uc, UC_ARM64_REG_PC, &resume);
++}
++
++UNICORN_EXPORT
++uc_err uc_aos_bulk_install(uc_engine *uc, uc_hook *hook, uint64_t entry,
++                           struct aos_bulk_memory *operation)
++{
++    if (uc->arch != UC_ARCH_ARM64 || !operation || !operation->code ||
++        !operation->length || operation->length > 4096 || entry % 4) {
++        return UC_ERR_ARG;
++    }
++    return uc_hook_add(uc, hook, UC_HOOK_CODE, aos_bulk_hook, operation, entry, entry);
++}
++
++struct aos_rectangle_fill {
++    const uint8_t *code;
++    size_t length;
++    uint64_t start, resume, width_offset;
++    uint64_t calls, bytes;
++};
++
++static void aos_fill_rows(uint8_t *pixels, size_t stride, size_t columns, size_t rows, uint32_t color)
++{
++    if (stride == columns * 4) {
++        columns *= rows;
++        rows = 1;
++    }
++    for (size_t y = 0; y < rows; y++) {
++        uint32_t *destination = (uint32_t *)(pixels + y * stride);
++        for (size_t x = 0; x < columns; x++) {
++            destination[x] = color;
++        }
++    }
++}
++
++static void aos_rectangle_hook(uc_engine *uc, uint64_t address, uint32_t size,
++                               void *opaque)
++{
++    (void)address;
++    (void)size;
++    struct aos_rectangle_fill *fill = opaque;
++    static const int registers[] = {
++        UC_ARM64_REG_X8, UC_ARM64_REG_X9, UC_ARM64_REG_X10,
++        UC_ARM64_REG_X11, UC_ARM64_REG_X12, UC_ARM64_REG_X14,
++        UC_ARM64_REG_X21, UC_ARM64_REG_X22, UC_ARM64_REG_Q0,
++    };
++    uint64_t top, row, bottom, right, stride, width_page, color, unclipped_x;
++    uint64_t lanes[2];
++    void *values[] = {&top, &row, &bottom, &right, &stride, &width_page, &color, &unclipped_x, lanes};
++    if (uc_reg_read_batch(uc, registers, values, ARRAY_SIZE(registers)) != UC_ERR_OK ||
++        top >= bottom || bottom > 4096 || !right || right > 4096 || stride < right * 4 ||
++        stride > 4096 * 4 || (row | stride | width_page) % 4 || right * (bottom - top) < 1024 ||
++        width_page > UINT64_MAX - fill->width_offset || !aos_direct_memory(uc)) {
++        return;
++    }
++    const uint8_t *code = aos_bulk_ram(uc, fill->start, fill->length, UC_PROT_EXEC);
++    const uint8_t *width_view = aos_bulk_ram(uc, width_page + fill->width_offset, 4, UC_PROT_READ);
++    uint64_t pair = (uint32_t)color * UINT64_C(0x100000001);
++    if (!code || memcmp(code, fill->code, fill->length) || !width_view ||
++        lanes[0] != pair || lanes[1] != pair) {
++        return;
++    }
++    uint32_t width;
++    memcpy(&width, width_view, sizeof width);
++    if (width < right || width > 4096) {
++        return;
++    }
++    int32_t signed_left = (int32_t)(uint32_t)unclipped_x;
++    uint64_t left = signed_left > 0 ? (uint64_t)signed_left : 0;
++    if (left >= right || row > UINT64_MAX - left * 4) {
++        return;
++    }
++    size_t columns = right - left;
++    size_t rows = bottom - top;
++    uint64_t span = (rows - 1) * stride + columns * 4;
++    uint8_t *pixels = aos_bulk_ram(uc, row + left * 4, span, UC_PROT_WRITE);
++    uintptr_t output = (uintptr_t)pixels, width_input = (uintptr_t)width_view;
++    if (!pixels || output % 4 ||
++        (output <= width_input ? width_input - output < span : output - width_input < 4)) {
++        return;
++    }
++    fill->calls++;
++    fill->bytes += columns * rows * 4;
++    aos_fill_rows(pixels, stride, columns, rows, (uint32_t)color);
++    uc_reg_write(uc, UC_ARM64_REG_PC, &fill->resume);
++}
++
++static void aos_status_hook(uc_engine *uc, uint64_t address, uint32_t size, void *opaque)
++{
++    (void)address;
++    (void)size;
++    struct aos_rectangle_fill *fill = opaque;
++    enum { rows = 28 };
++    static const int registers[] = {
++        UC_ARM64_REG_X8, UC_ARM64_REG_X9, UC_ARM64_REG_X10, UC_ARM64_REG_X11, UC_ARM64_REG_X12,
++        UC_ARM64_REG_X13, UC_ARM64_REG_X14,
++    };
++    uint64_t row_offset, row, display, width_page, canvas, color, columns;
++    void *values[] = {&row_offset, &row, &display, &width_page, &canvas, &color, &columns};
++    if (uc_reg_read_batch(uc, registers, values, ARRAY_SIZE(registers)) != UC_ERR_OK ||
++        row_offset || row || !columns || columns > 4096 || canvas % 4 ||
++        width_page > UINT64_MAX - fill->width_offset || display > UINT64_MAX - 16 ||
++        !aos_direct_memory(uc)) {
++        return;
++    }
++    const uint8_t *code = aos_bulk_ram(uc, fill->start, fill->length, UC_PROT_EXEC);
++    const uint8_t *width_view = aos_bulk_ram(uc, width_page + fill->width_offset, 4, UC_PROT_READ);
++    const uint8_t *stride_view = aos_bulk_ram(uc, display + 16, 4, UC_PROT_READ);
++    if (!code || memcmp(code, fill->code, fill->length) || !width_view || !stride_view) {
++        return;
++    }
++    uint32_t width, stride;
++    memcpy(&width, width_view, sizeof width);
++    memcpy(&stride, stride_view, sizeof stride);
++    if (width != columns || stride < width || stride > 4096) {
++        return;
++    }
++    uint64_t length = ((rows - 1) * stride + width) * 4;
++    uint8_t *pixels = aos_bulk_ram(uc, canvas, length, UC_PROT_WRITE);
++    if (!pixels || (uintptr_t)pixels % 4 ||
++        ((uintptr_t)pixels < (uintptr_t)width_view + 4 && (uintptr_t)width_view < (uintptr_t)pixels + length) ||
++        ((uintptr_t)pixels < (uintptr_t)stride_view + 4 && (uintptr_t)stride_view < (uintptr_t)pixels + length)) {
++        return;
++    }
++    aos_fill_rows(pixels, stride * 4, width, rows, (uint32_t)color);
++    fill->calls++;
++    fill->bytes += rows * width * 4;
++    uc_reg_write(uc, UC_ARM64_REG_PC, &fill->resume);
++}
++
++static void aos_glow_fill_hook(uc_engine *uc, uint64_t address, uint32_t size, void *opaque)
++{
++    (void)address;
++    (void)size;
++    struct aos_rectangle_fill *fill = opaque;
++    static const int registers[] = {
++        UC_ARM64_REG_X8, UC_ARM64_REG_X9, UC_ARM64_REG_X10, UC_ARM64_REG_X12,
++        UC_ARM64_REG_X13, UC_ARM64_REG_X19, UC_ARM64_REG_X21,
++    };
++    uint64_t canvas, bottom, width, top, color, span, width_page;
++    void *values[] = {&canvas, &bottom, &width, &top, &color, &span, &width_page};
++    if (uc_reg_read_batch(uc, registers, values, ARRAY_SIZE(registers)) != UC_ERR_OK ||
++        top > bottom || bottom >= 4096 || !width || width > 4096 ||
++        span > width / 2 || width / 2 + span >= width || color != UINT32_C(0xfd070c19) ||
++        canvas % 4 || width_page > UINT64_MAX - fill->width_offset || !aos_direct_memory(uc)) {
++        return;
++    }
++
++    const uint8_t *code = aos_bulk_ram(uc, fill->start, fill->length, UC_PROT_EXEC);
++    const uint8_t *branch = fill->start >= 128 ? aos_bulk_ram(uc, fill->start - 128, 4, UC_PROT_EXEC) : NULL;
++    const uint8_t *width_view = aos_bulk_ram(uc, width_page + fill->width_offset, 4, UC_PROT_READ);
++    uint32_t branch_word, actual_width;
++    if (!code || memcmp(code, fill->code, fill->length) || !branch || !width_view) {
++        return;
++    }
++    memcpy(&branch_word, branch, sizeof branch_word);
++    memcpy(&actual_width, width_view, sizeof actual_width);
++    if (branch_word != UINT32_C(0x14000020) || actual_width != width) {
++        return;
++    }
++
++    uint64_t first = (top * width + width / 2 - span) * 4;
++    size_t stride = actual_width * 4, rows = bottom - top + 1, columns = span * 2 + 1;
++    size_t length = (rows - 1) * stride + columns * 4;
++    if (canvas > UINT64_MAX - first) {
++        return;
++    }
++    uint8_t *pixels = aos_bulk_ram(uc, canvas + first, length, UC_PROT_WRITE);
++    if (!pixels || (uintptr_t)pixels % 4 ||
++        ((uintptr_t)pixels < (uintptr_t)width_view + 4 && (uintptr_t)width_view < (uintptr_t)pixels + length)) {
++        return;
++    }
++    aos_fill_rows(pixels, stride, columns, rows, (uint32_t)color);
++    fill->calls++;
++    fill->bytes += columns * rows * 4;
++    uc_reg_write(uc, UC_ARM64_REG_PC, &fill->resume);
++}
++
++UNICORN_EXPORT
++uc_err uc_aos_rectangle_install(uc_engine *uc, uc_hook *hook, uint64_t entry,
++                                struct aos_rectangle_fill *fill)
++{
++    if (uc->arch != UC_ARCH_ARM64 || !fill || !fill->code || fill->start % 4 ||
++        fill->width_offset > 4095 * 4 || fill->width_offset % 4) {
++        return UC_ERR_ARG;
++    }
++    if (fill->length == 52 * 4 && entry - fill->start == 11 * 4 && fill->resume - fill->start == 46 * 4) {
++        return uc_hook_add(uc, hook, UC_HOOK_CODE, aos_rectangle_hook, fill, entry, entry);
++    }
++    if (fill->length == 23 * 4 && entry - fill->start == 6 * 4 && fill->resume - fill->start == 22 * 4) {
++        return uc_hook_add(uc, hook, UC_HOOK_CODE, aos_status_hook, fill, entry, entry);
++    }
++    if (fill->length == 43 * 4 && entry - fill->start == 22 * 4 && fill->resume == fill->start) {
++        return uc_hook_add(uc, hook, UC_HOOK_CODE, aos_glow_fill_hook, fill, entry, entry);
++    }
++    return UC_ERR_ARG;
++}
++
++struct aos_coverage_blend {
++    const uint8_t *code;
++    size_t length;
++    uint64_t bar, constants[2];
++    uint64_t calls, bytes;
++    bool quadrants;
++};
++
++static const uint32_t aos_channel_mask = 0x00ff00ff;
++
++static inline uint32_t aos_round_channels(uint32_t products)
++{
++    products += 0x00800080;
++    return ((products + ((products >> 8) & aos_channel_mask)) >> 8) & aos_channel_mask;
++}
++
++static inline uint32_t aos_blend_pixel(uint32_t old, uint32_t rb, uint32_t ga,
++                                       unsigned alpha, bool bar)
++{
++    unsigned inverse = 255 - alpha;
++    uint32_t red_blue = aos_round_channels((old & aos_channel_mask) * inverse + rb * alpha);
++    uint32_t green_alpha = aos_round_channels(((old >> 8) & aos_channel_mask) * inverse + ga * alpha);
++    return red_blue | ((green_alpha << 8) & (bar ? 0xff00ff00 : 0x0000ff00));
++}
++
++static void aos_coverage_pixel(uc_engine *uc, uint64_t address, struct aos_coverage_blend *blend)
++{
++    static const int input_registers[] = {
++        UC_ARM64_REG_X2, UC_ARM64_REG_X3, UC_ARM64_REG_X8, UC_ARM64_REG_X9,
++        UC_ARM64_REG_X19, UC_ARM64_REG_X20, UC_ARM64_REG_X21, UC_ARM64_REG_X27,
++    };
++    uint64_t color, samples, bar, alpha_channel, column, edge_row, row, old;
++    void *inputs[] = {&color, &samples, &bar, &alpha_channel, &column, &edge_row, &row, &old};
++    if (uc_reg_read_batch(uc, input_registers, inputs, ARRAY_SIZE(input_registers)) != UC_ERR_OK ||
++        bar > 1 || alpha_channel != (bar ? 0xff0000 : 0) || column >= 4096 ||
++        row > UINT64_MAX - column * 4 || row % 4) {
++        return;
++    }
++    uint8_t *destination = aos_bulk_ram(uc, row + column * 4, 4, UC_PROT_WRITE);
++    if (!destination) {
++        return;
++    }
++    uint64_t rb = color & aos_channel_mask;
++    uint64_t green = (color >> 8) & 255;
++    unsigned alpha = (__builtin_popcountll(samples) * 255 + 32) / 64;
++    uint32_t pixel = aos_blend_pixel((uint32_t)old, (uint32_t)rb, (uint32_t)(green | alpha_channel), alpha, bar);
++    uint64_t create = 1, bg_ga = (old >> 8) & aos_channel_mask, bg_rb = old & aos_channel_mask;
++    static const int output_registers[] = {
++        UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_X23,
++        UC_ARM64_REG_X24, UC_ARM64_REG_X25, UC_ARM64_REG_X26, UC_ARM64_REG_X28,
++    };
++    edge_row = (uint32_t)edge_row;
++    void *outputs[] = {&column, &edge_row, &create, &rb, &bg_ga, &green, &bg_rb, &samples};
++    if (uc_reg_write_batch(uc, output_registers, outputs, ARRAY_SIZE(output_registers)) != UC_ERR_OK) {
++        return;
++    }
++    memcpy(destination, &pixel, sizeof pixel);
++    blend->calls++;
++    blend->bytes += sizeof pixel;
++    uint64_t resume = address + blend->length;
++    uc_reg_write(uc, UC_ARM64_REG_PC, &resume);
++}
++
++static void aos_coverage_quadrants(uc_engine *uc, uint64_t address, struct aos_coverage_blend *blend)
++{
++    static const int64_t first_literal[2] = {-32, -36};
++    static const int32_t second_literal[4] = {-4, -8, -8, -8};
++    const uint8_t *first = aos_bulk_ram(uc, blend->constants[0], sizeof first_literal, UC_PROT_READ);
++    const uint8_t *second = aos_bulk_ram(uc, blend->constants[1], sizeof second_literal, UC_PROT_READ);
++    const uint8_t *bar = aos_bulk_ram(uc, blend->bar, 1, UC_PROT_READ);
++    if (!first || !second || !bar || *bar > 1 || memcmp(first, first_literal, sizeof first_literal) ||
++        memcmp(second, second_literal, sizeof second_literal)) {
++        return;
++    }
++    static const int registers[] = {
++        UC_ARM64_REG_X9, UC_ARM64_REG_X10, UC_ARM64_REG_X13, UC_ARM64_REG_X19, UC_ARM64_REG_X23,
++        UC_ARM64_REG_X24, UC_ARM64_REG_X25, UC_ARM64_REG_X26, UC_ARM64_REG_FP,
++    };
++    uint64_t edge, samples, mask, column, row, old_ga, green, old_rb, frame;
++    void *inputs[] = {&edge, &samples, &mask, &column, &row, &old_ga, &green, &old_rb, &frame};
++    if (uc_reg_read_batch(uc, registers, inputs, ARRAY_SIZE(registers)) != UC_ERR_OK ||
++        (uint32_t)mask != aos_channel_mask || green > 255 || column >= 4096 || frame < 4 ||
++        row > UINT64_MAX - column * 4 || edge > UINT64_MAX - 4 || (edge | row | frame) % 4) {
++        return;
++    }
++    const uint8_t *foreground = aos_bulk_ram(uc, frame - 4, 4, UC_PROT_READ);
++    const uint8_t *pixel = aos_bulk_ram(uc, row + column * 4, 4, UC_PROT_READ);
++    uint32_t output[5];
++    uint8_t *destination = aos_bulk_ram(uc, edge + 4, sizeof output, UC_PROT_READ | UC_PROT_WRITE);
++    if (!foreground || !pixel || !destination) {
++        return;
++    }
++    uint32_t rb;
++    memcpy(&rb, foreground, sizeof rb);
++    if (rb & ~aos_channel_mask) {
++        return;
++    }
++    memcpy(output, destination, sizeof output);
++    if ((output[1] & aos_channel_mask) != (uint32_t)old_rb ||
++        ((output[1] >> 8) & aos_channel_mask) != (uint32_t)old_ga) {
++        return;
++    }
++    memcpy(output, pixel, sizeof output[0]);
++    uint32_t ga = (uint32_t)green | (*bar ? 0xff0000 : 0);
++    for (unsigned i = 0; i < 4; ++i) {
++        unsigned shift = (i & 1) * 4 + (i >> 1) * 32;
++        unsigned hits = __builtin_popcountll((samples >> shift) & UINT64_C(0x0f0f0f0f));
++        output[i + 1] = aos_blend_pixel(output[i + 1], rb, ga, (hits * 255 + 8) / 16, *bar);
++    }
++    memcpy(destination, output, sizeof output);
++    blend->calls++;
++    blend->bytes += sizeof output;
++    uint64_t resume = address + blend->length;
++    uc_reg_write(uc, UC_ARM64_REG_PC, &resume);
++}
++
++static void aos_coverage_hook(uc_engine *uc, uint64_t address, uint32_t size, void *opaque)
++{
++    (void)size;
++    struct aos_coverage_blend *blend = opaque;
++    if (!aos_direct_memory(uc)) {
++        return;
++    }
++    const uint8_t *code = aos_bulk_ram(uc, address, blend->length, UC_PROT_EXEC);
++    if (!code || memcmp(code, blend->code, blend->length)) {
++        return;
++    }
++    if (blend->quadrants) {
++        aos_coverage_quadrants(uc, address, blend);
++    } else {
++        aos_coverage_pixel(uc, address, blend);
++    }
++}
++
++UNICORN_EXPORT
++uc_err uc_aos_coverage_install(uc_engine *uc, uc_hook *hook, uint64_t entry,
++                               struct aos_coverage_blend *blend)
++{
++    if (uc->arch != UC_ARCH_ARM64 || !blend || !blend->code || entry % 4 ||
++        blend->length != (blend->quadrants ? 76 : 41) * 4) {
++        return UC_ERR_ARG;
++    }
++    return uc_hook_add(uc, hook, UC_HOOK_CODE, aos_coverage_hook, blend, entry, entry);
++}
++#endif
++
+ // check if a memory area is mapped
+ // this is complicated because an area can overlap adjacent blocks
+ static bool check_mem_area(uc_engine *uc, uint64_t address, size_t size)
