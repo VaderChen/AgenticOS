@@ -26,7 +26,7 @@ if [ ! -d "$engine/.git" ]; then
     git -C "$engine" checkout --quiet FETCH_HEAD
 fi
 test "$(git -C "$engine" rev-parse HEAD)" = "$revision"
-for name in unicorn-tci-loads unicorn-arm64-bulk; do
+for name in unicorn-tci-loads unicorn-arm64-bulk unicorn-arm64-glyph-row unicorn-arm64-edge-clear; do
     changes="$app/Userland/patches/$name.patch"
     if git -C "$engine" apply --reverse --check "$changes" 2>/dev/null; then
         continue

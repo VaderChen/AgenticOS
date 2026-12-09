@@ -83,6 +83,90 @@ COVERAGE_QUADRANTS = tuple(int(word, 16) for word in """
 """.split())
 
 
+# 字型混色整列的指令樣式，只忽略全域資料位址的重定址欄位。
+GLYPH_ROW = tuple(int(word, 16) for word in """
+    f81a0ffe a9016ffc a90267fa a9035ff8 a90457f6 a9054ff4 90000008 90000009
+    aa1f03f4 b9800108 b9400129 7100049f 8b21c10d 0b000131 5400056b 37f8054d
+    90000008 b9400108 6b0801bf 540004ca 90000008 b9400108 7100051f 5400014b
+    90000009 b9400129 6b0901bf 540003ab 9000000a b940014a 0b090149 6b0901bf
+    5400030a 90000009 0b04022b b940012a 6b0a023f 1a8ab229 7100023f 1a89b3e9
+    6b0a017f 1a8ab16a 7100017f 1a8ab3ea 7100051f 5400010b 9000000b b940016b
+    6b0b013f 0b080168 1a8bc129 6b08015f 1a88b14a 2a0903e8 aa0a8114 14000002
+    aa1f03f4 d360fe88 6b14011f 5400122d 90000009 f940012c 39405189 7100053f
+    540000a1 12181c49 2a424129 33101c49 2a0903e2 9000000b 52bfe00e 9000000f
+    910001ef 3940016b 90000010 91004180 b9400210 90000001 7100017f 90000012
+    32009fe9 1a9f11cc 9a8f100e 1a9013ef b94001ce 90000000 b9400030 0b0d01e1
+    f940000f 90000000 9b0e7da5 53037c24 b9400000 9000000e f9400246 d10401ed
+    f94001ce 7100021f 1b047c0f 531d0830 90000012 90000000 90000001 b9400252
+    f9400000 b9400021 fa4019c4 320983ea 33005c4c f90007ed 53083c44 12009c42
+    8b0508c5 cb31c071 1a9f17e3 90000006 52800027 14000004 6b08027f 2a1303f4
+    54000a8a 6b1403f3 12000a95 12000a73 5a9346b3 4b130293 11002273 6b08027f
+    1a88b276 6b14027f 1a96b293 360000a3 aa1f03f5 6b13029f 54fffe0a 1400000b
+    0b540df6 f94007ed 2a1002b5 787659d6 8b1621b7 f10002df 8b354af5 9a9503f5
+    6b13029f 54fffcaa 93407e97 93407e78 8b34c8b4 8b170236 cb170317 aa1503f8
+    14000019 52a01ffb 52001f3c 0a09035e 1b19284d 2a04037b 0a5a213a 1b1c37cd
+    1b192b79 7100017f 1b1c6759 0a4d213a 0a59213b 0b0d034d 0a4d212d 0b190379
+    12089f39 2a0d032d 12005db9 1a9911ba b900029a f10006f7 91001294 91001318
+    54fff8c0 384016d9 34ffff79 b4000055 b900031f 7103ff3f 2a0c03fa 54fffea0
+    b940029a 3707fc0b 53187f5c 2a1f03fb 92405f5a 7103fb9f 54fffb81 6b12035f
+    54fffb42 b87a781c 390000c7 340000c1 12181f9a 2a1f03fb 33101f9a 33105f9a
+    17ffffd2 2a1f03fb 12005f9a 17ffffcf a9454ff4 a94457f6 a9435ff8 a94267fa
+    a9416ffc f84607fe d65f03c0
+""".split())
+
+
+# 已裁切的矩形會依列清除反鋸齒圖磚。兩處 BL 必須指向已驗證的 memset。
+EDGE_CLEAR = tuple(int(word, 16) for word in """
+    d10243ff a9037bfd a9046ffc a90567fa a9065ff8 a90757f6 a9084ff4 9100c3fd
+    6b01007f b81f43a2 f81f83a0 54000e2d b85f43a8 f85f83a9 6b09011f 54000dad
+    90000008 b9400108 34000d48 90000008 90000009 f85f83aa 39400108 b9400129
+    7100011f 11001d48 1a8913e9 7100015f 1a8ab108 b85f43aa 0b010138 0b03012c
+    31001d49 1100394a 1a89b149 6b0c031f 54000b0a 13037d0a 13037d28 b90017ec
+    2901abe8 f85f83a8 93407d1c 14000005 b94017ec 0b180298 6b0c031f 540009aa
+    11001f08 7100031f 9000000a 9100014a 1a98b109 5280010b 13037d28 121d7129
+    4b18018c 4b090309 8b28c94a 4b09016b 6b0c017f 7940014d 1a8cb174 b94013eb
+    7940054a 6b0d017f 1a8dc17a b9400feb 6b0a017f 1a8ab179 6b19035f 54fffcaa
+    9000000a 531d7129 b940014a 93407d33 1b087d48 9000000a f940014a 8b284555
+    937b7e88 f9000fe8 14000008 f9400fe2 aa1603e0 2a1f03e1 94000000 9100075a
+    eb19035f 54fffa60 787a7aa8 b4ffff88 d37df349 b85f43aa 9000000b f940016b
+    f85f83ac 51000508 4b09014a eb1c013f 0aaa7d4a 4b09018c 8b082168 1a9fb189
+    5280010b 7100215f 1a8bb14a 8b13090b 4b090148 8b29c976 7100211f 54fffc80
+    7100069f 54fffccb 937e7d17 aa1403fb aa1603e0 2a1f03e1 aa1703e2 94000000
+    f100077b 910082d6 54ffff41 17ffffdc a9484ff4 a94757f6 a9465ff8 a94567fa
+    a9446ffc a9437bfd 910243ff d65f03c0
+""".split())
+
+
+def match_edge_clear(binary, memset):
+    if not memset:
+        return {}
+    masks = {i: 0x9f00001f for i, word in enumerate(EDGE_CLEAR) if word & 0x9f000000 == 0x90000000}
+    masks.update(dict.fromkeys((17, 22, 23, 51, 74, 78, 95), 0xffc003ff))
+    calls = (86, 119)
+    masks.update(dict.fromkeys(calls, 0xfc000000))
+    matches = []
+    for start, words, code in instruction_blocks(binary, EDGE_CLEAR, 0, masks):
+        if any(start + i * 4 + ((words[i] & 0x1ffffff) - (words[i] & 0x2000000)) * 4 != memset["entry"]
+               for i in calls):
+            continue
+        matches.append({"start": start, "entry": start + 0xac, "resume": start + 0x1f0,
+                        "spans": referenced_address(start, words, 50, 51, 1),
+                        "columns": referenced_address(start, words, 72, 74, 4),
+                        "index": referenced_address(start, words, 77, 78, 8),
+                        "tiles": referenced_address(start, words, 94, 95, 8),
+                        "code": code, "memset": memset})
+    return {"edgeClear": matches[0]} if len(matches) == 1 else {}
+
+
+def match_glyph_row(binary):
+    masks = {i: 0x9f00001f for i, word in enumerate(GLYPH_ROW) if word & 0x9f000000 == 0x90000000}
+    masks.update(dict.fromkeys((9, 10, 17, 21, 25, 29, 35, 47, 61, 72, 73, 76,
+                                86, 88, 92, 94, 96, 103, 104, 105, 194), 0xffc003ff))
+    matches = [{"start": start, "entry": start + 0x1d4, "resume": start + 0x330, "code": code}
+               for start, _, code in instruction_blocks(binary, GLYPH_ROW, 153, masks)]
+    return {"glyphRow": matches[0]} if len(matches) == 1 else {}
+
+
 def segments(binary, require=1):
     offset, entry_size, count = struct.unpack_from("<Q14xHH", binary, 32)
     for index in range(count):
@@ -361,6 +445,8 @@ def main():
     metadata.update(match_status_fill(program))
     metadata.update(match_glow_fill(program))
     metadata.update(match_coverage(program))
+    metadata.update(match_glyph_row(program))
+    metadata.update(match_edge_clear(program, metadata.get("bulkMemory", {}).get("memset")))
     if metadata:
         metadata["desktopSHA256"] = digest
     output.write_text(json.dumps(metadata) + "\n")

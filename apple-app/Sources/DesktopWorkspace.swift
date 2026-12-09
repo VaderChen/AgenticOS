@@ -176,6 +176,25 @@ final class DesktopWorkspaceState {
         }
     }
 
+    func postText(first: UInt8, continuation: UInt8, _ text: String) {
+        let limit = Int(AOS_FRAME_LIMIT)
+        if text.utf8.count <= limit {
+            post(first, text)
+            return
+        }
+        var type = first
+        var chunk = ""
+        for scalar in text.unicodeScalars {
+            if chunk.utf8.count + scalar.utf8.count > limit {
+                post(type, chunk)
+                type = continuation
+                chunk.removeAll(keepingCapacity: true)
+            }
+            chunk.unicodeScalars.append(scalar)
+        }
+        post(type, chunk)
+    }
+
     func processFrames(receive: (UInt8, String) -> Void) {
         if let linuxDesktop {
             for (type, text) in linuxDesktop.drainFrames() { dispatch(type, text, receive: receive) }
@@ -215,6 +234,9 @@ struct DesktopWorkspace: View {
     @State private var voiceStatus = ""
     @State private var voicePreview = ""
     @State private var voiceLanguage = "zh-TW"
+    @State private var conversationHome = false
+    @State private var homeExpiry: ContinuousClock.Instant?
+    @State private var pendingVoicePrompt: (text: String, onHome: Bool)?
     @State private var speaking = false
     @State private var pendingDeletion: DesktopWorkspaceState.Environment?
     @Environment(\.displayScale) private var displayScale
@@ -368,7 +390,13 @@ struct DesktopWorkspace: View {
         .onChange(of: localModelID) { _, _ in
             if state.ready { publishModel() }
         }
-        .sheet(isPresented: $showSettings) {
+        .sheet(isPresented: $showSettings, onDismiss: {
+            guard let pending = pendingVoicePrompt else { return }
+            pendingVoicePrompt = nil
+            if state.started, localModel != nil || (try? connection.endpoint()) != nil {
+                answer(pending.text, onHome: pending.onHome)
+            }
+        }) {
             ProviderSettingsView(connection: connection, local: LocalModelSettings(
                 models: localModels, selected: $localModelID,
                 selectedModel: {
@@ -427,7 +455,12 @@ struct DesktopWorkspace: View {
             state.reloadEnvironments()
         }
         .onChange(of: state.started) { _, started in
-            if !started { stopAudio() }
+            if !started {
+                homeExpiry = nil
+                pendingVoicePrompt = nil
+                conversationHome = false
+                stopAudio()
+            }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { stopAudio() }
@@ -487,7 +520,7 @@ struct DesktopWorkspace: View {
                 .accessibilityIdentifier("desktop-keyboard")
             #endif
             Button(voiceRequest == nil ? "語音對話" : "停止錄音", systemImage: "mic") {
-                toggleVoice(language: voiceLanguage, send: true)
+                toggleVoice(language: voiceLanguage, send: true, onHome: conversationHome)
             }
             .disabled(!state.ready || state.conversation?.sending == true || (voiceRequest != nil && !audio.recording))
             .accessibilityIdentifier("desktop-dictation")
@@ -546,7 +579,13 @@ struct DesktopWorkspace: View {
                 publishModel()
                 showHistory()
             case 64: // @
+                conversationHome = text != "advanced"
                 state.post(64, text)
+            case 59: // 清除對話頁上的問答
+                homeExpiry = nil
+                pendingVoicePrompt = nil
+                audio.stopSpeech()
+                state.post(59)
             case 81: // Q
                 answer(text)
             case 79: // O
@@ -556,7 +595,7 @@ struct DesktopWorkspace: View {
             case 74: // J
                 voiceLanguage = text
             case 63, 86: // ? 或 V
-                toggleVoice(language: text, send: type == 63)
+                toggleVoice(language: text, send: type == 63, onHome: type == 63)
             case 7: // HOME_PLAYBACK
                 playReply(stop: text == "stop")
             case 65, 88:
@@ -568,7 +607,7 @@ struct DesktopWorkspace: View {
         }
     }
 
-    private func toggleVoice(language: String, send: Bool) {
+    private func toggleVoice(language: String, send: Bool, onHome: Bool) {
         if audio.recording {
             audio.finishInput()
             return
@@ -602,11 +641,13 @@ struct DesktopWorkspace: View {
                     switch result {
                     case .success(let transcript):
                         state.post(83, "ready")
-                        if send, localModel != nil || (try? connection.endpoint()) != nil {
-                            answer(transcript)
+                        if send {
+                            if localModel == nil, (try? connection.endpoint()) == nil {
+                                pendingVoicePrompt = (transcript, onHome)
+                            }
+                            answer(transcript, onHome: onHome)
                         } else {
                             state.post(86, transcript)
-                            if send { showSettings = true }
                         }
                     case .failure(let error):
                         voiceFailed(error)
@@ -614,7 +655,7 @@ struct DesktopWorkspace: View {
                 }
                 guard voiceRequest == id, state.conversation === conversation else { return }
                 voiceTask = nil
-                voiceStatus = send ? "錄音中，停止後送出" : "錄音中，停止後填入文字"
+                voiceStatus = send ? "錄音中，停頓 3 秒後送出" : "錄音中，停頓 3 秒後填入文字"
                 state.post(83, "recording")
                 state.post(80, "R")
             } catch {
@@ -680,21 +721,38 @@ struct DesktopWorkspace: View {
         state.post(73, "apple\tAgenticOS") // I
         state.post(67, "apple") // C
         for entry in (state.conversation?.entries ?? []).suffix(24) where entry.kind != .tool {
-            state.post(entry.kind == .user ? 117 : 97, entry.text) // u / a
+            if entry.kind == .user {
+                state.post(117, entry.text) // u
+            } else {
+                state.postText(first: 97, continuation: 0x1e, entry.text) // a
+            }
         }
     }
 
-    private func answer(_ text: String) {
+    private func answer(_ text: String, onHome: Bool = false) {
         let settings = connection
         guard let conversation = state.conversation, let environment = state.current else { return }
         let local = localModel
+        let now = ContinuousClock.now
+        if onHome {
+            let expiry = homeExpiry.flatMap { $0 > now ? $0 : nil } ?? now.advanced(by: .seconds(30 * 60))
+            homeExpiry = expiry
+            let remaining = now.duration(to: expiry).components
+            let milliseconds = remaining.seconds * 1000 + remaining.attoseconds / 1_000_000_000_000_000
+            state.post(59, String(milliseconds)) // ;
+            state.post(40, text) // (
+        }
+        let expiry = homeExpiry
         guard local != nil || (try? settings.endpoint()) != nil else {
             state.post(80, "0")
+            if !onHome { state.post(86, text) }
+            state.notice = pendingVoicePrompt == nil ? "請選擇本地或遠端 AI 模型。" : "選好 AI 模型後會送出這段語音文字。"
             showSettings = true
             return
         }
         state.notice = nil
         state.post(80, "1")
+        if onHome { state.post(83, "working") }
         Task {
             let success: Bool
             if let local {
@@ -706,9 +764,15 @@ struct DesktopWorkspace: View {
             if success {
                 state.post(75) // K
                 showHistory()
+                if onHome, let expiry, homeExpiry == expiry, ContinuousClock.now < expiry,
+                   let reply = conversation.entries.last(where: { $0.kind == .assistant }) {
+                    state.postText(first: 95, continuation: 41, reply.text) // _ 及 )
+                    if conversationHome { playReply(stop: false) }
+                }
             } else {
-                state.notice = conversation.error
+                state.notice = conversation.error ?? "這次對話未能送出，請重試。"
             }
+            if onHome { state.post(83, success ? "ready" : "voice_error") }
             state.post(80, "0")
         }
     }

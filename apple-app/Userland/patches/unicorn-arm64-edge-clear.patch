@@ -1,0 +1,160 @@
+diff --git a/uc.c b/uc.c
+--- a/uc.c
++++ b/uc.c
+@@ -1494,6 +1494,156 @@
+     return UC_ERR_OK;
+ }
+ 
++#ifdef UNICORN_HAS_ARM64
++struct aos_edge_clear {
++    const uint8_t *code, *fill_code;
++    size_t length, fill_length;
++    uint64_t start, fill, spans, columns, index, tiles;
++    uint64_t calls, bytes;
++};
++
++struct aos_edge_span {
++    uint16_t first, end;
++};
++
++static void aos_edge_clear_hook(uc_engine *uc, uint64_t address, uint32_t size, void *opaque)
++{
++    (void)address;
++    (void)size;
++    struct aos_edge_clear *op = opaque;
++    uint64_t sp, top, bottom, left_register;
++    const int regs[] = {UC_ARM64_REG_SP, UC_ARM64_REG_X24, UC_ARM64_REG_X12, UC_ARM64_REG_X28};
++    void *values[] = {&sp, &top, &bottom, &left_register};
++    if (!aos_direct_memory(uc) || uc_reg_read_batch(uc, regs, values, ARRAY_SIZE(regs)) ||
++        sp % 16 || top >= bottom || bottom > AOS_MAX_ROW_PIXELS) {
++        return;
++    }
++    const uint8_t *code = aos_bulk_ram(uc, op->start, op->length, UC_PROT_EXEC);
++    const uint8_t *fill = aos_bulk_ram(uc, op->fill, op->fill_length, UC_PROT_EXEC);
++    uint8_t *stack = aos_bulk_ram(uc, sp, 0x90, UC_PROT_READ | UC_PROT_WRITE);
++    if (!stack || !code || !fill || memcmp(code, op->code, op->length) ||
++        memcmp(fill, op->fill_code, op->fill_length)) {
++        return;
++    }
++    uint32_t left, right, end_column, first_column, saved_bottom;
++    memcpy(&left, stack + 0x28, 4);
++    memcpy(&right, stack + 0x24, 4);
++    memcpy(&end_column, stack + 0x0c, 4);
++    memcpy(&first_column, stack + 0x10, 4);
++    memcpy(&saved_bottom, stack + 0x14, 4);
++    if (left_register != left || left >= right || right > AOS_MAX_ROW_PIXELS ||
++        first_column != left / 8 || end_column != (right + 7) / 8 || saved_bottom != bottom) {
++        return;
++    }
++
++    const uint8_t *columns_ptr = aos_bulk_ram(uc, op->columns, 4, UC_PROT_READ);
++    const uint8_t *index_ptr = aos_bulk_ram(uc, op->index, 8, UC_PROT_READ);
++    const uint8_t *tiles_ptr = aos_bulk_ram(uc, op->tiles, 8, UC_PROT_READ);
++    if (!columns_ptr || !index_ptr || !tiles_ptr) {
++        return;
++    }
++    uint32_t columns;
++    uint64_t index, tiles;
++    memcpy(&columns, columns_ptr, 4);
++    memcpy(&index, index_ptr, 8);
++    memcpy(&tiles, tiles_ptr, 8);
++    if (columns < end_column || columns > AOS_MAX_TILE_COLUMNS || index % 2 || tiles % 4) {
++        return;
++    }
++
++    const unsigned first_row = top / 8, rows = (bottom + 7) / 8 - first_row;
++    size_t span_offset = first_row * sizeof(struct aos_edge_span), span_bytes = rows * sizeof(struct aos_edge_span);
++    size_t index_offset = first_row * columns * sizeof(uint16_t), index_bytes = rows * columns * sizeof(uint16_t);
++    if (op->spans > UINT64_MAX - span_offset || index > UINT64_MAX - index_offset) {
++        return;
++    }
++    const struct aos_edge_span *spans = (const void *)aos_bulk_ram(uc, op->spans + span_offset, span_bytes, UC_PROT_READ);
++    const uint16_t *ids = (const void *)aos_bulk_ram(uc, index + index_offset, index_bytes, UC_PROT_READ);
++    if (!spans || !ids) {
++        return;
++    }
++
++    /* 先驗證全部圖磚，再一次寫入。遇到跨區、唯讀或別名記憶體時，原指令從頭接手。 */
++    unsigned low = UINT16_MAX, high = 0;
++    for (unsigned r = 0; r < rows; r++) {
++        unsigned end = MIN(end_column, spans[r].end);
++        for (unsigned c = MAX(first_column, spans[r].first); c < end; c++) {
++            unsigned id = ids[r * columns + c];
++            if (id) {
++                low = MIN(low, id);
++                high = MAX(high, id);
++            }
++        }
++    }
++    uint8_t *data = NULL;
++    if (high) {
++        size_t offset = (low - 1) * AOS_EDGE_TILE_BYTES, bytes = (high - low + 1) * AOS_EDGE_TILE_BYTES;
++        if (tiles > UINT64_MAX - offset) {
++            return;
++        }
++        data = aos_bulk_ram(uc, tiles + offset, bytes, UC_PROT_WRITE);
++        if (!data || aos_glyph_overlap(data, bytes, stack, 0x90) ||
++            aos_glyph_overlap(data, bytes, spans, span_bytes) || aos_glyph_overlap(data, bytes, ids, index_bytes) ||
++            aos_glyph_overlap(data, bytes, columns_ptr, 4) || aos_glyph_overlap(data, bytes, index_ptr, 8) ||
++            aos_glyph_overlap(data, bytes, tiles_ptr, 8) || aos_glyph_overlap(data, bytes, code, op->length) ||
++            aos_glyph_overlap(data, bytes, fill, op->fill_length)) {
++            return;
++        }
++    }
++    /* 堆疊暫存的列長可能在迴圈中寫回，亦須與所有查表資料分離。 */
++    uint8_t *scratch = stack + 0x18;
++    if (aos_glyph_overlap(scratch, 8, spans, span_bytes) || aos_glyph_overlap(scratch, 8, ids, index_bytes) ||
++        aos_glyph_overlap(scratch, 8, columns_ptr, 4) || aos_glyph_overlap(scratch, 8, index_ptr, 8) ||
++        aos_glyph_overlap(scratch, 8, tiles_ptr, 8) || aos_glyph_overlap(scratch, 8, code, op->length) ||
++        aos_glyph_overlap(scratch, 8, fill, op->fill_length)) {
++        return;
++    }
++    for (unsigned r = 0; r < rows; r++) {
++        unsigned begin = MAX(first_column, spans[r].first), end = MIN(end_column, spans[r].end);
++        if (begin >= end) {
++            continue;
++        }
++        unsigned tile_y = (r + first_row) * 8;
++        unsigned y0 = MAX((unsigned)top, tile_y) - tile_y;
++        unsigned height = MIN((unsigned)bottom - tile_y, 8U) - y0;
++        uint64_t full_bytes = height * 8 * sizeof(uint32_t);
++        memcpy(scratch, &full_bytes, sizeof full_bytes);
++        for (unsigned col = begin; col < end; col++) {
++            unsigned id = ids[r * columns + col];
++            if (!id) {
++                continue;
++            }
++            unsigned x0 = MAX(left, col * 8) - col * 8;
++            unsigned width = MIN(right - col * 8, 8U) - x0;
++            uint8_t *slot = data + (id - low) * AOS_EDGE_TILE_BYTES + (y0 * 8 + x0) * 4;
++            if (width == 8) {
++                memset(slot, 0, full_bytes);
++            } else {
++                for (unsigned y = 0; y < height; y++) {
++                    memset(slot + y * 32, 0, width * 4);
++                }
++            }
++            op->bytes += width * height * 4;
++        }
++    }
++    op->calls++;
++    uint64_t resume = op->start + 0x1f0;
++    uc_reg_write(uc, UC_ARM64_REG_PC, &resume);
++}
++
++UNICORN_EXPORT
++uc_err uc_aos_edge_clear_install(uc_engine *uc, uc_hook *hook, struct aos_edge_clear *op)
++{
++    if (uc->arch != UC_ARCH_ARM64 || !op || !op->code || !op->fill_code || op->length != 0x210 ||
++        !op->fill_length || op->fill_length > 4096 || (op->start | op->fill | op->columns) % 4 ||
++        op->spans % 2 || (op->index | op->tiles) % 8 || op->start > UINT64_MAX - op->length) {
++        return UC_ERR_ARG;
++    }
++    uint64_t entry = op->start + 0xac;
++    return uc_hook_add(uc, hook, UC_HOOK_CODE, aos_edge_clear_hook, op, entry, entry);
++}
++#endif
++
+ UNICORN_EXPORT
+ uc_err uc_vmem_read(uc_engine *uc, uint64_t address, uc_prot prot,
+                            void *_bytes, size_t size)

@@ -35,6 +35,20 @@ class RectangleFill(ctypes.Structure):
                 ("calls", ctypes.c_uint64), ("bytes", ctypes.c_uint64)]
 
 
+class EdgeClear(ctypes.Structure):
+    _fields_ = [("code", ctypes.c_char_p), ("fill_code", ctypes.c_char_p),
+                ("length", ctypes.c_size_t), ("fill_length", ctypes.c_size_t),
+                ("start", ctypes.c_uint64), ("fill", ctypes.c_uint64), ("spans", ctypes.c_uint64),
+                ("columns", ctypes.c_uint64), ("index", ctypes.c_uint64), ("tiles", ctypes.c_uint64),
+                ("calls", ctypes.c_uint64), ("bytes", ctypes.c_uint64)]
+
+
+class GlyphRow(ctypes.Structure):
+    _fields_ = [("code", ctypes.c_char_p), ("length", ctypes.c_size_t),
+                ("start", ctypes.c_uint64), ("resume", ctypes.c_uint64),
+                ("calls", ctypes.c_uint64), ("bytes", ctypes.c_uint64)]
+
+
 class CoverageBlend(ctypes.Structure):
     _fields_ = [("code", ctypes.c_char_p), ("length", ctypes.c_size_t), ("bar", ctypes.c_uint64),
                 ("constants", ctypes.c_uint64 * 2), ("calls", ctypes.c_uint64), ("bytes", ctypes.c_uint64),
@@ -83,6 +97,44 @@ class NativeMemory:
             handle = ctypes.c_size_t()
             if not install(uc._uch, ctypes.byref(handle), metadata["entry"], ctypes.byref(operation)):
                 self.operations[name] = (handle.value, operation)
+        except (KeyError, ValueError, UcError):
+            return
+
+    def install_edge_clear(self, uc, metadata):
+        install = getattr(uclib, "uc_aos_edge_clear_install", None)
+        if not install:
+            return
+        install.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(EdgeClear)]
+        install.restype = ctypes.c_int
+        try:
+            start, fill = metadata["start"], metadata["memset"]["entry"]
+            code, fill_code = bytes.fromhex(metadata["code"]), bytes.fromhex(metadata["memset"]["code"])
+            if uc.mem_read(start, len(code)) != code or uc.mem_read(fill, len(fill_code)) != fill_code:
+                return
+            operation = EdgeClear(code, fill_code, len(code), len(fill_code), start, fill, metadata["spans"],
+                                  metadata["columns"], metadata["index"], metadata["tiles"], 0, 0)
+            handle = ctypes.c_size_t()
+            if not install(uc._uch, ctypes.byref(handle), ctypes.byref(operation)):
+                self.operations["edge_clear"] = (handle.value, operation)
+        except (KeyError, ValueError, UcError):
+            return
+
+    def install_glyph_row(self, uc, metadata):
+        install = getattr(uclib, "uc_aos_glyph_row_install", None)
+        if not install:
+            return
+        install.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t), ctypes.c_uint64,
+                            ctypes.POINTER(GlyphRow)]
+        install.restype = ctypes.c_int
+        try:
+            start = metadata["start"]
+            code = bytes.fromhex(metadata["code"])
+            if not code or uc.mem_read(start, len(code)) != code:
+                return
+            operation = GlyphRow(code, len(code), start, metadata["resume"], 0, 0)
+            handle = ctypes.c_size_t()
+            if not install(uc._uch, ctypes.byref(handle), metadata["entry"], ctypes.byref(operation)):
+                self.operations["glyph_row"] = (handle.value, operation)
         except (KeyError, ValueError, UcError):
             return
 

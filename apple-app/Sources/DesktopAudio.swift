@@ -1,5 +1,38 @@
+import Accelerate
 import AVFoundation
 import Speech
+
+// 依音訊樣本時間計算停頓，與畫面更新頻率和主執行緒排程無關。
+struct VoicePause {
+    private var elapsed = 0.0
+    private var background: Float?
+    private var recognizedThrough: Double?
+    private var possibleSpeech = 0.0
+    private var voicedDuration = 0.0
+
+    mutating func recognizedSpeech(through end: Double) {
+        let speechEnd = end.isFinite && end > 0 ? min(end, elapsed) : elapsed
+        recognizedThrough = max(recognizedThrough ?? 0, speechEnd)
+    }
+
+    mutating func consume(rms: Float, seconds: Double) -> Bool {
+        elapsed += seconds
+        let floor = background ?? min(rms, 0.01)
+        if rms > max(0.00631, floor * 2.5) {
+            voicedDuration += seconds
+            if voicedDuration >= 0.12 { possibleSpeech = elapsed }
+        } else {
+            voicedDuration = 0
+        }
+        // 較快跟隨音量低谷，較慢調高底噪，保留句中輕聲與短暫停頓。
+        let weight = Float(min(1, seconds / (rms < floor ? 0.15 : 3)))
+        background = floor + weight * (rms - floor)
+        // 辨識區段給出最後說話時間。持續人聲給下一個逐字結果留出空間，
+        // 單次環境音不重新開始三秒倒數。
+        guard let recognizedThrough else { return false }
+        return voicedDuration == 0 && elapsed - recognizedThrough >= 3 && elapsed - possibleSpeech >= 0.5
+    }
+}
 
 @MainActor
 final class DesktopAudio: NSObject, AVSpeechSynthesizerDelegate {
@@ -33,6 +66,7 @@ final class DesktopAudio: NSObject, AVSpeechSynthesizerDelegate {
     private var analysis: Task<Void, Never>?
     private var captureID: UUID?
     private var transcript = ""
+    private var pause = VoicePause()
     private var finishCapture: ((Result<String, Error>) -> Void)?
     private var deadline: Task<Void, Never>?
     var recording: Bool { engine != nil }
@@ -63,13 +97,14 @@ final class DesktopAudio: NSObject, AVSpeechSynthesizerDelegate {
                 endStream = stream.finish
                 analysis = Task { [weak self] in
                     do {
-                        let text = try await model.transcribe(stream, analyzer: analyzer) { [weak self] text in
+                        let text = try await model.transcribe(stream, analyzer: analyzer) { [weak self] text, end in
                             guard let self, self.captureID == id else { return }
+                            if !text.isEmpty, self.transcript != text { self.pause.recognizedSpeech(through: end) }
                             self.transcript = text
                             preview(text)
                         }
                         guard let self, self.captureID == id else { return }
-                        self.transcript = text
+                        if !text.isEmpty { self.transcript = text }
                         self.completeInput(error: nil)
                     } catch {
                         guard let self, self.captureID == id else { return }
@@ -101,10 +136,13 @@ final class DesktopAudio: NSObject, AVSpeechSynthesizerDelegate {
         self.recognizer = recognizer
         recognition = recognizer.recognitionTask(with: request) { [weak self] result, error in
             let text = result?.bestTranscription.formattedString
+            let segment = result?.bestTranscription.segments.last
+            let end = segment.map { $0.timestamp + $0.duration } ?? .nan
             let final = result?.isFinal == true
             Task { @MainActor in
                 guard let self, self.captureID == id else { return }
                 if let text {
+                    if !text.isEmpty, self.transcript != text { self.pause.recognizedSpeech(through: end) }
                     self.transcript = text
                     preview(text)
                 }
@@ -141,15 +179,22 @@ final class DesktopAudio: NSObject, AVSpeechSynthesizerDelegate {
                 }
                 return
             }
-            guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
-            let stride = max(1, Int(buffer.frameLength) / 128)
-            var peak: Float = 0
-            for index in Swift.stride(from: 0, to: Int(buffer.frameLength), by: stride) {
-                peak = max(peak, abs(samples[index]))
+            guard let channels = buffer.floatChannelData, buffer.frameLength > 0 else { return }
+            var rms: Float = 0
+            for channel in 0..<Int(buffer.format.channelCount) {
+                var power: Float = 0
+                vDSP_rmsqv(channels[channel], vDSP_Stride(buffer.stride), &power, vDSP_Length(buffer.frameLength))
+                rms = max(rms, power)
             }
-            let level = Int(min(100, peak * 160))
+            let energy = rms
+            let duration = Double(buffer.frameLength) / buffer.format.sampleRate
+            let level = Int(max(0, min(100, (20 * log10(max(energy, 0.000001)) + 62) * 2)))
             Task { @MainActor in
-                if self?.captureID == id, self?.recording == true { meter(level) }
+                guard let self, self.captureID == id, self.recording else { return }
+                meter(level)
+                if self.pause.consume(rms: energy, seconds: duration) {
+                    self.finishInput()
+                }
             }
         }
         do {
@@ -161,6 +206,7 @@ final class DesktopAudio: NSObject, AVSpeechSynthesizerDelegate {
             throw error
         }
         self.engine = engine
+        pause = VoicePause()
         captureID = id
         finishCapture = completion
         deadline = Task { [weak self] in
@@ -180,8 +226,9 @@ final class DesktopAudio: NSObject, AVSpeechSynthesizerDelegate {
         if let endStream {
             endStream()
             deadline = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(30))
-                if !Task.isCancelled, self?.captureID == id { self?.completeInput(error: URLError(.timedOut)) }
+                let wait: Duration = self?.transcript.isEmpty == false ? .seconds(3) : .seconds(8)
+                try? await Task.sleep(for: wait)
+                if !Task.isCancelled, self?.captureID == id { self?.completeInput(error: self?.transcript.isEmpty == false ? nil : URLError(.timedOut)) }
             }
             return
         }
@@ -219,9 +266,9 @@ final class DesktopAudio: NSObject, AVSpeechSynthesizerDelegate {
     private func completeInput(error: Error?) {
         let text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
         let completion = finishCapture
-        let streaming = endStream != nil
+        let failedWhileRecording = recording && endStream != nil
         cancelInput()
-        if let error, streaming || text.isEmpty {
+        if let error, failedWhileRecording || text.isEmpty {
             completion?(.failure(error))
         } else {
             completion?(text.isEmpty ? .failure(InputError.noSpeech) : .success(text))

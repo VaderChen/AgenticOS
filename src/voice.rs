@@ -49,7 +49,9 @@ struct Meter {
 fn read_audio(mut input: impl Read, meter: &Meter) -> std::io::Result<Vec<u8>> {
     let mut pcm = Vec::new();
     let mut block = [0u8; 640];
-    let (mut spoken, mut quiet) = (0u32, 0u32);
+    // 16 kHz 單聲道，以實際樣本計算停頓，含最後一段未滿 20 毫秒的輸入。
+    let (mut spoken, mut quiet) = (0usize, 0usize);
+    let mut background: Option<f32> = None;
     while pcm.len() < 60 * 32000 {
         let mut used = 0;
         while used < block.len() {
@@ -76,15 +78,20 @@ fn read_audio(mut input: impl Read, meter: &Meter) -> std::io::Result<Vec<u8>> {
             ((db + 62.0) * 2.0).clamp(0.0, 100.0) as u8,
             Ordering::Relaxed,
         );
-        if db > -44.0 {
-            spoken = spoken.saturating_add(1);
+        let rms = power.sqrt() / 32768.0;
+        let floor = background.unwrap_or_else(|| rms.min(0.01));
+        let seconds = (used / 2) as f32 / 16000.0;
+        let weight = (seconds / if rms < floor { 0.15 } else { 3.0 }).min(1.0);
+        background = Some(floor + weight * (rms - floor));
+        if rms > (floor * 2.5).max(0.00631) {
+            spoken += used / 2;
             quiet = 0;
         } else {
-            quiet += 1;
-            if quiet >= 65 && spoken >= 6 {
+            quiet += used / 2;
+            if quiet >= 3 * 16000 && spoken >= 1920 {
                 meter.ended.store(true, Ordering::Relaxed);
             }
-            if quiet >= 10 && spoken < 6 {
+            if quiet >= 3200 && spoken < 1920 {
                 spoken = 0;
             }
         }
@@ -458,10 +465,19 @@ mod tests {
         let quiet = meter.level.load(Ordering::Relaxed);
         read_audio(samples(15000, 8).as_slice(), &meter).unwrap();
         assert!(quiet > 0 && meter.level.load(Ordering::Relaxed) > quiet);
-        let mut phrase = sample;
-        phrase.extend(samples(0, 66));
+        let mut phrase = samples(245, 240);
         read_audio(phrase.as_slice(), &meter).unwrap();
-        assert_eq!(meter.level.load(Ordering::Relaxed), 0);
+        assert!(!meter.ended.load(Ordering::Relaxed));
+        phrase.extend(sample);
+        phrase.extend(samples(245, 149));
+        read_audio(phrase.as_slice(), &meter).unwrap();
+        assert!(!meter.ended.load(Ordering::Relaxed));
+        phrase.extend(samples(1500, 1));
+        phrase.extend(samples(245, 149));
+        read_audio(phrase.as_slice(), &meter).unwrap();
+        assert!(!meter.ended.load(Ordering::Relaxed));
+        phrase.extend(samples(245, 1));
+        read_audio(phrase.as_slice(), &meter).unwrap();
         assert!(meter.ended.load(Ordering::Relaxed));
     }
 }

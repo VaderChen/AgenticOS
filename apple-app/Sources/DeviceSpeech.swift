@@ -52,7 +52,7 @@ enum DeviceSpeech {
     }
 
     func transcribe(_ stream: SpeechAudioStream, analyzer: SpeechAnalyzer,
-                    update: @escaping @MainActor (String) -> Void) async throws -> String {
+                    update: @escaping @MainActor (String, Double) -> Void) async throws -> String {
         try await withTaskCancellationHandler {
             async let collected = results(update: update)
             do {
@@ -71,18 +71,18 @@ enum DeviceSpeech {
         }
     }
 
-    private func results(update: @MainActor (String) -> Void) async throws -> String {
+    private func results(update: @MainActor (String, Double) -> Void) async throws -> String {
         var transcript = SpeechTranscript()
         switch self {
         case .dictation(let transcriber):
             for try await result in transcriber.results {
                 transcript.append(String(result.text.characters), at: result.range, final: result.isFinal)
-                await update(transcript.text)
+                await update(transcript.text, result.range.end.seconds)
             }
         case .transcription(let transcriber):
             for try await result in transcriber.results {
                 transcript.append(String(result.text.characters), at: result.range, final: result.isFinal)
-                await update(transcript.text)
+                await update(transcript.text, result.range.end.seconds)
             }
         }
         return transcript.text

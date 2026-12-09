@@ -1,0 +1,211 @@
+diff --git a/uc.c b/uc.c
+--- a/uc.c
++++ b/uc.c
+@@ -6,6 +6,9 @@
+ #if defined(UNICORN_HAS_OSXKERNEL)
+ #include <libkern/libkern.h>
+ #else
++#if defined(UNICORN_HAS_ARM64) && defined(__aarch64__)
++#include <arm_neon.h>
++#endif
+ #include <stddef.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -1265,6 +1268,197 @@
+     return (count == size);
+ }
+ 
++#ifdef UNICORN_HAS_ARM64
++struct aos_glyph_row {
++    const uint8_t *code;
++    size_t length;
++    uint64_t start, resume;
++    uint64_t calls, bytes;
++};
++
++enum { AOS_EDGE_TILE_WIDTH = 8, AOS_EDGE_TILE_BYTES = 256, AOS_MAX_ROW_PIXELS = 4096,
++       AOS_MAX_TILE_COLUMNS = AOS_MAX_ROW_PIXELS / AOS_EDGE_TILE_WIDTH };
++
++static bool aos_glyph_overlap(const void *first, size_t first_size, const void *second, size_t second_size)
++{
++    uintptr_t a = (uintptr_t)first, b = (uintptr_t)second;
++    return a <= b ? b - a < first_size : a - b < second_size;
++}
++
++static void aos_glyph_pixels(uint32_t *pixels, const uint8_t *alpha, size_t count, uint32_t solid, bool bar)
++{
++#if defined(__aarch64__)
++    uint8x8_t foreground[4] = {
++        vdup_n_u8(solid), vdup_n_u8(solid >> 8), vdup_n_u8(solid >> 16), vdup_n_u8(solid >> 24)
++    };
++    for (; count >= 8; pixels += 8, alpha += 8, count -= 8) {
++        uint8x8_t mask = vld1_u8(alpha);
++        if (!vmaxv_u8(mask)) {
++            continue;
++        }
++        uint8x8_t inverse = vmvn_u8(mask);
++        uint8x8_t keep = vceqz_u8(mask);
++        uint8x8x4_t channels = vld4_u8((const uint8_t *)pixels);
++        for (unsigned channel = 0; channel < (bar ? 4U : 3U); channel++) {
++            uint16x8_t product = vmull_u8(channels.val[channel], inverse);
++            product = vmlal_u8(product, foreground[channel], mask);
++            uint16x8_t rounded = vaddq_u16(product, vdupq_n_u16(128));
++            channels.val[channel] = vbsl_u8(keep, channels.val[channel],
++                                           vaddhn_u16(rounded, vshrq_n_u16(rounded, 8)));
++        }
++        if (!bar) {
++            channels.val[3] = vand_u8(channels.val[3], keep);
++        }
++        vst4_u8((uint8_t *)pixels, channels);
++    }
++#endif
++    uint32_t rb = solid & aos_channel_mask, ga = (solid >> 8) & aos_channel_mask;
++    for (size_t i = 0; i < count; i++) {
++        if (alpha[i]) {
++            pixels[i] = alpha[i] == 255 ? solid : aos_blend_pixel(pixels[i], rb, ga, alpha[i], bar);
++        }
++    }
++}
++
++static bool aos_glyph_clear_edges(uc_engine *uc, uint64_t index_base, uint64_t stack,
++                                 uint32_t index_row, uint32_t slot_row, uint32_t left, uint32_t count,
++                                 const uint8_t *alpha, const uint32_t *pixels)
++{
++    const uint32_t first = left / AOS_EDGE_TILE_WIDTH;
++    const uint32_t last = (left + count - 1) / AOS_EDGE_TILE_WIDTH;
++    const size_t index_bytes = (last - first + 1) * sizeof(uint16_t);
++    uint64_t index_offset = ((uint64_t)index_row + first) * sizeof(uint16_t);
++    if ((index_base | index_offset) % 2 || index_base > UINT64_MAX - index_offset ||
++        index_row >= AOS_MAX_TILE_COLUMNS * AOS_MAX_TILE_COLUMNS ||
++        slot_row >= 64 || slot_row % AOS_EDGE_TILE_WIDTH) {
++        return false;
++    }
++
++    /* 原始迴圈每次從堆疊載入圖磚位址。若寫入範圍可能改動該值，交回原指令。 */
++    if (stack > UINT64_MAX - 8) {
++        return false;
++    }
++    const uint8_t *saved_tiles = aos_bulk_ram(uc, stack + 8, sizeof(uint64_t), UC_PROT_READ);
++    if (!saved_tiles || aos_glyph_overlap(saved_tiles, sizeof(uint64_t), pixels, count * 4)) {
++        return false;
++    }
++    uint64_t tiles_base;
++    memcpy(&tiles_base, saved_tiles, sizeof(tiles_base));
++
++    const uint16_t *indices = (const uint16_t *)aos_bulk_ram(uc, index_base + index_offset,
++                                                            index_bytes, UC_PROT_READ);
++    if (!indices || aos_glyph_overlap(indices, index_bytes, pixels, count * 4)) {
++        return false;
++    }
++    unsigned first_id = UINT16_MAX, last_id = 0;
++    for (uint32_t tile = 0; tile <= last - first; tile++) {
++        unsigned id = indices[tile];
++        if (id) {
++            first_id = MIN(first_id, id);
++            last_id = MAX(last_id, id);
++        }
++    }
++    if (!last_id) {
++        return true;
++    }
++
++    uint64_t tile_offset = first_id * AOS_EDGE_TILE_BYTES + slot_row * sizeof(uint32_t);
++    size_t tile_span = (last_id - first_id) * AOS_EDGE_TILE_BYTES + AOS_EDGE_TILE_WIDTH * sizeof(uint32_t);
++    if (tiles_base % 4 || tiles_base > UINT64_MAX - tile_offset) {
++        return false;
++    }
++    uint8_t *tile_memory = aos_bulk_ram(uc, tiles_base + tile_offset, tile_span, UC_PROT_WRITE);
++    if (!tile_memory || aos_glyph_overlap(tile_memory, tile_span, pixels, count * 4) ||
++        aos_glyph_overlap(tile_memory, tile_span, alpha, count) ||
++        aos_glyph_overlap(tile_memory, tile_span, indices, index_bytes) ||
++        aos_glyph_overlap(tile_memory, tile_span, saved_tiles, sizeof(tiles_base))) {
++        return false;
++    }
++
++    for (uint32_t i = 0; i < count;) {
++        uint32_t column = left + i, offset = column % AOS_EDGE_TILE_WIDTH;
++        uint32_t width = MIN(count - i, AOS_EDGE_TILE_WIDTH - offset);
++        unsigned id = indices[column / AOS_EDGE_TILE_WIDTH - first];
++        if (id) {
++            uint32_t *slots = (uint32_t *)(tile_memory + (id - first_id) * AOS_EDGE_TILE_BYTES) + offset;
++            for (uint32_t j = 0; j < width; j++) {
++                if (alpha[i + j]) {
++                    slots[j] = 0;
++                }
++            }
++        }
++        i += width;
++    }
++    return true;
++}
++
++static void aos_glyph_row_hook(uc_engine *uc, uint64_t address, uint32_t size, void *opaque)
++{
++    (void)address;
++    (void)size;
++    struct aos_glyph_row *glyph = opaque;
++    static const int registers[] = {
++        UC_ARM64_REG_X8, UC_ARM64_REG_X20, UC_ARM64_REG_X11, UC_ARM64_REG_X12, UC_ARM64_REG_X2,
++        UC_ARM64_REG_X4, UC_ARM64_REG_X5, UC_ARM64_REG_X17, UC_ARM64_REG_X18, UC_ARM64_REG_X3,
++        UC_ARM64_REG_X14, UC_ARM64_REG_X15, UC_ARM64_REG_X16, UC_ARM64_REG_SP,
++    };
++    uint64_t right_reg, left_reg, bar, solid, rb, green, row, source, layers, skip_edges;
++    uint64_t indices, index_row, slot_row, stack;
++    void *values[] = {&right_reg, &left_reg, &bar, &solid, &rb, &green, &row, &source,
++                      &layers, &skip_edges, &indices, &index_row, &slot_row, &stack};
++    if (uc_reg_read_batch(uc, registers, values, ARRAY_SIZE(registers)) != UC_ERR_OK) {
++        return;
++    }
++    uint32_t left = (uint32_t)left_reg, right = (uint32_t)right_reg;
++    if (right <= left || right > AOS_MAX_ROW_PIXELS || bar > 1 || skip_edges > 1 ||
++        green > 255 || (rb & ~aos_channel_mask) ||
++        solid != (rb | (green << 8) | (bar ? 0xff000000 : 0)) ||
++        row % 4 || row > UINT64_MAX - (uint64_t)left * 4 || source > UINT64_MAX - left ||
++        !aos_direct_memory(uc)) {
++        return;
++    }
++
++    const uint8_t *code = aos_bulk_ram(uc, glyph->start, glyph->length, UC_PROT_EXEC);
++    if (!code || memcmp(code, glyph->code, glyph->length)) {
++        return;
++    }
++    size_t count = right - left, bytes = count * sizeof(uint32_t);
++    uint32_t *pixels = (uint32_t *)aos_bulk_ram(uc, row + left * 4, bytes, UC_PROT_READ | UC_PROT_WRITE);
++    const uint8_t *alpha = aos_bulk_ram(uc, source + left, count, UC_PROT_READ);
++    if (!pixels || !alpha || aos_glyph_overlap(pixels, bytes, alpha, count)) {
++        return;
++    }
++
++    /* 半透明圖層取色會更新桌面共用狀態，整列交回原始函式。 */
++    if (!bar && (uint32_t)layers) {
++        for (size_t i = 0; i < count; i++) {
++            uint32_t old = pixels[i];
++            if (alpha[i] && alpha[i] != 255 && old >> 24 == 254 && (old & 0xffffff) < (uint32_t)layers) {
++                return;
++            }
++        }
++    }
++    if (!skip_edges && !aos_glyph_clear_edges(uc, indices, stack, (uint32_t)index_row,
++                                             (uint32_t)slot_row, left, (uint32_t)count, alpha, pixels)) {
++        return;
++    }
++    aos_glyph_pixels(pixels, alpha, count, (uint32_t)solid, bar);
++    glyph->calls++;
++    glyph->bytes += bytes;
++    uc_reg_write(uc, UC_ARM64_REG_PC, &glyph->resume);
++}
++
++UNICORN_EXPORT
++uc_err uc_aos_glyph_row_install(uc_engine *uc, uc_hook *hook, uint64_t entry, struct aos_glyph_row *glyph)
++{
++    if (uc->arch != UC_ARCH_ARM64 || !glyph || !glyph->code || glyph->length != 0x34c ||
++        glyph->start % 4 || entry - glyph->start != 0x1d4 || glyph->resume - glyph->start != 0x330) {
++        return UC_ERR_ARG;
++    }
++    return uc_hook_add(uc, hook, UC_HOOK_CODE, aos_glyph_row_hook, glyph, entry, entry);
++}
++#endif
++
+ uc_err uc_vmem_translate(uc_engine *uc, uint64_t address, uc_prot prot,
+                               uint64_t *paddress)
+ {

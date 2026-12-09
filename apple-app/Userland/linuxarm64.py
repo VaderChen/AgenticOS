@@ -173,6 +173,10 @@ class LinuxProcess:
             self.native_orb.install(acceleration)
         if "bulkMemory" in acceleration:
             self.native_memory.install(self.uc, acceleration["bulkMemory"])
+        if "edgeClear" in acceleration and os.getenv("AGENTICOS_INTERPRETED_EDGE_CLEAR") != "1":
+            self.native_memory.install_edge_clear(self.uc, acceleration["edgeClear"])
+        if "glyphRow" in acceleration and os.getenv("AGENTICOS_INTERPRETED_GLYPH_ROW") != "1":
+            self.native_memory.install_glyph_row(self.uc, acceleration["glyphRow"])
         if "rectangleFill" in acceleration:
             self.native_memory.install_rectangle(self.uc, acceleration["rectangleFill"])
         if "glowFill" in acceleration and os.getenv("AGENTICOS_INTERPRETED_GLOW_FILL") != "1":

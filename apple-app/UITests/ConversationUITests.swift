@@ -106,7 +106,7 @@ final class iPadDesktopUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchEnvironment["AGENTICOS_PROFILE_DESKTOP"] = "1"
         for key in ["AGENTICOS_INTERPRETED_RECTANGLE", "AGENTICOS_INTERPRETED_DESKTOP_BLEND",
-                    "AGENTICOS_INTERPRETED_DAMAGE"] {
+                    "AGENTICOS_INTERPRETED_DAMAGE", "AGENTICOS_INTERPRETED_GLYPH_ROW", "AGENTICOS_INTERPRETED_EDGE_CLEAR"] {
             if ProcessInfo.processInfo.environment[key] == "1" {
                 app.launchEnvironment[key] = "1"
             }
