@@ -105,7 +105,7 @@ void serial_poll(void) { /* 訊息以同一執行緒中的完整 frame 交付。
 void send_frame(char type, const char *text) {
     switch (type) {
     case '^': case 'c': case 'Q': case 'N': case 'O': case 'L': case 'A': case 'X':
-    case '?': case 'V': case 'G': case 'r': case '@': case '\a': break;
+    case '?': case 'V': case 'G': case 'J': case 'r': case '@': case '\a': break;
     default: return;
     }
     char *copy = strndup(text, AOS_FRAME_LIMIT);

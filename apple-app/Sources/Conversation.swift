@@ -42,6 +42,20 @@ final class Conversation {
 
     @discardableResult
     func send(_ draft: String, settings: ProviderSettings, linuxTool: URL? = nil) async -> Bool {
+        await send(draft) { prompt in
+            try await client.answer(prompt: prompt, history: entries, settings: settings, linuxTool: linuxTool)
+        }
+    }
+
+    @discardableResult
+    func send(_ draft: String, model: LocalModel, file: URL) async -> Bool {
+        await send(draft) { prompt in
+            let reply = try await LocalInference.shared.reply(to: prompt, history: entries, model: model, file: file)
+            return [TranscriptEntry(kind: .user, text: prompt), TranscriptEntry(kind: .assistant, text: reply)]
+        }
+    }
+
+    private func send(_ draft: String, answer: (String) async throws -> [TranscriptEntry]) async -> Bool {
         let prompt = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard storageAvailable, !sending, !prompt.isEmpty else { return false }
         sending = true
@@ -52,7 +66,7 @@ final class Conversation {
             sending = false
         }
         do {
-            let turn = try await client.answer(prompt: prompt, history: entries, settings: settings, linuxTool: linuxTool)
+            let turn = try await answer(prompt)
             try Task.checkCancellation()
             let updated = entries + turn
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

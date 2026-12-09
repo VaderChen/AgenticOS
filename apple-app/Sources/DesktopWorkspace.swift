@@ -204,10 +204,15 @@ struct DesktopWorkspace: View {
 
     @AppStorage("responsesBaseURL") private var providerURL = "https://api.openai.com/v1"
     @AppStorage("responsesModel") private var providerModel = ""
+    @AppStorage("localModelID") private var localModelID = ""
+    @State private var localModels = LocalModels()
     @State private var apiKey = ""
     @State private var showSettings = false
     @State private var audio = DesktopAudio()
     @State private var voiceRequest: UUID?
+    @State private var voiceTask: Task<Void, Never>?
+    @State private var voiceModelProgress: Progress?
+    @State private var voiceLanguage = "zh-TW"
     @State private var speaking = false
     @State private var pendingDeletion: DesktopWorkspaceState.Environment?
     @Environment(\.displayScale) private var displayScale
@@ -230,6 +235,10 @@ struct DesktopWorkspace: View {
     private var connection: ProviderSettings {
         ProviderSettings(baseURL: providerURL, model: providerModel, apiKey: apiKey)
     }
+    private var localModel: LocalModel? {
+        localModels.catalog.first { $0.id == localModelID && localModels.installed.contains($0.id) }
+    }
+
     private var displayMode: DesktopDisplayMode {
         var area = displayPoints
         #if os(macOS)
@@ -309,6 +318,20 @@ struct DesktopWorkspace: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .top) {
+            if let voiceModelProgress {
+                HStack {
+                    ProgressView(voiceModelProgress)
+                    Button("取消", role: .cancel, action: cancelVoice)
+                }
+                .padding(14)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                .frame(maxWidth: 430)
+                .padding()
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("下載語音辨識模型")
+            }
+        }
         .background {
             GeometryReader { geometry in
                 Color.clear
@@ -352,8 +375,18 @@ struct DesktopWorkspace: View {
             Text("「\(environment.installation.name)」的安裝、資料卷和對話紀錄將一併刪除。")
             #endif
         }
+        .onChange(of: localModelID) { _, _ in
+            if state.ready { publishModel() }
+        }
         .sheet(isPresented: $showSettings) {
-            ProviderSettingsView(connection: connection) { settings in
+            ProviderSettingsView(connection: connection, local: LocalModelSettings(
+                models: localModels, selected: $localModelID,
+                selectedModel: {
+                    publishModel()
+                    showSettings = false
+                }
+            )) { settings in
+                localModelID = ""
                 providerURL = settings.baseURL
                 providerModel = settings.model
                 apiKey = settings.apiKey
@@ -435,13 +468,19 @@ struct DesktopWorkspace: View {
                 .disabled(!state.ready)
                 .accessibilityIdentifier("desktop-keyboard")
             #endif
+            Button(voiceRequest == nil ? "聽寫" : "停止聽寫", systemImage: "mic") {
+                toggleVoice(language: voiceLanguage, send: false)
+            }
+            .disabled(!state.ready)
+            .accessibilityIdentifier("desktop-dictation")
             Button(speaking ? "停止朗讀" : "朗讀回覆", systemImage: speaking ? "stop.circle" : "speaker.wave.2") {
                 playReply(stop: speaking)
             }
             .disabled(state.conversation?.entries.contains { $0.kind == .assistant } != true || voiceRequest != nil)
             .accessibilityIdentifier("desktop-read-reply")
             Button("模型設定", systemImage: "slider.horizontal.3") { showSettings = true }
-                .disabled(state.conversation?.sending == true)
+                .disabled(!state.ready || state.conversation?.sending == true)
+                .accessibilityIdentifier("desktop-model-settings")
             Button("啟動選單", systemImage: "square.grid.2x2") { state.returnToSelection() }
                 .disabled(state.returningToSelection || state.conversation?.sending == true)
             #if os(iOS)
@@ -484,7 +523,7 @@ struct DesktopWorkspace: View {
             switch type {
             case 94: // ^ desktop-ready
                 state.post(72, "1") // H
-                state.post(71, "zh-TW") // G
+                state.post(71, voiceLanguage) // G
                 state.post(64, "advanced") // @
                 publishModel()
                 showHistory()
@@ -496,6 +535,8 @@ struct DesktopWorkspace: View {
                 showHistory()
             case 78: // N
                 state.notice = "目前使用單一對話紀錄。"
+            case 74: // J
+                voiceLanguage = text
             case 63, 86: // ? 或 V
                 toggleVoice(language: text, send: type == 63)
             case 7: // HOME_PLAYBACK
@@ -516,17 +557,21 @@ struct DesktopWorkspace: View {
             audio.finishInput()
             return
         }
-        guard voiceRequest == nil, let conversation = state.conversation else { return }
+        if voiceRequest != nil {
+            cancelVoice()
+            return
+        }
+        guard let conversation = state.conversation else { return }
         let id = UUID()
         voiceRequest = id
         state.notice = nil
         state.post(80, "1")
-        Task {
+        voiceTask = Task {
             do {
-                try await DesktopAudio.authorizeInput()
-                guard voiceRequest == id, state.conversation === conversation else { return }
                 let locale = language.isEmpty || language == "system" ? Locale.current.identifier : language
-                try audio.startInput(language: locale, meter: { state.post(44, String($0)) }) { result in
+                try await audio.startInput(language: locale, progress: { progress in
+                    if voiceRequest == id { voiceModelProgress = progress }
+                }, meter: { state.post(44, String($0)) }) { result in
                     guard voiceRequest == id, state.conversation === conversation else { return }
                     voiceRequest = nil
                     state.post(80, "0")
@@ -539,11 +584,14 @@ struct DesktopWorkspace: View {
                         voiceFailed(error)
                     }
                 }
+                guard voiceRequest == id, state.conversation === conversation else { return }
+                voiceTask = nil
                 state.post(83, "recording")
                 state.post(80, "R")
             } catch {
                 guard voiceRequest == id, state.conversation === conversation else { return }
                 voiceRequest = nil
+                voiceTask = nil
                 state.post(80, "0")
                 voiceFailed(error)
             }
@@ -576,19 +624,26 @@ struct DesktopWorkspace: View {
         }
     }
 
-    private func stopAudio() {
+    private func cancelVoice() {
         if voiceRequest != nil, state.started {
             state.post(80, "0")
             state.post(83, "ready")
         }
         voiceRequest = nil
+        voiceTask?.cancel()
+        voiceTask = nil
+        voiceModelProgress = nil
         audio.cancelInput()
+    }
+
+    private func stopAudio() {
+        cancelVoice()
         audio.stopSpeech()
     }
 
     private func publishModel() {
         let connected = (try? connection.endpoint()) != nil
-        state.post(66, connected ? providerModel : "") // B
+        state.post(66, localModel?.alias ?? (connected ? providerModel : "")) // B
     }
 
     private func showHistory() {
@@ -603,7 +658,8 @@ struct DesktopWorkspace: View {
     private func answer(_ text: String) {
         let settings = connection
         guard let conversation = state.conversation, let environment = state.current else { return }
-        guard (try? settings.endpoint()) != nil else {
+        let local = localModel
+        guard local != nil || (try? settings.endpoint()) != nil else {
             state.post(80, "0")
             showSettings = true
             return
@@ -611,7 +667,12 @@ struct DesktopWorkspace: View {
         state.notice = nil
         state.post(80, "1")
         Task {
-            let success = await conversation.send(text, settings: settings, linuxTool: environment.installation.linuxTool)
+            let success: Bool
+            if let local {
+                success = await conversation.send(text, model: local, file: localModels.file(for: local))
+            } else {
+                success = await conversation.send(text, settings: settings, linuxTool: environment.installation.linuxTool)
+            }
             guard state.conversation === conversation else { return }
             if success {
                 state.post(75) // K

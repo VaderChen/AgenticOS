@@ -273,17 +273,21 @@ struct ProviderSettingsView: View {
     @State private var apiKey: String
     @State private var validationMessage: String?
     let onSave: (ProviderSettings) -> Void
+    let local: LocalModelSettings?
 
-    init(connection: ProviderSettings, onSave: @escaping (ProviderSettings) -> Void) {
+    init(connection: ProviderSettings, local: LocalModelSettings? = nil,
+         onSave: @escaping (ProviderSettings) -> Void) {
         _baseURL = State(initialValue: connection.baseURL)
         _model = State(initialValue: connection.model)
         _apiKey = State(initialValue: connection.apiKey)
         self.onSave = onSave
+        self.local = local
     }
 
     var body: some View {
         NavigationStack {
             Form {
+                if let local { local }
                 Section("Responses API") {
                     TextField("API 基底網址", text: $baseURL)
                         #if os(iOS)
@@ -330,6 +334,79 @@ struct ProviderSettingsView: View {
             onSave(settings)
         } catch {
             validationMessage = error.localizedDescription
+        }
+    }
+}
+
+
+struct LocalModelSettings: View {
+    @Bindable var models: LocalModels
+    @Binding var selected: String
+    let selectedModel: () -> Void
+    @State private var deleting: LocalModel?
+
+    var body: some View {
+        Section("本地 AI") {
+            if models.catalog.isEmpty {
+                Text("這部裝置沒有可安裝的本地 AI 模型。").foregroundStyle(.secondary)
+            }
+            ForEach(models.catalog) { model in
+                HStack {
+                    VStack(alignment: .leading) {
+                        Text(model.alias)
+                        Text(ByteCountFormatter.string(fromByteCount: model.weight.bytes, countStyle: .file))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if models.installed.contains(model.id) {
+                        Button(selected == model.id ? "使用中" : "使用") {
+                            selected = model.id
+                            selectedModel()
+                        }
+                        .disabled(selected == model.id || models.downloading != nil)
+                        .accessibilityIdentifier("use-local-model-\(model.id)")
+                        Button("移除", role: .destructive) { deleting = model }
+                            .disabled(models.downloading != nil)
+                    } else if models.downloading == model.id {
+                        Button("取消", role: .cancel, action: models.cancelDownload)
+                    } else {
+                        Button("下載") {
+                            models.download(model) { selected = model.id }
+                        }
+                        .disabled(models.downloading != nil)
+                        .accessibilityIdentifier("download-local-model-\(model.id)")
+                    }
+                }
+                .buttonStyle(.borderless)
+                if models.downloading == model.id {
+                    if models.checking {
+                        ProgressView("驗證模型")
+                    } else if let progress = models.progress {
+                        ProgressView(progress).accessibilityLabel("下載本地 AI 模型")
+                    } else {
+                        ProgressView("準備下載模型")
+                    }
+                }
+            }
+            if let error = models.error {
+                Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.red)
+            }
+        }
+        .alert("移除本地模型？", isPresented: Binding(
+            get: { deleting != nil }, set: { if !$0 { deleting = nil } }
+        ), presenting: deleting) { model in
+            Button("取消", role: .cancel) {}
+            Button("移除", role: .destructive) {
+                do {
+                    try models.remove(model)
+                    if selected == model.id { selected = "" }
+                    Task { await LocalInference.shared.unload() }
+                } catch {
+                    models.error = error.localizedDescription
+                }
+            }
+        } message: { model in
+            Text("「\(model.alias)」的模型檔將從這部裝置移除。")
         }
     }
 }
