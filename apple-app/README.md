@@ -7,7 +7,7 @@ macOS 與 iPadOS 共用啟動選單、環境管理和 ARM64 Linux 使用者空�
 - 從「安裝 AgenticOS ARM64」可安裝多套 Linux 發行版並個別啟動。每套有自己的 `linux-root`、AgenticFS 資料卷和對話紀錄，存於 App 的 Application Support `AgenticOS/Environments/<UUID>`。桌面的「電源 → 立即關機」會結束本次 Linux 工作階段並回到系統環境選單。刪除前會顯示所選環境的確認視窗。
 - Linux 執行層用 Unicorn 執行 CPU 指令。專案實作 ELF 載入、Linux 系統呼叫轉接、隔離檔案路徑及 `fbdev`、`evdev` 裝置。macOS 的 AppKit 顯示 framebuffer 並轉送鍵鼠。iPadOS 內嵌 Python 與 Unicorn 的 TCI 解譯器，透過圖形工作程序 ABI 將桌面合成、對話光帶和三角形場景提交給 Metal。相容層和 Metal 共用畫素記憶體。`fbdev` 提交後由 Metal 顯示畫面，UIKit 轉送觸控。 [Unicorn API](https://github.com/unicorn-engine/unicorn/blob/master/include/unicorn/unicorn.h) · [在 iOS 嵌入 Python](https://docs.python.org/3.14/using/ios.html)
 - 測試覆蓋原始桌面程式的視窗、對話光帶、主控台鍵鼠和資料卷。Linux 透過標準 rtnetlink 與 sysfs 列舉有線介面 `eth0`，IPv4／IPv6 的 TCP 與 UDP socket 由 Apple 系統處理。DNS 與可讀取的路由資訊取自 Apple 系統。iPad 的 Wi‑Fi 與實體網路連線由 iPadOS 管理。
-- 桌面和工具列的「聽寫」使用裝置麥克風。iPadOS 26、macOS 26 以上會在首次使用時下載所選語言的裝置端語音模型，之後可離線辨識。工具列的「朗讀回覆」透過系統音訊輸出。一般 Linux 音訊裝置、Vulkan 應用程式、服務管理、子程序和完整 `agenticos --linux-desktop` 服務程序尚待支援。
+- 桌面麥克風與工具列的「語音對話」使用裝置麥克風。iPadOS 26、macOS 26 以上會在首次使用時下載所選語言的裝置端語音模型，之後可離線辨識。工具列的「朗讀回覆」透過系統音訊輸出。一般 Linux 音訊裝置、Vulkan 應用程式、服務管理、子程序和完整 `agenticos --linux-desktop` 服務程序尚待支援。
 - 「模型設定 → 本地 AI」可從 AgenticOS 模型目錄下載適合裝置記憶體的 GGUF。App 核對檔案大小與 SHA-256，並透過內建 llama.cpp 執行推論。支援 Metal 的 Apple 裝置會將模型運算交給 GPU。權重由同一部裝置的環境共用，對話紀錄由各環境分別儲存。
 - 模型設定接受 OpenAI 相容的 `/v1/responses` API。一般連線使用 HTTPS，Mac 本機模型可用 `http://127.0.0.1`。API 金鑰只保留在目前程序的記憶體中。
 - 模型可呼叫 `linux_uname`，由 Swift 執行層載入安裝內的靜態 ARM64 ELF。執行層提供該工具所需的 A64 指令與 Linux ABI `uname`、`write`、`exit`，並將結果回送模型。 [Arm ELF ABI](https://github.com/ARM-software/abi-aa/blob/main/aaelf64/aaelf64.rst) · [Linux 系統呼叫慣例](https://man7.org/linux/man-pages/man2/syscall.2.html)
@@ -42,7 +42,7 @@ xcodebuild -project AgenticOS.xcodeproj -scheme AgenticOS -configuration Debug \
 
 本地模型下載完成後會自動供目前桌面的對話使用。要切換模型，可在「模型設定」選擇已安裝模型，或儲存 Responses API 設定。模型安裝請從 App 工具列進入。Linux 發行套件內的 Alpine 安裝器依賴 APK 與 OpenRC，目前由 App 提供模型下載及推論。
 
-iPad 初次聽寫時，先允許 AgenticOS 使用麥克風並等待語音資源下載，開始收音後再說話。再次點擊「停止聽寫」會將辨識結果填回目前的桌面輸入欄位。[Apple 裝置端語音資源](https://developer.apple.com/documentation/speech/assetinventory)
+iPad 首次使用語音時，先允許 AgenticOS 使用麥克風並等待語音資源下載。錄音期間會顯示即時轉錄。「語音對話」在再次點擊麥克風停止錄音後，會將辨識文字送給目前選用的模型。桌面文字輸入欄位的聽寫會把辨識文字填回欄位，供使用者編輯。[Apple 裝置端語音資源](https://developer.apple.com/documentation/speech/assetinventory)
 
 「主控台」會送出 Linux `F9`，「鍵盤」讓使用者以 iPad 鍵盤輸入桌面文字。Xcode 的 `AgenticOSUITests/iPadDesktopUITests/testInstallTouchAndRestoreDesktop` 實機測試會寫入 `/ipad-resume.txt`，從客體電源選單關機，確認回到 OS 選單，再重開 App 並讀回檔案。
 

@@ -4,7 +4,7 @@ import Speech
 @MainActor
 final class DesktopAudio: NSObject, AVSpeechSynthesizerDelegate {
     enum InputError: LocalizedError, Equatable {
-        case microphonePermission, speechPermission, unavailable, noSpeech
+        case microphonePermission, speechPermission, unavailable, noSpeech, audioFormat, audioOverrun
 
         case download(String)
 
@@ -14,6 +14,8 @@ final class DesktopAudio: NSObject, AVSpeechSynthesizerDelegate {
             case .speechPermission: return "請在系統設定允許 AgenticOS 使用語音辨識。"
             case .unavailable: return "目前語言的裝置端語音辨識無法使用。"
             case .download(let reason): return "無法安裝裝置端語音模型。\(reason)"
+            case .audioFormat: return "目前的音訊格式無法供語音辨識使用。"
+            case .audioOverrun: return "語音辨識來不及處理錄音，請再試一次。"
             case .noSpeech: return "沒有辨識到語音，請再試一次。"
             }
         }
@@ -26,8 +28,8 @@ final class DesktopAudio: NSObject, AVSpeechSynthesizerDelegate {
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var recognizer: SFSpeechRecognizer?
     private var recognition: SFSpeechRecognitionTask?
-    private var transcribe: (() -> Void)?
-    private var closeRecording: (() -> Void)?
+    private var endStream: (() -> Void)?
+    private var captureEnded: (() -> Void)?
     private var analysis: Task<Void, Never>?
     private var captureID: UUID?
     private var transcript = ""
@@ -42,6 +44,7 @@ final class DesktopAudio: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     func startInput(language: String, progress: (Progress?) -> Void, meter: @escaping (Int) -> Void,
+                    preview: @escaping (String) -> Void, captureEnded: @escaping () -> Void,
                     completion: @escaping (Result<String, Error>) -> Void) async throws {
         cancelInput()
         stopSpeech()
@@ -53,21 +56,24 @@ final class DesktopAudio: NSObject, AVSpeechSynthesizerDelegate {
             try Task.checkCancellation()
             let engine = try inputEngine()
             do {
-                let recording = try SpeechRecording(format: engine.inputNode.outputFormat(forBus: 0))
-                let id = try startRecording(engine, meter: meter, write: recording.append, completion: completion)
-                closeRecording = recording.remove
-                transcribe = { [weak self] in
-                    recording.close()
-                    self?.analysis = Task { [weak self] in
-                        do {
-                            let text = try await model.transcribe(recording.url)
+                let (analyzer, stream) = try await model.prepare(format: engine.inputNode.outputFormat(forBus: 0))
+                try Task.checkCancellation()
+                let id = try startRecording(engine, meter: meter, write: stream.append, completion: completion)
+                self.captureEnded = captureEnded
+                endStream = stream.finish
+                analysis = Task { [weak self] in
+                    do {
+                        let text = try await model.transcribe(stream, analyzer: analyzer) { [weak self] text in
                             guard let self, self.captureID == id else { return }
                             self.transcript = text
-                            self.completeInput(error: nil)
-                        } catch {
-                            guard let self, self.captureID == id else { return }
-                            self.completeInput(error: error)
+                            preview(text)
                         }
+                        guard let self, self.captureID == id else { return }
+                        self.transcript = text
+                        self.completeInput(error: nil)
+                    } catch {
+                        guard let self, self.captureID == id else { return }
+                        self.completeInput(error: error)
                     }
                 }
             } catch {
@@ -90,6 +96,7 @@ final class DesktopAudio: NSObject, AVSpeechSynthesizerDelegate {
         request.shouldReportPartialResults = true
         request.taskHint = .dictation
         let id = try startRecording(engine, meter: meter, write: request.append, completion: completion)
+        self.captureEnded = captureEnded
         self.request = request
         self.recognizer = recognizer
         recognition = recognizer.recognitionTask(with: request) { [weak self] result, error in
@@ -97,7 +104,10 @@ final class DesktopAudio: NSObject, AVSpeechSynthesizerDelegate {
             let final = result?.isFinal == true
             Task { @MainActor in
                 guard let self, self.captureID == id else { return }
-                if let text { self.transcript = text }
+                if let text {
+                    self.transcript = text
+                    preview(text)
+                }
                 if final || error != nil { self.completeInput(error: error) }
             }
         }
@@ -166,8 +176,9 @@ final class DesktopAudio: NSObject, AVSpeechSynthesizerDelegate {
         engine.stop()
         self.engine = nil
         deadline?.cancel()
-        if let transcribe {
-            transcribe()
+        captureEnded?()
+        if let endStream {
+            endStream()
             deadline = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(30))
                 if !Task.isCancelled, self?.captureID == id { self?.completeInput(error: URLError(.timedOut)) }
@@ -193,9 +204,9 @@ final class DesktopAudio: NSObject, AVSpeechSynthesizerDelegate {
         engine = nil
         analysis?.cancel()
         analysis = nil
-        closeRecording?()
-        closeRecording = nil
-        transcribe = nil
+        endStream?()
+        endStream = nil
+        captureEnded = nil
         recognition?.cancel()
         recognition = nil
         recognizer = nil
@@ -208,8 +219,13 @@ final class DesktopAudio: NSObject, AVSpeechSynthesizerDelegate {
     private func completeInput(error: Error?) {
         let text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
         let completion = finishCapture
+        let streaming = endStream != nil
         cancelInput()
-        completion?(text.isEmpty ? .failure(error ?? InputError.noSpeech) : .success(text))
+        if let error, streaming || text.isEmpty {
+            completion?(.failure(error))
+        } else {
+            completion?(text.isEmpty ? .failure(InputError.noSpeech) : .success(text))
+        }
     }
 
     func speak(_ text: String, locale: String, ended: @escaping () -> Void) throws {
@@ -253,39 +269,5 @@ final class DesktopAudio: NSObject, AVSpeechSynthesizerDelegate {
         #if os(iOS)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         #endif
-    }
-}
-
-
-// 音訊僅在這次聽寫期間存在，停止或離開桌面後清除。
-private final class SpeechRecording {
-    let url = URL.temporaryDirectory.appending(path: "agenticos-dictation-\(UUID().uuidString).caf")
-    private let lock = NSLock()
-    private var file: AVAudioFile?
-
-    init(format: AVAudioFormat) throws {
-        guard format.sampleRate > 0, format.channelCount > 0 else { throw DesktopAudio.InputError.unavailable }
-        do {
-            file = try AVAudioFile(forWriting: url, settings: format.settings,
-                                   commonFormat: format.commonFormat, interleaved: format.isInterleaved)
-        } catch {
-            remove()
-            throw error
-        }
-    }
-
-    deinit { remove() }
-
-    func append(_ buffer: AVAudioPCMBuffer) throws {
-        try lock.withLock { try file?.write(from: buffer) }
-    }
-
-    func close() {
-        lock.withLock { file = nil }
-    }
-
-    func remove() {
-        close()
-        try? FileManager.default.removeItem(at: url)
     }
 }

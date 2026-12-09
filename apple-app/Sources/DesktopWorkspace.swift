@@ -212,6 +212,8 @@ struct DesktopWorkspace: View {
     @State private var voiceRequest: UUID?
     @State private var voiceTask: Task<Void, Never>?
     @State private var voiceModelProgress: Progress?
+    @State private var voiceStatus = ""
+    @State private var voicePreview = ""
     @State private var voiceLanguage = "zh-TW"
     @State private var speaking = false
     @State private var pendingDeletion: DesktopWorkspaceState.Environment?
@@ -254,6 +256,7 @@ struct DesktopWorkspace: View {
                 desktopToolbar
                 DesktopCanvasSurface(linuxDesktop: state.linuxDesktop, onTick: update, onAttach: attached)
                     .overlay { if !state.ready { BootSplashView() } }
+                    .overlay(alignment: .top) { voiceBanner }
                 #else
                 if let desktop = state.linuxDesktop {
                     if showDesktopControls { desktopToolbar }
@@ -262,6 +265,7 @@ struct DesktopWorkspace: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(.black)
                         .overlay { if !state.ready { BootSplashView() } }
+                        .overlay(alignment: .top) { voiceBanner }
                         .ignoresSafeArea(edges: showDesktopControls ? [] : .all)
                 }
                 #endif
@@ -318,20 +322,6 @@ struct DesktopWorkspace: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .overlay(alignment: .top) {
-            if let voiceModelProgress {
-                HStack {
-                    ProgressView(voiceModelProgress)
-                    Button("取消", role: .cancel, action: cancelVoice)
-                }
-                .padding(14)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
-                .frame(maxWidth: 430)
-                .padding()
-                .accessibilityElement(children: .contain)
-                .accessibilityLabel("下載語音辨識模型")
-            }
-        }
         .background {
             GeometryReader { geometry in
                 Color.clear
@@ -453,6 +443,34 @@ struct DesktopWorkspace: View {
         #endif
     }
 
+    @ViewBuilder
+    private var voiceBanner: some View {
+        if voiceRequest != nil {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text(voiceStatus).font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Button("取消", role: .cancel, action: cancelVoice)
+                }
+                if let voiceModelProgress {
+                    ProgressView(voiceModelProgress)
+                        .accessibilityLabel("下載語音辨識模型")
+                }
+                if !voicePreview.isEmpty {
+                    Text(voicePreview)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .lineLimit(3)
+                        .accessibilityIdentifier("desktop-voice-transcript")
+                }
+            }
+            .padding(14)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+            .frame(maxWidth: 430)
+            .padding()
+            .accessibilityElement(children: .contain)
+        }
+    }
+
     private var desktopToolbar: some View {
         HStack {
             Text(state.current?.installation.name ?? "AgenticOS").font(.headline)
@@ -468,10 +486,10 @@ struct DesktopWorkspace: View {
                 .disabled(!state.ready)
                 .accessibilityIdentifier("desktop-keyboard")
             #endif
-            Button(voiceRequest == nil ? "聽寫" : "停止聽寫", systemImage: "mic") {
-                toggleVoice(language: voiceLanguage, send: false)
+            Button(voiceRequest == nil ? "語音對話" : "停止錄音", systemImage: "mic") {
+                toggleVoice(language: voiceLanguage, send: true)
             }
-            .disabled(!state.ready)
+            .disabled(!state.ready || state.conversation?.sending == true || (voiceRequest != nil && !audio.recording))
             .accessibilityIdentifier("desktop-dictation")
             Button(speaking ? "停止朗讀" : "朗讀回覆", systemImage: speaking ? "stop.circle" : "speaker.wave.2") {
                 playReply(stop: speaking)
@@ -552,40 +570,51 @@ struct DesktopWorkspace: View {
 
     private func toggleVoice(language: String, send: Bool) {
         if audio.recording {
-            state.post(80, "1")
-            state.post(83, "decoding")
             audio.finishInput()
             return
         }
-        if voiceRequest != nil {
-            cancelVoice()
-            return
-        }
-        guard let conversation = state.conversation else { return }
+        guard language != "stop", voiceRequest == nil, let conversation = state.conversation, !conversation.sending else { return }
         let id = UUID()
         voiceRequest = id
+        voiceStatus = "準備錄音"
+        voicePreview = ""
         state.notice = nil
         state.post(80, "1")
         voiceTask = Task {
             do {
                 let locale = language.isEmpty || language == "system" ? Locale.current.identifier : language
                 try await audio.startInput(language: locale, progress: { progress in
-                    if voiceRequest == id { voiceModelProgress = progress }
-                }, meter: { state.post(44, String($0)) }) { result in
+                    guard voiceRequest == id else { return }
+                    voiceModelProgress = progress
+                    voiceStatus = progress == nil ? "準備錄音" : "下載語音辨識模型"
+                }, meter: { state.post(44, String($0)) }, preview: { text in
+                    if voiceRequest == id { voicePreview = text }
+                }, captureEnded: {
+                    guard voiceRequest == id else { return }
+                    voiceStatus = "正在完成語音辨識"
+                    state.post(83, "decoding")
+                    state.post(80, "1")
+                }) { result in
                     guard voiceRequest == id, state.conversation === conversation else { return }
                     voiceRequest = nil
+                    voiceTask = nil
                     state.post(80, "0")
                     switch result {
                     case .success(let transcript):
                         state.post(83, "ready")
-                        if send { answer(transcript) }
-                        else { state.post(86, transcript) }
+                        if send, localModel != nil || (try? connection.endpoint()) != nil {
+                            answer(transcript)
+                        } else {
+                            state.post(86, transcript)
+                            if send { showSettings = true }
+                        }
                     case .failure(let error):
                         voiceFailed(error)
                     }
                 }
                 guard voiceRequest == id, state.conversation === conversation else { return }
                 voiceTask = nil
+                voiceStatus = send ? "錄音中，停止後送出" : "錄音中，停止後填入文字"
                 state.post(83, "recording")
                 state.post(80, "R")
             } catch {
