@@ -10,11 +10,13 @@ AgenticOS は、ホーム画面から AI アシスタントに話しかけられ
 
 ## インストールメディアを選ぶ
 
-| デバイス | インストールメディア | サイズ |
+| デバイス | インストール方法 | サイズ |
 | --- | --- | ---: |
 | Intel または AMD の x64 UEFI 搭載 PC、x64 仮想マシン | [x64 標準 ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/X64/standard/AgenticOS-X64-standard.iso) | 367.3 MiB |
 | ARM64 UEFI 仮想マシン | [ARM64 標準 ISO](https://backup.mars-cloud.com/apps/agenticos/stable/installer/ARM64/standard/AgenticOS-ARM64-standard.iso) | 389.6 MiB |
 | Lenovo Tab P10（root 権限が必要、参考用） | [タブレットへのインストール、USB 復旧、OTA 更新](ota/README.md) | ボード用パッケージによる |
+| Apple シリコン搭載 Mac（macOS 14 以降） | [Apple アプリのプロトタイプ（Xcode でビルド）](#apple-app) | ビルド内容による |
+| iPad（iPadOS 17 以降） | [Apple アプリのプロトタイプ（Xcode で署名して実機にインストール）](#apple-app) | ビルド内容による |
 
 両 ISO とも対応するアーキテクチャの UEFI 仮想マシンで起動し、グラフィカルインストーラーを確認しています。P10 は専用カーネルと起動イメージを使い、内蔵 eMMC から起動します。
 
