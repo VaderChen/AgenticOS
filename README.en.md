@@ -6,7 +6,7 @@
 
 AgenticOS is a Linux operating system with an AI assistant on its home screen. Tap the microphone to ask a question, or switch to the desktop to continue a conversation, inspect the system or build an app with a keyboard and mouse. The x64 and ARM64 editions share a native desktop and Rust services.
 
-**[Download the installation ISOs](https://github.com/VaderChen/AgenticOS/releases/latest)** · [Quick installation](#quick-installation) · [Online updates](#online-updates) · [Desktop and apps](#desktop-and-apps) · [Technical manual (繁體中文)](TECHNICAL.md)
+**[Download the installation ISOs](https://github.com/VaderChen/AgenticOS/releases/latest)** · [Quick installation](#quick-installation) · [Online updates](#online-updates) · [Desktop and apps](#desktop-and-apps) · [Apple app](#apple-app) · [Technical manual (繁體中文)](TECHNICAL.md)
 
 ## Choose installation media
 
@@ -51,6 +51,10 @@ To run the Agent locally, skip online provider setup during installation and cho
 | Search shared agent memory | Open System Settings → System → Global Memory and select the search icon to search keys or contents. |
 | Enter credentials for the agent | The agent can prefill the entry name and connection details, then open Credential Vault so you can enter the password or key locally. |
 | Build an app | Ask the desktop assistant to make a to-do list app, then open or uninstall it from Apps. You can also import an existing `.aosapp`. [Calculator](apps/calculator.aosapp) · [3D viewer](apps/solid.aosapp) |
+
+## Apple App
+
+The AgenticOS Apple app is a development prototype for Apple silicon Macs running macOS 14 or later and iPads running iPadOS 17 or later. Install and launch separate ARM64 Linux desktop environments inside the app, then use a keyboard and mouse, touch, or voice. The app can connect to an OpenAI-compatible Responses API or run GGUF models locally with llama.cpp. [Build instructions, iPad setup and supported features](apple-app/README.en.md)
 
 ## System architecture
 

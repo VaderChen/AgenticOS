@@ -6,7 +6,7 @@
 
 AgenticOS 是以 AI 助理為主畫面的 Linux 作業系統。你可以按下麥克風說出問題，也可以切到桌面，用鍵盤和滑鼠處理對話、查詢系統或開發 App。x64 與 ARM64 共用一套原生桌面和 Rust 服務。
 
-**[下載安裝 ISO](https://github.com/VaderChen/AgenticOS/releases/latest)** · [快速安裝](#快速安裝) · [線上更新](#線上更新) · [桌面與應用程式](#桌面與應用程式) · [技術手冊](TECHNICAL.md)
+**[下載安裝 ISO](https://github.com/VaderChen/AgenticOS/releases/latest)** · [快速安裝](#快速安裝) · [線上更新](#線上更新) · [桌面與應用程式](#桌面與應用程式) · [Apple App](#apple-app) · [技術手冊](TECHNICAL.md)
 
 ## 選擇安裝媒體
 
@@ -51,6 +51,10 @@ x64 與 ARM64 使用 Linux LTS 核心。Chrome 和 WebView 在系統具備沙箱
 | 查找 Agent 共用記憶 | 開啟「系統設定 → 系統 → 全局記憶」，點搜尋圖示即可查詢鍵名或內容。 |
 | 輸入 Agent 所需的憑證 | Agent 可預填項目名稱與連線資訊，並開啟「憑證金庫」讓你在本機輸入帳密或金鑰。 |
 | 建立自己的 App | 在桌面對話輸入「做一個待辦清單 App」，再從「應用程式」開啟或卸載。也可以匯入既有的 `.aosapp`。[計算機範例](apps/calculator.aosapp) · [3D 檢視器範例](apps/solid.aosapp) |
+
+## Apple App
+
+AgenticOS Apple App 是供 Apple 晶片 Mac（macOS 14 以上）與 iPad（iPadOS 17 以上）使用的開發原型。可在 App 內安裝和啟動獨立的 ARM64 Linux 桌面環境，以鍵鼠、觸控或語音操作。AI 可連接 OpenAI 相容的 Responses API，也可用 llama.cpp 執行本機 GGUF 模型。 [建置方式、iPad 實機安裝與支援範圍](apple-app/README.md)
 
 ## 系統架構
 

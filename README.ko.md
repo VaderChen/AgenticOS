@@ -6,7 +6,7 @@
 
 AgenticOS는 홈 화면에서 AI 비서와 대화할 수 있는 Linux 운영 체제입니다. 마이크를 눌러 질문하거나 데스크톱으로 전환해 키보드와 마우스로 대화를 이어 가고, 시스템을 점검하고, 앱을 개발할 수 있습니다. x64와 ARM64 버전은 같은 네이티브 데스크톱과 Rust 서비스를 사용합니다.
 
-**[설치 ISO 다운로드](https://github.com/VaderChen/AgenticOS/releases/latest)** · [빠른 설치](#빠른-설치) · [온라인 업데이트](#온라인-업데이트) · [데스크톱과 앱](#데스크톱과-앱) · [기술 설명서(중국어 번체)](TECHNICAL.md)
+**[설치 ISO 다운로드](https://github.com/VaderChen/AgenticOS/releases/latest)** · [빠른 설치](#빠른-설치) · [온라인 업데이트](#온라인-업데이트) · [데스크톱과 앱](#데스크톱과-앱) · [Apple 앱](#apple-app) · [기술 설명서(중국어 번체)](TECHNICAL.md)
 
 ## 설치 미디어 선택
 
@@ -51,6 +51,10 @@ Agent를 로컬에서 실행하려면 설치 중 온라인 공급자 설정을 �
 | 에이전트의 공유 메모리 검색 | 시스템 설정에서 시스템 → 전역 메모리를 열고 검색 아이콘을 눌러 키 이름이나 내용을 검색합니다. |
 | 에이전트에 필요한 자격 증명 입력 | 에이전트가 이름과 연결 정보를 미리 채우고 자격 증명 보관함을 엽니다. 비밀번호나 키는 기기에서 직접 입력합니다. |
 | 앱 만들기 | 데스크톱에서 ‘할 일 목록 앱을 만들어 줘’라고 요청하세요. ‘앱’에서 실행하거나 제거할 수 있고 기존 `.aosapp` 파일도 가져올 수 있습니다. [계산기](apps/calculator.aosapp) · [3D 뷰어](apps/solid.aosapp) |
+
+## Apple App
+
+AgenticOS Apple 앱은 macOS 14 이상이 설치된 Apple Silicon Mac과 iPadOS 17 이상이 설치된 iPad용 개발 프로토타입입니다. 앱 안에서 독립적인 ARM64 Linux 데스크톱 환경을 설치하고 실행한 뒤 키보드와 마우스, 터치 또는 음성으로 조작할 수 있습니다. OpenAI 호환 Responses API에 연결하거나 llama.cpp로 GGUF 모델을 기기에서 직접 실행할 수 있습니다. [빌드 방법, 실제 iPad 설치 및 지원 기능](apple-app/README.ko.md)
 
 ## 시스템 구조
 
