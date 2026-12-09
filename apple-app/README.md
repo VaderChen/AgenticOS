@@ -1,10 +1,12 @@
 # AgenticOS Apple App 原型
 
+[繁體中文](README.md) · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md)
+
 macOS 與 iPadOS 共用啟動選單、環境管理和 ARM64 Linux 使用者空間相容層，直接啟動發行套件內的 `agenticos-desktop` ELF。macOS 在安裝時驗證並解包 APK。iPadOS 使用建置時從已簽章 APK 解出的資料包，App 安裝時核對資料包及 ELF 的 SHA-256。
 
 ## 目前功能
 
-- 從「安裝 AgenticOS ARM64」可安裝多套 Linux 發行版並個別啟動。每套有自己的 `linux-root`、AgenticFS 資料卷和對話紀錄，存於 App 的 Application Support `AgenticOS/Environments/<UUID>`。桌面的「電源 → 立即關機」會結束本次 Linux 工作階段並回到系統環境選單。刪除前會顯示所選環境的確認視窗。
+- 從「安裝 AgenticOS ARM64」可安裝多套 AgenticOS ARM64 環境並個別啟動。每套有自己的 `linux-root`、AgenticFS 資料卷和對話紀錄，存於 App 的 Application Support `AgenticOS/Environments/<UUID>`。桌面的「電源 → 立即關機」會結束本次 Linux 工作階段並回到系統環境選單。刪除前會顯示所選環境的確認視窗。
 - Linux 執行層用 Unicorn 執行 CPU 指令。專案實作 ELF 載入、Linux 系統呼叫轉接、隔離檔案路徑及 `fbdev`、`evdev` 裝置。macOS 的 AppKit 顯示 framebuffer 並轉送鍵鼠。iPadOS 內嵌 Python 與 Unicorn 的 TCI 解譯器，透過圖形工作程序 ABI 將桌面合成、對話光帶和三角形場景提交給 Metal。相容層和 Metal 共用畫素記憶體。`fbdev` 提交後由 Metal 顯示畫面，UIKit 轉送觸控。 [Unicorn API](https://github.com/unicorn-engine/unicorn/blob/master/include/unicorn/unicorn.h) · [在 iOS 嵌入 Python](https://docs.python.org/3.14/using/ios.html)
 - 測試覆蓋原始桌面程式的視窗、對話光帶、主控台鍵鼠和資料卷。Linux 透過標準 rtnetlink 與 sysfs 列舉有線介面 `eth0`，IPv4／IPv6 的 TCP 與 UDP socket 由 Apple 系統處理。DNS 與可讀取的路由資訊取自 Apple 系統。iPad 的 Wi‑Fi 與實體網路連線由 iPadOS 管理。
 - 桌面麥克風與工具列的「語音對話」使用裝置麥克風。iPadOS 26、macOS 26 以上會在首次使用時下載所選語言的裝置端語音模型，之後可離線辨識。工具列的「朗讀回覆」透過系統音訊輸出。一般 Linux 音訊裝置、Vulkan 應用程式、服務管理、子程序和完整 `agenticos --linux-desktop` 服務程序尚待支援。
@@ -30,21 +32,23 @@ open .build/mac-arm64/Build/Products/Debug/AgenticOS.app
 
 ## iPadOS 實機
 
-從 `apple-app/` 執行 `sh Scripts/prepare-ipad-userland.sh`。腳本會準備鎖定版本的嵌入式 Python、只包含 AArch64 CPU 的 Unicorn 解譯器，以及已驗證的 ARM64 Linux 資料包。使用已登記且開啟開發者模式的 iPad，將下列指令中的識別碼與團隊替換為實際設定。
+從 `apple-app/` 執行 `sh Scripts/prepare-ipad-userland.sh`。腳本會準備鎖定版本的嵌入式 Python、只包含 AArch64 CPU 的 Unicorn 解譯器，以及已驗證的 ARM64 Linux 資料包。使用已登記且開啟開發者模式的 iPad，將下列指令中的 DEVICE_ID 與 TEAM_ID 替換為裝置及開發團隊識別碼。
 
 ```sh
 xcodebuild -project AgenticOS.xcodeproj -scheme AgenticOS -configuration Debug \
-  -destination 'platform=iOS,id=裝置識別碼' -derivedDataPath .build/ipad-arm64 \
-  DEVELOPMENT_TEAM=團隊識別碼 -allowProvisioningUpdates build
+  -destination 'platform=iOS,id=DEVICE_ID' -derivedDataPath .build/ipad-arm64 \
+  DEVELOPMENT_TEAM=TEAM_ID -allowProvisioningUpdates build
 ```
 
-裝好 App 後安裝一套 ARM64 環境並啟動。桌面預設全螢幕，五指同時放在桌面並向內抓握會顯示工具列。按工具列的「全螢幕」可再次隱藏工具列。若五指抓握被 iPadOS 用於返回主畫面，可到「設定 → 多工處理與手勢」關閉四指與五指 App 切換。視窗大小由 iPadOS 的多工設定管理。[Apple iPad 手勢設定](https://support.apple.com/guide/ipad/change-multitasking-gestures-settings-ipad-ipad2q9j404h2/ipados)
+也可以在 Xcode 選取這台 iPad，按 Run 安裝並開啟 App。接著安裝一套 ARM64 環境並啟動。桌面預設全螢幕，五指同時放在桌面並向內抓握會顯示工具列。按工具列的「全螢幕」可再次隱藏工具列。若五指抓握被 iPadOS 用於返回主畫面，可到「設定 → 多工處理與手勢」關閉四指與五指 App 切換。視窗大小由 iPadOS 的多工設定管理。[Apple iPad 手勢設定](https://support.apple.com/guide/ipad/change-multitasking-gestures-settings-ipad-ipad2q9j404h2/ipados)
 
 本地模型下載完成後會自動供目前桌面的對話使用。要切換模型，可在「模型設定」選擇已安裝模型，或儲存 Responses API 設定。模型安裝請從 App 工具列進入。Linux 發行套件內的 Alpine 安裝器依賴 APK 與 OpenRC，目前由 App 提供模型下載及推論。
 
 iPad 首次使用語音時，先允許 AgenticOS 使用麥克風並等待語音資源下載。錄音期間會顯示即時轉錄。說話後連續停頓 3 秒會自動結束錄音，也可再次點擊麥克風立即結束。「語音對話」會將辨識文字送給目前選用的模型。全螢幕對話頁會先顯示問題，接著顯示並朗讀模型的回答。桌面文字輸入欄位的聽寫會把辨識文字填回欄位，供使用者編輯。[Apple 裝置端語音資源](https://developer.apple.com/documentation/speech/assetinventory)
 
 「主控台」會送出 Linux `F9`，「鍵盤」讓使用者以 iPad 鍵盤輸入桌面文字。Xcode 的 `AgenticOSUITests/iPadDesktopUITests/testInstallTouchAndRestoreDesktop` 實機測試會寫入 `/ipad-resume.txt`，從客體電源選單關機，確認回到 OS 選單，再重開 App 並讀回檔案。
+
+## 顯示與效能診斷
 
 macOS 和 iPadOS 啟動 Linux 桌面時，會把目前顯示區域換算成實體像素，設定 framebuffer 並用同一尺寸轉換滑鼠與觸控座標。ARM64 與 X64 PC 使用 Linux framebuffer 回報的面板模式。三條路徑共用邏輯桌面的縮放規則，保留介面可操作的尺寸。執行中調整 App 視窗時，會按比例呈現目前畫面。Linux 在下次啟動讀取更新後的 framebuffer 模式。
 
@@ -61,6 +65,8 @@ iPad App 會以所在螢幕的更新率設定顯示節奏，將 `CADisplayLink` 
 反鋸齒的單像素、四象限混色和狀態列填色通過發行版指令比對後，交給 Apple CPU 處理。Linux 負責裁切、圖層取色及邊緣索引的配置。`native_bulk_memory` 會記錄 `coverage_pixel`、`coverage_quadrants` 和 `status_fill` 的執行次數。使用 `TEST_RUNNER_AGENTICOS_INTERPRETED_DESKTOP_BLEND=1` 可關閉這三個路徑，用相同的拖曳測試比對。
 
 字型繪製沿用 Linux 桌面的裁切和色序。通過指令與記憶體檢查的字型列，由 Apple CPU 的 NEON 指令一次混合八個像素。需要讀取底層圖層時，整列沿用桌面的取色流程。用 `TEST_RUNNER_AGENTICOS_INTERPRETED_GLYPH_ROW=1` 重跑拖曳測試，即可與原始路徑比較。`desktop.log` 的 `operation=glyph_row` 記錄實際處理的列數和涵蓋的位元組數。
+
+清除已配置的反鋸齒邊緣資料時，Apple CPU 可批次處理通過記憶體權限與範圍檢查的區塊。可在 `desktop.log` 查看 `operation=edge_clear`，並用 `TEST_RUNNER_AGENTICOS_INTERPRETED_EDGE_CLEAR=1` 比對解譯路徑。
 
 指令與記憶體配置通過比對時，未使用外部圖層的桌面可在 Apple CPU 上執行畫面變更比對。尺寸、格式或圖層改變時，由 Linux 管理畫格記憶體。`native_damage` 記錄原生比對次數和處理時間。`testDesktopWindowDragging` 在實機拖動桌面視窗並擷取畫面，可用 `TEST_RUNNER_AGENTICOS_INTERPRETED_DAMAGE=1` 切換至解譯路徑做對照。拖曳樣本的畫格間隔包含 Linux 重繪、變更比對及觸控事件處理，可搭配 `present_ms` 和 `ipad_drawable_presented` 分辨每幀處理時間和實際上螢幕時間。
 
@@ -79,7 +85,7 @@ python3 Scripts/native-desktop-smoke.py \
 
 ```sh
 python3 Scripts/smoke.py \
-  --app .build/mac/Build/Products/Debug/AgenticOS.app \
+  --app .build/mac-arm64/Build/Products/Debug/AgenticOS.app \
   --base-url http://127.0.0.1:8080/v1 --model qwen3-local
 ```
 
