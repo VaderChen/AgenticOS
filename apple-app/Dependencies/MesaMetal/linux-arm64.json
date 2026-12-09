@@ -1,0 +1,642 @@
+[
+  {
+    "package": "gcc-14-base",
+    "file": "pool/main/g/gcc-14/gcc-14-base_14.2.0-19_arm64.deb",
+    "sha256": "34ee90679b018c0e64234747a4c4c0ae6b7f63541115037465a8627c2dfbc594",
+    "members": {
+      "usr/share/doc/gcc-14-base/copyright": [
+        "licenses/gcc-14-base.txt"
+      ]
+    }
+  },
+  {
+    "package": "libbsd0",
+    "file": "pool/main/libb/libbsd/libbsd0_0.12.2-2_arm64.deb",
+    "sha256": "6827c1b3ad8dcbf3478803f9150359433e3376a3bde01c4503888a22eb3924e3",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libbsd.so.0.12.2": [
+        "lib/libbsd.so.0"
+      ],
+      "usr/share/doc/libbsd0/copyright": [
+        "licenses/libbsd0.txt"
+      ]
+    }
+  },
+  {
+    "package": "libc6",
+    "file": "pool/main/g/glibc/libc6_2.41-12+deb13u5_arm64.deb",
+    "sha256": "0966fc3da1a26cc57647c68b5736f791b6e7eb498173a7993f63b6c89b4ed4f5",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1": [
+        "lib/ld-linux-aarch64.so.1"
+      ],
+      "usr/lib/aarch64-linux-gnu/libc.so.6": [
+        "lib/libc.so.6"
+      ],
+      "usr/lib/aarch64-linux-gnu/libm.so.6": [
+        "lib/libm.so.6"
+      ],
+      "usr/share/doc/libc6/copyright": [
+        "licenses/libc6.txt"
+      ]
+    }
+  },
+  {
+    "package": "libdrm-amdgpu1",
+    "file": "pool/main/libd/libdrm/libdrm-amdgpu1_2.4.124-2_arm64.deb",
+    "sha256": "e36c72774cc215818b48ee2174c7ad1d9a2bf89a09cdee7a7a128d288d8eef43",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libdrm_amdgpu.so.1.124.0": [
+        "lib/libdrm_amdgpu.so.1"
+      ],
+      "usr/share/doc/libdrm-amdgpu1/copyright": [
+        "licenses/libdrm-amdgpu1.txt"
+      ]
+    }
+  },
+  {
+    "package": "libdrm2",
+    "file": "pool/main/libd/libdrm/libdrm2_2.4.124-2_arm64.deb",
+    "sha256": "b535506630bb6a9a616bc07caf3b29915f980d8c3437852fb96ea64fb1a8a3f8",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libdrm.so.2.124.0": [
+        "lib/libdrm.so.2"
+      ],
+      "usr/share/doc/libdrm2/copyright": [
+        "licenses/libdrm2.txt"
+      ]
+    }
+  },
+  {
+    "package": "libedit2",
+    "file": "pool/main/libe/libedit/libedit2_3.1-20250104-1_arm64.deb",
+    "sha256": "496c31df89fac9cb7e98102fcc21daf887376dcd9914f6322c86dd5bd4360ff1",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libedit.so.2.0.75": [
+        "lib/libedit.so.2"
+      ],
+      "usr/share/doc/libedit2/copyright": [
+        "licenses/libedit2.txt"
+      ]
+    }
+  },
+  {
+    "package": "libegl-mesa0",
+    "file": "pool/main/m/mesa/libegl-mesa0_25.0.7-2+deb13u1_arm64.deb",
+    "sha256": "e344e0c87657d91ebfcb059bee3a3c87ba05871e2918079c3f9393665d4472af",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libEGL_mesa.so.0.0.0": [
+        "lib/libEGL_mesa.so.0"
+      ],
+      "usr/share/glvnd/egl_vendor.d/50_mesa.json": [
+        "egl_vendor.json"
+      ],
+      "usr/share/doc/libegl-mesa0/copyright": [
+        "licenses/libegl-mesa0.txt"
+      ]
+    }
+  },
+  {
+    "package": "libegl1",
+    "file": "pool/main/libg/libglvnd/libegl1_1.7.0-1+b2_arm64.deb",
+    "sha256": "b663ad1777df7ed8e320f897bbf678c2baef67f5458fe4a43195ac9b444c7afb",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libEGL.so.1.1.0": [
+        "lib/libEGL.so.1"
+      ],
+      "usr/share/doc/libegl1/copyright": [
+        "licenses/libegl1.txt"
+      ]
+    }
+  },
+  {
+    "package": "libelf1t64",
+    "file": "pool/main/e/elfutils/libelf1t64_0.192-4_arm64.deb",
+    "sha256": "815b4265c7d6c89c5bbad456bdeed7af893da6912c9d16cf4c581001927c0e37",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libelf-0.192.so": [
+        "lib/libelf.so.1"
+      ],
+      "usr/share/doc/libelf1t64/copyright": [
+        "licenses/libelf1t64.txt"
+      ]
+    }
+  },
+  {
+    "package": "libexpat1",
+    "file": "pool/main/e/expat/libexpat1_2.9.0-1~deb13u1_arm64.deb",
+    "sha256": "d9e1c50fcdad079fe16d77f1578adcc763be1bf7f2da7fa8adca7010b0c84c83",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libexpat.so.1.13.0": [
+        "lib/libexpat.so.1"
+      ],
+      "usr/share/doc/libexpat1/copyright": [
+        "licenses/libexpat1.txt"
+      ]
+    }
+  },
+  {
+    "package": "libffi8",
+    "file": "pool/main/libf/libffi/libffi8_3.4.8-2_arm64.deb",
+    "sha256": "d84a783b818f2386627604e64b793eb4ac5bb9ea1ba321a194a1c9c82fe09a01",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libffi.so.8.1.4": [
+        "lib/libffi.so.8"
+      ],
+      "usr/share/doc/libffi8/copyright": [
+        "licenses/libffi8.txt"
+      ]
+    }
+  },
+  {
+    "package": "libgbm1",
+    "file": "pool/main/m/mesa/libgbm1_25.0.7-2+deb13u1_arm64.deb",
+    "sha256": "2beb8d20ca715a01b7b2352c1167c0d7097c9d8a486704a9a966f95d4077cdfc",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libgbm.so.1.0.0": [
+        "lib/libgbm.so.1"
+      ],
+      "usr/share/doc/libgbm1/copyright": [
+        "licenses/libgbm1.txt"
+      ]
+    }
+  },
+  {
+    "package": "libgcc-s1",
+    "file": "pool/main/g/gcc-14/libgcc-s1_14.2.0-19_arm64.deb",
+    "sha256": "1108bc87879833d6d9a145f22a4a15cddb34e065b4b5f4b97bee586adbac2851",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libgcc_s.so.1": [
+        "lib/libgcc_s.so.1"
+      ]
+    }
+  },
+  {
+    "package": "libgl1-mesa-dri",
+    "file": "pool/main/m/mesa/libgl1-mesa-dri_25.0.7-2+deb13u1_arm64.deb",
+    "sha256": "628245ff9d8e4f11edb66c0854915018402853e0eb588343d472111f6c4fb582",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/dri/libdril_dri.so": [
+        "dri/zink_dri.so"
+      ],
+      "usr/share/doc/libgl1-mesa-dri/copyright": [
+        "licenses/libgl1-mesa-dri.txt"
+      ]
+    }
+  },
+  {
+    "package": "libgl1",
+    "file": "pool/main/libg/libglvnd/libgl1_1.7.0-1+b2_arm64.deb",
+    "sha256": "7943f99962aa3316515760bf44e66f0c15a3c813ad750b784b43e319fa2e6003",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libGL.so.1.7.0": [
+        "lib/libGL.so.1"
+      ],
+      "usr/share/doc/libgl1/copyright": [
+        "licenses/libgl1.txt"
+      ]
+    }
+  },
+  {
+    "package": "libgles2",
+    "file": "pool/main/libg/libglvnd/libgles2_1.7.0-1+b2_arm64.deb",
+    "sha256": "c727fa1746ed3e343d1a2917932363d71e961eacca0443a1e2296587e03c47fb",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libGLESv2.so.2.1.0": [
+        "lib/libGLESv2.so.2"
+      ],
+      "usr/share/doc/libgles2/copyright": [
+        "licenses/libgles2.txt"
+      ]
+    }
+  },
+  {
+    "package": "libglvnd0",
+    "file": "pool/main/libg/libglvnd/libglvnd0_1.7.0-1+b2_arm64.deb",
+    "sha256": "29ec7b8cf1c9a47055de643eb0a1921854e762b4789a7f3bc3b0dea498fd4da9",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libGLdispatch.so.0.0.0": [
+        "lib/libGLdispatch.so.0"
+      ],
+      "usr/share/doc/libglvnd0/copyright": [
+        "licenses/libglvnd0.txt"
+      ]
+    }
+  },
+  {
+    "package": "libglx-mesa0",
+    "file": "pool/main/m/mesa/libglx-mesa0_25.0.7-2+deb13u1_arm64.deb",
+    "sha256": "18c02afcdd88f547ba66d3ae9290f93ab155381bf8d96b0127f9028374acfc64",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libGLX_mesa.so.0.0.0": [
+        "lib/libGLX_mesa.so.0"
+      ],
+      "usr/share/doc/libglx-mesa0/copyright": [
+        "licenses/libglx-mesa0.txt"
+      ]
+    }
+  },
+  {
+    "package": "libglx0",
+    "file": "pool/main/libg/libglvnd/libglx0_1.7.0-1+b2_arm64.deb",
+    "sha256": "0245aafaac5e68ca9511f23c5bebf010327e63c65790c03dbb80bf14d485956d",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libGLX.so.0.0.0": [
+        "lib/libGLX.so.0"
+      ],
+      "usr/share/doc/libglx0/copyright": [
+        "licenses/libglx0.txt"
+      ]
+    }
+  },
+  {
+    "package": "libllvm19",
+    "file": "pool/main/l/llvm-toolchain-19/libllvm19_19.1.7-3+b1_arm64.deb",
+    "sha256": "8a48e1a49f7fcc3be74e697767d72902f4b03041401d1529bcfad1849df39148",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libLLVM.so.19.1": [
+        "lib/libLLVM.so.19.1"
+      ],
+      "usr/share/doc/libllvm19/copyright": [
+        "licenses/libllvm19.txt"
+      ]
+    }
+  },
+  {
+    "package": "liblzma5",
+    "file": "pool/main/x/xz-utils/liblzma5_5.8.1-1+deb13u2_arm64.deb",
+    "sha256": "88f3aa499dc30edf01b9209ab40f11e37edfbecef971f84f4721de1874ed4827",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/liblzma.so.5.8.1": [
+        "lib/liblzma.so.5"
+      ],
+      "usr/share/doc/liblzma5/copyright": [
+        "licenses/liblzma5.txt"
+      ]
+    }
+  },
+  {
+    "package": "libmd0",
+    "file": "pool/main/libm/libmd/libmd0_1.1.0-2+b1_arm64.deb",
+    "sha256": "772e86842fd3fa1816a0cfee4833a73996aaa550461491543b886b9c8f999052",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libmd.so.0.1.0": [
+        "lib/libmd.so.0"
+      ],
+      "usr/share/doc/libmd0/copyright": [
+        "licenses/libmd0.txt"
+      ]
+    }
+  },
+  {
+    "package": "libsensors5",
+    "file": "pool/main/l/lm-sensors/libsensors5_3.6.2-2_arm64.deb",
+    "sha256": "7469f1ccce8afdba33d3b11847d0ecdf2221805a0694dee21ee4d622e8f72145",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libsensors.so.5.0.0": [
+        "lib/libsensors.so.5"
+      ],
+      "usr/share/doc/libsensors5/copyright": [
+        "licenses/libsensors5.txt"
+      ]
+    }
+  },
+  {
+    "package": "libstdc++6",
+    "file": "pool/main/g/gcc-14/libstdc++6_14.2.0-19_arm64.deb",
+    "sha256": "6669b0c52a2e7c6af9adfdabce3ff6e286065cdfbc7b85280862b5f799daebee",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libstdc++.so.6.0.33": [
+        "lib/libstdc++.so.6"
+      ]
+    }
+  },
+  {
+    "package": "libtinfo6",
+    "file": "pool/main/n/ncurses/libtinfo6_6.5+20250216-2_arm64.deb",
+    "sha256": "2a747f7fff3c2347c357387a7133df997410f07ba1b1df1a1461a97bd7fbc2fc",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libtinfo.so.6.5": [
+        "lib/libtinfo.so.6"
+      ],
+      "usr/share/doc/libtinfo6/copyright": [
+        "licenses/libtinfo6.txt"
+      ]
+    }
+  },
+  {
+    "package": "libvulkan1",
+    "file": "pool/main/v/vulkan-loader/libvulkan1_1.4.309.0-1_arm64.deb",
+    "sha256": "f5f576d8b9e5703702a9f3254c8c5d130bef17da9db4aecd46ba86cec7a08930",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libvulkan.so.1.4.309": [
+        "lib/libvulkan.so.1"
+      ],
+      "usr/share/doc/libvulkan1/copyright": [
+        "licenses/libvulkan1.txt"
+      ]
+    }
+  },
+  {
+    "package": "libwayland-client0",
+    "file": "pool/main/w/wayland/libwayland-client0_1.23.1-3_arm64.deb",
+    "sha256": "8abdc649e46470548c545f827e16f52e1bc16d05d4a3794e6dedb2d74ce58c9a",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libwayland-client.so.0.23.1": [
+        "lib/libwayland-client.so.0"
+      ],
+      "usr/share/doc/libwayland-client0/copyright": [
+        "licenses/libwayland-client0.txt"
+      ]
+    }
+  },
+  {
+    "package": "libwayland-server0",
+    "file": "pool/main/w/wayland/libwayland-server0_1.23.1-3_arm64.deb",
+    "sha256": "062702d57cf07b42ab7f0fa1aac8bc3f605eb47f2f0b9ecb1614674140d79f1b",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libwayland-server.so.0.23.1": [
+        "lib/libwayland-server.so.0"
+      ],
+      "usr/share/doc/libwayland-server0/copyright": [
+        "licenses/libwayland-server0.txt"
+      ]
+    }
+  },
+  {
+    "package": "libx11-6",
+    "file": "pool/main/libx/libx11/libx11-6_1.8.12-1_arm64.deb",
+    "sha256": "646f2d3f2165c8eebceb7f4aaca31e97a818bb11a045964833a9f764b738bac2",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libX11.so.6.4.0": [
+        "lib/libX11.so.6"
+      ],
+      "usr/share/doc/libx11-6/copyright": [
+        "licenses/libx11-6.txt"
+      ]
+    }
+  },
+  {
+    "package": "libx11-xcb1",
+    "file": "pool/main/libx/libx11/libx11-xcb1_1.8.12-1_arm64.deb",
+    "sha256": "1eafaa4295e129d6a81e742ab8da43194daa6b916199923c8cef8ad358985894",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libX11-xcb.so.1.0.0": [
+        "lib/libX11-xcb.so.1"
+      ],
+      "usr/share/doc/libx11-xcb1/copyright": [
+        "licenses/libx11-xcb1.txt"
+      ]
+    }
+  },
+  {
+    "package": "libxau6",
+    "file": "pool/main/libx/libxau/libxau6_1.0.11-1_arm64.deb",
+    "sha256": "ac1061728670f4626adaa1288953a0e6fb801c9cae72ee1c3231e63e2609d23a",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libXau.so.6.0.0": [
+        "lib/libXau.so.6"
+      ],
+      "usr/share/doc/libxau6/copyright": [
+        "licenses/libxau6.txt"
+      ]
+    }
+  },
+  {
+    "package": "libxcb-dri3-0",
+    "file": "pool/main/libx/libxcb/libxcb-dri3-0_1.17.0-2+b1_arm64.deb",
+    "sha256": "247bf758dd78d6c285fdd47942ddacf4a3189fd50de4f0891c9bd9aea12da3a1",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libxcb-dri3.so.0.1.0": [
+        "lib/libxcb-dri3.so.0"
+      ],
+      "usr/share/doc/libxcb-dri3-0/copyright": [
+        "licenses/libxcb-dri3-0.txt"
+      ]
+    }
+  },
+  {
+    "package": "libxcb-glx0",
+    "file": "pool/main/libx/libxcb/libxcb-glx0_1.17.0-2+b1_arm64.deb",
+    "sha256": "a0d96ab5faea8fa1f3e095d6236597622a6b763f061f8f9fa23b77733608fdbc",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libxcb-glx.so.0.0.0": [
+        "lib/libxcb-glx.so.0"
+      ],
+      "usr/share/doc/libxcb-glx0/copyright": [
+        "licenses/libxcb-glx0.txt"
+      ]
+    }
+  },
+  {
+    "package": "libxcb-present0",
+    "file": "pool/main/libx/libxcb/libxcb-present0_1.17.0-2+b1_arm64.deb",
+    "sha256": "73521d715554a2230901d1d480465d6358b3083a5ce8801639595ffde6f31441",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libxcb-present.so.0.0.0": [
+        "lib/libxcb-present.so.0"
+      ],
+      "usr/share/doc/libxcb-present0/copyright": [
+        "licenses/libxcb-present0.txt"
+      ]
+    }
+  },
+  {
+    "package": "libxcb-randr0",
+    "file": "pool/main/libx/libxcb/libxcb-randr0_1.17.0-2+b1_arm64.deb",
+    "sha256": "dbeb78d1d032959fe65548758ab12bfc6bb5919ec2984c3d871496b52aef929a",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libxcb-randr.so.0.1.0": [
+        "lib/libxcb-randr.so.0"
+      ],
+      "usr/share/doc/libxcb-randr0/copyright": [
+        "licenses/libxcb-randr0.txt"
+      ]
+    }
+  },
+  {
+    "package": "libxcb-shm0",
+    "file": "pool/main/libx/libxcb/libxcb-shm0_1.17.0-2+b1_arm64.deb",
+    "sha256": "e9e871dc5d2f9265eb5d3028f0d0545cb6f8b748a68997b4c43f5a9416c7ead7",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libxcb-shm.so.0.0.0": [
+        "lib/libxcb-shm.so.0"
+      ],
+      "usr/share/doc/libxcb-shm0/copyright": [
+        "licenses/libxcb-shm0.txt"
+      ]
+    }
+  },
+  {
+    "package": "libxcb-sync1",
+    "file": "pool/main/libx/libxcb/libxcb-sync1_1.17.0-2+b1_arm64.deb",
+    "sha256": "eb428ac77daac9e5eea8a4e9ba48d1d78cc8ca400e415c8e4628cc729c6f4749",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libxcb-sync.so.1.0.0": [
+        "lib/libxcb-sync.so.1"
+      ],
+      "usr/share/doc/libxcb-sync1/copyright": [
+        "licenses/libxcb-sync1.txt"
+      ]
+    }
+  },
+  {
+    "package": "libxcb-xfixes0",
+    "file": "pool/main/libx/libxcb/libxcb-xfixes0_1.17.0-2+b1_arm64.deb",
+    "sha256": "19cdb8502827bc010993e69eaba09c670024976f7edd35b2b504bd646b141b0a",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libxcb-xfixes.so.0.0.0": [
+        "lib/libxcb-xfixes.so.0"
+      ],
+      "usr/share/doc/libxcb-xfixes0/copyright": [
+        "licenses/libxcb-xfixes0.txt"
+      ]
+    }
+  },
+  {
+    "package": "libxcb1",
+    "file": "pool/main/libx/libxcb/libxcb1_1.17.0-2+b1_arm64.deb",
+    "sha256": "d0178198e80ed4cacdececabe2c112ec88c7a9258cc11a55b8e267ab14a90d82",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libxcb.so.1.1.0": [
+        "lib/libxcb.so.1"
+      ],
+      "usr/share/doc/libxcb1/copyright": [
+        "licenses/libxcb1.txt"
+      ]
+    }
+  },
+  {
+    "package": "libxdmcp6",
+    "file": "pool/main/libx/libxdmcp/libxdmcp6_1.1.5-1_arm64.deb",
+    "sha256": "e10bbb0802181992ecf091e9425171850eee16068729c109214ba4924f81fb52",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libXdmcp.so.6.0.0": [
+        "lib/libXdmcp.so.6"
+      ],
+      "usr/share/doc/libxdmcp6/copyright": [
+        "licenses/libxdmcp6.txt"
+      ]
+    }
+  },
+  {
+    "package": "libxext6",
+    "file": "pool/main/libx/libxext/libxext6_1.3.4-1+b3_arm64.deb",
+    "sha256": "27cf208c6d2924b22ed3b9ceff304b992e1f07ef7b0ef00239585595581dac99",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libXext.so.6.4.0": [
+        "lib/libXext.so.6"
+      ],
+      "usr/share/doc/libxext6/copyright": [
+        "licenses/libxext6.txt"
+      ]
+    }
+  },
+  {
+    "package": "libxml2",
+    "file": "pool/main/libx/libxml2/libxml2_2.12.7+dfsg+really2.9.14-2.1+deb13u3_arm64.deb",
+    "sha256": "a66b9c960acef8ed9653223cbd00b155a92ebb758ea13a788c41609246c23bc7",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libxml2.so.2.9.14": [
+        "lib/libxml2.so.2"
+      ],
+      "usr/share/doc/libxml2/copyright": [
+        "licenses/libxml2.txt"
+      ]
+    }
+  },
+  {
+    "package": "libxshmfence1",
+    "file": "pool/main/libx/libxshmfence/libxshmfence1_1.3.3-1_arm64.deb",
+    "sha256": "34b494c83cebcf138d1f87c2cbdd5ee8efe9da2befbd69c2a025b0e214c64d2d",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libxshmfence.so.1.0.0": [
+        "lib/libxshmfence.so.1"
+      ],
+      "usr/share/doc/libxshmfence1/copyright": [
+        "licenses/libxshmfence1.txt"
+      ]
+    }
+  },
+  {
+    "package": "libxxf86vm1",
+    "file": "pool/main/libx/libxxf86vm/libxxf86vm1_1.1.4-1+b4_arm64.deb",
+    "sha256": "9ed4bb25e311486207eeaa609decc3905aa9071c4c7f2a605829e3a79ec88b83",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libXxf86vm.so.1.0.0": [
+        "lib/libXxf86vm.so.1"
+      ],
+      "usr/share/doc/libxxf86vm1/copyright": [
+        "licenses/libxxf86vm1.txt"
+      ]
+    }
+  },
+  {
+    "package": "libz3-4",
+    "file": "pool/main/z/z3/libz3-4_4.13.3-1_arm64.deb",
+    "sha256": "29a7b924a5a38c9ac4e2a64aa11586a9c54f26b579b18e4f75adf8f7c1106e45",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libz3.so.4": [
+        "lib/libz3.so.4"
+      ],
+      "usr/share/doc/libz3-4/copyright": [
+        "licenses/libz3-4.txt"
+      ]
+    }
+  },
+  {
+    "package": "libzstd1",
+    "file": "pool/main/libz/libzstd/libzstd1_1.5.7+dfsg-1_arm64.deb",
+    "sha256": "924540bd59fdbfa77a0604360efdaca54411a43daf11c7e002a3c64791b67448",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libzstd.so.1.5.7": [
+        "lib/libzstd.so.1"
+      ],
+      "usr/share/doc/libzstd1/copyright": [
+        "licenses/libzstd1.txt"
+      ]
+    }
+  },
+  {
+    "package": "mesa-libgallium",
+    "file": "pool/main/m/mesa/mesa-libgallium_25.0.7-2+deb13u1_arm64.deb",
+    "sha256": "a27576030704ff305adaef8bd143954b281680861d5bfe21aabd7d376a939149",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libgallium-25.0.7-2+deb13u1.so": [
+        "lib/libgallium-25.0.7-2+deb13u1.so"
+      ],
+      "usr/share/doc/mesa-libgallium/copyright": [
+        "licenses/mesa-libgallium.txt"
+      ]
+    }
+  },
+  {
+    "package": "mesa-vulkan-drivers",
+    "file": "pool/main/m/mesa/mesa-vulkan-drivers_25.0.7-2+deb13u1_arm64.deb",
+    "sha256": "b73e1b64f26d55c981339533f3eb64397fda4a8e86dd5593ed15e1c48711141d",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libvulkan_virtio.so": [
+        "lib/libvulkan_virtio.so"
+      ],
+      "usr/share/vulkan/icd.d/virtio_icd.json": [
+        "virtio_icd.json"
+      ],
+      "usr/share/doc/mesa-vulkan-drivers/copyright": [
+        "licenses/mesa-vulkan-drivers.txt"
+      ]
+    }
+  },
+  {
+    "package": "zlib1g",
+    "file": "pool/main/z/zlib/zlib1g_1.3.dfsg+really1.3.1-1+deb13u1_arm64.deb",
+    "sha256": "0e41b3d7ad8ad7fcd36dd4d61ca91a70018478fc4af652e044f4be770784ddff",
+    "members": {
+      "usr/lib/aarch64-linux-gnu/libz.so.1.3.1": [
+        "lib/libz.so.1"
+      ],
+      "usr/share/doc/zlib1g/copyright": [
+        "licenses/zlib1g.txt"
+      ]
+    }
+  }
+]

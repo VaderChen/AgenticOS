@@ -9,7 +9,7 @@ macOS 앱과 iPadOS 앱은 부팅 메뉴, 환경 관리자, ARM64 Linux 사용�
 - **AgenticOS ARM64 설치**를 선택하면 여러 환경을 만들고 각각 부팅할 수 있습니다. 각 환경의 `linux-root`, AgenticFS 데이터 볼륨, 대화 기록은 Application Support의 `AgenticOS/Environments/<UUID>` 아래에 저장됩니다. **전원 → 지금 종료**를 선택하면 Linux 세션을 닫고 환경 선택 메뉴로 돌아갑니다. 환경을 삭제할 때는 확인 대화상자가 표시됩니다.
 - Unicorn이 게스트 CPU 명령을 실행합니다. ELF 로더, Linux 시스템 호출 변환, 파일 경로 격리, `fbdev` 및 `evdev` 장치는 프로젝트에서 구현합니다. macOS에서는 AppKit이 프레임버퍼를 표시하고 키보드와 마우스 입력을 전달합니다. iPadOS에는 Python과 Unicorn TCI 인터프리터를 내장합니다. 그래픽 작업자 ABI를 통해 데스크톱 합성, 대화 화면의 빛 띠, 삼각형 장면을 Metal로 보냅니다. 호환 계층과 Metal은 픽셀 메모리를 공유합니다. Metal이 `fbdev` 갱신 결과를 표시하고 UIKit이 터치 입력을 전달합니다. [Unicorn API](https://github.com/unicorn-engine/unicorn/blob/master/include/unicorn/unicorn.h) · [iOS에 Python 내장하기](https://docs.python.org/3.14/using/ios.html)
 - 테스트 범위에는 데스크톱 창, 대화 화면의 빛 띠, 콘솔 키보드·마우스 입력, 데이터 볼륨이 포함됩니다. Linux는 rtnetlink와 sysfs를 통해 유선 인터페이스 `eth0`을 찾습니다. Apple 네트워크 스택이 IPv4·IPv6의 TCP·UDP 소켓을 처리하고 DNS 및 조회 가능한 경로 정보를 제공합니다. 실제 Wi-Fi 및 유선 연결은 iPadOS가 관리합니다.
-- 데스크톱의 마이크 버튼과 도구 막대의 **음성 대화**는 기기 마이크를 사용합니다. iPadOS 26 및 macOS 26 이상에서는 처음 사용할 때 선택한 언어의 음성 리소스를 다운로드하면 이후 오프라인으로 인식할 수 있습니다. **답변 읽어주기**는 시스템 오디오 출력을 사용합니다. 범용 Linux 오디오 장치, Vulkan 앱, 서비스 관리, 자식 프로세스, 전체 `agenticos --linux-desktop` 서비스는 개발 중입니다.
+- 데스크톱의 마이크 버튼과 도구 막대의 **음성 대화**는 기기 마이크를 사용합니다. iPadOS 26 및 macOS 26 이상에서는 처음 사용할 때 선택한 언어의 음성 리소스를 다운로드하면 이후 오프라인으로 인식할 수 있습니다. **답변 읽어주기**는 시스템 오디오 출력을 사용합니다. 범용 Linux 오디오 장치, 서비스 관리, 자식 프로세스, 전체 `agenticos --linux-desktop` 서비스는 개발 중입니다.
 - **모델 설정 → 로컬 AI**에서 기기 메모리에 맞는 GGUF 모델을 다운로드할 수 있습니다. 앱은 파일 크기와 SHA-256을 확인한 뒤 내장 llama.cpp로 추론합니다. Metal 지원 기기에서는 GPU를 사용합니다. 같은 기기의 환경들은 모델 가중치를 공유하며 대화 기록은 각 환경에 저장합니다.
 - 모델 설정에서 OpenAI 호환 `/v1/responses` API를 사용할 수 있습니다. 원격 연결은 HTTPS를 사용하며 Mac에서 실행하는 로컬 서버에는 `http://127.0.0.1`로 연결할 수 있습니다. API 키는 실행 중인 프로세스의 메모리에만 보관합니다.
 - 모델이 `linux_uname`을 호출하면 Swift 런타임이 설치된 정적 ARM64 ELF를 로드합니다. 도구에 필요한 A64 명령과 Linux ABI의 `uname`, `write`, `exit`를 처리하고 결과를 모델에 반환합니다. [Arm ELF ABI](https://github.com/ARM-software/abi-aa/blob/main/aaelf64/aaelf64.rst) · [Linux 시스템 호출 규약](https://man7.org/linux/man-pages/man2/syscall.2.html)
@@ -73,6 +73,16 @@ Linux가 클리핑과 안티앨리어싱 데이터 갱신을 마친 뒤 명령�
 `testConversationFramePacing`은 대화 모드로 전환하고 빛 띠를 캡처합니다. 종료 후 해당 환경의 `desktop.log`에서 `ipad_drawable_presented`의 실제 표시 시각과 Metal 합성 통계를 확인할 수 있습니다. `TEST_RUNNER_AGENTICOS_PACING_SECONDS=65`로 측정을 65초로 연장하거나 `TEST_RUNNER_AGENTICOS_SOFTWARE_GRAPHICS=1`로 소프트웨어 합성 기준을 측정합니다. Linux 그래픽 진단은 작업자를 `renderer=vulkan`으로 표시합니다. 실제 백엔드는 `Apple Metal` 장치 이름과 `ipad_metal_composition`에서 확인합니다.
 
 iPad의 64비트 TCI 인터프리터는 연속된 레지스터로 네이티브 함수에 인수를 전달하며 호출 후에도 필요한 레지스터 값을 유지합니다. 연속된 상수 로드 뒤에 함수 호출이나 메모리 쓰기가 오면 인터프리터가 이 명령들을 함께 처리합니다. Linux 시스템 호출은 호출 번호와 인수 6개를 한 번에 읽습니다. 그래픽 콜백도 각자의 레지스터 버퍼를 재사용합니다. macOS에서 검증할 때는 Unicorn 바인딩을 설치한 Python을 사용하고 `LIBUNICORN_PATH`를 같은 소스로 빌드한 macOS ARM64 TCI 라이브러리 디렉터리로 지정합니다. 테스트는 SIMD 테이블 조회, 뺄셈 콜백, 시간 분할 전후의 연산 결과와 메모리 오류 후 재개 위치를 확인합니다. [네이티브 함수 호출 테스트](Scripts/tci-call-smoke.py)
+
+## Linux 그래픽 API와 Metal
+
+ARM64 glibc 게스트는 Linux Vulkan 로더로 Mesa Venus를 불러옵니다. 앱은 같은 프로세스에서 명령을 해석하고 MoltenVK를 통해 Metal에 제출합니다. EGL은 오프스크린 pbuffer를 만들고 Mesa Zink는 데스크톱 OpenGL을 Vulkan으로 변환합니다. 호스트에서 접근할 수 있는 버퍼는 공유 메모리를 사용합니다. 데스크톱 합성기는 기존 Metal 파이프라인을 사용합니다.
+
+준비 과정에 CMake와 Ninja가 필요합니다. 기존 환경에서는 `apple-app`에서 `sh Scripts/prepare-mesa-metal.sh macosx` 또는 `sh Scripts/prepare-mesa-metal.sh iphoneos`를 실행합니다. 각 Linux 환경이 처음 실행될 때 검증된 라이브러리를 해당 환경에 설치합니다.
+
+ARM64 Linux glibc 개발 환경에서 `Guest/mesa-smoke.c`를 `-lEGL -lGL -lvulkan`과 링크합니다. Mac에서는 `python3 Scripts/mesa-smoke.py /path/to/AgenticOS.app /path/to/mesa-smoke`를 실행합니다. iPad에서는 ELF를 앱 컨테이너의 `tmp/agenticos-mesa-smoke.elf`에 복사하고 `TEST_RUNNER_AGENTICOS_MESA_SMOKE=1`로 `testDesktopWindowDragging`을 실행합니다. `desktop.log`에서 GPU 이름과 읽기 결과, `mesa_smoke status=0`을 확인할 수 있습니다.
+
+검증 범위는 오프스크린 EGL, 데스크톱 OpenGL 및 Vulkan입니다. 윈도 시스템 스왑체인과 musl용 Mesa는 아직 검증하지 않았습니다. 이 구성에서 Zink는 논리 연산, 사용자 지정 테두리 색상 및 깊이 클리핑 제어 미지원을 보고하므로 해당 기능을 쓰는 앱에서 렌더링 차이가 생길 수 있습니다.
 
 ## macOS 스모크 테스트
 

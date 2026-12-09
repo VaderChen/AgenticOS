@@ -9,6 +9,8 @@ import socket
 import stat
 import struct
 import time
+
+from venus import VenusSocket
 from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -286,6 +288,9 @@ class LinuxNetwork:
         if family == 16 and kind in (2, 3) and protocol == 0:  # NETLINK_ROUTE
             self.next_port += 1
             return self.guest.new_fd(self.file_type("netlink-route", -1, device=RouteSocket(self.next_port)))
+        if family == 1 and kind == 1 and protocol == 0 and self.guest.mesa.library:
+            endpoint = VenusSocket()
+            return self.guest.new_fd(self.file_type("venus-socket", -1, device=endpoint))
         if family == 1 and kind == 2 and protocol == 0:
             return self.guest.new_fd(self.file_type("interface-query", -1, device=InterfaceSocket()))
         if family not in FAMILIES:
@@ -357,6 +362,12 @@ class LinuxNetwork:
         return 0
 
     def connect(self, fd, pointer, length, *_):
+        endpoint = self.guest.descriptor(fd).device
+        if isinstance(endpoint, VenusSocket):
+            if not 3 <= length <= 110 or self.guest.get(pointer, "<H") != (1,):
+                return -22
+            raw = bytes(self.guest.uc.mem_read(pointer + 2, length - 2))
+            return endpoint.connect(self.guest.mesa, os.fsdecode(raw.split(b"\0", 1)[0]))
         file = self.socket_file(fd)
         with host_socket(file) as sock:
             error = sock.connect_ex(self.address(pointer, length))
@@ -424,6 +435,10 @@ class LinuxNetwork:
         return 0
 
     def shutdown(self, fd, how, *_):
+        endpoint = self.guest.descriptor(fd).device
+        if isinstance(endpoint, VenusSocket) and how == 2:
+            endpoint.close()
+            return 0
         if how > 2:
             return -22
         with host_socket(self.socket_file(fd)) as sock:
@@ -480,6 +495,9 @@ class LinuxNetwork:
         return self.send_bytes(fd, data, flags, name, size)
 
     def recvmsg(self, fd, pointer, flags, *_):
+        endpoint = self.guest.descriptor(fd).device
+        if isinstance(endpoint, VenusSocket):
+            return endpoint.receive_handle(self.guest, pointer, self.file_type)
         name, vectors = self.vectors(pointer)
         file = self.guest.descriptor(fd)
         size = sum(count for _, count in vectors)

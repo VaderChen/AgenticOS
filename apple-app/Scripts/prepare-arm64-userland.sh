@@ -94,3 +94,5 @@ PY
 rm -r "$temp/unpacked"
 if [ -d "$build/Arm64Userland" ]; then rm -r "$build/Arm64Userland"; fi
 ditto "$temp" "$build/Arm64Userland"
+
+sh "$app/Scripts/prepare-mesa-metal.sh" macosx

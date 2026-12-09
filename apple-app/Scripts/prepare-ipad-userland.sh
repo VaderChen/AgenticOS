@@ -80,3 +80,5 @@ PY
 
 mkdir -p "$build/iPadUserland"
 rsync -a --delete --exclude /root/ "$temp/" "$build/iPadUserland/"
+
+sh "$app/Scripts/prepare-mesa-metal.sh" iphoneos

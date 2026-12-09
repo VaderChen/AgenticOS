@@ -24,3 +24,5 @@ for framework in Python Unicorn; do
 done
 . "$python/build/utils.sh"
 install_python "$python"
+
+sh "$SRCROOT/Scripts/embed-mesa-metal.sh" "$app/LinuxUserland"

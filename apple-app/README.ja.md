@@ -9,7 +9,7 @@ macOS 版と iPadOS 版は起動メニュー、環境管理、ARM64 Linux ユー
 - 「AgenticOS ARM64 をインストール」から複数の環境を作成し、個別に起動できます。各環境の `linux-root`、AgenticFS データボリューム、会話履歴は Application Support 内の `AgenticOS/Environments/<UUID>` に保存されます。「電源 → 今すぐシャットダウン」で環境選択メニューに戻ります。環境の削除時には確認ダイアログが表示されます。
 - ゲストの CPU 命令は Unicorn が実行します。ELF の読み込み、Linux システムコールの変換、ファイルパスの分離、`fbdev` と `evdev` のデバイスはプロジェクト独自の実装です。macOS では AppKit が画面表示とキーボード・マウス入力を担当します。iPadOS には Python と Unicorn の TCI インタープリターを組み込み、描画ワーカーの ABI を介してデスクトップ合成、会話画面の光のリボン、三角形の描画を Metal に渡します。互換レイヤーと Metal はピクセルメモリを共有します。`fbdev` の更新を Metal が表示し、UIKit がタッチ入力を転送します。[Unicorn API](https://github.com/unicorn-engine/unicorn/blob/master/include/unicorn/unicorn.h) · [iOS への Python の組み込み](https://docs.python.org/3.14/using/ios.html)
 - テスト対象にはウインドウ、会話画面のリボン、コンソールへのキー・マウス入力、データボリュームが含まれます。Linux は rtnetlink と sysfs で有線インターフェース `eth0` を列挙します。IPv4・IPv6 の TCP・UDP ソケット、DNS、取得可能な経路情報は Apple のネットワークスタックが扱います。実際の Wi-Fi や有線接続は iPadOS が管理します。
-- デスクトップのマイクとツールバーの「音声会話」は端末のマイクを使用します。iPadOS 26 以降、macOS 26 以降では初回に選択した言語の音声リソースをダウンロードし、以後はオフラインで認識できます。「回答を読み上げる」はシステムの音声出力を使用します。汎用 Linux オーディオデバイス、Vulkan アプリ、サービス管理、子プロセス、`agenticos --linux-desktop` のサービス全体への対応は開発中です。
+- デスクトップのマイクとツールバーの「音声会話」は端末のマイクを使用します。iPadOS 26 以降、macOS 26 以降では初回に選択した言語の音声リソースをダウンロードし、以後はオフラインで認識できます。「回答を読み上げる」はシステムの音声出力を使用します。汎用 Linux オーディオデバイス、サービス管理、子プロセス、`agenticos --linux-desktop` のサービス全体への対応は開発中です。
 - 「モデル設定 → ローカル AI」では端末のメモリに収まる GGUF モデルを選べます。アプリはファイルサイズと SHA-256 を照合し、同梱の llama.cpp で推論します。Metal 対応端末では GPU を使用します。同じ端末の環境間でモデルの重みを共有し、会話履歴は環境ごとに保存します。
 - モデル設定は OpenAI 互換の `/v1/responses` API に対応します。リモート接続には HTTPS を使用します。Mac 上のローカルサーバーには `http://127.0.0.1` で接続できます。API キーは実行中のプロセスメモリにのみ保持します。
 - モデルが `linux_uname` を呼び出すと、Swift ランタイムがインストール済みの静的 ARM64 ELF を読み込みます。ツールに必要な A64 命令と Linux ABI の `uname`、`write`、`exit` を実行し、結果をモデルに返します。[Arm ELF ABI](https://github.com/ARM-software/abi-aa/blob/main/aaelf64/aaelf64.rst) · [Linux システムコールの規約](https://man7.org/linux/man-pages/man2/syscall.2.html)
@@ -73,6 +73,16 @@ Linux がクリッピングとアンチエイリアス用データの更新を�
 `testConversationFramePacing` は会話モードに切り替えてリボンを撮影します。シャットダウン後、環境の `desktop.log` で `ipad_drawable_presented` の実際の表示時刻と Metal の合成統計を確認できます。`TEST_RUNNER_AGENTICOS_PACING_SECONDS=65` は計測を 65 秒に延長し、`TEST_RUNNER_AGENTICOS_SOFTWARE_GRAPHICS=1` は比較用にソフトウェア合成を使用します。Linux 診断ではワーカー名に `renderer=vulkan` を使用します。実際のバックエンドはデバイス名 `Apple Metal` と `ipad_metal_composition` で確認できます。
 
 iPad の 64 ビット TCI インタープリターは、連続したレジスターでネイティブ関数に引数を渡し、呼び出し後も必要な値を保持します。定数の連続読み込みの直後にヘルパー呼び出しやメモリ書き込みがある場合は、これらをまとめて処理します。Linux のシステムコール番号と 6 個の引数は一括で読み取ります。描画コールバックもそれぞれのレジスターバッファを再利用します。macOS での検証には Unicorn バインディングを導入した Python を使い、同じソースからビルドした macOS ARM64 TCI ライブラリのディレクトリを `LIBUNICORN_PATH` に指定します。テストでは SIMD のテーブル参照、減算コールバック、タイムスライスをまたぐ演算結果、メモリ例外後の再開位置を確認します。[ネイティブ関数呼び出しテスト](Scripts/tci-call-smoke.py)
+
+## Linux のグラフィックス API と Metal
+
+ARM64 glibc ゲストは Linux Vulkan ローダーから Mesa Venus を読み込みます。アプリは同じプロセス内で命令を復号し、MoltenVK 経由で Metal に送ります。EGL はオフスクリーンの pbuffer を作成し、Mesa Zink はデスクトップ OpenGL を Vulkan に変換します。ゲストから読み書きできるバッファには共有メモリを使用します。デスクトップの合成には従来の Metal パイプラインを使用します。
+
+準備には CMake と Ninja が必要です。既存の環境では `apple-app` で `sh Scripts/prepare-mesa-metal.sh macosx` または `sh Scripts/prepare-mesa-metal.sh iphoneos` を実行します。各 Linux 環境の初回起動時に検証済みライブラリが展開されます。
+
+ARM64 Linux glibc 用の開発環境で `Guest/mesa-smoke.c` を `-lEGL -lGL -lvulkan` とリンクします。Mac では `python3 Scripts/mesa-smoke.py /path/to/AgenticOS.app /path/to/mesa-smoke` を実行します。iPad では ELF をアプリコンテナの `tmp/agenticos-mesa-smoke.elf` にコピーし、`TEST_RUNNER_AGENTICOS_MESA_SMOKE=1` で `testDesktopWindowDragging` を実行します。`desktop.log` で GPU 名、読み戻し結果、`mesa_smoke status=0` を確認できます。
+
+オフスクリーンの EGL、OpenGL、Vulkan を検証しました。ウィンドウ用スワップチェーンと musl 版 Mesa は未検証です。この構成では Zink が論理演算、カスタム境界色、深度クリップ制御の不足を報告するため、これらの機能を使う描画には差異が生じる可能性があります。
 
 ## macOS のスモークテスト
 

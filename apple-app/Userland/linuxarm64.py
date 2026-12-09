@@ -1,4 +1,4 @@
-"""以 macOS 使用者空間執行靜態 AArch64 Linux ELF。"""
+"""在 Apple 使用者空間執行 AArch64 Linux ELF。"""
 
 from __future__ import annotations
 
@@ -6,6 +6,8 @@ import argparse
 import errno
 import fcntl
 import json
+import ctypes
+import mmap as host_mmap
 import os
 import posixpath
 import select
@@ -21,6 +23,8 @@ from unicorn import Uc, UcError, UC_ARCH_ARM64, UC_HOOK_INTR, UC_MODE_ARM
 from unicorn.arm64_const import (UC_ARM64_REG_PC, UC_ARM64_REG_SP, UC_ARM64_REG_TPIDR_EL0,
                                 UC_ARM64_REG_X0, UC_ARM64_REG_X8)
 
+from venus import MesaRuntime, VenusSocket, SOCKET as VENUS_SOCKET
+from elf_image import PROGRAM, map_image
 from devices import Framebuffer, InputDevice
 from graphics_service import FRAME_REQUEST, GraphicsSocket, GraphicsTransfer, OrbAnimation
 from native_memory import NativeMemory, RegisterBatch, apple_acceleration
@@ -97,12 +101,13 @@ class LinuxProcess:
         self.native_damage = graphics[2] if graphics and len(graphics) > 2 else None
         self.native_orb_mask = graphics[3] if graphics and len(graphics) > 3 else None
         self.graphics_transfer = None
-        self.graphics_maps = {}
         self.graphics_children = {}
         self.descriptors = {0: File("/dev/stdin", -1), 1: File("/dev/stdout", -1), 2: File("/dev/stderr", -1)}
         self.exited_children = {}
         self.devices = {"/dev/fb0": self.framebuffer, "/dev/graphics/fb0": self.framebuffer,
                         "/dev/input/event0": self.events}
+        self.mesa = MesaRuntime(Path(__file__).resolve().parent)
+        self.shared_maps = []
         self.network = LinuxNetwork(self, File)
         self.message_input = bytearray()
         self.serial_consumed = 0
@@ -124,7 +129,7 @@ class LinuxProcess:
                       67: self.pread, 68: self.pwrite, 73: self.ppoll, 79: self.statat,
                       80: self.fstat, 82: self.sync, 83: self.sync, 93: self.exit, 94: self.exit_group,
                       96: self.set_tid_address, 98: self.futex, 99: self.set_robust_list,
-                      101: self.nanosleep, 113: self.clock_gettime, 114: self.clock_getres,
+                      101: self.nanosleep, 113: self.clock_gettime, 114: self.clock_getres, 115: self.clock_nanosleep,
                       124: self.yield_thread, 129: self.kill, 132: self.sigaltstack, 134: self.sigaction,
                       135: self.sigmask, 142: self.reboot, 160: self.uname, 163: self.getrlimit, 169: self.gettimeofday,
                       172: self.getpid, 173: self.getppid, 174: self.getuid, 175: self.getuid,
@@ -140,35 +145,20 @@ class LinuxProcess:
                       242: self.network.accept4, 291: self.statx, 439: self.access}
 
     def load(self, binary, arguments):
+        if binary.stat().st_size > 128 * 1024 * 1024:
+            raise ValueError("ELF 主程式超出大小限制")
         data = binary.read_bytes()
-        if not 64 <= len(data) <= 128 * 1024 * 1024:
-            raise ValueError("ELF 大小不符")
-        identity, kind, machine, version, entry, offset, _, _, ehsize, entsize, count, *_ = \
-            struct.unpack_from("<16sHHIQQQIHHHHHH", data)
-        if (identity[:7] != b"\x7fELF\x02\x01\x01" or (kind, machine, version, ehsize, entsize) != (2, 183, 1, 64, 56)
-                or not 0 < count <= 128 or offset + entsize * count > len(data)):
-            raise ValueError("需要靜態 AArch64 Linux ELF")
-        phdr = 0
-        high = 0
-        for index in range(count):
-            ptype, flags, start, address, _, filesz, memsz, _ = struct.unpack_from("<II6Q", data, offset + index * entsize)
-            if ptype == 3:
-                raise ValueError("尚未載入動態連結器")
-            if ptype == 6:
-                phdr = address
-            if ptype != 1 or not memsz:
-                continue
-            if filesz > memsz or start + filesz > len(data) or not PAGE <= address < address + memsz < 0x40000000:
-                raise ValueError("ELF 載入區段無效")
-            base, end = address & -PAGE, page_up(address + memsz)
-            perms = (4 if flags & 1 else 0) | (2 if flags & 2 else 0) | (1 if flags & 4 else 0)
-            self.uc.mem_map(base, end - base, perms)
-            self.uc.mem_write(address, data[start:start + filesz])
-            if not phdr and start <= offset and offset + count * entsize <= start + filesz:
-                phdr = address + offset - start
-            high = max(high, end)
-        if not phdr or not high:
-            raise ValueError("ELF 缺少載入區段或程式標頭")
+        image = map_image(self.uc, data, 0x10000000, 0x40000000)
+        linker = None
+        drivers = self.mesa.install(self)
+        mesa = drivers if image.interpreter == "/lib/ld-linux-aarch64.so.1" else None
+        if image.interpreter:
+            linker_path = self.host_path(mesa + "/lib/ld-linux-aarch64.so.1" if mesa else image.interpreter)
+            if linker_path.stat().st_size > 128 * 1024 * 1024:
+                raise ValueError("ELF 動態連結器超出大小限制")
+            linker = map_image(self.uc, linker_path.read_bytes(), 0x100000000, STACK - STACK_SIZE)
+            if linker.interpreter:
+                raise ValueError("動態連結器不可再指定另一個連結器")
         acceleration = apple_acceleration(data)
         if self.native_orb:
             self.native_orb.install(acceleration)
@@ -193,7 +183,7 @@ class LinuxProcess:
         if ("orbMask" in acceleration and self.native_orb_mask is not None and
                 os.getenv("AGENTICOS_INTERPRETED_ORB_MASK") != "1"):
             self.native_memory.install_orb_mask(self.uc, acceleration["orbMask"], self.native_orb_mask)
-        self.break_base = self.break_end = high
+        self.break_base = self.break_end = image.end
         self.uc.mem_map(STACK - STACK_SIZE, STACK_SIZE, 3)
         pointer = STACK
 
@@ -207,15 +197,22 @@ class LinuxProcess:
         # OpenSSL 使用保守能力遮罩，避免在客體 SIGILL 尚未完整支援時探測選配指令。
         env = [push(var + b"\0") for var in (b"HOME=/root", b"PATH=/usr/local/bin:/usr/bin:/bin:/sbin",
                                                b"LANG=C.UTF-8", b"TERM=linux", b"OPENSSL_armcap=0")]
+        if mesa:
+            variables = {"LD_LIBRARY_PATH": mesa + "/lib", "VK_DRIVER_FILES": mesa + "/virtio_icd.json",
+                         "__EGL_VENDOR_LIBRARY_FILENAMES": mesa + "/egl_vendor.json",
+                         "LIBGL_DRIVERS_PATH": mesa + "/dri", "MESA_LOADER_DRIVER_OVERRIDE": "zink",
+                         "GALLIUM_DRIVER": "zink", "VN_DEBUG": "vtest", "VTEST_SOCKET_NAME": VENUS_SOCKET,
+                         "EGL_PLATFORM": "surfaceless"}
+            env.extend(push(f"{key}={value}\0".encode()) for key, value in variables.items())
         random = push(os.urandom(16))
         platform = push(b"aarch64\0")
-        aux = (3, phdr, 4, entsize, 5, count, 6, PAGE, 9, entry, 11, 1000, 12, 1000, 13, 1000, 14, 1000,
+        aux = (3, image.phdr, 4, PROGRAM.size, 5, image.phnum, 6, PAGE, 7, linker.base if linker else 0, 9, image.entry, 11, 1000, 12, 1000, 13, 1000, 14, 1000,
                15, platform, 16, 3, 17, 100, 23, 0, 25, random, 26, 0, 31, argv[0], 0, 0)
         words = (len(argv), *argv, 0, *env, 0, *aux)
         pointer = (pointer - len(words) * 8) & -16
         self.put(pointer, f"<{len(words)}Q", *words)
         self.uc.reg_write(UC_ARM64_REG_SP, pointer)
-        self.uc.reg_write(UC_ARM64_REG_PC, entry)
+        self.uc.reg_write(UC_ARM64_REG_PC, linker.entry if linker else image.entry)
         self.thread.context = self.uc.context_save()
 
     def interrupt(self, uc, kind, _data):
@@ -347,11 +344,21 @@ class LinuxProcess:
     def close(self, fd, *_):
         file = self.descriptor(fd)
         del self.files[fd]
+        if isinstance(file.device, VenusSocket) and not any(
+                other.device is file.device for table in self.descriptor_tables() for other in table.values()):
+            file.device.close()
         if file.path == "graphics-client":
             file.device.closed = True
         if file.host >= 0:
             os.close(file.host)
         return 0
+
+    def descriptor_tables(self):
+        tables = {id(self.descriptors): self.descriptors}
+        for thread in self.threads:
+            if thread.descriptors is not None:
+                tables[id(thread.descriptors)] = thread.descriptors
+        return tables.values()
 
     def dup(self, fd, *_):
         file = self.descriptor(fd)
@@ -429,6 +436,8 @@ class LinuxProcess:
     def read_data(self, fd, count):
         file = self.descriptor(fd)
         count = min(count, 16 * 1024 * 1024)
+        if isinstance(file.device, VenusSocket):
+            return file.device.read(count)
         if file.device is self.events:
             return self.events.read(count)
         if isinstance(file.device, bytes):
@@ -462,6 +471,8 @@ class LinuxProcess:
         if isinstance(file.device, (SocketState, RouteSocket)):
             return self.network.send(fd, pointer, count)
         data = self.uc.mem_read(pointer, min(count, 16 * 1024 * 1024))
+        if isinstance(file.device, VenusSocket):
+            return file.device.write(data)
         if file.host < 0 and file.path == "/dev/stdout":
             return os.write(self.wire, data)
         if file.host < 0 and file.path == "/dev/stderr":
@@ -600,14 +611,37 @@ class LinuxProcess:
     def mmap(self, address, length, protection, flags, fd, offset):
         if not 0 < length <= 256 * 1024 * 1024:
             return -22
+        requested = length
         length = page_up(length)
-        if not flags & 0x10:
+        fixed = flags & (0x10 | 0x100000)
+        if fixed and (address % PAGE or address < PAGE or address + length > 1 << 48):
+            return -22
+        if not flags & 0x20 and offset % PAGE:
+            return -22
+        file = None if flags & 0x20 else self.descriptor(fd)
+        shared = file is not None and file.path == "venus-memory" and flags & 1
+        if shared and (offset or requested > os.fstat(file.host).st_size):
+            return -22
+        data = os.pread(file.host, length, offset) if file and file.host >= 0 and not shared else None
+        if fixed:
+            overlaps = [(lo, hi) for lo, hi, _ in self.uc.mem_regions() if lo < address + length and hi >= address]
+            if overlaps:
+                if flags & 0x100000:
+                    return -errno.EEXIST
+                if file and data is None and not shared:
+                    return -errno.EINVAL
+                self.munmap(address, length)
+        else:
             address = self.next_address
-            self.next_address += length + PAGE
+            for lo, hi, _ in sorted(self.uc.mem_regions()):
+                if address + length <= lo:
+                    break
+                if address <= hi:
+                    address = page_up(hi + 1)
+            self.next_address = address + length + PAGE
         if flags & 0x20:
             self.uc.mem_map(address, length, protection & 7)
         else:
-            file = self.descriptor(fd)
             if file.device is self.framebuffer and offset == 0 and length <= self.framebuffer.mapping_size:
                 self.uc.mem_map_ptr(address, length, protection & 7, self.framebuffer.address)
                 if self.native_orb:
@@ -623,12 +657,21 @@ class LinuxProcess:
                 except UcError:
                     transfer.close()
                     raise
-                self.graphics_maps[address] = (length, transfer)
+                self.shared_maps.append((transfer, [(address, address + length)]))
                 if self.native_orb:
                     self.native_orb.map(address, length, location, False)
+            elif shared:
+                mapping = host_mmap.mmap(file.host, requested, flags=host_mmap.MAP_SHARED,
+                                         prot=host_mmap.PROT_READ | host_mmap.PROT_WRITE)
+                try:
+                    pointer = ctypes.addressof(ctypes.c_ubyte.from_buffer(mapping))
+                    self.uc.mem_map_ptr(address, length, protection & 7, pointer)
+                except Exception:
+                    mapping.close()
+                    raise
+                self.shared_maps.append((mapping, [(address, address + length)]))
             elif file.host >= 0:
                 self.uc.mem_map(address, length, protection & 7)
-                data = os.pread(file.host, length, offset)
                 if data:
                     self.uc.mem_write(address, data)
             else:
@@ -636,15 +679,24 @@ class LinuxProcess:
         return address
 
     def munmap(self, address, length, *_):
+        if not length or address % PAGE or address + length > 1 << 48:
+            return -22
         length = page_up(length)
-        self.uc.mem_unmap(address, length)
+        for lo, hi, _ in list(self.uc.mem_regions()):
+            start, end = max(address, lo), min(address + length, hi + 1)
+            if start < end:
+                self.uc.mem_unmap(start, end - start)
+        remaining = []
+        stop = address + length
+        for mapping, spans in self.shared_maps:
+            spans = [(a, b) for lo, hi in spans for a, b in ((lo, min(hi, address)), (max(lo, stop), hi)) if a < b]
+            if spans:
+                remaining.append((mapping, spans))
+            else:
+                mapping.close()
+        self.shared_maps = remaining
         if self.native_orb:
             self.native_orb.unmap(address, length)
-        # Unicorn 只借用 host 指標。部分解除對映仍得保留整塊 backing。
-        for start, (mapped, transfer) in list(self.graphics_maps.items()):
-            if address <= start and start + mapped <= address + length:
-                transfer.close()
-                del self.graphics_maps[start]
         return 0
 
     def mprotect(self, address, length, protection, *_):
@@ -964,8 +1016,18 @@ class LinuxProcess:
         return 0
 
     def nanosleep(self, request, remainder, *_):
+        return self.clock_nanosleep(1, 0, request, remainder)
+
+    def clock_nanosleep(self, clock, flags, request, remainder, *_):
+        if clock not in (0, 1, 7) or flags not in (0, 1):
+            return -22
         seconds, nanos = self.get(request, "<qq")
-        self.thread.runnable_at = time.monotonic() + seconds + nanos / 1_000_000_000
+        if seconds < 0 or not 0 <= nanos < 1_000_000_000:
+            return -22
+        delay = seconds * 1_000_000_000 + nanos
+        if flags:
+            delay -= time.time_ns() if clock == 0 else time.monotonic_ns()
+        self.thread.runnable_at = time.monotonic() + max(0, delay) / 1_000_000_000
         self.uc.emu_stop()
         return 0
 
@@ -988,7 +1050,11 @@ class LinuxProcess:
                 returned = (events & 1 if socket.replies else 0) | (16 if socket.closed else 0)
             elif isinstance(file.device, RouteSocket):
                 returned = events & (5 if self.network.route_ready(file.device) else 4)
-            elif isinstance(file.device, SocketState):
+            elif isinstance(file.device, VenusSocket):
+                returned = (events & 1 if file.device.output or file.device.handles else 0) | (events & 4)
+                if file.device.closed:
+                    returned |= 16
+            elif isinstance(file.device, SocketState) or file.path == "venus-fence":
                 returned = host_events.get(file.host, 0) & (events | 56)
             if returned != previous:
                 struct.pack_into("<h", pollfds, slot * 8 + 6, returned)
@@ -1002,7 +1068,7 @@ class LinuxProcess:
         descriptors = {}
         for fd, events, _ in struct.iter_unpack("<ihh", pollfds):
             file = self.files.get(fd)
-            if file is not None and isinstance(file.device, SocketState):
+            if file is not None and (isinstance(file.device, SocketState) or file.path == "venus-fence"):
                 descriptors[file.host] = descriptors.get(file.host, 0) | events
         return descriptors
 
@@ -1133,8 +1199,10 @@ class LinuxProcess:
         return self.status
 
     def shutdown(self):
-        for table in (self.descriptors, *(thread.descriptors for thread in self.threads if thread.descriptors is not None)):
+        for table in self.descriptor_tables():
             for file in table.values():
+                if isinstance(file.device, VenusSocket):
+                    file.device.close()
                 if file.host >= 0:
                     os.close(file.host)
             table.clear()
@@ -1144,9 +1212,9 @@ class LinuxProcess:
             self.native_orb.close()
         self.native_memory.close(self.uc, self.diagnostics)
         self.uc = None
-        for _, transfer in self.graphics_maps.values():
-            transfer.close()
-        self.graphics_maps.clear()
+        for mapping, _ in self.shared_maps:
+            mapping.close()
+        self.shared_maps.clear()
         self.graphics = None
         self.native_orb = None
         self.native_orb_mask = None
@@ -1155,12 +1223,33 @@ class LinuxProcess:
         self.lock.close()
 
 
+def run_mesa_smoke(folder, executable, control, output, diagnostics):
+    # 測試程式和客體可寫區均與已安裝的 AgenticOS 環境隔離。
+    root = folder / "linux"
+    root.mkdir()
+    (root / "tmp").mkdir()
+    probe = LinuxProcess(root, folder, control=control, wire=output, diagnostics=diagnostics, width=64, height=64)
+    try:
+        probe.load(executable, ["/opt/agenticos/mesa-smoke"])
+        return probe.run()
+    finally:
+        probe.shutdown()
+
+
 def run_embedded(root, profile, control, wire, log, present, graphics, width, height):
     import traceback
 
     with os.fdopen(os.dup(log), "w", encoding="utf-8", buffering=1) as diagnostics:
         process = None
         try:
+            if os.getenv("AGENTICOS_MESA_SMOKE") == "1":
+                import tempfile
+                executable = Path(tempfile.gettempdir()) / "agenticos-mesa-smoke.elf"
+                with tempfile.TemporaryDirectory() as folder:
+                    status = run_mesa_smoke(Path(folder), executable, control, log, diagnostics)
+                    print(f"mesa_smoke status={status}", file=diagnostics)
+                    if status:
+                        return status
             process = LinuxProcess(Path(root), Path(profile), control=control, wire=wire, diagnostics=diagnostics,
                                    present=present, graphics=graphics, width=width, height=height)
             print(f"display_framebuffer width={width} height={height}", file=diagnostics)
