@@ -54,6 +54,14 @@ static void check_panel_backdrop(void) {
   const uint32_t *changed=theme_panel_backdrop(grid,6,4,0x123456,128);
   assert(changed[7]==(expected[7]^1) && backdrop_requests==2);
   theme_panel_backdrop(grid,4,6,0x123456,128);
+  /* 標題與另一個面板輪流重繪時，兩份結果都不能指向共用傳輸區。 */
+  uint32_t interleaved[8];
+  memcpy(interleaved,transfer,sizeof interleaved);
+  memset(transfer,0xff,sizeof transfer);
+  const uint32_t *repeat=theme_panel_backdrop(grid,6,4,0x123456,128);
+  assert(repeat && repeat[7]==(expected[7]^1));
+  assert(!memcmp(theme_panel_backdrop(grid,4,6,0x123456,128),interleaved,sizeof interleaved));
+  assert(backdrop_requests==3);
   theme_panel_backdrop(grid,4,6,0x123455,128);
   theme_panel_backdrop(grid,4,6,0x123455,127);
   assert(backdrop_requests==5);

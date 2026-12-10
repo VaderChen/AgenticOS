@@ -18,6 +18,92 @@ func desktopPanelRect(source: CGSize, in bounds: CGRect, fillsScreen: Bool) -> C
                   width: size.width, height: size.height)
 }
 
+// 固定更新率直接沿用顯示模式的週期。可變更新率以連續兩次顯示時鐘取樣確認。
+@MainActor
+final class AppleDesktopRefresh: NSObject {
+    private let changed: (Int) -> Void
+    private var link: CADisplayLink?
+    private var reported = 0
+    private var previousSample = 0
+    private var idleTicks = 0
+    private var remaining = 0
+    private var nextSample = 0.0
+    private var highRefresh = false
+
+    init(changed: @escaping (Int) -> Void) { self.changed = changed }
+
+    static func millihertz(period: CFTimeInterval) -> Int? {
+        guard period > 0 else { return nil }
+        let rate = (1000 / period).rounded()
+        guard (1000...240_000).contains(rate) else { return nil }
+        return Int(rate)
+    }
+
+    func configure(maximum: Int, fixedPeriod: CFTimeInterval? = nil,
+                   createLink: (Any, Selector) -> CADisplayLink?) {
+        stop()
+        if let fixedPeriod, let rate = Self.millihertz(period: fixedPeriod) {
+            publish(rate)
+            return
+        }
+        guard maximum > 0 else { return }
+        let rate = min(maximum, 240)
+        publish(rate * 1000)
+        highRefresh = rate > 60
+        link = createLink(self, #selector(tick(_:)))
+        let hz = Float(rate)
+        link?.preferredFrameRateRange = CAFrameRateRange(minimum: hz, maximum: hz, preferred: hz)
+        link?.isPaused = true
+        link?.add(to: .main, forMode: .common)
+    }
+
+    func stop() {
+        link?.invalidate()
+        link = nil
+        reported = 0
+        pause()
+    }
+
+    func pause() {
+        link?.isPaused = true
+        nextSample = 0
+        previousSample = 0
+    }
+
+    func frameAvailable() {
+        idleTicks = 0
+        guard let link, link.isPaused, highRefresh || CACurrentMediaTime() >= nextSample else { return }
+        remaining = 3
+        previousSample = 0
+        link.isPaused = false
+    }
+
+    private func publish(_ rate: Int) {
+        guard abs(rate - reported) > 5 else { return }
+        reported = rate
+        changed(rate)
+    }
+
+    private func sample(period: CFTimeInterval) {
+        if let rate = Self.millihertz(period: period) {
+            if abs(rate - previousSample) <= 5 { publish(rate) }
+            previousSample = rate
+        } else {
+            previousSample = 0
+        }
+    }
+
+    @objc private func tick(_ link: CADisplayLink) {
+        sample(period: link.targetTimestamp - link.timestamp)
+        idleTicks += 1
+        remaining -= 1
+        if idleTicks >= 3 || (!highRefresh && remaining <= 0) {
+            link.isPaused = true
+            nextSample = CACurrentMediaTime() + 0.25
+        }
+    }
+}
+
 final class AppleMetalFrames: @unchecked Sendable {
     let device: MTLDevice
     let textures: [MTLTexture]
@@ -446,12 +532,11 @@ final class iPadDesktopCanvas: UIView {
         firstFrame?()
         desktop.send(["diagnostic", "ipad_metal_present device=\(desktop.video.device.name) gpu_ms=\(duration)"])
     }
-    private var displayLink: CADisplayLink?
-    private var refreshMillihertz = 0
-    private var ticksWithoutUpdate = 0
-    private var samplesRemaining = 0
-    private var nextRefreshSample: CFTimeInterval = 0
-    private var keepsHighRefreshRate = false
+    private lazy var refreshRate = AppleDesktopRefresh { [weak self] rate in
+        guard let self else { return }
+        presenter.refreshPeriod = 1000 / Double(rate)
+        desktop.send(["display-refresh", rate])
+    }
     private var contacts = Set<UITouch>()
     private var grab = FiveFingerGrab()
     private var pointerTouch: UITouch?
@@ -501,7 +586,6 @@ final class iPadDesktopCanvas: UIView {
         guard let scene = notification.object as? UIWindowScene, scene === window?.windowScene else { return }
         desktop.setDisplayVisible(true)
         presenter.resume()
-        nextRefreshSample = 0
         refresh()
     }
 
@@ -509,15 +593,14 @@ final class iPadDesktopCanvas: UIView {
         guard let scene = notification.object as? UIWindowScene, scene === window?.windowScene else { return }
         desktop.setDisplayVisible(false)
         presenter.suspend()
-        displayLink?.isPaused = true
+        refreshRate.pause()
         releaseKeys()
         finishPointer()
     }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        displayLink?.invalidate()
-        displayLink = nil
+        refreshRate.stop()
         presenter.suspend()
         guard let scene = window?.windowScene else {
             desktop.setDisplayVisible(false)
@@ -531,16 +614,8 @@ final class iPadDesktopCanvas: UIView {
         }
         let screen = scene.screen
         desktop.setDisplayVisible(scene.activationState == .foregroundActive)
-        nextRefreshSample = 0
-        samplesRemaining = 3
-        keepsHighRefreshRate = screen.maximumFramesPerSecond > 60
-        let rate = Float(screen.maximumFramesPerSecond)
-        if rate > 0 {
-            reportRefresh(Int(rate) * 1000)
-            let link = screen.displayLink(withTarget: self, selector: #selector(displayTick(_:)))
-            link?.preferredFrameRateRange = CAFrameRateRange(minimum: rate, maximum: rate, preferred: rate)
-            link?.add(to: .main, forMode: .common)
-            displayLink = link
+        refreshRate.configure(maximum: screen.maximumFramesPerSecond) { target, selector in
+            screen.displayLink(withTarget: target, selector: selector)
         }
         desktop.onUpdate = { [weak self] in self?.onTick?() }
         desktop.setWebViewContainer(window?.rootViewController?.view)
@@ -565,27 +640,6 @@ final class iPadDesktopCanvas: UIView {
         setNeedsLayout()
     }
 
-    private func reportRefresh(_ millihertz: Int) {
-        guard millihertz > 0, millihertz != refreshMillihertz else { return }
-        refreshMillihertz = millihertz
-        presenter.refreshPeriod = 1000.0 / Double(millihertz)
-        desktop.send(["display-refresh", millihertz])
-    }
-
-    @objc private func displayTick(_ link: CADisplayLink) {
-        let period = link.targetTimestamp - link.timestamp
-        if period > 0, period < 1 {
-            reportRefresh(Int((1 / period).rounded()) * 1000)
-        }
-        // 高更新率螢幕在動畫期間持續請求目標頻率。其餘螢幕只需定期量測實際更新率。
-        ticksWithoutUpdate += 1
-        samplesRemaining -= 1
-        if ticksWithoutUpdate >= 3 || (!keepsHighRefreshRate && samplesRemaining <= 0) {
-            link.isPaused = true
-            nextRefreshSample = CACurrentMediaTime() + 0.25
-        }
-    }
-
     override func layoutSubviews() {
         super.layoutSubviews()
         let scale = desktopPixelScale
@@ -596,12 +650,7 @@ final class iPadDesktopCanvas: UIView {
 
     private func refresh() {
         guard window?.windowScene?.activationState == .foregroundActive else { return }
-        ticksWithoutUpdate = 0
-        if let displayLink, displayLink.isPaused,
-           keepsHighRefreshRate || CACurrentMediaTime() >= nextRefreshSample {
-            samplesRemaining = 3
-            displayLink.isPaused = false
-        }
+        refreshRate.frameAvailable()
         presenter.drawLatest()
     }
 

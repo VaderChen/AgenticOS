@@ -35,7 +35,10 @@ final class DesktopCanvas: NSView {
     private var timer: Timer?
     private var presenter: AppleDesktopPresenter?
     private var metalLayer: CAMetalLayer?
-    private var refreshMillihertz = 0
+    private lazy var refreshRate = AppleDesktopRefresh { [weak self] rate in
+        self?.presenter?.refreshPeriod = 1000 / Double(rate)
+        self?.linuxDesktop?.send(["display-refresh", rate])
+    }
     private var pointerTracking: NSTrackingArea?
     private var forwardedModifiers: NSEvent.ModifierFlags = []
 
@@ -51,6 +54,9 @@ final class DesktopCanvas: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: nil)
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeScreenNotification, object: nil)
+        NotificationCenter.default.removeObserver(self, name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        refreshRate.stop()
         timer?.invalidate()
         timer = nil
         presenter?.suspend()
@@ -59,7 +65,6 @@ final class DesktopCanvas: NSView {
         metalLayer = nil
         linuxDesktop?.onUpdate = nil
         linuxDesktop?.onDisplayModeChanged = nil
-        refreshMillihertz = 0
         guard let window else {
             linuxDesktop?.setDisplayVisible(false)
             return
@@ -103,19 +108,39 @@ final class DesktopCanvas: NSView {
             desktop.send(["diagnostic", "mac_metal_present device=\(desktop.video.device.name) gpu_ms=\(duration)"])
         }
         presenter = renderer
-        desktop.video.updates.setEventHandler { [weak renderer] in renderer?.drawLatest() }
+        desktop.video.updates.setEventHandler { [weak self] in self?.frameAvailable() }
         desktop.onUpdate = { [weak self] in self?.onTick?() }
         desktop.onDisplayModeChanged = { [weak self, weak desktop, weak renderer] in
             guard let desktop, let renderer else { return }
-            desktop.video.updates.setEventHandler { [weak renderer] in renderer?.drawLatest() }
+            desktop.video.updates.setEventHandler { [weak self] in self?.frameAvailable() }
             renderer.useVideo(desktop.video)
             self?.reportViewport()
         }
-        reportViewport()
+        NotificationCenter.default.addObserver(self, selector: #selector(screenChanged),
+                                               name: NSWindow.didChangeScreenNotification, object: window)
+        NotificationCenter.default.addObserver(self, selector: #selector(screenChanged),
+                                               name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        screenChanged()
         NotificationCenter.default.addObserver(self, selector: #selector(updateVisibility),
                                                name: NSWindow.didChangeOcclusionStateNotification, object: window)
         updateVisibility()
         onTick?()
+    }
+
+    @objc private func screenChanged() {
+        guard let screen = window?.screen else { return }
+        let fixed = screen.minimumRefreshInterval == screen.maximumRefreshInterval ? screen.minimumRefreshInterval : nil
+        refreshRate.configure(maximum: screen.maximumFramesPerSecond, fixedPeriod: fixed) { target, selector in
+            self.displayLink(target: target, selector: selector)
+        }
+        reportViewport()
+        if window?.occlusionState.contains(.visible) == true { refreshRate.frameAvailable() }
+    }
+
+    private func frameAvailable() {
+        guard window?.occlusionState.contains(.visible) == true else { return }
+        refreshRate.frameAvailable()
+        presenter?.drawLatest()
     }
 
     @objc private func updateVisibility() {
@@ -123,8 +148,10 @@ final class DesktopCanvas: NSView {
         let visible = window?.occlusionState.contains(.visible) == true
         linuxDesktop?.setDisplayVisible(visible)
         if visible {
+            refreshRate.frameAvailable()
             presenter?.resume()
         } else {
+            refreshRate.pause()
             presenter?.suspend()
         }
     }
@@ -149,12 +176,6 @@ final class DesktopCanvas: NSView {
         guard let window, let presenter, let linuxDesktop, !bounds.isEmpty else { return }
         let scale = window.backingScaleFactor
         presenter.layout(in: bounds, scale: scale, fillsScreen: linuxDesktop.tracksWindow)
-        let refresh = (window.screen?.maximumFramesPerSecond ?? 60) * 1000
-        if refresh > 0, refresh != refreshMillihertz {
-            refreshMillihertz = refresh
-            presenter.refreshPeriod = 1000 / Double(refresh)
-            linuxDesktop.send(["display-refresh", refresh])
-        }
         linuxDesktop.viewportChanged(points: bounds.size, scale: scale)
     }
 

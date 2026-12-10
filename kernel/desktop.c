@@ -2573,7 +2573,19 @@ static void draw_history(int left, int top, int right, int bottom) {
 /* 狀態列的透色只取桌面底色。浮動視窗、選單與 Dock 在取樣後繪製。 */
 static uint32_t status_backdrop[MAX_W];
 static void capture_status_backdrop(void) {
+    static uint32_t previous[MAX_W];
+    static int previous_width;
     const uint32_t *row = canvas;
+    if (width <= 0) return;
+    if (linux_host_fullscreen_supported()) {
+        if (previous_width == width && same_pixels(previous,row,(unsigned)width)) return;
+        // 圖層像素可在索引不變時更新。只重用完全由直接色值組成的背景列。
+        previous_width = 0;
+        if (layer_prefix(row,(unsigned)width,GFX_LAYER_INDEX_COUNT) == (unsigned)width) {
+            memcpy(previous,row,(size_t)width*sizeof(*row));
+            previous_width = width;
+        }
+    } else previous_width = 0;
     for (int x=0; x<width; ++x) {
         uint32_t a = surface_color(row[clamp(x-5,0,width-1)]);
         uint32_t b = surface_color(row[clamp(x+5,0,width-1)]);

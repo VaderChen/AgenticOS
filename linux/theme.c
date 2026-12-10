@@ -245,38 +245,59 @@ void theme_shadow(int x,int y,int w,int h,int radius) {
   theme_window_shadow(x,y,w,h,radius,false);
 }
 
-/* 共用傳輸區會被下一次 GPU 工作覆寫。保留上一次的取樣及合成結果，
-   讓背景不變的半透明面板重繪時可以直接取用。 */
+/* 不同面板會交錯取樣。保留最近兩組輸入與結果，避開重送相同的 Metal 工作。 */
 const uint32_t *theme_panel_backdrop(const uint32_t *samples,unsigned cols,unsigned rows,
                                     unsigned tint,uint8_t opacity) {
-  static uint32_t *saved;
-  static size_t capacity;
-  static unsigned last_cols, last_rows, last_tint;
-  static uint8_t last_opacity;
-  /* 輸入與輸出合計最多保留 512 KiB。 */
+  struct Backdrop {
+    uint32_t *pixels;
+    size_t capacity;
+    unsigned cols, rows, tint;
+    uint8_t opacity;
+  };
+  static struct Backdrop cache[2];
+  static unsigned recent;
+  enum { MAX_WORDS = 512 * 1024 / sizeof(uint32_t) };
   if (!linux_host_fullscreen_supported() || !samples || cols<3 || rows<3 ||
-      (uint64_t)cols*rows > 65536)
+      (uint64_t)cols*rows > MAX_WORDS/2)
     return graphics_theme_backdrop(samples,cols,rows,tint,opacity);
+
   size_t count=(size_t)cols*rows, output=(size_t)(cols-2)*(rows-2);
-  if (cols==last_cols && rows==last_rows && tint==last_tint && opacity==last_opacity &&
-      graphics_supports_theme_effects() && !memcmp(saved,samples,count*sizeof *samples))
-    return saved+count;
-  const uint32_t *result=graphics_theme_backdrop(samples,cols,rows,tint,opacity);
-  last_cols=0;
-  if (!result) return NULL;
-  if (count+output > capacity) {
-    uint32_t *larger=realloc(saved,(count+output)*sizeof *saved);
-    if (!larger) return result;
-    saved=larger;
-    capacity=count+output;
+  for (unsigned i=0; i<2; ++i) {
+    unsigned slot=recent^i;
+    struct Backdrop *item=&cache[slot];
+    if (item->cols==cols && item->rows==rows && item->tint==tint && item->opacity==opacity &&
+        graphics_supports_theme_effects() && !memcmp(item->pixels,samples,count*sizeof *samples)) {
+      recent=slot;
+      return item->pixels+count;
+    }
   }
-  memcpy(saved,samples,count*sizeof *saved);
-  memcpy(saved+count,result,output*sizeof *saved);
-  last_cols=cols;
-  last_rows=rows;
-  last_tint=tint;
-  last_opacity=opacity;
-  return saved+count;
+  const uint32_t *result=graphics_theme_backdrop(samples,cols,rows,tint,opacity);
+  if (!result) {
+    cache[0].cols=cache[1].cols=0;
+    return NULL;
+  }
+  unsigned slot=recent^1;
+  struct Backdrop *item=&cache[slot];
+  size_t needed=count+output;
+  if (needed>item->capacity) {
+    // 大面板可獨用空間，兩個配置合計仍以 512 KiB 為限。
+    if (needed+cache[recent].capacity>MAX_WORDS) {
+      free(cache[recent].pixels);
+      cache[recent]=(struct Backdrop){0};
+    }
+    uint32_t *larger=realloc(item->pixels,needed*sizeof *samples);
+    if (!larger) return result;
+    item->pixels=larger;
+    item->capacity=needed;
+  }
+  memcpy(item->pixels,samples,count*sizeof *samples);
+  memcpy(item->pixels+count,result,output*sizeof *samples);
+  item->cols=cols;
+  item->rows=rows;
+  item->tint=tint;
+  item->opacity=opacity;
+  recent=slot;
+  return item->pixels+count;
 }
 
 void theme_panel_surface(int x,int y,int w,int h,int radius,unsigned border,unsigned tint) {

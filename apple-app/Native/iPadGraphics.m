@@ -7,6 +7,7 @@
 #include <Python/Python.h>
 #endif
 #import <Metal/Metal.h>
+#include <simd/simd.h>
 #include <dispatch/dispatch.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -198,7 +199,7 @@ struct GraphicsConstants {
 @property(nonatomic, strong) id<MTLDepthStencilState> depthState;
 @property(nonatomic) int log;
 @property(nonatomic) uint64_t frames, animationFrames, ribbonCompositions, scenes, transferBuffers, transferBindings, temporaryBindings;
-@property(nonatomic) uint64_t themeBackdrops, themeShadows, themeWallpapers;
+@property(nonatomic) uint64_t nativeBackdrops, themeBackdrops, themeShadows, themeWallpapers;
 @property(nonatomic) uint64_t batches, batchRegions, sharedBatches;
 @property(nonatomic) uint64_t asynchronousFrames;
 @property(nonatomic) bool allowAsync;
@@ -444,6 +445,32 @@ static uint32_t render_batch(AOSGraphics *graphics, const struct GraphicsRequest
     return GFX_OK;
 }
 
+static inline simd_uint3 backdrop_channels(uint32_t rgb) {
+    return (simd_uint3){rgb >> 16, rgb >> 8, rgb} & 255u;
+}
+
+static inline simd_uint3 backdrop_column(const uint32_t *p, unsigned stride) {
+    return backdrop_channels(p[0]) + backdrop_channels(p[stride]) + backdrop_channels(p[2 * stride]);
+}
+
+// 每列保留前兩欄的垂直加總，相鄰輸出共用六個色彩樣本。
+static void backdrop_filter(const uint32_t *restrict source, uint32_t *restrict output,
+                            unsigned width, unsigned height, uint32_t tint, unsigned opacity) {
+    unsigned stride = width + 2;
+    simd_uint3 bias = backdrop_channels(tint) * opacity + 127u;
+    for (unsigned y = 0; y < height; ++y, source += stride) {
+        simd_uint3 first = backdrop_column(source, stride);
+        simd_uint3 second = backdrop_column(source + 1, stride);
+        for (unsigned x = 0; x < width; ++x) {
+            simd_uint3 third = backdrop_column(source + x + 2, stride);
+            simd_uint3 rgb = ((first + second + third) / 9u * (255u - opacity) + bias) / 255u;
+            *output++ = (rgb.r << 16) | (rgb.g << 8) | rgb.b;
+            first = second;
+            second = third;
+        }
+    }
+}
+
 static bool render(AOSGraphics *graphics, const struct GraphicsRequest *request,
                    id<MTLBuffer> storage, size_t size, id<MTLCommandBuffer> __strong *pending) {
     graphics.ribbonReady = false;
@@ -474,6 +501,16 @@ static bool render(AOSGraphics *graphics, const struct GraphicsRequest *request,
     }
     args.inputWords = (uint32_t)(source + f->layer_pixels);
     if ((args.inputWords + pixels) * sizeof(uint32_t) > size) return false;
+
+    // 小格點直接在共享記憶體濾波，省下同步提交與等待 Metal 的時間。
+    if (backdrop && pixels <= 2048 && storage.storageMode == MTLStorageModeShared) {
+        uint32_t *words = storage.contents;
+        if (words) {
+            backdrop_filter(words, words + args.inputWords, f->w, f->h, f->orb.left, f->orb.level);
+            graphics.nativeBackdrops++;
+            return true;
+        }
+    }
 
     bool fineRibbon = raster && (f->orb.level & ORB_RIBBON);
     if (fineRibbon) {
@@ -869,10 +906,10 @@ void aos_metal_graphics_report(PyObject *callbacks) {
             (unsigned long long)graphics.scenes, graphics.gpuSeconds * 1000,
             (unsigned long long)graphics.ribbonCompositions);
     dprintf(graphics.log, AOS_DISPLAY_LOG "_metal_composition_async submissions=%llu\n", (unsigned long long)graphics.asynchronousFrames);
-    if (graphics.themeBackdrops || graphics.themeShadows || graphics.themeWallpapers)
-        dprintf(graphics.log, AOS_DISPLAY_LOG "_metal_theme_backdrops=%llu shadows=%llu wallpapers=%llu\n",
+    if (graphics.nativeBackdrops || graphics.themeBackdrops || graphics.themeShadows || graphics.themeWallpapers)
+        dprintf(graphics.log, AOS_DISPLAY_LOG "_metal_theme_backdrops=%llu shadows=%llu wallpapers=%llu native_backdrops=%llu\n",
                 (unsigned long long)graphics.themeBackdrops,(unsigned long long)graphics.themeShadows,
-                (unsigned long long)graphics.themeWallpapers);
+                (unsigned long long)graphics.themeWallpapers, (unsigned long long)graphics.nativeBackdrops);
     dprintf(graphics.log, AOS_DISPLAY_LOG "_metal_transfer allocations=%llu shared_bindings=%llu temporary_bindings=%llu\n",
             (unsigned long long)graphics.transferBuffers, (unsigned long long)graphics.transferBindings,
             (unsigned long long)graphics.temporaryBindings);
