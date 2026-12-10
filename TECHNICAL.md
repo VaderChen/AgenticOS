@@ -2409,6 +2409,8 @@ NVIDIA 620.85.02 的官方 `libcuda.so.1` 已通過 Alpine x64 容器內的獨�
 
 維護者先準備兩個架構的桌面與元件成品，將 RSA 簽章私鑰以 `package.rsa` 存在 `AGENTICOS_PACKAGE_KEYS` 指定的目錄。發行修改過的元件前，需提高該元件的版本或 `-rN` 修訂號。封裝器會拒絕覆寫內容不同的既有版號。[套件版本表](linux/installer/versions.tsv)
 
+包含 P10 的 OTA 在建置 ARM64 桌面時以 `ANDROID_NDK_HOME` 指定 NDK，讓簽章 APK 收錄與本版合成器相符的板級 Vulkan 程序及啟動器。封裝前核對來源與產物的 SHA-256，並在板級升級測試中確認兩個啟動路徑已指向套件內的對應檔案。
+
 含 Chrome 原生啟動的版本需要以同一份來源重新建置 Chrome 與 WebView 客體套件。Chrome 客體包含 virtio-9p 模組與設定檔格式標記，WebView 客體套件提供共用的 slirp4netns 程序。
 
 ```sh
